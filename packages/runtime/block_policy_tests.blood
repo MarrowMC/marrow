@@ -6175,3 +6175,128 @@ test "issue_2231_uniform_and_batch_chunk_sections_dispatch" {
         assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, ln.to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+test "issue_2243_noise_biomes_and_biome_batch_dispatch" {
+    assert rt_is_ww_worldgen_op(marrow.OP_WW_WRITE_CHUNK_BIOMES_BATCH)
+    assert SYNC_OP_WRITE_CHUNK_BIOMES_BATCH == 726u32
+    assert rt_host_sync_op_is_mutating(SYNC_OP_WRITE_CHUNK_BIOMES_BATCH)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_WRITE_CHUNK_BIOMES_BATCH)
+    assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_WRITE_CHUNK_BIOMES_BATCH)
+    assert rt_tw_stage_for_hook(wire.HOOK_CHUNK_NOISE_BIOMES) == 6u32
+
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        let frame_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let p_in: u64 = RtC.mrt_alloc_zero(16384u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        assert frame_addr != 0u64 && p_in != 0u64 && p_out != 0u64 && spy_mem != 0u64
+        defer RtC.mrt_free(frame_addr)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        defer RtC.mrt_free(spy_mem)
+
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+
+        let b0: HostBridge = HostBridge.new()
+        b0.frame_addr = frame_addr
+        b0.world_borrowed = true
+        b0.is_headless_sim = false
+        b0.is_server_hook = true
+        b0.current_event.hook_id = RT_HOOK_ID_CHUNK_NOISE_BIOMES
+        b0.host_sync_call_fn = spy_fn
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let ww: u32 = abi_vtable.SVC_WORLD_WRITE
+        let wwb: u64 = abi_vtable.SVC_BIT_WORLD_WRITE
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let ob: [u8; 1] = [0u8; 1]
+
+        // 1. 256-section uniform biome batch (4,112 B <= 4,128 B stack path) -> single sync call.
+        let batch: marrow.ChunkBiomeBatch = marrow.ChunkBiomeBatch.with_capacity(4128u64)
+        let sy: i32 = -128i32
+        while sy < 128i32 {
+            assert marrow.ChunkBiomeBatch.push_uniform(mut batch, sy, 0x1234_5678u64)
+            sy += 1i32
+        }
+        let sreq: [u8; 4128] = [0u8; 4128]
+        let sn: u64 = marrow.encode_write_chunk_biomes_batch_req(mut sreq, 0i32, 3i32, -4i32, marrow.ChunkBiomeBatch.bytes(batch))
+        assert sn == 16u64 + 256u64 * 16u64
+        tlt_spy_reset(spy_mem)
+        sys.SysC.msys_mem_write(p_in, sreq[0u64..sn])
+        assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_BIOMES_BATCH, p_in, sn.to_u32(), p_out, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob)
+        assert ob[0u64] == 1u8 && tlt_spy_read(spy_mem) == (1u64, SYNC_OP_WRITE_CHUNK_BIOMES_BATCH)
+
+        // Missing cap, trailing byte, truncated, and zero-hash rejected.
+        assert svc_dispatch_with_handles(ww, 0u64, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_BIOMES_BATCH, p_in, sn.to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_BIOMES_BATCH, p_in, (sn + 1u64).to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_BIOMES_BATCH, p_in, (sn - 1u64).to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        let zreq: [u8; 32] = [0u8; 32]
+        wire.put_u16_le(mut zreq, 12u64, 1u16)
+        zreq[20u64] = 1u8
+        zreq[21u64] = marrow.BIOME_REC_FLAG_UNIFORM
+        sys.SysC.msys_mem_write(p_in, zreq)
+        assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_BIOMES_BATCH, p_in, 32u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // 2. Terrain-worker slice helper: center chunk match passes, wrong dim/cx/cz denied.
+        tlt_spy_reset(spy_mem)
+        assert rt_tw_dispatch_biome_batch_slice(sreq[0u64..sn], 0i32, 3i32, -4i32, spy_fn, p_out, 1u32) == 1i32
+        assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_WRITE_CHUNK_BIOMES_BATCH)
+        assert rt_tw_dispatch_biome_batch_slice(sreq[0u64..sn], 1i32, 3i32, -4i32, spy_fn, p_out, 1u32) == abi_vtable.SVC_ERR_DENIED
+        assert rt_tw_dispatch_biome_batch_slice(sreq[0u64..sn], 0i32, 9i32, -4i32, spy_fn, p_out, 1u32) == abi_vtable.SVC_ERR_DENIED
+        assert rt_tw_dispatch_biome_batch_slice(sreq[0u64..sn], 0i32, 3i32, 0i32, spy_fn, p_out, 1u32) == abi_vtable.SVC_ERR_DENIED
+
+        // 3. Block writes (OP_WW_WRITE_CHUNK_SECTIONS) blocked during HOOK_CHUNK_NOISE_BIOMES (ok=0, no sync call).
+        let ureq: [u8; 28] = [0u8; 28]
+        let pal_blk: [u32; 1] = [1u32]
+        let empty_u16: [u16; 0] = []
+        assert marrow.encode_write_chunk_section_req(mut ureq, 0i32, 3i32, -4i32, 0i32, 0u32, pal_blk, empty_u16)
+        tlt_spy_reset(spy_mem)
+        sys.SysC.msys_mem_write(p_in, ureq)
+        assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_SECTIONS, p_in, 28u32, p_out, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob)
+        assert ob[0u64] == 0u8 && tlt_spy_read(spy_mem) == (0u64, 0u32)
+
+        // 4. Paletted batch > 4,128 B (heap path: 60 sections * 88 B + 16 B = 5,296 B) -> single sync call.
+        marrow.ChunkBiomeBatch.clear(mut batch)
+        let bpal: [u64; 2] = [0x11u64, 0x22u64]
+        let bidx: [u8; 64] = [0u8; 64]
+        bidx[63u64] = 1u8
+        let k: i32 = 0i32
+        while k < 60i32 {
+            assert marrow.ChunkBiomeBatch.push_section(mut batch, k, bpal, bidx)
+            k += 1i32
+        }
+        let lreq: Vec<u8> = Vec.filled<u8>(12u64 + marrow.ChunkBiomeBatch.byte_len(batch), 0u8)
+        let ln: u64 = marrow.encode_write_chunk_biomes_batch_req(mut lreq.view_of_mut(), 0i32, 3i32, -4i32, marrow.ChunkBiomeBatch.bytes(batch))
+        assert ln > 4128u64
+        tlt_spy_reset(spy_mem)
+        sys.SysC.msys_mem_write(p_in, lreq.view_of())
+        assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_BIOMES_BATCH, p_in, ln.to_u32(), p_out, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob)
+        assert ob[0u64] == 1u8 && tlt_spy_read(spy_mem) == (1u64, SYNC_OP_WRITE_CHUNK_BIOMES_BATCH)
+
+        // 5. Wrong stage (HOOK_SERVER_TICK = 1) returns ok=0 with no sync call; client-side denied.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].current_event.hook_id = 1u16
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        tlt_spy_reset(spy_mem)
+        assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_BIOMES_BATCH, p_in, ln.to_u32(), p_out, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob)
+        assert ob[0u64] == 0u8 && tlt_spy_read(spy_mem) == (0u64, 0u32)
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].is_server_hook = false
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_BIOMES_BATCH, p_in, ln.to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}

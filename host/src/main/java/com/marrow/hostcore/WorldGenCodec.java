@@ -85,6 +85,8 @@ public final class WorldGenCodec {
     public static final int SYNC_OP_RESERVED_GENERATION_CELLS = 724;
     /** Atomically write up to 256 uniform/paletted 16x16x16 block sections of one chunk (mutating, server-only). */
     public static final int SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH = 725;
+    /** Atomically write 1..=256 uniform/paletted 4x4x4 quart-biome sections of one chunk (mutating, server-only). */
+    public static final int SYNC_OP_WRITE_CHUNK_BIOMES_BATCH = 726;
     /** Number of {@code u64} words per 16x16x16 section reservation mask ({@code 4,096} bits, YZX order). */
     public static final int GEN_CELL_MASK_WORDS = 64;
     /** Byte length of one 64-word reservation mask. */
@@ -170,6 +172,7 @@ public final class WorldGenCodec {
     public static final int CHUNK_STAGE_NOISE = 3;
     public static final int CHUNK_STAGE_SURFACE = 4;
     public static final int CHUNK_STAGE_CARVE = 5;
+    public static final int CHUNK_STAGE_NOISE_BIOMES = 6;
 
     // --- write_chunk_biomes ---
     public static final int CHUNK_BIOME_QUART_VOL = 64;
@@ -178,6 +181,86 @@ public final class WorldGenCodec {
     public static final int WRITE_CHUNK_BIOMES_HDR_BYTES = 20;
     public static final int WRITE_CHUNK_BIOMES_MAX_REQ_BYTES =
         WRITE_CHUNK_BIOMES_HDR_BYTES + CHUNK_BIOME_MAX_PALETTE * 8 + CHUNK_BIOME_QUART_VOL;
+
+    // --- write_chunk_biomes_batch ---
+    /** Per-record wire flag marking a compact 16-byte uniform biome section ({@code palette_len == 1}, no index bytes). */
+    public static final int BIOME_REC_FLAG_UNIFORM = 1;
+    /** Prefix byte length ({@code dim, cx, cz: i32}). */
+    public static final int WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES = 12;
+    /** Payload header byte length ({@code section_count: u16, reserved: u16}). */
+    public static final int CHUNK_BIOME_BATCH_PAYLOAD_HDR_BYTES = 4;
+    /** Full wire request header byte length ({@code 12} B prefix + {@code 4} B payload header). */
+    public static final int WRITE_CHUNK_BIOMES_BATCH_REQ_HDR_BYTES = 16;
+    /** Per-section record header byte length ({@code sec_y: i32, palette_len: u8, flags: u8, reserved: u16}). */
+    public static final int CHUNK_BIOME_BATCH_REC_HDR_BYTES = 8;
+    /** Total byte length of one uniform per-section biome record ({@code 8} B header + {@code 8} B {@code biome_hash}). */
+    public static final int CHUNK_BIOME_BATCH_UNIFORM_REC_BYTES = 16;
+    /** Maximum sections accepted in one {@link #SYNC_OP_WRITE_CHUNK_BIOMES_BATCH} call (covers 254-section worlds). */
+    public static final int CHUNK_BIOME_BATCH_MAX_SECTIONS = 256;
+    /** Maximum full wire request byte length ({@code 16 + 256 * (8 + 64 * 8 + 64) = 149,520} B). */
+    public static final int CHUNK_BIOME_BATCH_MAX_REQ_BYTES =
+        WRITE_CHUNK_BIOMES_BATCH_REQ_HDR_BYTES
+            + CHUNK_BIOME_BATCH_MAX_SECTIONS
+                * (CHUNK_BIOME_BATCH_REC_HDR_BYTES + CHUNK_BIOME_MAX_PALETTE * 8 + CHUNK_BIOME_QUART_VOL);
+    /** Maximum {@code payload} byte length ({@code CHUNK_BIOME_BATCH_MAX_REQ_BYTES - 12} B prefix). */
+    public static final int CHUNK_BIOME_BATCH_MAX_PAYLOAD_BYTES =
+        CHUNK_BIOME_BATCH_MAX_REQ_BYTES - WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES;
+
+    /**
+     * Validates a full {@link #SYNC_OP_WRITE_CHUNK_BIOMES_BATCH} wire request (header, reserved
+     * fields, exact byte length with zero trailing garbage, unique {@code sec_y}, non-zero biome
+     * ID hashes, and all quart palette indices). Matches Blood {@code validate_chunk_biome_batch_payload}.
+     *
+     * @return decoded {@code section_count} ({@code 1..=256}) when valid, or {@code -1} when malformed.
+     */
+    public static int validateChunkBiomesBatchRequest(byte[] in, int inLen) {
+        if (in == null || inLen < WRITE_CHUNK_BIOMES_BATCH_REQ_HDR_BYTES
+            || inLen > CHUNK_BIOME_BATCH_MAX_REQ_BYTES || in.length < inLen) {
+            return -1;
+        }
+        int count = (in[12] & 0xFF) | ((in[13] & 0xFF) << 8);
+        int reserved = (in[14] & 0xFF) | ((in[15] & 0xFF) << 8);
+        if (reserved != 0 || count < 1 || count > CHUNK_BIOME_BATCH_MAX_SECTIONS) {
+            return -1;
+        }
+        int[] seenY = count > 1 ? new int[count] : null;
+        int off = WRITE_CHUNK_BIOMES_BATCH_REQ_HDR_BYTES;
+        for (int s = 0; s < count; s++) {
+            if (inLen - off < CHUNK_BIOME_BATCH_REC_HDR_BYTES) return -1;
+            int secY = PlayerOpsCodec.le32(in, off);
+            if (seenY != null) {
+                for (int j = 0; j < s; j++) {
+                    if (seenY[j] == secY) return -1;
+                }
+                seenY[s] = secY;
+            }
+            int palLen = in[off + 4] & 0xFF;
+            int flags = in[off + 5] & 0xFF;
+            if (palLen < 1 || palLen > CHUNK_BIOME_MAX_PALETTE
+                || flags > BIOME_REC_FLAG_UNIFORM
+                || (flags == BIOME_REC_FLAG_UNIFORM && palLen != 1)
+                || in[off + 6] != 0 || in[off + 7] != 0) {
+                return -1;
+            }
+            boolean uniform = flags == BIOME_REC_FLAG_UNIFORM;
+            int palOff = off + CHUNK_BIOME_BATCH_REC_HDR_BYTES;
+            int palBytes = palLen * 8;
+            int idxBytes = uniform ? 0 : CHUNK_BIOME_QUART_VOL;
+            if (inLen - palOff < palBytes + idxBytes) return -1;
+            for (int p = 0; p < palLen; p++) {
+                if (PlayerOpsCodec.le64(in, palOff + p * 8) == 0L) return -1;
+            }
+            int idxOff = palOff + palBytes;
+            if (!uniform) {
+                for (int q = 0; q < CHUNK_BIOME_QUART_VOL; q++) {
+                    int idx = in[idxOff + q] & 0xFF;
+                    if (idx != CHUNK_BIOME_UNCHANGED && idx >= palLen) return -1;
+                }
+            }
+            off = idxOff + idxBytes;
+        }
+        return off == inLen ? count : -1;
+    }
 
     // --- dimension_worldgen_info / dimension_worldgen_json ---
     public static final int DIM_WG_INFO_REQ_BYTES = 4;

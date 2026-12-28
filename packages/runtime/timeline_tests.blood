@@ -2344,6 +2344,11 @@ priv fn mrt_tlt_sync_spy(op: i32, in_addr: u64, in_len: i32, out_addr: u64, out_
             sys.SysC.msys_mem_write(out_addr, r)
             return 9i32
         }
+        if op_u == SYNC_OP_WRITE_CHUNK_BIOMES_BATCH && out_cap >= 1i32 {
+            let r: [u8; 1] = [if in_addr != 0u64 && in_len >= 16i32 { 1u8 } else { 0u8 }]
+            sys.SysC.msys_mem_write(out_addr, r)
+            return 1i32
+        }
         if op_u == SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH && out_cap >= 1i32 {
             let r: [u8; 1] = [if in_addr != 0u64 && in_len >= 20i32 { 1u8 } else { 0u8 }]
             sys.SysC.msys_mem_write(out_addr, r)
@@ -2812,7 +2817,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_COMMAND_ARG_ENTITIES,
             SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 282] = [
+        let mut_ops: [u32; 283] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -3008,6 +3013,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_EXPLODE,
             SYNC_OP_WRITE_CHUNK_SECTION,
             SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH,
+            SYNC_OP_WRITE_CHUNK_BIOMES_BATCH,
             SYNC_OP_SET_WORLD_SPAWN,
             SYNC_OP_STAGED_SET_LOOT_TABLE,
             SYNC_OP_SET_SPAWNER_ENTITY,
@@ -5450,9 +5456,11 @@ test "issue_1252_world_spawn_runtime_dispatch_and_guards" {
 
 test "issue_1695_chunk_stages_biomes_and_dim_worldgen_gates" {
     assert rt_is_server_hook(wire.HOOK_CHUNK_NOISE)
+    assert rt_is_server_hook(wire.HOOK_CHUNK_NOISE_BIOMES)
     assert rt_is_server_hook(wire.HOOK_CHUNK_SURFACE)
     assert rt_is_server_hook(wire.HOOK_CHUNK_CARVE)
     assert rt_hook_reads_combat_mailbox(wire.HOOK_CHUNK_NOISE)
+    assert rt_hook_reads_combat_mailbox(wire.HOOK_CHUNK_NOISE_BIOMES)
     assert rt_hook_reads_combat_mailbox(wire.HOOK_CHUNK_SURFACE)
     assert rt_hook_reads_combat_mailbox(wire.HOOK_CHUNK_CARVE)
     assert rt_is_ww_worldgen_op(marrow.OP_WW_WRITE_CHUNK_BIOMES)
@@ -5509,9 +5517,9 @@ test "issue_1695_chunk_stages_biomes_and_dim_worldgen_gates" {
         sys.SysC.msys_mem_write(p_in, breq[0u64..bn])
 
         // write_chunk_biomes allowed in NOISE, SURFACE, CARVE, DECORATE; rejected in SERVER_TICK.
-        let stage_hids: [u16; 4] = [RT_HOOK_ID_CHUNK_NOISE, RT_HOOK_ID_CHUNK_SURFACE, RT_HOOK_ID_CHUNK_CARVE, RT_HOOK_ID_CHUNK_DECORATE]
+        let stage_hids: [u16; 5] = [RT_HOOK_ID_CHUNK_NOISE, RT_HOOK_ID_CHUNK_SURFACE, RT_HOOK_ID_CHUNK_CARVE, RT_HOOK_ID_CHUNK_DECORATE, RT_HOOK_ID_CHUNK_NOISE_BIOMES]
         let si: u64 = 0u64
-        while si < 4u64 {
+        while si < 5u64 {
             {
                 let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
                 let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
@@ -5523,13 +5531,13 @@ test "issue_1695_chunk_stages_biomes_and_dim_worldgen_gates" {
             assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_BIOMES, p_in, bn.to_u32(), p_out, 1u32, 0u64, bh) == 1i32
             assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_WRITE_CHUNK_BIOMES)
             // Core.cancel_event() sets OUT_CANCEL_EVENT in NOISE, and is a no-op in SURFACE/CARVE.
-            if si < 3u64 {
+            if si != 3u64 {
                 assert svc_dispatch_with_handles(abi_vtable.SVC_CORE, abi_vtable.SVC_BIT_CORE, fl, 0u64, 1u32, marrow.OP_CORE_CANCEL_EVENT, 0u64, 0u32, 0u64, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_OK
                 let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
                 let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
                 let cancelled: bool = (b_sl[0u64].out_flags & wire.OUT_CANCEL_EVENT) != 0u32
                 rt_box_put<HostBridge>(bh, move b_bx)
-                assert cancelled == (si == 0u64)
+                assert cancelled == (si == 0u64 || si == 4u64)
             }
             si += 1u64
         }

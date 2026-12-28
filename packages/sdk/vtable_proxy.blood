@@ -13594,6 +13594,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_write_chunk_sections_batch_locked(mut st, dim, cx, cz, chunk_flags, payload)
         })
     }
+    fn write_chunk_biomes_batch(dim: i32, cx: i32, cz: i32, payload: [u8]) -> bool {
+        if validate_chunk_biome_batch_payload(payload) is .None {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_write_chunk_biomes_batch_locked(mut st, dim, cx, cz, payload)
+        })
+    }
     fn set_spawner_entity(dim: i32, x: i32, y: i32, z: i32, entity_type_id: str, seed: u64) -> bool {
         if !is_valid_spawner_entity_id(entity_type_id) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

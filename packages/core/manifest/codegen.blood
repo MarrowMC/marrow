@@ -2335,10 +2335,11 @@ priv fn bmod_run_terrain_worker(desc_ptr: u64, slot_off: u64) -> i64 needs { Bmo
             let m_caps: u64 = mods[midx].caps_mask & CAP_VALID_MASK
             let m_svc: u64 = caps_to_svc_mask_for_terrain_worker(m_caps)
             let mh: u64 = mods[midx].hooks_mask
+            let want_b: bool = (mh & (1u64 << 56u64)) != 0u64
             let want_n: bool = (mh & (1u64 << 28u64)) != 0u64
             let want_s: bool = (mh & (1u64 << 29u64)) != 0u64
             let want_c: bool = (mh & (1u64 << 30u64)) != 0u64
-            if want_n || want_s || want_c {
+            if want_b || want_n || want_s || want_c {
                 b.push_str("        ${s}u64 => {\n")
                 b.push_str("            let ctx: marrow.VtableCallCtx = bmod_scope_ctx(base_ctx, ")
                 push_hex_u64(mut b, m_svc)
@@ -2346,6 +2347,9 @@ priv fn bmod_run_terrain_worker(desc_ptr: u64, slot_off: u64) -> i64 needs { Bmo
                 b.push_str("            provide { marrow.VtableInvoker = BmodCInvoker } {\n")
                 b.push_str("                provide { marrow.TerrainWorker = marrow.BmodTerrainWorkerLayer(ctx) } {\n")
                 b.push_str("                    match tw_ctx.stage {\n")
+                if want_b {
+                    b.push_str("                        6u8 => { let _ = ${slot_ns[s]}.on_chunk_noise_biomes_worker(tw_ctx) },\n")
+                }
                 if want_n {
                     b.push_str("                        3u8 => { let _ = ${slot_ns[s]}.on_chunk_noise_worker(tw_ctx) },\n")
                 }
@@ -2769,7 +2773,7 @@ pub fn emit_fused_bmod_shim_with_exports(
                         b.push_str("u32)\n")
                         let tw_fn: str = if mods[midx].parallel_terrain { terrain_worker_fn_name(bit) } else { "" }
                         if tw_fn.len() > 0u64 {
-                            let tw_stage: u32 = bit - 25u32
+                            let tw_stage: u32 = if bit == 56u32 { 6u32 } else { bit - 25u32 }
                             b.push_str("                let tw_ev: marrow.EventContext = provide { marrow.Core = marrow.BmodCoreLayer(ctx) } { marrow.Core.event_context() }\n")
                             b.push_str("                let tw_ctx: marrow.TerrainWorkerContext = marrow.terrain_worker_context_serial(${tw_stage}u8, tw_ev, 0u64, 0u64)\n")
                             b.push_str("                provide { marrow.TerrainWorker = marrow.BmodTerrainWorkerLayer(ctx) } {\n")

@@ -47,6 +47,7 @@ test "issue_1996_rt_tw_allowlist_plan_scratch_and_eligibility" {
     assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_WORLD_READ, marrow.OP_WR_CHUNK_STRUCTURE_REFS)
     assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_WRITE_CHUNK_SECTIONS)
     assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH)
+    assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_WRITE_CHUNK_BIOMES_BATCH)
     assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_WRITE_CHUNK_BIOMES)
 
     // Denied: plan publish, general server state, queued commands, IPC, Save.
@@ -116,8 +117,23 @@ test "issue_1996_rt_tw_allowlist_plan_scratch_and_eligibility" {
         let subs_out: [u8; 1024] = [0u8; 1024]
         let ws: u32 = 99u32
         let ep: u64 = 0u64
+        assert rt_tw_stage_for_hook(wire.HOOK_CHUNK_NOISE_BIOMES) == 6u32
+        RtC.mrt_tw_set_stage_subs(3u32, 1i32, sub, 1u32)
+        assert RtC.mrt_tw_parallel_mask_get() == 9u32
+        assert RtC.mrt_tw_plan_publish(4u32, 1u32, 0i32, 77u64, 2u64, 0xCAFEu64, mut old) == 1i32
+        assert RtC.mrt_tw_enter(6u32, 0i32, 5i32, -6i32, 77u64, 2u64, mut subs_out, mut ws, mut ep) == 1i32
+        let biome_slot: u32 = ws
+        RtC.mrt_tw_set_sub_ctx(4u32, 1u32)
+        assert RtC.mrt_tw_plan_get(4u32, 1u32, 0i32, 77u64, 2u64) == 0xCAFEu64
+        assert RtC.mrt_tw_scratch_take(4u32, ws, 1u32, mut sh0) == 1i32 && sh0 == 0u64
+        assert RtC.mrt_tw_scratch_put(4u32, ws, 1u32, 0xF00Du64) == 1i32
+        RtC.mrt_tw_leave(ws, subs_out, 1u32)
         assert RtC.mrt_tw_enter(3u32, 0i32, 5i32, -6i32, 77u64, 2u64, mut subs_out, mut ws, mut ep) == 1i32
-        assert ws == 0u32 && RtC.mrt_is_in_terrain_worker() == 1i32
+        assert ws == 0u32 && ws == biome_slot && RtC.mrt_is_in_terrain_worker() == 1i32
+        RtC.mrt_tw_set_sub_ctx(4u32, 1u32)
+        assert RtC.mrt_tw_plan_get(4u32, 1u32, 0i32, 77u64, 2u64) == 0xCAFEu64
+        assert RtC.mrt_tw_scratch_take(4u32, ws, 1u32, mut sh0) == 1i32 && sh0 == 0xF00Du64
+        assert RtC.mrt_tw_scratch_put(4u32, ws, 1u32, 0u64) == 1i32
         // Simulate a concurrent client hook narrowing g_mrt_slot_caps to strip WORLD_WRITE.
         RtC.mrt_slot_caps_set(4u32, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_PARALLEL_TERRAIN)
         RtC.mrt_tw_set_sub_ctx(4u32, 1u32)

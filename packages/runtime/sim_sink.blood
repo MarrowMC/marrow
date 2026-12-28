@@ -1744,6 +1744,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_LECTERN_SET
         || op == SYNC_OP_WRITE_CHUNK_SECTION
         || op == SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH
+        || op == SYNC_OP_WRITE_CHUNK_BIOMES_BATCH
         || op == SYNC_OP_SET_WORLD_SPAWN
         || op == SYNC_OP_STAGED_SET_LOOT_TABLE
         || op == SYNC_OP_SET_SPAWNER_ENTITY

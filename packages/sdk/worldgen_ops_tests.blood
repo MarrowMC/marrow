@@ -916,3 +916,107 @@ test "issue_2231_uniform_and_batch_chunk_sections" {
         assert st.worldgen.sections_written == 3u64 + 3u64 + 1u64 + 24u64 + 254u64
     })
 }
+
+test "issue_2243_chunk_biome_batch_and_sim" {
+    assert CHUNK_STAGE_NOISE_BIOMES == 6u8
+    assert CHUNK_BIOME_BATCH_MAX_SECTIONS == 256u64
+    assert CHUNK_BIOME_BATCH_MAX_REQ_BYTES == 149_520u64
+    assert CHUNK_BIOME_BATCH_MAX_PAYLOAD_BYTES == 149_508u64
+
+    let h_plains: u64 = std.hash.xxh64("minecraft:plains", 0u64)
+    let h_desert: u64 = std.hash.xxh64("minecraft:desert", 0u64)
+    let h_unk: u64 = std.hash.xxh64("minecraft:does_not_exist", 0u64)
+    let pal: [u64; 2] = [h_plains, h_desert]
+    let pal1: [u64; 1] = [h_desert]
+    let empty: [u8; 0] = []
+
+    let sh: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move sh)
+    sim_set_registry_ids(sh, std.hash.xxh64("minecraft:worldgen/biome", 0u64), ["minecraft:plains", "minecraft:desert"])
+
+    provide { SimHost(sh) } {
+        let batch: ChunkBiomeBatch = ChunkBiomeBatch.with_capacity(4096u64)
+        assert ChunkBiomeBatch.is_empty(batch)
+        assert ChunkBiomeBatch.len(batch) == 0u32
+        assert ChunkBiomeBatch.byte_len(batch) == 4u64
+        // Empty batch (count == 0) is rejected.
+        assert validate_chunk_biome_batch_payload(ChunkBiomeBatch.bytes(batch)) is .None
+        assert !WorldWrite.write_chunk_biomes_batch(0i32, 0i32, 0i32, ChunkBiomeBatch.bytes(batch))
+
+        // Zero hash, duplicate sec_y, and invalid lengths rejected without mutating batch.
+        assert !ChunkBiomeBatch.push_uniform(mut batch, 4i32, 0u64)
+        assert ChunkBiomeBatch.push_uniform(mut batch, 4i32, h_desert)
+        assert !ChunkBiomeBatch.push_uniform(mut batch, 4i32, h_plains)
+        assert !ChunkBiomeBatch.push_section(mut batch, 5i32, pal, empty)
+        // push_section with palette.len() == 1 && indices == [] folds into 16 B uniform record.
+        let before_fold: u64 = ChunkBiomeBatch.byte_len(batch)
+        assert ChunkBiomeBatch.push_section(mut batch, 6i32, pal1, empty)
+        assert ChunkBiomeBatch.byte_len(batch) - before_fold == CHUNK_BIOME_BATCH_UNIFORM_REC_BYTES
+
+        let idxs: [u8; 64] = [CHUNK_BIOME_UNCHANGED; 64]
+        idxs[0u64] = 0u8
+        idxs[63u64] = 1u8
+        assert ChunkBiomeBatch.push_section(mut batch, 5i32, pal, idxs)
+        assert ChunkBiomeBatch.len(batch) == 3u32
+        assert validate_chunk_biome_batch_payload(ChunkBiomeBatch.bytes(batch)) == .Some(3u32)
+
+        let req: [u8; 4128] = [0u8; 4128]
+        let rn: u64 = encode_write_chunk_biomes_batch_req(mut req, 0i32, 0i32, 0i32, ChunkBiomeBatch.bytes(batch))
+        assert rn == 16u64 + 16u64 + 16u64 + (8u64 + 16u64 + 64u64)
+
+        // Submit through SimTerrainWorker.
+        provide { SimTerrainWorker } {
+            assert TerrainWorker.write_chunk_biomes_batch(0i32, 0i32, 0i32, ChunkBiomeBatch.bytes(batch))
+        }
+        assert WorldRead.biome_at(0i32, 0i32, 64i32, 0i32) == 1u32
+        assert WorldRead.biome_at(0i32, 0i32, 80i32, 0i32) == 0u32
+        assert WorldRead.biome_at(0i32, 12i32, 92i32, 12i32) == 1u32
+        assert WorldRead.biome_at(0i32, 0i32, 96i32, 0i32) == 1u32
+
+        // Atomic rejection: unknown biome hash in section 2 leaves section 1 untouched.
+        ChunkBiomeBatch.clear(mut batch)
+        assert ChunkBiomeBatch.is_empty(batch)
+        assert ChunkBiomeBatch.push_uniform(mut batch, 4i32, h_plains)
+        assert ChunkBiomeBatch.push_uniform(mut batch, 5i32, h_unk)
+        assert !WorldWrite.write_chunk_biomes_batch(0i32, 0i32, 0i32, ChunkBiomeBatch.bytes(batch))
+        assert WorldRead.biome_at(0i32, 0i32, 64i32, 0i32) == 1u32
+
+        // Atomic rejection: out-of-range sec_y in section 2 leaves section 1 untouched.
+        ChunkBiomeBatch.clear(mut batch)
+        assert ChunkBiomeBatch.push_uniform(mut batch, 4i32, h_plains)
+        assert ChunkBiomeBatch.push_uniform(mut batch, 999i32, h_plains)
+        assert !WorldWrite.write_chunk_biomes_batch(0i32, 0i32, 0i32, ChunkBiomeBatch.bytes(batch))
+        assert WorldRead.biome_at(0i32, 0i32, 64i32, 0i32) == 1u32
+
+        // Zero-hash, trailing byte, and truncated payload rejected.
+        let blen: u64 = ChunkBiomeBatch.byte_len(batch)
+        let bad: Vec<u8> = Vec.filled<u8>(blen, 0u8)
+        let bm: [u8] = bad.view_of_mut()
+        let _: u64 = copy_bytes_into(ChunkBiomeBatch.bytes(batch), mut bm)
+        wire.put_u64_le(mut bm, 12u64, 0u64) // record 0 palette[0] = 0
+        assert validate_chunk_biome_batch_payload(bad.view_of()) is .None
+        let trail: Vec<u8> = Vec.filled<u8>(blen + 1u64, 0u8)
+        let tm: [u8] = trail.view_of_mut()
+        let _: u64 = copy_bytes_into(ChunkBiomeBatch.bytes(batch), mut tm[0u64..blen])
+        assert validate_chunk_biome_batch_payload(trail.view_of()) is .None
+        let bv: [u8] = ChunkBiomeBatch.bytes(batch)
+        assert validate_chunk_biome_batch_payload(bv[0u64..(blen - 1u64)]) is .None
+
+        // 254-section (-2032..2032) and 256-section cap (257th rejected).
+        let b2: ChunkBiomeBatch = ChunkBiomeBatch.new()
+        let sy: i32 = -127i32
+        while sy < 127i32 {
+            assert ChunkBiomeBatch.push_uniform(mut b2, sy, h_plains)
+            sy += 1i32
+        }
+        assert ChunkBiomeBatch.len(b2) == 254u32
+        assert ChunkBiomeBatch.byte_len(b2) == 4u64 + 254u64 * 16u64
+        assert validate_chunk_biome_batch_payload(ChunkBiomeBatch.bytes(b2)) == .Some(254u32)
+        assert ChunkBiomeBatch.push_uniform(mut b2, 127i32, h_plains)
+        assert ChunkBiomeBatch.push_uniform(mut b2, 128i32, h_plains)
+        assert ChunkBiomeBatch.len(b2) == 256u32
+        assert ChunkBiomeBatch.byte_len(b2) == 4u64 + 256u64 * 16u64
+        assert validate_chunk_biome_batch_payload(ChunkBiomeBatch.bytes(b2)) == .Some(256u32)
+        assert !ChunkBiomeBatch.push_uniform(mut b2, 129i32, h_plains)
+    }
+}

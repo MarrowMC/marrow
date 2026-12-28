@@ -29,10 +29,12 @@ pub fn rt_tw_is_core_op(op: u32) -> bool {
         || op == marrow.OP_CORE_TERRAIN_SCRATCH_PUT
 }
 
-/// Returns the `CHUNK_STAGE_*` ordinal (`3..=5`) for a terrain hook bit, or `0` otherwise.
+/// Returns the `CHUNK_STAGE_*` ordinal (`3..=6`) for a terrain hook bit, or `0` otherwise.
 @budget(max_heap_allocs: 0)
 pub fn rt_tw_stage_for_hook(hook_bit: u64) -> u32 {
-    if hook_bit == wire.HOOK_CHUNK_NOISE {
+    if hook_bit == wire.HOOK_CHUNK_NOISE_BIOMES {
+        marrow.CHUNK_STAGE_NOISE_BIOMES.to_u32()
+    } else if hook_bit == wire.HOOK_CHUNK_NOISE {
         marrow.CHUNK_STAGE_NOISE.to_u32()
     } else if hook_bit == wire.HOOK_CHUNK_SURFACE {
         marrow.CHUNK_STAGE_SURFACE.to_u32()
@@ -59,6 +61,7 @@ pub fn rt_tw_worker_svc_op_allowed(svc_id: u32, op: u32) -> bool {
     if svc_id == abi_vtable.SVC_WORLD_WRITE {
         return op == marrow.OP_WW_WRITE_CHUNK_SECTIONS
             || op == marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH
+            || op == marrow.OP_WW_WRITE_CHUNK_BIOMES_BATCH
             || op == marrow.OP_WW_WRITE_CHUNK_BIOMES
             || op == marrow.OP_WW_RESERVE_GENERATION_CELLS
     }
@@ -115,11 +118,13 @@ pub fn rt_tw_sync_table(core: RuntimeCore) needs { sys.SysC, RtC } {
         RtC.mrt_tw_set_stage_subs(0u32, 0i32, empty[0u64..0u64], 0u32)
         RtC.mrt_tw_set_stage_subs(1u32, 0i32, empty[0u64..0u64], 0u32)
         RtC.mrt_tw_set_stage_subs(2u32, 0i32, empty[0u64..0u64], 0u32)
+        RtC.mrt_tw_set_stage_subs(3u32, 0i32, empty[0u64..0u64], 0u32)
         return
     }
     rt_tw_sync_one_stage(core.loader, 0u32, wire.HOOK_CHUNK_NOISE)
     rt_tw_sync_one_stage(core.loader, 1u32, wire.HOOK_CHUNK_SURFACE)
     rt_tw_sync_one_stage(core.loader, 2u32, wire.HOOK_CHUNK_CARVE)
+    rt_tw_sync_one_stage(core.loader, 3u32, wire.HOOK_CHUNK_NOISE_BIOMES)
 }
 
 /// Invokes a `parallel_terrain: true` slot on the serialized fallback path (`MRT_DOMAIN_SERVER`)
@@ -215,6 +220,7 @@ pub fn rt_dispatch_terrain(
     sys.SysC.msys_mem_write(desc_addr, desc)
 
     let out_flags: i32 = 0i32
+    let failed: bool = false
     let any_ran: bool = false
     let trap_buf: [u8; 256] = [0u8; 256]
     let i: u32 = 0u32
@@ -239,6 +245,7 @@ pub fn rt_dispatch_terrain(
                 slot_off.to_u64(),
                 mut trap_buf,
             )
+            if rc != 0i64 || trap_buf[0u64] != 0u8 { failed = true }
             let sub_cancelled: bool = RtC.mrt_tw_take_cancelled() != 0i32
             if rc == RT_TW_DYN_ERR_STALE && trap_buf[0u64] == 0u8 {
                 if !any_ran {
@@ -249,7 +256,7 @@ pub fn rt_dispatch_terrain(
                 any_ran = true
                 if trap_buf[0u64] != 0u8 {
                     RtC.mrt_tw_push_trap(mod_slot, dyn_gen, stage, trap_buf)
-                } else if rc == 0i64 && sub_cancelled && stage == marrow.CHUNK_STAGE_NOISE.to_u32() {
+                } else if rc == 0i64 && sub_cancelled && (stage == marrow.CHUNK_STAGE_NOISE.to_u32() || stage == marrow.CHUNK_STAGE_NOISE_BIOMES.to_u32()) {
                     out_flags = out_flags | wire.OUT_CANCEL_EVENT.to_i32()
                 }
             }
@@ -257,6 +264,7 @@ pub fn rt_dispatch_terrain(
         i += 1u32
     }
     RtC.mrt_tw_leave(worker_slot, subs, count)
+    if failed && stage == marrow.CHUNK_STAGE_NOISE_BIOMES.to_u32() { return 0i32 }
     out_flags
 }
 
@@ -540,6 +548,27 @@ pub fn rt_tw_dispatch_worker_svc(
         return rt_tw_dispatch_batch_slice(raw.view_of(), tls_dim, tls_cx, tls_cz, sync_fn, out_ptr, out_cap)
     }
 
+    if svc_id == abi_vtable.SVC_WORLD_WRITE && op == marrow.OP_WW_WRITE_CHUNK_BIOMES_BATCH {
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let il: u64 = in_len.to_u64()
+        if in_ptr == 0u64
+            || il < marrow.WRITE_CHUNK_BIOMES_BATCH_REQ_HDR_BYTES
+            || il > marrow.CHUNK_BIOME_BATCH_MAX_REQ_BYTES
+        {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        // Single copy from `in_ptr` (4,128 B stack buffer covers all 256 uniform 16-byte biome records
+        // = 4,112 B with zero heap alloc; larger paletted batches allocate once per chunk, no TOCTOU).
+        if il <= 4128u64 {
+            let sreq: [u8; 4128] = [0u8; 4128]
+            sys.SysC.msys_mem_copy(in_ptr, mut sreq[0u64..il])
+            return rt_tw_dispatch_biome_batch_slice(sreq[0u64..il], tls_dim, tls_cx, tls_cz, sync_fn, out_ptr, out_cap)
+        }
+        let raw: Vec<u8> = Vec.filled<u8>(il, 0u8)
+        sys.SysC.msys_mem_copy(in_ptr, mut raw.view_of_mut())
+        return rt_tw_dispatch_biome_batch_slice(raw.view_of(), tls_dim, tls_cx, tls_cz, sync_fn, out_ptr, out_cap)
+    }
     abi_vtable.SVC_ERR_DENIED
 }
 
@@ -570,6 +599,31 @@ priv fn rt_tw_dispatch_batch_slice(
     let out: [u8; 1] = [0u8; 1]
     let sctx: HostSyncCtx = HostSyncCtx { fn_addr: sync_fn, sim_sink_handle: 0u64, sim_cmd_mode: SIM_CMD_LIVE }
     let rc: i32 = rt_host_sync_call_mut_ctx(sctx, SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH, rv, mut out)
+    svc_reply_u8(out_ptr, out_cap, if rc == 1i32 && out[0u64] == 1u8 { 1u8 } else { 0u8 })
+}
+priv fn rt_tw_dispatch_biome_batch_slice(
+    rv: [u8],
+    tls_dim: i32,
+    tls_cx: i32,
+    tls_cz: i32,
+    sync_fn: u64,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    let dim: i32 = wire.get_i32_le(rv, 0u64)
+    let cx: i32 = wire.get_i32_le(rv, 4u64)
+    let cz: i32 = wire.get_i32_le(rv, 8u64)
+    if dim != tls_dim || cx != tls_cx || cz != tls_cz {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let payload: [u8] = rv[marrow.WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES..rv.len()]
+    if marrow.validate_chunk_biome_batch_payload(payload) is .None {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if sync_fn == 0u64 { return svc_reply_u8(out_ptr, out_cap, 0u8) }
+    let out: [u8; 1] = [0u8; 1]
+    let sctx: HostSyncCtx = HostSyncCtx { fn_addr: sync_fn, sim_sink_handle: 0u64, sim_cmd_mode: SIM_CMD_LIVE }
+    let rc: i32 = rt_host_sync_call_mut_ctx(sctx, SYNC_OP_WRITE_CHUNK_BIOMES_BATCH, rv, mut out)
     svc_reply_u8(out_ptr, out_cap, if rc == 1i32 && out[0u64] == 1u8 { 1u8 } else { 0u8 })
 }
 priv fn rt_tw_soft_deny_reply(op: u32, out_ptr: u64, out_cap: u32) -> i32 needs { sys.SysC } {

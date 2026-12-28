@@ -2356,7 +2356,7 @@ priv fn rt_hook_bit_to_id(hook_bit: u64) -> u16 {
 
 // Canonical domain bitmasks matching HostAbi.HOOK_DOMAIN_CLIENT_MASK / HOOK_DOMAIN_SERVER_MASK.
 priv const RT_HOOK_DOMAIN_CLIENT_MASK: u64 = 0x00A4_FF00_0807_C3F4u64
-priv const RT_HOOK_DOMAIN_SERVER_MASK: u64 = 0x005B_00BF_F7F0_3C08u64
+priv const RT_HOOK_DOMAIN_SERVER_MASK: u64 = 0x015B_00BF_F7F0_3C08u64
 // HOOK_WORLD_LOAD and HOOK_WORLD_SAVE stay exclusive (domain 0 -> domain 1 -> g_mrt_lock)
 // because they reset or serialize the shared live WorldMirror and save blobs.
 priv const RT_HOOK_DOMAIN_SERVER_CONCURRENT_MASK: u64 =
@@ -2417,6 +2417,7 @@ priv fn rt_is_server_hook(hook_bit: u64) -> bool {
     }
     hook_bit == wire.HOOK_SERVER_TICK
         || hook_bit == wire.HOOK_CHUNK_GEN
+        || hook_bit == wire.HOOK_CHUNK_NOISE_BIOMES
         || hook_bit == wire.HOOK_CHUNK_NOISE
         || hook_bit == wire.HOOK_CHUNK_SURFACE
         || hook_bit == wire.HOOK_CHUNK_CARVE
@@ -2889,7 +2890,7 @@ priv fn rt_event_from_frame(
         } else if ctx.flags == 0u32 && mb_flags != 0u32 {
             ctx.flags = mb_flags
         }
-    } else if hook_bit == wire.HOOK_CHUNK_GEN || hook_bit == wire.HOOK_CHUNK_NOISE || hook_bit == wire.HOOK_CHUNK_SURFACE || hook_bit == wire.HOOK_CHUNK_CARVE || hook_bit == wire.HOOK_CHUNK_DECORATE {
+    } else if hook_bit == wire.HOOK_CHUNK_GEN || hook_bit == wire.HOOK_CHUNK_NOISE_BIOMES || hook_bit == wire.HOOK_CHUNK_NOISE || hook_bit == wire.HOOK_CHUNK_SURFACE || hook_bit == wire.HOOK_CHUNK_CARVE || hook_bit == wire.HOOK_CHUNK_DECORATE {
         // Unconditionally unpack (cx, cz) so chunk (0, 0) never falls back to HF_PLAYER_BLOCK_POS.
         let packed_chunk: u64 = wire.get_u64_le(frame_bytes, wire.HF_COMBAT_LOOT_POS64)
         let cx: i32 = rt_u32_bits_to_i32((packed_chunk & 0xFFFF_FFFFu64).to_u32())
@@ -12436,6 +12437,7 @@ priv const RT_HOST_FRAME_BASE_BYTES: u64 = wire.HF_PER_MOD_US_TOP32
 priv fn rt_hook_reads_combat_mailbox(hook_bit: u64) -> bool {
     wire.is_ext_hook_dispatch(hook_bit)
         || hook_bit == wire.HOOK_CHUNK_GEN
+        || hook_bit == wire.HOOK_CHUNK_NOISE_BIOMES
         || hook_bit == wire.HOOK_CHUNK_NOISE
         || hook_bit == wire.HOOK_CHUNK_SURFACE
         || hook_bit == wire.HOOK_CHUNK_CARVE
@@ -12658,6 +12660,7 @@ priv fn rt_dispatch_pre_core(
         && hook_bit != wire.HOOK_WORLD_SAVE
         && hook_bit != wire.HOOK_INIT
         && hook_bit != wire.HOOK_RESIZE
+        && hook_bit != wire.HOOK_CHUNK_NOISE_BIOMES
         && hook_bit != wire.HOOK_CHUNK_NOISE
         && hook_bit != wire.HOOK_CHUNK_SURFACE
         && hook_bit != wire.HOOK_CHUNK_CARVE
@@ -14212,11 +14215,13 @@ priv fn rt_dispatch_boxed(
         out_flags = out_flags | rt_dispatch_hud_post(mut core_sl[0u64], hud_ph, h_flags, bh, uh, frame_addr, t_start)
         rt_box_put<RuntimeCore>(ch, move core_bx)
         dyn_dispatched = true
-    } else if hook_bit == wire.HOOK_CHUNK_GEN || hook_bit == wire.HOOK_CHUNK_NOISE || hook_bit == wire.HOOK_CHUNK_SURFACE || hook_bit == wire.HOOK_CHUNK_CARVE || hook_bit == wire.HOOK_CHUNK_DECORATE {
+    } else if hook_bit == wire.HOOK_CHUNK_GEN || hook_bit == wire.HOOK_CHUNK_NOISE_BIOMES || hook_bit == wire.HOOK_CHUNK_NOISE || hook_bit == wire.HOOK_CHUNK_SURFACE || hook_bit == wire.HOOK_CHUNK_CARVE || hook_bit == wire.HOOK_CHUNK_DECORATE {
+        let traps_before: u32 = 0u32
         let want_dyn: bool = {
             let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             defer rt_box_put<RuntimeCore>(ch, move core_bx)
             let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+            traps_before = core_sl[0u64].agent.traps.total_traps
             let frame_player: u64 = wire.get_u64_le(core_sl[0u64].frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY)
             let ev_ctx: marrow.EventContext = rt_event_from_frame(core_sl[0u64].frame.bytes, hook_bit, frame_player)
             if has_subscribed_dyn_mods_with(core_sl[0u64], hook_bit) {
@@ -14235,6 +14240,9 @@ priv fn rt_dispatch_boxed(
             let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
             out_flags = out_flags | flush_bridge_outputs(mut core_sl[0u64], frame_addr)
+            if hook_bit == wire.HOOK_CHUNK_NOISE_BIOMES && core_sl[0u64].agent.traps.total_traps != traps_before {
+                out_flags = out_flags & (~wire.OUT_CANCEL_EVENT)
+            }
             rt_box_put<RuntimeCore>(ch, move core_bx)
         }
         dyn_dispatched = true

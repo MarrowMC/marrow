@@ -2597,6 +2597,18 @@ test "cli_mod_preflight_hook_service_sides_and_check_json" {
         assert install_capture_take(err_cap).len() == 0u64
 
         // Without .Hud, side mismatch is still reported instead of telling the user to add .Hud.
+        // Issue #2243: parallel_terrain .ChunkNoiseBiomes requires on_chunk_noise_biomes_worker.
+        let d_nb: str = pjoin(base, "noise-biomes-worker")
+        assert fs_mkdir_all(d_nb)
+        assert fs_write_text(pjoin(d_nb, "package.blood"), "Package { name: \"nbw\", caps: [], unloaded: [\"marrow.blood\"], deps: [] }\n")
+        assert fs_write_text(pjoin(d_nb, "marrow.blood"), "Mod { id: \"nbw\", version: \"0.1.0\", side: .Server, caps: [.Gen, .WorldWrite], hooks: [.ChunkNoiseBiomes], parallel_terrain: true }\n")
+        assert fs_write_text(pjoin(d_nb, "hooks.blood"), "namespace nbw\npub fn on_chunk_noise_biomes() {}\n")
+        match check_mod_dir_manifest_hooks(d_nb) {
+            .Err { error } => assert error.contains("on_chunk_noise_biomes_worker"),
+            .Ok { .. } => assert false,
+        }
+        assert fs_write_text(pjoin(d_nb, "hooks.blood"), "namespace nbw\npub fn on_chunk_noise_biomes_worker(ctx: marrow.TerrainWorkerContext) needs { marrow.TerrainWorker } {}\n")
+        assert check_mod_dir_manifest_hooks(d_nb) is .Ok { .. }
         let d_cmd_no_hud: str = pjoin(base, "cmd-no-hud")
         mpf_write_case(d_cmd_no_hud, ".WorldRead", ".CommandExec", "namespace demo\npub fn on_command_exec() needs { marrow.Ui } {}\n")
         match check_mod_dir_manifest_hooks(d_cmd_no_hud) {

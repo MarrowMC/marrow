@@ -1300,7 +1300,7 @@ test "ui_vtable_measure_text_flags_and_borderless_text_edit" {
 test "ui_vtable_text_edit_multiline_round_trip" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, sys.SysC, RtC } {
         ensure_slots()
-        assert wire.ABI_SCHEMA_HASH == 0x8548_9C13_272F_9C82u64
+        assert wire.ABI_SCHEMA_HASH == 0x115D_B6A9_205A_F6A3u64
         let bh: u64 = bridge_handle()
         let uh: u64 = ui_handle()
         let prev_b: HostBridge = rt_slot_take<HostBridge>(bh)
@@ -1559,7 +1559,7 @@ test "ui_vtable_text_edit_multiline_round_trip" {
 test "ui_vtable_text_edit_no_wrap_and_scroll_round_trip" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, sys.SysC, RtC } {
         ensure_slots()
-        assert wire.ABI_SCHEMA_HASH == 0x8548_9C13_272F_9C82u64
+        assert wire.ABI_SCHEMA_HASH == 0x115D_B6A9_205A_F6A3u64
         let bh: u64 = bridge_handle()
         let uh: u64 = ui_handle()
         let prev_b: HostBridge = rt_slot_take<HostBridge>(bh)

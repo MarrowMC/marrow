@@ -5123,7 +5123,7 @@ public final class Mc264HooksTest {
      * compiled {@code Mc264Adapter.onServerCommand} switch bytecode when present.
      */
     private static void testHostWiringMatchesSchema(Path adapterClass) throws Exception {
-        check(HostAbi.ABI_SCHEMA_HASH == 0x85489C13272F9C82L, "ABI_SCHEMA_HASH preserved");
+        check(HostAbi.ABI_SCHEMA_HASH == 0x115DB6A9205AF6A3L, "ABI_SCHEMA_HASH preserved");
         check(HostAbi.MC_LATEST == HostAbi.MC_26_4_1, "MC_LATEST is MC_26_4_1");
         check(HostAbi.HOST_STATUS_MC_VERSION == HostAbi.MC_LATEST,
             "HOST_STATUS_MC_VERSION matches MC_LATEST (" + HostAbi.MC_LATEST + ")");

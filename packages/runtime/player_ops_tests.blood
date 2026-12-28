@@ -215,7 +215,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 419] = [
+    let ops: [u32; 420] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -575,6 +575,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_SET_STRUCTURE_EXCLUSIONS,
         SYNC_OP_RESERVE_GENERATION_CELLS,
         SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH,
+        SYNC_OP_WRITE_CHUNK_BIOMES_BATCH,
         SYNC_OP_RESERVED_GENERATION_CELLS,
         SYNC_OP_WORLD_SPAWN,
         SYNC_OP_SET_STRUCTURE_SPACING,
@@ -790,6 +791,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_SET_STRUCTURE_EXCLUSIONS == 722u32
     assert SYNC_OP_RESERVE_GENERATION_CELLS == 723u32
     assert SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH == 725u32
+    assert SYNC_OP_WRITE_CHUNK_BIOMES_BATCH == 726u32
     assert SYNC_OP_RESERVED_GENERATION_CELLS == 724u32
     assert SYNC_OP_WORLD_SPAWN == 710u32
     assert SYNC_OP_SET_STRUCTURE_SPACING == 711u32

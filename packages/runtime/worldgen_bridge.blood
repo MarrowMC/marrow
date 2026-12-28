@@ -58,9 +58,13 @@ pub const SYNC_OP_RESERVE_GENERATION_CELLS: u32 = 723u32
 pub const SYNC_OP_RESERVED_GENERATION_CELLS: u32 = 724u32
 /// Host sync opcode: atomically write multiple 16x16x16 block sections of one chunk in one FFM call.
 pub const SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH: u32 = 725u32
+/// Host sync opcode: atomically write multiple 4x4x4 quart-biome sections of one chunk in one FFM call.
+pub const SYNC_OP_WRITE_CHUNK_BIOMES_BATCH: u32 = 726u32
 
 /// Hook ID (`28`) of `HOOK_CHUNK_NOISE`.
 priv const RT_HOOK_ID_CHUNK_NOISE: u16 = 28u16
+/// Hook ID (`56`) of `HOOK_CHUNK_NOISE_BIOMES`.
+priv const RT_HOOK_ID_CHUNK_NOISE_BIOMES: u16 = 56u16
 /// Hook ID (`29`) of `HOOK_CHUNK_SURFACE`.
 priv const RT_HOOK_ID_CHUNK_SURFACE: u16 = 29u16
 /// Hook ID (`30`) of `HOOK_CHUNK_CARVE`.
@@ -87,6 +91,7 @@ pub fn rt_is_wr_worldgen_op(op: u32) -> bool {
 pub fn rt_is_ww_worldgen_op(op: u32) -> bool {
     op == marrow.OP_WW_WRITE_CHUNK_SECTIONS
         || op == marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH
+        || op == marrow.OP_WW_WRITE_CHUNK_BIOMES_BATCH
         || op == marrow.OP_WW_WRITE_CHUNK_BIOMES
         || op == marrow.OP_WW_SET_SPAWNER_ENTITY
         || op == marrow.OP_WW_SET_WORLD_SPAWN
@@ -97,7 +102,8 @@ pub fn rt_is_ww_worldgen_op(op: u32) -> bool {
 
 @budget(max_heap_allocs: 0)
 priv fn rt_is_staged_chunk_hook_id(hid: u16) -> bool {
-    hid == RT_HOOK_ID_CHUNK_NOISE
+    hid == RT_HOOK_ID_CHUNK_NOISE_BIOMES
+        || hid == RT_HOOK_ID_CHUNK_NOISE
         || hid == RT_HOOK_ID_CHUNK_SURFACE
         || hid == RT_HOOK_ID_CHUNK_CARVE
         || hid == RT_HOOK_ID_CHUNK_DECORATE
@@ -377,6 +383,7 @@ pub fn rtw_write_chunk_sections(
     palette: [u32],
     indices: [u16],
 ) -> bool needs { sys.SysC } {
+    if b.current_event.hook_id == RT_HOOK_ID_CHUNK_NOISE_BIOMES { return false }
     if (flags & (~marrow.SEC_FLAGS_MASK)) != 0u32 { return false }
     let need: u64 = marrow.write_chunk_section_req_bytes(palette.len(), indices.len())
     if need == 0u64 { return false }
@@ -422,6 +429,7 @@ pub fn rtw_write_chunk_sections_batch(
     chunk_flags: u32,
     payload: [u8],
 ) -> bool needs { sys.SysC } {
+    if b.current_event.hook_id == RT_HOOK_ID_CHUNK_NOISE_BIOMES { return false }
     if (chunk_flags & (~marrow.SEC_FLAGS_MASK)) != 0u32 { return false }
     let .Some(count) = marrow.validate_chunk_section_batch_payload(payload) else { return false }
     if b.sim_cmd_mode != SIM_CMD_LIVE {
@@ -454,6 +462,41 @@ pub fn rtw_write_chunk_sections_batch(
     marrow.sim_write_chunk_sections_batch_locked(mut b.sim, dim, cx, cz, chunk_flags, payload)
 }
 
+/// Runtime implementation of `WorldWrite.write_chunk_biomes_batch`.
+pub fn rtw_write_chunk_biomes_batch(
+    mut b: HostBridge,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    payload: [u8],
+) -> bool needs { sys.SysC } {
+    if marrow.validate_chunk_biome_batch_payload(payload) is .None { return false }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return false
+    }
+    if rt_bridge_uses_live_world(b) {
+        if !b.is_server_hook || !rt_in_chunk_gen_or_decorate(b) || b.host_sync_call_fn == 0u64 {
+            return false
+        }
+        let need: u64 = marrow.WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES + payload.len()
+        let out: [u8; 1] = [0u8; 1]
+        // 4,128 B stack buffer covers all 256 uniform 16-byte biome records (16 + 256 * 16 = 4,112 B).
+        if need <= 4128u64 {
+            let req: [u8; 4128] = [0u8; 4128]
+            let n: u64 = marrow.encode_write_chunk_biomes_batch_req(mut req, dim, cx, cz, payload)
+            if n != need { return false }
+            let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_WRITE_CHUNK_BIOMES_BATCH, req[0u64..n], mut out)
+            return rc == 1i32 && out[0u64] == 1u8
+        }
+        let req: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        let n: u64 = marrow.encode_write_chunk_biomes_batch_req(mut req.view_of_mut(), dim, cx, cz, payload)
+        if n != need { return false }
+        let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_WRITE_CHUNK_BIOMES_BATCH, req.view_of(), mut out)
+        return rc == 1i32 && out[0u64] == 1u8
+    }
+    marrow.sim_write_chunk_biomes_batch_locked(mut b.sim, dim, cx, cz, payload)
+}
 /// Runtime implementation of `WorldWrite.set_spawner_entity` (no `.Admin` required).
 pub fn rtw_set_spawner_entity(
     mut b: HostBridge,
@@ -889,7 +932,36 @@ priv fn rt_dispatch_ww_batch_slice(
     let ok: bool = marrow.sim_write_chunk_sections_batch_locked(mut b.sim, dim, cx, cz, chunk_flags, payload)
     svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
 }
-/// Raw-pointer dispatcher for `OP_WW_WRITE_CHUNK_SECTIONS`, `OP_WW_WRITE_CHUNK_SECTIONS_BATCH`, `OP_WW_SET_SPAWNER_ENTITY`, `OP_WW_SET_WORLD_SPAWN`, `OP_WW_SET_BIOME`, and `OP_WW_SET_SIGN_TEXT`.
+priv fn rt_dispatch_ww_biome_batch_slice(
+    mut b: HostBridge,
+    rv: [u8],
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    let dim: i32 = wire.get_i32_le(rv, 0u64)
+    let cx: i32 = wire.get_i32_le(rv, 4u64)
+    let cz: i32 = wire.get_i32_le(rv, 8u64)
+    let payload: [u8] = rv[marrow.WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES..rv.len()]
+    if marrow.validate_chunk_biome_batch_payload(payload) is .None {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return svc_reply_u8(out_ptr, out_cap, 0u8)
+    }
+    if rt_bridge_uses_live_world(b) {
+        if !rt_in_chunk_gen_or_decorate(b) || b.host_sync_call_fn == 0u64 {
+            return svc_reply_u8(out_ptr, out_cap, 0u8)
+        }
+        let out: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_WRITE_CHUNK_BIOMES_BATCH, rv, mut out)
+        let ok: bool = rc == 1i32 && out[0u64] == 1u8
+        return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+    }
+    let ok: bool = marrow.sim_write_chunk_biomes_batch_locked(mut b.sim, dim, cx, cz, payload)
+    svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+}
+/// Raw-pointer dispatcher for `OP_WW_WRITE_CHUNK_SECTIONS`, `OP_WW_WRITE_CHUNK_SECTIONS_BATCH`, `OP_WW_WRITE_CHUNK_BIOMES_BATCH`, `OP_WW_SET_SPAWNER_ENTITY`, `OP_WW_SET_WORLD_SPAWN`, `OP_WW_SET_BIOME`, and `OP_WW_SET_SIGN_TEXT`.
 pub fn rt_dispatch_ww_worldgen_raw(
     bh: u64,
     op: u32,
@@ -906,6 +978,11 @@ pub fn rt_dispatch_ww_worldgen_raw(
         return abi_vtable.SVC_ERR_DENIED
     }
     if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if b_sl[0u64].current_event.hook_id == RT_HOOK_ID_CHUNK_NOISE_BIOMES
+        && op != marrow.OP_WW_WRITE_CHUNK_BIOMES
+        && op != marrow.OP_WW_WRITE_CHUNK_BIOMES_BATCH {
+        return svc_reply_u8(out_ptr, out_cap, 0u8)
+    }
     if op == marrow.OP_WW_WRITE_CHUNK_BIOMES {
         let il: u64 = in_len.to_u64()
         let min_len: u64 = marrow.WRITE_CHUNK_BIOMES_HDR_BYTES + marrow.CHUNK_BIOME_QUART_VOL
@@ -1074,6 +1151,22 @@ pub fn rt_dispatch_ww_worldgen_raw(
         let raw: Vec<u8> = Vec.filled<u8>(il, 0u8)
         sys.SysC.msys_mem_copy(in_ptr, mut raw.view_of_mut())
         return rt_dispatch_ww_batch_slice(mut b_sl[0u64], raw.view_of(), out_ptr, out_cap)
+    }
+    if op == marrow.OP_WW_WRITE_CHUNK_BIOMES_BATCH {
+        let il: u64 = in_len.to_u64()
+        if in_ptr == 0u64
+            || il < marrow.WRITE_CHUNK_BIOMES_BATCH_REQ_HDR_BYTES
+            || il > marrow.CHUNK_BIOME_BATCH_MAX_REQ_BYTES {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if il <= 4128u64 {
+            let sreq: [u8; 4128] = [0u8; 4128]
+            sys.SysC.msys_mem_copy(in_ptr, mut sreq[0u64..il])
+            return rt_dispatch_ww_biome_batch_slice(mut b_sl[0u64], sreq[0u64..il], out_ptr, out_cap)
+        }
+        let raw: Vec<u8> = Vec.filled<u8>(il, 0u8)
+        sys.SysC.msys_mem_copy(in_ptr, mut raw.view_of_mut())
+        return rt_dispatch_ww_biome_batch_slice(mut b_sl[0u64], raw.view_of(), out_ptr, out_cap)
     }
     if op == marrow.OP_WW_SET_SPAWNER_ENTITY {
         let il: u64 = in_len.to_u64()

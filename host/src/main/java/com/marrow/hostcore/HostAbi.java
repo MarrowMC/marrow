@@ -7,7 +7,7 @@ public final class HostAbi {
     private HostAbi() {}
 
     /** Deterministic XXH64 fingerprint matching Blood wire.ABI_SCHEMA_HASH. */
-    public static final long ABI_SCHEMA_HASH = 0x85489C13272F9C82L;
+    public static final long ABI_SCHEMA_HASH = 0x115DB6A9205AF6A3L;
     /** Declarative ABI schema version. */
     public static final int ABI_SCHEMA_VERSION = 2;
     /** Wire ABI version returned by marrow_abi_version. */
@@ -720,19 +720,19 @@ public final class HostAbi {
 
     // Hook mask bits (HF_ACTIVE_HOOKS_MASK)
     /** Number of active canonical HOOK_* bits. */
-    public static final int HOOK_ACTIVE_COUNT = 56;
+    public static final int HOOK_ACTIVE_COUNT = 57;
     /** Total number of hook dispatch slots. */
     public static final int HOOK_SLOT_COUNT = 64;
     /** Bitmask covering all assigned hook bits. */
-    public static final long HOOK_VALID_MASK = 0x00FFFFFFFFFFFFFFL;
+    public static final long HOOK_VALID_MASK = 0x01FFFFFFFFFFFFFFL;
     /** Bitmask of hooks dispatched on the Shared domain. */
     public static final long HOOK_DOMAIN_SHARED_MASK = 0x0000004000080003L;
     /** Bitmask of hooks dispatched on the Client domain. */
     public static final long HOOK_DOMAIN_CLIENT_MASK = 0x00A4FF000807C3F4L;
     /** Bitmask of hooks dispatched on the Server domain. */
-    public static final long HOOK_DOMAIN_SERVER_MASK = 0x005B00BFF7F03C08L;
+    public static final long HOOK_DOMAIN_SERVER_MASK = 0x015B00BFF7F03C08L;
     /** Bitmask of hooks marked HostStatus.Wired on HOST_STATUS_MC_VERSION (excluded from ABI_SCHEMA_HASH). */
-    public static final long HOOK_WIRED_MASK = 0x00FFFFFEFFF07FFFL;
+    public static final long HOOK_WIRED_MASK = 0x01FFFFFEFFF07FFFL;
     /** Lifecycle hook fired once after runtime initialization. */
     public static final long HOOK_INIT = 1L << 0;
     /** Lifecycle hook fired once before runtime shutdown. */
@@ -850,6 +850,8 @@ public final class HostAbi {
     public static final long HOOK_ENTITY_SPAWN = 1L << 54;
     /** Client hook fired for screen lifecycle events (OPEN_PRE, INIT_POST, OPEN_CONFIG, CLOSE). */
     public static final long HOOK_SCREEN_LIFECYCLE = 1L << 55;
+    /** Worker chunk stage 6: quart noise biome generation before vanilla upscaleBiomes. */
+    public static final long HOOK_CHUNK_NOISE_BIOMES = 1L << 56;
 
     // EventRecord.kind discriminants
     /** a = key_code:i32, b = action in bits 0..1 (0 up, 1 down, 2 repeat) | bound ACTION_* mask in bits 2..31, c = scancode:u32, mods = key_mods_mask. */
@@ -1150,6 +1152,7 @@ public final class HostAbi {
             case 53: return CAP_INPUT;
             case 54: return CAP_WORLD_READ;
             case 55: return CAP_HUD;
+            case 56: return CAP_GEN;
             default: return CAP_NONE;
         }
     }
@@ -1213,6 +1216,7 @@ public final class HostAbi {
             case 53: return "DebugKey";
             case 54: return "EntitySpawn";
             case 55: return "ScreenLifecycle";
+            case 56: return "ChunkNoiseBiomes";
             default: return "";
         }
     }
@@ -1276,6 +1280,7 @@ public final class HostAbi {
             case 53: return DOMAIN_CLIENT;
             case 54: return DOMAIN_SERVER;
             case 55: return DOMAIN_CLIENT;
+            case 56: return DOMAIN_SERVER;
             default: return DOMAIN_SHARED;
         }
     }

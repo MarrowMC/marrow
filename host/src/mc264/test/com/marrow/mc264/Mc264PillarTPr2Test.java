@@ -4217,6 +4217,24 @@ public final class Mc264PillarTPr2Test {
                 new net.minecraft.world.level.ChunkPos(0, 0),
                 net.minecraft.world.level.chunk.UpgradeData.EMPTY,
                 heightAcc, factory, null);
+            var staged = new Mc264StagedChunkGen.NoiseBiomes(proto);
+            byte[] quart = new byte[WorldGenCodec.CHUNK_BIOME_QUART_VOL];
+            for (int y = -4; y < 20; y++) {
+                if (y == 19) quart[63] = (byte) WorldGenCodec.CHUNK_BIOME_UNCHANGED;
+                staged.write(y, List.of(pRef), quart, 0);
+            }
+            check(!staged.commit(HostAbi.OUT_CANCEL_EVENT, proto, factory)
+                && proto.getNoiseBiomeChunk() == null, "i2243-rt: missing quart discards staged field");
+            java.util.Arrays.fill(quart, (byte) WorldGenCodec.CHUNK_BIOME_UNCHANGED);
+            quart[63] = 0;
+            staged.write(19, List.of(dRef), quart, 0);
+            check(!staged.commit(0, proto, factory) && !staged.commit(-1, proto, factory)
+                && proto.getNoiseBiomeChunk() == null, "i2243-rt: uncancelled or failed dispatch discards");
+            check(staged.commit(HostAbi.OUT_CANCEL_EVENT, proto, factory)
+                && proto.getNoiseBiomeChunk().getSection(19).get(3, 3, 3) == dRef
+                && proto.getNoiseBiomeChunk().getSection(-4).get(0, 0, 0) == pRef
+                && proto.getSection(23).getBiome(15, 15, 15) == pRef,
+                "i2243-rt: commit publishes only noise quarts");
             proto.fillNoiseBiomesFromNoise(factory, (qx, qy, qz) -> pRef);
             var sec = proto.getSection(proto.getSectionIndexFromSectionY(4));
             byte[] idxs = new byte[WorldGenCodec.CHUNK_BIOME_QUART_VOL];
@@ -4301,6 +4319,68 @@ public final class Mc264PillarTPr2Test {
             check(Math.abs(minX - (float) (5.0 / 16.0 + off.x)) < 1.0e-5f
                 && Math.abs(minZ - (float) (5.0 / 16.0 + off.z)) < 1.0e-5f, "i1874-rt: poppy includes getOffset");
         }
+    }
+    private static void testIssue2243NoiseBiomesAndBiomeBatch() {
+        check(HostAbi.isHookWired(56) && HostAbi.HOOK_CHUNK_NOISE_BIOMES == (1L << 56)
+            && HostAbi.HOOK_ACTIVE_COUNT == 57
+            && WorldGenCodec.CHUNK_STAGE_NOISE_BIOMES == 6
+            && WorldGenCodec.SYNC_OP_WRITE_CHUNK_BIOMES_BATCH == 726
+            && WorldGenCodec.CHUNK_BIOME_BATCH_MAX_SECTIONS == 256
+            && WorldGenCodec.CHUNK_BIOME_BATCH_MAX_REQ_BYTES == 149_520,
+            "i2243: hook 56 and biome batch constants");
+
+        // Empty (count=0), reserved != 0, and count=257 rejected.
+        byte[] hdr = new byte[WorldGenCodec.WRITE_CHUNK_BIOMES_BATCH_REQ_HDR_BYTES];
+        check(WorldGenCodec.validateChunkBiomesBatchRequest(hdr, hdr.length) < 0, "i2243: empty batch rejected");
+        hdr[12] = 1; hdr[13] = 1; // 257
+        check(WorldGenCodec.validateChunkBiomesBatchRequest(hdr, hdr.length) < 0, "i2243: 257 rejected");
+
+        // Mixed uniform + paletted (16 + 16 + 88 = 120 B).
+        var batch = java.nio.ByteBuffer.allocate(120).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        batch.position(12);
+        batch.putShort((short) 2).putShort((short) 0);
+        batch.putInt(-4).put((byte) 1).put((byte) WorldGenCodec.BIOME_REC_FLAG_UNIFORM).putShort((short) 0).putLong(1L);
+        batch.putInt(19).put((byte) 2).put((byte) 0).putShort((short) 0).putLong(1L).putLong(2L).put(new byte[64]);
+        batch.put(119, (byte) WorldGenCodec.CHUNK_BIOME_UNCHANGED);
+        byte[] raw = batch.array();
+        check(WorldGenCodec.validateChunkBiomesBatchRequest(raw, 120) == 2, "i2243: mixed batch valid");
+        byte[] out = new byte[1];
+        check(Mc264StagedChunkGen.handleSyncCall(
+            null, null, WorldGenCodec.SYNC_OP_WRITE_CHUNK_BIOMES_BATCH, raw, 120, out, 1) == 1
+            && out[0] == 0, "i2243: valid batch with null adapter returns ok=0");
+        for (int len = 0; len < 120; len++) {
+            check(WorldGenCodec.validateChunkBiomesBatchRequest(raw, len) < 0, "i2243: truncated len=" + len);
+        }
+        byte[] trail = java.util.Arrays.copyOf(raw, 121);
+        check(WorldGenCodec.validateChunkBiomesBatchRequest(trail, 121) < 0, "i2243: trailing byte rejected");
+        // Zero biome hash rejected during validation (parity with Blood).
+        byte[] zeroHash = raw.clone();
+        java.util.Arrays.fill(zeroHash, 24, 32, (byte) 0);
+        check(WorldGenCodec.validateChunkBiomesBatchRequest(zeroHash, 120) < 0, "i2243: zero biome hash rejected");
+        check(Mc264StagedChunkGen.handleSyncCall(
+            null, null, WorldGenCodec.SYNC_OP_WRITE_CHUNK_BIOMES_BATCH, zeroHash, 120, out, 1) < 0,
+            "i2243: handleSyncCall rejects zero biome hash");
+        // Non-zero header reserved rejected.
+        byte[] badRsv = raw.clone();
+        badRsv[14] = 1;
+        check(WorldGenCodec.validateChunkBiomesBatchRequest(badRsv, 120) < 0, "i2243: header reserved rejected");
+        // Out-of-range index and duplicate sec_y rejected.
+        byte[] badIdx = raw.clone();
+        badIdx[119] = 2;
+        check(WorldGenCodec.validateChunkBiomesBatchRequest(badIdx, 120) < 0, "i2243: invalid index rejected");
+        byte[] dupY = raw.clone();
+        System.arraycopy(dupY, 16, dupY, 32, 4);
+        check(WorldGenCodec.validateChunkBiomesBatchRequest(dupY, 120) < 0, "i2243: duplicate sec_y rejected");
+
+        // 256-section uniform batch (4,112 B).
+        var b256 = java.nio.ByteBuffer.allocate(16 + 256 * 16).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b256.position(12);
+        b256.putShort((short) 256).putShort((short) 0);
+        for (int i = 0; i < 256; i++) {
+            b256.putInt(-128 + i).put((byte) 1).put((byte) WorldGenCodec.BIOME_REC_FLAG_UNIFORM).putShort((short) 0).putLong(9L);
+        }
+        check(WorldGenCodec.validateChunkBiomesBatchRequest(b256.array(), b256.capacity()) == 256,
+            "i2243: 256-section uniform batch valid");
     }
     private static void testIssue2231UniformAndBatchChunkSections() throws Exception {
         byte[] out = new byte[1];
@@ -4604,6 +4684,7 @@ public final class Mc264PillarTPr2Test {
         testIssue1874BlockOutlineBoxesCodec();
         testIssue2159GenCellReservations();
         testIssue2231UniformAndBatchChunkSections();
+        testIssue2243NoiseBiomesAndBiomeBatch();
         boolean rt = hasRuntimeCp();
         if (rt) {
             testRuntimeBehavior();

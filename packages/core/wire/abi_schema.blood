@@ -1381,6 +1381,7 @@ priv fn as_verify_lib_parity(schema: AbiSchema) -> Result<(), str> {
     match as_expect_hook(schema, "HOOK_DEBUG_KEY", HOOK_DEBUG_KEY) { .Err(e) => return .Err(e), .Ok(()) => {} }
     match as_expect_hook(schema, "HOOK_ENTITY_SPAWN", HOOK_ENTITY_SPAWN) { .Err(e) => return .Err(e), .Ok(()) => {} }
     match as_expect_hook(schema, "HOOK_SCREEN_LIFECYCLE", HOOK_SCREEN_LIFECYCLE) { .Err(e) => return .Err(e), .Ok(()) => {} }
+    match as_expect_hook(schema, "HOOK_CHUNK_NOISE_BIOMES", HOOK_CHUNK_NOISE_BIOMES) { .Err(e) => return .Err(e), .Ok(()) => {} }
 
     // All 23 existing EV_* discriminants.
     match as_expect_event(schema, "EV_KEY", EV_KEY) { .Err(e) => return .Err(e), .Ok(()) => {} }
@@ -2065,6 +2066,7 @@ priv fn as_build_hooks() -> Vec<AbiHookSpec> {
     as_push_h(mut h, 53u8, "HOOK_DEBUG_KEY", "", "on_debug_key", .Client, ABI_CAP_INPUT, .Wired, "Client hook fired at KeyboardHandler.handleDebugKeys for F3+<key> combos; set OUT_CANCEL_EVENT to consume and mark usedDebugKeyAsModifier.")
     as_push_h(mut h, 54u8, "HOOK_ENTITY_SPAWN", "", "on_entity_spawn", .Server, ABI_CAP_WORLD_READ, .Wired, "Server hook fired before entity spawns (natural, chunk-gen, spawner, utility, reinforcement, trial spawner, EntityType.spawn, phantom, patrol, village siege); set OUT_CANCEL_EVENT (requires WorldWrite) to veto.")
     as_push_h(mut h, 55u8, "HOOK_SCREEN_LIFECYCLE", "", "on_screen_lifecycle", .Client, ABI_CAP_HUD, .Wired, "Client hook fired for screen lifecycle events (OPEN_PRE, INIT_POST, OPEN_CONFIG, CLOSE).")
+    as_push_h(mut h, 56u8, "HOOK_CHUNK_NOISE_BIOMES", "", "on_chunk_noise_biomes", .Server, ABI_CAP_GEN, .Wired, "Worker chunk stage 6: quart noise biome generation before vanilla upscaleBiomes.")
     h
 }
 

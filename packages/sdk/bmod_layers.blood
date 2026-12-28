@@ -14528,6 +14528,27 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         let _: u64 = copy_bytes_into(payload, mut rm[WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES..need])
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WRITE_CHUNK_SECTIONS_BATCH, req.view_of())
     }
+    fn write_chunk_biomes_batch(dim: i32, cx: i32, cz: i32, payload: [u8]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        if validate_chunk_biome_batch_payload(payload) is .None { return false }
+        let need: u64 = WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES + payload.len()
+        // 4,128 B stack buffer covers all 256 uniform 16-byte biome records (16 + 256 * 16 = 4,112 B).
+        if need <= 4128u64 {
+            let req: [u8; 4128] = [0u8; 4128]
+            wire.put_i32_le(mut req, 0u64, dim)
+            wire.put_i32_le(mut req, 4u64, cx)
+            wire.put_i32_le(mut req, 8u64, cz)
+            let _: u64 = copy_bytes_into(payload, mut req[WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES..need])
+            return bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WRITE_CHUNK_BIOMES_BATCH, req[0u64..need])
+        }
+        let req: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        let rm: [u8] = req.view_of_mut()
+        wire.put_i32_le(mut rm, 0u64, dim)
+        wire.put_i32_le(mut rm, 4u64, cx)
+        wire.put_i32_le(mut rm, 8u64, cz)
+        let _: u64 = copy_bytes_into(payload, mut rm[WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES..need])
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WRITE_CHUNK_BIOMES_BATCH, req.view_of())
+    }
     fn set_spawner_entity(dim: i32, x: i32, y: i32, z: i32, entity_type_id: str, seed: u64) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !is_valid_spawner_entity_id(entity_type_id) {
             return false

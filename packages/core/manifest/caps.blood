@@ -71,10 +71,10 @@ pub const CAP_WORKBENCH_DEFAULT_MASK: u64 = CAP_RENDER
     | CAP_AUDIO
     | CAP_CACHE
 
-/// Number of canonical lifecycle and frame hook bits (`0..53`).
-pub const HOOK_COUNT: u32 = 56u32
-/// Bitmask covering all assigned lifecycle and frame hook bits (`0..53`).
-pub const HOOK_VALID_MASK: u64 = 0x00FF_FFFF_FFFF_FFFFu64
+/// Number of canonical lifecycle and frame hook bits (`0..56`).
+pub const HOOK_COUNT: u32 = 57u32
+/// Bitmask covering all assigned lifecycle and frame hook bits (`0..56`).
+pub const HOOK_VALID_MASK: u64 = 0x01FF_FFFF_FFFF_FFFFu64
 
 /// Hook bit: one-time mod initialization.
 pub const HOOK_INIT: u64 = 1u64 << 0u32
@@ -193,6 +193,8 @@ pub const HOOK_DEBUG_KEY: u64 = 1u64 << 53u64
 pub const HOOK_ENTITY_SPAWN: u64 = 1u64 << 54u64
 /// Hook bit: client-only callback for screen lifecycle events (`OPEN_PRE`, `INIT_POST`, `OPEN_CONFIG`, `CLOSE`).
 pub const HOOK_SCREEN_LIFECYCLE: u64 = 1u64 << 55u64
+/// Hook bit: worker chunk generation stage 6 quart noise biome generation before upscale.
+pub const HOOK_CHUNK_NOISE_BIOMES: u64 = 1u64 << 56u64
 
 /// Number of assigned extended hooks dispatched through `wire.BMOD_OP_EXT_HOOK` (0 canonical `HOOK_*` bits).
 pub const EXT_HOOK_COUNT: u32 = 45u32
@@ -810,6 +812,8 @@ pub fn hook_from_name(name: str) -> Option<u64> {
         .Some(HOOK_WORLD_SAVE)
     } else if bytes_eq(key, "WorldRenderInstanced") {
         .Some(HOOK_WORLD_RENDER_INSTANCED)
+    } else if bytes_eq(key, "ChunkNoiseBiomes") {
+        .Some(HOOK_CHUNK_NOISE_BIOMES)
     } else if bytes_eq(key, "ChunkNoise") {
         .Some(HOOK_CHUNK_NOISE)
     } else if bytes_eq(key, "ChunkSurface") {
@@ -930,6 +934,7 @@ pub fn hook_name(bit: u32) -> str {
         53u32 => "DebugKey",
         54u32 => "EntitySpawn",
         55u32 => "ScreenLifecycle",
+        56u32 => "ChunkNoiseBiomes",
         _ => "",
     }
 }
@@ -993,6 +998,7 @@ pub fn hook_fn_name(bit: u32) -> str {
         53u32 => "on_debug_key",
         54u32 => "on_entity_spawn",
         55u32 => "on_screen_lifecycle",
+        56u32 => "on_chunk_noise_biomes",
         _ => "",
     }
 }
@@ -1056,6 +1062,7 @@ pub fn hook_const_name(bit: u32) -> str {
         53u32 => "HOOK_DEBUG_KEY",
         54u32 => "HOOK_ENTITY_SPAWN",
         55u32 => "HOOK_SCREEN_LIFECYCLE",
+        56u32 => "HOOK_CHUNK_NOISE_BIOMES",
         _ => "",
     }
 }
@@ -1114,6 +1121,7 @@ priv const UNWIRED_HOOKS_COMMON: u64 = HOOK_CHUNK_GEN
     | HOOK_WORLD_SHADOW
     | HOOK_WORLD_TRANSLUCENT
     | HOOK_CHUNK_NOISE
+    | HOOK_CHUNK_NOISE_BIOMES
     | HOOK_CHUNK_SURFACE
     | HOOK_CHUNK_CARVE
     | HOOK_PORTAL_IGNITE
@@ -1245,6 +1253,7 @@ pub fn hook_required_caps(hook_bit: u32) -> u64 {
         53u32 => CAP_INPUT,
         54u32 => CAP_WORLD_READ,
         55u32 => CAP_HUD,
+        56u32 => CAP_GEN,
         _ => 0u64,
     }
 }
@@ -1346,12 +1355,13 @@ pub fn caps_to_svc_mask_for_terrain_worker(caps_mask: u64) -> u64 {
     caps_to_svc_mask(caps_mask) & SVC_MASK_TERRAIN_WORKER
 }
 
-/// Returns the worker entrypoint name for a terrain hook bit (`28..=30`), or `""` otherwise.
+/// Returns the worker entrypoint name for a terrain hook bit (`28..=30` or `56`), or `""` otherwise.
 pub fn terrain_worker_fn_name(bit: u32) -> str {
     match bit {
         28u32 => "on_chunk_noise_worker",
         29u32 => "on_chunk_surface_worker",
         30u32 => "on_chunk_carve_worker",
+        56u32 => "on_chunk_noise_biomes_worker",
         _ => "",
     }
 }

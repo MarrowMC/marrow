@@ -1270,7 +1270,7 @@ public final class HostCoreRuntime {
     public static final long QUERY_ABI_SCHEMA_HASH = 13L;
 
     /** Compiled ABI schema hash fingerprint verified against {@link HostAbi#ABI_SCHEMA_HASH}. */
-    public static final long COMPILED_ABI_SCHEMA_HASH = 0x85489C13272F9C82L;
+    public static final long COMPILED_ABI_SCHEMA_HASH = 0x115DB6A9205AF6A3L;
 
     /** Fixed 24-byte payload header length for {@link HostAbi#CMD_PORT_MIRROR_SYNC}. */
     public static final int CMD_PORT_MIRROR_HEADER_BYTES = 24;
@@ -8963,6 +8963,7 @@ public final class HostCoreRuntime {
                     && hookBit != HostAbi.HOOK_INIT
                     && hookBit != HostAbi.HOOK_RESIZE
                     && hookBit != HostAbi.HOOK_WORLD_SAVE
+                    && hookBit != HostAbi.HOOK_CHUNK_NOISE_BIOMES
                     && hookBit != HostAbi.HOOK_CHUNK_NOISE
                     && hookBit != HostAbi.HOOK_CHUNK_SURFACE
                     && hookBit != HostAbi.HOOK_CHUNK_CARVE
@@ -13528,6 +13529,16 @@ public final class HostCoreRuntime {
      */
     public int dispatchChunkDecorate(int dimId, int cx, int cz, int stage, boolean drainCommands) {
         return dispatchChunkStage(HostAbi.HOOK_CHUNK_DECORATE, "HOOK_CHUNK_DECORATE", dimId, cx, cz, stage, drainCommands);
+    }
+
+    /** Dispatches {@link HostAbi#HOOK_CHUNK_NOISE_BIOMES} (parallel when all subscribers opt in, else serialized). */
+    public int dispatchChunkNoiseBiomes(int dimId, int cx, int cz, boolean drainCommands) {
+        return dispatchChunkNoiseBiomes(dimId, cx, cz, 0L, drainCommands);
+    }
+
+    /** Dispatches {@link HostAbi#HOOK_CHUNK_NOISE_BIOMES} with the dimension seed for parallel terrain workers. */
+    public int dispatchChunkNoiseBiomes(int dimId, int cx, int cz, long seed, boolean drainCommands) {
+        return dispatchChunkStage(HostAbi.HOOK_CHUNK_NOISE_BIOMES, "HOOK_CHUNK_NOISE_BIOMES", dimId, cx, cz, WorldGenCodec.CHUNK_STAGE_NOISE_BIOMES, seed, true, drainCommands);
     }
 
     /** Dispatches {@link HostAbi#HOOK_CHUNK_NOISE} (parallel when all subscribers opt in, else serialized). */

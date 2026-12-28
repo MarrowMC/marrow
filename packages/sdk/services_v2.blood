@@ -10232,9 +10232,19 @@ pub shareable service WorldWrite {
     /// section, returning `false` with zero partial writes on failure. Primes heightmaps at most once at the end
     /// when `SEC_FLAG_PRIME_HEIGHTMAPS_NOW` is set on `chunk_flags` or any record. Server-only.
     fn write_chunk_sections_batch(dim: i32, cx: i32, cz: i32, chunk_flags: u32, payload: [u8]) -> bool
+    /// Atomically writes `1..=CHUNK_BIOME_BATCH_MAX_SECTIONS` (`256`) uniform and/or paletted `4x4x4`
+    /// quart-biome sections of a single chunk `(dim, cx, cz)` in one host FFM crossing during
+    /// `HOOK_CHUNK_NOISE_BIOMES`, `HOOK_CHUNK_NOISE`, `HOOK_CHUNK_SURFACE`, `HOOK_CHUNK_CARVE`,
+    /// `HOOK_CHUNK_DECORATE`, or `HOOK_CHUNK_GEN` (center `ProtoChunk` only during
+    /// `NOISE_BIOMES`/`NOISE`/`SURFACE`/`CARVE`). Build `payload` with `ChunkBiomeBatch`
+    /// (`section_count: u16, reserved: u16 = 0` followed by contiguous `sec_y: i32, palette_len: u8, flags: u8, reserved: u16`
+    /// records, up to `CHUNK_BIOME_BATCH_MAX_PAYLOAD_BYTES = 149_508` B; duplicate `sec_y`, zero biome hashes,
+    /// and trailing bytes are rejected). Validates every record and resolves every biome ID hash upfront before
+    /// mutating any section, returning `false` with zero partial writes on failure. Server-only.
+    fn write_chunk_biomes_batch(dim: i32, cx: i32, cz: i32, payload: [u8]) -> bool
     /// Batch-writes `4x4x4 = 64` quart biomes into one `LevelChunkSection` at `(dim, cx, sec_y, cz)`
-    /// during `HOOK_CHUNK_NOISE`, `HOOK_CHUNK_SURFACE`, `HOOK_CHUNK_CARVE`, `HOOK_CHUNK_DECORATE`, or
-    /// `HOOK_CHUNK_GEN` (center `ProtoChunk` only during `NOISE`/`SURFACE`/`CARVE`). `palette` holds
+    /// during `HOOK_CHUNK_NOISE_BIOMES`, `HOOK_CHUNK_NOISE`, `HOOK_CHUNK_SURFACE`, `HOOK_CHUNK_CARVE`,
+    /// `HOOK_CHUNK_DECORATE`, or `HOOK_CHUNK_GEN` (center `ProtoChunk` only during `NOISE_BIOMES`/`NOISE`/`SURFACE`/`CARVE`). `palette` holds
     /// up to `64` non-zero biome ID hashes (`std.hash.xxh64("ns:path", 0u64)`), resolved upfront so
     /// unknown or unbound biomes fail closed with no partial writes. `indices` must have exact length
     /// `64` in `qy * 16 + qz * 4 + qx` order (`CHUNK_BIOME_UNCHANGED = 0xFF` leaves that quart cell

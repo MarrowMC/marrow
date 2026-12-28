@@ -336,6 +336,7 @@ public final class SyncOpRegistryTest {
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_SET_STRUCTURE_EXCLUSIONS), "set_structure_exclusions routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_RESERVE_GENERATION_CELLS), "reserve_generation_cells routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH), "write_chunk_sections_batch routed to worldGen");
+        check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_WRITE_CHUNK_BIOMES_BATCH), "write_chunk_biomes_batch routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_RESERVED_GENERATION_CELLS), "reserved_generation_cells routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_WORLD_SPAWN), "world_spawn routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_SET_STRUCTURE_SPACING), "set_structure_spacing routed to worldGen");
@@ -705,6 +706,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_STRUCTURE_EXCLUSIONS"), "set_structure_exclusions must be mutating");
         check(mutatingOps.contains("SYNC_OP_RESERVE_GENERATION_CELLS"), "reserve_generation_cells must be mutating");
         check(mutatingOps.contains("SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH"), "write_chunk_sections_batch must be mutating");
+        check(mutatingOps.contains("SYNC_OP_WRITE_CHUNK_BIOMES_BATCH"), "write_chunk_biomes_batch must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_STRUCTURE_SALT"), "set_structure_salt must be mutating");
         check(mutatingOps.contains("SYNC_OP_WRITE_CHUNK_BIOMES"), "write_chunk_biomes must be mutating");
         check(mutatingOps.contains("HC_CHUNK_TICKET"), "chunk_ticket must be mutating");

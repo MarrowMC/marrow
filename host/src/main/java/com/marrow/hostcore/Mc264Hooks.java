@@ -2151,6 +2151,16 @@ public final class Mc264Hooks {
         )),
         Map.entry(CLS_CHUNK_STATUS_TASKS, List.of(
             Hook.redirectInvoke(
+                "generateNoiseBiomes",
+                "(Lnet/minecraft/world/level/chunk/status/WorldGenContext;Lnet/minecraft/world/level/chunk/status/ChunkStep;Lnet/minecraft/util/StaticCache2D;Lnet/minecraft/world/level/chunk/ChunkAccess;)Ljava/util/concurrent/CompletableFuture;",
+                InvokeMatch.first(
+                    CLS_CHUNK_GENERATOR,
+                    "createNoiseBiomes",
+                    "(Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/levelgen/blending/Blender;Lnet/minecraft/world/level/chunk/ProtoChunk;Lnet/minecraft/world/level/chunk/PalettedContainerFactory;)Ljava/util/concurrent/CompletableFuture;"),
+                STAGED_CHUNK_GEN, "onCreateNoiseBiomes",
+                "(Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/levelgen/blending/Blender;Lnet/minecraft/world/level/chunk/ProtoChunk;Lnet/minecraft/world/level/chunk/PalettedContainerFactory;Lnet/minecraft/world/level/chunk/status/WorldGenContext;)Ljava/util/concurrent/CompletableFuture;",
+                Arg.aload(0)),
+            Hook.redirectInvoke(
                 "buildTerrain",
                 "(Lnet/minecraft/world/level/chunk/status/WorldGenContext;Lnet/minecraft/world/level/chunk/status/ChunkStep;Lnet/minecraft/util/StaticCache2D;Lnet/minecraft/world/level/chunk/ChunkAccess;)Ljava/util/concurrent/CompletableFuture;",
                 InvokeMatch.first(

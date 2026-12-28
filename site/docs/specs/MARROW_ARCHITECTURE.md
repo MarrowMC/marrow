@@ -69,10 +69,10 @@ External `MarrowMC/*` mod repositories live outside this repo: `bloodstream`, `v
 
 `packages/core/wire/abi_schema.blood` is the single source of truth for the Java-to-Blood wire layout, checked with `marrow abi-gen --check`:
 - `wire.ABI_VERSION = 1`
-- `wire.ABI_SCHEMA_HASH = 0x85489C13272F9C82` (XXH64, verified against `HostAbi.ABI_SCHEMA_HASH` at startup via `QUERY_ABI_SCHEMA_HASH = 13`)
+- `wire.ABI_SCHEMA_HASH = 0x115DB6A9205AF6A3` (XXH64, verified against `HostAbi.ABI_SCHEMA_HASH` at startup via `QUERY_ABI_SCHEMA_HASH = 13`)
 - `wire.FRAME_MAGIC = 0x4D525731` (`"MRW1"`), `wire.HOST_FRAME_BYTES = 4096` (128-byte aligned, allocated off-heap via `Arena.global()`)
 - `wire.CHUNK_BUF_MAGIC = 0x4D43484B` (`"MCHK"`)
-- `HOOK_*`: 56 canonical hooks (bits `0..55`) in the 64-bit `active_hooks_mask` at `HostFrame` `0x010`. When a bit is `0`, Java skips the FFM crossing.
+- `HOOK_*`: 57 canonical hooks (bits `0..56`) in the 64-bit `active_hooks_mask` at `HostFrame` `0x010`. When a bit is `0`, Java skips the FFM crossing.
 - **5 disjoint `192 B` cache-line-padded SPSC rings** (`DualRingHeader`: `head` at `0`, `tail` at `64`, `cap` at `128`, `dropped` at `136`), anchored at `HostFrame` `0x3D0..0x3F0`: `clientEventRingAddr`, `serverEventRingAddr`, `clientCmdRingAddr`, `serverCmdRingAddr`, and `diagRingAddr`.
 - **Server commands of one hook are applied together:** the server command ring holds 8 MiB. The drain after a hook applies everything the hook issued, in order. Of the commands that other hooks issue meanwhile it applies up to 1,024, and the rest wait for the next drain. Block writes stop once about 4 MiB of commands wait. That is enough for one `fill_box` of 262,144 blocks, the most one call places. All mods share that room. For `set_block` and `fill_box`, what is over is neither sent nor shown by `WorldRead`, counts as dropped in `GET /state`, and the log names the mod, the call, and how many blocks were lost. `set_blocks` stops at the first entry that does not fit and returns the queued prefix count instead, without marking the rest as dropped or lost. A chunk that a command generates gets its `HOOK_CHUNK_GEN` after the drain, usually at the end of the tick. A server that stops goes on with waiting commands and the chunk hooks they cause, before players and chunks go and again after the last `HOOK_WORLD_SAVE`. Each time it starts no new round after 65,536 commands, and bounds the trailing deferred chunk-gen pass to 65,536 more. It drops the rest with a warning. Ctrl-C and `SIGTERM` stop a dedicated server or an open singleplayer world the same way: Marrow cleans up after Minecraft's own JVM shutdown hook, which stops and saves the server. A mod that never returns from its hook blocks the exit.
 - **17 exported C ABI entrypoints** (`packages/runtime/lib.blood` and `packages/runtime/moves.blood`): `marrow_abi_version`, `marrow_init`, `marrow_shutdown`, `marrow_dispatch`, `marrow_on_resize`, `marrow_poll_control`, `marrow_reload_mod`, `marrow_mmap_clot`, `marrow_query`, `marrow_set_config`, and the entity move world (`marrow_move_new`, `marrow_move_free`, `marrow_move_shape`, `marrow_move_section`, `marrow_move_block`, `marrow_move_drop`, `marrow_move`). (Internal runtime callbacks `mrt_svc_dispatch` and `mrt_vtp_mesh_worker` are also exported for `.bmod` vtables and worker threads.)
@@ -119,7 +119,7 @@ Every mod crosses two capability firewalls:
 
 ## 4. SDK v3 & Append-Only `.bmod` Vtable ABI v4
 
-`packages/sdk` (`namespace marrow`, `SDK_VERSION = 3`) exposes **17** capability-split, side-scoped services and **1014** opcodes generated from `packages/core/wire/sdk_schema.blood` into `packages/sdk/opcodes_gen.blood` (`SDK_SCHEMA_HASH = 0xBCE9976A8AE5A7A5`):
+`packages/sdk` (`namespace marrow`, `SDK_VERSION = 3`) exposes **17** capability-split, side-scoped services and **1015** opcodes generated from `packages/core/wire/sdk_schema.blood` into `packages/sdk/opcodes_gen.blood` (`SDK_SCHEMA_HASH = 0x518A3D684D6AA68D`):
 
 | ID | Service | Ops | Capability | Side |
 |---:|---|---:|---|---|
@@ -131,7 +131,7 @@ Every mod crosses two capability firewalls:
 | `5` | `Ui` | 180 | `.Hud` | Client |
 | `6` | `Gpu` | 125 | `.Render` | Client |
 | `7` | `WorldRead` | 250 | `.WorldRead` | Common |
-| `8` | `WorldWrite` | 261 | `.WorldWrite` | Server |
+| `8` | `WorldWrite` | 262 | `.WorldWrite` | Server |
 | `9` | `Save` | 6 | `.Save` (or `.WorldWrite`) | Common |
 | `10` | `Data` | 23 | `.WorldRead`, `.Assets`, `.Gen`, or `.Machine` | Common |
 | `11` | `InputWrite` | 22 | `.InputWrite` | Client |
