@@ -5230,6 +5230,162 @@ test "cmd_synth_mouse_routes_to_client_domain_ring" {
     }
 }
 
+test "issue_2162_entity_cmds_fail_closed_without_mutating_mirror_when_ring_full" {
+    provide { sys.SysC, RtC } {
+        ensure_slots()
+        let bh: u64 = bridge_handle()
+        let prev_b: HostBridge = rt_slot_take<HostBridge>(bh)
+        defer {
+            let _drop_b: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_slot_put<HostBridge>(bh, move prev_b)
+        }
+
+        // 64 B server ring holds one 52 B CMD_ENTITY_SPAWN (4 B prefix + 8 B header + 40 B payload),
+        // leaving 12 B (too small for 20 B despawn, 28 B dismount, 52 B spawn, or 60 B set_pose).
+        let sc: u64 = lt_alloc_ring(64u64)
+        let dg: u64 = lt_alloc_ring(1024u64)
+        defer RtC.mrt_free(sc)
+        defer RtC.mrt_free(dg)
+
+        let live_mob_id: u64 = 0x0000_0001_0000_0055u64
+        let alias_mob: ai.EntityId = ai.EntityId.from_parts(900u32, RT_TRANSIENT_ENTITY_GEN)
+        let veh_id: u64 = 0x0000_0001_0000_0060u64
+        let rider_id: u64 = 0x0000_0001_0000_0061u64
+
+        let nb: HostBridge = HostBridge.new()
+        nb.is_headless_sim = false
+        nb.is_server_hook = true
+        nb.ring_routes.is_dual = true
+        nb.ring_routes.server_cmd = sc
+        nb.diag_ring_addr = dg
+        let start_next_id: u32 = nb.next_pending_entity_id
+        let mob0: world_mirror.MirroredEntity = world_mirror.mirrored_entity_box(
+            live_mob_id, 0x7777u64, 0i32, 10.0f64, 64.0f64, -4.0f64, 0.4f64, 1.8f64, 20.0f32,
+        )
+        assert world_mirror.upsert_entity(mut nb.world_mirror.entities, mob0)
+        assert world_mirror.set_entity_alias(mut nb.world_mirror.entities, alias_mob.bits, live_mob_id)
+        assert world_mirror.set_passenger_link(mut nb.world_mirror.entities, veh_id, rider_id)
+        let .Some(before_mob) = world_mirror.get_entity(nb.world_mirror.entities, live_mob_id) else {
+            assert false
+            return
+        }
+        rt_slot_put<HostBridge>(bh, move nb)
+
+        let pos: marrow.Vec3d = marrow.Vec3d { x: 2.0f64, y: 65.0f64, z: 3.0f64 }
+        let spawned_a: ai.EntityId = ai.ENTITY_NULL
+        provide { RuntimeWorldWrite(bh) } {
+            // 1. First spawn (52 B) succeeds and fills 52/64 B.
+            spawned_a = marrow.WorldWrite.spawn_entity(0u32, 0i32, pos, 0.4f32, 1.0f32, 10.0f32)
+            assert !ai.EntityId.is_null(spawned_a)
+
+            // 2. Despawn of transient spawn and of aliased mirrored mob both fail closed.
+            assert !marrow.WorldWrite.entity_despawn(spawned_a)
+            assert !marrow.WorldWrite.entity_despawn(alias_mob)
+
+            // 3. Second spawn fails closed with ENTITY_NULL.
+            let spawned_b: ai.EntityId = marrow.WorldWrite.spawn_entity(0u32, 0i32, pos, 0.4f32, 1.0f32, 10.0f32)
+            assert ai.EntityId.is_null(spawned_b)
+
+            // 4. entity_set_pose and entity_dismount fail closed on the full ring.
+            assert !marrow.WorldWrite.entity_set_pose(ai.EntityId { bits: live_mob_id }, 99.0f64, 80.0f64, 42.0f64, 90.0f32, -15.0f32)
+            assert !marrow.WorldWrite.entity_dismount(ai.EntityId { bits: rider_id })
+        }
+
+        // Verify zero mirror, alias, passenger-link, or transient-ID drift after all 5 drops.
+        let b_chk: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert b_chk.next_pending_entity_id == start_next_id + 1u32
+        assert world_mirror.entity_count(b_chk.world_mirror.entities) == 1u64
+        assert world_mirror.entity_alias_count(b_chk.world_mirror.entities) == 1u64
+        assert rtw_resolve_entity_id(b_chk, alias_mob.bits) == live_mob_id
+        assert world_mirror.has_passenger_link(b_chk.world_mirror.entities, rider_id)
+        let .Some(after_mob) = world_mirror.get_entity(b_chk.world_mirror.entities, live_mob_id) else {
+            assert false
+            return
+        }
+        assert after_mob.x == before_mob.x && after_mob.y == before_mob.y && after_mob.z == before_mob.z
+        assert after_mob.yaw == before_mob.yaw && after_mob.pitch == before_mob.pitch
+        assert after_mob.bb_min_x == before_mob.bb_min_x && after_mob.bb_max_x == before_mob.bb_max_x
+        assert after_mob.bb_min_y == before_mob.bb_min_y && after_mob.bb_max_y == before_mob.bb_max_y
+        assert after_mob.bb_min_z == before_mob.bb_min_z && after_mob.bb_max_z == before_mob.bb_max_z
+        rt_slot_put<HostBridge>(bh, move b_chk)
+        assert dual_ring_dropped(sc) == 5u64
+
+        // 5. Drain the queued spawn and verify retries succeed.
+        let popped: [u8; 64] = [0u8; 64]
+        let .Some((op0, _fl0, plen0)) = dual_ring_cmd_pop(sc, mut popped) else { assert false; return }
+        assert op0 == wire.CMD_ENTITY_SPAWN && plen0 == 40u32
+        assert dual_ring_peek_len(sc) == DUAL_RING_EMPTY
+
+        provide { RuntimeWorldWrite(bh) } {
+            let retried_spawn: ai.EntityId = marrow.WorldWrite.spawn_entity(0u32, 0i32, pos, 0.4f32, 1.0f32, 10.0f32)
+            assert !ai.EntityId.is_null(retried_spawn)
+        }
+        let .Some((op1, _fl1, plen1)) = dual_ring_cmd_pop(sc, mut popped) else { assert false; return }
+        assert op1 == wire.CMD_ENTITY_SPAWN && plen1 == 40u32
+
+        provide { RuntimeWorldWrite(bh) } {
+            assert marrow.WorldWrite.entity_dismount(ai.EntityId { bits: rider_id })
+        }
+        let .Some((op2, _fl2, plen2)) = dual_ring_cmd_pop(sc, mut popped) else { assert false; return }
+        assert op2 == wire.CMD_ENTITY_SYNC && plen2 == 16u32
+
+        // Use a fresh empty 64 B ring for the 60 B entity_set_pose record (4 + 8 + 48 = 60 B),
+        // then drain and retry entity_despawn (20 B).
+        let sc2: u64 = lt_alloc_ring(64u64)
+        defer RtC.mrt_free(sc2)
+        let b_sw: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert !world_mirror.has_passenger_link(b_sw.world_mirror.entities, rider_id)
+        b_sw.ring_routes.server_cmd = sc2
+        rt_slot_put<HostBridge>(bh, move b_sw)
+
+        provide { RuntimeWorldWrite(bh) } {
+            assert marrow.WorldWrite.entity_set_pose(ai.EntityId { bits: live_mob_id }, 20.0f64, 70.0f64, 6.0f64, 45.0f32, -10.0f32)
+        }
+        let .Some((op3, _fl3, plen3)) = dual_ring_cmd_pop(sc2, mut popped) else { assert false; return }
+        assert op3 == wire.CMD_ENTITY_SYNC && plen3 == 48u32
+        let b_pose: HostBridge = rt_slot_take<HostBridge>(bh)
+        let .Some(moved_mob) = world_mirror.get_entity(b_pose.world_mirror.entities, live_mob_id) else {
+            assert false
+            return
+        }
+        assert moved_mob.x == 20.0f64 && moved_mob.y == 70.0f64 && moved_mob.z == 6.0f64
+        assert moved_mob.yaw == 45.0f32 && moved_mob.pitch == -10.0f32
+        assert moved_mob.bb_min_x == before_mob.bb_min_x + 10.0f64
+        assert moved_mob.bb_max_y == before_mob.bb_max_y + 6.0f64
+        rt_slot_put<HostBridge>(bh, move b_pose)
+
+        provide { RuntimeWorldWrite(bh) } {
+            assert marrow.WorldWrite.entity_despawn(alias_mob)
+        }
+        let .Some((op4, _fl4, plen4)) = dual_ring_cmd_pop(sc2, mut popped) else { assert false; return }
+        assert op4 == wire.CMD_ENTITY_DESPAWN && plen4 == 8u32
+        let b_end: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert world_mirror.get_entity(b_end.world_mirror.entities, live_mob_id).is_none()
+        assert world_mirror.entity_alias_count(b_end.world_mirror.entities) == 0u64
+        rt_slot_put<HostBridge>(bh, move b_end)
+
+        // 6. Headless sim with a too-small bound ring must not leave a ghost entity on spawn,
+        //    and must keep a live sim entity intact when despawn cannot fit.
+        let sc_tiny: u64 = lt_alloc_ring(16u64)
+        defer RtC.mrt_free(sc_tiny)
+        let b_sim: HostBridge = HostBridge.new()
+        b_sim.is_headless_sim = true
+        let sim_eid: ai.EntityId = ai.EntityWorld.spawn(mut b_sim.sim.entities, 0u32, 0i32, 0.0f64, 64.0f64, 0.0f64, 0.4f32, 1.0f32, 10.0f32)
+        b_sim.ring_routes.is_dual = true
+        b_sim.ring_routes.server_cmd = sc_tiny
+        let _old: HostBridge = rt_slot_take<HostBridge>(bh)
+        rt_slot_put<HostBridge>(bh, move b_sim)
+        provide { RuntimeWorldWrite(bh) } {
+            assert ai.EntityId.is_null(marrow.WorldWrite.spawn_entity(0u32, 0i32, pos, 0.4f32, 1.0f32, 10.0f32))
+            assert !marrow.WorldWrite.entity_despawn(sim_eid)
+        }
+        let b_sim_chk: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert ai.EntityWorld.is_alive(b_sim_chk.sim.entities, sim_eid)
+        assert ai.EntityWorld.count(b_sim_chk.sim.entities) == 1u32
+        rt_slot_put<HostBridge>(bh, move b_sim_chk)
+    }
+}
+
 test "drop_item_returns_null_without_recording_when_cmd_ring_full" {
     provide { sys.SysC, RtC } {
         ensure_slots()

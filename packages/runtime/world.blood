@@ -4406,12 +4406,18 @@ priv fn rtw_spawn_entity(
         rt_sim_sink_note_suppressed(b.sim_sink_handle)
         return ai.ENTITY_NULL
     }
-    let eid: ai.EntityId = if rt_bridge_uses_live_world(b) {
-        rt_next_transient_entity_id(mut b)
+    let has_ring: bool = rt_bridge_has_cmd_ring(b)
+    if has_ring && !rt_bridge_cmd_has_space(b, wire.CMD_ENTITY_SPAWN, 40u64) {
+        return ai.ENTITY_NULL
+    }
+    let live: bool = rt_bridge_uses_live_world(b)
+    let eid: ai.EntityId = if live {
+        let pending_idx: u32 = if b.next_pending_entity_id == 0u32 { 1u32 } else { b.next_pending_entity_id }
+        ai.EntityId.from_parts(pending_idx, RT_TRANSIENT_ENTITY_GEN)
     } else {
         ai.EntityWorld.spawn(mut b.sim.entities, def_id, dim, pos.x, pos.y, pos.z, half_w, height, max_hp)
     }
-    if rt_bridge_has_cmd_ring(b) {
+    if has_ring {
         let payload: [u8; 40] = [0u8; 40]
         let wire_def_id: u32 = if def_id < 0xFFFF_FFFFu32 { def_id + 1u32 } else { 0u32 }
         wire.put_u32_le(mut payload, 0u64, wire_def_id)
@@ -4420,7 +4426,15 @@ priv fn rtw_spawn_entity(
         wire.put_u64_le(mut payload, 16u64, pos.y.to_bits())
         wire.put_u64_le(mut payload, 24u64, pos.z.to_bits())
         wire.put_u64_le(mut payload, 32u64, eid.bits)
-        let _ok: bool = rt_bridge_cmd_push(b, wire.CMD_ENTITY_SPAWN, 0u16, payload)
+        if !rt_bridge_cmd_push(b, wire.CMD_ENTITY_SPAWN, 0u16, payload) {
+            if !live {
+                let _rm: bool = ai.EntityWorld.despawn(mut b.sim.entities, eid)
+            }
+            return ai.ENTITY_NULL
+        }
+    }
+    if live {
+        let _committed: ai.EntityId = rt_next_transient_entity_id(mut b)
     }
     eid
 }
@@ -5549,14 +5563,11 @@ priv layer RuntimeWorld(h: u64): RtWorld needs { sys.SysC } {
             rt_sim_sink_note_suppressed(b_sl35[0u64].sim_sink_handle)
             return false
         }
-        let ok: bool = if rt_bridge_uses_live_world(b_sl35[0u64]) {
+        if rt_bridge_uses_live_world(b_sl35[0u64]) {
             let _synced_em: u32 = rt_sync_entity_mirror_from_bridge(mut b_sl35[0u64])
             let is_transient: bool = rtw_is_transient_entity_id(id.bits)
             let eid: u64 = rtw_resolve_entity_id(b_sl35[0u64], id.bits)
-            let removed: bool = world_mirror.remove_entity(mut b_sl35[0u64].world_mirror.entities, eid)
-            if is_transient {
-                let _ra: bool = world_mirror.remove_entity_alias(mut b_sl35[0u64].world_mirror.entities, id.bits)
-            }
+            let in_mirror: bool = world_mirror.get_entity(b_sl35[0u64].world_mirror.entities, eid).is_some()
             let is_active_xp_orb: bool = if b_sl35[0u64].is_server_hook && id.bits != 0u64 {
                 if b_sl35[0u64].current_xp_orb_event is .Some(xev) {
                     id.bits == xev.orb_id.bits || id.bits == xev.other_orb_id.bits
@@ -5566,40 +5577,59 @@ priv layer RuntimeWorld(h: u64): RtWorld needs { sys.SysC } {
             } else {
                 false
             }
-            removed || is_transient || is_active_xp_orb
-        } else {
-            let resolved: ai.EntityId = marrow.sim_resolve_entity_locked(b_sl35[0u64].sim, id)
-            let rm: bool = ai.EntityWorld.despawn(mut b_sl35[0u64].sim.entities, resolved)
-            if rm {
-                marrow.sim_remove_ride_links_for_locked(mut b_sl35[0u64].sim, resolved)
-                marrow.sim_remove_entity_extras_locked(mut b_sl35[0u64].sim, resolved)
-                let _ = b_sl35[0u64].sim.ei.eye_heights.remove(resolved.bits)
-                let _ = b_sl35[0u64].sim.ei.owners.remove(resolved.bits)
-                let _ = b_sl35[0u64].sim.ei.owner_uuids.remove(resolved.bits)
-                let _ = b_sl35[0u64].sim.ei.placements.remove(resolved.bits)
-                let _ = b_sl35[0u64].sim.ei.prev_placements.remove(resolved.bits)
-                let _ = b_sl35[0u64].sim.ei.block_states.remove(resolved.bits)
-                let _ = b_sl35[0u64].sim.ei.villager_info.remove(resolved.bits)
-                let _ = b_sl35[0u64].sim.ei.villager_restock.remove(resolved.bits)
-                let _ = b_sl35[0u64].sim.ei.zombie_villager_conversion.remove(resolved.bits)
-                let _ = b_sl35[0u64].sim.ei.pose_info.remove(resolved.bits)
-                let _ = b_sl35[0u64].sim.ei.copper_golem_state.remove(resolved.bits)
-                let _ = b_sl35[0u64].sim.ei.mannequin_descriptions.remove(resolved.bits)
-                let _ = b_sl35[0u64].sim.ei.arrow_colors.remove(resolved.bits)
-                let _ = b_sl35[0u64].sim.port_be.entity_loot_tables.remove(resolved.bits)
-                let _ = b_sl35[0u64].sim.port_be.entity_pending_loot.remove(resolved.bits)
-                let _ = b_sl35[0u64].sim.ei.effects.remove(resolved.bits)
-                let _ = b_sl35[0u64].sim.ei.effects_ex.remove(resolved.bits)
-                let _ = b_sl35[0u64].sim.ei.drop_timers.remove(resolved.bits)
+            if !in_mirror && !is_transient && !is_active_xp_orb {
+                return false
             }
-            rm
+            if rt_bridge_has_cmd_ring(b_sl35[0u64]) {
+                let payload: [u8; 8] = [0u8; 8]
+                wire.put_u64_le(mut payload, 0u64, id.bits)
+                if !rt_bridge_cmd_push(b_sl35[0u64], wire.CMD_ENTITY_DESPAWN, 0u16, payload) {
+                    return false
+                }
+            }
+            if in_mirror {
+                let _rm: bool = world_mirror.remove_entity(mut b_sl35[0u64].world_mirror.entities, eid)
+            }
+            if is_transient {
+                let _ra: bool = world_mirror.remove_entity_alias(mut b_sl35[0u64].world_mirror.entities, id.bits)
+            }
+            return true
         }
-        if ok && rt_bridge_has_cmd_ring(b_sl35[0u64]) {
+        let resolved: ai.EntityId = marrow.sim_resolve_entity_locked(b_sl35[0u64].sim, id)
+        if !ai.EntityWorld.is_alive(b_sl35[0u64].sim.entities, resolved) {
+            return false
+        }
+        if rt_bridge_has_cmd_ring(b_sl35[0u64]) {
             let payload: [u8; 8] = [0u8; 8]
             wire.put_u64_le(mut payload, 0u64, id.bits)
-            let _ok: bool = rt_bridge_cmd_push(b_sl35[0u64], wire.CMD_ENTITY_DESPAWN, 0u16, payload)
+            if !rt_bridge_cmd_push(b_sl35[0u64], wire.CMD_ENTITY_DESPAWN, 0u16, payload) {
+                return false
+            }
         }
-        ok
+        let rm: bool = ai.EntityWorld.despawn(mut b_sl35[0u64].sim.entities, resolved)
+        if rm {
+            marrow.sim_remove_ride_links_for_locked(mut b_sl35[0u64].sim, resolved)
+            marrow.sim_remove_entity_extras_locked(mut b_sl35[0u64].sim, resolved)
+            let _ = b_sl35[0u64].sim.ei.eye_heights.remove(resolved.bits)
+            let _ = b_sl35[0u64].sim.ei.owners.remove(resolved.bits)
+            let _ = b_sl35[0u64].sim.ei.owner_uuids.remove(resolved.bits)
+            let _ = b_sl35[0u64].sim.ei.placements.remove(resolved.bits)
+            let _ = b_sl35[0u64].sim.ei.prev_placements.remove(resolved.bits)
+            let _ = b_sl35[0u64].sim.ei.block_states.remove(resolved.bits)
+            let _ = b_sl35[0u64].sim.ei.villager_info.remove(resolved.bits)
+            let _ = b_sl35[0u64].sim.ei.villager_restock.remove(resolved.bits)
+            let _ = b_sl35[0u64].sim.ei.zombie_villager_conversion.remove(resolved.bits)
+            let _ = b_sl35[0u64].sim.ei.pose_info.remove(resolved.bits)
+            let _ = b_sl35[0u64].sim.ei.copper_golem_state.remove(resolved.bits)
+            let _ = b_sl35[0u64].sim.ei.mannequin_descriptions.remove(resolved.bits)
+            let _ = b_sl35[0u64].sim.ei.arrow_colors.remove(resolved.bits)
+            let _ = b_sl35[0u64].sim.port_be.entity_loot_tables.remove(resolved.bits)
+            let _ = b_sl35[0u64].sim.port_be.entity_pending_loot.remove(resolved.bits)
+            let _ = b_sl35[0u64].sim.ei.effects.remove(resolved.bits)
+            let _ = b_sl35[0u64].sim.ei.effects_ex.remove(resolved.bits)
+            let _ = b_sl35[0u64].sim.ei.drop_timers.remove(resolved.bits)
+        }
+        rm
     }
     fn entity_query_box(dim: i32, min_p: marrow.Vec3d, max_p: marrow.Vec3d, mut out: [ai.EntityId]) -> u32 {
         let b_bx36: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
@@ -8661,13 +8691,9 @@ priv fn rtw_entity_dismount(mut b: HostBridge, rider: ai.EntityId) -> bool needs
     if rt_bridge_uses_live_world(b) {
         let _synced_em: u32 = rt_sync_entity_mirror_from_bridge(mut b)
         let r_norm: u64 = rtw_normalize_live_entity_id(rtw_resolve_entity_id(b, rider.bits))
-        let rm_raw: bool = world_mirror.remove_passenger_link(mut b.world_mirror.entities, rider.bits)
-        let rm_norm: bool = if r_norm != rider.bits {
-            world_mirror.remove_passenger_link(mut b.world_mirror.entities, r_norm)
-        } else {
-            false
-        }
-        if b.entity_mirror_ring_addr != 0u64 && !rm_raw && !rm_norm {
+        let has_raw: bool = world_mirror.has_passenger_link(b.world_mirror.entities, rider.bits)
+        let has_norm: bool = r_norm != rider.bits && world_mirror.has_passenger_link(b.world_mirror.entities, r_norm)
+        if b.entity_mirror_ring_addr != 0u64 && !has_raw && !has_norm {
             return false
         }
         if rt_bridge_has_cmd_ring(b) {
@@ -8679,6 +8705,12 @@ priv fn rtw_entity_dismount(mut b: HostBridge, rider: ai.EntityId) -> bool needs
             if !rt_bridge_cmd_push(b, wire.CMD_ENTITY_SYNC, 0u16, payload) {
                 return false
             }
+        }
+        if has_raw {
+            let _rm_raw: bool = world_mirror.remove_passenger_link(mut b.world_mirror.entities, rider.bits)
+        }
+        if has_norm {
+            let _rm_norm: bool = world_mirror.remove_passenger_link(mut b.world_mirror.entities, r_norm)
         }
         if b.local_player_entity_id != 0u64 && r_norm == b.local_player_entity_id {
             world_mirror.clear_own_vehicle(mut b.world_mirror.entities)
@@ -8716,9 +8748,9 @@ priv fn rtw_entity_set_pose(
         let _synced_em: u32 = rt_sync_entity_mirror_from_bridge(mut b)
         let is_transient: bool = rtw_is_transient_entity_id(entity.bits)
         let eid: u64 = rtw_resolve_entity_id(b, entity.bits)
-        let updated: bool = world_mirror.set_entity_pose(mut b.world_mirror.entities, eid, x, y, z, yaw, pitch)
+        let in_mirror: bool = world_mirror.get_entity(b.world_mirror.entities, eid).is_some()
         let is_player: bool = world_mirror.get_player(b.world_mirror.players, eid).is_some()
-        if !updated && !is_transient && !is_player {
+        if !in_mirror && !is_transient && !is_player {
             return false
         }
         if rt_bridge_has_cmd_ring(b) {
@@ -8735,6 +8767,9 @@ priv fn rtw_entity_set_pose(
             if !rt_bridge_cmd_push(b, wire.CMD_ENTITY_SYNC, 0u16, payload) {
                 return false
             }
+        }
+        if in_mirror {
+            let _u: bool = world_mirror.set_entity_pose(mut b.world_mirror.entities, eid, x, y, z, yaw, pitch)
         }
         return true
     }

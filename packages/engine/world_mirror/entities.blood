@@ -890,6 +890,20 @@ pub fn set_passenger_link(mut em: EntityMirror, vehicle_id: u64, passenger_id: u
     true
 }
 
+/// Returns `true` when `passenger_id` currently has a mirrored passenger link.
+@budget(max_heap_allocs: 0)
+pub fn has_passenger_link(em: EntityMirror, passenger_id: u64) -> bool {
+    let i: u64 = 0u64
+    let n: u64 = em.passenger_links.len()
+    while i < n {
+        if em.passenger_links[i].passenger_id == passenger_id {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
 /// Removes the active vehicle link for `passenger_id`, preserving passenger order.
 /// Returns `true` if `passenger_id` was riding a vehicle.
 @budget(max_heap_allocs: 0)
