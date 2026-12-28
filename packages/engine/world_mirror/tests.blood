@@ -7001,3 +7001,129 @@ test "issue 2115 entity_raycast spatial fast path matches dense oracle and stays
     i2115_assert_eq_oracle(em, DIM_OVERWORLD, 1.0f64, 2.5f64, 8.0f64, 1.0f64, 0.0f64, 0.0f64, std.f64.NAN, 0u64)
     i2115_assert_eq_oracle(em, DIM_OVERWORLD, 1.0f64, 2.5f64, 8.0f64, 1.0f64, 0.0f64, 0.0f64, std.f64.INFINITY, 0u64)
 }
+
+priv fn i2165_ensure_section(mut cm: ChunkMirror, x: i32, y: i32, z: i32) {
+    let sx: i32 = coord_to_section(x)
+    let sy: i32 = coord_to_section(y)
+    let sz: i32 = coord_to_section(z)
+    if chunk_find_slot(cm, DIM_OVERWORLD, sx, sy, sz) == WM_NONE_U32 {
+        load_air(mut cm, DIM_OVERWORLD, sx, sy, sz)
+    }
+}
+
+priv fn i2165_assert_hit(h_opt: Option<WorldHit>, wx: i32, wy: i32, wz: i32, wf: u8, wt: f64) {
+    let .Some(h) = h_opt else { assert false; return }
+    assert h.x == wx && h.y == wy && h.z == wz
+    assert h.face == wf
+    assert approx_eq(h.hit_t, wt, 1.0e-12f64)
+}
+
+priv fn i2165_check_axis_reflection(base: i32, axis: u64) {
+    let wm: WorldMirror = WorldMirror.with_section_capacity(8u64)
+    let c1: [i32; 3] = [4i32, 4i32, 4i32]
+    let c4: [i32; 3] = [4i32, 4i32, 4i32]
+    let c7: [i32; 3] = [4i32, 4i32, 4i32]
+    c1[axis] = base + 1i32
+    c4[axis] = base + 4i32
+    c7[axis] = base + 7i32
+    i2165_ensure_section(mut wm.chunks, c1[0], c1[1], c1[2])
+    i2165_ensure_section(mut wm.chunks, c4[0], c4[1], c4[2])
+    i2165_ensure_section(mut wm.chunks, c7[0], c7[1], c7[2])
+    assert set_block(mut wm.chunks, DIM_OVERWORLD, c1[0], c1[1], c1[2], 1u32)
+    assert set_block(mut wm.chunks, DIM_OVERWORLD, c4[0], c4[1], c4[2], 1u32)
+    assert set_block(mut wm.chunks, DIM_OVERWORLD, c7[0], c7[1], c7[2], 1u32)
+
+    let pos_face: u8 = if axis == 0u64 { FACE_WEST } else if axis == 1u64 { FACE_DOWN } else { FACE_NORTH }
+    let neg_face: u8 = if axis == 0u64 { FACE_EAST } else if axis == 1u64 { FACE_UP } else { FACE_SOUTH }
+
+    // Reflect from negative face of c4 (coord = base + 4.0) toward -axis -> must hit c1 at t = 2.0.
+    let o_neg: [f64; 3] = [4.5f64, 4.5f64, 4.5f64]
+    o_neg[axis] = (base + 4i32).to_f64()
+    let d_neg: [f64; 3] = [0.0f64, 0.0f64, 0.0f64]
+    d_neg[axis] = -1.0f64
+
+    // Reflect from positive face of c4 (coord = base + 5.0) toward +axis -> must hit c7 at t = 2.0.
+    let o_pos: [f64; 3] = [4.5f64, 4.5f64, 4.5f64]
+    o_pos[axis] = (base + 5i32).to_f64()
+    let d_pos: [f64; 3] = [0.0f64, 0.0f64, 0.0f64]
+    d_pos[axis] = 1.0f64
+
+    // 1. raycast_chunks_with_boxes (no facts)
+    i2165_assert_hit(raycast(wm, DIM_OVERWORLD, o_neg[0], o_neg[1], o_neg[2], d_neg[0], d_neg[1], d_neg[2], 4.0f64, false), c1[0], c1[1], c1[2], neg_face, 2.0f64)
+    i2165_assert_hit(raycast(wm, DIM_OVERWORLD, o_pos[0], o_pos[1], o_pos[2], d_pos[0], d_pos[1], d_pos[2], 4.0f64, false), c7[0], c7[1], c7[2], pos_face, 2.0f64)
+    // Entering c4 from exact negative face toward +axis still hits c4 at t = 0.
+    i2165_assert_hit(raycast(wm, DIM_OVERWORLD, o_neg[0], o_neg[1], o_neg[2], d_pos[0], d_pos[1], d_pos[2], 4.0f64, false), c4[0], c4[1], c4[2], pos_face, 0.0f64)
+
+    // 2. raycast_with_fn (both SUB_BOX_FULL_CUBE and explicit [0,1]^3)
+    i2165_assert_hit(raycast_with_fn(wm, DIM_OVERWORLD, o_neg[0], o_neg[1], o_neg[2], d_neg[0], d_neg[1], d_neg[2], 4.0f64, false, i2111_full_cube_cb), c1[0], c1[1], c1[2], neg_face, 2.0f64)
+    i2165_assert_hit(raycast_with_fn(wm, DIM_OVERWORLD, o_neg[0], o_neg[1], o_neg[2], d_neg[0], d_neg[1], d_neg[2], 4.0f64, false, i2111_unit_box_cb), c1[0], c1[1], c1[2], neg_face, 2.0f64)
+    i2165_assert_hit(raycast_with_fn(wm, DIM_OVERWORLD, o_pos[0], o_pos[1], o_pos[2], d_pos[0], d_pos[1], d_pos[2], 4.0f64, false, i2111_unit_box_cb), c7[0], c7[1], c7[2], pos_face, 2.0f64)
+
+    // 3. raycast_chunks_with_facts (raycast_shapes, known stone state 1)
+    assert apply_block_facts_mbf1(mut wm, test_build_sample_mbf1())
+    let o_in: [f64; 3] = [4.5f64, 4.5f64, 4.5f64]
+    o_in[axis] = (base + 3i32).to_f64()
+    let .Some(first) = raycast_shapes(wm, DIM_OVERWORLD, o_in[0], o_in[1], o_in[2], d_pos[0], d_pos[1], d_pos[2], 4.0f64, RAYCAST_COLLISION) else {
+        assert false; return
+    }
+    i2165_assert_hit(.Some(first), c4[0], c4[1], c4[2], pos_face, 1.0f64)
+    i2165_assert_hit(raycast_shapes(wm, DIM_OVERWORLD, first.hit_x, first.hit_y, first.hit_z, d_neg[0], d_neg[1], d_neg[2], 4.0f64, RAYCAST_COLLISION), c1[0], c1[1], c1[2], neg_face, 2.0f64)
+    i2165_assert_hit(raycast_shapes(wm, DIM_OVERWORLD, o_pos[0], o_pos[1], o_pos[2], d_pos[0], d_pos[1], d_pos[2], 4.0f64, RAYCAST_COLLISION), c7[0], c7[1], c7[2], pos_face, 2.0f64)
+    i2165_assert_hit(raycast_shapes(wm, DIM_OVERWORLD, o_neg[0], o_neg[1], o_neg[2], d_pos[0], d_pos[1], d_pos[2], 4.0f64, RAYCAST_COLLISION), c4[0], c4[1], c4[2], pos_face, 0.0f64)
+}
+
+test "issue_2165_reflected_rays_do_not_self_hit_on_exit_faces" {
+    // All 3 axes, both signs, across origin, negative, and +/-29,990,000 coordinates.
+    for base in [0i32, -8i32, 29_990_000i32, -29_990_000i32] {
+        for axis in 0u64..3u64 {
+            i2165_check_axis_reflection(base, axis)
+        }
+    }
+
+    // Adjacent solid blocks (3,4,4) and (4,4,4): starting at x = 4.0 going -X enters (3,4,4) on FACE_EAST at t = 0.
+    let wm: WorldMirror = WorldMirror.with_section_capacity(4u64)
+    load_air(mut wm.chunks, DIM_OVERWORLD, 0i32, 0i32, 0i32)
+    assert set_block(mut wm.chunks, DIM_OVERWORLD, 3i32, 4i32, 4i32, 1u32)
+    assert set_block(mut wm.chunks, DIM_OVERWORLD, 4i32, 4i32, 4i32, 1u32)
+    i2165_assert_hit(raycast(wm, DIM_OVERWORLD, 4.0f64, 4.5f64, 4.5f64, -1.0f64, 0.0f64, 0.0f64, 4.0f64, false), 3i32, 4i32, 4i32, FACE_EAST, 0.0f64)
+    i2165_assert_hit(raycast(wm, DIM_OVERWORLD, 4.0f64, 4.5f64, 4.5f64, 1.0f64, 0.0f64, 0.0f64, 4.0f64, false), 4i32, 4i32, 4i32, FACE_WEST, 0.0f64)
+    // max_dist == 0.0: entering (3,4,4) hits at t = 0; leaving isolated (4,4,4) misses.
+    i2165_assert_hit(raycast(wm, DIM_OVERWORLD, 4.0f64, 4.5f64, 4.5f64, -1.0f64, 0.0f64, 0.0f64, 0.0f64, false), 3i32, 4i32, 4i32, FACE_EAST, 0.0f64)
+    assert set_block(mut wm.chunks, DIM_OVERWORLD, 3i32, 4i32, 4i32, 0u32)
+    assert raycast(wm, DIM_OVERWORLD, 4.0f64, 4.5f64, 4.5f64, -1.0f64, 0.0f64, 0.0f64, 0.0f64, false) is .None
+
+    // Diagonal rays starting on an integer corner (4.0, 4.0, 4.5) leaving (4, 4, 4).
+    assert raycast(wm, DIM_OVERWORLD, 4.0f64, 4.0f64, 4.5f64, -1.0f64, -1.0f64, 0.0f64, 4.0f64, false) is .None
+    assert raycast(wm, DIM_OVERWORLD, 4.0f64, 4.0f64, 4.5f64, -1.0f64, 1.0f64, 0.0f64, 4.0f64, false) is .None
+
+    // Sub-voxel slabs and fence post: reflecting off an interior exit face does not self-hit.
+    // State 10 = bottom slab [0, 0.5], state 11 = top slab [0.5, 1.0], state 12 = fence post [0.375, 0.625].
+    let boxes: [StateSubBox; 3] = [
+        StateSubBox { state_id: 10u32, bounds: sub_box(0.0f64, 0.0f64, 0.0f64, 1.0f64, 0.5f64, 1.0f64) },
+        StateSubBox { state_id: 11u32, bounds: sub_box(0.0f64, 0.5f64, 0.0f64, 1.0f64, 1.0f64, 1.0f64) },
+        StateSubBox { state_id: 12u32, bounds: sub_box(0.375f64, 0.0f64, 0.375f64, 0.625f64, 1.0f64, 0.625f64) },
+    ]
+    assert set_block(mut wm.chunks, DIM_OVERWORLD, 4i32, 4i32, 4i32, 10u32)
+    assert set_block(mut wm.chunks, DIM_OVERWORLD, 4i32, 7i32, 4i32, 1u32)
+    assert set_block(mut wm.chunks, DIM_OVERWORLD, 4i32, 1i32, 4i32, 1u32)
+    // Bottom slab at y = [4.0, 4.5]: leave +Y from 4.5 -> hits (4,7,4) at t = 2.5; enter -Y -> hits (4,4,4) at t = 0.
+    i2165_assert_hit(raycast_with_boxes(wm, DIM_OVERWORLD, 4.5f64, 4.5f64, 4.5f64, 0.0f64, 1.0f64, 0.0f64, 4.0f64, false, boxes), 4i32, 7i32, 4i32, FACE_DOWN, 2.5f64)
+    i2165_assert_hit(raycast_with_boxes(wm, DIM_OVERWORLD, 4.5f64, 4.5f64, 4.5f64, 0.0f64, -1.0f64, 0.0f64, 4.0f64, false, boxes), 4i32, 4i32, 4i32, FACE_UP, 0.0f64)
+    // Top slab at y = [4.5, 5.0]: leave -Y from 4.5 -> hits (4,1,4) at t = 2.5; enter +Y -> hits (4,4,4) at t = 0.
+    assert set_block(mut wm.chunks, DIM_OVERWORLD, 4i32, 4i32, 4i32, 11u32)
+    i2165_assert_hit(raycast_with_boxes(wm, DIM_OVERWORLD, 4.5f64, 4.5f64, 4.5f64, 0.0f64, -1.0f64, 0.0f64, 4.0f64, false, boxes), 4i32, 1i32, 4i32, FACE_UP, 2.5f64)
+    i2165_assert_hit(raycast_with_boxes(wm, DIM_OVERWORLD, 4.5f64, 4.5f64, 4.5f64, 0.0f64, 1.0f64, 0.0f64, 4.0f64, false, boxes), 4i32, 4i32, 4i32, FACE_DOWN, 0.0f64)
+    // Fence post at x = [4.375, 4.625]: leave -X from 4.375 and +X from 4.625 both miss the post.
+    assert set_block(mut wm.chunks, DIM_OVERWORLD, 4i32, 4i32, 4i32, 12u32)
+    assert raycast_with_boxes(wm, DIM_OVERWORLD, 4.375f64, 4.5f64, 4.5f64, -1.0f64, 0.0f64, 0.0f64, 4.0f64, false, boxes) is .None
+    assert raycast_with_boxes(wm, DIM_OVERWORLD, 4.625f64, 4.5f64, 4.5f64, 1.0f64, 0.0f64, 0.0f64, 4.0f64, false, boxes) is .None
+
+    // raycast_shapes with MBF1 oak_stairs (state 4: bottom slab [0, 0.5] + upper-north step z=[0, 0.5]).
+    assert apply_block_facts_mbf1(mut wm, test_build_sample_mbf1())
+    assert set_block(mut wm.chunks, DIM_OVERWORLD, 4i32, 4i32, 4i32, 4u32)
+    i2165_assert_hit(raycast_shapes(wm, DIM_OVERWORLD, 4.5f64, 4.5f64, 4.75f64, 0.0f64, 1.0f64, 0.0f64, 4.0f64, RAYCAST_COLLISION), 4i32, 7i32, 4i32, FACE_DOWN, 2.5f64)
+
+    // i32::MIN guard on ray_start_voxel and out-of-range origin rejection.
+    assert ray_start_voxel(std.i32.MIN.to_f64(), -1.0f64) == std.i32.MIN
+    assert raycast(wm, DIM_OVERWORLD, std.i32.MIN.to_f64(), 4.5f64, 4.5f64, -1.0f64, 0.0f64, 0.0f64, 4.0f64, false) is .None
+}

@@ -133,6 +133,7 @@ priv fn sub_box_empty() -> SubBox {
 /// boxes, or misses.
 /// When the ray starts strictly inside the box, returns `t = 0.0` and `face = FACE_NONE`.
 /// When the ray starts on an entry face moving inward, returns `t = 0.0` and that face.
+/// When the ray starts on an exit face moving outward, returns `.None`.
 @budget(max_heap_allocs: 0)
 pub fn intersect_ray_aabb(
     ox: f64,
@@ -161,7 +162,7 @@ pub fn intersect_ray_aabb(
     }
 
     let t_near: f64 = -RAY_INF
-    let t_far: f64 = max_t
+    let t_far: f64 = RAY_INF
     let face: u8 = FACE_NONE
 
     if ndx == 0.0f64 {
@@ -242,7 +243,7 @@ pub fn intersect_ray_aabb(
         }
     }
 
-    if t_near > t_far || t_far < 0.0f64 || t_near > max_t {
+    if t_near > t_far || t_far <= 0.0f64 || t_near > max_t {
         return .None
     }
     if t_near < 0.0f64 {
@@ -295,13 +296,33 @@ priv fn make_world_hit(bx: i32, by: i32, bz: i32, face: u8, st: u32, ox: f64, oy
     }
 }
 
+/// Returns the initial voxel coordinate containing `origin + t * nd` for arbitrarily small `t > 0`.
+/// When `origin` lies on an exact integer plane and `nd < 0.0`, steps into `floor(origin) - 1`
+/// so a ray leaving the negative face of voxel `b` starts in `b - 1` (symmetric with `origin == b + 1`
+/// and `nd > 0.0` starting in `b + 1`).
+@budget(max_heap_allocs: 0)
+priv fn ray_start_voxel(origin: f64, nd: f64) -> i32 {
+    let b: i32 = std.f64.floor(origin).to_i32()
+    if nd < 0.0f64 && origin == b.to_f64() && b > std.i32.MIN {
+        b - 1i32
+    } else {
+        b
+    }
+}
+
 priv fn start_voxel_face(lox: f64, loy: f64, loz: f64, ndx: f64, ndy: f64, ndz: f64) -> u8 {
     if lox == 0.0f64 && ndx > 0.0f64 {
         FACE_WEST
+    } else if lox == 1.0f64 && ndx < 0.0f64 {
+        FACE_EAST
     } else if loy == 0.0f64 && ndy > 0.0f64 {
         FACE_DOWN
+    } else if loy == 1.0f64 && ndy < 0.0f64 {
+        FACE_UP
     } else if loz == 0.0f64 && ndz > 0.0f64 {
         FACE_NORTH
+    } else if loz == 1.0f64 && ndz < 0.0f64 {
+        FACE_SOUTH
     } else {
         FACE_NONE
     }
@@ -531,9 +552,9 @@ priv fn raycast_chunks_with_facts(
     let limit: f64 = ls.0
     let max_steps: u32 = ls.1
 
-    let bx: i32 = std.f64.floor(ox).to_i32()
-    let by: i32 = std.f64.floor(oy).to_i32()
-    let bz: i32 = std.f64.floor(oz).to_i32()
+    let bx: i32 = ray_start_voxel(ox, ndx)
+    let by: i32 = ray_start_voxel(oy, ndy)
+    let bz: i32 = ray_start_voxel(oz, ndz)
 
     let csx: i32 = coord_to_section(bx)
     let csy: i32 = coord_to_section(by)
@@ -745,9 +766,9 @@ pub fn raycast_chunks_with_boxes(
     let limit: f64 = ls.0
     let max_steps: u32 = ls.1
 
-    let bx: i32 = std.f64.floor(ox).to_i32()
-    let by: i32 = std.f64.floor(oy).to_i32()
-    let bz: i32 = std.f64.floor(oz).to_i32()
+    let bx: i32 = ray_start_voxel(ox, ndx)
+    let by: i32 = ray_start_voxel(oy, ndy)
+    let bz: i32 = ray_start_voxel(oz, ndz)
 
     let csx: i32 = coord_to_section(bx)
     let csy: i32 = coord_to_section(by)
@@ -867,9 +888,9 @@ pub fn raycast_with_fn(
     let max_steps: u32 = ls.1
     let scratch: [SubBox; 32] = [sub_box_empty(); 32]
 
-    let bx: i32 = std.f64.floor(ox).to_i32()
-    let by: i32 = std.f64.floor(oy).to_i32()
-    let bz: i32 = std.f64.floor(oz).to_i32()
+    let bx: i32 = ray_start_voxel(ox, ndx)
+    let by: i32 = ray_start_voxel(oy, ndy)
+    let bz: i32 = ray_start_voxel(oz, ndz)
 
     let csx: i32 = coord_to_section(bx)
     let csy: i32 = coord_to_section(by)
