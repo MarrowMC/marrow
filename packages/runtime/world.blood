@@ -7565,6 +7565,13 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_sweep_player(b_sl[0u64], player_id, delta)
     }
+    fn player_known_movement(player_id: u32) -> Option<marrow.Vec3d> {
+        if h == 0u64 { return .None }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_player_known_movement(b_sl[0u64], player_id)
+    }
     fn server_tick_state() -> Option<marrow.ServerTickState> {
         if h == 0u64 { return .None }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

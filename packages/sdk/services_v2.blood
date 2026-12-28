@@ -5287,6 +5287,16 @@ pub shareable service WorldRead {
     /// `player_id`, or `.None` when absent or not yet mirrored. Pass `LOCAL_PLAYER_ID` (`0`)
     /// for the local player (non-local players report `target_kind == TARGET_NONE`).
     fn player_vitals(player_id: u32) -> Option<PlayerVitals>
+    /// Server-only, read-only: returns the latest server-side known movement vector for `player_id`
+    /// in blocks per tick (`ServerPlayer.getKnownMovement()`), leaving `PlayerVitals.vx/vy/vz`
+    /// (`Entity.getDeltaMovement()`) unchanged. Useful for momentum-preserving dashes, launches,
+    /// and grapple releases where a walking `ServerPlayer`'s `deltaMovement` is near zero. Returns
+    /// `.None` on client hooks and `remote_session` (`SVC_ERR_DENIED` on the raw vtable), when
+    /// `player_id == 0`, when the player is unknown, offline, removed, or a synthetic/fake player,
+    /// when the vector is absent or non-finite, or when `.WorldRead` is denied or unbound. In
+    /// `SimHost`, configure independently of `sim_set_player_vitals` via
+    /// `sim_set_player_known_movement`.
+    fn player_known_movement(player_id: u32) -> Option<Vec3d>
     /// Copies up to `out.len()` (capped at `PLAYER_MAX_EFFECTS` = `64`) active status effects
     /// for `player_id` into `out` and returns the count written (`0` when absent or empty).
     /// Pass `LOCAL_PLAYER_ID` (`0`) for the local player.

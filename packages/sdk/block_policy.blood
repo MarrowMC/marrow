@@ -5944,6 +5944,115 @@ pub fn sim_set_server_tick_state(
     })
 }
 
+
+/// Fixed little-endian request size for `WorldRead.player_known_movement` (`4` bytes: `player_id:u32@0`).
+pub const PLAYER_KNOWN_MOVEMENT_REQ_BYTES: u64 = 4u64
+/// Fixed little-endian present response size for `WorldRead.player_known_movement` (`32` bytes: `present:u8@0, pad:u8[7]=0@1, vx:f64@8, vy:f64@16, vz:f64@24`).
+pub const PLAYER_KNOWN_MOVEMENT_RESP_BYTES: u64 = 32u64
+
+/// Encodes a `WorldRead.player_known_movement` request into `out` (`4` bytes LE).
+@budget(max_heap_allocs: 0)
+pub fn encode_player_known_movement_req(mut out: [u8], player_id: u32) -> bool {
+    if out.len() < PLAYER_KNOWN_MOVEMENT_REQ_BYTES || player_id == 0u32 {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, player_id)
+    true
+}
+
+/// Decodes a `WorldRead.player_known_movement` request (`4` bytes LE).
+@budget(max_heap_allocs: 0)
+pub fn decode_player_known_movement_req(raw: [u8]) -> Option<u32> {
+    if raw.len() != PLAYER_KNOWN_MOVEMENT_REQ_BYTES {
+        return .None
+    }
+    .Some(wire.get_u32_le(raw, 0u64))
+}
+
+/// Encodes a present `WorldRead.player_known_movement` response into `out` (`32` bytes LE).
+/// Returns `false` if `out` is too small or any component of `mv` is non-finite.
+@budget(max_heap_allocs: 0)
+pub fn encode_player_known_movement_resp(mut out: [u8], mv: Vec3d) -> bool {
+    if out.len() < PLAYER_KNOWN_MOVEMENT_RESP_BYTES
+        || !std.f64.is_finite(mv.x)
+        || !std.f64.is_finite(mv.y)
+        || !std.f64.is_finite(mv.z)
+    {
+        return false
+    }
+    out[0u64] = 1u8
+    let i: u64 = 1u64
+    while i < 8u64 {
+        out[i] = 0u8
+        i += 1u64
+    }
+    wire.put_u64_le(mut out, 8u64, mv.x.to_bits())
+    wire.put_u64_le(mut out, 16u64, mv.y.to_bits())
+    wire.put_u64_le(mut out, 24u64, mv.z.to_bits())
+    true
+}
+
+/// Decodes a `WorldRead.player_known_movement` response (`32` bytes LE when present; returns `.None` for absent `1`-byte `0` or malformed/non-finite bytes).
+@budget(max_heap_allocs: 0)
+pub fn decode_player_known_movement_resp(raw: [u8]) -> Option<Vec3d> {
+    if raw.len() != PLAYER_KNOWN_MOVEMENT_RESP_BYTES || raw[0u64] != 1u8 {
+        return .None
+    }
+    let i: u64 = 1u64
+    while i < 8u64 {
+        if raw[i] != 0u8 { return .None }
+        i += 1u64
+    }
+    let vx: f64 = f64.from_bits(wire.get_u64_le(raw, 8u64))
+    let vy: f64 = f64.from_bits(wire.get_u64_le(raw, 16u64))
+    let vz: f64 = f64.from_bits(wire.get_u64_le(raw, 24u64))
+    if !std.f64.is_finite(vx) || !std.f64.is_finite(vy) || !std.f64.is_finite(vz) {
+        return .None
+    }
+    .Some(Vec3d { x: vx, y: vy, z: vz })
+}
+
+/// Sets (or clears with `.None`) the simulated `WorldRead.player_known_movement` sample on an already-locked `SimState`.
+/// Independent of `PlayerVitals.vx/vy/vz`. Non-finite vectors clear the stored sample to `.None`; unknown or `0` IDs are ignored.
+@budget(max_heap_allocs: 0)
+pub fn sim_set_player_known_movement_locked(mut st: SimState, player_id: u32, movement: Option<Vec3d>) {
+    if player_id == 0u32 { return }
+    let .Some(i) = find_player_idx(st, player_id) else { return }
+    match movement {
+        .Some(mv) => {
+            if std.f64.is_finite(mv.x) && std.f64.is_finite(mv.y) && std.f64.is_finite(mv.z) {
+                st.players[i].known_movement = .Some(mv)
+            } else {
+                st.players[i].known_movement = .None
+            }
+        },
+        .None => { st.players[i].known_movement = .None },
+    }
+}
+
+/// Sets (or clears with `.None`) the simulated `WorldRead.player_known_movement` sample (blocks/tick) on `SimHost`.
+/// Independent of `sim_set_player_vitals`. Stored on `SimPlayer`, so removing the player or resetting `SimState` clears it.
+pub fn sim_set_player_known_movement(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    player_id: u32,
+    movement: Option<Vec3d>,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_player_known_movement_locked(mut st, player_id, movement)
+    })
+}
+
+/// Reads the simulated `WorldRead.player_known_movement` sample from an already-locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_player_known_movement_locked(st: SimState, player_id: u32) -> Option<Vec3d> {
+    if player_id == 0u32 { return .None }
+    let .Some(i) = find_player_idx(st, player_id) else { return .None }
+    let .Some(mv) = st.players[i].known_movement else { return .None }
+    if !std.f64.is_finite(mv.x) || !std.f64.is_finite(mv.y) || !std.f64.is_finite(mv.z) {
+        return .None
+    }
+    .Some(mv)
+}
 /// Maximum allowed per-axis displacement magnitude (in blocks) for `WorldRead.sweep_player`.
 pub const PLAYER_SWEEP_MAX_DIST: f64 = 8.0f64
 /// Fixed little-endian request size for `WorldRead.sweep_player` (`32` bytes: `player_id:u32@0, pad:u32=0@4, dx:f64@8, dy:f64@16, dz:f64@24`).

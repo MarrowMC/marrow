@@ -122,6 +122,8 @@ pub const SYNC_OP_BLOCK_CHANGE_STATUS: u32 = 954u32
 pub const SYNC_OP_BLOCK_STATE_PROP_VALUES: u32 = 955u32
 /// Host sync opcode: common, read-only `WorldRead.sweep_player`.
 pub const SYNC_OP_SWEEP_PLAYER: u32 = 956u32
+/// Host sync opcode: server-only, read-only `WorldRead.player_known_movement`.
+pub const SYNC_OP_PLAYER_KNOWN_MOVEMENT: u32 = 957u32
 /// Host sync opcode: server-only, read-only `WorldRead.command_arg_entities`.
 pub const SYNC_OP_COMMAND_ARG_ENTITIES: u32 = 944u32
 /// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).
@@ -921,6 +923,61 @@ pub fn rt_dispatch_wr_sweep_player_raw(
         .Some(sw) => {
             let buf: [u8; 32] = [0u8; 32]
             if !marrow.encode_player_sweep_resp(mut buf, sw) {
+                return svc_reply_u8(out_ptr, out_cap, 0u8)
+            }
+            svc_reply_bytes(out_ptr, out_cap, buf)
+        },
+    }
+}
+
+/// Runtime implementation of server-only, read-only `WorldRead.player_known_movement`.
+@budget(max_heap_allocs: 0)
+pub fn rtw_player_known_movement(b: HostBridge, player_id: u32) -> Option<marrow.Vec3d> needs { sys.SysC } {
+    if b.mod_cfg.remote_session || player_id == 0u32 { return .None }
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if !b.is_server_hook || b.host_sync_call_fn == 0u64 { return .None }
+        let req: [u8; 4] = [0u8; 4]
+        if !marrow.encode_player_known_movement_req(mut req, player_id) { return .None }
+        let out: [u8; 32] = [0u8; 32]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_PLAYER_KNOWN_MOVEMENT, req, mut out)
+        if rc != 32i32 { return .None }
+        return marrow.decode_player_known_movement_resp(out)
+    }
+    marrow.sim_player_known_movement_locked(b.sim, player_id)
+}
+
+/// Raw-pointer dispatcher for `OP_WR_PLAYER_KNOWN_MOVEMENT` (server-only, read-only `WorldRead`).
+pub fn rt_dispatch_wr_player_known_movement_raw(
+    bh: u64,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    if in_len != 4u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap < 32u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let req: [u8; 4] = [0u8; 4]
+    sys.SysC.msys_mem_copy(in_ptr, mut req)
+    let .Some(player_id) = marrow.decode_player_known_movement_req(req) else {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].mod_cfg.remote_session
+        || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+    {
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let res: Option<marrow.Vec3d> = rtw_player_known_movement(b_sl[0u64], player_id)
+    rt_box_put<HostBridge>(bh, move b_bx)
+    match res {
+        .None => svc_reply_u8(out_ptr, out_cap, 0u8),
+        .Some(mv) => {
+            let buf: [u8; 32] = [0u8; 32]
+            if !marrow.encode_player_known_movement_resp(mut buf, mv) {
                 return svc_reply_u8(out_ptr, out_cap, 0u8)
             }
             svc_reply_bytes(out_ptr, out_cap, buf)

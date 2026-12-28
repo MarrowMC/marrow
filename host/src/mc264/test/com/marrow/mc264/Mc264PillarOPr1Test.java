@@ -1513,6 +1513,60 @@ public final class Mc264PillarOPr1Test {
             Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_STAT, psReq, 16, psOut, 4),
             "i1983: stat_type 9 returns 4 B");
         checkEq(0, HostCallCodec.getLe32(psOut, 0), "i1983: stat_type 9 writes 0");
+        // #2154: SYNC_OP_PLAYER_KNOWN_MOVEMENT (957, server-only, read-only): 4 B -> 1 B (0) or 32 B.
+        byte[] kmIn = new byte[4];
+        byte[] kmOut = new byte[32];
+        checkEq(957, ServerPolicyCodec.SYNC_OP_PLAYER_KNOWN_MOVEMENT, "i2154: sync op");
+        checkEq(4, ServerPolicyCodec.PLAYER_KNOWN_MOVEMENT_REQ_BYTES, "i2154: req bytes");
+        checkEq(32, ServerPolicyCodec.PLAYER_KNOWN_MOVEMENT_RESP_BYTES, "i2154: resp bytes");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_KNOWN_MOVEMENT, kmIn, 3, kmOut, 32),
+            "i2154: short in");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_KNOWN_MOVEMENT, kmIn, 4, kmOut, 31),
+            "i2154: small outCap");
+        HostCallCodec.putLe32(kmIn, 0, 7);
+        kmOut[0] = 9;
+        checkEq(1,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_KNOWN_MOVEMENT, kmIn, 4, kmOut, 32),
+            "i2154: null adapter 1B");
+        checkEq(0, kmOut[0], "i2154: null adapter -> None");
+        checkEq(1, Mc264ServerPolicy.encodePlayerKnownMovement(null, kmOut), "i2154: null Vec3 -> None");
+        checkEq(1, Mc264ServerPolicy.encodePlayerKnownMovement(new net.minecraft.world.phys.Vec3(Double.NaN, 0.0, 0.0), kmOut),
+            "i2154: NaN -> None");
+        checkEq(1, Mc264ServerPolicy.encodePlayerKnownMovement(new net.minecraft.world.phys.Vec3(0.0, Double.NEGATIVE_INFINITY, 0.0), kmOut),
+            "i2154: -Inf -> None");
+        java.util.Arrays.fill(kmOut, (byte) 0x7F);
+        checkEq(32, Mc264ServerPolicy.encodePlayerKnownMovement(new net.minecraft.world.phys.Vec3(0.25, -0.0784, 0.5), kmOut),
+            "i2154: encode 32B");
+        checkEq(1, kmOut[0], "i2154: present=1");
+        checkEq(0, kmOut[1] | kmOut[2] | kmOut[3] | kmOut[4] | kmOut[5] | kmOut[6] | kmOut[7], "i2154: pad zero");
+        checkEq(Double.doubleToRawLongBits(0.25), HostCallCodec.getLe64(kmOut, 8), "i2154: vx");
+        checkEq(Double.doubleToRawLongBits(-0.0784), HostCallCodec.getLe64(kmOut, 16), "i2154: vy");
+        checkEq(Double.doubleToRawLongBits(0.5), HostCallCodec.getLe64(kmOut, 24), "i2154: vz");
+        try (java.io.InputStream is = Mc264ServerPolicy.class.getResourceAsStream("Mc264ServerPolicy.class")) {
+            if (is != null) {
+                java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+                boolean callsKnown = false;
+                boolean callsSynth = false;
+                boolean callsDelta = false;
+                for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                    if (!mm.methodName().equalsString("hcPlayerKnownMovement")) continue;
+                    for (java.lang.classfile.CodeElement ce : mm.code().orElseThrow()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            String mn = inv.name().stringValue();
+                            if (mn.equals("getKnownMovement")) callsKnown = true;
+                            if (mn.equals("isSyntheticPlayer")) callsSynth = true;
+                            if (mn.equals("getDeltaMovement")) callsDelta = true;
+                        }
+                    }
+                }
+                check(callsKnown && callsSynth && !callsDelta,
+                    "i2154: hcPlayerKnownMovement calls getKnownMovement + isSyntheticPlayer (not getDeltaMovement)");
+            }
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError(ioe);
+        }
         // #2153: SYNC_OP_SWEEP_PLAYER (956, common, read-only): 32 B -> 1 B (0) or 32 B.
         byte[] swIn = new byte[32];
         byte[] swOut = new byte[32];

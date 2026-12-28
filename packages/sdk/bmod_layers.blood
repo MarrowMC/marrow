@@ -9897,6 +9897,15 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n != PLAYER_SWEEP_RESP_BYTES { return .None }
         decode_player_sweep_resp(resp)
     }
+    fn player_known_movement(player_id: u32) -> Option<Vec3d> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || player_id == 0u32 { return .None }
+        let req: [u8; 4] = [0u8; 4]
+        if !encode_player_known_movement_req(mut req, player_id) { return .None }
+        let resp: [u8; 32] = [0u8; 32]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_KNOWN_MOVEMENT, req, mut resp) else { return .None }
+        if n != PLAYER_KNOWN_MOVEMENT_RESP_BYTES { return .None }
+        decode_player_known_movement_resp(resp)
+    }
     fn server_tick_state() -> Option<ServerTickState> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let req: [u8; 0] = []

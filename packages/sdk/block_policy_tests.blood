@@ -2624,3 +2624,62 @@ test "issue_2153_sweep_player_codec_and_simhost" {
         assert p_after.x == start.x && p_after.y == start.y && p_after.z == start.z
     }
 }
+
+test "issue_2154_player_known_movement_codec_and_simhost" {
+    assert OP_WR_PLAYER_KNOWN_MOVEMENT == 0x07F6u32
+    assert PLAYER_KNOWN_MOVEMENT_REQ_BYTES == 4u64
+    assert PLAYER_KNOWN_MOVEMENT_RESP_BYTES == 32u64
+
+    let req: [u8; 4] = [0u8; 4]
+    assert !encode_player_known_movement_req(mut req[0u64..3u64], 7u32)
+    assert !encode_player_known_movement_req(mut req, 0u32)
+    assert encode_player_known_movement_req(mut req, 7u32)
+    assert decode_player_known_movement_req(req) == .Some(7u32)
+    assert decode_player_known_movement_req(req[0u64..3u64]) is .None
+
+    let resp: [u8; 32] = [0u8; 32]
+    let mv: Vec3d = Vec3d { x: 0.215f64, y: -0.0784f64, z: 0.125f64 }
+    assert !encode_player_known_movement_resp(mut resp[0u64..31u64], mv)
+    assert !encode_player_known_movement_resp(mut resp, Vec3d { x: std.f64.NAN, y: 0.0f64, z: 0.0f64 })
+    assert !encode_player_known_movement_resp(mut resp, Vec3d { x: 0.0f64, y: std.f64.INFINITY, z: 0.0f64 })
+    assert encode_player_known_movement_resp(mut resp, mv)
+    let .Some(got) = decode_player_known_movement_resp(resp) else { assert false; return }
+    assert got.x == mv.x && got.y == mv.y && got.z == mv.z
+    assert decode_player_known_movement_resp([0u8]) is .None
+    resp[7u64] = 1u8
+    assert decode_player_known_movement_resp(resp) is .None
+
+    // SimHost: walking player whose deltaMovement (player_vitals.vx/vy/vz) and known_movement differ.
+    let s = sim_new()
+    defer sim_close(move s)
+    let _eid = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let vit: PlayerVitals = player_vitals_empty()
+    vit.vx = 0.0f64
+    vit.vy = -0.0784f64
+    vit.vz = 0.0f64
+    sim_set_player_vitals(s, 7u32, .Some(vit))
+
+    provide { SimHost(s) } {
+        assert WorldRead.player_known_movement(0u32) is .None
+        assert WorldRead.player_known_movement(99u32) is .None
+        assert WorldRead.player_known_movement(7u32) is .None
+
+        sim_set_player_known_movement(s, 7u32, .Some(mv))
+        let .Some(km) = WorldRead.player_known_movement(7u32) else { assert false; return }
+        assert km.x == mv.x && km.y == mv.y && km.z == mv.z
+        let .Some(v_after) = WorldRead.player_vitals(7u32) else { assert false; return }
+        assert v_after.vx == 0.0f64 && v_after.vz == 0.0f64
+
+        sim_set_player_known_movement(s, 7u32, .Some(Vec3d { x: 0.0f64, y: 0.0f64, z: std.f64.NEG_INFINITY }))
+        assert WorldRead.player_known_movement(7u32) is .None
+
+        sim_set_player_known_movement(s, 7u32, .Some(mv))
+        assert WorldRead.player_known_movement(7u32).is_some()
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.players.clear()
+        })
+        assert WorldRead.player_known_movement(7u32) is .None
+        let _eid2 = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+        assert WorldRead.player_known_movement(7u32) is .None
+    }
+}

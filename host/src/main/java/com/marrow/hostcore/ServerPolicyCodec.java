@@ -848,6 +848,12 @@ public final class ServerPolicyCodec {
     public static final int PLAYER_SWEEP_HIT_BORDER = 1 << 7;
     /** Mask of all valid {@code PlayerSweep.flags} bits. */
     public static final int PLAYER_SWEEP_FLAG_MASK = 0xFF;
+    /** Server-only, read-only {@code WorldRead.player_known_movement}: {@code player_id:u32@0 -> 1 B (0) or present:u8@0, pad:u8[7]=0@1, vx:f64@8, vy:f64@16, vz:f64@24}. */
+    public static final int SYNC_OP_PLAYER_KNOWN_MOVEMENT = 957;
+    /** Exact request byte size for {@link #SYNC_OP_PLAYER_KNOWN_MOVEMENT}. */
+    public static final int PLAYER_KNOWN_MOVEMENT_REQ_BYTES = 4;
+    /** Exact present response byte size for {@link #SYNC_OP_PLAYER_KNOWN_MOVEMENT}. */
+    public static final int PLAYER_KNOWN_MOVEMENT_RESP_BYTES = 32;
 
     /** Server-only, read-only {@code WorldRead.command_arg_entities}: {@code name_len:u16@0, pad:u16=0@2, utf8[name_len]@4 -> total:i64@0, copied:u32@8, ids:u64[copied]@12}. */
     public static final int SYNC_OP_COMMAND_ARG_ENTITIES = 944;

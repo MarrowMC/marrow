@@ -1549,6 +1549,8 @@ pub struct SimPlayer {
     pub effects: combat.EffectMap
     /// Simulated vitals snapshot returned by `WorldRead.player_vitals`.
     pub vitals: Option<PlayerVitals>
+    /// Simulated server-side `ServerPlayer.getKnownMovement()` sample (blocks/tick), independent of `vitals`.
+    pub known_movement: Option<Vec3d>
     /// Simulated active status effects returned by `WorldRead.player_effects` (capped at `PLAYER_MAX_EFFECTS`).
     pub active_effects: Vec<ActiveEffect>
     /// Currently open screen `(screen_id, dim, x, y, z)`, if any.
@@ -1596,6 +1598,7 @@ pub fn SimPlayer.new(id: u32, dim: i32, pos: Vec3d, entity_id: ai.EntityId) -> S
         cursor: stack_handle_empty()
         effects: combat.EffectMap.new()
         vitals: .None
+        known_movement: .None
         active_effects: []
         open_screen: .None
         open_menu: .None

@@ -777,6 +777,8 @@ public final class Mc264ServerPolicy {
                 Mc264WorldTelemetry.hcBlockStatePropValues(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SWEEP_PLAYER ->
                 hcSweepPlayer(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_PLAYER_KNOWN_MOVEMENT ->
+                hcPlayerKnownMovement(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT ->
                 Mc264WorldOps.hcDeathEventSetText(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME ->
@@ -1178,6 +1180,49 @@ public final class Mc264ServerPolicy {
             return 1;
         }
         return sweepPlayerBox(target, target.level(), target.getBoundingBox(), new Vec3(dx, dy, dz), out);
+    }
+
+    /** Encodes a {@link ServerPlayer#getKnownMovement()} snapshot into {@code out[0..32)}, or {@code 1 B (0)} when null or non-finite. */
+    static int encodePlayerKnownMovement(Vec3 mv, byte[] out) {
+        if (mv == null || !Double.isFinite(mv.x) || !Double.isFinite(mv.y) || !Double.isFinite(mv.z)) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = 1;
+        Arrays.fill(out, 1, 8, (byte) 0);
+        HostCallCodec.putLe64(out, 8, Double.doubleToRawLongBits(mv.x));
+        HostCallCodec.putLe64(out, 16, Double.doubleToRawLongBits(mv.y));
+        HostCallCodec.putLe64(out, 24, Double.doubleToRawLongBits(mv.z));
+        return ServerPolicyCodec.PLAYER_KNOWN_MOVEMENT_RESP_BYTES;
+    }
+
+    /**
+     * Server-only, read-only handler for {@link ServerPolicyCodec#SYNC_OP_PLAYER_KNOWN_MOVEMENT}
+     * ({@code 4 B -> 1 B absent (0) or 32 B present}). Reads {@link ServerPlayer#getKnownMovement()}
+     * in blocks per tick on the server thread for active, non-synthetic players in {@code PlayerList}.
+     */
+    static int hcPlayerKnownMovement(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.PLAYER_KNOWN_MOVEMENT_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.PLAYER_KNOWN_MOVEMENT_RESP_BYTES
+            || out.length < ServerPolicyCodec.PLAYER_KNOWN_MOVEMENT_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        out[0] = 0;
+        int playerId = HostCallCodec.getLe32(in, 0);
+        if (ad == null || ad.isServerStoppingOrStopped() || playerId == 0) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped() || srv.getPlayerList() == null) {
+            return 1;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (sp == null || sp.isRemoved() || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return 1;
+        }
+        return encodePlayerKnownMovement(sp.getKnownMovement(), out);
     }
 
     /**

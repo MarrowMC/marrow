@@ -470,6 +470,7 @@ public final class SyncOpRegistryTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BLOCK_CHANGE_STATUS), "block_change_status routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BLOCK_STATE_PROP_VALUES), "block_state_prop_values routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SWEEP_PLAYER), "sweep_player routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_KNOWN_MOVEMENT), "player_known_movement routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_COMMAND_ARG_ENTITIES), "command_arg_entities routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE),
             "map_create_image routed to serverPolicy");
@@ -733,6 +734,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_BLOCK_CHANGE_STATUS"), "block_change_status must be read-only");
         check(readOnlyOps.contains("SYNC_OP_BLOCK_STATE_PROP_VALUES"), "block_state_prop_values must be read-only");
         check(readOnlyOps.contains("SYNC_OP_SWEEP_PLAYER"), "sweep_player must be read-only");
+        check(readOnlyOps.contains("SYNC_OP_PLAYER_KNOWN_MOVEMENT"), "player_known_movement must be read-only");
         check(readOnlyOps.contains("SYNC_OP_COMMAND_ARG_ENTITIES"), "command_arg_entities must be read-only");
         check(mutatingOps.contains("SYNC_OP_MAP_CREATE_IMAGE"), "map_create_image must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_MAP_OFF_MAP_MARKER"), "set_map_off_map_marker must be mutating");
