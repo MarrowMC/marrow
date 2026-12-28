@@ -3791,20 +3791,22 @@ test "issue_1027_set_blocks_prefix_backpressure_gates_and_zero_alloc" {
             assert dual_ring_peek_len(diag) == DUAL_RING_EMPTY
 
             let .Some((op0, _f0, l0)) = dual_ring_cmd_pop(sc2, mut pop_buf) else { assert false; return }
-            assert op0 == wire.CMD_SET_BLOCK && l0 == 20u32
-            assert wire.get_i32_le(pop_buf, 4u64) == 1i32 && wire.get_u32_le(pop_buf, 16u64) == 11u32
-            let .Some((op1, _f1, l1)) = dual_ring_cmd_pop(sc2, mut pop_buf) else { assert false; return }
-            assert op1 == wire.CMD_SET_BLOCK && l1 == 20u32
-            assert wire.get_i32_le(pop_buf, 4u64) == 4i32 && wire.get_u32_le(pop_buf, 16u64) == 22u32
+            assert op0 == wire.CMD_BLOCK_BATCH && l0 == 48u32
+            assert wire.get_i32_le(pop_buf, 0u64) == 0i32 && wire.get_u32_le(pop_buf, 4u64) == 2u32
+            assert wire.get_u64_le(pop_buf, 16u64) == marrow.pack_block_pos(1i32, 2i32, 3i32)
+            assert wire.get_u32_le(pop_buf, 24u64) == 11u32
+            assert wire.get_u64_le(pop_buf, 32u64) == marrow.pack_block_pos(4i32, 5i32, 6i32)
+            assert wire.get_u32_le(pop_buf, 40u64) == 22u32
             assert dual_ring_peek_len(sc2) == DUAL_RING_EMPTY
 
-            // Resume next tick: entries 2 and 3 (duplicate overwrites (1,2,3) to 44).
+            // Resume next tick: entries 2 and 3 (duplicate overwrites (1,2,3) to 44; wraps across 64 B ring).
             assert marrow.WorldWrite.set_blocks(0i32, c5[6u64..15u64], s5[2u64..5u64]) == 2u32
             assert marrow.WorldRead.get_block(0i32, 7i32, 8i32, 9i32) == 33u32
             assert marrow.WorldRead.get_block(0i32, 1i32, 2i32, 3i32) == 44u32
             assert marrow.WorldRead.get_block(0i32, 10i32, 11i32, 12i32) == 0u32
-            let _ = dual_ring_cmd_pop(sc2, mut pop_buf)
-            let _ = dual_ring_cmd_pop(sc2, mut pop_buf)
+            let .Some((op2, _f2, l2)) = dual_ring_cmd_pop(sc2, mut pop_buf) else { assert false; return }
+            assert op2 == wire.CMD_BLOCK_BATCH && l2 == 48u32
+            assert dual_ring_peek_len(sc2) == DUAL_RING_EMPTY
 
             // Final tick: entry 4.
             assert marrow.WorldWrite.set_blocks(0i32, c5[12u64..15u64], s5[4u64..5u64]) == 1u32
@@ -3857,23 +3859,34 @@ test "issue_1027_set_blocks_prefix_backpressure_gates_and_zero_alloc" {
         assert marrow.encode_set_blocks_chunk(mut wm400, 0i32, c400.view_of(), s400.view_of(), 0u64, 400u64) == .Some(6408u64)
         sys.SysC.msys_mem_write(p_in, wire400.view_of())
 
-        // Zero-alloc across 6,408 B (> 256 B generic spill, > 1 KiB scratch, > 256-entry chunk), stops at 128.
+        // Zero-alloc across 6,408 B (> 256 B generic spill, > 256-entry chunk), stops at 254
+        // ((4096 - 28) / 16 = 254 entries in one 4,080 B CMD_BLOCK_BATCH payload, 4,092 B framed).
         assert rt_set_blocks_raw_zero_alloc_probe(bh, p_in, 6408u32, p_out, 4u32) == 4i32
         let out4: [u8; 4] = [0u8; 4]
         sys.SysC.msys_mem_copy(p_out, mut out4)
-        assert wire.get_u32_le(out4, 0u64) == 128u32
+        assert wire.get_u32_le(out4, 0u64) == 254u32
         assert dual_ring_dropped(sc128) == 0u64
         provide { RuntimeWorldRead(bh) } {
-            assert marrow.WorldRead.get_block(0i32, 15i32, 7i32, 0i32) == 227u32 // index 127
-            assert marrow.WorldRead.get_block(0i32, 0i32, 8i32, 0i32) == 0u32    // index 128
+            assert marrow.WorldRead.get_block(0i32, 13i32, 15i32, 0i32) == 353u32 // index 253
+            assert marrow.WorldRead.get_block(0i32, 14i32, 15i32, 0i32) == 0u32   // index 254
         }
-        let popped: u64 = 0u64
-        while dual_ring_cmd_pop(sc128, mut pop_buf) is .Some((op, _fl, len)) {
-            assert op == wire.CMD_SET_BLOCK && len == 20u32
-            assert wire.get_u32_le(pop_buf, 16u64) == (popped + 100u64).to_u32()
-            popped += 1u64
+        let big_pop: Vec<u8> = Vec.filled<u8>(4112u64, 0u8)
+        let bpm: [u8] = big_pop.view_of_mut()
+        let .Some((bop, _bfl, blen)) = dual_ring_cmd_pop(sc128, mut bpm) else { assert false; return }
+        assert bop == wire.CMD_BLOCK_BATCH && blen == (16u32 + 254u32 * 16u32)
+        assert wire.get_u32_le(bpm, 4u64) == 254u32
+        let bi: u64 = 0u64
+        while bi < 254u64 {
+            let eoff: u64 = 16u64 + bi * 16u64
+            let ex: i32 = (bi % 16u64).to_i32()
+            let ey: i32 = ((bi / 16u64) % 16u64).to_i32()
+            let ez: i32 = (bi / 256u64).to_i32()
+            assert wire.get_u64_le(bpm, eoff) == marrow.pack_block_pos(ex, ey, ez)
+            assert wire.get_u32_le(bpm, eoff + 8u64) == (bi + 100u64).to_u32()
+            assert wire.get_u32_le(bpm, eoff + 12u64) == 0u32
+            bi += 1u64
         }
-        assert popped == 128u64
+        assert dual_ring_peek_len(sc128) == DUAL_RING_EMPTY
 
         // Malformed inputs, out_cap, null handles, and valid empty count == 0.
         assert rt_dispatch_ww_set_blocks_raw(0u64, p_in, 8u32, p_out, 4u32) == abi_vtable.SVC_ERR_UNSUPPORTED
@@ -4007,7 +4020,8 @@ test "issue_1027_set_blocks_prefix_backpressure_gates_and_zero_alloc" {
             assert marrow.WorldRead.get_block(0i32, 15i32, 15i32, 15i32) == 888u32
         }
 
-        // 4. Shared 4,160 KiB block-write budget on an 8 MiB ring (1,152 CMD_SET_BLOCKs remain after 262,144 fill_box).
+        // 4. Shared 4,160 KiB block-write budget on an 8 MiB ring (36,864 B remain after 262,144 fill_box:
+        //    8 full 256-entry CMD_BLOCK_BATCHes (32,992 B) + 1 240-entry batch (3,868 B) = 2,288 blocks).
         let sc8: u64 = rt_alloc_dual_ring(8u64 * 1024u64 * 1024u64)
         defer RtC.mrt_free(sc8)
         let b8: HostBridge = HostBridge.new()
@@ -4027,19 +4041,19 @@ test "issue_1027_set_blocks_prefix_backpressure_gates_and_zero_alloc" {
             rt_slot_put<HostBridge>(bh, move b8)
         }
 
-        let c1200: Vec<i32> = Vec.with_capacity<i32>(3600u64)
-        let s1200: Vec<u32> = Vec.with_capacity<u32>(1200u64)
-        for i in 0u64..1200u64 {
-            c1200.push(160i32 + (i % 16u64).to_i32())
-            c1200.push(((i / 16u64) % 16u64).to_i32())
-            c1200.push((i / 256u64).to_i32())
-            s1200.push(50u32)
+        let c2400: Vec<i32> = Vec.with_capacity<i32>(7200u64)
+        let s2400: Vec<u32> = Vec.with_capacity<u32>(2400u64)
+        for i in 0u64..2400u64 {
+            c2400.push(160i32 + (i % 16u64).to_i32())
+            c2400.push(((i / 16u64) % 16u64).to_i32())
+            c2400.push((i / 256u64).to_i32())
+            s2400.push(50u32)
         }
         provide { RuntimeWorldRead(bh), RuntimeWorldWrite(bh) } {
             marrow.WorldWrite.fill_box(0i32, 0i32, 0i32, 0i32, 63i32, 63i32, 63i32, 7u32)
-            assert marrow.WorldWrite.set_blocks(0i32, c1200.view_of(), s1200.view_of()) == 1152u32
-            assert marrow.WorldRead.get_block(0i32, c1200[1151u64 * 3u64], c1200[1151u64 * 3u64 + 1u64], c1200[1151u64 * 3u64 + 2u64]) == 50u32
-            assert marrow.WorldRead.get_block(0i32, c1200[1152u64 * 3u64], c1200[1152u64 * 3u64 + 1u64], c1200[1152u64 * 3u64 + 2u64]) == 0u32
+            assert marrow.WorldWrite.set_blocks(0i32, c2400.view_of(), s2400.view_of()) == 2288u32
+            assert marrow.WorldRead.get_block(0i32, c2400[2287u64 * 3u64], c2400[2287u64 * 3u64 + 1u64], c2400[2287u64 * 3u64 + 2u64]) == 50u32
+            assert marrow.WorldRead.get_block(0i32, c2400[2288u64 * 3u64], c2400[2288u64 * 3u64 + 1u64], c2400[2288u64 * 3u64 + 2u64]) == 0u32
             // Non-block commands still fit in the remaining ~4 MiB of the 8 MiB ring.
             assert rt_cmd_push_routed(routes8, true, wire.CMD_EXEC, 0u16, "/ok")
         }
@@ -4192,6 +4206,232 @@ test "issue_1027_set_blocks_prefix_backpressure_gates_and_zero_alloc" {
             assert marrow.WorldWrite.set_blocks(0i32, cap_c, cap_s) == 1u32
             assert marrow.WorldRead.get_block(0i32, 0i32, 0i32, 0i32) == 19u32
             assert marrow.WorldRead.get_block(0i32, 162i32, 2i32, 12i32) == 0u32
+        }
+    }
+}
+
+test "issue_2044_set_blocks_packs_cmd_block_batch" {
+    provide { sys.SysC, RtC } {
+        ensure_slots()
+        let bh: u64 = bridge_handle()
+        let prev: HostBridge = rt_slot_take<HostBridge>(bh)
+        defer {
+            let _b: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_slot_put<HostBridge>(bh, move prev)
+            rt_sim_sink_reset()
+        }
+
+        let sc16: u64 = rt_alloc_dual_ring(16384u64)
+        defer RtC.mrt_free(sc16)
+        let sc64: u64 = rt_alloc_dual_ring(64u64)
+        defer RtC.mrt_free(sc64)
+        let sc256: u64 = rt_alloc_dual_ring(256u64)
+        defer RtC.mrt_free(sc256)
+        let p_in: u64 = RtC.mrt_alloc_zero(16384u64)
+        defer RtC.mrt_free(p_in)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(p_out)
+
+        let b: HostBridge = HostBridge.new()
+        b.is_headless_sim = false
+        b.ring_routes.is_dual = true
+        b.ring_routes.server_cmd = sc16
+        b.is_server_hook = true
+        b.active_mod_id = "strata"
+        b.world_mirror = world_mirror.WorldMirror.with_section_capacity(8u64)
+        assert world_mirror.load_section_empty(mut b.world_mirror.chunks, -1i32, 0i32, 0i32, 0i32, 15u8)
+        assert world_mirror.load_section_empty(mut b.world_mirror.chunks, 0i32, 0i32, 0i32, 0i32, 15u8)
+        world_mirror.ensure_spare_pages(mut b.world_mirror.chunks, 16u64)
+        rt_slot_put<HostBridge>(bh, move b)
+
+        // 1. Multi-batch chunking (600 = 256 + 256 + 88) with negative dim, duplicate overwrite,
+        //    and tagged mod_block_state via both slice and raw OP_WW_SET_BLOCKS.
+        let c600: Vec<i32> = Vec.with_capacity<i32>(1800u64)
+        let s600: Vec<u32> = Vec.with_capacity<u32>(600u64)
+        for i in 0u64..600u64 {
+            if i == 599u64 {
+                // Duplicate of entry 0 (0, 0, 0) with a tagged mod state.
+                c600.push(0i32); c600.push(0i32); c600.push(0i32)
+                s600.push(marrow.mod_block_state(9u32))
+            } else {
+                c600.push((i % 16u64).to_i32())
+                c600.push(((i / 16u64) % 16u64).to_i32())
+                c600.push((i / 256u64).to_i32())
+                s600.push(if i == 256u64 { marrow.mod_block_state(3u32) } else { (i + 1u64).to_u32() })
+            }
+        }
+        let pop_v: Vec<u8> = Vec.filled<u8>(4112u64, 0u8)
+        let pop: [u8] = pop_v.view_of_mut()
+        let want_counts: [u32; 3] = [256u32, 256u32, 88u32]
+
+        for mode in 0u64..2u64 {
+            if mode == 0u64 {
+                provide { RuntimeWorldWrite(bh) } {
+                    assert marrow.WorldWrite.set_blocks(-1i32, c600.view_of(), s600.view_of()) == 600u32
+                }
+            } else {
+                let w600: Vec<u8> = Vec.filled<u8>(8u64 + 600u64 * 16u64, 0u8)
+                let wm: [u8] = w600.view_of_mut()
+                assert marrow.encode_set_blocks_chunk(mut wm, -1i32, c600.view_of(), s600.view_of(), 0u64, 600u64) == .Some(9608u64)
+                sys.SysC.msys_mem_write(p_in, w600.view_of())
+                assert rt_dispatch_ww_set_blocks_raw(bh, p_in, 9608u32, p_out, 4u32) == 4i32
+                let o4: [u8; 4] = [0u8; 4]
+                sys.SysC.msys_mem_copy(p_out, mut o4)
+                assert wire.get_u32_le(o4, 0u64) == 600u32
+            }
+            let seen: u64 = 0u64
+            for bi in 0u64..3u64 {
+                let .Some((op, fl, len)) = dual_ring_cmd_pop(sc16, mut pop) else { assert false; return }
+                let wc: u32 = want_counts[bi]
+                assert op == wire.CMD_BLOCK_BATCH && fl == 0u16 && len == 16u32 + wc * 16u32
+                assert wire.get_i32_le(pop, 0u64) == -1i32
+                assert wire.get_u32_le(pop, 4u64) == wc
+                assert wire.get_u32_le(pop, 8u64) == 0u32
+                assert wire.get_u32_le(pop, 12u64) == 0u32
+                for k in 0u64..wc.to_u64() {
+                    let idx: u64 = seen + k
+                    let eoff: u64 = 16u64 + k * 16u64
+                    assert wire.get_u64_le(pop, eoff) == marrow.pack_block_pos(c600[idx * 3u64], c600[idx * 3u64 + 1u64], c600[idx * 3u64 + 2u64])
+                    assert wire.get_u32_le(pop, eoff + 8u64) == s600[idx]
+                    assert wire.get_u32_le(pop, eoff + 12u64) == 0u32
+                }
+                seen += wc.to_u64()
+            }
+            assert seen == 600u64 && dual_ring_peek_len(sc16) == DUAL_RING_EMPTY
+            provide { RuntimeWorldRead(bh) } {
+                assert marrow.WorldRead.get_block(-1i32, 0i32, 0i32, 0i32) == marrow.mod_block_state(9u32)
+            }
+        }
+        assert dual_ring_dropped(sc16) == 0u64
+
+        // 2. Mixed packable boundary coords and out-of-range coords preserve exact order and fall back to CMD_SET_BLOCK.
+        //    Pattern: [pack, pack, wide_x, pack, wide_y, pack, pack]
+        //    Expected: BATCH(2), SET(wide_x), SET(pack), SET(wide_y), BATCH(2).
+        let mix_c: [i32; 21] = [
+            -33_554_432i32, -2048i32, 33_554_431i32,
+            33_554_431i32, 2047i32, -33_554_432i32,
+            33_554_432i32, 0i32, 0i32,
+            1i32, 2i32, 3i32,
+            0i32, -2049i32, 0i32,
+            2i32, 2i32, 3i32,
+            3i32, 2i32, 3i32,
+        ]
+        let mix_s: [u32; 7] = [1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32]
+        for mode in 0u64..2u64 {
+            if mode == 0u64 {
+                provide { RuntimeWorldWrite(bh) } {
+                    assert marrow.WorldWrite.set_blocks(0i32, mix_c, mix_s) == 7u32
+                }
+            } else {
+                let wm_buf: [u8; 128] = [0u8; 128]
+                assert marrow.encode_set_blocks_chunk(mut wm_buf, 0i32, mix_c, mix_s, 0u64, 7u64) == .Some(120u64)
+                sys.SysC.msys_mem_write(p_in, wm_buf[0u64..120u64])
+                assert rt_dispatch_ww_set_blocks_raw(bh, p_in, 120u32, p_out, 4u32) == 4i32
+                let o4: [u8; 4] = [0u8; 4]
+                sys.SysC.msys_mem_copy(p_out, mut o4)
+                assert wire.get_u32_le(o4, 0u64) == 7u32
+            }
+            let .Some((o0, _, l0)) = dual_ring_cmd_pop(sc16, mut pop) else { assert false; return }
+            assert o0 == wire.CMD_BLOCK_BATCH && l0 == 48u32 && wire.get_u32_le(pop, 24u64) == 1u32 && wire.get_u32_le(pop, 40u64) == 2u32
+            let .Some((o1, _, l1)) = dual_ring_cmd_pop(sc16, mut pop) else { assert false; return }
+            assert o1 == wire.CMD_SET_BLOCK && l1 == 20u32 && wire.get_i32_le(pop, 4u64) == 33_554_432i32 && wire.get_u32_le(pop, 16u64) == 3u32
+            let .Some((o2, _, l2)) = dual_ring_cmd_pop(sc16, mut pop) else { assert false; return }
+            assert o2 == wire.CMD_SET_BLOCK && l2 == 20u32 && wire.get_i32_le(pop, 4u64) == 1i32 && wire.get_u32_le(pop, 16u64) == 4u32
+            let .Some((o3, _, l3)) = dual_ring_cmd_pop(sc16, mut pop) else { assert false; return }
+            assert o3 == wire.CMD_SET_BLOCK && l3 == 20u32 && wire.get_i32_le(pop, 8u64) == -2049i32 && wire.get_u32_le(pop, 16u64) == 5u32
+            let .Some((o4, _, l4)) = dual_ring_cmd_pop(sc16, mut pop) else { assert false; return }
+            assert o4 == wire.CMD_BLOCK_BATCH && l4 == 48u32 && wire.get_u32_le(pop, 24u64) == 6u32 && wire.get_u32_le(pop, 40u64) == 7u32
+            assert dual_ring_peek_len(sc16) == DUAL_RING_EMPTY
+        }
+        assert !rt_can_pack_block_pos(-33_554_433i32, 0i32, 0i32)
+        assert !rt_can_pack_block_pos(0i32, 2048i32, 0i32)
+        assert !rt_can_pack_block_pos(0i32, 0i32, -33_554_433i32)
+        assert !rt_can_pack_block_pos(0i32, 0i32, 33_554_432i32)
+
+        // 3. Tight ring with 40 B free (32 <= 40 < 44): accepts 1 cell via scalar CMD_SET_BLOCK (32 B),
+        //    never mutates mirror for trailing cells, zero drops.
+        let pad12: [u8; 12] = [0u8; 12]
+        assert dual_ring_cmd_push(sc64, wire.CMD_EXEC, 0u16, pad12) // 12 + 12 = 24 B used, 40 B free
+        {
+            let bt: HostBridge = rt_slot_take<HostBridge>(bh)
+            bt.ring_routes.server_cmd = sc64
+            rt_slot_put<HostBridge>(bh, move bt)
+        }
+        let tc: [i32; 9] = [5i32, 5i32, 5i32, 6i32, 5i32, 5i32, 7i32, 5i32, 5i32]
+        let ts: [u32; 3] = [71u32, 72u32, 73u32]
+        provide { RuntimeWorldRead(bh), RuntimeWorldWrite(bh) } {
+            assert marrow.WorldWrite.set_blocks(0i32, tc, ts) == 1u32
+            assert marrow.WorldRead.get_block(0i32, 5i32, 5i32, 5i32) == 71u32
+            assert marrow.WorldRead.get_block(0i32, 6i32, 5i32, 5i32) == 0u32
+            assert marrow.WorldRead.get_block(0i32, 7i32, 5i32, 5i32) == 0u32
+        }
+        assert dual_ring_dropped(sc64) == 0u64
+        let _ = dual_ring_cmd_pop(sc64, mut pop)
+        let .Some((ot, _, lt)) = dual_ring_cmd_pop(sc64, mut pop) else { assert false; return }
+        assert ot == wire.CMD_SET_BLOCK && lt == 20u32 && wire.get_u32_le(pop, 16u64) == 71u32
+
+        // 4. Wrapped boundary + partial accept on a 256 B ring: advance head/tail to 200, leave 128 B
+        //    occupied (128 B free -> (128 - 28) / 16 = 6 entries fit, 124 B framed, wrapping past 256).
+        let pad188: Vec<u8> = Vec.filled<u8>(188u64, 0u8)
+        assert dual_ring_cmd_push(sc256, wire.CMD_EXEC, 0u16, pad188.view_of()) // 200 B
+        let _ = dual_ring_cmd_pop(sc256, mut pop)
+        let pad116: Vec<u8> = Vec.filled<u8>(116u64, 0u8)
+        assert dual_ring_cmd_push(sc256, wire.CMD_EXEC, 0u16, pad116.view_of()) // 128 B used, head=328 (72 mod 256)
+        // Pop and re-push 128 B so head lands at 200 mod 256 (56 B before wrap) with 128 B free.
+        let _ = dual_ring_cmd_pop(sc256, mut pop)
+        assert dual_ring_cmd_push(sc256, wire.CMD_EXEC, 0u16, pad116.view_of()) // head=456 (200 mod 256), 128 B free
+        {
+            let bw: HostBridge = rt_slot_take<HostBridge>(bh)
+            bw.ring_routes.server_cmd = sc256
+            rt_slot_put<HostBridge>(bh, move bw)
+        }
+        let wc10: Vec<i32> = Vec.with_capacity<i32>(30u64)
+        let ws10: Vec<u32> = Vec.with_capacity<u32>(10u64)
+        for i in 0u64..10u64 {
+            wc10.push(i.to_i32()); wc10.push(9i32); wc10.push(9i32)
+            ws10.push((80u64 + i).to_u32())
+        }
+        provide { RuntimeWorldRead(bh), RuntimeWorldWrite(bh) } {
+            assert marrow.WorldWrite.set_blocks(0i32, wc10.view_of(), ws10.view_of()) == 6u32
+            assert marrow.WorldRead.get_block(0i32, 5i32, 9i32, 9i32) == 85u32
+            assert marrow.WorldRead.get_block(0i32, 6i32, 9i32, 9i32) == 0u32
+        }
+        assert dual_ring_dropped(sc256) == 0u64
+        let _ = dual_ring_cmd_pop(sc256, mut pop)
+        let .Some((ow, _, lw)) = dual_ring_cmd_pop(sc256, mut pop) else { assert false; return }
+        assert ow == wire.CMD_BLOCK_BATCH && lw == 16u32 + 6u32 * 16u32
+        for i in 0u64..6u64 {
+            let eoff: u64 = 16u64 + i * 16u64
+            assert wire.get_u64_le(pop, eoff) == marrow.pack_block_pos(i.to_i32(), 9i32, 9i32)
+            assert wire.get_u32_le(pop, eoff + 8u64) == (80u64 + i).to_u32()
+        }
+        assert dual_ring_peek_len(sc256) == DUAL_RING_EMPTY
+
+        // 5. Non-SIM_CMD_LIVE (SIM_CMD_FORECAST) via raw OP_WW_SET_BLOCKS emits nothing onto server_cmd and rolls back.
+        {
+            let bf: HostBridge = rt_slot_take<HostBridge>(bh)
+            bf.ring_routes.server_cmd = sc16
+            rt_sim_sink_enter(mut bf, SIM_CMD_FORECAST)
+            rt_slot_put<HostBridge>(bh, move bf)
+        }
+        rt_sim_sink_begin()
+        let fc_c: [i32; 9] = [0i32, 11i32, 11i32, 1i32, 11i32, 11i32, 2i32, 11i32, 11i32]
+        let fc_s: [u32; 3] = [301u32, 302u32, 303u32]
+        let fw: [u8; 64] = [0u8; 64]
+        assert marrow.encode_set_blocks_chunk(mut fw, 0i32, fc_c, fc_s, 0u64, 3u64) == .Some(56u64)
+        sys.SysC.msys_mem_write(p_in, fw[0u64..56u64])
+        assert rt_dispatch_ww_set_blocks_raw(bh, p_in, 56u32, p_out, 4u32) == 4i32
+        let fo4: [u8; 4] = [0u8; 4]
+        sys.SysC.msys_mem_copy(p_out, mut fo4)
+        assert wire.get_u32_le(fo4, 0u64) == 3u32
+        assert dual_ring_peek_len(sc16) == DUAL_RING_EMPTY
+        {
+            let bfr: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert world_mirror.get_block(bfr.world_mirror.chunks, 0i32, 2i32, 11i32, 11i32) == 303u32
+            rt_sim_sink_replay_undo(mut bfr.world_mirror, false)
+            rt_sim_sink_leave(mut bfr)
+            assert world_mirror.get_block(bfr.world_mirror.chunks, 0i32, 2i32, 11i32, 11i32) == 0u32
+            rt_slot_put<HostBridge>(bh, move bfr)
         }
     }
 }

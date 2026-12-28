@@ -20,6 +20,10 @@ priv const RT_PACK_XZ_MIN_F64: f64 = -33554432.0f64
 priv const RT_PACK_XZ_MAX_F64: f64 = 33554431.0f64
 priv const RT_PACK_Y_MIN_F64: f64 = -2048.0f64
 priv const RT_PACK_Y_MAX_F64: f64 = 2047.0f64
+priv const RT_PACK_XZ_MIN: i32 = -33_554_432i32
+priv const RT_PACK_XZ_MAX: i32 = 33_554_431i32
+priv const RT_PACK_Y_MIN: i32 = -2048i32
+priv const RT_PACK_Y_MAX: i32 = 2047i32
 priv const RT_FILL_BATCH_MAX: u64 = 256u64
 priv const RT_FILL_BATCH_HEADER_BYTES: u64 = DUAL_RING_PREFIX_BYTES + wire.CMD_HEADER_BYTES + 16u64
 priv const RT_SET_BLOCK_BYTES: u64 = DUAL_RING_PREFIX_BYTES + wire.CMD_HEADER_BYTES + 20u64
@@ -1010,6 +1014,246 @@ priv fn rtw_try_set_block_one(
     true
 }
 
+// Returns true when (x, y, z) round-trips losslessly through marrow.pack_block_pos and
+// WorldEventGate.unpackX/Y/Z (signed 26-bit X/Z, signed 12-bit Y).
+@budget(max_heap_allocs: 0)
+priv fn rt_can_pack_block_pos(x: i32, y: i32, z: i32) -> bool {
+    x >= RT_PACK_XZ_MIN && x <= RT_PACK_XZ_MAX
+        && z >= RT_PACK_XZ_MIN && z <= RT_PACK_XZ_MAX
+        && y >= RT_PACK_Y_MIN && y <= RT_PACK_Y_MAX
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rtw_can_batch_set_blocks_live(b: HostBridge) -> bool {
+    !rt_in_feature_place(b)
+        && b.sim_cmd_mode == SIM_CMD_LIVE
+        && b.ring_routes.is_dual
+        && (rt_bridge_uses_live_world(b) || rt_bridge_has_cmd_ring(b))
+}
+
+// Returns the largest prefix `k` in `0..=min(want, RT_FILL_BATCH_MAX)` that fits within the
+// shared `RT_BLOCK_WRITES_MAX_BYTES` budget and the dual server_cmd ring. `k >= 2` uses
+// `CMD_BLOCK_BATCH` (`28 + 16 * k` B); `k == 1` uses `CMD_SET_BLOCK` (`32` B < `44` B).
+@budget(max_heap_allocs: 0)
+priv fn rt_set_blocks_live_fit(b: HostBridge, want: u64) -> u64 needs { sys.SysC } {
+    if want == 0u64 {
+        return 0u64
+    }
+    let room: u64 = rt_block_write_room(b)
+    if room < RT_SET_BLOCK_BYTES {
+        return 0u64
+    }
+    let capped: u64 = std.num.min<u64>(want, RT_FILL_BATCH_MAX)
+    if capped == 1u64 || room < RT_FILL_BATCH_HEADER_BYTES + 32u64 {
+        return 1u64
+    }
+    let by_room: u64 = (room - RT_FILL_BATCH_HEADER_BYTES) / 16u64
+    std.num.min<u64>(capped, by_room)
+}
+
+// Pushes one v2 dual-ring `CMD_BLOCK_BATCH` whose `count` 16-byte entries are already encoded at
+// `buf[16..16 + count * 16]`, without bumping DROPPED or emitting diagnostics when out of room.
+@budget(max_heap_allocs: 0)
+priv fn rt_try_push_block_batch_live(
+    b: HostBridge,
+    dim: i32,
+    count: u64,
+    mut buf: [u8],
+) -> bool needs { sys.SysC } {
+    let payload_len: u64 = 16u64 + count * 16u64
+    if rt_block_write_room(b) < DUAL_RING_PREFIX_BYTES + wire.CMD_HEADER_BYTES + payload_len {
+        return false
+    }
+    let ring: u64 = b.ring_routes.server_cmd
+    if !dual_ring_cmd_has_space(ring, payload_len, 0u64) {
+        return false
+    }
+    wire.put_i32_le(mut buf, 0u64, dim)
+    wire.put_u32_le(mut buf, 4u64, count.to_u32())
+    wire.put_u32_le(mut buf, 8u64, 0u32)
+    wire.put_u32_le(mut buf, 12u64, 0u32)
+    dual_ring_cmd_push(ring, wire.CMD_BLOCK_BATCH, 0u16, buf[0u64..payload_len])
+}
+
+priv fn rtw_apply_live_block_local(
+    mut b: HostBridge,
+    live: bool,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    state_id: u32,
+) {
+    if live {
+        world_mirror.ensure_spare_pages(mut b.world_mirror.chunks, 1u64)
+        let _ok: bool = world_mirror.set_block(mut b.world_mirror.chunks, dim, x, y, z, state_id)
+    } else {
+        let idx: u64 = rt_ensure_dim_idx(mut b.sim, dim)
+        b.sim.dims[idx].blocks.insert(marrow.pack_block_pos(x, y, z), state_id)
+    }
+}
+
+priv fn rtw_set_blocks_live_dual(
+    mut b: HostBridge,
+    dim: i32,
+    coords: [i32],
+    states: [u32],
+    limit: u64,
+) -> u64 needs { sys.SysC } {
+    let live: bool = rt_bridge_uses_live_world(b)
+    let out_buf: [u8; 4112] = [0u8; 4112]
+    let taken: u64 = 0u64
+    while taken < limit {
+        let fit: u64 = rt_set_blocks_live_fit(b, limit - taken)
+        if fit == 0u64 {
+            break
+        }
+        let b0: u64 = taken * 3u64
+        let x0: i32 = coords[b0]
+        let y0: i32 = coords[b0 + 1u64]
+        let z0: i32 = coords[b0 + 2u64]
+        let s0: u32 = states[taken]
+        if fit == 1u64 || !rt_can_pack_block_pos(x0, y0, z0) {
+            if !rt_try_push_set_block_live(b, dim, x0, y0, z0, s0) {
+                break
+            }
+            rtw_apply_live_block_local(mut b, live, dim, x0, y0, z0, s0)
+            taken += 1u64
+            continue
+        }
+        let run: u64 = 0u64
+        while run < fit {
+            let idx: u64 = taken + run
+            let cb: u64 = idx * 3u64
+            let x: i32 = coords[cb]
+            let y: i32 = coords[cb + 1u64]
+            let z: i32 = coords[cb + 2u64]
+            if !rt_can_pack_block_pos(x, y, z) {
+                break
+            }
+            let ooff: u64 = 16u64 + run * 16u64
+            wire.put_u64_le(mut out_buf, ooff, marrow.pack_block_pos(x, y, z))
+            wire.put_u32_le(mut out_buf, ooff + 8u64, states[idx])
+            wire.put_u32_le(mut out_buf, ooff + 12u64, 0u32)
+            run += 1u64
+        }
+        if run == 1u64 {
+            if !rt_try_push_set_block_live(b, dim, x0, y0, z0, s0) {
+                break
+            }
+            rtw_apply_live_block_local(mut b, live, dim, x0, y0, z0, s0)
+            taken += 1u64
+        } else {
+            if !rt_try_push_block_batch_live(b, dim, run, mut out_buf) {
+                break
+            }
+            let k: u64 = 0u64
+            while k < run {
+                let idx: u64 = taken + k
+                let cb: u64 = idx * 3u64
+                rtw_apply_live_block_local(mut b, live, dim, coords[cb], coords[cb + 1u64], coords[cb + 2u64], states[idx])
+                k += 1u64
+            }
+            taken += run
+        }
+    }
+    taken
+}
+
+priv fn rtw_set_blocks_live_dual_raw(
+    mut b: HostBridge,
+    dim: i32,
+    entries_base: u64,
+    limit: u64,
+) -> u64 needs { sys.SysC } {
+    let live: bool = rt_bridge_uses_live_world(b)
+    let in_buf: [u8; 4096] = [0u8; 4096]
+    let out_buf: [u8; 4112] = [0u8; 4112]
+    let taken: u64 = 0u64
+    while taken < limit {
+        let chunk_n: u64 = rt_set_blocks_live_fit(b, limit - taken)
+        if chunk_n == 0u64 {
+            break
+        }
+        let copy_bytes: u64 = chunk_n * marrow.SET_BLOCKS_ENTRY_WIRE_BYTES
+        let src_addr: u64 = entries_base + taken * marrow.SET_BLOCKS_ENTRY_WIRE_BYTES
+        sys.SysC.msys_mem_copy(src_addr, mut in_buf[0u64..copy_bytes])
+        let j: u64 = 0u64
+        let stopped: bool = false
+        while j < chunk_n {
+            let sub_fit: u64 = if j == 0u64 { chunk_n } else { rt_set_blocks_live_fit(b, chunk_n - j) }
+            if sub_fit == 0u64 {
+                stopped = true
+                break
+            }
+            let off0: u64 = j * 16u64
+            let x0: i32 = wire.get_i32_le(in_buf, off0)
+            let y0: i32 = wire.get_i32_le(in_buf, off0 + 4u64)
+            let z0: i32 = wire.get_i32_le(in_buf, off0 + 8u64)
+            let s0: u32 = wire.get_u32_le(in_buf, off0 + 12u64)
+            if sub_fit == 1u64 || !rt_can_pack_block_pos(x0, y0, z0) {
+                if !rt_try_push_set_block_live(b, dim, x0, y0, z0, s0) {
+                    stopped = true
+                    break
+                }
+                rtw_apply_live_block_local(mut b, live, dim, x0, y0, z0, s0)
+                j += 1u64
+                taken += 1u64
+                continue
+            }
+            let run: u64 = 0u64
+            while run < sub_fit {
+                let ioff: u64 = (j + run) * 16u64
+                let x: i32 = wire.get_i32_le(in_buf, ioff)
+                let y: i32 = wire.get_i32_le(in_buf, ioff + 4u64)
+                let z: i32 = wire.get_i32_le(in_buf, ioff + 8u64)
+                if !rt_can_pack_block_pos(x, y, z) {
+                    break
+                }
+                let ooff: u64 = 16u64 + run * 16u64
+                wire.put_u64_le(mut out_buf, ooff, marrow.pack_block_pos(x, y, z))
+                wire.put_u32_le(mut out_buf, ooff + 8u64, wire.get_u32_le(in_buf, ioff + 12u64))
+                wire.put_u32_le(mut out_buf, ooff + 12u64, 0u32)
+                run += 1u64
+            }
+            if run == 1u64 {
+                if !rt_try_push_set_block_live(b, dim, x0, y0, z0, s0) {
+                    stopped = true
+                    break
+                }
+                rtw_apply_live_block_local(mut b, live, dim, x0, y0, z0, s0)
+                j += 1u64
+                taken += 1u64
+            } else {
+                if !rt_try_push_block_batch_live(b, dim, run, mut out_buf) {
+                    stopped = true
+                    break
+                }
+                let k: u64 = 0u64
+                while k < run {
+                    let ioff: u64 = (j + k) * 16u64
+                    rtw_apply_live_block_local(
+                        mut b,
+                        live,
+                        dim,
+                        wire.get_i32_le(in_buf, ioff),
+                        wire.get_i32_le(in_buf, ioff + 4u64),
+                        wire.get_i32_le(in_buf, ioff + 8u64),
+                        wire.get_u32_le(in_buf, ioff + 12u64),
+                    )
+                    k += 1u64
+                }
+                j += run
+                taken += run
+            }
+        }
+        if stopped {
+            break
+        }
+    }
+    taken
+}
+
 priv fn rtw_set_blocks(mut b: HostBridge, dim: i32, coords: [i32], states: [u32]) -> u32 needs { sys.SysC } {
     let .Some(total) = marrow.set_blocks_count(coords.len(), states.len()) else {
         return 0u32
@@ -1022,6 +1266,9 @@ priv fn rtw_set_blocks(mut b: HostBridge, dim: i32, coords: [i32], states: [u32]
     }
     let cap: u64 = if rt_in_feature_place(b) { FEATURE_FILL_BOX_MAX } else { 0xFFFF_FFFFu64 }
     let limit: u64 = std.num.min<u64>(total, cap)
+    if rtw_can_batch_set_blocks_live(b) {
+        return rtw_set_blocks_live_dual(mut b, dim, coords, states, limit).to_u32()
+    }
     let i: u64 = 0u64
     while i < limit {
         let base: u64 = i * 3u64
@@ -1033,8 +1280,9 @@ priv fn rtw_set_blocks(mut b: HostBridge, dim: i32, coords: [i32], states: [u32]
     i.to_u32()
 }
 
-/// Raw-pointer dispatcher for `OP_WW_SET_BLOCKS`, streaming entries through a 1 KiB stack buffer
-/// before the generic `in_len > 256` heap spill.
+/// Raw-pointer dispatcher for `OP_WW_SET_BLOCKS`, streaming entries through fixed stack buffers
+/// before the generic `in_len > 256` heap spill and packing runs of 2..=256 packable edits into
+/// `CMD_BLOCK_BATCH` in live dual-ring mode.
 pub fn rt_dispatch_ww_set_blocks_raw(
     bh: u64,
     in_ptr: u64,
@@ -1081,8 +1329,12 @@ pub fn rt_dispatch_ww_set_blocks_raw(
     } else {
         count
     }
-    let scratch: [u8; 1024] = [0u8; 1024]
     let entries_base: u64 = in_ptr + marrow.SET_BLOCKS_REQ_HDR_WIRE_BYTES
+    if rtw_can_batch_set_blocks_live(b_sl[0u64]) {
+        let taken_live: u64 = rtw_set_blocks_live_dual_raw(mut b_sl[0u64], dim, entries_base, limit)
+        return svc_reply_u32(out_ptr, out_cap, taken_live.to_u32())
+    }
+    let scratch: [u8; 1024] = [0u8; 1024]
     let taken: u64 = 0u64
     while taken < limit {
         let batch_n: u64 = std.num.min<u64>(limit - taken, 64u64)

@@ -7759,7 +7759,8 @@ pub shareable service WorldWrite {
     /// order so later duplicates overwrite earlier ones.
     ///
     /// Stops at the first entry that does not fit in the server command ring or the shared
-    /// `4,160 KiB` block-write budget (`133,120` blocks when nothing else waits), and returns the
+    /// `4,160 KiB` block-write budget (up to `264,432` packable blocks in `256`-entry
+    /// `CMD_BLOCK_BATCH` records, or `133,120` scalar writes, when nothing else waits), and returns the
     /// exact contiguous prefix count `taken`. Send `coords[(taken * 3)..]` and `states[taken..]`
     /// on a later tick. Trailing entries past `taken` are neither queued nor written to
     /// `WorldRead`'s mirror, and they are not counted as dropped or logged as lost.
