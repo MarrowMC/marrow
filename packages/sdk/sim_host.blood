@@ -7661,6 +7661,61 @@ priv fn sim_player_teleport_locked(
     true
 }
 
+/// Records `WorldWrite.player_set_move` arguments on `player_id` inside an already-locked
+/// `SimState` and updates the player's live backing entity velocity when `MOVE_SET_THRUST`
+/// (replace; takes priority) or `MOVE_ADD_IMPULSE` (add; skipped if the sum is non-finite) is set,
+/// matching `Mc264Adapter.applyPlayerLocomotion`.
+///
+/// Rejects non-finite `f32` arguments and unknown `player_id`s with `false` without mutating
+/// state. Leaves `SimPlayer.known_movement`, other players, and velocity (for unrelated flags)
+/// untouched. Players without a live backing entity still record the raw arguments.
+@budget(max_heap_allocs: 0)
+pub fn sim_player_set_move_locked(
+    mut st: SimState,
+    player_id: u32,
+    flags: u32,
+    fly_speed: f32,
+    walk_mult: f32,
+    step_h: f32,
+    vx: f32,
+    vy: f32,
+    vz: f32,
+) -> bool {
+    if !std.f32.is_finite(fly_speed)
+        || !std.f32.is_finite(walk_mult)
+        || !std.f32.is_finite(step_h)
+        || !std.f32.is_finite(vx)
+        || !std.f32.is_finite(vy)
+        || !std.f32.is_finite(vz)
+    {
+        return false
+    }
+    let .Some(i) = find_player_idx(st, player_id) else {
+        return false
+    }
+    st.players[i].move_flags = flags
+    st.players[i].fly_speed = fly_speed
+    st.players[i].walk_mult = walk_mult
+    st.players[i].step_h = step_h
+    st.players[i].thrust_x = vx
+    st.players[i].thrust_y = vy
+    st.players[i].thrust_z = vz
+    let eid: ai.EntityId = st.players[i].entity_id
+    if (flags & MOVE_SET_THRUST) != 0u32 {
+        let _ = ai.EntityWorld.set_vel(mut st.entities, eid, vx, vy, vz)
+    } else if (flags & MOVE_ADD_IMPULSE) != 0u32 {
+        if ai.EntityWorld.index_of(st.entities, eid) is .Some(eslot) {
+            let ei: u64 = eslot.to_u64()
+            let nx: f32 = st.entities.vx[ei] + vx
+            let ny: f32 = st.entities.vy[ei] + vy
+            let nz: f32 = st.entities.vz[ei] + vz
+            // EntityWorld.set_vel rejects non-finite sums, leaving prior velocity intact.
+            let _ = ai.EntityWorld.set_vel(mut st.entities, eid, nx, ny, nz)
+        }
+    }
+    true
+}
+
 /// Updates the simulated velocity of `entity` in `st`, rejecting null IDs, players,
 /// non-finite values, and unknown entities.
 pub fn sim_entity_set_velocity_locked(

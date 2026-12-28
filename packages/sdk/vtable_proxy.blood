@@ -11890,15 +11890,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         vz: f32,
     ) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            let .Some(i) = find_player_idx(st, player_id) else { return false }
-            st.players[i].move_flags = flags
-            st.players[i].fly_speed = fly_speed
-            st.players[i].walk_mult = walk_mult
-            st.players[i].step_h = step_h
-            st.players[i].thrust_x = vx
-            st.players[i].thrust_y = vy
-            st.players[i].thrust_z = vz
-            true
+            sim_player_set_move_locked(mut st, player_id, flags, fly_speed, walk_mult, step_h, vx, vy, vz)
         })
     }
     fn entity_despawn(id: ai.EntityId) -> bool {

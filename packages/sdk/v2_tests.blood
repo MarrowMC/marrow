@@ -2421,6 +2421,78 @@ test "sim_host_entity_get_and_helpers_read_a_spawned_entity" {
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn v2_test_player_set_move_zero_alloc(player_id: u32, flags: u32, vx: f32, vy: f32, vz: f32) -> bool needs { WorldWrite } {
+    WorldWrite.player_set_move(player_id, flags, 0.0f32, 0.0f32, 0.0f32, vx, vy, vz)
+}
+
+test "issue_2180_sim_player_set_move_updates_backing_entity_velocity" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let p1: ai.EntityId = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let p2: ai.EntityId = sim_add_player(s, 8u32, 0i32, Vec3d { x: 5.0f64, y: 64.0f64, z: 0.0f64 })
+    sim_set_player_known_movement(s, 7u32, .Some(Vec3d { x: 0.3f64, y: 0.0f64, z: -0.2f64 }))
+
+    // 1. MOVE_SET_THRUST replaces backing entity velocity (zero-alloc).
+    provide { SimHost(s) } {
+        assert v2_test_player_set_move_zero_alloc(7u32, MOVE_SET_THRUST, 1.0f32, 0.0f32, -2.0f32)
+    }
+    assert sim_entity_velocity(s, p1) == .Some((1.0f32, 0.0f32, -2.0f32))
+
+    // 2. MOVE_ADD_IMPULSE adds to velocity while recorded args keep only the latest impulse.
+    provide { SimHost(s) } {
+        assert v2_test_player_set_move_zero_alloc(7u32, MOVE_ADD_IMPULSE, 0.0f32, 0.5f32, 1.0f32)
+    }
+    assert sim_entity_velocity(s, p1) == .Some((1.0f32, 0.5f32, -1.0f32))
+    let raw_ok: bool = std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let p = st.players[0u64]
+        p.move_flags == MOVE_ADD_IMPULSE
+            && p.thrust_x == 0.0f32 && p.thrust_y == 0.5f32 && p.thrust_z == 1.0f32
+    })
+    assert raw_ok
+
+    // 3. MOVE_SET_THRUST takes priority over MOVE_ADD_IMPULSE when both are set.
+    provide { SimHost(s) } {
+        assert v2_test_player_set_move_zero_alloc(7u32, MOVE_SET_THRUST | MOVE_ADD_IMPULSE, 2.0f32, 0.0f32, 0.0f32)
+    }
+    assert sim_entity_velocity(s, p1) == .Some((2.0f32, 0.0f32, 0.0f32))
+
+    // 4. Unrelated flag leaves velocity untouched even when (vx, vy, vz) are non-zero.
+    provide { SimHost(s) } {
+        assert v2_test_player_set_move_zero_alloc(7u32, MOVE_NO_FALL_DAMAGE, 9.0f32, 9.0f32, 9.0f32)
+    }
+    assert sim_entity_velocity(s, p1) == .Some((2.0f32, 0.0f32, 0.0f32))
+
+    // 5. Missing player and non-finite floats are rejected without mutating velocity or recorded flags.
+    let nan32: f32 = f32.from_bits(0x7FC0_0000u32)
+    let inf32: f32 = f32.from_bits(0x7F80_0000u32)
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_set_move(999u32, MOVE_SET_THRUST, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32)
+        assert !WorldWrite.player_set_move(7u32, MOVE_SET_THRUST, 0.0f32, 0.0f32, 0.0f32, nan32, 0.0f32, 0.0f32)
+        assert !WorldWrite.player_set_move(7u32, MOVE_ADD_IMPULSE, inf32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32)
+    }
+    assert sim_entity_velocity(s, p1) == .Some((2.0f32, 0.0f32, 0.0f32))
+    let still_fall: bool = std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        st.players[0u64].move_flags == MOVE_NO_FALL_DAMAGE
+    })
+    assert still_fall
+
+    // 6. Second player and player_known_movement remain unchanged.
+    assert sim_entity_velocity(s, p2) == .Some((0.0f32, 0.0f32, 0.0f32))
+    provide { SimHost(s) } {
+        let .Some(km) = WorldRead.player_known_movement(7u32) else { assert false; return }
+        assert km.x == 0.3f64 && km.y == 0.0f64 && km.z == -0.2f64
+    }
+
+    // 7. Overflowing impulse sum stays finite (EntityWorld.set_vel rejects non-finite sum).
+    let huge: f32 = 3.0e38f32
+    provide { SimHost(s) } {
+        assert player_set_velocity(7u32, huge, 0.0f32, 0.0f32)
+        assert player_add_impulse(7u32, huge, 0.0f32, 0.0f32)
+    }
+    assert sim_entity_velocity(s, p1) == .Some((huge, 0.0f32, 0.0f32))
+}
+
 test "sdk_player_movement_helpers_encode_flags_and_vectors" {
     assert MOVE_ADD_IMPULSE == (1u32 << 4u32)
     assert MOVE_UPDATE_FLIGHT == (1u32 << 5u32)

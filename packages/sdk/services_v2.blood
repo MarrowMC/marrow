@@ -8334,8 +8334,12 @@ pub shareable service WorldWrite {
     /// zeroes leave speeds, step height, velocity, and flight abilities untouched):
     /// `let _ok: bool = WorldWrite.player_set_move(player_id, MOVE_NO_FALL_DAMAGE, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)`.
     ///
-    /// In `SimHost`, the latest call's raw arguments are stored directly on the simulated player
-    /// without simulating `resetFallDistance()` or ignoring `<= 0.0f32` values.
+    /// In `SimHost` (and the runtime's offline simulated path), non-finite `f32` arguments and
+    /// unknown `player_id`s return `false`; otherwise the latest call's raw arguments are stored on
+    /// the simulated player (without simulating `resetFallDistance()` or ignoring `<= 0.0f32`
+    /// values), and `MOVE_SET_THRUST` (replace; takes priority) or `MOVE_ADD_IMPULSE` (add; skipped
+    /// if the sum is non-finite) updates the backing player entity's velocity in `EntityWorld`
+    /// (readable via `sim_entity_velocity`) without altering `player_known_movement`.
     fn player_set_move(
         _player_id: u32,
         _flags: u32,

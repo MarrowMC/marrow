@@ -5365,16 +5365,11 @@ priv layer RuntimeWorld(h: u64): RtWorld needs { sys.SysC } {
             }
             return true
         }
-        let .Some(idx) = rt_find_player_idx(b_sl29[0u64].sim, player_id) else {
+        if !marrow.sim_player_set_move_locked(
+            mut b_sl29[0u64].sim, player_id, flags, fly_speed, walk_mult, step_h, vx, vy, vz,
+        ) {
             return false
         }
-        b_sl29[0u64].sim.players[idx].move_flags = flags
-        b_sl29[0u64].sim.players[idx].fly_speed = fly_speed
-        b_sl29[0u64].sim.players[idx].walk_mult = walk_mult
-        b_sl29[0u64].sim.players[idx].step_h = step_h
-        b_sl29[0u64].sim.players[idx].thrust_x = vx
-        b_sl29[0u64].sim.players[idx].thrust_y = vy
-        b_sl29[0u64].sim.players[idx].thrust_z = vz
         b_sl29[0u64].out_flags = b_sl29[0u64].out_flags | wire.OUT_MOVEMENT_OVERRIDE
         true
     }

@@ -12543,6 +12543,64 @@ test "per_slot_fused_pack_merges_fresh_sibling_state_with_quarantined_saved_stat
     }
 }
 
+test "issue_2180_runtime_sim_player_set_move_updates_velocity" {
+    provide { sys.SysC, RtC } {
+        let b: HostBridge = HostBridge.new()
+        b.is_headless_sim = true
+        let p1: ai.EntityId = ai.EntityWorld.spawn(mut b.sim.entities, 0u32, 0i32, 0.0f64, 64.0f64, 0.0f64, 0.3f32, 1.8f32, 20.0f32)
+        let p2: ai.EntityId = ai.EntityWorld.spawn(mut b.sim.entities, 0u32, 0i32, 4.0f64, 64.0f64, 0.0f64, 0.3f32, 1.8f32, 20.0f32)
+        b.sim.players.push(marrow.SimPlayer.new(7u32, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }, p1))
+        b.sim.players.push(marrow.SimPlayer.new(8u32, 0i32, marrow.Vec3d { x: 4.0f64, y: 64.0f64, z: 0.0f64 }, p2))
+        marrow.sim_set_player_known_movement_locked(mut b.sim, 7u32, .Some(marrow.Vec3d { x: 0.25f64, y: 0.0f64, z: -0.5f64 }))
+        let bh: u64 = rt_slot_new<HostBridge>(move b)
+        defer {
+            let _d: bool = rt_slot_try_drop<HostBridge>(bh)
+        }
+
+        let nan32: f32 = f32.from_bits(0x7FC0_0000u32)
+        provide { RuntimeWorldWrite(bh) } {
+            assert marrow.player_set_velocity(7u32, 1.0f32, 0.0f32, -2.0f32)
+            assert marrow.player_add_impulse(7u32, 0.0f32, 0.5f32, 1.0f32)
+        }
+        let b1: HostBridge = rt_slot_take<HostBridge>(bh)
+        let .Some(i1) = ai.EntityWorld.index_of(b1.sim.entities, p1) else { assert false; return }
+        let .Some(i2) = ai.EntityWorld.index_of(b1.sim.entities, p2) else { assert false; return }
+        assert b1.sim.entities.vx[i1] == 1.0f32 && b1.sim.entities.vy[i1] == 0.5f32 && b1.sim.entities.vz[i1] == -1.0f32
+        assert b1.sim.players[0u64].move_flags == marrow.MOVE_ADD_IMPULSE
+        assert b1.sim.players[0u64].thrust_x == 0.0f32 && b1.sim.players[0u64].thrust_y == 0.5f32 && b1.sim.players[0u64].thrust_z == 1.0f32
+        assert b1.sim.entities.vx[i2] == 0.0f32 && b1.sim.entities.vy[i2] == 0.0f32 && b1.sim.entities.vz[i2] == 0.0f32
+        assert (b1.out_flags & wire.OUT_MOVEMENT_OVERRIDE) != 0u32
+        rt_slot_put<HostBridge>(bh, move b1)
+
+        provide { RuntimeWorldWrite(bh) } {
+            assert marrow.WorldWrite.player_set_move(7u32, marrow.MOVE_SET_THRUST | marrow.MOVE_ADD_IMPULSE, 0.0f32, 0.0f32, 0.0f32, 2.0f32, 0.0f32, 0.0f32)
+            assert marrow.WorldWrite.player_set_move(7u32, marrow.MOVE_NO_FALL_DAMAGE, 0.0f32, 0.0f32, 0.0f32, 9.0f32, 9.0f32, 9.0f32)
+            assert !marrow.player_set_velocity(999u32, 1.0f32, 0.0f32, 0.0f32)
+            assert !marrow.player_set_velocity(7u32, nan32, 0.0f32, 0.0f32)
+        }
+        // Switching to live mode with a full 16 B bound server ring fails closed and leaves b.sim velocity intact.
+        let sc_tiny: u64 = lt_alloc_ring(16u64)
+        defer RtC.mrt_free(sc_tiny)
+        let b2: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert b2.sim.entities.vx[i1] == 2.0f32 && b2.sim.entities.vy[i1] == 0.0f32 && b2.sim.entities.vz[i1] == 0.0f32
+        let .Some(km) = marrow.sim_player_known_movement_locked(b2.sim, 7u32) else { assert false; return }
+        assert km.x == 0.25f64 && km.y == 0.0f64 && km.z == -0.5f64
+        b2.is_headless_sim = false
+        b2.is_server_hook = true
+        b2.ring_routes.is_dual = true
+        b2.ring_routes.server_cmd = sc_tiny
+        let live_p7: u64 = (1u64 << 32u64) | 7u64
+        assert world_mirror.upsert_player(mut b2.world_mirror.players, world_mirror.mirrored_player_new(live_p7, 1u64, 2u64, "P7"))
+        rt_slot_put<HostBridge>(bh, move b2)
+        provide { RuntimeWorldWrite(bh) } {
+            assert !marrow.player_set_velocity(7u32, 99.0f32, 0.0f32, 0.0f32)
+        }
+        let b3: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert b3.sim.entities.vx[i1] == 2.0f32 && b3.sim.entities.vy[i1] == 0.0f32 && b3.sim.entities.vz[i1] == 0.0f32
+        rt_slot_put<HostBridge>(bh, move b3)
+    }
+}
+
 test "issue_2167_player_move_damage_and_effect_fail_closed_when_ring_full" {
     provide { sys.SysC, RtC } {
         let sc64: u64 = lt_alloc_ring(64u64)
