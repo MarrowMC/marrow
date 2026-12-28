@@ -2690,21 +2690,29 @@ public final class HostCoreRingTest {
         HostCoreRuntime rt = new HostCoreRuntime(backend, tmp, HostAbi.MC_26_4_1, true, false, false);
         try {
             final int producers = 4;
-            final int perProducer = 25_000;
+            final int minAttemptsPerProducer = 25_000;
+            final int minPushedPerProducer = 3_000; // 4 * 3_000 = 12_000 (> 3x 64 KiB ring at >= 20 B/frame)
+            final int minCliPushedPerProducer = 1_000;
+            final int maxAttemptsPerProducer = 1_000_000;
+            final long deadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20L);
             final java.util.concurrent.atomic.AtomicInteger pushed = new java.util.concurrent.atomic.AtomicInteger();
             final java.util.concurrent.atomic.AtomicInteger popped = new java.util.concurrent.atomic.AtomicInteger();
+            final java.util.concurrent.atomic.AtomicLong srvAttempts = new java.util.concurrent.atomic.AtomicLong();
             final java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
             final java.util.concurrent.atomic.AtomicReference<Throwable> failure =
                 new java.util.concurrent.atomic.AtomicReference<>();
+            final java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(producers + 1);
             final java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
             final DualSpscRing srvRing = rt.rings().serverEvent;
             final DualSpscRing cliRing = rt.rings().clientEvent;
             final java.util.concurrent.atomic.AtomicInteger cliPushed = new java.util.concurrent.atomic.AtomicInteger();
             final java.util.concurrent.atomic.AtomicInteger cliPopped = new java.util.concurrent.atomic.AtomicInteger();
+            final java.util.concurrent.atomic.AtomicLong cliAttempts = new java.util.concurrent.atomic.AtomicLong();
 
             Thread consumer = new Thread(() -> {
                 byte[] buf = new byte[(int) HostAbi.EVENT_RECORD_BYTES];
                 try {
+                    ready.countDown();
                     start.await();
                     while (true) {
                         boolean any = false;
@@ -2750,13 +2758,28 @@ public final class HostCoreRingTest {
                 final int tid = t + 1;
                 threads[t] = new Thread(() -> {
                     byte[] raw = new byte[(int) HostAbi.EVENT_RECORD_BYTES];
+                    int localAttempts = 0;
+                    int localPushed = 0;
+                    int localCliAttempts = 0;
+                    int localCliPushed = 0;
+                    int consecDrops = 0;
                     try {
+                        ready.countDown();
                         start.await();
-                        for (int i = 0; i < perProducer; i++) {
-                            int a = (tid << 24) | i;
+                        for (int i = 0; i < maxAttemptsPerProducer; i++) {
+                            if (i >= minAttemptsPerProducer
+                                && localPushed >= minPushedPerProducer
+                                && localCliPushed >= minCliPushedPerProducer) {
+                                break;
+                            }
+                            if ((i & 255) == 0 && (failure.get() != null || System.nanoTime() >= deadlineNs)) {
+                                break;
+                            }
+                            int a = (tid << 24) | (i & 0x00FF_FFFF);
                             int b = a ^ 0x5A5A_5A5A;
                             int c = a + tid;
                             boolean ok;
+                            localAttempts++;
                             if ((i & 1) == 0) {
                                 ok = rt.pushServerEvent(tid, tid, a, b, c);
                             } else {
@@ -2764,19 +2787,43 @@ public final class HostCoreRingTest {
                                 ok = rt.tryPushServerEvent(raw, 0, raw.length);
                             }
                             if (ok) {
+                                localPushed++;
                                 pushed.incrementAndGet();
+                                consecDrops = 0;
+                            } else {
+                                consecDrops++;
                             }
-                            if ((i & 3) == 0 && rt.pushClientEvent(tid, 0, a, ~a, i)) {
-                                cliPushed.incrementAndGet();
+                            boolean cliDropped = false;
+                            if ((i & 3) == 0) {
+                                localCliAttempts++;
+                                if (rt.pushClientEvent(tid, 0, a, ~a, i)) {
+                                    localCliPushed++;
+                                    cliPushed.incrementAndGet();
+                                } else {
+                                    cliDropped = true;
+                                }
+                            }
+                            // Yield/park periodically on a full ring so the consumer gets scheduled
+                            // on contended low-vCPU runners while still exercising full-ring drops.
+                            if (!ok || (cliDropped && i >= minAttemptsPerProducer)) {
+                                if (i >= minAttemptsPerProducer || consecDrops >= 256) {
+                                    java.util.concurrent.locks.LockSupport.parkNanos(50_000L);
+                                } else if ((consecDrops & 63) == 0) {
+                                    Thread.yield();
+                                }
                             }
                         }
                     } catch (Throwable ex) {
                         failure.compareAndSet(null, ex);
+                    } finally {
+                        srvAttempts.addAndGet(localAttempts);
+                        cliAttempts.addAndGet(localCliAttempts);
                     }
                 }, "marrow-2092-prod-" + tid);
                 threads[t].start();
             }
 
+            check(ready.await(10L, java.util.concurrent.TimeUnit.SECONDS), "i2092: threads ready");
             start.countDown();
             for (Thread th : threads) {
                 th.join(30_000L);
@@ -2789,10 +2836,14 @@ public final class HostCoreRingTest {
                 throw new AssertionError("i2092: concurrent event ring failure", failure.get());
             }
             check(pushed.get() > 10_000, "i2092: pushed enough serverEvent records to wrap 64 KiB ring: " + pushed.get());
+            check(cliPushed.get() >= producers * minCliPushedPerProducer,
+                "i2092: pushed enough clientEvent records: " + cliPushed.get());
             checkEq(pushed.get(), popped.get(), "i2092: serverEvent pushed == popped");
-            checkEq((long) (producers * perProducer - pushed.get()), srvRing.dropped(),
+            checkEq(srvAttempts.get() - pushed.get(), srvRing.dropped(),
                 "i2092: serverEvent dropped count exact");
             checkEq(cliPushed.get(), cliPopped.get(), "i2092: clientEvent pushed == popped");
+            checkEq(cliAttempts.get() - cliPushed.get(), cliRing.dropped(),
+                "i2092: clientEvent dropped count exact");
             checkEq(-1, srvRing.peekLength(), "i2092: serverEvent clean and empty after stress");
             checkEq(-1, cliRing.peekLength(), "i2092: clientEvent clean and empty after stress");
         } finally {
