@@ -18507,6 +18507,18 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return (mc != null && mc.level != null) ? mc.level.getEntity(entityId) : null;
     }
 
+    /** Returns the active {@code ClientLevel} dimension ID on the client thread, or {@link Long#MIN_VALUE} when unavailable/off-thread. */
+    long clientLevelDimOnThread() {
+        if (runtime.isDedicatedServer()) {
+            return Long.MIN_VALUE;
+        }
+        Minecraft mc = this.client;
+        if (mc == null || !mc.isSameThread() || mc.level == null) {
+            return Long.MIN_VALUE;
+        }
+        return Mc264BlockCollider.fastDimId(asLevel(mc.level));
+    }
+
     /** Returns the visible non-removed {@link Player} with {@code playerId} in the active {@code ClientLevel} on the client thread, or {@code null}. */
     Player findClientPlayerOnThread(int playerId) {
         if (playerId == 0 || runtime.isDedicatedServer()) {

@@ -400,3 +400,99 @@ test "issue_1440_block_collider_codec_flags_and_simhost" {
     assert sim_block_scene_free_locked(mut cs, 3u32, 5u32)
     assert cs.colliders.len() == 0u64
 }
+
+
+test "issue_2195_raycast_block_colliders_codec_and_simhost" {
+    assert OP_WR_RAYCAST_BLOCK_COLLIDERS == 0x07F9u32
+    assert BLOCK_COLLIDER_RAYCAST_MAX_DIST == 256.0f64
+    assert BLOCK_COLLIDER_RAY_REQ_BYTES == 64u64
+    assert BLOCK_COLLIDER_RAY_RESP_BYTES == 88u64
+
+    let req: [u8; 64] = [0u8; 64]
+    let o: Vec3d = Vec3d { x: 0.5f64, y: 82.0f64, z: 0.5f64 }
+    let down: Vec3d = Vec3d { x: 0.0f64, y: -1.0f64, z: 0.0f64 }
+    assert !encode_block_collider_ray_req(mut req[0u64..63u64], 0i32, o, down, 3.0f64, 0u32)
+    assert !encode_block_collider_ray_req(mut req, 0i32, o, Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, 3.0f64, 0u32)
+    assert !encode_block_collider_ray_req(mut req, 0i32, o, down, 0.0f64, 0u32)
+    assert !encode_block_collider_ray_req(mut req, 0i32, o, down, 256.1f64, 0u32)
+    assert !encode_block_collider_ray_req(mut req, 0i32, o, down, std.f64.NAN, 0u32)
+    assert !encode_block_collider_ray_req(mut req, 0i32, o, down, 3.0f64, 2u32)
+    assert encode_block_collider_ray_req(mut req, 0i32, o, down, 3.0f64, BLOCK_COLLIDER_RAY_OWN_SLOT_ONLY)
+    let .Some((dd, do_, ddir, dmd, dfl)) = decode_block_collider_ray_req(req) else { assert false; return }
+    assert dd == 0i32 && do_.y == 82.0f64 && ddir.y == -1.0f64 && dmd == 3.0f64 && dfl == BLOCK_COLLIDER_RAY_OWN_SLOT_ONLY
+
+    let h_want: BlockColliderHit = BlockColliderHit {
+        owner_slot: 1u32, volume_id: 2u32,
+        local_x: -1i32, local_y: 0i32, local_z: -2i32,
+        state_id: 10u32, local_face: prim.FACE_UP, flags: 0u32,
+        dist: 1.0f64, hit_x: 0.5f64, hit_y: 81.0f64, hit_z: 0.5f64,
+        normal_x: 0.0f64, normal_y: 1.0f64, normal_z: 0.0f64,
+    }
+    let resp: [u8; 88] = [0u8; 88]
+    assert encode_block_collider_ray_resp(mut resp, h_want)
+    assert decode_block_collider_ray_resp(resp) == .Some(h_want)
+    assert decode_block_collider_ray_resp([0u8]) is .None
+
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_register_block_state(s, 10u32, "minecraft:oak_fence", true, 0u32, 2.0f32, [0.375f32, 0.0f32, 0.375f32, 0.625f32, 1.5f32, 0.625f32])
+    sim_register_block_state(s, 11u32, "minecraft:oak_slab", true, 0u32, 2.0f32, [0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.5f32, 1.0f32])
+
+    provide { SimHost(s) } {
+        // Identity cube at (0, 80, 0) in slot 2 and slot 1 with identical ID 1 -> tie-breaks to slot 1.
+        let cube: [SceneBlock; 1] = [SceneBlock { x: 0i16, y: 0i16, z: 0i16, pad: 0u16, state_id: 1u32, tint_rgba: 0xFFFF_FFFFu32 }]
+        let id_q: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 1.0f32]
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+        assert WorldWrite.block_collider_upsert(1u32, cube, 0u32)
+        assert WorldWrite.block_collider_pose([block_collider_pose(1u32, 0i32, [0.0f64, 80.0f64, 0.0f64], id_q)]) == 1u32
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+        assert WorldWrite.block_collider_upsert(1u32, cube, 0u32)
+        assert WorldWrite.block_collider_pose([block_collider_pose(1u32, 0i32, [0.0f64, 80.0f64, 0.0f64], id_q)]) == 1u32
+
+        let .Some(h0) = WorldRead.raycast_block_colliders(0i32, o, down, 3.0f64, 0u32) else { assert false; return }
+        assert h0.owner_slot == 1u32 && h0.volume_id == 1u32
+        assert h0.local_x == 0i32 && h0.local_y == 0i32 && h0.local_z == 0i32
+        assert h0.local_face == prim.FACE_UP && h0.state_id == 1u32 && h0.flags == 0u32
+        assert std.f64.abs(h0.dist - 1.0f64) < 0.000001f64
+        assert std.f64.abs(h0.hit_y - 81.0f64) < 0.000001f64 && std.f64.abs(h0.normal_y - 1.0f64) < 0.000001f64
+
+        // OWN_SLOT_ONLY from slot 2 selects slot 2's volume 1.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+        let .Some(h_own) = WorldRead.raycast_block_colliders(0i32, o, down, 3.0f64, BLOCK_COLLIDER_RAY_OWN_SLOT_ONLY) else { assert false; return }
+        assert h_own.owner_slot == 2u32
+
+        // Reflected ray from exact hit point (0.5, 81, 0.5) going +Y must NOT self-hit.
+        assert WorldRead.raycast_block_colliders(0i32, Vec3d { x: 0.5f64, y: 81.0f64, z: 0.5f64 }, Vec3d { x: 0.0f64, y: 1.0f64, z: 0.0f64 }, 3.0f64, 0u32) is .None
+        // Wrong dim and invalid args return .None.
+        assert WorldRead.raycast_block_colliders(-1i32, o, down, 3.0f64, 0u32) is .None
+        assert WorldRead.raycast_block_colliders(0i32, o, down, 0.0f64, 0u32) is .None
+        assert WorldRead.raycast_block_colliders(0i32, o, down, 300.0f64, 0u32) is .None
+
+        // Slab + 1.5-tall fence + negative cell (-1, 0, -2) at (10, 64, 10).
+        let mixed: [SceneBlock; 2] = [
+            SceneBlock { x: 0i16, y: 0i16, z: 0i16, pad: 0u16, state_id: 10u32, tint_rgba: 0xFFFF_FFFFu32 },
+            SceneBlock { x: -1i16, y: 0i16, z: -2i16, pad: 0u16, state_id: 11u32, tint_rgba: 0xFFFF_FFFFu32 },
+        ]
+        assert WorldWrite.block_collider_upsert(2u32, mixed, 0u32)
+        assert WorldWrite.block_collider_pose([block_collider_pose(2u32, 0i32, [10.0f64, 64.0f64, 10.0f64], id_q)]) == 1u32
+        let .Some(hf) = WorldRead.raycast_block_colliders(0i32, Vec3d { x: 10.5f64, y: 67.0f64, z: 10.5f64 }, down, 5.0f64, 0u32) else { assert false; return }
+        assert std.f64.abs(hf.dist - 1.5f64) < 0.000001f64 && hf.state_id == 10u32
+        let .Some(hs) = WorldRead.raycast_block_colliders(0i32, Vec3d { x: 9.5f64, y: 66.0f64, z: 8.5f64 }, down, 5.0f64, 0u32) else { assert false; return }
+        assert hs.local_x == -1i32 && hs.local_z == -2i32 && std.f64.abs(hs.dist - 1.5f64) < 0.000001f64
+
+        // Scaled 2x cube at (20, 64, 20) -> top is y = 66.0; ray from y = 68.0 hits at dist 2.0.
+        assert WorldWrite.block_collider_upsert(3u32, cube, 0u32)
+        let ps: BlockColliderPose = block_collider_pose(3u32, 0i32, [20.0f64, 64.0f64, 20.0f64], id_q)
+        ps.scale = 2.0f32
+        assert WorldWrite.block_collider_pose([ps]) == 1u32
+        let .Some(hsc) = WorldRead.raycast_block_colliders(0i32, Vec3d { x: 21.0f64, y: 68.0f64, z: 21.0f64 }, down, 5.0f64, 0u32) else { assert false; return }
+        assert std.f64.abs(hsc.dist - 2.0f64) < 0.000001f64
+
+        // Intangible and freed volumes are skipped.
+        ps.flags = COLLIDER_POSE_INTANGIBLE
+        assert WorldWrite.block_collider_pose([ps]) == 1u32
+        assert WorldRead.raycast_block_colliders(0i32, Vec3d { x: 21.0f64, y: 68.0f64, z: 21.0f64 }, down, 5.0f64, 0u32) is .None
+        assert WorldWrite.block_collider_free(2u32)
+        assert WorldRead.raycast_block_colliders(0i32, Vec3d { x: 10.5f64, y: 67.0f64, z: 10.5f64 }, down, 5.0f64, 0u32) is .None
+    }
+}

@@ -7630,6 +7630,14 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_weather_timers(b_sl[0u64], dim)
     }
+    fn raycast_block_colliders(dim: i32, origin: marrow.Vec3d, dir: marrow.Vec3d, max_dist: f64, flags: u32) -> Option<marrow.BlockColliderHit> {
+        if h == 0u64 { return .None }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = b_sl[0u64].sim.active_mod_slot.to_u32()
+        rtw_raycast_block_colliders(b_sl[0u64], slot, dim, origin, dir, max_dist, flags)
+    }
     fn sweep_player(player_id: u32, delta: marrow.Vec3d) -> Option<marrow.PlayerSweep> {
         if h == 0u64 { return .None }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

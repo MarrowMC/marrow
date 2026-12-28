@@ -781,6 +781,8 @@ public final class Mc264ServerPolicy {
                 hcPlayerKnownMovement(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_TRACKS_CHUNK ->
                 hcPlayerTracksChunk(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_RAYCAST_BLOCK_COLLIDERS ->
+                Mc264BlockCollider.hcRaycast(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT ->
                 Mc264WorldOps.hcDeathEventSetText(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME ->

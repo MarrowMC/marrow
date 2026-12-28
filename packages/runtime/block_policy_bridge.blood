@@ -128,6 +128,8 @@ pub const SYNC_OP_SWEEP_PLAYER: u32 = 956u32
 pub const SYNC_OP_PLAYER_KNOWN_MOVEMENT: u32 = 957u32
 /// Host sync opcode: server-only, read-only `WorldRead.player_tracks_chunk`.
 pub const SYNC_OP_PLAYER_TRACKS_CHUNK: u32 = 958u32
+/// Host sync opcode: common, read-only `WorldRead.raycast_block_colliders`.
+pub const SYNC_OP_RAYCAST_BLOCK_COLLIDERS: u32 = 959u32
 /// Host sync opcode: server-only, read-only `WorldRead.command_arg_entities`.
 pub const SYNC_OP_COMMAND_ARG_ENTITIES: u32 = 944u32
 /// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).
@@ -914,6 +916,70 @@ pub fn rtw_weather_timers(b: HostBridge, dim: i32) -> Option<marrow.WeatherTimer
 }
 
 
+
+/// Runtime implementation of common, read-only `WorldRead.raycast_block_colliders`.
+@budget(max_heap_allocs: 0)
+pub fn rtw_raycast_block_colliders(
+    b: HostBridge,
+    caller_slot: u32,
+    dim: i32,
+    origin: marrow.Vec3d,
+    dir: marrow.Vec3d,
+    max_dist: f64,
+    flags: u32,
+) -> Option<marrow.BlockColliderHit> needs { sys.SysC } {
+    if !marrow.block_collider_ray_args_valid(origin, dir, max_dist, flags) {
+        return .None
+    }
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if b.host_sync_call_fn == 0u64 { return .None }
+        let req: [u8; 72] = [0u8; 72]
+        wire.put_u32_le(mut req, 0u64, caller_slot)
+        wire.put_u32_le(mut req, 4u64, 0u32)
+        if !marrow.encode_block_collider_ray_req(mut req[8u64..72u64], dim, origin, dir, max_dist, flags) {
+            return .None
+        }
+        let out: [u8; 88] = [0u8; 88]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_RAYCAST_BLOCK_COLLIDERS, req, mut out)
+        if rc != 88i32 { return .None }
+        return marrow.decode_block_collider_ray_resp(out)
+    }
+    marrow.sim_raycast_block_colliders_locked(b.sim, caller_slot, dim, origin, dir, max_dist, flags)
+}
+
+/// Raw-pointer dispatcher for `OP_WR_RAYCAST_BLOCK_COLLIDERS` (common, read-only `WorldRead`).
+pub fn rt_dispatch_wr_raycast_block_colliders_raw(
+    bh: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    if in_len != 64u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap < 88u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let req: [u8; 64] = [0u8; 64]
+    sys.SysC.msys_mem_copy(in_ptr, mut req)
+    let .Some((dim, origin, dir, max_dist, flags)) = marrow.decode_block_collider_ray_req(req) else {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let res: Option<marrow.BlockColliderHit> = rtw_raycast_block_colliders(b_sl[0u64], mod_slot, dim, origin, dir, max_dist, flags)
+    rt_box_put<HostBridge>(bh, move b_bx)
+    match res {
+        .None => svc_reply_u8(out_ptr, out_cap, 0u8),
+        .Some(hit) => {
+            let buf: [u8; 88] = [0u8; 88]
+            if !marrow.encode_block_collider_ray_resp(mut buf, hit) {
+                return svc_reply_u8(out_ptr, out_cap, 0u8)
+            }
+            svc_reply_bytes(out_ptr, out_cap, buf)
+        },
+    }
+}
 /// Runtime implementation of common, read-only `WorldRead.sweep_player`.
 @budget(max_heap_allocs: 0)
 pub fn rtw_sweep_player(b: HostBridge, player_id: u32, delta: marrow.Vec3d) -> Option<marrow.PlayerSweep> needs { sys.SysC } {

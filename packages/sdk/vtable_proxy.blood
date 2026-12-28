@@ -7634,6 +7634,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_weather_timers_locked(st.block_policy, dim)
         })
     }
+    fn raycast_block_colliders(dim: i32, origin: Vec3d, dir: Vec3d, max_dist: f64, flags: u32) -> Option<BlockColliderHit> {
+        if !block_collider_ray_args_valid(origin, dir, max_dist, flags) { return .None }
+        std.sync.Shared.with_mutex<SimState, Option<BlockColliderHit>>(s, |mut st: SimState| -> Option<BlockColliderHit> {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return .None }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_raycast_block_colliders_locked(st, slot, dim, origin, dir, max_dist, flags)
+        })
+    }
     fn sweep_player(player_id: u32, delta: Vec3d) -> Option<PlayerSweep> {
         if player_id == 0u32 || !player_sweep_delta_valid(delta) { return .None }
         std.sync.Shared.with_mutex<SimState, Option<PlayerSweep>>(s, |mut st: SimState| -> Option<PlayerSweep> {

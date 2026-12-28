@@ -860,6 +860,22 @@ public final class ServerPolicyCodec {
     public static final int PLAYER_TRACKS_CHUNK_REQ_BYTES = 16;
     /** Exact response byte size for {@link #SYNC_OP_PLAYER_TRACKS_CHUNK}. */
     public static final int PLAYER_TRACKS_CHUNK_RESP_BYTES = 1;
+    /** Common, read-only {@code WorldRead.raycast_block_colliders}: {@code caller_slot:u32@0, pad:u32=0@4, dim:i32@8, flags:u32@12, origin:f64[3]@16, dir:f64[3]@40, max_dist:f64@64 -> 1 B (0) or 88 B hit}. */
+    public static final int SYNC_OP_RAYCAST_BLOCK_COLLIDERS = 959;
+    /** Exact host-sync request byte size for {@link #SYNC_OP_RAYCAST_BLOCK_COLLIDERS}. */
+    public static final int BLOCK_COLLIDER_RAY_REQ_BYTES = 72;
+    /** Exact present response byte size for {@link #SYNC_OP_RAYCAST_BLOCK_COLLIDERS}. */
+    public static final int BLOCK_COLLIDER_RAY_RESP_BYTES = 88;
+    /** Maximum ray distance in blocks for {@link #SYNC_OP_RAYCAST_BLOCK_COLLIDERS}. */
+    public static final double BLOCK_COLLIDER_RAYCAST_MAX_DIST = 256.0;
+    /** Request flag: restrict {@link #SYNC_OP_RAYCAST_BLOCK_COLLIDERS} to the calling mod slot. */
+    public static final int BLOCK_COLLIDER_RAY_OWN_SLOT_ONLY = 1 << 0;
+    /** Mask of all valid {@link #SYNC_OP_RAYCAST_BLOCK_COLLIDERS} request flags. */
+    public static final int BLOCK_COLLIDER_RAY_FLAGS_MASK = BLOCK_COLLIDER_RAY_OWN_SLOT_ONLY;
+    /** Response hit flag: ray origin started strictly inside the hit collision box. */
+    public static final int BLOCK_COLLIDER_HIT_INSIDE = 1 << 0;
+    /** Mask of all valid {@code BlockColliderHit.flags} bits. */
+    public static final int BLOCK_COLLIDER_HIT_FLAGS_MASK = BLOCK_COLLIDER_HIT_INSIDE;
 
     /** Server-only, read-only {@code WorldRead.command_arg_entities}: {@code name_len:u16@0, pad:u16=0@2, utf8[name_len]@4 -> total:i64@0, copied:u32@8, ids:u64[copied]@12}. */
     public static final int SYNC_OP_COMMAND_ARG_ENTITIES = 944;

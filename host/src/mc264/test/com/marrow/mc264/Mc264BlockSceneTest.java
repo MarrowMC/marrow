@@ -2,6 +2,7 @@ package com.marrow.mc264;
 
 import com.marrow.hostcore.ClientVfxCodec;
 import com.marrow.hostcore.HostCallCodec;
+import com.marrow.hostcore.ServerPolicyCodec;
 import java.nio.charset.StandardCharsets;
 
 /** Pure compile-only-CP unit tests for {@link Mc264BlockScene}, {@link ClientVfxCodec} 414..418, and {@link MarrowPackResources} grayscale shader. */
@@ -33,6 +34,7 @@ public final class Mc264BlockSceneTest {
             testMovingBlockColliders();
             testBlockColliderRegressions2188To2193();
             testBlockColliderClimbable2197();
+            testBlockColliderRaycast();
         } finally {
             Mc264BlockScene.reset();
         }
@@ -1367,6 +1369,89 @@ public final class Mc264BlockSceneTest {
             check(!w.isOnClimbable(null, 0, 30.5, 64.5, 30.5, climb), "i2197: freed vine not climbable");
         } finally {
             w.reset();
+        }
+    }
+
+    private static void testBlockColliderRaycast() {
+        Mc264BlockCollider.resetServer();
+        Mc264ClientBlockCollider.reset();
+        try {
+            byte[] in = new byte[72];
+            byte[] out = new byte[88];
+            check(Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_RAYCAST_BLOCK_COLLIDERS, in, 71, out, 88)
+                == HostCallCodec.HC_ERR_BAD_ARG, "i2195: short in");
+            check(Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_RAYCAST_BLOCK_COLLIDERS, in, 72, out, 87)
+                == HostCallCodec.HC_ERR_TOO_SMALL, "i2195: small out");
+            in[4] = 1;
+            check(Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_RAYCAST_BLOCK_COLLIDERS, in, 72, out, 88)
+                == HostCallCodec.HC_ERR_BAD_ARG, "i2195: nonzero pad");
+            in[4] = 0;
+            check(Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_RAYCAST_BLOCK_COLLIDERS, in, 72, out, 88) == 1
+                && out[0] == 0, "i2195: null adapter -> miss");
+
+            Mc264BlockCollider.ShapeResolver res = sid -> switch (sid) {
+                case 1 -> Mc264BlockCollider.FULL_BLOCK_BOXES;
+                case 2 -> new double[] { 0.0, 0.0, 0.0, 1.0, 0.5, 1.0 }; // bottom slab
+                case 3 -> new double[] { 0.375, 0.0, 0.375, 0.625, 1.5, 0.625 }; // 1.5-tall fence
+                default -> Mc264BlockCollider.EMPTY_BOXES;
+            };
+            Mc264BlockCollider.ColliderWorld srv = Mc264BlockCollider.SERVER;
+            byte[] cube = encodeSceneBlocks(new int[][] { { 0, 0, 0, 1 } });
+            // Identical ID 1 in slot 2 and slot 1 at (0, 80, 0) -> tie-breaks to slot 1.
+            check(srv.upsertChunk(2, 1, 0, 1, 0, 1, cube, 0, res), "i2195: upsert s2/1");
+            check(srv.upsertChunk(1, 1, 0, 1, 0, 1, cube, 0, res), "i2195: upsert s1/1");
+            Mc264BlockCollider.Pose p80 = Mc264BlockCollider.Pose.create(0, 0, 0, 80, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null);
+            srv.applyPose(2, 1, p80);
+            srv.applyPose(1, 1, p80);
+
+            Mc264BlockCollider.RayHit h = srv.raycast(0, -1, 0.5, 82.0, 0.5, 0.0, -1.0, 0.0, 3.0);
+            check(h != null && h.ownerSlot() == 1 && h.volumeId() == 1 && h.localFace() == 1
+                && h.localX() == 0 && h.localY() == 0 && h.localZ() == 0
+                && Math.abs(h.dist() - 1.0) < 1e-9 && Math.abs(h.hitY() - 81.0) < 1e-9
+                && Math.abs(h.normalY() - 1.0) < 1e-9, "i2195: identity cube hit + tie-break to slot 1");
+            check(Mc264BlockCollider.encodeRayHit(h, out) == 88 && out[0] == 1 && out[1] == 1, "i2195: encode 88B");
+            Mc264BlockCollider.RayHit hOwn = srv.raycast(0, 2, 0.5, 82.0, 0.5, 0.0, -1.0, 0.0, 3.0);
+            check(hOwn != null && hOwn.ownerSlot() == 2, "i2195: filterSlot=2");
+
+            // Reflected ray from exact hit point does NOT self-hit (#2165).
+            check(srv.raycast(0, -1, 0.5, 81.0, 0.5, 0.0, 1.0, 0.0, 3.0) == null, "i2195: reflected ray no self-hit");
+            // Wrong dim, zero/non-finite/oversized maxDist, zero dir.
+            check(srv.raycast(-1, -1, 0.5, 82.0, 0.5, 0.0, -1.0, 0.0, 3.0) == null, "i2195: wrong dim");
+            check(srv.raycast(0, -1, 0.5, 82.0, 0.5, 0.0, -1.0, 0.0, 0.0) == null, "i2195: zero maxDist");
+            check(srv.raycast(0, -1, 0.5, 82.0, 0.5, 0.0, -1.0, 0.0, 256.5) == null, "i2195: >256 maxDist");
+            check(srv.raycast(0, -1, 0.5, 82.0, 0.5, 0.0, 0.0, 0.0, 3.0) == null, "i2195: zero dir");
+            check(srv.raycast(0, -1, Double.NaN, 82.0, 0.5, 0.0, -1.0, 0.0, 3.0) == null, "i2195: NaN origin");
+
+            // Rotated 90 deg around +Y (local +Z -> world +X, local +X -> world -Z) & scaled 2x around pivot (0.5, 0.5, 0.5).
+            double s45 = Math.sqrt(0.5);
+            check(srv.upsertChunk(1, 2, 0, 1, 0, 1, cube, 0, res), "i2195: upsert rot");
+            srv.applyPose(1, 2, Mc264BlockCollider.Pose.create(0, 0, 50, 80, 50, 0.5, 0.5, 0.5, 0, s45, 0, s45, 2.0, null));
+            // World box spans [49..51]^3; ray from (53, 80, 50) along (-1, 0, 0) hits world +X face (= local +Z = FACE_SOUTH = 3) at dist 2.0.
+            Mc264BlockCollider.RayHit hr = srv.raycast(0, -1, 53.0, 80.0, 50.0, -1.0, 0.0, 0.0, 10.0);
+            check(hr != null && hr.volumeId() == 2 && hr.localFace() == 3
+                && Math.abs(hr.dist() - 2.0) < 1e-9 && Math.abs(hr.normalX() - 1.0) < 1e-9,
+                "i2195: rotated 90Y + scaled 2x hit");
+
+            // Slab + 1.5-tall fence + negative cell (-1, 0, -2), plus horizontal ray hitting fence above y+1.
+            byte[] mixed = encodeSceneBlocks(new int[][] { { 0, 0, 0, 3 }, { -1, 0, -2, 2 } });
+            check(srv.upsertChunk(1, 3, 0, 2, 0, 2, mixed, 0, res), "i2195: upsert mixed");
+            srv.applyPose(1, 3, Mc264BlockCollider.Pose.create(0, 0, 10, 64, 10, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            Mc264BlockCollider.RayHit hf = srv.raycast(0, -1, 8.0, 65.25, 10.5, 1.0, 0.0, 0.0, 5.0);
+            check(hf != null && hf.stateId() == 3 && hf.localFace() == 4 && Math.abs(hf.dist() - 2.375) < 1e-9,
+                "i2195: 1.5-tall fence hit above y+1");
+            Mc264BlockCollider.RayHit hs = srv.raycast(0, -1, 9.5, 66.0, 8.5, 0.0, -1.0, 0.0, 5.0);
+            check(hs != null && hs.localX() == -1 && hs.localZ() == -2 && Math.abs(hs.dist() - 1.5) < 1e-9,
+                "i2195: negative cell slab hit");
+
+            // Intangible & freed skipped; CLIENT world is independent of SERVER.
+            srv.applyPose(1, 3, Mc264BlockCollider.Pose.create(0, ServerPolicyCodec.COLLIDER_POSE_INTANGIBLE, 10, 64, 10, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            check(srv.raycast(0, -1, 8.0, 65.25, 10.5, 1.0, 0.0, 0.0, 5.0) == null, "i2195: intangible skipped");
+            check(srv.freeVolume(Mc264BlockCollider.volumeKey(1, 2)), "i2195: free v2");
+            check(srv.raycast(0, -1, 53.0, 80.0, 50.0, -1.0, 0.0, 0.0, 10.0) == null, "i2195: freed skipped");
+            check(Mc264BlockCollider.CLIENT.raycast(0, -1, 0.5, 82.0, 0.5, 0.0, -1.0, 0.0, 3.0) == null, "i2195: CLIENT isolated from SERVER");
+        } finally {
+            Mc264BlockCollider.resetServer();
+            Mc264ClientBlockCollider.reset();
         }
     }
 }

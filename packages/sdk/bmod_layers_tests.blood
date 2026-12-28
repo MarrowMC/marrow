@@ -2620,6 +2620,16 @@ priv fn mock_dispatch(
             out[0u64] = 0u8
             mock_finish(lm, 1u64)
         },
+        0x07F9u32 => {
+            let .Some(_) = decode_block_collider_ray_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_block_collider_ray_resp(mut out, BlockColliderHit {
+                owner_slot: 1u32, volume_id: 1u32, local_x: 0i32, local_y: 0i32, local_z: 0i32,
+                state_id: 1u32, local_face: prim.FACE_UP, flags: 0u32,
+                dist: 1.0f64, hit_x: 0.5f64, hit_y: 81.0f64, hit_z: 0.5f64,
+                normal_x: 0.0f64, normal_y: 1.0f64, normal_z: 0.0f64,
+            })
+            mock_finish(lm, 88u64)
+        },
         0x07F8u32 => {
             if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
             let .Some((_pid, _d, _cx, _cz)) = decode_player_tracks_chunk_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
@@ -15674,6 +15684,27 @@ test "issue_2181_bmod_player_tracks_chunk_wire_and_gates" {
         }
         provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
             assert !WorldRead.player_tracks_chunk(7u32, 0i32, 3i32, -4i32)
+        }
+    }
+}
+
+test "issue_2195_bmod_raycast_block_colliders_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let o: Vec3d = Vec3d { x: 0.5f64, y: 82.0f64, z: 0.5f64 }
+    let d: Vec3d = Vec3d { x: 0.0f64, y: -1.0f64, z: 0.0f64 }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx) } {
+            let .Some(h) = WorldRead.raycast_block_colliders(0i32, o, d, 3.0f64, 0u32) else { assert false; return }
+            assert h.volume_id == 1u32 && h.local_face == prim.FACE_UP && h.dist == 1.0f64
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_RAYCAST_BLOCK_COLLIDERS)
+            assert WorldRead.raycast_block_colliders(0i32, o, d, 0.0f64, 0u32) is .None
+            assert WorldRead.raycast_block_colliders(0i32, o, d, 3.0f64, 0x80u32) is .None
+        }
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
+            assert WorldRead.raycast_block_colliders(0i32, o, d, 3.0f64, 0u32) is .None
         }
     }
 }

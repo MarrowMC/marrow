@@ -9941,6 +9941,17 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n != WEATHER_TIMERS_RESP_BYTES { return .None }
         decode_weather_timers_resp(resp)
     }
+    fn raycast_block_colliders(dim: i32, origin: Vec3d, dir: Vec3d, max_dist: f64, flags: u32) -> Option<BlockColliderHit> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || !block_collider_ray_args_valid(origin, dir, max_dist, flags) {
+            return .None
+        }
+        let req: [u8; 64] = [0u8; 64]
+        if !encode_block_collider_ray_req(mut req, dim, origin, dir, max_dist, flags) { return .None }
+        let resp: [u8; 88] = [0u8; 88]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_RAYCAST_BLOCK_COLLIDERS, req, mut resp) else { return .None }
+        if n != BLOCK_COLLIDER_RAY_RESP_BYTES { return .None }
+        decode_block_collider_ray_resp(resp)
+    }
     fn sweep_player(player_id: u32, delta: Vec3d) -> Option<PlayerSweep> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || player_id == 0u32 || !player_sweep_delta_valid(delta) {
             return .None

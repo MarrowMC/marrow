@@ -1615,3 +1615,439 @@ pub fn sim_block_scene_block_entity_get(
         .None
     })
 }
+
+
+/// Maximum ray distance in blocks accepted by `WorldRead.raycast_block_colliders`.
+pub const BLOCK_COLLIDER_RAYCAST_MAX_DIST: f64 = 256.0f64
+/// `WorldRead.raycast_block_colliders` flag: restrict the query to volumes owned by the calling mod slot.
+pub const BLOCK_COLLIDER_RAY_OWN_SLOT_ONLY: u32 = 1u32 << 0u32
+/// Bitmask of all valid `WorldRead.raycast_block_colliders` request flags.
+pub const BLOCK_COLLIDER_RAY_FLAGS_MASK: u32 = BLOCK_COLLIDER_RAY_OWN_SLOT_ONLY
+/// `BlockColliderHit.flags` bit: the ray origin started strictly inside the hit collision box.
+pub const BLOCK_COLLIDER_HIT_INSIDE: u32 = 1u32 << 0u32
+/// Bitmask of all valid `BlockColliderHit.flags` bits.
+pub const BLOCK_COLLIDER_HIT_FLAGS_MASK: u32 = BLOCK_COLLIDER_HIT_INSIDE
+/// Fixed little-endian vtable request size for `OP_WR_RAYCAST_BLOCK_COLLIDERS` (`64` bytes).
+pub const BLOCK_COLLIDER_RAY_REQ_BYTES: u64 = 64u64
+/// Fixed little-endian present response size for `OP_WR_RAYCAST_BLOCK_COLLIDERS` (`88` bytes).
+pub const BLOCK_COLLIDER_RAY_RESP_BYTES: u64 = 88u64
+
+/// Nearest hit returned by `WorldRead.raycast_block_colliders`.
+@derive(Copy, Eq)
+pub struct BlockColliderHit {
+    /// Mod slot owning the hit posed block volume.
+    pub owner_slot: u32
+    /// Mod-chosen volume ID (or client `scene_id` from `InputWrite.block_scene_collide`).
+    pub volume_id: u32
+    /// Volume-local block X coordinate of the hit cell.
+    pub local_x: i32
+    /// Volume-local block Y coordinate of the hit cell.
+    pub local_y: i32
+    /// Volume-local block Z coordinate of the hit cell.
+    pub local_z: i32
+    /// Host `BlockState` ID stored at `(local_x, local_y, local_z)`.
+    pub state_id: u32
+    /// Hit face in volume-local space (`prim.FACE_DOWN..=prim.FACE_EAST`, `0..=5`).
+    pub local_face: u8
+    /// Bitmask of `BLOCK_COLLIDER_HIT_*` flags.
+    pub flags: u32
+    /// World-space distance in blocks from `origin` along the normalized `dir` (`0.0..=max_dist`).
+    pub dist: f64
+    /// World-space hit point X coordinate in blocks.
+    pub hit_x: f64
+    /// World-space hit point Y coordinate in blocks.
+    pub hit_y: f64
+    /// World-space hit point Z coordinate in blocks.
+    pub hit_z: f64
+    /// World-space outward unit normal X component (rotated by the volume's pose).
+    pub normal_x: f64
+    /// World-space outward unit normal Y component (rotated by the volume's pose).
+    pub normal_y: f64
+    /// World-space outward unit normal Z component (rotated by the volume's pose).
+    pub normal_z: f64
+}
+
+/// Returns `true` when `origin`, `dir`, `max_dist`, and `flags` are valid for `WorldRead.raycast_block_colliders`.
+@budget(max_heap_allocs: 0)
+pub fn block_collider_ray_args_valid(origin: Vec3d, dir: Vec3d, max_dist: f64, flags: u32) -> bool {
+    if (flags & (~BLOCK_COLLIDER_RAY_FLAGS_MASK)) != 0u32 { return false }
+    if !std.f64.is_finite(origin.x) || !std.f64.is_finite(origin.y) || !std.f64.is_finite(origin.z)
+        || !std.f64.is_finite(dir.x) || !std.f64.is_finite(dir.y) || !std.f64.is_finite(dir.z)
+        || !std.f64.is_finite(max_dist)
+        || max_dist <= 0.0f64 || max_dist > BLOCK_COLLIDER_RAYCAST_MAX_DIST
+    {
+        return false
+    }
+    let len_sq: f64 = dir.x * dir.x + dir.y * dir.y + dir.z * dir.z
+    std.f64.is_finite(len_sq) && len_sq > 0.0f64
+}
+
+/// Encodes a 64-byte little-endian `OP_WR_RAYCAST_BLOCK_COLLIDERS` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_block_collider_ray_req(
+    mut out: [u8],
+    dim: i32,
+    origin: Vec3d,
+    dir: Vec3d,
+    max_dist: f64,
+    flags: u32,
+) -> bool {
+    if out.len() < BLOCK_COLLIDER_RAY_REQ_BYTES || !block_collider_ray_args_valid(origin, dir, max_dist, flags) {
+        return false
+    }
+    wire.put_i32_le(mut out, 0u64, dim)
+    wire.put_u32_le(mut out, 4u64, flags)
+    wire.put_u64_le(mut out, 8u64, origin.x.to_bits())
+    wire.put_u64_le(mut out, 16u64, origin.y.to_bits())
+    wire.put_u64_le(mut out, 24u64, origin.z.to_bits())
+    wire.put_u64_le(mut out, 32u64, dir.x.to_bits())
+    wire.put_u64_le(mut out, 40u64, dir.y.to_bits())
+    wire.put_u64_le(mut out, 48u64, dir.z.to_bits())
+    wire.put_u64_le(mut out, 56u64, max_dist.to_bits())
+    true
+}
+
+/// Decodes a 64-byte little-endian `OP_WR_RAYCAST_BLOCK_COLLIDERS` request (returns `.None` on wrong length).
+@budget(max_heap_allocs: 0)
+pub fn decode_block_collider_ray_req(raw: [u8]) -> Option<(i32, Vec3d, Vec3d, f64, u32)> {
+    if raw.len() != BLOCK_COLLIDER_RAY_REQ_BYTES { return .None }
+    let dim: i32 = wire.get_i32_le(raw, 0u64)
+    let flags: u32 = wire.get_u32_le(raw, 4u64)
+    let origin: Vec3d = Vec3d {
+        x: f64.from_bits(wire.get_u64_le(raw, 8u64))
+        y: f64.from_bits(wire.get_u64_le(raw, 16u64))
+        z: f64.from_bits(wire.get_u64_le(raw, 24u64))
+    }
+    let dir: Vec3d = Vec3d {
+        x: f64.from_bits(wire.get_u64_le(raw, 32u64))
+        y: f64.from_bits(wire.get_u64_le(raw, 40u64))
+        z: f64.from_bits(wire.get_u64_le(raw, 48u64))
+    }
+    let max_dist: f64 = f64.from_bits(wire.get_u64_le(raw, 56u64))
+    .Some((dim, origin, dir, max_dist, flags))
+}
+
+/// Encodes a present 88-byte little-endian `BlockColliderHit` response into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_block_collider_ray_resp(mut out: [u8], h: BlockColliderHit) -> bool {
+    if out.len() < BLOCK_COLLIDER_RAY_RESP_BYTES
+        || h.local_face > prim.FACE_EAST
+        || (h.flags & (~BLOCK_COLLIDER_HIT_FLAGS_MASK)) != 0u32
+        || !std.f64.is_finite(h.dist) || h.dist < 0.0f64
+        || !std.f64.is_finite(h.hit_x) || !std.f64.is_finite(h.hit_y) || !std.f64.is_finite(h.hit_z)
+        || !std.f64.is_finite(h.normal_x) || !std.f64.is_finite(h.normal_y) || !std.f64.is_finite(h.normal_z)
+    {
+        return false
+    }
+    out[0u64] = 1u8
+    out[1u64] = h.local_face
+    out[2u64] = 0u8
+    out[3u64] = 0u8
+    wire.put_u32_le(mut out, 4u64, h.flags)
+    wire.put_u32_le(mut out, 8u64, h.owner_slot)
+    wire.put_u32_le(mut out, 12u64, h.volume_id)
+    wire.put_i32_le(mut out, 16u64, h.local_x)
+    wire.put_i32_le(mut out, 20u64, h.local_y)
+    wire.put_i32_le(mut out, 24u64, h.local_z)
+    wire.put_u32_le(mut out, 28u64, h.state_id)
+    wire.put_u64_le(mut out, 32u64, h.dist.to_bits())
+    wire.put_u64_le(mut out, 40u64, h.hit_x.to_bits())
+    wire.put_u64_le(mut out, 48u64, h.hit_y.to_bits())
+    wire.put_u64_le(mut out, 56u64, h.hit_z.to_bits())
+    wire.put_u64_le(mut out, 64u64, h.normal_x.to_bits())
+    wire.put_u64_le(mut out, 72u64, h.normal_y.to_bits())
+    wire.put_u64_le(mut out, 80u64, h.normal_z.to_bits())
+    true
+}
+
+/// Decodes an 88-byte little-endian `BlockColliderHit` response (returns `.None` for absent `1`-byte `0` or malformed bytes).
+@budget(max_heap_allocs: 0)
+pub fn decode_block_collider_ray_resp(raw: [u8]) -> Option<BlockColliderHit> {
+    if raw.len() != BLOCK_COLLIDER_RAY_RESP_BYTES { return .None }
+    if raw[0u64] != 1u8 || raw[2u64] != 0u8 || raw[3u64] != 0u8 { return .None }
+    let local_face: u8 = raw[1u64]
+    let flags: u32 = wire.get_u32_le(raw, 4u64)
+    if local_face > prim.FACE_EAST || (flags & (~BLOCK_COLLIDER_HIT_FLAGS_MASK)) != 0u32 { return .None }
+    let dist: f64 = f64.from_bits(wire.get_u64_le(raw, 32u64))
+    let hit_x: f64 = f64.from_bits(wire.get_u64_le(raw, 40u64))
+    let hit_y: f64 = f64.from_bits(wire.get_u64_le(raw, 48u64))
+    let hit_z: f64 = f64.from_bits(wire.get_u64_le(raw, 56u64))
+    let normal_x: f64 = f64.from_bits(wire.get_u64_le(raw, 64u64))
+    let normal_y: f64 = f64.from_bits(wire.get_u64_le(raw, 72u64))
+    let normal_z: f64 = f64.from_bits(wire.get_u64_le(raw, 80u64))
+    if !std.f64.is_finite(dist) || dist < 0.0f64
+        || !std.f64.is_finite(hit_x) || !std.f64.is_finite(hit_y) || !std.f64.is_finite(hit_z)
+        || !std.f64.is_finite(normal_x) || !std.f64.is_finite(normal_y) || !std.f64.is_finite(normal_z)
+    {
+        return .None
+    }
+    .Some(BlockColliderHit {
+        owner_slot: wire.get_u32_le(raw, 8u64)
+        volume_id: wire.get_u32_le(raw, 12u64)
+        local_x: wire.get_i32_le(raw, 16u64)
+        local_y: wire.get_i32_le(raw, 20u64)
+        local_z: wire.get_i32_le(raw, 24u64)
+        state_id: wire.get_u32_le(raw, 28u64)
+        local_face
+        flags
+        dist
+        hit_x, hit_y, hit_z
+        normal_x, normal_y, normal_z
+    })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bcr_slab_box(
+    lox: f64, loy: f64, loz: f64,
+    ldx: f64, ldy: f64, ldz: f64,
+    x0: f64, y0: f64, z0: f64,
+    x1: f64, y1: f64, z1: f64,
+    max_t: f64,
+) -> Option<(f64, u8, bool)> {
+    let t_near: f64 = std.f64.NEG_INFINITY
+    let t_far: f64 = std.f64.INFINITY
+    let face: u8 = prim.FACE_UP
+    // X
+    if ldx == 0.0f64 {
+        if lox < x0 || lox > x1 { return .None }
+    } else {
+        let inv: f64 = 1.0f64 / ldx
+        let t1: f64 = (x0 - lox) * inv
+        let t2: f64 = (x1 - lox) * inv
+        let f: u8 = prim.FACE_WEST
+        if t1 > t2 { let tmp: f64 = t1; t1 = t2; t2 = tmp; f = prim.FACE_EAST }
+        if t1 > t_near { t_near = t1; face = f }
+        if t2 < t_far { t_far = t2 }
+        if t_near > t_far || t_far <= 0.0f64 { return .None }
+    }
+    // Y
+    if ldy == 0.0f64 {
+        if loy < y0 || loy > y1 { return .None }
+    } else {
+        let inv: f64 = 1.0f64 / ldy
+        let t1: f64 = (y0 - loy) * inv
+        let t2: f64 = (y1 - loy) * inv
+        let f: u8 = prim.FACE_DOWN
+        if t1 > t2 { let tmp: f64 = t1; t1 = t2; t2 = tmp; f = prim.FACE_UP }
+        if t1 > t_near { t_near = t1; face = f }
+        if t2 < t_far { t_far = t2 }
+        if t_near > t_far || t_far <= 0.0f64 { return .None }
+    }
+    // Z
+    if ldz == 0.0f64 {
+        if loz < z0 || loz > z1 { return .None }
+    } else {
+        let inv: f64 = 1.0f64 / ldz
+        let t1: f64 = (z0 - loz) * inv
+        let t2: f64 = (z1 - loz) * inv
+        let f: u8 = prim.FACE_NORTH
+        if t1 > t2 { let tmp: f64 = t1; t1 = t2; t2 = tmp; f = prim.FACE_SOUTH }
+        if t1 > t_near { t_near = t1; face = f }
+        if t2 < t_far { t_far = t2 }
+        if t_near > t_far || t_far <= 0.0f64 { return .None }
+    }
+    let tie_eps: f64 = 0.000000000001f64
+    let inside: bool = t_near < 0.0f64
+    if inside && t_far <= tie_eps { return .None }
+    let t_hit: f64 = if inside { 0.0f64 } else { t_near }
+    if t_hit > max_t + tie_eps { return .None }
+    .Some((t_hit, face, inside))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bcr_is_better(
+    best: Option<BlockColliderHit>,
+    t: f64, slot: u32, vid: u32, lx: i32, ly: i32, lz: i32, face: u8,
+) -> bool {
+    let .Some(b) = best else { return true }
+    let tie_eps: f64 = 0.000000000001f64
+    if t < b.dist - tie_eps { return true }
+    if t > b.dist + tie_eps { return false }
+    if slot != b.owner_slot { return slot < b.owner_slot }
+    if vid != b.volume_id { return vid < b.volume_id }
+    if lx != b.local_x { return lx < b.local_x }
+    if ly != b.local_y { return ly < b.local_y }
+    if lz != b.local_z { return lz < b.local_z }
+    face < b.local_face
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bcr_face_normal_world(face: u8, r: [f64; 9]) -> (f64, f64, f64) {
+    if face == prim.FACE_DOWN { (-r[1u64], -r[4u64], -r[7u64]) }
+    else if face == prim.FACE_UP { (r[1u64], r[4u64], r[7u64]) }
+    else if face == prim.FACE_NORTH { (-r[2u64], -r[5u64], -r[8u64]) }
+    else if face == prim.FACE_SOUTH { (r[2u64], r[5u64], r[8u64]) }
+    else if face == prim.FACE_WEST { (-r[0u64], -r[3u64], -r[6u64]) }
+    else { (r[0u64], r[3u64], r[6u64]) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bcr_test_volume(
+    st: SimState,
+    blocks: [SceneBlock],
+    slot: u32,
+    vid: u32,
+    pos: [f64; 3],
+    pivot: [f32; 3],
+    rot: [f32; 4],
+    scale_f: f32,
+    ox: f64, oy: f64, oz: f64,
+    ndx: f64, ndy: f64, ndz: f64,
+    max_dist: f64,
+    mut best: Option<BlockColliderHit>,
+) {
+    let scale: f64 = scale_f.to_f64()
+    if scale <= 0.0f64 || !std.f64.is_finite(scale) || blocks.is_empty() { return }
+    let inv_s: f64 = 1.0f64 / scale
+    let qx: f64 = rot[0u64].to_f64()
+    let qy: f64 = rot[1u64].to_f64()
+    let qz: f64 = rot[2u64].to_f64()
+    let qw: f64 = rot[3u64].to_f64()
+    let qlen: f64 = std.f64.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+    if qlen <= 0.0f64 || !std.f64.is_finite(qlen) { return }
+    qx = qx / qlen; qy = qy / qlen; qz = qz / qlen; qw = qw / qlen
+    let r: [f64; 9] = [
+        1.0f64 - 2.0f64 * (qy * qy + qz * qz), 2.0f64 * (qx * qy - qz * qw), 2.0f64 * (qx * qz + qy * qw),
+        2.0f64 * (qx * qy + qz * qw), 1.0f64 - 2.0f64 * (qx * qx + qz * qz), 2.0f64 * (qy * qz - qx * qw),
+        2.0f64 * (qx * qz - qy * qw), 2.0f64 * (qy * qz + qx * qw), 1.0f64 - 2.0f64 * (qx * qx + qy * qy),
+    ]
+    let dpx: f64 = ox - pos[0u64]
+    let dpy: f64 = oy - pos[1u64]
+    let dpz: f64 = oz - pos[2u64]
+    let lox: f64 = pivot[0u64].to_f64() + (r[0u64] * dpx + r[3u64] * dpy + r[6u64] * dpz) * inv_s
+    let loy: f64 = pivot[1u64].to_f64() + (r[1u64] * dpx + r[4u64] * dpy + r[7u64] * dpz) * inv_s
+    let loz: f64 = pivot[2u64].to_f64() + (r[2u64] * dpx + r[5u64] * dpy + r[8u64] * dpz) * inv_s
+    let ldx: f64 = (r[0u64] * ndx + r[3u64] * ndy + r[6u64] * ndz) * inv_s
+    let ldy: f64 = (r[1u64] * ndx + r[4u64] * ndy + r[7u64] * ndz) * inv_s
+    let ldz: f64 = (r[2u64] * ndx + r[5u64] * ndy + r[8u64] * ndz) * inv_s
+
+    let total_boxes: u64 = st.block_boxes.len() / BLOCK_BOX_FLOATS
+    let i: u64 = 0u64
+    while i < blocks.len() {
+        let sb: SceneBlock = blocks[i]
+        if sb.state_id != 0u32 {
+            let lx: i32 = sb.x.to_i32()
+            let ly: i32 = sb.y.to_i32()
+            let lz: i32 = sb.z.to_i32()
+            let xf: f64 = lx.to_f64()
+            let yf: f64 = ly.to_f64()
+            let zf: f64 = lz.to_f64()
+            let cur_max: f64 = match best { .Some(b) => b.dist, .None => max_dist }
+            let used_facts: bool = false
+            if sim_resolve_block_state_locked(st, sb.state_id) is .Some(sid) {
+                if st.block_facts.lookup(sid) is .Some(facts) {
+                    if (facts.flags & BLOCK_KNOWN) != 0u32 {
+                        used_facts = true
+                        let fb: u64 = facts.first_box.to_u64()
+                        let bc: u64 = facts.box_count.to_u64()
+                        if bc > 0u64 && fb <= total_boxes && bc <= total_boxes - fb {
+                            let bi: u64 = 0u64
+                            while bi < bc {
+                                let off: u64 = (fb + bi) * BLOCK_BOX_FLOATS
+                                if bcr_slab_box(
+                                    lox, loy, loz, ldx, ldy, ldz,
+                                    xf + st.block_boxes[off].to_f64(),
+                                    yf + st.block_boxes[off + 1u64].to_f64(),
+                                    zf + st.block_boxes[off + 2u64].to_f64(),
+                                    xf + st.block_boxes[off + 3u64].to_f64(),
+                                    yf + st.block_boxes[off + 4u64].to_f64(),
+                                    zf + st.block_boxes[off + 5u64].to_f64(),
+                                    cur_max,
+                                ) is .Some((t, face, inside)) {
+                                    if t <= max_dist && bcr_is_better(best, t, slot, vid, lx, ly, lz, face) {
+                                        let (nx, ny, nz): (f64, f64, f64) = bcr_face_normal_world(face, r)
+                                        best = .Some(BlockColliderHit {
+                                            owner_slot: slot, volume_id: vid,
+                                            local_x: lx, local_y: ly, local_z: lz,
+                                            state_id: sb.state_id, local_face: face,
+                                            flags: if inside { BLOCK_COLLIDER_HIT_INSIDE } else { 0u32 },
+                                            dist: t,
+                                            hit_x: ox + ndx * t, hit_y: oy + ndy * t, hit_z: oz + ndz * t,
+                                            normal_x: nx, normal_y: ny, normal_z: nz,
+                                        })
+                                        cur_max = t
+                                    }
+                                }
+                                bi += 1u64
+                            }
+                        }
+                    }
+                }
+            }
+            if !used_facts {
+                if bcr_slab_box(lox, loy, loz, ldx, ldy, ldz, xf, yf, zf, xf + 1.0f64, yf + 1.0f64, zf + 1.0f64, cur_max) is .Some((t, face, inside)) {
+                    if t <= max_dist && bcr_is_better(best, t, slot, vid, lx, ly, lz, face) {
+                        let (nx, ny, nz): (f64, f64, f64) = bcr_face_normal_world(face, r)
+                        best = .Some(BlockColliderHit {
+                            owner_slot: slot, volume_id: vid,
+                            local_x: lx, local_y: ly, local_z: lz,
+                            state_id: sb.state_id, local_face: face,
+                            flags: if inside { BLOCK_COLLIDER_HIT_INSIDE } else { 0u32 },
+                            dist: t,
+                            hit_x: ox + ndx * t, hit_y: oy + ndy * t, hit_z: oz + ndz * t,
+                            normal_x: nx, normal_y: ny, normal_z: nz,
+                        })
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Evaluates `WorldRead.raycast_block_colliders` against an already-locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_raycast_block_colliders_locked(
+    st: SimState,
+    caller_slot: u32,
+    dim: i32,
+    origin: Vec3d,
+    dir: Vec3d,
+    max_dist: f64,
+    flags: u32,
+) -> Option<BlockColliderHit> {
+    if !block_collider_ray_args_valid(origin, dir, max_dist, flags) { return .None }
+    let len: f64 = std.f64.sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z)
+    let ndx: f64 = dir.x / len
+    let ndy: f64 = dir.y / len
+    let ndz: f64 = dir.z / len
+    let own_only: bool = (flags & BLOCK_COLLIDER_RAY_OWN_SLOT_ONLY) != 0u32
+    let best: Option<BlockColliderHit> = .None
+
+    let pi: u64 = 0u64
+    while pi < st.block_collider.poses.len() {
+        let pe: SimBlockColliderPoseEntry = st.block_collider.poses[pi]
+        if pe.pose.dim == dim
+            && (pe.pose.flags & COLLIDER_POSE_INTANGIBLE) == 0u32
+            && (!own_only || pe.mod_slot == caller_slot)
+        {
+            if sim_bs_find(st.block_collider.store, pe.mod_slot, pe.pose.id) is .Some(si) {
+                bcr_test_volume(
+                    st, st.block_collider.store.scene_blocks[si].view_of(),
+                    pe.mod_slot, pe.pose.id, pe.pose.pos, pe.pose.pivot, pe.pose.rot, pe.pose.scale,
+                    origin.x, origin.y, origin.z, ndx, ndy, ndz, max_dist, mut best,
+                )
+            }
+        }
+        pi += 1u64
+    }
+    if st.dim == dim {
+        let ci: u64 = 0u64
+        while ci < st.block_scene.colliders.len() {
+            let ce: SimBlockScenePoseDraw = st.block_scene.colliders[ci]
+            if (ce.pose.flags & SCENE_POSE_INTANGIBLE) == 0u32
+                && (!own_only || ce.mod_slot == caller_slot)
+            {
+                if sim_bs_find(st.block_scene, ce.mod_slot, ce.pose.scene_id) is .Some(si) {
+                    bcr_test_volume(
+                        st, st.block_scene.scene_blocks[si].view_of(),
+                        ce.mod_slot, ce.pose.scene_id, ce.pose.pos, ce.pose.pivot, ce.pose.rot, ce.pose.scale,
+                        origin.x, origin.y, origin.z, ndx, ndy, ndz, max_dist, mut best,
+                    )
+                }
+            }
+            ci += 1u64
+        }
+    }
+    best
+}

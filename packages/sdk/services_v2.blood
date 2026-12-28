@@ -5534,6 +5534,20 @@ pub shareable service WorldRead {
     /// when `flags` sets bits outside `RAYCAST_VALID_MASK`, or `.None` when `max_dist <= 0.0`,
     /// `dir` is zero, or any input is non-finite.
     fn raycast_shapes(dim: i32, origin: Vec3d, dir: Vec3d, max_dist: f32, flags: u32) -> Option<BlockHit>
+    /// Common, read-only: casts a ray from `origin` along `dir` (normalized in `f64`) up to
+    /// `max_dist` blocks (`0.0 < max_dist <= BLOCK_COLLIDER_RAYCAST_MAX_DIST`, `256.0`) against
+    /// posed, tangible moving block volumes in `dim` (server: `WorldWrite.block_collider_pose`;
+    /// client: `InputWrite.block_scene_collide` for the active client dimension only). Does not
+    /// query terrain (compare `dist` against `WorldRead.raycast_shapes`), never loads chunks, and
+    /// never mutates state. Transforms the ray into each candidate volume's local space after
+    /// world-space AABB broadphase culling, honoring rotated, scaled, and translated poses,
+    /// sub-voxel boxes, and extended shapes (such as `1.5`-tall fences), and skips exit faces
+    /// (`t_far <= 0.0`) so reflected rays do not self-hit. By default queries across all mod slots;
+    /// pass `BLOCK_COLLIDER_RAY_OWN_SLOT_ONLY` to restrict to the calling slot. Ties break
+    /// deterministically by lowest `(owner_slot, volume_id, local_x, local_y, local_z, local_face)`.
+    /// Returns `.None` (no quarantine) on miss, dimension mismatch, non-finite inputs, zero `dir`,
+    /// out-of-range `max_dist`, unknown `flags`, or denied/unbound `.WorldRead`.
+    fn raycast_block_colliders(dim: i32, origin: Vec3d, dir: Vec3d, max_dist: f64, flags: u32) -> Option<BlockColliderHit>
     /// Common, read-only: sweeps `player_id`'s current pose-aware collision box by `delta` without
     /// moving the player, mutating any state or ability, stepping up, or loading chunks. Uses
     /// vanilla `Entity.collideBoundingBox` axis order (`Y`, then `Z`/`X` when `|dx| < |dz|`, else
@@ -9813,8 +9827,9 @@ pub shareable service WorldWrite {
     /// `scale <= 0.0` or `scale > 256.0`, or a non-unit quaternion. Returns the accepted count.
     /// Climbable states (`BlockTags.CLIMBABLE`, open trapdoors above matching-facing ladders, and
     /// dry player-climbable `MarrowBlock`s) are climbable and carry climbers while the volume's
-    /// local `+Y` stays within 45 degrees of world `+Y`. Known limits: projectiles and raycasts
-    /// pass through, footsteps play no sound, squeezing deals no crush damage, and multi-player
+    /// local `+Y` stays within 45 degrees of world `+Y`. Known limits: projectiles and terrain-only
+    /// raycasts (`WorldRead.raycast_shapes`) pass through (use `WorldRead.raycast_block_colliders`
+    /// for posed volumes), footsteps play no sound, squeezing deals no crush damage, and multi-player
     /// network testing is not yet
     /// done. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn block_collider_pose(poses: [BlockColliderPose]) -> u32
@@ -10750,8 +10765,9 @@ pub shareable service InputWrite {
     /// `scale <= 0.0` or `scale > 256.0`, or a non-unit quaternion, and returns the accepted count.
     /// Climbable states (`BlockTags.CLIMBABLE`, open trapdoors above matching-facing ladders, and
     /// dry player-climbable `MarrowBlock`s) are climbable and carry climbers while the volume's
-    /// local `+Y` stays within 45 degrees of world `+Y`. Known limits: projectiles and raycasts
-    /// pass through, footsteps play no sound, squeezing deals no crush damage, and multi-player
+    /// local `+Y` stays within 45 degrees of world `+Y`. Known limits: projectiles and terrain-only
+    /// raycasts (`WorldRead.raycast_shapes`) pass through (use `WorldRead.raycast_block_colliders`
+    /// for posed volumes), footsteps play no sound, squeezing deals no crush damage, and multi-player
     /// network testing is not yet
     /// done. Denied on `.Server` hooks, dedicated servers, and remote server-pushed mods. Client-only.
     fn block_scene_collide(poses: [BlockScenePose]) -> u32

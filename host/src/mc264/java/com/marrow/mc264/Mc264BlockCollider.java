@@ -2962,5 +2962,347 @@ public final class Mc264BlockCollider {
             }
             return false;
         }
+
+        /**
+         * Read-only nearest-hit raycast against all posed, tangible volumes in {@code dim}.
+         * Pass {@code filterSlot < 0} for cross-slot queries, or a non-negative mod slot for
+         * {@link ServerPolicyCodec#BLOCK_COLLIDER_RAY_OWN_SLOT_ONLY}.
+         */
+        RayHit raycast(
+            int dim, int filterSlot,
+            double ox, double oy, double oz,
+            double dx, double dy, double dz,
+            double maxDist
+        ) {
+            if (!Double.isFinite(ox) || !Double.isFinite(oy) || !Double.isFinite(oz)
+                || !Double.isFinite(dx) || !Double.isFinite(dy) || !Double.isFinite(dz)
+                || !Double.isFinite(maxDist) || maxDist <= 0.0
+                || maxDist > ServerPolicyCodec.BLOCK_COLLIDER_RAYCAST_MAX_DIST) {
+                return null;
+            }
+            double lenSq = dx * dx + dy * dy + dz * dz;
+            if (!Double.isFinite(lenSq) || lenSq <= 0.0) return null;
+            double invLen = 1.0 / Math.sqrt(lenSq);
+            double ndx = dx * invLen;
+            double ndy = dy * invLen;
+            double ndz = dz * invLen;
+
+            double ex = ox + ndx * maxDist;
+            double ey = oy + ndy * maxDist;
+            double ez = oz + ndz * maxDist;
+            double qx0 = Math.min(ox, ex) - 1.0e-6;
+            double qy0 = Math.min(oy, ey) - 1.0e-6;
+            double qz0 = Math.min(oz, ez) - 1.0e-6;
+            double qx1 = Math.max(ox, ex) + 1.0e-6;
+            double qy1 = Math.max(oy, ey) + 1.0e-6;
+            double qz1 = Math.max(oz, ez) + 1.0e-6;
+
+            MoveScratch s = MOVE_SCRATCH.get();
+            ArrayList<Volume> cands = s.hits;
+            double[] lo = s.tmp;
+            double[] ld = s.delta;
+            double[] slab = s.orig; // [tNear, tFar, face]
+            RayHit best = null;
+            synchronized (lock) {
+                if (indexedCount == 0) return null;
+                queryLocked(dim, qx0, qy0, qz0, qx1, qy1, qz1, cands);
+                int n = cands.size();
+                for (int i = 0; i < n; i++) {
+                    Volume v = cands.get(i);
+                    if (filterSlot >= 0 && v.slot != filterSlot) continue;
+                    Pose pose = v.pose;
+                    VolumeGeometry geom = v.geom;
+                    if (pose == null || pose.intangible || pose.dim != dim || geom == null || !geom.hasSolid) {
+                        continue;
+                    }
+                    double curMax = best != null ? best.dist : maxDist;
+                    double[] wb = v.worldBounds;
+                    if (!raySlab(ox, oy, oz, ndx, ndy, ndz, wb[0], wb[1], wb[2], wb[3], wb[4], wb[5], curMax, slab)) {
+                        continue;
+                    }
+                    pose.worldToLocal(ox, oy, oz, lo);
+                    pose.worldVecToLocal(ndx, ndy, ndz, ld);
+                    if (!raySlab(lo[0], lo[1], lo[2], ld[0], ld[1], ld[2],
+                        geom.minX, geom.minY, geom.minZ, geom.maxX, geom.maxY, geom.maxZ, curMax, slab)) {
+                        continue;
+                    }
+                    best = raycastVolume(v.slot, v.id, pose, geom, ox, oy, oz, ndx, ndy, ndz,
+                        lo[0], lo[1], lo[2], ld[0], ld[1], ld[2],
+                        Math.max(0.0, slab[0]), Math.min(curMax, slab[1]), maxDist, slab, best);
+                }
+                cands.clear();
+            }
+            return best;
+        }
+    }
+
+    private static final double RAY_TIE_EPS = 1.0e-12;
+
+    /** Immutable result of {@link ColliderWorld#raycast}. */
+    record RayHit(
+        int ownerSlot, int volumeId,
+        int localX, int localY, int localZ,
+        int stateId, int localFace, int flags,
+        double dist,
+        double hitX, double hitY, double hitZ,
+        double normalX, double normalY, double normalZ
+    ) {}
+
+    /**
+     * Exact slab intersection respecting the {@code tFar <= 0.0} exit-face rule (#2165) so
+     * reflected rays starting on a face and pointing outward do not self-hit.
+     * Writes {@code [tNear, tFar, face]} into {@code out3}.
+     */
+    private static boolean raySlab(
+        double ox, double oy, double oz,
+        double dx, double dy, double dz,
+        double x0, double y0, double z0,
+        double x1, double y1, double z1,
+        double maxT, double[] out3
+    ) {
+        double tNear = Double.NEGATIVE_INFINITY;
+        double tFar = Double.POSITIVE_INFINITY;
+        int face = 1; // FACE_UP
+        if (dx == 0.0) {
+            if (ox < x0 || ox > x1) return false;
+        } else {
+            double inv = 1.0 / dx;
+            double t1 = (x0 - ox) * inv;
+            double t2 = (x1 - ox) * inv;
+            int f = 4; // FACE_WEST
+            if (t1 > t2) { double tmp = t1; t1 = t2; t2 = tmp; f = 5; } // FACE_EAST
+            if (t1 > tNear) { tNear = t1; face = f; }
+            if (t2 < tFar) tFar = t2;
+            if (tNear > tFar || tFar <= 0.0) return false;
+        }
+        if (dy == 0.0) {
+            if (oy < y0 || oy > y1) return false;
+        } else {
+            double inv = 1.0 / dy;
+            double t1 = (y0 - oy) * inv;
+            double t2 = (y1 - oy) * inv;
+            int f = 0; // FACE_DOWN
+            if (t1 > t2) { double tmp = t1; t1 = t2; t2 = tmp; f = 1; } // FACE_UP
+            if (t1 > tNear) { tNear = t1; face = f; }
+            if (t2 < tFar) tFar = t2;
+            if (tNear > tFar || tFar <= 0.0) return false;
+        }
+        if (dz == 0.0) {
+            if (oz < z0 || oz > z1) return false;
+        } else {
+            double inv = 1.0 / dz;
+            double t1 = (z0 - oz) * inv;
+            double t2 = (z1 - oz) * inv;
+            int f = 2; // FACE_NORTH
+            if (t1 > t2) { double tmp = t1; t1 = t2; t2 = tmp; f = 3; } // FACE_SOUTH
+            if (t1 > tNear) { tNear = t1; face = f; }
+            if (t2 < tFar) tFar = t2;
+            if (tNear > tFar || tFar <= 0.0) return false;
+        }
+        if (tNear < 0.0 && tFar <= RAY_TIE_EPS) return false;
+        double tHit = tNear < 0.0 ? 0.0 : tNear;
+        if (tHit > maxT + RAY_TIE_EPS) return false;
+        out3[0] = tNear;
+        out3[1] = tFar;
+        out3[2] = face;
+        return true;
+    }
+
+    private static boolean isBetterRayHit(RayHit best, double t, int slot, int vid, int lx, int ly, int lz, int face) {
+        if (best == null) return true;
+        if (t < best.dist - RAY_TIE_EPS) return true;
+        if (t > best.dist + RAY_TIE_EPS) return false;
+        int c = Integer.compareUnsigned(slot, best.ownerSlot);
+        if (c != 0) return c < 0;
+        c = Integer.compareUnsigned(vid, best.volumeId);
+        if (c != 0) return c < 0;
+        if (lx != best.localX) return lx < best.localX;
+        if (ly != best.localY) return ly < best.localY;
+        if (lz != best.localZ) return lz < best.localZ;
+        return face < best.localFace;
+    }
+
+    private static RayHit makeRayHit(
+        int slot, int vid, Pose pose, int lx, int ly, int lz, int sid, int face, boolean inside,
+        double t, double ox, double oy, double oz, double ndx, double ndy, double ndz
+    ) {
+        double nx, ny, nz;
+        switch (face) {
+            case 0 -> { nx = -pose.r01; ny = -pose.r11; nz = -pose.r21; }
+            case 1 -> { nx = pose.r01;  ny = pose.r11;  nz = pose.r21; }
+            case 2 -> { nx = -pose.r02; ny = -pose.r12; nz = -pose.r22; }
+            case 3 -> { nx = pose.r02;  ny = pose.r12;  nz = pose.r22; }
+            case 4 -> { nx = -pose.r00; ny = -pose.r10; nz = -pose.r20; }
+            default -> { nx = pose.r00; ny = pose.r10;  nz = pose.r20; }
+        }
+        return new RayHit(
+            slot, vid, lx, ly, lz, sid, face,
+            inside ? ServerPolicyCodec.BLOCK_COLLIDER_HIT_INSIDE : 0,
+            t, ox + ndx * t, oy + ndy * t, oz + ndz * t, nx, ny, nz
+        );
+    }
+
+    private static RayHit raycastCell(
+        int slot, int vid, Pose pose, int lx, int ly, int lz, int sid, double[] boxes,
+        double ox, double oy, double oz, double ndx, double ndy, double ndz,
+        double lox, double loy, double loz, double ldx, double ldy, double ldz,
+        double maxDist, double[] slab, RayHit best
+    ) {
+        if (boxes == null || boxes.length == 0) return best;
+        for (int o = 0; o < boxes.length; o += 6) {
+            double curMax = best != null ? best.dist : maxDist;
+            if (!raySlab(lox, loy, loz, ldx, ldy, ldz,
+                lx + boxes[o], ly + boxes[o + 1], lz + boxes[o + 2],
+                lx + boxes[o + 3], ly + boxes[o + 4], lz + boxes[o + 5],
+                curMax, slab)) {
+                continue;
+            }
+            boolean inside = slab[0] < 0.0;
+            double t = inside ? 0.0 : slab[0];
+            int face = (int) slab[2];
+            if (t <= maxDist && isBetterRayHit(best, t, slot, vid, lx, ly, lz, face)) {
+                best = makeRayHit(slot, vid, pose, lx, ly, lz, sid, face, inside, t, ox, oy, oz, ndx, ndy, ndz);
+            }
+        }
+        return best;
+    }
+
+    private static RayHit raycastVolume(
+        int slot, int vid, Pose pose, VolumeGeometry geom,
+        double ox, double oy, double oz, double ndx, double ndy, double ndz,
+        double lox, double loy, double loz, double ldx, double ldy, double ldz,
+        double seg0, double seg1, double maxDist, double[] slab, RayHit best
+    ) {
+        int nSolid = geom.solidBlocks.size();
+        if (nSolid > 2048) {
+            // Compute exact shape overhang so extended shapes (> 1.0, e.g. 1.5-tall fences) are never missed.
+            double pad = 0.0;
+            for (double[] boxes : geom.shapes.values()) {
+                for (int o = 0; o < boxes.length; o += 6) {
+                    if (-boxes[o] > pad) pad = -boxes[o];
+                    if (-boxes[o + 1] > pad) pad = -boxes[o + 1];
+                    if (-boxes[o + 2] > pad) pad = -boxes[o + 2];
+                    if (boxes[o + 3] - 1.0 > pad) pad = boxes[o + 3] - 1.0;
+                    if (boxes[o + 4] - 1.0 > pad) pad = boxes[o + 4] - 1.0;
+                    if (boxes[o + 5] - 1.0 > pad) pad = boxes[o + 5] - 1.0;
+                }
+            }
+            int ipad = (int) Math.ceil(pad) + 1;
+            double sx0 = lox + ldx * seg0, sx1 = lox + ldx * seg1;
+            double sy0 = loy + ldy * seg0, sy1 = loy + ldy * seg1;
+            double sz0 = loz + ldz * seg0, sz1 = loz + ldz * seg1;
+            int x0 = Math.max(geom.bMinX, (int) Math.floor(Math.min(sx0, sx1)) - ipad);
+            int x1 = Math.min(geom.bMaxX, (int) Math.floor(Math.max(sx0, sx1)) + ipad);
+            int y0 = Math.max(geom.bMinY, (int) Math.floor(Math.min(sy0, sy1)) - ipad);
+            int y1 = Math.min(geom.bMaxY, (int) Math.floor(Math.max(sy0, sy1)) + ipad);
+            int z0 = Math.max(geom.bMinZ, (int) Math.floor(Math.min(sz0, sz1)) - ipad);
+            int z1 = Math.min(geom.bMaxZ, (int) Math.floor(Math.max(sz0, sz1)) + ipad);
+            long span = (long) Math.max(0, x1 - x0 + 1) * Math.max(0, y1 - y0 + 1) * Math.max(0, z1 - z0 + 1);
+            if (span < nSolid) {
+                for (int x = x0; x <= x1; x++) {
+                    for (int y = y0; y <= y1; y++) {
+                        for (int z = z0; z <= z1; z++) {
+                            int sid = geom.solidBlocks.get(packLocalPos(x, y, z));
+                            if (sid == 0) continue;
+                            best = raycastCell(slot, vid, pose, x, y, z, sid, geom.shapes.get(sid),
+                                ox, oy, oz, ndx, ndy, ndz, lox, loy, loz, ldx, ldy, ldz, maxDist, slab, best);
+                        }
+                    }
+                }
+                return best;
+            }
+        }
+        ObjectIterator<Long2IntMap.Entry> it = geom.solidBlocks.long2IntEntrySet().fastIterator();
+        while (it.hasNext()) {
+            Long2IntMap.Entry e = it.next();
+            long key = e.getLongKey();
+            int sid = e.getIntValue();
+            best = raycastCell(slot, vid, pose, unpackLocalX(key), unpackLocalY(key), unpackLocalZ(key),
+                sid, geom.shapes.get(sid), ox, oy, oz, ndx, ndy, ndz, lox, loy, loz, ldx, ldy, ldz, maxDist, slab, best);
+        }
+        return best;
+    }
+
+    /** Encodes {@code hit} into {@code out[0..88)}, or writes {@code 1 B (0)} when {@code hit == null}. */
+    static int encodeRayHit(RayHit hit, byte[] out) {
+        if (hit == null || hit.localFace < 0 || hit.localFace > 5
+            || !Double.isFinite(hit.dist) || hit.dist < 0.0
+            || !Double.isFinite(hit.hitX) || !Double.isFinite(hit.hitY) || !Double.isFinite(hit.hitZ)
+            || !Double.isFinite(hit.normalX) || !Double.isFinite(hit.normalY) || !Double.isFinite(hit.normalZ)) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = 1;
+        out[1] = (byte) hit.localFace;
+        out[2] = 0;
+        out[3] = 0;
+        HostCallCodec.putLe32(out, 4, hit.flags & ServerPolicyCodec.BLOCK_COLLIDER_HIT_FLAGS_MASK);
+        HostCallCodec.putLe32(out, 8, hit.ownerSlot);
+        HostCallCodec.putLe32(out, 12, hit.volumeId);
+        HostCallCodec.putLe32(out, 16, hit.localX);
+        HostCallCodec.putLe32(out, 20, hit.localY);
+        HostCallCodec.putLe32(out, 24, hit.localZ);
+        HostCallCodec.putLe32(out, 28, hit.stateId);
+        HostCallCodec.putLe64(out, 32, Double.doubleToRawLongBits(hit.dist));
+        HostCallCodec.putLe64(out, 40, Double.doubleToRawLongBits(hit.hitX));
+        HostCallCodec.putLe64(out, 48, Double.doubleToRawLongBits(hit.hitY));
+        HostCallCodec.putLe64(out, 56, Double.doubleToRawLongBits(hit.hitZ));
+        HostCallCodec.putLe64(out, 64, Double.doubleToRawLongBits(hit.normalX));
+        HostCallCodec.putLe64(out, 72, Double.doubleToRawLongBits(hit.normalY));
+        HostCallCodec.putLe64(out, 80, Double.doubleToRawLongBits(hit.normalZ));
+        return ServerPolicyCodec.BLOCK_COLLIDER_RAY_RESP_BYTES;
+    }
+
+    /**
+     * Common, read-only handler for {@link ServerPolicyCodec#SYNC_OP_RAYCAST_BLOCK_COLLIDERS}
+     * ({@code 72 B -> 1 B miss (0) or 88 B hit}). Queries {@link #SERVER} on the server thread
+     * and {@link #CLIENT} (for the active client dimension only) on the client thread.
+     */
+    static int hcRaycast(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.BLOCK_COLLIDER_RAY_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.BLOCK_COLLIDER_RAY_RESP_BYTES
+            || out.length < ServerPolicyCodec.BLOCK_COLLIDER_RAY_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (HostCallCodec.getLe32(in, 4) != 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null) return 1;
+        int callerSlot = HostCallCodec.getLe32(in, 0);
+        int dim = HostCallCodec.getLe32(in, 8);
+        int flags = HostCallCodec.getLe32(in, 12);
+        if ((flags & ~ServerPolicyCodec.BLOCK_COLLIDER_RAY_FLAGS_MASK) != 0) {
+            return 1;
+        }
+        double ox = Double.longBitsToDouble(HostCallCodec.getLe64(in, 16));
+        double oy = Double.longBitsToDouble(HostCallCodec.getLe64(in, 24));
+        double oz = Double.longBitsToDouble(HostCallCodec.getLe64(in, 32));
+        double dx = Double.longBitsToDouble(HostCallCodec.getLe64(in, 40));
+        double dy = Double.longBitsToDouble(HostCallCodec.getLe64(in, 48));
+        double dz = Double.longBitsToDouble(HostCallCodec.getLe64(in, 56));
+        double maxDist = Double.longBitsToDouble(HostCallCodec.getLe64(in, 64));
+        int filterSlot = (flags & ServerPolicyCodec.BLOCK_COLLIDER_RAY_OWN_SLOT_ONLY) != 0 ? callerSlot : -1;
+        if (filterSlot < 0 && (flags & ServerPolicyCodec.BLOCK_COLLIDER_RAY_OWN_SLOT_ONLY) != 0) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv != null && srv.isSameThread()) {
+            if (ad.isServerStoppingOrStopped() || !srv.isRunning() || srv.isStopped() || !hasServerVolumes) {
+                return 1;
+            }
+            return encodeRayHit(SERVER.raycast(dim, filterSlot, ox, oy, oz, dx, dy, dz, maxDist), out);
+        }
+        com.marrow.hostcore.HostCoreRuntime rt = ad.runtime();
+        if (rt == null || rt.isDedicatedServer() || !hasClientVolumes) {
+            return 1;
+        }
+        long clientDim = ad.clientLevelDimOnThread();
+        if (clientDim == Long.MIN_VALUE || (int) clientDim != dim) {
+            return 1;
+        }
+        return encodeRayHit(CLIENT.raycast(dim, filterSlot, ox, oy, oz, dx, dy, dz, maxDist), out);
     }
 }
