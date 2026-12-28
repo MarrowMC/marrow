@@ -143,7 +143,7 @@ priv fn drive_verb_usage(verb: str) -> Option<str> {
     } else if verb == "tree" {
         .Some("usage: marrow drive tree [--game-dir <dir>] [--json]")
     } else if verb == "act" {
-        .Some("usage: marrow drive act <json | key|click|slider|toggle|cmd|chat|local-msg|look|goto|place|interact|reload ...> [--game-dir <dir>] [--json]")
+        .Some("usage: marrow drive act <json | key <key> [tap|down|up|repeat|press] | click|slider|toggle|cmd|chat|local-msg|look|goto|place|interact|reload ...> [--game-dir <dir>] [--json]")
     } else if verb == "wait" {
         .Some("usage: marrow drive wait [<frames> | --frames <n> | --job <id> | <json>] [--timeout-ms <ms>] [--game-dir <dir>] [--json]")
     } else if verb == "shot" || verb == "screenshot" {
@@ -467,9 +467,24 @@ priv fn build_act_payload(pos: Vec<str>) -> Result<str, str> {
         json_push_str(mut jb, pos[1u64])
         jb.push_byte('}')
         return .Ok(bytes_to_str_lossy(jb))
-    } else if first == "key" && pos.len() >= 2u64 {
+    } else if first == "key" {
+        if pos.len() < 2u64 {
+            return .Err("usage: marrow drive act key <key> [tap|down|up|repeat|press]")
+        }
+        if pos.len() > 3u64 {
+            return .Err("unexpected extra argument for 'key': '${pos[3u64]}' (usage: marrow drive act key <key> [tap|down|up|repeat|press])")
+        }
         jb.push_str("{\"type\":\"key\",\"key\":")
         json_push_str(mut jb, pos[1u64])
+        if pos.len() == 3u64 {
+            let act: str = pos[2u64].trim()
+            if act == "tap" || act == "down" || act == "up" || act == "repeat" || act == "press" {
+                jb.push_str(",\"action\":")
+                json_push_str(mut jb, act)
+            } else {
+                return .Err("invalid key action '${pos[2u64]}' (expected tap|down|up|repeat|press)")
+            }
+        }
         jb.push_byte('}')
         return .Ok(bytes_to_str_lossy(jb))
     } else if first == "cmd" && pos.len() >= 2u64 {
@@ -7658,4 +7673,43 @@ test "cli_prism_resolve_multi_clot_list" {
             assert !fs_exists(pjoin_os(pjoin_os(gdir, "marrow"), "pack.clot"))
         }
     }
+}
+
+test "cli_issue_2174_drive_act_key_action_and_validation" {
+    // 2-arg default tap keeps the exact existing payload.
+    assert build_act_payload(["key", "R"]) == .Ok("{\"type\":\"key\",\"key\":\"R\"}")
+
+    // 3-arg valid actions match packages/agent/agent/lib.blood parse_press_action(c, true).
+    assert build_act_payload(["key", "R", "tap"]) == .Ok("{\"type\":\"key\",\"key\":\"R\",\"action\":\"tap\"}")
+    assert build_act_payload(["key", "R", "down"]) == .Ok("{\"type\":\"key\",\"key\":\"R\",\"action\":\"down\"}")
+    assert build_act_payload(["key", "R", "up"]) == .Ok("{\"type\":\"key\",\"key\":\"R\",\"action\":\"up\"}")
+    assert build_act_payload(["key", "R", "repeat"]) == .Ok("{\"type\":\"key\",\"key\":\"R\",\"action\":\"repeat\"}")
+    assert build_act_payload(["key", "R", "press"]) == .Ok("{\"type\":\"key\",\"key\":\"R\",\"action\":\"press\"}")
+
+    // Invalid action, wrong case, empty action, excess args, and missing key fail closed.
+    for bad in ["hold", "bogus", "release", "DOWN", ""] {
+        match build_act_payload(["key", "R", bad.clone()]) {
+            .Err { error } => assert error.contains("invalid key action"),
+            .Ok { .. } => assert false,
+        }
+    }
+    match build_act_payload(["key", "R", "down", "extra"]) {
+        .Err { error } => assert error.contains("unexpected extra argument") && error.contains("extra"),
+        .Ok { .. } => assert false,
+    }
+    match build_act_payload(["key"]) {
+        .Err { error } => assert error.contains("usage: marrow drive act key"),
+        .Ok { .. } => assert false,
+    }
+
+    // parse_drive_args forwards valid action and rejects invalid/excess args before touching control.json.
+    let .Ok { value: p_down } = parse_drive_args(["drive", "act", "key", "R", "down"], ".") else { assert false; return }
+    assert p_down.body == "{\"type\":\"key\",\"key\":\"R\",\"action\":\"down\"}"
+    assert parse_drive_args(["drive", "act", "key", "R", "hold"], ".") is .Err { .. }
+    assert parse_drive_args(["drive", "act", "key", "R", "down", "extra"], ".") is .Err { .. }
+    assert parse_drive_args(["drive", "act", "key"], ".") is .Err { .. }
+
+    // Usage string documents the optional key action.
+    let .Some(u) = drive_verb_usage("act") else { assert false; return }
+    assert u.contains("key <key> [tap|down|up|repeat|press]")
 }
