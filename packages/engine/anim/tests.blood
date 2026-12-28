@@ -1157,7 +1157,7 @@ test "anim rig and clip sanitize bind poses, unsorted keyframes, lerp overflow, 
         keyframes: move k_dup
     }
     sample_clip(arm, c_dup, 0.0f32, mut out)
-    assert approx(out.pos[0][0], 1.0f32, 1.0e-6f32)
+    assert approx(out.pos[0][0], 2.0f32, 1.0e-6f32)
     sample_clip(arm, c_dup, 0.5f32, mut out)
     assert approx(out.pos[0][0], 2.5f32, 1.0e-5f32)
 
@@ -1539,4 +1539,137 @@ test "anim_player_blend_alpha_handles_non_finite_blend_t" {
     assert AnimPlayer.blend_alpha(p) == 1.0f32
     p.blend_t = 0.0f32 - std.f32.INFINITY
     assert AnimPlayer.blend_alpha(p) == 1.0f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sample_validated_no_alloc(skel: Skeleton, vc: ValidatedClip, t: f32, mut out: Pose) {
+    sample_validated_clip(skel, vc, t, mut out)
+}
+
+priv fn make_linear_ramp_clip(bone_hash: u64, key_count: u64) -> AnimClip {
+    let kfs: Vec<Keyframe> = Vec.with_capacity<Keyframe>(key_count)
+    let denom: f64 = (key_count - 1u64).to_f64()
+    let i: u64 = 0u64
+    while i < key_count {
+        let t: f32 = (i.to_f64() / denom).to_f32()
+        kfs.push(Keyframe { time_s: t, x: t, y: 0.0f32, z: 0.0f32, interp: InterpMode.Linear })
+        i += 1u64
+    }
+    AnimClip {
+        name_hash: hash_name("ramp")
+        length_s: 1.0f32
+        loop_mode: LoopMode.Hold
+        tracks: [Track { bone_hash: bone_hash, kind: ChannelKind.Position, kf_off: 0u32, kf_len: key_count.to_u32() }]
+        keyframes: move kfs
+    }
+}
+
+test "issue_2106_first_single_and_last_split_key_and_nan" {
+    let skel: Skeleton = make_arm_skeleton()
+    let pose_a: Pose = pose_bind(skel)
+    let pose_b: Pose = pose_bind(skel)
+
+    // First split key matches padded track at 0.5 (pre=5), 1.0 (post=10), and 1.5 (15).
+    let doc_unpadded: str = "{\"animations\":{\"a\":{\"animation_length\":2.0,\"loop\":\"hold_on_last_frame\",\"bones\":{\"shoulder\":{\"position\":{\"1\":{\"pre\":[5,0,0],\"post\":[10,0,0]},\"2\":[20,0,0]}}}}}}"
+    let doc_padded: str = "{\"animations\":{\"a\":{\"animation_length\":2.0,\"loop\":\"hold_on_last_frame\",\"bones\":{\"shoulder\":{\"position\":{\"0\":[5,0,0],\"1\":{\"pre\":[5,0,0],\"post\":[10,0,0]},\"2\":[20,0,0]}}}}}}"
+    let ca: Vec<AnimClip> = parse_bedrock_animations(doc_unpadded)?
+    let cb: Vec<AnimClip> = parse_bedrock_animations(doc_padded)?
+    let expected: [(f32, f32); 3] = [(0.5f32, 5.0f32), (1.0f32, 10.0f32), (1.5f32, 15.0f32)]
+    for (t, want) in expected {
+        sample_clip(skel, ca[0], t, mut pose_a)
+        sample_clip(skel, cb[0], t, mut pose_b)
+        assert approx(pose_a.pos[0][0], want, 1.0e-4f32)
+        assert approx(pose_b.pos[0][0], want, 1.0e-4f32)
+    }
+
+    // NaN sample time sanitizes to 0.0 (before first split key at 1.0 -> pre=5).
+    let nan: f32 = 0.0f32 / 0.0f32
+    sample_clip(skel, ca[0], nan, mut pose_a)
+    assert approx(pose_a.pos[0][0], 5.0f32, 1.0e-4f32)
+
+    // Single split key: pre before 1.0, post at 1.0 and after 1.0.
+    let doc_single: str = "{\"animations\":{\"s\":{\"animation_length\":2.0,\"loop\":\"hold_on_last_frame\",\"bones\":{\"shoulder\":{\"position\":{\"1\":{\"pre\":[5,0,0],\"post\":[10,0,0]}}}}}}}"
+    let cs: Vec<AnimClip> = parse_bedrock_animations(doc_single)?
+    sample_clip(skel, cs[0], 0.5f32, mut pose_a)
+    assert approx(pose_a.pos[0][0], 5.0f32, 1.0e-4f32)
+    sample_clip(skel, cs[0], 1.0f32, mut pose_a)
+    assert approx(pose_a.pos[0][0], 10.0f32, 1.0e-4f32)
+    sample_clip(skel, cs[0], 1.5f32, mut pose_a)
+    assert approx(pose_a.pos[0][0], 10.0f32, 1.0e-4f32)
+
+    // Last split key: interpolates to pre before 1.0, returns post at 1.0 and after 1.0.
+    let doc_last: str = "{\"animations\":{\"l\":{\"animation_length\":2.0,\"loop\":\"hold_on_last_frame\",\"bones\":{\"shoulder\":{\"position\":{\"0\":[0,0,0],\"1\":{\"pre\":[6,0,0],\"post\":[12,0,0]}}}}}}}"
+    let cl: Vec<AnimClip> = parse_bedrock_animations(doc_last)?
+    sample_clip(skel, cl[0], 0.5f32, mut pose_a)
+    assert approx(pose_a.pos[0][0], 3.0f32, 1.0e-4f32)
+    sample_clip(skel, cl[0], 1.0f32, mut pose_a)
+    assert approx(pose_a.pos[0][0], 12.0f32, 1.0e-4f32)
+    sample_clip(skel, cl[0], 1.5f32, mut pose_a)
+    assert approx(pose_a.pos[0][0], 12.0f32, 1.0e-4f32)
+
+    // Unsorted fallback (with a NaN timestamp) matches sorted first-split-key semantics.
+    let bh: u64 = hash_name("shoulder")
+    let unsorted: AnimClip = AnimClip {
+        name_hash: hash_name("u")
+        length_s: 2.0f32
+        loop_mode: LoopMode.Hold
+        tracks: [Track { bone_hash: bh, kind: ChannelKind.Position, kf_off: 0u32, kf_len: 4u32 }]
+        keyframes: [
+            Keyframe { time_s: 2.0f32, x: 20.0f32, y: 0.0f32, z: 0.0f32, interp: InterpMode.Linear },
+            Keyframe { time_s: nan, x: 999.0f32, y: 0.0f32, z: 0.0f32, interp: InterpMode.Linear },
+            Keyframe { time_s: 1.0f32, x: 5.0f32, y: 0.0f32, z: 0.0f32, interp: InterpMode.Linear },
+            Keyframe { time_s: 1.0f32, x: 10.0f32, y: 0.0f32, z: 0.0f32, interp: InterpMode.Linear },
+        ]
+    }
+    assert !clip_is_sorted(unsorted)
+    let vu: ValidatedClip = ValidatedClip.new(move unsorted)
+    assert !vu.is_all_sorted()
+    for (t, want) in expected {
+        sample_validated_no_alloc(skel, vu, t, mut pose_a)
+        assert approx(pose_a.pos[0][0], want, 1.0e-4f32)
+    }
+}
+
+test "issue_2106_validated_clip_dense_512_and_4096_match_control_and_player" {
+    let skel: Skeleton = make_arm_skeleton()
+    let bh: u64 = hash_name("shoulder")
+    let ctrl: AnimClip = make_linear_ramp_clip(bh, 2u64)
+    let c512: AnimClip = make_linear_ramp_clip(bh, 512u64)
+    let c4096: AnimClip = make_linear_ramp_clip(bh, 4096u64)
+    assert clip_is_sorted(ctrl) && clip_is_sorted(c512) && clip_is_sorted(c4096)
+
+    let v512: ValidatedClip = ValidatedClip.new(move c512)
+    let v4096: ValidatedClip = ValidatedClip.new(move c4096)
+    assert v512.is_all_sorted() && v4096.is_all_sorted()
+    assert v512.track_count() == 1u64 && v512.keyframe_count() == 512u64
+    assert v4096.keyframe_count() == 4096u64 && v4096.length_s() == 1.0f32 && v4096.loop_mode() == LoopMode.Hold
+
+    let p_ctrl: Pose = pose_bind(skel)
+    let p_512: Pose = pose_bind(skel)
+    let p_4096: Pose = pose_bind(skel)
+    let f: u64 = 0u64
+    while f <= 256u64 {
+        let t: f32 = (f.to_f64() / 256.0f64).to_f32()
+        sample_clip(skel, ctrl, t, mut p_ctrl)
+        sample_validated_no_alloc(skel, v512, t, mut p_512)
+        sample_validated_no_alloc(skel, v4096, t, mut p_4096)
+        assert approx(p_512.pos[0][0], p_ctrl.pos[0][0], 1.0e-5f32)
+        assert approx(p_4096.pos[0][0], p_ctrl.pos[0][0], 1.0e-5f32)
+        f += 1u64
+    }
+
+    // sample_validated_player crossfade matches midpoint between t=0.2 (v512) and t=0.8 (v4096).
+    let vclips: Vec<ValidatedClip> = [move v512, move v4096]
+    let pl: AnimPlayer = AnimPlayer {
+        cur_clip: 1i32,
+        cur_time: 0.8f32,
+        prev_clip: 0i32,
+        prev_time: 0.2f32,
+        blend_t: 0.5f32,
+        blend_dur: 1.0f32,
+        speed: 1.0f32,
+    }
+    let scratch: Pose = pose_bind(skel)
+    sample_validated_player(skel, vclips.view_of(), pl, mut scratch, mut p_4096)
+    assert approx(p_4096.pos[0][0], 0.5f32, 1.0e-5f32)
 }

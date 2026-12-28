@@ -75,6 +75,114 @@ pub struct AnimClip {
     pub keyframes: Vec<Keyframe>
 }
 
+/// An `AnimClip` whose track timestamp ordering has been validated once up front.
+///
+/// Use `sample_validated_clip` and `sample_validated_player` to binary-search sorted tracks in
+/// `O(log K)` per sample without rescanning every timestamp on every frame. Unsorted tracks or
+/// tracks with non-finite timestamps remain supported via the zero-allocation linear fallback.
+pub struct ValidatedClip {
+    priv clip: AnimClip
+    priv all_sorted: bool
+    priv track_sorted: Vec<bool>
+}
+
+/// Returns `true` when every in-bounds, non-empty track in `clip` has finite, non-decreasing timestamps.
+@budget(max_heap_allocs: 0)
+pub fn clip_is_sorted(clip: AnimClip) -> bool {
+    let kfs: [Keyframe] = clip.keyframes.view_of()
+    let total_kfs: u64 = kfs.len()
+    let ti: u64 = 0u64
+    let t_count: u64 = clip.tracks.len()
+    while ti < t_count {
+        let tr: Track = clip.tracks[ti]
+        let off: u64 = tr.kf_off.to_u64()
+        let klen: u64 = tr.kf_len.to_u64()
+        if klen > 0u64 && off < total_kfs && klen <= total_kfs - off {
+            if !track_is_sorted_finite(kfs, off, klen) {
+                return false
+            }
+        }
+        ti += 1u64
+    }
+    true
+}
+
+/// Validates every track's timestamp ordering once and wraps `clip` for `O(log K)` sampling.
+/// Allocates no extra metadata when every track is already sorted and finite.
+pub fn ValidatedClip.new(move clip: AnimClip) -> ValidatedClip {
+    if clip_is_sorted(clip) {
+        return ValidatedClip {
+            clip: move clip
+            all_sorted: true
+            track_sorted: Vec.new<bool>()
+        }
+    }
+    let kfs: [Keyframe] = clip.keyframes.view_of()
+    let total_kfs: u64 = kfs.len()
+    let t_count: u64 = clip.tracks.len()
+    let flags: Vec<bool> = Vec.with_capacity<bool>(t_count)
+    let ti: u64 = 0u64
+    while ti < t_count {
+        let tr: Track = clip.tracks[ti]
+        let off: u64 = tr.kf_off.to_u64()
+        let klen: u64 = tr.kf_len.to_u64()
+        let ok: bool = if klen > 0u64 && off < total_kfs && klen <= total_kfs - off {
+            track_is_sorted_finite(kfs, off, klen)
+        } else {
+            true
+        }
+        flags.push(ok)
+        ti += 1u64
+    }
+    ValidatedClip {
+        clip: move clip
+        all_sorted: false
+        track_sorted: move flags
+    }
+}
+
+/// Returns `true` when every track in `vc` passed the sorted-and-finite timestamp check.
+@budget(max_heap_allocs: 0)
+pub fn ValidatedClip.is_all_sorted(vc: ValidatedClip) -> bool {
+    vc.all_sorted
+}
+
+/// Returns the wrapped clip's `XXH64` name hash.
+@budget(max_heap_allocs: 0)
+pub fn ValidatedClip.name_hash(vc: ValidatedClip) -> u64 {
+    vc.clip.name_hash
+}
+
+/// Returns the wrapped clip's duration in seconds.
+@budget(max_heap_allocs: 0)
+pub fn ValidatedClip.length_s(vc: ValidatedClip) -> f32 {
+    vc.clip.length_s
+}
+
+/// Returns the wrapped clip's `LoopMode`.
+@budget(max_heap_allocs: 0)
+pub fn ValidatedClip.loop_mode(vc: ValidatedClip) -> LoopMode {
+    vc.clip.loop_mode
+}
+
+/// Returns the number of tracks in `vc`.
+@budget(max_heap_allocs: 0)
+pub fn ValidatedClip.track_count(vc: ValidatedClip) -> u64 {
+    vc.clip.tracks.len()
+}
+
+/// Returns the total number of keyframes in `vc`.
+@budget(max_heap_allocs: 0)
+pub fn ValidatedClip.keyframe_count(vc: ValidatedClip) -> u64 {
+    vc.clip.keyframes.len()
+}
+
+/// Unwraps and returns the underlying `AnimClip`.
+pub fn ValidatedClip.into_inner(move vc: ValidatedClip) -> AnimClip {
+    let ValidatedClip { clip, all_sorted: _, track_sorted: _ } = move vc
+    clip
+}
+
 /// Lightweight animation playback and linear crossfade controller.
 /// Clip indices are caller-owned (`-1` means no active or previous clip).
 @derive(Copy)
@@ -319,7 +427,7 @@ priv fn eval_track_unsorted(
         return .None
     }
     let first: Keyframe = kfs[off + min_i]
-    if t <= first.time_s {
+    if t < first.time_s {
         return .Some(kf_clean_val(first, fallback))
     }
     let last: Keyframe = kfs[off + max_i]
@@ -352,18 +460,17 @@ priv fn eval_track_unsorted(
     .Some(eval_segment(kfs[off + k0_i], k1, k2, kfs[off + k3_i], t, fallback))
 }
 
-priv fn eval_track(
+priv fn eval_track_sorted(
     kfs: [Keyframe],
     off: u64,
     klen: u64,
     t: f32,
     fallback: f32,
 ) -> Option<(f32, f32, f32)> {
-    if !track_is_sorted_finite(kfs, off, klen) {
-        return eval_track_unsorted(kfs, off, klen, t, fallback)
-    }
     let first: Keyframe = kfs[off]
-    if klen == 1u64 || t <= first.time_s {
+    // Strictly `<` so a split `pre`/`post` key at `first.time_s` yields `pre` before the cut
+    // and `post` (the last keyframe at `first.time_s`) at the exact timestamp.
+    if klen == 1u64 || t < first.time_s {
         return .Some(kf_clean_val(first, fallback))
     }
     let last: Keyframe = kfs[off + klen - 1u64]
@@ -387,15 +494,28 @@ priv fn eval_track(
     .Some(eval_segment(k0, k1, k2, k3, t, fallback))
 }
 
-/// Samples `clip` at `time_s` seconds into `out_pose` for `skel` with zero heap allocations.
-///
-/// Resets `out_pose` to `skel`'s bind pose first, applies `clip.loop_mode` (`Once` leaves
-/// the bind pose when `length_s > 0` and `time_s > length_s`), searches each track's
-/// bracketing keyframes (falling back to a zero-allocation linear scan matching stable order
-/// if keyframes are unsorted or contain non-finite timestamps), skips tracks with only
-/// non-finite timestamps, replaces non-finite keyframe values with `0.0` (position/rotation)
-/// or `1.0` (scale), and converts `Rotation` keyframes (radians) via `quat_from_euler_zyx`.
-pub fn sample_clip(skel: Skeleton, clip: AnimClip, time_s: f32, mut out_pose: Pose) {
+priv fn eval_track(
+    kfs: [Keyframe],
+    off: u64,
+    klen: u64,
+    t: f32,
+    fallback: f32,
+) -> Option<(f32, f32, f32)> {
+    if !track_is_sorted_finite(kfs, off, klen) {
+        return eval_track_unsorted(kfs, off, klen, t, fallback)
+    }
+    eval_track_sorted(kfs, off, klen, t, fallback)
+}
+
+priv fn sample_clip_impl(
+    skel: Skeleton,
+    clip: AnimClip,
+    time_s: f32,
+    validated: bool,
+    all_sorted: bool,
+    track_sorted: [bool],
+    mut out_pose: Pose,
+) {
     pose_reset_bind(skel, mut out_pose)
     let raw_t: f32 = finite_f32_or(time_s, 0.0f32)
     let len: f32 = if std.f32.is_finite(clip.length_s) && clip.length_s > 0.0f32 {
@@ -446,7 +566,15 @@ pub fn sample_clip(skel: Skeleton, clip: AnimClip, time_s: f32, mut out_pose: Po
                     let bi: u64 = bi_u32.to_u64()
                     if bi < max_pose {
                         let fallback: f32 = if tr.kind is .Scale { 1.0f32 } else { 0.0f32 }
-                        let val_opt: Option<(f32, f32, f32)> = eval_track(kfs, off, klen, eff_t, fallback)
+                        let val_opt: Option<(f32, f32, f32)> = if validated {
+                            if all_sorted || (ti < track_sorted.len() && track_sorted[ti]) {
+                                eval_track_sorted(kfs, off, klen, eff_t, fallback)
+                            } else {
+                                eval_track_unsorted(kfs, off, klen, eff_t, fallback)
+                            }
+                        } else {
+                            eval_track(kfs, off, klen, eff_t, fallback)
+                        }
                         if val_opt is .Some(val) {
                             match tr.kind {
                                 .Position => {
@@ -469,9 +597,58 @@ pub fn sample_clip(skel: Skeleton, clip: AnimClip, time_s: f32, mut out_pose: Po
     }
 }
 
+/// Samples `clip` at `time_s` seconds into `out_pose` for `skel` with zero heap allocations.
+///
+/// Resets `out_pose` to `skel`'s bind pose first, applies `clip.loop_mode` (`Once` leaves
+/// the bind pose when `length_s > 0` and `time_s > length_s`), searches each track's
+/// bracketing keyframes (falling back to a zero-allocation linear scan matching stable order
+/// if keyframes are unsorted or contain non-finite timestamps), skips tracks with only
+/// non-finite timestamps, replaces non-finite keyframe values with `0.0` (position/rotation)
+/// or `1.0` (scale), and converts `Rotation` keyframes (radians) via `quat_from_euler_zyx`.
+/// For repeated playback of dense clips, wrap `clip` in `ValidatedClip.new` and call
+/// `sample_validated_clip` to skip per-frame timestamp re-validation.
+@budget(max_heap_allocs: 0)
+pub fn sample_clip(skel: Skeleton, clip: AnimClip, time_s: f32, mut out_pose: Pose) {
+    let empty: [bool; 0] = []
+    sample_clip_impl(skel, clip, time_s, false, false, empty, mut out_pose)
+}
+
+/// Samples a pre-validated `ValidatedClip` at `time_s` seconds into `out_pose` with zero heap
+/// allocations, reusing the cached per-track sortedness check so sorted tracks run in `O(log K)`
+/// without rescanning every timestamp on every frame.
+@budget(max_heap_allocs: 0)
+pub fn sample_validated_clip(skel: Skeleton, vc: ValidatedClip, time_s: f32, mut out_pose: Pose) {
+    sample_clip_impl(skel, vc.clip, time_s, true, vc.all_sorted, vc.track_sorted.view_of(), mut out_pose)
+}
+
+priv fn blend_player_poses(scratch: Pose, alpha: f32, mut out_pose: Pose) {
+    let alpha64: f64 = alpha.to_f64()
+    let count: u64 = min_u64(pose_len(scratch), pose_len(out_pose))
+    let i: u64 = 0u64
+    while i < count {
+        let pa: [f32; 3] = scratch.pos[i]
+        let pb: [f32; 3] = out_pose.pos[i]
+        let sa: [f32; 3] = scratch.scale[i]
+        let sb: [f32; 3] = out_pose.scale[i]
+        out_pose.pos[i] = [
+            lerp_finite_f32(pa[0], pb[0], alpha64, 0.0f32),
+            lerp_finite_f32(pa[1], pb[1], alpha64, 0.0f32),
+            lerp_finite_f32(pa[2], pb[2], alpha64, 0.0f32),
+        ]
+        out_pose.rot[i] = quat_slerp(scratch.rot[i], out_pose.rot[i], alpha)
+        out_pose.scale[i] = [
+            lerp_finite_f32(sa[0], sb[0], alpha64, 1.0f32),
+            lerp_finite_f32(sa[1], sb[1], alpha64, 1.0f32),
+            lerp_finite_f32(sa[2], sb[2], alpha64, 1.0f32),
+        ]
+        i += 1u64
+    }
+}
+
 /// Evaluates `player` against `clips` into `out_pose` with zero heap allocations, using
 /// `scratch` to hold the outgoing clip pose during an active crossfade.
 /// Out-of-range clip indices fall back to the skeleton's bind pose.
+@budget(max_heap_allocs: 0)
 pub fn sample_player(skel: Skeleton, clips: [AnimClip], player: AnimPlayer, mut scratch: Pose, mut out_pose: Pose) {
     let n: u64 = clips.len()
     if player.cur_clip < 0i32 || player.cur_clip.to_u64() >= n {
@@ -487,30 +664,33 @@ pub fn sample_player(skel: Skeleton, clips: [AnimClip], player: AnimPlayer, mut 
         let pi: u64 = player.prev_clip.to_u64()
         sample_clip(skel, clips[pi], player.prev_time, mut scratch)
         sample_clip(skel, clips[ci], player.cur_time, mut out_pose)
-        let alpha: f32 = player.blend_alpha()
-        let alpha64: f64 = alpha.to_f64()
-        let count: u64 = min_u64(pose_len(scratch), pose_len(out_pose))
-        let i: u64 = 0u64
-        while i < count {
-            let pa: [f32; 3] = scratch.pos[i]
-            let pb: [f32; 3] = out_pose.pos[i]
-            let sa: [f32; 3] = scratch.scale[i]
-            let sb: [f32; 3] = out_pose.scale[i]
-            out_pose.pos[i] = [
-                lerp_finite_f32(pa[0], pb[0], alpha64, 0.0f32),
-                lerp_finite_f32(pa[1], pb[1], alpha64, 0.0f32),
-                lerp_finite_f32(pa[2], pb[2], alpha64, 0.0f32),
-            ]
-            out_pose.rot[i] = quat_slerp(scratch.rot[i], out_pose.rot[i], alpha)
-            out_pose.scale[i] = [
-                lerp_finite_f32(sa[0], sb[0], alpha64, 1.0f32),
-                lerp_finite_f32(sa[1], sb[1], alpha64, 1.0f32),
-                lerp_finite_f32(sa[2], sb[2], alpha64, 1.0f32),
-            ]
-            i += 1u64
-        }
+        blend_player_poses(scratch, player.blend_alpha(), mut out_pose)
     } else {
         sample_clip(skel, clips[ci], player.cur_time, mut out_pose)
+    }
+}
+
+/// Evaluates `player` against pre-validated `ValidatedClip` slices into `out_pose` with zero heap
+/// allocations, avoiding per-frame timestamp re-validation on sorted tracks.
+@budget(max_heap_allocs: 0)
+pub fn sample_validated_player(skel: Skeleton, clips: [ValidatedClip], player: AnimPlayer, mut scratch: Pose, mut out_pose: Pose) {
+    let n: u64 = clips.len()
+    if player.cur_clip < 0i32 || player.cur_clip.to_u64() >= n {
+        pose_reset_bind(skel, mut out_pose)
+        return
+    }
+    let ci: u64 = player.cur_clip.to_u64()
+    if player.prev_clip >= 0i32
+        && player.prev_clip.to_u64() < n
+        && player.blend_dur > 0.0f32
+        && std.f32.is_finite(player.blend_dur)
+    {
+        let pi: u64 = player.prev_clip.to_u64()
+        sample_validated_clip(skel, clips[pi], player.prev_time, mut scratch)
+        sample_validated_clip(skel, clips[ci], player.cur_time, mut out_pose)
+        blend_player_poses(scratch, player.blend_alpha(), mut out_pose)
+    } else {
+        sample_validated_clip(skel, clips[ci], player.cur_time, mut out_pose)
     }
 }
 
