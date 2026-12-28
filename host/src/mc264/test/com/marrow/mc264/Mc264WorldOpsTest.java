@@ -868,6 +868,115 @@ public final class Mc264WorldOpsTest {
                 check(Mc264DetachedContainers.loadUnplaced(
                     Mc264DetachedContainers.Kind.CHEST, chestState, writeTag(wrongId), regs) == null, "dc reject wrong id");
 
+                // 3b. #1993: strict NBT & Items decoding (no silently dropped stacks; all 7 kinds accept valid NBT).
+                {
+                    net.minecraft.world.level.block.state.BlockState[] validStates = {
+                        Blocks.CHEST.defaultBlockState(),
+                        Blocks.TRAPPED_CHEST.defaultBlockState(),
+                        Blocks.BARREL.defaultBlockState(),
+                        Blocks.SHULKER_BOX.defaultBlockState(),
+                        Blocks.HOPPER.defaultBlockState(),
+                        Blocks.DISPENSER.defaultBlockState(),
+                        Blocks.DROPPER.defaultBlockState(),
+                    };
+                    byte[] emptyCompound = writeTag(new net.minecraft.nbt.CompoundTag());
+                    for (var vs : validStates) {
+                        var vk = Mc264DetachedContainers.resolveKind(vs);
+                        check(Mc264DetachedContainers.loadUnplaced(vk, vs, emptyCompound, regs) != null,
+                            "i1993: empty compound valid for " + vk);
+                        var vbe = Mc264DetachedContainers.createUnplaced(vk, vs);
+                        vbe.setItem(0, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.APPLE, 2));
+                        var vLoaded = Mc264DetachedContainers.loadUnplaced(vk, vs, writeTag(vbe.saveWithoutMetadata(regs)), regs);
+                        check(vLoaded != null && vLoaded.getItem(0).getCount() == 2,
+                            "i1993: populated valid for " + vk);
+                    }
+                    var barrelState = Blocks.BARREL.defaultBlockState();
+                    var bk = Mc264DetachedContainers.Kind.BARREL;
+                    java.util.function.Function<net.minecraft.nbt.CompoundTag, byte[]> wrapOne = item -> {
+                        var root = new net.minecraft.nbt.CompoundTag();
+                        var list = new net.minecraft.nbt.ListTag();
+                        list.add(item);
+                        root.put("Items", list);
+                        return writeTag(root);
+                    };
+                    // Unknown item ID.
+                    var badId = new net.minecraft.nbt.CompoundTag();
+                    badId.putByte("Slot", (byte) 0);
+                    badId.putString("id", "minecraft:no_such_item");
+                    badId.putInt("count", 1);
+                    check(Mc264DetachedContainers.loadUnplaced(bk, barrelState, wrapOne.apply(badId), regs) == null, "i1993: reject unknown item");
+                    // Air item in Items.
+                    var airItem = new net.minecraft.nbt.CompoundTag();
+                    airItem.putByte("Slot", (byte) 0);
+                    airItem.putString("id", "minecraft:air");
+                    airItem.putInt("count", 1);
+                    check(Mc264DetachedContainers.loadUnplaced(bk, barrelState, wrapOne.apply(airItem), regs) == null, "i1993: reject air item");
+                    // Unknown component & malformed component value.
+                    var badComp = new net.minecraft.nbt.CompoundTag();
+                    badComp.putByte("Slot", (byte) 0);
+                    badComp.putString("id", "minecraft:diamond");
+                    badComp.putInt("count", 1);
+                    var comps1 = new net.minecraft.nbt.CompoundTag();
+                    comps1.putInt("minecraft:no_such_component", 1);
+                    badComp.put("components", comps1);
+                    check(Mc264DetachedContainers.loadUnplaced(bk, barrelState, wrapOne.apply(badComp), regs) == null, "i1993: reject unknown component");
+                    var badCompVal = new net.minecraft.nbt.CompoundTag();
+                    badCompVal.putByte("Slot", (byte) 0);
+                    badCompVal.putString("id", "minecraft:diamond_pickaxe");
+                    badCompVal.putInt("count", 1);
+                    var comps2 = new net.minecraft.nbt.CompoundTag();
+                    comps2.putString("minecraft:damage", "not_an_int");
+                    badCompVal.put("components", comps2);
+                    check(Mc264DetachedContainers.loadUnplaced(bk, barrelState, wrapOne.apply(badCompVal), regs) == null, "i1993: reject bad component value");
+                    // Out-of-range counts (0, -1, 100).
+                    for (int badCount : new int[] { 0, -1, 100 }) {
+                        var bc = new net.minecraft.nbt.CompoundTag();
+                        bc.putByte("Slot", (byte) 0);
+                        bc.putString("id", "minecraft:diamond");
+                        bc.putInt("count", badCount);
+                        check(Mc264DetachedContainers.loadUnplaced(bk, barrelState, wrapOne.apply(bc), regs) == null, "i1993: reject count " + badCount);
+                    }
+                    // Out-of-range Slot (-1b, 27b on barrel, 5b on hopper).
+                    for (byte badSlot : new byte[] { (byte) -1, (byte) 27 }) {
+                        var bs = new net.minecraft.nbt.CompoundTag();
+                        bs.putByte("Slot", badSlot);
+                        bs.putString("id", "minecraft:diamond");
+                        bs.putInt("count", 1);
+                        check(Mc264DetachedContainers.loadUnplaced(bk, barrelState, wrapOne.apply(bs), regs) == null, "i1993: reject slot " + badSlot);
+                    }
+                    var hopSlot = new net.minecraft.nbt.CompoundTag();
+                    hopSlot.putByte("Slot", (byte) 5);
+                    hopSlot.putString("id", "minecraft:diamond");
+                    hopSlot.putInt("count", 1);
+                    check(Mc264DetachedContainers.loadUnplaced(Mc264DetachedContainers.Kind.HOPPER,
+                        Blocks.HOPPER.defaultBlockState(), wrapOne.apply(hopSlot), regs) == null, "i1993: reject hopper slot 5");
+                    // Duplicate Slot.
+                    var dupRoot = new net.minecraft.nbt.CompoundTag();
+                    var dupList = new net.minecraft.nbt.ListTag();
+                    for (int d = 0; d < 2; d++) {
+                        var di = new net.minecraft.nbt.CompoundTag();
+                        di.putByte("Slot", (byte) 0);
+                        di.putString("id", "minecraft:diamond");
+                        di.putInt("count", 1 + d);
+                        dupList.add(di);
+                    }
+                    dupRoot.put("Items", dupList);
+                    check(Mc264DetachedContainers.loadUnplaced(bk, barrelState, writeTag(dupRoot), regs) == null, "i1993: reject duplicate slot");
+                    // Non-list Items & non-compound list entry.
+                    var nonList = new net.minecraft.nbt.CompoundTag();
+                    nonList.putInt("Items", 123);
+                    check(Mc264DetachedContainers.loadUnplaced(bk, barrelState, writeTag(nonList), regs) == null, "i1993: reject non-list Items");
+                    var nonCompRoot = new net.minecraft.nbt.CompoundTag();
+                    var nonCompList = new net.minecraft.nbt.ListTag();
+                    nonCompList.add(net.minecraft.nbt.StringTag.valueOf("bad"));
+                    nonCompRoot.put("Items", nonCompList);
+                    check(Mc264DetachedContainers.loadUnplaced(bk, barrelState, writeTag(nonCompRoot), regs) == null, "i1993: reject non-compound entry");
+                    // Non-string id tag.
+                    var nonStrId = new net.minecraft.nbt.CompoundTag();
+                    nonStrId.putInt("id", 7);
+                    check(Mc264DetachedContainers.loadUnplaced(bk, barrelState, writeTag(nonStrId), regs) == null, "i1993: reject non-string id");
+                }
+
                 // 4. Unrolled LootTable detected and computeSignal returns 0 without rolling.
                 net.minecraft.nbt.CompoundTag lootTag = new net.minecraft.nbt.CompoundTag();
                 lootTag.putString("LootTable", "minecraft:chests/simple_dungeon");

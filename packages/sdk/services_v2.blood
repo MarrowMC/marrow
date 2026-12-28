@@ -8714,7 +8714,10 @@ pub shareable service WorldWrite {
     /// the prior bytes). Returns `false` on stopping server, non-finite or out-of-bounds `pos`, missing,
     /// removed, dead, synthetic, spectator, or wrong-dimension player, distance over 8 blocks, denied
     /// `mayInteract`, locked container the player cannot unlock, unrolled `LootTable`, malformed NBT,
-    /// unsupported block, or capacity overflow (`256` per slot, `1024` global).
+    /// any NBT/component decode error (including unknown item IDs, invalid or removed-datapack
+    /// components, out-of-range `count`, non-list `Items`, non-compound entries, or out-of-range or
+    /// duplicate `Slot` indices; no stack is silently dropped), unsupported block, or capacity
+    /// overflow (`256` per slot, `1024` global).
     fn detached_container_open(player_id: u32, id: u64, dim: i32, pos: [f64; 3], state_id: u32, nbt: [u8]) -> bool
     /// Updates the current `(dim, pos)` of a detached container, closes any viewer who is dead, removed,
     /// in another dimension, or more than 8 blocks away, and copies updated binary NBT (matching

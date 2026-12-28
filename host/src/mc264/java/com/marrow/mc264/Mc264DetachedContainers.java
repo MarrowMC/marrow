@@ -500,6 +500,10 @@ public final class Mc264DetachedContainers {
         } catch (RuntimeException e) {
             return null;
         }
+        net.minecraft.nbt.Tag rawIdTag = tag.get("id");
+        if (rawIdTag != null && !(rawIdTag instanceof net.minecraft.nbt.StringTag)) {
+            return null;
+        }
         Optional<String> idOpt = tag.getString("id");
         if (idOpt.isPresent() && !idOpt.get().isEmpty()) {
             Identifier expected = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(be.getType());
@@ -508,17 +512,78 @@ public final class Mc264DetachedContainers {
                 return null;
             }
         }
+        int expectedItems = validateItemsTagStructure(tag.get("Items"), kind.slots);
+        if (expectedItems < 0) {
+            return null;
+        }
         tag.remove("id");
         tag.remove("x");
         tag.remove("y");
         tag.remove("z");
         try {
-            ValueInput vi = TagValueInput.create(ProblemReporter.DISCARDING, registries, tag);
+            ProblemReporter.Collector problems = new ProblemReporter.Collector();
+            ValueInput vi = TagValueInput.create(problems, registries, tag);
             be.loadWithComponents(vi);
+            if (problems.hasAnyProblems()) {
+                return null;
+            }
+            if (be.getLootTable() == null && expectedItems > 0) {
+                int loadedItems = 0;
+                for (int i = 0; i < kind.slots; i++) {
+                    if (!be.getItem(i).isEmpty()) {
+                        loadedItems++;
+                    }
+                }
+                if (loadedItems != expectedItems) {
+                    return null;
+                }
+            }
             return be;
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    /**
+     * Validates the shape and slot indices of an optional {@code Items} NBT tag before
+     * {@code ContainerHelper.loadAllItems} runs (which otherwise silently skips out-of-range
+     * slots and overwrites duplicates). Returns the entry count ({@code >= 0}), or {@code -1}
+     * when invalid.
+     */
+    private static int validateItemsTagStructure(net.minecraft.nbt.Tag itemsTag, int slotCount) {
+        if (itemsTag == null) {
+            return 0;
+        }
+        if (!(itemsTag instanceof net.minecraft.nbt.ListTag list)) {
+            return -1;
+        }
+        int n = list.size();
+        if (n > slotCount) {
+            return -1;
+        }
+        boolean[] seen = new boolean[slotCount];
+        for (int i = 0; i < n; i++) {
+            net.minecraft.nbt.Tag elem = list.get(i);
+            if (!(elem instanceof CompoundTag entry)) {
+                return -1;
+            }
+            net.minecraft.nbt.Tag slotTag = entry.get("Slot");
+            int slot;
+            if (slotTag instanceof net.minecraft.nbt.ByteTag bt) {
+                slot = Byte.toUnsignedInt(bt.byteValue());
+            } else if (slotTag instanceof net.minecraft.nbt.ShortTag st) {
+                slot = st.shortValue();
+            } else if (slotTag instanceof net.minecraft.nbt.IntTag it) {
+                slot = it.intValue();
+            } else {
+                return -1;
+            }
+            if (slot < 0 || slot >= slotCount || seen[slot]) {
+                return -1;
+            }
+            seen[slot] = true;
+        }
+        return n;
     }
 
     /**
