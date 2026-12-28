@@ -86,7 +86,9 @@ void main() {
             float envFog = linearFogValue(spherical, u4.fogRanges.x, u4.fogRanges.y);
             float rdFog = linearFogValue(cylindrical, u4.fogRanges.z, u4.fogRanges.w);
             float fogFactor = clamp(max(envFog, rdFog) * fogAlpha, 0.0, 1.0);
-            rgb = mix(rgb, u4.fogColor.rgb, fogFactor);
+            // MESH_FLAG_TRANSLUCENT (32) | MESH_FLAG_PREMULTIPLIED (64): premultiply fog target by alpha.
+            vec3 fogRgb = ((vFlags & 96u) == 96u) ? (u4.fogColor.rgb * albedo.a) : u4.fogColor.rgb;
+            rgb = mix(rgb, fogRgb, fogFactor);
         }
     }
     outColor = vec4(rgb, albedo.a);

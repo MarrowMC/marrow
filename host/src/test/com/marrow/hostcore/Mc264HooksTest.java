@@ -2568,6 +2568,8 @@ public final class Mc264HooksTest {
             "HANDLE_OPAQUE_DEPTH_COPY == 0x4000_000F");
         check(Long.valueOf(0x4000_0010L).equals(handles.get("HANDLE_FOG_UBO")),
             "HANDLE_FOG_UBO == 0x4000_0010");
+        check(Long.valueOf(0x4000_0011L).equals(handles.get("HANDLE_PIPE_V32_TRANSLUCENT_PREMUL")),
+            "HANDLE_PIPE_V32_TRANSLUCENT_PREMUL == 0x4000_0011");
 
         Path builtinClass = bridgeClass.resolveSibling("RenderpearlBuiltinPipelines.class");
         check(Files.isRegularFile(builtinClass), "RenderpearlBuiltinPipelines.class compiled alongside bridge");
@@ -2588,6 +2590,7 @@ public final class Mc264HooksTest {
         check(Integer.valueOf(112).equals(v32InstStride), "V32_INSTANCE_STRIDE == 112 (got " + v32InstStride + ")");
 
         Set<String> v32PipeFields = Set.of("pipeV32Opaque", "pipeV32Cutout", "pipeV32Translucent",
+            "pipeV32TranslucentPremul",
             "pipeVfxDashAlpha", "pipeVfxDashAdditive");
         Map<Long, String> v32Dispatched = new HashMap<>();
         Set<String> v32Closed = new java.util.HashSet<>();
@@ -2687,6 +2690,8 @@ public final class Mc264HooksTest {
             "pipeline(0x4000_0009) -> pipeV32Cutout");
         check("pipeV32Translucent".equals(v32Dispatched.get(0x4000_000AL)),
             "pipeline(0x4000_000A) -> pipeV32Translucent");
+        check("pipeV32TranslucentPremul".equals(v32Dispatched.get(0x4000_0011L)),
+            "pipeline(0x4000_0011) -> pipeV32TranslucentPremul");
         check("pipeVfxDashAlpha".equals(v32Dispatched.get(0x4000_000CL)),
             "pipeline(0x4000_000C) -> pipeVfxDashAlpha");
         check("pipeVfxDashAdditive".equals(v32Dispatched.get(0x4000_000DL)),

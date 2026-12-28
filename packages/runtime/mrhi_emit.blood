@@ -2263,11 +2263,12 @@ priv fn mrhi_v32_stage_instances(
             )
         } else {
             mrhi_v32_build_pass_groups(pass, mesh_draws, mesh_indices, mesh_flags, mesh_textures, tex_flags, ready_textures, mut scratch)
-            let pass_started: bool = false
+            let bound_pipe_kind: u32 = std.u32.MAX
             let gi: u64 = 0u64
             while gi < scratch.groups.len() {
                 let g: MrhiV32Group = scratch.groups[gi]
                 let batch_started: bool = false
+                let batch_pipe_kind: u32 = std.u32.MAX
                 let batch_first: u64 = 0u64
                 let batch_count: u32 = 0u32
                 let ci: u32 = g.head
@@ -2279,13 +2280,15 @@ priv fn mrhi_v32_stage_instances(
                         let inst: marrow.MeshInstance = mesh_draws[ci_u].instances[ii]
                         let eff_flags: u32 = g.mflags | inst.meta[2u64].to_u32()
                         if mrhi_v32_pass_for_flags(eff_flags) == pass {
-                            if overflow || total_insts >= max_by_buf || (batch_started && batch_count == std.u32.MAX) {
+                            let pk: u32 = mrhi_v32_pipe_kind(pass, eff_flags)
+                            let need_new_batch: bool = !batch_started || pk != batch_pipe_kind
+                            if overflow || total_insts >= max_by_buf || (!need_new_batch && batch_count == std.u32.MAX) {
                                 overflow = true
                                 call_dropped = std.u64.saturating_add(call_dropped, 1u64)
                             } else {
-                                let cmd_add: u64 = if !batch_started {
+                                let cmd_add: u64 = if need_new_batch {
                                     let env_add: u64 = if total_insts == 0u64 { MRHI_PASS_ENVELOPE_BYTES } else { 0u64 }
-                                    let pass_add: u64 = if !pass_started { MRHI_V32_PASS_CMD_BYTES } else { 0u64 }
+                                    let pass_add: u64 = if pk != bound_pipe_kind { MRHI_V32_PASS_CMD_BYTES } else { 0u64 }
                                     env_add + pass_add + MRHI_V32_BATCH_CMD_BYTES
                                 } else {
                                     0u64
@@ -2296,10 +2299,22 @@ priv fn mrhi_v32_stage_instances(
                                     overflow = true
                                     call_dropped = std.u64.saturating_add(call_dropped, 1u64)
                                 } else {
+                                    if batch_started && pk != batch_pipe_kind {
+                                        scratch.batches.push(MrhiV32Batch {
+                                            pass: batch_pipe_kind,
+                                            mesh_id: g.mesh_id,
+                                            index_count: g.index_count,
+                                            first_inst: batch_first.to_u32(),
+                                            inst_count: batch_count,
+                                            tex_h: g.tex_h,
+                                            sampler_h: g.sampler_h,
+                                        })
+                                    }
                                     mrhi_pack_instance_into(inst, eff_flags, bb, mut out, data_start + total_insts * stride)
-                                    if !batch_started {
+                                    if need_new_batch {
                                         pass_cmd_reserve = next_res
-                                        pass_started = true
+                                        bound_pipe_kind = pk
+                                        batch_pipe_kind = pk
                                         batch_started = true
                                         batch_first = total_insts
                                         batch_count = 1u32
@@ -2320,7 +2335,7 @@ priv fn mrhi_v32_stage_instances(
                 }
                 if batch_started {
                     scratch.batches.push(MrhiV32Batch {
-                        pass: pass,
+                        pass: batch_pipe_kind,
                         mesh_id: g.mesh_id,
                         index_count: g.index_count,
                         first_inst: batch_first.to_u32(),
@@ -2355,13 +2370,24 @@ priv fn mrhi_v32_stage_instances(
 }
 
 @budget(max_heap_allocs: 0)
+priv fn mrhi_v32_pipe_kind(pass: u32, eff_flags: u32) -> u32 {
+    if pass == 2u32 && (eff_flags & gpu.MESH_FLAG_PREMULTIPLIED.to_u32()) != 0u32 {
+        3u32
+    } else {
+        pass
+    }
+}
+
+@budget(max_heap_allocs: 0)
 priv fn mrhi_v32_pipe_for_pass(pass: u32) -> u64 {
     if pass == 0u32 {
         rhi.MRHI_HANDLE_PIPE_V32_OPAQUE
     } else if pass == 1u32 {
         rhi.MRHI_HANDLE_PIPE_V32_CUTOUT
-    } else {
+    } else if pass == 2u32 {
         rhi.MRHI_HANDLE_PIPE_V32_TRANSLUCENT
+    } else {
+        rhi.MRHI_HANDLE_PIPE_V32_TRANSLUCENT_PREMUL
     }
 }
 
@@ -3054,24 +3080,36 @@ priv fn mrhi_fold_beams_and_particles(mut b: HostBridge, fbh: i32, want_cap: u64
 @budget(max_heap_allocs: 0)
 priv fn mrhi_v32_budget_bytes(mesh_draws: [marrow.MeshDrawCall]) -> u64 {
     let mesh_bytes: u64 = 0u64
+    let prev_pm: u32 = 2u32
+    let extra_switches: u64 = 0u64
+    let pm_bit: u32 = gpu.MESH_FLAG_PREMULTIPLIED.to_u32()
     let mi: u64 = 0u64
     while mi < mesh_draws.len() {
         let n: u64 = mesh_draws[mi].instances.len()
         if n > 0u64 {
-            // Count distinct passes from per-instance flags alone (mflags = 0). OR-ing any
-            // upload-time mesh flags only collapses passes (0/1 -> 1 or 0/1/2 -> 2), so this
-            // stays a sound upper bound before mrhi_stage_and_drain_resources updates flags.
-            let batches: u64 = 1u64
-            if n > 1u64 {
-                let mask: u32 = 0u32
-                let ii: u64 = 0u64
-                while ii < n && mask != 7u32 {
-                    let p: u32 = mrhi_v32_pass_for_flags(mesh_draws[mi].instances[ii].meta[2u64].to_u32())
-                    mask = mask | (1u32 << p)
-                    ii += 1u64
+            // Count distinct passes from per-instance flags alone (mflags = 0), plus any
+            // MESH_FLAG_PREMULTIPLIED transitions that split translucent runs in submission order.
+            let mask: u32 = 0u32
+            let call_pm_splits: u64 = 0u64
+            let ii: u64 = 0u64
+            while ii < n {
+                let fl: u32 = mesh_draws[mi].instances[ii].meta[2u64].to_u32()
+                let p: u32 = mrhi_v32_pass_for_flags(fl)
+                mask = mask | (1u32 << p)
+                let pm: u32 = if (fl & pm_bit) != 0u32 { 1u32 } else { 0u32 }
+                if prev_pm != 2u32 && pm != prev_pm {
+                    extra_switches = std.u64.saturating_add(extra_switches, 1u64)
+                    if ii > 0u64 {
+                        call_pm_splits = std.u64.saturating_add(call_pm_splits, 1u64)
+                    }
                 }
-                batches = ((mask & 1u32) + ((mask >> 1u32) & 1u32) + ((mask >> 2u32) & 1u32)).to_u64()
+                prev_pm = pm
+                ii += 1u64
             }
+            let batches: u64 = std.u64.saturating_add(
+                ((mask & 1u32) + ((mask >> 1u32) & 1u32) + ((mask >> 2u32) & 1u32)).to_u64(),
+                call_pm_splits,
+            )
             let call_bytes: u64 = std.u64.saturating_add(
                 std.u64.saturating_mul(n, rhi.MRHI_V32_INSTANCE_BYTES),
                 std.u64.saturating_mul(batches, MRHI_V32_BATCH_CMD_BYTES),
@@ -3079,6 +3117,9 @@ priv fn mrhi_v32_budget_bytes(mesh_draws: [marrow.MeshDrawCall]) -> u64 {
             mesh_bytes = std.u64.saturating_add(mesh_bytes, call_bytes)
         }
         mi += 1u64
+    }
+    if extra_switches > 0u64 {
+        mesh_bytes = std.u64.saturating_add(mesh_bytes, std.u64.saturating_mul(extra_switches, MRHI_V32_PASS_CMD_BYTES))
     }
     if mesh_bytes > 0u64 {
         let fixed: u64 = rhi.MRHI_WRITE_BUFFER_PREFIX_BYTES + 3u64 * MRHI_V32_PASS_CMD_BYTES

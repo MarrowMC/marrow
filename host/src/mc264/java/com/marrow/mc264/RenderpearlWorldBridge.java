@@ -134,6 +134,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     public static final long HANDLE_OPAQUE_DEPTH_COPY = 0x4000_000FL;
     /** Matches {@code rhi.MRHI_HANDLE_FOG_UBO} (3-frame ringed 32 B {@code std140} active world fog UBO, {@code u4}). */
     public static final long HANDLE_FOG_UBO = 0x4000_0010L;
+    /** Matches {@code rhi.MRHI_HANDLE_PIPE_V32_TRANSLUCENT_PREMUL}. */
+    public static final long HANDLE_PIPE_V32_TRANSLUCENT_PREMUL = 0x4000_0011L;
     /** Matches {@code rhi.MRHI_FIRST_USER_HANDLE}. */
     public static final long FIRST_USER_HANDLE = 16L;
     /** Upper 4-bit mask selecting disjoint user-handle {@code MRHI} namespaces. */
@@ -510,6 +512,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     private CompiledRenderPipeline pipeV32Opaque;
     private CompiledRenderPipeline pipeV32Cutout;
     private CompiledRenderPipeline pipeV32Translucent;
+    private CompiledRenderPipeline pipeV32TranslucentPremul;
     private CompiledRenderPipeline pipeDecalAlpha;
     private CompiledRenderPipeline pipeUi48;
     private CompiledRenderPipeline pipeLookGrade;
@@ -993,7 +996,9 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     }
 
     private static boolean isBuiltinV32Pipeline(long handle) {
-        return handle == HANDLE_PIPE_V32_CUTOUT || handle == HANDLE_PIPE_V32_TRANSLUCENT;
+        return handle == HANDLE_PIPE_V32_CUTOUT
+            || handle == HANDLE_PIPE_V32_TRANSLUCENT
+            || handle == HANDLE_PIPE_V32_TRANSLUCENT_PREMUL;
     }
 
     private static boolean isReservedBuiltinPipeline(long handle) {
@@ -3057,6 +3062,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         if (pipeV32Opaque != null) { pipeV32Opaque.close(); pipeV32Opaque = null; }
         if (pipeV32Cutout != null) { pipeV32Cutout.close(); pipeV32Cutout = null; }
         if (pipeV32Translucent != null) { pipeV32Translucent.close(); pipeV32Translucent = null; }
+        if (pipeV32TranslucentPremul != null) { pipeV32TranslucentPremul.close(); pipeV32TranslucentPremul = null; }
         if (pipeDecalAlpha != null) { pipeDecalAlpha.close(); pipeDecalAlpha = null; }
         if (pipeUi48 != null) { pipeUi48.close(); pipeUi48 = null; }
         if (pipeLookGrade != null) { pipeLookGrade.close(); pipeLookGrade = null; }
@@ -3437,6 +3443,12 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                         pipeV32Translucent = RenderpearlBuiltinPipelines.compileV32Translucent(activeDevice, mainLayout());
                     }
                     return pipeV32Translucent;
+                }
+                if (handle == HANDLE_PIPE_V32_TRANSLUCENT_PREMUL) {
+                    if (pipeV32TranslucentPremul == null) {
+                        pipeV32TranslucentPremul = RenderpearlBuiltinPipelines.compileV32TranslucentPremul(activeDevice, mainLayout());
+                    }
+                    return pipeV32TranslucentPremul;
                 }
                 if (handle == HANDLE_PIPE_UI48) {
                     if (pipeUi48 == null) {

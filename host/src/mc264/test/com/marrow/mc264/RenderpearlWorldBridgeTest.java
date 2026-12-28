@@ -4145,6 +4145,25 @@ public final class RenderpearlWorldBridgeTest {
         check(ciOpaque.colorTargetStates().get(0).blendFunction().isEmpty(), "v32 opaque has no blend");
         check(!ciTrans.depthStencilState().writeDepth(), "v32 translucent disables writeDepth");
         check(ciTrans.colorTargetStates().get(0).blendFunction().isPresent(), "v32 translucent enables blend");
+        // #2088: straight vs premultiplied translucent V32 blend factors and reserved handle.
+        check(RenderpearlWorldBridge.HANDLE_PIPE_V32_TRANSLUCENT_PREMUL == 0x4000_0011L,
+            "i2088: HANDLE_PIPE_V32_TRANSLUCENT_PREMUL == 0x4000_0011");
+        var bfTrans = ciTrans.colorTargetStates().get(0).blendFunction().orElseThrow();
+        check(bfTrans.color().sourceFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.SRC_ALPHA
+            && bfTrans.color().destFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ONE_MINUS_SRC_ALPHA
+            && bfTrans.alpha().sourceFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ONE
+            && bfTrans.alpha().destFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ONE_MINUS_SRC_ALPHA,
+            "i2088: v32 translucent uses SRC_ALPHA / ONE_MINUS_SRC_ALPHA");
+        var ciPremul = RenderpearlBuiltinPipelines.v32CreateInfo(
+            "marrow:v32_translucent_premul", dummySpv, dummySpv, layout, false,
+            com.mojang.renderpearl.api.pipeline.BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA);
+        check(!ciPremul.depthStencilState().writeDepth(), "i2088: v32 translucent premul disables writeDepth");
+        var bfPremul = ciPremul.colorTargetStates().get(0).blendFunction().orElseThrow();
+        check(bfPremul.color().sourceFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ONE
+            && bfPremul.color().destFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ONE_MINUS_SRC_ALPHA
+            && bfPremul.alpha().sourceFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ONE
+            && bfPremul.alpha().destFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ONE_MINUS_SRC_ALPHA,
+            "i2088: v32 translucent premul uses ONE / ONE_MINUS_SRC_ALPHA for color and alpha");
 
         // #2038: rhi.BlendPreset.Additive (3) and built-in additive VFX/dash pipelines use
         // SRC_ALPHA / ONE (color) and ZERO / ONE (alpha), not vanilla BlendFunction.ADDITIVE (ONE / ONE).
@@ -4508,6 +4527,8 @@ public final class RenderpearlWorldBridgeTest {
                 int fogFlagIdx = mslSrc.indexOf("256u");
                 check(fogFlagIdx >= 0 && mslSrc.indexOf("mix(", fogFlagIdx) > fogFlagIdx,
                     tag + " MSL gates fog mix on MESH_FLAG_FOG (256u)");
+                check(mslSrc.indexOf("96u", fogFlagIdx) > fogFlagIdx,
+                    tag + " MSL gates premultiplied fog target on TRANSLUCENT|PREMULTIPLIED (96u)");
                 int discardIdx = mslSrc.indexOf("discard_fragment()");
                 if (isCutout) {
                     check(discardIdx >= 0 && discardIdx < fogFlagIdx,

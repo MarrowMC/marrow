@@ -3036,6 +3036,7 @@ priv fn mrhi_t_is_v32_pipe(p: u64) -> bool {
     p == rhi.MRHI_HANDLE_PIPE_V32_OPAQUE
         || p == rhi.MRHI_HANDLE_PIPE_V32_CUTOUT
         || p == rhi.MRHI_HANDLE_PIPE_V32_TRANSLUCENT
+        || p == rhi.MRHI_HANDLE_PIPE_V32_TRANSLUCENT_PREMUL
 }
 
 // Strictly validates MRHI v1 framing and returns decoded v32 instancing metadata.
@@ -5287,4 +5288,96 @@ test "issue_2078_mrhi_post_stream_preserves_order_after_tex_destroy_and_slot_cle
     let nf3: u64 = build_mrhi_post_stream_ex(b.sim.vfx.final_post_passes.view_of(), b.mrhi_tex_flags, b.mrhi_ready_textures, b.gpu_stream.ready_ubos, b.sim.gpu_stream, 640u32, 360u32, mut buf)
     let pf3: Vec<u64> = mrhi_t_collect_post_pipelines(buf.view_of(), nf3)
     assert pf3.len() == 2u64 && pf3[0u64] == 31u64 && pf3[1u64] == 32u64
+}
+test "issue_2088_v32_translucent_premultiplied_pipeline_and_order" {
+    let vfx: marrow.SimGpuVfxState = marrow.SimGpuVfxState.new()
+    let no_bones: Vec<marrow.BoneUpload> = Vec.new<marrow.BoneUpload>()
+    let indices: Map<u32, u32> = Map.new<u32, u32>()
+    let _ = indices.insert(1u32, 6u32)
+    let _ = indices.insert(2u32, 6u32)
+    let _ = indices.insert(3u32, 6u32)
+    let flags: Map<u32, u32> = Map.new<u32, u32>()
+    let _ = flags.insert(3u32, gpu.MESH_FLAG_PREMULTIPLIED.to_u32())
+    let binds: [marrow.MeshTexBind; 0] = []
+    let tf: Map<u32, u32> = Map.new<u32, u32>()
+    let ready: Set<u32> = Set.new<u32>()
+    let full_uv: [u16; 4] = [0u16, 0u16, 65535u16, 65535u16]
+    let tr: u16 = gpu.MESH_FLAG_TRANSLUCENT
+    let pm: u16 = gpu.MESH_FLAG_TRANSLUCENT | gpu.MESH_FLAG_PREMULTIPLIED
+    let buf: Vec<u8> = Vec.filled<u8>(16384u64, 0u8)
+
+    // 1. Straight-only translucent -> PIPE_V32_TRANSLUCENT.
+    let c_st: [marrow.MeshDrawCall; 1] = [
+        marrow.MeshDrawCall { mesh_id: 1u32, instances: [mrhi_t_make_inst(1.0f32, full_uv, 0x8000_00FFu32, tr)] },
+    ]
+    let n_st: u64 = build_mrhi_world_stream(vfx, no_bones.view_of(), c_st, indices, flags, binds, tf, ready, 1280u32, 720u32, 0.0f32, 0.0f32, mut buf)
+    let s_st: MrhiTStreamInfo = mrhi_t_inspect_stream(buf.view_of(), n_st)
+    assert s_st.v32_draws.len() == 1u64 && s_st.v32_draws[0u64].pipe == rhi.MRHI_HANDLE_PIPE_V32_TRANSLUCENT
+
+    // 2. Premultiplied-only (2 consecutive calls, same mesh) -> merged into 1 draw on PIPE_V32_TRANSLUCENT_PREMUL.
+    let c_pm: [marrow.MeshDrawCall; 2] = [
+        marrow.MeshDrawCall { mesh_id: 1u32, instances: [mrhi_t_make_inst(1.0f32, full_uv, 0x8000_0080u32, pm)] },
+        marrow.MeshDrawCall { mesh_id: 1u32, instances: [mrhi_t_make_inst(2.0f32, full_uv, 0x4000_0040u32, pm)] },
+    ]
+    let n_pm: u64 = build_mrhi_world_stream(vfx, no_bones.view_of(), c_pm, indices, flags, binds, tf, ready, 1280u32, 720u32, 0.0f32, 0.0f32, mut buf)
+    let s_pm: MrhiTStreamInfo = mrhi_t_inspect_stream(buf.view_of(), n_pm)
+    assert s_pm.v32_draws.len() == 1u64 && s_pm.v32_draws[0u64].inst_count == 2u32
+    assert s_pm.v32_draws[0u64].pipe == rhi.MRHI_HANDLE_PIPE_V32_TRANSLUCENT_PREMUL
+
+    // 3. MESH_FLAG_PREMULTIPLIED without MESH_FLAG_TRANSLUCENT stays opaque / cutout.
+    let c_op: [marrow.MeshDrawCall; 1] = [
+        marrow.MeshDrawCall {
+            mesh_id: 1u32,
+            instances: [
+                mrhi_t_make_inst(1.0f32, full_uv, 0xFFFF_FFFFu32, gpu.MESH_FLAG_PREMULTIPLIED),
+                mrhi_t_make_inst(2.0f32, full_uv, 0xFFFF_FFFFu32, gpu.MESH_FLAG_CUTOUT | gpu.MESH_FLAG_PREMULTIPLIED),
+            ],
+        },
+    ]
+    let n_op: u64 = build_mrhi_world_stream(vfx, no_bones.view_of(), c_op, indices, flags, binds, tf, ready, 1280u32, 720u32, 0.0f32, 0.0f32, mut buf)
+    let s_op: MrhiTStreamInfo = mrhi_t_inspect_stream(buf.view_of(), n_op)
+    assert s_op.v32_draws.len() == 2u64
+    assert s_op.v32_draws[0u64].pipe == rhi.MRHI_HANDLE_PIPE_V32_OPAQUE
+    assert s_op.v32_draws[1u64].pipe == rhi.MRHI_HANDLE_PIPE_V32_CUTOUT
+
+    // 4. Mixed [straight, premul, premul, straight] inside ONE call splits into 3 draws in exact submission order.
+    let c_one: [marrow.MeshDrawCall; 1] = [
+        marrow.MeshDrawCall {
+            mesh_id: 1u32,
+            instances: [
+                mrhi_t_make_inst(10.0f32, full_uv, 0x8000_00FFu32, tr),
+                mrhi_t_make_inst(11.0f32, full_uv, 0x8000_0080u32, pm),
+                mrhi_t_make_inst(12.0f32, full_uv, 0x4000_0040u32, pm),
+                mrhi_t_make_inst(13.0f32, full_uv, 0xC000_00FFu32, tr),
+            ],
+        },
+    ]
+    let n_one: u64 = build_mrhi_world_stream(vfx, no_bones.view_of(), c_one, indices, flags, binds, tf, ready, 1280u32, 720u32, 0.0f32, 0.0f32, mut buf)
+    let s_one: MrhiTStreamInfo = mrhi_t_inspect_stream(buf.view_of(), n_one)
+    assert s_one.v32_draws.len() == 3u64 && s_one.v32_insts_drawn == 4u64
+    assert s_one.v32_draws[0u64].pipe == rhi.MRHI_HANDLE_PIPE_V32_TRANSLUCENT && s_one.v32_draws[0u64].inst_count == 1u32
+    assert s_one.v32_draws[1u64].pipe == rhi.MRHI_HANDLE_PIPE_V32_TRANSLUCENT_PREMUL && s_one.v32_draws[1u64].inst_count == 2u32
+    assert s_one.v32_draws[2u64].pipe == rhi.MRHI_HANDLE_PIPE_V32_TRANSLUCENT && s_one.v32_draws[2u64].inst_count == 1u32
+    assert wire.get_f32_le(buf, s_one.inst_data_off + 0u64 * 112u64 + 48u64) == 10.0f32
+    assert wire.get_f32_le(buf, s_one.inst_data_off + 1u64 * 112u64 + 48u64) == 11.0f32
+    assert wire.get_f32_le(buf, s_one.inst_data_off + 2u64 * 112u64 + 48u64) == 12.0f32
+    assert wire.get_f32_le(buf, s_one.inst_data_off + 3u64 * 112u64 + 48u64) == 13.0f32
+    assert rhi.MRHI_HEADER_BYTES + MRHI_PASS_ENVELOPE_BYTES + mrhi_v32_budget_bytes(c_one) >= n_one
+
+    // 5. Mixed across separate calls (including upload-time mesh_flags PREMULTIPLIED on mesh 3).
+    let c_mix: [marrow.MeshDrawCall; 4] = [
+        marrow.MeshDrawCall { mesh_id: 1u32, instances: [mrhi_t_make_inst(20.0f32, full_uv, 0x8000_00FFu32, tr)] },
+        marrow.MeshDrawCall { mesh_id: 1u32, instances: [mrhi_t_make_inst(21.0f32, full_uv, 0x8000_0080u32, pm)] },
+        marrow.MeshDrawCall { mesh_id: 3u32, instances: [mrhi_t_make_inst(22.0f32, full_uv, 0x8000_0080u32, tr)] },
+        marrow.MeshDrawCall { mesh_id: 2u32, instances: [mrhi_t_make_inst(23.0f32, full_uv, 0x8000_00FFu32, tr)] },
+    ]
+    let n_mix: u64 = build_mrhi_world_stream(vfx, no_bones.view_of(), c_mix, indices, flags, binds, tf, ready, 1280u32, 720u32, 0.0f32, 0.0f32, mut buf)
+    let s_mix: MrhiTStreamInfo = mrhi_t_inspect_stream(buf.view_of(), n_mix)
+    assert s_mix.v32_draws.len() == 4u64 && s_mix.v32_insts_drawn == 4u64
+    assert s_mix.v32_draws[0u64].pipe == rhi.MRHI_HANDLE_PIPE_V32_TRANSLUCENT
+    assert s_mix.v32_draws[1u64].pipe == rhi.MRHI_HANDLE_PIPE_V32_TRANSLUCENT_PREMUL
+    assert s_mix.v32_draws[2u64].pipe == rhi.MRHI_HANDLE_PIPE_V32_TRANSLUCENT_PREMUL
+    assert s_mix.v32_draws[3u64].pipe == rhi.MRHI_HANDLE_PIPE_V32_TRANSLUCENT
+    assert wire.get_f32_le(buf, s_mix.inst_data_off + 0u64 * 112u64 + 48u64) == 20.0f32
+    assert wire.get_f32_le(buf, s_mix.inst_data_off + 3u64 * 112u64 + 48u64) == 23.0f32
 }
