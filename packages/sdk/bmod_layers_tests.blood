@@ -11014,7 +11014,7 @@ test "issue_1239_bmod_player_inventory_transfer_and_give_wire_and_gates" {
             assert WorldWrite.player_inventory_transfer(42u32, 0u16, render_k, 0u32, 1i64, 0u16, false).moved == 0i64
             assert WorldWrite.player_inventory_transfer(42u32, 0u16, stone_h, META_ID_INVALID, 1i64, 0u16, false).moved == 0i64
             assert WorldWrite.player_inventory_transfer(42u32, 36u16, stone_h, 0u32, 1i64, 0u16, false).moved == 0i64
-            assert WorldWrite.player_inventory_transfer(42u32, 41u16, stone_h, 0u32, 1i64, 0u16, false).moved == 0i64
+            assert WorldWrite.player_inventory_transfer(42u32, 42u16, stone_h, 0u32, 1i64, 0u16, false).moved == 0i64
             assert !WorldWrite.player_give(0u32, stone_h, 0u32, 1u32)
             assert !WorldWrite.player_give(42u32, 0u64, 0u32, 1u32)
             assert !WorldWrite.player_give(42u32, render_k, 0u32, 1u32)

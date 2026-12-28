@@ -18143,7 +18143,8 @@ public final class HostCoreRuntimeTest {
         check(!HostCallCodec.isValidPlayerInvTransferSlot(36), "i1239: armor 36 invalid");
         check(!HostCallCodec.isValidPlayerInvTransferSlot(39), "i1239: armor 39 invalid");
         check(HostCallCodec.isValidPlayerInvTransferSlot(40), "i1239: offhand 40 valid");
-        check(!HostCallCodec.isValidPlayerInvTransferSlot(41), "i1239: slot 41 invalid");
+        check(HostCallCodec.isValidPlayerInvTransferSlot(41), "i1979: carried slot 41 valid");
+        check(!HostCallCodec.isValidPlayerInvTransferSlot(42), "i1979: slot 42 invalid");
         check(HostCallCodec.isValidPlayerInvTransferSlot(HostCallCodec.STORAGE_SLOT_ANY), "i1239: ANY valid");
         check(!HostCallCodec.isValidPlayerGiveCount(0L, 64), "i1239: count 0 invalid");
         check(!HostCallCodec.isValidPlayerGiveCount(-1L, 64), "i1239: count -1 invalid");

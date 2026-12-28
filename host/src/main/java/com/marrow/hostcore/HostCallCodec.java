@@ -894,12 +894,15 @@ public final class HostCallCodec {
 
     /**
      * Returns {@code true} when {@code slot} is accepted by {@link #HC_PLAYER_INVENTORY_TRANSFER}
-     * ({@code 0..=35}, offhand {@code 40}, or {@link #STORAGE_SLOT_ANY}; rejects armor {@code 36..=39}).
+     * ({@code 0..=35}, offhand {@code 40}, carried cursor slot
+     * {@link PlayerInvSync#PLAYER_CARRIED_SLOT} ({@code 41}), or {@link #STORAGE_SLOT_ANY};
+     * rejects armor {@code 36..=39} and {@code 42+}).
      */
     public static boolean isValidPlayerInvTransferSlot(int slot) {
         return slot == STORAGE_SLOT_ANY
             || (slot >= 0 && slot < PLAYER_INV_MAIN_SLOTS)
-            || slot == PLAYER_INV_SLOT_OFFHAND;
+            || slot == PLAYER_INV_SLOT_OFFHAND
+            || slot == PlayerInvSync.PLAYER_CARRIED_SLOT;
     }
 
     /**

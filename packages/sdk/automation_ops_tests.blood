@@ -224,6 +224,40 @@ priv fn i1239_mk(h: u64, n: i64, m: u32) -> StackHandle {
     StackHandle { key: resource.key_from_bits(h), amount: n, aux_val: m.to_u64() }
 }
 
+test "issue_1979_player_inventory_transfer_carried_slot" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let pid: u32 = 7u32
+    let pearl_h: u64 = std.hash.xxh64("minecraft:ender_pearl", 0u64)
+    let bowl_h: u64 = std.hash.xxh64("minecraft:bowl", 0u64)
+    let cur_slot: u16 = PLAYER_INV_SLOT_CARRIED
+    assert sim_add_player(s, pid, -1i32, Vec3d { x: 4.5f64, y: 64.0f64, z: -3.5f64 }) != ai.ENTITY_NULL
+    sim_set_item_max_stack(s, pearl_h, 0u32, 16u32)
+    sim_set_item_max_stack(s, pearl_h, 9u32, 16u32)
+    provide { SimHost(s) } {
+        let r_sim: TransferResult = WorldWrite.player_inventory_transfer(pid, cur_slot, pearl_h, 0u32, 20i64, 0u16, true)
+        assert r_sim.moved == 16i64 && r_sim.remaining == 4i64
+        assert stack_handle_is_empty(WorldRead.player_slot_get(pid, cur_slot))
+        assert WorldWrite.player_inventory_transfer(pid, cur_slot, pearl_h, 0u32, 10i64, 0u16, false).moved == 10i64
+        assert WorldRead.player_slot_get(pid, cur_slot).amount == 10i64
+        // STORAGE_SLOT_ANY leaves the carried slot alone on both insert and extract.
+        assert WorldWrite.player_inventory_transfer(pid, STORAGE_SLOT_ANY, pearl_h, 0u32, 2i64, 0u16, false).moved == 2i64
+        assert WorldRead.player_slot_get(pid, cur_slot).amount == 10i64
+        assert WorldWrite.player_inventory_transfer(pid, STORAGE_SLOT_ANY, pearl_h, 0u32, -99i64, 0u16, false).moved == -2i64
+        assert WorldRead.player_slot_get(pid, cur_slot).amount == 10i64
+        // Merges matching item+components up to max stack; never replaces another stack.
+        assert WorldWrite.player_inventory_transfer(pid, cur_slot, pearl_h, 0u32, 10i64, 0u16, false).moved == 6i64
+        assert WorldWrite.player_inventory_transfer(pid, cur_slot, bowl_h, 0u32, 1i64, 0u16, false).moved == 0i64
+        assert WorldWrite.player_inventory_transfer(pid, cur_slot, pearl_h, 9u32, 1i64, 0u16, false).moved == 0i64
+        assert WorldWrite.player_inventory_transfer(pid, cur_slot, bowl_h, 0u32, -1i64, 0u16, false).moved == 0i64
+        // Extract honors keep_per_slot and i64.MIN, and clears to empty at 0.
+        assert WorldWrite.player_inventory_transfer(pid, cur_slot, pearl_h, 0u32, std.i64.MIN, 4u16, false).moved == -12i64
+        assert WorldRead.player_slot_get(pid, cur_slot).amount == 4i64
+        assert WorldWrite.player_inventory_transfer(pid, cur_slot, pearl_h, 0u32, -9i64, 0u16, false).moved == -4i64
+        assert stack_handle_is_empty(WorldRead.player_slot_get(pid, cur_slot))
+    }
+}
+
 test "issue_1239_player_inventory_transfer_and_give_codecs_and_simhost" {
     let bowl_h: u64 = std.hash.xxh64("minecraft:mushroom_stew", 0u64)
     let pearl_h: u64 = std.hash.xxh64("minecraft:ender_pearl", 0u64)
@@ -240,7 +274,8 @@ test "issue_1239_player_inventory_transfer_and_give_codecs_and_simhost" {
     assert !is_valid_player_inv_transfer_slot(38u16)
     assert !is_valid_player_inv_transfer_slot(39u16)
     assert is_valid_player_inv_transfer_slot(40u16)
-    assert !is_valid_player_inv_transfer_slot(41u16)
+    assert is_valid_player_inv_transfer_slot(41u16)
+    assert !is_valid_player_inv_transfer_slot(42u16)
     assert !is_valid_player_inv_transfer_slot(65534u16)
     assert is_valid_player_inv_transfer_slot(STORAGE_SLOT_ANY)
 
@@ -341,12 +376,12 @@ test "issue_1239_player_inventory_transfer_and_give_codecs_and_simhost" {
         assert WorldRead.player_slot_get(pid, 36u16).amount == 1i64
         assert WorldRead.player_slot_get(pid, 2u16).amount == 10i64
 
-        // Explicit offhand 40 extract to empty + explicit insert into empty offhand; armor 36..39 & 41 rejected.
+        // Explicit offhand 40 extract to empty + explicit insert into empty offhand; armor 36..39 & 42 rejected.
         assert WorldWrite.player_inventory_transfer(pid, 40u16, pearl_h, 0u32, -2i64, 0u16, false).moved == -2i64
         assert stack_handle_is_empty(WorldRead.player_slot_get(pid, 40u16))
         assert WorldWrite.player_inventory_transfer(pid, 36u16, pearl_h, 0u32, -1i64, 0u16, false).moved == 0i64
         assert WorldWrite.player_inventory_transfer(pid, 39u16, pearl_h, 0u32, 1i64, 0u16, false).moved == 0i64
-        assert WorldWrite.player_inventory_transfer(pid, 41u16, pearl_h, 0u32, 1i64, 0u16, false).moved == 0i64
+        assert WorldWrite.player_inventory_transfer(pid, 42u16, pearl_h, 0u32, 1i64, 0u16, false).moved == 0i64
         assert WorldWrite.player_inventory_transfer(pid, 40u16, bowl_h, 0u32, 3i64, 0u16, false).moved == 1i64
         assert WorldWrite.player_inventory_transfer(pid, 40u16, bowl_h, 0u32, -1i64, 0u16, false).moved == -1i64
 

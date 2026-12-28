@@ -1783,6 +1783,9 @@ priv fn rtw_player_slot_get(b: HostBridge, player_id: u32, slot: u16) -> marrow.
         let .Some(idx) = rt_find_player_idx(b.sim, player_id) else {
             return marrow.stack_handle_empty()
         }
+        if slot == marrow.PLAYER_INV_SLOT_CARRIED {
+            return b.sim.players[idx].cursor
+        }
         let si: u64 = slot.to_u64()
         if si < b.sim.players[idx].inv.len() {
             b.sim.players[idx].inv[si]

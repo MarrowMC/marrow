@@ -9266,12 +9266,17 @@ pub shareable service WorldWrite {
     /// in `player_id`'s inventory, preserving full `MCP1` components and honoring `MAX_STACK_SIZE`
     /// overrides (up to `99`).
     ///
-    /// `slot` accepts `0..=35` (hotbar and main), `40` (offhand), or `STORAGE_SLOT_ANY`; armor slots
-    /// `36..=39` and out-of-range indices are rejected (use `set_player_slot` or `entity_equip_set`
-    /// for armor). With `STORAGE_SLOT_ANY`, insertion merges into matching stackable slots in vanilla
+    /// `slot` accepts `0..=35` (hotbar and main), `40` (offhand), `41` (`PLAYER_INV_SLOT_CARRIED`,
+    /// the carried cursor stack), or `STORAGE_SLOT_ANY`; armor slots `36..=39` and out-of-range
+    /// indices (`42+`) are rejected (use `set_player_slot` or `entity_equip_set` for armor). Slot
+    /// `41` merges only with the same item and components, never replaces a different stack, and
+    /// takes effect synchronously during the call (unlike queued `set_carried`). In the creative
+    /// inventory only the client tracks the cursor stack, so slot `41` reads as empty on the server.
+    /// With `STORAGE_SLOT_ANY`, insertion merges into matching stackable slots in vanilla
     /// `Inventory` order (selected hotbar slot, offhand `40`, then `0..=35`) before filling empty
-    /// `0..=35` slots, and never fills empty armor or empty offhand slots. Extraction scans `0..=35`
-    /// then offhand `40` (never armor), keeps at least `keep_per_slot` items per matching slot, and
+    /// `0..=35` slots, and never fills empty armor, empty offhand, or slot `41`. Extraction scans
+    /// `0..=35` then offhand `40` (never armor or slot `41`), keeps at least `keep_per_slot` items
+    /// per matching slot, and
     /// handles `i64.MIN` without overflow. Unlike `Inventory.add`, creative mode never silently voids
     /// items that do not fit. When `simulate` is `true`, returns the exact same `TransferResult` with
     /// zero mutation and zero menu broadcasts. Rejects `player_id == 0`, `minecraft:air`, unknown

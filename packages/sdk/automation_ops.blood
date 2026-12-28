@@ -124,6 +124,8 @@ pub const FLUID_PLACE_EVAPORATED: u8 = 3u8
 pub const PLAYER_INV_MAIN_SLOTS: u16 = 36u16
 /// Vanilla player inventory offhand slot index (`40`).
 pub const PLAYER_INV_SLOT_OFFHAND: u16 = 40u16
+/// Carried cursor (pointer) slot index (`41`) in `WorldRead.player_slot_get` and `WorldWrite.player_inventory_transfer`.
+pub const PLAYER_INV_SLOT_CARRIED: u16 = 41u16
 /// Maximum per-slot stack size enforced by vanilla `Container.getMaxStackSize()` (`99`).
 pub const PLAYER_INV_MAX_STACK_SIZE: u32 = 99u32
 /// Fixed little-endian request size for `WorldWrite.player_inventory_transfer` (`32` bytes).
@@ -286,10 +288,11 @@ pub struct SimPlayerGiveDrop {
     pub pickup_delay: i32
 }
 
-/// Returns `true` when `slot` is valid for `WorldWrite.player_inventory_transfer` (`0..=35`, `40`, or `STORAGE_SLOT_ANY`).
+/// Returns `true` when `slot` is valid for `WorldWrite.player_inventory_transfer` (`0..=35`, `40`, `41`, or `STORAGE_SLOT_ANY`).
 @budget(max_heap_allocs: 0)
 pub fn is_valid_player_inv_transfer_slot(slot: u16) -> bool {
     slot == STORAGE_SLOT_ANY || slot < PLAYER_INV_MAIN_SLOTS || slot == PLAYER_INV_SLOT_OFFHAND
+        || slot == PLAYER_INV_SLOT_CARRIED
 }
 
 /// Returns `true` when `count` is in `1..=(min(max_stack, 99) * PLAYER_GIVE_MAX_STACKS)`.
@@ -1068,6 +1071,20 @@ priv fn sim_player_inv_max_stack_locked(
 }
 
 @budget(max_heap_allocs: 0)
+priv fn sim_player_inv_stack(st: SimState, idx: u64, si: u64) -> StackHandle {
+    if si == PLAYER_INV_SLOT_CARRIED.to_u64() { st.players[idx].cursor } else { st.players[idx].inv[si] }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_player_inv_put(mut st: SimState, idx: u64, si: u64, next: StackHandle) {
+    if si == PLAYER_INV_SLOT_CARRIED.to_u64() {
+        st.players[idx].cursor = next
+    } else {
+        st.players[idx].inv[si] = next
+    }
+}
+
+@budget(max_heap_allocs: 0)
 priv fn sim_player_inv_merge_slot(
     mut st: SimState,
     idx: u64,
@@ -1081,7 +1098,7 @@ priv fn sim_player_inv_merge_slot(
     if want <= 0i64 || cap <= 1i64 {
         return 0i64
     }
-    let cur: StackHandle = st.players[idx].inv[si]
+    let cur: StackHandle = sim_player_inv_stack(st, idx, si)
     if stack_handle_is_empty(cur) || cur.key.bits != item_hash || sim_stack_meta_id(cur) != meta_id {
         return 0i64
     }
@@ -1091,7 +1108,7 @@ priv fn sim_player_inv_merge_slot(
     let room: i64 = cap - cur.amount
     let put: i64 = if want < room { want } else { room }
     if !simulate {
-        st.players[idx].inv[si].amount = cur.amount + put
+        sim_player_inv_put(mut st, idx, si, StackHandle { key: cur.key, amount: cur.amount + put, aux_val: cur.aux_val })
     }
     put
 }
@@ -1111,7 +1128,7 @@ priv fn sim_player_inv_fill_empty_slot(
     if want <= 0i64 || cap <= 0i64 {
         return 0i64
     }
-    let cur: StackHandle = st.players[idx].inv[si]
+    let cur: StackHandle = sim_player_inv_stack(st, idx, si)
     if !stack_handle_is_empty(cur) {
         return 0i64
     }
@@ -1123,7 +1140,7 @@ priv fn sim_player_inv_fill_empty_slot(
             aux_val: meta_id.to_u64(),
         }
         sim_drop_stale_item_details_locked(mut st, player_id, si.to_u16(), cur, next)
-        st.players[idx].inv[si] = next
+        sim_player_inv_put(mut st, idx, si, next)
     }
     put
 }
@@ -1143,7 +1160,7 @@ priv fn sim_player_inv_extract_slot(
     if want <= 0i64 {
         return 0i64
     }
-    let cur: StackHandle = st.players[idx].inv[si]
+    let cur: StackHandle = sim_player_inv_stack(st, idx, si)
     if stack_handle_is_empty(cur) || cur.key.bits != item_hash || sim_stack_meta_id(cur) != meta_id {
         return 0i64
     }
@@ -1160,7 +1177,7 @@ priv fn sim_player_inv_extract_slot(
             StackHandle { key: cur.key, amount: left, aux_val: cur.aux_val }
         }
         sim_drop_stale_item_details_locked(mut st, player_id, si.to_u16(), cur, next)
-        st.players[idx].inv[si] = next
+        sim_player_inv_put(mut st, idx, si, next)
     }
     take
 }
@@ -1230,7 +1247,7 @@ pub fn sim_player_inventory_transfer_locked(
             }
         } else {
             let si: u64 = slot.to_u64()
-            if stack_handle_is_empty(st.players[idx].inv[si]) {
+            if stack_handle_is_empty(sim_player_inv_stack(st, idx, si)) {
                 moved = sim_player_inv_fill_empty_slot(mut st, idx, player_id, si, item_hash, meta_id, cap, want, simulate)
             } else {
                 moved = sim_player_inv_merge_slot(mut st, idx, si, item_hash, meta_id, cap, want, simulate)
