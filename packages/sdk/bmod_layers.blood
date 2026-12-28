@@ -5379,7 +5379,7 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         bmod_call_void(ctx, abi_vtable.SVC_GPU, OP_GPU_MESH_DRAW_INSTANCED, req.view_of())
     }
     fn bones_upload(first_bone: u16, mats_3x4: [f32]) -> bool {
-        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || !bone_upload_range_valid(first_bone, mats_3x4.len()) {
             return false
         }
         let w: prim.ByteWriter = prim.ByteWriter.with_capacity(8u64 + mats_3x4.len() * 4u64)

@@ -2032,7 +2032,7 @@ priv fn build_mrhi_world_stream_owned(
     let .Some(w) = rhi.CmdWriter.begin(mut out) else {
         let bi0: u64 = 0u64
         while bi0 < bones.len() {
-            if bones[bi0].first_bone.to_u64() < 256u64 && bones[bi0].mats_3x4.len() >= 12u64 {
+            if marrow.bone_upload_range_valid(bones[bi0].first_bone, bones[bi0].mats_3x4.len()) {
                 res.dropped_uploads += 1u64
             }
             bi0 += 1u64
@@ -2055,13 +2055,12 @@ priv fn build_mrhi_world_stream_owned(
     let bone_overflow: bool = false
     let bi: u64 = 0u64
     while bi < bones.len() {
-        let fb: u64 = bones[bi].first_bone.to_u64()
-        let fc: u64 = bones[bi].mats_3x4.len() / 12u64
-        if fb < 256u64 && fc > 0u64 {
+        if marrow.bone_upload_range_valid(bones[bi].first_bone, bones[bi].mats_3x4.len()) {
+            let fb: u64 = bones[bi].first_bone.to_u64()
+            let cnt: u64 = bones[bi].mats_3x4.len() / 12u64
             if bone_overflow {
                 res.dropped_uploads += 1u64
             } else {
-                let cnt: u64 = if fb + fc > 256u64 { 256u64 - fb } else { fc }
                 let blen: u64 = cnt * 48u64
                 let sl: rhi.BufferSlice = rhi.BufferSlice { buffer: rhi.MRHI_HANDLE_BONES_UBO, offset: fb * 48u64, length: blen }
                 if rhi.CmdWriter.reserve_write_buffer(mut w, mut out, sl, blen) is .Some(boff) {
@@ -2524,10 +2523,8 @@ priv fn mrhi_xray_prepare_and_budget(mut b: HostBridge, fbh: i32) -> u64 {
     let bone_bytes: u64 = 0u64
     let bi: u64 = 0u64
     while bi < b.sim.bone_uploads.len() {
-        let fb: u64 = b.sim.bone_uploads[bi].first_bone.to_u64()
-        let fc: u64 = b.sim.bone_uploads[bi].mats_3x4.len() / 12u64
-        if fb < 256u64 && fc > 0u64 {
-            let cnt: u64 = if fb + fc > 256u64 { 256u64 - fb } else { fc }
+        if marrow.bone_upload_range_valid(b.sim.bone_uploads[bi].first_bone, b.sim.bone_uploads[bi].mats_3x4.len()) {
+            let cnt: u64 = b.sim.bone_uploads[bi].mats_3x4.len() / 12u64
             bone_bytes = std.u64.saturating_add(bone_bytes, 64u64 + cnt * 48u64)
         }
         bi += 1u64

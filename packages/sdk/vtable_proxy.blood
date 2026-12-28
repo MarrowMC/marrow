@@ -4556,7 +4556,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         })
     }
     fn bones_upload(first_bone: u16, mats_3x4: [f32]) -> bool {
-        if mats_3x4.len() == 0u64 || (mats_3x4.len() % 12u64) != 0u64 {
+        if !bone_upload_range_valid(first_bone, mats_3x4.len()) {
             return false
         }
         let copied: Vec<f32> = Vec.with_capacity<f32>(mats_3x4.len())

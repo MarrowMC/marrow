@@ -4610,3 +4610,71 @@ test "issue_1908_gpu_tex_4096_upload_chunking_and_budget" {
         }
     }
 }
+
+priv fn mrhi_t_call_bones_upload(bh: u64, first_bone: u16, mat_count: u64, out_b: u64) -> (i32, bool) needs { sys.SysC } {
+    let fcnt: u64 = mat_count * 12u64
+    let req: Vec<u8> = Vec.filled<u8>(8u64 + fcnt * 4u64, 0u8)
+    let rm: [u8] = req.view_of_mut()
+    wire.put_u16_le(mut rm, 0u64, first_bone)
+    wire.put_u16_le(mut rm, 2u64, 0u16)
+    wire.put_u32_le(mut rm, 4u64, fcnt.to_u32())
+    let rc: i32 = svc_dispatch_gpu(bh, 1u32, marrow.OP_GPU_BONES_UPLOAD, req.view_of(), out_b, 1u32)
+    let ob: [u8; 1] = [0u8]
+    if rc == 1i32 {
+        sys.SysC.msys_mem_copy(out_b, mut ob)
+    }
+    (rc, ob[0u64] != 0u8)
+}
+
+test "issue_2022_rt_bones_upload_bounds_and_no_partial_emit" {
+    provide { sys.SysC, RtC } {
+        let out_b: u64 = RtC.mrt_alloc_zero(8u64)
+        defer RtC.mrt_free(out_b)
+        let bh: u64 = rt_slot_new<HostBridge>(HostBridge.new())
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        assert mrhi_t_call_bones_upload(bh, 1u16, 255u64, out_b) == (1i32, true)
+        assert mrhi_t_call_bones_upload(bh, 1u16, 256u64, out_b) == (1i32, false)
+        assert mrhi_t_call_bones_upload(bh, 255u16, 1u64, out_b) == (1i32, true)
+        assert mrhi_t_call_bones_upload(bh, 255u16, 2u64, out_b) == (1i32, false)
+        assert mrhi_t_call_bones_upload(bh, 256u16, 1u64, out_b) == (1i32, false)
+        assert mrhi_t_call_bones_upload(bh, 0xFFFFu16, 1u64, out_b) == (1i32, false)
+        assert mrhi_t_call_bones_upload(bh, 0u16, 0u64, out_b) == (1i32, false)
+        assert mrhi_t_call_bones_upload(bh, 0u16, 257u64, out_b) == (1i32, false)
+        assert mrhi_t_call_bones_upload(bh, 0u16, 256u64, out_b) == (1i32, true)
+
+        // u32::MAX float count in header cannot overflow count * 4u64 and is rejected fail-closed.
+        let bad_hdr: [u8; 8] = [0u8; 8]
+        wire.put_u16_le(mut bad_hdr, 0u64, 1u16)
+        wire.put_u32_le(mut bad_hdr, 4u64, 0xFFFF_FFFFu32)
+        assert svc_dispatch_gpu(bh, 1u32, marrow.OP_GPU_BONES_UPLOAD, bad_hdr, out_b, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Only the 3 valid uploads were queued.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert sl[0u64].sim.bone_uploads.len() == 3u64
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+
+        // Defensive emitter check: a directly-pushed clipped/OOB BoneUpload writes zero commands.
+        let vfx: marrow.SimGpuVfxState = marrow.SimGpuVfxState.new()
+        let bad_bones: [marrow.BoneUpload; 2] = [
+            marrow.BoneUpload { first_bone: 255u16, mats_3x4: Vec.filled<f32>(24u64, 1.0f32) },
+            marrow.BoneUpload { first_bone: 256u16, mats_3x4: Vec.filled<f32>(12u64, 1.0f32) },
+        ]
+        let draws: [marrow.MeshDrawCall; 0] = []
+        let indices: Map<u32, u32> = Map.new<u32, u32>()
+        let flags: Map<u32, u32> = Map.new<u32, u32>()
+        let binds: [marrow.MeshTexBind; 0] = []
+        let tf: Map<u32, u32> = Map.new<u32, u32>()
+        let ready: Set<u32> = Set.new<u32>()
+        let scratch: MrhiWorldScratch = MrhiWorldScratch.new()
+        let buf: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
+        let res: MrhiWorldStreamResult = build_mrhi_world_stream_ex(
+            vfx, bad_bones, draws, indices, flags, binds, tf, ready,
+            1280u32, 720u32, 0.0f32, 0.0f32, rhi.MRHI_DYN_INST_VBO_BYTES, mut scratch, mut buf.view_of_mut(),
+        )
+        assert res.byte_len <= 16u64 && res.dropped_uploads == 0u64
+    }
+}

@@ -63,6 +63,23 @@ pub fn bone_palette_count(handle: u64) -> u16 { ((handle >> 16u64) & 0xFFFFu64).
 @budget(max_heap_allocs: 0)
 pub fn bone_palette_gen(handle: u64) -> u32 { ((handle >> 32u64) & 0xFFFF_FFFFu64).to_u32() }
 
+/// Returns `true` when a `Gpu.bones_upload(first_bone, mats_3x4)` request with
+/// `float_count = mats_3x4.len()` is non-empty, a multiple of `12` floats (`3x4` matrix), and fits
+/// wholly inside `0..GPU_BONE_PALETTE_CAP` (`256`) without overflow or clipping.
+@budget(max_heap_allocs: 0)
+pub fn bone_upload_range_valid(first_bone: u16, float_count: u64) -> bool {
+    if float_count == 0u64 || (float_count % 12u64) != 0u64 {
+        return false
+    }
+    let cap: u64 = GPU_BONE_PALETTE_CAP.to_u64()
+    let first: u64 = first_bone.to_u64()
+    if first >= cap {
+        return false
+    }
+    let count: u64 = float_count / 12u64
+    count <= cap - first
+}
+
 /// Validates a 20-byte SPIR-V module header and size cap with zero heap allocations.
 @budget(max_heap_allocs: 0)
 pub fn gpu_spirv_header_ok(spv: [u8]) -> bool {

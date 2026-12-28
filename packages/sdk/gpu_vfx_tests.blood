@@ -61,3 +61,42 @@ test "sdk gpu vfx validates materials impulses draws decals lights and post pass
     assert s.vfx_draws.len() == 0u64 && s.decals_64b.len() == 0u64 && s.lights_32b.len() == 0u64
     assert s.materials.len() == 1u64
 }
+test "issue_2022_bones_upload_rejects_clipped_and_oob_ranges" {
+    // Helper checks including overflow-safe extremes (u16::MAX, u32::MAX, u64::MAX).
+    assert bone_upload_range_valid(0u16, 12u64)
+    assert bone_upload_range_valid(0u16, 256u64 * 12u64)
+    assert !bone_upload_range_valid(0u16, 257u64 * 12u64)
+    assert bone_upload_range_valid(1u16, 255u64 * 12u64)
+    assert !bone_upload_range_valid(1u16, 256u64 * 12u64)
+    assert bone_upload_range_valid(255u16, 12u64)
+    assert !bone_upload_range_valid(255u16, 24u64)
+    assert !bone_upload_range_valid(256u16, 12u64)
+    assert !bone_upload_range_valid(0xFFFFu16, 12u64)
+    assert !bone_upload_range_valid(0u16, 0u64)
+    assert !bone_upload_range_valid(1u16, 13u64)
+    assert !bone_upload_range_valid(1u16, 0xFFFF_FFFFu64)
+    assert !bone_upload_range_valid(1u16, 0xFFFF_FFFFu64 * 12u64)
+    assert !bone_upload_range_valid(0xFFFFu16, 0xFFFF_FFFF_FFFF_FFF4u64)
+
+    // SimHost parity: accepted calls queue, rejected calls return false without queuing.
+    let mats: Vec<f32> = Vec.filled<f32>(257u64 * 12u64, 0.0f32)
+    let mv: [f32] = mats.view_of()
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        assert Gpu.bones_upload(1u16, mv[0u64..(255u64 * 12u64)])
+        assert !Gpu.bones_upload(1u16, mv[0u64..(256u64 * 12u64)])
+        assert Gpu.bones_upload(255u16, mv[0u64..12u64])
+        assert !Gpu.bones_upload(255u16, mv[0u64..24u64])
+        assert !Gpu.bones_upload(256u16, mv[0u64..12u64])
+        assert !Gpu.bones_upload(0xFFFFu16, mv[0u64..12u64])
+        assert !Gpu.bones_upload(0u16, mv[0u64..(257u64 * 12u64)])
+        assert !Gpu.bones_upload(0u16, mv[0u64..0u64])
+        assert !Gpu.bones_upload(1u16, mv[0u64..11u64])
+        assert Gpu.bones_upload(0u16, mv[0u64..(256u64 * 12u64)])
+    }
+    let queued: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.bone_uploads.len()
+    })
+    assert queued == 3u64
+}

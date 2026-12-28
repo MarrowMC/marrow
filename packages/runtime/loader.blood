@@ -6983,7 +6983,7 @@ priv fn svc_dispatch_gpu(
         let .Some(count_u32) = r.read_u32_le() else { return abi_vtable.SVC_ERR_BAD_ARG }
         let count: u64 = count_u32.to_u64()
         if r.remaining() != count * 4u64 { return abi_vtable.SVC_ERR_BAD_ARG }
-        if count == 0u64 || (count % 12u64) != 0u64 {
+        if !marrow.bone_upload_range_valid(first_bone, count) {
             return svc_reply_bool(out_ptr, out_cap, false)
         }
         let mats: Vec<f32> = Vec.with_capacity<f32>(count)

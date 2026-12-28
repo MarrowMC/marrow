@@ -3905,6 +3905,8 @@ pub shareable service Gpu {
     /// happens before its first draw. Characters with different poses need different places in the palette: take one
     /// with `bone_palette_alloc` and put its offset into `MeshInstance.meta[0]`, which is added to the joint
     /// numbers of the vertices. Keep bone `0` the identity, since rigid meshes use it.
+    /// Returns `false` without queuing when `mats_3x4` is empty, not a multiple of `12` floats, or
+    /// `first_bone + mats_3x4.len() / 12 > GPU_BONE_PALETTE_CAP` (`256`); no partial or clipped write occurs.
     fn bones_upload(first_bone: u16, mats_3x4: [f32]) -> bool
     /// Queues packed 32-byte particle instance records with blend mode `blend`
     /// (`0` cutout, `1` alpha, `2` additive; matches `particle.BLEND_*` and `PARTICLE_BLEND_*`).
