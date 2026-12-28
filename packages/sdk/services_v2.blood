@@ -2493,6 +2493,8 @@ pub shareable service Ui {
     fn is_screen_suspended() -> bool
     /// Registers or updates a retained declarative button on vanilla `TitleScreen` or `PauseScreen`.
     /// Automatically removed when the owning mod is disabled, quarantined, reloaded, or shut down.
+    /// Screens opened from `.Pause` pause singleplayer server ticks, so handle `Net.send_server`
+    /// requests in `.NetC2s` (not `on_server_tick`) to reply while paused.
     fn set_menu_button(spec: MenuButtonSpec) -> bool
     /// Removes a previously registered vanilla menu button owned by the calling mod.
     fn clear_menu_button(id_hash: u64) -> bool

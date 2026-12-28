@@ -16549,14 +16549,14 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     private void scheduleC2sDrain() {
         MinecraftServer srv = this.server;
-        if (srv == null || !srv.isRunning() || srv.isStopped()) {
+        if (srv == null || isServerStoppingOrStopped() || !srv.isRunning() || srv.isStopped()) {
             return;
         }
         // Re-check thread and lifecycle inside the task: MinecraftServer.scheduleExecutables()
         // returns false once isStopped() flips true, so execute() can run inline on the caller.
         runtime.scheduleNetC2sDrain(
             srv::execute,
-            () -> active == this && this.server == srv
+            () -> active == this && this.server == srv && !isServerStoppingOrStopped()
                 && srv.isSameThread() && srv.isRunning() && !srv.isStopped()
         );
     }
@@ -16608,6 +16608,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ClientPacketListener conn = mc.getConnection();
             Connection netConn = conn != null ? conn.getConnection() : null;
             return netConn != null && netConn.isMemoryConnection();
+        }
+
+        @Override
+        public void notifyLocalC2sPending() {
+            scheduleC2sDrain();
         }
 
         @Override

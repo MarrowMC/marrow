@@ -149,6 +149,7 @@ public final class Mc264PillarOPr2Test {
             i -> "com/marrow/mc264/Mc264FakePlayer$SynthAccess".equals(i.asInternalName())),
             "MarrowSyntheticPlayer implements SynthAccess");
         testIssue855RefreshActingPlayerGuards();
+        testIssue2009LocalC2sDrainBytecode();
         testIssue859SynthGuardPreChecks();
         testIssue859SynthGuardBytecode();
         testIssue927SuppressDropsBytecode();
@@ -1900,6 +1901,47 @@ public final class Mc264PillarOPr2Test {
         List<String> supCalls = invokedNames(ad, "shouldSuppressDeathLoot");
         check(supCalls.contains("isDeathLootSuppressed"),
             "i927: Mc264Adapter.shouldSuppressDeathLoot delegates non-players to isDeathLootSuppressed");
+    }
+
+    private static void testIssue2009LocalC2sDrainBytecode() throws Exception {
+        // Bytecode contract on Mc264Adapter (runs on compile-only 18-JAR MARROW_MC264_CP and full runtime CP).
+        ClassLoader cl = Mc264PillarOPr2Test.class.getClassLoader();
+        ClassModel adapter;
+        try (InputStream in = cl.getResourceAsStream("com/marrow/mc264/Mc264Adapter.class")) {
+            check(in != null, "i2009: Mc264Adapter.class present");
+            adapter = ClassFile.of().parse(in.readAllBytes());
+        }
+        List<String> schedCalls = invokedNames(adapter, "scheduleC2sDrain");
+        check(schedCalls.contains("isServerStoppingOrStopped")
+                && schedCalls.contains("isRunning")
+                && schedCalls.contains("isStopped")
+                && schedCalls.contains("scheduleNetC2sDrain"),
+            "i2009: scheduleC2sDrain checks stopping/running/stopped and calls scheduleNetC2sDrain: " + schedCalls);
+        check(!invokedNames(adapter, "onClientTick").contains("isPaused"),
+            "i2009: onClientTick is not gated on isPaused");
+        check(!invokedNames(adapter, "onFrameBegin").contains("isPaused"),
+            "i2009: onFrameBegin is not gated on isPaused");
+
+        // Locate defaultNetC2sSender's anonymous class implementing HostCoreRuntime$NetC2sSender.
+        ClassModel c2sSender = null;
+        for (int i = 1; i <= 64; i++) {
+            try (InputStream in = cl.getResourceAsStream("com/marrow/mc264/Mc264Adapter$" + i + ".class")) {
+                if (in == null) {
+                    continue;
+                }
+                ClassModel cand = ClassFile.of().parse(in.readAllBytes());
+                boolean isC2s = cand.interfaces().stream().anyMatch(
+                    itf -> "com/marrow/hostcore/HostCoreRuntime$NetC2sSender".equals(itf.asInternalName()));
+                if (isC2s) {
+                    c2sSender = cand;
+                    break;
+                }
+            }
+        }
+        check(c2sSender != null, "i2009: Mc264Adapter NetC2sSender inner class found");
+        List<String> notifyCalls = invokedNames(c2sSender, "notifyLocalC2sPending");
+        check(notifyCalls.contains("scheduleC2sDrain"),
+            "i2009: defaultNetC2sSender.notifyLocalC2sPending calls scheduleC2sDrain: " + notifyCalls);
     }
 
     private static void testIssue855RefreshActingPlayerGuards() throws Exception {

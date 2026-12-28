@@ -7414,6 +7414,132 @@ public final class HostCoreRuntimeTest {
         } finally {
             rrt.shutdown();
         }
+
+        // 5. Issue #2009: local-only singleplayer CMD_NET_SEND schedules a coalesced server-thread
+        //    HOOK_NET_C2S drain (no onServerTick needed), drains S2C replies to the paused client,
+        //    and preserves unread packets when HOOK_NET_C2S is inactive or ignores another channel.
+        MockBackend pB = new MockBackend();
+        pB.hooksMask = HostAbi.HOOK_NET_C2S | HostAbi.HOOK_NET_S2C | HostAbi.HOOK_SERVER_TICK;
+        HostCoreRuntime pRt = new HostCoreRuntime(pB, tmp.resolve("i2009-paused"), HostAbi.MC_26_4_1, true, false, false);
+        try {
+            pRt.init(0L);
+            ConcurrentLinkedQueue<Runnable> srvQueue = new ConcurrentLinkedQueue<>();
+            AtomicBoolean canRun = new AtomicBoolean(true);
+            AtomicInteger wireC2s = new AtomicInteger();
+            AtomicInteger wireS2c = new AtomicInteger();
+            AtomicInteger notifyCalls = new AtomicInteger();
+            AtomicBoolean throwOnNotify = new AtomicBoolean(false);
+            pRt.installDefaultNetS2cSender(new HostCoreRuntime.NetS2cSender() {
+                @Override
+                public boolean sendS2c(long p, String ch, byte[] b, int o, int l) {
+                    wireS2c.incrementAndGet();
+                    return true;
+                }
+                @Override
+                public boolean isLocalOnly() { return true; }
+                @Override
+                public boolean sharesLocalPacketArena() { return true; }
+            });
+            pRt.installDefaultNetC2sSender(new HostCoreRuntime.NetC2sSender() {
+                @Override
+                public boolean sendC2s(String ch, byte[] b, int o, int l) {
+                    wireC2s.incrementAndGet();
+                    return true;
+                }
+                @Override
+                public boolean isLocalOnly() { return true; }
+                @Override
+                public void notifyLocalC2sPending() {
+                    notifyCalls.incrementAndGet();
+                    if (throwOnNotify.get()) {
+                        throw new IllegalStateException("boom");
+                    }
+                    pRt.scheduleNetC2sDrain(srvQueue::add, canRun::get);
+                }
+            });
+
+            long reqCh = Xxh64.hash("demo:pause_req");
+            long repCh = Xxh64.hash("demo:pause_rep");
+            byte[] s2cBell = HostCoreRuntime.encodeCommandRecord(HostAbi.CMD_NET_SEND, 0, empty, 0, 0);
+            AtomicBoolean consumeAndReply = new AtomicBoolean(true);
+            AtomicInteger consumed = new AtomicInteger();
+            pB.onDispatch = () -> {
+                long hk = pB.dispatchedHooks.get(pB.dispatchedHooks.size() - 1).longValue();
+                if (hk == HostAbi.HOOK_NET_C2S && consumeAndReply.get()) {
+                    long[] meta = new long[3];
+                    while (pRt.popAnyPacketArena(false, meta) != null) {
+                        consumed.incrementAndGet();
+                    }
+                    pushRawPacketArena(pRt.packetArena(), HostAbi.PACKET_S2C_OFF, repCh, 1,
+                        "pong".getBytes(StandardCharsets.UTF_8));
+                    check(pRt.rings().serverCmd.tryPush(s2cBell, 0, s2cBell.length),
+                        "i2009: push server CMD_NET_SEND");
+                }
+            };
+
+            // Two back-to-back local C2S doorbells coalesce into one scheduled server task.
+            pushRawPacketArena(pRt.packetArena(), HostAbi.PACKET_C2S_OFF, reqCh, 1, "p1".getBytes(StandardCharsets.UTF_8));
+            check(pRt.handleClientNetSendCommand(0, empty, 0, 0), "i2009: first local CMD_NET_SEND ok");
+            pushRawPacketArena(pRt.packetArena(), HostAbi.PACKET_C2S_OFF, reqCh, 1, "p2".getBytes(StandardCharsets.UTF_8));
+            check(pRt.handleClientNetSendCommand(0, empty, 0, 0), "i2009: second local CMD_NET_SEND ok");
+            checkEq(0, wireC2s.get(), "i2009: no C2S wire send");
+            checkEq(1, srvQueue.size(), "i2009: coalesced into one server task");
+
+            // Execute the server task without calling onServerTick (simulating paused IntegratedServer).
+            Runnable task = srvQueue.poll();
+            check(task != null, "i2009: task present");
+            task.run();
+            check(srvQueue.isEmpty(), "i2009: no follow-up task when ring drained");
+            checkEq(2, consumed.get(), "i2009: both C2S packets consumed");
+            checkEq(1, countHook(pB, HostAbi.HOOK_NET_C2S), "i2009: HOOK_NET_C2S dispatched once");
+            checkEq(0, countHook(pB, HostAbi.HOOK_SERVER_TICK), "i2009: HOOK_SERVER_TICK not dispatched");
+            checkEq(0, wireS2c.get(), "i2009: no S2C wire send");
+
+            // Paused client still runs onFrameBegin and receives the S2C reply immediately.
+            pRt.onFrameBegin();
+            checkEq(1, countHook(pB, HostAbi.HOOK_NET_S2C), "i2009: HOOK_NET_S2C dispatched on client frame");
+            check(Arrays.equals("pong".getBytes(StandardCharsets.UTF_8), pRt.popNetS2c("demo:pause_rep")),
+                "i2009: S2C reply delivered once");
+            check(pRt.popNetS2c("demo:pause_rep") == null, "i2009: S2C reply not duplicated");
+
+            // Another mod's unread channel: does not spin and stays queued for on_server_tick.
+            consumeAndReply.set(false);
+            long otherCh = Xxh64.hash("demo:tick_only");
+            pushRawPacketArena(pRt.packetArena(), HostAbi.PACKET_C2S_OFF, otherCh, 1, "keep".getBytes(StandardCharsets.UTF_8));
+            check(pRt.handleClientNetSendCommand(0, empty, 0, 0), "i2009: unread channel doorbell ok");
+            checkEq(1, srvQueue.size(), "i2009: unread channel scheduled once");
+            srvQueue.poll().run();
+            check(srvQueue.isEmpty(), "i2009: unread channel does not re-schedule/spin");
+            checkEq(2, countHook(pB, HostAbi.HOOK_NET_C2S), "i2009: HOOK_NET_C2S ran once for unread");
+            long[] keepMeta = new long[3];
+            check(Arrays.equals("keep".getBytes(StandardCharsets.UTF_8), pRt.popAnyPacketArena(false, keepMeta)),
+                "i2009: unread packet preserved");
+
+            // Stopping/stopped server guard: scheduled task is skipped without dropping packet.
+            pushRawPacketArena(pRt.packetArena(), HostAbi.PACKET_C2S_OFF, reqCh, 1, "stop".getBytes(StandardCharsets.UTF_8));
+            check(pRt.handleClientNetSendCommand(0, empty, 0, 0), "i2009: pre-stop doorbell ok");
+            canRun.set(false);
+            srvQueue.poll().run();
+            checkEq(2, countHook(pB, HostAbi.HOOK_NET_C2S), "i2009: skipped when canRun is false");
+            check(pRt.hasPendingNetC2s(), "i2009: packet retained when skipped");
+
+            // Throwing notifyLocalC2sPending is caught and reported as false.
+            throwOnNotify.set(true);
+            check(!pRt.handleClientNetSendCommand(0, empty, 0, 0), "i2009: throwing notify returns false");
+            throwOnNotify.set(false);
+
+            // Inactive HOOK_NET_C2S: zero wakeup, packet stays queued until unpause.
+            pRt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostAbi.HOOK_SERVER_TICK);
+            pRt.syncHooksMask();
+            int beforeNotify = notifyCalls.get();
+            check(pRt.handleClientNetSendCommand(0, empty, 0, 0), "i2009: inactive hook doorbell ok");
+            checkEq(beforeNotify, notifyCalls.get(), "i2009: no wakeup when HOOK_NET_C2S inactive");
+            check(srvQueue.isEmpty(), "i2009: nothing scheduled when HOOK_NET_C2S inactive");
+            check(Arrays.equals("stop".getBytes(StandardCharsets.UTF_8), pRt.popAnyPacketArena(false, keepMeta)),
+                "i2009: packet preserved when HOOK_NET_C2S inactive");
+        } finally {
+            pRt.shutdown();
+        }
     }
     private static byte[] buildBmodClotWithMmet(int mcCode, int bmodAbi, long sdkSchemaHash, String marrowVer)
         throws IOException {

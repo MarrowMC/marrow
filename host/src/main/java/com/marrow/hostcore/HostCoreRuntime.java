@@ -1598,6 +1598,14 @@ public final class HostCoreRuntime {
         }
 
         /**
+         * Notifies the host that a local-only client {@code CMD_NET_SEND} left C2S records in the
+         * shared {@code PacketArena}, so an integrated server can schedule a coalesced
+         * {@link #scheduleNetC2sDrain} even while singleplayer ticks are paused.
+         */
+        default void notifyLocalC2sPending() {
+        }
+
+        /**
          * Returns {@code true} when {@link #sendC2sOffThread} may safely send directly from the
          * background {@code marrow-audio-pump} thread without touching render-thread client state
          * (for example, a snapshotted, connected, non-memory Netty {@code Connection}).
@@ -25492,6 +25500,18 @@ public final class HostCoreRuntime {
             return false;
         }
         if (sender.isLocalOnly()) {
+            if ((activeHooksMask & HostAbi.HOOK_NET_C2S) != 0L && hasPendingNetC2s()) {
+                try {
+                    sender.notifyLocalC2sPending();
+                } catch (Throwable t) {
+                    rethrowIfVmError(t);
+                    diagRing.error(
+                        "NET_C2S_SENDER_FAIL",
+                        "NetC2sSender.notifyLocalC2sPending threw: " + t
+                    );
+                    return false;
+                }
+            }
             return true;
         }
         synchronized (c2sDrainLock) {
