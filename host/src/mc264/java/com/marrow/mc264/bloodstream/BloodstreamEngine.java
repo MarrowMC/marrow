@@ -117,10 +117,20 @@ public final class BloodstreamEngine implements AutoCloseable {
     private static final float SUN_TILT_COS = (float) Math.cos(Math.toRadians(22.0));
     private static final float SUN_TILT_SIN = (float) Math.sin(Math.toRadians(22.0));
     private static final double TELEPORT_DIST_SQ = 16.0 * 16.0;
+    /** Alignment step (blocks) for the floating {@code camPosMod} XZ anchor (multiple of 32-block cloud cells). */
+    public static final double CAM_MOD_ANCHOR_STEP = 4096.0;
+    /**
+     * Maximum horizontal distance (blocks) from the current {@code camPosMod} anchor before
+     * re-centering. Keeps float32 precision within ~2 mm ({@code ulp(16384f) = 0.00195}) while
+     * eliminating wrap jumps when walking across {@code X = 0}, {@code Z = 0}, or {@code 4096}-block boundaries.
+     */
+    public static final double CAM_MOD_RECENTER_DIST = 16384.0;
     private static final float SKY_LUT_EPS = 1.0e-4f;
     private static final boolean DEBUG_CPU = Boolean.getBoolean("bs.debug.cpu");
     // Exact MC 26.4.1 Overworld day timeline easing (data/minecraft/timeline/day.json, Timelines.OVERWORLD_DAY).
-    private static final EasingType SUN_ANGLE_EASING = EasingType.symmetricCubicBezier(0.362f, 0.241f);
+    private static final class SunAngleEasing {
+        static final EasingType INSTANCE = EasingType.symmetricCubicBezier(0.362f, 0.241f);
+    }
 
     // Quality profile lookup tables (GI slice/step counts tuned for temporal accumulation;
     // shadow/cloud/vol/SSR/atlas parameters remain at full CONTRACT.md Section 2 quality).
@@ -230,6 +240,8 @@ public final class BloodstreamEngine implements AutoCloseable {
     private double prevCamX;
     private double prevCamY;
     private double prevCamZ;
+    private double camModAnchorX;
+    private double camModAnchorZ;
     private int prevDimension = Integer.MIN_VALUE;
     private ClientLevel prevLevel;
     private long lastFrameNs;
@@ -529,6 +541,8 @@ public final class BloodstreamEngine implements AutoCloseable {
         targets.skyLutValid = false;
         lastRenderedPackChangeSeq = -1;
         pendingSwapStartNs = 0L;
+        camModAnchorX = 0.0;
+        camModAnchorZ = 0.0;
         prevLevel = null;
         prevDimension = Integer.MIN_VALUE;
         lightningFlash = 0.0f;
@@ -871,6 +885,14 @@ public final class BloodstreamEngine implements AutoCloseable {
             prevRunGi = false;
             prevRunVol = false;
         }
+        boolean resetAnchor = !historyReady || worldChanged;
+        double nextAnchorX = updateCamModAnchor(camX, camModAnchorX, resetAnchor, teleported);
+        double nextAnchorZ = updateCamModAnchor(camZ, camModAnchorZ, resetAnchor, teleported);
+        if (nextAnchorX != camModAnchorX || nextAnchorZ != camModAnchorZ) {
+            camModAnchorX = nextAnchorX;
+            camModAnchorZ = nextAnchorZ;
+            prevRunVol = false;
+        }
 
         // Matrices (camera-relative).
         viewMat.set(cam.viewRotationMatrix);
@@ -901,7 +923,7 @@ public final class BloodstreamEngine implements AutoCloseable {
             float t = posMod(st.timeOverride(), 24000.0);
             dayTime01 = t / 24000.0f;
             float d = posMod(dayTime01 - 0.25, 1.0);
-            sunAngle = SUN_ANGLE_EASING.apply(d) * TWO_PI;
+            sunAngle = SunAngleEasing.INSTANCE.apply(d) * TWO_PI;
             moonAngle = sunAngle + (float) Math.PI;
         } else {
             sunAngle = Float.isFinite(sky.sunAngle) ? sky.sunAngle : 0.0f;
@@ -1100,7 +1122,7 @@ public final class BloodstreamEngine implements AutoCloseable {
             putIVec4(bb, 864, camBx, camBy, camBz, frameIndex);
             putVec4(bb, 880, (float) -(camX - camBx), (float) -(camY - camBy), (float) -(camZ - camBz), timeSec);
             putVec4(bb, 896, (float) dcx, (float) dcy, (float) dcz, dtSec);
-            putVec4(bb, 912, posMod(camX, 4096.0), (float) camY, posMod(camZ, 4096.0), fovRad);
+            putVec4(bb, 912, (float) (camX - camModAnchorX), (float) camY, (float) (camZ - camModAnchorZ), fovRad);
             putVec4(bb, 928, w, h, 1.0f / w, 1.0f / h);
             putVec4(bb, 944, jitterNdcX, jitterNdcY, Z_NEAR, Math.max(16.0f, cam.depthFar));
             putVec4(bb, 960, sunX, sunY, sunZ, sunAngle);
@@ -1951,6 +1973,26 @@ public final class BloodstreamEngine implements AutoCloseable {
         return x <= 0.04045f ? x / 12.92f : (float) Math.pow((x + 0.055) / 1.055, 2.4);
     }
 
+    /**
+     * Updates the hysteresis-anchored XZ origin subtracted from {@code camX}/{@code camZ} to form
+     * {@code bs.camPosMod.xz}. Unlike {@code posMod(cam, 4096.0)}, this never wraps when crossing
+     * {@code 0} or {@code 4096}-block multiples, so non-periodic cloud, fog, and water noise stays
+     * continuous across {@code X = 0} and {@code Z = 0} while preserving float32 precision far from spawn.
+     */
+    public static double updateCamModAnchor(double cam, double curAnchor, boolean reset, boolean teleported) {
+        if (!Double.isFinite(cam)) {
+            return 0.0;
+        }
+        double half = CAM_MOD_RECENTER_DIST * 0.5;
+        double limit = teleported ? half : CAM_MOD_RECENTER_DIST;
+        if (reset || !Double.isFinite(curAnchor) || Math.abs(cam - curAnchor) > limit) {
+            return Math.abs(cam) <= half
+                ? 0.0
+                : Math.rint(cam / CAM_MOD_ANCHOR_STEP) * CAM_MOD_ANCHOR_STEP;
+        }
+        return curAnchor;
+    }
+
     private static float posMod(double v, double period) {
         double r = v % period;
         if (r < 0.0) {
@@ -2020,6 +2062,8 @@ public final class BloodstreamEngine implements AutoCloseable {
         prevRunGi = false;
         prevRunVol = false;
         hasCapturedProj = false;
+        camModAnchorX = 0.0;
+        camModAnchorZ = 0.0;
         prevLevel = null;
         prevDimension = Integer.MIN_VALUE;
         skyDim = Integer.MIN_VALUE;

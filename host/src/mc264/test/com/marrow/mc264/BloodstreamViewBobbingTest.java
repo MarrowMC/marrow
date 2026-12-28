@@ -82,9 +82,56 @@ public final class BloodstreamViewBobbingTest {
         check(worstOld > 10.0f, "the old ray without the eye offset was wrong by " + worstOld + " degrees");
     }
 
+    /** #2083: camPosMod XZ must stay continuous across 0, 4096, and back-and-forth walking at the recenter boundary. */
+    private static void testCamPosModAnchorStaysContinuousAcrossOrigin() {
+        // Crossing Z = 0 <-> Z = -1 (and X = 0 <-> X = -1) in both directions never wraps by 4096.
+        double anchor = com.marrow.mc264.bloodstream.BloodstreamEngine.updateCamModAnchor(0.5, 0.0, true, false);
+        check(anchor == 0.0, "i2083: spawn near origin uses anchor 0");
+        double[] walk = { 0.5, 0.01, 0.0, -0.0, -0.0001, -0.5, -1.2, -0.0001, 0.0001, 0.5 };
+        float prev = (float) (walk[0] - anchor);
+        for (int i = 1; i < walk.length; i++) {
+            anchor = com.marrow.mc264.bloodstream.BloodstreamEngine.updateCamModAnchor(walk[i], anchor, false, false);
+            float cur = (float) (walk[i] - anchor);
+            check(anchor == 0.0, "i2083: anchor stays 0 at " + walk[i]);
+            check(Math.abs((cur - prev) - (walk[i] - walk[i - 1])) < 1.0e-5,
+                "i2083: continuous across origin step " + i + " (" + prev + " -> " + cur + ")");
+            prev = cur;
+        }
+
+        // Crossing +/-4096 and +/-8192 while walking also stays continuous.
+        for (double b : new double[] { 4096.0, -4096.0, 8192.0, -8192.0 }) {
+            double a0 = com.marrow.mc264.bloodstream.BloodstreamEngine.updateCamModAnchor(b - 0.01, 0.0, false, false);
+            double a1 = com.marrow.mc264.bloodstream.BloodstreamEngine.updateCamModAnchor(b + 0.01, a0, false, false);
+            check(a0 == 0.0 && a1 == 0.0, "i2083: no wrap at " + b);
+        }
+
+        // Hysteresis: after recentering past 16384, stepping back and forth does not flip.
+        double aFar = com.marrow.mc264.bloodstream.BloodstreamEngine.updateCamModAnchor(16384.01, 0.0, false, false);
+        check(aFar == 16384.0, "i2083: recenters to 16384 (got " + aFar + ")");
+        double aBack = com.marrow.mc264.bloodstream.BloodstreamEngine.updateCamModAnchor(16383.99, aFar, false, false);
+        double aFwd = com.marrow.mc264.bloodstream.BloodstreamEngine.updateCamModAnchor(16384.01, aBack, false, false);
+        check(aBack == 16384.0 && aFwd == 16384.0, "i2083: hysteresis prevents flip at recenter boundary");
+
+        // Short teleport keeps anchor; far spawn/teleport anchors to a 4096 multiple with bounded float32 offset.
+        check(com.marrow.mc264.bloodstream.BloodstreamEngine.updateCamModAnchor(500.0, 0.0, false, true) == 0.0,
+            "i2083: short teleport keeps anchor");
+        double aMil = com.marrow.mc264.bloodstream.BloodstreamEngine.updateCamModAnchor(1_000_000.25, 0.0, false, true);
+        check(aMil % 4096.0 == 0.0 && Math.abs(1_000_000.25 - aMil) <= 2048.0,
+            "i2083: far teleport aligns to 4096 within 2048 (got " + aMil + ")");
+        double aMilStep = com.marrow.mc264.bloodstream.BloodstreamEngine.updateCamModAnchor(aMil - 0.01, aMil, false, false);
+        check(aMilStep == aMil, "i2083: crossing far anchor stays continuous");
+
+        // Non-finite input guard.
+        check(com.marrow.mc264.bloodstream.BloodstreamEngine.updateCamModAnchor(Double.NaN, 4096.0, false, false) == 0.0,
+            "i2083: NaN cam returns 0");
+        check(com.marrow.mc264.bloodstream.BloodstreamEngine.updateCamModAnchor(10.0, Double.NaN, false, false) == 0.0,
+            "i2083: NaN anchor resets to 0");
+    }
+
     public static void main(String[] args) {
         testSplitMovesTheBobIntoTheModelView();
         testSkyRayIgnoresTheOffsetOfTheBob();
+        testCamPosModAnchorStaysContinuousAcrossOrigin();
         System.out.println("BloodstreamViewBobbingTest OK (" + checks + " checks)");
     }
 }

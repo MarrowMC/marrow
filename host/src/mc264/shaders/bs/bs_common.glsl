@@ -173,7 +173,7 @@ layout(set = 0, binding = BS_FRAME_BINDING, std140) uniform BsFrame {
     ivec4 camBlockPos;         // 864  (floorX, floorY, floorZ, frameIndex)
     vec4 camOffset;            // 880  (-fracX, -fracY, -fracZ, timeSec)
     vec4 camDelta;             // 896  (dx, dy, dz, dtSec)
-    vec4 camPosMod;            // 912  (modX 4096, camY, modZ 4096, fovRad)
+    vec4 camPosMod;            // 912  (anchoredX, camY, anchoredZ, fovRad)
     vec4 viewport;             // 928  (w, h, 1/w, 1/h)
     vec4 jitterNearFar;        // 944  (jitterNdcX, jitterNdcY, zNear, zFar)
     vec4 sunDir;               // 960  (dx, dy, dz, sunAngleRad)
