@@ -16119,6 +16119,46 @@ public final class HostCoreRuntimeTest {
                 "i676: push CMD_PLAYER_OP to clientCmd");
             rt.drainClientCommands();
             checkEq(0, seenClient[0], "i676: CMD_PLAYER_OP rejected on clientCmd");
+            // #2105: CMD_PLAYER_OP CMD_SERVER_UNHANDLED diagnostic names sub_op, len, and reason.
+            for (int so = 1; so <= 32; so++) {
+                check(!"UNKNOWN".equals(PlayerOpsCodec.subOpName(so)), "i2105: subOpName defined for " + so);
+            }
+            check("UNKNOWN".equals(PlayerOpsCodec.subOpName(0)), "i2105: subOpName(0) == UNKNOWN");
+            check("UNKNOWN".equals(PlayerOpsCodec.subOpName(999)), "i2105: subOpName(999) == UNKNOWN");
+            byte[] po22 = new byte[56];
+            po22[0] = (byte) PlayerOpsCodec.SUB_SPAWN_ENTITY_NBT;
+            check("Unhandled server command CMD_PLAYER_OP (opcode=45, sub_op=22 [SUB_SPAWN_ENTITY_NBT], len=56, reason=no_sink)"
+                .equals(HostCoreRuntime.formatUnhandledServerCommand(HostAbi.CMD_PLAYER_OP, true, po22, 0, 56)),
+                "i2105: format no_sink");
+            check("Unhandled server command CMD_PLAYER_OP (opcode=45, sub_op=22 [SUB_SPAWN_ENTITY_NBT], len=56, reason=rejected)"
+                .equals(HostCoreRuntime.formatUnhandledServerCommand(HostAbi.CMD_PLAYER_OP, false, po22, 0, 56)),
+                "i2105: format rejected");
+            check("Unhandled server command CMD_PLAYER_OP (opcode=45, sub_op=22 [SUB_SPAWN_ENTITY_NBT], len=4, reason=short)"
+                .equals(HostCoreRuntime.formatUnhandledServerCommand(HostAbi.CMD_PLAYER_OP, false, po22, 0, 4)),
+                "i2105: format short");
+            check("Unhandled server command CMD_PLAYER_OP (opcode=45, sub_op=unknown, len=1, reason=short)"
+                .equals(HostCoreRuntime.formatUnhandledServerCommand(HostAbi.CMD_PLAYER_OP, false, po22, 0, 1)),
+                "i2105: format <2B");
+            check("Unhandled server command CMD_CHAT (opcode=2)"
+                .equals(HostCoreRuntime.formatUnhandledServerCommand(HostAbi.CMD_CHAT, false, po22, 0, 0)),
+                "i2105: non-CMD_PLAYER_OP format unchanged");
+            rt.setServerCommandListener(new HostCoreRuntime.ServerCommandListener() {
+                @Override
+                public boolean onServerCommand(int op, int fl, byte[] b, int off, int len) {
+                    return false;
+                }
+            });
+            rt.rings().serverCmd.tryPush(
+                HostCoreRuntime.encodeCommandRecord(HostAbi.CMD_PLAYER_OP, 0, po22, 0, po22.length));
+            rt.drainServerCommands();
+            boolean sawSubOpDiag = false;
+            for (HostDiagRing.Entry e : rt.diagnostics().snapshot()) {
+                if ("CMD_SERVER_UNHANDLED".equals(e.code())
+                    && e.message().equals("Unhandled server command CMD_PLAYER_OP (opcode=45, sub_op=22 [SUB_SPAWN_ENTITY_NBT], len=56, reason=rejected)")) {
+                    sawSubOpDiag = true;
+                }
+            }
+            check(sawSubOpDiag, "i2105: drainServerCommands emits sub_op/len/reason for rejected CMD_PLAYER_OP");
 
             boolean sawPoison = false;
             boolean sawBadFlags = false;

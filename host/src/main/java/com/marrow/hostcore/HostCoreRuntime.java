@@ -14727,10 +14727,29 @@ public final class HostCoreRuntime {
             if (markUnhandledOpcodeWarned(true, opcode)) {
                 diagRing.warn(
                     "CMD_SERVER_UNHANDLED",
-                    "Unhandled server command " + commandName(opcode) + " (opcode=" + opcode + ")"
+                    formatUnhandledServerCommand(opcode, listener == null, buf, payloadOff, payloadLen)
                 );
             }
         }
+    }
+
+    static String formatUnhandledServerCommand(
+        int opcode, boolean noSink, byte[] buf, int payloadOff, int payloadLen
+    ) {
+        if (opcode != HostAbi.CMD_PLAYER_OP) {
+            return "Unhandled server command " + commandName(opcode) + " (opcode=" + opcode + ")";
+        }
+        String reason = noSink
+            ? "no_sink"
+            : (payloadLen < HostAbi.CMD_PLAYER_OP_MIN_BYTES ? "short" : "rejected");
+        if (buf != null && payloadOff >= 0 && payloadLen >= 2 && payloadOff <= buf.length - 2) {
+            int subOp = readU16Le(buf, payloadOff);
+            return "Unhandled server command CMD_PLAYER_OP (opcode=" + opcode
+                + ", sub_op=" + subOp + " [" + PlayerOpsCodec.subOpName(subOp) + "]"
+                + ", len=" + payloadLen + ", reason=" + reason + ")";
+        }
+        return "Unhandled server command CMD_PLAYER_OP (opcode=" + opcode
+            + ", sub_op=unknown, len=" + payloadLen + ", reason=" + (noSink ? "no_sink" : "short") + ")";
     }
 
     private void handlePlayerInventoryCommand(int opcode, byte[] buf, int off, int len) {

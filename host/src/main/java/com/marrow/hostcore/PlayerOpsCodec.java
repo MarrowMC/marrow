@@ -77,6 +77,45 @@ public final class PlayerOpsCodec {
     public static final int SUB_SET_SPAWNER_ENTITY = 31;
     /** {@link HostAbi#CMD_PLAYER_OP} sub-op: least-privilege plain-text {@code SignBlockEntity} line write (36 + slen B). */
     public static final int SUB_SET_SIGN_TEXT = 32;
+
+    /** Returns the canonical constant name for a {@link HostAbi#CMD_PLAYER_OP} sub-op, or {@code "UNKNOWN"}. */
+    public static String subOpName(int subOp) {
+        return switch (subOp) {
+            case SUB_ADD_EXHAUSTION -> "SUB_ADD_EXHAUSTION";
+            case SUB_SET_FOOD -> "SUB_SET_FOOD";
+            case SUB_HEAL -> "SUB_HEAL";
+            case SUB_SET_HEALTH -> "SUB_SET_HEALTH";
+            case SUB_CLEAR_EFFECTS -> "SUB_CLEAR_EFFECTS";
+            case SUB_CLEAR_FIRE -> "SUB_CLEAR_FIRE";
+            case SUB_SWING -> "SUB_SWING";
+            case SUB_AWARD_STAT -> "SUB_AWARD_STAT";
+            case SUB_MESSAGE -> "SUB_MESSAGE";
+            case SUB_GRANT_ADVANCEMENT -> "SUB_GRANT_ADVANCEMENT";
+            case SUB_TAKE_ENTITY -> "SUB_TAKE_ENTITY";
+            case SUB_SET_XP_DELAY -> "SUB_SET_XP_DELAY";
+            case SUB_ABSORB_XP_BATCH -> "SUB_ABSORB_XP_BATCH";
+            case SUB_SPAWN_XP_ORB -> "SUB_SPAWN_XP_ORB";
+            case SUB_SPAWN_PARTICLE -> "SUB_SPAWN_PARTICLE";
+            case SUB_DROP_ITEM_EX -> "SUB_DROP_ITEM_EX";
+            case SUB_ENTITY_HEAL -> "SUB_ENTITY_HEAL";
+            case SUB_ENTITY_SET_FIRE -> "SUB_ENTITY_SET_FIRE";
+            case SUB_ENTITY_KNOCKBACK -> "SUB_ENTITY_KNOCKBACK";
+            case SUB_SPAWN_PROJECTILE -> "SUB_SPAWN_PROJECTILE";
+            case SUB_JIGSAW_POOL_ADD -> "SUB_JIGSAW_POOL_ADD";
+            case SUB_SPAWN_ENTITY_NBT -> "SUB_SPAWN_ENTITY_NBT";
+            case SUB_SET_ITEM_COOLDOWN -> "SUB_SET_ITEM_COOLDOWN";
+            case SUB_SET_CONTAINER_LOOT_TABLE -> "SUB_SET_CONTAINER_LOOT_TABLE";
+            case SUB_EMIT_GAME_EVENT -> "SUB_EMIT_GAME_EVENT";
+            case SUB_ENTITY_SET_AABB -> "SUB_ENTITY_SET_AABB";
+            case SUB_ENTITY_SET_PICK_ITEM -> "SUB_ENTITY_SET_PICK_ITEM";
+            case SUB_ENTITY_SET_INVULN_TIME -> "SUB_ENTITY_SET_INVULN_TIME";
+            case SUB_PLAYER_RESET_ATTACK_STRENGTH -> "SUB_PLAYER_RESET_ATTACK_STRENGTH";
+            case SUB_SCREEN -> "SUB_SCREEN";
+            case SUB_SET_SPAWNER_ENTITY -> "SUB_SET_SPAWNER_ENTITY";
+            case SUB_SET_SIGN_TEXT -> "SUB_SET_SIGN_TEXT";
+            default -> "UNKNOWN";
+        };
+    }
     /** Exact byte length of {@link #SUB_SCREEN}: header, {@code screen:u16, pad:u16, dim:i32, pos64:u64, owner_mod_hash:u64}. */
     public static final int SCREEN_CMD_BYTES = 32;
     /** Fixed header byte length of {@link #SUB_JIGSAW_POOL_ADD} (28 B). */

@@ -10638,6 +10638,29 @@ public final class Mc264WorldOpsTest {
         // Queued SUB_SPAWN_ENTITY_NBT fails closed on null server and OOB offset.
         check(!Mc264WorldOps.handleSpawnEntityNbt(null, null, new byte[56], 0, 56), "queued null srv rejected");
         check(!Mc264WorldOps.handleSpawnEntityNbt(null, null, new byte[56], -1, 56), "queued neg off rejected");
+        // #2105: spawnEntityNbtInLevel classifies valid-payload missing level as handled no-op,
+        // while unknown/forbidden entity types, malformed SNBT, and non-finite coords still fail closed.
+        if (Mc264WorldOpsTest.class.getClassLoader().getResource("org/slf4j/LoggerFactory.class") != null) {
+            boolean[] noOp = { false };
+            byte[] emptySnbt = new byte[0];
+            check(Mc264WorldOps.spawnEntityNbtInLevel(null, 160.5, 24.0, 2744.0, villagerHash, emptySnbt, 0, 0, PlayerOpsCodec.SNBT_MAX_BYTES, noOp) == null,
+                "i2105: null level returns null entity");
+            check(noOp[0], "i2105: valid villager spawn on absent level is handled no-op");
+            noOp[0] = false;
+            byte[] badSnbt = "{unclosed".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            Mc264WorldOps.spawnEntityNbtInLevel(null, 160.5, 24.0, 2744.0, villagerHash, badSnbt, 0, badSnbt.length, PlayerOpsCodec.SNBT_MAX_BYTES, noOp);
+            check(!noOp[0], "i2105: malformed SNBT still fails closed");
+            noOp[0] = false;
+            long playerHash = Xxh64.hash("minecraft:player");
+            Mc264WorldOps.spawnEntityNbtInLevel(null, 160.5, 24.0, 2744.0, playerHash, emptySnbt, 0, 0, PlayerOpsCodec.SNBT_MAX_BYTES, noOp);
+            check(!noOp[0], "i2105: forbidden entity type still fails closed");
+            noOp[0] = false;
+            Mc264WorldOps.spawnEntityNbtInLevel(null, Double.NaN, 24.0, 2744.0, villagerHash, emptySnbt, 0, 0, PlayerOpsCodec.SNBT_MAX_BYTES, noOp);
+            check(!noOp[0], "i2105: NaN coord still fails closed");
+            noOp[0] = false;
+            Mc264WorldOps.spawnEntityNbtInLevel(null, 160.5, 24.0, 2744.0, 0xDEAD_BEEF_1234L, emptySnbt, 0, 0, PlayerOpsCodec.SNBT_MAX_BYTES, noOp);
+            check(!noOp[0], "i2105: unknown entity type still fails closed");
+        }
     }
 
     /**

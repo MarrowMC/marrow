@@ -707,13 +707,17 @@ final class Mc264EntityCombat {
         if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z) || eventHash == 0L) {
             return false;
         }
-        ServerLevel lvl = adapter.levelForDim(dim);
-        if (lvl == null) {
+        if (adapter == null) {
             return false;
         }
         Holder.Reference<GameEvent> holder = resolveGameEvent(eventHash);
         if (holder == null) {
             return false;
+        }
+        ServerLevel lvl = adapter.levelForDim(dim);
+        if (lvl == null) {
+            // Dimension absent/unloaded before queued command drained; treat as consumed.
+            return true;
         }
         Entity src = sourceBits != 0L ? adapter.resolveTargetEntity(srv, sourceBits, (int) sourceBits) : null;
         lvl.gameEvent(holder, new Vec3(x, y, z), GameEvent.Context.of(src));
@@ -886,7 +890,16 @@ final class Mc264EntityCombat {
         double maxX = Double.longBitsToDouble(PlayerOpsCodec.le64(payload, offset + 40));
         double maxY = Double.longBitsToDouble(PlayerOpsCodec.le64(payload, offset + 48));
         double maxZ = Double.longBitsToDouble(PlayerOpsCodec.le64(payload, offset + 56));
+        if (adapter == null
+            || !Double.isFinite(minX) || !Double.isFinite(minY) || !Double.isFinite(minZ)
+            || !Double.isFinite(maxX) || !Double.isFinite(maxY) || !Double.isFinite(maxZ)) {
+            return false;
+        }
         Entity e = adapter.resolveTargetEntity(srv, entityBits, (int) entityBits);
+        if (e == null || e.isRemoved()) {
+            // Target entity removed/unloaded before queued command drained; treat as consumed.
+            return true;
+        }
         if (!(e instanceof MarrowPlainEntity plain)) {
             return false;
         }
@@ -901,17 +914,27 @@ final class Mc264EntityCombat {
         long entityBits = PlayerOpsCodec.le64(payload, offset + 8);
         long itemHash = PlayerOpsCodec.le64(payload, offset + 16);
         int metaId = PlayerOpsCodec.le32(payload, offset + 24);
+        if (adapter == null) {
+            return false;
+        }
+        Item item = null;
+        if (itemHash != 0L) {
+            item = adapter.resolveItemByHash(itemHash);
+            if (item == null || item == Items.AIR) {
+                return false;
+            }
+        }
         Entity e = adapter.resolveTargetEntity(srv, entityBits, (int) entityBits);
+        if (e == null || e.isRemoved()) {
+            // Target entity removed/unloaded before queued command drained; treat as consumed.
+            return true;
+        }
         if (!(e instanceof MarrowPlainEntity plain)) {
             return false;
         }
         if (itemHash == 0L) {
             plain.setPickItem(ItemStack.EMPTY);
             return true;
-        }
-        Item item = adapter.resolveItemByHash(itemHash);
-        if (item == null || item == Items.AIR) {
-            return false;
         }
         ItemStack stack = metaId != ComponentInternBridge.META_ID_EMPTY
             ? adapter.buildItemStack(item, itemHash, 1, metaId, "PLAIN_PICK_ITEM_META")

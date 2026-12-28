@@ -168,9 +168,13 @@ final class Mc264ThrownItem {
             return false;
         }
         Entry e = BY_DEF_ID.get(Integer.valueOf(defId));
-        ServerLevel lvl = adapter.levelForDim(dim);
-        if (e == null || lvl == null) {
+        if (e == null) {
             return false;
+        }
+        ServerLevel lvl = adapter.levelForDim(dim);
+        if (lvl == null) {
+            // Dimension absent/unloaded before queued command drained; treat as consumed.
+            return true;
         }
         Item defItem = resolveItem(e.base().defaultItemHash);
         ItemStack stack = new ItemStack((defItem != null && defItem != Items.AIR) ? defItem : Items.SNOWBALL);
@@ -186,7 +190,9 @@ final class Mc264ThrownItem {
             double dz = Mth.cos(yaw * rad) * Mth.cos(pitch * rad);
             proj.shoot(dx, dy, dz, speed, inaccuracy);
         }
-        return lvl.addFreshEntity(proj);
+        // Vetoed or rejected addFreshEntity on a valid projectile is a consumed no-op, not unhandled.
+        lvl.addFreshEntity(proj);
+        return true;
     }
 
     static Item resolveItem(long hash) {

@@ -2887,13 +2887,14 @@ public final class Mc264WorldOps {
             || PlayerOpsCodec.SPAWN_ENTITY_NBT_HDR_BYTES + snbtLen != length) {
             return false;
         }
+        boolean[] handledNoOp = { false };
         Entity ent = spawnEntityNbt(
             srv, adapter, dim, x, y, z, typeHash,
             payload, offset + PlayerOpsCodec.SPAWN_ENTITY_NBT_HDR_BYTES, snbtLen,
-            PlayerOpsCodec.SNBT_MAX_BYTES
+            PlayerOpsCodec.SNBT_MAX_BYTES, handledNoOp
         );
         if (ent == null) {
-            return false;
+            return handledNoOp[0];
         }
         if (transientId != 0L) {
             adapter.bindTransientEntity(srv, transientId, ent.getId());
@@ -2914,18 +2915,55 @@ public final class Mc264WorldOps {
         int snbtLen,
         int maxSnbtBytes
     ) {
+        return spawnEntityNbt(srv, adapter, dim, x, y, z, typeHash, buf, snbtOff, snbtLen, maxSnbtBytes, null);
+    }
+
+    private static Entity spawnEntityNbt(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        int dim,
+        double x,
+        double y,
+        double z,
+        long typeHash,
+        byte[] buf,
+        int snbtOff,
+        int snbtLen,
+        int maxSnbtBytes,
+        boolean[] outHandledNoOp
+    ) {
         if (srv == null || adapter == null || buf == null || snbtOff < 0
             || snbtLen < 0 || snbtLen > maxSnbtBytes || snbtOff > buf.length - snbtLen
             || typeHash == 0L
             || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
             return null;
         }
-        ServerLevel lvl = adapter.levelForDim(dim);
-        if (lvl == null) {
-            return null;
-        }
-        BlockPos bp = BlockPos.containing(x, y, z);
-        if (!lvl.isInWorldBounds(bp) || !lvl.hasChunk(bp.getX() >> 4, bp.getZ() >> 4)) {
+        return spawnEntityNbtInLevel(
+            adapter.levelForDim(dim), x, y, z, typeHash, buf, snbtOff, snbtLen, maxSnbtBytes, outHandledNoOp
+        );
+    }
+
+    /**
+     * Validates entity type and bounded SNBT before checking runtime world availability so
+     * malformed or forbidden queued spawns still fail closed ({@code outHandledNoOp[0] == false}),
+     * while valid spawns into an absent dimension, unloaded chunk, peaceful-blocked mob, or
+     * vetoed/rejected {@code addFreshEntity} are treated as consumed no-ops (matching #828).
+     */
+    static Entity spawnEntityNbtInLevel(
+        ServerLevel lvl,
+        double x,
+        double y,
+        double z,
+        long typeHash,
+        byte[] buf,
+        int snbtOff,
+        int snbtLen,
+        int maxSnbtBytes,
+        boolean[] outHandledNoOp
+    ) {
+        if (buf == null || snbtOff < 0 || snbtLen < 0 || snbtLen > maxSnbtBytes
+            || snbtOff > buf.length - snbtLen || typeHash == 0L
+            || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
             return null;
         }
         EntityType<?> type = resolveEntityTypeByHash(typeHash);
@@ -2948,6 +2986,18 @@ public final class Mc264WorldOps {
         if (!sanitizeEntityTag(tag, typeKey.toString(), entityCount, 0)) {
             return null;
         }
+        if (lvl == null) {
+            if (outHandledNoOp != null) outHandledNoOp[0] = true;
+            return null;
+        }
+        BlockPos bp = BlockPos.containing(x, y, z);
+        if (!lvl.isInWorldBounds(bp)) {
+            return null;
+        }
+        if (!lvl.hasChunk(bp.getX() >> 4, bp.getZ() >> 4)) {
+            if (outHandledNoOp != null) outHandledNoOp[0] = true;
+            return null;
+        }
         Entity ent;
         try {
             ent = EntityType.loadEntityRecursive(type, tag, lvl, EntitySpawnReason.TRIGGERED, e -> {
@@ -2963,6 +3013,7 @@ public final class Mc264WorldOps {
         }
         if (lvl.getDifficulty() == net.minecraft.world.Difficulty.PEACEFUL
             && ent instanceof Mob && !ent.getType().isAllowedInPeaceful()) {
+            if (outHandledNoOp != null) outHandledNoOp[0] = true;
             return null;
         }
         if (wasEmpty && ent instanceof Mob mob) {
@@ -2972,6 +3023,7 @@ public final class Mc264WorldOps {
         // tryAddFreshEntityWithPassengers ignores addFreshEntity's boolean return) and does not
         // strand passengers in the world.
         if (!lvl.addFreshEntity(ent) || ent.isRemoved() || lvl.getEntity(ent.getId()) != ent) {
+            if (outHandledNoOp != null) outHandledNoOp[0] = true;
             return null;
         }
         if (ent.isVehicle()) {
