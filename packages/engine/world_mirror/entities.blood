@@ -233,8 +233,12 @@ priv struct SpatialNode {
     pub cy: i32
     /// Exact cell Z.
     pub cz: i32
-    /// Next node index in this bucket's singly linked list (`WM_NONE_U32` ends the chain).
+    /// Previous node index in this bucket's doubly linked list (`WM_NONE_U32` at the head).
+    pub prev: u32
+    /// Next node index in this bucket's doubly linked list (`WM_NONE_U32` ends the chain).
     pub next: u32
+    /// Next node index in the owning entity's cell-node list (`WM_NONE_U32` ends the chain).
+    pub ent_next: u32
 }
 
 /// Dimension-aware entity mirror with O(1) `entity_id` lookup and a 16-block spatial hash grid.
@@ -243,6 +247,8 @@ pub struct EntityMirror {
     priv entities: Vec<MirroredEntity>
     /// Cached spatial cell span parallel to `entities[0..count]`.
     priv spans: Vec<EntityCellSpan>
+    /// Head index into `nodes` for each active entity's intrusive `ent_next` list, parallel to `entities[0..count]`.
+    priv ent_heads: Vec<u32>
     /// Number of active entities.
     priv count: u64
     /// Open-addressed `entity_id -> dense_idx` map (power-of-two length).
@@ -253,7 +259,7 @@ pub struct EntityMirror {
     priv buckets: Vec<u32>
     /// Bitmask `buckets.len() - 1`.
     priv bucket_mask: u64
-    /// Flat singly linked spatial node pool.
+    /// Flat intrusive doubly linked spatial node pool.
     priv nodes: Vec<SpatialNode>
     /// Stack of recycled node indices in `free_nodes[0..free_node_len]`.
     priv free_nodes: Vec<u32>
@@ -303,6 +309,7 @@ pub fn EntityMirror.with_capacity(cap: u64) -> EntityMirror {
     EntityMirror {
         entities: Vec.filled<MirroredEntity>(want, mirrored_entity_empty()),
         spans: Vec.filled<EntityCellSpan>(want, empty_entity_cell_span()),
+        ent_heads: Vec.filled<u32>(want, WM_NONE_U32),
         count: 0u64,
         id_table: Vec.filled<EntityIdSlot>(id_cap, empty_entity_id_slot()),
         id_mask: id_cap - 1u64,
@@ -499,6 +506,7 @@ priv fn entity_free_node(mut em: EntityMirror, ni: u32) {
 
 priv fn entity_spatial_insert(mut em: EntityMirror, dense_idx: u32, span: EntityCellSpan) {
     if span.oversized != 0u8 {
+        em.ent_heads[dense_idx.to_u64()] = WM_NONE_U32
         if em.oversized_len < em.oversized.len() {
             em.oversized[em.oversized_len] = dense_idx
         } else {
@@ -508,6 +516,7 @@ priv fn entity_spatial_insert(mut em: EntityMirror, dense_idx: u32, span: Entity
         return
     }
     let mask: u64 = em.bucket_mask
+    let ent_head: u32 = WM_NONE_U32
     let cy: i32 = span.cy0
     while cy <= span.cy1 {
         let cz: i32 = span.cz0
@@ -522,19 +531,29 @@ priv fn entity_spatial_insert(mut em: EntityMirror, dense_idx: u32, span: Entity
                     cx: cx,
                     cy: cy,
                     cz: cz,
+                    prev: WM_NONE_U32,
                     next: head,
+                    ent_next: ent_head,
                 })
+                if head != WM_NONE_U32 {
+                    em.nodes[head.to_u64()].prev = ni
+                }
                 em.buckets[bi] = ni
+                ent_head = ni
                 cx += 1i32
             }
             cz += 1i32
         }
         cy += 1i32
     }
+    em.ent_heads[dense_idx.to_u64()] = ent_head
 }
 
+@budget(max_heap_allocs: 0)
 priv fn entity_spatial_remove(mut em: EntityMirror, dense_idx: u32, span: EntityCellSpan) {
+    let du: u64 = dense_idx.to_u64()
     if span.oversized != 0u8 {
+        em.ent_heads[du] = WM_NONE_U32
         let i: u64 = 0u64
         while i < em.oversized_len {
             if em.oversized[i] == dense_idx {
@@ -547,38 +566,25 @@ priv fn entity_spatial_remove(mut em: EntityMirror, dense_idx: u32, span: Entity
         return
     }
     let mask: u64 = em.bucket_mask
-    let cy: i32 = span.cy0
-    while cy <= span.cy1 {
-        let cz: i32 = span.cz0
-        while cz <= span.cz1 {
-            let cx: i32 = span.cx0
-            while cx <= span.cx1 {
-                let bi: u64 = wm_hash4(span.dim, cx, cy, cz) & mask
-                let prev: u32 = WM_NONE_U32
-                let cur: u32 = em.buckets[bi]
-                while cur != WM_NONE_U32 {
-                    let n: SpatialNode = em.nodes[cur.to_u64()]
-                    if n.dense_idx == dense_idx && n.dim == span.dim && n.cx == cx && n.cy == cy && n.cz == cz {
-                        if prev == WM_NONE_U32 {
-                            em.buckets[bi] = n.next
-                        } else {
-                            em.nodes[prev.to_u64()].next = n.next
-                        }
-                        entity_free_node(mut em, cur)
-                        cur = WM_NONE_U32
-                    } else {
-                        prev = cur
-                        cur = n.next
-                    }
-                }
-                cx += 1i32
-            }
-            cz += 1i32
+    let cur: u32 = em.ent_heads[du]
+    em.ent_heads[du] = WM_NONE_U32
+    while cur != WM_NONE_U32 {
+        let n: SpatialNode = em.nodes[cur.to_u64()]
+        if n.prev == WM_NONE_U32 {
+            let bi: u64 = wm_hash4(n.dim, n.cx, n.cy, n.cz) & mask
+            em.buckets[bi] = n.next
+        } else {
+            em.nodes[n.prev.to_u64()].next = n.next
         }
-        cy += 1i32
+        if n.next != WM_NONE_U32 {
+            em.nodes[n.next.to_u64()].prev = n.prev
+        }
+        entity_free_node(mut em, cur)
+        cur = n.ent_next
     }
 }
 
+@budget(max_heap_allocs: 0)
 priv fn entity_spatial_repoint(mut em: EntityMirror, old_dense: u32, new_dense: u32, span: EntityCellSpan) {
     if span.oversized != 0u8 {
         let i: u64 = 0u64
@@ -591,29 +597,12 @@ priv fn entity_spatial_repoint(mut em: EntityMirror, old_dense: u32, new_dense: 
         }
         return
     }
-    let mask: u64 = em.bucket_mask
-    let cy: i32 = span.cy0
-    while cy <= span.cy1 {
-        let cz: i32 = span.cz0
-        while cz <= span.cz1 {
-            let cx: i32 = span.cx0
-            while cx <= span.cx1 {
-                let bi: u64 = wm_hash4(span.dim, cx, cy, cz) & mask
-                let cur: u32 = em.buckets[bi]
-                while cur != WM_NONE_U32 {
-                    let n: SpatialNode = em.nodes[cur.to_u64()]
-                    if n.dense_idx == old_dense && n.dim == span.dim && n.cx == cx && n.cy == cy && n.cz == cz {
-                        em.nodes[cur.to_u64()].dense_idx = new_dense
-                        cur = WM_NONE_U32
-                    } else {
-                        cur = n.next
-                    }
-                }
-                cx += 1i32
-            }
-            cz += 1i32
-        }
-        cy += 1i32
+    // Caller moves `ent_heads[old_dense]` into `ent_heads[new_dense]` before repointing.
+    let cur: u32 = em.ent_heads[new_dense.to_u64()]
+    while cur != WM_NONE_U32 {
+        let cu: u64 = cur.to_u64()
+        em.nodes[cu].dense_idx = new_dense
+        cur = em.nodes[cu].ent_next
     }
 }
 
@@ -625,9 +614,15 @@ priv fn entity_rehash_buckets(mut em: EntityMirror, new_cap: u64) {
     while i < old_cap {
         let cur: u32 = em.buckets[i]
         while cur != WM_NONE_U32 {
-            let n: SpatialNode = em.nodes[cur.to_u64()]
+            let cu: u64 = cur.to_u64()
+            let n: SpatialNode = em.nodes[cu]
             let bi: u64 = wm_hash4(n.dim, n.cx, n.cy, n.cz) & new_mask
-            em.nodes[cur.to_u64()].next = next_buckets[bi]
+            let head: u32 = next_buckets[bi]
+            em.nodes[cu].prev = WM_NONE_U32
+            em.nodes[cu].next = head
+            if head != WM_NONE_U32 {
+                em.nodes[head.to_u64()].prev = cur
+            }
             next_buckets[bi] = cur
             cur = n.next
         }
@@ -674,10 +669,12 @@ pub fn upsert_entity(mut em: EntityMirror, raw_entity: MirroredEntity) -> bool {
         let add: u64 = new_cap - em.entities.len()
         em.entities.reserve(add)
         em.spans.reserve(add)
+        em.ent_heads.reserve(add)
         let k: u64 = 0u64
         while k < add {
             em.entities.push(mirrored_entity_empty())
             em.spans.push(empty_entity_cell_span())
+            em.ent_heads.push(WM_NONE_U32)
             k += 1u64
         }
     }
@@ -694,6 +691,7 @@ pub fn upsert_entity(mut em: EntityMirror, raw_entity: MirroredEntity) -> bool {
     let du: u64 = em.count
     em.entities[du] = entity
     em.spans[du] = new_span
+    em.ent_heads[du] = WM_NONE_U32
     em.count += 1u64
 
     let mask: u64 = em.id_mask
@@ -726,8 +724,11 @@ priv fn entity_remove_dense(mut em: EntityMirror, di: u32) {
         let last_di: u32 = last_u.to_u32()
         let moved: MirroredEntity = em.entities[last_u]
         let moved_span: EntityCellSpan = em.spans[last_u]
+        let moved_head: u32 = em.ent_heads[last_u]
         em.entities[du] = moved
         em.spans[du] = moved_span
+        em.ent_heads[du] = moved_head
+        em.ent_heads[last_u] = WM_NONE_U32
         if entity_id_find(em, moved.entity_id) is .Some(mti) {
             em.id_table[mti].dense_idx = di
         }
@@ -843,6 +844,11 @@ priv fn clear_entities_snapshot(mut em: EntityMirror) {
     while ni < n {
         em.free_nodes[ni] = ni.to_u32()
         ni += 1u64
+    }
+    let hi: u64 = 0u64
+    while hi < em.count {
+        em.ent_heads[hi] = WM_NONE_U32
+        hi += 1u64
     }
     em.free_node_len = n
     em.oversized_len = 0u64
