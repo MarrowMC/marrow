@@ -350,6 +350,75 @@ test "issue_2156_sim_player_attack_strength_is_per_player" {
     }
 }
 
+test "issue_2185_sim_entity_set_aabb_updates_get_and_queries" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    let old_min: Vec3d = Vec3d { x: 5.9f64, y: 160.25f64, z: 9.9f64 }
+    let old_max: Vec3d = Vec3d { x: 6.1f64, y: 160.75f64, z: 10.1f64 }
+    let new_min: Vec3d = Vec3d { x: 7.4f64, y: 160.25f64, z: 9.9f64 }
+    let new_max: Vec3d = Vec3d { x: 7.6f64, y: 160.75f64, z: 10.1f64 }
+    let mov_min: Vec3d = Vec3d { x: 17.4f64, y: 162.25f64, z: 9.9f64 }
+    let mov_max: Vec3d = Vec3d { x: 17.6f64, y: 162.75f64, z: 10.1f64 }
+
+    provide { SimHost(s) } {
+        let id: ai.EntityId = WorldWrite.spawn_entity(0u32, 0i32, Vec3d { x: 6.0f64, y: 160.0f64, z: 10.0f64 }, 0.5f32, 1.0f32, 20.0f32)
+        assert !ai.EntityId.is_null(id)
+        let ids: [ai.EntityId; 4] = [ai.ENTITY_NULL; 4]
+        let infos: [EntityInfo; 4] = [entity_info_empty(); 4]
+
+        // 1. Before override: x = 5.5..6.5, old/new = 1/0.
+        let .Some(i0) = WorldRead.entity_get(id) else { assert false; return }
+        assert i0.bb_min.x == 5.5f64 && i0.bb_max.x == 6.5f64
+        assert i0.bb_min.y == 160.0f64 && i0.bb_max.y == 161.0f64
+        assert i0.bb_min.z == 9.5f64 && i0.bb_max.z == 10.5f64
+        assert WorldRead.entity_query_infos(0i32, old_min, old_max, 0u64, mut ids, mut infos) == 1u32
+        assert WorldRead.entity_query_infos(0i32, new_min, new_max, 0u64, mut ids, mut infos) == 0u32
+        assert WorldRead.entity_query_box(0i32, old_min, old_max, mut ids) == 1u32
+        assert WorldRead.entity_query_box(0i32, new_min, new_max, mut ids) == 0u32
+
+        // 2. Override (1.0, 0.0, -0.5)..(2.0, 1.0, 0.5): x = 7.0..8.0, old/new = 0/1.
+        assert WorldWrite.entity_set_aabb(id.bits, 1.0f64, 0.0f64, -0.5f64, 2.0f64, 1.0f64, 0.5f64)
+        let .Some(i1) = WorldRead.entity_get(id) else { assert false; return }
+        assert i1.bb_min.x == 7.0f64 && i1.bb_max.x == 8.0f64
+        assert i1.bb_min.y == 160.0f64 && i1.bb_max.y == 161.0f64
+        assert i1.bb_min.z == 9.5f64 && i1.bb_max.z == 10.5f64
+        assert WorldRead.entity_query_infos(0i32, old_min, old_max, 0u64, mut ids, mut infos) == 0u32
+        assert WorldRead.entity_query_infos(0i32, new_min, new_max, 0u64, mut ids, mut infos) == 1u32
+        assert infos[0u64].bb_min.x == 7.0f64 && infos[0u64].bb_max.x == 8.0f64
+        assert WorldRead.entity_query_box(0i32, old_min, old_max, mut ids) == 0u32
+        assert WorldRead.entity_query_box(0i32, new_min, new_max, mut ids) == 1u32
+
+        // 3. Relative override moves with entity_set_pose (matching MarrowPlainEntity.makeBoundingBox).
+        assert WorldWrite.entity_set_pose(id, 16.0f64, 162.0f64, 10.0f64, 0.0f32, 0.0f32)
+        let .Some(im) = WorldRead.entity_get(id) else { assert false; return }
+        assert im.bb_min.x == 17.0f64 && im.bb_max.x == 18.0f64
+        assert im.bb_min.y == 162.0f64 && im.bb_max.y == 163.0f64
+        assert WorldRead.entity_query_infos(0i32, new_min, new_max, 0u64, mut ids, mut infos) == 0u32
+        assert WorldRead.entity_query_infos(0i32, mov_min, mov_max, 0u64, mut ids, mut infos) == 1u32
+        assert WorldRead.entity_query_box(0i32, new_min, new_max, mut ids) == 0u32
+        assert WorldRead.entity_query_box(0i32, mov_min, mov_max, mut ids) == 1u32
+
+        // 4. Move back and clear with six zeros: restored to x = 5.5..6.5, old/new = 1/0.
+        assert WorldWrite.entity_set_pose(id, 6.0f64, 160.0f64, 10.0f64, 0.0f32, 0.0f32)
+        assert WorldWrite.entity_set_aabb(id.bits, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+        let .Some(i2) = WorldRead.entity_get(id) else { assert false; return }
+        assert i2.bb_min.x == 5.5f64 && i2.bb_max.x == 6.5f64
+        assert WorldRead.entity_query_infos(0i32, old_min, old_max, 0u64, mut ids, mut infos) == 1u32
+        assert WorldRead.entity_query_infos(0i32, new_min, new_max, 0u64, mut ids, mut infos) == 0u32
+        assert WorldRead.entity_query_box(0i32, old_min, old_max, mut ids) == 1u32
+        assert WorldRead.entity_query_box(0i32, new_min, new_max, mut ids) == 0u32
+
+        // 5. Despawn removes the active override so stale entries never linger.
+        assert WorldWrite.entity_set_aabb(id.bits, 1.0f64, 0.0f64, -0.5f64, 2.0f64, 1.0f64, 0.5f64)
+        assert WorldWrite.entity_despawn(id)
+    }
+    let cleaned: bool = std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        st.entity_combat.entity_aabbs.len() == 0u64
+    })
+    assert cleaned
+}
+
 test "pillar_m_pr3_projectiles_explode_combat_and_effects" {
     assert EFFECT_BREATH_OF_THE_NAUTILUS == 40u16 && EFFECT_FREEZING == 41u16
     assert ED_FLAG_IS_PASSENGER == (1u32 << 13u32)

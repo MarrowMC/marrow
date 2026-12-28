@@ -1892,13 +1892,10 @@ priv fn rtw_entity_query_box(
         let wi: u64 = 0u64
         while i < n && wi < cap {
             if b.sim.entities.alive[i] != 0u8 && b.sim.entities.dim[i] == dim {
-                let hw: f64 = b.sim.entities.half_w[i].to_f64()
-                let ht: f64 = b.sim.entities.height[i].to_f64()
-                let px: f64 = b.sim.entities.px[i]
-                let py: f64 = b.sim.entities.py[i]
-                let pz: f64 = b.sim.entities.pz[i]
-                if px + hw >= lx && px - hw <= hx && py + ht >= ly && py <= hy && pz + hw >= lz && pz - hw <= hz {
-                    out[wi] = marrow.sim_public_entity_id_locked(b.sim, ai.EntityId.from_parts(i.to_u32(), b.sim.entities.gen[i]))
+                let raw_eid: ai.EntityId = ai.EntityId.from_parts(i.to_u32(), b.sim.entities.gen[i])
+                let (bb_min, bb_max) = marrow.sim_entity_world_aabb_locked(b.sim, i, raw_eid.bits)
+                if bb_max.x >= lx && bb_min.x <= hx && bb_max.y >= ly && bb_min.y <= hy && bb_max.z >= lz && bb_min.z <= hz {
+                    out[wi] = marrow.sim_public_entity_id_locked(b.sim, raw_eid)
                     wi += 1u64
                 }
             }

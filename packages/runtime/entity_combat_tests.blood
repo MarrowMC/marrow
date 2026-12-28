@@ -1,5 +1,46 @@
 namespace runtime
 
+test "issue_2185_runtime_sim_entity_set_aabb_updates_queries_and_despawn" {
+    provide { sys.SysC, RtC } {
+        let b: HostBridge = HostBridge.new()
+        b.is_headless_sim = true
+        let bh: u64 = rt_slot_new<HostBridge>(move b)
+        defer {
+            let _d: bool = rt_slot_try_drop<HostBridge>(bh)
+        }
+
+        let old_min: marrow.Vec3d = marrow.Vec3d { x: 5.9f64, y: 160.25f64, z: 9.9f64 }
+        let old_max: marrow.Vec3d = marrow.Vec3d { x: 6.1f64, y: 160.75f64, z: 10.1f64 }
+        let new_min: marrow.Vec3d = marrow.Vec3d { x: 7.4f64, y: 160.25f64, z: 9.9f64 }
+        let new_max: marrow.Vec3d = marrow.Vec3d { x: 7.6f64, y: 160.75f64, z: 10.1f64 }
+
+        provide { RuntimeWorldRead(bh), RuntimeWorldWrite(bh) } {
+            let id: ai.EntityId = marrow.WorldWrite.spawn_entity(0u32, 0i32, marrow.Vec3d { x: 6.0f64, y: 160.0f64, z: 10.0f64 }, 0.5f32, 1.0f32, 20.0f32)
+            assert !ai.EntityId.is_null(id)
+            let ids: [ai.EntityId; 4] = [ai.ENTITY_NULL; 4]
+            let infos: [marrow.EntityInfo; 4] = [marrow.entity_info_empty(); 4]
+
+            assert marrow.WorldWrite.entity_set_aabb(id.bits, 1.0f64, 0.0f64, -0.5f64, 2.0f64, 1.0f64, 0.5f64)
+            let .Some(i1) = marrow.WorldRead.entity_get(id) else { assert false; return }
+            assert i1.bb_min.x == 7.0f64 && i1.bb_max.x == 8.0f64
+            assert marrow.WorldRead.entity_query_box(0i32, old_min, old_max, mut ids) == 0u32
+            assert marrow.WorldRead.entity_query_box(0i32, new_min, new_max, mut ids) == 1u32
+            assert marrow.WorldRead.entity_query_infos(0i32, old_min, old_max, 0u64, mut ids, mut infos) == 0u32
+            assert marrow.WorldRead.entity_query_infos(0i32, new_min, new_max, 0u64, mut ids, mut infos) == 1u32
+
+            assert marrow.WorldWrite.entity_set_aabb(id.bits, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+            assert marrow.WorldRead.entity_query_box(0i32, old_min, old_max, mut ids) == 1u32
+            assert marrow.WorldRead.entity_query_box(0i32, new_min, new_max, mut ids) == 0u32
+
+            assert marrow.WorldWrite.entity_set_aabb(id.bits, 1.0f64, 0.0f64, -0.5f64, 2.0f64, 1.0f64, 0.5f64)
+            assert marrow.WorldWrite.entity_despawn(id)
+        }
+        let b_chk: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert b_chk.sim.entity_combat.entity_aabbs.len() == 0u64
+        rt_slot_put<HostBridge>(bh, move b_chk)
+    }
+}
+
 test "entity_combat_pr1_effect_removal_loot_actors_cmds_and_caps" {
     provide { sys.SysC, RtC } {
         let in_addr: u64 = RtC.mrt_alloc_zero(1024u64)

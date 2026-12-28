@@ -404,13 +404,9 @@ priv fn sim_stage_entities_in_box(
     let found: u64 = 0u64
     while i < n && found < cap {
         if st.entities.alive[i] != 0u8 && st.entities.dim[i] == dim {
-            let hw: f64 = st.entities.half_w[i].to_f64()
-            let ht: f64 = st.entities.height[i].to_f64()
-            let px: f64 = st.entities.px[i]
-            let py: f64 = st.entities.py[i]
-            let pz: f64 = st.entities.pz[i]
-            if px + hw >= lx && px - hw <= hx && py + ht >= ly && py <= hy && pz + hw >= lz && pz - hw <= hz {
-                let raw_eid: ai.EntityId = ai.EntityId.from_parts(i.to_u32(), st.entities.gen[i])
+            let raw_eid: ai.EntityId = ai.EntityId.from_parts(i.to_u32(), st.entities.gen[i])
+            let (bb_min, bb_max) = sim_entity_world_aabb_locked(st, i, raw_eid.bits)
+            if bb_max.x >= lx && bb_min.x <= hx && bb_max.y >= ly && bb_min.y <= hy && bb_max.z >= lz && bb_min.z <= hz {
                 let eid: ai.EntityId = sim_public_entity_id_locked(st, raw_eid)
                 if !spilled && small_len < SIM_STACK_ENTITIES {
                     small[small_len] = eid
@@ -7094,6 +7090,7 @@ pub fn sim_remove_entity_extras_locked(mut st: SimState, entity: ai.EntityId) {
             sim_minecart_max_speed_remove_entity_locked(mut st.block_policy, resolved.bits)
             sim_entity_effect_immunity_remove_entity_locked(mut st.block_policy, resolved.bits)
             sim_entity_freeze_remove_entity_locked(mut st.block_policy, resolved.bits)
+            sim_entity_aabb_remove_locked(mut st, resolved.bits)
         }
     }
 }
@@ -7464,10 +7461,10 @@ pub fn sim_entity_get_locked(st: SimState, entity: ai.EntityId) -> Option<Entity
     }
     let i: u64 = idx.to_u64()
     let hash_key: u64 = (content.TBL_ENTITY.to_u8().to_u64() << 32u64) | st.entities.def_id[i].to_u64()
-    let hw: f64 = st.entities.half_w[i].to_f64()
     let x: f64 = st.entities.px[i]
     let y: f64 = st.entities.py[i]
     let z: f64 = st.entities.pz[i]
+    let (bb_min, bb_max) = sim_entity_world_aabb_locked(st, i, resolved.bits)
     let yaw: f32 = st.entities.yaw[i]
     let pitch: f32 = st.entities.pitch[i]
     let is_player: bool = sim_ei_is_player(st, resolved)
@@ -7494,8 +7491,8 @@ pub fn sim_entity_get_locked(st: SimState, entity: ai.EntityId) -> Option<Entity
         flags: flags
         pos: Vec3d { x: x, y: y, z: z }
         vel: Vec3d { x: st.entities.vx[i].to_f64(), y: st.entities.vy[i].to_f64(), z: st.entities.vz[i].to_f64() }
-        bb_min: Vec3d { x: x - hw, y: y, z: z - hw }
-        bb_max: Vec3d { x: x + hw, y: y + st.entities.height[i].to_f64(), z: z + hw }
+        bb_min: bb_min
+        bb_max: bb_max
         yaw: yaw
         pitch: pitch
         health: st.entities.hp[i]
@@ -7530,16 +7527,12 @@ priv fn sim_entity_query_infos_page_locked(
     let total: u64 = 0u64
     while i < n {
         if st.entities.alive[i] != 0u8 && st.entities.dim[i] == dim {
-            let hw: f64 = st.entities.half_w[i].to_f64()
-            let ht: f64 = st.entities.height[i].to_f64()
-            let px: f64 = st.entities.px[i]
-            let py: f64 = st.entities.py[i]
-            let pz: f64 = st.entities.pz[i]
-            if px + hw >= min_p.x && px - hw <= max_p.x
-                && py + ht >= min_p.y && py <= max_p.y
-                && pz + hw >= min_p.z && pz - hw <= max_p.z
+            let raw_eid: ai.EntityId = ai.EntityId.from_parts(i.to_u32(), st.entities.gen[i])
+            let (bb_min, bb_max) = sim_entity_world_aabb_locked(st, i, raw_eid.bits)
+            if bb_max.x >= min_p.x && bb_min.x <= max_p.x
+                && bb_max.y >= min_p.y && bb_min.y <= max_p.y
+                && bb_max.z >= min_p.z && bb_min.z <= max_p.z
             {
-                let raw_eid: ai.EntityId = ai.EntityId.from_parts(i.to_u32(), st.entities.gen[i])
                 if sim_entity_get_locked(st, raw_eid) is .Some(info) {
                     if type_hash == 0u64 || info.type_hash == type_hash {
                         if written < cap {
