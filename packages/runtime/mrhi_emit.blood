@@ -1029,6 +1029,21 @@ priv fn mrhi_lerp_rgba(a: u32, b: u32, t: f32) -> u32 {
     out
 }
 
+/// Scales little-endian `RGBA8` RGB channels by `1.0 + glow` (clamped to `0..=255`, alpha preserved).
+/// Zero, negative, and non-finite `glow` values return `rgba` unchanged.
+@budget(max_heap_allocs: 0)
+priv fn mrhi_boost_beam_rgba(rgba: u32, glow: f32) -> u32 {
+    if !std.f32.is_finite(glow) || glow <= 0.0f32 {
+        return rgba
+    }
+    let g: f32 = if glow > 255.0f32 { 255.0f32 } else { glow }
+    let scale: f32 = 1.0f32 + g
+    let r: u32 = mrhi_clamp_u8(((rgba & 0xFFu32).to_f32() * scale) / 255.0f32)
+    let gr: u32 = mrhi_clamp_u8((((rgba >> 8u32) & 0xFFu32).to_f32() * scale) / 255.0f32)
+    let b: u32 = mrhi_clamp_u8((((rgba >> 16u32) & 0xFFu32).to_f32() * scale) / 255.0f32)
+    r | (gr << 8u32) | (b << 16u32) | (rgba & 0xFF00_0000u32)
+}
+
 priv fn mrhi_put_beam_quad(mut vv: Vec<u8>, mut iv: Vec<u32>, p0: math.V3, p1: math.V3, off0: math.V3, off1: math.V3, c0: u32, c1: u32) {
     let bv: u32 = (vv.len() / 24u64).to_u32()
     let a0: math.V3 = math.v3_sub(p0, off0); let a1: math.V3 = math.v3_add(p0, off0)
@@ -1183,13 +1198,18 @@ priv fn mrhi_append_beams(calls: [marrow.BeamDrawCall], fbh: i32, fov_deg: f32, 
         if n > 0u64 {
             let vv: Vec<u8> = Vec.with_capacity<u8>(n * 96u64)
             let iv: Vec<u32> = Vec.with_capacity<u32>(n * 6u64)
+            let vv_add: bool = calls[ci].additive
             let xv: Vec<u8> = Vec.new<u8>()
             let xi: Vec<u32> = Vec.new<u32>()
             let hv: Vec<u8> = Vec.new<u8>()
             let hi: Vec<u32> = Vec.new<u32>()
+            let hv_add: bool = calls[ci].additive
             let si: u64 = 0u64
             while si < n {
                 let sg: marrow.BeamSegment = calls[ci].segments[si]
+                let flags: u16 = sg.uv_flags[0u64]
+                let no_depth: bool = (flags & marrow.BEAM_NO_DEPTH) != 0u16
+                let seg_add: bool = calls[ci].additive || (flags & marrow.BEAM_ADDITIVE_HDR) != 0u16
                 let p0: math.V3 = math.v3(sg.rel_start[0u64], sg.rel_start[1u64], sg.rel_start[2u64])
                 let p1: math.V3 = math.v3(sg.rel_end[0u64], sg.rel_end[1u64], sg.rel_end[2u64])
                 let dir: math.V3 = math.v3_sub(p1, p0)
@@ -1197,7 +1217,26 @@ priv fn mrhi_append_beams(calls: [marrow.BeamDrawCall], fbh: i32, fov_deg: f32, 
                 let sr: math.V3 = math.v3_cross(dir, mid)
                 let side: math.V3 = if math.v3_len(sr) > 1.0e-5f32 { math.v3_norm(sr) } else { math.v3(0.0f32, 1.0f32, 0.0f32) }
                 // A line without a depth test is never hidden, so it gets no dashes.
-                let dash: bool = (sg.uv_flags[0u64] & (marrow.BEAM_XRAY_DASH | marrow.BEAM_NO_DEPTH)) == marrow.BEAM_XRAY_DASH
+                let dash: bool = (flags & (marrow.BEAM_XRAY_DASH | marrow.BEAM_NO_DEPTH)) == marrow.BEAM_XRAY_DASH
+                // Split consecutive depth-tested runs by effective additive flag to preserve submission order.
+                if !no_depth {
+                    if !vv.is_empty() && seg_add != vv_add {
+                        let mat: u32 = if vv_add { marrow.GPU_MAT_VFX_ADDITIVE } else { marrow.GPU_MAT_VFX_ALPHA }
+                        let _ok: bool = marrow.SimGpuVfxState.push_vfx(mut vfx, mat, 0u32, vv.view_of(), iv.view_of())
+                        vv.clear()
+                        iv.clear()
+                    }
+                    vv_add = seg_add
+                }
+                if dash {
+                    if !hv.is_empty() && seg_add != hv_add {
+                        let hm: u64 = if hv_add { rhi.MRHI_HANDLE_PIPE_VFX_DASH_ADDITIVE } else { rhi.MRHI_HANDLE_PIPE_VFX_DASH_ALPHA }
+                        let fv: Vec<u8> = std.mem.replace<Vec<u8>>(mut hv, Vec.new<u8>())
+                        let fi: Vec<u32> = std.mem.replace<Vec<u32>>(mut hi, Vec.new<u32>())
+                        hidden.push(marrow.SimVfxDraw { material_id: hm.to_u32(), tex_id: 0u32, verts_24b: move fv, indices: move fi })
+                    }
+                    hv_add = seg_add
+                }
                 let from: u64 = vv.len()
                 if (sg.uv_flags[0u64] & marrow.BEAM_PIXEL_WIDTH) != 0u16 {
                     // Widen parallel to the screen, so both edges of the line keep the depth of its middle.
@@ -1227,8 +1266,11 @@ priv fn mrhi_append_beams(calls: [marrow.BeamDrawCall], fbh: i32, fov_deg: f32, 
                 } else {
                     let hw: f32 = if sg.width > 0.002f32 { sg.width * 0.5f32 } else { 0.015f32 }
                     let off: math.V3 = math.v3_scale(side, hw)
-                    if (sg.uv_flags[0u64] & marrow.BEAM_NO_DEPTH) != 0u16 {
-                        mrhi_put_beam_quad(mut xv, mut xi, p0, p1, off, off, sg.rgba_start, sg.rgba_end)
+                    let use_glow: bool = (flags & marrow.BEAM_XRAY_DASH) == 0u16
+                    let c0: u32 = if use_glow { mrhi_boost_beam_rgba(sg.rgba_start, sg.glow_or_dash) } else { sg.rgba_start }
+                    let c1: u32 = if use_glow { mrhi_boost_beam_rgba(sg.rgba_end, sg.glow_or_dash) } else { sg.rgba_end }
+                    if no_depth {
+                        mrhi_put_beam_quad(mut xv, mut xi, p0, p1, off, off, c0, c1)
                     } else if dash {
                         // Without the pull, half of a line on the edge of a block counts as hidden and gets dashes.
                         let depth: f32 = std.f32.max(std.f32.max(math.v3_dot(p0, look), math.v3_dot(p1, look)), MRHI_NEAR_PLANE)
@@ -1237,17 +1279,17 @@ priv fn mrhi_append_beams(calls: [marrow.BeamDrawCall], fbh: i32, fov_deg: f32, 
                         mrhi_put_beam_quad(mut vv, mut iv, math.v3_scale(p0, pull), math.v3_scale(p1, pull), near, near, sg.rgba_start, sg.rgba_end)
                         mrhi_put_hidden_beam(mut hv, mut hi, vv.view_of(), from, std.f32.max(sg.glow_or_dash, 12.0f32 * hw), 0.0f32, look)
                     } else {
-                        mrhi_put_beam_quad(mut vv, mut iv, p0, p1, off, off, sg.rgba_start, sg.rgba_end)
+                        mrhi_put_beam_quad(mut vv, mut iv, p0, p1, off, off, c0, c1)
                     }
                 }
                 si += 1u64
             }
             if !hv.is_empty() {
-                let hm: u64 = if calls[ci].additive { rhi.MRHI_HANDLE_PIPE_VFX_DASH_ADDITIVE } else { rhi.MRHI_HANDLE_PIPE_VFX_DASH_ALPHA }
+                let hm: u64 = if hv_add { rhi.MRHI_HANDLE_PIPE_VFX_DASH_ADDITIVE } else { rhi.MRHI_HANDLE_PIPE_VFX_DASH_ALPHA }
                 hidden.push(marrow.SimVfxDraw { material_id: hm.to_u32(), tex_id: 0u32, verts_24b: move hv, indices: move hi })
             }
             if !vv.is_empty() {
-                let mat: u32 = if calls[ci].additive { marrow.GPU_MAT_VFX_ADDITIVE } else { marrow.GPU_MAT_VFX_ALPHA }
+                let mat: u32 = if vv_add { marrow.GPU_MAT_VFX_ADDITIVE } else { marrow.GPU_MAT_VFX_ALPHA }
                 let _ok: bool = marrow.SimGpuVfxState.push_vfx(mut vfx, mat, 0u32, vv.view_of(), iv.view_of())
             }
             if !xv.is_empty() {

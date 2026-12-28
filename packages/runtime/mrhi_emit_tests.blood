@@ -4699,3 +4699,107 @@ test "issue_2056_mrhi_screenshot_record_encodes_stage" {
     assert encode_mrhi_screenshot_rec(mut rec, 11u32, 0i32, 0i32, 1i32, 1i32, agent.SHOT_STAGE_FINAL)
     assert wire.get_u32_le(rec, 24u64) == 0u32
 }
+
+priv fn mrhi_test_2025_seg(y: f32, glow: f32, flags: u16, c: u32) -> marrow.BeamSegment {
+    marrow.BeamSegment {
+        rel_start: [-1.0f32, y, 5.0f32],
+        width: 0.25f32,
+        rel_end: [1.0f32, y, 5.0f32],
+        glow_or_dash: glow,
+        rgba_start: c,
+        rgba_end: c,
+        uv_flags: [flags, 0u16, 0u16, 0u16],
+    }
+}
+
+priv fn mrhi_test_2025_mid_y(vb: [u8], q: u64) -> f32 {
+    let y0: f32 = std.f32.from_bits(wire.get_u32_le(vb, q * 96u64 + 4u64))
+    let y1: f32 = std.f32.from_bits(wire.get_u32_le(vb, q * 96u64 + 28u64))
+    (y0 + y1) * 0.5f32
+}
+
+test "issue_2025_mrhi_append_beams_splits_additive_runs_and_applies_glow" {
+    let look: math.V3 = math.v3(0.0f32, 0.0f32, 1.0f32)
+    // 0x604028C0 -> LE RGBA [96, 64, 40, 192]
+    let c: u32 = marrow.pack_rgba_le(0x604028C0u32)
+
+    // 1. Mixed additive/non-additive batch with call-wide additive=false splits consecutive runs in order.
+    let s0: marrow.BeamSegment = mrhi_test_2025_seg(1.0f32, 0.0f32, marrow.BEAM_WORLD_WIDTH, c)
+    let s1: marrow.BeamSegment = mrhi_test_2025_seg(2.0f32, 0.0f32, marrow.BEAM_ADDITIVE_HDR, c)
+    let s2: marrow.BeamSegment = mrhi_test_2025_seg(3.0f32, 0.0f32, marrow.BEAM_ADDITIVE_HDR, c)
+    let s3: marrow.BeamSegment = mrhi_test_2025_seg(4.0f32, 0.0f32, marrow.BEAM_WORLD_WIDTH, c)
+    let vfx: marrow.SimGpuVfxState = marrow.SimGpuVfxState.new()
+    let extra: u64 = 0u64
+    let hidden: Vec<marrow.SimVfxDraw> = Vec.new<marrow.SimVfxDraw>()
+    mrhi_append_beams([marrow.BeamDrawCall { segments: [s0, s1, s2, s3], additive: false }], 720i32, 70.0f32, look, mut extra, mut hidden, mut vfx)
+    assert vfx.vfx_draws.len() == 3u64
+    assert hidden.len() == 0u64
+    assert vfx.vfx_draws[0u64].material_id == marrow.GPU_MAT_VFX_ALPHA
+    assert vfx.vfx_draws[0u64].verts_24b.len() == 96u64
+    assert vfx.vfx_draws[0u64].indices.len() == 6u64
+    assert vfx.vfx_draws[1u64].material_id == marrow.GPU_MAT_VFX_ADDITIVE
+    assert vfx.vfx_draws[1u64].verts_24b.len() == 192u64
+    assert vfx.vfx_draws[1u64].indices.len() == 12u64
+    assert vfx.vfx_draws[2u64].material_id == marrow.GPU_MAT_VFX_ALPHA
+    assert vfx.vfx_draws[2u64].verts_24b.len() == 96u64
+    assert vfx.vfx_draws[2u64].indices.len() == 6u64
+    // Verify submission order by quad midpoint Y (1, then 2 & 3, then 4).
+    assert std.f32.abs(mrhi_test_2025_mid_y(vfx.vfx_draws[0u64].verts_24b.view_of(), 0u64) - 1.0f32) < 0.001f32
+    assert std.f32.abs(mrhi_test_2025_mid_y(vfx.vfx_draws[1u64].verts_24b.view_of(), 0u64) - 2.0f32) < 0.001f32
+    assert std.f32.abs(mrhi_test_2025_mid_y(vfx.vfx_draws[1u64].verts_24b.view_of(), 1u64) - 3.0f32) < 0.001f32
+    assert std.f32.abs(mrhi_test_2025_mid_y(vfx.vfx_draws[2u64].verts_24b.view_of(), 0u64) - 4.0f32) < 0.001f32
+
+    // 2. Call-wide additive=true keeps all segments in a single additive run.
+    let vfx_all: marrow.SimGpuVfxState = marrow.SimGpuVfxState.new()
+    mrhi_append_beams([marrow.BeamDrawCall { segments: [s0, s1], additive: true }], 720i32, 70.0f32, look, mut extra, mut hidden, mut vfx_all)
+    assert vfx_all.vfx_draws.len() == 1u64
+    assert vfx_all.vfx_draws[0u64].material_id == marrow.GPU_MAT_VFX_ADDITIVE
+
+    // 3. glow_or_dash on ordinary non-dashed world-width beams: 0, 1, 6, -2, NaN, +Inf, huge finite.
+    let nan_f: f32 = std.f32.from_bits(0x7FC0_0000u32)
+    let inf_f: f32 = std.f32.from_bits(0x7F80_0000u32)
+    let g_segs: Vec<marrow.BeamSegment> = [
+        mrhi_test_2025_seg(0.0f32, 0.0f32, marrow.BEAM_WORLD_WIDTH, c),
+        mrhi_test_2025_seg(0.0f32, 1.0f32, marrow.BEAM_WORLD_WIDTH, c),
+        mrhi_test_2025_seg(0.0f32, 6.0f32, marrow.BEAM_WORLD_WIDTH, c),
+        mrhi_test_2025_seg(0.0f32, -2.0f32, marrow.BEAM_WORLD_WIDTH, c),
+        mrhi_test_2025_seg(0.0f32, nan_f, marrow.BEAM_WORLD_WIDTH, c),
+        mrhi_test_2025_seg(0.0f32, inf_f, marrow.BEAM_WORLD_WIDTH, c),
+        mrhi_test_2025_seg(0.0f32, 1.0e38f32, marrow.BEAM_WORLD_WIDTH, c),
+    ]
+    let vfx_g: marrow.SimGpuVfxState = marrow.SimGpuVfxState.new()
+    mrhi_append_beams([marrow.BeamDrawCall { segments: g_segs, additive: true }], 720i32, 70.0f32, look, mut extra, mut hidden, mut vfx_g)
+    assert vfx_g.vfx_draws.len() == 1u64
+    let gv: [u8] = vfx_g.vfx_draws[0u64].verts_24b.view_of()
+    assert wire.get_u32_le(gv, 0u64 * 96u64 + 20u64) == c                                  // 0.0 -> (96, 64, 40, 192)
+    assert wire.get_u32_le(gv, 1u64 * 96u64 + 20u64) == marrow.pack_rgba_le(0xC08050C0u32) // 1.0 -> *2 = (192, 128, 80, 192)
+    assert wire.get_u32_le(gv, 2u64 * 96u64 + 20u64) == marrow.pack_rgba_le(0xFFFFFFC0u32) // 6.0 -> *7 clamped
+    assert wire.get_u32_le(gv, 3u64 * 96u64 + 20u64) == c                                  // -2.0 -> neutral
+    assert wire.get_u32_le(gv, 4u64 * 96u64 + 20u64) == c                                  // NaN -> neutral
+    assert wire.get_u32_le(gv, 5u64 * 96u64 + 20u64) == c                                  // +Inf -> neutral
+    assert wire.get_u32_le(gv, 6u64 * 96u64 + 20u64) == marrow.pack_rgba_le(0xFFFFFFC0u32) // huge finite -> clamped
+
+    // 4. Dashed (BEAM_XRAY_DASH) and pixel-width segments do not treat glow_or_dash as RGB glow;
+    //    hidden dashed runs also split by effective additive flag; BEAM_NO_DEPTH stays on VFX_XRAY.
+    let d_alpha: marrow.BeamSegment = mrhi_test_2025_seg(0.0f32, 4.0f32, marrow.BEAM_XRAY_DASH, c)
+    let d_add: marrow.BeamSegment = mrhi_test_2025_seg(1.0f32, 4.0f32, marrow.BEAM_XRAY_DASH | marrow.BEAM_ADDITIVE_HDR, c)
+    let px_seg: marrow.BeamSegment = mrhi_test_2025_seg(2.0f32, 4.0f32, marrow.BEAM_PIXEL_WIDTH, c)
+    let nd_seg: marrow.BeamSegment = mrhi_test_2025_seg(3.0f32, 4.0f32, marrow.BEAM_NO_DEPTH | marrow.BEAM_XRAY_DASH, c)
+    let vfx_d: marrow.SimGpuVfxState = marrow.SimGpuVfxState.new()
+    let hid_d: Vec<marrow.SimVfxDraw> = Vec.new<marrow.SimVfxDraw>()
+    mrhi_append_beams([marrow.BeamDrawCall { segments: [d_alpha, d_add, px_seg, nd_seg], additive: false }], 720i32, 70.0f32, look, mut extra, mut hid_d, mut vfx_d)
+    assert hid_d.len() == 2u64
+    assert hid_d[0u64].material_id.to_u64() == rhi.MRHI_HANDLE_PIPE_VFX_DASH_ALPHA
+    assert hid_d[1u64].material_id.to_u64() == rhi.MRHI_HANDLE_PIPE_VFX_DASH_ADDITIVE
+    assert wire.get_u32_le(hid_d[0u64].verts_24b.view_of(), 20u64) == c
+    assert wire.get_u32_le(hid_d[1u64].verts_24b.view_of(), 20u64) == c
+    assert vfx_d.vfx_draws.len() == 4u64
+    assert vfx_d.vfx_draws[0u64].material_id == marrow.GPU_MAT_VFX_ALPHA
+    assert vfx_d.vfx_draws[1u64].material_id == marrow.GPU_MAT_VFX_ADDITIVE
+    assert vfx_d.vfx_draws[2u64].material_id == marrow.GPU_MAT_VFX_ALPHA
+    assert vfx_d.vfx_draws[3u64].material_id == marrow.GPU_MAT_VFX_XRAY
+    assert wire.get_u32_le(vfx_d.vfx_draws[0u64].verts_24b.view_of(), 20u64) == c
+    assert wire.get_u32_le(vfx_d.vfx_draws[1u64].verts_24b.view_of(), 20u64) == c
+    assert wire.get_u32_le(vfx_d.vfx_draws[2u64].verts_24b.view_of(), 20u64) == c
+    assert wire.get_u32_le(vfx_d.vfx_draws[3u64].verts_24b.view_of(), 20u64) == c
+}

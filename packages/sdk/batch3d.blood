@@ -78,7 +78,9 @@ pub const BEAM_PIXEL_WIDTH: u16 = 1u16 << 0u16
 /// segment solid, also through walls, and wins if both are set.
 pub const BEAM_XRAY_DASH: u16 = 1u16 << 1u16
 
-/// `BeamSegment.uv_flags[0]` flag selecting additive HDR beam blending.
+/// `BeamSegment.uv_flags[0]` flag selecting additive beam blending for this segment, even when
+/// the call-wide `additive` argument is `false` (mixed batches split into consecutive runs in
+/// submission order; `BEAM_NO_DEPTH` segments still use the x-ray pipeline).
 pub const BEAM_ADDITIVE_HDR: u16 = 1u16 << 2u16
 
 /// `BeamSegment.uv_flags[0]` flag disabling depth testing so lines and beams draw through walls.
