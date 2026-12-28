@@ -845,12 +845,266 @@ public final class TerrainSwOccluderTest {
         check(Mc264Atmosphere.mapFogType(net.minecraft.world.level.material.FogType.ATMOSPHERIC) == 4, "i360: ATMOSPHERIC=4");
         System.out.println("[TerrainSwOccluderTest] issue 360 atmosphere, fog, seam mask & shader guards PASS");
     }
+    private static void testIssue2059EntityDdaContract() {
+        // 1. Bytecode zero-allocation audit on EntityCullBridge DDA sampling methods (runs on 18-JAR CP).
+        try (var is = TerrainSwOccluderTest.class.getClassLoader()
+                .getResourceAsStream("com/marrow/mc264/EntityCullBridge.class")) {
+            check(is != null, "i2059: EntityCullBridge.class readable");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            var audited = java.util.Set.of(
+                "isAabbVisibleDda", "isFaceXVisibleDda", "isFaceYVisibleDda", "isFaceZVisibleDda",
+                "ddaAxisSamples", "ddaFaceSampleCount");
+            int found = 0;
+            for (var mm : cm.methods()) {
+                String mn = mm.methodName().stringValue();
+                if (!audited.contains(mn) || mm.code().isEmpty()) continue;
+                found++;
+                for (var ce : mm.code().get()) {
+                    boolean alloc = ce instanceof java.lang.classfile.instruction.NewObjectInstruction
+                        || ce instanceof java.lang.classfile.instruction.NewPrimitiveArrayInstruction
+                        || ce instanceof java.lang.classfile.instruction.NewReferenceArrayInstruction
+                        || ce instanceof java.lang.classfile.instruction.NewMultiArrayInstruction;
+                    check(!alloc, "i2059: zero allocation in EntityCullBridge." + mn);
+                }
+            }
+            check(found >= 7, "i2059: audited all DDA sampling methods, got " + found);
+        } catch (java.io.IOException ex) {
+            throw new AssertionError("i2059: failed reading EntityCullBridge.class", ex);
+        }
+
+        // 2. Sample-count math (4x4x4 ghast inflated by 0.15 -> 4.3^3, 6 samples/axis -> 36/72/108).
+        check(EntityCullBridge.DDA_SAMPLE_STEP > 0.0 && EntityCullBridge.DDA_SAMPLE_STEP < 1.0,
+            "i2059: sample step strictly under 1 block");
+        check(EntityCullBridge.ddaFaceSampleCount(8.5, 65.62, 0.5, 6.35, 63.85, 18.35, 10.65, 68.15, 22.65) == 36L,
+            "i2059: ghast 1-face count == 36");
+        check(EntityCullBridge.ddaFaceSampleCount(0.5, 65.62, 0.5, 6.35, 63.85, 18.35, 10.65, 68.15, 22.65) == 72L,
+            "i2059: ghast 2-face count == 72");
+        check(EntityCullBridge.ddaFaceSampleCount(0.5, 50.0, 0.5, 6.35, 63.85, 18.35, 10.65, 68.15, 22.65) == 108L,
+            "i2059: ghast 3-face count == 108");
+        check(EntityCullBridge.ddaFaceSampleCount(8.5, 66.0, 20.5, 6.35, 63.85, 18.35, 10.65, 68.15, 22.65) == 0L,
+            "i2059: camera inside box count == 0");
+        check(EntityCullBridge.ddaFaceSampleCount(8.5, 66.0, 0.5, 4.35, 61.85, 18.35, 12.65, 70.15, 26.65)
+                > EntityCullBridge.MAX_DDA_FACE_SAMPLES,
+            "i2059: 8x8x8 exceeds MAX_DDA_FACE_SAMPLES");
+
+        // 3. Huge / non-finite / camera-inside AABBs fail open with 0 rays cast (even with null chunks).
+        long r0 = EntityCullBridge.ddaRaysCast();
+        var box8 = new net.minecraft.world.phys.AABB(4.5, 62.0, 18.5, 12.5, 70.0, 26.5);
+        check(EntityCullBridge.isAabbVisibleDda(null, -4, 24, 8.5, 66.0, 0.5, box8, 8.0, 8.0, 8.0),
+            "i2059: 8x8x8 fails open");
+        var box16 = new net.minecraft.world.phys.AABB(0.0, 60.0, 18.0, 16.0, 76.0, 34.0);
+        check(EntityCullBridge.isAabbVisibleDda(null, -4, 24, 8.5, 66.0, 0.5, box16, 16.0, 16.0, 16.0),
+            "i2059: 16x16x16 fails open");
+        check(EntityCullBridge.isAabbVisibleDda(null, -4, 24, 8.5, 66.0, 0.5, box8, Double.NaN, 4.0, 4.0),
+            "i2059: NaN extent fails open");
+        var ghast = new net.minecraft.world.phys.AABB(6.5, 64.0, 18.5, 10.5, 68.0, 22.5);
+        check(EntityCullBridge.isAabbVisibleDda(null, -4, 24, 8.5, 66.0, 20.5, ghast, 4.0, 4.0, 4.0),
+            "i2059: camera inside AABB fails open");
+        check(EntityCullBridge.ddaRaysCast() == r0, "i2059: fail-open cases cast 0 rays");
+
+        // 4. Full-runtime CP voxel-DDA checks with real Blocks.POLISHED_DEEPSLATE / Blocks.AIR.
+        boolean hasRuntime = false;
+        try {
+            Class.forName("org.slf4j.LoggerFactory");
+            Class.forName("com.mojang.logging.LogUtils");
+            hasRuntime = true;
+        } catch (ClassNotFoundException ignored) {
+            hasRuntime = false;
+        }
+        if (hasRuntime) {
+            try {
+                EntityDdaBootstrapChecks.run();
+            } catch (Exception ex) {
+                throw new AssertionError("i2059: bootstrap DDA checks failed", ex);
+            }
+        }
+    }
+
+    private static final class EntityDdaBootstrapChecks {
+        private static final class StubSection extends net.minecraft.world.level.chunk.LevelChunkSection {
+            boolean[] solid;
+            int solidCount;
+            net.minecraft.world.level.block.state.BlockState solidState;
+            net.minecraft.world.level.block.state.BlockState airState;
+
+            StubSection() {
+                super(null, null);
+            }
+
+            void set(int lx, int ly, int lz, boolean isSolid) {
+                int idx = (ly << 8) | (lz << 4) | lx;
+                if (solid[idx] != isSolid) {
+                    solid[idx] = isSolid;
+                    solidCount += isSolid ? 1 : -1;
+                }
+            }
+
+            @Override
+            public boolean hasOnlyAir() {
+                return solidCount == 0;
+            }
+
+            @Override
+            public net.minecraft.world.level.block.state.BlockState getBlockState(int lx, int ly, int lz) {
+                return solid[(ly << 8) | (lz << 4) | lx] ? solidState : airState;
+            }
+        }
+
+        private static final class StubChunk extends net.minecraft.world.level.chunk.LevelChunk {
+            net.minecraft.world.level.chunk.LevelChunkSection[] secs;
+
+            StubChunk() {
+                super(null, null);
+            }
+
+            @Override
+            public boolean isEmpty() {
+                return false;
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.LevelChunkSection[] getSections() {
+                return secs;
+            }
+        }
+
+        private static final class StubClientChunkCache extends net.minecraft.client.multiplayer.ClientChunkCache {
+            java.util.Map<Long, StubChunk> map;
+
+            StubClientChunkCache() {
+                super(null, 4);
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.LevelChunk getChunk(
+                int cx, int cz, net.minecraft.world.level.chunk.status.ChunkStatus status, boolean load
+            ) {
+                return map.get(Long.valueOf((((long) cx) << 32) | (cz & 0xFFFF_FFFFL)));
+            }
+        }
+
+        private static void setBlock(
+            StubClientChunkCache cache, int minSy, int x, int y, int z, boolean isSolid
+        ) {
+            long key = (((long) (x >> 4)) << 32) | ((z >> 4) & 0xFFFF_FFFFL);
+            StubChunk ch = cache.map.get(Long.valueOf(key));
+            StubSection sec = (StubSection) ch.secs[(y >> 4) - minSy];
+            sec.set(x & 15, y & 15, z & 15, isSolid);
+        }
+
+        private static void fill(
+            StubClientChunkCache cache, int minSy,
+            int x0, int y0, int z0, int x1, int y1, int z1, boolean isSolid
+        ) {
+            for (int x = x0; x <= x1; x++) {
+                for (int y = y0; y <= y1; y++) {
+                    for (int z = z0; z <= z1; z++) {
+                        setBlock(cache, minSy, x, y, z, isSolid);
+                    }
+                }
+            }
+        }
+
+        static void run() throws Exception {
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+            var solidState = net.minecraft.world.level.block.Blocks.POLISHED_DEEPSLATE.defaultBlockState();
+            var airState = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+            check(solidState.canOcclude() && solidState.isSolidRender(), "i2059/bs: polished_deepslate occludes");
+
+            Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+            var uf = unsafeCls.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            var alloc = unsafeCls.getMethod("allocateInstance", Class.class);
+
+            int minSy = -4;
+            int secCount = 24;
+            StubClientChunkCache cache = (StubClientChunkCache) alloc.invoke(unsafe, StubClientChunkCache.class);
+            cache.map = new java.util.HashMap<>();
+            for (int cx = -1; cx <= 2; cx++) {
+                for (int cz = -1; cz <= 2; cz++) {
+                    StubChunk ch = (StubChunk) alloc.invoke(unsafe, StubChunk.class);
+                    ch.secs = new net.minecraft.world.level.chunk.LevelChunkSection[secCount];
+                    for (int si = 0; si < secCount; si++) {
+                        StubSection s = (StubSection) alloc.invoke(unsafe, StubSection.class);
+                        s.solid = new boolean[4096];
+                        s.solidState = solidState;
+                        s.airState = airState;
+                        ch.secs[si] = s;
+                    }
+                    cache.map.put(Long.valueOf((((long) cx) << 32) | (cz & 0xFFFF_FFFFL)), ch);
+                }
+            }
+
+            // Exact #2059 geometry: camera (8.5, 65.62, 0.5), 4x4x4 ghast at (8.5, 64, 20.5),
+            // wall x=1..15, y=60..72, z=17 with 1-block windows at x=7 and x=9 (y=64..71) and pillar at x=8.
+            double camX = 8.5, camY = 65.62, camZ = 0.5;
+            var ghast = new net.minecraft.world.phys.AABB(6.5, 64.0, 18.5, 10.5, 68.0, 22.5);
+            fill(cache, minSy, 1, 60, 17, 15, 72, 17, true);
+            fill(cache, minSy, 7, 64, 17, 7, 71, 17, false);
+            fill(cache, minSy, 9, 64, 17, 9, 71, 17, false);
+            check(EntityCullBridge.isAabbVisibleDda(cache, minSy, secCount, camX, camY, camZ, ghast, 4.0, 4.0, 4.0),
+                "i2059/bs: ghast visible through two 1-block windows flanking center pillar");
+
+            // Only left window open -> visible; only right window open -> visible.
+            fill(cache, minSy, 9, 64, 17, 9, 71, 17, true);
+            check(EntityCullBridge.isAabbVisibleDda(cache, minSy, secCount, camX, camY, camZ, ghast, 4.0, 4.0, 4.0),
+                "i2059/bs: ghast visible through left 1-block window only");
+            fill(cache, minSy, 7, 64, 17, 7, 71, 17, true);
+            fill(cache, minSy, 9, 64, 17, 9, 71, 17, false);
+            check(EntityCullBridge.isAabbVisibleDda(cache, minSy, secCount, camX, camY, camZ, ghast, 4.0, 4.0, 4.0),
+                "i2059/bs: ghast visible through right 1-block window only");
+
+            // Single 1x1 window at (7, 65, 17) -> visible.
+            fill(cache, minSy, 9, 64, 17, 9, 71, 17, true);
+            setBlock(cache, minSy, 7, 65, 17, false);
+            check(EntityCullBridge.isAabbVisibleDda(cache, minSy, secCount, camX, camY, camZ, ghast, 4.0, 4.0, 4.0),
+                "i2059/bs: ghast visible through single 1x1 window");
+
+            // Fully solid wall -> culled (both straight-on and 3-face diagonal view).
+            setBlock(cache, minSy, 7, 65, 17, true);
+            long beforeGhast = EntityCullBridge.ddaRaysCast();
+            check(!EntityCullBridge.isAabbVisibleDda(cache, minSy, secCount, camX, camY, camZ, ghast, 4.0, 4.0, 4.0),
+                "i2059/bs: ghast culled behind fully solid wall");
+            long ghastRays = EntityCullBridge.ddaRaysCast() - beforeGhast;
+            check(ghastRays <= 15L + EntityCullBridge.MAX_DDA_FACE_SAMPLES,
+                "i2059/bs: ghast ray count bounded, got " + ghastRays);
+
+            // Diagonal 3-face view behind wider solid wall -> still culled and bounded.
+            fill(cache, minSy, 0, 56, 17, 15, 76, 17, true);
+            long beforeDiag = EntityCullBridge.ddaRaysCast();
+            check(!EntityCullBridge.isAabbVisibleDda(cache, minSy, secCount, 2.5, 60.0, 0.5, ghast, 4.0, 4.0, 4.0),
+                "i2059/bs: ghast culled from 3-face diagonal behind solid wall");
+            long diagRays = EntityCullBridge.ddaRaysCast() - beforeDiag;
+            check(diagRays <= 15L + EntityCullBridge.MAX_DDA_FACE_SAMPLES,
+                "i2059/bs: diagonal ghast ray count bounded, got " + diagRays);
+
+            // Normal 0.6x1.8x0.6 mob behind solid wall -> culled in exact 15 rays.
+            var mob = new net.minecraft.world.phys.AABB(8.2, 64.0, 20.2, 8.8, 65.8, 20.8);
+            long beforeMob = EntityCullBridge.ddaRaysCast();
+            check(!EntityCullBridge.isAabbVisibleDda(cache, minSy, secCount, camX, camY, camZ, mob, 0.6, 1.8, 0.6),
+                "i2059/bs: 0.6x1.8x0.6 mob culled behind solid wall");
+            check(EntityCullBridge.ddaRaysCast() - beforeMob == 15L,
+                "i2059/bs: small mob uses exact 15-ray fast path");
+
+            // Huge AABB (8x8x8) behind solid wall -> fails open (visible) with 0 rays.
+            var huge = new net.minecraft.world.phys.AABB(4.5, 62.0, 18.5, 12.5, 70.0, 26.5);
+            long beforeHuge = EntityCullBridge.ddaRaysCast();
+            check(EntityCullBridge.isAabbVisibleDda(cache, minSy, secCount, camX, camY, camZ, huge, 8.0, 8.0, 8.0),
+                "i2059/bs: huge 8x8x8 AABB fails open behind solid wall");
+            check(EntityCullBridge.ddaRaysCast() == beforeHuge,
+                "i2059/bs: huge AABB casts 0 rays");
+        }
+    }
+
     public static void main(String[] args) {
         testInvalidMatricesAndEdgeCases();
         testRandomBoxFuzz();
         testTerraceGridFuzz();
         testLodRendererMathAndShaders();
         testIssue360AtmosphereAndSeamMask();
+        testIssue2059EntityDdaContract();
         for (String a : args) {
             if ("--bench".equals(a)) {
                 runMicrobench();

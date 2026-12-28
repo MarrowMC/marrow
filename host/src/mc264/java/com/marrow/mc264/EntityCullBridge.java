@@ -92,7 +92,12 @@ public final class EntityCullBridge {
     private static final double DDA_MAX_DIST_SQ = 128.0 * 128.0;
     private static final double NAMETAG_FAIL_OPEN_DIST_SQ = 64.0 * 64.0;
     private static final double DDA_MAX_AABB_EXTENT = 8.0;
-    private static final double DDA_DENSE_AABB_EXTENT = 2.5;
+    static final double DDA_FAST_EXTENT_XZ = 1.0;
+    static final double DDA_FAST_EXTENT_Y = 2.0;
+    /** Maximum spacing (blocks) between adjacent samples on a camera-facing AABB face ({@code < 1.0}). */
+    static final double DDA_SAMPLE_STEP = 0.9;
+    /** Maximum total camera-facing face-grid samples before failing open (covers a 4x4x4 ghast from all 3 faces). */
+    static final int MAX_DDA_FACE_SAMPLES = 108;
     private static final double DDA_INFLATE = 0.15;
     private static final double SECTION_INFLATE = 0.5;
     private static final double CAM_MOVE_RESET_SQ = 0.25 * 0.25;
@@ -966,10 +971,56 @@ public final class EntityCullBridge {
         return visible;
     }
 
+    /** Returns the cumulative number of 3D DDA rays cast (for diagnostics and tests). */
+    static long ddaRaysCast() {
+        return ddaRaysCast;
+    }
+
+    /** Returns the sample count along one inflated AABB axis for spacing {@code <= DDA_SAMPLE_STEP}. */
+    static int ddaAxisSamples(double span) {
+        if (!Double.isFinite(span) || span <= 0.0) {
+            return 2;
+        }
+        if (span > DDA_MAX_AABB_EXTENT + 2.0 * DDA_INFLATE + 1.0e-9) {
+            return MAX_DDA_FACE_SAMPLES + 1;
+        }
+        return Math.max(2, (int) Math.ceil(span / DDA_SAMPLE_STEP) + 1);
+    }
+
     /**
-     * Casts conservative Amanatides-Woo 3D DDA rays from the camera eye to 15 sample points of the
-     * slightly-inflated (+0.15) AABB (center, 8 corners, 6 face centers), or 27 points (3x3x3) for
-     * larger boxes (2.5..8.0 blocks). Returns {@code true} immediately on the first unobstructed ray.
+     * Returns the total grid sample count across the (at most 3) camera-facing faces of the
+     * inflated AABB {@code [x0, x1] x [y0, y1] x [z0, z1]} at spacing {@code <= DDA_SAMPLE_STEP}.
+     * Returns {@code 0} when the camera is inside the inflated box.
+     */
+    static long ddaFaceSampleCount(
+        double camX, double camY, double camZ,
+        double x0, double y0, double z0,
+        double x1, double y1, double z1
+    ) {
+        boolean fx = camX < x0 || camX > x1;
+        boolean fy = camY < y0 || camY > y1;
+        boolean fz = camZ < z0 || camZ > z1;
+        if (!fx && !fy && !fz) {
+            return 0L;
+        }
+        int nx = ddaAxisSamples(x1 - x0);
+        int ny = ddaAxisSamples(y1 - y0);
+        int nz = ddaAxisSamples(z1 - z0);
+        long total = 0L;
+        if (fx) total += (long) ny * nz;
+        if (fy) total += (long) nx * nz;
+        if (fz) total += (long) nx * ny;
+        return total;
+    }
+
+    /**
+     * Casts conservative Amanatides-Woo 3D DDA rays from the camera eye to the slightly-inflated
+     * (+0.15) AABB. Small entities ({@code <= 1 x 2 x 1}) test the 15-point set (center, 8 corners,
+     * 6 face centers). Larger entities also sample each camera-facing face on a uniform grid with
+     * spacing {@code <= DDA_SAMPLE_STEP} ({@code 0.9} blocks, strictly under 1 block so a 1-block
+     * window cannot fall between adjacent rays), failing open (visible) with zero rays when the
+     * face-grid sample count exceeds {@link #MAX_DDA_FACE_SAMPLES}. Returns {@code true} immediately
+     * on the first unobstructed ray. Zero heap allocations.
      */
     private static boolean isAabbVisibleDda(
         ClientLevel level,
@@ -981,9 +1032,30 @@ public final class EntityCullBridge {
         double extY,
         double extZ
     ) {
-        ClientChunkCache chunks = level.getChunkSource();
-        int minSy = cachedMinSectionY;
-        int secCount = cachedSectionsCount;
+        return isAabbVisibleDda(
+            level.getChunkSource(), cachedMinSectionY, cachedSectionsCount,
+            camX, camY, camZ, bb, extX, extY, extZ
+        );
+    }
+
+    static boolean isAabbVisibleDda(
+        ClientChunkCache chunks,
+        int minSy,
+        int secCount,
+        double camX,
+        double camY,
+        double camZ,
+        AABB bb,
+        double extX,
+        double extY,
+        double extZ
+    ) {
+        if (!Double.isFinite(extX) || !Double.isFinite(extY) || !Double.isFinite(extZ)
+            || !Double.isFinite(camX) || !Double.isFinite(camY) || !Double.isFinite(camZ)
+            || extX < 0.0 || extY < 0.0 || extZ < 0.0
+            || extX > DDA_MAX_AABB_EXTENT || extY > DDA_MAX_AABB_EXTENT || extZ > DDA_MAX_AABB_EXTENT) {
+            return true;
+        }
 
         double x0 = bb.minX - DDA_INFLATE;
         double y0 = bb.minY - DDA_INFLATE;
@@ -991,6 +1063,34 @@ public final class EntityCullBridge {
         double x1 = bb.maxX + DDA_INFLATE;
         double y1 = bb.maxY + DDA_INFLATE;
         double z1 = bb.maxZ + DDA_INFLATE;
+
+        boolean faceX0 = camX < x0;
+        boolean faceX1 = camX > x1;
+        boolean faceY0 = camY < y0;
+        boolean faceY1 = camY > y1;
+        boolean faceZ0 = camZ < z0;
+        boolean faceZ1 = camZ > z1;
+        if (!faceX0 && !faceX1 && !faceY0 && !faceY1 && !faceZ0 && !faceZ1) {
+            return true; // Camera inside inflated AABB: visible.
+        }
+
+        boolean needDense = extX > DDA_FAST_EXTENT_XZ || extY > DDA_FAST_EXTENT_Y || extZ > DDA_FAST_EXTENT_XZ;
+        int nx = 0;
+        int ny = 0;
+        int nz = 0;
+        if (needDense) {
+            nx = ddaAxisSamples(x1 - x0);
+            ny = ddaAxisSamples(y1 - y0);
+            nz = ddaAxisSamples(z1 - z0);
+            long total = 0L;
+            if (faceX0 || faceX1) total += (long) ny * nz;
+            if (faceY0 || faceY1) total += (long) nx * nz;
+            if (faceZ0 || faceZ1) total += (long) nx * ny;
+            if (total > MAX_DDA_FACE_SAMPLES) {
+                return true; // Oversized hitbox: fail open without casting rays.
+            }
+        }
+
         double xm = 0.5 * (x0 + x1);
         double ym = 0.5 * (y0 + y1);
         double zm = 0.5 * (z0 + z1);
@@ -1015,20 +1115,91 @@ public final class EntityCullBridge {
         if (isRayClear(chunks, minSy, secCount, camX, camY, camZ, x0, y0, z1)) return true;
         if (isRayClear(chunks, minSy, secCount, camX, camY, camZ, x1, y0, z1)) return true;
 
-        // 5. For larger entities (2.5..8 blocks), also test the 12 edge midpoints (27 total).
-        if (extX > DDA_DENSE_AABB_EXTENT || extY > DDA_DENSE_AABB_EXTENT || extZ > DDA_DENSE_AABB_EXTENT) {
-            if (isRayClear(chunks, minSy, secCount, camX, camY, camZ, xm, y1, z0)) return true;
-            if (isRayClear(chunks, minSy, secCount, camX, camY, camZ, xm, y1, z1)) return true;
-            if (isRayClear(chunks, minSy, secCount, camX, camY, camZ, x0, y1, zm)) return true;
-            if (isRayClear(chunks, minSy, secCount, camX, camY, camZ, x1, y1, zm)) return true;
-            if (isRayClear(chunks, minSy, secCount, camX, camY, camZ, x0, ym, z0)) return true;
-            if (isRayClear(chunks, minSy, secCount, camX, camY, camZ, x1, ym, z0)) return true;
-            if (isRayClear(chunks, minSy, secCount, camX, camY, camZ, x0, ym, z1)) return true;
-            if (isRayClear(chunks, minSy, secCount, camX, camY, camZ, x1, ym, z1)) return true;
-            if (isRayClear(chunks, minSy, secCount, camX, camY, camZ, xm, y0, z0)) return true;
-            if (isRayClear(chunks, minSy, secCount, camX, camY, camZ, xm, y0, z1)) return true;
-            if (isRayClear(chunks, minSy, secCount, camX, camY, camZ, x0, y0, zm)) return true;
-            if (isRayClear(chunks, minSy, secCount, camX, camY, camZ, x1, y0, zm)) return true;
+        // 5. For entities larger than 1x2x1, sample every camera-facing face at <= 0.9-block spacing
+        //    (skipping the 4 corners already tested above) so 1-block openings between occluders
+        //    cannot falsely hide a visible mob (e.g. a 4x4x4 ghast behind a 1-block pillar, #2059).
+        if (needDense) {
+            if (faceZ0 || faceZ1) {
+                double fz = faceZ0 ? z0 : z1;
+                if (isFaceZVisibleDda(chunks, minSy, secCount, camX, camY, camZ, x0, x1, nx, y0, y1, ny, fz)) {
+                    return true;
+                }
+            }
+            if (faceX0 || faceX1) {
+                double fx = faceX0 ? x0 : x1;
+                if (isFaceXVisibleDda(chunks, minSy, secCount, camX, camY, camZ, fx, y0, y1, ny, z0, z1, nz)) {
+                    return true;
+                }
+            }
+            if (faceY0 || faceY1) {
+                double fy = faceY0 ? y0 : y1;
+                if (isFaceYVisibleDda(chunks, minSy, secCount, camX, camY, camZ, x0, x1, nx, fy, z0, z1, nz)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isFaceZVisibleDda(
+        ClientChunkCache chunks, int minSy, int secCount,
+        double camX, double camY, double camZ,
+        double x0, double x1, int nx,
+        double y0, double y1, int ny,
+        double fz
+    ) {
+        double dx = (x1 - x0) / (nx - 1);
+        double dy = (y1 - y0) / (ny - 1);
+        for (int iy = 0; iy < ny; iy++) {
+            double y = (iy == ny - 1) ? y1 : (y0 + iy * dy);
+            boolean yEdge = (iy == 0 || iy == ny - 1);
+            for (int ix = 0; ix < nx; ix++) {
+                if (yEdge && (ix == 0 || ix == nx - 1)) continue;
+                double x = (ix == nx - 1) ? x1 : (x0 + ix * dx);
+                if (isRayClear(chunks, minSy, secCount, camX, camY, camZ, x, y, fz)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isFaceXVisibleDda(
+        ClientChunkCache chunks, int minSy, int secCount,
+        double camX, double camY, double camZ,
+        double fx,
+        double y0, double y1, int ny,
+        double z0, double z1, int nz
+    ) {
+        double dy = (y1 - y0) / (ny - 1);
+        double dz = (z1 - z0) / (nz - 1);
+        for (int iy = 0; iy < ny; iy++) {
+            double y = (iy == ny - 1) ? y1 : (y0 + iy * dy);
+            boolean yEdge = (iy == 0 || iy == ny - 1);
+            for (int iz = 0; iz < nz; iz++) {
+                if (yEdge && (iz == 0 || iz == nz - 1)) continue;
+                double z = (iz == nz - 1) ? z1 : (z0 + iz * dz);
+                if (isRayClear(chunks, minSy, secCount, camX, camY, camZ, fx, y, z)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isFaceYVisibleDda(
+        ClientChunkCache chunks, int minSy, int secCount,
+        double camX, double camY, double camZ,
+        double x0, double x1, int nx,
+        double fy,
+        double z0, double z1, int nz
+    ) {
+        double dx = (x1 - x0) / (nx - 1);
+        double dz = (z1 - z0) / (nz - 1);
+        for (int iz = 0; iz < nz; iz++) {
+            double z = (iz == nz - 1) ? z1 : (z0 + iz * dz);
+            boolean zEdge = (iz == 0 || iz == nz - 1);
+            for (int ix = 0; ix < nx; ix++) {
+                if (zEdge && (ix == 0 || ix == nx - 1)) continue;
+                double x = (ix == nx - 1) ? x1 : (x0 + ix * dx);
+                if (isRayClear(chunks, minSy, secCount, camX, camY, camZ, x, fy, z)) return true;
+            }
         }
         return false;
     }
