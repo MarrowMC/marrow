@@ -2064,3 +2064,144 @@ test "sponge_unsigned_short_dimensions_round_trip" {
     let _: u32 = neg_long.put_short(neg_long.root, "Length", 1i16)
     assert sponge_err(nbt.encode_nbt(neg_long).view_of(), 65536u64) == .Some(SchemError.BadDimensions)
 }
+
+priv fn naive_state_at(s: Schematic, x: u64, y: u64, z: u64) -> str {
+    let w: u64 = s.width.to_u64()
+    let h: u64 = s.height.to_u64()
+    let l: u64 = s.length.to_u64()
+    if x >= w || y >= h || z >= l {
+        return AIR_STATE.clone()
+    }
+    let pos: u64 = (y * l + z) * w + x
+    if pos >= s.blocks.len() {
+        return AIR_STATE.clone()
+    }
+    let idx: u64 = s.blocks[pos].to_u64()
+    if idx >= s.palette.len() {
+        return AIR_STATE.clone()
+    }
+    s.palette[idx].clone()
+}
+
+priv fn naive_diff_count(a: Schematic, b: Schematic) -> u64 {
+    let mw: u64 = std.num.max<u64>(a.width.to_u64(), b.width.to_u64())
+    let mh: u64 = std.num.max<u64>(a.height.to_u64(), b.height.to_u64())
+    let ml: u64 = std.num.max<u64>(a.length.to_u64(), b.length.to_u64())
+    let diffs: u64 = 0u64
+    let y: u64 = 0u64
+    while y < mh {
+        let z: u64 = 0u64
+        while z < ml {
+            let x: u64 = 0u64
+            while x < mw {
+                if naive_state_at(a, x, y, z) != naive_state_at(b, x, y, z) {
+                    diffs += 1u64
+                }
+                x += 1u64
+            }
+            z += 1u64
+        }
+        y += 1u64
+    }
+    diffs
+}
+
+test "issue_2118_schematic_diff_count_and_intern_state_indexed" {
+    // 1. 8,192 distinct mod states: intern_state + re-intern dedup + mirror_x + diff_count.
+    let n: u64 = 8192u64
+    let a: Schematic = Schematic.new(256u16, 1u16, 32u16)?
+    let i: u64 = 1u64
+    while i <= n {
+        let id: u64 = 10_000u64 + i
+        let name: str = "demo:tile[variant=${id}]"
+        assert a.intern_state(name)? == i.to_u16()
+        i += 1u64
+    }
+    // Re-interning existing states (including air and entries before/after threshold) returns original IDs.
+    assert a.intern_state("minecraft:air")? == 0u16
+    assert a.intern_state("demo:tile[variant=10001]")? == 1u16
+    assert a.intern_state("demo:tile[variant=10016]")? == 16u16
+    assert a.intern_state("demo:tile[variant=18192]")? == 8192u16
+    assert a.palette.len() == n + 1u64
+
+    i = 0u64
+    while i < n {
+        a.set((i % 256u64).to_u16(), 0u16, (i / 256u64).to_u16(), (1u64 + i).to_u16())
+        i += 1u64
+    }
+    let b: Schematic = a.mirror_x()
+    assert Schematic.diff_count(a, a) == 0u64
+    assert Schematic.diff_count(a, b) == n
+
+    // 2. Direct palette push (duplicate string) and in-place slot edit resync intern_state safely.
+    a.palette.push("demo:tile[variant=10005]".clone())
+    assert a.intern_state("demo:tile[variant=10005]")? == 5u16
+    a.palette[5u64] = "demo:tile[variant=renamed]".clone()
+    assert a.intern_state("demo:tile[variant=10005]")? == (n + 1u64).to_u16()
+
+    // 3. Duplicate palette strings (first-ID-wins), non-zero air alias, and mismatched/empty dims vs naive reference.
+    let da: Schematic = Schematic {
+        width: 3u16,
+        height: 2u16,
+        length: 2u16,
+        offset_x: 0i32,
+        offset_y: 0i32,
+        offset_z: 0i32,
+        palette: [
+            "demo:stone".clone(),
+            "minecraft:air".clone(),
+            "demo:stone".clone(),
+            "demo:oak".clone(),
+            "minecraft:air".clone(),
+        ],
+        blocks: [0u16, 1u16, 2u16, 3u16, 4u16, 0u16, 2u16, 3u16, 1u16, 4u16, 0u16, 3u16],
+        data_version: 0i32,
+    }
+    let db: Schematic = Schematic {
+        width: 2u16,
+        height: 3u16,
+        length: 2u16,
+        offset_x: 0i32,
+        offset_y: 0i32,
+        offset_z: 0i32,
+        palette: [
+            "demo:oak".clone(),
+            "demo:stone".clone(),
+            "demo:glass".clone(),
+            "minecraft:air".clone(),
+            "demo:stone".clone(),
+        ],
+        blocks: [1u16, 3u16, 0u16, 2u16, 4u16, 0u16, 3u16, 1u16, 2u16, 3u16, 0u16, 4u16],
+        data_version: 0i32,
+    }
+    let empty: Schematic = Schematic {
+        width: 0u16,
+        height: 0u16,
+        length: 0u16,
+        offset_x: 0i32,
+        offset_y: 0i32,
+        offset_z: 0i32,
+        palette: Vec.new<str>(),
+        blocks: Vec.new<u16>(),
+        data_version: 0i32,
+    }
+    // Schematic with no air entry in palette at all.
+    let no_air: Schematic = Schematic {
+        width: 2u16,
+        height: 1u16,
+        length: 1u16,
+        offset_x: 0i32,
+        offset_y: 0i32,
+        offset_z: 0i32,
+        palette: ["demo:stone".clone()],
+        blocks: [0u16, 0u16],
+        data_version: 0i32,
+    }
+    assert Schematic.diff_count(da, db) == naive_diff_count(da, db)
+    assert Schematic.diff_count(db, da) == naive_diff_count(db, da)
+    assert Schematic.diff_count(da, empty) == naive_diff_count(da, empty)
+    assert Schematic.diff_count(empty, da) == naive_diff_count(empty, da)
+    assert Schematic.diff_count(empty, empty) == 0u64
+    assert Schematic.diff_count(no_air, da) == naive_diff_count(no_air, da)
+    assert Schematic.diff_count(da, no_air) == naive_diff_count(da, no_air)
+}

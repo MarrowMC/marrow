@@ -87,6 +87,23 @@ pub struct SavedEntity {
     pub nbt_bytes: Vec<u8>
 }
 
+/// Lazy lookup cache maintained automatically by `Schematic.intern_state`.
+///
+/// Starts empty with zero heap allocations and populates once a schematic's palette reaches
+/// `16` entries. Reset to `PaletteCache.new()` after rewriting `Schematic.palette` entries in place.
+pub struct PaletteCache {
+    priv index: Map<str, u16>
+    priv indexed_len: u64
+}
+
+/// Returns an empty, zero-allocation `PaletteCache`.
+pub fn PaletteCache.new() -> PaletteCache {
+    PaletteCache {
+        index: Map.new<str, u16>(),
+        indexed_len: 0u64,
+    }
+}
+
 /// Dense YZX-ordered 3D voxel schematic backed by a `u16` blockstate palette.
 pub struct Schematic {
     /// Extent along the X axis (east-west).
@@ -111,6 +128,8 @@ pub struct Schematic {
     pub block_entities: Vec<SavedBlockEntity> = []
     /// Preserved entity payloads (armor stands, item frames, mobs, and similar).
     pub entities: Vec<SavedEntity> = []
+    /// Lazy palette lookup cache maintained by `Schematic.intern_state` (defaults to empty).
+    pub palette_cache: PaletteCache = PaletteCache.new()
 }
 
 @derive(Copy, Eq)
@@ -878,24 +897,69 @@ pub fn Schematic.voxel_count(s: Schematic) -> u64 {
     s.width.to_u64() * s.height.to_u64() * s.length.to_u64()
 }
 
-/// Interns `state_str` into `s.palette` and returns its `u16` index.
-///
-/// Fails with `SchemError.BadPalette` if adding a new entry would exceed `65_536` entries.
-pub fn Schematic.intern_state(mut s: Schematic, state_str: str) -> u16 fails { SchemError } {
-    let needle: [u8] = state_str
+priv const PALETTE_INDEX_THRESHOLD: u64 = 16u64
+
+priv fn rebuild_palette_index(mut s: Schematic) {
+    let n: u64 = s.palette.len()
+    let limit: u64 = if n < MAX_PALETTE_ENTRIES { n } else { MAX_PALETTE_ENTRIES }
+    let idx: Map<str, u16> = Map.with_capacity<str, u16>(limit)
     let i: u64 = 0u64
-    while i < s.palette.len() {
-        let existing: [u8] = s.palette[i]
-        if std.bytes.eq(existing, needle) {
-            return i.to_u16()
+    while i < limit {
+        let st: str = s.palette[i]
+        if idx.lookup_str(st).is_none() {
+            idx.insert(clone_str(st), i.to_u16())
         }
         i += 1u64
     }
-    if s.palette.len() >= MAX_PALETTE_ENTRIES {
+    s.palette_cache.index = move idx
+    s.palette_cache.indexed_len = n
+}
+
+/// Interns `state_str` into `s.palette` and returns its `u16` index (first matching entry wins).
+///
+/// Uses a lazy internal hash index once `s.palette` reaches `16` entries for `O(1)` amortized
+/// interning, resyncing automatically if `s.palette` length changes or a looked-up slot was
+/// edited in place (reset `s.palette_cache = PaletteCache.new()` after arbitrary in-place edits).
+/// Fails with `SchemError.BadPalette` if adding a new entry would exceed `65_536` entries.
+pub fn Schematic.intern_state(mut s: Schematic, state_str: str) -> u16 fails { SchemError } {
+    let needle: [u8] = state_str
+    let n: u64 = s.palette.len()
+    if n < PALETTE_INDEX_THRESHOLD && s.palette_cache.indexed_len == 0u64 {
+        let i: u64 = 0u64
+        while i < n {
+            let existing: [u8] = s.palette[i]
+            if std.bytes.eq(existing, needle) {
+                return i.to_u16()
+            }
+            i += 1u64
+        }
+        let idx: u16 = n.to_u16()
+        s.palette.push(clone_str(state_str))
+        return idx
+    }
+    if s.palette_cache.indexed_len != n {
+        rebuild_palette_index(mut s)
+    }
+    if s.palette_cache.index.lookup_str(state_str) is .Some(existing) {
+        let ei: u64 = existing.to_u64()
+        if ei < n {
+            let slot_bytes: [u8] = s.palette[ei]
+            if std.bytes.eq(slot_bytes, needle) {
+                return existing
+            }
+        }
+        rebuild_palette_index(mut s)
+        if s.palette_cache.index.lookup_str(state_str) is .Some(refreshed) {
+            return refreshed
+        }
+    }
+    if n >= MAX_PALETTE_ENTRIES {
         fail SchemError.BadPalette
     }
-    let idx: u16 = s.palette.len().to_u16()
+    let idx: u16 = n.to_u16()
     s.palette.push(clone_str(state_str))
+    s.palette_cache.index.insert(clone_str(state_str), idx)
+    s.palette_cache.indexed_len = n + 1u64
     idx
 }
 
@@ -1162,47 +1226,39 @@ pub fn Schematic.diff_count(a: Schematic, b: Schematic) -> u64 {
     let ap: u64 = a.palette.len()
     let bp: u64 = b.palette.len()
 
-    // Map each palette index to the earliest equal entry (handles duplicate strings and air).
+    // Map each palette index to the earliest equal entry in O(|A|) (handles duplicate strings and air).
     let a_canon: Vec<u32> = Vec.filled<u32>(ap, NO_SLOT)
+    let a_index: Map<str, u32> = Map.with_capacity<str, u32>(ap)
     let a_air: u32 = NO_SLOT
     let i: u64 = 0u64
     while i < ap {
-        let si: [u8] = a.palette[i]
-        let found: u32 = NO_SLOT
-        let j: u64 = 0u64
-        while j < i {
-            let sj: [u8] = a.palette[j]
-            if std.bytes.eq(si, sj) {
-                found = j.to_u32()
-                break
-            }
-            j += 1u64
+        let s_i: str = a.palette[i]
+        let cid: u32 = match a_index.lookup_str(s_i) {
+            .Some(first) => first,
+            .None => {
+                let id: u32 = i.to_u32()
+                a_index.insert(clone_str(s_i), id)
+                id
+            },
         }
-        let cid: u32 = if found != NO_SLOT { found } else { i.to_u32() }
         a_canon[i] = cid
-        if a_air == NO_SLOT && is_air_bytes(si) {
+        if a_air == NO_SLOT && is_air_str(s_i) {
             a_air = cid
         }
         i += 1u64
     }
 
-    // Map each `b` palette entry to its matching `a` canonical ID, or `NO_SLOT` on miss.
+    // Map each `b` palette entry to its matching `a` canonical ID in O(|B|), or `NO_SLOT` on miss.
     let b_to_a: Vec<u32> = Vec.filled<u32>(bp, NO_SLOT)
     let b_is_air: Vec<u8> = Vec.filled<u8>(bp, 0u8)
     let bi: u64 = 0u64
     while bi < bp {
-        let sb: [u8] = b.palette[bi]
-        if is_air_bytes(sb) {
+        let s_b: str = b.palette[bi]
+        if is_air_str(s_b) {
             b_is_air[bi] = 1u8
         }
-        let j: u64 = 0u64
-        while j < ap {
-            let sa: [u8] = a.palette[j]
-            if std.bytes.eq(sb, sa) {
-                b_to_a[bi] = a_canon[j]
-                break
-            }
-            j += 1u64
+        if a_index.lookup_str(s_b) is .Some(cid) {
+            b_to_a[bi] = cid
         }
         bi += 1u64
     }
