@@ -209,6 +209,8 @@ priv struct CarCtx {
     pub mcnt_drops_self_seen: Map<str, bool>
     pub mcnt_untinted_dust_blocks: Vec<str>
     pub mcnt_untinted_dust_seen: Map<str, bool>
+    pub mcnt_full_cube_blocks: Vec<str>
+    pub mcnt_full_cube_seen: Map<str, bool>
     pub mcnt_block_models: Vec<CarBlockModel>
     pub mcnt_block_model_seen: Map<str, bool>
     pub mcnt_item_models: Vec<CarBlockModel>
@@ -256,6 +258,8 @@ priv fn car_ctx_new(mod_dir: str, mod_id: str, pkg_name: str, path_prefix: str) 
         mcnt_drops_self_seen: Map.new<str, bool>()
         mcnt_untinted_dust_blocks: Vec.new<str>()
         mcnt_untinted_dust_seen: Map.new<str, bool>()
+        mcnt_full_cube_blocks: Vec.new<str>()
+        mcnt_full_cube_seen: Map.new<str, bool>()
         mcnt_block_models: Vec.new<CarBlockModel>()
         mcnt_block_model_seen: Map.new<str, bool>()
         mcnt_item_models: Vec.new<CarBlockModel>()
@@ -840,6 +844,19 @@ priv fn car_ingest_mcnt_bytes(mut ctx: CarCtx, mcnt_bytes: [u8]) -> bool {
     let n_blk: u32 = content.ContentPackView.count(view, content.TBL_BLOCK)
     let has_bases: bool = view.block_base_count() > 0u32
     let has_mbmd: bool = view.block_models_count() > 0u32
+    let has_mblx: bool = view.block_extras_count() > 0u32
+    let msh2_blocks: Map<u32, bool> = Map.new<u32, bool>()
+    let msh2_raw: [u8] = content.mcnt_msh2_slice(mcnt_bytes)
+    let msh2_n: u64 = content.msh2_entry_count(msh2_raw).to_u64()
+    let m2i: u64 = 0u64
+    while m2i < msh2_n {
+        let rec: u64 = content.MSH2_HEADER_BYTES + m2i * 16u64
+        if rec + 4u64 <= msh2_raw.len() {
+            msh2_blocks.insert(wire.get_u32_le(msh2_raw, rec), true)
+        }
+        m2i += 1u64
+    }
+    let non_cube_flags: u32 = content.BLK_NO_COLLISION | content.BLK_AIR | content.BLK_REPLACEABLE | content.BLK_SUB_BOX_SHAPE | content.BLK_CROP
     while i < n_blk {
         if content.block_at(mcnt_bytes, i) is .Some(d) {
             fuse_insert_mcnt_name(view, mcnt_bytes, d.name_off, d.name_len, mut ctx.mcnt_blocks)
@@ -850,15 +867,28 @@ priv fn car_ingest_mcnt_bytes(mut ctx: CarCtx, mcnt_bytes: [u8]) -> bool {
                     ctx.mcnt_block_props.insert(move props_of, move props)
                 }
             }
-            if has_bases || has_mbmd || drops_self {
+            let is_base: bool = has_bases && (view.block_base(mcnt_bytes, i) is .Some(be)) && be.kind != content.BLOCK_BASE_NONE
+            let is_dyn: bool = has_mblx && (view.block_extras(mcnt_bytes, i) is .Some(bex)) && (bex.flags & content.MBLX_DYNAMIC_SHAPE) != 0u32
+            let is_plain_full_cube: bool = !is_base && !is_dyn
+                && (d.flags & content.BLK_OPAQUE) != 0u32
+                && d.render_layer == content.RENDER_SOLID
+                && (d.flags & non_cube_flags) == 0u32
+                && !msh2_blocks.contains(i)
+                && !content.is_fluid_block(mcnt_bytes, view, d.id_hash)
+                && content.BlockShapeBox.is_full_cube(view.block_shape(mcnt_bytes, i))
+            if has_bases || has_mbmd || drops_self || is_plain_full_cube {
                 let nb: [u8] = view.read_str(mcnt_bytes, d.name_off, d.name_len)
                 if nb.len() > 0u64 {
                     let bid: str = std.text.from_utf8_lossy(nb)
+                    if is_plain_full_cube && !bid.starts_with("minecraft:") && !ctx.mcnt_full_cube_seen.contains(bid) {
+                        ctx.mcnt_full_cube_seen.insert(bid.clone(), true)
+                        ctx.mcnt_full_cube_blocks.push(bid.clone())
+                    }
                     if drops_self && !ctx.mcnt_drops_self_seen.contains(bid) {
                         ctx.mcnt_drops_self_seen.insert(bid.clone(), true)
                         ctx.mcnt_drops_self_blocks.push(bid.clone())
                     }
-                    if has_bases && (view.block_base(mcnt_bytes, i) is .Some(be)) && be.kind != content.BLOCK_BASE_NONE {
+                    if is_base {
                         ctx.mcnt_base_blocks.insert(bid.clone(), true)
                     }
                     if has_mbmd && !ctx.mcnt_block_model_seen.contains(bid) {
@@ -3298,6 +3328,138 @@ priv fn car_check_loot_table(
     car_walk_state_conditions(mut ctx, mut report, pack_path, root, 0u64)
 }
 
+/// Vanilla 26.4.1 block tags (under `minecraft:`) that count toward motion heightmaps
+/// (`blocks_motion_no_leaves` and its 72 transitive child tags, plus `blocks_motion`,
+/// `blocks_motion_in_heightmap`, `blocks_motion_in_heightmap_no_leaves`, and `leaves`).
+priv fn car_seed_motion_heightmap_tags(mut queue: Vec<str>, mut visited: Map<str, bool>) {
+    let names: [str; 77] = [
+        "blocks_motion_no_leaves", "blocks_motion", "blocks_motion_in_heightmap",
+        "blocks_motion_in_heightmap_no_leaves", "leaves",
+        "acacia_logs", "all_hanging_signs", "anvil", "bamboo_blocks", "banners",
+        "bars", "beds", "birch_logs", "candle_cakes", "cauldrons",
+        "ceiling_hanging_signs", "chains", "cherry_logs", "coal_ores", "concrete",
+        "concrete_powders", "concrete_slabs", "concrete_stairs", "copper", "copper_chests",
+        "copper_ores", "coral_blocks", "crimson_stems", "dark_oak_logs", "diamond_ores",
+        "dirt", "doors", "emerald_ores", "fence_gates", "fences",
+        "glazed_terracotta", "gold_ores", "grass_blocks", "ice", "iron_ores",
+        "jungle_logs", "lanterns", "lapis_ores", "lightning_rods", "logs",
+        "logs_that_burn", "mangrove_logs", "oak_logs", "ores", "pale_oak_logs",
+        "planks", "poplar_logs", "pressure_plates", "redstone_ores", "sand",
+        "shulker_boxes", "slabs", "speleothems", "spruce_logs", "stairs",
+        "stone_bricks", "stone_pressure_plates", "terracotta", "trapdoors", "wall_hanging_signs",
+        "walls", "warped_stems", "wooden_doors", "wooden_fences", "wooden_pressure_plates",
+        "wooden_shelves", "wooden_slabs", "wooden_stairs", "wooden_trapdoors", "wool",
+        "wool_slabs", "wool_stairs",
+    ]
+    let i: u64 = 0u64
+    while i < names.len() {
+        let id: str = "minecraft:${names[i]}"
+        if !visited.contains(id) {
+            visited.insert(id.clone(), true)
+            queue.push(move id)
+        }
+        i += 1u64
+    }
+}
+
+priv fn car_collect_tag_file_members(
+    ctx: CarCtx,
+    pack_path: str,
+    mut covered: Map<str, bool>,
+    mut queue: Vec<str>,
+    mut visited: Map<str, bool>,
+) needs { std.sys.Fs } {
+    if !ctx.vfs_files.contains(pack_path) {
+        return
+    }
+    let .Some(raw) = car_read_bytes(ctx, pack_path) else { return }
+    let .Ok { value: doc } = car_parse_json_doc(raw.view_of()) else { return }
+    let root: std.json.DocNode = doc.root()
+    if !root.is_object() { return }
+    let .Some(vals) = root.get("values") else { return }
+    if !vals.is_array() { return }
+    let n: u64 = vals.len()
+    let i: u64 = 0u64
+    while i < n {
+        if vals.at(i) is .Some(elem) {
+            let raw_id: str = ""
+            if elem.is_str() {
+                if elem.as_str() is .Some(s) { raw_id = move s }
+            } else if elem.is_object() {
+                if elem.get("id") is .Some(idn) {
+                    if idn.as_str() is .Some(s) { raw_id = move s }
+                }
+            }
+            if raw_id.len() > 0u64 {
+                if raw_id.byte(0u64) == '#' {
+                    if car_parse_res_loc(raw_id[1u64..raw_id.len()].clone(), "minecraft") is .Some((tns, tpath)) {
+                        let tid: str = "${tns}:${tpath}"
+                        if !visited.contains(tid) && visited.len() < 4096u64 {
+                            visited.insert(tid.clone(), true)
+                            queue.push(move tid)
+                        }
+                    }
+                } else if car_parse_res_loc(raw_id, "minecraft") is .Some((bns, bpath)) {
+                    covered.insert("${bns}:${bpath}", true)
+                }
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Emits one non-fatal summary warning when plain opaque full-cube colliding blocks in
+/// `content.mcnt` are missing from 26.4.1 motion heightmap tags (#2035).
+priv fn car_check_motion_heightmap_tags(
+    ctx: CarCtx,
+    mut report: AssetRefReport,
+) needs { std.sys.Fs } {
+    if ctx.mcnt_full_cube_blocks.len() == 0u64 {
+        return
+    }
+    let queue: Vec<str> = Vec.new<str>()
+    let visited: Map<str, bool> = Map.new<str, bool>()
+    let covered: Map<str, bool> = Map.new<str, bool>()
+    car_seed_motion_heightmap_tags(mut queue, mut visited)
+    let qi: u64 = 0u64
+    while qi < queue.len() {
+        let tid: str = queue[qi].clone()
+        if car_parse_res_loc(tid, "minecraft") is .Some((ns, path)) {
+            car_collect_tag_file_members(ctx, "data/${ns}/tags/block/${path}.json", mut covered, mut queue, mut visited)
+            car_collect_tag_file_members(ctx, "data/${ns}/tags/blocks/${path}.json", mut covered, mut queue, mut visited)
+        }
+        qi += 1u64
+    }
+    let cands: Vec<str> = ctx.mcnt_full_cube_blocks.clone()
+    cands.sort()
+    let missing: Vec<str> = Vec.new<str>()
+    let ci: u64 = 0u64
+    while ci < cands.len() {
+        let bid: str = cands[ci].clone()
+        if !covered.contains(bid) {
+            missing.push(move bid)
+        }
+        ci += 1u64
+    }
+    let cnt: u64 = missing.len()
+    if cnt == 0u64 {
+        return
+    }
+    let shown: u64 = if cnt > 5u64 { 5u64 } else { cnt }
+    let sample: Vec<str> = Vec.new<str>()
+    let si: u64 = 0u64
+    while si < shown {
+        sample.push(missing[si].clone())
+        si += 1u64
+    }
+    let list: str = std.text.join(sample, ", ")
+    let extra: str = if cnt > shown { ", and ${cnt - shown} more" } else { "" }
+    let noun: str = if cnt == 1u64 { "block is" } else { "blocks are" }
+    let msg: str = "${cnt} plain opaque full-cube ${noun} not in a 26.4.1 motion heightmap tag (${list}${extra}); OCEAN_FLOOR, MOTION_BLOCKING, and MOTION_BLOCKING_NO_LEAVES will ignore them unless an external data pack tags them. Add them to data/minecraft/tags/block/blocks_motion_no_leaves.json ({\"replace\":false,\"values\":[...]}). Existing saved chunks keep old heightmaps until a block update rescans the column."
+    let prefix: str = ctx.path_prefix.clone()
+    car_push_item(mut report, prefix, false, "missing_motion_heightmap_tag", "content.mcnt", "minecraft:blocks_motion_no_leaves", msg)
+}
+
 priv fn car_check_tag(
     mut ctx: CarCtx,
     mut report: AssetRefReport,
@@ -4498,6 +4660,7 @@ pub fn check_mod_dir_asset_refs(
         car_check_tag(mut ctx, mut report, tag_paths[ti])
         ti += 1u64
     }
+    car_check_motion_heightmap_tags(ctx, mut report)
     let wgi: u64 = 0u64
     while wgi < worldgen_paths.len() {
         let wp: str = worldgen_paths[wgi].clone()

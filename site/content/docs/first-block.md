@@ -61,6 +61,17 @@ pub fn register_content(mut pack: content.ContentPackBuilder) {
 }
 ```
 
+On Minecraft `26.4.1`, the `OCEAN_FLOOR`, `MOTION_BLOCKING`, and `MOTION_BLOCKING_NO_LEAVES` heightmaps check block tags (`#minecraft:blocks_motion_in_heightmap` and `#minecraft:blocks_motion_in_heightmap_no_leaves`), not just `BLK_OPAQUE` or collision shape. To make a plain solid block count for all three (including `WorldRead.heightmap_y` and `/execute positioned over`), add it to `data/minecraft/tags/block/blocks_motion_no_leaves.json` (both heightmap tags include it transitively; `marrow check` emits a non-fatal `missing_motion_heightmap_tag` warning when plain opaque full-cube blocks omit it):
+
+```json
+{
+  "replace": false,
+  "values": ["ember:pedestal"]
+}
+```
+
+Existing saved chunks keep their old heightmap values after you add the tag until a real block update rescans that column (reapplying the identical block state does not rescan it).
+
 Blocks default to `content.BlockSound.Stone` (`0`, matching vanilla `BlockSoundSets.STONE`). To pick any vanilla `26.4.1` `BlockSoundSets` preset (such as `.Wood`, `.Glass`, `.Wool`, `.Metal`, or `.CherryWood`) without changing `BlockDef`, register with `add_block_with_sound`, call `set_block_sound` after adding the block, or chain `.sound(...)` with `add_block_spec`:
 
 ```blood

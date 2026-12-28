@@ -6166,6 +6166,11 @@ pub shareable service WorldRead {
     /// drain or differs between server and client in singleplayer.
     ///
     /// This is the first free Y above the top matching block: grass at `y = 63` under open sky answers `64`.
+    /// On Minecraft `26.4.1`, `OCEAN_FLOOR` and `MOTION_BLOCKING` test `#minecraft:blocks_motion_in_heightmap`
+    /// and `MOTION_BLOCKING_NO_LEAVES` tests `#minecraft:blocks_motion_in_heightmap_no_leaves` (both include
+    /// `#minecraft:blocks_motion_no_leaves` transitively). Plain mod blocks must be added to
+    /// `data/minecraft/tags/block/blocks_motion_no_leaves.json` (or an included tag) to be counted;
+    /// existing saved chunks keep old heightmaps until a block update rescans the column.
     fn heightmap_y(dim: i32, kind: u8, x: i32, z: i32) -> Option<i32>
     /// Returns biome precipitation, temperature, `sea_level`, zoomed `biome_hash`, and tint colors at
     /// `(dim, x, y, z)` (blended via `BiomeColors.getAverage*Color` on client hooks, unblended on server),

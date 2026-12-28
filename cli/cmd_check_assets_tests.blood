@@ -1420,3 +1420,107 @@ test "issue_1998_check_assets_refuses_all_invalid_data_json" {
         assert car_test_count_path_rule(r_ext, true, "invalid_json", "data/demo/recipe/trail.json") == 0u64
     }
 }
+
+test "cli_check_assets_motion_heightmap_tag_warning" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root: str = pjoin(std.sys.temp_dir(), "marrow-car-hm-tag-tmp")
+        fs_remove_tree_quiet(root)
+        defer fs_remove_tree_quiet(root)
+
+        let full: content.BlockDef = content.BlockDef {
+            id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+            hardness: 2.0f32, blast_res: 6.0f32,
+            light_level: 0u8, min_tool_tier: 0u8,
+            tool_kind_mask: content.TOOL_PICKAXE, render_layer: content.RENDER_SOLID,
+            flags: content.BLK_OPAQUE | content.BLK_TICKLESS, state_bits: 0u16,
+            model_id: 0u32, loot_table_id: 0u32, map_color: 0u32,
+        }
+
+        // 1. Plain opaque full cube without tag -> 1 non-fatal warning.
+        let d1: str = pjoin(root, "untagged")
+        car_test_write_mod_shell(d1, "hm", "namespace hm\n")
+        let b1: content.ContentPackBuilder = content.ContentPackBuilder.new()
+        b1.add_block("hm", "tile", full)
+        let .Ok(m1) = b1.finish_checked() else { assert false; return }
+        assert fs_write_bytes(pjoin(d1, "content.mcnt"), m1.view_of())
+        let r1: AssetRefReport = car_test_run(d1)
+        assert r1.error_count == 0u64
+        assert car_test_count_rule(r1, "missing_motion_heightmap_tag") == 1u64
+        assert car_test_has_item(r1, false, "missing_motion_heightmap_tag", "minecraft:blocks_motion_no_leaves")
+        assert !car_test_has_item(r1, true, "missing_motion_heightmap_tag", "minecraft:blocks_motion_no_leaves")
+        let found_msg: bool = false
+        for it in r1.items {
+            if it.rule == "missing_motion_heightmap_tag" {
+                assert it.message.contains("hm:tile")
+                assert it.message.contains("data/minecraft/tags/block/blocks_motion_no_leaves.json")
+                assert it.message.contains("rescans the column")
+                found_msg = true
+            }
+        }
+        assert found_msg
+
+        // 2. Direct, optional-object, local #tag, and vanilla transitive tag (planks) -> 0 warnings.
+        let d2: str = pjoin(root, "tagged")
+        car_test_write_mod_shell(d2, "hm", "namespace hm\n")
+        let b2: content.ContentPackBuilder = content.ContentPackBuilder.new()
+        b2.add_block("hm", "direct", full)
+        b2.add_block("hm", "opt", full)
+        b2.add_block("hm", "via_local", full)
+        b2.add_block("hm", "via_planks", full)
+        let .Ok(m2) = b2.finish_checked() else { assert false; return }
+        assert fs_write_bytes(pjoin(d2, "content.mcnt"), m2.view_of())
+        assert fs_write_text(pjoin(d2, "data/minecraft/tags/block/blocks_motion_no_leaves.json"),
+            "{\"replace\":false,\"values\":[\"hm:direct\",{\"id\":\"hm:opt\",\"required\":false},\"#hm:floors\"]}")
+        assert fs_write_text(pjoin(d2, "data/hm/tags/block/floors.json"),
+            "{\"replace\":false,\"values\":[\"hm:via_local\",\"#hm:floors\"]}")
+        assert fs_write_text(pjoin(d2, "data/minecraft/tags/block/planks.json"),
+            "{\"replace\":false,\"values\":[\"hm:via_planks\"]}")
+        let r2: AssetRefReport = car_test_run(d2)
+        assert r2.error_count == 0u64
+        assert car_test_count_rule(r2, "missing_motion_heightmap_tag") == 0u64
+
+        // 3. Non-colliding, BlockBase, custom MSHP/MSH2 shape, MBLX_DYNAMIC_SHAPE, non-opaque, cutout -> 0 warnings.
+        let d3: str = pjoin(root, "excluded")
+        car_test_write_mod_shell(d3, "hm", "namespace hm\n")
+        let b3: content.ContentPackBuilder = content.ContentPackBuilder.new()
+        b3.add_block("hm", "nocoll", content.BlockDef { flags: content.BLK_OPAQUE | content.BLK_NO_COLLISION, ..full })
+        b3.add_block_with_base("hm", "slab", full, .Slab)
+        b3.add_block_with_shape("hm", "half", full, content.BlockShapeBox { min_x: 0u8, min_y: 0u8, min_z: 0u8, max_x: 16u8, max_y: 8u8, max_z: 16u8 })
+        b3.add_block("hm", "msh2_blk", full)
+        assert b3.set_block_shape_msh2("hm", "msh2_blk", content.MSH2_STATE_DEFAULT, [content.QuarterBox.new(0i16, 0i16, 0i16, 32i16, 32i16, 32i16)])
+        b3.add_block("hm", "dyn", full)
+        let dex: content.BlockExtras = content.block_extras_default()
+        dex.flags = content.MBLX_DYNAMIC_SHAPE
+        assert b3.set_block_extras("hm", "dyn", dex)
+        b3.add_block("hm", "non_opaque", content.BlockDef { flags: 0u32, ..full })
+        b3.add_block("hm", "cutout", content.BlockDef { render_layer: content.RENDER_CUTOUT, ..full })
+        let .Ok(m3) = b3.finish_checked() else { assert false; return }
+        assert fs_write_bytes(pjoin(d3, "content.mcnt"), m3.view_of())
+        let r3: AssetRefReport = car_test_run(d3)
+        assert r3.error_count == 0u64
+        assert car_test_count_rule(r3, "missing_motion_heightmap_tag") == 0u64
+
+        // 4. More than 5 untagged blocks -> still 1 compact summary warning.
+        let d4: str = pjoin(root, "many")
+        car_test_write_mod_shell(d4, "hm", "namespace hm\n")
+        let b4: content.ContentPackBuilder = content.ContentPackBuilder.new()
+        let k: u64 = 0u64
+        while k < 7u64 {
+            b4.add_block("hm", "b${k}", full)
+            k += 1u64
+        }
+        let .Ok(m4) = b4.finish_checked() else { assert false; return }
+        assert fs_write_bytes(pjoin(d4, "content.mcnt"), m4.view_of())
+        let r4: AssetRefReport = car_test_run(d4)
+        assert r4.error_count == 0u64
+        assert car_test_count_rule(r4, "missing_motion_heightmap_tag") == 1u64
+        for it in r4.items {
+            if it.rule == "missing_motion_heightmap_tag" {
+                assert it.message.contains("7 plain opaque full-cube blocks are")
+                assert it.message.contains("hm:b0") && it.message.contains("hm:b4")
+                assert !it.message.contains("hm:b5")
+                assert it.message.contains("and 2 more")
+            }
+        }
+    }
+}

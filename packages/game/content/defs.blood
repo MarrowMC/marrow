@@ -652,6 +652,12 @@ pub fn expected_stride(table_idx: u64) -> u32 {
 // ---------------------------------------------------------------------------
 
 /// Declarative definition for a voxel block (`TBL_BLOCK`).
+///
+/// On Minecraft `26.4.1`, `OCEAN_FLOOR`, `MOTION_BLOCKING`, and `MOTION_BLOCKING_NO_LEAVES` heightmaps
+/// check block tags rather than `BLK_OPAQUE` or collision shape alone. Add plain solid blocks to
+/// `data/minecraft/tags/block/blocks_motion_no_leaves.json` (`{"replace":false,"values":["ns:path"]}`)
+/// so they count in all three; existing saved chunks keep old heightmaps until a block update rescans
+/// the column.
 @derive(Copy)
 pub struct BlockDef {
     /// `xxh64("ns:path", 0)` lookup key.
