@@ -622,6 +622,10 @@ pub struct SimClientMediaState {
     pub creative_tabs_reset_count: u64
     /// Active per-slot client voices installed via `Ui.play_client_sound_voice`.
     pub voices: Vec<SimClientVoice>
+    priv voice_index: Map<u64, u64>
+    priv voice_slot_counts: Map<u32, u32>
+    priv voice_index_len: u64
+    priv voice_index_collisions: bool
     /// Simulated client pause flag (`true` rejects looping/3D voice starts and velocity prediction).
     pub paused: bool
     /// Last simulated `LocalPlayer` predicted velocity `(vx, vy, vz)`.
@@ -720,6 +724,10 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         creative_tabs: Vec.new<SimCreativeTabOverride>(),
         creative_tabs_reset_count: 0u64,
         voices: Vec.new<SimClientVoice>(),
+        voice_index: Map.new<u64, u64>(),
+        voice_slot_counts: Map.new<u32, u32>(),
+        voice_index_len: 0u64,
+        voice_index_collisions: false,
         paused: false,
         local_vel: (0.0f32, 0.0f32, 0.0f32),
         local_vel_flags: 0u32,
@@ -885,6 +893,135 @@ pub fn sim_creative_tab_set_stacks_locked(
     true
 }
 
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+priv fn cm_voice_key(slot: u32, voice_id: u64) -> u64 {
+    let x: u64 = voice_id ^ ((slot.to_u64() + 1u64) * 0x9E37_79B9_7F4A_7C15u64)
+    let z1: u64 = (x ^ (x >> 30u64)) * 0xBF58_476D_1CE4_E5B9u64
+    let z2: u64 = (z1 ^ (z1 >> 27u64)) * 0x94D0_49BB_1331_11EBu64
+    z2 ^ (z2 >> 31u64)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cm_voice_scan(cm: SimClientMediaState, slot: u32, voice_id: u64) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < cm.voices.len() {
+        if cm.voices[i].owner_slot == slot && cm.voices[i].voice_id == voice_id {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn cm_voice_rebuild_index(mut cm: SimClientMediaState) {
+    cm.voice_index.clear()
+    cm.voice_slot_counts.clear()
+    cm.voice_index_collisions = false
+    let i: u64 = 0u64
+    while i < cm.voices.len() {
+        let v: SimClientVoice = cm.voices[i]
+        let k: u64 = cm_voice_key(v.owner_slot, v.voice_id)
+        if cm.voice_index.lookup(k) is .Some(prev) {
+            if prev < cm.voices.len()
+                && (cm.voices[prev].owner_slot != v.owner_slot || cm.voices[prev].voice_id != v.voice_id)
+            {
+                cm.voice_index_collisions = true
+            }
+        }
+        let _ = cm.voice_index.insert(k, i)
+        let cnt: u32 = cm.voice_slot_counts.lookup(v.owner_slot) ?? 0u32
+        let _ = cm.voice_slot_counts.insert(v.owner_slot, std.u32.saturating_add(cnt, 1u32))
+        i += 1u64
+    }
+    cm.voice_index_len = cm.voices.len()
+}
+
+priv fn cm_voice_sync(mut cm: SimClientMediaState) {
+    if cm.voice_index_len != cm.voices.len() {
+        cm_voice_rebuild_index(mut cm)
+    }
+}
+
+priv fn cm_voice_find_mut(mut cm: SimClientMediaState, slot: u32, voice_id: u64) -> Option<u64> {
+    cm_voice_sync(mut cm)
+    let k: u64 = cm_voice_key(slot, voice_id)
+    if cm.voice_index.lookup(k) is .Some(idx) {
+        if idx < cm.voices.len() && cm.voices[idx].owner_slot == slot && cm.voices[idx].voice_id == voice_id {
+            return .Some(idx)
+        }
+        if !cm.voice_index_collisions {
+            // Direct in-place mutation of pub `cm.voices`: rebuild once to stay consistent.
+            cm_voice_rebuild_index(mut cm)
+        }
+        return cm_voice_scan(cm, slot, voice_id)
+    }
+    if cm.voice_index_collisions {
+        return cm_voice_scan(cm, slot, voice_id)
+    }
+    .None
+}
+
+priv fn cm_voice_push(mut cm: SimClientMediaState, v: SimClientVoice) {
+    let idx: u64 = cm.voices.len()
+    let k: u64 = cm_voice_key(v.owner_slot, v.voice_id)
+    if cm.voice_index.lookup(k) is .Some(prev) {
+        if prev < idx && (cm.voices[prev].owner_slot != v.owner_slot || cm.voices[prev].voice_id != v.voice_id) {
+            cm.voice_index_collisions = true
+        }
+    }
+    cm.voices.push(v)
+    let _ = cm.voice_index.insert(k, idx)
+    let cnt: u32 = cm.voice_slot_counts.lookup(v.owner_slot) ?? 0u32
+    let _ = cm.voice_slot_counts.insert(v.owner_slot, std.u32.saturating_add(cnt, 1u32))
+    cm.voice_index_len = idx + 1u64
+}
+
+priv fn cm_voice_remove_at(mut cm: SimClientMediaState, idx: u64) {
+    let n: u64 = cm.voices.len()
+    if idx >= n { return }
+    let rm_slot: u32 = cm.voices[idx].owner_slot
+    let rm_id: u64 = cm.voices[idx].voice_id
+    let rm_key: u64 = cm_voice_key(rm_slot, rm_id)
+    if cm.voice_index.lookup(rm_key) == .Some(idx) {
+        let _ = cm.voice_index.remove(rm_key)
+    }
+    if cm.voice_slot_counts.lookup(rm_slot) is .Some(cnt) {
+        if cnt <= 1u32 {
+            let _ = cm.voice_slot_counts.remove(rm_slot)
+        } else {
+            let _ = cm.voice_slot_counts.insert(rm_slot, cnt - 1u32)
+        }
+    }
+    let last: u64 = n - 1u64
+    let _rm = cm.voices.swap_remove(idx) ?? SimClientVoice {
+        owner_slot: 0u32, voice_id: 0u64, sound_hash: 0u64, source: 0u8,
+        looping: false, ui_2d: false, volume: 0.0f32, pitch: 1.0f32,
+        pos: Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, state: VOICE_NONE,
+    }
+    if idx < last {
+        let mv: SimClientVoice = cm.voices[idx]
+        let mv_key: u64 = cm_voice_key(mv.owner_slot, mv.voice_id)
+        let _ = cm.voice_index.insert(mv_key, idx)
+    }
+    cm.voice_index_len = last
+}
+
+priv fn cm_voice_remove_slot(mut cm: SimClientMediaState, slot: u32) {
+    cm_voice_sync(mut cm)
+    let rem: u32 = cm.voice_slot_counts.lookup(slot) ?? 0u32
+    if rem == 0u32 { return }
+    let i: u64 = 0u64
+    while i < cm.voices.len() && rem > 0u32 {
+        if cm.voices[i].owner_slot == slot {
+            cm_voice_remove_at(mut cm, i)
+            rem -= 1u32
+        } else {
+            i += 1u64
+        }
+    }
+}
+
 /// Applies `Ui.play_client_sound_voice` into `cm` (and appends to `sounds` log) for `slot`.
 pub fn sim_play_client_sound_voice_locked(
     mut cm: SimClientMediaState,
@@ -922,18 +1059,11 @@ pub fn sim_play_client_sound_voice_locked(
     let wire_flags: u16 = flags | wire.SOUND_HAS_SOURCE | (source.to_u16() << wire.SOUND_SOURCE_SHIFT)
 
     if stop {
-        let old: Vec<SimClientVoice> = std.mem.replace<Vec<SimClientVoice>>(mut cm.voices, Vec.new<SimClientVoice>())
-        let keep: Vec<SimClientVoice> = Vec.with_capacity<SimClientVoice>(old.len())
-        let i: u64 = 0u64
-        while i < old.len() {
-            let match_slot: bool = old[i].owner_slot == slot
-            let match_id: bool = voice_id == 0u64 || old[i].voice_id == voice_id
-            if !(match_slot && match_id) {
-                keep.push(old[i])
-            }
-            i += 1u64
+        if voice_id == 0u64 {
+            cm_voice_remove_slot(mut cm, slot)
+        } else if cm_voice_find_mut(mut cm, slot, voice_id) is .Some(idx) {
+            cm_voice_remove_at(mut cm, idx)
         }
-        cm.voices = move keep
         sounds.push(SoundEvent { sound_hash, voice_id, dim: 0i32, pos: cpos, volume: cvol, pitch: cpit, flags: wire_flags })
         return true
     }
@@ -941,40 +1071,25 @@ pub fn sim_play_client_sound_voice_locked(
         return false
     }
     if pause || resume {
-        let pi: u64 = 0u64
-        while pi < cm.voices.len() {
-            if cm.voices[pi].owner_slot == slot && cm.voices[pi].voice_id == voice_id {
-                if cm.voices[pi].state == VOICE_NONE {
-                    return false
-                }
-                if update {
-                    cm.voices[pi].volume = cvol
-                    cm.voices[pi].pitch = cpit
-                    cm.voices[pi].pos = if cm.voices[pi].ui_2d { Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 } } else { pos }
-                }
-                cm.voices[pi].state = if pause { VOICE_PAUSED } else { VOICE_PLAYING }
-                sounds.push(SoundEvent { sound_hash, voice_id, dim: 0i32, pos: cm.voices[pi].pos, volume: cvol, pitch: cpit, flags: wire_flags })
-                return true
-            }
-            pi += 1u64
+        let .Some(pi) = cm_voice_find_mut(mut cm, slot, voice_id) else {
+            return false
         }
-        return false
+        if cm.voices[pi].state == VOICE_NONE {
+            return false
+        }
+        if update {
+            cm.voices[pi].volume = cvol
+            cm.voices[pi].pitch = cpit
+            cm.voices[pi].pos = if cm.voices[pi].ui_2d { Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 } } else { pos }
+        }
+        cm.voices[pi].state = if pause { VOICE_PAUSED } else { VOICE_PLAYING }
+        sounds.push(SoundEvent { sound_hash, voice_id, dim: 0i32, pos: cm.voices[pi].pos, volume: cvol, pitch: cpit, flags: wire_flags })
+        return true
     }
     if cm.paused && (looping || !ui_2d) {
         return false
     }
-    let found: Option<u64> = .None
-    let slot_count: u32 = 0u32
-    let i: u64 = 0u64
-    while i < cm.voices.len() {
-        if cm.voices[i].owner_slot == slot {
-            slot_count += 1u32
-            if cm.voices[i].voice_id == voice_id {
-                found = .Some(i)
-            }
-        }
-        i += 1u64
-    }
+    let found: Option<u64> = cm_voice_find_mut(mut cm, slot, voice_id)
     if update {
         if found is .Some(idx) {
             cm.voices[idx].volume = cvol
@@ -1005,10 +1120,11 @@ pub fn sim_play_client_sound_voice_locked(
     if found is .Some(idx) {
         cm.voices[idx] = v
     } else {
+        let slot_count: u32 = cm.voice_slot_counts.lookup(slot) ?? 0u32
         if slot_count >= CLIENT_VOICE_MAX_PER_SLOT {
             return false
         }
-        cm.voices.push(v)
+        cm_voice_push(mut cm, v)
     }
     sounds.push(SoundEvent { sound_hash, voice_id, dim: 0i32, pos: cpos, volume: cvol, pitch: cpit, flags: wire_flags })
     true
@@ -1020,13 +1136,24 @@ pub fn sim_client_voice_state_locked(cm: SimClientMediaState, slot: u32, voice_i
     if voice_id == 0u64 {
         return VOICE_NONE
     }
-    let i: u64 = 0u64
-    while i < cm.voices.len() {
-        if cm.voices[i].owner_slot == slot && cm.voices[i].voice_id == voice_id {
-            let st: u8 = cm.voices[i].state
-            return if client_voice_state_valid(st) { st } else { VOICE_NONE }
+    let found: Option<u64> = if cm.voice_index_len == cm.voices.len() {
+        if cm.voice_index.lookup(cm_voice_key(slot, voice_id)) is .Some(idx) {
+            if idx < cm.voices.len() && cm.voices[idx].owner_slot == slot && cm.voices[idx].voice_id == voice_id {
+                .Some(idx)
+            } else {
+                cm_voice_scan(cm, slot, voice_id)
+            }
+        } else if cm.voice_index_collisions {
+            cm_voice_scan(cm, slot, voice_id)
+        } else {
+            .None
         }
-        i += 1u64
+    } else {
+        cm_voice_scan(cm, slot, voice_id)
+    }
+    if found is .Some(i) {
+        let st: u8 = cm.voices[i].state
+        return if client_voice_state_valid(st) { st } else { VOICE_NONE }
     }
     VOICE_NONE
 }
@@ -1043,24 +1170,16 @@ pub fn sim_set_client_voice_state(
     }
     let norm: u8 = if client_voice_state_valid(state) { state } else { VOICE_NONE }
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
-        let i: u64 = 0u64
-        while i < st.client_media.voices.len() {
-            if st.client_media.voices[i].owner_slot == slot && st.client_media.voices[i].voice_id == voice_id {
-                if norm == VOICE_NONE {
-                    let _rm = st.client_media.voices.swap_remove(i) ?? SimClientVoice {
-                        owner_slot: 0u32, voice_id: 0u64, sound_hash: 0u64, source: 0u8,
-                        looping: false, ui_2d: false, volume: 0.0f32, pitch: 1.0f32,
-                        pos: Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, state: VOICE_NONE,
-                    }
-                } else {
-                    st.client_media.voices[i].state = norm
-                }
-                return
+        if cm_voice_find_mut(mut st.client_media, slot, voice_id) is .Some(i) {
+            if norm == VOICE_NONE {
+                cm_voice_remove_at(mut st.client_media, i)
+            } else {
+                st.client_media.voices[i].state = norm
             }
-            i += 1u64
+            return
         }
         if norm != VOICE_NONE {
-            st.client_media.voices.push(SimClientVoice {
+            cm_voice_push(mut st.client_media, SimClientVoice {
                 owner_slot: slot, voice_id, sound_hash: 0u64, source: SOUND_SOURCE_UI,
                 looping: false, ui_2d: true, volume: 1.0f32, pitch: 1.0f32,
                 pos: Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, state: norm,
@@ -3003,17 +3122,8 @@ pub fn sim_client_media_clear_slot_locked(mut cm: SimClientMediaState, slot: u32
     }
     let empty: [CreativeTabStack; 0] = []
     let _c: bool = sim_creative_tab_set_stacks_locked(mut cm, slot, 0u64, 0u64, 0u32, CREATIVE_TAB_FLAG_CLEAR, empty)
-    if cm.voices.len() > 0u64 {
-        let old: Vec<SimClientVoice> = std.mem.replace<Vec<SimClientVoice>>(mut cm.voices, Vec.new<SimClientVoice>())
-        let keep: Vec<SimClientVoice> = Vec.with_capacity<SimClientVoice>(old.len())
-        let i: u64 = 0u64
-        while i < old.len() {
-            if old[i].owner_slot != slot {
-                keep.push(old[i])
-            }
-            i += 1u64
-        }
-        cm.voices = move keep
+    if cm.voices.len() > 0u64 || cm.voice_index_len > 0u64 {
+        cm_voice_remove_slot(mut cm, slot)
     }
     if cm.item_marks.len() > 0u64 {
         let empty_marks: [ItemMark; 0] = []

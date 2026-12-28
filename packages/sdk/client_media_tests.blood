@@ -1458,3 +1458,125 @@ test "issue_1788_advancement_event_and_player_has_advancement_sim_host" {
         assert WorldRead.player_has_advancement(7u32, "minecraft:story/mine_stone") == .Some(true)
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn cm_t_update_voice_zero_alloc(
+    mut cm: SimClientMediaState,
+    mut sounds: Vec<SoundEvent>,
+    slot: u32,
+    voice_id: u64,
+    pos: Vec3d,
+) -> bool {
+    sim_play_client_sound_voice_locked(
+        mut cm, mut sounds, slot, 77u64, voice_id,
+        SOUND_SOURCE_PLAYERS, 0.75f32, 1.25f32, SOUND_UPDATE, pos,
+    )
+}
+
+test "issue_2127_sim_sound_voice_8192_indexed_ops_and_zero_alloc_update" {
+    let slots: u32 = 256u32
+    let per_slot: u64 = CLIENT_VOICE_MAX_PER_SLOT.to_u64() // 32
+    let total: u64 = slots.to_u64() * per_slot            // 8,192
+    let cm: SimClientMediaState = SimClientMediaState.new()
+    let sounds: Vec<SoundEvent> = Vec.with_capacity<SoundEvent>(total * 2u64 + 64u64)
+    let z: Vec3d = Vec3d { x: 0.0f64, y: 90.0f64, z: 0.0f64 }
+
+    // 1. Fill 256 slots x 32 looping voices = 8,192 active voices; reject ID 33 on every slot.
+    let s: u32 = 0u32
+    while s < slots {
+        let id: u64 = 1u64
+        while id <= per_slot {
+            assert sim_play_client_sound_voice_locked(
+                mut cm, mut sounds, s, 77u64, id, SOUND_SOURCE_PLAYERS, 0.5f32, 1.0f32, SOUND_LOOP, z,
+            )
+            id += 1u64
+        }
+        assert !sim_play_client_sound_voice_locked(
+            mut cm, mut sounds, s, 77u64, 33u64, SOUND_SOURCE_PLAYERS, 0.5f32, 1.0f32, SOUND_LOOP, z,
+        )
+        s += 1u32
+    }
+    assert cm.voices.len() == total
+
+    // 2. Steady-state SOUND_UPDATE across all 8,192 voices at large coords with zero heap allocations.
+    s = 0u32
+    while s < slots {
+        let id: u64 = 1u64
+        while id <= per_slot {
+            let x: f64 = 29_990_000.0f64 + id.to_f64() * 0.125f64
+            let p: Vec3d = Vec3d { x: x, y: 90.0f64, z: -x }
+            assert cm_t_update_voice_zero_alloc(mut cm, mut sounds, s, id, p)
+            id += 1u64
+        }
+        s += 1u32
+    }
+    // Verify updated position/gain/pitch on slot 255, ID 32.
+    let .Some(i_last) = cm_voice_find_mut(mut cm, 255u32, 32u64) else { assert false; return }
+    assert cm.voices[i_last].pos.x == 29_990_004.0f64
+    assert cm.voices[i_last].pos.z == -29_990_004.0f64
+    assert cm.voices[i_last].volume == 0.75f32 && cm.voices[i_last].pitch == 1.25f32
+
+    // 3. SOUND_UPDATE on a missing voice returns false (zero alloc, no insertion).
+    assert !cm_t_update_voice_zero_alloc(mut cm, mut sounds, 0u32, 999u64, z)
+    assert cm.voices.len() == total
+
+    // 4. Replacement at capacity (SOUND_LOOP on existing ID 32) succeeds without increasing count.
+    assert sim_play_client_sound_voice_locked(
+        mut cm, mut sounds, 0u32, 88u64, 32u64, SOUND_SOURCE_PLAYERS, 0.9f32, 1.0f32, SOUND_LOOP, z,
+    )
+    assert cm.voices.len() == total
+    let .Some(i_rep) = cm_voice_find_mut(mut cm, 0u32, 32u64) else { assert false; return }
+    assert cm.voices[i_rep].sound_hash == 88u64 && cm.voices[i_rep].volume == 0.9f32
+
+    // 5. Pause and resume on an indexed voice.
+    assert sim_client_voice_state_locked(cm, 127u32, 16u64) == VOICE_PLAYING
+    assert sim_play_client_sound_voice_locked(
+        mut cm, mut sounds, 127u32, 77u64, 16u64, SOUND_SOURCE_PLAYERS, 0.5f32, 1.0f32, SOUND_PAUSE, z,
+    )
+    assert sim_client_voice_state_locked(cm, 127u32, 16u64) == VOICE_PAUSED
+    assert sim_play_client_sound_voice_locked(
+        mut cm, mut sounds, 127u32, 77u64, 16u64, SOUND_SOURCE_PLAYERS, 0.5f32, 1.0f32, SOUND_RESUME, z,
+    )
+    assert sim_client_voice_state_locked(cm, 127u32, 16u64) == VOICE_PLAYING
+
+    // 6. Single-voice stop triggers swap_remove of the tail voice (255, 32) into index 0;
+    //    verify the moved voice is still found and updatable, and slot 0 can now insert ID 33.
+    assert sim_play_client_sound_voice_locked(
+        mut cm, mut sounds, 0u32, 0u64, 1u64, SOUND_SOURCE_PLAYERS, 0.0f32, 1.0f32, SOUND_STOP, z,
+    )
+    assert cm.voices.len() == total - 1u64
+    assert sim_client_voice_state_locked(cm, 0u32, 1u64) == VOICE_NONE
+    assert sim_client_voice_state_locked(cm, 255u32, 32u64) == VOICE_PLAYING
+    assert cm_t_update_voice_zero_alloc(mut cm, mut sounds, 255u32, 32u64, Vec3d { x: 1.0f64, y: 2.0f64, z: 3.0f64 })
+    let .Some(i_moved) = cm_voice_find_mut(mut cm, 255u32, 32u64) else { assert false; return }
+    assert i_moved == 0u64 && cm.voices[i_moved].pos.x == 1.0f64
+    assert sim_play_client_sound_voice_locked(
+        mut cm, mut sounds, 0u32, 77u64, 33u64, SOUND_SOURCE_PLAYERS, 0.5f32, 1.0f32, SOUND_LOOP, z,
+    )
+    assert !sim_play_client_sound_voice_locked(
+        mut cm, mut sounds, 0u32, 77u64, 34u64, SOUND_SOURCE_PLAYERS, 0.5f32, 1.0f32, SOUND_LOOP, z,
+    )
+
+    // 7. Stop-all (voice_id == 0) and sim_client_media_clear_slot_locked remove only the target slot.
+    assert sim_play_client_sound_voice_locked(
+        mut cm, mut sounds, 10u32, 0u64, 0u64, SOUND_SOURCE_PLAYERS, 0.0f32, 1.0f32, SOUND_STOP, z,
+    )
+    assert cm.voices.len() == total - per_slot
+    assert sim_client_voice_state_locked(cm, 10u32, 1u64) == VOICE_NONE
+    assert sim_client_voice_state_locked(cm, 11u32, 1u64) == VOICE_PLAYING
+    sim_client_media_clear_slot_locked(mut cm, 11u32)
+    assert cm.voices.len() == total - 2u64 * per_slot
+    assert sim_client_voice_state_locked(cm, 11u32, 1u64) == VOICE_NONE
+    assert sim_client_voice_state_locked(cm, 255u32, 32u64) == VOICE_PLAYING
+
+    // 8. Direct mutation of pub `cm.voices` stays safe for both read-only query and subsequent update.
+    cm.voices.push(SimClientVoice {
+        owner_slot: 300u32, voice_id: 5u64, sound_hash: 99u64, source: SOUND_SOURCE_UI,
+        looping: false, ui_2d: true, volume: 1.0f32, pitch: 1.0f32, pos: z, state: VOICE_PAUSED,
+    })
+    assert sim_client_voice_state_locked(cm, 300u32, 5u64) == VOICE_PAUSED
+    assert sim_play_client_sound_voice_locked(
+        mut cm, mut sounds, 300u32, 99u64, 5u64, SOUND_SOURCE_UI, 1.0f32, 1.0f32, SOUND_RESUME, z,
+    )
+    assert sim_client_voice_state_locked(cm, 300u32, 5u64) == VOICE_PLAYING
+}
