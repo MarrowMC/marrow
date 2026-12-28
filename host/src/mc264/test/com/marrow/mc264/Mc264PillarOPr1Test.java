@@ -1473,6 +1473,37 @@ public final class Mc264PillarOPr1Test {
         checkEq(0, out[0], "i1863: null adapter -> None (0)");
         checkEq(0, Mc264ServerPolicy.encodeDragonKilledBefore(null), "i1863: null fight -> 0");
 
+        // #1970: SYNC_OP_PLAYER_STAT (951, server-only, read-only): 16 B -> 4 B (i32 LE).
+        byte[] psReq = new byte[16];
+        byte[] psOut = new byte[4];
+        checkEq(951, ServerPolicyCodec.SYNC_OP_PLAYER_STAT, "i1970: sync op");
+        checkEq(16, ServerPolicyCodec.PLAYER_STAT_REQ_BYTES, "i1970: req bytes");
+        checkEq(4, ServerPolicyCodec.PLAYER_STAT_RESP_BYTES, "i1970: resp bytes");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_STAT, null, 16, psOut, 4),
+            "i1970: null in");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_STAT, psReq, 15, psOut, 4),
+            "i1970: short in");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_STAT, new byte[17], 17, psOut, 4),
+            "i1970: long in");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_STAT, psReq, 16, psOut, 3),
+            "i1970: small outCap");
+        psReq[5] = 1;
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_STAT, psReq, 16, psOut, 4),
+            "i1970: nonzero pad rejected");
+        psReq[5] = 0;
+        HostCallCodec.putLe32(psReq, 0, 7);
+        psReq[4] = 0;
+        HostCallCodec.putLe64(psReq, 8, 12345L);
+        HostCallCodec.putLe32(psOut, 0, 99);
+        checkEq(4,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_STAT, psReq, 16, psOut, 4),
+            "i1970: null adapter returns 4 B");
+        checkEq(0, HostCallCodec.getLe32(psOut, 0), "i1970: null adapter writes 0");
         // #1917: SYNC_OP_WEATHER_TIMERS (947, server-only, read-only): 4 B -> 1 B (0) or 16 B.
         byte[] wtReq = new byte[4];
         byte[] wtOut = new byte[16];

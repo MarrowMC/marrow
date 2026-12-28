@@ -12703,6 +12703,9 @@ priv fn svc_dispatch_with_handles_aux_raw(
     if svc_id == abi_vtable.SVC_WORLD_READ && op == marrow.OP_WR_WEATHER_TIMERS {
         return rt_dispatch_wr_weather_timers_raw(bh, in_ptr, in_len, out_ptr, out_cap)
     }
+    if svc_id == abi_vtable.SVC_WORLD_READ && op == marrow.OP_WR_PLAYER_STAT {
+        return rt_dispatch_wr_player_stat_raw(bh, in_ptr, in_len, out_ptr, out_cap)
+    }
     if svc_id == abi_vtable.SVC_WORLD_READ && op == marrow.OP_WR_COMMAND_ARG_ENTITIES {
         return rt_dispatch_wr_command_arg_entities_raw(bh, in_ptr, in_len, out_ptr, out_cap)
     }

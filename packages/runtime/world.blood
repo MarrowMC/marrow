@@ -7065,6 +7065,13 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_dragon_killed_before(b_sl[0u64])
     }
+    fn player_stat(player_id: u32, stat_type: u8, target_hash: u64) -> i32 {
+        if h == 0u64 { return 0i32 }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_player_stat(b_sl[0u64], player_id, stat_type, target_hash)
+    }
     fn weather_timers(dim: i32) -> Option<marrow.WeatherTimers> {
         if h == 0u64 { return .None }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

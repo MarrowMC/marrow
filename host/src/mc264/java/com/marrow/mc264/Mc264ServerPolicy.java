@@ -756,6 +756,8 @@ public final class Mc264ServerPolicy {
                 hcSetWeather(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS ->
                 hcWeatherTimers(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_PLAYER_STAT ->
+                hcPlayerStat(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT ->
                 Mc264WorldOps.hcDeathEventSetText(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME ->
@@ -3050,6 +3052,43 @@ public final class Mc264ServerPolicy {
             return 0;
         }
         return fight.hasPreviouslyKilledDragon() ? (byte) 2 : (byte) 1;
+    }
+
+    /**
+     * Server-only, read-only handler for {@link ServerPolicyCodec#SYNC_OP_PLAYER_STAT}
+     * ({@code player_id:u32@0, stat_type:u8@4, pad:u8[3]=0@5, target_hash:u64@8 -> value:i32@0}).
+     */
+    private static int hcPlayerStat(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.PLAYER_STAT_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.PLAYER_STAT_RESP_BYTES
+            || out.length < ServerPolicyCodec.PLAYER_STAT_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (in[5] != 0 || in[6] != 0 || in[7] != 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int playerId = HostCallCodec.getLe32(in, 0);
+        int statType = in[4] & 0xFF;
+        long targetHash = HostCallCodec.getLe64(in, 8);
+        HostCallCodec.putLe32(out, 0, 0);
+        if (ad == null || ad.isServerStoppingOrStopped() || playerId == 0
+            || statType > com.marrow.hostcore.PlayerOpsCodec.STAT_CUSTOM || targetHash == 0L) {
+            return ServerPolicyCodec.PLAYER_STAT_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || srv.getPlayerList() == null) {
+            return ServerPolicyCodec.PLAYER_STAT_RESP_BYTES;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (sp == null || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return ServerPolicyCodec.PLAYER_STAT_RESP_BYTES;
+        }
+        Mc264PlayerOps ops = ad.playerOps();
+        int val = ops != null ? ops.readStat(sp, ad, statType, targetHash) : 0;
+        HostCallCodec.putLe32(out, 0, val);
+        return ServerPolicyCodec.PLAYER_STAT_RESP_BYTES;
     }
 
     /**

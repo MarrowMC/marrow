@@ -788,6 +788,12 @@ public final class ServerPolicyCodec {
     public static final int WEATHER_TIMERS_REQ_BYTES = 4;
     /** Exact present response byte size for {@link #SYNC_OP_WEATHER_TIMERS}. */
     public static final int WEATHER_TIMERS_RESP_BYTES = 16;
+    /** Server-only, read-only {@code WorldRead.player_stat}: {@code player_id:u32@0, stat_type:u8@4, pad:u8[3]=0@5, target_hash:u64@8 (16 B) -> value:i32@0 (4 B LE)}. */
+    public static final int SYNC_OP_PLAYER_STAT = 951;
+    /** Exact request byte size for {@link #SYNC_OP_PLAYER_STAT}. */
+    public static final int PLAYER_STAT_REQ_BYTES = 16;
+    /** Exact response byte size for {@link #SYNC_OP_PLAYER_STAT}. */
+    public static final int PLAYER_STAT_RESP_BYTES = 4;
 
     /** Server-only, read-only {@code WorldRead.command_arg_entities}: {@code name_len:u16@0, pad:u16=0@2, utf8[name_len]@4 -> total:i64@0, copied:u32@8, ids:u64[copied]@12}. */
     public static final int SYNC_OP_COMMAND_ARG_ENTITIES = 944;

@@ -65,8 +65,12 @@ pub const STAT_ITEM_PICKED_UP: u8 = 4u8
 pub const STAT_ITEM_DROPPED: u8 = 5u8
 /// `WorldWrite.player_award_stat` type: `Stats.CUSTOM` (target is a `BuiltInRegistries.CUSTOM_STAT` ID hash).
 pub const STAT_CUSTOM: u8 = 6u8
-/// Highest valid `STAT_*` discriminant accepted by `WorldWrite.player_award_stat`.
+/// Highest valid `STAT_*` discriminant accepted by `WorldWrite.player_award_stat` and `WorldRead.player_stat`.
 pub const STAT_TYPE_MAX: u8 = 6u8
+/// Exact wire byte size of an `OP_WR_PLAYER_STAT` request (`16 B`).
+pub const PLAYER_STAT_REQ_WIRE_BYTES: u64 = 16u64
+/// Exact wire byte size of an `OP_WR_PLAYER_STAT` response (`4 B`).
+pub const PLAYER_STAT_RESP_WIRE_BYTES: u64 = 4u64
 
 /// Low-nibble mask extracting the base message kind from `send_player_message`, `send_system_message`, or `Ui.add_client_message`'s `kind`.
 pub const MSG_KIND_MASK: u8 = 0x0Fu8
@@ -1918,6 +1922,33 @@ pub fn sim_player_award_stat_locked(
     }
     st.player_ops.stats.push(SimStatAward { player_id, stat_type, target_hash, amount })
     true
+}
+
+/// Evaluates simulated `WorldRead.player_stat` on a locked `SimState`, summing awards recorded by
+/// `WorldWrite.player_award_stat` and saturating at `i32` max (`2147483647`).
+@budget(max_heap_allocs: 0)
+pub fn sim_player_stat_locked(
+    st: SimState,
+    player_id: u32,
+    stat_type: u8,
+    target_hash: u64,
+) -> i32 {
+    if stat_type > STAT_TYPE_MAX || target_hash == 0u64 || !spo_player_known(st, player_id) {
+        return 0i32
+    }
+    let sum: i64 = 0i64
+    let i: u64 = 0u64
+    while i < st.player_ops.stats.len() {
+        let a: SimStatAward = st.player_ops.stats[i]
+        if a.player_id == player_id && a.stat_type == stat_type && a.target_hash == target_hash {
+            sum += a.amount.to_i64()
+            if sum >= 2_147_483_647i64 {
+                return 2_147_483_647i32
+            }
+        }
+        i += 1u64
+    }
+    if sum <= 0i64 { 0i32 } else { sum.to_i32() }
 }
 
 /// Applies simulated `WorldWrite.send_player_message` on a locked `SimState`.

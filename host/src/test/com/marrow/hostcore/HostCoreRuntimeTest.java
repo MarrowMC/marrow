@@ -19055,6 +19055,10 @@ public final class HostCoreRuntimeTest {
         checkEq(944, ServerPolicyCodec.SYNC_OP_COMMAND_ARG_ENTITIES, "i1892: sync op");
         checkEq(565, CombatEntityCodec.SYNC_OP_MOB_TARGET_RULE, "i1871: sync op");
         checkEq(947, ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS, "i1917: sync op");
+        checkEq(951, ServerPolicyCodec.SYNC_OP_PLAYER_STAT, "i1970: sync op");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_STAT), "i1970: 951 in range");
+        checkEq(16, ServerPolicyCodec.PLAYER_STAT_REQ_BYTES, "i1970: req bytes");
+        checkEq(4, ServerPolicyCodec.PLAYER_STAT_RESP_BYTES, "i1970: resp bytes");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS), "i1917: 947 in range");
         checkEq(4, ServerPolicyCodec.WEATHER_TIMERS_REQ_BYTES, "i1917: req bytes");
         checkEq(16, ServerPolicyCodec.WEATHER_TIMERS_RESP_BYTES, "i1917: resp bytes");

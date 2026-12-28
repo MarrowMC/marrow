@@ -2193,3 +2193,31 @@ test "issue_1927_container_open_codec_and_sim_non_cancellable" {
     }
     assert !sim_event_cancelled(s)
 }
+
+test "issue_1970_sim_host_player_stat_shares_award_stat" {
+    assert OP_WR_PLAYER_STAT == 0x07EFu32
+    let st: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    let _eid: ai.EntityId = sim_add_player(st, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let stone_h: u64 = std.hash.xxh64("minecraft:stone", prim.CANONICAL_SEED)
+    let dirt_h: u64 = std.hash.xxh64("minecraft:dirt", prim.CANONICAL_SEED)
+    let jump_h: u64 = std.hash.xxh64("minecraft:jump", prim.CANONICAL_SEED)
+    provide { SimHost(st) } {
+        assert WorldRead.player_stat(7u32, STAT_BLOCK_MINED, stone_h) == 0i32
+        assert WorldWrite.player_award_stat(7u32, STAT_BLOCK_MINED, stone_h, 12i32)
+        assert WorldWrite.player_award_stat(7u32, STAT_BLOCK_MINED, stone_h, 30i32)
+        assert WorldWrite.player_award_stat(7u32, STAT_CUSTOM, jump_h, 5i32)
+        assert WorldRead.player_stat(7u32, STAT_BLOCK_MINED, stone_h) == 42i32
+        assert WorldRead.player_stat(7u32, STAT_CUSTOM, jump_h) == 5i32
+        assert WorldRead.player_stat(7u32, STAT_BLOCK_MINED, dirt_h) == 0i32
+        assert WorldRead.player_stat(7u32, STAT_ITEM_USED, stone_h) == 0i32
+        // Unknown player, invalid stat_type, and zero target_hash return 0.
+        assert WorldRead.player_stat(99u32, STAT_BLOCK_MINED, stone_h) == 0i32
+        assert WorldRead.player_stat(0u32, STAT_BLOCK_MINED, stone_h) == 0i32
+        assert WorldRead.player_stat(7u32, 7u8, stone_h) == 0i32
+        assert WorldRead.player_stat(7u32, STAT_BLOCK_MINED, 0u64) == 0i32
+        // Saturates at i32 max like vanilla StatsCounter.
+        assert WorldWrite.player_award_stat(7u32, STAT_BLOCK_MINED, stone_h, 2_147_483_640i32)
+        assert WorldRead.player_stat(7u32, STAT_BLOCK_MINED, stone_h) == 2_147_483_647i32
+    }
+    std.sync.Shared.release_mutex<SimState>(move st)
+}

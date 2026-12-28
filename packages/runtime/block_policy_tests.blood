@@ -5049,3 +5049,55 @@ test "issue_1969_waypoint_extended_opcodes_dispatch_and_gates" {
         assert tlt_spy_read(spy_mem).0 == 1u64 && tlt_spy_read(spy_mem).1 == SYNC_OP_WAYPOINT_REMOVE
     }
 }
+
+test "issue_1970_rt_player_stat_dispatch_and_gates" {
+    assert marrow.OP_WR_PLAYER_STAT == 0x07EFu32
+    assert SYNC_OP_PLAYER_STAT == 951u32
+    assert rt_host_sync_op_is_read_only(SYNC_OP_PLAYER_STAT)
+    assert !rt_host_sync_op_is_mutating(SYNC_OP_PLAYER_STAT)
+
+    provide { sys.SysC, RtC } {
+        let p_in: u64 = RtC.mrt_alloc_zero(16u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(8u64)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        let bh: u64 = rt_slot_new<HostBridge>(HostBridge.new())
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let stone_h: u64 = std.hash.xxh64("minecraft:stone", prim.CANONICAL_SEED)
+        let req: [u8; 16] = [0u8; 16]
+        wire.put_u32_le(mut req, 0u64, 7u32)
+        req[4u64] = marrow.STAT_BLOCK_MINED
+        wire.put_u64_le(mut req, 8u64, stone_h)
+        sys.SysC.msys_mem_write(p_in, req)
+
+        // Capability and wire validation gates.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, 0u64, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_PLAYER_STAT, p_in, 16u32, p_out, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_PLAYER_STAT, p_in, 15u32, p_out, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_PLAYER_STAT, 0u64, 16u32, p_out, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_PLAYER_STAT, p_in, 16u32, p_out, 3u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_PLAYER_STAT, p_in, 16u32, 0u64, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Non-zero padding byte rejected.
+        let bad_pad: [u8; 16] = req
+        bad_pad[5u64] = 1u8
+        sys.SysC.msys_mem_write(p_in, bad_pad)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_PLAYER_STAT, p_in, 16u32, p_out, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        sys.SysC.msys_mem_write(p_in, req)
+
+        // Unknown player returns 0.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_PLAYER_STAT, p_in, 16u32, p_out, 4u32, 0u64, bh) == 4i32
+        let out: [u8; 4] = [0u8; 4]
+        sys.SysC.msys_mem_copy(p_out, mut out)
+        assert wire.get_i32_le(out, 0u64) == 0i32
+
+        // Remote session denied.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_PLAYER_STAT, p_in, 16u32, p_out, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}

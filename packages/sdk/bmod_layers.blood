@@ -9728,6 +9728,15 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n != 1u64 { return .None }
         decode_dragon_killed_before_resp(resp)
     }
+    fn player_stat(player_id: u32, stat_type: u8, target_hash: u64) -> i32 {
+        if stat_type > STAT_TYPE_MAX || target_hash == 0u64 || player_id == 0u32 { return 0i32 }
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return 0i32 }
+        let req: [u8; 16] = [0u8; 16]
+        wire.put_u32_le(mut req, 0u64, player_id)
+        req[4u64] = stat_type
+        wire.put_u64_le(mut req, 8u64, target_hash)
+        bmod_call_i32(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_STAT, req)
+    }
     fn weather_timers(dim: i32) -> Option<WeatherTimers> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let req: [u8; 4] = [0u8; 4]

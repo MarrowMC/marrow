@@ -110,6 +110,8 @@ pub const SYNC_OP_PLAYER_HAS_ADVANCEMENT: u32 = 938u32
 pub const SYNC_OP_DRAGON_KILLED_BEFORE: u32 = 943u32
 /// Host sync opcode: server-only, read-only `WorldRead.weather_timers`.
 pub const SYNC_OP_WEATHER_TIMERS: u32 = 947u32
+/// Server-only, read-only `WorldRead.player_stat` sync op (`ServerPolicyCodec.SYNC_OP_PLAYER_STAT`).
+pub const SYNC_OP_PLAYER_STAT: u32 = 951u32
 /// Host sync opcode: server-only, read-only `WorldRead.command_arg_entities`.
 pub const SYNC_OP_COMMAND_ARG_ENTITIES: u32 = 944u32
 /// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).
@@ -861,6 +863,58 @@ pub fn rtw_weather_timers(b: HostBridge, dim: i32) -> Option<marrow.WeatherTimer
         return marrow.decode_weather_timers_resp(out)
     }
     marrow.sim_weather_timers_locked(b.sim.block_policy, dim)
+}
+
+/// Runtime implementation of server-only, read-only `WorldRead.player_stat`.
+pub fn rtw_player_stat(b: HostBridge, player_id: u32, stat_type: u8, target_hash: u64) -> i32 needs { sys.SysC } {
+    if b.mod_cfg.remote_session || player_id == 0u32 || stat_type > marrow.STAT_TYPE_MAX || target_hash == 0u64 {
+        return 0i32
+    }
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if !b.is_server_hook || b.host_sync_call_fn == 0u64 { return 0i32 }
+        let req: [u8; 16] = [0u8; 16]
+        wire.put_u32_le(mut req, 0u64, player_id)
+        req[4u64] = stat_type
+        wire.put_u64_le(mut req, 8u64, target_hash)
+        let out: [u8; 4] = [0u8; 4]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_PLAYER_STAT, req, mut out)
+        if rc != 4i32 { return 0i32 }
+        return wire.get_i32_le(out, 0u64)
+    }
+    marrow.sim_player_stat_locked(b.sim, player_id, stat_type, target_hash)
+}
+
+/// Raw vtable dispatcher for `OP_WR_PLAYER_STAT` (`16 B -> 4 B i32 LE`).
+pub fn rt_dispatch_wr_player_stat_raw(
+    bh: u64,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    if in_len != 16u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap < 4u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let req: [u8; 16] = [0u8; 16]
+    sys.SysC.msys_mem_copy(in_ptr, mut req)
+    if req[5u64] != 0u8 || req[6u64] != 0u8 || req[7u64] != 0u8 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let pid: u32 = wire.get_u32_le(req, 0u64)
+    let st_ty: u8 = req[4u64]
+    let th: u64 = wire.get_u64_le(req, 8u64)
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].mod_cfg.remote_session
+        || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+    {
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let val: i32 = rtw_player_stat(b_sl[0u64], pid, st_ty, th)
+    rt_box_put<HostBridge>(bh, move b_bx)
+    svc_reply_i32(out_ptr, out_cap, val)
 }
 
 /// Runtime implementation of server-only, read-only `WorldRead.command_arg_entities`.

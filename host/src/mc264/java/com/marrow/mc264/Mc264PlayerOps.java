@@ -80,6 +80,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.PermissionSet;
 import net.minecraft.server.permissions.Permissions;
 import net.minecraft.server.players.PlayerList;
+import net.minecraft.stats.Stat;
 import net.minecraft.stats.StatFormatter;
 import net.minecraft.stats.Stats;
 import net.minecraft.world.Container;
@@ -2397,39 +2398,57 @@ public final class Mc264PlayerOps {
         return v >= Integer.MIN_VALUE && v <= Integer.MAX_VALUE;
     }
 
-    private void awardStat(ServerPlayer sp, Mc264Adapter adapter, int statType, long targetHash, int amount) {
-        switch (statType) {
+    Stat<?> resolveStat(Mc264Adapter adapter, int statType, long targetHash) {
+        if (targetHash == 0L) {
+            return null;
+        }
+        return switch (statType) {
             case PlayerOpsCodec.STAT_BLOCK_MINED -> {
                 Block b = resolveBlockByHash(targetHash);
-                if (b != null && b != Blocks.AIR) {
-                    sp.awardStat(Stats.BLOCK_MINED.get(b), amount);
-                }
+                yield (b != null && b != Blocks.AIR) ? Stats.BLOCK_MINED.get(b) : null;
             }
             case PlayerOpsCodec.STAT_ITEM_USED,
                  PlayerOpsCodec.STAT_ITEM_CRAFTED,
                  PlayerOpsCodec.STAT_ITEM_BROKEN,
                  PlayerOpsCodec.STAT_ITEM_PICKED_UP,
                  PlayerOpsCodec.STAT_ITEM_DROPPED -> {
+                if (adapter == null) {
+                    yield null;
+                }
                 Item item = adapter.resolveItemByHash(targetHash);
                 if (item == null || item == Items.AIR) {
-                    return;
+                    yield null;
                 }
-                switch (statType) {
-                    case PlayerOpsCodec.STAT_ITEM_USED -> sp.awardStat(Stats.ITEM_USED.get(item), amount);
-                    case PlayerOpsCodec.STAT_ITEM_CRAFTED -> sp.awardStat(Stats.ITEM_CRAFTED.get(item), amount);
-                    case PlayerOpsCodec.STAT_ITEM_BROKEN -> sp.awardStat(Stats.ITEM_BROKEN.get(item), amount);
-                    case PlayerOpsCodec.STAT_ITEM_PICKED_UP -> sp.awardStat(Stats.ITEM_PICKED_UP.get(item), amount);
-                    case PlayerOpsCodec.STAT_ITEM_DROPPED -> sp.awardStat(Stats.ITEM_DROPPED.get(item), amount);
-                    default -> {}
-                }
+                yield switch (statType) {
+                    case PlayerOpsCodec.STAT_ITEM_USED -> Stats.ITEM_USED.get(item);
+                    case PlayerOpsCodec.STAT_ITEM_CRAFTED -> Stats.ITEM_CRAFTED.get(item);
+                    case PlayerOpsCodec.STAT_ITEM_BROKEN -> Stats.ITEM_BROKEN.get(item);
+                    case PlayerOpsCodec.STAT_ITEM_PICKED_UP -> Stats.ITEM_PICKED_UP.get(item);
+                    case PlayerOpsCodec.STAT_ITEM_DROPPED -> Stats.ITEM_DROPPED.get(item);
+                    default -> null;
+                };
             }
             case PlayerOpsCodec.STAT_CUSTOM -> {
                 Identifier id = resolveCustomStatByHash(targetHash);
-                if (id != null) {
-                    sp.awardStat(Stats.CUSTOM.get(id), amount);
-                }
+                yield id != null ? Stats.CUSTOM.get(id) : null;
             }
-            default -> {}
+            default -> null;
+        };
+    }
+
+    /** Reads a server player's statistic value, returning {@code 0} when unknown or invalid. */
+    int readStat(ServerPlayer sp, Mc264Adapter adapter, int statType, long targetHash) {
+        if (sp == null || sp.getStats() == null) {
+            return 0;
+        }
+        Stat<?> stat = resolveStat(adapter, statType, targetHash);
+        return stat != null ? sp.getStats().getValue(stat) : 0;
+    }
+
+    private void awardStat(ServerPlayer sp, Mc264Adapter adapter, int statType, long targetHash, int amount) {
+        Stat<?> stat = resolveStat(adapter, statType, targetHash);
+        if (stat != null) {
+            sp.awardStat(stat, amount);
         }
     }
 

@@ -5611,6 +5611,13 @@ pub shareable service WorldRead {
     /// In `SimHost`, reads `sim_set_weather_timers` (also updated by `WorldWrite.set_world_weather`)
     /// and returns `.None` for Nether (`-1`) and End (`1`).
     fn weather_timers(dim: i32) -> Option<WeatherTimers>
+    /// Reads an online server player's statistic value (`ServerStatsCounter.getValue`), using the
+    /// same `STAT_*` constants (`0..=STAT_TYPE_MAX`) and registry ID `target_hash` conventions as
+    /// `WorldWrite.player_award_stat`. Returns `0` when the player is offline/unknown/synthetic,
+    /// the statistic or target hash is unknown/invalid, or on client hooks and `remote_session`
+    /// (`SVC_ERR_DENIED`). In `SimHost`, returns the saturated sum of awards from
+    /// `WorldWrite.player_award_stat`.
+    fn player_stat(player_id: u32, stat_type: u8, target_hash: u64) -> i32
     /// Inside `.CommandExec`, lazily resolves the entity-selector argument `name` (`.Player`,
     /// `.Players`, `.Entity`, or `.Entities`; `1..=64` UTF-8 bytes, no NUL/control chars) using
     /// the active command's `CommandSourceStack` (preserving source position, dimension, rotation,
