@@ -164,7 +164,8 @@ final class FfmNativeBackend implements NativeBackend {
         MethodHandle setCfg,
         MethodHandle threadEnter,
         MethodHandle threadLeave,
-        MethodHandle lastTrap
+        MethodHandle lastTrap,
+        MethodHandle dispatchTerrain
     ) {}
 
     // Bound together or not at all, so a runtime without them reads as "no move worlds".
@@ -212,7 +213,7 @@ final class FfmNativeBackend implements NativeBackend {
     ) {
         FfmNativeBackend backend = new FfmNativeBackend();
         backend.handles = new Handles(
-            abi, null, shutdown, dispatch, null, poll, reload, mmap, query, setCfg, null, null, lastTrap
+            abi, null, shutdown, dispatch, null, poll, reload, mmap, query, setCfg, null, null, lastTrap, null
         );
         backend.bound.set(true);
         return backend;
@@ -322,10 +323,16 @@ final class FfmNativeBackend implements NativeBackend {
                 );
             }
 
+            MethodHandle fnDispatchTerrain = bindOptional(
+                linker,
+                lib.find("marrow_dispatch_terrain"),
+                FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG)
+            );
             MoveHandles fnMoves = bindMoves(linker, lib);
             this.handles = new Handles(
                 fnAbi, fnInit, fnShutdown, fnDispatch, fnResize, fnPoll,
-                fnReload, fnMmap, fnQuery, fnSetCfg, fnThreadEnter, fnThreadLeave, fnLastTrap
+                fnReload, fnMmap, fnQuery, fnSetCfg, fnThreadEnter, fnThreadLeave, fnLastTrap,
+                fnDispatchTerrain
             );
             this.moves = fnMoves;
             this.bound.set(true);
@@ -547,6 +554,20 @@ final class FfmNativeBackend implements NativeBackend {
         } catch (Throwable t) {
             handleError("dispatch", t);
             return 0;
+        }
+    }
+
+    @Override
+    public int dispatchTerrain(int stage, int dim, int cx, int cz, long seed, long dataRevision) {
+        Handles h = this.handles;
+        if (h == null || h.dispatchTerrain == null) {
+            return TERRAIN_DISPATCH_FALLBACK;
+        }
+        try {
+            return (int) h.dispatchTerrain.invokeExact(stage, dim, cx, cz, seed, dataRevision);
+        } catch (Throwable t) {
+            handleError("dispatchTerrain", t);
+            return TERRAIN_DISPATCH_FALLBACK;
         }
     }
 

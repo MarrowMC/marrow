@@ -2406,6 +2406,7 @@ public final class HostCoreRuntime {
     private final Object serverChunkGenLock = new Object();
     private volatile OffHeapRegion serverChunkGenFrame;
     private byte[] serverChunkGenScratch;
+    private volatile long lastDataRevision;
     private final Object chunkIngestLock = new Object();
     private volatile OffHeapRegion chunkIngestRing;
     private volatile boolean pendingWorldLoadChunkIngest;
@@ -13353,25 +13354,57 @@ public final class HostCoreRuntime {
         return dispatchChunkStage(HostAbi.HOOK_CHUNK_DECORATE, "HOOK_CHUNK_DECORATE", dimId, cx, cz, stage, drainCommands);
     }
 
-    /** Dispatches {@link HostAbi#HOOK_CHUNK_NOISE} on the dedicated chunk-gen snapshot frame. */
+    /** Dispatches {@link HostAbi#HOOK_CHUNK_NOISE} (parallel when all subscribers opt in, else serialized). */
     public int dispatchChunkNoise(int dimId, int cx, int cz, boolean drainCommands) {
-        return dispatchChunkStage(HostAbi.HOOK_CHUNK_NOISE, "HOOK_CHUNK_NOISE", dimId, cx, cz, WorldGenCodec.CHUNK_STAGE_NOISE, drainCommands);
+        return dispatchChunkNoise(dimId, cx, cz, 0L, drainCommands);
     }
 
-    /** Dispatches {@link HostAbi#HOOK_CHUNK_SURFACE} on the dedicated chunk-gen snapshot frame. */
+    /** Dispatches {@link HostAbi#HOOK_CHUNK_NOISE} with the dimension seed for parallel terrain workers. */
+    public int dispatchChunkNoise(int dimId, int cx, int cz, long seed, boolean drainCommands) {
+        return dispatchChunkStage(HostAbi.HOOK_CHUNK_NOISE, "HOOK_CHUNK_NOISE", dimId, cx, cz, WorldGenCodec.CHUNK_STAGE_NOISE, seed, true, drainCommands);
+    }
+
+    /** Dispatches {@link HostAbi#HOOK_CHUNK_SURFACE} (parallel when all subscribers opt in, else serialized). */
     public int dispatchChunkSurface(int dimId, int cx, int cz, boolean drainCommands) {
-        return dispatchChunkStage(HostAbi.HOOK_CHUNK_SURFACE, "HOOK_CHUNK_SURFACE", dimId, cx, cz, WorldGenCodec.CHUNK_STAGE_SURFACE, drainCommands);
+        return dispatchChunkSurface(dimId, cx, cz, 0L, drainCommands);
     }
 
-    /** Dispatches {@link HostAbi#HOOK_CHUNK_CARVE} on the dedicated chunk-gen snapshot frame. */
+    /** Dispatches {@link HostAbi#HOOK_CHUNK_SURFACE} with the dimension seed for parallel terrain workers. */
+    public int dispatchChunkSurface(int dimId, int cx, int cz, long seed, boolean drainCommands) {
+        return dispatchChunkStage(HostAbi.HOOK_CHUNK_SURFACE, "HOOK_CHUNK_SURFACE", dimId, cx, cz, WorldGenCodec.CHUNK_STAGE_SURFACE, seed, true, drainCommands);
+    }
+
+    /** Dispatches {@link HostAbi#HOOK_CHUNK_CARVE} (parallel when all subscribers opt in, else serialized). */
     public int dispatchChunkCarve(int dimId, int cx, int cz, boolean drainCommands) {
-        return dispatchChunkStage(HostAbi.HOOK_CHUNK_CARVE, "HOOK_CHUNK_CARVE", dimId, cx, cz, WorldGenCodec.CHUNK_STAGE_CARVE, drainCommands);
+        return dispatchChunkCarve(dimId, cx, cz, 0L, drainCommands);
+    }
+
+    /** Dispatches {@link HostAbi#HOOK_CHUNK_CARVE} with the dimension seed for parallel terrain workers. */
+    public int dispatchChunkCarve(int dimId, int cx, int cz, long seed, boolean drainCommands) {
+        return dispatchChunkStage(HostAbi.HOOK_CHUNK_CARVE, "HOOK_CHUNK_CARVE", dimId, cx, cz, WorldGenCodec.CHUNK_STAGE_CARVE, seed, true, drainCommands);
     }
 
     private int dispatchChunkStage(long hookBit, String label, int dimId, int cx, int cz, int stage, boolean drainCommands) {
+        return dispatchChunkStage(hookBit, label, dimId, cx, cz, stage, 0L, false, drainCommands);
+    }
+
+    private int dispatchChunkStage(long hookBit, String label, int dimId, int cx, int cz, int stage, long seed, boolean allowParallel, boolean drainCommands) {
         if (shutdownDone || !initialized || (activeHooksMask & hookBit) == 0L
                 || skipIfInNativeDispatch(label, hookBit)) {
             return 0;
+        }
+        if (allowParallel) {
+            int[] depth = nativeDispatchDepth.get();
+            depth[0]++;
+            int parOut;
+            try {
+                parOut = backend.dispatchTerrain(stage, dimId, cx, cz, seed, this.lastDataRevision);
+            } finally {
+                depth[0]--;
+            }
+            if (parOut >= 0) {
+                return parOut;
+            }
         }
         long packedChunkPos = (cx & 0xFFFF_FFFFL) | ((cz & 0xFFFF_FFFFL) << 32);
         byte stageByte = (byte) (stage & 0xFF);
@@ -13898,6 +13931,7 @@ public final class HostCoreRuntime {
 
     /** Publishes the monotonic server datapack revision ({@code Data.data_revision()}) to the native runtime. */
     public void publishDataRevision(long revision) {
+        this.lastDataRevision = revision;
         if (shutdownDone || !initialized || !backend.isBound()) {
             return;
         }

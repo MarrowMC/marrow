@@ -668,6 +668,14 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
                     let jrc: i32 = mrt_svc_dispatch(svc, 0u64, slot, op, in_addr, 0u32, out_addr, 256u32)
                     RtC.mrt_set_in_job_worker(0i32)
                     jrc
+                } else if rt_tw_is_core_op(op) {
+                    // Strictly denied without BMOD_SLOT_FLAG_PARALLEL_TERRAIN; allowed for opted-in slots on server/offline context.
+                    RtC.mrt_slot_caps_set(slot, grant_mask, BMOD_SLOT_FLAG_ACTIVE)
+                    assert mrt_svc_dispatch(svc, 0u64, slot, op, in_addr, 0u32, out_addr, 256u32) == abi_vtable.SVC_ERR_DENIED
+                    RtC.mrt_slot_caps_set(slot, grant_mask, BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_PARALLEL_TERRAIN)
+                    let trc: i32 = mrt_svc_dispatch(svc, 0u64, slot, op, in_addr, 0u32, out_addr, 256u32)
+                    RtC.mrt_tw_drain_and_invalidate_slot(slot)
+                    trc
                 } else if op == marrow.OP_WW_SET_GAME_RULE_DEFAULT {
                     // Strictly denied for unregistered slots and outside HOOK_INIT / HOOK_CONFIG_RELOAD.
                     RtC.mrt_slot_caps_set(slot, grant_mask, BMOD_SLOT_FLAG_ACTIVE)
@@ -725,7 +733,7 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
             assert mrt_svc_dispatch(svc, 0u64, slot, max_op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_UNKNOWN_OP
             svc += 1u32
         }
-        assert total_ops == 992u32
+        assert total_ops == 996u32
 
         // Contiguous Core opcodes through OP_CORE_UTC_OFFSET_MINUTES (0x002C) and bounds check at 0x002D.
         let core_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_CORE)
@@ -745,7 +753,11 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
         assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_COMMAND_SUGGESTIONS_SET) == core_bit
         assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_UNIX_TIME_S) == core_bit
         assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_UTC_OFFSET_MINUTES) == core_bit
-        assert required_cap_for_op(abi_vtable.SVC_CORE, 0x002Du32) == 0u64
+        assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_PLAN_PUBLISH) == core_bit
+        assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_PLAN_GET) == core_bit
+        assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_SCRATCH_TAKE) == core_bit
+        assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_SCRATCH_PUT) == core_bit
+        assert required_cap_for_op(abi_vtable.SVC_CORE, 0x0031u32) == 0u64
 
         // Contiguous Assets opcodes through OP_ASSETS_READ_ASSET_RANGE (0x0204) and bounds check at 0x0205.
         let assets_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_ASSETS)

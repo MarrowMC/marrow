@@ -3337,6 +3337,64 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             }
         })
     }
+    fn terrain_plan_publish_raw(dim: i32, seed: u64, data_revision: u64, handle: u64) -> Option<u64> {
+        std.sync.Shared.with_mutex<SimState, Option<u64>>(s, |mut st: SimState| -> Option<u64> {
+            let slot: u32 = st.active_mod_slot.to_u32()
+            let i: u64 = 0u64
+            while i < st.terrain_worker.plans.len() {
+                let e: SimTerrainPlanEntry = st.terrain_worker.plans[i]
+                if e.slot == slot && e.dim == dim {
+                    let old_h: u64 = e.handle
+                    if handle == 0u64 {
+                        try { let _ = st.terrain_worker.plans.remove(i)? } catch { _ => () }
+                    } else {
+                        st.terrain_worker.plans[i] = SimTerrainPlanEntry { slot, dim, seed, data_revision, handle }
+                    }
+                    return .Some(old_h)
+                }
+                i += 1u64
+            }
+            if handle != 0u64 {
+                st.terrain_worker.plans.push(SimTerrainPlanEntry { slot, dim, seed, data_revision, handle })
+            }
+            .Some(0u64)
+        })
+    }
+    fn terrain_plan_get_raw(dim: i32, seed: u64, data_revision: u64) -> u64 {
+        std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+            let slot: u32 = st.active_mod_slot.to_u32()
+            let i: u64 = 0u64
+            while i < st.terrain_worker.plans.len() {
+                let e: SimTerrainPlanEntry = st.terrain_worker.plans[i]
+                if e.slot == slot && e.dim == dim && e.seed == seed && e.data_revision == data_revision {
+                    return e.handle
+                }
+                i += 1u64
+            }
+            0u64
+        })
+    }
+    fn terrain_scratch_take() -> Option<u64> {
+        std.sync.Shared.with_mutex<SimState, Option<u64>>(s, |mut st: SimState| -> Option<u64> {
+            let key: u64 = (st.active_mod_slot.to_u64() << 8u64) | st.terrain_worker.active_worker_slot.to_u64()
+            if (st.terrain_worker.scratch_held.get(key) ?? false) {
+                return .None
+            }
+            let _ = st.terrain_worker.scratch_held.insert(key, true)
+            .Some(st.terrain_worker.scratch_handles.get(key) ?? 0u64)
+        })
+    }
+    fn terrain_scratch_put(handle: u64) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            let key: u64 = (st.active_mod_slot.to_u64() << 8u64) | st.terrain_worker.active_worker_slot.to_u64()
+            if !(st.terrain_worker.scratch_held.get(key) ?? false) {
+                return false
+            }
+            let _ = st.terrain_worker.scratch_held.insert(key, false)
+            let _ = st.terrain_worker.scratch_handles.insert(key, handle)
+            true
+        })
+    }
     fn job_state_take() -> Option<u64> {
         std.sync.Shared.with_mutex<SimState, Option<u64>>(s, |mut st: SimState| -> Option<u64> {
             if !st.jobs.enabled {

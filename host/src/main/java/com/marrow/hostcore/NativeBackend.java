@@ -43,6 +43,19 @@ public interface NativeBackend {
     int init(long frameAddr, long glLoaderAddr);
     void shutdown();
     int dispatch(long frameAddr, long hookBit);
+
+    /** Return value from {@link #dispatchTerrain} requesting the legacy serialized dispatch path. */
+    int TERRAIN_DISPATCH_FALLBACK = -1;
+
+    /**
+     * Optional parallel terrain-worker dispatch ({@code marrow_dispatch_terrain}, #1996).
+     * Returns {@code >= 0} (with {@link HostAbi#OUT_CANCEL_EVENT} when cancelled) if handled on the
+     * lock-free parallel path, or {@link #TERRAIN_DISPATCH_FALLBACK} ({@code -1}) when unsupported
+     * or when the stage must fall back to serialized {@link #dispatch}.
+     */
+    default int dispatchTerrain(int stage, int dim, int cx, int cz, long seed, long dataRevision) {
+        return TERRAIN_DISPATCH_FALLBACK;
+    }
     int pollControl(long frameAddr);
     void onResize(long frameAddr, int width, int height);
     /**

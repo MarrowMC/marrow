@@ -692,6 +692,32 @@ pub fn verify_mod_hook_capabilities(mod_dir: str, m: manifest.ModManifest) -> Re
         let hmask: u64 = 1u64 << bit.to_u64()
         if (m.hooks_mask & hmask) != 0u64 {
             let hname: str = manifest.hook_name(bit)
+            let tw_fname: str = if m.parallel_terrain { manifest.terrain_worker_fn_name(bit) } else { "" }
+            if tw_fname.len() > 0u64 {
+                match mpf_find_hook_sig(sigs, tw_fname) {
+                    .None => {
+                        let hint: str = mpf_missing_fn_hint(mod_dir, tw_fname, "${tw_fname}(ctx: marrow.TerrainWorkerContext)")
+                        return .Err("${manifest_path}: mod '${m.id}' sets 'parallel_terrain: true' and subscribes to '.${hname}' but defines no 'pub fn ${tw_fname}(ctx: marrow.TerrainWorkerContext)' in ${mod_dir}${hint}")
+                    },
+                    .Some(sidx) => {
+                        let file_ref: str = mpf_display_path(mod_dir, sigs[sidx].rel_path)
+                        let line: u64 = sigs[sidx].line
+                        if sigs[sidx].param_count != 1u32 {
+                            return .Err("${file_ref}:${line}: '${tw_fname}' must take 1 argument: (ctx: marrow.TerrainWorkerContext)")
+                        }
+                        let ni: u64 = 0u64
+                        while ni < sigs[sidx].needs_svcs.len() {
+                            let svc: str = sigs[sidx].needs_svcs[ni]
+                            if svc != "marrow.TerrainWorker" && svc != "TerrainWorker" {
+                                return .Err("${file_ref}:${line}: '${tw_fname}' needs '${svc}', which is not available on parallel terrain worker threads (only 'marrow.TerrainWorker' is provided)")
+                            }
+                            ni += 1u64
+                        }
+                    },
+                }
+                bit += 1u32
+                continue
+            }
             let fname: str = manifest.hook_fn_name(bit)
             let allowed_side: u64 = manifest.hook_allowed_svc_mask(hmask)
             let dispatched: u64 = manifest.caps_to_svc_mask_for_hook(clean_caps, hmask)

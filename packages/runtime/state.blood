@@ -707,6 +707,58 @@ pub shareable extern service RtC {
     fn mrt_job_purge_slot(slot: u32) = "mrt_job_purge_slot"
     /// Registers `msys_cache_drop_slot` so `RtC`-only quarantine/reload paths can drop unclaimed cache buffers.
     fn mrt_set_cache_drop_fn(fn_addr: u64) = "mrt_set_cache_drop_fn"
+    /// Returns `1` when the calling thread is inside a parallel `BMOD_OP_TERRAIN_WORKER` callback.
+    fn mrt_is_in_terrain_worker() -> i32 = "mrt_is_in_terrain_worker"
+    /// Returns the 3-bit mask of terrain stages eligible for parallel dispatch (0=NOISE, 1=SURFACE, 2=CARVE).
+    fn mrt_tw_parallel_mask_get() -> u32 = "mrt_tw_parallel_mask_get"
+    /// Atomically publishes the host sync-call FFM upcall address for lock-free terrain workers.
+    fn mrt_tw_set_sync_call_fn(fn_addr: u64) = "mrt_tw_set_sync_call_fn"
+    /// Reads the published host sync-call FFM upcall address.
+    fn mrt_tw_get_sync_call_fn() -> u64 = "mrt_tw_get_sync_call_fn"
+    /// Atomically publishes the latest server datapack revision.
+    fn mrt_tw_set_data_rev(rev: u64) = "mrt_tw_set_data_rev"
+    /// Reads the latest published server datapack revision.
+    fn mrt_tw_get_data_rev() -> u64 = "mrt_tw_get_data_rev"
+    /// Reads the current terrain-worker world epoch.
+    fn mrt_tw_world_epoch_get() -> u64 = "mrt_tw_world_epoch_get"
+    /// Returns the number of currently active parallel terrain-worker invocations.
+    fn mrt_tw_active_count() -> u32 = "mrt_tw_active_count"
+    /// Publishes the packed 16-byte subscriber snapshot for one terrain stage (`0..=2`).
+    fn mrt_tw_set_stage_subs(stage_idx: u32, eligible: i32, raw: [u8], count: u32) = "mrt_tw_set_stage_subs"
+    /// Enters a parallel terrain-worker invocation, returning subscriber count (`> 0`) or `-1` to fall back.
+    fn mrt_tw_enter(stage: u32, dim: i32, cx: i32, cz: i32, seed: u64, data_rev: u64, mut subs_out: [u8], mut out_worker_slot: u32, mut out_world_epoch: u64) -> i32 = "mrt_tw_enter"
+    /// Returns the address of the exclusive 48-byte descriptor slot for `worker_slot`.
+    fn mrt_tw_desc_addr(worker_slot: u32) -> u64 = "mrt_tw_desc_addr"
+    /// Sets the active subscriber `(mod_slot, dyn_gen)` in the calling terrain worker's TLS.
+    fn mrt_tw_set_sub_ctx(mod_slot: u32, dyn_gen: u32) = "mrt_tw_set_sub_ctx"
+    /// Marks the active terrain-worker subscriber invocation as cancelled.
+    fn mrt_tw_set_cancelled() = "mrt_tw_set_cancelled"
+    /// Reads and clears the active terrain-worker subscriber's cancelled flag.
+    fn mrt_tw_take_cancelled() -> i32 = "mrt_tw_take_cancelled"
+    /// Reads the calling terrain worker's TLS invocation metadata.
+    fn mrt_tw_tls_info(mut out_mod_slot: u32, mut out_dyn_gen: u32, mut out_worker_slot: u32, mut out_dim: i32, mut out_cx: i32, mut out_cz: i32, mut out_sync_fn: u64) -> i32 = "mrt_tw_tls_info"
+    /// Leaves a parallel terrain-worker invocation, releasing `worker_slot` and waking drain waiters.
+    fn mrt_tw_leave(worker_slot: u32, subs_raw: [u8], count: u32) = "mrt_tw_leave"
+    /// Publishes (or clears when `handle == 0`) an immutable terrain plan handle for `(mod_slot, dim)`.
+    fn mrt_tw_plan_publish(mod_slot: u32, dyn_gen: u32, dim: i32, seed: u64, data_rev: u64, handle: u64, mut out_old: u64) -> i32 = "mrt_tw_plan_publish"
+    /// Reads the published immutable terrain plan handle matching `(mod_slot, dyn_gen, world_epoch, dim, seed, data_rev)`.
+    fn mrt_tw_plan_get(mod_slot: u32, dyn_gen: u32, dim: i32, seed: u64, data_rev: u64) -> u64 = "mrt_tw_plan_get"
+    /// Exclusively leases `(mod_slot, worker_slot)`'s scratch handle.
+    fn mrt_tw_scratch_take(mod_slot: u32, worker_slot: u32, dyn_gen: u32, mut out_handle: u64) -> i32 = "mrt_tw_scratch_take"
+    /// Releases `(mod_slot, worker_slot)`'s scratch lease and stores `handle`.
+    fn mrt_tw_scratch_put(mod_slot: u32, worker_slot: u32, dyn_gen: u32, handle: u64) -> i32 = "mrt_tw_scratch_put"
+    /// Drains active terrain workers for `slot` and clears its published plans and scratch handles.
+    fn mrt_tw_drain_and_invalidate_slot(slot: u32) = "mrt_tw_drain_and_invalidate_slot"
+    /// Drains all active terrain workers, bumps `world_epoch`, and clears all plans and scratch handles.
+    fn mrt_tw_drain_and_bump_world() = "mrt_tw_drain_and_bump_world"
+    /// Disables parallel terrain dispatch, drains all active workers, and resets all state.
+    fn mrt_tw_shutdown() = "mrt_tw_shutdown"
+    /// Pushes a terrain-worker trap record without acquiring `g_mrt_lock`.
+    fn mrt_tw_push_trap(mod_slot: u32, dyn_gen: u32, stage: u32, msg: [u8]) = "mrt_tw_push_trap"
+    /// Returns the number of queued terrain-worker trap records.
+    fn mrt_tw_pending_traps() -> u32 = "mrt_tw_pending_traps"
+    /// Pops one terrain-worker trap record into `out`, returning byte count or `0`.
+    fn mrt_tw_pop_trap(mut out: [u8]) -> u32 = "mrt_tw_pop_trap"
     /// Drops unclaimed `Cache.take` buffers and unpolled completions for `slot` when a cache store is active in slot `8`.
     fn mrt_cache_drop_slot(slot: u32) = "mrt_cache_drop_slot"
     /// Drops unclaimed `Cache.take` buffers and unpolled completions across all mod slots.

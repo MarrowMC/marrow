@@ -1485,10 +1485,11 @@ public final class Mc264StagedChunkGen {
         ACTIVE_STAGE.set(ctx);
         int out = 0;
         try {
+            long seed = sl.getSeed();
             out = switch (stage) {
-                case WorldGenCodec.CHUNK_STAGE_NOISE -> rt.dispatchChunkNoise(dim, pos.x(), pos.z(), onServerThread);
-                case WorldGenCodec.CHUNK_STAGE_SURFACE -> rt.dispatchChunkSurface(dim, pos.x(), pos.z(), onServerThread);
-                case WorldGenCodec.CHUNK_STAGE_CARVE -> rt.dispatchChunkCarve(dim, pos.x(), pos.z(), onServerThread);
+                case WorldGenCodec.CHUNK_STAGE_NOISE -> rt.dispatchChunkNoise(dim, pos.x(), pos.z(), seed, onServerThread);
+                case WorldGenCodec.CHUNK_STAGE_SURFACE -> rt.dispatchChunkSurface(dim, pos.x(), pos.z(), seed, onServerThread);
+                case WorldGenCodec.CHUNK_STAGE_CARVE -> rt.dispatchChunkCarve(dim, pos.x(), pos.z(), seed, onServerThread);
                 default -> 0;
             };
         } finally {

@@ -91,6 +91,14 @@ pub const OP_CORE_COMMAND_SUGGESTIONS_SET: u32 = 0x002Au32
 pub const OP_CORE_UNIX_TIME_S: u32 = 0x002Bu32
 /// Generated SDK vtable opcode for `OP_CORE_UTC_OFFSET_MINUTES`.
 pub const OP_CORE_UTC_OFFSET_MINUTES: u32 = 0x002Cu32
+/// Generated SDK vtable opcode for `OP_CORE_TERRAIN_PLAN_PUBLISH`.
+pub const OP_CORE_TERRAIN_PLAN_PUBLISH: u32 = 0x002Du32
+/// Generated SDK vtable opcode for `OP_CORE_TERRAIN_PLAN_GET`.
+pub const OP_CORE_TERRAIN_PLAN_GET: u32 = 0x002Eu32
+/// Generated SDK vtable opcode for `OP_CORE_TERRAIN_SCRATCH_TAKE`.
+pub const OP_CORE_TERRAIN_SCRATCH_TAKE: u32 = 0x002Fu32
+/// Generated SDK vtable opcode for `OP_CORE_TERRAIN_SCRATCH_PUT`.
+pub const OP_CORE_TERRAIN_SCRATCH_PUT: u32 = 0x0030u32
 /// Generated SDK vtable opcode for `OP_INPUT_KEY_DOWN`.
 pub const OP_INPUT_KEY_DOWN: u32 = 0x0101u32
 /// Generated SDK vtable opcode for `OP_INPUT_MOUSE_POS`.
@@ -1995,17 +2003,18 @@ pub const SDK_SERVICE_COUNT: u32 = 17u32
 pub const SDK_SCHEMA_PREFIX_TAG: u64 = 0x5344_4B31_0000_0000u64
 
 /// Total number of canonical SDK v3 opcodes across all services.
-pub const SDK_OP_COUNT: u32 = 992u32
+pub const SDK_OP_COUNT: u32 = 996u32
 
 /// Deterministic 64-bit FNV-1a fingerprint of the canonical SDK v3 service and opcode schema.
-pub const SDK_SCHEMA_HASH: u64 = 0xC9F895CD7B700F75u64
+pub const SDK_SCHEMA_HASH: u64 = 0x8EB14795D22B66C3u64
 
 /// Per-service opcode counts formatted as a compact JSON array for `release.json` and registry `SDK1` matching.
-pub const SDK_OP_COUNTS_JSON: str = "[44,28,4,22,6,178,121,241,258,6,23,22,9,11,5,6,8]"
+pub const SDK_OP_COUNTS_JSON: str = "[48,28,4,22,6,178,121,241,258,6,23,22,9,11,5,6,8]"
 
 /// Returns `true` when `hash` equals `SDK_SCHEMA_HASH` or a verified additive ABI v4 prefix snapshot.
 pub fn is_compatible_sdk_schema_hash(hash: u64) -> bool {
     match hash {
+        0x8EB14795D22B66C3u64 => true,
         0xC9F895CD7B700F75u64 => true,
         0x059343F7D0399F75u64 => true,
         0xD0E27AB3281AB8E5u64 => true,
@@ -2367,7 +2376,7 @@ pub fn op_local_index(op: u32) -> u32 {
 /// Returns the number of contiguous `1..=count` opcodes for `svc_id`, or `0` if unknown.
 pub fn op_count_for_service(svc_id: u32) -> u32 {
     match svc_id {
-        0u32 => 44u32,
+        0u32 => 48u32,
         1u32 => 28u32,
         2u32 => 4u32,
         3u32 => 22u32,

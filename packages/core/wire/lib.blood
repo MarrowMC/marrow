@@ -2134,6 +2134,24 @@ pub const BMOD_OP_CONFIG_SCHEMA: u64 = 14u64
 /// (exports `BMOD_OP_CONFIG_SCHEMA`).
 pub const BMOD_SLOT_FEAT_CONFIG_SCHEMA: u64 = 128u64
 
+/// Opcode 15: invoke opt-in parallel terrain-worker callback (`on_chunk_{noise,surface,carve}_worker`).
+pub const BMOD_OP_TERRAIN_WORKER: u64 = 15u64
+
+/// Per-slot feature bit (returned under `BMOD_SLOT_FEAT_TAG`) indicating `parallel_terrain: true`.
+pub const BMOD_SLOT_FEAT_PARALLEL_TERRAIN: u64 = 256u64
+
+/// Byte size of the little-endian descriptor passed as `a0` to `BMOD_OP_TERRAIN_WORKER`.
+pub const TERRAIN_WORKER_DESC_BYTES: u64 = 48u64
+
+/// Maximum concurrent parallel terrain-worker slots (`0..31`).
+pub const TERRAIN_WORKER_MAX_SLOTS: u32 = 32u32
+
+/// Reserved `worker_slot` used when a `parallel_terrain: true` mod runs on the serialized fallback path.
+pub const TERRAIN_WORKER_SERIAL_SLOT: u32 = 32u32
+
+/// `BMOD_OP_TERRAIN_WORKER` descriptor flag indicating serialized fallback execution.
+pub const TERRAIN_WORKER_FLAG_SERIAL: u32 = 1u32
+
 /// Fixed little-endian byte size of one `BMOD_OP_CONFIG_SCHEMA` descriptor (`32` bytes:
 /// `out_ptr: u64`, `out_cap: u64`, `out_len: u64`, `kind: u32`, `err_code: u32`).
 pub const CONFIG_SCHEMA_DESC_BYTES: u64 = 32u64

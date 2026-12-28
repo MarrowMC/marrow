@@ -1,0 +1,113 @@
+namespace runtime
+
+test "issue_1996_rt_tw_allowlist_plan_scratch_and_eligibility" {
+    // Strict worker allowlist: only the 7 permitted ops pass.
+    assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_CANCEL_EVENT)
+    assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_PLAN_GET)
+    assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_SCRATCH_TAKE)
+    assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_SCRATCH_PUT)
+    assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_WORLD_READ, marrow.OP_WR_CHUNK_STRUCTURE_REFS)
+    assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_WRITE_CHUNK_SECTIONS)
+    assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_WRITE_CHUNK_BIOMES)
+
+    // Denied: plan publish, general server state, queued commands, IPC, Save, Net, Admin.
+    assert !rt_tw_worker_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_PLAN_PUBLISH)
+    assert !rt_tw_worker_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_STATE_HANDLE_GET)
+    assert !rt_tw_worker_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_STATE_HANDLE_GET_DOMAIN)
+    assert !rt_tw_worker_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_SERVICE_CALL)
+    assert !rt_tw_worker_svc_op_allowed(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_SET_BLOCK)
+    assert !rt_tw_worker_svc_op_allowed(abi_vtable.SVC_SAVE, marrow.OP_SAVE_CFG_FLUSH)
+    assert !rt_job_worker_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_PLAN_PUBLISH)
+    assert !rt_audio_tick_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_PLAN_PUBLISH)
+
+    provide { sys.SysC, RtC } {
+        RtC.mrt_tw_shutdown()
+        defer RtC.mrt_tw_shutdown()
+
+        // Default-off: no subscribers -> returns RT_TW_FALLBACK (-1).
+        assert RtC.mrt_tw_parallel_mask_get() == 0u32
+        assert rt_dispatch_terrain(3u32, 0i32, 0i32, 0i32, 1u64, 1u64) == RT_TW_FALLBACK
+
+        // Plan publish/get keyed by (mod_slot, dyn_gen, world_epoch, dim, seed, data_rev).
+        let old: u64 = 0u64
+        assert RtC.mrt_tw_plan_publish(4u32, 1u32, 0i32, 77u64, 2u64, 0xAAAAu64, mut old) == 1i32
+        assert old == 0u64
+        assert RtC.mrt_tw_plan_get(4u32, 1u32, 0i32, 77u64, 2u64) == 0xAAAAu64
+        assert RtC.mrt_tw_plan_get(4u32, 2u32, 0i32, 77u64, 2u64) == 0u64 // wrong dyn_gen
+        assert RtC.mrt_tw_plan_get(5u32, 1u32, 0i32, 77u64, 2u64) == 0u64 // wrong mod_slot
+        assert RtC.mrt_tw_plan_get(4u32, 1u32, 0i32, 78u64, 2u64) == 0u64 // wrong seed
+        assert RtC.mrt_tw_plan_get(4u32, 1u32, 0i32, 77u64, 3u64) == 0u64 // wrong data_rev
+        // Replace returns prior same-gen handle.
+        assert RtC.mrt_tw_plan_publish(4u32, 1u32, 0i32, 77u64, 2u64, 0xBBBBu64, mut old) == 1i32
+        assert old == 0xAAAAu64
+        // World change bumps epoch and clears plans + scratch.
+        let ep0: u64 = RtC.mrt_tw_world_epoch_get()
+        let sh0: u64 = 0u64
+        assert RtC.mrt_tw_scratch_take(4u32, 0u32, 1u32, mut sh0) == 1i32 && sh0 == 0u64
+        assert RtC.mrt_tw_scratch_put(4u32, 0u32, 1u32, 0x1234u64) == 1i32
+        RtC.mrt_tw_drain_and_bump_world()
+        assert RtC.mrt_tw_world_epoch_get() > ep0
+        assert RtC.mrt_tw_plan_get(4u32, 1u32, 0i32, 77u64, 2u64) == 0u64
+        assert RtC.mrt_tw_scratch_take(4u32, 0u32, 1u32, mut sh0) == 1i32 && sh0 == 0u64
+        assert RtC.mrt_tw_scratch_put(4u32, 0u32, 1u32, 0u64) == 1i32
+
+        // Center-chunk enforcement & disallowed op denial inside an active worker TLS context.
+        let sub: [u8; 16] = [0u8; 16]
+        wire.put_u32_le(mut sub, 0u64, 4u32)
+        wire.put_u32_le(mut sub, 4u64, 0u32)
+        wire.put_u32_le(mut sub, 8u64, 1u32)
+        wire.put_u32_le(mut sub, 12u64, 0u32)
+        RtC.mrt_tw_set_stage_subs(0u32, 1i32, sub, 1u32)
+        assert RtC.mrt_tw_parallel_mask_get() == 1u32
+        RtC.mrt_slot_caps_set(4u32, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_PARALLEL_TERRAIN)
+
+        let subs_out: [u8; 1024] = [0u8; 1024]
+        let ws: u32 = 99u32
+        let ep: u64 = 0u64
+        assert RtC.mrt_tw_enter(3u32, 0i32, 5i32, -6i32, 77u64, 2u64, mut subs_out, mut ws, mut ep) == 1i32
+        assert ws == 0u32 && RtC.mrt_is_in_terrain_worker() == 1i32
+        RtC.mrt_tw_set_sub_ctx(4u32, 1u32)
+
+        // Disallowed op and wrong slot denied without touching g_mrt_lock.
+        assert mrt_svc_dispatch(abi_vtable.SVC_WORLD_WRITE, 0u64, 4u32, marrow.OP_WW_SET_BLOCK, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_DENIED
+        assert mrt_svc_dispatch(abi_vtable.SVC_CORE, 0u64, 4u32, marrow.OP_CORE_TERRAIN_PLAN_PUBLISH, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_DENIED
+        assert mrt_svc_dispatch(abi_vtable.SVC_CORE, 0u64, 5u32, marrow.OP_CORE_CANCEL_EVENT, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_DENIED
+
+        // Cancel event sets per-invocation TLS flag.
+        assert mrt_svc_dispatch(abi_vtable.SVC_CORE, 0u64, 4u32, marrow.OP_CORE_CANCEL_EVENT, 0u64, 0u32, 0u64, 0u32) == 0i32
+        assert RtC.mrt_tw_take_cancelled() == 1i32
+        assert RtC.mrt_tw_take_cancelled() == 0i32
+
+        // Off-center biome write is denied.
+        let p_in: u64 = RtC.mrt_alloc_zero(128u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(8u64)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        let breq: [u8; 84] = [0u8; 84]
+        wire.put_i32_le(mut breq, 0u64, 0i32)
+        wire.put_i32_le(mut breq, 4u64, 6i32) // off-center (expected 5)
+        wire.put_i32_le(mut breq, 8u64, -6i32)
+        sys.SysC.msys_mem_write(p_in, breq)
+        assert mrt_svc_dispatch(abi_vtable.SVC_WORLD_WRITE, 0u64, 4u32, marrow.OP_WW_WRITE_CHUNK_BIOMES, p_in, 84u32, p_out, 1u32) == abi_vtable.SVC_ERR_DENIED
+
+        RtC.mrt_tw_leave(ws, subs_out, 1u32)
+        assert RtC.mrt_is_in_terrain_worker() == 0i32
+        assert RtC.mrt_tw_active_count() == 0u32
+
+        // Trap ring push/pop and 3-in-60 quarantine via rt_tw_drain_traps.
+        let core: RuntimeCore = RuntimeCore.new()
+        core.initialized = true
+        core.loader.slots[4u64].active = true
+        core.loader.slots[4u64].enabled = true
+        core.loader.slots[4u64].parallel_terrain = true
+        core.loader.slots[4u64].hooks_mask = wire.HOOK_CHUNK_NOISE
+        let tmsg: [u8] = "boom"
+        RtC.mrt_tw_push_trap(4u32, 0u32, 3u32, tmsg)
+        RtC.mrt_tw_push_trap(4u32, 0u32, 3u32, tmsg)
+        RtC.mrt_tw_push_trap(4u32, 0u32, 3u32, tmsg)
+        assert rt_tw_drain_traps(mut core, 1_000_000_000u64, 0u64) == 3u32
+        assert core.loader.slots[4u64].quarantined
+        assert RtC.mrt_tw_parallel_mask_get() == 0u32
+        RtC.mrt_slot_caps_set(4u32, 0u64, 0u32)
+    }
+}

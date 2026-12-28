@@ -5359,3 +5359,29 @@ test "issue_1927_ContainerOpen_manifest_and_codegen" {
     assert fused.contains("BmodWorldReadLayer")
     assert !fused.contains("BmodUiLayer")
 }
+
+test "issue_1996_parallel_terrain_manifest_and_codegen" {
+    let m: ModManifest = parse_manifest(
+        "Mod { id: \"fastgen\", version: \"1.0.0\", side: .Server, caps: [.Gen, .WorldRead, .WorldWrite], hooks: [.ChunkNoise, .ChunkSurface], parallel_terrain: true }",
+    )?
+    assert m.parallel_terrain && clone_manifest(m).parallel_terrain
+    assert parse_manifest(format_manifest(m))?.parallel_terrain
+    let plain: ModManifest = parse_manifest(
+        "Mod { id: \"plain\", version: \"1.0.0\", side: .Server, caps: [.WorldRead], hooks: [.ChunkNoise] }",
+    )?
+    assert !plain.parallel_terrain && !format_manifest(plain).contains("parallel_terrain")
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", parallel_terrain: yes }") == .Some(ManifestError.Syntax { line: 1u32 })
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", parallel_terrain: true, parallel_terrain: false }") == .Some(ManifestError.Syntax { line: 1u32 })
+
+    let mods: Vec<ModManifest> = Vec.new<ModManifest>()
+    mods.push(m)
+    let ord: [u32; 1] = [0u32]
+    let fused: str = emit_fused_bmod_shim("fused_pack", "fused_pack", mods, ord, ["fastgen"])
+    assert fused.contains("pub const BMOD_OP_TERRAIN_WORKER: u64 = 15u64")
+    assert fused.contains("pub const BMOD_SLOT_FEAT_PARALLEL_TERRAIN: u64 = 256u64")
+    assert fused.contains("0u64 => BMOD_SLOT_FEAT_PARALLEL_TERRAIN,")
+    assert fused.contains("15u64 => provide { BmodC } { bmod_run_terrain_worker(a0, a1) },")
+    assert fused.contains("fastgen.on_chunk_noise_worker(tw_ctx)")
+    assert fused.contains("fastgen.on_chunk_surface_worker(tw_ctx)")
+    assert !fused.contains("fastgen.on_chunk_carve_worker(tw_ctx)")
+}

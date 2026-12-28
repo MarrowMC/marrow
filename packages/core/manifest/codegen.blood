@@ -883,6 +883,8 @@ priv fn push_bmod_shim_prelude(
     b.push_str("pub const BMOD_OP_EXPORT_CONTENT: u64 = 13u64\n")
     b.push_str("/// Opcode 14: export pure mod `config_schema()` as `BCS1` v1 (`wire.BMOD_OP_CONFIG_SCHEMA`).\n")
     b.push_str("pub const BMOD_OP_CONFIG_SCHEMA: u64 = 14u64\n")
+    b.push_str("/// Opcode 15: execute opt-in parallel terrain worker (`wire.BMOD_OP_TERRAIN_WORKER`).\n")
+    b.push_str("pub const BMOD_OP_TERRAIN_WORKER: u64 = 15u64\n")
     b.push_str("/// Upper-32-bit magic tag (`\"BMF1\"`) for `bmod_entry(0, 4, slot_off)` feature queries.\n")
     b.push_str("pub const BMOD_SLOT_FEAT_TAG: u64 = 0x424D_4631_0000_0000u64\n")
     b.push_str("/// Per-slot feature bit marking `has_jobs: true`.\n")
@@ -897,6 +899,8 @@ priv fn push_bmod_shim_prelude(
     b.push_str("pub const BMOD_SLOT_FEAT_HAS_SERVICES: u64 = 64u64\n")
     b.push_str("/// Per-slot feature bit marking a pure `config_schema()` (`BMOD_OP_CONFIG_SCHEMA`).\n")
     b.push_str("pub const BMOD_SLOT_FEAT_CONFIG_SCHEMA: u64 = 128u64\n")
+    b.push_str("/// Per-slot feature bit marking `parallel_terrain: true` (`BMOD_OP_TERRAIN_WORKER`).\n")
+    b.push_str("pub const BMOD_SLOT_FEAT_PARALLEL_TERRAIN: u64 = 256u64\n")
     b.push_str("/// Upper-32-bit magic tag (`\"BMH1\"`) for `bmod_entry(0, 5, (word << 16) | slot_off)` queries.\n")
     b.push_str("pub const BMOD_EXT_HOOKS_TAG: u64 = 0x424D_4831_0000_0000u64\n")
     b.push_str("/// Upper-32-bit magic tag (`\"BMS1\"`) for `bmod_entry(0, 6/7, arg)` service list queries.\n")
@@ -1149,7 +1153,8 @@ priv fn push_bmod_slot_features_fn(
         let ha: bool = mods[midx].audio_tick
         let hs: bool = mods[midx].has_services
         let hc: bool = midx < config_schema_mods.len() && config_schema_mods[midx]
-        if hj || hp || he || ha || hs || hc {
+        let ht: bool = mods[midx].parallel_terrain
+        if hj || hp || he || ha || hs || hc || ht {
             b.push_str("        ${s}u64 => ")
             let first: bool = true
             if hj {
@@ -1179,6 +1184,11 @@ priv fn push_bmod_slot_features_fn(
             if hc {
                 if !first { b.push_str(" | ") }
                 b.push_str("BMOD_SLOT_FEAT_CONFIG_SCHEMA")
+                first = false
+            }
+            if ht {
+                if !first { b.push_str(" | ") }
+                b.push_str("BMOD_SLOT_FEAT_PARALLEL_TERRAIN")
             }
             b.push_str(",\n")
         }
@@ -2300,7 +2310,68 @@ priv fn bmod_run_service_call(desc_ptr: u64, slot_off: u64) -> i64 needs { BmodC
 """)
     b.push_str("\n\n")
 }
-priv fn push_bmod_entry_fn(
+priv fn push_bmod_terrain_worker_fn(
+    mut b: std.bytes.Bytes,
+    mods: Vec<ModManifest>,
+    slots: Vec<u32>,
+    slot_ns: Vec<str>,
+) {
+    b.push_str("""
+priv fn bmod_run_terrain_worker(desc_ptr: u64, slot_off: u64) -> i64 needs { BmodC } {
+    if desc_ptr == 0u64 {
+        return BMOD_ERR_BAD_ARG.to_i64()
+    }
+    let desc: [u8; 48] = [0u8; 48]
+    BmodC.mbmod_mem_read(desc_ptr, mut desc)
+    let tw_ctx: marrow.TerrainWorkerContext = marrow.decode_terrain_worker_desc(desc)
+    let base_ctx: marrow.VtableCallCtx = bmod_load_ctx()
+    match slot_off {
+""")
+    b.push_byte('\n')
+    let s: u64 = 0u64
+    while s < slots.len() && s < BMOD_MAX_MOD_SLOTS {
+        let midx: u64 = slots[s].to_u64()
+        if mods[midx].parallel_terrain {
+            let m_caps: u64 = mods[midx].caps_mask & CAP_VALID_MASK
+            let m_svc: u64 = caps_to_svc_mask_for_terrain_worker(m_caps)
+            let mh: u64 = mods[midx].hooks_mask
+            let want_n: bool = (mh & (1u64 << 28u64)) != 0u64
+            let want_s: bool = (mh & (1u64 << 29u64)) != 0u64
+            let want_c: bool = (mh & (1u64 << 30u64)) != 0u64
+            if want_n || want_s || want_c {
+                b.push_str("        ${s}u64 => {\n")
+                b.push_str("            let ctx: marrow.VtableCallCtx = bmod_scope_ctx(base_ctx, ")
+                push_hex_u64(mut b, m_svc)
+                b.push_str("u64, ${s}u32)\n")
+                b.push_str("            provide { marrow.VtableInvoker = BmodCInvoker } {\n")
+                b.push_str("                provide { marrow.TerrainWorker = marrow.BmodTerrainWorkerLayer(ctx) } {\n")
+                b.push_str("                    match tw_ctx.stage {\n")
+                if want_n {
+                    b.push_str("                        3u8 => { let _ = ${slot_ns[s]}.on_chunk_noise_worker(tw_ctx) },\n")
+                }
+                if want_s {
+                    b.push_str("                        4u8 => { let _ = ${slot_ns[s]}.on_chunk_surface_worker(tw_ctx) },\n")
+                }
+                if want_c {
+                    b.push_str("                        5u8 => { let _ = ${slot_ns[s]}.on_chunk_carve_worker(tw_ctx) },\n")
+                }
+                b.push_str("                        _ => return BMOD_ERR_BAD_ARG.to_i64(),\n")
+                b.push_str("                    }\n")
+                b.push_str("                }\n")
+                b.push_str("            }\n")
+                b.push_str("            BMOD_ERR_OK.to_i64()\n")
+                b.push_str("        },\n")
+            }
+        }
+        s += 1u64
+    }
+    b.push_str("""
+        _ => BMOD_ERR_BAD_ARG.to_i64(),
+    }
+}
+""")
+    b.push_str("\n\n")
+}priv fn push_bmod_entry_fn(
     mut b: std.bytes.Bytes,
     clean_hooks: u64,
     keeps_state: bool,
@@ -2311,13 +2382,14 @@ priv fn push_bmod_entry_fn(
     has_services: bool,
     has_content_export: bool,
     has_config_schema: bool,
+    has_parallel_terrain: bool,
 ) {
     b.push_str("/// Dynamic `.bmod` C-ABI entrypoint resolved by `msys_dyn_load_slot` in `dynload.c`.\n")
     b.push_str("@export(\"bmod_entry\")\n")
     b.push_str("pub fn bmod_entry(op: u64, a0: u64, a1: u64) -> i64 {\n")
     b.push_str("    match op {\n")
     b.push_str("        0u64 => if a0 == 1u64 { (marrow.SDK_SCHEMA_HASH & 0x7FFF_FFFF_FFFF_FFFFu64).to_i64() } else if a0 == 2u64 { (marrow.SDK_SCHEMA_PREFIX_TAG | marrow.SDK_SERVICE_COUNT.to_u64()).to_i64() } else if a0 == 3u64 { if a1 <= 0xFFFF_FFFFu64 { marrow.op_count_for_service(a1.to_u32()).to_i64() } else { 0i64 } }")
-    if has_jobs || has_preview || has_ext_hooks || has_audio_tick || has_services || has_config_schema {
+    if has_jobs || has_preview || has_ext_hooks || has_audio_tick || has_services || has_config_schema || has_parallel_terrain {
         b.push_str(" else if a0 == 4u64 { (BMOD_SLOT_FEAT_TAG | bmod_slot_features(a1)).to_i64() }")
     }
     if has_ext_hooks {
@@ -2406,6 +2478,9 @@ priv fn push_bmod_entry_fn(
     }
     if has_config_schema {
         b.push_str("        14u64 => provide { BmodC } { bmod_export_config_schema(a0, a1) },\n")
+    }
+    if has_parallel_terrain {
+        b.push_str("        15u64 => provide { BmodC } { bmod_run_terrain_worker(a0, a1) },\n")
     }
     b.push_str("        _ => BMOD_ERR_UNKNOWN_OP.to_i64(),\n")
     b.push_str("    }\n")
@@ -2496,7 +2571,7 @@ pub fn emit_bmod_entry_shim(mod_id: str, hooks_mask: u64, caps_mask: u64, hook_f
         b.push_str("}\n\n")
     }
 
-    push_bmod_entry_fn(mut b, clean_hooks, false, false, false, false, false, false, false, false)
+    push_bmod_entry_fn(mut b, clean_hooks, false, false, false, false, false, false, false, false, false)
     finish_utf8(b)
 }
 
@@ -2583,6 +2658,7 @@ pub fn emit_fused_bmod_shim_with_exports(
     let has_audio_tick: bool = false
     let has_services: bool = false
     let has_config_schema: bool = false
+    let has_parallel_terrain: bool = false
 
     let i: u64 = 0u64
     while i < order.len() {
@@ -2607,6 +2683,7 @@ pub fn emit_fused_bmod_shim_with_exports(
             has_jobs = has_jobs || mods[idx].has_jobs
             has_preview = has_preview || mods[idx].terrain_preview
             has_audio_tick = has_audio_tick || mods[idx].audio_tick
+            has_parallel_terrain = has_parallel_terrain || mods[idx].parallel_terrain
             has_services = has_services || mods[idx].has_services
             if idx < config_schema_mods.len() && config_schema_mods[idx] {
                 has_config_schema = true
@@ -2635,7 +2712,7 @@ pub fn emit_fused_bmod_shim_with_exports(
         canon_id,
         union_hooks,
         union_caps,
-        union_hooks != 0u64 || has_ext_hooks || has_audio_tick || has_jobs || keeps_state || has_services,
+        union_hooks != 0u64 || has_ext_hooks || has_audio_tick || has_jobs || keeps_state || has_services || has_parallel_terrain,
         BMOD_FN_DISPATCH_PER_SLOT,
     )
 
@@ -2688,15 +2765,25 @@ pub fn emit_fused_bmod_shim_with_exports(
                         b.push_str("u64, ")
                         push_dec_u64(mut b, slot_off)
                         b.push_str("u32)\n")
-                        b.push_str("                provide { ")
-                        push_bmod_provide_list_for_svc(mut b, m_svc)
-                        b.push_str(" } {\n")
-                        b.push_str("                    let _ = ")
-                        b.push_str(slot_ns[s])
-                        b.push_byte('.')
-                        b.push_str(hook_fn_name(bit))
-                        b.push_str("()\n")
-                        b.push_str("                }\n")
+                        let tw_fn: str = if mods[midx].parallel_terrain { terrain_worker_fn_name(bit) } else { "" }
+                        if tw_fn.len() > 0u64 {
+                            let tw_stage: u32 = bit - 25u32
+                            b.push_str("                let tw_ev: marrow.EventContext = provide { marrow.Core = marrow.BmodCoreLayer(ctx) } { marrow.Core.event_context() }\n")
+                            b.push_str("                let tw_ctx: marrow.TerrainWorkerContext = marrow.terrain_worker_context_serial(${tw_stage}u8, tw_ev, 0u64, 0u64)\n")
+                            b.push_str("                provide { marrow.TerrainWorker = marrow.BmodTerrainWorkerLayer(ctx) } {\n")
+                            b.push_str("                    let _ = ${slot_ns[s]}.${tw_fn}(tw_ctx)\n")
+                            b.push_str("                }\n")
+                        } else {
+                            b.push_str("                provide { ")
+                            push_bmod_provide_list_for_svc(mut b, m_svc)
+                            b.push_str(" } {\n")
+                            b.push_str("                    let _ = ")
+                            b.push_str(slot_ns[s])
+                            b.push_byte('.')
+                            b.push_str(hook_fn_name(bit))
+                            b.push_str("()\n")
+                            b.push_str("                }\n")
+                        }
                         b.push_str("            }\n")
                     }
                     s += 1u64
@@ -2713,7 +2800,7 @@ pub fn emit_fused_bmod_shim_with_exports(
     if keeps_state {
         push_bmod_state_fns(mut b, mods, valid_slots, slot_ns)
     }
-    if has_jobs || has_preview || has_ext_hooks || has_audio_tick || has_services || has_config_schema {
+    if has_jobs || has_preview || has_ext_hooks || has_audio_tick || has_services || has_config_schema || has_parallel_terrain {
         push_bmod_slot_features_fn(mut b, mods, valid_slots, config_schema_mods)
     }
     if has_ext_hooks {
@@ -2728,6 +2815,9 @@ pub fn emit_fused_bmod_shim_with_exports(
     if has_jobs || has_preview {
         push_bmod_job_fns(mut b, mods, valid_slots, slot_ns, has_jobs, has_preview)
     }
-    push_bmod_entry_fn(mut b, union_hooks, keeps_state, has_jobs, has_preview, has_ext_hooks, has_audio_tick, has_services, has_content_export, has_config_schema)
+    if has_parallel_terrain {
+        push_bmod_terrain_worker_fn(mut b, mods, valid_slots, slot_ns)
+    }
+    push_bmod_entry_fn(mut b, union_hooks, keeps_state, has_jobs, has_preview, has_ext_hooks, has_audio_tick, has_services, has_content_export, has_config_schema, has_parallel_terrain)
     .Ok(finish_utf8(b))
 }

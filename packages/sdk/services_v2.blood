@@ -1069,6 +1069,15 @@ pub shareable service Core {
     /// the caller does not hold the current-epoch lease (for example after world unload,
     /// reload, disable, quarantine, or shutdown cleared the slot while the job ran).
     fn job_state_put(handle: u64) -> bool
+    /// Low-level raw handle publish backing `marrow.terrain_plan_publish` / `terrain_plan_clear`.
+    /// Returns `.Some(old_handle)` on success (or `.None` when denied or table full).
+    fn terrain_plan_publish_raw(dim: i32, seed: u64, data_revision: u64, handle: u64) -> Option<u64>
+    /// Low-level raw handle lookup backing `marrow.terrain_plan_acquire`.
+    fn terrain_plan_get_raw(dim: i32, seed: u64, data_revision: u64) -> u64
+    /// Low-level exclusive worker-local scratch-handle lease backing `marrow.terrain_scratch_try_claim`.
+    fn terrain_scratch_take() -> Option<u64>
+    /// Low-level worker-local scratch-handle release backing `marrow.terrain_scratch_release`.
+    fn terrain_scratch_put(handle: u64) -> bool
     /// Emits an opaque, non-log developer event `(tag, payload)` to the bounded,
     /// drop-oldest loopback agent ring (`GET /dev-events`, including `stream=1`).
     /// Strictly gated on an active `--agent` control server: returns `false`

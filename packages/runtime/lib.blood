@@ -1589,6 +1589,7 @@ priv fn sync_clot_mod_tables_locked(mut core: RuntimeCore) needs { sys.SysC, RtC
         raw_write_u32(core.frame_addr + wire.HF_MOD_COUNT, core.mod_count)
     }
     rt_audio_tick_sync_desired(core)
+    rt_tw_sync_table(core)
 }
 
 priv fn sync_bridge_for_bmod_init(core: RuntimeCore) needs { sys.SysC, RtC } {
@@ -5459,6 +5460,7 @@ priv fn reload_slot_with_dyn(
         }
     }
     rt_audio_tick_sync_desired(core)
+    rt_tw_sync_table(core)
     match move res {
         .Ok { value } => {
             let kept: bool = value.state_error.len() == 0u64
@@ -6356,6 +6358,7 @@ priv fn drain_agent_actions(
         core.active_caps_mask = compute_active_caps(core, b_sl36[0u64].mods)
         write_core_active_masks(core, core.frame_addr)
         rt_audio_tick_sync_desired(core)
+        rt_tw_sync_table(core)
     }
     if any_mod_cfg_bump {
         rt_cfg_bump_generation(mut core)
@@ -6788,6 +6791,7 @@ priv fn flush_bridge_outputs(
     if toggles.len() > 0u64 {
         write_ext_hooks_mask_raw(core.ext_hooks_mask_addr, compute_active_ext_hooks(core))
         rt_audio_tick_sync_desired(core)
+        rt_tw_sync_table(core)
     }
     if !toggles.is_empty() {
         let tp_bx2: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
@@ -6991,6 +6995,7 @@ priv fn rt_refresh_active_hooks_mask(mut core: RuntimeCore, frame_addr: u64) nee
         core.active_hooks_mask = rt_compute_active_hooks(core, empty_mods)
     }
     write_ext_hooks_mask_raw(core.ext_hooks_mask_addr, compute_active_ext_hooks(core))
+    rt_tw_sync_table(core)
     write_active_mask(frame_addr, core.active_hooks_mask)
 }
 
@@ -8417,6 +8422,7 @@ priv fn rt_sync_after_dyn_quarantine(mut core: RuntimeCore, frame_addr: u64) nee
         raw_write_u32(core.frame_addr + wire.HF_QUARANTINED_COUNT, core.agent.traps.quarantined_count)
     }
     rt_audio_tick_sync_desired(core)
+    rt_tw_sync_table(core)
 }
 
 priv fn rt_client_session_slot_allowed_boxed(slot: u32) -> bool needs { RtC } {
@@ -11834,6 +11840,8 @@ priv fn rt_init_with_loader_dyn(frame_addr: u64, gl_loader: u64) -> i32 needs {
         let _wb_f: u64 = rt_flush_pending_screen_actions(mut b_sl58[0u64])
     }
     core_sl56[0u64].initialized = true
+    RtC.mrt_tw_set_sync_call_fn(core_sl56[0u64].host_sync_call_fn)
+    rt_tw_sync_table(core_sl56[0u64])
     rt_audio_tick_sync_desired(core_sl56[0u64])
     rt_audio_tick_reconcile()
 
@@ -11855,6 +11863,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     // Domain 2 is held exclusively here, so any in-flight on_audio_tick has finished
     // and the timer thread joins cleanly without deadlock before modules shut down.
     rt_audio_tick_stop_and_join()
+    RtC.mrt_tw_shutdown()
     if RtC.mrt_slot_get(SLOT_CORE) == 0u64 {
         wsave_async_shutdown()
         return
@@ -12781,6 +12790,7 @@ priv fn rt_dispatch_pre_core(
             let _jd: u32 = job_pool_observe_dim(wire.get_i32_le(core.frame.bytes, wire.HF_DIMENSION_ID))
         }
         let _jt: u32 = rt_jobs_drain_traps(mut core, t_start, frame_addr)
+        let _tt: u32 = rt_tw_drain_traps(mut core, t_start, frame_addr)
     }
     RtDispatchPre {
         early_return: false,
@@ -13661,6 +13671,7 @@ priv fn rt_dispatch_world_load_core(
     core.bsv2_has_sent = false
     core.audio_tick_paused = false
     rt_audio_tick_sync_desired(core)
+    rt_tw_sync_table(core)
     if bh != 0u64 {
         let b_wl_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_wl_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_wl_bx)
@@ -15961,6 +15972,7 @@ priv fn apply_config_inner(
             world_dir_changed = true
             let _reaped_wd: u32 = wsave_async_drain_and_reap(mut core)
             let _jw: u32 = job_pool_on_world_change()
+            RtC.mrt_tw_drain_and_bump_world()
         }
         core.world_dir = val.clone()
         if core.initialized
@@ -16498,6 +16510,7 @@ priv fn apply_config_inner(
             addr
         }
         core.host_sync_call_fn = fn_addr
+        RtC.mrt_tw_set_sync_call_fn(fn_addr)
         let bh_sc: u64 = bridge_handle()
         if bh_sc != 0u64 {
             let b_bx_sc: std.Box<HostBridge> = rt_box_take<HostBridge>(bh_sc)
@@ -16562,6 +16575,7 @@ priv fn apply_config_inner(
         core.audio_tick_ms = ms
         if core.initialized {
             rt_audio_tick_sync_desired(core)
+            rt_tw_sync_table(core)
         }
     } else if key == CFG_AUDIO_CONNECTED {
         let .Some(conn) = parse_bool_cfg(val) else {
@@ -16571,6 +16585,7 @@ priv fn apply_config_inner(
         core.audio_tick_paused = !conn
         if core.initialized {
             rt_audio_tick_sync_desired(core)
+            rt_tw_sync_table(core)
         }
     } else if key == CFG_JOBS_THREADS || key == CFG_JOBS_THREADS_FULL {
         let .Some(clamped) = job_pool_parse_threads(val) else {
@@ -16698,6 +16713,7 @@ priv fn apply_config_inner(
         if !cleared_world_dir && core.audio_tick_paused {
             core.audio_tick_paused = false
             rt_audio_tick_sync_desired(core)
+            rt_tw_sync_table(core)
         }
         if core.world_borrowed_to_bridge && b_sl87[0u64].world_borrowed {
             wsave_sync_borrowed_bridge(mut core, mut b_sl87[0u64])
@@ -16748,6 +16764,7 @@ priv fn apply_config_inner(
             world_mirror.item_details_clear_all(mut b_sl87[0u64].menu.item_details)
             core.audio_tick_paused = true
             rt_audio_tick_sync_desired(core)
+            rt_tw_sync_table(core)
             rt_audio_close_all(mut b_sl87[0u64], true)
             let _af_wd: u64 = rt_flush_pending_audio(mut b_sl87[0u64])
             rt_lod_clear_all(mut b_sl87[0u64], true)

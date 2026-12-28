@@ -2122,6 +2122,8 @@ pub struct SimState {
     pub job_state_handles: Map<u64, u64>
     /// Per-mod-slot active `Core.job_state_take` exclusive lease flag keyed by `active_mod_slot.to_u64()`.
     pub job_state_held: Map<u64, bool>
+    /// In-memory state for `Core.terrain_plan_*` and `Core.terrain_scratch_*`.
+    pub terrain_worker: SimTerrainWorkerState
     /// Active lifecycle or interaction event snapshot returned by `Core.event_context`.
     pub current_event: EventContext
     /// Active `.ChatMessage` signed UTF-8 text (empty outside `.ChatMessage`).
@@ -3027,6 +3029,7 @@ pub fn SimState.new() -> SimState {
         active_state_domain: STATE_DOMAIN_SHARED
         job_state_handles: Map.new<u64, u64>()
         job_state_held: Map.new<u64, bool>()
+        terrain_worker: sim_terrain_worker_state_new()
         current_event: event_context_empty()
         chat_message_text: ""
         chat_message_override: .None

@@ -114,6 +114,8 @@ pub struct ModManifest {
     /// `needs { marrow.JobCtx, marrow.Core, marrow.Assets }` for cancellation/progress, persistent
     /// `job_state_take`/`job_state_put`, and read-only `.Assets` reads) via `marrow.Core.job_submit`.
     pub has_jobs: bool = false
+    /// Opts `.ChunkNoise` / `.ChunkSurface` / `.ChunkCarve` into parallel worker dispatch (`BMOD_OP_TERRAIN_WORKER`).
+    pub parallel_terrain: bool = false
     /// `true` when the mod defines `pub fn on_terrain_preview(req: marrow.TerrainPreviewReq, cfg: [u8], base: [u8]) -> Vec<u8>`
     /// (optionally `needs { marrow.JobCtx }`) to provide distant terrain previews (requires `.Gen`).
     pub terrain_preview: bool = false
@@ -625,6 +627,7 @@ pub fn clone_manifest(m: ModManifest) -> ModManifest {
         allow_caps: m.allow_caps
         keeps_state: m.keeps_state
         has_jobs: m.has_jobs
+        parallel_terrain: m.parallel_terrain
         terrain_preview: m.terrain_preview
         has_services: m.has_services
         sdk: m.sdk.clone()

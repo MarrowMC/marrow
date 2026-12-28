@@ -34,6 +34,9 @@ pub const BMOD_SLOT_FLAG_HAS_JOBS: u32 = 1u32 << 2u32
 /// Runtime C-table flag bit marking a `.bmod` slot that opted into `terrain_preview: true` (requires `.Gen`).
 pub const BMOD_SLOT_FLAG_GEN_PREVIEW: u32 = 1u32 << 3u32
 
+/// Runtime C-table flag bit marking a `.bmod` slot that opted into `parallel_terrain: true`.
+pub const BMOD_SLOT_FLAG_PARALLEL_TERRAIN: u32 = 1u32 << 4u32
+
 /// Loader return code: invalid argument, empty/unsafe path, or no free slot.
 pub const LOADER_ERR_INVALID: i32 = -1i32
 
@@ -95,6 +98,8 @@ pub struct BmodSlot {
     pub gen_preview: bool
     /// `true` when this slot's manifest declared `.AudioTick` in `hooks` (exports `BMOD_OP_AUDIO_TICK`).
     pub audio_tick: bool
+    /// `true` when the slot opted into `parallel_terrain: true` (`BMOD_OP_TERRAIN_WORKER`).
+    pub parallel_terrain: bool
     /// `true` when this slot's manifest declared `has_services: true` (exports `BMOD_OP_SERVICE_CALL`).
     pub has_services: bool
     /// `true` when this slot exports a pure `config_schema()` (`BMOD_OP_CONFIG_SCHEMA`).
@@ -203,6 +208,7 @@ pub fn bmod_slot_empty() -> BmodSlot {
         has_jobs: false,
         gen_preview: false,
         audio_tick: false,
+        parallel_terrain: false,
         has_services: false,
         has_config_schema: false,
         has_cap_gen: false,
@@ -1016,6 +1022,7 @@ priv fn reset_bridge_slot_range(base_slot: u32, count: u32) needs { RtC } {
     let ji: u32 = 0u32
     while ji < lim_js {
         RtC.mrt_job_state_invalidate_slot(base_slot + ji)
+        RtC.mrt_tw_drain_and_invalidate_slot(base_slot + ji)
         ji += 1u32
     }
     rt_cache_drop_slot_range(base_slot, count)
@@ -1057,6 +1064,7 @@ priv fn reset_bridge_slot_keep_id(slot: u32) needs { RtC } {
     rt_screen_meta_clear_slot(mut b_sl5[0u64], slot)
     rt_svc_error_reset_slot_in(mut b_sl5[0u64], slot)
     RtC.mrt_job_state_invalidate_slot(slot)
+    RtC.mrt_tw_drain_and_invalidate_slot(slot)
     rt_cache_drop_slot(slot)
 }
 
@@ -1106,6 +1114,7 @@ priv fn reset_all_bridge_slot_states() needs { RtC } {
     let b_sl7: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx7)
     rt_cache_drop_all_slots()
     RtC.mrt_job_state_invalidate_all()
+    RtC.mrt_tw_drain_and_bump_world()
     rt_state_handles_reset_all(mut b_sl7[0u64])
     rt_svc_errors_reset_all(mut b_sl7[0u64])
     rt_slot_mod_ids_reset_all(mut b_sl7[0u64])
@@ -1217,6 +1226,7 @@ priv fn quarantine_fused_siblings_c_and_loader(mut ldr: BmodLoader, base_slot: u
             ldr.slots[su].hooks_mask = 0u64
             ldr.slots[su].ext_hooks_mask = 0u64
             ldr.slots[su].audio_tick = false
+            ldr.slots[su].parallel_terrain = false
             ldr.slots[su].has_services = false
             ldr.slots[su].has_config_schema = false
             ldr.slots[su].granted_caps = 0u64
@@ -1275,6 +1285,7 @@ priv fn activate_fused_siblings_c_and_loader(
             ldr.slots[su].hooks_mask = 0u64
             ldr.slots[su].ext_hooks_mask = 0u64
             ldr.slots[su].audio_tick = false
+            ldr.slots[su].parallel_terrain = false
             ldr.slots[su].has_services = false
             ldr.slots[su].has_config_schema = false
             ldr.slots[su].granted_caps = child_svc
@@ -1371,6 +1382,7 @@ priv fn quarantine_pack_slots(mut ldr: BmodLoader, slot: u32, reason: str) needs
     ldr.slots[idx].hooks_mask = 0u64
     ldr.slots[idx].ext_hooks_mask = 0u64
     ldr.slots[idx].audio_tick = false
+    ldr.slots[idx].parallel_terrain = false
     ldr.slots[idx].has_services = false
     ldr.slots[idx].has_config_schema = false
     ldr.slots[idx].granted_caps = 0u64
@@ -1415,6 +1427,7 @@ pub fn quarantine_slot(mut ldr: BmodLoader, slot: u32, reason: str) needs { RtC 
     ldr.slots[in_idx].hooks_mask = 0u64
     ldr.slots[in_idx].ext_hooks_mask = 0u64
     ldr.slots[in_idx].audio_tick = false
+    ldr.slots[in_idx].parallel_terrain = false
     ldr.slots[in_idx].has_services = false
     ldr.slots[in_idx].has_config_schema = false
     ldr.slots[in_idx].granted_caps = 0u64
@@ -1526,6 +1539,9 @@ pub fn clear_slot_quarantine(mut ldr: BmodLoader, slot: u32) needs { RtC } {
         ldr.slots[in_idx].trap_window_len = 0u32
         if ldr.slots[in_idx].active {
             sync_slot_c_state_ex(slot, true, false, ldr.slots[in_idx].has_jobs, ldr.slots[in_idx].gen_preview, ldr.slots[in_idx].granted_caps)
+            if ldr.slots[in_idx].parallel_terrain {
+                RtC.mrt_slot_caps_set(slot, RtC.mrt_slot_caps_get(slot), RtC.mrt_slot_flags_get(slot) | BMOD_SLOT_FLAG_PARALLEL_TERRAIN)
+            }
         } else {
             reset_bridge_slot_state(slot)
             sync_slot_c_state(slot, false, false, 0u64)
@@ -1557,6 +1573,9 @@ pub fn clear_slot_quarantine(mut ldr: BmodLoader, slot: u32) needs { RtC } {
         }
     } else {
         sync_slot_c_state_ex(root, true, false, ldr.slots[idx].has_jobs, ldr.slots[idx].gen_preview, ldr.slots[idx].granted_caps)
+        if ldr.slots[idx].parallel_terrain {
+            RtC.mrt_slot_caps_set(root, RtC.mrt_slot_caps_get(root), RtC.mrt_slot_flags_get(root) | BMOD_SLOT_FLAG_PARALLEL_TERRAIN)
+        }
     }
     ldr.quarantined_count = loader_recompute_quarantined_count(ldr)
     loader_refresh_hooks(mut ldr)
@@ -2302,6 +2321,7 @@ priv fn rehearse_module(
     let snap_jobs: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())
     let snap_prev: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())
     let snap_audio: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())
+    let snap_pt: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())
     let snap_svc: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())
     let snap_cfg_sc: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())
     let snap_ext: Vec<u64> = Vec.with_capacity<u64>(run_len.to_u64())
@@ -2313,6 +2333,7 @@ priv fn rehearse_module(
         snap_jobs.push(ldr.slots[jsu].has_jobs)
         snap_prev.push(ldr.slots[jsu].gen_preview)
         snap_audio.push(ldr.slots[jsu].audio_tick)
+        snap_pt.push(ldr.slots[jsu].parallel_terrain)
         snap_svc.push(ldr.slots[jsu].has_services)
         snap_cfg_sc.push(ldr.slots[jsu].has_config_schema)
         snap_ext.push(ldr.slots[jsu].ext_hooks_mask)
@@ -2360,12 +2381,16 @@ priv fn rehearse_module(
             ldr.slots[su].has_jobs = hj
             ldr.slots[su].gen_preview = gp
             ldr.slots[su].audio_tick = ki < snap_audio.len() && snap_audio[ki]
+            ldr.slots[su].parallel_terrain = ki < snap_pt.len() && snap_pt[ki]
             ldr.slots[su].has_services = ki < snap_svc.len() && snap_svc[ki]
             ldr.slots[su].has_config_schema = ki < snap_cfg_sc.len() && snap_cfg_sc[ki]
             ldr.slots[su].ext_hooks_mask = if ki < snap_ext.len() { snap_ext[ki] } else { 0u64 }
             if ki < snap_gen.len() { ldr.slots[su].has_cap_gen = snap_gen[ki] }
             if ki < snap_ver.len() { ldr.slots[su].version = snap_ver[ki].clone() }
             sync_slot_c_state_ex(s, snap_active[ki], snap_quarantined[ki], hj, gp, snap_caps[ki])
+            if snap_active[ki] && !snap_quarantined[ki] && ki < snap_pt.len() && snap_pt[ki] {
+                RtC.mrt_slot_caps_set(s, RtC.mrt_slot_caps_get(s), RtC.mrt_slot_flags_get(s) | BMOD_SLOT_FLAG_PARALLEL_TERRAIN)
+            }
             rk += 1u32
         }
         ldr.per_slot_dispatch[slot.to_u64()] = true
@@ -2385,6 +2410,7 @@ priv fn rehearse_module(
                 ldr.slots[su].has_jobs = hj
                 ldr.slots[su].gen_preview = gp
                 ldr.slots[su].audio_tick = ri < snap_audio.len() && snap_audio[ri]
+                ldr.slots[su].parallel_terrain = ri < snap_pt.len() && snap_pt[ri]
                 ldr.slots[su].has_services = ri < snap_svc.len() && snap_svc[ri]
                 ldr.slots[su].has_config_schema = ri < snap_cfg_sc.len() && snap_cfg_sc[ri]
                 ldr.slots[su].ext_hooks_mask = if ri < snap_ext.len() { snap_ext[ri] } else { 0u64 }
@@ -12535,7 +12561,7 @@ priv fn svc_dispatch_with_handles_aux_raw(
         return svc_dispatch_core_state_domain(bh, ah, mod_slot, op, in_ptr, in_len, out_ptr, out_cap)
     }
     if svc_id == abi_vtable.SVC_CORE
-        && (op == marrow.OP_CORE_JOB_STATE_TAKE || op == marrow.OP_CORE_JOB_STATE_PUT)
+        && (op == marrow.OP_CORE_JOB_STATE_TAKE || op == marrow.OP_CORE_JOB_STATE_PUT || rt_tw_is_core_op(op))
     {
         return if bh == 0u64 { abi_vtable.SVC_ERR_UNSUPPORTED } else { abi_vtable.SVC_ERR_DENIED }
     }
@@ -13174,6 +13200,9 @@ priv fn mrt_svc_dispatch_save_cfg_flush(
     if RtC.mrt_is_in_job_worker() != 0i32 {
         return rt_jobs_dispatch_worker_svc(svc_id, mod_slot, op, in_ptr, in_len, out_ptr, out_cap)
     }
+    if RtC.mrt_is_in_terrain_worker() != 0i32 {
+        return rt_tw_dispatch_worker_svc(svc_id, mod_slot, op, in_ptr, in_len, out_ptr, out_cap)
+    }
     let dom: u32 = RtC.mrt_active_domain()
     if dom == MRT_DOMAIN_AUDIO && !rt_audio_tick_svc_op_allowed(svc_id, op) {
         if mod_slot < MAX_MOD_SLOTS {
@@ -13231,6 +13260,9 @@ priv fn mrt_svc_dispatch_inner(
     if RtC.mrt_is_in_job_worker() != 0i32 {
         return rt_jobs_dispatch_worker_svc(svc_id, mod_slot, op, in_ptr, in_len, out_ptr, out_cap)
     }
+    if RtC.mrt_is_in_terrain_worker() != 0i32 {
+        return rt_tw_dispatch_worker_svc(svc_id, mod_slot, op, in_ptr, in_len, out_ptr, out_cap)
+    }
     let dom: u32 = RtC.mrt_active_domain()
     if dom == MRT_DOMAIN_AUDIO && !rt_audio_tick_svc_op_allowed(svc_id, op) {
         if mod_slot < MAX_MOD_SLOTS {
@@ -13268,7 +13300,9 @@ priv fn mrt_svc_dispatch_inner(
     } else {
         raw_granted
     }
-    let rc: i32 = if svc_id == abi_vtable.SVC_CORE && rt_sb_is_core_service_op(op) {
+    let rc: i32 = if svc_id == abi_vtable.SVC_CORE && rt_tw_is_core_op(op) {
+        rt_tw_dispatch_core_serial(bh, granted, flags, mod_slot, op, in_ptr, in_len, out_ptr, out_cap)
+    } else if svc_id == abi_vtable.SVC_CORE && rt_sb_is_core_service_op(op) {
         provide { LoaderDyn = LiveLoaderDyn } {
             rt_sb_dispatch_with_dyn(bh, dom, locked_here, granted, flags, mod_slot, op, in_ptr, in_len, out_ptr, out_cap)
         }

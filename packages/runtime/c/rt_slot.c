@@ -52,6 +52,7 @@ static pthread_mutex_t g_mrt_lock = PTHREAD_MUTEX_INITIALIZER;
 #define MRT_SLOT_FLAG_QUARANTINED 2u
 #define MRT_SLOT_FLAG_HAS_JOBS 4u
 #define MRT_SLOT_FLAG_GEN_PREVIEW 8u
+#define MRT_SLOT_FLAG_PARALLEL_TERRAIN 16u
 #define MRT_SLOT_IDX_JOB_POOL 2u
 #define MRT_SLOT_IDX_CACHE_STORE 8u
 
@@ -1121,6 +1122,711 @@ static mrt_svc_dispatch_fn mrt_resolve_svc_dispatch(void) {
     return resolved;
 }
 
+
+/* ---------------------------------------------------------------------------
+ * Opt-in parallel terrain-worker dispatch (#1996, BMOD_OP_TERRAIN_WORKER = 15)
+ *
+ * Lock order level 8: g_mrt_tw_lock is a strict leaf mutex below g_mrt_lock (5),
+ * g_mrt_audio_ctl_lock (6), and g_mrt_job_state_lock (7). It is NEVER held
+ * across msys_dyn_call_job, any Blood callback, or any Java FFM upcall.
+ *
+ * Because active terrain workers NEVER acquire g_mrt_domain_locks[0..2],
+ * g_mrt_slot_locks[*], or g_mrt_lock (not even for write_chunk_sections,
+ * write_chunk_biomes, chunk_structure_refs, cancel_event, plan/scratch ops,
+ * or trap reporting), lifecycle callers holding domains + g_mrt_lock can
+ * safely wait on g_mrt_tw_cv to drain active workers with zero deadlock.
+ * ------------------------------------------------------------------------- */
+#define MRT_TW_STAGE_COUNT 3u      /* 0=NOISE(3), 1=SURFACE(4), 2=CARVE(5) */
+#define MRT_TW_MAX_SUBS 64u
+#define MRT_TW_MAX_WORKERS 32u     /* parallel worker_slot 0..31 */
+#define MRT_TW_SERIAL_SLOT 32u     /* reserved for serialized fallback */
+#define MRT_TW_SCRATCH_SLOTS 33u
+#define MRT_TW_DESC_BYTES 48u
+#define MRT_TW_MAX_PLANS 256u
+#define MRT_TW_MAX_SCRATCH_MODS 64u
+#define MRT_TW_TRAP_CAP 64u
+#define MRT_TW_TRAP_MSG_CAP 240u
+#define MRT_TW_TRAP_HDR_BYTES 16u
+
+#define MRT_SVC_WORLD_READ 7u
+#define MRT_SVC_WORLD_WRITE 8u
+#define MRT_OP_CORE_CANCEL_EVENT 0x000Eu
+#define MRT_OP_CORE_TW_PLAN_GET 0x002Eu
+#define MRT_OP_CORE_TW_SCRATCH_TAKE 0x002Fu
+#define MRT_OP_CORE_TW_SCRATCH_PUT 0x0030u
+#define MRT_OP_WR_CHUNK_STRUCTURE_REFS 0x07A4u
+#define MRT_OP_WW_WRITE_CHUNK_SECTIONS 0x089Au
+#define MRT_OP_WW_WRITE_CHUNK_BIOMES 0x08EEu
+
+typedef struct MrtTwSub {
+    uint32_t mod_slot;
+    uint32_t dyn_slot;
+    uint32_t dyn_gen;
+    uint32_t slot_off;
+} MrtTwSub;
+
+typedef struct MrtTwPlan {
+    uint32_t used;
+    uint32_t mod_slot;
+    uint32_t dyn_gen;
+    int32_t dim;
+    uint64_t world_epoch;
+    uint64_t seed;
+    uint64_t data_rev;
+    uint64_t handle;
+} MrtTwPlan;
+
+typedef struct MrtTwScratchMod {
+    uint32_t used;
+    uint32_t mod_slot;
+    uint32_t dyn_gen;
+    uint32_t pad;
+    uint64_t world_epoch;
+    uint64_t held_mask;
+    uint64_t handles[MRT_TW_SCRATCH_SLOTS];
+} MrtTwScratchMod;
+
+typedef struct MrtTwTrap {
+    uint32_t mod_slot;
+    uint32_t dyn_gen;
+    uint32_t stage;
+    uint32_t msg_len;
+    uint8_t msg[MRT_TW_TRAP_MSG_CAP];
+} MrtTwTrap;
+
+typedef struct MrtTwTls {
+    int32_t active;
+    uint32_t stage;
+    uint32_t worker_slot;
+    uint32_t mod_slot;
+    uint32_t dyn_gen;
+    int32_t dim;
+    int32_t cx;
+    int32_t cz;
+    uint64_t world_epoch;
+    uint64_t seed;
+    uint64_t data_rev;
+    uint64_t sync_call_fn;
+    int32_t cancelled;
+    int32_t scratch_held;
+} MrtTwTls;
+
+#ifdef _WIN32
+static SRWLOCK g_mrt_tw_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE g_mrt_tw_cv = CONDITION_VARIABLE_INIT;
+static void mrt_tw_lock(void) { AcquireSRWLockExclusive(&g_mrt_tw_lock); }
+static void mrt_tw_unlock(void) { ReleaseSRWLockExclusive(&g_mrt_tw_lock); }
+static void mrt_tw_wait(void) { (void)SleepConditionVariableSRW(&g_mrt_tw_cv, &g_mrt_tw_lock, INFINITE, 0u); }
+static void mrt_tw_wake_all(void) { WakeAllConditionVariable(&g_mrt_tw_cv); }
+#else
+static pthread_mutex_t g_mrt_tw_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_mrt_tw_cv = PTHREAD_COND_INITIALIZER;
+static void mrt_tw_lock(void) { (void)pthread_mutex_lock(&g_mrt_tw_lock); }
+static void mrt_tw_unlock(void) { (void)pthread_mutex_unlock(&g_mrt_tw_lock); }
+static void mrt_tw_wait(void) { (void)pthread_cond_wait(&g_mrt_tw_cv, &g_mrt_tw_lock); }
+static void mrt_tw_wake_all(void) { (void)pthread_cond_broadcast(&g_mrt_tw_cv); }
+#endif
+
+static mrt_atomic_u32 g_mrt_tw_parallel_mask;
+static mrt_atomic_u32 g_mrt_tw_draining;
+static mrt_atomic_u32 g_mrt_tw_trap_count_atomic;
+static mrt_atomic_u64 g_mrt_tw_sync_call_fn;
+static mrt_atomic_u64 g_mrt_tw_data_rev;
+
+static uint64_t g_mrt_tw_world_epoch = 1u;
+static uint32_t g_mrt_tw_active_total = 0u;
+static uint32_t g_mrt_tw_worker_busy = 0u;
+static uint32_t g_mrt_tw_active_slot[MRT_MOD_SLOTS];
+static uint8_t g_mrt_tw_slot_draining[MRT_MOD_SLOTS];
+static uint32_t g_mrt_tw_sub_count[MRT_TW_STAGE_COUNT];
+static MrtTwSub g_mrt_tw_subs[MRT_TW_STAGE_COUNT][MRT_TW_MAX_SUBS];
+static uint64_t g_mrt_tw_descs[MRT_TW_MAX_WORKERS][MRT_TW_DESC_BYTES / 8u];
+static MrtTwPlan g_mrt_tw_plans[MRT_TW_MAX_PLANS];
+static MrtTwScratchMod g_mrt_tw_scratch[MRT_TW_MAX_SCRATCH_MODS];
+static MrtTwTrap g_mrt_tw_traps[MRT_TW_TRAP_CAP];
+static uint32_t g_mrt_tw_trap_head = 0u;
+static uint32_t g_mrt_tw_trap_count = 0u;
+static MRT_THREAD_LOCAL MrtTwTls g_mrt_tw_tls;
+
+static int32_t mrt_tw_stage_idx(uint32_t stage) {
+    if (stage == 3u) return 0;
+    if (stage == 4u) return 1;
+    if (stage == 5u) return 2;
+    return -1;
+}
+
+static int32_t mrt_tw_svc_allowed(uint32_t svc_id, uint32_t mod_slot, uint32_t op) {
+    if (g_mrt_tw_tls.active == 0
+        || mod_slot >= MRT_MOD_SLOTS
+        || mod_slot != g_mrt_tw_tls.mod_slot) {
+        return 0;
+    }
+    if (svc_id == MRT_SVC_CORE) {
+        return (op == MRT_OP_CORE_CANCEL_EVENT
+            || op == MRT_OP_CORE_TW_PLAN_GET
+            || op == MRT_OP_CORE_TW_SCRATCH_TAKE
+            || op == MRT_OP_CORE_TW_SCRATCH_PUT) ? 1 : 0;
+    }
+    if (svc_id == MRT_SVC_WORLD_READ) {
+        return (op == MRT_OP_WR_CHUNK_STRUCTURE_REFS) ? 1 : 0;
+    }
+    if (svc_id == MRT_SVC_WORLD_WRITE) {
+        return (op == MRT_OP_WW_WRITE_CHUNK_SECTIONS
+            || op == MRT_OP_WW_WRITE_CHUNK_BIOMES) ? 1 : 0;
+    }
+    return 0;
+}
+
+int32_t mrt_is_in_terrain_worker(void) {
+    return g_mrt_tw_tls.active;
+}
+
+uint32_t mrt_tw_parallel_mask_get(void) {
+    return mrt_load_u32_acq(&g_mrt_tw_parallel_mask);
+}
+
+void mrt_tw_set_sync_call_fn(uint64_t fn_addr) {
+    mrt_store_u64_rel(&g_mrt_tw_sync_call_fn, fn_addr);
+}
+
+uint64_t mrt_tw_get_sync_call_fn(void) {
+    return mrt_load_u64_acq(&g_mrt_tw_sync_call_fn);
+}
+
+void mrt_tw_set_data_rev(uint64_t rev) {
+    mrt_store_u64_rel(&g_mrt_tw_data_rev, rev);
+}
+
+uint64_t mrt_tw_get_data_rev(void) {
+    return mrt_load_u64_acq(&g_mrt_tw_data_rev);
+}
+
+uint64_t mrt_tw_world_epoch_get(void) {
+    mrt_tw_lock();
+    uint64_t ep = g_mrt_tw_world_epoch;
+    mrt_tw_unlock();
+    return ep;
+}
+
+uint32_t mrt_tw_active_count(void) {
+    mrt_tw_lock();
+    uint32_t c = g_mrt_tw_active_total;
+    mrt_tw_unlock();
+    return c;
+}
+
+/* Replaces the subscriber snapshot for one stage (stage_idx 0..2).
+ * `raw` contains `count` packed 16-byte LE MrtTwSub entries.
+ * When `eligible == 0` or `count == 0` or `count > MRT_TW_MAX_SUBS`, clears the stage bit. */
+void mrt_tw_set_stage_subs(uint32_t stage_idx, int32_t eligible, const uint8_t *raw, size_t raw_len, uint32_t count) {
+    if (stage_idx >= MRT_TW_STAGE_COUNT) return;
+    mrt_tw_lock();
+    uint32_t bit = 1u << stage_idx;
+    uint32_t cur_mask = mrt_load_u32_acq(&g_mrt_tw_parallel_mask);
+    if (eligible == 0 || count == 0u || count > MRT_TW_MAX_SUBS || raw == NULL || raw_len < (size_t)count * 16u) {
+        g_mrt_tw_sub_count[stage_idx] = 0u;
+        mrt_store_u32_rel(&g_mrt_tw_parallel_mask, cur_mask & (~bit));
+        mrt_tw_unlock();
+        return;
+    }
+    for (uint32_t i = 0u; i < count; i++) {
+        const uint8_t *p = raw + (size_t)i * 16u;
+        MrtTwSub *s = &g_mrt_tw_subs[stage_idx][i];
+        memcpy(&s->mod_slot, p + 0u, 4u);
+        memcpy(&s->dyn_slot, p + 4u, 4u);
+        memcpy(&s->dyn_gen, p + 8u, 4u);
+        memcpy(&s->slot_off, p + 12u, 4u);
+    }
+    g_mrt_tw_sub_count[stage_idx] = count;
+    mrt_store_u32_rel(&g_mrt_tw_parallel_mask, cur_mask | bit);
+    mrt_tw_unlock();
+}
+
+/* Attempts to enter a parallel terrain-worker invocation for `stage` (3/4/5).
+ * Copies the stage's subscriber snapshot into `subs_out` (must hold >= 64*16 = 1024 B),
+ * allocates an exclusive `worker_slot` in 0..31 (waiting on g_mrt_tw_cv if all 32 are busy),
+ * increments active_total and per-subscriber active_slot[], and initializes TLS.
+ * Returns subscriber count (> 0) on success, or -1 to fall back to serialized dispatch. */
+int32_t mrt_tw_enter(
+    uint32_t stage,
+    int32_t dim,
+    int32_t cx,
+    int32_t cz,
+    uint64_t seed,
+    uint64_t data_rev,
+    uint8_t *subs_out,
+    size_t subs_cap,
+    uint32_t *out_worker_slot,
+    uint64_t *out_world_epoch
+) {
+    int32_t sidx = mrt_tw_stage_idx(stage);
+    if (sidx < 0 || g_mrt_tw_tls.active != 0 || g_mrt_in_job_worker != 0
+        || subs_out == NULL || subs_cap < (size_t)MRT_TW_MAX_SUBS * 16u
+        || out_worker_slot == NULL || out_world_epoch == NULL) {
+        return -1;
+    }
+    uint32_t bit = 1u << (uint32_t)sidx;
+    if ((mrt_load_u32_acq(&g_mrt_tw_parallel_mask) & bit) == 0u
+        || mrt_load_u32_acq(&g_mrt_tw_draining) != 0u) {
+        return -1;
+    }
+    mrt_tw_lock();
+    for (;;) {
+        if (mrt_load_u32_acq(&g_mrt_tw_draining) != 0u
+            || (mrt_load_u32_acq(&g_mrt_tw_parallel_mask) & bit) == 0u) {
+            mrt_tw_unlock();
+            return -1;
+        }
+        uint32_t count = g_mrt_tw_sub_count[sidx];
+        if (count == 0u || count > MRT_TW_MAX_SUBS) {
+            mrt_tw_unlock();
+            return -1;
+        }
+        int32_t any_slot_draining = 0;
+        for (uint32_t i = 0u; i < count; i++) {
+            uint32_t ms = g_mrt_tw_subs[sidx][i].mod_slot;
+            if (ms >= MRT_MOD_SLOTS || g_mrt_tw_slot_draining[ms] != 0u) {
+                any_slot_draining = 1;
+                break;
+            }
+        }
+        if (any_slot_draining != 0) {
+            mrt_tw_unlock();
+            return -1;
+        }
+        if (g_mrt_tw_worker_busy != 0xFFFFFFFFu) {
+            uint32_t ws = 0u;
+            while (ws < MRT_TW_MAX_WORKERS && (g_mrt_tw_worker_busy & (1u << ws)) != 0u) {
+                ws++;
+            }
+            g_mrt_tw_worker_busy |= (1u << ws);
+            g_mrt_tw_active_total++;
+            for (uint32_t i = 0u; i < count; i++) {
+                const MrtTwSub *s = &g_mrt_tw_subs[sidx][i];
+                g_mrt_tw_active_slot[s->mod_slot]++;
+                uint8_t *p = subs_out + (size_t)i * 16u;
+                memcpy(p + 0u, &s->mod_slot, 4u);
+                memcpy(p + 4u, &s->dyn_slot, 4u);
+                memcpy(p + 8u, &s->dyn_gen, 4u);
+                memcpy(p + 12u, &s->slot_off, 4u);
+            }
+            uint64_t ep = g_mrt_tw_world_epoch;
+            mrt_tw_unlock();
+
+            memset(&g_mrt_tw_tls, 0, sizeof(g_mrt_tw_tls));
+            g_mrt_tw_tls.active = 1;
+            g_mrt_tw_tls.stage = stage;
+            g_mrt_tw_tls.worker_slot = ws;
+            g_mrt_tw_tls.mod_slot = UINT32_MAX;
+            g_mrt_tw_tls.dim = dim;
+            g_mrt_tw_tls.cx = cx;
+            g_mrt_tw_tls.cz = cz;
+            g_mrt_tw_tls.world_epoch = ep;
+            g_mrt_tw_tls.seed = seed;
+            g_mrt_tw_tls.data_rev = data_rev;
+            g_mrt_tw_tls.sync_call_fn = mrt_load_u64_acq(&g_mrt_tw_sync_call_fn);
+            *out_worker_slot = ws;
+            *out_world_epoch = ep;
+            return (int32_t)count;
+        }
+        mrt_tw_wait();
+    }
+}
+
+uint64_t mrt_tw_desc_addr(uint32_t worker_slot) {
+    if (worker_slot >= MRT_TW_MAX_WORKERS) return 0u;
+    return (uint64_t)(uintptr_t)&g_mrt_tw_descs[worker_slot][0];
+}
+
+static void mrt_tw_release_leaked_scratch_locked(uint32_t mod_slot, uint32_t worker_slot) {
+    if (mod_slot >= MRT_MOD_SLOTS || worker_slot >= MRT_TW_SCRATCH_SLOTS) return;
+    uint64_t bit = 1ULL << worker_slot;
+    for (uint32_t i = 0u; i < MRT_TW_MAX_SCRATCH_MODS; i++) {
+        MrtTwScratchMod *m = &g_mrt_tw_scratch[i];
+        if (m->used != 0u && m->mod_slot == mod_slot) {
+            if ((m->held_mask & bit) != 0u) {
+                m->held_mask &= ~bit;
+                m->handles[worker_slot] = 0u;
+            }
+            return;
+        }
+    }
+}
+
+void mrt_tw_set_sub_ctx(uint32_t mod_slot, uint32_t dyn_gen) {
+    if (g_mrt_tw_tls.active == 0) return;
+    if (g_mrt_tw_tls.scratch_held != 0 && g_mrt_tw_tls.mod_slot < MRT_MOD_SLOTS) {
+        mrt_tw_lock();
+        mrt_tw_release_leaked_scratch_locked(g_mrt_tw_tls.mod_slot, g_mrt_tw_tls.worker_slot);
+        mrt_tw_unlock();
+        g_mrt_tw_tls.scratch_held = 0;
+    }
+    g_mrt_tw_tls.mod_slot = mod_slot;
+    g_mrt_tw_tls.dyn_gen = dyn_gen;
+    g_mrt_tw_tls.cancelled = 0;
+}
+
+void mrt_tw_set_cancelled(void) {
+    if (g_mrt_tw_tls.active != 0) {
+        g_mrt_tw_tls.cancelled = 1;
+    }
+}
+
+int32_t mrt_tw_take_cancelled(void) {
+    int32_t c = g_mrt_tw_tls.cancelled;
+    g_mrt_tw_tls.cancelled = 0;
+    return c;
+}
+
+int32_t mrt_tw_tls_info(
+    uint32_t *out_mod_slot,
+    uint32_t *out_dyn_gen,
+    uint32_t *out_worker_slot,
+    int32_t *out_dim,
+    int32_t *out_cx,
+    int32_t *out_cz,
+    uint64_t *out_sync_fn
+) {
+    if (g_mrt_tw_tls.active == 0) return 0;
+    if (out_mod_slot) *out_mod_slot = g_mrt_tw_tls.mod_slot;
+    if (out_dyn_gen) *out_dyn_gen = g_mrt_tw_tls.dyn_gen;
+    if (out_worker_slot) *out_worker_slot = g_mrt_tw_tls.worker_slot;
+    if (out_dim) *out_dim = g_mrt_tw_tls.dim;
+    if (out_cx) *out_cx = g_mrt_tw_tls.cx;
+    if (out_cz) *out_cz = g_mrt_tw_tls.cz;
+    if (out_sync_fn) *out_sync_fn = g_mrt_tw_tls.sync_call_fn;
+    return 1;
+}
+
+void mrt_tw_leave(uint32_t worker_slot, const uint8_t *subs_raw, size_t subs_len, uint32_t count) {
+    uint32_t prev_mod = g_mrt_tw_tls.mod_slot;
+    int32_t leaked = g_mrt_tw_tls.scratch_held;
+    memset(&g_mrt_tw_tls, 0, sizeof(g_mrt_tw_tls));
+    mrt_tw_lock();
+    if (leaked != 0 && prev_mod < MRT_MOD_SLOTS) {
+        mrt_tw_release_leaked_scratch_locked(prev_mod, worker_slot);
+    }
+    if (worker_slot < MRT_TW_MAX_WORKERS) {
+        g_mrt_tw_worker_busy &= ~(1u << worker_slot);
+    }
+    if (subs_raw != NULL && count <= MRT_TW_MAX_SUBS && subs_len >= (size_t)count * 16u) {
+        for (uint32_t i = 0u; i < count; i++) {
+            uint32_t ms = 0u;
+            memcpy(&ms, subs_raw + (size_t)i * 16u, 4u);
+            if (ms < MRT_MOD_SLOTS && g_mrt_tw_active_slot[ms] > 0u) {
+                g_mrt_tw_active_slot[ms]--;
+            }
+        }
+    }
+    if (g_mrt_tw_active_total > 0u) {
+        g_mrt_tw_active_total--;
+    }
+    mrt_tw_wake_all();
+    mrt_tw_unlock();
+}
+
+/* Publishes (or clears when handle == 0) an immutable plan handle for (mod_slot, dim).
+ * Returns 1 on success (writing any prior same-generation handle to *out_old), 0 if full/invalid. */
+int32_t mrt_tw_plan_publish(
+    uint32_t mod_slot,
+    uint32_t dyn_gen,
+    int32_t dim,
+    uint64_t seed,
+    uint64_t data_rev,
+    uint64_t handle,
+    uint64_t *out_old
+) {
+    if (out_old) *out_old = 0u;
+    if (mod_slot >= MRT_MOD_SLOTS) return 0;
+    mrt_tw_lock();
+    int32_t free_idx = -1;
+    for (uint32_t i = 0u; i < MRT_TW_MAX_PLANS; i++) {
+        MrtTwPlan *p = &g_mrt_tw_plans[i];
+        if (p->used == 0u) {
+            if (free_idx < 0) free_idx = (int32_t)i;
+            continue;
+        }
+        if (p->mod_slot == mod_slot && p->dim == dim) {
+            if (out_old && p->dyn_gen == dyn_gen) {
+                *out_old = p->handle;
+            }
+            if (handle == 0u) {
+                memset(p, 0, sizeof(*p));
+            } else {
+                p->dyn_gen = dyn_gen;
+                p->world_epoch = g_mrt_tw_world_epoch;
+                p->seed = seed;
+                p->data_rev = data_rev;
+                p->handle = handle;
+            }
+            mrt_tw_unlock();
+            return 1;
+        }
+    }
+    if (handle == 0u) {
+        mrt_tw_unlock();
+        return 1;
+    }
+    if (free_idx < 0) {
+        mrt_tw_unlock();
+        return 0;
+    }
+    MrtTwPlan *dst = &g_mrt_tw_plans[(uint32_t)free_idx];
+    dst->used = 1u;
+    dst->mod_slot = mod_slot;
+    dst->dyn_gen = dyn_gen;
+    dst->dim = dim;
+    dst->world_epoch = g_mrt_tw_world_epoch;
+    dst->seed = seed;
+    dst->data_rev = data_rev;
+    dst->handle = handle;
+    mrt_tw_unlock();
+    return 1;
+}
+
+uint64_t mrt_tw_plan_get(uint32_t mod_slot, uint32_t dyn_gen, int32_t dim, uint64_t seed, uint64_t data_rev) {
+    if (mod_slot >= MRT_MOD_SLOTS) return 0u;
+    if (g_mrt_tw_tls.active != 0 && (g_mrt_tw_tls.mod_slot != mod_slot || mrt_load_u32_acq(&g_mrt_tw_draining) != 0u)) {
+        return 0u;
+    }
+    mrt_tw_lock();
+    uint64_t want_ep = g_mrt_tw_world_epoch;
+    if (g_mrt_tw_tls.active != 0 && g_mrt_tw_tls.world_epoch != want_ep) {
+        mrt_tw_unlock();
+        return 0u;
+    }
+    uint64_t found = 0u;
+    for (uint32_t i = 0u; i < MRT_TW_MAX_PLANS; i++) {
+        const MrtTwPlan *p = &g_mrt_tw_plans[i];
+        if (p->used != 0u
+            && p->mod_slot == mod_slot
+            && p->dyn_gen == dyn_gen
+            && p->world_epoch == want_ep
+            && p->dim == dim
+            && p->seed == seed
+            && p->data_rev == data_rev) {
+            found = p->handle;
+            break;
+        }
+    }
+    mrt_tw_unlock();
+    return found;
+}
+
+int32_t mrt_tw_scratch_take(uint32_t mod_slot, uint32_t worker_slot, uint32_t dyn_gen, uint64_t *out_handle) {
+    if (out_handle) *out_handle = 0u;
+    if (out_handle == NULL || mod_slot >= MRT_MOD_SLOTS || worker_slot >= MRT_TW_SCRATCH_SLOTS) return 0;
+    if (g_mrt_tw_tls.active != 0
+        && (g_mrt_tw_tls.mod_slot != mod_slot || g_mrt_tw_tls.worker_slot != worker_slot
+            || mrt_load_u32_acq(&g_mrt_tw_draining) != 0u)) {
+        return 0;
+    }
+    uint64_t bit = 1ULL << worker_slot;
+    mrt_tw_lock();
+    uint64_t ep = g_mrt_tw_world_epoch;
+    if (g_mrt_tw_tls.active != 0 && g_mrt_tw_tls.world_epoch != ep) {
+        mrt_tw_unlock();
+        return 0;
+    }
+    int32_t free_idx = -1;
+    MrtTwScratchMod *found = NULL;
+    for (uint32_t i = 0u; i < MRT_TW_MAX_SCRATCH_MODS; i++) {
+        MrtTwScratchMod *m = &g_mrt_tw_scratch[i];
+        if (m->used == 0u) {
+            if (free_idx < 0) free_idx = (int32_t)i;
+        } else if (m->mod_slot == mod_slot) {
+            found = m;
+            break;
+        }
+    }
+    if (found == NULL) {
+        if (free_idx < 0) {
+            mrt_tw_unlock();
+            return 0;
+        }
+        found = &g_mrt_tw_scratch[(uint32_t)free_idx];
+        memset(found, 0, sizeof(*found));
+        found->used = 1u;
+        found->mod_slot = mod_slot;
+        found->dyn_gen = dyn_gen;
+        found->world_epoch = ep;
+    } else if (found->dyn_gen != dyn_gen || found->world_epoch != ep) {
+        if (found->held_mask != 0u) {
+            mrt_tw_unlock();
+            return 0;
+        }
+        memset(found->handles, 0, sizeof(found->handles));
+        found->dyn_gen = dyn_gen;
+        found->world_epoch = ep;
+    }
+    if ((found->held_mask & bit) != 0u) {
+        mrt_tw_unlock();
+        return 0;
+    }
+    found->held_mask |= bit;
+    *out_handle = found->handles[worker_slot];
+    mrt_tw_unlock();
+    if (g_mrt_tw_tls.active != 0) {
+        g_mrt_tw_tls.scratch_held = 1;
+    }
+    return 1;
+}
+
+int32_t mrt_tw_scratch_put(uint32_t mod_slot, uint32_t worker_slot, uint32_t dyn_gen, uint64_t handle) {
+    if (mod_slot >= MRT_MOD_SLOTS || worker_slot >= MRT_TW_SCRATCH_SLOTS) return 0;
+    if (g_mrt_tw_tls.active != 0 && (g_mrt_tw_tls.mod_slot != mod_slot || g_mrt_tw_tls.worker_slot != worker_slot)) {
+        return 0;
+    }
+    uint64_t bit = 1ULL << worker_slot;
+    mrt_tw_lock();
+    int32_t ok = 0;
+    for (uint32_t i = 0u; i < MRT_TW_MAX_SCRATCH_MODS; i++) {
+        MrtTwScratchMod *m = &g_mrt_tw_scratch[i];
+        if (m->used != 0u && m->mod_slot == mod_slot) {
+            if ((m->held_mask & bit) != 0u) {
+                m->held_mask &= ~bit;
+                if (m->dyn_gen == dyn_gen && m->world_epoch == g_mrt_tw_world_epoch
+                    && mrt_load_u32_acq(&g_mrt_tw_draining) == 0u) {
+                    m->handles[worker_slot] = handle;
+                    ok = 1;
+                } else {
+                    m->handles[worker_slot] = 0u;
+                }
+            }
+            break;
+        }
+    }
+    mrt_tw_unlock();
+    if (g_mrt_tw_tls.active != 0) {
+        g_mrt_tw_tls.scratch_held = 0;
+    }
+    return ok;
+}
+
+static void mrt_tw_clear_slot_state_locked(uint32_t slot) {
+    for (uint32_t i = 0u; i < MRT_TW_MAX_PLANS; i++) {
+        if (g_mrt_tw_plans[i].used != 0u && g_mrt_tw_plans[i].mod_slot == slot) {
+            memset(&g_mrt_tw_plans[i], 0, sizeof(g_mrt_tw_plans[i]));
+        }
+    }
+    for (uint32_t i = 0u; i < MRT_TW_MAX_SCRATCH_MODS; i++) {
+        if (g_mrt_tw_scratch[i].used != 0u && g_mrt_tw_scratch[i].mod_slot == slot) {
+            memset(&g_mrt_tw_scratch[i], 0, sizeof(g_mrt_tw_scratch[i]));
+        }
+    }
+}
+
+void mrt_tw_drain_and_invalidate_slot(uint32_t slot) {
+    if (slot >= MRT_MOD_SLOTS) return;
+    mrt_tw_lock();
+    g_mrt_tw_slot_draining[slot] = 1u;
+    mrt_tw_wake_all();
+    if (g_mrt_tw_tls.active == 0) {
+        while (g_mrt_tw_active_slot[slot] > 0u) {
+            mrt_tw_wait();
+        }
+    }
+    mrt_tw_clear_slot_state_locked(slot);
+    g_mrt_tw_slot_draining[slot] = 0u;
+    mrt_tw_wake_all();
+    mrt_tw_unlock();
+}
+
+void mrt_tw_drain_and_bump_world(void) {
+    mrt_tw_lock();
+    mrt_store_u32_rel(&g_mrt_tw_draining, 1u);
+    mrt_tw_wake_all();
+    if (g_mrt_tw_tls.active == 0) {
+        while (g_mrt_tw_active_total > 0u) {
+            mrt_tw_wait();
+        }
+    }
+    g_mrt_tw_world_epoch++;
+    if (g_mrt_tw_world_epoch == 0u) g_mrt_tw_world_epoch = 1u;
+    memset(g_mrt_tw_plans, 0, sizeof(g_mrt_tw_plans));
+    memset(g_mrt_tw_scratch, 0, sizeof(g_mrt_tw_scratch));
+    mrt_store_u32_rel(&g_mrt_tw_draining, 0u);
+    mrt_tw_wake_all();
+    mrt_tw_unlock();
+}
+
+void mrt_tw_shutdown(void) {
+    mrt_tw_lock();
+    mrt_store_u32_rel(&g_mrt_tw_parallel_mask, 0u);
+    mrt_store_u32_rel(&g_mrt_tw_draining, 1u);
+    mrt_tw_wake_all();
+    if (g_mrt_tw_tls.active == 0) {
+        while (g_mrt_tw_active_total > 0u) {
+            mrt_tw_wait();
+        }
+    }
+    mrt_store_u64_rel(&g_mrt_tw_sync_call_fn, 0u);
+    mrt_store_u64_rel(&g_mrt_tw_data_rev, 0u);
+    memset(g_mrt_tw_sub_count, 0, sizeof(g_mrt_tw_sub_count));
+    memset(g_mrt_tw_subs, 0, sizeof(g_mrt_tw_subs));
+    memset(g_mrt_tw_plans, 0, sizeof(g_mrt_tw_plans));
+    memset(g_mrt_tw_scratch, 0, sizeof(g_mrt_tw_scratch));
+    memset(g_mrt_tw_slot_draining, 0, sizeof(g_mrt_tw_slot_draining));
+    g_mrt_tw_trap_head = 0u;
+    g_mrt_tw_trap_count = 0u;
+    mrt_store_u32_rel(&g_mrt_tw_trap_count_atomic, 0u);
+    g_mrt_tw_world_epoch++;
+    if (g_mrt_tw_world_epoch == 0u) g_mrt_tw_world_epoch = 1u;
+    mrt_store_u32_rel(&g_mrt_tw_draining, 0u);
+    mrt_tw_wake_all();
+    mrt_tw_unlock();
+}
+
+void mrt_tw_push_trap(uint32_t mod_slot, uint32_t dyn_gen, uint32_t stage, const uint8_t *msg, size_t msg_len) {
+    if (mod_slot >= MRT_MOD_SLOTS) return;
+    size_t n = 0u;
+    if (msg != NULL) {
+        while (n < msg_len && n < MRT_TW_TRAP_MSG_CAP && msg[n] != 0u) {
+            n++;
+        }
+    }
+    mrt_tw_lock();
+    if (g_mrt_tw_trap_count < MRT_TW_TRAP_CAP) {
+        uint32_t idx = (g_mrt_tw_trap_head + g_mrt_tw_trap_count) % MRT_TW_TRAP_CAP;
+        MrtTwTrap *t = &g_mrt_tw_traps[idx];
+        t->mod_slot = mod_slot;
+        t->dyn_gen = dyn_gen;
+        t->stage = stage;
+        t->msg_len = (uint32_t)n;
+        if (n > 0u) memcpy(t->msg, msg, n);
+        g_mrt_tw_trap_count++;
+        mrt_store_u32_rel(&g_mrt_tw_trap_count_atomic, g_mrt_tw_trap_count);
+    }
+    mrt_tw_unlock();
+}
+
+uint32_t mrt_tw_pending_traps(void) {
+    return mrt_load_u32_acq(&g_mrt_tw_trap_count_atomic);
+}
+
+uint32_t mrt_tw_pop_trap(uint8_t *out, size_t out_cap) {
+    if (out == NULL || out_cap < MRT_TW_TRAP_HDR_BYTES) return 0u;
+    mrt_tw_lock();
+    if (g_mrt_tw_trap_count == 0u) {
+        mrt_tw_unlock();
+        return 0u;
+    }
+    MrtTwTrap *t = &g_mrt_tw_traps[g_mrt_tw_trap_head];
+    size_t avail = out_cap - MRT_TW_TRAP_HDR_BYTES;
+    size_t n = t->msg_len < avail ? t->msg_len : avail;
+    uint32_t n32 = (uint32_t)n;
+    memcpy(out + 0u, &t->mod_slot, 4u);
+    memcpy(out + 4u, &t->dyn_gen, 4u);
+    memcpy(out + 8u, &t->stage, 4u);
+    memcpy(out + 12u, &n32, 4u);
+    if (n > 0u) memcpy(out + MRT_TW_TRAP_HDR_BYTES, t->msg, n);
+    g_mrt_tw_trap_head = (g_mrt_tw_trap_head + 1u) % MRT_TW_TRAP_CAP;
+    g_mrt_tw_trap_count--;
+    mrt_store_u32_rel(&g_mrt_tw_trap_count_atomic, g_mrt_tw_trap_count);
+    mrt_tw_unlock();
+    return (uint32_t)(MRT_TW_TRAP_HDR_BYTES + n);
+}
+
 static int32_t mrt_svc_forward(
     uint32_t svc_id,
     uint64_t host_ctx,
@@ -1132,6 +1838,9 @@ static int32_t mrt_svc_forward(
     uint32_t out_cap
 ) {
     if (g_mrt_in_job_worker != 0 && mrt_job_worker_svc_allowed(svc_id, mod_slot, op) == 0) {
+        return MRT_SVC_ERR_DENIED;
+    }
+    if (g_mrt_tw_tls.active != 0 && mrt_tw_svc_allowed(svc_id, mod_slot, op) == 0) {
         return MRT_SVC_ERR_DENIED;
     }
     if (g_mrt_active_domain == MRT_DOMAIN_AUDIO

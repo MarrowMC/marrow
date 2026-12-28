@@ -2469,6 +2469,7 @@ priv fn ps_teardown_for_full_swap(mut core: RuntimeCore) needs { sys.SysC, RtC, 
     write_ext_hooks_mask_raw(core.ext_hooks_mask_addr, 0u64)
     write_active_masks(fa, 0u64, 0u64)
     rt_audio_tick_sync_desired(core)
+    rt_tw_sync_table(core)
 }
 
 priv fn ps_sync_tables_and_masks(mut core: RuntimeCore) needs { sys.SysC, RtC } {
@@ -2491,6 +2492,7 @@ priv fn ps_sync_tables_and_masks(mut core: RuntimeCore) needs { sys.SysC, RtC } 
         raw_write_u32(fa + wire.HF_QUARANTINED_COUNT, core.agent.traps.quarantined_count)
     }
     rt_audio_tick_sync_desired(core)
+    rt_tw_sync_table(core)
     rt_audio_tick_reconcile()
 }
 

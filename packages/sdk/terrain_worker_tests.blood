@@ -1,0 +1,84 @@
+namespace marrow
+
+priv struct TwTestPlan {
+    pub mult: i32
+    pub lut: Vec<i32>
+}
+
+priv struct TwTestScratch {
+    pub calls: u32
+    pub last_cx: i32
+}
+
+test "issue_1996_sdk_terrain_plan_and_scratch_sim_host" {
+    assert OP_CORE_TERRAIN_PLAN_PUBLISH == 0x002Du32
+    assert OP_CORE_TERRAIN_PLAN_GET == 0x002Eu32
+    assert OP_CORE_TERRAIN_SCRATCH_TAKE == 0x002Fu32
+    assert OP_CORE_TERRAIN_SCRATCH_PUT == 0x0030u32
+
+    let desc: [u8; 48] = [0u8; 48]
+    wire.put_u32_le(mut desc, 0u64, 3u32)
+    wire.put_u32_le(mut desc, 4u64, 7u32)
+    wire.put_i32_le(mut desc, 8u64, -1i32)
+    wire.put_i32_le(mut desc, 12u64, 12i32)
+    wire.put_i32_le(mut desc, 16u64, -34i32)
+    wire.put_u32_le(mut desc, 20u64, 0u32)
+    wire.put_u64_le(mut desc, 24u64, 0x1122_3344u64)
+    wire.put_u64_le(mut desc, 32u64, 9u64)
+    wire.put_u64_le(mut desc, 40u64, 3u64)
+    let ctx: TerrainWorkerContext = decode_terrain_worker_desc(desc)
+    assert ctx.stage == CHUNK_STAGE_NOISE && ctx.worker_slot == 7u32
+    assert ctx.dim == -1i32 && ctx.cx == 12i32 && ctx.cz == -34i32
+    assert ctx.seed == 0x1122_3344u64 && ctx.data_revision == 9u64 && ctx.world_epoch == 3u64
+
+    let st: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move st)
+    provide { SimHost(st) } {
+        let lut: Vec<i32> = Vec.new<i32>()
+        lut.push(5i32)
+        lut.push(10i32)
+        assert terrain_plan_publish<TwTestPlan>(0i32, 123u64, 1u64, TwTestPlan { mult: 3i32, lut: move lut })
+
+        provide { TerrainWorker = SimTerrainWorker } {
+            // Mismatched seed / data_revision / dim returns None.
+            match terrain_plan_acquire<TwTestPlan>(0i32, 124u64, 1u64) { .None => (), .Some(x) => { std.sync.Shared.release<TwTestPlan>(move x); assert false } }
+            match terrain_plan_acquire<TwTestPlan>(0i32, 123u64, 2u64) { .None => (), .Some(x) => { std.sync.Shared.release<TwTestPlan>(move x); assert false } }
+            match terrain_plan_acquire<TwTestPlan>(1i32, 123u64, 1u64) { .None => (), .Some(x) => { std.sync.Shared.release<TwTestPlan>(move x); assert false } }
+
+            // Two concurrent Shared<T> readers coexist, even after unpublishing (zero UAF).
+            let .Some(p1) = terrain_plan_acquire<TwTestPlan>(0i32, 123u64, 1u64) else { assert false; return }
+            let .Some(p2) = terrain_plan_acquire<TwTestPlan>(0i32, 123u64, 1u64) else {
+                std.sync.Shared.release<TwTestPlan>(move p1)
+                assert false
+                return
+            }
+            assert terrain_plan_clear<TwTestPlan>(0i32)
+            match terrain_plan_acquire<TwTestPlan>(0i32, 123u64, 1u64) { .None => (), .Some(x) => { std.sync.Shared.release<TwTestPlan>(move x); assert false } }
+            let v1: i32 = std.sync.Shared.with<TwTestPlan, i32>(p1, |pl: TwTestPlan| -> i32 { pl.mult * pl.lut[0u64] })
+            let v2: i32 = std.sync.Shared.with<TwTestPlan, i32>(p2, |pl: TwTestPlan| -> i32 { pl.mult * pl.lut[1u64] })
+            assert v1 == 15i32 && v2 == 30i32
+            std.sync.Shared.release<TwTestPlan>(move p1)
+            std.sync.Shared.release<TwTestPlan>(move p2)
+
+            // Worker-local scratch is isolated per worker_slot.
+            sim_set_terrain_worker_slot(st, 0u32)
+            assert terrain_scratch_try_claim<TwTestScratch>() is .Missing
+            let .Some(s0) = terrain_scratch_init<TwTestScratch>(TwTestScratch { calls: 1u32, last_cx: 4i32 }) else { assert false; return }
+            assert terrain_scratch_try_claim<TwTestScratch>() is .Busy
+            terrain_scratch_release<TwTestScratch>(move s0)
+
+            sim_set_terrain_worker_slot(st, 1u32)
+            assert terrain_scratch_try_claim<TwTestScratch>() is .Missing
+            let .Some(s1) = terrain_scratch_init<TwTestScratch>(TwTestScratch { calls: 99u32, last_cx: -8i32 }) else { assert false; return }
+            terrain_scratch_release<TwTestScratch>(move s1)
+
+            sim_set_terrain_worker_slot(st, 0u32)
+            let .Ready { lease: s0b } = terrain_scratch_try_claim<TwTestScratch>() else { assert false; return }
+            assert s0b.value.calls == 1u32 && s0b.value.last_cx == 4i32
+            terrain_scratch_release<TwTestScratch>(move s0b)
+            terrain_scratch_drop<TwTestScratch>()
+            sim_set_terrain_worker_slot(st, 1u32)
+            terrain_scratch_drop<TwTestScratch>()
+        }
+    }
+}

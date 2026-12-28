@@ -1,0 +1,485 @@
+namespace marrow
+
+// Opt-in parallel terrain-worker service and sandbox-safe state primitives (#1996).
+//
+// `TerrainWorker` is a pure SDK `shareable service` (like `JobCtx`), NOT a new
+// vtable service slot, so `ABI_VTABLE_VERSION = 4` and the 17-service vtable
+// remain unchanged. Inside `BMOD_OP_TERRAIN_WORKER` (15), `marrow fuse` provides
+// `BmodTerrainWorkerLayer`, which routes strictly through the runtime's
+// lock-free terrain-worker allowlist (no `g_mrt_lock` held across Java upcalls).
+
+/// Maximum concurrent parallel terrain worker slots (`0..31`).
+pub const TERRAIN_WORKER_MAX_SLOTS: u32 = wire.TERRAIN_WORKER_MAX_SLOTS
+/// Reserved `worker_slot` used when a `parallel_terrain: true` mod runs on the serialized fallback path.
+pub const TERRAIN_WORKER_SERIAL_SLOT: u32 = wire.TERRAIN_WORKER_SERIAL_SLOT
+/// `TerrainWorkerContext.flags` bit set when running on the serialized fallback path (e.g. mixed pack).
+pub const TERRAIN_WORKER_FLAG_SERIAL: u32 = wire.TERRAIN_WORKER_FLAG_SERIAL
+/// Exact byte size of the `BMOD_OP_TERRAIN_WORKER` descriptor (`48 B`).
+pub const TERRAIN_WORKER_DESC_BYTES: u64 = wire.TERRAIN_WORKER_DESC_BYTES
+/// Exact wire byte size of `OP_CORE_TERRAIN_PLAN_PUBLISH` request (`28 B`).
+pub const TERRAIN_PLAN_PUBLISH_REQ_BYTES: u64 = 28u64
+/// Exact wire byte size of `OP_CORE_TERRAIN_PLAN_PUBLISH` response (`9 B`: `ok:u8, old_handle:u64`).
+pub const TERRAIN_PLAN_PUBLISH_RESP_BYTES: u64 = 9u64
+/// Exact wire byte size of `OP_CORE_TERRAIN_PLAN_GET` request (`20 B`).
+pub const TERRAIN_PLAN_GET_REQ_BYTES: u64 = 20u64
+/// Exact wire byte size of `OP_CORE_TERRAIN_SCRATCH_TAKE` response (`9 B`: `ok:u8, handle:u64`).
+pub const TERRAIN_SCRATCH_TAKE_RESP_BYTES: u64 = 9u64
+
+/// Per-chunk invocation context passed to `on_chunk_noise_worker`,
+/// `on_chunk_surface_worker`, and `on_chunk_carve_worker`.
+@derive(Copy, Eq)
+pub struct TerrainWorkerContext {
+    /// Stage ordinal: `CHUNK_STAGE_NOISE` (`3`), `CHUNK_STAGE_SURFACE` (`4`), or `CHUNK_STAGE_CARVE` (`5`).
+    pub stage: u8
+    /// Runtime-assigned exclusive worker slot (`0..31` parallel, `32` serialized fallback).
+    pub worker_slot: u32
+    /// Dimension ID of the chunk being generated.
+    pub dim: i32
+    /// Center chunk X coordinate.
+    pub cx: i32
+    /// Center chunk Z coordinate.
+    pub cz: i32
+    /// Invocation flags (`TERRAIN_WORKER_FLAG_SERIAL` when executing on the serialized fallback path).
+    pub flags: u32
+    /// Dimension/world seed (matches `ServerLevel.getSeed()`).
+    pub seed: u64
+    /// Monotonic server datapack revision (matches `Data.data_revision()`).
+    pub data_revision: u64
+    /// Monotonic runtime world epoch (bumped on world change/unload).
+    pub world_epoch: u64
+}
+
+/// Decodes a 48-byte little-endian `BMOD_OP_TERRAIN_WORKER` descriptor.
+@budget(max_heap_allocs: 0)
+pub fn decode_terrain_worker_desc(desc: [u8]) -> TerrainWorkerContext {
+    if desc.len() < TERRAIN_WORKER_DESC_BYTES {
+        return TerrainWorkerContext {
+            stage: 0u8, worker_slot: 0u32, dim: 0i32, cx: 0i32, cz: 0i32,
+            flags: 0u32, seed: 0u64, data_revision: 0u64, world_epoch: 0u64,
+        }
+    }
+    TerrainWorkerContext {
+        stage: (wire.get_u32_le(desc, 0u64) & 0xFFu32).to_u8(),
+        worker_slot: wire.get_u32_le(desc, 4u64),
+        dim: wire.get_i32_le(desc, 8u64),
+        cx: wire.get_i32_le(desc, 12u64),
+        cz: wire.get_i32_le(desc, 16u64),
+        flags: wire.get_u32_le(desc, 20u64),
+        seed: wire.get_u64_le(desc, 24u64),
+        data_revision: wire.get_u64_le(desc, 32u64),
+        world_epoch: wire.get_u64_le(desc, 40u64),
+    }
+}
+
+/// Builds a `TerrainWorkerContext` for the serialized fallback path (mixed opt-in + legacy packs).
+@budget(max_heap_allocs: 0)
+pub fn terrain_worker_context_serial(stage: u8, ev: EventContext, seed: u64, data_revision: u64) -> TerrainWorkerContext {
+    let cx: i32 = ev.x
+    let cz: i32 = ev.z
+    TerrainWorkerContext {
+        stage: stage,
+        worker_slot: TERRAIN_WORKER_SERIAL_SLOT,
+        dim: ev.dim,
+        cx: cx,
+        cz: cz,
+        flags: TERRAIN_WORKER_FLAG_SERIAL,
+        seed: seed,
+        data_revision: data_revision,
+        world_epoch: 0u64,
+    }
+}
+
+/// Restricted, thread-safe service provided to `on_chunk_{noise,surface,carve}_worker`.
+///
+/// Permits only center-chunk section writes, center-chunk biome writes,
+/// `chunk_structure_refs`, per-chunk event cancellation, reading published
+/// immutable plans, and leasing exclusive per-worker scratch state.
+pub shareable service TerrainWorker {
+    /// Writes one 16x16x16 block section of the active center chunk (requires `.WorldWrite`).
+    fn write_chunk_sections(dim: i32, cx: i32, cz: i32, sec_y: i32, flags: u32, palette: [u32], indices: [u16]) -> bool
+    /// Writes one 4x4x4 quart-biome section of the active center chunk (requires `.WorldWrite`).
+    fn write_chunk_biomes(dim: i32, cx: i32, cz: i32, sec_y: i32, palette: [u64], indices: [u8]) -> bool
+    /// Reads structure reference ID hashes for `(dim, cx, cz)` inside the active stage (requires `.WorldRead`).
+    fn chunk_structure_refs(dim: i32, cx: i32, cz: i32, mut out_hashes: [u64]) -> u32
+    /// Cancels vanilla `buildTerrain` for the current chunk (honored on `CHUNK_STAGE_NOISE`).
+    fn cancel_event()
+    /// Low-level handle lookup backing `terrain_plan_acquire`.
+    fn plan_get_raw(dim: i32, seed: u64, data_revision: u64) -> u64
+    /// Low-level exclusive scratch-handle lease backing `terrain_scratch_try_claim` / `terrain_scratch_init`.
+    fn scratch_take_raw() -> Option<u64>
+    /// Low-level scratch-handle release backing `terrain_scratch_release`.
+    fn scratch_put_raw(handle: u64) -> bool
+}
+
+/// Vtable-backed `TerrainWorker` layer mounted by `marrow fuse` inside `BMOD_OP_TERRAIN_WORKER`
+/// and during serialized fallback dispatch of `parallel_terrain: true` mods.
+pub layer BmodTerrainWorkerLayer(ctx: VtableCallCtx): TerrainWorker needs { VtableInvoker } {
+    fn write_chunk_sections(dim: i32, cx: i32, cz: i32, sec_y: i32, flags: u32, palette: [u32], indices: [u16]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        if (flags & (~SEC_FLAGS_MASK)) != 0u32 || palette.len() > CHUNK_SECTION_MAX_PALETTE || indices.len() != CHUNK_SECTION_VOL {
+            return false
+        }
+        let need: u64 = WRITE_CHUNK_SECTION_HDR_BYTES + palette.len() * 4u64 + WRITE_CHUNK_SECTION_INDICES_BYTES
+        let req: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        if !encode_write_chunk_section_req(mut req.view_of_mut(), dim, cx, cz, sec_y, flags, palette, indices) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WRITE_CHUNK_SECTIONS, req.view_of())
+    }
+    fn write_chunk_biomes(dim: i32, cx: i32, cz: i32, sec_y: i32, palette: [u64], indices: [u8]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        let req: [u8; 596] = [0u8; 596]
+        let n: u64 = encode_write_chunk_biomes_req(mut req, dim, cx, cz, sec_y, palette, indices)
+        if n == 0u64 { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WRITE_CHUNK_BIOMES, req[0u64..n])
+    }
+    fn chunk_structure_refs(dim: i32, cx: i32, cz: i32, mut out_hashes: [u64]) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return 0u32 }
+        let mo: u64 = if out_hashes.len() < CHUNK_STRUCTURE_REFS_MAX { out_hashes.len() } else { CHUNK_STRUCTURE_REFS_MAX }
+        if mo == 0u64 { return 0u32 }
+        let req: [u8; 16] = [0u8; 16]
+        wire.put_i32_le(mut req, 0u64, dim)
+        wire.put_i32_le(mut req, 4u64, cx)
+        wire.put_i32_le(mut req, 8u64, cz)
+        wire.put_u32_le(mut req, 12u64, mo.to_u32())
+        let resp: [u8; 2052] = [0u8; 2052]
+        let cap: u64 = 4u64 + mo * 8u64
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_CHUNK_STRUCTURE_REFS, req, mut resp[0u64..cap])
+        if rc < 4i32 { return 0u32 }
+        decode_chunk_structure_refs_resp(resp[0u64..rc.to_u64()], mut out_hashes)
+    }
+    fn cancel_event() {
+        if !bmod_can_call(ctx, abi_vtable.SVC_CORE) { return }
+        let empty: [u8; 0] = []
+        let out: [u8; 0] = []
+        let _ = bmod_invoke(ctx, abi_vtable.SVC_CORE, OP_CORE_CANCEL_EVENT, empty, mut out)
+    }
+    fn plan_get_raw(dim: i32, seed: u64, data_revision: u64) -> u64 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_CORE) { return 0u64 }
+        let req: [u8; 20] = [0u8; 20]
+        wire.put_i32_le(mut req, 0u64, dim)
+        wire.put_u64_le(mut req, 4u64, seed)
+        wire.put_u64_le(mut req, 12u64, data_revision)
+        let resp: [u8; 8] = [0u8; 8]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_CORE, OP_CORE_TERRAIN_PLAN_GET, req, mut resp) else { return 0u64 }
+        if n != 8u64 { return 0u64 }
+        wire.get_u64_le(resp, 0u64)
+    }
+    fn scratch_take_raw() -> Option<u64> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_CORE) { return .None }
+        let empty: [u8; 0] = []
+        let resp: [u8; 9] = [0u8; 9]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_CORE, OP_CORE_TERRAIN_SCRATCH_TAKE, empty, mut resp) else { return .None }
+        if n != 9u64 || resp[0u64] == 0u8 { return .None }
+        .Some(wire.get_u64_le(resp, 1u64))
+    }
+    fn scratch_put_raw(handle: u64) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_CORE) { return false }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, handle)
+        bmod_call_bool(ctx, abi_vtable.SVC_CORE, OP_CORE_TERRAIN_SCRATCH_PUT, req)
+    }
+}
+
+/// Offline `SimHost`-backed `TerrainWorker` layer for `blood test` unit tests of worker callbacks.
+pub layer SimTerrainWorker: TerrainWorker needs { Core, WorldRead, WorldWrite } {
+    fn write_chunk_sections(dim: i32, cx: i32, cz: i32, sec_y: i32, flags: u32, palette: [u32], indices: [u16]) -> bool {
+        WorldWrite.write_chunk_sections(dim, cx, cz, sec_y, flags, palette, indices)
+    }
+    fn write_chunk_biomes(dim: i32, cx: i32, cz: i32, sec_y: i32, palette: [u64], indices: [u8]) -> bool {
+        WorldWrite.write_chunk_biomes(dim, cx, cz, sec_y, palette, indices)
+    }
+    fn chunk_structure_refs(dim: i32, cx: i32, cz: i32, mut out_hashes: [u64]) -> u32 {
+        WorldRead.chunk_structure_refs(dim, cx, cz, mut out_hashes)
+    }
+    fn cancel_event() {
+        Core.cancel_event()
+    }
+    fn plan_get_raw(dim: i32, seed: u64, data_revision: u64) -> u64 {
+        Core.terrain_plan_get_raw(dim, seed, data_revision)
+    }
+    fn scratch_take_raw() -> Option<u64> {
+        Core.terrain_scratch_take()
+    }
+    fn scratch_put_raw(handle: u64) -> bool {
+        Core.terrain_scratch_put(handle)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Immutable published plan (std.hot box holding std.sync.Shared<T>)
+// ---------------------------------------------------------------------------
+
+priv fn tw_drop_plan_box<T: std.Portable + std.Shareable + std.Storable>(h: u64) {
+    if h == 0u64 { return }
+    let tries: u32 = 0u32
+    while tries < 256u32 {
+        match std.hot.try_box_into_inner<std.sync.Shared<T>>(h) {
+            .Some(sh) => {
+                std.sync.Shared.release<T>(move sh)
+                return
+            },
+            .None => {
+                match std.hot.try_box_claim<std.sync.Shared<T>>(h) {
+                    .Claimed { value } => {
+                        match std.hot.try_box_put<std.sync.Shared<T>>(h, move value) {
+                            .Some(left) => {
+                                std.sync.Shared.release<T>(move left)
+                                return
+                            },
+                            .None => (),
+                        }
+                    },
+                    .Invalid => return,
+                    .Busy => (),
+                }
+            },
+        }
+        tries += 1u32
+    }
+}
+
+/// Publishes an immutable, atomically reference-counted dimension plan `T` from a serialized
+/// server hook (or `on_init` / `on_config_reload`). Keyed by `(mod_slot, mod_gen, world_epoch,
+/// dim, seed, data_revision)`. Any prior same-type plan for `dim` is released once all active
+/// `Shared<T>` readers drop their handle (zero UAF).
+pub fn terrain_plan_publish<T: std.Portable + std.Shareable + std.Storable>(
+    dim: i32,
+    seed: u64,
+    data_revision: u64,
+    move plan: T,
+) -> bool needs { Core } {
+    let sh: std.sync.Shared<T> = std.sync.Shared.new<T>(move plan)
+    let new_h: u64 = match std.hot.try_box_new_shared<std.sync.Shared<T>>(move sh) {
+        .Ok(h) => h,
+        .Err(back) => {
+            std.sync.Shared.release<T>(move back)
+            return false
+        },
+    }
+    match Core.terrain_plan_publish_raw(dim, seed, data_revision, new_h) {
+        .Some(old_h) => {
+            if old_h != 0u64 && old_h != new_h {
+                tw_drop_plan_box<T>(old_h)
+            }
+            true
+        },
+        .None => {
+            tw_drop_plan_box<T>(new_h)
+            false
+        },
+    }
+}
+
+/// Unpublishes and releases the calling mod's immutable terrain plan for `dim`.
+pub fn terrain_plan_clear<T: std.Portable + std.Shareable + std.Storable>(dim: i32) -> bool needs { Core } {
+    match Core.terrain_plan_publish_raw(dim, 0u64, 0u64, 0u64) {
+        .Some(old_h) => {
+            if old_h != 0u64 {
+                tw_drop_plan_box<T>(old_h)
+            }
+            true
+        },
+        .None => false,
+    }
+}
+
+/// Acquires a concurrent read-only `std.sync.Shared<T>` handle to the published plan matching
+/// `(dim, seed, data_revision)` (and the active mod generation and world epoch).
+///
+/// Always release the returned handle with `std.sync.Shared.release<T>(move plan)` (for example
+/// via `defer`). Holds the `std.hot` slot only for the atomic refcount increment, so any number
+/// of terrain workers read `T` concurrently via `std.sync.Shared.with`.
+pub fn terrain_plan_acquire<T: std.Portable + std.Shareable + std.Storable>(
+    dim: i32,
+    seed: u64,
+    data_revision: u64,
+) -> Option<std.sync.Shared<T>> needs { TerrainWorker } {
+    let refetches: u32 = 0u32
+    while refetches < 2u32 {
+        let h: u64 = TerrainWorker.plan_get_raw(dim, seed, data_revision)
+        if h == 0u64 {
+            return .None
+        }
+        let spins: u32 = 0u32
+        let retry_fetch: bool = false
+        while spins < 128u32 {
+            match std.hot.try_box_claim<std.sync.Shared<T>>(h) {
+                .Claimed { value } => {
+                    let cloned: std.sync.Shared<T> = std.sync.Shared.share<T>(value)
+                    match std.hot.try_box_put<std.sync.Shared<T>>(h, move value) {
+                        .Some(left) => std.sync.Shared.release<T>(move left),
+                        .None => (),
+                    }
+                    return .Some(move cloned)
+                },
+                .Busy => {
+                    spins += 1u32
+                },
+                .Invalid => {
+                    retry_fetch = true
+                    break
+                },
+            }
+        }
+        if !retry_fetch {
+            return .None
+        }
+        refetches += 1u32
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// 2. Exclusive worker-local scratch state (keyed by mod_slot + worker_slot)
+// ---------------------------------------------------------------------------
+
+/// Exclusive lease over the calling terrain worker's persistent `T` scratch state.
+/// Always return it with `terrain_scratch_release(move lease)` before returning.
+pub struct TerrainScratchLease<T> {
+    /// Opaque `std.hot` shared-box handle (`0` when unanchored).
+    pub handle: u64
+    /// Owned mutable worker-local scratch value.
+    pub value: T
+}
+
+/// Result of attempting to claim the calling terrain worker's existing `T` scratch box.
+pub enum TerrainScratchClaim<T> {
+    /// Existing scratch box claimed exclusively for this worker invocation.
+    Ready { pub lease: TerrainScratchLease<T> }
+    /// No scratch box is installed for this `(mod_slot, worker_slot)` yet.
+    Missing
+    /// Already held by this invocation, or denied/draining.
+    Busy
+}
+
+/// Attempts to claim the calling terrain worker's existing `T` scratch state without allocating.
+pub fn terrain_scratch_try_claim<T: std.Storable>() -> TerrainScratchClaim<T> needs { TerrainWorker } {
+    let .Some(h) = TerrainWorker.scratch_take_raw() else {
+        return .Busy
+    }
+    if h == 0u64 {
+        let _ = TerrainWorker.scratch_put_raw(0u64)
+        return .Missing
+    }
+    match std.hot.try_box_claim<T>(h) {
+        .Claimed { value } => .Ready { lease: TerrainScratchLease { handle: h, value: move value } },
+        .Busy => {
+            let _ = TerrainWorker.scratch_put_raw(h)
+            .Busy
+        },
+        .Invalid => {
+            let _ = TerrainWorker.scratch_put_raw(0u64)
+            .Missing
+        },
+    }
+}
+
+/// Installs `initial` as the calling terrain worker's persistent `T` scratch state and returns an exclusive lease.
+pub fn terrain_scratch_init<T: std.Storable>(move initial: T) -> Option<TerrainScratchLease<T>> needs { TerrainWorker } {
+    let .Some(old_h) = TerrainWorker.scratch_take_raw() else {
+        return .None
+    }
+    if old_h != 0u64 {
+        match std.hot.try_box_claim<T>(old_h) {
+            .Claimed { value } => {
+                let _: Option<T> = std.hot.try_box_put<T>(old_h, move value)
+                let _: bool = std.hot.try_box_drop<T>(old_h)
+            },
+            .Busy => {
+                let _ = TerrainWorker.scratch_put_raw(old_h)
+                return .None
+            },
+            .Invalid => (),
+        }
+    }
+    let new_h: u64 = match std.hot.try_box_new_shared<T>(move initial) {
+        .Ok(val) => val,
+        .Err(_unboxed) => {
+            let _ = TerrainWorker.scratch_put_raw(0u64)
+            return .None
+        },
+    }
+    match std.hot.try_box_claim<T>(new_h) {
+        .Claimed { value } => .Some(TerrainScratchLease { handle: new_h, value: move value }),
+        _ => {
+            let _ = TerrainWorker.scratch_put_raw(0u64)
+            .None
+        },
+    }
+}
+
+/// Returns `lease` to the calling terrain worker's `(mod_slot, worker_slot)` scratch slot.
+/// Drops the box cleanly if the slot was invalidated or is draining.
+pub fn terrain_scratch_release<T: std.Storable>(move lease: TerrainScratchLease<T>) needs { TerrainWorker } {
+    let h: u64 = lease.handle
+    if h == 0u64 {
+        let _ = TerrainWorker.scratch_put_raw(0u64)
+        return
+    }
+    let leftover: Option<T> = std.hot.try_box_put<T>(h, move lease.value)
+    if leftover is .Some(_) {
+        let _ = TerrainWorker.scratch_put_raw(0u64)
+        return
+    }
+    if !TerrainWorker.scratch_put_raw(h) {
+        let _: bool = std.hot.try_box_drop<T>(h)
+    }
+}
+
+/// Drops the calling terrain worker's `T` scratch box (if present) and clears its slot handle.
+pub fn terrain_scratch_drop<T: std.Storable>() needs { TerrainWorker } {
+    let .Some(h) = TerrainWorker.scratch_take_raw() else { return }
+    if h != 0u64 {
+        let _: bool = std.hot.try_box_drop<T>(h)
+    }
+    let _ = TerrainWorker.scratch_put_raw(0u64)
+}
+
+// ---------------------------------------------------------------------------
+// SimHost in-memory storage for terrain plans and scratch handles
+// ---------------------------------------------------------------------------
+
+/// One published terrain plan entry in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimTerrainPlanEntry {
+    /// Owning mod slot.
+    pub slot: u32
+    /// Dimension ID.
+    pub dim: i32
+    /// World seed.
+    pub seed: u64
+    /// Datapack revision.
+    pub data_revision: u64
+    /// Opaque `std.hot` handle holding `std.sync.Shared<T>`.
+    pub handle: u64
+}
+
+/// In-memory `SimHost` state for `Core.terrain_plan_*` and `Core.terrain_scratch_*`.
+pub struct SimTerrainWorkerState {
+    /// Published plan handles.
+    pub plans: Vec<SimTerrainPlanEntry>
+    /// Scratch handles keyed by `(slot << 8) | worker_slot`.
+    pub scratch_handles: Map<u64, u64>
+    /// Active scratch lease flags keyed by `(slot << 8) | worker_slot`.
+    pub scratch_held: Map<u64, bool>
+    /// Active simulated `worker_slot` (`0..=32`).
+    pub active_worker_slot: u32
+}
+
+/// Creates an empty `SimTerrainWorkerState`.
+pub fn sim_terrain_worker_state_new() -> SimTerrainWorkerState {
+    SimTerrainWorkerState {
+        plans: Vec.new<SimTerrainPlanEntry>(),
+        scratch_handles: Map.new<u64, u64>(),
+        scratch_held: Map.new<u64, bool>(),
+        active_worker_slot: 0u32,
+    }
+}
+
+/// Sets the active simulated `worker_slot` (`0..=32`) used by `SimHost` terrain-scratch calls.
+pub fn sim_set_terrain_worker_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, worker_slot: u32) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.terrain_worker.active_worker_slot = if worker_slot <= TERRAIN_WORKER_SERIAL_SLOT { worker_slot } else { 0u32 }
+    })
+}

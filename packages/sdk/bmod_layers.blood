@@ -1913,6 +1913,43 @@ pub layer BmodCoreLayer(ctx: VtableCallCtx): Core needs { VtableInvoker } {
         wire.put_u64_le(mut req, 4u64, handle)
         bmod_call_bool(ctx, abi_vtable.SVC_CORE, OP_CORE_STATE_HANDLE_SET_DOMAIN, req)
     }
+    fn terrain_plan_publish_raw(dim: i32, seed: u64, data_revision: u64, handle: u64) -> Option<u64> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_CORE) { return .None }
+        let req: [u8; 28] = [0u8; 28]
+        wire.put_i32_le(mut req, 0u64, dim)
+        wire.put_u64_le(mut req, 4u64, seed)
+        wire.put_u64_le(mut req, 12u64, data_revision)
+        wire.put_u64_le(mut req, 20u64, handle)
+        let resp: [u8; 9] = [0u8; 9]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_CORE, OP_CORE_TERRAIN_PLAN_PUBLISH, req, mut resp) else { return .None }
+        if n != 9u64 || resp[0u64] == 0u8 { return .None }
+        .Some(wire.get_u64_le(resp, 1u64))
+    }
+    fn terrain_plan_get_raw(dim: i32, seed: u64, data_revision: u64) -> u64 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_CORE) { return 0u64 }
+        let req: [u8; 20] = [0u8; 20]
+        wire.put_i32_le(mut req, 0u64, dim)
+        wire.put_u64_le(mut req, 4u64, seed)
+        wire.put_u64_le(mut req, 12u64, data_revision)
+        let resp: [u8; 8] = [0u8; 8]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_CORE, OP_CORE_TERRAIN_PLAN_GET, req, mut resp) else { return 0u64 }
+        if n != 8u64 { return 0u64 }
+        wire.get_u64_le(resp, 0u64)
+    }
+    fn terrain_scratch_take() -> Option<u64> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_CORE) { return .None }
+        let empty: [u8; 0] = []
+        let resp: [u8; 9] = [0u8; 9]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_CORE, OP_CORE_TERRAIN_SCRATCH_TAKE, empty, mut resp) else { return .None }
+        if n != 9u64 || resp[0u64] == 0u8 { return .None }
+        .Some(wire.get_u64_le(resp, 1u64))
+    }
+    fn terrain_scratch_put(handle: u64) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_CORE) { return false }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, handle)
+        bmod_call_bool(ctx, abi_vtable.SVC_CORE, OP_CORE_TERRAIN_SCRATCH_PUT, req)
+    }
     fn job_state_take() -> Option<u64> {
         if !bmod_can_call(ctx, abi_vtable.SVC_CORE) {
             return .None

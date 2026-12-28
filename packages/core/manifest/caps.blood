@@ -1336,6 +1336,26 @@ pub fn caps_to_svc_mask_for_job(caps_mask: u64) -> u64 {
     caps_to_svc_mask(caps_mask) & SVC_MASK_JOB
 }
 
+/// Strict SDK service bitmask allowed inside parallel terrain workers (`BMOD_OP_TERRAIN_WORKER`).
+/// Individual opcodes are further narrowed to center-chunk section/biome writes,
+/// `chunk_structure_refs`, `cancel_event`, `terrain_plan_get`, and `terrain_scratch_take/put`.
+pub const SVC_MASK_TERRAIN_WORKER: u64 = SVC_BIT_CORE | SVC_BIT_WORLD_READ | SVC_BIT_WORLD_WRITE
+
+/// Translates `caps_mask` into the SDK service bitmask permitted inside `BMOD_OP_TERRAIN_WORKER`.
+pub fn caps_to_svc_mask_for_terrain_worker(caps_mask: u64) -> u64 {
+    caps_to_svc_mask(caps_mask) & SVC_MASK_TERRAIN_WORKER
+}
+
+/// Returns the worker entrypoint name for a terrain hook bit (`28..=30`), or `""` otherwise.
+pub fn terrain_worker_fn_name(bit: u32) -> str {
+    match bit {
+        28u32 => "on_chunk_noise_worker",
+        29u32 => "on_chunk_surface_worker",
+        30u32 => "on_chunk_carve_worker",
+        _ => "",
+    }
+}
+
 /// Returns `true` when the live host for packed Minecraft version `mc_code` dispatches `.AudioTick`.
 pub fn host_dispatches_audio_tick(mc_code: u32) -> bool {
     mc_code == wire.MC_26_4_1
