@@ -562,15 +562,22 @@ priv fn arrange_node(mut t: LayoutTree, node: u32, n: u64) {
         t.line_main.push(0.0f32)
         t.line_cross.push(0.0f32)
     } else {
+        // Accumulate in f64 with a small relative+absolute tolerance so f32-rounded percentage
+        // widths (for example 10 x 10% at width 1923) do not spuriously wrap, while genuine
+        // sub-pixel overflows (such as +0.01 px) still start a new line.
+        let inner_main_64: f64 = inner_main.to_f64()
+        let gap_64: f64 = gap.to_f64()
+        let rel_eps: f64 = inner_main_64 * 1.0e-6f64
+        let wrap_eps: f64 = if rel_eps > 1.0e-4f64 { rel_eps } else { 1.0e-4f64 }
         let cur_start: u64 = 0u64
         let cur_count: u64 = 0u64
-        let cur_main: f32 = 0.0f32
+        let cur_main: f64 = 0.0f64
         let k: u64 = 0u64
         while k < m {
             let cs: Style = t.styles[t.children_buf[k].to_u64()]
-            let outer_m: f32 = t.item_main[k] + margin_main(cs.margin, is_row)
-            let added: f32 = if cur_count > 0u64 { gap + outer_m } else { outer_m }
-            if cur_count > 0u64 && cur_main + added > inner_main + 1.0e-4f32 {
+            let outer_m: f64 = t.item_main[k].to_f64() + margin_main(cs.margin, is_row).to_f64()
+            let added: f64 = if cur_count > 0u64 { gap_64 + outer_m } else { outer_m }
+            if cur_count > 0u64 && cur_main + added > inner_main_64 + wrap_eps {
                 t.line_start.push(cur_start.to_u32())
                 t.line_count.push(cur_count.to_u32())
                 t.line_main.push(0.0f32)
@@ -619,47 +626,47 @@ priv fn arrange_node(mut t: LayoutTree, node: u32, n: u64) {
         }
     }
 
-    let cross_cursor: f32 = 0.0f32
+    let cross_cursor: f64 = 0.0f64
     li = 0u64
     while li < num_lines {
         let ls: u64 = t.line_start[li].to_u64()
         let lc: u64 = t.line_count[li].to_u64()
-        let free_main: f32 = inner_main - t.line_main[li]
+        let free_main: f64 = inner_main.to_f64() - t.line_main[li].to_f64()
         let lc_size: f32 = t.line_cross[li]
 
-        let cursor: f32 = 0.0f32
-        let step_gap: f32 = gap
+        let cursor: f64 = 0.0f64
+        let step_gap: f64 = gap.to_f64()
         match s.justify {
             Justify.Start => {
-                cursor = 0.0f32
+                cursor = 0.0f64
             }
             Justify.Center => {
-                cursor = free_main * 0.5f32
+                cursor = free_main * 0.5f64
             }
             Justify.End => {
                 cursor = free_main
             }
             Justify.SpaceBetween => {
-                if lc > 1u64 && free_main > 0.0f32 {
-                    step_gap = gap + free_main / (lc - 1u64).to_f32()
+                if lc > 1u64 && free_main > 0.0f64 {
+                    step_gap = gap.to_f64() + free_main / (lc - 1u64).to_f64()
                 }
             }
             Justify.SpaceAround => {
-                if lc > 0u64 && free_main > 0.0f32 {
-                    let each: f32 = free_main / lc.to_f32()
-                    cursor = each * 0.5f32
-                    step_gap = gap + each
+                if lc > 0u64 && free_main > 0.0f64 {
+                    let each: f64 = free_main / lc.to_f64()
+                    cursor = each * 0.5f64
+                    step_gap = gap.to_f64() + each
                 } else {
-                    cursor = free_main * 0.5f32
+                    cursor = free_main * 0.5f64
                 }
             }
             Justify.SpaceEvenly => {
-                if lc > 0u64 && free_main > 0.0f32 {
-                    let each: f32 = free_main / (lc + 1u64).to_f32()
+                if lc > 0u64 && free_main > 0.0f64 {
+                    let each: f64 = free_main / (lc + 1u64).to_f64()
                     cursor = each
-                    step_gap = gap + each
+                    step_gap = gap.to_f64() + each
                 } else {
-                    cursor = free_main * 0.5f32
+                    cursor = free_main * 0.5f64
                 }
             }
         }
@@ -703,25 +710,25 @@ priv fn arrange_node(mut t: LayoutTree, node: u32, n: u64) {
 
             if is_row {
                 t.results[ci] = Rect {
-                    x: clamp_f64_to_f32(inner.x.to_f64() + cursor.to_f64() + ml.to_f64())
-                    y: clamp_f64_to_f32(inner.y.to_f64() + cross_cursor.to_f64() + cross_off.to_f64())
+                    x: clamp_f64_to_f32(inner.x.to_f64() + cursor + ml.to_f64())
+                    y: clamp_f64_to_f32(inner.y.to_f64() + cross_cursor + cross_off.to_f64())
                     w: item_m
                     h: item_c
                 }
             } else {
                 t.results[ci] = Rect {
-                    x: clamp_f64_to_f32(inner.x.to_f64() + cross_cursor.to_f64() + cross_off.to_f64())
-                    y: clamp_f64_to_f32(inner.y.to_f64() + cursor.to_f64() + mt.to_f64())
+                    x: clamp_f64_to_f32(inner.x.to_f64() + cross_cursor + cross_off.to_f64())
+                    y: clamp_f64_to_f32(inner.y.to_f64() + cursor + mt.to_f64())
                     w: item_c
                     h: item_m
                 }
             }
 
-            cursor += margin_main(cs.margin, is_row) + item_m + step_gap
+            cursor += margin_main(cs.margin, is_row).to_f64() + item_m.to_f64() + step_gap
             k += 1u64
         }
 
-        cross_cursor += lc_size + gap
+        cross_cursor += lc_size.to_f64() + gap.to_f64()
         li += 1u64
     }
 }

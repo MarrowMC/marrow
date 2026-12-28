@@ -1555,3 +1555,126 @@ test "grow and shrink share space from the flex basis and not from clamped min o
     assert approx(t3.rect_of(ne).w, 50.0f32, 0.01f32)
     assert approx(t3.rect_of(nf).w, 50.0f32, 0.01f32)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i2126_compute_no_alloc(mut t: LayoutTree, root: u32, w: f32, h: f32) {
+    t.compute(root, w, h)
+}
+
+test "issue_2126_percent_cells_do_not_spuriously_wrap_across_widths" {
+    let splits: [u32; 5] = [10u32, 5u32, 4u32, 2u32, 3u32]
+    for is_row in [true, false] {
+        for snap in [false, true] {
+            for count in splits {
+                let t: LayoutTree = LayoutTree.new()
+                t.set_snap_pixels(snap)
+                let rs: Style = if is_row { style_row() } else { style_col() }
+                rs.wrap = true
+                let root: u32 = t.add_node(rs)
+                let pct: f32 = 100.0f32 / count.to_f32()
+                let cs: Style = style_default()
+                if is_row {
+                    cs.width = len_percent(pct)
+                } else {
+                    cs.height = len_percent(pct)
+                }
+                let last: u32 = 0u32
+                let i: u32 = 0u32
+                while i < count {
+                    let ch: u32 = t.add_node(cs)
+                    t.add_child(root, ch)
+                    last = ch
+                    i += 1u32
+                }
+                let sz: u32 = 1u32
+                while sz <= 2500u32 {
+                    let sf: f32 = sz.to_f32()
+                    if is_row {
+                        i2126_compute_no_alloc(mut t, root, sf, 40.0f32)
+                        let r: Rect = t.rect_of(last)
+                        assert r.y == 0.0f32 && r.h == 40.0f32
+                    } else {
+                        i2126_compute_no_alloc(mut t, root, 40.0f32, sf)
+                        let r: Rect = t.rect_of(last)
+                        assert r.x == 0.0f32 && r.w == 40.0f32
+                    }
+                    sz += 1u32
+                }
+            }
+        }
+    }
+
+    // Large width & 100 x 1% (where f32 rounding of each item exceeds 1e-4 even when summed in f64).
+    let t100: LayoutTree = LayoutTree.new()
+    let r100: Style = style_row()
+    r100.wrap = true
+    let root100: u32 = t100.add_node(r100)
+    let c1: Style = style_default()
+    c1.width = len_percent(1.0f32)
+    let last100: u32 = 0u32
+    let k: u32 = 0u32
+    while k < 100u32 {
+        let ch: u32 = t100.add_node(c1)
+        t100.add_child(root100, ch)
+        last100 = ch
+        k += 1u32
+    }
+    for w in [1923.0f32, 5124.0f32, 6416.0f32] {
+        i2126_compute_no_alloc(mut t100, root100, w, 20.0f32)
+        assert t100.rect_of(last100).y == 0.0f32
+    }
+}
+
+test "issue_2126_genuine_overflow_still_wraps" {
+    // 1. 10 x 10% + 1 px gap wraps.
+    let tg: LayoutTree = LayoutTree.new()
+    let rg: Style = style_row()
+    rg.wrap = true
+    rg.gap = 1.0f32
+    let rootg: u32 = tg.add_node(rg)
+    let cg: Style = style_default()
+    cg.width = len_percent(10.0f32)
+    let lastg: u32 = 0u32
+    for _i in 0u32..10u32 {
+        let ch: u32 = tg.add_node(cg)
+        tg.add_child(rootg, ch)
+        lastg = ch
+    }
+    tg.compute(rootg, 1923.0f32, 40.0f32)
+    assert tg.rect_of(lastg).y > 0.0f32
+
+    // 2. 2 x 50.1% wraps.
+    let tp: LayoutTree = LayoutTree.new()
+    let rp: Style = style_row()
+    rp.wrap = true
+    let rootp: u32 = tp.add_node(rp)
+    let cp: Style = style_default()
+    cp.width = len_percent(50.1f32)
+    let p0: u32 = tp.add_node(cp)
+    let p1: u32 = tp.add_node(cp)
+    tp.add_child(rootp, p0)
+    tp.add_child(rootp, p1)
+    tp.compute(rootp, 100.0f32, 40.0f32)
+    assert tp.rect_of(p1).y > 0.0f32
+
+    // 3. 100.0 + 0.5 and 100.0 + 0.01 in 100.0, and 1923.0 + 0.01 in 1923.0 still wrap.
+    let cases: [(f32, f32, f32); 3] = [
+        (100.0f32, 100.0f32, 0.5f32),
+        (100.0f32, 100.0f32, 0.01f32),
+        (1923.0f32, 1923.0f32, 0.01f32),
+    ]
+    for (avail, a, b) in cases {
+        let tx: LayoutTree = LayoutTree.new()
+        let rx: Style = style_row()
+        rx.wrap = true
+        let rootx: u32 = tx.add_node(rx)
+        let sa: Style = style_default(); sa.width = len_px(a)
+        let sb: Style = style_default(); sb.width = len_px(b)
+        let ca: u32 = tx.add_node(sa)
+        let cb: u32 = tx.add_node(sb)
+        tx.add_child(rootx, ca)
+        tx.add_child(rootx, cb)
+        tx.compute(rootx, avail, 40.0f32)
+        assert tx.rect_of(cb).y > 0.0f32
+    }
+}
