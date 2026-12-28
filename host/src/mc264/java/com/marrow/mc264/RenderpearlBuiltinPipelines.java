@@ -1064,13 +1064,25 @@ public final class RenderpearlBuiltinPipelines {
     public static final BlendFunction BLEND_ADDITIVE = new BlendFunction(
         BlendFactor.SRC_ALPHA, BlendFactor.ONE, BlendFactor.ZERO, BlendFactor.ONE);
 
+    /** Highest valid {@code rhi.BlendPreset} ordinal ({@code Multiply = 4}). */
+    public static final int BLEND_PRESET_MAX = 4;
+
+    /**
+     * Multiplicative blend matching {@code rhi.blend_preset_state(.Multiply)}:
+     * {@code src.rgb * dst.rgb}, alpha {@code 0 * src.a + 1 * dst.a}.
+     */
+    public static final BlendFunction BLEND_MULTIPLY = new BlendFunction(
+        BlendFactor.DST_COLOR, BlendFactor.ZERO, BlendFactor.ZERO, BlendFactor.ONE);
+
     /** Maps an {@code rhi.BlendPreset} ordinal ({@code 0..4}) to a Renderpearl {@link BlendFunction} ({@code null} = opaque). */
     public static BlendFunction mapBlendPreset(int preset) {
         return switch (preset) {
+            case 0 -> null;
             case 1 -> BlendFunction.TRANSLUCENT;
             case 2 -> BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA;
             case 3 -> BLEND_ADDITIVE;
-            default -> null;
+            case 4 -> BLEND_MULTIPLY;
+            default -> throw new IllegalArgumentException("Unsupported rhi.BlendPreset ordinal: " + preset);
         };
     }
 

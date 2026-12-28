@@ -1611,7 +1611,9 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                     byte[] vspv = new byte[vlen];
                     byte[] fspv = new byte[flen];
                     bb.get(vspv).get(fspv);
-                    var blend = RenderpearlBuiltinPipelines.mapBlendPreset(flags & 0xFF);
+                    int blendOrd = flags & 0xFF;
+                    if (blendOrd > RenderpearlBuiltinPipelines.BLEND_PRESET_MAX) continue;
+                    var blend = RenderpearlBuiltinPipelines.mapBlendPreset(blendOrd);
                     boolean depthWrite = (flags & (1 << 8)) != 0;
                     boolean doubleSided = (flags & (1 << 9)) != 0;
                     int cmpOrd = (flags >>> 16) & 0x7;
@@ -1631,7 +1633,9 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                     if (flen < 20 || flen > recLen - 24) continue;
                     byte[] fspv = new byte[flen];
                     bb.get(fspv);
-                    var blend = RenderpearlBuiltinPipelines.mapBlendPreset(flags & 0xFF);
+                    int blendOrd = flags & 0xFF;
+                    if (blendOrd > RenderpearlBuiltinPipelines.BLEND_PRESET_MAX) continue;
+                    var blend = RenderpearlBuiltinPipelines.mapBlendPreset(blendOrd);
                     boolean readsDepth = (flags & (1 << 8)) != 0;
                     // Color-only layout avoids depth-attachment feedback hazards when sampling MAIN_DEPTH.
                     RenderPassLayout colorOnly = renderPassLayout(new GpuTextureView[] { mainColorView }, 1, null);

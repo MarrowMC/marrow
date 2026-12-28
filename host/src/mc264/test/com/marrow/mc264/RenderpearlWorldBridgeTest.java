@@ -4010,6 +4010,53 @@ public final class RenderpearlWorldBridgeTest {
         }
     }
 
+    private static void testBlendPresetMultiplyAndAudit() {
+        // #2039: audit all rhi.BlendPreset ordinals (0..4) against packages/engine/rhi/material.blood
+        // and verify unknown ordinals fail closed instead of silently rendering as Opaque.
+        check(RenderpearlBuiltinPipelines.BLEND_PRESET_MAX == 4, "i2039: BLEND_PRESET_MAX == 4");
+        check(RenderpearlBuiltinPipelines.mapBlendPreset(0) == null, "i2039: preset 0 (Opaque) is null");
+        var alpha = RenderpearlBuiltinPipelines.mapBlendPreset(1);
+        check(alpha != null
+            && alpha.color().sourceFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.SRC_ALPHA
+            && alpha.color().destFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ONE_MINUS_SRC_ALPHA
+            && alpha.alpha().sourceFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ONE
+            && alpha.alpha().destFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ONE_MINUS_SRC_ALPHA,
+            "i2039: preset 1 (AlphaBlend) matches material.blood");
+        var premult = RenderpearlBuiltinPipelines.mapBlendPreset(2);
+        check(premult != null
+            && premult.color().sourceFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ONE
+            && premult.color().destFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ONE_MINUS_SRC_ALPHA
+            && premult.alpha().sourceFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ONE
+            && premult.alpha().destFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ONE_MINUS_SRC_ALPHA,
+            "i2039: preset 2 (PremultipliedAlpha) matches material.blood");
+        check(RenderpearlBuiltinPipelines.mapBlendPreset(3) != null, "i2039: preset 3 (Additive) is non-null");
+        var mul = RenderpearlBuiltinPipelines.mapBlendPreset(4);
+        check(mul != null && mul.equals(RenderpearlBuiltinPipelines.BLEND_MULTIPLY),
+            "i2039: preset 4 (Multiply) is BLEND_MULTIPLY");
+        check(mul.color().sourceFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.DST_COLOR
+            && mul.color().destFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ZERO
+            && mul.color().op() == com.mojang.renderpearl.api.pipeline.BlendOp.ADD,
+            "i2039: multiply color is DST_COLOR / ZERO ADD");
+        check(mul.alpha().sourceFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ZERO
+            && mul.alpha().destFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ONE
+            && mul.alpha().op() == com.mojang.renderpearl.api.pipeline.BlendOp.ADD,
+            "i2039: multiply alpha is ZERO / ONE ADD");
+        // Verify Metal map_bf ordinal contract for DST_COLOR (3), ONE (4), ZERO (14).
+        check(com.mojang.renderpearl.api.pipeline.BlendFactor.DST_COLOR.ordinal() == 3
+            && com.mojang.renderpearl.api.pipeline.BlendFactor.ONE.ordinal() == 4
+            && com.mojang.renderpearl.api.pipeline.BlendFactor.ZERO.ordinal() == 14,
+            "i2039: BlendFactor ordinals match metal_dispatch.m map_bf");
+        for (int bad : new int[] { -1, 5, 255 }) {
+            boolean threw = false;
+            try {
+                RenderpearlBuiltinPipelines.mapBlendPreset(bad);
+            } catch (IllegalArgumentException expected) {
+                threw = true;
+            }
+            check(threw, "i2039: unknown blend preset " + bad + " throws instead of returning Opaque");
+        }
+    }
+
     private static void testV32InstancedPipelineAndRingedBuffer() throws IOException, InterruptedException {
         // 1. Constants, CreateInfo layout, Renderpearl limits, and Metal 3 slot/format compatibility.
         check(RenderpearlWorldBridge.HANDLE_DYN_INST_VBO == 0x4000_000EL, "HANDLE_DYN_INST_VBO == 0x4000_000E");
@@ -5626,6 +5673,7 @@ public final class RenderpearlWorldBridgeTest {
 
     public static void main(String[] args) throws Exception {
         testPostGuiOverlayOrderingAndVboRing();
+        testBlendPresetMultiplyAndAudit();
         testV32InstancedPipelineAndRingedBuffer();
         testV32FogUboLifecycleAndSanitization();
         testBufferWritesStayInsideTheBuffer();
