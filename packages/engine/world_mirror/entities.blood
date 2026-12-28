@@ -274,6 +274,13 @@ pub struct EntityMirror {
     /// Client-only snapshot of the vehicle controlled by the local player (`entity_id == 0` when absent).
     /// Kept separate from `entities` so server hooks always read the server's authoritative copy.
     priv own_vehicle: MirroredEntity
+    /// Lazily allocated staging buffer for in-flight multi-batch `MEM1` full entity snapshots (#2046).
+    /// Remains empty and unallocated for single-batch snapshots.
+    priv stage_entities: Vec<MirroredEntity>
+    /// `true` while accumulating a multi-batch `MEM1` snapshot opened by `BEGIN_TICK_CLEAR | MORE_ENTITIES`.
+    priv stage_open: bool
+    /// `tick` of the currently open staged `MEM1` snapshot.
+    priv stage_tick: u32
 }
 
 @derive(Copy, Eq)
@@ -311,6 +318,9 @@ pub fn EntityMirror.with_capacity(cap: u64) -> EntityMirror {
         extras: EntityExtrasStore.new(MAX_ENTITIES, ENTITY_EXTRAS_MAX_NAME_BYTES),
         aliases: entity_alias_table_new(MAX_ENTITY_ALIASES),
         own_vehicle: mirrored_entity_empty(),
+        stage_entities: Vec.new<MirroredEntity>(),
+        stage_open: false,
+        stage_tick: 0u32,
     }
 }
 
@@ -318,6 +328,12 @@ pub fn EntityMirror.with_capacity(cap: u64) -> EntityMirror {
 @budget(max_heap_allocs: 0)
 pub fn entity_count(em: EntityMirror) -> u64 {
     em.count
+}
+
+/// Returns the number of entities currently buffered in an uncommitted multi-batch `MEM1` snapshot.
+@budget(max_heap_allocs: 0)
+pub fn entity_stage_len(em: EntityMirror) -> u64 {
+    if em.stage_open { em.stage_entities.len() } else { 0u64 }
 }
 
 @budget(max_heap_allocs: 0)
@@ -757,10 +773,57 @@ pub fn clear_entities_dim(mut em: EntityMirror, dim: i32) -> u32 {
 /// dimension while preserving allocated storage.
 @budget(max_heap_allocs: 0)
 pub fn clear_entities_all(mut em: EntityMirror) {
+    entity_stage_abort(mut em)
+    if em.stage_entities.cap() > 0u64 {
+        em.stage_entities = Vec.new<MirroredEntity>()
+    }
     clear_entities_snapshot(mut em)
     em.own_vehicle = mirrored_entity_empty()
     entity_extras_clear_all(mut em.extras)
     entity_alias_clear_all(mut em.aliases)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn entity_stage_abort(mut em: EntityMirror) {
+    em.stage_open = false
+    em.stage_tick = 0u32
+    em.stage_entities.clear()
+}
+
+priv fn entity_stage_append(mut em: EntityMirror, raw: [u8], start: u64, ec: u64) {
+    let room: u64 = if em.stage_entities.len() < MAX_ENTITIES {
+        MAX_ENTITIES - em.stage_entities.len()
+    } else {
+        0u64
+    }
+    let want_add: u64 = if ec < room { ec } else { room }
+    if want_add > 0u64 {
+        em.stage_entities.reserve(want_add)
+    }
+    let cur: u64 = start
+    let ki: u64 = 0u64
+    while ki < ec {
+        if em.stage_entities.len() < MAX_ENTITIES {
+            let ent: MirroredEntity = decode_entity_record(raw, cur)
+            if ent.entity_id != 0u64 && entity_is_finite(ent) {
+                em.stage_entities.push(ent)
+            }
+        }
+        cur += MEM1_ENTITY_BYTES
+        ki += 1u64
+    }
+}
+
+priv fn entity_stage_commit(mut em: EntityMirror) {
+    clear_entities_snapshot(mut em)
+    let n: u64 = em.stage_entities.len()
+    let i: u64 = 0u64
+    while i < n {
+        let ent: MirroredEntity = em.stage_entities[i]
+        let _up: bool = upsert_entity(mut em, ent)
+        i += 1u64
+    }
+    entity_stage_abort(mut em)
 }
 
 @budget(max_heap_allocs: 0)
@@ -1340,6 +1403,12 @@ pub const MEM1_FLAG_OWN_PLAYER: u16 = 1u16 << 9u16
 /// `MEM1` header flag bit 10: a 4-byte count header (`count: u16, pad: u16`) plus `count`
 /// 24-byte `MirroredPlayerExt` records follow earlier sections.
 pub const MEM1_FLAG_HAS_PLAYER_EXT: u16 = 1u16 << 10u16
+/// `MEM1` header flag bit 12: non-final batch of a multi-batch full entity snapshot for `tick`.
+/// Entities are staged without modifying the live snapshot until `MEM1_FLAG_COMMIT_ENTITIES` arrives.
+pub const MEM1_FLAG_MORE_ENTITIES: u16 = 1u16 << 12u16
+/// `MEM1` header flag bit 13: final batch of a multi-batch full entity snapshot opened with
+/// `MEM1_FLAG_BEGIN_TICK_CLEAR | MEM1_FLAG_MORE_ENTITIES` for the same `tick`.
+pub const MEM1_FLAG_COMMIT_ENTITIES: u16 = 1u16 << 13u16
 /// Byte size of the `MEM1` player-ext section header (`count: u16, pad: u16`).
 pub const MEM1_PLAYER_EXT_HEADER_BYTES: u64 = 4u64
 
@@ -1971,7 +2040,17 @@ pub fn decode_entity_mirror_batch(
         }
         expected += alias_count * MEM1_ENTITY_ALIAS_RECORD_BYTES
     }
+    let stage_bits: u16 = flags & (MEM1_FLAG_MORE_ENTITIES | MEM1_FLAG_COMMIT_ENTITIES)
+    if stage_bits == (MEM1_FLAG_MORE_ENTITIES | MEM1_FLAG_COMMIT_ENTITIES) {
+        if (flags & MEM1_FLAG_OWN_PLAYER) == 0u16 {
+            entity_stage_abort(mut em)
+        }
+        return .None
+    }
     if raw.len() != expected {
+        if stage_bits != 0u16 && (flags & MEM1_FLAG_OWN_PLAYER) == 0u16 {
+            entity_stage_abort(mut em)
+        }
         return .None
     }
     if (flags & MEM1_FLAG_OWN_PLAYER) != 0u16 {
@@ -2023,10 +2102,24 @@ pub fn decode_entity_mirror_batch(
     }
     let begin_clear: bool = (flags & MEM1_FLAG_BEGIN_TICK_CLEAR) != 0u16
     let commit_players: bool = (flags & MEM1_FLAG_COMMIT_PLAYERS) != 0u16
+    let more_entities: bool = (flags & MEM1_FLAG_MORE_ENTITIES) != 0u16
+    let commit_entities: bool = (flags & MEM1_FLAG_COMMIT_ENTITIES) != 0u16
     if begin_clear {
-        // Keep delta-tracked EEX1 extras and transient aliases across per-tick MEM1 snapshots;
-        // reads gate on live entity membership, delta removals drop despawned IDs, and clear_entities_all wipes all.
-        clear_entities_snapshot(mut em)
+        if more_entities {
+            // Multi-batch full snapshot: keep the last complete live entity snapshot visible to
+            // concurrent readers until the matching MEM1_FLAG_COMMIT_ENTITIES batch arrives (#2046).
+            entity_stage_abort(mut em)
+            em.stage_open = true
+            em.stage_tick = tick
+        } else {
+            entity_stage_abort(mut em)
+            if em.stage_entities.cap() > 0u64 {
+                em.stage_entities = Vec.new<MirroredEntity>()
+            }
+            // Keep delta-tracked EEX1 extras and transient aliases across per-tick MEM1 snapshots;
+            // reads gate on live entity membership, delta removals drop despawned IDs, and clear_entities_all wipes all.
+            clear_entities_snapshot(mut em)
+        }
         player_begin_commit(mut pm, tick)
     } else if commit_players && !player_commit_matches(pm, tick) {
         player_begin_commit(mut pm, tick)
@@ -2103,12 +2196,29 @@ pub fn decode_entity_mirror_batch(
         }
         player_note_commit_done(mut pm)
     }
-    let ki: u64 = 0u64
-    while ki < ec {
-        let ent: MirroredEntity = decode_entity_record(raw, cur)
-        let _up: bool = upsert_entity(mut em, ent)
-        cur += MEM1_ENTITY_BYTES
-        ki += 1u64
+    if more_entities {
+        if em.stage_open && em.stage_tick == tick {
+            entity_stage_append(mut em, raw, cur, ec)
+        } else {
+            entity_stage_abort(mut em)
+        }
+        cur += ec * MEM1_ENTITY_BYTES
+    } else if commit_entities && !begin_clear {
+        if em.stage_open && em.stage_tick == tick {
+            entity_stage_append(mut em, raw, cur, ec)
+            entity_stage_commit(mut em)
+        } else {
+            entity_stage_abort(mut em)
+        }
+        cur += ec * MEM1_ENTITY_BYTES
+    } else {
+        let ki: u64 = 0u64
+        while ki < ec {
+            let ent: MirroredEntity = decode_entity_record(raw, cur)
+            let _up: bool = upsert_entity(mut em, ent)
+            cur += MEM1_ENTITY_BYTES
+            ki += 1u64
+        }
     }
     if has_passengers {
         cur += 4u64

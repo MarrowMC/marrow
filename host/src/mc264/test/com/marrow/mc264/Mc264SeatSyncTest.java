@@ -101,6 +101,7 @@ public final class Mc264SeatSyncTest {
     public static void main(String[] args) throws Exception {
         verifyClientPassengerMirrorContract();
         verifyOwnControlledVehicleContract();
+        verifyAtomicEntityMirrorBatchFlags();
         if (!hasBootstrapRuntimeDeps()) {
             System.out.println("[Mc264SeatSyncTest] PASS (" + checks
                 + " compile-only checks; bootstrap checks skipped on compile-only MARROW_MC264_CP)");
@@ -108,6 +109,60 @@ public final class Mc264SeatSyncTest {
         }
         BootstrapRunner.run();
         System.out.println("[Mc264SeatSyncTest] PASS (" + checks + " checks)");
+    }
+
+    private static void verifyAtomicEntityMirrorBatchFlags() throws Exception {
+        final int begin = 1 << 0;
+        final int commitPlayers = 1 << 1;
+        final int xp = 1 << 3;
+        final int names = 1 << 5;
+        final int more = 1 << 12;
+        final int commitEntities = 1 << 13;
+
+        // Single-batch full snapshot keeps legacy flags (no MORE/COMMIT_ENTITIES).
+        checkEq(begin | commitPlayers | xp | names,
+            Mc264Adapter.computeEntityMirrorBatchFlags(0, true, true, false, 1),
+            "i2046: single-batch snapshot flags unchanged");
+        checkEq(begin | commitPlayers,
+            Mc264Adapter.computeEntityMirrorBatchFlags(0, true, true, false, 0),
+            "i2046: empty single-batch snapshot flags unchanged");
+
+        // 6-batch 2,049-entity snapshot (1 player + 2,048 displays): first, middle, final.
+        checkEq(begin | commitPlayers | more | xp | names,
+            Mc264Adapter.computeEntityMirrorBatchFlags(0, true, true, true, 1),
+            "i2046: batch 0 sets BEGIN_TICK_CLEAR | COMMIT_PLAYERS | MORE_ENTITIES");
+        checkEq(more,
+            Mc264Adapter.computeEntityMirrorBatchFlags(0, false, false, true, 0),
+            "i2046: middle batch sets MORE_ENTITIES only");
+        checkEq(commitEntities,
+            Mc264Adapter.computeEntityMirrorBatchFlags(0, false, false, false, 0),
+            "i2046: final batch sets COMMIT_ENTITIES only");
+
+        // Multi-batch players-only snapshot (> 435 players, 0 entities).
+        checkEq(begin | more | xp | names,
+            Mc264Adapter.computeEntityMirrorBatchFlags(0, true, false, true, 435),
+            "i2046: multi-batch players first");
+        checkEq(commitPlayers | commitEntities | xp | names,
+            Mc264Adapter.computeEntityMirrorBatchFlags(0, false, true, false, 154),
+            "i2046: multi-batch players final");
+
+        // Incremental refreshActingPlayer / OWN_PLAYER never sets BEGIN/MORE/COMMIT_ENTITIES.
+        checkEq(xp | names,
+            Mc264Adapter.computeEntityMirrorBatchFlags(xp | names, true, true, false, 1),
+            "i2046: refreshActingPlayer stays incremental");
+        checkEq(MEM1_FLAG_OWN_PLAYER | xp | names,
+            Mc264Adapter.computeEntityMirrorBatchFlags(MEM1_FLAG_OWN_PLAYER, true, true, false, 1),
+            "i2046: OWN_PLAYER stays incremental");
+
+        // Bytecode contract: publishEntityMirror delegates flag calculation to computeEntityMirrorBatchFlags.
+        ClassModel cm = readClassModel("com/marrow/mc264/Mc264Adapter.class");
+        boolean found = false;
+        for (MethodModel mm : cm.methods()) {
+            if ("publishEntityMirror".equals(mm.methodName().stringValue())) {
+                found = invokedNames(mm).contains("computeEntityMirrorBatchFlags");
+            }
+        }
+        check(found, "i2046: publishEntityMirror calls computeEntityMirrorBatchFlags");
     }
 
     private static ClassModel readClassModel(String resource) throws Exception {

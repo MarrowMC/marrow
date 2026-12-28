@@ -1055,3 +1055,118 @@ test "issue_2060_runtime_entity_query_infos_zero_alloc_and_large" {
         }
     }
 }
+
+priv fn i2046_rt_push_batch(
+    ring_addr: u64,
+    flags: u16,
+    tick: u32,
+    start_idx: u64,
+    count: u64,
+    x_pos: f64,
+    disp_hash: u64,
+) needs { sys.SysC } {
+    let len: u64 = world_mirror.MEM1_HEADER_BYTES + count * world_mirror.MEM1_ENTITY_BYTES
+    let buf: Vec<u8> = Vec.filled<u8>(len, 0u8)
+    let bv = buf.view_of_mut()
+    assert world_mirror.encode_entity_mirror_header(mut bv, 0u64, flags, 0u16, count.to_u32(), tick)
+    let i: u64 = 0u64
+    while i < count {
+        let g: u64 = start_idx + i
+        let eid: u64 = (1u64 << 32u64) | (g + 1u64)
+        let th: u64 = if g == 0u64 { 0x1111u64 } else { disp_hash }
+        let ent: world_mirror.MirroredEntity = world_mirror.mirrored_entity_box(
+            eid, th, world_mirror.DIM_OVERWORLD, x_pos, -59.0f64, 2.5f64, 0.25f64, 0.5f64, 20.0f32,
+        )
+        assert world_mirror.encode_entity_mirror_entity(mut bv, world_mirror.MEM1_HEADER_BYTES + i * world_mirror.MEM1_ENTITY_BYTES, ent)
+        i += 1u64
+    }
+    assert dual_ring_push(ring_addr, buf.view_of())
+}
+
+test "issue_2046_client_world_read_never_sees_partial_2049_entity_snapshot" {
+    provide { sys.SysC, RtC } {
+        let em_cap: u64 = 1024u64 * 1024u64
+        let em_len: u64 = dual_ring_total_bytes(em_cap)
+        let em_addr: u64 = RtC.mrt_alloc_zero(em_len)
+        assert em_addr != 0u64
+        defer RtC.mrt_free(em_addr)
+        assert dual_ring_init(em_addr, em_cap)
+
+        let in_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(256u64)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        let b: HostBridge = HostBridge.new()
+        b.world_borrowed = true
+        b.is_headless_sim = false
+        b.is_server_hook = false // client/render hook
+        b.ring_routes.is_dual = true
+        b.config.insert(CFG_ENTITY_MIRROR_RING.clone(), "${em_addr}:${em_len}")
+        let bh: u64 = rt_slot_new<HostBridge>(move b)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let caps: u64 = abi_vtable.SVC_BIT_WORLD_READ
+        let disp_hash: u64 = 0xD15Bu64
+        let total: u64 = 2049u64 // 1 player + 2,048 displays -> 6 batches (5x400 + 49)
+        let mn: marrow.Vec3d = marrow.Vec3d { x: -12.0f64, y: -61.0f64, z: -12.0f64 }
+        let mx: marrow.Vec3d = marrow.Vec3d { x: 12.0f64, y: -35.0f64, z: 12.0f64 }
+        let req: [u8; 64] = [0u8; 64]
+        assert marrow.encode_entity_query_infos_req(mut req, 0i32, mn, mx, disp_hash, 0u32)
+        let hdr: [u8; 8] = [0u8; 8]
+        let witness_id: u64 = (1u64 << 32u64) | 2049u64
+        let wreq: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut wreq, 0u64, witness_id)
+
+        // Seed complete tick-1 snapshot (x = 0.5).
+        let sent: u64 = 0u64
+        while sent < total {
+            let n: u64 = if total - sent < 400u64 { total - sent } else { 400u64 }
+            let fl: u16 = (if sent == 0u64 { world_mirror.MEM1_FLAG_BEGIN_TICK_CLEAR | world_mirror.MEM1_FLAG_COMMIT_PLAYERS } else { 0u16 })
+                | (if sent + n < total { world_mirror.MEM1_FLAG_MORE_ENTITIES } else { world_mirror.MEM1_FLAG_COMMIT_ENTITIES })
+            i2046_rt_push_batch(em_addr, fl, 1u32, sent, n, 0.5f64, disp_hash)
+            sent += n
+        }
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, caps, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_WR_ENTITY_QUERY_INFOS, in_addr, 64u32, out_addr, 8u32, 0u64, bh) == 8i32
+        sys.SysC.msys_mem_copy(out_addr, mut hdr)
+        assert wire.get_u32_le(hdr, 0u64) == 2048u32
+
+        // Stream tick-2 snapshot (x = 3.5) ONE 400-entity batch at a time and query between every batch.
+        // Client WorldRead MUST see 2048 (never 399, 799, 1199, 1599, 1999) and witness MUST stay present!
+        sent = 0u64
+        while sent < total {
+            let n: u64 = if total - sent < 400u64 { total - sent } else { 400u64 }
+            let more: bool = sent + n < total
+            let fl: u16 = (if sent == 0u64 { world_mirror.MEM1_FLAG_BEGIN_TICK_CLEAR | world_mirror.MEM1_FLAG_COMMIT_PLAYERS } else { 0u16 })
+                | (if more { world_mirror.MEM1_FLAG_MORE_ENTITIES } else { world_mirror.MEM1_FLAG_COMMIT_ENTITIES })
+            i2046_rt_push_batch(em_addr, fl, 2u32, sent, n, 3.5f64, disp_hash)
+
+            sys.SysC.msys_mem_write(in_addr, req)
+            assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, caps, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_WR_ENTITY_QUERY_INFOS, in_addr, 64u32, out_addr, 8u32, 0u64, bh) == 8i32
+            sys.SysC.msys_mem_copy(out_addr, mut hdr)
+            assert wire.get_u32_le(hdr, 0u64) == 2048u32
+
+            // Witness entity_get stays present (125 B response, tag byte 1) with old x=0.5 until commit, then 3.5.
+            sys.SysC.msys_mem_write(in_addr, wreq)
+            assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, caps, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_WR_ENTITY_GET, in_addr, 8u32, out_addr, 125u32, 0u64, bh) == 125i32
+            let bchk: HostBridge = rt_slot_take<HostBridge>(bh)
+            let w_ent = world_mirror.get_entity(bchk.world_mirror.entities, witness_id).get()?
+            let first_ent = world_mirror.get_entity(bchk.world_mirror.entities, (1u64 << 32u64) | 2u64).get()?
+            let want_x: f64 = if more { 0.5f64 } else { 3.5f64 }
+            assert w_ent.x == want_x && first_ent.x == want_x
+            if !more {
+                assert world_mirror.entity_stage_len(bchk.world_mirror.entities) == 0u64
+            }
+            rt_slot_put<HostBridge>(bh, move bchk)
+            sent += n
+        }
+
+        // Truncated tick-3 snapshot (batch 0 only, simulated ring-full abort) keeps all 2,048 visible.
+        i2046_rt_push_batch(em_addr, world_mirror.MEM1_FLAG_BEGIN_TICK_CLEAR | world_mirror.MEM1_FLAG_MORE_ENTITIES, 3u32, 0u64, 400u64, 7.5f64, disp_hash)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, caps, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_WR_ENTITY_QUERY_INFOS, in_addr, 64u32, out_addr, 8u32, 0u64, bh) == 8i32
+        sys.SysC.msys_mem_copy(out_addr, mut hdr)
+        assert wire.get_u32_le(hdr, 0u64) == 2048u32
+    }
+}

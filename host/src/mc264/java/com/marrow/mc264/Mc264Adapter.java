@@ -367,6 +367,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private static final int MEM1_FLAG_HAS_PLAYER_EFFECTS = 1 << 7;
     private static final int MEM1_FLAG_HAS_PLAYER_MINING = 1 << 8;
     private static final int MEM1_FLAG_OWN_PLAYER = 1 << 9;
+    static final int MEM1_FLAG_MORE_ENTITIES = 1 << 12;
+    static final int MEM1_FLAG_COMMIT_ENTITIES = 1 << 13;
     private static final int MEM1_PLAYER_VITALS_HEADER_BYTES = 4;
     private static final int MEM1_PLAYER_EFFECTS_HEADER_BYTES = 4;
     private static final int MEM1_PLAYER_MINING_HEADER_BYTES = 4;
@@ -2985,9 +2987,12 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 ? Mc264EntityInspect.LocalViewSnapshot.NONE
                 : this.localView;
             Player viewPlayer = resolveServerViewPlayer(allPlayers, view);
-            publishEntityMirror(players, mirrorEntities, mirrorBatchBuf, tick, null, null, 0, viewPlayer, view);
+            boolean snapshotCommitted = publishEntityMirror(
+                players, mirrorEntities, mirrorBatchBuf, tick, null, null, 0, viewPlayer, view);
             publishServerPlayerDetails(players, tick);
-            publishPassengerLinks(mirrorEntities, false, mirrorBatchBuf, tick);
+            if (snapshotCommitted) {
+                publishPassengerLinks(mirrorEntities, false, mirrorBatchBuf, tick);
+            }
             if (runtime.isWorldReadActive()) {
                 serverEntityExtras.sync(mirrorEntities, this, runtime, tick);
             } else {
@@ -3279,6 +3284,42 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return null;
     }
 
+    /**
+     * Computes the {@code MEM1} header flags for one batch of {@link #publishEntityMirror}.
+     * Multi-batch full snapshots ({@code sourceFlags == 0}) set {@link #MEM1_FLAG_MORE_ENTITIES}
+     * on every non-final batch and {@link #MEM1_FLAG_COMMIT_ENTITIES} on the final batch so
+     * concurrent readers never observe a partial entity snapshot (#2046).
+     */
+    static int computeEntityMirrorBatchFlags(
+        int sourceFlags,
+        boolean first,
+        boolean lastPlayerBatch,
+        boolean moreBatches,
+        int playerCount
+    ) {
+        int batchFlags;
+        if (sourceFlags != 0) {
+            batchFlags = sourceFlags;
+        } else {
+            batchFlags = 0;
+            if (first) {
+                batchFlags |= MEM1_FLAG_BEGIN_TICK_CLEAR;
+            }
+            if (lastPlayerBatch) {
+                batchFlags |= MEM1_FLAG_COMMIT_PLAYERS;
+            }
+            if (moreBatches) {
+                batchFlags |= MEM1_FLAG_MORE_ENTITIES;
+            } else if (!first) {
+                batchFlags |= MEM1_FLAG_COMMIT_ENTITIES;
+            }
+        }
+        if (playerCount > 0) {
+            batchFlags |= MEM1_FLAG_HAS_PLAYER_XP | MEM1_FLAG_HAS_PLAYER_NAMES;
+        }
+        return batchFlags;
+    }
+
     private boolean publishEntityMirror(
         List<? extends Player> players,
         ArrayList<Entity> entities,
@@ -3308,21 +3349,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             int ec = Math.min(maxE, totalEntities - cursor);
             // A batch of a single player, the own or one that just joined, replaces no snapshot.
             // Multi-batch snapshots (> MEM1_MAX_PLAYERS_PER_BATCH) open on the first batch and commit on the last.
-            int batchFlags;
-            if (sourceFlags != 0) {
-                batchFlags = sourceFlags;
-            } else {
-                batchFlags = 0;
-                if (first) {
-                    batchFlags |= MEM1_FLAG_BEGIN_TICK_CLEAR;
-                }
-                if (lastPlayerBatch) {
-                    batchFlags |= MEM1_FLAG_COMMIT_PLAYERS;
-                    playersCommitted = true;
-                }
-            }
-            if (pc > 0) {
-                batchFlags |= MEM1_FLAG_HAS_PLAYER_XP | MEM1_FLAG_HAS_PLAYER_NAMES;
+            boolean moreBatches = morePlayers || (cursor + ec < totalEntities);
+            int batchFlags = computeEntityMirrorBatchFlags(sourceFlags, first, lastPlayerBatch, moreBatches, pc);
+            if (sourceFlags == 0 && lastPlayerBatch) {
+                playersCommitted = true;
             }
             putLe32(buf, 0, MEM1_MAGIC);
             putLe16(buf, 4, batchFlags);
@@ -3380,7 +3410,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             cursor += ec;
             first = false;
         } while (pCursor < pCount || cursor < totalEntities);
-        return !first;
+        return !first && pCursor >= pCount && cursor >= totalEntities;
     }
 
     private void encodeEntityMirrorRecord(

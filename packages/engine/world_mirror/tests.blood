@@ -6420,3 +6420,175 @@ test "issue_1748_set_entity_item_updates_preserves_details_and_clears" {
     assert mirror_stack_is_empty(get_entity_item(em, eid, ENTITY_ARMOR_HEAD))
     assert get_entity_uuid(em, eid) == .Some((11u64, 22u64))
 }
+
+priv fn i2046_encode_entity_batch(
+    mut buf: [u8],
+    flags: u16,
+    tick: u32,
+    include_player: bool,
+    start_idx: u64,
+    count: u64,
+    id_base: u64,
+    x_pos: f64,
+    type_hash: u64,
+) -> u64 {
+    let pc: u16 = if include_player { 1u16 } else { 0u16 }
+    let len: u64 = MEM1_HEADER_BYTES + pc.to_u64() * MEM1_PLAYER_BYTES + count * MEM1_ENTITY_BYTES
+    assert encode_entity_mirror_header(mut buf, 0u64, flags, pc, count.to_u32(), tick)
+    let cur: u64 = MEM1_HEADER_BYTES
+    if include_player {
+        let peid: u64 = (1u64 << 32u64) | 1u64
+        wire.put_u64_le(mut buf, cur + 0u64, peid)
+        wire.put_u64_le(mut buf, cur + 8u64, 100u64)
+        wire.put_u64_le(mut buf, cur + 16u64, 200u64)
+        wire.put_f64_le(mut buf, cur + 24u64, 0.5f64)
+        wire.put_f64_le(mut buf, cur + 32u64, -60.0f64)
+        wire.put_f64_le(mut buf, cur + 40u64, -2.5f64)
+        wire.put_f32_le(mut buf, cur + 48u64, 180.0f32)
+        wire.put_f32_le(mut buf, cur + 52u64, 0.0f32)
+        wire.put_i32_le(mut buf, cur + 56u64, DIM_OVERWORLD)
+        buf[cur + 60u64] = 0u8
+        buf[cur + 61u64] = GAME_MODE_SURVIVAL
+        buf[cur + 62u64] = 0u8
+        buf[cur + 63u64] = 0u8
+        cur += MEM1_PLAYER_BYTES
+    }
+    let i: u64 = 0u64
+    while i < count {
+        let g: u64 = start_idx + i
+        let is_player_ent: bool = g == 0u64
+        let eid: u64 = if is_player_ent { (1u64 << 32u64) | 1u64 } else { (1u64 << 32u64) | (id_base + g) }
+        let th: u64 = if is_player_ent { 0x9999u64 } else { type_hash }
+        let ent: MirroredEntity = mirrored_entity_box(
+            eid, th, DIM_OVERWORLD, x_pos, -59.0f64, 2.5f64, 0.25f64, 0.5f64, 20.0f32,
+        )
+        assert encode_entity_mirror_entity(mut buf, cur, ent)
+        cur += MEM1_ENTITY_BYTES
+        i += 1u64
+    }
+    len
+}
+
+test "issue 2046 multi-batch MEM1 entity snapshot is atomic, abort-safe, and keeps incremental updates live" {
+    let em: EntityMirror = EntityMirror.new()
+    let pm: PlayerMirror = PlayerMirror.new()
+    let buf: Vec<u8> = Vec.filled<u8>(MEM1_MAX_BATCH_BYTES, 0u8)
+    let disp_hash: u64 = 0xD15Bu64
+    let total: u64 = 2049u64 // 1 player entity + 2,048 display entities (6 batches: 5x400 + 49)
+    let per_batch: u64 = 400u64
+    let empty_out: [MirroredEntity; 0] = []
+
+    // 1. Initial 6-batch snapshot (tick 1, x = 1.0, ids 1001..=3048): invisible until batch 5 commits.
+    let sent: u64 = 0u64
+    let bi: u64 = 0u64
+    while sent < total {
+        let rem: u64 = total - sent
+        let n: u64 = if rem < per_batch { rem } else { per_batch }
+        let first: bool = bi == 0u64
+        let more: bool = sent + n < total
+        let fl: u16 = (if first { MEM1_FLAG_BEGIN_TICK_CLEAR | MEM1_FLAG_COMMIT_PLAYERS } else { 0u16 })
+            | (if more { MEM1_FLAG_MORE_ENTITIES } else { MEM1_FLAG_COMMIT_ENTITIES })
+        let len: u64 = i2046_encode_entity_batch(mut buf.view_of_mut(), fl, 1u32, first, sent, n, 1000u64, 1.0f64, disp_hash)
+        assert decode_entity_mirror_batch(mut em, mut pm, buf.view_of()[0u64..len]).is_some()
+        if more {
+            assert entity_count(em) == 0u64
+            assert entity_stage_len(em) == sent + n
+        } else {
+            assert entity_count(em) == total
+            assert entity_stage_len(em) == 0u64
+        }
+        sent += n
+        bi += 1u64
+    }
+    assert bi == 6u64
+    let witness_old: u64 = (1u64 << 32u64) | 3048u64
+    assert get_entity(em, witness_old).is_some()
+    assert entity_query_infos(em, DIM_OVERWORLD, -12.0f64, -61.0f64, -12.0f64, 12.0f64, -35.0f64, 12.0f64, disp_hash, 0u64, mut empty_out) == 2048u32
+
+    // 2. Second 6-batch snapshot (tick 2, moved to x = 4.0 and shifted IDs 5001..=7048):
+    //    every intermediate read sees the COMPLETE tick-1 snapshot (never 399/799/1199/1599/1999, never mixed).
+    sent = 0u64
+    bi = 0u64
+    while sent < total {
+        let rem: u64 = total - sent
+        let n: u64 = if rem < per_batch { rem } else { per_batch }
+        let first: bool = bi == 0u64
+        let more: bool = sent + n < total
+        let fl: u16 = (if first { MEM1_FLAG_BEGIN_TICK_CLEAR | MEM1_FLAG_COMMIT_PLAYERS } else { 0u16 })
+            | (if more { MEM1_FLAG_MORE_ENTITIES } else { MEM1_FLAG_COMMIT_ENTITIES })
+        let len: u64 = i2046_encode_entity_batch(mut buf.view_of_mut(), fl, 2u32, first, sent, n, 5000u64, 4.0f64, disp_hash)
+        assert decode_entity_mirror_batch(mut em, mut pm, buf.view_of()[0u64..len]).is_some()
+        let cnt: u32 = entity_query_infos(em, DIM_OVERWORLD, -12.0f64, -61.0f64, -12.0f64, 12.0f64, -35.0f64, 12.0f64, disp_hash, 0u64, mut empty_out)
+        assert cnt == 2048u32
+        if more {
+            assert get_entity(em, witness_old).is_some()
+            assert get_entity(em, (1u64 << 32u64) | 1001u64).get()?.x == 1.0f64
+            assert get_entity(em, (1u64 << 32u64) | 5001u64).is_none()
+        } else {
+            assert get_entity(em, witness_old).is_none()
+            assert get_entity(em, (1u64 << 32u64) | 5001u64).get()?.x == 4.0f64
+            assert get_entity(em, (1u64 << 32u64) | 7048u64).get()?.x == 4.0f64
+            assert entity_stage_len(em) == 0u64
+        }
+        sent += n
+        bi += 1u64
+    }
+
+    // 3. Truncated/dropped snapshot (tick 3: only batches 0 and 1, no COMMIT_ENTITIES) never wipes live mirror.
+    let l3a: u64 = i2046_encode_entity_batch(mut buf.view_of_mut(), MEM1_FLAG_BEGIN_TICK_CLEAR | MEM1_FLAG_COMMIT_PLAYERS | MEM1_FLAG_MORE_ENTITIES, 3u32, true, 0u64, 400u64, 9000u64, 8.0f64, disp_hash)
+    assert decode_entity_mirror_batch(mut em, mut pm, buf.view_of()[0u64..l3a]).is_some()
+    let l3b: u64 = i2046_encode_entity_batch(mut buf.view_of_mut(), MEM1_FLAG_MORE_ENTITIES, 3u32, false, 400u64, 400u64, 9000u64, 8.0f64, disp_hash)
+    assert decode_entity_mirror_batch(mut em, mut pm, buf.view_of()[0u64..l3b]).is_some()
+    assert entity_count(em) == total
+    assert entity_stage_len(em) == 800u64
+
+    // Incremental single-entity upsert (flags == 0) still applies immediately to the live mirror.
+    let inc_len: u64 = MEM1_HEADER_BYTES + MEM1_ENTITY_BYTES
+    assert encode_entity_mirror_header(mut buf.view_of_mut(), 0u64, 0u16, 0u16, 1u32, 3u32)
+    let inc_id: u64 = (1u64 << 32u64) | 77777u64
+    assert encode_entity_mirror_entity(mut buf.view_of_mut(), MEM1_HEADER_BYTES, mirrored_entity_box(inc_id, disp_hash, DIM_OVERWORLD, 2.0f64, -59.0f64, 2.5f64, 0.25f64, 0.5f64, 20.0f32))
+    assert decode_entity_mirror_batch(mut em, mut pm, buf.view_of()[0u64..inc_len]).is_some()
+    assert get_entity(em, inc_id).is_some()
+    assert entity_count(em) == total + 1u64
+
+    // Incremental refreshActingPlayer-style batch (pc=1, ec=0, no BEGIN/MORE/COMMIT) applies immediately.
+    let p_len: u64 = i2046_encode_entity_batch(mut buf.view_of_mut(), 0u16, 4u32, true, 0u64, 0u64, 0u64, 0.0f64, 0u64)
+    wire.put_f64_le(mut buf.view_of_mut(), MEM1_HEADER_BYTES + 24u64, 9.5f64)
+    assert decode_entity_mirror_batch(mut em, mut pm, buf.view_of()[0u64..p_len]).is_some()
+    assert get_player(pm, (1u64 << 32u64) | 1u64).get()?.x == 9.5f64
+
+    // 4. Orphan COMMIT_ENTITIES with mismatched tick (4 != 3) aborts stage without touching live mirror.
+    let l4_orphan: u64 = i2046_encode_entity_batch(mut buf.view_of_mut(), MEM1_FLAG_COMMIT_ENTITIES, 4u32, false, 800u64, 10u64, 9000u64, 8.0f64, disp_hash)
+    assert decode_entity_mirror_batch(mut em, mut pm, buf.view_of()[0u64..l4_orphan]).is_some()
+    assert entity_stage_len(em) == 0u64
+    assert entity_count(em) == total + 1u64
+
+    // 5. Corrupt middle batch aborts stage so a later COMMIT_ENTITIES cannot commit a partial snapshot.
+    let l5a: u64 = i2046_encode_entity_batch(mut buf.view_of_mut(), MEM1_FLAG_BEGIN_TICK_CLEAR | MEM1_FLAG_MORE_ENTITIES, 5u32, false, 0u64, 10u64, 12000u64, 3.0f64, disp_hash)
+    assert decode_entity_mirror_batch(mut em, mut pm, buf.view_of()[0u64..l5a]).is_some()
+    assert entity_stage_len(em) == 10u64
+    let l5_bad: u64 = i2046_encode_entity_batch(mut buf.view_of_mut(), MEM1_FLAG_MORE_ENTITIES, 5u32, false, 10u64, 10u64, 12000u64, 3.0f64, disp_hash)
+    assert decode_entity_mirror_batch(mut em, mut pm, buf.view_of()[0u64..(l5_bad - 1u64)]) is .None
+    assert entity_stage_len(em) == 0u64
+    let l5c: u64 = i2046_encode_entity_batch(mut buf.view_of_mut(), MEM1_FLAG_COMMIT_ENTITIES, 5u32, false, 20u64, 5u64, 12000u64, 3.0f64, disp_hash)
+    assert decode_entity_mirror_batch(mut em, mut pm, buf.view_of()[0u64..l5c]).is_some()
+    assert entity_count(em) == total + 1u64
+
+    // 6. Invalid MORE | COMMIT combination is rejected and aborts any open stage.
+    let l6_bad: u64 = i2046_encode_entity_batch(mut buf.view_of_mut(), MEM1_FLAG_MORE_ENTITIES | MEM1_FLAG_COMMIT_ENTITIES, 6u32, false, 0u64, 1u64, 13000u64, 0.0f64, disp_hash)
+    assert decode_entity_mirror_batch(mut em, mut pm, buf.view_of()[0u64..l6_bad]) is .None
+
+    // 7. Single-batch BEGIN_TICK_CLEAR clears stale stage, replaces live mirror, and releases staging capacity.
+    let l7: u64 = i2046_encode_entity_batch(mut buf.view_of_mut(), MEM1_FLAG_BEGIN_TICK_CLEAR | MEM1_FLAG_COMMIT_PLAYERS, 7u32, true, 0u64, 5u64, 20000u64, 0.0f64, disp_hash)
+    assert decode_entity_mirror_batch(mut em, mut pm, buf.view_of()[0u64..l7]).is_some()
+    assert entity_count(em) == 5u64
+    assert entity_stage_len(em) == 0u64
+    assert em.stage_entities.cap() == 0u64
+
+    // 8. clear_entities_all also clears and releases an open stage.
+    let l8: u64 = i2046_encode_entity_batch(mut buf.view_of_mut(), MEM1_FLAG_BEGIN_TICK_CLEAR | MEM1_FLAG_MORE_ENTITIES, 8u32, false, 0u64, 4u64, 30000u64, 0.0f64, disp_hash)
+    assert decode_entity_mirror_batch(mut em, mut pm, buf.view_of()[0u64..l8]).is_some()
+    assert entity_stage_len(em) == 4u64
+    clear_entities_all(mut em)
+    assert entity_count(em) == 0u64 && entity_stage_len(em) == 0u64 && em.stage_entities.cap() == 0u64
+}
