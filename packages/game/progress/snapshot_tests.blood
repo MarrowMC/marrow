@@ -434,3 +434,79 @@ test "hash_keyed_tlv_rejects_duplicate_tree_hashes" {
     let (plain_p, _): (PlayerProgress, StatTable) = snap_must_decode_tlv(plain_raw.view_of(), 8u32)
     assert !plain_p.is_reward_claimed(0u32) && plain_p.is_reward_claimed(1u32)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn snap_check_unique_zero_alloc(tree: AdvTree) -> bool {
+    tree_has_unique_hashes(tree)
+}
+
+test "issue_2117_keyed_tlv_reuses_indexed_uniqueness_without_sorting" {
+    let count: u64 = 1024u64
+    let fwd: AdvTree = AdvTree.with_capacity(count)
+    let rev: AdvTree = AdvTree.with_capacity(count)
+    let i: u64 = 0u64
+    while i < count {
+        // Include id_hash == 0 at index 0 to verify zero hashes are indexed and counted.
+        let h: u64 = if i == 0u64 { 0u64 } else { std.rand.splitmix_mix(i) }
+        assert fwd.add(AdvNode.task(i.to_u32(), h, 1u8)) == i.to_u32()
+        i += 1u64
+    }
+    i = count
+    while i > 0u64 {
+        i -= 1u64
+        let h: u64 = if i == 0u64 { 0u64 } else { std.rand.splitmix_mix(i) }
+        let _ = rev.add(AdvNode.task((count - 1u64 - i).to_u32(), h, 1u8))
+    }
+
+    // Synced indexed trees validate uniqueness with zero heap allocations.
+    assert snap_check_unique_zero_alloc(fwd)
+    assert snap_check_unique_zero_alloc(rev)
+
+    // Reversed-order roundtrip across 1,024 nodes preserves completion, claim, and toast remap.
+    let p: PlayerProgress = PlayerProgress.new(count)
+    assert p.grant_all(fwd, 0u32, 10u64)
+    assert p.claim_reward(0u32)
+    assert p.grant_all(fwd, 777u32, 20u64)
+    let st: StatTable = StatTable.new()
+    let raw: Vec<u8> = encode_progress_tlv_keyed(fwd, p, st)
+    let (q, _): (PlayerProgress, StatTable) = snap_must_decode_keyed(raw.view_of(), rev)
+    let rev_0: u32 = (count - 1u64).to_u32()
+    let rev_777: u32 = (count - 1u64 - 777u64).to_u32()
+    assert q.is_done(rev_0) && q.is_reward_claimed(rev_0)
+    assert q.is_done(rev_777) && !q.is_reward_claimed(rev_777)
+    assert q.toasts.len() == 2u64
+    assert q.toasts[0u64] == rev_0 && q.toasts[1u64] == rev_777
+
+    // Duplicate hash added via AdvTree.add (unsaved) is rejected with zero-alloc check.
+    let dup_unsaved: AdvTree = AdvTree.new()
+    assert dup_unsaved.add(AdvNode.task(1u32, 0x100u64, 1u8)) == 0u32
+    assert dup_unsaved.add(AdvNode.task(2u32, 0x200u64, 1u8)) == 1u32
+    assert dup_unsaved.add(AdvNode.task(3u32, 0x200u64, 1u8)) == 2u32
+    assert !snap_check_unique_zero_alloc(dup_unsaved)
+    assert (try encode_progress_tlv_keyed_checked(dup_unsaved, PlayerProgress.new(3u64), st)) is .Err(.DuplicateKey)
+    assert (try decode_progress_tlv_keyed(raw.view_of(), dup_unsaved)) is .Err(.DuplicateKey)
+
+    // Fixing a duplicate via direct mutation (without rebuild_index) falls back accurately,
+    // and rebuild_index restores the zero-alloc fast path.
+    dup_unsaved.nodes[2u64].id_hash = 0x300u64
+    assert !tree_indexed_hashes_synced(dup_unsaved)
+    assert (try encode_progress_tlv_keyed_checked(dup_unsaved, PlayerProgress.new(3u64), st)).is_ok()
+    dup_unsaved.rebuild_index()
+    assert snap_check_unique_zero_alloc(dup_unsaved)
+
+    // Duplicate zero hash added via AdvTree.add is rejected with zero-alloc check.
+    let zdup: AdvTree = AdvTree.new()
+    let _ = zdup.add(AdvNode.task(1u32, 0u64, 1u8))
+    let _ = zdup.add(AdvNode.task(2u32, 0u64, 1u8))
+    assert !snap_check_unique_zero_alloc(zdup)
+
+    // Unindexed tail pushed directly to tree.nodes falls back accurately (unique and duplicate).
+    let tail: AdvTree = AdvTree.new()
+    let _ = tail.add(AdvNode.task(1u32, 0xAAu64, 1u8))
+    tail.nodes.push(AdvNode.task(2u32, 0xBBu64, 1u8))
+    assert !tree_indexed_hashes_synced(tail)
+    assert (try encode_progress_tlv_keyed_checked(tail, PlayerProgress.new(2u64), st)).is_ok()
+    tail.nodes.push(AdvNode.task(3u32, 0xAAu64, 1u8))
+    assert (try encode_progress_tlv_keyed_checked(tail, PlayerProgress.new(3u64), st)) is .Err(.DuplicateKey)
+    assert (try decode_progress_tlv_keyed(raw.view_of(), tail)) is .Err(.DuplicateKey)
+}

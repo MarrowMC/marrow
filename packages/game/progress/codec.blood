@@ -617,10 +617,32 @@ priv fn cmp_u64(a: u64, b: u64) -> Ordering {
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn tree_indexed_hashes_synced(tree: AdvTree) -> bool {
+    let n: u64 = tree.nodes.len()
+    if tree.indexed_len != n || tree.indexed_hashes.len() != n {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if tree.nodes[i].id_hash != tree.indexed_hashes[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
 priv fn tree_has_unique_hashes(tree: AdvTree) -> bool {
     let n: u64 = tree.nodes.len()
     if n <= 1u64 {
         return true
+    }
+    // Reuse AdvTree's distinct-hash count when the index still matches every node's id_hash.
+    // Checking indexed_hashes stays O(N) sequential with zero allocations while still catching
+    // direct in-place mutations of the public `tree.nodes` vector without `rebuild_index`.
+    if tree_indexed_hashes_synced(tree) {
+        return tree.hash_count == n
     }
     let hashes: Vec<u64> = Vec.with_capacity<u64>(n)
     let i: u64 = 0u64

@@ -77,6 +77,7 @@ pub struct AdvTree {
     priv id_used: Vec<u8>,
     priv id_count: u64,
     priv indexed_len: u64,
+    priv indexed_hashes: Vec<u64>,
 }
 
 /// Creates a default `AdvFrame.Task` root node with `ReqMode.All` and toasts enabled.
@@ -217,6 +218,7 @@ pub fn AdvTree.new() -> AdvTree {
         id_used: Vec.new<u8>(),
         id_count: 0u64,
         indexed_len: 0u64,
+        indexed_hashes: Vec.new<u64>(),
     }
 }
 
@@ -234,6 +236,7 @@ pub fn AdvTree.with_capacity(cap: u64) -> AdvTree {
         id_used: Vec.filled<u8>(tcap, 0u8),
         id_count: 0u64,
         indexed_len: 0u64,
+        indexed_hashes: Vec.with_capacity<u64>(cap),
     }
 }
 
@@ -251,11 +254,16 @@ pub fn AdvTree.rebuild_index(mut tree: AdvTree) {
     tree.id_vals = Vec.filled<u32>(tcap, 0u32)
     tree.id_used = Vec.filled<u8>(tcap, 0u8)
     tree.id_count = 0u64
+    tree.indexed_hashes.clear()
+    if n > tree.indexed_hashes.cap() {
+        tree.indexed_hashes.reserve(n)
+    }
     let i: u64 = 0u64
     while i < n {
         let nd: AdvNode = tree.nodes[i]
         hash_idx_insert_first(mut tree, nd.id_hash, i.to_u32())
         id_idx_insert_first(mut tree, nd.id, i.to_u32())
+        tree.indexed_hashes.push(nd.id_hash)
         i += 1u64
     }
     tree.indexed_len = n
@@ -280,6 +288,7 @@ pub fn AdvTree.add(mut tree: AdvTree, node: AdvNode) -> u32 {
     tree.nodes.push(node)
     hash_idx_insert_first(mut tree, node.id_hash, idx)
     id_idx_insert_first(mut tree, node.id, idx)
+    tree.indexed_hashes.push(node.id_hash)
     tree.indexed_len = tree.nodes.len()
     idx
 }
