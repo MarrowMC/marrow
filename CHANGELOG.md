@@ -2,6 +2,79 @@
 
 What changed in Marrow, newest first.
 
+## 2026-12-28 v0.3.22
+
+### Highlights
+
+- **Fixes `v0.3.21` `WorldRead.player_item_details` (`MID1`) Regression & Ring-Full Fail-Closed**: `WorldRead.player_item_details` no longer returns empty after a player slot changes directly from one non-empty item to another (such as adding components or swapping items); the host now publishes inventory before `MID1` details and `world_mirror` preserves fresh `MID1` entries while still clearing empty slots and UUID replacements. Entity commands, `player_set_move`, damage, and `player_effect` also now fail closed when the server command ring is full instead of reporting success. ([#2164](https://github.com/MarrowMC/marrow/pull/2164), [#2171](https://github.com/MarrowMC/marrow/pull/2171), [#2218](https://github.com/MarrowMC/marrow/pull/2218))
+- **Moving `BlockCollider` Overhaul**: Moving and rotating collider volumes now fix six seam, carry, push, slide, and overhang physics bugs, and gain `WorldRead.raycast_block_colliders`, opt-in projectile hits (`COLLIDER_POSE_HIT_PROJECTILES`), climbable blocks, material footsteps, and `WorldRead.block_collider_compressions`. ([#2203](https://github.com/MarrowMC/marrow/pull/2203), [#2205](https://github.com/MarrowMC/marrow/pull/2205), [#2206](https://github.com/MarrowMC/marrow/pull/2206), [#2209](https://github.com/MarrowMC/marrow/pull/2209), [#2210](https://github.com/MarrowMC/marrow/pull/2210), [#2211](https://github.com/MarrowMC/marrow/pull/2211))
+- **`Vertex32` Pre-Translucent, Bloodstream v2 G-Buffer, Shadows, and `Ui.draw_mesh`**: Opaque and alpha-cutout `Vertex32` meshes can now draw before translucents (`MESH_FLAG_PRE_TRANSLUCENT`), route directly into native Bloodstream v2's 4-MRT Look G-buffer, and cast directional sunlight shadows into Bloodstream v2's shadow cascades (`MESH_FLAG_CAST_SHADOW`, including skinned and off-camera casters). You can also draw 3D meshes in UI screens (including before a world loads) with `Ui.draw_mesh`, set the Create World seed with `Ui.set_create_world_seed`, and keep `Mc264SeamMask`'s 64-section `MRS2` window centered on camera Y in tall worlds. ([#2170](https://github.com/MarrowMC/marrow/pull/2170), [#2177](https://github.com/MarrowMC/marrow/pull/2177), [#2204](https://github.com/MarrowMC/marrow/pull/2204), [#2207](https://github.com/MarrowMC/marrow/pull/2207), [#2208](https://github.com/MarrowMC/marrow/pull/2208), [#2219](https://github.com/MarrowMC/marrow/pull/2219))
+- **SDK v3 Grows to 1,013 Opcodes (Zero Breaking ABI Changes)**: Built on Blood `0.0.25` for Minecraft `26.4.1`, `ABI_SCHEMA_HASH` stays `0x85489C13272F9C82`, and `SDK_SCHEMA_HASH = 0xB30B428954BE358D` adds `12` additive opcodes (`1,001 -> 1,013`) while keeping all `349` prior ABI v4 hashes compatible (`350` total, including `v0.3.21`). New APIs include `sweep_player`, `player_known_movement`, `player_tracks_chunk`, `set_structure_exclusions`, cooperative generation-cell reservations, `entity_attachments_update_transforms`, `entity_pose_set_rotation` (`POSE_FLAG_ABS_ROT`), `set_third_person_distance_scale`, and pouring custom fluids from unambiguously linked `ITEM_BUCKET` items. ([#2158](https://github.com/MarrowMC/marrow/pull/2158), [#2163](https://github.com/MarrowMC/marrow/pull/2163), [#2166](https://github.com/MarrowMC/marrow/pull/2166), [#2172](https://github.com/MarrowMC/marrow/pull/2172), [#2173](https://github.com/MarrowMC/marrow/pull/2173), [#2178](https://github.com/MarrowMC/marrow/pull/2178), [#2183](https://github.com/MarrowMC/marrow/pull/2183), [#2184](https://github.com/MarrowMC/marrow/pull/2184), [#2222](https://github.com/MarrowMC/marrow/pull/2222))
+- **Bulk Chunk-Ingest Writes, Opt-In Worldgen Accel, and Safer CLI Guards**: `ChunkIngestBridge` now copies packed `long[]` words, `u32` palettes, and `biomes64` in bulk with 4-bit pair remapping (byte-identical, zero heap allocation), and `-Dmarrow.accel.worldgen=true` adds default-off biome, palette, and climate acceleration for `26.4.1`. `marrow dev` now guards hot swaps against new frozen-registry IDs, and `marrow install --prism` skips non-JDK-25 `JAVA_HOME` values. ([#2202](https://github.com/MarrowMC/marrow/pull/2202), [#2216](https://github.com/MarrowMC/marrow/pull/2216), [#2217](https://github.com/MarrowMC/marrow/pull/2217), [#2221](https://github.com/MarrowMC/marrow/pull/2221))
+
+### Core & Runtime
+
+#### Bug fixes
+
+- Preserve `MID1` item details on direct non-empty-to-non-empty slot swaps and publish inventory snapshots before `MID1` details, while still dropping stale details on cleared slots and UUID replacements. Fixes the `v0.3.21` regression from `#2132`. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2215](https://github.com/MarrowMC/marrow/issues/2215). ([#2218](https://github.com/MarrowMC/marrow/pull/2218))
+- Fail closed when the server command ring (`serverCmd`) is full for entity commands ([#2164](https://github.com/MarrowMC/marrow/pull/2164)) and for `player_set_move`, damage, and `player_effect` ([#2171](https://github.com/MarrowMC/marrow/pull/2171)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2162](https://github.com/MarrowMC/marrow/issues/2162) and [#2167](https://github.com/MarrowMC/marrow/issues/2167).
+- Skip the exit face on reflected block and sub-voxel rays in `world_mirror`. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2165](https://github.com/MarrowMC/marrow/issues/2165). ([#2169](https://github.com/MarrowMC/marrow/pull/2169))
+
+### SDK
+
+#### Improvements
+
+- **Service opcode totals (`1,001` to `1,013`, `+12`)**: `Ui` `178 -> 180`, `Gpu` `123 -> 125`, `WorldRead` `244 -> 250`, and `WorldWrite` `258 -> 260`, keeping all `349` prior additive ABI v4 `SDK_SCHEMA_HASH` snapshots compatible (`350` total, `SDK_SCHEMA_HASH = 0xB30B428954BE358D`, `EXT_HOOK_COUNT = 45`, `35` `MEXT` tags). ([#2219](https://github.com/MarrowMC/marrow/pull/2219))
+- **Player, movement, and collider reads (`WorldRead`)**: Add `WorldRead.sweep_player` ([#2158](https://github.com/MarrowMC/marrow/pull/2158)), `WorldRead.player_known_movement` ([#2163](https://github.com/MarrowMC/marrow/pull/2163)), `WorldRead.player_tracks_chunk` ([#2183](https://github.com/MarrowMC/marrow/pull/2183)), `WorldRead.raycast_block_colliders` ([#2206](https://github.com/MarrowMC/marrow/pull/2206)), and `WorldRead.block_collider_compressions` ([#2211](https://github.com/MarrowMC/marrow/pull/2211)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2153](https://github.com/MarrowMC/marrow/issues/2153), [#2154](https://github.com/MarrowMC/marrow/issues/2154), [#2181](https://github.com/MarrowMC/marrow/issues/2181), [#2195](https://github.com/MarrowMC/marrow/issues/2195), and [#2199](https://github.com/MarrowMC/marrow/issues/2199).
+- **Worldgen coordination (`WorldWrite` / `WorldRead`)**: Add `WorldWrite.set_structure_exclusions` ([#2166](https://github.com/MarrowMC/marrow/pull/2166)) and cooperative `16x16x16` generation-cell reservations (`4,096`-bit YZX masks, atomic cross-slot overlap rejection, automatic release on completion or unload) ([#2173](https://github.com/MarrowMC/marrow/pull/2173)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2159](https://github.com/MarrowMC/marrow/issues/2159) and [#2160](https://github.com/MarrowMC/marrow/issues/2160).
+- **UI & `SimHost`**: Add pre-world-safe `Ui.draw_mesh` ([#2170](https://github.com/MarrowMC/marrow/pull/2170)), `Ui.set_create_world_seed` ([#2219](https://github.com/MarrowMC/marrow/pull/2219)), and `MOVE_SET_THRUST` / `MOVE_ADD_IMPULSE` application to `SimHost` player entity velocity ([#2182](https://github.com/MarrowMC/marrow/pull/2182)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2161](https://github.com/MarrowMC/marrow/issues/2161), [#2180](https://github.com/MarrowMC/marrow/issues/2180), and [#2212](https://github.com/MarrowMC/marrow/issues/2212).
+
+#### Bug fixes
+
+- Track `SimHost` player attack-strength resets per player ([#2157](https://github.com/MarrowMC/marrow/pull/2157)), and apply `entity_set_aabb` overrides in `SimHost` entity bounds and queries ([#2186](https://github.com/MarrowMC/marrow/pull/2186)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2156](https://github.com/MarrowMC/marrow/issues/2156) and [#2185](https://github.com/MarrowMC/marrow/issues/2185).
+
+### Host
+
+#### Improvements
+
+- Add optional, default-off `26.4.1` worldgen acceleration (`-Dmarrow.accel.worldgen=true` or `-Dmarrow.accel.force=true`) cutting biome-snapshot allocations, repeated palette-packing work, and redundant climate R-tree lookups in tall chunks while preserving exact vanilla output and honoring Vessel's master switch and `vanilla_parity` profile. ([#2221](https://github.com/MarrowMC/marrow/pull/2221))
+- Batch `ChunkIngestBridge` off-heap FFM ring writes for packed `long[]` words, `u32` palettes, and `biomes64`, and remap 4-bit paletted sections two nibbles at a time (byte-identical wire output, zero per-section heap allocation). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2213](https://github.com/MarrowMC/marrow/issues/2213). ([#2216](https://github.com/MarrowMC/marrow/pull/2216))
+- Expand moving `BlockCollider` volumes with climbable blocks ([#2205](https://github.com/MarrowMC/marrow/pull/2205)), material footsteps ([#2209](https://github.com/MarrowMC/marrow/pull/2209)), and opt-in `COLLIDER_POSE_HIT_PROJECTILES` ([#2210](https://github.com/MarrowMC/marrow/pull/2210)), and let unambiguously linked `ITEM_BUCKET` items (`MarrowBucketItem`) pour their custom fluid ([#2222](https://github.com/MarrowMC/marrow/pull/2222)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2196](https://github.com/MarrowMC/marrow/issues/2196), [#2197](https://github.com/MarrowMC/marrow/issues/2197), [#2198](https://github.com/MarrowMC/marrow/issues/2198), and [#2220](https://github.com/MarrowMC/marrow/issues/2220).
+
+#### Bug fixes
+
+- Resolve six `Mc264BlockCollider` seam, carry, push, slide, and overhang physics bugs. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2188](https://github.com/MarrowMC/marrow/issues/2188), [#2189](https://github.com/MarrowMC/marrow/issues/2189), [#2190](https://github.com/MarrowMC/marrow/issues/2190), [#2191](https://github.com/MarrowMC/marrow/issues/2191), [#2192](https://github.com/MarrowMC/marrow/issues/2192), and [#2193](https://github.com/MarrowMC/marrow/issues/2193). ([#2203](https://github.com/MarrowMC/marrow/pull/2203))
+
+### Renderer
+
+#### Improvements
+
+- Add `MESH_FLAG_PRE_TRANSLUCENT` for opaque/cutout `Vertex32` meshes ([#2204](https://github.com/MarrowMC/marrow/pull/2204)), route `MESH_FLAG_PRE_TRANSLUCENT` `Vertex32` meshes into native Bloodstream v2's 4-MRT Look G-buffer ([#2207](https://github.com/MarrowMC/marrow/pull/2207)), and add opt-in `MESH_FLAG_CAST_SHADOW` (`1 << 10`) to cast directional sunlight shadows into Bloodstream v2's shadow cascade atlas ([#2208](https://github.com/MarrowMC/marrow/pull/2208)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2194](https://github.com/MarrowMC/marrow/issues/2194), [#2200](https://github.com/MarrowMC/marrow/issues/2200), and [#2201](https://github.com/MarrowMC/marrow/issues/2201).
+- Add `POSE_FLAG_ABS_ROT` and `entity_pose_set_rotation` ([#2172](https://github.com/MarrowMC/marrow/pull/2172)), `Gpu.entity_attachments_update_transforms` ([#2178](https://github.com/MarrowMC/marrow/pull/2178)), and `Gpu.set_third_person_distance_scale` ([#2184](https://github.com/MarrowMC/marrow/pull/2184)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2168](https://github.com/MarrowMC/marrow/issues/2168), [#2175](https://github.com/MarrowMC/marrow/issues/2175), and [#2179](https://github.com/MarrowMC/marrow/issues/2179).
+
+#### Bug fixes
+
+- Center `Mc264SeamMask`'s 64-section `MRS2` vertical window on the camera's section Y in dimensions taller than `64` sections (clamped to the view range). ([#2177](https://github.com/MarrowMC/marrow/pull/2177))
+
+### CLI & Installers
+
+#### Improvements
+
+- Guard `marrow dev` hot swaps when a rebuild introduces new frozen-registry IDs. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2187](https://github.com/MarrowMC/marrow/issues/2187). ([#2202](https://github.com/MarrowMC/marrow/pull/2202))
+
+#### Bug fixes
+
+- Skip non-JDK-25 `JAVA_HOME` entries in `marrow install --prism`. Thanks [@OneNoted](https://github.com/OneNoted) for [#2214](https://github.com/MarrowMC/marrow/issues/2214). ([#2217](https://github.com/MarrowMC/marrow/pull/2217))
+- Forward the optional key action in `marrow drive act key`. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2174](https://github.com/MarrowMC/marrow/issues/2174). ([#2176](https://github.com/MarrowMC/marrow/pull/2176))
+
+### Site & Docs
+
+#### Improvements
+
+- Document `player_set_move` lifetimes and the one-shot fall reset in `sdk` and `cli`. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2152](https://github.com/MarrowMC/marrow/issues/2152). ([#2155](https://github.com/MarrowMC/marrow/pull/2155))
+
+**Full Changelog**: https://github.com/MarrowMC/marrow/compare/v0.3.21...v0.3.22
+
 ## 2026-12-28 v0.3.21
 
 ### Highlights

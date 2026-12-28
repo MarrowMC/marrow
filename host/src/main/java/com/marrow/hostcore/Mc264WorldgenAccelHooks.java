@@ -20,7 +20,6 @@ import java.lang.classfile.instruction.ReturnInstruction;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.ConstantDescs;
 import java.lang.constant.MethodTypeDesc;
-import java.lang.reflect.AccessFlag;
 import java.util.List;
 import java.util.Set;
 
@@ -397,7 +396,7 @@ public final class Mc264WorldgenAccelHooks {
         for (FieldModel fm : model.fields()) {
             if (name.equals(fm.fieldName().stringValue())
                 && desc.equals(fm.fieldType().stringValue())
-                && !fm.flags().has(AccessFlag.STATIC)) {
+                && (fm.flags().flagsMask() & ClassFile.ACC_STATIC) == 0) {
                 return true;
             }
         }
@@ -408,7 +407,7 @@ public final class Mc264WorldgenAccelHooks {
         for (MethodModel mm : model.methods()) {
             if (name.equals(mm.methodName().stringValue())
                 && desc.equals(mm.methodType().stringValue())
-                && mm.flags().has(AccessFlag.STATIC) == isStatic
+                && ((mm.flags().flagsMask() & ClassFile.ACC_STATIC) != 0) == isStatic
                 && mm.code().isPresent()) {
                 return true;
             }
