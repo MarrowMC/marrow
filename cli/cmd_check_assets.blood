@@ -1595,25 +1595,25 @@ priv fn car_parse_model(
         if en.is_array() {
             m.has_elements = true
             let seen_face: Map<str, bool> = Map.new<str, bool>()
-            let n: u64 = en.len()
-            let i: u64 = 0u64
-            while i < n {
-                if en.at(i) is .Some(elem) {
-                    if elem.is_object() {
-                        if elem.get("faces") is .Some(faces) {
-                            if faces.is_object() {
-                                let fit: std.json.DocFields = faces.fields()
-                                loop {
-                                    let .Some(ff) = fit.next(faces) else {
-                                        break
-                                    }
-                                    if ff.value.is_object() {
-                                        if ff.value.get("texture") is .Some(ftn) {
-                                            if ftn.as_str() is .Some(ft) {
-                                                if !seen_face.contains(ft) {
-                                                    seen_face.insert(ft.clone(), true)
-                                                    m.face_tex_refs.push(move ft)
-                                                }
+            let eit: std.json.DocElems = en.elems()
+            loop {
+                let .Some(elem) = eit.next(en) else {
+                    break
+                }
+                if elem.is_object() {
+                    if elem.get("faces") is .Some(faces) {
+                        if faces.is_object() {
+                            let fit: std.json.DocFields = faces.fields()
+                            loop {
+                                let .Some(ff) = fit.next(faces) else {
+                                    break
+                                }
+                                if ff.value.is_object() {
+                                    if ff.value.get("texture") is .Some(ftn) {
+                                        if ftn.as_str() is .Some(ft) {
+                                            if !seen_face.contains(ft) {
+                                                seen_face.insert(ft.clone(), true)
+                                                m.face_tex_refs.push(move ft)
                                             }
                                         }
                                     }
@@ -1622,25 +1622,23 @@ priv fn car_parse_model(
                         }
                     }
                 }
-                i += 1u64
             }
         }
     }
     if root.get("overrides") is .Some(on) {
         if on.is_array() {
-            let n: u64 = on.len()
-            let i: u64 = 0u64
-            while i < n {
-                if on.at(i) is .Some(ov) {
-                    if ov.is_object() {
-                        if ov.get("model") is .Some(omn) {
-                            if omn.as_str() is .Some(om) {
-                                m.override_models.push(move om)
-                            }
+            let oit: std.json.DocElems = on.elems()
+            loop {
+                let .Some(ov) = oit.next(on) else {
+                    break
+                }
+                if ov.is_object() {
+                    if ov.get("model") is .Some(omn) {
+                        if omn.as_str() is .Some(om) {
+                            m.override_models.push(move om)
                         }
                     }
                 }
-                i += 1u64
             }
         }
     }
@@ -1857,13 +1855,10 @@ priv fn car_ingest_atlases(
         if !sources.is_array() {
             continue
         }
-        let sn: u64 = sources.len()
-        let si: u64 = 0u64
-        while si < sn {
-            let entry_opt: Option<std.json.DocNode> = sources.at(si)
-            si += 1u64
-            let .Some(src) = entry_opt else {
-                continue
+        let sit: std.json.DocElems = sources.elems()
+        loop {
+            let .Some(src) = sit.next(sources) else {
+                break
             }
             if !src.is_object() {
                 continue

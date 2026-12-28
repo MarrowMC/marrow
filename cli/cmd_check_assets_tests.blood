@@ -1320,6 +1320,64 @@ priv fn car_test_count_path_rule(rep: AssetRefReport, is_error: bool, rule: str,
     c
 }
 
+test "issue_2048_check_assets_large_model_elements_sequential" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root: str = pjoin(std.sys.temp_dir(), "marrow-car-2048-tmp")
+        fs_remove_tree_quiet(root)
+        defer fs_remove_tree_quiet(root)
+
+        let count: u64 = 2500u64
+        let ok_mod: str = pjoin(root, "ok")
+        car_test_write_mod_shell(ok_mod, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(ok_mod, "assets/demo/lang/en_us.json"), "{\"item.demo.mesh\":\"Mesh\"}")
+
+        let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(count * 70u64 + 128u64)
+        buf.push_str("{\"textures\":{\"ok\":\"minecraft:block/stone\"},\"elements\":[")
+        let i: u64 = 0u64
+        while i < count {
+            if i > 0u64 {
+                buf.push_byte(',')
+            }
+            buf.push_str("{\"from\":[0,0,0],\"to\":[1,1,1],\"faces\":{\"up\":{\"texture\":\"#ok\"}}}")
+            i += 1u64
+        }
+        buf.push_str("]}")
+        let ok_json: str = try { buf.to_str()? } catch { std.Malformed { .. } => "" }
+        assert ok_json.len() > 0u64
+        assert fs_write_text(pjoin(ok_mod, "assets/demo/models/item/mesh.json"), ok_json)
+        let r_ok: AssetRefReport = car_test_run(ok_mod)
+        assert r_ok.error_count == 0u64
+        assert r_ok.warning_count == 0u64
+
+        // Place an unresolved texture variable on the final element and a missing override model
+        // to verify the sequential pass still validates every element and override entry.
+        let bad_mod: str = pjoin(root, "bad")
+        car_test_write_mod_shell(bad_mod, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(bad_mod, "assets/demo/lang/en_us.json"), "{\"item.demo.mesh\":\"Mesh\"}")
+        let bbuf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(count * 70u64 + 256u64)
+        bbuf.push_str("{\"textures\":{\"ok\":\"minecraft:block/stone\"},\"elements\":[")
+        i = 0u64
+        while i < count {
+            if i > 0u64 {
+                bbuf.push_byte(',')
+            }
+            if i + 1u64 == count {
+                bbuf.push_str("{\"from\":[0,0,0],\"to\":[1,1,1],\"faces\":{\"up\":{\"texture\":\"#missing_tail\"}}}")
+            } else {
+                bbuf.push_str("{\"from\":[0,0,0],\"to\":[1,1,1],\"faces\":{\"up\":{\"texture\":\"#ok\"}}}")
+            }
+            i += 1u64
+        }
+        bbuf.push_str("],\"overrides\":[{\"predicate\":{},\"model\":\"demo:item/missing_ov\"}]}")
+        let bad_json: str = try { bbuf.to_str()? } catch { std.Malformed { .. } => "" }
+        assert bad_json.len() > 0u64
+        assert fs_write_text(pjoin(bad_mod, "assets/demo/models/item/mesh.json"), bad_json)
+        let r_bad: AssetRefReport = car_test_run(bad_mod)
+        assert car_test_has_item(r_bad, true, "unresolved_texture_var", "#missing_tail")
+        assert car_test_has_item(r_bad, true, "missing_model", "demo:item/missing_ov")
+    }
+}
+
 test "issue_1998_check_assets_refuses_all_invalid_data_json" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let root: str = pjoin(std.sys.temp_dir(), "marrow-car-1998-tmp")
