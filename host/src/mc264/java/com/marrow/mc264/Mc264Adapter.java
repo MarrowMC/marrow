@@ -12014,6 +12014,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     ad.runtime.onWorldPost(!wantInst);
                 }
                 ad.runtime.drainClientCommands();
+            } else if (ad.runtime.isAgentEnabled()) {
+                ad.runtime.drainClientCommands();
             }
             if (!checkedLights && ad.lightPass != null) {
                 ad.lightPass.skip();
@@ -12028,6 +12030,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.worldBridge.flushWorldPost(mc, ad.runtime);
             ad.worldBridge.endWorldPostFrame();
             Mc264FrameReadback.onWorldPost(mc, ad.runtime);
+            ad.worldBridge.serviceWorldScreenshots(mc, ad.runtime);
         }
     }
 

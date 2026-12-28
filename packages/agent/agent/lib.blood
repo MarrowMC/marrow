@@ -308,6 +308,13 @@ pub struct ConfigUpdate {
     pub value: str
 }
 
+/// Screenshot capture stage: final composited framebuffer after GUI and `Gpu.post_pass_final` (default, matches `video.STAGE_FINAL`).
+pub const SHOT_STAGE_FINAL: u8 = 0u8
+/// Screenshot capture stage: world framebuffer after mod 3D and `Gpu.post_pass`, before hand, GUI, and `Gpu.post_pass_final` (matches `video.STAGE_WORLD`).
+pub const SHOT_STAGE_WORLD: u8 = 1u8
+/// Screenshot capture stage: post-GUI framebuffer (world, vanilla GUI, Marrow UI, and tooltips on `mainRenderTarget`) before `Gpu.post_pass_final` (matches `video.STAGE_UI`).
+pub const SHOT_STAGE_UI: u8 = 2u8
+
 /// Asynchronous `GET /screenshot` request parked for host-side `Renderpearl` readback.
 pub struct PendingScreenshot {
     /// Native IPC client slot ID awaiting the `image/png` response.
@@ -322,6 +329,8 @@ pub struct PendingScreenshot {
     pub rw: i32,
     /// Crop height in framebuffer pixels.
     pub rh: i32,
+    /// Requested capture stage (`SHOT_STAGE_FINAL`, `SHOT_STAGE_WORLD`, or `SHOT_STAGE_UI`).
+    pub stage: u8,
     /// `true` once `RES_CAPTURE_SCREENSHOT` has been pushed onto `clientCmd`.
     pub dispatched: bool,
     /// Monotonic timeout deadline in nanoseconds (`std.sys.Clock.now()`).
@@ -5923,7 +5932,13 @@ priv fn try_park_host_screenshot(
     }
     let stage_dec: std.bytes.Bytes = url_decode_query(stage_raw)
     let stage: [u8] = if stage_dec.len() == 0u64 { default_stage } else { stage_dec.view_of() }
-    if !eq_str_bytes("final", stage) && !eq_str_bytes("world", stage) {
+    let stage_id: u8 = if eq_str_bytes("final", stage) {
+        SHOT_STAGE_FINAL
+    } else if eq_str_bytes("world", stage) {
+        SHOT_STAGE_WORLD
+    } else if eq_str_bytes("ui", stage) {
+        SHOT_STAGE_UI
+    } else {
         return .Some(build_json_response(400u16, "{\"error\":\"bad_stage\"}"))
     }
     let has_reg: bool = false
@@ -5959,7 +5974,7 @@ priv fn try_park_host_screenshot(
     srv.next_shot_seq = if seq == 0xFFFF_FFFFu32 { 1u32 } else { seq + 1u32 }
     let deadline: u64 = std.u64.saturating_add(now_ns, 5_000_000_000u64)
     srv.pending_shots.push(PendingScreenshot {
-        client_id: client_id, seq: seq, rx: rx, ry: ry, rw: rw, rh: rh,
+        client_id: client_id, seq: seq, rx: rx, ry: ry, rw: rw, rh: rh, stage: stage_id,
         dispatched: false, deadline_ns: deadline,
     })
     .None

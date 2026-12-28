@@ -251,8 +251,16 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     public static final int RES_DESTROY_TEXTURE = 9;
     /** {@code CMD_MRHI_RESOURCE} sub-op: update additive camera impulse offset (yaw/pitch/roll/FOV/pos). */
     public static final int RES_CAMERA_OFFSET = 10;
-    /** {@code CMD_MRHI_RESOURCE} sub-op: capture post-GUI {@code MAIN_COLOR} to {@code .marrow/shot_<seq>.png}. */
+    /** {@code CMD_MRHI_RESOURCE} sub-op: capture {@code MAIN_COLOR} at a requested stage to {@code .marrow/shot_<seq>.png}. */
     public static final int RES_CAPTURE_SCREENSHOT = 11;
+    /** Exact byte length of a stage-tagged {@link #RES_CAPTURE_SCREENSHOT} record ({@code 24} B legacy defaults to {@link #SHOT_STAGE_FINAL}). */
+    public static final int RES_CAPTURE_SCREENSHOT_BYTES = 28;
+    /** Screenshot stage: final framebuffer after GUI and {@code Gpu.post_pass_final} (matches {@code agent.SHOT_STAGE_FINAL}). */
+    public static final int SHOT_STAGE_FINAL = 0;
+    /** Screenshot stage: world framebuffer after mod 3D and {@code Gpu.post_pass}, before hand/GUI/{@code Gpu.post_pass_final}. */
+    public static final int SHOT_STAGE_WORLD = 1;
+    /** Screenshot stage: post-GUI framebuffer (world, vanilla GUI, Marrow UI, tooltips) before {@code Gpu.post_pass_final}. */
+    public static final int SHOT_STAGE_UI = 2;
     /** {@code CMD_MRHI_RESOURCE} sub-op: upload an RGBA8 sub-rectangle {@code (x, y, w, rows)} into a texture. */
     public static final int RES_WRITE_TEXTURE_SUBRECT = 12;
     /** {@code CMD_MRHI_RESOURCE} sub-op: bake an item/block icon via vanilla {@code FeatureRenderDispatcher}. */
@@ -333,7 +341,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     private static final ValueLayout.OfLong I64_LE = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
     private static final ValueLayout.OfFloat F32_LE = ValueLayout.JAVA_FLOAT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
 
-    private record ScreenshotReq(long seq, int rx, int ry, int rw, int rh) {}
+    record ScreenshotReq(long seq, int rx, int ry, int rw, int rh) {}
 
     /** Additive per-frame camera modifier emitted by {@code anim.CameraRig}. */
     public record CameraOffset(
@@ -365,6 +373,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     private int heldStepColorW;
     private int heldStepColorH;
     private GpuFormat heldStepColorFmt;
+    private final ConcurrentLinkedQueue<ScreenshotReq> pendingWorldScreenshots = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<ScreenshotReq> pendingUiScreenshots = new ConcurrentLinkedQueue<>();
     private final AtomicLong nextHandle = new AtomicLong(FIRST_USER_HANDLE);
     private final long startNanos = System.nanoTime();
 
@@ -1115,8 +1125,13 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     /** Replays queued post-GUI 2D UI {@code MRHI} streams and services {@code /screenshot} readbacks. */
     public int flushPostGui(Minecraft mc, HostCoreRuntime runtime) {
         if (mc == null) return 0;
-        if (mc.level == null && !pendingStreams.isEmpty()) {
-            discardStreams(pendingStreams);
+        if (mc.level == null) {
+            if (!pendingStreams.isEmpty()) {
+                discardStreams(pendingStreams);
+            }
+            if (!pendingWorldScreenshots.isEmpty()) {
+                failScreenshots(pendingWorldScreenshots, runtime != null ? runtime.gameDir() : null);
+            }
         }
         java.util.function.BooleanSupplier ovPending = this.postGuiOverlayPending;
         boolean hasOverlay = (ovPending != null && ovPending.getAsBoolean())
@@ -1128,7 +1143,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         }
         boolean needStepCapture = stepMode && !stepHeld;
         if (pendingUiStreams.isEmpty() && pendingUiOverlayStreams.isEmpty() && !hasPendingFinalPost
-            && pendingResources.isEmpty() && pendingScreenshots.isEmpty() && !needStepCapture
+            && pendingResources.isEmpty() && pendingScreenshots.isEmpty() && pendingUiScreenshots.isEmpty() && !needStepCapture
             && !iconBaker.hasPending() && !hasOverlay && !Mc264FrameReadback.hasPendingWork()) return 0;
         GpuDevice device = RenderSystem.tryGetDevice();
         RenderTarget rt = mc.gameRenderer != null ? mc.gameRenderer.mainRenderTarget() : null;
@@ -1165,6 +1180,9 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         if (Mc264TooltipBridge.hasPendingPostGuiShowItem(mc)) {
             Mc264TooltipBridge.flushPostGuiShowItem(mc);
         }
+        if (!pendingUiScreenshots.isEmpty() && runtime != null && runtime.gameDir() != null) {
+            serviceScreenshots(pendingUiScreenshots, device, rt.getColorTextureView().texture(), rt.width, rt.height, runtime);
+        }
         if (hasPendingFinalPost) {
             cmds += flushFinalPostQueue(device, color, depth, rt.width, rt.height, rfs, runtime, mc.level != null);
         }
@@ -1178,7 +1196,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                 && heldStepColorW == rt.width && heldStepColorH == rt.height)
                 ? heldStepColorTex
                 : mainTex;
-            serviceScreenshots(device, shotTex, rt.width, rt.height, runtime);
+            serviceScreenshots(pendingScreenshots, device, shotTex, rt.width, rt.height, runtime);
         }
         return cmds;
     }
@@ -1278,13 +1296,89 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         heldStepColorFmt = null;
     }
 
-    private void serviceScreenshots(GpuDevice device, GpuTexture colorTex, int w, int h, HostCoreRuntime runtime) {
+    /**
+     * Services queued {@link #SHOT_STAGE_WORLD} screenshots at the end of {@code onWorldPost}
+     * (after mod 3D and {@code Gpu.post_pass}, before hand, GUI, and {@code Gpu.post_pass_final}).
+     * Zero GPU work and zero allocation when no world-stage screenshot is queued.
+     */
+    public void serviceWorldScreenshots(Minecraft mc, HostCoreRuntime runtime) {
+        if (pendingWorldScreenshots.isEmpty()) return;
+        if (mc == null || mc.level == null || runtime == null || runtime.gameDir() == null) return;
+        GpuDevice device = RenderSystem.tryGetDevice();
+        RenderTarget rt = mc.gameRenderer != null ? mc.gameRenderer.mainRenderTarget() : null;
+        if (device == null || rt == null || rt.getColorTextureView() == null) {
+            failScreenshots(pendingWorldScreenshots, runtime.gameDir());
+            return;
+        }
+        serviceScreenshots(pendingWorldScreenshots, device, rt.getColorTextureView().texture(), rt.width, rt.height, runtime);
+    }
+
+    ConcurrentLinkedQueue<ScreenshotReq> screenshotQueue(int stage) {
+        return switch (stage) {
+            case SHOT_STAGE_FINAL -> pendingScreenshots;
+            case SHOT_STAGE_WORLD -> pendingWorldScreenshots;
+            case SHOT_STAGE_UI -> pendingUiScreenshots;
+            default -> null;
+        };
+    }
+
+    static void failScreenshots(ConcurrentLinkedQueue<ScreenshotReq> queue, java.nio.file.Path gameDir) {
+        if (gameDir == null) {
+            queue.clear();
+            return;
+        }
+        java.nio.file.Path dir = gameDir.resolve(".marrow");
+        ScreenshotReq req;
+        while ((req = queue.poll()) != null) {
+            try {
+                java.nio.file.Files.createDirectories(dir);
+                writeShotAtomic(dir, req.seq(), new byte[0]);
+            } catch (Throwable ignored) {
+                // Runtime deadline will return screenshot_timeout if the sentinel cannot be written.
+            }
+        }
+    }
+
+    static int writeScreenshotQueue(
+        ConcurrentLinkedQueue<ScreenshotReq> queue, ByteBuffer src, int w, int h, java.nio.file.Path dir
+    ) throws java.io.IOException {
+        int count = 0;
+        ScreenshotReq req;
+        while ((req = queue.poll()) != null) {
+            int rx = Math.max(0, Math.min(w - 1, req.rx()));
+            int ry = Math.max(0, Math.min(h - 1, req.ry()));
+            int rw = Math.max(1, Math.min(w - rx, req.rw()));
+            int rh = Math.max(1, Math.min(h - ry, req.rh()));
+            byte[] png = encodePngRgba8BottomUp(src, w, h, rx, ry, rw, rh);
+            writeShotAtomic(dir, req.seq(), png);
+            count++;
+        }
+        return count;
+    }
+
+    private static void writeShotAtomic(java.nio.file.Path dir, long seq, byte[] bytes) throws java.io.IOException {
+        java.nio.file.Path tmp = dir.resolve("shot_" + seq + ".tmp");
+        java.nio.file.Path dst = dir.resolve("shot_" + seq + ".png");
+        java.nio.file.Files.write(tmp, bytes);
+        try {
+            java.nio.file.Files.move(tmp, dst,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } catch (java.nio.file.AtomicMoveNotSupportedException ex) {
+            java.nio.file.Files.move(tmp, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    private void serviceScreenshots(
+        ConcurrentLinkedQueue<ScreenshotReq> queue,
+        GpuDevice device, GpuTexture colorTex, int w, int h, HostCoreRuntime runtime
+    ) {
         if (w <= 0 || h <= 0 || colorTex.getFormat() != GpuFormat.RGBA8_UNORM) {
-            pendingScreenshots.clear();
+            failScreenshots(queue, runtime.gameDir());
             return;
         }
         long totalBytes = (long) w * (long) h * 4L;
-        if (totalBytes > 64L * 1024L * 1024L) { pendingScreenshots.clear(); return; }
+        if (totalBytes > 64L * 1024L * 1024L) { failScreenshots(queue, runtime.gameDir()); return; }
         GpuBuffer rb = device.createBuffer(() -> "marrow_shot_rb", GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, totalBytes);
         try {
             CommandEncoder enc = device.createCommandEncoder();
@@ -1294,33 +1388,15 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             enc.submit();
             boolean ok;
             try { ok = fence.awaitCompletion(5_000_000_000L); } finally { fence.close(); }
-            if (!ok) { pendingScreenshots.clear(); return; }
+            if (!ok) { failScreenshots(queue, runtime.gameDir()); return; }
             java.nio.file.Path dir = runtime.gameDir().resolve(".marrow");
             java.nio.file.Files.createDirectories(dir);
             try (var mv = rb.slice().map(true, false)) {
-                ByteBuffer src = mv.data();
-                ScreenshotReq req;
-                while ((req = pendingScreenshots.poll()) != null) {
-                    int rx = Math.max(0, Math.min(w - 1, req.rx()));
-                    int ry = Math.max(0, Math.min(h - 1, req.ry()));
-                    int rw = Math.max(1, Math.min(w - rx, req.rw()));
-                    int rh = Math.max(1, Math.min(h - ry, req.rh()));
-                    byte[] png = encodePngRgba8BottomUp(src, w, h, rx, ry, rw, rh);
-                    java.nio.file.Path tmp = dir.resolve("shot_" + req.seq() + ".tmp");
-                    java.nio.file.Path dst = dir.resolve("shot_" + req.seq() + ".png");
-                    java.nio.file.Files.write(tmp, png);
-                    try {
-                        java.nio.file.Files.move(tmp, dst,
-                            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                    } catch (java.nio.file.AtomicMoveNotSupportedException ex) {
-                        java.nio.file.Files.move(tmp, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                    }
-                }
+                writeScreenshotQueue(queue, mv.data(), w, h, dir);
             }
         } catch (Throwable t) {
             runtime.diagnostics().warn("MRHI_SHOT_FAIL", "Renderpearl screenshot readback failed: " + t.getMessage());
-            pendingScreenshots.clear();
+            failScreenshots(queue, runtime.gameDir());
         } finally {
             rb.close();
         }
@@ -1553,7 +1629,11 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             }
             if (sub == RES_CAPTURE_SCREENSHOT) {
                 long seq = Integer.toUnsignedLong(bb0.getInt(4));
-                pendingScreenshots.add(new ScreenshotReq(seq, bb0.getInt(8), bb0.getInt(12), bb0.getInt(16), bb0.getInt(20)));
+                int stage = rlen >= RES_CAPTURE_SCREENSHOT_BYTES ? bb0.getInt(24) : SHOT_STAGE_FINAL;
+                ConcurrentLinkedQueue<ScreenshotReq> q = screenshotQueue(stage);
+                if (q != null) {
+                    q.add(new ScreenshotReq(seq, bb0.getInt(8), bb0.getInt(12), bb0.getInt(16), bb0.getInt(20)));
+                }
                 markArenaConsumed(record);
                 return;
             }
@@ -3497,6 +3577,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         discardFinalPostStreams();
         discardResources();
         pendingScreenshots.clear();
+        pendingWorldScreenshots.clear();
+        pendingUiScreenshots.clear();
         releaseHeldStepColor();
         iconBaker.close();
         Mc264TooltipBridge.closePostGuiRenderer();

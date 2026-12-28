@@ -2906,23 +2906,31 @@ test "GET /screenshot parks for Renderpearl host readback and enforces cap and b
         assert dispatch_http_bytes(mut srv, mut frame, mut ui_ctx, mut gpu_ctx, 7i32, r_ok.view_of()) is .None
         assert srv.pending_shots.len() == 1u64
         assert srv.pending_shots[0u64].client_id == 7i32 && srv.pending_shots[0u64].rx == 10i32 && srv.pending_shots[0u64].rw == 100i32
+        assert srv.pending_shots[0u64].stage == SHOT_STAGE_FINAL
 
-        // Fill remaining 3 slots, then verify 5th returns 503 screenshot_busy.
-        let i: i32 = 8i32
-        while i <= 10i32 {
-            assert dispatch_http_bytes(mut srv, mut frame, mut ui_ctx, mut gpu_ctx, i, r_ok.view_of()) is .None
-            i += 1i32
-        }
+        // Fill remaining 3 slots with explicit world, ui, and final stages, then verify 5th returns 503 screenshot_busy.
+        let r_world: Vec<u8> = make_req("GET", "/screenshot?stage=world", 41403u32, TEST_TOKEN, "", "")
+        let r_ui: Vec<u8> = make_req("GET", "/screenshot?stage=ui", 41403u32, TEST_TOKEN, "", "")
+        let r_final: Vec<u8> = make_req("GET", "/screenshot?stage=final", 41403u32, TEST_TOKEN, "", "")
+        assert dispatch_http_bytes(mut srv, mut frame, mut ui_ctx, mut gpu_ctx, 8i32, r_world.view_of()) is .None
+        assert dispatch_http_bytes(mut srv, mut frame, mut ui_ctx, mut gpu_ctx, 9i32, r_ui.view_of()) is .None
+        assert dispatch_http_bytes(mut srv, mut frame, mut ui_ctx, mut gpu_ctx, 10i32, r_final.view_of()) is .None
+        assert srv.pending_shots[1u64].stage == SHOT_STAGE_WORLD
+        assert srv.pending_shots[2u64].stage == SHOT_STAGE_UI
+        assert srv.pending_shots[3u64].stage == SHOT_STAGE_FINAL
         let .Some(busy) = dispatch_http_bytes(mut srv, mut frame, mut ui_ctx, mut gpu_ctx, 11i32, r_ok.view_of()) else { assert false; return }
         assert std.text.from_utf8_lossy(busy.view_of()).contains("503")
 
-        // OOB region and unsupported stage return 400.
+        // OOB region and unknown stages return 400.
         let r_oob: Vec<u8> = make_req("GET", "/screenshot?region=1200,0,200,10", 41403u32, TEST_TOKEN, "", "")
         let .Some(oob) = dispatch_http_bytes(mut srv, mut frame, mut ui_ctx, mut gpu_ctx, 12i32, r_oob.view_of()) else { assert false; return }
         assert std.text.from_utf8_lossy(oob.view_of()).contains("400")
-        let r_stage: Vec<u8> = make_req("GET", "/screenshot?stage=ui", 41403u32, TEST_TOKEN, "", "")
+        let r_stage: Vec<u8> = make_req("GET", "/screenshot?stage=hud", 41403u32, TEST_TOKEN, "", "")
         let .Some(bad_st) = dispatch_http_bytes(mut srv, mut frame, mut ui_ctx, mut gpu_ctx, 13i32, r_stage.view_of()) else { assert false; return }
         assert std.text.from_utf8_lossy(bad_st.view_of()).contains("400")
+        let r_depth: Vec<u8> = make_req("GET", "/screenshot?stage=depth", 41403u32, TEST_TOKEN, "", "")
+        let .Some(bad_dp) = dispatch_http_bytes(mut srv, mut frame, mut ui_ctx, mut gpu_ctx, 15i32, r_depth.view_of()) else { assert false; return }
+        assert std.text.from_utf8_lossy(bad_dp.view_of()).contains("400")
 
         // Disabled host screenshot returns 503 gpu_unavailable.
         srv.host_screenshot_enabled = false

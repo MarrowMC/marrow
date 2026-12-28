@@ -4678,3 +4678,24 @@ test "issue_2022_rt_bones_upload_bounds_and_no_partial_emit" {
         assert res.byte_len <= 16u64 && res.dropped_uploads == 0u64
     }
 }
+
+test "issue_2056_mrhi_screenshot_record_encodes_stage" {
+    let rec: [u8; 28] = [0u8; 28]
+    let short_rec: [u8; 24] = [0u8; 24]
+    assert !encode_mrhi_screenshot_rec(mut short_rec, 1u32, 0i32, 0i32, 64i32, 64i32, agent.SHOT_STAGE_FINAL)
+    assert !encode_mrhi_screenshot_rec(mut rec, 1u32, 0i32, 0i32, 64i32, 64i32, 3u8)
+
+    assert encode_mrhi_screenshot_rec(mut rec, 9u32, 10i32, 20i32, 300i32, 200i32, agent.SHOT_STAGE_WORLD)
+    assert wire.get_u32_le(rec, 0u64) == MRHI_RES_CAPTURE_SCREENSHOT
+    assert wire.get_u32_le(rec, 4u64) == 9u32
+    assert wire.get_i32_le(rec, 8u64) == 10i32
+    assert wire.get_i32_le(rec, 12u64) == 20i32
+    assert wire.get_i32_le(rec, 16u64) == 300i32
+    assert wire.get_i32_le(rec, 20u64) == 200i32
+    assert wire.get_u32_le(rec, 24u64) == 1u32
+
+    assert encode_mrhi_screenshot_rec(mut rec, 10u32, 0i32, 0i32, 1i32, 1i32, agent.SHOT_STAGE_UI)
+    assert wire.get_u32_le(rec, 24u64) == 2u32
+    assert encode_mrhi_screenshot_rec(mut rec, 11u32, 0i32, 0i32, 1i32, 1i32, agent.SHOT_STAGE_FINAL)
+    assert wire.get_u32_le(rec, 24u64) == 0u32
+}

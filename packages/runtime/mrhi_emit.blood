@@ -234,16 +234,25 @@ priv fn mrhi_try_push_upload(b: HostBridge, payload: [u8]) -> bool needs { sys.S
     mrhi_push_client_cmd(b, wire.CMD_MRHI_RESOURCE, payload)
 }
 
-/// Pushes a `RES_CAPTURE_SCREENSHOT` request (`24 B`) onto `clientCmd` for host-side `Renderpearl` readback.
-pub fn rt_emit_mrhi_screenshot(bh: u64, seq: u32, rx: i32, ry: i32, rw: i32, rh: i32) -> bool needs { sys.SysC } {
-    if bh == 0u64 { return false }
-    let rec: [u8; 24] = [0u8; 24]
+/// Encodes a 28-byte `RES_CAPTURE_SCREENSHOT` record (`sub, seq, rx, ry, rw, rh, stage`) into `rec`.
+@budget(max_heap_allocs: 0)
+pub fn encode_mrhi_screenshot_rec(mut rec: [u8], seq: u32, rx: i32, ry: i32, rw: i32, rh: i32, stage: u8) -> bool {
+    if rec.len() < 28u64 || stage > agent.SHOT_STAGE_UI { return false }
     wire.put_u32_le(mut rec, 0u64, MRHI_RES_CAPTURE_SCREENSHOT)
     wire.put_u32_le(mut rec, 4u64, seq)
     wire.put_i32_le(mut rec, 8u64, rx)
     wire.put_i32_le(mut rec, 12u64, ry)
     wire.put_i32_le(mut rec, 16u64, rw)
     wire.put_i32_le(mut rec, 20u64, rh)
+    wire.put_u32_le(mut rec, 24u64, stage.to_u32())
+    true
+}
+
+/// Pushes a `RES_CAPTURE_SCREENSHOT` request (`28 B`) onto `clientCmd` for host-side `Renderpearl` readback.
+pub fn rt_emit_mrhi_screenshot(bh: u64, seq: u32, rx: i32, ry: i32, rw: i32, rh: i32, stage: u8) -> bool needs { sys.SysC } {
+    if bh == 0u64 { return false }
+    let rec: [u8; 28] = [0u8; 28]
+    if !encode_mrhi_screenshot_rec(mut rec, seq, rx, ry, rw, rh, stage) { return false }
     let b_bx1: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
     let b_sl1: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx1)
     let ok: bool = mrhi_push_client_cmd(b_sl1[0u64], wire.CMD_MRHI_RESOURCE, rec)

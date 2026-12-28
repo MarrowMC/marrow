@@ -5671,6 +5671,94 @@ public final class RenderpearlWorldBridgeTest {
         }
     }
 
+    private static byte[] resCaptureShot(int seq, int rx, int ry, int rw, int rh, int stage) {
+        return ByteBuffer.allocate(RenderpearlWorldBridge.RES_CAPTURE_SCREENSHOT_BYTES)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(RenderpearlWorldBridge.RES_CAPTURE_SCREENSHOT)
+            .putInt(seq).putInt(rx).putInt(ry).putInt(rw).putInt(rh).putInt(stage)
+            .array();
+    }
+
+    private static void testIssue2056ScreenshotStageRouting() throws Exception {
+        java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("marrow-i2056-");
+        RenderpearlWorldBridge closedRef;
+        try {
+          try (RenderpearlWorldBridge bridge = new RenderpearlWorldBridge()) {
+            closedRef = bridge;
+            // Route 28-byte requests to distinct queues; legacy 24-byte -> final; unknown stage dropped (no fallback).
+            bridge.enqueueResourceCommand(resCaptureShot(1, 0, 0, 1, 1, RenderpearlWorldBridge.SHOT_STAGE_WORLD));
+            bridge.enqueueResourceCommand(resCaptureShot(2, 0, 0, 1, 1, RenderpearlWorldBridge.SHOT_STAGE_UI));
+            bridge.enqueueResourceCommand(resCaptureShot(3, 0, 0, 1, 1, RenderpearlWorldBridge.SHOT_STAGE_FINAL));
+            bridge.enqueueResourceCommand(ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(RenderpearlWorldBridge.RES_CAPTURE_SCREENSHOT)
+                .putInt(4).putInt(0).putInt(0).putInt(1).putInt(1).array());
+            bridge.enqueueResourceCommand(resCaptureShot(5, 0, 0, 1, 1, 99));
+            bridge.enqueueResourceCommand(resCaptureShot(6, 0, 0, 1, 1, -1));
+
+            check(bridge.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_WORLD).size() == 1, "i2056: 1 world shot");
+            check(bridge.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_UI).size() == 1, "i2056: 1 ui shot");
+            check(bridge.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_FINAL).size() == 2, "i2056: 2 final shots (no fallback from invalid)");
+            check(bridge.screenshotQueue(99) == null, "i2056: unknown stage queue is null");
+
+            // Drain each stage against a distinct 1x1 RGBA8 pixel; other queues stay untouched.
+            java.nio.file.Path dir = tmp.resolve(".marrow");
+            java.nio.file.Files.createDirectories(dir);
+            ByteBuffer worldPx = ByteBuffer.wrap(new byte[] { 107, 48, 64, (byte) 255 });
+            ByteBuffer uiPx = ByteBuffer.wrap(new byte[] { 107, 48, (byte) 200, (byte) 255 });
+            ByteBuffer finalPx = ByteBuffer.wrap(new byte[] { 107, (byte) 144, 64, (byte) 255 });
+
+            check(RenderpearlWorldBridge.writeScreenshotQueue(
+                bridge.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_WORLD), worldPx, 1, 1, dir) == 1,
+                "i2056: wrote 1 world png");
+            check(bridge.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_UI).size() == 1
+                && bridge.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_FINAL).size() == 2,
+                "i2056: world drain leaves ui and final queued");
+
+            check(RenderpearlWorldBridge.writeScreenshotQueue(
+                bridge.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_UI), uiPx, 1, 1, dir) == 1,
+                "i2056: wrote 1 ui png");
+            check(bridge.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_FINAL).size() == 2,
+                "i2056: ui drain leaves final queued");
+
+            check(RenderpearlWorldBridge.writeScreenshotQueue(
+                bridge.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_FINAL), finalPx, 1, 1, dir) == 2,
+                "i2056: wrote 2 final pngs");
+
+            byte[] pWorld = java.nio.file.Files.readAllBytes(dir.resolve("shot_1.png"));
+            byte[] pUi = java.nio.file.Files.readAllBytes(dir.resolve("shot_2.png"));
+            byte[] pFinal = java.nio.file.Files.readAllBytes(dir.resolve("shot_3.png"));
+            check(pWorld.length > 0 && pUi.length > 0 && pFinal.length > 0, "i2056: non-empty PNGs");
+            check(!java.util.Arrays.equals(pWorld, pFinal), "i2056: world PNG differs from final PNG");
+            check(!java.util.Arrays.equals(pUi, pFinal), "i2056: ui PNG differs from final PNG");
+            check(!java.util.Arrays.equals(pWorld, pUi), "i2056: world PNG differs from ui PNG");
+            check(!java.nio.file.Files.exists(dir.resolve("shot_5.png")), "i2056: invalid stage not written");
+
+            // Failing world screenshots (e.g. mc.level == null) writes a 0-byte sentinel so runtime replies 503.
+            bridge.enqueueResourceCommand(resCaptureShot(7, 0, 0, 1, 1, RenderpearlWorldBridge.SHOT_STAGE_WORLD));
+            RenderpearlWorldBridge.failScreenshots(bridge.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_WORLD), tmp);
+            check(bridge.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_WORLD).isEmpty(), "i2056: fail drains queue");
+            check(java.nio.file.Files.exists(dir.resolve("shot_7.png"))
+                && java.nio.file.Files.size(dir.resolve("shot_7.png")) == 0L,
+                "i2056: fail writes 0-byte sentinel");
+
+            // close() clears all three queues.
+            bridge.enqueueResourceCommand(resCaptureShot(8, 0, 0, 1, 1, RenderpearlWorldBridge.SHOT_STAGE_WORLD));
+            bridge.enqueueResourceCommand(resCaptureShot(9, 0, 0, 1, 1, RenderpearlWorldBridge.SHOT_STAGE_UI));
+            bridge.enqueueResourceCommand(resCaptureShot(10, 0, 0, 1, 1, RenderpearlWorldBridge.SHOT_STAGE_FINAL));
+          }
+          check(closedRef.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_WORLD).isEmpty()
+              && closedRef.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_UI).isEmpty()
+              && closedRef.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_FINAL).isEmpty(),
+              "i2056: close clears all screenshot queues");
+        } finally {
+            try (var st = java.nio.file.Files.walk(tmp)) {
+                for (java.nio.file.Path p : st.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                    java.nio.file.Files.deleteIfExists(p);
+                }
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testPostGuiOverlayOrderingAndVboRing();
         testBlendPresetMultiplyAndAudit();
@@ -5697,6 +5785,7 @@ public final class RenderpearlWorldBridgeTest {
         testTerrainUvHookCompositionAndCompile();
         testIssue1907TextureMipmapsAndCoalescing();
         testIssue1908Texture4096DeviceLimitAndBudget();
+        testIssue2056ScreenshotStageRouting();
         System.out.println("[RenderpearlWorldBridgeTest] PASS (" + checks + " checks)");
     }
 }

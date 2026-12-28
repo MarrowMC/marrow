@@ -11440,7 +11440,8 @@ priv fn poll_control_inner(
                 let ry: i32 = core.agent.pending_shots[si].ry
                 let rw: i32 = core.agent.pending_shots[si].rw
                 let rh: i32 = core.agent.pending_shots[si].rh
-                if rt_emit_mrhi_screenshot(s_bh, ps_seq, rx, ry, rw, rh) {
+                let st: u8 = core.agent.pending_shots[si].stage
+                if rt_emit_mrhi_screenshot(s_bh, ps_seq, rx, ry, rw, rh, st) {
                     core.agent.pending_shots[si].dispatched = true
                 }
             }
