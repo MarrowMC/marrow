@@ -810,6 +810,12 @@ public final class ServerPolicyCodec {
     public static final int SERVER_TICK_FLAG_SPRINTING = 8;
     /** Mask of all valid flag bits for {@link #SYNC_OP_SERVER_TICK_STATE}. */
     public static final int SERVER_TICK_FLAG_MASK = 0x0F;
+    /** Common, read-only {@code WorldRead.block_change_status}: {@code 0 B -> 24 B (latest_seq:u64@0, dropped:u64@8, reset_epoch:u64@16 LE)}. */
+    public static final int SYNC_OP_BLOCK_CHANGE_STATUS = 954;
+    /** Exact request byte size for {@link #SYNC_OP_BLOCK_CHANGE_STATUS}. */
+    public static final int BLOCK_CHANGE_STATUS_REQ_BYTES = 0;
+    /** Exact response byte size for {@link #SYNC_OP_BLOCK_CHANGE_STATUS}. */
+    public static final int BLOCK_CHANGE_STATUS_RESP_BYTES = 24;
 
     /** Server-only, read-only {@code WorldRead.command_arg_entities}: {@code name_len:u16@0, pad:u16=0@2, utf8[name_len]@4 -> total:i64@0, copied:u32@8, ids:u64[copied]@12}. */
     public static final int SYNC_OP_COMMAND_ARG_ENTITIES = 944;

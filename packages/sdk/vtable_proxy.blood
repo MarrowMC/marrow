@@ -7603,6 +7603,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_server_tick_state_locked(st.block_policy)
         })
     }
+    fn block_change_status() -> BlockChangeStatus {
+        std.sync.Shared.with_mutex<SimState, BlockChangeStatus>(s, |mut st: SimState| -> BlockChangeStatus {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return block_change_status_empty() }
+            sim_block_change_status_locked(st)
+        })
+    }
     fn player_has_advancement(player_id: u32, adv_id: str) -> Option<bool> {
         if player_id == 0u32 || !advancement_id_bytes_valid(adv_id) {
             return .None
@@ -16404,6 +16410,15 @@ pub fn sim_clear_block_changes(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.block_changes.entries.clear()
         st.block_changes.head = 0u64
         st.block_changes.len = 0u64
+        st.block_changes.reset_epoch = std.u64.saturating_add(st.block_changes.reset_epoch, 1u64)
+    })
+}
+
+/// Simulates `count` block-change records dropped at the producer on `s` (advancing `latest_seq`
+/// and `dropped` in `WorldRead.block_change_status` without pushing into `WorldRead.block_changes`).
+pub fn sim_drop_block_changes(s: std.sync.Shared<std.sync.Mutex<SimState>>, count: u64) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_drop_block_changes_locked(mut st, count)
     })
 }
 

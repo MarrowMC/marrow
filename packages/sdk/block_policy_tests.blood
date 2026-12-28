@@ -2218,6 +2218,59 @@ test "issue_2041_server_tick_state_codec_and_simhost" {
     provide { SimHost(s) } { assert WorldRead.server_tick_state() is .None }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn bp_block_change_status_zero_alloc(st: SimState, raw: [u8]) -> (BlockChangeStatus, Option<BlockChangeStatus>) {
+    (sim_block_change_status_locked(st), decode_block_change_status(raw))
+}
+
+test "issue_2042_block_change_status_codec_and_tail_drop" {
+    assert OP_WR_BLOCK_CHANGE_STATUS == 0x07F3u32
+    assert BLOCK_CHANGE_STATUS_REQ_BYTES == 0u64
+    assert BLOCK_CHANGE_STATUS_RESP_BYTES == 24u64
+
+    let want: BlockChangeStatus = BlockChangeStatus {
+        latest_seq: 6554u64, dropped: 1u64, reset_epoch: 3u64,
+    }
+    let buf: [u8; 24] = [0u8; 24]
+    assert !encode_block_change_status(mut buf[0u64..23u64], want)
+    assert encode_block_change_status(mut buf, want)
+    assert decode_block_change_status(buf) == .Some(want)
+    assert decode_block_change_status(buf[0u64..23u64]) is .None
+    assert decode_block_change_status([]) is .None
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let out: [BlockChange; 16] = [block_change_empty(); 16]
+    provide { SimHost(s) } {
+        assert WorldRead.block_change_status() == block_change_status_empty()
+        WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, 1u32)
+        WorldWrite.set_block(0i32, 2i32, 64i32, 1i32, 1u32)
+        assert WorldRead.block_changes(0u64, mut out) == 2u32
+        assert out[1u64].seq == 2u64
+        assert WorldRead.block_change_status() == BlockChangeStatus { latest_seq: 2u64, dropped: 0u64, reset_epoch: 0u64 }
+    }
+
+    // Simulate a tail-drop burst with NO subsequent block change.
+    sim_drop_block_changes(s, 5u64)
+    provide { SimHost(s) } {
+        assert WorldRead.block_changes(2u64, mut out) == 0u32
+        let st: BlockChangeStatus = WorldRead.block_change_status()
+        assert st.latest_seq == 7u64 && st.dropped == 5u64 && st.reset_epoch == 0u64
+    }
+
+    // World reset bumps reset_epoch while keeping latest_seq and dropped monotonic.
+    sim_clear_block_changes(s)
+    provide { SimHost(s) } {
+        assert WorldRead.block_changes(0u64, mut out) == 0u32
+        assert WorldRead.block_change_status() == BlockChangeStatus { latest_seq: 7u64, dropped: 5u64, reset_epoch: 1u64 }
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let (cur, dec) = bp_block_change_status_zero_alloc(st, buf)
+        assert cur == BlockChangeStatus { latest_seq: 7u64, dropped: 5u64, reset_epoch: 1u64 }
+        assert dec == .Some(want)
+    })
+}
+
 test "issue_1927_container_open_codec_and_sim_non_cancellable" {
     assert HOOK_ID_CONTAINER_OPEN == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CONTAINER_OPEN.to_u16()
     assert HOOK_ID_CONTAINER_OPEN == 1045u16

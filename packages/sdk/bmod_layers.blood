@@ -7239,6 +7239,16 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         }
         bmod_decode_block_change_list_slice(resp.view_of()[0u64..n], max_out, mut out)
     }
+    fn block_change_status() -> BlockChangeStatus {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return block_change_status_empty() }
+        let req: [u8; 0] = []
+        let resp: [u8; 24] = [0u8; 24]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_CHANGE_STATUS, req, mut resp) else {
+            return block_change_status_empty()
+        }
+        if n != BLOCK_CHANGE_STATUS_RESP_BYTES { return block_change_status_empty() }
+        decode_block_change_status(resp) ?? block_change_status_empty()
+    }
     fn player_vitals(player_id: u32) -> Option<PlayerVitals> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) {
             return .None

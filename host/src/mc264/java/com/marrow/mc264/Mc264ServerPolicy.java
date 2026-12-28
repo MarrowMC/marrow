@@ -764,6 +764,8 @@ public final class Mc264ServerPolicy {
                 hcPlayerStat(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SERVER_TICK_STATE ->
                 hcServerTickState(ad, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_BLOCK_CHANGE_STATUS ->
+                hcBlockChangeStatus(ad, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT ->
                 Mc264WorldOps.hcDeathEventSetText(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME ->
@@ -977,6 +979,31 @@ public final class Mc264ServerPolicy {
         out[3] = 0;
         HostCallCodec.putLe32(out, 4, Float.floatToRawIntBits(tickRate));
         return ServerPolicyCodec.SERVER_TICK_STATE_RESP_BYTES;
+    }
+
+    /**
+     * Common, read-only handler for {@link ServerPolicyCodec#SYNC_OP_BLOCK_CHANGE_STATUS}
+     * ({@code 0 B -> 24 B}: {@code latest_seq:u64@0, dropped:u64@8, reset_epoch:u64@16} LE).
+     * Reads the atomic producer snapshot from {@link HostCoreRuntime} outside the bounded
+     * {@code marrow.block_change_ring} on both client and server sides.
+     */
+    static int hcBlockChangeStatus(Mc264Adapter ad, int inLen, byte[] out, int outCap) {
+        if (inLen != ServerPolicyCodec.BLOCK_CHANGE_STATUS_REQ_BYTES) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.BLOCK_CHANGE_STATUS_RESP_BYTES
+            || out.length < ServerPolicyCodec.BLOCK_CHANGE_STATUS_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        com.marrow.hostcore.HostCoreRuntime rt = ad != null ? ad.runtime() : null;
+        if (rt == null) {
+            HostCallCodec.putLe64(out, 0, 0L);
+            HostCallCodec.putLe64(out, 8, 0L);
+            HostCallCodec.putLe64(out, 16, 0L);
+            return ServerPolicyCodec.BLOCK_CHANGE_STATUS_RESP_BYTES;
+        }
+        rt.writeBlockChangeStatus(out, 0);
+        return ServerPolicyCodec.BLOCK_CHANGE_STATUS_RESP_BYTES;
     }
 
     /**

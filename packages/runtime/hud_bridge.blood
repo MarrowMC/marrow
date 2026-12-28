@@ -241,6 +241,10 @@ pub struct BlockChangeRingState {
     pub head: u64
     /// Number of valid retained entries (`0..=marrow.BLOCK_CHANGE_RING_CAP`).
     pub len: u64
+    /// Highest sequence number observed by the local consumer (monotonic across clears).
+    pub last_seq: u64
+    /// Monotonic local reset counter incremented on `MBC1_OP_CLEAR` and `rt_block_changes_clear_local`.
+    pub reset_epoch: u64
 }
 
 /// Returns an empty `HudMirrorState`.
@@ -274,6 +278,8 @@ pub fn rt_block_change_state_new() -> BlockChangeRingState {
         entries: Vec.new<marrow.BlockChange>(),
         head: 0u64,
         len: 0u64,
+        last_seq: 0u64,
+        reset_epoch: 0u64,
     }
 }
 
@@ -850,6 +856,7 @@ pub fn rt_block_changes_clear_local(mut b: HostBridge) {
     b.block_changes.entries.clear()
     b.block_changes.head = 0u64
     b.block_changes.len = 0u64
+    b.block_changes.reset_epoch = std.u64.saturating_add(b.block_changes.reset_epoch, 1u64)
 }
 
 // Replaces the contents of `dst` with `src`, reusing its capacity.
@@ -1351,6 +1358,7 @@ pub fn rt_block_change_apply_record(mut st: BlockChangeRingState, src: [u8]) -> 
         st.entries.clear()
         st.head = 0u64
         st.len = 0u64
+        st.reset_epoch = std.u64.saturating_add(st.reset_epoch, 1u64)
         return true
     }
     if op != MBC1_OP_CHANGE || src.len() != MBC1_CHANGE_BYTES {
@@ -1384,6 +1392,9 @@ pub fn rt_block_change_apply_record(mut st: BlockChangeRingState, src: [u8]) -> 
         let slot: u64 = st.head
         st.entries[slot] = rec
         st.head = (slot + 1u64) % cap
+    }
+    if rec.seq > st.last_seq {
+        st.last_seq = rec.seq
     }
     true
 }

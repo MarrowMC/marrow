@@ -116,6 +116,8 @@ pub const SYNC_OP_WEATHER_TIMERS: u32 = 947u32
 pub const SYNC_OP_PLAYER_STAT: u32 = 951u32
 /// Host sync opcode: server-only, read-only `WorldRead.server_tick_state`.
 pub const SYNC_OP_SERVER_TICK_STATE: u32 = 953u32
+/// Host sync opcode: common, read-only `WorldRead.block_change_status`.
+pub const SYNC_OP_BLOCK_CHANGE_STATUS: u32 = 954u32
 /// Host sync opcode: server-only, read-only `WorldRead.command_arg_entities`.
 pub const SYNC_OP_COMMAND_ARG_ENTITIES: u32 = 944u32
 /// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).
@@ -1134,6 +1136,53 @@ pub fn rt_dispatch_wr_server_tick_state_raw(
             svc_reply_bytes(out_ptr, out_cap, buf)
         },
     }
+}
+
+/// Runtime implementation of common, read-only `WorldRead.block_change_status`.
+pub fn rtw_block_change_status(mut b: HostBridge) -> marrow.BlockChangeStatus needs { sys.SysC } {
+    let _synced: u32 = rt_sync_block_change_ring_from_bridge(mut b)
+    if b.host_sync_call_fn != 0u64 {
+        let req: [u8; 0] = []
+        let out: [u8; 24] = [0u8; 24]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_BLOCK_CHANGE_STATUS, req, mut out)
+        if rc == 24i32 {
+            return marrow.decode_block_change_status(out) ?? marrow.block_change_status_empty()
+        }
+        return marrow.block_change_status_empty()
+    }
+    if rt_bridge_uses_live_world(b) || b.block_change_ring_addr != 0u64 || b.block_changes.len > 0u64 || b.block_changes.last_seq > 0u64 || b.block_changes.reset_epoch > 0u64 {
+        let dropped: u64 = if b.block_change_ring_addr != 0u64 {
+            dual_ring_dropped(b.block_change_ring_addr)
+        } else {
+            0u64
+        }
+        return marrow.BlockChangeStatus {
+            latest_seq: b.block_changes.last_seq
+            dropped: dropped
+            reset_epoch: b.block_changes.reset_epoch
+        }
+    }
+    marrow.sim_block_change_status_locked(b.sim)
+}
+
+/// Raw-pointer dispatcher for `OP_WR_BLOCK_CHANGE_STATUS` (common, read-only `WorldRead`).
+pub fn rt_dispatch_wr_block_change_status_raw(
+    bh: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    if in_len != 0u32 { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap < 24u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let st: marrow.BlockChangeStatus = rtw_block_change_status(mut b_sl[0u64])
+    rt_box_put<HostBridge>(bh, move b_bx)
+    let buf: [u8; 24] = [0u8; 24]
+    let _ = marrow.encode_block_change_status(mut buf, st)
+    svc_reply_bytes(out_ptr, out_cap, buf)
 }
 
 

@@ -6732,6 +6732,13 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_block_changes(mut b_sl[0u64], after_seq, mut out)
     }
+    fn block_change_status() -> marrow.BlockChangeStatus {
+        if h == 0u64 { return marrow.block_change_status_empty() }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_block_change_status(mut b_sl[0u64])
+    }
     fn player_vitals(player_id: u32) -> Option<marrow.PlayerVitals> {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)

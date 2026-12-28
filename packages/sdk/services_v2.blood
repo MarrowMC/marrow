@@ -5279,6 +5279,16 @@ pub shareable service WorldRead {
     /// `.WorldRead`. The ring retains at most `BLOCK_CHANGE_RING_CAP` entries and is cleared on
     /// disconnect or world reset; a gap in `seq` means older or dropped changes were missed.
     fn block_changes(after_seq: u64, mut out: [BlockChange]) -> u32
+    /// Returns the producer-side `BlockChangeStatus` (`latest_seq`, cumulative producer `dropped`
+    /// count, and `reset_epoch`) for `WorldRead.block_changes`, read outside the bounded
+    /// `marrow.block_change_ring`. Common and read-only under `.WorldRead` (returns
+    /// `block_change_status_empty()` when denied or unbound; raw vtable returns `SVC_ERR_DENIED`
+    /// without `.WorldRead`). After draining `block_changes` to `0`, compare `latest_seq` against
+    /// your saved cursor (or `dropped` / `reset_epoch` against the previous sample) to detect a
+    /// dropped burst tail or world reset immediately, with no subsequent block change needed.
+    /// In `SimHost`, reports the current sequence, `sim_drop_block_changes` drops (default `0`),
+    /// and `sim_clear_block_changes` resets.
+    fn block_change_status() -> BlockChangeStatus
     /// Returns the mirrored `ItemDetails` for `slot` (`0..=41`, where `41` is the cursor-carried
     /// stack) of `player_id`'s inventory, or `.None` when the player is unknown or `slot` is empty
     /// or out of range. Pass `LOCAL_PLAYER_ID` (`0`) for the local player.
@@ -7334,6 +7344,57 @@ pub fn block_change_empty() -> BlockChange {
         z: 0i32
         state: 0u32
     }
+}
+
+/// Fixed little-endian request size for `WorldRead.block_change_status` (`0` bytes).
+pub const BLOCK_CHANGE_STATUS_REQ_BYTES: u64 = 0u64
+/// Fixed little-endian response size for `WorldRead.block_change_status` (`24` bytes: `latest_seq:u64, dropped:u64, reset_epoch:u64`).
+pub const BLOCK_CHANGE_STATUS_RESP_BYTES: u64 = 24u64
+
+/// Producer-side status of the `WorldRead.block_changes` mirror stream.
+///
+/// Published outside the bounded `marrow.block_change_ring` so a reader that drains
+/// `WorldRead.block_changes` to `0` can immediately detect a dropped burst tail (when
+/// `latest_seq > cursor` or `dropped` increased) without waiting for a later block change.
+@derive(Copy, Eq)
+pub struct BlockChangeStatus {
+    /// Latest 1-based sequence number assigned by the producer (`0` before any change), including records dropped at the producer.
+    pub latest_seq: u64
+    /// Cumulative count of `BlockChange` records dropped at the producer because `marrow.block_change_ring` was full (distinct from server-command drops and from the `BLOCK_CHANGE_RING_CAP` consumer retention cap).
+    pub dropped: u64
+    /// Monotonic counter incremented whenever the block-change mirror is cleared (disconnect, world reset, or `sim_clear_block_changes`) so observers can discard stale cursors.
+    pub reset_epoch: u64
+}
+
+/// Returns a zeroed `BlockChangeStatus` value.
+@budget(max_heap_allocs: 0)
+pub fn block_change_status_empty() -> BlockChangeStatus {
+    BlockChangeStatus {
+        latest_seq: 0u64
+        dropped: 0u64
+        reset_epoch: 0u64
+    }
+}
+
+/// Encodes a `BlockChangeStatus` snapshot into `out` (`24` bytes, little-endian).
+@budget(max_heap_allocs: 0)
+pub fn encode_block_change_status(mut out: [u8], st: BlockChangeStatus) -> bool {
+    if out.len() < BLOCK_CHANGE_STATUS_RESP_BYTES { return false }
+    wire.put_u64_le(mut out, 0u64, st.latest_seq)
+    wire.put_u64_le(mut out, 8u64, st.dropped)
+    wire.put_u64_le(mut out, 16u64, st.reset_epoch)
+    true
+}
+
+/// Strictly decodes a `24`-byte `BlockChangeStatus` response; returns `.None` when `raw.len() != 24`.
+@budget(max_heap_allocs: 0)
+pub fn decode_block_change_status(raw: [u8]) -> Option<BlockChangeStatus> {
+    if raw.len() != BLOCK_CHANGE_STATUS_RESP_BYTES { return .None }
+    .Some(BlockChangeStatus {
+        latest_seq: wire.get_u64_le(raw, 0u64)
+        dropped: wire.get_u64_le(raw, 8u64)
+        reset_epoch: wire.get_u64_le(raw, 16u64)
+    })
 }
 
 /// `PlayerVitals.flags` bit 0: player is touching the ground (`Entity.onGround`).

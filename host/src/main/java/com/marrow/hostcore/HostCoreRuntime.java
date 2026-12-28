@@ -1782,6 +1782,8 @@ public final class HostCoreRuntime {
     private byte[] hudMsgScratch;
     private final Object blockChangeSeqLock = new Object();
     private long blockChangeSeq;
+    private long blockChangeDropped;
+    private long blockChangeResetEpoch;
     private final byte[] blockChangeScratch = new byte[HudBridgeCodec.MBC1_CHANGE_BYTES];
     private final ConcurrentHashMap<RedstonePos, Long> emittedRedstone =
         new ConcurrentHashMap<RedstonePos, Long>();
@@ -21969,17 +21971,34 @@ public final class HostCoreRuntime {
         synchronized (blockChangeSeqLock) {
             long seq = ++blockChangeSeq;
             HudBridgeCodec.encodeBlockChange(blockChangeScratch, 0, seq, dim, x, y, z, stateId);
-            blockChangeMirror.push(blockChangeScratch, 0, HudBridgeCodec.MBC1_CHANGE_BYTES);
+            if (!blockChangeMirror.push(blockChangeScratch, 0, HudBridgeCodec.MBC1_CHANGE_BYTES)) {
+                blockChangeDropped++;
+            }
             return seq;
         }
     }
 
     /**
-     * Drops unread {@code MBC1} records and enqueues an {@link HudBridgeCodec#MBC1_OP_CLEAR}
-     * marker when the block-change ring has been allocated, keeping sequence numbers monotonic.
+     * Writes an atomic 24-byte little-endian producer snapshot
+     * ({@code latest_seq:u64, dropped:u64, reset_epoch:u64}) for {@code WorldRead.block_change_status}
+     * into {@code out[off..off+24)}.
+     */
+    public void writeBlockChangeStatus(byte[] out, int off) {
+        synchronized (blockChangeSeqLock) {
+            HostCallCodec.putLe64(out, off, blockChangeSeq);
+            HostCallCodec.putLe64(out, off + 8, blockChangeDropped);
+            HostCallCodec.putLe64(out, off + 16, blockChangeResetEpoch);
+        }
+    }
+
+    /**
+     * Drops unread {@code MBC1} records, increments the reset epoch, and enqueues an
+     * {@link HudBridgeCodec#MBC1_OP_CLEAR} marker when the block-change ring has been allocated,
+     * keeping sequence numbers and cumulative producer drop counts monotonic.
      */
     public void clearBlockChangeMirror() {
         synchronized (blockChangeSeqLock) {
+            blockChangeResetEpoch++;
             if (!blockChangeMirror.isAllocated()) {
                 return;
             }

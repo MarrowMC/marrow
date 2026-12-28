@@ -19419,6 +19419,48 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-996.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x8EB14795D22B66C3L, 0L, 5141, "0.3.19"),
             HostAbi.MC_26_4_1, true).ok(), "i2041: prior 996-op SDK_SCHEMA_HASH stays compatible");
+        checkEq(954, ServerPolicyCodec.SYNC_OP_BLOCK_CHANGE_STATUS, "i2042: sync op");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BLOCK_CHANGE_STATUS), "i2042: 954 in range");
+        checkEq(0, ServerPolicyCodec.BLOCK_CHANGE_STATUS_REQ_BYTES, "i2042: req bytes");
+        checkEq(24, ServerPolicyCodec.BLOCK_CHANGE_STATUS_RESP_BYTES, "i2042: resp bytes");
+        check(VersionPolicy.checkClotCompat("prev-997.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x41E4E07E69B0250EL, 0L, 5141, "0.3.19"),
+            HostAbi.MC_26_4_1, true).ok(), "i2042: prior 997-op SDK_SCHEMA_HASH stays compatible");
+        // #2042: 256 KiB ring fits 6,553 framed 40 B (4 + 36) MBC1 records; record 6,554 drops at the tail.
+        {
+            Path bcTmp = Files.createTempDirectory("marrow-bc-2042-");
+            HostCoreRuntime bcRt = new HostCoreRuntime(new FfmNativeBackend(), bcTmp, HostAbi.MC_26_4_1, true, false, true);
+            try {
+                byte[] st = new byte[24];
+                bcRt.writeBlockChangeStatus(st, 0);
+                checkEq(0L, HostCallCodec.getLe64(st, 0), "i2042: initial latest_seq");
+                checkEq(0L, HostCallCodec.getLe64(st, 8), "i2042: initial dropped");
+                checkEq(0L, HostCallCodec.getLe64(st, 16), "i2042: initial reset_epoch");
+                bcRt.hostFrame().putInt(HostCoreRuntime.HF_ACTIVE_CAPS_MASK, (int) HostAbi.CAP_WORLD_READ);
+                bcRt.syncHooksMask();
+                for (int i = 0; i < 6553; i++) {
+                    bcRt.recordBlockChange(0, i & 31, 64, i >>> 5, 1);
+                }
+                bcRt.writeBlockChangeStatus(st, 0);
+                checkEq(6553L, HostCallCodec.getLe64(st, 0), "i2042: 6553 latest_seq");
+                checkEq(0L, HostCallCodec.getLe64(st, 8), "i2042: 6553 fits with 0 drops");
+                // Tail drop of 1 record (6,554) with NO subsequent block change.
+                checkEq(6554L, bcRt.recordBlockChange(0, 0, 65, 0, 1), "i2042: 6554 seq assigned");
+                bcRt.writeBlockChangeStatus(st, 0);
+                checkEq(6554L, HostCallCodec.getLe64(st, 0), "i2042: 6554 latest_seq exposed immediately");
+                checkEq(1L, HostCallCodec.getLe64(st, 8), "i2042: 6554 dropped=1 exposed immediately");
+                checkEq(0L, HostCallCodec.getLe64(st, 16), "i2042: reset_epoch still 0");
+                // clearBlockChangeMirror bumps reset_epoch and keeps latest_seq & dropped monotonic.
+                bcRt.clearBlockChangeMirror();
+                bcRt.writeBlockChangeStatus(st, 0);
+                checkEq(6554L, HostCallCodec.getLe64(st, 0), "i2042: latest_seq monotonic across clear");
+                checkEq(1L, HostCallCodec.getLe64(st, 8), "i2042: dropped cumulative across clear");
+                checkEq(1L, HostCallCodec.getLe64(st, 16), "i2042: reset_epoch incremented on clear");
+            } finally {
+                bcRt.shutdown();
+                deleteRecursive(bcTmp);
+            }
+        }
         checkEq(943, ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE, "i1863: sync op");
         checkEq(562, CombatEntityCodec.SYNC_OP_EXPLOSION_TARGET_REMOVED, "i1856: sync op");
         checkEq(941, ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME, "i1821: sync op");

@@ -4990,6 +4990,70 @@ test "issue_2041_server_tick_state_dispatch_and_gates" {
     }
 }
 
+test "issue_2042_block_change_status_dispatch_and_tail_drop" {
+    assert SYNC_OP_BLOCK_CHANGE_STATUS == 954u32
+    assert rt_host_sync_op_is_read_only(SYNC_OP_BLOCK_CHANGE_STATUS)
+    assert !rt_host_sync_op_is_mutating(SYNC_OP_BLOCK_CHANGE_STATUS)
+
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        let p_in: u64 = RtC.mrt_alloc_zero(8u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(32u64)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        defer RtC.mrt_free(spy_mem)
+        let bh: u64 = rt_slot_new<HostBridge>(HostBridge.new())
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, 0u64, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_BLOCK_CHANGE_STATUS, 0u64, 0u32, p_out, 24u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_BLOCK_CHANGE_STATUS, p_in, 1u32, p_out, 24u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_BLOCK_CHANGE_STATUS, 0u64, 0u32, p_out, 23u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_BLOCK_CHANGE_STATUS, 0u64, 0u32, 0u64, 24u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // SimHost path: push 2, drop 3 tail records with no subsequent change.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            let _ = marrow.sim_push_block_change_locked(mut b_sl[0u64].sim, 0i32, 0i32, 64i32, 0i32, 1u32)
+            let _ = marrow.sim_push_block_change_locked(mut b_sl[0u64].sim, 0i32, 1i32, 64i32, 0i32, 1u32)
+            marrow.sim_drop_block_changes_locked(mut b_sl[0u64].sim, 3u64)
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_BLOCK_CHANGE_STATUS, 0u64, 0u32, p_out, 24u32, 0u64, bh) == 24i32
+        let rbuf: [u8; 24] = [0u8; 24]
+        sys.SysC.msys_mem_copy(p_out, mut rbuf)
+        assert marrow.decode_block_change_status(rbuf) == .Some(marrow.BlockChangeStatus {
+            latest_seq: 5u64, dropped: 3u64, reset_epoch: 0u64,
+        })
+
+        // Common op: allowed on BOTH client hooks (including remote_session) and server hooks.
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].host_sync_call_fn = spy_fn
+            b_sl[0u64].is_server_hook = false
+            b_sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        tlt_spy_reset(spy_mem)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_BLOCK_CHANGE_STATUS, 0u64, 0u32, p_out, 24u32, 0u64, bh) == 24i32
+        assert tlt_spy_read(spy_mem).0 == 1u64 && tlt_spy_read(spy_mem).1 == SYNC_OP_BLOCK_CHANGE_STATUS
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].is_server_hook = true
+            b_sl[0u64].mod_cfg.remote_session = false
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_BLOCK_CHANGE_STATUS, 0u64, 0u32, p_out, 24u32, 0u64, bh) == 24i32
+        assert tlt_spy_read(spy_mem).0 == 2u64 && tlt_spy_read(spy_mem).1 == SYNC_OP_BLOCK_CHANGE_STATUS
+    }
+}
+
 test "issue_1928_player_consume_stack_dispatch_and_gates" {
     assert rt_is_ww_block_policy_op(marrow.OP_WW_PLAYER_CONSUME_STACK)
     assert rt_host_sync_op_is_mutating(SYNC_OP_PLAYER_CONSUME_STACK)

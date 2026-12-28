@@ -1513,6 +1513,25 @@ public final class Mc264PillarOPr1Test {
             Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_STAT, psReq, 16, psOut, 4),
             "i1983: stat_type 9 returns 4 B");
         checkEq(0, HostCallCodec.getLe32(psOut, 0), "i1983: stat_type 9 writes 0");
+        // #2042: SYNC_OP_BLOCK_CHANGE_STATUS (954, common, read-only): 0 B -> 24 B.
+        byte[] bcsOut = new byte[24];
+        checkEq(954, ServerPolicyCodec.SYNC_OP_BLOCK_CHANGE_STATUS, "i2042: sync op");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_BLOCK_CHANGE_STATUS, new byte[1], 1, bcsOut, 24),
+            "i2042: non-empty in");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_BLOCK_CHANGE_STATUS, null, 0, bcsOut, 23),
+            "i2042: small outCap");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_BLOCK_CHANGE_STATUS, null, 0, new byte[23], 24),
+            "i2042: small out array");
+        java.util.Arrays.fill(bcsOut, (byte) 0x7F);
+        checkEq(24,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_BLOCK_CHANGE_STATUS, null, 0, bcsOut, 24),
+            "i2042: null adapter 24B");
+        checkEq(0L, HostCallCodec.getLe64(bcsOut, 0), "i2042: null adapter seq 0");
+        checkEq(0L, HostCallCodec.getLe64(bcsOut, 8), "i2042: null adapter dropped 0");
+        checkEq(0L, HostCallCodec.getLe64(bcsOut, 16), "i2042: null adapter epoch 0");
         // #2041: SYNC_OP_SERVER_TICK_STATE (953, server-only, read-only): 0 B -> 1 B (0) or 8 B.
         byte[] tsOut = new byte[8];
         checkEq(953, ServerPolicyCodec.SYNC_OP_SERVER_TICK_STATE, "i2041: sync op");

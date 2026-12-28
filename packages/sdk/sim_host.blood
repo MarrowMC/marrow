@@ -2660,6 +2660,10 @@ pub struct SimBlockChangeRing {
     pub len: u64
     /// Next 1-based sequence number assigned to pushed changes (monotonic across clears).
     pub next_seq: u64
+    /// Cumulative simulated producer-dropped block-change count (monotonic across clears).
+    pub dropped: u64
+    /// Monotonic reset counter incremented by `sim_clear_block_changes`.
+    pub reset_epoch: u64
 }
 
 /// Returns an empty `SimBlockChangeRing` with `next_seq = 1`.
@@ -2669,7 +2673,33 @@ pub fn SimBlockChangeRing.new() -> SimBlockChangeRing {
         head: 0u64
         len: 0u64
         next_seq: 1u64
+        dropped: 0u64
+        reset_epoch: 0u64
     }
+}
+
+/// Reads the simulated `BlockChangeStatus` from a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_block_change_status_locked(st: SimState) -> BlockChangeStatus {
+    let latest: u64 = if st.block_changes.next_seq > 0u64 {
+        st.block_changes.next_seq - 1u64
+    } else {
+        0u64
+    }
+    BlockChangeStatus {
+        latest_seq: latest
+        dropped: st.block_changes.dropped
+        reset_epoch: st.block_changes.reset_epoch
+    }
+}
+
+/// Simulates `count` block-change records dropped at the producer on a locked `SimState`,
+/// advancing `next_seq` and `dropped` without pushing entries into the retained ring.
+@budget(max_heap_allocs: 0)
+pub fn sim_drop_block_changes_locked(mut st: SimState, count: u64) {
+    if count == 0u64 { return }
+    st.block_changes.next_seq = std.u64.saturating_add(st.block_changes.next_seq, count)
+    st.block_changes.dropped = std.u64.saturating_add(st.block_changes.dropped, count)
 }
 
 /// One simulated file or directory entry inside a mod's `config/<mod_id>/` folder in `SimHost`.
