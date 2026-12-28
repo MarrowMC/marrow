@@ -1213,3 +1213,225 @@ test "issue_1965_rt_stage_anvil_eval_ext_payload" {
         assert ev_full.rename_len == 150u16 && marrow.anvil_eval_rename(ev_full).len() == 150u64
     }
 }
+
+priv struct Fov2011State {
+    pub p_in: u64
+    pub p_out: u64
+    pub cli_reload_fov: f32
+    pub srv_reload_fov: f32
+    pub frame_fov: f32
+    pub srv_soft_rc: i32
+    pub cli_calls: u32
+    pub srv_calls: u32
+}
+
+priv layer Fov2011MockDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { 0i32 }
+    fn call(slot: u32, _op: u64, _a0: u64, a1: u64, mut _trap: [u8]) -> i64 {
+        if slot != BUILTIN_MOD_COUNT {
+            return 0i64
+        }
+        let bh: u64 = bridge_handle()
+        if a1 == wire.HOOK_CONFIG_RELOAD {
+            let is_srv: bool = {
+                let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                defer rt_box_put<HostBridge>(bh, move b_bx)
+                let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+                b_sl[0u64].is_server_hook
+            }
+            let st: Fov2011State = std.hot.box_take<Fov2011State>(sh)
+            let scale: f32 = if is_srv { st.srv_reload_fov } else { st.cli_reload_fov }
+            let fbuf: [u8; 4] = [0u8; 4]
+            wire.put_f32_le(mut fbuf, 0u64, scale)
+            sys.SysC.msys_mem_write(st.p_in, fbuf)
+            let rc: i32 = svc_dispatch_with_handles(
+                abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE,
+                0u64, slot, marrow.OP_GPU_SET_FOV, st.p_in, 4u32, st.p_out, 0u32, 0u64, bh,
+            )
+            if is_srv {
+                st.srv_calls += 1u32
+                st.srv_soft_rc = rc
+            } else {
+                st.cli_calls += 1u32
+                assert rc == abi_vtable.SVC_ERR_OK
+            }
+            std.hot.box_put<Fov2011State>(sh, move st)
+        } else if a1 == wire.HOOK_FRAME_BEGIN {
+            let st: Fov2011State = std.hot.box_take<Fov2011State>(sh)
+            let scale: f32 = st.frame_fov
+            let p_in: u64 = st.p_in
+            let p_out: u64 = st.p_out
+            std.hot.box_put<Fov2011State>(sh, move st)
+            if scale > 0.0f32 {
+                let fbuf: [u8; 4] = [0u8; 4]
+                wire.put_f32_le(mut fbuf, 0u64, scale)
+                sys.SysC.msys_mem_write(p_in, fbuf)
+                let rc: i32 = svc_dispatch_with_handles(
+                    abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE,
+                    0u64, slot, marrow.OP_GPU_SET_FOV, p_in, 4u32, p_out, 0u32, 0u64, bh,
+                )
+                assert rc == abi_vtable.SVC_ERR_OK
+            }
+        }
+        0i64
+    }
+    fn retire_slot(_slot: u32) -> str { "" }
+}
+
+test "issue_2011_set_fov_from_config_reload_and_non_frame_hooks" {
+    provide { std.sys.Host, sys.SysC, RtC } {
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let cc_cap: u64 = 4096u64
+        let cc_addr: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(cc_cap))
+        let p_in: u64 = RtC.mrt_alloc_zero(16u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(cc_addr)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        assert dual_ring_init(cc_addr, cc_cap)
+
+        let sh: u64 = std.hot.box_new<Fov2011State>(Fov2011State {
+            p_in, p_out,
+            cli_reload_fov: 0.7f32, srv_reload_fov: 0.3f32, frame_fov: 0.0f32,
+            srv_soft_rc: -99i32, cli_calls: 0u32, srv_calls: 0u32,
+        })
+        defer { let _ = std.hot.box_take<Fov2011State>(sh) }
+
+        rt_shutdown()
+        defer rt_shutdown()
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS)
+        raw_write_u64(f_addr + wire.HF_CLIENT_CMD_RING_ADDR, cc_addr)
+        assert rt_init(f_addr, 0u64) == 0i32
+
+        let slot: u32 = BUILTIN_MOD_COUNT
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        {
+            let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+            let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            let hmask: u64 = wire.HOOK_CONFIG_RELOAD | wire.HOOK_FRAME_BEGIN | wire.HOOK_NET_S2C
+            uit_mount_named_mod(mut c_sl[0u64], mut b_sl[0u64], slot, "fov_m", hmask)
+            let rec: manifest.CatalogRecord = manifest.catalog_record_minimal("fov_m", "fov_m", "0.1.0")
+            rec.side = manifest.Side.Both
+            b_sl[0u64].screen_meta.mcat.records.push(move rec)
+            b_sl[0u64].ring_routes.is_dual = true
+            b_sl[0u64].ring_routes.client_cmd = cc_addr
+            c_sl[0u64].loader.active_hooks_mask = hmask
+            c_sl[0u64].active_dyn_slots_valid = false
+            rt_box_put<HostBridge>(bh, move b_bx)
+            rt_box_put<RuntimeCore>(ch, move c_bx)
+        }
+        let pkt: [u8; 64] = [0u8; 64]
+
+        provide { Fov2011MockDyn(sh) } {
+            // 1. on_config_reload client pass sets 0.7 -> queues MRHI_RES_CAMERA_CTRL(APPLY_FOV, 0.7)
+            //    and latches pending_fov_frame + writes HF_OUT_FOV_SCALE.
+            {
+                let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+                let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                rt_dispatch_config_reload_with(mut c_sl[0u64])
+                assert c_sl[0u64].pending_server_cfg_reload
+                rt_box_put<RuntimeCore>(ch, move c_bx)
+            }
+            let .Some((op1, _, l1)) = dual_ring_cmd_pop(cc_addr, mut pkt) else { assert false; return }
+            assert op1 == wire.CMD_MRHI_RESOURCE && l1 == 16u32
+            assert wire.get_u32_le(pkt, 0u64) == MRHI_RES_CAMERA_CTRL
+            assert (wire.get_u32_le(pkt, 4u64) & CAM_CTRL_FLAG_APPLY_FOV) != 0u32
+            assert wire.get_f32_le(pkt, 12u64).to_bits() == 0.7f32.to_bits()
+            assert raw_read_u32(f_addr + wire.HF_OUT_FOV_SCALE) == 0.7f32.to_bits()
+
+            // 2. Deferred server pass on HOOK_SERVER_TICK calls set_fov(0.3): soft-denied (rc == 0),
+            //    does NOT clobber 0.7, does NOT push a packet, and does NOT consume pending_fov_frame.
+            let _srv_out: u32 = rt_dispatch_inner(f_addr, wire.HOOK_SERVER_TICK)
+            {
+                let st: Fov2011State = std.hot.box_take<Fov2011State>(sh)
+                assert st.cli_calls == 1u32 && st.srv_calls == 1u32 && st.srv_soft_rc == 0i32
+                std.hot.box_put<Fov2011State>(sh, move st)
+            }
+            assert dual_ring_cmd_pop(cc_addr, mut pkt).is_none()
+            assert test_str_query(wire.QUERY_LAST_ERROR, 0u64) == ""
+
+            // 3. Non-syncing client hook (HOOK_NET_S2C) does NOT clear pending_fov_frame.
+            let _s2c_out: u32 = rt_dispatch_inner(f_addr, wire.HOOK_NET_S2C)
+
+            // 4. Next HOOK_FRAME_BEGIN emits OUT_CAMERA_OVERRIDE and HF_OUT_FOV_SCALE == 0.7, then clears latch.
+            let fb1: u32 = rt_dispatch_inner(f_addr, wire.HOOK_FRAME_BEGIN)
+            assert (fb1 & wire.OUT_CAMERA_OVERRIDE) != 0u32
+            assert raw_read_u32(f_addr + wire.HF_OUT_FOV_SCALE) == 0.7f32.to_bits()
+            let fb_idle: u32 = rt_dispatch_inner(f_addr, wire.HOOK_FRAME_BEGIN)
+            assert (fb_idle & wire.OUT_CAMERA_OVERRIDE) == 0u32
+
+            // 5. Second on_config_reload resets FOV back to 1.0 (exact #2011 repro).
+            {
+                let st: Fov2011State = std.hot.box_take<Fov2011State>(sh)
+                st.cli_reload_fov = 1.0f32
+                std.hot.box_put<Fov2011State>(sh, move st)
+                let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+                let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                rt_dispatch_config_reload_with(mut c_sl[0u64])
+                rt_box_put<RuntimeCore>(ch, move c_bx)
+            }
+            let .Some((_, _, l2)) = dual_ring_cmd_pop(cc_addr, mut pkt) else { assert false; return }
+            assert l2 == 16u32 && (wire.get_u32_le(pkt, 4u64) & CAM_CTRL_FLAG_APPLY_FOV) != 0u32
+            assert wire.get_f32_le(pkt, 12u64).to_bits() == 1.0f32.to_bits()
+            let fb2: u32 = rt_dispatch_inner(f_addr, wire.HOOK_FRAME_BEGIN)
+            assert (fb2 & wire.OUT_CAMERA_OVERRIDE) != 0u32
+            assert raw_read_u32(f_addr + wire.HF_OUT_FOV_SCALE) == 1.0f32.to_bits()
+
+            // 6. Supersede ordering: on_config_reload queues 0.6, then HOOK_FRAME_BEGIN sets 0.85
+            //    before drainClientCommands -> ring ends with 0.85; next frame's 0.9 emits 0 packets.
+            {
+                let st: Fov2011State = std.hot.box_take<Fov2011State>(sh)
+                st.cli_reload_fov = 0.6f32
+                st.frame_fov = 0.85f32
+                std.hot.box_put<Fov2011State>(sh, move st)
+                let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+                let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                rt_dispatch_config_reload_with(mut c_sl[0u64])
+                rt_box_put<RuntimeCore>(ch, move c_bx)
+            }
+            let fb3: u32 = rt_dispatch_inner(f_addr, wire.HOOK_FRAME_BEGIN)
+            assert (fb3 & wire.OUT_CAMERA_OVERRIDE) != 0u32
+            assert raw_read_u32(f_addr + wire.HF_OUT_FOV_SCALE) == 0.85f32.to_bits()
+            let .Some((_, _, _)) = dual_ring_cmd_pop(cc_addr, mut pkt) else { assert false; return }
+            assert wire.get_f32_le(pkt, 12u64).to_bits() == 0.6f32.to_bits()
+            let .Some((_, _, _)) = dual_ring_cmd_pop(cc_addr, mut pkt) else { assert false; return }
+            assert wire.get_f32_le(pkt, 12u64).to_bits() == 0.85f32.to_bits()
+            assert dual_ring_cmd_pop(cc_addr, mut pkt).is_none()
+
+            {
+                let st: Fov2011State = std.hot.box_take<Fov2011State>(sh)
+                st.frame_fov = 0.9f32
+                std.hot.box_put<Fov2011State>(sh, move st)
+            }
+            let fb4: u32 = rt_dispatch_inner(f_addr, wire.HOOK_FRAME_BEGIN)
+            assert (fb4 & wire.OUT_CAMERA_OVERRIDE) != 0u32
+            assert raw_read_u32(f_addr + wire.HF_OUT_FOV_SCALE) == 0.9f32.to_bits()
+            assert dual_ring_cmd_pop(cc_addr, mut pkt).is_none()
+
+            // 7. on_init (non-syncing) also latches and pushes MRHI_RES_CAMERA_CTRL(APPLY_FOV).
+            {
+                let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+                b_sl[0u64].is_server_hook = false
+                b_sl[0u64].active_hook_id = rt_hook_arg_to_diag_id(wire.HOOK_INIT)
+                rt_box_put<HostBridge>(bh, move b_bx)
+            }
+            let fbuf: [u8; 4] = [0u8; 4]
+            wire.put_f32_le(mut fbuf, 0u64, 0.75f32)
+            sys.SysC.msys_mem_write(p_in, fbuf)
+            assert svc_dispatch_with_handles(
+                abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE,
+                0u64, slot, marrow.OP_GPU_SET_FOV, p_in, 4u32, p_out, 0u32, 0u64, bh,
+            ) == abi_vtable.SVC_ERR_OK
+            let .Some((_, _, _)) = dual_ring_cmd_pop(cc_addr, mut pkt) else { assert false; return }
+            assert wire.get_f32_le(pkt, 12u64).to_bits() == 0.75f32.to_bits()
+            let ct_out: u32 = rt_dispatch_inner(f_addr, wire.HOOK_CLIENT_TICK)
+            assert (ct_out & wire.OUT_CAMERA_OVERRIDE) != 0u32
+            assert raw_read_u32(f_addr + wire.HF_OUT_FOV_SCALE) == 0.75f32.to_bits()
+        }
+    }
+}
