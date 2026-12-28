@@ -2,6 +2,83 @@
 
 What changed in Marrow, newest first.
 
+## 2026-12-28 v0.3.20
+
+### Highlights
+
+- **Opt-In Parallel Terrain Hooks, Async `.msav` Autosaves, and `StorageAccel`**: You can now set `parallel_terrain: true` in `marrow.blood` so `.ChunkNoise`, `.ChunkSurface`, and `.ChunkCarve` run concurrently across Minecraft `26.4.1`'s background worker threads without stalling `HOOK_SERVER_TICK` (additive on ABI v4). Per-world `.msav` saves also drop redundant CRC passes and copies and offload periodic autosaves to a dedicated FIFO worker, and `-Dmarrow.accel.storage=true` adds optional, default-off `Mc264StorageAccelHooks` for Anvil region storage (skipping empty `.mca` creation, tunable zlib/LZ4, batched non-`sync` 8 KiB header writes, and skipping redundant `force(true)` calls). ([#1963](https://github.com/MarrowMC/marrow/pull/1963), [#2005](https://github.com/MarrowMC/marrow/pull/2005), [#2006](https://github.com/MarrowMC/marrow/pull/2006))
+- **Detached Container Safety & `.ChunkLoad` Deadlock Fix**: `WorldWrite.detached_container_open` (and `container_signal_of`) now fails closed instead of silently dropping undecodable or invalid `Items` NBT, and detached container menus enforce the `2 MiB` `BE_NBT_MAX_BYTES` limit at the menu boundary with atomic click rollback and full-state resync (while always allowing extractions and shrinks). Server commands queued during `.ChunkLoad` also stay queued until the chunk finishes loading instead of deadlocking. ([#1976](https://github.com/MarrowMC/marrow/pull/1976), [#1997](https://github.com/MarrowMC/marrow/pull/1997), [#1999](https://github.com/MarrowMC/marrow/pull/1999))
+- **SDK v3 Grows to 996 Opcodes (First 16-Bit `0x00HH_SSLL` Extended Opcodes)**: Built on Blood `0.0.25` for Minecraft `26.4.1`, `ABI_SCHEMA_HASH` stays `0x85489C13272F9C82`, and `SDK_SCHEMA_HASH = 0x8EB14795D22B66C3` adds `11` additive opcodes while keeping all `333` prior ABI v4 hashes compatible (`334` total). `WorldWrite` reaches `258` opcodes, shipping the first 16-bit `0x00HH_SSLL` extended opcodes: `OP_WW_WAYPOINT_SET` (`0x010800`), `OP_WW_WAYPOINT_REMOVE` (`0x010801`), and `OP_WW_CONTAINER_UNPACK_LOOT` (`0x010802`). ([#1973](https://github.com/MarrowMC/marrow/pull/1973), [#1992](https://github.com/MarrowMC/marrow/pull/1992), [#2006](https://github.com/MarrowMC/marrow/pull/2006))
+- **Steady Bloodstream Sky & Water Reflections Under View Bobbing**: Bloodstream sky and water reflections now stay anchored instead of shifting when View Bobbing is enabled. You also get `Gpu.player_arm_draw_ex` with `PLAYER_ARM_FOLLOW_HAND`, `Gpu.set_fov` delivery from `on_config_reload` and non-frame hooks, and monster entity previews on Peaceful difficulty. ([#1952](https://github.com/MarrowMC/marrow/pull/1952), [#1956](https://github.com/MarrowMC/marrow/pull/1956), [#2008](https://github.com/MarrowMC/marrow/pull/2008), [#2015](https://github.com/MarrowMC/marrow/pull/2015))
+- **`BlockBase.Rail`, Dev-Mode Workbench Buttons, and `mc-driver` Stand-In Players**: You can now register custom rails with `BlockBase.Rail`, open the built-in Mod Workbench straight from the title and pause menus when launching with `-Dmarrow.dev=true` (vanilla menus stay untouched otherwise), and drive stand-in `player_join` / `player_leave` actions in `mc-driver` scenarios. ([#1953](https://github.com/MarrowMC/marrow/pull/1953), [#1957](https://github.com/MarrowMC/marrow/pull/1957), [#1978](https://github.com/MarrowMC/marrow/pull/1978))
+
+### Breaking changes
+
+- **`AnvilEvalEvent.rename_bytes` widened from `[u8; 128]` to `[u8; 256]` (source-level only)**: `.AnvilEval` now delivers full UTF-8 rename strings up to `256` bytes (so 50-character CJK names and 4-byte code points are no longer truncated at `128` bytes). Source code constructing or matching `AnvilEvalEvent.rename_bytes` with a fixed 128-byte array must update to `[u8; 256]`; existing compiled `v0.3.19` `.bmod` binaries remain compatible and continue reading a valid UTF-8-aligned `<= 128`-byte prefix. ([#1981](https://github.com/MarrowMC/marrow/pull/1981))
+- **`marrow check` now fails on malformed `data/**/*.json` and `tags/**/*.json`**: Every `data/**/*.json` file (including data-only mods without `assets/` or `content.mcnt`) is now parsed and reported as an `invalid_json` error on malformed JSON, empty files, trailing garbage, or invalid UTF-8, and malformed `data/<ns>/tags/**/*.json` files are promoted from warnings to `invalid_json` errors. ([#2001](https://github.com/MarrowMC/marrow/pull/2001))
+
+### Core & Runtime
+
+#### Improvements
+
+- Add opt-in `parallel_terrain: true` in `marrow.blood` so `.ChunkNoise`, `.ChunkSurface`, and `.ChunkCarve` execute concurrently across Minecraft `26.4.1`'s `Util.backgroundExecutor()` worker threads without blocking each other or stalling `HOOK_SERVER_TICK` (additive on ABI v4). Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#1996](https://github.com/MarrowMC/marrow/issues/1996). ([#2006](https://github.com/MarrowMC/marrow/pull/2006))
+- Speed up the `.msav` load/encode hot path (removing redundant CRC passes and intermediate buffer copies) and offload periodic live-tick autosaves to a dedicated single-thread FIFO worker while keeping on-disk `.msav` format, checksums, and atomic `.msav.tmp` -> `.msav.bak` -> `.msav` rotation unchanged. Thanks [@FloorIsGround](https://github.com/FloorIsGround). ([#1963](https://github.com/MarrowMC/marrow/pull/1963))
+
+#### Bug fixes
+
+- Make `state_drop_*` a safe no-op on denied state domains ([#2000](https://github.com/MarrowMC/marrow/pull/2000)), and deliver `Gpu.set_fov` calls issued from `on_config_reload` and other non-frame hooks ([#2015](https://github.com/MarrowMC/marrow/pull/2015)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1995](https://github.com/MarrowMC/marrow/issues/1995) and [#2011](https://github.com/MarrowMC/marrow/issues/2011).
+
+### SDK
+
+#### Improvements
+
+- **Service opcode totals (`985` to `996`, `+11`)**: `Core` `44 -> 48`, `Gpu` `120 -> 121`, `WorldRead` `238 -> 241`, and `WorldWrite` `255 -> 258` (first release using 16-bit `0x00HH_SSLL` extended opcodes `0x010800..=0x010802`), keeping all `333` prior additive ABI v4 `SDK_SCHEMA_HASH` snapshots compatible (`334` total, `SDK_SCHEMA_HASH = 0x8EB14795D22B66C3`, `EXT_HOOK_COUNT = 45`, `34` `MEXT` tags). ([#1973](https://github.com/MarrowMC/marrow/pull/1973), [#1992](https://github.com/MarrowMC/marrow/pull/1992), [#2006](https://github.com/MarrowMC/marrow/pull/2006))
+- **World and player reads (`WorldRead`)**: Add `WorldRead.player_stat` ([#1982](https://github.com/MarrowMC/marrow/pull/1982)) and budgeted `WorldRead.structure_find` / `WorldRead.structure_find_poll` ([#1991](https://github.com/MarrowMC/marrow/pull/1991)) (thanks [@G9Pedro](https://github.com/G9Pedro) for [#1968](https://github.com/MarrowMC/marrow/issues/1968) and [#1970](https://github.com/MarrowMC/marrow/issues/1970)), plus `STAT_ENTITY_KILLED` (`7`) and `STAT_ENTITY_KILLED_BY` (`8`) for `player_stat` and `player_award_stat` (thanks [@Jirhonet](https://github.com/Jirhonet)) ([#1988](https://github.com/MarrowMC/marrow/pull/1988)).
+- **Server world, container, and waypoint ops (`WorldWrite`)**: Add `WorldWrite.waypoint_set` (`0x010800`) and `WorldWrite.waypoint_remove` (`0x010801`) (thanks [@G9Pedro](https://github.com/G9Pedro) for [#1969](https://github.com/MarrowMC/marrow/issues/1969)) ([#1973](https://github.com/MarrowMC/marrow/pull/1973)), `WorldWrite.container_unpack_loot` (`0x010802`) ([#1992](https://github.com/MarrowMC/marrow/pull/1992)), and carried slot `41` support in `WorldWrite.player_inventory_transfer` ([#1984](https://github.com/MarrowMC/marrow/pull/1984)) (thanks [@Jirhonet](https://github.com/Jirhonet) for [#1979](https://github.com/MarrowMC/marrow/issues/1979) and [#1986](https://github.com/MarrowMC/marrow/issues/1986)).
+- **Input, screens, and entity behavior**: Add `INPUT_CAP_BLOCK_ATTACK` and `INPUT_CAP_BLOCK_USE` ([#1950](https://github.com/MarrowMC/marrow/pull/1950)), keep `TRAIT_STAY_FROM_OWNER` pets from sitting when their owner is away ([#1962](https://github.com/MarrowMC/marrow/pull/1962)), and apply `mob_target_rule` to combat `TargetingConditions` selectors ([#1972](https://github.com/MarrowMC/marrow/pull/1972)) (thanks [@G9Pedro](https://github.com/G9Pedro) for [#1946](https://github.com/MarrowMC/marrow/issues/1946), [#1960](https://github.com/MarrowMC/marrow/issues/1960), and [#1966](https://github.com/MarrowMC/marrow/issues/1966)). Allow opening a mod screen from a click on any container (thanks [@Jirhonet](https://github.com/Jirhonet) for [#1975](https://github.com/MarrowMC/marrow/issues/1975)) ([#1985](https://github.com/MarrowMC/marrow/pull/1985)).
+- **Declarative content**: Add `BlockBase.Rail` ([#1978](https://github.com/MarrowMC/marrow/pull/1978)), `MITX_FLAG_NO_BLOCK` ([#2014](https://github.com/MarrowMC/marrow/pull/2014)), and mutually exclusive `STATE_AXIS` or `STATE_FACING` support on `BlockBase.Slab` ([#2019](https://github.com/MarrowMC/marrow/pull/2019)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1967](https://github.com/MarrowMC/marrow/issues/1967), [#2012](https://github.com/MarrowMC/marrow/issues/2012), and [#2017](https://github.com/MarrowMC/marrow/issues/2017).
+
+#### Bug fixes
+
+- Deliver full UTF-8 item rename text (up to `256` bytes) in `.AnvilEval` while keeping the `184`-byte `MAV1` v1 prefix UTF-8-aligned for `v0.3.19` `.bmod`s. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1965](https://github.com/MarrowMC/marrow/issues/1965). ([#1981](https://github.com/MarrowMC/marrow/pull/1981))
+- Record the requested entity type in `SimHost` `spawn_entity_nbt`. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2013](https://github.com/MarrowMC/marrow/issues/2013). ([#2016](https://github.com/MarrowMC/marrow/pull/2016))
+
+### Host
+
+#### Improvements
+
+- Add optional, default-off `Mc264StorageAccelHooks` (`-Dmarrow.accel.storage=true` or `-Dmarrow.accel.force=true`) for Minecraft `26.4.1` Anvil region storage: skips creating empty `.mca` files on `null` chunk writes, supports tunable zlib level or vanilla LZ4, batches non-`sync` 8 KiB header writes with copy-on-write sector and `.mcc` retention, and skips redundant `FileChannel.force(true)` calls on clean non-`sync` files. Thanks [@FloorIsGround](https://github.com/FloorIsGround). ([#2005](https://github.com/MarrowMC/marrow/pull/2005))
+- Add loader-owned **Workbench** buttons to the title screen and pause menu when launched with `-Dmarrow.dev=true` (leaving vanilla menus untouched otherwise). Thanks [@james-maertens](https://github.com/james-maertens). ([#1953](https://github.com/MarrowMC/marrow/pull/1953))
+
+#### Bug fixes
+
+- Reject undecodable or dropped `Items` entries (fail-closed) in `WorldWrite.detached_container_open` and `container_signal_of` ([#1997](https://github.com/MarrowMC/marrow/pull/1997)), and enforce `BE_NBT_MAX_BYTES` (`2 MiB`) on detached container menus with atomic click rollback and immediate `broadcastFullState()` resync ([#1999](https://github.com/MarrowMC/marrow/pull/1999)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1993](https://github.com/MarrowMC/marrow/issues/1993) and [#1994](https://github.com/MarrowMC/marrow/issues/1994).
+- Leave server commands queued while a chunk is loading to prevent `.ChunkLoad` deadlocks. Thanks [@Jirhonet](https://github.com/Jirhonet) for [#1974](https://github.com/MarrowMC/marrow/issues/1974). ([#1976](https://github.com/MarrowMC/marrow/pull/1976))
+- Refresh the acting player before `.AnvilEval` dispatch ([#1971](https://github.com/MarrowMC/marrow/pull/1971)), and drain local singleplayer C2S packets while paused ([#2010](https://github.com/MarrowMC/marrow/pull/2010)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1964](https://github.com/MarrowMC/marrow/issues/1964) and [#2009](https://github.com/MarrowMC/marrow/issues/2009).
+
+### Renderer
+
+#### Improvements
+
+- Add `Gpu.player_arm_draw_ex` with `PLAYER_ARM_FOLLOW_HAND`. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1947](https://github.com/MarrowMC/marrow/issues/1947). ([#1952](https://github.com/MarrowMC/marrow/pull/1952))
+
+#### Bug fixes
+
+- Keep Bloodstream sky and water reflections still under View Bobbing. Thanks [@G9Pedro](https://github.com/G9Pedro). ([#2008](https://github.com/MarrowMC/marrow/pull/2008))
+- Allow monster entity previews on Peaceful difficulty. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1955](https://github.com/MarrowMC/marrow/issues/1955). ([#1956](https://github.com/MarrowMC/marrow/pull/1956))
+
+### CLI & Installers
+
+#### Improvements
+
+- Add stand-in players (`player_join` / `player_leave`) for `mc-driver` scenarios ([#1957](https://github.com/MarrowMC/marrow/pull/1957)), and reject invalid JSON in every `data/**/*.json` (and `tags/**/*.json`) as `invalid_json` errors during `marrow check` ([#2001](https://github.com/MarrowMC/marrow/pull/2001)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1954](https://github.com/MarrowMC/marrow/issues/1954) and [#1998](https://github.com/MarrowMC/marrow/issues/1998).
+
+#### Bug fixes
+
+- Treat `marrow sdk install` as a no-op when the matching SDK is already installed. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1958](https://github.com/MarrowMC/marrow/issues/1958). ([#1961](https://github.com/MarrowMC/marrow/pull/1961))
+
+**Full Changelog**: https://github.com/MarrowMC/marrow/compare/v0.3.19...v0.3.20
+
 ## 2026-12-27 v0.3.19
 
 ### Highlights
