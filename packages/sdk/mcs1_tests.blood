@@ -597,3 +597,141 @@ test "issue_1694_sim_set_chunks_loaded" {
         assert WorldRead.is_loaded(1i32, std.i32.MAX, std.i32.MAX)
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn mcs1_test_toggle_blocks_zero_alloc(count: u64, start_parity: u64) needs { WorldWrite } {
+    let i: u64 = 0u64
+    while i < count {
+        let st_id: u32 = 1u32 + ((i + start_parity) % 2u64).to_u32()
+        WorldWrite.set_block(0i32, 1i32, 65i32, 1i32, st_id)
+        i += 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcs1_test_other_block_writes_zero_alloc(s: std.sync.Shared<std.sync.Mutex<SimState>>) needs { WorldWrite } {
+    // Re-reserving within already-allocated capacity is a zero-alloc no-op.
+    sim_reserve_event_journals(s, 0u64, 0u64)
+    sim_reserve_event_journals(s, std.u64.MAX, std.u64.MAX)
+    // Clearing to air (0), set_block_flags, set_blocks, and fill_box on a warmed coordinate.
+    WorldWrite.set_block(0i32, 1i32, 65i32, 1i32, 0u32)
+    assert WorldWrite.set_block_flags(0i32, 1i32, 65i32, 1i32, 3u32, 0u32)
+    let coords: [i32; 3] = [1i32, 65i32, 1i32]
+    let states: [u32; 1] = [4u32]
+    assert WorldWrite.set_blocks(0i32, coords, states) == 1u32
+    WorldWrite.fill_box(0i32, 1i32, 65i32, 1i32, 1i32, 65i32, 1i32, 5u32)
+}
+
+test "issue_2099_sim_reserve_event_journals_zero_alloc_block_writes" {
+    let s = sim_new()
+
+    // 1. Zero reservation is a no-op and does not allocate or alter metadata.
+    sim_reserve_event_journals(s, 0u64, 0u64)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.chunk_events.entries.cap() == 0u64
+        assert st.chunk_events.len == 0u64 && st.chunk_events.head == 0u64 && st.chunk_events.next_seq == 1u64
+        assert !st.chunk_events.polled
+        assert st.block_changes.entries.cap() == 0u64
+        assert st.block_changes.len == 0u64 && st.block_changes.head == 0u64 && st.block_changes.next_seq == 1u64
+        assert st.block_changes.dropped == 0u64 && st.block_changes.reset_epoch == 0u64
+    })
+
+    // 2. Warm one loaded chunk and one coordinate (1 load + 2 block writes).
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    provide { SimHost(s) } {
+        WorldWrite.set_block(0i32, 1i32, 65i32, 1i32, 1u32)
+        WorldWrite.set_block(0i32, 1i32, 65i32, 1i32, 2u32)
+    }
+
+    // Reserving 1,024 additional entries leaves observed history and counters untouched.
+    sim_reserve_event_journals(s, 1024u64, 1024u64)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.chunk_events.len == 3u64 && st.chunk_events.head == 0u64 && st.chunk_events.next_seq == 4u64
+        assert !st.chunk_events.polled
+        assert st.chunk_events.entries.cap() >= 1027u64
+        assert st.block_changes.len == 2u64 && st.block_changes.head == 0u64 && st.block_changes.next_seq == 3u64
+        assert st.block_changes.entries.cap() >= 1026u64
+    })
+
+    // 3. 1,024 alternating writes stay strictly zero-allocation and remain fully observable.
+    provide { SimHost(s) } {
+        mcs1_test_toggle_blocks_zero_alloc(1024u64, 0u64)
+
+        let ce_buf: [ChunkEvent; 256] = [chunk_event_empty(); 256]
+        let ce_cursor: u64 = 3u64
+        let ce_seen: u64 = 0u64
+        loop {
+            let n: u64 = WorldRead.chunk_events(ce_cursor, mut ce_buf).to_u64()
+            if n == 0u64 { break }
+            let i: u64 = 0u64
+            while i < n {
+                assert ce_buf[i].seq == ce_cursor + 1u64
+                assert ce_buf[i].kind_mask == CHUNK_EVENT_BLOCKS
+                assert ce_buf[i].cx == 0i32 && ce_buf[i].cz == 0i32
+                ce_cursor = ce_buf[i].seq
+                ce_seen += 1u64
+                i += 1u64
+            }
+        }
+        assert ce_seen == 1024u64 && ce_cursor == 1027u64
+
+        let bc_buf: [BlockChange; 256] = [block_change_empty(); 256]
+        let bc_cursor: u64 = 2u64
+        let bc_seen: u64 = 0u64
+        loop {
+            let n: u64 = WorldRead.block_changes(bc_cursor, mut bc_buf).to_u64()
+            if n == 0u64 { break }
+            let i: u64 = 0u64
+            while i < n {
+                assert bc_buf[i].seq == bc_cursor + 1u64
+                let exp_state: u32 = 1u32 + (bc_seen % 2u64).to_u32()
+                assert bc_buf[i].state == exp_state
+                bc_cursor = bc_buf[i].seq
+                bc_seen += 1u64
+                i += 1u64
+            }
+        }
+        assert bc_seen == 1024u64 && bc_cursor == 1026u64
+    }
+
+    // 4. Clamping to each ring's max cap handles std.u64.MAX safely, and overflowing both
+    //    rings stays zero-allocation with exact FIFO eviction semantics.
+    sim_reserve_event_journals(s, std.u64.MAX, std.u64.MAX)
+    let ce_cap: u64 = CHUNK_EVENT_RING_CAP.to_u64()
+    let bc_cap: u64 = BLOCK_CHANGE_RING_CAP.to_u64()
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.chunk_events.entries.cap() >= ce_cap
+        assert st.chunk_events.entries.cap() <= ce_cap * 2u64
+        assert st.block_changes.entries.cap() >= bc_cap
+        assert st.block_changes.entries.cap() <= bc_cap * 2u64
+    })
+
+    let extra: u64 = 16_500u64
+    provide { SimHost(s) } {
+        mcs1_test_toggle_blocks_zero_alloc(extra, 0u64)
+
+        let total_ce: u64 = 1027u64 + extra
+        let total_bc: u64 = 1026u64 + extra
+        let first_ce: [ChunkEvent; 1] = [chunk_event_empty(); 1]
+        assert WorldRead.chunk_events(0u64, mut first_ce) == 1u32
+        assert first_ce[0u64].seq == total_ce - ce_cap + 1u64
+        let last_ce: [ChunkEvent; 2] = [chunk_event_empty(); 2]
+        assert WorldRead.chunk_events(total_ce - 1u64, mut last_ce) == 1u32
+        assert last_ce[0u64].seq == total_ce
+
+        let first_bc: [BlockChange; 1] = [block_change_empty(); 1]
+        assert WorldRead.block_changes(0u64, mut first_bc) == 1u32
+        assert first_bc[0u64].seq == total_bc - bc_cap + 1u64
+        let last_bc: [BlockChange; 2] = [block_change_empty(); 2]
+        assert WorldRead.block_changes(total_bc - 1u64, mut last_bc) == 1u32
+        assert last_bc[0u64].seq == total_bc
+
+        mcs1_test_other_block_writes_zero_alloc(s)
+    }
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.chunk_events.len == ce_cap
+        assert st.block_changes.len == bc_cap
+    })
+    sim_close(move s)
+}

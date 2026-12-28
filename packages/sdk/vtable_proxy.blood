@@ -16837,6 +16837,36 @@ pub fn sim_clear_chunk_events(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     })
 }
 
+/// Reserves backing capacity in `s`'s simulated `ChunkEvent` and `BlockChange` journals for at
+/// least `chunk_events` and `block_changes` additional entries without modifying retained
+/// entries, lengths, sequence numbers, or overflow semantics.
+///
+/// Each journal's target total capacity is clamped to its fixed ring cap
+/// (`CHUNK_EVENT_RING_CAP` = `16,384` and `BLOCK_CHANGE_RING_CAP` = `4,096`). Passing `0` for
+/// either argument leaves that journal untouched; passing a ring's full cap (or `std.u64.MAX`)
+/// pre-allocates the entire ring so repeated writes to warmed, loaded coordinates stay
+/// allocation-free under `@budget(max_heap_allocs: 0)` both before and after ring wrap-around.
+pub fn sim_reserve_event_journals(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    chunk_events: u64,
+    block_changes: u64,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let ce_max: u64 = CHUNK_EVENT_RING_CAP.to_u64()
+        let ce_len: u64 = st.chunk_events.entries.len()
+        let ce_want: u64 = std.num.min<u64>(std.u64.saturating_add(ce_len, chunk_events), ce_max)
+        if ce_want > st.chunk_events.entries.cap() {
+            st.chunk_events.entries.reserve(ce_want - ce_len)
+        }
+        let bc_max: u64 = BLOCK_CHANGE_RING_CAP.to_u64()
+        let bc_len: u64 = st.block_changes.entries.len()
+        let bc_want: u64 = std.num.min<u64>(std.u64.saturating_add(bc_len, block_changes), bc_max)
+        if bc_want > st.block_changes.entries.cap() {
+            st.block_changes.entries.reserve(bc_want - bc_len)
+        }
+    })
+}
+
 /// Clears all simulated unloading grace-list chunk snapshots on `s`.
 pub fn sim_clear_evicting_chunks(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
