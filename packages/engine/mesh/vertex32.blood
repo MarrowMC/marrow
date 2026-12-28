@@ -455,29 +455,29 @@ pub fn read_vertex32_le(bytes: [u8], off: u64) -> Option<Vertex32> {
     })
 }
 
+@budget(max_heap_allocs: 0)
 priv fn v32_norm3(x: f32, y: f32, z: f32) -> (f32, f32, f32) {
     if !std.f32.is_finite(x) || !std.f32.is_finite(y) || !std.f32.is_finite(z) {
         return (0.0f32, 1.0f32, 0.0f32)
     }
-    let sx: f32 = x
-    let sy: f32 = y
-    let sz: f32 = z
-    let len_sq: f32 = sx * sx + sy * sy + sz * sz
-    if !std.f32.is_finite(len_sq) {
-        let m: f32 = std.f32.max(std.f32.abs(sx), std.f32.max(std.f32.abs(sy), std.f32.abs(sz)))
-        if !(m > 0.0f32) {
-            return (0.0f32, 1.0f32, 0.0f32)
-        }
-        sx = sx / m
-        sy = sy / m
-        sz = sz / m
-        len_sq = sx * sx + sy * sy + sz * sz
-    }
-    if !(len_sq > 1.0e-12f32) {
+    let dx: f64 = x.to_f64()
+    let dy: f64 = y.to_f64()
+    let dz: f64 = z.to_f64()
+    let ax: f64 = if dx < 0.0f64 { 0.0f64 - dx } else { dx }
+    let ay: f64 = if dy < 0.0f64 { 0.0f64 - dy } else { dy }
+    let az: f64 = if dz < 0.0f64 { 0.0f64 - dz } else { dz }
+    let l1: f64 = ax + ay + az
+    // Match `oct_encode_snorm16`'s `1e-30` L1 cutoff and scale by max(|x|, |y|, |z|) in f64
+    // so tiny cross products (e.g. `(1/1024)^2`) and huge vectors (e.g. `1e20`) never underflow or overflow.
+    if !(l1 > 1.0e-30f32.to_f64()) || !std.f64.is_finite(l1) {
         return (0.0f32, 1.0f32, 0.0f32)
     }
-    let inv: f32 = 1.0f32 / std.f32.sqrt(len_sq)
-    (sx * inv, sy * inv, sz * inv)
+    let m: f64 = if ax >= ay && ax >= az { ax } else if ay >= az { ay } else { az }
+    let sx: f64 = dx / m
+    let sy: f64 = dy / m
+    let sz: f64 = dz / m
+    let inv: f64 = 1.0f64 / std.f64.sqrt(sx * sx + sy * sy + sz * sz)
+    ((sx * inv).to_f32(), (sy * inv).to_f32(), (sz * inv).to_f32())
 }
 
 priv fn v32_ortho_tangent(nx: f32, ny: f32, nz: f32) -> (f32, f32, f32) {

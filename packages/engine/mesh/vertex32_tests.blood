@@ -467,3 +467,72 @@ test "vertex32 push_vertex32 and helpers produce zero NaN or Inf outputs" {
     let scratch: [u8; 32] = [0u8; 32]
     assert vt_zero_alloc_push_and_rw(mut b, mut scratch, bad_v)
 }
+
+test "issue_2142_emit_quad_preserves_fine_and_huge_normals" {
+    let uv: SpriteUv = SpriteUv { u0: 0.0f32, v0: 0.0f32, u1: 1.0f32, v1: 1.0f32 }
+
+    // Fine XY quads with unnormalized cross-product normal (0, 0, d^2).
+    let ds: [f32; 3] = [0.002f32, 1.0f32 / 1024.0f32, 1.0f32 / 65536.0f32]
+    for d in ds {
+        let b: Vertex32Builder = Vertex32Builder.with_capacity(4u64, 6u64)
+        let n: [f32; 3] = [0.0f32, 0.0f32, d * d]
+        assert b.emit_quad(
+            [0.0f32, 0.0f32, 0.0f32],
+            [0.0f32, 0.0f32 - d, 0.0f32],
+            [d, 0.0f32 - d, 0.0f32],
+            [d, 0.0f32, 0.0f32],
+            n, uv, 0u8, 0u8,
+        ) == 1u32
+        let .Some(v0) = read_vertex32_le(b.verts.view_of(), 0u64) else { assert false; return }
+        let want: (i16, i16) = oct_encode_snorm16(n[0], n[1], n[2])
+        assert (v0.oct_norm_tan[0], v0.oct_norm_tan[1]) == want
+        let dec: (f32, f32, f32) = oct_decode_snorm16(v0.oct_norm_tan[0], v0.oct_norm_tan[1])
+        assert dec.2 > 0.999f32 && std.f32.abs(dec.1) < 1.0e-3f32
+    }
+
+    // +/-X, +/-Y, +/-Z, and diagonal normals at tiny (1e-12, 1e-20) and huge (1e20) scales.
+    let dirs: [[f32; 3]; 8] = [
+        [1.0f32, 0.0f32, 0.0f32],
+        [-1.0f32, 0.0f32, 0.0f32],
+        [0.0f32, 1.0f32, 0.0f32],
+        [0.0f32, -1.0f32, 0.0f32],
+        [0.0f32, 0.0f32, 1.0f32],
+        [0.0f32, 0.0f32, -1.0f32],
+        [1.0f32, 1.0f32, 1.0f32],
+        [-1.0f32, 2.0f32, -3.0f32],
+    ]
+    for sc in [1.0e-12f32, 1.0e-20f32, 1.0e20f32] {
+        for dir in dirs {
+            let nx: f32 = dir[0] * sc
+            let ny: f32 = dir[1] * sc
+            let nz: f32 = dir[2] * sc
+            let b: Vertex32Builder = Vertex32Builder.with_capacity(4u64, 6u64)
+            assert b.emit_quad(
+                [0.0f32, 0.0f32, 0.0f32],
+                [0.0f32, -1.0f32, 0.0f32],
+                [1.0f32, -1.0f32, 0.0f32],
+                [1.0f32, 0.0f32, 0.0f32],
+                [nx, ny, nz], uv, 0u8, 0u8,
+            ) == 1u32
+            let .Some(v0) = read_vertex32_le(b.verts.view_of(), 0u64) else { assert false; return }
+            let want: (i16, i16) = oct_encode_snorm16(nx, ny, nz)
+            let dx: i32 = v0.oct_norm_tan[0].to_i32() - want.0.to_i32()
+            let dy: i32 = v0.oct_norm_tan[1].to_i32() - want.1.to_i32()
+            assert dx >= -1i32 && dx <= 1i32 && dy >= -1i32 && dy <= 1i32
+        }
+    }
+
+    // Zero, sub-cutoff, NaN, and Inf fall back to +Y (0, 1, 0), matching oct_encode_snorm16.
+    let nan: f32 = 0.0f32 / 0.0f32
+    let inf: f32 = 1.0f32 / 0.0f32
+    let bads: [[f32; 3]; 5] = [
+        [0.0f32, 0.0f32, 0.0f32],
+        [0.0f32, 0.0f32, 1.0e-35f32],
+        [nan, 0.0f32, 1.0f32],
+        [0.0f32, inf, 0.0f32],
+        [0.0f32, 0.0f32, 0.0f32 - inf],
+    ]
+    for bd in bads {
+        assert v32_norm3(bd[0], bd[1], bd[2]) == (0.0f32, 1.0f32, 0.0f32)
+    }
+}
