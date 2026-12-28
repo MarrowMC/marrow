@@ -1838,3 +1838,141 @@ test "cli_check_assets_motion_heightmap_tag_warning" {
         }
     }
 }
+
+test "issue_2236_check_assets_advancement_requirements_264" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let root: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-car-2236") {
+            .Ok { value } => move value,
+            .Err { .. } => { assert false; return },
+        }
+        defer fs_remove_tree_quiet(root)
+
+        let c_ab: str = "\"criteria\":{\"a\":{\"trigger\":\"minecraft:tick\"},\"b\":{\"trigger\":\"minecraft:tick\"}}"
+        let c_abc: str = "\"criteria\":{\"a\":{\"trigger\":\"minecraft:tick\"},\"c\":{\"trigger\":\"minecraft:tick\"},\"b\":{\"trigger\":\"minecraft:tick\"}}"
+
+        // 1. Valid 26.4.1 shapes (both data-only and with assets/):
+        //    omitted, nested OR, nested AND, mixed, duplicates (within/across groups),
+        //    and an empty inner group when criteria is non-empty (accepted by 26.4.1
+        //    AdvancementRequirements.validate, which checks group.isEmpty() && expected.isEmpty()).
+        for with_assets in [false, true] {
+            let ok_d: str = pjoin(root, if with_assets { "ok_assets" } else { "ok_data" })
+            car_test_write_mod_shell(ok_d, "demo", "namespace demo\n")
+            if with_assets {
+                assert fs_write_text(pjoin(ok_d, "assets/demo/lang/en_us.json"), "{}")
+            }
+            assert fs_write_text(pjoin(ok_d, "data/demo/advancement/omitted.json"), "{${c_ab}}")
+            assert fs_write_text(pjoin(ok_d, "data/demo/advancement/or.json"), "{${c_ab},\"requirements\":[[\"a\",\"b\"]]}")
+            assert fs_write_text(pjoin(ok_d, "data/demo/advancement/and.json"), "{${c_ab},\"requirements\":[[\"a\"],[\"b\"]]}")
+            assert fs_write_text(pjoin(ok_d, "data/demo/advancement/sub/mixed.json"), "{${c_abc},\"requirements\":[[\"a\",\"b\"],[\"c\"]]}")
+            assert fs_write_text(pjoin(ok_d, "data/demo/advancement/dup_within.json"), "{${c_ab},\"requirements\":[[\"a\",\"a\",\"b\"]]}")
+            assert fs_write_text(pjoin(ok_d, "data/demo/advancement/dup_across.json"), "{${c_ab},\"requirements\":[[\"a\"],[\"a\",\"b\"]]}")
+            assert fs_write_text(pjoin(ok_d, "data/demo/advancement/empty_grp_nonempty_crit.json"), "{${c_ab},\"requirements\":[[\"a\",\"b\"],[]]}")
+            let r_ok: AssetRefReport = car_test_run(ok_d)
+            assert r_ok.error_count == 0u64
+            assert r_ok.warning_count == 0u64
+        }
+
+        // 2. Flat requirements ["a","b"] -> errors naming group indices 0 and 1 (no spurious omitted error).
+        let d_flat: str = pjoin(root, "flat")
+        car_test_write_mod_shell(d_flat, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(d_flat, "data/demo/advancement/sample.json"), "{${c_ab},\"requirements\":[\"a\",\"b\"]}")
+        let r_flat: AssetRefReport = car_test_run(d_flat)
+        assert r_flat.error_count == 2u64
+        assert car_test_has_item(r_flat, true, "invalid_advancement", "requirements[0]")
+        assert car_test_has_item(r_flat, true, "invalid_advancement", "requirements[1]")
+
+        // 3. Non-array requirements (string and object).
+        let d_na: str = pjoin(root, "non_array")
+        car_test_write_mod_shell(d_na, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(d_na, "data/demo/advancement/str.json"), "{${c_ab},\"requirements\":\"a\"}")
+        assert fs_write_text(pjoin(d_na, "data/demo/advancement/obj.json"), "{${c_ab},\"requirements\":{}}")
+        let r_na: AssetRefReport = car_test_run(d_na)
+        assert r_na.error_count == 2u64
+        assert car_test_count_path_rule(r_na, true, "invalid_advancement", "data/demo/advancement/str.json") == 1u64
+        assert car_test_count_path_rule(r_na, true, "invalid_advancement", "data/demo/advancement/obj.json") == 1u64
+        assert car_test_has_item(r_na, true, "invalid_advancement", "requirements")
+
+        // 4. Non-string entry [["a", 1]] -> error at requirements[0][1].
+        let d_ns: str = pjoin(root, "non_str")
+        car_test_write_mod_shell(d_ns, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(d_ns, "data/demo/advancement/x.json"), "{${c_ab},\"requirements\":[[\"a\",1]]}")
+        let r_ns: AssetRefReport = car_test_run(d_ns)
+        assert r_ns.error_count == 1u64
+        assert car_test_has_item(r_ns, true, "invalid_advancement", "requirements[0][1]")
+
+        // 5. Missing/omitted criteria (sorted deterministically: 'b', 'c').
+        let d_miss: str = pjoin(root, "missing")
+        car_test_write_mod_shell(d_miss, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(d_miss, "data/demo/advancement/x.json"), "{${c_abc},\"requirements\":[[\"a\"]]}")
+        let r_miss: AssetRefReport = car_test_run(d_miss)
+        assert r_miss.error_count == 1u64
+        assert car_test_has_item(r_miss, true, "invalid_advancement", "requirements")
+        assert r_miss.items[0u64].message.contains("'b', 'c'")
+
+        // 6. Unknown criterion [["a","b","c"]] -> error at requirements[0][2] naming 'c'.
+        let d_unk: str = pjoin(root, "unknown")
+        car_test_write_mod_shell(d_unk, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(d_unk, "data/demo/advancement/x.json"), "{${c_ab},\"requirements\":[[\"a\",\"b\",\"c\"]]}")
+        let r_unk: AssetRefReport = car_test_run(d_unk)
+        assert r_unk.error_count == 1u64
+        assert car_test_has_item(r_unk, true, "invalid_advancement", "requirements[0][2]")
+        assert r_unk.items[0u64].message.contains("'c'")
+
+        // 7. Combined missing + unknown [["a","z"]] when a, b exist.
+        let d_both: str = pjoin(root, "both")
+        car_test_write_mod_shell(d_both, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(d_both, "data/demo/advancement/x.json"), "{${c_ab},\"requirements\":[[\"a\",\"z\"]]}")
+        let r_both: AssetRefReport = car_test_run(d_both)
+        assert r_both.error_count == 2u64
+        assert car_test_has_item(r_both, true, "invalid_advancement", "requirements[0][1]")
+        assert car_test_has_item(r_both, true, "invalid_advancement", "requirements")
+
+        // 8. Missing, non-object, and empty criteria (plus empty inner group with empty criteria).
+        let d_crit: str = pjoin(root, "crit")
+        car_test_write_mod_shell(d_crit, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(d_crit, "data/demo/advancement/no_crit.json"), "{}")
+        assert fs_write_text(pjoin(d_crit, "data/demo/advancement/bad_crit.json"), "{\"criteria\":[]}")
+        assert fs_write_text(pjoin(d_crit, "data/demo/advancement/empty_crit.json"), "{\"criteria\":{},\"requirements\":[[]]}")
+        let r_crit: AssetRefReport = car_test_run(d_crit)
+        assert r_crit.error_count == 4u64
+        assert car_test_count_path_rule(r_crit, true, "invalid_advancement", "data/demo/advancement/no_crit.json") == 1u64
+        assert car_test_count_path_rule(r_crit, true, "invalid_advancement", "data/demo/advancement/bad_crit.json") == 1u64
+        assert car_test_count_path_rule(r_crit, true, "invalid_advancement", "data/demo/advancement/empty_crit.json") == 2u64
+        assert car_test_has_item(r_crit, true, "invalid_advancement", "criteria")
+        assert car_test_has_item(r_crit, true, "invalid_advancement", "requirements[0]")
+
+        // 9. Nested subdirectory + end-to-end `marrow check --json` and text output.
+        let d_cli: str = pjoin(root, "cli_sub")
+        car_test_write_mod_shell(d_cli, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(d_cli, "data/demo/advancement/sub/x.json"), "{${c_ab},\"requirements\":[\"a\",\"b\"]}")
+        assert cmd_check(["check", d_cli.clone(), "--json"]) == 1u8
+        let j: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert is_valid_json_text(j.trim())
+        assert j.contains("\"ok\":false")
+        assert j.contains("\"rule\":\"invalid_advancement\"")
+        assert j.contains("\"path\":\"data/demo/advancement/sub/x.json\"")
+        assert j.contains("\"target\":\"requirements[0]\"")
+        assert j.contains("\"target\":\"requirements[1]\"")
+
+        assert cmd_check(["check", d_cli.clone()]) == 1u8
+        let _ = install_capture_take(out_cap)
+        let e: str = install_capture_take(err_cap)
+        assert e.contains("[invalid_advancement]")
+        assert e.contains("data/demo/advancement/sub/x.json")
+        assert e.contains("requirements[0]")
+    }
+}

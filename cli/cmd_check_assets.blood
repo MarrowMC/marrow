@@ -4470,6 +4470,125 @@ priv fn car_check_spawners_by_cat(
     }
 }
 
+priv fn car_adv_err(mut ctx: CarCtx, mut report: AssetRefReport, pack_path: str, field: str, msg: str) {
+    let prefix: str = ctx.path_prefix.clone()
+    car_push_item(mut report, prefix, true, "invalid_advancement", pack_path, field, msg)
+}
+
+priv fn car_str_list_has(items: Vec<str>, needle: str) -> bool {
+    let i: u64 = 0u64
+    while i < items.len() {
+        if items[i] == needle {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Validates an explicit `26.4.1` advancement `requirements` field against
+/// `AdvancementRequirements.CODEC` (`Codec.STRING.listOf().listOf()`) and
+/// `AdvancementRequirements.validate(Set<String>)`.
+///
+/// Matches vanilla `26.4.1` strictly:
+/// - Omitted `requirements` is handled by the caller (valid; defaults to all criteria ANDed).
+/// - Duplicate criterion names within or across groups are accepted (set equality).
+/// - An empty inner group `[]` is rejected only when `criteria` is also empty.
+/// - `crit_keys` must be sorted and deduplicated when `has_crit_obj` is `true`.
+priv fn car_check_advancement_requirements(
+    mut ctx: CarCtx,
+    mut report: AssetRefReport,
+    pack_path: str,
+    req_node: std.json.DocNode,
+    has_crit_obj: bool,
+    crit_keys: Vec<str>,
+) {
+    if !req_node.is_array() {
+        car_adv_err(
+            mut ctx, mut report, pack_path, "requirements",
+            "requirements: expected a JSON array of criterion-name arrays (for example [[\"a\",\"b\"]] or [[\"a\"],[\"b\"]])",
+        )
+        return
+    }
+    let referenced: Vec<str> = Vec.new<str>()
+    let has_shape_err: bool = false
+    let n: u64 = req_node.len()
+    let i: u64 = 0u64
+    while i < n {
+        let gloc: str = "requirements[${i}]"
+        if req_node.at(i) is .Some(grp) {
+            if !grp.is_array() {
+                has_shape_err = true
+                car_adv_err(
+                    mut ctx, mut report, pack_path, gloc,
+                    "${gloc}: expected a JSON array of criterion names (group ${i} is not an array; wrap names like [[\"a\",\"b\"]] or [[\"a\"],[\"b\"]])",
+                )
+            } else {
+                let gn: u64 = grp.len()
+                if gn == 0u64 && has_crit_obj && crit_keys.len() == 0u64 {
+                    car_adv_err(
+                        mut ctx, mut report, pack_path, gloc,
+                        "${gloc}: requirement entry cannot be empty",
+                    )
+                }
+                let j: u64 = 0u64
+                while j < gn {
+                    let eloc: str = "requirements[${i}][${j}]"
+                    if grp.at(j) is .Some(elem) {
+                        match elem.as_str() {
+                            .Some(name) => {
+                                if !car_str_list_has(referenced, name) {
+                                    referenced.push(name.clone())
+                                }
+                                if has_crit_obj && crit_keys.len() > 0u64 && !car_str_list_has(crit_keys, name) {
+                                    car_adv_err(
+                                        mut ctx, mut report, pack_path, eloc,
+                                        "${eloc}: unknown criterion '${name}' (not defined in 'criteria')",
+                                    )
+                                }
+                            },
+                            .None => {
+                                has_shape_err = true
+                                car_adv_err(
+                                    mut ctx, mut report, pack_path, eloc,
+                                    "${eloc}: expected a criterion name string",
+                                )
+                            },
+                        }
+                    }
+                    j += 1u64
+                }
+            }
+        }
+        i += 1u64
+    }
+    if has_crit_obj && crit_keys.len() > 0u64 && !has_shape_err {
+        let missing: std.bytes.Bytes = std.bytes.Bytes.new()
+        let missing_count: u64 = 0u64
+        let ci: u64 = 0u64
+        while ci < crit_keys.len() {
+            let ck: str = crit_keys[ci]
+            if !car_str_list_has(referenced, ck) {
+                if missing_count > 0u64 {
+                    missing.push_str(", ")
+                }
+                missing.push_byte('\'')
+                missing.push_str(ck)
+                missing.push_byte('\'')
+                missing_count += 1u64
+            }
+            ci += 1u64
+        }
+        if missing_count > 0u64 {
+            let list_s: str = bytes_to_str_lossy(missing)
+            car_adv_err(
+                mut ctx, mut report, pack_path, "requirements",
+                "requirements: omitted criterion name(s) defined in 'criteria': ${list_s}",
+            )
+        }
+    }
+}
+
 priv fn car_check_worldgen_file(
     mut ctx: CarCtx,
     mut report: AssetRefReport,
@@ -4623,67 +4742,85 @@ priv fn car_check_worldgen_file(
             },
         }
     } else if kind == CAR_WG_ADVANCEMENT {
-        if root.get("criteria") is .Some(crit_map) {
-            if crit_map.is_object() {
-                let it: std.json.DocFields = crit_map.fields()
-                loop {
-                    let .Some(f) = it.next(crit_map) else {
-                        break
+        let crit_keys: Vec<str> = Vec.new<str>()
+        let has_crit_obj: bool = false
+        match root.get("criteria") {
+            .None => car_adv_err(mut ctx, mut report, pack_path, "criteria", "missing required object field 'criteria'"),
+            .Some(crit_map) => {
+                if !crit_map.is_object() {
+                    car_adv_err(mut ctx, mut report, pack_path, "criteria", "criteria: expected a JSON object")
+                } else {
+                    has_crit_obj = true
+                    let it: std.json.DocFields = crit_map.fields()
+                    loop {
+                        let .Some(f) = it.next(crit_map) else {
+                            break
+                        }
+                        let cname: str = f.key_str()
+                        if !car_str_list_has(crit_keys, cname) {
+                            crit_keys.push(cname.clone())
+                        }
+                        if !f.value.is_object() {
+                            continue
+                        }
+                        let .Some(tn) = f.value.get("trigger") else {
+                            continue
+                        }
+                        let .Some(raw_trig) = tn.as_str() else {
+                            continue
+                        }
+                        let trig: str = car_strip_mc_prefix(raw_trig)
+                        let is_crafted: bool = trig == "recipe_crafted" || trig == "crafter_recipe_crafted"
+                        let is_unlocked: bool = trig == "recipe_unlocked"
+                        if !is_crafted && !is_unlocked {
+                            continue
+                        }
+                        let loc: str = "criteria.${cname}.conditions"
+                        let prefix: str = ctx.path_prefix.clone()
+                        match f.value.get("conditions") {
+                            .None => car_push_item(
+                                mut report, prefix, true, "invalid_advancement", pack_path, "${loc}.recipes",
+                                "criteria.${cname}: trigger 'minecraft:${trig}' requires 'conditions.recipes' in 26.4.1",
+                            ),
+                            .Some(conds) => {
+                                if !conds.is_object() {
+                                    car_push_item(
+                                        mut report, prefix, true, "invalid_advancement", pack_path, loc,
+                                        "${loc}: expected a JSON object",
+                                    )
+                                } else if conds.get("recipe_id").is_some() {
+                                    car_push_item(
+                                        mut report, prefix, true, "invalid_advancement", pack_path, "${loc}.recipe_id",
+                                        "${loc}.recipe_id: trigger 'minecraft:${trig}' renamed 'recipe_id' to 'recipes' in 26.4.1",
+                                    )
+                                } else if is_crafted && conds.get("recipe").is_some() && conds.get("recipes").is_none() {
+                                    car_push_item(
+                                        mut report, prefix, true, "invalid_advancement", pack_path, "${loc}.recipe",
+                                        "${loc}.recipe: trigger 'minecraft:${trig}' expects 'recipes' in 26.4.1",
+                                    )
+                                } else if is_unlocked && conds.get("recipe").is_some() && conds.get("recipes").is_none() {
+                                    car_push_item(
+                                        mut report, prefix, false, "legacy_advancement_field", pack_path, "${loc}.recipe",
+                                        "${loc}.recipe: trigger 'minecraft:recipe_unlocked' renamed 'recipe' to 'recipes' in 26.4.1 (rewritten by the host at load time)",
+                                    )
+                                } else if conds.get("recipes").is_none() {
+                                    car_push_item(
+                                        mut report, prefix, true, "invalid_advancement", pack_path, "${loc}.recipes",
+                                        "${loc}: trigger 'minecraft:${trig}' is missing required field 'recipes' in 26.4.1",
+                                    )
+                                }
+                            },
+                        }
                     }
-                    if !f.value.is_object() {
-                        continue
-                    }
-                    let .Some(tn) = f.value.get("trigger") else {
-                        continue
-                    }
-                    let .Some(raw_trig) = tn.as_str() else {
-                        continue
-                    }
-                    let trig: str = car_strip_mc_prefix(raw_trig)
-                    let is_crafted: bool = trig == "recipe_crafted" || trig == "crafter_recipe_crafted"
-                    let is_unlocked: bool = trig == "recipe_unlocked"
-                    if !is_crafted && !is_unlocked {
-                        continue
-                    }
-                    let cname: str = f.key_str()
-                    let loc: str = "criteria.${cname}.conditions"
-                    let prefix: str = ctx.path_prefix.clone()
-                    match f.value.get("conditions") {
-                        .None => car_push_item(
-                            mut report, prefix, true, "invalid_advancement", pack_path, "${loc}.recipes",
-                            "criteria.${cname}: trigger 'minecraft:${trig}' requires 'conditions.recipes' in 26.4.1",
-                        ),
-                        .Some(conds) => {
-                            if !conds.is_object() {
-                                car_push_item(
-                                    mut report, prefix, true, "invalid_advancement", pack_path, loc,
-                                    "${loc}: expected a JSON object",
-                                )
-                            } else if conds.get("recipe_id").is_some() {
-                                car_push_item(
-                                    mut report, prefix, true, "invalid_advancement", pack_path, "${loc}.recipe_id",
-                                    "${loc}.recipe_id: trigger 'minecraft:${trig}' renamed 'recipe_id' to 'recipes' in 26.4.1",
-                                )
-                            } else if is_crafted && conds.get("recipe").is_some() && conds.get("recipes").is_none() {
-                                car_push_item(
-                                    mut report, prefix, true, "invalid_advancement", pack_path, "${loc}.recipe",
-                                    "${loc}.recipe: trigger 'minecraft:${trig}' expects 'recipes' in 26.4.1",
-                                )
-                            } else if is_unlocked && conds.get("recipe").is_some() && conds.get("recipes").is_none() {
-                                car_push_item(
-                                    mut report, prefix, false, "legacy_advancement_field", pack_path, "${loc}.recipe",
-                                    "${loc}.recipe: trigger 'minecraft:recipe_unlocked' renamed 'recipe' to 'recipes' in 26.4.1 (rewritten by the host at load time)",
-                                )
-                            } else if conds.get("recipes").is_none() {
-                                car_push_item(
-                                    mut report, prefix, true, "invalid_advancement", pack_path, "${loc}.recipes",
-                                    "${loc}: trigger 'minecraft:${trig}' is missing required field 'recipes' in 26.4.1",
-                                )
-                            }
-                        },
+                    if crit_keys.len() == 0u64 {
+                        car_adv_err(mut ctx, mut report, pack_path, "criteria", "criteria: advancement criteria cannot be empty")
                     }
                 }
-            }
+            },
+        }
+        if root.get("requirements") is .Some(req_node) {
+            crit_keys.sort()
+            car_check_advancement_requirements(mut ctx, mut report, pack_path, req_node, has_crit_obj, crit_keys)
         }
     }
 }
