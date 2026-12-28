@@ -148,6 +148,148 @@ test "port_be_ops_sim_host_container_transfer_redstone_and_port_io" {
 }
 
 @budget(max_heap_allocs: 0)
+priv fn pbe_test_dyn_insert_zero_alloc(x: i32, face: u8, rh: u64, meta: u32, amt: i64, sim: bool) -> i64 needs { WorldWrite } {
+    WorldWrite.port_insert(0i32, x, 70i32, 8i32, face, PORT_DOMAIN_ITEM, rh, meta, amt, sim)
+}
+
+test "issue_2225_sim_dynamic_port_provider_query_and_transfers" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let raw_iron: u64 = channel_hash("minecraft:raw_iron")
+    let raw_gold: u64 = channel_hash("minecraft:raw_gold")
+    let page: [PortSlotView; 4] = [port_slot_view_empty(); 4]
+
+    // 1. Default sim_set_dynamic_port_slots stays query-only (rejects insert/extract/transfer with 0).
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    provide { SimHost(s) } {
+        assert WorldWrite.port_register(0i32, 13i32, 70i32, 8i32, prim.FACE_NONE, PORT_DOMAIN_ITEM, PORT_ACCESS_BOTH, 128i64)
+        assert WorldWrite.port_set_flags(0i32, 13i32, 70i32, 8i32, prim.FACE_NONE, PORT_DOMAIN_ITEM, PORT_FLAG_DYNAMIC | PORT_FLAG_FILTERED)
+    }
+    sim_set_dynamic_port_slots(s, 0i32, 13i32, 70i32, 8i32, prim.FACE_NONE, PORT_DOMAIN_ITEM, [
+        PortSlotView { resource_hash: raw_iron, amount: 1i64, capacity: 128i64, meta_id: 0u32, flags: PORT_FLAG_DYNAMIC | PORT_FLAG_FILTERED },
+    ])
+    provide { SimHost(s) } {
+        let nb: PortView = WorldRead.port_query_neighbor(0i32, 12i32, 70i32, 8i32, prim.FACE_EAST, PORT_DOMAIN_ITEM)
+        assert nb.present && nb.face == prim.FACE_NONE
+        assert WorldRead.port_slots_query(0i32, 13i32, 70i32, 8i32, nb.face, PORT_DOMAIN_ITEM, 0u32, mut page) == 1u32
+        assert WorldWrite.port_insert(0i32, 13i32, 70i32, 8i32, nb.face, PORT_DOMAIN_ITEM, raw_iron, 0u32, 1i64, true) == 0i64
+        assert WorldWrite.port_extract(0i32, 13i32, 70i32, 8i32, nb.face, PORT_DOMAIN_ITEM, raw_iron, 0u32, 1i64, false) == 0i64
+    }
+
+    // 2. Opt-in sim_set_dynamic_port_provider: #2225 scenario (unsided FACE_NONE filtered at (13,70,8),
+    //    queried from (12,70,8) east, simulate=true then commit with no duplicate mutation, plus FACE_NONE fallback).
+    sim_set_dynamic_port_provider(s, 0i32, 13i32, 70i32, 8i32, prim.FACE_NONE, PORT_DOMAIN_ITEM, [
+        PortSlotView { resource_hash: raw_iron, amount: 1i64, capacity: 128i64, meta_id: 0u32, flags: PORT_FLAG_DYNAMIC },
+    ])
+    provide { SimHost(s) } {
+        let nb: PortView = WorldRead.port_query_neighbor(0i32, 12i32, 70i32, 8i32, prim.FACE_EAST, PORT_DOMAIN_ITEM)
+        assert nb.present && nb.face == prim.FACE_NONE
+        assert pbe_test_dyn_insert_zero_alloc(13i32, nb.face, raw_iron, 0u32, 1i64, true) == 1i64
+        assert WorldRead.port_slots_query(0i32, 13i32, 70i32, 8i32, nb.face, PORT_DOMAIN_ITEM, 0u32, mut page) == 1u32
+        assert page[0u64].amount == 1i64
+        assert pbe_test_dyn_insert_zero_alloc(13i32, nb.face, raw_iron, 0u32, 1i64, false) == 1i64
+        // Sided FACE_WEST falls back to FACE_NONE on port_insert / port_extract (matching live runtime).
+        assert pbe_test_dyn_insert_zero_alloc(13i32, prim.FACE_WEST, raw_iron, 0u32, 3i64, false) == 3i64
+        assert WorldRead.port_slots_query(0i32, 13i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, 0u32, mut page) == 1u32
+        assert page[0u64].amount == 5i64
+
+        // Denied transfers: wrong filter, wrong meta_id, META_ID_INVALID, resource_hash == 0, amount <= 0.
+        assert WorldWrite.port_insert(0i32, 13i32, 70i32, 8i32, nb.face, PORT_DOMAIN_ITEM, raw_gold, 0u32, 1i64, false) == 0i64
+        assert WorldWrite.port_insert(0i32, 13i32, 70i32, 8i32, nb.face, PORT_DOMAIN_ITEM, raw_iron, 7u32, 1i64, false) == 0i64
+        assert WorldWrite.port_insert(0i32, 13i32, 70i32, 8i32, nb.face, PORT_DOMAIN_ITEM, raw_iron, META_ID_INVALID, 1i64, false) == 0i64
+        assert WorldWrite.port_insert(0i32, 13i32, 70i32, 8i32, nb.face, PORT_DOMAIN_ITEM, 0u64, 0u32, 1i64, false) == 0i64
+        assert WorldWrite.port_insert(0i32, 13i32, 70i32, 8i32, nb.face, PORT_DOMAIN_ITEM, raw_iron, 0u32, 0i64, false) == 0i64
+        assert WorldWrite.port_insert(0i32, 13i32, 70i32, 8i32, nb.face, PORT_DOMAIN_ITEM, raw_iron, 0u32, -4i64, false) == 0i64
+        assert WorldWrite.port_extract(0i32, 13i32, 70i32, 8i32, nb.face, PORT_DOMAIN_ITEM, raw_iron, META_ID_INVALID, 1i64, false) == 0i64
+
+        // Endpoint-level PORT_FLAG_FILTERED retains (raw_iron, 0) when drained to 0, rejecting raw_gold.
+        assert WorldWrite.port_extract(0i32, 13i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, raw_iron, 0u32, 10i64, true) == 5i64
+        assert WorldWrite.port_extract(0i32, 13i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, raw_iron, 0u32, 10i64, false) == 5i64
+        assert WorldWrite.port_extract(0i32, 13i32, 70i32, 8i32, nb.face, PORT_DOMAIN_ITEM, raw_iron, 0u32, 1i64, false) == 0i64
+        assert WorldRead.port_slots_query(0i32, 13i32, 70i32, 8i32, nb.face, PORT_DOMAIN_ITEM, 0u32, mut page) == 1u32
+        assert page[0u64].amount == 0i64 && page[0u64].resource_hash == raw_iron
+        assert WorldWrite.port_insert(0i32, 13i32, 70i32, 8i32, nb.face, PORT_DOMAIN_ITEM, raw_gold, 0u32, 1i64, false) == 0i64
+
+        // Endpoint-level PORT_FLAG_LOCKED blocks both insert and extract.
+        assert WorldWrite.port_set_flags(0i32, 13i32, 70i32, 8i32, prim.FACE_NONE, PORT_DOMAIN_ITEM, PORT_FLAG_DYNAMIC | PORT_FLAG_FILTERED | PORT_FLAG_LOCKED)
+        assert WorldWrite.port_insert(0i32, 13i32, 70i32, 8i32, nb.face, PORT_DOMAIN_ITEM, raw_iron, 0u32, 1i64, false) == 0i64
+        assert WorldWrite.port_set_flags(0i32, 13i32, 70i32, 8i32, prim.FACE_NONE, PORT_DOMAIN_ITEM, PORT_FLAG_DYNAMIC | PORT_FLAG_FILTERED)
+    }
+
+    // 3. Multi-slot spanning insert/extract, slot-level lock, slot-level filter vs unfiltered clear,
+    //    overflow-safe i64.MAX request, and access-mode enforcement.
+    provide { SimHost(s) } {
+        assert WorldWrite.port_register(0i32, 20i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, PORT_ACCESS_BOTH, 0i64)
+        assert WorldWrite.port_set_flags(0i32, 20i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, PORT_FLAG_DYNAMIC)
+        assert WorldWrite.port_register(0i32, 21i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, PORT_ACCESS_INSERT, 64i64)
+        assert WorldWrite.port_set_flags(0i32, 21i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, PORT_FLAG_DYNAMIC)
+        assert WorldWrite.port_register(0i32, 22i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, PORT_ACCESS_EXTRACT, 64i64)
+        assert WorldWrite.port_set_flags(0i32, 22i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, PORT_FLAG_DYNAMIC)
+    }
+    sim_set_dynamic_port_provider(s, 0i32, 20i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, [
+        PortSlotView { resource_hash: raw_iron, amount: 4i64, capacity: 10i64, meta_id: 3u32, flags: PORT_FLAG_LOCKED },
+        PortSlotView { resource_hash: raw_iron, amount: 6i64, capacity: 10i64, meta_id: 3u32, flags: PORT_FLAG_FILTERED },
+        PortSlotView { resource_hash: 0u64, amount: 0i64, capacity: 10i64, meta_id: 0u32, flags: 0u32 },
+    ])
+    sim_set_dynamic_port_provider(s, 0i32, 21i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, [
+        PortSlotView { resource_hash: raw_iron, amount: 5i64, capacity: 10i64, meta_id: 0u32, flags: 0u32 },
+    ])
+    sim_set_dynamic_port_provider(s, 0i32, 22i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, [
+        PortSlotView { resource_hash: raw_iron, amount: 5i64, capacity: 10i64, meta_id: 0u32, flags: 0u32 },
+    ])
+    provide { SimHost(s) } {
+        // Slot 0 is locked (skipped); slot 1 takes 4 (6->10); slot 2 takes 10 (0->10); total 14.
+        assert WorldWrite.port_insert(0i32, 20i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, raw_iron, 3u32, std.i64.MAX, true) == 14i64
+        assert WorldWrite.port_insert(0i32, 20i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, raw_iron, 3u32, std.i64.MAX, false) == 14i64
+        // Full now.
+        assert WorldWrite.port_insert(0i32, 20i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, raw_iron, 3u32, 1i64, false) == 0i64
+        // Wrong side (no FACE_NONE registered at x=20).
+        assert WorldWrite.port_extract(0i32, 20i32, 70i32, 8i32, prim.FACE_EAST, PORT_DOMAIN_ITEM, raw_iron, 3u32, 1i64, false) == 0i64
+        // Extract all 20 unlocked items across slots 1 and 2; slot 0 stays at 4.
+        assert WorldWrite.port_extract(0i32, 20i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, raw_iron, 3u32, 100i64, false) == 20i64
+        assert WorldRead.port_slots_query(0i32, 20i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, 0u32, mut page) == 3u32
+        assert page[0u64].amount == 4i64
+        assert page[1u64].amount == 0i64 && page[1u64].resource_hash == raw_iron && page[1u64].meta_id == 3u32
+        assert page[2u64].amount == 0i64 && page[2u64].resource_hash == 0u64 && page[2u64].meta_id == 0u32
+        // Unfiltered slot 2 now accepts raw_gold.
+        assert WorldWrite.port_insert(0i32, 20i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, raw_gold, 0u32, 2i64, false) == 2i64
+
+        // Insert-only (21) denies extract; extract-only (22) denies insert.
+        assert WorldWrite.port_extract(0i32, 21i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, raw_iron, 0u32, 1i64, false) == 0i64
+        assert WorldWrite.port_insert(0i32, 22i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, raw_iron, 0u32, 1i64, false) == 0i64
+
+        // 4. port_transfer: static <-> dynamic, dynamic <-> dynamic, self-transfer guard, exact conservation.
+        assert WorldWrite.port_register(0i32, 12i32, 70i32, 8i32, prim.FACE_EAST, PORT_DOMAIN_ITEM, PORT_ACCESS_BOTH, 64i64)
+        assert WorldWrite.port_insert(0i32, 12i32, 70i32, 8i32, prim.FACE_EAST, PORT_DOMAIN_ITEM, raw_iron, 0u32, 10i64, false) == 10i64
+        // Self-transfer returns 0.
+        assert WorldWrite.port_transfer(0i32, 13i32, 70i32, 8i32, prim.FACE_NONE, 0i32, 13i32, 70i32, 8i32, prim.FACE_NONE, PORT_DOMAIN_ITEM, raw_iron, 0u32, 5i64) == 0i64
+        // Static (12, 10) -> dynamic (13, 0/128): move 7 -> (3, 7).
+        assert WorldWrite.port_transfer(0i32, 12i32, 70i32, 8i32, prim.FACE_EAST, 0i32, 13i32, 70i32, 8i32, prim.FACE_NONE, PORT_DOMAIN_ITEM, raw_iron, 0u32, 7i64) == 7i64
+        // Dynamic (13, 7) -> dynamic insert-only (21, 5/10): request 7, clamped to 5 -> (2, 10).
+        assert WorldWrite.port_transfer(0i32, 13i32, 70i32, 8i32, prim.FACE_NONE, 0i32, 21i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, raw_iron, 0u32, 7i64) == 5i64
+        // Dynamic (13, 2) -> static (12, 3/64): move 2 -> (0, 5).
+        assert WorldWrite.port_transfer(0i32, 13i32, 70i32, 8i32, prim.FACE_NONE, 0i32, 12i32, 70i32, 8i32, prim.FACE_EAST, PORT_DOMAIN_ITEM, raw_iron, 0u32, 10i64) == 2i64
+        // Total across (12, 13, 21) started at 10 + 0 + 5 = 15, ends at 5 + 0 + 10 = 15.
+        assert WorldRead.port_slots_query(0i32, 12i32, 70i32, 8i32, prim.FACE_EAST, PORT_DOMAIN_ITEM, 0u32, mut page) == 1u32 && page[0u64].amount == 5i64
+        assert WorldRead.port_slots_query(0i32, 13i32, 70i32, 8i32, prim.FACE_NONE, PORT_DOMAIN_ITEM, 0u32, mut page) == 1u32 && page[0u64].amount == 0i64
+        assert WorldRead.port_slots_query(0i32, 21i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, 0u32, mut page) == 1u32 && page[0u64].amount == 10i64
+
+        // 5. port_unregister clears the installed dynamic provider (re-register starts clean and rejects IO).
+        assert WorldWrite.port_unregister(0i32, 13i32, 70i32, 8i32, prim.FACE_NONE, PORT_DOMAIN_ITEM)
+        assert WorldWrite.port_register(0i32, 13i32, 70i32, 8i32, prim.FACE_NONE, PORT_DOMAIN_ITEM, PORT_ACCESS_BOTH, 128i64)
+        assert WorldWrite.port_set_flags(0i32, 13i32, 70i32, 8i32, prim.FACE_NONE, PORT_DOMAIN_ITEM, PORT_FLAG_DYNAMIC)
+        assert WorldRead.port_slots_query(0i32, 13i32, 70i32, 8i32, prim.FACE_NONE, PORT_DOMAIN_ITEM, 0u32, mut page) == 0u32
+        assert WorldWrite.port_insert(0i32, 13i32, 70i32, 8i32, prim.FACE_NONE, PORT_DOMAIN_ITEM, raw_iron, 0u32, 1i64, false) == 0i64
+    }
+    // Explicit sim_clear_dynamic_port_provider removes an active provider and returns false when absent.
+    assert sim_clear_dynamic_port_provider(s, 0i32, 22i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM)
+    assert !sim_clear_dynamic_port_provider(s, 0i32, 22i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM)
+    provide { SimHost(s) } {
+        assert WorldWrite.port_extract(0i32, 22i32, 70i32, 8i32, prim.FACE_WEST, PORT_DOMAIN_ITEM, raw_iron, 0u32, 1i64, false) == 0i64
+    }
+}
+
+@budget(max_heap_allocs: 0)
 priv fn pbe_pos_codec_zero_alloc() -> bool {
     let p0: BlockEntityPos = BlockEntityPos { x: -16i32, y: -64i32, z: -32i32, state_id: 0x8000_0005u32 }
     let p1: BlockEntityPos = BlockEntityPos { x: -1i32, y: 319i32, z: -17i32, state_id: 0x0001_5F91u32 }

@@ -1211,6 +1211,9 @@ pub struct SimDynamicPortEntry {
     pub key: PortEndpointKey
     /// Backing slot views.
     pub slots: Vec<PortSlotView>
+    /// When `true`, `SimHost` serves `port_insert`, `port_extract`, and `port_transfer`
+    /// deterministically against `slots` (default `false` for query-only `sim_set_dynamic_port_slots`).
+    pub writable: bool = false
 }
 
 /// Captured reply from `WorldWrite.port_io_reply` inside `SimHost`.
@@ -2102,8 +2105,7 @@ pub fn sim_get_redstone_sided(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim:
     })
 }
 
-/// Sets the simulated multi-slot backing array for a `PORT_FLAG_DYNAMIC` `PortBus` endpoint.
-pub fn sim_set_dynamic_port_slots(
+priv fn spbe_set_dyn_port(
     s: std.sync.Shared<std.sync.Mutex<SimState>>,
     dim: i32,
     x: i32,
@@ -2112,6 +2114,7 @@ pub fn sim_set_dynamic_port_slots(
     face: u8,
     domain: u64,
     slots: [PortSlotView],
+    writable: bool,
 ) {
     let key: PortEndpointKey = port_endpoint_key(dim, x, y, z, face, domain)
     let copy: Vec<PortSlotView> = Vec.with_capacity<PortSlotView>(slots.len())
@@ -2124,9 +2127,81 @@ pub fn sim_set_dynamic_port_slots(
         let owned: Vec<PortSlotView> = copy.clone()
         if spbe_find_dyn_port(st.port_be, key) is .Some(idx) {
             st.port_be.dynamic_ports[idx].slots = move owned
+            st.port_be.dynamic_ports[idx].writable = writable
         } else {
-            st.port_be.dynamic_ports.push(SimDynamicPortEntry { key, slots: move owned })
+            st.port_be.dynamic_ports.push(SimDynamicPortEntry { key, slots: move owned, writable })
         }
+    })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn spbe_remove_dyn_port(mut st: SimPortBeState, key: PortEndpointKey) -> bool {
+    let .Some(idx) = spbe_find_dyn_port(st, key) else { return false }
+    let last: u64 = st.dynamic_ports.len() - 1u64
+    if idx != last {
+        let tail: SimDynamicPortEntry = try { st.dynamic_ports.pop()? } catch { std.NotFound { .. } => return false }
+        st.dynamic_ports[idx] = move tail
+    } else {
+        let _ = try { st.dynamic_ports.pop()? } catch { std.NotFound { .. } => return false }
+    }
+    true
+}
+
+/// Sets the query-only simulated multi-slot backing array for a `PORT_FLAG_DYNAMIC` `PortBus` endpoint.
+///
+/// `WorldRead.port_slots_query` reads `slots`, while `port_insert`, `port_extract`, and `port_transfer`
+/// continue returning `0`. Use `sim_set_dynamic_port_provider` to opt into deterministic simulated transfers.
+pub fn sim_set_dynamic_port_slots(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+    domain: u64,
+    slots: [PortSlotView],
+) {
+    spbe_set_dyn_port(s, dim, x, y, z, face, domain, slots, false)
+}
+
+/// Installs an opt-in deterministic `SimHost` provider for a `PORT_FLAG_DYNAMIC` `PortBus` endpoint,
+/// driving both `WorldRead.port_slots_query` and `WorldWrite.port_insert` / `port_extract` /
+/// `port_transfer` against the same backing `slots` array.
+///
+/// Honors endpoint `access`, endpoint and per-slot `PORT_FLAG_LOCKED` and `PORT_FLAG_FILTERED`
+/// (filtered slots retain a non-zero `(resource_hash, meta_id)` when drained to `0`; unfiltered
+/// slots clear to `(0, 0)`), per-slot `capacity` in ascending slot order with overflow-safe `i64`
+/// math, `simulate`, and `FACE_NONE` fallback on `port_insert` / `port_extract` (exact face on
+/// `port_transfer`, matching the live runtime). Rejects `resource_hash == 0`, `amount <= 0`, and
+/// `meta_id == META_ID_INVALID` with `0`. Cleared automatically on `WorldWrite.port_unregister`
+/// or via `sim_clear_dynamic_port_provider`.
+pub fn sim_set_dynamic_port_provider(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+    domain: u64,
+    slots: [PortSlotView],
+) {
+    spbe_set_dyn_port(s, dim, x, y, z, face, domain, slots, true)
+}
+
+/// Removes any simulated dynamic-port backing slots or provider installed for `(dim, x, y, z, face, domain)`.
+/// Returns `true` if an entry was removed.
+pub fn sim_clear_dynamic_port_provider(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+    domain: u64,
+) -> bool {
+    let key: PortEndpointKey = port_endpoint_key(dim, x, y, z, face, domain)
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        spbe_remove_dyn_port(mut st.port_be, key)
     })
 }
 
@@ -2965,6 +3040,204 @@ pub fn sim_port_slots_query_locked(
         }
     }
     1u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn spbe_resolve_port_endpoint(
+    bus: SimPortBus,
+    key: PortEndpointKey,
+    fallback_face_none: bool,
+) -> Option<(PortEndpointKey, PortView)> {
+    if !port_be_valid_face(key.face) {
+        return .None
+    }
+    if SimPortBus.get(bus, key) is .Some(v) {
+        return .Some((key, v))
+    }
+    if fallback_face_none && key.face != prim.FACE_NONE {
+        let unsided: PortEndpointKey = port_endpoint_key(key.dim, key.x, key.y, key.z, prim.FACE_NONE, key.domain)
+        if SimPortBus.get(bus, unsided) is .Some(uv) {
+            return .Some((unsided, uv))
+        }
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn spbe_exec_dyn_io(
+    mut st: SimState,
+    eff_key: PortEndpointKey,
+    v: PortView,
+    is_insert: bool,
+    resource_hash: u64,
+    meta_id: u32,
+    amount: i64,
+    simulate: bool,
+) -> i64 {
+    if amount <= 0i64 || resource_hash == 0u64 || meta_id == META_ID_INVALID {
+        return 0i64
+    }
+    if (v.flags & PORT_FLAG_LOCKED) != 0u32 {
+        return 0i64
+    }
+    if is_insert && (v.access & PORT_ACCESS_INSERT) == 0u8 {
+        return 0i64
+    }
+    if !is_insert && (v.access & PORT_ACCESS_EXTRACT) == 0u8 {
+        return 0i64
+    }
+    let .Some(di) = spbe_find_dyn_port(st.port_be, eff_key) else {
+        return 0i64
+    }
+    if !st.port_be.dynamic_ports[di].writable {
+        return 0i64
+    }
+    let ep_filtered: bool = (v.flags & PORT_FLAG_FILTERED) != 0u32
+    let n: u64 = st.port_be.dynamic_ports[di].slots.len()
+    let rem: i64 = amount
+    let moved: i64 = 0i64
+    let i: u64 = 0u64
+    while i < n && rem > 0i64 {
+        let sl: PortSlotView = st.port_be.dynamic_ports[di].slots[i]
+        if (sl.flags & PORT_FLAG_LOCKED) == 0u32 {
+            let slot_filtered: bool = ep_filtered || (sl.flags & PORT_FLAG_FILTERED) != 0u32
+            if is_insert {
+                if sl.capacity > 0i64 {
+                    let cur_amt: i64 = if sl.amount > 0i64 { sl.amount } else { 0i64 }
+                    let matches: bool = if cur_amt > 0i64 {
+                        sl.resource_hash == resource_hash && sl.meta_id == meta_id
+                    } else if slot_filtered && sl.resource_hash != 0u64 {
+                        sl.resource_hash == resource_hash && sl.meta_id == meta_id
+                    } else {
+                        true
+                    }
+                    if cur_amt < sl.capacity && matches {
+                        let space: i64 = sl.capacity - cur_amt
+                        let add: i64 = if rem < space { rem } else { space }
+                        if !simulate {
+                            sl.resource_hash = resource_hash
+                            sl.meta_id = meta_id
+                            sl.amount = cur_amt + add
+                            st.port_be.dynamic_ports[di].slots[i] = sl
+                        }
+                        moved += add
+                        rem -= add
+                    }
+                }
+            } else if sl.amount > 0i64 && sl.resource_hash == resource_hash && sl.meta_id == meta_id {
+                let take: i64 = if rem < sl.amount { rem } else { sl.amount }
+                if !simulate {
+                    let left: i64 = sl.amount - take
+                    sl.amount = left
+                    if left == 0i64 && !slot_filtered {
+                        sl.resource_hash = 0u64
+                        sl.meta_id = 0u32
+                    }
+                    st.port_be.dynamic_ports[di].slots[i] = sl
+                }
+                moved += take
+                rem -= take
+            }
+        }
+        i += 1u64
+    }
+    moved
+}
+
+@budget(max_heap_allocs: 0)
+priv fn spbe_exec_port_io_locked(
+    mut st: SimState,
+    key: PortEndpointKey,
+    is_insert: bool,
+    resource_hash: u64,
+    meta_id: u32,
+    amount: i64,
+    simulate: bool,
+    fallback_face_none: bool,
+) -> i64 {
+    if spbe_resolve_port_endpoint(st.port_bus, key, fallback_face_none) is .Some((eff_key, v)) {
+        if (v.flags & PORT_FLAG_DYNAMIC) != 0u32 {
+            return spbe_exec_dyn_io(mut st, eff_key, v, is_insert, resource_hash, meta_id, amount, simulate)
+        }
+    }
+    if is_insert {
+        SimPortBus.insert(mut st.port_bus, key, resource_hash, meta_id, amount, simulate)
+    } else {
+        SimPortBus.extract(mut st.port_bus, key, resource_hash, meta_id, amount, simulate)
+    }
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.port_insert` (routes `PORT_FLAG_DYNAMIC`
+/// endpoints with `FACE_NONE` fallback to an installed `sim_set_dynamic_port_provider` fixture).
+@budget(max_heap_allocs: 0)
+pub fn sim_port_insert_locked(
+    mut st: SimState,
+    key: PortEndpointKey,
+    resource_hash: u64,
+    meta_id: u32,
+    amount: i64,
+    simulate: bool,
+) -> i64 {
+    spbe_exec_port_io_locked(mut st, key, true, resource_hash, meta_id, amount, simulate, true)
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.port_extract` (routes `PORT_FLAG_DYNAMIC`
+/// endpoints with `FACE_NONE` fallback to an installed `sim_set_dynamic_port_provider` fixture).
+@budget(max_heap_allocs: 0)
+pub fn sim_port_extract_locked(
+    mut st: SimState,
+    key: PortEndpointKey,
+    resource_hash: u64,
+    meta_id: u32,
+    max_amount: i64,
+    simulate: bool,
+) -> i64 {
+    spbe_exec_port_io_locked(mut st, key, false, resource_hash, meta_id, max_amount, simulate, true)
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.port_transfer` (supports static-to-dynamic,
+/// dynamic-to-static, and dynamic-to-dynamic endpoints with exact-face lookup and atomic
+/// simulate-then-commit matching the live runtime).
+@budget(max_heap_allocs: 0)
+pub fn sim_port_transfer_locked(
+    mut st: SimState,
+    src: PortEndpointKey,
+    dst: PortEndpointKey,
+    resource_hash: u64,
+    meta_id: u32,
+    max_amount: i64,
+) -> i64 {
+    let src_dyn: bool = match SimPortBus.get(st.port_bus, src) {
+        .Some(v) => (v.flags & PORT_FLAG_DYNAMIC) != 0u32,
+        .None => false,
+    }
+    let dst_dyn: bool = match SimPortBus.get(st.port_bus, dst) {
+        .Some(v) => (v.flags & PORT_FLAG_DYNAMIC) != 0u32,
+        .None => false,
+    }
+    if !src_dyn && !dst_dyn {
+        return SimPortBus.transfer(mut st.port_bus, src, dst, resource_hash, meta_id, max_amount)
+    }
+    if src == dst || src.domain != dst.domain || max_amount <= 0i64 || resource_hash == 0u64 || meta_id == META_ID_INVALID {
+        return 0i64
+    }
+    let can_take: i64 = spbe_exec_port_io_locked(mut st, src, false, resource_hash, meta_id, max_amount, true, false)
+    if can_take <= 0i64 {
+        return 0i64
+    }
+    let can_put: i64 = spbe_exec_port_io_locked(mut st, dst, true, resource_hash, meta_id, can_take, true, false)
+    if can_put <= 0i64 {
+        return 0i64
+    }
+    let taken: i64 = spbe_exec_port_io_locked(mut st, src, false, resource_hash, meta_id, can_put, false, false)
+    if taken <= 0i64 {
+        return 0i64
+    }
+    let put: i64 = spbe_exec_port_io_locked(mut st, dst, true, resource_hash, meta_id, taken, false, false)
+    if put < taken {
+        let _rb: i64 = spbe_exec_port_io_locked(mut st, src, true, resource_hash, meta_id, taken - put, false, false)
+    }
+    put
 }
 
 /// Locked `SimHost` implementation of `WorldWrite.port_io_reply`.

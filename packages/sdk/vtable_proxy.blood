@@ -9397,7 +9397,11 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if cur.owner_mod_slot != owner {
                 return false
             }
-            SimPortBus.unregister(mut st.port_bus, key)
+            let removed: bool = SimPortBus.unregister(mut st.port_bus, key)
+            if removed {
+                let _ = spbe_remove_dyn_port(mut st.port_be, key)
+            }
+            removed
         })
     }
     fn port_insert(
@@ -9414,7 +9418,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     ) -> i64 {
         let key: PortEndpointKey = port_endpoint_key(dim, x, y, z, face, domain)
         std.sync.Shared.with_mutex<SimState, i64>(s, |mut st: SimState| -> i64 {
-            SimPortBus.insert(mut st.port_bus, key, resource_hash, meta_id, amount, simulate)
+            sim_port_insert_locked(mut st, key, resource_hash, meta_id, amount, simulate)
         })
     }
     fn port_extract(
@@ -9431,7 +9435,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     ) -> i64 {
         let key: PortEndpointKey = port_endpoint_key(dim, x, y, z, face, domain)
         std.sync.Shared.with_mutex<SimState, i64>(s, |mut st: SimState| -> i64 {
-            SimPortBus.extract(mut st.port_bus, key, resource_hash, meta_id, max_amount, simulate)
+            sim_port_extract_locked(mut st, key, resource_hash, meta_id, max_amount, simulate)
         })
     }
     fn port_transfer(
@@ -9453,7 +9457,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         let src: PortEndpointKey = port_endpoint_key(src_dim, sx, sy, sz, sface, domain)
         let dst: PortEndpointKey = port_endpoint_key(dst_dim, dx, dy, dz, dface, domain)
         std.sync.Shared.with_mutex<SimState, i64>(s, |mut st: SimState| -> i64 {
-            SimPortBus.transfer(mut st.port_bus, src, dst, resource_hash, meta_id, max_amount)
+            sim_port_transfer_locked(mut st, src, dst, resource_hash, meta_id, max_amount)
         })
     }
     fn player_effect(
