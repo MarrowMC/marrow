@@ -354,6 +354,32 @@ pub fn SpringBone.step(mut b: SpringBone, anchor: math.V3, rest_dir_raw: math.V3
     b.tip
 }
 
+@budget(max_heap_allocs: 0)
+priv fn m_ortho_unit_f64(fx: f64, fy: f64, fz: f64) -> (f64, f64, f64) {
+    let fbx: f64 = if m_abs_f64(fy) < 0.9f64 { 0.0f64 } else { 1.0f64 }
+    let fby: f64 = if m_abs_f64(fy) < 0.9f64 { 1.0f64 } else { 0.0f64 }
+    // cross((fx, fy, fz), (fbx, fby, 0))
+    let cx: f64 = 0.0f64 - fz * fby
+    let cy: f64 = fz * fbx
+    let cz: f64 = fx * fby - fy * fbx
+    let cl: f64 = std.f64.sqrt(cx * cx + cy * cy + cz * cz)
+    if cl > 0.0f64 && std.f64.is_finite(cl) {
+        (cx / cl, cy / cl, cz / cl)
+    } else {
+        (0.0f64, 0.0f64, 1.0f64)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn m_seg_len(v: f32) -> f32 {
+    math.clamp_f32(m_finite(v, 0.0f32), 0.0f32, 1.0e4f32)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn m_finite_v3(v: math.V3) -> math.V3 {
+    math.v3(m_finite(v.x, 0.0f32), m_finite(v.y, 0.0f32), m_finite(v.z, 0.0f32))
+}
+
 /// Analytical two-bone IK solver with pole vector and safe reach clamping.
 /// Returns `(mid_joint, end_effector)` in the same space as `root` and `target`.
 @budget(max_heap_allocs: 0)
@@ -366,35 +392,80 @@ pub fn solve_two_bone_ik(
 ) -> (math.V3, math.V3) {
     let a: f64 = math.clamp_f64(m_finite(len_a_raw, 0.0f32).to_f64(), 1.0e-4f64, 1.0e4f64)
     let b: f64 = math.clamp_f64(m_finite(len_b_raw, 0.0f32).to_f64(), 1.0e-4f64, 1.0e4f64)
-    let delta: math.V3 = math.v3_sub(target, root)
-    let raw_d: f64 = math.v3_len(delta).to_f64()
-    let fwd: math.V3 = if raw_d > 1.0e-5f64 { math.v3_scale(delta, (1.0f64 / raw_d).to_f32()) } else { math.v3(0.0f32, -1.0f32, 0.0f32) }
+    let rx: f64 = m_finite(root.x, 0.0f32).to_f64()
+    let ry: f64 = m_finite(root.y, 0.0f32).to_f64()
+    let rz: f64 = m_finite(root.z, 0.0f32).to_f64()
+    let dx: f64 = m_finite(target.x, 0.0f32).to_f64() - rx
+    let dy: f64 = m_finite(target.y, 0.0f32).to_f64() - ry
+    let dz: f64 = m_finite(target.z, 0.0f32).to_f64() - rz
+    let raw_d: f64 = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+    let (fx, fy, fz): (f64, f64, f64) = if raw_d > 1.0e-5f64 && std.f64.is_finite(raw_d) {
+        (dx / raw_d, dy / raw_d, dz / raw_d)
+    } else {
+        (0.0f64, -1.0f64, 0.0f64)
+    }
     let min_d: f64 = m_abs_f64(a - b) + 1.0e-4f64
     let max_d: f64 = a + b - 1.0e-4f64
     let d: f64 = if max_d <= min_d { a + b } else { math.clamp_f64(raw_d, min_d, max_d) }
 
-    // Project pole onto plane perpendicular to fwd.
-    let to_pole: math.V3 = math.v3_sub(pole, root)
-    let proj: math.V3 = math.v3_sub(to_pole, math.v3_scale(fwd, math.v3_dot(to_pole, fwd)))
-    let bend: math.V3 = if math.v3_len(proj) > 1.0e-5f32 {
-        math.v3_norm(proj)
+    // Two-pass Gram-Schmidt in f64 with a relative collinearity cutoff so near-aligned poles
+    // never amplify an axial residual into bone-length distortion.
+    let tpx: f64 = m_finite(pole.x, 0.0f32).to_f64() - rx
+    let tpy: f64 = m_finite(pole.y, 0.0f32).to_f64() - ry
+    let tpz: f64 = m_finite(pole.z, 0.0f32).to_f64() - rz
+    let tp_len: f64 = std.f64.sqrt(tpx * tpx + tpy * tpy + tpz * tpz)
+    let dot1: f64 = tpx * fx + tpy * fy + tpz * fz
+    let qx: f64 = tpx - fx * dot1
+    let qy: f64 = tpy - fy * dot1
+    let qz: f64 = tpz - fz * dot1
+    let dot2: f64 = qx * fx + qy * fy + qz * fz
+    qx = qx - fx * dot2
+    qy = qy - fy * dot2
+    qz = qz - fz * dot2
+    let q_len: f64 = std.f64.sqrt(qx * qx + qy * qy + qz * qz)
+    let (bx, by, bz): (f64, f64, f64) = if std.f64.is_finite(q_len)
+        && std.f64.is_finite(tp_len)
+        && q_len > 1.0e-12f64
+        && q_len > 1.0e-9f64 * tp_len
+    {
+        let ux: f64 = qx / q_len
+        let uy: f64 = qy / q_len
+        let uz: f64 = qz / q_len
+        let dot3: f64 = ux * fx + uy * fy + uz * fz
+        let vx: f64 = ux - fx * dot3
+        let vy: f64 = uy - fy * dot3
+        let vz: f64 = uz - fz * dot3
+        let vl: f64 = std.f64.sqrt(vx * vx + vy * vy + vz * vz)
+        if vl > 1.0e-12f64 && std.f64.is_finite(vl) {
+            (vx / vl, vy / vl, vz / vl)
+        } else {
+            m_ortho_unit_f64(fx, fy, fz)
+        }
     } else {
-        let fb: math.V3 = if m_abs_f64(fwd.y.to_f64()) < 0.9f64 { math.v3(0.0f32, 1.0f32, 0.0f32) } else { math.v3(1.0f32, 0.0f32, 0.0f32) }
-        math.v3_norm(math.v3_cross(fwd, fb))
+        m_ortho_unit_f64(fx, fy, fz)
     }
 
     let cos_ang: f64 = math.clamp_f64((a * a + d * d - b * b) / (2.0f64 * a * d), -1.0f64, 1.0f64)
     let sin_ang: f64 = std.f64.sqrt(math.clamp_f64(1.0f64 - cos_ang * cos_ang, 0.0f64, 1.0f64))
-    let mid: math.V3 = math.v3_add(
-        root,
-        math.v3_add(math.v3_scale(fwd, (a * cos_ang).to_f32()), math.v3_scale(bend, (a * sin_ang).to_f32())),
+    let ac: f64 = a * cos_ang
+    let as_: f64 = a * sin_ang
+    let mid: math.V3 = math.v3(
+        (rx + fx * ac + bx * as_).to_f32(),
+        (ry + fy * ac + by * as_).to_f32(),
+        (rz + fz * ac + bz * as_).to_f32(),
     )
-    let end: math.V3 = math.v3_add(root, math.v3_scale(fwd, d.to_f32()))
+    let end: math.V3 = math.v3(
+        (rx + fx * d).to_f32(),
+        (ry + fy * d).to_f32(),
+        (rz + fz * d).to_f32(),
+    )
     (mid, end)
 }
 
 /// In-place, zero-allocation FABRIK chain IK solver (`lengths.len() >= joints.len() - 1`).
 /// Keeps `joints[0]` pinned at the root and returns the final distance from the tip to `target`.
+/// When a reachable chain of 3 or more joints starts collinear with `target - root`, applies a
+/// single deterministic perpendicular nudge to interior joints so inward reaches do not stall.
 @budget(max_heap_allocs: 0)
 pub fn solve_fabrik_ik(
     mut joints: [math.V3],
@@ -405,36 +476,107 @@ pub fn solve_fabrik_ik(
 ) -> f32 {
     let n: u64 = joints.len()
     if n < 2u64 || lengths.len() + 1u64 < n { return 0.0f32 }
-    let root: math.V3 = joints[0u64]
+    let root: math.V3 = m_finite_v3(joints[0u64])
+    joints[0u64] = root
+    let tgt: math.V3 = m_finite_v3(target)
     let total: f32 = 0.0f32
     let i: u64 = 0u64
     while i + 1u64 < n {
-        total += math.clamp_f32(m_finite(lengths[i], 0.0f32), 0.0f32, 1.0e4f32)
+        joints[i + 1u64] = m_finite_v3(joints[i + 1u64])
+        total += m_seg_len(lengths[i])
         i += 1u64
     }
-    let to_t: math.V3 = math.v3_sub(target, root)
+    let to_t: math.V3 = math.v3_sub(tgt, root)
     let dist: f32 = math.v3_len(to_t)
+    if !(total > 0.0f32) {
+        let z: u64 = 1u64
+        while z < n {
+            joints[z] = root
+            z += 1u64
+        }
+        return dist
+    }
     if dist >= total && dist > 1.0e-5f32 {
         let dir: math.V3 = math.v3_scale(to_t, 1.0f32 / dist)
         let k: u64 = 0u64
         while k + 1u64 < n {
-            joints[k + 1u64] = math.v3_add(joints[k], math.v3_scale(dir, lengths[k]))
+            joints[k + 1u64] = math.v3_add(joints[k], math.v3_scale(dir, m_seg_len(lengths[k])))
             k += 1u64
         }
-        return math.v3_len(math.v3_sub(target, joints[n - 1u64]))
+        return math.v3_len(math.v3_sub(tgt, joints[n - 1u64]))
     }
     let tol: f32 = math.clamp_f32(m_finite(tolerance, 1.0e-3f32), 1.0e-5f32, 10.0f32)
+    if max_iters == 0u32 || math.v3_len(math.v3_sub(tgt, joints[n - 1u64])) <= tol {
+        return math.v3_len(math.v3_sub(tgt, joints[n - 1u64]))
+    }
+
+    // Break collinear symmetry once on reachable chains of >= 3 joints so backward/forward pulls
+    // can bend off the line instead of stalling. Already-bent chains are left untouched.
+    if n >= 3u64 && dist < total {
+        let ax: f64 = 1.0f64
+        let ay: f64 = 0.0f64
+        let az: f64 = 0.0f64
+        if dist > 1.0e-5f32 {
+            let tdx: f64 = to_t.x.to_f64()
+            let tdy: f64 = to_t.y.to_f64()
+            let tdz: f64 = to_t.z.to_f64()
+            let tl: f64 = std.f64.sqrt(tdx * tdx + tdy * tdy + tdz * tdz)
+            if tl > 0.0f64 { ax = tdx / tl; ay = tdy / tl; az = tdz / tl }
+        } else {
+            let ai: u64 = 1u64
+            while ai < n {
+                let rel: math.V3 = math.v3_sub(joints[ai], root)
+                let rl: f64 = std.f64.sqrt(rel.x.to_f64() * rel.x.to_f64() + rel.y.to_f64() * rel.y.to_f64() + rel.z.to_f64() * rel.z.to_f64())
+                if rl > 1.0e-5f64 {
+                    ax = rel.x.to_f64() / rl
+                    ay = rel.y.to_f64() / rl
+                    az = rel.z.to_f64() / rl
+                    break
+                }
+                ai += 1u64
+            }
+        }
+        let col_eps: f64 = 1.0e-5f64 * total.to_f64()
+        let col_eps_sq: f64 = col_eps * col_eps
+        let collinear: bool = true
+        let ci: u64 = 1u64
+        while ci < n {
+            let jx: f64 = joints[ci].x.to_f64() - root.x.to_f64()
+            let jy: f64 = joints[ci].y.to_f64() - root.y.to_f64()
+            let jz: f64 = joints[ci].z.to_f64() - root.z.to_f64()
+            let proj: f64 = jx * ax + jy * ay + jz * az
+            let px: f64 = jx - ax * proj
+            let py: f64 = jy - ay * proj
+            let pz: f64 = jz - az * proj
+            if px * px + py * py + pz * pz > col_eps_sq {
+                collinear = false
+                break
+            }
+            ci += 1u64
+        }
+        if collinear {
+            let (ox, oy, oz): (f64, f64, f64) = m_ortho_unit_f64(ax, ay, az)
+            let eps: f64 = 1.0e-3f64 * total.to_f64()
+            let nudge: math.V3 = math.v3((ox * eps).to_f32(), (oy * eps).to_f32(), (oz * eps).to_f32())
+            let ni: u64 = 1u64
+            while ni + 1u64 < n {
+                joints[ni] = math.v3_add(joints[ni], nudge)
+                ni += 1u64
+            }
+        }
+    }
+
     let it: u32 = 0u32
     while it < max_iters {
-        if math.v3_len(math.v3_sub(target, joints[n - 1u64])) <= tol { break }
+        if math.v3_len(math.v3_sub(tgt, joints[n - 1u64])) <= tol { break }
         // Backward pass from target to root.
-        joints[n - 1u64] = target
+        joints[n - 1u64] = tgt
         let bi: u64 = n - 1u64
         while bi > 0u64 {
             let seg: math.V3 = math.v3_sub(joints[bi - 1u64], joints[bi])
             let sl: f32 = math.v3_len(seg)
             let d: math.V3 = if sl > 1.0e-5f32 { math.v3_scale(seg, 1.0f32 / sl) } else { math.v3(0.0f32, 1.0f32, 0.0f32) }
-            joints[bi - 1u64] = math.v3_add(joints[bi], math.v3_scale(d, lengths[bi - 1u64]))
+            joints[bi - 1u64] = math.v3_add(joints[bi], math.v3_scale(d, m_seg_len(lengths[bi - 1u64])))
             bi -= 1u64
         }
         // Forward pass from pinned root to tip.
@@ -444,12 +586,12 @@ pub fn solve_fabrik_ik(
             let seg: math.V3 = math.v3_sub(joints[fi + 1u64], joints[fi])
             let sl: f32 = math.v3_len(seg)
             let d: math.V3 = if sl > 1.0e-5f32 { math.v3_scale(seg, 1.0f32 / sl) } else { math.v3(0.0f32, 1.0f32, 0.0f32) }
-            joints[fi + 1u64] = math.v3_add(joints[fi], math.v3_scale(d, lengths[fi]))
+            joints[fi + 1u64] = math.v3_add(joints[fi], math.v3_scale(d, m_seg_len(lengths[fi])))
             fi += 1u64
         }
         it += 1u32
     }
-    math.v3_len(math.v3_sub(target, joints[n - 1u64]))
+    math.v3_len(math.v3_sub(tgt, joints[n - 1u64]))
 }
 
 /// Named attachment socket (muzzle, hand, head, lantern hook) anchored to a skeleton bone.

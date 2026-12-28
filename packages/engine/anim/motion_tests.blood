@@ -97,3 +97,95 @@ test "anim bone palette arena prevents collisions and rejects stale handles" {
     // Full contiguous 32 bones available again (implicit coalescing).
     assert BonePaletteArena.alloc(mut a, 32u16) is .Some(_)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i2141_ik_no_alloc(root: math.V3, tgt: math.V3, pole: math.V3, mut j: [math.V3], lens: [f32]) -> ((math.V3, math.V3), f32) {
+    let tb: (math.V3, math.V3) = solve_two_bone_ik(root, tgt, pole, 0.5f32, 0.5f32)
+    let err: f32 = solve_fabrik_ik(mut j, lens, tgt, 128u32, 1.0e-5f32)
+    (tb, err)
+}
+
+test "issue_2141_two_bone_ik_near_aligned_pole_preserves_lengths" {
+    let root: math.V3 = math.v3(0.0f32, 0.0f32, 0.0f32)
+    let tgt: math.V3 = math.v3(0.4f32, 0.4f32, 0.4f32)
+    let poles: [math.V3; 5] = [
+        math.v3(4.0f32, 4.0f32, 4.00002f32),
+        math.v3(4.0f32, 4.0f32, 4.0f32),
+        math.v3(-4.0f32, -4.0f32, -4.00002f32),
+        math.v3(-4.0f32, -4.0f32, -4.0f32),
+        math.v3(0.0f32, 0.0f32, 0.0f32),
+    ]
+    for pole in poles {
+        let (mid, end): (math.V3, math.V3) = solve_two_bone_ik(root, tgt, pole, 0.5f32, 0.5f32)
+        assert approx(math.v3_len(math.v3_sub(mid, root)), 0.5f32, 1.0e-5f32)
+        assert approx(math.v3_len(math.v3_sub(end, mid)), 0.5f32, 1.0e-5f32)
+        assert approx(math.v3_len(math.v3_sub(end, tgt)), 0.0f32, 1.0e-5f32)
+    }
+    // Unequal lengths + NaN pole safety.
+    let nan: f32 = 0.0f32 / 0.0f32
+    let (mn, en): (math.V3, math.V3) = solve_two_bone_ik(root, tgt, math.v3(nan, 0.0f32, 0.0f32), 0.6f32, 0.4f32)
+    assert approx(math.v3_len(math.v3_sub(mn, root)), 0.6f32, 1.0e-5f32)
+    assert approx(math.v3_len(math.v3_sub(en, mn)), 0.4f32, 1.0e-5f32)
+}
+
+test "issue_2141_fabrik_straight_chains_bend_on_inward_reach" {
+    let dirs: [math.V3; 4] = [
+        math.v3(1.0f32, 0.0f32, 0.0f32),
+        math.v3(0.0f32, 1.0f32, 0.0f32),
+        math.v3(0.0f32, 0.0f32, 1.0f32),
+        math.v3_norm(math.v3(1.0f32, 1.0f32, 1.0f32)),
+    ]
+    let reaches: [f32; 4] = [0.75f32, 0.25f32, 0.0f32, -0.5f32]
+
+    // 3-joint chain (2 x 0.5) and 5-joint chain (4 x 0.25).
+    for dir in dirs {
+        for td in reaches {
+            let tgt: math.V3 = math.v3_scale(dir, td)
+            let j3: [math.V3; 3] = [
+                math.v3(0.0f32, 0.0f32, 0.0f32),
+                math.v3_scale(dir, 0.5f32),
+                math.v3_scale(dir, 1.0f32),
+            ]
+            let l3: [f32; 2] = [0.5f32, 0.5f32]
+            let (_tb, e3) = i2141_ik_no_alloc(math.v3(0.0f32, 0.0f32, 0.0f32), tgt, math.v3(4.0f32, 4.0f32, 4.00002f32), mut j3, l3)
+            assert e3 <= 1.0e-5f32
+            assert approx(math.v3_len(math.v3_sub(j3[1u64], j3[0u64])), 0.5f32, 1.0e-5f32)
+            assert approx(math.v3_len(math.v3_sub(j3[2u64], j3[1u64])), 0.5f32, 1.0e-5f32)
+
+            let j5: [math.V3; 5] = [
+                math.v3(0.0f32, 0.0f32, 0.0f32),
+                math.v3_scale(dir, 0.25f32),
+                math.v3_scale(dir, 0.5f32),
+                math.v3_scale(dir, 0.75f32),
+                math.v3_scale(dir, 1.0f32),
+            ]
+            let l5: [f32; 4] = [0.25f32, 0.25f32, 0.25f32, 0.25f32]
+            let e5: f32 = solve_fabrik_ik(mut j5, l5, tgt, 128u32, 1.0e-5f32)
+            assert e5 <= 1.0e-5f32
+            let k: u64 = 0u64
+            while k < 4u64 {
+                assert approx(math.v3_len(math.v3_sub(j5[k + 1u64], j5[k])), 0.25f32, 1.0e-5f32)
+                k += 1u64
+            }
+        }
+    }
+
+    // Unreachable target stays strictly straight along +X.
+    let ju: [math.V3; 3] = [math.v3(0.0f32, 0.0f32, 0.0f32), math.v3(0.5f32, 0.0f32, 0.0f32), math.v3(1.0f32, 0.0f32, 0.0f32)]
+    let lu: [f32; 2] = [0.5f32, 0.5f32]
+    let eu: f32 = solve_fabrik_ik(mut ju, lu, math.v3(2.0f32, 0.0f32, 0.0f32), 16u32, 1.0e-5f32)
+    assert approx(eu, 1.0f32, 1.0e-5f32) && ju[1u64].y == 0.0f32 && ju[1u64].z == 0.0f32
+
+    // Already-bent chain in the XY plane stays in the XY plane (z == 0, not nudged into Z).
+    let jb: [math.V3; 3] = [math.v3(0.0f32, 0.0f32, 0.0f32), math.v3(0.4f32, 0.3f32, 0.0f32), math.v3(0.8f32, 0.0f32, 0.0f32)]
+    let eb: f32 = solve_fabrik_ik(mut jb, lu, math.v3(0.6f32, 0.0f32, 0.0f32), 64u32, 1.0e-5f32)
+    assert eb <= 1.0e-5f32 && jb[1u64].z == 0.0f32 && jb[1u64].y > 0.0f32
+
+    // NaN and zero-length safety.
+    let nan: f32 = 0.0f32 / 0.0f32
+    let jz: [math.V3; 3] = [math.v3(1.0f32, 2.0f32, 3.0f32), math.v3(nan, 0.0f32, 0.0f32), math.v3(5.0f32, 0.0f32, 0.0f32)]
+    let lz: [f32; 2] = [0.0f32, nan]
+    let ez: f32 = solve_fabrik_ik(mut jz, lz, math.v3(1.0f32, 2.0f32, 4.0f32), 8u32, 1.0e-5f32)
+    assert std.f32.is_finite(ez) && approx(ez, 1.0f32, 1.0e-5f32)
+    assert jz[1u64] == jz[0u64] && jz[2u64] == jz[0u64]
+}
