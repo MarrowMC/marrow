@@ -9070,8 +9070,11 @@ pub shareable service WorldWrite {
     /// `< -1` or `> 99` without wiping a prior setting, and returns `false` outside `.AnvilEval` or
     /// before `anvil_set_result`. A later `anvil_set_result` in the same `.AnvilEval` resets this
     /// back to `(-1, -1)`. Cleared on every `createResult()`, `onTake` exit, container close, pack
-    /// swap, server stop, and uninstall. Server-only (`SVC_ERR_DENIED` on client hooks and
-    /// `remote_session`).
+    /// swap, server stop, and uninstall. Note that shift-clicking the anvil output keeps taking
+    /// results for as long as the mod offers the same result (Minecraft checks `mayPickup` only
+    /// before the first take and clamps levels at `0`), so check `WorldRead.player_xp` (refreshed
+    /// before each `.AnvilEval` dispatch) and stop offering a result once the player cannot afford
+    /// `xp_cost`. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn anvil_set_consume(left: i32, right: i32) -> bool
     /// Builds a detached count-1 stack for `(item_hash, meta_id)`, runs Minecraft's
     /// `ItemStack.finishUsingItem` for `player_id` without touching the player's inventory, and

@@ -394,7 +394,8 @@ public final class Mc264PickupAnvil {
         Mc264Adapter ad = Mc264Adapter.activeAdapter();
         if (ad == null) return -1;
         HostCoreRuntime rt = ad.runtime();
-        if (rt == null || !rt.hasActiveExtHooks() || rt.isInNativeDispatch() || rt.isInHostCall()) {
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_ANVIL_EVAL)
+            || rt.isInNativeDispatch() || rt.isInHostCall()) {
             return -1;
         }
         long lh = Mc264PortBeOps.itemHashOf(left.getItem());
@@ -414,6 +415,7 @@ public final class Mc264PickupAnvil {
             if (rh == 0L || rm == ComponentInternBridge.META_ID_INVALID) return -1;
             rc = right.getCount();
         }
+        Mc264Adapter.refreshActingPlayer(sp);
         HostCoreRuntime.AnvilEvalOutcome outcome = rt.dispatchAnvilEvalOutcome(
             sp.getId(), Mc264Adapter.liveEntityId(sp.getId()),
             Mc264Adapter.dimensionId(sp.level()),

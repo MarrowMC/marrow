@@ -678,6 +678,14 @@ public final class Mc264PillarMPr4Test {
         int aDisp = arrowCalls.indexOf("dispatchItemPickup");
         check(aGate >= 0 && aRefresh > aGate && aDisp > aRefresh,
             "i1320: onArrowPickup gates on hasActiveExtHook and refreshes before dispatchItemPickup: " + arrowCalls);
+
+        // #1964: onAnvilCreateResult gates on hasActiveExtHook and refreshes acting player before dispatch.
+        List<String> anvilCalls = invokedNames(cm, "onAnvilCreateResult");
+        int avGate = anvilCalls.indexOf("hasActiveExtHook");
+        int avRefresh = anvilCalls.indexOf("refreshActingPlayer");
+        int avDisp = anvilCalls.indexOf("dispatchAnvilEvalOutcome");
+        check(avGate >= 0 && avRefresh > avGate && avDisp > avRefresh,
+            "i1964: onAnvilCreateResult gates on hasActiveExtHook and refreshes before dispatchAnvilEvalOutcome: " + anvilCalls);
     }
 
     private static void testIssue1321InventoryChangedBytecode() throws Exception {
@@ -1555,6 +1563,68 @@ public final class Mc264PillarMPr4Test {
                 check(!Mc264PickupAnvil.onItemEntityInventoryAdd(inv, ieFull.getItem(), ieFull, sp), "i1320/bs: full");
                 check(rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN) == genBeforeFull && dispatches[0] == 0,
                     "i1320/bs: full inv skips .ItemPickupTaken refresh");
+
+                // 8. #1964: onAnvilCreateResult refreshes acting player (including XP level) before each
+                //    same-tick .AnvilEval dispatch (e.g. shift-click repeat takes after giveExperienceLevels),
+                //    and skips refresh when .AnvilEval is not subscribed.
+                final long anvilBit = 1L << (HostCoreRuntime.EXT_HOOK_ID_ANVIL_EVAL - 1);
+                final long anvilWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_ANVIL_EVAL;
+                net.minecraft.world.SimpleContainer anvilIn = new net.minecraft.world.SimpleContainer(2);
+                anvilIn.setItem(0, new ItemStack(Items.BOOK, 10));
+                anvilIn.setItem(1, new ItemStack(Items.ENCHANTED_BOOK, 1));
+                net.minecraft.world.inventory.ResultContainer anvilOut = new net.minecraft.world.inventory.ResultContainer();
+                net.minecraft.world.inventory.DataSlot anvilCost = net.minecraft.world.inventory.DataSlot.standalone();
+                int genBeforeAnvil = rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN);
+                // Unrelated ext hook only (takenBit): zero refresh, zero dispatch.
+                check(Mc264PickupAnvil.onAnvilCreateResult(sp, anvilIn, anvilOut, anvilCost, "") == -1,
+                    "i1964/bs: unsub anvil passes");
+                check(rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN) == genBeforeAnvil && dispatches[0] == 0,
+                    "i1964/bs: unrelated ext hook skips anvil refresh");
+
+                java.lang.reflect.Field emrField = HostCoreRuntime.class.getDeclaredField("entityMirrorRing");
+                emrField.setAccessible(true);
+                com.marrow.hostcore.DualSpscRing emr = (com.marrow.hostcore.DualSpscRing) emrField.get(rt);
+                check(emr != null, "i1964/bs: entityMirrorRing allocated");
+                while (emr.tryPop() != null) { /* drain prior test batches */ }
+                setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, anvilBit);
+                final int[] seenAnvilGen = { 0, 0 };
+                final int[] seenAnvilXp = { -1, -1 };
+                final int[] anvilStep = { 0 };
+                be.onDispatch = hb -> {
+                    if (hb == anvilWord && anvilStep[0] < 2) {
+                        int idx = anvilStep[0]++;
+                        seenAnvilGen[idx] = rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN);
+                        byte[] rec;
+                        while ((rec = emr.tryPop()) != null) {
+                            if (rec.length >= 92) {
+                                java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(rec).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                                int flags = bb.getShort(4) & 0xFFFF;
+                                int pc = bb.getShort(6) & 0xFFFF;
+                                int ec = bb.getInt(8);
+                                // MEM1_FLAG_HAS_PLAYER_XP = 1 << 3; 16 B header + 64 B player pose -> i32 LE xp_level.
+                                if ((flags & (1 << 3)) != 0 && pc == 1 && ec == 0) {
+                                    seenAnvilXp[idx] = bb.getInt(80);
+                                }
+                            }
+                        }
+                    }
+                    return 0;
+                };
+                sp.experienceLevel = 5;
+                check(Mc264PickupAnvil.onAnvilCreateResult(sp, anvilIn, anvilOut, anvilCost, "") == -1,
+                    "i1964/bs: anvil eval #1");
+                // Simulate AnvilMenu.onTake deducting 5 levels in the same tick without onServerTick.
+                sp.experienceLevel = 0;
+                check(Mc264PickupAnvil.onAnvilCreateResult(sp, anvilIn, anvilOut, anvilCost, "") == -1,
+                    "i1964/bs: anvil eval #2");
+                check(anvilStep[0] == 2
+                    && seenAnvilGen[0] == genBeforeAnvil + 1
+                    && seenAnvilGen[1] == genBeforeAnvil + 2,
+                    "i1964/bs: both same-tick .AnvilEval calls refreshed player: "
+                        + seenAnvilGen[0] + ", " + seenAnvilGen[1] + " (base " + genBeforeAnvil + ")");
+                check(seenAnvilXp[0] == 5 && seenAnvilXp[1] == 0,
+                    "i1964/bs: .AnvilEval saw fresh XP levels [5, 0], got ["
+                        + seenAnvilXp[0] + ", " + seenAnvilXp[1] + "]");
             } finally {
                 activeField.set(null, prevActive);
                 rt.shutdown();
