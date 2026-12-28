@@ -768,3 +768,88 @@ test "player inventory clicks do not allocate" {
     let score: u64 = pim_test_zero_alloc_hot_path(mut inv, mut extra, drag, rules, mut deltas)
     assert score > 0u64
 }
+
+@budget(max_heap_allocs: 0)
+priv fn pim_test_drag_zero_alloc(
+    mut inv: PlayerInvMirror,
+    mut extra: [MirrorSlot],
+    kind: ContainerClickKind,
+    drag: [i32],
+    mut deltas: [InvDelta],
+) -> ClickOutcome {
+    let no_rules: [SlotGroupRule; 0] = []
+    apply_container_click(mut inv, mut extra, 0i32, kind, 0u8, drag, no_rules, mut deltas)
+}
+
+test "issue_2143_drag_end_large_incompatible_and_high_slot_ids_zero_alloc" {
+    let n: u64 = 4096u64
+    let inv: PlayerInvMirror = PlayerInvMirror.new()
+    let foreign: MirrorSlot = mirror_slot_new(5u64, 1i32, 64i32, 2u64)
+    let extra: Vec<MirrorSlot> = Vec.filled<MirrorSlot>(n, foreign)
+    // Last two extra slots are empty; their global slot IDs are 4135 and 4136 (>= 4096).
+    extra[n - 2u64] = mirror_slot_empty()
+    extra[n - 1u64] = mirror_slot_empty()
+
+    let drag: Vec<i32> = Vec.with_capacity<i32>(n)
+    let i: u64 = 0u64
+    while i < n {
+        drag.push((41u64 + i).to_i32())
+        i += 1u64
+    }
+    let deltas: [InvDelta; 3] = [inv_delta_empty(); 3]
+
+    // 1. DragEndEven over 4,094 incompatible slots + 2 empty slots (IDs >= 4096): 32 + 32, 0 allocs.
+    inv.carried = mirror_slot_new(5u64, 64i32, 64i32, 100u64)
+    let extra_sl = extra.items.slice_mut(0u64, n)
+    let r1: ClickOutcome = pim_test_drag_zero_alloc(mut inv, mut extra_sl, .DragEndEven, drag.view_of(), mut deltas)
+    assert r1.changed && !r1.deltas_truncated && r1.delta_count == 3u32
+    assert mirror_slot_is_empty(inv.carried)
+    assert extra[n - 2u64].amount == 32i32 && extra[n - 2u64].meta_hash == 100u64
+    assert extra[n - 1u64].amount == 32i32 && extra[n - 1u64].meta_hash == 100u64
+    i = 0u64
+    while i < n - 2u64 {
+        assert extra[i].item_key == 5u64 && extra[i].amount == 1i32 && extra[i].meta_hash == 2u64
+        i += 1u64
+    }
+
+    // 2. Duplicate eligible slot IDs spanning both < 4096 (bitset) and >= 4096 (fallback),
+    //    plus a full compatible slot (still counted in unique_compat) and out-of-range IDs.
+    extra[0u64] = mirror_slot_empty()
+    extra[1u64] = mirror_slot_new(5u64, 64i32, 64i32, 100u64)
+    extra[n - 2u64] = mirror_slot_empty()
+    extra[n - 1u64] = mirror_slot_empty()
+    let hi0: i32 = (41u64 + n - 2u64).to_i32()
+    let hi1: i32 = (41u64 + n - 1u64).to_i32()
+    assert hi0 >= 4096i32 && hi1 >= 4096i32
+    let dup_drag: [i32; 10] = [-5i32, 41i32, 41i32, 42i32, 42i32, hi0, hi0, hi1, hi1, 99_999i32]
+    let d8: [InvDelta; 8] = [inv_delta_empty(); 8]
+    inv.carried = mirror_slot_new(5u64, 12i32, 64i32, 100u64)
+    let extra_sl2 = extra.items.slice_mut(0u64, n)
+    // 4 unique compatible slots (41, 42 full, hi0, hi1) -> share = 3; 42 takes 0, others take 3 each, rem = 3.
+    let r2: ClickOutcome = pim_test_drag_zero_alloc(mut inv, mut extra_sl2, .DragEndEven, dup_drag, mut d8)
+    assert r2.changed && !r2.deltas_truncated && r2.delta_count == 4u32
+    assert extra[0u64].amount == 3i32
+    assert extra[1u64].amount == 64i32
+    assert extra[n - 2u64].amount == 3i32
+    assert extra[n - 1u64].amount == 3i32
+    assert inv.carried.amount == 3i32
+
+    // 3. DragEndEven with unique_compat (4) > carried (3) is a zero-alloc no-op.
+    let extra_sl3 = extra.items.slice_mut(0u64, n)
+    let r3: ClickOutcome = pim_test_drag_zero_alloc(mut inv, mut extra_sl3, .DragEndEven, dup_drag, mut d8)
+    assert !r3.changed && r3.delta_count == 0u32 && inv.carried.amount == 3i32
+
+    // 4. DragEndOne deduplicates both < 4096 and >= 4096 and skips full/incompatible slots.
+    extra[0u64] = mirror_slot_empty()
+    extra[n - 2u64] = mirror_slot_empty()
+    extra[n - 1u64] = mirror_slot_empty()
+    inv.carried = mirror_slot_new(5u64, 5i32, 64i32, 100u64)
+    let extra_sl4 = extra.items.slice_mut(0u64, n)
+    let r4: ClickOutcome = pim_test_drag_zero_alloc(mut inv, mut extra_sl4, .DragEndOne, dup_drag, mut d8)
+    assert r4.changed && !r4.deltas_truncated && r4.delta_count == 4u32
+    assert extra[0u64].amount == 1i32
+    assert extra[1u64].amount == 64i32
+    assert extra[n - 2u64].amount == 1i32
+    assert extra[n - 1u64].amount == 1i32
+    assert inv.carried.amount == 2i32
+}

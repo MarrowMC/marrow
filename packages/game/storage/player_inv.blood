@@ -356,6 +356,24 @@ priv fn pim_is_first_in_slice(xs: [i32], idx: u64) -> bool {
     true
 }
 
+priv const PIM_DRAG_SEEN_BITS: u64 = 4096u64
+
+/// Returns `true` on the first visit to non-negative slot `sid` in `xs`, using a 512-byte
+/// stack bitset for `sid < 4096` and falling back to a prefix scan for larger slot IDs.
+priv fn pim_drag_mark_first(mut seen: [u64; 64], xs: [i32], idx: u64, sid: i32) -> bool {
+    let su: u64 = sid.to_u64()
+    if su < PIM_DRAG_SEEN_BITS {
+        let word: u64 = su >> 6u64
+        let bit: u64 = 1u64 << (su & 63u64)
+        if (seen[word] & bit) != 0u64 {
+            return false
+        }
+        seen[word] = seen[word] | bit
+        return true
+    }
+    pim_is_first_in_slice(xs, idx)
+}
+
 priv fn pim_drag_accepts(slot: MirrorSlot, carried: MirrorSlot) -> bool {
     mirror_slot_is_empty(slot) || mirror_slot_can_stack(slot, carried)
 }
@@ -818,24 +836,32 @@ priv fn pim_apply_drag(
     if mirror_slot_is_empty(carried) || drag_slots.len() == 0u64 {
         return
     }
+    let seen: [u64; 64] = [0u64; 64]
     let share: i32 = fixed_share
     if share == PIM_DRAG_EVEN_PASS {
+        let carried_u: u64 = carried.amount.to_u64()
         let unique_compat: u64 = 0u64
         let i: u64 = 0u64
         while i < drag_slots.len() {
             let sid: i32 = drag_slots[i]
-            if pim_is_first_in_slice(drag_slots, i) && pim_slot_valid(sid, extra_slots.len()) {
-                if pim_drag_accepts(pim_get_any(inv, extra_slots, sid), carried) {
-                    unique_compat += 1u64
+            // Check validity and compatibility before deduplicating so incompatible stacks
+            // never touch the seen bitset or the >= 4096 prefix-scan fallback.
+            if pim_slot_valid(sid, extra_slots.len())
+                && pim_drag_accepts(pim_get_any(inv, extra_slots, sid), carried)
+                && pim_drag_mark_first(mut seen, drag_slots, i, sid)
+            {
+                unique_compat += 1u64
+                if unique_compat > carried_u {
+                    return
                 }
             }
             i += 1u64
         }
-        let carried_u: u64 = carried.amount.to_u64()
-        if unique_compat == 0u64 || unique_compat > carried_u {
+        if unique_compat == 0u64 {
             return
         }
         share = (carried_u / unique_compat).to_i32()
+        seen = [0u64; 64]
     }
     if share <= 0i32 {
         return
@@ -845,29 +871,34 @@ priv fn pim_apply_drag(
     let k: u64 = 0u64
     while k < drag_slots.len() && rem > 0i32 {
         let sid: i32 = drag_slots[k]
-        if pim_is_first_in_slice(drag_slots, k) && pim_slot_valid(sid, extra_slots.len()) {
+        if pim_slot_valid(sid, extra_slots.len()) {
             let slot: MirrorSlot = pim_get_any(inv, extra_slots, sid)
-            if mirror_slot_is_empty(slot) {
-                let add: i32 = pim_min_i32(pim_min_i32(share, cap_carried), rem)
-                if add > 0i32 {
-                    let next_slot: MirrorSlot = pim_with_amount(carried, add)
-                    pim_set_any(mut inv, mut extra_slots, sid, next_slot)
-                    pim_record_delta(mut out_deltas, mut delta_count, mut truncated, mut changed, sid, next_slot)
-                    rem -= add
-                }
-            } else if mirror_slot_can_stack(slot, carried) {
-                let space: i32 = pim_merge_space(slot, carried)
-                let add: i32 = pim_min_i32(pim_min_i32(share, space), rem)
-                if add > 0i32 {
-                    let next_slot: MirrorSlot = MirrorSlot {
-                        item_key: slot.item_key,
-                        amount: slot.amount + add,
-                        max_stack: pim_merge_cap(slot, carried),
-                        meta_hash: slot.meta_hash,
+            let is_empty: bool = mirror_slot_is_empty(slot)
+            if (is_empty || mirror_slot_can_stack(slot, carried))
+                && pim_drag_mark_first(mut seen, drag_slots, k, sid)
+            {
+                if is_empty {
+                    let add: i32 = pim_min_i32(pim_min_i32(share, cap_carried), rem)
+                    if add > 0i32 {
+                        let next_slot: MirrorSlot = pim_with_amount(carried, add)
+                        pim_set_any(mut inv, mut extra_slots, sid, next_slot)
+                        pim_record_delta(mut out_deltas, mut delta_count, mut truncated, mut changed, sid, next_slot)
+                        rem -= add
                     }
-                    pim_set_any(mut inv, mut extra_slots, sid, next_slot)
-                    pim_record_delta(mut out_deltas, mut delta_count, mut truncated, mut changed, sid, next_slot)
-                    rem -= add
+                } else {
+                    let space: i32 = pim_merge_space(slot, carried)
+                    let add: i32 = pim_min_i32(pim_min_i32(share, space), rem)
+                    if add > 0i32 {
+                        let next_slot: MirrorSlot = MirrorSlot {
+                            item_key: slot.item_key,
+                            amount: slot.amount + add,
+                            max_stack: pim_merge_cap(slot, carried),
+                            meta_hash: slot.meta_hash,
+                        }
+                        pim_set_any(mut inv, mut extra_slots, sid, next_slot)
+                        pim_record_delta(mut out_deltas, mut delta_count, mut truncated, mut changed, sid, next_slot)
+                        rem -= add
+                    }
                 }
             }
         }
