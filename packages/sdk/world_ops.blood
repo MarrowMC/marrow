@@ -776,14 +776,37 @@ pub fn sim_player_set_item_cooldown_locked(mut st: SimState, player_id: u32, ite
     true
 }
 
-/// Locked `SimState` implementation of `WorldWrite.spawn_entity_nbt`.
+/// Locked `SimState` implementation of `WorldWrite.spawn_entity_nbt` and `spawn_entity_nbt_now`.
 pub fn sim_spawn_entity_nbt_locked(mut st: SimState, dim: i32, pos: Vec3d, type_hash: u64, snbt: str) -> ai.EntityId {
     if type_hash == 0u64 || is_forbidden_spawn_entity_hash(type_hash)
         || !std.f64.is_finite(pos.x) || !std.f64.is_finite(pos.y) || !std.f64.is_finite(pos.z)
         || !entity_snbt_lexical_bounds_ok(snbt) {
         return ai.ENTITY_NULL
     }
-    let id: ai.EntityId = sim_spawn_entity_locked(mut st, 0u32, dim, pos.x, pos.y, pos.z, 0.3f32, 1.8f32, 20.0f32)
+    let .Some((def_id, needs_reg)) = sim_alloc_entity_def_id_locked(st, type_hash) else {
+        return ai.ENTITY_NULL
+    }
+    let hw: f32 = 0.3f32
+    let ht: f32 = 1.8f32
+    let mhp: f32 = 20.0f32
+    let tbl: u8 = content.TBL_ENTITY.to_u8()
+    if st.content_pack.len() > 0u64 {
+        if content.find_index(st.content_pack.view_of(), tbl.to_u64(), type_hash) is .Some(cp_idx) {
+            if content.entity_at(st.content_pack.view_of(), cp_idx) is .Some(ed) {
+                hw = ed.width * 0.5f32
+                ht = ed.height
+                mhp = ed.max_hp
+            }
+        }
+    }
+    let id: ai.EntityId = sim_spawn_entity_locked(mut st, def_id, dim, pos.x, pos.y, pos.z, hw, ht, mhp)
+    if ai.EntityId.is_null(id) {
+        return ai.ENTITY_NULL
+    }
+    if needs_reg {
+        st.def_ids.insert(def_lookup_key(tbl, type_hash), def_id)
+        st.canonical_hashes.insert(def_hash_key(tbl, def_id), type_hash)
+    }
     st.world_ops.spawned_nbt.push(SimSpawnedEntityNbt {
         id: id,
         dim: dim,

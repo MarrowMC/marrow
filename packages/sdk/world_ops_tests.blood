@@ -1371,3 +1371,73 @@ test "issue_1809_death_event_set_text_codec_and_simhost" {
     let .Some((lk, lt)) = sim_last_death_text(sim) else { assert false; return }
     assert lk == DEATH_TEXT_PLAIN && lt == ""
 }
+
+test "issue_2013_sim_spawn_entity_nbt_sets_type_hash" {
+    let golem_h: u64 = std.hash.xxh64("demo:stone_golem", 0u64)
+    let reg_h: u64 = std.hash.xxh64("demo:brass_golem", 0u64)
+    let other_h: u64 = std.hash.xxh64("minecraft:cow", 0u64)
+    let pos1: Vec3d = Vec3d { x: 2.0f64, y: 64.0f64, z: 3.0f64 }
+    let pos2: Vec3d = Vec3d { x: 2.5f64, y: 64.0f64, z: 3.5f64 }
+    let pos3: Vec3d = Vec3d { x: 3.0f64, y: 64.0f64, z: 3.0f64 }
+    let mn: Vec3d = Vec3d { x: 0.0f64, y: 60.0f64, z: 0.0f64 }
+    let mx: Vec3d = Vec3d { x: 6.0f64, y: 70.0f64, z: 6.0f64 }
+
+    let sim = sim_new()
+    defer sim_close(move sim)
+    let tbl: u8 = content.TBL_ENTITY.to_u8()
+    sim_register_def(sim, tbl, reg_h, 7u32)
+
+    let e_reg: ai.EntityId = ai.ENTITY_NULL
+    provide { SimHost(sim) } {
+        // Unregistered custom type: both spawn_entity_nbt and spawn_entity_nbt_now keep type_hash
+        // and default 0.3 x 1.8 bounds / 20.0 health, and share the same synthetic def_id.
+        let e_nbt: ai.EntityId = WorldWrite.spawn_entity_nbt(0i32, pos1, golem_h, "{NoAI:1b}")
+        let e_now: ai.EntityId = WorldWrite.spawn_entity_nbt_now(0i32, pos2, golem_h, "")
+        e_reg = WorldWrite.spawn_entity_nbt_now(0i32, pos3, reg_h, "{}")
+        assert !ai.EntityId.is_null(e_nbt) && !ai.EntityId.is_null(e_now) && !ai.EntityId.is_null(e_reg)
+
+        let .Some(i_nbt) = WorldRead.entity_get(e_nbt) else { assert false; return }
+        let .Some(i_now) = WorldRead.entity_get(e_now) else { assert false; return }
+        let .Some(i_reg) = WorldRead.entity_get(e_reg) else { assert false; return }
+        assert i_nbt.type_hash == golem_h
+        assert i_now.type_hash == golem_h
+        assert i_reg.type_hash == reg_h
+        assert i_nbt.health == 20.0f32 && i_now.health == 20.0f32
+        let hw: f64 = 0.3f32.to_f64()
+        let ht: f64 = 1.8f32.to_f64()
+        assert i_nbt.bb_min.x == pos1.x - hw && i_nbt.bb_max.x == pos1.x + hw
+        assert i_nbt.bb_max.y == pos1.y + ht
+        assert i_now.bb_min.x == pos2.x - hw && i_now.bb_max.x == pos2.x + hw
+        assert i_now.bb_max.y == pos2.y + ht
+
+        // entity_query_infos finds both immediately by type_hash and excludes other types.
+        let ids: [ai.EntityId; 4] = [ai.ENTITY_NULL; 4]
+        let infos: [EntityInfo; 4] = [entity_info_empty(); 4]
+        assert WorldRead.entity_query_infos(0i32, mn, mx, golem_h, mut ids, mut infos) == 2u32
+        assert (ids[0u64] == e_nbt && ids[1u64] == e_now) || (ids[0u64] == e_now && ids[1u64] == e_nbt)
+        assert infos[0u64].type_hash == golem_h && infos[1u64].type_hash == golem_h
+
+        let r_ids: [ai.EntityId; 4] = [ai.ENTITY_NULL; 4]
+        let r_infos: [EntityInfo; 4] = [entity_info_empty(); 4]
+        assert WorldRead.entity_query_infos(0i32, mn, mx, reg_h, mut r_ids, mut r_infos) == 1u32
+        assert r_ids[0u64] == e_reg && r_infos[0u64].type_hash == reg_h
+
+        assert WorldRead.entity_query_infos(0i32, mn, mx, other_h, mut r_ids, mut r_infos) == 0u32
+        assert WorldRead.entity_query_infos(0i32, mn, mx, 0u64, mut r_ids, mut r_infos) == 3u32
+
+        // entity_query_box also sees all three immediately.
+        let b_ids: [ai.EntityId; 4] = [ai.ENTITY_NULL; 4]
+        assert WorldRead.entity_query_box(0i32, mn, mx, mut b_ids) == 3u32
+
+        // Pre-registered def_id is reused; unregistered type receives a non-zero def_id.
+        assert Data.find_def_id(tbl, reg_h) == .Some(7u32)
+        let .Some(g_def) = Data.find_def_id(tbl, golem_h) else { assert false; return }
+        assert g_def != 0u32 && g_def != 7u32
+    }
+
+    // Confirm the spawned entity slot itself carries the pre-registered def_id 7.
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        let .Some(idx) = ai.EntityWorld.index_of(st.entities, e_reg) else { assert false; return }
+        assert st.entities.def_id[idx.to_u64()] == 7u32
+    })
+}
