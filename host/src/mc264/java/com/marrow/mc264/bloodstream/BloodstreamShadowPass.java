@@ -159,6 +159,14 @@ final class BloodstreamShadowPass {
     private final PosedShadowBatch[] posedSolidBatches = new PosedShadowBatch[MAX_CASCADES];
     private final PosedShadowBatch[] posedCutoutBatches = new PosedShadowBatch[MAX_CASCADES];
     private final PosedShadowBatch posedColorBatch = new PosedShadowBatch();
+    // Per-cascade content hash of staged MESH_FLAG_CAST_SHADOW Vertex32 casters (0 when none).
+    private final long[] cachedV32ShadowHash = new long[MAX_CASCADES];
+    private long currentV32ShadowHash;
+
+    /** Sets the current frame's staged {@code Vertex32} shadow-caster hash before {@link #prepare}. */
+    void setV32ShadowHash(long hash) {
+        this.currentV32ShadowHash = hash;
+    }
     private final com.marrow.mc264.Mc264PosedBlockScene.PosedShadowCache[] posedCaches =
         new com.marrow.mc264.Mc264PosedBlockScene.PosedShadowCache[MAX_CASCADES];
     private final java.util.ArrayList<com.marrow.mc264.Mc264PosedBlockScene.ShadowSection> posedTouchScratch =
@@ -201,6 +209,7 @@ final class BloodstreamShadowPass {
         for (int i = 0; i < MAX_CASCADES; i++) {
             cacheValid[i] = false;
             posedCaches[i].clear();
+            cachedV32ShadowHash[i] = 0L;
         }
         anyPosedCached = false;
         maxObservedFreeBuffers = 0;
@@ -384,7 +393,8 @@ final class BloodstreamShadowPass {
                                 r, zHalf[c], posedTouchScratch);
                             posedDirty = posedCaches[c].shouldInvalidate(posedTouchScratch, texel, c, frameCounter);
                         }
-                        if (!posedDirty && (!needVerify || storage == null || computeCascadeHash(storage, c) == cachedSectionHash[c])) {
+                        boolean v32Dirty = currentV32ShadowHash != cachedV32ShadowHash[c];
+                        if (!posedDirty && !v32Dirty && (!needVerify || storage == null || computeCascadeHash(storage, c) == cachedSectionHash[c])) {
                             reused = true;
                             cachedEpoch[c] = epochNow;
                             float ox = (float) (ccx - six * texel);
@@ -469,6 +479,7 @@ final class BloodstreamShadowPass {
             cachedBuildOffY[c] = curOffY[c];
             cachedBuildOffZ[c] = curOffZ[c];
             cachedSectionHash[c] = curSectionHash[c];
+            cachedV32ShadowHash[c] = currentV32ShadowHash;
             cachedEpoch[c] = epochNow;
             cacheValid[c] = true;
         }
@@ -552,7 +563,8 @@ final class BloodstreamShadowPass {
         GpuSampler atlasSampler,
         GpuTextureView whiteDummy,
         FeatureRenderDispatcher.PreparedFrame preparedFrame,
-        com.marrow.mc264.RenderpearlWorldBridge terrainBindingsBridge
+        com.marrow.mc264.RenderpearlWorldBridge terrainBindingsBridge,
+        com.marrow.mc264.RenderpearlWorldBridge v32ShadowBridge
     ) {
         if (!shadowsActive || cascadeCount <= 0) {
             return;
@@ -625,6 +637,14 @@ final class BloodstreamShadowPass {
                         pass.setPipeline(pipelines.posedShadowTerrainCutout);
                         pushShadowPc(pass, c, 0, 0.5f);
                         lastShadowDraws += posedCutoutBatches[c].draw(pass, seqIb, seqIt, maxIndirect, nonZeroFirstInst);
+                    }
+                    if (v32ShadowBridge != null && v32ShadowBridge.hasPreparedBloodstreamV32Shadows()) {
+                        int vd = v32ShadowBridge.renderBloodstreamV32ShadowCascade(device, pass, frameUbo, c);
+                        if (vd > 0) {
+                            lastShadowDraws += vd;
+                            // Restore u2 (matLutView) for subsequent cascades' terrain shadow pipelines.
+                            pass.setUniform("u2", matLutView, targets.nearestClamp);
+                        }
                     }
                     if (renderEntityShadows && c < 2 && entityProjSlices[c] != null && preparedFrame != null) {
                         RenderSystem.backupProjectionMatrix();

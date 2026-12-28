@@ -5652,3 +5652,60 @@ test "issue_2194_pre_translucent_v32_splits_opaque_and_cutout_only" {
         assert dual_ring_cmd_pop(cc, mut pkt.view_of_mut()).is_none()
     }
 }
+
+test "issue_2201_cast_shadow_v32_emits_independent_shadow_stream" {
+    assert marrow.MESH_FLAG_CAST_SHADOW == 1024u16
+    assert gpu.MESH_FLAG_CAST_SHADOW == 1024u16
+    assert rhi.MRHI_SUBMIT_FLAG_SHADOW == 64u16
+    assert mrhi_v32_is_shadow_caster(gpu.MESH_FLAG_CAST_SHADOW.to_u32())
+    assert mrhi_v32_is_shadow_caster((gpu.MESH_FLAG_CAST_SHADOW | gpu.MESH_FLAG_CUTOUT).to_u32())
+    assert !mrhi_v32_is_shadow_caster((gpu.MESH_FLAG_CAST_SHADOW | gpu.MESH_FLAG_TRANSLUCENT).to_u32())
+
+    provide { sys.SysC, RtC } {
+        let cc_cap: u64 = 131072u64
+        let cc: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(cc_cap))
+        assert cc != 0u64
+        defer RtC.mrt_free(cc)
+        assert dual_ring_init(cc, cc_cap)
+
+        let full_uv: [u16; 4] = [0u16, 0u16, 65535u16, 65535u16]
+        let b0: HostBridge = HostBridge.new()
+        b0.ring_routes.is_dual = true
+        b0.ring_routes.client_cmd = cc
+        let _ = b0.mrhi_mesh_indices.insert(1u32, 6u32)
+        // 3 instances: forward opaque caster (x=10), deferred cutout caster (x=20), translucent+cast (x=30 -> no shadow).
+        b0.sim.mesh_draws.push(marrow.MeshDrawCall {
+            mesh_id: 1u32,
+            instances: [
+                mrhi_t_make_inst(10.0f32, full_uv, 0xFFFF_FFFFu32, marrow.MESH_FLAG_CAST_SHADOW),
+                mrhi_t_make_inst(20.0f32, full_uv, 0xFFFF_FFFFu32, marrow.MESH_FLAG_PRE_TRANSLUCENT | marrow.MESH_FLAG_CUTOUT | marrow.MESH_FLAG_CAST_SHADOW),
+                mrhi_t_make_inst(30.0f32, full_uv, 0x80FF_FFFFu32, marrow.MESH_FLAG_TRANSLUCENT | marrow.MESH_FLAG_CAST_SHADOW),
+            ],
+        })
+        b0.mesh_draw_owners.push(1u32)
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        rt_flush_mrhi_vfx(bh, 640i32, 480i32)
+
+        let pkt: Vec<u8> = Vec.filled<u8>(16384u64, 0u8)
+        // [0] PRE_TRANSLUCENT (x=20), [1] post-world (x=10, x=30), [2] SHADOW (x=10 opaque, x=20 cutout).
+        let .Some((_, fl0, ln0)) = dual_ring_cmd_pop(cc, mut pkt.view_of_mut()) else { assert false; return }
+        assert fl0 == rhi.MRHI_SUBMIT_FLAG_PRE_TRANSLUCENT
+        assert mrhi_t_inspect_stream(pkt.view_of(), ln0.to_u64()).v32_insts_drawn == 1u64
+
+        let .Some((_, fl1, ln1)) = dual_ring_cmd_pop(cc, mut pkt.view_of_mut()) else { assert false; return }
+        assert fl1 == 0u16
+        assert mrhi_t_inspect_stream(pkt.view_of(), ln1.to_u64()).v32_insts_drawn == 2u64
+
+        let .Some((op2, fl2, ln2)) = dual_ring_cmd_pop(cc, mut pkt.view_of_mut()) else { assert false; return }
+        assert op2 == wire.CMD_MRHI_SUBMIT && fl2 == rhi.MRHI_SUBMIT_FLAG_SHADOW
+        let ss: MrhiTStreamInfo = mrhi_t_inspect_stream(pkt.view_of(), ln2.to_u64())
+        assert ss.v32_insts_drawn == 2u64 && ss.v32_draws.len() == 2u64
+        assert ss.v32_draws[0u64].pipe == rhi.MRHI_HANDLE_PIPE_V32_OPAQUE
+        assert ss.v32_draws[1u64].pipe == rhi.MRHI_HANDLE_PIPE_V32_CUTOUT
+        assert wire.get_f32_le(pkt.view_of(), ss.inst_data_off + 48u64) == 10.0f32
+        assert wire.get_f32_le(pkt.view_of(), ss.inst_data_off + 112u64 + 48u64) == 20.0f32
+        assert dual_ring_cmd_pop(cc, mut pkt.view_of_mut()).is_none()
+    }
+}

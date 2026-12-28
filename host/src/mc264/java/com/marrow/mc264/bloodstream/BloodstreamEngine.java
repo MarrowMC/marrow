@@ -1062,9 +1062,10 @@ public final class BloodstreamEngine implements AutoCloseable {
         } else {
             posedReady = false;
         }
-        if (worldBridge != null && worldBridge.hasPendingPreTranslucent()) {
+        if (worldBridge != null && (worldBridge.hasPendingPreTranslucent() || worldBridge.hasPendingShadow())) {
             worldBridge.prepareBloodstreamV32(mc, device, encoder, mainColorView, mainDepthView, w, h, runtime);
         }
+        shadowPass.setV32ShadowHash(worldBridge != null ? worldBridge.preparedBloodstreamV32ShadowHash() : 0L);
         shadowPass.prepare(
             device, encoder, targets, level, levelRenderer, st, dimension,
             !lrs.sectionUpdateRenderStates.isEmpty(),
@@ -1227,7 +1228,7 @@ public final class BloodstreamEngine implements AutoCloseable {
         shadowPass.render(
             device, encoder, targets, pipelines, frameUbo,
             matLutView, blockAtlasView, atlasSampler, noise.whiteRgba8(), preparedFrame,
-            bindTerrainHooks ? worldBridge : null);
+            bindTerrainHooks ? worldBridge : null, worldBridge);
         profiler.mark(encoder, BloodstreamProfiler.TS_AFTER_SHADOW);
 
         // Pass 1: Full-res 4-MRT G-Buffer + opaqueDepth.

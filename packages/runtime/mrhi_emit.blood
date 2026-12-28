@@ -3863,6 +3863,74 @@ priv fn mrhi_accum_u32_slice(mut dst: [u32], src: [u32]) {
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn mrhi_v32_is_shadow_caster(eff_flags: u32) -> bool {
+    (eff_flags & gpu.MESH_FLAG_CAST_SHADOW.to_u32()) != 0u32
+        && (eff_flags & gpu.MESH_FLAG_TRANSLUCENT.to_u32()) == 0u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mrhi_has_ready_shadow_v32(
+    mesh_draws: [marrow.MeshDrawCall],
+    mesh_indices: Map<u32, u32>,
+    mesh_flags: Map<u32, u32>,
+    mesh_textures: [marrow.MeshTexBind],
+    ready_textures: Set<u32>,
+) -> bool {
+    let mi: u64 = 0u64
+    while mi < mesh_draws.len() {
+        let mid: u32 = mesh_draws[mi].mesh_id
+        let mflags: u32 = mesh_flags.lookup(mid) ?? 0u32
+        let has_flag: bool = false
+        let ii: u64 = 0u64
+        while ii < mesh_draws[mi].instances.len() {
+            if mrhi_v32_is_shadow_caster(mflags | mesh_draws[mi].instances[ii].meta[2u64].to_u32()) {
+                has_flag = true
+                break
+            }
+            ii += 1u64
+        }
+        if has_flag {
+            if mesh_indices.lookup(mid) is .Some(ic) && ic > 0u32 {
+                if mrhi_find_mesh_tex(mesh_textures, mid, ready_textures).is_some() {
+                    return true
+                }
+            }
+        }
+        mi += 1u64
+    }
+    false
+}
+
+priv fn mrhi_collect_shadow_v32(
+    mesh_draws: [marrow.MeshDrawCall],
+    mesh_draw_owners: [u32],
+    mesh_flags: Map<u32, u32>,
+    mut sh_draws: Vec<marrow.MeshDrawCall>,
+    mut sh_owners: Vec<u32>,
+) {
+    let mi: u64 = 0u64
+    while mi < mesh_draws.len() {
+        let mid: u32 = mesh_draws[mi].mesh_id
+        let owner: u32 = if mi < mesh_draw_owners.len() { mesh_draw_owners[mi] } else { MESH_DRAW_OWNER_NONE }
+        let mflags: u32 = mesh_flags.lookup(mid) ?? 0u32
+        let insts: Vec<marrow.MeshInstance> = Vec.new<marrow.MeshInstance>()
+        let ii: u64 = 0u64
+        while ii < mesh_draws[mi].instances.len() {
+            let inst: marrow.MeshInstance = mesh_draws[mi].instances[ii]
+            if mrhi_v32_is_shadow_caster(mflags | inst.meta[2u64].to_u32()) {
+                insts.push(inst)
+            }
+            ii += 1u64
+        }
+        if insts.len() > 0u64 {
+            sh_draws.push(marrow.MeshDrawCall { mesh_id: mid, instances: move insts })
+            sh_owners.push(owner)
+        }
+        mi += 1u64
+    }
+}
+
 /// Flushes queued world `MRHI` resource uploads, `Vertex32` meshes, VFX, and post passes for the frame.
 pub fn rt_flush_mrhi_vfx(bh: u64, fbw: i32, fbh: i32) needs { sys.SysC } {
     if bh == 0u64 { return }
@@ -4069,6 +4137,62 @@ pub fn rt_flush_mrhi_vfx(bh: u64, fbw: i32, fbh: i32) needs { sys.SysC } {
                                 }
                             }
                         }
+                    }
+                }
+                // 3. Optional shadow-caster V32 stream (MESH_FLAG_CAST_SHADOW, independent of color routing).
+                if b_sl3[0u64].sim.mesh_draws.len() > 0u64
+                    && mrhi_has_ready_shadow_v32(
+                        b_sl3[0u64].sim.mesh_draws.view_of(),
+                        b_sl3[0u64].mrhi_mesh_indices,
+                        b_sl3[0u64].mrhi_mesh_flags,
+                        b_sl3[0u64].sim.mesh_textures.view_of(),
+                        b_sl3[0u64].mrhi_ready_textures,
+                    )
+                {
+                    let sh_draws: Vec<marrow.MeshDrawCall> = Vec.new<marrow.MeshDrawCall>()
+                    let sh_owners: Vec<u32> = Vec.new<u32>()
+                    mrhi_collect_shadow_v32(
+                        b_sl3[0u64].sim.mesh_draws.view_of(),
+                        b_sl3[0u64].mesh_draw_owners.view_of(),
+                        b_sl3[0u64].mrhi_mesh_flags,
+                        mut sh_draws, mut sh_owners,
+                    )
+                    let sv_vfx: Vec<marrow.SimVfxDraw> = std.mem.replace<Vec<marrow.SimVfxDraw>>(mut b_sl3[0u64].sim.vfx.vfx_draws, Vec.new<marrow.SimVfxDraw>())
+                    let sv_dec: Vec<u8> = std.mem.replace<Vec<u8>>(mut b_sl3[0u64].sim.vfx.decals_64b, Vec.new<u8>())
+                    let sv_lit: Vec<u8> = std.mem.replace<Vec<u8>>(mut b_sl3[0u64].sim.vfx.lights_32b, Vec.new<u8>())
+                    let sh_drops: Vec<u32> = Vec.filled<u32>(slot_drops.len(), 0u32)
+                    let no_pm: [MrhiVfxParticleMeta; 0] = []
+                    let no_pd: [u32; 0] = []
+                    let sh_res: MrhiWorldStreamResult = build_mrhi_world_stream_owned_ex(
+                        b_sl3[0u64].sim.vfx, no_pm,
+                        b_sl3[0u64].sim.bone_uploads.view_of(),
+                        sh_draws.view_of(), sh_owners.view_of(),
+                        b_sl3[0u64].mrhi_mesh_indices,
+                        b_sl3[0u64].mrhi_mesh_flags, b_sl3[0u64].sim.mesh_textures.view_of(),
+                        b_sl3[0u64].mrhi_tex_flags, b_sl3[0u64].mrhi_ready_textures,
+                        fbw.to_u32(), fbh.to_u32(),
+                        b_sl3[0u64].cam_yaw, b_sl3[0u64].cam_pitch,
+                        rhi.MRHI_DYN_INST_VBO_BYTES, mut wscratch, mut sh_drops, mut no_pd, mut buf,
+                    )
+                    b_sl3[0u64].sim.vfx.vfx_draws = move sv_vfx
+                    b_sl3[0u64].sim.vfx.decals_64b = move sv_dec
+                    b_sl3[0u64].sim.vfx.lights_32b = move sv_lit
+                    let sh_dropped: u64 = sh_res.dropped_instances
+                    if sh_res.byte_len >= rhi.MRHI_HEADER_BYTES {
+                        let sh_ok: bool = mrhi_push_submit(mut b_sl3[0u64], rhi.MRHI_SUBMIT_FLAG_SHADOW, buf[0u64..sh_res.byte_len])
+                        if !sh_ok && mrhi_has_client_ring(b_sl3[0u64]) {
+                            mrhi_zero_u32_slice(mut sh_drops)
+                            sh_dropped = mrhi_v32_count_all_ready(
+                                sh_draws.view_of(), sh_owners.view_of(),
+                                b_sl3[0u64].mrhi_mesh_indices, b_sl3[0u64].sim.mesh_textures.view_of(),
+                                b_sl3[0u64].mrhi_ready_textures, mut sh_drops,
+                            )
+                        }
+                    }
+                    if sh_dropped > 0u64 {
+                        mrhi_accum_u32_slice(mut slot_drops, sh_drops.view_of())
+                        wres.dropped_instances = std.u64.saturating_add(wres.dropped_instances, sh_dropped)
+                        any_dropped = true
                     }
                 }
                 b_sl3[0u64].mrhi_world_scratch = move wscratch

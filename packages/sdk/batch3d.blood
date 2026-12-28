@@ -76,6 +76,14 @@ pub const MESH_FLAG_FOG: u16 = 1u16 << 8u16
 /// `onWorldPost`. Off by default.
 pub const MESH_FLAG_PRE_TRANSLUCENT: u16 = 1u16 << 9u16
 
+/// `MeshInstance.meta[2]` (or `Gpu.mesh_upload_v32` `flags`) bit 10: submit opaque and cutout
+/// `Vertex32` instances (including skinned `MESH_FLAG_SKINNED` and off-camera casters) into native
+/// Bloodstream v2's directional sunlight shadow cascade atlas (`BloodstreamShadowPass`). Independent
+/// of `MESH_FLAG_PRE_TRANSLUCENT` (color rendering is unchanged). Ignored when
+/// `MESH_FLAG_TRANSLUCENT` is also set, and cleanly discarded on vanilla or `.zip` shaderpacks.
+/// Off by default.
+pub const MESH_FLAG_CAST_SHADOW: u16 = 1u16 << 10u16
+
 /// `BeamSegment.uv_flags[0]` mode interpreting `width` in world blocks.
 pub const BEAM_WORLD_WIDTH: u16 = 0u16
 

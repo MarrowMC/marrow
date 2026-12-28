@@ -104,6 +104,10 @@ pub const MESH_FLAG_FOG: u16 = 1u16 << 8u16
 /// translucent water and glass (ignored when `MESH_FLAG_TRANSLUCENT` is also set).
 pub const MESH_FLAG_PRE_TRANSLUCENT: u16 = 1u16 << 9u16
 
+/// `MeshInstance.meta[2]` bit `10`: submit opaque and cutout `Vertex32` instances into native
+/// Bloodstream v2's directional shadow cascade atlas (ignored when `MESH_FLAG_TRANSLUCENT` is set).
+pub const MESH_FLAG_CAST_SHADOW: u16 = 1u16 << 10u16
+
 /// Sampler texture unit assigned to `uSceneDepth` (blitted depth snapshot for translucent meshes).
 pub const SAMPLER_SCENE_DEPTH_UNIT: i32 = 3i32
 

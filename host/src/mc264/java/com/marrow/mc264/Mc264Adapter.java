@@ -1317,6 +1317,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                         && (flags & RenderpearlWorldBridge.SUBMIT_FLAG_POST_GUI_FINAL) != 0;
                     boolean preTranslucent = !postGui && !copyScene
                         && (flags & RenderpearlWorldBridge.SUBMIT_FLAG_PRE_TRANSLUCENT) != 0;
+                    boolean shadowCast = !postGui && !copyScene
+                        && (flags & RenderpearlWorldBridge.SUBMIT_FLAG_SHADOW) != 0;
                     if ((flags & RenderpearlWorldBridge.SUBMIT_FLAG_ARENA) != 0) {
                         java.lang.foreign.MemorySegment slice = worldBridge.resolveArenaSlice(
                             payload, offset, length, RenderpearlMrhiReplayer.HEADER_BYTES);
@@ -1326,6 +1328,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                         }
                         if (postGuiFinal) {
                             worldBridge.enqueueFinalPostStream(slice);
+                        } else if (shadowCast) {
+                            worldBridge.enqueueShadowStream(slice);
                         } else if (preTranslucent) {
                             worldBridge.enqueuePreTranslucentStream(slice);
                         } else {
@@ -1343,6 +1347,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     java.lang.foreign.MemorySegment seg = java.lang.foreign.MemorySegment.ofBuffer(direct);
                     if (postGuiFinal) {
                         worldBridge.enqueueFinalPostStream(seg);
+                    } else if (shadowCast) {
+                        worldBridge.enqueueShadowStream(seg);
                     } else if (preTranslucent) {
                         worldBridge.enqueuePreTranslucentStream(seg);
                     } else {

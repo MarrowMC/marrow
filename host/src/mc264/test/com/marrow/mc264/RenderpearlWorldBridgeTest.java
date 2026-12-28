@@ -6323,6 +6323,118 @@ public final class RenderpearlWorldBridgeTest {
         check(preInstBufs.size() == 1 && preInstBufs.get(0).closed, "bs v32 gbuf closes preTransDynInstVboRing");
     }
 
+    private static void testIssue2201BloodstreamV32Shadow() {
+        check(RenderpearlWorldBridge.SUBMIT_FLAG_SHADOW == 64, "SUBMIT_FLAG_SHADOW == 64");
+        for (byte[] spv : new byte[][] {
+            RenderpearlBuiltinPipelines.v32ShadowSolidVertSpv(),
+            RenderpearlBuiltinPipelines.v32ShadowCutoutVertSpv(),
+            RenderpearlBuiltinPipelines.v32ShadowSolidFragSpv(),
+            RenderpearlBuiltinPipelines.v32ShadowCutoutFragSpv(),
+        }) {
+            check(spv.length >= 20 && (spv.length & 3) == 0, "bs v32 shadow spv aligned len=" + spv.length);
+            check(ByteBuffer.wrap(spv).order(ByteOrder.LITTLE_ENDIAN).getInt(0) == 0x0723_0203, "bs v32 shadow spv magic");
+        }
+
+        ClassLoader cl = RenderpearlWorldBridgeTest.class.getClassLoader();
+        List<String> events = new ArrayList<>();
+        List<RecordingBuffer> shadowInstBufs = new ArrayList<>();
+        FakePipeline opPipe = new FakePipeline();
+        FakePipeline cuPipe = new FakePipeline();
+        GpuBufferSlice bsFrame = new RecordingBuffer("bs_frame", GpuBuffer.USAGE_UNIFORM, 1792).slice();
+
+        var passProxy = (com.mojang.renderpearl.api.commands.RenderPass) Proxy.newProxyInstance(
+            cl, new Class<?>[] {com.mojang.renderpearl.api.commands.RenderPass.class}, (p, m, a) -> {
+                String mn = m.getName();
+                if ("setPipeline".equals(mn)) events.add(a[0] == opPipe ? "pipe:s_op" : "pipe:s_cu");
+                else if ("pushConstants".equals(mn)) {
+                    ByteBuffer bb = ((ByteBuffer) a[0]).duplicate().order(ByteOrder.LITTLE_ENDIAN);
+                    events.add("pc:c" + bb.getInt(0));
+                } else if ("drawIndexed".equals(mn)) events.add("drawIdx:" + a[0]);
+                return null;
+            });
+        CommandEncoder enc = (CommandEncoder) Proxy.newProxyInstance(
+            cl, new Class<?>[] {CommandEncoder.class}, (p, m, a) -> null);
+        var dev = (com.mojang.renderpearl.api.device.GpuDevice) Proxy.newProxyInstance(
+            cl, new Class<?>[] {com.mojang.renderpearl.api.device.GpuDevice.class}, (p, m, a) -> {
+                String mn = m.getName();
+                if ("createCommandEncoder".equals(mn)) return enc;
+                if ("createBuffer".equals(mn)) {
+                    String label = a[0] instanceof java.util.function.Supplier<?> sup ? String.valueOf(sup.get()) : String.valueOf(a[0]);
+                    RecordingBuffer rb = new RecordingBuffer(label, (Integer) a[1], ((Long) a[2]).intValue());
+                    if (label.startsWith("marrow_shadow_dyn_inst_vbo_")) shadowInstBufs.add(rb);
+                    return rb;
+                }
+                if ("createTexture".equals(mn)) {
+                    String label = a[0] instanceof java.util.function.Supplier<?> sup ? String.valueOf(sup.get()) : String.valueOf(a[0]);
+                    return new FakeTexture(label, (Integer) a[3], (Integer) a[4], (GpuFormat) a[2], (Integer) a[1]);
+                }
+                if ("createTextureView".equals(mn)) return new FakeTextureView((GpuTexture) a[0]);
+                if ("createSampler".equals(mn)) return new FakeSampler();
+                return null;
+            });
+
+        FakeTextureView color = new FakeTextureView(new FakeTexture("c", 64, 64));
+        FakeTextureView depth = new FakeTextureView(new FakeTexture("d", 64, 64, GpuFormat.D32_FLOAT, GpuTexture.USAGE_RENDER_ATTACHMENT));
+        long vboH = 0x1000_0001L;
+        long iboH = 0x2000_0001L;
+        try (RenderpearlWorldBridge bridge = new RenderpearlWorldBridge()) {
+            bridge.registerBuffer(vboH, new RecordingBuffer("vbo", GpuBuffer.USAGE_VERTEX, 96));
+            bridge.registerBuffer(iboH, new RecordingBuffer("ibo", GpuBuffer.USAGE_INDEX, 24));
+            check(!bridge.hasPreparedBloodstreamV32Shadows() && bridge.preparedBloodstreamV32ShadowHash() == 0L,
+                "shadow idle hash is 0");
+
+            byte[] instA = new byte[224]; instA[48] = 1;
+            byte[] instB = new byte[224]; instB[48] = 2;
+            java.util.function.Function<byte[], MemorySegment> mk = data -> new MrhiBuilder()
+                .writeBuf(RenderpearlWorldBridge.HANDLE_DYN_INST_VBO, data)
+                .beginColorDepthPass(64, 64, RenderpearlWorldBridge.HANDLE_MAIN_DEPTH, 0, 0, 0.0)
+                .setPipeline(RenderpearlWorldBridge.HANDLE_PIPE_V32_OPAQUE)
+                .setVbo(0, vboH, 0L, 0L).setIbo(iboH, 1)
+                .setVbo(1, RenderpearlWorldBridge.HANDLE_DYN_INST_VBO, 0L, 112L)
+                .drawIndexed(6, 1, 0, 0, 0)
+                .setPipeline(RenderpearlWorldBridge.HANDLE_PIPE_V32_CUTOUT)
+                .setTex(1, RenderpearlWorldBridge.HANDLE_TEX_WHITE, RenderpearlWorldBridge.HANDLE_SAMPLER_NEAREST)
+                .setVbo(1, RenderpearlWorldBridge.HANDLE_DYN_INST_VBO, 112L, 112L)
+                .drawIndexed(6, 1, 0, 0, 0)
+                .endPass().build();
+
+            bridge.beginWorldPostFrame(null, null);
+            bridge.enqueueShadowStream(mk.apply(instA));
+            bridge.prepareBloodstreamV32(null, dev, enc, color, depth, 64, 64, null);
+            long hA = bridge.preparedBloodstreamV32ShadowHash();
+            check(bridge.hasPreparedBloodstreamV32Shadows() && hA != 0L, "shadow staged with non-zero hash");
+            check(!bridge.hasPendingShadow(), "pendingShadowStreams consumed");
+
+            // Replays across multiple dirty cascades (0 and 2) in the same frame!
+            check(bridge.renderBloodstreamV32ShadowCascade(passProxy, bsFrame, 0, opPipe, cuPipe) == 2, "cascade 0 draws 2");
+            check(bridge.renderBloodstreamV32ShadowCascade(passProxy, bsFrame, 2, opPipe, cuPipe) == 2, "cascade 2 draws 2");
+            check(events.equals(List.of(
+                "pipe:s_op", "pc:c0", "drawIdx:6", "pipe:s_cu", "pc:c0", "drawIdx:6",
+                "pipe:s_op", "pc:c2", "drawIdx:6", "pipe:s_cu", "pc:c2", "drawIdx:6"
+            )), "shadow cascade event order: " + events);
+            bridge.endWorldPostFrame();
+            check(!bridge.hasPreparedBloodstreamV32Shadows() && bridge.preparedBloodstreamV32ShadowHash() == 0L,
+                "endWorldPostFrame clears staged shadow draws");
+
+            // Moving caster changes hash (invalidating cached cascades).
+            bridge.beginWorldPostFrame(null, null);
+            bridge.enqueueShadowStream(mk.apply(instB));
+            bridge.prepareBloodstreamV32(null, dev, enc, color, depth, 64, 64, null);
+            long hB = bridge.preparedBloodstreamV32ShadowHash();
+            check(hB != 0L && hB != hA, "moving caster changes shadow hash");
+            bridge.endWorldPostFrame();
+
+            // On vanilla / .zip packs (no prepareBloodstreamV32), endWorldPostFrame discards shadow streams cleanly.
+            bridge.beginWorldPostFrame(null, null);
+            bridge.enqueueShadowStream(mk.apply(instA));
+            check(bridge.hasPendingShadow(), "pending shadow queued");
+            bridge.endWorldPostFrame();
+            check(!bridge.hasPendingShadow(), "endWorldPostFrame discards unconsumed shadow stream");
+        }
+        check(shadowInstBufs.size() >= 1 && shadowInstBufs.stream().allMatch(b -> b.closed),
+            "bridge.close() closes shadowDynInstVboRing");
+    }
+
     public static void main(String[] args) throws Exception {
         testPostGuiOverlayOrderingAndVboRing();
         testBlendPresetMultiplyAndAudit();
@@ -6353,6 +6465,7 @@ public final class RenderpearlWorldBridgeTest {
         testIssue2161UiMeshDepthAndBuffers();
         testIssue2194PreTranslucentQueueAndSplit();
         testIssue2200BloodstreamV32Gbuffer();
+        testIssue2201BloodstreamV32Shadow();
         System.out.println("[RenderpearlWorldBridgeTest] PASS (" + checks + " checks)");
     }
 }

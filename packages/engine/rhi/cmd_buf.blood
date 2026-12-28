@@ -78,6 +78,9 @@ pub const MRHI_SUBMIT_FLAG_POST_GUI_FINAL: u16 = 16u16
 /// `CMD_MRHI_SUBMIT` flag bit 5: replay opt-in opaque/cutout `Vertex32` draws
 /// (`MESH_FLAG_PRE_TRANSLUCENT`) before vanilla translucent water and glass (classic & OIT).
 pub const MRHI_SUBMIT_FLAG_PRE_TRANSLUCENT: u16 = 32u16
+/// `CMD_MRHI_SUBMIT` flag bit 6: replay opt-in opaque/cutout `Vertex32` shadow casters
+/// (`MESH_FLAG_CAST_SHADOW`) into native Bloodstream v2's shadow cascade atlas (discarded on vanilla / `.zip`).
+pub const MRHI_SUBMIT_FLAG_SHADOW: u16 = 64u16
 /// Number of rotating frame slabs in the shared-memory `MRHI` arena.
 pub const MRHI_ARENA_SLABS: u32 = 3u32
 /// Byte size of an arena descriptor payload (`slot: u32, offset: u32, len: u32, reserved: u32`; matches `cmdMinPayloadBytes == 16`).
