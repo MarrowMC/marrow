@@ -46,6 +46,27 @@ case "$(uname -m)" in
 esac
 TARGET="${OS_TAG}-${ARCH_TAG}"
 
+if [ "$OS_TAG" = "linux" ] && [ "$ARCH_TAG" = "x86_64" ] && [ -r /proc/cpuinfo ]; then
+  CPU_FLAGS="$(awk -F: '/^[[:space:]]*flags[[:space:]]*:/ { print tolower($2); exit }' /proc/cpuinfo 2>/dev/null || true)"
+  if [ -n "$CPU_FLAGS" ]; then
+    MISSING_ISA=""
+    for flag in avx avx2 bmi1 bmi2 f16c fma movbe xsave; do
+      case " $CPU_FLAGS " in
+        *" $flag "*) ;;
+        *) MISSING_ISA="$MISSING_ISA $flag" ;;
+      esac
+    done
+    case " $CPU_FLAGS " in
+      *" abm "*|*" lzcnt "*) ;;
+      *) MISSING_ISA="$MISSING_ISA abm" ;;
+    esac
+    if [ -n "$MISSING_ISA" ]; then
+      echo "warning: this x86_64 CPU is missing x86-64-v3 features:${MISSING_ISA}." >&2
+      echo "warning: prebuilt Marrow x86_64 binaries require x86-64-v3 (Intel Haswell, AMD Excavator/Zen, or newer) and may fail with SIGILL or CPU_ISA_UNSUPPORTED." >&2
+      echo "warning: rebuild Marrow and .clot packs from source with BLOOD_CPU=x86-64-v2 (or BLOOD_CPU=generic) and pass -Dmarrow.isa.allow_legacy=true if needed." >&2
+    fi
+  fi
+fi
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/marrow-install.XXXXXX")"
 trap 'rm -rf "$TMP_DIR"' EXIT
 

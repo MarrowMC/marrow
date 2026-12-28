@@ -91,6 +91,7 @@ public final class HostCoreIntegrationTest {
             testParseMcVersion();
             testAbiAndSchemaVerification(tmpRoot);
             testSystemPropertyForwarding(tmpRoot);
+            testCpuIsaCheck(tmpRoot);
             testNativeDiagRing(tmpRoot);
             testDiagnosticsReachAgentState(tmpRoot);
             testWorldEventGateAndBlockEvents(tmpRoot);
@@ -295,6 +296,7 @@ public final class HostCoreIntegrationTest {
         hostOnly.setProperty("marrow.handshakeTimeoutTicks", "200");
         hostOnly.setProperty("marrow.home", tmp.resolve("mh").toString());
         hostOnly.setProperty("marrow.hooks.strict", "true");
+        hostOnly.setProperty(CpuIsaCheck.PROP_ALLOW_LEGACY, "true");
         hostOnly.setProperty("marrow.log.level", "warn");
         hostOnly.setProperty("marrow.mc", "26.4.1");
         hostOnly.setProperty("marrow.mcpt", "a.mcpt");
@@ -311,6 +313,7 @@ public final class HostCoreIntegrationTest {
         check(!hasDiagCode(hostOnlyRt.diagnostics(), "IGNORED_PROPERTY"), "known host-only props stay quiet");
         check(!hoErr.toString(StandardCharsets.UTF_8).contains("[Marrow] WARN:"), "no stderr warn for known host-only props");
         check("warn".equals(hostOnlyBackend.configs.get("log.level")), "marrow.log.level forwarded to backend");
+        check(!hostOnlyBackend.configs.containsKey("isa.allow_legacy"), "marrow.isa.allow_legacy stays host-only");
         hostOnlyRt.shutdown();
 
         // marrow.cache.max_mb and marrow.cache.mod.<id>.max_mb forward cleanly; invalid/unknown cache.* stay blocked.
@@ -362,6 +365,100 @@ public final class HostCoreIntegrationTest {
         check(fbText.contains("[Marrow] WARN: AGENT_PORT_FALLBACK:") && fbText.contains("3870") && fbText.contains("41234"),
             "AGENT_PORT_FALLBACK echoed to stderr: " + fbText);
         fbRt.shutdown();
+    }
+
+    private static void testCpuIsaCheck(Path tmp) throws Exception {
+        // 1. x86-64-v3 /proc/cpuinfo (with abm, and with lzcnt without osxsave) -> SUPPORTED.
+        String v3Abm = "processor\t: 0\nmodel name\t: Test Zen\nflags\t\t: fpu sse4_2 avx avx2 bmi1 bmi2 f16c fma movbe xsave abm\n";
+        String v3Lzcnt = "flags : avx avx2 bmi1 bmi2 f16c fma movbe xsave lzcnt\n";
+        check(CpuIsaCheck.checkLinuxCpuInfo(v3Abm).status() == CpuIsaCheck.Status.SUPPORTED, "i2226: v3 abm supported");
+        check(CpuIsaCheck.checkLinuxCpuInfo(v3Lzcnt).status() == CpuIsaCheck.Status.SUPPORTED, "i2226: v3 lzcnt (no osxsave) supported");
+
+        // 2. Ivy Bridge x86-64-v2 /proc/cpuinfo -> UNSUPPORTED with exact missing list.
+        String ivyBridge = "processor\t: 0\nflags\t\t: fpu vme sse sse2 sse3 ssse3 sse4_1 sse4_2 popcnt avx f16c xsave\n";
+        CpuIsaCheck.Result ivy = CpuIsaCheck.checkLinuxCpuInfo(ivyBridge);
+        check(ivy.status() == CpuIsaCheck.Status.UNSUPPORTED, "i2226: ivy bridge unsupported");
+        check(ivy.missingFeatures().equals(java.util.List.of("avx2", "bmi1", "bmi2", "fma", "movbe", "abm")),
+            "i2226: ivy bridge exact missing list: " + ivy.missingFeatures());
+
+        Path ivyFile = tmp.resolve("cpuinfo-ivy");
+        Files.writeString(ivyFile, ivyBridge, StandardCharsets.UTF_8);
+        check(CpuIsaCheck.detectHost("Linux", "amd64", ivyFile).status() == CpuIsaCheck.Status.UNSUPPORTED,
+            "i2226: detectHost linux amd64 reads file");
+
+        // 3. Empty, missing flags line, unreadable file, and non-x86 never falsely block.
+        check(CpuIsaCheck.checkLinuxCpuInfo("").status() == CpuIsaCheck.Status.UNKNOWN, "i2226: empty unknown");
+        check(CpuIsaCheck.checkLinuxCpuInfo("processor : 0\nflags :   \n").status() == CpuIsaCheck.Status.UNKNOWN, "i2226: blank flags unknown");
+        check(CpuIsaCheck.checkLinuxCpuInfo("processor : 0\nmodel : x\n").status() == CpuIsaCheck.Status.UNKNOWN, "i2226: no flags unknown");
+        check(CpuIsaCheck.detectHost("Linux", "x86_64", tmp.resolve("does-not-exist")).status() == CpuIsaCheck.Status.UNKNOWN,
+            "i2226: missing /proc/cpuinfo unknown");
+        check(CpuIsaCheck.detectHost("Linux", "aarch64", ivyFile).status() == CpuIsaCheck.Status.SUPPORTED, "i2226: linux aarch64 noop");
+        check(CpuIsaCheck.detectHost("Mac OS X", "arm64", ivyFile).status() == CpuIsaCheck.Status.SUPPORTED, "i2226: macos arm64 noop");
+        check(CpuIsaCheck.evaluate(CpuIsaCheck.Result.UNKNOWN, CpuIsaCheck.ElfIsa.UNKNOWN, false, "libmarrow.so").allowed(),
+            "i2226: UNKNOWN never blocks");
+
+        // 4. Windows IsProcessorFeaturePresent evaluation (including old-kernel all-false guard).
+        check(CpuIsaCheck.evaluateWindowsFeatures(true, true, true, true).status() == CpuIsaCheck.Status.SUPPORTED, "i2226: win avx2 ok");
+        CpuIsaCheck.Result winNoAvx2 = CpuIsaCheck.evaluateWindowsFeatures(true, true, true, false);
+        check(winNoAvx2.status() == CpuIsaCheck.Status.UNSUPPORTED && winNoAvx2.missingFeatures().equals(java.util.List.of("avx2")),
+            "i2226: win missing avx2");
+        CpuIsaCheck.Result winNoAvx = CpuIsaCheck.evaluateWindowsFeatures(true, true, false, false);
+        check(winNoAvx.status() == CpuIsaCheck.Status.UNSUPPORTED && winNoAvx.missingFeatures().equals(java.util.List.of("avx", "avx2")),
+            "i2226: win missing avx+avx2");
+        check(CpuIsaCheck.evaluateWindowsFeatures(false, false, false, false).status() == CpuIsaCheck.Status.UNKNOWN,
+            "i2226: win all-false returns UNKNOWN");
+
+        // 5. Decision message, -Dmarrow.isa.allow_legacy=true override, and ELF64 GNU_PROPERTY_X86_ISA_1_NEEDED.
+        CpuIsaCheck.Decision blocked = CpuIsaCheck.evaluate(ivy, CpuIsaCheck.ElfIsa.UNKNOWN, false, "libmarrow.so");
+        check(!blocked.allowed(), "i2226: unsupported blocked by default");
+        check(blocked.message().contains("avx2") && blocked.message().contains("BLOOD_CPU=x86-64-v2")
+            && blocked.message().contains("-Dmarrow.isa.allow_legacy=true"),
+            "i2226: clear diagnostic message: " + blocked.message());
+        check(CpuIsaCheck.evaluate(ivy, CpuIsaCheck.ElfIsa.REQUIRES_V3_OR_HIGHER, true, "libmarrow.so").allowed(),
+            "i2226: allow_legacy=true overrides block");
+
+        Path elfV2 = writeMinimalElfIsaNote(tmp.resolve("lib-v2.so"), 0x2);
+        Path elfV3 = writeMinimalElfIsaNote(tmp.resolve("lib-v3.so"), 0x4);
+        Path notElf = tmp.resolve("not-elf.dll");
+        Files.writeString(notElf, "MZ", StandardCharsets.US_ASCII);
+        check(CpuIsaCheck.readElfX86IsaNeeded(elfV2) == CpuIsaCheck.ElfIsa.BELOW_V3, "i2226: ELF v2 detected");
+        check(CpuIsaCheck.readElfX86IsaNeeded(elfV3) == CpuIsaCheck.ElfIsa.REQUIRES_V3_OR_HIGHER, "i2226: ELF v3 detected");
+        check(CpuIsaCheck.readElfX86IsaNeeded(notElf) == CpuIsaCheck.ElfIsa.UNKNOWN, "i2226: non-ELF unknown");
+        check(CpuIsaCheck.evaluate(ivy, CpuIsaCheck.readElfX86IsaNeeded(elfV2), false, "lib-v2.so").allowed(),
+            "i2226: ELF v2 allowed without flag");
+        check(!CpuIsaCheck.evaluate(ivy, CpuIsaCheck.readElfX86IsaNeeded(elfV3), false, "lib-v3.so").allowed(),
+            "i2226: ELF v3 blocked without flag");
+
+        // 6. Live host probe does not throw and does not falsely block this host.
+        check(CpuIsaCheck.detectHost().status() != CpuIsaCheck.Status.UNSUPPORTED, "i2226: live host not falsely blocked");
+    }
+
+    private static Path writeMinimalElfIsaNote(Path path, int isaNeededBits) throws Exception {
+        // 64 B ELF64 header + 56 B PT_GNU_PROPERTY phdr + 8 B pad + 32 B note (12 hdr + 4 "GNU\0" + 16 prop) = 160 B.
+        java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(160).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bb.put(0, (byte) 0x7F); bb.put(1, (byte) 'E'); bb.put(2, (byte) 'L'); bb.put(3, (byte) 'F');
+        bb.put(4, (byte) 2); // ELFCLASS64
+        bb.put(5, (byte) 1); // ELFDATA2LSB
+        bb.putShort(18, (short) 62); // EM_X86_64
+        bb.putLong(32, 64L); // e_phoff
+        bb.putShort(54, (short) 56); // e_phentsize
+        bb.putShort(56, (short) 1); // e_phnum
+        // Program header @ 64: PT_GNU_PROPERTY pointing to note @ 128, len 32, align 8.
+        bb.putInt(64, 0x6474_E553);
+        bb.putLong(64 + 8, 128L);
+        bb.putLong(64 + 32, 32L);
+        bb.putLong(64 + 48, 8L);
+        // Note @ 128 (8-byte aligned): 12 B Elf64_Nhdr + 4 B "GNU\0" = 16 B -> desc @ 144 (8-byte aligned).
+        bb.putInt(128, 4);
+        bb.putInt(132, 16);
+        bb.putInt(136, 5);
+        bb.put(140, (byte) 'G'); bb.put(141, (byte) 'N'); bb.put(142, (byte) 'U'); bb.put(143, (byte) 0);
+        // Property @ 144: pr_type=0xC0008002, pr_datasz=4, data=isaNeededBits, 4 B pad.
+        bb.putInt(144, 0xC000_8002);
+        bb.putInt(148, 4);
+        bb.putInt(152, isaNeededBits);
+        Files.write(path, bb.array());
+        return path;
     }
 
     private static void testNativeDiagRing(Path tmp) {

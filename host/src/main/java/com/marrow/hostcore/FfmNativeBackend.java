@@ -255,6 +255,11 @@ final class FfmNativeBackend implements NativeBackend {
         }
         try {
             Path path = Path.of(absDllPath).toAbsolutePath();
+            CpuIsaCheck.Decision isa = CpuIsaCheck.evaluateForLibrary(path);
+            if (!isa.allowed()) {
+                System.err.println("[Marrow ERROR] " + CpuIsaCheck.DIAG_CODE + ": " + isa.message());
+                return false;
+            }
             SymbolLookup lib = SymbolLookup.libraryLookup(path, Arena.global());
             Linker linker = Linker.nativeLinker();
 

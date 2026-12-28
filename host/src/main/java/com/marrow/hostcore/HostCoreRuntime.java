@@ -4100,6 +4100,7 @@ public final class HostCoreRuntime {
         "marrow.handshakeTimeoutTicks",
         "marrow.home",
         HostCoreAgent.PROP_HOOKS_STRICT,
+        CpuIsaCheck.PROP_ALLOW_LEGACY,
         LodBridgeCodec.PROP_MAX_VRAM_MB,
         LodBridgeCodec.PROP_UPLOAD_BUDGET_MB,
         "marrow.mc",
@@ -4288,7 +4289,8 @@ public final class HostCoreRuntime {
                 || name.startsWith("marrow.share.")
                 || name.startsWith(WorldQueryCodec.PROP_PREFIX)
                 || PROP_BLOODSTREAM_GPU_PROFILE.equals(name)
-                || "marrow.accel.worldgen".equals(name)) {
+                || "marrow.accel.worldgen".equals(name)
+                || CpuIsaCheck.PROP_ALLOW_LEGACY.equals(name)) {
             return false;
         }
         String ns = name.substring(nsStart, dot);

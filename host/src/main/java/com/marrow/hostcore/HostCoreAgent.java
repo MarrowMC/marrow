@@ -1977,6 +1977,12 @@ public final class HostCoreAgent {
             String dllProp = option("marrow.dll", parsedArgs, "dll");
             Path dll = findNativeLibrary(dllProp, agentDir, gameDir);
             if (dll != null) {
+                CpuIsaCheck.Decision isa = CpuIsaCheck.evaluateForLibrary(dll);
+                if (!isa.allowed()) {
+                    runtime.diagnostics().error(CpuIsaCheck.DIAG_CODE, isa.message());
+                    System.err.println("[Marrow ERROR] " + CpuIsaCheck.DIAG_CODE + ": " + isa.message());
+                    throw new IllegalStateException(CpuIsaCheck.DIAG_CODE + ": " + isa.message());
+                }
                 if (!backend.bind(dll.toString())) {
                     String msg = "Failed to bind native library: " + dll + " via " + backend.backendName();
                     runtime.diagnostics().error("NATIVE_BIND_FAIL", msg);

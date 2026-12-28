@@ -27,6 +27,12 @@ blood build cli.main -o ~/.local/bin/marrow --opt=2
 ```
 :::
 
+### CPU requirements {#cpu-requirements}
+
+- **Windows and Linux (`x86_64`):** Prebuilt Marrow binaries (`marrow`, `marrow.dll`, `libmarrow.so`) and default `marrow fuse --compile` `.clot` packs inherit Blood `0.0.25`'s `x86-64-v3` default (AVX, AVX2, BMI1, BMI2, F16C, FMA, MOVBE, XSAVE, and ABM/LZCNT: Intel Haswell, AMD Excavator, AMD Zen, or newer).
+- **macOS (`arm64`):** Prebuilt binaries target Apple Silicon (`apple-m1` baseline).
+- **Older `x86-64-v2` CPUs (`CPU_ISA_UNSUPPORTED` / `SIGILL`):** On pre-Haswell `x86_64` CPUs (such as Intel Ivy Bridge), the Java host checks CPU features before loading the native runtime and stops with `CPU_ISA_UNSUPPORTED` (listing the missing features) instead of crashing with a raw `SIGILL`. To target an older CPU, build Marrow and your `.clot` packs from source with `BLOOD_CPU=x86-64-v2` (or `BLOOD_CPU=generic`; prebuilt `blood` itself targets `x86-64-v3`, so compile on an `x86-64-v3` host or with a `v2`-built Blood toolchain). Pass `-Dmarrow.isa.allow_legacy=true` to the JVM when loading a custom legacy binary that does not carry an ELF `GNU_PROPERTY_X86_ISA_1_NEEDED` note below `x86-64-v3`.
+
 ## 2. Verify your environment {#doctor}
 
 Run `marrow doctor` to confirm that `blood`, JDK 25, compiled host artifacts, and any running `--agent` instance are healthy. Add `--json` when scripting checks in CI.
