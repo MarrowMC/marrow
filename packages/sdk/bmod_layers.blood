@@ -13347,6 +13347,17 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_GAME_RULE_DEFAULT, req[0u64..n])
     }
+    fn set_structure_exclusions(dim: i32, areas: [StructureExclusion]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || areas.len() > STRUCTURE_EXCLUSIONS_MAX_PER_SLOT_DIM {
+            return false
+        }
+        let need: u64 = STRUCTURE_EXCLUSIONS_REQ_HDR_WIRE_BYTES + areas.len() * STRUCTURE_EXCLUSION_ENTRY_WIRE_BYTES
+        let req: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        if !encode_structure_exclusions_req(mut req.view_of_mut(), dim, areas) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_STRUCTURE_EXCLUSIONS, req.view_of())
+    }
     fn set_structure_entry_enabled(structure_hash: u64, enabled: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || structure_hash == 0u64 {
             return false

@@ -19479,6 +19479,12 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-1001.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xAE3D33F52FA318D6L, 0L, 5141, "0.3.21"),
             HostAbi.MC_26_4_1, true).ok(), "i2153: prior 1001-op SDK_SCHEMA_HASH stays compatible");
+        checkEq(722, WorldGenCodec.SYNC_OP_SET_STRUCTURE_EXCLUSIONS, "i2160: sync op 722");
+        check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_SET_STRUCTURE_EXCLUSIONS), "i2160: 722 in range");
+        check(VersionPolicy.checkClotCompat("prev-1004.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x33E9095F51F99C77L, 0L, 5141, "0.3.21"),
+            HostAbi.MC_26_4_1, true).ok(), "i2160: prior 1004-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 343, "i2160: at least 343 compatible ABI v4 hashes");
         check(VersionPolicy.checkClotCompat("prev-1000.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xC6E239706E56CAA6L, 0L, 5141, "0.3.20"),
             HostAbi.MC_26_4_1, true).ok(), "i2082: prior 1000-op SDK_SCHEMA_HASH stays compatible");

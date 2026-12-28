@@ -9851,6 +9851,18 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         }
         rtw_set_game_rule_default(mut b_sl[0u64], slot, rule_hash, value)
     }
+    fn set_structure_exclusions(dim: i32, areas: [marrow.StructureExclusion]) -> bool {
+        if h == 0u64 || areas.len() > marrow.STRUCTURE_EXCLUSIONS_MAX_PER_SLOT_DIM { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS {
+            b_sl[0u64].active_mod_slot
+        } else {
+            rt_resolve_active_mod_slot(b_sl[0u64]) ?? NO_ACTIVE_MOD_SLOT
+        }
+        rtw_set_structure_exclusions(mut b_sl[0u64], slot, dim, areas)
+    }
     fn set_structure_entry_enabled(structure_hash: u64, enabled: bool) -> bool {
         if h == 0u64 || structure_hash == 0u64 { return false }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

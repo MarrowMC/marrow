@@ -333,6 +333,7 @@ public final class SyncOpRegistryTest {
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_STRUCTURES_AT), "structures_at routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_STRUCTURE_FIND), "structure_find routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_STRUCTURE_FIND_POLL), "structure_find_poll routed to worldGen");
+        check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_SET_STRUCTURE_EXCLUSIONS), "set_structure_exclusions routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_WORLD_SPAWN), "world_spawn routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_SET_STRUCTURE_SPACING), "set_structure_spacing routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_SET_STRUCTURE_ENABLED), "set_structure_enabled routed to worldGen");
@@ -693,6 +694,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_STRUCTURE_SPACING"), "set_structure_spacing must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_STRUCTURE_ENABLED"), "set_structure_enabled must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED"), "set_structure_entry_enabled must be mutating");
+        check(mutatingOps.contains("SYNC_OP_SET_STRUCTURE_EXCLUSIONS"), "set_structure_exclusions must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_STRUCTURE_SALT"), "set_structure_salt must be mutating");
         check(mutatingOps.contains("SYNC_OP_WRITE_CHUNK_BIOMES"), "write_chunk_biomes must be mutating");
         check(mutatingOps.contains("HC_CHUNK_TICKET"), "chunk_ticket must be mutating");

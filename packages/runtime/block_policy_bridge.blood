@@ -46,6 +46,8 @@ pub const SYNC_OP_SET_STRUCTURE_ENABLED: u32 = 712u32
 pub const SYNC_OP_SET_STRUCTURE_SALT: u32 = 713u32
 /// Host sync opcode: set or clear one mod slot's `WorldWrite.set_structure_entry_enabled` rule.
 pub const SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED: u32 = 718u32
+/// Host sync opcode: replace or clear one mod slot's per-dimension `WorldWrite.set_structure_exclusions` list.
+pub const SYNC_OP_SET_STRUCTURE_EXCLUSIONS: u32 = 722u32
 /// Host sync opcode: both-side, side-local, read-only `WorldRead.block_outline_boxes`.
 pub const SYNC_OP_BLOCK_OUTLINE_BOXES: u32 = 719u32
 /// Host sync opcode: set or clear batched client-side per-position `0xRRGGBBAA` block tints.
@@ -279,7 +281,8 @@ pub fn rt_structure_spacing_clear_all(mut b: HostBridge) needs { sys.SysC } {
     let n_en: u64 = b.sim.block_policy.structure_enabled_rules.len()
     let n_sa: u64 = b.sim.block_policy.structure_salt_rules.len()
     let n_ed: u64 = b.sim.block_policy.structure_entry_disabled_rules.len()
-    if n_sp == 0u64 && n_en == 0u64 && n_sa == 0u64 && n_ed == 0u64 {
+    let n_ex: u64 = b.sim.block_policy.structure_exclusions.len()
+    if n_sp == 0u64 && n_en == 0u64 && n_sa == 0u64 && n_ed == 0u64 && n_ex == 0u64 {
         return
     }
     let notify: bool = b.host_sync_call_fn != 0u64 && b.sim_cmd_mode == SIM_CMD_LIVE
@@ -341,7 +344,36 @@ pub fn rt_structure_spacing_clear_all(mut b: HostBridge) needs { sys.SysC } {
     b.sim.block_policy.structure_spacing_rules.clear()
     b.sim.block_policy.structure_enabled_rules.clear()
     b.sim.block_policy.structure_salt_rules.clear()
+    if notify && n_ex > 0u64 {
+        let ex_req: [u8; 16] = [0u8; 16]
+        let ex_out: [u8; 1] = [0u8; 1]
+        let ei: u64 = 0u64
+        while ei < n_ex {
+            let r: marrow.SimStructureExclusionRule = b.sim.block_policy.structure_exclusions[ei]
+            let seen: bool = false
+            let ej: u64 = 0u64
+            while ej < ei {
+                let p: marrow.SimStructureExclusionRule = b.sim.block_policy.structure_exclusions[ej]
+                if p.owner_slot == r.owner_slot && p.dim == r.dim {
+                    seen = true
+                    ej = ei
+                } else {
+                    ej += 1u64
+                }
+            }
+            if !seen {
+                wire.put_u32_le(mut ex_req, 0u64, r.owner_slot)
+                wire.put_i32_le(mut ex_req, 4u64, r.dim)
+                wire.put_u32_le(mut ex_req, 8u64, 0u32)
+                wire.put_u32_le(mut ex_req, 12u64, 1u32)
+                let _rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SET_STRUCTURE_EXCLUSIONS, ex_req, mut ex_out)
+            }
+            ei += 1u64
+        }
+    }
     b.sim.block_policy.structure_entry_disabled_rules.clear()
+    b.sim.block_policy.structure_exclusions.clear()
+    b.sim.block_policy.structure_starts_locked_dims.clear()
 }
 
 /// Returns `true` when `WorldWrite.set_game_rule_default` may run for `mod_slot` in `b`:
@@ -2722,6 +2754,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_SET_STRUCTURE_SPACING
         || op == marrow.OP_WW_SET_STRUCTURE_ENABLED
         || op == marrow.OP_WW_SET_STRUCTURE_ENTRY_ENABLED
+        || op == marrow.OP_WW_SET_STRUCTURE_EXCLUSIONS
         || op == marrow.OP_WW_SET_RAID_WAVES
         || op == marrow.OP_WW_SET_STRUCTURE_SALT
         || op == marrow.OP_WW_SET_GAME_RULE
@@ -2883,6 +2916,64 @@ pub fn rtw_set_raid_waves(mut b: HostBridge, mod_slot: u32, entity_type: str, co
     ok
 }
 
+/// Validates and applies `WorldWrite.set_structure_exclusions` for `mod_slot` against `b`.
+pub fn rtw_set_structure_exclusions(mut b: HostBridge, mod_slot: u32, dim: i32, areas: [marrow.StructureExclusion]) -> bool needs { sys.SysC } {
+    if mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS || !rt_recipe_filter_context_allowed(b) {
+        return false
+    }
+    if areas.len() > marrow.STRUCTURE_EXCLUSIONS_MAX_PER_SLOT_DIM {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < areas.len() {
+        if !marrow.structure_exclusion_is_valid(areas[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) || b.sim_cmd_mode != SIM_CMD_LIVE {
+            return false
+        }
+        let ok: bool = marrow.sim_set_structure_exclusions_locked(mut b.sim.block_policy, mod_slot, dim, areas)
+        if ok && areas.len() > 0u64 {
+            rt_block_policy_mark_slot(mut b, mod_slot)
+        }
+        return ok
+    }
+    if !rt_host_sync_mut_allowed(b) {
+        return false
+    }
+    rt_block_policy_flush_pending(mut b)
+    let need: u64 = 16u64 + areas.len() * marrow.STRUCTURE_EXCLUSION_ENTRY_WIRE_BYTES
+    let req: Vec<u8> = Vec.filled<u8>(need, 0u8)
+    let rm: [u8] = req.view_of_mut()
+    wire.put_u32_le(mut rm, 0u64, mod_slot)
+    wire.put_i32_le(mut rm, 4u64, dim)
+    wire.put_u32_le(mut rm, 8u64, areas.len().to_u32())
+    wire.put_u32_le(mut rm, 12u64, 0u32)
+    i = 0u64
+    while i < areas.len() {
+        let a: marrow.StructureExclusion = areas[i]
+        let off: u64 = 16u64 + i * marrow.STRUCTURE_EXCLUSION_ENTRY_WIRE_BYTES
+        wire.put_i32_le(mut rm, off, a.x0)
+        wire.put_i32_le(mut rm, off + 4u64, a.z0)
+        wire.put_i32_le(mut rm, off + 8u64, a.x1)
+        wire.put_i32_le(mut rm, off + 12u64, a.z1)
+        wire.put_u64_le(mut rm, off + 16u64, a.structure_hash)
+        i += 1u64
+    }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SET_STRUCTURE_EXCLUSIONS, req.view_of(), mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok {
+        let _m: bool = marrow.sim_set_structure_exclusions_locked(mut b.sim.block_policy, mod_slot, dim, areas)
+        if areas.len() > 0u64 {
+            rt_block_policy_mark_slot(mut b, mod_slot)
+        }
+    }
+    ok
+}
 /// Validates and applies `WorldWrite.set_structure_entry_enabled` for `mod_slot` against `b`.
 pub fn rtw_set_structure_entry_enabled(mut b: HostBridge, mod_slot: u32, structure_hash: u64, enabled: bool) -> bool needs { sys.SysC } {
     if mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS || structure_hash == 0u64 || !rt_recipe_filter_context_allowed(b) {
@@ -3399,6 +3490,7 @@ pub fn rt_dispatch_ww_block_policy_raw(
         || op == marrow.OP_WW_SET_STRUCTURE_SPACING
         || op == marrow.OP_WW_SET_STRUCTURE_ENABLED
         || op == marrow.OP_WW_SET_STRUCTURE_ENTRY_ENABLED
+        || op == marrow.OP_WW_SET_STRUCTURE_EXCLUSIONS
         || op == marrow.OP_WW_SET_RAID_WAVES
         || op == marrow.OP_WW_SET_STRUCTURE_SALT
         || op == marrow.OP_WW_SET_GAME_RULE_DEFAULT
@@ -4391,6 +4483,43 @@ pub fn rt_dispatch_ww_block_policy_raw(
         }
         let c_slice: [u8] = if count_len == 8u8 { counts[0u64..8u64] } else { counts[0u64..0u64] }
         let ok: bool = rtw_set_raid_waves(mut b_sl[0u64], mod_slot, id_str, c_slice)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_SET_STRUCTURE_EXCLUSIONS {
+        if !rt_recipe_filter_context_allowed(b_sl[0u64]) {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il < marrow.STRUCTURE_EXCLUSIONS_REQ_HDR_WIRE_BYTES
+            || il > marrow.STRUCTURE_EXCLUSIONS_MAX_REQ_WIRE_BYTES
+            || in_ptr == 0u64
+        {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let raw: Vec<u8> = Vec.filled<u8>(il, 0u8)
+        sys.SysC.msys_mem_copy(in_ptr, mut raw.view_of_mut())
+        let rv: [u8] = raw.view_of()
+        let dim: i32 = wire.get_i32_le(rv, 0u64)
+        let count: u64 = wire.get_u32_le(rv, 4u64).to_u64()
+        if count > marrow.STRUCTURE_EXCLUSIONS_MAX_PER_SLOT_DIM
+            || il != marrow.STRUCTURE_EXCLUSIONS_REQ_HDR_WIRE_BYTES + count * marrow.STRUCTURE_EXCLUSION_ENTRY_WIRE_BYTES
+        {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let areas: Vec<marrow.StructureExclusion> = Vec.with_capacity<marrow.StructureExclusion>(count)
+        let i: u64 = 0u64
+        while i < count {
+            let off: u64 = marrow.STRUCTURE_EXCLUSIONS_REQ_HDR_WIRE_BYTES + i * marrow.STRUCTURE_EXCLUSION_ENTRY_WIRE_BYTES
+            let .Some(a) = marrow.decode_structure_exclusion_entry(rv, off) else {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            if !marrow.structure_exclusion_is_valid(a) {
+                return bp_reply_bool(out_ptr, out_cap, false)
+            }
+            areas.push(a)
+            i += 1u64
+        }
+        let ok: bool = rtw_set_structure_exclusions(mut b_sl[0u64], mod_slot, dim, areas.view_of())
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_SET_STRUCTURE_ENTRY_ENABLED {

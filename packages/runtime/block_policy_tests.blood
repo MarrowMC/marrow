@@ -5593,3 +5593,113 @@ test "issue_2154_player_known_movement_dispatch_and_gates" {
         assert tlt_spy_read(spy_mem).0 == 1u64 && tlt_spy_read(spy_mem).1 == SYNC_OP_PLAYER_KNOWN_MOVEMENT
     }
 }
+test "issue_2160_structure_exclusions_dispatch_and_gates" {
+    assert rt_is_ww_block_policy_op(marrow.OP_WW_SET_STRUCTURE_EXCLUSIONS)
+    assert SYNC_OP_SET_STRUCTURE_EXCLUSIONS == 722u32
+    assert rt_host_sync_op_is_mutating(SYNC_OP_SET_STRUCTURE_EXCLUSIONS)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_SET_STRUCTURE_EXCLUSIONS)
+
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        let frame_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let p_in: u64 = RtC.mrt_alloc_zero(64u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        assert frame_addr != 0u64 && p_in != 0u64 && p_out != 0u64 && spy_mem != 0u64
+        defer RtC.mrt_free(frame_addr)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        defer RtC.mrt_free(spy_mem)
+
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+
+        let b0: HostBridge = HostBridge.new()
+        b0.frame_addr = frame_addr
+        b0.world_borrowed = true
+        b0.is_headless_sim = false
+        b0.is_server_hook = false
+        b0.active_hook_id = std.u64.trailing_zeros(wire.HOOK_INIT).to_u16()
+        b0.host_sync_call_fn = spy_fn
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let village: u64 = std.hash.xxh64("minecraft:village_plains", 0u64)
+        let a0: marrow.StructureExclusion = marrow.StructureExclusion { x0: 0i32, z0: 0i32, x1: 64i32, z1: 64i32, structure_hash: village }
+        let req: [u8; 32] = [0u8; 32]
+        assert marrow.encode_structure_exclusions_req(mut req, 0i32, [a0])
+        let ww: u32 = abi_vtable.SVC_WORLD_WRITE
+        let ww_bit: u64 = abi_vtable.SVC_BIT_WORLD_WRITE
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let op: u32 = marrow.OP_WW_SET_STRUCTURE_EXCLUSIONS
+
+        // Allowed in HOOK_INIT on a live bridge; missing cap denied; truncated wire rejected.
+        tlt_spy_reset(spy_mem)
+        sys.SysC.msys_mem_write(p_in, req)
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, op, p_in, 32u32, p_out, 1u32, 0u64, bh) == 1i32
+        assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_SET_STRUCTURE_EXCLUSIONS)
+        assert svc_dispatch_with_handles(ww, 0u64, fl, 0u64, 1u32, op, p_in, 32u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, op, p_in, 31u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Well-framed invalid rect (x0 == x1) returns bool false (rc == 1, out[0] == 0) without calling host or quarantining.
+        let bad_req: [u8; 32] = [0u8; 32]
+        wire.put_i32_le(mut bad_req, 0u64, 0i32)
+        wire.put_u32_le(mut bad_req, 4u64, 1u32)
+        wire.put_i32_le(mut bad_req, 8u64, 10i32)
+        wire.put_i32_le(mut bad_req, 12u64, 0i32)
+        wire.put_i32_le(mut bad_req, 16u64, 10i32)
+        wire.put_i32_le(mut bad_req, 20u64, 5i32)
+        tlt_spy_reset(spy_mem)
+        sys.SysC.msys_mem_write(p_in, bad_req)
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, op, p_in, 32u32, p_out, 1u32, 0u64, bh) == 1i32
+        let ob: [u8; 1] = [9u8; 1]
+        sys.SysC.msys_mem_copy(p_out, mut ob)
+        assert ob[0u64] == 0u8
+        assert tlt_spy_read(spy_mem) == (0u64, 0u32)
+
+        // Client-only hook and remote_session denied; FORECAST suppressed; clear_all notifies host once per (slot, dim).
+        sys.SysC.msys_mem_write(p_in, req)
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_CLIENT_TICK).to_u16()
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, op, p_in, 32u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_INIT).to_u16()
+            b_sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, op, p_in, 32u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].mod_cfg.remote_session = false
+            b_sl[0u64].sim_cmd_mode = SIM_CMD_FORECAST
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        tlt_spy_reset(spy_mem)
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, op, p_in, 32u32, p_out, 1u32, 0u64, bh) == 1i32
+        assert tlt_spy_read(spy_mem) == (0u64, 0u32)
+
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].sim_cmd_mode = SIM_CMD_LIVE
+            b_sl[0u64].sim.block_policy.structure_exclusions.clear()
+            let a1: marrow.StructureExclusion = marrow.StructureExclusion { x0: 100i32, z0: 100i32, x1: 120i32, z1: 120i32, structure_hash: 0u64 }
+            assert marrow.sim_set_structure_exclusions_locked(mut b_sl[0u64].sim.block_policy, 3u32, 0i32, [a0, a1])
+            tlt_spy_reset(spy_mem)
+            rt_structure_spacing_clear_all(mut b_sl[0u64])
+            assert b_sl[0u64].sim.block_policy.structure_exclusions.len() == 0u64
+            assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_SET_STRUCTURE_EXCLUSIONS)
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+    }
+}

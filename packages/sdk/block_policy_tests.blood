@@ -2683,3 +2683,86 @@ test "issue_2154_player_known_movement_codec_and_simhost" {
         assert WorldRead.player_known_movement(7u32) is .None
     }
 }
+test "issue_2160_structure_exclusions_sim_host_and_codec" {
+    let village: u64 = std.hash.xxh64("minecraft:village_plains", 0u64)
+    let temple: u64 = std.hash.xxh64("minecraft:desert_pyramid", 0u64)
+    let st: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+
+    provide { SimHost(st) } {
+        sim_set_active_mod_slot(st, 1u16)
+        let a0: StructureExclusion = StructureExclusion { x0: 100i32, z0: 200i32, x1: 160i32, z1: 260i32, structure_hash: 0u64 }
+        let a1: StructureExclusion = StructureExclusion { x0: -50i32, z0: -50i32, x1: -10i32, z1: -10i32, structure_hash: village }
+        assert WorldWrite.set_structure_exclusions(0i32, [a0, a1])
+
+        // Straddling start (origin outside reserved land) is excluded; distant control is not.
+        assert sim_structure_start_excluded(st, 0i32, 80i32, 180i32, 105i32, 205i32, village)
+        assert !sim_structure_start_excluded(st, 0i32, 500i32, 500i32, 540i32, 540i32, village)
+        // Other dimension is unaffected.
+        assert !sim_structure_start_excluded(st, -1i32, 110i32, 210i32, 120i32, 220i32, village)
+
+        // Exact half-open [100..160) x [200..260) vs inclusive BoundingBox edges.
+        assert !sim_structure_start_excluded(st, 0i32, 80i32, 210i32, 99i32, 220i32, village)
+        assert sim_structure_start_excluded(st, 0i32, 80i32, 210i32, 100i32, 220i32, village)
+        assert sim_structure_start_excluded(st, 0i32, 159i32, 210i32, 180i32, 220i32, village)
+        assert !sim_structure_start_excluded(st, 0i32, 160i32, 210i32, 180i32, 220i32, village)
+        assert !sim_structure_start_excluded(st, 0i32, 110i32, 180i32, 120i32, 199i32, village)
+        assert sim_structure_start_excluded(st, 0i32, 110i32, 180i32, 120i32, 200i32, village)
+        assert sim_structure_start_excluded(st, 0i32, 110i32, 259i32, 120i32, 280i32, village)
+        assert !sim_structure_start_excluded(st, 0i32, 110i32, 260i32, 120i32, 280i32, village)
+
+        // Specific structure_hash vs wildcard 0 (and inline unknown hash 0).
+        assert sim_structure_start_excluded(st, 0i32, -30i32, -30i32, -20i32, -20i32, village)
+        assert !sim_structure_start_excluded(st, 0i32, -30i32, -30i32, -20i32, -20i32, temple)
+        assert !sim_structure_start_excluded(st, 0i32, -30i32, -30i32, -20i32, -20i32, 0u64)
+        assert sim_structure_start_excluded(st, 0i32, 110i32, 210i32, 120i32, 220i32, 0u64)
+
+        // Atomic rejection on invalid rect (keeps previous [a0, a1] intact).
+        let bad_eq: StructureExclusion = StructureExclusion { x0: 10i32, z0: 0i32, x1: 10i32, z1: 5i32, structure_hash: 0u64 }
+        let bad_oob: StructureExclusion = StructureExclusion { x0: 0i32, z0: 0i32, x1: 30_000_001i32, z1: 5i32, structure_hash: 0u64 }
+        assert !WorldWrite.set_structure_exclusions(0i32, [a0, bad_eq])
+        assert !WorldWrite.set_structure_exclusions(0i32, [bad_oob])
+        assert sim_structure_start_excluded(st, 0i32, -30i32, -30i32, -20i32, -20i32, village)
+
+        // Atomic rejection when exceeding STRUCTURE_EXCLUSIONS_MAX_PER_SLOT_DIM (256).
+        let too_many: Vec<StructureExclusion> = Vec.filled<StructureExclusion>(STRUCTURE_EXCLUSIONS_MAX_PER_SLOT_DIM + 1u64, a0)
+        assert !WorldWrite.set_structure_exclusions(0i32, too_many.view_of())
+        assert sim_structure_start_excluded(st, 0i32, -30i32, -30i32, -20i32, -20i32, village)
+
+        // Multi-slot isolation, replace, and clear.
+        sim_set_active_mod_slot(st, 2u16)
+        let b0: StructureExclusion = StructureExclusion { x0: 1000i32, z0: 1000i32, x1: 1016i32, z1: 1016i32, structure_hash: temple }
+        assert WorldWrite.set_structure_exclusions(0i32, [b0])
+        sim_set_active_mod_slot(st, 1u16)
+        assert WorldWrite.set_structure_exclusions(0i32, [a0])
+        assert !sim_structure_start_excluded(st, 0i32, -30i32, -30i32, -20i32, -20i32, village)
+        assert sim_structure_start_excluded(st, 0i32, 1000i32, 1000i32, 1005i32, 1005i32, temple)
+
+        // Late submission rejected atomically once dim is locked; other dim still open.
+        sim_set_structure_starts_locked(st, 0i32, true)
+        assert !WorldWrite.set_structure_exclusions(0i32, [])
+        assert sim_structure_start_excluded(st, 0i32, 110i32, 210i32, 120i32, 220i32, village)
+        assert WorldWrite.set_structure_exclusions(-1i32, [a0])
+        assert sim_structure_start_excluded(st, -1i32, 110i32, 210i32, 120i32, 220i32, village)
+
+        // Slot unload clears slot 1 even while dim 0 is locked, keeping slot 2.
+        std.sync.Shared.with_mutex<SimState, ()>(st, |mut s: SimState| {
+            let _n: u32 = sim_block_policy_clear_slot_locked(mut s.block_policy, 1u32)
+        })
+        assert !sim_structure_start_excluded(st, 0i32, 110i32, 210i32, 120i32, 220i32, village)
+        assert sim_structure_start_excluded(st, 0i32, 1000i32, 1000i32, 1005i32, 1005i32, temple)
+
+        // Reset clears all and unlocks.
+        sim_reset_structure_exclusions(st)
+        assert !sim_structure_start_excluded(st, 0i32, 1000i32, 1000i32, 1005i32, 1005i32, temple)
+        assert WorldWrite.set_structure_exclusions(0i32, [])
+
+        // Wire codec round-trip.
+        let buf: [u8; 56] = [0u8; 56]
+        assert encode_structure_exclusions_req(mut buf, -1i32, [a0, a1])
+        assert wire.get_i32_le(buf, 0u64) == -1i32 && wire.get_u32_le(buf, 4u64) == 2u32
+        assert decode_structure_exclusion_entry(buf, 8u64) == .Some(a0)
+        assert decode_structure_exclusion_entry(buf, 32u64) == .Some(a1)
+        assert !encode_structure_exclusions_req(mut buf, 0i32, [bad_eq])
+    }
+    std.sync.Shared.release_mutex<SimState>(move st)
+}

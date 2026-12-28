@@ -8,6 +8,7 @@ import com.marrow.hostcore.ClientMediaCodec;
 import com.marrow.hostcore.ComponentInternBridge;
 import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.HostCallCodec;
+import com.marrow.hostcore.WorldGenCodec;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.HostDiagRing;
 import com.marrow.hostcore.HostQueryCodec;
@@ -172,6 +173,7 @@ public final class Mc264PillarNPr1Test {
         testStructureSpacingCodecAndTransform();
         testStructureEnabledAndSalt();
         testStructureEntryEnabled();
+        testStructureExclusions();
         testGameRulesCodecAndDefaultsOwnership();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
@@ -350,6 +352,113 @@ public final class Mc264PillarNPr1Test {
             check(!Mc264GameRules.setDefault(2, 1L, "true"), "i1492: 512 total cap");
         } finally {
             Mc264GameRules.reset();
+        }
+    }
+
+    private static void testStructureExclusions() {
+        Mc264StructureExclusions.reset();
+        try {
+            long village = ComponentInternBridge.xxh64("minecraft:village_plains");
+            long temple = ComponentInternBridge.xxh64("minecraft:desert_pyramid");
+            check(!Mc264StructureExclusions.hasAny(), "i2160: initially empty");
+
+            Mc264StructureExclusions.Area a0 = new Mc264StructureExclusions.Area(100, 200, 160, 260, 0L);
+            Mc264StructureExclusions.Area a1 = new Mc264StructureExclusions.Area(-50, -50, -10, -10, village);
+            // Wide early interval to exercise prefixMaxX1 scan past a shorter later interval.
+            Mc264StructureExclusions.Area wide = new Mc264StructureExclusions.Area(-1000, 500, 50, 520, temple);
+            Mc264StructureExclusions.Area narrow = new Mc264StructureExclusions.Area(-200, 900, -190, 910, 0L);
+            check(Mc264StructureExclusions.setExclusions(1, 0,
+                new Mc264StructureExclusions.Area[] { a0, a1, wide, narrow }, false), "i2160: set slot 1 dim 0");
+            check(Mc264StructureExclusions.hasAny(), "i2160: hasAny true");
+            checkEq(4, Mc264StructureExclusions.totalAreaCount(), "i2160: total 4");
+
+            // Straddling, distant control, other dim, and prefixMaxX1 wide overlap.
+            check(Mc264StructureExclusions.isExcluded(0, 80, 180, 105, 205, village), "i2160: straddling excluded");
+            check(!Mc264StructureExclusions.isExcluded(0, 500, 500, 540, 540, village), "i2160: distant control kept");
+            check(!Mc264StructureExclusions.isExcluded(-1, 110, 210, 120, 220, village), "i2160: other dim kept");
+            check(Mc264StructureExclusions.isExcluded(0, 10, 505, 20, 515, temple), "i2160: wide prefixMaxX1 hit");
+            check(!Mc264StructureExclusions.isExcluded(0, 10, 505, 20, 515, village), "i2160: wide hash mismatch");
+
+            // Exact half-open [100..160) x [200..260) vs inclusive BoundingBox edges.
+            check(!Mc264StructureExclusions.isExcluded(0, 80, 210, 99, 220, village), "i2160: maxX == x0-1 kept");
+            check(Mc264StructureExclusions.isExcluded(0, 80, 210, 100, 220, village), "i2160: maxX == x0 excluded");
+            check(Mc264StructureExclusions.isExcluded(0, 159, 210, 180, 220, village), "i2160: minX == x1-1 excluded");
+            check(!Mc264StructureExclusions.isExcluded(0, 160, 210, 180, 220, village), "i2160: minX == x1 kept");
+            check(!Mc264StructureExclusions.isExcluded(0, 110, 180, 120, 199, village), "i2160: maxZ == z0-1 kept");
+            check(Mc264StructureExclusions.isExcluded(0, 110, 180, 120, 200, village), "i2160: maxZ == z0 excluded");
+            check(Mc264StructureExclusions.isExcluded(0, 110, 259, 120, 280, village), "i2160: minZ == z1-1 excluded");
+            check(!Mc264StructureExclusions.isExcluded(0, 110, 260, 120, 280, village), "i2160: minZ == z1 kept");
+
+            // Specific hash vs wildcard 0 (and inline unknown targetHash == 0).
+            check(Mc264StructureExclusions.isExcluded(0, -30, -30, -20, -20, village), "i2160: specific match");
+            check(!Mc264StructureExclusions.isExcluded(0, -30, -30, -20, -20, temple), "i2160: specific mismatch");
+            check(!Mc264StructureExclusions.isExcluded(0, -30, -30, -20, -20, 0L), "i2160: inline misses specific");
+            check(Mc264StructureExclusions.isExcluded(0, 110, 210, 120, 220, 0L), "i2160: inline hits wildcard");
+
+            // Atomic rejection on invalid and excessive arrays.
+            check(!Mc264StructureExclusions.setExclusions(1, 0,
+                new Mc264StructureExclusions.Area[] { a0, new Mc264StructureExclusions.Area(5, 0, 5, 1, 0L) }, false),
+                "i2160: x0==x1 rejected");
+            check(!Mc264StructureExclusions.setExclusions(1, 0,
+                new Mc264StructureExclusions.Area[] { new Mc264StructureExclusions.Area(-30_000_001, 0, 0, 1, 0L) }, false),
+                "i2160: oob rejected");
+            Mc264StructureExclusions.Area[] tooMany =
+                new Mc264StructureExclusions.Area[WorldGenCodec.STRUCTURE_EXCLUSIONS_MAX_PER_SLOT_DIM + 1];
+            java.util.Arrays.fill(tooMany, a0);
+            check(!Mc264StructureExclusions.setExclusions(1, 0, tooMany, false), "i2160: >256 rejected");
+            checkEq(4, Mc264StructureExclusions.totalAreaCount(), "i2160: atomic reject kept 4");
+
+            // Sync-op 722 round-trip for slot 2 (replace + invalid rect returns ok=0, not error).
+            byte[] req = new byte[WorldGenCodec.STRUCTURE_EXCLUSIONS_HC_HDR_BYTES
+                + WorldGenCodec.STRUCTURE_EXCLUSION_ENTRY_BYTES];
+            byte[] out = new byte[1];
+            HostCallCodec.putLe32(req, 0, 2);
+            HostCallCodec.putLe32(req, 4, 0);
+            HostCallCodec.putLe32(req, 8, 1);
+            HostCallCodec.putLe32(req, 12, 0);
+            HostCallCodec.putLe32(req, 16, 1000);
+            HostCallCodec.putLe32(req, 20, 1000);
+            HostCallCodec.putLe32(req, 24, 1016);
+            HostCallCodec.putLe32(req, 28, 1016);
+            HostCallCodec.putLe64(req, 32, temple);
+            checkEq(1, Mc264StagedChunkGen.handleSyncCall(
+                null, null, WorldGenCodec.SYNC_OP_SET_STRUCTURE_EXCLUSIONS, req, req.length, out, out.length),
+                "i2160: op=722 rc=1");
+            checkEq((byte) 1, out[0], "i2160: op=722 ok=1");
+            check(Mc264StructureExclusions.isExcluded(0, 1000, 1000, 1001, 1001, temple), "i2160: slot 2 active");
+
+            // Invalid rect via op=722 returns rc=1, out[0]=0 (no quarantine).
+            HostCallCodec.putLe32(req, 24, 999);
+            checkEq(1, Mc264StagedChunkGen.handleSyncCall(
+                null, null, WorldGenCodec.SYNC_OP_SET_STRUCTURE_EXCLUSIONS, req, req.length, out, out.length),
+                "i2160: op=722 invalid rect rc=1");
+            checkEq((byte) 0, out[0], "i2160: op=722 invalid rect ok=0");
+            check(Mc264StructureExclusions.isExcluded(0, 1000, 1000, 1001, 1001, temple), "i2160: slot 2 preserved");
+
+            // Late submission rejected once createStructures begins for Overworld; Nether remains open.
+            Mc264StructureExclusions.lockDimForTest(0);
+            check(Mc264StructureExclusions.isDimLocked(0), "i2160: dim 0 locked");
+            check(!Mc264StructureExclusions.setExclusions(1, 0, new Mc264StructureExclusions.Area[0], false),
+                "i2160: late clear rejected");
+            check(Mc264StructureExclusions.isExcluded(0, 110, 210, 120, 220, village), "i2160: late reject kept slot 1");
+            check(Mc264StructureExclusions.setExclusions(1, -1, new Mc264StructureExclusions.Area[] { a0 }, false),
+                "i2160: unlocked dim -1 accepted");
+
+            // clearSlot removes slot 1 even while locked, keeping slot 2; forceClear removes slot 2.
+            Mc264StructureExclusions.clearSlot(1);
+            check(!Mc264StructureExclusions.isExcluded(0, 110, 210, 120, 220, village), "i2160: slot 1 cleared");
+            check(Mc264StructureExclusions.isExcluded(0, 1000, 1000, 1001, 1001, temple), "i2160: slot 2 kept");
+            check(Mc264StructureExclusions.setExclusions(2, 0, new Mc264StructureExclusions.Area[0], true),
+                "i2160: forceClear allowed when locked");
+            check(!Mc264StructureExclusions.hasAny(), "i2160: empty after forceClear");
+
+            // reset() unlocks dim 0 for the next world.
+            Mc264StructureExclusions.reset();
+            check(!Mc264StructureExclusions.isDimLocked(0), "i2160: reset unlocks dim 0");
+            check(Mc264StructureExclusions.setExclusions(1, 0, new Mc264StructureExclusions.Area[] { a0 }, false),
+                "i2160: accepted after reset");
+        } finally {
+            Mc264StructureExclusions.reset();
         }
     }
 

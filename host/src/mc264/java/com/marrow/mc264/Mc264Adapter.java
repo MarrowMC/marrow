@@ -1539,6 +1539,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264BlockEntityNbt.reset();
         Mc264RecipeFilter.reset();
         Mc264StructureSpacing.reset();
+        Mc264StructureExclusions.reset();
         Mc264StructureFind.reset();
         Mc264GameRules.reset();
         runtime.clearMenuActionRing();
@@ -15749,6 +15750,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.acts.stop(srv);
         ad.worldQuery.onServerStop();
         Mc264StructureFind.reset();
+        Mc264StructureExclusions.reset();
         ad.commandResults.closeAndClear();
         ad.runtime.flushPendingAgentCmdResults();
         ad.runtime.commandSuggestions().clearSide(CommandTreeCodec.SIDE_SERVER);

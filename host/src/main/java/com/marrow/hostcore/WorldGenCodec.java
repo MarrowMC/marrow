@@ -58,6 +58,27 @@ public final class WorldGenCodec {
     public static final int SYNC_OP_STRUCTURE_FIND = 720;
     /** Server-only, read-only, mod-scoped poll for {@link #SYNC_OP_STRUCTURE_FIND} ({@code WorldRead.structure_find_poll}). */
     public static final int SYNC_OP_STRUCTURE_FIND_POLL = 721;
+    /** Replace or clear one mod slot's per-dimension half-open XZ structure-start exclusion list (mutating, server-only / {@code on_init}-safe). */
+    public static final int SYNC_OP_SET_STRUCTURE_EXCLUSIONS = 722;
+    /** Maximum exclusion rectangles one mod slot may register for one dimension. */
+    public static final int STRUCTURE_EXCLUSIONS_MAX_PER_SLOT_DIM = 256;
+    /** Maximum total active exclusion rectangles across all mod slots and dimensions. */
+    public static final int STRUCTURE_EXCLUSIONS_MAX_TOTAL = 4096;
+    /** Maximum absolute XZ block coordinate accepted in a structure exclusion ({@code Level.MAX_LEVEL_SIZE}). */
+    public static final int STRUCTURE_EXCLUSION_COORD_LIMIT = 30_000_000;
+    /** Encoded byte length of one structure exclusion ({@code x0, z0, x1, z1: i32, structure_hash: u64}). */
+    public static final int STRUCTURE_EXCLUSION_ENTRY_BYTES = 24;
+    /** SDK vtable request header byte size for {@code OP_WW_SET_STRUCTURE_EXCLUSIONS} ({@code dim:i32, count:u32}). */
+    public static final int STRUCTURE_EXCLUSIONS_SDK_HDR_BYTES = 8;
+    /** Host-call request header byte size for {@link #SYNC_OP_SET_STRUCTURE_EXCLUSIONS} ({@code slot:u32, dim:i32, count:u32, flags:u32}). */
+    public static final int STRUCTURE_EXCLUSIONS_HC_HDR_BYTES = 16;
+    /** Maximum host-call request byte size for {@link #SYNC_OP_SET_STRUCTURE_EXCLUSIONS}. */
+    public static final int STRUCTURE_EXCLUSIONS_MAX_HC_REQ_BYTES =
+        STRUCTURE_EXCLUSIONS_HC_HDR_BYTES + STRUCTURE_EXCLUSIONS_MAX_PER_SLOT_DIM * STRUCTURE_EXCLUSION_ENTRY_BYTES;
+    /** Internal teardown flag (pack swap) permitting {@code count == 0} clear after {@code createStructures} began. */
+    public static final int STRUCTURE_EXCLUSIONS_FLAG_FORCE_CLEAR = 1;
+    /** Response byte size for {@link #SYNC_OP_SET_STRUCTURE_EXCLUSIONS} ({@code ok:u8}). */
+    public static final int STRUCTURE_EXCLUSIONS_RESP_BYTES = 1;
     /** Maximum {@code radius_chunks} accepted by {@link #SYNC_OP_STRUCTURE_FIND} (matches vanilla {@code /locate structure}). */
     public static final int STRUCTURE_FIND_MAX_RADIUS_CHUNKS = 100;
     /** SDK vtable request byte size for {@code OP_WR_STRUCTURE_FIND}. */

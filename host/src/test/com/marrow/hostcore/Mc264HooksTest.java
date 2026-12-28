@@ -10210,7 +10210,7 @@ public final class Mc264HooksTest {
     }
 
     private static void checkServerTargetDeclarations(Set<String> serverTargets) {
-        check(serverTargets.size() == 206, "expected 206 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 207, "expected 207 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER, true), "i1927: server targets ContainerOpenersCounter");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER, false, false, false), "i1927: client targets ContainerOpenersCounter");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PLAYER_ADVANCEMENTS, true), "server targets PlayerAdvancements");
@@ -10817,13 +10817,13 @@ public final class Mc264HooksTest {
 
     private static void verifyHookRegistryAndSynthetic(Set<String> serverTargets, Set<String> clientTargets) throws Exception {
         checkServerTargetDeclarations(serverTargets);
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 336,
-            "expected 336 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 337,
+            "expected 337 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 337,
-            "expected 337 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 338,
+            "expected 338 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 338, "expected 338 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 339, "expected 339 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, false, false, false), "base client targets SoundManager");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, true), "dedicated server skips SoundManager");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, false, false, false), "base client targets DeathScreen");
@@ -11314,6 +11314,7 @@ public final class Mc264HooksTest {
             Mc264Hooks.CLS_MULTI_NOISE_BIOME_SOURCE,
             Mc264Hooks.CLS_BIOME_SOURCE,
             Mc264Hooks.CLS_CHUNK_GENERATOR,
+            Mc264Hooks.CLS_STRUCTURE_SET,
             Mc264Hooks.CLS_SEQUENCE_RULE,
             Mc264Hooks.CLS_MATERIAL_RULE_HOLDER,
             Mc264Hooks.CLS_NOISE_GENERATOR_SETTINGS,
@@ -13181,6 +13182,15 @@ public final class Mc264HooksTest {
             check(inv.contains(Mc264Hooks.BIOME_REGIONS + ".wrapFeaturesPerStep")
                     && !inv.contains("com/google/common/base/Suppliers.memoize"),
                 "patched 26.4.1 ChunkGenerator.<init> redirects Suppliers.memoize to wrapFeaturesPerStep");
+            check(methodInvokes(patched, "createStructures",
+                    "(Lnet/minecraft/core/HolderGetter$Provider;Lnet/minecraft/world/level/chunk/ChunkGeneratorStructureState;Lnet/minecraft/world/level/StructureManager;Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;Lnet/minecraft/resources/ResourceKey;)Ljava/util/concurrent/CompletableFuture;")
+                    .contains(Mc264Hooks.STRUCTURE_EXCLUSIONS + ".onCreateStructures"),
+                "patched 26.4.1 ChunkGenerator.createStructures calls onCreateStructures");
+        } else if (Mc264Hooks.CLS_STRUCTURE_SET.equals(internal)) {
+            check(methodInvokes(patched, "tryGenerateStructure",
+                    "(Lnet/minecraft/core/Holder;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/core/HolderGetter$Provider;Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;JLnet/minecraft/world/level/ChunkPos;Lnet/minecraft/world/level/LevelHeightAccessor;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/world/level/biome/Climate$Sampler;)Lnet/minecraft/world/level/levelgen/structure/StructureStart;")
+                    .contains(Mc264Hooks.STRUCTURE_EXCLUSIONS + ".filterGeneratedStart"),
+                "patched 26.4.1 StructureSet.tryGenerateStructure calls filterGeneratedStart");
         } else if (Mc264Hooks.CLS_SEQUENCE_RULE.equals(internal)) {
             check(methodInvokes(patched, "compile",
                     "(Lnet/minecraft/world/level/levelgen/material/MaterialRuleContext;)"

@@ -9247,6 +9247,19 @@ pub shareable service WorldWrite {
     /// `remote_session`), and lifecycle as `set_structure_enabled`. Inspect in `SimHost` via
     /// `sim_structure_entry_enabled`.
     fn set_structure_entry_enabled(structure_hash: u64, enabled: bool) -> bool
+    /// Atomically replaces this mod slot's complete list of half-open XZ exclusion rectangles
+    /// (`[x0..x1) x [z0..z1)`) for dimension `dim` (pass `[]` to clear). Any newly generated
+    /// `StructureStart` whose inclusive `BoundingBox` intersects a matching rectangle
+    /// (`structure_hash == 0` matches all structures, else `xxh64("ns:path", 0)`) is skipped as a
+    /// whole before the start or its references are recorded, keeping `/locate` consistent and
+    /// leaving existing saved starts untouched. Allowed in `on_init`, `on_config_reload`, and server
+    /// hooks before `ChunkGenerator.createStructures` first runs for `dim` (denied on client-only
+    /// hooks and `remote_session`). Rejects invalid (`x0 >= x1`, `z0 >= z1`, or outside
+    /// `+-STRUCTURE_EXCLUSION_COORD_LIMIT`), excessive (`> STRUCTURE_EXCLUSIONS_MAX_PER_SLOT_DIM` =
+    /// `256`, or `> STRUCTURE_EXCLUSIONS_MAX_TOTAL` = `4096`), or late submissions atomically with
+    /// `false` and no quarantine. Cleared on slot unload/quarantine, pack swap, server stop/world
+    /// exit, and shutdown. Inspect in `SimHost` via `sim_structure_start_excluded`.
+    fn set_structure_exclusions(dim: i32, areas: [StructureExclusion]) -> bool
     /// Overrides how many of `entity_type` (strict lowercase `"ns:path"`, up to `256` bytes) join
     /// each of the eight raid wave slots (`0..=7`, matching `MRAD` and vanilla
     /// `Raid.getDefaultNumSpawns`: `counts[is_bonus ? num_groups : wave]`, each `0..=64`).

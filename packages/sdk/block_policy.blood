@@ -384,6 +384,10 @@ pub struct SimBlockPolicyState {
     pub structure_salt_rules: Vec<SimStructureSaltRule>
     /// Active per-slot `WorldWrite.set_structure_entry_enabled(..., false)` entries.
     pub structure_entry_disabled_rules: Vec<SimStructureEntryDisabledRule>
+    /// Active per-slot, per-dimension `WorldWrite.set_structure_exclusions` entries.
+    pub structure_exclusions: Vec<SimStructureExclusionRule>
+    /// Dimensions whose `STRUCTURE_STARTS` phase has begun (late exclusion submissions fail closed).
+    pub structure_starts_locked_dims: Vec<i32>
     /// Active per-slot `WorldWrite.set_raid_waves` entries.
     pub raid_wave_rules: Vec<SimRaidWaveRule>
     /// Active per-slot `WorldWrite.set_game_rule_default` entries.
@@ -723,6 +727,8 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         structure_enabled_rules: Vec.new<SimStructureEnabledRule>(),
         structure_salt_rules: Vec.new<SimStructureSaltRule>(),
         structure_entry_disabled_rules: Vec.new<SimStructureEntryDisabledRule>(),
+        structure_exclusions: Vec.new<SimStructureExclusionRule>(),
+        structure_starts_locked_dims: Vec.new<i32>(),
         raid_wave_rules: Vec.new<SimRaidWaveRule>(),
         game_rule_defaults: Vec.new<SimGameRuleDefault>(),
     }
@@ -1356,6 +1362,16 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.structure_entry_disabled_rules.len() {
         if st.structure_entry_disabled_rules[i].owner_slot == slot {
             let _rm = st.structure_entry_disabled_rules.swap_remove(i) ?? SimStructureEntryDisabledRule { owner_slot: 0u32, structure_hash: 0u64 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.structure_exclusions.len() {
+        let r: SimStructureExclusionRule = st.structure_exclusions[i]
+        if r.owner_slot == slot {
+            let _rm = st.structure_exclusions.swap_remove(i) ?? r
             removed += 1u32
         } else {
             i += 1u64
@@ -8357,3 +8373,252 @@ pub fn sim_waypoint_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
     })
 }
 
+
+// ---------------------------------------------------------------------------
+// WorldWrite.set_structure_exclusions (#2160)
+// ---------------------------------------------------------------------------
+
+/// Maximum exclusion rectangles one mod slot may register for a single dimension.
+pub const STRUCTURE_EXCLUSIONS_MAX_PER_SLOT_DIM: u64 = 256u64
+/// Maximum total active exclusion rectangles across all mod slots and dimensions.
+pub const STRUCTURE_EXCLUSIONS_MAX_TOTAL: u64 = 4096u64
+/// Maximum absolute XZ block coordinate accepted in a `StructureExclusion` (`Level.MAX_LEVEL_SIZE`).
+pub const STRUCTURE_EXCLUSION_COORD_LIMIT: i32 = 30_000_000i32
+/// Encoded byte length of one `StructureExclusion` (`x0, z0, x1, z1: i32, structure_hash: u64`).
+pub const STRUCTURE_EXCLUSION_ENTRY_WIRE_BYTES: u64 = 24u64
+/// SDK vtable request header byte length for `OP_WW_SET_STRUCTURE_EXCLUSIONS` (`dim: i32, count: u32`).
+pub const STRUCTURE_EXCLUSIONS_REQ_HDR_WIRE_BYTES: u64 = 8u64
+/// Maximum SDK vtable request byte length for `OP_WW_SET_STRUCTURE_EXCLUSIONS` (`8 + 256 * 24`).
+pub const STRUCTURE_EXCLUSIONS_MAX_REQ_WIRE_BYTES: u64 = 6152u64
+
+/// Half-open XZ block rectangle `[x0..x1) x [z0..z1)` that vetoes newly generated structure starts
+/// whose inclusive `BoundingBox` intersects it (`WorldWrite.set_structure_exclusions`).
+@derive(Copy, Eq)
+pub struct StructureExclusion {
+    /// Inclusive minimum block X coordinate (`-30_000_000..=29_999_999`, must be `< x1`).
+    pub x0: i32
+    /// Inclusive minimum block Z coordinate (`-30_000_000..=29_999_999`, must be `< z1`).
+    pub z0: i32
+    /// Exclusive maximum block X coordinate (`-29_999_999..=30_000_000`, must be `> x0`).
+    pub x1: i32
+    /// Exclusive maximum block Z coordinate (`-29_999_999..=30_000_000`, must be `> z0`).
+    pub z1: i32
+    /// Target structure ID `xxh64("ns:path", 0)`, or `0` to exclude all structures.
+    pub structure_hash: u64
+}
+
+/// Recorded per-slot, per-dimension `WorldWrite.set_structure_exclusions` entry in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimStructureExclusionRule {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Target dimension ID (`0` Overworld, `-1` Nether, `1` End, or custom).
+    pub dim: i32
+    /// Validated half-open XZ exclusion rectangle.
+    pub area: StructureExclusion
+}
+
+/// Returns `true` when `a` is a valid, non-empty, in-bounds half-open XZ rectangle.
+@budget(max_heap_allocs: 0)
+pub fn structure_exclusion_is_valid(a: StructureExclusion) -> bool {
+    a.x0 < a.x1
+        && a.z0 < a.z1
+        && a.x0 >= -STRUCTURE_EXCLUSION_COORD_LIMIT
+        && a.x1 <= STRUCTURE_EXCLUSION_COORD_LIMIT
+        && a.z0 >= -STRUCTURE_EXCLUSION_COORD_LIMIT
+        && a.z1 <= STRUCTURE_EXCLUSION_COORD_LIMIT
+}
+
+/// Returns `true` when inclusive `[bb_min_x..=bb_max_x] x [bb_min_z..=bb_max_z]` intersects
+/// half-open `a` and matches `a.structure_hash` (`0` matches all structures).
+@budget(max_heap_allocs: 0)
+pub fn structure_exclusion_intersects(
+    a: StructureExclusion,
+    bb_min_x: i32,
+    bb_min_z: i32,
+    bb_max_x: i32,
+    bb_max_z: i32,
+    structure_hash: u64,
+) -> bool {
+    if bb_min_x > bb_max_x || bb_min_z > bb_max_z {
+        return false
+    }
+    bb_min_x < a.x1
+        && bb_max_x >= a.x0
+        && bb_min_z < a.z1
+        && bb_max_z >= a.z0
+        && (a.structure_hash == 0u64 || a.structure_hash == structure_hash)
+}
+
+/// Encodes `OP_WW_SET_STRUCTURE_EXCLUSIONS` (`dim: i32, count: u32, areas[count] * 24 B`) into `out`.
+/// Returns `false` when `areas` exceeds `STRUCTURE_EXCLUSIONS_MAX_PER_SLOT_DIM`, contains an invalid
+/// rectangle, or `out` is too small.
+@budget(max_heap_allocs: 0)
+pub fn encode_structure_exclusions_req(mut out: [u8], dim: i32, areas: [StructureExclusion]) -> bool {
+    if areas.len() > STRUCTURE_EXCLUSIONS_MAX_PER_SLOT_DIM {
+        return false
+    }
+    let need: u64 = STRUCTURE_EXCLUSIONS_REQ_HDR_WIRE_BYTES + areas.len() * STRUCTURE_EXCLUSION_ENTRY_WIRE_BYTES
+    if out.len() < need {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < areas.len() {
+        if !structure_exclusion_is_valid(areas[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    wire.put_i32_le(mut out, 0u64, dim)
+    wire.put_u32_le(mut out, 4u64, areas.len().to_u32())
+    i = 0u64
+    while i < areas.len() {
+        let a: StructureExclusion = areas[i]
+        let off: u64 = STRUCTURE_EXCLUSIONS_REQ_HDR_WIRE_BYTES + i * STRUCTURE_EXCLUSION_ENTRY_WIRE_BYTES
+        wire.put_i32_le(mut out, off, a.x0)
+        wire.put_i32_le(mut out, off + 4u64, a.z0)
+        wire.put_i32_le(mut out, off + 8u64, a.x1)
+        wire.put_i32_le(mut out, off + 12u64, a.z1)
+        wire.put_u64_le(mut out, off + 16u64, a.structure_hash)
+        i += 1u64
+    }
+    true
+}
+
+/// Decodes one `StructureExclusion` from `src[off..off + 24]`.
+@budget(max_heap_allocs: 0)
+pub fn decode_structure_exclusion_entry(src: [u8], off: u64) -> Option<StructureExclusion> {
+    if off > src.len() || src.len() - off < STRUCTURE_EXCLUSION_ENTRY_WIRE_BYTES {
+        return .None
+    }
+    .Some(StructureExclusion {
+        x0: wire.get_i32_le(src, off),
+        z0: wire.get_i32_le(src, off + 4u64),
+        x1: wire.get_i32_le(src, off + 8u64),
+        z1: wire.get_i32_le(src, off + 12u64),
+        structure_hash: wire.get_u64_le(src, off + 16u64),
+    })
+}
+
+/// Atomically replaces `owner_slot`'s complete structure-exclusion list for `dim` in `st`.
+pub fn sim_set_structure_exclusions_locked(
+    mut st: SimBlockPolicyState,
+    owner_slot: u32,
+    dim: i32,
+    areas: [StructureExclusion],
+) -> bool {
+    if owner_slot >= 1024u32 || areas.len() > STRUCTURE_EXCLUSIONS_MAX_PER_SLOT_DIM {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < areas.len() {
+        if !structure_exclusion_is_valid(areas[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    if st.structure_starts_locked_dims.contains(dim) {
+        return false
+    }
+    let prev_len: u64 = 0u64
+    i = 0u64
+    while i < st.structure_exclusions.len() {
+        let r: SimStructureExclusionRule = st.structure_exclusions[i]
+        if r.owner_slot == owner_slot && r.dim == dim {
+            prev_len += 1u64
+        }
+        i += 1u64
+    }
+    if st.structure_exclusions.len() - prev_len + areas.len() > STRUCTURE_EXCLUSIONS_MAX_TOTAL {
+        return false
+    }
+    i = 0u64
+    while i < st.structure_exclusions.len() {
+        let r: SimStructureExclusionRule = st.structure_exclusions[i]
+        if r.owner_slot == owner_slot && r.dim == dim {
+            let _rm = st.structure_exclusions.swap_remove(i) ?? r
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < areas.len() {
+        st.structure_exclusions.push(SimStructureExclusionRule {
+            owner_slot: owner_slot,
+            dim: dim,
+            area: areas[i],
+        })
+        i += 1u64
+    }
+    true
+}
+
+/// Returns `true` when any active simulated exclusion in `dim` intersects inclusive
+/// `[bb_min_x..=bb_max_x] x [bb_min_z..=bb_max_z]` for `structure_hash`.
+@budget(max_heap_allocs: 0)
+pub fn sim_structure_start_excluded_locked(
+    st: SimBlockPolicyState,
+    dim: i32,
+    bb_min_x: i32,
+    bb_min_z: i32,
+    bb_max_x: i32,
+    bb_max_z: i32,
+    structure_hash: u64,
+) -> bool {
+    let i: u64 = 0u64
+    while i < st.structure_exclusions.len() {
+        let r: SimStructureExclusionRule = st.structure_exclusions[i]
+        if r.dim == dim && structure_exclusion_intersects(r.area, bb_min_x, bb_min_z, bb_max_x, bb_max_z, structure_hash) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Queries `sim_structure_start_excluded_locked` against a shared `SimState`.
+pub fn sim_structure_start_excluded(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    bb_min_x: i32,
+    bb_min_z: i32,
+    bb_max_x: i32,
+    bb_max_z: i32,
+    structure_hash: u64,
+) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        sim_structure_start_excluded_locked(st.block_policy, dim, bb_min_x, bb_min_z, bb_max_x, bb_max_z, structure_hash)
+    })
+}
+
+/// Marks or unmarks `dim` as having begun `STRUCTURE_STARTS` in `SimHost` (for testing late rejection).
+pub fn sim_set_structure_starts_locked(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    locked: bool,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if locked {
+            if !st.block_policy.structure_starts_locked_dims.contains(dim) {
+                st.block_policy.structure_starts_locked_dims.push(dim)
+            }
+        } else {
+            let i: u64 = 0u64
+            while i < st.block_policy.structure_starts_locked_dims.len() {
+                if st.block_policy.structure_starts_locked_dims[i] == dim {
+                    let _rm = st.block_policy.structure_starts_locked_dims.swap_remove(i) ?? dim
+                } else {
+                    i += 1u64
+                }
+            }
+        }
+    })
+}
+
+/// Clears all simulated structure exclusions and per-dimension `STRUCTURE_STARTS` locks in `SimHost`.
+pub fn sim_reset_structure_exclusions(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.structure_exclusions.clear()
+        st.block_policy.structure_starts_locked_dims.clear()
+    })
+}

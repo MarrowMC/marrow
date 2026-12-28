@@ -95,6 +95,7 @@ public final class Mc264Hooks {
     public static final String BEACON_EFFECTS_CLIENT = "com/marrow/mc264/Mc264BeaconEffectsClient";
     public static final String TOOL_CHANGES = "com/marrow/mc264/Mc264ToolChanges";
     public static final String STAGED_CHUNK_GEN = "com/marrow/mc264/Mc264StagedChunkGen";
+    public static final String STRUCTURE_EXCLUSIONS = "com/marrow/mc264/Mc264StructureExclusions";
     public static final String WORLD_SPAWN = "com/marrow/mc264/Mc264WorldSpawn";
     public static final String WORLDGEN_REMOVALS = "com/marrow/mc264/Mc264WorldgenRemovals";
     public static final String PARTICLES = "com/marrow/mc264/Mc264Particles";
@@ -397,6 +398,8 @@ public final class Mc264Hooks {
         "net/minecraft/world/level/biome/BiomeSource";
     public static final String CLS_CHUNK_GENERATOR =
         "net/minecraft/world/level/chunk/ChunkGenerator";
+    public static final String CLS_STRUCTURE_SET =
+        "net/minecraft/world/level/levelgen/structure/StructureSet";
     public static final String CLS_CHUNK_STATUS_TASKS =
         "net/minecraft/world/level/chunk/status/ChunkStatusTasks";
     public static final String CLS_PLAYER_SPAWN_FINDER =
@@ -2088,7 +2091,21 @@ public final class Mc264Hooks {
                     "memoize",
                     "(Lcom/google/common/base/Supplier;)Lcom/google/common/base/Supplier;"),
                 BIOME_REGIONS, "wrapFeaturesPerStep",
-                "(Lcom/google/common/base/Supplier;)Lcom/google/common/base/Supplier;")
+                "(Lcom/google/common/base/Supplier;)Lcom/google/common/base/Supplier;"),
+            Hook.head(
+                "createStructures",
+                "(Lnet/minecraft/core/HolderGetter$Provider;Lnet/minecraft/world/level/chunk/ChunkGeneratorStructureState;Lnet/minecraft/world/level/StructureManager;Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;Lnet/minecraft/resources/ResourceKey;)Ljava/util/concurrent/CompletableFuture;",
+                STRUCTURE_EXCLUSIONS, "onCreateStructures",
+                "(Lnet/minecraft/resources/ResourceKey;)V",
+                Arg.aload(6))
+        )),
+        Map.entry(CLS_STRUCTURE_SET, List.of(
+            Hook.tailFilterReturn(
+                "tryGenerateStructure",
+                "(Lnet/minecraft/core/Holder;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/core/HolderGetter$Provider;Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;JLnet/minecraft/world/level/ChunkPos;Lnet/minecraft/world/level/LevelHeightAccessor;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/world/level/biome/Climate$Sampler;)Lnet/minecraft/world/level/levelgen/structure/StructureStart;",
+                STRUCTURE_EXCLUSIONS, "filterGeneratedStart",
+                "(Lnet/minecraft/world/level/levelgen/structure/StructureStart;Lnet/minecraft/core/Holder;Lnet/minecraft/resources/ResourceKey;)Lnet/minecraft/world/level/levelgen/structure/StructureStart;",
+                Arg.aload(0), Arg.aload(9))
         )),
         Map.entry(CLS_CHUNK_STATUS_TASKS, List.of(
             Hook.redirectInvoke(
