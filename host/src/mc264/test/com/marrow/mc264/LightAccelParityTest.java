@@ -161,6 +161,42 @@ public final class LightAccelParityTest {
             PerfAccelConfig.resetFromSystemProperties();
             PerfAccelConfig.applyProperties(offProfile);
             check(!LightAccelState.isActive(), "vessel.profile=off bypasses LightAccelState");
+
+            // Vessel #30: exact-parity LightAccel stays enabled in safe/balanced/max/low_memory,
+            // bypasses on vessel.light_accel=false or light_accel.enabled=false (canonical wins),
+            // and honors explicit -Dmarrow.accel.light=false opt-out.
+            for (String prof : new String[] { "safe", "safe_mode", "balanced", "max", "max_fps", "low_memory", "full" }) {
+                PerfAccelConfig.resetFromSystemProperties();
+                PerfAccelConfig.applyConfig("vessel.profile", prof);
+                check(!PerfAccelConfig.isVesselLightAccelDisabled(), "profile " + prof + " allows LightAccel");
+                check(LightAccelState.isActive(), "profile " + prof + " keeps LightAccel active");
+            }
+            PerfAccelConfig.resetFromSystemProperties();
+            PerfAccelConfig.applyConfig("light_accel.enabled", "false");
+            check(!LightAccelState.isActive(), "light_accel.enabled=false bypasses LightAccelState");
+            PerfAccelConfig.applyConfig("vessel.light_accel", "true");
+            check(LightAccelState.isActive(), "canonical vessel.light_accel=true overrides light_accel.enabled=false");
+            PerfAccelConfig.applyConfig("vessel.light_accel", "false");
+            check(!LightAccelState.isActive(), "vessel.light_accel=false bypasses LightAccelState");
+
+            PerfAccelConfig.resetFromSystemProperties();
+            LightAccelState.syncFromVessel(true);
+            check(LightAccelState.lightAccel == !LightAccelState.EXPLICIT_OFF, "syncFromVessel(true) enables unless EXPLICIT_OFF");
+            LightAccelState.syncFromVessel(false);
+            check(LightAccelState.lightAccel == LightAccelState.FORCE, "syncFromVessel(false) restores FORCE");
+
+            check(PerfAccelConfig.isExplicitlyFalse("false")
+                && PerfAccelConfig.isExplicitlyFalse(" FALSE ")
+                && PerfAccelConfig.isExplicitlyFalse("0")
+                && PerfAccelConfig.isExplicitlyFalse("off")
+                && !PerfAccelConfig.isExplicitlyFalse(null)
+                && !PerfAccelConfig.isExplicitlyFalse("")
+                && !PerfAccelConfig.isExplicitlyFalse("true"), "isExplicitlyFalse contract");
+            check(!PerfAccelConfig.resolveHostAccelGate("false", true, true), "explicit false beats force and Vessel");
+            check(!PerfAccelConfig.resolveHostAccelGate(null, false, false), "bare Marrow defaults off");
+            check(PerfAccelConfig.resolveHostAccelGate(null, false, true), "local Vessel auto-enables");
+            check(PerfAccelConfig.resolveHostAccelGate("true", false, false), "explicit true enables on bare Marrow");
+            check(PerfAccelConfig.resolveHostAccelGate(null, true, false), "force enables on bare Marrow");
         } finally {
             PerfAccelConfig.resetFromSystemProperties();
             LightAccelState.lightAccel = origLightAccel;

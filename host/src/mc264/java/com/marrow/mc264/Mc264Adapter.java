@@ -912,6 +912,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private static final java.util.function.Predicate<BlockState> VANILLA_WORLDLY_CONTAINER_STATE =
         s -> isVanillaWorldlyContainerHolder(s.getBlock());
     private long lastSyncedAccelMask = Long.MIN_VALUE;
+    private volatile int lastSyncedHostAccelMask = -1;
     private long lastDispatchedMeshEpoch;
     private long lastDispatchedVisEpoch;
     // Scratch buffers below are only accessed inside chunkIngestQueue.drain (serialized by its drainLock).
@@ -1291,6 +1292,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         });
         runtime.setRedstoneWireResetHook(Mc264RedstoneWire::reset);
         runtime.installIntoBridge();
+        syncHostPerfAccel();
         active = this;
     }
 
@@ -1452,6 +1454,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     @Override
     public void uninstall() {
+        lastSyncedHostAccelMask = -1;
+        LightAccelState.syncFromVessel(false);
+        WorldgenAccelState.syncFromVessel(false);
         FeatureAccelRuntime.clearCaches();
         releaseModHolds(this.client, true);
         desiredModHoldMask = 0;
@@ -9376,7 +9381,23 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
     }
 
+    /**
+     * Syncs server-safe, non-ABI host accelerators ({@link LightAccelState},
+     * {@link WorldgenAccelState}) from locally installed Vessel {@code .clot}s and
+     * {@link com.marrow.hostcore.PerfAccelConfig}. Contains zero client-only references.
+     */
+    private void syncHostPerfAccel() {
+        int mask = runtime.effectiveHostAccelsMask();
+        if (mask == lastSyncedHostAccelMask) {
+            return;
+        }
+        lastSyncedHostAccelMask = mask;
+        LightAccelState.syncFromVessel((mask & com.marrow.hostcore.PerfAccelConfig.HOST_ACCEL_LIGHT) != 0);
+        WorldgenAccelState.syncFromVessel((mask & com.marrow.hostcore.PerfAccelConfig.HOST_ACCEL_WORLDGEN) != 0);
+    }
+
     private void syncPerfAccelHooks() {
+        syncHostPerfAccel();
         long mask = runtime.effectiveAccelHooksMask();
         if (mask == lastSyncedAccelMask) {
             return;
@@ -12612,6 +12633,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad == null) {
             return;
         }
+        // Sync before MinecraftServer.createLevels() constructs ServerLevel / DataLayerStorageMap.
+        ad.syncHostPerfAccel();
         ad.acts.stop(ad.server != null ? ad.server : srv);
         Mc264ChunkTickets.reset();
         Mc264ServerPolicy.reset();
@@ -15641,6 +15664,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad == null) {
             return;
         }
+        ad.syncHostPerfAccel();
         ad.server = srv;
         if (srv != null && !ad.serverMenuDataSlots.isEmpty()) {
             var pl = srv.getPlayerList();

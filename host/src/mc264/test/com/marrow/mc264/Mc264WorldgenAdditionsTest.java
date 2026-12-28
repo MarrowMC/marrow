@@ -2472,6 +2472,27 @@ public final class Mc264WorldgenAdditionsTest {
                 check(!WorldgenAccelState.isActive(), "bypassed when vessel.profile=off");
                 com.marrow.hostcore.PerfAccelConfig.resetFromSystemProperties();
                 check(WorldgenAccelState.isActive(), "active after reset");
+                for (String prof : new String[] { "safe", "safe_mode", "balanced", "max", "low_memory", "full" }) {
+                    PerfAccelConfig.resetFromSystemProperties();
+                    PerfAccelConfig.applyConfig("vessel.profile", prof);
+                    check(!PerfAccelConfig.isVesselWorldgenAccelDisabled() && WorldgenAccelState.isActive(),
+                        "profile " + prof + " keeps WorldgenAccel active");
+                }
+                PerfAccelConfig.resetFromSystemProperties();
+                PerfAccelConfig.applyConfig("worldgen_accel.enabled", "false");
+                check(!WorldgenAccelState.isActive(), "worldgen_accel.enabled=false bypasses WorldgenAccelState");
+                PerfAccelConfig.applyConfig("vessel.worldgen_accel", "true");
+                check(WorldgenAccelState.isActive(), "canonical vessel.worldgen_accel=true overrides alias");
+                PerfAccelConfig.applyConfig("vessel.worldgen_accel", "false");
+                check(!WorldgenAccelState.isActive(), "vessel.worldgen_accel=false bypasses WorldgenAccelState");
+                PerfAccelConfig.resetFromSystemProperties();
+                WorldgenAccelState.syncFromVessel(true);
+                check(WorldgenAccelState.worldgenAccel == !WorldgenAccelState.EXPLICIT_OFF,
+                    "syncFromVessel(true) enables unless EXPLICIT_OFF");
+                WorldgenAccelState.syncFromVessel(false);
+                check(WorldgenAccelState.worldgenAccel == WorldgenAccelState.FORCE,
+                    "syncFromVessel(false) restores FORCE");
+                WorldgenAccelState.worldgenAccel = true;
                 if (hasRuntimeDeps()) {
                     testClimate();
                 }

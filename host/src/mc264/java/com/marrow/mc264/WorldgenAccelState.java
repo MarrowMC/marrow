@@ -21,9 +21,13 @@ import java.util.concurrent.atomic.LongAdder;
  */
 public final class WorldgenAccelState {
 
+    /** Explicit JVM opt-out ({@code -Dmarrow.accel.worldgen=false}); overrides Vessel and {@code force}. */
+    public static final boolean EXPLICIT_OFF =
+        PerfAccelConfig.isExplicitlyFalse(System.getProperty("marrow.accel.worldgen"));
+
     /** Standalone opt-in override (default {@code false}). */
-    public static final boolean FORCE =
-        Boolean.getBoolean("marrow.accel.worldgen") || Boolean.getBoolean("marrow.accel.force");
+    public static final boolean FORCE = !EXPLICIT_OFF
+        && (Boolean.getBoolean("marrow.accel.worldgen") || Boolean.getBoolean("marrow.accel.force"));
 
     /** Prints {@link #statsSummary()} on JVM shutdown and enables counters when {@code true}. */
     public static final boolean STATS = Boolean.getBoolean("marrow.accel.stats");
@@ -71,9 +75,17 @@ public final class WorldgenAccelState {
 
     private WorldgenAccelState() {}
 
+    /**
+     * Updates {@link #worldgenAccel} from whether a locally installed Vessel pack requests worldgen
+     * acceleration, preserving {@link #FORCE} and honoring {@link #EXPLICIT_OFF}.
+     */
+    public static void syncFromVessel(boolean vesselRequested) {
+        worldgenAccel = !EXPLICIT_OFF && (FORCE || vesselRequested);
+    }
+
     /** Returns {@code true} when worldgen acceleration is enabled and not bypassed by Vessel config. */
     public static boolean isActive() {
-        return worldgenAccel && !PerfAccelConfig.isVesselMasterOrParityDisabled();
+        return worldgenAccel && !EXPLICIT_OFF && !PerfAccelConfig.isVesselWorldgenAccelDisabled();
     }
 
     /** Returns {@code true} when compact chunk biome snapshots are active. */

@@ -2507,6 +2507,8 @@ public final class HostCoreRuntime {
     private volatile int mountedClotCount;
     /** Cached union of {@link PerfAccelConfig#PERF_HOOKS_MASK} bits declared by non-Vessel mounted mods ({@code -1L} = dirty). */
     private volatile long cachedNonVesselPerfMask = -1L;
+    /** Cached union of {@link PerfAccelConfig#HOST_ACCELS_MASK} bits from locally installed, currently mounted Vessel {@code .clot}s ({@code -1} = dirty). */
+    private volatile int cachedLocalVesselHostAccels = -1;
     private volatile int discoveredClotCount;
     private volatile boolean appendModeDirty;
     private volatile Msh2ShapeReader shapeReader;
@@ -5574,6 +5576,7 @@ public final class HostCoreRuntime {
         mountedClotCount = 0;
         discoveredClotCount = 0;
         cachedNonVesselPerfMask = -1L;
+        cachedLocalVesselHostAccels = -1;
         requiredPackHash = 0L;
         nativeClotsWithoutMcnt = Collections.emptySet();
         clearContentDefs();
@@ -5711,6 +5714,7 @@ public final class HostCoreRuntime {
         discoveredClotCount = disc;
         mountedClotCount = mounted;
         cachedNonVesselPerfMask = -1L;
+        cachedLocalVesselHostAccels = -1;
         if (localBaselineClots == null) {
             int baseCount = backend.isBound() ? mounted : disc;
             Path[] baseSrc = backend.isBound() ? mountedClots : discoveredClots;
@@ -5760,6 +5764,7 @@ public final class HostCoreRuntime {
         mountedClotCount = 0;
         discoveredClotCount = 0;
         cachedNonVesselPerfMask = -1L;
+        cachedLocalVesselHostAccels = -1;
         requiredPackHash = 0L;
         nativeClotsWithoutMcnt = Collections.emptySet();
         clearContentDefs();
@@ -5835,6 +5840,7 @@ public final class HostCoreRuntime {
             mountedClotCount = backend.isBound() ? paths.size() : 0;
             discoveredClotCount = paths.size();
             cachedNonVesselPerfMask = -1L;
+        cachedLocalVesselHostAccels = -1;
 
             byte[] mergedMcnt;
             if (anyHasMcnt) {
@@ -5867,6 +5873,7 @@ public final class HostCoreRuntime {
             mountedClotCount = 0;
             discoveredClotCount = 0;
             cachedNonVesselPerfMask = -1L;
+        cachedLocalVesselHostAccels = -1;
             requiredPackHash = 0L;
             nativeClotsWithoutMcnt = Collections.emptySet();
             throw e;
@@ -6038,6 +6045,7 @@ public final class HostCoreRuntime {
         }
         mountedClotCount = count;
         cachedNonVesselPerfMask = -1L;
+        cachedLocalVesselHostAccels = -1;
     }
 
     /** Returns the recorded {@code .clot} path for {@code slot}, or {@code null} when unknown/unmounted. */
@@ -18302,6 +18310,48 @@ public final class HostCoreRuntime {
             }
         }
         cachedNonVesselPerfMask = out;
+        return out;
+    }
+
+    /**
+     * Returns the effective {@link PerfAccelConfig#HOST_ACCELS_MASK} bits enabled by currently
+     * mounted, <b>locally installed</b> ({@link #localBaselineClots()}) Vessel {@code .clot}s after
+     * applying {@code vessel.*} config overrides. Server-pushed packsync {@code .clot}s are never
+     * in {@code localBaselineClots} and cannot activate host-side accelerators.
+     */
+    public int effectiveHostAccelsMask() {
+        int local = cachedLocalVesselHostAccels;
+        if (local < 0) {
+            local = localVesselHostAccelsMask();
+        }
+        if (local == 0) {
+            return 0;
+        }
+        return local & ~PerfAccelConfig.disabledVesselHostAccelsMask();
+    }
+
+    private synchronized int localVesselHostAccelsMask() {
+        int cached = cachedLocalVesselHostAccels;
+        if (cached >= 0) {
+            return cached;
+        }
+        List<Path> baseline = localBaselineClots;
+        if (baseline == null || baseline.isEmpty()) {
+            cachedLocalVesselHostAccels = 0;
+            return 0;
+        }
+        Path[] src = backend.isBound() ? mountedClots : discoveredClots;
+        int out = 0;
+        for (int i = 0; i < MAX_CLOT_SLOTS; i++) {
+            Path p = src[i];
+            if (p != null && baseline.contains(p)) {
+                out |= PerfAccelConfig.scanVesselHostAccels(p);
+                if (out == PerfAccelConfig.HOST_ACCELS_MASK) {
+                    break;
+                }
+            }
+        }
+        cachedLocalVesselHostAccels = out;
         return out;
     }
 

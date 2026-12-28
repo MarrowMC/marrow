@@ -18,9 +18,13 @@ import java.util.concurrent.atomic.LongAdder;
  */
 public final class LightAccelState {
 
+    /** Explicit JVM opt-out ({@code -Dmarrow.accel.light=false}); overrides Vessel and {@code force}. */
+    public static final boolean EXPLICIT_OFF =
+        PerfAccelConfig.isExplicitlyFalse(System.getProperty("marrow.accel.light"));
+
     /** Standalone opt-in override (default {@code false}). */
-    public static final boolean FORCE =
-        Boolean.getBoolean("marrow.accel.light") || Boolean.getBoolean("marrow.accel.force");
+    public static final boolean FORCE = !EXPLICIT_OFF
+        && (Boolean.getBoolean("marrow.accel.light") || Boolean.getBoolean("marrow.accel.force"));
 
     /** Prints {@link #statsSummary()} on JVM shutdown and enables counters when {@code true}. */
     public static final boolean STATS = Boolean.getBoolean("marrow.accel.stats");
@@ -89,9 +93,17 @@ public final class LightAccelState {
         return out;
     }
 
+    /**
+     * Updates {@link #lightAccel} from whether a locally installed Vessel pack requests lighting
+     * acceleration, preserving {@link #FORCE} and honoring {@link #EXPLICIT_OFF}.
+     */
+    public static void syncFromVessel(boolean vesselRequested) {
+        lightAccel = !EXPLICIT_OFF && (FORCE || vesselRequested);
+    }
+
     /** Returns {@code true} when lighting acceleration is enabled and not bypassed by Vessel config. */
     public static boolean isActive() {
-        return lightAccel && !PerfAccelConfig.isVesselMasterOrParityDisabled();
+        return lightAccel && !EXPLICIT_OFF && !PerfAccelConfig.isVesselLightAccelDisabled();
     }
 
     /** Returns {@code true} when {@code ChunkSkyLightSources.findLowestSourceBelow} skipping is active. */

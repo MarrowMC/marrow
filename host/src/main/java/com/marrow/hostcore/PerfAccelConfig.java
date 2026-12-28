@@ -39,6 +39,23 @@ public final class PerfAccelConfig {
             | HostAbi.HOOK_HUD_CACHE
             | HostAbi.HOOK_STATE_DEDUP;
 
+    /**
+     * Host-only (non-ABI) accelerator bit for {@code 26.4.1} {@code LightAccel}. Does not consume
+     * a primary {@link HostAbi} hook bit; activated when a locally installed Vessel {@code .clot}
+     * contains {@code vessel} or {@code perf-sim}.
+     */
+    public static final int HOST_ACCEL_LIGHT = 1 << 0;
+
+    /**
+     * Host-only (non-ABI) accelerator bit for {@code 26.4.1} {@code WorldgenAccel}. Does not
+     * consume a primary {@link HostAbi} hook bit; activated when a locally installed Vessel
+     * {@code .clot} contains {@code vessel} or {@code c2me}.
+     */
+    public static final int HOST_ACCEL_WORLDGEN = 1 << 1;
+
+    /** Union of all host-only (non-ABI) Vessel-activated accelerator bits. */
+    public static final int HOST_ACCELS_MASK = HOST_ACCEL_LIGHT | HOST_ACCEL_WORLDGEN;
+
     private static final int CLOT_HEADER_BYTES = 64;
     private static final int CLOT_HEADER_AND_DIR_BYTES = 320;
     private static final int CLOT_MOD_ENTRY_BYTES = 32;
@@ -64,11 +81,16 @@ public final class PerfAccelConfig {
         "hudcache.enabled",
         "vessel.hud_cache",
         "vessel.hud_fbo_cache",
+        "vessel.light_accel",
+        "light_accel.enabled",
+        "vessel.worldgen_accel",
+        "worldgen_accel.enabled",
     };
 
     private static final ConcurrentHashMap<String, String> VALUES = new ConcurrentHashMap<>();
     private static volatile long disabledVesselMask;
     private static volatile boolean vesselMasterOrParityDisabled;
+    private static volatile int disabledVesselHostAccelsMask;
 
     static {
         resetFromSystemProperties();
@@ -89,9 +111,73 @@ public final class PerfAccelConfig {
         return vesselMasterOrParityDisabled;
     }
 
+    /**
+     * Returns the cached bitmask of {@link #HOST_ACCELS_MASK} bits disabled by Vessel config
+     * ({@code vessel.enabled=false}, {@code vessel.profile=off|vanilla_parity}, or per-module
+     * {@code vessel.light_accel}/{@code light_accel.enabled} and
+     * {@code vessel.worldgen_accel}/{@code worldgen_accel.enabled}).
+     */
+    public static int disabledVesselHostAccelsMask() {
+        return disabledVesselHostAccelsMask;
+    }
+
+    /** Returns {@code true} when Vessel config bypasses {@code LightAccel}. */
+    public static boolean isVesselLightAccelDisabled() {
+        return (disabledVesselHostAccelsMask & HOST_ACCEL_LIGHT) != 0;
+    }
+
+    /** Returns {@code true} when Vessel config bypasses {@code WorldgenAccel}. */
+    public static boolean isVesselWorldgenAccelDisabled() {
+        return (disabledVesselHostAccelsMask & HOST_ACCEL_WORLDGEN) != 0;
+    }
+
+    /**
+     * Returns {@code true} when {@code raw} explicitly parses as a false boolean scalar
+     * ({@code false}, {@code 0}, {@code off}, or {@code no}, case-insensitive and trimmed).
+     */
+    public static boolean isExplicitlyFalse(String raw) {
+        return Boolean.FALSE.equals(parseOptBool(raw));
+    }
+
+    /**
+     * Resolves a host-only accelerator's dynamic gate from its raw JVM property value, global
+     * {@code -Dmarrow.accel.force=true}, and whether a locally installed Vessel pack requests it.
+     * An explicit false property (e.g. {@code -Dmarrow.accel.light=false}) always wins.
+     */
+    public static boolean resolveHostAccelGate(String propValue, boolean forceAll, boolean vesselRequested) {
+        if (isExplicitlyFalse(propValue)) {
+            return false;
+        }
+        return Boolean.TRUE.equals(parseOptBool(propValue)) || forceAll || vesselRequested;
+    }
+
     private static void recompute() {
         disabledVesselMask = computeDisabledMask(VALUES);
         vesselMasterOrParityDisabled = computeMasterOrParityDisabled(VALUES);
+        disabledVesselHostAccelsMask = computeDisabledHostAccelsMask(VALUES);
+    }
+
+    /**
+     * Computes disabled {@link #HOST_ACCELS_MASK} bits from {@code cfg}. Exact-parity host
+     * accelerators stay enabled in {@code safe}/{@code safe_mode}, {@code balanced},
+     * {@code low_memory}, {@code full}, and {@code max}, and turn off in {@code off},
+     * {@code vanilla_parity}, {@code vessel.enabled=false}, or explicit per-module opt-out.
+     */
+    static int computeDisabledHostAccelsMask(java.util.Map<String, String> cfg) {
+        if (cfg == null || cfg.isEmpty()) {
+            return 0;
+        }
+        if (computeMasterOrParityDisabled(cfg)) {
+            return HOST_ACCELS_MASK;
+        }
+        int disabled = 0;
+        if (!firstBool(cfg, true, "vessel.light_accel", "light_accel.enabled")) {
+            disabled |= HOST_ACCEL_LIGHT;
+        }
+        if (!firstBool(cfg, true, "vessel.worldgen_accel", "worldgen_accel.enabled")) {
+            disabled |= HOST_ACCEL_WORLDGEN;
+        }
+        return disabled;
     }
 
     static boolean computeMasterOrParityDisabled(java.util.Map<String, String> cfg) {
@@ -248,6 +334,65 @@ public final class PerfAccelConfig {
         }
         long nonVessel = scanNonVesselPerfHooksProp(clotPropA) | scanNonVesselPerfHooksProp(clotPropB);
         return filterHooksMask(rawMask, disabled, nonVessel);
+    }
+
+    /**
+     * Returns the host-only {@link #HOST_ACCELS_MASK} bits activated by a locally installed
+     * Vessel module {@code modId}, or {@code 0} for unrelated mods.
+     */
+    public static int vesselOwnedHostAccels(String modId) {
+        if (modId == null) {
+            return 0;
+        }
+        return switch (modId) {
+            case "vessel" -> HOST_ACCEL_LIGHT | HOST_ACCEL_WORLDGEN;
+            case "perf-sim" -> HOST_ACCEL_LIGHT;
+            case "c2me" -> HOST_ACCEL_WORLDGEN;
+            default -> 0;
+        };
+    }
+
+    /**
+     * Scans {@code path}'s {@code SECT_MOD_TABLE} and returns the union of
+     * {@link #HOST_ACCELS_MASK} bits owned by Vessel modules present in that {@code .clot}.
+     * Callers must pass only locally installed (never server-pushed) {@code .clot} paths.
+     */
+    public static int scanVesselHostAccels(Path path) {
+        if (path == null || !Files.isRegularFile(path)) {
+            return 0;
+        }
+        try (FileChannel ch = FileChannel.open(path, StandardOpenOption.READ)) {
+            long fileSize = ch.size();
+            if (fileSize < CLOT_HEADER_AND_DIR_BYTES) {
+                return 0;
+            }
+            ByteBuffer hdr = ByteBuffer.allocate(CLOT_HEADER_AND_DIR_BYTES).order(ByteOrder.LITTLE_ENDIAN);
+            if (!readFully(ch, 0L, hdr)) {
+                return 0;
+            }
+            hdr.flip();
+            long limit = validateHeader(hdr, fileSize);
+            if (limit < 0L) {
+                return 0;
+            }
+            ByteBuffer mods = readModTable(ch, hdr, limit);
+            if (mods == null) {
+                return 0;
+            }
+            int out = 0;
+            int count = mods.remaining() / CLOT_MOD_ENTRY_BYTES;
+            for (int i = 0; i < count; i++) {
+                int base = i * CLOT_MOD_ENTRY_BYTES;
+                String modId = readModId(ch, hdr, limit, mods, base);
+                out |= vesselOwnedHostAccels(modId);
+                if (out == HOST_ACCELS_MASK) {
+                    break;
+                }
+            }
+            return out;
+        } catch (IOException | RuntimeException e) {
+            return 0;
+        }
     }
 
     /** Returns the Vessel perf-hook bits owned by {@code modId}, or {@code 0L} for non-Vessel mods. */
