@@ -9811,8 +9811,11 @@ pub shareable service WorldWrite {
     /// Skips entries with an unknown `id`, unknown `dim`, unknown or removed `anchor`, unknown flag
     /// bits, `COLLIDER_POSE_ANCHOR_TURN` without `COLLIDER_POSE_ANCHORED`, non-finite numbers,
     /// `scale <= 0.0` or `scale > 256.0`, or a non-unit quaternion. Returns the accepted count.
-    /// Known limits: projectiles and raycasts pass through, ladders are not climbable, footsteps
-    /// play no sound, squeezing deals no crush damage, and multi-player network testing is not yet
+    /// Climbable states (`BlockTags.CLIMBABLE`, open trapdoors above matching-facing ladders, and
+    /// dry player-climbable `MarrowBlock`s) are climbable and carry climbers while the volume's
+    /// local `+Y` stays within 45 degrees of world `+Y`. Known limits: projectiles and raycasts
+    /// pass through, footsteps play no sound, squeezing deals no crush damage, and multi-player
+    /// network testing is not yet
     /// done. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn block_collider_pose(poses: [BlockColliderPose]) -> u32
     /// Frees one server-side moving block volume owned by the calling mod slot, or all of them when
@@ -10745,8 +10748,11 @@ pub shareable service InputWrite {
     /// A scene with no new pose stays where it is; freeing the scene frees its collider too.
     /// Skips entries with an unknown `scene_id` or `anchor`, invalid flags, non-finite numbers,
     /// `scale <= 0.0` or `scale > 256.0`, or a non-unit quaternion, and returns the accepted count.
-    /// Known limits: projectiles and raycasts pass through, ladders are not climbable, footsteps
-    /// play no sound, squeezing deals no crush damage, and multi-player network testing is not yet
+    /// Climbable states (`BlockTags.CLIMBABLE`, open trapdoors above matching-facing ladders, and
+    /// dry player-climbable `MarrowBlock`s) are climbable and carry climbers while the volume's
+    /// local `+Y` stays within 45 degrees of world `+Y`. Known limits: projectiles and raycasts
+    /// pass through, footsteps play no sound, squeezing deals no crush damage, and multi-player
+    /// network testing is not yet
     /// done. Denied on `.Server` hooks, dedicated servers, and remote server-pushed mods. Client-only.
     fn block_scene_collide(poses: [BlockScenePose]) -> u32
     /// Inserts `text` at the caret of the active vanilla text editor (`ChatScreen`,

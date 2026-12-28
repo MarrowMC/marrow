@@ -2,6 +2,7 @@ package com.marrow.mc264;
 
 import com.marrow.hostcore.ClientVfxCodec;
 import com.marrow.hostcore.HostCallCodec;
+import com.marrow.hostcore.McntDefs;
 import com.marrow.hostcore.ServerPolicyCodec;
 import it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
@@ -20,11 +21,18 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.TagKey;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.LadderBlock;
+import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.Shapes;
@@ -372,7 +380,10 @@ public final class Mc264BlockCollider {
         double maxX = bb.maxX + 0.0625;
         double maxY = bb.maxY + 0.0625;
         double maxZ = bb.maxZ + 0.0625;
-        return !SERVER.intersectsAny(entity, fastDimId(level), minX, minY, minZ, maxX, maxY, maxZ);
+        if (SERVER.intersectsAny(entity, fastDimId(level), minX, minY, minZ, maxX, maxY, maxZ)) {
+            return false;
+        }
+        return !(entity instanceof LivingEntity le && isEntityOnClimbable(le));
     }
 
     // ---- Server sync-op handlers (ServerPolicyCodec 910..912) ----
@@ -666,11 +677,22 @@ public final class Mc264BlockCollider {
             return;
         }
         AABB bb = entity.getBoundingBox();
+        Level level = entity.level();
+        ClimbablePredicate climbPred = null;
+        if (entity instanceof LivingEntity le) {
+            Mc264Adapter ad = Mc264Adapter.active();
+            if (ad != null) {
+                boolean clientSide = level != null && level.isClientSide();
+                boolean isPlayer = le instanceof Player;
+                boolean fallFlying = le.isFallFlying();
+                climbPred = (sid, below) -> isStateClimbableLive(ad, sid, below, clientSide, isPlayer, fallFlying);
+            }
+        }
         CarryStep step = computeCarryAndPush(
-            world, entity, entity.level(), entity.getId(), tr,
+            world, entity, level, entity.getId(), tr,
             entity.getX(), entity.getY(), entity.getZ(),
             bb.minX, bb.minY, bb.minZ, bb.maxX, bb.maxY, bb.maxZ,
-            entity.getYRot());
+            entity.getYRot(), climbPred);
         if (step == null) {
             return;
         }
@@ -683,6 +705,8 @@ public final class Mc264BlockCollider {
         }
         if (step.ground) {
             entity.setOnGround(true);
+            entity.resetFallDistance();
+        } else if (step.carried) {
             entity.resetFallDistance();
         }
     }
@@ -704,6 +728,21 @@ public final class Mc264BlockCollider {
         double maxX, double maxY, double maxZ,
         float yawDeg
     ) {
+        return computeCarryAndPush(world, entity, level, entityId, tr, ex, ey, ez, minX, minY, minZ, maxX, maxY, maxZ, yawDeg, null);
+    }
+
+    static CarryStep computeCarryAndPush(
+        ColliderWorld world,
+        Entity entity,
+        Level level,
+        int entityId,
+        PoseTransition tr,
+        double ex, double ey, double ez,
+        double minX, double minY, double minZ,
+        double maxX, double maxY, double maxZ,
+        float yawDeg,
+        ClimbablePredicate climbPred
+    ) {
         if (tr == null || !tr.shouldCarry()) {
             return null;
         }
@@ -716,9 +755,11 @@ public final class Mc264BlockCollider {
         float dYaw = 0.0f;
         double[] applied = new double[3];
 
-        // 1. Carry if standing on the volume at oldPose (once per entity per tick across distinct volumes).
-        if (isStandingOn(geom, oldPose, minX, minY, minZ, maxX, maxY, maxZ)) {
-            double[] tmp = new double[3];
+        // 1. Carry if standing on or climbing the volume at oldPose (once per entity per tick across distinct volumes).
+        double[] tmp = new double[3];
+        boolean stood = isStandingOn(geom, oldPose, minX, minY, minZ, maxX, maxY, maxZ);
+        boolean climbed = !stood && climbPred != null && isClimbingOn(geom, oldPose, ex, ey, ez, climbPred, tmp);
+        if (stood || climbed) {
             oldPose.worldToLocal(ex, ey, ez, tmp);
             newPose.localToWorld(tmp[0], tmp[1], tmp[2], tmp);
             double dx = tmp[0] - ex;
@@ -748,7 +789,9 @@ public final class Mc264BlockCollider {
                 if (Float.isFinite(dyaw) && Math.abs(dyaw) > 1.0e-5f) {
                     dYaw = dyaw;
                 }
-                ground = true;
+                if (stood) {
+                    ground = true;
+                }
             }
         }
 
@@ -811,6 +854,120 @@ public final class Mc264BlockCollider {
         out3[2] = vz;
     }
 
+    /** Minimum dot product between a volume's local {@code +Y} and world {@code +Y} for climbing (45 deg). */
+    static final double CLIMBABLE_MIN_UP_DOT = 0.7071067811865476;
+
+    /** Tests whether a volume cell's {@code stateId} (with {@code belowStateId} at {@code y - 1}) is climbable. */
+    @FunctionalInterface
+    interface ClimbablePredicate {
+        boolean isClimbable(int stateId, int belowStateId);
+    }
+
+    private static boolean safeHasTag(BlockState st, TagKey<Block> tag) {
+        try {
+            return st.is(tag);
+        } catch (IllegalStateException unbound) {
+            // MappedRegistry$TagSet.unbound() throws before registry tags are bound.
+            return false;
+        }
+    }
+
+    static boolean isStateClimbableLive(
+        Mc264Adapter ad,
+        int stateId,
+        int belowStateId,
+        boolean clientSide,
+        boolean isPlayer,
+        boolean fallFlying
+    ) {
+        if (ad == null || stateId == 0 || stateId == -1) return false;
+        BlockState st = ad.resolveBlockStateQuiet(stateId);
+        if (st == null || st.isAir()) return false;
+        if (fallFlying && safeHasTag(st, BlockTags.CAN_GLIDE_THROUGH)) {
+            return false;
+        }
+        if (safeHasTag(st, BlockTags.CLIMBABLE)) {
+            return true;
+        }
+        Block blk = st.getBlock();
+        if (blk instanceof TrapDoorBlock
+            && Boolean.TRUE.equals(st.getValueOrElse(TrapDoorBlock.OPEN, Boolean.FALSE))
+            && belowStateId != 0 && belowStateId != -1) {
+            BlockState below = ad.resolveBlockStateQuiet(belowStateId);
+            if (below != null && below.getBlock() instanceof LadderBlock
+                && below.getValue(LadderBlock.FACING) == st.getValue(TrapDoorBlock.FACING)) {
+                return true;
+            }
+        }
+        if (isPlayer && blk instanceof MarrowBlock mb && mb.hasExtrasFlag(McntDefs.MBLX_CLIMBABLE_PLAYER_DRY)) {
+            if (Boolean.TRUE.equals(st.getValueOrElse(BlockStateProperties.WATERLOGGED, Boolean.FALSE))) {
+                return false;
+            }
+            return !Mc264BlockLifecycle.isBlockFlagDisabled(clientSide, mb.blockHash(), McntDefs.MBLX_CLIMBABLE_PLAYER_DRY);
+        }
+        return false;
+    }
+
+    /**
+     * Returns {@code true} when {@code entity}'s foot position lies inside a climbable cell of an
+     * active, tangible volume on its side whose local {@code +Y} is within 45 degrees of world
+     * {@code +Y}. Single {@code volatile} read when no volumes are active.
+     */
+    public static boolean isEntityOnClimbable(LivingEntity entity) {
+        if (!hasAnyVolumes || entity == null || entity.noPhysics || entity.isSpectator() || entity.isRemoved()) {
+            return false;
+        }
+        Level level = entity.level();
+        if (level == null) return false;
+        boolean client = level.isClientSide();
+        if (client) {
+            if (!hasClientVolumes || !isClientTarget(entity)) return false;
+        } else {
+            if (!hasServerVolumes) return false;
+        }
+        Mc264Adapter ad = Mc264Adapter.active();
+        if (ad == null) return false;
+        boolean isPlayer = entity instanceof Player;
+        boolean fallFlying = entity.isFallFlying();
+        ColliderWorld world = client ? CLIENT : SERVER;
+        return world.isOnClimbable(
+            entity, fastDimId(level), entity.getX(), entity.getY(), entity.getZ(),
+            (sid, below) -> isStateClimbableLive(ad, sid, below, client, isPlayer, fallFlying));
+    }
+
+    static boolean isClimbingOn(
+        VolumeGeometry geom,
+        Pose pose,
+        double ex, double ey, double ez,
+        ClimbablePredicate pred,
+        double[] tmp3
+    ) {
+        if (geom == null || (!geom.hasSolid && !geom.hasNonSolid) || pose == null || pose.intangible || pred == null) {
+            return false;
+        }
+        if (pose.r11 < CLIMBABLE_MIN_UP_DOT) {
+            return false;
+        }
+        pose.worldToLocal(ex, ey, ez, tmp3);
+        if (!Double.isFinite(tmp3[0]) || !Double.isFinite(tmp3[1]) || !Double.isFinite(tmp3[2])) {
+            return false;
+        }
+        double fx = Math.floor(tmp3[0]);
+        double fy = Math.floor(tmp3[1]);
+        double fz = Math.floor(tmp3[2]);
+        if (fx < Short.MIN_VALUE || fx > Short.MAX_VALUE
+            || fy < Short.MIN_VALUE || fy > Short.MAX_VALUE
+            || fz < Short.MIN_VALUE || fz > Short.MAX_VALUE) {
+            return false;
+        }
+        int bx = (int) fx;
+        int by = (int) fy;
+        int bz = (int) fz;
+        int sid = geom.stateAt(bx, by, bz);
+        if (sid == 0) return false;
+        int below = geom.stateAt(bx, by - 1, bz);
+        return pred.isClimbable(sid, below);
+    }
     static boolean isStandingOn(
         VolumeGeometry geom,
         Pose pose,
@@ -1150,12 +1307,12 @@ public final class Mc264BlockCollider {
 
         /** Computes the tight world-space AABB enclosing {@code geom}'s local solid bounds. */
         boolean computeWorldBounds(VolumeGeometry geom, double[] out6) {
-            double lcx = 0.5 * (geom.minX + geom.maxX) - pivX;
-            double lcy = 0.5 * (geom.minY + geom.maxY) - pivY;
-            double lcz = 0.5 * (geom.minZ + geom.maxZ) - pivZ;
-            double lhx = 0.5 * (geom.maxX - geom.minX) * scale;
-            double lhy = 0.5 * (geom.maxY - geom.minY) * scale;
-            double lhz = 0.5 * (geom.maxZ - geom.minZ) * scale;
+            double lcx = 0.5 * (geom.boundMinX + geom.boundMaxX) - pivX;
+            double lcy = 0.5 * (geom.boundMinY + geom.boundMaxY) - pivY;
+            double lcz = 0.5 * (geom.boundMinZ + geom.boundMaxZ) - pivZ;
+            double lhx = 0.5 * (geom.boundMaxX - geom.boundMinX) * scale;
+            double lhy = 0.5 * (geom.boundMaxY - geom.boundMinY) * scale;
+            double lhz = 0.5 * (geom.boundMaxZ - geom.boundMinZ) * scale;
             double wcx = posX + (r00 * lcx + r01 * lcy + r02 * lcz) * scale;
             double wcy = posY + (r10 * lcx + r11 * lcy + r12 * lcz) * scale;
             double wcz = posZ + (r20 * lcx + r21 * lcy + r22 * lcz) * scale;
@@ -1196,7 +1353,7 @@ public final class Mc264BlockCollider {
         }
 
         boolean shouldCarry() {
-            if (geom == null || !geom.hasSolid || oldPose == null || newPose == null) return false;
+            if (geom == null || (!geom.hasSolid && !geom.hasNonSolid) || oldPose == null || newPose == null) return false;
             if (oldPose.intangible || newPose.intangible || newPose.teleport) return false;
             if (oldPose.dim != newPose.dim || oldPose.sameTransform(newPose)) return false;
             if (oldBounds == null || newBounds == null) return false;
@@ -1225,29 +1382,39 @@ public final class Mc264BlockCollider {
 
     static final class VolumeGeometry {
         static final VolumeGeometry EMPTY = new VolumeGeometry(
-            new Long2IntOpenHashMap(0), new Int2ObjectOpenHashMap<>(0),
-            false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            new Long2IntOpenHashMap(0), null, new Int2ObjectOpenHashMap<>(0),
+            false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
         final Long2IntOpenHashMap solidBlocks;
+        /** Non-air blocks with empty collision shapes (e.g. vines), or {@code null} when absent. */
+        final Long2IntOpenHashMap nonSolidBlocks;
         final Int2ObjectOpenHashMap<double[]> shapes;
         final boolean hasSolid;
+        final boolean hasNonSolid;
         final int bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ;
         final double minX, minY, minZ, maxX, maxY, maxZ;
+        /** Broadphase local bounds covering both solid shapes and full unit cells of all retained blocks. */
+        final double boundMinX, boundMinY, boundMinZ, boundMaxX, boundMaxY, boundMaxZ;
         /** Maximum protrusion of any block-local shape below {@code 0} ({@code overNeg*}) or above {@code 1} ({@code overPos*}). */
         final double overNegX, overNegY, overNegZ, overPosX, overPosY, overPosZ;
 
         private VolumeGeometry(
             Long2IntOpenHashMap solidBlocks,
+            Long2IntOpenHashMap nonSolidBlocks,
             Int2ObjectOpenHashMap<double[]> shapes,
             boolean hasSolid,
             int bMinX, int bMinY, int bMinZ, int bMaxX, int bMaxY, int bMaxZ,
             double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
+            double boundMinX, double boundMinY, double boundMinZ,
+            double boundMaxX, double boundMaxY, double boundMaxZ,
             double overNegX, double overNegY, double overNegZ,
             double overPosX, double overPosY, double overPosZ
         ) {
             this.solidBlocks = solidBlocks;
+            this.nonSolidBlocks = nonSolidBlocks;
             this.shapes = shapes;
             this.hasSolid = hasSolid;
+            this.hasNonSolid = nonSolidBlocks != null && !nonSolidBlocks.isEmpty();
             this.bMinX = bMinX;
             this.bMinY = bMinY;
             this.bMinZ = bMinZ;
@@ -1260,6 +1427,12 @@ public final class Mc264BlockCollider {
             this.maxX = maxX;
             this.maxY = maxY;
             this.maxZ = maxZ;
+            this.boundMinX = boundMinX;
+            this.boundMinY = boundMinY;
+            this.boundMinZ = boundMinZ;
+            this.boundMaxX = boundMaxX;
+            this.boundMaxY = boundMaxY;
+            this.boundMaxZ = boundMaxZ;
             this.overNegX = overNegX;
             this.overNegY = overNegY;
             this.overNegZ = overNegZ;
@@ -1297,6 +1470,9 @@ public final class Mc264BlockCollider {
             double x0 = Double.POSITIVE_INFINITY, y0 = Double.POSITIVE_INFINITY, z0 = Double.POSITIVE_INFINITY;
             double x1 = Double.NEGATIVE_INFINITY, y1 = Double.NEGATIVE_INFINITY, z1 = Double.NEGATIVE_INFINITY;
             double onx = 0.0, ony = 0.0, onz = 0.0, opx = 0.0, opy = 0.0, opz = 0.0;
+            double ax0 = Double.POSITIVE_INFINITY, ay0 = Double.POSITIVE_INFINITY, az0 = Double.POSITIVE_INFINITY;
+            double ax1 = Double.NEGATIVE_INFINITY, ay1 = Double.NEGATIVE_INFINITY, az1 = Double.NEGATIVE_INFINITY;
+            Long2IntOpenHashMap nonSolid = null;
 
             ObjectIterator<Long2IntMap.Entry> it = rawBlocks.long2IntEntrySet().fastIterator();
             while (it.hasNext()) {
@@ -1309,12 +1485,25 @@ public final class Mc264BlockCollider {
                     if (boxes == null) boxes = EMPTY_BOXES;
                     shapes.put(sid, boxes);
                 }
-                if (boxes.length == 0) continue;
                 long key = e.getLongKey();
-                solid.put(key, sid);
                 int bx = unpackLocalX(key);
                 int by = unpackLocalY(key);
                 int bz = unpackLocalZ(key);
+                if (bx < ax0) ax0 = bx;
+                if (by < ay0) ay0 = by;
+                if (bz < az0) az0 = bz;
+                if (bx + 1.0 > ax1) ax1 = bx + 1.0;
+                if (by + 1.0 > ay1) ay1 = by + 1.0;
+                if (bz + 1.0 > az1) az1 = bz + 1.0;
+                if (boxes.length == 0) {
+                    if (nonSolid == null) {
+                        nonSolid = new Long2IntOpenHashMap(4);
+                        nonSolid.defaultReturnValue(0);
+                    }
+                    nonSolid.put(key, sid);
+                    continue;
+                }
+                solid.put(key, sid);
                 if (bx < bx0) bx0 = bx;
                 if (by < by0) by0 = by;
                 if (bz < bz0) bz0 = bz;
@@ -1343,10 +1532,35 @@ public final class Mc264BlockCollider {
                 }
                 any = true;
             }
-            if (!any) return EMPTY;
+            if (!any && nonSolid == null) return EMPTY;
+            if (any) {
+                if (x0 < ax0) ax0 = x0;
+                if (y0 < ay0) ay0 = y0;
+                if (z0 < az0) az0 = z0;
+                if (x1 > ax1) ax1 = x1;
+                if (y1 > ay1) ay1 = y1;
+                if (z1 > az1) az1 = z1;
+            } else {
+                bx0 = 0; by0 = 0; bz0 = 0; bx1 = 0; by1 = 0; bz1 = 0;
+                x0 = 0.0; y0 = 0.0; z0 = 0.0; x1 = 0.0; y1 = 0.0; z1 = 0.0;
+            }
             return new VolumeGeometry(
-                solid, shapes, true, bx0, by0, bz0, bx1, by1, bz1, x0, y0, z0, x1, y1, z1,
+                solid, nonSolid, shapes, any, bx0, by0, bz0, bx1, by1, bz1, x0, y0, z0, x1, y1, z1,
+                ax0, ay0, az0, ax1, ay1, az1,
                 onx, ony, onz, opx, opy, opz);
+        }
+
+        /** Returns the retained non-air {@code stateId} at local cell {@code (bx, by, bz)}, or {@code 0}. */
+        int stateAt(int bx, int by, int bz) {
+            if (bx < Short.MIN_VALUE || bx > Short.MAX_VALUE
+                || by < Short.MIN_VALUE || by > Short.MAX_VALUE
+                || bz < Short.MIN_VALUE || bz > Short.MAX_VALUE) {
+                return 0;
+            }
+            long k = packLocalPos(bx, by, bz);
+            int sid = hasSolid ? solidBlocks.get(k) : 0;
+            if (sid != 0 || !hasNonSolid) return sid;
+            return nonSolidBlocks.get(k);
         }
 
         private static int clampFloor(double v, int lo, int hi) {
@@ -2182,7 +2396,7 @@ public final class Mc264BlockCollider {
 
         private void reindexLocked(Volume v) {
             Pose p = v.pose;
-            if (p == null || p.intangible || !v.geom.hasSolid || !p.computeWorldBounds(v.geom, v.worldBounds)) {
+            if (p == null || p.intangible || (!v.geom.hasSolid && !v.geom.hasNonSolid) || !p.computeWorldBounds(v.geom, v.worldBounds)) {
                 unindexLocked(v);
                 return;
             }
@@ -2285,6 +2499,29 @@ public final class Mc264BlockCollider {
             return wb[3] >= qx0 && wb[0] <= qx1
                 && wb[4] >= qy0 && wb[1] <= qy1
                 && wb[5] >= qz0 && wb[2] <= qz1;
+        }
+
+        boolean isOnClimbable(Entity entity, int dim, double ex, double ey, double ez, ClimbablePredicate pred) {
+            if (pred == null) return false;
+            MoveScratch s = MOVE_SCRATCH.get();
+            synchronized (lock) {
+                if (indexedCount == 0) return false;
+                queryLocked(dim, ex - EPS, ey - EPS, ez - EPS, ex + EPS, ey + EPS, ez + EPS, s.hits);
+                boolean hit = false;
+                for (int i = 0; i < s.hits.size(); i++) {
+                    Volume v = s.hits.get(i);
+                    Pose p = v.pose;
+                    if (p == null || p.intangible || p.r11 < CLIMBABLE_MIN_UP_DOT || p.isIgnoredEntity(entity)) {
+                        continue;
+                    }
+                    if (isClimbingOn(v.geom, p, ex, ey, ez, pred, s.tmp)) {
+                        hit = true;
+                        break;
+                    }
+                }
+                s.hits.clear();
+                return hit;
+            }
         }
 
         boolean intersectsAny(

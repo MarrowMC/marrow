@@ -32,6 +32,7 @@ public final class Mc264BlockSceneTest {
             testWorldBlockAndUiQueueValidation();
             testMovingBlockColliders();
             testBlockColliderRegressions2188To2193();
+            testBlockColliderClimbable2197();
         } finally {
             Mc264BlockScene.reset();
         }
@@ -1282,6 +1283,90 @@ public final class Mc264BlockSceneTest {
             } finally {
                 w.reset();
             }
+        }
+    }
+
+    private static void testBlockColliderClimbable2197() {
+        // state 1 = solid backing cube, 2 = thin 3/16 ladder, 3 = non-solid vine, 4 = open trapdoor above ladder
+        Mc264BlockCollider.ShapeResolver shapes = sid -> switch (sid) {
+            case 1 -> Mc264BlockCollider.FULL_BLOCK_BOXES;
+            case 2 -> new double[] { 0.0, 0.0, 0.0, 1.0, 1.0, 3.0 / 16.0 };
+            case 4 -> new double[] { 0.0, 0.0, 0.0, 1.0, 1.0, 3.0 / 16.0 };
+            default -> Mc264BlockCollider.EMPTY_BOXES;
+        };
+        Mc264BlockCollider.ClimbablePredicate climb = (sid, below) ->
+            sid == 2 || sid == 3 || (sid == 4 && below == 2);
+
+        Mc264BlockCollider.ColliderWorld w = new Mc264BlockCollider.ColliderWorld(false);
+        try {
+            // 1. Thin ladder column (y=0..2) + open trapdoor at y=3 beside backing cubes (z=-1).
+            Mc264BlockCollider.VolumeGeometry ladderGeom = Mc264BlockCollider.VolumeGeometry.buildFromArrays(
+                5,
+                new short[] { 0, 0, 0, 0, 0 },
+                new short[] { 0, 1, 2, 3, 0 },
+                new short[] { 0, 0, 0, 0, -1 },
+                new int[] { 2, 2, 2, 4, 1 },
+                shapes);
+            w.syncFromScene(0, 1, 1, ladderGeom, 5);
+            Mc264BlockCollider.Pose p0 = Mc264BlockCollider.Pose.create(0, 0, 10, 64, 10, 0, 0, 0, 0, 0, 0, 1, 1.0, null);
+            w.applyPose(0, 1, p0);
+
+            // Entity at cell center z=10.5 (outside the 3/16 collision box [10, 10.1875]) is climbable!
+            check(w.isOnClimbable(null, 0, 10.5, 64.5, 10.5, climb), "i2197: ladder cell center climbable");
+            check(w.isOnClimbable(null, 0, 10.5, 67.2, 10.5, climb), "i2197: open trapdoor above ladder climbable");
+            check(!w.isOnClimbable(null, 0, 10.5, 68.2, 10.5, climb), "i2197: above trapdoor not climbable");
+            check(!w.isOnClimbable(null, 0, 10.5, 64.5, 11.2, climb), "i2197: outside ladder cell not climbable");
+            check(!w.isOnClimbable(null, -1, 10.5, 64.5, 10.5, climb), "i2197: wrong dim not climbable");
+
+            // 2. Non-solid vine-only volume is indexed and climbable, yet does not block solid collision.
+            Mc264BlockCollider.VolumeGeometry vineGeom = Mc264BlockCollider.VolumeGeometry.buildFromArrays(
+                1, new short[] { 0 }, new short[] { 0 }, new short[] { 0 }, new int[] { 3 }, shapes);
+            check(!vineGeom.hasSolid && vineGeom.hasNonSolid, "i2197: vine is non-solid");
+            w.syncFromScene(0, 2, 1, vineGeom, 1);
+            w.applyPose(0, 2, Mc264BlockCollider.Pose.create(0, 0, 30, 64, 30, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            check(w.isOnClimbable(null, 0, 30.5, 64.5, 30.5, climb), "i2197: non-solid vine climbable");
+            check(!w.intersectsAny(null, 0, 30.2, 64.2, 30.2, 30.8, 64.8, 30.8), "i2197: vine stays non-solid");
+
+            // 3. Tilt guard: yaw 90 and pitch 30 climbable; pitch 60, 90 (sideways), 180 (upside-down) rejected.
+            double[] wp = new double[3];
+            for (double deg : new double[] { 0.0, 30.0, 60.0, 90.0, 180.0 }) {
+                double half = Math.toRadians(deg) * 0.5;
+                Mc264BlockCollider.Pose tp = Mc264BlockCollider.Pose.create(
+                    0, 0, 10, 64, 10, 0, 0, 0, Math.sin(half), 0, 0, Math.cos(half), 1.0, null);
+                w.applyPose(0, 1, tp);
+                tp.localToWorld(0.5, 1.5, 0.5, wp);
+                boolean expect = deg <= 45.0;
+                check(w.isOnClimbable(null, 0, wp[0], wp[1], wp[2], climb) == expect,
+                    "i2197: pitch " + deg + " expect=" + expect);
+            }
+            // Yaw-only 90 deg and scale 2.0 stay climbable.
+            double hy = Math.toRadians(90.0) * 0.5;
+            Mc264BlockCollider.Pose yp = Mc264BlockCollider.Pose.create(
+                0, 0, 10, 64, 10, 0, 0, 0, 0, Math.sin(hy), 0, Math.cos(hy), 2.0, null);
+            w.applyPose(0, 1, yp);
+            yp.localToWorld(0.5, 1.5, 0.8, wp);
+            check(w.isOnClimbable(null, 0, wp[0], wp[1], wp[2], climb), "i2197: yaw 90 + scale 2 climbable");
+
+            // 4. Translating ladder carries a hanging climber without setting onGround=true.
+            w.applyPose(0, 1, p0);
+            w.beginTick();
+            Mc264BlockCollider.Pose p1 = Mc264BlockCollider.Pose.create(0, 0, 10.25, 64.1, 10.0, 0, 0, 0, 0, 0, 0, 1, 1.0, null);
+            Mc264BlockCollider.PoseTransition tr = w.applyPose(0, 1, p1);
+            // Hanging at y=65.5, z=10.6 (bb.z=[10.3,10.9], not standing on any solid top).
+            Mc264BlockCollider.CarryStep cs = Mc264BlockCollider.computeCarryAndPush(
+                w, null, null, 9, tr, 10.5, 65.5, 10.6, 10.2, 65.5, 10.3, 10.8, 67.3, 10.9, 0.0f, climb);
+            check(cs != null && cs.carried() && !cs.ground(), "i2197: climber carried without ground=true");
+            checkNear(10.75f, (float) cs.x(), 1e-5f, "i2197: climber carried X");
+            checkNear(65.6f, (float) cs.y(), 1e-5f, "i2197: climber carried Y");
+
+            // 5. INTANGIBLE and freeVolume disable climbing.
+            w.applyPose(0, 1, Mc264BlockCollider.Pose.create(
+                0, com.marrow.hostcore.ServerPolicyCodec.COLLIDER_POSE_INTANGIBLE, 10.25, 64.1, 10, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            check(!w.isOnClimbable(null, 0, 10.75, 65.6, 10.6, climb), "i2197: intangible not climbable");
+            w.freeVolume(Mc264BlockCollider.volumeKey(0, 2));
+            check(!w.isOnClimbable(null, 0, 30.5, 64.5, 30.5, climb), "i2197: freed vine not climbable");
+        } finally {
+            w.reset();
         }
     }
 }

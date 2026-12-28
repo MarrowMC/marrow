@@ -1446,9 +1446,16 @@ public final class Mc264BlockLifecycle {
 
     /** {@code tailFilterReturn} on {@code LivingEntity.onClimbable()}. */
     public static boolean filterOnClimbable(boolean orig, LivingEntity self) {
-        if (orig || climbableCount == 0 || !(self instanceof Player p) || p.isSpectator()) {
+        if (orig || self == null || self.isSpectator()) {
             return orig;
         }
+        if (climbableCount > 0 && self instanceof Player p && isMarrowBlockClimbable(p)) {
+            return true;
+        }
+        return Mc264BlockCollider.hasAnyVolumes() && Mc264BlockCollider.isEntityOnClimbable(self);
+    }
+
+    private static boolean isMarrowBlockClimbable(Player p) {
         BlockState state = p.getInBlockState();
         if (state == null || !(state.getBlock() instanceof MarrowBlock mb)) {
             return false;
