@@ -626,7 +626,15 @@ public final class MarrowBlockBases {
                 }
                 yield new MarrowStairBlock(defId, stairBaseState, props, runtime);
             }
-            case McntDefs.BLOCK_BASE_SLAB -> new MarrowSlabBlock(defId, props, runtime);
+            case McntDefs.BLOCK_BASE_SLAB -> switch (bd.stateBits()) {
+                case 0 -> new MarrowSlabBlock(defId, props, runtime);
+                case McntDefs.STATE_AXIS -> new MarrowAxisSlabBlock(
+                    defId, (bd.flags() & McntDefs.BLK_AXIS_FROM_LOOK) != 0, props, runtime);
+                case McntDefs.STATE_FACING -> new MarrowFacingSlabBlock(defId, props, runtime);
+                default -> throw new IllegalArgumentException(
+                    "Slab block '" + bd.id() + "' has unsupported stateBits 0x"
+                        + Integer.toHexString(bd.stateBits()));
+            };
             case McntDefs.BLOCK_BASE_WALL -> new MarrowWallBlock(defId, props, runtime, bd.base().fenceShape());
             case McntDefs.BLOCK_BASE_FENCE -> new MarrowFenceBlock(defId, props, runtime, bd.base().fenceShape());
             case McntDefs.BLOCK_BASE_FENCE_GATE ->
@@ -1709,7 +1717,7 @@ public final class MarrowBlockBases {
         }
     }
 
-    static final class MarrowSlabBlock extends SlabBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
+    static class MarrowSlabBlock extends SlabBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
@@ -1762,6 +1770,62 @@ public final class MarrowBlockBases {
         @Override protected boolean propagatesSkylightDown(BlockState s) {
             int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
             return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
+    }
+
+    static final class MarrowAxisSlabBlock extends MarrowSlabBlock {
+        private final boolean axisFromLook;
+        MarrowAxisSlabBlock(int defId, boolean axisFromLook, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
+            super(defId, props, runtime);
+            this.axisFromLook = axisFromLook;
+            registerDefaultState(this.defaultBlockState().setValue(BlockStateProperties.AXIS, Direction.Axis.Y));
+        }
+        @Override protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
+            super.createBlockStateDefinition(builder);
+            builder.add(BlockStateProperties.AXIS);
+        }
+        @Override public BlockState getStateForPlacement(BlockPlaceContext ctx) {
+            BlockState existing = ctx.getLevel().getBlockState(ctx.getClickedPos());
+            if (existing.is(this)) {
+                return existing.setValue(TYPE, net.minecraft.world.level.block.state.properties.SlabType.DOUBLE)
+                    .setValue(WATERLOGGED, Boolean.FALSE);
+            }
+            BlockState placed = super.getStateForPlacement(ctx);
+            if (placed == null) return null;
+            Direction along = axisFromLook ? ctx.getNearestLookingDirection() : ctx.getClickedFace();
+            return placed.setValue(BlockStateProperties.AXIS, along.getAxis());
+        }
+        @Override protected BlockState rotate(BlockState s, net.minecraft.world.level.block.Rotation rotation) {
+            return RotatedPillarBlock.rotatePillar(s, rotation);
+        }
+    }
+
+    static final class MarrowFacingSlabBlock extends MarrowSlabBlock {
+        MarrowFacingSlabBlock(int defId, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
+            super(defId, props, runtime);
+            registerDefaultState(this.defaultBlockState().setValue(BlockStateProperties.HORIZONTAL_FACING, Direction.NORTH));
+        }
+        @Override protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
+            super.createBlockStateDefinition(builder);
+            builder.add(BlockStateProperties.HORIZONTAL_FACING);
+        }
+        @Override public BlockState getStateForPlacement(BlockPlaceContext ctx) {
+            BlockState existing = ctx.getLevel().getBlockState(ctx.getClickedPos());
+            if (existing.is(this)) {
+                return existing.setValue(TYPE, net.minecraft.world.level.block.state.properties.SlabType.DOUBLE)
+                    .setValue(WATERLOGGED, Boolean.FALSE);
+            }
+            BlockState placed = super.getStateForPlacement(ctx);
+            if (placed == null) return null;
+            return placed.setValue(BlockStateProperties.HORIZONTAL_FACING, ctx.getHorizontalDirection().getOpposite());
+        }
+        @Override protected BlockState rotate(BlockState s, net.minecraft.world.level.block.Rotation rotation) {
+            return s.setValue(BlockStateProperties.HORIZONTAL_FACING,
+                rotation.rotate(s.getValue(BlockStateProperties.HORIZONTAL_FACING)));
+        }
+        @Override protected BlockState mirror(BlockState s, net.minecraft.world.level.block.Mirror mirror) {
+            return s.setValue(BlockStateProperties.HORIZONTAL_FACING,
+                mirror.mirror(s.getValue(BlockStateProperties.HORIZONTAL_FACING)));
         }
     }
 

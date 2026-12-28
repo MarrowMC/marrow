@@ -849,6 +849,12 @@ public final class Mc264RegistrySwap {
             if (bd.base().kind() == McntDefs.BLOCK_BASE_WALL_TORCH) {
                 return bd.base().isWaterloggableTorch() ? 8L : 4L;
             }
+            if (bd.base().kind() == McntDefs.BLOCK_BASE_SLAB) {
+                long base = Blocks.STONE_SLAB.getStateDefinition().getPossibleStates().size();
+                if (bd.stateBits() == McntDefs.STATE_AXIS) return base * 3L;
+                if (bd.stateBits() == McntDefs.STATE_FACING) return base * 4L;
+                return base;
+            }
             Block exemplar = switch (bd.base().kind()) {
                 case McntDefs.BLOCK_BASE_STAIRS -> Blocks.STONE_STAIRS;
                 case McntDefs.BLOCK_BASE_SLAB -> Blocks.STONE_SLAB;

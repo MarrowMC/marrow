@@ -1156,6 +1156,8 @@ test "check_assets_warns_on_block_states_the_block_does_not_have" {
         b.add_state_prop("bs", "lamp/level", "", content.StatePropSpec { kind: content.PROP_INT, bit_width: 2u8, value_count: 3u16, min_val: 1i16, ..sp })
         b.add_block_with_state_props("bs", "lamp", bd, [content.id_hash("bs", "lamp/mode"), content.id_hash("bs", "lamp/level")])
         b.add_block_with_base("bs", "slab", content.BlockDef { state_bits: 0u16, ..bd }, .Slab)
+        b.add_block_with_base("bs", "log_slab", content.BlockDef { state_bits: content.STATE_AXIS, ..bd }, .Slab)
+        b.add_block_with_base("bs", "glazed_slab", content.BlockDef { state_bits: content.STATE_FACING, ..bd }, .Slab)
         b.add_block_with_base("bs", "fence", content.BlockDef { state_bits: 0u16, ..bd }, .Fence)
         b.add_block("bs", "oil_block", bd)
         b.add_fluid("bs", "oil", content.FluidDef {
@@ -1178,6 +1180,8 @@ test "check_assets_warns_on_block_states_the_block_does_not_have" {
         // Everything the blocks really have: no warning.
         assert fs_write_text(pjoin(states, "lamp.json"), "{\"variants\":{\"facing=north,lit=true,mode=idle\":${m},\"facing=east,level=3\":${m},\"\":${m}}}")
         assert fs_write_text(pjoin(states, "slab.json"), "{\"variants\":{\"type=double,waterlogged=true\":${m}}}")
+        assert fs_write_text(pjoin(states, "log_slab.json"), "{\"variants\":{\"axis=x,type=bottom\":${m},\"axis=y,type=double\":${m},\"axis=z,type=top\":${m}}}")
+        assert fs_write_text(pjoin(states, "glazed_slab.json"), "{\"variants\":{\"facing=north,type=bottom\":${m},\"facing=west,type=top\":${m}}}")
         assert fs_write_text(pjoin(states, "fence.json"), "{\"multipart\":[{\"apply\":${m}},{\"when\":{\"OR\":[{\"north\":\"true\"},{\"east\":\"true|false\"}]},\"apply\":${m}}]}")
         let drop_head: str = "{\"pools\":[{\"rolls\":1,\"entries\":[{\"type\":\"minecraft:item\",\"name\":\"minecraft:stick\",\"conditions\":["
         let drop_tail: str = "]}]}]}"
@@ -1200,6 +1204,14 @@ test "check_assets_warns_on_block_states_the_block_does_not_have" {
         assert car_test_has_item(bad, false, "unknown_block_state", "bs:slab[half]")
         assert car_test_has_item(bad, false, "unknown_block_state", "bs:slab[type=both]")
         assert car_test_count_rule(bad, "unknown_block_state") == 9u64
+        assert fs_write_text(pjoin(states, "log_slab.json"), "{\"variants\":{\"facing=north,type=bottom\":${m}}}")
+        assert fs_write_text(pjoin(states, "glazed_slab.json"), "{\"variants\":{\"facing=up,type=bottom\":${m},\"axis=x,type=top\":${m}}}")
+        assert fs_write_text(pjoin(states, "slab.json"), "{\"variants\":{\"axis=x,type=bottom\":${m}}}")
+        let bad_slab: AssetRefReport = car_test_run(mdir)
+        assert car_test_has_item(bad_slab, false, "unknown_block_state", "bs:log_slab[facing]")
+        assert car_test_has_item(bad_slab, false, "unknown_block_state", "bs:glazed_slab[facing=up]")
+        assert car_test_has_item(bad_slab, false, "unknown_block_state", "bs:glazed_slab[axis]")
+        assert car_test_has_item(bad_slab, false, "unknown_block_state", "bs:slab[axis]")
         assert bad.error_count == good.error_count
 
         // Whole states in the source: `$name` values, components, commands, comments, and tests are left alone.

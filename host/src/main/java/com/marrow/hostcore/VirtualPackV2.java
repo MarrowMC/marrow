@@ -15770,6 +15770,11 @@ public final class VirtualPackV2 {
                     out.put("waterlogged", PROP_BOOL);
                     break;
                 case McntDefs.BLOCK_BASE_SLAB:
+                    if (bd.stateBits() == McntDefs.STATE_AXIS) {
+                        out.put("axis", PROP_AXIS);
+                    } else if (bd.stateBits() == McntDefs.STATE_FACING) {
+                        out.put("facing", PROP_FACING_4);
+                    }
                     out.put("type", PROP_SLAB_TYPE);
                     out.put("waterlogged", PROP_BOOL);
                     break;

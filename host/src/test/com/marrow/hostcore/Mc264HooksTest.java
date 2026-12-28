@@ -412,7 +412,8 @@ public final class Mc264HooksTest {
         expectBadMblb(buildMcntWithBases(new String[] { "m:a" }, new int[] { 0 }, new int[][] { { 0, 2, 0, 1, -1 } }, new String[0], 1), "non-zero reserved");
         expectBadMblb(buildMcntWithBases(new String[] { "m:a" }, new int[] { 0 }, new int[][] { { 0, 2, 0, 0, -1 } }, new String[0], 2), "bad version");
         expectBadMblb(buildMcntWithBases(new String[] { "m:a", "m:b" }, new int[] { 0, 0 }, new int[][] { { 1, 2, 0, 0, -1 }, { 0, 3, 0, 0, -1 } }, new String[0], 1), "unsorted block_idx");
-        expectBadMblb(buildMcntWithBases(new String[] { "m:a" }, new int[] { McntDefs.STATE_FACING }, new int[][] { { 0, 2, 0, 0, -1 } }, new String[0], 1), "conflicting stateBits");
+        expectBadMblb(buildMcntWithBases(new String[] { "m:a" }, new int[] { McntDefs.STATE_FACING }, new int[][] { { 0, 3, 0, 0, -1 } }, new String[0], 1), "conflicting stateBits on wall");
+        expectBadMblb(buildMcntWithBases(new String[] { "m:a" }, new int[] { McntDefs.STATE_AXIS | McntDefs.STATE_FACING }, new int[][] { { 0, 2, 0, 0, -1 } }, new String[0], 1), "conflicting AXIS|FACING on slab");
         expectBadMblb(buildMcntWithBases(new String[] { "m:s" }, new int[] { 0 }, new int[][] { { 0, 1, 0, 0, -1 } }, new String[0], 1), "stairs empty of");
         expectBadMblb(buildMcntWithBases(new String[] { "m:s" }, new int[] { 0 }, new int[][] { { 0, 1, 0, 0, 0 } }, new String[] { "Bad:Id" }, 1), "stairs invalid of");
         expectBadMblb(buildMcntWithBases(new String[] { "m:s" }, new int[] { 0 }, new int[][] { { 0, 1, 0, 0, 0 } }, new String[] { "m:s" }, 1), "stairs self of");

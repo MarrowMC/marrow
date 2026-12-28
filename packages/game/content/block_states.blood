@@ -195,6 +195,11 @@ pub fn block_prop_specs(
                 bss_push(mut out, "shape", "straight|inner_left|inner_right|outer_left|outer_right", "straight")
                 bss_push_bool(mut out, "waterlogged", false)
             } else if k == BLOCK_BASE_SLAB {
+                if state_bits == STATE_AXIS {
+                    bss_push(mut out, "axis", "x|y|z", "y")
+                } else if state_bits == STATE_FACING {
+                    bss_push(mut out, "facing", f4, "north")
+                }
                 bss_push(mut out, "type", "top|bottom|double", "bottom")
                 bss_push_bool(mut out, "waterlogged", false)
             } else if k == BLOCK_BASE_WALL {

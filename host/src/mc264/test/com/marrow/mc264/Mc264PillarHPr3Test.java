@@ -2275,7 +2275,8 @@ public final class Mc264PillarHPr3Test {
             if (superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowGrowingPlantHeadBlock")
                 || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowGrowingPlantBodyBlock")
                 || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowTorchBlock")
-                || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowWallTorchBlock")) {
+                || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowWallTorchBlock")
+                || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowSlabBlock")) {
                 check(findMethod(cm, "getLightDampening", LIGHT_DAMPENING_DESC) == null,
                     name + " inherits getLightDampening without overriding");
                 check(findMethod(cm, "propagatesSkylightDown", PROPAGATES_SKYLIGHT_DESC) == null,
@@ -2290,7 +2291,7 @@ public final class Mc264PillarHPr3Test {
             check(isTarget, name + " implements LightConfigTarget");
             checkLightOverrideDelegates(cm, superName, name, "resolveBaseLightDampening", "resolveBasePropagatesSkylight");
         }
-        int expectedLightSubclasses = McntDefs.BLOCK_BASE_MAX + 6;
+        int expectedLightSubclasses = McntDefs.BLOCK_BASE_MAX + 8;
         check(subclasses.size() == expectedLightSubclasses,
             "i1232: checked all " + expectedLightSubclasses + " MarrowBlockBases subclasses (got " + subclasses.size() + ")");
 
@@ -2503,6 +2504,12 @@ public final class Mc264PillarHPr3Test {
                 lightBaseDef(465, "lb_test:full_drail", McntDefs.RENDER_CUTOUT, 0, McntDefs.BLK_TICKLESS,
                     new McntDefs.BlockBase(McntDefs.BLOCK_BASE_RAIL, 0, "", McntDefs.RAIL_KIND_DETECTOR),
                     McntDefs.MBLX_PROPAGATES_SKYLIGHT, McntDefs.MBLX_HI_BLOCKS_LIGHT),
+                lightBaseDef(466, "lb_test:full_axslab", McntDefs.RENDER_SOLID, McntDefs.STATE_AXIS, McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_SLAB, 0, ""),
+                    McntDefs.MBLX_PROPAGATES_SKYLIGHT, McntDefs.MBLX_HI_BLOCKS_LIGHT),
+                lightBaseDef(467, "lb_test:full_fcslab", McntDefs.RENDER_SOLID, McntDefs.STATE_FACING, McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_SLAB, 0, ""),
+                    McntDefs.MBLX_PROPAGATES_SKYLIGHT, McntDefs.MBLX_HI_BLOCKS_LIGHT),
             };
             for (McntDefs.BlockDef wd : waterFull) {
                 Block wb = adapter.registerBlockDef(wd, Identifier.parse(wd.id()), null, local);
@@ -2535,7 +2542,7 @@ public final class Mc264PillarHPr3Test {
                     expectedClasses.add(dc);
                 }
             }
-            check(expectedClasses.size() == McntDefs.BLOCK_BASE_MAX + 6 && seenClasses.equals(expectedClasses),
+            check(expectedClasses.size() == McntDefs.BLOCK_BASE_MAX + 8 && seenClasses.equals(expectedClasses),
                 "i1232: exercised every MarrowBlockBases Block subclass (" + seenClasses.size() + ")");
 
             // 3. Unflagged translucent door, trapdoor, pane, slab, and stairs keep vanilla skylight (stained glass).
@@ -3194,7 +3201,8 @@ public final class Mc264PillarHPr3Test {
             if (superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowGrowingPlantHeadBlock")
                 || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowGrowingPlantBodyBlock")
                 || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowTorchBlock")
-                || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowWallTorchBlock")) {
+                || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowWallTorchBlock")
+                || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowSlabBlock")) {
                 // Water-variant subclasses add LiquidBlockContainer/SimpleWaterloggedBlock and must inherit entityInside once.
                 check(findMethod(cm, "entityInside", ENTITY_INSIDE_DESC) == null,
                     name + " inherits entityInside without overriding");
@@ -3208,7 +3216,7 @@ public final class Mc264PillarHPr3Test {
             check(isTarget, name + " implements EntityInsideTarget");
             checkEntityInsideDelegates(cm, superName, name);
         }
-        int expectedSubclasses = McntDefs.BLOCK_BASE_MAX + 6;
+        int expectedSubclasses = McntDefs.BLOCK_BASE_MAX + 8;
         check(subclasses.size() == expectedSubclasses,
             "checked all " + expectedSubclasses + " MarrowBlockBases subclasses (got " + subclasses.size() + ")");
 
@@ -3673,6 +3681,10 @@ public final class Mc264PillarHPr3Test {
                     makeDef(298, "ei_test:detector_rail_on", Xxh64.hash("ei_test:detector_rail_on"),
                         new McntDefs.BlockBase(McntDefs.BLOCK_BASE_RAIL, 0, "", McntDefs.RAIL_KIND_DETECTOR),
                         true, 0),
+                    lightBaseDef(299, "ei_test:axis_slab_on", 0, McntDefs.STATE_AXIS, McntDefs.BLK_TICKLESS,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_SLAB, 0, ""), McntDefs.MBLX_ENTITY_INSIDE_EVENT, 0),
+                    lightBaseDef(300, "ei_test:facing_slab_on", 0, McntDefs.STATE_FACING, McntDefs.BLK_TICKLESS,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_SLAB, 0, ""), McntDefs.MBLX_ENTITY_INSIDE_EVENT, 0),
                 };
                 for (McntDefs.BlockDef wd : waterDefs) {
                     Block wb = adapter.registerBlockDef(wd, Identifier.parse(wd.id()), null, local);
@@ -3701,6 +3713,100 @@ public final class Mc264PillarHPr3Test {
                 check(!MarrowBlockBases.isRailBlock(rDetB.defaultBlockState(), Blocks.POWERED_RAIL), "i1967: detector != POWERED_RAIL");
                 check(!MarrowBlockBases.isRailBlock(rDetB.defaultBlockState(), Blocks.ACTIVATOR_RAIL), "i1967: detector != ACTIVATOR_RAIL");
 
+                // #2017: MarrowAxisSlabBlock and MarrowFacingSlabBlock state counts, defaults, rotate, mirror, and placement.
+                {
+                    Block axB = local.get("ei_test:axis_slab_on");
+                    Block fcB = local.get("ei_test:facing_slab_on");
+                    check(axB instanceof MarrowBlockBases.MarrowAxisSlabBlock, "i2017: axis slab class");
+                    check(fcB instanceof MarrowBlockBases.MarrowFacingSlabBlock, "i2017: facing slab class");
+                    check(axB.getStateDefinition().getPossibleStates().size() == 18, "i2017: axis slab has 18 states");
+                    check(fcB.getStateDefinition().getPossibleStates().size() == 24, "i2017: facing slab has 24 states");
+                    check(Mc264RegistrySwap.expectedStateCount(
+                        lightBaseDef(0, "t:ax", 0, McntDefs.STATE_AXIS, 0, new McntDefs.BlockBase(McntDefs.BLOCK_BASE_SLAB, 0, ""), 0, 0)) == 18,
+                        "i2017: expectedStateCountLong axis slab == 18");
+                    check(Mc264RegistrySwap.expectedStateCount(
+                        lightBaseDef(0, "t:fc", 0, McntDefs.STATE_FACING, 0, new McntDefs.BlockBase(McntDefs.BLOCK_BASE_SLAB, 0, ""), 0, 0)) == 24,
+                        "i2017: expectedStateCountLong facing slab == 24");
+                    check(Mc264RegistrySwap.expectedStateCount(
+                        lightBaseDef(0, "t:pl", 0, 0, 0, new McntDefs.BlockBase(McntDefs.BLOCK_BASE_SLAB, 0, ""), 0, 0)) == 6,
+                        "i2017: expectedStateCountLong plain slab == 6");
+
+                    BlockState axDef = axB.defaultBlockState();
+                    check(axDef.getValue(BlockStateProperties.AXIS) == Direction.Axis.Y
+                        && axDef.getValue(net.minecraft.world.level.block.SlabBlock.TYPE) == net.minecraft.world.level.block.state.properties.SlabType.BOTTOM
+                        && !axDef.getValue(net.minecraft.world.level.block.SlabBlock.WATERLOGGED),
+                        "i2017: axis slab default state");
+                    BlockState axX = axDef.setValue(BlockStateProperties.AXIS, Direction.Axis.X);
+                    check(axX.rotate(net.minecraft.world.level.block.Rotation.CLOCKWISE_90).getValue(BlockStateProperties.AXIS) == Direction.Axis.Z
+                        && axX.rotate(net.minecraft.world.level.block.Rotation.CLOCKWISE_180).getValue(BlockStateProperties.AXIS) == Direction.Axis.X
+                        && axDef.rotate(net.minecraft.world.level.block.Rotation.CLOCKWISE_90).getValue(BlockStateProperties.AXIS) == Direction.Axis.Y
+                        && axX.mirror(net.minecraft.world.level.block.Mirror.FRONT_BACK).getValue(BlockStateProperties.AXIS) == Direction.Axis.X,
+                        "i2017: axis slab rotate/mirror");
+
+                    BlockState fcDef = fcB.defaultBlockState();
+                    check(fcDef.getValue(BlockStateProperties.HORIZONTAL_FACING) == Direction.NORTH
+                        && fcDef.getValue(net.minecraft.world.level.block.SlabBlock.TYPE) == net.minecraft.world.level.block.state.properties.SlabType.BOTTOM
+                        && !fcDef.getValue(net.minecraft.world.level.block.SlabBlock.WATERLOGGED),
+                        "i2017: facing slab default state");
+                    check(fcDef.rotate(net.minecraft.world.level.block.Rotation.CLOCKWISE_90).getValue(BlockStateProperties.HORIZONTAL_FACING) == Direction.EAST
+                        && fcDef.mirror(net.minecraft.world.level.block.Mirror.LEFT_RIGHT).getValue(BlockStateProperties.HORIZONTAL_FACING) == Direction.SOUTH
+                        && fcDef.setValue(BlockStateProperties.HORIZONTAL_FACING, Direction.EAST)
+                            .mirror(net.minecraft.world.level.block.Mirror.FRONT_BACK).getValue(BlockStateProperties.HORIZONTAL_FACING) == Direction.WEST,
+                        "i2017: facing slab rotate/mirror");
+
+                    // Placement: first half sets axis/facing; second half preserves existing axis/facing and clears waterlogged.
+                    BlockPos sp = new BlockPos(50, 64, 50);
+                    Map<BlockPos, BlockState> prevBlocks = sl.blocks;
+                    sl.blocks = new HashMap<>();
+                    try {
+                        net.minecraft.world.phys.BlockHitResult hitEast = new net.minecraft.world.phys.BlockHitResult(
+                            new net.minecraft.world.phys.Vec3(50.5, 64.2, 50.5), Direction.EAST, sp, false);
+                        net.minecraft.world.item.context.BlockPlaceContext ctxEast =
+                            new net.minecraft.world.item.context.BlockPlaceContext(sl, null, net.minecraft.world.InteractionHand.MAIN_HAND, net.minecraft.world.item.ItemStack.EMPTY, hitEast) {
+                                @Override public BlockPos getClickedPos() { return sp; }
+                                @Override public Direction getHorizontalDirection() { return Direction.WEST; }
+                                @Override public Direction getNearestLookingDirection() { return Direction.SOUTH; }
+                            };
+                        BlockState pAx1 = axB.getStateForPlacement(ctxEast);
+                        check(pAx1.getValue(BlockStateProperties.AXIS) == Direction.Axis.X
+                            && pAx1.getValue(net.minecraft.world.level.block.SlabBlock.TYPE) == net.minecraft.world.level.block.state.properties.SlabType.BOTTOM,
+                            "i2017: axis slab first half uses clicked face axis");
+                        // BLK_AXIS_FROM_LOOK takes nearest looking direction (SOUTH -> Z) instead of clicked face (EAST -> X).
+                        Block axLookB = adapter.registerBlockDef(
+                            lightBaseDef(301, "ei_test:axis_look_slab", 0, McntDefs.STATE_AXIS, McntDefs.BLK_TICKLESS | McntDefs.BLK_AXIS_FROM_LOOK,
+                                new McntDefs.BlockBase(McntDefs.BLOCK_BASE_SLAB, 0, ""), 0, 0),
+                            Identifier.parse("ei_test:axis_look_slab"), null, local);
+                        check(axLookB.getStateForPlacement(ctxEast).getValue(BlockStateProperties.AXIS) == Direction.Axis.Z,
+                            "i2017: axis slab honors BLK_AXIS_FROM_LOOK");
+                        // Second half placed from UP onto waterlogged axis=X bottom preserves axis=X and clears waterlogged.
+                        sl.blocks.put(sp, axX.setValue(net.minecraft.world.level.block.SlabBlock.WATERLOGGED, Boolean.TRUE));
+                        net.minecraft.world.item.context.BlockPlaceContext ctxUp =
+                            new net.minecraft.world.item.context.BlockPlaceContext(sl, null, net.minecraft.world.InteractionHand.MAIN_HAND, net.minecraft.world.item.ItemStack.EMPTY,
+                                new net.minecraft.world.phys.BlockHitResult(new net.minecraft.world.phys.Vec3(50.5, 64.5, 50.5), Direction.UP, sp, false)) {
+                                @Override public BlockPos getClickedPos() { return sp; }
+                                @Override public Direction getHorizontalDirection() { return Direction.NORTH; }
+                            };
+                        BlockState pAx2 = axB.getStateForPlacement(ctxUp);
+                        check(pAx2.getValue(net.minecraft.world.level.block.SlabBlock.TYPE) == net.minecraft.world.level.block.state.properties.SlabType.DOUBLE
+                            && pAx2.getValue(BlockStateProperties.AXIS) == Direction.Axis.X
+                            && !pAx2.getValue(net.minecraft.world.level.block.SlabBlock.WATERLOGGED),
+                            "i2017: axis slab second half preserves axis and clears waterlogged");
+
+                        sl.blocks.remove(sp);
+                        BlockState pFc1 = fcB.getStateForPlacement(ctxEast);
+                        check(pFc1.getValue(BlockStateProperties.HORIZONTAL_FACING) == Direction.EAST,
+                            "i2017: facing slab first half faces opposite horizontal look (WEST -> EAST)");
+                        sl.blocks.put(sp, pFc1.setValue(net.minecraft.world.level.block.SlabBlock.WATERLOGGED, Boolean.TRUE));
+                        BlockState pFc2 = fcB.getStateForPlacement(ctxUp);
+                        check(pFc2.getValue(net.minecraft.world.level.block.SlabBlock.TYPE) == net.minecraft.world.level.block.state.properties.SlabType.DOUBLE
+                            && pFc2.getValue(BlockStateProperties.HORIZONTAL_FACING) == Direction.EAST
+                            && !pFc2.getValue(net.minecraft.world.level.block.SlabBlock.WATERLOGGED),
+                            "i2017: facing slab second half preserves facing and clears waterlogged");
+                    } finally {
+                        sl.blocks = prevBlocks;
+                    }
+                }
+
                 // Confirm every concrete Block subclass declared in MarrowBlockBases was exercised.
                 Set<Class<?>> expectedClasses = new HashSet<>();
                 for (Class<?> dc : MarrowBlockBases.class.getDeclaredClasses()) {
@@ -3708,7 +3814,7 @@ public final class Mc264PillarHPr3Test {
                         expectedClasses.add(dc);
                     }
                 }
-                check(expectedClasses.size() == McntDefs.BLOCK_BASE_MAX + 6 && seenClasses.equals(expectedClasses),
+                check(expectedClasses.size() == McntDefs.BLOCK_BASE_MAX + 8 && seenClasses.equals(expectedClasses),
                     "i1067: exercised every MarrowBlockBases Block subclass (" + seenClasses.size() + ")");
 
                 // #1230: verify BerryBush picking (custom fruit, count, sound, GameEvent, reset to age 1,

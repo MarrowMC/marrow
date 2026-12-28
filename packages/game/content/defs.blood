@@ -765,7 +765,7 @@ pub enum BlockBase {
         /// Base block identifier (`"ns:path"`), present in this pack or in `minecraft:`.
         of: str
     }
-    /// Vanilla `SlabBlock` (bottom, top, double, waterloggable).
+    /// Vanilla `SlabBlock` (bottom, top, double, waterloggable). Optionally accepts `STATE_AXIS` or `STATE_FACING` (mutually exclusive) in `BlockDef.state_bits`.
     Slab
     /// Vanilla `WallBlock` (auto-connecting post, low, and tall sides, waterloggable).
     Wall
@@ -1417,9 +1417,21 @@ pub fn block_base_param_valid(kind: u8, param: u8, rsv_hi: u8) -> bool {
     param == 0u8
 }
 
+/// Returns `true` when `state_bits` is allowed on a block with `MBLB` base `kind`.
+/// Only `BLOCK_BASE_SLAB` accepts `STATE_AXIS` or `STATE_FACING` (mutually exclusive);
+/// every other non-`NONE` base requires `state_bits == 0`.
+@budget(max_heap_allocs: 0)
+pub fn block_base_state_bits_valid(kind: u8, state_bits: u16) -> bool {
+    if state_bits == 0u16 { return true }
+    if kind == BLOCK_BASE_SLAB {
+        return state_bits == STATE_AXIS || state_bits == STATE_FACING
+    }
+    false
+}
+
 /// Pairs a `BlockDef` with an optional vanilla `BlockBase`, `BLOCK_BASE_FLAG_*` options, and `BlockSound`.
 pub struct BlockWithBase {
-    /// Core 48-byte `BlockDef` record (must have `state_bits == 0` when `base` is not `.None`).
+    /// Core 48-byte `BlockDef` record (must have `state_bits == 0` when `base` is not `.None`, except `.Slab` which also allows `STATE_AXIS` or `STATE_FACING`).
     pub def: BlockDef
     /// Vanilla block behaviour class to instantiate on the host.
     pub base: BlockBase

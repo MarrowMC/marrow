@@ -580,6 +580,18 @@ public final class McntDefs {
         }
         return param == 0;
     }
+    /**
+     * Returns {@code true} when {@code stateBits} is allowed on a block with {@code MBLB} base
+     * {@code kind}. Only {@link #BLOCK_BASE_SLAB} accepts {@link #STATE_AXIS} or
+     * {@link #STATE_FACING} (mutually exclusive); every other non-none base requires {@code 0}.
+     */
+    public static boolean blockBaseStateBitsValid(int kind, int stateBits) {
+        if (stateBits == 0) return true;
+        if (kind == BLOCK_BASE_SLAB) {
+            return stateBits == STATE_AXIS || stateBits == STATE_FACING;
+        }
+        return false;
+    }
     /** {@code MBLB} flag omitting a block from synthesized default {@code minecraft:*} tags. */
     public static final int BLOCK_BASE_FLAG_NO_DEFAULT_TAGS = 1 << 0;
     /** Bitmask of all defined {@code MBLB} flags. */
@@ -1925,7 +1937,7 @@ public final class McntDefs {
                 throw new IllegalArgumentException("invalid MBLB param/reserved field: " + param + "/" + rsvHi);
             }
             BlockDef bd = blocks[blkIdx];
-            if (bd.stateBits() != 0) {
+            if (!blockBaseStateBitsValid(kind, bd.stateBits())) {
                 throw new IllegalArgumentException(
                     "block '" + bd.id() + "' cannot combine vanilla block base " + kind
                         + " with custom stateBits=0x" + Integer.toHexString(bd.stateBits()));

@@ -2506,6 +2506,61 @@ public final class McntExtensionsTest {
             rPow[0], Set.of("models/item/prail.json"));
         check(!rwExp.containsKey("models/item/prail.json") && !rwExp.containsKey("items/prail.json"),
             "i1967: explicit item model respected");
+
+        // #2017: BLOCK_BASE_SLAB accepts STATE_AXIS or STATE_FACING (mutually exclusive) and synthesizes variants.
+        check(McntDefs.blockBaseStateBitsValid(McntDefs.BLOCK_BASE_SLAB, 0)
+            && McntDefs.blockBaseStateBitsValid(McntDefs.BLOCK_BASE_SLAB, McntDefs.STATE_AXIS)
+            && McntDefs.blockBaseStateBitsValid(McntDefs.BLOCK_BASE_SLAB, McntDefs.STATE_FACING)
+            && !McntDefs.blockBaseStateBitsValid(McntDefs.BLOCK_BASE_SLAB, McntDefs.STATE_AXIS | McntDefs.STATE_FACING)
+            && !McntDefs.blockBaseStateBitsValid(McntDefs.BLOCK_BASE_SLAB, McntDefs.STATE_FACING_6)
+            && !McntDefs.blockBaseStateBitsValid(McntDefs.BLOCK_BASE_SLAB, McntDefs.STATE_WATERLOGGED)
+            && !McntDefs.blockBaseStateBitsValid(McntDefs.BLOCK_BASE_WALL, McntDefs.STATE_AXIS)
+            && !McntDefs.blockBaseStateBitsValid(McntDefs.BLOCK_BASE_WALL, McntDefs.STATE_FACING),
+            "i2017: blockBaseStateBitsValid");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("m:bad", McntDefs.STATE_AXIS | McntDefs.STATE_FACING, McntDefs.BLOCK_BASE_SLAB, 0, 0, 0, 0, 0), 0),
+            "i2017: slab AXIS|FACING rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("m:bad", McntDefs.STATE_FACING_6, McntDefs.BLOCK_BASE_SLAB, 0, 0, 0, 0, 0), 0),
+            "i2017: slab FACING_6 rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("m:bad", McntDefs.STATE_LIT, McntDefs.BLOCK_BASE_SLAB, 0, 0, 0, 0, 0), 0),
+            "i2017: slab LIT rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("m:bad", McntDefs.STATE_AXIS, McntDefs.BLOCK_BASE_WALL, 0, 0, 0, 0, 0), 0),
+            "i2017: wall AXIS rejected");
+        McntDefs.BlockDef[] axSlab = McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("m:log_slab", McntDefs.STATE_AXIS, McntDefs.BLOCK_BASE_SLAB, 0, 0, 0, 0, 0), 0);
+        McntDefs.BlockDef[] fcSlab = McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("m:glazed_slab", McntDefs.STATE_FACING, McntDefs.BLOCK_BASE_SLAB, 0, 0, 0, 0, 0), 0);
+        McntDefs.BlockDef[] plSlab = McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("m:plain_slab", 0, McntDefs.BLOCK_BASE_SLAB, 0, 0, 0, 0, 0), 0);
+        String axBs = BlockBaseAssets.synthesizeClientAssets(axSlab[0], Set.of("textures/block/log_slab.png")).get("blockstates/log_slab.json");
+        String fcBs = BlockBaseAssets.synthesizeClientAssets(fcSlab[0], Set.of("textures/block/glazed_slab.png")).get("blockstates/glazed_slab.json");
+        String plBs = BlockBaseAssets.synthesizeClientAssets(plSlab[0], Set.of("textures/block/plain_slab.png")).get("blockstates/plain_slab.json");
+        check(axBs.contains("\"axis=x,type=bottom\":{\"model\":\"m:block/log_slab\",\"y\":90}")
+            && axBs.contains("\"axis=x,type=double\":{\"model\":\"m:block/log_slab_double\",\"x\":90,\"y\":90}")
+            && axBs.contains("\"axis=y,type=top\":{\"model\":\"m:block/log_slab_top\"}")
+            && axBs.contains("\"axis=z,type=double\":{\"model\":\"m:block/log_slab_double\",\"x\":90}")
+            && !axBs.contains("\"axis=z,type=bottom\":{\"model\":\"m:block/log_slab\",\"x\":90}"),
+            "i2017: axis slab blockstate");
+        check(fcBs.contains("\"facing=north,type=bottom\":{\"model\":\"m:block/glazed_slab\"}")
+            && fcBs.contains("\"facing=east,type=top\":{\"model\":\"m:block/glazed_slab_top\",\"y\":90}")
+            && fcBs.contains("\"facing=south,type=double\":{\"model\":\"m:block/glazed_slab_double\",\"y\":180}")
+            && fcBs.contains("\"facing=west,type=bottom\":{\"model\":\"m:block/glazed_slab\",\"y\":270}"),
+            "i2017: facing slab blockstate");
+        check(plBs.contains("\"type=bottom\"") && !plBs.contains("axis=") && !plBs.contains("facing="),
+            "i2017: plain slab blockstate unchanged");
+        for (String bs : List.of(axBs, fcBs, plBs)) {
+            int depth = 0;
+            for (int i = 0; i < bs.length(); i++) {
+                char c = bs.charAt(i);
+                if (c == '{') depth++;
+                else if (c == '}') depth--;
+                check(depth >= 0, "i2017: non-negative brace depth");
+            }
+            check(depth == 0, "i2017: balanced slab blockstate braces");
+        }
     }
 
     private static byte[] buildMvblMcnt(

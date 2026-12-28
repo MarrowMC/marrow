@@ -3081,7 +3081,7 @@ priv fn finish_checked_with_msh2_limit(move b: ContentPackBuilder, max_msh2_entr
                     if st.kind > BLOCK_BASE_MAX || (st.flags & (0xFFu8 ^ BLOCK_BASE_FLAGS_MASK)) != 0u8 || !block_base_param_valid(st.kind, st.param, 0u8) {
                         return .Err(.InvalidBlockBase)
                     }
-                    if b.blocks[bi].def.state_bits != 0u16 || has_prop_link[sq] {
+                    if !block_base_state_bits_valid(st.kind, b.blocks[bi].def.state_bits) || has_prop_link[sq] {
                         return .Err(.InvalidBlockBase)
                     }
                     let of_sp: StrSpan = if st.of_sid != EMPTY_STR_ID {
@@ -5104,7 +5104,7 @@ priv fn validate_mblb_body(
         }
         let blk_at: u64 = blk_off + cur_blk * blk_stride
         let state_bits: u16 = wire.get_u16_le(raw, blk_at + 30u64)
-        if state_bits != 0u16 {
+        if !block_base_state_bits_valid(kind, state_bits) {
             return .Err(.InvalidBlockBase)
         }
         if mbsp.present {

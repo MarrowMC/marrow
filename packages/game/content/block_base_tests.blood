@@ -187,11 +187,11 @@ test "MBLB rejects invalid kinds, flags, stairs targets, and conflicting state p
     b_chain.add_block_with_base("m", "s2", bb_plain_def(), .Stairs { of: "m:s1" })
     assert b_chain.finish_checked() is .Err(.InvalidBlockBase)
 
-    // Conflicting custom state_bits
+    // Conflicting custom state_bits (non-slab bases reject all state_bits; slab rejects STATE_LIT).
     let d_state: BlockDef = bb_plain_def()
     d_state.state_bits = STATE_FACING
     let b_sb: ContentPackBuilder = ContentPackBuilder.new()
-    b_sb.add_block_with_base("m", "slab", d_state, .Slab)
+    b_sb.add_block_with_base("m", "wall", d_state, .Wall)
     assert b_sb.finish_checked() is .Err(.InvalidBlockBase)
 
     // Conflicting linked MBSP state property
@@ -1181,4 +1181,72 @@ test "issue_1967_block_base_rail_roundtrip_and_validation" {
     bof.add_block("cr", "bad_of", bb_plain_def())
     assert bof.set_block_base_raw("cr", "bad_of", BLOCK_BASE_RAIL, 0u8, "minecraft:rail")
     assert ContentPackBuilder.finish_checked(move bof) is .Err(.InvalidBlockBase)
+}
+
+test "issue_2017_slab_accepts_axis_or_facing_only" {
+    assert block_base_state_bits_valid(BLOCK_BASE_SLAB, 0u16)
+    assert block_base_state_bits_valid(BLOCK_BASE_SLAB, STATE_AXIS)
+    assert block_base_state_bits_valid(BLOCK_BASE_SLAB, STATE_FACING)
+    assert !block_base_state_bits_valid(BLOCK_BASE_SLAB, STATE_AXIS | STATE_FACING)
+    assert !block_base_state_bits_valid(BLOCK_BASE_SLAB, STATE_FACING_6)
+    assert !block_base_state_bits_valid(BLOCK_BASE_SLAB, STATE_WATERLOGGED)
+    assert !block_base_state_bits_valid(BLOCK_BASE_SLAB, STATE_LIT)
+    assert !block_base_state_bits_valid(BLOCK_BASE_WALL, STATE_AXIS)
+    assert !block_base_state_bits_valid(BLOCK_BASE_WALL, STATE_FACING)
+    assert !block_base_state_bits_valid(BLOCK_BASE_PILLAR, STATE_AXIS)
+
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    let d_axis: BlockDef = bb_plain_def()
+    d_axis.state_bits = STATE_AXIS
+    let d_face: BlockDef = bb_plain_def()
+    d_face.state_bits = STATE_FACING
+    b.add_block_with_base("m", "log_slab", d_axis, .Slab)
+    b.add_block_with_base("m", "glazed_slab", d_face, .Slab)
+    b.add_block_with_base("m", "plain_slab", bb_plain_def(), .Slab)
+    let .Ok(raw) = ContentPackBuilder.finish_checked(move b) else { assert false; return }
+    let .Ok(v) = ContentPackView.open(raw.view_of()) else { assert false; return }
+
+    let i: u32 = 0u32
+    let seen: u32 = 0u32
+    while i < v.count(TBL_BLOCK) {
+        let .Some(bd) = block_at(raw.view_of(), i) else { assert false; return }
+        let .Some(enc) = block_prop_specs_encoded(v, raw.view_of(), i, bd.id_hash, bd.state_bits) else { assert false; return }
+        if bd.id_hash == id_hash("m", "log_slab") {
+            assert bd.state_bits == STATE_AXIS
+            assert enc.contains("axis=x|y|z") && enc.contains("type=top|bottom|double") && enc.contains("waterlogged=false|true")
+            assert !enc.contains("facing=")
+            seen += 1u32
+        } else if bd.id_hash == id_hash("m", "glazed_slab") {
+            assert bd.state_bits == STATE_FACING
+            assert enc.contains("facing=north|south|west|east") && enc.contains("type=top|bottom|double") && enc.contains("waterlogged=false|true")
+            assert !enc.contains("axis=")
+            seen += 1u32
+        } else if bd.id_hash == id_hash("m", "plain_slab") {
+            assert bd.state_bits == 0u16
+            assert !enc.contains("axis=") && !enc.contains("facing=")
+            seen += 1u32
+        }
+        i += 1u32
+    }
+    assert seen == 3u32
+
+    // Reject STATE_AXIS | STATE_FACING, STATE_FACING_6, STATE_LIT, and linked MBSP props on slab.
+    let bad_bits: [u16; 4] = [STATE_AXIS | STATE_FACING, STATE_FACING_6, STATE_LIT, STATE_AXIS | STATE_WATERLOGGED]
+    for sb in bad_bits {
+        let bb: ContentPackBuilder = ContentPackBuilder.new()
+        let db: BlockDef = bb_plain_def()
+        db.state_bits = sb
+        bb.add_block_with_base("m", "bad", db, .Slab)
+        assert ContentPackBuilder.finish_checked(move bb) is .Err(.InvalidBlockBase)
+    }
+    let bp: ContentPackBuilder = ContentPackBuilder.new()
+    bp.add_block_with_base("m", "bad_prop", d_axis, .Slab)
+    assert bp.set_block_state_props("m", "bad_prop", [id_hash("m", "lit")])
+    assert ContentPackBuilder.finish_checked(move bp) is .Err(.InvalidBlockBase)
+
+    // Wire-level: STATE_AXIS | STATE_FACING on a slab fails closed in open_fast.
+    let corrupt: Vec<u8> = raw.clone()
+    let blk_off: u64 = wire.get_u32_le(corrupt.view_of(), CONTENT_HEADER_BYTES + TBL_BLOCK * 16u64).to_u64()
+    wire.put_u16_le(mut corrupt.view_of_mut(), blk_off + 30u64, STATE_AXIS | STATE_FACING)
+    assert ContentPackView.open_fast(corrupt.view_of()) is .Err(.InvalidBlockBase)
 }

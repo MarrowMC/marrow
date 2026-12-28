@@ -9091,6 +9091,29 @@ public final class VirtualPackV2Test {
             check(itmSlabs == null || !new String(itmSlabs, StandardCharsets.UTF_8).contains("\"demo:oat_slab\""),
                 "i2012: oat_slab NO_BLOCK item excluded from item slabs tag");
         }
+
+        // #2017: VirtualPackV2 keeps axis/facing on BLOCK_BASE_SLAB blockstates (both synthesized and mod-supplied).
+        {
+            byte[] dirSlabMcnt = buildMcntWithBlockBases(
+                new String[] { "demo:log_slab", "demo:glazed_slab" },
+                new int[] { McntDefs.STATE_AXIS, McntDefs.STATE_FACING },
+                new int[] { McntDefs.BLOCK_BASE_SLAB, McntDefs.BLOCK_BASE_SLAB }
+            );
+            String customGlazed = "{\"variants\":{\"facing=north,type=bottom\":{\"model\":\"demo:block/g\"},"
+                + "\"facing=east,type=bottom\":{\"model\":\"demo:block/g\",\"y\":90}}}";
+            VfsSection dsVfs = buildVfs(
+                entry("assets/demo/textures/block/log_slab.png", "png"),
+                entry("assets/demo/blockstates/glazed_slab.json", customGlazed)
+            );
+            VirtualPackV2 dsVp = new VirtualPackV2(HostAbi.MC_26_4_1);
+            dsVp.mountClotImage(0, buildClotImageWithMcnt(dsVfs.vfs, dsVfs.count, dsVfs.arena, dirSlabMcnt), true);
+            String gotLog = new String(dsVp.getResource(false, "demo", "blockstates/log_slab.json"), StandardCharsets.UTF_8);
+            check(gotLog.contains("\"axis=x,type=bottom\"") && gotLog.contains("\"axis=z,type=double\""),
+                "i2017: synthesized axis slab blockstate preserved");
+            String gotGlazed = new String(dsVp.getResource(false, "demo", "blockstates/glazed_slab.json"), StandardCharsets.UTF_8);
+            check(gotGlazed.contains("facing=east,type=bottom"),
+                "i2017: mod-supplied facing slab blockstate not stripped: " + gotGlazed);
+        }
         checkStr(explicitJson, vp.getResource(true, "demo", "loot_table/blocks/custom.json"),
             "i1717: explicit mod loot table wins");
         String slabJson = new String(vp.getResource(true, "demo", "loot_table/blocks/oak_slab.json"), StandardCharsets.UTF_8);

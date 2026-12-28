@@ -301,11 +301,41 @@ public final class BlockBaseAssets {
                 }
             }
             case McntDefs.BLOCK_BASE_SLAB -> {
-                out.put("blockstates/" + p + ".json",
-                    "{\"variants\":{"
+                String slabBs;
+                if (bd.stateBits() == McntDefs.STATE_AXIS) {
+                    // Keep half-slab models horizontal (y rotation only) so they match SlabBlock's hitbox;
+                    // rotate the full double-slab cube like a pillar.
+                    slabBs = "{\"variants\":{"
+                        + "\"axis=x,type=bottom\":{\"model\":\"" + m + "\",\"y\":90},"
+                        + "\"axis=x,type=double\":{\"model\":\"" + m + "_double\",\"x\":90,\"y\":90},"
+                        + "\"axis=x,type=top\":{\"model\":\"" + m + "_top\",\"y\":90},"
+                        + "\"axis=y,type=bottom\":{\"model\":\"" + m + "\"},"
+                        + "\"axis=y,type=double\":{\"model\":\"" + m + "_double\"},"
+                        + "\"axis=y,type=top\":{\"model\":\"" + m + "_top\"},"
+                        + "\"axis=z,type=bottom\":{\"model\":\"" + m + "\"},"
+                        + "\"axis=z,type=double\":{\"model\":\"" + m + "_double\",\"x\":90},"
+                        + "\"axis=z,type=top\":{\"model\":\"" + m + "_top\"}}}";
+                } else if (bd.stateBits() == McntDefs.STATE_FACING) {
+                    slabBs = "{\"variants\":{"
+                        + "\"facing=north,type=bottom\":{\"model\":\"" + m + "\"},"
+                        + "\"facing=north,type=double\":{\"model\":\"" + m + "_double\"},"
+                        + "\"facing=north,type=top\":{\"model\":\"" + m + "_top\"},"
+                        + "\"facing=east,type=bottom\":{\"model\":\"" + m + "\",\"y\":90},"
+                        + "\"facing=east,type=double\":{\"model\":\"" + m + "_double\",\"y\":90},"
+                        + "\"facing=east,type=top\":{\"model\":\"" + m + "_top\",\"y\":90},"
+                        + "\"facing=south,type=bottom\":{\"model\":\"" + m + "\",\"y\":180},"
+                        + "\"facing=south,type=double\":{\"model\":\"" + m + "_double\",\"y\":180},"
+                        + "\"facing=south,type=top\":{\"model\":\"" + m + "_top\",\"y\":180},"
+                        + "\"facing=west,type=bottom\":{\"model\":\"" + m + "\",\"y\":270},"
+                        + "\"facing=west,type=double\":{\"model\":\"" + m + "_double\",\"y\":270},"
+                        + "\"facing=west,type=top\":{\"model\":\"" + m + "_top\",\"y\":270}}}";
+                } else {
+                    slabBs = "{\"variants\":{"
                         + "\"type=bottom\":{\"model\":\"" + m + "\"},"
                         + "\"type=double\":{\"model\":\"" + m + "_double\"},"
-                        + "\"type=top\":{\"model\":\"" + m + "_top\"}}}");
+                        + "\"type=top\":{\"model\":\"" + m + "_top\"}}}";
+                }
+                out.put("blockstates/" + p + ".json", slabBs);
                 out.put("models/block/" + p + ".json", modelBst("minecraft:block/slab", tex));
                 out.put("models/block/" + p + "_top.json", modelBst("minecraft:block/slab_top", tex));
                 out.put("models/block/" + p + "_double.json", modelOne("minecraft:block/cube_all", "all", tex));
