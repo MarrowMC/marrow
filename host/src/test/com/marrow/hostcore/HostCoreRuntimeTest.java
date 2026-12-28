@@ -19376,6 +19376,9 @@ public final class HostCoreRuntimeTest {
         checkEq(912, ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_FREE, "i1440: SYNC_OP_BLOCK_COLLIDER_FREE == 912");
         checkEq(76, ServerPolicyCodec.BLOCK_COLLIDER_POSE_BYTES, "i1440: BLOCK_COLLIDER_POSE_BYTES == 76");
         check((ServerPolicyCodec.COLLIDER_POSE_FLAGS_MASK & (1 << 4)) == 0, "i1440: bit 4 reserved for #1441");
+        checkEq(1 << 7, ServerPolicyCodec.COLLIDER_POSE_HIT_PROJECTILES, "i2196: HIT_PROJECTILES bit 7");
+        check(ServerPolicyCodec.isValidColliderPoseFlags(ServerPolicyCodec.COLLIDER_POSE_HIT_PROJECTILES, 0L), "i2196: valid pose flag");
+        checkEq(1 << 5, CombatEntityCodec.PROJ_EV_FLAG_BLOCK_COLLIDER, "i2196: PROJ_EV_FLAG_BLOCK_COLLIDER bit 5");
         check((ClientVfxCodec.SCENE_POSE_FLAGS_MASK & (ClientVfxCodec.SCENE_POSE_TELEPORT | ClientVfxCodec.SCENE_POSE_INTANGIBLE)) == 0, "i1440: draw_posed rejects collide-only bits");
         check(ServerPolicyCodec.isValidColliderUpsertFlags(ClientVfxCodec.SCENE_APPEND), "i1440: append ok");
         check(ServerPolicyCodec.isValidColliderUpsertFlags(ClientVfxCodec.SCENE_PATCH), "i1440: patch ok");

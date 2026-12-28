@@ -911,10 +911,17 @@ public final class Mc264Projectiles {
             if (bp == null) {
                 return false;
             }
+            Vec3 loc = bhr.getLocation() != null ? bhr.getLocation() : proj.position();
+            if (bhr instanceof Mc264BlockCollider.ColliderBlockHitResult cbhr) {
+                Mc264BlockCollider.RayHit rh = cbhr.rayHit;
+                return dispatchCommon(ad, sl, proj, 0, typeHash, CombatEntityCodec.PROJ_EV_HIT_BLOCK,
+                    rh.localFace(), flags | CombatEntityCodec.PROJ_EV_FLAG_BLOCK_COLLIDER,
+                    proj.getOwner(), null, item, weapon, loc,
+                    rh.localX(), rh.localY(), rh.localZ(), rh.stateId(), 0.0f).cancelled();
+            }
             Direction dir = bhr.getDirection();
             int face = dir != null ? dir.get3DDataValue() : 255;
             int sid = Block.getId(sl.getBlockState(bp));
-            Vec3 loc = bhr.getLocation() != null ? bhr.getLocation() : proj.position();
             return dispatchCommon(ad, sl, proj, 0, typeHash, CombatEntityCodec.PROJ_EV_HIT_BLOCK,
                 face, flags, proj.getOwner(), null, item, weapon, loc,
                 bp.getX(), bp.getY(), bp.getZ(), sid, 0.0f).cancelled();

@@ -583,6 +583,7 @@ public final class Mc264Hooks {
     public static final String CLS_ABSTRACT_ILLAGER = "net/minecraft/world/entity/monster/illager/AbstractIllager";
     public static final String CLS_WARDEN = "net/minecraft/world/entity/monster/warden/Warden";
     public static final String CLS_PROJECTILE = "net/minecraft/world/entity/projectile/Projectile";
+    public static final String CLS_PROJECTILE_UTIL = "net/minecraft/world/entity/projectile/ProjectileUtil";
     public static final String CLS_POI_TYPES = "net/minecraft/world/entity/ai/village/poi/PoiTypes";
     public static final String CLS_GIVE_GIFT_TO_HERO = "net/minecraft/world/entity/ai/behavior/GiveGiftToHero";
     public static final String CLS_TOOLTIP_FLAG = "net/minecraft/world/item/TooltipFlag";
@@ -1332,7 +1333,46 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/entity/projectile/Projectile;Lnet/minecraft/world/phys/HitResult;)Z",
                 Arg.THIS, Arg.aload(1))
         )),
+        // #2196: opt-in server-side swept projectile collision against moving block volumes.
+        Map.entry(CLS_PROJECTILE_UTIL, List.of(
+            Hook.redirectInvoke(
+                "getHitResult",
+                "(Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/world/entity/Entity;Ljava/util/function/Predicate;Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/world/level/Level;FLnet/minecraft/world/level/ClipContext$Block;)Lnet/minecraft/world/phys/HitResult;",
+                InvokeMatch.first(
+                    "net/minecraft/world/level/Level",
+                    "clipIncludingBorder",
+                    "(Lnet/minecraft/world/level/ClipContext;)Lnet/minecraft/world/phys/BlockHitResult;"),
+                BLOCK_COLLIDER, "clipProjectileIncludingBorder",
+                "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/ClipContext;Lnet/minecraft/world/entity/Entity;)Lnet/minecraft/world/phys/BlockHitResult;",
+                Arg.aload(1))
+        )),
         Map.entry(CLS_ABSTRACT_ARROW, List.of(
+            Hook.redirectInvoke(
+                "tick",
+                "()V",
+                InvokeMatch.first(
+                    "net/minecraft/world/level/Level",
+                    "clipIncludingBorder",
+                    "(Lnet/minecraft/world/level/ClipContext;)Lnet/minecraft/world/phys/BlockHitResult;"),
+                BLOCK_COLLIDER, "clipProjectileIncludingBorder",
+                "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/ClipContext;Lnet/minecraft/world/entity/Entity;)Lnet/minecraft/world/phys/BlockHitResult;",
+                Arg.THIS),
+            Hook.redirectInvoke(
+                "onHitBlock",
+                "(Lnet/minecraft/world/phys/BlockHitResult;)V",
+                InvokeMatch.first(
+                    "net/minecraft/world/level/Level",
+                    "getBlockState",
+                    "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;"),
+                BLOCK_COLLIDER, "resolveArrowHitBlockState",
+                "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/BlockHitResult;)Lnet/minecraft/world/level/block/state/BlockState;",
+                Arg.aload(1)),
+            Hook.tailFilterReturn(
+                "shouldFall",
+                "()Z",
+                BLOCK_COLLIDER, "filterArrowShouldFall",
+                "(ZLnet/minecraft/world/entity/Entity;)Z",
+                Arg.THIS),
             Hook.head(
                 "playerTouch",
                 "(Lnet/minecraft/world/entity/player/Player;)V",

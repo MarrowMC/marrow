@@ -9829,8 +9829,9 @@ pub shareable service WorldWrite {
     /// dry player-climbable `MarrowBlock`s) are climbable and carry climbers while the volume's
     /// local `+Y` stays within 45 degrees of world `+Y`, and walking plays the supporting block's
     /// material step sound from distance walked relative to the volume (silent during passive carry).
-    /// Known limits: projectiles and terrain-only raycasts (`WorldRead.raycast_shapes`) pass through
-    /// (use `WorldRead.raycast_block_colliders` for posed volumes), squeezing deals no crush damage,
+    /// Known limits: projectiles pass through unless `COLLIDER_POSE_HIT_PROJECTILES` is set on the
+    /// server pose, terrain-only raycasts (`WorldRead.raycast_shapes`) pass through (use
+    /// `WorldRead.raycast_block_colliders` for posed volumes), squeezing deals no crush damage,
     /// and multi-player
     /// network testing is not yet
     /// done. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
@@ -10769,8 +10770,9 @@ pub shareable service InputWrite {
     /// dry player-climbable `MarrowBlock`s) are climbable and carry climbers while the volume's
     /// local `+Y` stays within 45 degrees of world `+Y`, and walking plays the supporting block's
     /// material step sound from distance walked relative to the volume (silent during passive carry).
-    /// Known limits: projectiles and terrain-only raycasts (`WorldRead.raycast_shapes`) pass through
-    /// (use `WorldRead.raycast_block_colliders` for posed volumes), squeezing deals no crush damage,
+    /// Known limits: projectiles pass through unless `COLLIDER_POSE_HIT_PROJECTILES` is set on the
+    /// server pose, terrain-only raycasts (`WorldRead.raycast_shapes`) pass through (use
+    /// `WorldRead.raycast_block_colliders` for posed volumes), squeezing deals no crush damage,
     /// and multi-player
     /// network testing is not yet
     /// done. Denied on `.Server` hooks, dedicated servers, and remote server-pushed mods. Client-only.

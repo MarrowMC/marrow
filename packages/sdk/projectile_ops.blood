@@ -49,6 +49,11 @@ pub const PROJ_EV_FLAG_CRIT: u32 = 1u32 << 2u32
 pub const PROJ_EV_FLAG_RETURNING: u32 = 1u32 << 3u32
 /// `ProjectileEvent.flags` bit 4: projectile is on fire.
 pub const PROJ_EV_FLAG_ON_FIRE: u32 = 1u32 << 4u32
+/// `ProjectileEvent.flags`: `PROJ_EV_HIT_BLOCK` struck a server-side posed block collider volume
+/// (`COLLIDER_POSE_HIT_PROJECTILES`). `pos` is the world-space contact point, `(bx, by, bz)` is
+/// the volume-local cell, `face` is the volume-local face, and `block_state_id` is the posed
+/// block's state ID (query `WorldRead.raycast_block_colliders` if `owner_slot`/`volume_id` are needed).
+pub const PROJ_EV_FLAG_BLOCK_COLLIDER: u32 = 1u32 << 5u32
 
 /// `ProjectileSpawnSpec.pickup_mode`: `AbstractArrow.Pickup.DISALLOWED`.
 pub const PROJ_PICKUP_DISALLOWED: u8 = 0u8

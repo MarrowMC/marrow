@@ -721,6 +721,8 @@ public final class CombatEntityCodec {
     public static final int PROJ_EV_FLAG_CRIT = 1 << 2;
     public static final int PROJ_EV_FLAG_RETURNING = 1 << 3;
     public static final int PROJ_EV_FLAG_ON_FIRE = 1 << 4;
+    /** {@code PROJ_EV_HIT_BLOCK} struck a posed server-side block collider volume ({@code COLLIDER_POSE_HIT_PROJECTILES}). */
+    public static final int PROJ_EV_FLAG_BLOCK_COLLIDER = 1 << 5;
 
     public static final int PROJ_SPAWN_CRIT = 1 << 0;
     public static final int PROJ_SPAWN_NO_PHYSICS = 1 << 1;

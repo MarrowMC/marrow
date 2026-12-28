@@ -195,11 +195,15 @@ pub const COLLIDER_POSE_ANCHOR_TURN: u32 = SCENE_POSE_ANCHOR_TURN
 pub const COLLIDER_POSE_TELEPORT: u32 = SCENE_POSE_TELEPORT
 /// `BlockColliderPose.flags`: keep the volume registered while letting all entities pass through (bit `6`).
 pub const COLLIDER_POSE_INTANGIBLE: u32 = SCENE_POSE_INTANGIBLE
-/// Bitmask of all valid `COLLIDER_POSE_*` flags (bits `1`, `2`, `5`, `6`; bit `4` is reserved).
+/// `BlockColliderPose.flags`: opt into server-side swept projectile collision against this volume
+/// (ignored while `COLLIDER_POSE_INTANGIBLE` is set; server-only, rejected by `InputWrite.block_scene_collide`).
+pub const COLLIDER_POSE_HIT_PROJECTILES: u32 = 1u32 << 7u32
+/// Bitmask of all valid `COLLIDER_POSE_*` flags (bits `1`, `2`, `5`, `6`, `7`; bit `4` is reserved).
 pub const COLLIDER_POSE_FLAGS_MASK: u32 = COLLIDER_POSE_ANCHORED
     | COLLIDER_POSE_ANCHOR_TURN
     | COLLIDER_POSE_TELEPORT
     | COLLIDER_POSE_INTANGIBLE
+    | COLLIDER_POSE_HIT_PROJECTILES
 
 /// Where one server-side solid block volume is (`76` bytes on the wire).
 ///
@@ -453,7 +457,8 @@ pub fn block_collider_pose_valid(pose: BlockColliderPose) -> bool {
 /// Returns `true` when `pose` is valid for `InputWrite.block_scene_collide` (non-zero `scene_id`, valid `SCENE_POSE_COLLIDE_FLAGS_MASK` flags, finite fields, `0 < scale <= 256`, unit quaternion).
 @budget(max_heap_allocs: 0)
 pub fn block_scene_collide_pose_valid(pose: BlockScenePose) -> bool {
-    bs_collider_pose_fields_ok(pose.scene_id, pose.flags, pose.pos, pose.pivot, pose.rot, pose.scale, pose.anchor.bits)
+    (pose.flags & (~SCENE_POSE_COLLIDE_FLAGS_MASK)) == 0u32
+        && bs_collider_pose_fields_ok(pose.scene_id, pose.flags, pose.pos, pose.pivot, pose.rot, pose.scale, pose.anchor.bits)
 }
 
 /// Decodes and validates one `BlockScenePose` (80 bytes LE) for `InputWrite.block_scene_collide`.

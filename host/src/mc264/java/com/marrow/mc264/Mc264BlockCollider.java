@@ -17,6 +17,12 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.entity.projectile.Projectile;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -87,6 +93,7 @@ public final class Mc264BlockCollider {
     private static final Object FLAG_LOCK = new Object();
     private static volatile boolean hasAnyVolumes;
     private static volatile boolean hasServerVolumes;
+    private static volatile boolean hasServerProjectileVolumes;
     private static volatile boolean hasClientVolumes;
     private static volatile WeakReference<Entity> clientTargetRef;
 
@@ -1207,6 +1214,7 @@ public final class Mc264BlockCollider {
         final int flags;
         final boolean teleport;
         final boolean intangible;
+        final boolean hitProjectiles;
         final double posX, posY, posZ;
         final double pivX, pivY, pivZ;
         final double qx, qy, qz, qw;
@@ -1236,6 +1244,7 @@ public final class Mc264BlockCollider {
             this.flags = flags;
             this.teleport = (flags & ServerPolicyCodec.COLLIDER_POSE_TELEPORT) != 0;
             this.intangible = (flags & ServerPolicyCodec.COLLIDER_POSE_INTANGIBLE) != 0;
+            this.hitProjectiles = !this.intangible && (flags & ServerPolicyCodec.COLLIDER_POSE_HIT_PROJECTILES) != 0;
             this.posX = posX;
             this.posY = posY;
             this.posZ = posZ;
@@ -2124,6 +2133,7 @@ public final class Mc264BlockCollider {
         Pose pose;
         boolean indexed;
         boolean indexedOversized;
+        boolean indexedProjectiles;
         int indexedDim;
         int cx0, cz0, cx1, cz1;
         final double[] worldBounds = new double[6];
@@ -2221,6 +2231,7 @@ public final class Mc264BlockCollider {
         private final Int2ObjectOpenHashMap<DimGrid> grids = new Int2ObjectOpenHashMap<>();
         private int totalBlocks;
         private int indexedCount;
+        private int projectileVolumeCount;
         private int queryStamp;
         private final Int2LongOpenHashMap carriedByVolumeThisTick = new Int2LongOpenHashMap();
         private volatile boolean hasCarriedThisTick;
@@ -2548,6 +2559,10 @@ public final class Mc264BlockCollider {
                 hasStepTrackers = false;
                 Arrays.fill(slotCounts, 0);
                 totalBlocks = 0;
+                projectileVolumeCount = 0;
+                if (!clientSide) {
+                    hasServerProjectileVolumes = false;
+                }
                 if (indexedCount != 0) {
                     indexedCount = 0;
                     publishSideFlag(clientSide, false);
@@ -2555,7 +2570,18 @@ public final class Mc264BlockCollider {
             }
         }
 
+        private void setIndexedProjectilesLocked(Volume v, boolean want) {
+            if (v.indexedProjectiles == want) return;
+            v.indexedProjectiles = want;
+            projectileVolumeCount += want ? 1 : -1;
+            if (projectileVolumeCount < 0) projectileVolumeCount = 0;
+            if (!clientSide) {
+                hasServerProjectileVolumes = projectileVolumeCount > 0;
+            }
+        }
+
         private void unindexLocked(Volume v) {
+            setIndexedProjectilesLocked(v, false);
             if (!v.indexed) return;
             DimGrid g = grids.get(v.indexedDim);
             if (g != null) {
@@ -2581,6 +2607,7 @@ public final class Mc264BlockCollider {
                 unindexLocked(v);
                 return;
             }
+            setIndexedProjectilesLocked(v, p.hitProjectiles && v.geom.hasSolid);
             int ncx0 = toColumn(v.worldBounds[0]);
             int ncz0 = toColumn(v.worldBounds[2]);
             int ncx1 = toColumn(v.worldBounds[3]);
@@ -3295,6 +3322,15 @@ public final class Mc264BlockCollider {
             double dx, double dy, double dz,
             double maxDist
         ) {
+            return raycast(dim, filterSlot, ox, oy, oz, dx, dy, dz, maxDist, false);
+        }
+
+        RayHit raycast(
+            int dim, int filterSlot,
+            double ox, double oy, double oz,
+            double dx, double dy, double dz,
+            double maxDist, boolean projectilesOnly
+        ) {
             if (!Double.isFinite(ox) || !Double.isFinite(oy) || !Double.isFinite(oz)
                 || !Double.isFinite(dx) || !Double.isFinite(dy) || !Double.isFinite(dz)
                 || !Double.isFinite(maxDist) || maxDist <= 0.0
@@ -3333,7 +3369,7 @@ public final class Mc264BlockCollider {
                     if (filterSlot >= 0 && v.slot != filterSlot) continue;
                     Pose pose = v.pose;
                     VolumeGeometry geom = v.geom;
-                    if (pose == null || pose.intangible || pose.dim != dim || geom == null || !geom.hasSolid) {
+                    if (pose == null || pose.intangible || (projectilesOnly && !pose.hitProjectiles) || pose.dim != dim || geom == null || !geom.hasSolid) {
                         continue;
                     }
                     double curMax = best != null ? best.dist : maxDist;
@@ -3625,5 +3661,125 @@ public final class Mc264BlockCollider {
             return 1;
         }
         return encodeRayHit(CLIENT.raycast(dim, filterSlot, ox, oy, oz, dx, dy, dz, maxDist), out);
+    }
+
+    /**
+     * {@link BlockHitResult} subclass returned when a server-side projectile hits a posed block
+     * volume with {@link ServerPolicyCodec#COLLIDER_POSE_HIT_PROJECTILES} (#2196).
+     */
+    public static final class ColliderBlockHitResult extends BlockHitResult {
+        final RayHit rayHit;
+
+        ColliderBlockHitResult(Vec3 location, Direction direction, BlockPos blockPos, boolean inside, RayHit rayHit) {
+            super(location, direction, blockPos, inside);
+            this.rayHit = rayHit;
+        }
+    }
+
+    /** Returns {@code true} when at least one server-side tangible volume has {@code COLLIDER_POSE_HIT_PROJECTILES}. */
+    public static boolean hasServerProjectileVolumes() {
+        return hasServerProjectileVolumes;
+    }
+
+    /** Maps a world-space outward unit normal to its nearest cardinal {@link Direction} without allocation. */
+    static Direction directionFromNormal(double nx, double ny, double nz) {
+        double ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
+        if (ay >= ax && ay >= az) return ny >= 0.0 ? Direction.UP : Direction.DOWN;
+        if (ax >= az) return nx >= 0.0 ? Direction.EAST : Direction.WEST;
+        return nz >= 0.0 ? Direction.SOUTH : Direction.NORTH;
+    }
+
+    /**
+     * Pure helper: returns a {@link RayHit} against projectile-enabled volumes in {@code world}
+     * strictly closer than {@code vanillaHitDist} (pass {@code Double.POSITIVE_INFINITY} on a miss),
+     * or {@code null} when vanilla terrain/border wins or nothing was hit.
+     */
+    static RayHit findCloserProjectileHit(
+        ColliderWorld world, int dim,
+        double fx, double fy, double fz,
+        double tx, double ty, double tz,
+        double vanillaHitDist
+    ) {
+        if (world == null) return null;
+        double dx = tx - fx, dy = ty - fy, dz = tz - fz;
+        double segLen = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (!Double.isFinite(segLen) || segLen <= 0.0) return null;
+        double limit = Math.min(segLen, ServerPolicyCodec.BLOCK_COLLIDER_RAYCAST_MAX_DIST);
+        if (Double.isFinite(vanillaHitDist)) {
+            if (vanillaHitDist <= 0.0) return null;
+            limit = Math.min(limit, vanillaHitDist);
+        }
+        RayHit hit = world.raycast(dim, -1, fx, fy, fz, dx, dy, dz, limit, true);
+        if (hit == null) return null;
+        if (Double.isFinite(vanillaHitDist) && hit.dist() >= vanillaHitDist - 1.0e-9) {
+            return null;
+        }
+        return hit;
+    }
+
+    /**
+     * Redirect hook for {@code Level.clipIncludingBorder(ClipContext)} in
+     * {@code ProjectileUtil.getHitResult} and {@code AbstractArrow.tick}. Single volatile read fast
+     * path when no server volume opts into {@link ServerPolicyCodec#COLLIDER_POSE_HIT_PROJECTILES}.
+     */
+    public static BlockHitResult clipProjectileIncludingBorder(Level level, ClipContext ctx, Entity entity) {
+        BlockHitResult vanilla = level.clipIncludingBorder(ctx);
+        if (!hasServerProjectileVolumes || level.isClientSide() || ctx == null || !(entity instanceof Projectile)) {
+            return vanilla;
+        }
+        Vec3 from = ctx.getFrom();
+        Vec3 to = ctx.getTo();
+        if (from == null || to == null) return vanilla;
+        double vanillaDist = Double.POSITIVE_INFINITY;
+        if (vanilla != null && vanilla.getType() != HitResult.Type.MISS && vanilla.getLocation() != null) {
+            vanillaDist = from.distanceTo(vanilla.getLocation());
+        }
+        RayHit hit = findCloserProjectileHit(
+            SERVER, fastDimId(level), from.x, from.y, from.z, to.x, to.y, to.z, vanillaDist
+        );
+        if (hit == null) return vanilla;
+        Vec3 loc = new Vec3(hit.hitX(), hit.hitY(), hit.hitZ());
+        Direction dir = directionFromNormal(hit.normalX(), hit.normalY(), hit.normalZ());
+        BlockPos bp = BlockPos.containing(hit.hitX(), hit.hitY(), hit.hitZ());
+        boolean inside = (hit.flags() & ServerPolicyCodec.BLOCK_COLLIDER_HIT_INSIDE) != 0;
+        return new ColliderBlockHitResult(loc, dir, bp, inside, hit);
+    }
+
+    /**
+     * Redirect hook for {@code Level.getBlockState(BlockPos)} at the head of
+     * {@code AbstractArrow.onHitBlock}: records the posed volume's actual {@link BlockState} as
+     * {@code lastState} (instead of {@code AIR}) so {@code AbstractArrow.tick} keeps checking
+     * {@code shouldFall()} and releases the arrow cleanly when the volume moves away or is freed.
+     */
+    public static BlockState resolveArrowHitBlockState(Level level, BlockPos pos, BlockHitResult hit) {
+        if (hit instanceof ColliderBlockHitResult cbhr && !level.isClientSide()) {
+            Mc264Adapter ad = Mc264Adapter.activeAdapter();
+            BlockState st = ad != null ? ad.resolveBlockStateQuiet(cbhr.rayHit.stateId()) : null;
+            if (st != null && !st.isAir()) {
+                return st;
+            }
+            return Blocks.STONE.defaultBlockState();
+        }
+        return level.getBlockState(pos);
+    }
+
+    /**
+     * Tail-filter hook on {@code AbstractArrow.shouldFall()}: keeps a server-side arrow lodged in a
+     * projectile-enabled moving block volume while the volume still intersects vanilla's
+     * {@code 0.06}-block probe box around the arrow's position.
+     */
+    public static boolean filterArrowShouldFall(boolean vanillaShouldFall, Entity arrow) {
+        if (!vanillaShouldFall || !hasServerProjectileVolumes || arrow == null) {
+            return vanillaShouldFall;
+        }
+        Level level = arrow.level();
+        if (level == null || level.isClientSide()) {
+            return vanillaShouldFall;
+        }
+        double x = arrow.getX(), y = arrow.getY(), z = arrow.getZ();
+        if (SERVER.intersectsAny(arrow, fastDimId(level), x - 0.06, y - 0.06, z - 0.06, x + 0.06, y + 0.06, z + 0.06)) {
+            return false;
+        }
+        return true;
     }
 }

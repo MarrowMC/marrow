@@ -36,6 +36,7 @@ public final class Mc264BlockSceneTest {
             testBlockColliderClimbable2197();
             testBlockColliderRaycast();
             testBlockColliderFootsteps2198();
+            testBlockColliderProjectiles2196();
         } finally {
             Mc264BlockScene.reset();
         }
@@ -1564,6 +1565,71 @@ public final class Mc264BlockSceneTest {
             check(edge != null && edge.stateId() == STONE, "i2198: edge footprint fallback selects stone");
         } finally {
             w.reset();
+        }
+    }
+
+    private static void testBlockColliderProjectiles2196() {
+        Mc264BlockCollider.resetServer();
+        try {
+            check(!Mc264BlockCollider.hasServerProjectileVolumes(), "i2196: fast-path off initially");
+            check(ServerPolicyCodec.COLLIDER_POSE_HIT_PROJECTILES == (1 << 7), "i2196: flag bit 7");
+            check(ServerPolicyCodec.isValidColliderPoseFlags(ServerPolicyCodec.COLLIDER_POSE_HIT_PROJECTILES, 0L),
+                "i2196: flag accepted on server pose");
+            check((ClientVfxCodec.SCENE_POSE_COLLIDE_FLAGS_MASK & ServerPolicyCodec.COLLIDER_POSE_HIT_PROJECTILES) == 0,
+                "i2196: flag not in client SCENE_POSE_COLLIDE_FLAGS_MASK");
+
+            Mc264BlockCollider.ShapeResolver res = sid -> switch (sid) {
+                case 1 -> Mc264BlockCollider.FULL_BLOCK_BOXES;
+                case 2 -> new double[] { 0.0, 0.0, 0.0, 1.0, 1.0, 0.125 }; // thin wall
+                default -> Mc264BlockCollider.EMPTY_BOXES;
+            };
+            Mc264BlockCollider.ColliderWorld srv = Mc264BlockCollider.SERVER;
+            byte[] cube = encodeSceneBlocks(new int[][] { { 0, 0, 0, 1 } });
+            check(srv.upsertChunk(1, 1, 0, 1, 0, 1, cube, 0, res), "i2196: upsert cube");
+
+            // Default pose (without COLLIDER_POSE_HIT_PROJECTILES) does NOT intercept projectiles.
+            srv.applyPose(1, 1, Mc264BlockCollider.Pose.create(0, 0, 0, 80, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            check(!Mc264BlockCollider.hasServerProjectileVolumes(), "i2196: opt-in only");
+            check(Mc264BlockCollider.findCloserProjectileHit(srv, 0, 0.5, 80.5, -2.0, 0.5, 80.5, 5.0, 5.0) == null,
+                "i2196: non-opted volume ignored");
+
+            // Opt in at (0, 80, 0) with terrain stone at z = 3 (dist = 5.0 from z = -2): posed cube wins at dist = 2.0.
+            srv.applyPose(1, 1, Mc264BlockCollider.Pose.create(
+                0, ServerPolicyCodec.COLLIDER_POSE_HIT_PROJECTILES, 0, 80, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            check(Mc264BlockCollider.hasServerProjectileVolumes(), "i2196: fast-path on (same-bucket reindex)");
+            Mc264BlockCollider.RayHit h = Mc264BlockCollider.findCloserProjectileHit(
+                srv, 0, 0.5, 80.5, -2.0, 0.5, 80.5, 5.0, 5.0);
+            check(h != null && h.volumeId() == 1 && h.localFace() == 2 && Math.abs(h.dist() - 2.0) < 1e-9,
+                "i2196: posed cube beats farther terrain at dist 2.0");
+
+            // Earlier terrain obstacle at dist = 1.5 wins; tied terrain at dist = 2.0 also wins.
+            check(Mc264BlockCollider.findCloserProjectileHit(srv, 0, 0.5, 80.5, -2.0, 0.5, 80.5, 5.0, 1.5) == null,
+                "i2196: earlier terrain wins");
+            check(Mc264BlockCollider.findCloserProjectileHit(srv, 0, 0.5, 80.5, -2.0, 0.5, 80.5, 5.0, 2.0) == null,
+                "i2196: tied terrain wins");
+
+            // High-speed projectile (100 blocks/tick) crossing a rotated thin 0.125-thick plate.
+            byte[] thin = encodeSceneBlocks(new int[][] { { 0, 0, 0, 2 } });
+            check(srv.upsertChunk(1, 2, 0, 1, 0, 1, thin, 0, res), "i2196: upsert thin");
+            double s45 = Math.sqrt(0.5);
+            srv.applyPose(1, 2, Mc264BlockCollider.Pose.create(
+                0, ServerPolicyCodec.COLLIDER_POSE_HIT_PROJECTILES, 20, 80, 20, 0.5, 0.5, 0.0625, 0, s45, 0, s45, 1.0, null));
+            Mc264BlockCollider.RayHit ht = Mc264BlockCollider.findCloserProjectileHit(
+                srv, 0, -30.0, 80.0, 20.0, 70.0, 80.0, 20.0, Double.POSITIVE_INFINITY);
+            check(ht != null && ht.volumeId() == 2 && Math.abs(ht.dist() - 49.9375) < 1e-6,
+                "i2196: high-speed hits rotated thin plate");
+
+            // Intangible turns off projectile hit and drops fast-path when all cleared.
+            srv.applyPose(1, 1, Mc264BlockCollider.Pose.create(
+                0, ServerPolicyCodec.COLLIDER_POSE_HIT_PROJECTILES | ServerPolicyCodec.COLLIDER_POSE_INTANGIBLE,
+                0, 80, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            check(Mc264BlockCollider.findCloserProjectileHit(srv, 0, 0.5, 80.5, -2.0, 0.5, 80.5, 5.0, 5.0) == null,
+                "i2196: intangible skipped");
+            check(Mc264BlockCollider.hasServerProjectileVolumes(), "i2196: v2 still active");
+            check(srv.freeVolume(Mc264BlockCollider.volumeKey(1, 2)), "i2196: free v2");
+            check(!Mc264BlockCollider.hasServerProjectileVolumes(), "i2196: fast-path off after free");
+        } finally {
+            Mc264BlockCollider.resetServer();
         }
     }
 }

@@ -291,9 +291,12 @@ public final class ServerPolicyCodec {
     public static final int COLLIDER_POSE_TELEPORT = ClientVfxCodec.SCENE_POSE_TELEPORT;
     /** {@code BlockColliderPose.flags}: keep the volume registered while letting all entities pass through (bit 6). */
     public static final int COLLIDER_POSE_INTANGIBLE = ClientVfxCodec.SCENE_POSE_INTANGIBLE;
-    /** Bitmask of all valid {@code COLLIDER_POSE_*} flags (bits 1, 2, 5, 6; bit 4 stays reserved). */
+    /** {@code BlockColliderPose.flags}: opt into server-side swept projectile collision against this volume (#2196). */
+    public static final int COLLIDER_POSE_HIT_PROJECTILES = 1 << 7;
+    /** Bitmask of all valid {@code COLLIDER_POSE_*} flags (bits 1, 2, 5, 6, 7; bit 4 stays reserved). */
     public static final int COLLIDER_POSE_FLAGS_MASK =
-        COLLIDER_POSE_ANCHORED | COLLIDER_POSE_ANCHOR_TURN | COLLIDER_POSE_TELEPORT | COLLIDER_POSE_INTANGIBLE;
+        COLLIDER_POSE_ANCHORED | COLLIDER_POSE_ANCHOR_TURN | COLLIDER_POSE_TELEPORT | COLLIDER_POSE_INTANGIBLE
+            | COLLIDER_POSE_HIT_PROJECTILES;
 
     /** Returns {@code true} when {@code flags} is a valid {@code block_collider_upsert} flag combination. */
     public static boolean isValidColliderUpsertFlags(int flags) {
