@@ -224,9 +224,9 @@ priv const WM_SPARE_PAGES: u64 = 16u64
 pub struct ChunkStorageStats {
     /// Number of loaded sections stored as a single uniform scalar (0 block-page bytes).
     pub uniform_sections: u64
-    /// Number of loaded sections stored in 4-bit palette pages (`2,113` B payload each).
+    /// Number of loaded sections stored in 4-bit palette pages (`2,145` B payload each).
     pub pal4_sections: u64
-    /// Number of loaded sections stored in 8-bit palette pages (`5,122` B payload each).
+    /// Number of loaded sections stored in 8-bit palette pages (`5,634` B payload each).
     pub pal8_sections: u64
     /// Number of loaded sections stored in dense `u32` pages (`16,384` B payload each).
     pub dense_sections: u64
@@ -262,6 +262,8 @@ pub struct ChunkMirror {
     priv p4_data: Vec<u8>
     /// Pooled 4-bit palette tables (`len == p4_page_cap * 16`).
     priv p4_pal: Vec<u32>
+    /// Per-entry voxel reference counts for 4-bit palette pages (`len == p4_page_cap * 16`).
+    priv p4_cnt: Vec<u16>
     /// Active palette entry count per 4-bit page (`len == p4_page_cap`, values `0..=16`).
     priv p4_len: Vec<u8>
     /// Free-list stack of recycled 4-bit page indices (`len == p4_page_cap`).
@@ -276,6 +278,8 @@ pub struct ChunkMirror {
     priv p8_data: Vec<u8>
     /// Pooled 8-bit palette tables (`len == p8_page_cap * 256`).
     priv p8_pal: Vec<u32>
+    /// Per-entry voxel reference counts for 8-bit palette pages (`len == p8_page_cap * 256`).
+    priv p8_cnt: Vec<u16>
     /// Active palette entry count per 8-bit page (`len == p8_page_cap`, values `0..=256`).
     priv p8_len: Vec<u16>
     /// Free-list stack of recycled 8-bit page indices (`len == p8_page_cap`).
@@ -409,6 +413,7 @@ priv fn chunk_mirror_alloc(initial_cap: u64, initial_pages: u64, max_cap: u64) -
         uniform_state: Vec.filled<u32>(initial_cap, 0u32),
         p4_data: Vec.filled<u8>(p_cap * SECTION_PAL4_BYTES, 0u8),
         p4_pal: Vec.filled<u32>(p_cap * SECTION_PAL4_CAP, 0u32),
+        p4_cnt: Vec.filled<u16>(p_cap * SECTION_PAL4_CAP, 0u16),
         p4_len: Vec.filled<u8>(p_cap, 0u8),
         free_p4_pages: Vec.filled<u32>(p_cap, 0u32),
         free_p4_len: 0u64,
@@ -416,6 +421,7 @@ priv fn chunk_mirror_alloc(initial_cap: u64, initial_pages: u64, max_cap: u64) -
         p4_page_cap: p_cap,
         p8_data: Vec.filled<u8>(p_cap * SECTION_VOL, 0u8),
         p8_pal: Vec.filled<u32>(p_cap * SECTION_PAL8_CAP, 0u32),
+        p8_cnt: Vec.filled<u16>(p_cap * SECTION_PAL8_CAP, 0u16),
         p8_len: Vec.filled<u16>(p_cap, 0u16),
         free_p8_pages: Vec.filled<u32>(p_cap, 0u32),
         free_p8_len: 0u64,
@@ -616,8 +622,8 @@ pub fn chunk_storage_stats(cm: ChunkMirror) -> ChunkStorageStats {
     let dense_live: u64 = cm.state_page_alloc - cm.free_state_len
     let non_uni: u64 = p4_live + p8_live + dense_live
     let uni_live: u64 = if cm.count >= non_uni { cm.count - non_uni } else { 0u64 }
-    let p4_payload: u64 = SECTION_PAL4_BYTES + SECTION_PAL4_CAP * 4u64 + 1u64
-    let p8_payload: u64 = SECTION_VOL + SECTION_PAL8_CAP * 4u64 + 2u64
+    let p4_payload: u64 = SECTION_PAL4_BYTES + SECTION_PAL4_CAP * 4u64 + SECTION_PAL4_CAP * 2u64 + 1u64
+    let p8_payload: u64 = SECTION_VOL + SECTION_PAL8_CAP * 4u64 + SECTION_PAL8_CAP * 2u64 + 2u64
     let dense_payload: u64 = SECTION_VOL * 4u64
     let state_used: u64 = p4_live * p4_payload + p8_live * p8_payload + dense_live * dense_payload
     let state_alloc: u64 = cm.p4_page_cap * (p4_payload + 4u64)
@@ -747,6 +753,7 @@ priv fn chunk_ensure_p4_pages(mut cm: ChunkMirror, min_spare: u64) {
     }
     extend_u8(mut cm.p4_data, add * SECTION_PAL4_BYTES, 0u8)
     extend_u32(mut cm.p4_pal, add * SECTION_PAL4_CAP, 0u32)
+    extend_u16(mut cm.p4_cnt, add * SECTION_PAL4_CAP, 0u16)
     extend_u8(mut cm.p4_len, add, 0u8)
     extend_u32(mut cm.free_p4_pages, add, 0u32)
     cm.p4_page_cap = new_cap
@@ -766,6 +773,7 @@ priv fn chunk_ensure_p8_pages(mut cm: ChunkMirror, min_spare: u64) {
     }
     extend_u8(mut cm.p8_data, add * SECTION_VOL, 0u8)
     extend_u32(mut cm.p8_pal, add * SECTION_PAL8_CAP, 0u32)
+    extend_u16(mut cm.p8_cnt, add * SECTION_PAL8_CAP, 0u16)
     extend_u16(mut cm.p8_len, add, 0u16)
     extend_u32(mut cm.free_p8_pages, add, 0u32)
     cm.p8_page_cap = new_cap
@@ -1038,6 +1046,7 @@ priv fn chunk_commit_paletted(mut cm: ChunkMirror, slot_u: u64, pal: [u32], pal_
         let pi: u64 = 0u64
         while pi < pal_len {
             cm.p4_pal[p_base + pi] = pal[pi]
+            cm.p4_cnt[p_base + pi] = 0u16
             pi += 1u64
         }
         cm.p4_len[pu] = pal_len.to_u8()
@@ -1047,6 +1056,8 @@ priv fn chunk_commit_paletted(mut cm: ChunkMirror, slot_u: u64, pal: [u32], pal_
             let lo: u8 = indices[k << 1u64] & 0x0Fu8
             let hi: u8 = indices[(k << 1u64) + 1u64] & 0x0Fu8
             cm.p4_data[d_base + k] = lo | (hi << 4u8)
+            cm.p4_cnt[p_base + lo.to_u64()] += 1u16
+            cm.p4_cnt[p_base + hi.to_u64()] += 1u16
             k += 1u64
         }
         return
@@ -1057,13 +1068,16 @@ priv fn chunk_commit_paletted(mut cm: ChunkMirror, slot_u: u64, pal: [u32], pal_
     let pi: u64 = 0u64
     while pi < pal_len {
         cm.p8_pal[p_base + pi] = pal[pi]
+        cm.p8_cnt[p_base + pi] = 0u16
         pi += 1u64
     }
     cm.p8_len[pu] = pal_len.to_u16()
     let d_base: u64 = pu * SECTION_VOL
     let i: u64 = 0u64
     while i < SECTION_VOL {
-        cm.p8_data[d_base + i] = indices[i]
+        let idx: u8 = indices[i]
+        cm.p8_data[d_base + i] = idx
+        cm.p8_cnt[p_base + idx.to_u64()] += 1u16
         i += 1u64
     }
 }
@@ -2441,39 +2455,6 @@ priv fn chunk_p4_set_nibble(mut cm: ChunkMirror, d_base: u64, vidx: u32, idx: u8
 }
 
 @budget(max_heap_allocs: 0)
-priv fn chunk_p4_idx_used_elsewhere(cm: ChunkMirror, d_base: u64, skip_vidx: u32, target: u8) -> bool {
-    let skip_b: u64 = (skip_vidx >> 1u32).to_u64()
-    let skip_odd: bool = (skip_vidx & 1u32) != 0u32
-    let k: u64 = 0u64
-    while k < SECTION_PAL4_BYTES {
-        let b: u8 = cm.p4_data[d_base + k]
-        let lo: u8 = b & 0x0Fu8
-        let hi: u8 = (b >> 4u8) & 0x0Fu8
-        if k == skip_b {
-            if skip_odd && lo == target { return true }
-            if !skip_odd && hi == target { return true }
-        } else if lo == target || hi == target {
-            return true
-        }
-        k += 1u64
-    }
-    false
-}
-
-@budget(max_heap_allocs: 0)
-priv fn chunk_p8_idx_used_elsewhere(cm: ChunkMirror, d_base: u64, skip_vidx: u32, target: u8) -> bool {
-    let skip_u: u64 = skip_vidx.to_u64()
-    let i: u64 = 0u64
-    while i < SECTION_VOL {
-        if i != skip_u && cm.p8_data[d_base + i] == target {
-            return true
-        }
-        i += 1u64
-    }
-    false
-}
-
-@budget(max_heap_allocs: 0)
 priv fn chunk_write_slot_state(mut cm: ChunkMirror, slot_u: u64, vidx: u32, prev: u32, state_id: u32) -> bool {
     let kind: u8 = cm.state_kind[slot_u]
     if kind == STATE_KIND_UNIFORM {
@@ -2491,6 +2472,8 @@ priv fn chunk_write_slot_state(mut cm: ChunkMirror, slot_u: u64, vidx: u32, prev
         let p_base: u64 = npu * SECTION_PAL4_CAP
         cm.p4_pal[p_base] = prev
         cm.p4_pal[p_base + 1u64] = state_id
+        cm.p4_cnt[p_base] = (SECTION_VOL - 1u64).to_u16()
+        cm.p4_cnt[p_base + 1u64] = 1u16
         cm.p4_len[npu] = 2u8
         chunk_p4_set_nibble(mut cm, d_base, vidx, 1u8)
         cm.state_kind[slot_u] = STATE_KIND_PAL4
@@ -2503,24 +2486,30 @@ priv fn chunk_write_slot_state(mut cm: ChunkMirror, slot_u: u64, vidx: u32, prev
         let p_base: u64 = pu * SECTION_PAL4_CAP
         let d_base: u64 = pu * SECTION_PAL4_BYTES
         let plen: u64 = cm.p4_len[pu].to_u64()
+        let cur_b: u8 = cm.p4_data[d_base + (vidx >> 1u32).to_u64()]
+        let prev_u: u64 = (if (vidx & 1u32) == 0u32 { cur_b & 0x0Fu8 } else { (cur_b >> 4u8) & 0x0Fu8 }).to_u64()
         let pi: u64 = 0u64
         while pi < plen {
             if cm.p4_pal[p_base + pi] == state_id {
-                chunk_p4_set_nibble(mut cm, d_base, vidx, pi.to_u8())
+                if prev_u != pi {
+                    cm.p4_cnt[p_base + prev_u] -= 1u16
+                    cm.p4_cnt[p_base + pi] += 1u16
+                    chunk_p4_set_nibble(mut cm, d_base, vidx, pi.to_u8())
+                }
                 return true
             }
             pi += 1u64
         }
         if plen < SECTION_PAL4_CAP {
             cm.p4_pal[p_base + plen] = state_id
+            cm.p4_cnt[p_base + prev_u] -= 1u16
+            cm.p4_cnt[p_base + plen] = 1u16
             cm.p4_len[pu] = (plen + 1u64).to_u8()
             chunk_p4_set_nibble(mut cm, d_base, vidx, plen.to_u8())
             return true
         }
-        let cur_b: u8 = cm.p4_data[d_base + (vidx >> 1u32).to_u64()]
-        let prev_idx: u8 = if (vidx & 1u32) == 0u32 { cur_b & 0x0Fu8 } else { (cur_b >> 4u8) & 0x0Fu8 }
-        if !chunk_p4_idx_used_elsewhere(cm, d_base, vidx, prev_idx) {
-            cm.p4_pal[p_base + prev_idx.to_u64()] = state_id
+        if cm.p4_cnt[p_base + prev_u] == 1u16 {
+            cm.p4_pal[p_base + prev_u] = state_id
             return true
         }
         let np: u32 = chunk_try_pop_p8_page(mut cm)
@@ -2532,9 +2521,12 @@ priv fn chunk_write_slot_state(mut cm: ChunkMirror, slot_u: u64, vidx: u32, prev
         let ci: u64 = 0u64
         while ci < SECTION_PAL4_CAP {
             cm.p8_pal[np_base + ci] = cm.p4_pal[p_base + ci]
+            cm.p8_cnt[np_base + ci] = cm.p4_cnt[p_base + ci]
             ci += 1u64
         }
+        cm.p8_cnt[np_base + prev_u] -= 1u16
         cm.p8_pal[np_base + SECTION_PAL4_CAP] = state_id
+        cm.p8_cnt[np_base + SECTION_PAL4_CAP] = 1u16
         cm.p8_len[npu] = (SECTION_PAL4_CAP + 1u64).to_u16()
         let nd_base: u64 = npu * SECTION_VOL
         let k: u64 = 0u64
@@ -2558,23 +2550,29 @@ priv fn chunk_write_slot_state(mut cm: ChunkMirror, slot_u: u64, vidx: u32, prev
         let p_base: u64 = pu * SECTION_PAL8_CAP
         let d_base: u64 = pu * SECTION_VOL
         let plen: u64 = cm.p8_len[pu].to_u64()
+        let prev_u: u64 = cm.p8_data[d_base + vidx.to_u64()].to_u64()
         let pi: u64 = 0u64
         while pi < plen {
             if cm.p8_pal[p_base + pi] == state_id {
-                cm.p8_data[d_base + vidx.to_u64()] = pi.to_u8()
+                if prev_u != pi {
+                    cm.p8_cnt[p_base + prev_u] -= 1u16
+                    cm.p8_cnt[p_base + pi] += 1u16
+                    cm.p8_data[d_base + vidx.to_u64()] = pi.to_u8()
+                }
                 return true
             }
             pi += 1u64
         }
         if plen < SECTION_PAL8_CAP {
             cm.p8_pal[p_base + plen] = state_id
+            cm.p8_cnt[p_base + prev_u] -= 1u16
+            cm.p8_cnt[p_base + plen] = 1u16
             cm.p8_len[pu] = (plen + 1u64).to_u16()
             cm.p8_data[d_base + vidx.to_u64()] = plen.to_u8()
             return true
         }
-        let prev_idx: u8 = cm.p8_data[d_base + vidx.to_u64()]
-        if !chunk_p8_idx_used_elsewhere(cm, d_base, vidx, prev_idx) {
-            cm.p8_pal[p_base + prev_idx.to_u64()] = state_id
+        if cm.p8_cnt[p_base + prev_u] == 1u16 {
+            cm.p8_pal[p_base + prev_u] = state_id
             return true
         }
         let np: u32 = chunk_try_pop_state_page(mut cm)
@@ -3047,6 +3045,9 @@ priv fn chunk_check_invariants(cm: ChunkMirror) -> bool {
     if cm.p4_page_alloc > cm.p4_page_cap || cm.p8_page_alloc > cm.p8_page_cap || cm.state_page_alloc > cm.state_page_cap {
         return false
     }
+    if cm.p4_cnt.len() != cm.p4_page_cap * SECTION_PAL4_CAP || cm.p8_cnt.len() != cm.p8_page_cap * SECTION_PAL8_CAP {
+        return false
+    }
     if cm.free_p4_len > cm.p4_page_alloc || cm.free_p8_len > cm.p8_page_alloc || cm.free_state_len > cm.state_page_alloc {
         return false
     }
@@ -3089,6 +3090,24 @@ priv fn chunk_check_invariants(cm: ChunkMirror) -> bool {
                 if pu >= cm.p4_page_alloc || used_p4[pu] != 0u8 { return false }
                 let pl: u8 = cm.p4_len[pu]
                 if pl == 0u8 || pl.to_u64() > SECTION_PAL4_CAP { return false }
+                let hist4: [u16; 16] = [0u16; 16]
+                let d4: u64 = pu * SECTION_PAL4_BYTES
+                let k4: u64 = 0u64
+                while k4 < SECTION_PAL4_BYTES {
+                    let b: u8 = cm.p4_data[d4 + k4]
+                    let lo: u8 = b & 0x0Fu8
+                    let hi: u8 = (b >> 4u8) & 0x0Fu8
+                    if lo >= pl || hi >= pl { return false }
+                    hist4[lo.to_u64()] += 1u16
+                    hist4[hi.to_u64()] += 1u16
+                    k4 += 1u64
+                }
+                let pb4: u64 = pu * SECTION_PAL4_CAP
+                let c4: u64 = 0u64
+                while c4 < pl.to_u64() {
+                    if cm.p4_cnt[pb4 + c4] != hist4[c4] { return false }
+                    c4 += 1u64
+                }
                 used_p4[pu] = 1u8
                 live_p4 += 1u64
             } else if sk == STATE_KIND_PAL8 {
@@ -3096,6 +3115,21 @@ priv fn chunk_check_invariants(cm: ChunkMirror) -> bool {
                 if pu >= cm.p8_page_alloc || used_p8[pu] != 0u8 { return false }
                 let pl: u16 = cm.p8_len[pu]
                 if pl == 0u16 || pl.to_u64() > SECTION_PAL8_CAP { return false }
+                let hist8: [u16; 256] = [0u16; 256]
+                let d8: u64 = pu * SECTION_VOL
+                let k8: u64 = 0u64
+                while k8 < SECTION_VOL {
+                    let idx: u16 = cm.p8_data[d8 + k8].to_u16()
+                    if idx >= pl { return false }
+                    hist8[idx.to_u64()] += 1u16
+                    k8 += 1u64
+                }
+                let pb8: u64 = pu * SECTION_PAL8_CAP
+                let c8: u64 = 0u64
+                while c8 < pl.to_u64() {
+                    if cm.p8_cnt[pb8 + c8] != hist8[c8] { return false }
+                    c8 += 1u64
+                }
                 used_p8[pu] = 1u8
                 live_p8 += 1u64
             } else if sk == STATE_KIND_DENSE {
