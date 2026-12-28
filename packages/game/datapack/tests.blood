@@ -2466,3 +2466,54 @@ test "marrow:conditions tag_not_empty routes as VanillaOk, fails closed, and fil
         bci += 1u64
     }
 }
+
+priv fn make_many_tex_model_json(distinct: u64, with_dup: bool) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(distinct * 14u64 + 64u64)
+    b.push_str("{\"textures\":{")
+    let i: u64 = 0u64
+    while i < distinct {
+        if i > 0u64 { b.push_byte(',') }
+        b.push_byte('"')
+        b.push_u64(i)
+        b.push_str("\":\"a:b\"")
+        i += 1u64
+    }
+    if with_dup && distinct > 0u64 {
+        b.push_str(",\"0\":\"a:c\"")
+    }
+    b.push_str("}}")
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "issue_2047_mmdl_texture_binding_limit_65535_and_65536" {
+    assert MMDL_MAX_MODEL_TEXTURES == 65535u64
+    let warns: Vec<str> = Vec.new<str>()
+    let mc: ModelCompiler = ModelCompiler.new()
+
+    // 65,535 distinct keys (plus 1 duplicate key = 65,536 raw entries) fits in MMDL v1.
+    let ok_json: Vec<u8> = make_many_tex_model_json(65535u64, true)
+    assert mc.add_model_json_checked("demo:shape/ok", "assets/demo/models/shape/ok.json", ok_json.view_of(), mut warns) == .Ok(true)
+    assert warns.len() == 0u64
+
+    // 65,536 distinct keys is rejected with path, count, and limit, without mutating the compiler.
+    let big_json: Vec<u8> = make_many_tex_model_json(65536u64, false)
+    match mc.add_model_json_checked("demo:shape/big", "assets/demo/models/shape/big.json", big_json.view_of(), mut warns) {
+        .Err { error } => {
+            assert error.contains("assets/demo/models/shape/big.json")
+            assert error.contains("65536")
+            assert error.contains("65535")
+        },
+        .Ok { .. } => assert false,
+    }
+    assert !mc.add_model_json("demo:shape/big", big_json.view_of(), mut warns)
+    assert warns.len() == 1u64 && warns[0u64].contains("65536") && warns[0u64].contains("65535")
+
+    let mmdl: Vec<u8> = mc.finish()
+    let mv: [u8] = mmdl.view_of()
+    assert verify_mmdl(mv)
+    assert mmdl_model_count(mv) == 1u32
+    let .Some(mi) = mmdl_find_model(mv, id_hash("demo:shape/ok")) else { assert false; return }
+    let .Some(mr) = mmdl_model_at(mv, mi) else { assert false; return }
+    assert mr.tex_len == 65535u16
+    assert mmdl_find_model(mv, id_hash("demo:shape/big")) is .None
+}

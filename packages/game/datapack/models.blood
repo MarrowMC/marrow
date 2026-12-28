@@ -24,6 +24,9 @@ pub const MMDL_BLOCKSTATE_BYTES: u64 = 24u64
 /// Fixed byte stride of one `ModelTexture` (`24` bytes).
 pub const MMDL_TEXTURE_BYTES: u64 = 24u64
 
+/// Maximum distinct texture bindings stored per model in an `MMDL` v1 `ModelRecord` (`tex_len: u16`).
+pub const MMDL_MAX_MODEL_TEXTURES: u64 = 65535u64
+
 /// Fixed byte stride of one `DisplayTransform` (`40` bytes).
 pub const MMDL_DISPLAY_BYTES: u64 = 40u64
 
@@ -446,15 +449,37 @@ pub fn ModelCompiler.new() -> ModelCompiler {
 
 /// Parses one Minecraft model JSON document (`assets/<ns>/models/<rest>.json`) under `model_id`
 /// (`"<ns>:<rest>"`). Duplicate `model_id` values use last-write-wins semantics.
+/// Models exceeding `MMDL_MAX_MODEL_TEXTURES` (`65535`) distinct texture bindings are rejected
+/// (not truncated), appending a diagnostic to `warnings` and returning `false`.
 pub fn ModelCompiler.add_model_json(
     mut c: ModelCompiler,
     model_id: str,
     raw: [u8],
     mut warnings: Vec<str>,
 ) -> bool {
+    match c.add_model_json_checked(model_id, model_id, raw, mut warnings) {
+        .Ok { value } => value,
+        .Err { error } => {
+            warnings.push(move error)
+            false
+        },
+    }
+}
+
+/// Parses one Minecraft model JSON document under `model_id`, using `source_path` in overflow
+/// diagnostics. Returns `.Err` without mutating `c` when the deduplicated texture binding count
+/// exceeds `MMDL_MAX_MODEL_TEXTURES` (`65535`), `.Ok(false)` for malformed JSON (with a warning),
+/// and `.Ok(true)` when staged.
+pub fn ModelCompiler.add_model_json_checked(
+    mut c: ModelCompiler,
+    model_id: str,
+    source_path: str,
+    raw: [u8],
+    mut warnings: Vec<str>,
+) -> Result<bool, str> {
     if !dp_is_valid_json_object(raw) {
         warnings.push(dp_concat("skipped malformed model JSON: ", model_id))
-        return false
+        return .Ok(false)
     }
     let body: [u8] = dp_strip_utf8_bom(raw)
     let it: std.json.Cursor = std.json.Cursor.new(body)
@@ -480,39 +505,39 @@ pub fn ModelCompiler.add_model_json(
         let f_opt: Option<std.json.Field> = try {
             it.next_field()?
         } catch {
-            std.json.Bad { .. } => return false,
+            std.json.Bad { .. } => return .Ok(false),
         }
         match f_opt {
             .None => break,
             .Some(f) => {
                 if f.key_eq("parent") {
-                    let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => return false }
+                    let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => return .Ok(false) }
                     if vk is .Str {
-                        let ps: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => return false }
+                        let ps: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => return .Ok(false) }
                         if ps.len() > 0u64 {
                             parent_hash = dp_hash_norm_id(ps)
                             has_parent = true
                         }
                     }
                 } else if f.key_eq("ambientocclusion") {
-                    let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => return false }
+                    let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => return .Ok(false) }
                     if vk is .Bool {
                         ao = try { f.value.as_bool()? } catch { std.json.Bad { .. } => true }
                     }
                 } else if f.key_eq("gui_light") {
-                    let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => return false }
+                    let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => return .Ok(false) }
                     if vk is .Str {
-                        let gs: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => return false }
+                        let gs: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => return .Ok(false) }
                         gui_front = std.bytes.eq(gs, "front")
                     }
                 } else if f.key_eq("render_type") {
-                    let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => return false }
+                    let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => return .Ok(false) }
                     if vk is .Str {
-                        let rs: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => return false }
+                        let rs: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => return .Ok(false) }
                         rt = md_parse_render_type(rs)
                     }
                 } else if f.key_eq("textures") {
-                    let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => return false }
+                    let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => return .Ok(false) }
                     if vk is .Object {
                         let tit: std.json.Cursor = f.value
                         loop {
@@ -587,7 +612,7 @@ pub fn ModelCompiler.add_model_json(
                         }
                     }
                 } else if f.key_eq("display") {
-                    let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => return false }
+                    let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => return .Ok(false) }
                     if vk is .Object {
                         let dit: std.json.Cursor = f.value
                         loop {
@@ -638,7 +663,7 @@ pub fn ModelCompiler.add_model_json(
                         }
                     }
                 } else if f.key_eq("elements") {
-                    let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => return false }
+                    let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => return .Ok(false) }
                     if vk is .Array {
                         let eit: std.json.Cursor = f.value
                         loop {
@@ -720,16 +745,27 @@ pub fn ModelCompiler.add_model_json(
             }
         })
     }
+    let tn: u64 = local_tex.len()
+    let distinct_tex: u64 = 0u64
+    let ci: u64 = 0u64
+    while ci < tn {
+        if ci + 1u64 == tn || local_tex[ci + 1u64].1.key_hash != local_tex[ci].1.key_hash {
+            distinct_tex += 1u64
+        }
+        ci += 1u64
+    }
+    if distinct_tex > MMDL_MAX_MODEL_TEXTURES {
+        return .Err("model '${source_path}' has ${distinct_tex} distinct texture bindings, exceeding MMDL v1 limit of ${MMDL_MAX_MODEL_TEXTURES}; split the model into smaller parts")
+    }
     let tex_off: u32 = c.textures.len().to_u32()
     let ti: u64 = 0u64
-    let tn: u64 = local_tex.len()
     while ti < tn {
         if ti + 1u64 == tn || local_tex[ti + 1u64].1.key_hash != local_tex[ti].1.key_hash {
             c.textures.push(local_tex[ti].1)
         }
         ti += 1u64
     }
-    let tex_len: u64 = c.textures.len() - tex_off.to_u64()
+    let tex_len: u64 = distinct_tex
 
     // Sort and deduplicate display transforms by slot (last-write-wins).
     let disp_off: u32 = c.displays.len().to_u32()
@@ -772,7 +808,7 @@ pub fn ModelCompiler.add_model_json(
             parent_hash: parent_hash,
             tex_off: tex_off,
             display_off: disp_off,
-            tex_len: if tex_len > 65535u64 { 65535u16 } else { tex_len.to_u16() },
+            tex_len: tex_len.to_u16(),
             display_len: disp_len.to_u16(),
             element_count: ec_u16,
             render_type: render_type_code(rt),
@@ -781,7 +817,7 @@ pub fn ModelCompiler.add_model_json(
             max_x: max_x, max_y: max_y, max_z: max_z,
         },
     })
-    true
+    .Ok(true)
 }
 
 priv fn md_parse_apply_obj(

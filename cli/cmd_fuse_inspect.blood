@@ -2883,6 +2883,8 @@ priv struct FuseAssetStage {
     pub mc: datapack.ModelCompiler
     /// `true` once at least one model or blockstate JSON file was staged.
     pub has_dp_models: bool
+    /// Fatal `MMDL` v1 model-compilation errors (for example `> 65535` distinct texture bindings).
+    pub mmdl_errors: Vec<str>
     /// Deduplication set of claimed `model_hash` values (first-wins).
     pub seen_models: Map<u64, bool>
     /// Deduplication set of claimed `block_hash` values (first-wins).
@@ -3027,6 +3029,7 @@ priv fn fuse_stage_new(seed_c_tags: bool) -> FuseAssetStage {
         mrcp_marrow_recipes: Map.new<u64, bool>()
         mc: datapack.ModelCompiler.new()
         has_dp_models: false
+        mmdl_errors: Vec.new<str>()
         seen_models: Map.new<u64, bool>()
         seen_blockstates: Map.new<u64, bool>()
         loc: fuse_loc_new()
@@ -4431,8 +4434,9 @@ priv fn fuse_stage_datapack_file_owned(mut st: FuseAssetStage, pack_path: str, r
             let mh: u64 = datapack.id_hash(model_id)
             if !st.seen_models.contains(mh) {
                 st.seen_models.insert(mh, true)
-                if st.mc.add_model_json(model_id, raw, mut st.warnings) {
-                    st.has_dp_models = true
+                match st.mc.add_model_json_checked(model_id, pack_path, raw, mut st.warnings) {
+                    .Ok { value } => if value { st.has_dp_models = true },
+                    .Err { error } => st.mmdl_errors.push(move error),
                 }
             }
         } else if datapack.parse_blockstate_path(pack_path) is .Some(block_id) {
@@ -6368,6 +6372,9 @@ priv fn fuse_stage_finalize_sections(
     }
 
     // 3. MMDL (slot 12).
+    if st.mmdl_errors.len() > 0u64 {
+        return .Err(st.mmdl_errors[0u64].clone())
+    }
     let want_mmdl: bool = emit_empty_dp || st.has_dp_models || st.saw_mmdl || st.mmdls.len() > 0u64
     if want_mmdl {
         let dp_mmdl: Vec<u8> = st.mc.finish()

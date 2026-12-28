@@ -1589,6 +1589,28 @@ priv fn car_parse_model(
                     m.tex_vals.push(move vs)
                 }
             }
+            if is_source && m.tex_keys.len() > datapack.MMDL_MAX_MODEL_TEXTURES {
+                let seen_tk: Map<u64, bool> = Map.new<u64, bool>()
+                let tki: u64 = 0u64
+                while tki < m.tex_keys.len() {
+                    let tk: str = m.tex_keys[tki]
+                    if tk.len() > 0u64 {
+                        seen_tk.insert(std.hash.xxh64(tk, 0u64), true)
+                    }
+                    tki += 1u64
+                }
+                if seen_tk.len() > datapack.MMDL_MAX_MODEL_TEXTURES {
+                    car_push_item(
+                        mut report,
+                        ctx.path_prefix,
+                        true,
+                        "mmdl_texture_limit",
+                        pack_path,
+                        "",
+                        "model '${pack_path}' has ${seen_tk.len()} distinct texture bindings, exceeding MMDL v1 limit of ${datapack.MMDL_MAX_MODEL_TEXTURES}; split the model into smaller parts",
+                    )
+                }
+            }
         }
     }
     if root.get("elements") is .Some(en) {
