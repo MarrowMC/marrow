@@ -69,6 +69,8 @@ pub const PORT_IO_MAX_SLOTS: u64 = 64u64
 pub const PORT_INFO_WIRE_BYTES: u64 = 24u64
 /// Fixed wire size of a `ContainerInfo` header (including 1-byte presence tag + 3-byte pad).
 pub const CONTAINER_INFO_HDR_WIRE_BYTES: u64 = 16u64
+/// Exact little-endian request size for `OP_WW_CONTAINER_UNPACK_LOOT` (`dim, x, y, z: i32, player_id: u32`).
+pub const CONTAINER_UNPACK_LOOT_REQ_WIRE_BYTES: u64 = 20u64
 /// Fixed little-endian request size for `OP_WR_CONTAINER_NAME` (`dim, x, y, z: i32`).
 pub const CONTAINER_NAME_REQ_WIRE_BYTES: u64 = 16u64
 /// Maximum retained plain UTF-8 bytes returned by `WorldRead.container_name` (`512`).
@@ -2304,6 +2306,23 @@ pub fn sim_container_name_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32)
         return .Some(spbe_clamp_container_name(n))
     }
     .None
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.container_unpack_loot`. `SimHost` does not
+/// roll loot tables; clearing `CONTAINER_FLAG_HAS_LOOT_TABLE` makes slots programmed via
+/// `sim_set_container_slot` readable.
+pub fn sim_container_unpack_loot_locked(mut st: SimState, dim: i32, x: i32, y: i32, z: i32, player_id: u32) -> bool {
+    if player_id != 0u32 {
+        let .Some(pi) = find_player_idx(st, player_id) else { return false }
+        if !sim_player_inv_eligible_locked(st, pi) { return false }
+    }
+    let .Some(idx) = spbe_find_container(st.port_be, dim, x, y, z) else { return false }
+    let fl: u32 = st.port_be.containers[idx].flags
+    if (fl & CONTAINER_FLAG_HAS_LOOT_TABLE) == 0u32 { return false }
+    st.port_be.containers[idx].flags = fl & (~CONTAINER_FLAG_HAS_LOOT_TABLE)
+    st.port_be.containers[idx].loot_table = ""
+    st.port_be.containers[idx].generation += 1u64
+    true
 }
 
 /// Locked `SimHost` implementation of `WorldRead.container_slot_get`.

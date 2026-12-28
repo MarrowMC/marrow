@@ -885,6 +885,13 @@ public final class ServerPolicyCodec {
         return posOk && colOk;
     }
 
+    /** {@code WorldWrite.container_unpack_loot}: {@code dim:i32@0, x:i32@4, y:i32@8, z:i32@12, player_id:u32@16 -> ok:u8}. */
+    public static final int SYNC_OP_CONTAINER_UNPACK_LOOT = 952;
+    /** Exact request byte size for {@link #SYNC_OP_CONTAINER_UNPACK_LOOT}. */
+    public static final int CONTAINER_UNPACK_LOOT_REQ_BYTES = 20;
+    /** Maximum queued deferred {@link #SYNC_OP_CONTAINER_UNPACK_LOOT} requests awaiting post-dispatch drain. */
+    public static final int CONTAINER_UNPACK_LOOT_MAX_PENDING = 256;
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

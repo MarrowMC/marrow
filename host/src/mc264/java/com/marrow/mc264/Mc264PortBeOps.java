@@ -340,6 +340,158 @@ final class Mc264PortBeOps {
         return 16 + copyLen;
     }
 
+    // -----------------------------------------------------------------------
+    // #1986: WorldWrite.container_unpack_loot (deferred so .LootModify runs)
+    // -----------------------------------------------------------------------
+
+    private record PendingUnpackKey(int dim, long canonPos) {}
+    private record PendingUnpack(int dim, BlockPos pos, long canonPos, int playerId) {}
+
+    private static final ThreadLocal<Boolean> IN_UNPACK_LOOT = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    private static final Object UNPACK_LOCK = new Object();
+    private static final java.util.ArrayDeque<PendingUnpack> PENDING_UNPACK_QUEUE = new java.util.ArrayDeque<>();
+    private static final java.util.HashSet<PendingUnpackKey> PENDING_UNPACK_KEYS = new java.util.HashSet<>();
+    private static volatile boolean hasPendingUnpack;
+
+    static void resetPendingUnpackLoot() {
+        synchronized (UNPACK_LOCK) {
+            PENDING_UNPACK_QUEUE.clear();
+            PENDING_UNPACK_KEYS.clear();
+            hasPendingUnpack = false;
+        }
+        IN_UNPACK_LOOT.set(Boolean.FALSE);
+    }
+
+    static void setInUnpackLootForTest(boolean active) {
+        IN_UNPACK_LOOT.set(active ? Boolean.TRUE : Boolean.FALSE);
+    }
+
+    /**
+     * Server-thread handler for {@link com.marrow.hostcore.ServerPolicyCodec#SYNC_OP_CONTAINER_UNPACK_LOOT}
+     * ({@code WorldWrite.container_unpack_loot}). Validates the loaded container and optional opener,
+     * then defers {@link RandomizableContainer#unpackLootTable} until the active native dispatch
+     * returns so {@code HOOK_LOOT_MODIFY} runs for every subscribed mod instead of being skipped
+     * inside a synchronous host call.
+     */
+    static int syncContainerUnpackLoot(
+        MinecraftServer srv,
+        Mc264Adapter ad,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != com.marrow.hostcore.ServerPolicyCodec.CONTAINER_UNPACK_LOOT_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        out[0] = 0;
+        if (srv == null || !srv.isSameThread() || srv.isStopped()
+            || ad == null || ad.isServerStoppingOrStopped()) {
+            return 1;
+        }
+        if (Boolean.TRUE.equals(IN_UNPACK_LOOT.get()) || Mc264BlockOps.isInLootModify()) {
+            return 1;
+        }
+        int dim = HostCallCodec.getLe32(in, 0);
+        BlockPos pos = new BlockPos(
+            HostCallCodec.getLe32(in, 4), HostCallCodec.getLe32(in, 8), HostCallCodec.getLe32(in, 12));
+        int playerId = HostCallCodec.getLe32(in, 16);
+        if (playerId != 0 && !canOpenForLoot(Mc264BlockOps.findServerPlayer(srv, playerId))) {
+            return 1;
+        }
+        ResolvedContainer rc = resolveContainer(ad.levelForDim(dim), pos, true);
+        if (rc == null || !rc.hasLootTable()) {
+            return 1;
+        }
+        HostCoreRuntime rt = ad.runtime();
+        if (rt != null && (rt.isInHostCall() || rt.isInNativeDispatch())) {
+            long canon = rc.canonPos.asLong();
+            PendingUnpackKey key = new PendingUnpackKey(dim, canon);
+            synchronized (UNPACK_LOCK) {
+                if (PENDING_UNPACK_QUEUE.size() >= com.marrow.hostcore.ServerPolicyCodec.CONTAINER_UNPACK_LOOT_MAX_PENDING
+                    || !PENDING_UNPACK_KEYS.add(key)) {
+                    return 1;
+                }
+                PENDING_UNPACK_QUEUE.addLast(new PendingUnpack(dim, pos, canon, playerId));
+                hasPendingUnpack = true;
+            }
+            rt.deferPostDispatch(() -> drainPendingUnpackLoot(ad, srv));
+            out[0] = 1;
+            return 1;
+        }
+        out[0] = unpackContainerLoot(srv, ad, dim, pos, playerId) ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    /** Drains queued deferred {@code container_unpack_loot} calls outside any active host call or native dispatch. */
+    static void drainPendingUnpackLoot(Mc264Adapter ad, MinecraftServer srv) {
+        if (!hasPendingUnpack || ad == null || ad.isServerStoppingOrStopped()
+            || srv == null || !srv.isSameThread() || srv.isStopped()) {
+            return;
+        }
+        HostCoreRuntime rt = ad.runtime();
+        if (rt == null || rt.isInHostCall() || rt.isInNativeDispatch()) {
+            return;
+        }
+        for (int i = 0; i < com.marrow.hostcore.ServerPolicyCodec.CONTAINER_UNPACK_LOOT_MAX_PENDING; i++) {
+            PendingUnpack next;
+            synchronized (UNPACK_LOCK) {
+                next = PENDING_UNPACK_QUEUE.pollFirst();
+                if (next != null) {
+                    PENDING_UNPACK_KEYS.remove(new PendingUnpackKey(next.dim(), next.canonPos()));
+                }
+                if (PENDING_UNPACK_QUEUE.isEmpty()) {
+                    hasPendingUnpack = false;
+                }
+            }
+            if (next == null) {
+                return;
+            }
+            unpackContainerLoot(srv, ad, next.dim(), next.pos(), next.playerId());
+        }
+    }
+
+    private static boolean canOpenForLoot(ServerPlayer sp) {
+        return sp != null
+            && !sp.isRemoved()
+            && !sp.hasDisconnected()
+            && !sp.isSpectator()
+            && !Mc264FakePlayer.isSyntheticPlayer(sp);
+    }
+
+    private static boolean unpackContainerLoot(MinecraftServer srv, Mc264Adapter ad, int dim, BlockPos pos, int playerId) {
+        if (ad.isServerStoppingOrStopped() || srv.isStopped()
+            || Boolean.TRUE.equals(IN_UNPACK_LOOT.get()) || Mc264BlockOps.isInLootModify()) {
+            return false;
+        }
+        ResolvedContainer rc = resolveContainer(ad.levelForDim(dim), pos, true);
+        if (rc == null || !rc.hasLootTable()) {
+            return false;
+        }
+        ServerPlayer sp = playerId != 0 ? Mc264BlockOps.findServerPlayer(srv, playerId) : null;
+        ServerPlayer opener = canOpenForLoot(sp) ? sp : null;
+        boolean unpacked = false;
+        IN_UNPACK_LOOT.set(Boolean.TRUE);
+        try {
+            if (rc.primaryBe instanceof RandomizableContainer first && first.getLootTable() != null) {
+                first.unpackLootTable(opener);
+                rc.primaryBe.setChanged();
+                unpacked = true;
+            }
+            if (rc.partnerBe instanceof RandomizableContainer second && second.getLootTable() != null) {
+                second.unpackLootTable(opener);
+                rc.partnerBe.setChanged();
+                unpacked = true;
+            }
+        } finally {
+            IN_UNPACK_LOOT.set(Boolean.FALSE);
+        }
+        return unpacked;
+    }
+
     /**
      * Returns {@code true} when any live, connected, non-removed {@link ServerPlayer} in {@code sl}
      * has a non-inventory menu open whose slots reference {@code target}, {@code primary}, or

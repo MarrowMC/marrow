@@ -736,6 +736,8 @@ public final class Mc264ServerPolicy {
                 hcWaypointSet(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_WAYPOINT_REMOVE ->
                 hcWaypointRemove(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_CONTAINER_UNPACK_LOOT ->
+                Mc264PortBeOps.syncContainerUnpackLoot(ad != null ? ad.server() : null, ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR ->
                 Mc264EnchantRules.hcEnchantmentDenyPair(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY ->
@@ -2540,6 +2542,7 @@ public final class Mc264ServerPolicy {
     /** Flushes coalesced boat-friction changes to confirmed remote Marrow clients once per server tick. */
     static void onServerTickAfter(Mc264Adapter ad, MinecraftServer srv) {
         Mc264ItemComponents.drainDeferredConsumeFinish(ad);
+        Mc264PortBeOps.drainPendingUnpackLoot(ad, srv);
         if (hasAnyWaypoint) {
             pruneWaypointsOnTick(srv);
         }
@@ -5433,6 +5436,7 @@ public final class Mc264ServerPolicy {
         }
         resetPlayerSoundBudget();
         Mc264ItemComponents.resetConsumeState();
+        Mc264PortBeOps.resetPendingUnpackLoot();
         synchronized (SPRINT_LOCK) {
             SPRINT_BLOCKED_BY_PLAYER.clear();
             sprintBlockedSnapshot = Set.of();

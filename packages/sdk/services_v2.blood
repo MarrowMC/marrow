@@ -8777,6 +8777,22 @@ pub shareable service WorldWrite {
     /// (`0` picks a random seed) on a `RandomizableContainer` block entity at `(dim, x, y, z)`. Queued after
     /// `set_block` and safe during `HOOK_CHUNK_GEN`.
     fn set_container_loot_table(dim: i32, x: i32, y: i32, z: i32, table_id: str, seed: u64) -> bool
+    /// Unpacks the pending loot table of a loaded `RandomizableContainer` block entity at
+    /// `(dim, x, y, z)` (and the loaded connected half of a double chest) without opening a
+    /// screen or force-loading chunks. `player_id` supplies luck and `GENERATE_LOOT` advancements;
+    /// pass `0` for no player. Locks (`BaseContainerBlockEntity.canOpen`) are not checked; inspect
+    /// `CONTAINER_FLAG_CAN_OPEN` via `WorldRead.container_info` first if needed.
+    ///
+    /// When called inside a mod hook, the host validates immediately and runs `unpackLootTable`
+    /// right after the active native dispatch returns so every mod's `HOOK_LOOT_MODIFY` runs;
+    /// read the generated items on a later tick. Returns `true` when a pending loot table was
+    /// queued or unpacked. Returns `false` when no loot table remains, the container is already
+    /// queued (or the `256`-entry queue is full), the chunk is unloaded or out of bounds, called
+    /// recursively from inside `HOOK_LOOT_MODIFY` / an active unpack, or a non-zero `player_id` is
+    /// missing, removed, disconnected, spectator, or synthetic. Server-only (`SVC_ERR_DENIED` on
+    /// client hooks and `remote_session`). In `SimHost`, clears `CONTAINER_FLAG_HAS_LOOT_TABLE`
+    /// so slots set with `sim_set_container_slot` become readable.
+    fn container_unpack_loot(dim: i32, x: i32, y: i32, z: i32, player_id: u32) -> bool
     /// Returns the `THIS_ENTITY` and `ATTACKING_ENTITY` (or `LAST_DAMAGE_PLAYER`) IDs for the active
     /// `HOOK_LOOT_MODIFY` dispatch, or `.None` outside that hook.
     fn loot_actors() -> Option<LootActors>

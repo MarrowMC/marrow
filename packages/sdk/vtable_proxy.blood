@@ -12492,6 +12492,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_container_loot_table_locked(mut st, dim, x, y, z, table_id, seed)
         })
     }
+    fn container_unpack_loot(dim: i32, x: i32, y: i32, z: i32, player_id: u32) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_container_unpack_loot_locked(mut st, dim, x, y, z, player_id)
+        })
+    }
     fn loot_actors() -> Option<LootActors> {
         std.sync.Shared.with_mutex<SimState, Option<LootActors>>(s, |mut st: SimState| -> Option<LootActors> {
             st.entity_combat.loot_actors

@@ -17946,6 +17946,14 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 330, "i1969: at least 330 compatible ABI v4 hashes");
         checkEq(949, ServerPolicyCodec.SYNC_OP_WAYPOINT_SET, "i1969: waypoint_set sync op");
         checkEq(950, ServerPolicyCodec.SYNC_OP_WAYPOINT_REMOVE, "i1969: waypoint_remove sync op");
+        check(VersionPolicy.checkClotCompat("prev-989.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xD0E27AB3281AB8E5L, 0L, 5141, "0.3.19"),
+            HostAbi.MC_26_4_1, true).ok(), "i1986: prior 989-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-991.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x059343F7D0399F75L, 0L, 5141, "0.3.19"),
+            HostAbi.MC_26_4_1, true).ok(), "i1986: prior 991-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 333, "i1986: at least 333 compatible ABI v4 hashes");
+        checkEq(952, ServerPolicyCodec.SYNC_OP_CONTAINER_UNPACK_LOOT, "i1986: container_unpack_loot sync op");
         checkEq(948, ServerPolicyCodec.SYNC_OP_PLAYER_CONSUME_STACK, "i1928: sync op");
         checkEq(194, HostCallCodec.HC_ENCHANTMENT_ALLOW_ITEMS, "i1246: HC_ENCHANTMENT_ALLOW_ITEMS == 194");
         checkEq(195, HostCallCodec.HC_ENCHANTMENT_ALLOW_PAIR, "i1246: HC_ENCHANTMENT_ALLOW_PAIR == 195");

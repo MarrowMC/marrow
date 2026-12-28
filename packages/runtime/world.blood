@@ -9118,6 +9118,13 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_entity_effect_ex(mut b_sl[0u64], entity_id, effect_hash, duration_ticks, amplifier, flags)
     }
+    fn container_unpack_loot(dim: i32, x: i32, y: i32, z: i32, player_id: u32) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_container_unpack_loot(mut b_sl[0u64], dim, x, y, z, player_id)
+    }
     fn set_container_loot_table(dim: i32, x: i32, y: i32, z: i32, table_id: str, seed: u64) -> bool {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)

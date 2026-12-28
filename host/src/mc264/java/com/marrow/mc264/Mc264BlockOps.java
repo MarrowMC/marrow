@@ -130,6 +130,11 @@ import net.minecraft.world.phys.shapes.VoxelShape;
  */
 public final class Mc264BlockOps {
     private static final ThreadLocal<Boolean> IN_LOOT_MODIFY = ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    /** Returns {@code true} while the calling thread is inside {@code HOOK_LOOT_MODIFY}. */
+    static boolean isInLootModify() {
+        return Boolean.TRUE.equals(IN_LOOT_MODIFY.get());
+    }
     private static volatile LootTableIndex cachedLootIndex;
     private static volatile ClientLookup clientLookup;
 

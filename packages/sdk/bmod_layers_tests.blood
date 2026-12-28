@@ -2455,6 +2455,11 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x010802u32 => {
+            if in_bytes.len() != CONTAINER_UNPACK_LOOT_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, wire.get_u32_le(in_bytes, 16u64) != 999u32)
+            mock_finish(lm, 1u64)
+        },
         0x010801u32 => {
             if decode_waypoint_remove_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
             let _ = encode_bool_resp(mut out, true)
@@ -15015,4 +15020,29 @@ test "issue_1969_bmod_and_sim_waypoints_extended_opcodes" {
         let _ = sim_block_policy_clear_slot_locked(mut st.block_policy, 0u32)
     })
     assert sim_waypoint_count(sim) == 0u64
+}
+
+test "issue_1986_bmod_container_unpack_loot_wire_and_gates" {
+    assert OP_WW_CONTAINER_UNPACK_LOOT == 0x010802u32
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.container_unpack_loot(-1i32, 5i32, -6i32, 7i32, 42u32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_CONTAINER_UNPACK_LOOT)
+            let req: Vec<u8> = mock_last_req(s)
+            let rv: [u8] = req.view_of()
+            assert rv.len() == 20u64 && wire.get_i32_le(rv, 0u64) == -1i32 && wire.get_i32_le(rv, 4u64) == 5i32
+            assert wire.get_i32_le(rv, 8u64) == -6i32 && wire.get_i32_le(rv, 12u64) == 7i32 && wire.get_u32_le(rv, 16u64) == 42u32
+            assert WorldWrite.container_unpack_loot(0i32, 0i32, 0i32, 0i32, 0u32)
+            assert !WorldWrite.container_unpack_loot(0i32, 0i32, 0i32, 0i32, 999u32)
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.container_unpack_loot(0i32, 0i32, 0i32, 0i32, 0u32)
+        }
+        assert mock_call_count(s) == before_no
+    }
 }

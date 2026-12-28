@@ -12928,6 +12928,16 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         req[21u64] = flags
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_EFFECT_EX, req)
     }
+    fn container_unpack_loot(dim: i32, x: i32, y: i32, z: i32, player_id: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        let req: [u8; 20] = [0u8; 20]
+        wire.put_i32_le(mut req, 0u64, dim)
+        wire.put_i32_le(mut req, 4u64, x)
+        wire.put_i32_le(mut req, 8u64, y)
+        wire.put_i32_le(mut req, 12u64, z)
+        wire.put_u32_le(mut req, 16u64, player_id)
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_CONTAINER_UNPACK_LOOT, req)
+    }
     fn set_container_loot_table(dim: i32, x: i32, y: i32, z: i32, table_id: str, seed: u64) -> bool {
         let tb: [u8] = table_id
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || tb.len() > LOOT_TABLE_ID_MAX_BYTES {

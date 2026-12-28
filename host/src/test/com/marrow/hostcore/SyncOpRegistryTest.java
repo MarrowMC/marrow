@@ -455,6 +455,7 @@ public final class SyncOpRegistryTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_CONSUME_STACK), "player_consume_stack routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_WAYPOINT_SET), "waypoint_set routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_WAYPOINT_REMOVE), "waypoint_remove routed");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_CONTAINER_UNPACK_LOOT), "container_unpack_loot routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR), "enchantment_deny_pair routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY), "enchantment_deny routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN),
@@ -674,6 +675,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_PLAYER_CONSUME_STACK"), "player_consume_stack must be mutating");
         check(mutatingOps.contains("SYNC_OP_WAYPOINT_SET"), "waypoint_set must be mutating");
         check(mutatingOps.contains("SYNC_OP_WAYPOINT_REMOVE"), "waypoint_remove must be mutating");
+        check(mutatingOps.contains("SYNC_OP_CONTAINER_UNPACK_LOOT"), "container_unpack_loot must be mutating");
         check(mutatingOps.contains("SYNC_OP_ENCHANTMENT_DENY_PAIR"), "enchantment_deny_pair must be mutating");
         check(mutatingOps.contains("SYNC_OP_ENCHANTMENT_DENY"), "enchantment_deny must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_MINECART_MAX_SPEED"), "set_minecart_max_speed must be mutating");

@@ -1434,3 +1434,25 @@ test "sim_redstone_signal_mbsp_table_rotation_and_override" {
         assert WorldRead.redstone_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_DOWN) == (15u8, 11u8)
     }
 }
+
+test "issue_1986_container_unpack_loot_simhost" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let iron: StackHandle = StackHandle { key: resource.key_from_bits(prim.id_hash_full("minecraft:iron_ingot")), amount: 4i64, aux_val: 0u64 }
+    let _eid = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    sim_set_container(s, 0i32, 1i32, 64i32, 1i32, 27u32, CONTAINER_FLAG_CAN_OPEN, "minecraft:chests/simple_dungeon")
+    sim_set_container_slot(s, 0i32, 1i32, 64i32, 1i32, 3u16, iron, "Iron Ingot", 64i64, true, true)
+    sim_set_container(s, 0i32, 2i32, 64i32, 1i32, 27u32, CONTAINER_FLAG_CAN_OPEN, "minecraft:chests/simple_dungeon")
+    provide { SimHost(s) } {
+        let lt: [u8; 64] = [0u8; 64]
+        assert stack_handle_is_empty(WorldRead.container_slot_get(0i32, 1i32, 64i32, 1i32, 3u16))
+        assert !WorldWrite.container_unpack_loot(0i32, 1i32, 64i32, 1i32, 99u32)
+        assert !WorldWrite.container_unpack_loot(0i32, 9i32, 64i32, 1i32, 0u32)
+        assert WorldWrite.container_unpack_loot(0i32, 1i32, 64i32, 1i32, 7u32)
+        assert WorldRead.container_slot_get(0i32, 1i32, 64i32, 1i32, 3u16) == iron
+        let ci: ContainerInfo = WorldRead.container_info(0i32, 1i32, 64i32, 1i32, 0u32, mut lt) ?? container_info_empty()
+        assert ci.loot_table_len == 0u32 && (ci.flags & CONTAINER_FLAG_HAS_LOOT_TABLE) == 0u32
+        assert !WorldWrite.container_unpack_loot(0i32, 1i32, 64i32, 1i32, 7u32)
+        assert WorldWrite.container_unpack_loot(0i32, 2i32, 64i32, 1i32, 0u32)
+    }
+}
