@@ -6995,23 +6995,46 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         let cap0: u64 = if ids.len() < infos.len() { ids.len() } else { infos.len() }
         let cap1: u64 = if cap0 < ENTITY_QUERY_INFOS_MAX { cap0 } else { ENTITY_QUERY_INFOS_MAX }
         let max_out: u64 = bmod_clamp_items(cap1, ENTITY_QUERY_INFOS_RESP_HDR_BYTES, ENTITY_QUERY_INFOS_ENTRY_BYTES)
+        // Probe with a 16-slot stack buffer first so 0..=16 matches never allocate or zero-fill
+        // unused caller capacity (#2060). Only spill to a buffer sized to min(total, max_out)
+        // when more than 16 entities match and the caller asked for more than 16.
+        let probe_cap: u64 = if max_out < 16u64 { max_out } else { 16u64 }
         let req: [u8; 64] = [0u8; 64]
-        if !encode_entity_query_infos_req(mut req, dim, min_p, max_p, type_hash, max_out.to_u32()) {
+        if !encode_entity_query_infos_req(mut req, dim, min_p, max_p, type_hash, probe_cap.to_u32()) {
             return 0u32
         }
-        let need: u64 = ENTITY_QUERY_INFOS_RESP_HDR_BYTES + max_out * ENTITY_QUERY_INFOS_ENTRY_BYTES
-        if max_out <= 16u64 {
-            let resp: [u8; 2120] = [0u8; 2120]
-            let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_QUERY_INFOS, req, mut resp[0u64..need]) else {
+        let probe_need: u64 = ENTITY_QUERY_INFOS_RESP_HDR_BYTES + probe_cap * ENTITY_QUERY_INFOS_ENTRY_BYTES
+        let resp: [u8; 2120] = [0u8; 2120]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_QUERY_INFOS, req, mut resp[0u64..probe_need]) else {
+            return 0u32
+        }
+        if n < ENTITY_QUERY_INFOS_RESP_HDR_BYTES {
+            return 0u32
+        }
+        let total0: u64 = wire.get_u32_le(resp, 0u64).to_u64()
+        if total0 <= probe_cap || max_out <= 16u64 {
+            return decode_entity_query_infos_resp(resp[0u64..n], probe_cap, mut ids, mut infos)
+        }
+        let want: u64 = if total0 < max_out { total0 } else { max_out }
+        let attempt: u32 = 0u32
+        while attempt < 3u32 {
+            wire.put_u32_le(mut req, 60u64, want.to_u32())
+            let need: u64 = ENTITY_QUERY_INFOS_RESP_HDR_BYTES + want * ENTITY_QUERY_INFOS_ENTRY_BYTES
+            let big: Vec<u8> = Vec.filled<u8>(need, 0u8)
+            let .Some(n2) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_QUERY_INFOS, req, mut big.view_of_mut()) else {
                 return 0u32
             }
-            return decode_entity_query_infos_resp(resp[0u64..n], max_out, mut ids, mut infos)
+            if n2 >= ENTITY_QUERY_INFOS_RESP_HDR_BYTES && want < max_out {
+                let t2: u64 = wire.get_u32_le(big.view_of(), 0u64).to_u64()
+                if t2 > want {
+                    want = if attempt == 0u32 && t2 < max_out { t2 } else { max_out }
+                    attempt += 1u32
+                    continue
+                }
+            }
+            return decode_entity_query_infos_resp(big.view_of()[0u64..n2], want, mut ids, mut infos)
         }
-        let resp: Vec<u8> = Vec.filled<u8>(need, 0u8)
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_QUERY_INFOS, req, mut resp.view_of_mut()) else {
-            return 0u32
-        }
-        decode_entity_query_infos_resp(resp.view_of()[0u64..n], max_out, mut ids, mut infos)
+        0u32
     }
     fn player_list(mut out: [u32]) -> u32 {
         bmod_call_u32_list(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_LIST, mut out)

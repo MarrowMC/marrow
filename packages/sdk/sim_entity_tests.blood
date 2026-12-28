@@ -714,3 +714,81 @@ test "issue_1931_sim_entity_query_infos_parity" {
         assert WorldRead.entity_query_infos(0i32, mn, mx, 0u64, mut ids1, mut inf1) == 0u32
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn eqi_2060_sim_probe(
+    dim: i32,
+    mn: Vec3d,
+    mx: Vec3d,
+    th: u64,
+    mut ids: [ai.EntityId],
+    mut infos: [EntityInfo],
+) -> u32 needs { WorldRead } {
+    WorldRead.entity_query_infos(dim, mn, mx, th, mut ids, mut infos)
+}
+
+test "issue_2060_sim_entity_query_infos_zero_alloc_all_caps" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let want_h: u64 = std.hash.xxh64("minecraft:bee", 0u64)
+    let other_h: u64 = std.hash.xxh64("minecraft:cow", 0u64)
+    let mn: Vec3d = Vec3d { x: -4.0f64, y: 60.0f64, z: -4.0f64 }
+    let mx: Vec3d = Vec3d { x: 4.0f64, y: 70.0f64, z: 4.0f64 }
+    let ids_v: Vec<ai.EntityId> = Vec.filled<ai.EntityId>(4096u64, ai.ENTITY_NULL)
+    let inf_v: Vec<EntityInfo> = Vec.filled<EntityInfo>(4096u64, entity_info_empty())
+    let ids: [ai.EntityId] = ids_v.view_of_mut()
+    let inf: [EntityInfo] = inf_v.view_of_mut()
+
+    // 1. Empty SimHost: zero heap allocs for cap = 0, 16, 17, 4096.
+    provide { SimHost(s) } {
+        let caps: [u64; 4] = [0u64, 16u64, 17u64, 4096u64]
+        for ci in 0u64..4u64 {
+            let c: u64 = caps[ci]
+            assert eqi_2060_sim_probe(0i32, mn, mx, want_h, mut ids[0u64..c], mut inf[0u64..c]) == 0u32
+        }
+    }
+
+    // 2. 16 matching entities + 10 non-matching type + 3 outside box.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.canonical_hashes.insert((content.TBL_ENTITY.to_u8().to_u64() << 32u64) | 1u64, want_h)
+        st.canonical_hashes.insert((content.TBL_ENTITY.to_u8().to_u64() << 32u64) | 2u64, other_h)
+        for k in 0u64..16u64 {
+            let _ = ai.EntityWorld.spawn(mut st.entities, 1u32, 0i32, 0.0f64, 64.0f64, 0.0f64, 0.3f32, 0.6f32, (k + 1u64).to_f32())
+        }
+        for _k in 0u64..10u64 {
+            let _ = ai.EntityWorld.spawn(mut st.entities, 2u32, 0i32, 0.0f64, 64.0f64, 0.0f64, 0.3f32, 0.6f32, 10.0f32)
+        }
+        for _k in 0u64..3u64 {
+            let _ = ai.EntityWorld.spawn(mut st.entities, 1u32, 0i32, 50.0f64, 64.0f64, 0.0f64, 0.3f32, 0.6f32, 10.0f32)
+        }
+    })
+    provide { SimHost(s) } {
+        assert eqi_2060_sim_probe(0i32, mn, mx, 0xDEADu64, mut ids[0u64..4096u64], mut inf[0u64..4096u64]) == 0u32
+        assert eqi_2060_sim_probe(0i32, mn, mx, want_h, mut ids[0u64..17u64], mut inf[0u64..17u64]) == 16u32
+        assert eqi_2060_sim_probe(0i32, mn, mx, want_h, mut ids[0u64..4096u64], mut inf[0u64..4096u64]) == 16u32
+        assert ids[15u64].bits != 0u64 && ids[16u64].bits == 0u64
+        assert inf[15u64].type_hash == want_h && inf[15u64].health == 16.0f32
+    }
+
+    // 3. 100 matching entities (84 more, interleaved after the non-matching ones): still zero-alloc across all caps.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        for k in 16u64..100u64 {
+            let _ = ai.EntityWorld.spawn(mut st.entities, 1u32, 0i32, 0.0f64, 64.0f64, 0.0f64, 0.3f32, 0.6f32, (k + 1u64).to_f32())
+        }
+    })
+    provide { SimHost(s) } {
+        assert eqi_2060_sim_probe(0i32, mn, mx, want_h, mut ids[0u64..0u64], mut inf[0u64..0u64]) == 100u32
+        ids[17u64] = ai.ENTITY_NULL
+        assert eqi_2060_sim_probe(0i32, mn, mx, want_h, mut ids[0u64..17u64], mut inf[0u64..17u64]) == 100u32
+        assert inf[16u64].health == 17.0f32 && ids[17u64].bits == 0u64
+
+        ids[100u64] = ai.ENTITY_NULL
+        assert eqi_2060_sim_probe(0i32, mn, mx, want_h, mut ids[0u64..4096u64], mut inf[0u64..4096u64]) == 100u32
+        for k in 0u64..100u64 {
+            assert ids[k].bits != 0u64
+            assert inf[k].type_hash == want_h
+            assert inf[k].health == (k + 1u64).to_f32()
+        }
+        assert ids[100u64].bits == 0u64
+    }
+}

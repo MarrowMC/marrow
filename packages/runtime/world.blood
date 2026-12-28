@@ -1674,6 +1674,21 @@ priv fn rtw_mirrored_to_entity_info(e: world_mirror.MirroredEntity, is_server: b
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn rtw_own_vehicle_matches_box(
+    ov: world_mirror.MirroredEntity,
+    dim: i32,
+    min_p: marrow.Vec3d,
+    max_p: marrow.Vec3d,
+    type_hash: u64,
+) -> bool {
+    ov.dim == dim
+        && (type_hash == 0u64 || ov.type_hash == type_hash)
+        && ov.bb_max_x >= min_p.x && ov.bb_min_x <= max_p.x
+        && ov.bb_max_y >= min_p.y && ov.bb_min_y <= max_p.y
+        && ov.bb_max_z >= min_p.z && ov.bb_min_z <= max_p.z
+}
+
 priv fn rtw_entity_query_infos(
     mut b: HostBridge,
     dim: i32,
@@ -1704,42 +1719,41 @@ priv fn rtw_entity_query_infos(
     }
     let total: u64 = 0u64
     let written: u64 = 0u64
-    if cap <= 16u64 {
+    if world_mirror.entity_count(b.world_mirror.entities) > 0u64 {
+        let probe_cap: u64 = if cap < 16u64 { cap } else { 16u64 }
         let tmp: [world_mirror.MirroredEntity; 16] = [world_mirror.mirrored_entity_empty(); 16]
         total = world_mirror.entity_query_infos(
             b.world_mirror.entities, dim,
             min_p.x, min_p.y, min_p.z, max_p.x, max_p.y, max_p.z,
-            type_hash, skip_id, mut tmp[0u64..cap],
+            type_hash, skip_id, mut tmp[0u64..probe_cap],
         ).to_u64()
-        written = if total < cap { total } else { cap }
-        let i: u64 = 0u64
-        while i < written {
-            ids[i] = ai.EntityId { bits: tmp[i].entity_id }
-            infos[i] = rtw_mirrored_to_entity_info(tmp[i], is_server)
-            i += 1u64
-        }
-    } else {
-        let tmp: Vec<world_mirror.MirroredEntity> = Vec.filled<world_mirror.MirroredEntity>(cap, world_mirror.mirrored_entity_empty())
-        total = world_mirror.entity_query_infos(
-            b.world_mirror.entities, dim,
-            min_p.x, min_p.y, min_p.z, max_p.x, max_p.y, max_p.z,
-            type_hash, skip_id, mut tmp.view_of_mut(),
-        ).to_u64()
-        written = if total < cap { total } else { cap }
-        let i: u64 = 0u64
-        while i < written {
-            ids[i] = ai.EntityId { bits: tmp[i].entity_id }
-            infos[i] = rtw_mirrored_to_entity_info(tmp[i], is_server)
-            i += 1u64
+        if total <= probe_cap || cap <= 16u64 {
+            written = if total < probe_cap { total } else { probe_cap }
+            let i: u64 = 0u64
+            while i < written {
+                ids[i] = ai.EntityId { bits: tmp[i].entity_id }
+                infos[i] = rtw_mirrored_to_entity_info(tmp[i], is_server)
+                i += 1u64
+            }
+        } else {
+            let want: u64 = if total < cap { total } else { cap }
+            let big: Vec<world_mirror.MirroredEntity> = Vec.filled<world_mirror.MirroredEntity>(want, world_mirror.mirrored_entity_empty())
+            total = world_mirror.entity_query_infos(
+                b.world_mirror.entities, dim,
+                min_p.x, min_p.y, min_p.z, max_p.x, max_p.y, max_p.z,
+                type_hash, skip_id, mut big.view_of_mut(),
+            ).to_u64()
+            written = if total < want { total } else { want }
+            let i: u64 = 0u64
+            while i < written {
+                ids[i] = ai.EntityId { bits: big[i].entity_id }
+                infos[i] = rtw_mirrored_to_entity_info(big[i], is_server)
+                i += 1u64
+            }
         }
     }
     if ov_opt is .Some(ov) {
-        if ov.dim == dim
-            && (type_hash == 0u64 || ov.type_hash == type_hash)
-            && ov.bb_max_x >= min_p.x && ov.bb_min_x <= max_p.x
-            && ov.bb_max_y >= min_p.y && ov.bb_min_y <= max_p.y
-            && ov.bb_max_z >= min_p.z && ov.bb_min_z <= max_p.z
-        {
+        if rtw_own_vehicle_matches_box(ov, dim, min_p, max_p, type_hash) {
             if written < cap {
                 ids[written] = ai.EntityId { bits: ov.entity_id }
                 infos[written] = rtw_mirrored_to_entity_info(ov, is_server)
@@ -1750,6 +1764,193 @@ priv fn rtw_entity_query_infos(
         }
     }
     total.to_u32()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rtw_write_eqi_mirrored_entries(
+    out_ptr: u64,
+    entries: [world_mirror.MirroredEntity],
+    count: u64,
+    is_server: bool,
+    mut chunk: [u8],
+) needs { sys.SysC } {
+    let done: u64 = 0u64
+    while done < count {
+        let n: u64 = if count - done < 16u64 { count - done } else { 16u64 }
+        let i: u64 = 0u64
+        while i < n {
+            let e: world_mirror.MirroredEntity = entries[done + i]
+            let off: u64 = i * marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES
+            wire.put_u64_le(mut chunk, off, e.entity_id)
+            let _ok: bool = marrow.encode_entity_info(
+                mut chunk[(off + 8u64)..(off + marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES)],
+                rtw_mirrored_to_entity_info(e, is_server),
+            )
+            i += 1u64
+        }
+        let bytes: u64 = n * marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES
+        sys.SysC.msys_mem_write(
+            out_ptr + marrow.ENTITY_QUERY_INFOS_RESP_HDR_BYTES + done * marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES,
+            chunk[0u64..bytes],
+        )
+        done += n
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rtw_write_eqi_info_entries(
+    out_ptr: u64,
+    ids: [ai.EntityId],
+    infos: [marrow.EntityInfo],
+    count: u64,
+    mut chunk: [u8],
+) needs { sys.SysC } {
+    let done: u64 = 0u64
+    while done < count {
+        let n: u64 = if count - done < 16u64 { count - done } else { 16u64 }
+        let i: u64 = 0u64
+        while i < n {
+            let off: u64 = i * marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES
+            wire.put_u64_le(mut chunk, off, ids[done + i].bits)
+            let _ok: bool = marrow.encode_entity_info(
+                mut chunk[(off + 8u64)..(off + marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES)],
+                infos[done + i],
+            )
+            i += 1u64
+        }
+        let bytes: u64 = n * marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES
+        sys.SysC.msys_mem_write(
+            out_ptr + marrow.ENTITY_QUERY_INFOS_RESP_HDR_BYTES + done * marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES,
+            chunk[0u64..bytes],
+        )
+        done += n
+    }
+}
+
+// Dispatches OP_WR_ENTITY_QUERY_INFOS with a 16-slot stack probe and chunked streaming directly
+// into `out_ptr`, so 0..=16 matches allocate nothing even when `req_cap == 4096` (#2060), and
+// >16 matches allocate only `min(total, req_cap)` without an intermediate output byte Vec.
+priv fn rt_dispatch_wr_entity_query_infos(
+    bh: u64,
+    dim: i32,
+    min_p: marrow.Vec3d,
+    max_p: marrow.Vec3d,
+    type_hash: u64,
+    req_cap: u64,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    let hdr: [u8; 8] = [0u8; 8]
+    if !marrow.entity_query_box_valid(min_p, max_p) {
+        return svc_reply_bytes(out_ptr, out_cap, hdr)
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let is_server: bool = b_sl[0u64].is_server_hook || svc_recipes_is_dedicated_server(b_sl[0u64])
+    let chunk: [u8; 2112] = [0u8; 2112]
+    let probe_cap: u64 = if req_cap < 16u64 { req_cap } else { 16u64 }
+
+    if !rt_bridge_uses_live_world(b_sl[0u64]) {
+        let t_ids: [ai.EntityId; 16] = [ai.ENTITY_NULL; 16]
+        let t_inf: [marrow.EntityInfo; 16] = [marrow.entity_info_empty(); 16]
+        let total: u64 = marrow.sim_entity_query_infos_locked(
+            b_sl[0u64].sim, dim, min_p, max_p, type_hash, is_server,
+            mut t_ids[0u64..probe_cap], mut t_inf[0u64..probe_cap],
+        ).to_u64()
+        if total <= probe_cap || req_cap <= 16u64 {
+            let written: u64 = if total < probe_cap { total } else { probe_cap }
+            let out_len: u64 = 8u64 + written * marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES
+            if out_ptr > std.u64.MAX - out_len { return abi_vtable.SVC_ERR_BAD_ARG }
+            wire.put_u32_le(mut hdr, 0u64, total.to_u32())
+            wire.put_u32_le(mut hdr, 4u64, written.to_u32())
+            sys.SysC.msys_mem_write(out_ptr, hdr)
+            rtw_write_eqi_info_entries(out_ptr, t_ids, t_inf, written, mut chunk)
+            return out_len.to_i32()
+        }
+        let want: u64 = if total < req_cap { total } else { req_cap }
+        let v_ids: Vec<ai.EntityId> = Vec.filled<ai.EntityId>(want, ai.ENTITY_NULL)
+        let v_inf: Vec<marrow.EntityInfo> = Vec.filled<marrow.EntityInfo>(want, marrow.entity_info_empty())
+        let total2: u64 = marrow.sim_entity_query_infos_locked(
+            b_sl[0u64].sim, dim, min_p, max_p, type_hash, is_server,
+            mut v_ids.view_of_mut(), mut v_inf.view_of_mut(),
+        ).to_u64()
+        let written: u64 = if total2 < want { total2 } else { want }
+        let out_len: u64 = 8u64 + written * marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES
+        if out_ptr > std.u64.MAX - out_len { return abi_vtable.SVC_ERR_BAD_ARG }
+        wire.put_u32_le(mut hdr, 0u64, total2.to_u32())
+        wire.put_u32_le(mut hdr, 4u64, written.to_u32())
+        sys.SysC.msys_mem_write(out_ptr, hdr)
+        rtw_write_eqi_info_entries(out_ptr, v_ids.view_of(), v_inf.view_of(), written, mut chunk)
+        return out_len.to_i32()
+    }
+
+    let _synced_em: u32 = rt_sync_entity_mirror_from_bridge(mut b_sl[0u64])
+    rtw_warn_entity_mirror_unwired(mut b_sl[0u64])
+    let ov_opt: Option<world_mirror.MirroredEntity> = if !is_server { rt_active_own_vehicle(b_sl[0u64]) } else { .None }
+    let skip_id: u64 = match ov_opt {
+        .Some(ov) => ov.entity_id,
+        .None => 0u64,
+    }
+    let ov_match: Option<world_mirror.MirroredEntity> = match ov_opt {
+        .Some(ov) => if rtw_own_vehicle_matches_box(ov, dim, min_p, max_p, type_hash) { .Some(ov) } else { .None },
+        .None => .None,
+    }
+    let ov_add: u64 = if ov_match.is_some() { 1u64 } else { 0u64 }
+    let mirror_total: u64 = 0u64
+    let mirror_written: u64 = 0u64
+    if world_mirror.entity_count(b_sl[0u64].world_mirror.entities) > 0u64 {
+        let tmp: [world_mirror.MirroredEntity; 16] = [world_mirror.mirrored_entity_empty(); 16]
+        mirror_total = world_mirror.entity_query_infos(
+            b_sl[0u64].world_mirror.entities, dim,
+            min_p.x, min_p.y, min_p.z, max_p.x, max_p.y, max_p.z,
+            type_hash, skip_id, mut tmp[0u64..probe_cap],
+        ).to_u64()
+        if mirror_total <= probe_cap || req_cap <= 16u64 {
+            mirror_written = if mirror_total < probe_cap { mirror_total } else { probe_cap }
+            let total_w: u64 = if mirror_written < req_cap && ov_add == 1u64 { mirror_written + 1u64 } else { mirror_written }
+            let out_len: u64 = 8u64 + total_w * marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES
+            if out_ptr > std.u64.MAX - out_len { return abi_vtable.SVC_ERR_BAD_ARG }
+            rtw_write_eqi_mirrored_entries(out_ptr, tmp, mirror_written, is_server, mut chunk)
+        } else {
+            let want: u64 = if mirror_total < req_cap { mirror_total } else { req_cap }
+            let big: Vec<world_mirror.MirroredEntity> = Vec.filled<world_mirror.MirroredEntity>(want, world_mirror.mirrored_entity_empty())
+            mirror_total = world_mirror.entity_query_infos(
+                b_sl[0u64].world_mirror.entities, dim,
+                min_p.x, min_p.y, min_p.z, max_p.x, max_p.y, max_p.z,
+                type_hash, skip_id, mut big.view_of_mut(),
+            ).to_u64()
+            mirror_written = if mirror_total < want { mirror_total } else { want }
+            let total_w: u64 = if mirror_written < req_cap && ov_add == 1u64 { mirror_written + 1u64 } else { mirror_written }
+            let out_len: u64 = 8u64 + total_w * marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES
+            if out_ptr > std.u64.MAX - out_len { return abi_vtable.SVC_ERR_BAD_ARG }
+            rtw_write_eqi_mirrored_entries(out_ptr, big.view_of(), mirror_written, is_server, mut chunk)
+        }
+    }
+    let written: u64 = mirror_written
+    if ov_match is .Some(ov) {
+        if written < req_cap {
+            let end_len: u64 = 8u64 + (written + 1u64) * marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES
+            if out_ptr > std.u64.MAX - end_len { return abi_vtable.SVC_ERR_BAD_ARG }
+            wire.put_u64_le(mut chunk, 0u64, ov.entity_id)
+            let _ok: bool = marrow.encode_entity_info(
+                mut chunk[8u64..marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES],
+                rtw_mirrored_to_entity_info(ov, is_server),
+            )
+            sys.SysC.msys_mem_write(
+                out_ptr + 8u64 + written * marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES,
+                chunk[0u64..marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES],
+            )
+            written += 1u64
+        }
+    }
+    let total: u64 = if ov_add == 1u64 && mirror_total < 0xFFFF_FFFFu64 { mirror_total + 1u64 } else { mirror_total }
+    let out_len: u64 = 8u64 + written * marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES
+    if out_ptr > std.u64.MAX - out_len { return abi_vtable.SVC_ERR_BAD_ARG }
+    wire.put_u32_le(mut hdr, 0u64, total.to_u32())
+    wire.put_u32_le(mut hdr, 4u64, written.to_u32())
+    sys.SysC.msys_mem_write(out_ptr, hdr)
+    out_len.to_i32()
 }
 
 priv fn rtw_player_list(b: HostBridge, mut out: [u32]) -> u32 {

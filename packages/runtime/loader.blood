@@ -7741,44 +7741,7 @@ priv fn svc_dispatch_world_read(
         let req0: u64 = if max_u32.to_u64() < marrow.ENTITY_QUERY_INFOS_MAX { max_u32.to_u64() } else { marrow.ENTITY_QUERY_INFOS_MAX }
         let fit: u64 = (out_cap.to_u64() - marrow.ENTITY_QUERY_INFOS_RESP_HDR_BYTES) / marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES
         let req_cap: u64 = if req0 < fit { req0 } else { fit }
-        if req_cap <= 16u64 {
-            let t_ids: [ai.EntityId; 16] = [ai.ENTITY_NULL; 16]
-            let t_inf: [marrow.EntityInfo; 16] = [marrow.entity_info_empty(); 16]
-            let total: u32 = provide { RuntimeWorldRead(bh) } {
-                marrow.WorldRead.entity_query_infos(dim, min_p, max_p, type_hash, mut t_ids[0u64..req_cap], mut t_inf[0u64..req_cap])
-            }
-            let written: u64 = if total.to_u64() < req_cap { total.to_u64() } else { req_cap }
-            let out_buf: [u8; 2120] = [0u8; 2120]
-            wire.put_u32_le(mut out_buf, 0u64, total)
-            wire.put_u32_le(mut out_buf, 4u64, written.to_u32())
-            let i: u64 = 0u64
-            while i < written {
-                let off: u64 = 8u64 + i * marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES
-                wire.put_u64_le(mut out_buf, off, t_ids[i].bits)
-                let _ok: bool = marrow.encode_entity_info(mut out_buf[(off + 8u64)..(off + marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES)], t_inf[i])
-                i += 1u64
-            }
-            return svc_reply_bytes(out_ptr, out_cap, out_buf[0u64..(8u64 + written * marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES)])
-        }
-        let t_ids: Vec<ai.EntityId> = Vec.filled<ai.EntityId>(req_cap, ai.ENTITY_NULL)
-        let t_inf: Vec<marrow.EntityInfo> = Vec.filled<marrow.EntityInfo>(req_cap, marrow.entity_info_empty())
-        let total: u32 = provide { RuntimeWorldRead(bh) } {
-            marrow.WorldRead.entity_query_infos(dim, min_p, max_p, type_hash, mut t_ids.view_of_mut(), mut t_inf.view_of_mut())
-        }
-        let written: u64 = if total.to_u64() < req_cap { total.to_u64() } else { req_cap }
-        let out_len: u64 = 8u64 + written * marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES
-        let out_buf: Vec<u8> = Vec.filled<u8>(out_len, 0u8)
-        let ov = out_buf.view_of_mut()
-        wire.put_u32_le(mut ov, 0u64, total)
-        wire.put_u32_le(mut ov, 4u64, written.to_u32())
-        let i: u64 = 0u64
-        while i < written {
-            let off: u64 = 8u64 + i * marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES
-            wire.put_u64_le(mut ov, off, t_ids[i].bits)
-            let _ok: bool = marrow.encode_entity_info(mut ov[(off + 8u64)..(off + marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES)], t_inf[i])
-            i += 1u64
-        }
-        svc_reply_bytes(out_ptr, out_cap, out_buf.view_of())
+        rt_dispatch_wr_entity_query_infos(bh, dim, min_p, max_p, type_hash, req_cap, out_ptr, out_cap)
     } else if op == marrow.OP_WR_PLAYER_LIST {
         if in_bytes.len() != 4u64 { return abi_vtable.SVC_ERR_BAD_ARG }
         let .Some(max_u32) = marrow.decode_u32_resp(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }

@@ -5135,6 +5135,9 @@ pub shareable service WorldRead {
     /// the number written); passing empty `ids` or `infos` slices counts matches with zero payload copy.
     /// Returns `0` on non-finite or inverted bounds (`min_p > max_p`) or when `.WorldRead` is ungranted.
     /// Pure in-memory read over the entity mirror (both sides, no host sync call).
+    /// Performs zero heap allocations when `16` or fewer entities match, regardless of slice capacity.
+    /// When more than `16` match and slice capacity exceeds `16`, live calls size temporary staging to
+    /// `min(total, capacity)` rather than the full slice length (`SimHost` stays allocation-free).
     fn entity_query_infos(dim: i32, min_p: Vec3d, max_p: Vec3d, type_hash: u64, mut ids: [ai.EntityId], mut infos: [EntityInfo]) -> u32
     /// Copies up to `out.len()` active player identifiers into `out` and returns count written.
     /// Convert a returned non-zero ID with `player_entity` to pass it to `entity_get`,

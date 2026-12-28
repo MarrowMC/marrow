@@ -15046,3 +15046,99 @@ test "issue_1986_bmod_container_unpack_loot_wire_and_gates" {
         assert mock_call_count(s) == before_no
     }
 }
+
+priv layer Eqi2060ZeroAllocInvoker(total_matches: u64, max_allowed_out_bytes: u64): VtableInvoker {
+    fn call(_ctx: VtableCallCtx, svc_id: u32, op: u32, in_bytes: [u8], mut out_buf: [u8]) -> i32 {
+        if svc_id != abi_vtable.SVC_WORLD_READ || op != OP_WR_ENTITY_QUERY_INFOS {
+            return abi_vtable.SVC_ERR_UNSUPPORTED
+        }
+        assert out_buf.len() <= max_allowed_out_bytes
+        let .Some((dim, _mn, _mx, th, max_u32)) = decode_entity_query_infos_req(in_bytes) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_buf.len() < ENTITY_QUERY_INFOS_RESP_HDR_BYTES {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let w: u64 = if max_u32.to_u64() < total_matches { max_u32.to_u64() } else { total_matches }
+        let want: u64 = ENTITY_QUERY_INFOS_RESP_HDR_BYTES + w * ENTITY_QUERY_INFOS_ENTRY_BYTES
+        if out_buf.len() < want {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        wire.put_u32_le(mut out_buf, 0u64, total_matches.to_u32())
+        wire.put_u32_le(mut out_buf, 4u64, w.to_u32())
+        let i: u64 = 0u64
+        while i < w {
+            let off: u64 = ENTITY_QUERY_INFOS_RESP_HDR_BYTES + i * ENTITY_QUERY_INFOS_ENTRY_BYTES
+            wire.put_u64_le(mut out_buf, off, (1u64 << 32u64) | (500u64 + i))
+            let inf: EntityInfo = entity_info_empty()
+            inf.type_hash = th
+            inf.dim = dim
+            inf.health = (i + 1u64).to_f32()
+            let _ = encode_entity_info(mut out_buf[(off + 8u64)..(off + ENTITY_QUERY_INFOS_ENTRY_BYTES)], inf)
+            i += 1u64
+        }
+        want.to_i32()
+    }
+    fn on_error(_ctx: VtableCallCtx, _svc_id: u32, _op: u32, _code: i32) {}
+}
+
+@budget(max_heap_allocs: 0)
+priv fn eqi_2060_bmod_probe(
+    mn: Vec3d,
+    mx: Vec3d,
+    th: u64,
+    mut ids: [ai.EntityId],
+    mut infos: [EntityInfo],
+) -> u32 needs { WorldRead } {
+    WorldRead.entity_query_infos(0i32, mn, mx, th, mut ids, mut infos)
+}
+
+test "issue_2060_bmod_entity_query_infos_probe_and_zero_alloc" {
+    let ctx_r: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let mn: Vec3d = Vec3d { x: -5.0f64, y: 0.0f64, z: -5.0f64 }
+    let mx: Vec3d = Vec3d { x: 5.0f64, y: 10.0f64, z: 5.0f64 }
+    let ids_v: Vec<ai.EntityId> = Vec.filled<ai.EntityId>(4096u64, ai.ENTITY_NULL)
+    let inf_v: Vec<EntityInfo> = Vec.filled<EntityInfo>(4096u64, entity_info_empty())
+    let ids: [ai.EntityId] = ids_v.view_of_mut()
+    let inf: [EntityInfo] = inf_v.view_of_mut()
+
+    // 1. 0, 5, and 16 matches: zero heap allocs even with cap = 17 and cap = 4096, and out_buf <= 2120 B.
+    let small_totals: [u64; 3] = [0u64, 5u64, 16u64]
+    let caps: [u64; 4] = [0u64, 16u64, 17u64, 4096u64]
+    for ti in 0u64..3u64 {
+        let tot: u64 = small_totals[ti]
+        provide { marrow.VtableInvoker = Eqi2060ZeroAllocInvoker(tot, 2120u64) } {
+            provide { marrow.WorldRead = BmodWorldReadLayer(ctx_r) } {
+                for ci in 0u64..4u64 {
+                    let c: u64 = caps[ci]
+                    let got: u32 = eqi_2060_bmod_probe(mn, mx, 0x77u64, mut ids[0u64..c], mut inf[0u64..c])
+                    assert got == tot.to_u32()
+                    let w: u64 = if tot < c { tot } else { c }
+                    for k in 0u64..w {
+                        assert ids[k].bits == ((1u64 << 32u64) | (500u64 + k))
+                        assert inf[k].type_hash == 0x77u64 && inf[k].health == (k + 1u64).to_f32()
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. > 16 matches (20 and 100) with cap = 17 and cap = 4096: buffer sized to min(total, cap), not cap.
+    let big_cases: [(u64, u64); 4] = [(20u64, 17u64), (20u64, 4096u64), (100u64, 17u64), (100u64, 4096u64)]
+    for bi in 0u64..4u64 {
+        let (tot, c) = big_cases[bi]
+        let w: u64 = if tot < c { tot } else { c }
+        let max_bytes: u64 = ENTITY_QUERY_INFOS_RESP_HDR_BYTES + w * ENTITY_QUERY_INFOS_ENTRY_BYTES
+        ids[w] = ai.ENTITY_NULL
+        provide { marrow.VtableInvoker = Eqi2060ZeroAllocInvoker(tot, max_bytes) } {
+            provide { marrow.WorldRead = BmodWorldReadLayer(ctx_r) } {
+                assert WorldRead.entity_query_infos(0i32, mn, mx, 0x88u64, mut ids[0u64..c], mut inf[0u64..c]) == tot.to_u32()
+            }
+        }
+        for k in 0u64..w {
+            assert ids[k].bits == ((1u64 << 32u64) | (500u64 + k))
+            assert inf[k].type_hash == 0x88u64 && inf[k].health == (k + 1u64).to_f32()
+        }
+        assert ids[w].bits == 0u64
+    }
+}

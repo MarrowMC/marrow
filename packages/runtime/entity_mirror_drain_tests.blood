@@ -915,3 +915,143 @@ test "issue_1931_runtime_entity_query_infos_vtable_and_flags" {
         assert inf1[0u64].flags == base_flags
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn eqi_2060_rt_svc_probe(
+    bh: u64,
+    in_addr: u64,
+    out_addr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    svc_dispatch_with_handles(
+        abi_vtable.SVC_WORLD_READ,
+        abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_WORLD_READ,
+        BMOD_SLOT_FLAG_ACTIVE,
+        0u64,
+        0u32,
+        marrow.OP_WR_ENTITY_QUERY_INFOS,
+        in_addr,
+        64u32,
+        out_addr,
+        out_cap,
+        0u64,
+        bh,
+    )
+}
+
+@budget(max_heap_allocs: 0)
+priv fn eqi_2060_rt_layer_probe(
+    bh: u64,
+    mn: marrow.Vec3d,
+    mx: marrow.Vec3d,
+    th: u64,
+    mut ids: [ai.EntityId],
+    mut infos: [marrow.EntityInfo],
+) -> u32 needs { sys.SysC } {
+    provide { RuntimeWorldRead(bh) } {
+        marrow.WorldRead.entity_query_infos(0i32, mn, mx, th, mut ids, mut infos)
+    }
+}
+
+test "issue_2060_runtime_entity_query_infos_zero_alloc_and_large" {
+    provide { sys.SysC, RtC } {
+        let max_out_bytes: u64 = 8u64 + 4096u64 * marrow.ENTITY_QUERY_INFOS_ENTRY_BYTES
+        let in_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(max_out_bytes)
+        assert in_addr != 0u64 && out_addr != 0u64
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        let b: HostBridge = HostBridge.new()
+        b.world_borrowed = true
+        b.is_headless_sim = false
+        b.is_server_hook = false
+        b.warned_entity_mirror_unwired = true
+        let bh: u64 = rt_slot_new<HostBridge>(move b)
+        defer { let _d: bool = rt_slot_try_drop<HostBridge>(bh) }
+
+        let mn: marrow.Vec3d = marrow.Vec3d { x: 0.0f64, y: 63.0f64, z: 0.0f64 }
+        let mx: marrow.Vec3d = marrow.Vec3d { x: 2.0f64, y: 66.0f64, z: 2.0f64 }
+        let ids_v: Vec<ai.EntityId> = Vec.filled<ai.EntityId>(4096u64, ai.ENTITY_NULL)
+        let inf_v: Vec<marrow.EntityInfo> = Vec.filled<marrow.EntityInfo>(4096u64, marrow.entity_info_empty())
+        let ids: [ai.EntityId] = ids_v.view_of_mut()
+        let inf: [marrow.EntityInfo] = inf_v.view_of_mut()
+        let req: [u8; 64] = [0u8; 64]
+
+        // 1. Empty mirror: zero heap allocs for cap = 17 and cap = 4096 (both layer and vtable).
+        for c in [17u64, 4096u64] {
+            assert eqi_2060_rt_layer_probe(bh, mn, mx, 0x1111u64, mut ids[0u64..c], mut inf[0u64..c]) == 0u32
+            assert marrow.encode_entity_query_infos_req(mut req, 0i32, mn, mx, 0x1111u64, c.to_u32())
+            sys.SysC.msys_mem_write(in_addr, req)
+            assert eqi_2060_rt_svc_probe(bh, in_addr, out_addr, max_out_bytes.to_u32()) == 8i32
+        }
+
+        // 2. Populate 100 entities: 16 of 0x1111, 20 of 0x2222, 64 of 0x3333.
+        {
+            let bp: HostBridge = rt_slot_take<HostBridge>(bh)
+            for k in 0u64..100u64 {
+                let th: u64 = if k < 16u64 { 0x1111u64 } else if k < 36u64 { 0x2222u64 } else { 0x3333u64 }
+                let ent: world_mirror.MirroredEntity = world_mirror.mirrored_entity_box(
+                    (1u64 << 32u64) | (1000u64 + k), th, 0i32, 1.0f64, 64.0f64, 1.0f64, 0.3f64, 1.8f64, (k + 1u64).to_f32(),
+                )
+                assert world_mirror.upsert_entity(mut bp.world_mirror.entities, ent)
+            }
+            rt_slot_put<HostBridge>(bh, move bp)
+        }
+
+        // 0 matches and 16 matches in a populated 100-entity mirror: zero heap allocs at cap = 17 and 4096.
+        for c in [17u64, 4096u64] {
+            assert eqi_2060_rt_layer_probe(bh, mn, mx, 0x9999u64, mut ids[0u64..c], mut inf[0u64..c]) == 0u32
+            assert eqi_2060_rt_layer_probe(bh, mn, mx, 0x1111u64, mut ids[0u64..c], mut inf[0u64..c]) == 16u32
+
+            assert marrow.encode_entity_query_infos_req(mut req, 0i32, mn, mx, 0x9999u64, c.to_u32())
+            sys.SysC.msys_mem_write(in_addr, req)
+            assert eqi_2060_rt_svc_probe(bh, in_addr, out_addr, max_out_bytes.to_u32()) == 8i32
+
+            assert marrow.encode_entity_query_infos_req(mut req, 0i32, mn, mx, 0x1111u64, c.to_u32())
+            sys.SysC.msys_mem_write(in_addr, req)
+            assert eqi_2060_rt_svc_probe(bh, in_addr, out_addr, max_out_bytes.to_u32()) == (8i32 + 16i32 * 132i32)
+        }
+
+        // 3. > 16 matches (20 and 100) with cap = 17 and cap = 4096: streamed vtable response matches exactly.
+        let resp_v: Vec<u8> = Vec.filled<u8>(8u64 + 100u64 * 132u64, 0u8)
+        let resp: [u8] = resp_v.view_of_mut()
+        let cases: [(u64, u64, u64); 4] = [
+            (0x2222u64, 20u64, 17u64),
+            (0x2222u64, 20u64, 4096u64),
+            (0u64, 100u64, 17u64),
+            (0u64, 100u64, 4096u64),
+        ]
+        for ci in 0u64..4u64 {
+            let (th, tot, c) = cases[ci]
+            let w: u64 = if tot < c { tot } else { c }
+            let want_bytes: u64 = 8u64 + w * 132u64
+            assert marrow.encode_entity_query_infos_req(mut req, 0i32, mn, mx, th, c.to_u32())
+            sys.SysC.msys_mem_write(in_addr, req)
+            let rc: i32 = svc_dispatch_with_handles(
+                abi_vtable.SVC_WORLD_READ,
+                abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_WORLD_READ,
+                BMOD_SLOT_FLAG_ACTIVE,
+                0u64, 0u32, marrow.OP_WR_ENTITY_QUERY_INFOS,
+                in_addr, 64u32, out_addr, max_out_bytes.to_u32(), 0u64, bh,
+            )
+            assert rc == want_bytes.to_i32()
+            sys.SysC.msys_mem_copy(out_addr, mut resp[0u64..want_bytes])
+            ids[w] = ai.ENTITY_NULL
+            assert marrow.decode_entity_query_infos_resp(resp[0u64..want_bytes], c, mut ids[0u64..c], mut inf[0u64..c]) == tot.to_u32()
+            assert ids[w].bits == 0u64
+            let seen: Set<u64> = Set.new<u64>()
+            for k in 0u64..w {
+                let raw_id: u64 = ids[k].bits
+                assert !seen.contains(raw_id)
+                seen.insert(raw_id)
+                let idx: u64 = (raw_id & 0xFFFF_FFFFu64) - 1000u64
+                assert idx < 100u64
+                assert inf[k].health == (idx + 1u64).to_f32()
+                if th != 0u64 {
+                    assert inf[k].type_hash == th
+                }
+            }
+        }
+    }
+}
