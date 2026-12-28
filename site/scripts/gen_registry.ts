@@ -3787,6 +3787,7 @@ const index = {
       permissions: m.permissions,
       needs_pc_access: Boolean(m.needs_pc_access),
       latest: latestVer,
+      updated: latestObj?.released ?? null,
       mc_versions: m.mc_versions,
       builds: summary.builds,
       sdk_schema_hash: summary.sdk_schema_hash,
@@ -3806,6 +3807,7 @@ const index = {
       banner: p.banner ?? null,
       recommended_shader: p.recommended_shader ?? null,
       latest: latestVer,
+      updated: latestObj?.released ?? null,
       mod_count: Array.isArray(latestObj?.mods) ? latestObj.mods.length : 0,
       builds: packBuilds(latestObj),
     };
