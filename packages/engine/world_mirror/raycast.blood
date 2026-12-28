@@ -401,13 +401,25 @@ priv fn compute_ray_limit_steps(max_dist: f64) -> (f64, u32) {
     (limit, steps)
 }
 
+/// Computes the parametric distance `t` from `origin` along normalized axis component `nd`
+/// to the integer grid plane exiting voxel `b` in direction `step` (`-1`, `0`, or `+1`).
+///
+/// Recomputing directly from the integer plane avoids cumulative `t_max += t_delta` drift
+/// and matches `intersect_ray_aabb`'s `(plane - origin) / nd` rounding at exact limits.
 @budget(max_heap_allocs: 0)
-priv fn ray_safe_t_delta(step: i32, nd: f64) -> f64 {
+priv fn ray_next_plane_t(b: i32, step: i32, origin: f64, nd: f64) -> f64 {
     if step == 0i32 {
         return RAY_INF
     }
-    let td: f64 = std.f64.abs(1.0f64 / nd)
-    if std.f64.is_finite(td) && td < RAY_INF { td } else { RAY_INF }
+    let plane: f64 = if step > 0i32 { b.to_f64() + 1.0f64 } else { b.to_f64() }
+    let t: f64 = (plane - origin) / nd
+    if !std.f64.is_finite(t) || t >= RAY_INF {
+        RAY_INF
+    } else if t <= 0.0f64 {
+        0.0f64
+    } else {
+        t
+    }
 }
 
 @budget(max_heap_allocs: 0)
@@ -546,31 +558,9 @@ priv fn raycast_chunks_with_facts(
     let step_y: i32 = if ndy > 0.0f64 { 1i32 } else if ndy < 0.0f64 { -1i32 } else { 0i32 }
     let step_z: i32 = if ndz > 0.0f64 { 1i32 } else if ndz < 0.0f64 { -1i32 } else { 0i32 }
 
-    let t_delta_x: f64 = ray_safe_t_delta(step_x, ndx)
-    let t_delta_y: f64 = ray_safe_t_delta(step_y, ndy)
-    let t_delta_z: f64 = ray_safe_t_delta(step_z, ndz)
-
-    let t_max_x: f64 = if step_x > 0i32 {
-        ((bx.to_f64() + 1.0f64) - ox) * t_delta_x
-    } else if step_x < 0i32 {
-        (ox - bx.to_f64()) * t_delta_x
-    } else {
-        RAY_INF
-    }
-    let t_max_y: f64 = if step_y > 0i32 {
-        ((by.to_f64() + 1.0f64) - oy) * t_delta_y
-    } else if step_y < 0i32 {
-        (oy - by.to_f64()) * t_delta_y
-    } else {
-        RAY_INF
-    }
-    let t_max_z: f64 = if step_z > 0i32 {
-        ((bz.to_f64() + 1.0f64) - oz) * t_delta_z
-    } else if step_z < 0i32 {
-        (oz - bz.to_f64()) * t_delta_z
-    } else {
-        RAY_INF
-    }
+    let t_max_x: f64 = ray_next_plane_t(bx, step_x, ox, ndx)
+    let t_max_y: f64 = ray_next_plane_t(by, step_y, oy, ndy)
+    let t_max_z: f64 = ray_next_plane_t(bz, step_z, oz, ndz)
 
     let steps: u32 = 0u32
     while steps < max_steps {
@@ -578,18 +568,18 @@ priv fn raycast_chunks_with_facts(
         let face: u8 = FACE_NONE
         if t_max_x <= t_max_y && t_max_x <= t_max_z {
             t = t_max_x
-            t_max_x += t_delta_x
             bx += step_x
+            t_max_x = ray_next_plane_t(bx, step_x, ox, ndx)
             face = if step_x > 0i32 { FACE_WEST } else { FACE_EAST }
         } else if t_max_y <= t_max_z {
             t = t_max_y
-            t_max_y += t_delta_y
             by += step_y
+            t_max_y = ray_next_plane_t(by, step_y, oy, ndy)
             face = if step_y > 0i32 { FACE_DOWN } else { FACE_UP }
         } else {
             t = t_max_z
-            t_max_z += t_delta_z
             bz += step_z
+            t_max_z = ray_next_plane_t(bz, step_z, oz, ndz)
             face = if step_z > 0i32 { FACE_NORTH } else { FACE_SOUTH }
         }
         if t > limit {
@@ -782,31 +772,9 @@ pub fn raycast_chunks_with_boxes(
     let step_y: i32 = if ndy > 0.0f64 { 1i32 } else if ndy < 0.0f64 { -1i32 } else { 0i32 }
     let step_z: i32 = if ndz > 0.0f64 { 1i32 } else if ndz < 0.0f64 { -1i32 } else { 0i32 }
 
-    let t_delta_x: f64 = if step_x != 0i32 { std.f64.abs(1.0f64 / ndx) } else { RAY_INF }
-    let t_delta_y: f64 = if step_y != 0i32 { std.f64.abs(1.0f64 / ndy) } else { RAY_INF }
-    let t_delta_z: f64 = if step_z != 0i32 { std.f64.abs(1.0f64 / ndz) } else { RAY_INF }
-
-    let t_max_x: f64 = if step_x > 0i32 {
-        ((bx.to_f64() + 1.0f64) - ox) * t_delta_x
-    } else if step_x < 0i32 {
-        (ox - bx.to_f64()) * t_delta_x
-    } else {
-        RAY_INF
-    }
-    let t_max_y: f64 = if step_y > 0i32 {
-        ((by.to_f64() + 1.0f64) - oy) * t_delta_y
-    } else if step_y < 0i32 {
-        (oy - by.to_f64()) * t_delta_y
-    } else {
-        RAY_INF
-    }
-    let t_max_z: f64 = if step_z > 0i32 {
-        ((bz.to_f64() + 1.0f64) - oz) * t_delta_z
-    } else if step_z < 0i32 {
-        (oz - bz.to_f64()) * t_delta_z
-    } else {
-        RAY_INF
-    }
+    let t_max_x: f64 = ray_next_plane_t(bx, step_x, ox, ndx)
+    let t_max_y: f64 = ray_next_plane_t(by, step_y, oy, ndy)
+    let t_max_z: f64 = ray_next_plane_t(bz, step_z, oz, ndz)
 
     let steps: u32 = 0u32
     while steps < max_steps {
@@ -814,18 +782,18 @@ pub fn raycast_chunks_with_boxes(
         let face: u8 = FACE_NONE
         if t_max_x <= t_max_y && t_max_x <= t_max_z {
             t = t_max_x
-            t_max_x += t_delta_x
             bx += step_x
+            t_max_x = ray_next_plane_t(bx, step_x, ox, ndx)
             face = if step_x > 0i32 { FACE_WEST } else { FACE_EAST }
         } else if t_max_y <= t_max_z {
             t = t_max_y
-            t_max_y += t_delta_y
             by += step_y
+            t_max_y = ray_next_plane_t(by, step_y, oy, ndy)
             face = if step_y > 0i32 { FACE_DOWN } else { FACE_UP }
         } else {
             t = t_max_z
-            t_max_z += t_delta_z
             bz += step_z
+            t_max_z = ray_next_plane_t(bz, step_z, oz, ndz)
             face = if step_z > 0i32 { FACE_NORTH } else { FACE_SOUTH }
         }
         if t > limit {
@@ -927,31 +895,9 @@ pub fn raycast_with_fn(
     let step_y: i32 = if ndy > 0.0f64 { 1i32 } else if ndy < 0.0f64 { -1i32 } else { 0i32 }
     let step_z: i32 = if ndz > 0.0f64 { 1i32 } else if ndz < 0.0f64 { -1i32 } else { 0i32 }
 
-    let t_delta_x: f64 = if step_x != 0i32 { std.f64.abs(1.0f64 / ndx) } else { RAY_INF }
-    let t_delta_y: f64 = if step_y != 0i32 { std.f64.abs(1.0f64 / ndy) } else { RAY_INF }
-    let t_delta_z: f64 = if step_z != 0i32 { std.f64.abs(1.0f64 / ndz) } else { RAY_INF }
-
-    let t_max_x: f64 = if step_x > 0i32 {
-        ((bx.to_f64() + 1.0f64) - ox) * t_delta_x
-    } else if step_x < 0i32 {
-        (ox - bx.to_f64()) * t_delta_x
-    } else {
-        RAY_INF
-    }
-    let t_max_y: f64 = if step_y > 0i32 {
-        ((by.to_f64() + 1.0f64) - oy) * t_delta_y
-    } else if step_y < 0i32 {
-        (oy - by.to_f64()) * t_delta_y
-    } else {
-        RAY_INF
-    }
-    let t_max_z: f64 = if step_z > 0i32 {
-        ((bz.to_f64() + 1.0f64) - oz) * t_delta_z
-    } else if step_z < 0i32 {
-        (oz - bz.to_f64()) * t_delta_z
-    } else {
-        RAY_INF
-    }
+    let t_max_x: f64 = ray_next_plane_t(bx, step_x, ox, ndx)
+    let t_max_y: f64 = ray_next_plane_t(by, step_y, oy, ndy)
+    let t_max_z: f64 = ray_next_plane_t(bz, step_z, oz, ndz)
 
     let steps: u32 = 0u32
     while steps < max_steps {
@@ -959,18 +905,18 @@ pub fn raycast_with_fn(
         let face: u8 = FACE_NONE
         if t_max_x <= t_max_y && t_max_x <= t_max_z {
             t = t_max_x
-            t_max_x += t_delta_x
             bx += step_x
+            t_max_x = ray_next_plane_t(bx, step_x, ox, ndx)
             face = if step_x > 0i32 { FACE_WEST } else { FACE_EAST }
         } else if t_max_y <= t_max_z {
             t = t_max_y
-            t_max_y += t_delta_y
             by += step_y
+            t_max_y = ray_next_plane_t(by, step_y, oy, ndy)
             face = if step_y > 0i32 { FACE_DOWN } else { FACE_UP }
         } else {
             t = t_max_z
-            t_max_z += t_delta_z
             bz += step_z
+            t_max_z = ray_next_plane_t(bz, step_z, oz, ndz)
             face = if step_z > 0i32 { FACE_NORTH } else { FACE_SOUTH }
         }
         if t > limit {
