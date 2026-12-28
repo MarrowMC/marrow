@@ -727,7 +727,9 @@ pub fn sim_atmo_info(st: SimAtmosphereState) -> AtmosphereInfo {
     out
 }
 
-/// Queries a row-major `(sx, sz)` sub-rectangle of simulated compiled-section masks into `out`.
+/// Queries a row-major `(sx, sz)` sub-rectangle of simulated compiled-section masks into `out`
+/// in `O(written + st.sections.len())` time with zero heap allocations.
+@budget(max_heap_allocs: 0)
 pub fn sim_atmo_rendered_sections(
     mut st: SimAtmosphereState,
     origin_cx: i32,
@@ -743,31 +745,45 @@ pub fn sim_atmo_rendered_sections(
         meta.written = 0u16
         return meta
     }
-    let sx64: u64 = sx.to_u64()
-    let rad: i64 = meta.radius.to_i64()
-    let ccx: i64 = meta.center_cx.to_i64()
-    let ccz: i64 = meta.center_cz.to_i64()
     let idx: u64 = 0u64
     while idx < count {
-        let dx: u64 = idx % sx64
-        let dz: u64 = idx / sx64
-        let cx64: i64 = origin_cx.to_i64() + dx.to_i64()
-        let cz64: i64 = origin_cz.to_i64() + dz.to_i64()
-        let mask: u64 = 0u64
-        let rdx: i64 = cx64 - ccx
-        let rdz: i64 = cz64 - ccz
-        if meta.epoch != 0u64 && rdx >= -rad && rdx <= rad && rdz >= -rad && rdz <= rad {
-            let j: u64 = 0u64
-            while j < st.sections.len() {
-                if st.sections[j].cx.to_i64() == cx64 && st.sections[j].cz.to_i64() == cz64 {
-                    mask = st.sections[j].mask
-                    break
+        out[idx] = 0u64
+        idx += 1u64
+    }
+    if meta.epoch != 0u64 && !st.sections.is_empty() {
+        let sx64: u64 = sx.to_u64()
+        let sz64: u64 = sz.to_u64()
+        let max_dz: u64 = (count - 1u64) / sx64
+        let ocx: i64 = origin_cx.to_i64()
+        let ocz: i64 = origin_cz.to_i64()
+        let rad: i64 = meta.radius.to_i64()
+        let ccx: i64 = meta.center_cx.to_i64()
+        let ccz: i64 = meta.center_cz.to_i64()
+        // Walk in reverse so the earliest entry for any duplicate (cx, cz) wins,
+        // matching the prior forward-scan break even when the first mask is 0.
+        let j: u64 = st.sections.len()
+        while j > 0u64 {
+            j -= 1u64
+            let col: SimRenderedColumn = st.sections[j]
+            let cx64: i64 = col.cx.to_i64()
+            let cz64: i64 = col.cz.to_i64()
+            let dx_i: i64 = cx64 - ocx
+            let dz_i: i64 = cz64 - ocz
+            if dx_i >= 0i64 && dz_i >= 0i64 {
+                let dx: u64 = dx_i.to_u64()
+                let dz: u64 = dz_i.to_u64()
+                if dx < sx64 && dz < sz64 && dz <= max_dz {
+                    let oi: u64 = dz * sx64 + dx
+                    if oi < count {
+                        let rdx: i64 = cx64 - ccx
+                        let rdz: i64 = cz64 - ccz
+                        if rdx >= -rad && rdx <= rad && rdz >= -rad && rdz <= rad {
+                            out[oi] = col.mask
+                        }
+                    }
                 }
-                j += 1u64
             }
         }
-        out[idx] = mask
-        idx += 1u64
     }
     meta.written = count.to_u16()
     meta

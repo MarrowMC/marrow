@@ -356,3 +356,99 @@ test "issue_360 BmodGpuLayer routes opcodes 31..35 and denies without CAP_GPU" {
     )
     assert lf == 8192.0f32 && lc == 128u32 && lfm == FOG_FLAG_VALID_MASK
 }
+
+@budget(max_heap_allocs: 0)
+priv fn atmo_t_query_zero_alloc(
+    mut st: SimAtmosphereState,
+    ocx: i32,
+    ocz: i32,
+    sx: u32,
+    sz: u32,
+    mut out: [u64],
+) -> RenderedSectionsMeta {
+    sim_atmo_rendered_sections(mut st, ocx, ocz, sx, sz, mut out)
+}
+
+test "issue_2113_sim_atmo_rendered_sections_linear_parity_and_zero_alloc" {
+    // 1. Full 127x127 (radius 63) row-major snapshot: 16,129 columns, exact parity, zero heap allocs.
+    let st: SimAtmosphereState = sim_atmo_state_new()
+    st.sections_meta = RenderedSectionsMeta {
+        epoch: 1u64,
+        dim: 0i32,
+        center_cx: 0i32,
+        center_cz: 0i32,
+        min_section_y: -4i16,
+        section_count: 24u16,
+        radius: 63u16,
+        written: 0u16,
+    }
+    let side: u64 = 127u64
+    let total: u64 = side * side
+    let i: u64 = 0u64
+    while i < total {
+        let cx: i32 = (i % side).to_i32() - 63i32
+        let cz: i32 = (i / side).to_i32() - 63i32
+        st.sections.push(SimRenderedColumn { cx, cz, mask: i + 1u64 })
+        i += 1u64
+    }
+    // Pre-fill with sentinel to confirm zeroing and exact overwrite.
+    let out: Vec<u64> = Vec.filled<u64>(total + 2u64, 0xDEAD_BEEFu64)
+    let m: RenderedSectionsMeta = atmo_t_query_zero_alloc(mut st, -63i32, -63i32, 127u32, 127u32, mut out.view_of_mut())
+    assert st.sections_queried
+    assert m.written.to_u64() == total
+    i = 0u64
+    while i < total {
+        assert out[i] == i + 1u64
+        i += 1u64
+    }
+    // Trailing buffer entries past `written` are untouched.
+    assert out[total] == 0xDEAD_BEEFu64 && out[total + 1u64] == 0xDEAD_BEEFu64
+
+    // 2. Partial/offset/out-of-range window straddling the negative boundary (-65..-62, -64..-62).
+    let sub: [u64; 12] = [0xAAAAu64; 12]
+    let ms: RenderedSectionsMeta = atmo_t_query_zero_alloc(mut st, -65i32, -64i32, 4u32, 3u32, mut sub)
+    assert ms.written == 12u16
+    // Row dz=0 (cz=-64): all outside radius 63 -> 0.
+    assert sub[0u64] == 0u64 && sub[1u64] == 0u64 && sub[2u64] == 0u64 && sub[3u64] == 0u64
+    // Row dz=1 (cz=-63): cx=-65,-64 -> 0; cx=-63 -> 1; cx=-62 -> 2.
+    assert sub[4u64] == 0u64 && sub[5u64] == 0u64 && sub[6u64] == 1u64 && sub[7u64] == 2u64
+    // Row dz=2 (cz=-62): cx=-63 -> 128; cx=-62 -> 129.
+    assert sub[8u64] == 0u64 && sub[9u64] == 0u64 && sub[10u64] == 128u64 && sub[11u64] == 129u64
+
+    // 3. Truncated output buffer (out.len() < sx * sz) and huge sx/sz (no u64 overflow).
+    let trunc: [u64; 3] = [0xBBBBu64; 3]
+    let mt: RenderedSectionsMeta = atmo_t_query_zero_alloc(mut st, -63i32, -63i32, 0xFFFF_FFFFu32, 0xFFFF_FFFFu32, mut trunc)
+    assert mt.written == 3u16
+    assert trunc[0u64] == 1u64 && trunc[1u64] == 2u64 && trunc[2u64] == 3u64
+
+    // 4. Duplicate (cx, cz) preserves first-wins semantics (including when the first mask is 0),
+    //    radius filtering, i32::MIN/MAX coordinate safety, and epoch == 0 zeroing.
+    let st2: SimAtmosphereState = sim_atmo_state_new()
+    st2.sections_meta = RenderedSectionsMeta {
+        epoch: 3u64, dim: 0i32, center_cx: -100i32, center_cz: -200i32,
+        min_section_y: -4i16, section_count: 24u16, radius: 1u16, written: 0u16,
+    }
+    st2.sections.push(SimRenderedColumn { cx: -100i32, cz: -200i32, mask: 0x11u64 })
+    st2.sections.push(SimRenderedColumn { cx: -100i32, cz: -200i32, mask: 0x22u64 })
+    st2.sections.push(SimRenderedColumn { cx: -99i32, cz: -200i32, mask: 0u64 })
+    st2.sections.push(SimRenderedColumn { cx: -99i32, cz: -200i32, mask: 0x33u64 })
+    st2.sections.push(SimRenderedColumn { cx: -98i32, cz: -200i32, mask: 0x44u64 }) // outside radius 1
+    st2.sections.push(SimRenderedColumn { cx: std.i32.MAX, cz: std.i32.MIN, mask: 0x55u64 })
+    let d_out: [u64; 3] = [0xFFu64; 3]
+    let md: RenderedSectionsMeta = atmo_t_query_zero_alloc(mut st2, -100i32, -200i32, 3u32, 1u32, mut d_out)
+    assert md.written == 3u16
+    assert d_out[0u64] == 0x11u64
+    assert d_out[1u64] == 0u64
+    assert d_out[2u64] == 0u64
+
+    // Extreme origin (i32::MAX) does not overflow i64 subtraction.
+    let e_out: [u64; 2] = [0xFFu64; 2]
+    let me: RenderedSectionsMeta = atmo_t_query_zero_alloc(mut st2, std.i32.MAX, std.i32.MIN, 2u32, 1u32, mut e_out)
+    assert me.written == 2u16 && e_out[0u64] == 0u64 && e_out[1u64] == 0u64
+
+    // epoch == 0 clears output to 0.
+    st2.sections_meta.epoch = 0u64
+    let z_out: [u64; 3] = [0xFFu64; 3]
+    let mz: RenderedSectionsMeta = atmo_t_query_zero_alloc(mut st2, -100i32, -200i32, 3u32, 1u32, mut z_out)
+    assert mz.written == 3u16 && z_out[0u64] == 0u64 && z_out[1u64] == 0u64 && z_out[2u64] == 0u64
+}
