@@ -833,6 +833,35 @@ test "cli_check_assets_synthesized_models_and_mbmd" {
         assert car_test_has_item(rep_ds, false, "drops_self_missing_item", "comp:no_item")
         assert !car_test_has_item(rep_ds, false, "drops_self_missing_item", "comp:with_item")
         assert !car_test_has_item(rep_ds, false, "drops_self_missing_item", "comp:explicit_lt")
+
+        // #2012: MITX_FLAG_NO_BLOCK item sharing an ID with a block is treated as a standalone item:
+        // textures/item/rye.png is seeded as a synthesized item/generated model, and an otherwise
+        // unreferenced models/block/rye.json is not seeded as the item's model root.
+        let nb_dir: str = pjoin(root, "nb_mod")
+        car_test_write_mod_shell(nb_dir, "comp", "namespace comp\n")
+        assert fs_write_text(pjoin(nb_dir, "assets/comp/lang/en_us.json"),
+            "{\"block.comp.rye\":\"Rye Crop\",\"item.comp.rye\":\"Rye\",\"block.comp.oat\":\"Oat Crop\",\"item.comp.oat\":\"Oat\"}")
+        assert fs_write_text(pjoin(nb_dir, "assets/comp/blockstates/rye.json"),
+            "{\"variants\":{\"\":{\"model\":\"comp:block/rye_stage0\"}}}")
+        assert fs_write_text(pjoin(nb_dir, "assets/comp/models/block/rye_stage0.json"),
+            "{\"parent\":\"minecraft:block/crop\",\"textures\":{\"crop\":\"minecraft:block/wheat_stage0\"}}")
+        assert fs_write_text(pjoin(nb_dir, "assets/comp/models/block/rye.json"),
+            "{\"parent\":\"minecraft:block/cube_all\",\"textures\":{\"all\":\"minecraft:block/stone\"}}")
+        assert fs_write_bytes(pjoin(nb_dir, "assets/comp/textures/item/rye.png"), [137u8, 80u8, 78u8, 71u8])
+        assert fs_write_bytes(pjoin(nb_dir, "assets/comp/textures/item/oat.png"), [137u8, 80u8, 78u8, 71u8])
+        let bnb: content.ContentPackBuilder = content.ContentPackBuilder.new()
+        bnb.add_block("comp", "rye", blk)
+        bnb.add_item("comp", "rye", itm)
+        assert bnb.set_item_no_block("comp", "rye")
+        bnb.add_block_with_base("comp", "oat", blk, content.BlockBase.Slab)
+        bnb.add_item("comp", "oat", itm)
+        assert bnb.set_item_no_block("comp", "oat")
+        assert fs_write_bytes(pjoin(nb_dir, "content.mcnt"), content.ContentPackBuilder.finish(move bnb).view_of())
+        let rep_nb: AssetRefReport = car_test_run(nb_dir)
+        assert rep_nb.error_count == 0u64
+        assert !rep_nb.unreferenced.contains("assets/comp/textures/item/rye.png")
+        assert !rep_nb.unreferenced.contains("assets/comp/textures/item/oat.png")
+        assert rep_nb.unreferenced.contains("assets/comp/models/block/rye.json")
     }
 }
 

@@ -94,8 +94,12 @@ pub const MITX_FLAG_ITEM_ENTITY_FLUID_EVENT: u32 = 1u32 << 20u32
 /// Works when `craft_remainder` matches this item's own ID or is empty (which also registers this item as its own crafting remainder).
 /// Ignored with a warning when a non-self `craft_remainder` applies; explicit `marrow:custom_crafting` remainders still take precedence.
 pub const MITX_FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS: u32 = 1u32 << 21u32
+/// `ItemExtras.flags` bit 22: do not implicitly pair this item with a block sharing its registry ID
+/// (for example a harvested crop item sharing an ID with its crop block). Rejected when combined
+/// with a non-empty `ItemExtras.block_id`, a non-zero `ItemDef.block_id`, or `ITEM_BLOCK_ITEM`.
+pub const MITX_FLAG_NO_BLOCK: u32 = 1u32 << 22u32
 /// Bitmask of all defined `MITX_FLAG_*` bits.
-pub const MITX_FLAGS_MASK: u32 = (1u32 << 22u32) - 1u32
+pub const MITX_FLAGS_MASK: u32 = (1u32 << 23u32) - 1u32
 
 /// `ItemExtraEffect.flags` bit 0: ambient mob effect particles (beacon-style).
 pub const MITX_EFF_AMBIENT: u8 = 1u8 << 0u8
@@ -200,7 +204,7 @@ pub struct ItemExtras {
     pub repair_id: str
     /// Custom `Tool` mineable block tag (`"ns:path"`, without `#`), empty for default inference.
     pub mineable_tag: str
-    /// Paired block ID (`"ns:path"`) when `item.id != block.id`, empty for default pairing.
+    /// Paired block ID (`"ns:path"`) when `item.id != block.id`, empty for default pairing (must be empty when `MITX_FLAG_NO_BLOCK` is set).
     pub block_id: str
     /// `DataComponents.DISPENSE_BEHAVIOR` registry ID (`"ns:path"`), empty when absent.
     pub dispense_behavior: str
@@ -476,6 +480,32 @@ pub fn ContentPackBuilder.set_item_extras(
     false
 }
 
+/// Marks the most recently added `ItemDef` matching `ns:path` with `MITX_FLAG_NO_BLOCK` so it is
+/// not implicitly paired with a block of the same ID, keeping any other staged `ItemExtras` fields.
+/// Returns `true` when a matching item was found, or `false` otherwise.
+pub fn ContentPackBuilder.set_item_no_block(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+) -> bool {
+    let .Some(seq) = find_latest_item_seq(b, ns, path) else { return false }
+    let k: u64 = b.item_extras.len()
+    while k > 0u64 {
+        k -= 1u64
+        if b.item_extras[k].item_seq == seq {
+            if !b.item_extras[k].cleared {
+                b.item_extras[k].flags = b.item_extras[k].flags | MITX_FLAG_NO_BLOCK
+                return true
+            }
+            break
+        }
+    }
+    let ex: ItemExtras = item_extras_empty()
+    ex.flags = MITX_FLAG_NO_BLOCK
+    stage_item_extras(mut b, seq, ex)
+    true
+}
+
 
 @budget(max_heap_allocs: 0)
 priv fn mitx_u16_to_i16(u: u16) -> i16 {
@@ -606,6 +636,13 @@ priv fn append_mitx_table(
                 let ih: u64 = b.items[ii].def.id_hash
                 let itbl: u32 = TBL_ITEM.to_u32()
                 if (st.flags & (~MITX_FLAGS_MASK)) != 0u32 {
+                    return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_EXTRAS_FLAGS })
+                }
+                if (st.flags & MITX_FLAG_NO_BLOCK) != 0u32
+                    && (st.sids[4u64] != EMPTY_STR_ID
+                        || b.items[ii].def.block_id != 0u32
+                        || b.items[ii].def.category == ITEM_BLOCK_ITEM)
+                {
                     return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_EXTRAS_FLAGS })
                 }
                 if !std.f32.is_finite(st.consume_seconds) || st.consume_seconds < 0.0f32 {
@@ -803,6 +840,13 @@ priv fn validate_mitx_body(raw: [u8], layout: DirLayout, span: MitxSpan) -> Resu
         if (!has_kb && rsv != 0u16) || !mitx_validate_scalars(flags, csec, compost, anim, c_cnt, s_cnt) {
             return .Err(.MalformedPacket)
         }
+        let no_block: bool = (flags & MITX_FLAG_NO_BLOCK) != 0u32
+        if no_block {
+            let irec: u64 = layout.tab_off[TBL_ITEM] + idx * STRIDE_ITEM.to_u64()
+            if raw[irec + 25u64] == ITEM_BLOCK_ITEM || wire.get_u32_le(raw, irec + 72u64) != 0u32 {
+                return .Err(.MalformedPacket)
+            }
+        }
         let tot_eff: u64 = c_cnt + s_cnt
         if tot_eff == 0u64 {
             if e_start != 0u64 {
@@ -821,6 +865,9 @@ priv fn validate_mitx_body(raw: [u8], layout: DirLayout, span: MitxSpan) -> Resu
                     return .Err(.MalformedPacket)
                 }
             } else {
+                if no_block && fi == 4u64 {
+                    return .Err(.MalformedPacket)
+                }
                 match check_pool_span(raw, po, pl, so, sl) {
                     .Err { error } => return .Err(error),
                     .Ok { value } => { let _ = value },

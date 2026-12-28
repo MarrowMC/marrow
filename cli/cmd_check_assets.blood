@@ -215,6 +215,7 @@ priv struct CarCtx {
     pub mcnt_item_model_seen: Map<str, bool>
     pub synth_models: Map<str, bool>
     pub mcnt_items: Map<str, bool>
+    pub mcnt_no_block_items: Map<str, bool>
     pub mcnt_all: Map<str, bool>
     pub mcnt_enchantments: Map<str, bool>
     pub asset_blocks: Map<str, bool>
@@ -261,6 +262,7 @@ priv fn car_ctx_new(mod_dir: str, mod_id: str, pkg_name: str, path_prefix: str) 
         mcnt_item_model_seen: Map.new<str, bool>()
         synth_models: Map.new<str, bool>()
         mcnt_items: Map.new<str, bool>()
+        mcnt_no_block_items: Map.new<str, bool>()
         mcnt_all: Map.new<str, bool>()
         mcnt_enchantments: Map.new<str, bool>()
         asset_blocks: Map.new<str, bool>()
@@ -883,14 +885,18 @@ priv fn car_ingest_mcnt_bytes(mut ctx: CarCtx, mcnt_bytes: [u8]) -> bool {
     i = 0u32
     let n_itm: u32 = content.ContentPackView.count(view, content.TBL_ITEM)
     let has_mimd: bool = view.item_models_count() > 0u32
+    let has_mitx: bool = view.item_extras_count() > 0u32
     while i < n_itm {
         if content.item_at(mcnt_bytes, i) is .Some(d) {
             fuse_insert_mcnt_name(view, mcnt_bytes, d.name_off, d.name_len, mut ctx.mcnt_items)
-            if has_mimd {
+            if has_mimd || has_mitx {
                 let nb: [u8] = view.read_str(mcnt_bytes, d.name_off, d.name_len)
                 if nb.len() > 0u64 {
                     let iid: str = std.text.from_utf8_lossy(nb)
-                    if !ctx.mcnt_item_model_seen.contains(iid) {
+                    if has_mitx && (view.item_extras(mcnt_bytes, i) is .Some(ie)) && (ie.flags & content.MITX_FLAG_NO_BLOCK) != 0u32 {
+                        ctx.mcnt_no_block_items.insert(iid.clone(), true)
+                    }
+                    if has_mimd && !ctx.mcnt_item_model_seen.contains(iid) {
                         if view.item_model_for(mcnt_bytes, d.id_hash) is .Some(im) {
                             let ps: str = std.text.from_utf8_lossy(view.read_str(mcnt_bytes, im.parent_off, im.parent_len))
                             let ts: str = if im.textures_len == 0u32 { "" } else { std.text.from_utf8_lossy(view.read_str(mcnt_bytes, im.textures_off, im.textures_len)) }
@@ -3694,8 +3700,9 @@ priv fn car_seed_and_check_synthesized_models(
                 let imp: str = "assets/${ns}/models/item/${path}.json"
                 let itp: str = "assets/${ns}/textures/item/${path}.png"
                 let bmp: str = "assets/${ns}/models/block/${path}.json"
-                let blk_covered: bool = ctx.mcnt_base_blocks.contains(id)
-                    || (ctx.mcnt_blocks.contains(id) && (ctx.vfs_files.contains(bmp) || ctx.synth_models.contains(bmp)))
+                let blk_covered: bool = !ctx.mcnt_no_block_items.contains(id)
+                    && (ctx.mcnt_base_blocks.contains(id)
+                        || (ctx.mcnt_blocks.contains(id) && (ctx.vfs_files.contains(bmp) || ctx.synth_models.contains(bmp))))
                 if !ctx.vfs_files.contains(imp) && !ctx.synth_models.contains(imp) && !blk_covered && ctx.vfs_files.contains(itp) {
                     ctx.synth_models.insert(move imp, true)
                     ctx.referenced.insert(move itp, true)
@@ -4439,7 +4446,7 @@ pub fn check_mod_dir_asset_refs(
                     let ip: str = "assets/${ns}/items/${path}.json"
                     let imp: str = "assets/${ns}/models/item/${path}.json"
                     let bmp: str = "assets/${ns}/models/block/${path}.json"
-                    if !ctx.vfs_files.contains(ip) && !ctx.vfs_files.contains(imp) && ctx.vfs_files.contains(bmp) {
+                    if !ctx.mcnt_no_block_items.contains(id) && !ctx.vfs_files.contains(ip) && !ctx.vfs_files.contains(imp) && ctx.vfs_files.contains(bmp) {
                         ctx.referenced.insert(move bmp, true)
                         ctx.root_models.insert("${ns}:block/${path}", true)
                     }

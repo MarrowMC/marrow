@@ -9042,6 +9042,55 @@ public final class VirtualPackV2Test {
         check(!vp.resourceExists(true, "demo", "loot_table/blocks/glass.json"), "i1717: non-flagged glass skipped");
         check(!vp.resourceExists(true, "demo", "loot_table/blocks/no_item.json"), "i1717: no-item block skipped");
         check(!vp.resourceExists(true, "demo", "loot_table/blocks/air_blk.json"), "i1717: BLK_AIR skipped");
+
+        // #2012: MITX_FLAG_NO_BLOCK item sharing an ID with a block is synthesized as a standalone item.
+        {
+            byte[] nbBase = buildMcntWithBlocksAndItems(
+                new String[] { "demo:rye", "demo:bare" },
+                new int[] { 0, 0 },
+                new String[] { "demo:rye", "demo:bare", "demo:oat_slab" }
+            );
+            int nbMitxOff = (nbBase.length + 7) & ~7;
+            int nbTotal = nbMitxOff + ItemExtras.HEADER_BYTES + 3 * ItemExtras.ENTRY_STRIDE;
+            byte[] nbMcnt = Arrays.copyOf(nbBase, nbTotal);
+            Xxh64.putLe32(nbMcnt, 8, Xxh64.le32(nbMcnt, 8) | ItemExtras.CONTENT_FLAG_ITEM_EXTRAS);
+            HostCoreRuntime.putLe64(nbMcnt, 16, nbTotal);
+            Xxh64.putLe32(nbMcnt, ItemExtras.MCNT_MITX_DIR_EXT_OFF, nbMitxOff);
+            Xxh64.putLe32(nbMcnt, nbMitxOff, ItemExtras.MAGIC);
+            nbMcnt[nbMitxOff + 4] = (byte) ItemExtras.VERSION;
+            nbMcnt[nbMitxOff + 6] = (byte) ItemExtras.ENTRY_STRIDE;
+            Xxh64.putLe32(nbMcnt, nbMitxOff + 8, 3);
+            for (int k = 0; k < 3; k++) {
+                int r = nbMitxOff + ItemExtras.HEADER_BYTES + k * ItemExtras.ENTRY_STRIDE;
+                Xxh64.putLe32(nbMcnt, r, k);
+                Xxh64.putLe32(nbMcnt, r + 4, ItemExtras.FLAG_NO_BLOCK);
+            }
+            byte[] slabMcnt = buildMcntWithBlockBases(
+                new String[] { "demo:oat_slab" }, new int[] { 0 }, new int[] { McntDefs.BLOCK_BASE_SLAB });
+            VfsSection nbVfs = buildVfs(
+                entry("assets/demo/models/block/rye.json", "{\"parent\":\"minecraft:block/cube_all\"}"),
+                entry("assets/demo/textures/item/rye.png", "png"),
+                entry("assets/demo/models/block/bare.json", "{\"parent\":\"minecraft:block/cube_all\"}"),
+                entry("assets/demo/textures/block/oat_slab.png", "png"),
+                entry("assets/demo/textures/item/oat_slab.png", "png")
+            );
+            VirtualPackV2 nbVp = new VirtualPackV2(HostAbi.MC_26_4_1);
+            nbVp.mountClotImage(0, buildClotImageWithMcnt(nbVfs.vfs, nbVfs.count, nbVfs.arena, nbMcnt), true);
+            nbVp.mountClotImage(1, buildMcntOnlyClotImage(slabMcnt), true);
+            check(nbVp.resourceExists(false, "demo", "models/item/rye.json"), "i2012: rye synthesizes models/item");
+            String ryeDef = new String(nbVp.getResource(false, "demo", "items/rye.json"), StandardCharsets.UTF_8);
+            check(ryeDef.contains("\"demo:item/rye\""), "i2012: rye items/ points to demo:item/rye, got " + ryeDef);
+            check(!nbVp.resourceExists(false, "demo", "items/bare.json"),
+                "i2012: bare NO_BLOCK item does not fall back to models/block/bare.json");
+            check(nbVp.resourceExists(false, "demo", "blockstates/oat_slab.json"), "i2012: oat_slab keeps blockstate");
+            String oatDef = new String(nbVp.getResource(false, "demo", "items/oat_slab.json"), StandardCharsets.UTF_8);
+            check(oatDef.contains("\"demo:item/oat_slab\""), "i2012: oat_slab items/ uses standalone item model, got " + oatDef);
+            String blkSlabs = new String(nbVp.getResource(true, "minecraft", "tags/block/slabs.json"), StandardCharsets.UTF_8);
+            check(blkSlabs.contains("\"demo:oat_slab\""), "i2012: oat_slab stays in block slabs tag");
+            byte[] itmSlabs = nbVp.getResource(true, "minecraft", "tags/item/slabs.json");
+            check(itmSlabs == null || !new String(itmSlabs, StandardCharsets.UTF_8).contains("\"demo:oat_slab\""),
+                "i2012: oat_slab NO_BLOCK item excluded from item slabs tag");
+        }
         checkStr(explicitJson, vp.getResource(true, "demo", "loot_table/blocks/custom.json"),
             "i1717: explicit mod loot table wins");
         String slabJson = new String(vp.getResource(true, "demo", "loot_table/blocks/oak_slab.json"), StandardCharsets.UTF_8);

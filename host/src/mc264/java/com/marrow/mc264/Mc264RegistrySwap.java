@@ -1739,28 +1739,7 @@ public final class Mc264RegistrySwap {
                 ArrayList<Mc264Adapter.RegisteredModItem> newModItems = new ArrayList<>(pendingItems.size());
                 for (PendingItem pi : pendingItems) {
                     ItemDef88 raw = pi.raw();
-                    Block paired = null;
-                    Block localCand = localBlocksById.get(raw.id);
-                    if (Mc264ItemProps.canImplicitlyPairBlock(localCand)) {
-                        paired = localCand;
-                    } else if (localCand == null && BuiltInRegistries.BLOCK.containsKey(pi.id())) {
-                        Block regCand = BuiltInRegistries.BLOCK.getValue(pi.id());
-                        if (Mc264ItemProps.canImplicitlyPairBlock(regCand)) {
-                            paired = regCand;
-                        }
-                    }
-                    if (paired == null && raw.category == ItemDef88.ITEM_BLOCK_ITEM
-                        && raw.blockId >= 0 && raw.blockId < slotBlocks.length) {
-                        McntDefs.BlockDef targetBd = slotBlocks[raw.blockId];
-                        long targetHash = effectiveHash(targetBd.idHash(), targetBd.id());
-                        paired = adapter.registeredBlockByHash(targetHash);
-                        if (paired == null) {
-                            Identifier targetId = Identifier.tryParse(targetBd.id());
-                            if (targetId != null && BuiltInRegistries.BLOCK.containsKey(targetId)) {
-                                paired = BuiltInRegistries.BLOCK.getValue(targetId);
-                            }
-                        }
-                    }
+                    Block paired = resolveAppendPairedBlock(raw, pi.id(), localBlocksById, slotBlocks, adapter);
                     int resolvedBlockDefId = paired instanceof MarrowBlockBases.MarrowBlockRef ref
                         ? ref.defId()
                         : raw.blockId;
@@ -2659,6 +2638,59 @@ public final class Mc264RegistrySwap {
             bd.minToolTier(), bd.renderLayer(), bd.toolKindMask(), bd.stateBits(), bd.flags(),
             bd.modelId(), bd.lootTableId(), bd.mapColor(), bd.base(), bd.stateProps(), bd.sound(), bd.extras()
         );
+    }
+
+    /**
+     * Resolves the paired {@link Block} for an item on the append path, skipping pairing when
+     * {@link com.marrow.hostcore.ItemExtras#FLAG_NO_BLOCK} is set and honoring explicit
+     * {@code MITX.block_id} before implicit same-ID lookup (matching {@link Mc264ItemProps#registerModItem}).
+     */
+    static Block resolveAppendPairedBlock(
+        ItemDef88 raw,
+        Identifier parsedId,
+        Map<String, Block> localBlocksById,
+        McntDefs.BlockDef[] slotBlocks,
+        Mc264Adapter adapter
+    ) {
+        com.marrow.hostcore.ItemExtras ex = raw.extras != null
+            ? raw.extras : com.marrow.hostcore.ItemExtras.NONE;
+        if (ex.hasFlag(com.marrow.hostcore.ItemExtras.FLAG_NO_BLOCK)) {
+            return null;
+        }
+        Block paired = null;
+        if (!ex.blockId.isEmpty()) {
+            paired = localBlocksById.get(ex.blockId);
+            if (paired == null) {
+                Identifier bid = Identifier.tryParse(ex.blockId);
+                if (bid != null && BuiltInRegistries.BLOCK.containsKey(bid)) {
+                    paired = BuiltInRegistries.BLOCK.getValue(bid);
+                }
+            }
+        }
+        if (paired == null) {
+            Block localCand = localBlocksById.get(raw.id);
+            if (Mc264ItemProps.canImplicitlyPairBlock(localCand)) {
+                paired = localCand;
+            } else if (localCand == null && BuiltInRegistries.BLOCK.containsKey(parsedId)) {
+                Block regCand = BuiltInRegistries.BLOCK.getValue(parsedId);
+                if (Mc264ItemProps.canImplicitlyPairBlock(regCand)) {
+                    paired = regCand;
+                }
+            }
+        }
+        if (paired == null && raw.category == ItemDef88.ITEM_BLOCK_ITEM
+            && raw.blockId >= 0 && raw.blockId < slotBlocks.length) {
+            McntDefs.BlockDef targetBd = slotBlocks[raw.blockId];
+            long targetHash = effectiveHash(targetBd.idHash(), targetBd.id());
+            paired = adapter != null ? adapter.registeredBlockByHash(targetHash) : null;
+            if (paired == null) {
+                Identifier targetId = Identifier.tryParse(targetBd.id());
+                if (targetId != null && BuiltInRegistries.BLOCK.containsKey(targetId)) {
+                    paired = BuiltInRegistries.BLOCK.getValue(targetId);
+                }
+            }
+        }
+        return paired;
     }
 
     private static ItemDef88 rebaseItemDef(ItemDef88 it, int newDefId, int newBlockId, int newTabId) {

@@ -62,7 +62,9 @@ public final class ItemExtras {
     public static final int FLAG_ITEM_ENTITY_FLUID_EVENT = 1 << 20;
     /** Return {@code copyWithCount(1)} of the input stack (keeping data components) as the default crafting remainder. */
     public static final int FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS = 1 << 21;
-    public static final int FLAGS_MASK = (1 << 22) - 1;
+    /** Do not implicitly pair this item with a block sharing its registry ID (mutually exclusive with {@code block_id} and {@code ITEM_BLOCK_ITEM}). */
+    public static final int FLAG_NO_BLOCK = 1 << 22;
+    public static final int FLAGS_MASK = (1 << 23) - 1;
 
     public static final int EFF_AMBIENT = 1 << 0;
     public static final int EFF_HIDE_PARTICLES = 1 << 1;
@@ -321,6 +323,13 @@ public final class ItemExtras {
                 if (!strs[fi].isEmpty() && !isValidField(fi, strs[fi])) {
                     throw new IllegalArgumentException("invalid MCNT: bad MITX string field " + fi + ": " + strs[fi]);
                 }
+            }
+            if ((flags & FLAG_NO_BLOCK) != 0
+                && (!strs[4].isEmpty()
+                    || items[(int) idxL].blockId != 0
+                    || items[(int) idxL].category == ItemDef88.ITEM_BLOCK_ITEM)) {
+                throw new IllegalArgumentException(
+                    "invalid MCNT: MITX FLAG_NO_BLOCK conflicts with block_id or ITEM_BLOCK_ITEM for item " + idxL);
             }
             List<Effect> cEffs = cCnt == 0 ? Collections.emptyList() : new ArrayList<>(cCnt);
             List<Effect> sEffs = sCnt == 0 ? Collections.emptyList() : new ArrayList<>(sCnt);

@@ -213,14 +213,14 @@ test "MITX_FLAG_NO_REEQUIP_ANIM round-trips and rejects bit 12" {
     let bad: ContentPackBuilder = ContentPackBuilder.new()
     bad.add_item("inmis", "bad_bag", mitx_test_item())
     let bex: ItemExtras = item_extras_empty()
-    bex.flags = 1u32 << 22u32
+    bex.flags = 1u32 << 23u32
     assert bad.set_item_extras("inmis", "bad_bag", bex)
     assert bad.finish_checked() is .Err(.InvalidRecord { .. })
 }
 
 test "MITX_FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS round-trips, merges, and rejects bit 22" {
     assert MITX_FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS == (1u32 << 21u32)
-    assert MITX_FLAGS_MASK == ((1u32 << 22u32) - 1u32)
+    assert MITX_FLAGS_MASK == ((1u32 << 23u32) - 1u32)
     assert (MITX_FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS & ((1u32 << 21u32) - 1u32)) == 0u32
 
     let b1: ContentPackBuilder = ContentPackBuilder.new()
@@ -260,10 +260,10 @@ test "MITX_FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS round-trips, merges, and rejects
     assert pdec.flags == MITX_FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS
     assert pdec.craft_remainder == ""
 
-    // Corrupting the encoded MITX flags word with reserved bit 22 fails closed on decode.
+    // Corrupting the encoded MITX flags word with reserved bit 23 fails closed on decode.
     let corrupt: Vec<u8> = merged
     let mitx_off: u64 = wire.get_u32_le(corrupt.view_of(), MCNT_MITX_DIR_EXT_OFF).to_u64()
-    wire.put_u32_le(mut corrupt.view_of_mut(), mitx_off + ITEM_EXTRAS_HEADER_BYTES + 4u64, 1u32 << 22u32)
+    wire.put_u32_le(mut corrupt.view_of_mut(), mitx_off + ITEM_EXTRAS_HEADER_BYTES + 4u64, 1u32 << 23u32)
     assert ContentPackView.open_fast(corrupt.view_of()) is .Err(.MalformedPacket)
 }
 
@@ -292,4 +292,84 @@ test "finish_checked InvalidRecord names offending item and field (compost_chanc
         },
         _ => assert false,
     }
+}
+
+test "MITX_FLAG_NO_BLOCK round-trips, merges, and rejects conflicting block_id and bit 23" {
+    assert MITX_FLAG_NO_BLOCK == (1u32 << 22u32)
+    assert MITX_FLAGS_MASK == ((1u32 << 23u32) - 1u32)
+    assert (MITX_FLAG_NO_BLOCK & ((1u32 << 22u32) - 1u32)) == 0u32
+
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    assert !b1.set_item_no_block("farm", "missing")
+    b1.add_item("farm", "rye", mitx_test_item())
+    let rex: ItemExtras = item_extras_empty()
+    rex.compost_chance_bps = COMPOST_BPS_MEDIUM
+    assert b1.set_item_extras("farm", "rye", rex)
+    assert b1.set_item_no_block("farm", "rye")
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    b2.add_item("farm", "oat", mitx_test_item())
+    assert b2.set_item_no_block("farm", "oat")
+    // Clearing then re-setting still produces a clean MITX_FLAG_NO_BLOCK record.
+    assert b2.set_item_extras("farm", "oat", item_extras_empty())
+    assert b2.set_item_no_block("farm", "oat")
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+
+    let .Ok(merged) = merge_content_packs_strict([raw1, raw2]) else { assert false; return }
+    let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
+    let .Some(ri) = mitx_find_item_idx(vm, merged.view_of(), id_hash("farm", "rye")) else { assert false; return }
+    let .Some(re) = vm.item_extras(merged.view_of(), ri) else { assert false; return }
+    let rdec: ItemExtras = vm.decode_item_extras(merged.view_of(), re)
+    assert rdec.flags == MITX_FLAG_NO_BLOCK && rdec.compost_chance_bps == COMPOST_BPS_MEDIUM && rdec.block_id == ""
+
+    let .Some(oi) = mitx_find_item_idx(vm, merged.view_of(), id_hash("farm", "oat")) else { assert false; return }
+    let .Some(oe) = vm.item_extras(merged.view_of(), oi) else { assert false; return }
+    assert vm.decode_item_extras(merged.view_of(), oe).flags == MITX_FLAG_NO_BLOCK
+
+    // Reject MITX_FLAG_NO_BLOCK + non-empty MITX.block_id.
+    let bad1: ContentPackBuilder = ContentPackBuilder.new()
+    bad1.add_item("farm", "rye", mitx_test_item())
+    let be1: ItemExtras = item_extras_empty()
+    be1.flags = MITX_FLAG_NO_BLOCK
+    be1.block_id = "farm:rye"
+    assert bad1.set_item_extras("farm", "rye", be1)
+    assert bad1.finish_checked() is .Err(.InvalidRecord { .. })
+
+    // Reject MITX_FLAG_NO_BLOCK + non-zero ItemDef.block_id.
+    let bad2: ContentPackBuilder = ContentPackBuilder.new()
+    let bi2: ItemDef = mitx_test_item()
+    bi2.block_id = 1u32
+    bad2.add_item("farm", "rye", bi2)
+    assert bad2.set_item_no_block("farm", "rye")
+    assert bad2.finish_checked() is .Err(.InvalidRecord { .. })
+
+    // Reject MITX_FLAG_NO_BLOCK + ITEM_BLOCK_ITEM (even when ItemDef.block_id == 0).
+    let bad3: ContentPackBuilder = ContentPackBuilder.new()
+    let bi3: ItemDef = mitx_test_item()
+    bi3.category = ITEM_BLOCK_ITEM
+    bad3.add_item("farm", "rye", bi3)
+    assert bad3.set_item_no_block("farm", "rye")
+    assert bad3.finish_checked() is .Err(.InvalidRecord { .. })
+
+    // Wire-level: flipping MITX_FLAG_NO_BLOCK onto an entry with MITX.block_id fails closed.
+    let seed_b: ContentPackBuilder = ContentPackBuilder.new()
+    seed_b.add_item("farm", "rye_seeds", mitx_test_item())
+    let sex: ItemExtras = item_extras_empty()
+    sex.block_id = "farm:rye"
+    assert seed_b.set_item_extras("farm", "rye_seeds", sex)
+    let .Ok(seed_raw) = seed_b.finish_checked() else { assert false; return }
+    let c_seed: Vec<u8> = seed_raw
+    let c_off: u64 = wire.get_u32_le(c_seed.view_of(), MCNT_MITX_DIR_EXT_OFF).to_u64()
+    wire.put_u32_le(mut c_seed.view_of_mut(), c_off + ITEM_EXTRAS_HEADER_BYTES + 4u64, MITX_FLAG_NO_BLOCK)
+    assert ContentPackView.open_fast(c_seed.view_of()) is .Err(.MalformedPacket)
+
+    // Wire-level: flipping ItemDef.block_id or category to ITEM_BLOCK_ITEM on a NO_BLOCK item fails closed.
+    let c_bid: Vec<u8> = merged.clone()
+    let itm_off: u64 = wire.get_u32_le(c_bid.view_of(), CONTENT_HEADER_BYTES + TBL_ITEM * MCNT_DIR_ENTRY_BYTES).to_u64()
+    wire.put_u32_le(mut c_bid.view_of_mut(), itm_off + 72u64, 1u32)
+    assert ContentPackView.open_fast(c_bid.view_of()) is .Err(.MalformedPacket)
+    let c_cat: Vec<u8> = merged.clone()
+    c_cat[itm_off + 25u64] = ITEM_BLOCK_ITEM
+    assert ContentPackView.open_fast(c_cat.view_of()) is .Err(.MalformedPacket)
 }

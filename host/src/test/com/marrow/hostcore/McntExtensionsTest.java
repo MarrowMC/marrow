@@ -1821,7 +1821,7 @@ public final class McntExtensionsTest {
     private static void testMitxKeepCraftRemainderComponentsFlag() {
         check(ItemExtras.FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS == (1 << 21),
             "FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS is bit 21");
-        check(ItemExtras.FLAGS_MASK == ((1 << 22) - 1), "ItemExtras.FLAGS_MASK covers 22 bits");
+        check(ItemExtras.FLAGS_MASK == ((1 << 23) - 1), "ItemExtras.FLAGS_MASK covers 23 bits");
         check((ItemExtras.FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS & ((1 << 21) - 1)) == 0,
             "FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS disjoint from bits 0..20");
 
@@ -1840,12 +1840,36 @@ public final class McntExtensionsTest {
             "MITX decodes FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS with empty craft_remainder");
 
         checkThrows(
-            () -> ItemDef88.decodeTableFromMcnt(buildSingleItemMitxMcnt("hc:bad", 1 << 22, "hc:bad")),
-            "MITX rejects reserved bit 22");
+            () -> ItemDef88.decodeTableFromMcnt(buildSingleItemMitxMcnt("hc:bad", 1 << 23, "hc:bad")),
+            "MITX rejects reserved bit 23");
         checkThrows(
             () -> ItemDef88.decodeTableFromMcnt(buildSingleItemMitxMcnt(
-                "hc:bad2", ItemExtras.FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS | (1 << 22), "")),
-            "MITX rejects reserved bit 22 combined with bit 21");
+                "hc:bad2", ItemExtras.FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS | (1 << 23), "")),
+            "MITX rejects reserved bit 23 combined with bit 21");
+
+        // #2012: MITX_FLAG_NO_BLOCK (bit 22) decodes and rejects conflicting block_id / ITEM_BLOCK_ITEM.
+        check(ItemExtras.FLAG_NO_BLOCK == (1 << 22), "i2012: FLAG_NO_BLOCK is bit 22");
+        check((ItemExtras.FLAG_NO_BLOCK & ((1 << 22) - 1)) == 0, "i2012: FLAG_NO_BLOCK disjoint from bits 0..21");
+        ItemDef88[] noBlk = ItemDef88.decodeTableFromMcnt(
+            buildSingleItemMitxMcnt("farm:rye", ItemExtras.FLAG_NO_BLOCK, ""));
+        check(noBlk.length == 1 && noBlk[0].extras.hasFlag(ItemExtras.FLAG_NO_BLOCK) && noBlk[0].extras.blockId.isEmpty(),
+            "i2012: MITX decodes FLAG_NO_BLOCK");
+        // Non-empty MITX.block_id (string slot 4, offset 32 + 4 * 8 = 64) fails closed.
+        byte[] withMitxBlk = buildSingleItemMitxMcnt("farm:rye", ItemExtras.FLAG_NO_BLOCK, "farm:rye");
+        int mitxOff = Xxh64.le32(withMitxBlk, ItemExtras.MCNT_MITX_DIR_EXT_OFF);
+        int rec = mitxOff + ItemExtras.HEADER_BYTES;
+        Xxh64.putLe32(withMitxBlk, rec + 64, Xxh64.le32(withMitxBlk, rec + 40));
+        Xxh64.putLe32(withMitxBlk, rec + 68, Xxh64.le32(withMitxBlk, rec + 44));
+        checkThrows(() -> ItemDef88.decodeTableFromMcnt(withMitxBlk), "i2012: FLAG_NO_BLOCK + MITX.block_id rejected");
+        // Non-zero ItemDef.block_id fails closed.
+        byte[] withDefBlk = buildSingleItemMitxMcnt("farm:rye", ItemExtras.FLAG_NO_BLOCK, "");
+        int itmOff = Xxh64.le32(withDefBlk, ItemDef88.MCNT_HEADER_BYTES + ItemDef88.TBL_ITEM * ItemDef88.MCNT_DIR_ENTRY_BYTES);
+        Xxh64.putLe32(withDefBlk, itmOff + ItemDef88.OFF_BLOCK_ID, 1);
+        checkThrows(() -> ItemDef88.decodeTableFromMcnt(withDefBlk), "i2012: FLAG_NO_BLOCK + ItemDef.block_id rejected");
+        // ITEM_BLOCK_ITEM (even with block_id == 0) fails closed.
+        byte[] withCatBlk = buildSingleItemMitxMcnt("farm:rye", ItemExtras.FLAG_NO_BLOCK, "");
+        withCatBlk[itmOff + ItemDef88.OFF_CATEGORY] = (byte) ItemDef88.ITEM_BLOCK_ITEM;
+        checkThrows(() -> ItemDef88.decodeTableFromMcnt(withCatBlk), "i2012: FLAG_NO_BLOCK + ITEM_BLOCK_ITEM rejected");
     }
 
     private static byte[] buildSingleMblbMcnt(

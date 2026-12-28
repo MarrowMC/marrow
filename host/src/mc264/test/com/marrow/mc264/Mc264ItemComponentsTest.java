@@ -1345,6 +1345,61 @@ public final class Mc264ItemComponentsTest {
                     explicitDef, Identifier.parse(explicitId), byId, byDefId, rt);
                 check(explicitItem instanceof MarrowBlockItem mbi && mbi.getBlock() == liquidBlock,
                     "explicit MITX.block_id still pairs with targeted block");
+
+                // 6. #2012: MITX_FLAG_NO_BLOCK keeps a same-ID item standalone while a seed item
+                //    with MITX.block_id still places the crop and pick block follows clone_item_hash.
+                String ryeId = "iftest:rye";
+                String ryeSeedsId = "iftest:rye_seeds";
+                ResourceKey<Block> ryeKey = ResourceKey.create(Registries.BLOCK, Identifier.parse(ryeId));
+                MarrowBlock ryeBlock = new MarrowBlock(2, BlockBehaviour.Properties.of().setId(ryeKey), false, null, null, rt);
+                Registry.register(BuiltInRegistries.BLOCK, ryeKey, ryeBlock);
+                ryeBlock.configureExtras(Xxh64.hash(ryeId), 0, new McntDefs.BlockExtras(
+                    0, 0, 0, 0, 0, 0, 0, 1.0f, 0.0f, 0.0f, Xxh64.hash(ryeSeedsId), "", "", 0));
+                byId.put(ryeId, ryeBlock);
+                byDefId.put(2, ryeBlock);
+
+                ItemExtras noBlockEx = new ItemExtras(
+                    ItemExtras.FLAG_NO_BLOCK, 0f, 0, 0, 0, ItemExtras.USE_ANIM_NONE, 0, 0, 0,
+                    "", "", "", "", "", "", "", "", "", List.of(), List.of()
+                );
+                ItemExtras seedEx = new ItemExtras(
+                    ItemExtras.FLAG_USE_ITEM_DESC_PREFIX, 0f, 0, 0, 0, ItemExtras.USE_ANIM_NONE, 0, 0, 0,
+                    "", "", "", "", ryeId, "", "", "", "", List.of(), List.of()
+                );
+                ItemDef88 ryeDef = simpleItemDef(6, ryeId, 64, ItemDef88.ITEM_PLAIN, 0).withExtras(noBlockEx);
+                ItemDef88 ryeSeedsDef = simpleItemDef(7, ryeSeedsId, 64, ItemDef88.ITEM_PLAIN, 0).withExtras(seedEx);
+                check(!Mc264ItemProps.canImplicitlyPairBlock(ryeBlock, noBlockEx),
+                    "i2012: canImplicitlyPairBlock returns false when FLAG_NO_BLOCK is set");
+                check(Mc264ItemProps.canImplicitlyPairBlock(ryeBlock, ItemExtras.NONE),
+                    "i2012: canImplicitlyPairBlock returns true when FLAG_NO_BLOCK is unset");
+
+                // Register seed first, then standalone rye: rye must NOT overwrite Item.BY_BLOCK.
+                Item ryeSeedsItem = Mc264ItemProps.registerModItem(ryeSeedsDef, Identifier.parse(ryeSeedsId), byId, byDefId, rt);
+                Item ryeItem = Mc264ItemProps.registerModItem(ryeDef, Identifier.parse(ryeId), byId, byDefId, rt);
+                check(ryeItem instanceof MarrowItem && !(ryeItem instanceof BlockItem),
+                    "i2012: rye with FLAG_NO_BLOCK stays a standalone MarrowItem");
+                checkEq("item.iftest.rye", ryeItem.getDescriptionId(), "i2012: rye keeps item.* description key");
+                check(ryeSeedsItem instanceof MarrowBlockItem smbi && smbi.getBlock() == ryeBlock,
+                    "i2012: rye_seeds pairs with ryeBlock via MITX.block_id");
+                checkEq(ryeSeedsItem, Item.BY_BLOCK.get(ryeBlock),
+                    "i2012: rye does not overwrite Item.BY_BLOCK for ryeBlock");
+                BuiltInRegistries.ITEM.getOrThrow(ResourceKey.create(Registries.ITEM, Identifier.parse(ryeSeedsId)))
+                    .bindComponents(net.minecraft.core.component.DataComponentMap.builder()
+                        .set(net.minecraft.core.component.DataComponents.MAX_STACK_SIZE, 64).build());
+                ItemStack picked = ryeBlock.getCloneItemStack(null, net.minecraft.core.BlockPos.ZERO, ryeBlock.defaultBlockState(), false);
+                check(picked != null && picked.getItem() == ryeSeedsItem,
+                    "i2012: pick block on ryeBlock follows clone_item_hash (rye_seeds)");
+
+                // Append path (Mc264RegistrySwap.resolveAppendPairedBlock) matches boot-time pairing.
+                check(Mc264RegistrySwap.resolveAppendPairedBlock(
+                    ryeDef, Identifier.parse(ryeId), byId, new McntDefs.BlockDef[0], null) == null,
+                    "i2012: append path skips local same-ID block for FLAG_NO_BLOCK");
+                check(Mc264RegistrySwap.resolveAppendPairedBlock(
+                    ryeDef, Identifier.parse(ryeId), Map.of(), new McntDefs.BlockDef[0], null) == null,
+                    "i2012: append path skips registry same-ID block for FLAG_NO_BLOCK");
+                checkEq(ryeBlock, Mc264RegistrySwap.resolveAppendPairedBlock(
+                    ryeSeedsDef, Identifier.parse(ryeSeedsId), byId, new McntDefs.BlockDef[0], null),
+                    "i2012: append path honors explicit MITX.block_id for seed item");
             } finally {
                 rt.shutdown();
             }

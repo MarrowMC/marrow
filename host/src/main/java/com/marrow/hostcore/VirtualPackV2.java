@@ -1604,6 +1604,7 @@ public final class VirtualPackV2 {
         byte[] mcnt = readMcntFromRegion(contentDefs);
         Supplier<String> source = mcnt != null ? () -> describeSlotSource(slot, sourcePath) : null;
         Set<String> contentItems = extractContentItemIds(mcnt, source);
+        Set<String> contentNoBlockItems = extractContentNoBlockItemIds(mcnt);
         Set<String> contentBlocks = extractContentBlockIds(mcnt, source);
         Set<String> contentEntities = extractContentEntityIds(mcnt, source);
         Set<String> contentParticles = extractContentParticleIds(mcnt, source);
@@ -1621,7 +1622,7 @@ public final class VirtualPackV2 {
                 EMPTY_BYTES, EMPTY_BYTES, 0,
                 contentItems, contentBlocks, contentEntities, contentParticles,
                 contentEnchantments, contentBlockBases, contentBlockDefs
-            ).withTriggers(contentTriggers).withExtModels(contentExt));
+            ).withTriggers(contentTriggers).withNoBlockItems(contentNoBlockItems).withExtModels(contentExt));
             if (onClose != null) {
                 onClose.run();
             }
@@ -1651,7 +1652,7 @@ public final class VirtualPackV2 {
             contentEnchantments, contentBlockBases, contentBlockDefs,
             onClose
         );
-        mounted.withTriggers(contentTriggers).withExtModels(contentExt);
+        mounted.withTriggers(contentTriggers).withNoBlockItems(contentNoBlockItems).withExtModels(contentExt);
         mounted.verifySortedHashes();
         installSlot(slot, mounted);
     }
@@ -1678,6 +1679,7 @@ public final class VirtualPackV2 {
         byte[] mcnt = readMcntFromBytes(clotBytes, total);
         Supplier<String> source = mcnt != null ? () -> describeSlotSource(slot, clotBytes, total) : null;
         Set<String> contentItems = extractContentItemIds(mcnt, source);
+        Set<String> contentNoBlockItems = extractContentNoBlockItemIds(mcnt);
         Set<String> contentBlocks = extractContentBlockIds(mcnt, source);
         Set<String> contentEntities = extractContentEntityIds(mcnt, source);
         Set<String> contentParticles = extractContentParticleIds(mcnt, source);
@@ -1691,14 +1693,14 @@ public final class VirtualPackV2 {
         McntExtDir.Parsed contentExt =
             mcVersion >= HostAbi.MC_26_1_2 ? extractContentExtDir(mcnt, source) : null;
         if (vfsSpan == null) {
-            installSlot(slot, new ByteArraySlot(EMPTY_BYTES, EMPTY_BYTES, 0, contentItems, contentBlocks, contentEntities, contentParticles, contentEnchantments, contentBlockBases, contentBlockDefs).withTriggers(contentTriggers).withExtModels(contentExt));
+            installSlot(slot, new ByteArraySlot(EMPTY_BYTES, EMPTY_BYTES, 0, contentItems, contentBlocks, contentEntities, contentParticles, contentEnchantments, contentBlockBases, contentBlockDefs).withTriggers(contentTriggers).withNoBlockItems(contentNoBlockItems).withExtModels(contentExt));
             return;
         }
         validateVfsAndArenaSpans(vfsSpan, arenaSpan);
         byte[] vfs = Arrays.copyOfRange(clotBytes, (int) vfsSpan.offset, (int) (vfsSpan.offset + vfsSpan.byteLen));
         byte[] arena = Arrays.copyOfRange(clotBytes, (int) arenaSpan.offset, (int) (arenaSpan.offset + arenaSpan.byteLen));
         Slot mounted = new ByteArraySlot(vfs, arena, (int) vfsSpan.elemCount, contentItems, contentBlocks, contentEntities, contentParticles, contentEnchantments, contentBlockBases, contentBlockDefs);
-        mounted.withTriggers(contentTriggers).withExtModels(contentExt);
+        mounted.withTriggers(contentTriggers).withNoBlockItems(contentNoBlockItems).withExtModels(contentExt);
         mounted.verifySortedHashes();
         installSlot(slot, mounted);
     }
@@ -1743,6 +1745,7 @@ public final class VirtualPackV2 {
             byte[] mcnt = readMcntFromFile(raf, hdr, total);
             Supplier<String> source = mcnt != null ? () -> describeSlotSource(slot, clotPath) : null;
             Set<String> contentItems = extractContentItemIds(mcnt, source);
+        Set<String> contentNoBlockItems = extractContentNoBlockItemIds(mcnt);
             Set<String> contentBlocks = extractContentBlockIds(mcnt, source);
             Set<String> contentEntities = extractContentEntityIds(mcnt, source);
             Set<String> contentParticles = extractContentParticleIds(mcnt, source);
@@ -1756,14 +1759,14 @@ public final class VirtualPackV2 {
             McntExtDir.Parsed contentExt =
                 mcVersion >= HostAbi.MC_26_1_2 ? extractContentExtDir(mcnt, source) : null;
             if (vfsSpan == null) {
-                installSlot(slot, new ByteArraySlot(EMPTY_BYTES, EMPTY_BYTES, 0, contentItems, contentBlocks, contentEntities, contentParticles, contentEnchantments, contentBlockBases, contentBlockDefs).withTriggers(contentTriggers).withExtModels(contentExt));
+                installSlot(slot, new ByteArraySlot(EMPTY_BYTES, EMPTY_BYTES, 0, contentItems, contentBlocks, contentEntities, contentParticles, contentEnchantments, contentBlockBases, contentBlockDefs).withTriggers(contentTriggers).withNoBlockItems(contentNoBlockItems).withExtModels(contentExt));
                 return;
             }
             validateVfsAndArenaSpans(vfsSpan, arenaSpan);
             byte[] vfs = readFullyAt(raf, vfsSpan.offset, (int) vfsSpan.byteLen);
             byte[] arena = readFullyAt(raf, arenaSpan.offset, (int) arenaSpan.byteLen);
             Slot mounted = new ByteArraySlot(vfs, arena, (int) vfsSpan.elemCount, contentItems, contentBlocks, contentEntities, contentParticles, contentEnchantments, contentBlockBases, contentBlockDefs);
-            mounted.withTriggers(contentTriggers).withExtModels(contentExt);
+            mounted.withTriggers(contentTriggers).withNoBlockItems(contentNoBlockItems).withExtModels(contentExt);
             mounted.verifySortedHashes();
             installSlot(slot, mounted);
         }
@@ -4549,6 +4552,7 @@ public final class VirtualPackV2 {
             Set<String> knownBlockIds = null;
             Set<String> knownEntityIds = null;
             Set<String> knownParticleIds = null;
+            Set<String> noBlockItemIds = null;
             for (int mi = 0; mi < mounted.length; mi++) {
                 Slot s = snap[mounted[mi]];
                 if (s == null) {
@@ -4566,6 +4570,12 @@ public final class VirtualPackV2 {
                             knownItemNamespaces.add(itemId.substring(0, colon));
                         }
                     }
+                }
+                if (s.contentNoBlockItemIds != null && !s.contentNoBlockItemIds.isEmpty()) {
+                    if (noBlockItemIds == null) {
+                        noBlockItemIds = new HashSet<String>(Math.max(8, s.contentNoBlockItemIds.size() * 2));
+                    }
+                    noBlockItemIds.addAll(s.contentNoBlockItemIds);
                 }
                 if (s.contentBlockIds != null) {
                     if (knownBlockIds == null) {
@@ -5162,8 +5172,13 @@ public final class VirtualPackV2 {
 
             Map<String, byte[]> collidingSynthTags = null;
             List<McntDefs.BlockDef> baseBlocks = isModernMcVersion(mcVersion) ? collectBlockBases(snap) : null;
+            Set<String> baseTagItemIds = knownItemIds;
+            if (baseBlocks != null && knownItemIds != null && noBlockItemIds != null) {
+                baseTagItemIds = new HashSet<String>(knownItemIds);
+                baseTagItemIds.removeAll(noBlockItemIds);
+            }
             Map<String, String> baseTags = baseBlocks != null
-                ? BlockBaseAssets.synthesizeDefaultTags(baseBlocks, knownItemIds)
+                ? BlockBaseAssets.synthesizeDefaultTags(baseBlocks, baseTagItemIds)
                 : Collections.<String, String>emptyMap();
             Map<String, String> toolTags = mcVersion >= HostAbi.MC_26_4_1
                 ? synthesizeBlockToolTags(
@@ -5720,7 +5735,7 @@ public final class VirtualPackV2 {
                         baseBlockIds.add(bd.id());
                     }
                     synthesizedClientAssets = synthesizeBlockBaseClientAssets(
-                        baseBlocks, itemModels, blockTints, clientMap, clientNs, synthesizedClientAssets);
+                        baseBlocks, noBlockItemIds, itemModels, blockTints, clientMap, clientNs, synthesizedClientAssets);
                     synthesizedClientAssets = aliasSignGuiTextures(
                         snap, mounted, baseBlocks, clientMap, clientNs, synthesizedClientAssets);
                 }
@@ -5730,11 +5745,11 @@ public final class VirtualPackV2 {
                 }
                 if (knownItemIds != null && !knownItemIds.isEmpty() && !clientMap.isEmpty()) {
                     synthesizedClientAssets = synthesizeSimpleItemModels(
-                        knownItemIds, knownBlockIds, baseBlockIds, clientMap, clientNs, synthesizedClientAssets);
+                        knownItemIds, noBlockItemIds, knownBlockIds, baseBlockIds, clientMap, clientNs, synthesizedClientAssets);
                 }
             }
             if (mcVersion >= HostAbi.MC_26_1_2 && !clientMap.isEmpty()) {
-                Map<String, byte[]> itemDefs = synthesizeClientItemDefs(clientMap, clientNs, knownItemIds, itemModels, blockTints);
+                Map<String, byte[]> itemDefs = synthesizeClientItemDefs(clientMap, clientNs, knownItemIds, noBlockItemIds, itemModels, blockTints);
                 if (itemDefs != null) {
                     if (synthesizedClientAssets == null) {
                         synthesizedClientAssets = itemDefs;
@@ -6255,6 +6270,7 @@ public final class VirtualPackV2 {
 
     private static Map<String, byte[]> synthesizeSimpleItemModels(
         Set<String> knownItemIds,
+        Set<String> noBlockItemIds,
         Set<String> knownBlockIds,
         Set<String> baseBlockIds,
         Map<String, TreeSet<String>> clientMap,
@@ -6262,7 +6278,11 @@ public final class VirtualPackV2 {
         Map<String, byte[]> out
     ) {
         for (String itemId : knownItemIds) {
-            if (itemId == null || (baseBlockIds != null && baseBlockIds.contains(itemId))) {
+            if (itemId == null) {
+                continue;
+            }
+            boolean noBlock = noBlockItemIds != null && noBlockItemIds.contains(itemId);
+            if (!noBlock && baseBlockIds != null && baseBlockIds.contains(itemId)) {
                 continue;
             }
             int colon = itemId.indexOf(':');
@@ -6282,7 +6302,7 @@ public final class VirtualPackV2 {
             if (rels.contains(modelRel) || !isSafePath(modelRel)) {
                 continue;
             }
-            if (knownBlockIds != null && knownBlockIds.contains(itemId)
+            if (!noBlock && knownBlockIds != null && knownBlockIds.contains(itemId)
                 && rels.contains(PFX_MODELS_BLOCK + path + SFX_JSON)) {
                 continue;
             }
@@ -6307,6 +6327,7 @@ public final class VirtualPackV2 {
 
     private static Map<String, byte[]> synthesizeBlockBaseClientAssets(
         List<McntDefs.BlockDef> baseBlocks,
+        Set<String> noBlockItemIds,
         Map<Long, McntExtDir.ItemModelDef> itemModels,
         Map<Long, int[]> blockTints,
         Map<String, TreeSet<String>> clientMap,
@@ -6325,9 +6346,13 @@ public final class VirtualPackV2 {
             }
             TreeSet<String> existing = clientMap.get(ns);
             int[] itemTints = resolveItemDefTints(ns, path, itemModels, blockTints);
+            boolean skipItemAssets = noBlockItemIds != null && noBlockItemIds.contains(bd.id());
             Map<String, String> generated = BlockBaseAssets.synthesizeClientAssets(bd, existing, itemTints);
             for (Map.Entry<String, String> e : generated.entrySet()) {
                 String rel = e.getKey();
+                if (skipItemAssets && (rel.startsWith(PFX_ITEMS) || rel.startsWith(PFX_MODELS_ITEM))) {
+                    continue;
+                }
                 if (!isSafePath(rel) || (existing != null && existing.contains(rel))) {
                     continue;
                 }
@@ -6427,6 +6452,7 @@ public final class VirtualPackV2 {
         Map<String, TreeSet<String>> clientMap,
         TreeSet<String> clientNs,
         Set<String> knownItemIds,
+        Set<String> noBlockItemIds,
         Map<Long, McntExtDir.ItemModelDef> itemModels,
         Map<Long, int[]> blockTints
     ) {
@@ -6456,7 +6482,8 @@ public final class VirtualPackV2 {
                 if (toAdd == null) {
                     toAdd = new ArrayList<String>();
                 }
-                out.put(PFX_ASSETS + ns + "/" + itemRel, buildClientItemDefJson(ns, PFX_SPRITE_ITEM, id, resolveItemDefTints(ns, id, itemModels, blockTints)));
+                Map<Long, int[]> effBlockTints = (noBlockItemIds != null && noBlockItemIds.contains(ns + ":" + id)) ? null : blockTints;
+                out.put(PFX_ASSETS + ns + "/" + itemRel, buildClientItemDefJson(ns, PFX_SPRITE_ITEM, id, resolveItemDefTints(ns, id, itemModels, effBlockTints)));
                 toAdd.add(itemRel);
             }
             if (toAdd != null) {
@@ -6466,7 +6493,7 @@ public final class VirtualPackV2 {
         }
         if (knownItemIds != null) {
             for (String itemId : knownItemIds) {
-                if (itemId == null) {
+                if (itemId == null || (noBlockItemIds != null && noBlockItemIds.contains(itemId))) {
                     continue;
                 }
                 int colon = itemId.indexOf(':');
@@ -8533,6 +8560,32 @@ public final class VirtualPackV2 {
             }
         }
         return ids.isEmpty() ? null : Collections.unmodifiableSet(ids);
+    }
+
+    private static Set<String> extractContentNoBlockItemIds(byte[] mcnt) {
+        if (mcnt == null || mcnt.length < ItemDef88.MCNT_HEADER_AND_DIR_BYTES
+            || Xxh64.le32(mcnt, 0) != ItemDef88.MCNT_MAGIC
+            || (Xxh64.le32(mcnt, 8) & ItemExtras.CONTENT_FLAG_ITEM_EXTRAS) == 0) {
+            return null;
+        }
+        ItemDef88[] defs;
+        try {
+            defs = ItemDef88.decodeTableFromMcnt(mcnt);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        HashSet<String> ids = null;
+        for (int i = 0; i < defs.length; i++) {
+            ItemDef88 d = defs[i];
+            if (d.extras != null && d.extras.hasFlag(ItemExtras.FLAG_NO_BLOCK)
+                && d.id != null && !d.id.isEmpty() && d.id.indexOf(':') > 0) {
+                if (ids == null) {
+                    ids = new HashSet<String>();
+                }
+                ids.add(d.id);
+            }
+        }
+        return ids == null ? null : Collections.unmodifiableSet(ids);
     }
 
     private static Set<String> extractContentTriggerIds(byte[] mcnt, Supplier<String> source) {
@@ -19656,6 +19709,7 @@ public final class VirtualPackV2 {
         final Set<String> contentEntityIds;
         final Set<String> contentParticleIds;
         Set<String> contentTriggerIds;
+        Set<String> contentNoBlockItemIds;
         McntExtDir.BlockModelDef[] contentBlockModels;
         McntExtDir.ItemModelDef[] contentItemModels;
         McntExtDir.BlockTintDef[] contentBlockTints;
@@ -19693,6 +19747,11 @@ public final class VirtualPackV2 {
 
         Slot withTriggers(Set<String> triggers) {
             this.contentTriggerIds = triggers;
+            return this;
+        }
+
+        Slot withNoBlockItems(Set<String> noBlockItems) {
+            this.contentNoBlockItemIds = noBlockItems;
             return this;
         }
 

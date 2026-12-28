@@ -281,6 +281,11 @@ public final class Mc264ItemProps {
         return candidate != null && !(candidate instanceof LiquidBlock);
     }
 
+    /** Overload that also excludes items carrying {@link ItemExtras#FLAG_NO_BLOCK}. */
+    static boolean canImplicitlyPairBlock(Block candidate, ItemExtras ex) {
+        return (ex == null || !ex.hasFlag(ItemExtras.FLAG_NO_BLOCK)) && canImplicitlyPairBlock(candidate);
+    }
+
     /** Resolves the paired {@link Block} for {@code it} (including {@code MITX.block_id}) and registers the item. */
     static Item registerModItem(
         ItemDef88 it,
@@ -291,8 +296,9 @@ public final class Mc264ItemProps {
     ) {
         ItemExtras ex = it.extras != null ? it.extras : ItemExtras.NONE;
         Item.Properties props = buildItemProperties(it, runtime.itemMeta(it.defId), runtime.diagnostics(), runtime);
+        boolean noBlock = ex.hasFlag(ItemExtras.FLAG_NO_BLOCK);
         Block paired = null;
-        if (!ex.blockId.isEmpty()) {
+        if (!noBlock && !ex.blockId.isEmpty()) {
             paired = byId.get(ex.blockId);
             if (paired == null) {
                 Identifier bid = Identifier.tryParse(ex.blockId);
@@ -304,13 +310,13 @@ public final class Mc264ItemProps {
                 runtime.diagnostics().warn("MITX_BLOCK_ID", "Item " + it.id + " references unknown block_id " + ex.blockId);
             }
         }
-        if (paired == null) {
+        if (paired == null && !noBlock) {
             Block cand = byId.get(it.id);
             if (canImplicitlyPairBlock(cand)) {
                 paired = cand;
             }
         }
-        if (paired == null && it.category == ItemDef88.ITEM_BLOCK_ITEM) {
+        if (paired == null && !noBlock && it.category == ItemDef88.ITEM_BLOCK_ITEM) {
             paired = byDefId.get(it.blockId);
         }
         return registerResolvedItem(it, parsed, paired, props, runtime);
