@@ -1987,3 +1987,68 @@ test "obj concave quad splits along reflex diagonal" {
     assert sq.indices[0u64] == 0u32 && sq.indices[1u64] == 1u32 && sq.indices[2u64] == 2u32
     assert sq.indices[3u64] == 0u32 && sq.indices[4u64] == 2u32 && sq.indices[5u64] == 3u32
 }
+
+test "issue_2139_auto_pack_searches_equal_area_portrait_and_aspect_tiers" {
+    // 1. 16x12 + 9x9 + 9x9 fails 32x16 but fits 16x32 (area 512, not 32x32 = 1024).
+    let s1: [SpriteSpec; 3] = [
+        SpriteSpec { id: 0u32, w: 16u32, h: 12u32 },
+        SpriteSpec { id: 1u32, w: 9u32, h: 9u32 },
+        SpriteSpec { id: 2u32, w: 9u32, h: 9u32 },
+    ]
+    let a1: PackedAtlas = auto_pack(s1, 0u32, 0u32, 32u32)?
+    assert a1.width == 16u32 && a1.height == 32u32
+    let p1: PackedAtlas = pack_atlas(s1, 16u32, 32u32, 0u32, 0u32)?
+    assert p1.rects.len() == 3u64 && a1.rects.len() == 3u64
+
+    // 2. 64x scaled: 1024x2048 instead of 2048x2048.
+    let s64: [SpriteSpec; 3] = [
+        SpriteSpec { id: 0u32, w: 1024u32, h: 768u32 },
+        SpriteSpec { id: 1u32, w: 576u32, h: 576u32 },
+        SpriteSpec { id: 2u32, w: 576u32, h: 576u32 },
+    ]
+    let a64: PackedAtlas = auto_pack(s64, 0u32, 0u32, 2048u32)?
+    assert a64.width == 1024u32 && a64.height == 2048u32
+
+    // 3. Landscape tie preference: two 16x16 sprites fit both 32x16 and 16x32 -> chooses 32x16.
+    let tie: [SpriteSpec; 2] = [
+        SpriteSpec { id: 0u32, w: 16u32, h: 16u32 },
+        SpriteSpec { id: 1u32, w: 16u32, h: 16u32 },
+    ]
+    let a_tie: PackedAtlas = auto_pack(tie, 0u32, 0u32, 64u32)?
+    assert a_tie.width == 32u32 && a_tie.height == 16u32
+
+    // 4. 4:1 (64x16) and 1:4 (16x64) chosen at area 1024 when 32x32 fails, before doubling to 2048.
+    let wide: [SpriteSpec; 3] = [
+        SpriteSpec { id: 0u32, w: 20u32, h: 12u32 },
+        SpriteSpec { id: 1u32, w: 20u32, h: 12u32 },
+        SpriteSpec { id: 2u32, w: 20u32, h: 12u32 },
+    ]
+    let a_wide: PackedAtlas = auto_pack(wide, 0u32, 0u32, 64u32)?
+    assert a_wide.width == 64u32 && a_wide.height == 16u32
+
+    let tall: [SpriteSpec; 3] = [
+        SpriteSpec { id: 0u32, w: 12u32, h: 20u32 },
+        SpriteSpec { id: 1u32, w: 12u32, h: 20u32 },
+        SpriteSpec { id: 2u32, w: 12u32, h: 20u32 },
+    ]
+    let a_tall: PackedAtlas = auto_pack(tall, 0u32, 0u32, 64u32)?
+    assert a_tall.width == 16u32 && a_tall.height == 64u32
+
+    // 5. Non-PoT max_dim (48 -> largest PoT side 32) rejects 64x16 and still accepts 16x32.
+    assert match (try auto_pack(wide, 0u32, 0u32, 48u32)) { .Err(MeshError.AtlasOverflow) => true, _ => false }
+    let a_npot: PackedAtlas = auto_pack(s1, 0u32, 0u32, 48u32)?
+    assert a_npot.width == 16u32 && a_npot.height == 32u32
+
+    // 6. max_dim cap rejection when even 16x32 exceeds max_dim = 16.
+    assert match (try auto_pack(s1, 0u32, 0u32, 16u32)) { .Err(MeshError.AtlasOverflow) => true, _ => false }
+
+    // 7. Padding and extrude: 14x10 + 7x7 + 7x7 with extrude=1 (16x12, 9x9, 9x9) and padding=1
+    //    fits 16x32 (12 + 1 + 9 + 1 + 9 = 32) and fails 32x16.
+    let sp_pe: [SpriteSpec; 3] = [
+        SpriteSpec { id: 0u32, w: 14u32, h: 10u32 },
+        SpriteSpec { id: 1u32, w: 7u32, h: 7u32 },
+        SpriteSpec { id: 2u32, w: 7u32, h: 7u32 },
+    ]
+    let a_pe: PackedAtlas = auto_pack(sp_pe, 1u32, 1u32, 32u32)?
+    assert a_pe.width == 16u32 && a_pe.height == 32u32
+}

@@ -374,8 +374,21 @@ pub fn pack_atlas(sprites: [SpriteSpec], width: u32, height: u32, padding: u32, 
     }
 }
 
-/// Packs `sprites` into the smallest power-of-two bin `(width, height)` with both sides `<= max_dim`.
-/// Grows smoothly across power-of-two steps (`w <= h` doubles `w`, else doubles `h`).
+@budget(max_heap_allocs: 0)
+priv fn floor_log2_u32(v: u32) -> u32 {
+    let e: u32 = 0u32
+    let cur: u32 = v
+    while cur > 1u32 {
+        cur = cur >> 1u32
+        e += 1u32
+    }
+    e
+}
+
+/// Packs `sprites` into the smallest-area power-of-two bin `(width, height)` with both sides
+/// `<= max_dim`. Searches candidate bins in strictly ascending area (`width * height = 2^k`);
+/// within each equal-area tier, tries valid `(width, height)` pairs squarest-first, breaking
+/// equal-aspect ties with landscape (`width >= height`) before portrait (`width < height`).
 /// Fails with `MeshError.AtlasOverflow` if the sprites cannot fit inside `max_dim x max_dim`.
 pub fn auto_pack(sprites: [SpriteSpec], padding: u32, extrude: u32, max_dim: u32) -> PackedAtlas fails { MeshError } {
     if max_dim == 0u32 {
@@ -418,48 +431,63 @@ pub fn auto_pack(sprites: [SpriteSpec], padding: u32, extrude: u32, max_dim: u32
         i += 1u64
     }
 
-    let bw: u32 = next_pow2_u32(req_w.to_u32())
-    let bh: u32 = next_pow2_u32(req_h.to_u32())
-    if bw == 0u32 || bh == 0u32 || bw > max_dim || bh > max_dim {
+    let min_w: u32 = next_pow2_u32(req_w.to_u32())
+    let min_h: u32 = next_pow2_u32(req_h.to_u32())
+    if min_w == 0u32 || min_h == 0u32 || min_w > max_dim || min_h > max_dim {
         fail MeshError.AtlasOverflow
     }
 
-    // Advance initial power-of-two size until bin area can hold total slot area.
-    while true {
-        let bw_pad: u64 = bw.to_u64() + pad64
-        let bh_pad: u64 = bh.to_u64() + pad64
-        if bw_pad > u32_max64 || bh_pad > u32_max64 {
-            fail MeshError.InvalidInput
-        }
-        if bw_pad * bh_pad >= total_area {
-            break
-        }
-        if bw <= bh && bw.to_u64() * 2u64 <= max64 {
-            bw *= 2u32
-        } else if bh.to_u64() * 2u64 <= max64 {
-            bh *= 2u32
-        } else if bw.to_u64() * 2u64 <= max64 {
-            bw *= 2u32
-        } else {
-            fail MeshError.AtlasOverflow
-        }
-    }
-
+    let min_ew: u32 = floor_log2_u32(min_w)
+    let min_eh: u32 = floor_log2_u32(min_h)
+    let max_e: u32 = floor_log2_u32(max_dim)
+    let max_k: u32 = max_e + max_e
     let sorted: Vec<SpriteSpec> = sort_sprites_desc(sprites)
-    while true {
-        match try_pack_sorted(sorted.view_of(), bw, bh, padding, extrude)? {
-            .Some(atlas) => return atlas,
-            .None => (),
+    let saw_pad_overflow: bool = false
+
+    let k: u32 = min_ew + min_eh
+    while k <= max_k {
+        let lo_ew: u32 = if k > max_e { k - max_e } else { 0u32 }
+        if min_ew > lo_ew { lo_ew = min_ew }
+        let hi_ew: u32 = if k > min_eh { k - min_eh } else { 0u32 }
+        if max_e < hi_ew { hi_ew = max_e }
+
+        if lo_ew <= hi_ew {
+            let ew_land: u32 = (k + 1u32) / 2u32
+            let d: u32 = 0u32
+            while ew_land + d <= k {
+                let e_hi: u32 = ew_land + d
+                let e_lo: u32 = k - e_hi
+                if e_hi > hi_ew && e_lo < lo_ew {
+                    break
+                }
+                // Try landscape (or square) first, then its portrait mirror if distinct.
+                let pass: u32 = 0u32
+                let passes: u32 = if e_lo == e_hi { 1u32 } else { 2u32 }
+                while pass < passes {
+                    let ew: u32 = if pass == 0u32 { e_hi } else { e_lo }
+                    if ew >= lo_ew && ew <= hi_ew {
+                        let eh: u32 = k - ew
+                        let cw: u32 = 1u32 << ew
+                        let ch: u32 = 1u32 << eh
+                        let cw_pad: u64 = cw.to_u64() + pad64
+                        let ch_pad: u64 = ch.to_u64() + pad64
+                        if cw_pad > u32_max64 || ch_pad > u32_max64 {
+                            saw_pad_overflow = true
+                        } else if cw_pad * ch_pad >= total_area {
+                            if try_pack_sorted(sorted.view_of(), cw, ch, padding, extrude)? is .Some(atlas) {
+                                return atlas
+                            }
+                        }
+                    }
+                    pass += 1u32
+                }
+                d += 1u32
+            }
         }
-        if bw <= bh && bw.to_u64() * 2u64 <= max64 {
-            bw *= 2u32
-        } else if bh.to_u64() * 2u64 <= max64 {
-            bh *= 2u32
-        } else if bw.to_u64() * 2u64 <= max64 {
-            bw *= 2u32
-        } else {
-            fail MeshError.AtlasOverflow
-        }
+        k += 1u32
+    }
+    if saw_pad_overflow {
+        fail MeshError.InvalidInput
     }
     fail MeshError.AtlasOverflow
 }
