@@ -6058,3 +6058,120 @@ test "issue_2199_block_collider_compressions_dispatch_and_gates" {
         assert tlt_spy_read(spy_mem).0 == 0u64
     }
 }
+test "issue_2231_uniform_and_batch_chunk_sections_dispatch" {
+    assert rt_is_ww_worldgen_op(marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH)
+    assert SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH == 725u32
+    assert rt_host_sync_op_is_mutating(SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH)
+    assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH)
+
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        let frame_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let p_in: u64 = RtC.mrt_alloc_zero(16384u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        assert frame_addr != 0u64 && p_in != 0u64 && p_out != 0u64 && spy_mem != 0u64
+        defer RtC.mrt_free(frame_addr)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        defer RtC.mrt_free(spy_mem)
+
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+
+        let b0: HostBridge = HostBridge.new()
+        b0.frame_addr = frame_addr
+        b0.world_borrowed = true
+        b0.is_headless_sim = false
+        b0.is_server_hook = true
+        b0.current_event.hook_id = 28u16 // HOOK_CHUNK_NOISE
+        b0.host_sync_call_fn = spy_fn
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let ww: u32 = abi_vtable.SVC_WORLD_WRITE
+        let wwb: u64 = abi_vtable.SVC_BIT_WORLD_WRITE
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let ob: [u8; 1] = [0u8; 1]
+
+        // 1. Compact 28 B uniform OP_WW_WRITE_CHUNK_SECTIONS.
+        let ureq: [u8; 28] = [0u8; 28]
+        let pal1: [u32; 1] = [42u32]
+        let empty: [u16; 0] = []
+        assert marrow.encode_write_chunk_section_req(mut ureq, 0i32, 1i32, -2i32, -4i32, 0u32, pal1, empty)
+        tlt_spy_reset(spy_mem)
+        sys.SysC.msys_mem_write(p_in, ureq)
+        assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_SECTIONS, p_in, 28u32, p_out, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob)
+        assert ob[0u64] == 1u8 && tlt_spy_read(spy_mem) == (1u64, SYNC_OP_WRITE_CHUNK_SECTION)
+        // 28 B with palette_len == 2 or 0 rejected; 27 B and 29 B rejected.
+        wire.put_u32_le(mut ureq, 20u64, 2u32)
+        sys.SysC.msys_mem_write(p_in, ureq)
+        assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_SECTIONS, p_in, 28u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_SECTIONS, p_in, 27u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_SECTIONS, p_in, 29u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // 2. 254-section uniform batch (<= 4 KiB stack path) -> single SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH call.
+        let batch: marrow.ChunkSectionBatch = marrow.ChunkSectionBatch.with_capacity(4096u64)
+        let sy: i32 = -127i32
+        while sy < 127i32 {
+            assert marrow.ChunkSectionBatch.push_uniform(mut batch, sy, 1u32, 0u32)
+            sy += 1i32
+        }
+        let sreq: [u8; 4096] = [0u8; 4096]
+        let sn: u64 = marrow.encode_write_chunk_sections_batch_req(mut sreq, 0i32, 1i32, -2i32, marrow.SEC_FLAG_PRIME_HEIGHTMAPS_NOW, marrow.ChunkSectionBatch.bytes(batch))
+        assert sn == 20u64 + 254u64 * 12u64
+        tlt_spy_reset(spy_mem)
+        sys.SysC.msys_mem_write(p_in, sreq[0u64..sn])
+        assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, sn.to_u32(), p_out, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob)
+        assert ob[0u64] == 1u8 && tlt_spy_read(spy_mem) == (1u64, SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH)
+        // Missing cap denied; trailing byte rejected; truncated rejected.
+        assert svc_dispatch_with_handles(ww, 0u64, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, sn.to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, (sn + 1u64).to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, (sn - 1u64).to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // 3. Terrain-worker batch slice helper: center chunk match passes, wrong dim/cx/cz denied.
+        tlt_spy_reset(spy_mem)
+        assert rt_tw_dispatch_batch_slice(sreq[0u64..sn], 0i32, 1i32, -2i32, spy_fn, p_out, 1u32) == 1i32
+        assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH)
+        assert rt_tw_dispatch_batch_slice(sreq[0u64..sn], 1i32, 1i32, -2i32, spy_fn, p_out, 1u32) == abi_vtable.SVC_ERR_DENIED
+        assert rt_tw_dispatch_batch_slice(sreq[0u64..sn], 0i32, 2i32, -2i32, spy_fn, p_out, 1u32) == abi_vtable.SVC_ERR_DENIED
+        assert rt_tw_dispatch_batch_slice(sreq[0u64..sn], 0i32, 1i32, 9i32, spy_fn, p_out, 1u32) == abi_vtable.SVC_ERR_DENIED
+
+        // 4. Mixed paletted batch (> 4 KiB heap path) -> single sync call.
+        marrow.ChunkSectionBatch.clear(mut batch)
+        let idxs: Vec<u16> = Vec.filled<u16>(marrow.CHUNK_SECTION_VOL, marrow.CHUNK_SECTION_UNCHANGED)
+        idxs[0u64] = 0u16
+        assert marrow.ChunkSectionBatch.push_uniform(mut batch, -1i32, 5u32, 0u32)
+        assert marrow.ChunkSectionBatch.push_section(mut batch, 0i32, pal1, idxs.view_of(), 0u32)
+        let lreq: Vec<u8> = Vec.filled<u8>(16u64 + marrow.ChunkSectionBatch.byte_len(batch), 0u8)
+        let ln: u64 = marrow.encode_write_chunk_sections_batch_req(mut lreq.view_of_mut(), 0i32, 1i32, -2i32, 0u32, marrow.ChunkSectionBatch.bytes(batch))
+        assert ln > 4096u64
+        tlt_spy_reset(spy_mem)
+        sys.SysC.msys_mem_write(p_in, lreq.view_of())
+        assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, ln.to_u32(), p_out, 1u32, 0u64, bh) == 1i32
+        assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH)
+
+        // 5. Wrong stage (HOOK_SERVER_TICK = 1) returns ok=0 with no sync call; client-side returns SVC_ERR_DENIED.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].current_event.hook_id = 1u16
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        tlt_spy_reset(spy_mem)
+        assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, ln.to_u32(), p_out, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob)
+        assert ob[0u64] == 0u8 && tlt_spy_read(spy_mem) == (0u64, 0u32)
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].is_server_hook = false
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(ww, wwb, fl, 0u64, 1u32, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, ln.to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}

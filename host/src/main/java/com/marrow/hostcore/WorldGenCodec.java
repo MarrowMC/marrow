@@ -83,6 +83,8 @@ public final class WorldGenCodec {
     public static final int SYNC_OP_RESERVE_GENERATION_CELLS = 723;
     /** Read the union 64-word YZX reserved-cell mask for an allowed generation chunk section (read-only, server-only). */
     public static final int SYNC_OP_RESERVED_GENERATION_CELLS = 724;
+    /** Atomically write up to 256 uniform/paletted 16x16x16 block sections of one chunk (mutating, server-only). */
+    public static final int SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH = 725;
     /** Number of {@code u64} words per 16x16x16 section reservation mask ({@code 4,096} bits, YZX order). */
     public static final int GEN_CELL_MASK_WORDS = 64;
     /** Byte length of one 64-word reservation mask. */
@@ -200,10 +202,85 @@ public final class WorldGenCodec {
     public static final int CHUNK_SECTION_UNCHANGED = 0xFFFF;
     public static final int CHUNK_SECTION_MAX_PALETTE = 4096;
     public static final int WRITE_CHUNK_SECTION_HDR_BYTES = 24;
+    public static final int WRITE_CHUNK_SECTION_UNIFORM_BYTES = 28;
     public static final int WRITE_CHUNK_SECTION_INDICES_BYTES = CHUNK_SECTION_VOL * 2;
     public static final int SEC_FLAG_SYNC_POI = 1 << 0;
     public static final int SEC_FLAG_PRIME_HEIGHTMAPS_NOW = 1 << 1;
     public static final int SEC_FLAGS_MASK = SEC_FLAG_SYNC_POI | SEC_FLAG_PRIME_HEIGHTMAPS_NOW;
+
+    // --- write_chunk_sections_batch ---
+    /** Per-record wire flag marking a compact 12-byte uniform section ({@code palette_len == 1}, no index bytes). */
+    public static final int SEC_BATCH_FLAG_UNIFORM = 1 << 2;
+    /** Bitmask of all valid per-record {@code sec_flags} bits in {@link #SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH}. */
+    public static final int SEC_BATCH_REC_FLAGS_MASK = SEC_FLAGS_MASK | SEC_BATCH_FLAG_UNIFORM;
+    /** Prefix byte length ({@code dim, cx, cz: i32, chunk_flags: u32}). */
+    public static final int WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES = 16;
+    /** Payload header byte length ({@code section_count: u16, reserved: u16}). */
+    public static final int CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES = 4;
+    /** Full wire request header byte length ({@code 16} B prefix + {@code 4} B payload header). */
+    public static final int WRITE_CHUNK_SECTIONS_BATCH_REQ_HDR_BYTES = 20;
+    /** Per-section record header byte length ({@code sec_y: i32, sec_flags: u16, palette_len: u16}). */
+    public static final int CHUNK_SECTION_BATCH_REC_HDR_BYTES = 8;
+    /** Total byte length of one uniform per-section record ({@code 8} B header + {@code 4} B {@code state_id}). */
+    public static final int CHUNK_SECTION_BATCH_UNIFORM_REC_BYTES = 12;
+    /** Maximum sections accepted in one batch (covers 254-section {@code -2032..2032} worlds). */
+    public static final int CHUNK_SECTION_BATCH_MAX_SECTIONS = 256;
+    /** Maximum full wire request byte length ({@code 1 MiB}, matching {@code FfmNativeBackend.SYNC_MAX_BYTES}). */
+    public static final int CHUNK_SECTION_BATCH_MAX_REQ_BYTES = 1024 * 1024;
+    /** Maximum {@code payload} byte length ({@code 1 MiB - 16 B} prefix). */
+    public static final int CHUNK_SECTION_BATCH_MAX_PAYLOAD_BYTES =
+        CHUNK_SECTION_BATCH_MAX_REQ_BYTES - WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES;
+
+    /**
+     * Validates a full {@link #SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH} wire request (header, flags,
+     * exact byte length with zero trailing garbage, unique {@code sec_y}, and all palette indices).
+     *
+     * @return decoded {@code section_count} ({@code 0..=256}) when valid, or {@code -1} when malformed.
+     */
+    public static int validateChunkSectionsBatchRequest(byte[] in, int inLen) {
+        if (in == null || inLen < WRITE_CHUNK_SECTIONS_BATCH_REQ_HDR_BYTES
+            || inLen > CHUNK_SECTION_BATCH_MAX_REQ_BYTES || in.length < inLen) {
+            return -1;
+        }
+        int chunkFlags = PlayerOpsCodec.le32(in, 12);
+        if ((chunkFlags & ~SEC_FLAGS_MASK) != 0) return -1;
+        int count = (in[16] & 0xFF) | ((in[17] & 0xFF) << 8);
+        int reserved = (in[18] & 0xFF) | ((in[19] & 0xFF) << 8);
+        if (reserved != 0 || count > CHUNK_SECTION_BATCH_MAX_SECTIONS) return -1;
+        int[] seenY = count > 1 ? new int[count] : null;
+        int off = WRITE_CHUNK_SECTIONS_BATCH_REQ_HDR_BYTES;
+        for (int s = 0; s < count; s++) {
+            if (inLen - off < CHUNK_SECTION_BATCH_REC_HDR_BYTES) return -1;
+            int secY = PlayerOpsCodec.le32(in, off);
+            int rawFlags = (in[off + 4] & 0xFF) | ((in[off + 5] & 0xFF) << 8);
+            int palLen = (in[off + 6] & 0xFF) | ((in[off + 7] & 0xFF) << 8);
+            if ((rawFlags & ~SEC_BATCH_REC_FLAGS_MASK) != 0 || palLen > CHUNK_SECTION_MAX_PALETTE) {
+                return -1;
+            }
+            boolean uniform = (rawFlags & SEC_BATCH_FLAG_UNIFORM) != 0;
+            if (uniform && palLen != 1) return -1;
+            if (seenY != null) {
+                for (int j = 0; j < s; j++) {
+                    if (seenY[j] == secY) return -1;
+                }
+                seenY[s] = secY;
+            }
+            int palOff = off + CHUNK_SECTION_BATCH_REC_HDR_BYTES;
+            int palBytes = palLen * 4;
+            int idxBytes = uniform ? 0 : WRITE_CHUNK_SECTION_INDICES_BYTES;
+            if (inLen - palOff < palBytes + idxBytes) return -1;
+            int idxOff = palOff + palBytes;
+            if (!uniform) {
+                for (int i = 0; i < CHUNK_SECTION_VOL; i++) {
+                    int at = idxOff + (i << 1);
+                    int idx = (in[at] & 0xFF) | ((in[at + 1] & 0xFF) << 8);
+                    if (idx != CHUNK_SECTION_UNCHANGED && idx >= palLen) return -1;
+                }
+            }
+            off = idxOff + idxBytes;
+        }
+        return off == inLen ? count : -1;
+    }
 
     // --- sample_gen_columns ---
     public static final int HEIGHTMAP_WORLD_SURFACE = 0;

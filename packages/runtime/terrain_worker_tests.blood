@@ -46,6 +46,7 @@ test "issue_1996_rt_tw_allowlist_plan_scratch_and_eligibility" {
     assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_SCRATCH_PUT)
     assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_WORLD_READ, marrow.OP_WR_CHUNK_STRUCTURE_REFS)
     assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_WRITE_CHUNK_SECTIONS)
+    assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH)
     assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_WRITE_CHUNK_BIOMES)
 
     // Denied: plan publish, general server state, queued commands, IPC, Save.

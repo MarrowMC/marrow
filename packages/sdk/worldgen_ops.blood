@@ -35,12 +35,34 @@ pub const CHUNK_SECTION_MAX_PALETTE: u64 = 4096u64
 pub const WRITE_CHUNK_SECTION_HDR_BYTES: u64 = 24u64
 /// Byte length of the `4096` little-endian `u16` indices in `OP_WW_WRITE_CHUNK_SECTIONS`.
 pub const WRITE_CHUNK_SECTION_INDICES_BYTES: u64 = 8192u64
+/// Byte length of a compact uniform `OP_WW_WRITE_CHUNK_SECTIONS` request (`24` B header + `4` B `palette[0]`, `indices.len() == 0`).
+pub const WRITE_CHUNK_SECTION_UNIFORM_BYTES: u64 = 28u64
 /// `WorldWrite.write_chunk_sections` flag: sync `PoiManager.checkConsistencyWithBlocks` for this section on the server thread.
 pub const SEC_FLAG_SYNC_POI: u32 = 1u32 << 0u32
 /// `WorldWrite.write_chunk_sections` flag: call `Heightmap.primeHeightmaps` immediately instead of deferring to stage end.
 pub const SEC_FLAG_PRIME_HEIGHTMAPS_NOW: u32 = 1u32 << 1u32
 /// Bitmask of all valid `WorldWrite.write_chunk_sections` `SEC_FLAG_*` bits.
 pub const SEC_FLAGS_MASK: u32 = SEC_FLAG_SYNC_POI | SEC_FLAG_PRIME_HEIGHTMAPS_NOW
+/// Per-record wire flag in `write_chunk_sections_batch` marking a compact 12-byte uniform section (`palette_len == 1`, zero index bytes).
+pub const SEC_BATCH_FLAG_UNIFORM: u32 = 1u32 << 2u32
+/// Bitmask of all valid per-record `sec_flags` bits in `write_chunk_sections_batch`.
+pub const SEC_BATCH_REC_FLAGS_MASK: u32 = SEC_FLAGS_MASK | SEC_BATCH_FLAG_UNIFORM
+/// Prefix byte length (`dim, cx, cz: i32, chunk_flags: u32`) prepended to a `write_chunk_sections_batch` payload on the wire.
+pub const WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES: u64 = 16u64
+/// Payload header byte length (`section_count: u16, reserved: u16`) for `write_chunk_sections_batch`.
+pub const CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES: u64 = 4u64
+/// Full wire request header byte length (`16` B prefix + `4` B payload header) for `OP_WW_WRITE_CHUNK_SECTIONS_BATCH`.
+pub const WRITE_CHUNK_SECTIONS_BATCH_REQ_HDR_BYTES: u64 = 20u64
+/// Per-section record header byte length (`sec_y: i32, sec_flags: u16, palette_len: u16`) in `write_chunk_sections_batch`.
+pub const CHUNK_SECTION_BATCH_REC_HDR_BYTES: u64 = 8u64
+/// Total byte length of one uniform per-section record (`8` B header + `4` B `state_id`) in `write_chunk_sections_batch`.
+pub const CHUNK_SECTION_BATCH_UNIFORM_REC_BYTES: u64 = 12u64
+/// Maximum number of sections in one `write_chunk_sections_batch` call (covers 254-section `-2032..2032` worlds).
+pub const CHUNK_SECTION_BATCH_MAX_SECTIONS: u64 = 256u64
+/// Maximum full wire request size for `OP_WW_WRITE_CHUNK_SECTIONS_BATCH` (`1 MiB`, matching the FFM sync-call limit).
+pub const CHUNK_SECTION_BATCH_MAX_REQ_BYTES: u64 = 1_048_576u64
+/// Maximum `payload` byte length accepted by `write_chunk_sections_batch` (`1 MiB - 16 B` prefix).
+pub const CHUNK_SECTION_BATCH_MAX_PAYLOAD_BYTES: u64 = 1_048_560u64
 
 /// `WorldRead.sample_gen_columns` heightmap kind matching `Heightmap.Types.WORLD_SURFACE_WG`.
 pub const HEIGHTMAP_WORLD_SURFACE_WG: u8 = 4u8
@@ -419,7 +441,25 @@ pub fn decode_structures_at_resp(src: [u8], mut out: [StructureAt]) -> u32 {
     n.to_u32()
 }
 
+/// Returns the exact wire byte length for an `OP_WW_WRITE_CHUNK_SECTIONS` request, or `0` if lengths are invalid.
+///
+/// Accepts `palette_len == 1 && indices_len == 0` (`28` B compact uniform section) or
+/// `palette_len <= CHUNK_SECTION_MAX_PALETTE && indices_len == CHUNK_SECTION_VOL` (`24 + 4 * palette_len + 8192` B).
+@budget(max_heap_allocs: 0)
+pub fn write_chunk_section_req_bytes(palette_len: u64, indices_len: u64) -> u64 {
+    if palette_len == 1u64 && indices_len == 0u64 {
+        return WRITE_CHUNK_SECTION_UNIFORM_BYTES
+    }
+    if palette_len > CHUNK_SECTION_MAX_PALETTE || indices_len != CHUNK_SECTION_VOL {
+        return 0u64
+    }
+    WRITE_CHUNK_SECTION_HDR_BYTES + palette_len * 4u64 + WRITE_CHUNK_SECTION_INDICES_BYTES
+}
+
 /// Encodes an `OP_WW_WRITE_CHUNK_SECTIONS` request into `dst` (validating flags, palette, and every index).
+///
+/// When `palette.len() == 1 && indices.len() == 0`, writes the compact `28`-byte uniform-section payload
+/// with no index array and no 4,096-element validation loop.
 @budget(max_heap_allocs: 0)
 pub fn encode_write_chunk_section_req(
     mut dst: [u8],
@@ -432,15 +472,18 @@ pub fn encode_write_chunk_section_req(
     indices: [u16],
 ) -> bool {
     if (flags & (~SEC_FLAGS_MASK)) != 0u32 { return false }
-    if palette.len() > CHUNK_SECTION_MAX_PALETTE || indices.len() != CHUNK_SECTION_VOL { return false }
-    let need: u64 = WRITE_CHUNK_SECTION_HDR_BYTES + palette.len() * 4u64 + WRITE_CHUNK_SECTION_INDICES_BYTES
-    if dst.len() < need { return false }
+    let need: u64 = write_chunk_section_req_bytes(palette.len(), indices.len())
+    if need == 0u64 || dst.len() < need { return false }
     wire.put_i32_le(mut dst, 0u64, dim)
     wire.put_i32_le(mut dst, 4u64, cx)
     wire.put_i32_le(mut dst, 8u64, cz)
     wire.put_i32_le(mut dst, 12u64, sec_y)
     wire.put_u32_le(mut dst, 16u64, flags)
     wire.put_u32_le(mut dst, 20u64, palette.len().to_u32())
+    if need == WRITE_CHUNK_SECTION_UNIFORM_BYTES {
+        wire.put_u32_le(mut dst, WRITE_CHUNK_SECTION_HDR_BYTES, palette[0u64])
+        return true
+    }
     let p: u64 = 0u64
     while p < palette.len() {
         wire.put_u32_le(mut dst, WRITE_CHUNK_SECTION_HDR_BYTES + p * 4u64, palette[p])
@@ -457,6 +500,307 @@ pub fn encode_write_chunk_section_req(
         wire.put_u16_le(mut dst, idx_base + i * 2u64, idx)
         i += 1u64
     }
+    true
+}
+
+/// Decoded header and byte offsets of one per-section record inside a `write_chunk_sections_batch` payload.
+pub struct ChunkSectionBatchRecord {
+    /// Section Y coordinate (`sec_y`).
+    pub sec_y: i32
+    /// Caller `SEC_FLAG_*` bits (with `SEC_BATCH_FLAG_UNIFORM` masked off).
+    pub sec_flags: u32
+    /// `true` when the record is a compact 12-byte uniform section (`palette_len == 1`, no index bytes).
+    pub uniform: bool
+    /// Number of `u32` block-state IDs in the record's palette (`1` when `uniform`, else `0..=4096`).
+    pub palette_len: u32
+    /// Byte offset of `palette[0]` within `payload`.
+    pub palette_off: u64
+    /// Byte offset of `indices[0]` within `payload` (equals `next_off` when `uniform`).
+    pub indices_off: u64
+    /// Byte offset immediately after this record within `payload`.
+    pub next_off: u64
+}
+
+/// Decodes the 4-byte `write_chunk_sections_batch` payload header (`section_count: u16, reserved: u16`).
+@budget(max_heap_allocs: 0)
+pub fn decode_chunk_section_batch_header(payload: [u8]) -> Option<u32> {
+    if payload.len() < CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES || payload.len() > CHUNK_SECTION_BATCH_MAX_PAYLOAD_BYTES {
+        return .None
+    }
+    let count: u32 = wire.get_u16_le(payload, 0u64).to_u32()
+    let reserved: u16 = wire.get_u16_le(payload, 2u64)
+    if reserved != 0u16 || count.to_u64() > CHUNK_SECTION_BATCH_MAX_SECTIONS {
+        return .None
+    }
+    .Some(count)
+}
+
+/// Decodes and bounds-checks one per-section record at `off` in a `write_chunk_sections_batch` payload.
+///
+/// Does not scan the 4,096 index values; call `validate_chunk_section_batch_payload` for full validation.
+@budget(max_heap_allocs: 0)
+pub fn decode_chunk_section_batch_record(payload: [u8], off: u64) -> Option<ChunkSectionBatchRecord> {
+    let total: u64 = payload.len()
+    if off > total || total - off < CHUNK_SECTION_BATCH_REC_HDR_BYTES {
+        return .None
+    }
+    let sec_y: i32 = wire.get_i32_le(payload, off)
+    let raw_flags: u32 = wire.get_u16_le(payload, off + 4u64).to_u32()
+    let plen: u64 = wire.get_u16_le(payload, off + 6u64).to_u64()
+    if (raw_flags & (~SEC_BATCH_REC_FLAGS_MASK)) != 0u32 || plen > CHUNK_SECTION_MAX_PALETTE {
+        return .None
+    }
+    let uniform: bool = (raw_flags & SEC_BATCH_FLAG_UNIFORM) != 0u32
+    if uniform && plen != 1u64 {
+        return .None
+    }
+    let pal_off: u64 = off + CHUNK_SECTION_BATCH_REC_HDR_BYTES
+    let pal_bytes: u64 = plen * 4u64
+    let idx_bytes: u64 = if uniform { 0u64 } else { WRITE_CHUNK_SECTION_INDICES_BYTES }
+    let body_bytes: u64 = pal_bytes + idx_bytes
+    if total - pal_off < body_bytes {
+        return .None
+    }
+    let idx_off: u64 = pal_off + pal_bytes
+    .Some(ChunkSectionBatchRecord {
+        sec_y: sec_y,
+        sec_flags: raw_flags & SEC_FLAGS_MASK,
+        uniform: uniform,
+        palette_len: plen.to_u32(),
+        palette_off: pal_off,
+        indices_off: idx_off,
+        next_off: idx_off + idx_bytes,
+    })
+}
+
+/// Validates a complete `write_chunk_sections_batch` payload (header, exact length, unique `sec_y`, flags, and all indices).
+///
+/// Returns `.Some(section_count)` when valid, or `.None` on any malformed, truncated, duplicate, or trailing-byte input.
+@budget(max_heap_allocs: 0)
+pub fn validate_chunk_section_batch_payload(payload: [u8]) -> Option<u32> {
+    let .Some(count) = decode_chunk_section_batch_header(payload) else { return .None }
+    let seen: [i32; 256] = [0i32; 256]
+    let off: u64 = CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES
+    let s: u64 = 0u64
+    let n: u64 = count.to_u64()
+    while s < n {
+        let .Some(rec) = decode_chunk_section_batch_record(payload, off) else { return .None }
+        let j: u64 = 0u64
+        while j < s {
+            if seen[j] == rec.sec_y { return .None }
+            j += 1u64
+        }
+        seen[s] = rec.sec_y
+        if !rec.uniform {
+            let plen: u64 = rec.palette_len.to_u64()
+            let i: u64 = 0u64
+            while i < CHUNK_SECTION_VOL {
+                let idx: u16 = wire.get_u16_le(payload, rec.indices_off + i * 2u64)
+                if idx != CHUNK_SECTION_UNCHANGED && idx.to_u64() >= plen {
+                    return .None
+                }
+                i += 1u64
+            }
+        }
+        off = rec.next_off
+        s += 1u64
+    }
+    if off != payload.len() { return .None }
+    .Some(count)
+}
+
+/// Encodes a full `OP_WW_WRITE_CHUNK_SECTIONS_BATCH` wire request (`16` B prefix + validated `payload`) into `dst`.
+///
+/// Returns the total byte length written (`16 + payload.len()`), or `0` if `chunk_flags`, `payload`, or `dst` is invalid.
+@budget(max_heap_allocs: 0)
+pub fn encode_write_chunk_sections_batch_req(
+    mut dst: [u8],
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    chunk_flags: u32,
+    payload: [u8],
+) -> u64 {
+    if (chunk_flags & (~SEC_FLAGS_MASK)) != 0u32 { return 0u64 }
+    if validate_chunk_section_batch_payload(payload) is .None { return 0u64 }
+    let need: u64 = WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES + payload.len()
+    if need > CHUNK_SECTION_BATCH_MAX_REQ_BYTES || dst.len() < need { return 0u64 }
+    wire.put_i32_le(mut dst, 0u64, dim)
+    wire.put_i32_le(mut dst, 4u64, cx)
+    wire.put_i32_le(mut dst, 8u64, cz)
+    wire.put_u32_le(mut dst, 12u64, chunk_flags)
+    let _: u64 = copy_bytes_into(payload, mut dst[WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES..need])
+    need
+}
+
+/// Reusable encoder for `WorldWrite.write_chunk_sections_batch` and `TerrainWorker.write_chunk_sections_batch`.
+///
+/// Keep one instance in worker-local scratch and call `ChunkSectionBatch.clear` between chunks to
+/// reuse the underlying `Vec<u8>` capacity with zero steady-state allocation.
+pub struct ChunkSectionBatch {
+    /// Encoded batch payload (`section_count: u16, reserved: u16` followed by contiguous section records).
+    pub buf: Vec<u8>
+    priv count: u16
+    priv seen_y: [i32; 256]
+}
+
+priv fn csb_push_u16_le(mut buf: Vec<u8>, v: u16) {
+    buf.push((v & 0xFFu16).to_u8())
+    buf.push(((v >> 8u16) & 0xFFu16).to_u8())
+}
+
+priv fn csb_push_u32_le(mut buf: Vec<u8>, v: u32) {
+    buf.push((v & 0xFFu32).to_u8())
+    buf.push(((v >> 8u32) & 0xFFu32).to_u8())
+    buf.push(((v >> 16u32) & 0xFFu32).to_u8())
+    buf.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+priv fn csb_push_i32_le(mut buf: Vec<u8>, v: i32) {
+    let tmp: [u8; 4] = [0u8; 4]
+    wire.put_i32_le(mut tmp, 0u64, v)
+    buf.push(tmp[0u64])
+    buf.push(tmp[1u64])
+    buf.push(tmp[2u64])
+    buf.push(tmp[3u64])
+}
+
+/// Creates an empty `ChunkSectionBatch` with the 4-byte payload header initialized.
+pub fn ChunkSectionBatch.new() -> ChunkSectionBatch {
+    ChunkSectionBatch.with_capacity(CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES)
+}
+
+/// Creates an empty `ChunkSectionBatch` pre-allocating at least `cap_bytes` (clamped to `CHUNK_SECTION_BATCH_MAX_PAYLOAD_BYTES`).
+pub fn ChunkSectionBatch.with_capacity(cap_bytes: u64) -> ChunkSectionBatch {
+    let cap: u64 = if cap_bytes < CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES {
+        CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES
+    } else if cap_bytes > CHUNK_SECTION_BATCH_MAX_PAYLOAD_BYTES {
+        CHUNK_SECTION_BATCH_MAX_PAYLOAD_BYTES
+    } else {
+        cap_bytes
+    }
+    let buf: Vec<u8> = Vec.with_capacity<u8>(cap)
+    buf.push(0u8)
+    buf.push(0u8)
+    buf.push(0u8)
+    buf.push(0u8)
+    ChunkSectionBatch {
+        buf: buf,
+        count: 0u16,
+        seen_y: [0i32; 256],
+    }
+}
+
+/// Resets `b` to zero sections while keeping its allocated `Vec<u8>` capacity.
+pub fn ChunkSectionBatch.clear(mut b: ChunkSectionBatch) {
+    b.buf.clear()
+    b.buf.push(0u8)
+    b.buf.push(0u8)
+    b.buf.push(0u8)
+    b.buf.push(0u8)
+    b.count = 0u16
+}
+
+/// Returns the number of sections currently queued in `b`.
+@budget(max_heap_allocs: 0)
+pub fn ChunkSectionBatch.len(b: ChunkSectionBatch) -> u32 {
+    b.count.to_u32()
+}
+
+/// Returns `true` when `b` holds zero sections.
+@budget(max_heap_allocs: 0)
+pub fn ChunkSectionBatch.is_empty(b: ChunkSectionBatch) -> bool {
+    b.count == 0u16
+}
+
+/// Returns the current encoded payload byte length of `b` (including the 4-byte header).
+@budget(max_heap_allocs: 0)
+pub fn ChunkSectionBatch.byte_len(b: ChunkSectionBatch) -> u64 {
+    b.buf.len()
+}
+
+/// Returns a borrowed view of the encoded payload bytes ready for `write_chunk_sections_batch`.
+@budget(max_heap_allocs: 0)
+pub fn ChunkSectionBatch.bytes(b: ChunkSectionBatch) -> [u8] {
+    b.buf.view_of()
+}
+
+/// Appends a compact 12-byte uniform section (all 4,096 cells set to `state_id`).
+///
+/// Returns `false` without mutating `b` if `sec_flags` has unknown bits, `sec_y` is already in `b`,
+/// `b` already has `CHUNK_SECTION_BATCH_MAX_SECTIONS` sections, or the payload would exceed
+/// `CHUNK_SECTION_BATCH_MAX_PAYLOAD_BYTES`.
+pub fn ChunkSectionBatch.push_uniform(mut b: ChunkSectionBatch, sec_y: i32, state_id: u32, sec_flags: u32) -> bool {
+    if (sec_flags & (~SEC_FLAGS_MASK)) != 0u32 { return false }
+    let n: u64 = b.count.to_u64()
+    if n >= CHUNK_SECTION_BATCH_MAX_SECTIONS { return false }
+    if b.buf.len() > CHUNK_SECTION_BATCH_MAX_PAYLOAD_BYTES - CHUNK_SECTION_BATCH_UNIFORM_REC_BYTES {
+        return false
+    }
+    let j: u64 = 0u64
+    while j < n {
+        if b.seen_y[j] == sec_y { return false }
+        j += 1u64
+    }
+    csb_push_i32_le(mut b.buf, sec_y)
+    csb_push_u16_le(mut b.buf, (sec_flags | SEC_BATCH_FLAG_UNIFORM).to_u16())
+    csb_push_u16_le(mut b.buf, 1u16)
+    csb_push_u32_le(mut b.buf, state_id)
+    b.seen_y[n] = sec_y
+    b.count += 1u16
+    b.buf[0u64] = (b.count & 0xFFu16).to_u8()
+    b.buf[1u64] = ((b.count >> 8u16) & 0xFFu16).to_u8()
+    true
+}
+
+/// Appends a paletted section (or a compact 12-byte uniform section when `palette.len() == 1 && indices.len() == 0`).
+///
+/// Validates flags, lengths, duplicate `sec_y`, byte cap, and every index before mutating `b`.
+pub fn ChunkSectionBatch.push_section(
+    mut b: ChunkSectionBatch,
+    sec_y: i32,
+    palette: [u32],
+    indices: [u16],
+    sec_flags: u32,
+) -> bool {
+    if palette.len() == 1u64 && indices.len() == 0u64 {
+        return ChunkSectionBatch.push_uniform(mut b, sec_y, palette[0u64], sec_flags)
+    }
+    if (sec_flags & (~SEC_FLAGS_MASK)) != 0u32 { return false }
+    let plen: u64 = palette.len()
+    if plen > CHUNK_SECTION_MAX_PALETTE || indices.len() != CHUNK_SECTION_VOL { return false }
+    let n: u64 = b.count.to_u64()
+    if n >= CHUNK_SECTION_BATCH_MAX_SECTIONS { return false }
+    let rec_bytes: u64 = CHUNK_SECTION_BATCH_REC_HDR_BYTES + plen * 4u64 + WRITE_CHUNK_SECTION_INDICES_BYTES
+    if b.buf.len() > CHUNK_SECTION_BATCH_MAX_PAYLOAD_BYTES - rec_bytes { return false }
+    let j: u64 = 0u64
+    while j < n {
+        if b.seen_y[j] == sec_y { return false }
+        j += 1u64
+    }
+    let k: u64 = 0u64
+    while k < CHUNK_SECTION_VOL {
+        let idx: u16 = indices[k]
+        if idx != CHUNK_SECTION_UNCHANGED && idx.to_u64() >= plen { return false }
+        k += 1u64
+    }
+    csb_push_i32_le(mut b.buf, sec_y)
+    csb_push_u16_le(mut b.buf, sec_flags.to_u16())
+    csb_push_u16_le(mut b.buf, plen.to_u16())
+    let p: u64 = 0u64
+    while p < plen {
+        csb_push_u32_le(mut b.buf, palette[p])
+        p += 1u64
+    }
+    let i: u64 = 0u64
+    while i < CHUNK_SECTION_VOL {
+        csb_push_u16_le(mut b.buf, indices[i])
+        i += 1u64
+    }
+    b.seen_y[n] = sec_y
+    b.count += 1u16
+    b.buf[0u64] = (b.count & 0xFFu16).to_u8()
+    b.buf[1u64] = ((b.count >> 8u16) & 0xFFu16).to_u8()
     true
 }
 
@@ -1083,6 +1427,34 @@ pub fn sim_structures_at_locked(
     hit_len.to_u32()
 }
 
+priv fn sim_fill_uniform_section_locked(mut st: SimState, dim: i32, cx: i32, sec_y: i32, cz: i32, state_id: u32) {
+    let bx: i32 = cx * 16i32
+    let by: i32 = sec_y * 16i32
+    let bz: i32 = cz * 16i32
+    let didx: u64 = ensure_dim_idx(mut st, dim)
+    if state_id == 0u32 && st.dims[didx].blocks.len() == 0u64 {
+        return
+    }
+    let i: u64 = 0u64
+    while i < CHUNK_SECTION_VOL {
+        let lx: i32 = (i & 15u64).to_i32()
+        let lz: i32 = ((i >> 4u64) & 15u64).to_i32()
+        let ly: i32 = (i >> 8u64).to_i32()
+        let wx: i32 = bx + lx
+        let wy: i32 = by + ly
+        let wz: i32 = bz + lz
+        if state_id == 0u32 {
+            let key: u64 = pack_block_pos(wx, wy, wz)
+            if (st.dims[didx].blocks.lookup(key) ?? 0u32) != 0u32 {
+                set_block_locked(mut st, dim, wx, wy, wz, 0u32)
+            }
+        } else {
+            set_block_locked(mut st, dim, wx, wy, wz, state_id)
+        }
+        i += 1u64
+    }
+}
+
 /// Locked `SimState` implementation of `WorldWrite.write_chunk_sections`.
 pub fn sim_write_chunk_sections_locked(
     mut st: SimState,
@@ -1095,33 +1467,95 @@ pub fn sim_write_chunk_sections_locked(
     indices: [u16],
 ) -> bool {
     if (flags & (~SEC_FLAGS_MASK)) != 0u32 { return false }
-    if palette.len() > CHUNK_SECTION_MAX_PALETTE || indices.len() != CHUNK_SECTION_VOL { return false }
-    let plen: u64 = palette.len()
-    let k: u64 = 0u64
-    while k < CHUNK_SECTION_VOL {
-        let idx: u16 = indices[k]
-        if idx != CHUNK_SECTION_UNCHANGED && idx.to_u64() >= plen { return false }
-        k += 1u64
-    }
-    let bx: i32 = cx * 16i32
-    let by: i32 = sec_y * 16i32
-    let bz: i32 = cz * 16i32
-    let i: u64 = 0u64
-    while i < CHUNK_SECTION_VOL {
-        let idx: u16 = indices[i]
-        if idx != CHUNK_SECTION_UNCHANGED {
-            let lx: i32 = (i & 15u64).to_i32()
-            let lz: i32 = ((i >> 4u64) & 15u64).to_i32()
-            let ly: i32 = (i >> 8u64).to_i32()
-            set_block_locked(mut st, dim, bx + lx, by + ly, bz + lz, palette[idx.to_u64()])
+    let need: u64 = write_chunk_section_req_bytes(palette.len(), indices.len())
+    if need == 0u64 { return false }
+    if need == WRITE_CHUNK_SECTION_UNIFORM_BYTES {
+        sim_fill_uniform_section_locked(mut st, dim, cx, sec_y, cz, palette[0u64])
+    } else {
+        let plen: u64 = palette.len()
+        let k: u64 = 0u64
+        while k < CHUNK_SECTION_VOL {
+            let idx: u16 = indices[k]
+            if idx != CHUNK_SECTION_UNCHANGED && idx.to_u64() >= plen { return false }
+            k += 1u64
         }
-        i += 1u64
+        let bx: i32 = cx * 16i32
+        let by: i32 = sec_y * 16i32
+        let bz: i32 = cz * 16i32
+        let i: u64 = 0u64
+        while i < CHUNK_SECTION_VOL {
+            let idx: u16 = indices[i]
+            if idx != CHUNK_SECTION_UNCHANGED {
+                let lx: i32 = (i & 15u64).to_i32()
+                let lz: i32 = ((i >> 4u64) & 15u64).to_i32()
+                let ly: i32 = (i >> 8u64).to_i32()
+                set_block_locked(mut st, dim, bx + lx, by + ly, bz + lz, palette[idx.to_u64()])
+            }
+            i += 1u64
+        }
     }
     st.worldgen.sections_written += 1u64
     if (flags & SEC_FLAG_SYNC_POI) != 0u32 {
         st.worldgen.poi_synced.push(SimSectionKey { dim, cx, sec_y, cz })
     }
     if (flags & SEC_FLAG_PRIME_HEIGHTMAPS_NOW) != 0u32 {
+        st.worldgen.heightmaps_primed_now += 1u64
+    }
+    true
+}
+
+/// Locked `SimState` implementation of `WorldWrite.write_chunk_sections_batch`.
+///
+/// Validates the entire payload upfront before mutating any block in `st`, and increments
+/// `heightmaps_primed_now` at most once for the batch when `SEC_FLAG_PRIME_HEIGHTMAPS_NOW` is set.
+pub fn sim_write_chunk_sections_batch_locked(
+    mut st: SimState,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    chunk_flags: u32,
+    payload: [u8],
+) -> bool {
+    if (chunk_flags & (~SEC_FLAGS_MASK)) != 0u32 { return false }
+    let .Some(count) = validate_chunk_section_batch_payload(payload) else { return false }
+    let n: u64 = count.to_u64()
+    if n == 0u64 { return true }
+    let bx: i32 = cx * 16i32
+    let bz: i32 = cz * 16i32
+    let prime_now: bool = (chunk_flags & SEC_FLAG_PRIME_HEIGHTMAPS_NOW) != 0u32
+    let off: u64 = CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES
+    let s: u64 = 0u64
+    while s < n {
+        let .Some(rec) = decode_chunk_section_batch_record(payload, off) else { return false }
+        if rec.uniform {
+            let sid: u32 = wire.get_u32_le(payload, rec.palette_off)
+            sim_fill_uniform_section_locked(mut st, dim, cx, rec.sec_y, cz, sid)
+        } else {
+            let by: i32 = rec.sec_y * 16i32
+            let i: u64 = 0u64
+            while i < CHUNK_SECTION_VOL {
+                let idx: u16 = wire.get_u16_le(payload, rec.indices_off + i * 2u64)
+                if idx != CHUNK_SECTION_UNCHANGED {
+                    let sid: u32 = wire.get_u32_le(payload, rec.palette_off + idx.to_u64() * 4u64)
+                    let lx: i32 = (i & 15u64).to_i32()
+                    let lz: i32 = ((i >> 4u64) & 15u64).to_i32()
+                    let ly: i32 = (i >> 8u64).to_i32()
+                    set_block_locked(mut st, dim, bx + lx, by + ly, bz + lz, sid)
+                }
+                i += 1u64
+            }
+        }
+        st.worldgen.sections_written += 1u64
+        if ((chunk_flags | rec.sec_flags) & SEC_FLAG_SYNC_POI) != 0u32 {
+            st.worldgen.poi_synced.push(SimSectionKey { dim, cx, sec_y: rec.sec_y, cz })
+        }
+        if (rec.sec_flags & SEC_FLAG_PRIME_HEIGHTMAPS_NOW) != 0u32 {
+            prime_now = true
+        }
+        off = rec.next_off
+        s += 1u64
+    }
+    if prime_now {
         st.worldgen.heightmaps_primed_now += 1u64
     }
     true

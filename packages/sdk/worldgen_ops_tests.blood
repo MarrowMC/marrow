@@ -761,3 +761,158 @@ test "issue_1695_chunk_biomes_and_dim_worldgen_codec_and_sim_host" {
         assert Data.dimension_worldgen_info(0i32).is_none()
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i2231_uniform_encode_zero_alloc() -> bool {
+    let dst: [u8; 28] = [0u8; 28]
+    let pal1: [u32; 1] = [17u32]
+    let pal2: [u32; 2] = [17u32, 18u32]
+    let pal0: [u32; 0] = []
+    let empty: [u16; 0] = []
+    let one: [u16; 1] = [0u16]
+    if write_chunk_section_req_bytes(1u64, 0u64) != 28u64 { return false }
+    if write_chunk_section_req_bytes(0u64, 0u64) != 0u64 { return false }
+    if write_chunk_section_req_bytes(2u64, 0u64) != 0u64 { return false }
+    if write_chunk_section_req_bytes(1u64, 1u64) != 0u64 { return false }
+    if write_chunk_section_req_bytes(1u64, 4096u64) != 8220u64 { return false }
+    if !encode_write_chunk_section_req(mut dst, -1i32, 3i32, -5i32, -4i32, SEC_FLAG_PRIME_HEIGHTMAPS_NOW, pal1, empty) {
+        return false
+    }
+    if wire.get_i32_le(dst, 0u64) != -1i32
+        || wire.get_i32_le(dst, 4u64) != 3i32
+        || wire.get_i32_le(dst, 8u64) != -5i32
+        || wire.get_i32_le(dst, 12u64) != -4i32
+        || wire.get_u32_le(dst, 16u64) != SEC_FLAG_PRIME_HEIGHTMAPS_NOW
+        || wire.get_u32_le(dst, 20u64) != 1u32
+        || wire.get_u32_le(dst, 24u64) != 17u32 {
+        return false
+    }
+    if encode_write_chunk_section_req(mut dst[0u64..27u64], 0i32, 0i32, 0i32, 0i32, 0u32, pal1, empty) { return false }
+    if encode_write_chunk_section_req(mut dst, 0i32, 0i32, 0i32, 0i32, 0u32, pal2, empty) { return false }
+    if encode_write_chunk_section_req(mut dst, 0i32, 0i32, 0i32, 0i32, 0u32, pal0, empty) { return false }
+    if encode_write_chunk_section_req(mut dst, 0i32, 0i32, 0i32, 0i32, 0u32, pal1, one) { return false }
+    // SEC_BATCH_FLAG_UNIFORM is not accepted in single-section caller flags.
+    if encode_write_chunk_section_req(mut dst, 0i32, 0i32, 0i32, 0i32, SEC_BATCH_FLAG_UNIFORM, pal1, empty) { return false }
+    true
+}
+
+test "issue_2231_uniform_and_batch_chunk_sections" {
+    assert i2231_uniform_encode_zero_alloc()
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    let empty: [u16; 0] = []
+    let one: [u16; 1] = [0u16]
+    let pal0: [u32; 0] = []
+    let pal_stone: [u32; 1] = [1u32]
+    let pal_air: [u32; 1] = [0u32]
+    let pal2: [u32; 2] = [10u32, 20u32]
+    let zeros: Vec<u16> = Vec.filled<u16>(CHUNK_SECTION_VOL, 0u16)
+
+    provide { SimHost(s) } {
+        // 1. Uniform [] vs [0; 4096] exact parity, plus air overwrite and invalid-length rejections.
+        assert WorldWrite.write_chunk_sections(0i32, 0i32, 0i32, 1i32, 0u32, pal_stone, empty)
+        assert WorldWrite.write_chunk_sections(0i32, 0i32, 0i32, 2i32, 0u32, pal_stone, zeros.view_of())
+        let i: u64 = 0u64
+        while i < CHUNK_SECTION_VOL {
+            let lx: i32 = (i & 15u64).to_i32()
+            let lz: i32 = ((i >> 4u64) & 15u64).to_i32()
+            let ly: i32 = (i >> 8u64).to_i32()
+            assert WorldRead.get_block(0i32, lx, 16i32 + ly, lz) == 1u32
+            assert WorldRead.get_block(0i32, lx, 32i32 + ly, lz) == 1u32
+            i += 1u64
+        }
+        assert WorldWrite.write_chunk_sections(0i32, 0i32, 0i32, 1i32, 0u32, pal_air, empty)
+        assert WorldRead.get_block(0i32, 0i32, 16i32, 0i32) == 0u32
+        assert WorldRead.get_block(0i32, 15i32, 31i32, 15i32) == 0u32
+        assert !WorldWrite.write_chunk_sections(0i32, 0i32, 0i32, 1i32, 0u32, pal2, empty)
+        assert !WorldWrite.write_chunk_sections(0i32, 0i32, 0i32, 1i32, 0u32, pal0, empty)
+        assert !WorldWrite.write_chunk_sections(0i32, 0i32, 0i32, 1i32, 0u32, pal_stone, one)
+
+        // 2. ChunkSectionBatch: mixed uniform + paletted + CHUNK_SECTION_UNCHANGED, reuse via clear().
+        let batch: ChunkSectionBatch = ChunkSectionBatch.with_capacity(16384u64)
+        assert ChunkSectionBatch.is_empty(batch)
+        assert ChunkSectionBatch.byte_len(batch) == 4u64
+        // Empty batch is a valid no-op.
+        assert WorldWrite.write_chunk_sections_batch(0i32, 2i32, -1i32, 0u32, ChunkSectionBatch.bytes(batch))
+
+        WorldWrite.set_block(0i32, 32i32, 0i32, -16i32, 99u32)
+        let idxs: Vec<u16> = Vec.filled<u16>(CHUNK_SECTION_VOL, CHUNK_SECTION_UNCHANGED)
+        idxs[1u64 * 256u64 + 2u64 * 16u64 + 3u64] = 1u16
+        assert ChunkSectionBatch.push_uniform(mut batch, -4i32, 55u32, 0u32)
+        assert ChunkSectionBatch.push_section(mut batch, 0i32, pal2, idxs.view_of(), SEC_FLAG_SYNC_POI)
+        // push_section with palette.len() == 1 && indices == [] folds into 12 B uniform record.
+        let before_fold: u64 = ChunkSectionBatch.byte_len(batch)
+        assert ChunkSectionBatch.push_section(mut batch, 3i32, pal_stone, empty, SEC_FLAG_PRIME_HEIGHTMAPS_NOW)
+        assert ChunkSectionBatch.byte_len(batch) - before_fold == CHUNK_SECTION_BATCH_UNIFORM_REC_BYTES
+        // Duplicate sec_y and bad flags rejected without mutating batch.
+        assert !ChunkSectionBatch.push_uniform(mut batch, -4i32, 7u32, 0u32)
+        assert !ChunkSectionBatch.push_uniform(mut batch, 5i32, 7u32, SEC_BATCH_FLAG_UNIFORM)
+        assert ChunkSectionBatch.len(batch) == 3u32
+        assert validate_chunk_section_batch_payload(ChunkSectionBatch.bytes(batch)) == .Some(3u32)
+
+        // Submit through SimTerrainWorker with SEC_FLAG_PRIME_HEIGHTMAPS_NOW on chunk AND record -> primed once.
+        provide { SimTerrainWorker } {
+            assert TerrainWorker.write_chunk_sections_batch(0i32, 2i32, -1i32, SEC_FLAG_PRIME_HEIGHTMAPS_NOW, ChunkSectionBatch.bytes(batch))
+            assert TerrainWorker.write_chunk_sections(0i32, 2i32, -1i32, 4i32, 0u32, pal_stone, empty)
+        }
+        assert WorldRead.get_block(0i32, 32i32, -64i32, -16i32) == 55u32
+        assert WorldRead.get_block(0i32, 47i32, -49i32, -1i32) == 55u32
+        assert WorldRead.get_block(0i32, 32i32, 0i32, -16i32) == 99u32
+        assert WorldRead.get_block(0i32, 35i32, 1i32, -14i32) == 20u32
+        assert WorldRead.get_block(0i32, 32i32, 48i32, -16i32) == 1u32
+        assert WorldRead.get_block(0i32, 32i32, 64i32, -16i32) == 1u32
+
+        // 3. Atomic rejection: corrupt section 2 of 3 (out-of-range index) -> section 1 stays unwritten.
+        let bad: Vec<u8> = Vec.filled<u8>(ChunkSectionBatch.byte_len(batch), 0u8)
+        let _: u64 = copy_bytes_into(ChunkSectionBatch.bytes(batch), mut bad.view_of_mut())
+        // Record 0 is 4..16 (uniform), record 1 starts at 16 (8 B hdr + 8 B pal -> indices at 32).
+        bad[32u64] = 9u8
+        bad[33u64] = 0u8
+        assert !WorldWrite.write_chunk_sections_batch(0i32, 5i32, 5i32, SEC_FLAG_PRIME_HEIGHTMAPS_NOW, bad.view_of())
+        assert WorldRead.get_block(0i32, 80i32, -64i32, 80i32) == 0u32
+
+        // Trailing byte, truncated, and non-zero reserved rejected.
+        let blen: u64 = ChunkSectionBatch.byte_len(batch)
+        let trail: Vec<u8> = Vec.filled<u8>(blen + 1u64, 0u8)
+        let tm: [u8] = trail.view_of_mut()
+        let _: u64 = copy_bytes_into(ChunkSectionBatch.bytes(batch), mut tm[0u64..blen])
+        assert validate_chunk_section_batch_payload(trail.view_of()) is .None
+        let bv: [u8] = ChunkSectionBatch.bytes(batch)
+        assert validate_chunk_section_batch_payload(bv[0u64..(blen - 1u64)]) is .None
+        let rsv: [u8; 4] = [0u8, 0u8, 1u8, 0u8]
+        assert validate_chunk_section_batch_payload(rsv) is .None
+
+        // 4. 24-section uniform batch and 254-section (-2032..2032) uniform batch + 256 cap.
+        ChunkSectionBatch.clear(mut batch)
+        assert ChunkSectionBatch.is_empty(batch)
+        let sy: i32 = -4i32
+        while sy < 20i32 {
+            assert ChunkSectionBatch.push_uniform(mut batch, sy, 0u32, 0u32)
+            sy += 1i32
+        }
+        assert ChunkSectionBatch.len(batch) == 24u32
+        assert ChunkSectionBatch.byte_len(batch) == 4u64 + 24u64 * 12u64
+        assert WorldWrite.write_chunk_sections_batch(1i32, 0i32, 0i32, 0u32, ChunkSectionBatch.bytes(batch))
+
+        ChunkSectionBatch.clear(mut batch)
+        let sy2: i32 = -127i32
+        while sy2 < 127i32 {
+            assert ChunkSectionBatch.push_uniform(mut batch, sy2, 0u32, 0u32)
+            sy2 += 1i32
+        }
+        assert ChunkSectionBatch.len(batch) == 254u32
+        assert ChunkSectionBatch.byte_len(batch) == 4u64 + 254u64 * 12u64
+        assert WorldWrite.write_chunk_sections_batch(1i32, 1i32, 0i32, 0u32, ChunkSectionBatch.bytes(batch))
+        assert ChunkSectionBatch.push_uniform(mut batch, 127i32, 0u32, 0u32)
+        assert ChunkSectionBatch.push_uniform(mut batch, 128i32, 0u32, 0u32)
+        assert !ChunkSectionBatch.push_uniform(mut batch, 129i32, 0u32, 0u32)
+    }
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        assert st.worldgen.heightmaps_primed_now == 1u64
+        assert st.worldgen.poi_synced.len() == 1u64
+        assert st.worldgen.sections_written == 3u64 + 3u64 + 1u64 + 24u64 + 254u64
+    })
+}

@@ -19520,6 +19520,7 @@ public final class HostCoreRuntimeTest {
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xAE3D33F52FA318D6L, 0L, 5141, "0.3.21"),
             HostAbi.MC_26_4_1, true).ok(), "i2153: prior 1001-op SDK_SCHEMA_HASH stays compatible");
         checkEq(723, WorldGenCodec.SYNC_OP_RESERVE_GENERATION_CELLS, "i2159: sync op 723");
+        checkEq(725, WorldGenCodec.SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH, "i2231: sync op 725");
         checkEq(724, WorldGenCodec.SYNC_OP_RESERVED_GENERATION_CELLS, "i2159: sync op 724");
         check(WorldGenCodec.isWorldGenSyncOp(723) && WorldGenCodec.isWorldGenSyncOp(724), "i2159: 723/724 in range");
         check(VersionPolicy.checkClotCompat("prev-1005.clot",

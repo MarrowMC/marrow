@@ -56,6 +56,8 @@ pub const SYNC_OP_STRUCTURE_FIND_POLL: u32 = 721u32
 pub const SYNC_OP_RESERVE_GENERATION_CELLS: u32 = 723u32
 /// Host sync opcode: read the union 64-word YZX reserved-cell mask for an allowed generation chunk section.
 pub const SYNC_OP_RESERVED_GENERATION_CELLS: u32 = 724u32
+/// Host sync opcode: atomically write multiple 16x16x16 block sections of one chunk in one FFM call.
+pub const SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH: u32 = 725u32
 
 /// Hook ID (`28`) of `HOOK_CHUNK_NOISE`.
 priv const RT_HOOK_ID_CHUNK_NOISE: u16 = 28u16
@@ -84,6 +86,7 @@ pub fn rt_is_wr_worldgen_op(op: u32) -> bool {
 @budget(max_heap_allocs: 0)
 pub fn rt_is_ww_worldgen_op(op: u32) -> bool {
     op == marrow.OP_WW_WRITE_CHUNK_SECTIONS
+        || op == marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH
         || op == marrow.OP_WW_WRITE_CHUNK_BIOMES
         || op == marrow.OP_WW_SET_SPAWNER_ENTITY
         || op == marrow.OP_WW_SET_WORLD_SPAWN
@@ -265,6 +268,69 @@ pub fn rtw_structures_at(
 // `set_block`, `set_blocks`, and `set_biome`). `HOOK_CHUNK_DECORATE` reads straight from
 // the active `WorldGenRegion` and skips the mirror; the host also marks the section dirty
 // so the authoritative encoded snapshot (collapsed air, opacity, light) drains on ingest.
+priv fn rt_mirror_resolve_sid(b: HostBridge, raw_sid: u32) -> u32 {
+    if (raw_sid & world_mirror.MOD_BLOCK_STATE_BIT) != 0u32 {
+        if world_mirror.resolve_block_state_id(b.world_mirror.block_facts, raw_sid) is .Some(resolved) {
+            return resolved
+        }
+    }
+    raw_sid
+}
+
+priv fn rt_mirror_apply_section_bytes(
+    mut b: HostBridge,
+    buf: [u8],
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    sec_y: i32,
+    uniform: bool,
+    pal_off: u64,
+    idx_off: u64,
+) {
+    if b.current_event.hook_id != RT_HOOK_ID_CHUNK_GEN { return }
+    if cx < -134_217_728i32 || cx > 134_217_727i32
+        || cz < -134_217_728i32 || cz > 134_217_727i32
+        || sec_y < -134_217_728i32 || sec_y > 134_217_727i32 {
+        return
+    }
+    if !world_mirror.is_section_loaded(b.world_mirror.chunks, dim, cx, sec_y, cz) { return }
+    let bx: i32 = cx * 16i32
+    let by: i32 = sec_y * 16i32
+    let bz: i32 = cz * 16i32
+    if uniform {
+        world_mirror.ensure_spare_pages(mut b.world_mirror.chunks, 1u64)
+        let sid: u32 = rt_mirror_resolve_sid(b, wire.get_u32_le(buf, pal_off))
+        let i: u64 = 0u64
+        while i < marrow.CHUNK_SECTION_VOL {
+            let lx: i32 = (i & 15u64).to_i32()
+            let lz: i32 = ((i >> 4u64) & 15u64).to_i32()
+            let ly: i32 = (i >> 8u64).to_i32()
+            let _ok: bool = world_mirror.set_block(mut b.world_mirror.chunks, dim, bx + lx, by + ly, bz + lz, sid)
+            i += 1u64
+        }
+        return
+    }
+    let prepared: bool = false
+    let i: u64 = 0u64
+    while i < marrow.CHUNK_SECTION_VOL {
+        let idx: u16 = wire.get_u16_le(buf, idx_off + i * 2u64)
+        if idx != marrow.CHUNK_SECTION_UNCHANGED {
+            if !prepared {
+                world_mirror.ensure_spare_pages(mut b.world_mirror.chunks, 1u64)
+                prepared = true
+            }
+            let raw_sid: u32 = wire.get_u32_le(buf, pal_off + idx.to_u64() * 4u64)
+            let sid: u32 = rt_mirror_resolve_sid(b, raw_sid)
+            let lx: i32 = (i & 15u64).to_i32()
+            let lz: i32 = ((i >> 4u64) & 15u64).to_i32()
+            let ly: i32 = (i >> 8u64).to_i32()
+            let _ok: bool = world_mirror.set_block(mut b.world_mirror.chunks, dim, bx + lx, by + ly, bz + lz, sid)
+        }
+        i += 1u64
+    }
+}
+
 priv fn rt_mirror_apply_write_chunk_section_req(
     mut b: HostBridge,
     req: [u8],
@@ -274,42 +340,29 @@ priv fn rt_mirror_apply_write_chunk_section_req(
     sec_y: i32,
     plen: u64,
 ) {
-    if b.current_event.hook_id != RT_HOOK_ID_CHUNK_GEN { return }
-    if cx < -134_217_728i32 || cx > 134_217_727i32
-        || cz < -134_217_728i32 || cz > 134_217_727i32
-        || sec_y < -134_217_728i32 || sec_y > 134_217_727i32 {
-        return
-    }
-    if !world_mirror.is_section_loaded(b.world_mirror.chunks, dim, cx, sec_y, cz) { return }
-    let idx_base: u64 = marrow.WRITE_CHUNK_SECTION_HDR_BYTES + plen * 4u64
-    let bx: i32 = cx * 16i32
-    let by: i32 = sec_y * 16i32
-    let bz: i32 = cz * 16i32
-    let prepared: bool = false
-    let i: u64 = 0u64
-    while i < marrow.CHUNK_SECTION_VOL {
-        let idx: u16 = wire.get_u16_le(req, idx_base + i * 2u64)
-        if idx != marrow.CHUNK_SECTION_UNCHANGED {
-            if !prepared {
-                world_mirror.ensure_spare_pages(mut b.world_mirror.chunks, 1u64)
-                prepared = true
-            }
-            let raw_sid: u32 = wire.get_u32_le(req, marrow.WRITE_CHUNK_SECTION_HDR_BYTES + idx.to_u64() * 4u64)
-            let sid: u32 = if (raw_sid & world_mirror.MOD_BLOCK_STATE_BIT) != 0u32 {
-                if world_mirror.resolve_block_state_id(b.world_mirror.block_facts, raw_sid) is .Some(resolved) {
-                    resolved
-                } else {
-                    raw_sid
-                }
-            } else {
-                raw_sid
-            }
-            let lx: i32 = (i & 15u64).to_i32()
-            let lz: i32 = ((i >> 4u64) & 15u64).to_i32()
-            let ly: i32 = (i >> 8u64).to_i32()
-            let _ok: bool = world_mirror.set_block(mut b.world_mirror.chunks, dim, bx + lx, by + ly, bz + lz, sid)
-        }
-        i += 1u64
+    let uniform: bool = plen == 1u64 && req.len() == marrow.WRITE_CHUNK_SECTION_UNIFORM_BYTES
+    let pal_off: u64 = marrow.WRITE_CHUNK_SECTION_HDR_BYTES
+    let idx_off: u64 = pal_off + plen * 4u64
+    rt_mirror_apply_section_bytes(mut b, req, dim, cx, cz, sec_y, uniform, pal_off, idx_off)
+}
+
+priv fn rt_mirror_apply_write_chunk_sections_batch_payload(
+    mut b: HostBridge,
+    payload: [u8],
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    count: u32,
+) {
+    if b.current_event.hook_id != RT_HOOK_ID_CHUNK_GEN || count == 0u32 { return }
+    let off: u64 = marrow.CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES
+    let s: u64 = 0u64
+    let n: u64 = count.to_u64()
+    while s < n {
+        let .Some(rec) = marrow.decode_chunk_section_batch_record(payload, off) else { return }
+        rt_mirror_apply_section_bytes(mut b, payload, dim, cx, cz, rec.sec_y, rec.uniform, rec.palette_off, rec.indices_off)
+        off = rec.next_off
+        s += 1u64
     }
 }
 
@@ -325,7 +378,8 @@ pub fn rtw_write_chunk_sections(
     indices: [u16],
 ) -> bool needs { sys.SysC } {
     if (flags & (~marrow.SEC_FLAGS_MASK)) != 0u32 { return false }
-    if palette.len() > marrow.CHUNK_SECTION_MAX_PALETTE || indices.len() != marrow.CHUNK_SECTION_VOL { return false }
+    let need: u64 = marrow.write_chunk_section_req_bytes(palette.len(), indices.len())
+    if need == 0u64 { return false }
     if b.sim_cmd_mode != SIM_CMD_LIVE {
         rt_sim_sink_note_suppressed(b.sim_sink_handle)
         return false
@@ -334,20 +388,70 @@ pub fn rtw_write_chunk_sections(
         if !b.is_server_hook || !rt_in_chunk_gen_or_decorate(b) || b.host_sync_call_fn == 0u64 {
             return false
         }
-        let need: u64 = marrow.WRITE_CHUNK_SECTION_HDR_BYTES + palette.len() * 4u64 + marrow.WRITE_CHUNK_SECTION_INDICES_BYTES
+        let out: [u8; 1] = [0u8; 1]
+        if need == marrow.WRITE_CHUNK_SECTION_UNIFORM_BYTES {
+            let req: [u8; 28] = [0u8; 28]
+            if !marrow.encode_write_chunk_section_req(mut req, dim, cx, cz, sec_y, flags, palette, indices) {
+                return false
+            }
+            let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_WRITE_CHUNK_SECTION, req, mut out)
+            if rc != 1i32 || out[0u64] != 1u8 { return false }
+            rt_mirror_apply_write_chunk_section_req(mut b, req, dim, cx, cz, sec_y, 1u64)
+            return true
+        }
         let req: Vec<u8> = Vec.filled<u8>(need, 0u8)
         let rm: [u8] = req.view_of_mut()
         if !marrow.encode_write_chunk_section_req(mut rm, dim, cx, cz, sec_y, flags, palette, indices) {
             return false
         }
         let rv: [u8] = req.view_of()
-        let out: [u8; 1] = [0u8; 1]
         let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_WRITE_CHUNK_SECTION, rv, mut out)
         if rc != 1i32 || out[0u64] != 1u8 { return false }
         rt_mirror_apply_write_chunk_section_req(mut b, rv, dim, cx, cz, sec_y, palette.len())
         return true
     }
     marrow.sim_write_chunk_sections_locked(mut b.sim, dim, cx, cz, sec_y, flags, palette, indices)
+}
+
+/// Runtime implementation of `WorldWrite.write_chunk_sections_batch`.
+pub fn rtw_write_chunk_sections_batch(
+    mut b: HostBridge,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    chunk_flags: u32,
+    payload: [u8],
+) -> bool needs { sys.SysC } {
+    if (chunk_flags & (~marrow.SEC_FLAGS_MASK)) != 0u32 { return false }
+    let .Some(count) = marrow.validate_chunk_section_batch_payload(payload) else { return false }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return false
+    }
+    if rt_bridge_uses_live_world(b) {
+        if !b.is_server_hook || !rt_in_chunk_gen_or_decorate(b) || b.host_sync_call_fn == 0u64 {
+            return false
+        }
+        let need: u64 = marrow.WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES + payload.len()
+        let out: [u8; 1] = [0u8; 1]
+        if need <= 4096u64 {
+            let req: [u8; 4096] = [0u8; 4096]
+            let n: u64 = marrow.encode_write_chunk_sections_batch_req(mut req, dim, cx, cz, chunk_flags, payload)
+            if n != need { return false }
+            let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH, req[0u64..n], mut out)
+            if rc != 1i32 || out[0u64] != 1u8 { return false }
+            rt_mirror_apply_write_chunk_sections_batch_payload(mut b, payload, dim, cx, cz, count)
+            return true
+        }
+        let req: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        let n: u64 = marrow.encode_write_chunk_sections_batch_req(mut req.view_of_mut(), dim, cx, cz, chunk_flags, payload)
+        if n != need { return false }
+        let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH, req.view_of(), mut out)
+        if rc != 1i32 || out[0u64] != 1u8 { return false }
+        rt_mirror_apply_write_chunk_sections_batch_payload(mut b, payload, dim, cx, cz, count)
+        return true
+    }
+    marrow.sim_write_chunk_sections_batch_locked(mut b.sim, dim, cx, cz, chunk_flags, payload)
 }
 
 /// Runtime implementation of `WorldWrite.set_spawner_entity` (no `.Admin` required).
@@ -749,7 +853,43 @@ pub fn rt_dispatch_wr_worldgen_raw(
     svc_reply_bytes(out_ptr, out_cap, resp[0u64..(4u64 + gn * 8u64)])
 }
 
-/// Raw-pointer dispatcher for `OP_WW_WRITE_CHUNK_SECTIONS`, `OP_WW_SET_SPAWNER_ENTITY`, `OP_WW_SET_WORLD_SPAWN`, `OP_WW_SET_BIOME`, and `OP_WW_SET_SIGN_TEXT`.
+priv fn rt_dispatch_ww_batch_slice(
+    mut b: HostBridge,
+    rv: [u8],
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    let dim: i32 = wire.get_i32_le(rv, 0u64)
+    let cx: i32 = wire.get_i32_le(rv, 4u64)
+    let cz: i32 = wire.get_i32_le(rv, 8u64)
+    let chunk_flags: u32 = wire.get_u32_le(rv, 12u64)
+    if (chunk_flags & (~marrow.SEC_FLAGS_MASK)) != 0u32 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let payload: [u8] = rv[marrow.WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES..rv.len()]
+    let .Some(count) = marrow.validate_chunk_section_batch_payload(payload) else {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return svc_reply_u8(out_ptr, out_cap, 0u8)
+    }
+    if rt_bridge_uses_live_world(b) {
+        if !rt_in_chunk_gen_or_decorate(b) || b.host_sync_call_fn == 0u64 {
+            return svc_reply_u8(out_ptr, out_cap, 0u8)
+        }
+        let out: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH, rv, mut out)
+        let ok: bool = rc == 1i32 && out[0u64] == 1u8
+        if ok {
+            rt_mirror_apply_write_chunk_sections_batch_payload(mut b, payload, dim, cx, cz, count)
+        }
+        return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+    }
+    let ok: bool = marrow.sim_write_chunk_sections_batch_locked(mut b.sim, dim, cx, cz, chunk_flags, payload)
+    svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+}
+/// Raw-pointer dispatcher for `OP_WW_WRITE_CHUNK_SECTIONS`, `OP_WW_WRITE_CHUNK_SECTIONS_BATCH`, `OP_WW_SET_SPAWNER_ENTITY`, `OP_WW_SET_WORLD_SPAWN`, `OP_WW_SET_BIOME`, and `OP_WW_SET_SIGN_TEXT`.
 pub fn rt_dispatch_ww_worldgen_raw(
     bh: u64,
     op: u32,
@@ -823,7 +963,42 @@ pub fn rt_dispatch_ww_worldgen_raw(
         let il: u64 = in_len.to_u64()
         let min_len: u64 = marrow.WRITE_CHUNK_SECTION_HDR_BYTES + marrow.WRITE_CHUNK_SECTION_INDICES_BYTES
         let max_len: u64 = min_len + marrow.CHUNK_SECTION_MAX_PALETTE * 4u64
-        if il < min_len || il > max_len || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if in_ptr == 0u64 || (il != marrow.WRITE_CHUNK_SECTION_UNIFORM_BYTES && (il < min_len || il > max_len)) {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if il == marrow.WRITE_CHUNK_SECTION_UNIFORM_BYTES {
+            let ureq: [u8; 28] = [0u8; 28]
+            sys.SysC.msys_mem_copy(in_ptr, mut ureq)
+            let flags: u32 = wire.get_u32_le(ureq, 16u64)
+            let plen: u64 = wire.get_u32_le(ureq, 20u64).to_u64()
+            if (flags & (~marrow.SEC_FLAGS_MASK)) != 0u32 || plen != 1u64 {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            if b_sl[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+                rt_sim_sink_note_suppressed(b_sl[0u64].sim_sink_handle)
+                return svc_reply_u8(out_ptr, out_cap, 0u8)
+            }
+            let dim: i32 = wire.get_i32_le(ureq, 0u64)
+            let cx: i32 = wire.get_i32_le(ureq, 4u64)
+            let cz: i32 = wire.get_i32_le(ureq, 8u64)
+            let sec_y: i32 = wire.get_i32_le(ureq, 12u64)
+            if rt_bridge_uses_live_world(b_sl[0u64]) {
+                if !rt_in_chunk_gen_or_decorate(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn == 0u64 {
+                    return svc_reply_u8(out_ptr, out_cap, 0u8)
+                }
+                let out: [u8; 1] = [0u8; 1]
+                let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_WRITE_CHUNK_SECTION, ureq, mut out)
+                let ok: bool = rc == 1i32 && out[0u64] == 1u8
+                if ok {
+                    rt_mirror_apply_write_chunk_section_req(mut b_sl[0u64], ureq, dim, cx, cz, sec_y, 1u64)
+                }
+                return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+            }
+            let pal1: [u32; 1] = [wire.get_u32_le(ureq, marrow.WRITE_CHUNK_SECTION_HDR_BYTES)]
+            let empty_idx: [u16; 0] = []
+            let ok: bool = marrow.sim_write_chunk_sections_locked(mut b_sl[0u64].sim, dim, cx, cz, sec_y, flags, pal1, empty_idx)
+            return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+        }
         let hdr: [u8; 24] = [0u8; 24]
         sys.SysC.msys_mem_copy(in_ptr, mut hdr)
         let flags: u32 = wire.get_u32_le(hdr, 16u64)
@@ -883,6 +1058,22 @@ pub fn rt_dispatch_ww_worldgen_raw(
             wire.get_i32_le(hdr, 8u64), wire.get_i32_le(hdr, 12u64),
             flags, pal.view_of(), idxs.view_of())
         return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+    }
+    if op == marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH {
+        let il: u64 = in_len.to_u64()
+        if in_ptr == 0u64
+            || il < marrow.WRITE_CHUNK_SECTIONS_BATCH_REQ_HDR_BYTES
+            || il > marrow.CHUNK_SECTION_BATCH_MAX_REQ_BYTES {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if il <= 4096u64 {
+            let sreq: [u8; 4096] = [0u8; 4096]
+            sys.SysC.msys_mem_copy(in_ptr, mut sreq[0u64..il])
+            return rt_dispatch_ww_batch_slice(mut b_sl[0u64], sreq[0u64..il], out_ptr, out_cap)
+        }
+        let raw: Vec<u8> = Vec.filled<u8>(il, 0u8)
+        sys.SysC.msys_mem_copy(in_ptr, mut raw.view_of_mut())
+        return rt_dispatch_ww_batch_slice(mut b_sl[0u64], raw.view_of(), out_ptr, out_cap)
     }
     if op == marrow.OP_WW_SET_SPAWNER_ENTITY {
         let il: u64 = in_len.to_u64()

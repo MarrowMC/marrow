@@ -10597,6 +10597,13 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_write_chunk_sections(mut b_sl[0u64], dim, cx, cz, sec_y, flags, palette, indices)
     }
+    fn write_chunk_sections_batch(dim: i32, cx: i32, cz: i32, chunk_flags: u32, payload: [u8]) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_write_chunk_sections_batch(mut b_sl[0u64], dim, cx, cz, chunk_flags, payload)
+    }
     fn set_spawner_entity(dim: i32, x: i32, y: i32, z: i32, entity_type_id: str, seed: u64) -> bool {
         if h == 0u64 { return false }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

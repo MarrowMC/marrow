@@ -13577,12 +13577,21 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         })
     }
     fn write_chunk_sections(dim: i32, cx: i32, cz: i32, sec_y: i32, flags: u32, palette: [u32], indices: [u16]) -> bool {
-        if (flags & (~SEC_FLAGS_MASK)) != 0u32 || palette.len() > CHUNK_SECTION_MAX_PALETTE || indices.len() != CHUNK_SECTION_VOL {
+        if (flags & (~SEC_FLAGS_MASK)) != 0u32 || write_chunk_section_req_bytes(palette.len(), indices.len()) == 0u64 {
             return false
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
             sim_write_chunk_sections_locked(mut st, dim, cx, cz, sec_y, flags, palette, indices)
+        })
+    }
+    fn write_chunk_sections_batch(dim: i32, cx: i32, cz: i32, chunk_flags: u32, payload: [u8]) -> bool {
+        if (chunk_flags & (~SEC_FLAGS_MASK)) != 0u32 || validate_chunk_section_batch_payload(payload) is .None {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_write_chunk_sections_batch_locked(mut st, dim, cx, cz, chunk_flags, payload)
         })
     }
     fn set_spawner_entity(dim: i32, x: i32, y: i32, z: i32, entity_type_id: str, seed: u64) -> bool {

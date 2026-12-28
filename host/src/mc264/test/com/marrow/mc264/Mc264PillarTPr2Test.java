@@ -4302,6 +4302,149 @@ public final class Mc264PillarTPr2Test {
                 && Math.abs(minZ - (float) (5.0 / 16.0 + off.z)) < 1.0e-5f, "i1874-rt: poppy includes getOffset");
         }
     }
+    private static void testIssue2231UniformAndBatchChunkSections() throws Exception {
+        byte[] out = new byte[1];
+        // 1. Single-section uniform 28 B wire rejection with null adapter / malformed lengths.
+        check(Mc264StagedChunkGen.handleSyncCall(
+            null, null, WorldGenCodec.SYNC_OP_WRITE_CHUNK_SECTION, new byte[27], 27, out, 1) < 0,
+            "i2231: 27 B single rejected");
+        check(Mc264StagedChunkGen.handleSyncCall(
+            null, null, WorldGenCodec.SYNC_OP_WRITE_CHUNK_SECTION, new byte[29], 29, out, 1) < 0,
+            "i2231: 29 B single rejected");
+
+        // 2. Batch wire validation: empty, 24-section, 254-section, mixed uniform+paletted, and rejections.
+        byte[] emptyBatch = new byte[WorldGenCodec.WRITE_CHUNK_SECTIONS_BATCH_REQ_HDR_BYTES];
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(emptyBatch, emptyBatch.length) == 0,
+            "i2231: empty batch valid");
+        check(Mc264StagedChunkGen.handleSyncCall(
+            null, null, WorldGenCodec.SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH, emptyBatch, emptyBatch.length, out, 1) == 1
+            && out[0] == 0, "i2231: valid empty batch outside stage returns ok=0");
+        emptyBatch[18] = 1; // reserved != 0
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(emptyBatch, emptyBatch.length) < 0,
+            "i2231: non-zero reserved rejected");
+        emptyBatch[18] = 0;
+        emptyBatch[12] = (byte) WorldGenCodec.SEC_BATCH_FLAG_UNIFORM; // invalid chunk_flags
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(emptyBatch, emptyBatch.length) < 0,
+            "i2231: invalid chunk_flags rejected");
+
+        // 254-section uniform batch (-127..126).
+        int n254 = 254;
+        byte[] b254 = new byte[20 + n254 * 12];
+        b254[12] = (byte) WorldGenCodec.SEC_FLAG_PRIME_HEIGHTMAPS_NOW;
+        b254[16] = (byte) (n254 & 0xFF);
+        b254[17] = (byte) ((n254 >>> 8) & 0xFF);
+        for (int s = 0; s < n254; s++) {
+            int off = 20 + s * 12;
+            int sy = -127 + s;
+            b254[off] = (byte) sy;
+            b254[off + 1] = (byte) (sy >>> 8);
+            b254[off + 2] = (byte) (sy >>> 16);
+            b254[off + 3] = (byte) (sy >>> 24);
+            b254[off + 4] = (byte) WorldGenCodec.SEC_BATCH_FLAG_UNIFORM;
+            b254[off + 6] = 1; // palette_len = 1
+            b254[off + 8] = 1; // state_id = 1
+        }
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(b254, b254.length) == 254,
+            "i2231: 254-section uniform batch valid");
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(b254, b254.length - 1) < 0,
+            "i2231: truncated batch rejected");
+        byte[] b254Trail = java.util.Arrays.copyOf(b254, b254.length + 1);
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(b254Trail, b254Trail.length) < 0,
+            "i2231: trailing byte rejected");
+        // Duplicate sec_y rejected.
+        byte[] bDup = b254.clone();
+        System.arraycopy(bDup, 20, bDup, 32, 4);
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(bDup, bDup.length) < 0,
+            "i2231: duplicate sec_y rejected");
+        // UNIFORM with palette_len = 2 rejected.
+        byte[] bBadPal = b254.clone();
+        bBadPal[26] = 2;
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(bBadPal, bBadPal.length) < 0,
+            "i2231: uniform palette_len != 1 rejected");
+        // 257 sections rejected.
+        byte[] b257 = new byte[20];
+        b257[16] = 1;
+        b257[17] = 1;
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(b257, b257.length) < 0,
+            "i2231: 257 sections rejected");
+
+        // Mixed uniform + paletted (with CHUNK_SECTION_UNCHANGED and out-of-range index rejection).
+        byte[] mixed = new byte[20 + 12 + 8 + 8 + 8192];
+        mixed[16] = 2;
+        mixed[20] = -4; mixed[21] = -1; mixed[22] = -1; mixed[23] = -1;
+        mixed[24] = (byte) WorldGenCodec.SEC_BATCH_FLAG_UNIFORM;
+        mixed[26] = 1;
+        mixed[32] = 0; // sec_y = 0
+        mixed[38] = 2; // palette_len = 2
+        int idxOff = 48;
+        java.util.Arrays.fill(mixed, idxOff, idxOff + 8192, (byte) 0xFF); // CHUNK_SECTION_UNCHANGED
+        mixed[idxOff] = 1; mixed[idxOff + 1] = 0;
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(mixed, mixed.length) == 2,
+            "i2231: mixed batch valid");
+        mixed[idxOff + 2] = 2; mixed[idxOff + 3] = 0; // out of range
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(mixed, mixed.length) < 0,
+            "i2231: out-of-range palette index rejected");
+        check(Mc264StagedChunkGen.handleSyncCall(
+            null, null, WorldGenCodec.SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH, mixed, mixed.length, out, 1) < 0,
+            "i2231: handleSyncCall rejects malformed batch");
+
+        // 3. Bytecode invariants on syncWriteChunkSectionsBatch and applyUniformSection.
+        ClassModel scg = readClassModel("com/marrow/mc264/Mc264StagedChunkGen.class");
+        boolean foundBatch = false;
+        boolean foundUniform = false;
+        int batchPrimeCalls = 0;
+        int batchMarkUnsaved = -1;
+        int batchMarkDirty = -1;
+        boolean batchImposter = false;
+        boolean uniformUsesRecreate = false;
+        boolean uniformConstructsSection = false;
+        for (MethodModel mm : scg.methods()) {
+            String mn = mm.methodName().stringValue();
+            if (mm.code().isEmpty()) continue;
+            if (mn.equals("syncWriteChunkSectionsBatch")) {
+                foundBatch = true;
+                int idx = 0;
+                for (CodeElement ce : mm.code().get()) {
+                    if (ce instanceof InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String name = inv.name().stringValue();
+                        check(!owner.startsWith("java/lang/reflect/"), "i2231: no reflection in batch");
+                        check(!name.equals("getChunk") && !name.equals("getChunkAt"), "i2231: no sync chunk load in batch");
+                        check(!name.equals("onLevelChunkBlockChanged") && !name.equals("recordBlockChange"),
+                            "i2231: batch does not emit block_change_ring");
+                        if (name.equals("primeHeightmapsFor")) batchPrimeCalls++;
+                        if (name.equals("markUnsaved") && batchMarkUnsaved < 0) batchMarkUnsaved = idx;
+                        if (owner.equals("com/marrow/mc264/Mc264Adapter") && name.equals("markServerSectionDirty")
+                            && batchMarkDirty < 0) batchMarkDirty = idx;
+                        if (owner.equals("net/minecraft/world/level/chunk/ImposterProtoChunk") && name.equals("getWrapped")) {
+                            batchImposter = true;
+                        }
+                        idx++;
+                    }
+                }
+            } else if (mn.equals("applyUniformSection")) {
+                foundUniform = true;
+                for (CodeElement ce : mm.code().get()) {
+                    if (ce instanceof InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String name = inv.name().stringValue();
+                        check(!owner.startsWith("java/lang/reflect/"), "i2231: no reflection in applyUniformSection");
+                        if (owner.equals("net/minecraft/world/level/chunk/PalettedContainer") && name.equals("recreate")) {
+                            uniformUsesRecreate = true;
+                        }
+                        if (owner.equals("net/minecraft/world/level/chunk/LevelChunkSection") && name.equals("<init>")) {
+                            uniformConstructsSection = true;
+                        }
+                    }
+                }
+            }
+        }
+        check(foundBatch && batchPrimeCalls == 1, "i2231: batch primes heightmaps once");
+        check(batchMarkUnsaved >= 0 && batchMarkDirty > batchMarkUnsaved && batchImposter,
+            "i2231: batch marks dirty after markUnsaved and unwraps ImposterProtoChunk");
+        check(foundUniform && uniformUsesRecreate && uniformConstructsSection,
+            "i2231: applyUniformSection uses O(1) PalettedContainer.recreate + LevelChunkSection.<init>");
+    }
     private static void testIssue2159GenCellReservations() throws Exception {
         Mc264GenCellReservations.reset();
         try {
@@ -4460,6 +4603,7 @@ public final class Mc264PillarTPr2Test {
         testIssue1695ConstantsAndSlices();
         testIssue1874BlockOutlineBoxesCodec();
         testIssue2159GenCellReservations();
+        testIssue2231UniformAndBatchChunkSections();
         boolean rt = hasRuntimeCp();
         if (rt) {
             testRuntimeBehavior();

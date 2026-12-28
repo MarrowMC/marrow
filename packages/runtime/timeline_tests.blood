@@ -2344,8 +2344,18 @@ priv fn mrt_tlt_sync_spy(op: i32, in_addr: u64, in_len: i32, out_addr: u64, out_
             sys.SysC.msys_mem_write(out_addr, r)
             return 9i32
         }
+        if op_u == SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH && out_cap >= 1i32 {
+            let r: [u8; 1] = [if in_addr != 0u64 && in_len >= 20i32 { 1u8 } else { 0u8 }]
+            sys.SysC.msys_mem_write(out_addr, r)
+            return 1i32
+        }
         if op_u == SYNC_OP_WRITE_CHUNK_SECTION && out_cap >= 1i32 {
             let r: [u8; 1] = [0u8; 1]
+            if in_addr != 0u64 && in_len == 28i32 {
+                r[0u64] = 1u8
+                sys.SysC.msys_mem_write(out_addr, r)
+                return 1i32
+            }
             if in_addr != 0u64 && in_len >= 8216i32 {
                 let hdr: [u8; 24] = [0u8; 24]
                 sys.SysC.msys_mem_copy(in_addr, mut hdr)
@@ -2802,7 +2812,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_COMMAND_ARG_ENTITIES,
             SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 281] = [
+        let mut_ops: [u32; 282] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2997,6 +3007,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_CLIPBOARD_SET_SCREENSHOT,
             SYNC_OP_EXPLODE,
             SYNC_OP_WRITE_CHUNK_SECTION,
+            SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH,
             SYNC_OP_SET_WORLD_SPAWN,
             SYNC_OP_STAGED_SET_LOOT_TABLE,
             SYNC_OP_SET_SPAWNER_ENTITY,

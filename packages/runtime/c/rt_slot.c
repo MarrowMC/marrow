@@ -1159,6 +1159,7 @@ static mrt_svc_dispatch_fn mrt_resolve_svc_dispatch(void) {
 #define MRT_OP_WW_WRITE_CHUNK_SECTIONS 0x089Au
 #define MRT_OP_WW_WRITE_CHUNK_BIOMES 0x08EEu
 #define MRT_OP_WW_RESERVE_GENERATION_CELLS 0x010804u
+#define MRT_OP_WW_WRITE_CHUNK_SECTIONS_BATCH 0x010805u
 
 typedef struct MrtTwSub {
     uint32_t mod_slot;
@@ -1284,7 +1285,8 @@ static int32_t mrt_tw_svc_allowed(uint32_t svc_id, uint32_t mod_slot, uint32_t o
     if (svc_id == MRT_SVC_WORLD_WRITE) {
         return (op == MRT_OP_WW_WRITE_CHUNK_SECTIONS
             || op == MRT_OP_WW_WRITE_CHUNK_BIOMES
-            || op == MRT_OP_WW_RESERVE_GENERATION_CELLS) ? 1 : 0;
+            || op == MRT_OP_WW_RESERVE_GENERATION_CELLS
+            || op == MRT_OP_WW_WRITE_CHUNK_SECTIONS_BATCH) ? 1 : 0;
     }
     return 0;
 }

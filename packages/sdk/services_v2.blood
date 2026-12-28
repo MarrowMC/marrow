@@ -10214,13 +10214,24 @@ pub shareable service WorldWrite {
     fn explosion_remove(kind: u8, indices: [u32]) -> bool
     /// Batch-writes one `16x16x16` `LevelChunkSection` at `(dim, cx, sec_y, cz)` during `HOOK_CHUNK_NOISE`,
     /// `HOOK_CHUNK_SURFACE`, `HOOK_CHUNK_CARVE`, `HOOK_CHUNK_DECORATE`, or `HOOK_CHUNK_GEN` (center
-    /// `ProtoChunk` only during `NOISE`/`SURFACE`/`CARVE`) without emitting `block_change_ring` records. `indices` must contain exactly
+    /// `ProtoChunk` only during `NOISE`/`SURFACE`/`CARVE`) without emitting `block_change_ring` records. `indices` must contain either
     /// `4096` entries in `y * 256 + z * 16 + x` order (`CHUNK_SECTION_UNCHANGED = 0xFFFF` leaves the cell
-    /// untouched); `palette` holds up to `4096` block-state IDs. Updates `BlockEntity` entries only for changed
-    /// `EntityBlock` states, primes heightmaps once per modified chunk at stage end (or immediately with
-    /// `SEC_FLAG_PRIME_HEIGHTMAPS_NOW`), and syncs `PoiManager.checkConsistencyWithBlocks` on the server thread
-    /// when `SEC_FLAG_SYNC_POI` is set. Server-only.
+    /// untouched), or `0` entries when `palette.len() == 1` for the compact `28`-byte uniform-section fast path
+    /// (filling all `4096` cells with `palette[0]` without sending or validating `8192` index bytes); `palette` holds
+    /// up to `4096` block-state IDs. Updates `BlockEntity` entries only for changed `EntityBlock` states, primes
+    /// heightmaps once per modified chunk at stage end (or immediately with `SEC_FLAG_PRIME_HEIGHTMAPS_NOW`), and
+    /// syncs `PoiManager.checkConsistencyWithBlocks` on the server thread when `SEC_FLAG_SYNC_POI` is set. Server-only.
     fn write_chunk_sections(dim: i32, cx: i32, cz: i32, sec_y: i32, flags: u32, palette: [u32], indices: [u16]) -> bool
+    /// Atomically writes up to `CHUNK_SECTION_BATCH_MAX_SECTIONS` (`256`) uniform and/or paletted `16x16x16`
+    /// sections of a single chunk `(dim, cx, cz)` in one host FFM crossing during `HOOK_CHUNK_NOISE`,
+    /// `HOOK_CHUNK_SURFACE`, `HOOK_CHUNK_CARVE`, `HOOK_CHUNK_DECORATE`, or `HOOK_CHUNK_GEN` (center
+    /// `ProtoChunk` only during `NOISE`/`SURFACE`/`CARVE`). Build `payload` with `ChunkSectionBatch`
+    /// (`section_count: u16, reserved: u16 = 0` followed by contiguous `sec_y: i32, sec_flags: u16, palette_len: u16`
+    /// records, up to `CHUNK_SECTION_BATCH_MAX_PAYLOAD_BYTES = 1_048_560` B; duplicate `sec_y` and trailing bytes
+    /// are rejected). Validates the entire batch and resolves every palette block-state ID before mutating any
+    /// section, returning `false` with zero partial writes on failure. Primes heightmaps at most once at the end
+    /// when `SEC_FLAG_PRIME_HEIGHTMAPS_NOW` is set on `chunk_flags` or any record. Server-only.
+    fn write_chunk_sections_batch(dim: i32, cx: i32, cz: i32, chunk_flags: u32, payload: [u8]) -> bool
     /// Batch-writes `4x4x4 = 64` quart biomes into one `LevelChunkSection` at `(dim, cx, sec_y, cz)`
     /// during `HOOK_CHUNK_NOISE`, `HOOK_CHUNK_SURFACE`, `HOOK_CHUNK_CARVE`, `HOOK_CHUNK_DECORATE`, or
     /// `HOOK_CHUNK_GEN` (center `ProtoChunk` only during `NOISE`/`SURFACE`/`CARVE`). `palette` holds

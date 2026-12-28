@@ -255,6 +255,7 @@ public final class Mc264StagedChunkGen {
     ) {
         return switch (op) {
             case WorldGenCodec.SYNC_OP_WRITE_CHUNK_SECTION -> syncWriteChunkSection(ad, in, inLen, out, outCap);
+            case WorldGenCodec.SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH -> syncWriteChunkSectionsBatch(ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_SAMPLE_GEN_COLUMNS -> syncSampleGenColumns(ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_CHUNK_STRUCTURE_REFS -> syncChunkStructureRefs(ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_SET_WORLD_SPAWN -> Mc264WorldSpawn.syncSetWorldSpawn(srv, ad, in, inLen, out, outCap);
@@ -379,7 +380,8 @@ public final class Mc264StagedChunkGen {
         if (out == null || outCap < 1) return -1;
         out[0] = 0;
         int minLen = WorldGenCodec.WRITE_CHUNK_SECTION_HDR_BYTES + WorldGenCodec.WRITE_CHUNK_SECTION_INDICES_BYTES;
-        if (ad == null || in == null || inLen < minLen) return -1;
+        boolean uniform = inLen == WorldGenCodec.WRITE_CHUNK_SECTION_UNIFORM_BYTES;
+        if (ad == null || in == null || in.length < inLen || (!uniform && inLen < minLen)) return -1;
         int dim = PlayerOpsCodec.le32(in, 0);
         int cx = PlayerOpsCodec.le32(in, 4);
         int cz = PlayerOpsCodec.le32(in, 8);
@@ -388,7 +390,7 @@ public final class Mc264StagedChunkGen {
         int palLen = PlayerOpsCodec.le32(in, 20);
         if ((flags & ~WorldGenCodec.SEC_FLAGS_MASK) != 0
             || palLen < 0 || palLen > WorldGenCodec.CHUNK_SECTION_MAX_PALETTE
-            || minLen + palLen * 4 != inLen) {
+            || (uniform ? palLen != 1 : minLen + palLen * 4 != inLen)) {
             return -1;
         }
         ServerLevel lvl = resolveLevel(ad, dim);
@@ -401,51 +403,33 @@ public final class Mc264StagedChunkGen {
         LevelChunkSection section = sections[secIdx];
         if (section == null) return 1;
 
-        // Resolve the entire palette upfront so invalid state IDs fail closed without partial writes.
-        BlockState[] palette = new BlockState[palLen];
-        for (int p = 0; p < palLen; p++) {
-            int sid = PlayerOpsCodec.le32(in, WorldGenCodec.WRITE_CHUNK_SECTION_HDR_BYTES + p * 4);
-            BlockState bs = ad.resolveBlockState(sid, "write_chunk_sections");
-            if (bs == null) return 1;
-            palette[p] = bs;
-        }
-        int idxBase = WorldGenCodec.WRITE_CHUNK_SECTION_HDR_BYTES + palLen * 4;
-        for (int i = 0; i < WorldGenCodec.CHUNK_SECTION_VOL; i++) {
-            int at = idxBase + (i << 1);
-            int idx = (in[at] & 0xFF) | ((in[at + 1] & 0xFF) << 8);
-            if (idx != WorldGenCodec.CHUNK_SECTION_UNCHANGED && idx >= palLen) {
-                return -1;
-            }
-        }
-
-        int baseX = cx << 4;
-        int baseY = secY << 4;
-        int baseZ = cz << 4;
         ActiveStage st = ACTIVE_STAGE.get();
         boolean notifyClients = st == null && chunk instanceof LevelChunk && ad.activeChunkGenNotifyClients();
-        boolean changedAny = false;
-        BlockPos.MutableBlockPos mpos = null;
-
-        for (int i = 0; i < WorldGenCodec.CHUNK_SECTION_VOL; i++) {
-            int at = idxBase + (i << 1);
-            int idx = (in[at] & 0xFF) | ((in[at + 1] & 0xFF) << 8);
-            if (idx == WorldGenCodec.CHUNK_SECTION_UNCHANGED) continue;
-            BlockState next = palette[idx];
-            int lx = i & 15;
-            int lz = (i >>> 4) & 15;
-            int ly = i >>> 8;
-            BlockState prev = section.setBlockState(lx, ly, lz, next, false);
-            if (prev == next) continue;
-            changedAny = true;
-            if (prev.hasBlockEntity() || next.hasBlockEntity()) {
-                BlockPos pos = new BlockPos(baseX + lx, baseY + ly, baseZ + lz);
-                updateBlockEntity(chunk, pos, prev, next);
+        boolean changedAny;
+        if (uniform) {
+            int sid = PlayerOpsCodec.le32(in, WorldGenCodec.WRITE_CHUNK_SECTION_HDR_BYTES);
+            BlockState next = ad.resolveBlockState(sid, "write_chunk_sections");
+            if (next == null) return 1;
+            changedAny = applyUniformSection(lvl, chunk, sections, secIdx, cx, secY, cz, next, notifyClients);
+            section = sections[secIdx];
+        } else {
+            // Resolve the entire palette upfront so invalid state IDs fail closed without partial writes.
+            BlockState[] palette = new BlockState[palLen];
+            for (int p = 0; p < palLen; p++) {
+                int sid = PlayerOpsCodec.le32(in, WorldGenCodec.WRITE_CHUNK_SECTION_HDR_BYTES + p * 4);
+                BlockState bs = ad.resolveBlockState(sid, "write_chunk_sections");
+                if (bs == null) return 1;
+                palette[p] = bs;
             }
-            if (notifyClients) {
-                if (mpos == null) mpos = new BlockPos.MutableBlockPos();
-                mpos.set(baseX + lx, baseY + ly, baseZ + lz);
-                lvl.getChunkSource().blockChanged(mpos);
+            int idxBase = WorldGenCodec.WRITE_CHUNK_SECTION_HDR_BYTES + palLen * 4;
+            for (int i = 0; i < WorldGenCodec.CHUNK_SECTION_VOL; i++) {
+                int at = idxBase + (i << 1);
+                int idx = (in[at] & 0xFF) | ((in[at + 1] & 0xFF) << 8);
+                if (idx != WorldGenCodec.CHUNK_SECTION_UNCHANGED && idx >= palLen) {
+                    return -1;
+                }
             }
+            changedAny = applyPalettedSection(lvl, chunk, section, cx, secY, cz, palette, in, idxBase, notifyClients);
         }
 
         if (changedAny) {
@@ -472,16 +456,296 @@ public final class Mc264StagedChunkGen {
         }
 
         if ((flags & WorldGenCodec.SEC_FLAG_SYNC_POI) != 0) {
-            MinecraftServer srv = lvl.getServer();
-            if (st == null && chunk instanceof LevelChunk && srv != null && srv.isSameThread()) {
-                lvl.getPoiManager().checkConsistencyWithBlocks(SectionPos.of(cx, secY, cz), section);
+            syncSectionPoi(ad, lvl, chunk, st, cx, secY, cz, section);
+        }
+
+        out[0] = 1;
+        return 1;
+    }
+
+    private static int syncWriteChunkSectionsBatch(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (out == null || outCap < 1) return -1;
+        out[0] = 0;
+        if (in == null || inLen < WorldGenCodec.WRITE_CHUNK_SECTIONS_BATCH_REQ_HDR_BYTES
+            || inLen > WorldGenCodec.CHUNK_SECTION_BATCH_MAX_REQ_BYTES || in.length < inLen) {
+            return -1;
+        }
+        int dim = PlayerOpsCodec.le32(in, 0);
+        int cx = PlayerOpsCodec.le32(in, 4);
+        int cz = PlayerOpsCodec.le32(in, 8);
+        int chunkFlags = PlayerOpsCodec.le32(in, 12);
+        int count = (in[16] & 0xFF) | ((in[17] & 0xFF) << 8);
+        int reserved = (in[18] & 0xFF) | ((in[19] & 0xFF) << 8);
+        if ((chunkFlags & ~WorldGenCodec.SEC_FLAGS_MASK) != 0
+            || reserved != 0
+            || count > WorldGenCodec.CHUNK_SECTION_BATCH_MAX_SECTIONS) {
+            return -1;
+        }
+        if (ad == null) {
+            return WorldGenCodec.validateChunkSectionsBatchRequest(in, inLen) < 0 ? -1 : 1;
+        }
+        ServerLevel lvl = resolveLevel(ad, dim);
+        if (lvl == null) {
+            return WorldGenCodec.validateChunkSectionsBatchRequest(in, inLen) < 0 ? -1 : 1;
+        }
+        ChunkAccess chunk = resolveWritableChunk(ad, lvl, cx, cz);
+        if (chunk == null) {
+            return WorldGenCodec.validateChunkSectionsBatchRequest(in, inLen) < 0 ? -1 : 1;
+        }
+        if (count == 0) {
+            if (inLen != WorldGenCodec.WRITE_CHUNK_SECTIONS_BATCH_REQ_HDR_BYTES) return -1;
+            out[0] = 1;
+            return 1;
+        }
+
+        // Pass 1: validate the entire batch (bounds, flags, unique sec_y, indices, and every
+        // BlockState resolution) before mutating any section so failures leave zero partial writes.
+        LevelChunkSection[] sections = chunk.getSections();
+        boolean[] seenIdx = new boolean[sections.length];
+        int[] secYs = new int[count];
+        int[] secIdxs = new int[count];
+        int[] secFlagsArr = new int[count];
+        int[] idxOffs = new int[count];
+        BlockState[] uniformStates = new BlockState[count];
+        BlockState[][] palettes = new BlockState[count][];
+        boolean domainReject = false;
+        boolean primeNow = (chunkFlags & WorldGenCodec.SEC_FLAG_PRIME_HEIGHTMAPS_NOW) != 0;
+        int off = WorldGenCodec.WRITE_CHUNK_SECTIONS_BATCH_REQ_HDR_BYTES;
+        for (int s = 0; s < count; s++) {
+            if (inLen - off < WorldGenCodec.CHUNK_SECTION_BATCH_REC_HDR_BYTES) return -1;
+            int secY = PlayerOpsCodec.le32(in, off);
+            int rawFlags = (in[off + 4] & 0xFF) | ((in[off + 5] & 0xFF) << 8);
+            int palLen = (in[off + 6] & 0xFF) | ((in[off + 7] & 0xFF) << 8);
+            if ((rawFlags & ~WorldGenCodec.SEC_BATCH_REC_FLAGS_MASK) != 0
+                || palLen > WorldGenCodec.CHUNK_SECTION_MAX_PALETTE) {
+                return -1;
+            }
+            boolean uniform = (rawFlags & WorldGenCodec.SEC_BATCH_FLAG_UNIFORM) != 0;
+            if (uniform && palLen != 1) return -1;
+            int palOff = off + WorldGenCodec.CHUNK_SECTION_BATCH_REC_HDR_BYTES;
+            int palBytes = palLen * 4;
+            int idxBytes = uniform ? 0 : WorldGenCodec.WRITE_CHUNK_SECTION_INDICES_BYTES;
+            if (inLen - palOff < palBytes + idxBytes) return -1;
+            int idxOff = palOff + palBytes;
+            if (!uniform) {
+                for (int i = 0; i < WorldGenCodec.CHUNK_SECTION_VOL; i++) {
+                    int at = idxOff + (i << 1);
+                    int idx = (in[at] & 0xFF) | ((in[at + 1] & 0xFF) << 8);
+                    if (idx != WorldGenCodec.CHUNK_SECTION_UNCHANGED && idx >= palLen) {
+                        return -1;
+                    }
+                }
+            }
+            int secIdx = chunk.getSectionIndexFromSectionY(secY);
+            if (secIdx < 0 || secIdx >= sections.length || sections[secIdx] == null) {
+                domainReject = true;
+            } else if (seenIdx[secIdx]) {
+                return -1;
             } else {
-                enqueuePendingPoi(ad, Mc264Adapter.dimensionId(lvl), cx, cz, secY);
+                seenIdx[secIdx] = true;
+            }
+            if (!domainReject) {
+                if (uniform) {
+                    int sid = PlayerOpsCodec.le32(in, palOff);
+                    BlockState bs = ad.resolveBlockState(sid, "write_chunk_sections_batch");
+                    if (bs == null) {
+                        domainReject = true;
+                    } else {
+                        uniformStates[s] = bs;
+                    }
+                } else {
+                    BlockState[] pal = new BlockState[palLen];
+                    for (int p = 0; p < palLen; p++) {
+                        int sid = PlayerOpsCodec.le32(in, palOff + p * 4);
+                        BlockState bs = ad.resolveBlockState(sid, "write_chunk_sections_batch");
+                        if (bs == null) {
+                            domainReject = true;
+                            break;
+                        }
+                        pal[p] = bs;
+                    }
+                    palettes[s] = pal;
+                }
+            }
+            int sf = rawFlags & WorldGenCodec.SEC_FLAGS_MASK;
+            if ((sf & WorldGenCodec.SEC_FLAG_PRIME_HEIGHTMAPS_NOW) != 0) {
+                primeNow = true;
+            }
+            secYs[s] = secY;
+            secIdxs[s] = secIdx;
+            secFlagsArr[s] = sf;
+            idxOffs[s] = uniform ? -1 : idxOff;
+            off = idxOff + idxBytes;
+        }
+        if (off != inLen) return -1;
+        if (domainReject) return 1;
+
+        // Pass 2: apply all validated sections and prime heightmaps at most once at the end.
+        ActiveStage st = ACTIVE_STAGE.get();
+        boolean notifyClients = st == null && chunk instanceof LevelChunk && ad.activeChunkGenNotifyClients();
+        LevelChunk dirtyChunk = chunk instanceof LevelChunk lc
+            ? lc
+            : (chunk instanceof ImposterProtoChunk imp ? imp.getWrapped() : null);
+        if (dirtyChunk != null && dirtyChunk.isEmpty()) dirtyChunk = null;
+        boolean changedAny = false;
+        boolean[] secChanged = dirtyChunk != null ? new boolean[count] : null;
+        for (int s = 0; s < count; s++) {
+            int secIdx = secIdxs[s];
+            int secY = secYs[s];
+            boolean changed;
+            if (idxOffs[s] < 0) {
+                changed = applyUniformSection(lvl, chunk, sections, secIdx, cx, secY, cz, uniformStates[s], notifyClients);
+            } else {
+                changed = applyPalettedSection(lvl, chunk, sections[secIdx], cx, secY, cz, palettes[s], in, idxOffs[s], notifyClients);
+            }
+            if (changed) {
+                changedAny = true;
+                if (secChanged != null) secChanged[s] = true;
+            }
+        }
+
+        if (changedAny) {
+            chunk.markUnsaved();
+            if (dirtyChunk != null) {
+                Level dirtyLevel = dirtyChunk.getLevel();
+                for (int s = 0; s < count; s++) {
+                    if (secChanged[s]) {
+                        Mc264Adapter.markServerSectionDirty(dirtyLevel, cx, secYs[s], cz);
+                    }
+                }
+            }
+            int stage = st != null ? st.stage : WorldGenCodec.CHUNK_STAGE_FULL;
+            if (primeNow) {
+                primeHeightmapsFor(chunk, stage);
+                if (st != null) st.modified.remove(chunk);
+            } else if (st != null) {
+                st.modified.add(chunk);
+            } else {
+                FULL_CHUNK_MODIFIED.set(Boolean.TRUE);
+            }
+        }
+
+        for (int s = 0; s < count; s++) {
+            if (((chunkFlags | secFlagsArr[s]) & WorldGenCodec.SEC_FLAG_SYNC_POI) != 0) {
+                syncSectionPoi(ad, lvl, chunk, st, cx, secYs[s], cz, sections[secIdxs[s]]);
             }
         }
 
         out[0] = 1;
         return 1;
+    }
+
+    /**
+     * Fills all 4,096 cells of {@code sections[secIdx]} with {@code next}. On a plain
+     * {@link ProtoChunk} without client notifications or block entities (old or new), replaces the
+     * section in {@code O(1)} with a zero-bit {@code SingleValuePalette} via
+     * {@link PalettedContainer#recreate(Object, int)} and preserves its biome container (the
+     * {@link LevelChunkSection} constructor invokes {@code recalcBlockCounts()} in {@code O(1)}).
+     */
+    static boolean applyUniformSection(
+        ServerLevel lvl,
+        ChunkAccess chunk,
+        LevelChunkSection[] sections,
+        int secIdx,
+        int cx,
+        int secY,
+        int cz,
+        BlockState next,
+        boolean notifyClients
+    ) {
+        LevelChunkSection section = sections[secIdx];
+        if (!section.maybeHas(s -> s != next)) {
+            return false;
+        }
+        if (!notifyClients
+            && chunk instanceof ProtoChunk
+            && !(chunk instanceof ImposterProtoChunk)
+            && !next.hasBlockEntity()
+            && !section.maybeHas(BlockState::hasBlockEntity)) {
+            PalettedContainer<BlockState> single = section.getStates().recreate(next, 0);
+            sections[secIdx] = new LevelChunkSection(single, section.getBiomes());
+            return true;
+        }
+        int baseX = cx << 4;
+        int baseY = secY << 4;
+        int baseZ = cz << 4;
+        boolean changedAny = false;
+        BlockPos.MutableBlockPos mpos = null;
+        for (int i = 0; i < WorldGenCodec.CHUNK_SECTION_VOL; i++) {
+            int lx = i & 15;
+            int lz = (i >>> 4) & 15;
+            int ly = i >>> 8;
+            BlockState prev = section.setBlockState(lx, ly, lz, next, false);
+            if (prev == next) continue;
+            changedAny = true;
+            if (prev.hasBlockEntity() || next.hasBlockEntity()) {
+                updateBlockEntity(chunk, new BlockPos(baseX + lx, baseY + ly, baseZ + lz), prev, next);
+            }
+            if (notifyClients) {
+                if (mpos == null) mpos = new BlockPos.MutableBlockPos();
+                mpos.set(baseX + lx, baseY + ly, baseZ + lz);
+                lvl.getChunkSource().blockChanged(mpos);
+            }
+        }
+        return changedAny;
+    }
+
+    private static boolean applyPalettedSection(
+        ServerLevel lvl,
+        ChunkAccess chunk,
+        LevelChunkSection section,
+        int cx,
+        int secY,
+        int cz,
+        BlockState[] palette,
+        byte[] in,
+        int idxBase,
+        boolean notifyClients
+    ) {
+        int baseX = cx << 4;
+        int baseY = secY << 4;
+        int baseZ = cz << 4;
+        boolean changedAny = false;
+        BlockPos.MutableBlockPos mpos = null;
+        for (int i = 0; i < WorldGenCodec.CHUNK_SECTION_VOL; i++) {
+            int at = idxBase + (i << 1);
+            int idx = (in[at] & 0xFF) | ((in[at + 1] & 0xFF) << 8);
+            if (idx == WorldGenCodec.CHUNK_SECTION_UNCHANGED) continue;
+            BlockState next = palette[idx];
+            int lx = i & 15;
+            int lz = (i >>> 4) & 15;
+            int ly = i >>> 8;
+            BlockState prev = section.setBlockState(lx, ly, lz, next, false);
+            if (prev == next) continue;
+            changedAny = true;
+            if (prev.hasBlockEntity() || next.hasBlockEntity()) {
+                updateBlockEntity(chunk, new BlockPos(baseX + lx, baseY + ly, baseZ + lz), prev, next);
+            }
+            if (notifyClients) {
+                if (mpos == null) mpos = new BlockPos.MutableBlockPos();
+                mpos.set(baseX + lx, baseY + ly, baseZ + lz);
+                lvl.getChunkSource().blockChanged(mpos);
+            }
+        }
+        return changedAny;
+    }
+
+    private static void syncSectionPoi(
+        Mc264Adapter ad,
+        ServerLevel lvl,
+        ChunkAccess chunk,
+        ActiveStage st,
+        int cx,
+        int secY,
+        int cz,
+        LevelChunkSection section
+    ) {
+        MinecraftServer srv = lvl.getServer();
+        if (st == null && chunk instanceof LevelChunk && srv != null && srv.isSameThread()) {
+            lvl.getPoiManager().checkConsistencyWithBlocks(SectionPos.of(cx, secY, cz), section);
+        } else {
+            enqueuePendingPoi(ad, Mc264Adapter.dimensionId(lvl), cx, cz, secY);
+        }
     }
 
     @SuppressWarnings("deprecation") // BlockEntity.setBlockState is Mojang's internal hook for chunk-section writers.
