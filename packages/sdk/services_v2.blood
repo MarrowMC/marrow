@@ -2461,10 +2461,13 @@ pub shareable service Ui {
     /// over `TitleScreen`/`PauseScreen`/`OptionsScreen`, pausing singleplayer, and drawing the
     /// vanilla menu panorama/blur background). With `SCREEN_FLAG_ALLOW_OVER_MENU`, a locally
     /// installed mod may also open over a plain `ChatScreen`, `AbstractSignEditScreen`,
-    /// `BookEditScreen`, or `AnvilScreen` strictly inside `.Input` or `.ScreenMouse`
+    /// `BookEditScreen`, or any `AbstractContainerScreen` (such as the inventory, creative
+    /// inventory, a chest, or an anvil) strictly inside `.Input` or `.ScreenMouse`
     /// (`SCREEN_MOUSE_PRESS_PRE`) for a left-click press (`button == 0`) after calling
-    /// `Core.cancel_event()`; closing the mod screen restores the suspended editor without firing
-    /// `removed()` or resetting its text/caret. Works both when `mc.level == null` and in-world.
+    /// `Core.cancel_event()`; closing the mod screen restores the suspended screen without firing
+    /// `removed()`, sending a container-close packet, or resetting its text, caret, or carried
+    /// cursor stack. If the server closed or replaced the container meanwhile, it is not restored.
+    /// Works both when `mc.level == null` and in-world.
     fn open_local_screen_ex(screen_id: u16, flags: u32) -> bool
     /// Returns the active `ScreenLifecycleEvent` while inside `HOOK_SCREEN_LIFECYCLE`, or `.None`.
     fn screen_event() -> Option<ScreenLifecycleEvent>

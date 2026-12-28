@@ -60,7 +60,6 @@ import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.advancements.AdvancementsScreen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.AbstractSignEditScreen;
-import net.minecraft.client.gui.screens.inventory.AnvilScreen;
 import net.minecraft.client.gui.screens.inventory.BookEditScreen;
 import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
 import net.minecraft.client.gui.screens.options.LanguageSelectScreen;
@@ -126,11 +125,19 @@ public final class Mc264ScreenHooks {
 
     /** Returns {@code true} when {@code screen} is an eligible parent for {@code SCREEN_FLAG_ALLOW_OVER_MENU}. */
     static boolean isAllowOverMenuScreen(Object screen) {
-        return screen instanceof TitleScreen
-            || screen instanceof PauseScreen
-            || screen instanceof OptionsScreen
-            || screen instanceof ControlsScreen
-            || screen instanceof CreateWorldScreen;
+        return screen != null && isAllowOverMenuScreenClass(screen.getClass());
+    }
+
+    /** Class-level predicate backing {@link #isAllowOverMenuScreen(Object)}. */
+    static boolean isAllowOverMenuScreenClass(Class<?> cls) {
+        if (cls == null) {
+            return false;
+        }
+        return TitleScreen.class.isAssignableFrom(cls)
+            || PauseScreen.class.isAssignableFrom(cls)
+            || OptionsScreen.class.isAssignableFrom(cls)
+            || ControlsScreen.class.isAssignableFrom(cls)
+            || CreateWorldScreen.class.isAssignableFrom(cls);
     }
 
     /** Screen whose {@code removed()} call is skipped once while {@link MarrowScreen} suspends it. */
@@ -139,10 +146,11 @@ public final class Mc264ScreenHooks {
     private static Screen resumingEditorScreen;
 
     /**
-     * Returns {@code true} when {@code screen} is a vanilla text-editor screen that a locally
-     * installed mod may suspend with {@code SCREEN_FLAG_ALLOW_OVER_MENU} strictly from a cancelled
-     * left-click press (plain {@link ChatScreen}, {@link AbstractSignEditScreen},
-     * {@link BookEditScreen}, or {@link AnvilScreen}).
+     * Returns {@code true} when {@code screen} is a vanilla text-editor or container screen that a
+     * locally installed mod may suspend with {@code SCREEN_FLAG_ALLOW_OVER_MENU} strictly from a
+     * cancelled left-click press (plain {@link ChatScreen}, {@link AbstractSignEditScreen},
+     * {@link BookEditScreen}, or any {@link AbstractContainerScreen}, including the survival and
+     * creative inventories, chests, and anvils).
      */
     static boolean isAllowOverEditorScreen(Object screen) {
         return screen != null && isAllowOverEditorScreenClass(screen.getClass());
@@ -156,10 +164,14 @@ public final class Mc264ScreenHooks {
         return (ChatScreen.class.isAssignableFrom(cls) && !InBedChatScreen.class.isAssignableFrom(cls))
             || AbstractSignEditScreen.class.isAssignableFrom(cls)
             || BookEditScreen.class.isAssignableFrom(cls)
-            || AnvilScreen.class.isAssignableFrom(cls);
+            || AbstractContainerScreen.class.isAssignableFrom(cls);
     }
 
-    /** Returns {@code true} when a suspended editor screen is still safe to restore. */
+    /**
+     * Returns {@code true} when a suspended editor or container screen is still safe to restore.
+     * A container screen is restored only while its non-null menu is still the player's active
+     * {@code containerMenu}.
+     */
     static boolean isEditorParentStillValid(Minecraft mc, Screen parent, Object savedLevel) {
         if (mc == null || parent == null || mc.level == null || mc.player == null || mc.level != savedLevel) {
             return false;
@@ -167,8 +179,8 @@ public final class Mc264ScreenHooks {
         if (mc.player.isDeadOrDying() || mc.player.isRemoved()) {
             return false;
         }
-        if (parent instanceof AnvilScreen anvil) {
-            return mc.player.containerMenu == anvil.getMenu();
+        if (parent instanceof AbstractContainerScreen<?> container) {
+            return container.getMenu() != null && mc.player.containerMenu == container.getMenu();
         }
         return true;
     }

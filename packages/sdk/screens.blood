@@ -70,10 +70,11 @@ pub const SCREEN_EV_HAS_LIST: u32 = 1u32 << 6u32
 
 /// `Ui.open_local_screen_ex` flag: allow opening over `TitleScreen`, `PauseScreen`, `OptionsScreen`,
 /// `ControlsScreen`, or `CreateWorldScreen`. Also allows a locally installed mod to suspend a
-/// plain `ChatScreen`, `AbstractSignEditScreen`, `BookEditScreen`, or `AnvilScreen` strictly inside
-/// `.Input` or `.ScreenMouse` (`SCREEN_MOUSE_PRESS_PRE`) for a left-click press (`button == 0`)
-/// after calling `Core.cancel_event()`; closing the mod screen restores the editor with its text,
-/// caret, and live menu.
+/// plain `ChatScreen`, `AbstractSignEditScreen`, `BookEditScreen`, or any `AbstractContainerScreen`
+/// (such as the inventory, creative inventory, a chest, or an anvil) strictly inside `.Input` or
+/// `.ScreenMouse` (`SCREEN_MOUSE_PRESS_PRE`) for a left-click press (`button == 0`) after calling
+/// `Core.cancel_event()`; closing the mod screen restores that screen with its text, caret, live
+/// menu, and carried cursor stack, unless the server closed or replaced the container meanwhile.
 pub const SCREEN_FLAG_ALLOW_OVER_MENU: u32 = 1u32 << 0u32
 /// `Ui.open_local_screen_ex` flag: pause singleplayer while the `MarrowScreen` is open.
 pub const SCREEN_FLAG_PAUSE: u32 = 1u32 << 1u32

@@ -9429,11 +9429,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.gui_screen_open = restore_parent
             st.gui_screen_id = 0u32
             st.cursor_grabbed = !restore_parent
-            let keep_anvil_menu: bool = restore_parent && match st.menu_info {
-                .Some(mi) => menu_type_is_anvil(mi.menu_type_hash),
-                .None => false,
-            }
-            if !keep_anvil_menu {
+            let keep_menu: bool = restore_parent && st.menu_info.is_some()
+            if !keep_menu {
                 st.menu_info = .None
                 st.menu_slots.clear()
                 st.menu_carried = stack_handle_empty()
@@ -18461,10 +18458,7 @@ priv fn sim_has_editor_screen_locked(st: SimState) -> bool {
     if st.hud.chat_input.is_some() || st.hud.sign_editor.is_some() || st.hud.book_editor_open || st.hud.anvil_editor_open {
         return true
     }
-    match st.menu_info {
-        .Some(mi) => menu_type_is_anvil(mi.menu_type_hash),
-        .None => false,
-    }
+    st.menu_info.is_some()
 }
 
 @budget(max_heap_allocs: 0)

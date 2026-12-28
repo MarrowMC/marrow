@@ -83,7 +83,7 @@ pub const MUP1_MAX_ENTRIES: u32 = 2048u32
 pub const RT_MC_SCREEN_ALLOW_OVER_MENU: u32 = 32u32
 /// `HF_MC_SCREEN_OPEN` bit 6: `MarrowScreen` is suspended behind a vanilla child screen.
 pub const RT_MC_SCREEN_MARROW_SUSPENDED: u32 = 64u32
-/// `HF_MC_SCREEN_OPEN` bit 7: active vanilla screen is a suspendable text editor (chat, sign, book, anvil).
+/// `HF_MC_SCREEN_OPEN` bit 7: active vanilla screen is a suspendable text editor (chat, sign, book) or container screen.
 pub const RT_MC_SCREEN_ALLOW_OVER_EDITOR: u32 = 128u32
 
 /// Returns `true` when `HF_MC_SCREEN_OPEN` word `shown` represents an eligible vanilla menu
@@ -101,7 +101,7 @@ pub const RT_OPEN_SCREEN_FLAG_ALLOW_OVER_MENU: u16 = 64u16
 pub const RT_OPEN_SCREEN_FLAG_PAUSE: u16 = 128u16
 /// `CMD_OPEN_SCREEN` flag (with bit 0): render vanilla menu panorama/blur background.
 pub const RT_OPEN_SCREEN_FLAG_MENU_BG: u16 = 256u16
-/// `CMD_OPEN_SCREEN` flag (with bit 0 and `ALLOW_OVER_MENU`): suspend an eligible vanilla text-editor screen.
+/// `CMD_OPEN_SCREEN` flag (with bit 0 and `ALLOW_OVER_MENU`): suspend an eligible vanilla text-editor or container screen.
 pub const RT_OPEN_SCREEN_FLAG_ALLOW_OVER_EDITOR: u16 = 512u16
 
 priv const MAX_RETAINED_MENU_BUTTONS: u64 = 64u64

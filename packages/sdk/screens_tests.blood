@@ -583,3 +583,60 @@ test "issue_1683_screen_ev_container_and_has_list" {
     assert encode_screen_event(mut buf, ev)
     assert decode_screen_event(buf) == .Some(ev)
 }
+
+test "issue_1975_open_local_screen_ex_over_any_container_requires_cancelled_left_click" {
+    let left_press: RawInputEvent = RawInputEvent {
+        kind: RAW_INPUT_MOUSE_BTN, action: RAW_INPUT_ACTION_PRESS,
+        mods: 0u8, flags: 0u8, code: 0i32, native_code: 1i32, action_mask: 0u32,
+    }
+    let right_press: RawInputEvent = RawInputEvent {
+        kind: RAW_INPUT_MOUSE_BTN, action: RAW_INPUT_ACTION_PRESS,
+        mods: 0u8, flags: 0u8, code: 1i32, native_code: 2i32, action_mask: 0u32,
+    }
+    // Player inventory has menu_type_hash 0; a chest uses minecraft:generic_9x3.
+    for menu_type in [0u64, std.hash.xxh64("minecraft:generic_9x3", 0u64)] {
+        let s = sim_new()
+        defer sim_close(move s)
+        let carried: StackHandle = stack_handle_empty()
+        carried.key = resource.key_from_bits(std.hash.xxh64("minecraft:cobblestone", 0u64))
+        carried.amount = 5i64
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.menu_info = .Some(MenuInfo {
+                menu_type_hash: menu_type,
+                container_id: 3i32, state_id: 1i32, slot_count: 46u32,
+                player_slot_count: 36u32, data_count: 0u32, offer_count: 0u32,
+            })
+            st.menu_carried = carried
+            st.gui_screen_open = true
+        })
+        // Without a click, opening over a container is refused.
+        provide { SimHost(s) } {
+            assert !Ui.open_local_screen_ex(1u16, SCREEN_FLAG_ALLOW_OVER_MENU)
+        }
+        // Cancelled right-click is refused.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            sim_set_raw_input_event(mut st, .Some(right_press))
+        })
+        provide { SimHost(s) } {
+            Core.cancel_event()
+            assert !Ui.open_local_screen_ex(1u16, SCREEN_FLAG_ALLOW_OVER_MENU)
+        }
+        // Uncancelled left-click is refused; cancelled left-click without flag is refused; with flag succeeds.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.event_cancelled = false
+            sim_set_raw_input_event(mut st, .Some(left_press))
+        })
+        provide { SimHost(s) } {
+            assert !Ui.open_local_screen_ex(1u16, SCREEN_FLAG_ALLOW_OVER_MENU)
+            Core.cancel_event()
+            assert !Ui.open_local_screen_ex(1u16, 0u32)
+            assert Ui.open_local_screen_ex(1u16, SCREEN_FLAG_ALLOW_OVER_MENU)
+            assert Ui.gui_screen_id() == 1u32
+            assert Ui.close_local_screen()
+            assert Ui.gui_screen_id() == 0u32
+        }
+        assert std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            st.gui_screen_open && st.menu_info.is_some() && st.menu_carried == carried
+        })
+    }
+}

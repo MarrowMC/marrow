@@ -251,6 +251,16 @@ public final class Mc264PillarTPr3Test {
         check(Mc264ScreenHooks.isAllowOverEditorScreenClass(net.minecraft.client.gui.screens.inventory.AbstractSignEditScreen.class), "i1562: AbstractSignEditScreen");
         check(Mc264ScreenHooks.isAllowOverEditorScreenClass(net.minecraft.client.gui.screens.inventory.BookEditScreen.class), "i1562: BookEditScreen");
         check(Mc264ScreenHooks.isAllowOverEditorScreenClass(net.minecraft.client.gui.screens.inventory.AnvilScreen.class), "i1562: AnvilScreen");
+        // #1975: any AbstractContainerScreen is suspendable on a cancelled left-click, never as an unclicked menu parent.
+        check(Mc264ScreenHooks.isAllowOverEditorScreenClass(net.minecraft.client.gui.screens.inventory.AbstractContainerScreen.class), "i1975: AbstractContainerScreen");
+        check(Mc264ScreenHooks.isAllowOverEditorScreenClass(net.minecraft.client.gui.screens.inventory.InventoryScreen.class), "i1975: InventoryScreen");
+        check(Mc264ScreenHooks.isAllowOverEditorScreenClass(net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen.class), "i1975: CreativeModeInventoryScreen");
+        check(Mc264ScreenHooks.isAllowOverEditorScreenClass(net.minecraft.client.gui.screens.inventory.ContainerScreen.class), "i1975: ContainerScreen");
+        check(Mc264ScreenHooks.isAllowOverMenuScreenClass(net.minecraft.client.gui.screens.TitleScreen.class), "i1975: TitleScreen is menu parent");
+        check(!Mc264ScreenHooks.isAllowOverMenuScreenClass(net.minecraft.client.gui.screens.inventory.InventoryScreen.class), "i1975: InventoryScreen not menu parent");
+        check(!Mc264ScreenHooks.isAllowOverMenuScreenClass(net.minecraft.client.gui.screens.inventory.ContainerScreen.class), "i1975: ContainerScreen not menu parent");
+        check(!Mc264ScreenHooks.isAllowOverMenuScreenClass(net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen.class), "i1975: CreativeModeInventoryScreen not menu parent");
+        check(!Mc264ScreenHooks.isAllowOverMenuScreenClass(null), "i1975: null class not menu parent");
         check(!Mc264ScreenHooks.isAllowOverEditorScreenClass(net.minecraft.client.gui.screens.DeathScreen.class), "i1562: DeathScreen excluded");
         check(!Mc264ScreenHooks.isAllowOverEditorScreenClass(net.minecraft.client.gui.screens.TitleScreen.class), "i1562: TitleScreen excluded");
         check(!Mc264ScreenHooks.isEditorParentStillValid(null, null, null), "i1562: null editor invalid");
