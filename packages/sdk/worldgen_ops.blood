@@ -594,14 +594,11 @@ pub fn validate_chunk_section_batch_payload(payload: [u8]) -> Option<u32> {
         }
         seen[s] = rec.sec_y
         if !rec.uniform {
-            let plen: u64 = rec.palette_len.to_u64()
-            let i: u64 = 0u64
-            while i < CHUNK_SECTION_VOL {
-                let idx: u16 = wire.get_u16_le(payload, rec.indices_off + i * 2u64)
-                if idx != CHUNK_SECTION_UNCHANGED && idx.to_u64() >= plen {
-                    return .None
-                }
-                i += 1u64
+            if !csb_validate_indices_bytes(
+                payload[rec.indices_off..(rec.indices_off + WRITE_CHUNK_SECTION_INDICES_BYTES)],
+                rec.palette_len.to_u64(),
+            ) {
+                return .None
             }
         }
         off = rec.next_off
@@ -646,25 +643,97 @@ pub struct ChunkSectionBatch {
     priv seen_y: [i32; 256]
 }
 
-priv fn csb_push_u16_le(mut buf: Vec<u8>, v: u16) {
-    buf.push((v & 0xFFu16).to_u8())
-    buf.push(((v >> 8u16) & 0xFFu16).to_u8())
+// Branchless index validators so LLVM can auto-vectorize the 4,096-entry and 64-entry scans.
+@budget(max_heap_allocs: 0)
+priv fn csb_validate_indices_u16(indices: [u16], plen: u64) -> bool {
+    if indices.len() != CHUNK_SECTION_VOL || plen > CHUNK_SECTION_MAX_PALETTE { return false }
+    let plen16: u16 = plen.to_u16()
+    let bad: u32 = 0u32
+    let k: u64 = 0u64
+    while k < CHUNK_SECTION_VOL {
+        let idx: u16 = indices[k]
+        let oob: u32 = if idx >= plen16 && idx != CHUNK_SECTION_UNCHANGED { 1u32 } else { 0u32 }
+        bad |= oob
+        k += 1u64
+    }
+    bad == 0u32
 }
 
-priv fn csb_push_u32_le(mut buf: Vec<u8>, v: u32) {
-    buf.push((v & 0xFFu32).to_u8())
-    buf.push(((v >> 8u32) & 0xFFu32).to_u8())
-    buf.push(((v >> 16u32) & 0xFFu32).to_u8())
-    buf.push(((v >> 24u32) & 0xFFu32).to_u8())
+@budget(max_heap_allocs: 0)
+priv fn csb_validate_indices_bytes(slice: [u8], plen: u64) -> bool {
+    if slice.len() != WRITE_CHUNK_SECTION_INDICES_BYTES || plen > CHUNK_SECTION_MAX_PALETTE { return false }
+    let plen16: u16 = plen.to_u16()
+    let bad: u32 = 0u32
+    let i: u64 = 0u64
+    while i < CHUNK_SECTION_VOL {
+        let o: u64 = i * 2u64
+        let idx: u16 = slice[o].to_u16() | (slice[o + 1u64].to_u16() << 8u16)
+        let oob: u32 = if idx >= plen16 && idx != CHUNK_SECTION_UNCHANGED { 1u32 } else { 0u32 }
+        bad |= oob
+        i += 1u64
+    }
+    bad == 0u32
 }
 
-priv fn csb_push_i32_le(mut buf: Vec<u8>, v: i32) {
-    let tmp: [u8; 4] = [0u8; 4]
-    wire.put_i32_le(mut tmp, 0u64, v)
-    buf.push(tmp[0u64])
-    buf.push(tmp[1u64])
-    buf.push(tmp[2u64])
-    buf.push(tmp[3u64])
+@budget(max_heap_allocs: 0)
+priv fn cbb_validate_indices_u8(indices: [u8], plen: u64) -> bool {
+    if indices.len() != CHUNK_BIOME_QUART_VOL || plen > CHUNK_BIOME_MAX_PALETTE { return false }
+    let plen8: u8 = plen.to_u8()
+    let bad: u32 = 0u32
+    let i: u64 = 0u64
+    while i < CHUNK_BIOME_QUART_VOL {
+        let idx: u8 = indices[i]
+        let oob: u32 = if idx >= plen8 && idx != CHUNK_BIOME_UNCHANGED { 1u32 } else { 0u32 }
+        bad |= oob
+        i += 1u64
+    }
+    bad == 0u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn csb_write_uniform_record(mut dst: [u8], sec_y: i32, flags: u16, state_id: u32) {
+    wire.put_i32_le(mut dst, 0u64, sec_y)
+    wire.put_u16_le(mut dst, 4u64, flags)
+    wire.put_u16_le(mut dst, 6u64, 1u16)
+    wire.put_u32_le(mut dst, 8u64, state_id)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn csb_write_paletted_record(mut dst: [u8], sec_y: i32, flags: u16, palette: [u32], indices: [u16]) {
+    let plen: u64 = palette.len()
+    wire.put_i32_le(mut dst, 0u64, sec_y)
+    wire.put_u16_le(mut dst, 4u64, flags)
+    wire.put_u16_le(mut dst, 6u64, plen.to_u16())
+    let p: u64 = 0u64
+    while p < plen {
+        wire.put_u32_le(mut dst, CHUNK_SECTION_BATCH_REC_HDR_BYTES + p * 4u64, palette[p])
+        p += 1u64
+    }
+    let idx_base: u64 = CHUNK_SECTION_BATCH_REC_HDR_BYTES + plen * 4u64
+    let i: u64 = 0u64
+    while i < CHUNK_SECTION_VOL {
+        wire.put_u16_le(mut dst, idx_base + i * 2u64, indices[i])
+        i += 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cbb_write_record(mut dst: [u8], sec_y: i32, uniform: bool, palette: [u64], indices: [u8]) {
+    let plen: u64 = palette.len()
+    wire.put_i32_le(mut dst, 0u64, sec_y)
+    dst[4u64] = plen.to_u8()
+    dst[5u64] = if uniform { BIOME_REC_FLAG_UNIFORM } else { 0u8 }
+    dst[6u64] = 0u8
+    dst[7u64] = 0u8
+    let p: u64 = 0u64
+    while p < plen {
+        wire.put_u64_le(mut dst, CHUNK_BIOME_BATCH_REC_HDR_BYTES + p * 8u64, palette[p])
+        p += 1u64
+    }
+    if !uniform {
+        let idx_base: u64 = CHUNK_BIOME_BATCH_REC_HDR_BYTES + plen * 8u64
+        let _: u64 = copy_bytes_into(indices, mut dst[idx_base..(idx_base + CHUNK_BIOME_QUART_VOL)])
+    }
 }
 
 /// Creates an empty `ChunkSectionBatch` with the 4-byte payload header initialized.
@@ -681,11 +750,8 @@ pub fn ChunkSectionBatch.with_capacity(cap_bytes: u64) -> ChunkSectionBatch {
     } else {
         cap_bytes
     }
-    let buf: Vec<u8> = Vec.with_capacity<u8>(cap)
-    buf.push(0u8)
-    buf.push(0u8)
-    buf.push(0u8)
-    buf.push(0u8)
+    let buf: Vec<u8> = Vec.with_capacity_u8(cap)
+    buf.resize_u8(CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES, 0u8)
     ChunkSectionBatch {
         buf: buf,
         count: 0u16,
@@ -696,10 +762,7 @@ pub fn ChunkSectionBatch.with_capacity(cap_bytes: u64) -> ChunkSectionBatch {
 /// Resets `b` to zero sections while keeping its allocated `Vec<u8>` capacity.
 pub fn ChunkSectionBatch.clear(mut b: ChunkSectionBatch) {
     b.buf.clear()
-    b.buf.push(0u8)
-    b.buf.push(0u8)
-    b.buf.push(0u8)
-    b.buf.push(0u8)
+    b.buf.resize_u8(CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES, 0u8)
     b.count = 0u16
 }
 
@@ -744,10 +807,15 @@ pub fn ChunkSectionBatch.push_uniform(mut b: ChunkSectionBatch, sec_y: i32, stat
         if b.seen_y[j] == sec_y { return false }
         j += 1u64
     }
-    csb_push_i32_le(mut b.buf, sec_y)
-    csb_push_u16_le(mut b.buf, (sec_flags | SEC_BATCH_FLAG_UNIFORM).to_u16())
-    csb_push_u16_le(mut b.buf, 1u16)
-    csb_push_u32_le(mut b.buf, state_id)
+    let base: u64 = b.buf.len()
+    b.buf.resize_u8(base + CHUNK_SECTION_BATCH_UNIFORM_REC_BYTES, 0u8)
+    let dst: [u8] = b.buf.view_of_mut()
+    csb_write_uniform_record(
+        mut dst[base..(base + CHUNK_SECTION_BATCH_UNIFORM_REC_BYTES)],
+        sec_y,
+        (sec_flags | SEC_BATCH_FLAG_UNIFORM).to_u16(),
+        state_id,
+    )
     b.seen_y[n] = sec_y
     b.count += 1u16
     b.buf[0u64] = (b.count & 0xFFu16).to_u8()
@@ -780,25 +848,11 @@ pub fn ChunkSectionBatch.push_section(
         if b.seen_y[j] == sec_y { return false }
         j += 1u64
     }
-    let k: u64 = 0u64
-    while k < CHUNK_SECTION_VOL {
-        let idx: u16 = indices[k]
-        if idx != CHUNK_SECTION_UNCHANGED && idx.to_u64() >= plen { return false }
-        k += 1u64
-    }
-    csb_push_i32_le(mut b.buf, sec_y)
-    csb_push_u16_le(mut b.buf, sec_flags.to_u16())
-    csb_push_u16_le(mut b.buf, plen.to_u16())
-    let p: u64 = 0u64
-    while p < plen {
-        csb_push_u32_le(mut b.buf, palette[p])
-        p += 1u64
-    }
-    let i: u64 = 0u64
-    while i < CHUNK_SECTION_VOL {
-        csb_push_u16_le(mut b.buf, indices[i])
-        i += 1u64
-    }
+    if !csb_validate_indices_u16(indices, plen) { return false }
+    let base: u64 = b.buf.len()
+    b.buf.resize_u8(base + rec_bytes, 0u8)
+    let dst: [u8] = b.buf.view_of_mut()
+    csb_write_paletted_record(mut dst[base..(base + rec_bytes)], sec_y, sec_flags.to_u16(), palette, indices)
     b.seen_y[n] = sec_y
     b.count += 1u16
     b.buf[0u64] = (b.count & 0xFFu16).to_u8()
@@ -2953,13 +3007,8 @@ pub fn validate_chunk_biome_batch_payload(payload: [u8]) -> Option<u32> {
             p += 8u64
         }
         if !rec.uniform {
-            let i: u64 = 0u64
-            while i < CHUNK_BIOME_QUART_VOL {
-                let idx: u8 = payload[rec.indices_off + i]
-                if idx != CHUNK_BIOME_UNCHANGED && idx.to_u64() >= rec.palette_len {
-                    return .None
-                }
-                i += 1u64
+            if !cbb_validate_indices_u8(payload[rec.indices_off..rec.next_off], rec.palette_len) {
+                return .None
             }
         }
         off = rec.next_off
@@ -3015,8 +3064,8 @@ pub fn ChunkBiomeBatch.with_capacity(cap_bytes: u64) -> ChunkBiomeBatch {
     } else {
         cap_bytes
     }
-    let buf: Vec<u8> = Vec.with_capacity<u8>(cap)
-    csb_push_u32_le(mut buf, 0u32)
+    let buf: Vec<u8> = Vec.with_capacity_u8(cap)
+    buf.resize_u8(CHUNK_BIOME_BATCH_PAYLOAD_HDR_BYTES, 0u8)
     ChunkBiomeBatch {
         buf: buf,
         count: 0u16,
@@ -3027,7 +3076,7 @@ pub fn ChunkBiomeBatch.with_capacity(cap_bytes: u64) -> ChunkBiomeBatch {
 /// Resets `b` to zero sections while keeping its allocated `Vec<u8>` capacity.
 pub fn ChunkBiomeBatch.clear(mut b: ChunkBiomeBatch) {
     b.buf.clear()
-    csb_push_u32_le(mut b.buf, 0u32)
+    b.buf.resize_u8(CHUNK_BIOME_BATCH_PAYLOAD_HDR_BYTES, 0u8)
     b.count = 0u16
 }
 
@@ -3092,32 +3141,11 @@ pub fn ChunkBiomeBatch.push_section(mut b: ChunkBiomeBatch, sec_y: i32, palette:
         if palette[p] == 0u64 { return false }
         p += 1u64
     }
-    if !uniform {
-        let k: u64 = 0u64
-        while k < CHUNK_BIOME_QUART_VOL {
-            let idx: u8 = indices[k]
-            if idx != CHUNK_BIOME_UNCHANGED && idx.to_u64() >= plen { return false }
-            k += 1u64
-        }
-    }
-    csb_push_i32_le(mut b.buf, sec_y)
-    b.buf.push(plen.to_u8())
-    b.buf.push(if uniform { BIOME_REC_FLAG_UNIFORM } else { 0u8 })
-    csb_push_u16_le(mut b.buf, 0u16)
-    let pi: u64 = 0u64
-    while pi < plen {
-        let h: u64 = palette[pi]
-        csb_push_u32_le(mut b.buf, (h & 0xFFFF_FFFFu64).to_u32())
-        csb_push_u32_le(mut b.buf, (h >> 32u64).to_u32())
-        pi += 1u64
-    }
-    if !uniform {
-        let ii: u64 = 0u64
-        while ii < CHUNK_BIOME_QUART_VOL {
-            b.buf.push(indices[ii])
-            ii += 1u64
-        }
-    }
+    if !uniform && !cbb_validate_indices_u8(indices, plen) { return false }
+    let base: u64 = b.buf.len()
+    b.buf.resize_u8(base + rec_bytes, 0u8)
+    let dst: [u8] = b.buf.view_of_mut()
+    cbb_write_record(mut dst[base..(base + rec_bytes)], sec_y, uniform, palette, indices)
     b.seen_y[n] = sec_y
     b.count += 1u16
     b.buf[0u64] = (b.count & 0xFFu16).to_u8()
