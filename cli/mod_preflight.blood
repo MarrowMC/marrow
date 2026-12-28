@@ -17,6 +17,8 @@ pub struct HookFnSig {
     pub param_count: u32 = 0u32
     /// Dotted service names declared inside `needs { ... }` in source order.
     pub needs_svcs: Vec<str>
+    /// Byte offset of the opening `{` of the function body in BOM-stripped source (`0` when unknown).
+    pub body_start: u64 = 0u64
 }
 
 priv fn mpf_display_path(mod_dir: str, rel: str) -> str {
@@ -302,6 +304,7 @@ priv fn mpf_parse_pub_fn(src: str, after_pub: u64, rel_path: str, line: u64) -> 
                 arity_zero: arity_zero
                 param_count: param_count
                 needs_svcs: move needs_svcs
+                body_start: cur
             })
         }
         if c == ';' || !fuse_cex_is_ident_start(c) {
@@ -660,6 +663,216 @@ priv fn mpf_check_hook_needs(
     .Ok(())
 }
 
+/// Returns `true` when `(svc, op)` is unconditionally rejected with `SVC_ERR_DENIED` on live
+/// client-domain hooks in `packages/runtime/` even when `svc` itself is allowed on both sides.
+///
+/// Verified against:
+/// - `packages/runtime/world_query_bridge.blood` (`svc_wr_world_query` / `wq_is_server_allowed`)
+/// - `packages/runtime/worldgen_bridge.blood` (`rt_dispatch_wr_worldgen_raw`, `rt_dispatch_data_worldgen_raw`)
+/// - `packages/runtime/block_policy_bridge.blood` (`rt_dispatch_wr_block_collider_compressions_raw`,
+///   `rt_dispatch_wr_player_tracks_chunk_raw`, `rt_dispatch_wr_player_known_movement_raw`)
+priv fn mpf_is_server_only_op(svc: str, op: str) -> bool {
+    if svc == "WorldRead" {
+        return op == "saved_regions_req"
+            || op == "saved_region_mask_req"
+            || op == "saved_chunk_req"
+            || op == "world_query_cancel"
+            || op == "world_query_poll"
+            || op == "world_query_take"
+            || op == "terrain_sample_req"
+            || op == "terrain_preview_info"
+            || op == "sample_gen_columns"
+            || op == "chunk_structure_refs"
+            || op == "structures_at"
+            || op == "world_spawn"
+            || op == "reserved_generation_cells"
+            || op == "block_collider_compressions"
+            || op == "player_tracks_chunk"
+            || op == "player_known_movement"
+    }
+    if svc == "Data" {
+        return op == "dimension_worldgen_info"
+            || op == "dimension_worldgen_json"
+    }
+    false
+}
+
+priv fn mpf_needs_may_call_server_only_op(needs_svcs: Vec<str>) -> bool {
+    let i: u64 = 0u64
+    while i < needs_svcs.len() {
+        if manifest.svc_bit_from_name(needs_svcs[i]) is .Some(sbit) {
+            if sbit == manifest.SVC_BIT_WORLD_READ || sbit == manifest.SVC_BIT_DATA {
+                return true
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Scans the direct body of a declared client-only hook entrypoint (starting at its opening `{`
+/// offset `body_start` in BOM-stripped `src`) for direct calls to server-only operations.
+/// Standalone helpers are intentionally not followed so side-guarded shared helpers are allowed.
+priv fn mpf_scan_client_hook_body_server_only_ops(
+    src: str,
+    body_start: u64,
+    file_ref: str,
+    fname: str,
+    hname: str,
+) -> Result<(), str> {
+    let clean: str = strip_utf8_bom(src)
+    let n: u64 = clean.len()
+    if body_start >= n || clean.byte(body_start) != '{' {
+        return .Ok(())
+    }
+    let line: u64 = 1u64
+    mpf_advance_line(clean, 0u64, body_start, mut line)
+    let line_pos: u64 = body_start
+    let pos: u64 = body_start + 1u64
+    let depth: u32 = 1u32
+    let prev_was_fn: bool = false
+    let prev_was_dot: bool = false
+    let prev_ident: str = ""
+    let prev_ident_qual: str = ""
+    let prev_ident_deep: bool = false
+    let dot_qual: str = ""
+    let dot_qual2: str = ""
+    let dot_qual_deep: bool = false
+    while pos < n && depth > 0u32 {
+        pkg_skip_trivia(clean, mut pos)
+        if pos >= n {
+            break
+        }
+        let c: u8 = clean.byte(pos)
+        if c == '"' {
+            fuse_cex_skip_str_or_block(clean, mut pos)
+            prev_was_fn = false
+            prev_was_dot = false
+            prev_ident = ""
+            prev_ident_qual = ""
+            prev_ident_deep = false
+            dot_qual = ""
+            dot_qual2 = ""
+            dot_qual_deep = false
+        } else if c == '\'' {
+            fuse_cex_skip_char_lit(clean, mut pos)
+            prev_was_fn = false
+            prev_was_dot = false
+            prev_ident = ""
+            prev_ident_qual = ""
+            prev_ident_deep = false
+            dot_qual = ""
+            dot_qual2 = ""
+            dot_qual_deep = false
+        } else if c == '.' {
+            pos += 1u64
+            dot_qual_deep = prev_ident_deep
+            dot_qual2 = prev_ident_qual.clone()
+            dot_qual = prev_ident.clone()
+            prev_was_dot = true
+            prev_was_fn = false
+            prev_ident = ""
+            prev_ident_qual = ""
+            prev_ident_deep = false
+        } else if c == '{' {
+            depth += 1u32
+            pos += 1u64
+            prev_was_fn = false
+            prev_was_dot = false
+            prev_ident = ""
+            prev_ident_qual = ""
+            prev_ident_deep = false
+            dot_qual = ""
+            dot_qual2 = ""
+            dot_qual_deep = false
+        } else if c == '}' {
+            depth -= 1u32
+            pos += 1u64
+            prev_was_fn = false
+            prev_was_dot = false
+            prev_ident = ""
+            prev_ident_qual = ""
+            prev_ident_deep = false
+            dot_qual = ""
+            dot_qual2 = ""
+            dot_qual_deep = false
+        } else if fuse_cex_is_ident_start(c) {
+            let tok_start: u64 = pos
+            let tok: str = pkg_read_ident(clean, mut pos)
+            if tok == "r" && pos < n && (clean.byte(pos) == '"' || clean.byte(pos) == '#') {
+                let _ = fuse_cex_skip_raw_str(clean, mut pos)
+                prev_was_fn = false
+                prev_was_dot = false
+                prev_ident = ""
+                prev_ident_qual = ""
+                prev_ident_deep = false
+                dot_qual = ""
+                dot_qual2 = ""
+                dot_qual_deep = false
+                continue
+            }
+            if !prev_was_fn && prev_was_dot && !dot_qual_deep && (dot_qual2.len() == 0u64 || dot_qual2 == "marrow") {
+                if mpf_is_server_only_op(dot_qual, tok) {
+                    let cpos: u64 = pos
+                    pkg_skip_trivia(clean, mut cpos)
+                    if cpos < n && clean.byte(cpos) == '(' {
+                        mpf_advance_line(clean, line_pos, tok_start, mut line)
+                        return .Err("${file_ref}:${line}: '${fname}' calls server-only operation '${dot_qual}.${tok}' on client hook '.${hname}' (call it from a server hook and sync the result via marrow.Net if needed)")
+                    }
+                }
+            }
+            prev_was_fn = !prev_was_dot && tok == "fn"
+            prev_ident_deep = prev_was_dot && (dot_qual_deep || dot_qual2.len() > 0u64)
+            prev_ident_qual = if prev_was_dot { dot_qual.clone() } else { "" }
+            prev_ident = move tok
+            prev_was_dot = false
+            dot_qual = ""
+            dot_qual2 = ""
+            dot_qual_deep = false
+        } else if c >= '0' && c <= '9' {
+            while pos < n && stage_is_ident_char(clean.byte(pos)) {
+                pos += 1u64
+            }
+            prev_was_fn = false
+            prev_was_dot = false
+            prev_ident = ""
+            prev_ident_qual = ""
+            prev_ident_deep = false
+            dot_qual = ""
+            dot_qual2 = ""
+            dot_qual_deep = false
+        } else {
+            pos += 1u64
+            prev_was_fn = false
+            prev_was_dot = false
+            prev_ident = ""
+            prev_ident_qual = ""
+            prev_ident_deep = false
+            dot_qual = ""
+            dot_qual2 = ""
+            dot_qual_deep = false
+        }
+    }
+    .Ok(())
+}
+
+priv fn mpf_check_client_hook_server_only_ops(
+    mod_dir: str,
+    sig: HookFnSig,
+    file_ref: str,
+    fname: str,
+    hname: str,
+    side_label: str,
+) -> Result<(), str> needs { std.sys.Fs } {
+    if side_label != "client" || sig.body_start == 0u64 || !mpf_needs_may_call_server_only_op(sig.needs_svcs) {
+        return .Ok(())
+    }
+    let .Some(src) = fs_read_text(pjoin(mod_dir, sig.rel_path)) else {
+        return .Ok(())
+    }
+    mpf_scan_client_hook_body_server_only_ops(src, sig.body_start, file_ref, fname, hname)
+}
+
 /// Verifies that every hook subscribed by `m` passes `manifest.check_hook_caps`, exists as a
 /// top-level `pub fn` with the expected arity in `mod_dir`, and only requests SDK v3 services
 /// both allowed on that hook's dispatch side and granted by `m.caps_mask`.
@@ -740,6 +953,10 @@ pub fn verify_mod_hook_capabilities(mod_dir: str, m: manifest.ModManifest) -> Re
                         .Ok { .. } => (),
                         .Err { error } => return .Err(move error),
                     }
+                    match mpf_check_client_hook_server_only_ops(mod_dir, sigs[sidx], file_ref, fname, hname, side_label) {
+                        .Ok { .. } => (),
+                        .Err { error } => return .Err(move error),
+                    }
                 },
             }
         }
@@ -774,6 +991,10 @@ pub fn verify_mod_hook_capabilities(mod_dir: str, m: manifest.ModManifest) -> Re
                         return .Err("${file_ref}:${line}: '${fname}' must take 1 argument: (${psig})")
                     }
                     match mpf_check_hook_needs(file_ref, line, fname, hname, side_label, sigs[sidx].needs_svcs, allowed_side, dispatched, m.id, manifest_path) {
+                        .Ok { .. } => (),
+                        .Err { error } => return .Err(move error),
+                    }
+                    match mpf_check_client_hook_server_only_ops(mod_dir, sigs[sidx], file_ref, fname, hname, side_label) {
                         .Ok { .. } => (),
                         .Err { error } => return .Err(move error),
                     }
@@ -2847,6 +3068,134 @@ test "issue_1842_mod_preflight_extra_op_capabilities" {
             "namespace demo\n// marrow.Data.list_data_resources(0u8, \"a\", \"b\", mut x)\npub fn on_client_tick() needs { marrow.Data } {\n    let _s: str = \"marrow.Data.read_data_resource(0u8, \\\"a\\\", 0u32, mut x)\"\n    let _r: str = r\"Data.list_data_resources(0u8)\"\n    let _ = other.Data.list_data_resources()\n}\ntest \"inline_test_ignored\" {\n    let _ = marrow.Data.list_data_resources(0u8, \"a\", \"b\", mut x)\n}\n")
         assert fs_write_text(pjoin(d_fp, "helper_tests.blood"),
             "namespace demo\npub fn t() { let _ = marrow.Data.list_data_resources(0u8, \"a\", \"b\", mut x) }\n")
+        assert check_mod_dir_manifest_hooks(d_fp) is .Ok { .. }
+    }
+}
+
+test "issue_2238_mod_preflight_client_hook_server_only_ops" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-preflight-2238-${sys.SysC.msys_pid()}-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        // 1. Qualified marrow.WorldRead.terrain_preview_info inside on_client_tick (issue #2238 repro).
+        let d_qual: str = pjoin(base, "previewcheck")
+        assert fs_mkdir_all(d_qual)
+        assert fs_write_text(
+            pjoin(d_qual, "package.blood"),
+            "Package {\n    name: \"previewcheck\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n    deps: [Dep { name: \"marrow\", caps: [] }]\n}\n",
+        )
+        assert fs_write_text(
+            pjoin(d_qual, "marrow.blood"),
+            "Mod {\n    id: \"previewcheck\"\n    name: \"Client preview validation\"\n    version: \"1.0.0\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: [.WorldRead]\n    hooks: [.ClientTick]\n    deps: []\n}\n",
+        )
+        assert fs_write_text(
+            pjoin(d_qual, "preview.blood"),
+            "namespace previewcheck\n\npub fn on_client_tick() -> bool needs { marrow.WorldRead } {\n    marrow.WorldRead.terrain_preview_info(0i32).provider_count != 0u32\n}\n",
+        )
+        match check_mod_dir_manifest_hooks(d_qual) {
+            .Ok { .. } => assert false,
+            .Err { error } => {
+                assert error.contains("preview.blood:4:")
+                assert error.contains("'on_client_tick'")
+                assert error.contains("'WorldRead.terrain_preview_info'")
+                assert error.contains("client hook '.ClientTick'")
+                assert error.contains("marrow.Net")
+            },
+        }
+        // Plain, --strict-wiring, and --strict-wiring --json all fail with file:line, hook, and op.
+        assert cmd_check(["check", d_qual.clone()]) == 1u8
+        assert install_capture_take(out_cap).len() == 0u64
+        let plain_err: str = install_capture_take(err_cap)
+        assert plain_err.contains("preview.blood:4:")
+        assert plain_err.contains("WorldRead.terrain_preview_info")
+
+        assert cmd_check(["check", d_qual.clone(), "--strict-wiring"]) == 1u8
+        assert install_capture_take(out_cap).len() == 0u64
+        let sw_err: str = install_capture_take(err_cap)
+        assert sw_err.contains("preview.blood:4:")
+        assert sw_err.contains("'on_client_tick'")
+        assert sw_err.contains("client hook '.ClientTick'")
+        assert sw_err.contains("WorldRead.terrain_preview_info")
+
+        assert cmd_check(["check", d_qual.clone(), "--strict-wiring", "--json"]) == 1u8
+        let j: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert is_valid_json_text(j.trim())
+        assert j.contains("\"ok\":false")
+        assert j.contains("preview.blood:4:")
+        assert j.contains("on_client_tick")
+        assert j.contains("ClientTick")
+        assert j.contains("WorldRead.terrain_preview_info")
+
+        // 2. Unqualified WorldRead.terrain_preview_info (without marrow. prefix) and Data.dimension_worldgen_info.
+        let d_unqual: str = pjoin(base, "unqual")
+        mpf_write_case(d_unqual, ".WorldRead", ".ClientTick",
+            "namespace demo\npub fn on_client_tick() needs { marrow.WorldRead } {\n    let _ = WorldRead.terrain_preview_info(0i32)\n}\n")
+        match check_mod_dir_manifest_hooks(d_unqual) {
+            .Ok { .. } => assert false,
+            .Err { error } => {
+                assert error.contains("lib.blood:3:")
+                assert error.contains("'WorldRead.terrain_preview_info'")
+                assert error.contains("client hook '.ClientTick'")
+            },
+        }
+
+        let d_data: str = pjoin(base, "data-wg")
+        mpf_write_case(d_data, ".WorldRead", ".ClientTick",
+            "namespace demo\npub fn on_client_tick() needs { marrow.Data } {\n    let _ = marrow.Data.dimension_worldgen_info(0i32)\n}\n")
+        match check_mod_dir_manifest_hooks(d_data) {
+            .Ok { .. } => assert false,
+            .Err { error } => {
+                assert error.contains("lib.blood:3:")
+                assert error.contains("'Data.dimension_worldgen_info'")
+                assert error.contains("client hook '.ClientTick'")
+            },
+        }
+
+        // 3. Client-only extended hook (.ClientBlockBreak) is also checked.
+        let d_ext: str = pjoin(base, "ext-cbb")
+        mpf_write_case(d_ext, ".WorldRead", ".ClientBlockBreak",
+            "namespace demo\npub fn on_client_block_break(_ev: marrow.ClientBlockBreakEvent) needs { marrow.WorldRead } {\n    let _ = marrow.WorldRead.player_tracks_chunk(1u32, 0i32, 0i32, 0i32)\n}\n")
+        match check_mod_dir_manifest_hooks(d_ext) {
+            .Ok { .. } => assert false,
+            .Err { error } => {
+                assert error.contains("lib.blood:3:")
+                assert error.contains("'on_client_block_break'")
+                assert error.contains("'WorldRead.player_tracks_chunk'")
+                assert error.contains("client hook '.ClientBlockBreak'")
+            },
+        }
+
+        // 4. Server hook (on_server_tick) and shared hook (on_init) are allowed.
+        let d_srv: str = pjoin(base, "srv-ok")
+        mpf_write_case(d_srv, ".WorldRead", ".ServerTick",
+            "namespace demo\npub fn on_server_tick() needs { marrow.WorldRead } {\n    let _ = marrow.WorldRead.terrain_preview_info(0i32)\n}\n")
+        assert check_mod_dir_manifest_hooks(d_srv) is .Ok { .. }
+
+        let d_init: str = pjoin(base, "init-ok")
+        mpf_write_case(d_init, ".WorldRead", ".Init",
+            "namespace demo\npub fn on_init() needs { marrow.WorldRead } {\n    let _ = marrow.WorldRead.terrain_preview_info(0i32)\n}\n")
+        assert check_mod_dir_manifest_hooks(d_init) is .Ok { .. }
+
+        // 5. Shared helper, comments, string/raw-string literals, identifier prefix/suffix,
+        //    foreign qualifiers, non-call references, and inline test blocks are not flagged.
+        let d_fp: str = pjoin(base, "no-fp")
+        mpf_write_case(d_fp, ".WorldRead", ".ClientTick",
+            "namespace demo\npriv fn shared_helper(is_srv: bool) needs { marrow.WorldRead } {\n    if is_srv { let _ = marrow.WorldRead.terrain_preview_info(0i32) }\n}\npub fn on_client_tick() needs { marrow.WorldRead } {\n    // marrow.WorldRead.terrain_preview_info(0i32)\n    let _s: str = \"WorldRead.terrain_preview_info(0i32)\"\n    let _r: str = r\"marrow.WorldRead.terrain_preview_info(0i32)\"\n    let _ = foo_WorldRead.terrain_preview_info(0i32)\n    let _ = WorldRead.terrain_preview_info_extra(0i32)\n    let _ = other.WorldRead.terrain_preview_info(0i32)\n    let _ = other.marrow.WorldRead.terrain_preview_info(0i32)\n    let _ = WorldRead.terrain_preview_info\n    shared_helper(false)\n}\ntest \"inline_test_ignored\" {\n    let _ = marrow.WorldRead.terrain_preview_info(0i32)\n}\n")
         assert check_mod_dir_manifest_hooks(d_fp) is .Ok { .. }
     }
 }
