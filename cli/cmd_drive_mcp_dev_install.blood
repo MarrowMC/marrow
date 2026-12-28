@@ -4794,13 +4794,21 @@ priv fn cmd_install(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
     let cfg_prism_root: str = prism_cfg_root_for_install(has_direct_inst_dir, prism_dir, inst_dir)
     let default_java_path: str = ""
     if mc_ver == "26.4.1" && !prism_cfg_has_java_location(existing_cfg) {
-        let (found_java, java_ok): (str, bool) = mc_driver_find_java(mc_ver, cfg_prism_root, "")
-        if java_ok {
+        let (found_java, skipped_java): (str, Vec<str>) = prism_find_verified_java25(cfg_prism_root)
+        if found_java.len() > 0u64 {
             let clean_java: str = prism_strip_win_verbatim(found_java)
             let preferred_java: str = md_prefer_javaw(clean_java, true)
             let java_fwd: str = prism_fwd_slashes(prism_strip_win_verbatim(preferred_java))
             if is_safe_cfg_value(java_fwd) {
                 default_java_path = move java_fwd
+            }
+        }
+        if !skipped_java.is_empty() {
+            let why: str = std.text.join(skipped_java, ", ")
+            if default_java_path.len() > 0u64 {
+                err_line("note: skipped ${why}; Minecraft 26.4.1 requires JDK 25, using ${default_java_path}")
+            } else {
+                err_line("note: skipped ${why}; Minecraft 26.4.1 requires JDK 25, leaving Java unset for PrismLauncher")
             }
         }
     }
@@ -7545,6 +7553,7 @@ test "cli_install_prism_metal_dylib_canonical_names_and_clot_preserve" {
         let java_name: str = if is_win() { "java.exe" } else { "java" }
         let fake_java: str = pjoin_os(jbin, java_name)
         assert fs_write_text(fake_java, "FAKE-JAVA")
+        assert fs_write_text(pjoin_os(pparent(jbin), "release"), "JAVA_VERSION=\"25.0.5\"\n")
         let expected_java: str = if is_win() {
             let fake_javaw: str = pjoin_os(jbin, "javaw.exe")
             assert fs_write_text(fake_javaw, "FAKE-JAVAW")
@@ -7759,4 +7768,134 @@ test "cli_issue_2174_drive_act_key_action_and_validation" {
     // Usage string documents the optional key action.
     let .Some(u) = drive_verb_usage("act") else { assert false; return }
     assert u.contains("key <key> [tap|down|up|repeat|press]")
+}
+
+priv fn i2214_seed_fake_jdk(home: str, java_version: str) -> str needs { std.sys.Fs } {
+    let jbin: str = pjoin_os(home, "bin")
+    let jname: str = if is_win() { "java.exe" } else { "java" }
+    let jexe: str = pjoin_os(jbin, jname)
+    assert fs_write_text(jexe, "FAKE-JAVA")
+    if java_version.len() > 0u64 {
+        assert fs_write_text(pjoin_os(home, "release"), "IMPLEMENTOR=\"Eclipse Adoptium\"\nJAVA_VERSION=\"${java_version}\"\n")
+    }
+    jexe
+}
+
+test "issue_2214_prism_install_skips_non_jdk25_java_home" {
+    // Release-file major version parser matches marrow doctor's parse_java_major.
+    assert parse_java_major_from_release("JAVA_VERSION=\"21.0.13\"\n") == 21u32
+    assert parse_java_major_from_release("IMPLEMENTOR=\"Microsoft\"\r\nJAVA_VERSION=\"25.0.5\"\r\n") == 25u32
+    assert parse_java_major_from_release("\u{FEFF}JAVA_VERSION=\"1.8.0_402\"\n") == 8u32
+    assert parse_java_major_from_release("JAVA_VERSION=\"26.0.1\"\n") == 26u32
+    assert parse_java_major_from_release("JAVA_VERSION=\"\"\n") == 0u32
+    assert parse_java_major_from_release("MODULES=\"java.base\"\n") == 0u32
+    assert parse_java_major_from_release("") == 0u32
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let (pid, nonce) = std.sys.Fs.temp_seed("i2214-prism-java")
+        let base: str = pjoin_os(std.sys.temp_dir(), "marrow-i2214-${pid}-${nonce}")
+        defer { fs_remove_tree_quiet(base) }
+
+        let jdk8: str = pjoin_os(base, "jdk-8")
+        let jdk21: str = pjoin_os(base, "jdk-21")
+        let jdk25: str = pjoin_os(base, "jdk-25")
+        let jdk26: str = pjoin_os(base, "jdk-26")
+        let _e8: str = i2214_seed_fake_jdk(jdk8, "1.8.0_402")
+        let _e21: str = i2214_seed_fake_jdk(jdk21, "21.0.13")
+        let e25: str = i2214_seed_fake_jdk(jdk25, "25.0.5")
+        let _e26: str = i2214_seed_fake_jdk(jdk26, "26.0.1")
+
+        let prism_empty: str = pjoin_os(base, "prism-empty")
+        assert fs_mkdir_all(pjoin_os(prism_empty, "instances"))
+        assert fs_write_text(pjoin_os(prism_empty, "prismlauncher.cfg"), "")
+
+        let prism_eps: str = pjoin_os(base, "prism-eps")
+        assert fs_mkdir_all(pjoin_os(prism_eps, "instances"))
+        let eps_home: str = pjoin_os(pjoin_os(prism_eps, "java"), "java-runtime-epsilon")
+        let e_eps: str = i2214_seed_fake_jdk(eps_home, "25.0.5.1")
+
+        // Candidate selection: 8, 21, and 26 are skipped; 25 is accepted.
+        provide { DoctorJavaTestEnv("", jdk8.clone()) } {
+            let (p, sk) = prism_find_verified_java25(prism_empty)
+            assert p.len() == 0u64 && sk == ["JAVA_HOME (Java 8)"]
+            let (_mp, mok) = mc_driver_find_java("26.4.1", prism_empty, "")
+            assert !mok
+        }
+        provide { DoctorJavaTestEnv("", jdk21.clone()) } {
+            let (p, sk) = prism_find_verified_java25(prism_empty)
+            assert p.len() == 0u64 && sk == ["JAVA_HOME (Java 21)"]
+            let (_mp, mok) = mc_driver_find_java("26.4.1", prism_empty, "")
+            assert !mok
+        }
+        provide { DoctorJavaTestEnv("", jdk26.clone()) } {
+            let (p, sk) = prism_find_verified_java25(prism_empty)
+            assert p.len() == 0u64 && sk == ["JAVA_HOME (Java 26)"]
+        }
+        // java-runtime-epsilon (25) beats JAVA_HOME (21) with zero skip notes.
+        provide { DoctorJavaTestEnv("", jdk21.clone()) } {
+            let (p, sk) = prism_find_verified_java25(prism_eps)
+            assert p == resolve_abs_path(e_eps) && sk.is_empty()
+        }
+        // MARROW_JDK25_HOME (21) is skipped in favor of a later JDK 25 candidate (JAVA_HOME = 25).
+        provide { DoctorJavaTestEnv(jdk21.clone(), jdk25.clone()) } {
+            let (p, sk) = prism_find_verified_java25(prism_empty)
+            assert p == resolve_abs_path(e25) && sk == ["MARROW_JDK25_HOME (Java 21)"]
+            let (mp, mok) = mc_driver_find_java("26.4.1", prism_empty, "")
+            assert mok && mp == resolve_abs_path(e25)
+        }
+
+        // End-to-end cmd_install --prism 26.4.1 --create (plain & --json) with JAVA_HOME=21 vs JAVA_HOME=25.
+        let src_dir: str = pjoin_os(base, "src")
+        let src_agent: str = pjoin_os(src_dir, "marrow-agent-core.jar")
+        let src_bridge: str = pjoin_os(src_dir, "marrow-bridge-core.jar")
+        let src_dll: str = pjoin_os(src_dir, runtime_lib_name())
+        assert fs_write_text(src_agent, "PK-agent")
+        assert fs_write_text(src_bridge, "PK-bridge")
+        assert fs_write_text(src_dll, "NATIVE")
+
+        let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+            std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+        defer std.sync.Shared.release_mutex(move out_cap)
+        let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+            std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+        defer std.sync.Shared.release_mutex(move err_cap)
+
+        // 1. JAVA_HOME=21 with --json: stdout is strictly valid JSON, stderr notes skip, no JavaPath/OverrideJavaLocation.
+        provide { DoctorJavaTestEnv("", jdk21.clone()), InstallCaptureStdio(out_cap, err_cap) } {
+            assert cmd_install([
+                "install", "--prism", "26.4.1", "--create",
+                "--prism-dir", prism_empty.clone(),
+                "--name", "Fresh21",
+                "--agent-jar", src_agent.clone(),
+                "--bridge-jar", src_bridge.clone(),
+                "--dll", src_dll.clone(),
+                "--json",
+            ]) == 0u8
+        }
+        let j_out: str = install_capture_take(out_cap).trim().clone()
+        let j_err: str = install_capture_take(err_cap)
+        assert_valid_json_str(j_out)
+        assert j_err.contains("skipped JAVA_HOME (Java 21)") && j_err.contains("JDK 25") && j_err.contains("leaving Java unset")
+        let cfg21: str = fs_read_text(pjoin_os(pjoin_os(pjoin_os(prism_empty, "instances"), "Fresh21"), "instance.cfg")) ?? ""
+        assert !cfg21.contains("JavaPath=") && !cfg21.contains("OverrideJavaLocation=")
+
+        // 2. JAVA_HOME=25: accepted and written into instance.cfg, no skip note.
+        provide { DoctorJavaTestEnv("", jdk25.clone()), InstallCaptureStdio(out_cap, err_cap) } {
+            assert cmd_install([
+                "install", "--prism", "26.4.1", "--create",
+                "--prism-dir", prism_empty.clone(),
+                "--name", "Fresh25",
+                "--agent-jar", src_agent.clone(),
+                "--bridge-jar", src_bridge.clone(),
+                "--dll", src_dll.clone(),
+            ]) == 0u8
+        }
+        let _ = install_capture_take(out_cap)
+        let e25_err: str = install_capture_take(err_cap)
+        assert !e25_err.contains("skipped")
+        let cfg25: str = fs_read_text(pjoin_os(pjoin_os(pjoin_os(prism_empty, "instances"), "Fresh25"), "instance.cfg")) ?? ""
+        let want25: str = prism_fwd_slashes(prism_strip_win_verbatim(resolve_abs_path(e25)))
+        assert cfg25.contains("OverrideJavaLocation=true\n")
+        assert cfg25.contains("JavaPath=${prism_escape_ini_value(want25)}\n")
+    }
 }

@@ -111,7 +111,8 @@ pub fn prism_meta_rel_path(uid: str, version: str) -> str {
 /// Returns ordered, deduplicated candidate Java 25 executable paths for `os`.
 ///
 /// Order: `explicit_java`, PrismLauncher's `java-runtime-epsilon` binary (plus macOS
-/// `jre.bundle/Contents/Home/bin/java`), and `<java_home>/bin/java[.exe]`.
+/// `jre.bundle/Contents/Home/bin/java`), and `<java_home>/bin/java[.exe]`. Performs no
+/// filesystem I/O or version check; callers should verify JDK 25 before selecting a candidate.
 pub fn prism_java25_candidates(os: OsKind, disc: JavaDiscovery) -> Vec<str> {
     let sep: u8 = if os is .Windows { '\\' } else { '/' }
     let out: Vec<str> = Vec.with_capacity<str>(4u64)

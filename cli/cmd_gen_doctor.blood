@@ -813,6 +813,68 @@ priv fn read_java_release_file(java_exe: str) -> str needs { std.sys.Fs } {
     fs_read_text(rel_path) ?? ""
 }
 
+/// Extracts the Java major version from a `<java_home>/release` file's `JAVA_VERSION=...` line,
+/// reusing `parse_java_major` (so `"1.8.0_402"` returns `8`, `"21.0.13"` returns `21`,
+/// `"25.0.5"` returns `25`). Returns `0` when absent or unparseable.
+priv fn parse_java_major_from_release(rel_text: str) -> u32 {
+    if rel_text.len() == 0u64 {
+        return 0u32
+    }
+    let lines: Vec<str> = rel_text.split("\n")
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let ln: str = lines[i].trim()
+        // Strip an optional leading UTF-8 BOM on the first line.
+        if i == 0u64 && ln.len() >= 3u64 && ln.byte(0u64) == 0xEFu8 && ln.byte(1u64) == 0xBBu8 && ln.byte(2u64) == 0xBFu8 {
+            ln = ln[3u64..ln.len()].trim()
+        }
+        if ln.starts_with("JAVA_VERSION") {
+            let rest: str = ln[12u64..ln.len()].trim()
+            if rest.len() > 0u64 && rest.byte(0u64) == '=' {
+                let val: str = rest[1u64..rest.len()].trim()
+                if val.len() >= 2u64 && val.byte(0u64) == '"' && val.byte(val.len() - 1u64) == '"' {
+                    val = val[1u64..(val.len() - 1u64)].trim()
+                }
+                return parse_java_major(val)
+            }
+        }
+        i += 1u64
+    }
+    0u32
+}
+
+/// Reads the Java major version from `<java_home>/release` without spawning a subprocess.
+/// Returns `0` when the `release` file is missing or omits a parseable `JAVA_VERSION`.
+priv fn java_major_from_fs(java_exe: str) -> u32 needs { std.sys.Fs } {
+    parse_java_major_from_release(read_java_release_file(java_exe))
+}
+
+/// Probes the Java major version for `java_exe`: inspects `<java_home>/release` first (zero
+/// subprocess) and falls back to running `--version` / `-version` when `release` is absent.
+/// Returns `0` when the version cannot be determined.
+priv fn probe_java_major(java_exe: str) -> u32 needs { std.sys.Fs, std.sys.Process } {
+    let from_rel: u32 = java_major_from_fs(java_exe)
+    if from_rel > 0u32 {
+        return from_rel
+    }
+    if java_exe.len() == 0u64 {
+        return 0u32
+    }
+    let has_sep: bool = java_exe.contains("/") || java_exe.contains("\\")
+    if has_sep && (!fs_exists(java_exe) || fs_is_dir(java_exe) || fs_file_size(java_exe) == 0u64) {
+        return 0u32
+    }
+    let res: CmdResult = run_cmd_capture(java_exe, ["--version"], "")
+    if res.code != 0u8 {
+        res = run_cmd_capture(java_exe, ["-version"], "")
+    }
+    if res.code != 0u8 {
+        return 0u32
+    }
+    let src: str = if res.stdout.trim().len() > 0u64 { res.stdout.trim() } else { res.stderr.trim() }
+    let lines: Vec<str> = src.split("\n")
+    if lines.is_empty() { 0u32 } else { parse_java_major(lines[0u64]) }
+}
 /// Checks `<java_home>/release` alone (no subprocess spawn) for `JDK-8394484`.
 priv fn java_8394484_status_from_fs(java_exe: str) -> launcher.JdkStackGuardStatus needs { std.sys.Fs } {
     launcher.jdk_8394484_status_from_release(read_java_release_file(java_exe))

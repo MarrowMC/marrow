@@ -1865,6 +1865,89 @@ priv fn md_java_bin_exists(p: str) -> bool needs { std.sys.Fs } {
     }
 }
 
+priv fn md_push_unique_labeled(mut out: Vec<(str, str)>, path: str, label: str) {
+    if path.len() == 0u64 {
+        return
+    }
+    let i: u64 = 0u64
+    while i < out.len() {
+        if out[i].0 == path {
+            return
+        }
+        i += 1u64
+    }
+    out.push((path.clone(), label.clone()))
+}
+
+/// Returns ordered, deduplicated `(java_exe_path, source_label)` candidates for JDK 25 discovery.
+priv fn mc_driver_java25_candidates_labeled(prism_root: str, os: launcher.OsKind) -> Vec<(str, str)> needs { std.sys.Env } {
+    let exe_name: str = if os is .Windows { "java.exe" } else { "java" }
+    let out: Vec<(str, str)> = Vec.new<(str, str)>()
+    if std.sys.Env.var("MARROW_JDK25_HOME") is .Some(jh25) {
+        if jh25.trim().len() > 0u64 {
+            md_push_unique_labeled(mut out, lp_join_os(jh25.trim(), "bin/${exe_name}", os), "MARROW_JDK25_HOME")
+        }
+    }
+    let prism_only: Vec<str> = launcher.prism_java25_candidates(
+        os,
+        launcher.JavaDiscovery {
+            prism_root: prism_root.clone(),
+            java_home: "",
+            explicit_java: "",
+        },
+    )
+    let i: u64 = 0u64
+    while i < prism_only.len() {
+        md_push_unique_labeled(mut out, prism_only[i], "java-runtime-epsilon")
+        i += 1u64
+    }
+    let jh: str = (std.sys.Env.var("JAVA_HOME") ?? "").trim().clone()
+    if jh.len() > 0u64 {
+        let jh_cands: Vec<str> = launcher.prism_java25_candidates(
+            os,
+            launcher.JavaDiscovery {
+                prism_root: "",
+                java_home: move jh,
+                explicit_java: "",
+            },
+        )
+        let j: u64 = 0u64
+        while j < jh_cands.len() {
+            md_push_unique_labeled(mut out, jh_cands[j], "JAVA_HOME")
+            j += 1u64
+        }
+    }
+    if os is .Macos {
+        md_push_unique_labeled(mut out, HOMEBREW_JAVA25_MAC, "Homebrew openjdk@25")
+    }
+    out
+}
+
+/// Finds the first candidate Java executable verified to be JDK 25 (matching `marrow doctor`'s
+/// `major == 25` policy for Minecraft `26.4.1`). Checks `<java_home>/release` first and falls back
+/// to `--version` / `-version`. Returns `(resolved_path_or_empty, skipped_reasons)`.
+priv fn prism_find_verified_java25(prism_root: str) -> (str, Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let os: launcher.OsKind = host_os()
+    let cands: Vec<(str, str)> = mc_driver_java25_candidates_labeled(prism_root, os)
+    let skipped: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < cands.len() {
+        let p: str = cands[i].0
+        let label: str = cands[i].1
+        if p.len() > 0u64 && md_java_bin_exists(p) {
+            let maj: u32 = probe_java_major(p)
+            if maj == 25u32 {
+                return (resolve_abs_path(p), skipped)
+            } else if maj > 0u32 {
+                skipped.push("${label} (Java ${maj})")
+            } else {
+                skipped.push("${label} (unknown Java version)")
+            }
+        }
+        i += 1u64
+    }
+    ("", skipped)
+}
 /// Locates an appropriate Java executable for `version` (JRE 8 for `1.7.10`, JDK 25
 /// otherwise). Returns `(path, found_on_disk)`.
 pub fn mc_driver_find_java(version: str, prism_root: str, explicit: str) -> (str, bool) needs { std.sys.Fs, std.sys.Env } {
@@ -1892,33 +1975,27 @@ pub fn mc_driver_find_java(version: str, prism_root: str, explicit: str) -> (str
             i += 1u64
         }
     } else {
-        if std.sys.Env.var("MARROW_JDK25_HOME") is .Some(jh25) {
-            if jh25.trim().len() > 0u64 {
-                cands.push(lp_join_os(jh25.trim(), "bin/${exe_name}", os))
-            }
-        }
-        let jh: str = (std.sys.Env.var("JAVA_HOME") ?? "").trim().clone()
-        let j25: Vec<str> = launcher.prism_java25_candidates(
-            os,
-            launcher.JavaDiscovery {
-                prism_root: prism_root.clone(),
-                java_home: move jh,
-                explicit_java: "",
-            },
-        )
+        let labeled: Vec<(str, str)> = mc_driver_java25_candidates_labeled(prism_root, os)
         let i: u64 = 0u64
-        while i < j25.len() {
-            bab_push_unique_str(mut cands, j25[i])
+        while i < labeled.len() {
+            bab_push_unique_str(mut cands, labeled[i].0)
             i += 1u64
         }
-        if os is .Macos {
-            bab_push_unique_str(mut cands, HOMEBREW_JAVA25_MAC)
-        }
     }
+    let is_1710: bool = launcher.is_mc_1_7_10(version)
+    let has_explicit: bool = explicit.len() > 0u64
     let ci: u64 = 0u64
     while ci < cands.len() {
         let p: str = cands[ci].clone()
         if p.len() > 0u64 && md_java_bin_exists(p) {
+            let is_explicit_cand: bool = has_explicit && ci == 0u64
+            if !is_1710 && !is_explicit_cand {
+                let maj: u32 = java_major_from_fs(p)
+                if maj > 0u32 && maj != 25u32 {
+                    ci += 1u64
+                    continue
+                }
+            }
             return (resolve_abs_path(p), true)
         }
         ci += 1u64
