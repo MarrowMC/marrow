@@ -46,14 +46,20 @@ vec3 octDecode(vec2 e) {
     return normalize(v);
 }
 
-vec3 applyBonePos(uint b, vec4 p) {
-    uint i = (b & 255u) * 3u;
-    return vec3(dot(u2.rows[i], p), dot(u2.rows[i + 1u], p), dot(u2.rows[i + 2u], p));
-}
-
-vec3 applyBoneDir(uint b, vec3 d) {
-    uint i = (b & 255u) * 3u;
-    return vec3(dot(u2.rows[i].xyz, d), dot(u2.rows[i + 1u].xyz, d), dot(u2.rows[i + 2u].xyz, d));
+// Singularity-safe inverse-transpose normal transform for column-major upper-3x3 [c0, c1, c2].
+// Uses the cofactor matrix (det(M) * transpose(inverse(M))), flips sign when det(M) < 0 so mirrored
+// transforms match transpose(inverse(M)), and falls back without NaN on degenerate/zero-scale inputs.
+vec3 transformNormal(vec3 c0, vec3 c1, vec3 c2, vec3 n, vec3 fallback) {
+    vec3 k0 = cross(c1, c2);
+    vec3 k1 = cross(c2, c0);
+    vec3 k2 = cross(c0, c1);
+    float det = dot(c0, k0);
+    vec3 tn = k0 * n.x + k1 * n.y + k2 * n.z;
+    if (det < 0.0) {
+        tn = -tn;
+    }
+    float lenSq = dot(tn, tn);
+    return lenSq > 1.0e-20 ? tn * inversesqrt(lenSq) : fallback;
 }
 
 float mcLightCurve(float level) {
@@ -90,22 +96,27 @@ void main() {
     vec3 sn = ln;
     // MESH_FLAG_SKINNED = 1 << 0 (1): apply 4-bone linear-blend skinning only when flagged.
     if ((inFlagsPad.x & 1u) != 0u) {
-        uvec4 joints = inJoints + inFlagsPad.z;
+        uvec4 ji = ((inJoints + inFlagsPad.z) & 255u) * 3u;
+        vec4 sr0 = u2.rows[ji.x] * inWeights.x + u2.rows[ji.y] * inWeights.y
+                 + u2.rows[ji.z] * inWeights.z + u2.rows[ji.w] * inWeights.w;
+        vec4 sr1 = u2.rows[ji.x + 1u] * inWeights.x + u2.rows[ji.y + 1u] * inWeights.y
+                 + u2.rows[ji.z + 1u] * inWeights.z + u2.rows[ji.w + 1u] * inWeights.w;
+        vec4 sr2 = u2.rows[ji.x + 2u] * inWeights.x + u2.rows[ji.y + 2u] * inWeights.y
+                 + u2.rows[ji.z + 2u] * inWeights.z + u2.rows[ji.w + 2u] * inWeights.w;
         vec4 lp = vec4(inPos, 1.0);
-        sp = applyBonePos(joints.x, lp) * inWeights.x
-           + applyBonePos(joints.y, lp) * inWeights.y
-           + applyBonePos(joints.z, lp) * inWeights.z
-           + applyBonePos(joints.w, lp) * inWeights.w;
-        sn = applyBoneDir(joints.x, ln) * inWeights.x
-           + applyBoneDir(joints.y, ln) * inWeights.y
-           + applyBoneDir(joints.z, ln) * inWeights.z
-           + applyBoneDir(joints.w, ln) * inWeights.w;
+        sp = vec3(dot(sr0, lp), dot(sr1, lp), dot(sr2, lp));
+        // BonesUbo stores row-major 3x4 matrices; transpose upper-3x3 rows into columns for cofactor.
+        sn = transformNormal(
+            vec3(sr0.x, sr1.x, sr2.x),
+            vec3(sr0.y, sr1.y, sr2.y),
+            vec3(sr0.z, sr1.z, sr2.z),
+            ln, ln);
     }
     mat4 model = mat4(inModel0, inModel1, inModel2, inModel3);
     vec4 worldRel = model * vec4(sp, 1.0);
     gl_Position = u0.viewProj * worldRel;
     vWorldRel = worldRel.xyz;
-    vNormal = normalize(mat3(model) * sn);
+    vNormal = transformNormal(inModel0.xyz, inModel1.xyz, inModel2.xyz, sn, sn);
     vUv = mix(inUvRect.xy, inUvRect.zw, inUv);
     vTint = inTint;
     vFlags = inFlagsPad.x;

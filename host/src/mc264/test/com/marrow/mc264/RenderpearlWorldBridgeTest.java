@@ -4057,6 +4057,73 @@ public final class RenderpearlWorldBridgeTest {
         }
     }
 
+    /** Float32 mirror of {@code v32.vert}'s {@code transformNormal} for column-major {@code [c0, c1, c2]}. */
+    private static org.joml.Vector3f evalV32TransformNormal(
+        org.joml.Vector3f c0, org.joml.Vector3f c1, org.joml.Vector3f c2,
+        org.joml.Vector3f n, org.joml.Vector3f fallback
+    ) {
+        org.joml.Vector3f k0 = new org.joml.Vector3f(c1).cross(c2);
+        org.joml.Vector3f k1 = new org.joml.Vector3f(c2).cross(c0);
+        org.joml.Vector3f k2 = new org.joml.Vector3f(c0).cross(c1);
+        float det = c0.dot(k0);
+        org.joml.Vector3f tn = new org.joml.Vector3f(
+            k0.x * n.x + k1.x * n.y + k2.x * n.z,
+            k0.y * n.x + k1.y * n.y + k2.y * n.z,
+            k0.z * n.x + k1.z * n.y + k2.z * n.z);
+        if (det < 0.0f) tn.negate();
+        float lenSq = tn.lengthSquared();
+        return lenSq > 1.0e-20f ? tn.mul(1.0f / (float) Math.sqrt(lenSq)) : new org.joml.Vector3f(fallback);
+    }
+
+    private static void testIssue2087CofactorNormalMath() {
+        // 4x Y stretch on p=(x, y/4, k*y) with n=normalize(0, 4k, -1) must match baked normalize(0, k, -1).
+        for (float k : new float[] { -0.125f, 0.125f, 0.5f }) {
+            var nIn = new org.joml.Vector3f(0.0f, 4.0f * k, -1.0f).normalize();
+            var want = new org.joml.Vector3f(0.0f, k, -1.0f).normalize();
+            var got = evalV32TransformNormal(
+                new org.joml.Vector3f(1, 0, 0), new org.joml.Vector3f(0, 4, 0), new org.joml.Vector3f(0, 0, 1),
+                nIn, nIn);
+            check(got.distance(want) < 1.0e-5f, "i2087: 4x Y stretch k=" + k + " got=" + got + " want=" + want);
+            // Mirrored X + 4x Y stretch (det = -4 < 0) keeps (0, k, -1) sign matching transpose(inverse(M)).
+            var gotMir = evalV32TransformNormal(
+                new org.joml.Vector3f(-1, 0, 0), new org.joml.Vector3f(0, 4, 0), new org.joml.Vector3f(0, 0, 1),
+                nIn, nIn);
+            check(gotMir.distance(want) < 1.0e-5f, "i2087: mirrored 4x Y stretch k=" + k);
+        }
+        // Mirrored X flips +X normal to -X.
+        var nx = new org.joml.Vector3f(1, 0, 0);
+        var gotNx = evalV32TransformNormal(
+            new org.joml.Vector3f(-1, 0, 0), new org.joml.Vector3f(0, 4, 0), new org.joml.Vector3f(0, 0, 1),
+            nx, nx);
+        check(gotNx.distance(new org.joml.Vector3f(-1, 0, 0)) < 1.0e-5f, "i2087: mirrored X flips +X normal");
+
+        // Arbitrary rotated + sheared + non-uniformly scaled matrix matches transpose(inverse(M)).
+        var m = new org.joml.Matrix3f().rotateXYZ(0.4f, -0.7f, 0.2f).scale(0.5f, 4.0f, 1.5f);
+        m.m10(m.m10() + 0.35f);
+        var nArb = new org.joml.Vector3f(0.3f, -0.8f, 0.5f).normalize();
+        var wantArb = new org.joml.Matrix3f(m).invert().transpose().transform(new org.joml.Vector3f(nArb)).normalize();
+        var gotArb = evalV32TransformNormal(
+            m.getColumn(0, new org.joml.Vector3f()),
+            m.getColumn(1, new org.joml.Vector3f()),
+            m.getColumn(2, new org.joml.Vector3f()),
+            nArb, nArb);
+        check(gotArb.distance(wantArb) < 1.0e-5f, "i2087: rotated/sheared/scaled matches inverse-transpose");
+
+        // Zero-weight (zero matrix) and singular zero-scale return finite fallback without NaN.
+        var zero = new org.joml.Vector3f(0, 0, 0);
+        var fb = new org.joml.Vector3f(0, 1, 0);
+        var gotZero = evalV32TransformNormal(zero, zero, zero, nx, fb);
+        check(gotZero.isFinite() && gotZero.equals(fb, 0.0f), "i2087: zero matrix falls back cleanly");
+        var gotSing = evalV32TransformNormal(
+            new org.joml.Vector3f(1, 0, 0), zero, new org.joml.Vector3f(0, 0, 1), nx, fb);
+        check(gotSing.isFinite() && gotSing.equals(fb, 0.0f), "i2087: singular matrix falls back cleanly");
+        // Tiny uniform scale (1e-3) stays accurate without tripping the 1e-20 guard.
+        var gotTiny = evalV32TransformNormal(
+            new org.joml.Vector3f(1e-3f, 0, 0), new org.joml.Vector3f(0, 1e-3f, 0), new org.joml.Vector3f(0, 0, 1e-3f),
+            nArb, fb);
+        check(gotTiny.distance(nArb) < 1.0e-5f, "i2087: tiny 1e-3 uniform scale preserved");
+    }
+
     private static void testV32InstancedPipelineAndRingedBuffer() throws IOException, InterruptedException {
         // 1. Constants, CreateInfo layout, Renderpearl limits, and Metal 3 slot/format compatibility.
         check(RenderpearlWorldBridge.HANDLE_DYN_INST_VBO == 0x4000_000EL, "HANDLE_DYN_INST_VBO == 0x4000_000E");
@@ -4385,6 +4452,12 @@ public final class RenderpearlWorldBridgeTest {
                 check(v32Src.contains("vec3 sp = inPos;") && v32Src.contains("vec3 sn = ln;")
                     && v32Src.contains("if ((inFlagsPad.x & 1u) != 0u)"),
                     "i2074: v32.vert defaults to identity and gates skinning on MESH_FLAG_SKINNED");
+                check(v32Src.contains("vec3 transformNormal(")
+                    && v32Src.contains("if (det < 0.0)")
+                    && !v32Src.contains("normalize(mat3(model) * sn)")
+                    && !v32Src.contains("applyBoneDir("),
+                    "i2087: v32.vert uses cofactor transformNormal for bone and model normals");
+                testIssue2087CofactorNormalMath();
                 Path srcSpv = tmp.resolve("v32.src.vert.spv");
                 runTool(List.of(glslc.toString(), "--target-env=vulkan1.0", "-O", "-Werror",
                     shDir.resolve("v32.vert").toString(), "-o", srcSpv.toString()), "glslc v32.vert");
@@ -4495,6 +4568,12 @@ public final class RenderpearlWorldBridgeTest {
                 check(insideSkin.contains(bonesParam + "."), tag + " MSL reads BonesUbo inside MESH_FLAG_SKINNED branch");
                 check(!outsideSkin.contains(bonesParam + "."),
                     tag + " MSL never reads BonesUbo outside MESH_FLAG_SKINNED branch");
+                // #2087: both skinned bone and instance model normals use cofactor cross products
+                // (3 inside the MESH_FLAG_SKINNED branch for skinM, 3 outside for inModel0..2).
+                check(countOccurrences(insideSkin, "cross(") >= 3,
+                    tag + " MSL uses cofactor cross products for skinned bone normal");
+                check(countOccurrences(outsideSkin, "cross(") >= 3,
+                    tag + " MSL uses cofactor cross products for instance model normal");
             }
         } finally {
             try (var stream = Files.list(tmp)) {
