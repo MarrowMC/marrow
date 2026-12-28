@@ -1449,6 +1449,75 @@ test "issue_2049_check_assets_dir_clot_precedence_matches_fuse" {
     }
 }
 
+test "issue_2050_check_assets_merges_split_atlases_and_lang" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root: str = pjoin(std.sys.temp_dir(), "marrow-car-2050-tmp")
+        fs_remove_tree_quiet(root)
+        defer fs_remove_tree_quiet(root)
+
+        let atlas_p: str = "assets/minecraft/atlases/items.json"
+        let lang_p: str = "assets/demo/lang/en_us.json"
+        let atlas_iron: str = "{\"sources\":[{\"type\":\"minecraft:single\",\"resource\":\"minecraft:item/iron_ingot\",\"sprite\":\"demo:item/iron\"}]}"
+        let atlas_gold: str = "{\"sources\":[{\"type\":\"minecraft:single\",\"resource\":\"minecraft:item/gold_ingot\",\"sprite\":\"demo:item/gold\"}]}"
+
+        // 1. Split across mod_dir and loose --assets-dir.
+        let m1: str = pjoin(root, "m1")
+        let l1: str = pjoin(root, "l1")
+        car_test_write_mod_shell(m1, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(m1, atlas_p), atlas_iron)
+        assert fs_write_text(pjoin(m1, lang_p), "{\"item.demo.other\":\"Other\"}")
+        assert fs_write_text(pjoin(m1, "assets/demo/models/item/gem.json"),
+            "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/gold\",\"layer1\":\"demo:item/iron\"}}")
+        assert fs_write_text(pjoin(l1, atlas_p), atlas_gold)
+        assert fs_write_text(pjoin(l1, lang_p), "{\"item.demo.gem\":\"Gem\"}")
+        let r1: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs(m1, "demo", "", [l1], mut r1)
+        assert r1.error_count == 0u64
+        assert r1.warning_count == 0u64
+
+        // 2. Split across .clot and loose inside the same --assets-dir.
+        let m2: str = pjoin(root, "m2")
+        let l2: str = pjoin(root, "l2")
+        car_test_write_mod_shell(m2, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(m2, "assets/demo/models/item/gem.json"),
+            "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/gold\",\"layer1\":\"demo:item/iron\"}}")
+        assert fs_mkdir_all(l2)
+        let cb: pack.ClotBuilder = pack.ClotBuilder.new()
+        cb.add_asset(atlas_p, atlas_iron)
+        cb.add_asset(lang_p, "{\"item.demo.other\":\"Other\"}")
+        let cbytes: Vec<u8> = pack.ClotBuilder.finish(move cb)
+        assert fs_write_bytes(pjoin(l2, "base.clot"), cbytes.view_of())
+        assert fs_write_text(pjoin(l2, atlas_p), atlas_gold)
+        assert fs_write_text(pjoin(l2, lang_p), "{\"item.demo.gem\":\"Gem\"}")
+        let r2: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs(m2, "demo", "", [l2], mut r2)
+        assert r2.error_count == 0u64
+        assert r2.warning_count == 0u64
+
+        // 3. First-wins empty lang value in mod_dir matches fuse's merge_lang_json.
+        let m3: str = pjoin(root, "m3")
+        let l3: str = pjoin(root, "l3")
+        car_test_write_mod_shell(m3, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(m3, lang_p), "{\"item.demo.gem\":\"\"}")
+        assert fs_write_text(pjoin(m3, "assets/demo/models/item/gem.json"),
+            "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"minecraft:item/diamond\"}}")
+        assert fs_write_text(pjoin(l3, lang_p), "{\"item.demo.gem\":\"Gem\"}")
+        let r3: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs(m3, "demo", "", [l3], mut r3)
+        assert r3.error_count == 0u64
+        assert car_test_has_item(r3, false, "missing_lang", "item.demo.gem")
+
+        // 4. Malformed second loose atlas and lang files are still reported as invalid_json.
+        let l4: str = pjoin(root, "l4")
+        assert fs_write_text(pjoin(l4, atlas_p), "{broken")
+        assert fs_write_text(pjoin(l4, lang_p), "{broken")
+        let r4: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs(m1, "demo", "", [l4], mut r4)
+        assert car_test_count_path_rule(r4, true, "invalid_json", atlas_p) == 1u64
+        assert car_test_count_path_rule(r4, true, "invalid_json", lang_p) == 1u64
+    }
+}
+
 test "issue_1998_check_assets_refuses_all_invalid_data_json" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let root: str = pjoin(std.sys.temp_dir(), "marrow-car-1998-tmp")

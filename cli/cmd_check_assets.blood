@@ -179,6 +179,12 @@ priv struct CarBuilderInfo {
     pub literals: Map<str, bool>
 }
 
+priv struct CarMergedEntry {
+    pub is_source: bool
+    pub disk_path: str
+    pub clot_bytes: Vec<u8>
+}
+
 priv struct CarCtx {
     pub mod_dir: str
     pub mod_id: str
@@ -192,6 +198,8 @@ priv struct CarCtx {
     pub vfs_files: Map<str, bool>
     pub disk_files: Map<str, str>
     pub clot_json: Map<str, Vec<u8>>
+    pub merged_index: Map<str, u64>
+    pub merged_sources: Vec<Vec<CarMergedEntry>>
     pub source_files: Vec<str>
     pub source_set: Map<str, bool>
     pub mod_dir_data: Map<str, bool>
@@ -240,6 +248,8 @@ priv fn car_ctx_new(mod_dir: str, mod_id: str, pkg_name: str, path_prefix: str) 
         vfs_files: Map.new<str, bool>()
         disk_files: Map.new<str, str>()
         clot_json: Map.new<str, Vec<u8>>()
+        merged_index: Map.new<str, u64>()
+        merged_sources: Vec.new<Vec<CarMergedEntry>>()
         source_files: Vec.new<str>()
         source_set: Map.new<str, bool>()
         mod_dir_data: Map.new<str, bool>()
@@ -484,6 +494,51 @@ priv fn car_check_data_json_syntax(
         let prefix: str = ctx.path_prefix.clone()
         car_push_item(mut report, prefix, true, "invalid_json", pack_path, "", "invalid ${label} JSON (expected a JSON object)")
     }
+}
+
+priv fn car_is_mergeable_asset_path(pack_path: str) -> bool {
+    fuse_is_atlas_json_pack_path(pack_path)
+        || (fuse_is_lang_json_pack_path(pack_path) && pack_path.ends_with("/lang/en_us.json"))
+}
+
+priv fn car_record_merged_entry(mut ctx: CarCtx, pack_path: str, move entry: CarMergedEntry) {
+    match ctx.merged_index.lookup(pack_path) {
+        .Some(idx) => {
+            ctx.merged_sources[idx].push(move entry)
+        },
+        .None => {
+            let idx: u64 = ctx.merged_sources.len()
+            let bucket: Vec<CarMergedEntry> = [move entry]
+            ctx.merged_index.insert(pack_path.clone(), idx)
+            ctx.merged_sources.push(move bucket)
+        },
+    }
+}
+
+priv fn car_read_merged_entries(ctx: CarCtx, pack_path: str) -> Vec<(bool, Vec<u8>)> needs { std.sys.Fs } {
+    let out: Vec<(bool, Vec<u8>)> = Vec.new<(bool, Vec<u8>)>()
+    if ctx.merged_index.lookup(pack_path) is .Some(idx) {
+        let n: u64 = ctx.merged_sources[idx].len()
+        let i: u64 = 0u64
+        while i < n {
+            let is_src: bool = ctx.merged_sources[idx][i].is_source
+            if is_src {
+                let dp: str = ctx.merged_sources[idx][i].disk_path.clone()
+                if fs_read_bytes(dp) is .Some(raw) {
+                    out.push((true, move raw))
+                }
+            } else {
+                let raw: Vec<u8> = fuse_clone_slice(ctx.merged_sources[idx][i].clot_bytes.view_of())
+                out.push((false, move raw))
+            }
+            i += 1u64
+        }
+        return out
+    }
+    if car_read_bytes(ctx, pack_path) is .Some(raw) {
+        out.push((ctx.source_set.contains(pack_path), move raw))
+    }
+    out
 }
 
 priv fn car_read_bytes(ctx: CarCtx, pack_path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
@@ -1004,6 +1059,14 @@ priv fn car_record_disk_tree(
             }
         }
         ctx.vfs_files.insert(pack_path.clone(), true)
+        let is_mergeable: bool = car_is_mergeable_asset_path(pack_path)
+        if is_mergeable {
+            car_record_merged_entry(mut ctx, pack_path, CarMergedEntry {
+                is_source: true
+                disk_path: full_path.clone()
+                clot_bytes: Vec.new<u8>()
+            })
+        }
         // Match fuse_stage_emit_vfs_raw first-wins ordering: an earlier .clot entry
         // shadows a later loose file at the same non-mergeable pack path.
         let shadowed_by_clot: bool = ctx.clot_json.contains(pack_path)
@@ -1013,7 +1076,7 @@ priv fn car_record_disk_tree(
                 ctx.mod_dir_data.insert(pack_path.clone(), true)
             }
         }
-        if !shadowed_by_clot && !ctx.source_set.contains(pack_path) {
+        if (!shadowed_by_clot || is_mergeable) && !ctx.source_set.contains(pack_path) {
             ctx.source_set.insert(pack_path.clone(), true)
             ctx.source_files.push(move pack_path)
         }
@@ -1102,6 +1165,13 @@ priv fn car_ingest_clot_file(
                     }
                 }
                 ctx.vfs_files.insert(p_str.clone(), true)
+                if car_is_mergeable_asset_path(p_str) {
+                    car_record_merged_entry(mut ctx, p_str, CarMergedEntry {
+                        is_source: false
+                        disk_path: ""
+                        clot_bytes: fuse_clone_slice(d_bytes)
+                    })
+                }
                 if car_should_cache_clot_json(p_str) && !ctx.disk_files.contains(p_str) && !ctx.clot_json.contains(p_str) {
                     ctx.clot_json.insert(p_str.clone(), fuse_clone_slice(d_bytes))
                 }
@@ -1811,9 +1881,9 @@ priv fn car_ingest_atlases(
     let ai: u64 = 0u64
     while ai < atlas_paths.len() {
         let pp: str = atlas_paths[ai].clone()
-        let is_source: bool = ctx.source_set.contains(pp)
+        let any_source: bool = ctx.source_set.contains(pp)
         ai += 1u64
-        if is_source && pp.starts_with("assets/minecraft/atlases/") && pp.ends_with(".json") {
+        if any_source && pp.starts_with("assets/minecraft/atlases/") && pp.ends_with(".json") {
             let pfx_len: u64 = 25u64
             let end_len: u64 = pp.len() - 5u64
             if end_len > pfx_len {
@@ -1832,188 +1902,191 @@ priv fn car_ingest_atlases(
                 }
             }
         }
-        let .Some(raw) = car_read_bytes(ctx, pp) else {
-            continue
-        }
-        let doc: std.json.Doc = match car_parse_json_doc(raw.view_of()) {
-            .Ok { value } => move value,
-            .Err { error } => {
+        let entries: Vec<(bool, Vec<u8>)> = car_read_merged_entries(ctx, pp)
+        let ei: u64 = 0u64
+        while ei < entries.len() {
+            let (is_source, raw) = entries[ei]
+            ei += 1u64
+            let doc: std.json.Doc = match car_parse_json_doc(raw.view_of()) {
+                .Ok { value } => move value,
+                .Err { error } => {
+                    if is_source {
+                        let prefix: str = ctx.path_prefix.clone()
+                        car_push_item(mut report, prefix, true, "invalid_json", pp, "", "invalid atlas JSON: ${error}")
+                    }
+                    continue
+                },
+            }
+            let root: std.json.DocNode = doc.root()
+            if !root.is_object() {
                 if is_source {
                     let prefix: str = ctx.path_prefix.clone()
-                    car_push_item(mut report, prefix, true, "invalid_json", pp, "", "invalid atlas JSON: ${error}")
+                    car_push_item(mut report, prefix, true, "invalid_json", pp, "", "invalid atlas JSON (expected a JSON object)")
                 }
                 continue
-            },
-        }
-        let root: std.json.DocNode = doc.root()
-        if !root.is_object() {
-            if is_source {
-                let prefix: str = ctx.path_prefix.clone()
-                car_push_item(mut report, prefix, true, "invalid_json", pp, "", "invalid atlas JSON (expected a JSON object)")
             }
-            continue
-        }
-        let .Some(sources) = root.get("sources") else {
-            continue
-        }
-        if !sources.is_array() {
-            continue
-        }
-        let sit: std.json.DocElems = sources.elems()
-        loop {
-            let .Some(src) = sit.next(sources) else {
-                break
-            }
-            if !src.is_object() {
+            let .Some(sources) = root.get("sources") else {
                 continue
             }
-            let .Some(tn) = src.get("type") else {
+            if !sources.is_array() {
                 continue
             }
-            let .Some(raw_ty) = tn.as_str() else {
-                continue
-            }
-            let ty: str = car_strip_mc_prefix(raw_ty)
-            if ty == "single" {
-                if src.get("resource") is .Some(rn) {
-                    if rn.as_str() is .Some(rraw) {
-                        if car_atlas_check_backing_tex(mut ctx, mut report, pp, rraw, is_source) is .Some((rns, rpath)) {
-                            let sprite_opt: Option<str> = match src.get("sprite") {
-                                .Some(spn) => spn.as_str(),
-                                .None => .None,
-                            }
-                            if sprite_opt is .Some(sraw) {
-                                car_atlas_add_sprite(mut ctx, mut report, pp, sraw, is_source)
-                            } else {
-                                let _ = ctx.atlas_sprites.insert("${rns}:${rpath}")
-                            }
-                        }
-                    }
+            let sit: std.json.DocElems = sources.elems()
+            loop {
+                let .Some(src) = sit.next(sources) else {
+                    break
                 }
-            } else if ty == "directory" {
-                let src_opt: Option<str> = match src.get("source") {
-                    .Some(dn) => dn.as_str(),
-                    .None => .None,
+                if !src.is_object() {
+                    continue
                 }
-                let pfx_opt: Option<str> = match src.get("prefix") {
-                    .Some(pn) => pn.as_str(),
-                    .None => .None,
+                let .Some(tn) = src.get("type") else {
+                    continue
                 }
-                if src_opt is .Some(dsrc) && pfx_opt is .Some(dpfx) {
-                    let clean_src: str = car_atlas_trim_trailing_slashes(dsrc)
-                    let src_prefix: str = if clean_src.len() == 0u64 { "" } else { "${clean_src}/" }
-                    // Identity mappings (for example `source: "block"`, `prefix: "block/"`)
-                    // only emit sprites that already exist at the same PNG path in `vfs_files`.
-                    let src_ok: bool = if clean_src.len() == 0u64 {
-                        true
-                    } else {
-                        let sb: [u8] = clean_src
-                        fuse_is_valid_id_path(sb)
-                    }
-                    if src_ok && src_prefix != dpfx {
-                        let dkey: str = "${src_prefix}\n${dpfx}"
-                        if seen_dirs.insert(move dkey) {
-                            dir_sources.push(move src_prefix)
-                            dir_prefixes.push(move dpfx)
-                        }
-                    }
+                let .Some(raw_ty) = tn.as_str() else {
+                    continue
                 }
-            } else if ty == "paletted_permutations" {
-                let sep: str = match src.get("separator") {
-                    .Some(sepn) => sepn.as_str() ?? "_",
-                    .None => "_",
-                }
-                let key_ok: bool = match src.get("palette_key") {
-                    .Some(pkn) => match pkn.as_str() {
-                        .Some(pk_raw) => car_atlas_check_palette(mut ctx, mut report, pp, pk_raw, is_source),
-                        .None => false,
-                    },
-                    .None => false,
-                }
-                if !key_ok && is_source && !(src.get("palette_key") is .Some(pkn2) && pkn2.is_str()) {
-                    let prefix: str = ctx.path_prefix.clone()
-                    car_push_item(mut report, prefix, true, "missing_palette", pp, "", "paletted_permutations source is missing required string 'palette_key'")
-                }
-                let perm_keys: Vec<str> = Vec.new<str>()
-                if src.get("permutations") is .Some(pmn) {
-                    if pmn.is_object() {
-                        let pit: std.json.DocFields = pmn.fields()
-                        loop {
-                            let .Some(pf) = pit.next(pmn) else {
-                                break
-                            }
-                            if pf.value.as_str() is .Some(pv_raw) {
-                                let perm_ok: bool = car_atlas_check_palette(mut ctx, mut report, pp, pv_raw, is_source)
-                                if key_ok && perm_ok {
-                                    perm_keys.push(pf.key_str())
+                let ty: str = car_strip_mc_prefix(raw_ty)
+                if ty == "single" {
+                    if src.get("resource") is .Some(rn) {
+                        if rn.as_str() is .Some(rraw) {
+                            if car_atlas_check_backing_tex(mut ctx, mut report, pp, rraw, is_source) is .Some((rns, rpath)) {
+                                let sprite_opt: Option<str> = match src.get("sprite") {
+                                    .Some(spn) => spn.as_str(),
+                                    .None => .None,
+                                }
+                                if sprite_opt is .Some(sraw) {
+                                    car_atlas_add_sprite(mut ctx, mut report, pp, sraw, is_source)
+                                } else {
+                                    let _ = ctx.atlas_sprites.insert("${rns}:${rpath}")
                                 }
                             }
                         }
                     }
-                }
-                if src.get("textures") is .Some(txn) {
-                    if txn.is_array() {
-                        let tn_len: u64 = txn.len()
-                        let ti: u64 = 0u64
-                        while ti < tn_len {
-                            if txn.at(ti) is .Some(titem) {
-                                if titem.as_str() is .Some(traw) {
-                                    if car_atlas_check_backing_tex(mut ctx, mut report, pp, traw, is_source) is .Some((tns, tpath)) {
-                                        let pi: u64 = 0u64
-                                        while pi < perm_keys.len() {
-                                            let out_path: str = "${tpath}${sep}${perm_keys[pi]}"
-                                            let ob: [u8] = out_path
-                                            if fuse_is_valid_id_path(ob) {
-                                                let _ = ctx.atlas_sprites.insert("${tns}:${out_path}")
-                                            }
-                                            pi += 1u64
-                                        }
+                } else if ty == "directory" {
+                    let src_opt: Option<str> = match src.get("source") {
+                        .Some(dn) => dn.as_str(),
+                        .None => .None,
+                    }
+                    let pfx_opt: Option<str> = match src.get("prefix") {
+                        .Some(pn) => pn.as_str(),
+                        .None => .None,
+                    }
+                    if src_opt is .Some(dsrc) && pfx_opt is .Some(dpfx) {
+                        let clean_src: str = car_atlas_trim_trailing_slashes(dsrc)
+                        let src_prefix: str = if clean_src.len() == 0u64 { "" } else { "${clean_src}/" }
+                        // Identity mappings (for example `source: "block"`, `prefix: "block/"`)
+                        // only emit sprites that already exist at the same PNG path in `vfs_files`.
+                        let src_ok: bool = if clean_src.len() == 0u64 {
+                            true
+                        } else {
+                            let sb: [u8] = clean_src
+                            fuse_is_valid_id_path(sb)
+                        }
+                        if src_ok && src_prefix != dpfx {
+                            let dkey: str = "${src_prefix}\n${dpfx}"
+                            if seen_dirs.insert(move dkey) {
+                                dir_sources.push(move src_prefix)
+                                dir_prefixes.push(move dpfx)
+                            }
+                        }
+                    }
+                } else if ty == "paletted_permutations" {
+                    let sep: str = match src.get("separator") {
+                        .Some(sepn) => sepn.as_str() ?? "_",
+                        .None => "_",
+                    }
+                    let key_ok: bool = match src.get("palette_key") {
+                        .Some(pkn) => match pkn.as_str() {
+                            .Some(pk_raw) => car_atlas_check_palette(mut ctx, mut report, pp, pk_raw, is_source),
+                            .None => false,
+                        },
+                        .None => false,
+                    }
+                    if !key_ok && is_source && !(src.get("palette_key") is .Some(pkn2) && pkn2.is_str()) {
+                        let prefix: str = ctx.path_prefix.clone()
+                        car_push_item(mut report, prefix, true, "missing_palette", pp, "", "paletted_permutations source is missing required string 'palette_key'")
+                    }
+                    let perm_keys: Vec<str> = Vec.new<str>()
+                    if src.get("permutations") is .Some(pmn) {
+                        if pmn.is_object() {
+                            let pit: std.json.DocFields = pmn.fields()
+                            loop {
+                                let .Some(pf) = pit.next(pmn) else {
+                                    break
+                                }
+                                if pf.value.as_str() is .Some(pv_raw) {
+                                    let perm_ok: bool = car_atlas_check_palette(mut ctx, mut report, pp, pv_raw, is_source)
+                                    if key_ok && perm_ok {
+                                        perm_keys.push(pf.key_str())
                                     }
                                 }
                             }
-                            ti += 1u64
                         }
                     }
-                }
-            } else if ty == "unstitch" {
-                if src.get("resource") is .Some(rn) {
-                    if rn.as_str() is .Some(rraw) {
-                        if car_atlas_check_backing_tex(mut ctx, mut report, pp, rraw, is_source) is .Some(_) {
-                            if src.get("regions") is .Some(rgn) {
-                                if rgn.is_array() {
-                                    let rn_len: u64 = rgn.len()
-                                    let ri: u64 = 0u64
-                                    while ri < rn_len {
-                                        if rgn.at(ri) is .Some(reg_node) {
-                                            if reg_node.is_object() {
-                                                if reg_node.get("sprite") is .Some(spn) {
-                                                    if spn.as_str() is .Some(sraw) {
-                                                        car_atlas_add_sprite(mut ctx, mut report, pp, sraw, is_source)
+                    if src.get("textures") is .Some(txn) {
+                        if txn.is_array() {
+                            let tn_len: u64 = txn.len()
+                            let ti: u64 = 0u64
+                            while ti < tn_len {
+                                if txn.at(ti) is .Some(titem) {
+                                    if titem.as_str() is .Some(traw) {
+                                        if car_atlas_check_backing_tex(mut ctx, mut report, pp, traw, is_source) is .Some((tns, tpath)) {
+                                            let pi: u64 = 0u64
+                                            while pi < perm_keys.len() {
+                                                let out_path: str = "${tpath}${sep}${perm_keys[pi]}"
+                                                let ob: [u8] = out_path
+                                                if fuse_is_valid_id_path(ob) {
+                                                    let _ = ctx.atlas_sprites.insert("${tns}:${out_path}")
+                                                }
+                                                pi += 1u64
+                                            }
+                                        }
+                                    }
+                                }
+                                ti += 1u64
+                            }
+                        }
+                    }
+                } else if ty == "unstitch" {
+                    if src.get("resource") is .Some(rn) {
+                        if rn.as_str() is .Some(rraw) {
+                            if car_atlas_check_backing_tex(mut ctx, mut report, pp, rraw, is_source) is .Some(_) {
+                                if src.get("regions") is .Some(rgn) {
+                                    if rgn.is_array() {
+                                        let rn_len: u64 = rgn.len()
+                                        let ri: u64 = 0u64
+                                        while ri < rn_len {
+                                            if rgn.at(ri) is .Some(reg_node) {
+                                                if reg_node.is_object() {
+                                                    if reg_node.get("sprite") is .Some(spn) {
+                                                        if spn.as_str() is .Some(sraw) {
+                                                            car_atlas_add_sprite(mut ctx, mut report, pp, sraw, is_source)
+                                                        }
                                                     }
                                                 }
                                             }
+                                            ri += 1u64
                                         }
-                                        ri += 1u64
                                     }
                                 }
                             }
                         }
                     }
-                }
-            } else if ty == "marrow:concentric_rings" {
-                if src.get("source") is .Some(rn) {
-                    if rn.as_str() is .Some(rraw) {
-                        if car_atlas_check_backing_tex(mut ctx, mut report, pp, rraw, is_source) is .Some(_) {
-                            if src.get("sprite") is .Some(spn) {
-                                if spn.as_str() is .Some(sraw) {
-                                    car_atlas_add_sprite(mut ctx, mut report, pp, sraw, is_source)
+                } else if ty == "marrow:concentric_rings" {
+                    if src.get("source") is .Some(rn) {
+                        if rn.as_str() is .Some(rraw) {
+                            if car_atlas_check_backing_tex(mut ctx, mut report, pp, rraw, is_source) is .Some(_) {
+                                if src.get("sprite") is .Some(spn) {
+                                    if spn.as_str() is .Some(sraw) {
+                                        car_atlas_add_sprite(mut ctx, mut report, pp, sraw, is_source)
+                                    }
                                 }
                             }
                         }
                     }
+                } else if ty == "filter" {
+                    // Intentionally ignored; see doc comment above.
                 }
-            } else if ty == "filter" {
-                // Intentionally ignored; see doc comment above.
             }
         }
     }
@@ -3442,11 +3515,12 @@ priv fn car_check_en_us_lang(
     let i: u64 = 0u64
     while i < lang_paths.len() {
         let pp: str = lang_paths[i].clone()
-        let is_src: bool = ctx.source_set.contains(pp)
         if car_split_pack_ns(pp, "assets/") is .Some((ns, _rest)) {
             has_lang_ns.insert(ns, true)
         }
-        if car_read_bytes(ctx, pp) is .Some(raw) {
+        let entries: Vec<(bool, Vec<u8>)> = car_read_merged_entries(ctx, pp)
+        if entries.len() == 1u64 {
+            let (is_src, raw) = entries[0u64]
             match car_parse_json_doc(raw.view_of()) {
                 .Err { error } => {
                     if is_src {
@@ -3473,6 +3547,46 @@ priv fn car_check_en_us_lang(
                         }
                     }
                 },
+            }
+        } else if entries.len() >= 2u64 {
+            let raws: Vec<Vec<u8>> = Vec.with_capacity<Vec<u8>>(entries.len())
+            let paths: Vec<str> = Vec.with_capacity<str>(entries.len())
+            let ei: u64 = 0u64
+            while ei < entries.len() {
+                let (is_src, raw) = entries[ei]
+                if is_src {
+                    match car_parse_json_doc(raw.view_of()) {
+                        .Err { error } => {
+                            car_push_item(mut report, ctx.path_prefix, true, "invalid_json", pp, "", "invalid en_us.json: ${error}")
+                        },
+                        .Ok { value: doc } => {
+                            if !doc.root().is_object() {
+                                car_push_item(mut report, ctx.path_prefix, true, "invalid_json", pp, "", "invalid en_us.json (expected a JSON object)")
+                            }
+                        },
+                    }
+                }
+                raws.push(fuse_clone_slice(raw.view_of()))
+                paths.push(pp.clone())
+                ei += 1u64
+            }
+            let merge_warns: Vec<str> = Vec.new<str>()
+            let merged: Vec<u8> = importer.merge_lang_json(raws.view_of(), paths.view_of(), mut merge_warns)
+            if car_parse_json_doc(merged.view_of()) is .Ok { value: doc } {
+                let root: std.json.DocNode = doc.root()
+                if root.is_object() {
+                    let it: std.json.DocFields = root.fields()
+                    loop {
+                        let .Some(f) = it.next(root) else {
+                            break
+                        }
+                        if f.value.as_str() is .Some(val) {
+                            if val.len() > 0u64 {
+                                keys.insert(f.key_str(), true)
+                            }
+                        }
+                    }
+                }
             }
         }
         i += 1u64
