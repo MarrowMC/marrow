@@ -72,10 +72,15 @@ public final class WorldRenderCodec {
     public static final int ITEM_FLAG_BLOCK_STATE = 1 << 5;
     public static final int ITEM_FLAG_BLOCK_CORNER_ORIGIN = 1 << 6;
     public static final int ITEM_FLAG_ENTITY_PHASE = 1 << 7;
+    /** Apply Minecraft's full white flash overlay ({@code OverlayTexture.u(1.0f)}). */
+    public static final int ITEM_FLAG_OVERLAY_WHITE = 1 << 8;
+    /** Apply Minecraft's red hurt overlay ({@code OverlayTexture.v(true)}). */
+    public static final int ITEM_FLAG_OVERLAY_HURT = 1 << 9;
     public static final int ITEM_FLAG_VALID_MASK =
         ITEM_FLAG_FULLBRIGHT | ITEM_FLAG_FLAT_LIGHT | ITEM_FLAG_AUTO_LIGHT
             | ITEM_FLAG_DEPTH_BIAS | ITEM_FLAG_MIN_LIGHT
-            | ITEM_FLAG_BLOCK_STATE | ITEM_FLAG_BLOCK_CORNER_ORIGIN | ITEM_FLAG_ENTITY_PHASE;
+            | ITEM_FLAG_BLOCK_STATE | ITEM_FLAG_BLOCK_CORNER_ORIGIN | ITEM_FLAG_ENTITY_PHASE
+            | ITEM_FLAG_OVERLAY_WHITE | ITEM_FLAG_OVERLAY_HURT;
     private static final int ITEM_FLAGS_EXCLUSIVE = ITEM_FLAG_ENTITY_PHASE | ITEM_FLAG_FLAT_LIGHT;
 
     public static final int TEXT_ALIGN_MASK = 3;

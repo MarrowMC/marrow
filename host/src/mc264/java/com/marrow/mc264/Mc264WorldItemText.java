@@ -738,6 +738,21 @@ public final class Mc264WorldItemText implements AutoCloseable {
         return blockModelResolver;
     }
 
+    /**
+     * Maps {@link WorldRenderCodec#ITEM_FLAG_OVERLAY_WHITE} and
+     * {@link WorldRenderCodec#ITEM_FLAG_OVERLAY_HURT} to packed {@link OverlayTexture} coordinates,
+     * matching {@code TntMinecartRenderer.submitWhiteSolidBlock} and
+     * {@code LivingEntityRenderer.getOverlayCoords}.
+     */
+    static int resolveOverlayCoords(int flags) {
+        boolean white = (flags & WorldRenderCodec.ITEM_FLAG_OVERLAY_WHITE) != 0;
+        boolean hurt = (flags & WorldRenderCodec.ITEM_FLAG_OVERLAY_HURT) != 0;
+        if (!white && !hurt) {
+            return OverlayTexture.NO_OVERLAY;
+        }
+        return OverlayTexture.pack(OverlayTexture.u(white ? 1.0f : 0.0f), OverlayTexture.v(hurt));
+    }
+
     BlockState resolveBlockState(long blockHash, int stateId) {
         if (stateId != 0) {
             if (stateId < 0) return null;
@@ -913,9 +928,9 @@ public final class Mc264WorldItemText implements AutoCloseable {
                 if ((wi.flags() & WorldRenderCodec.ITEM_FLAG_BLOCK_CORNER_ORIGIN) == 0) {
                     poseStack.translate(-0.5f, -0.5f, -0.5f);
                 }
-                blockState.submit(poseStack, target, light, OverlayTexture.NO_OVERLAY, 0);
+                blockState.submit(poseStack, target, light, resolveOverlayCoords(wi.flags()), 0);
             } else {
-                state.submit(poseStack, target, light, OverlayTexture.NO_OVERLAY, 0);
+                state.submit(poseStack, target, light, resolveOverlayCoords(wi.flags()), 0);
             }
         } finally {
             poseStack.popPose();
@@ -1487,9 +1502,9 @@ public final class Mc264WorldItemText implements AutoCloseable {
                         if ((wi.flags() & WorldRenderCodec.ITEM_FLAG_BLOCK_CORNER_ORIGIN) == 0) {
                             handPose.translate(-0.5f, -0.5f, -0.5f);
                         }
-                        blockState.submit(handPose, collector, light, OverlayTexture.NO_OVERLAY, 0);
+                        blockState.submit(handPose, collector, light, resolveOverlayCoords(wi.flags()), 0);
                     } else {
-                        state.submit(handPose, collector, light, OverlayTexture.NO_OVERLAY, 0);
+                        state.submit(handPose, collector, light, resolveOverlayCoords(wi.flags()), 0);
                     }
                 } finally {
                     handPose.popPose();

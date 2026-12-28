@@ -83,6 +83,15 @@ pub const WORLD_ITEM_FLAG_BLOCK_CORNER_ORIGIN: u16 = 1u16 << 6u16
 /// (entities share the world's lighting) or `WORLD_ITEM_SPACE_CAMERA` (drawn in the post-world hand
 /// pass); has no effect on `WORLD_ITEM_SPACE_FIRST_PERSON_*_HAND`.
 pub const WORLD_ITEM_FLAG_ENTITY_PHASE: u16 = 1u16 << 7u16
+/// `WorldItemInstance.flags` bit 8: apply Minecraft's full white flash overlay (`OverlayTexture.u(1.0f)`,
+/// matching primed TNT's `TntMinecartRenderer.submitWhiteSolidBlock`, leaving 25% of the texture visible)
+/// when submitting the item or `WORLD_ITEM_FLAG_BLOCK_STATE` model.
+pub const WORLD_ITEM_FLAG_OVERLAY_WHITE: u16 = 1u16 << 8u16
+/// `WorldItemInstance.flags` bit 9: apply Minecraft's red hurt overlay (`OverlayTexture.v(true)`,
+/// matching `LivingEntityRenderer.getOverlayCoords`). May be combined with `WORLD_ITEM_FLAG_OVERLAY_WHITE`
+/// (passes both `u(1.0f)` and `v(true)`, as on a hurt flashing creeper; vanilla's overlay texture uses
+/// the red row whenever `v < 8`).
+pub const WORLD_ITEM_FLAG_OVERLAY_HURT: u16 = 1u16 << 9u16
 /// Bitmask of all recognized `WorldItemInstance.flags` bits.
 pub const WORLD_ITEM_FLAG_VALID_MASK: u16 =
     WORLD_ITEM_FLAG_FULLBRIGHT
@@ -93,6 +102,8 @@ pub const WORLD_ITEM_FLAG_VALID_MASK: u16 =
     | WORLD_ITEM_FLAG_BLOCK_STATE
     | WORLD_ITEM_FLAG_BLOCK_CORNER_ORIGIN
     | WORLD_ITEM_FLAG_ENTITY_PHASE
+    | WORLD_ITEM_FLAG_OVERLAY_WHITE
+    | WORLD_ITEM_FLAG_OVERLAY_HURT
 
 /// Maximum `WorldTextCmd` records accepted across all mods per frame.
 pub const WORLD_TEXT_MAX_PER_FRAME: u32 = 4096u32
@@ -196,7 +207,7 @@ pub struct WorldItemInstance {
     pub quat: [f32; 4]
     /// Non-uniform `[sx, sy, sz]` scale (each finite and `|s| <= 64.0`, non-zero).
     pub scale: [f32; 3]
-    /// Bitmask of `WORLD_ITEM_FLAG_*` bits.
+    /// Bitmask of `WORLD_ITEM_FLAG_*` bits (including `WORLD_ITEM_FLAG_OVERLAY_WHITE` and `WORLD_ITEM_FLAG_OVERLAY_HURT`).
     pub flags: u16
     /// Reserved padding (always `0`).
     pub pad: u16

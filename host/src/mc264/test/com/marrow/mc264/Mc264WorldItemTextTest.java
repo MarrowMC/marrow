@@ -80,6 +80,45 @@ public final class Mc264WorldItemTextTest {
         check(WorldRenderCodec.decodeWorldItems(ib, w, mh, oh, cam) == 2 && w.size() == 1 && w.get(0).itemHash() == 0xCCCCL,
             "decodeWorldItems accepts ENTITY_PHASE and skips ENTITY_PHASE | FLAT_LIGHT");
 
+        // #2029: OVERLAY_WHITE (bit 8) and OVERLAY_HURT (bit 9) decode and map to OverlayTexture; bit 10 is rejected.
+        check(WorldRenderCodec.ITEM_FLAG_OVERLAY_WHITE == (1 << 8), "i2029: OVERLAY_WHITE == 1<<8");
+        check(WorldRenderCodec.ITEM_FLAG_OVERLAY_HURT == (1 << 9), "i2029: OVERLAY_HURT == 1<<9");
+        check(WorldRenderCodec.ITEM_FLAG_VALID_MASK == ((1 << 10) - 1), "i2029: VALID_MASK covers bits 0..9");
+        ByteBuffer ob = ByteBuffer.allocate(16 + 4 * 72).order(ByteOrder.LITTLE_ENDIAN);
+        ob.putInt(0, WorldRenderCodec.MRHI_RES_WORLD_ITEMS);
+        ob.putInt(4, 4);
+        putItem(ob, 16, 0L, 11, 0, WorldRenderCodec.SPACE_WORLD,
+            WorldRenderCodec.ITEM_FLAG_BLOCK_STATE | WorldRenderCodec.ITEM_FLAG_OVERLAY_WHITE);
+        putItem(ob, 16 + 72, 0xF002L, 0, 8, WorldRenderCodec.SPACE_WORLD,
+            WorldRenderCodec.ITEM_FLAG_OVERLAY_HURT);
+        putItem(ob, 16 + 2 * 72, 0xF003L, 0, 8, WorldRenderCodec.SPACE_WORLD,
+            WorldRenderCodec.ITEM_FLAG_OVERLAY_WHITE | WorldRenderCodec.ITEM_FLAG_OVERLAY_HURT);
+        putItem(ob, 16 + 3 * 72, 0xF004L, 0, 8, WorldRenderCodec.SPACE_WORLD, 1 << 10);
+        w.clear(); mh.clear(); oh.clear(); cam.clear();
+        check(WorldRenderCodec.decodeWorldItems(ob, w, mh, oh, cam) == 3 && w.size() == 3,
+            "i2029: decodeWorldItems accepts white/hurt/both and skips bit 10");
+        check((w.get(0).flags() & WorldRenderCodec.ITEM_FLAG_OVERLAY_WHITE) != 0
+            && (w.get(1).flags() & WorldRenderCodec.ITEM_FLAG_OVERLAY_HURT) != 0
+            && w.get(2).flags() == (WorldRenderCodec.ITEM_FLAG_OVERLAY_WHITE | WorldRenderCodec.ITEM_FLAG_OVERLAY_HURT),
+            "i2029: overlay flags preserved");
+        check(Mc264WorldItemText.resolveOverlayCoords(0) == net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY,
+            "i2029: no overlay flag -> NO_OVERLAY");
+        check(Mc264WorldItemText.resolveOverlayCoords(WorldRenderCodec.ITEM_FLAG_OVERLAY_WHITE)
+                == net.minecraft.client.renderer.texture.OverlayTexture.pack(
+                    net.minecraft.client.renderer.texture.OverlayTexture.u(1.0f), 10),
+            "i2029: OVERLAY_WHITE matches TntMinecartRenderer.submitWhiteSolidBlock");
+        check(Mc264WorldItemText.resolveOverlayCoords(WorldRenderCodec.ITEM_FLAG_OVERLAY_HURT)
+                == net.minecraft.client.renderer.texture.OverlayTexture.pack(
+                    net.minecraft.client.renderer.texture.OverlayTexture.u(0.0f),
+                    net.minecraft.client.renderer.texture.OverlayTexture.v(true)),
+            "i2029: OVERLAY_HURT matches LivingEntityRenderer hurt overlay");
+        check(Mc264WorldItemText.resolveOverlayCoords(
+                WorldRenderCodec.ITEM_FLAG_OVERLAY_WHITE | WorldRenderCodec.ITEM_FLAG_OVERLAY_HURT)
+                == net.minecraft.client.renderer.texture.OverlayTexture.pack(
+                    net.minecraft.client.renderer.texture.OverlayTexture.u(1.0f),
+                    net.minecraft.client.renderer.texture.OverlayTexture.v(true)),
+            "i2029: OVERLAY_WHITE | OVERLAY_HURT sets both u(1.0f) and v(true)");
+
         // SPACE_CAMERA (3): accepted with FLAT_LIGHT/AUTO_LIGHT/BLOCK_STATE, rejected with ENTITY_PHASE; space=4 rejected.
         check(WorldRenderCodec.SPACE_CAMERA == 3, "SPACE_CAMERA == 3");
         ByteBuffer cb = ByteBuffer.allocate(16 + 5 * 72).order(ByteOrder.LITTLE_ENDIAN);

@@ -68,6 +68,18 @@ test "world_item, world_text, and ui_entity codecs roundtrip and validate zero-a
     assert wr_t_item_rt(phase) == .Some(phase)
     let bad_ph: WorldItemInstance = phase; bad_ph.flags = WORLD_ITEM_FLAG_ENTITY_PHASE | WORLD_ITEM_FLAG_FLAT_LIGHT
     assert !world_item_valid(bad_ph)
+    // #2029: OVERLAY_WHITE (bit 8) and OVERLAY_HURT (bit 9) round-trip alone and together; bit 10 is rejected.
+    assert WORLD_ITEM_FLAG_OVERLAY_WHITE == (1u16 << 8u16)
+    assert WORLD_ITEM_FLAG_OVERLAY_HURT == (1u16 << 9u16)
+    assert WORLD_ITEM_FLAG_VALID_MASK == ((1u16 << 10u16) - 1u16)
+    let ov_w: WorldItemInstance = inst; ov_w.flags = WORLD_ITEM_FLAG_BLOCK_STATE | WORLD_ITEM_FLAG_ENTITY_PHASE | WORLD_ITEM_FLAG_OVERLAY_WHITE
+    assert wr_t_item_rt(ov_w) == .Some(ov_w)
+    let ov_h: WorldItemInstance = inst; ov_h.flags = WORLD_ITEM_FLAG_AUTO_LIGHT | WORLD_ITEM_FLAG_OVERLAY_HURT
+    assert wr_t_item_rt(ov_h) == .Some(ov_h)
+    let ov_wh: WorldItemInstance = inst; ov_wh.flags = WORLD_ITEM_FLAG_OVERLAY_WHITE | WORLD_ITEM_FLAG_OVERLAY_HURT
+    assert wr_t_item_rt(ov_wh) == .Some(ov_wh)
+    let bad_b10: WorldItemInstance = inst; bad_b10.flags = 1u16 << 10u16
+    assert !world_item_valid(bad_b10)
 
     let pool: [u8] = "12.5K"
     let tc: WorldTextCmd = WorldTextCmd {

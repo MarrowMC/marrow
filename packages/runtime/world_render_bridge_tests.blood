@@ -201,6 +201,23 @@ test "world_render_bridge validates, bounds, clips, and enforces caps and client
         assert op_c == wire.CMD_MRHI_RESOURCE && len_c == 88u32
         assert out[16u64 + 13u64] == marrow.WORLD_ITEM_SPACE_CAMERA
 
+        // #2029: OVERLAY_WHITE | OVERLAY_HURT passes through to MRHI_RES_WORLD_ITEMS; bit 10 is dropped.
+        let ov_req: [u8; 148] = [0u8; 148]
+        wire.put_u32_le(mut ov_req, 0u64, 2u32)
+        let ov_ok: marrow.WorldItemInstance = marrow.WorldItemInstance.at(0x7777u64, 0.0f64, 64.0f64, 0.0f64)
+        ov_ok.flags = marrow.WORLD_ITEM_FLAG_BLOCK_STATE | marrow.WORLD_ITEM_FLAG_OVERLAY_WHITE | marrow.WORLD_ITEM_FLAG_OVERLAY_HURT
+        let ov_bad: marrow.WorldItemInstance = ov_ok
+        ov_bad.flags = 1u16 << 10u16
+        assert marrow.encode_world_item(mut ov_req, 4u64, ov_ok)
+        assert marrow.encode_world_item(mut ov_req, 76u64, ov_bad)
+        sys.SysC.msys_mem_write(p_in, ov_req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_GPU_WORLD_ITEM_DRAW, p_in, 148u32, p_out, 4u32, uh, bh) == 4i32
+        sys.SysC.msys_mem_copy(p_out, mut r4)
+        assert wire.get_u32_le(r4, 0u64) == 1u32
+        let .Some((op_ov, _, len_ov)) = dual_ring_cmd_pop(cc, mut out) else { assert false; return }
+        assert op_ov == wire.CMD_MRHI_RESOURCE && len_ov == 88u32
+        assert wire.get_u16_le(out, 16u64 + 68u64) == ov_ok.flags
+
         let sreq: [u8; 76] = [0u8; 76]
         wire.put_u32_le(mut sreq, 0u64, 1u32)
         let h_idx: u32 = 1u32

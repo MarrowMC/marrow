@@ -4087,7 +4087,9 @@ pub shareable service Gpu {
     /// `WORLD_ITEM_FLAG_ENTITY_PHASE` for world-space items that must show through water and stained
     /// glass). `WORLD_ITEM_SPACE_CAMERA` draws in the first-person hand pass with the unscaled
     /// `hud_fov_deg` projection and cleared hand depth, even while `Gpu.set_hand_hidden(true)` is
-    /// active. Returns the number of valid instances accepted within `WORLD_ITEM_MAX_PER_FRAME`
+    /// active. Set `WORLD_ITEM_FLAG_OVERLAY_WHITE` (primed-TNT white flash) or
+    /// `WORLD_ITEM_FLAG_OVERLAY_HURT` (red hurt flash) to pass matching `OverlayTexture` coordinates
+    /// instead of `NO_OVERLAY`. Returns the number of valid instances accepted within `WORLD_ITEM_MAX_PER_FRAME`
     /// (`4096`; `64` shared across `WORLD_ITEM_SPACE_FIRST_PERSON_*_HAND` and `WORLD_ITEM_SPACE_CAMERA`).
     fn world_item_draw(instances: [WorldItemInstance]) -> u32
     /// Queues crisp in-world 3D text commands backed by Minecraft's real `Font` (including Unicode,
