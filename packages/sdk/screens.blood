@@ -703,6 +703,8 @@ pub struct SimScreenMetaState {
     pub owner_mod: str
     /// ID of the most recently focused input-accepting `UiRole.Input` widget on `SimHost` (paired with `SimState.focused_id`).
     pub focused_text_id: str
+    /// Simulated `CreateWorldScreen` World-tab seed field text for `Ui.set_create_world_seed`.
+    pub create_world_seed: str
 }
 
 /// Constructs an empty `SimScreenMetaState`.
@@ -743,6 +745,7 @@ pub fn sim_screen_meta_state_new() -> SimScreenMetaState {
         requested_cursor: CURSOR_DEFAULT,
         owner_mod: "",
         focused_text_id: "",
+        create_world_seed: "",
     }
 }
 
@@ -850,4 +853,107 @@ pub fn sim_focus_hash_matches(target_hash: u64, owner_mod: str, id: str) -> bool
         return prim.id_hash_full(q) == target_hash
     }
     false
+}
+
+/// `Ui.set_create_world_seed` result: call was denied, unbound, off the client thread, suppressed
+/// outside live command mode, or the parent `CreateWorldScreen` seed field is not yet initialized.
+pub const CREATE_WORLD_SEED_UNAVAILABLE: u32 = 0u32
+/// `Ui.set_create_world_seed` result: the empty seed field was populated with the canonical signed
+/// decimal seed through its normal responder (updating both the visible `EditBox` and generator state).
+pub const CREATE_WORLD_SEED_APPLIED: u32 = 1u32
+/// `Ui.set_create_world_seed` result: the seed field (or `WorldCreationUiState`) already holds a
+/// non-blank value; left untouched.
+pub const CREATE_WORLD_SEED_ALREADY_SET: u32 = 2u32
+/// `Ui.set_create_world_seed` result: there is no active direct-child local `MarrowScreen` owned by
+/// the calling mod slot whose retained parent is a `CreateWorldScreen`.
+pub const CREATE_WORLD_SEED_WRONG_PARENT: u32 = 3u32
+/// Fixed little-endian request byte size for `OP_UI_SET_CREATE_WORLD_SEED` (`seed: i64 @ 0`).
+pub const SET_CREATE_WORLD_SEED_REQ_BYTES: u64 = 8u64
+
+/// Returns `true` when `s` contains any byte above `0x20` (matches Java `String.trim().isEmpty()` == false).
+@budget(max_heap_allocs: 0)
+priv fn create_world_seed_has_text(s: str) -> bool {
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) > 0x20u8 { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// Formats `v` as a canonical signed base-10 string (matches Java `Long.toString(long)`, including `i64.MIN`).
+priv fn format_i64_canonical(v: i64) -> str {
+    if v == 0i64 { return "0" }
+    let neg: bool = v < 0i64
+    let mag: u64 = if neg {
+        let p: i64 = 0i64 - (v + 1i64)
+        p.to_u64() + 1u64
+    } else {
+        v.to_u64()
+    }
+    let buf: [u8; 20] = [0u8; 20]
+    let pos: u64 = 20u64
+    let cur: u64 = mag
+    while cur > 0u64 {
+        pos -= 1u64
+        buf[pos] = (48u64 + (cur % 10u64)).to_u8()
+        cur = cur / 10u64
+    }
+    if neg {
+        pos -= 1u64
+        buf[pos] = 45u8
+    }
+    std.text.from_utf8_lossy(buf[pos..20u64])
+}
+
+/// Applies `Ui.set_create_world_seed(seed)` on a locked `SimState` for `caller_slot`.
+pub fn sim_set_create_world_seed_locked(mut st: SimState, caller_slot: u32, seed: i64) -> u32 {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+        return CREATE_WORLD_SEED_UNAVAILABLE
+    }
+    if !st.gui_screen_open
+        || !st.screen_meta.has_parent_screen
+        || st.screen_meta.vanilla_parent_screen != SCREEN_KIND_CREATE_WORLD
+        || st.screen_meta.active_screen_orphaned
+        || st.screen_meta.suspended_for_vanilla_child
+        || !st.screen_meta.screen_stack.is_empty()
+        || st.screen_meta.active_screen_owner == SIM_NO_SCREEN_OWNER
+        || st.screen_meta.active_screen_owner != caller_slot
+    {
+        return CREATE_WORLD_SEED_WRONG_PARENT
+    }
+    if create_world_seed_has_text(st.screen_meta.create_world_seed) {
+        return CREATE_WORLD_SEED_ALREADY_SET
+    }
+    st.screen_meta.create_world_seed = format_i64_canonical(seed)
+    CREATE_WORLD_SEED_APPLIED
+}
+
+/// Configures `SimHost` with an active local child screen owned by `owner_slot` over a retained
+/// `CreateWorldScreen` parent whose seed field starts at `initial_seed`.
+pub fn sim_set_create_world_parent(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    owner_slot: u32,
+    initial_seed: str,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.gui_screen_open = true
+        st.screen_meta.has_parent_screen = true
+        st.screen_meta.vanilla_parent_screen = SCREEN_KIND_CREATE_WORLD
+        st.screen_meta.active_screen_owner = owner_slot
+        st.screen_meta.active_screen_orphaned = false
+        st.screen_meta.suspended_for_vanilla_child = false
+        st.screen_meta.screen_stack.clear()
+        st.screen_meta.screen_stack_flags.clear()
+        st.screen_meta.screen_stack_owners.clear()
+        st.screen_meta.screen_stack_owner_hashes.clear()
+        st.screen_meta.create_world_seed = initial_seed.clone()
+    })
+}
+
+/// Returns the current simulated `CreateWorldScreen` seed field text on `SimHost`.
+pub fn sim_create_world_seed(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> str {
+    std.sync.Shared.with_mutex<SimState, str>(s, |mut st: SimState| -> str {
+        st.screen_meta.create_world_seed.clone()
+    })
 }

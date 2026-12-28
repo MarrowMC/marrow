@@ -474,7 +474,17 @@ public final class Mc264BuilderOpsTest {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_LINE_HIDE), "228 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_TOAST_SUPPRESS), "229 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SCREEN_BUTTON_HIDE), "230 in debug sync range");
-        check(!DebugScreenCodec.isDebugSyncOp(231), "231 outside debug sync range");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CREATE_WORLD_SEED), "231 in debug sync range");
+        check(!DebugScreenCodec.isDebugSyncOp(232), "232 outside debug sync range");
+        {
+            byte[] cwReq = new byte[DebugScreenCodec.SET_CREATE_WORLD_SEED_SYNC_BYTES];
+            byte[] cwOut = new byte[4];
+            checkEq(-1, Mc264HudPhases.handleSetCreateWorldSeed(null, cwReq, 7, cwOut, 4), "i2212: short req");
+            checkEq(-1, Mc264HudPhases.handleSetCreateWorldSeed(null, cwReq, 8, cwOut, 3), "i2212: short out");
+            com.marrow.hostcore.PlayerOpsCodec.putLe64(cwReq, 0, -2295477193889152579L);
+            checkEq(4, Mc264HudPhases.handleSetCreateWorldSeed(null, cwReq, 8, cwOut, 4), "i2212: null mc rc");
+            checkEq(DebugScreenCodec.CREATE_WORLD_SEED_UNAVAILABLE, com.marrow.hostcore.PlayerOpsCodec.le32(cwOut, 0), "i2212: null mc UNAVAILABLE");
+        }
         // #1657: Ui.set_heart_blink per-slot suppression, bounds, and lifecycle.
         Mc264HudPhases.resetHeartBlink();
         try {

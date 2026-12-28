@@ -2822,6 +2822,20 @@ pub shareable service Ui {
     /// Client-only (`.Hud`), suppressed outside live command mode, and strictly denied on `.Server`
     /// hooks, dedicated servers, and remote server-pushed mods.
     fn screen_button_hide(label_key_hash: u64, flags: u32) -> bool
+    /// One-shot client-only helper for a local setup screen opened directly over a retained
+    /// `CreateWorldScreen` (for example from a `MENU_TARGET_CREATE_WORLD_MORE` button): writes the
+    /// canonical signed decimal `seed` into the live World-tab seed `EditBox` through its normal
+    /// responder so both the visible field and `WorldCreationUiState` agree, leaving the box
+    /// editable and never pressing Create or creating a save.
+    ///
+    /// Requires the calling mod slot to own the active direct-child local `MarrowScreen` and the
+    /// retained parent to be a `CreateWorldScreen`. If the live field or `WorldCreationUiState` is
+    /// already non-blank (after ASCII/Java `trim`), leaves it untouched and returns
+    /// `CREATE_WORLD_SEED_ALREADY_SET` (`2`). Returns `CREATE_WORLD_SEED_APPLIED` (`1`),
+    /// `CREATE_WORLD_SEED_WRONG_PARENT` (`3`), or `CREATE_WORLD_SEED_UNAVAILABLE` (`0`, including
+    /// when denied, unbound, off the client thread, or suppressed outside live command mode).
+    /// Client-only (`.Hud`); denied on `.Server` hooks, dedicated servers, and server-pushed mods.
+    fn set_create_world_seed(seed: i64) -> u32
     /// Joins a server, leaves the current world, or quits the game (`CLIENT_SESSION_*`) through
     /// vanilla's own client paths. `address` must be empty except for `CLIENT_SESSION_CONNECT`
     /// (strict printable ASCII `host` or `host:port`, 1..=255 bytes, no scheme, `@`, `/`, `\`, `?`,

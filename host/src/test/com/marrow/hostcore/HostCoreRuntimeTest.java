@@ -3935,6 +3935,8 @@ public final class HostCoreRuntimeTest {
                 "i1757: dedicated server denies SET_TOAST_SUPPRESS");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_SCREEN_BUTTON_HIDE, new byte[12], 12, new byte[1], 1),
                 "i1758: dedicated server denies SCREEN_BUTTON_HIDE");
+            checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_SET_CREATE_WORLD_SEED, new byte[8], 8, new byte[4], 4),
+                "i2212: dedicated server denies SET_CREATE_WORLD_SEED");
             checkEq(0, calls.get(), "i663: dedicated server never invokes adapter handler");
             rt.shutdown();
         }
@@ -19502,6 +19504,9 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-1011.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x0072823E71D8E4A8L, 0L, 5141, "0.3.21"),
             HostAbi.MC_26_4_1, true).ok(), "i2199: prior 1011-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-1012.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x0B4206F1E3126FBCL, 0L, 5141, "0.3.21"),
+            HostAbi.MC_26_4_1, true).ok(), "i2212: prior 1012-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.checkClotCompat("prev-1010.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x6798309F4779BCC6L, 0L, 5141, "0.3.21"),
             HostAbi.MC_26_4_1, true).ok(), "i2195: prior 1010-op SDK_SCHEMA_HASH stays compatible");

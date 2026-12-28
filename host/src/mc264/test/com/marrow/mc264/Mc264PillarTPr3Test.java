@@ -107,6 +107,10 @@ public final class Mc264PillarTPr3Test {
         check((TrustedServersStore.SVC_REMOTE_SENSITIVE_MASK & TrustedServersStore.SVC_BIT_FILES) != 0L,
             "Files stays sensitive in TrustedServersStore");
 
+        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CREATE_WORLD_WORLD_TAB, true),
+            "dedicated server skips CreateWorldScreen$WorldTab");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CREATE_WORLD_WORLD_TAB, false),
+            "client targets CreateWorldScreen$WorldTab");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CREATE_WORLD_MORE_TAB, true),
             "dedicated server skips CreateWorldScreen$MoreTab");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CREATE_WORLD_MORE_TAB, false),

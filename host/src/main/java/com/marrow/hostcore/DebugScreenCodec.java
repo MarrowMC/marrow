@@ -122,6 +122,18 @@ public final class DebugScreenCodec {
     public static final int SYNC_OP_SET_TOAST_SUPPRESS = 229;
     /** Client-only: hide a visible button on the open {@code TitleScreen} or {@code PauseScreen} (12 B -> 1 B bool). */
     public static final int SYNC_OP_SCREEN_BUTTON_HIDE = 230;
+    /** Client-only: apply a canonical signed decimal seed to an empty retained {@code CreateWorldScreen} field (8 B -> 4 B u32). */
+    public static final int SYNC_OP_SET_CREATE_WORLD_SEED = 231;
+    /** Fixed request byte length for {@link #SYNC_OP_SET_CREATE_WORLD_SEED} ({@code seed:i64}). */
+    public static final int SET_CREATE_WORLD_SEED_SYNC_BYTES = 8;
+    /** {@code Ui.set_create_world_seed}: denied, unbound, off-thread, or seed field not initialized. */
+    public static final int CREATE_WORLD_SEED_UNAVAILABLE = 0;
+    /** {@code Ui.set_create_world_seed}: empty seed field populated via its normal responder. */
+    public static final int CREATE_WORLD_SEED_APPLIED = 1;
+    /** {@code Ui.set_create_world_seed}: seed field or {@code WorldCreationUiState} is already non-blank. */
+    public static final int CREATE_WORLD_SEED_ALREADY_SET = 2;
+    /** {@code Ui.set_create_world_seed}: active screen is not an owned direct-child screen over {@code CreateWorldScreen}. */
+    public static final int CREATE_WORLD_SEED_WRONG_PARENT = 3;
     /** Fixed request byte length for {@link #SYNC_OP_SCREEN_BUTTON_HIDE} ({@code label_key_hash:u64, flags:u32}). */
     public static final int SCREEN_BUTTON_HIDE_SYNC_BYTES = 12;
     /** {@code Ui.screen_button_hide} flag: widen a surviving row sibling, re-center an icon row, or shift lower rows up. */
@@ -187,7 +199,31 @@ public final class DebugScreenCodec {
 
     /** Returns {@code true} when {@code op} belongs to the client-only debug-screen/clipboard/chat-input sync range. */
     public static boolean isDebugSyncOp(int op) {
-        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_SCREEN_BUTTON_HIDE;
+        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_SET_CREATE_WORLD_SEED;
+    }
+
+    /**
+     * Pure empty-only guard for {@link #SYNC_OP_SET_CREATE_WORLD_SEED} (#2212). Matches vanilla
+     * {@code WorldOptions.parseSeed} ({@code String.trim().isEmpty()}): if either the live
+     * {@code EditBox} text or {@code WorldCreationUiState.getSeed()} is non-blank, leaves it
+     * untouched and returns {@link #CREATE_WORLD_SEED_ALREADY_SET}; otherwise invokes
+     * {@code setter} with {@link Long#toString(long)} and returns {@link #CREATE_WORLD_SEED_APPLIED}.
+     */
+    public static int applyCreateWorldSeedIfEmpty(
+        String boxValue,
+        String stateSeed,
+        long seed,
+        java.util.function.Consumer<String> setter
+    ) {
+        if (setter == null) {
+            return CREATE_WORLD_SEED_UNAVAILABLE;
+        }
+        if ((boxValue != null && !boxValue.trim().isEmpty())
+            || (stateSeed != null && !stateSeed.trim().isEmpty())) {
+            return CREATE_WORLD_SEED_ALREADY_SET;
+        }
+        setter.accept(Long.toString(seed));
+        return CREATE_WORLD_SEED_APPLIED;
     }
 
     /**

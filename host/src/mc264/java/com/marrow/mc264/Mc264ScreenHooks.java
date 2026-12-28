@@ -1,5 +1,6 @@
 package com.marrow.mc264;
 
+import com.marrow.hostcore.DebugScreenCodec;
 import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.OptionsSubScreenAccess;
@@ -25,7 +26,10 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.lang.ref.WeakReference;
 import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Gui;
@@ -35,6 +39,7 @@ import net.minecraft.client.gui.components.AbstractScrollArea;
 import net.minecraft.client.gui.components.AbstractSelectionList;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.ScaledWidgetSprites;
 import net.minecraft.client.gui.components.SpriteIconButton;
 import net.minecraft.client.gui.components.Tooltip;
@@ -69,6 +74,7 @@ import net.minecraft.client.gui.screens.options.controls.ControlsScreen;
 import net.minecraft.client.gui.screens.options.controls.KeyBindsScreen;
 import net.minecraft.client.gui.screens.packs.PackSelectionScreen;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
+import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.network.chat.Component;
@@ -89,6 +95,7 @@ public final class Mc264ScreenHooks {
     private static final long MAX_DROP_FILE_BYTES = 256L * 1024L * 1024L;
 
     private static final List<MenuButton> MENU_BUTTONS = new ArrayList<>();
+    private static final Map<CreateWorldScreen, WeakReference<EditBox>> CREATE_WORLD_SEED_EDITS = new WeakHashMap<>();
     private static final byte[] ACTION_SCRATCH = new byte[ScreenMetaCodec.MSA1_MAX_RECORD_BYTES];
     private static volatile String titleSuffix = "";
     private static int titleSuffixOwner = -1;
@@ -101,6 +108,7 @@ public final class Mc264ScreenHooks {
 
     static void reset() {
         MENU_BUTTONS.clear();
+        CREATE_WORLD_SEED_EDITS.clear();
         titleSuffix = "";
         titleSuffixOwner = -1;
         acceptModDrop = false;
@@ -447,6 +455,49 @@ public final class Mc264ScreenHooks {
         return ret;
     }
 
+
+    /**
+     * Redirect hook on {@code EditBox.setResponder(Consumer)} inside
+     * {@code CreateWorldScreen$WorldTab.<init>}: installs vanilla's responder and weakly retains
+     * the live seed {@link EditBox} for {@code Ui.set_create_world_seed} (#2212) with zero reflection.
+     */
+    public static void onCreateWorldSeedEditResponder(
+        EditBox seedEdit,
+        Consumer<String> responder,
+        CreateWorldScreen screen
+    ) {
+        if (seedEdit != null) {
+            seedEdit.setResponder(responder);
+            if (screen != null) {
+                CREATE_WORLD_SEED_EDITS.put(screen, new WeakReference<>(seedEdit));
+            }
+        }
+    }
+
+    /**
+     * Applies {@code seed} (as canonical signed decimal {@link Long#toString(long)}) to the
+     * retained {@link CreateWorldScreen} parent of {@code activeScreen} when its seed field is
+     * empty (#2212). Updates the live {@link EditBox} through {@link EditBox#setValue(String)} so
+     * vanilla's responder updates {@link WorldCreationUiState} in lockstep and the box remains
+     * editable. Never presses Create or creates a save.
+     */
+    static int applyCreateWorldSeed(Screen activeScreen, long seed) {
+        if (!(activeScreen instanceof MarrowScreen ms)) {
+            return DebugScreenCodec.CREATE_WORLD_SEED_WRONG_PARENT;
+        }
+        Screen parent = ms.parentScreen();
+        if (!(parent instanceof CreateWorldScreen cws)) {
+            return DebugScreenCodec.CREATE_WORLD_SEED_WRONG_PARENT;
+        }
+        WeakReference<EditBox> ref = CREATE_WORLD_SEED_EDITS.get(cws);
+        EditBox box = ref != null ? ref.get() : null;
+        if (box == null) {
+            return DebugScreenCodec.CREATE_WORLD_SEED_UNAVAILABLE;
+        }
+        WorldCreationUiState uiState = cws.getUiState();
+        String stateSeed = uiState != null ? uiState.getSeed() : null;
+        return DebugScreenCodec.applyCreateWorldSeedIfEmpty(box.getValue(), stateSeed, seed, box::setValue);
+    }
     /** Tail hook on {@code CreateWorldScreen$MoreTab.<init>}: appends retained {@code MENU_TARGET_CREATE_WORLD_MORE} widgets. */
     public static void onCreateWorldMoreTabInit(GridLayoutTab tab, CreateWorldScreen screen) {
         if (tab == null || !(tab.getLayout() instanceof GridLayout grid)) {

@@ -10976,13 +10976,13 @@ public final class Mc264HooksTest {
 
     private static void verifyHookRegistryAndSynthetic(Set<String> serverTargets, Set<String> clientTargets) throws Exception {
         checkServerTargetDeclarations(serverTargets);
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 338,
-            "expected 338 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 339,
+            "expected 339 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 339,
-            "expected 339 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 340,
+            "expected 340 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 340, "expected 340 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 341, "expected 341 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, false, false, false), "base client targets SoundManager");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, true), "dedicated server skips SoundManager");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, false, false, false), "base client targets DeathScreen");
@@ -14075,6 +14075,13 @@ public final class Mc264HooksTest {
                 "patched 26.4.1 WorldCreationUiState.<init> calls applyDefaultsThenSetAll");
             check(!wcInv.contains("net/minecraft/world/level/gamerules/GameRules.setAll"),
                 "patched 26.4.1 WorldCreationUiState.<init> redirects GameRules.setAll");
+        } else if (Mc264Hooks.CLS_CREATE_WORLD_WORLD_TAB.equals(internal)) {
+            Set<String> wtInv = methodInvokes(patched, "<init>",
+                "(Lnet/minecraft/client/gui/screens/worldselection/CreateWorldScreen;)V");
+            check(wtInv.contains(Mc264Hooks.SCREEN_HOOKS + ".onCreateWorldSeedEditResponder"),
+                "patched 26.4.1 CreateWorldScreen$WorldTab.<init> calls onCreateWorldSeedEditResponder");
+            check(!wtInv.contains("net/minecraft/client/gui/components/EditBox.setResponder"),
+                "patched 26.4.1 CreateWorldScreen$WorldTab.<init> redirects EditBox.setResponder");
         } else if (Mc264Hooks.CLS_CREATE_WORLD_MORE_TAB.equals(internal)) {
             check(methodInvokes(patched, "<init>",
                     "(Lnet/minecraft/client/gui/screens/worldselection/CreateWorldScreen;)V")

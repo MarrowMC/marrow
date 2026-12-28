@@ -599,6 +599,8 @@ public final class Mc264Hooks {
     public static final String CLS_TITLE_SCREEN = "net/minecraft/client/gui/screens/TitleScreen";
     public static final String CLS_PAUSE_SCREEN = "net/minecraft/client/gui/screens/PauseScreen";
     public static final String CLS_DEATH_SCREEN = "net/minecraft/client/gui/screens/DeathScreen";
+    public static final String CLS_CREATE_WORLD_WORLD_TAB =
+        "net/minecraft/client/gui/screens/worldselection/CreateWorldScreen$WorldTab";
     public static final String CLS_CREATE_WORLD_MORE_TAB =
         "net/minecraft/client/gui/screens/worldselection/CreateWorldScreen$MoreTab";
     public static final String CLS_WORLD_CREATION_UI_STATE =
@@ -6666,6 +6668,19 @@ public final class Mc264Hooks {
                     "(Lnet/minecraft/world/level/gamerules/GameRuleMap;Lnet/minecraft/server/MinecraftServer;)V"),
                 GAME_RULES, "applyDefaultsThenSetAll",
                 "(Lnet/minecraft/world/level/gamerules/GameRules;Lnet/minecraft/world/level/gamerules/GameRuleMap;Lnet/minecraft/server/MinecraftServer;)V")
+        )),
+        // #2212: capture CreateWorldScreen$WorldTab's live seed EditBox without reflection.
+        Map.entry(CLS_CREATE_WORLD_WORLD_TAB, List.of(
+            Hook.redirectInvoke(
+                "<init>",
+                "(Lnet/minecraft/client/gui/screens/worldselection/CreateWorldScreen;)V",
+                InvokeMatch.first(
+                    "net/minecraft/client/gui/components/EditBox",
+                    "setResponder",
+                    "(Ljava/util/function/Consumer;)V"),
+                SCREEN_HOOKS, "onCreateWorldSeedEditResponder",
+                "(Lnet/minecraft/client/gui/components/EditBox;Ljava/util/function/Consumer;Lnet/minecraft/client/gui/screens/worldselection/CreateWorldScreen;)V",
+                Arg.aload(1))
         )),
         Map.entry(CLS_CREATE_WORLD_MORE_TAB, List.of(
             Hook.tail("<init>", "(Lnet/minecraft/client/gui/screens/worldselection/CreateWorldScreen;)V",

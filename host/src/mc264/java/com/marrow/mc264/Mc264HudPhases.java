@@ -967,6 +967,24 @@ public final class Mc264HudPhases {
         return 1;
     }
 
+    /**
+     * Handles {@link com.marrow.hostcore.DebugScreenCodec#SYNC_OP_SET_CREATE_WORLD_SEED}
+     * ({@code seed:i64} = 8 B -> 4 B {@code u32} status). Validates wire framing and client thread
+     * before touching {@link Mc264ScreenHooks} so {@code mc == null} checks stay safe on the 18-JAR CP.
+     */
+    static int handleSetCreateWorldSeed(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != com.marrow.hostcore.DebugScreenCodec.SET_CREATE_WORLD_SEED_SYNC_BYTES
+            || in.length < inLen || out == null || outCap < 4 || out.length < 4) {
+            return -1;
+        }
+        long seed = com.marrow.hostcore.PlayerOpsCodec.le64(in, 0);
+        int status = (mc == null || !mc.isSameThread() || mc.gui == null)
+            ? com.marrow.hostcore.DebugScreenCodec.CREATE_WORLD_SEED_UNAVAILABLE
+            : Mc264ScreenHooks.applyCreateWorldSeed(mc.gui.screen(), seed);
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(out, 0, status);
+        return 4;
+    }
+
     /** Returns {@code true} while at least one local mod slot suppresses heart blinking. */
     static boolean isHeartBlinkSuppressed() {
         return heartBlinkSuppressed;

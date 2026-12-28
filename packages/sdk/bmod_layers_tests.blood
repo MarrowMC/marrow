@@ -2620,6 +2620,11 @@ priv fn mock_dispatch(
             out[0u64] = 0u8
             mock_finish(lm, 1u64)
         },
+        0x05B4u32 => {
+            if in_bytes.len() != 8u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            wire.put_u32_le(mut out, 0u64, CREATE_WORLD_SEED_APPLIED)
+            mock_finish(lm, 4u64)
+        },
         0x07FAu32 => {
             let .Some((after_seq, _)) = decode_block_collider_compressions_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
             wire.put_u32_le(mut out, 0u64, 1u32)
@@ -15738,6 +15743,25 @@ test "issue_2199_bmod_block_collider_compressions_wire_and_gates" {
         provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
             let out: [BlockColliderCompression; 4] = [block_collider_compression_empty(); 4]
             assert WorldRead.block_collider_compressions(0u64, mut out) == 0u32
+        }
+    }
+}
+
+test "issue_2212_bmod_ui_set_create_world_seed_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_CORE)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            let rc: u32 = Ui.set_create_world_seed(-2295477193889152579i64)
+            assert rc == CREATE_WORLD_SEED_APPLIED
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SET_CREATE_WORLD_SEED)
+            let req = mock_last_req(s)
+            assert req.len() == 8u64 && wire.get_i64_le(req.view_of(), 0u64) == -2295477193889152579i64
+        }
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } {
+            assert Ui.set_create_world_seed(-2295477193889152579i64) == CREATE_WORLD_SEED_UNAVAILABLE
         }
     }
 }

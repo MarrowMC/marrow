@@ -11065,6 +11065,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_toast_suppress_locked(mut st, slot, mask)
         })
     }
+    fn set_create_world_seed(seed: i64) -> u32 {
+        std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_create_world_seed_locked(mut st, slot, seed)
+        })
+    }
     fn screen_button_hide(label_key_hash: u64, flags: u32) -> bool {
         if label_key_hash == 0u64 || !screen_button_flags_valid(flags) || screen_button_hash_protected(label_key_hash) {
             return false

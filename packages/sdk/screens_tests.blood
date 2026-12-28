@@ -640,3 +640,88 @@ test "issue_1975_open_local_screen_ex_over_any_container_requires_cancelled_left
         })
     }
 }
+
+
+test "issue_2212_ui_set_create_world_seed_simhost" {
+    assert OP_UI_SET_CREATE_WORLD_SEED == 0x05B4u32
+    assert CREATE_WORLD_SEED_UNAVAILABLE == 0u32
+    assert CREATE_WORLD_SEED_APPLIED == 1u32
+    assert CREATE_WORLD_SEED_ALREADY_SET == 2u32
+    assert CREATE_WORLD_SEED_WRONG_PARENT == 3u32
+    assert SET_CREATE_WORLD_SEED_REQ_BYTES == 8u64
+
+    let s = sim_new()
+    defer sim_close(move s)
+
+    provide { SimHost(s) } {
+        // No active screen / no parent -> WRONG_PARENT.
+        assert Ui.set_create_world_seed(-2295477193889152579i64) == CREATE_WORLD_SEED_WRONG_PARENT
+
+        // Empty field over CreateWorldScreen owned by active slot (0) -> APPLIED.
+        sim_set_create_world_parent(s, 0u32, "")
+        assert Ui.set_create_world_seed(-2295477193889152579i64) == CREATE_WORLD_SEED_APPLIED
+        assert sim_create_world_seed(s) == "-2295477193889152579"
+
+        // Second apply sees existing seed -> ALREADY_SET, untouched.
+        assert Ui.set_create_world_seed(-1799i64) == CREATE_WORLD_SEED_ALREADY_SET
+        assert sim_create_world_seed(s) == "-2295477193889152579"
+
+        // Pre-entered "845123" -> ALREADY_SET, untouched.
+        sim_set_create_world_parent(s, 0u32, "845123")
+        assert Ui.set_create_world_seed(-1799i64) == CREATE_WORLD_SEED_ALREADY_SET
+        assert sim_create_world_seed(s) == "845123"
+
+        // Whitespace-only counts as empty (matches WorldOptions.parseSeed).
+        sim_set_create_world_parent(s, 0u32, "   \t ")
+        assert Ui.set_create_world_seed(0i64) == CREATE_WORLD_SEED_APPLIED
+        assert sim_create_world_seed(s) == "0"
+
+        // i64.MIN and positive canonical formatting.
+        sim_set_create_world_parent(s, 0u32, "")
+        assert Ui.set_create_world_seed(-9223372036854775807i64 - 1i64) == CREATE_WORLD_SEED_APPLIED
+        assert sim_create_world_seed(s) == "-9223372036854775808"
+        sim_set_create_world_parent(s, 0u32, "")
+        assert Ui.set_create_world_seed(123456i64) == CREATE_WORLD_SEED_APPLIED
+        assert sim_create_world_seed(s) == "123456"
+
+        // Wrong owning slot -> WRONG_PARENT.
+        sim_set_create_world_parent(s, 7u32, "")
+        assert Ui.set_create_world_seed(99i64) == CREATE_WORLD_SEED_WRONG_PARENT
+        assert sim_create_world_seed(s) == ""
+
+        // Wrong parent (TitleScreen / PauseScreen) -> WRONG_PARENT.
+        sim_set_create_world_parent(s, 0u32, "")
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.screen_meta.vanilla_parent_screen = SCREEN_KIND_TITLE
+        })
+        assert Ui.set_create_world_seed(99i64) == CREATE_WORLD_SEED_WRONG_PARENT
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.screen_meta.vanilla_parent_screen = SCREEN_KIND_PAUSE
+        })
+        assert Ui.set_create_world_seed(99i64) == CREATE_WORLD_SEED_WRONG_PARENT
+
+        // Nested child screen on stack / suspended / closed -> WRONG_PARENT.
+        sim_set_create_world_parent(s, 0u32, "")
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.screen_meta.screen_stack.push(10u32)
+        })
+        assert Ui.set_create_world_seed(99i64) == CREATE_WORLD_SEED_WRONG_PARENT
+        sim_set_create_world_parent(s, 0u32, "")
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.screen_meta.suspended_for_vanilla_child = true
+        })
+        assert Ui.set_create_world_seed(99i64) == CREATE_WORLD_SEED_WRONG_PARENT
+        sim_set_create_world_parent(s, 0u32, "")
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.gui_screen_open = false
+        })
+        assert Ui.set_create_world_seed(99i64) == CREATE_WORLD_SEED_WRONG_PARENT
+
+        // Missing .Hud capability -> UNAVAILABLE (0, never APPLIED).
+        sim_set_create_world_parent(s, 0u32, "")
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+        })
+        assert Ui.set_create_world_seed(99i64) == CREATE_WORLD_SEED_UNAVAILABLE
+    }
+}

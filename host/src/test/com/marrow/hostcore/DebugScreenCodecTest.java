@@ -44,7 +44,7 @@ public final class DebugScreenCodecTest {
 
     private static void testFlagsAndSoundParser() {
         check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(226), "sync op range");
-        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(231) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
+        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(232) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
         check(DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_DEFAULT_IN_OVERLAY | DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT), "valid left");
         check(!DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT | DebugScreenCodec.ENTRY_FLAG_PREFER_RIGHT), "both sides rejected");
         check(!DebugScreenCodec.isValidEntryFlags(0x10), "reserved flag rejected");
@@ -349,6 +349,40 @@ public final class DebugScreenCodecTest {
         checkEq(229, DebugScreenCodec.SYNC_OP_SET_TOAST_SUPPRESS, "SYNC_OP_SET_TOAST_SUPPRESS");
         checkEq(230, DebugScreenCodec.SYNC_OP_SCREEN_BUTTON_HIDE, "SYNC_OP_SCREEN_BUTTON_HIDE");
         checkEq(12, DebugScreenCodec.SCREEN_BUTTON_HIDE_SYNC_BYTES, "SCREEN_BUTTON_HIDE_SYNC_BYTES");
+        checkEq(231, DebugScreenCodec.SYNC_OP_SET_CREATE_WORLD_SEED, "SYNC_OP_SET_CREATE_WORLD_SEED");
+        check(DebugScreenCodec.isDebugSyncOp(231), "i2212: 231 in debug sync range");
+        checkEq(8, DebugScreenCodec.SET_CREATE_WORLD_SEED_SYNC_BYTES, "SET_CREATE_WORLD_SEED_SYNC_BYTES");
+        checkEq(0, DebugScreenCodec.CREATE_WORLD_SEED_UNAVAILABLE, "i2212: UNAVAILABLE=0");
+        checkEq(1, DebugScreenCodec.CREATE_WORLD_SEED_APPLIED, "i2212: APPLIED=1");
+        checkEq(2, DebugScreenCodec.CREATE_WORLD_SEED_ALREADY_SET, "i2212: ALREADY_SET=2");
+        checkEq(3, DebugScreenCodec.CREATE_WORLD_SEED_WRONG_PARENT, "i2212: WRONG_PARENT=3");
+        {
+            String[] box = { "" };
+            String[] uiState = { "" };
+            java.util.function.Consumer<String> set = v -> { box[0] = v; uiState[0] = v; };
+            checkEq(DebugScreenCodec.CREATE_WORLD_SEED_APPLIED,
+                DebugScreenCodec.applyCreateWorldSeedIfEmpty(box[0], uiState[0], -2295477193889152579L, set),
+                "i2212: empty -> APPLIED");
+            check("-2295477193889152579".equals(box[0]) && "-2295477193889152579".equals(uiState[0]),
+                "i2212: canonical negative seed set on both box and uiState");
+            box[0] = "845123"; uiState[0] = "845123";
+            checkEq(DebugScreenCodec.CREATE_WORLD_SEED_ALREADY_SET,
+                DebugScreenCodec.applyCreateWorldSeedIfEmpty(box[0], uiState[0], -1799L, set),
+                "i2212: pre-entered -> ALREADY_SET");
+            check("845123".equals(box[0]) && "845123".equals(uiState[0]), "i2212: 845123 untouched");
+            box[0] = ""; uiState[0] = "845123";
+            checkEq(DebugScreenCodec.CREATE_WORLD_SEED_ALREADY_SET,
+                DebugScreenCodec.applyCreateWorldSeedIfEmpty(box[0], uiState[0], -1799L, set),
+                "i2212: non-empty uiState -> ALREADY_SET");
+            box[0] = "   "; uiState[0] = "  ";
+            checkEq(DebugScreenCodec.CREATE_WORLD_SEED_APPLIED,
+                DebugScreenCodec.applyCreateWorldSeedIfEmpty(box[0], uiState[0], Long.MIN_VALUE, set),
+                "i2212: whitespace-only -> APPLIED");
+            check("-9223372036854775808".equals(box[0]), "i2212: Long.MIN_VALUE canonical");
+            checkEq(DebugScreenCodec.CREATE_WORLD_SEED_UNAVAILABLE,
+                DebugScreenCodec.applyCreateWorldSeedIfEmpty("", "", 1L, null),
+                "i2212: null setter -> UNAVAILABLE");
+        }
         check(DebugScreenCodec.isValidScreenButtonFlags(0) && DebugScreenCodec.isValidScreenButtonFlags(1), "i1758: valid flags");
         check(!DebugScreenCodec.isValidScreenButtonFlags(2), "i1758: invalid flags");
         for (String pk : new String[] { "menu.quit", "menu.returnToGame", "menu.returnToMenu", "menu.disconnect", "menu.savingLevel", "menu.options", "menu.mods", "marrow.menu.mods", "title.credits" }) {
