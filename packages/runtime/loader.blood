@@ -7387,6 +7387,7 @@ priv fn svc_dispatch_gpu(
         || op == marrow.OP_GPU_CAMERA_MATRICES
         || op == marrow.OP_GPU_SET_DETACHED_CAMERA
         || op == marrow.OP_GPU_SET_LIGHTMAP_BRIGHTNESS
+        || op == marrow.OP_GPU_SET_THIRD_PERSON_DISTANCE_SCALE
         || op == marrow.OP_GPU_SET_SMOOTH_CAMERA
         || op == marrow.OP_GPU_SET_HAND_HIDDEN
         || op == marrow.OP_GPU_SET_BLOCK_OUTLINE_HIDDEN

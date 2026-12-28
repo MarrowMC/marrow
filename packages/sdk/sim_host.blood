@@ -1917,6 +1917,8 @@ pub struct SimState {
     pub detached_camera: DetachedCameraSpec
     /// Composed lightmap brightness override (`-1.0` when unset, `0.0..=16.0` when active).
     pub lightmap_brightness: f32
+    /// Composed F5 third-person follow-distance scale (`1.0` when unset, `0.5..=3.0` when active; last writer wins).
+    pub third_person_distance_scale: f32
     /// OR-composed `INPUT_CAP_*` mask set via `InputWrite.set_player_input_capture`.
     pub player_input_capture: u32
     /// Accumulated simulated captured yaw delta (degrees) for `Input.take_captured_look`.
@@ -2846,6 +2848,7 @@ pub fn SimState.new() -> SimState {
     cam_ctrl.detached_cams.reserve(4u64)
     cam_ctrl.lightmap_overrides.reserve(4u64)
     cam_ctrl.input_captures.reserve(4u64)
+    cam_ctrl.third_person_dist_scales.reserve(4u64)
     SimState {
         mc_version: wire.MC_1_21_1
         frame: 0u64
@@ -2965,6 +2968,7 @@ pub fn SimState.new() -> SimState {
         block_outline_hidden: false
         detached_camera: detached_camera_spec_empty()
         lightmap_brightness: LIGHTMAP_BRIGHTNESS_INHERIT
+        third_person_distance_scale: 1.0f32
         player_input_capture: 0u32
         captured_look_yaw: 0.0f32
         captured_look_pitch: 0.0f32

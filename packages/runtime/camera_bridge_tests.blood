@@ -290,3 +290,89 @@ test "mrhi_append_beams routes BEAM_NO_DEPTH to MRHI_HANDLE_PIPE_VFX_XRAY and v3
     assert mrhi_v32_pass_for_flags((gpu.MESH_FLAG_CUTOUT | gpu.MESH_FLAG_FOG).to_u32()) == 1u32
     assert mrhi_v32_pass_for_flags((gpu.MESH_FLAG_TRANSLUCENT | gpu.MESH_FLAG_FOG).to_u32()) == 2u32
 }
+
+test "issue_2179_rt_third_person_distance_scale_wire_ownership_and_gates" {
+    provide { sys.SysC, RtC } {
+        let cc_cap: u64 = 16384u64
+        let cc: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(cc_cap))
+        let p_in: u64 = RtC.mrt_alloc_zero(16u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        assert cc != 0u64 && p_in != 0u64 && p_out != 0u64
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        assert dual_ring_init(cc, cc_cap)
+
+        let b0: HostBridge = HostBridge.new()
+        b0.ring_routes.is_dual = true
+        b0.ring_routes.client_cmd = cc
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let op: u32 = marrow.OP_GPU_SET_THIRD_PERSON_DISTANCE_SCALE
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let f4: [u8; 4] = [0u8; 4]
+        let ob: [u8; 1] = [0u8; 1]
+        let pkt: [u8; 64] = [0u8; 64]
+
+        // Slot 1 sets 2.0 -> emits MRHI_RES_CAMERA_EXT (35, 16 B) with offset 12 == 2.0f32.
+        wire.put_f32_le(mut f4, 0u64, 2.0f32)
+        sys.SysC.msys_mem_write(p_in, f4)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 1u32, op, p_in, 4u32, p_out, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob)
+        assert ob[0u64] == 1u8
+        let .Some((_, _, l1)) = dual_ring_cmd_pop(cc, mut pkt) else { assert false; return }
+        assert l1 == 16u32 && wire.get_u32_le(pkt, 0u64) == MRHI_RES_CAMERA_EXT
+        assert wire.get_f32_le(pkt, 12u64) == 2.0f32
+
+        // Invalid values (NaN, Inf, 0.4, 3.1) return false without changing state or emitting a packet.
+        let bads: [f32; 4] = [std.f32.NAN, std.f32.INFINITY, 0.4f32, 3.1f32]
+        for bv in bads {
+            wire.put_f32_le(mut f4, 0u64, bv)
+            sys.SysC.msys_mem_write(p_in, f4)
+            assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 1u32, op, p_in, 4u32, p_out, 1u32, 0u64, bh) == 1i32
+            sys.SysC.msys_mem_copy(p_out, mut ob)
+            assert ob[0u64] == 0u8
+            assert dual_ring_cmd_pop(cc, mut pkt).is_none()
+        }
+
+        // Slot 2 sets 3.0 (wins); clearing slot 2 restores slot 1's 2.0.
+        wire.put_f32_le(mut f4, 0u64, 3.0f32)
+        sys.SysC.msys_mem_write(p_in, f4)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 2u32, op, p_in, 4u32, p_out, 1u32, 0u64, bh) == 1i32
+        let .Some((_, _, _)) = dual_ring_cmd_pop(cc, mut pkt) else { assert false; return }
+        assert wire.get_f32_le(pkt, 12u64) == 3.0f32
+
+        wire.put_f32_le(mut f4, 0u64, 1.0f32)
+        sys.SysC.msys_mem_write(p_in, f4)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 2u32, op, p_in, 4u32, p_out, 1u32, 0u64, bh) == 1i32
+        let .Some((_, _, _)) = dual_ring_cmd_pop(cc, mut pkt) else { assert false; return }
+        assert wire.get_f32_le(pkt, 12u64) == 2.0f32
+
+        // Quarantine/unload via rt_cam_clear_slot clears slot 1 and emits 1.0f32.
+        {
+            let bc: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_cam_clear_slot(mut bc, 1u32)
+            let _ = rt_flush_pending_cam(mut bc)
+            rt_slot_put<HostBridge>(bh, move bc)
+        }
+        let .Some((_, _, _)) = dual_ring_cmd_pop(cc, mut pkt) else { assert false; return }
+        assert wire.get_f32_le(pkt, 12u64) == 1.0f32
+
+        // Server hook and dedicated server denied; missing cap denied.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, 0u64, fl, 0u64, 1u32, op, p_in, 4u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        {
+            let bs: HostBridge = rt_slot_take<HostBridge>(bh)
+            bs.is_server_hook = true
+            rt_slot_put<HostBridge>(bh, move bs)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 1u32, op, p_in, 4u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        {
+            let bs: HostBridge = rt_slot_take<HostBridge>(bh)
+            bs.is_server_hook = false
+            bs.host_flags = wire.HOST_FLAG_SERVER
+            rt_slot_put<HostBridge>(bh, move bs)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 1u32, op, p_in, 4u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}

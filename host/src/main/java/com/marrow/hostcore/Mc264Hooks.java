@@ -4700,6 +4700,11 @@ public final class Mc264Hooks {
                 DETACHED_CAM, "onCameraAlignWithEntity",
                 "(Lnet/minecraft/client/Camera;F)Z",
                 Arg.THIS, Arg.fload(1)),
+            // Per-mod-slot F5 third-person follow-distance scale before Camera.getMaxZoom (#2179).
+            Hook.redirectInvoke(
+                "alignWithEntity", "(F)V",
+                InvokeMatch.first("java/lang/Math", "max", "(FF)F"),
+                DETACHED_CAM, "filterThirdPersonDistance", "(FF)F"),
             Hook.headOverrideRef("calculateFogType", "()Lnet/minecraft/world/level/material/FogType;",
                 DETACHED_CAM, "overrideFogType", "()Lnet/minecraft/world/level/material/FogType;"),
             Hook.headOverrideRef("getFogType", "()Lnet/minecraft/world/level/material/FogType;",

@@ -5828,6 +5828,14 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         wire.put_u32_le(mut req, 0u64, brightness.to_bits())
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_LIGHTMAP_BRIGHTNESS, req)
     }
+    fn set_third_person_distance_scale(scale: f32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || !third_person_dist_scale_valid(scale) {
+            return false
+        }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, scale.to_bits())
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_THIRD_PERSON_DISTANCE_SCALE, req)
+    }
     fn set_weather_suppress(mask: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || (mask & (~WEATHER_SUPPRESS_VALID_MASK)) != 0u32 {
             return false

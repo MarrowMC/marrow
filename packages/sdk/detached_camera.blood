@@ -413,3 +413,80 @@ pub fn sim_bump_camera_respawn_seq(s: std.sync.Shared<std.sync.Mutex<SimState>>)
         st.camera_state.pad = next.to_u16()
     })
 }
+
+/// Minimum accepted scale for `Gpu.set_third_person_distance_scale` (`0.5`).
+pub const THIRD_PERSON_DIST_SCALE_MIN: f32 = 0.5f32
+/// Maximum accepted scale for `Gpu.set_third_person_distance_scale` (`3.0`).
+pub const THIRD_PERSON_DIST_SCALE_MAX: f32 = 3.0f32
+
+/// Returns `true` when `scale` is finite and within `[THIRD_PERSON_DIST_SCALE_MIN, THIRD_PERSON_DIST_SCALE_MAX]`.
+@budget(max_heap_allocs: 0)
+pub fn third_person_dist_scale_valid(scale: f32) -> bool {
+    std.f32.is_finite(scale)
+        && scale >= THIRD_PERSON_DIST_SCALE_MIN
+        && scale <= THIRD_PERSON_DIST_SCALE_MAX
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cam_remove_third_person_dist_slot(mut c: SimCameraCtrl, slot: u32) -> bool {
+    let n: u64 = c.third_person_dist_scales.len()
+    let i: u64 = 0u64
+    while i < n {
+        if c.third_person_dist_scales[i].0 == slot {
+            let last: u64 = n - 1u64
+            let k: u64 = i
+            while k < last {
+                c.third_person_dist_scales[k] = c.third_person_dist_scales[k + 1u64]
+                k += 1u64
+            }
+            c.third_person_dist_scales.truncate(last)
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Updates `slot`'s third-person F5 follow-distance scale in `c` (last writer wins, matching
+/// `sim_camera_ctrl_set_detached`). Passing `1.0` clears only `slot`'s override.
+/// Returns `false` without changing state on invalid `slot` or out-of-range/non-finite `scale`.
+pub fn sim_camera_ctrl_set_third_person_dist(mut c: SimCameraCtrl, slot: u32, scale: f32) -> bool {
+    if slot >= abi_vtable.BMOD_MAX_MOD_SLOTS || !third_person_dist_scale_valid(scale) {
+        return false
+    }
+    if scale == 1.0f32 {
+        let _removed: bool = cam_remove_third_person_dist_slot(mut c, slot)
+        return true
+    }
+    let n: u64 = c.third_person_dist_scales.len()
+    let i: u64 = 0u64
+    while i < n {
+        if c.third_person_dist_scales[i].0 == slot {
+            let last: u64 = n - 1u64
+            let k: u64 = i
+            while k < last {
+                c.third_person_dist_scales[k] = c.third_person_dist_scales[k + 1u64]
+                k += 1u64
+            }
+            c.third_person_dist_scales[last] = (slot, scale)
+            return true
+        }
+        i += 1u64
+    }
+    c.third_person_dist_scales.push((slot, scale))
+    true
+}
+
+/// Returns the active composed third-person F5 follow-distance scale (last writer wins), or `1.0` when unset.
+@budget(max_heap_allocs: 0)
+pub fn sim_camera_ctrl_third_person_dist(c: SimCameraCtrl) -> f32 {
+    let n: u64 = c.third_person_dist_scales.len()
+    if n == 0u64 { 1.0f32 } else { c.third_person_dist_scales[n - 1u64].1 }
+}
+
+/// Returns the active composed `Gpu.set_third_person_distance_scale` value in `SimHost` (`1.0` when unset).
+pub fn sim_third_person_distance_scale(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> f32 {
+    std.sync.Shared.with_mutex<SimState, f32>(s, |mut st: SimState| -> f32 {
+        st.third_person_distance_scale
+    })
+}

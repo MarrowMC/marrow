@@ -1039,8 +1039,22 @@ public final class LodBridgeCodec {
         float roll
     ) {}
 
+    /** Minimum accepted {@code Gpu.set_third_person_distance_scale} value. */
+    public static final float THIRD_PERSON_DIST_SCALE_MIN = 0.5f;
+    /** Maximum accepted {@code Gpu.set_third_person_distance_scale} value. */
+    public static final float THIRD_PERSON_DIST_SCALE_MAX = 3.0f;
+    /** Default (unscaled) {@code Gpu.set_third_person_distance_scale} value. */
+    public static final float THIRD_PERSON_DIST_SCALE_DEFAULT = 1.0f;
+
+    /** Returns {@code true} when {@code scale} is finite and in {@code [0.5, 3.0]}. */
+    public static boolean isValidThirdPersonDistScale(float scale) {
+        return Float.isFinite(scale)
+            && scale >= THIRD_PERSON_DIST_SCALE_MIN
+            && scale <= THIRD_PERSON_DIST_SCALE_MAX;
+    }
+
     /** Decoded {@link #MRHI_RES_CAMERA_EXT} payload. */
-    public record CameraExtSpec(int inputCapFlags, float lightmapBrightness) {}
+    public record CameraExtSpec(int inputCapFlags, float lightmapBrightness, float thirdPersonDistScale) {}
 
     private static boolean isValidCameraCoord(double v) {
         return Double.isFinite(v) && Math.abs(v) <= CAMERA_COORD_MAX;
@@ -1143,33 +1157,45 @@ public final class LodBridgeCodec {
         return new DetachedCameraSpec(flags, px, py, pz, x, y, z, yaw, Math.max(-90.0f, Math.min(90.0f, pitch)), xbo, ybo, xb, yb, roll);
     }
 
-    /** Encodes a 16-byte {@link #MRHI_RES_CAMERA_EXT} packet, returning {@code 16} or {@code -1}. */
+    /** Encodes a 16-byte {@link #MRHI_RES_CAMERA_EXT} packet with default {@code 1.0f} third-person distance scale. */
     public static int encodeCameraExt(byte[] dst, int off, int inputCapFlags, float lightmapBrightness) {
+        return encodeCameraExt(dst, off, inputCapFlags, lightmapBrightness, THIRD_PERSON_DIST_SCALE_DEFAULT);
+    }
+
+    /** Encodes a 16-byte {@link #MRHI_RES_CAMERA_EXT} packet, returning {@code 16} or {@code -1}. */
+    public static int encodeCameraExt(
+        byte[] dst, int off, int inputCapFlags, float lightmapBrightness, float thirdPersonDistScale
+    ) {
         if (dst == null || off < 0 || off > dst.length - MRHI_RES_CAMERA_EXT_BYTES
             || (inputCapFlags & ~INPUT_CAP_FLAG_MASK) != 0
-            || !Float.isFinite(lightmapBrightness) || lightmapBrightness > LIGHTMAP_BRIGHTNESS_MAX) {
+            || !Float.isFinite(lightmapBrightness) || lightmapBrightness > LIGHTMAP_BRIGHTNESS_MAX
+            || !isValidThirdPersonDistScale(thirdPersonDistScale)) {
             return -1;
         }
         float lb = lightmapBrightness < 0.0f ? LIGHTMAP_BRIGHTNESS_INHERIT : lightmapBrightness;
         putIntLE(dst, off, MRHI_RES_CAMERA_EXT);
         putIntLE(dst, off + 4, inputCapFlags);
         putIntLE(dst, off + 8, Float.floatToRawIntBits(lb));
-        putIntLE(dst, off + 12, 0);
+        putIntLE(dst, off + 12, Float.floatToRawIntBits(thirdPersonDistScale));
         return MRHI_RES_CAMERA_EXT_BYTES;
     }
 
     /** Decodes a 16-byte {@link #MRHI_RES_CAMERA_EXT} packet, or {@code null} if invalid. */
     public static CameraExtSpec decodeCameraExt(byte[] src, int off, int len) {
         if (src == null || off < 0 || len != MRHI_RES_CAMERA_EXT_BYTES || off > src.length - len
-            || getIntLE(src, off) != MRHI_RES_CAMERA_EXT || getIntLE(src, off + 12) != 0) {
+            || getIntLE(src, off) != MRHI_RES_CAMERA_EXT) {
             return null;
         }
         int cap = getIntLE(src, off + 4);
         float lb = Float.intBitsToFloat(getIntLE(src, off + 8));
-        if ((cap & ~INPUT_CAP_FLAG_MASK) != 0 || !Float.isFinite(lb) || lb > LIGHTMAP_BRIGHTNESS_MAX) {
+        int rawScale = getIntLE(src, off + 12);
+        // Legacy zero-padded offset 12 decodes as the default 1.0f scale.
+        float tpScale = rawScale == 0 ? THIRD_PERSON_DIST_SCALE_DEFAULT : Float.intBitsToFloat(rawScale);
+        if ((cap & ~INPUT_CAP_FLAG_MASK) != 0 || !Float.isFinite(lb) || lb > LIGHTMAP_BRIGHTNESS_MAX
+            || !isValidThirdPersonDistScale(tpScale)) {
             return null;
         }
-        return new CameraExtSpec(cap, lb < 0.0f ? LIGHTMAP_BRIGHTNESS_INHERIT : lb);
+        return new CameraExtSpec(cap, lb < 0.0f ? LIGHTMAP_BRIGHTNESS_INHERIT : lb, tpScale);
     }
 
     /** Encodes a 16-byte {@link #MGM1_OP_CAPTURED_LOOK} record, returning {@code 16} or {@code -1}. */

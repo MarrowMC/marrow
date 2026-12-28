@@ -112,6 +112,7 @@ public final class Mc264DetachedCamera {
     private static volatile int detachFlags;
     private static volatile int inputCapFlags;
     private static volatile float lightmapBrightness = LodBridgeCodec.LIGHTMAP_BRIGHTNESS_INHERIT;
+    private static volatile float thirdPersonDistScale = LodBridgeCodec.THIRD_PERSON_DIST_SCALE_DEFAULT;
 
     // Detached camera pose (render thread only).
     private static double prevX, prevY, prevZ;
@@ -164,6 +165,29 @@ public final class Mc264DetachedCamera {
     /** Returns the active {@code INPUT_CAP_*} bitmask. */
     public static int activeInputCapFlags() {
         return inputCapFlags;
+    }
+
+    /** Returns the active F5 third-person follow-distance scale ({@code 1.0f} when unset). */
+    public static float activeThirdPersonDistanceScale() {
+        return thirdPersonDistScale;
+    }
+
+    /**
+     * Redirect target for {@code Math.max(entityDist, vehicleDist)} inside {@code Camera.alignWithEntity(float)}
+     * immediately before {@code Camera.getMaxZoom(float)}. Only reached when vanilla {@code Camera.detached}
+     * is {@code true} (the two F5 third-person views); bypassed while {@link #isActive()} is {@code true}.
+     */
+    public static float filterThirdPersonDistance(float entityDist, float vehicleDist) {
+        float base = Math.max(entityDist, vehicleDist);
+        float scale = thirdPersonDistScale;
+        if (Float.floatToRawIntBits(scale) == 0x3F80_0000 || isActive()) {
+            return base;
+        }
+        if (!Float.isFinite(base) || base <= 0.0f) {
+            return base;
+        }
+        float scaled = base * scale;
+        return Float.isFinite(scaled) ? scaled : base;
     }
 
     /** Returns the active lightmap brightness override, or {@code -1.0f} when inheriting vanilla. */
@@ -261,6 +285,9 @@ public final class Mc264DetachedCamera {
         lightmapBrightness = spec.lightmapBrightness() < 0.0f
             ? LodBridgeCodec.LIGHTMAP_BRIGHTNESS_INHERIT
             : spec.lightmapBrightness();
+        thirdPersonDistScale = LodBridgeCodec.isValidThirdPersonDistScale(spec.thirdPersonDistScale())
+            ? spec.thirdPersonDistScale()
+            : LodBridgeCodec.THIRD_PERSON_DIST_SCALE_DEFAULT;
         syncPlayerInputCapture(mc);
     }
 
@@ -271,6 +298,7 @@ public final class Mc264DetachedCamera {
         liveRoll = 0.0f;
         inputCapFlags = 0;
         lightmapBrightness = LodBridgeCodec.LIGHTMAP_BRIGHTNESS_INHERIT;
+        thirdPersonDistScale = LodBridgeCodec.THIRD_PERSON_DIST_SCALE_DEFAULT;
         resetLightmapNightVision();
         pendingLookYaw = 0.0f;
         pendingLookPitch = 0.0f;

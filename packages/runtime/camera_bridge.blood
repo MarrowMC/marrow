@@ -79,6 +79,8 @@ pub struct CameraBridgeState {
     pub pending_detached: bool
     /// Last composed lightmap brightness override (`-1.0` when unset, `0.0..=16.0` when active).
     pub active_lightmap: f32
+    /// Last composed F5 third-person follow-distance scale (`1.0` when unset, `0.5..=3.0` when active).
+    pub active_third_person_dist_scale: f32
     /// Last OR-composed `INPUT_CAP_*` bitmask.
     pub active_input_cap: u32
     /// `true` when an `MRHI_RES_CAMERA_EXT` packet must be flushed onto `clientCmd`.
@@ -110,6 +112,7 @@ pub fn rt_cam_state_new() -> CameraBridgeState {
         active_detached: marrow.detached_camera_spec_empty(),
         pending_detached: false,
         active_lightmap: marrow.LIGHTMAP_BRIGHTNESS_INHERIT,
+        active_third_person_dist_scale: 1.0f32,
         active_input_cap: 0u32,
         pending_ext: false,
         captured_dyaw: 0.0f32,
@@ -196,9 +199,11 @@ pub fn rt_cam_drop_all_local(mut cam: CameraBridgeState, emit_host_clear: bool) 
     let had_det: bool = (cam.active_detached.flags & marrow.CAM_DETACH_ACTIVE) != 0u32 || cam.pending_detached
     let had_ext: bool = cam.active_input_cap != 0u32
         || cam.active_lightmap.to_bits() != marrow.LIGHTMAP_BRIGHTNESS_INHERIT.to_bits()
+        || cam.active_third_person_dist_scale.to_bits() != 1.0f32.to_bits()
         || cam.pending_ext
     cam.active_detached = marrow.detached_camera_spec_empty()
     cam.active_lightmap = marrow.LIGHTMAP_BRIGHTNESS_INHERIT
+    cam.active_third_person_dist_scale = 1.0f32
     cam.active_input_cap = 0u32
     cam.captured_dyaw = 0.0f32
     cam.captured_dpitch = 0.0f32
@@ -224,9 +229,14 @@ priv fn cam_recompute_detached_and_ext(mut cam: CameraBridgeState, force_detache
     }
     let nl: f32 = marrow.sim_camera_ctrl_lightmap(cam.ctrl)
     let ni: u32 = marrow.sim_camera_ctrl_input_capture(cam.ctrl)
-    if nl.to_bits() != cam.active_lightmap.to_bits() || ni != cam.active_input_cap {
+    let nt: f32 = marrow.sim_camera_ctrl_third_person_dist(cam.ctrl)
+    if nl.to_bits() != cam.active_lightmap.to_bits()
+        || ni != cam.active_input_cap
+        || nt.to_bits() != cam.active_third_person_dist_scale.to_bits()
+    {
         cam.active_lightmap = nl
         cam.active_input_cap = ni
+        cam.active_third_person_dist_scale = nt
         cam.pending_ext = true
         if (ni & marrow.INPUT_CAP_LOOK) == 0u32 {
             cam.captured_dyaw = 0.0f32
@@ -432,7 +442,7 @@ pub fn rt_flush_pending_cam(mut b: HostBridge) -> u64 needs { sys.SysC } {
         wire.put_u32_le(mut erec, 0u64, MRHI_RES_CAMERA_EXT)
         wire.put_u32_le(mut erec, 4u64, b.lod.cam.active_input_cap & marrow.INPUT_CAP_FLAG_MASK)
         wire.put_f32_le(mut erec, 8u64, b.lod.cam.active_lightmap)
-        wire.put_u32_le(mut erec, 12u64, 0u32)
+        wire.put_f32_le(mut erec, 12u64, b.lod.cam.active_third_person_dist_scale)
         if mrhi_push_client_cmd(b, wire.CMD_MRHI_RESOURCE, erec) {
             b.lod.cam.pending_ext = false
             pushed += 1u64
@@ -463,6 +473,20 @@ pub fn rt_cam_set_lightmap(mut b: HostBridge, mod_slot: u32, brightness: f32) ->
     }
     let _dm: u32 = rt_sync_gpu_meta_from_bridge(mut b)
     if !marrow.sim_camera_ctrl_set_lightmap(mut b.lod.cam.ctrl, mod_slot, brightness) {
+        return false
+    }
+    cam_recompute_detached_and_ext(mut b.lod.cam, false)
+    let _fl: u64 = rt_flush_pending_cam(mut b)
+    true
+}
+
+/// Sets or clears `mod_slot`'s F5 third-person follow-distance scale and flushes `MRHI_RES_CAMERA_EXT`.
+pub fn rt_cam_set_third_person_dist_scale(mut b: HostBridge, mod_slot: u32, scale: f32) -> bool needs { sys.SysC } {
+    if mod_slot >= MAX_MOD_SLOTS || !marrow.third_person_dist_scale_valid(scale) {
+        return false
+    }
+    let _dm: u32 = rt_sync_gpu_meta_from_bridge(mut b)
+    if !marrow.sim_camera_ctrl_set_third_person_dist(mut b.lod.cam.ctrl, mod_slot, scale) {
         return false
     }
     cam_recompute_detached_and_ext(mut b.lod.cam, false)
@@ -654,6 +678,15 @@ pub fn rt_svc_dispatch_gpu_cam(
         let br: f32 = std.f32.from_bits(wire.get_u32_le(in_bytes, 0u64))
         if !marrow.lightmap_brightness_valid(br) { return abi_vtable.SVC_ERR_BAD_ARG }
         let ok: bool = rt_cam_set_lightmap(mut b_sl[0u64], mod_slot, br)
+        svc_reply_bool(out_ptr, out_cap, ok)
+    } else if op == marrow.OP_GPU_SET_THIRD_PERSON_DISTANCE_SCALE {
+        if in_bytes.len() != 4u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        let sc: f32 = std.f32.from_bits(wire.get_u32_le(in_bytes, 0u64))
+        if !marrow.third_person_dist_scale_valid(sc) {
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
+        let ok: bool = rt_cam_set_third_person_dist_scale(mut b_sl[0u64], mod_slot, sc)
         svc_reply_bool(out_ptr, out_cap, ok)
     } else if op == marrow.OP_GPU_SET_FOV {
         if in_bytes.len() != 4u64 { return abi_vtable.SVC_ERR_BAD_ARG }

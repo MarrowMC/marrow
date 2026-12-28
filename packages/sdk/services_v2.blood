@@ -4459,6 +4459,19 @@ pub shareable service Gpu {
     /// Rejects `NaN`, infinities, and values `> 16.0`. Composed by max across active mod slots and
     /// auto-reset on disable, reload, unload, quarantine, disconnect, level change, and shutdown.
     fn set_lightmap_brightness(brightness: f32) -> bool
+    /// Multiplies the vanilla F5 third-person follow distance (including entity and vehicle scale
+    /// and `CAMERA_DISTANCE` attribute adjustments) before `Camera.getMaxZoom` runs its visual
+    /// collision raycasts. Applies only in the two F5 third-person views (`THIRD_PERSON_BACK` and
+    /// `THIRD_PERSON_FRONT`); leaves first-person, orientation, pick source, and active
+    /// `Gpu.set_detached_camera` overrides untouched.
+    ///
+    /// Accepts finite `scale` in `[THIRD_PERSON_DIST_SCALE_MIN, THIRD_PERSON_DIST_SCALE_MAX]`
+    /// (`0.5..=3.0`). Passing `1.0` clears only the calling mod slot's override (returning `true`).
+    /// Rejects `NaN`, infinities, and out-of-range values with `false` without changing state.
+    /// Composed last-writer-wins across active mod slots (matching `set_detached_camera`) and
+    /// auto-reset on disable, reload, unload, quarantine, disconnect, level change, and shutdown.
+    /// Client-only; denied on `.Server` hooks.
+    fn set_third_person_distance_scale(scale: f32) -> bool
     /// Raises the client lightmap's night-vision intensity to at least `intensity` (`0.0..=1.0`,
     /// `-0.0` normalized to `+0.0`) with optional `0x00RRGGBB` tint `rgb` (`0` keeps Minecraft's
     /// own night-vision color), or clears the calling slot when `intensity` is any finite value

@@ -1378,6 +1378,65 @@ public final class Mc264CameraOpsTest {
             Mc264CameraOps.resetHurtTilt();
         }
     }
+    private static void testIssue2179ThirdPersonDistanceScale() {
+        Mc264DetachedCamera.reset(null);
+        try {
+            checkNear(Mc264DetachedCamera.activeThirdPersonDistanceScale(), 1.0f, 0.0f, "tp default 1.0");
+            checkNear(Mc264DetachedCamera.filterThirdPersonDistance(4.0f, 6.0f), 6.0f, 0.0f, "tp idle returns Math.max");
+
+            byte[] ebuf = new byte[LodBridgeCodec.MRHI_RES_CAMERA_EXT_BYTES];
+            // Legacy 4-arg overload encodes default 1.0f; legacy zero-padded offset 12 also decodes as 1.0f.
+            check(LodBridgeCodec.encodeCameraExt(ebuf, 0, 0, -1.0f) == 16, "tp legacy encode");
+            var def = LodBridgeCodec.decodeCameraExt(ebuf, 0, 16);
+            check(def != null && def.thirdPersonDistScale() == 1.0f, "tp legacy decode 1.0");
+            ebuf[12] = 0; ebuf[13] = 0; ebuf[14] = 0; ebuf[15] = 0;
+            var zeroPad = LodBridgeCodec.decodeCameraExt(ebuf, 0, 16);
+            check(zeroPad != null && zeroPad.thirdPersonDistScale() == 1.0f, "tp zero-padded offset 12 -> 1.0");
+
+            // Invalid scales rejected on encode and decode.
+            for (float bad : new float[] { Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, 0.49f, 3.01f, -1.0f }) {
+                check(LodBridgeCodec.encodeCameraExt(ebuf, 0, 0, -1.0f, bad) == -1, "tp encode rejects " + bad);
+                LodBridgeCodec.encodeCameraExt(ebuf, 0, 0, -1.0f, 1.0f);
+                java.nio.ByteBuffer.wrap(ebuf).order(java.nio.ByteOrder.LITTLE_ENDIAN).putFloat(12, bad);
+                check(LodBridgeCodec.decodeCameraExt(ebuf, 0, 16) == null, "tp decode rejects " + bad);
+            }
+
+            // Apply 2.0 via Mc264CameraOps.applyResourcePacket -> scales Math.max(entity, vehicle) before getMaxZoom.
+            Mc264CameraOps ops = new Mc264CameraOps();
+            check(LodBridgeCodec.encodeCameraExt(ebuf, 0, 0, -1.0f, 2.0f) == 16, "tp encode 2.0");
+            check(ops.applyResourcePacket(java.nio.ByteBuffer.wrap(ebuf), null, null), "tp apply 2.0");
+            checkNear(Mc264DetachedCamera.activeThirdPersonDistanceScale(), 2.0f, 0.0f, "tp active 2.0");
+            checkNear(Mc264DetachedCamera.filterThirdPersonDistance(4.0f, 2.0f), 8.0f, 0.0f, "tp scales entity dist");
+            checkNear(Mc264DetachedCamera.filterThirdPersonDistance(4.0f, 6.5f), 13.0f, 0.0f, "tp scales vehicle dist");
+
+            // Active detached camera override leaves distance unscaled.
+            byte[] dbuf = new byte[LodBridgeCodec.MRHI_RES_DETACHED_CAMERA_BYTES];
+            check(LodBridgeCodec.encodeDetachedCamera(dbuf, 0, LodBridgeCodec.CAM_DETACH_ACTIVE,
+                0, 0, 0, 0, 0, 0, 0f, 0f, 0f, 0f, 0f, 0f) == 84, "tp encode detached");
+            check(ops.applyResourcePacket(java.nio.ByteBuffer.wrap(dbuf), null, null), "tp apply detached");
+            check(Mc264DetachedCamera.isActive(), "tp detached active");
+            checkNear(Mc264DetachedCamera.filterThirdPersonDistance(4.0f, 6.5f), 6.5f, 0.0f, "tp bypassed while detached");
+
+            // Deactivate detached camera -> 2.0 applies again; bounds 0.5 and 3.0 accepted.
+            check(LodBridgeCodec.encodeDetachedCamera(dbuf, 0, 0, 0, 0, 0, 0, 0, 0, 0f, 0f, 0f, 0f, 0f, 0f) == 84, "tp clear detached");
+            check(ops.applyResourcePacket(java.nio.ByteBuffer.wrap(dbuf), null, null), "tp apply clear detached");
+            checkNear(Mc264DetachedCamera.filterThirdPersonDistance(4.0f, 0.0f), 8.0f, 0.0f, "tp active after detach clear");
+            check(LodBridgeCodec.encodeCameraExt(ebuf, 0, 0, -1.0f, 0.5f) == 16, "tp encode 0.5");
+            check(ops.applyResourcePacket(java.nio.ByteBuffer.wrap(ebuf), null, null), "tp apply 0.5");
+            checkNear(Mc264DetachedCamera.filterThirdPersonDistance(4.0f, 0.0f), 2.0f, 0.0f, "tp scales 0.5");
+            check(LodBridgeCodec.encodeCameraExt(ebuf, 0, 0, -1.0f, 3.0f) == 16, "tp encode 3.0");
+            check(ops.applyResourcePacket(java.nio.ByteBuffer.wrap(ebuf), null, null), "tp apply 3.0");
+            checkNear(Mc264DetachedCamera.filterThirdPersonDistance(4.0f, 0.0f), 12.0f, 0.0f, "tp scales 3.0");
+
+            // Reset restores 1.0f.
+            Mc264DetachedCamera.reset(null);
+            checkNear(Mc264DetachedCamera.activeThirdPersonDistanceScale(), 1.0f, 0.0f, "tp reset -> 1.0");
+            checkNear(Mc264DetachedCamera.filterThirdPersonDistance(4.0f, 0.0f), 4.0f, 0.0f, "tp idle after reset");
+        } finally {
+            Mc264DetachedCamera.reset(null);
+        }
+    }
+
     public static void main(String[] args) {
         testCodecs();
         testHurtTiltOverrideAndRotation();
@@ -1388,6 +1447,7 @@ public final class Mc264CameraOpsTest {
         testEntityPoseCodecTableAndModels();
         testBannerClothCodecTableAndGeometry();
         testBlockEntityPoseCodecTableAndSubmit();
+        testIssue2179ThirdPersonDistanceScale();
         System.out.println("[Mc264CameraOpsTest] PASS (" + checks + " checks)");
     }
 }

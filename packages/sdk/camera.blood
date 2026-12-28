@@ -233,6 +233,8 @@ pub struct SimCameraCtrl {
     pub lightmap_overrides: Vec<(u32, f32)>
     /// Active non-zero `(mod_slot, INPUT_CAP_*)` player input-capture masks (OR-composed).
     pub input_captures: Vec<(u32, u32)>
+    /// Active non-unit `(mod_slot, scale)` F5 third-person follow-distance overrides in update order (last writer wins).
+    pub third_person_dist_scales: Vec<(u32, f32)>
 }
 
 /// Creates an empty `SimCameraCtrl` with zero heap allocations.
@@ -246,6 +248,7 @@ pub fn sim_camera_ctrl_new() -> SimCameraCtrl {
         detached_cams: Vec.new<(u32, DetachedCameraSpec)>(),
         lightmap_overrides: Vec.new<(u32, f32)>(),
         input_captures: Vec.new<(u32, u32)>(),
+        third_person_dist_scales: Vec.new<(u32, f32)>(),
     }
 }
 
@@ -429,6 +432,9 @@ pub fn sim_camera_ctrl_clear_slot(mut c: SimCameraCtrl, slot: u32) -> bool {
     if cam_remove_input_cap_slot(mut c, slot) {
         changed = true
     }
+    if cam_remove_third_person_dist_slot(mut c, slot) {
+        changed = true
+    }
     changed
 }
 
@@ -442,6 +448,7 @@ pub fn sim_camera_ctrl_clear_all(mut c: SimCameraCtrl) {
     c.detached_cams.clear()
     c.lightmap_overrides.clear()
     c.input_captures.clear()
+    c.third_person_dist_scales.clear()
 }
 
 /// Clears all `SimHost` camera and input-capture overrides owned by `slot` and recomputes composed `SimState` fields.
@@ -453,6 +460,7 @@ pub fn sim_camera_clear_slot(mut st: SimState, slot: u32) {
         st.block_outline_hidden = sim_camera_ctrl_outline_hidden(st.cam_ctrl)
         sim_sync_detached_fields(mut st)
         st.lightmap_brightness = sim_camera_ctrl_lightmap(st.cam_ctrl)
+        st.third_person_distance_scale = sim_camera_ctrl_third_person_dist(st.cam_ctrl)
         let prev_cap: u32 = st.player_input_capture
         let next_cap: u32 = sim_camera_ctrl_input_capture(st.cam_ctrl)
         st.player_input_capture = next_cap

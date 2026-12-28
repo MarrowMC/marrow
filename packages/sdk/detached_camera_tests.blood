@@ -310,3 +310,54 @@ test "issue_1946_input_cap_block_attack_and_use_split" {
         })
     }
 }
+
+test "issue_2179_third_person_distance_scale_validation_and_ownership" {
+    assert OP_GPU_SET_THIRD_PERSON_DISTANCE_SCALE == 0x067Du32
+    assert THIRD_PERSON_DIST_SCALE_MIN == 0.5f32 && THIRD_PERSON_DIST_SCALE_MAX == 3.0f32
+    assert third_person_dist_scale_valid(0.5f32)
+    assert third_person_dist_scale_valid(1.0f32)
+    assert third_person_dist_scale_valid(3.0f32)
+    assert !third_person_dist_scale_valid(0.4999f32)
+    assert !third_person_dist_scale_valid(3.0001f32)
+    assert !third_person_dist_scale_valid(0.0f32)
+    assert !third_person_dist_scale_valid(-1.0f32)
+    assert !third_person_dist_scale_valid(std.f32.NAN)
+    assert !third_person_dist_scale_valid(std.f32.INFINITY)
+    assert !third_person_dist_scale_valid(std.f32.NEG_INFINITY)
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    assert sim_third_person_distance_scale(s) == 1.0f32
+
+    // Slot 1 sets 2.0, invalid values rejected without changing state.
+    sim_set_active_mod_slot(s, 1u16)
+    provide { SimHost(s) } {
+        assert Gpu.set_third_person_distance_scale(2.0f32)
+        assert !Gpu.set_third_person_distance_scale(std.f32.NAN)
+        assert !Gpu.set_third_person_distance_scale(std.f32.INFINITY)
+        assert !Gpu.set_third_person_distance_scale(0.25f32)
+        assert !Gpu.set_third_person_distance_scale(3.5f32)
+    }
+    assert sim_third_person_distance_scale(s) == 2.0f32
+
+    // Slot 2 clearing (1.0) does not clear slot 1; slot 2 setting 0.75 wins (last writer wins).
+    sim_set_active_mod_slot(s, 2u16)
+    provide { SimHost(s) } {
+        assert Gpu.set_third_person_distance_scale(1.0f32)
+    }
+    assert sim_third_person_distance_scale(s) == 2.0f32
+    provide { SimHost(s) } {
+        assert Gpu.set_third_person_distance_scale(0.75f32)
+    }
+    assert sim_third_person_distance_scale(s) == 0.75f32
+
+    // Slot 2 clearing restores slot 1's 2.0; clearing slot 1 via sim_camera_clear_slot restores 1.0.
+    provide { SimHost(s) } {
+        assert Gpu.set_third_person_distance_scale(1.0f32)
+    }
+    assert sim_third_person_distance_scale(s) == 2.0f32
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_camera_clear_slot(mut st, 1u32)
+    })
+    assert sim_third_person_distance_scale(s) == 1.0f32
+}

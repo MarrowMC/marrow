@@ -5112,6 +5112,20 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             true
         })
     }
+    fn set_third_person_distance_scale(scale: f32) -> bool {
+        if !third_person_dist_scale_valid(scale) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            if !sim_camera_ctrl_set_third_person_dist(mut st.cam_ctrl, slot, scale) {
+                return false
+            }
+            st.third_person_distance_scale = sim_camera_ctrl_third_person_dist(st.cam_ctrl)
+            true
+        })
+    }
     fn set_weather_suppress(mask: u32) -> bool {
         if (mask & (~WEATHER_SUPPRESS_VALID_MASK)) != 0u32 { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

@@ -12057,6 +12057,12 @@ public final class Mc264HooksTest {
                 "patchLevelRendererMainPass is idempotent");
         }
         if (Mc264Hooks.CLS_CAMERA.equals(internal)) {
+            Set<String> alignInv = methodInvokes(patched, "alignWithEntity", "(F)V");
+            check(alignInv.contains(Mc264Hooks.DETACHED_CAM + ".onCameraAlignWithEntity")
+                && alignInv.contains(Mc264Hooks.DETACHED_CAM + ".filterThirdPersonDistance")
+                && alignInv.contains(Mc264Hooks.CLS_CAMERA + ".getMaxZoom")
+                && !alignInv.contains("java/lang/Math.max"),
+                "patched 26.4.1 Camera.alignWithEntity redirects Math.max -> filterThirdPersonDistance before getMaxZoom: " + alignInv);
             Set<String> inv = methodInvokes(patched, "update", "(Lnet/minecraft/client/DeltaTracker;)V");
             check(inv.contains(Mc264Hooks.ADAPTER + ".onCameraDepthFar")
                 && !inv.contains("java/lang/Math.max"),
