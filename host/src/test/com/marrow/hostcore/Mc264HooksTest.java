@@ -10204,7 +10204,7 @@ public final class Mc264HooksTest {
     }
 
     private static void checkServerTargetDeclarations(Set<String> serverTargets) {
-        check(serverTargets.size() == 204, "expected 204 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 205, "expected 205 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER, true), "i1927: server targets ContainerOpenersCounter");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER, false, false, false), "i1927: client targets ContainerOpenersCounter");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PLAYER_ADVANCEMENTS, true), "server targets PlayerAdvancements");
@@ -10250,6 +10250,15 @@ public final class Mc264HooksTest {
                 && hook.targetOwner().equals(Mc264Hooks.ENTITY_TRAITS)
                 && hook.targetName().equals("filterSitWhenOrderedCanUse")),
             "i1960: server filters SitWhenOrderedToGoal.canUse via Mc264EntityTraits.filterSitWhenOrderedCanUse");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TARGETING_CONDITIONS, true), "i1966: server targets TargetingConditions");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TARGETING_CONDITIONS, false, false, false), "i1966: base client targets TargetingConditions");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_TARGETING_CONDITIONS, true).size() == 1, "i1966: TargetingConditions has exactly 1 hook");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_TARGETING_CONDITIONS, true).stream().anyMatch(hook ->
+            hook.methodName().equals("test")
+                && hook.point() == ClassFileHooker.Point.REDIRECT_INVOKE
+                && hook.targetOwner().equals(Mc264Hooks.SERVER_POLICY)
+                && hook.targetName().equals("onTargetingSelectorTest")),
+            "i1966: TargetingConditions.test redirects Selector.test to Mc264ServerPolicy.onTargetingSelectorTest");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_FARMLAND_BLOCK, true), "server targets FarmlandBlock");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_FARMLAND_BLOCK, false, false, false), "base client targets FarmlandBlock");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_FARMLAND_BLOCK, true).size() == 1, "FarmlandBlock has exactly 1 hook");
@@ -10802,13 +10811,13 @@ public final class Mc264HooksTest {
 
     private static void verifyHookRegistryAndSynthetic(Set<String> serverTargets, Set<String> clientTargets) throws Exception {
         checkServerTargetDeclarations(serverTargets);
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 334,
-            "expected 334 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 335,
+            "expected 335 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 335,
-            "expected 335 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 336,
+            "expected 336 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 336, "expected 336 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 337, "expected 337 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, false, false, false), "base client targets SoundManager");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, true), "dedicated server skips SoundManager");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, false, false, false), "base client targets DeathScreen");
@@ -13366,6 +13375,12 @@ public final class Mc264HooksTest {
             Set<String> sInv = methodInvokes(patched, "canUse", "()Z");
             check(sInv.contains(Mc264Hooks.ENTITY_TRAITS + ".filterSitWhenOrderedCanUse"),
                 "i1960: patched 26.4.1 SitWhenOrderedToGoal.canUse calls Mc264EntityTraits.filterSitWhenOrderedCanUse");
+        } else if (Mc264Hooks.CLS_TARGETING_CONDITIONS.equals(internal)) {
+            String tcDesc = "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/LivingEntity;)Z";
+            Set<String> tcInv = methodInvokes(patched, "test", tcDesc);
+            check(tcInv.contains(Mc264Hooks.SERVER_POLICY + ".onTargetingSelectorTest")
+                    && !tcInv.contains(Mc264Hooks.CLS_TARGETING_CONDITIONS + "$Selector.test"),
+                "i1966: patched 26.4.1 TargetingConditions.test redirects Selector.test to onTargetingSelectorTest: " + tcInv);
         } else if (Mc264Hooks.CLS_ENDERMAN_TAKE_BLOCK_GOAL.equals(internal)) {
             Set<String> inv = methodInvokes(patched, "tick", "()V");
             check(inv.contains(Mc264Hooks.SERVER_POLICY + ".onEndermanCanTakeBlock")

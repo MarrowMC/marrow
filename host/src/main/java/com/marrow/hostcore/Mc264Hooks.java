@@ -570,6 +570,7 @@ public final class Mc264Hooks {
     public static final String CLS_ANIMAL = "net/minecraft/world/entity/animal/Animal";
     public static final String CLS_TAMABLE_ANIMAL = "net/minecraft/world/entity/TamableAnimal";
     public static final String CLS_SIT_WHEN_ORDERED_TO_GOAL = "net/minecraft/world/entity/ai/goal/SitWhenOrderedToGoal";
+    public static final String CLS_TARGETING_CONDITIONS = "net/minecraft/world/entity/ai/targeting/TargetingConditions";
     public static final String CLS_IRON_GOLEM = "net/minecraft/world/entity/animal/golem/IronGolem";
     public static final String CLS_DOLPHIN = "net/minecraft/world/entity/animal/dolphin/Dolphin";
     public static final String CLS_BREEZE = "net/minecraft/world/entity/monster/breeze/Breeze";
@@ -1620,6 +1621,20 @@ public final class Mc264Hooks {
                 ENTITY_TRAITS, "filterSitWhenOrderedCanUse",
                 "(ZLnet/minecraft/world/entity/TamableAnimal;)Z",
                 Arg.field(CLS_SIT_WHEN_ORDERED_TO_GOAL, "mob", "Lnet/minecraft/world/entity/TamableAnimal;"))
+        )),
+        Map.entry(CLS_TARGETING_CONDITIONS, List.of(
+            // #1966: let WorldWrite.mob_target_rule ALLOW/DENY apply to combat TargetingConditions selectors.
+            Hook.redirectInvoke(
+                "test",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/LivingEntity;)Z",
+                InvokeMatch.first(
+                    CLS_TARGETING_CONDITIONS + "$Selector",
+                    "test",
+                    "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/server/level/ServerLevel;)Z"),
+                SERVER_POLICY, "onTargetingSelectorTest",
+                "(Lnet/minecraft/world/entity/ai/targeting/TargetingConditions$Selector;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/server/level/ServerLevel;ZLnet/minecraft/world/entity/LivingEntity;)Z",
+                Arg.field(CLS_TARGETING_CONDITIONS, "isCombat", "Z"),
+                Arg.aload(2))
         )),
         Map.entry(CLS_NEAREST_ATTACKABLE_TARGET_GOAL, List.of(
             Hook.tailFilterReturn(

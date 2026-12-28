@@ -9516,7 +9516,12 @@ pub shareable service WorldWrite {
     /// this mod slot's rule (`0`, `MOB_TARGET_DEFAULT`). Rejects `mob_type == 0` or `target_type == 0`.
     /// Deny wins over allow and vanilla when two mods disagree. Creative, spectator, and invulnerable
     /// targets (`!canBeSeenAsEnemy()`), dead/removed targets, and `mob == target` always stay
-    /// untouchable. Capped at `1024` per slot / `4096` total; cleared on slot clear/disable/unload,
+    /// untouchable. `MOB_TARGET_ALLOW` also lets a combat `TargetingConditions` selector accept
+    /// `target_type` within a goal's existing `targetType` class (for example, `IronGolem`'s
+    /// `Mob.class` goal picking a `Creeper`), while keeping range, line of sight, invisibility,
+    /// ally, and `canAttack` checks intact; non-combat `TargetingConditions` are unaffected, and no
+    /// new target goal is added for unrelated `targetType` classes. `MOB_TARGET_DENY` also rejects
+    /// matching combat selectors. Capped at `1024` per slot / `4096` total; cleared on slot clear/disable/unload,
     /// pack swap, world load, server stop, and uninstall. Server-only (`SVC_ERR_DENIED` on client
     /// hooks and `remote_session`).
     fn mob_target_rule(mob_type: u64, target_type: u64, rule: i32) -> bool

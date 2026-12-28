@@ -699,6 +699,16 @@ public final class Mc264PillarPPr3Test {
             checkEq(1, Mc264ServerPolicy.resolveMobTargetRule(10L, 20L), "i1871: clearSlot 2 -> allow");
             check(Mc264ServerPolicy.setMobTargetRule(1, 10L, 20L, 0), "i1871: slot1 clear");
             check(!Mc264ServerPolicy.hasAnyMobTargetRule(), "i1871: idle after clear");
+            // #1966: idle and null/non-combat guards on 18-JAR CP.
+            check(!Mc264ServerPolicy.onTargetingSelectorTest((t, sl) -> false, null, null, true, null),
+                "i1966: idle false preserved");
+            check(Mc264ServerPolicy.onTargetingSelectorTest((t, sl) -> true, null, null, true, null),
+                "i1966: idle true preserved");
+            check(Mc264ServerPolicy.setMobTargetRule(1, 10L, 20L, 1), "i1966: enable rule");
+            check(!Mc264ServerPolicy.onTargetingSelectorTest((t, sl) -> false, null, null, false, null),
+                "i1966: non-combat null preserved");
+            check(!Mc264ServerPolicy.onTargetingSelectorTest((t, sl) -> false, null, null, true, null),
+                "i1966: null attacker/target/level preserved");
         } finally {
             Mc264ServerPolicy.reset();
         }
@@ -928,6 +938,75 @@ public final class Mc264PillarPPr3Test {
                     check(!Mc264ServerPolicy.filterMobCanAttack(true, golem, zombie), "i1871: golem denied zombie");
                     creeper.setHealth(0.0f);
                     check(!Mc264ServerPolicy.filterMobCanAttack(false, golem, creeper), "i1871: dead untouchable");
+
+                    // #1966: combat TargetingConditions selector honors mob_target_rule while keeping
+                    // non-combat, range, LOS, and canAttack checks intact.
+                    Mc264ServerPolicy.reset();
+                    StubIronGolem tcGolem = new StubIronGolem(mobLvl);
+                    setField(tcGolem, net.minecraft.world.entity.Entity.class, "level", lvl);
+                    tcGolem.setId(1966);
+                    tcGolem.setPosRaw(0.0, 64.0, 0.0);
+                    var tcCreeper = new net.minecraft.world.entity.monster.Creeper(EntityTypes.CREEPER, mobLvl) {
+                        @Override public net.minecraft.world.scores.PlayerTeam getTeam() { return null; }
+                    };
+                    tcCreeper.setId(1967);
+                    tcCreeper.setPosRaw(4.0, 64.0, 0.0);
+                    // Exact 26.4.1 IronGolem.registerGoals selector: target instanceof Enemy && !(target instanceof Creeper).
+                    net.minecraft.world.entity.ai.targeting.TargetingConditions.Selector golemSel =
+                        (t, sl) -> t instanceof net.minecraft.world.entity.monster.Enemy
+                            && !(t instanceof net.minecraft.world.entity.monster.Creeper);
+                    var combatTc = net.minecraft.world.entity.ai.targeting.TargetingConditions.forCombat()
+                        .range(10.0)
+                        .ignoreInvisibilityTesting()
+                        .selector((t, sl) -> Mc264ServerPolicy.onTargetingSelectorTest(golemSel, t, sl, true, tcGolem));
+                    var nonCombatTc = net.minecraft.world.entity.ai.targeting.TargetingConditions.forNonCombat()
+                        .range(10.0)
+                        .ignoreInvisibilityTesting()
+                        .selector((t, sl) -> Mc264ServerPolicy.onTargetingSelectorTest(golemSel, t, sl, false, tcGolem));
+
+                    // Default (no rule): creeper rejected, zombie accepted by selector.
+                    check(!Mc264ServerPolicy.onTargetingSelectorTest(golemSel, tcCreeper, lvl, true, tcGolem),
+                        "i1966: default rejects creeper");
+                    check(!combatTc.test(lvl, tcGolem, tcCreeper), "i1966: default combatTc rejects creeper");
+                    check(Mc264ServerPolicy.onTargetingSelectorTest(golemSel, zombie, lvl, true, tcGolem),
+                        "i1966: default accepts zombie");
+
+                    // ALLOW golem -> creeper: combat selector and full TargetingConditions accept; non-combat & null attacker unaffected.
+                    check(Mc264ServerPolicy.setMobTargetRule(1, golemH, creeperH, 1), "i1966: allow golem->creeper");
+                    check(Mc264ServerPolicy.onTargetingSelectorTest(golemSel, tcCreeper, lvl, true, tcGolem),
+                        "i1966: ALLOW overrides combat selector");
+                    check(!Mc264ServerPolicy.onTargetingSelectorTest(golemSel, tcCreeper, lvl, false, tcGolem),
+                        "i1966: ALLOW leaves non-combat selector false");
+                    check(!Mc264ServerPolicy.onTargetingSelectorTest(golemSel, tcCreeper, lvl, true, null),
+                        "i1966: ALLOW ignores null attacker");
+                    check(!nonCombatTc.test(lvl, tcGolem, tcCreeper), "i1966: nonCombatTc unaffected");
+                    check(combatTc.test(lvl, tcGolem, tcCreeper), "i1966: ALLOW combatTc accepts creeper in range with LOS");
+
+                    // Range, LOS, and canAttack remain enforced.
+                    tcCreeper.setPosRaw(25.0, 64.0, 0.0);
+                    check(!combatTc.test(lvl, tcGolem, tcCreeper), "i1966: range still enforced");
+                    tcCreeper.setPosRaw(4.0, 64.0, 0.0);
+                    tcGolem.hasLos = false;
+                    tcGolem.getSensing().tick();
+                    check(!combatTc.test(lvl, tcGolem, tcCreeper), "i1966: LOS still enforced");
+                    tcGolem.hasLos = true;
+                    tcGolem.getSensing().tick();
+                    tcGolem.forceCanAttackFalse = true;
+                    check(!combatTc.test(lvl, tcGolem, tcCreeper), "i1966: canAttack still enforced");
+                    tcGolem.forceCanAttackFalse = false;
+                    check(!Mc264ServerPolicy.onTargetingSelectorTest(golemSel, invulnCreeper, lvl, true, tcGolem),
+                        "i1966: invulnerable creeper still rejected");
+
+                    // DENY wins over ALLOW and rejects zombie even though golemSel returns true.
+                    check(Mc264ServerPolicy.setMobTargetRule(2, golemH, creeperH, -1), "i1966: deny golem->creeper");
+                    check(!Mc264ServerPolicy.onTargetingSelectorTest(golemSel, tcCreeper, lvl, true, tcGolem),
+                        "i1966: DENY wins over ALLOW");
+                    check(!combatTc.test(lvl, tcGolem, tcCreeper), "i1966: DENY combatTc rejects creeper");
+                    check(Mc264ServerPolicy.setMobTargetRule(1, golemH, zombieH, -1), "i1966: deny golem->zombie");
+                    check(!Mc264ServerPolicy.onTargetingSelectorTest(golemSel, zombie, lvl, true, tcGolem),
+                        "i1966: DENY rejects zombie in combat selector");
+                    check(Mc264ServerPolicy.onTargetingSelectorTest(golemSel, zombie, lvl, false, tcGolem),
+                        "i1966: DENY leaves non-combat selector true");
                 } finally {
                     Mc264ServerPolicy.reset();
                 }
@@ -1479,6 +1558,31 @@ public final class Mc264PillarPPr3Test {
                 }
             } finally {
                 Mc264EntityControl.resetServer();
+            }
+        }
+
+        private static final class StubIronGolem extends net.minecraft.world.entity.animal.golem.IronGolem {
+            boolean hasLos = true;
+            boolean forceCanAttackFalse;
+
+            StubIronGolem(net.minecraft.world.level.Level level) {
+                super(EntityTypes.IRON_GOLEM, level);
+            }
+
+            @Override
+            public boolean canAttack(LivingEntity t) {
+                if (forceCanAttackFalse) return false;
+                return Mc264ServerPolicy.filterMobCanAttack(super.canAttack(t), this, t);
+            }
+
+            @Override
+            public boolean hasLineOfSight(Entity e) {
+                return hasLos;
+            }
+
+            @Override
+            public net.minecraft.world.scores.PlayerTeam getTeam() {
+                return null;
             }
         }
     }

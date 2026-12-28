@@ -3860,6 +3860,33 @@ public final class Mc264ServerPolicy {
         return true;
     }
 
+    /**
+     * {@code redirectInvoke} on {@code TargetingConditions$Selector.test(LivingEntity, ServerLevel)}
+     * inside {@code TargetingConditions.test(ServerLevel, LivingEntity, LivingEntity)}.
+     *
+     * <p>Single {@code volatile boolean} idle fast path when no {@code mob_target_rule} is set.
+     * Only consults rules when {@code isCombat} is {@code true} and {@code attacker} is a
+     * server-side {@code Mob} (non-combat selectors such as breeding, tempt, panic, and gossip are
+     * untouched). Delegates to {@link #filterMobCanAttack} so {@code ALLOW} accepts a rejected
+     * selector (with the same untouchable-target guards) and {@code DENY} rejects an accepted one,
+     * while all other {@code TargetingConditions.test} checks (self, {@code canBeSeenByAnyone},
+     * {@code canAttack}, {@code isAlliedTo}, range/invisibility, and line of sight) stay intact.
+     */
+    public static boolean onTargetingSelectorTest(
+        net.minecraft.world.entity.ai.targeting.TargetingConditions.Selector selector,
+        net.minecraft.world.entity.LivingEntity target,
+        ServerLevel level,
+        boolean isCombat,
+        net.minecraft.world.entity.LivingEntity attacker
+    ) {
+        boolean orig = selector == null || selector.test(target, level);
+        if (!hasAnyMobTargetRule || !isCombat || level == null || target == null
+            || !(attacker instanceof net.minecraft.world.entity.Mob mob)) {
+            return orig;
+        }
+        return filterMobCanAttack(orig, mob, target);
+    }
+
     // =========================================================================
     // #1585: server-side per-(ownerSlot, key) boss bars (ServerBossEvent)
     // =========================================================================
