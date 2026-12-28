@@ -127,3 +127,95 @@ test "issue_2116_uuid_replacement_clears_all_side_state_and_mid1" {
     assert get_player_item_details(pm8, 7u64, 0u16) is .None
     assert get_player_ext(pm8, 7u64).is_some()
 }
+
+@budget(max_heap_allocs: 0)
+priv fn pt_decode_inv_zero_alloc(mut pm: PlayerMirror, eid: u64, inv_gen: u32, raw: [u8]) -> bool {
+    decode_player_inv_snapshot(mut pm, eid, inv_gen, raw)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pt_decode_snap_zero_alloc(mut pm: PlayerMirror, raw: [u8]) -> bool {
+    decode_player_snapshot(mut pm, raw)
+}
+
+test "issue_2215_mid1_before_snapshot_survives_item_replacement" {
+    let eid: u64 = 7u64
+    let hoe_hash: u64 = 0x1111u64
+    let stick_hash: u64 = 0x2222u64
+    let full_buf: Vec<u8> = Vec.filled<u8>(PLAYER_SNAPSHOT_FULL_BYTES, 0u8)
+    let inv_buf: Vec<u8> = Vec.filled<u8>(PLAYER_INV_SNAPSHOT_BYTES, 0u8)
+
+    // 1. decode_player_snapshot: MID1 arrives before iron_hoe -> stick[hoe] (new item_hash + meta_id).
+    let pm: PlayerMirror = PlayerMirror.new()
+    pt_seed_full_player(mut pm, eid, 1u64, 7u64)
+    let .Some(mid_hoe_stick) = encode_mid1_set(eid, 0u32, 64u32, 0u32, 0u32, ITEM_FLAG_HAS_OTHER, 0u64, [], "Stick", "", "", "", [], []) else {
+        assert false
+        return
+    }
+    assert apply_player_item_details_mid1(mut pm, mid_hoe_stick.view_of())
+    let p2: MirroredPlayer = mirrored_player_new(eid, 1u64, 7u64, "Alice")
+    p2.inv_gen = 2u32
+    p2.slots[0u64] = MirrorStack { item_hash: stick_hash, count: 1i32, max_stack: 64i32, meta_id: 9u32 }
+    assert encode_player_snapshot(p2, true, mut full_buf.view_of_mut()) == PLAYER_SNAPSHOT_FULL_BYTES
+    assert pt_decode_snap_zero_alloc(mut pm, full_buf.view_of())
+    let .Some(d1) = get_player_item_details(pm, eid, 0u16) else { assert false; return }
+    assert d1.max_stack == 64u32 && d1.flags == ITEM_FLAG_HAS_OTHER
+
+    // 2. decode_player_snapshot: stick[hoe] -> plain stick (same item_hash, meta_id 9 -> 0) with replacement MID1_OP_SET.
+    let .Some(mid_plain_stick) = encode_mid1_set(eid, 0u32, 64u32, 0u32, 0u32, 0u32, 0u64, [], "Stick", "", "", "", [], []) else {
+        assert false
+        return
+    }
+    assert apply_player_item_details_mid1(mut pm, mid_plain_stick.view_of())
+    p2.inv_gen = 3u32
+    p2.slots[0u64] = MirrorStack { item_hash: stick_hash, count: 1i32, max_stack: 64i32, meta_id: 0u32 }
+    assert encode_player_snapshot(p2, true, mut full_buf.view_of_mut()) == PLAYER_SNAPSHOT_FULL_BYTES
+    assert pt_decode_snap_zero_alloc(mut pm, full_buf.view_of())
+    let .Some(d2) = get_player_item_details(pm, eid, 0u16) else { assert false; return }
+    assert d2.flags == 0u32 && d2.damage == 0u32
+
+    // 3. decode_player_inv_snapshot: stick -> stick with new meta_id (0 -> 12), MID1 arrives first.
+    let .Some(mid_stick_meta) = encode_mid1_set(eid, 0u32, 64u32, 3u32, 50u32, ITEM_FLAG_HAS_OTHER, 0u64, [], "Stick", "", "", "", [], []) else {
+        assert false
+        return
+    }
+    assert apply_player_item_details_mid1(mut pm, mid_stick_meta.view_of())
+    assert encode_stack_le(mut inv_buf.view_of_mut(), 0u64, MirrorStack { item_hash: stick_hash, count: 1i32, max_stack: 64i32, meta_id: 12u32 })
+    assert pt_decode_inv_zero_alloc(mut pm, eid, 4u32, inv_buf.view_of())
+    let .Some(d3) = get_player_item_details(pm, eid, 0u16) else { assert false; return }
+    assert d3.damage == 3u32 && d3.flags == ITEM_FLAG_HAS_OTHER
+
+    // 4. decode_player_inv_snapshot: stick[meta=12] -> iron_hoe (different item_hash), MID1 arrives first.
+    let .Some(mid_hoe) = encode_mid1_set(eid, 0u32, 1u32, 19u32, 250u32, 0u32, 0u64, [], "Iron Hoe", "", "", "", [], []) else {
+        assert false
+        return
+    }
+    assert apply_player_item_details_mid1(mut pm, mid_hoe.view_of())
+    assert encode_stack_le(mut inv_buf.view_of_mut(), 0u64, MirrorStack { item_hash: hoe_hash, count: 1i32, max_stack: 1i32, meta_id: 0u32 })
+    assert pt_decode_inv_zero_alloc(mut pm, eid, 5u32, inv_buf.view_of())
+    let .Some(d4) = get_player_item_details(pm, eid, 0u16) else { assert false; return }
+    assert d4.damage == 19u32 && d4.max_damage == 250u32
+
+    // 5. Non-empty -> empty in decode_player_inv_snapshot still clears MID1; empty -> iron_hoe keeps early MID1.
+    assert encode_stack_le(mut inv_buf.view_of_mut(), 0u64, mirror_stack_empty())
+    assert pt_decode_inv_zero_alloc(mut pm, eid, 6u32, inv_buf.view_of())
+    assert get_player_item_details(pm, eid, 0u16) is .None
+
+    assert apply_player_item_details_mid1(mut pm, mid_hoe.view_of())
+    assert encode_stack_le(mut inv_buf.view_of_mut(), 0u64, MirrorStack { item_hash: hoe_hash, count: 1i32, max_stack: 1i32, meta_id: 0u32 })
+    assert pt_decode_inv_zero_alloc(mut pm, eid, 7u32, inv_buf.view_of())
+    assert get_player_item_details(pm, eid, 0u16).is_some()
+
+    // 6. Direct set_player_slot changing (item_hash, meta_id) still clears stale MID1.
+    assert set_player_slot(mut pm, eid, 0u8, MirrorStack { item_hash: stick_hash, count: 1i32, max_stack: 64i32, meta_id: 0u32 }, 8u32)
+    assert get_player_item_details(pm, eid, 0u16) is .None
+
+    // 7. Different known UUID in decode_player_snapshot still clears MID1 even after a fresh MID1.
+    assert apply_player_item_details_mid1(mut pm, mid_hoe.view_of())
+    let other: MirroredPlayer = mirrored_player_new(eid, 2u64, 99u64, "Bob")
+    other.inv_gen = 1u32
+    other.slots[0u64] = MirrorStack { item_hash: hoe_hash, count: 1i32, max_stack: 1i32, meta_id: 0u32 }
+    assert encode_player_snapshot(other, true, mut full_buf.view_of_mut()) == PLAYER_SNAPSHOT_FULL_BYTES
+    assert pt_decode_snap_zero_alloc(mut pm, full_buf.view_of())
+    assert get_player_item_details(pm, eid, 0u16) is .None
+}

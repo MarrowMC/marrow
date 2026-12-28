@@ -1085,6 +1085,22 @@ priv fn reset_player_slot_side_state(mut pm: PlayerMirror, du: u64, entity_id: u
     let _id_rm: u32 = item_details_clear_owner(mut pm.item_details, entity_id, PLAYER_TOTAL_SLOTS.to_u32())
 }
 
+/// Assigns `next` into `pm.players[du].slots[su]` from a host inventory snapshot, clearing `MID1`
+/// item details only when a previously non-empty slot becomes empty.
+///
+/// Unlike local `set_player_slot` edits, host `MID1` records travel on a separate ring and can be
+/// drained before the matching inventory snapshot arrives; the host tracker emits a replacement
+/// `MID1_OP_SET` for every changed non-empty stack (including plain items with no extra components)
+/// and `MID1_OP_CLEAR_SLOT` on clear, so dropping `MID1` on non-empty-to-non-empty swaps would
+/// discard freshly arrived details for the new item (#2215).
+@budget(max_heap_allocs: 0)
+priv fn player_assign_snapshot_slot(mut pm: PlayerMirror, du: u64, entity_id: u64, su: u64, next: MirrorStack) {
+    if !mirror_stack_is_empty(pm.players[du].slots[su]) && mirror_stack_is_empty(next) {
+        let _rm: bool = item_details_remove(mut pm.item_details, entity_id, su.to_u32())
+    }
+    pm.players[du].slots[su] = next
+}
+
 /// Assigns `next` into `pm.players[du].slots[su]` and drops stale `MID1` item details when a
 /// previously non-empty slot is cleared or changes `(item_hash, meta_id)`. Pre-seeded `MID1`
 /// details on a previously empty slot are preserved for out-of-order `MID1`-before-inventory arrival.
@@ -1423,7 +1439,7 @@ pub fn decode_player_inv_snapshot(mut pm: PlayerMirror, entity_id: u64, inv_gen:
     }
     let si: u64 = 0u64
     while si < PLAYER_TOTAL_SLOTS {
-        player_assign_slot(mut pm, du, entity_id, si, decode_stack_le(raw_1008, si * PLAYER_SLOT_BYTES))
+        player_assign_snapshot_slot(mut pm, du, entity_id, si, decode_stack_le(raw_1008, si * PLAYER_SLOT_BYTES))
         si += 1u64
     }
     pm.players[du].inv_gen = inv_gen
@@ -1523,7 +1539,7 @@ pub fn decode_player_snapshot_at(mut pm: PlayerMirror, raw: [u8], off: u64) -> b
             if treat_new {
                 pm.players[du].slots[si] = next_st
             } else {
-                player_assign_slot(mut pm, du, entity_id, si, next_st)
+                player_assign_snapshot_slot(mut pm, du, entity_id, si, next_st)
             }
             si += 1u64
         }

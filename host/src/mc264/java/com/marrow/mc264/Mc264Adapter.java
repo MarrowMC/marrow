@@ -4832,25 +4832,28 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         long localEid = (!runtime.isDedicatedServer() && frame != null && frame.address() != 0L)
             ? frame.getLong(HostAbi.HF_LOCAL_PLAYER_ENTITY)
             : 0L;
+        // Publish the inventory snapshot before MID1 item details (matching the server and client
+        // tick sync paths) so readers draining in publish order never see stale slot contents paired
+        // with a newer MID1 record (#2215).
+        if (localEid != 0L && eid == localEid) {
+            runtime.publishPlayerInventory(serverInvBuf, 0, true);
+        } else {
+            long snapHash = Xxh64.hash(serverInvBuf, 0, PlayerInvSync.PLAYER_INV_SNAPSHOT_BYTES, 0L);
+            Integer prevGen = serverPlayerInvGens.get(key);
+            int nextGen = PlayerInvSync.nextInvGen(prevGen != null ? prevGen.intValue() : 0);
+            byte[] batch = serverInvBatchBuf;
+            int pos = MEM1_HEADER_BYTES + MEM1_PLAYER_INV_HEADER_BYTES;
+            putLe64(batch, pos, eid);
+            putLe32(batch, pos + 8, nextGen);
+            putLe32(batch, pos + 12, 0);
+            System.arraycopy(serverInvBuf, 0, batch, pos + 16, PlayerInvSync.PLAYER_INV_SNAPSHOT_BYTES);
+            serverPlayerInvHashes.put(key, Long.valueOf(snapHash));
+            serverPlayerInvGens.put(key, Integer.valueOf(nextGen));
+            flushServerPlayerInvBatch(batch, 1, mirrorTick);
+        }
         if (runtime.isWorldReadActive()) {
             serverItemDetails.syncSinglePlayer(sp, eid, false, runtime);
         }
-        if (localEid != 0L && eid == localEid) {
-            runtime.publishPlayerInventory(serverInvBuf, 0, true);
-            return;
-        }
-        long snapHash = Xxh64.hash(serverInvBuf, 0, PlayerInvSync.PLAYER_INV_SNAPSHOT_BYTES, 0L);
-        Integer prevGen = serverPlayerInvGens.get(key);
-        int nextGen = PlayerInvSync.nextInvGen(prevGen != null ? prevGen.intValue() : 0);
-        byte[] batch = serverInvBatchBuf;
-        int pos = MEM1_HEADER_BYTES + MEM1_PLAYER_INV_HEADER_BYTES;
-        putLe64(batch, pos, eid);
-        putLe32(batch, pos + 8, nextGen);
-        putLe32(batch, pos + 12, 0);
-        System.arraycopy(serverInvBuf, 0, batch, pos + 16, PlayerInvSync.PLAYER_INV_SNAPSHOT_BYTES);
-        serverPlayerInvHashes.put(key, Long.valueOf(snapHash));
-        serverPlayerInvGens.put(key, Integer.valueOf(nextGen));
-        flushServerPlayerInvBatch(batch, 1, mirrorTick);
     }
 
     ItemStack resolveInventoryCommandStack(PlayerInvSync.ValidatedCommand command, String opName) {

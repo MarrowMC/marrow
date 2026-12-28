@@ -2056,8 +2056,11 @@ public final class Mc264PillarOPr2Test {
         int fSynth = repubCalls.indexOf("isSyntheticPlayer");
         int fSync = repubCalls.indexOf("syncSinglePlayer");
         int fInv = repubCalls.indexOf("publishPlayerInventory");
-        check(fSynth >= 0 && fSync > fSynth && fInv > fSynth,
+        int fFlush = repubCalls.indexOf("flushServerPlayerInvBatch");
+        check(fSynth >= 0 && fSync > fSynth && fInv > fSynth && fFlush > fSynth,
             "i855: forceRepublishServerPlayerInventory guards isSyntheticPlayer before publishing");
+        check(fSync > fInv && fSync > fFlush,
+            "i2215: forceRepublishServerPlayerInventory publishes inventory before MID1 syncSinglePlayer");
 
         // Runtime gate behavior against a real HostCoreRuntime (dedicated-server mode).
         check(!Mc264Adapter.shouldRefreshActingPlayer(null, false), "i855: null runtime rejected");
