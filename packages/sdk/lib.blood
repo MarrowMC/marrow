@@ -60,23 +60,32 @@ pub const TEX_FLAG_REPEAT: u32 = 1u32 << 1u32
 /// `Gpu.texture_upload_rgba8` and `Gpu.texture_from_sprite` flag bit that allocates, builds, and samples a full mipmap chain.
 pub const TEX_FLAG_MIPMAPS: u32 = 1u32 << 2u32
 
-/// `World.player_set_move` flag enabling creative-style flight capability.
+/// `WorldWrite.player_set_move` flag persistently enabling creative-style flight capability (`Abilities.mayfly`).
+/// Without `MOVE_UPDATE_FLIGHT`, omitting this bit leaves `mayfly` unchanged; pair with `MOVE_UPDATE_FLIGHT` to clear it.
 pub const MOVE_ALLOW_FLIGHT: u32 = 1u32 << 0u32
-/// `World.player_set_move` flag marking the player as actively flying.
+/// `WorldWrite.player_set_move` flag persistently marking the player as actively flying (`Abilities.flying`).
+/// Without `MOVE_UPDATE_FLIGHT`, setting this bit enables both `mayfly` and `flying` and omitting it leaves them unchanged;
+/// with `MOVE_UPDATE_FLIGHT`, `flying` is set only when `MOVE_ALLOW_FLIGHT` is also set.
 pub const MOVE_FLYING: u32 = 1u32 << 1u32
-/// `World.player_set_move` flag applying the supplied `(vx, vy, vz)` thrust vector.
+/// `WorldWrite.player_set_move` one-shot flag replacing velocity with `(vx, vy, vz)` (`Entity.setDeltaMovement`).
+/// Takes priority over `MOVE_ADD_IMPULSE` when both bits are set.
 pub const MOVE_SET_THRUST: u32 = 1u32 << 2u32
-/// `World.player_set_move` flag suppressing fall damage while active.
+/// `WorldWrite.player_set_move` one-shot flag calling `Player.resetFallDistance()` once.
+/// Does not grant ongoing fall-damage immunity; fall distance accumulates again on later descent ticks,
+/// so renew it from a server hook before landing to protect a descent.
 pub const MOVE_NO_FALL_DAMAGE: u32 = 1u32 << 3u32
-/// `World.player_set_move` flag adding `(vx, vy, vz)` to current velocity instead of replacing it.
+/// `WorldWrite.player_set_move` one-shot flag adding `(vx, vy, vz)` to current velocity (`Entity.push`) instead of replacing it.
+/// Ignored when `MOVE_SET_THRUST` is also set.
 pub const MOVE_ADD_IMPULSE: u32 = 1u32 << 4u32
-/// `World.player_set_move` flag updating `mayfly`/`flying` even when disabling flight with `0` bits, so pure velocity or impulse calls never strip creative flight.
+/// `WorldWrite.player_set_move` flag persistently overwriting `mayfly` and `flying` from `MOVE_ALLOW_FLIGHT` and `MOVE_FLYING`
+/// (including clearing both when omitted), so velocity-only or `MOVE_NO_FALL_DAMAGE`-only calls never strip flight.
 pub const MOVE_UPDATE_FLIGHT: u32 = 1u32 << 5u32
-/// `WorldWrite.player_set_move` flag resetting `ServerGamePacketListenerImpl` floating/fly-kick ticks without granting `mayfly`.
+/// `WorldWrite.player_set_move` one-shot flag resetting `ServerGamePacketListenerImpl` floating/fly-kick ticks without granting `mayfly`.
 pub const MOVE_RESET_FLY_TICKS: u32 = 1u32 << 6u32
-/// `WorldWrite.player_set_move` flag stopping active elytra fall-flying (`LivingEntity.stopFallFlying`).
+/// `WorldWrite.player_set_move` one-shot flag stopping active elytra fall-flying (`LivingEntity.stopFallFlying`) when currently fall-flying.
 pub const MOVE_STOP_FALL_FLYING: u32 = 1u32 << 7u32
-/// `WorldWrite.player_set_move` flag skipping `Entity.syncVelocity = true` when paired with client-side velocity prediction.
+/// `WorldWrite.player_set_move` per-call flag skipping `Entity.syncVelocity = true` on `MOVE_SET_THRUST` or `MOVE_ADD_IMPULSE`
+/// when paired with client-side velocity prediction.
 pub const MOVE_NO_SYNC_VELOCITY: u32 = 1u32 << 8u32
 
 // ---------------------------------------------------------------------------

@@ -8223,7 +8223,39 @@ pub shareable service WorldWrite {
     fn player_add_xp_ex(player_id: u32, delta_points: i32, flags: u32) -> i32
     /// Teleports `player_id` to `(dim, pos, yaw, pitch)`; returns `false` for non-finite coords or unknown player.
     fn player_teleport(_player_id: u32, _dim: i32, _pos: Vec3d, _yaw: f32, _pitch: f32) -> bool
-    /// Applies locomotion override flags, speeds, step height, and velocity thrust to `player_id`.
+    /// Applies locomotion flags, speeds, step height, and velocity to `player_id`.
+    ///
+    /// Returns `false` (applying nothing) when `player_id` is unknown or any `f32` argument is
+    /// non-finite (`NaN` or infinity). On the live host, fields split into one-shot and persistent:
+    ///
+    /// - **One-shot (applied once per call, never latched):** `MOVE_NO_FALL_DAMAGE` calls
+    ///   `Player.resetFallDistance()` once (fall distance accumulates again on subsequent ticks, so
+    ///   renew it from a server hook before landing); `MOVE_RESET_FLY_TICKS` resets server
+    ///   fly-kick ticks once; `MOVE_STOP_FALL_FLYING` stops active elytra flight once;
+    ///   `MOVE_SET_THRUST` replaces velocity with `(vx, vy, vz)` and takes priority over
+    ///   `MOVE_ADD_IMPULSE` (which calls `Entity.push` only when `MOVE_SET_THRUST` is clear).
+    ///   Both velocity flags set `Entity.syncVelocity = true` unless `MOVE_NO_SYNC_VELOCITY` is
+    ///   set; when neither is set, `(vx, vy, vz)` are ignored (still must be finite).
+    /// - **Persistent (stay set until overwritten):**
+    ///   - **Flight:** with `MOVE_UPDATE_FLIGHT`, sets `mayfly = MOVE_ALLOW_FLIGHT` and
+    ///     `flying = mayfly && MOVE_FLYING` (pass `MOVE_UPDATE_FLIGHT` alone to clear both).
+    ///     Without `MOVE_UPDATE_FLIGHT`, `MOVE_ALLOW_FLIGHT` only enables `mayfly`, `MOVE_FLYING`
+    ///     enables both `mayfly` and `flying`, and omitting all three leaves flight abilities
+    ///     untouched (safe for velocity-only or fall-reset calls).
+    ///   - **Speeds and step height:** `fly_speed`, `walk_mult`, and `step_h` apply only when
+    ///     strictly `> 0.0f32`; passing `0.0f32` or a negative finite value leaves the current
+    ///     value unchanged. `fly_speed` sets `Abilities.setFlyingSpeed(fly_speed)` (vanilla default
+    ///     `0.05f32`), `walk_mult` sets `Abilities.setWalkingSpeed(0.1 * walk_mult)` (restore with
+    ///     `1.0f32`), and `step_h` sets `Attributes.STEP_HEIGHT` base value (vanilla default
+    ///     `0.6f32`). `Player.onUpdateAbilities()` runs only when `mayfly`, `flying`, fly speed, or
+    ///     walk speed changes.
+    ///
+    /// Example flags-only call from a server hook during a protected descent (renew before landing;
+    /// zeroes leave speeds, step height, velocity, and flight abilities untouched):
+    /// `let _ok: bool = WorldWrite.player_set_move(player_id, MOVE_NO_FALL_DAMAGE, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)`.
+    ///
+    /// In `SimHost`, the latest call's raw arguments are stored directly on the simulated player
+    /// without simulating `resetFallDistance()` or ignoring `<= 0.0f32` values.
     fn player_set_move(
         _player_id: u32,
         _flags: u32,
