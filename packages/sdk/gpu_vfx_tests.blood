@@ -321,3 +321,154 @@ test "issue_2079_post_pass_hash_xxh64_sensitivity_and_cache_hit" {
     let (id5, new5) = SimGpuVfxState.push_post_pass_ex_cached(mut s, 1u32, 0i32, 0u8, false, spv.view_of(), push1, 0u8, gpu_bindings_empty())
     assert id5 != id3 && id5 != id1 && new5
 }
+
+
+@budget(max_heap_allocs: 0)
+priv fn gv_2089_find_zero_alloc(spans: [SimBoneSpan], count: u16) -> u16 {
+    bone_palette_find_first_fit(spans, count)
+}
+
+priv fn gv_2089_naive_first_fit(spans: [SimBoneSpan], count: u16) -> u16 {
+    if count == 0u16 || count >= GPU_BONE_PALETTE_CAP {
+        return 0u16
+    }
+    let cand: u32 = 1u32
+    let cap: u32 = GPU_BONE_PALETTE_CAP.to_u32()
+    let cnt: u32 = count.to_u32()
+    let moved: bool = true
+    while moved {
+        if cand + cnt > cap { return 0u16 }
+        moved = false
+        let i: u64 = 0u64
+        while i < spans.len() {
+            let sp: SimBoneSpan = spans[i]
+            let s0: u32 = sp.offset.to_u32()
+            let s1: u32 = s0 + sp.count.to_u32()
+            if sp.count > 0u16 && cand < s1 && s0 < cand + cnt {
+                cand = s1
+                moved = true
+                break
+            }
+            i += 1u64
+        }
+    }
+    cand.to_u16()
+}
+
+priv fn gv_2089_next_u64(mut state: u64) -> u64 {
+    state = state ^ (state << 13u64)
+    state = state ^ (state >> 7u64)
+    state = state ^ (state << 17u64)
+    state
+}
+
+test "issue_2089_bone_palette_first_fit_fills_oracle_and_edges" {
+    // 1. Fill all 255 allocatable bones (1..=255) in n = 32, 64, 128 slices (last slice 1 shorter).
+    let ns: [u32; 3] = [32u32, 64u32, 128u32]
+    for ni in 0u64..3u64 {
+        let n: u32 = ns[ni]
+        let step: u32 = 256u32 / n
+        let s: SimGpuVfxState = SimGpuVfxState.new()
+        let expect_off: u32 = 1u32
+        let k: u32 = 0u32
+        while k < n {
+            let cnt: u16 = (if k + 1u32 == n { step - 1u32 } else { step }).to_u16()
+            assert gv_2089_find_zero_alloc(s.bone_spans.view_of(), cnt) == expect_off.to_u16()
+            let h: u64 = SimGpuVfxState.alloc_bones(mut s, (k % 4u32) + 1u32, cnt)
+            assert h != 0u64
+            assert bone_palette_offset(h) == expect_off.to_u16()
+            assert bone_palette_count(h) == cnt
+            assert bone_palette_gen(h) == k + 1u32
+            expect_off += cnt.to_u32()
+            k += 1u32
+        }
+        assert expect_off == 256u32
+        assert s.bone_spans.len() == n.to_u64()
+        // Palette is completely full (and for n=128 also at GPU_MAX_BONE_SPANS).
+        assert SimGpuVfxState.alloc_bones(mut s, 1u32, 1u16) == 0u64
+    }
+
+    // 2. Edge cases: 0, >= cap (256, u16::MAX), exact fit (255), full, generation wrap (0xFFFF_FFFF -> 1, 0 -> 1).
+    let e: SimGpuVfxState = SimGpuVfxState.new()
+    assert SimGpuVfxState.alloc_bones(mut e, 1u32, 0u16) == 0u64
+    assert SimGpuVfxState.alloc_bones(mut e, 1u32, 256u16) == 0u64
+    assert SimGpuVfxState.alloc_bones(mut e, 1u32, 0xFFFFu16) == 0u64
+    let h_all: u64 = SimGpuVfxState.alloc_bones(mut e, 1u32, 255u16)
+    assert bone_palette_offset(h_all) == 1u16 && bone_palette_count(h_all) == 255u16 && bone_palette_gen(h_all) == 1u32
+    assert SimGpuVfxState.alloc_bones(mut e, 1u32, 1u16) == 0u64
+    assert SimGpuVfxState.free_bones(mut e, 1u32, h_all)
+    // Generation wrap-around skips 0.
+    e.next_bone_gen = 0xFFFF_FFFFu32
+    let hw1: u64 = SimGpuVfxState.alloc_bones(mut e, 1u32, 2u16)
+    let hw2: u64 = SimGpuVfxState.alloc_bones(mut e, 1u32, 2u16)
+    assert bone_palette_gen(hw1) == 0xFFFF_FFFFu32 && bone_palette_gen(hw2) == 1u32
+    e.next_bone_gen = 0u32
+    let hw3: u64 = SimGpuVfxState.alloc_bones(mut e, 1u32, 2u16)
+    assert bone_palette_gen(hw3) == 1u32 && e.next_bone_gen == 2u32
+
+    // 3. Defensive span_end cases: slot-0 overlap, duplicate start, overlapping spans, out-of-range/u16-overflow end.
+    let weird: [SimBoneSpan; 5] = [
+        SimBoneSpan { owner_slot: 1u32, offset: 0u16, count: 3u16, gen: 1u32 },
+        SimBoneSpan { owner_slot: 1u32, offset: 4u16, count: 2u16, gen: 2u32 },
+        SimBoneSpan { owner_slot: 1u32, offset: 4u16, count: 5u16, gen: 3u32 },
+        SimBoneSpan { owner_slot: 1u32, offset: 6u16, count: 6u16, gen: 4u32 },
+        SimBoneSpan { owner_slot: 1u32, offset: 250u16, count: 0xFFFFu16, gen: 5u32 },
+    ]
+    assert gv_2089_find_zero_alloc(weird, 1u16) == 3u16
+    assert gv_2089_find_zero_alloc(weird, 2u16) == 12u16
+    assert gv_2089_find_zero_alloc(weird, 238u16) == 12u16
+    assert gv_2089_find_zero_alloc(weird, 239u16) == 0u16
+    let oob: [SimBoneSpan; 1] = [
+        SimBoneSpan { owner_slot: 1u32, offset: 300u16, count: 10u16, gen: 1u32 },
+    ]
+    assert gv_2089_find_zero_alloc(oob, 255u16) == 1u16
+
+    // 4. Exact equivalence against naive first-fit oracle across 2,048 deterministic fragmented alloc/free ops.
+    let st: SimGpuVfxState = SimGpuVfxState.new()
+    let live_h: Vec<u64> = Vec.new<u64>()
+    let live_o: Vec<u32> = Vec.new<u32>()
+    let rng: u64 = 0x2089_CAFE_BABE_1337u64
+    let expect_gen: u32 = 1u32
+    let op: u64 = 0u64
+    while op < 2048u64 {
+        let r: u64 = gv_2089_next_u64(mut rng)
+        let do_alloc: bool = live_h.len() == 0u64 || (r % 10u64) < 6u64
+        if do_alloc {
+            let cnt: u16 = ((gv_2089_next_u64(mut rng) % 16u64) + 1u64).to_u16()
+            let owner: u32 = ((gv_2089_next_u64(mut rng) % 5u64) + 1u32.to_u64()).to_u32()
+            let want_off: u16 = if st.bone_spans.len() >= GPU_MAX_BONE_SPANS {
+                0u16
+            } else {
+                gv_2089_naive_first_fit(st.bone_spans.view_of(), cnt)
+            }
+            let got_h: u64 = SimGpuVfxState.alloc_bones(mut st, owner, cnt)
+            if want_off == 0u16 {
+                assert got_h == 0u64
+            } else {
+                assert got_h != 0u64
+                assert bone_palette_offset(got_h) == want_off
+                assert bone_palette_count(got_h) == cnt
+                assert bone_palette_gen(got_h) == expect_gen
+                expect_gen = if expect_gen == 0xFFFF_FFFFu32 { 1u32 } else { expect_gen + 1u32 }
+                live_h.push(got_h)
+                live_o.push(owner)
+            }
+        } else {
+            let idx: u64 = gv_2089_next_u64(mut rng) % live_h.len()
+            let h: u64 = live_h[idx]
+            let owner: u32 = live_o[idx]
+            // Wrong owner must fail; matching owner succeeds once and rejects double-free.
+            assert !SimGpuVfxState.free_bones(mut st, owner + 100u32, h)
+            assert SimGpuVfxState.free_bones(mut st, owner, h)
+            assert !SimGpuVfxState.free_bones(mut st, owner, h)
+            let last: u64 = live_h.len() - 1u64
+            if idx != last {
+                live_h[idx] = live_h[last]
+                live_o[idx] = live_o[last]
+            }
+            let _ = live_h.pop() ?? 0u64
+            let _ = live_o.pop() ?? 0u32
+        }
+        op += 1u64
+    }
+}

@@ -261,34 +261,72 @@ pub fn SimGpuVfxState.clear_frame(mut s: SimGpuVfxState) {
     s.final_post_passes.clear()
 }
 
+/// Finds the lowest starting bone index in `1..=255` where `count` contiguous bones are free,
+/// or returns `0` when no gap fits. Runs in a single `O(spans.len() + GPU_BONE_PALETTE_CAP)` pass
+/// using a stack-allocated 256-entry `span_end` table with zero heap allocations.
+@budget(max_heap_allocs: 0)
+priv fn bone_palette_find_first_fit(spans: [SimBoneSpan], count: u16) -> u16 {
+    if count == 0u16 || count >= GPU_BONE_PALETTE_CAP {
+        return 0u16
+    }
+    let cap: u32 = GPU_BONE_PALETTE_CAP.to_u32()
+    let cnt: u32 = count.to_u32()
+    let span_end: [u16; 256] = [0u16; 256]
+    let i: u64 = 0u64
+    while i < spans.len() {
+        let sp: SimBoneSpan = spans[i]
+        let s0: u32 = sp.offset.to_u32()
+        if s0 < cap && sp.count > 0u16 {
+            let raw_end: u32 = s0 + sp.count.to_u32()
+            let s1: u16 = if raw_end > cap { GPU_BONE_PALETTE_CAP } else { raw_end.to_u16() }
+            if s1 > span_end[s0.to_u64()] {
+                span_end[s0.to_u64()] = s1
+            }
+        }
+        i += 1u64
+    }
+    let busy_until: u32 = span_end[0u64].to_u32()
+    if busy_until + cnt > cap {
+        return 0u16
+    }
+    let run_start: u32 = 1u32
+    let run_len: u32 = 0u32
+    let pos: u32 = 1u32
+    while pos < cap {
+        let e: u32 = span_end[pos.to_u64()].to_u32()
+        if e > busy_until {
+            busy_until = e
+            if busy_until + cnt > cap {
+                return 0u16
+            }
+        }
+        if pos < busy_until {
+            run_len = 0u32
+        } else {
+            if run_len == 0u32 {
+                run_start = pos
+            }
+            run_len += 1u32
+            if run_len == cnt {
+                return run_start.to_u16()
+            }
+        }
+        pos += 1u32
+    }
+    0u16
+}
+
 /// Allocates a disjoint, mod-owned slice of `count` bones in `1..=255` (returns `0` on failure).
 pub fn SimGpuVfxState.alloc_bones(mut s: SimGpuVfxState, owner_slot: u32, count: u16) -> u64 {
     if count == 0u16 || count >= GPU_BONE_PALETTE_CAP || s.bone_spans.len() >= GPU_MAX_BONE_SPANS {
         return 0u64
     }
-    let cand: u32 = 1u32
-    let cap: u32 = GPU_BONE_PALETTE_CAP.to_u32()
-    let cnt: u32 = count.to_u32()
-    let moved: bool = true
-    while moved {
-        if cand + cnt > cap { return 0u64 }
-        moved = false
-        let i: u64 = 0u64
-        while i < s.bone_spans.len() {
-            let sp: SimBoneSpan = s.bone_spans[i]
-            let s0: u32 = sp.offset.to_u32()
-            let s1: u32 = s0 + sp.count.to_u32()
-            if cand < s1 && s0 < cand + cnt {
-                cand = s1
-                moved = true
-                break
-            }
-            i += 1u64
-        }
+    let off: u16 = bone_palette_find_first_fit(s.bone_spans.view_of(), count)
+    if off == 0u16 {
+        return 0u64
     }
     let g: u32 = if s.next_bone_gen == 0u32 { 1u32 } else { s.next_bone_gen }
     s.next_bone_gen = if g == 0xFFFF_FFFFu32 { 1u32 } else { g + 1u32 }
-    let off: u16 = cand.to_u16()
     s.bone_spans.push(SimBoneSpan { owner_slot: owner_slot, offset: off, count: count, gen: g })
     bone_palette_pack(off, count, g)
 }
