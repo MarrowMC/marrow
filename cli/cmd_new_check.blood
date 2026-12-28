@@ -1413,12 +1413,29 @@ priv fn format_check_json_with_assets(
     warnings: Vec<str>,
     asset_report: AssetRefReport,
 ) -> str {
+    format_check_json_with_compiler(pkg_count, edge_count, strict_enabled, violations, sandbox_enabled, sandbox_violations, warnings, asset_report, .None, .None)
+}
+
+priv fn format_check_json_with_compiler(
+    pkg_count: u64,
+    edge_count: u64,
+    strict_enabled: bool,
+    violations: Vec<WiringViolation>,
+    sandbox_enabled: bool,
+    sandbox_violations: Vec<SandboxViolation>,
+    warnings: Vec<str>,
+    asset_report: AssetRefReport,
+    blood_ok: Option<bool>,
+    names_ok: Option<bool>,
+) -> str {
     let strict_ok: bool = !strict_enabled || violations.len() == 0u64
     let sandbox_ok: bool = !sandbox_enabled || sandbox_violations.len() == 0u64
     let asset_ok: bool = asset_report.error_count == 0u64
+    let blood_pass: bool = match blood_ok { .Some(v) => v, .None => true }
+    let names_pass: bool = match names_ok { .Some(v) => v, .None => true }
     let jb: std.bytes.Bytes = std.bytes.Bytes.new()
     jb.push_str("{\"ok\":")
-    jb.push_str(if strict_ok && sandbox_ok && asset_ok { "true" } else { "false" })
+    jb.push_str(if strict_ok && sandbox_ok && asset_ok && blood_pass && names_pass { "true" } else { "false" })
     jb.push_str(",\"packages\":")
     jb.push_u64(pkg_count)
     jb.push_str(",\"edges\":")
@@ -1456,6 +1473,14 @@ priv fn format_check_json_with_assets(
     if asset_report.checked_mods > 0u64 {
         jb.push_byte(',')
         asset_ref_push_json_field(mut jb, asset_report)
+    }
+    if blood_ok is .Some(bv) {
+        jb.push_str(",\"blood_ok\":")
+        jb.push_str(if bv { "true" } else { "false" })
+    }
+    if names_ok is .Some(nv) {
+        jb.push_str(",\"names_ok\":")
+        jb.push_str(if nv { "true" } else { "false" })
     }
     jb.push_byte('}')
     bytes_to_str_lossy(jb)
@@ -1938,17 +1963,221 @@ priv fn check_names_args(db: str) -> Vec<str> {
     ["--no-color", "--db", db.clone(), "load", "--stage-only", "."]
 }
 
+priv fn check_emit_stderr_text(s: str) needs { std.sys.Stdio } {
+    if s.len() == 0u64 {
+        return
+    }
+    let trimmed: str = if s.ends_with("\r\n") {
+        s[0u64..(s.len() - 2u64)].clone()
+    } else if s.ends_with("\n") {
+        s[0u64..(s.len() - 1u64)].clone()
+    } else {
+        s.clone()
+    }
+    err_line(trimmed)
+}
+
 /// Runs `marrow check --names` in `load_root` (a package or workspace root). The store is new each
-/// time: `blood load` leaves out what a store already knows.
-priv fn check_names(blood: str, load_root: str, salt: u64) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
+/// time: `blood load` leaves out what a store already knows. In `--json` mode, child output and the
+/// human-readable status line go to stderr so stdout carries only the single JSON report.
+priv fn check_names(blood: str, load_root: str, salt: u64, as_json: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
     let db: str = temp_stage_dir("names", salt)
     fs_remove_tree_quiet(db)
     defer { fs_remove_tree_quiet(db) }
+    if as_json {
+        let res: CmdResult = run_cmd_capture(blood, check_names_args(db), load_root)
+        check_emit_stderr_text(res.stdout)
+        check_emit_stderr_text(res.stderr)
+        if res.code == 0u8 {
+            err_line("names ok: every file parses and every name resolves (types, ownership, and effects need 'marrow check --blood')")
+        }
+        return res.code
+    }
     let rc: u8 = run_cmd_inherit(blood, check_names_args(db), load_root)
     if rc == 0u8 {
         out_line("names ok: every file parses and every name resolves (types, ownership, and effects need 'marrow check --blood')")
     }
     rc
+}
+
+/// Runs the `--blood` or `--names` compiler pass for `cmd_check`. When `as_json` is `true`, all
+/// compiler output and diagnostics are routed to stderr so `cmd_check` can emit one JSON document
+/// on stdout after inspecting the returned exit status.
+priv fn check_run_compiler(
+    root: str,
+    standalone_pkg: bool,
+    names_only: bool,
+    db_arg: str,
+    clean_db: bool,
+    sandbox: bool,
+    as_json: bool,
+) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
+    let raw_blood: str = find_blood_exe()
+    let blood: str = if fs_exists(raw_blood) { resolve_abs_exec_path(raw_blood) } else { raw_blood }
+    let salt: u64 = std.hash.xxh64(root, sys.SysC.msys_pid() ^ std.sys.Clock.now())
+    let store_sdk_root: str = ""
+    let run_cwd: str = root.clone()
+    let load_root: str = root.clone()
+    let run_target: str = ""
+    let check_need_stage: bool = false
+    let check_sdk_root: str = ""
+    if standalone_pkg && pkg_uses_marrow_sdk(root) {
+        let ws_anc: Option<str> = find_sdk_workspace_ancestor(root)
+        let in_sdk_ws: bool = match ws_anc {
+            .Some(ws_root) => {
+                store_sdk_root = ws_root.clone()
+                load_root = ws_root.clone()
+                is_listed_workspace_member(ws_root, root)
+            },
+            .None => false,
+        }
+        if !in_sdk_ws || sandbox {
+            let sdk_root: str = match resolve_sdk_root("", root) {
+                .Ok { value } => move value,
+                .Err { error } => {
+                    err_line("error: ${error}")
+                    return 1u8
+                },
+            }
+            store_sdk_root = sdk_root.clone()
+            check_sdk_root = move sdk_root
+            check_need_stage = true
+        }
+    }
+    if store_sdk_root.len() == 0u64 && is_sdk_root(root) {
+        store_sdk_root = resolve_abs_path(root)
+    }
+    let lease: BloodStoreLease = if names_only {
+        blood_store_noop_lease()
+    } else {
+        let store_req: BloodStoreRequest = BloodStoreRequest {
+            tag: "check"
+            mod_dir: root.clone()
+            sdk_root: store_sdk_root
+            explicit_db: db_arg.clone()
+            explicit_slot: false
+            clean: clean_db
+            sandbox: sandbox
+        }
+        match blood_store_acquire(store_req, blood) {
+            .Ok { value } => move value,
+            .Err { error } => {
+                err_line("error: ${error}")
+                return 1u8
+            },
+        }
+    }
+    let db: str = lease.db_path.clone()
+    defer { blood_store_release(move lease) }
+    let stage_cleanup: str = ""
+    defer {
+        if stage_cleanup.len() > 0u64 {
+            fs_remove_tree_quiet(stage_cleanup)
+        }
+    }
+    if check_need_stage {
+        let sdk_root: str = check_sdk_root
+        let stage_dir: str = if !names_only && db.len() > 0u64 {
+            match blood_store_prepare_stage_dir(db) {
+                .Ok { value } => move value,
+                .Err { error } => {
+                    err_line("error: ${error}")
+                    return 1u8
+                },
+            }
+        } else {
+            let td: str = temp_stage_dir("check", salt)
+            fs_remove_tree_quiet(td)
+            td
+        }
+        stage_cleanup = stage_dir.clone()
+        let staged: StagedWorkspace = match stage_sdk_and_mods_workspace(stage_dir, sdk_root, [root.clone()]) {
+            .Ok { value } => move value,
+            .Err { error } => {
+                err_line("error: ${error}")
+                return 1u8
+            },
+        }
+        if sandbox {
+            if staged.mods.len() != 1u64 {
+                err_line("error: sandbox staging mismatch: expected 1 staged mod, got ${staged.mods.len()}")
+                return 1u8
+            }
+            let spkg_path: str = pjoin_os(staged.mods[0u64].staged_dir, "package.blood")
+            let .Some(spkg_src) = fs_read_text(spkg_path) else {
+                err_line("error: missing staged package.blood at '${spkg_path}'")
+                return 1u8
+            }
+            let parsed_sb: SandboxPkg = match parse_sandbox_package_blood(spkg_src) {
+                .Ok { value } => move value,
+                .Err { error } => {
+                    err_line("error: sandbox rejected staged package.blood: ${error}")
+                    return 1u8
+                },
+            }
+            if !fs_write_text(spkg_path, synthesize_sandbox_package_blood(parsed_sb)) {
+                err_line("error: failed to write synthesized package.blood at '${spkg_path}'")
+                return 1u8
+            }
+        }
+        run_cwd = resolve_abs_path(staged.mods[0u64].staged_dir)
+        load_root = resolve_abs_path(stage_dir)
+        if staged.mods[0u64].pkg_name.len() > 0u64 {
+            run_target = staged.mods[0u64].pkg_name.clone()
+        }
+    }
+    if names_only {
+        return check_names(blood, load_root, salt, as_json)
+    }
+    let bargs: Vec<str> = Vec.new<str>()
+    bargs.push("--no-color")
+    blood_store_push_db_args(mut bargs, db)
+    bargs.push("check")
+    if run_target.len() > 0u64 {
+        bargs.push(move run_target)
+    }
+    if sandbox {
+        let env: Vec<str> = sandbox_blood_env()
+        let tres: TimedCmdResult = run_cmd_capture_env_timeout(blood, bargs, run_cwd, .Some(move env), SANDBOX_BUILD_TIMEOUT_MS)
+        if tres.output.len() > 0u64 {
+            if tres.code == 0u8 {
+                if as_json { check_emit_stderr_text(tres.output) } else { out_str(tres.output) }
+            } else {
+                err_line(tres.output.trim())
+            }
+        }
+        if tres.timed_out {
+            err_line("error: blood check timed out after ${SANDBOX_BUILD_TIMEOUT_MS / 1000u64} s (sandbox limit)")
+        }
+        if tres.code == 0u8 {
+            if blood_store_detect_workspace_mismatch(tres.output) is .Some(msg) {
+                err_line("error: blood check refused: ${msg}")
+                return 1u8
+            }
+        }
+        return tres.code
+    }
+    if check_need_stage || as_json {
+        let res: CmdResult = run_cmd_capture(blood, bargs, run_cwd)
+        if as_json {
+            check_emit_stderr_text(res.stdout)
+            check_emit_stderr_text(res.stderr)
+        } else {
+            test_emit_captured(res)
+        }
+        if check_need_stage && res.code == 0u8 {
+            if blood_store_detect_workspace_mismatch(res.stderr) is .Some(msg) {
+                err_line("error: blood check refused: ${msg}")
+                return 1u8
+            }
+            if blood_store_detect_workspace_mismatch(res.stdout) is .Some(msg) {
+                err_line("error: blood check refused: ${msg}")
+                return 1u8
+            }
+        }
+        return res.code
+    }
+    run_cmd_inherit(blood, bargs, run_cwd)
 }
 
 priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
@@ -2331,9 +2560,7 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
         }
     }
 
-    if as_json {
-        out_line(format_check_json_with_assets(names.len(), edges.len(), strict_wiring, violations, sandbox, sb_violations, warnings, asset_report))
-    } else {
+    if !as_json {
         out_line("ok: DAG verified (${names.len()} packages, ${edges.len()} edges, 0 cycles, 0 upward deps)")
         if strict_wiring {
             if violations.len() == 0u64 {
@@ -2386,171 +2613,27 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
     }
 
     if (strict_wiring && violations.len() > 0u64) || (sandbox && sb_violations.len() > 0u64) || asset_report.error_count > 0u64 {
+        if as_json {
+            out_line(format_check_json_with_assets(names.len(), edges.len(), strict_wiring, violations, sandbox, sb_violations, warnings, asset_report))
+        }
         return 1u8
     }
 
+    let rc: u8 = 0u8
+    let blood_ok: Option<bool> = .None
+    let names_ok: Option<bool> = .None
     if run_blood || names_only {
-        let raw_blood: str = find_blood_exe()
-        let blood: str = if fs_exists(raw_blood) { resolve_abs_exec_path(raw_blood) } else { raw_blood }
-        let salt: u64 = std.hash.xxh64(root, sys.SysC.msys_pid() ^ std.sys.Clock.now())
-        let store_sdk_root: str = ""
-        let run_cwd: str = root.clone()
-        let load_root: str = root.clone()
-        let run_target: str = ""
-        let check_need_stage: bool = false
-        let check_sdk_root: str = ""
-        if standalone_pkg && pkg_uses_marrow_sdk(root) {
-            let ws_anc: Option<str> = find_sdk_workspace_ancestor(root)
-            let in_sdk_ws: bool = match ws_anc {
-                .Some(ws_root) => {
-                    store_sdk_root = ws_root.clone()
-                    load_root = ws_root.clone()
-                    is_listed_workspace_member(ws_root, root)
-                },
-                .None => false,
-            }
-            if !in_sdk_ws || sandbox {
-                let sdk_root: str = match resolve_sdk_root("", root) {
-                    .Ok { value } => move value,
-                    .Err { error } => {
-                        err_line("error: ${error}")
-                        return 1u8
-                    },
-                }
-                store_sdk_root = sdk_root.clone()
-                check_sdk_root = move sdk_root
-                check_need_stage = true
-            }
-        }
-        if store_sdk_root.len() == 0u64 && is_sdk_root(root) {
-            store_sdk_root = resolve_abs_path(root)
-        }
-        let lease: BloodStoreLease = if names_only {
-            blood_store_noop_lease()
-        } else {
-            let store_req: BloodStoreRequest = BloodStoreRequest {
-                tag: "check"
-                mod_dir: root.clone()
-                sdk_root: store_sdk_root
-                explicit_db: db_arg
-                explicit_slot: false
-                clean: clean_db
-                sandbox: sandbox
-            }
-            match blood_store_acquire(store_req, blood) {
-                .Ok { value } => move value,
-                .Err { error } => {
-                    err_line("error: ${error}")
-                    return 1u8
-                },
-            }
-        }
-        let db: str = lease.db_path.clone()
-        defer { blood_store_release(move lease) }
-        let stage_cleanup: str = ""
-        defer {
-            if stage_cleanup.len() > 0u64 {
-                fs_remove_tree_quiet(stage_cleanup)
-            }
-        }
-        if check_need_stage {
-            {
-                let sdk_root: str = check_sdk_root
-                let stage_dir: str = if !names_only && db.len() > 0u64 {
-                    match blood_store_prepare_stage_dir(db) {
-                        .Ok { value } => move value,
-                        .Err { error } => {
-                            err_line("error: ${error}")
-                            return 1u8
-                        },
-                    }
-                } else {
-                    let td: str = temp_stage_dir("check", salt)
-                    fs_remove_tree_quiet(td)
-                    td
-                }
-                stage_cleanup = stage_dir.clone()
-                let staged: StagedWorkspace = match stage_sdk_and_mods_workspace(stage_dir, sdk_root, [root.clone()]) {
-                    .Ok { value } => move value,
-                    .Err { error } => {
-                        err_line("error: ${error}")
-                        return 1u8
-                    },
-                }
-                if sandbox {
-                    if staged.mods.len() != 1u64 {
-                        err_line("error: sandbox staging mismatch: expected 1 staged mod, got ${staged.mods.len()}")
-                        return 1u8
-                    }
-                    let spkg_path: str = pjoin_os(staged.mods[0u64].staged_dir, "package.blood")
-                    let .Some(spkg_src) = fs_read_text(spkg_path) else {
-                        err_line("error: missing staged package.blood at '${spkg_path}'")
-                        return 1u8
-                    }
-                    let parsed_sb: SandboxPkg = match parse_sandbox_package_blood(spkg_src) {
-                        .Ok { value } => move value,
-                        .Err { error } => {
-                            err_line("error: sandbox rejected staged package.blood: ${error}")
-                            return 1u8
-                        },
-                    }
-                    if !fs_write_text(spkg_path, synthesize_sandbox_package_blood(parsed_sb)) {
-                        err_line("error: failed to write synthesized package.blood at '${spkg_path}'")
-                        return 1u8
-                    }
-                }
-                run_cwd = resolve_abs_path(staged.mods[0u64].staged_dir)
-                load_root = resolve_abs_path(stage_dir)
-                if staged.mods[0u64].pkg_name.len() > 0u64 {
-                    run_target = staged.mods[0u64].pkg_name.clone()
-                }
-            }
-        }
+        rc = check_run_compiler(root, standalone_pkg, names_only, db_arg, clean_db, sandbox, as_json)
         if names_only {
-            return check_names(blood, load_root, salt)
+            names_ok = .Some(rc == 0u8)
+        } else {
+            blood_ok = .Some(rc == 0u8)
         }
-        let bargs: Vec<str> = Vec.new<str>()
-        bargs.push("--no-color")
-        blood_store_push_db_args(mut bargs, db)
-        bargs.push("check")
-        if run_target.len() > 0u64 {
-            bargs.push(move run_target)
-        }
-        if sandbox {
-            let env: Vec<str> = sandbox_blood_env()
-            let tres: TimedCmdResult = run_cmd_capture_env_timeout(blood, bargs, run_cwd, .Some(move env), SANDBOX_BUILD_TIMEOUT_MS)
-            if tres.output.len() > 0u64 {
-                if tres.code == 0u8 { out_str(tres.output) } else { err_line(tres.output.trim()) }
-            }
-            if tres.timed_out {
-                err_line("error: blood check timed out after ${SANDBOX_BUILD_TIMEOUT_MS / 1000u64} s (sandbox limit)")
-            }
-            if tres.code == 0u8 {
-                if blood_store_detect_workspace_mismatch(tres.output) is .Some(msg) {
-                    err_line("error: blood check refused: ${msg}")
-                    return 1u8
-                }
-            }
-            return tres.code
-        }
-        if check_need_stage {
-            let res: CmdResult = run_cmd_capture(blood, bargs, run_cwd)
-            test_emit_captured(res)
-            if res.code == 0u8 {
-                if blood_store_detect_workspace_mismatch(res.stderr) is .Some(msg) {
-                    err_line("error: blood check refused: ${msg}")
-                    return 1u8
-                }
-                if blood_store_detect_workspace_mismatch(res.stdout) is .Some(msg) {
-                    err_line("error: blood check refused: ${msg}")
-                    return 1u8
-                }
-            }
-            return res.code
-        }
-        return run_cmd_inherit(blood, bargs, run_cwd)
     }
-    0u8
+    if as_json {
+        out_line(format_check_json_with_compiler(names.len(), edges.len(), strict_wiring, violations, sandbox, sb_violations, warnings, asset_report, blood_ok, names_ok))
+    }
+    rc
 }
 
 // ---------------------------------------------------------------------------
@@ -4271,7 +4354,7 @@ test "cli_check_warns_on_unseeded_builtin_c_tag_literals" {
         defer { fs_remove_tree_quiet(root) }
 
         let base_man: str = "Mod {\n    id: \"dyemod\"\n    version: \"0.1.0\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n}\n"
-        let code_src: str = "namespace dyemod\n// \"c:gems\" in a comment\n/// \"#c:ingots\" in a doc comment\npub fn f(x: str) {\n    let _q: u8 = '\"'\n    let _u: str = \"https://example.com\"\n    let _a: str = \"c:dyes\"\n    let _b: str = \"#c:dyes\"\n    let _c: str = \"#c:foods\"\n    let _d: str = \"c:not_a_builtin\"\n    let _e: str = \"#c:not_a_builtin\"\n    let _p: str = \"prefix c:gems\"\n    let _i: str = \"c:$${x}\"\n}\n"
+        let code_src: str = "namespace dyemod\n// \"c:gems\" in a comment\n/// \"#c:ingots\" in a doc comment\npub fn f(x: str) {\n    let _q: u8 = '\"'\n    let _u: str = \"https://example.com\"\n    let _a: str = \"c:dyes\"\n    let _b: str = \"#c:dyes\"\n    let _c: str = \"#c:foods\"\n    let _d: str = \"c:not_a_builtin\"\n    let _e: str = \"#c:not_a_builtin\"\n    let _p: str = \"prefix c:gems\"\n    let _i: str = \"c:${x}\"\n}\n"
 
         // 1. Built-in c: tag literals without include_c_tags, selector, or data/ ref warn once per tag.
         let m1: str = pjoin(root, "m1")
@@ -4337,5 +4420,96 @@ test "cli_check_warns_on_unseeded_builtin_c_tag_literals" {
         let w6: Vec<str> = Vec.new<str>()
         check_collect_c_tag_warnings_with_assets(m6, Vec.new<str>(), mut w6)
         assert w6.len() == 0u64
+    }
+}
+
+test "cli_issue_2052_check_json_waits_for_blood_and_names" {
+    let empty_v: Vec<WiringViolation> = Vec.new<WiringViolation>()
+    let empty_sb: Vec<SandboxViolation> = Vec.new<SandboxViolation>()
+    let empty_w: Vec<str> = Vec.new<str>()
+    let empty_ar: AssetRefReport = asset_ref_report_empty()
+
+    // Plain --json keeps exact existing shape (no blood_ok / names_ok keys).
+    let j_plain: str = format_check_json_with_compiler(1u64, 0u64, false, empty_v, false, empty_sb, empty_w, empty_ar, .None, .None)
+    assert j_plain == "{\"ok\":true,\"packages\":1,\"edges\":0,\"cycles\":0,\"upward_deps\":0,\"warnings\":[]}"
+
+    // --blood and --names set ok to match compiler outcome and keep existing keys intact.
+    let j_bok: str = format_check_json_with_compiler(1u64, 0u64, false, empty_v, false, empty_sb, empty_w, empty_ar, .Some(true), .None)
+    assert is_valid_json_text(j_bok) && j_bok.contains("\"ok\":true") && j_bok.contains("\"blood_ok\":true") && !j_bok.contains("names_ok")
+    let j_bfail: str = format_check_json_with_compiler(1u64, 0u64, false, empty_v, false, empty_sb, empty_w, empty_ar, .Some(false), .None)
+    assert is_valid_json_text(j_bfail) && j_bfail.contains("\"ok\":false") && j_bfail.contains("\"blood_ok\":false") && !j_bfail.contains("names_ok")
+    let j_nok: str = format_check_json_with_compiler(1u64, 0u64, false, empty_v, false, empty_sb, empty_w, empty_ar, .None, .Some(true))
+    assert is_valid_json_text(j_nok) && j_nok.contains("\"ok\":true") && j_nok.contains("\"names_ok\":true") && !j_nok.contains("blood_ok")
+    let j_nfail: str = format_check_json_with_compiler(1u64, 0u64, false, empty_v, false, empty_sb, empty_w, empty_ar, .None, .Some(false))
+    assert is_valid_json_text(j_nfail) && j_nfail.contains("\"ok\":false") && j_nfail.contains("\"names_ok\":false") && !j_nfail.contains("blood_ok")
+
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i2052-check-json-tmp")
+        fs_remove_tree_quiet(base)
+        defer fs_remove_tree_quiet(base)
+        let mod_dir: str = pjoin(base, "tiny")
+        let db_dir: str = pjoin(base, "db")
+        assert fs_mkdir_all(mod_dir)
+        assert fs_write_text(pjoin(mod_dir, "marrow.blood"), "Mod {\n    id: \"tiny\"\n    name: \"Tiny\"\n    version: \"0.1.0\"\n    side: .Both\n    sdk: \"^0.3.19\"\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(mod_dir, "package.blood"), "Package {\n    name: \"tiny\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(mod_dir, "lib.blood"), "namespace tiny\npub fn count() -> u64 { 7u64 }\n")
+
+        // check_names in JSON mode never writes to stdout even when the binary cannot launch.
+        let missing_bin: str = pjoin(base, "no-such-blood-binary")
+        assert check_names(missing_bin, mod_dir, 2052u64, true) == 127u8
+        assert install_capture_take(out_cap).len() == 0u64
+        assert install_capture_take(err_cap).contains("failed to launch")
+
+        let raw_b: str = find_blood_exe()
+        let probe: CmdResult = run_cmd_capture(raw_b, ["--version"], base)
+        if probe.code == 0u8 {
+            // Passing --names --json
+            assert cmd_check(["check", mod_dir.clone(), "--json", "--names"]) == 0u8
+            let no_ok: str = install_capture_take(out_cap).trim().clone()
+            let ne_ok: str = install_capture_take(err_cap)
+            assert !no_ok.contains("\n") && is_valid_json_text(no_ok)
+            assert no_ok.contains("\"ok\":true") && no_ok.contains("\"names_ok\":true")
+            assert ne_ok.contains("names ok:")
+
+            // Passing --blood --json
+            assert cmd_check(["check", mod_dir.clone(), "--json", "--blood", "--db", db_dir.clone()]) == 0u8
+            let bo_ok: str = install_capture_take(out_cap).trim().clone()
+            let _ = install_capture_take(err_cap)
+            assert !bo_ok.contains("\n") && is_valid_json_text(bo_ok)
+            assert bo_ok.contains("\"ok\":true") && bo_ok.contains("\"blood_ok\":true")
+
+            // Failing --names --json (unresolved symbol)
+            assert fs_write_text(pjoin(mod_dir, "lib.blood"), "namespace tiny\npub fn count() -> u64 { unknown_symbol_2052() }\n")
+            let nrc: u8 = cmd_check(["check", mod_dir.clone(), "--json", "--names"])
+            assert nrc != 0u8
+            let no_bad: str = install_capture_take(out_cap).trim().clone()
+            let ne_bad: str = install_capture_take(err_cap)
+            assert !no_bad.contains("\n") && is_valid_json_text(no_bad)
+            assert no_bad.contains("\"ok\":false") && no_bad.contains("\"names_ok\":false")
+            assert ne_bad.contains("unknown_symbol_2052")
+
+            // Failing --blood --json (type mismatch)
+            assert fs_write_text(pjoin(mod_dir, "lib.blood"), "namespace tiny\npub fn count() -> u64 { true }\n")
+            let brc: u8 = cmd_check(["check", mod_dir.clone(), "--json", "--blood", "--db", db_dir.clone()])
+            assert brc != 0u8
+            let bo_bad: str = install_capture_take(out_cap).trim().clone()
+            let be_bad: str = install_capture_take(err_cap)
+            assert !bo_bad.contains("\n") && is_valid_json_text(bo_bad)
+            assert bo_bad.contains("\"ok\":false") && bo_bad.contains("\"blood_ok\":false")
+            assert be_bad.contains("type_mismatch")
+        }
     }
 }
