@@ -263,6 +263,22 @@ pub fn lookup_conventional_c_tag(path: str) -> Option<str> {
     .None
 }
 
+/// Returns `true` when `name` (the path after `c:`, such as `"dyes"` or `"ingots/iron"`)
+/// matches a built-in conventional `c:*` tag in any registry (block, entity_type, fluid,
+/// item, or worldgen/biome).
+@budget(max_heap_allocs: 0)
+pub fn is_conventional_c_tag_name(name: [u8]) -> bool {
+    if name.len() == 0u64 {
+        return false
+    }
+    ctg_find_shared(name).is_some()
+        || ctg_find_extra(.Block, name).is_some()
+        || ctg_find_extra(.EntityType, name).is_some()
+        || ctg_find_extra(.Fluid, name).is_some()
+        || ctg_find_extra(.Item, name).is_some()
+        || ctg_find_extra(.WorldgenBiome, name).is_some()
+}
+
 /// Seeds every conventional `c:*` tag entry into `compiler` and returns `C_TAG_COUNT`.
 pub fn seed_conventional_c_tags(mut compiler: TagCompiler) -> u64 {
     let entries: Vec<CTagEntry> = build_conventional_c_tags()

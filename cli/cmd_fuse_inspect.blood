@@ -5723,11 +5723,39 @@ priv fn fuse_jar_stem_matches_token(stem_lower: str, raw_tok: str) -> bool {
     false
 }
 
+@budget(max_heap_allocs: 0)
+priv fn fuse_selectors_ref_c_tag(entries: [str]) -> bool {
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let raw: [u8] = entries[i]
+        if raw.len() > 3u64 && std.bytes.starts_with(raw, "#c:") {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Returns `true` when any manifest tag-selector field (`stack_clicks`, `item_uses`,
+/// `item_breaks`, or `entity_adds`) names a `#c:*` tag.
+@budget(max_heap_allocs: 0)
+priv fn fuse_manifest_refs_c_tag(m: manifest.ModManifest) -> bool {
+    fuse_selectors_ref_c_tag(m.stack_clicks.view_of())
+        || fuse_selectors_ref_c_tag(m.item_uses.view_of())
+        || fuse_selectors_ref_c_tag(m.item_breaks.view_of())
+        || fuse_selectors_ref_c_tag(m.entity_adds.view_of())
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fuse_manifest_wants_c_tags(m: manifest.ModManifest) -> bool {
+    m.include_c_tags || fuse_manifest_refs_c_tag(m)
+}
+
 priv fn fuse_any_mod_manifest_wants_c_tags(mods: [manifest.ModManifest], order: [u32]) -> bool {
     let oi: u64 = 0u64
     while oi < order.len() {
         let idx: u64 = order[oi].to_u64()
-        if idx < mods.len() && mods[idx].include_c_tags {
+        if idx < mods.len() && fuse_manifest_wants_c_tags(mods[idx]) {
             return true
         }
         oi += 1u64
@@ -12521,6 +12549,57 @@ test "cli_fuse_manifest_include_c_tags_opt_in" {
         assert mrun.summary.err.len() == 0u64
         assert mrun.c_tag_count == datapack.C_TAG_COUNT
         assert pack.lookup_asset(mrun.summary.image.view_of(), "data/c/tags/worldgen/biome/in_overworld.json").is_some()
+    }
+}
+
+test "cli_fuse_manifest_selectors_auto_emit_c_tags" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-fuse-sel-ctags-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        let fake_bmod: [u8; 4] = [0x4Du8, 0x5Au8, 0x90u8, 0x00u8]
+
+        // 1. Each manifest tag-selector field with a `#c:` entry seeds built-in c:* tags with no data/ dir.
+        let cases: [(str, str, str); 4] = [
+            ("iu", "item_uses: [\"#c:foods\"]", "data/c/tags/item/foods.json"),
+            ("sc", "stack_clicks: [\"#c:dyes\"]", "data/c/tags/item/dyes.json"),
+            ("ib", "item_breaks: [\"#c:tools\"]", "data/c/tags/item/foods.json"),
+            ("ea", "entity_adds: [\"#c:boats\"]", "data/c/tags/item/foods.json"),
+        ]
+        let ci: u64 = 0u64
+        while ci < cases.len() {
+            let (cid, field_line, probe_path) = cases[ci]
+            let dir: str = pjoin(base, cid)
+            assert fs_mkdir_all(dir)
+            assert fs_write_text(
+                pjoin(dir, "marrow.blood"),
+                "Mod {\n    id: \"${cid}\"\n    version: \"0.0.1\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n    ${field_line}\n}\n",
+            )
+            let run: FuseRunResult = fuse_mods_from_dir_with_outputs(dir, "", "26.4.1", false, false, fuse_extra_opts_empty(), Vec.new<str>())
+            assert run.summary.err.len() == 0u64
+            assert run.c_tag_count == datapack.C_TAG_COUNT
+            assert pack.lookup_asset(run.summary.image.view_of(), probe_path).is_some()
+
+            let .Ok { value: crun } = assemble_compiled_clot(dir, "26.4.1", false, false, fake_bmod) else {
+                assert false
+                return
+            }
+            assert crun.c_tag_count == datapack.C_TAG_COUNT
+            assert pack.lookup_asset(crun.summary.image.view_of(), probe_path).is_some()
+            ci += 1u64
+        }
+
+        // 2. Non-c: tags, vanilla IDs, and bare non-tag `c:` item IDs do not seed c:* tags.
+        let neg: str = pjoin(base, "neg")
+        assert fs_mkdir_all(neg)
+        assert fs_write_text(
+            pjoin(neg, "marrow.blood"),
+            "Mod {\n    id: \"neg\"\n    version: \"0.0.1\"\n    side: .Server\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n    item_uses: [\"#custom:foods\", \"minecraft:bread\", \"c:foods\"]\n    stack_clicks: [\"#minecraft:wool\"]\n}\n",
+        )
+        let nrun: FuseRunResult = fuse_mods_from_dir_with_outputs(neg, "", "26.4.1", false, false, fuse_extra_opts_empty(), Vec.new<str>())
+        assert nrun.summary.err.len() == 0u64
+        assert nrun.c_tag_count == 0u64
+        assert pack.lookup_asset(nrun.summary.image.view_of(), "data/c/tags/item/foods.json").is_none()
     }
 }
 

@@ -1579,6 +1579,192 @@ priv fn check_collect_fuzz_sink_warnings_with_assets(
     }
 }
 
+priv fn check_data_dir_refs_c_tag(data_dir: str) -> bool needs { std.sys.Fs } {
+    if !fs_is_dir(data_dir) {
+        return false
+    }
+    let files: Vec<str> = Vec.new<str>()
+    collect_files_rec(data_dir, "", mut files)
+    let i: u64 = 0u64
+    while i < files.len() {
+        let rel: str = doc_normalize_path(files[i])
+        if rel.ends_with(".json") {
+            let pack_path: str = "data/${rel}"
+            if pack_path.starts_with("data/c/tags/") && pack_path.len() > 17u64 {
+                return true
+            }
+            if fs_read_bytes(pjoin(data_dir, rel)) is .Some(raw) {
+                if fuse_data_path_refs_c_tag(pack_path, raw.view_of()) {
+                    return true
+                }
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Scans Blood source text for plain string literals equal to `"c:<name>"` or `"#c:<name>"`
+/// where `<name>` is in Marrow's built-in conventional `c:*` tag list, skipping `//` comments,
+/// char literals, escaped strings, and interpolated strings.
+priv fn check_scan_blood_builtin_c_tags(src: str, mut seen: Map<str, bool>, mut found: Vec<str>) {
+    let b: [u8] = src
+    let n: u64 = b.len()
+    let i: u64 = 0u64
+    while i < n {
+        let ch: u8 = b[i]
+        if ch == '/' && i + 1u64 < n && b[i + 1u64] == '/' {
+            i += 2u64
+            while i < n && b[i] != '\n' {
+                i += 1u64
+            }
+        } else if ch == '\'' {
+            let j: u64 = i + 1u64
+            if j < n && b[j] == '\\' {
+                j += 2u64
+                while j < n && b[j] != '\'' && b[j] != '\n' {
+                    j += 1u64
+                }
+            } else if j < n {
+                j += 1u64
+                while j < n && b[j] != '\'' && b[j] != '\n' && j - i <= 5u64 {
+                    j += 1u64
+                }
+            }
+            i = if j < n && b[j] == '\'' { j + 1u64 } else { i + 1u64 }
+        } else if ch == '"' {
+            let j: u64 = i + 1u64
+            let plain: bool = true
+            while j < n && b[j] != '"' {
+                if b[j] == '\\' && j + 1u64 < n {
+                    plain = false
+                    j += 2u64
+                } else if b[j] == '$' && j + 1u64 < n && b[j + 1u64] == '$' {
+                    plain = false
+                    j += 2u64
+                } else if b[j] == '$' && j + 1u64 < n && b[j + 1u64] == '{' {
+                    plain = false
+                    j += 2u64
+                    let depth: u64 = 1u64
+                    while j < n && depth > 0u64 {
+                        if b[j] == '"' {
+                            j += 1u64
+                            while j < n && b[j] != '"' {
+                                if b[j] == '\\' && j + 1u64 < n { j += 2u64 } else { j += 1u64 }
+                            }
+                            if j < n { j += 1u64 }
+                        } else if b[j] == '{' {
+                            depth += 1u64
+                            j += 1u64
+                        } else if b[j] == '}' {
+                            depth -= 1u64
+                            j += 1u64
+                        } else {
+                            j += 1u64
+                        }
+                    }
+                } else {
+                    j += 1u64
+                }
+            }
+            if j < n && plain {
+                let lit: [u8] = b[(i + 1u64)..j]
+                let off: u64 = if lit.len() > 3u64 && std.bytes.starts_with(lit, "#c:") {
+                    3u64
+                } else if lit.len() > 2u64 && std.bytes.starts_with(lit, "c:") {
+                    2u64
+                } else {
+                    0u64
+                }
+                if off > 0u64 {
+                    let name: [u8] = lit[off..lit.len()]
+                    if datapack.is_conventional_c_tag_name(name) {
+                        let tag: str = "c:${slice_to_str_lossy(name)}"
+                        if !seen.contains(tag) {
+                            seen.insert(tag.clone(), true)
+                            found.push(move tag)
+                        }
+                    }
+                }
+            }
+            i = if j < n { j + 1u64 } else { n }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+priv fn check_collect_c_tag_warnings_with_assets(
+    mod_dir: str,
+    assets_dirs: Vec<str>,
+    mut warnings: Vec<str>,
+) needs { std.sys.Fs } {
+    let mp: str = pjoin(mod_dir, "marrow.blood")
+    let .Some(src) = fs_read_text(mp) else {
+        return
+    }
+    let .Ok { value: m } = (try manifest.parse_manifest(src)) else {
+        return
+    }
+    if fuse_manifest_wants_c_tags(m) {
+        return
+    }
+    let extra: FuseExtraOptions = fuse_extra_opts_empty()
+    let ai: u64 = 0u64
+    while ai < assets_dirs.len() {
+        extra.assets_dirs.push(assets_dirs[ai].clone())
+        ai += 1u64
+    }
+    if fuse_any_mod_policy_wants_c_tags([mod_dir.clone()], [0u32], extra) {
+        return
+    }
+    if check_data_dir_refs_c_tag(pjoin(mod_dir, "data")) {
+        return
+    }
+    let di: u64 = 0u64
+    while di < assets_dirs.len() {
+        if check_data_dir_refs_c_tag(pjoin(assets_dirs[di], "data")) {
+            return
+        }
+        di += 1u64
+    }
+
+    let unloaded: Vec<str> = Vec.new<str>()
+    if fs_read_text(pjoin(mod_dir, "package.blood")) is .Some(psrc) {
+        unloaded = fuse_cex_parse_unloaded(psrc)
+    }
+    let files: Vec<str> = Vec.new<str>()
+    collect_files_rec(mod_dir, "", mut files)
+    let rels: Vec<str> = Vec.with_capacity<str>(files.len())
+    let fi: u64 = 0u64
+    while fi < files.len() {
+        rels.push(doc_normalize_path(files[fi]))
+        fi += 1u64
+    }
+    rels.sort()
+
+    let seen: Map<str, bool> = Map.new<str, bool>()
+    let found: Vec<str> = Vec.new<str>()
+    let ri: u64 = 0u64
+    while ri < rels.len() {
+        let rel: str = rels[ri].clone()
+        let base: str = pbase(rel)
+        let is_test: bool = rel.starts_with("tests/") || base == "test.blood"
+        if !is_test && !mpf_should_skip_rel(rel, unloaded) {
+            if fs_read_text(pjoin(mod_dir, rel)) is .Some(bsrc) {
+                check_scan_blood_builtin_c_tags(bsrc, mut seen, mut found)
+            }
+        }
+        ri += 1u64
+    }
+    found.sort()
+    let ti: u64 = 0u64
+    while ti < found.len() {
+        warnings.push("mod '${m.id}': this mod references built-in tag ${found[ti]}, but nothing pulls in Marrow's c: tags; set include_c_tags: true in marrow.blood")
+        ti += 1u64
+    }
+}
+
 priv fn check_collect_side_both_warnings(mod_dir: str, mut warnings: Vec<str>) needs { std.sys.Fs } {
     let mp: str = pjoin(mod_dir, "marrow.blood")
     let .Some(src) = fs_read_text(mp) else {
@@ -2051,6 +2237,7 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
                     check_collect_unwired_hook_warnings(pkg_dirs[mi], mut warnings)
                     check_collect_side_both_warnings(pkg_dirs[mi], mut warnings)
                     check_collect_fuzz_sink_warnings_with_assets(pkg_dirs[mi], assets_dirs, mut warnings)
+                    check_collect_c_tag_warnings_with_assets(pkg_dirs[mi], assets_dirs, mut warnings)
                     fuse_validate_mod_dir_data(pkg_dirs[mi], wire.MC_26_4_1, mut data_errors, mut warnings)
                     check_mod_dir_content_mcnt(pkg_dirs[mi], mut data_errors)
                     check_collect_pack_asset_warnings(pkg_dirs[mi], mut warnings, mut asset_usage)
@@ -4074,5 +4261,81 @@ test "cli_issue_1729_fuzz_sinks_register_content_and_assets_dir" {
 
         let w_fuse: Vec<str> = fuse_detect_fuzz_sink_warnings([move man], [0u32], clot_img.view_of())
         assert w_fuse.len() == 1u64 && w_fuse[0u64].contains("typo_coin")
+    }
+}
+
+test "cli_check_warns_on_unseeded_builtin_c_tag_literals" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let root: str = pjoin(std.sys.temp_dir(), "marrow-check-ctags-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(root)
+        defer { fs_remove_tree_quiet(root) }
+
+        let base_man: str = "Mod {\n    id: \"dyemod\"\n    version: \"0.1.0\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n}\n"
+        let code_src: str = "namespace dyemod\n// \"c:gems\" in a comment\n/// \"#c:ingots\" in a doc comment\npub fn f(x: str) {\n    let _q: u8 = '\"'\n    let _u: str = \"https://example.com\"\n    let _a: str = \"c:dyes\"\n    let _b: str = \"#c:dyes\"\n    let _c: str = \"#c:foods\"\n    let _d: str = \"c:not_a_builtin\"\n    let _e: str = \"#c:not_a_builtin\"\n    let _p: str = \"prefix c:gems\"\n    let _i: str = \"c:$${x}\"\n}\n"
+
+        // 1. Built-in c: tag literals without include_c_tags, selector, or data/ ref warn once per tag.
+        let m1: str = pjoin(root, "m1")
+        assert fs_mkdir_all(m1)
+        assert fs_write_text(pjoin(m1, "marrow.blood"), base_man)
+        assert fs_write_text(pjoin(m1, "lib.blood"), code_src)
+        let w1: Vec<str> = Vec.new<str>()
+        check_collect_c_tag_warnings_with_assets(m1, Vec.new<str>(), mut w1)
+        assert w1.len() == 2u64
+        assert w1[0u64].contains("c:dyes") && w1[0u64].contains("include_c_tags: true")
+        assert w1[1u64].contains("c:foods") && w1[1u64].contains("include_c_tags: true")
+
+        // 2. include_c_tags: true suppresses the warning.
+        assert fs_write_text(
+            pjoin(m1, "marrow.blood"),
+            "Mod {\n    id: \"dyemod\"\n    version: \"0.1.0\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n    include_c_tags: true\n}\n",
+        )
+        let w2: Vec<str> = Vec.new<str>()
+        check_collect_c_tag_warnings_with_assets(m1, Vec.new<str>(), mut w2)
+        assert w2.len() == 0u64
+
+        // 3. Manifest #c: selector (item_uses) suppresses the warning.
+        assert fs_write_text(
+            pjoin(m1, "marrow.blood"),
+            "Mod {\n    id: \"dyemod\"\n    version: \"0.1.0\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n    item_uses: [\"#c:foods\"]\n}\n",
+        )
+        let w3: Vec<str> = Vec.new<str>()
+        check_collect_c_tag_warnings_with_assets(m1, Vec.new<str>(), mut w3)
+        assert w3.len() == 0u64
+
+        // 4. data/ recipe reference (both in mod_dir and via --assets-dir) suppresses the warning.
+        assert fs_write_text(pjoin(m1, "marrow.blood"), base_man)
+        let ext: str = pjoin(root, "ext")
+        assert fs_mkdir_all(pjoin(ext, "data/dyemod/recipe"))
+        assert fs_write_text(pjoin(ext, "data/dyemod/recipe/r.json"), "{\"key\":{\"i\":\"#c:ingots/iron\"}}")
+        let w4_ext: Vec<str> = Vec.new<str>()
+        check_collect_c_tag_warnings_with_assets(m1, [ext], mut w4_ext)
+        assert w4_ext.len() == 0u64
+
+        assert fs_mkdir_all(pjoin(m1, "data/dyemod/recipe"))
+        assert fs_write_text(pjoin(m1, "data/dyemod/recipe/r.json"), "{\"key\":{\"i\":\"#c:ingots/iron\"}}")
+        let w4: Vec<str> = Vec.new<str>()
+        check_collect_c_tag_warnings_with_assets(m1, Vec.new<str>(), mut w4)
+        assert w4.len() == 0u64
+
+        // 5. import.bcfg include_c_tags = true with a data/ dir suppresses the warning.
+        let m5: str = pjoin(root, "m5")
+        assert fs_mkdir_all(pjoin(m5, "data/dyemod"))
+        assert fs_write_text(pjoin(m5, "marrow.blood"), base_man)
+        assert fs_write_text(pjoin(m5, "lib.blood"), "namespace dyemod\npub fn f() -> str { \"c:dyes\" }\n")
+        assert fs_write_text(pjoin(m5, "import.bcfg"), "mod_id = dyemod\nlicense = MIT\nallowed_asset_ns = dyemod\nallowed_data_ns = dyemod\ninclude_c_tags = true\n")
+        let w5: Vec<str> = Vec.new<str>()
+        check_collect_c_tag_warnings_with_assets(m5, Vec.new<str>(), mut w5)
+        assert w5.len() == 0u64
+
+        // 6. Comments, unknown c: strings, *_tests.blood, and tests/ produce zero warnings.
+        let m6: str = pjoin(root, "m6")
+        assert fs_mkdir_all(pjoin(m6, "tests"))
+        assert fs_write_text(pjoin(m6, "marrow.blood"), base_man)
+        assert fs_write_text(pjoin(m6, "lib.blood"), "namespace dyemod\n// \"c:dyes\"\npub fn f() -> str { \"c:not_a_builtin\" }\n")
+        assert fs_write_text(pjoin(m6, "dye_tests.blood"), "namespace dyemod\ntest \"t\" { let _ = \"c:dyes\" }\n")
+        assert fs_write_text(pjoin(m6, "tests/helper.blood"), "namespace dyemod\npub fn h() -> str { \"#c:foods\" }\n")
+        let w6: Vec<str> = Vec.new<str>()
+        check_collect_c_tag_warnings_with_assets(m6, Vec.new<str>(), mut w6)
+        assert w6.len() == 0u64
     }
 }

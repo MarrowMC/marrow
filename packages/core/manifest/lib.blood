@@ -154,7 +154,7 @@ pub struct ModManifest {
     pub commands: Vec<CommandSpec> = []
     /// Optional unprefixed `.bcfg` keys owned by the player across remote servers when installed locally.
     pub client_config: Vec<str> = []
-    /// `true` when `marrow fuse` should seed built-in conventional `c:*` tags even without `data/` references.
+    /// `true` when `marrow fuse` should seed built-in conventional `c:*` tags even without `data/` or manifest `#c:` selector references (for example when only `.blood` code reads a `c:*` tag).
     pub include_c_tags: bool = false
     /// Optional declarative native keybinds compiled statically into `MCNT` `TBL_KEYBIND` (including under `--no-export-content`).
     pub keybinds: Vec<KeybindSpec> = []
