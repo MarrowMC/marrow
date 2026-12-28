@@ -446,10 +446,41 @@ priv fn car_should_cache_clot_json(pack_path: str) -> bool {
 
 priv fn car_parse_json_doc(raw: [u8]) -> Result<std.json.Doc, str> {
     let body: [u8] = fuse_strip_bom_bytes(raw)
-    try {
-        .Ok(std.json.Doc.parse_bytes(body)?)
+    if !std.bytes.is_valid_utf8(body) {
+        return .Err("invalid UTF-8")
+    }
+    let doc: std.json.Doc = try {
+        std.json.Doc.parse_bytes(body)?
     } catch {
-        e => .Err(e.format()),
+        e => return .Err(e.format()),
+    }
+    if !sync_json_is_single_doc(body) {
+        return .Err("unexpected trailing content after JSON value")
+    }
+    .Ok(move doc)
+}
+
+priv fn car_check_data_json_syntax(
+    ctx: CarCtx,
+    mut report: AssetRefReport,
+    pack_path: str,
+    label: str,
+    require_object: bool,
+) needs { std.sys.Fs } {
+    let .Some(raw) = car_read_bytes(ctx, pack_path) else {
+        return
+    }
+    let doc: std.json.Doc = match car_parse_json_doc(raw.view_of()) {
+        .Ok { value } => move value,
+        .Err { error } => {
+            let prefix: str = ctx.path_prefix.clone()
+            car_push_item(mut report, prefix, true, "invalid_json", pack_path, "", "invalid ${label} JSON: ${error}")
+            return
+        },
+    }
+    if require_object && !doc.root().is_object() {
+        let prefix: str = ctx.path_prefix.clone()
+        car_push_item(mut report, prefix, true, "invalid_json", pack_path, "", "invalid ${label} JSON (expected a JSON object)")
     }
 }
 
@@ -3267,28 +3298,24 @@ priv fn car_check_tag(
     pack_path: str,
 ) needs { std.sys.Fs } {
     let .Some(reg_dir) = car_tag_registry_dir(pack_path) else {
+        car_check_data_json_syntax(ctx, mut report, pack_path, "tag", true)
         return
     }
     let .Some(raw) = car_read_bytes(ctx, pack_path) else {
         return
     }
-    let already_syntax_checked: bool = ctx.mod_dir_data.contains(pack_path)
     let doc: std.json.Doc = match car_parse_json_doc(raw.view_of()) {
         .Ok { value } => move value,
         .Err { error } => {
-            if !already_syntax_checked {
-                let prefix: str = ctx.path_prefix.clone()
-                car_push_item(mut report, prefix, false, "invalid_json", pack_path, "", "invalid tag JSON: ${error}")
-            }
+            let prefix: str = ctx.path_prefix.clone()
+            car_push_item(mut report, prefix, true, "invalid_json", pack_path, "", "invalid tag JSON: ${error}")
             return
         },
     }
     let root: std.json.DocNode = doc.root()
     if !root.is_object() {
-        if !already_syntax_checked {
-            let prefix: str = ctx.path_prefix.clone()
-            car_push_item(mut report, prefix, false, "invalid_json", pack_path, "", "invalid tag JSON (expected a JSON object)")
-        }
+        let prefix: str = ctx.path_prefix.clone()
+        car_push_item(mut report, prefix, true, "invalid_json", pack_path, "", "invalid tag JSON (expected a JSON object)")
         return
     }
     let .Some(vals) = root.get("values") else {
@@ -4228,7 +4255,7 @@ pub fn check_mod_dir_asset_refs(
     }
 
     if !ctx.has_assets_tree && !ctx.has_mcnt {
-        // Still validate data/<ns>/worldgen/{structure,biome,structure_set}/*.json for data-only mods (#1919).
+        // Still validate worldgen/advancement schemas (#1919) and JSON syntax for every data/**/*.json (#1998).
         ctx.source_files.sort()
         let wi: u64 = 0u64
         while wi < ctx.source_files.len() {
@@ -4236,6 +4263,17 @@ pub fn check_mod_dir_asset_refs(
             let wk: u8 = car_classify_worldgen_path(pp)
             if wk != CAR_WG_NONE {
                 car_check_worldgen_file(mut ctx, mut report, pp, wk)
+            } else if fuse_classify_recipe_pack_path(pp) != 0u8 {
+                // mod_dir/data recipes are already syntax-checked as errors by fuse_validate_mod_dir_data.
+                if !ctx.mod_dir_data.contains(pp) {
+                    car_check_data_json_syntax(ctx, mut report, pp, "recipe", true)
+                }
+            } else if fuse_is_tag_pack_path(pp) {
+                car_check_data_json_syntax(ctx, mut report, pp, "tag", true)
+            } else if car_is_loot_table_path(pp) {
+                car_check_data_json_syntax(ctx, mut report, pp, "loot table", true)
+            } else if pp.starts_with("data/") && pp.ends_with(".json") {
+                car_check_data_json_syntax(ctx, mut report, pp, "data", false)
             }
             wi += 1u64
         }
@@ -4259,6 +4297,7 @@ pub fn check_mod_dir_asset_refs(
     let loot_paths: Vec<str> = Vec.new<str>()
     let tag_paths: Vec<str> = Vec.new<str>()
     let worldgen_paths: Vec<str> = Vec.new<str>()
+    let other_data_json_paths: Vec<str> = Vec.new<str>()
 
     let si: u64 = 0u64
     while si < ctx.source_files.len() {
@@ -4300,6 +4339,8 @@ pub fn check_mod_dir_asset_refs(
             tag_paths.push(pp)
         } else if car_classify_worldgen_path(pp) != CAR_WG_NONE {
             worldgen_paths.push(pp)
+        } else if pp.starts_with("data/") && pp.ends_with(".json") {
+            other_data_json_paths.push(pp)
         }
         si += 1u64
     }
@@ -4455,6 +4496,11 @@ pub fn check_mod_dir_asset_refs(
         let wp: str = worldgen_paths[wgi].clone()
         car_check_worldgen_file(mut ctx, mut report, wp, car_classify_worldgen_path(wp))
         wgi += 1u64
+    }
+    let odi: u64 = 0u64
+    while odi < other_data_json_paths.len() {
+        car_check_data_json_syntax(ctx, mut report, other_data_json_paths[odi], "data", false)
+        odi += 1u64
     }
 
     // 6. Block states spelled out in the mod's own source.

@@ -932,13 +932,7 @@ priv fn fuse_validate_recipe_json(pack_path: str, raw: [u8], mc_code: u32) -> Ve
     if is_26 && kind == 2u8 {
         fuse_push_diag(mut out, pack_path, "legacy plural 'recipes/' folder is ignored in 26.4.1; move to 'recipe/'", true)
     }
-    let body: [u8] = fuse_strip_bom_bytes(raw)
-    let doc_res: Result<std.json.Doc, str> = try {
-        .Ok(std.json.Doc.parse_bytes(body)?)
-    } catch {
-        e => .Err(e.format()),
-    }
-    let doc: std.json.Doc = match doc_res {
+    let doc: std.json.Doc = match car_parse_json_doc(raw) {
         .Ok { value } => move value,
         .Err { error } => {
             fuse_push_diag(mut out, pack_path, "invalid JSON: ${error}", true)
@@ -1503,7 +1497,13 @@ priv fn fuse_validate_mod_dir_data(
                     cdi += 1u64
                 }
                 if cdiags.len() == 0u64 {
-                    fuse_validate_tag_json(pack_path, raw.view_of(), empty_ids, empty_ids, empty_vfs, false, mut warnings)
+                    // check_mod_dir_asset_refs reports malformed tag JSON as an invalid_json error (#1998);
+                    // only run fuse_validate_tag_json on valid JSON objects to avoid a duplicate warning.
+                    if car_parse_json_doc(raw.view_of()) is .Ok { value: tdoc } {
+                        if tdoc.root().is_object() {
+                            fuse_validate_tag_json(pack_path, raw.view_of(), empty_ids, empty_ids, empty_vfs, false, mut warnings)
+                        }
+                    }
                 }
             }
         } else if fuse_is_loot_or_adv_pack_path(pack_path) {
