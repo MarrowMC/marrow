@@ -15332,3 +15332,127 @@ test "issue_2040_bmod_gpu_dropped_beam_calls_loopback" {
         assert mock_call_count(s) == before
     }
 }
+
+priv struct LightWireSink {
+    priv queued: Vec<Light>
+    priv calls: u64
+    priv errors: u64
+    priv fail_on_call: u64
+}
+
+priv layer LightWireInvoker(s: std.sync.Shared<std.sync.Mutex<LightWireSink>>): VtableInvoker {
+    fn call(_ctx: VtableCallCtx, svc_id: u32, op: u32, in_bytes: [u8], mut _out_buf: [u8]) -> i32 {
+        std.sync.Shared.with_mutex<LightWireSink, i32>(s, |mut st: LightWireSink| -> i32 {
+            st.calls += 1u64
+            if svc_id != abi_vtable.SVC_GPU || op != OP_GPU_LIGHT_DRAW {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            if st.fail_on_call != 0u64 && st.calls == st.fail_on_call {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            if queue_light_batch(mut st.queued, in_bytes) {
+                abi_vtable.SVC_ERR_OK
+            } else {
+                abi_vtable.SVC_ERR_BAD_ARG
+            }
+        })
+    }
+    fn on_error(_ctx: VtableCallCtx, _svc_id: u32, _op: u32, _code: i32) {
+        std.sync.Shared.with_mutex<LightWireSink, ()>(s, |mut st: LightWireSink| {
+            st.errors += 1u64
+        })
+    }
+}
+
+priv fn make_issue_2109_orbs(count: u64) -> Vec<Light> {
+    let out: Vec<Light> = Vec.new<Light>()
+    let i: u64 = 0u64
+    while i < count {
+        let l: Light = Light.orb([i.to_f64(), 64.0, 0.0], 0.25f32, [1.0f32, 1.0f32, 1.0f32])
+        if i == 32u64 {
+            l.flags = l.flags | LIGHT_JOIN
+        }
+        out.push(l)
+        i += 1u64
+    }
+    out
+}
+
+priv fn run_light_wire_probe(lights: [Light], fail_on_call: u64) -> (u64, u64, u64, bool) {
+    let sink = std.sync.Shared.new_mutex<LightWireSink>(LightWireSink {
+        queued: Vec.new<Light>()
+        calls: 0u64
+        errors: 0u64
+        fail_on_call
+    })
+    defer std.sync.Shared.release_mutex(move sink)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    provide { marrow.VtableInvoker = LightWireInvoker(sink) } {
+        provide { marrow.Gpu = BmodGpuLayer(ctx) } {
+            Gpu.light_draw(lights)
+        }
+    }
+    std.sync.Shared.with_mutex<LightWireSink, (u64, u64, u64, bool)>(sink, |mut st: LightWireSink| -> (u64, u64, u64, bool) {
+        let last_joined: bool = st.queued.len() > 0u64
+            && (st.queued[st.queued.len() - 1u64].flags & LIGHT_JOIN) != 0u32
+        (st.queued.len(), st.calls, st.errors, last_joined)
+    })
+}
+
+test "issue_2109_bmod_gpu_light_draw_atomic_preflight_and_stop_on_error" {
+    // Valid control: 33 white orbs, index 32 flagged LIGHT_JOIN -> 33 queued on both paths.
+    let valid: Vec<Light> = make_issue_2109_orbs(33u64)
+    let sim_ok: Vec<Light> = Vec.new<Light>()
+    queue_lights(mut sim_ok, valid.view_of())
+    assert sim_ok.len() == 33u64
+    assert (sim_ok[32u64].flags & LIGHT_JOIN) != 0u32
+    let (ok_n, ok_calls, ok_errs, ok_join) = run_light_wire_probe(valid.view_of(), 0u64)
+    assert ok_n == 33u64 && ok_calls == 3u64 && ok_errs == 0u64 && ok_join
+
+    // Bad index 0, 16, 32 (NaN width) must queue 0 on both SimHost and bmod wire, sending 0 chunks.
+    let bad_idxs: [u64; 3] = [0u64, 16u64, 32u64]
+    for bi in bad_idxs {
+        let arr: Vec<Light> = make_issue_2109_orbs(33u64)
+        let bad: Light = arr[bi]
+        bad.width = std.f32.NAN
+        arr[bi] = bad
+        let sim_q: Vec<Light> = Vec.new<Light>()
+        queue_lights(mut sim_q, arr.view_of())
+        assert sim_q.len() == 0u64
+        let (wn, wcalls, werrs, _) = run_light_wire_probe(arr.view_of(), 0u64)
+        assert wn == 0u64 && wcalls == 0u64 && werrs == 0u64
+    }
+
+    // Infinite position in the middle chunk also rejects the entire array before chunk 0.
+    let inf_arr: Vec<Light> = make_issue_2109_orbs(33u64)
+    let inf_l: Light = inf_arr[16u64]
+    inf_l.pos[0u64] = std.f64.INFINITY
+    inf_arr[16u64] = inf_l
+    let sim_inf: Vec<Light> = Vec.new<Light>()
+    queue_lights(mut sim_inf, inf_arr.view_of())
+    assert sim_inf.len() == 0u64
+    let (in_n, in_calls, in_errs, _) = run_light_wire_probe(inf_arr.view_of(), 0u64)
+    assert in_n == 0u64 && in_calls == 0u64 && in_errs == 0u64
+
+    // Non-finite entry past LIGHTS_MAX is still rejected to match SimHost's queue_lights;
+    // a valid slice past LIGHTS_MAX truncates cleanly to LIGHTS_MAX on both paths.
+    let over: Vec<Light> = make_issue_2109_orbs(LIGHTS_MAX.to_u64() + 1u64)
+    let sim_over_ok: Vec<Light> = Vec.new<Light>()
+    queue_lights(mut sim_over_ok, over.view_of())
+    assert sim_over_ok.len() == LIGHTS_MAX.to_u64()
+    let (ov_n, ov_calls, ov_errs, _) = run_light_wire_probe(over.view_of(), 0u64)
+    assert ov_n == LIGHTS_MAX.to_u64() && ov_calls == 16u64 && ov_errs == 0u64
+
+    let tail: Light = over[LIGHTS_MAX.to_u64()]
+    tail.width = std.f32.NAN
+    over[LIGHTS_MAX.to_u64()] = tail
+    let sim_over_bad: Vec<Light> = Vec.new<Light>()
+    queue_lights(mut sim_over_bad, over.view_of())
+    assert sim_over_bad.len() == 0u64
+    let (ob_n, ob_calls, ob_errs, _) = run_light_wire_probe(over.view_of(), 0u64)
+    assert ob_n == 0u64 && ob_calls == 0u64 && ob_errs == 0u64
+
+    // If the host rejects chunk 2, stop immediately so chunk 3 (index 32, LIGHT_JOIN) is never sent.
+    let (fn_n, fn_calls, fn_errs, fn_join) = run_light_wire_probe(valid.view_of(), 2u64)
+    assert fn_n == 16u64 && fn_calls == 2u64 && fn_errs == 1u64 && !fn_join
+}

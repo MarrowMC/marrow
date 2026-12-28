@@ -207,14 +207,20 @@ pub fn light_is_finite(l: Light) -> bool {
         && std.f32.is_finite(l.fade)
 }
 
+@budget(max_heap_allocs: 0)
+priv fn lights_are_finite(lights: [Light]) -> bool {
+    let ci: u64 = 0u64
+    while ci < lights.len() {
+        if !light_is_finite(lights[ci]) { return false }
+        ci += 1u64
+    }
+    true
+}
+
 /// Appends `lights` to `queue` until it holds `LIGHTS_MAX`.
 /// Leaves `queue` unchanged when any entry in `lights` contains a non-finite number.
 pub fn queue_lights(mut queue: Vec<Light>, lights: [Light]) {
-    let ci: u64 = 0u64
-    while ci < lights.len() {
-        if !light_is_finite(lights[ci]) { return }
-        ci += 1u64
-    }
+    if !lights_are_finite(lights) { return }
     let i: u64 = 0u64
     while i < lights.len() && queue.len() < LIGHTS_MAX.to_u64() {
         queue.push(lights[i])

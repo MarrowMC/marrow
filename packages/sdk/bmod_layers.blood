@@ -5643,14 +5643,19 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
     }
     fn light_draw(lights: [Light]) {
         if lights.len() == 0u64 || !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return }
+        // Preflight the full slice to match SimHost's all-or-nothing queue_lights validation.
+        if !lights_are_finite(lights) { return }
         // 16 lights to a call keep the request on the stack.
         let req: [u8; 1732] = [0u8; 1732]
+        let scratch: [u8; 1] = [0u8; 1]
         let end: u64 = std.num.min<u64>(lights.len(), LIGHTS_MAX.to_u64())
         let i: u64 = 0u64
         while i < end {
             let next: u64 = std.num.min<u64>(i + 16u64, end)
             let n: u64 = encode_light_batch_into(lights[i..next], mut req)
-            bmod_call_void(ctx, abi_vtable.SVC_GPU, OP_GPU_LIGHT_DRAW, req[0u64..n])
+            if n == 0u64 { return }
+            let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_GPU, OP_GPU_LIGHT_DRAW, req[0u64..n], mut scratch[0u64..0u64])
+            if rc < 0i32 { return }
             i = next
         }
     }
