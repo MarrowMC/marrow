@@ -1238,6 +1238,8 @@ public final class HostCoreAgent {
         public static final String PATCH_SET_STORAGE_ACCEL = "Mc264StorageAccelHooks";
         /** Patch-set name for optional {@link Mc264WorldgenAccelHooks}. */
         public static final String PATCH_SET_WORLDGEN_ACCEL = "Mc264WorldgenAccelHooks";
+        /** Patch-set name for optional {@link Mc264FeatureAccelHooks}. */
+        public static final String PATCH_SET_FEATURE_ACCEL = "Mc264FeatureAccelHooks";
 
         static final String DIAG_TRANSFORM_ERROR = "MC264_TRANSFORM_ERROR";
         static final String DIAG_MISSING_TARGET = "MC264_MISSING_TARGET";
@@ -1400,6 +1402,12 @@ public final class HostCoreAgent {
                     false,
                     Mc264WorldgenAccelHooks.targetClasses(dedicatedServer),
                     (cls, bytes, r) -> Mc264WorldgenAccelHooks.patchClass(cls, bytes, dedicatedServer, r)
+                ),
+                new PatchSet(
+                    PATCH_SET_FEATURE_ACCEL,
+                    false,
+                    Mc264FeatureAccelHooks.targetClasses(dedicatedServer),
+                    (cls, bytes, r) -> Mc264FeatureAccelHooks.patchClass(cls, bytes, dedicatedServer, r)
                 )
             );
         }

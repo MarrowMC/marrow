@@ -4088,6 +4088,7 @@ public final class HostCoreRuntime {
         "marrow.abi.strict",
         "marrow.accel.light",
         "marrow.accel.worldgen",
+        "marrow.accel.features",
         PROP_ALLOW_SOURCE_MODS,
         "marrow.allowWorldDowngrade",
         "marrow.backend",
@@ -4292,6 +4293,7 @@ public final class HostCoreRuntime {
                 || PROP_BLOODSTREAM_GPU_PROFILE.equals(name)
                 || "marrow.accel.light".equals(name)
                 || "marrow.accel.worldgen".equals(name)
+                || "marrow.accel.features".equals(name)
                 || CpuIsaCheck.PROP_ALLOW_LEGACY.equals(name)) {
             return false;
         }
