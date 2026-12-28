@@ -8341,7 +8341,8 @@ pub shareable service WorldWrite {
     /// Triggers an arm swing animation for `player_id` on `hand` (`HAND_MAIN` or `HAND_OFF`),
     /// visible to the player and nearby players. Server-only.
     fn player_swing(player_id: u32, hand: u8) -> bool
-    /// Awards `amount` (`> 0`) of statistic `(stat_type, target_hash)` (`STAT_*`) to `player_id`.
+    /// Awards `amount` (`> 0`) of statistic `(stat_type, target_hash)` (`STAT_*`, `0..=STAT_TYPE_MAX`,
+    /// including `STAT_ENTITY_KILLED` and `STAT_ENTITY_KILLED_BY`) to `player_id`.
     /// Unknown registry hashes and air are ignored safely by the host. Server-only.
     fn player_award_stat(player_id: u32, stat_type: u8, target_hash: u64, amount: i32) -> bool
     /// Sends a private system chat (`MSG_KIND_SYSTEM`) or actionbar overlay (`MSG_KIND_ACTIONBAR`)

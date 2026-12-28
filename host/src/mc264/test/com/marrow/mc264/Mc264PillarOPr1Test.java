@@ -1504,6 +1504,15 @@ public final class Mc264PillarOPr1Test {
             Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_STAT, psReq, 16, psOut, 4),
             "i1970: null adapter returns 4 B");
         checkEq(0, HostCallCodec.getLe32(psOut, 0), "i1970: null adapter writes 0");
+        checkEq(7, com.marrow.hostcore.PlayerOpsCodec.STAT_ENTITY_KILLED, "i1983: STAT_ENTITY_KILLED");
+        checkEq(8, com.marrow.hostcore.PlayerOpsCodec.STAT_ENTITY_KILLED_BY, "i1983: STAT_ENTITY_KILLED_BY");
+        checkEq(8, com.marrow.hostcore.PlayerOpsCodec.STAT_TYPE_MAX, "i1983: STAT_TYPE_MAX");
+        psReq[4] = 9;
+        HostCallCodec.putLe32(psOut, 0, 77);
+        checkEq(4,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_STAT, psReq, 16, psOut, 4),
+            "i1983: stat_type 9 returns 4 B");
+        checkEq(0, HostCallCodec.getLe32(psOut, 0), "i1983: stat_type 9 writes 0");
         // #1917: SYNC_OP_WEATHER_TIMERS (947, server-only, read-only): 4 B -> 1 B (0) or 16 B.
         byte[] wtReq = new byte[4];
         byte[] wtOut = new byte[16];
@@ -4582,6 +4591,29 @@ public final class Mc264PillarOPr1Test {
                 testIssue1401MapScanBootstrap(unsafe, cl, resolver);
                 testIssue1654MapScanForAndDimFlagsBootstrap(unsafe);
                 testIssue1640MapCreateImageBootstrap();
+                // #1983: STAT_ENTITY_KILLED (7) and STAT_ENTITY_KILLED_BY (8) resolve via BuiltInRegistries.ENTITY_TYPE; 9+ fails closed.
+                {
+                    Mc264PlayerOps pops = new Mc264PlayerOps(null);
+                    long zombieH = Xxh64.hash("minecraft:zombie");
+                    long missingH = Xxh64.hash("minecraft:definitely_not_an_entity");
+                    net.minecraft.world.entity.EntityType<?> zombieType =
+                        BuiltInRegistries.ENTITY_TYPE.getValue(net.minecraft.resources.Identifier.withDefaultNamespace("zombie"));
+                    check(zombieType != null, "i1983/bs: zombie EntityType registered");
+                    check(pops.resolveStat(null, com.marrow.hostcore.PlayerOpsCodec.STAT_ENTITY_KILLED, zombieH)
+                            == net.minecraft.stats.Stats.ENTITY_KILLED.get(zombieType),
+                        "i1983/bs: STAT_ENTITY_KILLED zombie");
+                    check(pops.resolveStat(null, com.marrow.hostcore.PlayerOpsCodec.STAT_ENTITY_KILLED_BY, zombieH)
+                            == net.minecraft.stats.Stats.ENTITY_KILLED_BY.get(zombieType),
+                        "i1983/bs: STAT_ENTITY_KILLED_BY zombie");
+                    check(pops.resolveStat(null, com.marrow.hostcore.PlayerOpsCodec.STAT_ENTITY_KILLED, missingH) == null,
+                        "i1983/bs: unknown entity returns null");
+                    check(pops.resolveStat(null, com.marrow.hostcore.PlayerOpsCodec.STAT_ENTITY_KILLED_BY, 0L) == null,
+                        "i1983/bs: zero hash returns null");
+                    check(pops.resolveStat(null, 9, zombieH) == null,
+                        "i1983/bs: stat_type 9 returns null");
+                    check(pops.resolveStat(null, 255, zombieH) == null,
+                        "i1983/bs: stat_type 255 returns null");
+                }
                 testIssue1636MapOffMapMarkerBootstrap(unsafe, cl, resolver);
                 testIssue1374ItemMergeRuleBootstrap(unsafe, adapter, serverLevel, clientLevel);
                 testIssue1585BossBarsBootstrap();

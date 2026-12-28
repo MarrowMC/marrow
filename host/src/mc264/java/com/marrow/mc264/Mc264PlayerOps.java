@@ -2432,6 +2432,16 @@ public final class Mc264PlayerOps {
                 Identifier id = resolveCustomStatByHash(targetHash);
                 yield id != null ? Stats.CUSTOM.get(id) : null;
             }
+            case PlayerOpsCodec.STAT_ENTITY_KILLED,
+                 PlayerOpsCodec.STAT_ENTITY_KILLED_BY -> {
+                net.minecraft.world.entity.EntityType<?> type = Mc264SpawnHooks.resolveEntityTypeByHash(targetHash);
+                if (type == null) {
+                    yield null;
+                }
+                yield statType == PlayerOpsCodec.STAT_ENTITY_KILLED
+                    ? Stats.ENTITY_KILLED.get(type)
+                    : Stats.ENTITY_KILLED_BY.get(type);
+            }
             default -> null;
         };
     }

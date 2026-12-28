@@ -3074,7 +3074,7 @@ public final class Mc264ServerPolicy {
         long targetHash = HostCallCodec.getLe64(in, 8);
         HostCallCodec.putLe32(out, 0, 0);
         if (ad == null || ad.isServerStoppingOrStopped() || playerId == 0
-            || statType > com.marrow.hostcore.PlayerOpsCodec.STAT_CUSTOM || targetHash == 0L) {
+            || statType > com.marrow.hostcore.PlayerOpsCodec.STAT_TYPE_MAX || targetHash == 0L) {
             return ServerPolicyCodec.PLAYER_STAT_RESP_BYTES;
         }
         MinecraftServer srv = ad.server();

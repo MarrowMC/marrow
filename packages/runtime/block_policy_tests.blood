@@ -5091,6 +5091,17 @@ test "issue_1970_rt_player_stat_dispatch_and_gates" {
         sys.SysC.msys_mem_copy(p_out, mut out)
         assert wire.get_i32_le(out, 0u64) == 0i32
 
+        // STAT_ENTITY_KILLED (7), STAT_ENTITY_KILLED_BY (8), and out-of-range (9) return 4 B (0 for unknown/invalid).
+        let st_req: [u8; 16] = req
+        for st_kind in [marrow.STAT_ENTITY_KILLED, marrow.STAT_ENTITY_KILLED_BY, 9u8, 255u8] {
+            st_req[4u64] = st_kind
+            sys.SysC.msys_mem_write(p_in, st_req)
+            assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_PLAYER_STAT, p_in, 16u32, p_out, 4u32, 0u64, bh) == 4i32
+            sys.SysC.msys_mem_copy(p_out, mut out)
+            assert wire.get_i32_le(out, 0u64) == 0i32
+        }
+        sys.SysC.msys_mem_write(p_in, req)
+
         // Remote session denied.
         {
             let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)

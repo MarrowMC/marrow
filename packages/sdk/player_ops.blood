@@ -65,8 +65,12 @@ pub const STAT_ITEM_PICKED_UP: u8 = 4u8
 pub const STAT_ITEM_DROPPED: u8 = 5u8
 /// `WorldWrite.player_award_stat` type: `Stats.CUSTOM` (target is a `BuiltInRegistries.CUSTOM_STAT` ID hash).
 pub const STAT_CUSTOM: u8 = 6u8
+/// `WorldWrite.player_award_stat` / `WorldRead.player_stat` type: `Stats.ENTITY_KILLED` (target is a `BuiltInRegistries.ENTITY_TYPE` ID hash).
+pub const STAT_ENTITY_KILLED: u8 = 7u8
+/// `WorldWrite.player_award_stat` / `WorldRead.player_stat` type: `Stats.ENTITY_KILLED_BY` (target is a `BuiltInRegistries.ENTITY_TYPE` ID hash).
+pub const STAT_ENTITY_KILLED_BY: u8 = 8u8
 /// Highest valid `STAT_*` discriminant accepted by `WorldWrite.player_award_stat` and `WorldRead.player_stat`.
-pub const STAT_TYPE_MAX: u8 = 6u8
+pub const STAT_TYPE_MAX: u8 = 8u8
 /// Exact wire byte size of an `OP_WR_PLAYER_STAT` request (`16 B`).
 pub const PLAYER_STAT_REQ_WIRE_BYTES: u64 = 16u64
 /// Exact wire byte size of an `OP_WR_PLAYER_STAT` response (`4 B`).

@@ -19150,6 +19150,9 @@ public final class HostCoreRuntimeTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_STAT), "i1970: 951 in range");
         checkEq(16, ServerPolicyCodec.PLAYER_STAT_REQ_BYTES, "i1970: req bytes");
         checkEq(4, ServerPolicyCodec.PLAYER_STAT_RESP_BYTES, "i1970: resp bytes");
+        checkEq(7, PlayerOpsCodec.STAT_ENTITY_KILLED, "i1983: STAT_ENTITY_KILLED");
+        checkEq(8, PlayerOpsCodec.STAT_ENTITY_KILLED_BY, "i1983: STAT_ENTITY_KILLED_BY");
+        checkEq(8, PlayerOpsCodec.STAT_TYPE_MAX, "i1983: STAT_TYPE_MAX");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS), "i1917: 947 in range");
         checkEq(4, ServerPolicyCodec.WEATHER_TIMERS_REQ_BYTES, "i1917: req bytes");
         checkEq(16, ServerPolicyCodec.WEATHER_TIMERS_RESP_BYTES, "i1917: resp bytes");

@@ -2210,10 +2210,20 @@ test "issue_1970_sim_host_player_stat_shares_award_stat" {
         assert WorldRead.player_stat(7u32, STAT_CUSTOM, jump_h) == 5i32
         assert WorldRead.player_stat(7u32, STAT_BLOCK_MINED, dirt_h) == 0i32
         assert WorldRead.player_stat(7u32, STAT_ITEM_USED, stone_h) == 0i32
-        // Unknown player, invalid stat_type, and zero target_hash return 0.
+        // Entity-killed and entity-killed-by stats (7 and 8) are tracked independently.
+        assert STAT_ENTITY_KILLED == 7u8 && STAT_ENTITY_KILLED_BY == 8u8 && STAT_TYPE_MAX == 8u8
+        let zombie_h: u64 = std.hash.xxh64("minecraft:zombie", prim.CANONICAL_SEED)
+        assert WorldWrite.player_award_stat(7u32, STAT_ENTITY_KILLED, zombie_h, 3i32)
+        assert WorldWrite.player_award_stat(7u32, STAT_ENTITY_KILLED_BY, zombie_h, 1i32)
+        assert WorldRead.player_stat(7u32, STAT_ENTITY_KILLED, zombie_h) == 3i32
+        assert WorldRead.player_stat(7u32, STAT_ENTITY_KILLED_BY, zombie_h) == 1i32
+        // Unknown player, invalid stat_type (9+), and zero target_hash fail closed.
         assert WorldRead.player_stat(99u32, STAT_BLOCK_MINED, stone_h) == 0i32
         assert WorldRead.player_stat(0u32, STAT_BLOCK_MINED, stone_h) == 0i32
-        assert WorldRead.player_stat(7u32, 7u8, stone_h) == 0i32
+        assert !WorldWrite.player_award_stat(7u32, 9u8, zombie_h, 1i32)
+        assert !WorldWrite.player_award_stat(7u32, 255u8, zombie_h, 1i32)
+        assert WorldRead.player_stat(7u32, 9u8, stone_h) == 0i32
+        assert WorldRead.player_stat(7u32, 255u8, stone_h) == 0i32
         assert WorldRead.player_stat(7u32, STAT_BLOCK_MINED, 0u64) == 0i32
         // Saturates at i32 max like vanilla StatsCounter.
         assert WorldWrite.player_award_stat(7u32, STAT_BLOCK_MINED, stone_h, 2_147_483_640i32)
