@@ -15632,6 +15632,11 @@ public final class VirtualPackV2 {
         "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"
     );
     private static final Set<String> PROP_DISTANCE_7 = Set.of("1", "2", "3", "4", "5", "6", "7");
+    private static final Set<String> PROP_RAIL_SHAPE_STRAIGHT = Set.of(
+        "north_south", "east_west", "ascending_east", "ascending_west", "ascending_north", "ascending_south");
+    private static final Set<String> PROP_RAIL_SHAPE_ALL = Set.of(
+        "north_south", "east_west", "ascending_east", "ascending_west", "ascending_north", "ascending_south",
+        "south_east", "south_west", "north_west", "north_east");
     private static final Set<String> PROP_AGE_25 = intRangePropSet(0, 25);
     private static final List<Set<String>> PROP_CROP_AGES = List.of(
         Set.of("0"),
@@ -15838,6 +15843,15 @@ public final class VirtualPackV2 {
                 case McntDefs.BLOCK_BASE_BARREL:
                     out.put("facing", PROP_FACING_6);
                     out.put("open", PROP_BOOL);
+                    break;
+                case McntDefs.BLOCK_BASE_RAIL:
+                    if (bd.base().param() == McntDefs.RAIL_KIND_PLAIN) {
+                        out.put("shape", PROP_RAIL_SHAPE_ALL);
+                    } else {
+                        out.put("shape", PROP_RAIL_SHAPE_STRAIGHT);
+                        out.put("powered", PROP_BOOL);
+                    }
+                    out.put("waterlogged", PROP_BOOL);
                     break;
                 default:
                     break;

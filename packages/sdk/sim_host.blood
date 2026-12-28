@@ -6450,6 +6450,7 @@ priv fn sim_base_has_no_collision(kind: u8) -> bool {
         || kind == content.BLOCK_BASE_DOUBLE_PLANT
         || kind == content.BLOCK_BASE_TORCH
         || kind == content.BLOCK_BASE_WALL_TORCH
+        || kind == content.BLOCK_BASE_RAIL
 }
 
 priv fn sim_push_quarter_box(mut out: Vec<f32>, qb: content.QuarterBox, facing: u8) {

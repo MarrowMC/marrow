@@ -267,6 +267,14 @@ pub fn block_prop_specs(
             } else if k == BLOCK_BASE_BARREL {
                 bss_push(mut out, "facing", f6, "north")
                 bss_push_bool(mut out, "open", false)
+            } else if k == BLOCK_BASE_RAIL {
+                if base.param == RAIL_KIND_PLAIN {
+                    bss_push(mut out, "shape", "north_south|east_west|ascending_east|ascending_west|ascending_north|ascending_south|south_east|south_west|north_west|north_east", "north_south")
+                } else {
+                    bss_push(mut out, "shape", "north_south|east_west|ascending_east|ascending_west|ascending_north|ascending_south", "north_south")
+                    bss_push_bool(mut out, "powered", false)
+                }
+                bss_push_bool(mut out, "waterlogged", false)
             } else if k == BLOCK_BASE_CROP {
                 let max_age: u8 = if base.param < BLOCK_BASE_CROP_MIN_AGE {
                     BLOCK_BASE_CROP_MIN_AGE

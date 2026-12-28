@@ -1895,7 +1895,7 @@ public final class McntExtensionsTest {
     private static void testMblbFallingBlock() {
         int k = McntDefs.BLOCK_BASE_FALLING;
         int set = McntDefs.BLOCK_BASE_FALLING_DUST_COLOR_SET;
-        check(k == 19 && McntDefs.BLOCK_BASE_MAX == 31, "BLOCK_BASE_FALLING == 19, BLOCK_BASE_MAX == 31");
+        check(k == 19 && McntDefs.BLOCK_BASE_MAX == 32, "BLOCK_BASE_FALLING == 19, BLOCK_BASE_MAX == 32");
 
         McntDefs.BlockDef[] def = McntDefs.decodeBlocksFromMcnt(
             buildSingleMblbMcnt("ex:dust", 0, k, 0, 0, 0, 0, 0), 0);
@@ -1967,8 +1967,8 @@ public final class McntExtensionsTest {
         int ck = McntDefs.BLOCK_BASE_CHEST;
         int sk = McntDefs.BLOCK_BASE_SHULKER_BOX;
         int dbl = McntDefs.BLOCK_BASE_CHEST_DOUBLE;
-        check(ck == 20 && sk == 21 && dbl == 0x01 && McntDefs.BLOCK_BASE_MAX == 31,
-            "BLOCK_BASE_CHEST == 20, BLOCK_BASE_SHULKER_BOX == 21, BLOCK_BASE_MAX == 31");
+        check(ck == 20 && sk == 21 && dbl == 0x01 && McntDefs.BLOCK_BASE_MAX == 32,
+            "BLOCK_BASE_CHEST == 20, BLOCK_BASE_SHULKER_BOX == 21, BLOCK_BASE_MAX == 32");
 
         McntDefs.BlockDef[] singleChest = McntDefs.decodeBlocksFromMcnt(
             buildSingleMblbMcnt("ex:iron_chest", 0, ck, 0, 0, 0, 0, 0), 0);
@@ -2421,6 +2421,67 @@ public final class McntExtensionsTest {
             && wA.get("models/block/wall_torch.json").contains("aq:block/torch")
             && !wA.containsKey("items/wall_torch.json"),
             "wall torch fallback assets reuse standing texture and omit item def");
+
+        // #1967: BLOCK_BASE_RAIL (32) validation, tags, and synthesized client assets.
+        check(McntDefs.BLOCK_BASE_RAIL == 32 && McntDefs.BLOCK_BASE_MAX == 32, "i1967: BLOCK_BASE_RAIL == 32");
+        check(!McntDefs.blockBaseUsesOf(McntDefs.BLOCK_BASE_RAIL) && !McntDefs.blockBaseRefsBlock(McntDefs.BLOCK_BASE_RAIL),
+            "i1967: rail has no of");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("cr:bad", 0, McntDefs.BLOCK_BASE_RAIL, 0, 4, 0, 0, 0), 0), "i1967: param 4 rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("cr:bad", 0, McntDefs.BLOCK_BASE_RAIL, 0, 0, 1, 0, 0), 0), "i1967: pad 1 rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("cr:bad", McntDefs.STATE_WATERLOGGED, McntDefs.BLOCK_BASE_RAIL, 0, 0, 0, 0, 0), 0),
+            "i1967: nonzero state_bits rejected");
+        McntDefs.BlockDef[] rPlain = McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("cr:rail", 0, McntDefs.BLOCK_BASE_RAIL, 0, McntDefs.RAIL_KIND_PLAIN, 0, 0, 0), 0);
+        McntDefs.BlockDef[] rPow = McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("cr:prail", 0, McntDefs.BLOCK_BASE_RAIL, 0, McntDefs.RAIL_KIND_POWERED, 0, 0, 0), 0);
+        McntDefs.BlockDef[] rAct = McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("cr:arail", 0, McntDefs.BLOCK_BASE_RAIL, 0, McntDefs.RAIL_KIND_ACTIVATOR, 0, 0, 0), 0);
+        McntDefs.BlockDef[] rDet = McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("cr:drail", 0, McntDefs.BLOCK_BASE_RAIL, 0, McntDefs.RAIL_KIND_DETECTOR, 0, 0, 0), 0);
+        check(BlockBaseAssets.isSynthesizedTagPath("tags/block/rails.json")
+            && BlockBaseAssets.isSynthesizedTagPath("tags/item/rails.json"), "i1967: rails in SYNTH_TAG_PATHS");
+        Map<String, String> rTags = BlockBaseAssets.synthesizeDefaultTags(
+            List.of(rPlain[0], rPow[0], rAct[0], rDet[0]), Set.of("cr:rail", "cr:prail", "cr:arail", "cr:drail"));
+        check(rTags.get("tags/block/rails.json").contains("\"cr:rail\"")
+            && rTags.get("tags/block/rails.json").contains("\"cr:drail\"")
+            && rTags.get("tags/item/rails.json").contains("\"cr:prail\"")
+            && rTags.get("tags/item/rails.json").contains("\"cr:arail\""), "i1967: rails block+item tags");
+        Map<String, String> rpA = BlockBaseAssets.synthesizeClientAssets(
+            rPlain[0], Set.of("textures/block/rail.png", "textures/block/rail_corner.png"));
+        check(rpA.get("blockstates/rail.json").contains("\"shape=north_east\":{\"model\":\"cr:block/rail_corner\",\"y\":270}")
+            && rpA.get("models/block/rail.json").contains("minecraft:block/rail_flat")
+            && rpA.get("models/block/rail_corner.json").contains("minecraft:block/rail_curved")
+            && rpA.get("models/block/rail_corner.json").contains("cr:block/rail_corner")
+            && rpA.get("models/block/rail_raised_ne.json").contains("minecraft:block/template_rail_raised_ne")
+            && rpA.get("models/block/rail_raised_sw.json").contains("minecraft:block/template_rail_raised_sw")
+            && rpA.get("models/item/rail.json").contains("cr:block/rail")
+            && rpA.get("items/rail.json").contains("cr:item/rail"), "i1967: plain rail assets");
+        Map<String, String> rwA = BlockBaseAssets.synthesizeClientAssets(
+            rPow[0], Set.of("textures/block/prail.png", "textures/block/prail_on.png"));
+        String rwBs = rwA.get("blockstates/prail.json");
+        check(rwBs.contains("\"powered=true,shape=ascending_east\":{\"model\":\"cr:block/prail_on_raised_ne\",\"y\":90}")
+            && rwBs.endsWith("\"powered=true,shape=north_south\":{\"model\":\"cr:block/prail_on\"}}}")
+            && !rwA.containsKey("models/block/prail_corner.json")
+            && rwA.get("models/block/prail_on.json").contains("cr:block/prail_on")
+            && rwA.get("models/block/prail_on_raised_sw.json").contains("cr:block/prail_on"), "i1967: powered rail assets");
+        // Verify balanced braces on both synthesized blockstates.
+        for (String bs : List.of(rpA.get("blockstates/rail.json"), rwBs)) {
+            int depth = 0;
+            for (int i = 0; i < bs.length(); i++) {
+                char c = bs.charAt(i);
+                if (c == '{') depth++;
+                else if (c == '}') depth--;
+                check(depth >= 0, "i1967: non-negative brace depth");
+            }
+            check(depth == 0, "i1967: balanced blockstate braces");
+        }
+        Map<String, String> rwExp = BlockBaseAssets.synthesizeClientAssets(
+            rPow[0], Set.of("models/item/prail.json"));
+        check(!rwExp.containsKey("models/item/prail.json") && !rwExp.containsKey("items/prail.json"),
+            "i1967: explicit item model respected");
     }
 
     private static byte[] buildMvblMcnt(

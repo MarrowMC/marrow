@@ -252,6 +252,8 @@ public final class Mc264Hooks {
     public static final String CLS_BLOCK_GETTER = "net/minecraft/world/level/BlockGetter";
     public static final String CLS_BLOCK_LIGHT_ENGINE = "net/minecraft/world/level/lighting/BlockLightEngine";
     public static final String CLS_ABSTRACT_BOAT = "net/minecraft/world/entity/vehicle/boat/AbstractBoat";
+    public static final String BLOCK_BASES = "com/marrow/mc264/MarrowBlockBases";
+    public static final String CLS_ABSTRACT_MINECART = "net/minecraft/world/entity/vehicle/minecart/AbstractMinecart";
     public static final String CLS_OLD_MINECART_BEHAVIOR = "net/minecraft/world/entity/vehicle/minecart/OldMinecartBehavior";
     public static final String CLS_NEW_MINECART_BEHAVIOR = "net/minecraft/world/entity/vehicle/minecart/NewMinecartBehavior";
     public static final String CLS_MINECART_FURNACE = "net/minecraft/world/entity/vehicle/minecart/MinecartFurnace";
@@ -3643,6 +3645,13 @@ public final class Mc264Hooks {
                 Arg.THIS, Arg.aload(1))
         )),
         // Position-aware block friction for MarrowBlock IMITATE_FRICTION on boats and leashed entities.
+        Map.entry(CLS_ABSTRACT_MINECART, List.of(
+            Hook.redirectInvoke(
+                "getRedstoneDirection", "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/Vec3;",
+                InvokeMatch.all("net/minecraft/world/level/block/state/BlockState", "is", "(Ljava/lang/Object;)Z"),
+                BLOCK_BASES, "isRailBlock",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Ljava/lang/Object;)Z")
+        )),
         Map.entry(CLS_OLD_MINECART_BEHAVIOR, List.of(
             Hook.tailFilterReturn(
                 "getMaxSpeed", "(Lnet/minecraft/server/level/ServerLevel;)D",
@@ -3654,14 +3663,41 @@ public final class Mc264Hooks {
                 InvokeMatch.first("java/lang/Math", "min", "(DD)D"),
                 SERVER_POLICY, "clampOldMinecartHorizontalSpeed",
                 "(DDLnet/minecraft/world/entity/vehicle/minecart/MinecartBehavior;)D",
-                Arg.THIS)
+                Arg.THIS),
+            Hook.redirectInvoke(
+                "tick", "()V",
+                InvokeMatch.all("net/minecraft/world/level/block/state/BlockState", "is", "(Ljava/lang/Object;)Z"),
+                BLOCK_BASES, "isRailBlock",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Ljava/lang/Object;)Z"),
+            Hook.redirectInvoke(
+                "moveAlongTrack", "(Lnet/minecraft/server/level/ServerLevel;)V",
+                InvokeMatch.all("net/minecraft/world/level/block/state/BlockState", "is", "(Ljava/lang/Object;)Z"),
+                BLOCK_BASES, "isRailBlock",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Ljava/lang/Object;)Z")
         )),
         Map.entry(CLS_NEW_MINECART_BEHAVIOR, List.of(
             Hook.tailFilterReturn(
                 "getMaxSpeed", "(Lnet/minecraft/server/level/ServerLevel;)D",
                 SERVER_POLICY, "filterMinecartMaxSpeed",
                 "(DLnet/minecraft/world/entity/vehicle/minecart/MinecartBehavior;)D",
-                Arg.THIS)
+                Arg.THIS),
+            Hook.redirectInvoke(
+                "moveAlongTrack", "(Lnet/minecraft/server/level/ServerLevel;)V",
+                InvokeMatch.all("net/minecraft/world/level/block/state/BlockState", "is", "(Ljava/lang/Object;)Z"),
+                BLOCK_BASES, "isRailBlock",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Ljava/lang/Object;)Z"),
+            Hook.redirectInvoke(
+                "calculateHaltTrackSpeed",
+                "(Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/phys/Vec3;",
+                InvokeMatch.all("net/minecraft/world/level/block/state/BlockState", "is", "(Ljava/lang/Object;)Z"),
+                BLOCK_BASES, "isRailBlock",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Ljava/lang/Object;)Z"),
+            Hook.redirectInvoke(
+                "calculateBoostTrackSpeed",
+                "(Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/phys/Vec3;",
+                InvokeMatch.all("net/minecraft/world/level/block/state/BlockState", "is", "(Ljava/lang/Object;)Z"),
+                BLOCK_BASES, "isRailBlock",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Ljava/lang/Object;)Z")
         )),
         Map.entry(CLS_MINECART_FURNACE, List.of(
             Hook.tailFilterReturn(

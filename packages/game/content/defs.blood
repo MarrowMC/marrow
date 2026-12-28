@@ -225,8 +225,18 @@ pub const BLOCK_BASE_TORCH: u8 = 29u8
 pub const BLOCK_BASE_WALL_TORCH: u8 = 30u8
 /// `MBLB` block-base kind: vanilla `BarrelBlock` (6-way `facing` and `open`; `param` bits `1..=5` encode `0` for default 27 slots or `1..=28` rows of 9 slots, up to 252).
 pub const BLOCK_BASE_BARREL: u8 = 31u8
+/// `MBLB` block-base kind: vanilla rail (`RailBlock`, `PoweredRailBlock`, or `DetectorRailBlock`; `param` holds `RAIL_KIND_*`).
+pub const BLOCK_BASE_RAIL: u8 = 32u8
 /// Highest valid `MBLB` block-base kind ID.
-pub const BLOCK_BASE_MAX: u8 = 31u8
+pub const BLOCK_BASE_MAX: u8 = 32u8
+/// `MBLB` `param` value on `BLOCK_BASE_RAIL`: plain curving `RailBlock`.
+pub const RAIL_KIND_PLAIN: u8 = 0u8
+/// `MBLB` `param` value on `BLOCK_BASE_RAIL`: accelerating/braking `PoweredRailBlock`.
+pub const RAIL_KIND_POWERED: u8 = 1u8
+/// `MBLB` `param` value on `BLOCK_BASE_RAIL`: cart-triggering activator `PoweredRailBlock`.
+pub const RAIL_KIND_ACTIVATOR: u8 = 2u8
+/// `MBLB` `param` value on `BLOCK_BASE_RAIL`: redstone-emitting `DetectorRailBlock`.
+pub const RAIL_KIND_DETECTOR: u8 = 3u8
 /// Sentinel `default_text_color` keeping vanilla's default black sign text.
 pub const SIGN_COLOR_DEFAULT: u8 = 0xFFu8
 /// `MBLB` `param` byte (offset `+6`) bit indicating an explicit `DyeColor` ID (`0..=15`) in the low nibble.
@@ -940,6 +950,13 @@ pub enum BlockBase {
         /// Slot count (multiple of `9` in `9..=252`).
         slots: u16
     }
+    /// Vanilla rail (`RailBlock`, `PoweredRailBlock`, or `DetectorRailBlock`) with `shape`,
+    /// `waterlogged`, and (for non-`.Plain` kinds) `powered`. Automatically joins
+    /// `#minecraft:rails` (block and item tags, and therefore `#minecraft:mineable/pickaxe`).
+    Rail {
+        /// Rail behavior variant (`.Plain`, `.Powered`, `.Activator`, or `.Detector`).
+        kind: RailKind
+    }
 }
 
 /// Constructs a `BlockBase.Stairs` referencing `of` (`"ns:path"`).
@@ -1019,6 +1036,57 @@ pub fn BlockBase.barrel() -> BlockBase {
 pub fn BlockBase.barrel_with_slots(slots: u16) -> BlockBase {
     .Barrel { slots: slots }
 }
+
+/// Rail behavior variant for `BlockBase.Rail`.
+@derive(Copy, Eq)
+pub enum RailKind {
+    /// Vanilla `RailBlock` with straight, ascending, and curved shapes.
+    Plain
+    /// Vanilla `PoweredRailBlock` that accelerates when powered and brakes when unpowered.
+    Powered
+    /// Vanilla `PoweredRailBlock` that triggers minecarts like `minecraft:activator_rail`.
+    Activator
+    /// Vanilla `DetectorRailBlock` that emits redstone and comparator output when a cart passes.
+    Detector
+}
+
+/// Encodes `k` to its `MBLB` `param` byte (`RAIL_KIND_*`).
+@budget(max_heap_allocs: 0)
+pub fn RailKind.to_u8(k: RailKind) -> u8 {
+    match k {
+        .Plain => RAIL_KIND_PLAIN,
+        .Powered => RAIL_KIND_POWERED,
+        .Activator => RAIL_KIND_ACTIVATOR,
+        .Detector => RAIL_KIND_DETECTOR,
+    }
+}
+
+/// Decodes an `MBLB` `param` byte (`0..=3`) into a `RailKind`, or `.None` when out of range.
+@budget(max_heap_allocs: 0)
+pub fn RailKind.from_u8(v: u8) -> Option<RailKind> {
+    match v {
+        0u8 => .Some(.Plain),
+        1u8 => .Some(.Powered),
+        2u8 => .Some(.Activator),
+        3u8 => .Some(.Detector),
+        _ => .None,
+    }
+}
+
+/// Constructs a plain curving `BlockBase.Rail` (`RailBlock`).
+pub fn BlockBase.rail() -> BlockBase { .Rail { kind: .Plain } }
+
+/// Constructs a `BlockBase.Rail` with the given `RailKind`.
+pub fn BlockBase.rail_with(kind: RailKind) -> BlockBase { .Rail { kind: kind } }
+
+/// Constructs a powered accelerating/braking `BlockBase.Rail` (`PoweredRailBlock`).
+pub fn BlockBase.powered_rail() -> BlockBase { .Rail { kind: .Powered } }
+
+/// Constructs an activator `BlockBase.Rail` (`PoweredRailBlock` triggering minecarts).
+pub fn BlockBase.activator_rail() -> BlockBase { .Rail { kind: .Activator } }
+
+/// Constructs a detector `BlockBase.Rail` (`DetectorRailBlock`).
+pub fn BlockBase.detector_rail() -> BlockBase { .Rail { kind: .Detector } }
 
 /// Constructs a 3-row (27-slot) `BlockBase.ShulkerBox` (6-way `facing` with an animated lid).
 pub fn BlockBase.shulker_box() -> BlockBase { .ShulkerBox }
@@ -1127,6 +1195,7 @@ pub fn BlockBase.kind(base: BlockBase) -> u8 {
         .SizedChest { .. } => BLOCK_BASE_CHEST,
         .SizedShulkerBox { .. } => BLOCK_BASE_SHULKER_BOX,
         .Barrel { .. } => BLOCK_BASE_BARREL,
+        .Rail { .. } => BLOCK_BASE_RAIL,
     }
 }
 
@@ -1187,6 +1256,7 @@ pub fn BlockBase.param(base: BlockBase) -> u8 {
             }
         },
         .Barrel { slots } => encode_container_rows_param(slots),
+        .Rail { kind } => kind.to_u8(),
         .Crop { max_age, .. } => max_age,
         .GrowingPlant { up, in_water, .. } => {
             (if up { BLOCK_BASE_GROWING_PLANT_UP } else { 0u8 })
@@ -1340,6 +1410,9 @@ pub fn block_base_param_valid(kind: u8, param: u8, rsv_hi: u8) -> bool {
     }
     if block_base_is_torch(kind) {
         return param == 0u8 || param == BLOCK_BASE_TORCH_WATERLOGGABLE
+    }
+    if kind == BLOCK_BASE_RAIL {
+        return param <= RAIL_KIND_DETECTOR
     }
     param == 0u8
 }
@@ -1561,6 +1634,13 @@ pub fn BlockBaseEntry.growing_plant_in_water(entry: BlockBaseEntry) -> bool {
 /// Returns `true` when `entry` is a `BLOCK_BASE_TORCH` or `BLOCK_BASE_WALL_TORCH` with `BLOCK_BASE_TORCH_WATERLOGGABLE` set.
 pub fn BlockBaseEntry.is_waterloggable_torch(entry: BlockBaseEntry) -> bool {
     block_base_is_torch(entry.kind) && (entry.param & BLOCK_BASE_TORCH_WATERLOGGABLE) != 0u8
+}
+
+/// Returns the `RailKind` when `entry` is a valid `BLOCK_BASE_RAIL`, or `.None` otherwise.
+@budget(max_heap_allocs: 0)
+pub fn BlockBaseEntry.rail_kind(entry: BlockBaseEntry) -> Option<RailKind> {
+    if entry.kind != BLOCK_BASE_RAIL { return .None }
+    RailKind.from_u8(entry.param)
 }
 
 priv fn is_mc_ns_byte(c: u8) -> bool {

@@ -10204,7 +10204,7 @@ public final class Mc264HooksTest {
     }
 
     private static void checkServerTargetDeclarations(Set<String> serverTargets) {
-        check(serverTargets.size() == 205, "expected 205 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 206, "expected 206 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER, true), "i1927: server targets ContainerOpenersCounter");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER, false, false, false), "i1927: client targets ContainerOpenersCounter");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PLAYER_ADVANCEMENTS, true), "server targets PlayerAdvancements");
@@ -10811,13 +10811,13 @@ public final class Mc264HooksTest {
 
     private static void verifyHookRegistryAndSynthetic(Set<String> serverTargets, Set<String> clientTargets) throws Exception {
         checkServerTargetDeclarations(serverTargets);
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 335,
-            "expected 335 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 336,
+            "expected 336 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 336,
-            "expected 336 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 337,
+            "expected 337 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 337, "expected 337 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 338, "expected 338 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, false, false, false), "base client targets SoundManager");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, true), "dedicated server skips SoundManager");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, false, false, false), "base client targets DeathScreen");
@@ -11004,6 +11004,13 @@ public final class Mc264HooksTest {
             "i1898: OldMinecartBehavior.moveAlongTrack redirects Math.min to clampOldMinecartHorizontalSpeed");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_NEW_MINECART_BEHAVIOR, true).stream().anyMatch(h -> "filterMinecartMaxSpeed".equals(h.targetName())),
             "i1789: NewMinecartBehavior.getMaxSpeed hooks filterMinecartMaxSpeed");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ABSTRACT_MINECART, true), "i1967: server targets AbstractMinecart");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ABSTRACT_MINECART, true).stream().anyMatch(h -> "isRailBlock".equals(h.targetName())),
+            "i1967: AbstractMinecart.getRedstoneDirection redirects BlockState.is to isRailBlock");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_OLD_MINECART_BEHAVIOR, true).stream().filter(h -> "isRailBlock".equals(h.targetName())).count() == 2,
+            "i1967: OldMinecartBehavior redirects tick and moveAlongTrack BlockState.is");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_NEW_MINECART_BEHAVIOR, true).stream().filter(h -> "isRailBlock".equals(h.targetName())).count() == 3,
+            "i1967: NewMinecartBehavior redirects moveAlongTrack/halt/boost BlockState.is");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MINECART_FURNACE, true).stream().anyMatch(h -> "filterMinecartEntityMaxSpeed".equals(h.targetName())),
             "i1789: MinecartFurnace.getMaxSpeed hooks filterMinecartEntityMaxSpeed");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ENCHANTMENT_MENU, true).stream().anyMatch(h -> "selectTableEnchantments".equals(h.targetName())),

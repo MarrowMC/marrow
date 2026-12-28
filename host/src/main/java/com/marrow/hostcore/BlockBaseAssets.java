@@ -69,7 +69,9 @@ public final class BlockBaseAssets {
         "tags/block/washed_away_by_fluids.json",
         "tags/block/leaves.json",
         "tags/item/leaves.json",
-        "tags/block/wall_post_override.json"
+        "tags/block/wall_post_override.json",
+        "tags/block/rails.json",
+        "tags/item/rails.json"
     );
 
     private static final String[] CARDINALS = { "north", "east", "south", "west" };
@@ -205,6 +207,7 @@ public final class BlockBaseAssets {
                     addTag(buckets, "tags/block/washed_away_by_fluids.json", id);
                 }
                 case McntDefs.BLOCK_BASE_LEAVES -> addBlockAndItem(buckets, "leaves", id, hasItem);
+                case McntDefs.BLOCK_BASE_RAIL -> addBlockAndItem(buckets, "rails", id, hasItem);
                 case McntDefs.BLOCK_BASE_TORCH -> {
                     addTag(buckets, "tags/block/wall_post_override.json", id);
                     if (!bd.base().isWaterloggableTorch()) {
@@ -614,6 +617,59 @@ public final class BlockBaseAssets {
                         + "\",\"side\":\"" + side + "\",\"top\":\"" + topOpen + "\"}}");
                 if (!hasExplicitItemModel) {
                     out.put("items/" + p + ".json", itemDef(m, itemTints));
+                }
+            }
+            case McntDefs.BLOCK_BASE_RAIL -> {
+                String mne = m + "_raised_ne";
+                String msw = m + "_raised_sw";
+                out.put("models/block/" + p + ".json", modelOne("minecraft:block/rail_flat", "rail", tex));
+                out.put("models/block/" + p + "_raised_ne.json", modelOne("minecraft:block/template_rail_raised_ne", "rail", tex));
+                out.put("models/block/" + p + "_raised_sw.json", modelOne("minecraft:block/template_rail_raised_sw", "rail", tex));
+                if (bd.base().param() == McntDefs.RAIL_KIND_PLAIN) {
+                    String cornerTex = rels.contains("textures/block/" + p + "_corner.png")
+                        ? (ns + ":block/" + p + "_corner") : tex;
+                    String mc = m + "_corner";
+                    out.put("models/block/" + p + "_corner.json", modelOne("minecraft:block/rail_curved", "rail", cornerTex));
+                    out.put("blockstates/" + p + ".json",
+                        "{\"variants\":{"
+                            + "\"shape=ascending_east\":{\"model\":\"" + mne + "\",\"y\":90},"
+                            + "\"shape=ascending_north\":{\"model\":\"" + mne + "\"},"
+                            + "\"shape=ascending_south\":{\"model\":\"" + msw + "\"},"
+                            + "\"shape=ascending_west\":{\"model\":\"" + msw + "\",\"y\":90},"
+                            + "\"shape=east_west\":{\"model\":\"" + m + "\",\"y\":90},"
+                            + "\"shape=north_east\":{\"model\":\"" + mc + "\",\"y\":270},"
+                            + "\"shape=north_south\":{\"model\":\"" + m + "\"},"
+                            + "\"shape=north_west\":{\"model\":\"" + mc + "\",\"y\":180},"
+                            + "\"shape=south_east\":{\"model\":\"" + mc + "\"},"
+                            + "\"shape=south_west\":{\"model\":\"" + mc + "\",\"y\":90}}}");
+                } else {
+                    String onTex = rels.contains("textures/block/" + p + "_on.png")
+                        ? (ns + ":block/" + p + "_on") : tex;
+                    String mo = m + "_on";
+                    String mone = mo + "_raised_ne";
+                    String mosw = mo + "_raised_sw";
+                    out.put("models/block/" + p + "_on.json", modelOne("minecraft:block/rail_flat", "rail", onTex));
+                    out.put("models/block/" + p + "_on_raised_ne.json", modelOne("minecraft:block/template_rail_raised_ne", "rail", onTex));
+                    out.put("models/block/" + p + "_on_raised_sw.json", modelOne("minecraft:block/template_rail_raised_sw", "rail", onTex));
+                    out.put("blockstates/" + p + ".json",
+                        "{\"variants\":{"
+                            + "\"powered=false,shape=ascending_east\":{\"model\":\"" + mne + "\",\"y\":90},"
+                            + "\"powered=false,shape=ascending_north\":{\"model\":\"" + mne + "\"},"
+                            + "\"powered=false,shape=ascending_south\":{\"model\":\"" + msw + "\"},"
+                            + "\"powered=false,shape=ascending_west\":{\"model\":\"" + msw + "\",\"y\":90},"
+                            + "\"powered=false,shape=east_west\":{\"model\":\"" + m + "\",\"y\":90},"
+                            + "\"powered=false,shape=north_south\":{\"model\":\"" + m + "\"},"
+                            + "\"powered=true,shape=ascending_east\":{\"model\":\"" + mone + "\",\"y\":90},"
+                            + "\"powered=true,shape=ascending_north\":{\"model\":\"" + mone + "\"},"
+                            + "\"powered=true,shape=ascending_south\":{\"model\":\"" + mosw + "\"},"
+                            + "\"powered=true,shape=ascending_west\":{\"model\":\"" + mosw + "\",\"y\":90},"
+                            + "\"powered=true,shape=east_west\":{\"model\":\"" + mo + "\",\"y\":90},"
+                            + "\"powered=true,shape=north_south\":{\"model\":\"" + mo + "\"}}}");
+                }
+                if (!hasExplicitItemModel) {
+                    String itemTex = rels.contains("textures/item/" + p + ".png") ? (ns + ":item/" + p) : tex;
+                    out.put("models/item/" + p + ".json", modelOne("minecraft:item/generated", "layer0", itemTex));
+                    out.put("items/" + p + ".json", itemDef(ns + ":item/" + p, itemTints));
                 }
             }
             default -> {

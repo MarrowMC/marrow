@@ -290,7 +290,8 @@ public final class Mc264PillarHPr3Test {
         for (int pk : new int[] {
             McntDefs.BLOCK_BASE_CROP, McntDefs.BLOCK_BASE_BERRY_BUSH, McntDefs.BLOCK_BASE_VINE,
             McntDefs.BLOCK_BASE_GROWING_PLANT, McntDefs.BLOCK_BASE_GROWING_PLANT_BODY,
-            McntDefs.BLOCK_BASE_DOUBLE_PLANT, McntDefs.BLOCK_BASE_TORCH, McntDefs.BLOCK_BASE_WALL_TORCH
+            McntDefs.BLOCK_BASE_DOUBLE_PLANT, McntDefs.BLOCK_BASE_TORCH, McntDefs.BLOCK_BASE_WALL_TORCH,
+            McntDefs.BLOCK_BASE_RAIL
         }) {
             check(!MarrowBlockBases.hasCollisionShape(pk, true)
                 && !MarrowBlockBases.hasCollisionShape(pk, false), "plant base " + pk + " forces noCollision");
@@ -2289,7 +2290,7 @@ public final class Mc264PillarHPr3Test {
             check(isTarget, name + " implements LightConfigTarget");
             checkLightOverrideDelegates(cm, superName, name, "resolveBaseLightDampening", "resolveBasePropagatesSkylight");
         }
-        int expectedLightSubclasses = McntDefs.BLOCK_BASE_MAX + 4;
+        int expectedLightSubclasses = McntDefs.BLOCK_BASE_MAX + 6;
         check(subclasses.size() == expectedLightSubclasses,
             "i1232: checked all " + expectedLightSubclasses + " MarrowBlockBases subclasses (got " + subclasses.size() + ")");
 
@@ -2496,6 +2497,12 @@ public final class Mc264PillarHPr3Test {
                 lightBaseDef(463, "lb_test:full_wwtorch", McntDefs.RENDER_TRANSLUCENT, 0, McntDefs.BLK_TICKLESS,
                     new McntDefs.BlockBase(McntDefs.BLOCK_BASE_WALL_TORCH, 0, "lb_test:full_wtorch", McntDefs.BLOCK_BASE_TORCH_WATERLOGGABLE),
                     McntDefs.MBLX_PROPAGATES_SKYLIGHT, McntDefs.MBLX_HI_BLOCKS_LIGHT),
+                lightBaseDef(464, "lb_test:full_prail", McntDefs.RENDER_CUTOUT, 0, McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_RAIL, 0, "", McntDefs.RAIL_KIND_POWERED),
+                    McntDefs.MBLX_PROPAGATES_SKYLIGHT, McntDefs.MBLX_HI_BLOCKS_LIGHT),
+                lightBaseDef(465, "lb_test:full_drail", McntDefs.RENDER_CUTOUT, 0, McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_RAIL, 0, "", McntDefs.RAIL_KIND_DETECTOR),
+                    McntDefs.MBLX_PROPAGATES_SKYLIGHT, McntDefs.MBLX_HI_BLOCKS_LIGHT),
             };
             for (McntDefs.BlockDef wd : waterFull) {
                 Block wb = adapter.registerBlockDef(wd, Identifier.parse(wd.id()), null, local);
@@ -2528,7 +2535,7 @@ public final class Mc264PillarHPr3Test {
                     expectedClasses.add(dc);
                 }
             }
-            check(expectedClasses.size() == McntDefs.BLOCK_BASE_MAX + 4 && seenClasses.equals(expectedClasses),
+            check(expectedClasses.size() == McntDefs.BLOCK_BASE_MAX + 6 && seenClasses.equals(expectedClasses),
                 "i1232: exercised every MarrowBlockBases Block subclass (" + seenClasses.size() + ")");
 
             // 3. Unflagged translucent door, trapdoor, pane, slab, and stairs keep vanilla skylight (stained glass).
@@ -3201,7 +3208,7 @@ public final class Mc264PillarHPr3Test {
             check(isTarget, name + " implements EntityInsideTarget");
             checkEntityInsideDelegates(cm, superName, name);
         }
-        int expectedSubclasses = McntDefs.BLOCK_BASE_MAX + 4;
+        int expectedSubclasses = McntDefs.BLOCK_BASE_MAX + 6;
         check(subclasses.size() == expectedSubclasses,
             "checked all " + expectedSubclasses + " MarrowBlockBases subclasses (got " + subclasses.size() + ")");
 
@@ -3657,16 +3664,42 @@ public final class Mc264PillarHPr3Test {
                     makeDef(295, "ei_test:water_wall_torch_on", Xxh64.hash("ei_test:water_wall_torch_on"),
                         new McntDefs.BlockBase(McntDefs.BLOCK_BASE_WALL_TORCH, 0, "ei_test:water_torch_on", McntDefs.BLOCK_BASE_TORCH_WATERLOGGABLE),
                         true, 0),
+                    makeDef(296, "ei_test:powered_rail_on", Xxh64.hash("ei_test:powered_rail_on"),
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_RAIL, 0, "", McntDefs.RAIL_KIND_POWERED),
+                        true, 0),
+                    makeDef(297, "ei_test:activator_rail_on", Xxh64.hash("ei_test:activator_rail_on"),
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_RAIL, 0, "", McntDefs.RAIL_KIND_ACTIVATOR),
+                        true, 0),
+                    makeDef(298, "ei_test:detector_rail_on", Xxh64.hash("ei_test:detector_rail_on"),
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_RAIL, 0, "", McntDefs.RAIL_KIND_DETECTOR),
+                        true, 0),
                 };
                 for (McntDefs.BlockDef wd : waterDefs) {
                     Block wb = adapter.registerBlockDef(wd, Identifier.parse(wd.id()), null, local);
                     local.put(wd.id(), wb);
                     seenClasses.add(wb.getClass());
                     events.clear();
-                    wb.defaultBlockState().entityInside(sl, pos, entity, noop, true);
+                    BlockState st = wb instanceof net.minecraft.world.level.block.DetectorRailBlock
+                        ? wb.defaultBlockState().setValue(net.minecraft.world.level.block.DetectorRailBlock.POWERED, true)
+                        : wb.defaultBlockState();
+                    st.entityInside(sl, pos, entity, noop, true);
                     check(events.size() == 1, "i1067: " + wb.getClass().getSimpleName() + " emits 1 BEV_ENTITY_INSIDE");
-                    assertCaptured(events.get(0), wd, wb.defaultBlockState(), pos, 0, wantFlags, wantEntityId, wd.id());
+                    assertCaptured(events.get(0), wd, st, pos, 0, wantFlags, wantEntityId, wd.id());
                 }
+                // #1967: isRailBlock matches custom Powered/Activator rails strictly against their vanilla counterpart.
+                Block rPlainB = local.get("ei_test:on_" + McntDefs.BLOCK_BASE_RAIL);
+                Block rPowB = local.get("ei_test:powered_rail_on");
+                Block rActB = local.get("ei_test:activator_rail_on");
+                Block rDetB = local.get("ei_test:detector_rail_on");
+                check(!MarrowBlockBases.isRailBlock(null, Blocks.POWERED_RAIL), "i1967: null state false");
+                check(MarrowBlockBases.isRailBlock(Blocks.POWERED_RAIL.defaultBlockState(), Blocks.POWERED_RAIL), "i1967: vanilla powered");
+                check(MarrowBlockBases.isRailBlock(rPowB.defaultBlockState(), Blocks.POWERED_RAIL), "i1967: custom powered matches POWERED_RAIL");
+                check(!MarrowBlockBases.isRailBlock(rPowB.defaultBlockState(), Blocks.ACTIVATOR_RAIL), "i1967: custom powered != ACTIVATOR_RAIL");
+                check(MarrowBlockBases.isRailBlock(rActB.defaultBlockState(), Blocks.ACTIVATOR_RAIL), "i1967: custom activator matches ACTIVATOR_RAIL");
+                check(!MarrowBlockBases.isRailBlock(rActB.defaultBlockState(), Blocks.POWERED_RAIL), "i1967: custom activator != POWERED_RAIL");
+                check(!MarrowBlockBases.isRailBlock(rPlainB.defaultBlockState(), Blocks.POWERED_RAIL), "i1967: plain != POWERED_RAIL");
+                check(!MarrowBlockBases.isRailBlock(rDetB.defaultBlockState(), Blocks.POWERED_RAIL), "i1967: detector != POWERED_RAIL");
+                check(!MarrowBlockBases.isRailBlock(rDetB.defaultBlockState(), Blocks.ACTIVATOR_RAIL), "i1967: detector != ACTIVATOR_RAIL");
 
                 // Confirm every concrete Block subclass declared in MarrowBlockBases was exercised.
                 Set<Class<?>> expectedClasses = new HashSet<>();
@@ -3675,7 +3708,7 @@ public final class Mc264PillarHPr3Test {
                         expectedClasses.add(dc);
                     }
                 }
-                check(expectedClasses.size() == McntDefs.BLOCK_BASE_MAX + 4 && seenClasses.equals(expectedClasses),
+                check(expectedClasses.size() == McntDefs.BLOCK_BASE_MAX + 6 && seenClasses.equals(expectedClasses),
                     "i1067: exercised every MarrowBlockBases Block subclass (" + seenClasses.size() + ")");
 
                 // #1230: verify BerryBush picking (custom fruit, count, sound, GameEvent, reset to age 1,

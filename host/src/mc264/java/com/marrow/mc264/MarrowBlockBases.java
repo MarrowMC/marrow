@@ -108,6 +108,27 @@ import net.minecraft.world.phys.shapes.VoxelShape;
  * waterlogging, collision, and redstone behaviour while forwarding Marrow's block event hooks.
  */
 public final class MarrowBlockBases {
+    /** Single-load idle fast path for minecart {@code BlockState.is(Blocks.POWERED_RAIL/ACTIVATOR_RAIL)} redirects. */
+    private static volatile boolean hasCustomPoweredOrActivatorRail;
+
+    /**
+     * Redirect target for {@code BlockState.is(Object)} in {@code AbstractMinecart},
+     * {@code OldMinecartBehavior}, and {@code NewMinecartBehavior} so custom
+     * {@code BlockBase.Rail} {@code .Powered} and {@code .Activator} rails accelerate/brake and
+     * trigger carts like vanilla {@code Blocks.POWERED_RAIL} and {@code Blocks.ACTIVATOR_RAIL}.
+     */
+    public static boolean isRailBlock(BlockState state, Object target) {
+        if (state == null) return false;
+        if (target instanceof Block b && state.is(b)) return true;
+        if (!hasCustomPoweredOrActivatorRail) return false;
+        if (target == Blocks.POWERED_RAIL) {
+            return state.getBlock() instanceof MarrowPoweredRailBlock pr && !pr.activator;
+        }
+        if (target == Blocks.ACTIVATOR_RAIL) {
+            return state.getBlock() instanceof MarrowPoweredRailBlock pr && pr.activator;
+        }
+        return false;
+    }
     /** Common identity interface implemented by {@link MarrowBlock} and all vanilla-base subclasses. */
     public interface MarrowBlockRef {
         /** Zero-based Marrow content definition ID. */
@@ -236,6 +257,8 @@ public final class MarrowBlockBases {
             case McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, McntDefs.BLOCK_BASE_DOUBLE_PLANT,
                  McntDefs.BLOCK_BASE_TORCH, McntDefs.BLOCK_BASE_WALL_TORCH ->
                 props.noCollision().noOcclusion().pushReaction(PushReaction.POPPED);
+            case McntDefs.BLOCK_BASE_RAIL ->
+                props.noCollision().noOcclusion();
             case McntDefs.BLOCK_BASE_LEAVES ->
                 props.randomTicks().noOcclusion()
                     .isValidSpawn((st, lvl, pos, type) -> type == EntityTypes.OCELOT || type == EntityTypes.PARROT)
@@ -260,7 +283,8 @@ public final class MarrowBlockBases {
                  McntDefs.BLOCK_BASE_CROP, McntDefs.BLOCK_BASE_BERRY_BUSH,
                  McntDefs.BLOCK_BASE_VINE, McntDefs.BLOCK_BASE_GROWING_PLANT,
                  McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, McntDefs.BLOCK_BASE_DOUBLE_PLANT,
-                 McntDefs.BLOCK_BASE_TORCH, McntDefs.BLOCK_BASE_WALL_TORCH -> false;
+                 McntDefs.BLOCK_BASE_TORCH, McntDefs.BLOCK_BASE_WALL_TORCH,
+                 McntDefs.BLOCK_BASE_RAIL -> false;
             case McntDefs.BLOCK_BASE_WALL, McntDefs.BLOCK_BASE_FENCE,
                  McntDefs.BLOCK_BASE_FENCE_GATE, McntDefs.BLOCK_BASE_PANE,
                  McntDefs.BLOCK_BASE_WALL_HANGING_SIGN, McntDefs.BLOCK_BASE_SKULL -> true;
@@ -810,6 +834,14 @@ public final class MarrowBlockBases {
                 }
                 yield wt;
             }
+            case McntDefs.BLOCK_BASE_RAIL -> switch (bd.base().param()) {
+                case McntDefs.RAIL_KIND_PLAIN -> new MarrowRailBlock(defId, props, runtime);
+                case McntDefs.RAIL_KIND_POWERED -> new MarrowPoweredRailBlock(defId, false, props, runtime);
+                case McntDefs.RAIL_KIND_ACTIVATOR -> new MarrowPoweredRailBlock(defId, true, props, runtime);
+                case McntDefs.RAIL_KIND_DETECTOR -> new MarrowDetectorRailBlock(defId, props, runtime);
+                default -> throw new IllegalArgumentException(
+                    "Rail block '" + bd.id() + "' has invalid param " + bd.base().param());
+            };
             default -> throw new IllegalArgumentException("Unsupported MBLB block base kind " + kind + " for '" + bd.id() + "'");
         };
         ((EntityInsideTarget) block).configureEntityInside(blockHash, entityInsideEvent);
@@ -2304,6 +2336,179 @@ public final class MarrowBlockBases {
         private volatile boolean entityInsideEvent;
         private volatile int lightConfig;
         MarrowPillarBlock(int defId, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
+            super(props); this.defId = defId; this.runtime = runtime;
+        }
+        @Override public int defId() { return defId; }
+        @Override public int wireDefId() { return defId + 1; }
+        @Override protected VoxelShape getCollisionShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
+            return applyCollisionPolicy(this, l, p, ctx, super.getCollisionShape(s, l, p, ctx));
+        }
+        @Override protected InteractionResult useWithoutItem(BlockState s, Level l, BlockPos p, Player pl, BlockHitResult h) {
+            return fireInteract(runtime, this, s, l, p, pl, h, 0, ItemStack.EMPTY) ? InteractionResult.SUCCESS_SERVER : super.useWithoutItem(s, l, p, pl, h);
+        }
+        @Override protected InteractionResult useItemOn(ItemStack st, BlockState s, Level l, BlockPos p, Player pl, InteractionHand hd, BlockHitResult h) {
+            if (st != null && !st.isEmpty() && fireInteract(runtime, this, s, l, p, pl, h, hd.ordinal(), st)) {
+                return InteractionResult.SUCCESS_SERVER;
+            }
+            return super.useItemOn(st, s, l, p, pl, hd, h);
+        }
+        @Override public void setPlacedBy(Level l, BlockPos p, BlockState s, LivingEntity pl, ItemStack st) {
+            super.setPlacedBy(l, p, s, pl, st); firePlaced(runtime, this, s, l, p, pl, st);
+        }
+        @Override public BlockState playerWillDestroy(Level l, BlockPos p, BlockState s, Player pl) {
+            firePlayerBreak(runtime, this, s, l, p, pl); return super.playerWillDestroy(l, p, s, pl);
+        }
+        @Override public void playerDestroy(ServerLevel l, ServerPlayer pl, BlockPos p, BlockState s, BlockEntity be, ItemStack tool) {
+            if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
+        }
+        @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
+        }
+        @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
+            super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
+        }
+        @Override public void configureEntityInside(long blockHash, boolean enabled) {
+            this.blockHash = blockHash; this.entityInsideEvent = enabled;
+        }
+        @Override protected void entityInside(BlockState s, Level l, BlockPos p, Entity e, InsideBlockEffectApplier a, boolean i) {
+            super.entityInside(s, l, p, e, a, i);
+            MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
+        }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
+    }
+
+    static final class MarrowRailBlock extends net.minecraft.world.level.block.RailBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
+        private final int defId;
+        private final HostCoreRuntime runtime;
+        private volatile long blockHash;
+        private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
+        MarrowRailBlock(int defId, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
+            super(props); this.defId = defId; this.runtime = runtime;
+        }
+        @Override public int defId() { return defId; }
+        @Override public int wireDefId() { return defId + 1; }
+        @Override protected VoxelShape getCollisionShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
+            return applyCollisionPolicy(this, l, p, ctx, super.getCollisionShape(s, l, p, ctx));
+        }
+        @Override protected InteractionResult useWithoutItem(BlockState s, Level l, BlockPos p, Player pl, BlockHitResult h) {
+            return fireInteract(runtime, this, s, l, p, pl, h, 0, ItemStack.EMPTY) ? InteractionResult.SUCCESS_SERVER : super.useWithoutItem(s, l, p, pl, h);
+        }
+        @Override protected InteractionResult useItemOn(ItemStack st, BlockState s, Level l, BlockPos p, Player pl, InteractionHand hd, BlockHitResult h) {
+            if (st != null && !st.isEmpty() && fireInteract(runtime, this, s, l, p, pl, h, hd.ordinal(), st)) {
+                return InteractionResult.SUCCESS_SERVER;
+            }
+            return super.useItemOn(st, s, l, p, pl, hd, h);
+        }
+        @Override public void setPlacedBy(Level l, BlockPos p, BlockState s, LivingEntity pl, ItemStack st) {
+            super.setPlacedBy(l, p, s, pl, st); firePlaced(runtime, this, s, l, p, pl, st);
+        }
+        @Override public BlockState playerWillDestroy(Level l, BlockPos p, BlockState s, Player pl) {
+            firePlayerBreak(runtime, this, s, l, p, pl); return super.playerWillDestroy(l, p, s, pl);
+        }
+        @Override public void playerDestroy(ServerLevel l, ServerPlayer pl, BlockPos p, BlockState s, BlockEntity be, ItemStack tool) {
+            if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
+        }
+        @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
+        }
+        @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
+            super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
+        }
+        @Override public void configureEntityInside(long blockHash, boolean enabled) {
+            this.blockHash = blockHash; this.entityInsideEvent = enabled;
+        }
+        @Override protected void entityInside(BlockState s, Level l, BlockPos p, Entity e, InsideBlockEffectApplier a, boolean i) {
+            super.entityInside(s, l, p, e, a, i);
+            MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
+        }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
+    }
+
+    static final class MarrowPoweredRailBlock extends net.minecraft.world.level.block.PoweredRailBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
+        private final int defId;
+        final boolean activator;
+        private final HostCoreRuntime runtime;
+        private volatile long blockHash;
+        private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
+        MarrowPoweredRailBlock(int defId, boolean activator, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
+            super(props);
+            this.defId = defId;
+            this.activator = activator;
+            this.runtime = runtime;
+            hasCustomPoweredOrActivatorRail = true;
+        }
+        @Override public int defId() { return defId; }
+        @Override public int wireDefId() { return defId + 1; }
+        @Override protected VoxelShape getCollisionShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
+            return applyCollisionPolicy(this, l, p, ctx, super.getCollisionShape(s, l, p, ctx));
+        }
+        @Override protected InteractionResult useWithoutItem(BlockState s, Level l, BlockPos p, Player pl, BlockHitResult h) {
+            return fireInteract(runtime, this, s, l, p, pl, h, 0, ItemStack.EMPTY) ? InteractionResult.SUCCESS_SERVER : super.useWithoutItem(s, l, p, pl, h);
+        }
+        @Override protected InteractionResult useItemOn(ItemStack st, BlockState s, Level l, BlockPos p, Player pl, InteractionHand hd, BlockHitResult h) {
+            if (st != null && !st.isEmpty() && fireInteract(runtime, this, s, l, p, pl, h, hd.ordinal(), st)) {
+                return InteractionResult.SUCCESS_SERVER;
+            }
+            return super.useItemOn(st, s, l, p, pl, hd, h);
+        }
+        @Override public void setPlacedBy(Level l, BlockPos p, BlockState s, LivingEntity pl, ItemStack st) {
+            super.setPlacedBy(l, p, s, pl, st); firePlaced(runtime, this, s, l, p, pl, st);
+        }
+        @Override public BlockState playerWillDestroy(Level l, BlockPos p, BlockState s, Player pl) {
+            firePlayerBreak(runtime, this, s, l, p, pl); return super.playerWillDestroy(l, p, s, pl);
+        }
+        @Override public void playerDestroy(ServerLevel l, ServerPlayer pl, BlockPos p, BlockState s, BlockEntity be, ItemStack tool) {
+            if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
+        }
+        @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
+        }
+        @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
+            super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
+        }
+        @Override public void configureEntityInside(long blockHash, boolean enabled) {
+            this.blockHash = blockHash; this.entityInsideEvent = enabled;
+        }
+        @Override protected void entityInside(BlockState s, Level l, BlockPos p, Entity e, InsideBlockEffectApplier a, boolean i) {
+            super.entityInside(s, l, p, e, a, i);
+            MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
+        }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
+    }
+
+    static final class MarrowDetectorRailBlock extends net.minecraft.world.level.block.DetectorRailBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
+        private final int defId;
+        private final HostCoreRuntime runtime;
+        private volatile long blockHash;
+        private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
+        MarrowDetectorRailBlock(int defId, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
             super(props); this.defId = defId; this.runtime = runtime;
         }
         @Override public int defId() { return defId; }

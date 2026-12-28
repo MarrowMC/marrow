@@ -214,7 +214,16 @@ public final class McntDefs {
     public static final int BLOCK_BASE_TORCH = 29;
     public static final int BLOCK_BASE_WALL_TORCH = 30;
     public static final int BLOCK_BASE_BARREL = 31;
-    public static final int BLOCK_BASE_MAX = 31;
+    public static final int BLOCK_BASE_RAIL = 32;
+    public static final int BLOCK_BASE_MAX = 32;
+    /** {@code MBLB} {@code param} on {@link #BLOCK_BASE_RAIL}: plain curving {@code RailBlock}. */
+    public static final int RAIL_KIND_PLAIN = 0;
+    /** {@code MBLB} {@code param} on {@link #BLOCK_BASE_RAIL}: accelerating/braking {@code PoweredRailBlock}. */
+    public static final int RAIL_KIND_POWERED = 1;
+    /** {@code MBLB} {@code param} on {@link #BLOCK_BASE_RAIL}: cart-triggering activator {@code PoweredRailBlock}. */
+    public static final int RAIL_KIND_ACTIVATOR = 2;
+    /** {@code MBLB} {@code param} on {@link #BLOCK_BASE_RAIL}: redstone-emitting {@code DetectorRailBlock}. */
+    public static final int RAIL_KIND_DETECTOR = 3;
     /** {@code MBLB} {@code param} byte bit indicating an explicit {@code DyeColor} ID ({@code 0..15}) in bits {@code 0..3}. */
     public static final int BLOCK_BASE_SIGN_COLOR_SET = 0x80;
     /** {@code MBLB} {@code param} byte bit on {@link #BLOCK_BASE_FALLING} indicating an explicit 24-bit {@code 0x00RRGGBB} dust color at offset {@code +8}. */
@@ -565,6 +574,9 @@ public final class McntDefs {
         }
         if (isTorchKind(kind)) {
             return param == 0 || param == BLOCK_BASE_TORCH_WATERLOGGABLE;
+        }
+        if (kind == BLOCK_BASE_RAIL) {
+            return param >= RAIL_KIND_PLAIN && param <= RAIL_KIND_DETECTOR;
         }
         return param == 0;
     }

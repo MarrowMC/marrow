@@ -274,7 +274,7 @@ test "MBLB survives multi-pack merge_content_packs_strict and keep_first alongsi
 
 test "MBLB BLOCK_BASE_FALLING round-trip, optional dust color, validation, and merge" {
     assert BLOCK_BASE_FALLING == 19u8
-    assert BLOCK_BASE_MAX == 31u8
+    assert BLOCK_BASE_MAX == 32u8
     assert BLOCK_BASE_FALLING_DUST_COLOR_SET == 0x01u8
     assert BLOCK_BASE_DUST_COLOR_MAX == 0x00FF_FFFFu32
     assert !block_base_uses_of(BLOCK_BASE_FALLING)
@@ -485,7 +485,7 @@ test "MBLB BLOCK_BASE_FALLING round-trip, optional dust color, validation, and m
 test "MBLB BLOCK_BASE_CHEST and BLOCK_BASE_SHULKER_BOX round-trip, validation, and merge" {
     assert BLOCK_BASE_CHEST == 20u8
     assert BLOCK_BASE_SHULKER_BOX == 21u8
-    assert BLOCK_BASE_MAX == 31u8
+    assert BLOCK_BASE_MAX == 32u8
     assert BLOCK_BASE_CHEST_DOUBLE == 0x01u8
     assert !block_base_uses_of(BLOCK_BASE_CHEST) && !block_base_refs_block(BLOCK_BASE_CHEST)
     assert !block_base_uses_of(BLOCK_BASE_SHULKER_BOX) && !block_base_refs_block(BLOCK_BASE_SHULKER_BOX)
@@ -573,7 +573,7 @@ test "MBLB plant block bases round-trip, validation, canonical re-encode, and me
     assert BLOCK_BASE_GROWING_PLANT_BODY == 26u8
     assert BLOCK_BASE_DOUBLE_PLANT == 27u8
     assert BLOCK_BASE_LEAVES == 28u8
-    assert BLOCK_BASE_MAX == 31u8
+    assert BLOCK_BASE_MAX == 32u8
     assert BLOCK_BASE_CROP_MIN_AGE == 1u8 && BLOCK_BASE_CROP_MAX_AGE == 7u8
     assert BLOCK_BASE_GROWING_PLANT_UP == 0x01u8 && BLOCK_BASE_GROWING_PLANT_IN_WATER == 0x02u8
     assert BLOCK_BASE_GROWING_PLANT_PARAM_MASK == 0x03u8
@@ -748,7 +748,7 @@ test "MBLB plant block bases round-trip, validation, canonical re-encode, and me
 test "MBLB torch and wall torch block bases round-trip, validation, canonical re-encode, and merge" {
     assert BLOCK_BASE_TORCH == 29u8
     assert BLOCK_BASE_WALL_TORCH == 30u8
-    assert BLOCK_BASE_MAX == 31u8
+    assert BLOCK_BASE_MAX == 32u8
     assert BLOCK_BASE_TORCH_WATERLOGGABLE == 0x01u8
 
     assert !block_base_uses_of(BLOCK_BASE_TORCH) && !block_base_refs_block(BLOCK_BASE_TORCH)
@@ -904,7 +904,7 @@ priv fn bb_container_slots_zero_alloc_probe() -> bool {
 
 test "MBLB sized BLOCK_BASE_CHEST and BLOCK_BASE_BARREL round-trip, validation, canonical re-encode, and merge" {
     assert BLOCK_BASE_BARREL == 31u8
-    assert BLOCK_BASE_MAX == 31u8
+    assert BLOCK_BASE_MAX == 32u8
     assert BLOCK_BASE_CONTAINER_ROWS_SHIFT == 1u8
     assert BLOCK_BASE_CONTAINER_ROWS_MASK == 0x3Eu8
     assert BLOCK_BASE_CONTAINER_COLS == 9u8
@@ -1147,4 +1147,38 @@ test "MBLB BlockBase.shulker_box_rows 1..=6 round-trip, validation, and merge" {
     let b7: ContentPackBuilder = ContentPackBuilder.new()
     b7.add_block_with_base("em", "bad7", bb_plain_def(), BlockBase.shulker_box_rows(7u8))
     assert ContentPackBuilder.finish_checked(move b7) is .Err(.InvalidBlockBase)
+}
+
+test "issue_1967_block_base_rail_roundtrip_and_validation" {
+    assert BLOCK_BASE_RAIL == 32u8 && BLOCK_BASE_MAX == 32u8
+    assert !block_base_uses_of(BLOCK_BASE_RAIL) && !block_base_refs_block(BLOCK_BASE_RAIL)
+    assert !block_base_refs_item(BLOCK_BASE_RAIL) && !block_base_is_torch(BLOCK_BASE_RAIL)
+    assert block_base_param_valid(BLOCK_BASE_RAIL, RAIL_KIND_PLAIN, 0u8)
+    assert block_base_param_valid(BLOCK_BASE_RAIL, RAIL_KIND_POWERED, 0u8)
+    assert block_base_param_valid(BLOCK_BASE_RAIL, RAIL_KIND_ACTIVATOR, 0u8)
+    assert block_base_param_valid(BLOCK_BASE_RAIL, RAIL_KIND_DETECTOR, 0u8)
+    assert !block_base_param_valid(BLOCK_BASE_RAIL, 4u8, 0u8)
+    assert !block_base_param_valid(BLOCK_BASE_RAIL, 0u8, 1u8)
+
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    b.add_block_with_base("cr", "copper_rail", bb_plain_def(), BlockBase.rail())
+    b.add_block_with_base("cr", "copper_powered_rail", bb_plain_def(), BlockBase.powered_rail())
+    b.add_block_with_base("cr", "copper_activator_rail", bb_plain_def(), BlockBase.activator_rail())
+    b.add_block_with_base("cr", "copper_detector_rail", bb_plain_def(), BlockBase.detector_rail())
+    let .Ok(raw) = ContentPackBuilder.finish_checked(move b) else { assert false; return }
+
+    let .Some(ep) = find_block_base_by_hash(raw.view_of(), id_hash("cr", "copper_rail")) else { assert false; return }
+    assert ep.kind == BLOCK_BASE_RAIL && ep.rail_kind() == .Some(.Plain)
+    let .Some(ew) = find_block_base_by_hash(raw.view_of(), id_hash("cr", "copper_powered_rail")) else { assert false; return }
+    assert ew.kind == BLOCK_BASE_RAIL && ew.rail_kind() == .Some(.Powered)
+    let .Some(ea) = find_block_base_by_hash(raw.view_of(), id_hash("cr", "copper_activator_rail")) else { assert false; return }
+    assert ea.kind == BLOCK_BASE_RAIL && ea.rail_kind() == .Some(.Activator)
+    let .Some(ed) = find_block_base_by_hash(raw.view_of(), id_hash("cr", "copper_detector_rail")) else { assert false; return }
+    assert ed.kind == BLOCK_BASE_RAIL && ed.rail_kind() == .Some(.Detector)
+
+    // Non-empty `of` is rejected.
+    let bof: ContentPackBuilder = ContentPackBuilder.new()
+    bof.add_block("cr", "bad_of", bb_plain_def())
+    assert bof.set_block_base_raw("cr", "bad_of", BLOCK_BASE_RAIL, 0u8, "minecraft:rail")
+    assert ContentPackBuilder.finish_checked(move bof) is .Err(.InvalidBlockBase)
 }

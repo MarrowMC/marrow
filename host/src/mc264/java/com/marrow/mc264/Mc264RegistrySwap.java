@@ -878,6 +878,12 @@ public final class Mc264RegistrySwap {
                 case McntDefs.BLOCK_BASE_GROWING_PLANT_BODY -> Blocks.KELP_PLANT;
                 case McntDefs.BLOCK_BASE_DOUBLE_PLANT -> Blocks.SUNFLOWER;
                 case McntDefs.BLOCK_BASE_LEAVES -> Blocks.OAK_LEAVES;
+                case McntDefs.BLOCK_BASE_RAIL -> switch (bd.base().param()) {
+                    case McntDefs.RAIL_KIND_POWERED -> Blocks.POWERED_RAIL;
+                    case McntDefs.RAIL_KIND_ACTIVATOR -> Blocks.ACTIVATOR_RAIL;
+                    case McntDefs.RAIL_KIND_DETECTOR -> Blocks.DETECTOR_RAIL;
+                    default -> Blocks.RAIL;
+                };
                 default -> throw new IllegalArgumentException(
                     "Unsupported MBLB block base kind " + bd.base().kind() + " for '" + bd.id() + "'");
             };
