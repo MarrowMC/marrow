@@ -48,7 +48,9 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import java.util.function.Predicate;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.levelgen.Heightmap;
 
 /**
@@ -452,7 +454,44 @@ public final class Mc264BiomeClimate {
             // Flush any deferred heightmap priming queued by write_chunk_section in this HOOK_CHUNK_GEN.
             Mc264StagedChunkGen.finishFullChunkGen(sl, chunk);
         }
+        if (lvl.isClientSide() && !type.sendToClient()) {
+            // ClientboundLevelChunkPacketData omits non-CLIENT heightmaps (OCEAN_FLOOR is LIVE_WORLD),
+            // while LevelChunk.<init> pre-populates an unprimed all-minY map and setBlockState only
+            // updates the edited column, so hasPrimedHeightmap(OCEAN_FLOOR) is always true on clients.
+            return scanColumnHeight(chunk, type, x & 15, z & 15);
+        }
         return chunk.getHeight(type, x & 15, z & 15) + 1;
+    }
+
+    /**
+     * Scans a single loaded chunk column {@code (lx, lz)} downward using {@code type.isOpaque()},
+     * returning the first available Y ({@code y + 1}) or {@code chunk.getMinY()} when no block
+     * matches. Zero mutation, zero allocation, and non-blocking. May throw
+     * {@link IllegalStateException} if {@code type.isOpaque()} checks a block tag (such as
+     * {@code BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP} for {@code OCEAN_FLOOR}) before tags are bound.
+     */
+    static int scanColumnHeight(LevelChunk chunk, Heightmap.Types type, int lx, int lz) {
+        int topIdx = chunk.getHighestFilledSectionIndex();
+        if (topIdx < 0) {
+            return chunk.getMinY();
+        }
+        Predicate<BlockState> isOpaque = type.isOpaque();
+        LevelChunkSection[] sections = chunk.getSections();
+        int start = Math.min(topIdx, sections.length - 1);
+        for (int si = start; si >= 0; si--) {
+            LevelChunkSection sec = sections[si];
+            if (sec == null || sec.hasOnlyAir()) {
+                continue;
+            }
+            int baseY = chunk.getSectionYFromSectionIndex(si) << 4;
+            for (int ly = 15; ly >= 0; ly--) {
+                BlockState st = sec.getBlockState(lx, ly, lz);
+                if (!st.isAir() && isOpaque.test(st)) {
+                    return baseY + ly + 1;
+                }
+            }
+        }
+        return chunk.getMinY();
     }
 
     /** Resolves {@code dim} on the calling server or client thread without referencing client classes. */
@@ -516,7 +555,16 @@ public final class Mc264BiomeClimate {
             return 5;
         }
         boolean isActiveTarget = !isClient[0] && ad != null && chunk == ad.activeChunkGenTarget();
-        int y = readChunkHeight(lvl, chunk, isActiveTarget, type, x, z);
+        final int y;
+        try {
+            y = readChunkHeight(lvl, chunk, isActiveTarget, type, x, z);
+        } catch (IllegalStateException unboundTags) {
+            // OCEAN_FLOOR.isOpaque() checks BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP in 26.4.1;
+            // return None rather than a bogus minY if queried before client block tags bind.
+            out[0] = 0;
+            PlayerOpsCodec.putLe32(out, 1, 0);
+            return 5;
+        }
         out[0] = 1;
         PlayerOpsCodec.putLe32(out, 1, y);
         return 5;

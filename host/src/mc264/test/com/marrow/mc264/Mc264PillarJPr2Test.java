@@ -820,6 +820,7 @@ public final class Mc264PillarJPr2Test {
         Set<String> checked = Set.of(
             "resolveLoadedChunkForRead",
             "readChunkHeight",
+            "scanColumnHeight",
             "syncHeightmapY",
             "syncBiomeClimateAt"
         );
@@ -846,6 +847,9 @@ public final class Mc264PillarJPr2Test {
         boolean resolveCallsGetChunkNow = false;
         boolean readCallsChunkGetHeight = false;
         boolean readFlushesStaged = false;
+        boolean readChecksSendToClient = false;
+        boolean readCallsScanColumn = false;
+        boolean scanMutatesHeightmap = false;
         boolean hmUsesResolve = false;
         boolean hmUsesRead = false;
         boolean bcUsesResolve = false;
@@ -878,6 +882,15 @@ public final class Mc264PillarJPr2Test {
                     } else if ("com/marrow/mc264/Mc264StagedChunkGen".equals(owner)
                         && "finishFullChunkGen".equals(name)) {
                         readFlushesStaged = true;
+                    } else if ("sendToClient".equals(name)) {
+                        readChecksSendToClient = true;
+                    } else if ("scanColumnHeight".equals(name)) {
+                        readCallsScanColumn = true;
+                    }
+                } else if ("scanColumnHeight".equals(mn)) {
+                    if ("getOrCreateHeightmapUnprimed".equals(name) || "setHeightmap".equals(name)
+                        || "primeHeightmaps".equals(name) || "update".equals(name)) {
+                        scanMutatesHeightmap = true;
                     }
                 } else if ("syncHeightmapY".equals(mn)) {
                     if ("resolveLoadedChunkForRead".equals(name)) hmUsesResolve = true;
@@ -895,6 +908,8 @@ public final class Mc264PillarJPr2Test {
             "i923: resolveLoadedChunkForRead checks activeChunkGenTarget and getChunkNow");
         check(readCallsChunkGetHeight && readFlushesStaged,
             "i923: readChunkHeight calls LevelChunk.getHeight and flushes deferred staged priming");
+        check(readChecksSendToClient && readCallsScanColumn && !scanMutatesHeightmap,
+            "i2034: readChunkHeight gates on sendToClient and calls non-mutating scanColumnHeight");
         check(hmUsesResolve && hmUsesRead,
             "i923: syncHeightmapY uses resolveLoadedChunkForRead and readChunkHeight");
         check(bcUsesResolve && bcCallsChunkGetBiome && bcUsesRead,
@@ -1249,6 +1264,7 @@ public final class Mc264PillarJPr2Test {
             boolean skyVisible;
             boolean weatherEnabled;
             boolean allowVanillaGetHeight;
+            boolean clientSide;
 
             StubServerLevel() {
                 super(null, null, null, null, null, null, null, false);
@@ -1272,6 +1288,11 @@ public final class Mc264PillarJPr2Test {
             @Override
             public net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimension() {
                 return dimKey;
+            }
+
+            @Override
+            public boolean isClientSide() {
+                return clientSide;
             }
 
             @Override
@@ -1757,6 +1778,123 @@ public final class Mc264PillarJPr2Test {
                     ClientVfxCodec.HEIGHTMAP_WORLD_SURFACE, 81, "i923: flushes deferred FULL_CHUNK_MODIFIED");
                 check(!Boolean.TRUE.equals(fullChunkModified.get()),
                     "i923: FULL_CHUNK_MODIFIED cleared after flush");
+
+                // 10. Issue #2034: client heightmap_y(OCEAN_FLOOR) scans loaded sections (not the unprimed
+                //     client Heightmap), preserves sendToClient() kinds and server-side reads, and returns
+                //     None if block tags are not yet bound.
+                {
+                    var blkReg = (net.minecraft.core.MappedRegistry<net.minecraft.world.level.block.Block>)
+                        net.minecraft.core.registries.BuiltInRegistries.BLOCK;
+                    Field allTagsF = net.minecraft.core.MappedRegistry.class.getDeclaredField("allTags");
+                    allTagsF.setAccessible(true);
+                    Field holderTagsF = net.minecraft.core.Holder.Reference.class.getDeclaredField("tags");
+                    holderTagsF.setAccessible(true);
+                    var stoneB = net.minecraft.world.level.block.Blocks.STONE;
+                    var sandB = net.minecraft.world.level.block.Blocks.SAND;
+                    var waterB = net.minecraft.world.level.block.Blocks.WATER;
+                    var stoneH = (net.minecraft.core.Holder.Reference<net.minecraft.world.level.block.Block>) blkReg.wrapAsHolder(stoneB);
+                    var sandH = (net.minecraft.core.Holder.Reference<net.minecraft.world.level.block.Block>) blkReg.wrapAsHolder(sandB);
+                    var waterH = (net.minecraft.core.Holder.Reference<net.minecraft.world.level.block.Block>) blkReg.wrapAsHolder(waterB);
+                    Object prevAllTags = allTagsF.get(blkReg);
+                    Object prevStoneTags = holderTagsF.get(stoneH);
+                    Object prevSandTags = holderTagsF.get(sandH);
+                    Object prevWaterTags = holderTagsF.get(waterH);
+
+                    var cliPos = new net.minecraft.world.level.ChunkPos(0, 0);
+                    clientLvl.clientSide = true;
+                    var cliChunk = new net.minecraft.world.level.chunk.LevelChunk(clientLvl, cliPos);
+                    // In 26.4.1, LevelChunk.<init> pre-populates an unprimed (all-minY) OCEAN_FLOOR map.
+                    check(cliChunk.hasPrimedHeightmap(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR),
+                        "i2034: 26.4.1 LevelChunk pre-populates OCEAN_FLOOR entry");
+                    check(!net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR.sendToClient(),
+                        "i2034: OCEAN_FLOOR.sendToClient() is false");
+                    check(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE.sendToClient()
+                        && net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING.sendToClient()
+                        && net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES.sendToClient(),
+                        "i2034: other 3 heightmap kinds have sendToClient() == true");
+
+                    // Populate sections directly (as replaceWithPacketData does, without OCEAN_FLOOR data).
+                    cliChunk.getSection(cliChunk.getSectionIndex(-61)).setBlockState(0, -61 & 15, 0, stone, false);
+                    cliChunk.getSection(cliChunk.getSectionIndex(-61)).setBlockState(1, -61 & 15, 0, stone, false);
+                    cliChunk.getSection(cliChunk.getSectionIndex(-50)).setBlockState(2, -50 & 15, 0, sandB.defaultBlockState(), false);
+                    for (int wy = -49; wy <= -40; wy++) {
+                        cliChunk.getSection(cliChunk.getSectionIndex(wy)).setBlockState(2, wy & 15, 0, waterB.defaultBlockState(), false);
+                    }
+                    // Column (3, 0) stays completely empty.
+                    // Sentinel values for the 3 sendToClient() heightmaps at (0, 0).
+                    setHeightmapValues(cliChunk, net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, 0, 0, 101);
+                    setHeightmapValues(cliChunk, net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, 0, 0, 102);
+                    setHeightmapValues(cliChunk, net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, 0, 0, 103);
+                    clientCache.loaded.put(cliPos.pack(), cliChunk);
+
+                    // Use dim=1 so clientLookup returns clientLvl (isClientSide() == true).
+                    threadField.set(server, new Thread("i2034-other-server-thread"));
+                    try {
+                        // Unbound tags on non-air block -> None (no crash, no bogus -64).
+                        holderTagsF.set(stoneH, null);
+                        assertHeightmapNone(server, adapter, 1, 0, 0,
+                            ClientVfxCodec.HEIGHTMAP_OCEAN_FLOOR, "i2034: unbound tags return None");
+
+                        // Bind BLOCKS_MOTION_IN_HEIGHTMAP -> [STONE, SAND] (excluding WATER).
+                        var bmTag = net.minecraft.tags.BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP;
+                        var solidSet = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<net.minecraft.tags.TagKey<net.minecraft.world.level.block.Block>>();
+                        solidSet.add(bmTag);
+                        var emptySet = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<net.minecraft.tags.TagKey<net.minecraft.world.level.block.Block>>();
+                        holderTagsF.set(stoneH, solidSet);
+                        holderTagsF.set(sandH, solidSet);
+                        holderTagsF.set(waterH, emptySet);
+
+                        // Untouched dry columns, submerged floor, and genuinely empty column.
+                        assertHeightmapSome(server, adapter, 1, 0, 0,
+                            ClientVfxCodec.HEIGHTMAP_OCEAN_FLOOR, -60, "i2034: client dry (0,0)");
+                        assertHeightmapSome(server, adapter, 1, 1, 0,
+                            ClientVfxCodec.HEIGHTMAP_OCEAN_FLOOR, -60, "i2034: client dry adjacent (1,0)");
+                        assertHeightmapSome(server, adapter, 1, 2, 0,
+                            ClientVfxCodec.HEIGHTMAP_OCEAN_FLOOR, -49, "i2034: client submerged floor (2,0)");
+                        assertHeightmapSome(server, adapter, 1, 3, 0,
+                            ClientVfxCodec.HEIGHTMAP_OCEAN_FLOOR, -64, "i2034: client empty column (3,0)");
+                        // Zero mutation of the client chunk's stored OCEAN_FLOOR heightmap.
+                        checkEq(-64, cliChunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR, 0, 0) + 1,
+                            "i2034: stored client OCEAN_FLOOR map not mutated");
+
+                        // sendToClient() == true kinds remain unchanged (read stored heightmap).
+                        assertHeightmapSome(server, adapter, 1, 0, 0,
+                            ClientVfxCodec.HEIGHTMAP_WORLD_SURFACE, 101, "i2034: WORLD_SURFACE unchanged");
+                        assertHeightmapSome(server, adapter, 1, 0, 0,
+                            ClientVfxCodec.HEIGHTMAP_MOTION_BLOCKING, 102, "i2034: MOTION_BLOCKING unchanged");
+                        assertHeightmapSome(server, adapter, 1, 0, 0,
+                            ClientVfxCodec.HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES, 103, "i2034: MOTION_BLOCKING_NO_LEAVES unchanged");
+
+                        // Simulate LevelChunk.setBlockState on (0, -42, 0): updates only (0, 0) in the stored map,
+                        // leaving (1, 0) at -64 in the stored map; both columns must still return true heights.
+                        cliChunk.getSection(cliChunk.getSectionIndex(-42)).setBlockState(0, -42 & 15, 0, stone, false);
+                        cliChunk.getOrCreateHeightmapUnprimed(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR)
+                            .update(0, -42, 0, stone);
+                        checkEq(-41, cliChunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR, 0, 0) + 1,
+                            "i2034: stored (0,0) updated to -41");
+                        checkEq(-64, cliChunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR, 1, 0) + 1,
+                            "i2034: stored (1,0) still unprimed -64");
+                        assertHeightmapSome(server, adapter, 1, 0, 0,
+                            ClientVfxCodec.HEIGHTMAP_OCEAN_FLOOR, -41, "i2034: edited (0,0) returns -41");
+                        assertHeightmapSome(server, adapter, 1, 1, 0,
+                            ClientVfxCodec.HEIGHTMAP_OCEAN_FLOOR, -60, "i2034: unedited adjacent (1,0) still -60");
+
+                        // Server-side remains unchanged (reads stored OCEAN_FLOOR heightmap directly).
+                        threadField.set(server, Thread.currentThread());
+                        var srvPos = new net.minecraft.world.level.ChunkPos(3, 3);
+                        var srvChunk = new net.minecraft.world.level.chunk.LevelChunk(overworld, srvPos);
+                        setHeightmapValues(srvChunk, net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR, 0, 0, 77);
+                        owCache.loaded.put(srvPos.pack(), srvChunk);
+                        assertHeightmapSome(server, adapter, 0, 48, 48,
+                            ClientVfxCodec.HEIGHTMAP_OCEAN_FLOOR, 77, "i2034: server reads stored OCEAN_FLOOR");
+                    } finally {
+                        threadField.set(server, Thread.currentThread());
+                        holderTagsF.set(stoneH, prevStoneTags);
+                        holderTagsF.set(sandH, prevSandTags);
+                        holderTagsF.set(waterH, prevWaterTags);
+                        allTagsF.set(blkReg, prevAllTags);
+                    }
+                }
             } finally {
                 fullChunkModified.set(Boolean.FALSE);
                 clientLookupField.set(null, prevClientLookup);
