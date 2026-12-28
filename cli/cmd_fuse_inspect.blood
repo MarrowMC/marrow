@@ -960,7 +960,16 @@ priv fn format_unwired_hook_warning(mod_id: str, hooks_mask: u64, ext_hooks_mask
         return .None
     }
     let list: str = manifest.format_hooks_with_audio(unwired, unwired_ext, unwired_audio)
-    .Some("mod '${mod_id}' declares hook(s) ${list} not dispatched by the ${mc_label} host (runs in SimHost only)")
+    let shader_mask: u64 = manifest.HOOK_WORLD_SHADOW
+        | manifest.HOOK_WORLD_GBUFFER
+        | manifest.HOOK_WORLD_DEFERRED
+        | manifest.HOOK_WORLD_TRANSLUCENT
+    let hint: str = if mc_code == wire.MC_26_4_1 && (unwired & shader_mask) != 0u64 {
+        "; on 26.4.1 use Bloodstream 0.0.3+, Gpu.lod_*, Gpu.block_scene_draw_posed, terrain_hook.{vsh,fsh}, .WorldRenderInstanced, or Gpu.post_pass*"
+    } else {
+        ""
+    }
+    .Some("mod '${mod_id}' declares hook(s) ${list} not dispatched by the ${mc_label} host (runs in SimHost only)${hint}")
 }
 
 priv fn fuse_detect_unwired_hook_warnings(
@@ -15277,6 +15286,14 @@ test "cli_fuse_warns_on_unwired_host_hooks_non_fatal" {
         assert r17.summary.err.len() == 0u64
         assert r17.warnings.len() == 1u64
         assert r17.warnings[0u64] == "mod 'oregen' declares hook(s) [.ChunkGen, .EntityTick] not dispatched by the 1.7.10 host (runs in SimHost only)"
+
+        // #2101: 26.4.1 shader-pass hooks append a terse hint naming supported Renderpearl equivalents.
+        let .Some(sh_w) = format_unwired_hook_warning(
+            "oldshader", manifest.HOOK_WORLD_SHADOW | manifest.HOOK_WORLD_GBUFFER, 0u64, false, wire.MC_26_4_1, "26.4.1"
+        ) else { assert false; return }
+        assert sh_w.contains("[.WorldShadow, .WorldGbuffer]")
+        assert sh_w.contains("runs in SimHost only")
+        assert sh_w.contains("Bloodstream 0.0.3+") && sh_w.contains("Gpu.lod_*")
 
         // .ClientCommand is wired on 26.4.1 (no warning) and unwired on archived 1.21.1 / 26.1.2.
         let cc_dir: str = pjoin(base, "clicmd")

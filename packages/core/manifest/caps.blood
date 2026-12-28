@@ -108,13 +108,13 @@ pub const HOOK_PLAYER_LEAVE: u64 = 1u64 << 12u32
 pub const HOOK_NET_C2S: u64 = 1u64 << 13u32
 /// Hook bit: server-to-client custom payload received.
 pub const HOOK_NET_S2C: u64 = 1u64 << 14u32
-/// Hook bit: standalone world shadow pass.
+/// Hook bit: standalone world shadow pass (`SimHost`-only on `26.4.1` Renderpearl; no `MRHI` shadow-atlas target or cascade-matrix contract; use `BloodstreamEngine`, `Gpu.block_scene_draw_posed`, or `terrain_hook.{vsh,fsh}`).
 pub const HOOK_WORLD_SHADOW: u64 = 1u64 << 15u32
-/// Hook bit: standalone world opaque G-buffer pass.
+/// Hook bit: standalone world opaque G-buffer pass (`SimHost`-only on `26.4.1` Renderpearl; no `MRHI` G-buffer MRT contract; use `Gpu.lod_*`, `Gpu.block_scene_draw_posed`, `terrain_hook.{vsh,fsh}`, or `.WorldRenderInstanced`; declaring this bit also disables `TerrainShaderAccel`).
 pub const HOOK_WORLD_GBUFFER: u64 = 1u64 << 16u32
-/// Hook bit: standalone world deferred lighting pass.
+/// Hook bit: standalone world deferred lighting pass (`SimHost`-only on `26.4.1` Renderpearl; use `BloodstreamEngine` / `BloodstreamZipRunner` or `.WorldPost` with `Gpu.post_pass*`).
 pub const HOOK_WORLD_DEFERRED: u64 = 1u64 << 17u32
-/// Hook bit: standalone world translucent pass.
+/// Hook bit: standalone world translucent pass (`SimHost`-only on `26.4.1` Renderpearl; use `Gpu.lod_*` translucent regions or `.WorldRenderInstanced` with `MESH_FLAG_TRANSLUCENT`).
 pub const HOOK_WORLD_TRANSLUCENT: u64 = 1u64 << 18u32
 /// Hook bit: pre-freeze procedural content registration override.
 pub const HOOK_REGISTER_CONTENT: u64 = 1u64 << 19u64
