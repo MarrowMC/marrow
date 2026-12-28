@@ -153,7 +153,7 @@ export function DownloadPage() {
               <h2 id={`${uid}-launcher-h`} className="dl-launcher-title">
                 Marrow Launcher
               </h2>
-              <p className="dl-launcher-desc">Desktop app for mods, packs, and shaders. Updates itself.</p>
+              <p className="dl-launcher-desc">Desktop app for mods, packs, and shaders. Auto-checks for signed updates.</p>
             </div>
             <a
               className="mc-btn mc-btn-primary mc-btn-sm dl-launcher-btn"
