@@ -54,10 +54,12 @@ pub fn rt_tw_worker_svc_op_allowed(svc_id: u32, op: u32) -> bool {
     }
     if svc_id == abi_vtable.SVC_WORLD_READ {
         return op == marrow.OP_WR_CHUNK_STRUCTURE_REFS
+            || op == marrow.OP_WR_RESERVED_GENERATION_CELLS
     }
     if svc_id == abi_vtable.SVC_WORLD_WRITE {
         return op == marrow.OP_WW_WRITE_CHUNK_SECTIONS
             || op == marrow.OP_WW_WRITE_CHUNK_BIOMES
+            || op == marrow.OP_WW_RESERVE_GENERATION_CELLS
     }
     false
 }
@@ -339,6 +341,49 @@ pub fn rt_tw_dispatch_worker_svc(
         return abi_vtable.SVC_ERR_DENIED
     }
 
+    if svc_id == abi_vtable.SVC_WORLD_READ && op == marrow.OP_WR_RESERVED_GENERATION_CELLS {
+        if in_len.to_u64() != marrow.GEN_CELL_READ_REQ_BYTES || in_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap.to_u64() < marrow.GEN_CELL_READ_RESP_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 16] = [0u8; 16]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        if wire.get_i32_le(req, 0u64) != tls_dim
+            || wire.get_i32_le(req, 4u64) != tls_cx
+            || wire.get_i32_le(req, 8u64) != tls_cz
+            || sync_fn == 0u64
+        {
+            return svc_reply_u8(out_ptr, out_cap, 0u8)
+        }
+        let resp: [u8; 513] = [0u8; 513]
+        let sctx: HostSyncCtx = HostSyncCtx { fn_addr: sync_fn, sim_sink_handle: 0u64, sim_cmd_mode: SIM_CMD_LIVE }
+        let rc: i32 = rt_host_sync_call_read_ctx(sctx, SYNC_OP_RESERVED_GENERATION_CELLS, req, mut resp)
+        if rc < 1i32 || rc.to_u64() > 513u64 { return svc_reply_u8(out_ptr, out_cap, 0u8) }
+        return svc_reply_bytes(out_ptr, out_cap, resp[0u64..rc.to_u64()])
+    }
+
+    if svc_id == abi_vtable.SVC_WORLD_WRITE && op == marrow.OP_WW_RESERVE_GENERATION_CELLS {
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if in_len.to_u64() != marrow.GEN_CELL_RESERVE_REQ_BYTES || in_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let hc_req: [u8; 532] = [0u8; 532]
+        wire.put_u32_le(mut hc_req, 0u64, mod_slot)
+        sys.SysC.msys_mem_copy(in_ptr, mut hc_req[4u64..532u64])
+        if wire.get_i32_le(hc_req, 4u64) != tls_dim
+            || wire.get_i32_le(hc_req, 8u64) != tls_cx
+            || wire.get_i32_le(hc_req, 12u64) != tls_cz
+            || sync_fn == 0u64
+        {
+            return svc_reply_u8(out_ptr, out_cap, 0u8)
+        }
+        let out: [u8; 1] = [0u8; 1]
+        let sctx: HostSyncCtx = HostSyncCtx { fn_addr: sync_fn, sim_sink_handle: 0u64, sim_cmd_mode: SIM_CMD_LIVE }
+        let rc: i32 = rt_host_sync_call_mut_ctx(sctx, SYNC_OP_RESERVE_GENERATION_CELLS, hc_req, mut out)
+        return svc_reply_u8(out_ptr, out_cap, if rc == 1i32 && out[0u64] == 1u8 { 1u8 } else { 0u8 })
+    }
     if svc_id == abi_vtable.SVC_WORLD_READ && op == marrow.OP_WR_CHUNK_STRUCTURE_REFS {
         if in_len.to_u64() != marrow.CHUNK_STRUCTURE_REFS_REQ_BYTES || in_ptr == 0u64 {
             return abi_vtable.SVC_ERR_BAD_ARG

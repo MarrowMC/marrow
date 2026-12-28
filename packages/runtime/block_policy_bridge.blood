@@ -209,6 +209,7 @@ pub fn rt_block_policy_clear_slot(mut b: HostBridge, slot: u32) {
     let _dc_removed: u32 = marrow.sim_detached_container_clear_slot_locked(mut b.sim.detached_containers, slot)
     let _melee_removed: u32 = marrow.sim_entity_melee_clear_slot_locked(mut b.sim, slot)
     marrow.sim_structure_find_clear_slot_locked(mut b.sim.worldgen, slot)
+    marrow.sim_gen_cells_clear_slot_locked(mut b.sim.worldgen, slot)
     if marrow.sim_recipe_filter_clear_slot_locked(mut b.sim.craft_block, slot) > 0u32 {
         b.section_lens[pack.SECT_RECIPE_GRAPH - pack.SECT_CONTENT_DEFS] = 0i64
     }

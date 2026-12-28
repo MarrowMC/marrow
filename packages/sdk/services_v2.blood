@@ -6724,6 +6724,15 @@ pub shareable service WorldRead {
     /// `LevelChunk` without forcing chunk generation. Match returned hashes against structure tags
     /// with `Data.tag_entries(TAG_KIND_STRUCTURE, ...)` or `Data.tag_has`. Returns the count written. Server-only.
     fn chunk_structure_refs(dim: i32, cx: i32, cz: i32, mut out_hashes: [u64]) -> u32
+    /// Reads the union of all mod slots' cooperative generation-cell reservations for section
+    /// `(dim, cx, cz, sec_y)` into `out` (`out.len() == GEN_CELL_MASK_WORDS` = `64`, `4,096` bits
+    /// in YZX order `(y << 8) | (z << 4) | x`, word `idx >> 6`, bit `idx & 63`). Server-only;
+    /// readable for the active center chunk during `.ChunkNoise`/`.ChunkSurface`/`.ChunkCarve`
+    /// (including `TerrainWorker`), any chunk already present in the active `WorldGenRegion` during
+    /// `.ChunkDecorate` (never forces a chunk load), and the active target chunk during `.ChunkGen`
+    /// promotion. Returns `true` with all zeros for an unclaimed valid section, or `false` on bad
+    /// length, out-of-range coordinates/section Y, wrong stage, or client side.
+    fn reserved_generation_cells(dim: i32, cx: i32, cz: i32, sec_y: i32, mut out: [u64]) -> bool
     /// Writes sorted, deduplicated `StructureAt` entries (ordered by unsigned `id_hash`, then
     /// `min_x..max_z`) for every loaded `StructureStart` in `dim` whose bounding box contains
     /// `(x, y, z)` (inclusive), up to `min(out.len(), STRUCTURES_AT_MAX)` (`64`). When `pieces` is
@@ -10137,6 +10146,17 @@ pub shareable service WorldWrite {
     /// `16x16x16` per-block biome container and updates `ProtoChunk.getNoiseBiomeChunk()` when present.
     /// Server-only.
     fn write_chunk_biomes(dim: i32, cx: i32, cz: i32, sec_y: i32, palette: [u64], indices: [u8]) -> bool
+    /// Cooperatively reserves cells in section `(dim, cx, cz, sec_y)` for the lifetime of chunk
+    /// generation (`mask.len() == GEN_CELL_MASK_WORDS` = `64`, `4,096` bits in YZX order
+    /// `(y << 8) | (z << 4) | x`, word `idx >> 6`, bit `idx & 63`). Server-only; accepted only for
+    /// the active center chunk during pre-decoration stages (`.ChunkNoise`, `.ChunkSurface`,
+    /// `.ChunkCarve`, including `TerrainWorker`). All-zero masks return `true` without allocating.
+    /// Repeated claims by the same mod slot merge via bitwise OR; overlap with another slot is
+    /// rejected atomically with `false` (no mutation, no quarantine). Returns `false` on bad length,
+    /// coordinates, section Y, stage, client side, or when the safety cap (`4,096` chunks /
+    /// `16,384` sections) is full. Released on `.ChunkGen`/promotion completion, chunk unload, mod
+    /// slot unload, server stop/world change, and shutdown.
+    fn reserve_generation_cells(dim: i32, cx: i32, cz: i32, sec_y: i32, mask: [u64]) -> bool
     /// Sets the spawned `EntityType` on a `SpawnerBlockEntity` at `(dim, x, y, z)` without requiring `.Admin`
     /// (accepts no arbitrary NBT). Validates `entity_type_id` against `BuiltInRegistries.ENTITY_TYPE`, requires
     /// `EntityType.canSummon()`, and rejects `player` and `command_block_minecart`. Safe inside

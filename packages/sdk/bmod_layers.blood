@@ -8909,6 +8909,15 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if rc <= 0i32 { return 0u32 }
         decode_sample_gen_columns_resp(resp[0u64..rc.to_u64()], mut out)
     }
+    fn reserved_generation_cells(dim: i32, cx: i32, cz: i32, sec_y: i32, mut out: [u64]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || out.len() != GEN_CELL_MASK_WORDS { return false }
+        let req: [u8; 16] = [0u8; 16]
+        if !encode_reserved_gen_cells_req(mut req, dim, cx, cz, sec_y) { return false }
+        let resp: [u8; 513] = [0u8; 513]
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_RESERVED_GENERATION_CELLS, req, mut resp)
+        if rc < 1i32 || rc.to_u64() > GEN_CELL_READ_RESP_BYTES { return false }
+        decode_reserved_gen_cells_resp(resp[0u64..rc.to_u64()], mut out)
+    }
     fn chunk_structure_refs(dim: i32, cx: i32, cz: i32, mut out_hashes: [u64]) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return 0u32 }
         let mo: u64 = if out_hashes.len() < CHUNK_STRUCTURE_REFS_MAX { out_hashes.len() } else { CHUNK_STRUCTURE_REFS_MAX }
@@ -14390,6 +14399,12 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         let n: u64 = encode_firework_burst_req(mut req, dim, pos, explosions_snbt, range)
         if n == 0u64 { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_FIREWORK_BURST, req[0u64..n])
+    }
+    fn reserve_generation_cells(dim: i32, cx: i32, cz: i32, sec_y: i32, mask: [u64]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || mask.len() != GEN_CELL_MASK_WORDS { return false }
+        let req: [u8; 528] = [0u8; 528]
+        if !encode_reserve_gen_cells_req(mut req, dim, cx, cz, sec_y, mask) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_RESERVE_GENERATION_CELLS, req)
     }
     fn write_chunk_biomes(dim: i32, cx: i32, cz: i32, sec_y: i32, palette: [u64], indices: [u8]) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }

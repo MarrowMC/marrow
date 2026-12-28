@@ -79,6 +79,26 @@ public final class WorldGenCodec {
     public static final int STRUCTURE_EXCLUSIONS_FLAG_FORCE_CLEAR = 1;
     /** Response byte size for {@link #SYNC_OP_SET_STRUCTURE_EXCLUSIONS} ({@code ok:u8}). */
     public static final int STRUCTURE_EXCLUSIONS_RESP_BYTES = 1;
+    /** Reserve a 64-word YZX cell mask in the active pre-decoration center chunk section (mutating, server-only). */
+    public static final int SYNC_OP_RESERVE_GENERATION_CELLS = 723;
+    /** Read the union 64-word YZX reserved-cell mask for an allowed generation chunk section (read-only, server-only). */
+    public static final int SYNC_OP_RESERVED_GENERATION_CELLS = 724;
+    /** Number of {@code u64} words per 16x16x16 section reservation mask ({@code 4,096} bits, YZX order). */
+    public static final int GEN_CELL_MASK_WORDS = 64;
+    /** Byte length of one 64-word reservation mask. */
+    public static final int GEN_CELL_MASK_BYTES = GEN_CELL_MASK_WORDS * 8;
+    /** SDK vtable request byte size for {@code OP_WW_RESERVE_GENERATION_CELLS} ({@code dim,cx,cz,sec_y:i32} + 512 B). */
+    public static final int GEN_CELL_RESERVE_SDK_REQ_BYTES = 16 + GEN_CELL_MASK_BYTES;
+    /** Host-call request byte size for {@link #SYNC_OP_RESERVE_GENERATION_CELLS} ({@code slot:u32} + 528 B). */
+    public static final int GEN_CELL_RESERVE_HC_REQ_BYTES = 20 + GEN_CELL_MASK_BYTES;
+    /** Request byte size for {@link #SYNC_OP_RESERVED_GENERATION_CELLS} ({@code dim,cx,cz,sec_y:i32}). */
+    public static final int GEN_CELL_READ_REQ_BYTES = 16;
+    /** Response byte size for {@link #SYNC_OP_RESERVED_GENERATION_CELLS} ({@code ok:u8} + 512 B). */
+    public static final int GEN_CELL_READ_RESP_BYTES = 1 + GEN_CELL_MASK_BYTES;
+    /** Safety cap on concurrently tracked chunks holding generation-cell reservations. */
+    public static final int GEN_CELL_MAX_TRACKED_CHUNKS = 4096;
+    /** Safety cap on concurrently tracked sections holding generation-cell reservations. */
+    public static final int GEN_CELL_MAX_TRACKED_SECTIONS = 16384;
     /** Maximum {@code radius_chunks} accepted by {@link #SYNC_OP_STRUCTURE_FIND} (matches vanilla {@code /locate structure}). */
     public static final int STRUCTURE_FIND_MAX_RADIUS_CHUNKS = 100;
     /** SDK vtable request byte size for {@code OP_WR_STRUCTURE_FIND}. */

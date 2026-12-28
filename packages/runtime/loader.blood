@@ -12846,6 +12846,9 @@ priv fn svc_dispatch_with_handles_aux_raw(
     if svc_id == abi_vtable.SVC_WORLD_READ && rt_is_wr_worldgen_op(op) {
         return rt_dispatch_wr_worldgen_raw(bh, op, in_ptr, in_len, out_ptr, out_cap)
     }
+    if svc_id == abi_vtable.SVC_WORLD_WRITE && op == marrow.OP_WW_RESERVE_GENERATION_CELLS {
+        return rt_dispatch_ww_reserve_gen_cells_raw(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)
+    }
     if svc_id == abi_vtable.SVC_WORLD_WRITE && rt_is_ww_worldgen_op(op) {
         return rt_dispatch_ww_worldgen_raw(bh, op, in_ptr, in_len, out_ptr, out_cap)
     }

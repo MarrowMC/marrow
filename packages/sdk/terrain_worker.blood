@@ -99,6 +99,10 @@ pub shareable service TerrainWorker {
     fn write_chunk_sections(dim: i32, cx: i32, cz: i32, sec_y: i32, flags: u32, palette: [u32], indices: [u16]) -> bool
     /// Writes one 4x4x4 quart-biome section of the active center chunk (requires `.WorldWrite`).
     fn write_chunk_biomes(dim: i32, cx: i32, cz: i32, sec_y: i32, palette: [u64], indices: [u8]) -> bool
+    /// Reserves a 64-word YZX cell mask in the active center chunk section (requires `.WorldWrite`).
+    fn reserve_generation_cells(dim: i32, cx: i32, cz: i32, sec_y: i32, mask: [u64]) -> bool
+    /// Reads the union 64-word YZX reserved-cell mask for the active center chunk section (requires `.WorldRead`).
+    fn reserved_generation_cells(dim: i32, cx: i32, cz: i32, sec_y: i32, mut out: [u64]) -> bool
     /// Reads structure reference ID hashes for `(dim, cx, cz)` inside the active stage (requires `.WorldRead`).
     fn chunk_structure_refs(dim: i32, cx: i32, cz: i32, mut out_hashes: [u64]) -> u32
     /// Cancels vanilla `buildTerrain` for the current chunk (honored on `CHUNK_STAGE_NOISE`).
@@ -132,6 +136,21 @@ pub layer BmodTerrainWorkerLayer(ctx: VtableCallCtx): TerrainWorker needs { Vtab
         let n: u64 = encode_write_chunk_biomes_req(mut req, dim, cx, cz, sec_y, palette, indices)
         if n == 0u64 { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WRITE_CHUNK_BIOMES, req[0u64..n])
+    }
+    fn reserve_generation_cells(dim: i32, cx: i32, cz: i32, sec_y: i32, mask: [u64]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || mask.len() != GEN_CELL_MASK_WORDS { return false }
+        let req: [u8; 528] = [0u8; 528]
+        if !encode_reserve_gen_cells_req(mut req, dim, cx, cz, sec_y, mask) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_RESERVE_GENERATION_CELLS, req)
+    }
+    fn reserved_generation_cells(dim: i32, cx: i32, cz: i32, sec_y: i32, mut out: [u64]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || out.len() != GEN_CELL_MASK_WORDS { return false }
+        let req: [u8; 16] = [0u8; 16]
+        if !encode_reserved_gen_cells_req(mut req, dim, cx, cz, sec_y) { return false }
+        let resp: [u8; 513] = [0u8; 513]
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_RESERVED_GENERATION_CELLS, req, mut resp)
+        if rc < 1i32 || rc.to_u64() > GEN_CELL_READ_RESP_BYTES { return false }
+        decode_reserved_gen_cells_resp(resp[0u64..rc.to_u64()], mut out)
     }
     fn chunk_structure_refs(dim: i32, cx: i32, cz: i32, mut out_hashes: [u64]) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return 0u32 }
@@ -188,6 +207,12 @@ pub layer SimTerrainWorker: TerrainWorker needs { Core, WorldRead, WorldWrite } 
     }
     fn write_chunk_biomes(dim: i32, cx: i32, cz: i32, sec_y: i32, palette: [u64], indices: [u8]) -> bool {
         WorldWrite.write_chunk_biomes(dim, cx, cz, sec_y, palette, indices)
+    }
+    fn reserve_generation_cells(dim: i32, cx: i32, cz: i32, sec_y: i32, mask: [u64]) -> bool {
+        WorldWrite.reserve_generation_cells(dim, cx, cz, sec_y, mask)
+    }
+    fn reserved_generation_cells(dim: i32, cx: i32, cz: i32, sec_y: i32, mut out: [u64]) -> bool {
+        WorldRead.reserved_generation_cells(dim, cx, cz, sec_y, mut out)
     }
     fn chunk_structure_refs(dim: i32, cx: i32, cz: i32, mut out_hashes: [u64]) -> u32 {
         WorldRead.chunk_structure_refs(dim, cx, cz, mut out_hashes)

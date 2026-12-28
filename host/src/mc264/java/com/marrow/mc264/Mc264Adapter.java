@@ -1540,6 +1540,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264RecipeFilter.reset();
         Mc264StructureSpacing.reset();
         Mc264StructureExclusions.reset();
+        Mc264GenCellReservations.reset();
         Mc264StructureFind.reset();
         Mc264GameRules.reset();
         runtime.clearMenuActionRing();
@@ -13004,10 +13005,15 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
      *     re-entrancy or a temporarily full {@code ChunkIngestRing}.
      */
     private boolean runChunkGen(ServerLevel sl, LevelChunk chunk, boolean notifyClients) {
-        if (sl == null || chunk == null || chunk.isEmpty() || runtime.isShutdown() || !runtime.isInitialized()) {
+        if (sl == null || chunk == null || chunk.isEmpty()) {
             return true;
         }
-        if ((runtime.activeHooksMask() & HostAbi.HOOK_CHUNK_GEN) == 0L) {
+        if (runtime.isShutdown() || !runtime.isInitialized()
+            || (runtime.activeHooksMask() & HostAbi.HOOK_CHUNK_GEN) == 0L) {
+            if (Mc264GenCellReservations.hasAny()) {
+                ChunkPos cp = chunk.getPos();
+                Mc264GenCellReservations.releaseChunk(dimensionId(sl), cp.x(), cp.z());
+            }
             return true;
         }
         if (this.activeChunkGenTarget != null || runtime.isDrainingServerCommands()) {
@@ -13027,6 +13033,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (runtime.isWorldReadActive()) {
             OffHeapRegion ring = chunkIngestRingForDrain(true);
             if (ring == null) {
+                Mc264GenCellReservations.releaseChunk(dim, cx, cz);
                 return true;
             }
             this.chunkIngestTouched = true;
@@ -13158,7 +13165,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     /** Tail hook on {@code LevelChunk.setUnsavedListener} (final step of {@code ChunkStatusTasks.full}). */
     public static void onLevelChunkUnsavedListenerSet(LevelChunk chunk) {
         Mc264Adapter ad = active;
-        if (ad == null || chunk == null || !ad.hasTrackedChunkGen) {
+        if (ad == null || chunk == null || (!ad.hasTrackedChunkGen && !Mc264GenCellReservations.hasAny())) {
             return;
         }
         if (!(chunk.getLevel() instanceof ServerLevel sl)) {
@@ -13172,6 +13179,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.flushDeferredChunkGenWritesForChunk(sl, chunk, false);
         }
         if (!ad.newlyPromotedChunks.remove(chunk)) {
+            if (Mc264GenCellReservations.hasAny()) {
+                ChunkPos cp = chunk.getPos();
+                Mc264GenCellReservations.releaseChunk(dimensionId(sl), cp.x(), cp.z());
+            }
             return;
         }
         if (ad.serverLevelLoading) {
@@ -13209,6 +13220,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     }
                 }
             }
+        }
+        if (!loaded && Mc264GenCellReservations.hasAny() && chunk.getLevel() instanceof ServerLevel sl) {
+            ChunkPos cp = chunk.getPos();
+            Mc264GenCellReservations.releaseChunk(dimensionId(sl), cp.x(), cp.z());
         }
         boolean wantIngest = loaded
             ? ad.shouldEnqueueChunkIngest()
@@ -15751,6 +15766,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.worldQuery.onServerStop();
         Mc264StructureFind.reset();
         Mc264StructureExclusions.reset();
+        Mc264GenCellReservations.reset();
         ad.commandResults.closeAndClear();
         ad.runtime.flushPendingAgentCmdResults();
         ad.runtime.commandSuggestions().clearSide(CommandTreeCodec.SIDE_SERVER);

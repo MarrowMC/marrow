@@ -2766,3 +2766,119 @@ test "issue_2160_structure_exclusions_sim_host_and_codec" {
     }
     std.sync.Shared.release_mutex<SimState>(move st)
 }
+
+test "issue_2159_generation_cell_reservations_sim_host_and_codec" {
+    let st: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    provide { SimHost(st) } {
+        let zero: [u64; 64] = [0u64; 64]
+        let out: [u64; 64] = [0xFFFFu64; 64]
+        let short_m: [u64; 63] = [0u64; 63]
+
+        // Outside any active generation stage: both reserve and read return false.
+        sim_set_active_mod_slot(st, 1u16)
+        assert !WorldWrite.reserve_generation_cells(0i32, 2i32, 3i32, 4i32, zero)
+        assert !WorldRead.reserved_generation_cells(0i32, 2i32, 3i32, 4i32, mut out)
+
+        // Pre-decoration CHUNK_STAGE_SURFACE on center (0, 2, 3), sec_y in -4..=19.
+        sim_set_gen_stage(st, 0i32, 2i32, 3i32, CHUNK_STAGE_SURFACE, -4i32, 19i32, 1i32)
+
+        // Bad lengths, wrong dim/chunk, and out-of-range sec_y rejected.
+        assert !WorldWrite.reserve_generation_cells(0i32, 2i32, 3i32, 4i32, short_m)
+        assert !WorldRead.reserved_generation_cells(0i32, 2i32, 3i32, 4i32, mut short_m)
+        assert !WorldWrite.reserve_generation_cells(-1i32, 2i32, 3i32, 4i32, zero)
+        assert !WorldWrite.reserve_generation_cells(0i32, 3i32, 3i32, 4i32, zero)
+        assert !WorldWrite.reserve_generation_cells(0i32, 2i32, 3i32, 20i32, zero)
+        assert !WorldWrite.reserve_generation_cells(0i32, 2i32, 3i32, -5i32, zero)
+        // Neighbor reads are rejected during terrain stages.
+        assert !WorldRead.reserved_generation_cells(0i32, 3i32, 3i32, 4i32, mut out)
+
+        // All-zero claim returns true without allocating; unclaimed read returns true with zeros.
+        assert WorldWrite.reserve_generation_cells(0i32, 2i32, 3i32, 4i32, zero)
+        assert sim_generation_cells_section_count(st) == 0u64
+        assert WorldRead.reserved_generation_cells(0i32, 2i32, 3i32, 4i32, mut out)
+        assert out[0u64] == 0u64 && out[63u64] == 0u64
+
+        // Slot 1 reserves two air cells above a grass column in YZX order: (x=5, y=1, z=7) and (x=5, y=2, z=7).
+        let i_a: u64 = gen_cell_index(5u32, 1u32, 7u32).to_u64()
+        let i_b: u64 = gen_cell_index(5u32, 2u32, 7u32).to_u64()
+        let i_c: u64 = gen_cell_index(6u32, 1u32, 7u32).to_u64()
+        assert i_a == ((1u64 << 8u64) | (7u64 << 4u64) | 5u64)
+        let m1: [u64; 64] = [0u64; 64]
+        m1[i_a >> 6u64] = 1u64 << (i_a & 63u64)
+        assert WorldWrite.reserve_generation_cells(0i32, 2i32, 3i32, 4i32, m1)
+        assert sim_generation_cells_section_count(st) == 1u64
+
+        // Same-slot repeated/overlapping claim merges via OR (including via SimTerrainWorker).
+        let m1b: [u64; 64] = m1
+        m1b[i_b >> 6u64] = m1b[i_b >> 6u64] | (1u64 << (i_b & 63u64))
+        provide { SimTerrainWorker } {
+            assert TerrainWorker.reserve_generation_cells(0i32, 2i32, 3i32, 4i32, m1b)
+            assert TerrainWorker.reserved_generation_cells(0i32, 2i32, 3i32, 4i32, mut out)
+        }
+        assert (out[i_a >> 6u64] & (1u64 << (i_a & 63u64))) != 0u64
+        assert (out[i_b >> 6u64] & (1u64 << (i_b & 63u64))) != 0u64
+        assert (out[i_c >> 6u64] & (1u64 << (i_c & 63u64))) == 0u64
+
+        // Slot 2 overlapping claim (i_a + i_c) is rejected atomically (i_c must NOT be reserved).
+        sim_set_active_mod_slot(st, 2u16)
+        let m2_bad: [u64; 64] = [0u64; 64]
+        m2_bad[i_a >> 6u64] = 1u64 << (i_a & 63u64)
+        m2_bad[i_c >> 6u64] = m2_bad[i_c >> 6u64] | (1u64 << (i_c & 63u64))
+        assert !WorldWrite.reserve_generation_cells(0i32, 2i32, 3i32, 4i32, m2_bad)
+        assert WorldRead.reserved_generation_cells(0i32, 2i32, 3i32, 4i32, mut out)
+        assert (out[i_c >> 6u64] & (1u64 << (i_c & 63u64))) == 0u64
+
+        // Slot 2 disjoint claim (i_c) succeeds and merges into the union.
+        let m2_ok: [u64; 64] = [0u64; 64]
+        m2_ok[i_c >> 6u64] = 1u64 << (i_c & 63u64)
+        assert WorldWrite.reserve_generation_cells(0i32, 2i32, 3i32, 4i32, m2_ok)
+
+        // Decorator on neighbor (3, 4) (Chebyshev dist 1): cannot reserve, CAN read (2, 3), cannot read (5, 5).
+        sim_set_gen_stage(st, 0i32, 3i32, 4i32, CHUNK_STAGE_RAW_GEN, -4i32, 19i32, 1i32)
+        assert !WorldWrite.reserve_generation_cells(0i32, 3i32, 4i32, 4i32, m2_ok)
+        assert WorldRead.reserved_generation_cells(0i32, 2i32, 3i32, 4i32, mut out)
+        assert (out[i_a >> 6u64] & (1u64 << (i_a & 63u64))) != 0u64
+        assert (out[i_c >> 6u64] & (1u64 << (i_c & 63u64))) != 0u64
+        assert !WorldRead.reserved_generation_cells(0i32, 5i32, 5i32, 4i32, mut out)
+
+        // Unclaimed control section returns true with all zeros.
+        assert WorldRead.reserved_generation_cells(0i32, 2i32, 3i32, 5i32, mut out)
+        assert out[i_a >> 6u64] == 0u64
+
+        // Promotion (CHUNK_STAGE_FULL) on (2, 3): reads center, rejects reserve & neighbor, then release clears.
+        sim_set_gen_stage(st, 0i32, 2i32, 3i32, CHUNK_STAGE_FULL, -4i32, 19i32, 1i32)
+        assert !WorldWrite.reserve_generation_cells(0i32, 2i32, 3i32, 4i32, m2_ok)
+        assert !WorldRead.reserved_generation_cells(0i32, 3i32, 3i32, 4i32, mut out)
+        assert WorldRead.reserved_generation_cells(0i32, 2i32, 3i32, 4i32, mut out)
+        assert (out[i_b >> 6u64] & (1u64 << (i_b & 63u64))) != 0u64
+
+        // Slot 1 clear drops i_a/i_b while keeping slot 2's i_c.
+        std.sync.Shared.with_mutex<SimState, ()>(st, |mut s: SimState| {
+            sim_gen_cells_clear_slot_locked(mut s.worldgen, 1u32)
+        })
+        assert WorldRead.reserved_generation_cells(0i32, 2i32, 3i32, 4i32, mut out)
+        assert (out[i_a >> 6u64] & (1u64 << (i_a & 63u64))) == 0u64
+        assert (out[i_c >> 6u64] & (1u64 << (i_c & 63u64))) != 0u64
+
+        sim_release_generation_cells(st, 0i32, 2i32, 3i32)
+        assert sim_generation_cells_section_count(st) == 0u64
+        assert WorldRead.reserved_generation_cells(0i32, 2i32, 3i32, 4i32, mut out)
+        assert out[i_c >> 6u64] == 0u64
+        sim_clear_gen_stage(st)
+
+        // Wire codec round-trip.
+        let rbuf: [u8; 528] = [0u8; 528]
+        assert encode_reserve_gen_cells_req(mut rbuf, -1i32, 2i32, -3i32, 4i32, m1b)
+        assert !encode_reserve_gen_cells_req(mut rbuf, 0i32, 0i32, 0i32, 0i32, short_m)
+        let resp: [u8; 513] = [0u8; 513]
+        resp[0u64] = 1u8
+        let w: u64 = 0u64
+        while w < 64u64 {
+            wire.put_u64_le(mut resp, 1u64 + w * 8u64, wire.get_u64_le(rbuf, 16u64 + w * 8u64))
+            w += 1u64
+        }
+        assert decode_reserved_gen_cells_resp(resp, mut out)
+        assert out[i_a >> 6u64] == m1b[i_a >> 6u64] && out[i_b >> 6u64] == m1b[i_b >> 6u64]
+    }
+    std.sync.Shared.release_mutex<SimState>(move st)
+}

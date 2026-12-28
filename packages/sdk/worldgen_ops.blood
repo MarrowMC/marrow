@@ -777,6 +777,12 @@ pub struct SimWorldGenState {
     pub find_next_req_id: u32
     /// When `true`, new `SimHost` `structure_find` jobs remain `PENDING` until `sim_complete_structure_finds`.
     pub find_hold_pending: bool
+    /// Active simulated chunk-generation stage context for generation-cell reservations.
+    pub gen_stage: SimGenStageCtx
+    /// Claimed 16x16x16 generation-cell reservation sections (allocated only for non-zero claims).
+    pub gen_cell_sections: Vec<SimGenCellSection>
+    /// Count of distinct `(dim, cx, cz)` chunks currently represented in `gen_cell_sections`.
+    pub gen_cell_chunk_count: u64
 }
 
 /// Creates an empty `SimWorldGenState` (default `sea_level = 63`, `height = 64`).
@@ -799,6 +805,9 @@ pub fn sim_worldgen_state_new() -> SimWorldGenState {
         find_jobs: Vec.new<SimStructureFindJob>(),
         find_next_req_id: 1u32,
         find_hold_pending: false,
+        gen_stage: sim_gen_stage_ctx_none(),
+        gen_cell_sections: Vec.new<SimGenCellSection>(),
+        gen_cell_chunk_count: 0u64,
     }
 }
 
@@ -1972,4 +1981,425 @@ pub fn sim_structure_find_clear_slot_locked(mut wg: SimWorldGenState, slot: u32)
             i += 1u64
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Cooperative generation-cell reservations (#2159)
+// ---------------------------------------------------------------------------
+
+/// Number of `u64` words in one 16x16x16 section reservation mask (`4,096` bits, YZX order).
+pub const GEN_CELL_MASK_WORDS: u64 = 64u64
+/// Byte length of one 64-word reservation mask (`512` bytes).
+pub const GEN_CELL_MASK_BYTES: u64 = 512u64
+/// SDK vtable request byte length for `OP_WW_RESERVE_GENERATION_CELLS` (`dim, cx, cz, sec_y: i32` + `512 B`).
+pub const GEN_CELL_RESERVE_REQ_BYTES: u64 = 528u64
+/// SDK vtable and host-call request byte length for `OP_WR_RESERVED_GENERATION_CELLS` (`dim, cx, cz, sec_y: i32`).
+pub const GEN_CELL_READ_REQ_BYTES: u64 = 16u64
+/// SDK vtable and host-call response byte length for `OP_WR_RESERVED_GENERATION_CELLS` (`ok: u8` + `512 B`).
+pub const GEN_CELL_READ_RESP_BYTES: u64 = 513u64
+/// Maximum concurrently tracked chunks with generation-cell reservations.
+pub const GEN_CELL_MAX_TRACKED_CHUNKS: u64 = 4096u64
+/// Maximum concurrently tracked sections with generation-cell reservations.
+pub const GEN_CELL_MAX_TRACKED_SECTIONS: u64 = 16384u64
+
+/// Active simulated chunk-generation stage context for `SimHost` cell-reservation gating.
+@derive(Copy, Eq)
+pub struct SimGenStageCtx {
+    /// Whether a chunk-generation stage is currently active.
+    pub active: bool
+    /// Active `CHUNK_STAGE_*` ordinal (`NOISE`/`SURFACE`/`CARVE`/`RAW_GEN`/`TOP_LAYER`/`FULL`).
+    pub stage: u8
+    /// Active dimension ID.
+    pub dim: i32
+    /// Active center chunk X coordinate.
+    pub cx: i32
+    /// Active center chunk Z coordinate.
+    pub cz: i32
+    /// Inclusive minimum section Y of the active chunk.
+    pub min_sec_y: i32
+    /// Inclusive maximum section Y of the active chunk.
+    pub max_sec_y: i32
+    /// Chebyshev chunk radius readable around `(cx, cz)` during `RAW_GEN` / `TOP_LAYER`.
+    pub decorate_radius: i32
+}
+
+/// One mod slot's 64-word reservation mask inside a `SimGenCellSection`.
+@derive(Copy)
+pub struct SimGenCellOwner {
+    /// Owning mod slot index.
+    pub slot: u32
+    /// 4,096-bit YZX reservation mask owned by `slot`.
+    pub mask: [u64; 64]
+}
+
+/// One claimed 16x16x16 section's simulated generation-cell reservations.
+pub struct SimGenCellSection {
+    /// Dimension ID.
+    pub dim: i32
+    /// Chunk X coordinate.
+    pub cx: i32
+    /// Chunk Z coordinate.
+    pub cz: i32
+    /// Section Y coordinate.
+    pub sec_y: i32
+    /// Bitwise OR of all owning slots' masks.
+    pub union_mask: [u64; 64]
+    /// Per-slot ownership masks.
+    pub owners: Vec<SimGenCellOwner>
+}
+
+/// Returns an inactive `SimGenStageCtx`.
+@budget(max_heap_allocs: 0)
+pub fn sim_gen_stage_ctx_none() -> SimGenStageCtx {
+    SimGenStageCtx {
+        active: false, stage: 0u8, dim: 0i32, cx: 0i32, cz: 0i32,
+        min_sec_y: -4i32, max_sec_y: 19i32, decorate_radius: 1i32,
+    }
+}
+
+/// Returns the YZX cell index `(ly << 8) | (lz << 4) | lx` for local coords in `0..16`.
+@budget(max_heap_allocs: 0)
+pub fn gen_cell_index(lx: u32, ly: u32, lz: u32) -> u32 {
+    ((ly & 15u32) << 8u32) | ((lz & 15u32) << 4u32) | (lx & 15u32)
+}
+
+/// Encodes `OP_WW_RESERVE_GENERATION_CELLS` (`528 B`) into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_reserve_gen_cells_req(mut out: [u8], dim: i32, cx: i32, cz: i32, sec_y: i32, mask: [u64]) -> bool {
+    if mask.len() != GEN_CELL_MASK_WORDS || out.len() < GEN_CELL_RESERVE_REQ_BYTES {
+        return false
+    }
+    wire.put_i32_le(mut out, 0u64, dim)
+    wire.put_i32_le(mut out, 4u64, cx)
+    wire.put_i32_le(mut out, 8u64, cz)
+    wire.put_i32_le(mut out, 12u64, sec_y)
+    let w: u64 = 0u64
+    while w < GEN_CELL_MASK_WORDS {
+        wire.put_u64_le(mut out, 16u64 + w * 8u64, mask[w])
+        w += 1u64
+    }
+    true
+}
+
+/// Encodes `OP_WR_RESERVED_GENERATION_CELLS` (`16 B`) into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_reserved_gen_cells_req(mut out: [u8], dim: i32, cx: i32, cz: i32, sec_y: i32) -> bool {
+    if out.len() < GEN_CELL_READ_REQ_BYTES {
+        return false
+    }
+    wire.put_i32_le(mut out, 0u64, dim)
+    wire.put_i32_le(mut out, 4u64, cx)
+    wire.put_i32_le(mut out, 8u64, cz)
+    wire.put_i32_le(mut out, 12u64, sec_y)
+    true
+}
+
+/// Decodes `OP_WR_RESERVED_GENERATION_CELLS` response (`ok: u8` + `512 B` when `ok == 1`) into `out`.
+@budget(max_heap_allocs: 0)
+pub fn decode_reserved_gen_cells_resp(resp: [u8], mut out: [u64]) -> bool {
+    if out.len() != GEN_CELL_MASK_WORDS || resp.len() < 1u64 || resp[0u64] != 1u8 || resp.len() < GEN_CELL_READ_RESP_BYTES {
+        return false
+    }
+    let w: u64 = 0u64
+    while w < GEN_CELL_MASK_WORDS {
+        out[w] = wire.get_u64_le(resp, 1u64 + w * 8u64)
+        w += 1u64
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_gen_stage_is_terrain(stage: u8) -> bool {
+    stage == CHUNK_STAGE_NOISE || stage == CHUNK_STAGE_SURFACE || stage == CHUNK_STAGE_CARVE
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_gen_stage_is_decorate(stage: u8) -> bool {
+    stage == CHUNK_STAGE_RAW_GEN || stage == CHUNK_STAGE_TOP_LAYER
+}
+
+/// Applies `WorldWrite.reserve_generation_cells` against `wg` for `slot`.
+pub fn sim_reserve_generation_cells_locked(
+    mut wg: SimWorldGenState,
+    slot: u32,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    sec_y: i32,
+    mask: [u64],
+) -> bool {
+    if slot >= 1024u32 || mask.len() != GEN_CELL_MASK_WORDS {
+        return false
+    }
+    let ctx: SimGenStageCtx = wg.gen_stage
+    if !ctx.active || !sim_gen_stage_is_terrain(ctx.stage) {
+        return false
+    }
+    if ctx.dim != dim || ctx.cx != cx || ctx.cz != cz || sec_y < ctx.min_sec_y || sec_y > ctx.max_sec_y {
+        return false
+    }
+    let any: u64 = 0u64
+    let w: u64 = 0u64
+    while w < GEN_CELL_MASK_WORDS {
+        any = any | mask[w]
+        w += 1u64
+    }
+    if any == 0u64 {
+        return true
+    }
+    let si: u64 = 0u64
+    let found_idx: Option<u64> = .None
+    let chunk_exists: bool = false
+    while si < wg.gen_cell_sections.len() {
+        if wg.gen_cell_sections[si].dim == dim && wg.gen_cell_sections[si].cx == cx && wg.gen_cell_sections[si].cz == cz {
+            chunk_exists = true
+            if wg.gen_cell_sections[si].sec_y == sec_y {
+                found_idx = .Some(si)
+                break
+            }
+        }
+        si += 1u64
+    }
+    if found_idx is .Some(idx) {
+        let own_idx: Option<u64> = .None
+        let oi: u64 = 0u64
+        while oi < wg.gen_cell_sections[idx].owners.len() {
+            if wg.gen_cell_sections[idx].owners[oi].slot == slot {
+                own_idx = .Some(oi)
+                break
+            }
+            oi += 1u64
+        }
+        w = 0u64
+        while w < GEN_CELL_MASK_WORDS {
+            let own_w: u64 = if own_idx is .Some(k) { wg.gen_cell_sections[idx].owners[k].mask[w] } else { 0u64 }
+            let other_w: u64 = wg.gen_cell_sections[idx].union_mask[w] & (~own_w)
+            if (mask[w] & other_w) != 0u64 {
+                return false
+            }
+            w += 1u64
+        }
+        if own_idx is .Some(k) {
+            w = 0u64
+            while w < GEN_CELL_MASK_WORDS {
+                wg.gen_cell_sections[idx].owners[k].mask[w] = wg.gen_cell_sections[idx].owners[k].mask[w] | mask[w]
+                wg.gen_cell_sections[idx].union_mask[w] = wg.gen_cell_sections[idx].union_mask[w] | mask[w]
+                w += 1u64
+            }
+        } else {
+            let arr: [u64; 64] = [0u64; 64]
+            w = 0u64
+            while w < GEN_CELL_MASK_WORDS {
+                arr[w] = mask[w]
+                wg.gen_cell_sections[idx].union_mask[w] = wg.gen_cell_sections[idx].union_mask[w] | mask[w]
+                w += 1u64
+            }
+            wg.gen_cell_sections[idx].owners.push(SimGenCellOwner { slot: slot, mask: arr })
+        }
+        return true
+    }
+    if wg.gen_cell_sections.len() >= GEN_CELL_MAX_TRACKED_SECTIONS {
+        return false
+    }
+    if !chunk_exists && wg.gen_cell_chunk_count >= GEN_CELL_MAX_TRACKED_CHUNKS {
+        return false
+    }
+    let arr: [u64; 64] = [0u64; 64]
+    w = 0u64
+    while w < GEN_CELL_MASK_WORDS {
+        arr[w] = mask[w]
+        w += 1u64
+    }
+    let owners: Vec<SimGenCellOwner> = Vec.with_capacity<SimGenCellOwner>(1u64)
+    owners.push(SimGenCellOwner { slot: slot, mask: arr })
+    wg.gen_cell_sections.push(SimGenCellSection {
+        dim: dim, cx: cx, cz: cz, sec_y: sec_y, union_mask: arr, owners: move owners,
+    })
+    if !chunk_exists {
+        wg.gen_cell_chunk_count += 1u64
+    }
+    true
+}
+
+/// Applies `WorldRead.reserved_generation_cells` against `wg`.
+@budget(max_heap_allocs: 0)
+pub fn sim_reserved_generation_cells_locked(
+    wg: SimWorldGenState,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    sec_y: i32,
+    mut out: [u64],
+) -> bool {
+    if out.len() != GEN_CELL_MASK_WORDS {
+        return false
+    }
+    let ctx: SimGenStageCtx = wg.gen_stage
+    if !ctx.active || ctx.dim != dim || sec_y < ctx.min_sec_y || sec_y > ctx.max_sec_y {
+        return false
+    }
+    let allowed: bool = if sim_gen_stage_is_terrain(ctx.stage) || ctx.stage == CHUNK_STAGE_FULL {
+        cx == ctx.cx && cz == ctx.cz
+    } else if sim_gen_stage_is_decorate(ctx.stage) {
+        let r: i64 = if ctx.decorate_radius < 0i32 { 0i64 } else { ctx.decorate_radius.to_i64() }
+        let dx: i64 = cx.to_i64() - ctx.cx.to_i64()
+        let dz: i64 = cz.to_i64() - ctx.cz.to_i64()
+        let adx: i64 = if dx < 0i64 { -dx } else { dx }
+        let adz: i64 = if dz < 0i64 { -dz } else { dz }
+        adx <= r && adz <= r
+    } else {
+        false
+    }
+    if !allowed {
+        return false
+    }
+    let w: u64 = 0u64
+    while w < GEN_CELL_MASK_WORDS {
+        out[w] = 0u64
+        w += 1u64
+    }
+    let i: u64 = 0u64
+    while i < wg.gen_cell_sections.len() {
+        if wg.gen_cell_sections[i].dim == dim
+            && wg.gen_cell_sections[i].cx == cx
+            && wg.gen_cell_sections[i].cz == cz
+            && wg.gen_cell_sections[i].sec_y == sec_y
+        {
+            w = 0u64
+            while w < GEN_CELL_MASK_WORDS {
+                out[w] = wg.gen_cell_sections[i].union_mask[w]
+                w += 1u64
+            }
+            return true
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Releases all simulated generation-cell reservations for `(dim, cx, cz)`.
+pub fn sim_release_generation_cells_locked(mut wg: SimWorldGenState, dim: i32, cx: i32, cz: i32) {
+    let removed_any: bool = false
+    let i: u64 = 0u64
+    while i < wg.gen_cell_sections.len() {
+        if wg.gen_cell_sections[i].dim == dim
+            && wg.gen_cell_sections[i].cx == cx
+            && wg.gen_cell_sections[i].cz == cz
+        {
+            try { let _ = wg.gen_cell_sections.swap_remove(i)? } catch { _ => () }
+            removed_any = true
+        } else {
+            i += 1u64
+        }
+    }
+    if removed_any && wg.gen_cell_chunk_count > 0u64 {
+        wg.gen_cell_chunk_count -= 1u64
+    }
+}
+
+/// Removes all simulated generation-cell reservations owned by `slot`.
+pub fn sim_gen_cells_clear_slot_locked(mut wg: SimWorldGenState, slot: u32) {
+    let i: u64 = 0u64
+    let dropped_sec: bool = false
+    while i < wg.gen_cell_sections.len() {
+        let changed: bool = false
+        let oi: u64 = 0u64
+        while oi < wg.gen_cell_sections[i].owners.len() {
+            if wg.gen_cell_sections[i].owners[oi].slot == slot {
+                try { let _ = wg.gen_cell_sections[i].owners.swap_remove(oi)? } catch { _ => () }
+                changed = true
+            } else {
+                oi += 1u64
+            }
+        }
+        if changed && wg.gen_cell_sections[i].owners.len() == 0u64 {
+            try { let _ = wg.gen_cell_sections.swap_remove(i)? } catch { _ => () }
+            dropped_sec = true
+        } else {
+            if changed {
+                let u: [u64; 64] = [0u64; 64]
+                let k: u64 = 0u64
+                while k < wg.gen_cell_sections[i].owners.len() {
+                    let w: u64 = 0u64
+                    while w < GEN_CELL_MASK_WORDS {
+                        u[w] = u[w] | wg.gen_cell_sections[i].owners[k].mask[w]
+                        w += 1u64
+                    }
+                    k += 1u64
+                }
+                wg.gen_cell_sections[i].union_mask = u
+            }
+            i += 1u64
+        }
+    }
+    if dropped_sec {
+        let chunks: u64 = 0u64
+        let a: u64 = 0u64
+        while a < wg.gen_cell_sections.len() {
+            let seen: bool = false
+            let b: u64 = 0u64
+            while b < a {
+                if wg.gen_cell_sections[b].dim == wg.gen_cell_sections[a].dim
+                    && wg.gen_cell_sections[b].cx == wg.gen_cell_sections[a].cx
+                    && wg.gen_cell_sections[b].cz == wg.gen_cell_sections[a].cz
+                {
+                    seen = true
+                    break
+                }
+                b += 1u64
+            }
+            if !seen { chunks += 1u64 }
+            a += 1u64
+        }
+        wg.gen_cell_chunk_count = chunks
+    }
+}
+
+/// Sets the active simulated chunk-generation stage context in `SimHost`.
+pub fn sim_set_gen_stage(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    stage: u8,
+    min_sec_y: i32,
+    max_sec_y: i32,
+    decorate_radius: i32,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.worldgen.gen_stage = SimGenStageCtx {
+            active: true, stage: stage, dim: dim, cx: cx, cz: cz,
+            min_sec_y: min_sec_y, max_sec_y: max_sec_y, decorate_radius: decorate_radius,
+        }
+    })
+}
+
+/// Clears the active simulated chunk-generation stage context in `SimHost`.
+pub fn sim_clear_gen_stage(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.worldgen.gen_stage = sim_gen_stage_ctx_none()
+    })
+}
+
+/// Releases all simulated generation-cell reservations for `(dim, cx, cz)` in `SimHost`.
+pub fn sim_release_generation_cells(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, cx: i32, cz: i32) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_release_generation_cells_locked(mut st.worldgen, dim, cx, cz)
+    })
+}
+
+/// Returns the number of currently allocated simulated generation-cell sections in `SimHost`.
+pub fn sim_generation_cells_section_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.worldgen.gen_cell_sections.len()
+    })
+}
+
+/// Clears all simulated generation-cell reservations and resets the active stage in `SimHost`.
+pub fn sim_reset_generation_cells(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.worldgen.gen_cell_sections.clear()
+        st.worldgen.gen_cell_chunk_count = 0u64
+        st.worldgen.gen_stage = sim_gen_stage_ctx_none()
+    })
 }

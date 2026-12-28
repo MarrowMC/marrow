@@ -52,6 +52,10 @@ pub const SYNC_OP_DIM_WORLDGEN_JSON: u32 = 716u32
 pub const SYNC_OP_STRUCTURE_FIND: u32 = 720u32
 /// Host sync opcode: poll a mod-scoped nearest-structure search.
 pub const SYNC_OP_STRUCTURE_FIND_POLL: u32 = 721u32
+/// Host sync opcode: reserve a 64-word YZX cell mask in the active pre-decoration center chunk section.
+pub const SYNC_OP_RESERVE_GENERATION_CELLS: u32 = 723u32
+/// Host sync opcode: read the union 64-word YZX reserved-cell mask for an allowed generation chunk section.
+pub const SYNC_OP_RESERVED_GENERATION_CELLS: u32 = 724u32
 
 /// Hook ID (`28`) of `HOOK_CHUNK_NOISE`.
 priv const RT_HOOK_ID_CHUNK_NOISE: u16 = 28u16
@@ -73,6 +77,7 @@ pub fn rt_is_wr_worldgen_op(op: u32) -> bool {
         || op == marrow.OP_WR_CHUNK_STRUCTURE_REFS
         || op == marrow.OP_WR_STRUCTURES_AT
         || op == marrow.OP_WR_WORLD_SPAWN
+        || op == marrow.OP_WR_RESERVED_GENERATION_CELLS
 }
 
 /// Returns `true` when `op` is a Pillar T PR 2 `WorldWrite` worldgen opcode.
@@ -84,6 +89,7 @@ pub fn rt_is_ww_worldgen_op(op: u32) -> bool {
         || op == marrow.OP_WW_SET_WORLD_SPAWN
         || op == marrow.OP_WW_SET_BIOME
         || op == marrow.OP_WW_SET_SIGN_TEXT
+        || op == marrow.OP_WW_RESERVE_GENERATION_CELLS
 }
 
 @budget(max_heap_allocs: 0)
@@ -538,6 +544,50 @@ pub fn rt_dispatch_wr_worldgen_raw(
     let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
     if rt_bridge_uses_live_world(b_sl[0u64]) && !b_sl[0u64].is_server_hook {
         return abi_vtable.SVC_ERR_DENIED
+    }
+    if op == marrow.OP_WR_RESERVED_GENERATION_CELLS {
+        if b_sl[0u64].mod_cfg.remote_session {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if in_len.to_u64() != marrow.GEN_CELL_READ_REQ_BYTES || in_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap.to_u64() < marrow.GEN_CELL_READ_RESP_BYTES {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 16] = [0u8; 16]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let resp: [u8; 513] = [0u8; 513]
+        if rt_bridge_uses_live_world(b_sl[0u64]) {
+            if !rt_in_chunk_gen_or_decorate(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn == 0u64 {
+                return svc_reply_u8(out_ptr, out_cap, 0u8)
+            }
+            let rc: i32 = rt_host_sync_call_read(b_sl[0u64], SYNC_OP_RESERVED_GENERATION_CELLS, req, mut resp)
+            if rc < 1i32 || rc.to_u64() > 513u64 {
+                return svc_reply_u8(out_ptr, out_cap, 0u8)
+            }
+            return svc_reply_bytes(out_ptr, out_cap, resp[0u64..rc.to_u64()])
+        }
+        let words: [u64; 64] = [0u64; 64]
+        let ok: bool = marrow.sim_reserved_generation_cells_locked(
+            b_sl[0u64].sim.worldgen,
+            wire.get_i32_le(req, 0u64),
+            wire.get_i32_le(req, 4u64),
+            wire.get_i32_le(req, 8u64),
+            wire.get_i32_le(req, 12u64),
+            mut words,
+        )
+        if !ok {
+            return svc_reply_u8(out_ptr, out_cap, 0u8)
+        }
+        resp[0u64] = 1u8
+        let w: u64 = 0u64
+        while w < marrow.GEN_CELL_MASK_WORDS {
+            wire.put_u64_le(mut resp, 1u64 + w * 8u64, words[w])
+            w += 1u64
+        }
+        return svc_reply_bytes(out_ptr, out_cap, resp)
     }
     if op == marrow.OP_WR_SAMPLE_GEN_COLUMNS {
         let il: u64 = in_len.to_u64()
@@ -1182,4 +1232,127 @@ pub fn rt_dispatch_wr_structure_find_poll_raw(
     let _ = marrow.encode_structure_find_result(mut resp, res)
     sys.SysC.msys_mem_write(out_ptr, resp)
     24i32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rt_in_terrain_stage_hook(b: HostBridge) -> bool {
+    let hid: u16 = b.current_event.hook_id
+    hid == RT_HOOK_ID_CHUNK_NOISE || hid == RT_HOOK_ID_CHUNK_SURFACE || hid == RT_HOOK_ID_CHUNK_CARVE
+}
+
+/// Applies `WorldWrite.reserve_generation_cells` for `mod_slot` against `b`.
+pub fn rtw_reserve_generation_cells(
+    mut b: HostBridge,
+    mod_slot: u32,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    sec_y: i32,
+    mask: [u64],
+) -> bool needs { sys.SysC } {
+    if mod_slot >= MAX_MOD_SLOTS || mask.len() != marrow.GEN_CELL_MASK_WORDS || b.mod_cfg.remote_session {
+        return false
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return false
+    }
+    if rt_bridge_uses_live_world(b) {
+        if !b.is_server_hook || !rt_in_terrain_stage_hook(b) || b.host_sync_call_fn == 0u64 {
+            return false
+        }
+        let req: [u8; 532] = [0u8; 532]
+        wire.put_u32_le(mut req, 0u64, mod_slot)
+        if !marrow.encode_reserve_gen_cells_req(mut req[4u64..532u64], dim, cx, cz, sec_y, mask) {
+            return false
+        }
+        let out: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_RESERVE_GENERATION_CELLS, req, mut out)
+        return rc == 1i32 && out[0u64] == 1u8
+    }
+    marrow.sim_reserve_generation_cells_locked(mut b.sim.worldgen, mod_slot, dim, cx, cz, sec_y, mask)
+}
+
+/// Applies `WorldRead.reserved_generation_cells` against `b`.
+pub fn rtw_reserved_generation_cells(
+    b: HostBridge,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    sec_y: i32,
+    mut out: [u64],
+) -> bool needs { sys.SysC } {
+    if out.len() != marrow.GEN_CELL_MASK_WORDS || b.mod_cfg.remote_session {
+        return false
+    }
+    if rt_bridge_uses_live_world(b) {
+        if !b.is_server_hook || !rt_in_chunk_gen_or_decorate(b) || b.host_sync_call_fn == 0u64 {
+            return false
+        }
+        let req: [u8; 16] = [0u8; 16]
+        if !marrow.encode_reserved_gen_cells_req(mut req, dim, cx, cz, sec_y) {
+            return false
+        }
+        let resp: [u8; 513] = [0u8; 513]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_RESERVED_GENERATION_CELLS, req, mut resp)
+        if rc < 1i32 || rc.to_u64() > 513u64 {
+            return false
+        }
+        return marrow.decode_reserved_gen_cells_resp(resp[0u64..rc.to_u64()], mut out)
+    }
+    marrow.sim_reserved_generation_cells_locked(b.sim.worldgen, dim, cx, cz, sec_y, mut out)
+}
+
+/// Raw-pointer dispatcher for `OP_WW_RESERVE_GENERATION_CELLS` (slot-attributed).
+pub fn rt_dispatch_ww_reserve_gen_cells_raw(
+    bh: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    if mod_slot >= MAX_MOD_SLOTS { return abi_vtable.SVC_ERR_DENIED }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].mod_cfg.remote_session || (rt_bridge_uses_live_world(b_sl[0u64]) && !b_sl[0u64].is_server_hook) {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if in_len.to_u64() != marrow.GEN_CELL_RESERVE_REQ_BYTES || in_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let hc_req: [u8; 532] = [0u8; 532]
+    wire.put_u32_le(mut hc_req, 0u64, mod_slot)
+    sys.SysC.msys_mem_copy(in_ptr, mut hc_req[4u64..532u64])
+    if b_sl[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b_sl[0u64].sim_sink_handle)
+        return svc_reply_u8(out_ptr, out_cap, 0u8)
+    }
+    if rt_bridge_uses_live_world(b_sl[0u64]) {
+        if !rt_in_terrain_stage_hook(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn == 0u64 {
+            return svc_reply_u8(out_ptr, out_cap, 0u8)
+        }
+        let out: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_RESERVE_GENERATION_CELLS, hc_req, mut out)
+        return svc_reply_u8(out_ptr, out_cap, if rc == 1i32 && out[0u64] == 1u8 { 1u8 } else { 0u8 })
+    }
+    let mask: [u64; 64] = [0u64; 64]
+    let w: u64 = 0u64
+    while w < marrow.GEN_CELL_MASK_WORDS {
+        mask[w] = wire.get_u64_le(hc_req, 20u64 + w * 8u64)
+        w += 1u64
+    }
+    let ok: bool = marrow.sim_reserve_generation_cells_locked(
+        mut b_sl[0u64].sim.worldgen,
+        mod_slot,
+        wire.get_i32_le(hc_req, 4u64),
+        wire.get_i32_le(hc_req, 8u64),
+        wire.get_i32_le(hc_req, 12u64),
+        wire.get_i32_le(hc_req, 16u64),
+        mask,
+    )
+    svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
 }

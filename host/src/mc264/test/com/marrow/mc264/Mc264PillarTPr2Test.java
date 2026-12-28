@@ -4302,6 +4302,152 @@ public final class Mc264PillarTPr2Test {
                 && Math.abs(minZ - (float) (5.0 / 16.0 + off.z)) < 1.0e-5f, "i1874-rt: poppy includes getOffset");
         }
     }
+    private static void testIssue2159GenCellReservations() throws Exception {
+        Mc264GenCellReservations.reset();
+        try {
+            // Codec validation & outside-stage fail-closed (returns rc=1, ok=0, no error).
+            byte[] out = new byte[WorldGenCodec.GEN_CELL_READ_RESP_BYTES];
+            check(Mc264StagedChunkGen.handleSyncCall(
+                null, null, WorldGenCodec.SYNC_OP_RESERVE_GENERATION_CELLS, new byte[10], 10, out, 1) < 0,
+                "i2159: short reserve req rejected");
+            check(Mc264StagedChunkGen.handleSyncCall(
+                null, null, WorldGenCodec.SYNC_OP_RESERVED_GENERATION_CELLS, new byte[8], 8, out, out.length) < 0,
+                "i2159: short read req rejected");
+            check(Mc264StagedChunkGen.handleSyncCall(
+                null, null, WorldGenCodec.SYNC_OP_RESERVED_GENERATION_CELLS, new byte[16], 16, out, 512) < 0,
+                "i2159: small read out rejected");
+            byte[] rreq = new byte[WorldGenCodec.GEN_CELL_RESERVE_HC_REQ_BYTES];
+            check(Mc264StagedChunkGen.handleSyncCall(
+                null, null, WorldGenCodec.SYNC_OP_RESERVE_GENERATION_CELLS, rreq, rreq.length, out, 1) == 1
+                && out[0] == 0, "i2159: reserve outside stage returns ok=0");
+            check(Mc264StagedChunkGen.handleSyncCall(
+                null, null, WorldGenCodec.SYNC_OP_RESERVED_GENERATION_CELLS, new byte[16], 16, out, out.length) == 1
+                && out[0] == 0, "i2159: read outside stage returns ok=0");
+
+            // All-zero claim does not allocate.
+            long[] zero = new long[64];
+            long[] got = new long[64];
+            check(Mc264GenCellReservations.reserveUnchecked(1, 0, 0, 0, 4, zero), "i2159: zero claim ok");
+            check(Mc264GenCellReservations.trackedChunkCount() == 0
+                && Mc264GenCellReservations.trackedSectionCount() == 0
+                && !Mc264GenCellReservations.hasAny(), "i2159: zero claim no-alloc");
+
+            // Two slots, same-slot merge, atomic cross-slot overlap rejection, clearSlot, releaseChunk.
+            long[] m1 = new long[64];
+            m1[0] = 0b0011L;
+            long[] m1b = new long[64];
+            m1b[0] = 0b0110L;
+            check(Mc264GenCellReservations.reserveUnchecked(1, 0, 2, 3, 4, m1), "i2159: slot 1 claim");
+            check(Mc264GenCellReservations.reserveUnchecked(1, 0, 2, 3, 4, m1b), "i2159: slot 1 merge");
+            long[] m2Bad = new long[64];
+            m2Bad[0] = 0b1001L; // bit 0 conflicts with slot 1, bit 3 must not leak
+            check(!Mc264GenCellReservations.reserveUnchecked(2, 0, 2, 3, 4, m2Bad), "i2159: slot 2 overlap rejected");
+            Mc264GenCellReservations.readUnchecked(0, 2, 3, 4, got);
+            check(got[0] == 0b0111L, "i2159: atomic reject left mask 0b0111");
+            long[] m2Ok = new long[64];
+            m2Ok[0] = 0b1000L;
+            m2Ok[63] = 1L << 63;
+            check(Mc264GenCellReservations.reserveUnchecked(2, 0, 2, 3, 4, m2Ok), "i2159: slot 2 disjoint ok");
+            Mc264GenCellReservations.readUnchecked(0, 2, 3, 4, got);
+            check(got[0] == 0b1111L && got[63] == (1L << 63), "i2159: union matches");
+            Mc264GenCellReservations.readUnchecked(0, 2, 3, 5, got);
+            check(got[0] == 0L && got[63] == 0L, "i2159: unclaimed section is zeros");
+
+            Mc264GenCellReservations.clearSlot(1);
+            Mc264GenCellReservations.readUnchecked(0, 2, 3, 4, got);
+            check(got[0] == 0b1000L && got[63] == (1L << 63), "i2159: clearSlot kept slot 2");
+            Mc264GenCellReservations.releaseChunk(0, 2, 3);
+            check(Mc264GenCellReservations.trackedChunkCount() == 0
+                && Mc264GenCellReservations.trackedSectionCount() == 0
+                && !Mc264GenCellReservations.hasAny(), "i2159: releaseChunk cleared counters");
+
+            // Multi-threaded determinism across forward & reversed chunk orders and worker counts 1, 2, 4, 8.
+            int numChunks = 64;
+            for (int workers : new int[] { 1, 2, 4, 8 }) {
+                for (boolean reverse : new boolean[] { false, true }) {
+                    Mc264GenCellReservations.reset();
+                    java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(workers);
+                    java.util.List<java.util.concurrent.Future<?>> futs = new java.util.ArrayList<>(numChunks);
+                    for (int idx = 0; idx < numChunks; idx++) {
+                        final int c = reverse ? (numChunks - 1 - idx) : idx;
+                        futs.add(pool.submit(() -> {
+                            long[] a = new long[64];
+                            a[c & 63] = 0x0FL;
+                            long[] b = new long[64];
+                            b[c & 63] = 0xF0L;
+                            long[] conflict = new long[64];
+                            conflict[c & 63] = 0x101L;
+                            if (!Mc264GenCellReservations.reserveUnchecked(1, 0, c, 0, 4, a)) {
+                                throw new AssertionError("slot 1 failed c=" + c);
+                            }
+                            if (Mc264GenCellReservations.reserveUnchecked(2, 0, c, 0, 4, conflict)) {
+                                throw new AssertionError("conflict accepted c=" + c);
+                            }
+                            if (!Mc264GenCellReservations.reserveUnchecked(2, 0, c, 0, 4, b)) {
+                                throw new AssertionError("slot 2 failed c=" + c);
+                            }
+                        }));
+                    }
+                    for (java.util.concurrent.Future<?> f : futs) {
+                        f.get();
+                    }
+                    check(Mc264GenCellReservations.trackedChunkCount() == numChunks
+                        && Mc264GenCellReservations.trackedSectionCount() == numChunks,
+                        "i2159: mt counts w=" + workers + " rev=" + reverse);
+                    // Concurrent reads and releases (plus contested single-section mutual exclusion).
+                    futs.clear();
+                    for (int idx = 0; idx < numChunks; idx++) {
+                        final int c = reverse ? idx : (numChunks - 1 - idx);
+                        futs.add(pool.submit(() -> {
+                            long[] rd = new long[64];
+                            Mc264GenCellReservations.readUnchecked(0, c, 0, 4, rd);
+                            if (rd[c & 63] != 0xFFL) {
+                                throw new AssertionError("bad union c=" + c + " got=" + rd[c & 63]);
+                            }
+                            Mc264GenCellReservations.releaseChunk(0, c, 0);
+                        }));
+                    }
+                    for (java.util.concurrent.Future<?> f : futs) {
+                        f.get();
+                    }
+                    pool.shutdownNow();
+                    check(Mc264GenCellReservations.trackedChunkCount() == 0
+                        && Mc264GenCellReservations.trackedSectionCount() == 0
+                        && !Mc264GenCellReservations.hasAny(),
+                        "i2159: mt released w=" + workers + " rev=" + reverse);
+                }
+            }
+
+            // Contested same-bit claim from 8 distinct slots: exactly 1 slot wins.
+            java.util.concurrent.ExecutorService cpool = java.util.concurrent.Executors.newFixedThreadPool(8);
+            java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.atomic.AtomicInteger wins = new java.util.concurrent.atomic.AtomicInteger();
+            java.util.List<java.util.concurrent.Future<?>> cfuts = new java.util.ArrayList<>(8);
+            for (int s = 0; s < 8; s++) {
+                final int slot = s;
+                cfuts.add(cpool.submit(() -> {
+                    start.await();
+                    long[] m = new long[64];
+                    m[0] = 1L | (1L << (slot + 8));
+                    if (Mc264GenCellReservations.reserveUnchecked(slot, 0, 99, 99, 0, m)) {
+                        wins.incrementAndGet();
+                    }
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (java.util.concurrent.Future<?> f : cfuts) {
+                f.get();
+            }
+            cpool.shutdownNow();
+            check(wins.get() == 1, "i2159: exactly 1 slot wins contested bit, got " + wins.get());
+            Mc264GenCellReservations.readUnchecked(0, 99, 99, 0, got);
+            check(Long.bitCount(got[0]) == 2, "i2159: no loser bits leaked into contested section");
+        } finally {
+            Mc264GenCellReservations.reset();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testConstantsAndHooks();
         testSetBiomeBytecodeInvariants();
@@ -4313,6 +4459,7 @@ public final class Mc264PillarTPr2Test {
         testFullChunkStatusBytecodeInvariants();
         testIssue1695ConstantsAndSlices();
         testIssue1874BlockOutlineBoxesCodec();
+        testIssue2159GenCellReservations();
         boolean rt = hasRuntimeCp();
         if (rt) {
             testRuntimeBehavior();

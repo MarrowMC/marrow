@@ -1155,8 +1155,10 @@ static mrt_svc_dispatch_fn mrt_resolve_svc_dispatch(void) {
 #define MRT_OP_CORE_TW_SCRATCH_TAKE 0x002Fu
 #define MRT_OP_CORE_TW_SCRATCH_PUT 0x0030u
 #define MRT_OP_WR_CHUNK_STRUCTURE_REFS 0x07A4u
+#define MRT_OP_WR_RESERVED_GENERATION_CELLS 0x07F7u
 #define MRT_OP_WW_WRITE_CHUNK_SECTIONS 0x089Au
 #define MRT_OP_WW_WRITE_CHUNK_BIOMES 0x08EEu
+#define MRT_OP_WW_RESERVE_GENERATION_CELLS 0x010804u
 
 typedef struct MrtTwSub {
     uint32_t mod_slot;
@@ -1276,11 +1278,13 @@ static int32_t mrt_tw_svc_allowed(uint32_t svc_id, uint32_t mod_slot, uint32_t o
             || op == MRT_OP_CORE_TW_SCRATCH_PUT) ? 1 : 0;
     }
     if (svc_id == MRT_SVC_WORLD_READ) {
-        return (op == MRT_OP_WR_CHUNK_STRUCTURE_REFS) ? 1 : 0;
+        return (op == MRT_OP_WR_CHUNK_STRUCTURE_REFS
+            || op == MRT_OP_WR_RESERVED_GENERATION_CELLS) ? 1 : 0;
     }
     if (svc_id == MRT_SVC_WORLD_WRITE) {
         return (op == MRT_OP_WW_WRITE_CHUNK_SECTIONS
-            || op == MRT_OP_WW_WRITE_CHUNK_BIOMES) ? 1 : 0;
+            || op == MRT_OP_WW_WRITE_CHUNK_BIOMES
+            || op == MRT_OP_WW_RESERVE_GENERATION_CELLS) ? 1 : 0;
     }
     return 0;
 }

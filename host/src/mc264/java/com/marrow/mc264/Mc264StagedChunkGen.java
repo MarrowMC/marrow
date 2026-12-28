@@ -211,6 +211,10 @@ public final class Mc264StagedChunkGen {
                 primeHeightmapsFor(chunk, WorldGenCodec.CHUNK_STAGE_FULL);
             }
         }
+        if (sl != null && chunk != null && Mc264GenCellReservations.hasAny()) {
+            ChunkPos cp = chunk.getPos();
+            Mc264GenCellReservations.releaseChunk(Mc264Adapter.dimensionId(sl), cp.x(), cp.z());
+        }
     }
 
     static void primeHeightmapsFor(ChunkAccess chunk, int stage) {
@@ -273,6 +277,8 @@ public final class Mc264StagedChunkGen {
             case WorldGenCodec.SYNC_OP_STRUCTURE_FIND -> Mc264StructureFind.hcStructureFind(srv, ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_STRUCTURE_FIND_POLL -> Mc264StructureFind.hcStructureFindPoll(in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_SET_STRUCTURE_EXCLUSIONS -> Mc264StructureExclusions.hcSetStructureExclusions(ad, in, inLen, out, outCap);
+            case WorldGenCodec.SYNC_OP_RESERVE_GENERATION_CELLS -> Mc264GenCellReservations.hcReserve(ad, in, inLen, out, outCap);
+            case WorldGenCodec.SYNC_OP_RESERVED_GENERATION_CELLS -> Mc264GenCellReservations.hcRead(ad, in, inLen, out, outCap);
             default -> -1;
         };
     }
@@ -1805,6 +1811,7 @@ public final class Mc264StagedChunkGen {
     static void reset() {
         DIM_WG_JSON_CACHE.clear();
         PENDING_POI.clear();
+        Mc264GenCellReservations.reset();
         FULL_CHUNK_MODIFIED.set(Boolean.FALSE);
         synchronized (BIOME_RESEND_LOCK) {
             PENDING_BIOME_RESEND.clear();
