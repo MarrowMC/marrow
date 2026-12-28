@@ -31,6 +31,18 @@ test "issue_1996_sdk_terrain_plan_and_scratch_sim_host" {
     assert ctx.dim == -1i32 && ctx.cx == 12i32 && ctx.cz == -34i32
     assert ctx.seed == 0x1122_3344u64 && ctx.data_revision == 9u64 && ctx.world_epoch == 3u64
 
+    // Serialized fallback context reads chunk coords (ev.cx/ev.cz), not block coords (ev.x/ev.z).
+    let ev: EventContext = sample_event_context()
+    ev.dim = 1i32
+    ev.cx = 5i32
+    ev.cz = -9i32
+    ev.x = 80i32
+    ev.z = -144i32
+    let sctx: TerrainWorkerContext = terrain_worker_context_serial(CHUNK_STAGE_NOISE, ev, 77u64, 3u64)
+    assert sctx.dim == 1i32 && sctx.cx == 5i32 && sctx.cz == -9i32
+    assert sctx.seed == 77u64 && sctx.data_revision == 3u64
+    assert sctx.worker_slot == TERRAIN_WORKER_SERIAL_SLOT && sctx.flags == TERRAIN_WORKER_FLAG_SERIAL
+
     let st: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
     defer std.sync.Shared.release_mutex<SimState>(move st)
     provide { SimHost(st) } {
@@ -78,7 +90,14 @@ test "issue_1996_sdk_terrain_plan_and_scratch_sim_host" {
             terrain_scratch_release<TwTestScratch>(move s0b)
             terrain_scratch_drop<TwTestScratch>()
             sim_set_terrain_worker_slot(st, 1u32)
-            terrain_scratch_drop<TwTestScratch>()
+            // Foreign-type terrain_scratch_drop clears the slot handle without dropping the wrong type.
+            let .Some(raw_h1) = TerrainWorker.scratch_take_raw() else { assert false; return }
+            assert raw_h1 != 0u64
+            assert TerrainWorker.scratch_put_raw(raw_h1)
+            terrain_scratch_drop<u64>()
+            assert terrain_scratch_try_claim<TwTestScratch>() is .Missing
+            // Original TwTestScratch box is still intact and can be dropped with its real type.
+            assert std.hot.try_box_drop<TwTestScratch>(raw_h1)
         }
     }
 }

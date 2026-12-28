@@ -249,6 +249,7 @@ priv fn ctl_handle_session_state(mut core: RuntimeCore, payload: [u8]) -> i32 ne
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         b_sl[0u64].mod_cfg.remote_session = remote
+        RtC.mrt_tw_set_remote_blocked(if remote { 1i32 } else { 0i32 })
         if remote {
             world_mirror.clear_entity_aliases_all(mut b_sl[0u64].world_mirror.entities)
         }

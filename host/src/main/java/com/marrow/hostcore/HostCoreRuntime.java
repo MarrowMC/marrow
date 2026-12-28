@@ -13425,6 +13425,10 @@ public final class HostCoreRuntime {
                     snap.putInt(HostAbi.HF_DIMENSION_ID, dimId);
                     snap.putLong(HostAbi.HF_COMBAT_LOOT_POS64, packedChunkPos);
                     snap.putByte(HostAbi.HF_COMBAT_LOOT_FLAGS, stageByte);
+                    if (allowParallel) {
+                        snap.putLong(HostAbi.HF_COMBAT_LOOT_DROPS, seed);
+                        snap.putLong(HostAbi.HF_COMBAT_LOOT_DROPS + 8L, this.lastDataRevision);
+                    }
                 }
             }
             if (snap != null) {
@@ -13436,12 +13440,22 @@ public final class HostCoreRuntime {
                     int prevDim = frame.getInt(HostAbi.HF_DIMENSION_ID);
                     long prevPos64 = frame.getLong(HostAbi.HF_COMBAT_LOOT_POS64);
                     byte prevFlags = frame.getByte(HostAbi.HF_COMBAT_LOOT_FLAGS);
+                    long prevDrop0 = allowParallel ? frame.getLong(HostAbi.HF_COMBAT_LOOT_DROPS) : 0L;
+                    long prevDrop1 = allowParallel ? frame.getLong(HostAbi.HF_COMBAT_LOOT_DROPS + 8L) : 0L;
                     try {
                         frame.putInt(HostAbi.HF_DIMENSION_ID, dimId);
                         frame.putLong(HostAbi.HF_COMBAT_LOOT_POS64, packedChunkPos);
                         frame.putByte(HostAbi.HF_COMBAT_LOOT_FLAGS, stageByte);
+                        if (allowParallel) {
+                            frame.putLong(HostAbi.HF_COMBAT_LOOT_DROPS, seed);
+                            frame.putLong(HostAbi.HF_COMBAT_LOOT_DROPS + 8L, this.lastDataRevision);
+                        }
                         out = dispatchIfActive(hookBit);
                     } finally {
+                        if (allowParallel) {
+                            frame.putLong(HostAbi.HF_COMBAT_LOOT_DROPS + 8L, prevDrop1);
+                            frame.putLong(HostAbi.HF_COMBAT_LOOT_DROPS, prevDrop0);
+                        }
                         frame.putByte(HostAbi.HF_COMBAT_LOOT_FLAGS, prevFlags);
                         frame.putLong(HostAbi.HF_COMBAT_LOOT_POS64, prevPos64);
                         frame.putInt(HostAbi.HF_DIMENSION_ID, prevDim);

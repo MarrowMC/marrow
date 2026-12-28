@@ -692,6 +692,12 @@ priv fn apply_slot_run_job_features(
         if next_flags != cur_flags {
             RtC.mrt_slot_caps_set(s, cur_caps, next_flags)
         }
+        if is_live && parallel_terrain {
+            let tw_caps: u64 = if su < ldr.slots.len() { ldr.slots[su].granted_caps } else { cur_caps }
+            RtC.mrt_tw_set_slot_meta(s, dyn_gen, tw_caps & manifest.SVC_MASK_TERRAIN_WORKER)
+        } else {
+            RtC.mrt_tw_set_slot_meta(s, 0u32, 0u64)
+        }
         if job_bits != 0u32 {
             job_pool_bind_slot(s, dyn_slot, dyn_gen, k)
             job_pool_sync_slot_limit_from_bridge(s, mid)

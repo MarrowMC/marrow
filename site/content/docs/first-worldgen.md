@@ -273,3 +273,18 @@ Servers can cap or disable `TERRAIN_DETAIL_FEATURES` with JVM system properties 
 - `-Dmarrow.worldgen_preview.features_max_queued=0..256` (default `16`; `0` disables)
 - `-Dmarrow.worldgen_preview.features_timeout_ms=50..30000` (default `2000`)
 - `-Dmarrow.worldgen_preview.features_structure_radius=0..8` (default `8`; values below `8` set `MCS1_FLAG_PREVIEW_PARTIAL` when structures are enabled)
+
+## Opt-in parallel terrain hooks {#parallel-terrain}
+
+By default, `.ChunkNoise`, `.ChunkSurface`, and `.ChunkCarve` run on the serialized server/worldgen domain. A `side: .Server` or `side: .Both` mod can opt into concurrent execution on Minecraft's `Util.backgroundExecutor()` threads (independent of `HOOK_SERVER_TICK`) by setting `parallel_terrain: true` in `marrow.blood` and defining `on_chunk_noise_worker`, `on_chunk_surface_worker`, or `on_chunk_carve_worker`:
+
+```blood
+pub fn on_chunk_noise_worker(ctx: marrow.TerrainWorkerContext) needs { marrow.TerrainWorker } {
+    // Acquire an immutable plan, lease worker-local scratch, write center sections,
+    // and call marrow.TerrainWorker.cancel_event() to skip vanilla buildTerrain.
+}
+```
+
+- **All-or-nothing per stage:** Parallel dispatch activates for a stage only when every active subscriber to that stage sets `parallel_terrain: true` (up to 64 subscribers). Mixed packs stay on the serialized path and still call `on_chunk_*_worker` with `TERRAIN_WORKER_FLAG_SERIAL`, `worker_slot == TERRAIN_WORKER_SERIAL_SLOT`, and the real `dim`, `cx`, `cz`, `seed`, `data_revision`, and `world_epoch`.
+- **Restricted surface:** `marrow.TerrainWorker` allows only center-chunk `write_chunk_sections`, center-chunk `write_chunk_biomes`, same-dimension `chunk_structure_refs`, per-chunk `cancel_event`, immutable plan reads, and worker-local scratch leases. Mutable server state, queued commands, and IPC are denied.
+- **Immutable plans and worker-local scratch:** Publish a compiled dimension plan from `on_init`, a server hook, or the server pass of `on_config_reload` with `marrow.terrain_plan_publish<T>(dim, seed, data_revision, move plan)` (the client pass of `on_config_reload` soft-returns `false` for `.Both` mods). Workers read it concurrently via `marrow.terrain_plan_acquire<T>(ctx.dim, ctx.seed, ctx.data_revision)` (returning `Option<std.sync.Shared<T>>`; release with `std.sync.Shared.release`) and keep reusable per-worker buffers via `terrain_scratch_try_claim`, `terrain_scratch_init`, and `terrain_scratch_release`. Call `terrain_plan_clear` and `terrain_scratch_drop` before unload or reload to release large allocations promptly.

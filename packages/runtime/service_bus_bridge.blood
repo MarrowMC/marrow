@@ -815,7 +815,6 @@ priv fn ctl_handle_data_revision(payload: [u8]) -> i32 needs { RtC } {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         b_sl[0u64].data_revision = rev
-        RtC.mrt_tw_set_data_rev(rev)
         rt_box_put<HostBridge>(bh, move b_bx)
     }
     CTL_OK

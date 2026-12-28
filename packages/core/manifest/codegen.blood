@@ -2371,7 +2371,9 @@ priv fn bmod_run_terrain_worker(desc_ptr: u64, slot_off: u64) -> i64 needs { Bmo
 }
 """)
     b.push_str("\n\n")
-}priv fn push_bmod_entry_fn(
+}
+
+priv fn push_bmod_entry_fn(
     mut b: std.bytes.Bytes,
     clean_hooks: u64,
     keeps_state: bool,

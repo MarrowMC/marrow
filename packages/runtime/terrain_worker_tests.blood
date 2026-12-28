@@ -1,5 +1,43 @@
 namespace runtime
 
+priv fn twt_sleep_ns(ns: u64) {
+    let wf: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    let _w: bool = std.sync.WaitFlag.wait_timeout(wf, ns)
+    std.sync.WaitFlag.close(move wf)
+}
+
+priv struct TwtSerialCapture {
+    pub saw_op: u64
+    pub saw_slot_off: u64
+    pub desc: [u8; 48]
+    pub should_trap: bool
+}
+
+priv layer TwtSerialDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { 0i32 }
+    fn retire_slot(_slot: u32) -> str { "" }
+    fn call(_slot: u32, op: u64, a0: u64, a1: u64, mut trap_out: [u8]) -> i64 {
+        let cap: TwtSerialCapture = std.hot.box_take<TwtSerialCapture>(sh)
+        cap.saw_op = op
+        cap.saw_slot_off = a1
+        if a0 != 0u64 {
+            sys.SysC.msys_mem_copy(a0, mut cap.desc)
+        }
+        let do_trap: bool = cap.should_trap
+        std.hot.box_put<TwtSerialCapture>(sh, move cap)
+        if do_trap {
+            // Simulate taking serial scratch and trapping before scratch_put.
+            let h: u64 = 0u64
+            let _ = RtC.mrt_tw_scratch_take(6u32, wire.TERRAIN_WORKER_SERIAL_SLOT, 3u32, mut h)
+            if trap_out.len() > 0u64 {
+                trap_out[0u64] = 't'
+            }
+            return -1i64
+        }
+        0i64
+    }
+}
+
 test "issue_1996_rt_tw_allowlist_plan_scratch_and_eligibility" {
     // Strict worker allowlist: only the 7 permitted ops pass.
     assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_CANCEL_EVENT)
@@ -10,7 +48,7 @@ test "issue_1996_rt_tw_allowlist_plan_scratch_and_eligibility" {
     assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_WRITE_CHUNK_SECTIONS)
     assert rt_tw_worker_svc_op_allowed(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_WRITE_CHUNK_BIOMES)
 
-    // Denied: plan publish, general server state, queued commands, IPC, Save, Net, Admin.
+    // Denied: plan publish, general server state, queued commands, IPC, Save.
     assert !rt_tw_worker_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_PLAN_PUBLISH)
     assert !rt_tw_worker_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_STATE_HANDLE_GET)
     assert !rt_tw_worker_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_STATE_HANDLE_GET_DOMAIN)
@@ -33,13 +71,13 @@ test "issue_1996_rt_tw_allowlist_plan_scratch_and_eligibility" {
         assert RtC.mrt_tw_plan_publish(4u32, 1u32, 0i32, 77u64, 2u64, 0xAAAAu64, mut old) == 1i32
         assert old == 0u64
         assert RtC.mrt_tw_plan_get(4u32, 1u32, 0i32, 77u64, 2u64) == 0xAAAAu64
-        assert RtC.mrt_tw_plan_get(4u32, 2u32, 0i32, 77u64, 2u64) == 0u64 // wrong dyn_gen
-        assert RtC.mrt_tw_plan_get(5u32, 1u32, 0i32, 77u64, 2u64) == 0u64 // wrong mod_slot
-        assert RtC.mrt_tw_plan_get(4u32, 1u32, 0i32, 78u64, 2u64) == 0u64 // wrong seed
-        assert RtC.mrt_tw_plan_get(4u32, 1u32, 0i32, 77u64, 3u64) == 0u64 // wrong data_rev
-        // Replace returns prior same-gen handle.
+        assert RtC.mrt_tw_plan_get(4u32, 2u32, 0i32, 77u64, 2u64) == 0u64
+        assert RtC.mrt_tw_plan_get(5u32, 1u32, 0i32, 77u64, 2u64) == 0u64
+        assert RtC.mrt_tw_plan_get(4u32, 1u32, 0i32, 78u64, 2u64) == 0u64
+        assert RtC.mrt_tw_plan_get(4u32, 1u32, 0i32, 77u64, 3u64) == 0u64
         assert RtC.mrt_tw_plan_publish(4u32, 1u32, 0i32, 77u64, 2u64, 0xBBBBu64, mut old) == 1i32
         assert old == 0xAAAAu64
+
         // World change bumps epoch and clears plans + scratch.
         let ep0: u64 = RtC.mrt_tw_world_epoch_get()
         let sh0: u64 = 0u64
@@ -47,11 +85,12 @@ test "issue_1996_rt_tw_allowlist_plan_scratch_and_eligibility" {
         assert RtC.mrt_tw_scratch_put(4u32, 0u32, 1u32, 0x1234u64) == 1i32
         RtC.mrt_tw_drain_and_bump_world()
         assert RtC.mrt_tw_world_epoch_get() > ep0
+        assert RtC.mrt_tw_drain_depth_get() == 0u32
         assert RtC.mrt_tw_plan_get(4u32, 1u32, 0i32, 77u64, 2u64) == 0u64
         assert RtC.mrt_tw_scratch_take(4u32, 0u32, 1u32, mut sh0) == 1i32 && sh0 == 0u64
         assert RtC.mrt_tw_scratch_put(4u32, 0u32, 1u32, 0u64) == 1i32
 
-        // Center-chunk enforcement & disallowed op denial inside an active worker TLS context.
+        // Stage registration + remote/sim blocked guards.
         let sub: [u8; 16] = [0u8; 16]
         wire.put_u32_le(mut sub, 0u64, 4u32)
         wire.put_u32_le(mut sub, 4u64, 0u32)
@@ -60,54 +99,342 @@ test "issue_1996_rt_tw_allowlist_plan_scratch_and_eligibility" {
         RtC.mrt_tw_set_stage_subs(0u32, 1i32, sub, 1u32)
         assert RtC.mrt_tw_parallel_mask_get() == 1u32
         RtC.mrt_slot_caps_set(4u32, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_PARALLEL_TERRAIN)
+        RtC.mrt_tw_set_slot_meta(4u32, 1u32, manifest.SVC_MASK_TERRAIN_WORKER)
 
+        RtC.mrt_tw_set_remote_blocked(1i32)
+        assert rt_dispatch_terrain(3u32, 0i32, 0i32, 0i32, 1u64, 1u64) == RT_TW_FALLBACK
+        RtC.mrt_tw_set_remote_blocked(0i32)
+        RtC.mrt_tw_set_sim_blocked(1i32)
+        assert rt_dispatch_terrain(3u32, 0i32, 0i32, 0i32, 1u64, 1u64) == RT_TW_FALLBACK
+        RtC.mrt_tw_set_sim_blocked(0i32)
+
+        // Stale dyn_gen (slot 0 unloaded -> MSYS_DYN_ERR_STALE) before any sub runs returns RT_TW_FALLBACK.
+        assert rt_dispatch_terrain(3u32, 0i32, 0i32, 0i32, 1u64, 1u64) == RT_TW_FALLBACK
+
+        // Center-chunk enforcement, disallowed ops, and .Both g_mrt_slot_caps narrowing immunity (#4).
         let subs_out: [u8; 1024] = [0u8; 1024]
         let ws: u32 = 99u32
         let ep: u64 = 0u64
         assert RtC.mrt_tw_enter(3u32, 0i32, 5i32, -6i32, 77u64, 2u64, mut subs_out, mut ws, mut ep) == 1i32
         assert ws == 0u32 && RtC.mrt_is_in_terrain_worker() == 1i32
+        // Simulate a concurrent client hook narrowing g_mrt_slot_caps to strip WORLD_WRITE.
+        RtC.mrt_slot_caps_set(4u32, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_PARALLEL_TERRAIN)
         RtC.mrt_tw_set_sub_ctx(4u32, 1u32)
 
-        // Disallowed op and wrong slot denied without touching g_mrt_lock.
         assert mrt_svc_dispatch(abi_vtable.SVC_WORLD_WRITE, 0u64, 4u32, marrow.OP_WW_SET_BLOCK, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_DENIED
         assert mrt_svc_dispatch(abi_vtable.SVC_CORE, 0u64, 4u32, marrow.OP_CORE_TERRAIN_PLAN_PUBLISH, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_DENIED
         assert mrt_svc_dispatch(abi_vtable.SVC_CORE, 0u64, 5u32, marrow.OP_CORE_CANCEL_EVENT, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_DENIED
 
-        // Cancel event sets per-invocation TLS flag.
         assert mrt_svc_dispatch(abi_vtable.SVC_CORE, 0u64, 4u32, marrow.OP_CORE_CANCEL_EVENT, 0u64, 0u32, 0u64, 0u32) == 0i32
         assert RtC.mrt_tw_take_cancelled() == 1i32
         assert RtC.mrt_tw_take_cancelled() == 0i32
 
-        // Off-center biome write is denied.
         let p_in: u64 = RtC.mrt_alloc_zero(128u64)
         let p_out: u64 = RtC.mrt_alloc_zero(8u64)
         defer RtC.mrt_free(p_in)
         defer RtC.mrt_free(p_out)
         let breq: [u8; 84] = [0u8; 84]
         wire.put_i32_le(mut breq, 0u64, 0i32)
-        wire.put_i32_le(mut breq, 4u64, 6i32) // off-center (expected 5)
+        wire.put_i32_le(mut breq, 4u64, 6i32) // off-center
         wire.put_i32_le(mut breq, 8u64, -6i32)
         sys.SysC.msys_mem_write(p_in, breq)
         assert mrt_svc_dispatch(abi_vtable.SVC_WORLD_WRITE, 0u64, 4u32, marrow.OP_WW_WRITE_CHUNK_BIOMES, p_in, 84u32, p_out, 1u32) == abi_vtable.SVC_ERR_DENIED
+
+        // On-center biome write with narrowed g_mrt_slot_caps succeeds (returns 1 byte, 0 since sync_fn == 0).
+        wire.put_i32_le(mut breq, 4u64, 5i32)
+        let bi: u64 = 0u64
+        while bi < 64u64 {
+            breq[20u64 + bi] = marrow.CHUNK_BIOME_UNCHANGED
+            bi += 1u64
+        }
+        sys.SysC.msys_mem_write(p_in, breq)
+        assert mrt_svc_dispatch(abi_vtable.SVC_WORLD_WRITE, 0u64, 4u32, marrow.OP_WW_WRITE_CHUNK_BIOMES, p_in, 84u32, p_out, 1u32) == 1i32
 
         RtC.mrt_tw_leave(ws, subs_out, 1u32)
         assert RtC.mrt_is_in_terrain_worker() == 0i32
         assert RtC.mrt_tw_active_count() == 0u32
 
-        // Trap ring push/pop and 3-in-60 quarantine via rt_tw_drain_traps.
+        // drain_and_invalidate_slot clears any stage containing the slot and resets slot_gen (#7).
+        RtC.mrt_tw_drain_and_invalidate_slot(4u32)
+        assert RtC.mrt_tw_parallel_mask_get() == 0u32
+        assert RtC.mrt_tw_get_slot_gen(4u32) == 0u32
+
+        // Trap ring push/pop and 3-in-60 quarantine + HF_TRAP_COUNT / HF_QUARANTINED_COUNT sync (#11).
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(f_addr)
         let core: RuntimeCore = RuntimeCore.new()
         core.initialized = true
         core.loader.slots[4u64].active = true
         core.loader.slots[4u64].enabled = true
         core.loader.slots[4u64].parallel_terrain = true
         core.loader.slots[4u64].hooks_mask = wire.HOOK_CHUNK_NOISE
+        rt_rebuild_active_dyn_slots(mut core)
         let tmsg: [u8] = "boom"
         RtC.mrt_tw_push_trap(4u32, 0u32, 3u32, tmsg)
         RtC.mrt_tw_push_trap(4u32, 0u32, 3u32, tmsg)
         RtC.mrt_tw_push_trap(4u32, 0u32, 3u32, tmsg)
-        assert rt_tw_drain_traps(mut core, 1_000_000_000u64, 0u64) == 3u32
+        assert rt_tw_drain_traps(mut core, 1_000_000_000u64, f_addr) == 3u32
         assert core.loader.slots[4u64].quarantined
+        assert core.active_dyn_slots.is_empty()
+        assert raw_read_u32(f_addr + wire.HF_QUARANTINED_COUNT) == 1u32
+        assert raw_read_u32(f_addr + wire.HF_TRAP_COUNT) == 3u32
         assert RtC.mrt_tw_parallel_mask_get() == 0u32
         RtC.mrt_slot_caps_set(4u32, 0u64, 0u32)
+    }
+}
+
+test "issue_1996_rt_tw_serial_no_core_reentry_cfg_reload_and_fallback_desc" {
+    provide { sys.SysC, RtC } {
+        RtC.mrt_tw_shutdown()
+        defer RtC.mrt_tw_shutdown()
+
+        let ch: u64 = rt_slot_new<RuntimeCore>(RuntimeCore.new())
+        let bh: u64 = rt_slot_new<HostBridge>(HostBridge.new())
+        let prev_ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let prev_bh: u64 = RtC.mrt_slot_get(SLOT_BRIDGE)
+        RtC.mrt_slot_set(SLOT_CORE, ch)
+        RtC.mrt_slot_set(SLOT_BRIDGE, bh)
+        defer {
+            RtC.mrt_slot_set(SLOT_CORE, prev_ch)
+            RtC.mrt_slot_set(SLOT_BRIDGE, prev_bh)
+            let _ = rt_slot_try_drop<RuntimeCore>(ch)
+            let _ = rt_slot_try_drop<HostBridge>(bh)
+        }
+
+        let p_in: u64 = RtC.mrt_alloc_zero(32u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+
+        let slot: u32 = 6u32
+        RtC.mrt_slot_caps_set(slot, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_PARALLEL_TERRAIN)
+        RtC.mrt_tw_set_slot_meta(slot, 3u32, manifest.SVC_MASK_TERRAIN_WORKER)
+        defer RtC.mrt_slot_caps_set(slot, 0u64, 0u32)
+
+        let req: [u8; 28] = [0u8; 28]
+        wire.put_i32_le(mut req, 0u64, -1i32)
+        wire.put_u64_le(mut req, 4u64, 2641u64)
+        wire.put_u64_le(mut req, 12u64, 9u64)
+        wire.put_u64_le(mut req, 20u64, 0xCAFEu64)
+        sys.SysC.msys_mem_write(p_in, req)
+
+        // 1. Hold SLOT_CORE borrowed (like on_init / on_config_reload) and publish: MUST NOT trap (#1)!
+        let held_core: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].host_sync_call_fn = 0x1000u64
+            b_sl[0u64].is_server_hook = false
+            b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_INIT).to_u16()
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        let rc_init: i32 = rt_tw_dispatch_core_serial(
+            bh, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_PARALLEL_TERRAIN,
+            slot, marrow.OP_CORE_TERRAIN_PLAN_PUBLISH, p_in, 28u32, p_out, 9u32,
+        )
+        assert rc_init == 9i32
+        let resp: [u8; 9] = [0u8; 9]
+        sys.SysC.msys_mem_copy(p_out, mut resp)
+        assert resp[0u64] == 1u8
+        assert RtC.mrt_tw_plan_get(slot, 3u32, -1i32, 2641u64, 9u64) == 0xCAFEu64
+
+        // 2. Client pass of on_config_reload soft-returns ok=0 without SVC_ERR_DENIED (#8).
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].in_cfg_reload = true
+            b_sl[0u64].is_server_hook = false
+            b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_CONFIG_RELOAD).to_u16()
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        let rc_cli_cfg: i32 = rt_tw_dispatch_core_serial(
+            bh, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_PARALLEL_TERRAIN,
+            slot, marrow.OP_CORE_TERRAIN_PLAN_PUBLISH, p_in, 28u32, p_out, 9u32,
+        )
+        assert rc_cli_cfg == 9i32
+        sys.SysC.msys_mem_copy(p_out, mut resp)
+        assert resp[0u64] == 0u8
+
+        // 3. Server pass of on_config_reload succeeds while SLOT_CORE is still held!
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].is_server_hook = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        wire.put_u64_le(mut req, 20u64, 0xBEEFu64)
+        sys.SysC.msys_mem_write(p_in, req)
+        let rc_srv_cfg: i32 = rt_tw_dispatch_core_serial(
+            bh, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_PARALLEL_TERRAIN,
+            slot, marrow.OP_CORE_TERRAIN_PLAN_PUBLISH, p_in, 28u32, p_out, 9u32,
+        )
+        assert rc_srv_cfg == 9i32
+        sys.SysC.msys_mem_copy(p_out, mut resp)
+        assert resp[0u64] == 1u8 && wire.get_u64_le(resp, 1u64) == 0xCAFEu64
+
+        // 4. remote_session hard-denies with SVC_ERR_DENIED.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert rt_tw_dispatch_core_serial(
+            bh, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_PARALLEL_TERRAIN,
+            slot, marrow.OP_CORE_TERRAIN_PLAN_PUBLISH, p_in, 28u32, p_out, 9u32,
+        ) == abi_vtable.SVC_ERR_DENIED
+        rt_box_put<RuntimeCore>(ch, move held_core)
+
+        // 5. Serialized fallback descriptor carries real (dim, cx, cz, seed, data_rev, world_epoch)
+        //    and releases leaked MRT_TW_SERIAL_SLOT scratch on trap (#3, #6).
+        let fa: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(fa)
+        let db: [u8; 4] = [0u8; 4]
+        wire.put_i32_le(mut db, 0u64, -1i32)
+        sys.SysC.msys_mem_write(fa + wire.HF_DIMENSION_ID, db)
+        let pb: [u8; 8] = [0u8; 8]
+        wire.put_i32_le(mut pb, 0u64, 13i32)
+        wire.put_i32_le(mut pb, 4u64, -27i32)
+        sys.SysC.msys_mem_write(fa + wire.HF_COMBAT_LOOT_POS64, pb)
+        let mb: [u8; 16] = [0u8; 16]
+        wire.put_u64_le(mut mb, 0u64, 0x1234_5678_9ABCu64)
+        wire.put_u64_le(mut mb, 8u64, 41u64)
+        sys.SysC.msys_mem_write(fa + wire.HF_COMBAT_LOOT_DROPS, mb)
+
+        let cap_h: u64 = std.hot.box_new<TwtSerialCapture>(TwtSerialCapture {
+            saw_op: 0u64, saw_slot_off: 0u64, desc: [0u8; 48], should_trap: true,
+        })
+        defer std.hot.box_drop<TwtSerialCapture>(cap_h)
+        let trap_buf: [u8; 256] = [0u8; 256]
+        let _src: i64 = provide { LoaderDyn = TwtSerialDyn(cap_h) } {
+            rt_tw_call_serial_slot(0u32, slot, 2u64, 3u32, fa, mut trap_buf)
+        }
+        assert trap_buf[0u64] == 't'
+        let got: TwtSerialCapture = std.hot.box_take<TwtSerialCapture>(cap_h)
+        let twc: marrow.TerrainWorkerContext = marrow.decode_terrain_worker_desc(got.desc)
+        assert got.saw_op == wire.BMOD_OP_TERRAIN_WORKER && got.saw_slot_off == 2u64
+        std.hot.box_put<TwtSerialCapture>(cap_h, move got)
+        assert twc.stage == 3u8 && twc.worker_slot == wire.TERRAIN_WORKER_SERIAL_SLOT
+        assert twc.flags == wire.TERRAIN_WORKER_FLAG_SERIAL
+        assert twc.dim == -1i32 && twc.cx == 13i32 && twc.cz == -27i32
+        assert twc.seed == 0x1234_5678_9ABCu64 && twc.data_revision == 41u64 && twc.world_epoch >= 1u64
+        // Leaked serial scratch lease was released and cleared despite trap.
+        let sh_after: u64 = 99u64
+        assert RtC.mrt_tw_scratch_take(slot, wire.TERRAIN_WORKER_SERIAL_SLOT, 3u32, mut sh_after) == 1i32
+        assert sh_after == 0u64
+        assert RtC.mrt_tw_scratch_put(slot, wire.TERRAIN_WORKER_SERIAL_SLOT, 3u32, 0u64) == 1i32
+    }
+}
+
+test "issue_1996_rt_tw_multithreaded_overlap_and_drain_depth" {
+    provide { std.tasks.PoolTasks } {
+        if std.tasks.Tasks.width() < 2u64 {
+            return
+        }
+        provide { sys.SysC, RtC } {
+            RtC.mrt_tw_shutdown()
+            let sub: [u8; 16] = [0u8; 16]
+            wire.put_u32_le(mut sub, 0u64, 7u32)
+            wire.put_u32_le(mut sub, 4u64, 0u32)
+            wire.put_u32_le(mut sub, 8u64, 1u32)
+            wire.put_u32_le(mut sub, 12u64, 0u32)
+            RtC.mrt_tw_set_stage_subs(0u32, 1i32, sub, 1u32)
+        }
+        // 1. Two concurrent workers overlap at a real Barrier(2) with distinct worker_slots.
+        let bar: std.sync.Shared<std.sync.Barrier> = std.sync.Shared.new<std.sync.Barrier>(std.sync.Barrier.new(2u64))
+        let b1: std.sync.Shared<std.sync.Barrier> = std.sync.Shared.share<std.sync.Barrier>(bar)
+        let b2: std.sync.Shared<std.sync.Barrier> = std.sync.Shared.share<std.sync.Barrier>(bar)
+        let (ws1, ws2): (u32, u32) = scope {
+            let t1 = fork {
+                provide { RtC } {
+                    let s: [u8; 1024] = [0u8; 1024]
+                    let ws: u32 = 99u32
+                    let ep: u64 = 0u64
+                    assert RtC.mrt_tw_enter(3u32, 0i32, 1i32, 0i32, 1u64, 1u64, mut s, mut ws, mut ep) == 1i32
+                    let _ = std.sync.Shared.with<std.sync.Barrier, bool>(b1, |b: std.sync.Barrier| -> bool { std.sync.Barrier.wait(b) })
+                    RtC.mrt_tw_leave(ws, s, 1u32)
+                    ws
+                }
+            }
+            let t2 = fork {
+                provide { RtC } {
+                    let s: [u8; 1024] = [0u8; 1024]
+                    let ws: u32 = 99u32
+                    let ep: u64 = 0u64
+                    assert RtC.mrt_tw_enter(3u32, 0i32, 2i32, 0i32, 1u64, 1u64, mut s, mut ws, mut ep) == 1i32
+                    let _ = std.sync.Shared.with<std.sync.Barrier, bool>(b2, |b: std.sync.Barrier| -> bool { std.sync.Barrier.wait(b) })
+                    RtC.mrt_tw_leave(ws, s, 1u32)
+                    ws
+                }
+            }
+            (std.tasks.Task.join_ok(move t1), std.tasks.Task.join_ok(move t2))
+        }
+        std.sync.Shared.release<std.sync.Barrier>(move b1)
+        std.sync.Shared.release<std.sync.Barrier>(move b2)
+        std.sync.Shared.release<std.sync.Barrier>(move bar)
+        assert ws1 < 32u32 && ws2 < 32u32 && ws1 != ws2
+
+        // 2. Overlapping drain waits for active worker and restores drain_depth to 0.
+        if std.tasks.Tasks.width() >= 3u64 {
+            let entered: std.sync.Shared<std.sync.Atomic<u32>> = std.sync.Shared.new_atomic<u32>(0u32)
+            let e_w: std.sync.Shared<std.sync.Atomic<u32>> = std.sync.Shared.share<std.sync.Atomic<u32>>(entered)
+            let e_d1: std.sync.Shared<std.sync.Atomic<u32>> = std.sync.Shared.share<std.sync.Atomic<u32>>(entered)
+            let e_d2: std.sync.Shared<std.sync.Atomic<u32>> = std.sync.Shared.share<std.sync.Atomic<u32>>(entered)
+            let max_depth: u32 = scope {
+                let tw = fork {
+                    provide { RtC } {
+                        let s: [u8; 1024] = [0u8; 1024]
+                        let ws: u32 = 0u32
+                        let ep: u64 = 0u64
+                        assert RtC.mrt_tw_enter(3u32, 0i32, 3i32, 0i32, 1u64, 1u64, mut s, mut ws, mut ep) == 1i32
+                        std.sync.Shared.with<std.sync.Atomic<u32>, ()>(e_w, |a: std.sync.Atomic<u32>| {
+                            std.sync.Atomic.store<u32>(a, 1u32, .Release)
+                        })
+                        let seen: u32 = 0u32
+                        let it: u32 = 0u32
+                        while it < 2000u32 && seen < 2u32 {
+                            let d: u32 = RtC.mrt_tw_drain_depth_get()
+                            if d > seen { seen = d }
+                            twt_sleep_ns(1_000_000u64)
+                            it += 1u32
+                        }
+                        RtC.mrt_tw_leave(ws, s, 1u32)
+                        seen
+                    }
+                }
+                let td1 = fork {
+                    provide { RtC } {
+                        while std.sync.Shared.with<std.sync.Atomic<u32>, u32>(e_d1, |a: std.sync.Atomic<u32>| -> u32 { std.sync.Atomic.load<u32>(a, .Acquire) }) == 0u32 {
+                            twt_sleep_ns(500_000u64)
+                        }
+                        RtC.mrt_tw_drain_and_bump_world()
+                        1u32
+                    }
+                }
+                let td2 = fork {
+                    provide { RtC } {
+                        while std.sync.Shared.with<std.sync.Atomic<u32>, u32>(e_d2, |a: std.sync.Atomic<u32>| -> u32 { std.sync.Atomic.load<u32>(a, .Acquire) }) == 0u32 {
+                            twt_sleep_ns(500_000u64)
+                        }
+                        RtC.mrt_tw_drain_and_bump_world()
+                        1u32
+                    }
+                }
+                let md: u32 = std.tasks.Task.join_ok(move tw)
+                let _ = std.tasks.Task.join_ok(move td1)
+                let _ = std.tasks.Task.join_ok(move td2)
+                md
+            }
+            std.sync.Shared.release_atomic<u32>(move e_w)
+            std.sync.Shared.release_atomic<u32>(move e_d1)
+            std.sync.Shared.release_atomic<u32>(move e_d2)
+            std.sync.Shared.release_atomic<u32>(move entered)
+            assert max_depth == 2u32
+        }
+        provide { RtC } {
+            assert RtC.mrt_tw_drain_depth_get() == 0u32
+            assert RtC.mrt_tw_active_count() == 0u32
+            RtC.mrt_tw_shutdown()
+        }
     }
 }

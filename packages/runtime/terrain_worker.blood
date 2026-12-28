@@ -9,6 +9,8 @@ namespace runtime
 
 /// Return code from `marrow_dispatch_terrain` telling the host to use the legacy serialized path.
 pub const RT_TW_FALLBACK: i32 = -1i32
+/// `MSYS_DYN_ERR_STALE` returned by `msys_dyn_call_job` when a slot is empty, retired, or at a new generation.
+priv const RT_TW_DYN_ERR_STALE: i64 = -100i64
 /// Maximum parallel subscribers per terrain stage (`MRT_TW_MAX_SUBS`).
 pub const RT_TW_MAX_SUBS: u64 = 64u64
 /// Packed byte size of one `MrtTwSub` entry (`mod_slot, dyn_slot, dyn_gen, slot_off: u32 LE`).
@@ -25,6 +27,20 @@ pub fn rt_tw_is_core_op(op: u32) -> bool {
         || op == marrow.OP_CORE_TERRAIN_PLAN_GET
         || op == marrow.OP_CORE_TERRAIN_SCRATCH_TAKE
         || op == marrow.OP_CORE_TERRAIN_SCRATCH_PUT
+}
+
+/// Returns the `CHUNK_STAGE_*` ordinal (`3..=5`) for a terrain hook bit, or `0` otherwise.
+@budget(max_heap_allocs: 0)
+pub fn rt_tw_stage_for_hook(hook_bit: u64) -> u32 {
+    if hook_bit == wire.HOOK_CHUNK_NOISE {
+        marrow.CHUNK_STAGE_NOISE.to_u32()
+    } else if hook_bit == wire.HOOK_CHUNK_SURFACE {
+        marrow.CHUNK_STAGE_SURFACE.to_u32()
+    } else if hook_bit == wire.HOOK_CHUNK_CARVE {
+        marrow.CHUNK_STAGE_CARVE.to_u32()
+    } else {
+        0u32
+    }
 }
 
 /// Returns `true` when `(svc_id, op)` is allowed inside a parallel `BMOD_OP_TERRAIN_WORKER` callback.
@@ -51,6 +67,7 @@ priv fn rt_tw_sync_one_stage(ldr: BmodLoader, stage_idx: u32, hook_bit: u64) nee
     let count: u64 = 0u64
     let eligible: bool = true
     let i: u64 = 0u64
+    // Ascending slot-index order matches `rt_rebuild_active_dyn_slots` (serialized dispatch order).
     while i < ldr.slots.len() && i < MAX_MOD_SLOTS.to_u64() {
         let sl: BmodSlot = ldr.slots[i]
         if sl.active && sl.enabled && !sl.quarantined && (sl.hooks_mask & hook_bit) != 0u64 {
@@ -68,6 +85,7 @@ priv fn rt_tw_sync_one_stage(ldr: BmodLoader, stage_idx: u32, hook_bit: u64) nee
                 eligible = false
                 break
             }
+            RtC.mrt_tw_set_slot_meta(i.to_u32(), dgen, sl.granted_caps & manifest.SVC_MASK_TERRAIN_WORKER)
             let at: u64 = count * RT_TW_SUB_BYTES
             wire.put_u32_le(mut buf, at, i.to_u32())
             wire.put_u32_le(mut buf, at + 4u64, dslot)
@@ -99,6 +117,52 @@ pub fn rt_tw_sync_table(core: RuntimeCore) needs { sys.SysC, RtC } {
     rt_tw_sync_one_stage(core.loader, 0u32, wire.HOOK_CHUNK_NOISE)
     rt_tw_sync_one_stage(core.loader, 1u32, wire.HOOK_CHUNK_SURFACE)
     rt_tw_sync_one_stage(core.loader, 2u32, wire.HOOK_CHUNK_CARVE)
+}
+
+/// Invokes a `parallel_terrain: true` slot on the serialized fallback path (`MRT_DOMAIN_SERVER`)
+/// using `BMOD_OP_TERRAIN_WORKER` with real `(dim, cx, cz, seed, data_revision, world_epoch)`
+/// unpacked from `frame_addr` (`seed` at `HF_COMBAT_LOOT_DROPS + 0`, `data_rev` at `+ 8`),
+/// and always releases any leaked `MRT_TW_SERIAL_SLOT` scratch lease (including on trap).
+pub fn rt_tw_call_serial_slot(
+    dslot: u32,
+    slot_u: u32,
+    slot_off: u64,
+    stage: u32,
+    frame_addr: u64,
+    mut trap_buf: [u8],
+) -> i64 needs { sys.SysC, RtC, LoaderDyn } {
+    defer RtC.mrt_tw_release_serial_scratch(slot_u)
+    let desc_addr: u64 = RtC.mrt_tw_serial_desc_addr()
+    if desc_addr == 0u64 || frame_addr == 0u64 {
+        return 0i64
+    }
+    let dim_b: [u8; 4] = [0u8; 4]
+    let pos_b: [u8; 8] = [0u8; 8]
+    let meta_b: [u8; 16] = [0u8; 16]
+    sys.SysC.msys_mem_copy(frame_addr + wire.HF_DIMENSION_ID, mut dim_b)
+    sys.SysC.msys_mem_copy(frame_addr + wire.HF_COMBAT_LOOT_POS64, mut pos_b)
+    sys.SysC.msys_mem_copy(frame_addr + wire.HF_COMBAT_LOOT_DROPS, mut meta_b)
+    let dim: i32 = wire.get_i32_le(dim_b, 0u64)
+    let packed: u64 = wire.get_u64_le(pos_b, 0u64)
+    let cx: i32 = rt_u32_bits_to_i32((packed & 0xFFFF_FFFFu64).to_u32())
+    let cz: i32 = rt_u32_bits_to_i32(((packed >> 32u64) & 0xFFFF_FFFFu64).to_u32())
+    let seed: u64 = wire.get_u64_le(meta_b, 0u64)
+    let data_rev: u64 = wire.get_u64_le(meta_b, 8u64)
+    let world_epoch: u64 = RtC.mrt_tw_world_epoch_get()
+
+    let desc: [u8; 48] = [0u8; 48]
+    wire.put_u32_le(mut desc, 0u64, stage)
+    wire.put_u32_le(mut desc, 4u64, wire.TERRAIN_WORKER_SERIAL_SLOT)
+    wire.put_i32_le(mut desc, 8u64, dim)
+    wire.put_i32_le(mut desc, 12u64, cx)
+    wire.put_i32_le(mut desc, 16u64, cz)
+    wire.put_u32_le(mut desc, 20u64, wire.TERRAIN_WORKER_FLAG_SERIAL)
+    wire.put_u64_le(mut desc, 24u64, seed)
+    wire.put_u64_le(mut desc, 32u64, data_rev)
+    wire.put_u64_le(mut desc, 40u64, world_epoch)
+    sys.SysC.msys_mem_write(desc_addr, desc)
+
+    LoaderDyn.call(dslot, wire.BMOD_OP_TERRAIN_WORKER, desc_addr, slot_off, mut trap_buf)
 }
 
 /// Optional C ABI entrypoint (`marrow_dispatch_terrain`) for parallel terrain-stage dispatch.
@@ -148,6 +212,7 @@ pub fn rt_dispatch_terrain(
     sys.SysC.msys_mem_write(desc_addr, desc)
 
     let out_flags: i32 = 0i32
+    let any_ran: bool = false
     let trap_buf: [u8; 256] = [0u8; 256]
     let i: u32 = 0u32
     while i < count {
@@ -172,10 +237,18 @@ pub fn rt_dispatch_terrain(
                 mut trap_buf,
             )
             let sub_cancelled: bool = RtC.mrt_tw_take_cancelled() != 0i32
-            if trap_buf[0u64] != 0u8 {
-                RtC.mrt_tw_push_trap(mod_slot, dyn_gen, stage, trap_buf)
-            } else if rc == 0i64 && sub_cancelled && stage == marrow.CHUNK_STAGE_NOISE.to_u32() {
-                out_flags = out_flags | 1i32 // HostAbi.OUT_CANCEL_EVENT
+            if rc == RT_TW_DYN_ERR_STALE && trap_buf[0u64] == 0u8 {
+                if !any_ran {
+                    RtC.mrt_tw_leave(worker_slot, subs, count)
+                    return RT_TW_FALLBACK
+                }
+            } else {
+                any_ran = true
+                if trap_buf[0u64] != 0u8 {
+                    RtC.mrt_tw_push_trap(mod_slot, dyn_gen, stage, trap_buf)
+                } else if rc == 0i64 && sub_cancelled && stage == marrow.CHUNK_STAGE_NOISE.to_u32() {
+                    out_flags = out_flags | wire.OUT_CANCEL_EVENT.to_i32()
+                }
             }
         }
         i += 1u32
@@ -205,7 +278,8 @@ pub fn rt_tw_dispatch_worker_svc(
     let tls_cx: i32 = 0i32
     let tls_cz: i32 = 0i32
     let sync_fn: u64 = 0u64
-    if RtC.mrt_tw_tls_info(mut tls_slot, mut tls_gen, mut tls_ws, mut tls_dim, mut tls_cx, mut tls_cz, mut sync_fn) == 0i32 {
+    let tls_caps: u64 = 0u64
+    if RtC.mrt_tw_tls_info(mut tls_slot, mut tls_gen, mut tls_ws, mut tls_dim, mut tls_cx, mut tls_cz, mut sync_fn, mut tls_caps) == 0i32 {
         return abi_vtable.SVC_ERR_DENIED
     }
     if mod_slot != tls_slot || mod_slot >= MAX_MOD_SLOTS {
@@ -215,7 +289,9 @@ pub fn rt_tw_dispatch_worker_svc(
     if (flags & BMOD_SLOT_FLAG_PARALLEL_TERRAIN) == 0u32 {
         return abi_vtable.SVC_ERR_DENIED
     }
-    let granted: u64 = RtC.mrt_slot_caps_get(mod_slot) & manifest.SVC_MASK_TERRAIN_WORKER
+    // Use the dedicated un-narrowed TLS capability snapshot so concurrent client/ext-hook
+    // narrowing of `g_mrt_slot_caps` on `.Both` mods cannot strip `SVC_BIT_WORLD_WRITE`.
+    let granted: u64 = tls_caps & manifest.SVC_MASK_TERRAIN_WORKER
     let vrc: i32 = svc_validate_call(svc_id, op, granted, flags, mod_slot, in_ptr, in_len, out_ptr, out_cap)
     if vrc != abi_vtable.SVC_ERR_OK {
         return vrc
@@ -285,7 +361,7 @@ pub fn rt_tw_dispatch_worker_svc(
         let rcap: u64 = 4u64 + mo * 8u64
         let sctx: HostSyncCtx = HostSyncCtx { fn_addr: sync_fn, sim_sink_handle: 0u64, sim_cmd_mode: SIM_CMD_LIVE }
         let rc: i32 = rt_host_sync_call_read_ctx(sctx, SYNC_OP_CHUNK_STRUCTURE_REFS, req, mut resp[0u64..rcap])
-        if rc < 4i32 { return svc_reply_u32(out_ptr, out_cap, 0u32) }
+        if rc < 4i32 || rc.to_u64() > rcap { return svc_reply_u32(out_ptr, out_cap, 0u32) }
         return svc_reply_bytes(out_ptr, out_cap, resp[0u64..rc.to_u64()])
     }
 
@@ -341,25 +417,24 @@ pub fn rt_tw_dispatch_worker_svc(
         if il < min_len || il > max_len || in_ptr == 0u64 {
             return abi_vtable.SVC_ERR_BAD_ARG
         }
-        let hdr: [u8; 24] = [0u8; 24]
-        sys.SysC.msys_mem_copy(in_ptr, mut hdr)
-        let dim: i32 = wire.get_i32_le(hdr, 0u64)
-        let cx: i32 = wire.get_i32_le(hdr, 4u64)
-        let cz: i32 = wire.get_i32_le(hdr, 8u64)
+        // Single copy from `in_ptr` so header and indices are validated on the exact bytes sent (no TOCTOU).
+        let raw: Vec<u8> = Vec.filled<u8>(il, 0u8)
+        sys.SysC.msys_mem_copy(in_ptr, mut raw.view_of_mut())
+        let rv: [u8] = raw.view_of()
+        let dim: i32 = wire.get_i32_le(rv, 0u64)
+        let cx: i32 = wire.get_i32_le(rv, 4u64)
+        let cz: i32 = wire.get_i32_le(rv, 8u64)
         if dim != tls_dim || cx != tls_cx || cz != tls_cz {
             return abi_vtable.SVC_ERR_DENIED
         }
-        let sflags: u32 = wire.get_u32_le(hdr, 16u64)
-        let plen: u64 = wire.get_u32_le(hdr, 20u64).to_u64()
+        let sflags: u32 = wire.get_u32_le(rv, 16u64)
+        let plen: u64 = wire.get_u32_le(rv, 20u64).to_u64()
         if (sflags & (~marrow.SEC_FLAGS_MASK)) != 0u32
             || plen > marrow.CHUNK_SECTION_MAX_PALETTE
             || min_len + plen * 4u64 != il
         {
             return abi_vtable.SVC_ERR_BAD_ARG
         }
-        let raw: Vec<u8> = Vec.filled<u8>(il, 0u8)
-        sys.SysC.msys_mem_copy(in_ptr, mut raw.view_of_mut())
-        let rv: [u8] = raw.view_of()
         let idx_base: u64 = marrow.WRITE_CHUNK_SECTION_HDR_BYTES + plen * 4u64
         let i: u64 = 0u64
         while i < marrow.CHUNK_SECTION_VOL {
@@ -379,25 +454,29 @@ pub fn rt_tw_dispatch_worker_svc(
     abi_vtable.SVC_ERR_DENIED
 }
 
-priv fn rt_tw_resolve_slot_dyn_gen(mod_slot: u32) -> u32 needs { sys.SysC, RtC } {
-    let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
-    if ch == 0u64 || mod_slot >= MAX_MOD_SLOTS {
-        return 0u32
+priv fn rt_tw_soft_deny_reply(op: u32, out_ptr: u64, out_cap: u32) -> i32 needs { sys.SysC } {
+    if op == marrow.OP_CORE_TERRAIN_PLAN_PUBLISH || op == marrow.OP_CORE_TERRAIN_SCRATCH_TAKE {
+        if out_cap < 9u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let resp: [u8; 9] = [0u8; 9]
+        return svc_reply_bytes(out_ptr, out_cap, resp)
     }
-    let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
-    let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
-    let root: u32 = loader_resolve_root_slot(core_sl[0u64].loader, mod_slot)
-    let dslot: u32 = if root < MAX_MOD_SLOTS && root.to_u64() < core_sl[0u64].loader.slots.len() {
-        core_sl[0u64].loader.slots[root.to_u64()].dyn_slot
-    } else {
-        NO_DYN_SLOT
+    if op == marrow.OP_CORE_TERRAIN_PLAN_GET {
+        if out_cap < 8u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        return svc_reply_u64(out_ptr, out_cap, 0u64)
     }
-    rt_box_put<RuntimeCore>(ch, move core_bx)
-    if dslot == NO_DYN_SLOT { 0u32 } else { sys.SysC.msys_dyn_gen(dslot) }
+    if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    svc_reply_u8(out_ptr, out_cap, 0u8)
 }
 
 /// Dispatches `OP_CORE_TERRAIN_PLAN_*` and `OP_CORE_TERRAIN_SCRATCH_*` on the serialized path
-/// (server hooks for `plan_publish`, plus mixed-pack serialized fallback for `plan_get`/`scratch_*`).
+/// (server hooks / `on_init` / server-pass `on_config_reload` for `plan_publish`, plus mixed-pack
+/// serialized fallback for `plan_get`/`scratch_*`).
+///
+/// Never takes `SLOT_CORE` (reads `mrt_tw_get_slot_gen` atomically) so it is safe inside
+/// `on_init` and `on_config_reload` where `SLOT_CORE` is already borrowed.
 pub fn rt_tw_dispatch_core_serial(
     bh: u64,
     granted: u64,
@@ -419,16 +498,32 @@ pub fn rt_tw_dispatch_core_serial(
     if (flags & BMOD_SLOT_FLAG_PARALLEL_TERRAIN) == 0u32 {
         return abi_vtable.SVC_ERR_DENIED
     }
+    let soft_deny: bool = false
     {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
-        let allowed: bool = rt_recipe_filter_context_allowed(b_sl[0u64])
+        let is_remote: bool = b_sl[0u64].mod_cfg.remote_session
+        let is_live: bool = rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64
+        let is_srv: bool = b_sl[0u64].is_server_hook
+        let is_ded: bool = (b_sl[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32
+        let in_cfg: bool = b_sl[0u64].in_cfg_reload
+        let init_id: u16 = std.u64.trailing_zeros(wire.HOOK_INIT).to_u16()
+        let is_init: bool = b_sl[0u64].active_hook_id == init_id
         rt_box_put<HostBridge>(bh, move b_bx)
-        if !allowed {
+        if is_remote {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if in_cfg && !is_srv && !is_ded {
+            // Soft-return empty/false on the client pass of on_config_reload (#1948) so .Both mods do not trap.
+            soft_deny = true
+        } else if is_live && !is_srv && !is_ded && !is_init {
             return abi_vtable.SVC_ERR_DENIED
         }
     }
-    let dgen: u32 = rt_tw_resolve_slot_dyn_gen(mod_slot)
+    if soft_deny {
+        return rt_tw_soft_deny_reply(op, out_ptr, out_cap)
+    }
+    let dgen: u32 = RtC.mrt_tw_get_slot_gen(mod_slot)
     if op == marrow.OP_CORE_TERRAIN_PLAN_PUBLISH {
         if in_len != 28u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
         if out_cap < 9u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -483,7 +578,7 @@ pub fn rt_tw_dispatch_core_serial(
 }
 
 /// Drains pending parallel terrain-worker trap records on a serialized tick, updating each
-/// slot's 3-in-60 quarantine state and refreshing active hooks / parallel terrain tables.
+/// slot's 3-in-60 quarantine state and mirroring `rt_jobs_drain_traps` / `rt_sync_after_dyn_quarantine`.
 pub fn rt_tw_drain_traps(
     mut core: RuntimeCore,
     now_ns: u64,
@@ -540,7 +635,17 @@ pub fn rt_tw_drain_traps(
         recorded += 1u32
     }
     if core.loader.quarantined_count != q_before {
-        rt_refresh_active_hooks_mask(mut core, frame_addr)
+        let qbh: u64 = bridge_handle()
+        if qbh != 0u64 {
+            let qb_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(qbh)
+            let qb_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut qb_bx)
+            rt_tp_sync_from_loader(core.loader, mut qb_sl[0u64])
+            rt_sb_sync_from_loader(core.loader, mut qb_sl[0u64])
+            rt_box_put<HostBridge>(qbh, move qb_bx)
+        }
+        rt_sync_after_dyn_quarantine(mut core, frame_addr)
+    } else if recorded > 0u32 && frame_addr != 0u64 {
+        raw_write_u32(frame_addr + wire.HF_TRAP_COUNT, core.agent.traps.total_traps)
     }
     recorded
 }

@@ -1374,6 +1374,7 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
     let has_entity_adds: bool = false
     let has_fuzz_sinks: bool = false
     let terrain_preview_line: u32 = start_line
+    let parallel_terrain_line: u32 = start_line
     let config_screen_line: u32 = start_line
     let client_config_line: u32 = start_line
     let keybinds_line: u32 = start_line
@@ -1579,6 +1580,7 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
             }
             parallel_terrain = word == "true"
             has_parallel_terrain = true
+            parallel_terrain_line = field_line
         } else if key == "has_services" {
             let word: str = read_ident(src, mut pos)
             if has_has_services {
@@ -1925,6 +1927,12 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
             }
             oi += 1u64
         }
+    }
+    if parallel_terrain && side is Side.Client {
+        if collect {
+            detail = "parallel_terrain: true cannot be declared on side: .Client at line ${parallel_terrain_line}"
+        }
+        fail ManifestError.Syntax { line: parallel_terrain_line }
     }
     if terrain_preview && (caps_mask & CAP_GEN) == 0u64 {
         if collect {

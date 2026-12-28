@@ -715,10 +715,16 @@ pub shareable extern service RtC {
     fn mrt_tw_set_sync_call_fn(fn_addr: u64) = "mrt_tw_set_sync_call_fn"
     /// Reads the published host sync-call FFM upcall address.
     fn mrt_tw_get_sync_call_fn() -> u64 = "mrt_tw_get_sync_call_fn"
-    /// Atomically publishes the latest server datapack revision.
-    fn mrt_tw_set_data_rev(rev: u64) = "mrt_tw_set_data_rev"
-    /// Reads the latest published server datapack revision.
-    fn mrt_tw_get_data_rev() -> u64 = "mrt_tw_get_data_rev"
+    /// Blocks (`blocked != 0`) or unblocks (`0`) parallel terrain dispatch during a remote session.
+    fn mrt_tw_set_remote_blocked(blocked: i32) = "mrt_tw_set_remote_blocked"
+    /// Blocks (`blocked != 0`) or unblocks (`0`) parallel terrain dispatch while `sim_cmd_mode != SIM_CMD_LIVE`.
+    fn mrt_tw_set_sim_blocked(blocked: i32) = "mrt_tw_set_sim_blocked"
+    /// Publishes `slot`'s `dyn_gen` and un-narrowed terrain-worker capability mask.
+    fn mrt_tw_set_slot_meta(slot: u32, dyn_gen: u32, tw_caps: u64) = "mrt_tw_set_slot_meta"
+    /// Reads `slot`'s published `dyn_gen` without borrowing `SLOT_CORE`.
+    fn mrt_tw_get_slot_gen(slot: u32) -> u32 = "mrt_tw_get_slot_gen"
+    /// Returns the current global terrain-worker drain depth counter.
+    fn mrt_tw_drain_depth_get() -> u32 = "mrt_tw_drain_depth_get"
     /// Reads the current terrain-worker world epoch.
     fn mrt_tw_world_epoch_get() -> u64 = "mrt_tw_world_epoch_get"
     /// Returns the number of currently active parallel terrain-worker invocations.
@@ -729,6 +735,10 @@ pub shareable extern service RtC {
     fn mrt_tw_enter(stage: u32, dim: i32, cx: i32, cz: i32, seed: u64, data_rev: u64, mut subs_out: [u8], mut out_worker_slot: u32, mut out_world_epoch: u64) -> i32 = "mrt_tw_enter"
     /// Returns the address of the exclusive 48-byte descriptor slot for `worker_slot`.
     fn mrt_tw_desc_addr(worker_slot: u32) -> u64 = "mrt_tw_desc_addr"
+    /// Returns the address of the 48-byte descriptor slot reserved for serialized fallback dispatch.
+    fn mrt_tw_serial_desc_addr() -> u64 = "mrt_tw_serial_desc_addr"
+    /// Releases and clears any leaked `MRT_TW_SERIAL_SLOT` scratch lease for `mod_slot`.
+    fn mrt_tw_release_serial_scratch(mod_slot: u32) = "mrt_tw_release_serial_scratch"
     /// Sets the active subscriber `(mod_slot, dyn_gen)` in the calling terrain worker's TLS.
     fn mrt_tw_set_sub_ctx(mod_slot: u32, dyn_gen: u32) = "mrt_tw_set_sub_ctx"
     /// Marks the active terrain-worker subscriber invocation as cancelled.
@@ -736,7 +746,7 @@ pub shareable extern service RtC {
     /// Reads and clears the active terrain-worker subscriber's cancelled flag.
     fn mrt_tw_take_cancelled() -> i32 = "mrt_tw_take_cancelled"
     /// Reads the calling terrain worker's TLS invocation metadata.
-    fn mrt_tw_tls_info(mut out_mod_slot: u32, mut out_dyn_gen: u32, mut out_worker_slot: u32, mut out_dim: i32, mut out_cx: i32, mut out_cz: i32, mut out_sync_fn: u64) -> i32 = "mrt_tw_tls_info"
+    fn mrt_tw_tls_info(mut out_mod_slot: u32, mut out_dyn_gen: u32, mut out_worker_slot: u32, mut out_dim: i32, mut out_cx: i32, mut out_cz: i32, mut out_sync_fn: u64, mut out_granted_caps: u64) -> i32 = "mrt_tw_tls_info"
     /// Leaves a parallel terrain-worker invocation, releasing `worker_slot` and waking drain waiters.
     fn mrt_tw_leave(worker_slot: u32, subs_raw: [u8], count: u32) = "mrt_tw_leave"
     /// Publishes (or clears when `handle == 0`) an immutable terrain plan handle for `(mod_slot, dim)`.

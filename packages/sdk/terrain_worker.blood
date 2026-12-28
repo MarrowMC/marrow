@@ -74,8 +74,8 @@ pub fn decode_terrain_worker_desc(desc: [u8]) -> TerrainWorkerContext {
 /// Builds a `TerrainWorkerContext` for the serialized fallback path (mixed opt-in + legacy packs).
 @budget(max_heap_allocs: 0)
 pub fn terrain_worker_context_serial(stage: u8, ev: EventContext, seed: u64, data_revision: u64) -> TerrainWorkerContext {
-    let cx: i32 = ev.x
-    let cz: i32 = ev.z
+    let cx: i32 = ev.cx
+    let cz: i32 = ev.cz
     TerrainWorkerContext {
         stage: stage,
         worker_slot: TERRAIN_WORKER_SERIAL_SLOT,
@@ -145,7 +145,7 @@ pub layer BmodTerrainWorkerLayer(ctx: VtableCallCtx): TerrainWorker needs { Vtab
         let resp: [u8; 2052] = [0u8; 2052]
         let cap: u64 = 4u64 + mo * 8u64
         let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_CHUNK_STRUCTURE_REFS, req, mut resp[0u64..cap])
-        if rc < 4i32 { return 0u32 }
+        if rc < 4i32 || rc.to_u64() > cap { return 0u32 }
         decode_chunk_structure_refs_resp(resp[0u64..rc.to_u64()], mut out_hashes)
     }
     fn cancel_event() {
@@ -210,10 +210,21 @@ pub layer SimTerrainWorker: TerrainWorker needs { Core, WorldRead, WorldWrite } 
 // 1. Immutable published plan (std.hot box holding std.sync.Shared<T>)
 // ---------------------------------------------------------------------------
 
+priv fn tw_backoff(iter: u32) {
+    if iter < 64u32 {
+        std.sync.fence(.Acquire)
+        return
+    }
+    let ns: u64 = if iter < 256u32 { 50_000u64 } else { 500_000u64 }
+    let wf: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    let _w: bool = std.sync.WaitFlag.wait_timeout(wf, ns)
+    std.sync.WaitFlag.close(move wf)
+}
+
 priv fn tw_drop_plan_box<T: std.Portable + std.Shareable + std.Storable>(h: u64) {
     if h == 0u64 { return }
     let tries: u32 = 0u32
-    while tries < 256u32 {
+    while tries < 4096u32 {
         match std.hot.try_box_into_inner<std.sync.Shared<T>>(h) {
             .Some(sh) => {
                 std.sync.Shared.release<T>(move sh)
@@ -235,6 +246,7 @@ priv fn tw_drop_plan_box<T: std.Portable + std.Shareable + std.Storable>(h: u64)
                 }
             },
         }
+        tw_backoff(tries)
         tries += 1u32
     }
 }
@@ -242,7 +254,9 @@ priv fn tw_drop_plan_box<T: std.Portable + std.Shareable + std.Storable>(h: u64)
 /// Publishes an immutable, atomically reference-counted dimension plan `T` from a serialized
 /// server hook (or `on_init` / `on_config_reload`). Keyed by `(mod_slot, mod_gen, world_epoch,
 /// dim, seed, data_revision)`. Any prior same-type plan for `dim` is released once all active
-/// `Shared<T>` readers drop their handle (zero UAF).
+/// `Shared<T>` readers drop their handle (zero UAF; `std.hot` shared-box handles are generational
+/// and type-tagged). For large plans, call `terrain_plan_clear` before unload or reload so the
+/// underlying `std.hot` box is freed promptly (matching `state_drop` and `job_state_drop`).
 pub fn terrain_plan_publish<T: std.Portable + std.Shareable + std.Storable>(
     dim: i32,
     seed: u64,
@@ -296,14 +310,14 @@ pub fn terrain_plan_acquire<T: std.Portable + std.Shareable + std.Storable>(
     data_revision: u64,
 ) -> Option<std.sync.Shared<T>> needs { TerrainWorker } {
     let refetches: u32 = 0u32
-    while refetches < 2u32 {
+    while refetches < 4u32 {
         let h: u64 = TerrainWorker.plan_get_raw(dim, seed, data_revision)
         if h == 0u64 {
             return .None
         }
         let spins: u32 = 0u32
         let retry_fetch: bool = false
-        while spins < 128u32 {
+        while spins < 2048u32 {
             match std.hot.try_box_claim<std.sync.Shared<T>>(h) {
                 .Claimed { value } => {
                     let cloned: std.sync.Shared<T> = std.sync.Shared.share<T>(value)
@@ -314,6 +328,7 @@ pub fn terrain_plan_acquire<T: std.Portable + std.Shareable + std.Storable>(
                     return .Some(move cloned)
                 },
                 .Busy => {
+                    tw_backoff(spins)
                     spins += 1u32
                 },
                 .Invalid => {
@@ -427,13 +442,28 @@ pub fn terrain_scratch_release<T: std.Storable>(move lease: TerrainScratchLease<
     }
 }
 
-/// Drops the calling terrain worker's `T` scratch box (if present) and clears its slot handle.
+/// Drops the calling terrain worker's `T` scratch box (if present and of type `T`) and clears
+/// its slot handle. Call before unload or reload to reclaim large per-worker buffers promptly.
+/// Leaves a busy box untouched and clears a stale or foreign-type handle without dropping it.
 pub fn terrain_scratch_drop<T: std.Storable>() needs { TerrainWorker } {
     let .Some(h) = TerrainWorker.scratch_take_raw() else { return }
-    if h != 0u64 {
-        let _: bool = std.hot.try_box_drop<T>(h)
+    if h == 0u64 {
+        let _ = TerrainWorker.scratch_put_raw(0u64)
+        return
     }
-    let _ = TerrainWorker.scratch_put_raw(0u64)
+    match std.hot.try_box_claim<T>(h) {
+        .Claimed { value } => {
+            let _: Option<T> = std.hot.try_box_put<T>(h, move value)
+            let _: bool = std.hot.try_box_drop<T>(h)
+            let _ = TerrainWorker.scratch_put_raw(0u64)
+        },
+        .Busy => {
+            let _ = TerrainWorker.scratch_put_raw(h)
+        },
+        .Invalid => {
+            let _ = TerrainWorker.scratch_put_raw(0u64)
+        },
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -5372,6 +5372,7 @@ test "issue_1996_parallel_terrain_manifest_and_codegen" {
     assert !plain.parallel_terrain && !format_manifest(plain).contains("parallel_terrain")
     assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", parallel_terrain: yes }") == .Some(ManifestError.Syntax { line: 1u32 })
     assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", parallel_terrain: true, parallel_terrain: false }") == .Some(ManifestError.Syntax { line: 1u32 })
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", side: .Client, parallel_terrain: true }") == .Some(ManifestError.Syntax { line: 1u32 })
 
     let mods: Vec<ModManifest> = Vec.new<ModManifest>()
     mods.push(m)

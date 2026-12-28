@@ -735,7 +735,7 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
         }
         assert total_ops == 996u32
 
-        // Contiguous Core opcodes through OP_CORE_UTC_OFFSET_MINUTES (0x002C) and bounds check at 0x002D.
+        // Contiguous Core opcodes through OP_CORE_TERRAIN_SCRATCH_PUT (0x0030) and bounds check at 0x0031.
         let core_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_CORE)
         assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_JOB_STATS) == core_bit
         assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_PREVIEW_CONFIG) == core_bit

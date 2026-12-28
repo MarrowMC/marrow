@@ -2322,6 +2322,7 @@ priv fn rehearse_module(
     let snap_prev: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())
     let snap_audio: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())
     let snap_pt: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())
+    let snap_tw_gen: Vec<u32> = Vec.with_capacity<u32>(run_len.to_u64())
     let snap_svc: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())
     let snap_cfg_sc: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())
     let snap_ext: Vec<u64> = Vec.with_capacity<u64>(run_len.to_u64())
@@ -2334,6 +2335,7 @@ priv fn rehearse_module(
         snap_prev.push(ldr.slots[jsu].gen_preview)
         snap_audio.push(ldr.slots[jsu].audio_tick)
         snap_pt.push(ldr.slots[jsu].parallel_terrain)
+        snap_tw_gen.push(RtC.mrt_tw_get_slot_gen(slot + jk))
         snap_svc.push(ldr.slots[jsu].has_services)
         snap_cfg_sc.push(ldr.slots[jsu].has_config_schema)
         snap_ext.push(ldr.slots[jsu].ext_hooks_mask)
@@ -2390,6 +2392,10 @@ priv fn rehearse_module(
             sync_slot_c_state_ex(s, snap_active[ki], snap_quarantined[ki], hj, gp, snap_caps[ki])
             if snap_active[ki] && !snap_quarantined[ki] && ki < snap_pt.len() && snap_pt[ki] {
                 RtC.mrt_slot_caps_set(s, RtC.mrt_slot_caps_get(s), RtC.mrt_slot_flags_get(s) | BMOD_SLOT_FLAG_PARALLEL_TERRAIN)
+                let old_tg: u32 = if ki < snap_tw_gen.len() { snap_tw_gen[ki] } else { 0u32 }
+                RtC.mrt_tw_set_slot_meta(s, old_tg, snap_caps[ki] & manifest.SVC_MASK_TERRAIN_WORKER)
+            } else {
+                RtC.mrt_tw_set_slot_meta(s, 0u32, 0u64)
             }
             rk += 1u32
         }
@@ -2417,13 +2423,23 @@ priv fn rehearse_module(
                 if ri < snap_gen.len() { ldr.slots[su].has_cap_gen = snap_gen[ri] }
                 if ri < snap_ver.len() { ldr.slots[su].version = snap_ver[ri].clone() }
             }
-            if hj || gp {
+            let pt: bool = ri < snap_pt.len() && snap_pt[ri]
+            if hj || gp || pt {
                 let cf: u32 = RtC.mrt_slot_flags_get(s)
                 if (cf & BMOD_SLOT_FLAG_ACTIVE) != 0u32 && (cf & BMOD_SLOT_FLAG_QUARANTINED) == 0u32 {
                     let add: u32 = (if hj { BMOD_SLOT_FLAG_HAS_JOBS } else { 0u32 })
                         | (if gp { BMOD_SLOT_FLAG_GEN_PREVIEW } else { 0u32 })
+                        | (if pt { BMOD_SLOT_FLAG_PARALLEL_TERRAIN } else { 0u32 })
                     RtC.mrt_slot_caps_set(s, RtC.mrt_slot_caps_get(s), cf | add)
                 }
+            }
+            let cf_tw: u32 = RtC.mrt_slot_flags_get(s)
+            if pt && (cf_tw & BMOD_SLOT_FLAG_ACTIVE) != 0u32 && (cf_tw & BMOD_SLOT_FLAG_QUARANTINED) == 0u32 {
+                let old_tg: u32 = if ri < snap_tw_gen.len() { snap_tw_gen[ri] } else { 0u32 }
+                let old_tc: u64 = if su < ldr.slots.len() { ldr.slots[su].granted_caps } else { old_granted }
+                RtC.mrt_tw_set_slot_meta(s, old_tg, old_tc & manifest.SVC_MASK_TERRAIN_WORKER)
+            } else {
+                RtC.mrt_tw_set_slot_meta(s, 0u32, 0u64)
             }
             rj += 1u32
         }

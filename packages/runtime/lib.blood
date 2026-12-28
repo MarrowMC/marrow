@@ -7644,13 +7644,19 @@ priv fn dispatch_dynamic_mods_mode(
             trap_buf[0u64] = 0u8
             // Reuse the previous mod's end timestamp as the next mod's start (N+1 vs 2N reads).
             let t0: u64 = if has_t_prev { t_prev } else { std.sys.Clock.now() }
-            let rc: i64 = LoaderDyn.call(
-                dslot,
-                wire.BMOD_OP_DISPATCH,
-                frame_addr,
-                dispatch_a1,
-                mut trap_buf,
-            )
+            let tw_stage_ex: u32 = if core.loader.slots[li].parallel_terrain { rt_tw_stage_for_hook(hook_bit) } else { 0u32 }
+            let rc: i64 = if tw_stage_ex != 0u32 {
+                let tw_off_ex: u64 = loader_audio_tick_target(core.loader, slot_u).1
+                rt_tw_call_serial_slot(dslot, slot_u, tw_off_ex, tw_stage_ex, frame_addr, mut trap_buf)
+            } else {
+                LoaderDyn.call(
+                    dslot,
+                    wire.BMOD_OP_DISPATCH,
+                    frame_addr,
+                    dispatch_a1,
+                    mut trap_buf,
+                )
+            }
             let t1: u64 = std.sys.Clock.now()
             t_prev = t1
             has_t_prev = true
@@ -7806,6 +7812,8 @@ priv struct RtDynPrep {
     pub slot_u: u32
     pub dslot: u32
     pub dispatch_a1: u64
+    pub tw_stage: u32
+    pub tw_slot_off: u64
     pub ai: u64
     pub labels_gen: u64
     pub swapped: bool
@@ -7824,6 +7832,8 @@ priv fn rt_dyn_prep_empty() -> RtDynPrep {
         slot_u: NO_ACTIVE_MOD_SLOT,
         dslot: NO_DYN_SLOT,
         dispatch_a1: 0u64,
+        tw_stage: 0u32,
+        tw_slot_off: 0u64,
         ai: 0u64,
         labels_gen: 0u64,
         swapped: false,
@@ -8041,6 +8051,16 @@ priv fn rt_dyn_enter_slot_locked(
         slot_u: slot_u,
         dslot: dslot,
         dispatch_a1: dispatch_a1,
+        tw_stage: if slot_u.to_u64() < core.loader.slots.len() && core.loader.slots[slot_u.to_u64()].parallel_terrain {
+            rt_tw_stage_for_hook(hook_bit)
+        } else {
+            0u32
+        },
+        tw_slot_off: if slot_u.to_u64() < core.loader.slots.len() && core.loader.slots[slot_u.to_u64()].parallel_terrain && rt_tw_stage_for_hook(hook_bit) != 0u32 {
+            loader_audio_tick_target(core.loader, slot_u).1
+        } else {
+            0u64
+        },
         ai: ai,
         labels_gen: labels_gen,
         swapped: swapped,
@@ -8356,13 +8376,17 @@ priv fn rt_dispatch_dyn_boxed(
         trap_buf[0u64] = 0u8
         RtC.mrt_state_unlock()
         let t0: u64 = std.sys.Clock.now()
-        let rc: i64 = LoaderDyn.call(
-            prep.dslot,
-            wire.BMOD_OP_DISPATCH,
-            frame_addr,
-            prep.dispatch_a1,
-            mut trap_buf,
-        )
+        let rc: i64 = if prep.tw_stage != 0u32 {
+            rt_tw_call_serial_slot(prep.dslot, prep.slot_u, prep.tw_slot_off, prep.tw_stage, frame_addr, mut trap_buf)
+        } else {
+            LoaderDyn.call(
+                prep.dslot,
+                wire.BMOD_OP_DISPATCH,
+                frame_addr,
+                prep.dispatch_a1,
+                mut trap_buf,
+            )
+        }
         let t1: u64 = std.sys.Clock.now()
         RtC.mrt_state_lock()
         rt_bridge_mount_domain_boxed(bridge_handle(), dom_u8)
@@ -12241,6 +12265,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     b_sl62[0u64].is_server_hook = false
     b_sl62[0u64].server_tick = 0u64
     b_sl62[0u64].sim_cmd_mode = SIM_CMD_LIVE
+    RtC.mrt_tw_set_sim_blocked(0i32)
     b_sl62[0u64].port_telem_enabled = false
     b_sl62[0u64].port_telem_handle = 0u64
     b_sl62[0u64].def_id_append_mode = false
@@ -16575,7 +16600,6 @@ priv fn apply_config_inner(
         core.audio_tick_ms = ms
         if core.initialized {
             rt_audio_tick_sync_desired(core)
-            rt_tw_sync_table(core)
         }
     } else if key == CFG_AUDIO_CONNECTED {
         let .Some(conn) = parse_bool_cfg(val) else {
@@ -16585,7 +16609,6 @@ priv fn apply_config_inner(
         core.audio_tick_paused = !conn
         if core.initialized {
             rt_audio_tick_sync_desired(core)
-            rt_tw_sync_table(core)
         }
     } else if key == CFG_JOBS_THREADS || key == CFG_JOBS_THREADS_FULL {
         let .Some(clamped) = job_pool_parse_threads(val) else {
