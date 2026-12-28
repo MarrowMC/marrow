@@ -1407,6 +1407,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_SERVER_TICK_STATE
         || op == SYNC_OP_BLOCK_CHANGE_STATUS
         || op == SYNC_OP_BLOCK_STATE_PROP_VALUES
+        || op == SYNC_OP_SWEEP_PLAYER
         || op == SYNC_OP_COMMAND_ARG_ENTITIES
         || op == SYNC_OP_POTION_LIST
         || op == SYNC_OP_POTION_ID

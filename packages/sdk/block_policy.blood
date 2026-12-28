@@ -5944,6 +5944,396 @@ pub fn sim_set_server_tick_state(
     })
 }
 
+/// Maximum allowed per-axis displacement magnitude (in blocks) for `WorldRead.sweep_player`.
+pub const PLAYER_SWEEP_MAX_DIST: f64 = 8.0f64
+/// Fixed little-endian request size for `WorldRead.sweep_player` (`32` bytes: `player_id:u32@0, pad:u32=0@4, dx:f64@8, dy:f64@16, dz:f64@24`).
+pub const PLAYER_SWEEP_REQ_BYTES: u64 = 32u64
+/// Fixed little-endian present response size for `WorldRead.sweep_player` (`32` bytes: `present:u8@0, pad:u8[3]=0@1, flags:u32@4, dx:f64@8, dy:f64@16, dz:f64@24`).
+pub const PLAYER_SWEEP_RESP_BYTES: u64 = 32u64
+/// `PlayerSweep.flags` bit: movement toward `-X` was clipped (contacted an obstacle's `+X` / east face, `FACE_EAST`).
+pub const PLAYER_SWEEP_HIT_X_NEG: u32 = 1u32 << 0u32
+/// `PlayerSweep.flags` bit: movement toward `+X` was clipped (contacted an obstacle's `-X` / west face, `FACE_WEST`).
+pub const PLAYER_SWEEP_HIT_X_POS: u32 = 1u32 << 1u32
+/// `PlayerSweep.flags` bit: movement toward `-Y` was clipped (contacted a floor / `+Y` / up face, `FACE_UP`).
+pub const PLAYER_SWEEP_HIT_Y_NEG: u32 = 1u32 << 2u32
+/// `PlayerSweep.flags` bit: movement toward `+Y` was clipped (contacted a ceiling / `-Y` / down face, `FACE_DOWN`).
+pub const PLAYER_SWEEP_HIT_Y_POS: u32 = 1u32 << 3u32
+/// `PlayerSweep.flags` bit: movement toward `-Z` was clipped (contacted an obstacle's `+Z` / south face, `FACE_SOUTH`).
+pub const PLAYER_SWEEP_HIT_Z_NEG: u32 = 1u32 << 4u32
+/// `PlayerSweep.flags` bit: movement toward `+Z` was clipped (contacted an obstacle's `-Z` / north face, `FACE_NORTH`).
+pub const PLAYER_SWEEP_HIT_Z_POS: u32 = 1u32 << 5u32
+/// `PlayerSweep.flags` bit: at least one chunk overlapping the expanded swept box (plus vanilla's 1-block `BlockCollisions` margin) was unloaded; no chunks were loaded and clipping used only loaded chunks and the world border.
+pub const PLAYER_SWEEP_FLAG_UNLOADED: u32 = 1u32 << 6u32
+/// `PlayerSweep.flags` bit: the dimension's world border clipped the sweep on X or Z.
+pub const PLAYER_SWEEP_HIT_BORDER: u32 = 1u32 << 7u32
+/// Convenience mask matching either `-X` or `+X` clipping in `PlayerSweep.flags`.
+pub const PLAYER_SWEEP_HIT_X: u32 = PLAYER_SWEEP_HIT_X_NEG | PLAYER_SWEEP_HIT_X_POS
+/// Convenience mask matching either `-Y` or `+Y` clipping in `PlayerSweep.flags`.
+pub const PLAYER_SWEEP_HIT_Y: u32 = PLAYER_SWEEP_HIT_Y_NEG | PLAYER_SWEEP_HIT_Y_POS
+/// Convenience mask matching either `-Z` or `+Z` clipping in `PlayerSweep.flags`.
+pub const PLAYER_SWEEP_HIT_Z: u32 = PLAYER_SWEEP_HIT_Z_NEG | PLAYER_SWEEP_HIT_Z_POS
+/// Mask of all valid bits in `PlayerSweep.flags`.
+pub const PLAYER_SWEEP_FLAG_MASK: u32 = 0xFFu32
+
+/// Result of a read-only swept player collision-box query (`WorldRead.sweep_player`).
+@derive(Copy, Eq)
+pub struct PlayerSweep {
+    /// Clipped X displacement in blocks, resolved in vanilla axis order without step-up.
+    pub dx: f64
+    /// Clipped Y displacement in blocks, resolved in vanilla axis order without step-up.
+    pub dy: f64
+    /// Clipped Z displacement in blocks, resolved in vanilla axis order without step-up.
+    pub dz: f64
+    /// Bitmask of `PLAYER_SWEEP_HIT_*` and `PLAYER_SWEEP_FLAG_UNLOADED`.
+    pub flags: u32
+}
+
+/// Returns `true` when every component of `delta` is finite and within `[-PLAYER_SWEEP_MAX_DIST, PLAYER_SWEEP_MAX_DIST]`.
+@budget(max_heap_allocs: 0)
+pub fn player_sweep_delta_valid(delta: Vec3d) -> bool {
+    std.f64.is_finite(delta.x)
+        && std.f64.is_finite(delta.y)
+        && std.f64.is_finite(delta.z)
+        && std.f64.abs(delta.x) <= PLAYER_SWEEP_MAX_DIST
+        && std.f64.abs(delta.y) <= PLAYER_SWEEP_MAX_DIST
+        && std.f64.abs(delta.z) <= PLAYER_SWEEP_MAX_DIST
+}
+
+/// Encodes a `WorldRead.sweep_player` request into `out` (`32` bytes LE).
+/// Returns `false` if `out` is too small, `player_id == 0`, or `!player_sweep_delta_valid(delta)`.
+@budget(max_heap_allocs: 0)
+pub fn encode_player_sweep_req(mut out: [u8], player_id: u32, delta: Vec3d) -> bool {
+    if out.len() < PLAYER_SWEEP_REQ_BYTES || player_id == 0u32 || !player_sweep_delta_valid(delta) {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, player_id)
+    wire.put_u32_le(mut out, 4u64, 0u32)
+    wire.put_u64_le(mut out, 8u64, delta.x.to_bits())
+    wire.put_u64_le(mut out, 16u64, delta.y.to_bits())
+    wire.put_u64_le(mut out, 24u64, delta.z.to_bits())
+    true
+}
+
+/// Decodes a `WorldRead.sweep_player` request (`32` bytes LE), rejecting short buffers and non-zero padding.
+@budget(max_heap_allocs: 0)
+pub fn decode_player_sweep_req(raw: [u8]) -> Option<(u32, Vec3d)> {
+    if raw.len() != PLAYER_SWEEP_REQ_BYTES || wire.get_u32_le(raw, 4u64) != 0u32 {
+        return .None
+    }
+    let player_id: u32 = wire.get_u32_le(raw, 0u64)
+    let delta: Vec3d = Vec3d {
+        x: f64.from_bits(wire.get_u64_le(raw, 8u64))
+        y: f64.from_bits(wire.get_u64_le(raw, 16u64))
+        z: f64.from_bits(wire.get_u64_le(raw, 24u64))
+    }
+    .Some((player_id, delta))
+}
+
+/// Encodes a present `PlayerSweep` response into `out` (`32` bytes LE).
+/// Returns `false` if `out` is too small, `sw.flags` sets unknown bits, or `sw.delta` is non-finite.
+@budget(max_heap_allocs: 0)
+pub fn encode_player_sweep_resp(mut out: [u8], sw: PlayerSweep) -> bool {
+    if out.len() < PLAYER_SWEEP_RESP_BYTES
+        || (sw.flags & (~PLAYER_SWEEP_FLAG_MASK)) != 0u32
+        || !std.f64.is_finite(sw.dx)
+        || !std.f64.is_finite(sw.dy)
+        || !std.f64.is_finite(sw.dz)
+    {
+        return false
+    }
+    out[0u64] = 1u8
+    out[1u64] = 0u8
+    out[2u64] = 0u8
+    out[3u64] = 0u8
+    wire.put_u32_le(mut out, 4u64, sw.flags)
+    wire.put_u64_le(mut out, 8u64, sw.dx.to_bits())
+    wire.put_u64_le(mut out, 16u64, sw.dy.to_bits())
+    wire.put_u64_le(mut out, 24u64, sw.dz.to_bits())
+    true
+}
+
+/// Decodes a `WorldRead.sweep_player` response (`32` bytes LE when present; returns `.None` for absent `1`-byte `0` or malformed bytes).
+@budget(max_heap_allocs: 0)
+pub fn decode_player_sweep_resp(raw: [u8]) -> Option<PlayerSweep> {
+    if raw.len() != PLAYER_SWEEP_RESP_BYTES {
+        return .None
+    }
+    if raw[0u64] != 1u8 || raw[1u64] != 0u8 || raw[2u64] != 0u8 || raw[3u64] != 0u8 {
+        return .None
+    }
+    let flags: u32 = wire.get_u32_le(raw, 4u64)
+    if (flags & (~PLAYER_SWEEP_FLAG_MASK)) != 0u32 {
+        return .None
+    }
+    let dx: f64 = f64.from_bits(wire.get_u64_le(raw, 8u64))
+    let dy: f64 = f64.from_bits(wire.get_u64_le(raw, 16u64))
+    let dz: f64 = f64.from_bits(wire.get_u64_le(raw, 24u64))
+    if !std.f64.is_finite(dx) || !std.f64.is_finite(dy) || !std.f64.is_finite(dz) {
+        return .None
+    }
+    .Some(PlayerSweep { dx, dy, dz, flags })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_sweep_floor_i32(v: f64) -> i32 {
+    std.f64.floor(v).to_i32()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_sweep_clip_1d(
+    b_min: f64, b_max: f64,
+    b_u0: f64, b_u1: f64,
+    b_v0: f64, b_v1: f64,
+    o_min: f64, o_max: f64,
+    o_u0: f64, o_u1: f64,
+    o_v0: f64, o_v1: f64,
+    d: f64,
+) -> f64 {
+    let eps: f64 = 0.0000001f64
+    if o_u1 <= b_u0 + eps || o_u0 >= b_u1 - eps || o_v1 <= b_v0 + eps || o_v0 >= b_v1 - eps {
+        return d
+    }
+    if d > 0.0f64 && b_max <= o_min + eps {
+        let gap: f64 = o_min - b_max
+        let clamped: f64 = if gap < 0.0f64 { 0.0f64 } else { gap }
+        if clamped < d { return clamped }
+    } else if d < 0.0f64 && b_min >= o_max - eps {
+        let gap: f64 = o_max - b_min
+        let clamped: f64 = if gap > 0.0f64 { 0.0f64 } else { gap }
+        if clamped > d { return clamped }
+    }
+    d
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_sweep_clip_box_axis(
+    axis: u8,
+    bx0: f64, by0: f64, bz0: f64, bx1: f64, by1: f64, bz1: f64,
+    ox0: f64, oy0: f64, oz0: f64, ox1: f64, oy1: f64, oz1: f64,
+    d: f64,
+) -> f64 {
+    if axis == 0u8 {
+        sim_sweep_clip_1d(bx0, bx1, by0, by1, bz0, bz1, ox0, ox1, oy0, oy1, oz0, oz1, d)
+    } else if axis == 1u8 {
+        sim_sweep_clip_1d(by0, by1, bx0, bx1, bz0, bz1, oy0, oy1, ox0, ox1, oz0, oz1, d)
+    } else {
+        sim_sweep_clip_1d(bz0, bz1, bx0, bx1, by0, by1, oz0, oz1, ox0, ox1, oy0, oy1, d)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_sweep_axis_blocks(
+    st: SimState,
+    dim: i32,
+    axis: u8,
+    bx0: f64, by0: f64, bz0: f64, bx1: f64, by1: f64, bz1: f64,
+    min_x: i32, max_x: i32,
+    min_y: i32, max_y: i32,
+    min_z: i32, max_z: i32,
+    req_d: f64,
+) -> f64 {
+    let d: f64 = req_d
+    if d == 0.0f64 { return 0.0f64 }
+    let total_boxes: u64 = st.block_boxes.len() / BLOCK_BOX_FLOATS
+    let x: i32 = min_x
+    while x <= max_x {
+        let cx: i32 = x >> 4i32
+        let xf: f64 = x.to_f64()
+        let z: i32 = min_z
+        while z <= max_z {
+            let cz: i32 = z >> 4i32
+            if sim_is_chunk_loaded_locked(st, dim, cx, cz) {
+                let zf: f64 = z.to_f64()
+                let y: i32 = min_y
+                while y <= max_y {
+                    let blk: u32 = get_block_locked(st, dim, x, y, z)
+                    if blk != 0u32 {
+                        let yf: f64 = y.to_f64()
+                        let used_facts: bool = false
+                        if sim_resolve_block_state_locked(st, blk) is .Some(sid) {
+                            if st.block_facts.lookup(sid) is .Some(facts) {
+                                if (facts.flags & BLOCK_KNOWN) != 0u32 {
+                                    used_facts = true
+                                    let fb: u64 = facts.first_box.to_u64()
+                                    let bc: u64 = facts.box_count.to_u64()
+                                    if bc > 0u64 && fb <= total_boxes && bc <= total_boxes - fb {
+                                        let bi: u64 = 0u64
+                                        while bi < bc {
+                                            let off: u64 = (fb + bi) * BLOCK_BOX_FLOATS
+                                            let ox0: f64 = xf + st.block_boxes[off].to_f64()
+                                            let oy0: f64 = yf + st.block_boxes[off + 1u64].to_f64()
+                                            let oz0: f64 = zf + st.block_boxes[off + 2u64].to_f64()
+                                            let ox1: f64 = xf + st.block_boxes[off + 3u64].to_f64()
+                                            let oy1: f64 = yf + st.block_boxes[off + 4u64].to_f64()
+                                            let oz1: f64 = zf + st.block_boxes[off + 5u64].to_f64()
+                                            d = sim_sweep_clip_box_axis(axis, bx0, by0, bz0, bx1, by1, bz1, ox0, oy0, oz0, ox1, oy1, oz1, d)
+                                            bi += 1u64
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !used_facts {
+                            d = sim_sweep_clip_box_axis(axis, bx0, by0, bz0, bx1, by1, bz1, xf, yf, zf, xf + 1.0f64, yf + 1.0f64, zf + 1.0f64, d)
+                        }
+                        if d == 0.0f64 { return 0.0f64 }
+                    }
+                    y += 1i32
+                }
+            }
+            z += 1i32
+        }
+        x += 1i32
+    }
+    d
+}
+
+/// Evaluates `WorldRead.sweep_player` against an already-locked `SimState` without mutating the player or loading chunks.
+@budget(max_heap_allocs: 0)
+pub fn sim_sweep_player_locked(st: SimState, player_id: u32, delta: Vec3d) -> Option<PlayerSweep> {
+    if player_id == 0u32 || !player_sweep_delta_valid(delta) {
+        return .None
+    }
+    let .Some(pi) = find_player_idx(st, player_id) else {
+        return .None
+    }
+    let dim: i32 = st.players[pi].dim
+    let pos: Vec3d = st.players[pi].pos
+    if !std.f64.is_finite(pos.x) || !std.f64.is_finite(pos.y) || !std.f64.is_finite(pos.z) {
+        return .None
+    }
+    let hw: f64 = 0.3f64
+    let h: f64 = 1.8f64
+    if st.players[pi].vitals is .Some(v) {
+        if (v.flags & (PLAYER_FLAG_SLEEPING | PLAYER_FLAG_DEAD)) != 0u32 {
+            hw = 0.1f64
+            h = 0.2f64
+        } else if (v.flags & (PLAYER_FLAG_SWIMMING | PLAYER_FLAG_FALL_FLYING)) != 0u32 {
+            hw = 0.3f64
+            h = 0.6f64
+        } else if (v.flags & PLAYER_FLAG_SNEAKING) != 0u32 {
+            hw = 0.3f64
+            h = 1.5f64
+        }
+    }
+    let bx0: f64 = pos.x - hw
+    let by0: f64 = pos.y
+    let bz0: f64 = pos.z - hw
+    let bx1: f64 = pos.x + hw
+    let by1: f64 = pos.y + h
+    let bz1: f64 = pos.z + hw
+
+    let ex0: f64 = if delta.x < 0.0f64 { bx0 + delta.x } else { bx0 }
+    let ex1: f64 = if delta.x > 0.0f64 { bx1 + delta.x } else { bx1 }
+    let ey0: f64 = if delta.y < 0.0f64 { by0 + delta.y } else { by0 }
+    let ey1: f64 = if delta.y > 0.0f64 { by1 + delta.y } else { by1 }
+    let ez0: f64 = if delta.z < 0.0f64 { bz0 + delta.z } else { bz0 }
+    let ez1: f64 = if delta.z > 0.0f64 { bz1 + delta.z } else { bz1 }
+
+    // Match vanilla BlockCollisions 1-block margin (catches 1.5-tall fences at y - 1).
+    let eps: f64 = 0.0000001f64
+    let min_x: i32 = sim_sweep_floor_i32(ex0 - eps) - 1i32
+    let max_x: i32 = sim_sweep_floor_i32(ex1 + eps) + 1i32
+    let min_y: i32 = sim_sweep_floor_i32(ey0 - eps) - 1i32
+    let max_y: i32 = sim_sweep_floor_i32(ey1 + eps) + 1i32
+    let min_z: i32 = sim_sweep_floor_i32(ez0 - eps) - 1i32
+    let max_z: i32 = sim_sweep_floor_i32(ez1 + eps) + 1i32
+
+    let unloaded: bool = false
+    let min_cx: i32 = min_x >> 4i32
+    let max_cx: i32 = max_x >> 4i32
+    let min_cz: i32 = min_z >> 4i32
+    let max_cz: i32 = max_z >> 4i32
+    let cx: i32 = min_cx
+    while cx <= max_cx {
+        let cz: i32 = min_cz
+        while cz <= max_cz {
+            if !sim_is_chunk_loaded_locked(st, dim, cx, cz) {
+                unloaded = true
+            }
+            cz += 1i32
+        }
+        cx += 1i32
+    }
+
+    let wb_opt: Option<WorldBorderInfo> = sim_world_border_locked(st, dim)
+    let in_border: bool = false
+    let wb_min_x: f64 = 0.0f64
+    let wb_max_x: f64 = 0.0f64
+    let wb_min_z: f64 = 0.0f64
+    let wb_max_z: f64 = 0.0f64
+    if wb_opt is .Some(wb) {
+        if wb.min_x < wb.max_x && wb.min_z < wb.max_z
+            && bx0 >= wb.min_x - eps && bx1 <= wb.max_x + eps
+            && bz0 >= wb.min_z - eps && bz1 <= wb.max_z + eps
+        {
+            in_border = true
+            wb_min_x = wb.min_x
+            wb_max_x = wb.max_x
+            wb_min_z = wb.min_z
+            wb_max_z = wb.max_z
+        }
+    }
+
+    // Vanilla Direction.axisStepOrder: Y, then Z/X if |dx| < |dz|, else X/Z.
+    let order: [u8; 3] = if std.f64.abs(delta.x) < std.f64.abs(delta.z) {
+        [1u8, 2u8, 0u8]
+    } else {
+        [1u8, 0u8, 2u8]
+    }
+    let got_x: f64 = 0.0f64
+    let got_y: f64 = 0.0f64
+    let got_z: f64 = 0.0f64
+    let hit_border: bool = false
+    let oi: u64 = 0u64
+    while oi < 3u64 {
+        let ax: u8 = order[oi]
+        if ax == 1u8 && delta.y != 0.0f64 {
+            let d: f64 = sim_sweep_axis_blocks(st, dim, 1u8, bx0, by0, bz0, bx1, by1, bz1, min_x, max_x, min_y, max_y, min_z, max_z, delta.y)
+            got_y = d
+            by0 += d
+            by1 += d
+        } else if ax == 0u8 && delta.x != 0.0f64 {
+            let d: f64 = sim_sweep_axis_blocks(st, dim, 0u8, bx0, by0, bz0, bx1, by1, bz1, min_x, max_x, min_y, max_y, min_z, max_z, delta.x)
+            if in_border {
+                if d > 0.0f64 && bx1 + d > wb_max_x {
+                    let nd: f64 = if wb_max_x > bx1 { wb_max_x - bx1 } else { 0.0f64 }
+                    if nd < d { d = nd; hit_border = true }
+                } else if d < 0.0f64 && bx0 + d < wb_min_x {
+                    let nd: f64 = if wb_min_x < bx0 { wb_min_x - bx0 } else { 0.0f64 }
+                    if nd > d { d = nd; hit_border = true }
+                }
+            }
+            got_x = d
+            bx0 += d
+            bx1 += d
+        } else if ax == 2u8 && delta.z != 0.0f64 {
+            let d: f64 = sim_sweep_axis_blocks(st, dim, 2u8, bx0, by0, bz0, bx1, by1, bz1, min_x, max_x, min_y, max_y, min_z, max_z, delta.z)
+            if in_border {
+                if d > 0.0f64 && bz1 + d > wb_max_z {
+                    let nd: f64 = if wb_max_z > bz1 { wb_max_z - bz1 } else { 0.0f64 }
+                    if nd < d { d = nd; hit_border = true }
+                } else if d < 0.0f64 && bz0 + d < wb_min_z {
+                    let nd: f64 = if wb_min_z < bz0 { wb_min_z - bz0 } else { 0.0f64 }
+                    if nd > d { d = nd; hit_border = true }
+                }
+            }
+            got_z = d
+            bz0 += d
+            bz1 += d
+        }
+        oi += 1u64
+    }
+
+    let flags: u32 = 0u32
+    if got_x != delta.x { flags = flags | (if delta.x > 0.0f64 { PLAYER_SWEEP_HIT_X_POS } else { PLAYER_SWEEP_HIT_X_NEG }) }
+    if got_y != delta.y { flags = flags | (if delta.y > 0.0f64 { PLAYER_SWEEP_HIT_Y_POS } else { PLAYER_SWEEP_HIT_Y_NEG }) }
+    if got_z != delta.z { flags = flags | (if delta.z > 0.0f64 { PLAYER_SWEEP_HIT_Z_POS } else { PLAYER_SWEEP_HIT_Z_NEG }) }
+    if unloaded { flags = flags | PLAYER_SWEEP_FLAG_UNLOADED }
+    if hit_border { flags = flags | PLAYER_SWEEP_HIT_BORDER }
+    .Some(PlayerSweep { dx: got_x, dy: got_y, dz: got_z, flags })
+}
+
 /// Recorded per-slot `WorldWrite.set_structure_entry_enabled(..., false)` rule in `SimHost`.
 @derive(Copy, Eq)
 pub struct SimStructureEntryDisabledRule {

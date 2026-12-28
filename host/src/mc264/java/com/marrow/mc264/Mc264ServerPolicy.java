@@ -18,7 +18,14 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.List;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.border.WorldBorder;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
@@ -768,6 +775,8 @@ public final class Mc264ServerPolicy {
                 hcBlockChangeStatus(ad, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_BLOCK_STATE_PROP_VALUES ->
                 Mc264WorldTelemetry.hcBlockStatePropValues(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SWEEP_PLAYER ->
+                hcSweepPlayer(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT ->
                 Mc264WorldOps.hcDeathEventSetText(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME ->
@@ -1006,6 +1015,169 @@ public final class Mc264ServerPolicy {
         }
         rt.writeBlockChangeStatus(out, 0);
         return ServerPolicyCodec.BLOCK_CHANGE_STATUS_RESP_BYTES;
+    }
+
+    /** Non-loading chunk-presence predicate used by {@link #hasUnloadedSweepChunk}. */
+    @FunctionalInterface
+    interface ChunkLoadedProbe {
+        boolean isLoaded(int cx, int cz);
+    }
+
+    /** Returns {@code true} when every component of {@code (dx, dy, dz)} is finite and within {@link ServerPolicyCodec#PLAYER_SWEEP_MAX_DIST}. */
+    static boolean isValidSweepDelta(double dx, double dy, double dz) {
+        return Double.isFinite(dx) && Double.isFinite(dy) && Double.isFinite(dz)
+            && Math.abs(dx) <= ServerPolicyCodec.PLAYER_SWEEP_MAX_DIST
+            && Math.abs(dy) <= ServerPolicyCodec.PLAYER_SWEEP_MAX_DIST
+            && Math.abs(dz) <= ServerPolicyCodec.PLAYER_SWEEP_MAX_DIST;
+    }
+
+    /**
+     * Checks every chunk column overlapping {@code expanded} plus vanilla's 1-block
+     * {@code BlockCollisions} margin ({@code floor(min - 1e-7) - 1 .. floor(max + 1e-7) + 1}).
+     */
+    static boolean hasUnloadedSweepChunk(AABB expanded, ChunkLoadedProbe probe) {
+        int minCx = ((int) Math.floor(expanded.minX - 1.0E-7) - 1) >> 4;
+        int maxCx = ((int) Math.floor(expanded.maxX + 1.0E-7) + 1) >> 4;
+        int minCz = ((int) Math.floor(expanded.minZ - 1.0E-7) - 1) >> 4;
+        int maxCz = ((int) Math.floor(expanded.maxZ + 1.0E-7) + 1) >> 4;
+        for (int cx = minCx; cx <= maxCx; cx++) {
+            for (int cz = minCz; cz <= maxCz; cz++) {
+                if (!probe.isLoaded(cx, cz)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Computes {@link ServerPolicyCodec} {@code PLAYER_SWEEP_*} flags from requested and clipped deltas. */
+    static int computeSweepFlags(
+        double reqX, double reqY, double reqZ,
+        double gotX, double gotY, double gotZ,
+        boolean unloaded, boolean hitBorder
+    ) {
+        int flags = 0;
+        if (gotX != reqX) {
+            flags |= reqX > 0.0 ? ServerPolicyCodec.PLAYER_SWEEP_HIT_X_POS : ServerPolicyCodec.PLAYER_SWEEP_HIT_X_NEG;
+        }
+        if (gotY != reqY) {
+            flags |= reqY > 0.0 ? ServerPolicyCodec.PLAYER_SWEEP_HIT_Y_POS : ServerPolicyCodec.PLAYER_SWEEP_HIT_Y_NEG;
+        }
+        if (gotZ != reqZ) {
+            flags |= reqZ > 0.0 ? ServerPolicyCodec.PLAYER_SWEEP_HIT_Z_POS : ServerPolicyCodec.PLAYER_SWEEP_HIT_Z_NEG;
+        }
+        if (unloaded) {
+            flags |= ServerPolicyCodec.PLAYER_SWEEP_FLAG_UNLOADED;
+        }
+        if (hitBorder) {
+            flags |= ServerPolicyCodec.PLAYER_SWEEP_HIT_BORDER;
+        }
+        return flags;
+    }
+
+    /** Encodes a present {@code PlayerSweep} response into {@code out[0..32)}, or {@code 1 B (0)} when non-finite. */
+    static int encodePlayerSweep(double dx, double dy, double dz, int flags, byte[] out) {
+        if (!Double.isFinite(dx) || !Double.isFinite(dy) || !Double.isFinite(dz)
+            || (flags & ~ServerPolicyCodec.PLAYER_SWEEP_FLAG_MASK) != 0) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = 1;
+        out[1] = 0;
+        out[2] = 0;
+        out[3] = 0;
+        HostCallCodec.putLe32(out, 4, flags);
+        HostCallCodec.putLe64(out, 8, Double.doubleToRawLongBits(dx));
+        HostCallCodec.putLe64(out, 16, Double.doubleToRawLongBits(dy));
+        HostCallCodec.putLe64(out, 24, Double.doubleToRawLongBits(dz));
+        return ServerPolicyCodec.PLAYER_SWEEP_RESP_BYTES;
+    }
+
+    /**
+     * Sweeps {@code box} by {@code delta} using vanilla {@link Entity#collideBoundingBox} (no step-up,
+     * no entity mutation, no chunk loading). Sets {@link ServerPolicyCodec#PLAYER_SWEEP_FLAG_UNLOADED}
+     * if any chunk overlapping the expanded box plus vanilla's 1-block {@code BlockCollisions} margin
+     * is absent; unloaded chunks are skipped by {@code Level.getChunkForCollisions} so clipping uses
+     * only loaded chunks, hard-colliding entities, and the world border.
+     */
+    static int sweepPlayerBox(Player player, Level level, AABB box, Vec3 delta, byte[] out) {
+        out[0] = 0;
+        if (player == null || level == null || box == null || delta == null
+            || !Double.isFinite(box.minX) || !Double.isFinite(box.minY) || !Double.isFinite(box.minZ)
+            || !Double.isFinite(box.maxX) || !Double.isFinite(box.maxY) || !Double.isFinite(box.maxZ)) {
+            return 1;
+        }
+        AABB expanded = box.expandTowards(delta);
+        boolean unloaded = hasUnloadedSweepChunk(
+            expanded,
+            (cx, cz) -> level.hasChunk(cx, cz) && level.getChunkForCollisions(cx, cz) != null
+        );
+        if (delta.x == 0.0 && delta.y == 0.0 && delta.z == 0.0) {
+            return encodePlayerSweep(0.0, 0.0, 0.0, unloaded ? ServerPolicyCodec.PLAYER_SWEEP_FLAG_UNLOADED : 0, out);
+        }
+        List<VoxelShape> entityColliders = level.getEntityCollisions(player, expanded);
+        Vec3 clipped = Entity.collideBoundingBox(player, delta, box, level, entityColliders);
+        boolean hitBorder = false;
+        if (clipped.x != delta.x || clipped.z != delta.z) {
+            WorldBorder wb = level.getWorldBorder();
+            if (wb != null && wb.isInsideCloseToBorder(player, expanded)) {
+                Vec3 noBorder = Entity.collideBoundingBox(
+                    CollisionContext.of(player), delta, box, level, entityColliders
+                );
+                hitBorder = noBorder.x != clipped.x || noBorder.z != clipped.z;
+            }
+        }
+        int flags = computeSweepFlags(delta.x, delta.y, delta.z, clipped.x, clipped.y, clipped.z, unloaded, hitBorder);
+        return encodePlayerSweep(clipped.x, clipped.y, clipped.z, flags, out);
+    }
+
+    /**
+     * Common, read-only handler for {@link ServerPolicyCodec#SYNC_OP_SWEEP_PLAYER}
+     * ({@code 32 B -> 1 B absent (0) or 32 B present}). Scoped to active {@link ServerPlayer}s in
+     * {@code PlayerList} on the server thread, or visible {@link Player}s in {@code ClientLevel} on
+     * the client thread.
+     */
+    static int hcSweepPlayer(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.PLAYER_SWEEP_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.PLAYER_SWEEP_RESP_BYTES
+            || out.length < ServerPolicyCodec.PLAYER_SWEEP_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (HostCallCodec.getLe32(in, 4) != 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        int playerId = HostCallCodec.getLe32(in, 0);
+        double dx = Double.longBitsToDouble(HostCallCodec.getLe64(in, 8));
+        double dy = Double.longBitsToDouble(HostCallCodec.getLe64(in, 16));
+        double dz = Double.longBitsToDouble(HostCallCodec.getLe64(in, 24));
+        if (ad == null || playerId == 0 || !isValidSweepDelta(dx, dy, dz)) {
+            return 1;
+        }
+        Player target = null;
+        MinecraftServer srv = ad.server();
+        if (srv != null && srv.isSameThread()) {
+            if (ad.isServerStoppingOrStopped() || !srv.isRunning() || srv.isStopped() || srv.getPlayerList() == null) {
+                return 1;
+            }
+            ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+            if (sp == null || sp.isRemoved() || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+                return 1;
+            }
+            target = sp;
+        } else {
+            HostCoreRuntime rt = ad.runtime();
+            if (rt == null || rt.isDedicatedServer()) {
+                return 1;
+            }
+            target = ad.findClientPlayerOnThread(playerId);
+        }
+        if (target == null || target.isRemoved()) {
+            return 1;
+        }
+        return sweepPlayerBox(target, target.level(), target.getBoundingBox(), new Vec3(dx, dy, dz), out);
     }
 
     /**

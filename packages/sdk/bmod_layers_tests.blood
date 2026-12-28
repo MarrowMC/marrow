@@ -2620,6 +2620,16 @@ priv fn mock_dispatch(
             out[0u64] = 0u8
             mock_finish(lm, 1u64)
         },
+        0x07F5u32 => {
+            if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
+            let .Some((_pid, _d)) = decode_player_sweep_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            if ctx.mod_slot == 221u32 { out[0u64] = 0u8; return mock_finish(lm, 1u64) }
+            let _ = encode_player_sweep_resp(mut out, PlayerSweep {
+                dx: 1.25f64, dy: 0.5f64, dz: -1.0f64,
+                flags: PLAYER_SWEEP_HIT_X_POS,
+            })
+            mock_finish(lm, 32u64)
+        },
         0x07F2u32 => {
             if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
             if in_bytes.len() != SERVER_TICK_STATE_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
@@ -15455,4 +15465,35 @@ test "issue_2109_bmod_gpu_light_draw_atomic_preflight_and_stop_on_error" {
     // If the host rejects chunk 2, stop immediately so chunk 3 (index 32, LIGHT_JOIN) is never sent.
     let (fn_n, fn_calls, fn_errs, fn_join) = run_light_wire_probe(valid.view_of(), 2u64)
     assert fn_n == 16u64 && fn_calls == 2u64 && fn_errs == 1u64 && !fn_join
+}
+
+
+test "issue_2153_bmod_sweep_player_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let req_d: Vec3d = Vec3d { x: 3.0f64, y: 0.5f64, z: -1.0f64 }
+    let want: PlayerSweep = PlayerSweep {
+        dx: 1.25f64, dy: 0.5f64, dz: -1.0f64
+        flags: PLAYER_SWEEP_HIT_X_POS
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx) } {
+            assert WorldRead.sweep_player(7u32, req_d) == .Some(want)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_SWEEP_PLAYER)
+            let .Some((dpid, dd)) = decode_player_sweep_req(mock_last_req(s).view_of()) else { assert false; return }
+            assert dpid == 7u32 && dd.x == req_d.x && dd.y == req_d.y && dd.z == req_d.z
+            assert WorldRead.sweep_player(0u32, req_d) is .None
+            assert WorldRead.sweep_player(7u32, Vec3d { x: 9.0f64, y: 0.0f64, z: 0.0f64 }) is .None
+            assert WorldRead.sweep_player(7u32, Vec3d { x: std.f64.NAN, y: 0.0f64, z: 0.0f64 }) is .None
+        }
+        let c_absent: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 221u32, granted_caps: ctx.granted_caps }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c_absent) } {
+            assert WorldRead.sweep_player(7u32, req_d) is .None
+        }
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
+            assert WorldRead.sweep_player(7u32, req_d) is .None
+        }
+    }
 }

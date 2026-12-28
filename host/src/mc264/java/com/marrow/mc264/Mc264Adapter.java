@@ -18389,6 +18389,19 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return (mc != null && mc.level != null) ? mc.level.getEntity(entityId) : null;
     }
 
+    /** Returns the visible non-removed {@link Player} with {@code playerId} in the active {@code ClientLevel} on the client thread, or {@code null}. */
+    Player findClientPlayerOnThread(int playerId) {
+        if (playerId == 0 || runtime.isDedicatedServer()) {
+            return null;
+        }
+        Minecraft mc = this.client;
+        if (mc == null || !mc.isSameThread() || mc.level == null) {
+            return null;
+        }
+        Entity e = mc.level.getEntity(playerId);
+        return (e instanceof Player p && !p.isRemoved()) ? p : null;
+    }
+
     /** Tail hook on {@code ServerEntity.addPairing(ServerPlayer)}. */
     public static void onEntityTrackStart(ServerLevel level, Entity entity, ServerPlayer watcher) {
         Mc264EntityTraits.syncEntityToWatcher(active, entity, watcher);

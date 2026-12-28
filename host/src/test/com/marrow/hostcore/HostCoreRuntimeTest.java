@@ -19465,6 +19465,13 @@ public final class HostCoreRuntimeTest {
         checkEq(24, ServerPolicyCodec.BLOCK_CHANGE_STATUS_RESP_BYTES, "i2042: resp bytes");
         checkEq(955, ServerPolicyCodec.SYNC_OP_BLOCK_STATE_PROP_VALUES, "i2082: sync op");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BLOCK_STATE_PROP_VALUES), "i2082: 955 in range");
+        checkEq(956, ServerPolicyCodec.SYNC_OP_SWEEP_PLAYER, "i2153: sync op");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SWEEP_PLAYER), "i2153: 956 in range");
+        checkEq(32, ServerPolicyCodec.PLAYER_SWEEP_REQ_BYTES, "i2153: req bytes");
+        checkEq(32, ServerPolicyCodec.PLAYER_SWEEP_RESP_BYTES, "i2153: resp bytes");
+        check(VersionPolicy.checkClotCompat("prev-1001.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xAE3D33F52FA318D6L, 0L, 5141, "0.3.21"),
+            HostAbi.MC_26_4_1, true).ok(), "i2153: prior 1001-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.checkClotCompat("prev-1000.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xC6E239706E56CAA6L, 0L, 5141, "0.3.20"),
             HostAbi.MC_26_4_1, true).ok(), "i2082: prior 1000-op SDK_SCHEMA_HASH stays compatible");

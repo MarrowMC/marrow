@@ -1513,6 +1513,82 @@ public final class Mc264PillarOPr1Test {
             Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_STAT, psReq, 16, psOut, 4),
             "i1983: stat_type 9 returns 4 B");
         checkEq(0, HostCallCodec.getLe32(psOut, 0), "i1983: stat_type 9 writes 0");
+        // #2153: SYNC_OP_SWEEP_PLAYER (956, common, read-only): 32 B -> 1 B (0) or 32 B.
+        byte[] swIn = new byte[32];
+        byte[] swOut = new byte[32];
+        checkEq(956, ServerPolicyCodec.SYNC_OP_SWEEP_PLAYER, "i2153: sync op");
+        checkEq(32, ServerPolicyCodec.PLAYER_SWEEP_REQ_BYTES, "i2153: req bytes");
+        checkEq(32, ServerPolicyCodec.PLAYER_SWEEP_RESP_BYTES, "i2153: resp bytes");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SWEEP_PLAYER, swIn, 31, swOut, 32),
+            "i2153: short in");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SWEEP_PLAYER, swIn, 32, swOut, 31),
+            "i2153: small outCap");
+        swIn[4] = 1;
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SWEEP_PLAYER, swIn, 32, swOut, 32),
+            "i2153: nonzero pad");
+        swIn[4] = 0;
+        HostCallCodec.putLe32(swIn, 0, 7);
+        HostCallCodec.putLe64(swIn, 8, Double.doubleToRawLongBits(2.0));
+        swOut[0] = 9;
+        checkEq(1,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SWEEP_PLAYER, swIn, 32, swOut, 32),
+            "i2153: null adapter 1B");
+        checkEq(0, swOut[0], "i2153: null adapter -> None");
+        check(Mc264ServerPolicy.isValidSweepDelta(8.0, -8.0, 0.0), "i2153: +-8.0 valid");
+        check(!Mc264ServerPolicy.isValidSweepDelta(8.0001, 0.0, 0.0), "i2153: >8 invalid");
+        check(!Mc264ServerPolicy.isValidSweepDelta(Double.NaN, 0.0, 0.0), "i2153: NaN invalid");
+        check(!Mc264ServerPolicy.isValidSweepDelta(0.0, Double.POSITIVE_INFINITY, 0.0), "i2153: Inf invalid");
+        // 1-block BlockCollisions margin: [5.2..15.2] touches x=16 (chunk 1), while [5.2..14.2] stays in chunk 0.
+        check(!Mc264ServerPolicy.hasUnloadedSweepChunk(
+            new net.minecraft.world.phys.AABB(5.2, 64.0, 5.2, 14.2, 65.8, 14.2),
+            (cx, cz) -> cx == 0 && cz == 0), "i2153: interior chunk 0 loaded");
+        check(Mc264ServerPolicy.hasUnloadedSweepChunk(
+            new net.minecraft.world.phys.AABB(5.2, 64.0, 5.2, 15.2, 65.8, 14.2),
+            (cx, cz) -> cx == 0 && cz == 0), "i2153: 1-block margin catches unloaded chunk 1");
+        checkEq(ServerPolicyCodec.PLAYER_SWEEP_HIT_X_POS | ServerPolicyCodec.PLAYER_SWEEP_HIT_Y_NEG
+                | ServerPolicyCodec.PLAYER_SWEEP_HIT_Z_NEG | ServerPolicyCodec.PLAYER_SWEEP_FLAG_UNLOADED
+                | ServerPolicyCodec.PLAYER_SWEEP_HIT_BORDER,
+            Mc264ServerPolicy.computeSweepFlags(2.0, -1.0, -3.0, 1.0, -0.5, -2.0, true, true),
+            "i2153: flags +X -Y -Z unloaded border");
+        checkEq(ServerPolicyCodec.PLAYER_SWEEP_HIT_X_NEG | ServerPolicyCodec.PLAYER_SWEEP_HIT_Y_POS
+                | ServerPolicyCodec.PLAYER_SWEEP_HIT_Z_POS,
+            Mc264ServerPolicy.computeSweepFlags(-2.0, 1.0, 3.0, -1.0, 0.5, 2.0, false, false),
+            "i2153: flags -X +Y +Z");
+        checkEq(32, Mc264ServerPolicy.encodePlayerSweep(1.5, -0.25, 0.0, ServerPolicyCodec.PLAYER_SWEEP_HIT_X_POS, swOut),
+            "i2153: encode 32B");
+        checkEq(1, swOut[0], "i2153: present=1");
+        checkEq(ServerPolicyCodec.PLAYER_SWEEP_HIT_X_POS, HostCallCodec.getLe32(swOut, 4), "i2153: encoded flags");
+        checkEq(Double.doubleToRawLongBits(1.5), HostCallCodec.getLe64(swOut, 8), "i2153: encoded dx");
+        checkEq(1, Mc264ServerPolicy.encodePlayerSweep(Double.NaN, 0.0, 0.0, 0, swOut), "i2153: encode NaN -> None");
+        checkEq(1, Mc264ServerPolicy.encodePlayerSweep(0.0, 0.0, 0.0, 0x100, swOut), "i2153: encode bad flag -> None");
+        // Bytecode check: sweepPlayerBox delegates to Entity.collideBoundingBox and never moves the player.
+        try (java.io.InputStream is = Mc264ServerPolicy.class.getResourceAsStream("Mc264ServerPolicy.class")) {
+            check(is != null, "i2153: Mc264ServerPolicy.class readable");
+            if (is != null) {
+                java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+                boolean callsCollide = false;
+                boolean callsEntityCols = false;
+                boolean callsMutate = false;
+                for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                    if (!mm.methodName().equalsString("sweepPlayerBox")) continue;
+                    for (java.lang.classfile.CodeElement ce : mm.code().orElseThrow()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            String mn = inv.name().stringValue();
+                            if (mn.equals("collideBoundingBox")) callsCollide = true;
+                            if (mn.equals("getEntityCollisions")) callsEntityCols = true;
+                            if (mn.equals("setPos") || mn.equals("move") || mn.equals("setBoundingBox")) callsMutate = true;
+                        }
+                    }
+                }
+                check(callsCollide && callsEntityCols && !callsMutate,
+                    "i2153: sweepPlayerBox calls collideBoundingBox + getEntityCollisions without mutating player");
+            }
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError(ioe);
+        }
         // #2042: SYNC_OP_BLOCK_CHANGE_STATUS (954, common, read-only): 0 B -> 24 B.
         byte[] bcsOut = new byte[24];
         checkEq(954, ServerPolicyCodec.SYNC_OP_BLOCK_CHANGE_STATUS, "i2042: sync op");

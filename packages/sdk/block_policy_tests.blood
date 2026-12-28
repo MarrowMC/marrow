@@ -2498,3 +2498,129 @@ test "issue_1968_sim_host_structure_find_and_poll" {
     }
     std.sync.Shared.release_mutex<SimState>(move st)
 }
+
+
+test "issue_2153_sweep_player_codec_and_simhost" {
+    assert OP_WR_SWEEP_PLAYER == 0x07F5u32
+    assert PLAYER_SWEEP_REQ_BYTES == 32u64
+    assert PLAYER_SWEEP_RESP_BYTES == 32u64
+    assert PLAYER_SWEEP_MAX_DIST == 8.0f64
+    assert PLAYER_SWEEP_HIT_X == (PLAYER_SWEEP_HIT_X_NEG | PLAYER_SWEEP_HIT_X_POS)
+    assert PLAYER_SWEEP_HIT_Y == (PLAYER_SWEEP_HIT_Y_NEG | PLAYER_SWEEP_HIT_Y_POS)
+    assert PLAYER_SWEEP_HIT_Z == (PLAYER_SWEEP_HIT_Z_NEG | PLAYER_SWEEP_HIT_Z_POS)
+
+    // Codec round-trip and rejection.
+    let req: [u8; 32] = [0u8; 32]
+    let d_ok: Vec3d = Vec3d { x: 2.5f64, y: -1.25f64, z: 8.0f64 }
+    assert !encode_player_sweep_req(mut req[0u64..31u64], 7u32, d_ok)
+    assert !encode_player_sweep_req(mut req, 0u32, d_ok)
+    assert !encode_player_sweep_req(mut req, 7u32, Vec3d { x: 8.0001f64, y: 0.0f64, z: 0.0f64 })
+    assert !encode_player_sweep_req(mut req, 7u32, Vec3d { x: std.f64.NAN, y: 0.0f64, z: 0.0f64 })
+    assert !encode_player_sweep_req(mut req, 7u32, Vec3d { x: 0.0f64, y: std.f64.INFINITY, z: 0.0f64 })
+    assert encode_player_sweep_req(mut req, 7u32, d_ok)
+    let .Some((dpid, dd)) = decode_player_sweep_req(req) else { assert false; return }
+    assert dpid == 7u32 && dd.x == d_ok.x && dd.y == d_ok.y && dd.z == d_ok.z
+    assert decode_player_sweep_req(req[0u64..31u64]) is .None
+    req[4u64] = 1u8
+    assert decode_player_sweep_req(req) is .None
+
+    let resp: [u8; 32] = [0u8; 32]
+    let sw_want: PlayerSweep = PlayerSweep {
+        dx: 1.5f64, dy: 0.0f64, dz: -0.25f64,
+        flags: PLAYER_SWEEP_HIT_X_POS | PLAYER_SWEEP_FLAG_UNLOADED | PLAYER_SWEEP_HIT_BORDER,
+    }
+    assert !encode_player_sweep_resp(mut resp[0u64..31u64], sw_want)
+    assert !encode_player_sweep_resp(mut resp, PlayerSweep { dx: 1.5f64, dy: 0.0f64, dz: -0.25f64, flags: 0x100u32 })
+    assert !encode_player_sweep_resp(mut resp, PlayerSweep { dx: std.f64.NAN, dy: 0.0f64, dz: 0.0f64, flags: 0u32 })
+    assert encode_player_sweep_resp(mut resp, sw_want)
+    assert decode_player_sweep_resp(resp) == .Some(sw_want)
+    assert decode_player_sweep_resp([0u8]) is .None
+    resp[1u64] = 1u8
+    assert decode_player_sweep_resp(resp) is .None
+
+    // SimHost geometry cases inside loaded chunk (0, 0) = [0..16) x [0..16).
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    let fence_col: [f32; 6] = [0.375f32, 0.0f32, 0.375f32, 0.625f32, 1.5f32, 0.625f32]
+    let slab_col: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.5f32, 1.0f32]
+    let top_slab_col: [f32; 6] = [0.0f32, 0.5f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    let empty: [f32; 0] = []
+    sim_register_block_state(s, 10u32, "minecraft:oak_fence", true, 0u32, 2.0f32, fence_col)
+    sim_register_block_state(s, 11u32, "minecraft:oak_slab", true, 0u32, 2.0f32, slab_col)
+    sim_register_block_state(s, 12u32, "minecraft:oak_slab[type=top]", false, 0u32, 2.0f32, top_slab_col)
+    sim_register_block_state(s, 13u32, "minecraft:short_grass", true, BLOCK_REPLACEABLE, 0.0f32, empty)
+
+    let start: Vec3d = Vec3d { x: 5.5f64, y: 65.0f64, z: 5.5f64 }
+    let _eid = sim_add_player(s, 7u32, 0i32, start)
+
+    provide { SimHost(s) } {
+        // Absent / 0 / invalid delta return .None.
+        assert WorldRead.sweep_player(0u32, Vec3d { x: 1.0f64, y: 0.0f64, z: 0.0f64 }) is .None
+        assert WorldRead.sweep_player(99u32, Vec3d { x: 1.0f64, y: 0.0f64, z: 0.0f64 }) is .None
+        assert WorldRead.sweep_player(7u32, Vec3d { x: std.f64.NAN, y: 0.0f64, z: 0.0f64 }) is .None
+        assert WorldRead.sweep_player(7u32, Vec3d { x: 0.0f64, y: -8.1f64, z: 0.0f64 }) is .None
+        assert WorldRead.sweep_player(7u32, Vec3d { x: 0.0f64, y: 0.0f64, z: std.f64.NEG_INFINITY }) is .None
+
+        // Zero delta inside loaded chunk -> zero, no flags.
+        let .Some(z0) = WorldRead.sweep_player(7u32, Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }) else { assert false; return }
+        assert z0.dx == 0.0f64 && z0.dy == 0.0f64 && z0.dz == 0.0f64 && z0.flags == 0u32
+
+        // 1.5-tall fence at (7, 64, 5) reaches y = 65.5, blocking player at y = 65.0 (x_max = 5.8 -> stops at 7.375, dx = 1.575).
+        WorldWrite.set_block(0i32, 7i32, 64i32, 5i32, 10u32)
+        // Non-colliding grass in between does not block.
+        WorldWrite.set_block(0i32, 6i32, 65i32, 5i32, 13u32)
+        let .Some(sf) = WorldRead.sweep_player(7u32, Vec3d { x: 4.0f64, y: 0.0f64, z: 0.0f64 }) else { assert false; return }
+        assert std.f64.abs(sf.dx - 1.575f64) < 0.000001f64
+        assert sf.flags == PLAYER_SWEEP_HIT_X_POS
+        assert (sf.flags & PLAYER_SWEEP_HIT_X) != 0u32
+        // Player position is unchanged.
+        let p_after: Vec3d = WorldRead.player_pos(7u32)
+        assert p_after.x == start.x && p_after.y == start.y && p_after.z == start.z
+
+        // Bottom slab at (5, 65, 7) (y = 65.0..65.5) blocks horizontal +Z dash (no step-up: z_max = 5.8 -> 7.0, dz = 1.2).
+        WorldWrite.set_block(0i32, 5i32, 65i32, 7i32, 11u32)
+        let .Some(ss) = WorldRead.sweep_player(7u32, Vec3d { x: 0.0f64, y: 0.0f64, z: 3.0f64 }) else { assert false; return }
+        assert std.f64.abs(ss.dz - 1.2f64) < 0.000001f64
+        assert ss.flags == PLAYER_SWEEP_HIT_Z_POS
+        // Rising +0.6 first (Y axis resolved before Z) clears the 0.5-tall slab!
+        let .Some(ss_up) = WorldRead.sweep_player(7u32, Vec3d { x: 0.0f64, y: 0.6f64, z: 3.0f64 }) else { assert false; return }
+        assert std.f64.abs(ss_up.dy - 0.6f64) < 0.000001f64
+        assert std.f64.abs(ss_up.dz - 3.0f64) < 0.000001f64
+        assert ss_up.flags == 0u32
+
+        // Low ceiling (top slab at (5, 67, 5) -> y = 67.5..68.0) clips standing takeoff (y_max = 66.8 -> dy = 0.7).
+        WorldWrite.set_block(0i32, 5i32, 67i32, 5i32, 12u32)
+        let .Some(sc) = WorldRead.sweep_player(7u32, Vec3d { x: 0.0f64, y: 2.0f64, z: 0.0f64 }) else { assert false; return }
+        assert std.f64.abs(sc.dy - 0.7f64) < 0.000001f64
+        assert sc.flags == PLAYER_SWEEP_HIT_Y_POS
+
+        // Sneaking pose (height 1.5 -> y_max = 66.5) has 1.0 block of headroom before y = 67.5.
+        let sv: PlayerVitals = player_vitals_empty()
+        sv.flags = PLAYER_FLAG_SNEAKING
+        sim_set_player_vitals(s, 7u32, .Some(sv))
+        let .Some(sc_snk) = WorldRead.sweep_player(7u32, Vec3d { x: 0.0f64, y: 2.0f64, z: 0.0f64 }) else { assert false; return }
+        assert std.f64.abs(sc_snk.dy - 1.0f64) < 0.000001f64
+        assert sc_snk.flags == PLAYER_SWEEP_HIT_Y_POS
+        sim_set_player_vitals(s, 7u32, .None)
+
+        // Unloaded endpoint: dashing -X from 5.5 by -6.0 enters chunk (-1, 0) which is unloaded.
+        assert !WorldRead.is_loaded(0i32, -1i32, 0i32)
+        let .Some(su) = WorldRead.sweep_player(7u32, Vec3d { x: -6.0f64, y: 0.0f64, z: 0.0f64 }) else { assert false; return }
+        assert (su.flags & PLAYER_SWEEP_FLAG_UNLOADED) != 0u32
+        assert !WorldRead.is_loaded(0i32, -1i32, 0i32)
+
+        // World border clips -Z dash at z = 3.0 (z_min = 5.2 -> dz = -2.2) and sets HIT_BORDER | HIT_Z_NEG.
+        let wb: WorldBorderInfo = world_border_default()
+        wb.min_x = 0.0f64
+        wb.max_x = 16.0f64
+        wb.min_z = 3.0f64
+        wb.max_z = 16.0f64
+        sim_set_world_border(s, 0i32, wb)
+        let .Some(sb) = WorldRead.sweep_player(7u32, Vec3d { x: 0.0f64, y: 0.0f64, z: -4.0f64 }) else { assert false; return }
+        assert std.f64.abs(sb.dz - (-2.2f64)) < 0.000001f64
+        assert (sb.flags & (PLAYER_SWEEP_HIT_Z_NEG | PLAYER_SWEEP_HIT_BORDER)) == (PLAYER_SWEEP_HIT_Z_NEG | PLAYER_SWEEP_HIT_BORDER)
+        let p_after: Vec3d = WorldRead.player_pos(7u32)
+        assert p_after.x == start.x && p_after.y == start.y && p_after.z == start.z
+    }
+}

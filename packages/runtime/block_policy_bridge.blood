@@ -120,6 +120,8 @@ pub const SYNC_OP_SERVER_TICK_STATE: u32 = 953u32
 pub const SYNC_OP_BLOCK_CHANGE_STATUS: u32 = 954u32
 /// Host sync opcode: common, read-only `WorldRead.block_state_prop_values`.
 pub const SYNC_OP_BLOCK_STATE_PROP_VALUES: u32 = 955u32
+/// Host sync opcode: common, read-only `WorldRead.sweep_player`.
+pub const SYNC_OP_SWEEP_PLAYER: u32 = 956u32
 /// Host sync opcode: server-only, read-only `WorldRead.command_arg_entities`.
 pub const SYNC_OP_COMMAND_ARG_ENTITIES: u32 = 944u32
 /// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).
@@ -874,6 +876,57 @@ pub fn rtw_weather_timers(b: HostBridge, dim: i32) -> Option<marrow.WeatherTimer
     marrow.sim_weather_timers_locked(b.sim.block_policy, dim)
 }
 
+
+/// Runtime implementation of common, read-only `WorldRead.sweep_player`.
+@budget(max_heap_allocs: 0)
+pub fn rtw_sweep_player(b: HostBridge, player_id: u32, delta: marrow.Vec3d) -> Option<marrow.PlayerSweep> needs { sys.SysC } {
+    if player_id == 0u32 || !marrow.player_sweep_delta_valid(delta) {
+        return .None
+    }
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if b.host_sync_call_fn == 0u64 { return .None }
+        let req: [u8; 32] = [0u8; 32]
+        if !marrow.encode_player_sweep_req(mut req, player_id, delta) { return .None }
+        let out: [u8; 32] = [0u8; 32]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_SWEEP_PLAYER, req, mut out)
+        if rc != 32i32 { return .None }
+        return marrow.decode_player_sweep_resp(out)
+    }
+    marrow.sim_sweep_player_locked(b.sim, player_id, delta)
+}
+
+/// Raw-pointer dispatcher for `OP_WR_SWEEP_PLAYER` (common, read-only `WorldRead`).
+pub fn rt_dispatch_wr_sweep_player_raw(
+    bh: u64,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    if in_len != 32u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap < 32u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let req: [u8; 32] = [0u8; 32]
+    sys.SysC.msys_mem_copy(in_ptr, mut req)
+    let .Some((player_id, delta)) = marrow.decode_player_sweep_req(req) else {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let res: Option<marrow.PlayerSweep> = rtw_sweep_player(b_sl[0u64], player_id, delta)
+    rt_box_put<HostBridge>(bh, move b_bx)
+    match res {
+        .None => svc_reply_u8(out_ptr, out_cap, 0u8),
+        .Some(sw) => {
+            let buf: [u8; 32] = [0u8; 32]
+            if !marrow.encode_player_sweep_resp(mut buf, sw) {
+                return svc_reply_u8(out_ptr, out_cap, 0u8)
+            }
+            svc_reply_bytes(out_ptr, out_cap, buf)
+        },
+    }
+}
 /// Runtime implementation of server-only, read-only `WorldRead.server_tick_state`.
 @budget(max_heap_allocs: 0)
 pub fn rtw_server_tick_state(b: HostBridge) -> Option<marrow.ServerTickState> needs { sys.SysC } {

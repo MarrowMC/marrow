@@ -5453,6 +5453,19 @@ pub shareable service WorldRead {
     /// when `flags` sets bits outside `RAYCAST_VALID_MASK`, or `.None` when `max_dist <= 0.0`,
     /// `dir` is zero, or any input is non-finite.
     fn raycast_shapes(dim: i32, origin: Vec3d, dir: Vec3d, max_dist: f32, flags: u32) -> Option<BlockHit>
+    /// Common, read-only: sweeps `player_id`'s current pose-aware collision box by `delta` without
+    /// moving the player, mutating any state or ability, stepping up, or loading chunks. Uses
+    /// vanilla `Entity.collideBoundingBox` axis order (`Y`, then `Z`/`X` when `|dx| < |dz|`, else
+    /// `X`/`Z`), honoring vanilla and mod block collision shapes with `CollisionContext.of(player)`,
+    /// hard-colliding entities, and the world border. Checks every chunk overlapping the expanded
+    /// swept box plus vanilla's 1-block `BlockCollisions` margin (catching `1.5`-tall fences); if
+    /// any is unloaded, sets `PLAYER_SWEEP_FLAG_UNLOADED` and clips against loaded chunks,
+    /// hard-colliding entities, and the world border only. Returns `.None` when `player_id == 0`,
+    /// the player is absent, synthetic, or outside the caller's visible scope (client: `ClientLevel`
+    /// on the client thread; server: active `ServerPlayer` in `PlayerList` on the server thread),
+    /// any component of `delta` is non-finite or exceeds `PLAYER_SWEEP_MAX_DIST` (`8.0` blocks), or
+    /// `.WorldRead` is denied or unbound.
+    fn sweep_player(player_id: u32, delta: Vec3d) -> Option<PlayerSweep>
     /// Client-only, read-only: clips a ray from `origin` along `dir` (normalized in `f64`) up to
     /// `max_dist` blocks (clamped to `CLIENT_CLIP_MAX_DIST`, `64.0`) against the active
     /// `ClientLevel` using `CollisionContext.of(cameraEntity)` and actual `FluidState.getShape`

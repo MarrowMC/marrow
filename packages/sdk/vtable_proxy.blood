@@ -7613,6 +7613,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_weather_timers_locked(st.block_policy, dim)
         })
     }
+    fn sweep_player(player_id: u32, delta: Vec3d) -> Option<PlayerSweep> {
+        if player_id == 0u32 || !player_sweep_delta_valid(delta) { return .None }
+        std.sync.Shared.with_mutex<SimState, Option<PlayerSweep>>(s, |mut st: SimState| -> Option<PlayerSweep> {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return .None }
+            sim_sweep_player_locked(st, player_id, delta)
+        })
+    }
     fn server_tick_state() -> Option<ServerTickState> {
         std.sync.Shared.with_mutex<SimState, Option<ServerTickState>>(s, |mut st: SimState| -> Option<ServerTickState> {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return .None }

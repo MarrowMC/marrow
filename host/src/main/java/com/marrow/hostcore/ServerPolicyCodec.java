@@ -822,6 +822,32 @@ public final class ServerPolicyCodec {
     public static final int BLOCK_STATE_PROP_VALUES_REQ_HDR_BYTES = 12;
     /** Maximum serialized UTF-8 byte length returned by {@link #SYNC_OP_BLOCK_STATE_PROP_VALUES} ({@code 8 KiB}). */
     public static final int BLOCK_STATE_PROP_VALUES_MAX_BYTES = 8_192;
+    /** Common, read-only {@code WorldRead.sweep_player}: {@code player_id:u32@0, pad:u32=0@4, dx:f64@8, dy:f64@16, dz:f64@24 -> 1 B (0) or present:u8@0, pad:u8[3]=0@1, flags:u32@4, dx:f64@8, dy:f64@16, dz:f64@24}. */
+    public static final int SYNC_OP_SWEEP_PLAYER = 956;
+    /** Exact request byte size for {@link #SYNC_OP_SWEEP_PLAYER}. */
+    public static final int PLAYER_SWEEP_REQ_BYTES = 32;
+    /** Exact present response byte size for {@link #SYNC_OP_SWEEP_PLAYER}. */
+    public static final int PLAYER_SWEEP_RESP_BYTES = 32;
+    /** Maximum allowed per-axis displacement magnitude (blocks) for {@link #SYNC_OP_SWEEP_PLAYER}. */
+    public static final double PLAYER_SWEEP_MAX_DIST = 8.0;
+    /** {@code PlayerSweep.flags}: movement toward {@code -X} was clipped. */
+    public static final int PLAYER_SWEEP_HIT_X_NEG = 1 << 0;
+    /** {@code PlayerSweep.flags}: movement toward {@code +X} was clipped. */
+    public static final int PLAYER_SWEEP_HIT_X_POS = 1 << 1;
+    /** {@code PlayerSweep.flags}: movement toward {@code -Y} was clipped. */
+    public static final int PLAYER_SWEEP_HIT_Y_NEG = 1 << 2;
+    /** {@code PlayerSweep.flags}: movement toward {@code +Y} was clipped. */
+    public static final int PLAYER_SWEEP_HIT_Y_POS = 1 << 3;
+    /** {@code PlayerSweep.flags}: movement toward {@code -Z} was clipped. */
+    public static final int PLAYER_SWEEP_HIT_Z_NEG = 1 << 4;
+    /** {@code PlayerSweep.flags}: movement toward {@code +Z} was clipped. */
+    public static final int PLAYER_SWEEP_HIT_Z_POS = 1 << 5;
+    /** {@code PlayerSweep.flags}: at least one overlapping chunk (with 1-block margin) was unloaded. */
+    public static final int PLAYER_SWEEP_FLAG_UNLOADED = 1 << 6;
+    /** {@code PlayerSweep.flags}: world border clipped the sweep on X or Z. */
+    public static final int PLAYER_SWEEP_HIT_BORDER = 1 << 7;
+    /** Mask of all valid {@code PlayerSweep.flags} bits. */
+    public static final int PLAYER_SWEEP_FLAG_MASK = 0xFF;
 
     /** Server-only, read-only {@code WorldRead.command_arg_entities}: {@code name_len:u16@0, pad:u16=0@2, utf8[name_len]@4 -> total:i64@0, copied:u32@8, ids:u64[copied]@12}. */
     public static final int SYNC_OP_COMMAND_ARG_ENTITIES = 944;

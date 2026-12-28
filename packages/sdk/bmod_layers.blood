@@ -9886,6 +9886,17 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n != WEATHER_TIMERS_RESP_BYTES { return .None }
         decode_weather_timers_resp(resp)
     }
+    fn sweep_player(player_id: u32, delta: Vec3d) -> Option<PlayerSweep> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || player_id == 0u32 || !player_sweep_delta_valid(delta) {
+            return .None
+        }
+        let req: [u8; 32] = [0u8; 32]
+        if !encode_player_sweep_req(mut req, player_id, delta) { return .None }
+        let resp: [u8; 32] = [0u8; 32]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_SWEEP_PLAYER, req, mut resp) else { return .None }
+        if n != PLAYER_SWEEP_RESP_BYTES { return .None }
+        decode_player_sweep_resp(resp)
+    }
     fn server_tick_state() -> Option<ServerTickState> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let req: [u8; 0] = []
