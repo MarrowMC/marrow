@@ -55,6 +55,8 @@ public final class WearablesCodec {
     public static final int SYNC_OP_FIRST_PERSON_ITEM_OFFSET = 319;
     /** Set or clear a mod slot's client-side first-person arm transform offset ({@code Gpu.first_person_arm_offset}). */
     public static final int SYNC_OP_FIRST_PERSON_ARM_OFFSET = 320;
+    /** Atomically update transforms on selected entries of a mod slot's retained entity attachment list ({@code Gpu.entity_attachments_update_transforms}). */
+    public static final int SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS = 321;
 
     /** Reserved S2C-only host channel replicating merged entity traits and movement/use scalars to remote clients. */
     public static final String CHANNEL_TRAITS = "marrow:traits";
@@ -79,7 +81,8 @@ public final class WearablesCodec {
             || op == SYNC_OP_SLOT_TINT_SET
             || op == SYNC_OP_HELD_ITEM_TEXTURE_SET
             || op == SYNC_OP_FIRST_PERSON_ITEM_OFFSET
-            || op == SYNC_OP_FIRST_PERSON_ARM_OFFSET;
+            || op == SYNC_OP_FIRST_PERSON_ARM_OFFSET
+            || op == SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS;
     }
 
     public static boolean isAttrSyncOp(int op) {
@@ -89,6 +92,8 @@ public final class WearablesCodec {
 
     // --- EntityAttachment wire layout (56 bytes LE) ---
     public static final int ATTACHMENT_BYTES = 56;
+    /** Fixed little-endian byte size of one {@code EntityAttachmentTransform} record ({@code index:u32, tx..sz:f32[9]}). */
+    public static final int ATTACHMENT_TRANSFORM_BYTES = 40;
     public static final int MAX_ATTACHMENTS_PER_ENTITY_MOD = 32;
     public static final int MAX_TRACKED_ENTITIES = 4096;
 

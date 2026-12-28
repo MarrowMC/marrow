@@ -84,7 +84,15 @@ public final class Mc264Wearables {
         float rx, float ry, float rz,
         float sx, float sy, float sz,
         int tintRgba
-    ) {}
+    ) {
+        Attachment withTransform(
+            float ntx, float nty, float ntz,
+            float nrx, float nry, float nrz,
+            float nsx, float nsy, float nsz
+        ) {
+            return new Attachment(bone, kind, displayCtx, flags, itemHash, metaId, ntx, nty, ntz, nrx, nry, nrz, nsx, nsy, nsz, tintRgba);
+        }
+    }
 
     record EquipOverride(int ownerSlot, int mode, long itemHash, int metaId) {}
 
@@ -211,6 +219,7 @@ public final class Mc264Wearables {
             case WearablesCodec.SYNC_OP_HELD_ITEM_TEXTURE_SET -> Mc264HeldItemTint.handleSyncSetTexture(adapter, in, inLen, out, outCap);
             case WearablesCodec.SYNC_OP_FIRST_PERSON_ITEM_OFFSET -> Mc264HeldItemTint.handleSyncSetFirstPersonOffset(adapter, in, inLen, out, outCap);
             case WearablesCodec.SYNC_OP_FIRST_PERSON_ARM_OFFSET -> Mc264HeldItemTint.handleSyncSetFirstPersonArmOffset(adapter, in, inLen, out, outCap);
+            case WearablesCodec.SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS -> opAttachmentsUpdateTransforms(in, inLen, out, outCap);
             default -> -1;
         };
     }
@@ -219,6 +228,18 @@ public final class Mc264Wearables {
         if (outCap < 1) return -1;
         out[0] = (byte) (ok ? 1 : 0);
         return 1;
+    }
+
+    static boolean isValidTransform(
+        float tx, float ty, float tz,
+        float rx, float ry, float rz,
+        float sx, float sy, float sz
+    ) {
+        return Float.isFinite(tx) && Float.isFinite(ty) && Float.isFinite(tz)
+            && Float.isFinite(rx) && Float.isFinite(ry) && Float.isFinite(rz)
+            && Float.isFinite(sx) && Float.isFinite(sy) && Float.isFinite(sz)
+            && Math.abs(sx) <= 16.0f && Math.abs(sy) <= 16.0f && Math.abs(sz) <= 16.0f
+            && Math.abs(tx) <= 16.0f && Math.abs(ty) <= 16.0f && Math.abs(tz) <= 16.0f;
     }
 
     static Attachment decodeAttachment(byte[] in, int off) {
@@ -246,13 +267,7 @@ public final class Mc264Wearables {
         float sy = Float.intBitsToFloat(WearablesCodec.le32(in, off + 44));
         float sz = Float.intBitsToFloat(WearablesCodec.le32(in, off + 48));
         int tint = WearablesCodec.le32(in, off + 52);
-        if (!Float.isFinite(tx) || !Float.isFinite(ty) || !Float.isFinite(tz)
-            || !Float.isFinite(rx) || !Float.isFinite(ry) || !Float.isFinite(rz)
-            || !Float.isFinite(sx) || !Float.isFinite(sy) || !Float.isFinite(sz)) {
-            return null;
-        }
-        if (Math.abs(sx) > 16.0f || Math.abs(sy) > 16.0f || Math.abs(sz) > 16.0f
-            || Math.abs(tx) > 16.0f || Math.abs(ty) > 16.0f || Math.abs(tz) > 16.0f) {
+        if (!isValidTransform(tx, ty, tz, rx, ry, rz, sx, sy, sz)) {
             return null;
         }
         return new Attachment(bone, kind, dctx, flags, itemHash, metaId, tx, ty, tz, rx, ry, rz, sx, sy, sz, tint);
@@ -293,6 +308,97 @@ public final class Mc264Wearables {
         return replyBool(out, outCap, true);
     }
 
+    static Attachment[] mergedSnapshotForTest(int eid) {
+        EntityWearableState st = STATES.get(Integer.valueOf(eid));
+        return st != null ? st.merged : null;
+    }
+
+    static Attachment[] modSnapshotForTest(int eid, int modSlot) {
+        EntityWearableState st = STATES.get(Integer.valueOf(eid));
+        if (st == null) return null;
+        synchronized (st) {
+            return st.byMod.get(Integer.valueOf(modSlot));
+        }
+    }
+
+    private static int opAttachmentsUpdateTransforms(byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen < 16 || in.length < inLen) return -1;
+        int modSlot = WearablesCodec.le32(in, 0);
+        long entityBits = WearablesCodec.le64(in, 4);
+        int count = WearablesCodec.le32(in, 12);
+        if (entityBits == 0L || (int) entityBits == 0
+            || count <= 0 || count > WearablesCodec.MAX_ATTACHMENTS_PER_ENTITY_MOD
+            || inLen != 16 + count * WearablesCodec.ATTACHMENT_TRANSFORM_BYTES) {
+            return replyBool(out, outCap, false);
+        }
+        int eid = (int) entityBits;
+        EntityWearableState st = STATES.get(Integer.valueOf(eid));
+        if (st == null) {
+            return replyBool(out, outCap, false);
+        }
+        Integer slotKey = Integer.valueOf(modSlot);
+        synchronized (st) {
+            Attachment[] cur = st.byMod.get(slotKey);
+            if (cur == null || cur.length == 0 || count > cur.length) {
+                return replyBool(out, outCap, false);
+            }
+            // Pass 1: validate the entire batch before mutating or allocating.
+            int seen = 0;
+            for (int i = 0; i < count; i++) {
+                int off = 16 + i * WearablesCodec.ATTACHMENT_TRANSFORM_BYTES;
+                int idx = WearablesCodec.le32(in, off);
+                if (idx < 0 || idx >= cur.length) {
+                    return replyBool(out, outCap, false);
+                }
+                int bit = 1 << idx;
+                if ((seen & bit) != 0) {
+                    return replyBool(out, outCap, false);
+                }
+                seen |= bit;
+                float tx = Float.intBitsToFloat(WearablesCodec.le32(in, off + 4));
+                float ty = Float.intBitsToFloat(WearablesCodec.le32(in, off + 8));
+                float tz = Float.intBitsToFloat(WearablesCodec.le32(in, off + 12));
+                float rx = Float.intBitsToFloat(WearablesCodec.le32(in, off + 16));
+                float ry = Float.intBitsToFloat(WearablesCodec.le32(in, off + 20));
+                float rz = Float.intBitsToFloat(WearablesCodec.le32(in, off + 24));
+                float sx = Float.intBitsToFloat(WearablesCodec.le32(in, off + 28));
+                float sy = Float.intBitsToFloat(WearablesCodec.le32(in, off + 32));
+                float sz = Float.intBitsToFloat(WearablesCodec.le32(in, off + 36));
+                if (!isValidTransform(tx, ty, tz, rx, ry, rz, sx, sy, sz)) {
+                    return replyBool(out, outCap, false);
+                }
+            }
+            // Pass 2: copy-on-write update reusing all unchanged Attachment instances and other mods' slices.
+            int baseOff = 0;
+            for (Map.Entry<Integer, Attachment[]> e : st.byMod.entrySet()) {
+                if (e.getKey().intValue() >= modSlot) {
+                    break;
+                }
+                baseOff += e.getValue().length;
+            }
+            Attachment[] next = cur.clone();
+            Attachment[] nextMerged = st.merged.clone();
+            for (int i = 0; i < count; i++) {
+                int off = 16 + i * WearablesCodec.ATTACHMENT_TRANSFORM_BYTES;
+                int idx = WearablesCodec.le32(in, off);
+                float tx = Float.intBitsToFloat(WearablesCodec.le32(in, off + 4));
+                float ty = Float.intBitsToFloat(WearablesCodec.le32(in, off + 8));
+                float tz = Float.intBitsToFloat(WearablesCodec.le32(in, off + 12));
+                float rx = Float.intBitsToFloat(WearablesCodec.le32(in, off + 16));
+                float ry = Float.intBitsToFloat(WearablesCodec.le32(in, off + 20));
+                float rz = Float.intBitsToFloat(WearablesCodec.le32(in, off + 24));
+                float sx = Float.intBitsToFloat(WearablesCodec.le32(in, off + 28));
+                float sy = Float.intBitsToFloat(WearablesCodec.le32(in, off + 32));
+                float sz = Float.intBitsToFloat(WearablesCodec.le32(in, off + 36));
+                Attachment updated = cur[idx].withTransform(tx, ty, tz, rx, ry, rz, sx, sy, sz);
+                next[idx] = updated;
+                nextMerged[baseOff + idx] = updated;
+            }
+            st.byMod.put(slotKey, next);
+            st.merged = nextMerged;
+        }
+        return replyBool(out, outCap, true);
+    }
     private static void removeModAttachments(int eid, int modSlot) {
         Integer eKey = Integer.valueOf(eid);
         EntityWearableState st = STATES.get(eKey);

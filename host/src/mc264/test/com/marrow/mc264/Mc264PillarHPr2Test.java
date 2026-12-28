@@ -97,7 +97,7 @@ public final class Mc264PillarHPr2Test {
             check(!PublishedSlotTable.isContainerSyncOp(op), "PlayerOps op " + op + " must not collide with container");
             check(!WearablesCodec.isClientSyncOp(op) && !WearablesCodec.isAttrSyncOp(op), "PlayerOps op " + op + " disjoint from wearables");
         }
-        for (int op = WearablesCodec.SYNC_OP_CLIENT_BASE; op <= WearablesCodec.SYNC_OP_FIRST_PERSON_ARM_OFFSET; op++) {
+        for (int op = WearablesCodec.SYNC_OP_CLIENT_BASE; op <= WearablesCodec.SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS; op++) {
             check(!DebugScreenCodec.isDebugSyncOp(op), "Wearables op " + op + " disjoint from debug");
             check(!PublishedSlotTable.isContainerSyncOp(op), "Wearables op " + op + " disjoint from container");
             check(op > HostCallCodec.HC_MOD_ITEM_PORT_MARK, "Wearables op " + op + " above HostCallCodec");
@@ -194,6 +194,111 @@ public final class Mc264PillarHPr2Test {
             Mc264Wearables.clearSlot(5);
             check(Mc264Wearables.activeEntityCount() == 0, "entity evicted after clearing slot 5");
 
+            // #2175: SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS (321) atomic copy-on-write batch update.
+            {
+                long eBits = (1L << 32) | 88L;
+                byte[] setA = new byte[16 + 2 * WearablesCodec.ATTACHMENT_BYTES];
+                ByteBuffer ba = ByteBuffer.wrap(setA).order(ByteOrder.LITTLE_ENDIAN);
+                ba.putInt(0, 2); ba.putLong(4, eBits); ba.putInt(12, 2);
+                // A[0]
+                setA[16] = WearablesCodec.BONE_HEAD; setA[17] = WearablesCodec.ATTACH_KIND_ITEM; setA[18] = 5; setA[19] = 0;
+                ba.putInt(20, 3); ba.putLong(24, 0x1111L);
+                ba.putFloat(16 + 16, 0.1f); ba.putFloat(16 + 40, 1.0f); ba.putFloat(16 + 44, 1.0f); ba.putFloat(16 + 48, 1.0f);
+                ba.putInt(16 + 52, 0xAABB_CCDD);
+                // A[1]
+                int a1o = 16 + WearablesCodec.ATTACHMENT_BYTES;
+                setA[a1o] = WearablesCodec.BONE_BODY; setA[a1o + 1] = WearablesCodec.ATTACH_KIND_WINGS;
+                setA[a1o + 2] = 8; setA[a1o + 3] = WearablesCodec.ATTACH_FLAG_HIDE_CAPE;
+                ba.putInt(a1o + 4, 9); ba.putLong(a1o + 8, 0x2222L);
+                ba.putFloat(a1o + 40, 1.0f); ba.putFloat(a1o + 44, 1.0f); ba.putFloat(a1o + 48, 1.0f);
+                ba.putInt(a1o + 52, 0x1122_3344);
+                check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_ATTACHMENTS_SET, setA, setA.length, out, 1) == 1 && out[0] == 1,
+                    "i2175: setA ok");
+
+                byte[] setB = new byte[16 + WearablesCodec.ATTACHMENT_BYTES];
+                ByteBuffer bbb = ByteBuffer.wrap(setB).order(ByteOrder.LITTLE_ENDIAN);
+                bbb.putInt(0, 6); bbb.putLong(4, eBits); bbb.putInt(12, 1);
+                setB[16] = WearablesCodec.BONE_RIGHT_ARM; setB[17] = WearablesCodec.ATTACH_KIND_ITEM; setB[18] = 0; setB[19] = 0;
+                bbb.putLong(24, 0x3333L);
+                bbb.putFloat(16 + 28, 45.0f); bbb.putFloat(16 + 40, 1.0f); bbb.putFloat(16 + 44, 1.0f); bbb.putFloat(16 + 48, 1.0f);
+                bbb.putInt(16 + 52, 0xFFFF_FFFF);
+                check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_ATTACHMENTS_SET, setB, setB.length, out, 1) == 1 && out[0] == 1,
+                    "i2175: setB ok");
+
+                Mc264Wearables.Attachment[] beforeMerged = Mc264Wearables.mergedSnapshotForTest(88);
+                Mc264Wearables.Attachment[] beforeB = Mc264Wearables.modSnapshotForTest(88, 6);
+                check(beforeMerged != null && beforeMerged.length == 3, "i2175: merged len 3");
+                Mc264Wearables.Attachment beforeA0 = beforeMerged[0];
+                Mc264Wearables.Attachment beforeB0 = beforeMerged[2];
+
+                // Update mod A index 1 only.
+                byte[] upd1 = new byte[16 + WearablesCodec.ATTACHMENT_TRANSFORM_BYTES];
+                ByteBuffer ub = ByteBuffer.wrap(upd1).order(ByteOrder.LITTLE_ENDIAN);
+                ub.putInt(0, 2); ub.putLong(4, eBits); ub.putInt(12, 1);
+                ub.putInt(16, 1);
+                ub.putFloat(20, 0.25f); ub.putFloat(24, -0.5f); ub.putFloat(28, 1.0f);
+                ub.putFloat(32, 15.0f); ub.putFloat(36, 90.0f); ub.putFloat(40, -30.0f);
+                ub.putFloat(44, 1.5f); ub.putFloat(48, 0.75f); ub.putFloat(52, -1.0f);
+                check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS, upd1, upd1.length, out, 1) == 1 && out[0] == 1,
+                    "i2175: update A[1] ok");
+
+                Mc264Wearables.Attachment[] afterMerged = Mc264Wearables.mergedSnapshotForTest(88);
+                check(afterMerged != beforeMerged, "i2175: publishes new snapshot array");
+                check(afterMerged[0] == beforeA0, "i2175: A[0] exact same Attachment instance");
+                check(afterMerged[2] == beforeB0, "i2175: B[0] exact same Attachment instance");
+                check(Mc264Wearables.modSnapshotForTest(88, 6) == beforeB, "i2175: mod B array untouched");
+                Mc264Wearables.Attachment a1 = afterMerged[1];
+                check(a1.bone() == WearablesCodec.BONE_BODY && a1.kind() == WearablesCodec.ATTACH_KIND_WINGS
+                    && a1.displayCtx() == 8 && a1.flags() == WearablesCodec.ATTACH_FLAG_HIDE_CAPE
+                    && a1.itemHash() == 0x2222L && a1.metaId() == 9 && a1.tintRgba() == 0x1122_3344,
+                    "i2175: A[1] non-transform fields preserved");
+                check(a1.tx() == 0.25f && a1.ry() == 90.0f && a1.sx() == 1.5f && a1.sz() == -1.0f,
+                    "i2175: A[1] transform updated");
+
+                // Rejected batches (valid entry 0 + invalid entry 1) leave snapshot reference untouched.
+                byte[] upd2 = new byte[16 + 2 * WearablesCodec.ATTACHMENT_TRANSFORM_BYTES];
+                ByteBuffer u2 = ByteBuffer.wrap(upd2).order(ByteOrder.LITTLE_ENDIAN);
+                u2.putInt(0, 2); u2.putLong(4, eBits); u2.putInt(12, 2);
+                u2.putInt(16, 0); u2.putFloat(20, 5.0f); u2.putFloat(44, 1.0f); u2.putFloat(48, 1.0f); u2.putFloat(52, 1.0f);
+                int u2b = 16 + WearablesCodec.ATTACHMENT_TRANSFORM_BYTES;
+                // Duplicate index 0
+                u2.putInt(u2b, 0); u2.putFloat(u2b + 28, 1.0f); u2.putFloat(u2b + 32, 1.0f); u2.putFloat(u2b + 36, 1.0f);
+                check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS, upd2, upd2.length, out, 1) == 1 && out[0] == 0,
+                    "i2175: reject dup index");
+                // Out-of-range index 2
+                u2.putInt(u2b, 2);
+                check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS, upd2, upd2.length, out, 1) == 1 && out[0] == 0,
+                    "i2175: reject oob index");
+                // NaN rotation
+                u2.putInt(u2b, 1); u2.putFloat(u2b + 16, Float.NaN);
+                check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS, upd2, upd2.length, out, 1) == 1 && out[0] == 0,
+                    "i2175: reject NaN rot");
+                // Out-of-bounds scale
+                u2.putFloat(u2b + 16, 0.0f); u2.putFloat(u2b + 28, 16.5f);
+                check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS, upd2, upd2.length, out, 1) == 1 && out[0] == 0,
+                    "i2175: reject scale > 16");
+                // Missing list (modSlot 9) and empty batch and short header
+                ub.putInt(0, 9);
+                check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS, upd1, upd1.length, out, 1) == 1 && out[0] == 0,
+                    "i2175: reject missing slot list");
+                byte[] emptyUpd = new byte[16];
+                ByteBuffer.wrap(emptyUpd).order(ByteOrder.LITTLE_ENDIAN).putInt(0, 2).putLong(4, eBits).putInt(12, 0);
+                check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS, emptyUpd, 16, out, 1) == 1 && out[0] == 0,
+                    "i2175: reject empty batch");
+                check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS, new byte[15], 15, out, 1) == -1,
+                    "i2175: reject short header");
+                check(Mc264Wearables.mergedSnapshotForTest(88) == afterMerged, "i2175: rejected batches mutated nothing");
+
+                // clearSlot invalidates mod A updates; reset invalidates mod B updates.
+                Mc264Wearables.clearSlot(2);
+                ub.putInt(0, 2);
+                check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS, upd1, upd1.length, out, 1) == 1 && out[0] == 0,
+                    "i2175: clearSlot invalidates updates");
+                Mc264Wearables.reset();
+                ub.putInt(0, 6); ub.putInt(16, 0);
+                check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS, upd1, upd1.length, out, 1) == 1 && out[0] == 0,
+                    "i2175: reset invalidates updates");
+            }
             check(Mc264Wearables.computeLight(0, WearablesCodec.ATTACH_FLAG_FULLBRIGHT, 0xFFFF_FFFF) == 0x00F0_00F0,
                 "fullbright packed light");
         } finally {

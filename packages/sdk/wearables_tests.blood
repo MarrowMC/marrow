@@ -560,3 +560,102 @@ test "issue_1817_first_person_arm_offset_sim_host" {
     assert sim_first_person_arm_offset_get(s, HAND_OFF).is_none()
     sim_close(move s)
 }
+
+test "issue_2175_entity_attachments_update_transforms_codec_and_simhost" {
+    assert OP_GPU_ENTITY_ATTACHMENTS_UPDATE_TRANSFORMS == 0x067Cu32
+    assert ENTITY_ATTACHMENT_TRANSFORM_BYTES == 40u64
+
+    let buf: [u8; 40] = [0u8; 40]
+    let u_ok: EntityAttachmentTransform = EntityAttachmentTransform {
+        index: 1u32
+        tx: 0.25f32, ty: -0.5f32, tz: 1.0f32
+        rx: 15.0f32, ry: 90.0f32, rz: -30.0f32
+        sx: 1.5f32, sy: 0.75f32, sz: -1.0f32
+    }
+    assert !encode_entity_attachment_transform(mut buf[0u64..39u64], u_ok)
+    assert encode_entity_attachment_transform(mut buf, u_ok)
+    assert decode_entity_attachment_transform(buf) == .Some(u_ok)
+    let u_oob: EntityAttachmentTransform = entity_attachment_transform_default(32u32)
+    assert !encode_entity_attachment_transform(mut buf, u_oob)
+    let u_nan: EntityAttachmentTransform = entity_attachment_transform_default(0u32)
+    u_nan.ry = std.f32.NAN
+    assert !encode_entity_attachment_transform(mut buf, u_nan)
+    let u_big: EntityAttachmentTransform = entity_attachment_transform_default(0u32)
+    u_big.tx = 16.5f32
+    assert !encode_entity_attachment_transform(mut buf, u_big)
+
+    let s = sim_new()
+    defer sim_close(move s)
+    let eid: ai.EntityId = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+
+    let a0: EntityAttachment = entity_attachment_default()
+    a0.bone = ATTACH_BONE_HEAD
+    a0.item_hash = 0x1111u64
+    a0.meta_id = 3u32
+    a0.tx = 0.1f32
+    a0.tint_rgba = 0xAABB_CCDDu32
+
+    let a1: EntityAttachment = entity_attachment_default()
+    a1.bone = ATTACH_BONE_BODY
+    a1.kind = ATTACH_KIND_WINGS
+    a1.display_ctx = DISPLAY_CTX_HEAD
+    a1.flags = ATTACH_FLAG_HIDE_CAPE | ATTACH_FLAG_FULLBRIGHT
+    a1.item_hash = 0x2222u64
+    a1.meta_id = 9u32
+    a1.tint_rgba = 0x1122_3344u32
+
+    let b0: EntityAttachment = entity_attachment_default()
+    b0.bone = ATTACH_BONE_RIGHT_ARM
+    b0.item_hash = 0x3333u64
+    b0.rx = 45.0f32
+
+    provide { SimHost(s) } {
+        // Missing list rejected.
+        assert !Gpu.entity_attachments_update_transforms(eid, [u_ok])
+
+        // Mod A (slot 1) sets [a0, a1]; Mod B (slot 2) sets [b0].
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+        assert Gpu.entity_attachments_set(eid, [a0, a1])
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+        assert Gpu.entity_attachments_set(eid, [b0])
+
+        // Mod A updates index 1 only.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+        assert Gpu.entity_attachments_update_transforms(eid, [u_ok])
+
+        let la: Vec<EntityAttachment> = sim_entity_attachments_for_slot(s, 1u32, eid)
+        let lb: Vec<EntityAttachment> = sim_entity_attachments_for_slot(s, 2u32, eid)
+        assert la.len() == 2u64 && lb.len() == 1u64
+        // Index 0 untouched.
+        assert la[0u64].item_hash == 0x1111u64 && la[0u64].tx == 0.1f32 && la[0u64].ry == 0.0f32
+        // Index 1 transform updated; all non-transform fields preserved.
+        assert la[1u64].bone == ATTACH_BONE_BODY && la[1u64].kind == ATTACH_KIND_WINGS
+        assert la[1u64].display_ctx == DISPLAY_CTX_HEAD && la[1u64].flags == (ATTACH_FLAG_HIDE_CAPE | ATTACH_FLAG_FULLBRIGHT)
+        assert la[1u64].item_hash == 0x2222u64 && la[1u64].meta_id == 9u32 && la[1u64].tint_rgba == 0x1122_3344u32
+        assert la[1u64].tx == 0.25f32 && la[1u64].ry == 90.0f32 && la[1u64].sx == 1.5f32 && la[1u64].sz == -1.0f32
+        // Mod B untouched.
+        assert lb[0u64].item_hash == 0x3333u64 && lb[0u64].rx == 45.0f32
+
+        // Rejected batches (even with valid first entry) mutate nothing.
+        let valid0: EntityAttachmentTransform = entity_attachment_transform_default(0u32)
+        valid0.tx = 5.0f32
+        let empty: [EntityAttachmentTransform; 0] = []
+        assert !Gpu.entity_attachments_update_transforms(eid, empty)
+        assert !Gpu.entity_attachments_update_transforms(ai.ENTITY_NULL, [valid0])
+        assert !Gpu.entity_attachments_update_transforms(eid, [valid0, entity_attachment_transform_default(2u32)])
+        assert !Gpu.entity_attachments_update_transforms(eid, [valid0, entity_attachment_transform_default(0u32)])
+        let bad_scale: EntityAttachmentTransform = entity_attachment_transform_default(1u32)
+        bad_scale.sy = -16.1f32
+        assert !Gpu.entity_attachments_update_transforms(eid, [valid0, bad_scale])
+        let bad_rot: EntityAttachmentTransform = entity_attachment_transform_default(1u32)
+        bad_rot.rz = std.f32.INFINITY
+        assert !Gpu.entity_attachments_update_transforms(eid, [valid0, bad_rot])
+        let la_after: Vec<EntityAttachment> = sim_entity_attachments_for_slot(s, 1u32, eid)
+        assert la_after[0u64].tx == 0.1f32 && la_after[1u64].ry == 90.0f32
+
+        // Clearing Mod A invalidates subsequent Mod A updates while leaving Mod B intact.
+        assert Gpu.entity_attachments_clear(eid)
+        assert !Gpu.entity_attachments_update_transforms(eid, [valid0])
+        assert sim_entity_attachments_for_slot(s, 2u32, eid).len() == 1u64
+    }
+}

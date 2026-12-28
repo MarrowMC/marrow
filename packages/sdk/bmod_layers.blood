@@ -6607,6 +6607,34 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         }
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_ENTITY_ATTACHMENTS_SET, buf.view_of())
     }
+    fn entity_attachments_update_transforms(entity: ai.EntityId, updates: [EntityAttachmentTransform]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU)
+            || ai.EntityId.is_null(entity)
+            || updates.is_empty()
+            || updates.len() > MAX_ENTITY_ATTACHMENTS
+        {
+            return false
+        }
+        let buf: [u8; 1292] = [0u8; 1292]
+        wire.put_u64_le(mut buf, 0u64, entity.bits)
+        wire.put_u32_le(mut buf, 8u64, updates.len().to_u32())
+        let seen: u32 = 0u32
+        let i: u64 = 0u64
+        while i < updates.len() {
+            let u: EntityAttachmentTransform = updates[i]
+            if u.index.to_u64() >= MAX_ENTITY_ATTACHMENTS { return false }
+            let bit: u32 = 1u32 << u.index
+            if (seen & bit) != 0u32 { return false }
+            seen = seen | bit
+            let off: u64 = 12u64 + i * ENTITY_ATTACHMENT_TRANSFORM_BYTES
+            if !encode_entity_attachment_transform(mut buf[off..(off + ENTITY_ATTACHMENT_TRANSFORM_BYTES)], u) {
+                return false
+            }
+            i += 1u64
+        }
+        let total: u64 = 12u64 + updates.len() * ENTITY_ATTACHMENT_TRANSFORM_BYTES
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_ENTITY_ATTACHMENTS_UPDATE_TRANSFORMS, buf[0u64..total])
+    }
     fn entity_equip_override(entity: ai.EntityId, equip_slot: u8, mode: u8, item_hash: u64, meta_id: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || ai.EntityId.is_null(entity) || equip_slot < 2u8 || equip_slot >= 8u8 || mode > EQUIP_OVERRIDE_REPLACE {
             return false

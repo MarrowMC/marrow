@@ -18780,8 +18780,13 @@ public final class HostCoreRuntimeTest {
         checkEq(317, WearablesCodec.SYNC_OP_SLOT_TINT_SET, "i1339: SYNC_OP_SLOT_TINT_SET == 317");
         check(WearablesCodec.isClientSyncOp(317) && !WearablesCodec.isAttrSyncOp(317), "i1339: 317 is client-only wearables sync op");
         checkEq(320, WearablesCodec.SYNC_OP_FIRST_PERSON_ARM_OFFSET, "i1817: SYNC_OP_FIRST_PERSON_ARM_OFFSET == 320");
+        checkEq(321, WearablesCodec.SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS, "i2175: SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS == 321");
+        checkEq(40, WearablesCodec.ATTACHMENT_TRANSFORM_BYTES, "i2175: ATTACHMENT_TRANSFORM_BYTES == 40");
+        check(VersionPolicy.checkClotCompat("prev-1007.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x257C2A6B4BE93581L, 0L, 5141, "0.3.21"),
+            HostAbi.MC_26_4_1, true).ok(), "i2175: prior 1007-op SDK_SCHEMA_HASH stays compatible");
         check(WearablesCodec.isClientSyncOp(320) && !WearablesCodec.isAttrSyncOp(320), "i1817: client-only 320");
-        check(!WearablesCodec.isClientSyncOp(321) && !WearablesCodec.isAttrSyncOp(321), "i1817: 321 is unassigned");
+        check(!WearablesCodec.isClientSyncOp(322) && !WearablesCodec.isAttrSyncOp(322), "i1817: 322 is unassigned");
         checkEq(12, WearablesCodec.SLOT_TINT_REQ_BYTES, "i1339: SLOT_TINT_REQ_BYTES == 12");
         check(WearablesCodec.isSlotTintClear(0) && WearablesCodec.isSlotTintClear(0xFFFF_FFFF), "i1339: 0 and 0xFFFFFFFF clear");
         check(!WearablesCodec.isSlotTintClear(0xFF00_00FF) && !WearablesCodec.isSlotTintClear(0xFF00_0000), "i1339: active slot tints do not clear");

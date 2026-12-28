@@ -4258,6 +4258,17 @@ pub shareable service Gpu {
     /// rendered on `entity` in-world, in `Ui.entity` previews, and (when `ATTACH_FLAG_FIRST_PERSON_ARM`
     /// is set) on first-person arms. Automatically cleared on disconnect, level change, or quarantine.
     fn entity_attachments_set(entity: ai.EntityId, attachments: [EntityAttachment]) -> bool
+    /// Atomically updates only the local translation, rotation, and scale of selected entries in
+    /// this mod slot's last successful `entity_attachments_set` list for `entity`, indexed by
+    /// position in that list. Preserves `bone`, `kind`, `display_ctx`, `flags`, `item_hash`,
+    /// `meta_id`, `tint_rgba`, and order, reusing unchanged `Attachment` records and other mods'
+    /// lists without re-decoding items. Validates the entire batch before publishing a consistent
+    /// snapshot; returns `false` with zero mutation (and no quarantine) on wrong side, denied
+    /// `.Render`, null/invalid `entity`, missing retained list for `(mod_slot, entity)`, empty
+    /// `updates`, `updates.len() > MAX_ENTITY_ATTACHMENTS` (or `> current.len()`), out-of-range or
+    /// duplicate `index`, or non-finite / out-of-bounds (`[-16, 16]` for translation and scale)
+    /// transforms. Shares `entity_attachments_set`'s clear, reload, and slot-unload lifetime.
+    fn entity_attachments_update_transforms(entity: ai.EntityId, updates: [EntityAttachmentTransform]) -> bool
     /// Sets or clears a client-side cosmetic equipment override on `entity` for `equip_slot`
     /// (`ENTITY_ARMOR_FEET..=ENTITY_SADDLE`, `2..=7`) using `EQUIP_OVERRIDE_{CLEAR,HIDE,REPLACE}`.
     fn entity_equip_override(entity: ai.EntityId, equip_slot: u8, mode: u8, item_hash: u64, meta_id: u32) -> bool

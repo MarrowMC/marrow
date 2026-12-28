@@ -271,12 +271,7 @@ pub fn encode_entity_attachment(mut dst: [u8], a: EntityAttachment) -> bool {
     {
         return false
     }
-    if !a.tx.is_finite() || !a.ty.is_finite() || !a.tz.is_finite()
-        || !a.rx.is_finite() || !a.ry.is_finite() || !a.rz.is_finite()
-        || !a.sx.is_finite() || !a.sy.is_finite() || !a.sz.is_finite()
-        || a.tx < -16.0f32 || a.tx > 16.0f32 || a.ty < -16.0f32 || a.ty > 16.0f32 || a.tz < -16.0f32 || a.tz > 16.0f32
-        || a.sx < -16.0f32 || a.sx > 16.0f32 || a.sy < -16.0f32 || a.sy > 16.0f32 || a.sz < -16.0f32 || a.sz > 16.0f32
-    {
+    if !entity_attachment_transform_valid(a.tx, a.ty, a.tz, a.rx, a.ry, a.rz, a.sx, a.sy, a.sz) {
         return false
     }
     dst[0u64] = a.bone
@@ -298,6 +293,284 @@ pub fn encode_entity_attachment(mut dst: [u8], a: EntityAttachment) -> bool {
     true
 }
 
+/// Fixed little-endian byte size of one `EntityAttachmentTransform` wire record (`40` bytes).
+pub const ENTITY_ATTACHMENT_TRANSFORM_BYTES: u64 = 40u64
+
+/// One indexed transform update for `Gpu.entity_attachments_update_transforms`.
+@derive(Copy, Eq)
+pub struct EntityAttachmentTransform {
+    /// Zero-based index in the calling mod slot's last successful `Gpu.entity_attachments_set` list for the entity (`0..MAX_ENTITY_ATTACHMENTS`).
+    pub index: u32
+    /// Local translation X in blocks relative to the bone pivot (`[-16, 16]`).
+    pub tx: f32
+    /// Local translation Y in blocks relative to the bone pivot (`[-16, 16]`).
+    pub ty: f32
+    /// Local translation Z in blocks relative to the bone pivot (`[-16, 16]`).
+    pub tz: f32
+    /// Local Euler rotation X in degrees (finite).
+    pub rx: f32
+    /// Local Euler rotation Y in degrees (finite).
+    pub ry: f32
+    /// Local Euler rotation Z in degrees (finite).
+    pub rz: f32
+    /// Local scale X (`[-16, 16]`).
+    pub sx: f32
+    /// Local scale Y (`[-16, 16]`).
+    pub sy: f32
+    /// Local scale Z (`[-16, 16]`).
+    pub sz: f32
+}
+
+/// Returns an identity `EntityAttachmentTransform` targeting `index`.
+@budget(max_heap_allocs: 0)
+pub fn entity_attachment_transform_default(index: u32) -> EntityAttachmentTransform {
+    EntityAttachmentTransform {
+        index
+        tx: 0.0f32, ty: 0.0f32, tz: 0.0f32
+        rx: 0.0f32, ry: 0.0f32, rz: 0.0f32
+        sx: 1.0f32, sy: 1.0f32, sz: 1.0f32
+    }
+}
+
+/// Returns `true` when all 9 attachment transform floats are finite and translation/scale lie in `[-16, 16]`.
+@budget(max_heap_allocs: 0)
+pub fn entity_attachment_transform_valid(
+    tx: f32, ty: f32, tz: f32,
+    rx: f32, ry: f32, rz: f32,
+    sx: f32, sy: f32, sz: f32,
+) -> bool {
+    tx.is_finite() && ty.is_finite() && tz.is_finite()
+        && rx.is_finite() && ry.is_finite() && rz.is_finite()
+        && sx.is_finite() && sy.is_finite() && sz.is_finite()
+        && tx >= -16.0f32 && tx <= 16.0f32 && ty >= -16.0f32 && ty <= 16.0f32 && tz >= -16.0f32 && tz <= 16.0f32
+        && sx >= -16.0f32 && sx <= 16.0f32 && sy >= -16.0f32 && sy <= 16.0f32 && sz >= -16.0f32 && sz <= 16.0f32
+}
+
+/// Validates and encodes one 40-byte `EntityAttachmentTransform` into `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_entity_attachment_transform(mut dst: [u8], u: EntityAttachmentTransform) -> bool {
+    if dst.len() < ENTITY_ATTACHMENT_TRANSFORM_BYTES
+        || u.index.to_u64() >= MAX_ENTITY_ATTACHMENTS
+        || !entity_attachment_transform_valid(u.tx, u.ty, u.tz, u.rx, u.ry, u.rz, u.sx, u.sy, u.sz)
+    {
+        return false
+    }
+    wire.put_u32_le(mut dst, 0u64, u.index)
+    wire.put_f32_le(mut dst, 4u64, u.tx)
+    wire.put_f32_le(mut dst, 8u64, u.ty)
+    wire.put_f32_le(mut dst, 12u64, u.tz)
+    wire.put_f32_le(mut dst, 16u64, u.rx)
+    wire.put_f32_le(mut dst, 20u64, u.ry)
+    wire.put_f32_le(mut dst, 24u64, u.rz)
+    wire.put_f32_le(mut dst, 28u64, u.sx)
+    wire.put_f32_le(mut dst, 32u64, u.sy)
+    wire.put_f32_le(mut dst, 36u64, u.sz)
+    true
+}
+
+/// Decodes and validates one 40-byte `EntityAttachmentTransform` from `src`.
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_attachment_transform(src: [u8]) -> Option<EntityAttachmentTransform> {
+    if src.len() < ENTITY_ATTACHMENT_TRANSFORM_BYTES {
+        return .None
+    }
+    let index: u32 = wire.get_u32_le(src, 0u64)
+    if index.to_u64() >= MAX_ENTITY_ATTACHMENTS {
+        return .None
+    }
+    let tx: f32 = wire.get_f32_le(src, 4u64)
+    let ty: f32 = wire.get_f32_le(src, 8u64)
+    let tz: f32 = wire.get_f32_le(src, 12u64)
+    let rx: f32 = wire.get_f32_le(src, 16u64)
+    let ry: f32 = wire.get_f32_le(src, 20u64)
+    let rz: f32 = wire.get_f32_le(src, 24u64)
+    let sx: f32 = wire.get_f32_le(src, 28u64)
+    let sy: f32 = wire.get_f32_le(src, 32u64)
+    let sz: f32 = wire.get_f32_le(src, 36u64)
+    if !entity_attachment_transform_valid(tx, ty, tz, rx, ry, rz, sx, sy, sz) {
+        return .None
+    }
+    .Some(EntityAttachmentTransform { index, tx, ty, tz, rx, ry, rz, sx, sy, sz })
+}
+
+/// One `(mod_slot, entity_bits)` retained attachment list in `SimWearablesState`.
+pub struct SimEntityAttachmentList {
+    /// Owning mod slot index.
+    pub mod_slot: u32
+    /// Resolved `ai.EntityId.bits` key.
+    pub entity_bits: u64
+    /// Retained attachments in the order passed to `Gpu.entity_attachments_set`.
+    pub items: Vec<EntityAttachment>
+}
+
+/// Rebuilds the merged `w.attachments` entry for `entity_bits` in ascending `mod_slot` order.
+pub fn sim_rebuild_entity_attachments_locked(mut w: SimWearablesState, entity_bits: u64) {
+    let merged: Vec<EntityAttachment> = Vec.new<EntityAttachment>()
+    let prev_slot: u32 = 0u32
+    let has_prev: bool = false
+    while true {
+        let found: bool = false
+        let best_slot: u32 = 0u32
+        let best_i: u64 = 0u64
+        let i: u64 = 0u64
+        while i < w.attachments_by_slot.len() {
+            if w.attachments_by_slot[i].entity_bits == entity_bits {
+                let sl: u32 = w.attachments_by_slot[i].mod_slot
+                if (!has_prev || sl > prev_slot) && (!found || sl < best_slot) {
+                    found = true
+                    best_slot = sl
+                    best_i = i
+                }
+            }
+            i += 1u64
+        }
+        if !found { break }
+        let k: u64 = 0u64
+        while k < w.attachments_by_slot[best_i].items.len() {
+            merged.push(w.attachments_by_slot[best_i].items[k])
+            k += 1u64
+        }
+        has_prev = true
+        prev_slot = best_slot
+    }
+    if merged.is_empty() {
+        let _ = w.attachments.remove(entity_bits)
+    } else {
+        w.attachments.insert(entity_bits, move merged)
+    }
+}
+
+/// Replaces `(mod_slot, entity_bits)`'s retained attachment list in `SimWearablesState`.
+pub fn sim_set_entity_attachments_locked(mut w: SimWearablesState, mod_slot: u32, entity_bits: u64, attachments: [EntityAttachment]) {
+    let i: u64 = 0u64
+    let found_idx: Option<u64> = .None
+    while i < w.attachments_by_slot.len() {
+        if w.attachments_by_slot[i].mod_slot == mod_slot && w.attachments_by_slot[i].entity_bits == entity_bits {
+            found_idx = .Some(i)
+            break
+        }
+        i += 1u64
+    }
+    if attachments.is_empty() {
+        if found_idx is .Some(fi) {
+            try { let _ = w.attachments_by_slot.swap_remove(fi)? } catch { std.NotFound { .. } => {} }
+            sim_rebuild_entity_attachments_locked(mut w, entity_bits)
+        }
+        return
+    }
+    let v: Vec<EntityAttachment> = Vec.with_capacity<EntityAttachment>(attachments.len())
+    let k: u64 = 0u64
+    while k < attachments.len() { v.push(attachments[k]); k += 1u64 }
+    if found_idx is .Some(fi) {
+        w.attachments_by_slot[fi].items = move v
+    } else {
+        w.attachments_by_slot.push(SimEntityAttachmentList { mod_slot, entity_bits, items: move v })
+    }
+    sim_rebuild_entity_attachments_locked(mut w, entity_bits)
+}
+
+/// Atomically updates transforms on `(mod_slot, entity_bits)`'s retained attachment list in `SimWearablesState`.
+pub fn sim_update_entity_attachment_transforms_locked(
+    mut w: SimWearablesState,
+    mod_slot: u32,
+    entity_bits: u64,
+    updates: [EntityAttachmentTransform],
+) -> bool {
+    if updates.is_empty() || updates.len() > MAX_ENTITY_ATTACHMENTS {
+        return false
+    }
+    let i: u64 = 0u64
+    let found_idx: Option<u64> = .None
+    while i < w.attachments_by_slot.len() {
+        if w.attachments_by_slot[i].mod_slot == mod_slot && w.attachments_by_slot[i].entity_bits == entity_bits {
+            found_idx = .Some(i)
+            break
+        }
+        i += 1u64
+    }
+    let .Some(fi) = found_idx else { return false }
+    let cur_len: u64 = w.attachments_by_slot[fi].items.len()
+    if cur_len == 0u64 || updates.len() > cur_len {
+        return false
+    }
+    let seen: u32 = 0u32
+    let ui: u64 = 0u64
+    while ui < updates.len() {
+        let u: EntityAttachmentTransform = updates[ui]
+        if u.index.to_u64() >= cur_len { return false }
+        let bit: u32 = 1u32 << u.index
+        if (seen & bit) != 0u32 { return false }
+        seen = seen | bit
+        if !entity_attachment_transform_valid(u.tx, u.ty, u.tz, u.rx, u.ry, u.rz, u.sx, u.sy, u.sz) {
+            return false
+        }
+        ui += 1u64
+    }
+    let ai_i: u64 = 0u64
+    while ai_i < updates.len() {
+        let u: EntityAttachmentTransform = updates[ai_i]
+        let idx: u64 = u.index.to_u64()
+        w.attachments_by_slot[fi].items[idx].tx = u.tx
+        w.attachments_by_slot[fi].items[idx].ty = u.ty
+        w.attachments_by_slot[fi].items[idx].tz = u.tz
+        w.attachments_by_slot[fi].items[idx].rx = u.rx
+        w.attachments_by_slot[fi].items[idx].ry = u.ry
+        w.attachments_by_slot[fi].items[idx].rz = u.rz
+        w.attachments_by_slot[fi].items[idx].sx = u.sx
+        w.attachments_by_slot[fi].items[idx].sy = u.sy
+        w.attachments_by_slot[fi].items[idx].sz = u.sz
+        ai_i += 1u64
+    }
+    sim_rebuild_entity_attachments_locked(mut w, entity_bits)
+    true
+}
+
+/// Clears all retained attachment lists owned by `mod_slot` in `SimWearablesState`.
+pub fn sim_clear_entity_attachments_slot_locked(mut w: SimWearablesState, mod_slot: u32) {
+    let touched: Vec<u64> = Vec.new<u64>()
+    let i: u64 = 0u64
+    while i < w.attachments_by_slot.len() {
+        if w.attachments_by_slot[i].mod_slot == mod_slot {
+            touched.push(w.attachments_by_slot[i].entity_bits)
+            try { let _ = w.attachments_by_slot.swap_remove(i)? } catch { std.NotFound { .. } => {} }
+        } else {
+            i += 1u64
+        }
+    }
+    let t: u64 = 0u64
+    while t < touched.len() {
+        sim_rebuild_entity_attachments_locked(mut w, touched[t])
+        t += 1u64
+    }
+}
+
+/// Returns a copy of `mod_slot`'s retained `EntityAttachment` list for `entity` in `SimHost` (empty if absent).
+pub fn sim_entity_attachments_for_slot(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    mod_slot: u32,
+    entity: ai.EntityId,
+) -> Vec<EntityAttachment> {
+    std.sync.Shared.with_mutex<SimState, Vec<EntityAttachment>>(s, |mut st: SimState| -> Vec<EntityAttachment> {
+        let out: Vec<EntityAttachment> = Vec.new<EntityAttachment>()
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return out }
+        let i: u64 = 0u64
+        while i < st.wearables.attachments_by_slot.len() {
+            if st.wearables.attachments_by_slot[i].mod_slot == mod_slot
+                && st.wearables.attachments_by_slot[i].entity_bits == resolved.bits
+            {
+                let k: u64 = 0u64
+                while k < st.wearables.attachments_by_slot[i].items.len() {
+                    out.push(st.wearables.attachments_by_slot[i].items[k])
+                    k += 1u64
+                }
+                return out
+            }
+            i += 1u64
+        }
+        out
+    })
+}
 // ---------------------------------------------------------------------------
 // Ui.open_vanilla_screen, Attributes, and Wearable Traits constants
 // ---------------------------------------------------------------------------
@@ -639,8 +912,10 @@ pub struct SimCriterionFire {
 
 /// Deterministic in-memory `SimHost` state for wearables, attributes, traits, screens, and dispense.
 pub struct SimWearablesState {
-    /// Retained 3D attachments keyed by `entity.bits`.
+    /// Merged retained 3D attachments keyed by `entity.bits` (ascending `mod_slot` order).
     pub attachments: Map<u64, Vec<EntityAttachment>>
+    /// Per-`(mod_slot, entity_bits)` retained 3D attachment lists for multi-slot isolation.
+    pub attachments_by_slot: Vec<SimEntityAttachmentList>
     /// Retained cosmetic equipment overrides.
     pub equip_overrides: Vec<SimEquipOverride>
     /// Retained per-slot multiplicative held-item tint overrides.
@@ -689,6 +964,7 @@ pub struct SimWearablesState {
 pub fn sim_wearables_state_new() -> SimWearablesState {
     SimWearablesState {
         attachments: Map.new<u64, Vec<EntityAttachment>>()
+        attachments_by_slot: Vec.new<SimEntityAttachmentList>()
         equip_overrides: Vec.new<SimEquipOverride>()
         held_item_tints: Vec.new<SimHeldItemTint>()
         held_item_tint_seq: 0u64
