@@ -3937,8 +3937,17 @@ pub shareable service Gpu {
     /// Destroys a previously created GPU texture handle `tex_id`; returns `true` if removed.
     fn tex_destroy(tex_id: u32) -> bool
     /// Queues wireframe or thin 3D line segments (`additive = true` selects additive blending).
+    /// Shares the frame's `GPU_MAX_VFX_DRAWS` (256) VFX draw queue with `vfx_draw`, `beam_draw`,
+    /// and `particles_draw`. Raw `vfx_draw` calls take queue slots immediately; `line_draw` is
+    /// folded at frame flush before `beam_draw` and `particles_draw`. Call `Gpu.dropped_beam_calls`
+    /// on the next frame to check whether any call lost a generated draw to the 256-draw cap.
     fn line_draw(segments: [BeamSegment], additive: bool)
     /// Queues camera-facing volumetric 3D beam segments (`additive = true` selects additive HDR blending).
+    /// Shares the frame's `GPU_MAX_VFX_DRAWS` (256) VFX draw queue with `vfx_draw`, `line_draw`,
+    /// and `particles_draw`. Because `vfx_draw` appends during the hook and `beam_draw` folds at
+    /// frame flush (after `line_draw`, before `particles_draw`), calling `beam_draw` earlier in the
+    /// frame does not reserve slots ahead of `vfx_draw`. Batch same-state segments into one call to
+    /// use fewer slots, and call `Gpu.dropped_beam_calls` on the next frame to detect lost calls.
     fn beam_draw(segments: [BeamSegment], additive: bool)
     /// Uploads or replaces a raw indexed 32-byte `Vertex32` mesh keyed by `asset_hash` and returns
     /// its dense 1-based `u32` handle (`0` when `asset_hash == 0`, empty, misaligned
@@ -4012,6 +4021,10 @@ pub shareable service Gpu {
     /// Validates and registers a custom SPIR-V 24-byte VFX material (returns handle `>= 16`, or `0`).
     fn material_create(_desc_16b: [u8], _vert_spv: [u8], _frag_spv: [u8]) -> u32
     /// Queues a camera-relative 24-byte `RibbonVertex` indexed draw (ribbons, trails, slashes, shockwaves, custom VFX).
+    /// Shares the frame's `GPU_MAX_VFX_DRAWS` (256) VFX draw queue with `line_draw`, `beam_draw`,
+    /// and `particles_draw` (returning `false` once full). Because `vfx_draw` claims slots
+    /// immediately during the hook while beams and particles fold at frame flush, filling all 256
+    /// slots leaves no room for `line_draw`/`beam_draw` calls in the same frame.
     fn vfx_draw(_material_id: u32, _tex_id: u32, _verts_24b: [u8], _indices: [u32]) -> bool
     /// Queues packed 64-byte `std140` camera-relative `DecalDesc` records.
     fn decal_draw(_material_id: u32, _decals_64b: [u8]) -> bool
@@ -4915,6 +4928,20 @@ pub shareable service Gpu {
     /// Replaced on the next finished frame and cleared on mod disable, reload, unload, quarantine,
     /// pack swap, world clear, or shutdown. Client-only.
     fn dropped_particles() -> u32
+    /// Returns the saturating count of this mod's `Gpu.beam_draw` and `Gpu.line_draw` calls that
+    /// could not append at least one non-empty generated draw into the shared `GPU_MAX_VFX_DRAWS`
+    /// (256) VFX draw queue on the last finished `MRHI` world frame (one-frame lag, matching
+    /// `Gpu.dropped_instances` and `Gpu.dropped_particles`). Each source call is counted at most
+    /// once even if it produces multiple draws (for example depth-tested plus `BEAM_NO_DEPTH`).
+    /// Empty calls, calls that produce no vertices, invalid requests rejected before queueing, and
+    /// frames with a zero-sized framebuffer are not counted. Never
+    /// traps or quarantines on queue exhaustion.
+    ///
+    /// Returns `0` when all calls fit, before the first finished frame, for an invalid slot, or on
+    /// the server (denied with `SVC_ERR_DENIED` on server hooks and dedicated servers). Replaced on
+    /// the next finished frame and cleared on mod disable, reload, unload, quarantine, pack swap,
+    /// world clear, or shutdown. Client-only.
+    fn dropped_beam_calls() -> u32
     /// Queues the local player's own first-person arm (skin texture, slim or wide model, and outer
     /// sleeve layer) for the current frame in the exact same coordinate space and hand pass as
     /// `WORLD_ITEM_SPACE_CAMERA` (`+X` right, `+Y` up, `-Z` forward, unscaled `hud_fov_deg`

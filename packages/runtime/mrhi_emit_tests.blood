@@ -5030,3 +5030,194 @@ test "issue_2024_mrhi_OP_GPU_DROPPED_PARTICLES_vtable_isolation_and_clear" {
         assert mrhi_t_dispatch_dropped_particles(bh, 6u32, p_out) == (4i32, 0u32)
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn mrhi_t_dropped_beam_calls_read_zero_alloc(b: HostBridge, slot: u32) -> u32 {
+    rt_gpu_dropped_beam_calls(b, slot)
+}
+
+priv fn mrhi_t_2040_seg(y: f32, z: f32, flags: u16) -> marrow.BeamSegment {
+    marrow.BeamSegment {
+        rel_start: [-1.0f32, y, z],
+        width: 0.25f32,
+        rel_end: [1.0f32, y, z],
+        glow_or_dash: 0.0f32,
+        rgba_start: 0xFFFFFFFFu32,
+        rgba_end: 0xFFFFFFFFu32,
+        uv_flags: [flags, 0u16, 0u16, 0u16],
+    }
+}
+
+priv fn mrhi_t_dispatch_dropped_beam_calls(bh: u64, slot: u32, p_out: u64) -> (i32, u32) needs { sys.SysC } {
+    let rc: i32 = svc_dispatch_with_handles(
+        abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE,
+        0u64, slot, marrow.OP_GPU_DROPPED_BEAM_CALLS,
+        0u64, 0u32, p_out, 4u32, 0u64, bh,
+    )
+    if rc == 4i32 {
+        let raw: [u8; 4] = [0u8; 4]
+        sys.SysC.msys_mem_copy(p_out, mut raw)
+        (rc, wire.get_u32_le(raw, 0u64))
+    } else {
+        (rc, 0u32)
+    }
+}
+
+priv fn mrhi_t_fill_vfx(mut vfx: marrow.SimGpuVfxState, count: u64) {
+    let verts: [u8; 72] = [0u8; 72]
+    let i: u64 = 0u64
+    while i < count {
+        assert marrow.SimGpuVfxState.push_vfx(mut vfx, marrow.GPU_MAT_VFX_ALPHA, 0u32, verts, [0u32, 1u32, 2u32])
+        i += 1u64
+    }
+}
+
+test "issue_2040_mrhi_dropped_beam_calls_queue_cap_once_per_call_and_culled" {
+    let look: math.V3 = math.v3(0.0f32, 0.0f32, 1.0f32)
+    let extra: u64 = 0u64
+    let hidden: Vec<marrow.SimVfxDraw> = Vec.new<marrow.SimVfxDraw>()
+
+    // 1. 255 raw VFX draws + 2 beam calls -> first fits (slot 256), second drops (counted once for slot 3).
+    let vfx: marrow.SimGpuVfxState = marrow.SimGpuVfxState.new()
+    mrhi_t_fill_vfx(mut vfx, marrow.GPU_MAX_VFX_DRAWS - 1u64)
+    let drops: [u32; 8] = [0u32; 8]
+    let c1: marrow.BeamDrawCall = marrow.BeamDrawCall { segments: [mrhi_t_2040_seg(1.0f32, 5.0f32, marrow.BEAM_WORLD_WIDTH)], additive: false }
+    let c2: marrow.BeamDrawCall = marrow.BeamDrawCall { segments: [mrhi_t_2040_seg(-1.0f32, 5.0f32, marrow.BEAM_WORLD_WIDTH)], additive: false }
+    // A single call producing BOTH a visible draw and a BEAM_NO_DEPTH x-ray draw is still counted ONCE when both fail.
+    let c_both: marrow.BeamDrawCall = marrow.BeamDrawCall {
+        segments: [
+            mrhi_t_2040_seg(0.0f32, 5.0f32, marrow.BEAM_WORLD_WIDTH),
+            mrhi_t_2040_seg(2.0f32, 5.0f32, marrow.BEAM_NO_DEPTH),
+        ],
+        additive: false,
+    }
+    // Empty call is NOT counted; unowned call (MESH_DRAW_OWNER_NONE) increments total without charging any slot.
+    let c_empty: marrow.BeamDrawCall = marrow.BeamDrawCall { segments: [], additive: false }
+    let c_unowned: marrow.BeamDrawCall = marrow.BeamDrawCall {
+        segments: [mrhi_t_2040_seg(0.0f32, 5.0f32, marrow.BEAM_WORLD_WIDTH)],
+        additive: false,
+    }
+    let dc: u64 = mrhi_append_beams_owned(
+        [c1, c2, c_both, c_empty, c_unowned],
+        [2u32, 3u32, 4u32, 5u32, MESH_DRAW_OWNER_NONE],
+        720i32, 70.0f32, look, mut extra, mut hidden, mut vfx, mut drops,
+    )
+    assert vfx.vfx_draws.len() == marrow.GPU_MAX_VFX_DRAWS
+    assert dc == 3u64
+    assert drops[0u64] == 0u32
+    assert drops[2u64] == 0u32
+    assert drops[3u64] == 1u32
+    assert drops[4u64] == 1u32
+    assert drops[5u64] == 0u32
+
+    // 2. Partial failure (255 filled + 1 call with visible + BEAM_NO_DEPTH): visible fits, x-ray fails -> counted once.
+    let vfx_p: marrow.SimGpuVfxState = marrow.SimGpuVfxState.new()
+    mrhi_t_fill_vfx(mut vfx_p, marrow.GPU_MAX_VFX_DRAWS - 1u64)
+    let drops_p: [u32; 8] = [0u32; 8]
+    drops_p[1u64] = std.u32.MAX
+    let c_both2: marrow.BeamDrawCall = marrow.BeamDrawCall {
+        segments: [
+            mrhi_t_2040_seg(0.0f32, 5.0f32, marrow.BEAM_WORLD_WIDTH),
+            mrhi_t_2040_seg(2.0f32, 5.0f32, marrow.BEAM_NO_DEPTH),
+        ],
+        additive: false,
+    }
+    assert mrhi_append_beams_owned([c_both2], [1u32], 720i32, 70.0f32, look, mut extra, mut hidden, mut vfx_p, mut drops_p) == 1u64
+    assert drops_p[1u64] == std.u32.MAX // saturates
+}
+
+test "issue_2040_mrhi_OP_GPU_DROPPED_BEAM_CALLS_vtable_isolation_and_clear" {
+    provide { sys.SysC, RtC } {
+        let cc: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(131072u64))
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        let p_in: u64 = RtC.mrt_alloc_zero(128u64)
+        assert cc != 0u64 && p_out != 0u64 && p_in != 0u64
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(p_out)
+        defer RtC.mrt_free(p_in)
+        assert dual_ring_init(cc, 131072u64)
+
+        let b0: HostBridge = HostBridge.new()
+        b0.ring_routes.is_dual = true
+        b0.ring_routes.client_cmd = cc
+        assert mrhi_t_dropped_beam_calls_read_zero_alloc(b0, 0u32) == 0u32
+        assert mrhi_t_dropped_beam_calls_read_zero_alloc(b0, MAX_MOD_SLOTS) == 0u32
+
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        // Wire validation and capability/null-handle gates.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_GPU_DROPPED_BEAM_CALLS, p_in, 1u32, p_out, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_GPU_DROPPED_BEAM_CALLS, 0u64, 0u32, p_out, 3u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, 0u64, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_GPU_DROPPED_BEAM_CALLS, 0u64, 0u32, p_out, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_GPU_DROPPED_BEAM_CALLS, 0u64, 0u32, p_out, 4u32, 0u64, 0u64) == abi_vtable.SVC_ERR_UNSUPPORTED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, 0u64, MAX_MOD_SLOTS, marrow.OP_GPU_DROPPED_BEAM_CALLS, 0u64, 0u32, p_out, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Queue 255 raw VFX draws, 1 line_draw from slot 2 (folds first -> fits), 2 beam_draws from slot 5 (both drop),
+        // and 1 beam_draw from slot 7 (drops), via OP_GPU_LINE_DRAW / OP_GPU_BEAM_DRAW vtable dispatch.
+        let seg: [marrow.BeamSegment; 1] = [mrhi_t_2040_seg(0.0f32, 6.0f32, marrow.BEAM_WORLD_WIDTH)]
+        let req: Vec<u8> = marrow.encode_beam_batch_req(seg, false)
+        assert req.len() <= 128u64
+        sys.SysC.msys_mem_write(p_in, req.view_of())
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, 0u64, 2u32, marrow.OP_GPU_LINE_DRAW, p_in, req.len().to_u32(), 0u64, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_OK
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, 0u64, 5u32, marrow.OP_GPU_BEAM_DRAW, p_in, req.len().to_u32(), 0u64, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_OK
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, 0u64, 5u32, marrow.OP_GPU_BEAM_DRAW, p_in, req.len().to_u32(), 0u64, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_OK
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, 0u64, 7u32, marrow.OP_GPU_BEAM_DRAW, p_in, req.len().to_u32(), 0u64, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_OK
+        // Even though beams were queued BEFORE the 255 raw vfx_draw calls, raw vfx_draws occupy slots first.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            mrhi_t_fill_vfx(mut sl[0u64].sim.vfx, marrow.GPU_MAX_VFX_DRAWS - 1u64)
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        // One-frame lag: still 0 before rt_flush_mrhi_vfx.
+        assert mrhi_t_dispatch_dropped_beam_calls(bh, 5u32, p_out) == (4i32, 0u32)
+
+        rt_flush_mrhi_vfx(bh, 640i32, 480i32)
+        let ring_out: Vec<u8> = Vec.filled<u8>(65536u64, 0u8)
+        let _ = dual_ring_cmd_pop(cc, mut ring_out)
+
+        assert mrhi_t_dispatch_dropped_beam_calls(bh, 2u32, p_out) == (4i32, 0u32)
+        assert mrhi_t_dispatch_dropped_beam_calls(bh, 5u32, p_out) == (4i32, 2u32)
+        assert mrhi_t_dispatch_dropped_beam_calls(bh, 7u32, p_out) == (4i32, 1u32)
+
+        // Server hook and dedicated server deny vtable call and return 0 from helper.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_server_hook = true
+            assert mrhi_t_dropped_beam_calls_read_zero_alloc(sl[0u64], 5u32) == 0u32
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert mrhi_t_dispatch_dropped_beam_calls(bh, 5u32, p_out) == (abi_vtable.SVC_ERR_DENIED, 0u32)
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_server_hook = false
+            sl[0u64].host_flags = wire.HOST_FLAG_SERVER
+            assert mrhi_t_dropped_beam_calls_read_zero_alloc(sl[0u64], 5u32) == 0u32
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert mrhi_t_dispatch_dropped_beam_calls(bh, 5u32, p_out) == (abi_vtable.SVC_ERR_DENIED, 0u32)
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].host_flags = 0u32
+            let _ = rt_lod_clear_slot(mut sl[0u64], 5u32)
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert mrhi_t_dispatch_dropped_beam_calls(bh, 5u32, p_out) == (4i32, 0u32)
+        assert mrhi_t_dispatch_dropped_beam_calls(bh, 7u32, p_out) == (4i32, 1u32)
+
+        // Zero-sized framebuffer clears without latching new drops.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            mrhi_t_fill_vfx(mut sl[0u64].sim.vfx, marrow.GPU_MAX_VFX_DRAWS)
+            rt_gpu_queue_beam_draw(mut sl[0u64], 7u32, [mrhi_t_2040_seg(0.0f32, 6.0f32, marrow.BEAM_WORLD_WIDTH)], false)
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        rt_flush_mrhi_vfx(bh, 0i32, 0i32)
+        assert mrhi_t_dispatch_dropped_beam_calls(bh, 7u32, p_out) == (4i32, 0u32)
+    }
+}

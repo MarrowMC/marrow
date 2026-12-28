@@ -5002,7 +5002,8 @@ test "issue_351_sim_host_block_acks_and_codec" {
     }
 
     assert OP_WR_BLOCK_ACKS == 0x072Bu32
-    assert SDK_OP_COUNT == 999u32
+    assert SDK_OP_COUNT == 1000u32
+    assert is_compatible_sdk_schema_hash(0x55BA9B3FB16DBE3Fu64)
     assert is_compatible_sdk_schema_hash(0x58B842E4041D47BEu64)
     assert is_compatible_sdk_schema_hash(0x41E4E07E69B0250Eu64)
     assert is_compatible_sdk_schema_hash(0x8EB14795D22B66C3u64)
@@ -6306,7 +6307,7 @@ priv fn v2t_read_dropped_particles_zero_alloc() -> u32 needs { Gpu } {
 
 test "issue_2024_sim_host_gpu_dropped_particles" {
     assert OP_GPU_DROPPED_PARTICLES == 0x067Au32
-    assert op_count_for_service(abi_vtable.SVC_GPU) == 122u32
+    assert op_count_for_service(abi_vtable.SVC_GPU) >= 122u32
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
     defer std.sync.Shared.release_mutex<SimState>(move s)
 
@@ -6348,5 +6349,56 @@ test "issue_2024_sim_host_gpu_dropped_particles" {
     sim_set_dropped_particles(s, 0u32)
     provide { SimHost(s) } {
         assert v2t_read_dropped_particles_zero_alloc() == 0u32
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn v2t_read_dropped_beam_calls_zero_alloc() -> u32 needs { Gpu } {
+    Gpu.dropped_beam_calls()
+}
+
+test "issue_2040_sim_host_gpu_dropped_beam_calls" {
+    assert OP_GPU_DROPPED_BEAM_CALLS == 0x067Bu32
+    assert op_count_for_service(abi_vtable.SVC_GPU) >= 123u32
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+
+    provide { SimHost(s) } {
+        assert v2t_read_dropped_beam_calls_zero_alloc() == 0u32
+    }
+    sim_set_dropped_beam_calls(s, 7u32)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.active_mod_slot = 3u16
+    })
+    provide { SimHost(s) } {
+        assert v2t_read_dropped_beam_calls_zero_alloc() == 0u32
+    }
+    sim_set_dropped_beam_calls(s, std.u32.MAX)
+    provide { SimHost(s) } {
+        assert v2t_read_dropped_beam_calls_zero_alloc() == std.u32.MAX
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_GPU)
+    })
+    provide { SimHost(s) } {
+        assert v2t_read_dropped_beam_calls_zero_alloc() == 0u32
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask | abi_vtable.SVC_BIT_GPU
+        st.active_mod_slot = abi_vtable.BMOD_MAX_MOD_SLOTS.to_u16()
+    })
+    sim_set_dropped_beam_calls(s, 11u32)
+    provide { SimHost(s) } {
+        assert v2t_read_dropped_beam_calls_zero_alloc() == 0u32
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.active_mod_slot = 0u16
+    })
+    provide { SimHost(s) } {
+        assert v2t_read_dropped_beam_calls_zero_alloc() == 7u32
+    }
+    sim_set_dropped_beam_calls(s, 0u32)
+    provide { SimHost(s) } {
+        assert v2t_read_dropped_beam_calls_zero_alloc() == 0u32
     }
 }

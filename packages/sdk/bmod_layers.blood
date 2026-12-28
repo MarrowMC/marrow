@@ -6340,6 +6340,13 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         let empty: [u8; 0] = []
         bmod_call_u32(ctx, abi_vtable.SVC_GPU, OP_GPU_DROPPED_PARTICLES, empty)
     }
+    fn dropped_beam_calls() -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) {
+            return 0u32
+        }
+        let empty: [u8; 0] = []
+        bmod_call_u32(ctx, abi_vtable.SVC_GPU, OP_GPU_DROPPED_BEAM_CALLS, empty)
+    }
     fn player_arm_draw(main_hand: bool, pos: [f32; 3], quat: [f32; 4], scale: [f32; 3]) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || !player_arm_args_valid(pos, quat, scale) {
             return false

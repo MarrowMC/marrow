@@ -306,7 +306,10 @@ priv fn rt_clear_bridge_gpu_v2_queues(mut b: HostBridge) {
     b.mrhi_vfx_particle_meta.clear()
     b.mrhi_particle_fold_drops.clear()
     rt_gpu_dropped_instances_clear_all(mut b)
+    b.beam_draw_owners.clear()
+    b.volumetric_beam_owners.clear()
     rt_gpu_dropped_particles_clear_all(mut b)
+    rt_gpu_dropped_beam_calls_clear_all(mut b)
     rt_clear_bridge_custom_textures(mut b)
     rt_gpu_stream_clear_all(mut b, false)
 }
@@ -6505,11 +6508,13 @@ priv fn flush_bridge_outputs(
     let beam_draws: Vec<marrow.BeamDrawCall> = if defer_client_out {
         Vec.new<marrow.BeamDrawCall>()
     } else {
+        b_sl37[0u64].beam_draw_owners.clear()
         std.mem.replace<Vec<marrow.BeamDrawCall>>(mut b_sl37[0u64].sim.beam_draws, Vec.new<marrow.BeamDrawCall>())
     }
     let vol_beams: Vec<marrow.BeamDrawCall> = if defer_client_out {
         Vec.new<marrow.BeamDrawCall>()
     } else {
+        b_sl37[0u64].volumetric_beam_owners.clear()
         std.mem.replace<Vec<marrow.BeamDrawCall>>(mut b_sl37[0u64].sim.volumetric_beams, Vec.new<marrow.BeamDrawCall>())
     }
     let raw_mesh_draws: Vec<marrow.MeshDrawCall> = if defer_client_out {
@@ -12145,7 +12150,9 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     b_sl62[0u64].inv = RtInvState.new()
     b_sl62[0u64].sim.content_pack = Vec.new<u8>()
     b_sl62[0u64].sim.beam_draws.clear()
+    b_sl62[0u64].beam_draw_owners.clear()
     b_sl62[0u64].sim.volumetric_beams.clear()
+    b_sl62[0u64].volumetric_beam_owners.clear()
     b_sl62[0u64].sim.mesh_draws.clear()
     b_sl62[0u64].mesh_draw_owners.clear()
     b_sl62[0u64].sim.particle_draws.clear()
@@ -13263,7 +13270,9 @@ priv fn rt_dispatch_world_render_instanced_boxed(
     b_clr_sl64[0u64].sim.mesh_draws.clear()
     b_clr_sl64[0u64].mesh_draw_owners.clear()
     b_clr_sl64[0u64].sim.beam_draws.clear()
+    b_clr_sl64[0u64].beam_draw_owners.clear()
     b_clr_sl64[0u64].sim.volumetric_beams.clear()
+    b_clr_sl64[0u64].volumetric_beam_owners.clear()
     b_clr_sl64[0u64].sim.particle_draws.clear()
     b_clr_sl64[0u64].particle_draw_owners.clear()
     b_clr_sl64[0u64].mrhi_vfx_particle_meta.clear()

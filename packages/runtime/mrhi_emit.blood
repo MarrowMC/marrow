@@ -594,7 +594,13 @@ pub fn rt_mrhi_reset_for_pack_swap(mut b: HostBridge, mut ctx: ui.UiContext) {
     b.sim.mesh_draws.clear()
     b.mesh_draw_owners.clear()
     b.sim.beam_draws.clear()
+    b.beam_draw_owners.clear()
     b.sim.volumetric_beams.clear()
+    b.volumetric_beam_owners.clear()
+    if b.mrhi_pending_beam_drops_any {
+        mrhi_zero_u32_slice(mut b.mrhi_pending_beam_drops)
+        b.mrhi_pending_beam_drops_any = false
+    }
     b.sim.particle_draws.clear()
     b.particle_draw_owners.clear()
     b.mrhi_vfx_particle_meta.clear()
@@ -1204,6 +1210,25 @@ priv fn mrhi_put_hidden_beam(mut xv: Vec<u8>, mut xi: Vec<u32>, vv: [u8], from: 
 /// Turns queued segments into camera-facing quads. `look` is the unit view direction and `fov_deg` the vertical field of view.
 /// `extra` is how many more quads than segments the frame may still use. `hidden` takes the hidden parts of `BEAM_XRAY_DASH` lines.
 priv fn mrhi_append_beams(calls: [marrow.BeamDrawCall], fbh: i32, fov_deg: f32, look: math.V3, mut extra: u64, mut hidden: Vec<marrow.SimVfxDraw>, mut vfx: marrow.SimGpuVfxState) {
+    let no_owners: [u32; 0] = []
+    let no_drops: [u32; 0] = []
+    let _ = mrhi_append_beams_owned(calls, no_owners, fbh, fov_deg, look, mut extra, mut hidden, mut vfx, mut no_drops)
+}
+
+/// Same as `mrhi_append_beams`, counting each source call at most once in `slot_drops` (and the
+/// returned total) when any non-empty generated draw fails `SimGpuVfxState.push_vfx`.
+priv fn mrhi_append_beams_owned(
+    calls: [marrow.BeamDrawCall],
+    owners: [u32],
+    fbh: i32,
+    fov_deg: f32,
+    look: math.V3,
+    mut extra: u64,
+    mut hidden: Vec<marrow.SimVfxDraw>,
+    mut vfx: marrow.SimGpuVfxState,
+    mut slot_drops: [u32],
+) -> u64 {
+    let dropped_calls: u64 = 0u64
     // `BEAM_PIXEL_WIDTH`: half of one pixel in blocks, one block in front of the camera.
     let fh: f32 = if fbh > 0i32 { fbh.to_f32() } else { 720.0f32 }
     let half_px: f32 = std.f64.tan((fov_deg * 0.5f32 * math.DEG_TO_RAD).to_f64()).to_f32() / fh
@@ -1219,6 +1244,7 @@ priv fn mrhi_append_beams(calls: [marrow.BeamDrawCall], fbh: i32, fov_deg: f32, 
             let hv: Vec<u8> = Vec.new<u8>()
             let hi: Vec<u32> = Vec.new<u32>()
             let hv_add: bool = calls[ci].additive
+            let call_dropped: bool = false
             let si: u64 = 0u64
             while si < n {
                 let sg: marrow.BeamSegment = calls[ci].segments[si]
@@ -1237,7 +1263,9 @@ priv fn mrhi_append_beams(calls: [marrow.BeamDrawCall], fbh: i32, fov_deg: f32, 
                 if !no_depth {
                     if !vv.is_empty() && seg_add != vv_add {
                         let mat: u32 = if vv_add { marrow.GPU_MAT_VFX_ADDITIVE } else { marrow.GPU_MAT_VFX_ALPHA }
-                        let _ok: bool = marrow.SimGpuVfxState.push_vfx(mut vfx, mat, 0u32, vv.view_of(), iv.view_of())
+                        if !marrow.SimGpuVfxState.push_vfx(mut vfx, mat, 0u32, vv.view_of(), iv.view_of()) {
+                            call_dropped = true
+                        }
                         vv.clear()
                         iv.clear()
                     }
@@ -1305,14 +1333,23 @@ priv fn mrhi_append_beams(calls: [marrow.BeamDrawCall], fbh: i32, fov_deg: f32, 
             }
             if !vv.is_empty() {
                 let mat: u32 = if vv_add { marrow.GPU_MAT_VFX_ADDITIVE } else { marrow.GPU_MAT_VFX_ALPHA }
-                let _ok: bool = marrow.SimGpuVfxState.push_vfx(mut vfx, mat, 0u32, vv.view_of(), iv.view_of())
+                if !marrow.SimGpuVfxState.push_vfx(mut vfx, mat, 0u32, vv.view_of(), iv.view_of()) {
+                    call_dropped = true
+                }
             }
             if !xv.is_empty() {
-                let _okx: bool = marrow.SimGpuVfxState.push_vfx(mut vfx, marrow.GPU_MAT_VFX_XRAY, 0u32, xv.view_of(), xi.view_of())
+                if !marrow.SimGpuVfxState.push_vfx(mut vfx, marrow.GPU_MAT_VFX_XRAY, 0u32, xv.view_of(), xi.view_of()) {
+                    call_dropped = true
+                }
+            }
+            if call_dropped {
+                dropped_calls = std.u64.saturating_add(dropped_calls, 1u64)
+                mrhi_add_slot_drop(mut slot_drops, owners, ci, 1u64)
             }
         }
         ci += 1u64
     }
+    dropped_calls
 }
 
 /// Maps a canonical `particle.BLEND_*` / `PARTICLE_BLEND_*` selector (`0` cutout, `1` alpha,
@@ -1876,6 +1913,115 @@ pub fn rt_gpu_dropped_particles_clear_all(mut b: HostBridge) {
     i = 0u64
     while i < b.mrhi_particle_fold_drops.len() {
         b.mrhi_particle_fold_drops[i].owner = MESH_DRAW_OWNER_NONE
+        i += 1u64
+    }
+}
+
+/// Appends one `Gpu.line_draw` batch to `b.sim.beam_draws` and records `owner_slot`
+/// (`MESH_DRAW_OWNER_NONE` when out of range) in `b.beam_draw_owners`.
+pub fn rt_gpu_queue_line_draw(
+    mut b: HostBridge,
+    owner_slot: u32,
+    move segments: Vec<marrow.BeamSegment>,
+    additive: bool,
+) {
+    let before: u64 = b.sim.beam_draws.len()
+    if b.beam_draw_owners.len() > before {
+        b.beam_draw_owners.truncate(before)
+    }
+    while b.beam_draw_owners.len() < before {
+        b.beam_draw_owners.push(MESH_DRAW_OWNER_NONE)
+    }
+    let owner: u32 = if owner_slot < MAX_MOD_SLOTS { owner_slot } else { MESH_DRAW_OWNER_NONE }
+    b.sim.beam_draws.push(marrow.BeamDrawCall { segments: move segments, additive })
+    b.beam_draw_owners.push(owner)
+}
+
+/// Appends one `Gpu.beam_draw` batch to `b.sim.volumetric_beams` and records `owner_slot`
+/// (`MESH_DRAW_OWNER_NONE` when out of range) in `b.volumetric_beam_owners`.
+pub fn rt_gpu_queue_beam_draw(
+    mut b: HostBridge,
+    owner_slot: u32,
+    move segments: Vec<marrow.BeamSegment>,
+    additive: bool,
+) {
+    let before: u64 = b.sim.volumetric_beams.len()
+    if b.volumetric_beam_owners.len() > before {
+        b.volumetric_beam_owners.truncate(before)
+    }
+    while b.volumetric_beam_owners.len() < before {
+        b.volumetric_beam_owners.push(MESH_DRAW_OWNER_NONE)
+    }
+    let owner: u32 = if owner_slot < MAX_MOD_SLOTS { owner_slot } else { MESH_DRAW_OWNER_NONE }
+    b.sim.volumetric_beams.push(marrow.BeamDrawCall { segments: move segments, additive })
+    b.volumetric_beam_owners.push(owner)
+}
+
+/// Returns the saturating count of `Gpu.beam_draw` and `Gpu.line_draw` calls owned by `slot` that
+/// lost at least one non-empty generated VFX draw when the shared `GPU_MAX_VFX_DRAWS` (256) queue
+/// filled during the last finished `MRHI` world frame (`0` on server, before the first frame, when
+/// all fit, or when `slot >= MAX_MOD_SLOTS`).
+@budget(max_heap_allocs: 0)
+pub fn rt_gpu_dropped_beam_calls(b: HostBridge, slot: u32) -> u32 {
+    if b.is_server_hook || (b.host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+        return 0u32
+    }
+    if slot >= MAX_MOD_SLOTS {
+        return 0u32
+    }
+    let idx: u64 = slot.to_u64()
+    if idx >= b.mrhi_dropped_beam_calls.len() {
+        return 0u32
+    }
+    b.mrhi_dropped_beam_calls[idx]
+}
+
+/// Clears the latched and pending dropped-beam-call counts for `slot` and disowns any still-queued
+/// `beam_draw_owners` / `volumetric_beam_owners` entries for `slot`.
+@budget(max_heap_allocs: 0)
+pub fn rt_gpu_dropped_beam_calls_clear_slot(mut b: HostBridge, slot: u32) {
+    if slot >= MAX_MOD_SLOTS {
+        return
+    }
+    let idx: u64 = slot.to_u64()
+    if idx < b.mrhi_dropped_beam_calls.len() {
+        b.mrhi_dropped_beam_calls[idx] = 0u32
+    }
+    if idx < b.mrhi_pending_beam_drops.len() {
+        b.mrhi_pending_beam_drops[idx] = 0u32
+    }
+    let i: u64 = 0u64
+    while i < b.beam_draw_owners.len() {
+        if b.beam_draw_owners[i] == slot {
+            b.beam_draw_owners[i] = MESH_DRAW_OWNER_NONE
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < b.volumetric_beam_owners.len() {
+        if b.volumetric_beam_owners[i] == slot {
+            b.volumetric_beam_owners[i] = MESH_DRAW_OWNER_NONE
+        }
+        i += 1u64
+    }
+}
+
+/// Clears the latched and pending dropped-beam-call counts for all mod slots and disowns any
+/// still-queued `beam_draw_owners` / `volumetric_beam_owners` entries.
+@budget(max_heap_allocs: 0)
+pub fn rt_gpu_dropped_beam_calls_clear_all(mut b: HostBridge) {
+    mrhi_zero_u32_slice(mut b.mrhi_dropped_beam_calls)
+    b.mrhi_dropped_beam_calls_any = false
+    mrhi_zero_u32_slice(mut b.mrhi_pending_beam_drops)
+    b.mrhi_pending_beam_drops_any = false
+    let i: u64 = 0u64
+    while i < b.beam_draw_owners.len() {
+        b.beam_draw_owners[i] = MESH_DRAW_OWNER_NONE
+        i += 1u64
+    }
+    i = 0u64
+    while i < b.volumetric_beam_owners.len() {
+        b.volumetric_beam_owners[i] = MESH_DRAW_OWNER_NONE
         i += 1u64
     }
 }
@@ -2856,14 +3002,31 @@ priv fn mrhi_fold_beams_and_particles(mut b: HostBridge, fbh: i32, want_cap: u64
         }
         let look: math.V3 = mrhi_look_dir(b.cam_yaw, b.cam_pitch)
         let extra: u64 = mrhi_split_budget(b, want_cap)
+        let pend: Vec<u32> = std.mem.replace<Vec<u32>>(mut b.mrhi_pending_beam_drops, Vec.new<u32>())
+        let dropped_any: bool = false
         if b.sim.beam_draws.len() > 0u64 {
             let bd: Vec<marrow.BeamDrawCall> = std.mem.replace<Vec<marrow.BeamDrawCall>>(mut b.sim.beam_draws, Vec.new<marrow.BeamDrawCall>())
-            mrhi_append_beams(bd.view_of(), fbh, fov, look, mut extra, mut hidden, mut b.sim.vfx)
+            let bo: Vec<u32> = std.mem.replace<Vec<u32>>(mut b.beam_draw_owners, Vec.new<u32>())
+            if mrhi_append_beams_owned(bd.view_of(), bo.view_of(), fbh, fov, look, mut extra, mut hidden, mut b.sim.vfx, mut pend) > 0u64 {
+                dropped_any = true
+            }
+        } else if !b.beam_draw_owners.is_empty() {
+            b.beam_draw_owners.clear()
         }
         if b.sim.volumetric_beams.len() > 0u64 {
             let vb: Vec<marrow.BeamDrawCall> = std.mem.replace<Vec<marrow.BeamDrawCall>>(mut b.sim.volumetric_beams, Vec.new<marrow.BeamDrawCall>())
-            mrhi_append_beams(vb.view_of(), fbh, fov, look, mut extra, mut hidden, mut b.sim.vfx)
+            let vo: Vec<u32> = std.mem.replace<Vec<u32>>(mut b.volumetric_beam_owners, Vec.new<u32>())
+            if mrhi_append_beams_owned(vb.view_of(), vo.view_of(), fbh, fov, look, mut extra, mut hidden, mut b.sim.vfx, mut pend) > 0u64 {
+                dropped_any = true
+            }
+        } else if !b.volumetric_beam_owners.is_empty() {
+            b.volumetric_beam_owners.clear()
         }
+        b.mrhi_pending_beam_drops = move pend
+        if dropped_any { b.mrhi_pending_beam_drops_any = true }
+    } else {
+        if !b.beam_draw_owners.is_empty() { b.beam_draw_owners.clear() }
+        if !b.volumetric_beam_owners.is_empty() { b.volumetric_beam_owners.clear() }
     }
     if b.sim.particle_draws.len() > 0u64 {
         let pd: Vec<marrow.ParticleDrawBatch> = std.mem.replace<Vec<marrow.ParticleDrawBatch>>(mut b.sim.particle_draws, Vec.new<marrow.ParticleDrawBatch>())
@@ -3532,6 +3695,21 @@ pub fn rt_flush_mrhi_vfx(bh: u64, fbw: i32, fbh: i32) needs { sys.SysC } {
         mrhi_zero_u32_slice(mut b_sl3[0u64].mrhi_dropped_particles)
         b_sl3[0u64].mrhi_dropped_particles_any = false
     }
+    if b_sl3[0u64].mrhi_dropped_beam_calls_any {
+        mrhi_zero_u32_slice(mut b_sl3[0u64].mrhi_dropped_beam_calls)
+        b_sl3[0u64].mrhi_dropped_beam_calls_any = false
+    }
+    if b_sl3[0u64].mrhi_pending_beam_drops_any {
+        if fbw > 0i32 && fbh > 0i32 {
+            let prev_bd: Vec<u32> = std.mem.replace<Vec<u32>>(mut b_sl3[0u64].mrhi_dropped_beam_calls, Vec.new<u32>())
+            let pend_bd: Vec<u32> = std.mem.replace<Vec<u32>>(mut b_sl3[0u64].mrhi_pending_beam_drops, move prev_bd)
+            b_sl3[0u64].mrhi_dropped_beam_calls = move pend_bd
+            b_sl3[0u64].mrhi_dropped_beam_calls_any = true
+        } else {
+            mrhi_zero_u32_slice(mut b_sl3[0u64].mrhi_pending_beam_drops)
+        }
+        b_sl3[0u64].mrhi_pending_beam_drops_any = false
+    }
 
     if fbw > 0i32 && fbh > 0i32 {
         let has_world: bool = b_sl3[0u64].sim.vfx.vfx_draws.len() > 0u64
@@ -3632,6 +3810,8 @@ pub fn rt_flush_mrhi_vfx(bh: u64, fbw: i32, fbh: i32) needs { sys.SysC } {
     b_sl3[0u64].sim.mesh_draws.clear()
     b_sl3[0u64].mesh_draw_owners.clear()
     b_sl3[0u64].particle_draw_owners.clear()
+    b_sl3[0u64].beam_draw_owners.clear()
+    b_sl3[0u64].volumetric_beam_owners.clear()
     b_sl3[0u64].mrhi_vfx_particle_meta.clear()
     b_sl3[0u64].mrhi_particle_fold_drops.clear()
     rt_box_put<HostBridge>(bh, move b_bx3)
