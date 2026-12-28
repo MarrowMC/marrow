@@ -575,6 +575,33 @@ pub fn decode_chunk_section_batch_record(payload: [u8], off: u64) -> Option<Chun
     })
 }
 
+/// Validates only the `O(section_count)` framing of a `write_chunk_sections_batch` payload
+/// (header, `reserved == 0`, record flags, `palette_len`, unique `sec_y`, and exact byte length)
+/// without scanning the `4,096` `u16` indices of each paletted section.
+///
+/// Used by SDK vtable wrappers so the untrusted side does not duplicate the trusted runtime and
+/// JVM host index scans; `validate_chunk_section_batch_payload` performs the full check.
+@budget(max_heap_allocs: 0)
+pub fn validate_chunk_section_batch_framing(payload: [u8]) -> Option<u32> {
+    let .Some(count) = decode_chunk_section_batch_header(payload) else { return .None }
+    let seen: [i32; 256] = [0i32; 256]
+    let off: u64 = CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES
+    let s: u64 = 0u64
+    let n: u64 = count.to_u64()
+    while s < n {
+        let .Some(rec) = decode_chunk_section_batch_record(payload, off) else { return .None }
+        let j: u64 = 0u64
+        while j < s {
+            if seen[j] == rec.sec_y { return .None }
+            j += 1u64
+        }
+        seen[s] = rec.sec_y
+        off = rec.next_off
+        s += 1u64
+    }
+    if off != payload.len() { return .None }
+    .Some(count)
+}
 /// Validates a complete `write_chunk_sections_batch` payload (header, exact length, unique `sec_y`, flags, and all indices).
 ///
 /// Returns `.Some(section_count)` when valid, or `.None` on any malformed, truncated, duplicate, or trailing-byte input.
@@ -632,13 +659,17 @@ pub fn encode_write_chunk_sections_batch_req(
     need
 }
 
-/// Reusable encoder for `WorldWrite.write_chunk_sections_batch` and `TerrainWorker.write_chunk_sections_batch`.
+/// Reusable encoder for `WorldWrite.write_chunk_sections_batch`, `TerrainWorker.write_chunk_sections_batch`,
+/// and zero-copy `TerrainWorker.submit_chunk_section_batch`.
 ///
-/// Keep one instance in worker-local scratch and call `ChunkSectionBatch.clear` between chunks to
-/// reuse the underlying `Vec<u8>` capacity with zero steady-state allocation.
+/// Reserves the 16-byte wire request prefix inline ahead of the payload so
+/// `TerrainWorker.submit_chunk_section_batch` sends the batch with zero heap allocation and zero
+/// payload copy. `ChunkSectionBatch.bytes` and `ChunkSectionBatch.byte_len` expose only the payload
+/// starting at `section_count`. Keep one instance in worker-local scratch and call
+/// `ChunkSectionBatch.clear` between chunks.
 pub struct ChunkSectionBatch {
-    /// Encoded batch payload (`section_count: u16, reserved: u16` followed by contiguous section records).
-    pub buf: Vec<u8>
+    // Layout: [0..16) inline wire prefix (dim, cx, cz, chunk_flags), [16..20) payload header, [20..) records.
+    priv buf: Vec<u8>
     priv count: u16
     priv seen_y: [i32; 256]
 }
@@ -750,8 +781,8 @@ pub fn ChunkSectionBatch.with_capacity(cap_bytes: u64) -> ChunkSectionBatch {
     } else {
         cap_bytes
     }
-    let buf: Vec<u8> = Vec.with_capacity_u8(cap)
-    buf.resize_u8(CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES, 0u8)
+    let buf: Vec<u8> = Vec.with_capacity_u8(WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES + cap)
+    buf.resize_u8(WRITE_CHUNK_SECTIONS_BATCH_REQ_HDR_BYTES, 0u8)
     ChunkSectionBatch {
         buf: buf,
         count: 0u16,
@@ -762,7 +793,7 @@ pub fn ChunkSectionBatch.with_capacity(cap_bytes: u64) -> ChunkSectionBatch {
 /// Resets `b` to zero sections while keeping its allocated `Vec<u8>` capacity.
 pub fn ChunkSectionBatch.clear(mut b: ChunkSectionBatch) {
     b.buf.clear()
-    b.buf.resize_u8(CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES, 0u8)
+    b.buf.resize_u8(WRITE_CHUNK_SECTIONS_BATCH_REQ_HDR_BYTES, 0u8)
     b.count = 0u16
 }
 
@@ -781,12 +812,27 @@ pub fn ChunkSectionBatch.is_empty(b: ChunkSectionBatch) -> bool {
 /// Returns the current encoded payload byte length of `b` (including the 4-byte header).
 @budget(max_heap_allocs: 0)
 pub fn ChunkSectionBatch.byte_len(b: ChunkSectionBatch) -> u64 {
-    b.buf.len()
+    b.buf.len() - WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES
 }
 
-/// Returns a borrowed view of the encoded payload bytes ready for `write_chunk_sections_batch`.
+/// Returns a borrowed view of the encoded payload bytes (starting at `section_count`) ready for `write_chunk_sections_batch`.
 @budget(max_heap_allocs: 0)
 pub fn ChunkSectionBatch.bytes(b: ChunkSectionBatch) -> [u8] {
+    let v: [u8] = b.buf.view_of()
+    v[WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES..v.len()]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn csb_stamp_req_prefix(mut b: ChunkSectionBatch, dim: i32, cx: i32, cz: i32, chunk_flags: u32) {
+    let m: [u8] = b.buf.view_of_mut()
+    wire.put_i32_le(mut m, 0u64, dim)
+    wire.put_i32_le(mut m, 4u64, cx)
+    wire.put_i32_le(mut m, 8u64, cz)
+    wire.put_u32_le(mut m, 12u64, chunk_flags)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn csb_req_bytes(b: ChunkSectionBatch) -> [u8] {
     b.buf.view_of()
 }
 
@@ -799,7 +845,7 @@ pub fn ChunkSectionBatch.push_uniform(mut b: ChunkSectionBatch, sec_y: i32, stat
     if (sec_flags & (~SEC_FLAGS_MASK)) != 0u32 { return false }
     let n: u64 = b.count.to_u64()
     if n >= CHUNK_SECTION_BATCH_MAX_SECTIONS { return false }
-    if b.buf.len() > CHUNK_SECTION_BATCH_MAX_PAYLOAD_BYTES - CHUNK_SECTION_BATCH_UNIFORM_REC_BYTES {
+    if b.buf.len() > CHUNK_SECTION_BATCH_MAX_REQ_BYTES - CHUNK_SECTION_BATCH_UNIFORM_REC_BYTES {
         return false
     }
     let j: u64 = 0u64
@@ -818,8 +864,8 @@ pub fn ChunkSectionBatch.push_uniform(mut b: ChunkSectionBatch, sec_y: i32, stat
     )
     b.seen_y[n] = sec_y
     b.count += 1u16
-    b.buf[0u64] = (b.count & 0xFFu16).to_u8()
-    b.buf[1u64] = ((b.count >> 8u16) & 0xFFu16).to_u8()
+    b.buf[WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES] = (b.count & 0xFFu16).to_u8()
+    b.buf[WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES + 1u64] = ((b.count >> 8u16) & 0xFFu16).to_u8()
     true
 }
 
@@ -842,7 +888,7 @@ pub fn ChunkSectionBatch.push_section(
     let n: u64 = b.count.to_u64()
     if n >= CHUNK_SECTION_BATCH_MAX_SECTIONS { return false }
     let rec_bytes: u64 = CHUNK_SECTION_BATCH_REC_HDR_BYTES + plen * 4u64 + WRITE_CHUNK_SECTION_INDICES_BYTES
-    if b.buf.len() > CHUNK_SECTION_BATCH_MAX_PAYLOAD_BYTES - rec_bytes { return false }
+    if b.buf.len() > CHUNK_SECTION_BATCH_MAX_REQ_BYTES - rec_bytes { return false }
     let j: u64 = 0u64
     while j < n {
         if b.seen_y[j] == sec_y { return false }
@@ -855,8 +901,8 @@ pub fn ChunkSectionBatch.push_section(
     csb_write_paletted_record(mut dst[base..(base + rec_bytes)], sec_y, sec_flags.to_u16(), palette, indices)
     b.seen_y[n] = sec_y
     b.count += 1u16
-    b.buf[0u64] = (b.count & 0xFFu16).to_u8()
-    b.buf[1u64] = ((b.count >> 8u16) & 0xFFu16).to_u8()
+    b.buf[WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES] = (b.count & 0xFFu16).to_u8()
+    b.buf[WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES + 1u64] = ((b.count >> 8u16) & 0xFFu16).to_u8()
     true
 }
 
@@ -1928,8 +1974,12 @@ pub struct DimensionWorldgenInfo {
     /// Raw 64-bit server world seed (`ServerLevel.getSeed()`).
     pub seed: u64
     /// Generator minimum Y (`NoiseSettings.minY()` when noise-based, else `ChunkGenerator.getMinY()`).
+    /// Distinct from the full `dimension_type` `Level.getMinY()` returned by `WorldRead.world_info(dim).min_y`.
     pub min_y: i32
     /// Generator vertical height in blocks (`NoiseSettings.height()` when noise-based, else `getGenDepth()`).
+    /// For example, vanilla Nether and End report `128` here while their full `dimension_type` height
+    /// (required by `HOOK_CHUNK_NOISE_BIOMES` via `ProtoChunk.getHeightAccessorForGeneration()`) is `256`.
+    /// Read `WorldRead.world_info(dim)` (`min_y` and `height`) for the full `Level` / `dimension_type` bounds.
     pub height: i32
     /// Generator sea level (`NoiseGeneratorSettings.seaLevel()` when noise-based, else `getSeaLevel()`).
     pub sea_level: i32
@@ -2983,6 +3033,33 @@ pub fn decode_chunk_biome_batch_record(payload: [u8], off: u64) -> Option<ChunkB
     })
 }
 
+/// Validates only the `O(section_count)` framing of a `write_chunk_biomes_batch` payload
+/// (header, `reserved == 0`, `1..=256` count, record flags, `palette_len`, unique `sec_y`, and
+/// exact byte length) without scanning palette hashes or the `64` quart indices.
+///
+/// Used by SDK vtable wrappers so the untrusted side does not duplicate the trusted runtime and
+/// JVM host scans; `validate_chunk_biome_batch_payload` performs the full check.
+@budget(max_heap_allocs: 0)
+pub fn validate_chunk_biome_batch_framing(payload: [u8]) -> Option<u32> {
+    let .Some(count) = decode_chunk_biome_batch_header(payload) else { return .None }
+    let seen: [i32; 256] = [0i32; 256]
+    let off: u64 = CHUNK_BIOME_BATCH_PAYLOAD_HDR_BYTES
+    let s: u64 = 0u64
+    let n: u64 = count.to_u64()
+    while s < n {
+        let .Some(rec) = decode_chunk_biome_batch_record(payload, off) else { return .None }
+        let j: u64 = 0u64
+        while j < s {
+            if seen[j] == rec.sec_y { return .None }
+            j += 1u64
+        }
+        seen[s] = rec.sec_y
+        off = rec.next_off
+        s += 1u64
+    }
+    if off != payload.len() { return .None }
+    .Some(count)
+}
 /// Validates a complete `write_chunk_biomes_batch` payload (header, exact length, unique `sec_y`, non-zero hashes, and all indices).
 ///
 /// Returns `.Some(section_count)` when valid, or `.None` on any malformed, truncated, duplicate, zero-hash, or trailing-byte input.
@@ -3039,13 +3116,17 @@ pub fn encode_write_chunk_biomes_batch_req(
     need
 }
 
-/// Reusable encoder for `WorldWrite.write_chunk_biomes_batch` and `TerrainWorker.write_chunk_biomes_batch`.
+/// Reusable encoder for `WorldWrite.write_chunk_biomes_batch`, `TerrainWorker.write_chunk_biomes_batch`,
+/// and zero-copy `TerrainWorker.submit_chunk_biome_batch`.
 ///
-/// Keep one instance in worker-local scratch and call `ChunkBiomeBatch.clear` between chunks to
-/// reuse the underlying `Vec<u8>` capacity with zero steady-state allocation.
+/// Reserves the 12-byte wire request prefix inline ahead of the payload so
+/// `TerrainWorker.submit_chunk_biome_batch` sends the batch with zero heap allocation and zero
+/// payload copy. `ChunkBiomeBatch.bytes` and `ChunkBiomeBatch.byte_len` expose only the payload
+/// starting at `section_count`. Keep one instance in worker-local scratch and call
+/// `ChunkBiomeBatch.clear` between chunks.
 pub struct ChunkBiomeBatch {
-    /// Encoded batch payload (`section_count: u16, reserved: u16` followed by contiguous section records).
-    pub buf: Vec<u8>
+    // Layout: [0..12) inline wire prefix (dim, cx, cz), [12..16) payload header, [16..) records.
+    priv buf: Vec<u8>
     priv count: u16
     priv seen_y: [i32; 256]
 }
@@ -3064,8 +3145,8 @@ pub fn ChunkBiomeBatch.with_capacity(cap_bytes: u64) -> ChunkBiomeBatch {
     } else {
         cap_bytes
     }
-    let buf: Vec<u8> = Vec.with_capacity_u8(cap)
-    buf.resize_u8(CHUNK_BIOME_BATCH_PAYLOAD_HDR_BYTES, 0u8)
+    let buf: Vec<u8> = Vec.with_capacity_u8(WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES + cap)
+    buf.resize_u8(WRITE_CHUNK_BIOMES_BATCH_REQ_HDR_BYTES, 0u8)
     ChunkBiomeBatch {
         buf: buf,
         count: 0u16,
@@ -3076,7 +3157,7 @@ pub fn ChunkBiomeBatch.with_capacity(cap_bytes: u64) -> ChunkBiomeBatch {
 /// Resets `b` to zero sections while keeping its allocated `Vec<u8>` capacity.
 pub fn ChunkBiomeBatch.clear(mut b: ChunkBiomeBatch) {
     b.buf.clear()
-    b.buf.resize_u8(CHUNK_BIOME_BATCH_PAYLOAD_HDR_BYTES, 0u8)
+    b.buf.resize_u8(WRITE_CHUNK_BIOMES_BATCH_REQ_HDR_BYTES, 0u8)
     b.count = 0u16
 }
 
@@ -3095,12 +3176,26 @@ pub fn ChunkBiomeBatch.is_empty(b: ChunkBiomeBatch) -> bool {
 /// Returns the current encoded payload byte length of `b` (including the 4-byte header).
 @budget(max_heap_allocs: 0)
 pub fn ChunkBiomeBatch.byte_len(b: ChunkBiomeBatch) -> u64 {
-    b.buf.len()
+    b.buf.len() - WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES
 }
 
-/// Returns a borrowed view of the encoded payload bytes ready for `write_chunk_biomes_batch`.
+/// Returns a borrowed view of the encoded payload bytes (starting at `section_count`) ready for `write_chunk_biomes_batch`.
 @budget(max_heap_allocs: 0)
 pub fn ChunkBiomeBatch.bytes(b: ChunkBiomeBatch) -> [u8] {
+    let v: [u8] = b.buf.view_of()
+    v[WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES..v.len()]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cbb_stamp_req_prefix(mut b: ChunkBiomeBatch, dim: i32, cx: i32, cz: i32) {
+    let m: [u8] = b.buf.view_of_mut()
+    wire.put_i32_le(mut m, 0u64, dim)
+    wire.put_i32_le(mut m, 4u64, cx)
+    wire.put_i32_le(mut m, 8u64, cz)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cbb_req_bytes(b: ChunkBiomeBatch) -> [u8] {
     b.buf.view_of()
 }
 
@@ -3128,7 +3223,7 @@ pub fn ChunkBiomeBatch.push_section(mut b: ChunkBiomeBatch, sec_y: i32, palette:
         return false
     }
     let rec_bytes: u64 = CHUNK_BIOME_BATCH_REC_HDR_BYTES + plen * 8u64 + (if uniform { 0u64 } else { CHUNK_BIOME_QUART_VOL })
-    if b.buf.len() > CHUNK_BIOME_BATCH_MAX_PAYLOAD_BYTES - rec_bytes {
+    if b.buf.len() > CHUNK_BIOME_BATCH_MAX_REQ_BYTES - rec_bytes {
         return false
     }
     let j: u64 = 0u64
@@ -3148,8 +3243,8 @@ pub fn ChunkBiomeBatch.push_section(mut b: ChunkBiomeBatch, sec_y: i32, palette:
     cbb_write_record(mut dst[base..(base + rec_bytes)], sec_y, uniform, palette, indices)
     b.seen_y[n] = sec_y
     b.count += 1u16
-    b.buf[0u64] = (b.count & 0xFFu16).to_u8()
-    b.buf[1u64] = ((b.count >> 8u16) & 0xFFu16).to_u8()
+    b.buf[WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES] = (b.count & 0xFFu16).to_u8()
+    b.buf[WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES + 1u64] = ((b.count >> 8u16) & 0xFFu16).to_u8()
     true
 }
 

@@ -101,9 +101,17 @@ pub shareable service TerrainWorker {
     /// Atomically writes up to 256 uniform and/or paletted 16x16x16 block sections of the active center chunk
     /// in one FFM crossing (requires `.WorldWrite`). Build `payload` with `ChunkSectionBatch`.
     fn write_chunk_sections_batch(dim: i32, cx: i32, cz: i32, chunk_flags: u32, payload: [u8]) -> bool
+    /// Zero-allocation, zero-copy variant of `write_chunk_sections_batch`: stamps the 16-byte request
+    /// header into `batch`'s inline prefix and dispatches `OP_WW_WRITE_CHUNK_SECTIONS_BATCH` directly
+    /// without copying or re-scanning `batch` in the SDK layer (requires `.WorldWrite`).
+    fn submit_chunk_section_batch(dim: i32, cx: i32, cz: i32, chunk_flags: u32, mut batch: ChunkSectionBatch) -> bool
     /// Atomically writes 1..=256 uniform and/or paletted 4x4x4 quart-biome sections of the active center chunk
     /// in one FFM crossing (requires `.WorldWrite`). Build `payload` with `ChunkBiomeBatch`.
     fn write_chunk_biomes_batch(dim: i32, cx: i32, cz: i32, payload: [u8]) -> bool
+    /// Zero-allocation, zero-copy variant of `write_chunk_biomes_batch`: stamps the 12-byte request
+    /// header into `batch`'s inline prefix and dispatches `OP_WW_WRITE_CHUNK_BIOMES_BATCH` directly
+    /// without copying or re-scanning `batch` in the SDK layer (requires `.WorldWrite`).
+    fn submit_chunk_biome_batch(dim: i32, cx: i32, cz: i32, mut batch: ChunkBiomeBatch) -> bool
     /// Writes one 4x4x4 quart-biome section of the active center chunk (requires `.WorldWrite`).
     fn write_chunk_biomes(dim: i32, cx: i32, cz: i32, sec_y: i32, palette: [u64], indices: [u8]) -> bool
     /// Reserves a 64-word YZX cell mask in the active center chunk section (requires `.WorldWrite`).
@@ -151,7 +159,7 @@ pub layer BmodTerrainWorkerLayer(ctx: VtableCallCtx): TerrainWorker needs { Vtab
             || payload.len() > CHUNK_SECTION_BATCH_MAX_PAYLOAD_BYTES {
             return false
         }
-        if validate_chunk_section_batch_payload(payload) is .None { return false }
+        if validate_chunk_section_batch_framing(payload) is .None { return false }
         let need: u64 = WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES + payload.len()
         if need <= 4096u64 {
             let req: [u8; 4096] = [0u8; 4096]
@@ -160,7 +168,7 @@ pub layer BmodTerrainWorkerLayer(ctx: VtableCallCtx): TerrainWorker needs { Vtab
             wire.put_i32_le(mut req, 8u64, cz)
             wire.put_u32_le(mut req, 12u64, chunk_flags)
             let _: u64 = copy_bytes_into(payload, mut req[WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES..need])
-            return bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WRITE_CHUNK_SECTIONS_BATCH, req[0u64..need])
+            return bmod_call_bool_soft_bad_arg(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WRITE_CHUNK_SECTIONS_BATCH, req[0u64..need])
         }
         let hdr: [u8; 16] = [0u8; 16]
         wire.put_i32_le(mut hdr, 0u64, dim)
@@ -170,11 +178,17 @@ pub layer BmodTerrainWorkerLayer(ctx: VtableCallCtx): TerrainWorker needs { Vtab
         let req: Vec<u8> = Vec.with_capacity_u8(need)
         req.push_bytes(hdr)
         req.push_bytes(payload)
-        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WRITE_CHUNK_SECTIONS_BATCH, req.view_of())
+        bmod_call_bool_soft_bad_arg(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WRITE_CHUNK_SECTIONS_BATCH, req.view_of())
+    }
+    fn submit_chunk_section_batch(dim: i32, cx: i32, cz: i32, chunk_flags: u32, mut batch: ChunkSectionBatch) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        if (chunk_flags & (~SEC_FLAGS_MASK)) != 0u32 { return false }
+        csb_stamp_req_prefix(mut batch, dim, cx, cz, chunk_flags)
+        bmod_call_bool_soft_bad_arg(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WRITE_CHUNK_SECTIONS_BATCH, csb_req_bytes(batch))
     }
     fn write_chunk_biomes_batch(dim: i32, cx: i32, cz: i32, payload: [u8]) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
-        if validate_chunk_biome_batch_payload(payload) is .None { return false }
+        if validate_chunk_biome_batch_framing(payload) is .None { return false }
         let need: u64 = WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES + payload.len()
         // 4,128 B stack buffer covers all 256 uniform 16-byte biome records (16 + 256 * 16 = 4,112 B).
         if need <= 4128u64 {
@@ -183,7 +197,7 @@ pub layer BmodTerrainWorkerLayer(ctx: VtableCallCtx): TerrainWorker needs { Vtab
             wire.put_i32_le(mut req, 4u64, cx)
             wire.put_i32_le(mut req, 8u64, cz)
             let _: u64 = copy_bytes_into(payload, mut req[WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES..need])
-            return bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WRITE_CHUNK_BIOMES_BATCH, req[0u64..need])
+            return bmod_call_bool_soft_bad_arg(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WRITE_CHUNK_BIOMES_BATCH, req[0u64..need])
         }
         let hdr: [u8; 12] = [0u8; 12]
         wire.put_i32_le(mut hdr, 0u64, dim)
@@ -192,7 +206,13 @@ pub layer BmodTerrainWorkerLayer(ctx: VtableCallCtx): TerrainWorker needs { Vtab
         let req: Vec<u8> = Vec.with_capacity_u8(need)
         req.push_bytes(hdr)
         req.push_bytes(payload)
-        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WRITE_CHUNK_BIOMES_BATCH, req.view_of())
+        bmod_call_bool_soft_bad_arg(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WRITE_CHUNK_BIOMES_BATCH, req.view_of())
+    }
+    fn submit_chunk_biome_batch(dim: i32, cx: i32, cz: i32, mut batch: ChunkBiomeBatch) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        if ChunkBiomeBatch.is_empty(batch) { return false }
+        cbb_stamp_req_prefix(mut batch, dim, cx, cz)
+        bmod_call_bool_soft_bad_arg(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WRITE_CHUNK_BIOMES_BATCH, cbb_req_bytes(batch))
     }
     fn write_chunk_biomes(dim: i32, cx: i32, cz: i32, sec_y: i32, palette: [u64], indices: [u8]) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
@@ -272,8 +292,14 @@ pub layer SimTerrainWorker: TerrainWorker needs { Core, WorldRead, WorldWrite } 
     fn write_chunk_sections_batch(dim: i32, cx: i32, cz: i32, chunk_flags: u32, payload: [u8]) -> bool {
         WorldWrite.write_chunk_sections_batch(dim, cx, cz, chunk_flags, payload)
     }
+    fn submit_chunk_section_batch(dim: i32, cx: i32, cz: i32, chunk_flags: u32, mut batch: ChunkSectionBatch) -> bool {
+        WorldWrite.write_chunk_sections_batch(dim, cx, cz, chunk_flags, ChunkSectionBatch.bytes(batch))
+    }
     fn write_chunk_biomes_batch(dim: i32, cx: i32, cz: i32, payload: [u8]) -> bool {
         WorldWrite.write_chunk_biomes_batch(dim, cx, cz, payload)
+    }
+    fn submit_chunk_biome_batch(dim: i32, cx: i32, cz: i32, mut batch: ChunkBiomeBatch) -> bool {
+        WorldWrite.write_chunk_biomes_batch(dim, cx, cz, ChunkBiomeBatch.bytes(batch))
     }
     fn write_chunk_biomes(dim: i32, cx: i32, cz: i32, sec_y: i32, palette: [u64], indices: [u8]) -> bool {
         WorldWrite.write_chunk_biomes(dim, cx, cz, sec_y, palette, indices)

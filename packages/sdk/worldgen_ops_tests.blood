@@ -1198,3 +1198,206 @@ test "issue_2251_batch_pregrow_zero_alloc_and_bounds" {
         }
     }
 }
+
+// Mock invoker that traps if on_error is called (proving SVC_ERR_BAD_ARG returns false cleanly)
+// and validates the full wire request like the trusted runtime does.
+priv layer I2253ValidatingInvoker(want_op: u32, want_len: u64, want_hash: u64): VtableInvoker {
+    fn on_error(_ctx: VtableCallCtx, _svc_id: u32, _op: u32, _code: i32) {
+        assert false
+    }
+    fn call(_ctx: VtableCallCtx, svc_id: u32, op: u32, in_bytes: [u8], mut out: [u8]) -> i32 {
+        if svc_id != abi_vtable.SVC_WORLD_WRITE || op != want_op || out.len() < 1u64 {
+            return abi_vtable.SVC_ERR_UNKNOWN_OP
+        }
+        if op == OP_WW_WRITE_CHUNK_SECTIONS_BATCH {
+            if in_bytes.len() < WRITE_CHUNK_SECTIONS_BATCH_REQ_HDR_BYTES {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            if validate_chunk_section_batch_payload(in_bytes[WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES..in_bytes.len()]) is .None {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+        } else if op == OP_WW_WRITE_CHUNK_BIOMES_BATCH {
+            if in_bytes.len() < WRITE_CHUNK_BIOMES_BATCH_REQ_HDR_BYTES {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            if validate_chunk_biome_batch_payload(in_bytes[WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES..in_bytes.len()]) is .None {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+        }
+        if want_len != 0u64 && (in_bytes.len() != want_len || std.hash.xxh64(in_bytes, 0u64) != want_hash) {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        out[0u64] = 1u8
+        1i32
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn i2253_submit_sections_zero_alloc(
+    ctx: VtableCallCtx,
+    want_len: u64,
+    want_hash: u64,
+    mut sb: ChunkSectionBatch,
+    pal: [u32],
+    idxs: [u16],
+) -> bool {
+    ChunkSectionBatch.clear(mut sb)
+    let sy: i32 = -4i32
+    while sy < 4i32 {
+        if !ChunkSectionBatch.push_section(mut sb, sy, pal, idxs, 0u32) { return false }
+        sy += 1i32
+    }
+    provide { VtableInvoker = I2253ValidatingInvoker(OP_WW_WRITE_CHUNK_SECTIONS_BATCH, want_len, want_hash) } {
+        provide { TerrainWorker = BmodTerrainWorkerLayer(ctx) } {
+            TerrainWorker.submit_chunk_section_batch(-1i32, 12i32, -34i32, SEC_FLAG_PRIME_HEIGHTMAPS_NOW, mut sb)
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn i2253_submit_biomes_zero_alloc(
+    ctx: VtableCallCtx,
+    want_len: u64,
+    want_hash: u64,
+    mut bb: ChunkBiomeBatch,
+    bpal: [u64],
+    bidxs: [u8],
+) -> bool {
+    ChunkBiomeBatch.clear(mut bb)
+    let sy: i32 = 0i32
+    while sy < 60i32 {
+        if !ChunkBiomeBatch.push_section(mut bb, sy, bpal, bidxs) { return false }
+        sy += 1i32
+    }
+    provide { VtableInvoker = I2253ValidatingInvoker(OP_WW_WRITE_CHUNK_BIOMES_BATCH, want_len, want_hash) } {
+        provide { TerrainWorker = BmodTerrainWorkerLayer(ctx) } {
+            TerrainWorker.submit_chunk_biome_batch(1i32, -5i32, 6i32, mut bb)
+        }
+    }
+}
+
+test "issue_2253_zero_alloc_batch_submit_and_framing" {
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+
+    // 1. > 64 KiB (8 paletted sections = 65,716 B payload, 65,732 B wire req) zero-alloc submit.
+    let sb: ChunkSectionBatch = ChunkSectionBatch.with_capacity(70_000u64)
+    let pal: [u32; 4] = [1u32, 2u32, 3u32, 4u32]
+    let idxs: Vec<u16> = Vec.filled<u16>(CHUNK_SECTION_VOL, 0u16)
+    idxs[0u64] = 3u16
+    idxs[2048u64] = CHUNK_SECTION_UNCHANGED
+    idxs[4095u64] = 1u16
+    let sy: i32 = -4i32
+    while sy < 4i32 {
+        assert ChunkSectionBatch.push_section(mut sb, sy, pal, idxs.view_of(), 0u32)
+        sy += 1i32
+    }
+    let sp_len: u64 = ChunkSectionBatch.byte_len(sb)
+    assert sp_len > 65_536u64
+    let sp_bytes: [u8] = ChunkSectionBatch.bytes(sb)
+    assert sp_bytes.len() == sp_len
+    assert wire.get_u16_le(sp_bytes, 0u64) == 8u16 && wire.get_u16_le(sp_bytes, 2u64) == 0u16
+    let sec_ref: Vec<u8> = Vec.filled<u8>(WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES + sp_len, 0u8)
+    let sec_need: u64 = encode_write_chunk_sections_batch_req(mut sec_ref.view_of_mut(), -1i32, 12i32, -34i32, SEC_FLAG_PRIME_HEIGHTMAPS_NOW, sp_bytes)
+    assert sec_need == WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES + sp_len
+    let sec_hash: u64 = std.hash.xxh64(sec_ref.view_of(), 0u64)
+
+    assert i2253_submit_sections_zero_alloc(ctx, sec_need, sec_hash, mut sb, pal, idxs.view_of())
+    assert i2253_submit_sections_zero_alloc(ctx, sec_need, sec_hash, mut sb, pal, idxs.view_of())
+    // bytes() still starts at section_count with zero prefix leak after stamping.
+    assert ChunkSectionBatch.byte_len(sb) == sp_len
+    assert wire.get_u16_le(ChunkSectionBatch.bytes(sb), 0u64) == 8u16
+    assert wire.get_u16_le(ChunkSectionBatch.bytes(sb), 2u64) == 0u16
+
+    // 2. > 4,128 B (60 paletted biome sections = 5,284 B payload, 5,296 B wire req) zero-alloc submit.
+    let bb: ChunkBiomeBatch = ChunkBiomeBatch.with_capacity(6_000u64)
+    let bpal: [u64; 2] = [0x1111u64, 0x2222u64]
+    let bidxs: [u8; 64] = [0u8; 64]
+    bidxs[63u64] = 1u8
+    let bsy: i32 = 0i32
+    while bsy < 60i32 {
+        assert ChunkBiomeBatch.push_section(mut bb, bsy, bpal, bidxs)
+        bsy += 1i32
+    }
+    let bp_len: u64 = ChunkBiomeBatch.byte_len(bb)
+    assert bp_len + WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES > 4128u64
+    let bio_ref: Vec<u8> = Vec.filled<u8>(WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES + bp_len, 0u8)
+    let bio_need: u64 = encode_write_chunk_biomes_batch_req(mut bio_ref.view_of_mut(), 1i32, -5i32, 6i32, ChunkBiomeBatch.bytes(bb))
+    let bio_hash: u64 = std.hash.xxh64(bio_ref.view_of(), 0u64)
+
+    assert i2253_submit_biomes_zero_alloc(ctx, bio_need, bio_hash, mut bb, bpal, bidxs)
+    assert i2253_submit_biomes_zero_alloc(ctx, bio_need, bio_hash, mut bb, bpal, bidxs)
+    assert ChunkBiomeBatch.byte_len(bb) == bp_len
+    assert wire.get_u16_le(ChunkBiomeBatch.bytes(bb), 0u64) == 60u16
+    assert wire.get_u16_le(ChunkBiomeBatch.bytes(bb), 2u64) == 0u16
+
+    // Empty biome batch and invalid chunk_flags rejected without invoking on_error.
+    let empty_bb: ChunkBiomeBatch = ChunkBiomeBatch.new()
+    provide { VtableInvoker = I2253ValidatingInvoker(OP_WW_WRITE_CHUNK_BIOMES_BATCH, 0u64, 0u64) } {
+        provide { TerrainWorker = BmodTerrainWorkerLayer(ctx) } {
+            assert !TerrainWorker.submit_chunk_biome_batch(0i32, 0i32, 0i32, mut empty_bb)
+        }
+    }
+    provide { VtableInvoker = I2253ValidatingInvoker(OP_WW_WRITE_CHUNK_SECTIONS_BATCH, 0u64, 0u64) } {
+        provide { TerrainWorker = BmodTerrainWorkerLayer(ctx) } {
+            assert !TerrainWorker.submit_chunk_section_batch(0i32, 0i32, 0i32, SEC_BATCH_FLAG_UNIFORM, mut sb)
+        }
+    }
+
+    // 3. O(section_count) framing checks vs full runtime rejection (clean false, zero on_error trap).
+    assert validate_chunk_section_batch_framing(ChunkSectionBatch.bytes(sb)) == .Some(8u32)
+    assert validate_chunk_section_batch_framing(ChunkSectionBatch.bytes(sb)[0u64..(sp_len - 1u64)]) is .None
+    assert validate_chunk_biome_batch_framing(ChunkBiomeBatch.bytes(bb)) == .Some(60u32)
+    assert validate_chunk_biome_batch_framing(ChunkBiomeBatch.bytes(bb)[0u64..(bp_len - 1u64)]) is .None
+
+    let bad_sec: Vec<u8> = Vec.with_capacity_u8(sp_len)
+    bad_sec.push_bytes(ChunkSectionBatch.bytes(sb))
+    let bsm: [u8] = bad_sec.view_of_mut()
+    // Record 0: 4 B payload hdr + 8 B rec hdr + 16 B palette -> index 0 at offset 28.
+    wire.put_u16_le(mut bsm, 28u64, 99u16)
+    assert validate_chunk_section_batch_framing(bad_sec.view_of()) == .Some(8u32)
+    assert validate_chunk_section_batch_payload(bad_sec.view_of()) is .None
+    provide { VtableInvoker = I2253ValidatingInvoker(OP_WW_WRITE_CHUNK_SECTIONS_BATCH, 0u64, 0u64) } {
+        provide { TerrainWorker = BmodTerrainWorkerLayer(ctx) } {
+            assert !TerrainWorker.write_chunk_sections_batch(0i32, 0i32, 0i32, 0u32, bad_sec.view_of())
+        }
+        provide { WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert !WorldWrite.write_chunk_sections_batch(0i32, 0i32, 0i32, 0u32, bad_sec.view_of())
+        }
+    }
+
+    let bad_bio: Vec<u8> = Vec.with_capacity_u8(bp_len)
+    bad_bio.push_bytes(ChunkBiomeBatch.bytes(bb))
+    let bbm: [u8] = bad_bio.view_of_mut()
+    // Record 0: 4 B payload hdr + 8 B rec hdr -> palette[0] at offset 12 (set to 0).
+    wire.put_u64_le(mut bbm, 12u64, 0u64)
+    assert validate_chunk_biome_batch_framing(bad_bio.view_of()) == .Some(60u32)
+    assert validate_chunk_biome_batch_payload(bad_bio.view_of()) is .None
+    provide { VtableInvoker = I2253ValidatingInvoker(OP_WW_WRITE_CHUNK_BIOMES_BATCH, 0u64, 0u64) } {
+        provide { TerrainWorker = BmodTerrainWorkerLayer(ctx) } {
+            assert !TerrainWorker.write_chunk_biomes_batch(0i32, 0i32, 0i32, bad_bio.view_of())
+        }
+        provide { WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert !WorldWrite.write_chunk_biomes_batch(0i32, 0i32, 0i32, bad_bio.view_of())
+        }
+    }
+
+    // 4. SimTerrainWorker parity for submit_chunk_section_batch and submit_chunk_biome_batch.
+    let sh: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move sh)
+    let h_plains: u64 = std.hash.xxh64("minecraft:plains", 0u64)
+    let h_desert: u64 = std.hash.xxh64("minecraft:desert", 0u64)
+    sim_set_registry_ids(sh, std.hash.xxh64("minecraft:worldgen/biome", 0u64), ["minecraft:plains", "minecraft:desert"])
+    let s1: ChunkSectionBatch = ChunkSectionBatch.new()
+    assert ChunkSectionBatch.push_uniform(mut s1, 0i32, 7u32, 0u32)
+    let b1: ChunkBiomeBatch = ChunkBiomeBatch.new()
+    assert ChunkBiomeBatch.push_uniform(mut b1, 0i32, h_desert)
+    let _ = h_plains
+    provide { SimHost(sh) } {
+        provide { SimTerrainWorker } {
+            assert TerrainWorker.submit_chunk_section_batch(0i32, 0i32, 0i32, 0u32, mut s1)
+            assert TerrainWorker.submit_chunk_biome_batch(0i32, 0i32, 0i32, mut b1)
+        }
+        assert WorldRead.get_block(0i32, 0i32, 0i32, 0i32) == 7u32
+        assert WorldRead.biome_at(0i32, 0i32, 0i32, 0i32) == 1u32
+    }
+}
