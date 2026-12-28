@@ -512,6 +512,76 @@ test "validate_data_only_mcnt_rejects_namespaces_forgery_dos_and_hijacking" {
     assert braft_ok.set_entity_chest_raft("alchemy", "reed_chest_raft", id_hash("alchemy", "reed_chest_raft"))
     assert validate_data_only_mcnt(ContentPackBuilder.finish(move braft_ok).view_of(), owned, true, true) is .Ok { .. }
 
+    // 4b. #2023: set_entity_thrown_item auto-sets ENT_BASE_FLAG_NO_DISPENSE for vanilla/external items,
+    // keeps dispenser binding for own items regardless of add_item order, and raw/explicit MENB without
+    // ENT_BASE_FLAG_NO_DISPENSE targeting a foreign item stays rejected with a clear message.
+    let glow_h: u64 = std.hash.xxh64("minecraft:glowstone_dust", 0u64)
+    let bt_van: ContentPackBuilder = ContentPackBuilder.new()
+    bt_van.add_entity("alchemy", "spark", vdt_entity())
+    assert bt_van.set_entity_thrown_item("alchemy", "spark", glow_h, 0.0f32, 0u64, 0u8, 0.01f32)
+    let .Ok(rt_van) = bt_van.finish_checked() else { assert false; return }
+    let .Ok(vt_van) = ContentPackView.open(rt_van.view_of()) else { assert false; return }
+    let .Some(eb_van) = vt_van.entity_base(rt_van.view_of(), 0u32) else { assert false; return }
+    assert eb_van.kind == ENT_BASE_THROWN_ITEM && eb_van.default_item_hash == glow_h
+    assert (eb_van.flags & ENT_BASE_FLAG_NO_DISPENSE) != 0u8
+    assert validate_data_only_mcnt(rt_van.view_of(), owned, true, true) is .Ok { .. }
+
+    // Own item added BEFORE set_entity_thrown_item keeps dispenser binding.
+    let bt_pre: ContentPackBuilder = ContentPackBuilder.new()
+    bt_pre.add_item("alchemy", "pebble", vdt_item(ITEM_PLAIN))
+    bt_pre.add_entity("alchemy", "pebble", vdt_entity())
+    assert bt_pre.set_entity_thrown_item("alchemy", "pebble", id_hash("alchemy", "pebble"), 1.0f32, 0u64, 4u8, 0.03f32)
+    let .Ok(rt_pre) = bt_pre.finish_checked() else { assert false; return }
+    let .Ok(vt_pre) = ContentPackView.open(rt_pre.view_of()) else { assert false; return }
+    let .Some(eb_pre) = vt_pre.entity_base(rt_pre.view_of(), 0u32) else { assert false; return }
+    assert (eb_pre.flags & ENT_BASE_FLAG_NO_DISPENSE) == 0u8
+    assert validate_data_only_mcnt(rt_pre.view_of(), owned, true, true) is .Ok { .. }
+
+    // Own item added AFTER set_entity_thrown_item also keeps dispenser binding.
+    let bt_post: ContentPackBuilder = ContentPackBuilder.new()
+    bt_post.add_entity("alchemy", "pebble", vdt_entity())
+    assert bt_post.set_entity_thrown_item("alchemy", "pebble", id_hash("alchemy", "pebble"), 1.0f32, 0u64, 4u8, 0.03f32)
+    bt_post.add_item("alchemy", "pebble", vdt_item(ITEM_PLAIN))
+    let .Ok(rt_post) = bt_post.finish_checked() else { assert false; return }
+    let .Ok(vt_post) = ContentPackView.open(rt_post.view_of()) else { assert false; return }
+    let .Some(eb_post) = vt_post.entity_base(rt_post.view_of(), 0u32) else { assert false; return }
+    assert (eb_post.flags & ENT_BASE_FLAG_NO_DISPENSE) == 0u8
+    assert validate_data_only_mcnt(rt_post.view_of(), owned, true, true) is .Ok { .. }
+
+    // Explicit set_entity_base without ENT_BASE_FLAG_NO_DISPENSE (even after set_entity_thrown_item)
+    // targeting a vanilla or foreign item is still rejected and names ENT_BASE_FLAG_NO_DISPENSE.
+    let bt_raw: ContentPackBuilder = ContentPackBuilder.new()
+    bt_raw.add_entity("alchemy", "spark", vdt_entity())
+    assert bt_raw.set_entity_thrown_item("alchemy", "spark", glow_h, 0.0f32, 0u64, 0u8, 0.01f32)
+    assert bt_raw.set_entity_base("alchemy", "spark", EntityBaseDef {
+        kind: ENT_BASE_THROWN_ITEM, break_particle_count: 0u8, flags: 0u8,
+        hit_damage: 0.0f32, gravity: 0.01f32, render_scale: 1.0f32,
+        default_item_hash: glow_h, hit_sound_hash: 0u64,
+    })
+    let rt_raw: Vec<u8> = ContentPackBuilder.finish(move bt_raw)
+    vdt_expect_err(rt_raw.view_of(), owned, true, "default_item_hash")
+    vdt_expect_err(rt_raw.view_of(), owned, true, "ENT_BASE_FLAG_NO_DISPENSE")
+
+    // Explicit set_entity_base targeting another mod's item without ENT_BASE_FLAG_NO_DISPENSE is rejected.
+    let bt_vic: ContentPackBuilder = ContentPackBuilder.new()
+    bt_vic.add_entity("alchemy", "spark", vdt_entity())
+    assert bt_vic.set_entity_base("alchemy", "spark", EntityBaseDef {
+        kind: ENT_BASE_THROWN_ITEM, break_particle_count: 0u8, flags: 0u8,
+        hit_damage: 0.0f32, gravity: 0.01f32, render_scale: 1.0f32,
+        default_item_hash: id_hash("victim", "orb"), hit_sound_hash: 0u64,
+    })
+    vdt_expect_err(ContentPackBuilder.finish(move bt_vic).view_of(), owned, true, "ENT_BASE_FLAG_NO_DISPENSE")
+
+    // Explicit set_entity_base WITH ENT_BASE_FLAG_NO_DISPENSE targeting a vanilla item passes.
+    let bt_ok: ContentPackBuilder = ContentPackBuilder.new()
+    bt_ok.add_entity("alchemy", "spark", vdt_entity())
+    assert bt_ok.set_entity_base("alchemy", "spark", EntityBaseDef {
+        kind: ENT_BASE_THROWN_ITEM, break_particle_count: 0u8, flags: ENT_BASE_FLAG_NO_DISPENSE,
+        hit_damage: 0.0f32, gravity: 0.01f32, render_scale: 1.0f32,
+        default_item_hash: glow_h, hit_sound_hash: 0u64,
+    })
+    assert validate_data_only_mcnt(ContentPackBuilder.finish(move bt_ok).view_of(), owned, true, true) is .Ok { .. }
+
     // 5. MSEG hijacking another mod's item, or targeting command_block_minecart
     let bse1: ContentPackBuilder = ContentPackBuilder.new()
     bse1.set_item_spawn_egg("victim", "gem", "alchemy:orb")

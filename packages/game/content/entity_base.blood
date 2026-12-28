@@ -58,6 +58,8 @@ pub const ENT_BASE_MAX: u8 = 10u8
 /// `EntityBaseDef.flags` bit 0: render the thrown item at full brightness (`ThrownItemRenderer(..., fullBright=true)`).
 pub const ENT_BASE_FLAG_FULL_BRIGHT: u8 = 1u8 << 0u8
 /// `EntityBaseDef.flags` bit 1: do not auto-bind `ProjectileItem` / `DEFAULT_PROJECTILE` dispenser behavior on `default_item_hash`.
+/// Required on `ENT_BASE_THROWN_ITEM` and `ENT_BASE_FUSED_THROWN` when `default_item_hash` references a vanilla or external item
+/// not defined in the same `content.mcnt` (`set_entity_thrown_item` sets this automatically at encode time).
 pub const ENT_BASE_FLAG_NO_DISPENSE: u8 = 1u8 << 1u8
 /// `EntityBaseDef.flags` bit 2: force `0.0` gravity instead of falling back to vanilla `0.03`.
 pub const ENT_BASE_FLAG_NO_GRAVITY: u8 = 1u8 << 2u8
@@ -116,6 +118,7 @@ pub fn entity_base_none() -> EntityBaseDef {
 priv struct EntityBaseStaged {
     pub entity_seq: u64
     pub base: EntityBaseDef
+    pub auto_no_dispense: bool
 }
 
 @derive(Copy)
@@ -140,11 +143,26 @@ priv fn find_latest_entity_seq(b: ContentPackBuilder, ns: str, path: str) -> Opt
 }
 
 priv fn stage_entity_base(mut b: ContentPackBuilder, seq: u64, base: EntityBaseDef) {
-    b.entity_bases.push(EntityBaseStaged { entity_seq: seq, base: base })
+    b.entity_bases.push(EntityBaseStaged { entity_seq: seq, base: base, auto_no_dispense: false })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn builder_has_item_hash(b: ContentPackBuilder, h: u64) -> bool {
+    let i: u64 = 0u64
+    let n: u64 = b.items.len()
+    while i < n {
+        if b.items[i].def.id_hash == h {
+            return true
+        }
+        i += 1u64
+    }
+    false
 }
 
 /// Sets or clears the `MENB` v1 entity base on the most recently added `EntityDef` matching
 /// `ns:path`. Passing `entity_base_none()` clears it. Returns `true` when found.
+/// For `ENT_BASE_THROWN_ITEM` and `ENT_BASE_FUSED_THROWN`, set `ENT_BASE_FLAG_NO_DISPENSE` when
+/// `default_item_hash` refers to a vanilla or external item not defined in this pack.
 pub fn ContentPackBuilder.set_entity_base(
     mut b: ContentPackBuilder,
     ns: str,
@@ -160,7 +178,10 @@ pub fn ContentPackBuilder.set_entity_base(
 
 /// Configures the most recently added `EntityDef` matching `ns:path` as a `ThrowableItemProjectile`
 /// (`ENT_BASE_THROWN_ITEM`) rendered with `ThrownItemRenderer` and auto-bound as a `ProjectileItem`
-/// for dispensers when `default_item_hash` matches a Marrow-registered item. On the server,
+/// for dispensers when `default_item_hash` matches an item added to the same `ContentPackBuilder`
+/// (in either call order). When `default_item_hash` names a vanilla or external item not defined in
+/// this pack, `ENT_BASE_FLAG_NO_DISPENSE` is set automatically at encode time so no dispenser
+/// behavior is bound and `marrow pack` accepts it. On the server,
 /// dispatches `PROJ_EV_HIT_ENTITY` and `PROJ_EV_HIT_BLOCK` to `.ProjectileEvent` subscribers
 /// before built-in damage, block hit, break particles, hit sound, and discard; calling
 /// `Core.cancel_event()` or discarding the entity inside the hook skips the remaining built-in impact.
@@ -174,16 +195,24 @@ pub fn ContentPackBuilder.set_entity_thrown_item(
     break_particle_count: u8,
     gravity: f32,
 ) -> bool {
-    b.set_entity_base(ns, path, EntityBaseDef {
-        kind: ENT_BASE_THROWN_ITEM
-        break_particle_count: break_particle_count
-        flags: 0u8
-        hit_damage: hit_damage
-        gravity: gravity
-        render_scale: 1.0f32
-        default_item_hash: default_item_hash
-        hit_sound_hash: hit_sound_hash
-    })
+    if find_latest_entity_seq(b, ns, path) is .Some(seq) {
+        b.entity_bases.push(EntityBaseStaged {
+            entity_seq: seq
+            base: EntityBaseDef {
+                kind: ENT_BASE_THROWN_ITEM
+                break_particle_count: break_particle_count
+                flags: 0u8
+                hit_damage: hit_damage
+                gravity: gravity
+                render_scale: 1.0f32
+                default_item_hash: default_item_hash
+                hit_sound_hash: hit_sound_hash
+            }
+            auto_no_dispense: true
+        })
+        return true
+    }
+    false
 }
 
 /// Configures the most recently added `EntityDef` matching `ns:path` as a custom `Boat`
@@ -286,8 +315,16 @@ priv fn append_menb_table(b: ContentPackBuilder, mut out: std.bytes.Bytes) -> Re
     while ei < ent_len {
         let slot: u64 = latest[b.entities[ei].seq]
         if slot > 0u64 {
-            let d: EntityBaseDef = b.entity_bases[slot - 1u64].base
+            let st: EntityBaseStaged = b.entity_bases[slot - 1u64]
+            let d: EntityBaseDef = st.base
             if d.kind != ENT_BASE_NONE {
+                if st.auto_no_dispense
+                    && d.default_item_hash != 0u64
+                    && (d.flags & ENT_BASE_FLAG_NO_DISPENSE) == 0u8
+                    && !builder_has_item_hash(b, d.default_item_hash)
+                {
+                    d.flags = d.flags | ENT_BASE_FLAG_NO_DISPENSE
+                }
                 if !menb_validate_def(d) {
                     return .Err(.InvalidRecord { table_idx: TBL_ENTITY.to_u32(), id_hash: b.entities[ei].def.id_hash, field: CONTENT_FIELD_ENTITY_BASE })
                 }

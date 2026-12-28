@@ -2027,6 +2027,9 @@ priv fn vd_check_direct_extensions(
                 || kind == ENT_BASE_CHEST_BOAT
                 || ((kind == ENT_BASE_THROWN_ITEM || kind == ENT_BASE_FUSED_THROWN) && (efl & ENT_BASE_FLAG_NO_DISPENSE) == 0u8)
             if binds_item && def_item != 0u64 && !vd_table_has_hash(raw, view, TBL_ITEM, def_item) {
+                if kind == ENT_BASE_THROWN_ITEM || kind == ENT_BASE_FUSED_THROWN {
+                    return .Err("MENB[${i}]: default_item_hash must reference an item defined in this content.mcnt (or set ENT_BASE_FLAG_NO_DISPENSE to render a vanilla or external item without binding a dispenser)")
+                }
                 return .Err("MENB[${i}]: default_item_hash must reference an item defined in this content.mcnt")
             }
             i += 1u64

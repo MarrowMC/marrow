@@ -331,6 +331,7 @@ pub fn ContentPackBuilder.set_entity_thrown_weapon(
 }
 
 /// Convenience helper configuring entity `ns:path` as a bouncing, fused `ENT_BASE_FUSED_THROWN` projectile.
+/// Include `ENT_BASE_FLAG_NO_DISPENSE` in `flags` when `default_item_hash` refers to a vanilla or external item.
 pub fn ContentPackBuilder.set_entity_fused_thrown(
     mut b: ContentPackBuilder,
     ns: str,
