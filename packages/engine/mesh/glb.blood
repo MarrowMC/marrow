@@ -137,21 +137,78 @@ priv fn glb_resolve(
     (v.offset + a.offset, stride, a)
 }
 
+@budget(max_heap_allocs: 0)
 priv fn glb_norm_weights(w: [f32; 4]) -> [u8; 4] {
-    let w0: f32 = if w[0u64] > 0.0f32 { w[0u64] } else { 0.0f32 }
-    let w1: f32 = if w[1u64] > 0.0f32 { w[1u64] } else { 0.0f32 }
-    let w2: f32 = if w[2u64] > 0.0f32 { w[2u64] } else { 0.0f32 }
-    let w3: f32 = if w[3u64] > 0.0f32 { w[3u64] } else { 0.0f32 }
-    let sum: f32 = w0 + w1 + w2 + w3
-    if sum <= 1.0e-6f32 { return [255u8, 0u8, 0u8, 0u8] }
-    let inv: f32 = 255.0f32 / sum
-    let b0: u32 = (w0 * inv).to_u32()
-    let b1: u32 = (w1 * inv).to_u32()
-    let b2: u32 = (w2 * inv).to_u32()
-    let b3: u32 = (w3 * inv).to_u32()
-    let used: u32 = b0 + b1 + b2 + b3
-    let rem: u32 = if used <= 255u32 { 255u32 - used } else { 0u32 }
-    [(b0 + rem).to_u8(), b1.to_u8(), b2.to_u8(), b3.to_u8()]
+    let cw: [f64; 4] = [
+        if std.f32.is_finite(w[0u64]) && w[0u64] > 0.0f32 { w[0u64].to_f64() } else { 0.0f64 },
+        if std.f32.is_finite(w[1u64]) && w[1u64] > 0.0f32 { w[1u64].to_f64() } else { 0.0f64 },
+        if std.f32.is_finite(w[2u64]) && w[2u64] > 0.0f32 { w[2u64].to_f64() } else { 0.0f64 },
+        if std.f32.is_finite(w[3u64]) && w[3u64] > 0.0f32 { w[3u64].to_f64() } else { 0.0f64 },
+    ]
+    let sum: f64 = cw[0u64] + cw[1u64] + cw[2u64] + cw[3u64]
+    if !(sum > 0.0f64) || !std.f64.is_finite(sum) {
+        return [255u8, 0u8, 0u8, 0u8]
+    }
+    // Largest-remainder (Hamilton) quantization over strictly positive lanes so a zero-weight
+    // (or negative / non-finite) joint never receives rounding remainder.
+    let q: [u32; 4] = [0u32; 4]
+    let frac: [f64; 4] = [-1.0f64; 4]
+    let i: u64 = 0u64
+    while i < 4u64 {
+        if cw[i] > 0.0f64 {
+            let scaled: f64 = (cw[i] / sum) * 255.0f64
+            let fl: u32 = if scaled >= 255.0f64 { 255u32 } else if scaled <= 0.0f64 { 0u32 } else { scaled.to_u32() }
+            q[i] = fl
+            frac[i] = scaled - fl.to_f64()
+        }
+        i += 1u64
+    }
+    let used: u32 = q[0u64] + q[1u64] + q[2u64] + q[3u64]
+    if used < 255u32 {
+        let rem: u32 = 255u32 - used
+        while rem > 0u32 {
+            let has_best: bool = false
+            let best: u64 = 0u64
+            let k: u64 = 0u64
+            while k < 4u64 {
+                if cw[k] > 0.0f64 && q[k] < 255u32 {
+                    if !has_best
+                        || frac[k] > frac[best]
+                        || (frac[k] == frac[best] && cw[k] > cw[best])
+                    {
+                        has_best = true
+                        best = k
+                    }
+                }
+                k += 1u64
+            }
+            if !has_best { break }
+            q[best] += 1u32
+            frac[best] = frac[best] - 1.0f64
+            rem -= 1u32
+        }
+    } else if used > 255u32 {
+        let over: u32 = used - 255u32
+        while over > 0u32 {
+            let has_best: bool = false
+            let best: u64 = 0u64
+            let k: u64 = 0u64
+            while k < 4u64 {
+                if q[k] > 0u32 {
+                    if !has_best || frac[k] < frac[best] {
+                        has_best = true
+                        best = k
+                    }
+                }
+                k += 1u64
+            }
+            if !has_best { break }
+            q[best] -= 1u32
+            frac[best] = frac[best] + 1.0f64
+            over -= 1u32
+        }
+    }
+    [q[0u64].to_u8(), q[1u64].to_u8(), q[2u64].to_u8(), q[3u64].to_u8()]
 }
 
 priv fn glb_count_array(c: std.json.Cursor) -> u32 fails { MeshError } {

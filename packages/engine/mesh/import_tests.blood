@@ -92,3 +92,80 @@ test "glb imports skinned indexed triangle and rejects out-of-bounds payloads" {
     let rej_trunc: bool = try { let _: GlbScene = parse_glb(glb[0u64..16u64])?; false } catch { _ => true }
     assert rej_trunc
 }
+
+priv fn imp_push_u16(mut out: Vec<u8>, v: u16) {
+    out.push((v & 0xFFu16).to_u8())
+    out.push(((v >> 8u16) & 0xFFu16).to_u8())
+}
+
+priv fn imp_parse_skinned_u16_tri(joints: [u16; 4], weights: [f32; 4]) -> ([u8; 4], [u8; 4]) fails { MeshError } {
+    // 3 positions (36 B) + 3 u16x4 joints (24 B) + 3 f32x4 weights (48 B)
+    let bin: Vec<u8> = Vec.new<u8>()
+    imp_push_f32(mut bin, 0.0f32); imp_push_f32(mut bin, 0.0f32); imp_push_f32(mut bin, 0.0f32)
+    imp_push_f32(mut bin, 1.0f32); imp_push_f32(mut bin, 0.0f32); imp_push_f32(mut bin, 0.0f32)
+    imp_push_f32(mut bin, 0.0f32); imp_push_f32(mut bin, 1.0f32); imp_push_f32(mut bin, 0.0f32)
+    let vi: u32 = 0u32
+    while vi < 3u32 {
+        imp_push_u16(mut bin, joints[0u64]); imp_push_u16(mut bin, joints[1u64])
+        imp_push_u16(mut bin, joints[2u64]); imp_push_u16(mut bin, joints[3u64])
+        vi += 1u32
+    }
+    let wi: u32 = 0u32
+    while wi < 3u32 {
+        imp_push_f32(mut bin, weights[0u64]); imp_push_f32(mut bin, weights[1u64])
+        imp_push_f32(mut bin, weights[2u64]); imp_push_f32(mut bin, weights[3u64])
+        wi += 1u32
+    }
+    let js: str = "{\"asset\":{\"version\":\"2.0\"},\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":24},{\"buffer\":0,\"byteOffset\":60,\"byteLength\":48}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"VEC4\"},{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"JOINTS_0\":1,\"WEIGHTS_0\":2}}]}]}"
+    let glb: Vec<u8> = imp_build_glb(js, bin)
+    let sc: GlbScene = parse_glb(glb)?
+    let v: [u8] = sc.mesh.verts.view_of()
+    ([v[24u64], v[25u64], v[26u64], v[27u64]], [v[28u64], v[29u64], v[30u64], v[31u64]])
+}
+
+test "issue_2110_glb_weights_never_assign_remainder_to_zero_lane" {
+    // Full GLB parse with u16 joints and f32 weights (both 255 and 254, and swapped first two lanes).
+    for hi_j in [255u16, 254u16] {
+        let (ja, wa) = imp_parse_skinned_u16_tri([0u16, 1u16, hi_j, 0u16], [0.0f32, 0.5f32, 0.5f32, 0.0f32])?
+        let (jb, wb) = imp_parse_skinned_u16_tri([1u16, 0u16, hi_j, 0u16], [0.5f32, 0.0f32, 0.5f32, 0.0f32])?
+        assert ja == [0u8, 1u8, hi_j.to_u8(), 0u8]
+        assert wa == [0u8, 128u8, 127u8, 0u8]
+        assert jb == [1u8, 0u8, hi_j.to_u8(), 0u8]
+        assert wb == [128u8, 0u8, 127u8, 0u8]
+    }
+
+    // Equal thirds, single trailing lane, all-zero fallback, tiny positive, and negative/NaN/Inf.
+    let third: f32 = 1.0f32 / 3.0f32
+    assert glb_norm_weights([0.0f32, third, third, third]) == [0u8, 85u8, 85u8, 85u8]
+    assert glb_norm_weights([0.0f32, 0.0f32, 0.0f32, 1.0f32]) == [0u8, 0u8, 0u8, 255u8]
+    assert glb_norm_weights([0.0f32, 0.0f32, 0.0f32, 0.0f32]) == [255u8, 0u8, 0u8, 0u8]
+    assert glb_norm_weights([0.0f32, 1.0e-12f32, 0.0f32, 0.0f32]) == [0u8, 255u8, 0u8, 0u8]
+    assert glb_norm_weights([0.0f32, 1.0f32, 1.0e-9f32, 0.0f32]) == [0u8, 255u8, 0u8, 0u8]
+
+    let nan: f32 = 0.0f32 / 0.0f32
+    assert glb_norm_weights([nan, -1.0f32, 0.25f32, 0.75f32]) == [0u8, 0u8, 64u8, 191u8]
+    assert glb_norm_weights([std.f32.INFINITY, -2.0f32, 0.0f32, 0.5f32]) == [0u8, 0u8, 0u8, 255u8]
+    assert glb_norm_weights([nan, -1.0f32, std.f32.INFINITY, 0.0f32]) == [255u8, 0u8, 0u8, 0u8]
+
+    // Property sweep: whenever any lane is finite and > 0, sum == 255 and every non-positive lane is 0.
+    let cases: [[f32; 4]; 6] = [
+        [0.0f32, 0.1f32, 0.2f32, 0.7f32],
+        [0.0f32, 0.3f32, 0.3f32, 0.4f32],
+        [-0.5f32, 0.0f32, 0.5f32, 0.5f32],
+        [0.0f32, 1.0e-9f32, 1.0e-9f32, 0.0f32],
+        [0.0f32, 1.0e38f32, 1.0e38f32, 0.0f32],
+        [0.25f32, 0.0f32, 0.25f32, 0.25f32],
+    ]
+    for c in cases {
+        let q: [u8; 4] = glb_norm_weights(c)
+        let s: u32 = q[0u64].to_u32() + q[1u64].to_u32() + q[2u64].to_u32() + q[3u64].to_u32()
+        assert s == 255u32
+        let i: u64 = 0u64
+        while i < 4u64 {
+            if !(std.f32.is_finite(c[i]) && c[i] > 0.0f32) {
+                assert q[i] == 0u8
+            }
+            i += 1u64
+        }
+    }
+}
