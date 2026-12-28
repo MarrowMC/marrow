@@ -1411,6 +1411,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_PLAYER_KNOWN_MOVEMENT
         || op == SYNC_OP_PLAYER_TRACKS_CHUNK
         || op == SYNC_OP_RAYCAST_BLOCK_COLLIDERS
+        || op == SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS
         || op == SYNC_OP_COMMAND_ARG_ENTITIES
         || op == SYNC_OP_POTION_LIST
         || op == SYNC_OP_POTION_ID

@@ -19495,6 +19495,13 @@ public final class HostCoreRuntimeTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_RAYCAST_BLOCK_COLLIDERS), "i2195: 959 in range");
         checkEq(72, ServerPolicyCodec.BLOCK_COLLIDER_RAY_REQ_BYTES, "i2195: req bytes");
         checkEq(88, ServerPolicyCodec.BLOCK_COLLIDER_RAY_RESP_BYTES, "i2195: resp bytes");
+        checkEq(960, ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS, "i2199: sync op");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS), "i2199: 960 in range");
+        checkEq(1 << 8, ServerPolicyCodec.COLLIDER_POSE_REPORT_COMPRESSION, "i2199: REPORT_COMPRESSION bit 8");
+        check(ServerPolicyCodec.isValidColliderPoseFlags(ServerPolicyCodec.COLLIDER_POSE_REPORT_COMPRESSION, 0L), "i2199: valid pose flag");
+        check(VersionPolicy.checkClotCompat("prev-1011.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x0072823E71D8E4A8L, 0L, 5141, "0.3.21"),
+            HostAbi.MC_26_4_1, true).ok(), "i2199: prior 1011-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.checkClotCompat("prev-1010.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x6798309F4779BCC6L, 0L, 5141, "0.3.21"),
             HostAbi.MC_26_4_1, true).ok(), "i2195: prior 1010-op SDK_SCHEMA_HASH stays compatible");

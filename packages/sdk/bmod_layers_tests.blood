@@ -2620,6 +2620,17 @@ priv fn mock_dispatch(
             out[0u64] = 0u8
             mock_finish(lm, 1u64)
         },
+        0x07FAu32 => {
+            let .Some((after_seq, _)) = decode_block_collider_compressions_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            wire.put_u32_le(mut out, 0u64, 1u32)
+            let _ = encode_block_collider_compression(mut out[4u64..52u64], BlockColliderCompression {
+                seq: after_seq + 1u64,
+                entity: ai.EntityId { bits: (1u64 << 32u64) | 99u64 },
+                owner_slot: 2u32, volume_id: 7u32, dim: 0i32,
+                depth: 0.25f32, push_x: 0.0f32, push_y: 0.25f32, push_z: 0.0f32,
+            })
+            mock_finish(lm, 52u64)
+        },
         0x07F9u32 => {
             let .Some(_) = decode_block_collider_ray_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
             let _ = encode_block_collider_ray_resp(mut out, BlockColliderHit {
@@ -15705,6 +15716,28 @@ test "issue_2195_bmod_raycast_block_colliders_wire_and_gates" {
         }
         provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
             assert WorldRead.raycast_block_colliders(0i32, o, d, 3.0f64, 0u32) is .None
+        }
+    }
+}
+
+test "issue_2199_bmod_block_collider_compressions_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx) } {
+            let out: [BlockColliderCompression; 4] = [block_collider_compression_empty(); 4]
+            assert WorldRead.block_collider_compressions(3u64, mut out) == 1u32
+            assert out[0u64].seq == 4u64 && out[0u64].owner_slot == 2u32 && out[0u64].volume_id == 7u32
+            assert out[0u64].depth == 0.25f32
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_COLLIDER_COMPRESSIONS)
+            assert decode_block_collider_compressions_req(mock_last_req(s).view_of()) == .Some((3u64, 4u32))
+            assert WorldRead.block_collider_compressions(3u64, mut out[0u64..0u64]) == 0u32
+        }
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
+            let out: [BlockColliderCompression; 4] = [block_collider_compression_empty(); 4]
+            assert WorldRead.block_collider_compressions(0u64, mut out) == 0u32
         }
     }
 }

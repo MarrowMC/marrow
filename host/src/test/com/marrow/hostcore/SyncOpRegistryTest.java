@@ -476,6 +476,7 @@ public final class SyncOpRegistryTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_KNOWN_MOVEMENT), "player_known_movement routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_TRACKS_CHUNK), "player_tracks_chunk routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_RAYCAST_BLOCK_COLLIDERS), "raycast_block_colliders routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS), "block_collider_compressions routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_COMMAND_ARG_ENTITIES), "command_arg_entities routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE),
             "map_create_image routed to serverPolicy");
@@ -744,6 +745,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_PLAYER_KNOWN_MOVEMENT"), "player_known_movement must be read-only");
         check(readOnlyOps.contains("SYNC_OP_PLAYER_TRACKS_CHUNK"), "player_tracks_chunk must be read-only");
         check(readOnlyOps.contains("SYNC_OP_RAYCAST_BLOCK_COLLIDERS"), "raycast_block_colliders must be read-only");
+        check(readOnlyOps.contains("SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS"), "block_collider_compressions must be read-only");
         check(readOnlyOps.contains("SYNC_OP_COMMAND_ARG_ENTITIES"), "command_arg_entities must be read-only");
         check(mutatingOps.contains("SYNC_OP_MAP_CREATE_IMAGE"), "map_create_image must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_MAP_OFF_MAP_MARKER"), "set_map_off_map_marker must be mutating");

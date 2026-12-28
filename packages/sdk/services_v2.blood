@@ -5548,6 +5548,18 @@ pub shareable service WorldRead {
     /// Returns `.None` (no quarantine) on miss, dimension mismatch, non-finite inputs, zero `dir`,
     /// out-of-range `max_dist`, unknown `flags`, or denied/unbound `.WorldRead`.
     fn raycast_block_colliders(dim: i32, origin: Vec3d, dir: Vec3d, max_dist: f64, flags: u32) -> Option<BlockColliderHit>
+    /// Server-only, read-only: copies up to `min(out.len(), BLOCK_COLLIDER_COMPRESSION_MAX_BATCH)`
+    /// (`64`) unresolved entity-compression events with `seq > after_seq` (in ascending `seq`
+    /// order) from the bounded server ring (`BLOCK_COLLIDER_COMPRESSION_RING_CAP = 256`, capped at
+    /// `BLOCK_COLLIDER_COMPRESSION_MAX_PER_TICK = 128` per tick) and returns the count written.
+    /// Only recorded for server-side volumes posed with `COLLIDER_POSE_REPORT_COMPRESSION` when
+    /// carry/push-out displacement is blocked by terrain or another collider and the entity still
+    /// penetrates the volume by more than `1e-4` blocks; suppressed on teleport, intangible poses,
+    /// unobstructed motion, and resolved overlaps. Does not apply automatic crush damage; mods
+    /// decide whether to stop, reverse, or apply an effect. Returns `0` on client hooks and
+    /// `remote_session` (`SVC_ERR_DENIED` on the raw vtable) or when `.WorldRead` is denied.
+    /// In `SimHost`, seed events via `sim_push_block_collider_compression`.
+    fn block_collider_compressions(after_seq: u64, mut out: [BlockColliderCompression]) -> u32
     /// Common, read-only: sweeps `player_id`'s current pose-aware collision box by `delta` without
     /// moving the player, mutating any state or ability, stepping up, or loading chunks. Uses
     /// vanilla `Entity.collideBoundingBox` axis order (`Y`, then `Z`/`X` when `|dx| < |dz|`, else
@@ -9831,7 +9843,7 @@ pub shareable service WorldWrite {
     /// material step sound from distance walked relative to the volume (silent during passive carry).
     /// Known limits: projectiles pass through unless `COLLIDER_POSE_HIT_PROJECTILES` is set on the
     /// server pose, terrain-only raycasts (`WorldRead.raycast_shapes`) pass through (use
-    /// `WorldRead.raycast_block_colliders` for posed volumes), squeezing deals no crush damage,
+    /// `WorldRead.raycast_block_colliders` for posed volumes), squeezing deals no automatic crush damage (set `COLLIDER_POSE_REPORT_COMPRESSION` on the server pose and poll `WorldRead.block_collider_compressions`),
     /// and multi-player
     /// network testing is not yet
     /// done. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
@@ -10772,7 +10784,7 @@ pub shareable service InputWrite {
     /// material step sound from distance walked relative to the volume (silent during passive carry).
     /// Known limits: projectiles pass through unless `COLLIDER_POSE_HIT_PROJECTILES` is set on the
     /// server pose, terrain-only raycasts (`WorldRead.raycast_shapes`) pass through (use
-    /// `WorldRead.raycast_block_colliders` for posed volumes), squeezing deals no crush damage,
+    /// `WorldRead.raycast_block_colliders` for posed volumes), squeezing deals no automatic crush damage (set `COLLIDER_POSE_REPORT_COMPRESSION` on the server pose and poll `WorldRead.block_collider_compressions`),
     /// and multi-player
     /// network testing is not yet
     /// done. Denied on `.Server` hooks, dedicated servers, and remote server-pushed mods. Client-only.

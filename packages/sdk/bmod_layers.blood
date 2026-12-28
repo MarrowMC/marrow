@@ -9941,6 +9941,16 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n != WEATHER_TIMERS_RESP_BYTES { return .None }
         decode_weather_timers_resp(resp)
     }
+    fn block_collider_compressions(after_seq: u64, mut out: [BlockColliderCompression]) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || out.is_empty() { return 0u32 }
+        let want: u64 = if out.len() > BLOCK_COLLIDER_COMPRESSION_MAX_BATCH { BLOCK_COLLIDER_COMPRESSION_MAX_BATCH } else { out.len() }
+        let req: [u8; 16] = [0u8; 16]
+        if !encode_block_collider_compressions_req(mut req, after_seq, want.to_u32()) { return 0u32 }
+        let resp: [u8; 3076] = [0u8; 3076]
+        let rcap: u64 = 4u64 + want * BLOCK_COLLIDER_COMPRESSION_BYTES
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_COLLIDER_COMPRESSIONS, req, mut resp[0u64..rcap]) else { return 0u32 }
+        decode_block_collider_compressions_resp(resp[0u64..n], mut out)
+    }
     fn raycast_block_colliders(dim: i32, origin: Vec3d, dir: Vec3d, max_dist: f64, flags: u32) -> Option<BlockColliderHit> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || !block_collider_ray_args_valid(origin, dir, max_dist, flags) {
             return .None

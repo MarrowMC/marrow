@@ -37,6 +37,7 @@ public final class Mc264BlockSceneTest {
             testBlockColliderRaycast();
             testBlockColliderFootsteps2198();
             testBlockColliderProjectiles2196();
+            testBlockColliderCompressions2199();
         } finally {
             Mc264BlockScene.reset();
         }
@@ -1630,6 +1631,145 @@ public final class Mc264BlockSceneTest {
             check(!Mc264BlockCollider.hasServerProjectileVolumes(), "i2196: fast-path off after free");
         } finally {
             Mc264BlockCollider.resetServer();
+        }
+    }
+
+    private static void testBlockColliderCompressions2199() {
+        Mc264BlockCollider.resetServer();
+        Mc264ClientBlockCollider.reset();
+        try {
+            check(ServerPolicyCodec.COLLIDER_POSE_REPORT_COMPRESSION == (1 << 8), "i2199: flag bit 8");
+            check(ServerPolicyCodec.isValidColliderPoseFlags(ServerPolicyCodec.COLLIDER_POSE_REPORT_COMPRESSION, 0L),
+                "i2199: flag accepted on server pose");
+            check((ClientVfxCodec.SCENE_POSE_COLLIDE_FLAGS_MASK & ServerPolicyCodec.COLLIDER_POSE_REPORT_COMPRESSION) == 0,
+                "i2199: flag not in client SCENE_POSE_COLLIDE_FLAGS_MASK");
+
+            // Host-sync handler validation.
+            byte[] in = new byte[16];
+            byte[] out = new byte[4 + 64 * ServerPolicyCodec.BLOCK_COLLIDER_COMPRESSION_BYTES];
+            check(Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS, in, 15, out, out.length)
+                == HostCallCodec.HC_ERR_BAD_ARG, "i2199: short req rejected");
+            check(Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS, in, 16, out, 3)
+                == HostCallCodec.HC_ERR_TOO_SMALL, "i2199: tiny out rejected");
+            HostCallCodec.putLe32(in, 12, 1);
+            check(Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS, in, 16, out, out.length)
+                == HostCallCodec.HC_ERR_BAD_ARG, "i2199: nonzero pad rejected");
+            HostCallCodec.putLe32(in, 12, 0);
+            check(Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS, in, 16, out, out.length) == 4
+                && HostCallCodec.getLe32(out, 0) == 0, "i2199: null adapter returns empty 4B");
+
+            // 3x1x3 floor (slot 2, id 7) and fixed 3x1x3 ceiling (slot 1, id 10) at y = 82.
+            Mc264BlockCollider.ShapeResolver full = sid -> sid == 0
+                ? Mc264BlockCollider.EMPTY_BOXES
+                : Mc264BlockCollider.FULL_BLOCK_BOXES;
+            int[][] cells = new int[9][];
+            int ci = 0;
+            for (int x = -1; x <= 1; x++) {
+                for (int z = -1; z <= 1; z++) {
+                    cells[ci++] = new int[] { x, 0, z, 1 };
+                }
+            }
+            byte[] slab = encodeSceneBlocks(cells);
+            Mc264BlockCollider.ColliderWorld srv = Mc264BlockCollider.SERVER;
+            check(srv.upsertChunk(1, 10, 0, 9, 0, 9, slab, 0, full), "i2199: upsert ceiling");
+            check(srv.upsertChunk(2, 7, 0, 9, 0, 9, slab, 0, full), "i2199: upsert floor");
+            srv.applyPose(1, 10, Mc264BlockCollider.Pose.create(0, 0, 0, 82.0, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            int rep = ServerPolicyCodec.COLLIDER_POSE_REPORT_COMPRESSION;
+            srv.applyPose(2, 7, Mc264BlockCollider.Pose.create(0, rep, 0, 79.0, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+
+            // 1. Unobstructed rise (79.0 -> 79.15, entity maxY 81.8 -> 81.95 <= 82.0): no event.
+            Mc264BlockCollider.PoseTransition trFree = srv.applyPose(2, 7,
+                Mc264BlockCollider.Pose.create(0, rep, 0, 79.15, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            Mc264BlockCollider.computeCarryAndPush(srv, null, null, 99, trFree, 0.5, 80.0, 0.5, 0.2, 80.0, 0.2, 0.8, 81.8, 0.8, 0.0f);
+            check(srv.encodeCompressions(0L, 16, out) == 4 && HostCallCodec.getLe32(out, 0) == 0,
+                "i2199: unobstructed rise suppressed");
+
+            // 2. Pinned rise WITHOUT opt-in flag: no event.
+            srv.beginTick();
+            Mc264BlockCollider.PoseTransition trNoFlag = srv.applyPose(2, 7,
+                Mc264BlockCollider.Pose.create(0, 0, 0, 79.5, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            Mc264BlockCollider.computeCarryAndPush(srv, null, null, 99, trNoFlag, 0.5, 80.15, 0.5, 0.2, 80.15, 0.2, 0.8, 81.95, 0.8, 0.0f);
+            check(srv.encodeCompressions(0L, 16, out) == 4 && HostCallCodec.getLe32(out, 0) == 0,
+                "i2199: non-opted pinned rise suppressed");
+
+            // 3. Teleport and intangible poses WITH opt-in flag: suppressed.
+            srv.beginTick();
+            srv.applyPose(2, 7, Mc264BlockCollider.Pose.create(0, rep | ServerPolicyCodec.COLLIDER_POSE_TELEPORT,
+                0, 79.2, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            Mc264BlockCollider.PoseTransition trTp = srv.applyPose(2, 7,
+                Mc264BlockCollider.Pose.create(0, rep | ServerPolicyCodec.COLLIDER_POSE_TELEPORT,
+                    0, 79.5, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            Mc264BlockCollider.computeCarryAndPush(srv, null, null, 99, trTp, 0.5, 80.2, 0.5, 0.2, 80.2, 0.2, 0.8, 82.0, 0.8, 0.0f);
+            Mc264BlockCollider.PoseTransition trInt = srv.applyPose(2, 7,
+                Mc264BlockCollider.Pose.create(0, rep | ServerPolicyCodec.COLLIDER_POSE_INTANGIBLE,
+                    0, 79.6, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            Mc264BlockCollider.computeCarryAndPush(srv, null, null, 99, trInt, 0.5, 80.2, 0.5, 0.2, 80.2, 0.2, 0.8, 82.0, 0.8, 0.0f);
+            check(srv.encodeCompressions(0L, 16, out) == 4 && HostCallCodec.getLe32(out, 0) == 0,
+                "i2199: teleport & intangible suppressed");
+
+            // 4. Pinned rise WITH opt-in flag (79.2 -> 79.5, entity pinned at y=80.2..82.0 against ceiling y=82): recorded!
+            srv.beginTick();
+            srv.applyPose(2, 7, Mc264BlockCollider.Pose.create(0, rep, 0, 79.2, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            Mc264BlockCollider.PoseTransition trCrush = srv.applyPose(2, 7,
+                Mc264BlockCollider.Pose.create(0, rep, 0, 79.5, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            Mc264BlockCollider.computeCarryAndPush(srv, null, null, 99, trCrush, 0.5, 80.2, 0.5, 0.2, 80.2, 0.2, 0.8, 82.0, 0.8, 0.0f);
+            int nBytes = srv.encodeCompressions(0L, 16, out);
+            check(nBytes == 52 && HostCallCodec.getLe32(out, 0) == 1, "i2199: 1 compression recorded");
+            check(HostCallCodec.getLe64(out, 4) == 1L, "i2199: seq == 1");
+            check(HostCallCodec.getLe64(out, 12) == ((1L << 32) | 99L), "i2199: entity handle");
+            check(HostCallCodec.getLe32(out, 20) == 2 && HostCallCodec.getLe32(out, 24) == 7, "i2199: owner/volume");
+            check(HostCallCodec.getLe32(out, 28) == 0, "i2199: dim == 0");
+            float depth = Float.intBitsToFloat(HostCallCodec.getLe32(out, 32));
+            float py = Float.intBitsToFloat(HostCallCodec.getLe32(out, 40));
+            check(depth > 0.25f && depth < 0.35f && py > 0.25f, "i2199: depth/pushY ~0.3 got " + depth + "/" + py);
+            check(HostCallCodec.getLe32(out, 48) == 0, "i2199: pad == 0");
+            check(srv.encodeCompressions(1L, 16, out) == 4 && HostCallCodec.getLe32(out, 0) == 0,
+                "i2199: after_seq=1 empty");
+
+            // 5. Resolved overlap after ceiling is freed: no new event.
+            srv.beginTick();
+            check(srv.freeVolume(Mc264BlockCollider.volumeKey(1, 10)), "i2199: free ceiling");
+            Mc264BlockCollider.PoseTransition trResolved = srv.applyPose(2, 7,
+                Mc264BlockCollider.Pose.create(0, rep, 0, 79.6, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            Mc264BlockCollider.computeCarryAndPush(srv, null, null, 99, trResolved, 0.5, 80.2, 0.5, 0.2, 80.2, 0.2, 0.8, 82.0, 0.8, 0.0f);
+            check(srv.encodeCompressions(1L, 16, out) == 4 && HostCallCodec.getLe32(out, 0) == 0,
+                "i2199: resolved push-out suppressed");
+
+            // 6. Client-side world never records compressions.
+            Mc264BlockCollider.ColliderWorld cli = Mc264BlockCollider.CLIENT;
+            check(cli.upsertChunk(1, 10, 0, 9, 0, 9, slab, 0, full), "i2199: cli ceiling");
+            check(cli.upsertChunk(2, 7, 0, 9, 0, 9, slab, 0, full), "i2199: cli floor");
+            cli.applyPose(1, 10, Mc264BlockCollider.Pose.create(0, 0, 0, 82.0, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            cli.applyPose(2, 7, Mc264BlockCollider.Pose.create(0, rep, 0, 79.2, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            Mc264BlockCollider.PoseTransition trCli = cli.applyPose(2, 7,
+                Mc264BlockCollider.Pose.create(0, rep, 0, 79.5, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            Mc264BlockCollider.computeCarryAndPush(cli, null, null, 99, trCli, 0.5, 80.2, 0.5, 0.2, 80.2, 0.2, 0.8, 82.0, 0.8, 0.0f);
+            check(cli.encodeCompressions(0L, 16, out) == 4 && HostCallCodec.getLe32(out, 0) == 0,
+                "i2199: client world suppressed");
+
+            // 7. Per-tick cap (128), beginTick reset, and ring cap (256) wraparound.
+            Mc264BlockCollider.resetServer();
+            for (int i = 0; i < 200; i++) {
+                srv.recordCompression(i + 1, 1, 1, 0, 0.2f, 0.0f, 0.2f, 0.0f);
+            }
+            check(srv.encodeCompressions(127L, 64, out) == 52 && HostCallCodec.getLe64(out, 4) == 128L,
+                "i2199: per-tick cap 128");
+            srv.beginTick();
+            for (int i = 0; i < 128; i++) {
+                srv.recordCompression(i + 1, 1, 1, 0, 0.2f, 0.0f, 0.2f, 0.0f);
+            }
+            srv.beginTick();
+            for (int i = 0; i < 10; i++) {
+                srv.recordCompression(i + 1, 1, 1, 0, 0.2f, 0.0f, 0.2f, 0.0f);
+            }
+            // Total 266 recorded; ring retains 256 -> oldest is seq 11, newest is seq 266.
+            check(srv.encodeCompressions(0L, 1, out) == 52 && HostCallCodec.getLe64(out, 4) == 11L,
+                "i2199: ring wrap oldest seq 11");
+            check(srv.encodeCompressions(265L, 64, out) == 52 && HostCallCodec.getLe64(out, 4) == 266L,
+                "i2199: ring wrap newest seq 266");
+        } finally {
+            Mc264BlockCollider.resetServer();
+            Mc264ClientBlockCollider.reset();
         }
     }
 }

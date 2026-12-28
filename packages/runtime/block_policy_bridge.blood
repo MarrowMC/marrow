@@ -130,6 +130,8 @@ pub const SYNC_OP_PLAYER_KNOWN_MOVEMENT: u32 = 957u32
 pub const SYNC_OP_PLAYER_TRACKS_CHUNK: u32 = 958u32
 /// Host sync opcode: common, read-only `WorldRead.raycast_block_colliders`.
 pub const SYNC_OP_RAYCAST_BLOCK_COLLIDERS: u32 = 959u32
+/// Host sync opcode: server-only, read-only `WorldRead.block_collider_compressions`.
+pub const SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS: u32 = 960u32
 /// Host sync opcode: server-only, read-only `WorldRead.command_arg_entities`.
 pub const SYNC_OP_COMMAND_ARG_ENTITIES: u32 = 944u32
 /// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).
@@ -917,6 +919,78 @@ pub fn rtw_weather_timers(b: HostBridge, dim: i32) -> Option<marrow.WeatherTimer
 
 
 
+
+/// Runtime implementation of server-only, read-only `WorldRead.block_collider_compressions`.
+@budget(max_heap_allocs: 0)
+pub fn rtw_block_collider_compressions(
+    b: HostBridge,
+    after_seq: u64,
+    mut out: [marrow.BlockColliderCompression],
+) -> u32 needs { sys.SysC } {
+    if b.mod_cfg.remote_session || out.is_empty() { return 0u32 }
+    let want: u64 = if out.len() > marrow.BLOCK_COLLIDER_COMPRESSION_MAX_BATCH {
+        marrow.BLOCK_COLLIDER_COMPRESSION_MAX_BATCH
+    } else {
+        out.len()
+    }
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if !b.is_server_hook || b.host_sync_call_fn == 0u64 { return 0u32 }
+        let req: [u8; 16] = [0u8; 16]
+        if !marrow.encode_block_collider_compressions_req(mut req, after_seq, want.to_u32()) { return 0u32 }
+        let resp: [u8; 3076] = [0u8; 3076]
+        let rcap: u64 = 4u64 + want * marrow.BLOCK_COLLIDER_COMPRESSION_BYTES
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS, req, mut resp[0u64..rcap])
+        if rc < 4i32 { return 0u32 }
+        return marrow.decode_block_collider_compressions_resp(resp[0u64..rc.to_u64()], mut out)
+    }
+    marrow.sim_block_collider_compressions_locked(b.sim.block_collider, after_seq, mut out)
+}
+
+/// Raw-pointer dispatcher for `OP_WR_BLOCK_COLLIDER_COMPRESSIONS` (server-only, read-only `WorldRead`).
+pub fn rt_dispatch_wr_block_collider_compressions_raw(
+    bh: u64,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    if in_len != 16u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap < 4u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let req: [u8; 16] = [0u8; 16]
+    sys.SysC.msys_mem_copy(in_ptr, mut req)
+    let .Some((after_seq, max_count)) = marrow.decode_block_collider_compressions_req(req) else {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let fit: u64 = (out_cap.to_u64() - 4u64) / marrow.BLOCK_COLLIDER_COMPRESSION_BYTES
+    let want: u64 = if max_count.to_u64() < fit { max_count.to_u64() } else { fit }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].mod_cfg.remote_session
+        || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+    {
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let tmp: [marrow.BlockColliderCompression; 64] = [marrow.block_collider_compression_empty(); 64]
+    let n: u32 = if want == 0u64 {
+        0u32
+    } else {
+        rtw_block_collider_compressions(b_sl[0u64], after_seq, mut tmp[0u64..want])
+    }
+    rt_box_put<HostBridge>(bh, move b_bx)
+    let buf: [u8; 3076] = [0u8; 3076]
+    wire.put_u32_le(mut buf, 0u64, n)
+    let i: u64 = 0u64
+    while i < n.to_u64() {
+        let off: u64 = 4u64 + i * marrow.BLOCK_COLLIDER_COMPRESSION_BYTES
+        let _ = marrow.encode_block_collider_compression(mut buf[off..(off + marrow.BLOCK_COLLIDER_COMPRESSION_BYTES)], tmp[i])
+        i += 1u64
+    }
+    let total: u64 = 4u64 + n.to_u64() * marrow.BLOCK_COLLIDER_COMPRESSION_BYTES
+    svc_reply_bytes(out_ptr, out_cap, buf[0u64..total])
+}
 /// Runtime implementation of common, read-only `WorldRead.raycast_block_colliders`.
 @budget(max_heap_allocs: 0)
 pub fn rtw_raycast_block_colliders(

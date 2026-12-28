@@ -198,12 +198,13 @@ pub const COLLIDER_POSE_INTANGIBLE: u32 = SCENE_POSE_INTANGIBLE
 /// `BlockColliderPose.flags`: opt into server-side swept projectile collision against this volume
 /// (ignored while `COLLIDER_POSE_INTANGIBLE` is set; server-only, rejected by `InputWrite.block_scene_collide`).
 pub const COLLIDER_POSE_HIT_PROJECTILES: u32 = 1u32 << 7u32
-/// Bitmask of all valid `COLLIDER_POSE_*` flags (bits `1`, `2`, `5`, `6`, `7`; bit `4` is reserved).
+/// Bitmask of all valid `COLLIDER_POSE_*` flags (bits `1`, `2`, `5`, `6`, `7`, `8`; bit `4` is reserved).
 pub const COLLIDER_POSE_FLAGS_MASK: u32 = COLLIDER_POSE_ANCHORED
     | COLLIDER_POSE_ANCHOR_TURN
     | COLLIDER_POSE_TELEPORT
     | COLLIDER_POSE_INTANGIBLE
     | COLLIDER_POSE_HIT_PROJECTILES
+    | COLLIDER_POSE_REPORT_COMPRESSION
 
 /// Where one server-side solid block volume is (`76` bytes on the wire).
 ///
@@ -1348,6 +1349,10 @@ pub struct SimBlockColliderState {
     pub store: SimBlockSceneState
     /// Latest accepted `BlockColliderPose` per `(mod_slot, id)`.
     pub poses: Vec<SimBlockColliderPoseEntry>
+    /// Bounded ring of simulated unresolved compression events (`<= BLOCK_COLLIDER_COMPRESSION_RING_CAP`).
+    pub compressions: Vec<BlockColliderCompression>
+    /// Monotonic sequence counter for `compressions`.
+    pub compression_seq: u64
 }
 
 /// Returns an empty `SimBlockColliderState`.
@@ -1355,6 +1360,8 @@ pub fn sim_block_collider_state_new() -> SimBlockColliderState {
     SimBlockColliderState {
         store: sim_block_scene_state_new(),
         poses: Vec.new<SimBlockColliderPoseEntry>(),
+        compressions: Vec.new<BlockColliderCompression>(),
+        compression_seq: 0u64,
     }
 }
 
@@ -1437,6 +1444,8 @@ pub fn sim_block_collider_clear_slot_locked(mut st: SimBlockColliderState, slot:
 /// Clears all server-side moving block collider volumes and poses across every mod slot.
 @budget(max_heap_allocs: 0)
 pub fn sim_block_collider_clear_all_locked(mut st: SimBlockColliderState) {
+    st.compressions.clear()
+    st.compression_seq = 0u64
     st.store.scenes.clear()
     st.store.scene_blocks.clear()
     st.store.total_blocks = 0u64
@@ -2055,4 +2064,230 @@ pub fn sim_raycast_block_colliders_locked(
         }
     }
     best
+}
+
+/// `BlockColliderPose.flags`: opt into recording unresolved server-side entity compression events
+/// for this volume in the bounded `WorldRead.block_collider_compressions` ring (ignored on
+/// `COLLIDER_POSE_TELEPORT` and `COLLIDER_POSE_INTANGIBLE`; server-only, rejected by
+/// `InputWrite.block_scene_collide`). Does not apply automatic crush damage.
+pub const COLLIDER_POSE_REPORT_COMPRESSION: u32 = 1u32 << 8u32
+/// Fixed little-endian byte size of one `BlockColliderCompression` wire record (`48` bytes).
+pub const BLOCK_COLLIDER_COMPRESSION_BYTES: u64 = 48u64
+/// Fixed little-endian request size for `WorldRead.block_collider_compressions` (`16` bytes: `after_seq:u64@0, max_count:u32@8, pad:u32=0@12`).
+pub const BLOCK_COLLIDER_COMPRESSIONS_REQ_BYTES: u64 = 16u64
+/// Maximum `BlockColliderCompression` entries returned in a single `WorldRead.block_collider_compressions` call (`64`).
+pub const BLOCK_COLLIDER_COMPRESSION_MAX_BATCH: u64 = 64u64
+/// Bounded ring capacity of retained server-side `BlockColliderCompression` events (`256`).
+pub const BLOCK_COLLIDER_COMPRESSION_RING_CAP: u64 = 256u64
+/// Maximum `BlockColliderCompression` events recorded in a single server tick (`128`).
+pub const BLOCK_COLLIDER_COMPRESSION_MAX_PER_TICK: u32 = 128u32
+
+/// One unresolved server-side compression contact between a moving block volume and an entity,
+/// returned by `WorldRead.block_collider_compressions`.
+@derive(Copy, Eq)
+pub struct BlockColliderCompression {
+    /// Monotonic 1-based sequence number; pass the last returned `seq` as the next `after_seq`.
+    pub seq: u64
+    /// Compressed entity handle.
+    pub entity: ai.EntityId
+    /// Mod slot owning the moving block volume.
+    pub owner_slot: u32
+    /// Mod-chosen volume ID.
+    pub volume_id: u32
+    /// Dimension ID where the compression occurred.
+    pub dim: i32
+    /// Remaining unresolved penetration depth in blocks (`> 0.0`).
+    pub depth: f32
+    /// Remaining unresolved world-space push-out vector X component in blocks.
+    pub push_x: f32
+    /// Remaining unresolved world-space push-out vector Y component in blocks.
+    pub push_y: f32
+    /// Remaining unresolved world-space push-out vector Z component in blocks.
+    pub push_z: f32
+}
+
+/// Returns a zeroed `BlockColliderCompression` (for initializing output buffers).
+@budget(max_heap_allocs: 0)
+pub fn block_collider_compression_empty() -> BlockColliderCompression {
+    BlockColliderCompression {
+        seq: 0u64
+        entity: ai.ENTITY_NULL
+        owner_slot: 0u32
+        volume_id: 0u32
+        dim: 0i32
+        depth: 0.0f32
+        push_x: 0.0f32, push_y: 0.0f32, push_z: 0.0f32
+    }
+}
+
+/// Encodes a 16-byte little-endian `WorldRead.block_collider_compressions` request.
+@budget(max_heap_allocs: 0)
+pub fn encode_block_collider_compressions_req(mut out: [u8], after_seq: u64, max_count: u32) -> bool {
+    if out.len() < BLOCK_COLLIDER_COMPRESSIONS_REQ_BYTES { return false }
+    let capped: u32 = if max_count.to_u64() > BLOCK_COLLIDER_COMPRESSION_MAX_BATCH {
+        BLOCK_COLLIDER_COMPRESSION_MAX_BATCH.to_u32()
+    } else {
+        max_count
+    }
+    wire.put_u64_le(mut out, 0u64, after_seq)
+    wire.put_u32_le(mut out, 8u64, capped)
+    wire.put_u32_le(mut out, 12u64, 0u32)
+    true
+}
+
+/// Decodes a 16-byte little-endian `WorldRead.block_collider_compressions` request, rejecting non-zero padding.
+@budget(max_heap_allocs: 0)
+pub fn decode_block_collider_compressions_req(raw: [u8]) -> Option<(u64, u32)> {
+    if raw.len() != BLOCK_COLLIDER_COMPRESSIONS_REQ_BYTES || wire.get_u32_le(raw, 12u64) != 0u32 {
+        return .None
+    }
+    let after_seq: u64 = wire.get_u64_le(raw, 0u64)
+    let max_count: u32 = wire.get_u32_le(raw, 8u64)
+    let capped: u32 = if max_count.to_u64() > BLOCK_COLLIDER_COMPRESSION_MAX_BATCH {
+        BLOCK_COLLIDER_COMPRESSION_MAX_BATCH.to_u32()
+    } else {
+        max_count
+    }
+    .Some((after_seq, capped))
+}
+
+/// Encodes one 48-byte little-endian `BlockColliderCompression` record into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_block_collider_compression(mut out: [u8], c: BlockColliderCompression) -> bool {
+    if out.len() < BLOCK_COLLIDER_COMPRESSION_BYTES
+        || !std.f32.is_finite(c.depth) || c.depth <= 0.0f32
+        || !std.f32.is_finite(c.push_x) || !std.f32.is_finite(c.push_y) || !std.f32.is_finite(c.push_z)
+    {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, c.seq)
+    wire.put_u64_le(mut out, 8u64, c.entity.bits)
+    wire.put_u32_le(mut out, 16u64, c.owner_slot)
+    wire.put_u32_le(mut out, 20u64, c.volume_id)
+    wire.put_i32_le(mut out, 24u64, c.dim)
+    wire.put_f32_le(mut out, 28u64, c.depth)
+    wire.put_f32_le(mut out, 32u64, c.push_x)
+    wire.put_f32_le(mut out, 36u64, c.push_y)
+    wire.put_f32_le(mut out, 40u64, c.push_z)
+    wire.put_u32_le(mut out, 44u64, 0u32)
+    true
+}
+
+/// Decodes a `WorldRead.block_collider_compressions` response (`copied:u32@0, records[copied * 48]@4`) into `out`.
+@budget(max_heap_allocs: 0)
+pub fn decode_block_collider_compressions_resp(raw: [u8], mut out: [BlockColliderCompression]) -> u32 {
+    if raw.len() < 4u64 || out.is_empty() { return 0u32 }
+    let cnt: u64 = wire.get_u32_le(raw, 0u64).to_u64()
+    if cnt == 0u64 || cnt > BLOCK_COLLIDER_COMPRESSION_MAX_BATCH
+        || raw.len() < 4u64 + cnt * BLOCK_COLLIDER_COMPRESSION_BYTES
+    {
+        return 0u32
+    }
+    let lim: u64 = if cnt < out.len() { cnt } else { out.len() }
+    let written: u64 = 0u64
+    let i: u64 = 0u64
+    while i < lim {
+        let off: u64 = 4u64 + i * BLOCK_COLLIDER_COMPRESSION_BYTES
+        if wire.get_u32_le(raw, off + 44u64) != 0u32 { return 0u32 }
+        let depth: f32 = wire.get_f32_le(raw, off + 28u64)
+        let px: f32 = wire.get_f32_le(raw, off + 32u64)
+        let py: f32 = wire.get_f32_le(raw, off + 36u64)
+        let pz: f32 = wire.get_f32_le(raw, off + 40u64)
+        if !std.f32.is_finite(depth) || depth <= 0.0f32
+            || !std.f32.is_finite(px) || !std.f32.is_finite(py) || !std.f32.is_finite(pz)
+        {
+            return 0u32
+        }
+        out[written] = BlockColliderCompression {
+            seq: wire.get_u64_le(raw, off)
+            entity: ai.EntityId { bits: wire.get_u64_le(raw, off + 8u64) }
+            owner_slot: wire.get_u32_le(raw, off + 16u64)
+            volume_id: wire.get_u32_le(raw, off + 20u64)
+            dim: wire.get_i32_le(raw, off + 24u64)
+            depth
+            push_x: px, push_y: py, push_z: pz
+        }
+        written += 1u64
+        i += 1u64
+    }
+    written.to_u32()
+}
+
+/// Appends a simulated unresolved compression event into a locked `SimBlockColliderState` (bounded at `BLOCK_COLLIDER_COMPRESSION_RING_CAP`).
+/// Returns the assigned monotonic `seq` (`0` when `entity` is null, `volume_id == 0`, or push vector is non-finite/zero).
+pub fn sim_push_block_collider_compression_locked(
+    mut st: SimBlockColliderState,
+    owner_slot: u32,
+    volume_id: u32,
+    dim: i32,
+    entity: ai.EntityId,
+    push_x: f32,
+    push_y: f32,
+    push_z: f32,
+) -> u64 {
+    if volume_id == 0u32 || ai.EntityId.is_null(entity)
+        || !std.f32.is_finite(push_x) || !std.f32.is_finite(push_y) || !std.f32.is_finite(push_z)
+    {
+        return 0u64
+    }
+    let d: f64 = std.f64.sqrt(
+        push_x.to_f64() * push_x.to_f64()
+        + push_y.to_f64() * push_y.to_f64()
+        + push_z.to_f64() * push_z.to_f64()
+    )
+    if !std.f64.is_finite(d) || d <= 0.0001f64 { return 0u64 }
+    st.compression_seq += 1u64
+    let seq: u64 = st.compression_seq
+    let ev: BlockColliderCompression = BlockColliderCompression {
+        seq, entity, owner_slot, volume_id, dim,
+        depth: d.to_f32(), push_x, push_y, push_z,
+    }
+    if st.compressions.len() >= BLOCK_COLLIDER_COMPRESSION_RING_CAP {
+        let j: u64 = 1u64
+        while j < st.compressions.len() {
+            st.compressions[j - 1u64] = st.compressions[j]
+            j += 1u64
+        }
+        st.compressions[BLOCK_COLLIDER_COMPRESSION_RING_CAP - 1u64] = ev
+    } else {
+        st.compressions.push(ev)
+    }
+    seq
+}
+
+/// Appends a simulated unresolved compression event on `SimHost` and returns its `seq` (`0` if rejected).
+pub fn sim_push_block_collider_compression(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    owner_slot: u32,
+    volume_id: u32,
+    dim: i32,
+    entity: ai.EntityId,
+    push_x: f32,
+    push_y: f32,
+    push_z: f32,
+) -> u64 {
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        sim_push_block_collider_compression_locked(mut st.block_collider, owner_slot, volume_id, dim, entity, push_x, push_y, push_z)
+    })
+}
+
+/// Copies up to `min(out.len(), BLOCK_COLLIDER_COMPRESSION_MAX_BATCH)` simulated compression events with `seq > after_seq`.
+@budget(max_heap_allocs: 0)
+pub fn sim_block_collider_compressions_locked(
+    st: SimBlockColliderState,
+    after_seq: u64,
+    mut out: [BlockColliderCompression],
+) -> u32 {
+    if out.is_empty() || st.compressions.is_empty() { return 0u32 }
+    let cap: u64 = if out.len() > BLOCK_COLLIDER_COMPRESSION_MAX_BATCH { BLOCK_COLLIDER_COMPRESSION_MAX_BATCH } else { out.len() }
+    let w: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.compressions.len() && w < cap {
+        if st.compressions[i].seq > after_seq {
+            out[w] = st.compressions[i]
+            w += 1u64
+        }
+        i += 1u64
+    }
+    w.to_u32()
 }

@@ -824,9 +824,32 @@ public final class Mc264BlockCollider {
                 ex += applied[0];
                 ey += applied[1];
                 ez += applied[2];
+                minX += applied[0];
+                minY += applied[1];
+                minZ += applied[2];
+                maxX += applied[0];
+                maxY += applied[1];
+                maxZ += applied[2];
                 moved = true;
                 if (pushWorld[3] > 0.0 && applied[1] >= 0.0) {
                     ground = true;
+                }
+            }
+            if (newPose.reportCompression && world != null && !world.clientSide && entityId != 0) {
+                double rx = pushWorld[0] - applied[0];
+                double ry = pushWorld[1] - applied[1];
+                double rz = pushWorld[2] - applied[2];
+                if (rx * rx + ry * ry + rz * rz > COMPRESSION_EPS * COMPRESSION_EPS) {
+                    double[] rem = computePushOutWorld(geom, null, newPose, minX, minY, minZ, maxX, maxY, maxZ);
+                    if (rem != null) {
+                        double depth = Math.sqrt(rem[0] * rem[0] + rem[1] * rem[1] + rem[2] * rem[2]);
+                        if (Double.isFinite(depth) && depth > COMPRESSION_EPS) {
+                            int ownerSlot = (int) (tr.volumeKey >>> 32);
+                            int volumeId = (int) tr.volumeKey;
+                            world.recordCompression(entityId, ownerSlot, volumeId, newPose.dim,
+                                (float) depth, (float) rem[0], (float) rem[1], (float) rem[2]);
+                        }
+                    }
                 }
             }
         }
@@ -1215,6 +1238,7 @@ public final class Mc264BlockCollider {
         final boolean teleport;
         final boolean intangible;
         final boolean hitProjectiles;
+        final boolean reportCompression;
         final double posX, posY, posZ;
         final double pivX, pivY, pivZ;
         final double qx, qy, qz, qw;
@@ -1245,6 +1269,7 @@ public final class Mc264BlockCollider {
             this.teleport = (flags & ServerPolicyCodec.COLLIDER_POSE_TELEPORT) != 0;
             this.intangible = (flags & ServerPolicyCodec.COLLIDER_POSE_INTANGIBLE) != 0;
             this.hitProjectiles = !this.intangible && (flags & ServerPolicyCodec.COLLIDER_POSE_HIT_PROJECTILES) != 0;
+            this.reportCompression = !this.intangible && !this.teleport && (flags & ServerPolicyCodec.COLLIDER_POSE_REPORT_COMPRESSION) != 0;
             this.posX = posX;
             this.posY = posY;
             this.posZ = posZ;
@@ -2232,6 +2257,11 @@ public final class Mc264BlockCollider {
         private int totalBlocks;
         private int indexedCount;
         private int projectileVolumeCount;
+        private CompressionEvent[] compRing;
+        private int compHead;
+        private int compCount;
+        private long compSeq;
+        private volatile int compThisTick;
         private int queryStamp;
         private final Int2LongOpenHashMap carriedByVolumeThisTick = new Int2LongOpenHashMap();
         private volatile boolean hasCarriedThisTick;
@@ -2245,10 +2275,54 @@ public final class Mc264BlockCollider {
 
         /** Clears per-tick carry claims (single volatile read when idle). */
         void beginTick() {
-            if (!hasCarriedThisTick) return;
+            if (!hasCarriedThisTick && compThisTick == 0) return;
             synchronized (lock) {
                 carriedByVolumeThisTick.clear();
                 hasCarriedThisTick = false;
+                compThisTick = 0;
+            }
+        }
+
+        void recordCompression(int entityId, int ownerSlot, int volumeId, int dim, float depth, float px, float py, float pz) {
+            synchronized (lock) {
+                if (compThisTick >= ServerPolicyCodec.BLOCK_COLLIDER_COMPRESSION_MAX_PER_TICK) return;
+                int cap = ServerPolicyCodec.BLOCK_COLLIDER_COMPRESSION_RING_CAP;
+                if (compRing == null) compRing = new CompressionEvent[cap];
+                long seq = ++compSeq;
+                compRing[compHead] = new CompressionEvent(seq, entityId, ownerSlot, volumeId, dim, depth, px, py, pz);
+                compHead = (compHead + 1) % cap;
+                if (compCount < cap) compCount++;
+                compThisTick++;
+            }
+        }
+
+        int encodeCompressions(long afterSeq, int maxCount, byte[] out) {
+            synchronized (lock) {
+                if (compCount == 0 || compRing == null || maxCount <= 0) {
+                    HostCallCodec.putLe32(out, 0, 0);
+                    return 4;
+                }
+                int cap = ServerPolicyCodec.BLOCK_COLLIDER_COMPRESSION_RING_CAP;
+                int start = (compHead - compCount + cap) % cap;
+                int written = 0;
+                for (int i = 0; i < compCount && written < maxCount; i++) {
+                    CompressionEvent ev = compRing[(start + i) % cap];
+                    if (ev == null || Long.compareUnsigned(ev.seq, afterSeq) <= 0) continue;
+                    int off = 4 + written * ServerPolicyCodec.BLOCK_COLLIDER_COMPRESSION_BYTES;
+                    HostCallCodec.putLe64(out, off, ev.seq);
+                    HostCallCodec.putLe64(out, off + 8, (1L << 32) | (ev.entityId & 0xFFFF_FFFFL));
+                    HostCallCodec.putLe32(out, off + 16, ev.ownerSlot);
+                    HostCallCodec.putLe32(out, off + 20, ev.volumeId);
+                    HostCallCodec.putLe32(out, off + 24, ev.dim);
+                    HostCallCodec.putLe32(out, off + 28, Float.floatToRawIntBits(ev.depth));
+                    HostCallCodec.putLe32(out, off + 32, Float.floatToRawIntBits(ev.pushX));
+                    HostCallCodec.putLe32(out, off + 36, Float.floatToRawIntBits(ev.pushY));
+                    HostCallCodec.putLe32(out, off + 40, Float.floatToRawIntBits(ev.pushZ));
+                    HostCallCodec.putLe32(out, off + 44, 0);
+                    written++;
+                }
+                HostCallCodec.putLe32(out, 0, written);
+                return 4 + written * ServerPolicyCodec.BLOCK_COLLIDER_COMPRESSION_BYTES;
             }
         }
 
@@ -2560,6 +2634,11 @@ public final class Mc264BlockCollider {
                 Arrays.fill(slotCounts, 0);
                 totalBlocks = 0;
                 projectileVolumeCount = 0;
+                if (compRing != null) Arrays.fill(compRing, null);
+                compHead = 0;
+                compCount = 0;
+                compSeq = 0L;
+                compThisTick = 0;
                 if (!clientSide) {
                     hasServerProjectileVolumes = false;
                 }
@@ -3781,5 +3860,46 @@ public final class Mc264BlockCollider {
             return false;
         }
         return true;
+    }
+
+    /** Minimum unresolved penetration depth (blocks) required to record a compression event (#2199). */
+    static final double COMPRESSION_EPS = 1.0e-4;
+
+    /** Immutable unresolved-compression record stored in {@link ColliderWorld}'s bounded ring (#2199). */
+    record CompressionEvent(
+        long seq, int entityId, int ownerSlot, int volumeId, int dim,
+        float depth, float pushX, float pushY, float pushZ
+    ) {}
+
+    /**
+     * Server-only, read-only handler for {@link ServerPolicyCodec#SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS}
+     * ({@code 16 B -> 4 + copied * 48 B}).
+     */
+    static int hcCompressions(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.BLOCK_COLLIDER_COMPRESSIONS_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 4 || out.length < 4) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (HostCallCodec.getLe32(in, 12) != 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        HostCallCodec.putLe32(out, 0, 0);
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return 4;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return 4;
+        }
+        long afterSeq = HostCallCodec.getLe64(in, 0);
+        int reqMax = HostCallCodec.getLe32(in, 8);
+        if (reqMax <= 0) return 4;
+        int effCap = Math.min(outCap, out.length);
+        int fit = (effCap - 4) / ServerPolicyCodec.BLOCK_COLLIDER_COMPRESSION_BYTES;
+        int maxCount = Math.min(Math.min(reqMax, ServerPolicyCodec.BLOCK_COLLIDER_COMPRESSION_MAX_BATCH), fit);
+        if (maxCount <= 0) return 4;
+        return SERVER.encodeCompressions(afterSeq, maxCount, out);
     }
 }

@@ -7630,6 +7630,13 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_weather_timers(b_sl[0u64], dim)
     }
+    fn block_collider_compressions(after_seq: u64, mut out: [marrow.BlockColliderCompression]) -> u32 {
+        if h == 0u64 { return 0u32 }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_block_collider_compressions(b_sl[0u64], after_seq, mut out)
+    }
     fn raycast_block_colliders(dim: i32, origin: marrow.Vec3d, dir: marrow.Vec3d, max_dist: f64, flags: u32) -> Option<marrow.BlockColliderHit> {
         if h == 0u64 { return .None }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

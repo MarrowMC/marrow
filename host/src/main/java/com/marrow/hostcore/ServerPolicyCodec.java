@@ -293,10 +293,12 @@ public final class ServerPolicyCodec {
     public static final int COLLIDER_POSE_INTANGIBLE = ClientVfxCodec.SCENE_POSE_INTANGIBLE;
     /** {@code BlockColliderPose.flags}: opt into server-side swept projectile collision against this volume (#2196). */
     public static final int COLLIDER_POSE_HIT_PROJECTILES = 1 << 7;
-    /** Bitmask of all valid {@code COLLIDER_POSE_*} flags (bits 1, 2, 5, 6, 7; bit 4 stays reserved). */
+    /** {@code BlockColliderPose.flags}: opt into recording unresolved server-side compression events (#2199). */
+    public static final int COLLIDER_POSE_REPORT_COMPRESSION = 1 << 8;
+    /** Bitmask of all valid {@code COLLIDER_POSE_*} flags (bits 1, 2, 5, 6, 7, 8; bit 4 stays reserved). */
     public static final int COLLIDER_POSE_FLAGS_MASK =
         COLLIDER_POSE_ANCHORED | COLLIDER_POSE_ANCHOR_TURN | COLLIDER_POSE_TELEPORT | COLLIDER_POSE_INTANGIBLE
-            | COLLIDER_POSE_HIT_PROJECTILES;
+            | COLLIDER_POSE_HIT_PROJECTILES | COLLIDER_POSE_REPORT_COMPRESSION;
 
     /** Returns {@code true} when {@code flags} is a valid {@code block_collider_upsert} flag combination. */
     public static boolean isValidColliderUpsertFlags(int flags) {
@@ -879,6 +881,18 @@ public final class ServerPolicyCodec {
     public static final int BLOCK_COLLIDER_HIT_INSIDE = 1 << 0;
     /** Mask of all valid {@code BlockColliderHit.flags} bits. */
     public static final int BLOCK_COLLIDER_HIT_FLAGS_MASK = BLOCK_COLLIDER_HIT_INSIDE;
+    /** Server-only, read-only {@code WorldRead.block_collider_compressions}: {@code after_seq:u64@0, max_count:u32@8, pad:u32=0@12 -> copied:u32@0, records[copied*48]@4}. */
+    public static final int SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS = 960;
+    /** Exact request byte size for {@link #SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS}. */
+    public static final int BLOCK_COLLIDER_COMPRESSIONS_REQ_BYTES = 16;
+    /** Fixed byte size of one {@code BlockColliderCompression} wire record. */
+    public static final int BLOCK_COLLIDER_COMPRESSION_BYTES = 48;
+    /** Maximum records returned in one {@link #SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS} call. */
+    public static final int BLOCK_COLLIDER_COMPRESSION_MAX_BATCH = 64;
+    /** Bounded ring capacity for server-side compression events. */
+    public static final int BLOCK_COLLIDER_COMPRESSION_RING_CAP = 256;
+    /** Maximum compression events recorded per server tick. */
+    public static final int BLOCK_COLLIDER_COMPRESSION_MAX_PER_TICK = 128;
 
     /** Server-only, read-only {@code WorldRead.command_arg_entities}: {@code name_len:u16@0, pad:u16=0@2, utf8[name_len]@4 -> total:i64@0, copied:u32@8, ids:u64[copied]@12}. */
     public static final int SYNC_OP_COMMAND_ARG_ENTITIES = 944;

@@ -512,3 +512,87 @@ test "issue_2196_collider_pose_hit_projectiles_flag" {
     sp.flags = COLLIDER_POSE_HIT_PROJECTILES
     assert !block_scene_collide_pose_valid(sp)
 }
+
+test "issue_2199_block_collider_compressions_codec_and_simhost" {
+    assert OP_WR_BLOCK_COLLIDER_COMPRESSIONS == 0x07FAu32
+    assert COLLIDER_POSE_REPORT_COMPRESSION == (1u32 << 8u32)
+    assert (COLLIDER_POSE_FLAGS_MASK & COLLIDER_POSE_REPORT_COMPRESSION) != 0u32
+    assert (COLLIDER_POSE_FLAGS_MASK & (1u32 << 4u32)) == 0u32
+    assert (SCENE_POSE_COLLIDE_FLAGS_MASK & COLLIDER_POSE_REPORT_COMPRESSION) == 0u32
+    assert BLOCK_COLLIDER_COMPRESSIONS_REQ_BYTES == 16u64
+    assert BLOCK_COLLIDER_COMPRESSION_BYTES == 48u64
+    assert BLOCK_COLLIDER_COMPRESSION_MAX_BATCH == 64u64
+    assert BLOCK_COLLIDER_COMPRESSION_RING_CAP == 256u64
+    assert BLOCK_COLLIDER_COMPRESSION_MAX_PER_TICK == 128u32
+
+    let p: BlockColliderPose = block_collider_pose(1u32, 0i32, [0.0f64, 80.0f64, 0.0f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32])
+    p.flags = COLLIDER_POSE_REPORT_COMPRESSION
+    assert block_collider_pose_valid(p)
+    let sp: BlockScenePose = block_scene_pose(1u32, [0.0f64, 80.0f64, 0.0f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32])
+    sp.flags = COLLIDER_POSE_REPORT_COMPRESSION
+    assert !block_scene_collide_pose_valid(sp)
+
+    // Request codec: length, capping, non-zero pad rejection.
+    let req: [u8; 16] = [0u8; 16]
+    assert !encode_block_collider_compressions_req(mut req[0u64..15u64], 0u64, 8u32)
+    assert encode_block_collider_compressions_req(mut req, 41u64, 999u32)
+    assert decode_block_collider_compressions_req(req) == .Some((41u64, 64u32))
+    assert decode_block_collider_compressions_req(req[0u64..15u64]) is .None
+    wire.put_u32_le(mut req, 12u64, 1u32)
+    assert decode_block_collider_compressions_req(req) is .None
+
+    // Record & response codec.
+    let ev: BlockColliderCompression = BlockColliderCompression {
+        seq: 7u64,
+        entity: ai.EntityId { bits: (1u64 << 32u64) | 99u64 },
+        owner_slot: 2u32,
+        volume_id: 5u32,
+        dim: -1i32,
+        depth: 0.25f32,
+        push_x: 0.0f32,
+        push_y: 0.25f32,
+        push_z: 0.0f32,
+    }
+    let resp: [u8; 52] = [0u8; 52]
+    wire.put_u32_le(mut resp, 0u64, 1u32)
+    assert encode_block_collider_compression(mut resp[4u64..52u64], ev)
+    let out: [BlockColliderCompression; 4] = [block_collider_compression_empty(); 4]
+    assert decode_block_collider_compressions_resp(resp, mut out) == 1u32
+    assert out[0u64] == ev
+    assert decode_block_collider_compressions_resp(resp[0u64..51u64], mut out) == 0u32
+    wire.put_u32_le(mut resp, 48u64, 1u32)
+    assert decode_block_collider_compressions_resp(resp, mut out) == 0u32
+
+    let bad: BlockColliderCompression = ev
+    bad.depth = 0.0f32
+    assert !encode_block_collider_compression(mut resp[4u64..52u64], bad)
+    bad.depth = std.f32.NAN
+    assert !encode_block_collider_compression(mut resp[4u64..52u64], bad)
+
+    // SimHost parity, validation, pagination, and ring cap (256).
+    let s = sim_new()
+    defer sim_close(move s)
+    let eid: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 12u64 }
+    assert sim_push_block_collider_compression(s, 1u32, 0u32, 0i32, eid, 0.0f32, 0.5f32, 0.0f32) == 0u64
+    assert sim_push_block_collider_compression(s, 1u32, 3u32, 0i32, ai.ENTITY_NULL, 0.0f32, 0.5f32, 0.0f32) == 0u64
+    assert sim_push_block_collider_compression(s, 1u32, 3u32, 0i32, eid, 0.0f32, 0.00001f32, 0.0f32) == 0u64
+    assert sim_push_block_collider_compression(s, 1u32, 3u32, 0i32, eid, 0.0f32, 0.5f32, 0.0f32) == 1u64
+    assert sim_push_block_collider_compression(s, 2u32, 4u32, 0i32, eid, 0.3f32, 0.4f32, 0.0f32) == 2u64
+    provide { SimHost(s) } {
+        let got: [BlockColliderCompression; 4] = [block_collider_compression_empty(); 4]
+        assert WorldRead.block_collider_compressions(0u64, mut got) == 2u32
+        assert got[0u64].seq == 1u64 && got[0u64].volume_id == 3u32 && got[0u64].depth == 0.5f32
+        assert got[1u64].seq == 2u64 && got[1u64].owner_slot == 2u32 && got[1u64].volume_id == 4u32
+        assert WorldRead.block_collider_compressions(1u64, mut got) == 1u32
+        assert got[0u64].seq == 2u64
+        assert WorldRead.block_collider_compressions(2u64, mut got) == 0u32
+        let k: u64 = 0u64
+        while k < 260u64 {
+            let _ = sim_push_block_collider_compression(s, 1u32, 3u32, 0i32, eid, 0.0f32, 0.25f32, 0.0f32)
+            k += 1u64
+        }
+        // Total 262 pushed; ring holds 256 -> oldest is seq 7.
+        assert WorldRead.block_collider_compressions(0u64, mut got) == 4u32
+        assert got[0u64].seq == 7u64
+    }
+}

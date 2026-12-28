@@ -7634,6 +7634,22 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_weather_timers_locked(st.block_policy, dim)
         })
     }
+    fn block_collider_compressions(after_seq: u64, mut out: [BlockColliderCompression]) -> u32 {
+        if out.is_empty() { return 0u32 }
+        let want: u64 = if out.len() > BLOCK_COLLIDER_COMPRESSION_MAX_BATCH { BLOCK_COLLIDER_COMPRESSION_MAX_BATCH } else { out.len() }
+        let (tmp, n): ([BlockColliderCompression; 64], u32) = std.sync.Shared.with_mutex<SimState, ([BlockColliderCompression; 64], u32)>(
+            s,
+            |mut st: SimState| -> ([BlockColliderCompression; 64], u32) {
+                let buf: [BlockColliderCompression; 64] = [block_collider_compression_empty(); 64]
+                if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return (buf, 0u32) }
+                let c: u32 = sim_block_collider_compressions_locked(st.block_collider, after_seq, mut buf[0u64..want])
+                (buf, c)
+            },
+        )
+        let i: u64 = 0u64
+        while i < n.to_u64() { out[i] = tmp[i]; i += 1u64 }
+        n
+    }
     fn raycast_block_colliders(dim: i32, origin: Vec3d, dir: Vec3d, max_dist: f64, flags: u32) -> Option<BlockColliderHit> {
         if !block_collider_ray_args_valid(origin, dir, max_dist, flags) { return .None }
         std.sync.Shared.with_mutex<SimState, Option<BlockColliderHit>>(s, |mut st: SimState| -> Option<BlockColliderHit> {
