@@ -11,6 +11,7 @@ namespace runtime
 
 priv const MRHI_RES_CREATE_MATERIAL_VFX: u32 = 1u32
 priv const MRHI_RES_CREATE_POST_PASS: u32 = 2u32
+priv const MRHI_RES_DESTROY_PIPELINE: u32 = 3u32
 priv const MRHI_RES_CREATE_BUFFER: u32 = 4u32
 priv const MRHI_RES_WRITE_BUFFER: u32 = 5u32
 priv const MRHI_RES_DESTROY_BUFFER: u32 = 6u32
@@ -291,10 +292,52 @@ pub fn rt_emit_mrhi_post_pass(mut b: HostBridge, handle: u32, priority: i32, ble
     rt_emit_mrhi_post_pass_ex(mut b, handle, priority, blend, reads_depth, 0u8, push_bytes, frag_spv)
 }
 
+/// Flushes queued `RES_DESTROY_PIPELINE` records for retired post-pass pipelines when a client
+/// command ring is attached. Preserves reserved `Vec` capacity on full and partial flushes so
+/// `SimGpuVfxState.drop_post_passes_for_owner` stays zero-allocation. Returns the count pushed.
+pub fn rt_flush_pending_post_pipeline_deletes(mut b: HostBridge) -> u64 needs { sys.SysC } {
+    let n: u64 = b.sim.vfx.pending_post_pipeline_deletes.len()
+    if n == 0u64 || !mrhi_has_client_ring(b) {
+        return 0u64
+    }
+    let pushed: u64 = 0u64
+    while pushed < n {
+        let pid: u32 = b.sim.vfx.pending_post_pipeline_deletes[pushed]
+        let hdr: [u8; 16] = [0u8; 16]
+        wire.put_u32_le(mut hdr, 0u64, MRHI_RES_DESTROY_PIPELINE)
+        wire.put_u32_le(mut hdr, 4u64, pid)
+        if !mrhi_push_client_cmd(b, wire.CMD_MRHI_RESOURCE, hdr) {
+            break
+        }
+        pushed += 1u64
+    }
+    if pushed > 0u64 {
+        if pushed >= n {
+            b.sim.vfx.pending_post_pipeline_deletes.clear()
+        } else {
+            let rem: u64 = n - pushed
+            let k: u64 = 0u64
+            while k < rem {
+                b.sim.vfx.pending_post_pipeline_deletes[k] = b.sim.vfx.pending_post_pipeline_deletes[pushed + k]
+                k += 1u64
+            }
+            b.sim.vfx.pending_post_pipeline_deletes.truncate(rem)
+        }
+    }
+    pushed
+}
+
 /// Pushes a `CMD_MRHI_RESOURCE` record creating a custom fullscreen SPIR-V post pass with a packed
 /// 2-bit-per-slot `binding_layout` for `u3..u6` encoded in `flags` bits `16..23`.
 pub fn rt_emit_mrhi_post_pass_ex(mut b: HostBridge, handle: u32, priority: i32, blend: u8, reads_depth: bool, binding_layout: u8, push_bytes: u32, frag_spv: [u8]) -> bool needs { sys.SysC } {
     if !marrow.gpu_post_binding_layout_ok(binding_layout) { return false }
+    if b.sim.vfx.pending_post_pipeline_deletes.len() > 0u64 {
+        if mrhi_has_client_ring(b) {
+            let _pd: u64 = rt_flush_pending_post_pipeline_deletes(mut b)
+        } else {
+            b.sim.vfx.pending_post_pipeline_deletes.clear()
+        }
+    }
     let total: u64 = 24u64 + frag_spv.len()
     let fl: u32 = blend.to_u32()
         | (if reads_depth { 1u32 << 8u32 } else { 0u32 })
@@ -3572,6 +3615,14 @@ priv fn mrhi_stage_and_drain_resources(mut b: HostBridge) needs { sys.SysC } {
         }
     }
 
+    if b.sim.vfx.pending_post_pipeline_deletes.len() > 0u64 {
+        if mrhi_has_client_ring(b) {
+            let _pd: u64 = rt_flush_pending_post_pipeline_deletes(mut b)
+        } else {
+            b.sim.vfx.pending_post_pipeline_deletes.clear()
+        }
+    }
+
     if b.gpu_stream.pending_ubo_creates.len() > 0u64 {
         let ucs: Vec<(u32, u32)> = std.mem.replace<Vec<(u32, u32)>>(mut b.gpu_stream.pending_ubo_creates, Vec.new<(u32, u32)>())
         let uci: u64 = 0u64
@@ -3663,6 +3714,7 @@ pub fn rt_flush_mrhi_resources(bh: u64) needs { sys.SysC } {
     if !mrhi_has_client_ring(b_sl[0u64]) { return }
     let has_any: bool = b_sl[0u64].pending_tex_deletes.len() > 0u64
         || b_sl[0u64].pending_tex_uploads.len() > 0u64
+        || b_sl[0u64].sim.vfx.pending_post_pipeline_deletes.len() > 0u64
         || rt_gpu_stream_has_pending(b_sl[0u64].gpu_stream)
         || b_sl[0u64].pending_mesh_unregisters.len() > 0u64
         || b_sl[0u64].pending_mesh_uploads.len() > 0u64
@@ -4825,6 +4877,7 @@ pub fn rt_flush_mrhi_ui(bh: u64, uh: u64, fbw: i32, fbh: i32) -> bool needs { sy
     }
     if b_sl5[0u64].pending_tex_deletes.len() > 0u64
         || b_sl5[0u64].pending_tex_uploads.len() > 0u64
+        || b_sl5[0u64].sim.vfx.pending_post_pipeline_deletes.len() > 0u64
         || b_sl5[0u64].gpu_stream.pending_tex_writes.len() > 0u64
     {
         mrhi_stage_and_drain_resources(mut b_sl5[0u64])

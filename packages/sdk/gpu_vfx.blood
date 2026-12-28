@@ -179,6 +179,9 @@ pub struct SimVfxDraw {
     pub indices: Vec<u32>,
 }
 
+priv const GPU_POST_OWNER_NONE: u32 = 0xFFFF_FFFFu32
+priv const GPU_MAT_MAX_USER: u32 = 0x0FFF_FFFFu32
+
 /// Cached fullscreen post-pass pipeline handle keyed by 64-bit XXH64 of `(blend, reads_depth, binding_layout, push_len, frag_spv)`.
 @derive(Copy, Eq)
 pub struct SimPostPassCacheEntry {
@@ -186,6 +189,14 @@ pub struct SimPostPassCacheEntry {
     pub key_hash: u64,
     /// Assigned `MRHI` pipeline handle (`>= 16`).
     pub id: u32,
+    /// Monotonic sequence number of the most recent insert or cache hit (for LRU eviction).
+    pub last_used_seq: u64 = 0u64,
+    /// Bitmask of owning mod slots in `0..64` that have referenced this cached pipeline.
+    pub owner_mask: u64 = 0u64,
+    /// Sole owning mod slot `>= 64` when `high_shared` is `false` (`0xFFFF_FFFF` when none).
+    pub high_owner: u32 = 0xFFFF_FFFFu32,
+    /// `true` once two or more distinct mod slots `>= 64` have referenced this cached pipeline.
+    pub high_shared: bool = false,
 }
 
 /// One queued fullscreen SPIR-V post-processing pass.
@@ -232,6 +243,10 @@ pub struct SimGpuVfxState {
     pub final_post_passes: Vec<SimPostPass>,
     /// Persistent cache mapping post-pass SPIR-V hashes to compiled `MRHI` pipeline handles.
     pub post_pass_cache: Vec<SimPostPassCacheEntry>,
+    /// Monotonic counter bumped on every `post_pass_cache` insert or hit for LRU eviction.
+    pub post_pass_seq: u64,
+    /// Retired `MRHI` post-pass pipeline handles awaiting host `RES_DESTROY_PIPELINE` emission.
+    pub pending_post_pipeline_deletes: Vec<u32>,
 }
 
 /// Creates an empty `SimGpuVfxState`.
@@ -248,6 +263,8 @@ pub fn SimGpuVfxState.new() -> SimGpuVfxState {
         post_passes: Vec.new<SimPostPass>(),
         final_post_passes: Vec.new<SimPostPass>(),
         post_pass_cache: Vec.new<SimPostPassCacheEntry>(),
+        post_pass_seq: 0u64,
+        pending_post_pipeline_deletes: Vec.new<u32>(),
     }
 }
 
@@ -472,9 +489,189 @@ priv fn gv_post_pass_hash(blend: u8, reads_depth: bool, binding_layout: u8, push
     std.hash.xxh64(frag_spv, seed)
 }
 
+@budget(max_heap_allocs: 0)
+priv fn gv_post_entry_add_owner(mut e: SimPostPassCacheEntry, owner_slot: u32) {
+    if owner_slot < 64u32 {
+        e.owner_mask = e.owner_mask | (1u64 << owner_slot)
+    } else if owner_slot == GPU_POST_OWNER_NONE {
+        e.high_shared = true
+    } else if !e.high_shared {
+        if e.high_owner == GPU_POST_OWNER_NONE {
+            e.high_owner = owner_slot
+        } else if e.high_owner != owner_slot {
+            e.high_shared = true
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gv_post_entry_remove_owner(mut e: SimPostPassCacheEntry, owner_slot: u32) -> bool {
+    if owner_slot < 64u32 {
+        let bit: u64 = 1u64 << owner_slot
+        if (e.owner_mask & bit) == 0u64 { return false }
+        e.owner_mask = e.owner_mask & ~bit
+    } else if owner_slot != GPU_POST_OWNER_NONE && !e.high_shared && e.high_owner == owner_slot {
+        e.high_owner = GPU_POST_OWNER_NONE
+    } else {
+        return false
+    }
+    e.owner_mask == 0u64 && e.high_owner == GPU_POST_OWNER_NONE && !e.high_shared
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gv_post_pass_id_queued(s: SimGpuVfxState, id: u32) -> bool {
+    let i: u64 = 0u64
+    while i < s.post_passes.len() {
+        if s.post_passes[i].id == id { return true }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < s.final_post_passes.len() {
+        if s.final_post_passes[j].id == id { return true }
+        j += 1u64
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gv_pipeline_id_in_use(s: SimGpuVfxState, id: u32) -> bool {
+    let i: u64 = 0u64
+    while i < s.materials.len() {
+        if s.materials[i].id == id { return true }
+        i += 1u64
+    }
+    let c: u64 = 0u64
+    while c < s.post_pass_cache.len() {
+        if s.post_pass_cache[c].id == id { return true }
+        c += 1u64
+    }
+    let d: u64 = 0u64
+    while d < s.pending_post_pipeline_deletes.len() {
+        if s.pending_post_pipeline_deletes[d] == id { return true }
+        d += 1u64
+    }
+    gv_post_pass_id_queued(s, id)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gv_alloc_user_pipeline_id(mut s: SimGpuVfxState) -> u32 {
+    let range: u64 = (GPU_MAT_MAX_USER - GPU_MAT_FIRST_USER).to_u64() + 1u64
+    let in_use_bound: u64 = s.materials.len()
+        + s.post_pass_cache.len()
+        + s.pending_post_pipeline_deletes.len()
+        + s.post_passes.len()
+        + s.final_post_passes.len()
+        + 1u64
+    let max_probes: u64 = std.num.min<u64>(in_use_bound, range)
+    let cand: u32 = if s.next_mat_id < GPU_MAT_FIRST_USER || s.next_mat_id > GPU_MAT_MAX_USER {
+        GPU_MAT_FIRST_USER
+    } else {
+        s.next_mat_id
+    }
+    let p: u64 = 0u64
+    while p < max_probes {
+        let next: u32 = if cand >= GPU_MAT_MAX_USER { GPU_MAT_FIRST_USER } else { cand + 1u32 }
+        if !gv_pipeline_id_in_use(s, cand) {
+            s.next_mat_id = next
+            return cand
+        }
+        cand = next
+        p += 1u64
+    }
+    0u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gv_post_pass_find_lru_victim(s: SimGpuVfxState) -> Option<u64> {
+    let found: bool = false
+    let best_idx: u64 = 0u64
+    let best_seq: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.post_pass_cache.len() {
+        let e: SimPostPassCacheEntry = s.post_pass_cache[i]
+        if !gv_post_pass_id_queued(s, e.id) {
+            if !found || e.last_used_seq < best_seq {
+                found = true
+                best_idx = i
+                best_seq = e.last_used_seq
+            }
+        }
+        i += 1u64
+    }
+    if found { .Some(best_idx) } else { .None }
+}
+
+// Caller must ensure `s.pending_post_pipeline_deletes` already has spare capacity for `id`.
+@budget(max_heap_allocs: 0)
+priv fn gv_queue_post_pipeline_delete(mut s: SimGpuVfxState, id: u32) {
+    if id < GPU_MAT_FIRST_USER { return }
+    let i: u64 = 0u64
+    while i < s.pending_post_pipeline_deletes.len() {
+        if s.pending_post_pipeline_deletes[i] == id { return }
+        i += 1u64
+    }
+    s.pending_post_pipeline_deletes.push(id)
+}
+
+priv fn gv_post_pass_cache_acquire(mut s: SimGpuVfxState, owner_slot: u32, key: u64) -> (u32, bool) {
+    let ci: u64 = 0u64
+    while ci < s.post_pass_cache.len() {
+        if s.post_pass_cache[ci].key_hash == key {
+            s.post_pass_seq += 1u64
+            let e: SimPostPassCacheEntry = s.post_pass_cache[ci]
+            e.last_used_seq = s.post_pass_seq
+            gv_post_entry_add_owner(mut e, owner_slot)
+            s.post_pass_cache[ci] = e
+            return (e.id, false)
+        }
+        ci += 1u64
+    }
+    if s.post_pass_cache.len() >= GPU_MAX_CUSTOM_MATERIALS {
+        let .Some(vi) = gv_post_pass_find_lru_victim(s) else {
+            return (0u32, false)
+        }
+        let nid: u32 = gv_alloc_user_pipeline_id(mut s)
+        if nid == 0u32 { return (0u32, false) }
+        // Reserve spare room for the evicted ID plus every live cache entry so
+        // `drop_post_passes_for_owner` remains strictly zero-allocation.
+        s.pending_post_pipeline_deletes.reserve(s.post_pass_cache.len() + 1u64)
+        let victim_id: u32 = s.post_pass_cache[vi].id
+        gv_queue_post_pipeline_delete(mut s, victim_id)
+        s.post_pass_seq += 1u64
+        let ne: SimPostPassCacheEntry = SimPostPassCacheEntry {
+            key_hash: key,
+            id: nid,
+            last_used_seq: s.post_pass_seq,
+            owner_mask: 0u64,
+            high_owner: GPU_POST_OWNER_NONE,
+            high_shared: false,
+        }
+        gv_post_entry_add_owner(mut ne, owner_slot)
+        s.post_pass_cache[vi] = ne
+        return (nid, true)
+    }
+    let nid: u32 = gv_alloc_user_pipeline_id(mut s)
+    if nid == 0u32 { return (0u32, false) }
+    s.pending_post_pipeline_deletes.reserve(s.post_pass_cache.len() + 1u64)
+    s.post_pass_seq += 1u64
+    let ne: SimPostPassCacheEntry = SimPostPassCacheEntry {
+        key_hash: key,
+        id: nid,
+        last_used_seq: s.post_pass_seq,
+        owner_mask: 0u64,
+        high_owner: GPU_POST_OWNER_NONE,
+        high_shared: false,
+    }
+    gv_post_entry_add_owner(mut ne, owner_slot)
+    s.post_pass_cache.push(ne)
+    (nid, true)
+}
+
 /// Validates and queues a fullscreen SPIR-V post pass with canonicalized extra `u3..u6` bindings,
 /// reusing a cached pipeline handle when `(blend, reads_depth, binding_layout, push_len, frag_spv)` matches.
-/// Returns `(handle, is_new)` (`(0, false)` on invalid input or full queue).
+/// When the 256-entry cache is full, evicts the least-recently-used pipeline not queued in the current frame
+/// and queues its handle in `pending_post_pipeline_deletes` for host release.
+/// Returns `(handle, is_new)` (`(0, false)` on invalid input, full frame queue, or when all cached entries are queued).
 pub fn SimGpuVfxState.push_post_pass_ex_cached(
     mut s: SimGpuVfxState,
     owner_slot: u32,
@@ -492,24 +689,8 @@ pub fn SimGpuVfxState.push_post_pass_ex_cached(
     if push_bytes.len() > GPU_MAX_PUSH_BYTES.to_u64() || (push_bytes.len() & 3u64) != 0u64 { return (0u32, false) }
     if s.post_passes.len() >= 16u64 { return (0u32, false) }
     let key: u64 = gv_post_pass_hash(blend, reads_depth, binding_layout, push_bytes.len(), frag_spv)
-    let found: u32 = 0u32
-    let ci: u64 = 0u64
-    while ci < s.post_pass_cache.len() {
-        if s.post_pass_cache[ci].key_hash == key { found = s.post_pass_cache[ci].id; break }
-        ci += 1u64
-    }
-    let is_new: bool = found == 0u32
-    let id: u32 = if is_new {
-        if s.post_pass_cache.len() >= GPU_MAX_CUSTOM_MATERIALS || s.next_mat_id < GPU_MAT_FIRST_USER {
-            return (0u32, false)
-        }
-        let nid: u32 = s.next_mat_id
-        s.next_mat_id = if nid >= 0x0FFF_FFFFu32 { 0u32 } else { nid + 1u32 }
-        s.post_pass_cache.push(SimPostPassCacheEntry { key_hash: key, id: nid })
-        nid
-    } else {
-        found
-    }
+    let (id, is_new): (u32, bool) = gv_post_pass_cache_acquire(mut s, owner_slot, key)
+    if id == 0u32 { return (0u32, false) }
     let pb: Vec<u8> = Vec.with_capacity<u8>(push_bytes.len())
     pb.push_bytes(push_bytes)
     s.post_passes.push(SimPostPass {
@@ -550,24 +731,8 @@ pub fn SimGpuVfxState.push_post_pass_final_cached(
     }
     if s.final_post_passes.len() >= 16u64 { return (0u32, false) }
     let key: u64 = gv_post_pass_hash(blend, false, binding_layout, push_bytes.len(), frag_spv)
-    let found: u32 = 0u32
-    let ci: u64 = 0u64
-    while ci < s.post_pass_cache.len() {
-        if s.post_pass_cache[ci].key_hash == key { found = s.post_pass_cache[ci].id; break }
-        ci += 1u64
-    }
-    let is_new: bool = found == 0u32
-    let id: u32 = if is_new {
-        if s.post_pass_cache.len() >= GPU_MAX_CUSTOM_MATERIALS || s.next_mat_id < GPU_MAT_FIRST_USER {
-            return (0u32, false)
-        }
-        let nid: u32 = s.next_mat_id
-        s.next_mat_id = if nid >= 0x0FFF_FFFFu32 { 0u32 } else { nid + 1u32 }
-        s.post_pass_cache.push(SimPostPassCacheEntry { key_hash: key, id: nid })
-        nid
-    } else {
-        found
-    }
+    let (id, is_new): (u32, bool) = gv_post_pass_cache_acquire(mut s, owner_slot, key)
+    if id == 0u32 { return (0u32, false) }
     let pb: Vec<u8> = Vec.with_capacity<u8>(push_bytes.len())
     pb.push_bytes(push_bytes)
     s.final_post_passes.push(SimPostPass {
@@ -610,11 +775,29 @@ priv fn post_pass_binds_resource(p: SimPostPass, kind: u8, handle: u32) -> bool 
 }
 
 /// Removes all queued fullscreen post passes for the current frame submitted by `owner_slot`,
-/// preserving the submission order of remaining passes.
+/// preserving the submission order of remaining passes, and retires any cached post-pass pipeline
+/// owned solely by `owner_slot` (and no longer queued) into `pending_post_pipeline_deletes`.
 @budget(max_heap_allocs: 0)
 pub fn SimGpuVfxState.drop_post_passes_for_owner(mut s: SimGpuVfxState, owner_slot: u32) {
     s.post_passes.retain { p => p.owner_slot != owner_slot }
     s.final_post_passes.retain { p => p.owner_slot != owner_slot }
+    let n: u64 = s.post_pass_cache.len()
+    let w: u64 = 0u64
+    let r: u64 = 0u64
+    while r < n {
+        let e: SimPostPassCacheEntry = s.post_pass_cache[r]
+        let orphaned: bool = gv_post_entry_remove_owner(mut e, owner_slot)
+        if orphaned && !gv_post_pass_id_queued(s, e.id) {
+            gv_queue_post_pipeline_delete(mut s, e.id)
+        } else {
+            s.post_pass_cache[w] = e
+            w += 1u64
+        }
+        r += 1u64
+    }
+    if w < n {
+        s.post_pass_cache.truncate(w)
+    }
 }
 
 /// Removes all queued fullscreen post passes for the current frame that bind `(kind, handle)`,

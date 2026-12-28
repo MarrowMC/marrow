@@ -472,3 +472,170 @@ test "issue_2089_bone_palette_first_fit_fills_oracle_and_edges" {
         op += 1u64
     }
 }
+
+priv fn gv_2112_make_spv(len: u64, ver: u16) -> Vec<u8> {
+    let spv: Vec<u8> = Vec.filled<u8>(len, 0u8)
+    let hdr: [u8; 20] = gv_spv()
+    for i in 0u64..20u64 { spv[i] = hdr[i] }
+    wire.put_u16_le(mut spv.view_of_mut(), 8u64, ver)
+    spv
+}
+
+priv fn gv_2112_has_u32(xs: [u32], target: u32) -> bool {
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if xs[i] == target { return true }
+        i += 1u64
+    }
+    false
+}
+
+test "issue_2112_post_pass_owner_drop_retires_and_unblocks_other_mods" {
+    let s: SimGpuVfxState = SimGpuVfxState.new()
+    let spv: Vec<u8> = gv_2112_make_spv(24348u64, 0u16)
+    let push: [u8; 32] = [0x5Au8; 32]
+    let binds: [GpuBinding; 4] = gpu_bindings_empty()
+    binds[0u64] = gpu_bind_opaque_depth(3u8)
+
+    let v: u32 = 0u32
+    while v < 256u32 {
+        wire.put_u16_le(mut spv.view_of_mut(), 8u64, v.to_u16())
+        let (id, is_new) = SimGpuVfxState.push_post_pass_ex_cached(
+            mut s, 1u32, 0i32, 0u8, true, spv.view_of(), push, GPU_BIND_OPAQUE_DEPTH, binds,
+        )
+        assert id == GPU_MAT_FIRST_USER + v && is_new
+        SimGpuVfxState.drop_post_passes_for_owner(mut s, 1u32)
+        SimGpuVfxState.clear_frame(mut s)
+        v += 1u32
+    }
+    assert s.post_pass_cache.len() == 0u64
+    assert s.post_passes.len() == 0u64 && s.final_post_passes.len() == 0u64
+    assert s.pending_post_pipeline_deletes.len() == 256u64
+
+    // Owner 2 gets a fresh non-zero handle for version 256, and version 0 is re-created (not stale 16).
+    wire.put_u16_le(mut spv.view_of_mut(), 8u64, 256u16)
+    let (id256, new256) = SimGpuVfxState.push_post_pass_ex_cached(
+        mut s, 2u32, 0i32, 0u8, true, spv.view_of(), push, GPU_BIND_OPAQUE_DEPTH, binds,
+    )
+    assert id256 >= GPU_MAT_FIRST_USER && new256
+    assert !gv_2112_has_u32(s.pending_post_pipeline_deletes.view_of(), id256)
+
+    wire.put_u16_le(mut spv.view_of_mut(), 8u64, 0u16)
+    let (id0_new, new0) = SimGpuVfxState.push_post_pass_ex_cached(
+        mut s, 2u32, 0i32, 0u8, true, spv.view_of(), push, GPU_BIND_OPAQUE_DEPTH, binds,
+    )
+    assert id0_new >= GPU_MAT_FIRST_USER && id0_new != GPU_MAT_FIRST_USER && id0_new != id256 && new0
+}
+
+test "issue_2112_post_pass_lru_eviction_shared_owner_and_queued_protection" {
+    // 1. Shared pipeline survives owner 1 drop, retires once owner 2 also drops (plus high slots >= 64).
+    let sh: SimGpuVfxState = SimGpuVfxState.new()
+    let spv_s: Vec<u8> = gv_2112_make_spv(64u64, 1u16)
+    let (sid1, sn1) = SimGpuVfxState.push_post_pass_ex_cached(mut sh, 1u32, 0i32, 0u8, false, spv_s.view_of(), [], 0u8, gpu_bindings_empty())
+    let (sid2, sn2) = SimGpuVfxState.push_post_pass_final_cached(mut sh, 2u32, 0i32, 0u8, spv_s.view_of(), [], 0u8, gpu_bindings_empty())
+    assert sid1 >= GPU_MAT_FIRST_USER && sn1 && sid2 == sid1 && !sn2
+    SimGpuVfxState.clear_frame(mut sh)
+    SimGpuVfxState.drop_post_passes_for_owner(mut sh, 1u32)
+    assert sh.post_pass_cache.len() == 1u64 && sh.pending_post_pipeline_deletes.len() == 0u64
+    let (sid2_hit, sn2_hit) = SimGpuVfxState.push_post_pass_ex_cached(mut sh, 2u32, 0i32, 0u8, false, spv_s.view_of(), [], 0u8, gpu_bindings_empty())
+    assert sid2_hit == sid1 && !sn2_hit
+    SimGpuVfxState.drop_post_passes_for_owner(mut sh, 2u32)
+    assert sh.post_pass_cache.len() == 0u64 && sh.pending_post_pipeline_deletes.len() == 1u64
+    assert sh.pending_post_pipeline_deletes[0u64] == sid1
+
+    let spv_h1: Vec<u8> = gv_2112_make_spv(64u64, 2u16)
+    let (hid1, _) = SimGpuVfxState.push_post_pass_ex_cached(mut sh, 100u32, 0i32, 0u8, false, spv_h1.view_of(), [], 0u8, gpu_bindings_empty())
+    SimGpuVfxState.drop_post_passes_for_owner(mut sh, 100u32)
+    assert sh.post_pass_cache.len() == 0u64 && gv_2112_has_u32(sh.pending_post_pipeline_deletes.view_of(), hid1)
+
+    let spv_h2: Vec<u8> = gv_2112_make_spv(64u64, 3u16)
+    let (hid2, _) = SimGpuVfxState.push_post_pass_ex_cached(mut sh, 100u32, 0i32, 0u8, false, spv_h2.view_of(), [], 0u8, gpu_bindings_empty())
+    let (hid2b, _) = SimGpuVfxState.push_post_pass_ex_cached(mut sh, 200u32, 0i32, 0u8, false, spv_h2.view_of(), [], 0u8, gpu_bindings_empty())
+    assert hid2 == hid2b
+    SimGpuVfxState.drop_post_passes_for_owner(mut sh, 100u32)
+    assert sh.post_pass_cache.len() == 1u64 && !gv_2112_has_u32(sh.pending_post_pipeline_deletes.view_of(), hid2)
+
+    // 2. LRU eviction across frames without owner drop: touch 0, so 1 is evicted on 256.
+    let s: SimGpuVfxState = SimGpuVfxState.new()
+    let spv: Vec<u8> = gv_2112_make_spv(64u64, 0u16)
+    let ids: Vec<u32> = Vec.with_capacity<u32>(256u64)
+    let i: u32 = 0u32
+    while i < 256u32 {
+        wire.put_u16_le(mut spv.view_of_mut(), 8u64, i.to_u16())
+        let (id, is_new) = SimGpuVfxState.push_post_pass_ex_cached(mut s, 1u32, 0i32, 0u8, false, spv.view_of(), [], 0u8, gpu_bindings_empty())
+        assert id >= GPU_MAT_FIRST_USER && is_new
+        ids.push(id)
+        SimGpuVfxState.clear_frame(mut s)
+        i += 1u32
+    }
+    assert s.post_pass_cache.len() == GPU_MAX_CUSTOM_MATERIALS
+    wire.put_u16_le(mut spv.view_of_mut(), 8u64, 0u16)
+    let (hit0, new0) = SimGpuVfxState.push_post_pass_ex_cached(mut s, 1u32, 0i32, 0u8, false, spv.view_of(), [], 0u8, gpu_bindings_empty())
+    assert hit0 == ids[0u64] && !new0
+    SimGpuVfxState.clear_frame(mut s)
+
+    wire.put_u16_le(mut spv.view_of_mut(), 8u64, 256u16)
+    let (id256, new256) = SimGpuVfxState.push_post_pass_ex_cached(mut s, 2u32, 0i32, 0u8, false, spv.view_of(), [], 0u8, gpu_bindings_empty())
+    assert id256 >= GPU_MAT_FIRST_USER && new256
+    assert s.post_pass_cache.len() == GPU_MAX_CUSTOM_MATERIALS
+    assert s.pending_post_pipeline_deletes.len() == 1u64 && s.pending_post_pipeline_deletes[0u64] == ids[1u64]
+    SimGpuVfxState.clear_frame(mut s)
+
+    // 3. Never evict a pipeline queued in the current frame (even with forced last_used_seq = 0).
+    wire.put_u16_le(mut spv.view_of_mut(), 8u64, 2u16)
+    let (q2, _) = SimGpuVfxState.push_post_pass_ex_cached(mut s, 1u32, 0i32, 0u8, false, spv.view_of(), [], 0u8, gpu_bindings_empty())
+    wire.put_u16_le(mut spv.view_of_mut(), 8u64, 3u16)
+    let (q3, _) = SimGpuVfxState.push_post_pass_final_cached(mut s, 1u32, 0i32, 0u8, spv.view_of(), [], 0u8, gpu_bindings_empty())
+    assert q2 == ids[2u64] && q3 == ids[3u64]
+    let ci: u64 = 0u64
+    while ci < s.post_pass_cache.len() {
+        let e: SimPostPassCacheEntry = s.post_pass_cache[ci]
+        if e.id == q2 || e.id == q3 {
+            e.last_used_seq = 0u64
+            s.post_pass_cache[ci] = e
+        }
+        ci += 1u64
+    }
+    wire.put_u16_le(mut spv.view_of_mut(), 8u64, 257u16)
+    let (id257, new257) = SimGpuVfxState.push_post_pass_ex_cached(mut s, 2u32, 0i32, 0u8, false, spv.view_of(), [], 0u8, gpu_bindings_empty())
+    assert id257 >= GPU_MAT_FIRST_USER && new257
+    assert s.pending_post_pipeline_deletes.len() == 2u64 && s.pending_post_pipeline_deletes[1u64] == ids[4u64]
+
+    // 4. When all 256 cached entries are simultaneously queued in the current frame, fail closed with 0.
+    SimGpuVfxState.clear_frame(mut s)
+    let qi: u64 = 0u64
+    while qi < s.post_pass_cache.len() {
+        s.post_passes.push(SimPostPass {
+            id: s.post_pass_cache[qi].id,
+            owner_slot: 1u32,
+            priority: 0i32,
+            blend: 0u8,
+            reads_depth: false,
+            binding_layout: 0u8,
+            bindings: gpu_bindings_empty(),
+            push_bytes: Vec.new<u8>(),
+        })
+        qi += 1u64
+    }
+    let del_before: u64 = s.pending_post_pipeline_deletes.len()
+    wire.put_u16_le(mut spv.view_of_mut(), 8u64, 258u16)
+    let (blocked, blocked_new) = SimGpuVfxState.push_post_pass_final_cached(mut s, 2u32, 0i32, 0u8, spv.view_of(), [], 0u8, gpu_bindings_empty())
+    assert blocked == 0u32 && !blocked_new
+    assert s.post_pass_cache.len() == GPU_MAX_CUSTOM_MATERIALS
+    assert s.pending_post_pipeline_deletes.len() == del_before
+
+    // 5. Monotonic ID wrap skips 0..15, live 16, and pending-delete 17, and never enters 0x4000_*.
+    let wr: SimGpuVfxState = SimGpuVfxState.new()
+    wire.put_u16_le(mut spv.view_of_mut(), 8u64, 10u16)
+    let (w16, _) = SimGpuVfxState.push_post_pass_ex_cached(mut wr, 1u32, 0i32, 0u8, false, spv.view_of(), [], 0u8, gpu_bindings_empty())
+    wire.put_u16_le(mut spv.view_of_mut(), 8u64, 11u16)
+    let (w17, _) = SimGpuVfxState.push_post_pass_ex_cached(mut wr, 2u32, 0i32, 0u8, false, spv.view_of(), [], 0u8, gpu_bindings_empty())
+    assert w16 == 16u32 && w17 == 17u32
+    SimGpuVfxState.drop_post_passes_for_owner(mut wr, 2u32)
+    wr.next_mat_id = 0x0FFF_FFFFu32
+    wire.put_u16_le(mut spv.view_of_mut(), 8u64, 12u16)
+    let (wmax, _) = SimGpuVfxState.push_post_pass_ex_cached(mut wr, 1u32, 0i32, 0u8, false, spv.view_of(), [], 0u8, gpu_bindings_empty())
+    wire.put_u16_le(mut spv.view_of_mut(), 8u64, 13u16)
+    let (wwrap, _) = SimGpuVfxState.push_post_pass_ex_cached(mut wr, 1u32, 0i32, 0u8, false, spv.view_of(), [], 0u8, gpu_bindings_empty())
+    assert wmax == 0x0FFF_FFFFu32 && wwrap == 18u32
+}

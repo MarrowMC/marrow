@@ -351,6 +351,7 @@ pub fn rt_gpu_stream_clear_all(mut b: HostBridge, emit_host_deletes: bool) {
         }
     } else {
         b.gpu_stream.pending_ubo_deletes.clear()
+        b.sim.vfx.pending_post_pipeline_deletes.clear()
         b.gpu_stream.pending_terrain_clear_all = false
     }
     marrow.SimGpuStreamState.clear(mut b.sim.gpu_stream)
@@ -430,7 +431,7 @@ pub fn rt_flush_pending_terrain_bindings(mut b: HostBridge) -> u64 needs { sys.S
 /// Flushes queued `RES_DESTROY_BUFFER` records for freed UBOs when a client command ring is attached.
 /// Returns the number of destroy commands pushed.
 pub fn rt_flush_pending_gpu_stream_deletes(mut b: HostBridge) -> u64 needs { sys.SysC } {
-    if b.gpu_stream.pending_ubo_deletes.len() == 0u64 || !mrhi_has_client_ring(b) {
+    if !mrhi_has_client_ring(b) {
         return 0u64
     }
     let pushed: u64 = 0u64
@@ -461,7 +462,7 @@ pub fn rt_flush_pending_gpu_stream_deletes(mut b: HostBridge) -> u64 needs { sys
             b.gpu_stream.pending_ubo_deletes = move rem
         }
     }
-    pushed
+    pushed + rt_flush_pending_post_pipeline_deletes(mut b)
 }
 
 /// Returns `true` when any streaming GPU queue has pending work for `rt_flush_mrhi_resources`.
