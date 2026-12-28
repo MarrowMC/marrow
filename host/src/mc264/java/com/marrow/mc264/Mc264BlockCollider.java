@@ -3,6 +3,7 @@ package com.marrow.mc264;
 import com.marrow.hostcore.ClientVfxCodec;
 import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.ServerPolicyCodec;
+import it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2IntMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
@@ -62,7 +63,7 @@ public final class Mc264BlockCollider {
     /** Maximum candidate step-up heights evaluated per volume collision. */
     private static final int MAX_STEP_CANDIDATES = 32;
     /** Maximum push-out iterations when resolving multi-block overlap. */
-    private static final int MAX_PUSH_ITERS = 4;
+    private static final int MAX_PUSH_ITERS = 8;
 
     static final double[] EMPTY_BOXES = new double[0];
     static final double[] FULL_BLOCK_BOXES = new double[] { 0.0, 0.0, 0.0, 1.0, 1.0, 1.0 };
@@ -440,6 +441,10 @@ public final class Mc264BlockCollider {
         int accepted = 0;
         double[] pos3 = new double[3];
         double[] quat4 = new double[4];
+        PoseTransition singleTr = null;
+        ServerLevel singleLevel = null;
+        ArrayList<PoseTransition> batchTr = null;
+        ArrayList<ServerLevel> batchLevels = null;
         for (int i = 0; i < count; i++) {
             int off = ServerPolicyCodec.BLOCK_COLLIDER_POSE_HDR_BYTES + i * ServerPolicyCodec.BLOCK_COLLIDER_POSE_BYTES;
             int id = HostCallCodec.getLe32(in, off);
@@ -502,7 +507,44 @@ public final class Mc264BlockCollider {
             }
             accepted++;
             if (tr.shouldCarry()) {
-                carryAndPushServer(level, tr);
+                if (singleTr == null && batchTr == null) {
+                    singleTr = tr;
+                    singleLevel = level;
+                } else {
+                    if (batchTr == null) {
+                        batchTr = new ArrayList<>(4);
+                        batchLevels = new ArrayList<>(4);
+                        batchTr.add(singleTr);
+                        batchLevels.add(singleLevel);
+                        singleTr = null;
+                        singleLevel = null;
+                    }
+                    batchTr.add(tr);
+                    batchLevels.add(level);
+                }
+            }
+        }
+        // Apply all poses in the batch before carrying/pushing so co-moving adjacent volumes
+        // (e.g. descending together) see each other's new poses instead of blocking carry.
+        if (singleTr != null) {
+            carryAndPushServer(singleLevel, singleTr);
+        } else if (batchTr != null) {
+            int n = batchTr.size();
+            // Deterministic carrier order independent of submission order in the batch.
+            for (int i = 1; i < n; i++) {
+                PoseTransition kt = batchTr.get(i);
+                ServerLevel kl = batchLevels.get(i);
+                int j = i - 1;
+                while (j >= 0 && Long.compareUnsigned(batchTr.get(j).volumeKey, kt.volumeKey) > 0) {
+                    batchTr.set(j + 1, batchTr.get(j));
+                    batchLevels.set(j + 1, batchLevels.get(j));
+                    j--;
+                }
+                batchTr.set(j + 1, kt);
+                batchLevels.set(j + 1, kl);
+            }
+            for (int i = 0; i < n; i++) {
+                carryAndPushServer(batchLevels.get(i), batchTr.get(i));
             }
         }
         HostCallCodec.putLe32(out, 0, accepted);
@@ -575,6 +617,19 @@ public final class Mc264BlockCollider {
 
     // ---- Carrying and pushing ----
 
+    /** Clears per-tick server carry deduplication claims (single volatile read when idle). */
+    public static void beginServerTick() {
+        SERVER.beginTick();
+    }
+
+    /** Clears per-tick client carry deduplication claims (single volatile read when idle). */
+    public static void beginClientTick() {
+        CLIENT.beginTick();
+    }
+
+    /** Result of {@link #computeCarryAndPush} for one entity and one {@link PoseTransition}. */
+    record CarryStep(double x, double y, double z, float dYaw, boolean moved, boolean carried, boolean ground) {}
+
     private static void carryAndPushServer(ServerLevel level, PoseTransition tr) {
         AABB swept = tr.sweptWorldBox();
         if (swept == null) return;
@@ -587,77 +642,173 @@ public final class Mc264BlockCollider {
                 && !e.isPassenger()
                 && !tr.newPose.isIgnoredEntity(e));
         for (int i = 0; i < candidates.size(); i++) {
-            carryAndPushEntity(candidates.get(i), tr);
+            carryAndPushEntity(SERVER, candidates.get(i), tr);
         }
     }
 
     /**
-     * Carries {@code entity} if it stood on {@code tr.oldPose} and pushes it out of any overlap
-     * with {@code tr.newPose}. Used for non-player entities on the server and the local player on
-     * the client.
+     * Carries {@code entity} if it stood on {@code tr.oldPose} (at most one distinct carrier
+     * volume per entity per tick) and pushes it out of any overlap with {@code tr.newPose}.
+     * Used for non-player entities on the server and the local player on the client.
      */
     static void carryAndPushEntity(Entity entity, PoseTransition tr) {
+        if (entity == null) return;
+        Level level = entity.level();
+        ColliderWorld world = (level != null && level.isClientSide()) ? CLIENT : SERVER;
+        carryAndPushEntity(world, entity, tr);
+    }
+
+    static void carryAndPushEntity(ColliderWorld world, Entity entity, PoseTransition tr) {
         if (entity == null || entity.isRemoved() || entity.noPhysics || entity.isSpectator() || entity.isPassenger()) {
             return;
         }
         if (tr == null || !tr.shouldCarry() || tr.newPose.isIgnoredEntity(entity)) {
             return;
         }
+        AABB bb = entity.getBoundingBox();
+        CarryStep step = computeCarryAndPush(
+            world, entity, entity.level(), entity.getId(), tr,
+            entity.getX(), entity.getY(), entity.getZ(),
+            bb.minX, bb.minY, bb.minZ, bb.maxX, bb.maxY, bb.maxZ,
+            entity.getYRot());
+        if (step == null) {
+            return;
+        }
+        if (step.moved) {
+            entity.setPos(step.x, step.y, step.z);
+        }
+        if (Float.isFinite(step.dYaw) && Math.abs(step.dYaw) > 1.0e-5f) {
+            entity.setYRot(entity.getYRot() + step.dYaw);
+            entity.setYHeadRot(entity.getYHeadRot() + step.dYaw);
+        }
+        if (step.ground) {
+            entity.setOnGround(true);
+            entity.resetFallDistance();
+        }
+    }
+
+    /**
+     * Shared carry + push-out solver used by {@link #carryAndPushEntity} and unit tests.
+     * Deduplicates carry to one primary volume per {@code entityId} per tick in {@code world}
+     * (while always running push-out) and clips both carry and push-out against vanilla terrain
+     * and all other active volumes in {@code world}.
+     */
+    static CarryStep computeCarryAndPush(
+        ColliderWorld world,
+        Entity entity,
+        Level level,
+        int entityId,
+        PoseTransition tr,
+        double ex, double ey, double ez,
+        double minX, double minY, double minZ,
+        double maxX, double maxY, double maxZ,
+        float yawDeg
+    ) {
+        if (tr == null || !tr.shouldCarry()) {
+            return null;
+        }
         VolumeGeometry geom = tr.geom;
         Pose oldPose = tr.oldPose;
         Pose newPose = tr.newPose;
-        AABB bb = entity.getBoundingBox();
-        Level level = entity.level();
+        boolean moved = false;
+        boolean carried = false;
+        boolean ground = false;
+        float dYaw = 0.0f;
+        double[] applied = new double[3];
 
-        // 1. Carry if standing on the volume at oldPose.
-        if (isStandingOn(geom, oldPose, bb.minX, bb.minY, bb.minZ, bb.maxX, bb.maxY, bb.maxZ)) {
+        // 1. Carry if standing on the volume at oldPose (once per entity per tick across distinct volumes).
+        if (isStandingOn(geom, oldPose, minX, minY, minZ, maxX, maxY, maxZ)) {
             double[] tmp = new double[3];
-            double ex = entity.getX();
-            double ey = entity.getY();
-            double ez = entity.getZ();
             oldPose.worldToLocal(ex, ey, ez, tmp);
             newPose.localToWorld(tmp[0], tmp[1], tmp[2], tmp);
             double dx = tmp[0] - ex;
             double dy = tmp[1] - ey;
             double dz = tmp[2] - ez;
             if (Double.isFinite(dx) && Double.isFinite(dy) && Double.isFinite(dz)
-                && dx * dx + dy * dy + dz * dz <= MAX_CARRY_JUMP * MAX_CARRY_JUMP) {
+                && dx * dx + dy * dy + dz * dz <= MAX_CARRY_JUMP * MAX_CARRY_JUMP
+                && (world == null || world.tryClaimCarry(entityId, tr.volumeKey))) {
+                carried = true;
                 if (dx != 0.0 || dy != 0.0 || dz != 0.0) {
-                    Vec3 applied = collideAgainstWorld(entity, level, dx, dy, dz);
-                    entity.setPos(ex + applied.x, ey + applied.y, ez + applied.z);
-                    bb = entity.getBoundingBox();
+                    clipCarryOrPush(world, entity, level, newPose.dim, tr.volumeKey,
+                        minX, minY, minZ, maxX, maxY, maxZ, dx, dy, dz, applied);
+                    if (applied[0] != 0.0 || applied[1] != 0.0 || applied[2] != 0.0) {
+                        ex += applied[0];
+                        ey += applied[1];
+                        ez += applied[2];
+                        minX += applied[0];
+                        minY += applied[1];
+                        minZ += applied[2];
+                        maxX += applied[0];
+                        maxY += applied[1];
+                        maxZ += applied[2];
+                        moved = true;
+                    }
                 }
-                float dYaw = computeCarryYawDelta(oldPose, newPose, entity.getYRot());
-                if (Float.isFinite(dYaw) && Math.abs(dYaw) > 1.0e-5f) {
-                    entity.setYRot(entity.getYRot() + dYaw);
-                    entity.setYHeadRot(entity.getYHeadRot() + dYaw);
+                float dyaw = computeCarryYawDelta(oldPose, newPose, yawDeg);
+                if (Float.isFinite(dyaw) && Math.abs(dyaw) > 1.0e-5f) {
+                    dYaw = dyaw;
                 }
-                entity.setOnGround(true);
-                entity.resetFallDistance();
+                ground = true;
             }
         }
 
-        // 2. Push out if overlapping the volume at newPose.
-        double[] pushWorld = computePushOutWorld(geom, newPose, bb.minX, bb.minY, bb.minZ, bb.maxX, bb.maxY, bb.maxZ);
+        // 2. Push out if overlapping the volume at newPose (always runs, even if another volume carried).
+        double[] pushWorld = computePushOutWorld(geom, oldPose, newPose, minX, minY, minZ, maxX, maxY, maxZ);
         if (pushWorld != null) {
-            double px = pushWorld[0];
-            double py = pushWorld[1];
-            double pz = pushWorld[2];
-            Vec3 applied = collideAgainstWorld(entity, level, px, py, pz);
-            if (applied.lengthSqr() > 0.0) {
-                entity.setPos(entity.getX() + applied.x, entity.getY() + applied.y, entity.getZ() + applied.z);
-                if (pushWorld[3] > 0.0 && applied.y >= 0.0) {
-                    entity.setOnGround(true);
-                    entity.resetFallDistance();
+            clipCarryOrPush(world, entity, level, newPose.dim, tr.volumeKey,
+                minX, minY, minZ, maxX, maxY, maxZ, pushWorld[0], pushWorld[1], pushWorld[2], applied);
+            if (applied[0] * applied[0] + applied[1] * applied[1] + applied[2] * applied[2] > 0.0) {
+                ex += applied[0];
+                ey += applied[1];
+                ez += applied[2];
+                moved = true;
+                if (pushWorld[3] > 0.0 && applied[1] >= 0.0) {
+                    ground = true;
                 }
             }
         }
+        if (!moved && !carried && !ground && dYaw == 0.0f) {
+            return null;
+        }
+        return new CarryStep(ex, ey, ez, dYaw, moved, carried, ground);
     }
 
-    private static Vec3 collideAgainstWorld(Entity entity, Level level, double dx, double dy, double dz) {
-        Vec3 delta = new Vec3(dx, dy, dz);
-        if (level == null) return delta;
-        return Entity.collideBoundingBox(entity, delta, entity.getBoundingBox(), level, List.of());
+    private static void clipCarryOrPush(
+        ColliderWorld world,
+        Entity entity,
+        Level level,
+        int dim,
+        long excludeKey,
+        double minX, double minY, double minZ,
+        double maxX, double maxY, double maxZ,
+        double dx, double dy, double dz,
+        double[] out3
+    ) {
+        double vx = dx;
+        double vy = dy;
+        double vz = dz;
+        if (level != null) {
+            Vec3 c = Entity.collideBoundingBox(
+                entity, new Vec3(dx, dy, dz), new AABB(minX, minY, minZ, maxX, maxY, maxZ), level, List.of());
+            vx = c.x;
+            vy = c.y;
+            vz = c.z;
+        }
+        if (world != null && (vx != 0.0 || vy != 0.0 || vz != 0.0)) {
+            double[] other = world.collideBoxExcluding(
+                entity, dim, excludeKey,
+                minX, minY, minZ, maxX, maxY, maxZ,
+                dx, dy, dz, vx, vy, vz,
+                true, 0.0f, 0.0, 0.0, 0.0);
+            if (other != null) {
+                vx = other[0];
+                vy = other[1];
+                vz = other[2];
+            }
+        }
+        out3[0] = vx;
+        out3[1] = vy;
+        out3[2] = vz;
     }
 
     static boolean isStandingOn(
@@ -717,15 +868,45 @@ public final class Mc264BlockCollider {
         double minX, double minY, double minZ,
         double maxX, double maxY, double maxZ
     ) {
+        return computePushOutWorld(geom, null, pose, minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    /**
+     * Computes a world-space push-out vector {@code [px, py, pz, pushedUpFlag]} if the world AABB
+     * overlaps {@code geom} at {@code pose}, preferring an unobstructed escape aligned with the
+     * volume's local surface motion from {@code oldPose} to {@code pose} when provided.
+     */
+    static double[] computePushOutWorld(
+        VolumeGeometry geom,
+        Pose oldPose,
+        Pose pose,
+        double minX, double minY, double minZ,
+        double maxX, double maxY, double maxZ
+    ) {
         if (geom == null || !geom.hasSolid || pose == null || pose.intangible) return null;
         double[] lb = new double[6];
         if (!pose.toLocalBox(minX, minY, minZ, maxX, maxY, maxZ, lb)) return null;
+        double[] motionLocal = null;
+        if (oldPose != null && !oldPose.sameTransform(pose)) {
+            double cx = 0.5 * (minX + maxX);
+            double cy = 0.5 * (minY + maxY);
+            double cz = 0.5 * (minZ + maxZ);
+            double[] prev = new double[3];
+            pose.worldToLocal(cx, cy, cz, prev);
+            oldPose.localToWorld(prev[0], prev[1], prev[2], prev);
+            double[] mv = new double[3];
+            pose.worldVecToLocal(cx - prev[0], cy - prev[1], cz - prev[2], mv);
+            if (Double.isFinite(mv[0]) && Double.isFinite(mv[1]) && Double.isFinite(mv[2])) {
+                motionLocal = mv;
+            }
+        }
+        double maxLocalPush = MAX_PUSH_STEP * pose.invScale;
         double[] totalLocal = new double[3];
         double[] step = new double[3];
         boolean moved = false;
         boolean pushedUp = false;
         for (int iter = 0; iter < MAX_PUSH_ITERS; iter++) {
-            if (!geom.computeMinPushLocal(lb, pose.upAxis, pose.upSign, step)) {
+            if (!geom.computeMinPushLocal(lb, pose.upAxis, pose.upSign, iter == 0 ? motionLocal : null, maxLocalPush, step)) {
                 break;
             }
             lb[0] += step[0];
@@ -868,6 +1049,12 @@ public final class Mc264BlockCollider {
                 scale, invScale, anchor);
         }
 
+        /** Returns {@code true} when {@link #upAxis} aligns with world {@code +-Y} (upright, yaw-only, or 90-deg roll/pitch). */
+        boolean isVerticalUp() {
+            double uy = upAxis == 1 ? r11 : (upAxis == 0 ? r10 : r12);
+            return Math.abs(uy) >= 1.0 - 1.0e-9;
+        }
+
         boolean sameTransform(Pose o) {
             return o != null
                 && dim == o.dim
@@ -988,6 +1175,7 @@ public final class Mc264BlockCollider {
 
     /** Snapshot returned by {@link ColliderWorld#applyPose} for carrying/pushing outside the lock. */
     static final class PoseTransition {
+        final long volumeKey;
         final VolumeGeometry geom;
         final Pose oldPose;
         final Pose newPose;
@@ -995,6 +1183,11 @@ public final class Mc264BlockCollider {
         final double[] newBounds;
 
         PoseTransition(VolumeGeometry geom, Pose oldPose, Pose newPose, double[] oldBounds, double[] newBounds) {
+            this(0L, geom, oldPose, newPose, oldBounds, newBounds);
+        }
+
+        PoseTransition(long volumeKey, VolumeGeometry geom, Pose oldPose, Pose newPose, double[] oldBounds, double[] newBounds) {
+            this.volumeKey = volumeKey;
             this.geom = geom;
             this.oldPose = oldPose;
             this.newPose = newPose;
@@ -1033,20 +1226,24 @@ public final class Mc264BlockCollider {
     static final class VolumeGeometry {
         static final VolumeGeometry EMPTY = new VolumeGeometry(
             new Long2IntOpenHashMap(0), new Int2ObjectOpenHashMap<>(0),
-            false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
         final Long2IntOpenHashMap solidBlocks;
         final Int2ObjectOpenHashMap<double[]> shapes;
         final boolean hasSolid;
         final int bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ;
         final double minX, minY, minZ, maxX, maxY, maxZ;
+        /** Maximum protrusion of any block-local shape below {@code 0} ({@code overNeg*}) or above {@code 1} ({@code overPos*}). */
+        final double overNegX, overNegY, overNegZ, overPosX, overPosY, overPosZ;
 
         private VolumeGeometry(
             Long2IntOpenHashMap solidBlocks,
             Int2ObjectOpenHashMap<double[]> shapes,
             boolean hasSolid,
             int bMinX, int bMinY, int bMinZ, int bMaxX, int bMaxY, int bMaxZ,
-            double minX, double minY, double minZ, double maxX, double maxY, double maxZ
+            double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
+            double overNegX, double overNegY, double overNegZ,
+            double overPosX, double overPosY, double overPosZ
         ) {
             this.solidBlocks = solidBlocks;
             this.shapes = shapes;
@@ -1063,6 +1260,12 @@ public final class Mc264BlockCollider {
             this.maxX = maxX;
             this.maxY = maxY;
             this.maxZ = maxZ;
+            this.overNegX = overNegX;
+            this.overNegY = overNegY;
+            this.overNegZ = overNegZ;
+            this.overPosX = overPosX;
+            this.overPosY = overPosY;
+            this.overPosZ = overPosZ;
         }
 
         static VolumeGeometry buildFromArrays(
@@ -1093,6 +1296,7 @@ public final class Mc264BlockCollider {
             int bx1 = Integer.MIN_VALUE, by1 = Integer.MIN_VALUE, bz1 = Integer.MIN_VALUE;
             double x0 = Double.POSITIVE_INFINITY, y0 = Double.POSITIVE_INFINITY, z0 = Double.POSITIVE_INFINITY;
             double x1 = Double.NEGATIVE_INFINITY, y1 = Double.NEGATIVE_INFINITY, z1 = Double.NEGATIVE_INFINITY;
+            double onx = 0.0, ony = 0.0, onz = 0.0, opx = 0.0, opy = 0.0, opz = 0.0;
 
             ObjectIterator<Long2IntMap.Entry> it = rawBlocks.long2IntEntrySet().fastIterator();
             while (it.hasNext()) {
@@ -1130,11 +1334,19 @@ public final class Mc264BlockCollider {
                     if (sx1 > x1) x1 = sx1;
                     if (sy1 > y1) y1 = sy1;
                     if (sz1 > z1) z1 = sz1;
+                    if (-boxes[o] > onx) onx = -boxes[o];
+                    if (-boxes[o + 1] > ony) ony = -boxes[o + 1];
+                    if (-boxes[o + 2] > onz) onz = -boxes[o + 2];
+                    if (boxes[o + 3] - 1.0 > opx) opx = boxes[o + 3] - 1.0;
+                    if (boxes[o + 4] - 1.0 > opy) opy = boxes[o + 4] - 1.0;
+                    if (boxes[o + 5] - 1.0 > opz) opz = boxes[o + 5] - 1.0;
                 }
                 any = true;
             }
             if (!any) return EMPTY;
-            return new VolumeGeometry(solid, shapes, true, bx0, by0, bz0, bx1, by1, bz1, x0, y0, z0, x1, y1, z1);
+            return new VolumeGeometry(
+                solid, shapes, true, bx0, by0, bz0, bx1, by1, bz1, x0, y0, z0, x1, y1, z1,
+                onx, ony, onz, opx, opy, opz);
         }
 
         private static int clampFloor(double v, int lo, int hi) {
@@ -1150,12 +1362,12 @@ public final class Mc264BlockCollider {
                 || b[5] <= minZ + EPS || b[2] >= maxZ - EPS) {
                 return false;
             }
-            int x0 = clampFloor(b[0] - EPS, bMinX, bMaxX);
-            int y0 = clampFloor(b[1] - 1.0, bMinY, bMaxY); // -1 catches 1.5-tall fences/walls
-            int z0 = clampFloor(b[2] - EPS, bMinZ, bMaxZ);
-            int x1 = clampFloor(b[3] + EPS, bMinX, bMaxX);
-            int y1 = clampFloor(b[4] + EPS, bMinY, bMaxY);
-            int z1 = clampFloor(b[5] + EPS, bMinZ, bMaxZ);
+            int x0 = clampFloor(b[0] - overPosX - EPS, bMinX, bMaxX);
+            int y0 = clampFloor(b[1] - overPosY - EPS, bMinY, bMaxY);
+            int z0 = clampFloor(b[2] - overPosZ - EPS, bMinZ, bMaxZ);
+            int x1 = clampFloor(b[3] + overNegX + EPS, bMinX, bMaxX);
+            int y1 = clampFloor(b[4] + overNegY + EPS, bMinY, bMaxY);
+            int z1 = clampFloor(b[5] + overNegZ + EPS, bMinZ, bMaxZ);
             long cells = (long) (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
             if (cells <= solidBlocks.size()) {
                 for (int x = x0; x <= x1; x++) {
@@ -1210,12 +1422,12 @@ public final class Mc264BlockCollider {
                 || qz1 <= minZ + EPS || qz0 >= maxZ - EPS) {
                 return delta;
             }
-            int x0 = clampFloor(qx0 - EPS, bMinX, bMaxX);
-            int y0 = clampFloor(qy0 - 1.0, bMinY, bMaxY);
-            int z0 = clampFloor(qz0 - EPS, bMinZ, bMaxZ);
-            int x1 = clampFloor(qx1 + EPS, bMinX, bMaxX);
-            int y1 = clampFloor(qy1 + EPS, bMinY, bMaxY);
-            int z1 = clampFloor(qz1 + EPS, bMinZ, bMaxZ);
+            int x0 = clampFloor(qx0 - overPosX - EPS, bMinX, bMaxX);
+            int y0 = clampFloor(qy0 - overPosY - EPS, bMinY, bMaxY);
+            int z0 = clampFloor(qz0 - overPosZ - EPS, bMinZ, bMaxZ);
+            int x1 = clampFloor(qx1 + overNegX + EPS, bMinX, bMaxX);
+            int y1 = clampFloor(qy1 + overNegY + EPS, bMinY, bMaxY);
+            int z1 = clampFloor(qz1 + overNegZ + EPS, bMinZ, bMaxZ);
             int u = (axis + 1) % 3;
             int v = (axis + 2) % 3;
             long cells = (long) (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
@@ -1278,12 +1490,12 @@ public final class Mc264BlockCollider {
             if (dA < 0.0) q[hA] += dA; else q[3 + hA] += dA;
             if (dB < 0.0) q[hB] += dB; else q[3 + hB] += dB;
             if (upSign > 0) q[3 + upAxis] += maxStep; else q[upAxis] -= maxStep;
-            int x0 = clampFloor(q[0] - EPS, bMinX, bMaxX);
-            int y0 = clampFloor(q[1] - 1.0, bMinY, bMaxY);
-            int z0 = clampFloor(q[2] - EPS, bMinZ, bMaxZ);
-            int x1 = clampFloor(q[3] + EPS, bMinX, bMaxX);
-            int y1 = clampFloor(q[4] + EPS, bMinY, bMaxY);
-            int z1 = clampFloor(q[5] + EPS, bMinZ, bMaxZ);
+            int x0 = clampFloor(q[0] - overPosX - EPS, bMinX, bMaxX);
+            int y0 = clampFloor(q[1] - overPosY - EPS, bMinY, bMaxY);
+            int z0 = clampFloor(q[2] - overPosZ - EPS, bMinZ, bMaxZ);
+            int x1 = clampFloor(q[3] + overNegX + EPS, bMinX, bMaxX);
+            int y1 = clampFloor(q[4] + overNegY + EPS, bMinY, bMaxY);
+            int z1 = clampFloor(q[5] + overNegZ + EPS, bMinZ, bMaxZ);
             double foot = upSign > 0 ? base[upAxis] : base[3 + upAxis];
             int n = 0;
             long cells = (long) (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
@@ -1338,43 +1550,129 @@ public final class Mc264BlockCollider {
         }
 
         /**
-         * Finds the smallest single-axis local push vector that separates {@code b} from the
-         * deepest overlapping solid block box. Returns {@code false} if {@code b} has no overlap.
+         * Finds a single-axis local push vector that separates {@code b} from the union of
+         * overlapping solid boxes without oscillating across internal seams between adjacent
+         * blocks. Evaluates all 6 signed axes by marching until clear (up to {@code maxLocalPush}),
+         * preferring a clear escape aligned with {@code motionLocal} (when provided and within the
+         * surface displacement along that axis), else the shortest clear escape. Returns
+         * {@code false} if {@code b} has no overlap.
          */
-        boolean computeMinPushLocal(double[] b, int upAxis, int upSign, double[] outStep) {
+        boolean computeMinPushLocal(
+            double[] b, int upAxis, int upSign, double[] motionLocal, double maxLocalPush, double[] outStep
+        ) {
             if (!hasSolid) return false;
+            double[] need = new double[6];
+            if (!accumulateOverlapNeeds(b, need)) {
+                return false;
+            }
+            double[] clearDist = new double[6];
+            Arrays.fill(clearDist, Double.POSITIVE_INFINITY);
+            double[] probe = new double[6];
+            double[] stepNeed = new double[6];
+            double pad = 1.0e-5;
+            for (int dir = 0; dir < 6; dir++) {
+                int a = dir >>> 1;
+                int sign = (dir & 1) == 0 ? 1 : -1;
+                double dist = need[dir] + pad;
+                System.arraycopy(b, 0, probe, 0, 6);
+                probe[a] += sign * dist;
+                probe[3 + a] += sign * dist;
+                for (int m = 0; m < MAX_PUSH_ITERS && dist <= maxLocalPush; m++) {
+                    if (!accumulateOverlapNeeds(probe, stepNeed)) {
+                        clearDist[dir] = dist;
+                        break;
+                    }
+                    double more = stepNeed[dir] + pad;
+                    dist += more;
+                    probe[a] += sign * more;
+                    probe[3 + a] += sign * more;
+                }
+            }
+            int bestDir = -1;
+            double bestScore = Double.POSITIVE_INFINITY;
+            // 1. Prefer an unobstructed escape along the volume's own motion direction.
+            if (motionLocal != null) {
+                for (int dir = 0; dir < 6; dir++) {
+                    double d = clearDist[dir];
+                    if (!Double.isFinite(d)) continue;
+                    int a = dir >>> 1;
+                    int sign = (dir & 1) == 0 ? 1 : -1;
+                    double mv = motionLocal[a] * sign;
+                    if (mv > 1.0e-5 && d <= mv + 1.0e-3) {
+                        double bias = (a == upAxis && sign == upSign) ? 1.0e-4 : 0.0;
+                        if (d - bias < bestScore) {
+                            bestScore = d - bias;
+                            bestDir = dir;
+                        }
+                    }
+                }
+            }
+            // 2. Otherwise pick the shortest unobstructed single-axis escape.
+            if (bestDir < 0) {
+                for (int dir = 0; dir < 6; dir++) {
+                    double d = clearDist[dir];
+                    if (!Double.isFinite(d)) continue;
+                    int a = dir >>> 1;
+                    int sign = (dir & 1) == 0 ? 1 : -1;
+                    double bias = (a == upAxis && sign == upSign) ? 1.0e-4 : 0.0;
+                    if (d - bias < bestScore) {
+                        bestScore = d - bias;
+                        bestDir = dir;
+                    }
+                }
+            }
+            // 3. Fallback when all 6 single-axis escapes exceed maxLocalPush / iteration cap.
+            double chosenDist;
+            if (bestDir >= 0) {
+                chosenDist = clearDist[bestDir];
+            } else {
+                for (int dir = 0; dir < 6; dir++) {
+                    int a = dir >>> 1;
+                    int sign = (dir & 1) == 0 ? 1 : -1;
+                    double bias = (a == upAxis && sign == upSign) ? 1.0e-4 : 0.0;
+                    if (need[dir] - bias < bestScore) {
+                        bestScore = need[dir] - bias;
+                        bestDir = dir;
+                    }
+                }
+                chosenDist = need[bestDir] + pad;
+            }
+            int ax = bestDir >>> 1;
+            int sg = (bestDir & 1) == 0 ? 1 : -1;
+            outStep[0] = 0.0;
+            outStep[1] = 0.0;
+            outStep[2] = 0.0;
+            outStep[ax] = sg * chosenDist;
+            return true;
+        }
+
+        /**
+         * Accumulates into {@code outNeed[0..5]} ({@code +X, -X, +Y, -Y, +Z, -Z}) the maximum
+         * separation distance required to clear every solid box currently overlapping {@code b}.
+         * Returns {@code true} when at least one box overlaps {@code b}.
+         */
+        private boolean accumulateOverlapNeeds(double[] b, double[] outNeed) {
             if (b[3] <= minX + EPS || b[0] >= maxX - EPS
                 || b[4] <= minY + EPS || b[1] >= maxY - EPS
                 || b[5] <= minZ + EPS || b[2] >= maxZ - EPS) {
                 return false;
             }
-            int x0 = clampFloor(b[0] - EPS, bMinX, bMaxX);
-            int y0 = clampFloor(b[1] - 1.0, bMinY, bMaxY);
-            int z0 = clampFloor(b[2] - EPS, bMinZ, bMaxZ);
-            int x1 = clampFloor(b[3] + EPS, bMinX, bMaxX);
-            int y1 = clampFloor(b[4] + EPS, bMinY, bMaxY);
-            int z1 = clampFloor(b[5] + EPS, bMinZ, bMaxZ);
-            // Track the largest required separation among overlapping boxes (so one step clears the deepest one).
-            double bestMag = -1.0;
-            int bestAxis = -1;
-            double bestSigned = 0.0;
-            double[] candidate = new double[2];
+            Arrays.fill(outNeed, 0.0);
+            int x0 = clampFloor(b[0] - overPosX - EPS, bMinX, bMaxX);
+            int y0 = clampFloor(b[1] - overPosY - EPS, bMinY, bMaxY);
+            int z0 = clampFloor(b[2] - overPosZ - EPS, bMinZ, bMaxZ);
+            int x1 = clampFloor(b[3] + overNegX + EPS, bMinX, bMaxX);
+            int y1 = clampFloor(b[4] + overNegY + EPS, bMinY, bMaxY);
+            int z1 = clampFloor(b[5] + overNegZ + EPS, bMinZ, bMaxZ);
+            boolean hit = false;
             long cells = (long) (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
             if (cells <= solidBlocks.size()) {
                 for (int x = x0; x <= x1; x++) {
                     for (int y = y0; y <= y1; y++) {
                         for (int z = z0; z <= z1; z++) {
                             int sid = solidBlocks.get(packLocalPos(x, y, z));
-                            if (sid == 0) continue;
-                            double[] boxes = shapes.get(sid);
-                            if (boxes == null) continue;
-                            for (int o = 0; o < boxes.length; o += 6) {
-                                int ax = minSeparation(b, x, y, z, boxes, o, upAxis, upSign, candidate);
-                                if (ax >= 0 && candidate[0] > bestMag) {
-                                    bestMag = candidate[0];
-                                    bestAxis = ax;
-                                    bestSigned = candidate[1];
-                                }
+                            if (sid != 0 && accumulateBoxNeeds(b, x, y, z, shapes.get(sid), outNeed)) {
+                                hit = true;
                             }
                         }
                     }
@@ -1388,65 +1686,37 @@ public final class Mc264BlockCollider {
                     int y = unpackLocalY(k);
                     int z = unpackLocalZ(k);
                     if (x < x0 || x > x1 || y < y0 || y > y1 || z < z0 || z > z1) continue;
-                    double[] boxes = shapes.get(e.getIntValue());
-                    if (boxes == null) continue;
-                    for (int o = 0; o < boxes.length; o += 6) {
-                        int ax = minSeparation(b, x, y, z, boxes, o, upAxis, upSign, candidate);
-                        if (ax >= 0 && candidate[0] > bestMag) {
-                            bestMag = candidate[0];
-                            bestAxis = ax;
-                            bestSigned = candidate[1];
-                        }
+                    if (accumulateBoxNeeds(b, x, y, z, shapes.get(e.getIntValue()), outNeed)) {
+                        hit = true;
                     }
                 }
             }
-            if (bestAxis < 0) return false;
-            outStep[0] = 0.0;
-            outStep[1] = 0.0;
-            outStep[2] = 0.0;
-            outStep[bestAxis] = bestSigned + Math.copySign(1.0e-5, bestSigned);
-            return true;
+            return hit;
         }
 
-        private static int minSeparation(
-            double[] b, int bx, int by, int bz, double[] boxes, int o,
-            int upAxis, int upSign, double[] outMagSigned
-        ) {
-            double sx0 = bx + boxes[o];
-            double sy0 = by + boxes[o + 1];
-            double sz0 = bz + boxes[o + 2];
-            double sx1 = bx + boxes[o + 3];
-            double sy1 = by + boxes[o + 4];
-            double sz1 = bz + boxes[o + 5];
-            if (!(b[3] > sx0 + EPS && b[0] < sx1 - EPS
-                && b[4] > sy0 + EPS && b[1] < sy1 - EPS
-                && b[5] > sz0 + EPS && b[2] < sz1 - EPS)) {
-                return -1;
-            }
-            double[] s0 = { sx0, sy0, sz0 };
-            double[] s1 = { sx1, sy1, sz1 };
-            double best = Double.POSITIVE_INFINITY;
-            int bestAxis = -1;
-            double bestSigned = 0.0;
-            for (int a = 0; a < 3; a++) {
-                double pushPos = s1[a] - b[a];
-                double pushNeg = b[3 + a] - s0[a];
-                double posBias = (a == upAxis && upSign > 0) ? 1.0e-4 : 0.0;
-                double negBias = (a == upAxis && upSign < 0) ? 1.0e-4 : 0.0;
-                if (pushPos - posBias < best) {
-                    best = pushPos - posBias;
-                    bestAxis = a;
-                    bestSigned = pushPos;
-                }
-                if (pushNeg - negBias < best) {
-                    best = pushNeg - negBias;
-                    bestAxis = a;
-                    bestSigned = -pushNeg;
+        private static boolean accumulateBoxNeeds(double[] b, int bx, int by, int bz, double[] boxes, double[] outNeed) {
+            if (boxes == null) return false;
+            boolean hit = false;
+            for (int o = 0; o < boxes.length; o += 6) {
+                double sx0 = bx + boxes[o];
+                double sy0 = by + boxes[o + 1];
+                double sz0 = bz + boxes[o + 2];
+                double sx1 = bx + boxes[o + 3];
+                double sy1 = by + boxes[o + 4];
+                double sz1 = bz + boxes[o + 5];
+                if (b[3] > sx0 + EPS && b[0] < sx1 - EPS
+                    && b[4] > sy0 + EPS && b[1] < sy1 - EPS
+                    && b[5] > sz0 + EPS && b[2] < sz1 - EPS) {
+                    hit = true;
+                    if (sx1 - b[0] > outNeed[0]) outNeed[0] = sx1 - b[0];
+                    if (b[3] - sx0 > outNeed[1]) outNeed[1] = b[3] - sx0;
+                    if (sy1 - b[1] > outNeed[2]) outNeed[2] = sy1 - b[1];
+                    if (b[4] - sy0 > outNeed[3]) outNeed[3] = b[4] - sy0;
+                    if (sz1 - b[2] > outNeed[4]) outNeed[4] = sz1 - b[2];
+                    if (b[5] - sz0 > outNeed[5]) outNeed[5] = b[5] - sz0;
                 }
             }
-            outMagSigned[0] = Math.abs(bestSigned);
-            outMagSigned[1] = bestSigned;
-            return bestAxis;
+            return hit;
         }
     }
 
@@ -1561,9 +1831,39 @@ public final class Mc264BlockCollider {
         private int totalBlocks;
         private int indexedCount;
         private int queryStamp;
+        private final Int2LongOpenHashMap carriedByVolumeThisTick = new Int2LongOpenHashMap();
+        private volatile boolean hasCarriedThisTick;
 
         ColliderWorld(boolean clientSide) {
             this.clientSide = clientSide;
+            this.carriedByVolumeThisTick.defaultReturnValue(0L);
+        }
+
+        /** Clears per-tick carry claims (single volatile read when idle). */
+        void beginTick() {
+            if (!hasCarriedThisTick) return;
+            synchronized (lock) {
+                carriedByVolumeThisTick.clear();
+                hasCarriedThisTick = false;
+            }
+        }
+
+        /**
+         * Claims {@code volumeKey} as {@code entityId}'s primary carrier for the current tick.
+         * Repeated updates of the same {@code volumeKey} within a tick remain allowed; a second
+         * distinct volume returns {@code false} (so push-out still runs without double carry).
+         */
+        boolean tryClaimCarry(int entityId, long volumeKey) {
+            if (volumeKey == 0L) return true;
+            synchronized (lock) {
+                long prev = carriedByVolumeThisTick.get(entityId);
+                if (prev == 0L) {
+                    carriedByVolumeThisTick.put(entityId, volumeKey);
+                    hasCarriedThisTick = true;
+                    return true;
+                }
+                return prev == volumeKey;
+            }
         }
 
         boolean hasVolume(int slot, int id) {
@@ -1800,7 +2100,7 @@ public final class Mc264BlockCollider {
                 v.pose = newPose;
                 reindexLocked(v);
                 double[] newBounds = v.indexed ? Arrays.copyOf(v.worldBounds, 6) : null;
-                return new PoseTransition(v.geom, oldPose, newPose, oldBounds, newBounds);
+                return new PoseTransition(v.key, v.geom, oldPose, newPose, oldBounds, newBounds);
             }
         }
 
@@ -1849,6 +2149,8 @@ public final class Mc264BlockCollider {
                 volumes.clear();
                 staging.clear();
                 grids.clear();
+                carriedByVolumeThisTick.clear();
+                hasCarriedThisTick = false;
                 Arrays.fill(slotCounts, 0);
                 totalBlocks = 0;
                 if (indexedCount != 0) {
@@ -2022,7 +2324,52 @@ public final class Mc264BlockCollider {
             if (out == null) {
                 return vanillaResult;
             }
-            return new Vec3(out[0], out[1], out[2]);
+            double rx = out[0];
+            double ry = out[1];
+            double rz = out[2];
+            // If a rotated collider deflected X or Z outside the span vanilla already validated,
+            // re-check against vanilla terrain and pull back along the clipped delta if needed so
+            // neither terrain nor the rotated collider is penetrated.
+            Level level = entity.level();
+            if (level != null
+                && (rx < Math.min(0.0, vanillaResult.x) - EPS || rx > Math.max(0.0, vanillaResult.x) + EPS
+                    || rz < Math.min(0.0, vanillaResult.z) - EPS || rz > Math.max(0.0, vanillaResult.z) + EPS)) {
+                Vec3 tc = Entity.collideBoundingBox(entity, new Vec3(rx, ry, rz), bb, level, List.of());
+                if (Math.abs(tc.x - rx) > EPS || Math.abs(tc.y - ry) > EPS || Math.abs(tc.z - rz) > EPS) {
+                    boolean yClipped = Math.abs(tc.y - ry) > EPS;
+                    double[] safe = scaleDeltaToAvoidOverlap(
+                        entity, dim, bb.minX, bb.minY, bb.minZ, bb.maxX, bb.maxY, bb.maxZ,
+                        tc.x, tc.y, tc.z, yClipped);
+                    rx = safe[0];
+                    ry = safe[1];
+                    rz = safe[2];
+                }
+            }
+            return new Vec3(rx, ry, rz);
+        }
+
+        private double[] scaleDeltaToAvoidOverlap(
+            Entity entity, int dim,
+            double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ,
+            double dx, double dy, double dz,
+            boolean forceScaleY
+        ) {
+            MoveScratch s = MOVE_SCRATCH.get();
+            double qx0 = minX + Math.min(0.0, dx) - 0.01;
+            double qy0 = minY + Math.min(0.0, dy) - 0.01;
+            double qz0 = minZ + Math.min(0.0, dz) - 0.01;
+            double qx1 = maxX + Math.max(0.0, dx) + 0.01;
+            double qy1 = maxY + Math.max(0.0, dy) + 0.01;
+            double qz1 = maxZ + Math.max(0.0, dz) + 0.01;
+            synchronized (lock) {
+                if (indexedCount == 0) return new double[] { dx, dy, dz };
+                queryLocked(dim, qx0, qy0, qz0, qx1, qy1, qz1, s.hits);
+                double[] res = pullBackDeltaLocked(
+                    entity, 0L, minX, minY, minZ, maxX, maxY, maxZ, dx, dy, dz, forceScaleY, s);
+                s.hits.clear();
+                return res;
+            }
         }
 
         /**
@@ -2039,8 +2386,47 @@ public final class Mc264BlockCollider {
             boolean onGround, float maxUpStep,
             double preVx, double preVy, double preVz
         ) {
+            return collideBoxInternal(
+                entity, dim, 0L, true,
+                minX, minY, minZ, maxX, maxY, maxZ,
+                reqX, reqY, reqZ, curX, curY, curZ,
+                onGround, maxUpStep, preVx, preVy, preVz);
+        }
+
+        /**
+         * Same as {@link #collideBox}, excluding {@code excludeKey} (when non-zero) and without
+         * overwriting {@link MoveScratch}'s pending {@link #onAfterMove} result. Used to clip
+         * carry and push-out displacements against other active volumes.
+         */
+        double[] collideBoxExcluding(
+            Entity entity, int dim, long excludeKey,
+            double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ,
+            double reqX, double reqY, double reqZ,
+            double curX, double curY, double curZ,
+            boolean onGround, float maxUpStep,
+            double preVx, double preVy, double preVz
+        ) {
+            return collideBoxInternal(
+                entity, dim, excludeKey, false,
+                minX, minY, minZ, maxX, maxY, maxZ,
+                reqX, reqY, reqZ, curX, curY, curZ,
+                onGround, maxUpStep, preVx, preVy, preVz);
+        }
+
+        private double[] collideBoxInternal(
+            Entity entity, int dim, long excludeKey, boolean recordScratch,
+            double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ,
+            double reqX, double reqY, double reqZ,
+            double curX, double curY, double curZ,
+            boolean onGround, float maxUpStep,
+            double preVx, double preVy, double preVz
+        ) {
             MoveScratch s = MOVE_SCRATCH.get();
-            s.clearResult();
+            if (recordScratch) {
+                s.clearResult();
+            }
             double stepPad = Math.max(0.0, maxUpStep);
             double qx0 = minX + Math.min(0.0, curX) - 0.01;
             double qy0 = minY + Math.min(0.0, curY) - 0.01;
@@ -2049,11 +2435,21 @@ public final class Mc264BlockCollider {
             double qy1 = maxY + Math.max(0.0, curY) + stepPad + 0.01;
             double qz1 = maxZ + Math.max(0.0, curZ) + 0.01;
 
-            boolean vanillaBlockedX = Math.abs(reqX - curX) >= 1.0e-5;
-            boolean vanillaBlockedZ = Math.abs(reqZ - curZ) >= 1.0e-5;
+            final double vanX = curX;
+            final double vanY = curY;
+            final double vanZ = curZ;
+            boolean vanillaBlockedX = Math.abs(reqX - vanX) >= 1.0e-5;
+            boolean vanillaBlockedZ = Math.abs(reqZ - vanZ) >= 1.0e-5;
+            boolean blockNegX = reqX < vanX - EPS && vanX <= 0.0;
+            boolean blockPosX = reqX > vanX + EPS && vanX >= 0.0;
+            boolean blockNegY = reqY < vanY - EPS && vanY <= 0.0;
+            boolean blockPosY = reqY > vanY + EPS && vanY >= 0.0;
+            boolean blockNegZ = reqZ < vanZ - EPS && vanZ <= 0.0;
+            boolean blockPosZ = reqZ > vanZ + EPS && vanZ >= 0.0;
             boolean changed = false;
             boolean wallBlocked = false;
             boolean supported = false;
+            boolean preClippedDown = false;
             double pvx = preVx;
             double pvy = preVy;
             double pvz = preVz;
@@ -2063,8 +2459,60 @@ public final class Mc264BlockCollider {
                 queryLocked(dim, qx0, qy0, qz0, qx1, qy1, qz1, s.hits);
                 if (s.hits.isEmpty()) return null;
 
-                for (int i = 0; i < s.hits.size(); i++) {
+                int hitCount = s.hits.size();
+                if (hitCount > 1) {
+                    // Deterministic order independent of insertion/bucket order.
+                    if (hitCount == 2) {
+                        if (Long.compareUnsigned(s.hits.get(0).key, s.hits.get(1).key) > 0) {
+                            Volume tmpV = s.hits.get(0);
+                            s.hits.set(0, s.hits.get(1));
+                            s.hits.set(1, tmpV);
+                        }
+                    } else {
+                        s.hits.sort((a, b) -> Long.compareUnsigned(a.key, b.key));
+                    }
+                    // #2189: resolve world-vertical Y across all upright volumes before horizontal
+                    // XZ so walking across a flush multi-volume seam never lets an adjacent
+                    // section see unclipped downward gravity and block horizontal travel.
+                    if (Math.abs(curY) >= EPS) {
+                        for (int i = 0; i < hitCount; i++) {
+                            Volume v = s.hits.get(i);
+                            if (excludeKey != 0L && v.key == excludeKey) continue;
+                            Pose p = v.pose;
+                            VolumeGeometry geom = v.geom;
+                            if (p == null || p.intangible || !geom.hasSolid || !p.isVerticalUp() || p.isIgnoredEntity(entity)) {
+                                continue;
+                            }
+                            if (!p.toLocalBox(minX, minY, minZ, maxX, maxY, maxZ, s.box)) {
+                                continue;
+                            }
+                            double localDy = curY * p.upSign * p.invScale;
+                            if (!Double.isFinite(localDy)) continue;
+                            double rUp = geom.collideAxis(p.upAxis, s.box, localDy);
+                            if (Math.abs(rUp - localDy) > EPS) {
+                                double newY = rUp * p.upSign * p.scale;
+                                if (Double.isFinite(newY)) {
+                                    if (curY < 0.0) {
+                                        supported = true;
+                                        preClippedDown = true;
+                                    }
+                                    curY = newY;
+                                    changed = true;
+                                    if (Math.abs(curY) < EPS) {
+                                        curY = 0.0;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for (int i = 0; i < hitCount; i++) {
                     Volume v = s.hits.get(i);
+                    if (excludeKey != 0L && v.key == excludeKey) {
+                        continue;
+                    }
                     Pose p = v.pose;
                     VolumeGeometry geom = v.geom;
                     if (p == null || p.intangible || !geom.hasSolid || p.isIgnoredEntity(entity)) {
@@ -2110,7 +2558,7 @@ public final class Mc264BlockCollider {
                     double localMaxStep = stepPad * p.invScale;
                     if (localMaxStep > 0.0 && (hitFloor || onGround || supported) && (blockedA || blockedB)) {
                         System.arraycopy(s.box, 0, s.baseBox, 0, 6);
-                        if (hitFloor) {
+                        if (hitFloor || (preClippedDown && p.isVerticalUp())) {
                             s.baseBox[up] += rUp;
                             s.baseBox[3 + up] += rUp;
                         }
@@ -2181,6 +2629,27 @@ public final class Mc264BlockCollider {
                         }
                     }
                 }
+                // #2192: never let a rotated-collider slide reintroduce displacement into an axis
+                // half-space already blocked by vanilla terrain; if clamping pushes back into a
+                // collider (a wedge), pull back along the clamped delta so both solids hold.
+                if (changed) {
+                    boolean clamped = false;
+                    boolean yClamped = false;
+                    if (blockNegX && curX < vanX) { curX = vanX; clamped = true; }
+                    if (blockPosX && curX > vanX) { curX = vanX; clamped = true; }
+                    if (blockNegY && curY < vanY) { curY = vanY; clamped = true; yClamped = true; }
+                    if (blockPosY && curY > vanY) { curY = vanY; clamped = true; yClamped = true; }
+                    if (blockNegZ && curZ < vanZ) { curZ = vanZ; clamped = true; }
+                    if (blockPosZ && curZ > vanZ) { curZ = vanZ; clamped = true; }
+                    if (clamped) {
+                        double[] safe = pullBackDeltaLocked(
+                            entity, excludeKey, minX, minY, minZ, maxX, maxY, maxZ,
+                            curX, curY, curZ, yClamped, s);
+                        curX = safe[0];
+                        curY = safe[1];
+                        curZ = safe[2];
+                    }
+                }
                 s.hits.clear();
             }
 
@@ -2191,7 +2660,7 @@ public final class Mc264BlockCollider {
                 if (vanillaBlockedX) pvx = 0.0;
                 if (vanillaBlockedZ) pvz = 0.0;
             }
-            if (entity != null && (wallBlocked || supported)) {
+            if (recordScratch && entity != null && (wallBlocked || supported)) {
                 s.entity = entity;
                 s.wallBlocked = wallBlocked;
                 s.supportedByFloor = supported;
@@ -2204,6 +2673,57 @@ public final class Mc264BlockCollider {
                 supported ? 1.0 : 0.0,
                 pvx, pvz
             };
+        }
+
+        private static double[] pullBackDeltaLocked(
+            Entity entity, long excludeKey,
+            double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ,
+            double dx, double dy, double dz,
+            boolean forceScaleY,
+            MoveScratch s
+        ) {
+            if (!overlapsNewHitLocked(entity, excludeKey, minX, minY, minZ, maxX, maxY, maxZ, dx, dy, dz, s)) {
+                return new double[] { dx, dy, dz };
+            }
+            boolean scaleY = forceScaleY
+                || overlapsNewHitLocked(entity, excludeKey, minX, minY, minZ, maxX, maxY, maxZ, 0.0, dy, 0.0, s);
+            double lo = 0.0;
+            double hi = 1.0;
+            for (int iter = 0; iter < 32; iter++) {
+                double mid = 0.5 * (lo + hi);
+                double ty = scaleY ? dy * mid : dy;
+                if (overlapsNewHitLocked(entity, excludeKey, minX, minY, minZ, maxX, maxY, maxZ, dx * mid, ty, dz * mid, s)) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            return new double[] { dx * lo, scaleY ? dy * lo : dy, dz * lo };
+        }
+
+        private static boolean overlapsNewHitLocked(
+            Entity entity, long excludeKey,
+            double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ,
+            double dx, double dy, double dz,
+            MoveScratch s
+        ) {
+            for (int i = 0; i < s.hits.size(); i++) {
+                Volume v = s.hits.get(i);
+                if (excludeKey != 0L && v.key == excludeKey) continue;
+                Pose p = v.pose;
+                VolumeGeometry geom = v.geom;
+                if (p == null || p.intangible || !geom.hasSolid || p.isIgnoredEntity(entity)) continue;
+                if (!p.toLocalBox(minX + dx, minY + dy, minZ + dz, maxX + dx, maxY + dy, maxZ + dz, s.tryBox)) continue;
+                if (!geom.intersectsLocalBox(s.tryBox)) continue;
+                // Ignore volumes the entity already overlapped before this move.
+                if (p.toLocalBox(minX, minY, minZ, maxX, maxY, maxZ, s.baseBox) && geom.intersectsLocalBox(s.baseBox)) {
+                    continue;
+                }
+                return true;
+            }
+            return false;
         }
     }
 }

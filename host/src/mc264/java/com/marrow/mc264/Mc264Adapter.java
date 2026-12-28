@@ -9404,6 +9404,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad.runtime != null) {
             Mc264ClientParticles.onPackEpoch(ad.runtime.packEpoch());
         }
+        Mc264BlockCollider.beginClientTick();
         Mc264ClientParticles.onClientTick();
         Mc264HeldItemTint.onClientTick(mc);
         Mc264SlotTint.onClientTick(mc);
@@ -15551,6 +15552,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.sweepExpiredHandshakes(srv);
         }
         if (srv != null && !ad.isServerStoppingOrStopped()) {
+            Mc264BlockCollider.beginServerTick();
             Mc264ChunkTickets.onServerTickBefore(ad, srv);
             Mc264ExplosionAnimalOps.tickActivePanics();
         }

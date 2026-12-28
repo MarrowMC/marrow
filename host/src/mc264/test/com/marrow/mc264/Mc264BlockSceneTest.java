@@ -31,6 +31,7 @@ public final class Mc264BlockSceneTest {
             testBloodstreamPosedLooksAndShadowCache();
             testWorldBlockAndUiQueueValidation();
             testMovingBlockColliders();
+            testBlockColliderRegressions2188To2193();
         } finally {
             Mc264BlockScene.reset();
         }
@@ -999,6 +1000,288 @@ public final class Mc264BlockSceneTest {
             Mc264BlockCollider.resetServer();
             Mc264ClientBlockCollider.reset();
             Mc264BlockScene.reset();
+        }
+    }
+
+    private static void testBlockColliderRegressions2188To2193() {
+        Mc264BlockCollider.ShapeResolver full = sid -> sid == 0
+            ? Mc264BlockCollider.EMPTY_BOXES
+            : Mc264BlockCollider.FULL_BLOCK_BOXES;
+
+        // #2193: extended collision shapes (all 6 signed axes, sparse & dense, overlap/clip/step/push).
+        {
+            double[][] overhangs = {
+                { 0.0, 0.0, 0.0, 1.5, 1.0, 1.0 },
+                { -0.5, 0.0, 0.0, 1.0, 1.0, 1.0 },
+                { 0.0, 0.0, 0.0, 1.0, 2.5, 1.0 },
+                { 0.0, -0.5, 0.0, 1.0, 1.0, 1.0 },
+                { 0.0, 0.0, 0.0, 1.0, 1.0, 1.5 },
+                { 0.0, 0.0, -0.5, 1.0, 1.0, 1.0 },
+            };
+            // Primary +X overhang with 1 block vs 2 blocks (unrelated cube at x=2) vs dense (16 blocks).
+            Mc264BlockCollider.ShapeResolver rPosX = sid -> sid == 1 ? overhangs[0] : Mc264BlockCollider.FULL_BLOCK_BOXES;
+            for (int mode = 0; mode < 3; mode++) {
+                int n = mode == 0 ? 1 : (mode == 1 ? 2 : 16);
+                short[] xs = new short[n], ys = new short[n], zs = new short[n];
+                int[] ids = new int[n];
+                xs[0] = 0; ids[0] = 1;
+                if (n >= 2) { xs[1] = 2; ids[1] = 2; }
+                for (int i = 2; i < n; i++) { xs[i] = (short) (4 + i); ids[i] = 2; }
+                Mc264BlockCollider.VolumeGeometry g = Mc264BlockCollider.VolumeGeometry.buildFromArrays(n, xs, ys, zs, ids, rPosX);
+                check(g.intersectsLocalBox(new double[] { 1.1, 0.9, 0.2, 1.4, 1.1, 0.8 }),
+                    "i2193: +X overhang intersects mode=" + mode);
+                double dy = g.collideAxis(1, new double[] { 1.1, 1.2, 0.2, 1.4, 2.0, 0.8 }, -0.5);
+                checkNear(-0.2f, (float) dy, 1e-5f, "i2193: +X overhang collideAxis dy mode=" + mode);
+                Mc264BlockCollider.Pose idPose = Mc264BlockCollider.Pose.create(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null);
+                double[] push = Mc264BlockCollider.computePushOutWorld(g, idPose, 1.1, 0.9, 0.2, 1.4, 1.8, 0.8);
+                check(push != null && push[1] > 0.099 && push[1] < 0.101, "i2193: +X overhang push-out mode=" + mode);
+            }
+            // All 6 signed axes with an unrelated distant block expanding bMin/bMax.
+            double[][] probes = {
+                { 1.1, 0.2, 0.2, 1.4, 0.8, 0.8 },
+                { -0.4, 0.2, 0.2, -0.1, 0.8, 0.8 },
+                { 0.2, 2.1, 0.2, 0.8, 2.4, 0.8 },
+                { 0.2, -0.4, 0.2, 0.8, -0.1, 0.8 },
+                { 0.2, 0.2, 1.1, 0.8, 0.8, 1.4 },
+                { 0.2, 0.2, -0.4, 0.8, 0.8, -0.1 },
+            };
+            short[][] decoys = { { 3, 0, 0 }, { -3, 0, 0 }, { 0, 4, 0 }, { 0, -3, 0 }, { 0, 0, 3 }, { 0, 0, -3 } };
+            for (int a = 0; a < 6; a++) {
+                final double[] shape = overhangs[a];
+                Mc264BlockCollider.VolumeGeometry g = Mc264BlockCollider.VolumeGeometry.buildFromArrays(
+                    2,
+                    new short[] { 0, decoys[a][0] },
+                    new short[] { 0, decoys[a][1] },
+                    new short[] { 0, decoys[a][2] },
+                    new int[] { 1, 2 },
+                    sid -> sid == 1 ? shape : Mc264BlockCollider.FULL_BLOCK_BOXES);
+                check(g.intersectsLocalBox(probes[a]), "i2193: signed axis " + a + " overhang hit");
+            }
+            // Step-up onto an overhanging 0.5-tall ledge protruding into empty cell x=1 with decoy at x=3.
+            Mc264BlockCollider.VolumeGeometry gStep = Mc264BlockCollider.VolumeGeometry.buildFromArrays(
+                2, new short[] { 0, 3 }, new short[] { 0, 0 }, new short[] { 0, 0 }, new int[] { 1, 2 },
+                sid -> sid == 1 ? new double[] { 0.0, 0.0, 0.0, 1.5, 0.5, 1.0 } : Mc264BlockCollider.FULL_BLOCK_BOXES);
+            double[] sh = new double[8];
+            int cn = gStep.collectStepHeights(new double[] { 1.6, 0.0, 0.2, 1.9, 1.8, 0.8 }, 1, 1, 0, 2, -0.4, 0.0, 0.6, sh);
+            check(cn >= 1 && Math.abs(sh[0] - 0.5) < 1e-5, "i2193: overhang step height collected");
+        }
+
+        // #2189: flat two-volume walkway is symmetric and matches a single combined volume.
+        for (int base : new int[] { 0, -100 }) {
+            for (float stepH : new float[] { 0.6f, 0.0f }) {
+                for (int order = 0; order < 3; order++) { // 0=combined, 1=A then B, 2=B then A
+                    Mc264BlockCollider.ColliderWorld w = new Mc264BlockCollider.ColliderWorld(false);
+                    try {
+                        Mc264BlockCollider.Pose p = Mc264BlockCollider.Pose.create(0, 0, base, -1, base, 0, 0, 0, 0, 0, 0, 1, 1.0, null);
+                        if (order == 0) {
+                            Mc264BlockCollider.VolumeGeometry g = Mc264BlockCollider.VolumeGeometry.buildFromArrays(
+                                4, new short[] { 0, 1, 0, 1 }, new short[] { 0, 0, 0, 0 }, new short[] { 0, 0, 1, 1 },
+                                new int[] { 1, 1, 1, 1 }, full);
+                            w.syncFromScene(0, 1, 1, g, 4);
+                            w.applyPose(0, 1, p);
+                        } else {
+                            Mc264BlockCollider.VolumeGeometry gA = Mc264BlockCollider.VolumeGeometry.buildFromArrays(
+                                2, new short[] { 0, 1 }, new short[] { 0, 0 }, new short[] { 0, 0 }, new int[] { 1, 1 }, full);
+                            Mc264BlockCollider.VolumeGeometry gB = Mc264BlockCollider.VolumeGeometry.buildFromArrays(
+                                2, new short[] { 0, 1 }, new short[] { 0, 0 }, new short[] { 1, 1 }, new int[] { 1, 1 }, full);
+                            int idA = order == 1 ? 1 : 2;
+                            int idB = order == 1 ? 2 : 1;
+                            w.syncFromScene(0, idA, 1, gA, 2);
+                            w.syncFromScene(0, idB, 1, gB, 2);
+                            w.applyPose(0, idA, p);
+                            w.applyPose(0, idB, p);
+                        }
+                        for (int dir : new int[] { -1, 1 }) {
+                            double z = base + (dir < 0 ? 1.35 : 0.65);
+                            double y = 0.0;
+                            double x = base + 1.0;
+                            for (int k = 0; k < 4; k++) {
+                                double dz = dir * 0.15;
+                                double[] out = w.collideBox(null, 0, x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3,
+                                    0.0, -0.08, dz, 0.0, -0.08, dz, true, stepH, 0.0, -0.08, dz);
+                                check(out != null && out[4] == 1.0, "i2189: supported base=" + base + " dir=" + dir);
+                                y += out[1];
+                                z += out[2];
+                            }
+                            double wantZ = base + (dir < 0 ? 0.75 : 1.25);
+                            checkNear((float) wantZ, (float) z, 1e-4f,
+                                "i2189: finalZ base=" + base + " step=" + stepH + " order=" + order + " dir=" + dir);
+                            checkNear(0.0f, (float) y, 1e-5f, "i2189: finalY == 0");
+                        }
+                    } finally {
+                        w.reset();
+                    }
+                }
+            }
+        }
+
+        // #2188: slight hinge rotation on adjoining flap must not drop a straddling rider through a fixed floor.
+        for (double angle : new double[] { -0.001, 0.001, -0.05, 0.05 }) {
+            Mc264BlockCollider.ColliderWorld w = new Mc264BlockCollider.ColliderWorld(false);
+            try {
+                Mc264BlockCollider.VolumeGeometry fixed = Mc264BlockCollider.VolumeGeometry.buildFromArrays(
+                    2, new short[] { 0, 0 }, new short[] { -1, -1 }, new short[] { -2, -1 }, new int[] { 1, 1 }, full);
+                Mc264BlockCollider.VolumeGeometry flap = Mc264BlockCollider.VolumeGeometry.buildFromArrays(
+                    1, new short[] { 0 }, new short[] { -1 }, new short[] { 0 }, new int[] { 1 }, full);
+                w.syncFromScene(0, 1, 1, fixed, 2);
+                w.syncFromScene(0, 2, 1, flap, 1);
+                Mc264BlockCollider.Pose flat = Mc264BlockCollider.Pose.create(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null);
+                w.applyPose(0, 1, flat);
+                w.applyPose(0, 2, flat);
+                Mc264BlockCollider.Pose tilted = Mc264BlockCollider.Pose.create(
+                    0, 0, 0, 0, 0, 0, 0, 0, Math.sin(angle * 0.5), 0, 0, Math.cos(angle * 0.5), 1.0, null);
+                Mc264BlockCollider.PoseTransition tr = w.applyPose(0, 2, tilted);
+                double x = 0.5, y = 0.0, z = -0.23;
+                Mc264BlockCollider.CarryStep cs = Mc264BlockCollider.computeCarryAndPush(
+                    w, null, null, 42, tr, x, y, z, x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3, 0.0f);
+                if (cs != null && cs.moved()) {
+                    x = cs.x(); y = cs.y(); z = cs.z();
+                }
+                check(y >= -1.0e-7, "i2188: carry kept y >= 0 for angle=" + angle + " got=" + y);
+                // Step onto the fixed slab and probe downward 16 ticks: must never fall through y=0.
+                for (int t = 0; t < 16; t++) {
+                    double dz = t == 0 ? -0.16 : 0.0;
+                    double[] out = w.collideBox(null, 0, x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3,
+                        0.0, -0.08, dz, 0.0, -0.08, dz, true, 0.6f, 0.0, -0.08, dz);
+                    if (out != null) {
+                        x += out[0]; y += out[1]; z += out[2];
+                    } else {
+                        y -= 0.08; z += dz;
+                    }
+                    check(y >= -1.0e-6, "i2188: stayed on fixed floor angle=" + angle + " tick=" + t + " y=" + y);
+                }
+            } finally {
+                w.reset();
+            }
+        }
+
+        // #2190: adjacent moving volumes carry a straddling rider once per tick (both orders, multi-tick, support transfer).
+        for (boolean reverse : new boolean[] { false, true }) {
+            Mc264BlockCollider.ColliderWorld w = new Mc264BlockCollider.ColliderWorld(false);
+            try {
+                Mc264BlockCollider.VolumeGeometry unit = Mc264BlockCollider.VolumeGeometry.buildFromArrays(
+                    1, new short[] { 0 }, new short[] { 0 }, new short[] { 0 }, new int[] { 1 }, full);
+                w.syncFromScene(0, 1, 1, unit, 1);
+                w.syncFromScene(0, 2, 1, unit, 1);
+                w.applyPose(0, 1, Mc264BlockCollider.Pose.create(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+                w.applyPose(0, 2, Mc264BlockCollider.Pose.create(0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+                double x = 1.0, y = 1.0, z = 0.5;
+                for (int tick = 1; tick <= 3; tick++) {
+                    w.beginTick();
+                    double nz = 0.15 * tick;
+                    Mc264BlockCollider.PoseTransition t1 = w.applyPose(0, 1,
+                        Mc264BlockCollider.Pose.create(0, 0, 0, 0, nz, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+                    Mc264BlockCollider.PoseTransition t2 = w.applyPose(0, 2,
+                        Mc264BlockCollider.Pose.create(0, 0, 1, 0, nz, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+                    Mc264BlockCollider.PoseTransition[] order = reverse
+                        ? new Mc264BlockCollider.PoseTransition[] { t2, t1 }
+                        : new Mc264BlockCollider.PoseTransition[] { t1, t2 };
+                    for (Mc264BlockCollider.PoseTransition tr : order) {
+                        Mc264BlockCollider.CarryStep cs = Mc264BlockCollider.computeCarryAndPush(
+                            w, null, null, 7, tr, x, y, z, x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3, 0.0f);
+                        if (cs != null && cs.moved()) { x = cs.x(); y = cs.y(); z = cs.z(); }
+                    }
+                    checkNear((float) (0.5 + nz), (float) z, 1e-5f, "i2190: single carry tick=" + tick + " rev=" + reverse);
+                }
+                // Descending together (both poses applied before carry) carries rider smoothly down once.
+                w.beginTick();
+                Mc264BlockCollider.PoseTransition d1 = w.applyPose(0, 1,
+                    Mc264BlockCollider.Pose.create(0, 0, 0, -0.2, 0.45, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+                Mc264BlockCollider.PoseTransition d2 = w.applyPose(0, 2,
+                    Mc264BlockCollider.Pose.create(0, 0, 1, -0.2, 0.45, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+                for (Mc264BlockCollider.PoseTransition tr : new Mc264BlockCollider.PoseTransition[] { d1, d2 }) {
+                    Mc264BlockCollider.CarryStep cs = Mc264BlockCollider.computeCarryAndPush(
+                        w, null, null, 7, tr, x, y, z, x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3, 0.0f);
+                    if (cs != null && cs.moved()) { x = cs.x(); y = cs.y(); z = cs.z(); }
+                }
+                checkNear(0.8f, (float) y, 1e-5f, "i2190: co-descending carry once");
+                // Second volume still pushes out even after first volume carried the entity in the same tick.
+                w.beginTick();
+                Mc264BlockCollider.PoseTransition s1 = w.applyPose(0, 1,
+                    Mc264BlockCollider.Pose.create(0, 0, 0, -0.2, 0.55, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+                Mc264BlockCollider.PoseTransition s2 = w.applyPose(0, 2,
+                    Mc264BlockCollider.Pose.create(0, 0, 1, 0.1, 0.55, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+                for (Mc264BlockCollider.PoseTransition tr : new Mc264BlockCollider.PoseTransition[] { s1, s2 }) {
+                    Mc264BlockCollider.CarryStep cs = Mc264BlockCollider.computeCarryAndPush(
+                        w, null, null, 7, tr, x, y, z, x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3, 0.0f);
+                    if (cs != null && cs.moved()) { x = cs.x(); y = cs.y(); z = cs.z(); }
+                }
+                check(y >= 1.1 - 1e-5, "i2190: non-carrier rising volume still pushes out y=" + y);
+            } finally {
+                w.reset();
+            }
+        }
+
+        // #2191: rising two-block floor (and descending ceiling / side wall) clears item at the seam with zero overlap.
+        {
+            Mc264BlockCollider.VolumeGeometry two = Mc264BlockCollider.VolumeGeometry.buildFromArrays(
+                2, new short[] { 0, 1 }, new short[] { 0, 0 }, new short[] { 0, 0 }, new int[] { 1, 1 }, full);
+            Mc264BlockCollider.Pose p0 = Mc264BlockCollider.Pose.create(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null);
+            for (double rise : new double[] { 0.15, 0.25, 0.40, 0.75 }) {
+                for (double ix : new double[] { 1.0, 0.85, 1.15 }) {
+                    Mc264BlockCollider.Pose p1 = Mc264BlockCollider.Pose.create(0, 0, 0, rise, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null);
+                    Mc264BlockCollider.PoseTransition tr = new Mc264BlockCollider.PoseTransition(
+                        1L, two, p0, p1, new double[6], new double[6]);
+                    double r = 0.125, h = 0.25, iy = 1.1, iz = 0.5;
+                    Mc264BlockCollider.CarryStep cs = Mc264BlockCollider.computeCarryAndPush(
+                        null, null, null, 1, tr, ix, iy, iz, ix - r, iy, iz - r, ix + r, iy + h, iz + r, 0.0f);
+                    check(cs != null && cs.moved(), "i2191: pushed rise=" + rise + " ix=" + ix);
+                    double[] lb = new double[6];
+                    check(p1.toLocalBox(cs.x() - r, cs.y(), cs.z() - r, cs.x() + r, cs.y() + h, cs.z() + r, lb)
+                        && !two.intersectsLocalBox(lb), "i2191: no overlap rise=" + rise + " ix=" + ix);
+                    checkNear((float) (1.0 + rise), (float) cs.y(), 1e-3f, "i2191: lifted to top rise=" + rise + " ix=" + ix);
+                }
+            }
+            // Static computePushOutWorld (no oldPose) also clears the seam without oscillating.
+            Mc264BlockCollider.Pose p40 = Mc264BlockCollider.Pose.create(0, 0, 0, 0.40, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null);
+            double[] sp = Mc264BlockCollider.computePushOutWorld(two, p40, 0.875, 1.1, 0.375, 1.125, 1.35, 0.625);
+            check(sp != null && sp[1] > 0.299 && sp[1] < 0.301, "i2191: static push-out clears seam upward");
+            // Descending two-block ceiling pushes item downward without embedding.
+            Mc264BlockCollider.Pose pDown = Mc264BlockCollider.Pose.create(0, 0, 0, -0.40, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null);
+            double[] dp = Mc264BlockCollider.computePushOutWorld(two, p0, pDown, 0.875, -0.35, 0.375, 1.125, -0.10, 0.625);
+            check(dp != null && dp[1] < -0.299 && dp[1] > -0.301, "i2191: descending ceiling pushes down");
+            // Side-wall push-out along +X remains intact.
+            Mc264BlockCollider.Pose pSide = Mc264BlockCollider.Pose.create(0, 0, 0.40, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null);
+            double[] xp = Mc264BlockCollider.computePushOutWorld(two, p0, pSide, 2.1, 0.0, 0.2, 2.7, 1.8, 0.8);
+            check(xp != null && xp[0] > 0.299 && xp[0] < 0.301, "i2191: side wall pushes +X");
+        }
+
+        // #2192: rotated collider must not restore displacement blocked by vanilla terrain (mirrored X and Z).
+        for (int sign : new int[] { -1, 1 }) {
+            Mc264BlockCollider.ColliderWorld w = new Mc264BlockCollider.ColliderWorld(true);
+            try {
+                Mc264BlockCollider.VolumeGeometry unit = Mc264BlockCollider.VolumeGeometry.buildFromArrays(
+                    1, new short[] { 0 }, new short[] { 0 }, new short[] { 0 }, new int[] { 1 }, full);
+                w.syncFromScene(0, 1, 1, unit, 1);
+                // Entity width 0.6 flush against terrain wall on `sign` side of X, rotated 45-deg cube ahead on +Z.
+                double yaw = sign < 0 ? -Math.PI / 4.0 : Math.PI / 4.0;
+                double c = Math.cos(yaw), s = Math.sin(yaw);
+                double cx = sign < 0 ? -0.7 : 0.7;
+                double px = sign < 0 ? (cx + 0.45 * c - 0.5 * s) : (cx - 1.45 * c - 0.5 * s);
+                double pz = sign < 0 ? (0.5 - 0.45 * s - 0.5 * c) : (0.5 + 1.45 * s - 0.5 * c);
+                Mc264BlockCollider.Pose p = Mc264BlockCollider.Pose.create(
+                    0, 0, px, 0, pz, 0, 0, 0, 0, Math.sin(yaw * 0.5), 0, Math.cos(yaw * 0.5), 1.0, null);
+                w.applyPose(0, 1, p);
+                double minX = cx - 0.3, maxX = cx + 0.3;
+                check(!w.intersectsAny(null, 0, minX, 0.0, 0.2, maxX, 1.8, 0.8), "i2192: initially separate sign=" + sign);
+                double reqX = sign * 0.1;
+                double[] out = w.collideBox(null, 0, minX, 0.0, 0.2, maxX, 1.8, 0.8,
+                    reqX, 0.0, 0.36, 0.0, 0.0, 0.36, true, 0.6f, reqX, 0.0, 0.36);
+                check(out != null, "i2192: collided with rotated cube sign=" + sign);
+                if (sign < 0) {
+                    check(out[0] >= -1.0e-9, "i2192: no negative X restored got=" + out[0]);
+                } else {
+                    check(out[0] <= 1.0e-9, "i2192: no positive X restored got=" + out[0]);
+                }
+                check(!w.intersectsAny(null, 0, minX + out[0], out[1], 0.2 + out[2], maxX + out[0], 1.8 + out[1], 0.8 + out[2]),
+                    "i2192: does not penetrate rotated cube sign=" + sign);
+                // Unobstructed slide (reqX == vanX == 0) still slides freely along the rotated face.
+                double[] free = w.collideBox(null, 0, minX, 0.0, 0.2, maxX, 1.8, 0.8,
+                    0.0, 0.0, 0.36, 0.0, 0.0, 0.36, true, 0.6f, 0.0, 0.0, 0.36);
+                check(free != null && free[0] * sign > 0.05, "i2192: unobstructed slide preserved sign=" + sign);
+            } finally {
+                w.reset();
+            }
         }
     }
 }

@@ -5,6 +5,7 @@ import com.marrow.hostcore.ClientVfxCodec;
 import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.ServerPolicyCodec;
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
@@ -62,6 +63,8 @@ public final class Mc264ClientBlockCollider {
         int accepted = 0;
         double[] pos3 = new double[3];
         double[] quat4 = new double[4];
+        Mc264BlockCollider.PoseTransition singleTr = null;
+        ArrayList<Mc264BlockCollider.PoseTransition> batchTr = null;
 
         for (int i = 0; i < count; i++) {
             int off = ClientMediaCodec.BLOCK_SCENE_COLLIDE_HDR_BYTES + i * ClientVfxCodec.BLOCK_SCENE_POSE_BYTES;
@@ -122,7 +125,24 @@ public final class Mc264ClientBlockCollider {
             }
             accepted++;
             if (tr.shouldCarry()) {
-                Mc264BlockCollider.carryAndPushEntity(player, tr);
+                if (singleTr == null && batchTr == null) {
+                    singleTr = tr;
+                } else {
+                    if (batchTr == null) {
+                        batchTr = new ArrayList<>(4);
+                        batchTr.add(singleTr);
+                        singleTr = null;
+                    }
+                    batchTr.add(tr);
+                }
+            }
+        }
+        if (singleTr != null) {
+            Mc264BlockCollider.carryAndPushEntity(Mc264BlockCollider.CLIENT, player, singleTr);
+        } else if (batchTr != null) {
+            batchTr.sort((a, b) -> Long.compareUnsigned(a.volumeKey, b.volumeKey));
+            for (int i = 0; i < batchTr.size(); i++) {
+                Mc264BlockCollider.carryAndPushEntity(Mc264BlockCollider.CLIENT, player, batchTr.get(i));
             }
         }
         HostCallCodec.putLe32(out, 0, accepted);
