@@ -596,6 +596,9 @@ pub fn rt_mrhi_reset_for_pack_swap(mut b: HostBridge, mut ctx: ui.UiContext) {
     b.sim.beam_draws.clear()
     b.sim.volumetric_beams.clear()
     b.sim.particle_draws.clear()
+    b.particle_draw_owners.clear()
+    b.mrhi_vfx_particle_meta.clear()
+    b.mrhi_particle_fold_drops.clear()
     b.sim.particles.clear()
     b.sim.bone_uploads.clear()
     b.sim.material_hints.clear()
@@ -1128,6 +1131,18 @@ priv fn mrhi_add_hidden_beams(mut b: HostBridge, hidden: Vec<marrow.SimVfxDraw>,
             used += 512u64 + q * 120u64
         }
     }
+    let prepended: u64 = all.len()
+    if prepended > 0u64 && !b.mrhi_vfx_particle_meta.is_empty() {
+        let new_cap: u64 = prepended + b.mrhi_vfx_particle_meta.len()
+        let old_meta: Vec<MrhiVfxParticleMeta> = std.mem.replace<Vec<MrhiVfxParticleMeta>>(
+            mut b.mrhi_vfx_particle_meta,
+            Vec.with_capacity<MrhiVfxParticleMeta>(new_cap),
+        )
+        let pi: u64 = 0u64
+        while pi < prepended { b.mrhi_vfx_particle_meta.push(MRHI_VFX_NOT_PARTICLE); pi += 1u64 }
+        let mi: u64 = 0u64
+        while mi < old_meta.len() { b.mrhi_vfx_particle_meta.push(old_meta[mi]); mi += 1u64 }
+    }
     let visible: Vec<marrow.SimVfxDraw> = std.mem.replace<Vec<marrow.SimVfxDraw>>(mut b.sim.vfx.vfx_draws, move all)
     let i: u64 = 0u64
     while i < visible.len() {
@@ -1315,7 +1330,21 @@ priv fn mrhi_particle_blend_material(blend: u8) -> Option<u32> {
     }
 }
 
-priv fn mrhi_append_particles(batches: [marrow.ParticleDrawBatch], mut vfx: marrow.SimGpuVfxState) {
+priv fn mrhi_append_particles(
+    batches: [marrow.ParticleDrawBatch],
+    owners: [u32],
+    ready_textures: Set<u32>,
+    want_cap: u64,
+    mut vfx: marrow.SimGpuVfxState,
+    mut meta: Vec<MrhiVfxParticleMeta>,
+    mut fold_drops: Vec<MrhiParticleFoldDrop>,
+) {
+    // Upper bound on complete particle quads that can ever fit in one MRHI world stream (96 B VBO + 24 B IBO).
+    let max_frame_quads: u64 = std.num.min(
+        MRHI_DYN_VBO_BYTES / 96u64,
+        std.num.min(MRHI_DYN_IBO_BYTES / 24u64, want_cap / 120u64),
+    )
+    let rem_quads: u64 = max_frame_quads
     let bi: u64 = 0u64
     while bi < batches.len() {
         let n: u64 = batches[bi].instances_32b.len() / 32u64
@@ -1324,10 +1353,21 @@ priv fn mrhi_append_particles(batches: [marrow.ParticleDrawBatch], mut vfx: marr
             continue
         }
         if n > 0u64 {
-            let vv: Vec<u8> = Vec.with_capacity<u8>(n * 96u64)
-            let iv: Vec<u32> = Vec.with_capacity<u32>(n * 6u64)
+            let owner: u32 = if bi < owners.len() { owners[bi] } else { MESH_DRAW_OWNER_NONE }
+            let tex_id: u32 = batches[bi].tex_id
+            let is_ready: bool = mrhi_resolve_tex_handle(tex_id, ready_textures).is_some()
+            let cap_q: u64 = if is_ready { rem_quads } else { max_frame_quads }
+            let keep: u64 = std.num.min(n, cap_q)
+            if keep == 0u64 {
+                fold_drops.push(MrhiParticleFoldDrop { owner, tex_id, count: n })
+                bi += 1u64
+                continue
+            }
+            let pre_dropped: u64 = n - keep
+            let vv: Vec<u8> = Vec.with_capacity<u8>(keep * 96u64)
+            let iv: Vec<u32> = Vec.with_capacity<u32>(keep * 6u64)
             let pi: u64 = 0u64
-            while pi < n {
+            while pi < keep {
                 let o: u64 = pi * 32u64
                 let px: f32 = std.f32.from_bits(wire.get_u32_le(batches[bi].instances_32b, o))
                 let py: f32 = std.f32.from_bits(wire.get_u32_le(batches[bi].instances_32b, o + 4u64))
@@ -1358,7 +1398,15 @@ priv fn mrhi_append_particles(batches: [marrow.ParticleDrawBatch], mut vfx: marr
                 iv.push(bv); iv.push(bv + 2u32); iv.push(bv + 3u32)
                 pi += 1u64
             }
-            let _ok: bool = marrow.SimGpuVfxState.push_vfx(mut vfx, mat, batches[bi].tex_id, vv.view_of(), iv.view_of())
+            let idx: u64 = vfx.vfx_draws.len()
+            if marrow.SimGpuVfxState.push_vfx(mut vfx, mat, tex_id, vv.view_of(), iv.view_of()) {
+                if meta.len() > idx { meta.truncate(idx) }
+                while meta.len() < idx { meta.push(MRHI_VFX_NOT_PARTICLE) }
+                meta.push(MrhiVfxParticleMeta { is_particle: true, owner, pre_dropped })
+                if is_ready { rem_quads -= keep }
+            } else {
+                fold_drops.push(MrhiParticleFoldDrop { owner, tex_id, count: n })
+            }
         }
         bi += 1u64
     }
@@ -1475,7 +1523,9 @@ pub struct MrhiWorldScratch {
     priv decal_verts: Vec<u8>,
     priv ibo_bytes: Vec<u8>,
     priv draw_v_offs: Vec<u64>,
+    priv draw_v_lens: Vec<u64>,
     priv draw_i_first: Vec<u32>,
+    priv draw_i_count: Vec<u32>,
     priv draw_tex_h: Vec<u64>,
 }
 
@@ -1490,7 +1540,9 @@ pub fn MrhiWorldScratch.new() -> MrhiWorldScratch {
         decal_verts: Vec.new<u8>(),
         ibo_bytes: Vec.new<u8>(),
         draw_v_offs: Vec.new<u64>(),
+        draw_v_lens: Vec.new<u64>(),
         draw_i_first: Vec.new<u32>(),
+        draw_i_count: Vec.new<u32>(),
         draw_tex_h: Vec.new<u64>(),
     }
 }
@@ -1506,6 +1558,8 @@ pub struct MrhiWorldStreamResult {
     pub dropped_decals: u64,
     /// Ready VFX draws omitted because the stream or dynamic vertex/index buffer filled up.
     pub dropped_vfx_draws: u64,
+    /// Ready particle quads omitted because the stream, dynamic vertex/index buffer, or VFX draw cap filled up.
+    pub dropped_particles: u64,
     /// Bone or light UBO uploads omitted because the stream filled up.
     pub dropped_uploads: u64,
 }
@@ -1515,7 +1569,10 @@ pub struct MrhiWorldStreamResult {
 pub fn MrhiWorldStreamResult.total_dropped(r: MrhiWorldStreamResult) -> u64 {
     std.u64.saturating_add(
         std.u64.saturating_add(r.dropped_instances, r.dropped_decals),
-        std.u64.saturating_add(r.dropped_vfx_draws, r.dropped_uploads),
+        std.u64.saturating_add(
+            std.u64.saturating_add(r.dropped_vfx_draws, r.dropped_particles),
+            r.dropped_uploads,
+        ),
     )
 }
 
@@ -1640,6 +1697,185 @@ pub fn rt_gpu_dropped_instances_clear_all(mut b: HostBridge) {
     let i: u64 = 0u64
     while i < b.mesh_draw_owners.len() {
         b.mesh_draw_owners[i] = MESH_DRAW_OWNER_NONE
+        i += 1u64
+    }
+}
+
+/// Metadata attached to a `SimGpuVfxState.vfx_draws` slot folded from a particle batch.
+@derive(Copy, Eq)
+pub struct MrhiVfxParticleMeta {
+    /// `true` when the draw is a folded particle batch (4 vertices / 6 indices per quad, prefix-splittable).
+    pub is_particle: bool,
+    /// Owning mod slot (`MESH_DRAW_OWNER_NONE` when unowned or cleared).
+    pub owner: u32,
+    /// Trailing particles from this batch already skipped by the early fold-time clamp.
+    pub pre_dropped: u64,
+}
+
+/// Sentinel `MrhiVfxParticleMeta` for non-particle (atomic) VFX draws.
+pub const MRHI_VFX_NOT_PARTICLE: MrhiVfxParticleMeta = MrhiVfxParticleMeta {
+    is_particle: false,
+    owner: MESH_DRAW_OWNER_NONE,
+    pre_dropped: 0u64,
+}
+
+/// Whole particle batch omitted during folding (zero remaining quad budget or `GPU_MAX_VFX_DRAWS`).
+@derive(Copy, Eq)
+pub struct MrhiParticleFoldDrop {
+    /// Owning mod slot (`MESH_DRAW_OWNER_NONE` when unowned or cleared).
+    pub owner: u32,
+    /// Requested texture handle (`0` = built-in white; unready custom textures are not counted).
+    pub tex_id: u32,
+    /// Number of omitted 32-byte particle records.
+    pub count: u64,
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mrhi_add_owner_drop(mut slot_drops: [u32], owner: u32, count: u64) {
+    if count == 0u64 || owner >= MAX_MOD_SLOTS {
+        return
+    }
+    let idx: u64 = owner.to_u64()
+    if idx >= slot_drops.len() {
+        return
+    }
+    let add: u32 = if count >= std.u32.MAX.to_u64() { std.u32.MAX } else { count.to_u32() }
+    slot_drops[idx] = std.u32.saturating_add(slot_drops[idx], add)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mrhi_count_all_ready_particles(
+    vfx: marrow.SimGpuVfxState,
+    meta: [MrhiVfxParticleMeta],
+    ready_textures: Set<u32>,
+    mut slot_drops: [u32],
+) -> u64 {
+    let total: u64 = 0u64
+    let n: u64 = std.num.min(vfx.vfx_draws.len(), meta.len())
+    let i: u64 = 0u64
+    while i < n {
+        if meta[i].is_particle && mrhi_resolve_tex_handle(vfx.vfx_draws[i].tex_id, ready_textures).is_some() {
+            let q: u64 = std.num.min(vfx.vfx_draws[i].verts_24b.len() / 96u64, vfx.vfx_draws[i].indices.len() / 6u64)
+            let cnt: u64 = std.u64.saturating_add(q, meta[i].pre_dropped)
+            total = std.u64.saturating_add(total, cnt)
+            mrhi_add_owner_drop(mut slot_drops, meta[i].owner, cnt)
+        }
+        i += 1u64
+    }
+    total
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mrhi_add_ready_fold_drops(
+    fold_drops: [MrhiParticleFoldDrop],
+    ready_textures: Set<u32>,
+    mut slot_drops: [u32],
+) -> u64 {
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < fold_drops.len() {
+        let fd: MrhiParticleFoldDrop = fold_drops[i]
+        if fd.count > 0u64 && mrhi_resolve_tex_handle(fd.tex_id, ready_textures).is_some() {
+            total = std.u64.saturating_add(total, fd.count)
+            mrhi_add_owner_drop(mut slot_drops, fd.owner, fd.count)
+        }
+        i += 1u64
+    }
+    total
+}
+
+/// Appends one `Gpu.particles_draw` or `Gpu.particles_draw_textured` batch to `b.sim.particle_draws`
+/// and records `owner_slot` (`MESH_DRAW_OWNER_NONE` when out of range) in `b.particle_draw_owners`.
+pub fn rt_gpu_queue_particle_draw(
+    mut b: HostBridge,
+    owner_slot: u32,
+    blend: u8,
+    tex_id: u32,
+    move instances_32b: Vec<u8>,
+) {
+    let before: u64 = b.sim.particle_draws.len()
+    if b.particle_draw_owners.len() > before {
+        b.particle_draw_owners.truncate(before)
+    }
+    while b.particle_draw_owners.len() < before {
+        b.particle_draw_owners.push(MESH_DRAW_OWNER_NONE)
+    }
+    let owner: u32 = if owner_slot < MAX_MOD_SLOTS { owner_slot } else { MESH_DRAW_OWNER_NONE }
+    b.sim.particle_draws.push(marrow.ParticleDrawBatch { blend, tex_id, instances_32b: move instances_32b })
+    b.particle_draw_owners.push(owner)
+}
+
+/// Returns the saturating count of ready particles owned by `slot` that were dropped from the last
+/// finished `MRHI` world frame (`0` on server, before the first frame, when all fit, or when
+/// `slot >= MAX_MOD_SLOTS`).
+@budget(max_heap_allocs: 0)
+pub fn rt_gpu_dropped_particles(b: HostBridge, slot: u32) -> u32 {
+    if b.is_server_hook || (b.host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+        return 0u32
+    }
+    if slot >= MAX_MOD_SLOTS {
+        return 0u32
+    }
+    let idx: u64 = slot.to_u64()
+    if idx >= b.mrhi_dropped_particles.len() {
+        return 0u32
+    }
+    b.mrhi_dropped_particles[idx]
+}
+
+/// Clears the latched last-frame dropped-particle count for `slot` and disowns any still-queued
+/// or already-folded particle entries for `slot` so a reloaded mod never inherits prior drops.
+@budget(max_heap_allocs: 0)
+pub fn rt_gpu_dropped_particles_clear_slot(mut b: HostBridge, slot: u32) {
+    if slot >= MAX_MOD_SLOTS {
+        return
+    }
+    let idx: u64 = slot.to_u64()
+    if idx < b.mrhi_dropped_particles.len() {
+        b.mrhi_dropped_particles[idx] = 0u32
+    }
+    let i: u64 = 0u64
+    while i < b.particle_draw_owners.len() {
+        if b.particle_draw_owners[i] == slot {
+            b.particle_draw_owners[i] = MESH_DRAW_OWNER_NONE
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < b.mrhi_vfx_particle_meta.len() {
+        if b.mrhi_vfx_particle_meta[i].owner == slot {
+            b.mrhi_vfx_particle_meta[i].owner = MESH_DRAW_OWNER_NONE
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < b.mrhi_particle_fold_drops.len() {
+        if b.mrhi_particle_fold_drops[i].owner == slot {
+            b.mrhi_particle_fold_drops[i].owner = MESH_DRAW_OWNER_NONE
+        }
+        i += 1u64
+    }
+}
+
+/// Clears the latched last-frame dropped-particle counts for all mod slots and disowns any
+/// still-queued or already-folded particle entries.
+@budget(max_heap_allocs: 0)
+pub fn rt_gpu_dropped_particles_clear_all(mut b: HostBridge) {
+    mrhi_zero_u32_slice(mut b.mrhi_dropped_particles)
+    b.mrhi_dropped_particles_any = false
+    let i: u64 = 0u64
+    while i < b.particle_draw_owners.len() {
+        b.particle_draw_owners[i] = MESH_DRAW_OWNER_NONE
+        i += 1u64
+    }
+    i = 0u64
+    while i < b.mrhi_vfx_particle_meta.len() {
+        b.mrhi_vfx_particle_meta[i].owner = MESH_DRAW_OWNER_NONE
+        i += 1u64
+    }
+    i = 0u64
+    while i < b.mrhi_particle_fold_drops.len() {
+        b.mrhi_particle_fold_drops[i].owner = MESH_DRAW_OWNER_NONE
         i += 1u64
     }
 }
@@ -2068,6 +2304,38 @@ priv fn build_mrhi_world_stream_owned(
     mut slot_drops: [u32],
     mut out: [u8],
 ) -> MrhiWorldStreamResult {
+    let no_meta: [MrhiVfxParticleMeta; 0] = []
+    let no_pdrops: [u32; 0] = []
+    build_mrhi_world_stream_owned_ex(
+        vfx, no_meta, bones, mesh_draws, mesh_draw_owners, mesh_indices, mesh_flags,
+        mesh_textures, tex_flags, ready_textures, width, height, cam_yaw, cam_pitch,
+        inst_buf_cap, mut scratch, mut slot_drops, mut no_pdrops, mut out,
+    )
+}
+
+// Encodes one coalesced MRHI v1 world stream, clamping folded particle batches to the leading
+// complete 4-vertex / 6-index quads that fit while keeping non-particle VFX draws atomic.
+priv fn build_mrhi_world_stream_owned_ex(
+    vfx: marrow.SimGpuVfxState,
+    vfx_particle_meta: [MrhiVfxParticleMeta],
+    bones: [marrow.BoneUpload],
+    mesh_draws: [marrow.MeshDrawCall],
+    mesh_draw_owners: [u32],
+    mesh_indices: Map<u32, u32>,
+    mesh_flags: Map<u32, u32>,
+    mesh_textures: [marrow.MeshTexBind],
+    tex_flags: Map<u32, u32>,
+    ready_textures: Set<u32>,
+    width: u32,
+    height: u32,
+    cam_yaw: f32,
+    cam_pitch: f32,
+    inst_buf_cap: u64,
+    mut scratch: MrhiWorldScratch,
+    mut slot_drops: [u32],
+    mut particle_slot_drops: [u32],
+    mut out: [u8],
+) -> MrhiWorldStreamResult {
     let has_draws: bool = vfx.vfx_draws.len() > 0u64 || vfx.decals_64b.len() > 0u64 || mesh_draws.len() > 0u64
     let has_lights: bool = vfx.lights_32b.len() > 0u64
     let has_bones: bool = bones.len() > 0u64
@@ -2076,6 +2344,7 @@ priv fn build_mrhi_world_stream_owned(
         dropped_instances: 0u64,
         dropped_decals: 0u64,
         dropped_vfx_draws: 0u64,
+        dropped_particles: 0u64,
         dropped_uploads: 0u64,
     }
     if !has_draws && !has_lights && !has_bones { return res }
@@ -2099,6 +2368,7 @@ priv fn build_mrhi_world_stream_owned(
                 }
                 vi0 += 1u64
             }
+            res.dropped_particles = mrhi_count_all_ready_particles(vfx, vfx_particle_meta, ready_textures, mut particle_slot_drops)
         }
         return res
     }
@@ -2251,60 +2521,136 @@ priv fn build_mrhi_world_stream_owned(
     }
 
     scratch.draw_v_offs.clear()
+    scratch.draw_v_lens.clear()
     scratch.draw_i_first.clear()
+    scratch.draw_i_count.clear()
     scratch.draw_tex_h.clear()
     let vfx_overflow: bool = res.dropped_decals > 0u64
     let vi: u64 = 0u64
     while vi < vfx.vfx_draws.len() {
+        let pm: MrhiVfxParticleMeta = if vi < vfx_particle_meta.len() { vfx_particle_meta[vi] } else { MRHI_VFX_NOT_PARTICLE }
         if mrhi_resolve_tex_handle(vfx.vfx_draws[vi].tex_id, ready_textures) is .Some(th) {
-            let vl: u64 = vfx.vfx_draws[vi].verts_24b.len()
-            let il: u64 = std.u64.saturating_mul(vfx.vfx_draws[vi].indices.len(), 4u64)
-            let fits_gpu: bool = !vfx_overflow
-                && vbo_off <= MRHI_DYN_VBO_BYTES
-                && vl <= MRHI_DYN_VBO_BYTES - vbo_off
-                && scratch.ibo_bytes.len() <= MRHI_DYN_IBO_BYTES
-                && il <= MRHI_DYN_IBO_BYTES - scratch.ibo_bytes.len()
-            let env_add: u64 = if !has_any_draw { MRHI_PASS_ENVELOPE_BYTES } else { 0u64 }
-            let new_ibo_len: u64 = std.u64.saturating_add(scratch.ibo_bytes.len(), il)
-            let new_ibo_rec: u64 = if new_ibo_len > 0u64 {
-                std.u64.saturating_add(rhi.MRHI_WRITE_BUFFER_PREFIX_BYTES, mrhi_align8(new_ibo_len))
-            } else {
-                0u64
-            }
-            let ibo_cmd_add: u64 = if new_ibo_len > 0u64 && !has_ibo_cmd { MRHI_SET_IBO_CMD_BYTES } else { 0u64 }
-            let v_rec: u64 = std.u64.saturating_add(rhi.MRHI_WRITE_BUFFER_PREFIX_BYTES, mrhi_align8(vl))
-            let cmd_add: u64 = env_add + ibo_cmd_add + MRHI_VFX_DRAW_CMD_BYTES
-            let need: u64 = std.u64.saturating_add(
-                std.u64.saturating_add(v_rec, new_ibo_rec),
-                std.u64.saturating_add(pass_cmd_reserve, cmd_add),
-            )
-            let fits_stream: bool = w.cursor <= out_cap && need <= out_cap - w.cursor
-            let sl: rhi.BufferSlice = rhi.BufferSlice { buffer: rhi.MRHI_HANDLE_DYN_VBO, offset: vbo_off, length: vl }
-            if fits_gpu && fits_stream && rhi.CmdWriter.write_buffer(mut w, mut out, sl, vfx.vfx_draws[vi].verts_24b.view_of()) {
-                scratch.draw_v_offs.push(vbo_off)
-                scratch.draw_i_first.push((scratch.ibo_bytes.len() / 4u64).to_u32())
-                scratch.draw_tex_h.push(th)
-                let ii: u64 = 0u64
-                while ii < vfx.vfx_draws[vi].indices.len() {
-                    let io: u64 = scratch.ibo_bytes.len()
-                    scratch.ibo_bytes.push(0u8); scratch.ibo_bytes.push(0u8); scratch.ibo_bytes.push(0u8); scratch.ibo_bytes.push(0u8)
-                    wire.put_u32_le(mut scratch.ibo_bytes, io, vfx.vfx_draws[vi].indices[ii])
-                    ii += 1u64
+            if pm.is_particle {
+                let total_q: u64 = std.num.min(
+                    vfx.vfx_draws[vi].verts_24b.len() / 96u64,
+                    vfx.vfx_draws[vi].indices.len() / 6u64,
+                )
+                let env_add: u64 = if !has_any_draw { MRHI_PASS_ENVELOPE_BYTES } else { 0u64 }
+                let ibo_cmd_add: u64 = if !has_ibo_cmd { MRHI_SET_IBO_CMD_BYTES } else { 0u64 }
+                let cmd_add: u64 = env_add + ibo_cmd_add + MRHI_VFX_DRAW_CMD_BYTES
+                let fit_q: u64 = if vfx_overflow || total_q == 0u64 {
+                    0u64
+                } else {
+                    let vbo_q: u64 = if vbo_off <= MRHI_DYN_VBO_BYTES { (MRHI_DYN_VBO_BYTES - vbo_off) / 96u64 } else { 0u64 }
+                    let cur_ibo: u64 = scratch.ibo_bytes.len()
+                    let ibo_q: u64 = if cur_ibo <= MRHI_DYN_IBO_BYTES { (MRHI_DYN_IBO_BYTES - cur_ibo) / 24u64 } else { 0u64 }
+                    // Both 96 B (4 verts) and 24 B (6 u32 indices) are 8-byte aligned, so each quad adds exactly 120 B.
+                    let fixed: u64 = std.u64.saturating_add(
+                        std.u64.saturating_add(2u64 * rhi.MRHI_WRITE_BUFFER_PREFIX_BYTES, mrhi_align8(cur_ibo)),
+                        std.u64.saturating_add(pass_cmd_reserve, cmd_add),
+                    )
+                    let stream_rem: u64 = if w.cursor <= out_cap { out_cap - w.cursor } else { 0u64 }
+                    let stream_q: u64 = if stream_rem > fixed { (stream_rem - fixed) / 120u64 } else { 0u64 }
+                    std.num.min(total_q, std.num.min(vbo_q, std.num.min(ibo_q, stream_q)))
                 }
-                vbo_off = mrhi_align256(vbo_off + vl)
-                pass_cmd_reserve += cmd_add
-                has_any_draw = true
-                if new_ibo_len > 0u64 { has_ibo_cmd = true }
+                let emitted_q: u64 = 0u64
+                if fit_q > 0u64 {
+                    let vl: u64 = fit_q * 96u64
+                    let ic: u64 = fit_q * 6u64
+                    let sl: rhi.BufferSlice = rhi.BufferSlice { buffer: rhi.MRHI_HANDLE_DYN_VBO, offset: vbo_off, length: vl }
+                    if rhi.CmdWriter.write_buffer(mut w, mut out, sl, vfx.vfx_draws[vi].verts_24b[0u64..vl]) {
+                        scratch.draw_v_offs.push(vbo_off)
+                        scratch.draw_v_lens.push(vl)
+                        scratch.draw_i_first.push((scratch.ibo_bytes.len() / 4u64).to_u32())
+                        scratch.draw_i_count.push(ic.to_u32())
+                        scratch.draw_tex_h.push(th)
+                        let ii: u64 = 0u64
+                        while ii < ic {
+                            let io: u64 = scratch.ibo_bytes.len()
+                            scratch.ibo_bytes.push(0u8); scratch.ibo_bytes.push(0u8); scratch.ibo_bytes.push(0u8); scratch.ibo_bytes.push(0u8)
+                            wire.put_u32_le(mut scratch.ibo_bytes, io, vfx.vfx_draws[vi].indices[ii])
+                            ii += 1u64
+                        }
+                        vbo_off = mrhi_align256(vbo_off + vl)
+                        pass_cmd_reserve += cmd_add
+                        has_any_draw = true
+                        has_ibo_cmd = true
+                        emitted_q = fit_q
+                    }
+                }
+                if emitted_q == 0u64 {
+                    vfx_overflow = true
+                    res.dropped_vfx_draws += 1u64
+                    scratch.draw_v_offs.push(0u64)
+                    scratch.draw_v_lens.push(0u64)
+                    scratch.draw_i_first.push(0u32)
+                    scratch.draw_i_count.push(0u32)
+                    scratch.draw_tex_h.push(0u64)
+                } else if emitted_q < total_q || pm.pre_dropped > 0u64 {
+                    vfx_overflow = true
+                }
+                let dropped_here: u64 = std.u64.saturating_add(total_q - emitted_q, pm.pre_dropped)
+                if dropped_here > 0u64 {
+                    res.dropped_particles = std.u64.saturating_add(res.dropped_particles, dropped_here)
+                    mrhi_add_owner_drop(mut particle_slot_drops, pm.owner, dropped_here)
+                }
             } else {
-                vfx_overflow = true
-                res.dropped_vfx_draws += 1u64
-                scratch.draw_v_offs.push(0u64)
-                scratch.draw_i_first.push(0u32)
-                scratch.draw_tex_h.push(0u64)
+                let vl: u64 = vfx.vfx_draws[vi].verts_24b.len()
+                let ic: u64 = vfx.vfx_draws[vi].indices.len()
+                let il: u64 = std.u64.saturating_mul(ic, 4u64)
+                let fits_gpu: bool = !vfx_overflow
+                    && vbo_off <= MRHI_DYN_VBO_BYTES
+                    && vl <= MRHI_DYN_VBO_BYTES - vbo_off
+                    && scratch.ibo_bytes.len() <= MRHI_DYN_IBO_BYTES
+                    && il <= MRHI_DYN_IBO_BYTES - scratch.ibo_bytes.len()
+                let env_add: u64 = if !has_any_draw { MRHI_PASS_ENVELOPE_BYTES } else { 0u64 }
+                let new_ibo_len: u64 = std.u64.saturating_add(scratch.ibo_bytes.len(), il)
+                let new_ibo_rec: u64 = if new_ibo_len > 0u64 {
+                    std.u64.saturating_add(rhi.MRHI_WRITE_BUFFER_PREFIX_BYTES, mrhi_align8(new_ibo_len))
+                } else {
+                    0u64
+                }
+                let ibo_cmd_add: u64 = if new_ibo_len > 0u64 && !has_ibo_cmd { MRHI_SET_IBO_CMD_BYTES } else { 0u64 }
+                let v_rec: u64 = std.u64.saturating_add(rhi.MRHI_WRITE_BUFFER_PREFIX_BYTES, mrhi_align8(vl))
+                let cmd_add: u64 = env_add + ibo_cmd_add + MRHI_VFX_DRAW_CMD_BYTES
+                let need: u64 = std.u64.saturating_add(
+                    std.u64.saturating_add(v_rec, new_ibo_rec),
+                    std.u64.saturating_add(pass_cmd_reserve, cmd_add),
+                )
+                let fits_stream: bool = w.cursor <= out_cap && need <= out_cap - w.cursor
+                let sl: rhi.BufferSlice = rhi.BufferSlice { buffer: rhi.MRHI_HANDLE_DYN_VBO, offset: vbo_off, length: vl }
+                if fits_gpu && fits_stream && rhi.CmdWriter.write_buffer(mut w, mut out, sl, vfx.vfx_draws[vi].verts_24b.view_of()) {
+                    scratch.draw_v_offs.push(vbo_off)
+                    scratch.draw_v_lens.push(vl)
+                    scratch.draw_i_first.push((scratch.ibo_bytes.len() / 4u64).to_u32())
+                    scratch.draw_i_count.push(ic.to_u32())
+                    scratch.draw_tex_h.push(th)
+                    let ii: u64 = 0u64
+                    while ii < ic {
+                        let io: u64 = scratch.ibo_bytes.len()
+                        scratch.ibo_bytes.push(0u8); scratch.ibo_bytes.push(0u8); scratch.ibo_bytes.push(0u8); scratch.ibo_bytes.push(0u8)
+                        wire.put_u32_le(mut scratch.ibo_bytes, io, vfx.vfx_draws[vi].indices[ii])
+                        ii += 1u64
+                    }
+                    vbo_off = mrhi_align256(vbo_off + vl)
+                    pass_cmd_reserve += cmd_add
+                    has_any_draw = true
+                    if new_ibo_len > 0u64 { has_ibo_cmd = true }
+                } else {
+                    vfx_overflow = true
+                    res.dropped_vfx_draws += 1u64
+                    scratch.draw_v_offs.push(0u64)
+                    scratch.draw_v_lens.push(0u64)
+                    scratch.draw_i_first.push(0u32)
+                    scratch.draw_i_count.push(0u32)
+                    scratch.draw_tex_h.push(0u64)
+                }
             }
         } else {
             scratch.draw_v_offs.push(0u64)
+            scratch.draw_v_lens.push(0u64)
             scratch.draw_i_first.push(0u32)
+            scratch.draw_i_count.push(0u32)
             scratch.draw_tex_h.push(0u64)
         }
         vi += 1u64
@@ -2330,6 +2676,10 @@ priv fn build_mrhi_world_stream_owned(
                     scratch.draw_tex_h[dvi] = 0u64
                 }
                 dvi += 1u64
+            }
+            if vfx_particle_meta.len() > 0u64 {
+                mrhi_zero_u32_slice(mut particle_slot_drops)
+                res.dropped_particles = mrhi_count_all_ready_particles(vfx, vfx_particle_meta, ready_textures, mut particle_slot_drops)
             }
             if scratch.batches.len() == 0u64 {
                 res.byte_len = if w.cmd_count > 0u32 { w.byte_len() } else { 0u64 }
@@ -2358,6 +2708,10 @@ priv fn build_mrhi_world_stream_owned(
         if scratch.batches.len() > 0u64 {
             mrhi_zero_u32_slice(mut slot_drops)
             res.dropped_instances = mrhi_v32_count_all_ready(mesh_draws, mesh_draw_owners, mesh_indices, mesh_textures, ready_textures, mut slot_drops)
+        }
+        if vfx_particle_meta.len() > 0u64 {
+            mrhi_zero_u32_slice(mut particle_slot_drops)
+            res.dropped_particles = mrhi_count_all_ready_particles(vfx, vfx_particle_meta, ready_textures, mut particle_slot_drops)
         }
         res.byte_len = if w.cmd_count > 0u32 { w.byte_len() } else { 0u64 }
         return res
@@ -2393,12 +2747,12 @@ priv fn build_mrhi_world_stream_owned(
         if tid != 0u64 {
             let mid: u64 = vfx.vfx_draws[di2].material_id.to_u64()
             let sh: u64 = mrhi_sampler_for_tex(tex_flags, vfx.vfx_draws[di2].tex_id)
-            let vsl: rhi.BufferSlice = rhi.BufferSlice { buffer: rhi.MRHI_HANDLE_DYN_VBO, offset: scratch.draw_v_offs[di2], length: vfx.vfx_draws[di2].verts_24b.len() }
+            let vsl: rhi.BufferSlice = rhi.BufferSlice { buffer: rhi.MRHI_HANDLE_DYN_VBO, offset: scratch.draw_v_offs[di2], length: scratch.draw_v_lens[di2] }
             pass_ok = rhi.CmdWriter.set_pipeline(mut w, mut out, mid)
                 && rhi.CmdWriter.set_uniform_buffer(mut w, mut out, 0u32, frame_sl)
                 && rhi.CmdWriter.set_uniform_texture(mut w, mut out, 1u32, tid, sh)
                 && rhi.CmdWriter.set_vertex_buffer(mut w, mut out, 0u32, vsl)
-                && rhi.CmdWriter.draw_indexed(mut w, mut out, vfx.vfx_draws[di2].indices.len().to_u32(), 1u32, scratch.draw_i_first[di2], 0i32, 0u32)
+                && rhi.CmdWriter.draw_indexed(mut w, mut out, scratch.draw_i_count[di2], 1u32, scratch.draw_i_first[di2], 0i32, 0u32)
         }
         di2 += 1u64
     }
@@ -2407,6 +2761,10 @@ priv fn build_mrhi_world_stream_owned(
         if scratch.batches.len() > 0u64 {
             mrhi_zero_u32_slice(mut slot_drops)
             res.dropped_instances = mrhi_v32_count_all_ready(mesh_draws, mesh_draw_owners, mesh_indices, mesh_textures, ready_textures, mut slot_drops)
+        }
+        if vfx_particle_meta.len() > 0u64 {
+            mrhi_zero_u32_slice(mut particle_slot_drops)
+            res.dropped_particles = mrhi_count_all_ready_particles(vfx, vfx_particle_meta, ready_textures, mut particle_slot_drops)
         }
         res.byte_len = 0u64
         return res
@@ -2467,7 +2825,7 @@ priv fn mrhi_record_world_overflow(mut b: HostBridge, res: MrhiWorldStreamResult
         b.mrhi_overflow_peak = dropped
     }
     if first || (frame_n % MRHI_OVERFLOW_WARN_INTERVAL_FRAMES) == 0u64 {
-        let msg: str = "MRHI_WORLD_OVERFLOW: frame exceeded ${cap} B stream or dynamic buffer limit; drew prefix and dropped ${dropped} item(s) (instances=${res.dropped_instances}, decals=${res.dropped_decals}, vfx=${res.dropped_vfx_draws}, uploads=${res.dropped_uploads}, peak=${b.mrhi_overflow_peak}, total=${b.mrhi_overflow_dropped_total})"
+        let msg: str = "MRHI_WORLD_OVERFLOW: frame exceeded ${cap} B stream or dynamic buffer limit; drew prefix and dropped ${dropped} item(s) (instances=${res.dropped_instances}, decals=${res.dropped_decals}, vfx=${res.dropped_vfx_draws}, particles=${res.dropped_particles}, uploads=${res.dropped_uploads}, peak=${b.mrhi_overflow_peak}, total=${b.mrhi_overflow_dropped_total})"
         let emitted: bool = dual_ring_diag_push(
             b.diag_ring_addr,
             DIAG_SEV_WARN,
@@ -2509,7 +2867,14 @@ priv fn mrhi_fold_beams_and_particles(mut b: HostBridge, fbh: i32, want_cap: u64
     }
     if b.sim.particle_draws.len() > 0u64 {
         let pd: Vec<marrow.ParticleDrawBatch> = std.mem.replace<Vec<marrow.ParticleDrawBatch>>(mut b.sim.particle_draws, Vec.new<marrow.ParticleDrawBatch>())
-        mrhi_append_particles(pd.view_of(), mut b.sim.vfx)
+        let po: Vec<u32> = std.mem.replace<Vec<u32>>(mut b.particle_draw_owners, Vec.new<u32>())
+        let pm: Vec<MrhiVfxParticleMeta> = std.mem.replace<Vec<MrhiVfxParticleMeta>>(mut b.mrhi_vfx_particle_meta, Vec.new<MrhiVfxParticleMeta>())
+        let fd: Vec<MrhiParticleFoldDrop> = std.mem.replace<Vec<MrhiParticleFoldDrop>>(mut b.mrhi_particle_fold_drops, Vec.new<MrhiParticleFoldDrop>())
+        mrhi_append_particles(pd.view_of(), po.view_of(), b.mrhi_ready_textures, want_cap, mut b.sim.vfx, mut pm, mut fd)
+        b.mrhi_vfx_particle_meta = move pm
+        b.mrhi_particle_fold_drops = move fd
+    } else if !b.particle_draw_owners.is_empty() {
+        b.particle_draw_owners.clear()
     }
     mrhi_add_hidden_beams(mut b, hidden, want_cap)
 }
@@ -3163,6 +3528,10 @@ pub fn rt_flush_mrhi_vfx(bh: u64, fbw: i32, fbh: i32) needs { sys.SysC } {
         mrhi_zero_u32_slice(mut b_sl3[0u64].mrhi_dropped_instances)
         b_sl3[0u64].mrhi_dropped_instances_any = false
     }
+    if b_sl3[0u64].mrhi_dropped_particles_any {
+        mrhi_zero_u32_slice(mut b_sl3[0u64].mrhi_dropped_particles)
+        b_sl3[0u64].mrhi_dropped_particles_any = false
+    }
 
     if fbw > 0i32 && fbh > 0i32 {
         let has_world: bool = b_sl3[0u64].sim.vfx.vfx_draws.len() > 0u64
@@ -3178,37 +3547,68 @@ pub fn rt_flush_mrhi_vfx(bh: u64, fbw: i32, fbh: i32) needs { sys.SysC } {
             if has_world {
                 let wscratch: MrhiWorldScratch = std.mem.replace<MrhiWorldScratch>(mut b_sl3[0u64].mrhi_world_scratch, MrhiWorldScratch.new())
                 let slot_drops: Vec<u32> = std.mem.replace<Vec<u32>>(mut b_sl3[0u64].mrhi_dropped_instances, Vec.new<u32>())
-                let wres: MrhiWorldStreamResult = build_mrhi_world_stream_owned(
-                    b_sl3[0u64].sim.vfx, b_sl3[0u64].sim.bone_uploads.view_of(),
+                let p_slot_drops: Vec<u32> = std.mem.replace<Vec<u32>>(mut b_sl3[0u64].mrhi_dropped_particles, Vec.new<u32>())
+                let wres: MrhiWorldStreamResult = build_mrhi_world_stream_owned_ex(
+                    b_sl3[0u64].sim.vfx, b_sl3[0u64].mrhi_vfx_particle_meta.view_of(),
+                    b_sl3[0u64].sim.bone_uploads.view_of(),
                     b_sl3[0u64].sim.mesh_draws.view_of(), b_sl3[0u64].mesh_draw_owners.view_of(),
                     b_sl3[0u64].mrhi_mesh_indices,
                     b_sl3[0u64].mrhi_mesh_flags, b_sl3[0u64].sim.mesh_textures.view_of(),
                     b_sl3[0u64].mrhi_tex_flags, b_sl3[0u64].mrhi_ready_textures,
                     fbw.to_u32(), fbh.to_u32(),
                     b_sl3[0u64].cam_yaw, b_sl3[0u64].cam_pitch,
-                    rhi.MRHI_DYN_INST_VBO_BYTES, mut wscratch, mut slot_drops, mut buf,
+                    rhi.MRHI_DYN_INST_VBO_BYTES, mut wscratch, mut slot_drops, mut p_slot_drops, mut buf,
                 )
                 b_sl3[0u64].mrhi_world_scratch = move wscratch
                 let any_dropped: bool = wres.dropped_instances > 0u64
+                let any_p_dropped: bool = wres.dropped_particles > 0u64
                 if wres.byte_len >= rhi.MRHI_HEADER_BYTES {
                     let ok: bool = mrhi_push_submit(mut b_sl3[0u64], 0u16, buf[0u64..wres.byte_len])
-                    if !ok && mrhi_has_client_ring(b_sl3[0u64]) && b_sl3[0u64].sim.mesh_draws.len() > 0u64 {
-                        mrhi_zero_u32_slice(mut slot_drops)
-                        let all_d: u64 = mrhi_v32_count_all_ready(
-                            b_sl3[0u64].sim.mesh_draws.view_of(),
-                            b_sl3[0u64].mesh_draw_owners.view_of(),
-                            b_sl3[0u64].mrhi_mesh_indices,
-                            b_sl3[0u64].sim.mesh_textures.view_of(),
-                            b_sl3[0u64].mrhi_ready_textures,
-                            mut slot_drops,
-                        )
-                        if all_d > 0u64 {
-                            any_dropped = true
+                    if !ok && mrhi_has_client_ring(b_sl3[0u64]) {
+                        if b_sl3[0u64].sim.mesh_draws.len() > 0u64 {
+                            mrhi_zero_u32_slice(mut slot_drops)
+                            let all_d: u64 = mrhi_v32_count_all_ready(
+                                b_sl3[0u64].sim.mesh_draws.view_of(),
+                                b_sl3[0u64].mesh_draw_owners.view_of(),
+                                b_sl3[0u64].mrhi_mesh_indices,
+                                b_sl3[0u64].sim.mesh_textures.view_of(),
+                                b_sl3[0u64].mrhi_ready_textures,
+                                mut slot_drops,
+                            )
+                            if all_d > 0u64 {
+                                any_dropped = true
+                            }
                         }
+                        if b_sl3[0u64].mrhi_vfx_particle_meta.len() > 0u64 {
+                            mrhi_zero_u32_slice(mut p_slot_drops)
+                            let all_p: u64 = mrhi_count_all_ready_particles(
+                                b_sl3[0u64].sim.vfx,
+                                b_sl3[0u64].mrhi_vfx_particle_meta.view_of(),
+                                b_sl3[0u64].mrhi_ready_textures,
+                                mut p_slot_drops,
+                            )
+                            wres.dropped_particles = all_p
+                            if all_p > 0u64 {
+                                any_p_dropped = true
+                            }
+                        }
+                    }
+                }
+                if !b_sl3[0u64].mrhi_particle_fold_drops.is_empty() {
+                    let fd_n: u64 = mrhi_add_ready_fold_drops(
+                        b_sl3[0u64].mrhi_particle_fold_drops.view_of(),
+                        b_sl3[0u64].mrhi_ready_textures,
+                        mut p_slot_drops,
+                    )
+                    if fd_n > 0u64 {
+                        wres.dropped_particles = std.u64.saturating_add(wres.dropped_particles, fd_n)
+                        any_p_dropped = true
                     }
                 }
                 b_sl3[0u64].mrhi_dropped_instances = move slot_drops
                 b_sl3[0u64].mrhi_dropped_instances_any = any_dropped
+                b_sl3[0u64].mrhi_dropped_particles = move p_slot_drops
+                b_sl3[0u64].mrhi_dropped_particles_any = any_p_dropped
                 mrhi_record_world_overflow(mut b_sl3[0u64], wres, want_cap)
             } else if b_sl3[0u64].mrhi_overflow_active {
                 mrhi_clear_world_overflow(mut b_sl3[0u64])
@@ -3231,6 +3631,9 @@ pub fn rt_flush_mrhi_vfx(bh: u64, fbw: i32, fbh: i32) needs { sys.SysC } {
     b_sl3[0u64].sim.bone_uploads.clear()
     b_sl3[0u64].sim.mesh_draws.clear()
     b_sl3[0u64].mesh_draw_owners.clear()
+    b_sl3[0u64].particle_draw_owners.clear()
+    b_sl3[0u64].mrhi_vfx_particle_meta.clear()
+    b_sl3[0u64].mrhi_particle_fold_drops.clear()
     rt_box_put<HostBridge>(bh, move b_bx3)
 }
 

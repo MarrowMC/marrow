@@ -2182,6 +2182,7 @@ priv fn start_module(
             b_sl9[0u64].denied_svcs[(slot + i).to_u64()] = 0u64
             rt_svc_error_reset_slot_in(mut b_sl9[0u64], slot + i)
             rt_gpu_dropped_instances_clear_slot(mut b_sl9[0u64], slot + i)
+            rt_gpu_dropped_particles_clear_slot(mut b_sl9[0u64], slot + i)
             i += 1u32
         }
         rt_box_put<HostBridge>(bh, move b_bx9)
@@ -6976,6 +6977,19 @@ priv fn svc_dispatch_gpu(
         let dropped: u32 = rt_gpu_dropped_instances(b_sl_di[0u64], mod_slot)
         rt_box_put<HostBridge>(bh, move b_bx_di)
         svc_reply_u32(out_ptr, out_cap, dropped)
+    } else if op == marrow.OP_GPU_DROPPED_PARTICLES {
+        if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < 4u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let b_bx_dp: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl_dp: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx_dp)
+        if b_sl_dp[0u64].is_server_hook || (b_sl_dp[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+            rt_box_put<HostBridge>(bh, move b_bx_dp)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let dropped: u32 = rt_gpu_dropped_particles(b_sl_dp[0u64], mod_slot)
+        rt_box_put<HostBridge>(bh, move b_bx_dp)
+        svc_reply_u32(out_ptr, out_cap, dropped)
     } else if op == marrow.OP_GPU_BONES_UPLOAD {
         let r: prim.ByteReader = prim.ByteReader.new(in_bytes)
         let .Some(first_bone) = r.read_u16_le() else { return abi_vtable.SVC_ERR_BAD_ARG }
@@ -7015,7 +7029,7 @@ priv fn svc_dispatch_gpu(
         let copied: Vec<u8> = svc_copy_vec_from_slice(raw)
         let b_bx47: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_sl47: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx47)
-        b_sl47[0u64].sim.particle_draws.push(marrow.ParticleDrawBatch { blend: blend, tex_id: 0u32, instances_32b: move copied })
+        rt_gpu_queue_particle_draw(mut b_sl47[0u64], mod_slot, blend, 0u32, move copied)
         rt_box_put<HostBridge>(bh, move b_bx47)
         svc_reply_bool(out_ptr, out_cap, true)
     } else if op == marrow.OP_GPU_SET_CAMERA {

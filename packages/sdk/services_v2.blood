@@ -3913,6 +3913,14 @@ pub shareable service Gpu {
     /// On `26.4.1` `MRHI`, `0` (cutout) and `1` (alpha) currently draw with `GPU_MAT_VFX_ALPHA`
     /// and `2` (additive) draws with `GPU_MAT_VFX_ADDITIVE`. Returns `false` when `blend > 2`
     /// or `instances_32b` is empty or not a multiple of 32 bytes.
+    ///
+    /// Each particle expands into one 4-vertex (96 B) / 6-index (24 B) quad (120 B of `MRHI`
+    /// stream) and shares the frame's `MRHI` world stream (`1 MiB` with the shared arena, `60 KiB`
+    /// inline) and `1 MiB` dynamic vertex/index buffers after bones, lights, `Vertex32` meshes,
+    /// decals, and earlier VFX draws. When a batch exceeds the remaining budget, the leading
+    /// complete quads that fit are emitted in submission order (non-particle VFX draws stay atomic).
+    /// Call `Gpu.dropped_particles` on the next frame to check how many of this mod's ready
+    /// particles were dropped.
     fn particles_draw(blend: u8, instances_32b: [u8]) -> bool
     /// Enables or disables a detached camera override at world pose `(x, y, z, yaw, pitch)`. Shows the local
     /// player unless the camera is inside them, and hides hand and in-block overlay. Ignores non-finite values
@@ -4895,6 +4903,18 @@ pub shareable service Gpu {
     /// Replaced on the next finished frame and cleared on mod disable, reload, unload, quarantine,
     /// pack swap, world clear, or shutdown. Client-only.
     fn dropped_instances() -> u32
+    /// Returns the saturating count of this mod's ready particles (from `Gpu.particles_draw` and
+    /// `Gpu.particles_draw_textured`) dropped from the last finished `MRHI` world frame because the
+    /// shared stream, dynamic vertex/index buffer, or VFX draw cap filled up, or because the world
+    /// submit could not be pushed to the client command ring (one-frame lag, matching
+    /// `Gpu.dropped_instances`). Does not count batches whose custom texture is not yet uploaded or
+    /// draws cleared on a zero-sized framebuffer.
+    ///
+    /// Returns `0` when all ready particles fit, before the first finished frame, for an invalid
+    /// slot, or on the server (denied with `SVC_ERR_DENIED` on server hooks and dedicated servers).
+    /// Replaced on the next finished frame and cleared on mod disable, reload, unload, quarantine,
+    /// pack swap, world clear, or shutdown. Client-only.
+    fn dropped_particles() -> u32
     /// Queues the local player's own first-person arm (skin texture, slim or wide model, and outer
     /// sleeve layer) for the current frame in the exact same coordinate space and hand pass as
     /// `WORLD_ITEM_SPACE_CAMERA` (`+X` right, `+Y` up, `-Z` forward, unscaled `hud_fov_deg`

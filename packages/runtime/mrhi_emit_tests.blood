@@ -4803,3 +4803,230 @@ test "issue_2025_mrhi_append_beams_splits_additive_runs_and_applies_glow" {
     assert wire.get_u32_le(vfx_d.vfx_draws[2u64].verts_24b.view_of(), 20u64) == c
     assert wire.get_u32_le(vfx_d.vfx_draws[3u64].verts_24b.view_of(), 20u64) == c
 }
+
+@budget(max_heap_allocs: 0)
+priv fn mrhi_t_dropped_particles_read_zero_alloc(b: HostBridge, slot: u32) -> u32 {
+    rt_gpu_dropped_particles(b, slot)
+}
+
+priv fn mrhi_t_make_particles_n(n: u64, rgba_le: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled<u8>(n * 32u64, 0u8)
+    let i: u64 = 0u64
+    while i < n {
+        let o: u64 = i * 32u64
+        wire.put_u32_le(mut out, o, (i.to_f32() * 0.01f32).to_bits())
+        wire.put_u32_le(mut out, o + 4u64, 0.0f32.to_bits())
+        wire.put_u32_le(mut out, o + 8u64, 8.0f32.to_bits())
+        wire.put_u32_le(mut out, o + 12u64, 0.1f32.to_bits())
+        wire.put_u32_le(mut out, o + 24u64, rgba_le)
+        i += 1u64
+    }
+    out
+}
+
+priv fn mrhi_t_dispatch_dropped_particles(bh: u64, slot: u32, p_out: u64) -> (i32, u32) needs { sys.SysC } {
+    let rc: i32 = svc_dispatch_with_handles(
+        abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE,
+        0u64, slot, marrow.OP_GPU_DROPPED_PARTICLES,
+        0u64, 0u32, p_out, 4u32, 0u64, bh,
+    )
+    if rc == 4i32 {
+        let raw: [u8; 4] = [0u8; 4]
+        sys.SysC.msys_mem_copy(p_out, mut raw)
+        (rc, wire.get_u32_le(raw, 0u64))
+    } else {
+        (rc, 0u32)
+    }
+}
+
+priv fn mrhi_t_dispatch_particles_draw(bh: u64, slot: u32, blend: u8, inst: [u8], p_out: u64) -> i32 needs { sys.SysC, RtC } {
+    let req_len: u64 = 8u64 + inst.len()
+    let req: Vec<u8> = Vec.filled<u8>(req_len, 0u8)
+    req[0u64] = blend
+    wire.put_u32_le(mut req, 4u64, inst.len().to_u32())
+    let i: u64 = 0u64
+    while i < inst.len() { req[8u64 + i] = inst[i]; i += 1u64 }
+    let p_in: u64 = RtC.mrt_alloc_zero(req_len)
+    if p_in == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    defer RtC.mrt_free(p_in)
+    sys.SysC.msys_mem_write(p_in, req.view_of())
+    svc_dispatch_with_handles(
+        abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE,
+        0u64, slot, marrow.OP_GPU_PARTICLES_DRAW,
+        p_in, req_len.to_u32(), p_out, 1u32, 0u64, bh,
+    )
+}
+
+test "issue_2024_mrhi_particle_prefix_clamp_and_atomic_vfx" {
+    // 1. Exact prefix of complete quads (4 verts = 96 B, 6 indices = 24 B -> 120 B/quad).
+    //    Single particle draw overhead: header (16) + 2 * write_buffer prefix (64) + pass env (88) + set_ibo (24) + vfx_draw (160) = 352 B.
+    let fixed: u64 = rhi.MRHI_HEADER_BYTES + 2u64 * rhi.MRHI_WRITE_BUFFER_PREFIX_BYTES
+        + MRHI_PASS_ENVELOPE_BYTES + MRHI_SET_IBO_CMD_BYTES + MRHI_VFX_DRAW_CMD_BYTES
+    let vfx: marrow.SimGpuVfxState = marrow.SimGpuVfxState.new()
+    let meta: Vec<MrhiVfxParticleMeta> = Vec.new<MrhiVfxParticleMeta>()
+    let fdrops: Vec<MrhiParticleFoldDrop> = Vec.new<MrhiParticleFoldDrop>()
+    let ready: Set<u32> = Set.new<u32>()
+    let batches: [marrow.ParticleDrawBatch; 1] = [marrow.ParticleDrawBatch {
+        blend: 1u8, tex_id: 0u32, instances_32b: mrhi_t_make_particles_n(10u64, 0xFF112233u32),
+    }]
+    let owners: [u32; 1] = [2u32]
+    mrhi_append_particles(batches, owners, ready, MRHI_EMIT_BUF_BYTES, mut vfx, mut meta, mut fdrops)
+    assert vfx.vfx_draws.len() == 1u64 && meta.len() == 1u64 && meta[0u64].is_particle && meta[0u64].owner == 2u32
+    assert fdrops.len() == 0u64
+
+    let bones: [marrow.BoneUpload; 0] = []
+    let mdraws: [marrow.MeshDrawCall; 0] = []
+    let mowners: [u32; 0] = []
+    let mbinds: [marrow.MeshTexBind; 0] = []
+    let mi: Map<u32, u32> = Map.new<u32, u32>()
+    let mf: Map<u32, u32> = Map.new<u32, u32>()
+    let tf: Map<u32, u32> = Map.new<u32, u32>()
+    let scratch: MrhiWorldScratch = MrhiWorldScratch.new()
+    let mdrops: [u32; 8] = [0u32; 8]
+    let pdrops: [u32; 8] = [0u32; 8]
+
+    // Room for 4 quads + 112 spare bytes (not enough for a 5th 120 B quad): keeps 4, drops 6.
+    let cap4: u64 = fixed + 4u64 * 120u64 + 112u64
+    let out4: Vec<u8> = Vec.filled<u8>(cap4, 0u8)
+    let r4: MrhiWorldStreamResult = build_mrhi_world_stream_owned_ex(
+        vfx, meta.view_of(), bones, mdraws, mowners, mi, mf, mbinds, tf, ready,
+        640u32, 480u32, 0.0f32, 0.0f32, rhi.MRHI_DYN_INST_VBO_BYTES,
+        mut scratch, mut mdrops, mut pdrops, mut out4,
+    )
+    assert r4.byte_len == fixed + 4u64 * 120u64
+    assert r4.dropped_particles == 6u64
+    assert r4.dropped_vfx_draws == 0u64
+    assert pdrops[2u64] == 6u32
+    assert scratch.draw_i_count[0u64] == 24u32
+    assert scratch.draw_v_lens[0u64] == 4u64 * 96u64
+
+    // Same 10-quad geometry as a NON-particle VFX draw (empty meta) stays atomic (0 emitted, 1 draw dropped).
+    let no_meta: [MrhiVfxParticleMeta; 0] = []
+    let pdrops_np: [u32; 8] = [0u32; 8]
+    let r_np: MrhiWorldStreamResult = build_mrhi_world_stream_owned_ex(
+        vfx, no_meta, bones, mdraws, mowners, mi, mf, mbinds, tf, ready,
+        640u32, 480u32, 0.0f32, 0.0f32, rhi.MRHI_DYN_INST_VBO_BYTES,
+        mut scratch, mut mdrops, mut pdrops_np, mut out4,
+    )
+    assert r_np.byte_len == 0u64
+    assert r_np.dropped_vfx_draws == 1u64
+    assert r_np.dropped_particles == 0u64
+    assert pdrops_np[2u64] == 0u32
+
+    // 2. Early fold-time clamp: 500 particles with want_cap = 1200 B expands at most 10 quads and records pre_dropped = 490.
+    let vfx_e: marrow.SimGpuVfxState = marrow.SimGpuVfxState.new()
+    let meta_e: Vec<MrhiVfxParticleMeta> = Vec.new<MrhiVfxParticleMeta>()
+    let fd_e: Vec<MrhiParticleFoldDrop> = Vec.new<MrhiParticleFoldDrop>()
+    let big: [marrow.ParticleDrawBatch; 2] = [
+        marrow.ParticleDrawBatch { blend: 2u8, tex_id: 0u32, instances_32b: mrhi_t_make_particles_n(500u64, 0xFFFFFFFFu32) },
+        marrow.ParticleDrawBatch { blend: 2u8, tex_id: 0u32, instances_32b: mrhi_t_make_particles_n(7u64, 0xFFFFFFFFu32) },
+    ]
+    mrhi_append_particles(big, [3u32, 4u32], ready, 1200u64, mut vfx_e, mut meta_e, mut fd_e)
+    assert vfx_e.vfx_draws.len() == 1u64
+    assert vfx_e.vfx_draws[0u64].verts_24b.len() == 10u64 * 96u64
+    assert meta_e[0u64].pre_dropped == 490u64
+    assert fd_e.len() == 1u64 && fd_e[0u64].owner == 4u32 && fd_e[0u64].count == 7u64
+
+    // 3. Saturation at u32::MAX.
+    let sat: [u32; 4] = [0u32; 4]
+    mrhi_add_owner_drop(mut sat, 1u32, std.u32.MAX.to_u64() - 3u64)
+    mrhi_add_owner_drop(mut sat, 1u32, 100u64)
+    assert sat[1u64] == std.u32.MAX
+    mrhi_add_owner_drop(mut sat, MESH_DRAW_OWNER_NONE, 50u64)
+    assert sat[0u64] == 0u32
+}
+
+test "issue_2024_mrhi_OP_GPU_DROPPED_PARTICLES_vtable_isolation_and_clear" {
+    provide { sys.SysC, RtC } {
+        let cc: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(131072u64))
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        let p_in: u64 = RtC.mrt_alloc_zero(16u64)
+        assert cc != 0u64 && p_out != 0u64 && p_in != 0u64
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(p_out)
+        defer RtC.mrt_free(p_in)
+        assert dual_ring_init(cc, 131072u64)
+
+        let b0: HostBridge = HostBridge.new()
+        b0.ring_routes.is_dual = true
+        b0.ring_routes.client_cmd = cc
+        assert mrhi_t_dropped_particles_read_zero_alloc(b0, 0u32) == 0u32
+        assert mrhi_t_dropped_particles_read_zero_alloc(b0, MAX_MOD_SLOTS) == 0u32
+
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        // Wire validation and capability/null-handle gates.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_GPU_DROPPED_PARTICLES, p_in, 1u32, p_out, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_GPU_DROPPED_PARTICLES, 0u64, 0u32, p_out, 3u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, 0u64, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_GPU_DROPPED_PARTICLES, 0u64, 0u32, p_out, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_GPU_DROPPED_PARTICLES, 0u64, 0u32, p_out, 4u32, 0u64, 0u64) == abi_vtable.SVC_ERR_UNSUPPORTED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, 0u64, MAX_MOD_SLOTS, marrow.OP_GPU_DROPPED_PARTICLES, 0u64, 0u32, p_out, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Inline 61,440 B buffer:
+        //   slot 1 submits 400 particles (fits completely: 16 + 32 + 400*96 + 32 + 400*24 + 88 + 24 + 160 = 48,352 B).
+        //   slot 5 submits 200 particles (adds 32 B vbo hdr + 160 B draw cmd = 192 B; remaining = 61,440 - 48,352 - 192 = 12,896 B -> 107 quads fit, 93 dropped).
+        //   slot 9 submits 15 particles with unready tex_id 77 (not counted as dropped).
+        let p400: Vec<u8> = mrhi_t_make_particles_n(400u64, 0xFF00FF00u32)
+        let p200: Vec<u8> = mrhi_t_make_particles_n(200u64, 0xFFFF00FFu32)
+        let p15: Vec<u8> = mrhi_t_make_particles_n(15u64, 0xFF0000FFu32)
+        assert mrhi_t_dispatch_particles_draw(bh, 1u32, 1u8, p400.view_of(), p_out) == 1i32
+        assert mrhi_t_dispatch_particles_draw(bh, 5u32, 2u8, p200.view_of(), p_out) == 1i32
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            rt_gpu_queue_particle_draw(mut sl[0u64], 9u32, 1u8, 77u32, move p15)
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        // One-frame lag: still 0 before rt_flush_mrhi_vfx.
+        assert mrhi_t_dispatch_dropped_particles(bh, 5u32, p_out) == (4i32, 0u32)
+
+        rt_flush_mrhi_vfx(bh, 640i32, 480i32)
+        let ring_out: Vec<u8> = Vec.filled<u8>(65536u64, 0u8)
+        let _ = dual_ring_cmd_pop(cc, mut ring_out)
+
+        let fixed1: u64 = rhi.MRHI_HEADER_BYTES + 2u64 * rhi.MRHI_WRITE_BUFFER_PREFIX_BYTES
+            + MRHI_PASS_ENVELOPE_BYTES + MRHI_SET_IBO_CMD_BYTES + MRHI_VFX_DRAW_CMD_BYTES
+        let used1: u64 = fixed1 + 400u64 * 120u64
+        let rem2: u64 = MRHI_EMIT_BUF_BYTES - used1 - (rhi.MRHI_WRITE_BUFFER_PREFIX_BYTES + MRHI_VFX_DRAW_CMD_BYTES)
+        let expect_fit2: u64 = rem2 / 120u64
+        let expect_drop2: u32 = (200u64 - expect_fit2).to_u32()
+        assert expect_fit2 > 0u64 && expect_fit2 < 200u64
+        assert mrhi_t_dispatch_dropped_particles(bh, 1u32, p_out) == (4i32, 0u32)
+        assert mrhi_t_dispatch_dropped_particles(bh, 5u32, p_out) == (4i32, expect_drop2)
+        assert mrhi_t_dispatch_dropped_particles(bh, 9u32, p_out) == (4i32, 0u32)
+
+        // Server hook and dedicated server deny vtable call and return 0 from helper.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_server_hook = true
+            assert mrhi_t_dropped_particles_read_zero_alloc(sl[0u64], 5u32) == 0u32
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert mrhi_t_dispatch_dropped_particles(bh, 5u32, p_out) == (abi_vtable.SVC_ERR_DENIED, 0u32)
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_server_hook = false
+            sl[0u64].host_flags = wire.HOST_FLAG_SERVER
+            assert mrhi_t_dropped_particles_read_zero_alloc(sl[0u64], 5u32) == 0u32
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert mrhi_t_dispatch_dropped_particles(bh, 5u32, p_out) == (abi_vtable.SVC_ERR_DENIED, 0u32)
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].host_flags = 0u32
+            sl[0u64].mrhi_dropped_particles[6u64] = 11u32
+            let _ = rt_lod_clear_slot(mut sl[0u64], 5u32)
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert mrhi_t_dispatch_dropped_particles(bh, 5u32, p_out) == (4i32, 0u32)
+        assert mrhi_t_dispatch_dropped_particles(bh, 6u32, p_out) == (4i32, 11u32)
+
+        // Next clean frame resets all latched counts to 0.
+        rt_flush_mrhi_vfx(bh, 640i32, 480i32)
+        assert mrhi_t_dispatch_dropped_particles(bh, 6u32, p_out) == (4i32, 0u32)
+    }
+}

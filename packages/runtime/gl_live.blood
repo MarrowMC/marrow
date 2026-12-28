@@ -1371,6 +1371,7 @@ priv fn rt_gl_aux_restore_bridge_3d(
     br_sl18[0u64].sim.beam_draws = move beam_draws
     br_sl18[0u64].sim.volumetric_beams = move vol_beams
     br_sl18[0u64].sim.particle_draws = move particle_draws
+    br_sl18[0u64].particle_draw_owners.clear()
     rt_box_put<HostBridge>(bh, move br_bx18)
 }
 

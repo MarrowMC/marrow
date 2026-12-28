@@ -963,7 +963,7 @@ priv fn rt_dispatch_gpu_client_vfx(
             rt_box_put<HostBridge>(bh, move b_bx)
             return abi_vtable.SVC_ERR_DENIED
         }
-        b_sl[0u64].sim.particle_draws.push(marrow.ParticleDrawBatch { blend, tex_id, instances_32b: move copied })
+        rt_gpu_queue_particle_draw(mut b_sl[0u64], mod_slot, blend, tex_id, move copied)
         rt_box_put<HostBridge>(bh, move b_bx)
         return svc_reply_bool(out_ptr, out_cap, true)
     } else if op == marrow.OP_GPU_SET_WEATHER_SUPPRESS {

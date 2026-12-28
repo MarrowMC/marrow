@@ -519,6 +519,7 @@ priv fn mock_dispatch(
             let _ = encode_u32_resp(mut out, 77u32)
             mock_finish(lm, 4u64)
         },
+        0x067Au32 => { let _ = encode_u32_resp(mut out, 53u32); mock_finish(lm, 4u64) },
         0x0679u32 => {
             if decode_player_arm_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -3624,6 +3625,7 @@ test "bmod_layers_reject_ungranted_and_unbound_without_calling_trampoline" {
                         assert Gpu.camera_pose() == camera_pose_empty()
                         assert Gpu.mesh_register(1u64) == 0u32
                         assert Gpu.dropped_instances() == 0u32
+                        assert Gpu.dropped_particles() == 0u32
                         assert !Gpu.set_sky_override(6000i64, 0.0f32, 0.0f32)
                         assert !Gpu.held_item_tint_set(player_entity(9u32), HAND_OFF, 0x00FF_00FFu32)
                         assert !Gpu.slot_tint_set(SLOT_TINT_OFFHAND, 0xFF00_00FFu32)
@@ -15221,5 +15223,24 @@ test "issue_2060_bmod_entity_query_infos_probe_and_zero_alloc" {
             assert inf[k].type_hash == 0x88u64 && inf[k].health == (k + 1u64).to_f32()
         }
         assert ids[w].bits == 0u64
+    }
+}
+
+test "issue_2024_bmod_gpu_dropped_particles_loopback" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Gpu = BmodGpuLayer(ctx) } {
+            assert Gpu.dropped_particles() == 53u32
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_DROPPED_PARTICLES)
+            assert mock_last_req(s).len() == 0u64
+        }
+        let before: u64 = mock_call_count(s)
+        provide { marrow.Gpu = BmodGpuLayer(ctx_no) } {
+            assert Gpu.dropped_particles() == 0u32
+        }
+        assert mock_call_count(s) == before
     }
 }

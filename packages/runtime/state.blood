@@ -1155,6 +1155,12 @@ pub struct HostBridge {
     pub light_draw_owners: Vec<u32>
     /// Owning mod slot for each entry in `sim.mesh_draws` (`MESH_DRAW_OWNER_NONE` when unowned or cleared).
     pub mesh_draw_owners: Vec<u32>
+    /// Parallel owner mod-slot vector for `sim.particle_draws` (`MESH_DRAW_OWNER_NONE` when unowned).
+    pub particle_draw_owners: Vec<u32>
+    /// Parallel particle-batch metadata for `sim.vfx.vfx_draws` (empty on frames without particles).
+    pub mrhi_vfx_particle_meta: Vec<MrhiVfxParticleMeta>
+    /// Whole particle batches skipped during folding before `build_mrhi_world_stream_owned_ex`.
+    pub mrhi_particle_fold_drops: Vec<MrhiParticleFoldDrop>
     /// Queued 1-based `mesh_id` handles removed by `Gpu.mesh_unregister` for `gl_live` to free on the GPU thread.
     pub pending_mesh_unregisters: Vec<u32>
     /// Queued custom RGBA8 2D texture uploads staged by `Gpu.texture_upload_rgba8` for the GL thread to drain into `Batch3D`.
@@ -1225,6 +1231,10 @@ pub struct HostBridge {
     pub mrhi_dropped_instances: Vec<u32>
     /// `true` when any entry in `mrhi_dropped_instances` may be non-zero (fast-path O(1) clear on clean frames).
     pub mrhi_dropped_instances_any: bool
+    /// Per-mod-slot saturating count of ready particles dropped from the last finished `MRHI` world frame.
+    pub mrhi_dropped_particles: Vec<u32>
+    /// `true` when any entry in `mrhi_dropped_particles` may be non-zero (fast-path O(1) clear on clean frames).
+    pub mrhi_dropped_particles_any: bool
     /// `true` when a host terrain pipeline is active for `Gpu.terrain_host_pass` and `Gpu.terrain_region_submit` requests.
     pub terrain_host_pass_active: bool
     /// `true` once the one-time `GPU_TERRAIN_REGION_UNWIRED` diagnostic warning has been emitted this session.
@@ -2326,6 +2336,9 @@ pub fn HostBridge.new() -> HostBridge {
         pending_mesh_uploads: Vec.new<marrow.MeshUploadV32>(),
         light_draw_owners: Vec.new<u32>(),
         mesh_draw_owners: Vec.new<u32>(),
+        particle_draw_owners: Vec.new<u32>(),
+        mrhi_vfx_particle_meta: Vec.new<MrhiVfxParticleMeta>(),
+        mrhi_particle_fold_drops: Vec.new<MrhiParticleFoldDrop>(),
         pending_mesh_unregisters: Vec.new<u32>(),
         pending_tex_uploads: Vec.new<marrow.TexUploadRgba8>(),
         pending_mesh_tex_binds: Vec.new<marrow.MeshTexBind>(),
@@ -2360,6 +2373,8 @@ pub fn HostBridge.new() -> HostBridge {
         mrhi_overflow_dropped_total: 0u64,
         mrhi_dropped_instances: Vec.filled<u32>(MAX_MOD_SLOTS.to_u64(), 0u32),
         mrhi_dropped_instances_any: false,
+        mrhi_dropped_particles: Vec.filled<u32>(MAX_MOD_SLOTS.to_u64(), 0u32),
+        mrhi_dropped_particles_any: false,
         terrain_host_pass_active: false,
         warned_terrain_region_unwired: false,
         pending_terrain_host_pass_mask: 0u8,

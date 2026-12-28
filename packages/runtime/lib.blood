@@ -302,7 +302,11 @@ priv fn rt_clear_bridge_gpu_v2_queues(mut b: HostBridge) {
     b.sim.light_draws.clear()
     b.light_draw_owners.clear()
     b.mesh_draw_owners.clear()
+    b.particle_draw_owners.clear()
+    b.mrhi_vfx_particle_meta.clear()
+    b.mrhi_particle_fold_drops.clear()
     rt_gpu_dropped_instances_clear_all(mut b)
+    rt_gpu_dropped_particles_clear_all(mut b)
     rt_clear_bridge_custom_textures(mut b)
     rt_gpu_stream_clear_all(mut b, false)
 }
@@ -6564,6 +6568,7 @@ priv fn flush_bridge_outputs(
     let particle_draws: Vec<marrow.ParticleDrawBatch> = if defer_client_out {
         Vec.new<marrow.ParticleDrawBatch>()
     } else {
+        b_sl37[0u64].particle_draw_owners.clear()
         std.mem.replace<Vec<marrow.ParticleDrawBatch>>(mut b_sl37[0u64].sim.particle_draws, Vec.new<marrow.ParticleDrawBatch>())
     }
     if !defer_client_out {
@@ -12144,6 +12149,9 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     b_sl62[0u64].sim.mesh_draws.clear()
     b_sl62[0u64].mesh_draw_owners.clear()
     b_sl62[0u64].sim.particle_draws.clear()
+    b_sl62[0u64].particle_draw_owners.clear()
+    b_sl62[0u64].mrhi_vfx_particle_meta.clear()
+    b_sl62[0u64].mrhi_particle_fold_drops.clear()
     b_sl62[0u64].sim.bone_uploads.clear()
     b_sl62[0u64].pending_mesh_uploads.clear()
     b_sl62[0u64].pending_mesh_unregisters.clear()
@@ -13257,6 +13265,9 @@ priv fn rt_dispatch_world_render_instanced_boxed(
     b_clr_sl64[0u64].sim.beam_draws.clear()
     b_clr_sl64[0u64].sim.volumetric_beams.clear()
     b_clr_sl64[0u64].sim.particle_draws.clear()
+    b_clr_sl64[0u64].particle_draw_owners.clear()
+    b_clr_sl64[0u64].mrhi_vfx_particle_meta.clear()
+    b_clr_sl64[0u64].mrhi_particle_fold_drops.clear()
     rt_box_put<HostBridge>(bh, move b_clr_bx64)
     record_trace_span(mut core_sl[0u64], t_start, std.sys.Clock.now(), diag.TRACE_SLOT_HOST, diag.TRACE_KIND_GPU)
     out_flags
