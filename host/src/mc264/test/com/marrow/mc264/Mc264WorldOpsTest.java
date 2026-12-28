@@ -771,6 +771,12 @@ public final class Mc264WorldOpsTest {
     }
 
     private static final class DetachedContainerBootstrapChecks {
+        private static final class ClickStubLevel extends net.minecraft.server.level.ServerLevel {
+            ClickStubLevel() { super(null, null, null, null, null, null, null, false); }
+            @Override public net.minecraft.world.flag.FeatureFlagSet enabledFeatures() {
+                return net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS;
+            }
+        }
         private static byte[] writeTag(net.minecraft.nbt.CompoundTag tag) {
             try {
                 java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
@@ -1073,6 +1079,126 @@ public final class Mc264WorldOpsTest {
                 Mc264DetachedContainers.clearSlot(null, 1);
                 checkEq(768, Mc264DetachedContainers.entryCountForTest(), "dc clearSlot removes only slot 1");
                 check(Mc264DetachedContainers.hasCapacity(9), "dc global cap freed");
+
+                // 8. #1994: enforce MAX_NBT_BYTES at the detached menu boundary with exact item conservation.
+                try {
+                    Class<?> uc = Class.forName("sun.misc.Unsafe");
+                    java.lang.reflect.Field uf = uc.getDeclaredField("theUnsafe");
+                    uf.setAccessible(true);
+                    Object unsafe = uf.get(null);
+                    var stubLvl = ContainerInUseBootstrapChecks.alloc(unsafe, ClickStubLevel.class);
+                    var hk = ContainerInUseBootstrapChecks.healthAccessor();
+                    var sp1 = ContainerInUseBootstrapChecks.newTestPlayer(unsafe, stubLvl, 901, hk);
+                    var sp2 = ContainerInUseBootstrapChecks.newTestPlayer(unsafe, stubLvl, 902, hk);
+                    java.util.function.IntFunction<net.minecraft.world.item.ItemStack> mkBig = bytes -> {
+                        var st = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.PAPER, 1);
+                        var ct = new net.minecraft.nbt.CompoundTag();
+                        ct.putByteArray("blob", new byte[bytes]);
+                        st.set(net.minecraft.core.component.DataComponents.CUSTOM_DATA,
+                            net.minecraft.world.item.component.CustomData.of(ct));
+                        return st;
+                    };
+                    var cState = Blocks.CHEST.defaultBlockState();
+                    var cBe = Mc264DetachedContainers.createUnplaced(Mc264DetachedContainers.Kind.CHEST, cState);
+                    var cBack = new Mc264DetachedContainers.DetachedBacking(Mc264DetachedContainers.Kind.CHEST);
+                    var cKey = new Mc264DetachedContainers.EntryKey(7, 1994L);
+                    var cEntry = new Mc264DetachedContainers.Entry(
+                        cKey, Mc264DetachedContainers.Kind.CHEST, cBe, cBack, 0, null, 0.0, 64.0, 0.0);
+                    cEntry.registries = regs;
+                    cEntry.baseMetadataSmall = true;
+                    cBack.bind(cEntry);
+                    check(Mc264DetachedContainers.putEntry(cEntry), "i1994: putEntry");
+
+                    var menu1 = cEntry.createMenu(11, sp1.getInventory());
+                    var menu2 = cEntry.createMenu(12, sp2.getInventory());
+                    var big15 = mkBig.apply(1_500_000);
+                    var big07 = mkBig.apply(700_000);
+
+                    // (a) PICKUP insert 1.5 MB fits under 2 MiB and pollEntry returns exact bytes.
+                    menu1.setCarried(big15.copy());
+                    menu1.clicked(0, 0, net.minecraft.world.inventory.ContainerInput.PICKUP, sp1);
+                    check(menu1.getCarried().isEmpty() && cBack.getItem(0).getCount() == 1 && cEntry.dirty,
+                        "i1994: 1.5 MB insert accepted");
+                    int measured15 = Mc264DetachedContainers.measureEncodedWithinLimit(
+                        cBe, regs, com.marrow.hostcore.DetachedContainerCodec.MAX_NBT_BYTES);
+                    check(measured15 > 1_500_000 && measured15 <= com.marrow.hostcore.DetachedContainerCodec.MAX_NBT_BYTES,
+                        "i1994: 1.5 MB measured within limit");
+                    byte[] pOut = new byte[16 + com.marrow.hostcore.DetachedContainerCodec.SYNC_CHUNK_MAX];
+                    byte[] got = new byte[measured15];
+                    int pOff = 0;
+                    long pGen = 0L;
+                    while (pOff < measured15) {
+                        int prc = Mc264DetachedContainers.pollEntry(
+                            cKey, 0, null, 0.0, 64.0, 0.0, measured15, pOff, pGen, regs, pOut, pOut.length);
+                        checkEq(com.marrow.hostcore.DetachedContainerCodec.POLL_STATUS_OK, pOut[0], "i1994: poll ok");
+                        checkEq(measured15, com.marrow.hostcore.HostCallCodec.getLe32(pOut, 4), "i1994: poll len");
+                        pGen = com.marrow.hostcore.HostCallCodec.getLe64(pOut, 8);
+                        int pn = prc - 16;
+                        System.arraycopy(pOut, 16, got, pOff, pn);
+                        pOff += pn;
+                    }
+                    check(!cEntry.dirty && got.length == measured15, "i1994: poll returned exact bytes");
+
+                    // (b) PICKUP insert 0.7 MB into slot 1 -> > 2 MiB -> rolled back with exact conservation.
+                    long revBefore = cEntry.dirtyRev;
+                    menu1.setCarried(big07.copy());
+                    menu1.clicked(1, 0, net.minecraft.world.inventory.ContainerInput.PICKUP, sp1);
+                    check(cBack.getItem(1).isEmpty() && cBack.getItem(0).getCount() == 1
+                        && menu1.getCarried().getCount() == 1 && !cEntry.dirty && cEntry.dirtyRev == revBefore,
+                        "i1994: PICKUP overflow rolled back");
+                    menu1.setCarried(net.minecraft.world.item.ItemStack.EMPTY);
+
+                    // (c) QUICK_MOVE (shift-click) 0.7 MB from player inv slot (menu slot 27 = inv slot 9) -> rolled back.
+                    sp1.getInventory().setItem(9, big07.copy());
+                    menu1.clicked(27, 0, net.minecraft.world.inventory.ContainerInput.QUICK_MOVE, sp1);
+                    check(cBack.getItem(1).isEmpty() && sp1.getInventory().getItem(9).getCount() == 1 && !cEntry.dirty,
+                        "i1994: QUICK_MOVE overflow rolled back");
+                    sp1.getInventory().setItem(9, net.minecraft.world.item.ItemStack.EMPTY);
+
+                    // (d) SWAP (hotbar 0) 0.7 MB into slot 1 -> rolled back.
+                    sp1.getInventory().setItem(0, big07.copy());
+                    menu1.clicked(1, 0, net.minecraft.world.inventory.ContainerInput.SWAP, sp1);
+                    check(cBack.getItem(1).isEmpty() && sp1.getInventory().getItem(0).getCount() == 1 && !cEntry.dirty,
+                        "i1994: SWAP overflow rolled back");
+                    sp1.getInventory().setItem(0, net.minecraft.world.item.ItemStack.EMPTY);
+
+                    // (e) QUICK_CRAFT (left-drag) 2x 0.7 MB across slots 1 and 2 -> rolled back.
+                    menu1.setCarried(big07.copyWithCount(2));
+                    menu1.clicked(-999, net.minecraft.world.inventory.AbstractContainerMenu.getQuickcraftMask(0, 0),
+                        net.minecraft.world.inventory.ContainerInput.QUICK_CRAFT, sp1);
+                    menu1.clicked(1, net.minecraft.world.inventory.AbstractContainerMenu.getQuickcraftMask(1, 0),
+                        net.minecraft.world.inventory.ContainerInput.QUICK_CRAFT, sp1);
+                    menu1.clicked(2, net.minecraft.world.inventory.AbstractContainerMenu.getQuickcraftMask(1, 0),
+                        net.minecraft.world.inventory.ContainerInput.QUICK_CRAFT, sp1);
+                    menu1.clicked(-999, net.minecraft.world.inventory.AbstractContainerMenu.getQuickcraftMask(2, 0),
+                        net.minecraft.world.inventory.ContainerInput.QUICK_CRAFT, sp1);
+                    check(cBack.getItem(1).isEmpty() && cBack.getItem(2).isEmpty()
+                        && menu1.getCarried().getCount() == 2 && !cEntry.dirty,
+                        "i1994: QUICK_CRAFT overflow rolled back");
+                    menu1.setCarried(net.minecraft.world.item.ItemStack.EMPTY);
+
+                    // (f) Second viewer sharing the same Entry is also blocked from overflowing.
+                    menu2.setCarried(big07.copy());
+                    menu2.clicked(1, 0, net.minecraft.world.inventory.ContainerInput.PICKUP, sp2);
+                    check(cBack.getItem(1).isEmpty() && menu2.getCarried().getCount() == 1 && !cEntry.dirty,
+                        "i1994: second viewer overflow rolled back");
+                    menu2.setCarried(net.minecraft.world.item.ItemStack.EMPTY);
+
+                    // (g) Extraction from a container already over MAX_NBT_BYTES is still allowed.
+                    cBack.setItem(1, big07.copy());
+                    menu1.clicked(1, 0, net.minecraft.world.inventory.ContainerInput.PICKUP, sp1);
+                    check(cBack.getItem(1).isEmpty() && menu1.getCarried().getCount() == 1,
+                        "i1994: extraction from over-limit container allowed");
+                    menu1.setCarried(net.minecraft.world.item.ItemStack.EMPTY);
+
+                    // (h) measureEncodedWithinLimit rejects oversized BE cleanly.
+                    cBe.setItem(1, big07.copy());
+                    checkEq(-1, Mc264DetachedContainers.measureEncodedWithinLimit(
+                        cBe, regs, com.marrow.hostcore.DetachedContainerCodec.MAX_NBT_BYTES),
+                        "i1994: measureEncodedWithinLimit returns -1 on overflow");
+                } catch (Exception ex) {
+                    throw new RuntimeException("i1994 test setup failed", ex);
+                }
             } finally {
                 Mc264DetachedContainers.reset();
             }

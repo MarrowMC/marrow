@@ -286,6 +286,8 @@ pub fn sim_set_detached_container_lock_denied(
 }
 
 /// Simulates a viewer editing the live inventory of `(owner_slot, id)` on `SimHost`, marking it dirty.
+/// Unlike live menus (which roll back clicks exceeding `BE_NBT_MAX_BYTES`), this helper does not
+/// cap `new_nbt` so tests can still exercise `detached_container_poll`'s oversized-length reporting.
 pub fn sim_edit_detached_container(
     s: std.sync.Shared<std.sync.Mutex<SimState>>,
     owner_slot: u32,

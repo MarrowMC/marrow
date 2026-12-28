@@ -128,6 +128,86 @@ public final class Mc264DetachedContainers {
         }
     }
 
+    private static final class NbtLimitExceededException extends IOException {
+        private static final long serialVersionUID = 1L;
+        static final NbtLimitExceededException INSTANCE = new NbtLimitExceededException();
+
+        private NbtLimitExceededException() {
+            super("NBT exceeds MAX_NBT_BYTES");
+        }
+
+        @Override
+        public Throwable fillInStackTrace() {
+            return this;
+        }
+    }
+
+    /** Zero-buffer counting stream that aborts immediately at {@code maxBytes + 1}. */
+    private static final class CountingBoundedOutputStream extends java.io.OutputStream {
+        private final int maxBytes;
+        private int written;
+
+        CountingBoundedOutputStream(int maxBytes) {
+            this.maxBytes = maxBytes;
+        }
+
+        int written() {
+            return written;
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            if (written >= maxBytes) {
+                throw NbtLimitExceededException.INSTANCE;
+            }
+            written++;
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            if (len <= 0) {
+                return;
+            }
+            if (len > maxBytes - written) {
+                throw NbtLimitExceededException.INSTANCE;
+            }
+            written += len;
+        }
+    }
+
+    /**
+     * Conservative headroom reserved for up to 27 plain (empty {@code DataComponentPatch}) stacks
+     * when skipping exact NBT re-encoding on unpatched-only clicks.
+     */
+    private static final int PLAIN_ITEMS_HEADROOM_BYTES = 65_536;
+
+    /**
+     * Returns the exact encoded {@code saveWithoutMetadata} byte length when {@code <= maxBytes},
+     * or {@code -1} on error or as soon as output reaches {@code maxBytes + 1}.
+     */
+    static int measureEncodedWithinLimit(
+        RandomizableContainerBlockEntity be,
+        HolderGetter.Provider registries,
+        int maxBytes
+    ) {
+        if (be == null || registries == null || maxBytes < 0) {
+            return -1;
+        }
+        CompoundTag tag;
+        try {
+            tag = be.saveWithoutMetadata(registries);
+        } catch (RuntimeException e) {
+            return -1;
+        }
+        CountingBoundedOutputStream out = new CountingBoundedOutputStream(maxBytes);
+        try (DataOutputStream dos = new DataOutputStream(out)) {
+            NbtIo.write(tag, dos);
+        } catch (IOException | RuntimeException e) {
+            return -1;
+        }
+        return out.written();
+    }
+
     static final class DetachedBacking extends SimpleContainer {
         private final Kind kind;
         private Entry owner;
@@ -213,6 +293,8 @@ public final class Mc264DetachedContainers {
         long dirtyRev;
         byte[] cachedEncoded;
         long cachedRev = -1L;
+        HolderGetter.Provider registries;
+        boolean baseMetadataSmall;
         volatile boolean closed;
         volatile boolean removed;
 
@@ -263,50 +345,196 @@ public final class Mc264DetachedContainers {
             return sp.distanceToSqr(x, y, z) <= DetachedContainerCodec.MAX_REACH_SQ;
         }
 
+        private HolderGetter.Provider resolveRegistries(Player player) {
+            if (this.registries != null) {
+                return this.registries;
+            }
+            if (this.level != null) {
+                return this.level.registryAccess();
+            }
+            if (player != null && player.level() != null) {
+                return player.level().registryAccess();
+            }
+            return null;
+        }
+
+        /** Measures {@code backing} (with optional single-slot override) against {@code MAX_NBT_BYTES}. */
+        private int measureBackingWithinLimit(HolderGetter.Provider regs, int overrideSlot, ItemStack overrideStack) {
+            for (int i = 0; i < kind.slots; i++) {
+                ItemStack st = (i == overrideSlot) ? overrideStack : backing.getItem(i);
+                templateBe.setItem(i, st.isEmpty() ? ItemStack.EMPTY : st.copy());
+            }
+            return measureEncodedWithinLimit(templateBe, regs, DetachedContainerCodec.MAX_NBT_BYTES);
+        }
+
+        private void restoreBackingAndTemplate(ItemStack[] prevBacking) {
+            backing.suppressDirty = true;
+            try {
+                for (int i = 0; i < kind.slots; i++) {
+                    ItemStack st = prevBacking[i];
+                    backing.setItem(i, st);
+                    templateBe.setItem(i, st.isEmpty() ? ItemStack.EMPTY : st.copy());
+                }
+            } finally {
+                backing.suppressDirty = false;
+            }
+        }
+
+        /**
+         * Runs a menu click and atomically rolls back container, player inventory, and carried
+         * stack if the click would push the encoded container NBT past
+         * {@link DetachedContainerCodec#MAX_NBT_BYTES}. Pure extractions and shrinks are always
+         * allowed without re-encoding.
+         */
+        void guardedClick(
+            AbstractContainerMenu menu,
+            int slotIndex,
+            int button,
+            net.minecraft.world.inventory.ContainerInput input,
+            Player player,
+            Runnable superClick
+        ) {
+            // Actions that can only remove/clone items or drop outside the window never grow the container.
+            if (input == net.minecraft.world.inventory.ContainerInput.THROW
+                || input == net.minecraft.world.inventory.ContainerInput.CLONE
+                || input == net.minecraft.world.inventory.ContainerInput.PICKUP_ALL
+                || (input == net.minecraft.world.inventory.ContainerInput.PICKUP
+                    && slotIndex == AbstractContainerMenu.SLOT_CLICKED_OUTSIDE)
+                || (input == net.minecraft.world.inventory.ContainerInput.QUICK_CRAFT
+                    && AbstractContainerMenu.getQuickcraftHeader(button) != 2)) {
+                superClick.run();
+                return;
+            }
+            HolderGetter.Provider regs = resolveRegistries(player);
+            if (regs == null || player == null) {
+                superClick.run();
+                return;
+            }
+            Inventory pInv = player.getInventory();
+            // Pre-check the single SWAP branch in 26.4.1 AbstractContainerMenu.doClick that can call
+            // Player.drop() when an overstacked hotbar item is split into a smaller-cap slot.
+            if (input == net.minecraft.world.inventory.ContainerInput.SWAP
+                && slotIndex >= 0 && slotIndex < kind.slots
+                && button >= 0 && button < pInv.getContainerSize()) {
+                ItemStack incoming = pInv.getItem(button);
+                int slotMax = menu.getSlot(slotIndex).getMaxStackSize(incoming);
+                if (!incoming.isEmpty() && incoming.getCount() > slotMax) {
+                    ItemStack splitPreview = incoming.copyWithCount(Math.max(0, slotMax));
+                    int measured = measureBackingWithinLimit(regs, slotIndex, splitPreview);
+                    templateBe.setItem(slotIndex, backing.getItem(slotIndex).copy());
+                    if (measured < 0) {
+                        menu.broadcastFullState();
+                        return;
+                    }
+                }
+            }
+
+            ItemStack[] prevBacking = new ItemStack[kind.slots];
+            for (int i = 0; i < kind.slots; i++) {
+                prevBacking[i] = backing.getItem(i).copy();
+            }
+            int invSize = pInv.getContainerSize();
+            ItemStack[] prevInv = new ItemStack[invSize];
+            for (int i = 0; i < invSize; i++) {
+                prevInv[i] = pInv.getItem(i).copy();
+            }
+            ItemStack prevCarried = menu.getCarried().copy();
+            boolean prevDirty = this.dirty;
+            long prevDirtyRev = this.dirtyRev;
+            byte[] prevCached = this.cachedEncoded;
+            long prevCachedRev = this.cachedRev;
+
+            superClick.run();
+
+            boolean anyCouldGrow = false;
+            boolean anyPatchedNow = false;
+            for (int i = 0; i < kind.slots; i++) {
+                ItemStack before = prevBacking[i];
+                ItemStack after = backing.getItem(i);
+                if (!after.isEmpty() && !after.getComponentsPatch().isEmpty()) {
+                    anyPatchedNow = true;
+                }
+                if (after.isEmpty()) {
+                    continue;
+                }
+                if (!before.isEmpty() && ItemStack.isSameItemSameComponents(before, after)) {
+                    if (after.getCount() > before.getCount()) {
+                        anyCouldGrow = true;
+                    }
+                } else {
+                    anyCouldGrow = true;
+                }
+            }
+            if (!anyCouldGrow) {
+                return;
+            }
+            // Fast path: when no slot carries a component patch and the container's base metadata
+            // is well below MAX_NBT_BYTES, up to 27 plain stacks cannot overflow 2 MiB.
+            if (!anyPatchedNow && this.baseMetadataSmall) {
+                return;
+            }
+            int measured = measureBackingWithinLimit(regs, -1, ItemStack.EMPTY);
+            if (measured >= 0) {
+                return;
+            }
+            // Overflow (or encode failure): atomically roll back with exact item conservation.
+            restoreBackingAndTemplate(prevBacking);
+            for (int i = 0; i < invSize; i++) {
+                pInv.setItem(i, prevInv[i]);
+            }
+            pInv.setChanged();
+            menu.setCarried(prevCarried);
+            this.dirty = prevDirty;
+            this.dirtyRev = prevDirtyRev;
+            this.cachedEncoded = prevCached;
+            this.cachedRev = prevCachedRev;
+            menu.broadcastFullState();
+        }
+
         AbstractContainerMenu createMenu(int syncId, Inventory inv) {
             return switch (kind) {
                 case CHEST, TRAPPED_CHEST, BARREL ->
                     new ChestMenu(MenuType.GENERIC_9x3, syncId, inv, backing, 3) {
                         @Override
+                        public void clicked(int slotIndex, int button, net.minecraft.world.inventory.ContainerInput input, Player p) {
+                            guardedClick(this, slotIndex, button, input, p, () -> super.clicked(slotIndex, button, input, p));
+                        }
+                        @Override
                         public void removed(Player p) {
-                            try {
-                                super.removed(p);
-                            } finally {
-                                onMenuRemoved(p, this);
-                            }
+                            try { super.removed(p); } finally { onMenuRemoved(p, this); }
                         }
                     };
                 case SHULKER_BOX ->
                     new ShulkerBoxMenu(syncId, inv, backing) {
                         @Override
+                        public void clicked(int slotIndex, int button, net.minecraft.world.inventory.ContainerInput input, Player p) {
+                            guardedClick(this, slotIndex, button, input, p, () -> super.clicked(slotIndex, button, input, p));
+                        }
+                        @Override
                         public void removed(Player p) {
-                            try {
-                                super.removed(p);
-                            } finally {
-                                onMenuRemoved(p, this);
-                            }
+                            try { super.removed(p); } finally { onMenuRemoved(p, this); }
                         }
                     };
                 case HOPPER ->
                     new HopperMenu(syncId, inv, backing) {
                         @Override
+                        public void clicked(int slotIndex, int button, net.minecraft.world.inventory.ContainerInput input, Player p) {
+                            guardedClick(this, slotIndex, button, input, p, () -> super.clicked(slotIndex, button, input, p));
+                        }
+                        @Override
                         public void removed(Player p) {
-                            try {
-                                super.removed(p);
-                            } finally {
-                                onMenuRemoved(p, this);
-                            }
+                            try { super.removed(p); } finally { onMenuRemoved(p, this); }
                         }
                     };
                 case DISPENSER, DROPPER ->
                     new DispenserMenu(syncId, inv, backing) {
                         @Override
+                        public void clicked(int slotIndex, int button, net.minecraft.world.inventory.ContainerInput input, Player p) {
+                            guardedClick(this, slotIndex, button, input, p, () -> super.clicked(slotIndex, button, input, p));
+                        }
+                        @Override
                         public void removed(Player p) {
-                            try {
-                                super.removed(p);
-                            } finally {
-                                onMenuRemoved(p, this);
-                            }
+                            try { super.removed(p); } finally { onMenuRemoved(p, this); }
                         }
                     };
             };
@@ -779,13 +1007,20 @@ public final class Mc264DetachedContainers {
         if (!hasCapacity(ownerSlot)) {
             return replyBool(out, outCap, false);
         }
-        RandomizableContainerBlockEntity be = loadUnplaced(kind, state, payload, srv.registryAccess());
+        HolderGetter.Provider regs = srv.registryAccess();
+        RandomizableContainerBlockEntity be = loadUnplaced(kind, state, payload, regs);
         if (be == null || be.getLootTable() != null || !be.canOpen(sp)) {
+            return replyBool(out, outCap, false);
+        }
+        int initialLen = measureEncodedWithinLimit(be, regs, DetachedContainerCodec.MAX_NBT_BYTES);
+        if (initialLen < 0) {
             return replyBool(out, outCap, false);
         }
         DetachedBacking backing = new DetachedBacking(kind);
         backing.loadFrom(be);
         Entry created = new Entry(key, kind, be, backing, dim, lvl, x, y, z);
+        created.registries = regs;
+        created.baseMetadataSmall = initialLen <= DetachedContainerCodec.MAX_NBT_BYTES - PLAIN_ITEMS_HEADROOM_BYTES;
         backing.bind(created);
         if (!openMenuForPlayer(sp, created)) {
             return replyBool(out, outCap, false);
