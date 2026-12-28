@@ -179,21 +179,56 @@ pub fn drag_payload_is_empty(p: DragPayload) -> bool {
 /// Canonical `PortBus` resource transfer domain: discrete item stacks (`0`).
 pub const PORT_DOMAIN_ITEM: u64 = 0u64
 /// Canonical `PortBus` resource transfer domain: fluids (`1`).
+///
+/// Wire amounts are `i64` droplets at `81,000` units per bucket (`1 mB = 81`, matching
+/// `PORT_FLUID_UNITS_PER_BUCKET` / `PORT_FLUID_UNITS_PER_MB` and
+/// `resource.FLUID_UNITS_PER_BUCKET` / `resource.FLUID_UNITS_PER_MB`). Mods backed by
+/// millibuckets must convert at the `PortBus` boundary with saturating `i64` math and report
+/// `moved_mb * 81` so fractional `< 81` remainders are never dropped.
 pub const PORT_DOMAIN_FLUID: u64 = 1u64
-/// Canonical `PortBus` resource transfer domain: energy in FE (`2`).
+/// Canonical `PortBus` resource transfer domain: energy in integer FE (`2`).
+///
+/// Amounts are conserved `i64` FE (`1 E = 1 FE = 1 RF`; Joules at `2.5x` are display-only).
+/// Use the canonical non-zero `resource_hash = PORT_ENERGY_RESOURCE_HASH`
+/// (`marrow.channel_hash("marrow:energy")`, `xxh64("marrow:energy", 0)`) with `meta_id = 0`.
+/// Return `PORT_ENERGY_RESOURCE_HASH` on `QUERY` (never `0`). When pushing to or pulling from
+/// a non-empty or filtered neighbor, adopt its non-zero `resource_hash`.
 pub const PORT_DOMAIN_ENERGY: u64 = 2u64
 /// Canonical `PortBus` resource transfer domain: chemicals (`3`).
+///
+/// Wire amounts are `i64` droplets at `81,000` units per bucket (`1 mB = 81`, matching
+/// `PORT_FLUID_UNITS_PER_BUCKET` / `PORT_FLUID_UNITS_PER_MB` and
+/// `resource.FLUID_UNITS_PER_BUCKET` / `resource.FLUID_UNITS_PER_MB`). Mods backed by
+/// millibuckets must convert at the `PortBus` boundary with saturating `i64` math and report
+/// `moved_mb * 81` so fractional `< 81` remainders are never dropped.
 pub const PORT_DOMAIN_CHEMICAL: u64 = 3u64
 /// Canonical `PortBus` resource transfer domain: thermal energy (heat) in integer Joules (`J`)
 /// above ambient (`thermo.TEMP_AMBIENT_MK = 300_000` mK), matching `thermo.HeatGrid.delta_j` (`4`).
 ///
 /// Amounts are non-negative conserved `i64` Joules (`delta_temp_mk = delta_j * 1_000 / capacity_j_per_k`).
 /// Because `PortBus` rejects `resource_hash == 0` on insert, extract, and transfer, pass the
-/// canonical non-zero hash `marrow.channel_hash("marrow:heat")` (`xxh64("marrow:heat", 0)`) with
-/// `meta_id = 0` (or adopt a non-empty/filtered neighbor's `resource_hash`, matching `PORT_DOMAIN_ENERGY`).
+/// canonical non-zero hash `PORT_HEAT_RESOURCE_HASH` (`marrow.channel_hash(PORT_HEAT_RESOURCE_ID)`,
+/// `xxh64("marrow:heat", 0)`) with `meta_id = 0` (or adopt a non-empty/filtered neighbor's non-zero
+/// `resource_hash`, matching `PORT_DOMAIN_ENERGY`).
 pub const PORT_DOMAIN_HEAT: u64 = 4u64
 /// Total number of canonical `PortBus` resource transfer domains (`5`).
 pub const PORT_DOMAIN_COUNT: u64 = 5u64
+/// Canonical `PortBus` fluid and chemical wire units (droplets) per millibucket (`81`),
+/// matching `resource.FLUID_UNITS_PER_MB`.
+pub const PORT_FLUID_UNITS_PER_MB: i64 = 81i64
+/// Canonical `PortBus` fluid and chemical wire units (droplets) per bucket (`81,000`),
+/// matching `resource.FLUID_UNITS_PER_BUCKET`.
+pub const PORT_FLUID_UNITS_PER_BUCKET: i64 = 81_000i64
+/// Canonical `PortBus` resource identifier for `PORT_DOMAIN_ENERGY` (`"marrow:energy"`).
+pub const PORT_ENERGY_RESOURCE_ID: str = "marrow:energy"
+/// Canonical `PortBus` resource identifier for `PORT_DOMAIN_HEAT` (`"marrow:heat"`).
+pub const PORT_HEAT_RESOURCE_ID: str = "marrow:heat"
+/// Canonical non-zero `PortBus` `resource_hash` for `PORT_DOMAIN_ENERGY`:
+/// `xxh64("marrow:energy", 0)` (`marrow.channel_hash(PORT_ENERGY_RESOURCE_ID)`).
+pub const PORT_ENERGY_RESOURCE_HASH: u64 = 0x376D_2AEA_B919_2D8Du64
+/// Canonical non-zero `PortBus` `resource_hash` for `PORT_DOMAIN_HEAT`:
+/// `xxh64("marrow:heat", 0)` (`marrow.channel_hash(PORT_HEAT_RESOURCE_ID)`).
+pub const PORT_HEAT_RESOURCE_HASH: u64 = 0x1A88_A0D3_40A9_6253u64
 
 /// `PortBus` access mask denying both external insertion and extraction (`0`).
 pub const PORT_ACCESS_NONE: u8 = 0u8

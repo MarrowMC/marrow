@@ -20,6 +20,12 @@ Simulation math always runs in integer base units so nothing ever drifts or lose
 > [!NOTE] Why 81,000 units per bucket?
 > `81,000` divides evenly by `1,000` (1 mB = 81), `9` (ingots to nuggets = 9,000 / 1,000), `3` (bottles = 27,000), and `2`, so melting nuggets or splitting potions never drops a fraction of a millibucket.
 
+On cross-mod `PortBus` endpoints, `marrow` exports the matching wire constants directly:
+
+- **Fluids and chemicals (`PORT_DOMAIN_FLUID`, `PORT_DOMAIN_CHEMICAL`):** `marrow.PORT_FLUID_UNITS_PER_MB` (`81`) and `marrow.PORT_FLUID_UNITS_PER_BUCKET` (`81_000`), matching `resource.FLUID_UNITS_PER_MB` and `resource.FLUID_UNITS_PER_BUCKET`. Mods backed by mB must convert at the `PortBus` boundary with saturating `i64` math and report `moved_mb * 81` so fractional `< 81` remainders are never dropped.
+- **Energy (`PORT_DOMAIN_ENERGY`):** Integer FE with `marrow.PORT_ENERGY_RESOURCE_ID` (`"marrow:energy"`), `marrow.PORT_ENERGY_RESOURCE_HASH` (`0x376D_2AEA_B919_2D8D`, `xxh64("marrow:energy", 0)`), and `meta_id = 0`. Return `PORT_ENERGY_RESOURCE_HASH` on `QUERY` (never `0`), and adopt a non-empty or filtered neighbor's non-zero `resource_hash` when pushing or pulling.
+- **Heat (`PORT_DOMAIN_HEAT`):** Integer Joules above ambient with `marrow.PORT_HEAT_RESOURCE_ID` (`"marrow:heat"`), `marrow.PORT_HEAT_RESOURCE_HASH` (`0x1A88_A0D3_40A9_6253`, `xxh64("marrow:heat", 0)`), and `meta_id = 0`.
+
 ## Create keys and stacks {#keys}
 
 `resource.ResourceKind` covers all eight domains (`Item`, `Fluid`, `Chemical`, `Energy`, `Heat`, `Redstone`, `Mana`, `Experience`). For cross-mod string identity, use `content.CanonicalKey` (`(kind: u8, id_hash: u64)` where `id_hash = xxh64("namespace:path", 0)` and bare names normalize to `minecraft:<path>`), and pair non-empty item metadata with `component.ComponentInternTable` (`MCP1` lossless patches, `!removed` tombstones, and the legacy `1.7.10` NBT import converter). See [Data components and legacy NBT](data-components-and-nbt.md). Use `checked_add_i64` and `sat_sub_i64` whenever adding or draining stacks so overflow is impossible.

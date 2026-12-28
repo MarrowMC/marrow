@@ -999,10 +999,42 @@ test "sdk_v2_cfg_pos_dim_port_bus_effects" {
         // Adjacent probe still finds intact entries after backward-shift delete.
         assert WorldRead.port_query_neighbor(0i32, 106i32, 65i32, 0i32, prim.FACE_DOWN, PORT_DOMAIN_CHEMICAL).present
 
+        // Canonical PortBus unit and resource_hash constants (#2090).
+        assert PORT_FLUID_UNITS_PER_MB == 81i64
+        assert PORT_FLUID_UNITS_PER_MB == resource.FLUID_UNITS_PER_MB
+        assert PORT_FLUID_UNITS_PER_BUCKET == 81_000i64
+        assert PORT_FLUID_UNITS_PER_BUCKET == resource.FLUID_UNITS_PER_BUCKET
+        assert PORT_FLUID_UNITS_PER_BUCKET == PORT_FLUID_UNITS_PER_MB * 1_000i64
+        assert PORT_ENERGY_RESOURCE_ID == "marrow:energy"
+        assert PORT_HEAT_RESOURCE_ID == "marrow:heat"
+        assert PORT_ENERGY_RESOURCE_HASH == channel_hash("marrow:energy")
+        assert PORT_ENERGY_RESOURCE_HASH == channel_hash(PORT_ENERGY_RESOURCE_ID)
+        assert PORT_ENERGY_RESOURCE_HASH == std.hash.xxh64("marrow:energy", 0u64)
+        assert PORT_HEAT_RESOURCE_HASH == channel_hash("marrow:heat")
+        assert PORT_HEAT_RESOURCE_HASH == channel_hash(PORT_HEAT_RESOURCE_ID)
+        assert PORT_HEAT_RESOURCE_HASH == std.hash.xxh64("marrow:heat", 0u64)
+        assert PORT_ENERGY_RESOURCE_HASH != 0u64
+        assert PORT_HEAT_RESOURCE_HASH != 0u64
+        assert PORT_ENERGY_RESOURCE_HASH != PORT_HEAT_RESOURCE_HASH
+
+        // Canonical PORT_DOMAIN_ENERGY insert, query, transfer, and extract with PORT_ENERGY_RESOURCE_HASH.
+        assert WorldWrite.port_register(0i32, 210i32, 64i32, 0i32, prim.FACE_EAST, PORT_DOMAIN_ENERGY, PORT_ACCESS_BOTH, 10_000i64)
+        assert WorldWrite.port_register(0i32, 211i32, 64i32, 0i32, prim.FACE_WEST, PORT_DOMAIN_ENERGY, PORT_ACCESS_INSERT, 4_000i64)
+        assert WorldWrite.port_insert(0i32, 210i32, 64i32, 0i32, prim.FACE_EAST, PORT_DOMAIN_ENERGY, 0u64, 0u32, 500i64, false) == 0i64
+        assert WorldWrite.port_insert(0i32, 210i32, 64i32, 0i32, prim.FACE_EAST, PORT_DOMAIN_ENERGY, PORT_ENERGY_RESOURCE_HASH, 0u32, 6_000i64, false) == 6_000i64
+        let ev_src: PortView = WorldRead.port_query_neighbor(0i32, 211i32, 64i32, 0i32, prim.FACE_WEST, PORT_DOMAIN_ENERGY)
+        assert ev_src.present && ev_src.resource_hash == PORT_ENERGY_RESOURCE_HASH && ev_src.meta_id == 0u32 && ev_src.amount == 6_000i64
+        assert WorldWrite.port_transfer(0i32, 210i32, 64i32, 0i32, prim.FACE_EAST, 0i32, 211i32, 64i32, 0i32, prim.FACE_WEST, PORT_DOMAIN_ENERGY, PORT_ENERGY_RESOURCE_HASH, 0u32, 2_500i64) == 2_500i64
+        let ev_dst: PortView = WorldRead.port_query_neighbor(0i32, 210i32, 64i32, 0i32, prim.FACE_EAST, PORT_DOMAIN_ENERGY)
+        assert ev_dst.present && ev_dst.resource_hash == PORT_ENERGY_RESOURCE_HASH && ev_dst.meta_id == 0u32 && ev_dst.amount == 2_500i64
+        assert WorldWrite.port_extract(0i32, 210i32, 64i32, 0i32, prim.FACE_EAST, PORT_DOMAIN_ENERGY, PORT_ENERGY_RESOURCE_HASH, 0u32, 5_000i64, false) == 3_500i64
+        assert WorldWrite.port_unregister(0i32, 210i32, 64i32, 0i32, prim.FACE_EAST, PORT_DOMAIN_ENERGY)
+        assert WorldWrite.port_unregister(0i32, 211i32, 64i32, 0i32, prim.FACE_WEST, PORT_DOMAIN_ENERGY)
+
         // Canonical PORT_DOMAIN_HEAT (4) stays isolated from PORT_DOMAIN_ENERGY and rejects resource_hash == 0.
         assert PORT_DOMAIN_HEAT == 4u64
         assert PORT_DOMAIN_COUNT == 5u64
-        let heat_h: u64 = channel_hash("marrow:heat")
+        let heat_h: u64 = PORT_HEAT_RESOURCE_HASH
         assert heat_h != 0u64
         assert WorldWrite.port_register(0i32, 200i32, 64i32, 0i32, prim.FACE_EAST, PORT_DOMAIN_HEAT, PORT_ACCESS_BOTH, 10_000i64)
         assert WorldWrite.port_register(0i32, 201i32, 64i32, 0i32, prim.FACE_WEST, PORT_DOMAIN_HEAT, PORT_ACCESS_INSERT, 5_000i64)
