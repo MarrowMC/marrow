@@ -6211,6 +6211,118 @@ public final class RenderpearlWorldBridgeTest {
         }
     }
 
+    private static void testIssue2200BloodstreamV32Gbuffer() {
+        // 1. Embedded SPIR-V modules have valid magic and 4-byte alignment.
+        for (byte[] spv : new byte[][] {
+            RenderpearlBuiltinPipelines.v32GbufVertSpv(),
+            RenderpearlBuiltinPipelines.v32GbufFragSpv(),
+            RenderpearlBuiltinPipelines.v32GbufCutoutFragSpv(),
+        }) {
+            check(spv.length >= 20 && (spv.length & 3) == 0, "bs v32 gbuf spv aligned len=" + spv.length);
+            int magic = ByteBuffer.wrap(spv).order(ByteOrder.LITTLE_ENDIAN).getInt(0);
+            check(magic == 0x0723_0203, "bs v32 gbuf spv magic");
+        }
+
+        // 2. prepareBloodstreamV32 drains pendingPreTranslucentStreams (no double-draw) and
+        //    renderBloodstreamV32Gbuffer replays opaque + cutout draws inside an open Pass 1.
+        ClassLoader cl = RenderpearlWorldBridgeTest.class.getClassLoader();
+        List<String> events = new ArrayList<>();
+        List<RecordingBuffer> preInstBufs = new ArrayList<>();
+        FakePipeline opPipe = new FakePipeline();
+        FakePipeline cuPipe = new FakePipeline();
+        RecordingBuffer bsFrameBuf = new RecordingBuffer("bs_frame", GpuBuffer.USAGE_UNIFORM, 1792);
+        GpuBufferSlice bsFrameSlice = bsFrameBuf.slice();
+        boolean[] inPass = {false};
+
+        var passProxy = (com.mojang.renderpearl.api.commands.RenderPass) Proxy.newProxyInstance(
+            cl, new Class<?>[] {com.mojang.renderpearl.api.commands.RenderPass.class}, (p, m, a) -> {
+                String mn = m.getName();
+                if ("setPipeline".equals(mn)) events.add(a[0] == opPipe ? "pipe:opaque" : "pipe:cutout");
+                else if ("setUniform".equals(mn) && "u0".equals(a[0])) {
+                    check(a[1] == bsFrameSlice, "bs v32 gbuf binds BsFrame at u0");
+                } else if ("setVertexBuffer".equals(mn) && ((Integer) a[0]) == 1 && a[1] == null) {
+                    events.add("vbo1:clear");
+                } else if ("drawIndexed".equals(mn)) {
+                    events.add("drawIdx:" + a[0] + "x" + a[1]);
+                }
+                return null;
+            });
+        CommandEncoder enc = (CommandEncoder) Proxy.newProxyInstance(
+            cl, new Class<?>[] {CommandEncoder.class}, (p, m, a) -> {
+                if ("writeToBuffer".equals(m.getName())) {
+                    check(!inPass[0], "prepareBloodstreamV32 writes outside RenderPass");
+                    GpuBufferSlice sl = (GpuBufferSlice) a[0];
+                    ByteBuffer src = (ByteBuffer) a[1];
+                    if (sl.buffer() instanceof RecordingBuffer rb) {
+                        src.duplicate().get(rb.bytes, (int) sl.offset(), src.remaining());
+                        if (rb.label.startsWith("marrow_pre_trans_dyn_inst_vbo_")) {
+                            events.add("upload:inst:" + sl.length());
+                        }
+                    }
+                }
+                return null;
+            });
+        var dev = (com.mojang.renderpearl.api.device.GpuDevice) Proxy.newProxyInstance(
+            cl, new Class<?>[] {com.mojang.renderpearl.api.device.GpuDevice.class}, (p, m, a) -> {
+                String mn = m.getName();
+                if ("createCommandEncoder".equals(mn)) return enc;
+                if ("createBuffer".equals(mn)) {
+                    String label = a[0] instanceof java.util.function.Supplier<?> sup ? String.valueOf(sup.get()) : String.valueOf(a[0]);
+                    RecordingBuffer rb = new RecordingBuffer(label, (Integer) a[1], ((Long) a[2]).intValue());
+                    if (label.startsWith("marrow_pre_trans_dyn_inst_vbo_")) preInstBufs.add(rb);
+                    return rb;
+                }
+                if ("createTexture".equals(mn)) {
+                    String label = a[0] instanceof java.util.function.Supplier<?> sup ? String.valueOf(sup.get()) : String.valueOf(a[0]);
+                    return new FakeTexture(label, (Integer) a[3], (Integer) a[4], (GpuFormat) a[2], (Integer) a[1]);
+                }
+                if ("createTextureView".equals(mn)) return new FakeTextureView((GpuTexture) a[0]);
+                if ("createSampler".equals(mn)) return new FakeSampler();
+                return null;
+            });
+
+        FakeTextureView color = new FakeTextureView(new FakeTexture("c", 64, 64));
+        FakeTextureView depth = new FakeTextureView(new FakeTexture("d", 64, 64, GpuFormat.D32_FLOAT, GpuTexture.USAGE_RENDER_ATTACHMENT));
+        long vboH = 0x1000_0001L;
+        long iboH = 0x2000_0001L;
+        try (RenderpearlWorldBridge bridge = new RenderpearlWorldBridge()) {
+            bridge.registerBuffer(vboH, new RecordingBuffer("vbo", GpuBuffer.USAGE_VERTEX, 96));
+            bridge.registerBuffer(iboH, new RecordingBuffer("ibo", GpuBuffer.USAGE_INDEX, 24));
+            bridge.beginWorldPostFrame(null, null);
+
+            MemorySegment seg = new MrhiBuilder()
+                .writeBuf(RenderpearlWorldBridge.HANDLE_DYN_INST_VBO, new byte[224])
+                .beginColorDepthPass(64, 64, RenderpearlWorldBridge.HANDLE_MAIN_DEPTH, 0, 0, 0.0)
+                .setPipeline(RenderpearlWorldBridge.HANDLE_PIPE_V32_OPAQUE)
+                .setTex(1, RenderpearlWorldBridge.HANDLE_TEX_WHITE, RenderpearlWorldBridge.HANDLE_SAMPLER_NEAREST)
+                .setVbo(0, vboH, 0L, 0L)
+                .setIbo(iboH, 1)
+                .setVbo(1, RenderpearlWorldBridge.HANDLE_DYN_INST_VBO, 0L, 112L)
+                .drawIndexed(6, 1, 0, 0, 0)
+                .setPipeline(RenderpearlWorldBridge.HANDLE_PIPE_V32_CUTOUT)
+                .setVbo(1, RenderpearlWorldBridge.HANDLE_DYN_INST_VBO, 112L, 112L)
+                .drawIndexed(6, 1, 0, 0, 0)
+                .endPass()
+                .build();
+            bridge.enqueuePreTranslucentStream(seg);
+            int staged = bridge.prepareBloodstreamV32(null, dev, enc, color, depth, 64, 64, null);
+            check(staged == 2, "prepareBloodstreamV32 stages 2 draws (got " + staged + ")");
+            check(!bridge.hasPendingPreTranslucent(), "pendingPreTranslucentStreams consumed (no double-draw in onWorldPost)");
+
+            inPass[0] = true;
+            int drawn = bridge.renderBloodstreamV32Gbuffer(passProxy, bsFrameSlice, opPipe, cuPipe);
+            inPass[0] = false;
+            check(drawn == 2, "renderBloodstreamV32Gbuffer draws 2 batches (got " + drawn + ")");
+            check(events.equals(List.of("upload:inst:224", "pipe:opaque", "drawIdx:6x1", "pipe:cutout", "drawIdx:6x1", "vbo1:clear")),
+                "bs v32 gbuf event order: " + events);
+            // Calling again in same frame is a no-op.
+            check(bridge.renderBloodstreamV32Gbuffer(passProxy, bsFrameSlice, opPipe, cuPipe) == 0,
+                "bs v32 gbuf cleared after replay");
+            bridge.endWorldPostFrame();
+        }
+        check(preInstBufs.size() == 1 && preInstBufs.get(0).closed, "bs v32 gbuf closes preTransDynInstVboRing");
+    }
+
     public static void main(String[] args) throws Exception {
         testPostGuiOverlayOrderingAndVboRing();
         testBlendPresetMultiplyAndAudit();
@@ -6240,6 +6352,7 @@ public final class RenderpearlWorldBridgeTest {
         testIssue2056ScreenshotStageRouting();
         testIssue2161UiMeshDepthAndBuffers();
         testIssue2194PreTranslucentQueueAndSplit();
+        testIssue2200BloodstreamV32Gbuffer();
         System.out.println("[RenderpearlWorldBridgeTest] PASS (" + checks + " checks)");
     }
 }

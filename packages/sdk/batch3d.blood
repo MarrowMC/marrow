@@ -70,8 +70,10 @@ pub const MESH_FLAG_FOG: u16 = 1u16 << 8u16
 /// `Vertex32` instances before vanilla translucent water and glass (both classic transparency and
 /// OIT on `26.4.1`), sharing the same frame's camera pose, bones, and dynamic lights. Ignored when
 /// `MESH_FLAG_TRANSLUCENT` is also set (those stay in the post-world translucent pass). Under
-/// Bloodstream (native Looks and `.zip` shaderpacks), instances remain forward-rendered in
-/// `onWorldPost` unless routed into a dedicated Bloodstream pass. Off by default.
+/// native Bloodstream v2 Looks, flagged opaque and cutout instances render directly into Pass 1's
+/// 4-MRT G-buffer and `opaqueDepth` (receiving deferred lighting, shadows, GI/AO, and fog, and are
+/// not drawn again in `onWorldPost`). Under `.zip` shaderpacks, they remain forward-rendered in
+/// `onWorldPost`. Off by default.
 pub const MESH_FLAG_PRE_TRANSLUCENT: u16 = 1u16 << 9u16
 
 /// `BeamSegment.uv_flags[0]` mode interpreting `width` in world blocks.

@@ -11984,6 +11984,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (bs == null) {
             return false;
         }
+        if (bs.isNativeActive()) {
+            ad.dispatchWorldRenderInstancedEarly();
+        }
         return bs.renderMainPass(
             ad.client, ad.runtime, ad.worldBridge, levelRenderer, levelRenderState,
             targets, mainTarget, preparedFrame, sections, fogBuffer, hasWaterMask, ad.lodRenderer);

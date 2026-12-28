@@ -1062,6 +1062,9 @@ public final class BloodstreamEngine implements AutoCloseable {
         } else {
             posedReady = false;
         }
+        if (worldBridge != null && worldBridge.hasPendingPreTranslucent()) {
+            worldBridge.prepareBloodstreamV32(mc, device, encoder, mainColorView, mainDepthView, w, h, runtime);
+        }
         shadowPass.prepare(
             device, encoder, targets, level, levelRenderer, st, dimension,
             !lrs.sectionUpdateRenderStates.isEmpty(),
@@ -1266,6 +1269,9 @@ public final class BloodstreamEngine implements AutoCloseable {
             }
             if (lodRenderer != null) {
                 lodRenderer.renderBloodstreamGbuffer(pass, frameUbo);
+            }
+            if (worldBridge != null) {
+                worldBridge.renderBloodstreamV32Gbuffer(device, pass, frameUbo);
             }
         }
         profiler.mark(encoder, BloodstreamProfiler.TS_AFTER_GBUF);

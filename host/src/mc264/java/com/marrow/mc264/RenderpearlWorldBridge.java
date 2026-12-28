@@ -6,6 +6,7 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
 import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
@@ -477,6 +478,13 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     private boolean activeIsUi;
     private boolean activeIsUiOverlay;
     private boolean activeIsPreTranslucent;
+    // Staged opt-in Vertex32 draws for Bloodstream v2 native Pass 1 (4-MRT G-buffer + opaqueDepth).
+    private final java.util.ArrayList<PreparedV32Draw> bsGbufDraws = new java.util.ArrayList<>();
+    private int bsPreparedRingSlot;
+    private RenderPassLayout.Subpass bsV32GbufSubpass;
+    private CompiledRenderPipeline pipeBsV32GbufOpaque;
+    private CompiledRenderPipeline pipeBsV32GbufCutout;
+    private boolean bsV32GbufCompileFailed;
     private GpuSampler nearestSampler;
     private GpuSampler linearSampler;
     private GpuSampler nearestRepeatSampler;
@@ -1178,7 +1186,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         if (mc == null) return 0;
         if (mc.level == null) {
             if (!pendingStreams.isEmpty()) {
-                discardPreTranslucentStreams();
+                bsGbufDraws.clear();
+        discardPreTranslucentStreams();
         discardStreams(pendingStreams);
             }
             if (!pendingWorldScreenshots.isEmpty()) {
@@ -2802,6 +2811,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
      * disarms and frees the copy after a frame with no request.
      */
     void endWorldPostFrame() {
+        bsGbufDraws.clear();
         hasWorldViewProj = false;
         opaqueDepthArmedFromPrevFrame = opaqueDepthUsedThisFrame;
         opaqueDepthRequestedThisFrame = false;
@@ -2830,6 +2840,258 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
      */
     public int flushWorldPost(Minecraft mc, HostCoreRuntime runtime) {
         return flushWorldPostInternal(mc, runtime, false);
+    }
+
+    /** One extracted opaque/cutout {@code Vertex32} draw staged for an already-open Bloodstream pass. */
+    record PreparedV32Draw(
+        boolean cutout, long texH, long sampH, long vboH, long iboH,
+        long instOff, long instLen, int indexCount, int instCount
+    ) {}
+
+    private static final ValueLayout.OfShort BS_I16_LE = ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
+    private static final ValueLayout.OfInt BS_I32_LE = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
+    private static final ValueLayout.OfLong BS_I64_LE = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
+
+    /**
+     * Drains pending GPU resources and stages queued {@code MESH_FLAG_PRE_TRANSLUCENT} opaque/cutout
+     * {@code Vertex32} streams outside any {@code RenderPass} for replay inside Bloodstream v2's
+     * native Pass 1 (4-MRT G-buffer + {@code opaqueDepth}). Consumes the queue so staged instances
+     * are not drawn a second time in {@code onWorldPost}. Returns the number of staged draws.
+     */
+    public int prepareBloodstreamV32(
+        Minecraft mc, GpuDevice device, CommandEncoder encoder,
+        GpuTextureView color, GpuTextureView depth, int width, int height,
+        HostCoreRuntime runtime
+    ) {
+        bsGbufDraws.clear();
+        if (bsV32GbufCompileFailed || !hasPendingPreTranslucent() || device == null || encoder == null) {
+            return 0;
+        }
+        if (mc != null) {
+            syncWorldLightEnv(mc);
+            syncWorldFog(mc);
+        }
+        RenderFrameSync rfs = runtime != null ? runtime.renderFrameSync() : null;
+        activeDevice = device;
+        activeWidth = width;
+        activeHeight = height;
+        activeRuntime = runtime;
+        mainColorView = color;
+        mainDepthView = depth;
+        activeIsUi = false;
+        activeIsUiOverlay = false;
+        activeIsPreTranslucent = true;
+        try {
+            ensurePipelineFormats(color, depth);
+            if (!uboEpochReadyThisWorldPost) {
+                uboFrameEpoch++;
+                uboEpochReadyThisWorldPost = true;
+            }
+            if (!pendingResources.isEmpty()) {
+                drainResourceCommands(device, encoder, runtime);
+            }
+            if (!worldRingAdvancedThisFrame) {
+                ringSlot = (ringSlot + 1) % RING_FRAMES;
+                worldRingAdvancedThisFrame = true;
+                ensureBuiltins(device, encoder);
+                writeFrameUbo(encoder, width, height, rfs);
+                writeFogUbo(encoder, true);
+            } else {
+                ensureBuiltins(device, encoder);
+            }
+            bsPreparedRingSlot = ringSlot;
+            QueuedStream qs;
+            while ((qs = pendingPreTranslucentStreams.poll()) != null) {
+                try {
+                    if (scanLightsUboWrite(qs.segment())) {
+                        sawLightsWriteThisFrame = true;
+                        lightsSlotNonZero[ringSlot] = modLightsCount > 0;
+                    }
+                    extractV32Stream(qs.segment(), encoder, bsGbufDraws);
+                } catch (RuntimeException ex) {
+                    failedStreams++;
+                    if (runtime != null) {
+                        runtime.diagnostics().warn("MRHI_BS_V32_FAIL", "Skipped malformed Bloodstream V32 stream: " + ex.getMessage());
+                    }
+                } finally {
+                    markArenaConsumed(qs.segment());
+                }
+            }
+        } finally {
+            activeIsPreTranslucent = false;
+            activeDevice = null;
+            activeWidth = 0;
+            activeHeight = 0;
+            activeRuntime = null;
+            mainColorView = null;
+            mainDepthView = null;
+            hasPendingPreTranslucent = !pendingPreTranslucentStreams.isEmpty();
+        }
+        return bsGbufDraws.size();
+    }
+
+    /**
+     * Executes {@code CMD_WRITE_BUFFER} records from a {@code Vertex32}-only {@code MRHI} stream
+     * (outside any {@code RenderPass}) and appends its opaque/cutout {@code CMD_DRAW_INDEXED} calls
+     * to {@code out}.
+     */
+    void extractV32Stream(MemorySegment stream, CommandEncoder encoder, java.util.List<PreparedV32Draw> out) {
+        long cap = stream.byteSize();
+        if (cap < RenderpearlMrhiReplayer.HEADER_BYTES) return;
+        long wantCount = Integer.toUnsignedLong(stream.get(BS_I32_LE, 8L));
+        long total = Integer.toUnsignedLong(stream.get(BS_I32_LE, 12L));
+        if (total < RenderpearlMrhiReplayer.HEADER_BYTES || total > cap || (total & 7L) != 0L) return;
+        long cur = RenderpearlMrhiReplayer.HEADER_BYTES;
+        long seen = 0L;
+        long curPipe = 0L;
+        long curTex = HANDLE_TEX_WHITE;
+        long curSamp = HANDLE_SAMPLER_NEAREST;
+        long curVbo = 0L;
+        long curIbo = 0L;
+        long curInstOff = 0L;
+        long curInstLen = 0L;
+        while (cur < total && seen < wantCount) {
+            if (total - cur < 8L) return;
+            int op = Short.toUnsignedInt(stream.get(BS_I16_LE, cur));
+            long plen = Integer.toUnsignedLong(stream.get(BS_I32_LE, cur + 4L));
+            long padded = (plen + 7L) & ~7L;
+            long p = cur + 8L;
+            if (padded > total - p) return;
+            if (op == RenderpearlMrhiReplayer.CMD_WRITE_BUFFER && plen >= 24L) {
+                GpuBuffer buf = buffer(stream.get(BS_I64_LE, p));
+                long off = stream.get(BS_I64_LE, p + 8L);
+                long slen = stream.get(BS_I64_LE, p + 16L);
+                long dlen = plen - 24L;
+                if (buf != null && !buf.isClosed() && off >= 0L && slen >= 0L && dlen <= slen
+                    && off <= buf.size() && dlen <= buf.size() - off && dlen > 0L) {
+                    ByteBuffer raw = stream.asSlice(p + 24L, dlen).asByteBuffer();
+                    ByteBuffer data = raw.isDirect() ? raw : ByteBuffer.allocateDirect((int) dlen).put(raw).flip();
+                    encoder.writeToBuffer(new GpuBufferSlice(buf, off, dlen), data);
+                }
+            } else if (op == RenderpearlMrhiReplayer.CMD_SET_PIPELINE && plen == 8L) {
+                curPipe = stream.get(BS_I64_LE, p);
+            } else if (op == RenderpearlMrhiReplayer.CMD_SET_UNIFORM_TEXTURE && plen == 24L) {
+                if (stream.get(BS_I32_LE, p) == 1) {
+                    curTex = stream.get(BS_I64_LE, p + 8L);
+                    curSamp = stream.get(BS_I64_LE, p + 16L);
+                }
+            } else if (op == RenderpearlMrhiReplayer.CMD_SET_VERTEX_BUFFER && plen == 32L) {
+                int slot = stream.get(BS_I32_LE, p);
+                if (slot == 0) {
+                    curVbo = stream.get(BS_I64_LE, p + 8L);
+                } else if (slot == 1) {
+                    curInstOff = stream.get(BS_I64_LE, p + 16L);
+                    curInstLen = stream.get(BS_I64_LE, p + 24L);
+                }
+            } else if (op == RenderpearlMrhiReplayer.CMD_SET_INDEX_BUFFER && plen == 16L) {
+                curIbo = stream.get(BS_I64_LE, p);
+            } else if (op == RenderpearlMrhiReplayer.CMD_DRAW_INDEXED && plen == 24L) {
+                int ic = stream.get(BS_I32_LE, p);
+                int instCnt = stream.get(BS_I32_LE, p + 4L);
+                if ((curPipe == HANDLE_PIPE_V32_OPAQUE || curPipe == HANDLE_PIPE_V32_CUTOUT)
+                    && ic > 0 && instCnt > 0 && curVbo != 0L && curIbo != 0L && curInstLen > 0L) {
+                    out.add(new PreparedV32Draw(
+                        curPipe == HANDLE_PIPE_V32_CUTOUT, curTex, curSamp, curVbo, curIbo,
+                        curInstOff, curInstLen, ic, instCnt));
+                }
+            }
+            cur = p + padded;
+            seen++;
+        }
+    }
+
+    /**
+     * Replays {@link #prepareBloodstreamV32}-staged opaque/cutout {@code Vertex32} draws into
+     * Bloodstream v2's already-open Pass 1 (4-MRT G-buffer + {@code opaqueDepth}) {@code RenderPass}.
+     */
+    public int renderBloodstreamV32Gbuffer(
+        GpuDevice device, com.mojang.renderpearl.api.commands.RenderPass pass, GpuBufferSlice bsFrameUbo
+    ) {
+        if (bsGbufDraws.isEmpty() || bsV32GbufCompileFailed || device == null || pass == null || bsFrameUbo == null) {
+            return 0;
+        }
+        RenderPassLayout.Subpass subpass = pass.activeSubpass();
+        if (subpass == null) {
+            bsGbufDraws.clear();
+            return 0;
+        }
+        if (bsV32GbufSubpass != null && !bsV32GbufSubpass.equals(subpass)) {
+            closeBsV32GbufPipelines();
+        }
+        bsV32GbufSubpass = subpass;
+        try {
+            if (pipeBsV32GbufOpaque == null) {
+                pipeBsV32GbufOpaque = RenderpearlBuiltinPipelines.compileBsV32GbufOpaque(device, subpass);
+            }
+            if (pipeBsV32GbufCutout == null) {
+                pipeBsV32GbufCutout = RenderpearlBuiltinPipelines.compileBsV32GbufCutout(device, subpass);
+            }
+        } catch (ShaderCompileException | RuntimeException ex) {
+            bsV32GbufCompileFailed = true;
+            closeBsV32GbufPipelines();
+            bsGbufDraws.clear();
+            System.err.println("[Marrow] WARN: BS_V32_GBUF_COMPILE_FAIL: " + ex);
+            return 0;
+        }
+        return renderBloodstreamV32Gbuffer(pass, bsFrameUbo, pipeBsV32GbufOpaque, pipeBsV32GbufCutout);
+    }
+
+    int renderBloodstreamV32Gbuffer(
+        com.mojang.renderpearl.api.commands.RenderPass pass,
+        GpuBufferSlice bsFrameUbo,
+        CompiledRenderPipeline opaquePipe,
+        CompiledRenderPipeline cutoutPipe
+    ) {
+        if (bsGbufDraws.isEmpty() || pass == null || bsFrameUbo == null || bonesUbo == null) {
+            bsGbufDraws.clear();
+            return 0;
+        }
+        GpuBuffer instBuf = preTransDynInstVboRing[bsPreparedRingSlot];
+        if (instBuf == null || instBuf.isClosed()) {
+            bsGbufDraws.clear();
+            return 0;
+        }
+        int drawn = 0;
+        int boundKind = -1;
+        try {
+            for (int i = 0, n = bsGbufDraws.size(); i < n; i++) {
+                PreparedV32Draw d = bsGbufDraws.get(i);
+                GpuBuffer vbo = buffers.get(d.vboH());
+                GpuBuffer ibo = buffers.get(d.iboH());
+                GpuTextureView tv = textureView(d.texH());
+                GpuSampler smp = sampler(d.sampH());
+                if (vbo == null || vbo.isClosed() || ibo == null || ibo.isClosed()
+                    || tv == null || tv.isClosed() || smp == null || smp.isClosed()
+                    || d.instOff() < 0L || d.instOff() + d.instLen() > instBuf.size()) {
+                    continue;
+                }
+                int kind = d.cutout() ? 1 : 0;
+                if (kind != boundKind) {
+                    CompiledRenderPipeline pipe = d.cutout() ? cutoutPipe : opaquePipe;
+                    if (pipe == null || pipe.isClosed()) continue;
+                    pass.setPipeline(pipe);
+                    pass.setUniform("u0", bsFrameUbo);
+                    pass.setUniform("u2", bonesUbo.slice());
+                    boundKind = kind;
+                }
+                pass.setUniform("u1", tv, smp);
+                pass.setVertexBuffer(0, vbo.slice());
+                pass.setIndexBuffer(ibo, com.mojang.renderpearl.api.pipeline.IndexType.INT);
+                pass.setVertexBuffer(1, new GpuBufferSlice(instBuf, d.instOff(), d.instLen()));
+                pass.drawIndexed(d.indexCount(), d.instCount(), 0, 0, 0);
+                drawn++;
+            }
+        } finally {
+            pass.setVertexBuffer(1, null);
+            bsGbufDraws.clear();
+        }
+        return drawn;
+    }
+
+    private void closeBsV32GbufPipelines() {
+        if (pipeBsV32GbufOpaque != null) { pipeBsV32GbufOpaque.close(); pipeBsV32GbufOpaque = null; }
+        if (pipeBsV32GbufCutout != null) { pipeBsV32GbufCutout.close(); pipeBsV32GbufCutout = null; }
+        bsV32GbufSubpass = null;
     }
 
     /**
@@ -2882,7 +3144,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         RenderTarget rt = mc.gameRenderer != null ? mc.gameRenderer.mainRenderTarget() : null;
         if (device == null || rt == null) {
             discardPreTranslucentStreams();
-            discardPreTranslucentStreams();
+            bsGbufDraws.clear();
+        discardPreTranslucentStreams();
         discardStreams(pendingStreams);
             if (!sawLightsWriteThisFrame) modLightsCount = 0;
             return 0;
@@ -2890,7 +3153,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         GpuTextureView color = rt.getColorTextureView();
         if (color == null) {
             discardPreTranslucentStreams();
-            discardPreTranslucentStreams();
+            bsGbufDraws.clear();
+        discardPreTranslucentStreams();
         discardStreams(pendingStreams);
             if (!sawLightsWriteThisFrame) modLightsCount = 0;
             return 0;
@@ -3737,6 +4001,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
      */
     public void resetUserResources() {
         releaseHeldStepColor();
+        bsGbufDraws.clear();
         discardPreTranslucentStreams();
         discardStreams(pendingStreams);
         discardStreams(pendingUiStreams);
@@ -3794,6 +4059,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
 
     @Override
     public void close() {
+        bsGbufDraws.clear();
         discardPreTranslucentStreams();
         discardStreams(pendingStreams);
         discardStreams(pendingUiStreams);
@@ -3829,6 +4095,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         for (GpuBuffer b : buffers.values()) b.close();
         buffers.clear();
         closeBuiltinPipelines();
+        closeBsV32GbufPipelines();
+        bsV32GbufCompileFailed = false;
         pipeColorFmt = null;
         pipeDepthFmt = null;
         for (int i = 0; i < RING_FRAMES; i++) {
