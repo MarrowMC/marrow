@@ -823,6 +823,56 @@ public final class TerrainSwOccluderTest {
             sm.onWorldChanged(null);
             check(!sm.isActive() && !sm.isCpuRequested(), "i360: seam mask reset on world change");
         }
+        try (Mc264SeamMask sm = new Mc264SeamMask()) {
+            // 3b. Tall-world vertical window centering (MarrowMC/vein#19) + dirty/epoch tracking.
+            check(Mc264SeamMask.computeWindowMinSectionY(-4, 24, 4) == -4, "seam window: vanilla 24 unchanged");
+            check(Mc264SeamMask.computeWindowMinSectionY(-4, 24, 100) == -4, "seam window: vanilla 24 high cam unchanged");
+            check(Mc264SeamMask.computeWindowMinSectionY(-32, 64, 10) == -32, "seam window: exact 64 unchanged");
+            int camSec64 = net.minecraft.core.SectionPos.blockToSectionCoord(64.0);
+            int camSecBot = net.minecraft.core.SectionPos.blockToSectionCoord(-2000.0);
+            int camSecTop = net.minecraft.core.SectionPos.blockToSectionCoord(2000.0);
+            check(camSec64 == 4 && Mc264SeamMask.computeWindowMinSectionY(-127, 254, camSec64) == -28,
+                "seam window: 254-sec centered at camY=64 -> [-28, 35]");
+            check(Mc264SeamMask.computeWindowMinSectionY(-127, 254, camSecBot) == -127,
+                "seam window: 254-sec clamped at bottom camY=-2000 -> [-127, -64]");
+            check(Mc264SeamMask.computeWindowMinSectionY(-127, 254, camSecTop) == 63,
+                "seam window: 254-sec clamped at top camY=2000 -> [63, 126]");
+            check(Mc264SeamMask.computeWindowMinSectionY(-127, 254,
+                net.minecraft.core.SectionPos.blockToSectionCoord(-0.5)) == -33,
+                "seam window: 254-sec negative fractional camY=-0.5 -> [-33, 30]");
+
+            // Vertical window shift triggers metaChanged + epoch bump + MRS2 header minSectionY update,
+            // even when meshEpoch, XZ center, and column masks are unchanged.
+            int w0 = Mc264SeamMask.computeWindowMinSectionY(-127, 254, 4);
+            check(sm.isMetaChanged(null, 0, 0, 0, w0, 64, 8), "seam window: initial inactive is dirty");
+            check(sm.commitWindow(null, 0, 0, 0, w0, 64, 8, 10L, 0L, false, true), "seam window: initial commit");
+            long ep0 = sm.epoch();
+            check(ep0 == 1L && sm.minSectionY() == -28 && sm.sectionCount() == 64, "seam window: epoch 1 at -28");
+            check(!sm.isMetaChanged(null, 0, 0, 0, w0, 64, 8), "seam window: same camSecY not dirty");
+            int w1 = Mc264SeamMask.computeWindowMinSectionY(-127, 254, 5);
+            check(w1 == -27 && sm.isMetaChanged(null, 0, 0, 0, w1, 64, 8), "seam window: camSecY 4->5 marks dirty");
+            check(sm.commitWindow(null, 0, 0, 0, w1, 64, 8, 10L, 0L, false, true), "seam window: shift commits");
+            check(sm.epoch() == ep0 + 1L && sm.minSectionY() == -27, "seam window: shift bumps epoch to 2 at -27");
+            check(sm.needsCpuPublishForTest() && sm.needsGpuUploadForTest(), "seam window: shift marks CPU+GPU publish pending");
+
+            // Clamped bottom shift (-125 -> -126) keeps minSectionY = -127 and stays clean.
+            int wb0 = Mc264SeamMask.computeWindowMinSectionY(-127, 254, -125);
+            int wb1 = Mc264SeamMask.computeWindowMinSectionY(-127, 254, -126);
+            check(sm.commitWindow(null, 0, 0, 0, wb0, 64, 8, 10L, 0L, false, true), "seam window: jump to bottom");
+            check(wb0 == -127 && wb1 == -127 && !sm.isMetaChanged(null, 0, 0, 0, wb1, 64, 8),
+                "seam window: clamped bottom movement stays clean");
+
+            // Signed i16 MRS2 header round-trip for -127 and +63.
+            byte[] hdr = new byte[com.marrow.hostcore.LodBridgeCodec.MRS2_HEADER_BYTES];
+            check(com.marrow.hostcore.LodBridgeCodec.encodeMrs2Header(hdr, 2L, sm.epoch(), 0, 0, 0, -127, 64, 8),
+                "seam window: encode MRS2 -127");
+            short gotMin = (short) ((hdr[36] & 0xFF) | ((hdr[37] & 0xFF) << 8));
+            check(gotMin == -127, "seam window: MRS2 header preserves -127 (got " + gotMin + ")");
+            check(com.marrow.hostcore.LodBridgeCodec.encodeMrs2Header(hdr, 4L, sm.epoch() + 1L, 0, 0, 0, 63, 64, 8),
+                "seam window: encode MRS2 +63");
+            short gotTop = (short) ((hdr[36] & 0xFF) | ((hdr[37] & 0xFF) << 8));
+            check(gotTop == 63, "seam window: MRS2 header preserves +63 (got " + gotTop + ")");
+        }
 
         try {
             java.nio.file.Path bsc = java.nio.file.Path.of("host/src/mc264/shaders/bs/bs_common.glsl");

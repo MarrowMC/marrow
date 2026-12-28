@@ -26,7 +26,8 @@ import net.minecraft.util.Util;
  *
  * <p>Tracks compiled, fully faded-in {@link RenderSection}s in {@link ViewArea} into a
  * {@code 128 x 128} {@code u64} column bitmask grid (covering {@code renderDistance <= 63} and up
- * to {@code 64} vertical sections from {@code minSectionY}), driven by
+ * to {@code 64} vertical sections from {@code minSectionY}, centered on the camera's section Y
+ * when a dimension is taller than {@code 64} sections), driven by
  * {@link RenderpearlTerrainAccel#meshUploadEpoch}. Uploads changes as a {@code 128 x 256}
  * {@code RGBA8_UNORM} ({@code 128 KiB}, 2 rows/column) texture for {@code texelFetch} in
  * {@code lod_v16.frag} and {@code lod_gbuf.frag}, and publishes the identical snapshot to the
@@ -145,8 +146,9 @@ public final class Mc264SeamMask implements AutoCloseable {
         int ccx = camSec.x();
         int ccz = camSec.z();
         int rad = Math.max(0, Math.min(LodBridgeCodec.MRS2_MAX_RADIUS, viewArea.getViewDistance()));
-        int minSy = viewArea.minSectionY();
-        int secCnt = Math.max(0, Math.min(LodBridgeCodec.MRS2_MAX_SECTIONS, viewArea.sectionCount()));
+        int totalSections = Math.max(0, viewArea.sectionCount());
+        int secCnt = Math.min(LodBridgeCodec.MRS2_MAX_SECTIONS, totalSections);
+        int minSy = computeWindowMinSectionY(viewArea.minSectionY(), totalSections, camSec.y());
         long fadeInMs = 0L;
         if (mc.gameRenderer != null) {
             GameRenderState grs = mc.gameRenderer.gameRenderState();
@@ -156,14 +158,7 @@ public final class Mc264SeamMask implements AutoCloseable {
             }
         }
         long meshEpoch = RenderpearlTerrainAccel.meshUploadEpoch;
-        boolean metaChanged = !active
-            || viewArea != lastViewArea
-            || activeDim != dim
-            || ccx != centerCx
-            || ccz != centerCz
-            || minSy != minSectionY
-            || secCnt != sectionCount
-            || rad != radius;
+        boolean metaChanged = isMetaChanged(viewArea, activeDim, ccx, ccz, minSy, secCnt, rad);
         boolean needScan = metaChanged
             || meshEpoch != lastMeshEpoch
             || fadeInMs != lastFadeInMs
@@ -202,27 +197,7 @@ public final class Mc264SeamMask implements AutoCloseable {
                     scanScratch[rowBase + dx + HALF] = colMask;
                 }
             }
-            boolean dataChanged = metaChanged || !Arrays.equals(masks, scanScratch);
-            lastViewArea = viewArea;
-            lastMeshEpoch = meshEpoch;
-            lastFadeInMs = fadeInMs;
-            hasFadingSections = anyFading;
-            if (dataChanged) {
-                long[] tmp = masks;
-                masks = scanScratch;
-                scanScratch = tmp;
-                dim = activeDim;
-                centerCx = ccx;
-                centerCz = ccz;
-                minSectionY = minSy;
-                sectionCount = secCnt;
-                radius = rad;
-                active = true;
-                epoch++;
-                if (epoch == 0L) {
-                    epoch = 1L;
-                }
-            }
+            commitWindow(viewArea, activeDim, ccx, ccz, minSy, secCnt, rad, meshEpoch, fadeInMs, anyFading, metaChanged);
         }
 
         if (active && cpuPublishedEpoch != epoch) {
@@ -390,6 +365,67 @@ public final class Mc264SeamMask implements AutoCloseable {
         hasFadingSections = false;
         cpuPublishedEpoch = -1L;
     }
+
+    /**
+     * Computes the lowest section Y of the {@code MRS2} vertical window (at most
+     * {@link LodBridgeCodec#MRS2_MAX_SECTIONS} sections). Dimensions with {@code <= 64} sections
+     * keep {@code viewMinSecY} unchanged; taller dimensions center the 64-section window on
+     * {@code camSecY}, clamped to {@code [viewMinSecY, viewMinSecY + totalSections - 64]}.
+     */
+    static int computeWindowMinSectionY(int viewMinSecY, int totalSections, int camSecY) {
+        int max = LodBridgeCodec.MRS2_MAX_SECTIONS;
+        if (totalSections <= max) {
+            return viewMinSecY;
+        }
+        long maxMinSy = (long) viewMinSecY + (long) totalSections - max;
+        long desired = (long) camSecY - (max >>> 1);
+        if (desired < viewMinSecY) {
+            return viewMinSecY;
+        }
+        return (int) Math.min(desired, maxMinSy);
+    }
+
+    boolean isMetaChanged(ViewArea viewArea, int activeDim, int ccx, int ccz, int minSy, int secCnt, int rad) {
+        return !active
+            || viewArea != lastViewArea
+            || activeDim != dim
+            || ccx != centerCx
+            || ccz != centerCz
+            || minSy != minSectionY
+            || secCnt != sectionCount
+            || rad != radius;
+    }
+
+    boolean commitWindow(
+        ViewArea viewArea, int activeDim, int ccx, int ccz, int minSy, int secCnt, int rad,
+        long meshEpoch, long fadeInMs, boolean anyFading, boolean metaChanged
+    ) {
+        boolean dataChanged = metaChanged || (masks != null && scanScratch != null && !Arrays.equals(masks, scanScratch));
+        lastViewArea = viewArea;
+        lastMeshEpoch = meshEpoch;
+        lastFadeInMs = fadeInMs;
+        hasFadingSections = anyFading;
+        if (dataChanged) {
+            long[] tmp = masks;
+            masks = scanScratch;
+            scanScratch = tmp;
+            dim = activeDim;
+            centerCx = ccx;
+            centerCz = ccz;
+            minSectionY = minSy;
+            sectionCount = secCnt;
+            radius = rad;
+            active = true;
+            epoch++;
+            if (epoch == 0L) {
+                epoch = 1L;
+            }
+        }
+        return dataChanged;
+    }
+
+    boolean needsCpuPublishForTest() { return active && cpuPublishedEpoch != epoch; }
+    boolean needsGpuUploadForTest() { return active && gpuUploadedEpoch != epoch; }
 
     /** Test helper to populate seam-window bounds without a live {@link ViewArea}. */
     void setWindowForTest(long epoch, int dim, int centerCx, int centerCz, int minSecY, int secCount, int radius) {
