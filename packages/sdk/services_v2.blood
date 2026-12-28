@@ -4033,6 +4033,8 @@ pub shareable service Gpu {
     /// They light only the meshes of `mesh_draw_instanced`; `light_draw` lights the vanilla world.
     fn light_emit(_lights_32b: [u8]) -> bool
     /// Validates and queues a fullscreen SPIR-V post-processing pass (returns handle `>= 16`, or `0`).
+    /// Passes run in ascending `priority` order; equal-priority passes preserve submission order
+    /// (including after earlier queued passes are removed by resource destruction or mod unload).
     fn post_pass(_priority: i32, _blend: u8, _reads_depth: bool, _frag_spv: [u8], _push_bytes: [u8]) -> u32
     /// Draws `lights` for this frame (up to `LIGHTS_MAX`): the glowing shapes, the light they throw
     /// on surfaces and air, and their shadows from blocks and from what is on the screen. Call it
@@ -4231,6 +4233,8 @@ pub shareable service Gpu {
     /// `u1` (`SCENE_COLOR_COPY`), and optional `u2` (`MAIN_DEPTH` when `reads_depth` is `true`).
     /// The host validates `u0..u6` against the fragment shader's SPIR-V reflection on compile and
     /// skips passes cleanly if a bound resource is destroyed or not yet uploaded.
+    /// Passes run in ascending `priority` order; equal-priority passes preserve submission order
+    /// (including after earlier queued passes are removed by resource destruction or mod unload).
     fn post_pass_ex(priority: i32, blend: u8, reads_depth: bool, frag_spv: [u8], push_bytes: [u8], bindings: [GpuBinding]) -> u32
     /// As `post_pass_ex`, but runs once after the GUI (hand, HUD, chat, screens, post-GUI overlays,
     /// and deferred tooltips) on the finished frame, before screenshot readback and swapchain
@@ -4241,7 +4245,9 @@ pub shareable service Gpu {
     /// `SCENE_COLOR_COPY` (refreshed before each pass that reads `u1`), `u2` is never bound, and
     /// `GPU_BIND_OPAQUE_DEPTH` is rejected (returns `0`). Extra bindings `u3..u6` accept
     /// `GPU_BIND_TEXTURE` and `GPU_BIND_UBO` with the same ownership, sharing, and SPIR-V
-    /// validation rules as `post_pass_ex`.
+    /// validation rules as `post_pass_ex`. Passes run in ascending `priority` order; equal-priority
+    /// passes preserve submission order (including after earlier queued passes are removed by
+    /// resource destruction or mod unload).
     ///
     /// **Security:** Client-only (requires `.Render`); denied with `SVC_ERR_DENIED` on `.Server`
     /// hooks, dedicated servers, unregistered slots, and **remote server-pushed mods** so a remote

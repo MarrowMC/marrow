@@ -5221,3 +5221,70 @@ test "issue_2040_mrhi_OP_GPU_DROPPED_BEAM_CALLS_vtable_isolation_and_clear" {
         assert mrhi_t_dispatch_dropped_beam_calls(bh, 7u32, p_out) == (4i32, 0u32)
     }
 }
+
+priv fn mrhi_t_collect_post_pipelines(buf: [u8], n: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new<u64>()
+    let cur: u64 = rhi.MRHI_HEADER_BYTES
+    while cur < n {
+        let op: u16 = wire.get_u16_le(buf, cur)
+        let plen: u64 = wire.get_u32_le(buf, cur + 4u64).to_u64()
+        if op == rhi.CMD_SET_PIPELINE {
+            out.push(wire.get_u64_le(buf, cur + 8u64))
+        }
+        cur += ((8u64 + plen + 7u64) / 8u64) * 8u64
+    }
+    out
+}
+
+priv fn mrhi_t_seed_abc(mut list: Vec<marrow.SimPostPass>, a_owner: u32, a_bind: marrow.GpuBinding) {
+    list.clear()
+    let ab: [marrow.GpuBinding; 4] = marrow.gpu_bindings_empty()
+    let lay: u8 = if a_bind.kind != marrow.GPU_BIND_NONE {
+        ab[0u64] = a_bind
+        a_bind.kind
+    } else {
+        0u8
+    }
+    list.push(marrow.SimPostPass { id: 30u32, owner_slot: a_owner, priority: 30i32, blend: 0u8, reads_depth: false, binding_layout: lay, bindings: ab, push_bytes: Vec.new<u8>() })
+    list.push(marrow.SimPostPass { id: 31u32, owner_slot: 2u32, priority: 10i32, blend: 0u8, reads_depth: false, binding_layout: 0u8, bindings: marrow.gpu_bindings_empty(), push_bytes: [0xBBu8, 0u8, 0u8, 0u8] })
+    list.push(marrow.SimPostPass { id: 32u32, owner_slot: 2u32, priority: 10i32, blend: 0u8, reads_depth: false, binding_layout: 0u8, bindings: marrow.gpu_bindings_empty(), push_bytes: [0xCCu8, 0u8, 0u8, 0u8] })
+}
+
+test "issue_2078_mrhi_post_stream_preserves_order_after_tex_destroy_and_slot_clear" {
+    let b: HostBridge = HostBridge.new()
+    let buf: Vec<u8> = Vec.filled<u8>(2048u64, 0u8)
+
+    // 1. Texture destroy removes A(30, tex=7) and preserves B(31) -> C(32) in both streams.
+    mrhi_t_seed_abc(mut b.sim.vfx.post_passes, 2u32, marrow.gpu_bind_texture(3u8, 7u32))
+    mrhi_t_seed_abc(mut b.sim.vfx.final_post_passes, 2u32, marrow.gpu_bind_texture(3u8, 7u32))
+    rt_gpu_stream_on_tex_destroyed(mut b, 7u32)
+    let n1: u64 = build_mrhi_post_stream_ex(b.sim.vfx.post_passes.view_of(), b.mrhi_tex_flags, b.mrhi_ready_textures, b.gpu_stream.ready_ubos, b.sim.gpu_stream, 640u32, 360u32, mut buf)
+    let p1: Vec<u64> = mrhi_t_collect_post_pipelines(buf.view_of(), n1)
+    assert p1.len() == 2u64 && p1[0u64] == 31u64 && p1[1u64] == 32u64
+    let nf1: u64 = build_mrhi_post_stream_ex(b.sim.vfx.final_post_passes.view_of(), b.mrhi_tex_flags, b.mrhi_ready_textures, b.gpu_stream.ready_ubos, b.sim.gpu_stream, 640u32, 360u32, mut buf)
+    let pf1: Vec<u64> = mrhi_t_collect_post_pipelines(buf.view_of(), nf1)
+    assert pf1.len() == 2u64 && pf1[0u64] == 31u64 && pf1[1u64] == 32u64
+
+    // 2. UBO delete removes A(30, ubo=9) and preserves B(31) -> C(32).
+    mrhi_t_seed_abc(mut b.sim.vfx.post_passes, 2u32, marrow.gpu_bind_ubo(3u8, 9u32))
+    mrhi_t_seed_abc(mut b.sim.vfx.final_post_passes, 2u32, marrow.gpu_bind_ubo(3u8, 9u32))
+    rt_gpu_stream_queue_ubo_delete(mut b, 9u32)
+    let n2: u64 = build_mrhi_post_stream_ex(b.sim.vfx.post_passes.view_of(), b.mrhi_tex_flags, b.mrhi_ready_textures, b.gpu_stream.ready_ubos, b.sim.gpu_stream, 640u32, 360u32, mut buf)
+    let p2: Vec<u64> = mrhi_t_collect_post_pipelines(buf.view_of(), n2)
+    assert p2.len() == 2u64 && p2[0u64] == 31u64 && p2[1u64] == 32u64
+    let nf2: u64 = build_mrhi_post_stream_ex(b.sim.vfx.final_post_passes.view_of(), b.mrhi_tex_flags, b.mrhi_ready_textures, b.gpu_stream.ready_ubos, b.sim.gpu_stream, 640u32, 360u32, mut buf)
+    let pf2: Vec<u64> = mrhi_t_collect_post_pipelines(buf.view_of(), nf2)
+    assert pf2.len() == 2u64 && pf2[0u64] == 31u64 && pf2[1u64] == 32u64
+
+    // 3. Owner-slot clear removes slot 1's A(30) and preserves slot 2's B(31) -> C(32).
+    let none_b: marrow.GpuBinding = marrow.gpu_bindings_empty()[0u64]
+    mrhi_t_seed_abc(mut b.sim.vfx.post_passes, 1u32, none_b)
+    mrhi_t_seed_abc(mut b.sim.vfx.final_post_passes, 1u32, none_b)
+    rt_gpu_stream_clear_slot(mut b, 1u32)
+    let n3: u64 = build_mrhi_post_stream_ex(b.sim.vfx.post_passes.view_of(), b.mrhi_tex_flags, b.mrhi_ready_textures, b.gpu_stream.ready_ubos, b.sim.gpu_stream, 640u32, 360u32, mut buf)
+    let p3: Vec<u64> = mrhi_t_collect_post_pipelines(buf.view_of(), n3)
+    assert p3.len() == 2u64 && p3[0u64] == 31u64 && p3[1u64] == 32u64
+    let nf3: u64 = build_mrhi_post_stream_ex(b.sim.vfx.final_post_passes.view_of(), b.mrhi_tex_flags, b.mrhi_ready_textures, b.gpu_stream.ready_ubos, b.sim.gpu_stream, 640u32, 360u32, mut buf)
+    let pf3: Vec<u64> = mrhi_t_collect_post_pipelines(buf.view_of(), nf3)
+    assert pf3.len() == 2u64 && pf3[0u64] == 31u64 && pf3[1u64] == 32u64
+}

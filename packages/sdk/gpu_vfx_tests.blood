@@ -173,3 +173,88 @@ test "issue_2075_v32_and_rgba8_upload_encoders_byte_identical" {
         assert dw == w && dh == h && df == 0x3u32 && std.bytes.eq(dr.view_of(), rs)
     }
 }
+
+test "issue_2078_post_pass_drop_preserves_equal_priority_order" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let spv_a: [u8; 20] = gv_spv()
+    let spv_b: [u8; 20] = gv_spv()
+    spv_b[12u64] = 0x02u8
+    let spv_c: [u8; 20] = gv_spv()
+    spv_c[12u64] = 0x03u8
+    let px: [u8; 4] = [0xFFu8, 0u8, 0u8, 0xFFu8]
+    let push_b: [u8; 4] = [0xBBu8, 0u8, 0u8, 0u8]
+    let push_c: [u8; 4] = [0xCCu8, 0u8, 0u8, 0u8]
+
+    // 1. SimHost: A(30, tex), B(10), C(10) -> tex_destroy(tex) -> B then C for both post_pass_ex and post_pass_final.
+    sim_set_active_mod_slot(s, 1u16)
+    let id_b: u32 = 0u32
+    let id_c: u32 = 0u32
+    let fid_b: u32 = 0u32
+    let fid_c: u32 = 0u32
+    provide { SimHost(s) } {
+        let tex: u32 = Gpu.texture_upload_rgba8(1u32, 1u32, px, TEX_FLAG_NEAREST)
+        assert tex != 0u32
+        assert Gpu.post_pass_ex(30i32, 0u8, false, spv_a, [], [gpu_bind_texture(3u8, tex)]) >= 16u32
+        id_b = Gpu.post_pass_ex(10i32, 0u8, false, spv_b, push_b, [])
+        id_c = Gpu.post_pass_ex(10i32, 0u8, false, spv_c, push_c, [])
+        assert id_b >= 16u32 && id_c >= 16u32 && id_b != id_c
+
+        assert Gpu.post_pass_final(30i32, 0u8, spv_a, [], [gpu_bind_texture(3u8, tex)]) >= 16u32
+        fid_b = Gpu.post_pass_final(10i32, 0u8, spv_b, push_b, [])
+        fid_c = Gpu.post_pass_final(10i32, 0u8, spv_c, push_c, [])
+        assert fid_b >= 16u32 && fid_c >= 16u32 && fid_b != fid_c
+
+        assert Gpu.tex_destroy(tex)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.vfx.post_passes.len() == 2u64
+        assert st.vfx.post_passes[0u64].id == id_b && st.vfx.post_passes[0u64].push_bytes[0u64] == 0xBBu8
+        assert st.vfx.post_passes[1u64].id == id_c && st.vfx.post_passes[1u64].push_bytes[0u64] == 0xCCu8
+        assert st.vfx.final_post_passes.len() == 2u64
+        assert st.vfx.final_post_passes[0u64].id == fid_b && st.vfx.final_post_passes[0u64].push_bytes[0u64] == 0xBBu8
+        assert st.vfx.final_post_passes[1u64].id == fid_c && st.vfx.final_post_passes[1u64].push_bytes[0u64] == 0xCCu8
+        SimGpuVfxState.clear_frame(mut st.vfx)
+    })
+
+    // 2. UBO destroy preserves B -> C for both queues.
+    provide { SimHost(s) } {
+        let ubo: u32 = Gpu.ubo_create(16u32)
+        assert ubo != 0u32
+        assert Gpu.post_pass_ex(30i32, 0u8, false, spv_a, [], [gpu_bind_ubo(3u8, ubo)]) >= 16u32
+        assert Gpu.post_pass_ex(10i32, 0u8, false, spv_b, push_b, []) == id_b
+        assert Gpu.post_pass_ex(10i32, 0u8, false, spv_c, push_c, []) == id_c
+        assert Gpu.post_pass_final(30i32, 0u8, spv_a, [], [gpu_bind_ubo(3u8, ubo)]) >= 16u32
+        assert Gpu.post_pass_final(10i32, 0u8, spv_b, push_b, []) == fid_b
+        assert Gpu.post_pass_final(10i32, 0u8, spv_c, push_c, []) == fid_c
+        assert Gpu.ubo_destroy(ubo)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.vfx.post_passes.len() == 2u64
+        assert st.vfx.post_passes[0u64].id == id_b && st.vfx.post_passes[1u64].id == id_c
+        assert st.vfx.final_post_passes.len() == 2u64
+        assert st.vfx.final_post_passes[0u64].id == fid_b && st.vfx.final_post_passes[1u64].id == fid_c
+        SimGpuVfxState.clear_frame(mut st.vfx)
+    })
+
+    // 3. Owner-slot cleanup (slot 1 removed) preserves slot 2's B -> C for both queues.
+    sim_set_active_mod_slot(s, 1u16)
+    provide { SimHost(s) } {
+        assert Gpu.post_pass_ex(30i32, 0u8, false, spv_a, [], []) >= 16u32
+        assert Gpu.post_pass_final(30i32, 0u8, spv_a, [], []) >= 16u32
+    }
+    sim_set_active_mod_slot(s, 2u16)
+    provide { SimHost(s) } {
+        assert Gpu.post_pass_ex(10i32, 0u8, false, spv_b, push_b, []) == id_b
+        assert Gpu.post_pass_ex(10i32, 0u8, false, spv_c, push_c, []) == id_c
+        assert Gpu.post_pass_final(10i32, 0u8, spv_b, push_b, []) == fid_b
+        assert Gpu.post_pass_final(10i32, 0u8, spv_c, push_c, []) == fid_c
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        SimGpuVfxState.drop_post_passes_for_owner(mut st.vfx, 1u32)
+        assert st.vfx.post_passes.len() == 2u64
+        assert st.vfx.post_passes[0u64].id == id_b && st.vfx.post_passes[1u64].id == id_c
+        assert st.vfx.final_post_passes.len() == 2u64
+        assert st.vfx.final_post_passes[0u64].id == fid_b && st.vfx.final_post_passes[1u64].id == fid_c
+    })
+}

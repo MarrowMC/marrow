@@ -564,81 +564,34 @@ pub fn SimGpuVfxState.push_post_pass(mut s: SimGpuVfxState, priority: i32, blend
     id
 }
 
-/// Removes all queued fullscreen post passes for the current frame submitted by `owner_slot`.
-pub fn SimGpuVfxState.drop_post_passes_for_owner(mut s: SimGpuVfxState, owner_slot: u32) {
-    let i: u64 = 0u64
-    while i < s.post_passes.len() {
-        if s.post_passes[i].owner_slot == owner_slot {
-            let _old: Option<SimPostPass> = try {
-                .Some(s.post_passes.swap_remove(i)?)
-            } catch {
-                std.NotFound { .. } => .None,
-            }
-        } else {
-            i += 1u64
+@budget(max_heap_allocs: 0)
+priv fn post_pass_binds_resource(p: SimPostPass, kind: u8, handle: u32) -> bool {
+    let bi: u64 = 0u64
+    while bi < 4u64 {
+        let b: GpuBinding = p.bindings[bi]
+        if b.kind == kind && b.handle == handle {
+            return true
         }
+        bi += 1u64
     }
-    let fi: u64 = 0u64
-    while fi < s.final_post_passes.len() {
-        if s.final_post_passes[fi].owner_slot == owner_slot {
-            let _old: Option<SimPostPass> = try {
-                .Some(s.final_post_passes.swap_remove(fi)?)
-            } catch {
-                std.NotFound { .. } => .None,
-            }
-        } else {
-            fi += 1u64
-        }
-    }
+    false
 }
 
-/// Removes all queued fullscreen post passes for the current frame that bind `(kind, handle)`.
+/// Removes all queued fullscreen post passes for the current frame submitted by `owner_slot`,
+/// preserving the submission order of remaining passes.
+@budget(max_heap_allocs: 0)
+pub fn SimGpuVfxState.drop_post_passes_for_owner(mut s: SimGpuVfxState, owner_slot: u32) {
+    s.post_passes.retain { p => p.owner_slot != owner_slot }
+    s.final_post_passes.retain { p => p.owner_slot != owner_slot }
+}
+
+/// Removes all queued fullscreen post passes for the current frame that bind `(kind, handle)`,
+/// preserving the submission order of remaining passes.
+@budget(max_heap_allocs: 0)
 pub fn SimGpuVfxState.drop_post_passes_for_resource(mut s: SimGpuVfxState, kind: u8, handle: u32) {
     if handle == 0u32 || kind == GPU_BIND_NONE {
         return
     }
-    let i: u64 = 0u64
-    while i < s.post_passes.len() {
-        let hit: bool = false
-        let bi: u64 = 0u64
-        while bi < 4u64 {
-            let b: GpuBinding = s.post_passes[i].bindings[bi]
-            if b.kind == kind && b.handle == handle {
-                hit = true
-                break
-            }
-            bi += 1u64
-        }
-        if hit {
-            let _old: Option<SimPostPass> = try {
-                .Some(s.post_passes.swap_remove(i)?)
-            } catch {
-                std.NotFound { .. } => .None,
-            }
-        } else {
-            i += 1u64
-        }
-    }
-    let fi: u64 = 0u64
-    while fi < s.final_post_passes.len() {
-        let hit: bool = false
-        let bi: u64 = 0u64
-        while bi < 4u64 {
-            let b: GpuBinding = s.final_post_passes[fi].bindings[bi]
-            if b.kind == kind && b.handle == handle {
-                hit = true
-                break
-            }
-            bi += 1u64
-        }
-        if hit {
-            let _old: Option<SimPostPass> = try {
-                .Some(s.final_post_passes.swap_remove(fi)?)
-            } catch {
-                std.NotFound { .. } => .None,
-            }
-        } else {
-            fi += 1u64
-        }
-    }
+    s.post_passes.retain { p => !post_pass_binds_resource(p, kind, handle) }
+    s.final_post_passes.retain { p => !post_pass_binds_resource(p, kind, handle) }
 }
