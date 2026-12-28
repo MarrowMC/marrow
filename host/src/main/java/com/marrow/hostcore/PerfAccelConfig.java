@@ -68,6 +68,7 @@ public final class PerfAccelConfig {
 
     private static final ConcurrentHashMap<String, String> VALUES = new ConcurrentHashMap<>();
     private static volatile long disabledVesselMask;
+    private static volatile boolean vesselMasterOrParityDisabled;
 
     static {
         resetFromSystemProperties();
@@ -80,11 +81,37 @@ public final class PerfAccelConfig {
         return disabledVesselMask;
     }
 
+    /**
+     * Returns {@code true} when {@code vessel.enabled=false} or {@code vessel.profile} is
+     * {@code off} or {@code vanilla_parity}.
+     */
+    public static boolean isVesselMasterOrParityDisabled() {
+        return vesselMasterOrParityDisabled;
+    }
+
+    private static void recompute() {
+        disabledVesselMask = computeDisabledMask(VALUES);
+        vesselMasterOrParityDisabled = computeMasterOrParityDisabled(VALUES);
+    }
+
+    static boolean computeMasterOrParityDisabled(java.util.Map<String, String> cfg) {
+        if (cfg == null || cfg.isEmpty()) {
+            return false;
+        }
+        Boolean master = parseOptBool(cfg.get("vessel.enabled"));
+        if (Boolean.FALSE.equals(master)) {
+            return true;
+        }
+        String rawProfile = cfg.get("vessel.profile");
+        String profile = rawProfile == null ? "" : rawProfile.trim().toLowerCase(Locale.ROOT);
+        return "off".equals(profile) || "vanilla_parity".equals(profile);
+    }
+
     /** Clears tracked overrides and reloads {@code marrow.*} entries from {@link System#getProperties()}. */
     public static void resetFromSystemProperties() {
         VALUES.clear();
         applyProperties(System.getProperties());
-        disabledVesselMask = computeDisabledMask(VALUES);
+        recompute();
     }
 
     /** Seeds tracked overrides from {@code marrow.<key>} entries in {@code props}. */
@@ -101,7 +128,7 @@ public final class PerfAccelConfig {
             }
         }
         if (changed) {
-            disabledVesselMask = computeDisabledMask(VALUES);
+            recompute();
         }
     }
 
@@ -111,7 +138,7 @@ public final class PerfAccelConfig {
             return false;
         }
         putOrRemove(key, value);
-        disabledVesselMask = computeDisabledMask(VALUES);
+        recompute();
         return true;
     }
 

@@ -199,6 +199,7 @@ public final class HostCoreIntegrationTest {
         props.setProperty("marrow.perf.idle", "false");
         props.setProperty("marrow.bloodstream.pack", "0");
         props.setProperty(HostCoreRuntime.PROP_BLOODSTREAM_GPU_PROFILE, "true");
+        props.setProperty("marrow.accel.worldgen", "true");
         props.setProperty("marrow.vessel.lazy_dfu", "true");
         props.setProperty("marrow.agent", "true");
         props.setProperty("marrow.agent.port", "3870");
@@ -225,6 +226,8 @@ public final class HostCoreIntegrationTest {
         checkEq("false", backend.configs.get("perf.idle"), "perf.idle");
         check(!backend.configs.containsKey("bloodstream.gpu_profile"), "marrow.bloodstream.gpu_profile stays host-only");
         check(!errText.contains("marrow.bloodstream.gpu_profile"), "marrow.bloodstream.gpu_profile does not warn IGNORED_PROPERTY");
+        check(!backend.configs.containsKey("accel.worldgen"), "marrow.accel.worldgen stays host-only");
+        check(!errText.contains("marrow.accel.worldgen"), "marrow.accel.worldgen does not warn IGNORED_PROPERTY");
         checkEq("0", backend.configs.get("bloodstream.pack"), "bloodstream.pack");
         checkEq("true", backend.configs.get("vessel.lazy_dfu"), "vessel.lazy_dfu");
         checkEq("true", backend.configs.get("agent"), "agent");

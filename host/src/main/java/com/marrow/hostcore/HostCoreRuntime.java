@@ -4086,6 +4086,7 @@ public final class HostCoreRuntime {
 
     private static final Set<String> KNOWN_HOST_ONLY_PROPERTIES = Set.of(
         "marrow.abi.strict",
+        "marrow.accel.worldgen",
         PROP_ALLOW_SOURCE_MODS,
         "marrow.allowWorldDowngrade",
         "marrow.backend",
@@ -4286,7 +4287,8 @@ public final class HostCoreRuntime {
         if (name.startsWith("marrow.net.bulk.") || name.startsWith(LossyNetTransport.PROP_PREFIX)
                 || name.startsWith("marrow.share.")
                 || name.startsWith(WorldQueryCodec.PROP_PREFIX)
-                || PROP_BLOODSTREAM_GPU_PROFILE.equals(name)) {
+                || PROP_BLOODSTREAM_GPU_PROFILE.equals(name)
+                || "marrow.accel.worldgen".equals(name)) {
             return false;
         }
         String ns = name.substring(nsStart, dot);

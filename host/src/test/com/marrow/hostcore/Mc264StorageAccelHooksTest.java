@@ -269,6 +269,44 @@ public final class Mc264StorageAccelHooksTest {
         String s = (String) summary.invoke(null);
         check(s != null && s.contains("storageAccel=") && s.contains("header(") && s.contains("force("),
             "statsSummary formats state");
+
+        // Also verify Mc264WorldgenAccelHooks + WorldgenAccelState/Runtime server safety and defaults.
+        List<Path> wgHookClasses = new ArrayList<>();
+        try (Stream<Path> walk = Files.list(base.resolve("com/marrow/hostcore"))) {
+            walk.filter(p -> {
+                String fn = p.getFileName().toString();
+                return (fn.equals("Mc264WorldgenAccelHooks.class")
+                    || fn.startsWith("Mc264WorldgenAccelHooks$"))
+                    && fn.endsWith(".class");
+            }).forEach(wgHookClasses::add);
+        }
+        check(wgHookClasses.size() >= 2, "discovered Mc264WorldgenAccelHooks classes: " + wgHookClasses.size());
+        checkForbiddenRefs(wgHookClasses);
+
+        Path wgStateCls = base.resolve("com/marrow/mc264/WorldgenAccelState.class");
+        Path wgRtCls = base.resolve("com/marrow/mc264/WorldgenAccelRuntime.class");
+        check(Files.isRegularFile(wgStateCls), "WorldgenAccelState.class present");
+        check(Files.isRegularFile(wgRtCls), "WorldgenAccelRuntime.class present");
+        List<Path> wgProdClasses = new ArrayList<>();
+        wgProdClasses.add(wgStateCls);
+        wgProdClasses.add(wgRtCls);
+        try (Stream<Path> walk = Files.list(base.resolve("com/marrow/mc264"))) {
+            walk.filter(p -> {
+                String fn = p.getFileName().toString();
+                return (fn.startsWith("WorldgenAccelRuntime$") || fn.startsWith("WorldgenAccelState$"))
+                    && fn.endsWith(".class");
+            }).forEach(wgProdClasses::add);
+        }
+        check(wgProdClasses.size() >= 5, "discovered nested WorldgenAccel production classes: " + wgProdClasses.size());
+        checkForbiddenRefs(wgProdClasses);
+
+        Class<?> was = Class.forName("com.marrow.mc264.WorldgenAccelState");
+        if (!was.getField("FORCE").getBoolean(null)) {
+            check(!was.getField("worldgenAccel").getBoolean(null), "worldgenAccel defaults to false on bare Marrow");
+        }
+        String ws = (String) was.getMethod("statsSummary").invoke(null);
+        check(ws != null && ws.contains("worldgenAccel=") && ws.contains("biome(")
+            && ws.contains("pack(") && ws.contains("climate("), "worldgen statsSummary formats state");
     }
 
     private static int testRealMc264Jar() throws Exception {
@@ -327,6 +365,70 @@ public final class Mc264StorageAccelHooksTest {
                 }
                 check(!tx.hasPatchSetFailure(HostCoreAgent.Mc264ClassTransformer.PATCH_SET_STORAGE_ACCEL),
                     "transformer has zero storage accel failures (server=" + dedicatedServer + ")");
+
+                Set<String> wgTargets = Mc264WorldgenAccelHooks.targetClasses(dedicatedServer);
+                check(wgTargets.size() == 3, "exactly 3 worldgen accel targets");
+                check(!Mc264WorldgenAccelHooks.isTargetClass(null, dedicatedServer), "wg null name -> false");
+                check(!Mc264WorldgenAccelHooks.isTargetClass("java/lang/String", dedicatedServer), "wg non-target -> false");
+                check(Mc264WorldgenAccelHooks.patchClass("java/lang/String", new byte[4], dedicatedServer, null) == null,
+                    "wg non-target patch -> null");
+                for (String internal : wgTargets) {
+                    check(Mc264WorldgenAccelHooks.isTargetClass(internal, dedicatedServer),
+                        "wg isTargetClass: " + internal);
+                    check(Mc264WorldgenAccelHooks.patchClass(internal, null, dedicatedServer, null) == null,
+                        "wg null bytes -> null: " + internal);
+                    check(!Mc264StorageAccelHooks.isTargetClass(internal, dedicatedServer),
+                        "wg disjoint from Mc264StorageAccelHooks: " + internal);
+                    check(!Mc264LightAccelHooks.isTargetClass(internal, dedicatedServer),
+                        "wg disjoint from Mc264LightAccelHooks: " + internal);
+                    check(!Mc264RenderAccelHooks.isTargetClass(internal, false),
+                        "wg disjoint from Mc264RenderAccelHooks: " + internal);
+                    check(!Mc264TerrainHooks.isTargetClass(internal, false),
+                        "wg disjoint from Mc264TerrainHooks: " + internal);
+                    check(!Mc264SceneHooks.isTargetClass(internal, false),
+                        "wg disjoint from Mc264SceneHooks: " + internal);
+
+                    JarEntry entry = primary.getJarEntry(internal + ".class");
+                    check(entry != null, "26.4.1 jar contains " + internal);
+                    byte[] raw;
+                    try (InputStream in = primary.getInputStream(entry)) {
+                        raw = in.readAllBytes();
+                    }
+                    byte[] patched = Mc264WorldgenAccelHooks.patchClass(internal, raw, dedicatedServer, resolver);
+                    check(patched != null && patched.length > 0, "wg patched " + internal);
+                    check(Mc264WorldgenAccelHooks.patchClass(internal, patched, dedicatedServer, resolver) == null,
+                        "wg idempotent patchClass for " + internal);
+                    List<VerifyError> errs = verifier.verify(patched);
+                    check(errs.isEmpty(), "wg bytecode verification passed for " + internal + ": " + errs);
+
+                    if (Mc264WorldgenAccelHooks.CLS_PALETTED_CONTAINER.equals(internal)) {
+                        ClassModel pm = verifier.parse(patched);
+                        check(hasInterface(pm, Mc264WorldgenAccelHooks.PACK_BRIDGE_INTERNAL),
+                            "PalettedContainer implements PackBridge");
+                    }
+
+                    // Verify composed transform (Mc264Hooks + Mc264WorldgenAccelHooks).
+                    byte[] viaTx = tx.transform(null, internal, null, null, raw);
+                    check(viaTx != null && viaTx.length > 0,
+                        "Mc264ClassTransformer patched wg " + internal + " (server=" + dedicatedServer + ")");
+                    List<VerifyError> txErrs = verifier.verify(viaTx);
+                    check(txErrs.isEmpty(),
+                        "wg composed bytecode verification passed for " + internal + ": " + txErrs);
+                    if (Mc264WorldgenAccelHooks.CLS_PALETTED_CONTAINER.equals(internal)) {
+                        ClassModel cpm = verifier.parse(viaTx);
+                        check(hasInterface(cpm, Mc264WorldgenAccelHooks.PACK_BRIDGE_INTERNAL),
+                            "composed PalettedContainer implements PackBridge");
+                        check(hasInterface(cpm, "com/marrow/bridge/MarrowPalettedContainerAccess"),
+                            "composed PalettedContainer keeps MarrowPalettedContainerAccess");
+                    }
+                    if (!dedicatedServer) {
+                        verified++;
+                    }
+                }
+                check(!tx.hasPatchSetFailure(HostCoreAgent.Mc264ClassTransformer.PATCH_SET_WORLDGEN_ACCEL),
+                    "transformer has zero worldgen accel failures (server=" + dedicatedServer + ")");
+                check(!tx.hasPatchSetFailure(HostCoreAgent.Mc264ClassTransformer.PATCH_SET_CORE),
+                    "transformer has zero core failures on shared wg targets (server=" + dedicatedServer + ")");
             }
         } finally {
             for (JarFile jf : jars) {

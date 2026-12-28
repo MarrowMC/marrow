@@ -114,13 +114,15 @@ public final class Mc264WorldgenAdditionsTest {
     }
 
     public static void main(String[] args) {
+        int standalone = WorldgenAccelStandalone.runAll();
         if (!hasRuntimeDeps()) {
             System.out.println(
-                "[Mc264WorldgenAdditionsTest] SKIPPED: compile-only MARROW_MC264_CP (set MARROW_MC264_RUNTIME_CP for Bootstrap)"
+                "[Mc264WorldgenAdditionsTest] PASS (" + standalone
+                    + " standalone checks; Bootstrap tests SKIPPED on compile-only MARROW_MC264_CP)"
             );
             return;
         }
-        int passed = Runner.runAll();
+        int passed = standalone + Runner.runAll();
         System.out.println("[Mc264WorldgenAdditionsTest] PASS (" + passed + " checks)");
     }
 
@@ -148,6 +150,9 @@ public final class Mc264WorldgenAdditionsTest {
                 testGridDensityFunctionCompression();
                 testBiomeModifierAddSpawnsInjectionAndOrdering();
                 testBiomeModifierAddSpawnsFailClosedAndBounds();
+                testWorldgenAccelBiomeSnapshotParity();
+                testWorldgenAccelPalettePackParity();
+                testWorldgenAccelClimateRTreeParity();
             } catch (IOException e) {
                 throw new AssertionError("Unexpected IOException", e);
             } finally {
@@ -1694,6 +1699,913 @@ public final class Mc264WorldgenAdditionsTest {
             bb.putInt(24, d.length);
             bb.putInt(28, 0);
             vp.mountSlot(slot, vfs, arena.toByteArray());
+        }
+
+        private static Biome makeTestBiome(int waterColor) {
+            return new Biome.BiomeBuilder()
+                .hasPrecipitation(false)
+                .temperature(0.5f)
+                .downfall(0.5f)
+                .specialEffects(new BiomeSpecialEffects.Builder().waterColor(waterColor).build())
+                .mobSpawnSettings(net.minecraft.world.level.biome.MobSpawnSettings.EMPTY)
+                .generationSettings(BiomeGenerationSettings.EMPTY)
+                .build();
+        }
+
+        private static <T> void assertPackedEqual(
+            net.minecraft.world.level.chunk.PalettedContainerRO.PackedData<T> expected,
+            net.minecraft.world.level.chunk.PalettedContainerRO.PackedData<T> actual,
+            String label
+        ) {
+            check(actual != null, label + ": actual non-null");
+            check(expected.bitsPerEntry() == actual.bitsPerEntry(),
+                label + ": bitsPerEntry " + expected.bitsPerEntry() + " vs " + actual.bitsPerEntry());
+            List<T> ep = expected.paletteEntries();
+            List<T> ap = actual.paletteEntries();
+            check(ep.size() == ap.size(), label + ": palette size " + ep.size() + " vs " + ap.size());
+            for (int i = 0; i < ep.size(); i++) {
+                check(ep.get(i) == ap.get(i), label + ": palette[" + i + "] identity match");
+            }
+            check(expected.storage().isPresent() == actual.storage().isPresent(),
+                label + ": storage presence match");
+            if (expected.storage().isPresent()) {
+                long[] el = expected.storage().get().toArray();
+                long[] al = actual.storage().get().toArray();
+                check(Arrays.equals(el, al), label + ": packed long[] exact match");
+            }
+        }
+
+        private static void testWorldgenAccelBiomeSnapshotParity() {
+            boolean orig = WorldgenAccelState.worldgenAccel;
+            try {
+                // Build 300 distinct Holder<Biome> entries in an IdMapper.
+                net.minecraft.core.IdMapper<Holder<Biome>> biomeMap = new net.minecraft.core.IdMapper<>(300);
+                List<Holder<Biome>> holders = new ArrayList<>(300);
+                for (int i = 0; i < 300; i++) {
+                    Holder<Biome> h = Holder.direct(makeTestBiome(0x100000 + i));
+                    biomeMap.add(h);
+                    holders.add(h);
+                }
+                net.minecraft.world.level.chunk.Strategy<net.minecraft.world.level.block.state.BlockState> blockStrat =
+                    net.minecraft.world.level.chunk.Strategy.createForBlockStates(
+                        net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY);
+                net.minecraft.world.level.chunk.Strategy<Holder<Biome>> noiseStrat =
+                    net.minecraft.world.level.chunk.Strategy.createForNoiseBiomes(biomeMap);
+                net.minecraft.world.level.chunk.Strategy<Holder<Biome>> biomeStrat =
+                    net.minecraft.world.level.chunk.Strategy.createForBiomes(biomeMap);
+                net.minecraft.world.level.chunk.PalettedContainerFactory factory =
+                    new net.minecraft.world.level.chunk.PalettedContainerFactory(
+                        blockStrat,
+                        net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(),
+                        null,
+                        holders.get(0),
+                        noiseStrat,
+                        null,
+                        biomeStrat,
+                        null);
+
+                // Default-off bypass.
+                WorldgenAccelState.worldgenAccel = false;
+                net.minecraft.world.level.ChunkPos pos0 = new net.minecraft.world.level.ChunkPos(-3, 5);
+                net.minecraft.world.level.LevelHeightAccessor h8 =
+                    net.minecraft.world.level.LevelHeightAccessor.create(-64, 128);
+                net.minecraft.world.level.chunk.ProtoChunk bypassChunk =
+                    new net.minecraft.world.level.chunk.ProtoChunk(
+                        pos0, net.minecraft.world.level.chunk.UpgradeData.EMPTY, h8, factory, null);
+                check(!WorldgenAccelRuntime.tryFillChunkBiomes(bypassChunk, (x, y, z) -> holders.get(0), null),
+                    "tryFillChunkBiomes bypasses when disabled");
+
+                WorldgenAccelState.worldgenAccel = true;
+                long seed = net.minecraft.world.level.biome.BiomeManager.obfuscateSeed(-2295477193889152579L);
+
+                // 1. 254-section tall chunk with uniform deep/sky, repeated mixed slices, and distinct margins.
+                net.minecraft.world.level.LevelHeightAccessor h254 =
+                    net.minecraft.world.level.LevelHeightAccessor.create(-2032, 254 * 16);
+                net.minecraft.world.level.ChunkPos tallPos = new net.minecraft.world.level.ChunkPos(-643, 583);
+                net.minecraft.world.level.chunk.ProtoChunk tallVanilla =
+                    new net.minecraft.world.level.chunk.ProtoChunk(
+                        tallPos, net.minecraft.world.level.chunk.UpgradeData.EMPTY, h254, factory, null);
+                net.minecraft.world.level.chunk.ProtoChunk tallCompact =
+                    new net.minecraft.world.level.chunk.ProtoChunk(
+                        tallPos, net.minecraft.world.level.chunk.UpgradeData.EMPTY, h254, factory, null);
+                int minQY = net.minecraft.core.QuartPos.fromSection(h254.getMinSectionY()) - 1;
+                int ySize254 = 254 * 4 + 2;
+                int maxQY = minQY + ySize254 - 1;
+                java.util.concurrent.atomic.AtomicInteger calls254 = new java.util.concurrent.atomic.AtomicInteger();
+                java.util.concurrent.atomic.AtomicInteger seenMinY = new java.util.concurrent.atomic.AtomicInteger(Integer.MAX_VALUE);
+                java.util.concurrent.atomic.AtomicInteger seenMaxY = new java.util.concurrent.atomic.AtomicInteger(Integer.MIN_VALUE);
+                net.minecraft.world.level.biome.NoiseBiomeResolver tallResolver = (qx, qy, qz) -> {
+                    calls254.incrementAndGet();
+                    seenMinY.accumulateAndGet(qy, Math::min);
+                    seenMaxY.accumulateAndGet(qy, Math::max);
+                    if (qy == minQY) {
+                        return holders.get(7); // distinct bottom margin
+                    }
+                    if (qy == maxQY) {
+                        return holders.get(8); // distinct top margin
+                    }
+                    int rel = qy - minQY;
+                    if (rel < 400) {
+                        return holders.get(0); // uniform deep
+                    }
+                    if (rel < 440) {
+                        // 40 identical mixed vertical slices across 3x3 neighbor boundary.
+                        int idx = Math.floorMod(qx * 3 + qz, 5) + 1;
+                        return holders.get(idx);
+                    }
+                    return holders.get(6); // uniform sky
+                };
+                WorldgenAccelRuntime.CompactChunkBiomeResolver compact254 =
+                    WorldgenAccelRuntime.createCompactBiomeResolver(tallCompact, tallResolver, seed);
+                check(compact254 != null && !compact254.isOverflowed(), "254-section compact snapshot created");
+                check(calls254.get() == 36 * ySize254,
+                    "254-section exact callback count: " + calls254.get() + " vs " + (36 * ySize254));
+                check(seenMinY.get() == minQY && seenMaxY.get() == maxQY,
+                    "254-section top and bottom margins visited");
+                check(compact254.distinctMixedSliceCount() == 1,
+                    "254-section deduplicated 40 identical mixed slices into 1, got "
+                        + compact254.distinctMixedSliceCount());
+                tallCompact.fillBiomes(compact254);
+
+                net.minecraft.world.level.biome.CachedChunkBiomeResolver vanilla254 =
+                    new net.minecraft.world.level.biome.CachedChunkBiomeResolver(tallVanilla, tallResolver, seed);
+                tallVanilla.fillBiomes(vanilla254);
+                for (int s = 0; s < 254; s++) {
+                    assertPackedEqual(
+                        tallVanilla.getSection(s).getBiomes().pack(biomeStrat),
+                        tallCompact.getSection(s).getBiomes().pack(biomeStrat),
+                        "tall254 section " + s);
+                }
+
+                // 2. Mixed 3x3 neighbors on negative chunk coords: every block + getBiome() + pack().
+                net.minecraft.world.level.biome.NoiseBiomeResolver mixedResolver = (qx, qy, qz) -> {
+                    int h = qx * 73856093 ^ qy * 19349663 ^ qz * 83492791;
+                    return holders.get(Math.floorMod(h, 12));
+                };
+                net.minecraft.world.level.chunk.ProtoChunk mixV =
+                    new net.minecraft.world.level.chunk.ProtoChunk(
+                        pos0, net.minecraft.world.level.chunk.UpgradeData.EMPTY, h8, factory, null);
+                net.minecraft.world.level.chunk.ProtoChunk mixC =
+                    new net.minecraft.world.level.chunk.ProtoChunk(
+                        pos0, net.minecraft.world.level.chunk.UpgradeData.EMPTY, h8, factory, null);
+                net.minecraft.world.level.biome.CachedChunkBiomeResolver vMix =
+                    new net.minecraft.world.level.biome.CachedChunkBiomeResolver(mixV, mixedResolver, seed);
+                WorldgenAccelRuntime.CompactChunkBiomeResolver cMix =
+                    WorldgenAccelRuntime.createCompactBiomeResolver(mixC, mixedResolver, seed);
+                mixV.fillBiomes(vMix);
+                mixC.fillBiomes(cMix);
+                boolean allBlocksMatch = true;
+                for (int s = 0; s < 8; s++) {
+                    var bv = mixV.getSection(s).getBiomes();
+                    var bc = mixC.getSection(s).getBiomes();
+                    for (int x = 0; x < 16; x++) {
+                        for (int y = 0; y < 16; y++) {
+                            for (int z = 0; z < 16; z++) {
+                                if (bv.get(x, y, z) != bc.get(x, y, z)) {
+                                    allBlocksMatch = false;
+                                }
+                            }
+                        }
+                    }
+                    assertPackedEqual(bv.pack(biomeStrat), bc.pack(biomeStrat), "mixed section " + s);
+                }
+                check(allBlocksMatch, "mixed 8-section all 32768 blocks match by identity");
+                int bx0 = pos0.getMinBlockX();
+                int bz0 = pos0.getMinBlockZ();
+                for (int i = 0; i < 16; i++) {
+                    check(vMix.getBiome(bx0 + i, -64 + i * 7, bz0 + (15 - i))
+                        == cMix.getBiome(bx0 + i, -64 + i * 7, bz0 + (15 - i)),
+                        "direct getBiome parity i=" + i);
+                }
+
+                // 3. > 256 distinct biomes (300): overflow promotion without duplicate resolver callbacks.
+                java.util.concurrent.atomic.AtomicInteger calls300 = new java.util.concurrent.atomic.AtomicInteger();
+                net.minecraft.world.level.biome.NoiseBiomeResolver overResolver = (qx, qy, qz) -> {
+                    calls300.incrementAndGet();
+                    int idx = Math.floorMod((qy + 100) * 37 + (qx + 50) * 7 + (qz + 50), 300);
+                    return holders.get(idx);
+                };
+                net.minecraft.world.level.chunk.ProtoChunk ovV =
+                    new net.minecraft.world.level.chunk.ProtoChunk(
+                        pos0, net.minecraft.world.level.chunk.UpgradeData.EMPTY, h8, factory, null);
+                net.minecraft.world.level.chunk.ProtoChunk ovC =
+                    new net.minecraft.world.level.chunk.ProtoChunk(
+                        pos0, net.minecraft.world.level.chunk.UpgradeData.EMPTY, h8, factory, null);
+                WorldgenAccelRuntime.CompactChunkBiomeResolver cOv =
+                    WorldgenAccelRuntime.createCompactBiomeResolver(ovC, overResolver, seed);
+                check(cOv != null && cOv.isOverflowed(), ">256 biomes triggers overflow promotion");
+                check(calls300.get() == 36 * (8 * 4 + 2),
+                    ">256 biomes invokes resolver exactly once per coord: " + calls300.get());
+                ovC.fillBiomes(cOv);
+                ovV.fillBiomes(new net.minecraft.world.level.biome.CachedChunkBiomeResolver(ovV, overResolver, seed));
+                for (int s = 0; s < 8; s++) {
+                    assertPackedEqual(
+                        ovV.getSection(s).getBiomes().pack(biomeStrat),
+                        ovC.getSection(s).getBiomes().pack(biomeStrat),
+                        "overflow300 section " + s);
+                }
+
+                // 4. Aliased Holder<Biome> (distinct references that are .equals()).
+                Biome sharedBiome = makeTestBiome(0xABCDEF);
+                Holder<Biome> aliasA = Holder.direct(sharedBiome);
+                Holder<Biome> aliasB = Holder.direct(sharedBiome);
+                check(aliasA != aliasB && aliasA.equals(aliasB), "Holder.direct produces equal distinct refs");
+                net.minecraft.world.level.LevelHeightAccessor h2 =
+                    net.minecraft.world.level.LevelHeightAccessor.create(0, 32);
+                net.minecraft.world.level.biome.NoiseBiomeResolver aliasResolver =
+                    (qx, qy, qz) -> ((qx + qy + qz) & 1) == 0 ? aliasA : aliasB;
+                net.minecraft.world.level.chunk.ProtoChunk alV =
+                    new net.minecraft.world.level.chunk.ProtoChunk(
+                        pos0, net.minecraft.world.level.chunk.UpgradeData.EMPTY, h2, factory, null);
+                net.minecraft.world.level.chunk.ProtoChunk alC =
+                    new net.minecraft.world.level.chunk.ProtoChunk(
+                        pos0, net.minecraft.world.level.chunk.UpgradeData.EMPTY, h2, factory, null);
+                alV.fillBiomes(new net.minecraft.world.level.biome.CachedChunkBiomeResolver(alV, aliasResolver, seed));
+                alC.fillBiomes(WorldgenAccelRuntime.createCompactBiomeResolver(alC, aliasResolver, seed));
+                for (int s = 0; s < 2; s++) {
+                    assertPackedEqual(
+                        alV.getSection(s).getBiomes().pack(biomeStrat),
+                        alC.getSection(s).getBiomes().pack(biomeStrat),
+                        "aliased section " + s);
+                }
+
+                // 5. Multi-threaded determinism across 4 threads.
+                long[] refWords = mixV.getSection(3).getBiomes().pack(biomeStrat).storage().orElseThrow().toArray();
+                List<Thread> threads = new ArrayList<>();
+                AtomicReference<Throwable> err = new AtomicReference<>();
+                for (int t = 0; t < 4; t++) {
+                    Thread th = new Thread(() -> {
+                        try {
+                            net.minecraft.world.level.chunk.ProtoChunk pc =
+                                new net.minecraft.world.level.chunk.ProtoChunk(
+                                    pos0, net.minecraft.world.level.chunk.UpgradeData.EMPTY, h8, factory, null);
+                            pc.fillBiomes(WorldgenAccelRuntime.createCompactBiomeResolver(pc, mixedResolver, seed));
+                            long[] got = pc.getSection(3).getBiomes().pack(biomeStrat).storage().orElseThrow().toArray();
+                            if (!Arrays.equals(refWords, got)) {
+                                throw new AssertionError("multi-thread biome snapshot mismatch");
+                            }
+                        } catch (Throwable ex) {
+                            err.compareAndSet(null, ex);
+                        }
+                    });
+                    threads.add(th);
+                    th.start();
+                }
+                for (Thread th : threads) {
+                    try {
+                        th.join(10_000L);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(ie);
+                    }
+                }
+                check(err.get() == null, "multi-thread biome snapshot determinism: " + err.get());
+
+                // 6. Zero retained ChunkAccess / NoiseBiomeResolver references.
+                java.lang.ref.WeakReference<Object>[] refs = createAndDropChunkSnapshot(pos0, h2, factory, holders.get(0), seed);
+                check(WorldgenAccelStandalone.awaitCleared(refs[0], refs[1]),
+                    "CompactChunkBiomeResolver retains zero chunk/resolver refs");
+            } finally {
+                WorldgenAccelState.worldgenAccel = orig;
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        private static java.lang.ref.WeakReference<Object>[] createAndDropChunkSnapshot(
+            net.minecraft.world.level.ChunkPos pos,
+            net.minecraft.world.level.LevelHeightAccessor h,
+            net.minecraft.world.level.chunk.PalettedContainerFactory factory,
+            Holder<Biome> biome,
+            long seed
+        ) {
+            net.minecraft.world.level.chunk.ProtoChunk chunk =
+                new net.minecraft.world.level.chunk.ProtoChunk(
+                    pos, net.minecraft.world.level.chunk.UpgradeData.EMPTY, h, factory, null);
+            net.minecraft.world.level.biome.NoiseBiomeResolver res =
+                new net.minecraft.world.level.biome.NoiseBiomeResolver() {
+                    @Override
+                    public Holder<Biome> getNoiseBiome(int x, int y, int z) {
+                        return biome;
+                    }
+                };
+            WorldgenAccelRuntime.CompactChunkBiomeResolver c =
+                WorldgenAccelRuntime.createCompactBiomeResolver(chunk, res, seed);
+            chunk.fillBiomes(c);
+            return (java.lang.ref.WeakReference<Object>[]) new java.lang.ref.WeakReference<?>[] {
+                new java.lang.ref.WeakReference<>(chunk),
+                new java.lang.ref.WeakReference<>(res)
+            };
+        }
+
+        private static <T> net.minecraft.world.level.chunk.PalettedContainerRO.PackedData<T> vanillaPackRef(
+            net.minecraft.world.level.chunk.Palette<T> palette,
+            net.minecraft.util.BitStorage storage,
+            int entryCount,
+            java.util.function.IntUnaryOperator bitsFn
+        ) {
+            net.minecraft.world.level.chunk.HashMapPalette<T> outPal =
+                new net.minecraft.world.level.chunk.HashMapPalette<>(storage.getBits());
+            int[] buf = new int[storage.getSize()];
+            storage.unpack(buf);
+            var noResize = net.minecraft.world.level.chunk.PaletteResize.<T>noResizeExpected();
+            int lastOld = -1;
+            int lastNew = -1;
+            for (int i = 0; i < buf.length; i++) {
+                int v = buf[i];
+                if (v != lastOld) {
+                    lastOld = v;
+                    lastNew = outPal.idFor(palette.valueFor(v), noResize);
+                }
+                buf[i] = lastNew;
+            }
+            int outBits = bitsFn.applyAsInt(outPal.getSize());
+            Optional<java.util.stream.LongStream> packed = outBits == 0
+                ? Optional.empty()
+                : Optional.of(Arrays.stream(
+                    new net.minecraft.util.SimpleBitStorage(outBits, entryCount, buf).getRaw()));
+            return new net.minecraft.world.level.chunk.PalettedContainerRO.PackedData<>(
+                outPal.getEntries(), packed, outBits);
+        }
+
+        private static int strategyBits(
+            net.minecraft.world.level.chunk.Strategy<?> strategy,
+            int paletteSize
+        ) {
+            try {
+                java.lang.reflect.Method m = net.minecraft.world.level.chunk.Strategy.class
+                    .getDeclaredMethod("getConfigurationForPaletteSize", int.class);
+                m.setAccessible(true);
+                net.minecraft.world.level.chunk.Configuration cfg =
+                    (net.minecraft.world.level.chunk.Configuration) m.invoke(strategy, Integer.valueOf(paletteSize));
+                return cfg.bitsInStorage();
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        private static <T> Object[] readContainerData(net.minecraft.world.level.chunk.PalettedContainer<T> pc) {
+            try {
+                java.lang.reflect.Field df =
+                    net.minecraft.world.level.chunk.PalettedContainer.class.getDeclaredField("data");
+                df.setAccessible(true);
+                Object data = df.get(pc);
+                java.lang.reflect.Method pm = data.getClass().getDeclaredMethod("palette");
+                java.lang.reflect.Method sm = data.getClass().getDeclaredMethod("storage");
+                pm.setAccessible(true);
+                sm.setAccessible(true);
+                return new Object[] { pm.invoke(data), sm.invoke(data) };
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        private static void testWorldgenAccelPalettePackParity() {
+            boolean orig = WorldgenAccelState.worldgenAccel;
+            try {
+                net.minecraft.core.IdMapper<String> idMap = new net.minecraft.core.IdMapper<>(64);
+                List<String> vals = new ArrayList<>();
+                for (int i = 0; i < 40; i++) {
+                    String s = new String("v" + i);
+                    idMap.add(s);
+                    vals.add(s);
+                }
+                var blockStrat = net.minecraft.world.level.chunk.Strategy.createForBlockStates(idMap);
+                var biomeStrat = net.minecraft.world.level.chunk.Strategy.createForBiomes(idMap);
+                java.util.function.IntUnaryOperator blockBits = sz -> strategyBits(blockStrat, sz);
+                java.util.function.IntUnaryOperator biomeBits = sz -> strategyBits(biomeStrat, sz);
+
+                // Default-off bypass.
+                WorldgenAccelState.worldgenAccel = false;
+                var zPal = new net.minecraft.world.level.chunk.SingleValuePalette<>(List.of(vals.get(0)));
+                var zSto = new net.minecraft.util.ZeroBitStorage(4096);
+                check(WorldgenAccelRuntime.tryPackSnapshot(zPal, zSto, 4096, blockBits) == null,
+                    "pack bypasses when disabled");
+
+                WorldgenAccelState.worldgenAccel = true;
+
+                // 1. 0-bit ZeroBitStorage.
+                var pc0 = new net.minecraft.world.level.chunk.PalettedContainer<>(vals.get(0), blockStrat);
+                Object[] d0 = readContainerData(pc0);
+                assertPackedEqual(
+                    pc0.pack(blockStrat),
+                    WorldgenAccelRuntime.tryPackSnapshot(
+                        (net.minecraft.world.level.chunk.Palette<String>) d0[0],
+                        (net.minecraft.util.BitStorage) d0[1], 4096, blockBits),
+                    "pack 0-bit");
+
+                // 2. 4-bit identity (including all 16 entries for early-exit).
+                var pcId = new net.minecraft.world.level.chunk.PalettedContainer<>(vals.get(0), blockStrat);
+                for (int i = 0; i < 16; i++) {
+                    pcId.setUnchecked(i, 0, 0, vals.get(i));
+                }
+                Object[] dId = readContainerData(pcId);
+                var fastId = WorldgenAccelRuntime.tryPackSnapshot(
+                    (net.minecraft.world.level.chunk.Palette<String>) dId[0],
+                    (net.minecraft.util.BitStorage) dId[1], 4096, blockBits);
+                assertPackedEqual(pcId.pack(blockStrat), fastId, "pack 4-bit identity 16");
+
+                // 3. 4-bit remapped (non-first-seen order + repeated/zero words).
+                var pcRemap = new net.minecraft.world.level.chunk.PalettedContainer<>(vals.get(0), blockStrat);
+                for (int i = 1; i <= 10; i++) {
+                    pcRemap.setUnchecked(i, 5, 5, vals.get(i));
+                }
+                // Overwrite index 0 with vals.get(9) so first-seen order differs from palette order.
+                pcRemap.setUnchecked(0, 0, 0, vals.get(9));
+                pcRemap.setUnchecked(1, 0, 0, vals.get(4));
+                for (int x = 0; x < 16; x++) {
+                    pcRemap.setUnchecked(x, 2, 2, vals.get(3));
+                    pcRemap.setUnchecked(x, 2, 3, vals.get(3));
+                }
+                Object[] dRe = readContainerData(pcRemap);
+                assertPackedEqual(
+                    pcRemap.pack(blockStrat),
+                    WorldgenAccelRuntime.tryPackSnapshot(
+                        (net.minecraft.world.level.chunk.Palette<String>) dRe[0],
+                        (net.minecraft.util.BitStorage) dRe[1], 4096, blockBits),
+                    "pack 4-bit remapped");
+
+                // 4. 4-bit collapsing to single distinct value (outBits == 0).
+                var pal4 = net.minecraft.world.level.chunk.LinearPalette.create(4, vals.subList(0, 5));
+                int[] allTwo = new int[4096];
+                Arrays.fill(allTwo, 2);
+                var sbsAllTwo = new net.minecraft.util.SimpleBitStorage(4, 4096, allTwo);
+                assertPackedEqual(
+                    vanillaPackRef(pal4, sbsAllTwo, 4096, blockBits),
+                    WorldgenAccelRuntime.tryPackSnapshot(pal4, sbsAllTwo, 4096, blockBits),
+                    "pack 4-bit collapse to 0-bit");
+
+                // 5. Cross-width fallback: 4-bit biome storage with only 3 distinct values -> outBits=2 != 4.
+                int[] threeVals = new int[4096];
+                threeVals[0] = 1;
+                threeVals[1] = 2;
+                threeVals[2] = 3;
+                Arrays.fill(threeVals, 3, 4096, 1);
+                var sbsThree = new net.minecraft.util.SimpleBitStorage(4, 4096, threeVals);
+                check(WorldgenAccelRuntime.tryPackSnapshot(pal4, sbsThree, 4096, biomeBits) == null,
+                    "pack cross-width (4 -> 2) falls back to null");
+
+                // 6. Non-power-of-two widths (3-bit and 5-bit) with dirty padding and trailing-lane bits.
+                for (int bits : new int[] { 3, 5 }) {
+                    int n = (bits == 3) ? 6 : 20;
+                    int count = 65; // forces a partial tail word for both 3-bit (21/long) and 5-bit (12/long)
+                    var pal = bits <= 4
+                        ? net.minecraft.world.level.chunk.LinearPalette.create(bits, vals.subList(0, n))
+                        : net.minecraft.world.level.chunk.HashMapPalette.create(bits, vals.subList(0, n));
+                    int[] idData = new int[count];
+                    int[] reData = new int[count];
+                    for (int i = 0; i < count; i++) {
+                        idData[i] = i % n;
+                        reData[i] = (n - 1) - (i % n);
+                    }
+                    int vpl = 64 / bits;
+                    long dirtyHigh = (vpl * bits < 64) ? (-1L << (vpl * bits)) : 0L;
+                    int tail = count % vpl;
+                    long dirtyTail = -1L << (tail * bits);
+                    for (boolean remap : new boolean[] { false, true }) {
+                        var sbs = new net.minecraft.util.SimpleBitStorage(bits, count, remap ? reData : idData);
+                        long[] raw = sbs.getRaw();
+                        for (int w = 0; w < raw.length - 1; w++) {
+                            raw[w] |= dirtyHigh;
+                        }
+                        raw[raw.length - 1] |= dirtyTail;
+                        final int fixedBits = bits;
+                        java.util.function.IntUnaryOperator fn = sz -> fixedBits;
+                        assertPackedEqual(
+                            vanillaPackRef(pal, sbs, count, fn),
+                            WorldgenAccelRuntime.tryPackSnapshot(pal, sbs, count, fn),
+                            "pack " + bits + "-bit dirty padding remap=" + remap);
+                    }
+                }
+
+                // 7. Aliased LinearPalette (same == ref at two IDs) and equal-but-distinct refs.
+                String dup = new String("dup");
+                String eqA = new String("eq");
+                String eqB = new String("eq");
+                var aliasPal = net.minecraft.world.level.chunk.LinearPalette.create(
+                    4, List.of(dup, eqA, dup, eqB));
+                int[] aliasData = new int[64];
+                for (int i = 0; i < 64; i++) {
+                    aliasData[i] = i & 3;
+                }
+                var aliasSbs = new net.minecraft.util.SimpleBitStorage(4, 64, aliasData);
+                var aliasExpected = vanillaPackRef(aliasPal, aliasSbs, 64, sz -> 4);
+                var aliasActual = WorldgenAccelRuntime.tryPackSnapshot(aliasPal, aliasSbs, 64, sz -> 4);
+                assertPackedEqual(aliasExpected, aliasActual, "pack aliased + equal-distinct identity");
+                check(aliasActual.paletteEntries().size() == 3, "aliased dup merged, eqA/eqB kept distinct");
+
+                // 8. Mutation isolation after identity pack.
+                int[] isoData = new int[64];
+                isoData[0] = 0;
+                isoData[1] = 1;
+                var isoSbs = new net.minecraft.util.SimpleBitStorage(4, 64, isoData);
+                var isoPacked = WorldgenAccelRuntime.tryPackSnapshot(pal4, isoSbs, 64, sz -> 4);
+                long before = isoSbs.getRaw()[0];
+                isoSbs.getRaw()[0] = ~before;
+                check(isoPacked.storage().orElseThrow().toArray()[0] == before,
+                    "identity pack clones raw long[]");
+
+                // 9. Unsupported / malformed fallbacks.
+                var sbs9 = new net.minecraft.util.SimpleBitStorage(9, 64);
+                var pal9 = new net.minecraft.world.level.chunk.HashMapPalette<String>(9, vals.subList(0, 4));
+                check(WorldgenAccelRuntime.tryPackSnapshot(pal9, sbs9, 64, sz -> 9) == null,
+                    "pack bits>8 falls back to null");
+                int[] badId = new int[64];
+                badId[63] = 12; // >= pal4.getSize() (5)
+                var sbsBad = new net.minecraft.util.SimpleBitStorage(4, 64, badId);
+                check(WorldgenAccelRuntime.tryPackSnapshot(pal4, sbsBad, 64, sz -> 4) == null,
+                    "pack oldId >= palSize falls back to null");
+                var customSbs = new net.minecraft.util.SimpleBitStorage(4, 64) {};
+                check(WorldgenAccelRuntime.tryPackSnapshot(pal4, customSbs, 64, sz -> 4) == null,
+                    "pack custom BitStorage subclass falls back to null");
+            } finally {
+                WorldgenAccelState.worldgenAccel = orig;
+            }
+        }
+
+        @SuppressWarnings("rawtypes")
+        private static String searchWithCache(
+            net.minecraft.world.level.biome.Climate.ParameterList<String> list,
+            Object rtree,
+            ThreadLocal lastResult,
+            Object metricToken,
+            net.minecraft.world.level.biome.Climate.TargetPoint target,
+            java.util.concurrent.atomic.AtomicInteger hits
+        ) {
+            boolean captured = false;
+            Object prev = null;
+            if (WorldgenAccelState.worldgenAccel) {
+                prev = lastResult.get();
+                Object hit = WorldgenAccelRuntime.lookupClimate(rtree, target, metricToken, lastResult, prev);
+                if (hit != WorldgenAccelRuntime.CLIMATE_MISS) {
+                    if (hits != null) {
+                        hits.incrementAndGet();
+                    }
+                    return (String) hit;
+                }
+                captured = true;
+            }
+            String val = list.findValue(target);
+            if (captured) {
+                WorldgenAccelRuntime.recordClimate(val, rtree, target, metricToken, prev, lastResult.get());
+            }
+            return val;
+        }
+
+        @SuppressWarnings("rawtypes")
+        private static void testWorldgenAccelClimateRTreeParity() {
+            boolean orig = WorldgenAccelState.worldgenAccel;
+            try {
+                WorldgenAccelRuntime.clearCaches();
+                var entries = List.of(
+                    Pair.of(net.minecraft.world.level.biome.Climate.parameters(-0.5f, 0f, 0f, 0f, 0f, 0f, 0f), "A"),
+                    Pair.of(net.minecraft.world.level.biome.Climate.parameters(0.5f, 0f, 0f, 0f, 0f, 0f, 0f), "B"),
+                    Pair.of(net.minecraft.world.level.biome.Climate.parameters(0f, 0f, 0f, 0f, 0f, 0f, 0.25f), "OFFSET_C"),
+                    Pair.of(net.minecraft.world.level.biome.Climate.parameters(0f, 0.8f, -0.4f, 0.2f, 1.0f, -0.6f, 0f), "DEEP_D")
+                );
+                var cachedList = new net.minecraft.world.level.biome.Climate.ParameterList<>(entries);
+                var refList = new net.minecraft.world.level.biome.Climate.ParameterList<>(entries);
+                Object rtree;
+                ThreadLocal lastResult;
+                try {
+                    java.lang.reflect.Field idxF =
+                        net.minecraft.world.level.biome.Climate.ParameterList.class.getDeclaredField("index");
+                    idxF.setAccessible(true);
+                    rtree = idxF.get(cachedList);
+                    java.lang.reflect.Field lrF = rtree.getClass().getDeclaredField("lastResult");
+                    lrF.setAccessible(true);
+                    lastResult = (ThreadLocal) lrF.get(rtree);
+                } catch (ReflectiveOperationException e) {
+                    throw new AssertionError(e);
+                }
+                Object metric = new Object();
+
+                // Tie-breaking with A vs B equidistant from (0,0,...) under 26.4.1's half-open
+                // Parameter.distance (both have min - 0 == 5000 on one axis, 0 on the rest).
+                var tieEntries = List.of(
+                    Pair.of(net.minecraft.world.level.biome.Climate.parameters(0.5f, 0f, 0f, 0f, 0f, 0f, 0f), "A"),
+                    Pair.of(net.minecraft.world.level.biome.Climate.parameters(0f, 0.5f, 0f, 0f, 0f, 0f, 0f), "B")
+                );
+                var tieCached = new net.minecraft.world.level.biome.Climate.ParameterList<>(tieEntries);
+                var tieRef = new net.minecraft.world.level.biome.Climate.ParameterList<>(tieEntries);
+                Object tieTree;
+                ThreadLocal tieLr;
+                try {
+                    java.lang.reflect.Field idxF =
+                        net.minecraft.world.level.biome.Climate.ParameterList.class.getDeclaredField("index");
+                    idxF.setAccessible(true);
+                    tieTree = idxF.get(tieCached);
+                    java.lang.reflect.Field lrF = tieTree.getClass().getDeclaredField("lastResult");
+                    lrF.setAccessible(true);
+                    tieLr = (ThreadLocal) lrF.get(tieTree);
+                } catch (ReflectiveOperationException e) {
+                    throw new AssertionError(e);
+                }
+                var ptA = net.minecraft.world.level.biome.Climate.target(0.5f, 0f, 0f, 0f, 0f, 0f);
+                var ptB = net.minecraft.world.level.biome.Climate.target(0f, 0.5f, 0f, 0f, 0f, 0f);
+                var ptMid = net.minecraft.world.level.biome.Climate.target(0f, 0f, 0f, 0f, 0f, 0f);
+
+                WorldgenAccelState.worldgenAccel = true;
+                java.util.concurrent.atomic.AtomicInteger hits = new java.util.concurrent.atomic.AtomicInteger();
+                check(searchWithCache(tieCached, tieTree, tieLr, metric, ptA, hits).equals(tieRef.findValue(ptA)), "tie A");
+                String midAfterA = searchWithCache(tieCached, tieTree, tieLr, metric, ptMid, hits);
+                check(midAfterA.equals(tieRef.findValue(ptMid)) && "A".equals(midAfterA), "tie mid after A -> A");
+                int beforeHit = hits.get();
+                check("A".equals(searchWithCache(tieCached, tieTree, tieLr, metric, ptMid, hits)), "tie mid repeat -> A");
+                check(hits.get() == beforeHit + 1, "tie mid repeat hit cache");
+                check("A".equals(tieRef.findValue(ptMid)), "ref mid repeat -> A");
+
+                check(searchWithCache(tieCached, tieTree, tieLr, metric, ptB, hits).equals(tieRef.findValue(ptB)), "tie B");
+                String midAfterB = searchWithCache(tieCached, tieTree, tieLr, metric, ptMid, hits);
+                check(midAfterB.equals(tieRef.findValue(ptMid)) && "B".equals(midAfterB), "tie mid after B -> B");
+
+                // Toggle off, visit A, toggle back on, visit mid -> must miss and return A!
+                WorldgenAccelState.worldgenAccel = false;
+                check(searchWithCache(tieCached, tieTree, tieLr, metric, ptA, hits).equals(tieRef.findValue(ptA)), "toggle off A");
+                WorldgenAccelState.worldgenAccel = true;
+                int beforeToggleMid = hits.get();
+                String midAfterToggle = searchWithCache(tieCached, tieTree, tieLr, metric, ptMid, hits);
+                check(midAfterToggle.equals(tieRef.findValue(ptMid)) && "A".equals(midAfterToggle),
+                    "tie mid after toggle-off A -> A");
+                check(hits.get() == beforeToggleMid, "tie mid after toggle-off missed stale B");
+
+                // Extreme/overflow coordinates + offsets + 4x4 clamped sky/deep column sweep across 4 threads.
+                List<net.minecraft.world.level.biome.Climate.TargetPoint> extreme = List.of(
+                    new net.minecraft.world.level.biome.Climate.TargetPoint(Long.MAX_VALUE / 2, 0, 0, 0, 0, 0),
+                    new net.minecraft.world.level.biome.Climate.TargetPoint(Long.MIN_VALUE / 2, 1L << 40, -1L << 40, 0, 0, 0),
+                    new net.minecraft.world.level.biome.Climate.TargetPoint(0, 0, 0, 0, 0, 0),
+                    new net.minecraft.world.level.biome.Climate.TargetPoint(100, 200, -300, 400, 10000, -500)
+                );
+                AtomicReference<Throwable> err = new AtomicReference<>();
+                java.util.concurrent.atomic.AtomicInteger totalHits = new java.util.concurrent.atomic.AtomicInteger();
+                List<Thread> threads = new ArrayList<>();
+                for (int t = 0; t < 4; t++) {
+                    final int tid = t;
+                    Thread th = new Thread(() -> {
+                        try {
+                            for (int rep = 0; rep < 3; rep++) {
+                                for (var ep : extreme) {
+                                    String got = searchWithCache(cachedList, rtree, lastResult, metric, ep, totalHits);
+                                    String exp = refList.findValue(ep);
+                                    if (!got.equals(exp)) {
+                                        throw new AssertionError("extreme mismatch: " + got + " vs " + exp);
+                                    }
+                                    // Immediate repeat must match identically.
+                                    if (!searchWithCache(cachedList, rtree, lastResult, metric, ep, totalHits)
+                                        .equals(refList.findValue(ep))) {
+                                        throw new AssertionError("extreme repeat mismatch");
+                                    }
+                                }
+                            }
+                            for (int y = 0; y < 128; y++) {
+                                long depth = y < 48 ? 10_000L : (y > 80 ? 0L : (80 - y) * 300L);
+                                for (int col = 0; col < 16; col++) {
+                                    int cIdx = (tid % 2 == 0) ? col : (15 - col);
+                                    var tp = new net.minecraft.world.level.biome.Climate.TargetPoint(
+                                        (cIdx - 8) * 1000L, (cIdx & 3) * 2000L, -1000L, 500L, depth, -2000L);
+                                    String got = searchWithCache(cachedList, rtree, lastResult, metric, tp, totalHits);
+                                    String exp = refList.findValue(tp);
+                                    if (!got.equals(exp)) {
+                                        throw new AssertionError("sweep mismatch y=" + y + " col=" + cIdx);
+                                    }
+                                }
+                            }
+                        } catch (Throwable ex) {
+                            err.compareAndSet(null, ex);
+                        }
+                    });
+                    threads.add(th);
+                    th.start();
+                }
+                for (Thread th : threads) {
+                    try {
+                        th.join(10_000L);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(ie);
+                    }
+                }
+                check(err.get() == null, "multi-thread climate RTree parity: " + err.get());
+                check(totalHits.get() > 100, "climate RTree cache recorded hits: " + totalHits.get());
+            } finally {
+                WorldgenAccelRuntime.clearCaches();
+                WorldgenAccelState.worldgenAccel = orig;
+            }
+        }
+    }
+
+    /** Standalone WorldgenAccel checks that run without Bootstrap or runtime-only JARs. */
+    private static final class WorldgenAccelStandalone {
+        private static int checks;
+
+        private WorldgenAccelStandalone() {}
+
+        private static void check(boolean cond, String msg) {
+            checks++;
+            if (!cond) {
+                throw new AssertionError("FAIL: " + msg);
+            }
+        }
+
+        static boolean awaitCleared(java.lang.ref.WeakReference<?>... refs) {
+            for (int i = 0; i < 30; i++) {
+                boolean allNull = true;
+                for (var r : refs) {
+                    if (r.get() != null) {
+                        allNull = false;
+                        break;
+                    }
+                }
+                if (allNull) {
+                    return true;
+                }
+                System.gc();
+                try {
+                    Thread.sleep(20L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+            for (var r : refs) {
+                if (r.get() != null) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        static int runAll() {
+            checks = 0;
+            boolean orig = WorldgenAccelState.worldgenAccel;
+            try {
+                if (!WorldgenAccelState.FORCE) {
+                    check(!WorldgenAccelState.worldgenAccel, "worldgenAccel defaults to false");
+                    check(!WorldgenAccelState.isActive(), "isActive defaults to false");
+                }
+                var dis = WorldgenAccelState.parseDisableSet(
+                    " worldgen_biome_snapshot , WORLDGEN_PALETTE_PACK ,, ");
+                check(dis.size() == 2
+                    && dis.contains("worldgen_biome_snapshot")
+                    && dis.contains("worldgen_palette_pack"), "parseDisableSet trims/lowercases");
+                check(WorldgenAccelState.parseDisableSet(null).isEmpty(), "parseDisableSet null");
+                check(WorldgenAccelState.parseDisableSet("").isEmpty(), "parseDisableSet empty");
+
+                // Vessel master-off and vanilla_parity bypass.
+                WorldgenAccelState.worldgenAccel = true;
+                com.marrow.hostcore.PerfAccelConfig.resetFromSystemProperties();
+                check(WorldgenAccelState.isActive(), "active when enabled and Vessel not off");
+                com.marrow.hostcore.PerfAccelConfig.applyConfig("vessel.enabled", "false");
+                check(!WorldgenAccelState.isActive(), "bypassed when vessel.enabled=false");
+                com.marrow.hostcore.PerfAccelConfig.applyConfig("vessel.enabled", "true");
+                check(WorldgenAccelState.isActive(), "active when vessel.enabled=true");
+                com.marrow.hostcore.PerfAccelConfig.applyConfig("vessel.profile", "vanilla_parity");
+                check(!WorldgenAccelState.isActive(), "bypassed when vessel.profile=vanilla_parity");
+                com.marrow.hostcore.PerfAccelConfig.applyConfig("vessel.profile", "off");
+                check(!WorldgenAccelState.isActive(), "bypassed when vessel.profile=off");
+                com.marrow.hostcore.PerfAccelConfig.resetFromSystemProperties();
+                check(WorldgenAccelState.isActive(), "active after reset");
+
+                // Exact-key, instance-identity, null-value, and prev-leaf checks on lookupClimate/recordClimate.
+                WorldgenAccelRuntime.clearCaches();
+                Object tree1 = new Object();
+                Object tree2 = new Object();
+                Object metric1 = new Object();
+                Object metric2 = new Object();
+                Object leafA = new Object();
+                Object leafB = new Object();
+                Object leafC = new Object();
+                Object valB = new Object();
+                ThreadLocal<Object> lr = new ThreadLocal<>();
+                var key = new net.minecraft.world.level.biome.Climate.TargetPoint(1, 2, 3, 4, 5, 6);
+
+                WorldgenAccelState.worldgenAccel = false;
+                WorldgenAccelRuntime.recordClimate(valB, tree1, key, metric1, leafA, leafB);
+                WorldgenAccelState.worldgenAccel = true;
+                check(WorldgenAccelRuntime.lookupClimate(tree1, key, metric1, lr, leafB)
+                    == WorldgenAccelRuntime.CLIMATE_MISS, "record skipped when disabled");
+
+                WorldgenAccelRuntime.recordClimate(valB, tree1, key, metric1, leafA, leafB);
+                check(WorldgenAccelRuntime.lookupClimate(tree1, key, metric1, lr, leafB) == valB,
+                    "hit when currentPrev == foundLeaf");
+                lr.set(leafA);
+                check(WorldgenAccelRuntime.lookupClimate(tree1, key, metric1, lr, leafA) == valB,
+                    "hit when currentPrev == prevLeaf");
+                check(lr.get() == leafB, "lastResult updated to foundLeaf on prevLeaf hit");
+                check(WorldgenAccelRuntime.lookupClimate(tree1, key, metric1, lr, leafC)
+                    == WorldgenAccelRuntime.CLIMATE_MISS, "miss when currentPrev differs");
+                check(WorldgenAccelRuntime.lookupClimate(tree1, key, metric1, lr, null)
+                    == WorldgenAccelRuntime.CLIMATE_MISS, "miss when currentPrev null != leafA");
+                check(WorldgenAccelRuntime.lookupClimate(tree2, key, metric1, lr, leafB)
+                    == WorldgenAccelRuntime.CLIMATE_MISS, "miss on different RTree instance");
+                check(WorldgenAccelRuntime.lookupClimate(tree1, key, metric2, lr, leafB)
+                    == WorldgenAccelRuntime.CLIMATE_MISS, "miss on different DistanceMetric");
+
+                // Changing any single one of the 6 TargetPoint fields misses.
+                var variants = new net.minecraft.world.level.biome.Climate.TargetPoint[] {
+                    new net.minecraft.world.level.biome.Climate.TargetPoint(9, 2, 3, 4, 5, 6),
+                    new net.minecraft.world.level.biome.Climate.TargetPoint(1, 9, 3, 4, 5, 6),
+                    new net.minecraft.world.level.biome.Climate.TargetPoint(1, 2, 9, 4, 5, 6),
+                    new net.minecraft.world.level.biome.Climate.TargetPoint(1, 2, 3, 9, 5, 6),
+                    new net.minecraft.world.level.biome.Climate.TargetPoint(1, 2, 3, 4, 9, 6),
+                    new net.minecraft.world.level.biome.Climate.TargetPoint(1, 2, 3, 4, 5, 9),
+                };
+                for (int i = 0; i < variants.length; i++) {
+                    check(WorldgenAccelRuntime.lookupClimate(tree1, variants[i], metric1, lr, leafB)
+                        == WorldgenAccelRuntime.CLIMATE_MISS, "miss when field " + i + " differs");
+                }
+
+                // Null value is preserved distinctly from CLIMATE_MISS.
+                WorldgenAccelRuntime.recordClimate(null, tree1, key, metric1, null, leafB);
+                check(WorldgenAccelRuntime.lookupClimate(tree1, key, metric1, lr, leafB) == null,
+                    "null value cached distinctly from CLIMATE_MISS");
+
+                // Foreign-thread epoch invalidation AND zero retained strong refs on a parked thread.
+                java.util.concurrent.CountDownLatch recorded = new java.util.concurrent.CountDownLatch(1);
+                java.util.concurrent.CountDownLatch checkEpoch = new java.util.concurrent.CountDownLatch(1);
+                java.util.concurrent.CountDownLatch epochDone = new java.util.concurrent.CountDownLatch(1);
+                java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+                AtomicReference<java.lang.ref.WeakReference<Object>[]> weakRefs = new AtomicReference<>();
+                java.util.concurrent.atomic.AtomicBoolean foreignMissedAfterClear =
+                    new java.util.concurrent.atomic.AtomicBoolean(false);
+                Thread foreign = new Thread(() -> {
+                    try {
+                        weakRefs.set(populateForeignCache(key));
+                        recorded.countDown();
+                        checkEpoch.await();
+                        // Also verify epoch invalidation with live objects.
+                        Object lt = new Object();
+                        Object lm = new Object();
+                        Object ll = new Object();
+                        Object lv = new Object();
+                        ThreadLocal<Object> flr = new ThreadLocal<>();
+                        WorldgenAccelRuntime.recordClimate(lv, lt, key, lm, null, ll);
+                        WorldgenAccelRuntime.clearCaches();
+                        foreignMissedAfterClear.set(
+                            WorldgenAccelRuntime.lookupClimate(lt, key, lm, flr, ll)
+                                == WorldgenAccelRuntime.CLIMATE_MISS);
+                        epochDone.countDown();
+                        release.await();
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    }
+                }, "marrow-wg-accel-test-foreign");
+                foreign.setDaemon(true);
+                foreign.start();
+                try {
+                    check(recorded.await(5, java.util.concurrent.TimeUnit.SECONDS), "foreign recorded");
+                    // While foreign thread is still alive and parked (before clearCaches!), all 5
+                    // cached objects must be GC-collectable via WeakReference.
+                    check(awaitCleared(weakRefs.get()),
+                        "parked foreign thread retains zero strong climate refs");
+                    checkEpoch.countDown();
+                    check(epochDone.await(5, java.util.concurrent.TimeUnit.SECONDS), "foreign epoch checked");
+                    check(foreignMissedAfterClear.get(), "clearCaches invalidates foreign thread");
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(ie);
+                } finally {
+                    release.countDown();
+                }
+
+                // Cross-thread epoch invalidation: record on main, clear on helper thread, miss on main.
+                WorldgenAccelRuntime.recordClimate(valB, tree1, key, metric1, null, leafB);
+                Thread clearer = new Thread(WorldgenAccelRuntime::clearCaches);
+                clearer.start();
+                try {
+                    clearer.join(5_000L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(ie);
+                }
+                check(WorldgenAccelRuntime.lookupClimate(tree1, key, metric1, lr, leafB)
+                    == WorldgenAccelRuntime.CLIMATE_MISS, "cross-thread clearCaches invalidates main");
+            } finally {
+                WorldgenAccelRuntime.clearCaches();
+                com.marrow.hostcore.PerfAccelConfig.resetFromSystemProperties();
+                WorldgenAccelState.worldgenAccel = orig;
+            }
+            return checks;
+        }
+
+        @SuppressWarnings("unchecked")
+        private static java.lang.ref.WeakReference<Object>[] populateForeignCache(
+            net.minecraft.world.level.biome.Climate.TargetPoint key
+        ) {
+            Object t = new Object();
+            Object m = new Object();
+            Object p = new Object();
+            Object f = new Object();
+            Object v = new Object();
+            WorldgenAccelRuntime.recordClimate(v, t, key, m, p, f);
+            return (java.lang.ref.WeakReference<Object>[]) new java.lang.ref.WeakReference<?>[] {
+                new java.lang.ref.WeakReference<>(t),
+                new java.lang.ref.WeakReference<>(m),
+                new java.lang.ref.WeakReference<>(p),
+                new java.lang.ref.WeakReference<>(f),
+                new java.lang.ref.WeakReference<>(v)
+            };
         }
     }
 }
