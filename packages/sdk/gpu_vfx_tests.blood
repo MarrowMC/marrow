@@ -100,3 +100,76 @@ test "issue_2022_bones_upload_rejects_clipped_and_oob_ranges" {
     })
     assert queued == 3u64
 }
+
+priv fn ref_encode_v32(asset_hash: u64, verts: [u8], indices: [u32], flags: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(20u64 + verts.len() + indices.len() * 4u64)
+    prim.push_u64_le(mut out, asset_hash)
+    prim.push_u32_le(mut out, flags)
+    prim.push_u32_le(mut out, verts.len().to_u32())
+    prim.push_u32_le(mut out, indices.len().to_u32())
+    for i in 0u64..verts.len() { out.push(verts[i]) }
+    for i in 0u64..indices.len() { prim.push_u32_le(mut out, indices[i]) }
+    out
+}
+
+priv fn ref_encode_rgba8(width: u32, height: u32, rgba: [u8], flags: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(16u64 + rgba.len())
+    prim.push_u32_le(mut out, width)
+    prim.push_u32_le(mut out, height)
+    prim.push_u32_le(mut out, flags)
+    prim.push_u32_le(mut out, rgba.len().to_u32())
+    for i in 0u64..rgba.len() { out.push(rgba[i]) }
+    out
+}
+
+test "issue_2075_v32_and_rgba8_upload_encoders_byte_identical" {
+    let raw: Vec<u8> = Vec.with_capacity<u8>(16400u64)
+    for i in 0u64..16400u64 {
+        raw.push(((i * 73u64 + 19u64) & 0xFFu64).to_u8())
+    }
+    let rv: [u8] = raw.view_of()
+    let idxs: Vec<u32> = Vec.with_capacity<u32>(1027u64)
+    for i in 0u64..1027u64 {
+        idxs.push(((i * 0x0101_0103u64 + 0x8000_0005u64) & 0xFFFF_FFFFu64).to_u32())
+    }
+    let iv: [u32] = idxs.view_of()
+
+    // V32: empty, small, unaligned (31 B, 33 B), and multi-KiB (16,384 B + 1,027 indices).
+    let v_cases: [(u64, u64, u64); 5] = [
+        (0u64, 0u64, 0u64),
+        (1u64, 4u64, 3u64),
+        (3u64, 31u64, 1u64),
+        (5u64, 33u64, 17u64),
+        (7u64, 16384u64, 1027u64),
+    ]
+    for ci in 0u64..5u64 {
+        let (off, vlen, ilen) = v_cases[ci]
+        let vs: [u8] = rv[off..(off + vlen)]
+        let is_: [u32] = iv[0u64..ilen]
+        let got: Vec<u8> = encode_mesh_upload_v32_req(0x0123_4567_89AB_CDEFu64, vs, is_, 0xA5u32)
+        let want: Vec<u8> = ref_encode_v32(0x0123_4567_89AB_CDEFu64, vs, is_, 0xA5u32)
+        assert std.bytes.eq(got.view_of(), want.view_of())
+        let .Some((dh, dv, di, df)) = decode_mesh_upload_v32_req(got.view_of()) else { assert false; return }
+        assert dh == 0x0123_4567_89AB_CDEFu64 && df == 0xA5u32
+        assert std.bytes.eq(dv.view_of(), vs) && di.len() == ilen
+        for k in 0u64..ilen { assert di[k] == is_[k] }
+    }
+
+    // RGBA8: empty, small, unaligned (3 B, 17 B, 31 B), and multi-KiB (16,384 B = 64x64x4).
+    let t_cases: [(u32, u32, u64, u64); 5] = [
+        (0u32, 0u32, 0u64, 0u64),
+        (1u32, 1u32, 2u64, 3u64),
+        (2u32, 2u32, 3u64, 17u64),
+        (8u32, 1u32, 5u64, 31u64),
+        (64u32, 64u32, 9u64, 16384u64),
+    ]
+    for ci in 0u64..5u64 {
+        let (w, h, off, blen) = t_cases[ci]
+        let rs: [u8] = rv[off..(off + blen)]
+        let got: Vec<u8> = encode_tex_upload_rgba8_req(w, h, rs, 0x3u32)
+        let want: Vec<u8> = ref_encode_rgba8(w, h, rs, 0x3u32)
+        assert std.bytes.eq(got.view_of(), want.view_of())
+        let .Some((dw, dh, dr, df)) = decode_tex_upload_rgba8_req(got.view_of()) else { assert false; return }
+        assert dw == w && dh == h && df == 0x3u32 && std.bytes.eq(dr.view_of(), rs)
+    }
+}

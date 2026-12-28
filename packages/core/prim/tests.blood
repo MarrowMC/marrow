@@ -1341,3 +1341,43 @@ test "zero-allocation hot-path budget probes" {
     let s_acc: u64 = probe_sort_key_idx_soa_zero_alloc(mut soa_k, mut soa_i, 6u64)
     assert s_acc != 0u64 && soa_k[0u64] == 99u64 && soa_k[2u64] == 42u64 && soa_i[2u64] == 1u32
 }
+
+@budget(max_heap_allocs: 0)
+priv fn bw_push_bytes_no_alloc(mut w: ByteWriter, a: [u8], b: [u8], c: [u8]) {
+    w.push_bytes(a)
+    w.push_bytes(b)
+    w.push_bytes(c)
+}
+
+test "issue_2075_byte_writer_push_bytes_bulk_and_reserved_zero_alloc" {
+    let src: Vec<u8> = Vec.with_capacity<u8>(9000u64)
+    for i in 0u64..9000u64 {
+        src.push(((i * 37u64 + 13u64) & 0xFFu64).to_u8())
+    }
+    let sv: [u8] = src.view_of()
+    let empty: [u8; 0] = []
+
+    // Empty, small (<=16), boundary (16, 17, 31, 32, 33), unaligned slices, and multi-KiB growth.
+    let w: ByteWriter = ByteWriter.new()
+    let lens: [u64; 9] = [0u64, 1u64, 3u64, 15u64, 16u64, 17u64, 31u64, 33u64, 8195u64]
+    let offs: [u64; 9] = [0u64, 1u64, 2u64, 3u64, 5u64, 7u64, 11u64, 13u64, 19u64]
+    let expected: Vec<u8> = Vec.new<u8>()
+    for k in 0u64..9u64 {
+        let o: u64 = offs[k]
+        let l: u64 = lens[k]
+        w.push_bytes(sv[o..(o + l)])
+        for j in 0u64..l {
+            expected.push(sv[o + j])
+        }
+    }
+    assert w.len() == expected.len()
+    assert std.bytes.eq(w.as_bytes(), expected.view_of())
+
+    // Pre-reserved ByteWriter performs zero heap allocations across empty, short, and multi-KiB appends.
+    let wr: ByteWriter = ByteWriter.with_capacity(4200u64)
+    bw_push_bytes_no_alloc(mut wr, empty, sv[3u64..18u64], sv[7u64..4104u64])
+    assert wr.len() == 15u64 + 4097u64
+    let got: Vec<u8> = wr.into_vec()
+    assert std.bytes.eq(got.view_of()[0u64..15u64], sv[3u64..18u64])
+    assert std.bytes.eq(got.view_of()[15u64..got.len()], sv[7u64..4104u64])
+}

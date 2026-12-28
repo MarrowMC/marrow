@@ -475,18 +475,22 @@ pub fn encode_mesh_upload_v32_req(
     if vb > 0xFFFF_FFFFu64 || ic > 0x3FFF_FFFFu64 {
         return Vec.new<u8>()
     }
-    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(MESH_UPLOAD_V32_HDR_WIRE_BYTES + vb + ic * 4u64)
-    w.push_u64_le(asset_hash)
-    w.push_u32_le(flags)
-    w.push_u32_le(vb.to_u32())
-    w.push_u32_le(ic.to_u32())
-    w.push_bytes(verts_32b)
+    let ib: u64 = ic * 4u64
+    let v_end: u64 = MESH_UPLOAD_V32_HDR_WIRE_BYTES + vb
+    let total: u64 = v_end + ib
+    let out: Vec<u8> = Vec.filled<u8>(total, 0u8)
+    let ov: [u8] = out.view_of_mut()
+    wire.put_u64_le(mut ov, 0u64, asset_hash)
+    wire.put_u32_le(mut ov, 8u64, flags)
+    wire.put_u32_le(mut ov, 12u64, vb.to_u32())
+    wire.put_u32_le(mut ov, 16u64, ic.to_u32())
+    let _v: u64 = copy_bytes_into(verts_32b, mut ov[MESH_UPLOAD_V32_HDR_WIRE_BYTES..v_end])
     let i: u64 = 0u64
     while i < ic {
-        w.push_u32_le(indices[i])
+        wire.put_u32_le(mut ov, v_end + i * 4u64, indices[i])
         i += 1u64
     }
-    w.into_vec()
+    out
 }
 
 /// Validates framing and decodes the `20`-byte header of a `Gpu.mesh_upload_v32` request
@@ -534,13 +538,15 @@ pub fn encode_tex_upload_rgba8_req(width: u32, height: u32, rgba: [u8], flags: u
     if blen > 0xFFFF_FFFFu64 {
         return Vec.new<u8>()
     }
-    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(TEX_UPLOAD_RGBA8_HDR_WIRE_BYTES + blen)
-    w.push_u32_le(width)
-    w.push_u32_le(height)
-    w.push_u32_le(flags)
-    w.push_u32_le(blen.to_u32())
-    w.push_bytes(rgba)
-    w.into_vec()
+    let total: u64 = TEX_UPLOAD_RGBA8_HDR_WIRE_BYTES + blen
+    let out: Vec<u8> = Vec.filled<u8>(total, 0u8)
+    let ov: [u8] = out.view_of_mut()
+    wire.put_u32_le(mut ov, 0u64, width)
+    wire.put_u32_le(mut ov, 4u64, height)
+    wire.put_u32_le(mut ov, 8u64, flags)
+    wire.put_u32_le(mut ov, 12u64, blen.to_u32())
+    let _r: u64 = copy_bytes_into(rgba, mut ov[TEX_UPLOAD_RGBA8_HDR_WIRE_BYTES..total])
+    out
 }
 
 /// Validates framing and decodes the `16`-byte header of a `Gpu.texture_upload_rgba8` request

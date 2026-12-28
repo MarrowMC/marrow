@@ -858,15 +858,9 @@ pub fn ByteWriter.push_i8(mut w: ByteWriter, v: i8) {
     w.buf.push(v.to_u8())
 }
 
-/// Appends all bytes from `xs`.
+/// Appends all bytes from `xs` in bulk.
 pub fn ByteWriter.push_bytes(mut w: ByteWriter, xs: [u8]) {
-    let n: u64 = xs.len()
-    w.buf.reserve(n)
-    let i: u64 = 0u64
-    while i < n {
-        w.buf.push(xs[i])
-        i += 1u64
-    }
+    w.buf.push_bytes(xs)
 }
 
 /// Appends a little-endian `u16`.

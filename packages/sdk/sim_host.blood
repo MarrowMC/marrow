@@ -152,11 +152,7 @@ priv fn key_bit_set(mut bits: [u64; 8], code: u32, down: bool) -> [u64; 8] {
 
 priv fn copy_slice_to_vec(src: [u8]) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity<u8>(src.len())
-    let i: u64 = 0u64
-    while i < src.len() {
-        out.push(src[i])
-        i += 1u64
-    }
+    out.push_bytes(src)
     out
 }
 
