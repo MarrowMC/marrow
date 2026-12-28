@@ -4435,3 +4435,72 @@ test "issue_2044_set_blocks_packs_cmd_block_batch" {
         }
     }
 }
+
+
+test "issue_2092_event_ring_corrupt_resyncs_once_and_recovers" {
+    provide { sys.SysC, RtC } {
+        let cap: u64 = 256u64
+        let total: u64 = dual_ring_total_bytes(cap)
+        let ce: u64 = RtC.mrt_alloc_zero(total)
+        let se: u64 = RtC.mrt_alloc_zero(total)
+        let dg: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(1024u64))
+        defer RtC.mrt_free(ce)
+        defer RtC.mrt_free(se)
+        defer RtC.mrt_free(dg)
+        assert dual_ring_init(ce, cap)
+        assert dual_ring_init(se, cap)
+        assert dual_ring_init(dg, 1024u64)
+
+        let core: RuntimeCore = RuntimeCore.new()
+        core.frame = zero_host_frame()
+        wire.put_u64_le(mut core.frame.bytes, wire.HF_CLIENT_EVENT_RING_ADDR, ce)
+        wire.put_u64_le(mut core.frame.bytes, wire.HF_SERVER_EVENT_RING_ADDR, se)
+        wire.put_u64_le(mut core.frame.bytes, wire.HF_DIAG_RING_ADDR, dg)
+
+        // Simulate reversed cursors (head < tail, as from a stale-head race): avail wraps > cap.
+        raw_write_u64(se + wire.RING_OFF_TAIL, 140u64)
+        raw_write_u64(se + wire.RING_OFF_HEAD, 120u64)
+        assert dual_ring_peek_len(se) == DUAL_RING_CORRUPT
+
+        // First drain logs SERVER_EVENT_RING_CORRUPT once, increments ring_corruption once, and resyncs TAIL = HEAD.
+        assert rt_drain_events_from_frame(mut core) == 0u32
+        assert core.agent.ring_corruption == 1u64
+        assert dual_ring_tail(se) == 120u64
+        assert dual_ring_peek_len(se) == DUAL_RING_EMPTY
+        let dbuf: [u8; 256] = [0u8; 256]
+        let dlen: i64 = dual_ring_pop(dg, mut dbuf)
+        assert dlen >= 8i64
+        let clen: u64 = wire.get_u16_le(dbuf, 4u64).to_u64()
+        assert bytes_to_str(dbuf[8u64..8u64 + clen]) == "SERVER_EVENT_RING_CORRUPT"
+
+        // Second drain is clean: no repeated diagnostic and no runaway ring_corruption counter.
+        assert rt_drain_events_from_frame(mut core) == 0u32
+        assert core.agent.ring_corruption == 1u64
+        assert dual_ring_pop(dg, mut dbuf) == DUAL_RING_EMPTY
+
+        // Subsequent valid server event pushes and drains normally.
+        let ev: wire.EventRecord = wire.EventRecord {
+            kind: wire.EV_BLOCK_PLACE, mods: 0u16, a: 11i32, b: 22i32, c: 33u32,
+        }
+        assert dual_ring_event_push(se, ev)
+        assert rt_drain_events_from_frame(mut core) == 1u32
+        assert core.pending_server_events.len() == 1u64
+        assert core.pending_server_events[0u64].c == 33u32
+        assert core.agent.ring_corruption == 1u64
+
+        // Corrupt record length in serverEvent also resyncs via rt_drain_server_event_ring.
+        let h0: u64 = dual_ring_head(se)
+        let bad_len: [u8; 4] = [0xFFu8, 0x00u8, 0x00u8, 0x00u8]
+        sys.SysC.msys_mem_write(se + wire.RING_HEADER_BYTES + (h0 & (cap - 1u64)), bad_len)
+        raw_write_u64(se + wire.RING_OFF_HEAD, h0 + 20u64)
+        assert dual_ring_peek_len(se) == DUAL_RING_CORRUPT
+        rt_drain_server_event_ring(mut core)
+        assert core.agent.ring_corruption == 2u64
+        assert dual_ring_tail(se) == h0 + 20u64
+        assert dual_ring_peek_len(se) == DUAL_RING_EMPTY
+        assert dual_ring_pop(dg, mut dbuf) >= 8i64
+        rt_drain_server_event_ring(mut core)
+        assert core.agent.ring_corruption == 2u64
+        assert dual_ring_pop(dg, mut dbuf) == DUAL_RING_EMPTY
+    }
+}

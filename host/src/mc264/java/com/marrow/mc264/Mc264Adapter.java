@@ -18706,10 +18706,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private void pushPlayerEvent(int kind, ServerPlayer player) {
         long entityId = liveEntityId(player.getId());
         int dim = dimensionId(player.level());
-        byte[] rec = new byte[(int) HostAbi.EVENT_RECORD_BYTES];
-        HostCoreRuntime.encodeEventRecord(rec, 0, kind, 0, (int) entityId, (int) (entityId >>> 32), dim);
-        DualSpscRing.DualDomainRings r = runtime.rings();
-        if (r == null || r.serverEvent == null || !r.serverEvent.tryPush(rec, 0, rec.length)) {
+        if (!runtime.pushServerEvent(kind, 0, (int) entityId, (int) (entityId >>> 32), dim)) {
             HostDiagRing diag = runtime.diagnostics();
             if (diag != null) {
                 diag.warn("AD264_SERVER_EVENT_FULL", "Dropped server event kind=" + kind);

@@ -2478,6 +2478,8 @@ public final class HostCoreRuntime {
                 return isMetaIdPoisonedInBatch(metaId);
             }
         };
+    private final Object serverEventPushLock = new Object();
+    private final Object clientEventPushLock = new Object();
     private final byte[] serverEventScratch = new byte[(int) HostAbi.EVENT_RECORD_BYTES];
     private final Object diagDrainLock = new Object();
     private final byte[] diagScratch = new byte[4096];
@@ -2839,8 +2841,7 @@ public final class HostCoreRuntime {
             int payload = eventKind == HostAbi.EV_NEIGHBOR_CHANGED
                 ? WorldEventGate.packNeighborPayload(stateMeta & 0x0F, face, defId)
                 : WorldEventGate.packStatePayload(defId, stateMeta);
-            encodeEventRecord(serverEventScratch, 0, eventKind, mods, lo, hi, payload);
-            if (!tryPushEventRing(false, serverEventScratch, 0, serverEventScratch.length)) {
+            if (!pushServerEvent(eventKind, mods, lo, hi, payload)) {
                 diagRing.warn(
                     "SERVER_EVENT_RING_FULL",
                     "Dropped server event kind=" + eventKind + " pos64=0x" + Long.toHexString(blockPos64)
@@ -3704,19 +3705,57 @@ public final class HostCoreRuntime {
         }
     }
 
+    /**
+     * Thread-safely encodes and pushes one 16-byte server-domain event record into
+     * {@code rings.serverEvent}, serializing concurrent producers and guarding
+     * {@link #serverEventScratch} (lock order: {@code ringRebindLock -> serverEventPushLock}).
+     */
+    public boolean pushServerEvent(int kind, int mods, int a, int b, int c) {
+        if (!offHeapAddressesReady && !offHeapRebindFailed) {
+            synchronized (ringRebindLock) {
+                return pushServerEventLocked(kind, mods, a, b, c);
+            }
+        }
+        return pushServerEventLocked(kind, mods, a, b, c);
+    }
+
+    private boolean pushServerEventLocked(int kind, int mods, int a, int b, int c) {
+        synchronized (serverEventPushLock) {
+            DualSpscRing.DualDomainRings cur = this.rings;
+            if (cur == null || cur.serverEvent == null) {
+                return false;
+            }
+            encodeEventRecord(serverEventScratch, 0, kind, mods, a, b, c);
+            return cur.serverEvent.tryPush(serverEventScratch, 0, serverEventScratch.length);
+        }
+    }
+
     boolean tryPushServerEvent(byte[] buf, int off, int len) {
         return tryPushEventRing(false, buf, off, len);
     }
 
     private boolean tryPushEventRing(boolean client, byte[] buf, int off, int len) {
+        Object pushLock = client ? clientEventPushLock : serverEventPushLock;
         if (!offHeapAddressesReady && !offHeapRebindFailed) {
             synchronized (ringRebindLock) {
-                DualSpscRing.DualDomainRings cur = this.rings;
-                return (client ? cur.clientEvent : cur.serverEvent).tryPush(buf, off, len);
+                synchronized (pushLock) {
+                    DualSpscRing.DualDomainRings cur = this.rings;
+                    if (cur == null) {
+                        return false;
+                    }
+                    DualSpscRing ring = client ? cur.clientEvent : cur.serverEvent;
+                    return ring != null && ring.tryPush(buf, off, len);
+                }
             }
         }
-        DualSpscRing.DualDomainRings cur = this.rings;
-        return (client ? cur.clientEvent : cur.serverEvent).tryPush(buf, off, len);
+        synchronized (pushLock) {
+            DualSpscRing.DualDomainRings cur = this.rings;
+            if (cur == null) {
+                return false;
+            }
+            DualSpscRing ring = client ? cur.clientEvent : cur.serverEvent;
+            return ring != null && ring.tryPush(buf, off, len);
+        }
     }
 
     public void verifyNativeAbi() {

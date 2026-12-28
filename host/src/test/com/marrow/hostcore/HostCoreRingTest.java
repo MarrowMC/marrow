@@ -89,6 +89,7 @@ public final class HostCoreRingTest {
         testRuntimeHostFrameBindingsAndChunkIngest(backend);
         testChunkIngestUsedBytesConcurrentSnapshot(backend);
         testConcurrentStress(backend);
+        testConcurrentEventRingProducers(backend);
         testRegionBoundsAndJniHardening(feature, backend);
         testFfmBackendHardening(feature, backend);
         testMarrowBridgeSmoke();
@@ -2680,6 +2681,127 @@ public final class HostCoreRingTest {
             checkEq(42L, meta[0], "decoded max marrow:raw sender authoritative");
         } finally {
             rt.shutdown();
+        }
+    }
+
+
+    private static void testConcurrentEventRingProducers(NativeBackend backend) throws Exception {
+        java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("marrow-ring-2092-");
+        HostCoreRuntime rt = new HostCoreRuntime(backend, tmp, HostAbi.MC_26_4_1, true, false, false);
+        try {
+            final int producers = 4;
+            final int perProducer = 25_000;
+            final java.util.concurrent.atomic.AtomicInteger pushed = new java.util.concurrent.atomic.AtomicInteger();
+            final java.util.concurrent.atomic.AtomicInteger popped = new java.util.concurrent.atomic.AtomicInteger();
+            final java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
+            final java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+                new java.util.concurrent.atomic.AtomicReference<>();
+            final java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+            final DualSpscRing srvRing = rt.rings().serverEvent;
+            final DualSpscRing cliRing = rt.rings().clientEvent;
+            final java.util.concurrent.atomic.AtomicInteger cliPushed = new java.util.concurrent.atomic.AtomicInteger();
+            final java.util.concurrent.atomic.AtomicInteger cliPopped = new java.util.concurrent.atomic.AtomicInteger();
+
+            Thread consumer = new Thread(() -> {
+                byte[] buf = new byte[(int) HostAbi.EVENT_RECORD_BYTES];
+                try {
+                    start.await();
+                    while (true) {
+                        boolean any = false;
+                        int n = srvRing.tryPop(buf, 0, buf.length);
+                        if (n >= 0) {
+                            any = true;
+                            checkEq(16, n, "i2092: serverEvent record len");
+                            int kind = (buf[0] & 0xFF) | ((buf[1] & 0xFF) << 8);
+                            int mods = (buf[2] & 0xFF) | ((buf[3] & 0xFF) << 8);
+                            int a = HostCallCodec.getLe32(buf, 4);
+                            int b = HostCallCodec.getLe32(buf, 8);
+                            int c = HostCallCodec.getLe32(buf, 12);
+                            // Verify no torn serverEventScratch: every field must match the same (tid, seq).
+                            checkEq(kind, mods, "i2092: serverEvent kind==mods (no tear)");
+                            checkEq(a ^ 0x5A5A_5A5A, b, "i2092: serverEvent a/b coherent");
+                            checkEq(a + kind, c, "i2092: serverEvent a/c coherent");
+                            popped.incrementAndGet();
+                        }
+                        int cn = cliRing.tryPop(buf, 0, buf.length);
+                        if (cn >= 0) {
+                            any = true;
+                            checkEq(16, cn, "i2092: clientEvent record len");
+                            int a = HostCallCodec.getLe32(buf, 4);
+                            int b = HostCallCodec.getLe32(buf, 8);
+                            checkEq(~a, b, "i2092: clientEvent a/b coherent");
+                            cliPopped.incrementAndGet();
+                        }
+                        if (!any) {
+                            if (done.get() && srvRing.isEmpty() && cliRing.isEmpty()) {
+                                break;
+                            }
+                            Thread.onSpinWait();
+                        }
+                    }
+                } catch (Throwable t) {
+                    failure.compareAndSet(null, t);
+                }
+            }, "marrow-2092-consumer");
+            consumer.start();
+
+            Thread[] threads = new Thread[producers];
+            for (int t = 0; t < producers; t++) {
+                final int tid = t + 1;
+                threads[t] = new Thread(() -> {
+                    byte[] raw = new byte[(int) HostAbi.EVENT_RECORD_BYTES];
+                    try {
+                        start.await();
+                        for (int i = 0; i < perProducer; i++) {
+                            int a = (tid << 24) | i;
+                            int b = a ^ 0x5A5A_5A5A;
+                            int c = a + tid;
+                            boolean ok;
+                            if ((i & 1) == 0) {
+                                ok = rt.pushServerEvent(tid, tid, a, b, c);
+                            } else {
+                                HostCoreRuntime.encodeEventRecord(raw, 0, tid, tid, a, b, c);
+                                ok = rt.tryPushServerEvent(raw, 0, raw.length);
+                            }
+                            if (ok) {
+                                pushed.incrementAndGet();
+                            }
+                            if ((i & 3) == 0 && rt.pushClientEvent(tid, 0, a, ~a, i)) {
+                                cliPushed.incrementAndGet();
+                            }
+                        }
+                    } catch (Throwable ex) {
+                        failure.compareAndSet(null, ex);
+                    }
+                }, "marrow-2092-prod-" + tid);
+                threads[t].start();
+            }
+
+            start.countDown();
+            for (Thread th : threads) {
+                th.join(30_000L);
+                check(!th.isAlive(), "i2092: producer thread finished");
+            }
+            done.set(true);
+            consumer.join(30_000L);
+            check(!consumer.isAlive(), "i2092: consumer thread finished");
+            if (failure.get() != null) {
+                throw new AssertionError("i2092: concurrent event ring failure", failure.get());
+            }
+            check(pushed.get() > 10_000, "i2092: pushed enough serverEvent records to wrap 64 KiB ring: " + pushed.get());
+            checkEq(pushed.get(), popped.get(), "i2092: serverEvent pushed == popped");
+            checkEq((long) (producers * perProducer - pushed.get()), srvRing.dropped(),
+                "i2092: serverEvent dropped count exact");
+            checkEq(cliPushed.get(), cliPopped.get(), "i2092: clientEvent pushed == popped");
+            checkEq(-1, srvRing.peekLength(), "i2092: serverEvent clean and empty after stress");
+            checkEq(-1, cliRing.peekLength(), "i2092: clientEvent clean and empty after stress");
+        } finally {
+            rt.shutdown();
+            try (var w = java.nio.file.Files.walk(tmp)) {
+                w.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                    try { java.nio.file.Files.deleteIfExists(p); } catch (java.io.IOException ignored) {}
+                });
+            }
         }
     }
 

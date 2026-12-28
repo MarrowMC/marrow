@@ -2274,19 +2274,6 @@ priv fn drain_event_ring(mut core: RuntimeCore) needs { sys.SysC } {
 
 priv fn drain_event_ring_ex(mut core: RuntimeCore, capture_typing: bool) -> bool needs { sys.SysC } {
     let (_drained, saw_typing): (u32, bool) = rt_drain_events_from_frame_ex(mut core, capture_typing)
-    if core.ring_routes.is_dual {
-        if core.ring_routes.client_event != 0u64
-            && dual_ring_peek_len(core.ring_routes.client_event) == DUAL_RING_CORRUPT
-        {
-            core.agent.ring_corruption = std.u64.saturating_add(core.agent.ring_corruption, 1u64)
-        }
-        if core.ring_routes.server_event != 0u64
-            && core.ring_routes.server_event != core.ring_routes.client_event
-            && dual_ring_peek_len(core.ring_routes.server_event) == DUAL_RING_CORRUPT
-        {
-            core.agent.ring_corruption = std.u64.saturating_add(core.agent.ring_corruption, 1u64)
-        }
-    }
     saw_typing
 }
 
@@ -2304,6 +2291,7 @@ priv fn rt_drain_server_event_ring(mut core: RuntimeCore) needs { sys.SysC } {
             .None => {
                 if dual_ring_peek_len(routes.server_event) == DUAL_RING_CORRUPT {
                     core.agent.ring_corruption = std.u64.saturating_add(core.agent.ring_corruption, 1u64)
+                    dual_ring_resync_tail_to_head(routes.server_event)
                     let _d: bool = dual_ring_diag_push(
                         routes.diag,
                         DIAG_SEV_ERROR,

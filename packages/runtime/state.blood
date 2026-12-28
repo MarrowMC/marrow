@@ -4360,6 +4360,21 @@ pub fn dual_ring_push(ring_addr: u64, payload: [u8]) -> bool needs { sys.SysC } 
     dual_ring_push_parts(ring_addr, payload, empty, empty)
 }
 
+/// Resynchronizes the consumer-owned `TAIL` cursor of a corrupt v2 `DualSpscRing` to the
+/// current acquire-loaded `HEAD` so a single framing error cannot wedge the ring forever.
+/// No-op when the ring address or capacity header itself is invalid.
+priv fn dual_ring_resync_tail_to_head(ring_addr: u64) needs { sys.SysC } {
+    if !dual_ring_hdr_valid_addr(ring_addr) {
+        return
+    }
+    let cap: u64 = sys.SysC.msys_atomic_load_u64_acq(ring_addr + wire.RING_OFF_CAP)
+    if !dual_ring_is_valid_cap(cap) || ring_addr > std.u64.MAX - (wire.RING_HEADER_BYTES + cap) {
+        return
+    }
+    let head: u64 = sys.SysC.msys_atomic_load_u64_acq(ring_addr + wire.RING_OFF_HEAD)
+    sys.SysC.msys_atomic_store_u64_rel(ring_addr + wire.RING_OFF_TAIL, head)
+}
+
 /// Returns the byte length of the next queued record in a v2 `DualSpscRing` without
 /// consuming it, `DUAL_RING_EMPTY` (`-1`) when empty, or `DUAL_RING_CORRUPT` (`-2`)
 /// when the header capacity, cursors, or record length are corrupt.
@@ -5162,6 +5177,8 @@ priv fn rt_drain_events_from_frame_ex(mut core: RuntimeCore, capture_typing: boo
                 match dual_ring_event_pop(routes.client_event) {
                     .None => {
                         if dual_ring_peek_len(routes.client_event) == DUAL_RING_CORRUPT {
+                            core.agent.ring_corruption = std.u64.saturating_add(core.agent.ring_corruption, 1u64)
+                            dual_ring_resync_tail_to_head(routes.client_event)
                             let _d: bool = dual_ring_diag_push(
                                 routes.diag,
                                 DIAG_SEV_ERROR,
@@ -5189,6 +5206,8 @@ priv fn rt_drain_events_from_frame_ex(mut core: RuntimeCore, capture_typing: boo
                 match dual_ring_event_pop(routes.server_event) {
                     .None => {
                         if dual_ring_peek_len(routes.server_event) == DUAL_RING_CORRUPT {
+                            core.agent.ring_corruption = std.u64.saturating_add(core.agent.ring_corruption, 1u64)
+                            dual_ring_resync_tail_to_head(routes.server_event)
                             let _d: bool = dual_ring_diag_push(
                                 routes.diag,
                                 DIAG_SEV_ERROR,
