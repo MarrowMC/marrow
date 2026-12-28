@@ -1518,6 +1518,122 @@ test "issue_2050_check_assets_merges_split_atlases_and_lang" {
     }
 }
 
+priv fn car_test_build_condition_chain(depth: u64, leaf_model: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(depth * 115u64 + 128u64)
+    b.push_str("{\"model\":")
+    let i: u64 = 0u64
+    while i < depth {
+        b.push_str("{\"type\":\"minecraft:condition\",\"property\":\"minecraft:using_item\",\"on_false\":{\"type\":\"minecraft:empty\"},\"on_true\":")
+        i += 1u64
+    }
+    b.push_str("{\"type\":\"minecraft:model\",\"model\":\"")
+    b.push_str(leaf_model)
+    b.push_str("\"}")
+    i = 0u64
+    while i < depth {
+        b.push_byte('}')
+        i += 1u64
+    }
+    b.push_byte('}')
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+test "issue_2051_check_assets_deep_item_model_iterative_and_limit" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root: str = pjoin(std.sys.temp_dir(), "marrow-car-2051-tmp")
+        fs_remove_tree_quiet(root)
+        defer fs_remove_tree_quiet(root)
+
+        let leaf_json: str = "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"minecraft:item/diamond\"}}"
+        let depths: [u64; 3] = [65u64, 256u64, 1024u64]
+        let di: u64 = 0u64
+        while di < depths.len() {
+            let d: u64 = depths[di]
+            let md: str = pjoin(root, "d_${d}_ok")
+            car_test_write_mod_shell(md, "demo", "namespace demo\n")
+            assert fs_write_text(pjoin(md, "assets/demo/lang/en_us.json"), "{\"item.demo.gem\":\"Gem\"}")
+            assert fs_write_text(pjoin(md, "assets/demo/items/gem.json"), car_test_build_condition_chain(d, "demo:shape/gem"))
+            assert fs_write_text(pjoin(md, "assets/demo/models/shape/gem.json"), leaf_json)
+            let r_ok: AssetRefReport = car_test_run(md)
+            assert r_ok.error_count == 0u64
+            assert r_ok.warning_count == 0u64
+            assert r_ok.unreferenced.len() == 0u64
+
+            let mm: str = pjoin(root, "d_${d}_miss")
+            car_test_write_mod_shell(mm, "demo", "namespace demo\n")
+            assert fs_write_text(pjoin(mm, "assets/demo/lang/en_us.json"), "{\"item.demo.gem\":\"Gem\"}")
+            assert fs_write_text(pjoin(mm, "assets/demo/items/gem.json"), car_test_build_condition_chain(d, "demo:shape/gem"))
+            let r_miss: AssetRefReport = car_test_run(mm)
+            assert car_test_has_item(r_miss, true, "missing_model", "demo:shape/gem")
+            di += 1u64
+        }
+
+        // Mixed select / range_dispatch / composite / condition chain past depth 64.
+        let mx: str = pjoin(root, "mixed")
+        car_test_write_mod_shell(mx, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(mx, "assets/demo/lang/en_us.json"), "{\"item.demo.gem\":\"Gem\"}")
+        let mb: std.bytes.Bytes = std.bytes.Bytes.new()
+        mb.push_str("{\"model\":")
+        let steps: u64 = 120u64
+        let si: u64 = 0u64
+        while si < steps {
+            let k: u64 = si % 4u64
+            if k == 0u64 {
+                mb.push_str("{\"type\":\"minecraft:select\",\"property\":\"minecraft:display_context\",\"cases\":[{\"when\":\"gui\",\"model\":")
+            } else if k == 1u64 {
+                mb.push_str("{\"type\":\"minecraft:range_dispatch\",\"property\":\"minecraft:damage\",\"entries\":[{\"threshold\":0.5,\"model\":")
+            } else if k == 2u64 {
+                mb.push_str("{\"type\":\"minecraft:composite\",\"models\":[")
+            } else {
+                mb.push_str("{\"type\":\"minecraft:condition\",\"property\":\"minecraft:using_item\",\"on_true\":")
+            }
+            si += 1u64
+        }
+        mb.push_str("{\"type\":\"minecraft:model\",\"model\":\"demo:shape/mixed\"}")
+        si = steps
+        while si > 0u64 {
+            si -= 1u64
+            let k: u64 = si % 4u64
+            if k == 0u64 || k == 1u64 {
+                mb.push_str("}]}")
+            } else if k == 2u64 {
+                mb.push_str("]}")
+            } else {
+                mb.push_str("}")
+            }
+        }
+        mb.push_str("}")
+        let mx_json: str = try { mb.to_str()? } catch { std.Malformed { .. } => "" }
+        assert fs_write_text(pjoin(mx, "assets/demo/items/gem.json"), mx_json)
+        assert fs_write_text(pjoin(mx, "assets/demo/models/shape/mixed.json"), leaf_json)
+        let r_mx: AssetRefReport = car_test_run(mx)
+        assert r_mx.error_count == 0u64
+        assert r_mx.warning_count == 0u64
+        assert r_mx.unreferenced.len() == 0u64
+
+        // Exceeding CAR_MAX_ITEM_MODEL_DEPTH (2048) emits an explicit warning and suppresses
+        // false unreferenced model reporting for the skipped target.
+        let cap_d: str = pjoin(root, "cap")
+        car_test_write_mod_shell(cap_d, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(cap_d, "assets/demo/lang/en_us.json"), "{\"item.demo.gem\":\"Gem\"}")
+        assert fs_write_text(pjoin(cap_d, "assets/demo/items/gem.json"),
+            car_test_build_condition_chain(CAR_MAX_ITEM_MODEL_DEPTH + 2u64, "demo:shape/deep"))
+        assert fs_write_text(pjoin(cap_d, "assets/demo/models/shape/deep.json"), leaf_json)
+        let r_cap: AssetRefReport = car_test_run(cap_d)
+        assert r_cap.error_count == 0u64
+        assert car_test_count_rule(r_cap, "item_model_limit") == 1u64
+        assert !r_cap.unreferenced.contains("assets/demo/models/shape/deep.json")
+
+        // Trailing garbage on an item definition is still rejected as invalid_json.
+        let tr_d: str = pjoin(root, "trail")
+        car_test_write_mod_shell(tr_d, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(tr_d, "assets/demo/items/gem.json"),
+            "{\"model\":{\"type\":\"minecraft:empty\"}} trailing")
+        let r_tr: AssetRefReport = car_test_run(tr_d)
+        assert car_test_has_item(r_tr, true, "invalid_json", "")
+    }
+}
+
 test "issue_1998_check_assets_refuses_all_invalid_data_json" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let root: str = pjoin(std.sys.temp_dir(), "marrow-car-1998-tmp")

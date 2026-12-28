@@ -7,6 +7,9 @@ namespace cli
 priv const CAR_MAX_PARENT_DEPTH: u64 = 32u64
 priv const CAR_MAX_TEX_VAR_DEPTH: u64 = 32u64
 priv const CAR_MAX_JSON_WALK_DEPTH: u64 = 64u64
+priv const CAR_MAX_ITEM_MODEL_DEPTH: u64 = 2048u64
+priv const CAR_MAX_ITEM_MODEL_JSON_DEPTH: u64 = 4096u64
+priv const CAR_MAX_ITEM_MODEL_NODES: u64 = 262_144u64
 priv const CAR_MAX_SOUND_EVENT_DEPTH: u64 = 32u64
 
 /// Single diagnostic produced when `marrow check` follows a mod's asset and data references.
@@ -207,6 +210,7 @@ priv struct CarCtx {
     pub referenced: Map<str, bool>
     pub root_models: Map<str, bool>
     pub item_def_referenced_models: Map<str, bool>
+    pub item_model_walk_truncated: bool
     pub used_as_parent: Map<str, bool>
     pub mcnt_blocks: Map<str, bool>
     /// Block ID to its `car_block_props`.
@@ -257,6 +261,7 @@ priv fn car_ctx_new(mod_dir: str, mod_id: str, pkg_name: str, path_prefix: str) 
         referenced: Map.new<str, bool>()
         root_models: Map.new<str, bool>()
         item_def_referenced_models: Map.new<str, bool>()
+        item_model_walk_truncated: false
         used_as_parent: Map.new<str, bool>()
         mcnt_blocks: Map.new<str, bool>()
         mcnt_block_props: Map.new<str, str>()
@@ -468,6 +473,25 @@ priv fn car_parse_json_doc(raw: [u8]) -> Result<std.json.Doc, str> {
     }
     if !sync_json_is_single_doc(body) {
         return .Err("unexpected trailing content after JSON value")
+    }
+    .Ok(move doc)
+}
+
+priv fn car_parse_json_doc_with_depth(raw: [u8], max_depth: u64) -> Result<std.json.Doc, str> {
+    let body: [u8] = fuse_strip_bom_bytes(raw)
+    if !std.bytes.is_valid_utf8(body) {
+        return .Err("invalid UTF-8")
+    }
+    let opts: std.json.ParseOptions = std.json.ParseOptions {
+        max_depth: max_depth
+        surrogates: .Replace
+    }
+    // Doc.parse_bytes_with uses a heap frame stack and already rejects trailing non-whitespace;
+    // skip sync_json_is_single_doc here because Cursor.skip_value caps nesting at MAX_DEPTH (128).
+    let doc: std.json.Doc = try {
+        std.json.Doc.parse_bytes_with(body, opts)?
+    } catch {
+        e => return .Err(e.format()),
     }
     .Ok(move doc)
 }
@@ -1449,118 +1473,269 @@ priv fn car_check_blockstate(
     }
 }
 
-priv fn car_walk_item_model_node(
-    mut ctx: CarCtx,
-    mut report: AssetRefReport,
-    source_path: str,
-    node: std.json.DocNode,
-    depth: u64,
-) needs { std.sys.Fs } {
-    if depth > CAR_MAX_JSON_WALK_DEPTH || !node.is_object() {
+priv fn car_drop_json_value_iter(move root: std.json.Value) {
+    if !root.is_object() && !root.is_array() {
         return
     }
-    let .Some(tn) = node.get("type") else {
-        return
-    }
-    let .Some(raw_ty) = tn.as_str() else {
-        return
-    }
-    let ty: str = car_strip_mc_prefix(raw_ty)
-    if ty == "model" {
-        if node.get("model") is .Some(mn) {
-            if mn.as_str() is .Some(mref) {
-                car_check_model_ref(mut ctx, mut report, source_path, mref, "missing_model", true, true, false)
-            }
-        }
-    } else if ty == "special" {
-        if node.get("base") is .Some(bn) {
-            if bn.as_str() is .Some(bref) {
-                car_check_model_ref(mut ctx, mut report, source_path, bref, "missing_model", true, true, false)
-            }
-        }
-        if node.get("model") is .Some(sm) {
-            if sm.is_object() {
-                if sm.get("type") is .Some(stn) {
-                    if stn.as_str() is .Some(sty) {
-                        if sty == "marrow:patterned" {
-                            if sm.get("model") is .Some(pm) {
-                                if pm.as_str() is .Some(pref) {
-                                    car_check_model_ref(mut ctx, mut report, source_path, pref, "missing_model", true, true, false)
-                                }
-                            }
-                            if sm.get("mask") is .Some(mk) {
-                                if mk.as_str() is .Some(kref) {
-                                    car_check_texture_ref(mut ctx, mut report, source_path, kref, false)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    } else if ty == "condition" {
-        if node.get("on_true") is .Some(ot) {
-            car_walk_item_model_node(mut ctx, mut report, source_path, ot, depth + 1u64)
-        }
-        if node.get("on_false") is .Some(of) {
-            car_walk_item_model_node(mut ctx, mut report, source_path, of, depth + 1u64)
-        }
-    } else if ty == "select" {
-        if node.get("cases") is .Some(cases) {
-            if cases.is_array() {
-                let n: u64 = cases.len()
+    let todo: Vec<std.json.Value> = [move root]
+    while todo.len() > 0u64 {
+        let cur: std.json.Value = try { todo.pop()? } catch { NotFound => break }
+        match move cur {
+            .List { items } => {
+                let it: buf<std.json.Value> = move items
                 let i: u64 = 0u64
-                while i < n {
-                    if cases.at(i) is .Some(c) {
-                        if c.is_object() {
-                            if c.get("model") is .Some(cm) {
-                                car_walk_item_model_node(mut ctx, mut report, source_path, cm, depth + 1u64)
-                            }
-                        }
+                while i < it.len() {
+                    if it[i].is_object() || it[i].is_array() {
+                        let child: std.json.Value = std.mem.replace(mut it[i], .Null)
+                        todo.push(move child)
                     }
                     i += 1u64
                 }
-            }
-        }
-        if node.get("fallback") is .Some(fb) {
-            car_walk_item_model_node(mut ctx, mut report, source_path, fb, depth + 1u64)
-        }
-    } else if ty == "range_dispatch" {
-        if node.get("entries") is .Some(entries) {
-            if entries.is_array() {
-                let n: u64 = entries.len()
+            },
+            .Object { keys: _keys, values } => {
+                let vs: buf<std.json.Value> = move values
                 let i: u64 = 0u64
-                while i < n {
-                    if entries.at(i) is .Some(e) {
-                        if e.is_object() {
-                            if e.get("model") is .Some(em) {
-                                car_walk_item_model_node(mut ctx, mut report, source_path, em, depth + 1u64)
-                            }
-                        }
+                while i < vs.len() {
+                    if vs[i].is_object() || vs[i].is_array() {
+                        let child: std.json.Value = std.mem.replace(mut vs[i], .Null)
+                        todo.push(move child)
                     }
                     i += 1u64
                 }
-            }
-        }
-        if node.get("fallback") is .Some(fb) {
-            car_walk_item_model_node(mut ctx, mut report, source_path, fb, depth + 1u64)
-        }
-    } else if ty == "composite" {
-        if node.get("models") is .Some(ms) {
-            if ms.is_array() {
-                let n: u64 = ms.len()
-                let i: u64 = 0u64
-                while i < n {
-                    if ms.at(i) is .Some(em) {
-                        car_walk_item_model_node(mut ctx, mut report, source_path, em, depth + 1u64)
-                    }
-                    i += 1u64
-                }
-            }
+            },
+            _ => (),
         }
     }
 }
 
+priv fn car_drop_json_buf_iter(mut vs: buf<std.json.Value>) {
+    let i: u64 = 0u64
+    while i < vs.len() {
+        if vs[i].is_object() || vs[i].is_array() {
+            let child: std.json.Value = std.mem.replace(mut vs[i], .Null)
+            car_drop_json_value_iter(move child)
+        }
+        i += 1u64
+    }
+}
+
+priv fn car_take_json_field(keys: buf<str>, mut values: buf<std.json.Value>, want: str) -> Option<std.json.Value> {
+    let i: u64 = keys.len()
+    while i > 0u64 {
+        i -= 1u64
+        if keys[i] == want {
+            return .Some(std.mem.replace(mut values[i], .Null))
+        }
+    }
+    .None
+}
+
+priv fn car_walk_item_model_tree(
+    mut ctx: CarCtx,
+    mut report: AssetRefReport,
+    source_path: str,
+    move root_val: std.json.Value,
+) needs { std.sys.Fs } {
+    let stack_nodes: Vec<std.json.Value> = Vec.new<std.json.Value>()
+    let stack_depths: Vec<u64> = Vec.new<u64>()
+    stack_nodes.push(move root_val)
+    stack_depths.push(0u64)
+    let visited: u64 = 0u64
+    let warned: bool = false
+
+    while stack_nodes.len() > 0u64 {
+        let node: std.json.Value = try { stack_nodes.pop()? } catch { NotFound => break }
+        let depth: u64 = try { stack_depths.pop()? } catch { NotFound => break }
+        if !node.is_object() {
+            car_drop_json_value_iter(move node)
+            continue
+        }
+        if depth > CAR_MAX_ITEM_MODEL_DEPTH {
+            car_drop_json_value_iter(move node)
+            ctx.item_model_walk_truncated = true
+            if !warned {
+                warned = true
+                let prefix: str = ctx.path_prefix.clone()
+                car_push_item(
+                    mut report,
+                    prefix,
+                    false,
+                    "item_model_limit",
+                    source_path,
+                    "",
+                    "item model tree exceeds maximum depth of ${CAR_MAX_ITEM_MODEL_DEPTH}; deeper references were skipped and unreferenced model/texture reporting is suppressed",
+                )
+            }
+            continue
+        }
+        if visited >= CAR_MAX_ITEM_MODEL_NODES {
+            car_drop_json_value_iter(move node)
+            ctx.item_model_walk_truncated = true
+            if !warned {
+                warned = true
+                let prefix: str = ctx.path_prefix.clone()
+                car_push_item(
+                    mut report,
+                    prefix,
+                    false,
+                    "item_model_limit",
+                    source_path,
+                    "",
+                    "item model tree exceeds maximum node count of ${CAR_MAX_ITEM_MODEL_NODES}; remaining references were skipped and unreferenced model/texture reporting is suppressed",
+                )
+            }
+            break
+        }
+        visited += 1u64
+
+        let .Object { keys, values } = move node else {
+            continue
+        }
+        let ks: buf<str> = move keys
+        let vs: buf<std.json.Value> = move values
+        let .Some(tn) = car_take_json_field(ks, mut vs, "type") else {
+            car_drop_json_buf_iter(mut vs)
+            continue
+        }
+        let raw_ty_opt: Option<str> = tn.as_str()
+        car_drop_json_value_iter(move tn)
+        let .Some(raw_ty) = raw_ty_opt else {
+            car_drop_json_buf_iter(mut vs)
+            continue
+        }
+        let ty: str = car_strip_mc_prefix(raw_ty)
+        let next_depth: u64 = depth + 1u64
+        if ty == "model" {
+            if car_take_json_field(ks, mut vs, "model") is .Some(mn) {
+                if mn.as_str() is .Some(mref) {
+                    car_check_model_ref(mut ctx, mut report, source_path, mref, "missing_model", true, true, false)
+                }
+                car_drop_json_value_iter(move mn)
+            }
+        } else if ty == "special" {
+            if car_take_json_field(ks, mut vs, "base") is .Some(bn) {
+                if bn.as_str() is .Some(bref) {
+                    car_check_model_ref(mut ctx, mut report, source_path, bref, "missing_model", true, true, false)
+                }
+                car_drop_json_value_iter(move bn)
+            }
+            if car_take_json_field(ks, mut vs, "model") is .Some(sm) {
+                if sm.is_object() {
+                    let is_pat: bool = match sm.get_view("type") {
+                        .Some(stn) => stn.as_str() == .Some("marrow:patterned"),
+                        .None => false,
+                    }
+                    if is_pat {
+                        if sm.get_view("model") is .Some(pm) {
+                            if pm.as_str() is .Some(pref) {
+                                car_check_model_ref(mut ctx, mut report, source_path, pref, "missing_model", true, true, false)
+                            }
+                        }
+                        if sm.get_view("mask") is .Some(mk) {
+                            if mk.as_str() is .Some(kref) {
+                                car_check_texture_ref(mut ctx, mut report, source_path, kref, false)
+                            }
+                        }
+                    }
+                }
+                car_drop_json_value_iter(move sm)
+            }
+        } else if ty == "condition" {
+            // Push in reverse so on_true is visited before on_false.
+            if car_take_json_field(ks, mut vs, "on_false") is .Some(of) {
+                stack_nodes.push(move of)
+                stack_depths.push(next_depth)
+            }
+            if car_take_json_field(ks, mut vs, "on_true") is .Some(ot) {
+                stack_nodes.push(move ot)
+                stack_depths.push(next_depth)
+            }
+        } else if ty == "select" {
+            if car_take_json_field(ks, mut vs, "fallback") is .Some(fb) {
+                stack_nodes.push(move fb)
+                stack_depths.push(next_depth)
+            }
+            if car_take_json_field(ks, mut vs, "cases") is .Some(cases) {
+                match move cases {
+                    .List { items } => {
+                        let it: buf<std.json.Value> = move items
+                        let ci: u64 = it.len()
+                        while ci > 0u64 {
+                            ci -= 1u64
+                            let c: std.json.Value = std.mem.replace(mut it[ci], .Null)
+                            match move c {
+                                .Object { keys: cks, values: cvs } => {
+                                    let ck: buf<str> = move cks
+                                    let cv: buf<std.json.Value> = move cvs
+                                    if car_take_json_field(ck, mut cv, "model") is .Some(cm) {
+                                        stack_nodes.push(move cm)
+                                        stack_depths.push(next_depth)
+                                    }
+                                    car_drop_json_buf_iter(mut cv)
+                                },
+                                other => car_drop_json_value_iter(move other),
+                            }
+                        }
+                    },
+                    other => car_drop_json_value_iter(move other),
+                }
+            }
+        } else if ty == "range_dispatch" {
+            if car_take_json_field(ks, mut vs, "fallback") is .Some(fb) {
+                stack_nodes.push(move fb)
+                stack_depths.push(next_depth)
+            }
+            if car_take_json_field(ks, mut vs, "entries") is .Some(entries) {
+                match move entries {
+                    .List { items } => {
+                        let it: buf<std.json.Value> = move items
+                        let ei: u64 = it.len()
+                        while ei > 0u64 {
+                            ei -= 1u64
+                            let e: std.json.Value = std.mem.replace(mut it[ei], .Null)
+                            match move e {
+                                .Object { keys: eks, values: evs } => {
+                                    let ek: buf<str> = move eks
+                                    let ev: buf<std.json.Value> = move evs
+                                    if car_take_json_field(ek, mut ev, "model") is .Some(em) {
+                                        stack_nodes.push(move em)
+                                        stack_depths.push(next_depth)
+                                    }
+                                    car_drop_json_buf_iter(mut ev)
+                                },
+                                other => car_drop_json_value_iter(move other),
+                            }
+                        }
+                    },
+                    other => car_drop_json_value_iter(move other),
+                }
+            }
+        } else if ty == "composite" {
+            if car_take_json_field(ks, mut vs, "models") is .Some(ms) {
+                match move ms {
+                    .List { items } => {
+                        let it: buf<std.json.Value> = move items
+                        let mi: u64 = it.len()
+                        while mi > 0u64 {
+                            mi -= 1u64
+                            let em: std.json.Value = std.mem.replace(mut it[mi], .Null)
+                            stack_nodes.push(move em)
+                            stack_depths.push(next_depth)
+                        }
+                    },
+                    other => car_drop_json_value_iter(move other),
+                }
+            }
+        }
+        car_drop_json_buf_iter(mut vs)
+    }
+
+    // Drain any remaining unvisited subtrees iteratively (when the node cap broke early).
+    while stack_nodes.len() > 0u64 {
+        let rem: std.json.Value = try { stack_nodes.pop()? } catch { NotFound => break }
+        car_drop_json_value_iter(move rem)
+    }
+}
 priv fn car_check_item_def(
     mut ctx: CarCtx,
     mut report: AssetRefReport,
@@ -1569,7 +1744,7 @@ priv fn car_check_item_def(
     let .Some(raw) = car_read_bytes(ctx, pack_path) else {
         return
     }
-    let doc: std.json.Doc = match car_parse_json_doc(raw.view_of()) {
+    let doc: std.json.Doc = match car_parse_json_doc_with_depth(raw.view_of(), CAR_MAX_ITEM_MODEL_JSON_DEPTH) {
         .Ok { value } => move value,
         .Err { error } => {
             let prefix: str = ctx.path_prefix.clone()
@@ -1584,7 +1759,8 @@ priv fn car_check_item_def(
         return
     }
     if root.get("model") is .Some(mn) {
-        car_walk_item_model_node(mut ctx, mut report, pack_path, mn, 0u64)
+        let mv: std.json.Value = mn.to_value()
+        car_walk_item_model_tree(mut ctx, mut report, pack_path, move mv)
     }
 }
 
@@ -3930,10 +4106,10 @@ priv fn car_is_unreferenced_candidate(ctx: CarCtx, pack_path: str) -> bool {
         return false
     }
     if rest.starts_with("models/") && rest.ends_with(".json") {
-        return true
+        return !ctx.item_model_walk_truncated
     }
     if (rest.starts_with("textures/block/") || rest.starts_with("textures/item/")) && rest.ends_with(".png") {
-        return true
+        return !ctx.item_model_walk_truncated
     }
     if rest.starts_with("sounds/") && rest.ends_with(".ogg") {
         return true
