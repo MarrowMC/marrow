@@ -140,15 +140,210 @@ export const MOD_SIDE_LABELS: Record<RegistryModSide, ModSide> = {
 };
 
 export interface CatalogMedia {
+  /** Optional unique per-mod slug referenced by inline `aboutBlocks`. */
+  id?: string;
   src: string;
   alt: string;
   caption?: string;
+  /** Optional comparison image shown on the left side of a split-pane slider. */
+  beforeSrc?: string;
+  /** Optional label for the left (before) pane; defaults to "Without". */
+  beforeLabel?: string;
+  /** Optional label for the right (after) pane; defaults to "With". */
+  afterLabel?: string;
   videoWebm?: string;
   videoMp4?: string;
   /** Optional tight crop focus for compact grid cards. */
   focus?: string;
   /** Optional subtle zoom for compact grid cards (1.0 - 1.45). */
   zoom?: number;
+}
+
+export interface RegistryModShot {
+  art: string;
+  id?: string;
+  title?: string;
+  same_spot?: boolean;
+  before?: string;
+  before_label?: string;
+  after_label?: string;
+}
+
+export type RegistryAboutBlock = string | { shot: string };
+
+export type CatalogAboutBlock =
+  | { kind: "text"; text: string }
+  | { kind: "shot"; shotId: string };
+
+/** Matches MarrowMC/registry scripts/validate.ts and MarrowMC/launcher launcher/page.blood. */
+export const SHOT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+export const MAX_MOD_SHOTS = 12;
+export const MAX_SHOT_TITLE_LEN = 160;
+export const MAX_SHOT_LABEL_LEN = 32;
+export const MAX_MOD_ABOUT_ITEMS = 16;
+export const MAX_MOD_ABOUT_LEN = 500;
+export const MAX_MOD_ABOUT_BLOCKS = 24;
+const MAX_MOD_ART_URL_LEN = 400;
+const TRUSTED_RAW_GITHUB_PREFIX = "https://raw.githubusercontent.com/";
+const TRUSTED_MARROW_MEDIA_PREFIX = "https://marrowmc.com/media/";
+const TRUSTED_RAW_GITHUB_PATH_RE = /^[A-Za-z0-9\-_./%]+$/;
+const TRUSTED_MARROW_MEDIA_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+const LOCAL_MEDIA_PATH_RE = /^\/media\/(?:registry\/)?[a-z0-9][a-z0-9_-]{0,79}\.webp$/;
+const UNSAFE_TEXT_RE = /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/;
+
+/**
+ * Matches the launcher's trusted mod-page image allowlist:
+ * `https://marrowmc.com/media/<id>.webp` and static raster images on `raw.githubusercontent.com`.
+ */
+export function isTrustedModArtUrl(raw: unknown): raw is string {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_MOD_ART_URL_LEN) return false;
+  if (raw.includes("..")) return false;
+  if (raw.startsWith(TRUSTED_MARROW_MEDIA_PREFIX)) {
+    if (!raw.endsWith(".webp")) return false;
+    return TRUSTED_MARROW_MEDIA_NAME_RE.test(raw.slice(TRUSTED_MARROW_MEDIA_PREFIX.length, -".webp".length));
+  }
+  if (raw.startsWith(TRUSTED_RAW_GITHUB_PREFIX)) {
+    const rest = raw.slice(TRUSTED_RAW_GITHUB_PREFIX.length);
+    if (!rest || !TRUSTED_RAW_GITHUB_PATH_RE.test(rest)) return false;
+    return rest.endsWith(".png") || rest.endsWith(".webp") || rest.endsWith(".jpg") || rest.endsWith(".jpeg");
+  }
+  return false;
+}
+
+function cleanPlainText(raw: unknown, maxLen: number): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > maxLen || UNSAFE_TEXT_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+/** Validates and normalizes a registry mod's `shots` list, dropping untrusted URLs and duplicate/invalid IDs. */
+export function normalizeRegistryModShots(raw: unknown): RegistryModShot[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RegistryModShot[] = [];
+  const seenIds = new Set<string>();
+  for (const item of raw) {
+    if (out.length >= MAX_MOD_SHOTS) break;
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const s = item as Record<string, unknown>;
+    if (!isTrustedModArtUrl(s.art)) continue;
+    const shot: RegistryModShot = { art: s.art };
+    if (typeof s.id === "string" && SHOT_ID_RE.test(s.id) && !seenIds.has(s.id)) {
+      seenIds.add(s.id);
+      shot.id = s.id;
+    }
+    const title = cleanPlainText(s.title, MAX_SHOT_TITLE_LEN);
+    if (title) shot.title = title;
+    if (s.same_spot === true) shot.same_spot = true;
+    if (isTrustedModArtUrl(s.before)) shot.before = s.before;
+    const beforeLabel = cleanPlainText(s.before_label, MAX_SHOT_LABEL_LEN);
+    if (beforeLabel) shot.before_label = beforeLabel;
+    const afterLabel = cleanPlainText(s.after_label, MAX_SHOT_LABEL_LEN);
+    if (afterLabel) shot.after_label = afterLabel;
+    out.push(shot);
+  }
+  return out;
+}
+
+/** Validates and normalizes a registry mod's plain-text `about` paragraphs. */
+export function normalizeRegistryModAbout(raw: unknown, summary?: string): string[] {
+  if (!Array.isArray(raw)) return [];
+  const sum = typeof summary === "string" ? summary.trim() : "";
+  const out: string[] = [];
+  for (const item of raw) {
+    if (out.length >= MAX_MOD_ABOUT_ITEMS) break;
+    const text = cleanPlainText(item, MAX_MOD_ABOUT_LEN);
+    if (text && text !== sum) out.push(text);
+  }
+  return out;
+}
+
+/**
+ * Validates and normalizes a registry mod's additive `about_blocks` list,
+ * gracefully skipping malformed entries and dangling `{ shot }` references.
+ */
+export function normalizeRegistryAboutBlocks(
+  raw: unknown,
+  validShotIds: ReadonlySet<string>,
+  summary?: string
+): RegistryAboutBlock[] {
+  if (!Array.isArray(raw)) return [];
+  const sum = typeof summary === "string" ? summary.trim() : "";
+  const out: RegistryAboutBlock[] = [];
+  for (const item of raw) {
+    if (out.length >= MAX_MOD_ABOUT_BLOCKS) break;
+    if (typeof item === "string") {
+      const text = cleanPlainText(item, MAX_MOD_ABOUT_LEN);
+      if (text && text !== sum) out.push(text);
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      const rec = item as Record<string, unknown>;
+      const keys = Object.keys(rec);
+      if (
+        keys.length === 1 &&
+        keys[0] === "shot" &&
+        typeof rec.shot === "string" &&
+        SHOT_ID_RE.test(rec.shot) &&
+        validShotIds.has(rec.shot)
+      ) {
+        out.push({ shot: rec.shot });
+      }
+    }
+  }
+  return out;
+}
+
+function toSafeDisplayArt(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  if (LOCAL_MEDIA_PATH_RE.test(raw)) return raw;
+  if (!isTrustedModArtUrl(raw)) return null;
+  if (raw.startsWith(TRUSTED_MARROW_MEDIA_PREFIX)) {
+    return raw.slice("https://marrowmc.com".length);
+  }
+  return raw;
+}
+
+/** Resolves mirrored or trusted registry mod shots and inline `about_blocks` into site-ready structures. */
+export function resolveCatalogModMedia(
+  modName: string,
+  rawShots: unknown,
+  rawBefore: unknown,
+  rawAboutBlocks: unknown,
+  summary?: string
+): { gallery: CatalogMedia[]; aboutBlocks: CatalogAboutBlock[] } {
+  const topBefore = toSafeDisplayArt(rawBefore);
+  const gallery: CatalogMedia[] = [];
+  const seenIds = new Set<string>();
+  if (Array.isArray(rawShots)) {
+    for (const item of rawShots) {
+      if (gallery.length >= MAX_MOD_SHOTS) break;
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const s = item as Record<string, unknown>;
+      const src = toSafeDisplayArt(s.art);
+      if (!src) continue;
+      const id =
+        typeof s.id === "string" && SHOT_ID_RE.test(s.id) && !seenIds.has(s.id) ? s.id : undefined;
+      if (id) seenIds.add(id);
+      const caption = cleanPlainText(s.title, MAX_SHOT_TITLE_LEN);
+      const perShotBefore = toSafeDisplayArt(s.before);
+      const beforeSrc = perShotBefore ?? (s.same_spot === true ? topBefore ?? undefined : undefined);
+      const beforeLabel = cleanPlainText(s.before_label, MAX_SHOT_LABEL_LEN);
+      const afterLabel = cleanPlainText(s.after_label, MAX_SHOT_LABEL_LEN);
+      gallery.push({
+        ...(id ? { id } : {}),
+        src,
+        alt: caption ?? `${modName} screenshot ${gallery.length + 1}`,
+        ...(caption ? { caption } : {}),
+        ...(beforeSrc ? { beforeSrc } : {}),
+        ...(beforeLabel ? { beforeLabel } : {}),
+        ...(afterLabel ? { afterLabel } : {}),
+      });
+    }
+  }
+  const normalizedBlocks = normalizeRegistryAboutBlocks(rawAboutBlocks, seenIds, summary);
+  const aboutBlocks: CatalogAboutBlock[] = normalizedBlocks.map((b) =>
+    typeof b === "string" ? { kind: "text", text: b } : { kind: "shot", shotId: b.shot }
+  );
+  return { gallery, aboutBlocks };
 }
 
 export interface CatalogVersion {
@@ -201,6 +396,8 @@ export interface CatalogMod {
   cover: CatalogMedia | null;
   gallery: readonly CatalogMedia[];
   overview: readonly string[];
+  /** Optional structured description interleaving prose and gallery shot references by `id`. */
+  aboutBlocks?: readonly CatalogAboutBlock[];
   highlights: readonly string[];
   versions: readonly CatalogVersion[];
 }

@@ -21,7 +21,9 @@ import {
   MOD_CATEGORY_LABELS,
   MOD_SIDE_LABELS,
   normalizeModCategories,
+  normalizeRegistryModAbout,
   PACK_BANNERS,
+  resolveCatalogModMedia,
   resolveModMcVersions,
   SEED_MODS,
   SEED_PACKS,
@@ -122,6 +124,8 @@ function mergeMods(): CatalogMod[] {
 
     const mc = String(latest?.mc ?? seed?.mc ?? CATALOG_MC_VERSION);
     const mcVersions = resolveModMcVersions(r.mc_versions, r.versions, mc);
+    const resolvedMedia = resolveCatalogModMedia(String(r.name ?? r.id), r.shots, r.before, r.about_blocks, r.summary);
+    const regAbout = normalizeRegistryModAbout(r.about, r.summary);
 
     out.push({
       id: r.id,
@@ -146,8 +150,12 @@ function mergeMods(): CatalogMod[] {
         r.needs_pc_access || latest?.needs_pc_access || (latestCaps && hasHostCaps(latestCaps))
       ),
       cover: seed?.cover ?? (coverSrc ? { src: coverSrc, alt: `${r.name} preview` } : null),
-      gallery: seed?.gallery ?? (coverSrc ? [{ src: coverSrc, alt: `${r.name} preview` }] : []),
-      overview: seed?.overview ?? [r.summary],
+      gallery:
+        resolvedMedia.gallery.length > 0
+          ? resolvedMedia.gallery
+          : seed?.gallery ?? (coverSrc ? [{ src: coverSrc, alt: `${r.name} preview` }] : []),
+      overview: regAbout.length > 0 ? regAbout : seed?.overview ?? [r.summary],
+      ...(resolvedMedia.aboutBlocks.length > 0 ? { aboutBlocks: resolvedMedia.aboutBlocks } : {}),
       highlights: seed?.highlights ?? [],
       versions,
     });

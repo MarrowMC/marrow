@@ -10,9 +10,11 @@ import {
   MOD_BY_ID,
   MOD_CATEGORIES,
   MOD_CATEGORY_LABELS,
+  type CatalogMedia,
   type CatalogMod,
 } from "../data/catalogData";
 import { DetailStageVideo } from "../components/DetailStageVideo";
+import { SplitCompare } from "../components/SplitCompare";
 import { IconGitHub } from "../components/Icons";
 import { InstallModal, type InstallTarget } from "../components/InstallModal";
 import { PxBook, PxCheck, PxCopy, PxPlay, PxSearch } from "../components/PixelIcons";
@@ -279,9 +281,78 @@ function ModsCatalog() {
   );
 }
 
+function ModMediaFrame({
+  item,
+  modName,
+  compareKey,
+  sizes,
+  eager = false,
+  priority = false,
+}: {
+  item: CatalogMedia;
+  modName: string;
+  compareKey: string;
+  sizes: string;
+  eager?: boolean;
+  priority?: boolean;
+}) {
+  if (item.videoWebm || item.videoMp4) {
+    return (
+      <DetailStageVideo
+        key={item.src}
+        poster={item.src}
+        alt={item.alt}
+        videoWebm={item.videoWebm}
+        videoMp4={item.videoMp4}
+        priority={priority}
+      />
+    );
+  }
+  if (item.beforeSrc) {
+    const leftLabel = item.beforeLabel ?? "Without";
+    const rightLabel = item.afterLabel ?? "With";
+    return (
+      <SplitCompare
+        key={compareKey}
+        left={{
+          src: mediaThumb(item.beforeSrc),
+          srcSet: mediaSrcSet(item.beforeSrc),
+          sizes,
+          alt: `${modName} (${leftLabel})`,
+          eager,
+          priority,
+        }}
+        right={{
+          src: mediaThumb(item.src),
+          srcSet: mediaSrcSet(item.src),
+          sizes,
+          alt: item.alt,
+          eager,
+          priority,
+        }}
+        leftLabel={leftLabel}
+        rightLabel={rightLabel}
+      />
+    );
+  }
+  return (
+    <img
+      src={mediaThumb(item.src)}
+      srcSet={mediaSrcSet(item.src)}
+      sizes={sizes}
+      alt={item.alt}
+      width={1280}
+      height={720}
+      loading={eager ? "eager" : "lazy"}
+      decoding={eager ? "sync" : "async"}
+      fetchPriority={priority ? "high" : "low"}
+    />
+  );
+}
+
 function ModDetail({ mod }: { mod: CatalogMod }) {
   const [mediaIdx, setMediaIdx] = useState(0);
-  const [tab, setTab] = useState<"overview" | "versions">("overview");
+  const [tab, setTab] = useState<"overview" | "gallery" | "versions">("overview");
   const [showParts, setShowParts] = useState(false);
   const [copied, setCopied] = useState(false);
   const [modalTarget, setModalTarget] = useState<InstallTarget | null>(null);
@@ -292,6 +363,13 @@ function ModDetail({ mod }: { mod: CatalogMod }) {
   }, [mod.id]);
 
   const activeMedia = mod.gallery[mediaIdx] ?? mod.cover;
+  const shotById = useMemo(() => {
+    const map = new Map<string, CatalogMedia>();
+    for (const item of mod.gallery) {
+      if (item.id && !map.has(item.id)) map.set(item.id, item);
+    }
+    return map;
+  }, [mod.gallery]);
   const inPacks = CATALOG_PACKS.filter((p) => p.modIds.includes(mod.id));
   const cliCommand = `marrow add ${mod.id}`;
 
@@ -354,28 +432,14 @@ function ModDetail({ mod }: { mod: CatalogMod }) {
         {activeMedia && (
           <div className="mc-panel detail-media-panel">
             <div className="detail-stage">
-              {activeMedia.videoWebm || activeMedia.videoMp4 ? (
-                <DetailStageVideo
-                  key={activeMedia.src}
-                  poster={activeMedia.src}
-                  alt={activeMedia.alt}
-                  videoWebm={activeMedia.videoWebm}
-                  videoMp4={activeMedia.videoMp4}
-                  priority={mediaIdx === 0}
-                />
-              ) : (
-                <img
-                  src={mediaThumb(activeMedia.src)}
-                  srcSet={mediaSrcSet(activeMedia.src)}
-                  sizes={DETAIL_MEDIA_SIZES}
-                  alt={activeMedia.alt}
-                  width={1280}
-                  height={720}
-                  loading="eager"
-                  decoding="sync"
-                  fetchPriority="high"
-                />
-              )}
+              <ModMediaFrame
+                item={activeMedia}
+                modName={mod.name}
+                compareKey={`hero-${mod.id}-${activeMedia.id ?? mediaIdx}`}
+                sizes={DETAIL_MEDIA_SIZES}
+                eager
+                priority={mediaIdx === 0}
+              />
             </div>
             {(mod.gallery.length > 1 || activeMedia.caption) && (
               <div className="detail-media-bar">
@@ -419,6 +483,18 @@ function ModDetail({ mod }: { mod: CatalogMod }) {
               >
                 Overview
               </button>
+              {mod.gallery.length > 0 && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === "gallery"}
+                  className="mc-tab"
+                  data-active={tab === "gallery" || undefined}
+                  onClick={() => setTab("gallery")}
+                >
+                  Gallery {mod.gallery.length}
+                </button>
+              )}
               <button
                 type="button"
                 role="tab"
@@ -432,12 +508,49 @@ function ModDetail({ mod }: { mod: CatalogMod }) {
             </div>
 
             <div className="mc-panel detail-main-panel">
-              {tab === "overview" ? (
+              {tab === "gallery" && mod.gallery.length > 0 ? (
+                <div className="detail-gallery-grid">
+                  {mod.gallery.map((item, i) => (
+                    <figure key={item.id ?? `${item.src}-${i}`} className="detail-gallery-item">
+                      <div className="detail-stage">
+                        <ModMediaFrame
+                          item={item}
+                          modName={mod.name}
+                          compareKey={`gallery-${mod.id}-${item.id ?? i}`}
+                          sizes="(min-width: 1120px) 360px, (min-width: 640px) 45vw, calc(100vw - 64px)"
+                        />
+                      </div>
+                      {item.caption && <figcaption className="detail-caption">{item.caption}</figcaption>}
+                    </figure>
+                  ))}
+                </div>
+              ) : tab === "overview" ? (
                 <>
                   <div className="detail-prose">
-                    {mod.overview.map((p, i) => (
-                      <p key={i}>{p}</p>
-                    ))}
+                    {mod.aboutBlocks && mod.aboutBlocks.length > 0
+                      ? mod.aboutBlocks.map((block, i) => {
+                          if (block.kind === "text") {
+                            return <p key={i}>{block.text}</p>;
+                          }
+                          const shot = shotById.get(block.shotId);
+                          if (!shot) return null;
+                          return (
+                            <figure key={`shot-${i}-${block.shotId}`} className="detail-inline-shot">
+                              <div className="detail-stage">
+                                <ModMediaFrame
+                                  item={shot}
+                                  modName={mod.name}
+                                  compareKey={`inline-${mod.id}-${i}-${block.shotId}`}
+                                  sizes="(min-width: 1120px) 720px, calc(100vw - 64px)"
+                                />
+                              </div>
+                              {shot.caption && (
+                                <figcaption className="detail-caption">{shot.caption}</figcaption>
+                              )}
+                            </figure>
+                          );
+                        })
+                      : mod.overview.map((p, i) => <p key={i}>{p}</p>)}
                     {mod.highlights.length > 0 && (
                       <ul className="detail-list">
                         {mod.highlights.map((h) => (

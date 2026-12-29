@@ -1161,6 +1161,30 @@ a.mod-card:hover {
   margin: 0;
 }
 
+.detail-inline-shot,
+.detail-gallery-item {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.detail-inline-shot {
+  margin: 4px 0;
+}
+
+.detail-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 640px) {
+  .detail-gallery-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .detail-list {
   margin: 4px 0 0;
   padding: 0;

@@ -18,8 +18,12 @@ import {
   BLOODSTREAM_SIGNATURE_SINCE,
   CATALOG_MC_VERSION,
   deriveModMcVersions,
+  isTrustedModArtUrl,
   MOD_CATEGORIES,
   normalizeModCategories,
+  normalizeRegistryAboutBlocks,
+  normalizeRegistryModAbout,
+  normalizeRegistryModShots,
   SEED_MODS,
   SEED_PACKS,
   SEED_SHADERS,
@@ -113,6 +117,28 @@ if (process.argv.includes("--self-test")) {
         license: "MIT",
       },
       cover: null,
+      before: "https://marrowmc.com/media/standalone-sunset-vanilla.webp",
+      about: ["Plain fallback."],
+      shots: [
+        {
+          id: "sunset-1",
+          art: "https://raw.githubusercontent.com/alice/demo/v0.0.1/media/sunset.webp",
+          title: "Sunset",
+          before: "https://raw.githubusercontent.com/alice/demo/v0.0.1/media/sunset-van.png",
+          before_label: "Vanilla",
+          after_label: "Demo",
+        },
+        {
+          id: "sunset-1",
+          art: "https://marrowmc.com/media/bs-v2-solstice.webp",
+          same_spot: true,
+          before: "https://evil.example/x.png",
+        },
+        {
+          art: "https://evil.example/drop.png",
+        },
+      ],
+      about_blocks: ["Intro.", { shot: "sunset-1" }, { shot: "missing" }],
       needs_pc_access: false,
       versions: [
         {
@@ -346,6 +372,26 @@ if (process.argv.includes("--self-test")) {
       JSON.stringify(idxMod.upstream) !== JSON.stringify(emittedMod.upstream)
     ) {
       throw new Error(`index.json port mod upstream mismatch: ${JSON.stringify(idxMod.upstream)}`);
+    }
+    if ("shots" in idxMod || "about" in idxMod || "about_blocks" in idxMod || "before" in idxMod) {
+      throw new Error(`index.json should stay compact and omit mod page media/about: ${JSON.stringify(idxMod)}`);
+    }
+    const genModModule = await import(genTs);
+    const siteDemo = (genModModule.REGISTRY_MODS as any[]).find((m: any) => m.id === "demo");
+    if (
+      !siteDemo ||
+      siteDemo.before !== "https://marrowmc.com/media/standalone-sunset-vanilla.webp" ||
+      !Array.isArray(siteDemo.shots) ||
+      siteDemo.shots.length !== 2 ||
+      siteDemo.shots[0].id !== "sunset-1" ||
+      siteDemo.shots[0].before_label !== "Vanilla" ||
+      siteDemo.shots[0].after_label !== "Demo" ||
+      "id" in siteDemo.shots[1] ||
+      "before" in siteDemo.shots[1] ||
+      JSON.stringify(siteDemo.about) !== JSON.stringify(["Plain fallback."]) ||
+      JSON.stringify(siteDemo.about_blocks) !== JSON.stringify(["Intro.", { shot: "sunset-1" }])
+    ) {
+      throw new Error(`generated siteMods media/about_blocks mismatch: ${JSON.stringify(siteDemo)}`);
     }
     const emittedVoice = JSON.parse(readFileSync(join(out, "mods", "voice.json"), "utf8"));
     const idxVoice = emittedIdx.mods.find((m: any) => m.id === "voice");
@@ -5623,22 +5669,47 @@ async function mirrorDisplayImage(raw: unknown, slug: string): Promise<string | 
 
 // Slim site-bundle copies of registry entries (public/registry/v1/*.json stays untouched and complete).
 const siteMods = await Promise.all(
-  mods.map(async (m) => ({
-    id: m.id,
-    name: m.name,
-    summary: m.summary,
-    category: m.category,
-    categories: m.categories,
-    mc_versions: m.mc_versions,
-    author: m.author,
-    official: Boolean(m.official),
-    ...(m.upstream ? { upstream: m.upstream } : {}),
-    license: m.license,
-    side: m.side,
-    repo: m.repo,
-    cover: await mirrorDisplayImage(m.cover, String(m.id ?? "mod")),
-    permissions: m.permissions,
-    needs_pc_access: Boolean(m.needs_pc_access),
+  mods.map(async (m) => {
+    const slug = String(m.id ?? "mod");
+    const rawBefore = isTrustedModArtUrl(m.before) ? m.before : null;
+    const before = rawBefore ? await mirrorDisplayImage(rawBefore, `${slug}-before`) : null;
+    const normShots = normalizeRegistryModShots(m.shots);
+    const shots = await Promise.all(
+      normShots.map(async (s, i) => {
+        const art = (await mirrorDisplayImage(s.art, `${slug}-shot-${i}`)) ?? s.art;
+        const shotBefore = s.before
+          ? (await mirrorDisplayImage(s.before, `${slug}-shot-${i}-before`)) ?? s.before
+          : undefined;
+        return {
+          ...s,
+          art,
+          ...(shotBefore ? { before: shotBefore } : {}),
+        };
+      })
+    );
+    const shotIds = new Set(shots.flatMap((s) => (s.id ? [s.id] : [])));
+    const about = normalizeRegistryModAbout(m.about, m.summary);
+    const aboutBlocks = normalizeRegistryAboutBlocks(m.about_blocks, shotIds, m.summary);
+    return {
+      id: m.id,
+      name: m.name,
+      summary: m.summary,
+      category: m.category,
+      categories: m.categories,
+      mc_versions: m.mc_versions,
+      author: m.author,
+      official: Boolean(m.official),
+      ...(m.upstream ? { upstream: m.upstream } : {}),
+      license: m.license,
+      side: m.side,
+      repo: m.repo,
+      cover: await mirrorDisplayImage(m.cover, slug),
+      ...(before ? { before } : {}),
+      ...(shots.length > 0 ? { shots } : {}),
+      ...(about.length > 0 ? { about } : {}),
+      ...(aboutBlocks.length > 0 ? { about_blocks: aboutBlocks } : {}),
+      permissions: m.permissions,
+      needs_pc_access: Boolean(m.needs_pc_access),
     versions: Array.isArray(m.versions)
       ? m.versions.map((v: any) => ({
           version: v.version,
@@ -5659,7 +5730,8 @@ const siteMods = await Promise.all(
             : [],
         }))
       : [],
-  }))
+    };
+  })
 );
 
 const sitePacks = await Promise.all(
