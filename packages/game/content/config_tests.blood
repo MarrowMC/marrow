@@ -198,3 +198,51 @@ test "cfg_schema_bcs1_round_trip_and_fail_closed_validation" {
     wire.put_u32_le(mut huge_cnt.view_of_mut(), 8u64, 1025u32)
     assert decode_cfg_schema(huge_cnt.view_of()) is .Err
 }
+
+test "issue_2716_cfg_field_float_preserves_round_trip_precision" {
+    let sc: CfgSchema = CfgSchema.for_mod("refit")
+    sc.add(CfgField.float("chance", 0.0000001f64, 1.0f64, 0.0000001f64))
+    sc.add(CfgField.float("neg_tiny", -1.0f64, -0.0000001f64, -0.0000001f64))
+    sc.add(CfgField.float("subnormal", std.f64.from_bits(1u64), 1.0f64, std.f64.from_bits(1u64)))
+    sc.add(CfgField.float("precise", 0.0f64, 10.0f64, 1.2345678901234567f64))
+    sc.add(CfgField.float("huge", 0.0f64, 1.0e30f64, 1.0e20f64))
+    sc.add(CfgField.float("whole", -10.0f64, 10.0f64, 4.0f64))
+    sc.add(CfgField.float("neg_zero", -1.0f64, 1.0f64, -0.0f64))
+
+    let store: CfgStore = CfgStore.from_schema(sc)
+    assert store.get_float(sc, "chance") == .Some(0.0000001f64)
+    assert store.get_str(sc, "chance") != .Some("0.0")
+    assert store.get_float(sc, "neg_tiny") == .Some(-0.0000001f64)
+    let .Some(sub_v) = store.get_float(sc, "subnormal") else { assert false; return }
+    assert sub_v.to_bits() == 1u64
+    let .Some(prec_v) = store.get_float(sc, "precise") else { assert false; return }
+    assert prec_v.to_bits() == (1.2345678901234567f64).to_bits()
+    assert store.get_float(sc, "huge") == .Some(1.0e20f64)
+    assert store.get_str(sc, "whole") == .Some("4.0")
+    assert store.get_str(sc, "neg_zero") == .Some("0.0")
+
+    // Clamping below a strictly positive minimum stays at the exact minimum.
+    assert store.set_str(sc, "chance", "0")
+    assert store.get_float(sc, "chance") == .Some(0.0000001f64)
+    assert store.set_str(sc, "neg_tiny", "0")
+    assert store.get_float(sc, "neg_tiny") == .Some(-0.0000001f64)
+    assert store.set_str(sc, "chance", "2.5e-7")
+    assert store.get_float(sc, "chance") == .Some(2.5e-7f64)
+
+    // bcfg encode/decode and BCS1 schema encode/decode round-trip without losing precision.
+    let encoded: str = encode_bcfg(sc, store)
+    let reloaded: CfgStore = CfgStore.from_schema(sc)
+    assert decode_bcfg(mut reloaded, sc, encoded) == 7u32
+    assert reloaded.get_float(sc, "chance") == .Some(2.5e-7f64)
+    assert reloaded.get_float(sc, "neg_tiny") == .Some(-0.0000001f64)
+    let .Some(sub_r) = reloaded.get_float(sc, "subnormal") else { assert false; return }
+    assert sub_r.to_bits() == 1u64
+    let .Some(prec_r) = reloaded.get_float(sc, "precise") else { assert false; return }
+    assert prec_r.to_bits() == (1.2345678901234567f64).to_bits()
+    assert reloaded.get_float(sc, "huge") == .Some(1.0e20f64)
+
+    let .Ok { value: raw } = encode_cfg_schema(sc) else { assert false; return }
+    let .Ok { value: dec } = decode_cfg_schema(raw.view_of()) else { assert false; return }
+    let from_dec: CfgStore = CfgStore.from_schema(dec)
+    assert from_dec.get_float(dec, "chance") == .Some(0.0000001f64)
+}

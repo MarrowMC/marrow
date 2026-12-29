@@ -126,22 +126,28 @@ priv fn fmt_i64_canon(v: i64) -> str {
 }
 
 priv fn fmt_f64_canon(v: f64) -> str {
-    let clean: f64 = if v == 0.0f64 { 0.0f64 } else { v }
-    let s: str = ""
-    s.push_f64(clean, 6u8)
+    if v == 0.0f64 {
+        return "0.0"
+    }
+    let s: str = "${v}"
     let raw: [u8] = s
     let n: u64 = raw.len()
     let has_dot: bool = false
+    let has_exp: bool = false
     let i: u64 = 0u64
     while i < n {
         if raw[i] == '.' {
             has_dot = true
-            break
+        } else if raw[i] == 'e' || raw[i] == 'E' {
+            has_exp = true
         }
         i += 1u64
     }
-    if !has_dot {
+    if has_exp {
         return s
+    }
+    if !has_dot {
+        return "${s}.0"
     }
     let end: u64 = n
     while end > 1u64 && raw[end - 1u64] == '0' && raw[end - 2u64] != '.' {

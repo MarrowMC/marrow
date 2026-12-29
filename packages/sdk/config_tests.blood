@@ -263,3 +263,24 @@ test "issue_2429_named_mod_slots_isolate_save_blobs_and_config" {
     })
     assert !overall_dirty
 }
+
+
+test "issue_2716_sdk_cfg_load_preserves_rare_float_default_and_clamp" {
+    let sc: content.CfgSchema = content.CfgSchema.for_mod("refit")
+    sc.add(content.CfgField.float("chance", 0.0000001f64, 1.0f64, 0.0000001f64))
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    provide { SimHost(s) } {
+        let seeded: content.CfgStore = cfg_load(sc)
+        assert seeded.get_float(sc, "chance") == .Some(0.0000001f64)
+        let saved: str = Save.cfg_get("chance", "missing")
+        assert saved != "0.0" && saved != "missing"
+        let reloaded: content.CfgStore = cfg_load(sc)
+        assert reloaded.get_float(sc, "chance") == .Some(0.0000001f64)
+
+        Save.cfg_set("chance", "0")
+        let clamped: content.CfgStore = cfg_load(sc)
+        assert clamped.get_float(sc, "chance") == .Some(0.0000001f64)
+    }
+}
