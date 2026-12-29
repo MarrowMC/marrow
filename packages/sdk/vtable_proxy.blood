@@ -9803,8 +9803,10 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 st.focused_id = ""
                 st.ui_focused_id = 0u64
                 st.mouse_buttons = 0u32
-            } else if st.gui_screen_open || st.gui_screen_id != 0u32 {
+            } else if sim_screen_open(st) {
                 return false
+            } else {
+                st.screen_meta.host_screen_acked = false
             }
             st.screen_meta.active_screen_owner = st.active_mod_slot.to_u32()
             st.screen_meta.active_screen_owner_hash = sim_active_mod_hash_locked(st)
@@ -9820,7 +9822,10 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn close_local_screen() -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            if !sim_screen_open(st) || st.gui_screen_id >= 0xFF00u32 {
+            if st.screen_meta.pending_local_close
+                || (!st.gui_screen_open && st.gui_screen_id == 0u32)
+                || st.gui_screen_id >= 0xFF00u32
+            {
                 return false
             }
             if sim_has_mod_screen_locked(st)
@@ -9870,7 +9875,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 return true
             }
             let restore_parent: bool = st.screen_meta.has_parent_screen
+            let was_acked: bool = st.screen_meta.host_screen_acked
             sim_reset_screen_owner_locked(mut st)
+            st.screen_meta.pending_local_close = was_acked
             st.screen_meta.has_parent_screen = false
             st.screen_meta.suspended_for_vanilla_child = false
             st.screen_meta.accept_mod_drop = false
@@ -11764,6 +11771,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 .Some(ev) => ev.kind == SCREEN_EVENT_OPEN_CONFIG,
                 .None => false,
             }
+            if st.screen_meta.pending_local_close { return false }
             let stored_flags: u32 = flags
             if st.gui_screen_id != 0u32 {
                 if !in_open_cfg || st.screen_meta.screen_stack.len() >= MAX_SCREEN_STACK_DEPTH {
@@ -11792,8 +11800,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 if in_open_cfg || (flags & (SCREEN_FLAG_PAUSE | SCREEN_FLAG_MENU_BG)) == 0u32 {
                     stored_flags = stored_flags | SCREEN_FLAG_NO_OVERLAYS
                 }
-            } else if in_open_cfg {
-                stored_flags = stored_flags | SCREEN_FLAG_NO_OVERLAYS
+                st.screen_meta.host_screen_acked = false
+            } else {
+                if in_open_cfg {
+                    stored_flags = stored_flags | SCREEN_FLAG_NO_OVERLAYS
+                }
+                st.screen_meta.host_screen_acked = false
             }
             st.screen_meta.active_screen_owner = st.active_mod_slot.to_u32()
             st.screen_meta.active_screen_owner_hash = sim_active_mod_hash_locked(st)
@@ -11831,6 +11843,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.screen_meta.active_screen_owner = st.active_mod_slot.to_u32()
             st.screen_meta.active_screen_owner_hash = sim_active_mod_hash_locked(st)
             st.screen_meta.active_screen_orphaned = false
+            st.screen_meta.host_screen_acked = false
+            st.screen_meta.pending_local_close = false
             st.gui_screen_open = true
             st.gui_screen_id = screen_id.to_u32()
             st.screen_menu_flags = 0u32
@@ -16188,6 +16202,8 @@ pub fn sim_set_menu(
         st.menu_offers.clear()
         st.menu_selected_offer = .None
         st.menu_item_details.clear()
+        st.screen_meta.pending_local_close = false
+        st.screen_meta.host_screen_acked = false
         st.gui_screen_open = true
     })
 }
@@ -16813,6 +16829,8 @@ pub fn sim_close_menu(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.menu_continue_requested = false
         st.screen_menu_flags = 0u32
         st.screen_menu_carried = item_view_empty()
+        st.screen_meta.pending_local_close = false
+        st.screen_meta.host_screen_acked = false
         st.gui_screen_open = false
     })
 }
@@ -16936,6 +16954,8 @@ pub fn sim_open_sign_editor(s: std.sync.Shared<std.sync.Mutex<SimState>>, x: i32
             i += 1u32
         }
         st.hud.sign_editor_done = false
+        st.screen_meta.pending_local_close = false
+        st.screen_meta.host_screen_acked = false
         st.gui_screen_open = true
     })
 }
@@ -16989,6 +17009,8 @@ pub fn sim_open_book_editor(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.hud.book_editor_pages.push("")
         st.hud.book_editor_title = .None
         st.hud.book_editor_done = false
+        st.screen_meta.pending_local_close = false
+        st.screen_meta.host_screen_acked = false
         st.gui_screen_open = true
     })
 }
@@ -17049,6 +17071,8 @@ pub fn sim_open_chat_input(s: std.sync.Shared<std.sync.Mutex<SimState>>, text: s
         st.hud.anvil_editor_open = false
         st.hud.chat_input_select = .None
         st.hud.chat_input = .Some(ChatInput { text: copy.clone(), cursor: clamped })
+        st.screen_meta.pending_local_close = false
+        st.screen_meta.host_screen_acked = false
         st.gui_screen_open = true
     })
     true
@@ -19434,6 +19458,8 @@ pub fn sim_open_anvil_editor(
         st.hud.anvil_editor_text = copy.clone()
         st.hud.anvil_editor_cursor = cursor
         st.hud.anvil_editor_select = select
+        st.screen_meta.pending_local_close = false
+        st.screen_meta.host_screen_acked = false
         st.gui_screen_open = true
     })
 }

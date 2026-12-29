@@ -7463,7 +7463,7 @@ pub fn sim_add_tag(s: std.sync.Shared<std.sync.Mutex<SimState>>, tag_hash: u64, 
 
 @budget(max_heap_allocs: 0)
 priv fn sim_screen_open(st: SimState) -> bool {
-    st.gui_screen_open || st.gui_screen_id != 0u32
+    st.gui_screen_open || st.gui_screen_id != 0u32 || st.screen_meta.pending_local_close
 }
 
 /// Actions that are down now. An open screen takes the keyboard, so then there are none.
@@ -7499,6 +7499,9 @@ pub fn sim_advance_frame(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.keys_tapped = [0u64; 8]
         st.keybinds.just_pressed = Set.new<u64>()
         st.prev_actions_down = sim_effective_actions(st)
+        // Drain any queued local-screen close and latch the host frame's HF_MC_SCREEN_OPEN state.
+        st.screen_meta.pending_local_close = false
+        st.screen_meta.host_screen_acked = st.gui_screen_open || st.gui_screen_id != 0u32
         st.action_clicks = 0u32
         st.client_media.use_block_used_this_tick = false
         st.pending_turn_yaw = 0.0f32

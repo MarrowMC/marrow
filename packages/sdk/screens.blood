@@ -819,6 +819,8 @@ pub struct SimScreenMetaState {
     pub focused_text_id: str
     /// Simulated `CreateWorldScreen` World-tab seed field text for `Ui.set_create_world_seed`.
     pub create_world_seed: str
+    priv host_screen_acked: bool
+    priv pending_local_close: bool
 }
 
 /// Constructs an empty `SimScreenMetaState`.
@@ -860,6 +862,8 @@ pub fn sim_screen_meta_state_new() -> SimScreenMetaState {
         owner_mod: "",
         focused_text_id: "",
         create_world_seed: "",
+        host_screen_acked: false,
+        pending_local_close: false,
     }
 }
 
@@ -873,6 +877,8 @@ pub fn sim_reset_screen_owner_locked(mut st: SimState) {
     st.screen_meta.screen_stack_flags.clear()
     st.screen_meta.screen_stack_owners.clear()
     st.screen_meta.screen_stack_owner_hashes.clear()
+    st.screen_meta.host_screen_acked = false
+    st.screen_meta.pending_local_close = false
 }
 
 /// Returns `true` when a locked `SimState` tracks an active mod or built-in `MarrowScreen`

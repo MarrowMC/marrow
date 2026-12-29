@@ -754,3 +754,114 @@ test "issue_2212_ui_set_create_world_seed_simhost" {
         assert Ui.set_create_world_seed(99i64) == CREATE_WORLD_SEED_UNAVAILABLE
     }
 }
+
+test "issue_2724_sim_close_local_screen_blocks_same_frame_replacement_after_ack" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_mod_slot_id(s, 1u16, "alpha")
+    sim_set_mod_slot_id(s, 2u16, "beta")
+
+    // 1. Host-acked local screen: close_local_screen clears gui_screen_id to 0 (matching
+    //    rtw_forget_screen) while keeping gui_screen_open true and rejecting replacement
+    //    opens until sim_advance_frame drains the queued close (matching HF_MC_SCREEN_OPEN).
+    sim_set_active_mod_slot(s, 1u16)
+    provide { SimHost(s) } {
+        assert Ui.open_local_screen(51u16)
+        sim_advance_frame(s)
+        assert Ui.gui_screen_open() && Ui.gui_screen_id() == 51u32
+
+        // Non-owner cannot close or queue a close.
+        sim_set_active_mod_slot(s, 2u16)
+        assert !Ui.close_local_screen()
+        sim_set_active_mod_slot(s, 1u16)
+        assert Ui.gui_screen_id() == 51u32
+
+        assert Ui.close_local_screen()
+        assert Ui.gui_screen_open()
+        assert Ui.gui_screen_id() == 0u32
+        assert !Ui.close_local_screen()
+        assert !Ui.open_local_screen(52u16)
+        assert !Ui.open_local_screen_ex(52u16, SCREEN_FLAG_ALLOW_OVER_MENU)
+        assert Ui.gui_screen_id() == 0u32
+
+        // Once the next frame drains the queued close, screen 52 can open.
+        sim_advance_frame(s)
+        assert !Ui.gui_screen_open() && Ui.gui_screen_id() == 0u32
+        assert Ui.open_local_screen(52u16)
+        assert Ui.gui_screen_open() && Ui.gui_screen_id() == 52u32
+    }
+
+    // 2. Nested OPEN_CONFIG stack pop stays immediate (no host close command is queued),
+    //    while closing the restored host-acked parent queues the close until next frame.
+    sim_advance_frame(s)
+    sim_set_screen_event(s, .Some(ScreenLifecycleEvent {
+        kind: SCREEN_EVENT_OPEN_CONFIG,
+        screen_kind: 0u32,
+        flags: 0u32,
+        width: 0u16,
+        height: 0u16,
+        class_hash: 0u64,
+        parent_class_hash: 0u64,
+        target_mod_hash: std.hash.xxh64("beta", 0u64),
+    }))
+    sim_set_active_mod_slot(s, 2u16)
+    provide { SimHost(s) } {
+        assert Ui.open_local_screen(60u16)
+        assert Ui.gui_screen_id() == 60u32
+        assert Ui.close_local_screen()
+        assert Ui.gui_screen_open()
+    }
+    sim_set_screen_event(s, .None)
+    sim_set_active_mod_slot(s, 1u16)
+    provide { SimHost(s) } {
+        assert Ui.gui_screen_id() == 52u32
+        assert Ui.close_local_screen()
+        assert Ui.gui_screen_open()
+        assert !Ui.open_local_screen(53u16)
+    }
+
+    // 3. Another screen taking over (WorldWrite.open_screen) cancels the pending close
+    //    so the next frame keeps the new screen open.
+    let _p = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    provide { SimHost(s) } {
+        assert WorldWrite.open_screen(7u32, 70u16, 0i32, 0i32, 64i32, 0i32)
+        sim_advance_frame(s)
+        assert Ui.gui_screen_open() && Ui.gui_screen_id() == 70u32
+        assert WorldWrite.close_screen(7u32)
+    }
+
+    // 4. Closing a host-acked screen opened over a vanilla menu preserves the vanilla parent
+    //    and blocks same-frame re-open until sim_advance_frame drains the close.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.gui_screen_open = true
+        st.screen_meta.vanilla_parent_screen = SCREEN_KIND_PAUSE
+    })
+    provide { SimHost(s) } {
+        assert Ui.open_local_screen_ex(80u16, SCREEN_FLAG_ALLOW_OVER_MENU)
+        sim_advance_frame(s)
+        assert Ui.close_local_screen()
+        assert Ui.gui_screen_open() && Ui.gui_screen_id() == 0u32
+        assert !Ui.close_local_screen()
+        assert !Ui.open_local_screen_ex(81u16, SCREEN_FLAG_ALLOW_OVER_MENU)
+
+        sim_advance_frame(s)
+        assert Ui.gui_screen_open() && Ui.gui_screen_id() == 0u32
+        assert Ui.open_local_screen_ex(81u16, SCREEN_FLAG_ALLOW_OVER_MENU)
+        assert Ui.gui_screen_id() == 81u32
+    }
+
+    // 5. Same-frame open-then-close before host ack (HF_MC_SCREEN_OPEN still 0) allows
+    //    immediate replacement, matching FIFO CMD_OPEN_SCREEN handling in runtime/host.
+    sim_set_gui_screen(s, false, 0u32)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.screen_meta.has_parent_screen = false
+        st.screen_meta.vanilla_parent_screen = 0u32
+    })
+    provide { SimHost(s) } {
+        assert Ui.open_local_screen(90u16)
+        assert Ui.close_local_screen()
+        assert !Ui.gui_screen_open()
+        assert Ui.open_local_screen(91u16)
+        assert Ui.gui_screen_id() == 91u32
+    }
+}

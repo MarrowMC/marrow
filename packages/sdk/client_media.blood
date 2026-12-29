@@ -1607,6 +1607,8 @@ pub fn sim_open_chat_locked(mut st: SimState, raw: [u8]) -> bool {
         sim_clear_screen_offsets_locked(mut st)
         sim_clear_screen_backdrops_locked(mut st)
     }
+    st.screen_meta.pending_local_close = false
+    st.screen_meta.host_screen_acked = false
     st.gui_screen_open = true
     st.hud.chat_input = .Some(ChatInput { text: move text, cursor: cursor })
     true
