@@ -77,6 +77,7 @@ public final class ContainerTransferTest {
         testPublishedSlotTableValidationAndCodec();
         testPublishedSlotSparseIsEmptyTracking();
         testPublishedSlotLazyFaceLayout();
+        testPublishedSlotSharedFaceLayoutAndIsolation();
         testPublishedSlotRandomizedConservation();
 
         System.out.println("[ContainerTransferTest] PASS (" + checks + " checks)");
@@ -172,6 +173,50 @@ public final class ContainerTransferTest {
         long out2 = ContainerTransfer.applyDelta(ext, all, -99L, false);
         check(out2 == -10L && ext.counts[3] == 0 && ext.totalOfTemplate() == 16 && ext.changedCalls == 4, "partial extract");
     }
+    private static void testPublishedSlotSharedFaceLayoutAndIsolation() {
+        PublishedSlotTable t = new PublishedSlotTable();
+        long owner = 0x99L;
+        check(t.slotsForFaceShared(0, 4, 64, 4, 0) == PublishedSlotTable.EMPTY_SLOTS, "inactive -> EMPTY_SLOTS");
+        check(t.slotsForFaceShared(0, 4, 64, 4, -1) == PublishedSlotTable.EMPTY_SLOTS, "neg face -> EMPTY_SLOTS");
+        check(t.slotsForFaceShared(0, 4, 64, 4, 6) == PublishedSlotTable.EMPTY_SLOTS, "face 6 -> EMPTY_SLOTS");
+
+        PublishedSlotTable.PublishResult r0 = t.publishSlot(owner, 0, 4, 64, 4, 1,
+            new PublishedSlotTable.SlotSpec(0, 0x3F, 0x3F, 0, 0, 64, 0L, 0, 0L, 0, 0L));
+        PublishedSlotTable.PublishResult r1 = t.publishSlot(owner, 0, 4, 64, 4, 1,
+            new PublishedSlotTable.SlotSpec(7, 0x3F, 0x3F, 0, 0, 64, 0L, 0, 0L, 0, 0L));
+        check(r0.ok() && r1.ok(), "publish slots 0 and 7");
+
+        // Unchanged reads reuse the exact same snapshot array.
+        int[] s1 = t.slotsForFaceShared(0, 4, 64, 4, 1);
+        int[] s2 = t.slotsForFaceShared(0, 4, 64, 4, 1);
+        check(s1 == s2 && s1.length == 2 && s1[0] == 0 && s1[1] == 7, "shared array reused when unchanged");
+
+        // Public slotsForFace stays defensively copied; mutating it never corrupts shared or later reads.
+        int[] copy = t.slotsForFace(0, 4, 64, 4, 1);
+        check(copy != s1, "slotsForFace returns distinct copy");
+        copy[0] = -1;
+        copy[1] = 999;
+        check(t.slotsForFace(0, 4, 64, 4, 1)[0] == 0, "slotsForFace unaffected by caller mutation");
+        check(t.slotsForFaceShared(0, 4, 64, 4, 1)[0] == 0
+            && t.slotsForFaceShared(0, 4, 64, 4, 1)[1] == 7, "shared unaffected by copy mutation");
+
+        // Mask change replaces the array without mutating the previously returned snapshot.
+        r1 = t.publishSlot(owner, 0, 4, 64, 4, 1,
+            new PublishedSlotTable.SlotSpec(7, 1 << 0, 0, 0, 0, 64, 0L, 0, 0L, 0, r1.seq()));
+        check(r1.ok(), "mask change on slot 7");
+        int[] s3 = t.slotsForFaceShared(0, 4, 64, 4, 1);
+        check(s3 != s1 && s3.length == 1 && s3[0] == 0, "mask change publishes new array");
+        check(s1.length == 2 && s1[0] == 0 && s1[1] == 7, "prior snapshot stays intact");
+
+        // Unpublish + position reuse invalidates the old array.
+        check(t.unpublish(owner, 0, 4, 64, 4, PublishedSlotTable.SLOT_ALL), "unpublish all");
+        check(t.slotsForFaceShared(0, 4, 64, 4, 1) == PublishedSlotTable.EMPTY_SLOTS, "empty after unpublish");
+        check(t.publishSlot(owner + 1, 0, 4, 64, 4, 2,
+            new PublishedSlotTable.SlotSpec(3, 1 << 1, 0, 0, 0, 64, 0L, 0, 0L, 0, 0L)).ok(), "republish new owner");
+        int[] s4 = t.slotsForFaceShared(0, 4, 64, 4, 1);
+        check(s4 != s3 && s4.length == 1 && s4[0] == 3, "reused position returns fresh [3]");
+    }
+
     private static void testPublishedSlotLazyFaceLayout() {
         PublishedSlotTable t = new PublishedSlotTable();
         long owner = 0x88L;

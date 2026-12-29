@@ -322,6 +322,8 @@ public final class PublishedSlotTable {
     private int totalPendingDeltas;
     private long nextSeq;
     private long nextEpoch;
+    private PosKey lastPosKey;
+    private PosEntry lastPosEntry;
     private volatile boolean anyActive;
 
     /** Creates a table with the canonical production bounds. */
@@ -591,6 +593,10 @@ public final class PublishedSlotTable {
         for (PosKey pk : set) {
             PosEntry entry = positions.remove(pk);
             if (entry != null) {
+                if (lastPosEntry == entry) {
+                    lastPosKey = null;
+                    lastPosEntry = null;
+                }
                 totalSlots -= entry.activeCount;
                 removeFromOwnerIndexLocked(entry.ownerKey, pk);
                 removed++;
@@ -616,6 +622,10 @@ public final class PublishedSlotTable {
         for (PosKey pk : set) {
             PosEntry entry = positions.remove(pk);
             if (entry != null) {
+                if (lastPosEntry == entry) {
+                    lastPosKey = null;
+                    lastPosEntry = null;
+                }
                 totalSlots -= entry.activeCount;
                 removeFromChunkIndexLocked(pk);
                 removed++;
@@ -634,6 +644,8 @@ public final class PublishedSlotTable {
         positions.clear();
         chunkIndex.clear();
         ownerIndex.clear();
+        lastPosKey = null;
+        lastPosEntry = null;
         totalSlots = 0;
         anyActive = false;
         return removed;
@@ -644,6 +656,8 @@ public final class PublishedSlotTable {
         positions.clear();
         chunkIndex.clear();
         ownerIndex.clear();
+        lastPosKey = null;
+        lastPosEntry = null;
         ownerDeltas.clear();
         pendingByOwnerSlot.clear();
         lastPendingSeqByOwnerSlot.clear();
@@ -684,15 +698,28 @@ public final class PublishedSlotTable {
 
     /** Returns a defensive copy of active slot indices accessible from {@code face} ({@code 0..5}). */
     public synchronized int[] slotsForFace(int dim, int x, int y, int z, int face) {
+        int[] arr = slotsForFaceShared(dim, x, y, z, face);
+        return arr.length == 0 ? EMPTY_SLOTS : arr.clone();
+    }
+
+    /**
+     * Returns the shared, read-only array of active slot indices accessible from {@code face}
+     * ({@code 0..5}) for trusted host-owned callers (such as vanilla
+     * {@code WorldlyContainer.getSlotsForFace}).
+     *
+     * <p>The returned array is never mutated in place by this table; layout changes replace it with
+     * a new array. Callers <b>must not</b> modify the returned array; use {@link #slotsForFace}
+     * when a mutable defensive copy is needed.
+     */
+    public synchronized int[] slotsForFaceShared(int dim, int x, int y, int z, int face) {
         if (face < 0 || face >= FACE_COUNT) {
             return EMPTY_SLOTS;
         }
-        PosEntry e = positions.get(new PosKey(dim, x, y, z));
+        PosEntry e = findPosLocked(dim, x, y, z);
         if (e == null) {
             return EMPTY_SLOTS;
         }
-        int[] arr = e.faceSlotsFor(face);
-        return arr.length == 0 ? EMPTY_SLOTS : arr.clone();
+        return e.faceSlotsFor(face);
     }
 
     /** Returns an immutable snapshot of {@code slot} at {@code (dim, x, y, z)}, or {@code null}. */
@@ -1071,8 +1098,26 @@ public final class PublishedSlotTable {
         }
     }
 
+    private PosEntry findPosLocked(int dim, int x, int y, int z) {
+        PosKey lk = lastPosKey;
+        if (lk != null && lk.dim == dim && lk.x == x && lk.y == y && lk.z == z) {
+            return lastPosEntry;
+        }
+        PosKey pk = new PosKey(dim, x, y, z);
+        PosEntry e = positions.get(pk);
+        if (e != null) {
+            lastPosKey = pk;
+            lastPosEntry = e;
+        }
+        return e;
+    }
+
     private void removePosLocked(PosKey pk, PosEntry entry) {
         positions.remove(pk);
+        if (lastPosEntry == entry) {
+            lastPosKey = null;
+            lastPosEntry = null;
+        }
         totalSlots -= entry.activeCount;
         removeFromChunkIndexLocked(pk);
         removeFromOwnerIndexLocked(entry.ownerKey, pk);

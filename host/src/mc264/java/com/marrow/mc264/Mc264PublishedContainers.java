@@ -647,7 +647,7 @@ final class Mc264PublishedContainers {
                 return PublishedSlotTable.EMPTY_SLOTS;
             }
             reconcileAll(false);
-            return owner.table.slotsForFace(pk.dim(), pk.x(), pk.y(), pk.z(), side.get3DDataValue());
+            return owner.table.slotsForFaceShared(pk.dim(), pk.x(), pk.y(), pk.z(), side.get3DDataValue());
         }
 
         @Override
