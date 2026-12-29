@@ -1015,14 +1015,7 @@ priv fn sim_player_inv_clamp_max_stack(raw: u32) -> u32 {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn sim_item_max_stack_lookup_locked(
-    st: SimState,
-    idx: u64,
-    player_id: u32,
-    target_slot: u16,
-    item_hash: u64,
-    meta_id: u32,
-) -> Option<u32> {
+priv fn sim_item_fixture_max_stack_locked(st: SimState, item_hash: u64, meta_id: u32) -> Option<u32> {
     let i: u64 = 0u64
     while i < st.automation.item_max_stacks.len() {
         let (ih, mid, ms): (u64, u32, u32) = st.automation.item_max_stacks[i]
@@ -1041,32 +1034,55 @@ priv fn sim_item_max_stack_lookup_locked(
         }
         j += 1u64
     }
-    let probe: StackHandle = StackHandle {
-        key: resource.key_from_bits(item_hash),
-        amount: 1i64,
-        aux_val: meta_id.to_u64(),
-    }
-    if sim_known_max_stack_locked(st, idx, player_id, target_slot, probe) is .Some(ms) {
-        return .Some(sim_player_inv_clamp_max_stack(ms))
-    }
-    if meta_id != 0u32 {
-        let k: u64 = 0u64
-        while k < st.automation.item_max_stacks.len() {
-            let (ih, mid, ms): (u64, u32, u32) = st.automation.item_max_stacks[k]
-            if ih == item_hash && mid == 0u32 && ms > 0u32 {
-                return .Some(sim_player_inv_clamp_max_stack(ms))
-            }
-            k += 1u64
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_item_default_max_stack_locked(st: SimState, item_hash: u64) -> Option<u32> {
+    if st.world_ops.item_defaults.lookup(item_hash) is .Some(def) {
+        if (def.mask & ITEM_DEFAULT_MAX_STACK) != 0u8 && def.max_stack_size > 0u8 {
+            return .Some(sim_player_inv_clamp_max_stack(def.max_stack_size.to_u32()))
         }
-        let m: u64 = 0u64
-        while m < st.item_comp.details_for.len() {
-            if st.item_comp.details_for[m].item_hash == item_hash
-                && st.item_comp.details_for[m].meta_id == 0u32
-                && st.item_comp.details_for[m].details.details.max_stack > 0u32
-            {
-                return .Some(sim_player_inv_clamp_max_stack(st.item_comp.details_for[m].details.details.max_stack))
-            }
-            m += 1u64
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_item_max_stack_lookup_locked(
+    st: SimState,
+    idx: u64,
+    player_id: u32,
+    target_slot: u16,
+    item_hash: u64,
+    meta_id: u32,
+) -> Option<u32> {
+    if meta_id != 0u32 {
+        if sim_item_fixture_max_stack_locked(st, item_hash, meta_id) is .Some(ms) {
+            return .Some(ms)
+        }
+        let probe: StackHandle = StackHandle {
+            key: resource.key_from_bits(item_hash),
+            amount: 1i64,
+            aux_val: meta_id.to_u64(),
+        }
+        if sim_known_max_stack_locked(st, idx, player_id, target_slot, probe) is .Some(ms) {
+            return .Some(sim_player_inv_clamp_max_stack(ms))
+        }
+    }
+    if sim_item_default_max_stack_locked(st, item_hash) is .Some(ms) {
+        return .Some(ms)
+    }
+    if sim_item_fixture_max_stack_locked(st, item_hash, 0u32) is .Some(ms) {
+        return .Some(ms)
+    }
+    if meta_id == 0u32 {
+        let probe: StackHandle = StackHandle {
+            key: resource.key_from_bits(item_hash),
+            amount: 1i64,
+            aux_val: 0u64,
+        }
+        if sim_known_max_stack_locked(st, idx, player_id, target_slot, probe) is .Some(ms) {
+            return .Some(sim_player_inv_clamp_max_stack(ms))
         }
     }
     .None

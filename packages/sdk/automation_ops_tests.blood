@@ -708,3 +708,48 @@ test "issue_2419_ender_chest_transfer_honors_item_max_stack" {
         assert WorldWrite.player_ender_chest_transfer(7u32, 6u16, sword_h, 0u32, 1i64, 0u16, false).moved == 0i64
     }
 }
+
+test "issue_2420_item_set_default_components_max_stack_honored" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let _p: ai.EntityId = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let emerald_h: u64 = std.hash.xxh64("minecraft:emerald", 0u64)
+    let pearl_h: u64 = std.hash.xxh64("minecraft:ender_pearl", 0u64)
+    let empty_ec: [ContainerSlot; 0] = []
+    assert sim_set_player_ender_chest(s, 7u32, empty_ec) == 1u64
+    sim_set_item_max_stack(s, pearl_h, 0u32, 16u32)
+    sim_set_item_max_stack(s, pearl_h, 9u32, 99u32)
+
+    provide { SimHost(s) } {
+        // Food-only override does not alter the default stack limit.
+        assert WorldWrite.item_set_default_components(emerald_h, ITEM_DEFAULT_FOOD, 0u8, 4i32, 2.0f32, false)
+        assert WorldWrite.player_inventory_transfer(7u32, 0u16, emerald_h, 0u32, 64i64, 0u16, true).moved == 64i64
+
+        // Setting ITEM_DEFAULT_MAX_STACK to 1 caps previews, Ender Chest, and the 100-stack player_give ceiling.
+        assert WorldWrite.item_set_default_components(emerald_h, ITEM_DEFAULT_MAX_STACK, 1u8, 0i32, 0.0f32, false)
+        let prev: TransferResult = WorldWrite.player_inventory_transfer(7u32, 0u16, emerald_h, 0u32, 2i64, 0u16, true)
+        assert prev.moved == 1i64 && prev.remaining == 1i64
+        assert WorldWrite.player_ender_chest_transfer(7u32, 0u16, emerald_h, 0u32, 2i64, 0u16, true).moved == 1i64
+        assert !WorldWrite.player_give(7u32, emerald_h, 0u32, 101u32)
+        assert stack_handle_is_empty(WorldRead.player_slot_get(7u32, 0u16))
+        assert stack_handle_is_empty(WorldRead.player_slot_get(7u32, 1u16))
+        assert sim_player_give_drops(s).is_empty()
+
+        // A 2-item give splits across slots 0 and 1 (1 each).
+        assert WorldWrite.player_give(7u32, emerald_h, 0u32, 2u32)
+        assert WorldRead.player_slot_get(7u32, 0u16).amount == 1i64
+        assert WorldRead.player_slot_get(7u32, 1u16).amount == 1i64
+
+        // mask == 0 restores the default 64 limit.
+        assert WorldWrite.item_set_default_components(emerald_h, 0u8, 0u8, 0i32, 0.0f32, false)
+        assert WorldWrite.player_inventory_transfer(7u32, 2u16, emerald_h, 0u32, 64i64, 0u16, true).moved == 64i64
+
+        // Overrides a seeded base (meta 0) limit while preserving an explicit patched-meta limit (meta 9).
+        assert WorldWrite.item_set_default_components(pearl_h, ITEM_DEFAULT_MAX_STACK, 32u8, 0i32, 0.0f32, false)
+        assert WorldWrite.player_inventory_transfer(7u32, 2u16, pearl_h, 0u32, 40i64, 0u16, true).moved == 32i64
+        assert WorldWrite.player_inventory_transfer(7u32, 2u16, pearl_h, 5u32, 40i64, 0u16, true).moved == 32i64
+        assert WorldWrite.player_inventory_transfer(7u32, 2u16, pearl_h, 9u32, 120i64, 0u16, true).moved == 99i64
+        assert WorldWrite.item_set_default_components(pearl_h, 0u8, 0u8, 0i32, 0.0f32, false)
+        assert WorldWrite.player_inventory_transfer(7u32, 2u16, pearl_h, 0u32, 40i64, 0u16, true).moved == 16i64
+    }
+}
