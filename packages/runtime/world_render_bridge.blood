@@ -65,11 +65,17 @@ priv fn wr_push_resource_parts(mut b: HostBridge, hdr: [u8], body: [u8], label: 
         }
     }
     if total <= wire.CMD_MAX_PAYLOAD_BYTES {
-        let rec: Vec<u8> = Vec.with_capacity<u8>(total)
-        let i: u64 = 0u64
-        while i < hdr.len() { rec.push(hdr[i]); i += 1u64 }
-        let j: u64 = 0u64
-        while j < body.len() { rec.push(body[j]); j += 1u64 }
+        let rec: Vec<u8> = Vec.filled<u8>(total, 0u8)
+        let hlen: u64 = hdr.len()
+        {
+            let dst: [u8] = rec.view_of_mut()
+            if hlen > 0u64 {
+                let _: u64 = std.slice.copy_bytes(mut dst[0u64..hlen], hdr)
+            }
+            if body.len() > 0u64 {
+                let _: u64 = std.slice.copy_bytes(mut dst[hlen..total], body)
+            }
+        }
         if mrhi_push_client_cmd(b, wire.CMD_MRHI_RESOURCE, rec.view_of()) {
             return true
         }
