@@ -1358,7 +1358,7 @@ priv fn sim_collect_sorted_loaded_keys(st: SimState, dim: i32, now: u64) -> Vec<
                         } else {
                             false
                         }
-                        if !in_dim && seen_t.insert(key) {
+                        if !in_dim && !sim_is_pending_ticket_chunk_locked(st.block_policy, dim, tcx, tcz) && seen_t.insert(key) {
                             keys.push(key)
                         }
                         tcz += 1i32
@@ -1902,7 +1902,10 @@ priv fn sim_purge_expired_chunk_tickets_locked(mut st: SimState, now: u64) {
             while dz <= r {
                 let tx: i32 = e.cx + dx
                 let tz: i32 = e.cz + dz
-                if !sim_is_chunk_loaded_locked(st, e.dim, tx, tz) {
+                let was_pending: bool = sim_is_pending_ticket_chunk_locked(st.block_policy, e.dim, tx, tz)
+                if was_pending && !sim_is_any_chunk_ticketed_locked(st.block_policy, now, e.dim, tx, tz) {
+                    let _ = sim_remove_pending_ticket_chunk_locked(mut st.block_policy, e.dim, tx, tz)
+                } else if !was_pending && !sim_is_chunk_loaded_locked(st, e.dim, tx, tz) {
                     let dup: bool = false
                     let k: u64 = 0u64
                     while k < emitted.len() {
@@ -1991,7 +1994,10 @@ priv fn sim_apply_chunk_ticket_with_events_locked(
                     while dz <= r {
                         let tx: i32 = cx + dx
                         let tz: i32 = cz + dz
-                        if !sim_is_chunk_loaded_locked(st, dim, tx, tz) {
+                        let was_pending: bool = sim_is_pending_ticket_chunk_locked(st.block_policy, dim, tx, tz)
+                        if was_pending && !sim_is_any_chunk_ticketed_locked(st.block_policy, now, dim, tx, tz) {
+                            let _ = sim_remove_pending_ticket_chunk_locked(mut st.block_policy, dim, tx, tz)
+                        } else if !was_pending && !sim_is_chunk_loaded_locked(st, dim, tx, tz) {
                             sim_emit_chunk_unload_locked(mut st, dim, tx, tz)
                         }
                         dz += 1i32
@@ -2040,7 +2046,16 @@ priv fn sim_apply_chunk_ticket_with_events_locked(
             let w: u64 = bi2 >> 6u64
             let b: u64 = bi2 & 63u64
             if (was_unloaded[w] & (1u64 << b)) != 0u64 {
-                sim_emit_chunk_load_locked(mut st, dim, cx + dx2, cz + dz2)
+                let tx2: i32 = cx + dx2
+                let tz2: i32 = cz + dz2
+                if st.block_policy.defer_chunk_tickets {
+                    if !sim_is_pending_ticket_chunk_locked(st.block_policy, dim, tx2, tz2) {
+                        st.block_policy.pending_ticket_chunks.push((dim, tx2, tz2))
+                        st.loaded_chunks_epoch += 1u64
+                    }
+                } else {
+                    sim_emit_chunk_load_locked(mut st, dim, tx2, tz2)
+                }
             }
             bi2 += 1u64
             dz2 += 1i32
@@ -2048,6 +2063,105 @@ priv fn sim_apply_chunk_ticket_with_events_locked(
         dx2 += 1i32
     }
     true
+}
+
+priv fn sim_fulfill_chunk_tickets_locked(mut st: SimState, max_columns: u32) -> u32 {
+    let now: u64 = sim_ticket_now_locked(st)
+    sim_purge_expired_chunk_tickets_locked(mut st, now)
+    let promoted: u32 = 0u32
+    let i: u64 = 0u64
+    while i < st.block_policy.pending_ticket_chunks.len() && promoted < max_columns {
+        let p: (i32, i32, i32) = st.block_policy.pending_ticket_chunks[i]
+        let _ = try { let _x = st.block_policy.pending_ticket_chunks.remove(i)?; true } catch { std.NotFound { .. } => false }
+        if !sim_is_any_chunk_ticketed_locked(st.block_policy, now, p.0, p.1, p.2) {
+            continue
+        }
+        let in_dim: bool = if find_dim_idx(st, p.0) is .Some(idx) {
+            let key: u64 = pack_chunk_pos(p.1, p.2)
+            st.dims[idx].loaded_chunks.contains(key) || st.dims[idx].forced_chunks.contains(key)
+        } else {
+            false
+        }
+        if !in_dim {
+            sim_emit_chunk_load_locked(mut st, p.0, p.1, p.2)
+        } else {
+            st.loaded_chunks_epoch += 1u64
+        }
+        promoted += 1u32
+    }
+    promoted
+}
+
+/// Enables or disables opt-in deferred fulfillment for `WorldWrite.chunk_ticket` and
+/// `WorldWrite.chunk_ticket_ticking` in `SimHost` (defaults to `false`, eager fulfillment).
+///
+/// While `true`, newly ticketed cold columns stay requested (`sim_is_chunk_ticketed` /
+/// `sim_is_chunk_ticketed_ticking` return `true`) but are not reported loaded by
+/// `WorldRead.is_loaded` until promoted via `sim_fulfill_chunk_ticket_column` or
+/// `sim_fulfill_chunk_tickets`. Releasing or expiring the last covering ticket cancels pending
+/// promotion without emitting `CHUNK_EVENT_UNLOAD`. Switching back to `false` promotes any
+/// remaining still-ticketed pending columns.
+pub fn sim_set_chunk_ticket_deferred(s: std.sync.Shared<std.sync.Mutex<SimState>>, deferred: bool) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.defer_chunk_tickets = deferred
+        if !deferred && !st.block_policy.pending_ticket_chunks.is_empty() {
+            let _ = sim_fulfill_chunk_tickets_locked(mut st, 0xFFFF_FFFFu32)
+        }
+    })
+}
+
+/// Promotes one pending, still-ticketed `(dim, cx, cz)` column to resident in `SimHost`,
+/// emitting `CHUNK_EVENT_LOAD` when the column was not already loaded via `loaded_chunks` or
+/// `forced_chunks`. Returns `false` if the column is not pending or has no active covering ticket.
+pub fn sim_fulfill_chunk_ticket_column(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, cx: i32, cz: i32) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let now: u64 = sim_ticket_now_locked(st)
+        sim_purge_expired_chunk_tickets_locked(mut st, now)
+        if !sim_remove_pending_ticket_chunk_locked(mut st.block_policy, dim, cx, cz) {
+            return false
+        }
+        if !sim_is_any_chunk_ticketed_locked(st.block_policy, now, dim, cx, cz) {
+            return false
+        }
+        let in_dim: bool = if find_dim_idx(st, dim) is .Some(idx) {
+            let key: u64 = pack_chunk_pos(cx, cz)
+            st.dims[idx].loaded_chunks.contains(key) || st.dims[idx].forced_chunks.contains(key)
+        } else {
+            false
+        }
+        if !in_dim {
+            sim_emit_chunk_load_locked(mut st, dim, cx, cz)
+        } else {
+            st.loaded_chunks_epoch += 1u64
+        }
+        true
+    })
+}
+
+/// Promotes up to `max_columns` pending, still-ticketed columns to resident in FIFO request order,
+/// emitting `CHUNK_EVENT_LOAD` only for columns that transition to loaded. Cancelled or expired
+/// entries are discarded without counting against `max_columns`. Returns the number promoted.
+pub fn sim_fulfill_chunk_tickets(s: std.sync.Shared<std.sync.Mutex<SimState>>, max_columns: u32) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        sim_fulfill_chunk_tickets_locked(mut st, max_columns)
+    })
+}
+
+/// Returns the number of currently pending, still-ticketed chunk columns awaiting fulfillment in `SimHost`.
+pub fn sim_pending_chunk_ticket_columns(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        let now: u64 = sim_ticket_now_locked(st)
+        let n: u64 = 0u64
+        let i: u64 = 0u64
+        while i < st.block_policy.pending_ticket_chunks.len() {
+            let p: (i32, i32, i32) = st.block_policy.pending_ticket_chunks[i]
+            if sim_is_any_chunk_ticketed_locked(st.block_policy, now, p.0, p.1, p.2) {
+                n += 1u64
+            }
+            i += 1u64
+        }
+        n
+    })
 }
 
 /// Updates simulated loaded state for `(dim, cx, cz)`, emitting `CHUNK_EVENT_LOAD` or

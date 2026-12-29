@@ -3370,8 +3370,7 @@ pub fn sim_is_chunk_loaded_locked(st: SimState, dim: i32, cx: i32, cz: i32) -> b
         }
     }
     let now: u64 = sim_ticket_now_locked(st)
-    sim_is_chunk_ticketed_locked(st.block_policy, now, dim, cx, cz)
-        || sim_is_chunk_ticketed_ticking_locked(st.block_policy, now, dim, cx, cz)
+    sim_is_chunk_ticket_resident_locked(st.block_policy, now, dim, cx, cz)
 }
 
 priv fn ensure_dim_idx(mut st: SimState, dim: i32) -> u64 {

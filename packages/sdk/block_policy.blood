@@ -296,6 +296,8 @@ pub struct SimBlockPolicyState {
     pub chunk_tickets: Vec<SimChunkTicket>
     /// Active server-side `WorldWrite.chunk_ticket_ticking` non-persistent ticking chunk tickets.
     pub ticking_chunk_tickets: Vec<SimChunkTicket>
+    priv defer_chunk_tickets: bool
+    priv pending_ticket_chunks: Vec<(i32, i32, i32)>
     /// Active per-slot `WorldWrite.player_set_movement_check(..., false)` overrides.
     pub movement_check_disables: Vec<SimMovementCheckDisable>
     /// Active per-slot `WorldWrite.player_set_food_max` overrides.
@@ -700,6 +702,8 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         home_bindings: Vec.new<SimEntityHomeBinding>(),
         chunk_tickets: Vec.new<SimChunkTicket>(),
         ticking_chunk_tickets: Vec.new<SimChunkTicket>(),
+        defer_chunk_tickets: false,
+        pending_ticket_chunks: Vec.new<(i32, i32, i32)>(),
         movement_check_disables: Vec.new<SimMovementCheckDisable>(),
         food_max_overrides: Vec.new<SimPlayerFoodMax>(),
         hunger_rules_off: Vec.new<SimPlayerHungerRules>(),
@@ -1700,6 +1704,50 @@ pub fn sim_chunk_ticket_locked(
         expires_at: new_exp,
     })
     true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_is_pending_ticket_chunk_locked(bp: SimBlockPolicyState, dim: i32, cx: i32, cz: i32) -> bool {
+    let i: u64 = 0u64
+    while i < bp.pending_ticket_chunks.len() {
+        let p: (i32, i32, i32) = bp.pending_ticket_chunks[i]
+        if p.0 == dim && p.1 == cx && p.2 == cz {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_remove_pending_ticket_chunk_locked(mut bp: SimBlockPolicyState, dim: i32, cx: i32, cz: i32) -> bool {
+    let i: u64 = 0u64
+    while i < bp.pending_ticket_chunks.len() {
+        let p: (i32, i32, i32) = bp.pending_ticket_chunks[i]
+        if p.0 == dim && p.1 == cx && p.2 == cz {
+            let _ = try { let _x = bp.pending_ticket_chunks.remove(i)?; true } catch { std.NotFound { .. } => false }
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_is_any_chunk_ticketed_locked(bp: SimBlockPolicyState, now: u64, dim: i32, cx: i32, cz: i32) -> bool {
+    sim_is_chunk_ticketed_locked(bp, now, dim, cx, cz)
+        || sim_is_chunk_ticketed_ticking_locked(bp, now, dim, cx, cz)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_is_chunk_ticket_resident_locked(bp: SimBlockPolicyState, now: u64, dim: i32, cx: i32, cz: i32) -> bool {
+    if !sim_is_any_chunk_ticketed_locked(bp, now, dim, cx, cz) {
+        return false
+    }
+    if bp.pending_ticket_chunks.is_empty() {
+        return true
+    }
+    !sim_is_pending_ticket_chunk_locked(bp, dim, cx, cz)
 }
 
 /// Returns `true` when any unexpired simulated chunk ticket at tick `now` covers `(dim, cx, cz)`.

@@ -881,6 +881,88 @@ test "issue_3130_sim_chunk_force_teleport_and_move_require_world_write" {
     }
 }
 
+test "issue_3131_sim_deferred_chunk_ticket_fulfillment_and_events" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_ticket_deferred(s, true)
+    let cx: i32 = 262144i32
+    let cz: i32 = 262080i32
+
+    provide { SimHost(s) } {
+        let ev: [ChunkEvent; 32] = [chunk_event_empty(); 32]
+        assert WorldWrite.chunk_ticket(0i32, cx, cz, 4u8, 300u32)
+        assert sim_is_chunk_ticketed(s, 0i32, cx, cz)
+        assert sim_pending_chunk_ticket_columns(s) == 81u64
+        assert !WorldRead.is_loaded(0i32, cx, cz)
+        assert WorldRead.chunk_events(0u64, mut ev) == 0u32
+
+        // Promote a single column.
+        assert sim_fulfill_chunk_ticket_column(s, 0i32, cx, cz)
+        assert !sim_fulfill_chunk_ticket_column(s, 0i32, cx, cz)
+        assert WorldRead.is_loaded(0i32, cx, cz)
+        assert !WorldRead.is_loaded(0i32, cx + 1i32, cz)
+        assert sim_pending_chunk_ticket_columns(s) == 80u64
+        assert WorldRead.chunk_events(0u64, mut ev) == 1u32
+        assert ev[0u64].kind_mask == CHUNK_EVENT_LOAD && ev[0u64].cx == cx && ev[0u64].cz == cz
+        let seq: u64 = ev[0u64].seq
+
+        // Promote a bounded FIFO batch of 10 columns.
+        assert sim_fulfill_chunk_tickets(s, 10u32) == 10u32
+        assert sim_pending_chunk_ticket_columns(s) == 70u64
+        assert WorldRead.chunk_events(seq, mut ev) == 10u32
+        for i in 0u64..10u64 {
+            assert ev[i].kind_mask == CHUNK_EVENT_LOAD
+        }
+        seq = ev[9u64].seq
+
+        // Releasing cancels the 70 pending columns and emits UNLOAD only for the 11 resident ones.
+        assert WorldWrite.chunk_ticket(0i32, cx, cz, 4u8, 0u32)
+        assert sim_pending_chunk_ticket_columns(s) == 0u64
+        assert !WorldRead.is_loaded(0i32, cx, cz)
+        assert WorldRead.chunk_events(seq, mut ev) == 11u32
+        for i in 0u64..11u64 {
+            assert ev[i].kind_mask == CHUNK_EVENT_UNLOAD
+        }
+        seq = ev[10u64].seq
+        assert sim_fulfill_chunk_tickets(s, 100u32) == 0u32
+
+        // Expiry (timeout) cancels pending columns and emits UNLOAD only for promoted ones.
+        sim_set_split_ticket_clock(s, true)
+        assert WorldWrite.chunk_ticket(0i32, 10i32, 10i32, 1u8, 2u32)
+        assert sim_pending_chunk_ticket_columns(s) == 9u64
+        assert sim_fulfill_chunk_ticket_column(s, 0i32, 10i32, 10i32)
+        assert WorldRead.chunk_events(seq, mut ev) == 1u32
+        seq = ev[0u64].seq
+        sim_advance_tick(s)
+        assert WorldRead.is_loaded(0i32, 10i32, 10i32)
+        assert !WorldRead.is_loaded(0i32, 11i32, 10i32)
+        sim_advance_tick(s)
+        assert !WorldRead.is_loaded(0i32, 10i32, 10i32)
+        assert sim_pending_chunk_ticket_columns(s) == 0u64
+        assert !sim_fulfill_chunk_ticket_column(s, 0i32, 11i32, 10i32)
+        assert WorldRead.chunk_events(seq, mut ev) == 1u32
+        assert ev[0u64].kind_mask == CHUNK_EVENT_UNLOAD && ev[0u64].cx == 10i32 && ev[0u64].cz == 10i32
+        seq = ev[0u64].seq
+
+        // Overlapping owners: releasing one keeps the column pending for the other.
+        sim_set_active_mod_slot(s, 1u16)
+        assert WorldWrite.chunk_ticket(0i32, 5i32, 5i32, 0u8, 20u32)
+        sim_set_active_mod_slot(s, 2u16)
+        assert WorldWrite.chunk_ticket_ticking(0i32, 5i32, 5i32, 0u8, 20u32)
+        assert sim_pending_chunk_ticket_columns(s) == 1u64
+        sim_set_active_mod_slot(s, 1u16)
+        assert WorldWrite.chunk_ticket(0i32, 5i32, 5i32, 0u8, 0u32)
+        assert sim_pending_chunk_ticket_columns(s) == 1u64
+        assert WorldRead.chunk_events(seq, mut ev) == 0u32
+
+        // Switching back to eager mode promotes remaining pending columns.
+        sim_set_chunk_ticket_deferred(s, false)
+        assert sim_pending_chunk_ticket_columns(s) == 0u64
+        assert WorldRead.is_loaded(0i32, 5i32, 5i32)
+        assert WorldRead.chunk_events(seq, mut ev) == 1u32 && ev[0u64].kind_mask == CHUNK_EVENT_LOAD
+    }
+}
+
 test "issue_2391_sim_chunk_tickets_reject_unknown_dimension" {
     let s = sim_new()
     defer sim_close(move s)
