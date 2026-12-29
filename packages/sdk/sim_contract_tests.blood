@@ -299,6 +299,26 @@ test "a stepped slider lands on the nearest step inside its range" {
     }
 }
 
+test "issue_3734_drag_axis_preserves_exact_steps_on_wide_range" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let r: Rect = rect(0.0f32, 0.0f32, 100.0f32, 12.0f32)
+    for (low, step) in [(-128.0f32, 0.125f32), (-25000000.0f32, 0.0f32), (-25000000.0f32, 0.125f32), (-1048576.0f32, 0.125f32)] {
+        for i in 0u32..128u32 {
+            let target: f32 = i.to_f32() / 8.0f32
+            sim_set_slider(s, "s", target)
+            provide { SimHost(s) } {
+                let (got, _): (f32, Interaction) = Ui.drag_axis("s", "", 0.0f32, low, 25000000.0f32, step, false, r)
+                assert got == target
+            }
+        }
+    }
+    // Midpoint (0.0625) still rounds half-up to 0.125 on the wide range.
+    provide { SimHost(s) } {
+        assert Ui.drag_axis("s", "", 0.0625f32, -25000000.0f32, 25000000.0f32, 0.125f32, false, r).0 == 0.125f32
+    }
+}
+
 test "a popover cannot pop the clip of the panel below it" {
     let s = sim_new()
     defer sim_close(move s)

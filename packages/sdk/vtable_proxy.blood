@@ -4628,8 +4628,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             let raw_v: f32 = if st.slider_values.remove(id) is .Some(ov) { ov } else { val }
             let clamped: f32 = if std.f32.is_finite(raw_v) { std.num.clamp(raw_v, min_v, max_v) } else { min_v }
             let snapped: f32 = if std.f32.is_finite(step) && step > 0.0f32 {
-                let k: f32 = std.f32.floor((clamped - min_v) / step + 0.5f32)
-                std.num.clamp(min_v + k * step, min_v, max_v)
+                let min64: f64 = min_v.to_f64()
+                let max64: f64 = max_v.to_f64()
+                let step64: f64 = step.to_f64()
+                let k: f64 = std.f64.floor((clamped.to_f64() - min64) / step64 + 0.5f64)
+                let cand: f64 = min64 + k * step64
+                if std.f64.is_finite(cand) { std.num.clamp(cand, min64, max64).to_f32() } else { clamped }
             } else {
                 clamped
             }

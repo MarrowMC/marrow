@@ -7066,8 +7066,12 @@ priv fn svc_dispatch_ui_bytes_aux(
         }
         let clamped: f32 = if std.f32.is_finite(raw_v) { math.clamp_f32(raw_v, min_v, max_v) } else { min_v }
         let snapped: f32 = if std.f32.is_finite(step) && step > 0.0f32 {
-            let k: f32 = std.f32.floor((clamped - min_v) / step + 0.5f32)
-            math.clamp_f32(min_v + k * step, min_v, max_v)
+            let min64: f64 = min_v.to_f64()
+            let max64: f64 = max_v.to_f64()
+            let step64: f64 = step.to_f64()
+            let k: f64 = std.f64.floor((clamped.to_f64() - min64) / step64 + 0.5f64)
+            let cand: f64 = min64 + k * step64
+            if std.f64.is_finite(cand) { std.num.clamp(cand, min64, max64).to_f32() } else { clamped }
         } else {
             clamped
         }
@@ -13823,6 +13827,41 @@ test "op_ui_drag_axis_applies_an_injected_slider_value_once" {
         assert svc_dispatch_ui_bytes(mut ctx, 0u64, marrow.OP_UI_DRAG_AXIS, req.view_of(), out_addr, 12u32) == 12i32
         sys.SysC.msys_mem_copy(out_addr, mut out_buf)
         assert marrow.decode_f32_resp(out_buf[0u64..4u64]) == .Some(2.0f32)
+    }
+}
+
+test "issue_3734_op_ui_drag_axis_preserves_exact_steps_on_wide_range" {
+    provide { sys.SysC, RtC } {
+        let out_addr: u64 = RtC.mrt_alloc_zero(12u64)
+        defer RtC.mrt_free(out_addr)
+        let out_buf: [u8; 12] = [0u8; 12]
+        for low in [-25000000.0f32, -1048576.0f32] {
+            let w: prim.ByteWriter = prim.ByteWriter.with_capacity(48u64)
+            w.push_u32_le(1u32)
+            w.push_u8(0x73u8)
+            w.push_u32_le(0u32)
+            w.push_f32_le(0.0f32)
+            w.push_f32_le(low)
+            w.push_f32_le(25000000.0f32)
+            w.push_f32_le(0.125f32)
+            w.push_u8(0u8)
+            w.push_f32_le(0.0f32)
+            w.push_f32_le(0.0f32)
+            w.push_f32_le(100.0f32)
+            w.push_f32_le(12.0f32)
+            let req: Vec<u8> = w.into_vec()
+            let ctx: ui.UiContext = ui.UiContext.new()
+            for i in 0u32..128u32 {
+                let target: f32 = i.to_f32() / 8.0f32
+                ui.inject_slider(mut ctx, "mod:demo/s", target)
+                ui.begin_frame_logical(mut ctx, 640i32, 360i32, 1.0f32, 300.0f32, 300.0f32, false, false, 0.0f32)
+                ui.set_owner_mod(mut ctx, "demo")
+                assert svc_dispatch_ui_bytes(mut ctx, 0u64, marrow.OP_UI_DRAG_AXIS, req.view_of(), out_addr, 12u32) == 12i32
+                sys.SysC.msys_mem_copy(out_addr, mut out_buf)
+                assert marrow.decode_f32_resp(out_buf[0u64..4u64]) == .Some(target)
+                assert ctx.nodes[ctx.nodes.len() - 1u64].value == target
+            }
+        }
     }
 }
 
