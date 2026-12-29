@@ -1244,3 +1244,79 @@ test "issue_2906_set_local_multiblock_root_same_dim_and_zero_alloc" {
     assert WorldPool.set_multiblock_root(mut p, part, remote)
     assert WorldPool.multiblock_root(p, part) == remote
 }
+
+@budget(max_heap_allocs: 0)
+priv fn wp2907_scoped_ops_zero_alloc(
+    a: WorldPool,
+    b: WorldPool,
+    sa: ScopedWorldHandle,
+    ha: WorldHandle,
+) -> bool {
+    WorldPool.instance_id(a) == 101u64
+        && WorldPool.scope_handle(a, ha) == .Some(sa)
+        && WorldPool.resolve_scoped(a, sa) == .Some(ha)
+        && WorldPool.dense_of_scoped(a, sa) == .Some(0u32)
+        && WorldPool.resolve_scoped(b, sa) is .None
+        && WorldPool.dense_of_scoped(b, sa) is .None
+}
+
+test "issue_2907_scoped_world_handle_instance_identity_and_zero_alloc" {
+    // Zero instance ID and invalid handles are rejected.
+    assert WorldPool.with_instance(WORLD_POOL_INSTANCE_NONE) is .None
+    assert WorldPool.with_capacity_and_instance(8u64, 0u64) is .None
+    assert !ScopedWorldHandle.is_valid(SCOPED_WORLD_HANDLE_INVALID)
+    assert !ScopedWorldHandle.is_valid(ScopedWorldHandle.INVALID)
+    assert !ScopedWorldHandle.is_valid(ScopedWorldHandle.invalid())
+    assert ScopedWorldHandle.new(0u64, WorldHandle { slot: 0u32, gen: 1u32 }) is .None
+    assert ScopedWorldHandle.new(1u64, WORLD_HANDLE_INVALID) is .None
+
+    // Unbound pools never issue or resolve scoped handles, even for forged instance_id == 0.
+    let u: WorldPool = WorldPool.new()
+    assert WorldPool.instance_id(u) == WORLD_POOL_INSTANCE_NONE
+    let .Some((hu, _)) = WorldPool.insert(mut u, DimPos.new(0i32, 0i32, 64i32, 0i32), 1u16, 0u16) else { assert false; return }
+    assert WorldPool.scope_handle(u, hu) is .None
+    let forged_zero: ScopedWorldHandle = ScopedWorldHandle { instance_id: 0u64, handle: hu }
+    assert !ScopedWorldHandle.is_valid(forged_zero)
+    assert WorldPool.resolve_scoped(u, forged_zero) is .None
+    assert WorldPool.dense_of_scoped(u, forged_zero) is .None
+
+    // Two distinct bound pools produce equal raw WorldHandles, yet distinct ScopedWorldHandles.
+    let .Some(a) = WorldPool.with_instance(101u64) else { assert false; return }
+    let .Some(b) = WorldPool.with_capacity_and_instance(16u64, 202u64) else { assert false; return }
+    let .Some((ha, _)) = WorldPool.insert(mut a, DimPos.new(3i32, 0i32, 64i32, 0i32), 11u16, 0u16) else { assert false; return }
+    let .Some((hb, _)) = WorldPool.insert(mut b, DimPos.new(8i32, 0i32, 64i32, 0i32), 22u16, 0u16) else { assert false; return }
+    assert ha == hb
+
+    let .Some(sa) = WorldPool.scope_handle(a, ha) else { assert false; return }
+    let .Some(sb) = WorldPool.scope_handle(b, hb) else { assert false; return }
+    assert ScopedWorldHandle.is_valid(sa) && ScopedWorldHandle.is_valid(sb)
+    assert sa != sb
+    assert ScopedWorldHandle.new(101u64, ha) == .Some(sa)
+    assert wp2907_scoped_ops_zero_alloc(a, b, sa, ha)
+
+    // Clearing pool A invalidates sa on A, keeps A's instance_id, and B still rejects sa.
+    WorldPool.clear(mut a)
+    assert WorldPool.instance_id(a) == 101u64
+    assert WorldPool.scope_handle(a, ha) is .None
+    assert WorldPool.resolve_scoped(a, sa) is .None
+    assert WorldPool.dense_of_scoped(a, sa) is .None
+    assert WorldPool.resolve_scoped(b, sa) is .None
+    assert WorldPool.kind_of(b, hb) == .Some(22u16)
+
+    // Re-inserting into A yields a bumped generation; old sa remains rejected, new sa2 resolves.
+    let .Some((ha2, _)) = WorldPool.insert(mut a, DimPos.new(3i32, 0i32, 64i32, 0i32), 44u16, 0u16) else { assert false; return }
+    assert ha2.slot == ha.slot && ha2.gen != ha.gen
+    assert WorldPool.resolve_scoped(a, sa) is .None
+    let .Some(sa2) = WorldPool.scope_handle(a, ha2) else { assert false; return }
+    assert WorldPool.resolve_scoped(a, sa2) == .Some(ha2)
+
+    // Verified resolve on B permits mutating B's own entry, and removal invalidates sb.
+    if WorldPool.resolve_scoped(b, sb) is .Some(ok_b) {
+        assert WorldPool.set_kind_flags(mut b, ok_b, 33u16, 0u16)
+    } else {
+        assert false
+    }
+    assert WorldPool.kind_of(b, hb) == .Some(33u16)
+    assert WorldPool.remove(mut b, hb).is_some()
+    assert WorldPool.resolve_scoped(b, sb) is .None
+}

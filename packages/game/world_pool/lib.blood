@@ -68,6 +68,57 @@ pub fn WorldHandle.is_valid(h: WorldHandle) -> bool {
     h.slot != INVALID_SLOT && h.gen != 0u32
 }
 
+/// Sentinel unbound `WorldPool` instance identifier (`0`).
+pub const WORLD_POOL_INSTANCE_NONE: u64 = 0u64
+
+/// Opt-in `WorldHandle` wrapper tagged with a caller-supplied non-zero `WorldPool` instance ID.
+///
+/// Use `ScopedWorldHandle` for delayed jobs or messages that may outlive a pool or travel across
+/// concurrently loaded pools. Compact `WorldHandle` values stay pool-local for single-pool code.
+/// Callers must assign a fresh non-zero instance ID to every replacement or independent pool;
+/// `world_pool` keeps no hidden global counter.
+@derive(Copy, Eq, Ord, Hash)
+pub struct ScopedWorldHandle {
+    /// Caller-supplied non-zero `WorldPool` instance ID (`0` for the invalid sentinel).
+    pub instance_id: u64
+    /// Underlying pool-local generational handle.
+    pub handle: WorldHandle
+}
+
+/// Sentinel invalid `ScopedWorldHandle` (`instance_id = 0`, `handle = WORLD_HANDLE_INVALID`).
+pub const SCOPED_WORLD_HANDLE_INVALID: ScopedWorldHandle = ScopedWorldHandle {
+    instance_id: WORLD_POOL_INSTANCE_NONE,
+    handle: WORLD_HANDLE_INVALID,
+}
+
+/// Associated sentinel invalid `ScopedWorldHandle`.
+pub const ScopedWorldHandle.INVALID: ScopedWorldHandle = SCOPED_WORLD_HANDLE_INVALID
+
+/// Returns the sentinel invalid `ScopedWorldHandle`.
+@budget(max_heap_allocs: 0)
+pub fn ScopedWorldHandle.invalid() -> ScopedWorldHandle {
+    SCOPED_WORLD_HANDLE_INVALID
+}
+
+/// Pairs a caller-supplied non-zero `instance_id` with a valid-shaped `handle`, returning `.None`
+/// if `instance_id == WORLD_POOL_INSTANCE_NONE` or `!WorldHandle.is_valid(handle)`.
+@budget(max_heap_allocs: 0)
+pub fn ScopedWorldHandle.new(instance_id: u64, handle: WorldHandle) -> Option<ScopedWorldHandle> {
+    if instance_id == WORLD_POOL_INSTANCE_NONE || !WorldHandle.is_valid(handle) {
+        return .None
+    }
+    .Some(ScopedWorldHandle { instance_id: instance_id, handle: handle })
+}
+
+/// Returns `true` when `h` carries a non-zero `instance_id` and a valid-shaped `handle`.
+///
+/// Does not verify provenance or liveness against a `WorldPool`; call `WorldPool.resolve_scoped`
+/// or `WorldPool.dense_of_scoped` for that.
+@budget(max_heap_allocs: 0)
+pub fn ScopedWorldHandle.is_valid(h: ScopedWorldHandle) -> bool {
+    h.instance_id != WORLD_POOL_INSTANCE_NONE && WorldHandle.is_valid(h.handle)
+}
+
 /// Dimension-qualified 3D signed 32-bit block coordinate.
 ///
 /// Unlike packed 64-bit `BlockPos` values, `DimPos` represents the full `i32` range on
@@ -343,9 +394,10 @@ pub struct WorldPool {
     pub dirty_list: Vec<DimChunk>
     /// Slot indices inside `dirty_occ` parallel to `dirty_list` for `O(k)` reset on drain.
     pub dirty_slots: Vec<u64>
+    priv instance_id: u64
 }
 
-/// Creates an empty `WorldPool` pre-reserved for approximately `cap` entries.
+/// Creates an empty unbound `WorldPool` pre-reserved for approximately `cap` entries.
 pub fn WorldPool.with_capacity(cap: u64) -> WorldPool {
     let mcap: u64 = if cap == 0u64 { 0u64 } else { table_cap_for(cap) }
     WorldPool {
@@ -365,12 +417,43 @@ pub fn WorldPool.with_capacity(cap: u64) -> WorldPool {
         dirty_keys: Vec.new<DimChunk>(),
         dirty_list: Vec.new<DimChunk>(),
         dirty_slots: Vec.new<u64>(),
+        instance_id: WORLD_POOL_INSTANCE_NONE,
     }
 }
 
-/// Creates an empty `WorldPool` with zero initial heap allocations.
+/// Creates an empty unbound `WorldPool` with zero initial heap allocations.
 pub fn WorldPool.new() -> WorldPool {
     WorldPool.with_capacity(0u64)
+}
+
+/// Creates an empty `WorldPool` pre-reserved for approximately `cap` entries and bound to a
+/// caller-supplied non-zero `instance_id` for `ScopedWorldHandle` checks.
+///
+/// Returns `.None` if `instance_id == WORLD_POOL_INSTANCE_NONE` (`0`). Supply a fresh non-zero ID
+/// for every replacement or independent pool so handles from retired pools cannot alias into it.
+pub fn WorldPool.with_capacity_and_instance(cap: u64, instance_id: u64) -> Option<WorldPool> {
+    if instance_id == WORLD_POOL_INSTANCE_NONE {
+        return .None
+    }
+    let pool: WorldPool = WorldPool.with_capacity(cap)
+    pool.instance_id = instance_id
+    .Some(move pool)
+}
+
+/// Creates an empty `WorldPool` with zero initial heap allocations bound to a caller-supplied
+/// non-zero `instance_id` for `ScopedWorldHandle` checks.
+///
+/// Returns `.None` if `instance_id == WORLD_POOL_INSTANCE_NONE` (`0`). Supply a fresh non-zero ID
+/// for every replacement or independent pool so handles from retired pools cannot alias into it.
+pub fn WorldPool.with_instance(instance_id: u64) -> Option<WorldPool> {
+    WorldPool.with_capacity_and_instance(0u64, instance_id)
+}
+
+/// Returns the caller-supplied non-zero instance ID bound to `pool`, or `WORLD_POOL_INSTANCE_NONE`
+/// (`0`) if `pool` was created unbound via `WorldPool.new` or `WorldPool.with_capacity`.
+@budget(max_heap_allocs: 0)
+pub fn WorldPool.instance_id(pool: WorldPool) -> u64 {
+    pool.instance_id
 }
 
 priv fn pos_map_rehash(mut pool: WorldPool, new_cap: u64) {
@@ -512,6 +595,42 @@ pub fn WorldPool.handle_of_dense(pool: WorldPool, dense: u32) -> Option<WorldHan
 /// Returns `true` when `handle` refers to a currently live entry in `pool` with zero allocations.
 pub fn WorldPool.is_alive(pool: WorldPool, handle: WorldHandle) -> bool {
     WorldPool.dense_of(pool, handle).is_some()
+}
+
+/// Wraps a live `handle` with `pool`'s bound non-zero instance ID.
+///
+/// Returns `.None` if `pool` is unbound (`WORLD_POOL_INSTANCE_NONE`) or if `handle` is not alive.
+@budget(max_heap_allocs: 0)
+pub fn WorldPool.scope_handle(pool: WorldPool, handle: WorldHandle) -> Option<ScopedWorldHandle> {
+    if pool.instance_id == WORLD_POOL_INSTANCE_NONE || !WorldPool.is_alive(pool, handle) {
+        return .None
+    }
+    .Some(ScopedWorldHandle { instance_id: pool.instance_id, handle: handle })
+}
+
+/// Resolves `scoped` to its current dense SoA row index in `pool` with zero heap allocations.
+///
+/// Returns `.None` if `pool` is unbound, if `scoped.instance_id` does not match `pool`'s bound
+/// instance ID, or if `scoped.handle` is invalid or stale after removal or `clear`.
+@budget(max_heap_allocs: 0)
+pub fn WorldPool.dense_of_scoped(pool: WorldPool, scoped: ScopedWorldHandle) -> Option<u32> {
+    if pool.instance_id == WORLD_POOL_INSTANCE_NONE || scoped.instance_id != pool.instance_id {
+        return .None
+    }
+    WorldPool.dense_of(pool, scoped.handle)
+}
+
+/// Resolves `scoped` to its verified live `WorldHandle` in `pool` with zero heap allocations.
+///
+/// Returns `.None` if `pool` is unbound, if `scoped.instance_id` does not match `pool`'s bound
+/// instance ID, or if `scoped.handle` is invalid or stale after removal or `clear`. Callers must
+/// check this before mutating `pool` with a handle delivered by a delayed job.
+@budget(max_heap_allocs: 0)
+pub fn WorldPool.resolve_scoped(pool: WorldPool, scoped: ScopedWorldHandle) -> Option<WorldHandle> {
+    if WorldPool.dense_of_scoped(pool, scoped).is_none() {
+        return .None
+    }
+    .Some(scoped.handle)
 }
 
 /// Looks up the live `WorldHandle` occupying `pos` with zero allocations, or `.None` if empty.
