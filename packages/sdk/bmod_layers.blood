@@ -10953,15 +10953,52 @@ priv fn bmod_chunk_snapshot_once(
     bmod_decode_read_i64_slice(resp[0u64..n], mut out, req_max, -1i64, hard)
 }
 
+/// Issues one `OP_WR_CHUNK_SNAPSHOT` attempt capped at `req_max` (`<= max_bytes`).
+/// Returns `(true, rc)` when the reply is final (either copied coherently into `out`,
+/// or rejected/unloaded with `out` untouched), and `(false, new_total)` when the chunk
+/// exceeds `req_max < max_bytes` with a valid prefix (leaving `out` untouched for retry).
+priv fn bmod_chunk_snapshot_try(
+    ctx: VtableCallCtx,
+    mut req: [u8],
+    req_max: u64,
+    max_bytes: u64,
+    mut resp: [u8],
+    mut out: [u8],
+    hard: u64,
+) -> (bool, i64) needs { VtableInvoker } {
+    wire.put_u32_le(mut req, 16u64, req_max.to_u32())
+    let need: u64 = CHUNK_SNAPSHOT_RESP_HDR_BYTES + req_max
+    bmod_poison_read_i64_hdr(mut resp[0u64..12u64])
+    let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_CHUNK_SNAPSHOT, req, mut resp[0u64..need]) else {
+        return (true, -1i64)
+    }
+    if n < CHUNK_SNAPSHOT_RESP_HDR_BYTES {
+        return (true, -1i64)
+    }
+    let raw_total: i64 = wire.get_i64_le(resp, 0u64)
+    if raw_total > hard.to_i64() || raw_total < -1i64 {
+        return (true, -1i64)
+    }
+    if raw_total <= 0i64 || raw_total.to_u64() <= req_max || req_max >= max_bytes {
+        return (true, bmod_decode_read_i64_slice(resp[0u64..n], mut out, req_max, -1i64, hard))
+    }
+    let copied: u64 = wire.get_u32_le(resp, 8u64).to_u64()
+    if copied != req_max || CHUNK_SNAPSHOT_RESP_HDR_BYTES + copied > n {
+        return (true, -1i64)
+    }
+    (false, raw_total)
+}
+
 priv fn bmod_call_chunk_snapshot_16k(
     ctx: VtableCallCtx,
     mut req: [u8],
-    want: u64,
+    req_max: u64,
+    max_bytes: u64,
     mut out: [u8],
     hard: u64,
-) -> i64 needs { VtableInvoker } {
+) -> (bool, i64) needs { VtableInvoker } {
     let resp: [u8; 16396] = [0u8; 16396]
-    bmod_chunk_snapshot_once(ctx, mut req, want, mut resp, mut out, hard)
+    bmod_chunk_snapshot_try(ctx, mut req, req_max, max_bytes, mut resp, mut out, hard)
 }
 
 priv fn bmod_call_chunk_snapshot_large(
@@ -10973,37 +11010,41 @@ priv fn bmod_call_chunk_snapshot_large(
 ) -> i64 needs { VtableInvoker } {
     // Probe with a 4 KiB stack buffer first (matching OP_WR_WORLD_QUERY_TAKE) so small,
     // empty, or unloaded replies never allocate for a large caller window (up to 8 MiB).
-    let stack_cap: u64 = 4096u64
-    let first_max: u64 = if max_bytes < stack_cap { max_bytes } else { stack_cap }
-    let first_need: u64 = CHUNK_SNAPSHOT_RESP_HDR_BYTES + first_max
-    wire.put_u32_le(mut req, 16u64, first_max.to_u32())
+    let first_max: u64 = if max_bytes < 4096u64 { max_bytes } else { 4096u64 }
     let resp: [u8; 4108] = [0u8; 4108]
-    bmod_poison_read_i64_hdr(mut resp[0u64..12u64])
-    let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_CHUNK_SNAPSHOT, req, mut resp[0u64..first_need]) else {
-        return -1i64
+    let (done0, rc0): (bool, i64) = bmod_chunk_snapshot_try(ctx, mut req, first_max, max_bytes, mut resp, mut out, hard)
+    if done0 {
+        return rc0
     }
-    if n < CHUNK_SNAPSHOT_RESP_HDR_BYTES {
-        return -1i64
+    let next_total: u64 = rc0.to_u64()
+    // Offer the full 16 KiB stack tier (clamped to the caller window) so concurrent
+    // palette growth up to 16 KiB finishes in one retry with zero heap allocations.
+    if next_total <= 16384u64 || max_bytes <= 16384u64 {
+        let cap16: u64 = if max_bytes < 16384u64 { max_bytes } else { 16384u64 }
+        let (done1, rc1): (bool, i64) = bmod_call_chunk_snapshot_16k(ctx, mut req, cap16, max_bytes, mut out, hard)
+        if done1 {
+            return rc1
+        }
+        next_total = rc1.to_u64()
     }
-    let raw_total: i64 = wire.get_i64_le(resp, 0u64)
-    if raw_total > hard.to_i64() || raw_total < -1i64 {
-        return -1i64
+    // Heap tier: try the exact reported size first, then one 2x-headroom retry if the
+    // chunk grew between reads, then fall back to the full caller window `max_bytes` so
+    // even continuous concurrent growth terminates with one coherent sample (#3715).
+    let want1: u64 = if next_total < max_bytes { next_total } else { max_bytes }
+    let big1: Vec<u8> = Vec.filled<u8>(CHUNK_SNAPSHOT_RESP_HDR_BYTES + want1, 0u8)
+    let (done2, rc2): (bool, i64) = bmod_chunk_snapshot_try(ctx, mut req, want1, max_bytes, mut big1.view_of_mut(), mut out, hard)
+    if done2 {
+        return rc2
     }
-    if raw_total <= 0i64 || raw_total.to_u64() <= first_max || max_bytes <= first_max {
-        return bmod_decode_read_i64_slice(resp[0u64..n], mut out, first_max, -1i64, hard)
+    let grew_total: u64 = rc2.to_u64()
+    let want2: u64 = if grew_total > max_bytes / 2u64 { max_bytes } else { grew_total * 2u64 }
+    let big2: Vec<u8> = Vec.filled<u8>(CHUNK_SNAPSHOT_RESP_HDR_BYTES + want2, 0u8)
+    let (done3, rc3): (bool, i64) = bmod_chunk_snapshot_try(ctx, mut req, want2, max_bytes, mut big2.view_of_mut(), mut out, hard)
+    if done3 {
+        return rc3
     }
-    // Validate the initial prefix reply before issuing the exact-sized follow-up read.
-    let copied0: u64 = wire.get_u32_le(resp, 8u64).to_u64()
-    if copied0 != first_max || CHUNK_SNAPSHOT_RESP_HDR_BYTES + copied0 > n {
-        return -1i64
-    }
-    let total_u: u64 = raw_total.to_u64()
-    let want: u64 = if total_u < max_bytes { total_u } else { max_bytes }
-    if want <= 16384u64 {
-        return bmod_call_chunk_snapshot_16k(ctx, mut req, want, mut out, hard)
-    }
-    let big: Vec<u8> = Vec.filled<u8>(CHUNK_SNAPSHOT_RESP_HDR_BYTES + want, 0u8)
-    bmod_chunk_snapshot_once(ctx, mut req, want, mut big.view_of_mut(), mut out, hard)
+    let full: Vec<u8> = Vec.filled<u8>(CHUNK_SNAPSHOT_RESP_HDR_BYTES + max_bytes, 0u8)
+    bmod_chunk_snapshot_once(ctx, mut req, max_bytes, mut full.view_of_mut(), mut out, hard)
 }
 
 priv fn bmod_call_chunk_snapshot(
