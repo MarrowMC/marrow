@@ -314,3 +314,40 @@ test "issue_2405_blend_poses_masked_preserves_endpoints_and_avoids_overflow_nan"
     i2405_blend_masked_no_alloc(a, b, 1.0f32, [nan], mut out)
     assert out.pos[0u64][0u64] == 16777216.0f32
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i2734_check_catmull_rom_no_alloc() {
+    // Stationary holds at large coordinates (including near the 30M world border and f32 extremes).
+    let anchors: [math.V3; 4] = [
+        math.v3(4_000_000.0f32, 64.0f32, -4_000_000.0f32),
+        math.v3(29_999_984.0f32, -64.0f32, -29_999_984.0f32),
+        math.v3(16_777_216.0f32, 320.0f32, -16_777_216.0f32),
+        math.v3(1.0e38f32, 0.0f32, -1.0e38f32),
+    ]
+    for p in anchors {
+        for frame in 0u64..601u64 {
+            let t: f32 = frame.to_f32() / 600.0f32
+            let got: math.V3 = catmull_rom_v3(p, p, p, p, t)
+            assert got.x == p.x && got.y == p.y && got.z == p.z
+        }
+    }
+
+    // Collinear moving segment at X = 4,000,000 (step = 4 blocks, exact in f32).
+    let p0: math.V3 = math.v3(3_999_996.0f32, 64.0f32, -4_000_004.0f32)
+    let p1: math.V3 = math.v3(4_000_000.0f32, 64.0f32, -4_000_000.0f32)
+    let p2: math.V3 = math.v3(4_000_004.0f32, 64.0f32, -3_999_996.0f32)
+    let p3: math.V3 = math.v3(4_000_008.0f32, 64.0f32, -3_999_992.0f32)
+    assert catmull_rom_v3(p0, p1, p2, p3, 0.0f32) == p1
+    assert catmull_rom_v3(p0, p1, p2, p3, -1.0f32) == p1
+    assert catmull_rom_v3(p0, p1, p2, p3, std.f32.NAN) == p1
+    assert catmull_rom_v3(p0, p1, p2, p3, 1.0f32) == p2
+    assert catmull_rom_v3(p0, p1, p2, p3, 2.0f32) == p2
+    let mid: math.V3 = catmull_rom_v3(p0, p1, p2, p3, 0.5f32)
+    assert mid.x == 4_000_002.0f32 && mid.y == 64.0f32 && mid.z == -3_999_998.0f32
+    let qtr: math.V3 = catmull_rom_v3(p0, p1, p2, p3, 0.25f32)
+    assert qtr.x == 4_000_001.0f32 && qtr.y == 64.0f32 && qtr.z == -3_999_999.0f32
+}
+
+test "issue_2734_catmull_rom_v3_zero_drift_at_large_coords" {
+    i2734_check_catmull_rom_no_alloc()
+}

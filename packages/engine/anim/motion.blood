@@ -57,20 +57,32 @@ pub fn eval_easing(easing: Easing, t_raw: f32) -> f32 {
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn m_catmull_rom_axis(p0: f32, p1: f32, p2: f32, p3: f32, c0: f64, c2: f64, c3: f64) -> f32 {
+    let base: f64 = p1.to_f64()
+    let d0: f64 = p0.to_f64() - base
+    let d2: f64 = p2.to_f64() - base
+    let d3: f64 = p3.to_f64() - base
+    (base + (d0 * c0 + d2 * c2 + d3 * c3)).to_f32()
+}
+
 /// Evaluates a uniform Catmull-Rom spline between `p1` and `p2` for `t` in `[0, 1]`.
+/// Evaluates offsets relative to `p1` in `f64` so stationary and large-coordinate
+/// keyframes have zero drift and endpoints return `p1` and `p2` exactly.
 @budget(max_heap_allocs: 0)
 pub fn catmull_rom_v3(p0: math.V3, p1: math.V3, p2: math.V3, p3: math.V3, t_raw: f32) -> math.V3 {
-    let t: f32 = math.clamp01(m_finite(t_raw, 0.0f32))
-    let t2: f32 = t * t
-    let t3: f32 = t2 * t
-    let c0: f32 = -0.5f32 * t3 + t2 - 0.5f32 * t
-    let c1: f32 = 1.5f32 * t3 - 2.5f32 * t2 + 1.0f32
-    let c2: f32 = -1.5f32 * t3 + 2.0f32 * t2 + 0.5f32 * t
-    let c3: f32 = 0.5f32 * t3 - 0.5f32 * t2
+    let t: f64 = math.clamp01(m_finite(t_raw, 0.0f32)).to_f64()
+    if t <= 0.0f64 { return p1 }
+    if t >= 1.0f64 { return p2 }
+    let t2: f64 = t * t
+    let t3: f64 = t2 * t
+    let c0: f64 = -0.5f64 * t3 + t2 - 0.5f64 * t
+    let c2: f64 = -1.5f64 * t3 + 2.0f64 * t2 + 0.5f64 * t
+    let c3: f64 = 0.5f64 * t3 - 0.5f64 * t2
     math.v3(
-        p0.x * c0 + p1.x * c1 + p2.x * c2 + p3.x * c3,
-        p0.y * c0 + p1.y * c1 + p2.y * c2 + p3.y * c3,
-        p0.z * c0 + p1.z * c1 + p2.z * c2 + p3.z * c3,
+        m_catmull_rom_axis(p0.x, p1.x, p2.x, p3.x, c0, c2, c3),
+        m_catmull_rom_axis(p0.y, p1.y, p2.y, p3.y, c0, c2, c3),
+        m_catmull_rom_axis(p0.z, p1.z, p2.z, p3.z, c0, c2, c3),
     )
 }
 
