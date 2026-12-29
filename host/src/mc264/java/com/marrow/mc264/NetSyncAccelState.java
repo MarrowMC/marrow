@@ -50,15 +50,17 @@ public final class NetSyncAccelState {
 
     private NetSyncAccelState() {}
 
-    /** Updates {@link #netSyncAccel} from local Vessel packs, preserving explicit JVM overrides. */
+    /**
+     * Updates {@link #netSyncAccel} from whether a locally installed Vessel pack requests network
+     * synchronization acceleration, preserving {@link #FORCE} and honoring {@link #EXPLICIT_OFF}.
+     */
     public static void syncFromVessel(boolean vesselRequested) {
-        netSyncAccel = !EXPLICIT_OFF && (FORCE || (vesselRequested
-            && !PerfAccelConfig.isVesselMasterOrParityDisabled()
-            && !PerfAccelConfig.isVesselNetSyncAccelDisabled()));
+        netSyncAccel = !EXPLICIT_OFF && (FORCE || vesselRequested);
     }
 
+    /** Returns {@code true} when network sync acceleration is enabled and not bypassed by Vessel config. */
     public static boolean isActive() {
-        return netSyncAccel && !EXPLICIT_OFF && !PerfAccelConfig.isVesselMasterOrParityDisabled();
+        return netSyncAccel && !EXPLICIT_OFF && !PerfAccelConfig.isVesselNetSyncAccelDisabled();
     }
 
     public static boolean isChunkSenderEnabled() {

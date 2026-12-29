@@ -76,11 +76,12 @@ public final class FeatureAccelState {
 
     private FeatureAccelState() {}
 
-    /** Updates {@link #featureAccel} from local Vessel packs, preserving explicit JVM overrides. */
+    /**
+     * Updates {@link #featureAccel} from whether a locally installed Vessel pack requests feature
+     * acceleration, preserving {@link #FORCE} and honoring {@link #EXPLICIT_OFF}.
+     */
     public static void syncFromVessel(boolean vesselRequested) {
-        featureAccel = !EXPLICIT_OFF && (FORCE || (vesselRequested
-            && !PerfAccelConfig.isVesselMasterOrParityDisabled()
-            && !PerfAccelConfig.isVesselFeatureAccelDisabled()));
+        featureAccel = !EXPLICIT_OFF && (FORCE || vesselRequested);
     }
 
     /** Parses a comma-separated {@code marrow.accel.disable} list into lowercase trimmed tokens. */
@@ -98,9 +99,9 @@ public final class FeatureAccelState {
         return Set.copyOf(out);
     }
 
-    /** Returns {@code true} when feature acceleration is enabled and not blocked by Vessel parity/off mode. */
+    /** Returns {@code true} when feature acceleration is enabled and not bypassed by Vessel config. */
     public static boolean isActive() {
-        return featureAccel && !EXPLICIT_OFF && !PerfAccelConfig.isVesselMasterOrParityDisabled();
+        return featureAccel && !EXPLICIT_OFF && !PerfAccelConfig.isVesselFeatureAccelDisabled();
     }
 
     /** Returns {@code true} when the {@code WorldGenRegion} 3x3 section/biome read cache is active. */

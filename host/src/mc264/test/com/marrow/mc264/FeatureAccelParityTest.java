@@ -109,8 +109,81 @@ public final class FeatureAccelParityTest {
             check(!FeatureAccelState.isActive(), "disabled under vanilla_parity");
             PerfAccelConfig.applyConfig("vessel.profile", "off");
             check(!FeatureAccelState.isActive(), "disabled under off");
+
+            // Direct per-module bypass without calling syncFromVessel (canonical vessel.* wins).
+            PerfAccelConfig.resetFromSystemProperties();
+            FeatureAccelState.featureAccel = true;
+            check(FeatureAccelState.isActive() == !FeatureAccelState.EXPLICIT_OFF, "active after reset");
+            PerfAccelConfig.applyConfig("feature_accel.enabled", "false");
+            check(!FeatureAccelState.isActive(), "feature_accel.enabled=false bypasses immediately");
+            PerfAccelConfig.applyConfig("vessel.feature_accel", "true");
+            check(FeatureAccelState.isActive() == !FeatureAccelState.EXPLICIT_OFF,
+                "canonical vessel.feature_accel=true overrides feature_accel.enabled=false");
+            PerfAccelConfig.applyConfig("vessel.feature_accel", "false");
+            check(!FeatureAccelState.isActive(), "vessel.feature_accel=false bypasses immediately");
+            PerfAccelConfig.applyConfig("feature_accel.enabled", "true");
+            check(!FeatureAccelState.isActive(),
+                "canonical vessel.feature_accel=false overrides feature_accel.enabled=true");
         } finally {
             FeatureAccelState.featureAccel = prev;
+            PerfAccelConfig.resetFromSystemProperties();
+        }
+    }
+
+    private static Class<?> loadFreshFeatureAccelState(byte[] bytes) {
+        ClassLoader parent = FeatureAccelParityTest.class.getClassLoader();
+        ClassLoader isolated = new ClassLoader(parent) {
+            @Override
+            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (FeatureAccelState.class.getName().equals(name)) {
+                    Class<?> existing = findLoadedClass(name);
+                    if (existing == null) {
+                        existing = defineClass(name, bytes, 0, bytes.length);
+                    }
+                    if (resolve) {
+                        resolveClass(existing);
+                    }
+                    return existing;
+                }
+                return super.loadClass(name, resolve);
+            }
+        };
+        try {
+            return Class.forName(FeatureAccelState.class.getName(), true, isolated);
+        } catch (ClassNotFoundException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static void testIsolatedExplicitOffAndForcePrecedence() throws Exception {
+        byte[] bytes;
+        try (java.io.InputStream in = FeatureAccelParityTest.class.getClassLoader()
+                .getResourceAsStream("com/marrow/mc264/FeatureAccelState.class")) {
+            check(in != null, "FeatureAccelState.class readable");
+            bytes = in.readAllBytes();
+        }
+        java.util.Properties saved = System.getProperties();
+        System.setProperties((java.util.Properties) saved.clone());
+        try {
+            // -Dmarrow.accel.features=false overrides both -Dmarrow.accel.force=true and Vessel.
+            System.setProperty("marrow.accel.force", "true");
+            System.setProperty("marrow.accel.features", "false");
+            Class<?> offCls = loadFreshFeatureAccelState(bytes);
+            check(offCls.getField("EXPLICIT_OFF").getBoolean(null), "isolated EXPLICIT_OFF=true");
+            check(!offCls.getField("FORCE").getBoolean(null), "isolated FORCE=false when explicitly off");
+            offCls.getMethod("syncFromVessel", boolean.class).invoke(null, true);
+            check(!(Boolean) offCls.getMethod("isActive").invoke(null), "isolated EXPLICIT_OFF blocks Vessel");
+
+            // Per-module vessel.feature_accel=false bypasses isActive() even when FORCE=true.
+            System.clearProperty("marrow.accel.features");
+            Class<?> forceCls = loadFreshFeatureAccelState(bytes);
+            check(forceCls.getField("FORCE").getBoolean(null), "isolated FORCE=true");
+            check((Boolean) forceCls.getMethod("isActive").invoke(null), "isolated FORCE active by default");
+            PerfAccelConfig.applyConfig("vessel.feature_accel", "false");
+            check(!(Boolean) forceCls.getMethod("isActive").invoke(null),
+                "isolated vessel.feature_accel=false bypasses FORCE");
+        } finally {
+            System.setProperties(saved);
             PerfAccelConfig.resetFromSystemProperties();
         }
     }
@@ -121,6 +194,7 @@ public final class FeatureAccelParityTest {
             return;
         }
         testCompileOnlyState();
+        testIsolatedExplicitOffAndForcePrecedence();
         if (PerfAccelConfig.isExplicitlyFalse(System.getProperty("marrow.accel.features"))) {
             check(FeatureAccelState.EXPLICIT_OFF && !FeatureAccelState.FORCE, "explicit false overrides force");
         }

@@ -226,6 +226,20 @@ public final class NetSyncAccelParityTest {
                     NetSyncAccelState.syncFromVessel(true);
                     check(!NetSyncAccelState.isActive(), "sync under " + profile);
                 }
+                // Direct per-module bypass without calling syncFromVessel (canonical vessel.* wins).
+                PerfAccelConfig.resetFromSystemProperties();
+                NetSyncAccelState.netSyncAccel = true;
+                check(NetSyncAccelState.isActive(), "active after reset");
+                PerfAccelConfig.applyConfig("net_sync_accel.enabled", "false");
+                check(!NetSyncAccelState.isActive(), "net_sync_accel.enabled=false bypasses immediately");
+                PerfAccelConfig.applyConfig("vessel.net_sync_accel", "true");
+                check(NetSyncAccelState.isActive(),
+                    "canonical vessel.net_sync_accel=true overrides net_sync_accel.enabled=false");
+                PerfAccelConfig.applyConfig("vessel.net_sync_accel", "false");
+                check(!NetSyncAccelState.isActive(), "vessel.net_sync_accel=false bypasses immediately");
+                PerfAccelConfig.applyConfig("net_sync_accel.enabled", "true");
+                check(!NetSyncAccelState.isActive(),
+                    "canonical vessel.net_sync_accel=false overrides net_sync_accel.enabled=true");
             } finally {
                 PerfAccelConfig.resetFromSystemProperties();
             }
