@@ -381,3 +381,47 @@ test "issue_363_364_runtime_world_query_queue_and_byte_caps" {
         assert st.in_flight.is_empty() && st.done.is_empty() && st.unclaimed.is_empty() && st.mod_bytes.is_empty()
     }
 }
+
+test "world_query_issue_3035_poll_single_pass_compaction_fifo" {
+    let st: WorldQueryState = rt_world_query_state_new()
+    // Interleave slot 1 (OK+payload, MISSING, ERR, CANCELLED) with slots 2 and 3.
+    let m1 = marrow.world_query_done_empty()
+    m1.id = 1u64; m1.kind = marrow.WQ_KIND_REGIONS; m1.status = marrow.WQ_STATUS_OK
+    wq_publish_completed(mut st, 1u32, m1, [10u8, 20u8, 30u8])
+    let m2 = marrow.world_query_done_empty()
+    m2.id = 2u64; m2.kind = marrow.WQ_KIND_SAVED_CHUNK; m2.status = marrow.WQ_STATUS_MISSING
+    wq_publish_completed(mut st, 2u32, m2, Vec.new<u8>())
+    let m3 = marrow.world_query_done_empty()
+    m3.id = 3u64; m3.kind = marrow.WQ_KIND_SAVED_CHUNK; m3.status = marrow.WQ_STATUS_ERR
+    wq_publish_completed(mut st, 1u32, m3, Vec.new<u8>())
+    let m4 = marrow.world_query_done_empty()
+    m4.id = 4u64; m4.kind = marrow.WQ_KIND_REGIONS; m4.status = marrow.WQ_STATUS_OK
+    wq_publish_completed(mut st, 3u32, m4, [99u8])
+    let m5 = marrow.world_query_done_empty()
+    m5.id = 5u64; m5.kind = marrow.WQ_KIND_SAVED_CHUNK; m5.status = marrow.WQ_STATUS_CANCELLED
+    wq_publish_completed(mut st, 1u32, m5, Vec.new<u8>())
+
+    // Partial poll (cap 2) returns 1 and 3 in FIFO order, leaves 2, 4, 5 in FIFO order.
+    let out2: [marrow.WorldQueryDone; 2] = [marrow.world_query_done_empty(); 2]
+    assert wq_poll_slice_in(mut st, 1u32, mut out2) == 2u32
+    assert out2[0u64].id == 1u64 && out2[1u64].id == 3u64
+    assert st.done.len() == 3u64
+    assert st.done[0u64].meta.id == 2u64 && st.done[1u64].meta.id == 4u64 && st.done[2u64].meta.id == 5u64
+    assert st.unclaimed.len() == 1u64 && st.unclaimed[0u64].meta.id == 1u64
+    assert wq_mod_bytes_get(st, 1u32) == 3u64 && wq_mod_bytes_get(st, 3u32) == 1u64
+
+    // Empty poll and no-match poll leave queue untouched.
+    let out0: [marrow.WorldQueryDone; 0] = []
+    assert wq_poll_slice_in(mut st, 1u32, mut out0) == 0u32
+    assert wq_poll_slice_in(mut st, 9u32, mut out2) == 0u32
+    assert st.done.len() == 3u64
+
+    // Remaining slot 1 entry.
+    assert wq_poll_slice_in(mut st, 1u32, mut out2) == 1u32
+    assert out2[0u64].id == 5u64
+    assert st.done.len() == 2u64 && st.done[0u64].meta.id == 2u64 && st.done[1u64].meta.id == 4u64
+
+    // Clearing slot 2 keeps slot 3 intact in order.
+    assert wq_clear_slot_in(mut st, 2u32, false)
+    assert st.done.len() == 1u64 && st.done[0u64].meta.id == 4u64
+}

@@ -710,14 +710,24 @@ priv fn wq_clear_slot_in(mut st: WorldQueryState, mod_slot: u32, notify_host: bo
         }
     }
 
-    let di: u64 = 0u64
-    while di < st.done.len() {
-        if st.done[di].mod_slot == mod_slot {
+    let dn: u64 = st.done.len()
+    let dw: u64 = 0u64
+    let dr: u64 = 0u64
+    while dr < dn {
+        if st.done[dr].mod_slot == mod_slot {
             any = true
-            let _d: Option<WqDoneEntry> = wq_remove_done_ordered(mut st.done, di)
         } else {
-            di += 1u64
+            if dw != dr {
+                let hole: WqDoneEntry = WqDoneEntry { mod_slot: 0u32, meta: marrow.world_query_done_empty(), payload: Vec.new<u8>() }
+                let keep: WqDoneEntry = std.mem.replace<WqDoneEntry>(mut st.done[dr], move hole)
+                st.done[dw] = move keep
+            }
+            dw += 1u64
         }
+        dr += 1u64
+    }
+    if dw < dn {
+        st.done.truncate(dw)
     }
 
     let ui: u64 = 0u64
@@ -1071,13 +1081,17 @@ priv fn wq_drain_resp_in(mut st: WorldQueryState, diag_ring_addr: u64) -> u32 ne
 
 priv fn wq_poll_slice_in(mut st: WorldQueryState, mod_slot: u32, mut out: [marrow.WorldQueryDone]) -> u32 {
     let cap: u64 = out.len()
+    if cap == 0u64 || st.done.is_empty() {
+        return 0u32
+    }
+    let n: u64 = st.done.len()
     let written: u64 = 0u64
-    let i: u64 = 0u64
-    while written < cap && i < st.done.len() {
-        if st.done[i].mod_slot == mod_slot {
-            let .Some(d) = wq_remove_done_ordered(mut st.done, i) else {
-                break
-            }
+    let w: u64 = 0u64
+    let r: u64 = 0u64
+    while r < n {
+        if written < cap && st.done[r].mod_slot == mod_slot {
+            let dummy: WqDoneEntry = WqDoneEntry { mod_slot: 0u32, meta: marrow.world_query_done_empty(), payload: Vec.new<u8>() }
+            let d: WqDoneEntry = std.mem.replace<WqDoneEntry>(mut st.done[r], move dummy)
             out[written] = d.meta
             written += 1u64
             if d.meta.status == marrow.WQ_STATUS_OK && d.payload.len() > 0u64 {
@@ -1086,8 +1100,17 @@ priv fn wq_poll_slice_in(mut st: WorldQueryState, mod_slot: u32, mut out: [marro
                 wq_mod_bytes_sub(mut st, mod_slot, d.payload.len())
             }
         } else {
-            i += 1u64
+            if w != r {
+                let hole: WqDoneEntry = WqDoneEntry { mod_slot: 0u32, meta: marrow.world_query_done_empty(), payload: Vec.new<u8>() }
+                let keep: WqDoneEntry = std.mem.replace<WqDoneEntry>(mut st.done[r], move hole)
+                st.done[w] = move keep
+            }
+            w += 1u64
         }
+        r += 1u64
+    }
+    if w < n {
+        st.done.truncate(w)
     }
     written.to_u32()
 }
