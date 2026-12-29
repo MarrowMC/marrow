@@ -439,8 +439,10 @@ test "fluid_chem_extreme_saturation" {
     let t0: u32 = FluidPool.add_tank(mut p, I64_MAX, I64_MAX, 1u32, I64_MAX)
     let t1: u32 = FluidPool.add_tank(mut p, I64_MAX, 0i64, FLUID_EMPTY, I64_MAX)
     let moved: i64 = FluidPool.equalize_pair(mut p, t0, t1, I64_MAX)
-    assert moved == I64_MAX - (I64_MAX / 2i64)
-    assert p.amount[0u64] == I64_MAX / 2i64
+    assert moved == I64_MAX / 2i64
+    assert p.amount[0u64] == I64_MAX - (I64_MAX / 2i64)
+    assert p.amount[1u64] == I64_MAX / 2i64
+    assert FluidPool.equalize_pair(mut p, t1, t0, I64_MAX) == 0i64
 
     // Direct negative and over-capacity mutation resilience.
     let pb: FluidPool = FluidPool.new()
@@ -1465,4 +1467,63 @@ test "issue_2868_radiation_field_retains_sub_nsv_remainder_across_ticks" {
     assert RadiationField.expose_entity(mut fd, 10u64, 0i32, 0i32, 0i32, 1u32) == 0i64
     RadiationField.decay_entities(mut fd, 0i64, 1u32)
     assert fd.entity_id.is_empty() && fd.entity_dose_nsv.is_empty()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn t2869_eq_no_alloc(mut p: FluidPool, a: u32, b: u32, lim: i64) -> i64 {
+    FluidPool.equalize_pair(mut p, a, b, lim)
+}
+
+test "issue_2869_fluid_pool_equalize_pair_is_nearest_and_symmetric" {
+    // 1. Nearly balanced 1/81,000 vs 99/8,100,000 stays stationary in both orientations.
+    let p: FluidPool = FluidPool.new()
+    let a: u32 = FluidPool.add_tank(mut p, 81_000i64, 1i64, 1u32, 100i64)
+    let b: u32 = FluidPool.add_tank(mut p, 8_100_000i64, 99i64, 1u32, 100i64)
+    assert t2869_eq_no_alloc(mut p, b, a, 100i64) == 0i64
+    assert t2869_eq_no_alloc(mut p, a, b, 100i64) == 0i64
+    assert p.amount[0u64] == 1i64 && p.amount[1u64] == 99i64
+
+    // Starting from (0, 100), both orientations move 1 droplet into the small tank to reach (1, 99).
+    for swap in [false, true] {
+        let q: FluidPool = FluidPool.new()
+        let qa: u32 = FluidPool.add_tank(mut q, 81_000i64, 0i64, FLUID_EMPTY, 100i64)
+        let qb: u32 = FluidPool.add_tank(mut q, 8_100_000i64, 100i64, 1u32, 100i64)
+        let m: i64 = if swap { t2869_eq_no_alloc(mut q, qb, qa, 100i64) } else { t2869_eq_no_alloc(mut q, qa, qb, 100i64) }
+        assert m == (if swap { 1i64 } else { -1i64 })
+        assert q.amount[0u64] == 1i64 && q.amount[1u64] == 99i64
+        assert t2869_eq_no_alloc(mut q, qa, qb, 100i64) == 0i64
+        assert t2869_eq_no_alloc(mut q, qb, qa, 100i64) == 0i64
+    }
+
+    // 2. Property sweep: endpoint-swap symmetry, exact conservation, and idempotence (no ping-pong).
+    let caps: [(i64, i64); 5] = [(1i64, 1i64), (2i64, 2i64), (3i64, 7i64), (10i64, 100i64), (81_000i64, 8_100_000i64)]
+    let p1: FluidPool = FluidPool.with_capacity(2u64, 0u64)
+    let p2: FluidPool = FluidPool.with_capacity(2u64, 0u64)
+    let _ = FluidPool.add_tank(mut p1, 1i64, 0i64, FLUID_EMPTY, I64_MAX)
+    let _ = FluidPool.add_tank(mut p1, 1i64, 0i64, FLUID_EMPTY, I64_MAX)
+    let _ = FluidPool.add_tank(mut p2, 1i64, 0i64, FLUID_EMPTY, I64_MAX)
+    let _ = FluidPool.add_tank(mut p2, 1i64, 0i64, FLUID_EMPTY, I64_MAX)
+    for (ca, cb) in caps {
+        for aa_raw in [0i64, 1i64, 2i64, 5i64, ca] {
+            let aa: i64 = min_i64(aa_raw, ca)
+            for ab_raw in [0i64, 1i64, 3i64, 50i64, 99i64, cb] {
+                let ab: i64 = min_i64(ab_raw, cb)
+                p1.capacity[0u64] = ca; p1.capacity[1u64] = cb
+                p1.amount[0u64] = aa; p1.amount[1u64] = ab
+                p1.fluid_id[0u64] = if aa > 0i64 { 1u32 } else { FLUID_EMPTY }
+                p1.fluid_id[1u64] = if ab > 0i64 { 1u32 } else { FLUID_EMPTY }
+                p2.capacity[0u64] = ca; p2.capacity[1u64] = cb
+                p2.amount[0u64] = aa; p2.amount[1u64] = ab
+                p2.fluid_id[0u64] = p1.fluid_id[0u64]
+                p2.fluid_id[1u64] = p1.fluid_id[1u64]
+                let m1: i64 = t2869_eq_no_alloc(mut p1, 0u32, 1u32, I64_MAX)
+                let m2: i64 = t2869_eq_no_alloc(mut p2, 1u32, 0u32, I64_MAX)
+                assert m1 == -m2
+                assert p1.amount[0u64] == p2.amount[0u64] && p1.amount[1u64] == p2.amount[1u64]
+                assert p1.amount[0u64] + p1.amount[1u64] == aa + ab
+                assert t2869_eq_no_alloc(mut p1, 1u32, 0u32, I64_MAX) == 0i64
+                assert t2869_eq_no_alloc(mut p1, 0u32, 1u32, I64_MAX) == 0i64
+            }
+        }
+    }
 }

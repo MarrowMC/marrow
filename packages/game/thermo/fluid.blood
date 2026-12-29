@@ -161,9 +161,23 @@ pub fn FluidPool.equalize_pair(mut p: FluidPool, a: u32, b: u32, max_rate: i64) 
     if lim <= 0i64 {
         return 0i64
     }
-    let total_u: u64 = aa.to_u64() + ab.to_u64()
-    let cap_u: u64 = ca.to_u64() + cb.to_u64()
-    let target_a: i64 = min_u64(mul_div_u64(total_u, ca.to_u64(), cap_u), ca.to_u64()).to_i64()
+    let aa_u: u64 = aa.to_u64()
+    let ca_u: u64 = ca.to_u64()
+    let total_u: u64 = aa_u + ab.to_u64()
+    let cap_u: u64 = ca_u + cb.to_u64()
+    // Minimize |x / ca - (total - x) / cb| == |x * cap - total * ca| / (ca * cb).
+    // On an exact tie (r == cap - r), pick whichever of q or q + 1 is closer to
+    // the current amount so ties stay stationary and swapping (a, b) is symmetric.
+    let dm: DivModU64 = div_mod_u128_u64(mul_u64_wide(total_u, ca_u), cap_u)
+    let rem_hi: u64 = cap_u - dm.r
+    let target_u: u64 = if dm.q >= ca_u {
+        ca_u
+    } else if dm.r > rem_hi || (dm.r == rem_hi && aa_u > dm.q) {
+        dm.q + 1u64
+    } else {
+        dm.q
+    }
+    let target_a: i64 = target_u.to_i64()
     if aa > target_a {
         let moved: i64 = min_i64(aa - target_a, min_i64(lim, min_i64(aa, cb - ab)))
         if moved <= 0i64 {
