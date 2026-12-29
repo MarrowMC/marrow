@@ -1123,26 +1123,60 @@ priv fn describe_req_failure(
         return (PRI_CONFLICT, format_pair_conflict(st, pkg, reqs[pair_a.to_u64()], reqs[pair_b.to_u64()], roots, catalog))
     }
 
+    // No single pair is disjoint. When multiple callers each match at least one candidate,
+    // this is a multi-way conflict (3+ constraints): report every restricting caller so none
+    // of the constraints needed to explain the failure are omitted.
+    let restricting: Vec<ActiveEdge> = []
+    let all_match_some: bool = reqs.len() >= 2u64
+    let r_i: u64 = 0u64
+    while r_i < reqs.len() {
+        let re: ActiveEdge = reqs[r_i]
+        let matched: u64 = 0u64
+        let ck: u64 = 0u64
+        while ck < cands.len() {
+            if edge_matches(re, roots, catalog, catalog[cands[ck].to_u64()].version) {
+                matched += 1u64
+            }
+            ck += 1u64
+        }
+        if matched == 0u64 {
+            all_match_some = false
+        }
+        if re.caller_cat >= 0i32 || matched < cands.len() {
+            restricting.push(re)
+        }
+        r_i += 1u64
+    }
+    let show: [ActiveEdge] = if all_match_some && restricting.len() >= 2u64 {
+        restricting.view_of()
+    } else {
+        reqs.view_of()
+    }
+    let is_multi_conflict: bool = all_match_some && show.len() >= 2u64
     let buf: std.bytes.Bytes = std.bytes.Bytes.new()
-    buf.push_str("no matching version for package '")
+    if is_multi_conflict {
+        buf.push_str("version conflict for package '")
+    } else {
+        buf.push_str("no matching version for package '")
+    }
     buf.push_str(st.pkg_names[pkg])
     buf.push_str("': ")
     let m: u64 = 0u64
-    while m < reqs.len() {
+    while m < show.len() {
         if m > 0u64 {
             buf.push_str("; ")
         }
-        buf.push_str(format_caller(reqs[m], catalog))
+        buf.push_str(format_caller(show[m], catalog))
         buf.push_str(" requires ")
         buf.push_str(st.pkg_names[pkg])
         buf.push_byte(' ')
-        buf.push_str(edge_req_str(reqs[m], roots, catalog))
+        buf.push_str(edge_req_str(show[m], roots, catalog))
         m += 1u64
     }
     buf.push_str(" (available: ")
     push_available_versions(mut buf, st, pkg, catalog)
     buf.push_byte(')')
-    (PRI_MISSING, finish_utf8(buf))
+    (if is_multi_conflict { PRI_CONFLICT } else { PRI_MISSING }, finish_utf8(buf))
 }
 
 priv fn format_pair_conflict(
@@ -1208,17 +1242,17 @@ priv fn first_conflicting_req_for(
                 }
                 k += 1u64
             }
-            let non_root: u8 = if ae.caller_cat >= 0i32 { 1u8 } else { 0u8 }
-            let score: u8 = if !any_shared && a_any && b_any {
-                5u8 + non_root
-            } else if !any_shared {
-                3u8 + non_root
-            } else {
-                1u8 + non_root
-            }
-            if score > best_score {
-                best_score = score
-                best = .Some(ae)
+            if !any_shared {
+                let non_root: u8 = if ae.caller_cat >= 0i32 { 1u8 } else { 0u8 }
+                let score: u8 = if a_any && b_any {
+                    5u8 + non_root
+                } else {
+                    3u8 + non_root
+                }
+                if score > best_score {
+                    best_score = score
+                    best = .Some(ae)
+                }
             }
         }
         i += 1u64
@@ -1249,6 +1283,45 @@ priv fn describe_outgoing_mismatch(
         b.push_str(" (selected ")
         b.push_str(format_version(t_rel.version))
         b.push_str("), while ")
+    } else {
+        // No single active requirement is pairwise disjoint from `dep.req`; list all active
+        // restricting callers (preferring non-root callers when present) so multi-way conflicts
+        // never blame just two compatible ranges.
+        let non_root_reqs: Vec<ActiveEdge> = []
+        let all_reqs: Vec<ActiveEdge> = []
+        let ri: u64 = 0u64
+        while ri < st.active_reqs.len() {
+            let ae: ActiveEdge = st.active_reqs[ri]
+            if ae.target_pkg == target {
+                all_reqs.push(ae)
+                if ae.caller_cat >= 0i32 {
+                    non_root_reqs.push(ae)
+                }
+            }
+            ri += 1u64
+        }
+        let show: [ActiveEdge] = if non_root_reqs.len() > 0u64 {
+            non_root_reqs.view_of()
+        } else {
+            all_reqs.view_of()
+        }
+        if show.len() > 0u64 {
+            let si: u64 = 0u64
+            while si < show.len() {
+                if si > 0u64 {
+                    b.push_str("; ")
+                }
+                b.push_str(format_caller(show[si], catalog))
+                b.push_str(" requires ")
+                b.push_str(t_rel.name)
+                b.push_byte(' ')
+                b.push_str(edge_req_str(show[si], roots, catalog))
+                si += 1u64
+            }
+            b.push_str(" (selected ")
+            b.push_str(format_version(t_rel.version))
+            b.push_str("), while ")
+        }
     }
     b.push_str(format_release_label(caller_rel))
     b.push_str(" requires ")

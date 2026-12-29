@@ -941,3 +941,41 @@ test "issue_3051_mrv_avoids_thrashing_across_unrelated_multi_version_mods" {
         assert find_selected(res, "zapp") == .Some(if two_ver_consumer { "2.0.0" } else { "1.0.0" })
     }
 }
+
+test "issue_3057_three_way_conflict_names_all_three_constraints" {
+    // Every pair of (xx: >=2, yy: =1 || =3, zz: <3) shares a candidate in {1, 2, 3},
+    // but the three together have no solution.
+    // Case 1: single-version consumers (picked before lib -> describe_req_failure).
+    let cat1: Vec<PkgRelease> = [
+        PkgRelease { name: "lib", version: parse_version("1.0.0")?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [], blake3_hex: "" },
+        PkgRelease { name: "lib", version: parse_version("2.0.0")?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [], blake3_hex: "" },
+        PkgRelease { name: "lib", version: parse_version("3.0.0")?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [], blake3_hex: "" },
+        PkgRelease { name: "xx", version: parse_version("1.0.0")?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [req_dep("lib", ">=2")?], blake3_hex: "" },
+        PkgRelease { name: "yy", version: parse_version("1.0.0")?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [req_dep("lib", "=1 || =3")?], blake3_hex: "" },
+        PkgRelease { name: "zz", version: parse_version("1.0.0")?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [req_dep("lib", "<3")?], blake3_hex: "" },
+    ]
+    let roots: Vec<DepEdge> = [req_dep("lib", "*")?, req_dep("xx", "*")?, req_dep("yy", "*")?, req_dep("zz", "*")?]
+    let r1: ResolveResult = resolve(roots, cat1, DEFAULT_MAX_STEPS)
+    assert !r1.ok
+    assert r1.explanation.contains("version conflict for package 'lib'")
+    assert r1.explanation.contains("xx 1.0.0 requires lib >=2")
+    assert r1.explanation.contains("yy 1.0.0 requires lib =1 || =3")
+    assert r1.explanation.contains("zz 1.0.0 requires lib <3")
+
+    // Case 2: 4-version consumers so lib (3 versions) is selected first (describe_outgoing_mismatch).
+    let cat2: Vec<PkgRelease> = [
+        PkgRelease { name: "lib", version: parse_version("1.0.0")?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [], blake3_hex: "" },
+        PkgRelease { name: "lib", version: parse_version("2.0.0")?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [], blake3_hex: "" },
+        PkgRelease { name: "lib", version: parse_version("3.0.0")?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [], blake3_hex: "" },
+    ]
+    for v in ["1.0.0", "2.0.0", "3.0.0", "4.0.0"] {
+        cat2.push(PkgRelease { name: "xx", version: parse_version(v)?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [req_dep("lib", ">=2")?], blake3_hex: "" })
+        cat2.push(PkgRelease { name: "yy", version: parse_version(v)?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [req_dep("lib", "=1 || =3")?], blake3_hex: "" })
+        cat2.push(PkgRelease { name: "zz", version: parse_version(v)?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [req_dep("lib", "<3")?], blake3_hex: "" })
+    }
+    let r2: ResolveResult = resolve(roots, cat2, DEFAULT_MAX_STEPS)
+    assert !r2.ok
+    assert r2.explanation.contains("xx ") && r2.explanation.contains(">=2")
+    assert r2.explanation.contains("yy ") && r2.explanation.contains("=1 || =3")
+    assert r2.explanation.contains("zz ") && r2.explanation.contains("<3")
+}
