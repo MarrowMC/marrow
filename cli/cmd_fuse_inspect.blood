@@ -588,6 +588,8 @@ priv struct FuseExtraOptions {
     /// When true (set by `marrow fuse --compile`), rejects non-packable manifest IDs
     /// before staging or compiling, matching `marrow check` and `marrow pack`.
     pub require_packable_ids: bool = false
+    /// When true (`--check-sides`), reports required `Mod`-to-`Mod` edges between disjoint `.Client` and `.Server` sides without failing the build.
+    pub check_sides: bool = false
 }
 
 priv fn fuse_extra_opts_empty() -> FuseExtraOptions {
@@ -846,6 +848,8 @@ priv struct FuseRunResult {
     pub timeout: Option<FuseTimeoutDiag> = .None
     /// Decisions recorded for declared `optional_deps` on selected mods.
     pub optional_deps: Vec<manifest.ResolvedOptionalDep> = []
+    /// Required `Mod`-to-`Mod` edges between disjoint `.Client` and `.Server` sides (populated when `--check-sides` is set).
+    pub disjoint_side_deps: Vec<DisjointSideEdge> = []
 }
 
 priv fn empty_fuse_run_err(msg: str) -> FuseRunResult {
@@ -1196,6 +1200,21 @@ priv fn fuse_inject_skipped_archives_json(json_text: str, archives: [str]) -> st
     jb.push_u64(archives.len())
     jb.push_str(",\"skipped_marrow_archives\":")
     fuse_json_push_str_array(mut jb, sample)
+    jb.push_byte('}')
+    bytes_to_str_lossy(jb)
+}
+
+// Appends `"disjoint_side_deps":[...]` to a successful `marrow fuse --json` object when `--check-sides` is requested.
+priv fn fuse_inject_disjoint_side_deps_json(json_text: str, edges: [DisjointSideEdge]) -> str {
+    let n: u64 = json_text.len()
+    if n < 2u64 || json_text.byte(n - 1u64) != '}' {
+        return json_text.clone()
+    }
+    let jb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 32u64 + edges.len() * 160u64)
+    let raw: [u8] = json_text
+    jb.push_bytes(raw[0u64..n - 1u64])
+    jb.push_byte(',')
+    cli_push_disjoint_side_edges_json(mut jb, edges)
     jb.push_byte('}')
     bytes_to_str_lossy(jb)
 }
@@ -1960,6 +1979,17 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
         total_ns: total_ns
     }
 
+    let disjoint_side_deps: Vec<DisjointSideEdge> = if extra.check_sides {
+        cli_collect_disjoint_side_edges(mods.view_of(), solved.order.view_of())
+    } else {
+        Vec.new<DisjointSideEdge>()
+    }
+    let dsi: u64 = 0u64
+    while dsi < disjoint_side_deps.len() {
+        warnings.push(cli_format_disjoint_side_warning(disjoint_side_deps[dsi]))
+        dsi += 1u64
+    }
+
     FuseRunResult {
         summary: FusedPackSummary {
             mc_ver: mc_ver.clone()
@@ -1992,6 +2022,7 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
         warnings: move warnings
         timings: timings
         optional_deps: move solved.optional_deps
+        disjoint_side_deps: move disjoint_side_deps
         largest_inputs: FuseLargestInputs {
             blood_files: move top_blood
             asset_data_dirs: move fin.top_asset_data_dirs
@@ -11170,6 +11201,17 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
         total_ns: total_ns
     }
 
+    let disjoint_side_deps: Vec<DisjointSideEdge> = if extra.check_sides {
+        cli_collect_disjoint_side_edges(mods.view_of(), solved.order.view_of())
+    } else {
+        Vec.new<DisjointSideEdge>()
+    }
+    let dsi: u64 = 0u64
+    while dsi < disjoint_side_deps.len() {
+        warnings.push(cli_format_disjoint_side_warning(disjoint_side_deps[dsi]))
+        dsi += 1u64
+    }
+
     let (union_ext_hooks, has_audio_tick): (u64, bool) = fuse_union_extra_hooks(mods.view_of(), solved.order.view_of())
     .Ok(FuseRunResult {
         summary: FusedPackSummary {
@@ -11203,6 +11245,7 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
         warnings: move warnings
         timings: timings
         optional_deps: move solved.optional_deps
+        disjoint_side_deps: move disjoint_side_deps
         largest_inputs: FuseLargestInputs {
             blood_files: move top_blood
             asset_data_dirs: move fin.top_asset_data_dirs
@@ -11568,6 +11611,7 @@ priv fn fuse_compile_mods_dir_with_outputs_and_db_tasks(
         allow_files: extra.allow_files
         exclude_tests: extra.exclude_tests
         allow_external_deps: extra.allow_external_deps
+        check_sides: extra.check_sides
     }
     let default_sdk: str = find_sdk_workspace_ancestor(mods_dir) ?? ""
     let use_default_assemble: bool = sdk_dir.len() == 0u64
@@ -11848,7 +11892,7 @@ priv fn fuse_take_flag_val(args: Vec<str>, mut i: u64, flag: str) -> Result<str,
     .Ok(move v)
 }
 
-priv const FUSE_HELP_USAGE: str = "usage: marrow fuse [--compile] <mod-or-mods-dir> -o <out.clot> [--mc 26.4.1] [--sdk <dir>] [--db <dir>] [--clean] [--merge-clot <path>]... [--assets-dir <dir>]... [--assets-zip <file.zip>]... [--assets-from <dir>|--include-upstream <dir>]... [--no-export-content] [--no-vessel-patches] [--lock <marrow.lock>] [--dispatch <generated_dispatch.blood>] [--release|--dev] [--opt=0|2] [--sandbox] [--allow-input-write] [--allow-files] [--exclude-tests] [--allow-host-caps] [--allow-external-deps] [--include-c-tags] [--timings] [--json]"
+priv const FUSE_HELP_USAGE: str = "usage: marrow fuse [--compile] <mod-or-mods-dir> -o <out.clot> [--mc 26.4.1] [--sdk <dir>] [--db <dir>] [--clean] [--merge-clot <path>]... [--assets-dir <dir>]... [--assets-zip <file.zip>]... [--assets-from <dir>|--include-upstream <dir>]... [--no-export-content] [--no-vessel-patches] [--lock <marrow.lock>] [--dispatch <generated_dispatch.blood>] [--release|--dev] [--opt=0|2] [--sandbox] [--allow-input-write] [--allow-files] [--exclude-tests] [--allow-host-caps] [--allow-external-deps] [--check-sides] [--include-c-tags] [--timings] [--json]"
 
 priv fn cmd_fuse(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
     provide { std.tasks.Tasks.Deterministic } {
@@ -12024,6 +12068,8 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
             allow_host = true
         } else if a == "--allow-external-deps" {
             extra.allow_external_deps = true
+        } else if a == "--check-sides" {
+            extra.check_sides = true
         } else if a == "--include-c-tags" {
             include_c_tags = true
         } else if a == "--c-tags-only" {
@@ -12205,6 +12251,7 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
     }
     let timeout_diag: Option<FuseTimeoutDiag> = move run.timeout
     let opt_deps: Vec<manifest.ResolvedOptionalDep> = move run.optional_deps
+    let disjoint_sides: Vec<DisjointSideEdge> = move run.disjoint_side_deps
     if res.err.len() > 0u64 {
         if as_json {
             let fdiags: Vec<CliDiag> = Vec.new<CliDiag>()
@@ -12273,7 +12320,12 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
         let fjs: str = format_fuse_json_full(out_clot, lock_path, dispatch_path, res, c_tag_count, c_tags_only, total_us, total_ms, upstream_summary, warnings, timings, largest_inputs)
         let fjs_arch: str = fuse_inject_skipped_archives_json(cli_inject_assets_zips_json(fjs, f_az_metas), skipped_archives.view_of())
         let fjs_opt: str = fuse_inject_optional_deps_json(fjs_arch, opt_deps.view_of())
-        out_line(cli_diag_inject_json_object(fjs_opt, fdiags))
+        let fjs_sides: str = if extra.check_sides {
+            fuse_inject_disjoint_side_deps_json(fjs_opt, disjoint_sides.view_of())
+        } else {
+            move fjs_opt
+        }
+        out_line(cli_diag_inject_json_object(fjs_sides, fdiags))
     } else {
         let short_b3: str = if res.blake3_hex.len() >= 16u64 { res.blake3_hex[0u64..16u64].clone() } else { res.blake3_hex.clone() }
         let metrics: ClotSectionMetrics = inspect_clot_metrics(res.image.view_of())
@@ -19361,6 +19413,83 @@ test "issue_3391_fuse_rejects_library_with_runtime_hooks" {
         assert ok_mod.summary.err.len() == 0u64
         let ticks: [u8] = pack.hook_table_slice(ok_mod.summary.image.view_of(), 3u64)
         assert ticks.len() == 2u64 && std.bytes.load_u16_le(ticks, 0u64) == 0u16
+    }
+}
+
+test "issue_3394_check_sides_flags_disjoint_required_mod_edges_on_request" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3394-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let sides: str = pjoin(base, "sides")
+        let out_clot: str = pjoin(base, "out.clot")
+        let out_lock: str = pjoin(base, "marrow.lock")
+        let out_disp: str = pjoin(base, "generated_dispatch.blood")
+
+        // Server -> Client direct edge, plus Client -> Server via `provides` alias (selected 2.0.0 Server over rejected 1.0.0 Both).
+        // Also includes ignored edges: .Both provider, optional_deps, and non-Mod (Library).
+        assert fs_write_text(pjoin(sides, "buoy/marrow.blood"), "Mod { id: \"buoy\" version: \"0.1.0\" side: .Client mc: [\"26.4.1\"] hooks: [.ClientTick] deps: [] }\n")
+        assert fs_write_text(pjoin(sides, "pilot/marrow.blood"), "Mod { id: \"pilot\" version: \"0.1.0\" side: .Server mc: [\"26.4.1\"] hooks: [.ServerTick] deps: [\"buoy\", \"common\", \"clib\"] }\n")
+        assert fs_write_text(pjoin(sides, "common/marrow.blood"), "Mod { id: \"common\" version: \"0.1.0\" side: .Both mc: [\"26.4.1\"] deps: [] }\n")
+        assert fs_write_text(pjoin(sides, "clib/marrow.blood"), "Library { id: \"clib\" version: \"0.1.0\" side: .Client mc: [\"26.4.1\"] deps: [] }\n")
+        assert fs_write_text(pjoin(sides, "sim1/marrow.blood"), "Mod { id: \"sim\" version: \"1.0.0\" side: .Both mc: [\"26.4.1\"] provides: [\"sim-api\"] deps: [] }\n")
+        assert fs_write_text(pjoin(sides, "sim2/marrow.blood"), "Mod { id: \"sim\" version: \"2.0.0\" side: .Server mc: [\"26.4.1\"] provides: [\"sim-api\"] deps: [] }\n")
+        assert fs_write_text(pjoin(sides, "hud/marrow.blood"), "Mod { id: \"hud\" version: \"1.0.0\" side: .Client mc: [\"26.4.1\"] deps: [Dep { id: \"sim-api\", req: \"=2.0.0\" }] optional_deps: [\"pilot\"] }\n")
+
+        // 1. Default (no --check-sides): succeeds silently without disjoint_side_deps.
+        assert cmd_tree(["tree", sides.clone(), "--json"]) == 0u8
+        let jt_def: str = install_capture_take(out_cap)
+        assert is_valid_json_text(jt_def.trim()) && !jt_def.contains("disjoint_side_deps")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_fuse(["fuse", sides.clone(), "-o", out_clot.clone(), "--lock", out_lock.clone(), "--dispatch", out_disp.clone(), "--mc", "26.4.1", "--json"]) == 0u8
+        let jf_def: str = install_capture_take(out_cap)
+        assert is_valid_json_text(jf_def.trim()) && !jf_def.contains("disjoint_side_deps") && !jf_def.contains("disjoint side dependency")
+        let _ = install_capture_take(err_cap)
+
+        // 2. With --check-sides: both tree and fuse succeed (exit 0) and report exactly the 2 disjoint Mod-to-Mod edges.
+        let exp1: str = "{\"consumer\":\"pilot\",\"consumer_version\":\"0.1.0\",\"consumer_side\":\"Server\",\"dep\":\"buoy\",\"provider\":\"buoy\",\"provider_version\":\"0.1.0\",\"provider_side\":\"Client\"}"
+        let exp2: str = "{\"consumer\":\"hud\",\"consumer_version\":\"1.0.0\",\"consumer_side\":\"Client\",\"dep\":\"sim-api\",\"provider\":\"sim\",\"provider_version\":\"2.0.0\",\"provider_side\":\"Server\"}"
+
+        assert cmd_tree(["tree", sides.clone(), "--check-sides", "--json"]) == 0u8
+        let jt: str = install_capture_take(out_cap)
+        assert is_valid_json_text(jt.trim())
+        assert jt.contains(exp1) && jt.contains(exp2)
+        assert !jt.contains("\"provider\":\"common\"") && !jt.contains("\"provider\":\"clib\"") && !jt.contains("\"provider\":\"pilot\"")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_tree(["tree", sides.clone(), "--check-sides"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        let et: str = install_capture_take(err_cap)
+        assert et.contains("warning: disjoint side dependency: pilot 0.1.0 (Server) requires buoy 0.1.0 (Client)")
+        assert et.contains("warning: disjoint side dependency: hud 1.0.0 (Client) requires sim 2.0.0 (Server) via alias 'sim-api'")
+
+        assert cmd_fuse(["fuse", sides.clone(), "-o", out_clot.clone(), "--lock", out_lock.clone(), "--dispatch", out_disp.clone(), "--mc", "26.4.1", "--check-sides", "--json"]) == 0u8
+        let jf: str = install_capture_take(out_cap)
+        assert is_valid_json_text(jf.trim())
+        assert jf.contains(exp1) && jf.contains(exp2)
+        assert jf.contains("disjoint side dependency: pilot 0.1.0 (Server) requires buoy 0.1.0 (Client)")
+        let _ = install_capture_take(err_cap)
+
+        // 3. Clean graph (all .Both / optional / non-Mod) emits an empty array when --check-sides is set.
+        assert fs_write_text(pjoin(sides, "buoy/marrow.blood"), "Mod { id: \"buoy\" version: \"0.1.0\" side: .Both mc: [\"26.4.1\"] deps: [] }\n")
+        assert fs_write_text(pjoin(sides, "hud/marrow.blood"), "Mod { id: \"hud\" version: \"1.0.0\" side: .Client mc: [\"26.4.1\"] deps: [Dep { id: \"sim-api\", req: \"=1.0.0\" }] optional_deps: [\"pilot\"] }\n")
+        assert cmd_tree(["tree", sides.clone(), "--check-sides", "--json"]) == 0u8
+        let jt_ok: str = install_capture_take(out_cap)
+        assert is_valid_json_text(jt_ok.trim()) && jt_ok.contains("\"disjoint_side_deps\":[]")
     }
 }
 

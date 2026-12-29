@@ -1747,6 +1747,8 @@ pub struct TreeOptions {
     pub mods_dir: str
     /// Emit machine-readable JSON output.
     pub as_json: bool
+    /// Report required Mod-to-Mod edges between disjoint `.Client` and `.Server` sides.
+    pub check_sides: bool = false
     /// True when `-h` or `--help` was requested.
     pub show_help: bool
 }
@@ -1755,6 +1757,7 @@ pub struct TreeOptions {
 pub fn parse_tree_args(args: Vec<str>) -> Result<TreeOptions, str> {
     let mods_dir: str = ""
     let as_json: bool = false
+    let check_sides: bool = false
     let i: u64 = 1u64
     while i < args.len() {
         let a: str = args[i].clone()
@@ -1762,10 +1765,13 @@ pub fn parse_tree_args(args: Vec<str>) -> Result<TreeOptions, str> {
             return .Ok(TreeOptions {
                 mods_dir: "",
                 as_json: false,
+                check_sides: false,
                 show_help: true,
             })
         } else if a == "--json" {
             as_json = true
+        } else if a == "--check-sides" {
+            check_sides = true
         } else if a.len() > 0u64 && a.byte(0u64) != '-' && mods_dir.len() == 0u64 {
             mods_dir = a
         } else {
@@ -1779,14 +1785,122 @@ pub fn parse_tree_args(args: Vec<str>) -> Result<TreeOptions, str> {
     .Ok(TreeOptions {
         mods_dir: move mods_dir,
         as_json: as_json,
+        check_sides: check_sides,
         show_help: false,
     })
 }
 
 priv fn tree_print_usage() needs { std.sys.Stdio } {
-    out_line("usage: marrow tree [mods-dir] [--json]")
-    out_line("  --json      emit machine-readable JSON output")
-    out_line("  -h, --help  show this help message")
+    out_line("usage: marrow tree [mods-dir] [--check-sides] [--json]")
+    out_line("  --check-sides  report required Mod-to-Mod edges between Client and Server")
+    out_line("  --json         emit machine-readable JSON output")
+    out_line("  -h, --help     show this help message")
+}
+
+priv struct DisjointSideEdge {
+    pub consumer: str
+    pub consumer_version: str
+    pub consumer_side: str
+    pub dep_id: str
+    pub provider: str
+    pub provider_version: str
+    pub provider_side: str
+}
+
+priv fn cli_sides_disjoint(a: manifest.Side, b: manifest.Side) -> bool {
+    ((a is manifest.Side.Client) && (b is manifest.Side.Server))
+        || ((a is manifest.Side.Server) && (b is manifest.Side.Client))
+}
+
+/// Collects required `Mod`-to-`Mod` dependency edges whose selected endpoints declare disjoint
+/// `.Client` and `.Server` sides (in either direction), resolving `provides` aliases across `order`.
+priv fn cli_collect_disjoint_side_edges(mods: [manifest.ModManifest], order: [u32]) -> Vec<DisjointSideEdge> {
+    let sel_by_id: Map<str, u64> = Map.new<str, u64>()
+    let sel_by_alias: Map<str, u64> = Map.new<str, u64>()
+    let oi: u64 = 0u64
+    while oi < order.len() {
+        let mi: u64 = order[oi].to_u64()
+        if mi < mods.len() {
+            sel_by_id.insert(mods[mi].id.clone(), mi)
+            let pi: u64 = 0u64
+            while pi < mods[mi].provides.len() {
+                let tok: str = mods[mi].provides[pi]
+                if sel_by_alias.lookup(tok) is .None {
+                    sel_by_alias.insert(tok.clone(), mi)
+                }
+                pi += 1u64
+            }
+        }
+        oi += 1u64
+    }
+    let out: Vec<DisjointSideEdge> = Vec.new<DisjointSideEdge>()
+    oi = 0u64
+    while oi < order.len() {
+        let mi: u64 = order[oi].to_u64()
+        if mi < mods.len() && (mods[mi].kind is manifest.PkgKind.Mod) && !(mods[mi].side is manifest.Side.Both) {
+            let di: u64 = 0u64
+            while di < mods[mi].deps.len() {
+                let raw_id: str = mods[mi].deps[di].id
+                let p_opt: Option<u64> = match sel_by_id.lookup(raw_id) {
+                    .Some(idx) => .Some(idx),
+                    .None => sel_by_alias.lookup(raw_id),
+                }
+                if p_opt is .Some(p_idx) {
+                    if p_idx < mods.len()
+                        && (mods[p_idx].kind is manifest.PkgKind.Mod)
+                        && cli_sides_disjoint(mods[mi].side, mods[p_idx].side)
+                    {
+                        out.push(DisjointSideEdge {
+                            consumer: mods[mi].id.clone()
+                            consumer_version: mods[mi].version.clone()
+                            consumer_side: manifest.side_name(mods[mi].side)
+                            dep_id: raw_id.clone()
+                            provider: mods[p_idx].id.clone()
+                            provider_version: mods[p_idx].version.clone()
+                            provider_side: manifest.side_name(mods[p_idx].side)
+                        })
+                    }
+                }
+                di += 1u64
+            }
+        }
+        oi += 1u64
+    }
+    out
+}
+
+priv fn cli_format_disjoint_side_warning(e: DisjointSideEdge) -> str {
+    if e.dep_id == e.provider {
+        "disjoint side dependency: ${e.consumer} ${e.consumer_version} (${e.consumer_side}) requires ${e.provider} ${e.provider_version} (${e.provider_side})"
+    } else {
+        "disjoint side dependency: ${e.consumer} ${e.consumer_version} (${e.consumer_side}) requires ${e.provider} ${e.provider_version} (${e.provider_side}) via alias '${e.dep_id}'"
+    }
+}
+
+priv fn cli_push_disjoint_side_edges_json(mut jb: std.bytes.Bytes, edges: [DisjointSideEdge]) {
+    jb.push_str("\"disjoint_side_deps\":[")
+    let i: u64 = 0u64
+    while i < edges.len() {
+        if i > 0u64 { jb.push_byte(',') }
+        let e: DisjointSideEdge = edges[i]
+        jb.push_str("{\"consumer\":")
+        json_push_str(mut jb, e.consumer)
+        jb.push_str(",\"consumer_version\":")
+        json_push_str(mut jb, e.consumer_version)
+        jb.push_str(",\"consumer_side\":")
+        json_push_str(mut jb, e.consumer_side)
+        jb.push_str(",\"dep\":")
+        json_push_str(mut jb, e.dep_id)
+        jb.push_str(",\"provider\":")
+        json_push_str(mut jb, e.provider)
+        jb.push_str(",\"provider_version\":")
+        json_push_str(mut jb, e.provider_version)
+        jb.push_str(",\"provider_side\":")
+        json_push_str(mut jb, e.provider_side)
+        jb.push_byte('}')
+        i += 1u64
+    }
+    jb.push_byte(']')
 }
 
 /// Appends `"slot_budget":{"scope":"single_image","resolved":N,"max":M,"remaining":R,"fits":B}`
@@ -1847,6 +1961,7 @@ priv fn cmd_tree(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     }
     let mods_dir: str = move opts.mods_dir
     let as_json: bool = opts.as_json
+    let check_sides: bool = opts.check_sides
 
     if mods_dir.len() == 0u64 {
         if fs_is_dir("mods") {
@@ -2047,7 +2162,13 @@ priv fn cmd_tree(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
             jb.push_str("]}")
             k += 1u64
         }
-        jb.push_str("]}")
+        jb.push_byte(']')
+        if check_sides {
+            let disjoint: Vec<DisjointSideEdge> = cli_collect_disjoint_side_edges(mods.view_of(), order.view_of())
+            jb.push_byte(',')
+            cli_push_disjoint_side_edges_json(mut jb, disjoint.view_of())
+        }
+        jb.push_byte('}')
         out_line(bytes_to_str_lossy(jb))
         return 0u8
     }
@@ -2075,6 +2196,14 @@ priv fn cmd_tree(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let max_slots: u64 = abi_vtable.BMOD_MAX_MOD_SLOTS.to_u64()
     if mods.len() > max_slots {
         err_line("warning: resolved graph uses ${mods.len()} of ${max_slots} single-image mod slots (exceeds limit by ${mods.len() - max_slots})")
+    }
+    if check_sides {
+        let disjoint: Vec<DisjointSideEdge> = cli_collect_disjoint_side_edges(mods.view_of(), order.view_of())
+        let dsi: u64 = 0u64
+        while dsi < disjoint.len() {
+            err_line("warning: ${cli_format_disjoint_side_warning(disjoint[dsi])}")
+            dsi += 1u64
+        }
     }
     0u8
 }
