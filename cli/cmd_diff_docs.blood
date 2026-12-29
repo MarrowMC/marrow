@@ -1573,7 +1573,7 @@ priv fn doc_match_pub_decl(s: str) -> Option<(str, str)> {
     if !is_kind {
         return .None
     }
-    let name: str = doc_read_word(s, mut pos, kw == "fn")
+    let name: str = doc_read_word(s, mut pos, kw == "fn" || kw == "const")
     if name.len() == 0u64 {
         return .None
     }
@@ -2923,9 +2923,9 @@ priv fn doc_src_has_pub_service_or_dotted_fn(src: str) -> bool {
                 if line.contains("service") {
                     return true
                 }
-                if line.contains("fn") {
+                if line.contains("fn") || line.contains("const") {
                     let hp: u64 = 0u64
-                    while hp < line.len() && line.byte(hp) != '(' && line.byte(hp) != '{' && line.byte(hp) != '<' {
+                    while hp < line.len() && line.byte(hp) != '(' && line.byte(hp) != '{' && line.byte(hp) != '<' && line.byte(hp) != ':' && line.byte(hp) != '=' {
                         hp += 1u64
                     }
                     if line[0u64..hp].contains(".") {
@@ -2954,12 +2954,14 @@ priv fn doc_src_may_match_query(src: str, pkg_hint: str, q: DocSymQuery) -> bool
         }
         return doc_src_has_kw_then_ident(src, "service", q.first)
             || doc_src_has_kw_then_ident(src, "fn", q.raw)
+            || doc_src_has_kw_then_ident(src, "const", q.raw)
             || doc_src_has_kw_then_ident(src, "namespace", q.first)
     }
     if pkg_hint.len() > 0u64 && pkg_hint != q.first {
         if !doc_src_has_kw_then_ident(src, "namespace", q.first)
             && !doc_src_has_kw_then_ident(src, "namespace", q.prefix_before_last)
             && !doc_src_has_kw_then_ident(src, "fn", q.raw)
+            && !doc_src_has_kw_then_ident(src, "const", q.raw)
         {
             return false
         }
@@ -2967,6 +2969,8 @@ priv fn doc_src_may_match_query(src: str, pkg_hint: str, q: DocSymQuery) -> bool
     doc_src_has_kw_then_ident(src, "service", q.mid)
         || doc_src_has_kw_then_ident(src, "fn", q.rest_after_first)
         || doc_src_has_kw_then_ident(src, "fn", q.raw)
+        || doc_src_has_kw_then_ident(src, "const", q.rest_after_first)
+        || doc_src_has_kw_then_ident(src, "const", q.raw)
         || doc_src_has_kw_then_ident(src, "namespace", q.prefix_before_last)
 }
 
@@ -4638,6 +4642,52 @@ test "diff_png_json_preserves_round_trip_precision_for_tiny_mae" {
             }
             ch += 1u64
         }
+        assert install_capture_take(err_cap).len() == 0u64
+    }
+}
+test "docs_preserves_associated_const_member_name" {
+    let src: str = "namespace demo\n/// Handle struct.\npub struct Handle { pub raw: u32 }\n/// Free invalid.\npub const HANDLE_INVALID: Handle = Handle { raw: 0u32 }\n/// Associated invalid.\npub const Handle.INVALID: Handle = HANDLE_INVALID\n/// Constructor.\npub fn Handle.invalid() -> Handle { HANDLE_INVALID }\n"
+    let items: Vec<DocItem> = extract_blood_docs(src, "demo", "lib.blood")
+    assert items.len() == 4u64
+    assert items[0u64].kind == "struct" && items[0u64].name == "Handle"
+    assert items[1u64].kind == "const" && items[1u64].name == "HANDLE_INVALID"
+    assert items[2u64].kind == "const" && items[2u64].name == "Handle.INVALID" && items[2u64].id == "demo:const:Handle.INVALID"
+    assert items[3u64].kind == "fn" && items[3u64].name == "Handle.invalid"
+
+    // Prefilter accepts dotted associated const in both single-query and large-batch modes.
+    let c_only: str = "namespace demo\npub const Handle.INVALID: u32 = 0u32\n"
+    let c_free: str = "namespace demo\npub const PLAIN: demo.Handle = demo.Handle { raw: 0u32 }\n"
+    assert doc_src_may_match_query(c_only, "demo", doc_parse_sym_query("demo.Handle.INVALID"))
+    assert doc_src_may_match_query(c_only, "other", doc_parse_sym_query("Handle.INVALID"))
+    assert doc_src_has_pub_service_or_dotted_fn(c_only)
+    assert !doc_src_has_pub_service_or_dotted_fn(c_free)
+
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i2870-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        assert fs_mkdir_all(base)
+        assert fs_write_text(pjoin(base, "package.blood"), "Package { name: \"demo\", version: \"0.1.0\" }\n")
+        assert fs_write_text(pjoin(base, "lib.blood"), src)
+
+        assert cmd_docs(["docs", "--root", base.clone(), "--symbol", "demo.Handle.INVALID", "--json"]) == 0u8
+        let jc: str = install_capture_take(out_cap)
+        assert is_valid_json_text(jc.trim()) && jc.contains("\"count\":1") && jc.contains("\"id\":\"demo:const:Handle.INVALID\"") && jc.contains("\"name\":\"Handle.INVALID\"")
+
+        assert cmd_docs(["docs", "--root", base.clone(), "--symbol", "demo.Handle", "--json"]) == 0u8
+        let js: str = install_capture_take(out_cap)
+        assert is_valid_json_text(js.trim()) && js.contains("\"count\":1") && js.contains("\"kind\":\"struct\"")
         assert install_capture_take(err_cap).len() == 0u64
     }
 }
