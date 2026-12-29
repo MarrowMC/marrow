@@ -994,6 +994,8 @@ priv fn tf_measure_range_styled_px(
         return 0.0f32
     }
     let has_bold: bool = spans.len() > 0u64 && tf_has_bold_span(spans)
+    let span_cut: u64 = 0u64
+    let bold: bool = false
     let total: f32 = 0.0f32
     let i: u64 = start
     while i < end {
@@ -1001,11 +1003,10 @@ priv fn tf_measure_range_styled_px(
         if b == '\n' || b == '\r' {
             break
         }
-        let bold: bool = if has_bold {
-            let (_c, fl, _nc): (u32, u8, u64) = tf_span_at(spans, i, 0u32)
-            (fl & marrow.TEXT_SPAN_FLAG_BOLD) != 0u8
-        } else {
-            false
+        if has_bold && i >= span_cut {
+            let (_c, fl, nc): (u32, u8, u64) = tf_span_at(spans, i, 0u32)
+            bold = (fl & marrow.TEXT_SPAN_FLAG_BOLD) != 0u8
+            span_cut = nc
         }
         let (adv, step): (f32, u64) = tf_glyph_adv_at(ctx, raw, i, scale, bold)
         if step == 0u64 || i + step > end {
@@ -1057,6 +1058,11 @@ priv fn tf_wrap_lines(
         return
     }
     let has_bold: bool = spans.len() > 0u64 && tf_has_bold_span(spans)
+    // Cached bold state is valid for byte offsets in `[span_lo, span_hi)`.
+    // Tracking `span_lo` refreshes automatically when word wrapping rewinds `i`.
+    let span_lo: u64 = 0u64
+    let span_hi: u64 = 0u64
+    let bold: bool = false
     let row_start: u64 = 0u64
     let row_w: f32 = 0.0f32
     let last_space_end: u64 = 0u64
@@ -1075,11 +1081,11 @@ priv fn tf_wrap_lines(
             last_space_end = 0u64
             continue
         }
-        let bold: bool = if has_bold {
-            let (_c, fl, _nc): (u32, u8, u64) = tf_span_at(spans, i, 0u32)
-            (fl & marrow.TEXT_SPAN_FLAG_BOLD) != 0u8
-        } else {
-            false
+        if has_bold && (i < span_lo || i >= span_hi) {
+            let (_c, fl, nc): (u32, u8, u64) = tf_span_at(spans, i, 0u32)
+            bold = (fl & marrow.TEXT_SPAN_FLAG_BOLD) != 0u8
+            span_lo = i
+            span_hi = nc
         }
         let (adv, step): (f32, u64) = tf_glyph_adv_at(ctx, raw, i, scale, bold)
         if step == 0u64 {
@@ -1162,14 +1168,15 @@ priv fn tf_offset_for_x(
         return lo
     }
     let has_bold: bool = spans.len() > 0u64 && tf_has_bold_span(spans)
+    let span_cut: u64 = 0u64
+    let bold: bool = false
     let x: f32 = 0.0f32
     let i: u64 = lo
     while i < hi {
-        let bold: bool = if has_bold {
-            let (_c, fl, _nc): (u32, u8, u64) = tf_span_at(spans, i, 0u32)
-            (fl & marrow.TEXT_SPAN_FLAG_BOLD) != 0u8
-        } else {
-            false
+        if has_bold && i >= span_cut {
+            let (_c, fl, nc): (u32, u8, u64) = tf_span_at(spans, i, 0u32)
+            bold = (fl & marrow.TEXT_SPAN_FLAG_BOLD) != 0u8
+            span_cut = nc
         }
         let (adv, step): (f32, u64) = tf_glyph_adv_at(ctx, raw, i, scale, bold)
         if step == 0u64 {

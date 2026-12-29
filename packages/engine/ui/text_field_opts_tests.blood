@@ -833,3 +833,220 @@ test "text_field_no_wrap_edge_cases_placeholder_units_and_single_line" {
     let _ = draw_text_field_flags(mut ctx_px, "u", r2, "", 64u32, false, nw)
     assert text_field_scroll(ctx_px, "u") == (24.0f32, 18.0f32)
 }
+
+priv fn ref_measure_range_styled(
+    ctx: UiContext,
+    s: str,
+    byte_start: u64,
+    byte_end: u64,
+    scale: f32,
+    spans: [marrow.TextStyleSpan],
+) -> f32 {
+    let raw: [u8] = s
+    let start: u64 = prim.utf8_clamp_boundary(raw, byte_start)
+    let end: u64 = prim.utf8_clamp_boundary(raw, byte_end)
+    let total: f32 = 0.0f32
+    let i: u64 = start
+    while i < end {
+        let b: u8 = raw[i]
+        if b == '\n' || b == '\r' { break }
+        let (_c, fl, _nc): (u32, u8, u64) = tf_span_at(spans, i, 0u32)
+        let bold: bool = (fl & marrow.TEXT_SPAN_FLAG_BOLD) != 0u8
+        let (adv, step): (f32, u64) = tf_glyph_adv_at(ctx, raw, i, scale, bold)
+        if step == 0u64 || i + step > end { break }
+        total += adv
+        i += step
+    }
+    total
+}
+
+priv fn ref_offset_for_x(
+    ctx: UiContext,
+    s: str,
+    start: u64,
+    end: u64,
+    rel_x: f32,
+    scale: f32,
+    spans: [marrow.TextStyleSpan],
+) -> u64 {
+    let raw: [u8] = s
+    let lo: u64 = prim.utf8_clamp_boundary(raw, start)
+    let hi: u64 = prim.utf8_clamp_boundary(raw, end)
+    if lo >= hi || rel_x <= 0.0f32 { return lo }
+    let x: f32 = 0.0f32
+    let i: u64 = lo
+    while i < hi {
+        let (_c, fl, _nc): (u32, u8, u64) = tf_span_at(spans, i, 0u32)
+        let bold: bool = (fl & marrow.TEXT_SPAN_FLAG_BOLD) != 0u8
+        let (adv, step): (f32, u64) = tf_glyph_adv_at(ctx, raw, i, scale, bold)
+        if step == 0u64 { break }
+        let next_i: u64 = if i + step <= hi { i + step } else { hi }
+        if rel_x < x + adv * 0.5f32 { return i }
+        x += adv
+        i = next_i
+    }
+    hi
+}
+
+priv fn ref_wrap_lines(
+    ctx: UiContext,
+    s: str,
+    limit_w: f32,
+    scale: f32,
+    spans: [marrow.TextStyleSpan],
+) -> Vec<TfVisualLine> {
+    let out: Vec<TfVisualLine> = Vec.new<TfVisualLine>()
+    let raw: [u8] = s
+    let n: u64 = raw.len()
+    let row_start: u64 = 0u64
+    let row_w: f32 = 0.0f32
+    let last_space_end: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = raw[i]
+        if b == '\n' || b == '\r' {
+            out.push(TfVisualLine { start: row_start, end: i, hard_break: true })
+            i += if b == '\r' && i + 1u64 < n && raw[i + 1u64] == '\n' { 2u64 } else { 1u64 }
+            row_start = i
+            row_w = 0.0f32
+            last_space_end = 0u64
+            continue
+        }
+        let (_c, fl, _nc): (u32, u8, u64) = tf_span_at(spans, i, 0u32)
+        let bold: bool = (fl & marrow.TEXT_SPAN_FLAG_BOLD) != 0u8
+        let (adv, step): (f32, u64) = tf_glyph_adv_at(ctx, raw, i, scale, bold)
+        if step == 0u64 { break }
+        let next_i: u64 = i + step
+        if i > row_start && row_w + adv > limit_w {
+            if b == ' ' {
+                if next_i < n && raw[next_i] != '\n' && raw[next_i] != '\r' {
+                    out.push(TfVisualLine { start: row_start, end: next_i, hard_break: false })
+                    row_start = next_i
+                    row_w = 0.0f32
+                    last_space_end = 0u64
+                    i = next_i
+                    continue
+                }
+                row_w += adv
+                last_space_end = next_i
+                i = next_i
+                continue
+            }
+            if last_space_end > row_start {
+                out.push(TfVisualLine { start: row_start, end: last_space_end, hard_break: false })
+                row_start = last_space_end
+                row_w = 0.0f32
+                last_space_end = 0u64
+                i = row_start
+                continue
+            }
+            out.push(TfVisualLine { start: row_start, end: i, hard_break: false })
+            row_start = i
+            row_w = 0.0f32
+            last_space_end = 0u64
+            continue
+        }
+        row_w += adv
+        if b == ' ' { last_space_end = next_i }
+        i = next_i
+    }
+    out.push(TfVisualLine { start: row_start, end: n, hard_break: true })
+    out
+}
+
+test "issue_3271_text_field_span_boundary_reuse_matches_per_glyph" {
+    let ctx: UiContext = UiContext.new()
+    ctx.use_unicode_atlas = false
+    begin_frame(mut ctx, 320i32, 200i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+
+    // Overlapping spans, duplicate starts, empty/inverted spans, gaps, multibyte UTF-8,
+    // and word-wrap rewinds crossing bold/normal boundaries.
+    let sample: str = "aa bbccdd ee\u{00E9}ff gghhii\njj kkllmm"
+    let spans: Vec<marrow.TextStyleSpan> = Vec.new<marrow.TextStyleSpan>()
+    spans.push(marrow.TextStyleSpan { start: 0u32, end: 0u32, rgba: 1u32, flags: marrow.TEXT_SPAN_FLAG_BOLD })
+    spans.push(marrow.TextStyleSpan { start: 9u32, end: 4u32, rgba: 1u32, flags: marrow.TEXT_SPAN_FLAG_BOLD })
+    spans.push(marrow.TextStyleSpan { start: 0u32, end: 10u32, rgba: 1u32, flags: marrow.TEXT_SPAN_FLAG_BOLD })
+    // Later span with duplicate start clears bold on [0, 3).
+    spans.push(marrow.TextStyleSpan { start: 0u32, end: 3u32, rgba: 2u32, flags: 0u8 })
+    // Later span clears bold on [5, 8), so "bb" is bold and "ccd" is normal (rewind across boundary).
+    spans.push(marrow.TextStyleSpan { start: 5u32, end: 8u32, rgba: 3u32, flags: 0u8 })
+    // Boundary landing inside the 2-byte U+00E9 at byte 12..14, plus a gap before byte 18.
+    spans.push(marrow.TextStyleSpan { start: 13u32, end: 16u32, rgba: 4u32, flags: marrow.TEXT_SPAN_FLAG_BOLD })
+    // Opposite rewind: "gg" normal, "hhii" bold.
+    spans.push(marrow.TextStyleSpan { start: 19u32, end: 23u32, rgba: 5u32, flags: marrow.TEXT_SPAN_FLAG_BOLD })
+    spans.push(marrow.TextStyleSpan { start: 27u32, end: 33u32, rgba: 6u32, flags: marrow.TEXT_SPAN_FLAG_BOLD })
+    let sv: [marrow.TextStyleSpan] = spans.view_of()
+
+    let scales: [f32; 2] = [1.0f32, 2.0f32]
+    let si: u64 = 0u64
+    while si < 2u64 {
+        let sc: f32 = scales[si]
+        let a: u64 = 0u64
+        while a <= sample.len() {
+            let b: u64 = a
+            while b <= sample.len() {
+                assert tf_measure_range_styled_px(ctx, sample, a, b, sc, sv)
+                    == ref_measure_range_styled(ctx, sample, a, b, sc, sv)
+                b += 3u64
+            }
+            a += 3u64
+        }
+        let line1_end: u64 = 23u64
+        let full_w: f32 = ref_measure_range_styled(ctx, sample, 0u64, line1_end, sc, sv)
+        let rx: f32 = -1.0f32
+        while rx <= full_w + 4.0f32 {
+            assert tf_offset_for_x(ctx, sample, 0u64, line1_end, rx, sc, sv)
+                == ref_offset_for_x(ctx, sample, 0u64, line1_end, rx, sc, sv)
+            assert tf_offset_for_x(ctx, sample, 3u64, line1_end, rx, sc, sv)
+                == ref_offset_for_x(ctx, sample, 3u64, line1_end, rx, sc, sv)
+            rx += 1.0f32
+        }
+        let got: Vec<TfVisualLine> = Vec.new<TfVisualLine>()
+        let ww: u64 = 12u64
+        while ww <= 80u64 {
+            let limit: f32 = ww.to_f32() * sc
+            tf_wrap_lines(ctx, sample, limit, sc, sv, mut got)
+            let want: Vec<TfVisualLine> = ref_wrap_lines(ctx, sample, limit, sc, sv)
+            assert got.len() == want.len()
+            let li: u64 = 0u64
+            while li < got.len() {
+                assert got[li].start == want[li].start
+                assert got[li].end == want[li].end
+                assert got[li].hard_break == want[li].hard_break
+                li += 1u64
+            }
+            ww += 2u64
+        }
+        si += 1u64
+    }
+
+    // 256 alternating 8-byte bold/normal spans.
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64 * 8u64)
+    let many: Vec<marrow.TextStyleSpan> = Vec.with_capacity<marrow.TextStyleSpan>(256u64)
+    let k: u64 = 0u64
+    while k < 256u64 {
+        buf.push_str("abcd efg")
+        many.push(marrow.TextStyleSpan {
+            start: (k * 8u64).to_u32(),
+            end: (k * 8u64 + 8u64).to_u32(),
+            rgba: 0xFFFF_FFFFu32,
+            flags: if (k & 1u64) == 0u64 { marrow.TEXT_SPAN_FLAG_BOLD } else { 0u8 },
+        })
+        k += 1u64
+    }
+    let big: str = finish_utf8(buf)
+    let mv: [marrow.TextStyleSpan] = many.view_of()
+    let big_w: f32 = tf_measure_range_styled_px(ctx, big, 0u64, big.len(), 1.0f32, mv)
+    assert big_w == ref_measure_range_styled(ctx, big, 0u64, big.len(), 1.0f32, mv)
+    assert tf_offset_for_x(ctx, big, 0u64, big.len(), big_w * 0.5f32, 1.0f32, mv)
+        == ref_offset_for_x(ctx, big, 0u64, big.len(), big_w * 0.5f32, 1.0f32, mv)
+    let big_got: Vec<TfVisualLine> = Vec.new<TfVisualLine>()
+    tf_wrap_lines(ctx, big, 60.0f32, 1.0f32, mv, mut big_got)
+    let big_want: Vec<TfVisualLine> = ref_wrap_lines(ctx, big, 60.0f32, 1.0f32, mv)
+    assert big_got.len() == big_want.len()
+    let bi: u64 = 0u64
+    while bi < big_got.len() {
+        assert big_got[bi].start == big_want[bi].start && big_got[bi].end == big_want[bi].end
+        bi += 1u64
+    }
+}
