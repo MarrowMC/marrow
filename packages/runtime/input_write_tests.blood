@@ -1,0 +1,73 @@
+namespace runtime
+
+test "input_write_issue_3457_dirty_bitset_flush_order_retry_and_gui_drop" {
+    provide { sys.SysC, RtC } {
+        let ring_cap: u64 = 4096u64
+        let ring_len: u64 = dual_ring_total_bytes(ring_cap)
+        let ring_addr: u64 = RtC.mrt_alloc_zero(ring_len)
+        defer RtC.mrt_free(ring_addr)
+        assert dual_ring_init(ring_addr, ring_cap)
+
+        let b: HostBridge = HostBridge.new()
+        b.ring_routes.is_dual = true
+        b.ring_routes.client_cmd = 0u64
+
+        // Queue across non-adjacent words (slots 0, 65, 1023) while dual ring is unbound -> retained on retry.
+        assert rt_input_write_click(mut b, 0u32, 0u32)
+        assert rt_input_write_click(mut b, 1023u32, 2u32)
+        assert rt_input_write_turn(mut b, 1023u32, 1.0f32, -0.5f32)
+        assert rt_input_write_turn(mut b, 65u32, 2.5f32, 1.5f32)
+        assert b.mod_input_dirty_mask != 0u16
+        assert !rt_flush_pending_input_write(mut b)
+        assert b.mod_input_dirty_mask != 0u16
+
+        // Bind ring and flush -> emits combined command and clears all dirty bits and slots.
+        b.ring_routes.client_cmd = ring_addr
+        assert rt_flush_pending_input_write(mut b)
+        assert b.mod_input_dirty_mask == 0u16
+        assert b.mod_click_actions[0u64] == 0u32 && b.mod_click_actions[1023u64] == 0u32
+        assert b.mod_turn_dyaw[65u64] == 0.0f32 && b.mod_turn_dyaw[1023u64] == 0.0f32
+        let rec: [u8; 32] = [0u8; 32]
+        let .Some((op1, _fl1, n1)) = dual_ring_cmd_pop(ring_addr, mut rec) else { assert false; return }
+        assert op1 == wire.CMD_INPUT_WRITE && n1 == 16u32
+        let .Some(dec1) = wire.decode_cmd_input_write(rec[0u64..16u64]) else { assert false; return }
+        assert dec1.click_mask == 5u32 && dec1.delta_yaw == 3.5f32 && dec1.delta_pitch == 1.0f32
+
+        // Idle flush pushes nothing.
+        assert rt_flush_pending_input_write(mut b)
+        assert dual_ring_cmd_pop(ring_addr, mut rec).is_none()
+
+        // Non-associative IEEE-754 turn sum verifies strictly ascending slot order (0, 1, 1000).
+        // (1e20 + -1e20) + 1.0 == 1.0, whereas 1e20 + (-1e20 + 1.0) == 0.0.
+        assert rt_input_write_turn(mut b, 1000u32, 1.0f32, 0.0f32)
+        assert rt_input_write_turn(mut b, 1u32, -1.0e20f32, 0.0f32)
+        assert rt_input_write_turn(mut b, 0u32, 1.0e20f32, 0.0f32)
+        assert rt_flush_pending_input_write(mut b)
+        let .Some((op2, _fl2, n2)) = dual_ring_cmd_pop(ring_addr, mut rec) else { assert false; return }
+        assert op2 == wire.CMD_INPUT_WRITE && n2 == 16u32
+        let .Some(dec2) = wire.decode_cmd_input_write(rec[0u64..16u64]) else { assert false; return }
+        assert dec2.delta_yaw == 1.0f32
+
+        // Blocked clicks/turns while a GUI screen is open are dropped and never leak after close.
+        assert rt_input_write_click(mut b, 512u32, 1u32)
+        assert rt_input_write_turn(mut b, 512u32, 9.0f32, -9.0f32)
+        b.screen_open = true
+        assert rt_flush_pending_input_write(mut b)
+        assert b.mod_input_dirty_mask == 0u16
+        assert b.mod_click_actions[512u64] == 0u32 && b.mod_turn_dyaw[512u64] == 0.0f32
+        b.screen_open = false
+        assert rt_flush_pending_input_write(mut b)
+        assert dual_ring_cmd_pop(ring_addr, mut rec).is_none()
+
+        // Slot clear removes only that slot's dirty bit.
+        assert rt_input_write_click(mut b, 3u32, 0u32)
+        assert rt_input_write_click(mut b, 200u32, 1u32)
+        rt_input_write_clear_slot(mut b, 3u32)
+        assert b.mod_input_dirty_words[0u64] == 0u64
+        assert (b.mod_input_dirty_mask & 1u16) == 0u16
+        assert b.mod_input_dirty_mask != 0u16
+        rt_input_write_clear_all(mut b)
+        assert b.mod_input_dirty_mask == 0u16
+        assert b.mod_screen_press_mask == 0u16
+    }
+}
