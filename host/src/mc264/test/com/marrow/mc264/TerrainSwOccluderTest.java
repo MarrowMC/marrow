@@ -1205,6 +1205,128 @@ public final class TerrainSwOccluderTest {
                 "i2059/bs: huge 8x8x8 AABB fails open behind solid wall");
             check(EntityCullBridge.ddaRaysCast() == beforeHuge,
                 "i2059/bs: huge AABB casts 0 rays");
+
+            // #3449: empty-section skipping parity vs reference single-voxel DDA across
+            // negative coords, diagonal ties, boundary targets, unloaded chunks, out-of-height,
+            // and MAX_DDA_STEPS.
+            StubClientChunkCache wide = (StubClientChunkCache) alloc.invoke(unsafe, StubClientChunkCache.class);
+            wide.map = new java.util.HashMap<>();
+            for (int cx = -4; cx <= 8; cx++) {
+                for (int cz = -4; cz <= 4; cz++) {
+                    if (cx == 6 && cz == 2) continue; // unloaded chunk (must fail open)
+                    StubChunk ch = (StubChunk) alloc.invoke(unsafe, StubChunk.class);
+                    ch.secs = new net.minecraft.world.level.chunk.LevelChunkSection[secCount];
+                    for (int si = 0; si < secCount; si++) {
+                        StubSection s = (StubSection) alloc.invoke(unsafe, StubSection.class);
+                        s.solid = new boolean[4096];
+                        s.solidState = solidState;
+                        s.airState = airState;
+                        ch.secs[si] = s;
+                    }
+                    wide.map.put(Long.valueOf((((long) cx) << 32) | (cz & 0xFFFF_FFFFL)), ch);
+                }
+            }
+            // Place a solid wall at x=112 (chunk 7) and a negative-coord wall at x=-49 (chunk -4),
+            // plus a single boundary voxel at (16, 64, 0) and (32, 80, 32).
+            fill(wide, minSy, 112, 56, -8, 112, 72, 8, true);
+            fill(wide, minSy, -49, 56, -8, -49, 72, 8, true);
+            setBlock(wide, minSy, 16, 64, 0, true);
+            setBlock(wide, minSy, 32, 80, 32, true);
+            // Long open ray (120 blocks at z=12) and blocked ray (120 blocks at z=0).
+            check(EntityCullBridge.isRayClear(wide, minSy, secCount, 0.5, 64.5, 12.5, 120.5, 64.5, 12.5),
+                "i3449: long open +X ray visible");
+            check(!EntityCullBridge.isRayClear(wide, minSy, secCount, 0.5, 64.5, 0.5, 120.5, 64.5, 0.5),
+                "i3449: long blocked +X ray occluded");
+            // Target voxel sitting directly on a solid section boundary is excluded (returns true).
+            check(EntityCullBridge.isRayClear(wide, minSy, secCount, 0.5, 64.5, 0.5, 16.5, 64.5, 0.5),
+                "i3449: solid target voxel on section boundary excluded");
+            check(EntityCullBridge.isRayClear(wide, minSy, secCount, 0.5, 64.5, 0.5, 16.0, 64.5, 0.5),
+                "i3449: exact x=16.0 target boundary excluded");
+            // Negative-coordinate long ray.
+            check(!EntityCullBridge.isRayClear(wide, minSy, secCount, -0.5, 64.5, 0.5, -55.5, 64.5, 0.5),
+                "i3449: negative-X ray hits wall at -49");
+            check(EntityCullBridge.isRayClear(wide, minSy, secCount, -0.5, 64.5, 0.5, -48.5, 64.5, 0.5),
+                "i3449: negative-X ray stops before wall at -49");
+            // Exact 3D diagonal through empty sections hitting (32, 80, 32) or stopping at it.
+            check(EntityCullBridge.isRayClear(wide, minSy, secCount, 0.5, 48.5, 0.5, 32.5, 80.5, 32.5),
+                "i3449: 3D diagonal ending on solid (32,80,32) excluded");
+            check(!EntityCullBridge.isRayClear(wide, minSy, secCount, 0.5, 48.5, 0.5, 40.5, 88.5, 40.5),
+                "i3449: 3D diagonal passing through (32,80,32) occluded");
+            // Unloaded chunk (6, 2) after empty air fails open.
+            check(EntityCullBridge.isRayClear(wide, minSy, secCount, 0.5, 64.5, 36.5, 120.5, 64.5, 36.5),
+                "i3449: unloaded chunk fails open");
+            // Above build height (y=400) and below build height (y=-100) are open air.
+            check(EntityCullBridge.isRayClear(wide, minSy, secCount, 0.5, 400.5, 0.5, 120.5, 400.5, 0.5),
+                "i3449: above build height open");
+            check(EntityCullBridge.isRayClear(wide, minSy, secCount, 0.5, -100.5, 0.5, 120.5, -100.5, 0.5),
+                "i3449: below build height open");
+            // Randomized parity against single-voxel reference DDA on mixed air/solid/unloaded sections.
+            java.util.Random rng = new java.util.Random(3449L);
+            for (int b = 0; b < 300; b++) {
+                int bx = rng.nextInt(160) - 60;
+                int by = rng.nextInt(96) + 16;
+                int bz = rng.nextInt(96) - 48;
+                if ((bx >> 4) == 6 && (bz >> 4) == 2) continue;
+                setBlock(wide, minSy, bx, by, bz, true);
+            }
+            for (int t = 0; t < 1500; t++) {
+                double rx0 = rng.nextDouble() * 140.0 - 55.0;
+                double ry0 = rng.nextDouble() * 120.0;
+                double rz0 = rng.nextDouble() * 80.0 - 40.0;
+                double rx1 = rng.nextDouble() * 140.0 - 55.0;
+                double ry1 = rng.nextDouble() * 120.0;
+                double rz1 = rng.nextDouble() * 80.0 - 40.0;
+                boolean got = EntityCullBridge.isRayClear(wide, minSy, secCount, rx0, ry0, rz0, rx1, ry1, rz1);
+                boolean exp = refRayClear(wide, minSy, secCount, rx0, ry0, rz0, rx1, ry1, rz1);
+                check(got == exp, "i3449: fuzz parity t=" + t);
+            }
+        }
+
+        private static boolean refRayClear(
+            StubClientChunkCache chunks, int minSy, int secCount,
+            double x0, double y0, double z0, double x1, double y1, double z1
+        ) {
+            int x = net.minecraft.util.Mth.floor(x0);
+            int y = net.minecraft.util.Mth.floor(y0);
+            int z = net.minecraft.util.Mth.floor(z0);
+            int endX = net.minecraft.util.Mth.floor(x1);
+            int endY = net.minecraft.util.Mth.floor(y1);
+            int endZ = net.minecraft.util.Mth.floor(z1);
+            if (x == endX && y == endY && z == endZ) return true;
+            double dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+            int stepX = dx > 0.0 ? 1 : (dx < 0.0 ? -1 : 0);
+            int stepY = dy > 0.0 ? 1 : (dy < 0.0 ? -1 : 0);
+            int stepZ = dz > 0.0 ? 1 : (dz < 0.0 ? -1 : 0);
+            double tDeltaX = stepX != 0 ? Math.abs(1.0 / dx) : Double.POSITIVE_INFINITY;
+            double tDeltaY = stepY != 0 ? Math.abs(1.0 / dy) : Double.POSITIVE_INFINITY;
+            double tDeltaZ = stepZ != 0 ? Math.abs(1.0 / dz) : Double.POSITIVE_INFINITY;
+            double tMaxX = stepX > 0 ? (x + 1.0 - x0) * tDeltaX : (stepX < 0 ? (x0 - x) * tDeltaX : Double.POSITIVE_INFINITY);
+            double tMaxY = stepY > 0 ? (y + 1.0 - y0) * tDeltaY : (stepY < 0 ? (y0 - y) * tDeltaY : Double.POSITIVE_INFINITY);
+            double tMaxZ = stepZ > 0 ? (z + 1.0 - z0) * tDeltaZ : (stepZ < 0 ? (z0 - z) * tDeltaZ : Double.POSITIVE_INFINITY);
+            for (int step = 0; step < 400; step++) {
+                double tNext;
+                if (tMaxX < tMaxY) {
+                    if (tMaxX < tMaxZ) { tNext = tMaxX; x += stepX; tMaxX += tDeltaX; }
+                    else { tNext = tMaxZ; z += stepZ; tMaxZ += tDeltaZ; }
+                } else {
+                    if (tMaxY < tMaxZ) { tNext = tMaxY; y += stepY; tMaxY += tDeltaY; }
+                    else { tNext = tMaxZ; z += stepZ; tMaxZ += tDeltaZ; }
+                }
+                if (tNext >= 1.0 || (x == endX && y == endY && z == endZ)) return true;
+                var ch = chunks.getChunk(x >> 4, z >> 4, net.minecraft.world.level.chunk.status.ChunkStatus.FULL, false);
+                if (ch == null || ch.isEmpty()) return true;
+                int sIdx = (y >> 4) - minSy;
+                var secs = ch.getSections();
+                if (sIdx >= 0 && sIdx < secCount && sIdx < secs.length) {
+                    var sec = secs[sIdx];
+                    if (sec == null) return true;
+                    if (!sec.hasOnlyAir()) {
+                        var st = sec.getBlockState(x & 15, y & 15, z & 15);
+                        if (st.canOcclude() && st.isSolidRender()) return false;
+                    }
+                }
+            }
+            return true;
         }
     }
 

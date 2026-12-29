@@ -1285,7 +1285,7 @@ public final class EntityCullBridge {
      * testing the target voxel so the {@code +0.15} inflation shell dipping into a supporting floor
      * or adjacent 1-block wall never falsely occludes a visible entity.
      */
-    private static boolean isRayClear(
+    static boolean isRayClear(
         ClientChunkCache chunks,
         int minSy,
         int secCount,
@@ -1392,9 +1392,60 @@ public final class EntityCullBridge {
                 if (state.canOcclude() && state.isSolidRender()) {
                     return false;
                 }
+            } else {
+                // Proven-empty 16x16x16 section: if the target voxel lies in the same section,
+                // monotonicity guarantees the entire remaining segment is air.
+                if ((endX >> 4) == cx && (endY >> 4) == sy && (endZ >> 4) == cz) {
+                    return true;
+                }
+                // Otherwise jump to the last voxel strictly before the section exit (and before
+                // t = 1.0), leaving the actual boundary crossing and any diagonal tie to the
+                // regular single-voxel DDA step on the next iteration.
+                int remX = stepX > 0 ? (15 - (x & 15)) : (stepX < 0 ? (x & 15) : 0);
+                int remY = stepY > 0 ? (15 - (y & 15)) : (stepY < 0 ? (y & 15) : 0);
+                int remZ = stepZ > 0 ? (15 - (z & 15)) : (stepZ < 0 ? (z & 15) : 0);
+                double tExitX = stepX != 0 ? tMaxX + remX * tDeltaX : Double.POSITIVE_INFINITY;
+                double tExitY = stepY != 0 ? tMaxY + remY * tDeltaY : Double.POSITIVE_INFINITY;
+                double tExitZ = stepZ != 0 ? tMaxZ + remZ * tDeltaZ : Double.POSITIVE_INFINITY;
+                double tExit = Math.min(tExitX, Math.min(tExitY, tExitZ));
+                double tLimit = Math.min(tExit, 1.0) * (1.0 - 1.0e-12);
+                int kx = airSkipAxis(remX, tMaxX, tDeltaX, tLimit);
+                int ky = airSkipAxis(remY, tMaxY, tDeltaY, tLimit);
+                int kz = airSkipAxis(remZ, tMaxZ, tDeltaZ, tLimit);
+                int skip = kx + ky + kz;
+                if (skip > 0) {
+                    if (step + skip >= MAX_DDA_STEPS) {
+                        return true; // Step cap reached inside proven-empty air: fail open.
+                    }
+                    if (kx > 0) {
+                        x += stepX > 0 ? kx : -kx;
+                        tMaxX = (stepX > 0 ? (x + 1.0 - x0) : (x0 - x)) * tDeltaX;
+                    }
+                    if (ky > 0) {
+                        y += stepY > 0 ? ky : -ky;
+                        tMaxY = (stepY > 0 ? (y + 1.0 - y0) : (y0 - y)) * tDeltaY;
+                    }
+                    if (kz > 0) {
+                        z += stepZ > 0 ? kz : -kz;
+                        tMaxZ = (stepZ > 0 ? (z + 1.0 - z0) : (z0 - z)) * tDeltaZ;
+                    }
+                    step += skip;
+                }
             }
         }
         return true; // Step cap reached: fail open.
+    }
+
+    /** Returns how many steps in {@code [0, rem]} cross strictly before {@code tLimit}. */
+    private static int airSkipAxis(int rem, double tMax, double tDelta, double tLimit) {
+        if (rem <= 0 || !(tMax < tLimit) || !(tDelta > 0.0) || !Double.isFinite(tDelta)) {
+            return 0;
+        }
+        double span = (tLimit - tMax) / tDelta;
+        if (span >= rem - 1) {
+            return rem;
+        }
+        return (int) span + 1;
     }
 
     private static boolean isCameraVoxelOpaque(ClientLevel level, int x, int y, int z) {
