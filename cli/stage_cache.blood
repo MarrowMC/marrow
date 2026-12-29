@@ -593,6 +593,15 @@ priv fn stage_sync_prune_rec(mut ctx: StageSyncCtx, rel_prefix: str) -> Result<b
         let nm: str = entries[i].name.clone()
         if nm.len() > 0u64 && nm != "." && nm != ".." {
             let rel: str = if rel_prefix.len() == 0u64 { nm } else { pjoin(rel_prefix, nm) }
+            // Every entry in `ctx.kept` was already verified as a regular non-symlink file
+            // during this staging pass. Skip building `full` and issuing a second `lstat`
+            // when the directory entry directly reports `FileKind.File`; directories,
+            // symlinks, `FileKind.Other` (unknown d_type), and stale entries still `lstat`.
+            if entries[i].kind == std.sys.FileKind.File && ctx.kept.lookup(rel) is .Some(_) {
+                any_kept = true
+                i += 1u64
+                continue
+            }
             let full: str = pjoin(ctx.stage_dir, rel)
             let .Some(st) = fuse_cache_lstat(full) else {
                 i += 1u64
@@ -1102,5 +1111,81 @@ test "issue_3823_stage_reads_core_sdk_manifests_once" {
             .Ok { .. } => assert false,
             .Err { error } => assert error.contains("collides with SDK workspace package 'corepkg_renamed'"),
         }
+    }
+}
+
+test "issue_3824_stage_prune_skips_redundant_lstat_for_kept_files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3824-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let sdk: str = pjoin(base, "sdk")
+        let rels: Vec<str> = sdk_stage_rel_dirs()
+        let ri: u64 = 0u64
+        while ri < rels.len() {
+            assert fs_write_text(pjoin(pjoin(sdk, rels[ri]), "package.blood"), "Package { name: \"corepkg_${ri}\" caps: [] }\n")
+            assert fs_write_text(pjoin(pjoin(sdk, rels[ri]), "lib.blood"), "namespace corepkg_${ri}\n")
+            ri += 1u64
+        }
+        let mod_dir: str = pjoin(base, "demo")
+        assert fs_write_text(pjoin(mod_dir, "package.blood"), "Package { name: \"demo\" caps: [] }\n")
+        assert fs_write_text(pjoin(mod_dir, "lib.blood"), "namespace demo\n")
+
+        let stage_dir: str = pjoin(base, "stage")
+        let stamp: str = pjoin(base, "stage.stamp")
+        // Cold pass populates stage_dir and stamp.
+        assert stage_sdk_and_mods_workspace_for_fuse_cached(stage_dir, sdk, [mod_dir.clone()], stamp) is .Ok { .. }
+
+        // 1. Warm pass with reliable DirEntry.kind: each retained staged .blood file is lstat'd once, not twice.
+        let cnt = std.sync.Shared.new_mutex<StageCountState>(stage_count_state_new())
+        defer { std.sync.Shared.release_mutex(move cnt) }
+        provide { StageCountFs(cnt) } {
+            let .Ok((_, r)) = stage_sdk_and_mods_workspace_for_fuse_cached(stage_dir, sdk, [mod_dir.clone()], stamp) else {
+                assert false
+                return
+            }
+            assert r.stats.written == 0u64 && r.stats.pruned == 0u64
+        }
+        let mod_lib_k: str = stage_count_norm(pjoin(stage_dir, "mods/demo/lib.blood"))
+        let mod_pkg_k: str = stage_count_norm(pjoin(stage_dir, "mods/demo/package.blood"))
+        let sdk_lib_k: str = stage_count_norm(pjoin(stage_dir, "sdk/${doc_normalize_path(rels[0u64])}/lib.blood"))
+        let (c_ml, c_mp, c_sl): (u64, u64, u64) = std.sync.Shared.with_mutex<StageCountState, (u64, u64, u64)>(cnt, |mut s: StageCountState| {
+            (s.stats.lookup(mod_lib_k) ?? 0u64, s.stats.lookup(mod_pkg_k) ?? 0u64, s.stats.lookup(sdk_lib_k) ?? 0u64)
+        })
+        assert c_ml == 1u64 && c_mp == 1u64 && c_sl == 1u64
+
+        // 2. Unknown DirEntry.kind (FileKind.Other) falls back to lstat and still prunes stale files/dirs.
+        let stale_f: str = pjoin(stage_dir, "mods/demo/stale.blood")
+        let stale_d: str = pjoin(stage_dir, "mods/demo/old_dir")
+        assert fs_write_text(stale_f, "stale")
+        assert fs_mkdir_all(stale_d)
+        let cnt_other = std.sync.Shared.new_mutex<StageCountState>(stage_count_state_new())
+        defer { std.sync.Shared.release_mutex(move cnt_other) }
+        std.sync.Shared.with_mutex<StageCountState, ()>(cnt_other, |mut s: StageCountState| { s.force_list_other = true })
+        provide { StageCountFs(cnt_other) } {
+            let .Ok((_, r2)) = stage_sdk_and_mods_workspace_for_fuse_cached(stage_dir, sdk, [mod_dir.clone()], stamp) else {
+                assert false
+                return
+            }
+            assert r2.stats.pruned == 1u64
+        }
+        assert !fs_exists(stale_f) && !fs_exists(stale_d)
+        let c_ml_other: u64 = std.sync.Shared.with_mutex<StageCountState, u64>(cnt_other, |mut s: StageCountState| {
+            s.stats.lookup(mod_lib_k) ?? 0u64
+        })
+        assert c_ml_other == 2u64
+
+        // 3. A DirEntry claiming FileKind.Symlink on a kept name also bypasses the fast path and calls lstat.
+        let cnt_sym = std.sync.Shared.new_mutex<StageCountState>(stage_count_state_new())
+        defer { std.sync.Shared.release_mutex(move cnt_sym) }
+        std.sync.Shared.with_mutex<StageCountState, ()>(cnt_sym, |mut s: StageCountState| { s.symlink_list_name = "lib.blood" })
+        provide { StageCountFs(cnt_sym) } {
+            assert stage_sdk_and_mods_workspace_for_fuse_cached(stage_dir, sdk, [mod_dir], stamp) is .Ok { .. }
+        }
+        let c_ml_sym: u64 = std.sync.Shared.with_mutex<StageCountState, u64>(cnt_sym, |mut s: StageCountState| {
+            s.stats.lookup(mod_lib_k) ?? 0u64
+        })
+        assert c_ml_sym == 2u64
     }
 }
