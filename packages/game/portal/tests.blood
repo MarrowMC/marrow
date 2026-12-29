@@ -1359,3 +1359,30 @@ test "portal_find_closest_exact_inclusive_radius_no_inward_rounding" {
     assert c.find_closest(7u16, -1i32, -1.0e-14f64, 64.0f64, 0.0f64, 128i32) == .Some(neg_x)
     assert c.find_closest(8u16, -1i32, 0.0f64, 64.0f64, -1.0e-14f64, 128i32).is_none()
 }
+
+test "scale_coords_exact_integral_non_power_of_two_and_extremes" {
+    let (x, z): (f64, f64) = scale_coords(-25.0f64, 50.0f64, 7.0f64, 25.0f64, DEFAULT_BORDER_HALF)
+    assert x == -7.0f64 && std.f64.floor(x) == -7.0f64
+    assert z == 14.0f64 && std.f64.floor(z) == 14.0f64
+
+    let c: PortalCache = PortalCache.new()
+    let a: PortalRecord = mk_rec(1u32, 7u16, -1i32, .X, -7i32, 64i32, 14i32)
+    assert c.insert(a)
+    assert c.find_closest(7u16, -1i32, x, 64.0f64, z, 0i32) == .Some(a)
+
+    // Additional exact non-dyadic ratios (3/10, 11/100, 5/3).
+    let (x2, z2): (f64, f64) = scale_coords(-10.0f64, 30.0f64, 3.0f64, 10.0f64, DEFAULT_BORDER_HALF)
+    assert x2 == -3.0f64 && z2 == 9.0f64
+    let (x3, z3): (f64, f64) = scale_coords(-9.0f64, 12.0f64, 5.0f64, 3.0f64, DEFAULT_BORDER_HALF)
+    assert x3 == -15.0f64 && z3 == 20.0f64
+
+    // Overflowing or underflowing intermediate products still fall back to ratio cleanly.
+    let (ox, oz): (f64, f64) = scale_coords(1.0e200f64, -1.0e200f64, 1.0e200f64, 2.0e200f64, 1.0e250f64)
+    assert approx_f64(ox, 5.0e199f64, 1.0e185f64)
+    assert approx_f64(oz, -5.0e199f64, 1.0e185f64)
+    let (ux, uz): (f64, f64) = scale_coords(1.0e-200f64, -1.0e-200f64, 1.0e-200f64, 2.0e-200f64, 1000.0f64)
+    assert approx_f64(ux, 5.0e-201f64, 1.0e-215f64)
+    assert approx_f64(uz, -5.0e-201f64, 1.0e-215f64)
+    let (sx, _sz): (f64, f64) = scale_coords(1.0e-10f64, 0.0f64, 1.0e-300f64, 1.0e-310f64, 1000.0f64)
+    assert approx_f64(sx, 1.0f64, 1.0e-12f64)
+}

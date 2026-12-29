@@ -34,19 +34,30 @@ priv fn scale_axis(v: f64, src_scale: f64, dst_scale: f64, ratio: f64, limit: f6
     if !std.f64.is_finite(v) {
         return if v > 0.0f64 { limit } else { -limit }
     }
+    let min_normal: f64 = std.f64.from_bits(1u64 << 52u64)
     let scaled: f64 = if src_scale == dst_scale {
         v
-    } else if std.f64.is_finite(ratio) && ratio > 0.0f64 {
-        let p: f64 = v * ratio
-        if std.f64.is_finite(p) { p } else { (v * src_scale) / dst_scale }
     } else {
-        let alt: f64 = (v * src_scale) / dst_scale
-        if std.f64.is_finite(alt) {
-            alt
-        } else if !std.f64.is_finite(ratio) {
-            if v > 0.0f64 { limit } else { -limit }
+        // Prefer `(v * src_scale) / dst_scale` when the intermediate product is finite and
+        // normal so exact rational conversions (such as -25 * 7 / 25 = -7) do not inherit
+        // rounding from a pre-divided `src_scale / dst_scale` ratio.
+        let prod: f64 = v * src_scale
+        if std.f64.is_finite(prod) && std.f64.abs(prod) >= min_normal {
+            prod / dst_scale
+        } else if std.f64.is_finite(ratio) && ratio >= min_normal {
+            let p: f64 = v * ratio
+            if std.f64.is_finite(p) { p } else { if v > 0.0f64 { limit } else { -limit } }
         } else {
-            0.0f64
+            let alt: f64 = prod / dst_scale
+            if std.f64.is_finite(alt) && (alt != 0.0f64 || ratio == 0.0f64) {
+                alt
+            } else if std.f64.is_finite(ratio) && ratio > 0.0f64 {
+                v * ratio
+            } else if !std.f64.is_finite(ratio) {
+                if v > 0.0f64 { limit } else { -limit }
+            } else {
+                0.0f64
+            }
         }
     }
     if is_nan_f64(scaled) {
