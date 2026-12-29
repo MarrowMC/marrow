@@ -2452,11 +2452,726 @@ priv fn reg_topo_order_deps(ids: [str], edges: [(u64, u64)], max_depth: u64) -> 
     .Ok(move order)
 }
 
+priv const REG_MAX_RESOLVE_STEPS: u64 = 10_000u64
+priv const REG_ERR_PRI_NONE: u8 = 0u8
+priv const REG_ERR_PRI_LIMIT: u8 = 1u8
+priv const REG_ERR_PRI_MISSING: u8 = 2u8
+priv const REG_ERR_PRI_CONFLICT: u8 = 3u8
+priv const REG_ERR_PRI_CYCLE: u8 = 4u8
+
+priv struct RegSolverEntry {
+    priv id: str
+    priv meta: RegMod
+    priv order: Vec<u64>
+    priv require_clot: bool
+    priv pinned: bool
+    priv cands: Vec<ResolvedModSpec>
+    priv cand_order_pos: Vec<u64>
+}
+
+priv struct RegSelected {
+    priv id: str
+    priv version: str
+    priv entry_idx: u64
+    priv cand_idx: u64
+    priv pinned: bool
+    priv depth: u64
+}
+
+priv struct RegActiveReq {
+    priv target_id: str
+    priv caller_id: str
+    priv caller_ver: str
+    priv caller_sel: u64
+    priv caller_depth: u64
+    priv req: semver.VersionReq
+    priv req_raw: str
+}
+
+priv struct RegSolver {
+    priv home: str
+    priv registry: str
+    priv offline: bool
+    priv for_play: bool
+    priv host_kind: Option<str>
+    priv want_sdk_hash: u64
+    priv max_depth: u64
+    priv max_mods: u64
+    priv max_steps: u64
+    priv roots: Vec<(str, str)>
+    priv entries: Vec<RegSolverEntry>
+    priv selected: Vec<RegSelected>
+    priv edges: Vec<(u64, u64)>
+    priv reqs: Vec<RegActiveReq>
+    priv steps: u64
+    priv hit_step_limit: bool
+    priv fatal_err: str
+    priv best_pri: u8
+    priv best_depth: u64
+    priv best_err: str
+}
+
+priv fn reg_version_newer(versions: [RegModVersion], a: u64, b: u64) -> bool {
+    let pa: Result<semver.Version, semver.SemverError> = try semver.parse_version(versions[a].version)
+    let pb: Result<semver.Version, semver.SemverError> = try semver.parse_version(versions[b].version)
+    match (pa, pb) {
+        (.Ok { value: va }, .Ok { value: vb }) => {
+            let c: i32 = semver.compare(va, vb)
+            if c != 0i32 { c > 0i32 } else { a > b }
+        },
+        (.Ok { .. }, .Err { .. }) => true,
+        (.Err { .. }, .Ok { .. }) => false,
+        (.Err { .. }, .Err { .. }) => a > b,
+    }
+}
+
+priv fn reg_sorted_version_indices(versions: [RegModVersion]) -> Vec<u64> {
+    let n: u64 = versions.len()
+    let order: Vec<u64> = Vec.with_capacity<u64>(n)
+    let i: u64 = 0u64
+    while i < n {
+        order.push(i)
+        let j: u64 = i
+        while j > 0u64 && reg_version_newer(versions, order[j], order[j - 1u64]) {
+            let tmp: u64 = order[j - 1u64]
+            order[j - 1u64] = order[j]
+            order[j] = tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+    order
+}
+
+priv fn reg_normalize_roots(roots: [(str, str)]) -> Result<Vec<(str, str)>, str> {
+    let sorted: Vec<(str, str)> = Vec.with_capacity<(str, str)>(roots.len())
+    let i: u64 = 0u64
+    while i < roots.len() {
+        let rid: str = roots[i].0.clone()
+        let rver: str = roots[i].1.clone()
+        sorted.push((move rid, move rver))
+        let j: u64 = sorted.len() - 1u64
+        while j > 0u64 {
+            let prev_id: str = sorted[j - 1u64].0.clone()
+            let prev_ver: str = sorted[j - 1u64].1.clone()
+            let cur_id: str = sorted[j].0.clone()
+            let cur_ver: str = sorted[j].1.clone()
+            let less: bool = cur_id < prev_id || (cur_id == prev_id && cur_ver < prev_ver)
+            if !less {
+                break
+            }
+            sorted[j - 1u64] = (move cur_id, move cur_ver)
+            sorted[j] = (move prev_id, move prev_ver)
+            j -= 1u64
+        }
+        i += 1u64
+    }
+    let out: Vec<(str, str)> = Vec.with_capacity<(str, str)>(sorted.len())
+    let k: u64 = 0u64
+    while k < sorted.len() {
+        let rid: str = sorted[k].0.clone()
+        let rver: str = sorted[k].1.clone()
+        if !out.is_empty() && out[out.len() - 1u64].0 == rid {
+            let last: u64 = out.len() - 1u64
+            let pver: str = out[last].1.clone()
+            if pver.len() == 0u64 {
+                out[last] = (move rid, move rver)
+            } else if rver.len() > 0u64 && pver != rver {
+                return .Err("dependency conflict: '${rid}' requested as both '${pver}' and '${rver}'")
+            }
+        } else {
+            out.push((move rid, move rver))
+        }
+        k += 1u64
+    }
+    .Ok(move out)
+}
+
+priv fn reg_solver_record_err(mut st: RegSolver, pri: u8, depth: u64, msg: str) {
+    if pri > st.best_pri || (pri == st.best_pri && depth > st.best_depth) || st.best_err.len() == 0u64 {
+        st.best_pri = pri
+        st.best_depth = depth
+        st.best_err = msg.clone()
+    }
+}
+
+priv fn reg_solver_find_entry(st: RegSolver, id: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < st.entries.len() {
+        if st.entries[i].id == id {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn reg_solver_find_selected(st: RegSolver, id: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < st.selected.len() {
+        if st.selected[i].id == id {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn reg_solver_is_root(st: RegSolver, id: str) -> bool {
+    let i: u64 = 0u64
+    while i < st.roots.len() {
+        if st.roots[i].0 == id {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn reg_solver_load_entry(
+    mut st: RegSolver,
+    id: str,
+    wanted_ver: str,
+) -> Result<u64, str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if reg_solver_find_entry(st, id) is .Some(idx) {
+        return .Ok(idx)
+    }
+    let raw: Vec<u8> = match fetch_registry_json(st.home, st.registry, "mods", id, st.offline) {
+        .Ok { value } => move value,
+        .Err { error } => return .Err(error),
+    }
+    let m: RegMod = match parse_registry_mod_json(raw.view_of()) {
+        .Ok { value } => move value,
+        .Err { error } => return .Err(error),
+    }
+    if m.id != id {
+        return .Err("registry mod 'mods/${id}.json' declares mismatched id '${m.id}'")
+    }
+    let order: Vec<u64> = reg_sorted_version_indices(m.versions.view_of())
+    let cands: Vec<ResolvedModSpec> = Vec.new<ResolvedModSpec>()
+    let cand_order_pos: Vec<u64> = Vec.new<u64>()
+    let pinned: bool = wanted_ver.len() > 0u64
+    let require_clot: bool = st.for_play
+    if pinned {
+        let spec: ResolvedModSpec = match resolve_mod_for_host_with_req(
+            m,
+            wanted_ver,
+            .None,
+            "",
+            st.host_kind,
+            st.want_sdk_hash,
+            st.for_play,
+        ) {
+            .Ok { value } => move value,
+            .Err { error } => return .Err(error),
+        }
+        cands.push(move spec)
+        cand_order_pos.push(0u64)
+    } else {
+        let mod_ships_clot: bool = false
+        let ci: u64 = 0u64
+        while ci < m.versions.len() {
+            if !m.versions[ci].yanked
+                && m.versions[ci].mc == PLAY_SUPPORTED_MC
+                && has_any_clot_layer(m.versions[ci].layers.view_of())
+            {
+                mod_ships_clot = true
+                break
+            }
+            ci += 1u64
+        }
+        require_clot = st.for_play || mod_ships_clot
+        let oi: u64 = 0u64
+        while oi < order.len() {
+            let vi: u64 = order[oi]
+            if !m.versions[vi].yanked && m.versions[vi].mc == PLAY_SUPPORTED_MC {
+                if select_mod_version_layers(
+                    m.id,
+                    m.versions[vi],
+                    st.host_kind,
+                    st.want_sdk_hash,
+                    st.for_play,
+                    require_clot,
+                ) is .Ok { value: selected } {
+                    cands.push(ResolvedModSpec {
+                        locked: LockedStoreMod {
+                            id: m.id.clone()
+                            version: m.versions[vi].version.clone()
+                            needs_pc_access: m.versions[vi].needs_pc_access
+                            layers: move selected
+                        }
+                        deps: clone_reg_deps(m.versions[vi].deps.view_of())
+                        skipped: Vec.new<SkippedModVersion>()
+                        source_only: !require_clot
+                    })
+                    cand_order_pos.push(oi)
+                }
+            }
+            oi += 1u64
+        }
+    }
+    let idx: u64 = st.entries.len()
+    st.entries.push(RegSolverEntry {
+        id: id.clone()
+        meta: move m
+        order: move order
+        require_clot
+        pinned
+        cands: move cands
+        cand_order_pos: move cand_order_pos
+    })
+    .Ok(idx)
+}
+
+priv fn reg_solver_matches_all_reqs(st: RegSolver, id: str, raw_ver: str) -> bool {
+    let i: u64 = 0u64
+    while i < st.reqs.len() {
+        if st.reqs[i].target_id == id && !reg_version_matches_req(raw_ver, st.reqs[i].req) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn reg_solver_no_cand_err(st: RegSolver, eidx: u64, id: str, is_root: bool) -> (u8, str) {
+    let req_idxs: Vec<u64> = Vec.new<u64>()
+    let i: u64 = 0u64
+    while i < st.reqs.len() {
+        if st.reqs[i].target_id == id {
+            req_idxs.push(i)
+        }
+        i += 1u64
+    }
+    if req_idxs.is_empty() {
+        let msg: str = match resolve_mod_for_host_with_req(
+            st.entries[eidx].meta,
+            "",
+            .None,
+            "",
+            st.host_kind,
+            st.want_sdk_hash,
+            st.for_play,
+        ) {
+            .Err { error } => move error,
+            .Ok { .. } => "no compatible version of '${id}' is available",
+        }
+        return (REG_ERR_PRI_MISSING, move msg)
+    }
+    if req_idxs.len() == 1u64 && !is_root {
+        let ri: u64 = req_idxs[0u64]
+        let rraw: str = st.reqs[ri].req_raw.clone()
+        let cid: str = st.reqs[ri].caller_id.clone()
+        let cver: str = st.reqs[ri].caller_ver.clone()
+        let inner: str = match resolve_mod_for_host_with_req(
+            st.entries[eidx].meta,
+            "",
+            .Some(semver.clone_req(st.reqs[ri].req)),
+            rraw,
+            st.host_kind,
+            st.want_sdk_hash,
+            st.for_play,
+        ) {
+            .Err { error } => move error,
+            .Ok { .. } => "no compatible version of '${id}' matches '${rraw}'",
+        }
+        return (REG_ERR_PRI_MISSING, "failed to resolve dependency '${id}' (${rraw}) required by '${cid}@${cver}': ${inner}")
+    }
+    // Check whether an individual requirement is unsatisfiable on its own (e.g. all yanked / wrong MC).
+    let k: u64 = 0u64
+    while k < req_idxs.len() {
+        let ri: u64 = req_idxs[k]
+        let any_ok: bool = false
+        let ci: u64 = 0u64
+        while ci < st.entries[eidx].cands.len() {
+            if reg_version_matches_req(st.entries[eidx].cands[ci].locked.version, st.reqs[ri].req) {
+                any_ok = true
+                break
+            }
+            ci += 1u64
+        }
+        if !any_ok && !st.entries[eidx].pinned {
+            let rraw: str = st.reqs[ri].req_raw.clone()
+            let cid: str = st.reqs[ri].caller_id.clone()
+            let cver: str = st.reqs[ri].caller_ver.clone()
+            let inner: str = match resolve_mod_for_host_with_req(
+                st.entries[eidx].meta,
+                "",
+                .Some(semver.clone_req(st.reqs[ri].req)),
+                rraw,
+                st.host_kind,
+                st.want_sdk_hash,
+                st.for_play,
+            ) {
+                .Err { error } => move error,
+                .Ok { .. } => "no compatible version of '${id}' matches '${rraw}'",
+            }
+            return (REG_ERR_PRI_MISSING, "failed to resolve dependency '${id}' (${rraw}) required by '${cid}@${cver}': ${inner}")
+        }
+        k += 1u64
+    }
+    let saw_yanked_all: bool = false
+    let vi: u64 = 0u64
+    while vi < st.entries[eidx].meta.versions.len() {
+        if st.entries[eidx].meta.versions[vi].yanked
+            && reg_solver_matches_all_reqs(st, id, st.entries[eidx].meta.versions[vi].version)
+        {
+            saw_yanked_all = true
+            break
+        }
+        vi += 1u64
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str("dependency conflict: no compatible version of '")
+    b.push_str(id)
+    b.push_str("' satisfies ")
+    let j: u64 = 0u64
+    while j < req_idxs.len() {
+        if j > 0u64 {
+            b.push_str(" and ")
+        }
+        let ri: u64 = req_idxs[j]
+        b.push_byte('\'')
+        b.push_str(st.reqs[ri].caller_id)
+        b.push_byte('@')
+        b.push_str(st.reqs[ri].caller_ver)
+        b.push_str("' (")
+        b.push_str(st.reqs[ri].req_raw)
+        b.push_byte(')')
+        j += 1u64
+    }
+    if saw_yanked_all {
+        b.push_str(" (matching versions are yanked)")
+    }
+    (REG_ERR_PRI_CONFLICT, bytes_to_str_lossy(b))
+}
+
+priv fn reg_solver_rollback(mut st: RegSolver, saved_sel: u64, saved_edges: u64, saved_reqs: u64) {
+    while st.selected.len() > saved_sel {
+        let _ = try st.selected.pop()
+    }
+    while st.edges.len() > saved_edges {
+        let _ = try st.edges.pop()
+    }
+    while st.reqs.len() > saved_reqs {
+        let _ = try st.reqs.pop()
+    }
+}
+
+priv fn reg_solver_selected_ids(st: RegSolver) -> Vec<str> {
+    let ids: Vec<str> = Vec.with_capacity<str>(st.selected.len())
+    let i: u64 = 0u64
+    while i < st.selected.len() {
+        ids.push(st.selected[i].id.clone())
+        i += 1u64
+    }
+    ids
+}
+
+priv fn reg_solve_step(
+    mut st: RegSolver,
+    existing_lock: [LockedStoreMod],
+) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    st.steps += 1u64
+    if st.steps > st.max_steps {
+        st.hit_step_limit = true
+        return false
+    }
+    // 1. Pick next unselected mod deterministically:
+    //    pinned roots (sorted by id), then unpinned roots (sorted by id),
+    //    then pending transitive deps (shallowest depth, then sorted by id).
+    let next_id: str = ""
+    let next_pin: str = ""
+    let is_root: bool = false
+    let node_depth: u64 = 0u64
+    let first_req_idx: u64 = 0u64
+
+    let ri: u64 = 0u64
+    while ri < st.roots.len() {
+        if st.roots[ri].1.len() > 0u64 && reg_solver_find_selected(st, st.roots[ri].0) is .None {
+            next_id = st.roots[ri].0.clone()
+            next_pin = st.roots[ri].1.clone()
+            is_root = true
+            break
+        }
+        ri += 1u64
+    }
+    if next_id.len() == 0u64 {
+        let ui: u64 = 0u64
+        while ui < st.roots.len() {
+            if st.roots[ui].1.len() == 0u64 && reg_solver_find_selected(st, st.roots[ui].0) is .None {
+                next_id = st.roots[ui].0.clone()
+                is_root = true
+                break
+            }
+            ui += 1u64
+        }
+    }
+    if next_id.len() == 0u64 {
+        let best_d: u64 = std.u64.MAX
+        let qi: u64 = 0u64
+        while qi < st.reqs.len() {
+            let tid: str = st.reqs[qi].target_id.clone()
+            if reg_solver_find_selected(st, tid) is .None {
+                let d: u64 = st.reqs[qi].caller_depth + 1u64
+                if next_id.len() == 0u64 || d < best_d || (d == best_d && tid < next_id) {
+                    next_id = move tid
+                    best_d = d
+                    first_req_idx = qi
+                }
+            }
+            qi += 1u64
+        }
+        if next_id.len() > 0u64 {
+            node_depth = best_d
+        }
+    }
+
+    if next_id.len() == 0u64 {
+        let ids: Vec<str> = reg_solver_selected_ids(st)
+        match reg_topo_order_deps(ids.view_of(), st.edges.view_of(), st.max_depth) {
+            .Ok { .. } => return true,
+            .Err { error } => {
+                let pri: u8 = if error.contains("dependency cycle detected") { REG_ERR_PRI_CYCLE } else { REG_ERR_PRI_LIMIT }
+                reg_solver_record_err(mut st, pri, st.selected.len(), error)
+                return false
+            },
+        }
+    }
+
+    if !is_root && st.selected.len() >= st.max_mods {
+        let cid: str = st.reqs[first_req_idx].caller_id.clone()
+        let cver: str = st.reqs[first_req_idx].caller_ver.clone()
+        reg_solver_record_err(
+            mut st,
+            REG_ERR_PRI_LIMIT,
+            st.selected.len(),
+            "resolved mod count exceeds limit of ${st.max_mods} while resolving '${next_id}' required by '${cid}@${cver}'",
+        )
+        return false
+    }
+
+    let eidx: u64 = match reg_solver_load_entry(mut st, next_id, next_pin) {
+        .Ok { value } => value,
+        .Err { error } => {
+            if is_root {
+                st.fatal_err = move error
+            } else {
+                let cid: str = st.reqs[first_req_idx].caller_id.clone()
+                let cver: str = st.reqs[first_req_idx].caller_ver.clone()
+                let rraw: str = st.reqs[first_req_idx].req_raw.clone()
+                reg_solver_record_err(
+                    mut st,
+                    REG_ERR_PRI_MISSING,
+                    st.selected.len(),
+                    "failed to resolve dependency '${next_id}' (${rraw}) required by '${cid}@${cver}': ${error}",
+                )
+            }
+            return false
+        },
+    }
+
+    if is_root && st.entries[eidx].cands.is_empty() {
+        let (_, msg) = reg_solver_no_cand_err(st, eidx, next_id, true)
+        st.fatal_err = move msg
+        return false
+    }
+
+    let matching: Vec<u64> = Vec.new<u64>()
+    let ci: u64 = 0u64
+    while ci < st.entries[eidx].cands.len() {
+        if reg_solver_matches_all_reqs(st, next_id, st.entries[eidx].cands[ci].locked.version) {
+            matching.push(ci)
+        }
+        ci += 1u64
+    }
+    if matching.is_empty() {
+        let (pri, msg) = reg_solver_no_cand_err(st, eidx, next_id, is_root)
+        reg_solver_record_err(mut st, pri, st.selected.len(), msg)
+        return false
+    }
+
+    let is_pinned: bool = st.entries[eidx].pinned
+    let mi: u64 = 0u64
+    while mi < matching.len() {
+        let cand_idx: u64 = matching[mi]
+        mi += 1u64
+        let saved_sel: u64 = st.selected.len()
+        let saved_edges: u64 = st.edges.len()
+        let saved_reqs: u64 = st.reqs.len()
+        let u: u64 = saved_sel
+        let u_ver: str = st.entries[eidx].cands[cand_idx].locked.version.clone()
+        let u_deps: Vec<RegModDep> = clone_reg_deps(st.entries[eidx].cands[cand_idx].deps.view_of())
+
+        st.selected.push(RegSelected {
+            id: next_id.clone()
+            version: u_ver.clone()
+            entry_idx: eidx
+            cand_idx
+            pinned: is_pinned
+            depth: node_depth
+        })
+
+        let inc: u64 = 0u64
+        while inc < saved_reqs {
+            if st.reqs[inc].target_id == next_id {
+                st.edges.push((st.reqs[inc].caller_sel, u))
+            }
+            inc += 1u64
+        }
+
+        let ok_cand: bool = true
+        let di: u64 = 0u64
+        while di < u_deps.len() {
+            let dep_id: str = u_deps[di].id.clone()
+            let dep_req_raw: str = u_deps[di].req.clone()
+            di += 1u64
+            if reg_is_sdk_dep_id(dep_id) {
+                continue
+            }
+            if dep_id == next_id {
+                reg_solver_record_err(mut st, REG_ERR_PRI_CYCLE, st.selected.len(), "dependency cycle detected: ${next_id} -> ${next_id}")
+                ok_cand = false
+                break
+            }
+            let req_res: Result<semver.VersionReq, semver.SemverError> = try semver.parse_req(dep_req_raw)
+            let req: semver.VersionReq = match req_res {
+                .Ok { value } => move value,
+                .Err { .. } => {
+                    reg_solver_record_err(
+                        mut st,
+                        REG_ERR_PRI_MISSING,
+                        st.selected.len(),
+                        "mod '${next_id}@${u_ver}' has invalid SemVer requirement '${dep_req_raw}' for '${dep_id}'",
+                    )
+                    ok_cand = false
+                    break
+                },
+            }
+            if reg_solver_find_selected(st, dep_id) is .Some(v) {
+                let sel_ids: Vec<str> = reg_solver_selected_ids(st)
+                if reg_find_cycle_path(sel_ids.view_of(), st.edges.view_of(), v, u) is .Some(cyc) {
+                    reg_solver_record_err(mut st, REG_ERR_PRI_CYCLE, st.selected.len(), "dependency cycle detected: ${cyc}")
+                    ok_cand = false
+                    break
+                }
+                let v_ver: str = st.selected[v].version.clone()
+                if !reg_version_matches_req(v_ver, req) {
+                    reg_solver_record_err(
+                        mut st,
+                        REG_ERR_PRI_CONFLICT,
+                        st.selected.len(),
+                        "dependency conflict: '${next_id}@${u_ver}' requires '${dep_id}' (${dep_req_raw}), but '${dep_id}@${v_ver}' is selected",
+                    )
+                    ok_cand = false
+                    break
+                }
+                st.edges.push((u, v))
+                st.reqs.push(RegActiveReq {
+                    target_id: move dep_id
+                    caller_id: next_id.clone()
+                    caller_ver: u_ver.clone()
+                    caller_sel: u
+                    caller_depth: node_depth
+                    req: move req
+                    req_raw: move dep_req_raw
+                })
+                continue
+            }
+            let dep_is_root: bool = reg_solver_is_root(st, dep_id)
+            if !dep_is_root {
+                if reg_find_locked_idx(existing_lock, dep_id) is .Some(li) {
+                    if !reg_version_matches_req(existing_lock[li].version, req) {
+                        reg_solver_record_err(
+                            mut st,
+                            REG_ERR_PRI_CONFLICT,
+                            st.selected.len(),
+                            "dependency conflict: '${next_id}@${u_ver}' requires '${dep_id}' (${dep_req_raw}), but '${dep_id}@${existing_lock[li].version}' is already locked in ${STORE_LOCK_FILENAME}; add or update '${dep_id}' explicitly",
+                        )
+                        ok_cand = false
+                        break
+                    }
+                    continue
+                }
+                if node_depth + 1u64 > st.max_depth {
+                    reg_solver_record_err(
+                        mut st,
+                        REG_ERR_PRI_LIMIT,
+                        st.selected.len(),
+                        "dependency depth exceeds limit of ${st.max_depth} while resolving '${dep_id}' required by '${next_id}@${u_ver}'",
+                    )
+                    ok_cand = false
+                    break
+                }
+            }
+            st.reqs.push(RegActiveReq {
+                target_id: move dep_id
+                caller_id: next_id.clone()
+                caller_ver: u_ver.clone()
+                caller_sel: u
+                caller_depth: node_depth
+                req: move req
+                req_raw: move dep_req_raw
+            })
+        }
+
+        if ok_cand && reg_solve_step(mut st, existing_lock) {
+            return true
+        }
+        if st.hit_step_limit || st.fatal_err.len() > 0u64 {
+            return false
+        }
+        reg_solver_rollback(mut st, saved_sel, saved_edges, saved_reqs)
+    }
+    false
+}
+
+priv fn reg_solver_compute_skipped(st: RegSolver, sel: RegSelected) -> Vec<SkippedModVersion> {
+    let out: Vec<SkippedModVersion> = Vec.new<SkippedModVersion>()
+    if sel.pinned {
+        return out
+    }
+    let eidx: u64 = sel.entry_idx
+    let stop_pos: u64 = st.entries[eidx].cand_order_pos[sel.cand_idx]
+    let oi: u64 = 0u64
+    while oi < stop_pos {
+        let vi: u64 = st.entries[eidx].order[oi]
+        oi += 1u64
+        if st.entries[eidx].meta.versions[vi].yanked
+            || st.entries[eidx].meta.versions[vi].mc != PLAY_SUPPORTED_MC
+        {
+            continue
+        }
+        if !reg_solver_matches_all_reqs(st, sel.id, st.entries[eidx].meta.versions[vi].version) {
+            continue
+        }
+        if select_mod_version_layers(
+            st.entries[eidx].meta.id,
+            st.entries[eidx].meta.versions[vi],
+            st.host_kind,
+            st.want_sdk_hash,
+            st.for_play,
+            st.entries[eidx].require_clot,
+        ) is .Err { error } {
+            out.push(SkippedModVersion {
+                id: sel.id.clone()
+                version: st.entries[eidx].meta.versions[vi].version.clone()
+                reason: move error
+            })
+        }
+    }
+    out
+}
+
 /// Resolves `roots` plus all required transitive external `versions[].deps` (skipping
 /// `marrow/*` SDK packages), returning mods in dependency-first topological order.
 ///
-/// Dependencies already present in `existing_lock` (and not listed in `roots`) are kept
-/// pinned when their locked version satisfies the requirement, or fail closed on conflict.
+/// Resolution is independent of `roots` argument order: roots are normalized and sorted,
+/// accumulated SemVer constraints are intersected, and unpinned choices backtrack within a
+/// bounded step budget (`REG_MAX_RESOLVE_STEPS`) preferring the highest compatible
+/// non-yanked version. Dependencies already present in `existing_lock` (and not listed in
+/// `roots`) are kept pinned when their locked version satisfies the requirement, or fail
+/// closed on conflict.
 priv fn resolve_mods_with_deps(
     home: str,
     registry: str,
@@ -2467,114 +3182,75 @@ priv fn resolve_mods_with_deps(
     max_depth: u64,
     max_mods: u64,
 ) -> Result<Vec<ResolvedModSpec>, str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
-    let resolved: Vec<ResolvedModSpec> = Vec.new<ResolvedModSpec>()
-    let ids: Vec<str> = Vec.new<str>()
-    let depths: Vec<u64> = Vec.new<u64>()
-    let edges: Vec<(u64, u64)> = Vec.new<(u64, u64)>()
+    resolve_mods_with_deps_bounded(home, registry, roots, existing_lock, offline, for_play, max_depth, max_mods, REG_MAX_RESOLVE_STEPS)
+}
 
-    let ri: u64 = 0u64
-    while ri < roots.len() {
-        let rid: str = roots[ri].0.clone()
-        let rver: str = roots[ri].1.clone()
-        let existing_root: Option<u64> = reg_find_id_idx(ids.view_of(), rid)
-        if existing_root is .None && resolved.len() >= max_mods {
-            return .Err("resolved mod count exceeds limit of ${max_mods}")
-        }
-        let spec: ResolvedModSpec = match resolve_mod_spec_inner(home, registry, rid, rver, offline, for_play) {
-            .Ok { value } => move value,
-            .Err { error } => return .Err(error),
-        }
-        if existing_root is .Some(prev) {
-            if resolved[prev].locked.version != spec.locked.version {
-                return .Err("dependency conflict: '${spec.locked.id}' requested as both '${resolved[prev].locked.version}' and '${spec.locked.version}'")
-            }
-            ri += 1u64
-            continue
-        }
-        ids.push(spec.locked.id.clone())
-        depths.push(0u64)
-        resolved.push(move spec)
-        ri += 1u64
+priv fn resolve_mods_with_deps_bounded(
+    home: str,
+    registry: str,
+    roots: [(str, str)],
+    existing_lock: [LockedStoreMod],
+    offline: bool,
+    for_play: bool,
+    max_depth: u64,
+    max_mods: u64,
+    max_steps: u64,
+) -> Result<Vec<ResolvedModSpec>, str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let norm_roots: Vec<(str, str)> = match reg_normalize_roots(roots) {
+        .Ok { value } => move value,
+        .Err { error } => return .Err(error),
     }
-
-    let qi: u64 = 0u64
-    while qi < resolved.len() {
-        let u_id: str = resolved[qi].locked.id.clone()
-        let u_ver: str = resolved[qi].locked.version.clone()
-        let u_depth: u64 = depths[qi]
-        let u_deps: Vec<RegModDep> = clone_reg_deps(resolved[qi].deps.view_of())
-        let di: u64 = 0u64
-        while di < u_deps.len() {
-            let dep_id: str = u_deps[di].id.clone()
-            let dep_req_raw: str = u_deps[di].req.clone()
-            di += 1u64
-            if reg_is_sdk_dep_id(dep_id) {
-                continue
-            }
-            if dep_id == u_id {
-                return .Err("dependency cycle detected: ${u_id} -> ${u_id}")
-            }
-            let req_res: Result<semver.VersionReq, semver.SemverError> = try semver.parse_req(dep_req_raw)
-            let req: semver.VersionReq = match req_res {
-                .Ok { value } => move value,
-                .Err { .. } => {
-                    return .Err("mod '${u_id}@${u_ver}' has invalid SemVer requirement '${dep_req_raw}' for '${dep_id}'")
-                },
-            }
-            if reg_find_id_idx(ids.view_of(), dep_id) is .Some(v) {
-                if reg_find_cycle_path(ids.view_of(), edges.view_of(), v, qi) is .Some(cyc) {
-                    return .Err("dependency cycle detected: ${cyc}")
-                }
-                if !reg_version_matches_req(resolved[v].locked.version, req) {
-                    return .Err("dependency conflict: '${u_id}@${u_ver}' requires '${dep_id}' (${dep_req_raw}), but '${dep_id}@${resolved[v].locked.version}' is selected")
-                }
-                edges.push((qi, v))
-                continue
-            }
-            if reg_find_locked_idx(existing_lock, dep_id) is .Some(li) {
-                if !reg_version_matches_req(existing_lock[li].version, req) {
-                    return .Err("dependency conflict: '${u_id}@${u_ver}' requires '${dep_id}' (${dep_req_raw}), but '${dep_id}@${existing_lock[li].version}' is already locked in ${STORE_LOCK_FILENAME}; add or update '${dep_id}' explicitly")
-                }
-                continue
-            }
-            if u_depth + 1u64 > max_depth {
-                return .Err("dependency depth exceeds limit of ${max_depth} while resolving '${dep_id}' required by '${u_id}@${u_ver}'")
-            }
-            if resolved.len() >= max_mods {
-                return .Err("resolved mod count exceeds limit of ${max_mods} while resolving '${dep_id}' required by '${u_id}@${u_ver}'")
-            }
-            let dep_spec: ResolvedModSpec = match resolve_mod_spec_with_req(
-                home,
-                registry,
-                dep_id,
-                "",
-                .Some(move req),
-                dep_req_raw,
-                offline,
-                for_play,
-            ) {
-                .Ok { value } => move value,
-                .Err { error } => {
-                    return .Err("failed to resolve dependency '${dep_id}' (${dep_req_raw}) required by '${u_id}@${u_ver}': ${error}")
-                },
-            }
-            let v: u64 = resolved.len()
-            ids.push(dep_spec.locked.id.clone())
-            depths.push(u_depth + 1u64)
-            resolved.push(move dep_spec)
-            edges.push((qi, v))
-        }
-        qi += 1u64
+    if norm_roots.len() > max_mods {
+        return .Err("resolved mod count exceeds limit of ${max_mods}")
     }
-
-    let order: Vec<u64> = match reg_topo_order_deps(ids.view_of(), edges.view_of(), max_depth) {
+    let st: RegSolver = RegSolver {
+        home: home.clone()
+        registry: registry.clone()
+        offline
+        for_play
+        host_kind: host_clot_layer_kind_for(host_os(), host_cpu())
+        want_sdk_hash: marrow.SDK_SCHEMA_HASH
+        max_depth
+        max_mods
+        max_steps
+        roots: move norm_roots
+        entries: Vec.new<RegSolverEntry>()
+        selected: Vec.new<RegSelected>()
+        edges: Vec.new<(u64, u64)>()
+        reqs: Vec.new<RegActiveReq>()
+        steps: 0u64
+        hit_step_limit: false
+        fatal_err: ""
+        best_pri: REG_ERR_PRI_NONE
+        best_depth: 0u64
+        best_err: ""
+    }
+    if !reg_solve_step(mut st, existing_lock) {
+        if st.fatal_err.len() > 0u64 {
+            return .Err(st.fatal_err.clone())
+        }
+        if st.hit_step_limit {
+            return .Err("dependency resolution exceeded step limit of ${max_steps}")
+        }
+        if st.best_err.len() > 0u64 {
+            return .Err(st.best_err.clone())
+        }
+        return .Err("dependency resolution failed: no compatible version assignment found")
+    }
+    let ids: Vec<str> = reg_solver_selected_ids(st)
+    let order: Vec<u64> = match reg_topo_order_deps(ids.view_of(), st.edges.view_of(), max_depth) {
         .Ok { value } => move value,
         .Err { error } => return .Err(error),
     }
     let ordered: Vec<ResolvedModSpec> = Vec.with_capacity<ResolvedModSpec>(order.len())
     let oi: u64 = 0u64
     while oi < order.len() {
-        ordered.push(clone_resolved_mod_spec(resolved[order[oi]]))
+        let si: u64 = order[oi]
+        let eidx: u64 = st.selected[si].entry_idx
+        let cidx: u64 = st.selected[si].cand_idx
+        let spec: ResolvedModSpec = clone_resolved_mod_spec(st.entries[eidx].cands[cidx])
+        spec.skipped = reg_solver_compute_skipped(st, st.selected[si])
+        ordered.push(move spec)
         oi += 1u64
     }
     .Ok(move ordered)

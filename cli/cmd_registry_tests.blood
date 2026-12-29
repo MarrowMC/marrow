@@ -2478,6 +2478,204 @@ test "registry_add_and_play_resolve_transitive_deps" {
     }
 }
 
+test "registry_add_resolver_order_independent_and_backtracking_2357" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer std.sync.Shared.release_mutex(move out_cap)
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer std.sync.Shared.release_mutex(move err_cap)
+
+    provide {
+        InstallCaptureStdio(out_cap, err_cap),
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+    } {
+        let root: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-reg-2357") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert root.len() > 0u64
+        defer fs_remove_tree_quiet(root)
+
+        let reg: str = pjoin_os(root, "reg")
+        let mods_dir: str = pjoin_os(reg, "mods")
+        let home: str = pjoin_os(root, "home")
+        let inst: str = pjoin_os(root, "instance")
+        assert fs_mkdir_all(mods_dir)
+        assert fs_mkdir_all(home)
+        assert fs_mkdir_all(inst)
+
+        let h100: str = "1111111111111111111111111111111111111111111111111111111111111111"
+        let h110: str = "2222222222222222222222222222222222222222222222222222222222222222"
+        let h111: str = "3333333333333333333333333333333333333333333333333333333333333333"
+        let h120: str = "4444444444444444444444444444444444444444444444444444444444444444"
+        let hmod: str = "5555555555555555555555555555555555555555555555555555555555555555"
+        let l100: str = "{\"kind\":\"code\",\"blake3\":\"${h100}\",\"size\":64,\"urls\":[\"files/c100.marrow\"]}"
+        let l110: str = "{\"kind\":\"code\",\"blake3\":\"${h110}\",\"size\":64,\"urls\":[\"files/c110.marrow\"]}"
+        let l111: str = "{\"kind\":\"code\",\"blake3\":\"${h111}\",\"size\":64,\"urls\":[\"files/c111.marrow\"]}"
+        let l120: str = "{\"kind\":\"code\",\"blake3\":\"${h120}\",\"size\":64,\"urls\":[\"files/c120.marrow\"]}"
+        let lmod: str = "{\"kind\":\"code\",\"blake3\":\"${hmod}\",\"size\":64,\"urls\":[\"files/m.marrow\"]}"
+
+        // Deliberately list 1.2.0 before 1.0.0 to verify SemVer-descending ordering as well.
+        assert fs_write_text(
+            pjoin_os(mods_dir, "coral-lib.json"),
+            "{\"schema\":1,\"id\":\"coral-lib\",\"name\":\"coral-lib\",\"versions\":[{\"version\":\"1.2.0\",\"mc\":\"26.4.1\",\"layers\":[${l120}],\"deps\":[]},{\"version\":\"1.0.0\",\"mc\":\"26.4.1\",\"layers\":[${l100}],\"deps\":[]},{\"version\":\"1.1.0\",\"mc\":\"26.4.1\",\"layers\":[${l110}],\"deps\":[]},{\"version\":\"1.1.1\",\"mc\":\"26.4.1\",\"layers\":[${l111}],\"deps\":[]}]}",
+        )
+        assert fs_write_text(
+            pjoin_os(mods_dir, "wide.json"),
+            "{\"schema\":1,\"id\":\"wide\",\"name\":\"wide\",\"versions\":[{\"version\":\"0.1.0\",\"mc\":\"26.4.1\",\"layers\":[${lmod}],\"deps\":[{\"id\":\"coral-lib\",\"req\":\"^1.0.0\"}]}]}",
+        )
+        assert fs_write_text(
+            pjoin_os(mods_dir, "oldest.json"),
+            "{\"schema\":1,\"id\":\"oldest\",\"name\":\"oldest\",\"versions\":[{\"version\":\"0.1.0\",\"mc\":\"26.4.1\",\"layers\":[${lmod}],\"deps\":[{\"id\":\"coral-lib\",\"req\":\"=1.0.0\"}]}]}",
+        )
+        assert fs_write_text(
+            pjoin_os(mods_dir, "tilde-11.json"),
+            "{\"schema\":1,\"id\":\"tilde-11\",\"name\":\"tilde-11\",\"versions\":[{\"version\":\"0.1.0\",\"mc\":\"26.4.1\",\"layers\":[${lmod}],\"deps\":[{\"id\":\"coral-lib\",\"req\":\"~1.1.0\"}]}]}",
+        )
+        assert fs_write_text(
+            pjoin_os(mods_dir, "caret-111.json"),
+            "{\"schema\":1,\"id\":\"caret-111\",\"name\":\"caret-111\",\"versions\":[{\"version\":\"0.1.0\",\"mc\":\"26.4.1\",\"layers\":[${lmod}],\"deps\":[{\"id\":\"coral-lib\",\"req\":\"^1.1.1\"}]}]}",
+        )
+        assert fs_write_text(
+            pjoin_os(mods_dir, "newest.json"),
+            "{\"schema\":1,\"id\":\"newest\",\"name\":\"newest\",\"versions\":[{\"version\":\"0.1.0\",\"mc\":\"26.4.1\",\"layers\":[${lmod}],\"deps\":[{\"id\":\"coral-lib\",\"req\":\"=1.2.0\"}]}]}",
+        )
+
+        // 1. #2357 wide + oldest (+ optional explicit pin or unpinned coral-lib): all permutations pick 1.0.0 identically.
+        assert cmd_add(["add", "wide", "oldest", "--offline", "--registry", reg.clone(), "--home", home.clone(), "--instance", inst.clone(), "--plan", "--json"]) == 0u8
+        let p_wo: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert p_wo.contains(h100) && !p_wo.contains(h120)
+
+        assert cmd_add(["add", "oldest", "wide", "--offline", "--registry", reg.clone(), "--home", home.clone(), "--instance", inst.clone(), "--plan", "--json"]) == 0u8
+        let p_ow: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert p_ow == p_wo
+
+        assert cmd_add(["add", "wide", "oldest", "coral-lib@1.0.0", "--offline", "--registry", reg.clone(), "--home", home.clone(), "--instance", inst.clone(), "--plan", "--json"]) == 0u8
+        let p_pin: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert p_pin.contains(h100) && !p_pin.contains(h120)
+
+        assert cmd_add(["add", "coral-lib", "wide", "oldest", "--offline", "--registry", reg.clone(), "--home", home.clone(), "--instance", inst.clone(), "--plan", "--json"]) == 0u8
+        let p_unpin: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert p_unpin.contains(h100) && !p_unpin.contains(h120)
+        assert !fs_exists(pjoin_os(inst, STORE_LOCK_FILENAME))
+
+        // Unconstrained wide picks highest SemVer 1.2.0 even though 1.2.0 is listed first.
+        let empty_lock: Vec<LockedStoreMod> = []
+        let r_wide: Vec<(str, str)> = [("wide", "")]
+        let .Ok(s_wide) = resolve_mods_with_deps(home, reg, r_wide.view_of(), empty_lock.view_of(), true, false, 16u64, 16u64) else { assert false; return }
+        assert s_wide.len() == 2u64 && s_wide[0u64].locked.id == "coral-lib" && s_wide[0u64].locked.version == "1.2.0"
+
+        // 2. All 6 permutations of 3 roots (^1.0.0, ~1.1.0, ^1.1.1) intersect to coral-lib@1.1.1.
+        let perms: [(str, str, str); 6] = [
+            ("wide", "tilde-11", "caret-111"),
+            ("wide", "caret-111", "tilde-11"),
+            ("tilde-11", "wide", "caret-111"),
+            ("tilde-11", "caret-111", "wide"),
+            ("caret-111", "wide", "tilde-11"),
+            ("caret-111", "tilde-11", "wide"),
+        ]
+        for (a, b, c) in perms {
+            let rs: Vec<(str, str)> = [(a.clone(), ""), (b.clone(), ""), (c.clone(), "")]
+            let .Ok(got) = resolve_mods_with_deps(home, reg, rs.view_of(), empty_lock.view_of(), true, false, 16u64, 16u64) else { assert false; return }
+            assert got.len() == 4u64
+            assert got[0u64].locked.id == "coral-lib" && got[0u64].locked.version == "1.1.1"
+        }
+
+        // 3. Asymmetric transitive diamond forcing backtracking:
+        //    alpha -> coral-lib ^1.0.0 (depth 1), beta -> mid ^0.1.0 (depth 1), mid -> coral-lib =1.0.0 (depth 2).
+        //    Because "coral-lib" < "mid", coral-lib@1.2.0 is tried first, then backtracked to 1.0.0.
+        assert fs_write_text(
+            pjoin_os(mods_dir, "alpha.json"),
+            "{\"schema\":1,\"id\":\"alpha\",\"name\":\"alpha\",\"versions\":[{\"version\":\"0.1.0\",\"mc\":\"26.4.1\",\"layers\":[${lmod}],\"deps\":[{\"id\":\"coral-lib\",\"req\":\"^1.0.0\"}]}]}",
+        )
+        assert fs_write_text(
+            pjoin_os(mods_dir, "mid.json"),
+            "{\"schema\":1,\"id\":\"mid\",\"name\":\"mid\",\"versions\":[{\"version\":\"0.1.0\",\"mc\":\"26.4.1\",\"layers\":[${lmod}],\"deps\":[{\"id\":\"coral-lib\",\"req\":\"=1.0.0\"}]}]}",
+        )
+        assert fs_write_text(
+            pjoin_os(mods_dir, "beta.json"),
+            "{\"schema\":1,\"id\":\"beta\",\"name\":\"beta\",\"versions\":[{\"version\":\"0.1.0\",\"mc\":\"26.4.1\",\"layers\":[${lmod}],\"deps\":[{\"id\":\"mid\",\"req\":\"^0.1.0\"}]}]}",
+        )
+        for (a, b) in [("alpha", "beta"), ("beta", "alpha")] {
+            let rs: Vec<(str, str)> = [(a.clone(), ""), (b.clone(), "")]
+            let .Ok(got) = resolve_mods_with_deps(home, reg, rs.view_of(), empty_lock.view_of(), true, false, 16u64, 16u64) else { assert false; return }
+            assert got.len() == 4u64
+            assert got[0u64].locked.id == "coral-lib" && got[0u64].locked.version == "1.0.0"
+        }
+
+        // 4. Multi-version unpinned root backtracking: app-a@2.0.0 needs =1.2.0, app-a@1.0.0 needs =1.0.0.
+        assert fs_write_text(
+            pjoin_os(mods_dir, "app-a.json"),
+            "{\"schema\":1,\"id\":\"app-a\",\"name\":\"app-a\",\"versions\":[{\"version\":\"1.0.0\",\"mc\":\"26.4.1\",\"layers\":[${lmod}],\"deps\":[{\"id\":\"coral-lib\",\"req\":\"=1.0.0\"}]},{\"version\":\"2.0.0\",\"mc\":\"26.4.1\",\"layers\":[${lmod}],\"deps\":[{\"id\":\"coral-lib\",\"req\":\"=1.2.0\"}]}]}",
+        )
+        for (a, b) in [("app-a", "oldest"), ("oldest", "app-a")] {
+            let rs: Vec<(str, str)> = [(a.clone(), ""), (b.clone(), "")]
+            let .Ok(got) = resolve_mods_with_deps(home, reg, rs.view_of(), empty_lock.view_of(), true, false, 16u64, 16u64) else { assert false; return }
+            assert got.len() == 3u64
+            assert got[0u64].locked.id == "coral-lib" && got[0u64].locked.version == "1.0.0"
+            assert got[1u64].locked.id == "app-a" && got[1u64].locked.version == "1.0.0"
+            assert got[2u64].locked.id == "oldest" && got[2u64].locked.version == "0.1.0"
+        }
+
+        // 5. True unsatisfiable conflicts and conflicting explicit pins fail closed in every order.
+        for (a, b) in [("oldest", "newest"), ("newest", "oldest")] {
+            let rs: Vec<(str, str)> = [(a.clone(), ""), (b.clone(), "")]
+            match resolve_mods_with_deps(home, reg, rs.view_of(), empty_lock.view_of(), true, false, 16u64, 16u64) {
+                .Err { error } => assert error.contains("dependency conflict") && error.contains("coral-lib"),
+                .Ok { .. } => assert false,
+            }
+        }
+        let pin_conflict: Vec<(str, str)> = [("oldest", ""), ("coral-lib", "1.2.0")]
+        match resolve_mods_with_deps(home, reg, pin_conflict.view_of(), empty_lock.view_of(), true, false, 16u64, 16u64) {
+            .Err { error } => assert error.contains("dependency conflict"),
+            .Ok { .. } => assert false,
+        }
+        let dup_pin: Vec<(str, str)> = [("coral-lib", "1.2.0"), ("coral-lib", "1.0.0")]
+        match resolve_mods_with_deps(home, reg, dup_pin.view_of(), empty_lock.view_of(), true, false, 16u64, 16u64) {
+            .Err { error } => assert error.contains("dependency conflict") && error.contains("1.0.0") && error.contains("1.2.0"),
+            .Ok { .. } => assert false,
+        }
+
+        // 6. Yanked version inside intersection: skipped when another matches; fails closed with "yanked" when none remain.
+        assert fs_write_text(
+            pjoin_os(mods_dir, "yank-lib.json"),
+            "{\"schema\":1,\"id\":\"yank-lib\",\"name\":\"yank-lib\",\"versions\":[{\"version\":\"1.0.0\",\"mc\":\"26.4.1\",\"layers\":[${l100}],\"deps\":[]},{\"version\":\"1.1.0\",\"mc\":\"26.4.1\",\"yanked\":true,\"layers\":[${l110}],\"deps\":[]},{\"version\":\"1.2.0\",\"mc\":\"26.4.1\",\"layers\":[${l120}],\"deps\":[]}]}",
+        )
+        assert fs_write_text(
+            pjoin_os(mods_dir, "y-lo.json"),
+            "{\"schema\":1,\"id\":\"y-lo\",\"name\":\"y-lo\",\"versions\":[{\"version\":\"0.1.0\",\"mc\":\"26.4.1\",\"layers\":[${lmod}],\"deps\":[{\"id\":\"yank-lib\",\"req\":\">=1.0.0, <1.2.0\"}]}]}",
+        )
+        assert fs_write_text(
+            pjoin_os(mods_dir, "y-hi.json"),
+            "{\"schema\":1,\"id\":\"y-hi\",\"name\":\"y-hi\",\"versions\":[{\"version\":\"0.1.0\",\"mc\":\"26.4.1\",\"layers\":[${lmod}],\"deps\":[{\"id\":\"yank-lib\",\"req\":\">=1.1.0\"}]}]}",
+        )
+        let y_only_lo: Vec<(str, str)> = [("y-lo", "")]
+        let .Ok(s_ylo) = resolve_mods_with_deps(home, reg, y_only_lo.view_of(), empty_lock.view_of(), true, false, 16u64, 16u64) else { assert false; return }
+        assert s_ylo[0u64].locked.version == "1.0.0"
+        let y_both: Vec<(str, str)> = [("y-lo", ""), ("y-hi", "")]
+        match resolve_mods_with_deps(home, reg, y_both.view_of(), empty_lock.view_of(), true, false, 16u64, 16u64) {
+            .Err { error } => assert error.contains("dependency conflict") && error.contains("yanked"),
+            .Ok { .. } => assert false,
+        }
+
+        // 7. Bounded step limit fails closed cleanly.
+        let r_ab: Vec<(str, str)> = [("alpha", ""), ("beta", "")]
+        match resolve_mods_with_deps_bounded(home, reg, r_ab.view_of(), empty_lock.view_of(), true, false, 16u64, 16u64, 2u64) {
+            .Err { error } => assert error.contains("step limit of 2"),
+            .Ok { .. } => assert false,
+        }
+    }
+}
+
 test "update_apply_stages_clots_on_standalone_server_issue_969" {
     let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
         std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
