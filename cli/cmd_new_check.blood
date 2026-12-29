@@ -2578,6 +2578,23 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
             if !check_scan_pkg_group(pjoin(root, "mods"), true, .Some(6u32), as_json, mut names, mut tiers, mut is_mod, mut raw_deps, mut pkg_dirs) { return 1u8 }
             if !check_scan_pkg_group(pjoin(root, "examples"), true, .Some(6u32), as_json, mut names, mut tiers, mut is_mod, mut raw_deps, mut pkg_dirs) { return 1u8 }
             if !check_add_pkg_dir(pjoin(root, "cli"), "cli", false, .None, as_json, mut names, mut tiers, mut is_mod, mut raw_deps, mut pkg_dirs) { return 1u8 }
+            if names.len() == 0u64 {
+                // Also accept a flat mods/kits directory (e.g. `marrow check grouptest/mods`),
+                // matching `marrow fuse <mods-dir>`.
+                let subs: Vec<str> = fs_list_subdirs_sorted(root)
+                let si: u64 = 0u64
+                while si < subs.len() {
+                    let sub: str = subs[si].clone()
+                    let sd: str = pjoin(root, sub)
+                    if fs_exists(pjoin(sd, "package.blood")) && fs_exists(pjoin(sd, "marrow.blood")) {
+                        let sk: (bool, Option<u32>) = check_root_pkg_kind(sd)
+                        if !check_add_pkg_dir(sd, sub, sk.0, sk.1, as_json, mut names, mut tiers, mut is_mod, mut raw_deps, mut pkg_dirs) {
+                            return 1u8
+                        }
+                    }
+                    si += 1u64
+                }
+            }
         }
     }
 
@@ -2589,6 +2606,7 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
     let dag_names: Vec<str> = names.clone()
     let dag_tiers: Vec<u32> = tiers.clone()
     let dag_is_mod: Vec<bool> = is_mod.clone()
+    let root_is_sdk: bool = is_sdk_root(root)
     let edges: Vec<(u32, u32)> = Vec.new<(u32, u32)>()
     let pi: u64 = 0u64
     while pi < names.len() {
@@ -2598,7 +2616,8 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
             match find_name_idx(dag_names, dname) {
                 .Some(didx) => edges.push((pi.to_u32(), didx)),
                 .None => {
-                    let ext_tier: Option<u32> = if standalone_pkg {
+                    let allow_ext_sdk: bool = standalone_pkg || (!root_is_sdk && (is_mod[pi] || tiers[pi] == 5u32))
+                    let ext_tier: Option<u32> = if allow_ext_sdk {
                         check_standalone_dep_tier(dname, is_mod[pi])
                     } else {
                         .None
@@ -4764,5 +4783,62 @@ test "cli_issue_2052_check_json_waits_for_blood_and_names" {
             assert bo_bad.contains("\"ok\":false") && bo_bad.contains("\"blood_ok\":false")
             assert be_bad.contains("type_mismatch")
         }
+    }
+}
+
+test "check_workspace_multimod_resolves_sdk_deps_and_rejects_unknown" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i2451-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        let mods_dir: str = pjoin(base, "mods")
+        let alpha: str = pjoin(mods_dir, "alpha")
+        let beta: str = pjoin(mods_dir, "beta")
+        assert fs_mkdir_all(alpha) && fs_mkdir_all(beta)
+
+        assert fs_write_text(pjoin(alpha, "marrow.blood"), "Mod {\n    id: \"alpha\"\n    name: \"Alpha\"\n    version: \"1.0.0\"\n    sdk: \"^0.3.23\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: [.Init]\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(alpha, "package.blood"), "Package {\n    name: \"alpha\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n    deps: [Dep { name: \"marrow\", caps: [] }, Dep { name: \"bcfg\", caps: [] }]\n}\n")
+        assert fs_write_text(pjoin(alpha, "lib.blood"), "namespace alpha\npub fn on_init() {}\n")
+
+        assert fs_write_text(pjoin(beta, "marrow.blood"), "Mod {\n    id: \"beta\"\n    name: \"Beta\"\n    version: \"1.0.0\"\n    sdk: \"^0.3.23\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: [.Init]\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(beta, "package.blood"), "Package {\n    name: \"beta\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n    deps: [Dep { name: \"marrow\", caps: [] }]\n}\n")
+        assert fs_write_text(pjoin(beta, "lib.blood"), "namespace beta\npub fn on_init() {}\n")
+
+        // Both `grouptest` (containing `mods/`) and `grouptest/mods` (direct child mods) pass.
+        assert cmd_check(["check", base.clone(), "--strict-wiring", "--json"]) == 0u8
+        let j1: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j1.trim()) && j1.contains("\"ok\":true") && j1.contains("\"packages\":2") && j1.contains("\"edges\":3")
+        let _ = install_capture_take(err_cap)
+
+        assert cmd_check(["check", mods_dir.clone(), "--strict-wiring", "--json"]) == 0u8
+        let j2: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j2.trim()) && j2.contains("\"ok\":true") && j2.contains("\"packages\":2") && j2.contains("\"edges\":3")
+        let _ = install_capture_take(err_cap)
+
+        // Explicit workspace.blood listing mods without SDK packages also resolves SDK deps.
+        assert fs_write_text(pjoin(base, "workspace.blood"), "Workspace {\n    members: [\"mods/alpha\", \"mods/beta\"]\n}\n")
+        assert cmd_check(["check", base.clone(), "--strict-wiring", "--json"]) == 0u8
+        let j3: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j3.trim()) && j3.contains("\"ok\":true") && j3.contains("\"packages\":2")
+        let _ = install_capture_take(err_cap)
+
+        // Truly unknown package is still rejected.
+        assert fs_write_text(pjoin(beta, "package.blood"), "Package {\n    name: \"beta\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n    deps: [Dep { name: \"marrow\", caps: [] }, Dep { name: \"no_such_pkg_2451\", caps: [] }]\n}\n")
+        assert cmd_check(["check", base.clone(), "--strict-wiring", "--json"]) == 1u8
+        let j4: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j4.trim()) && j4.contains("unknown package 'no_such_pkg_2451'")
     }
 }
