@@ -33,8 +33,10 @@ final class Mc264HostAssets {
     private static final int MAX_MOD_SLOTS = 1024;
     private static final Object LOCK = new Object();
     private static Language lastLanguage;
+    private static Language lastReloadLanguage;
     private static String lastLocaleCode;
     private static boolean localeDirty = true;
+    private static int localeGen;
     private static volatile boolean spritesDirty = true;
     private static volatile boolean spritesPublished;
     private static int spriteEpoch;
@@ -71,8 +73,10 @@ final class Mc264HostAssets {
     static void reset() {
         synchronized (LOCK) {
             lastLanguage = null;
+            lastReloadLanguage = null;
             lastLocaleCode = null;
             localeDirty = true;
+            localeGen++;
             spritesDirty = true;
             spritesPublished = false;
             REQUIRED_SPRITES.clear();
@@ -371,10 +375,60 @@ final class Mc264HostAssets {
             && h <= HostAssetsCodec.SPRITE_REQUIRE_MAX_DIM;
     }
 
+    /**
+     * Returns {@code true} when a reload-completion callback should mark the locale snapshot dirty.
+     * Coalesces the case where a client tick already observed and published a brand-new
+     * {@link Language} instance (distinct from {@code prevReloadLang}) for the same locale code
+     * right before {@code onResourceLoadFinished} ran.
+     */
+    static boolean shouldMarkLocaleDirtyOnReload(
+        Object curLang,
+        String curSelected,
+        boolean alreadyDirty,
+        Object prevLang,
+        String prevSelected,
+        Object prevReloadLang
+    ) {
+        if (alreadyDirty || curLang == null || curLang != prevLang || curLang == prevReloadLang) {
+            return true;
+        }
+        return !java.util.Objects.equals(curSelected, prevSelected);
+    }
+
+    /**
+     * Returns {@code true} when {@link #sync} should build and publish the client locale snapshot.
+     * Non-reload callers (client ticks and HUD sprite syncs) defer while a resource-reload
+     * {@code LoadingOverlay} is active so the pending reload publishes once on completion.
+     */
+    static boolean shouldPublishLocale(
+        boolean fromReload,
+        boolean reloadPending,
+        boolean dirty,
+        Object lang,
+        Object prevLang,
+        String selected,
+        String prevSelected
+    ) {
+        if (!fromReload && reloadPending) {
+            return false;
+        }
+        return dirty || lang != prevLang || !java.util.Objects.equals(selected, prevSelected);
+    }
+
     /** Marks both locale and sprite bundles dirty after a client resource reload completes. */
     static void onResourceLoadFinished(Mc264Adapter ad, Minecraft mc) {
+        Language curLang = mc != null ? Language.getInstance() : null;
+        LanguageManager lm = mc != null ? mc.getLanguageManager() : null;
+        String curSelected = lm != null && lm.getSelected() != null ? lm.getSelected() : Language.DEFAULT;
         synchronized (LOCK) {
-            localeDirty = true;
+            if (shouldMarkLocaleDirtyOnReload(
+                curLang, curSelected, localeDirty, lastLanguage, lastLocaleCode, lastReloadLanguage
+            )) {
+                localeDirty = true;
+                localeGen++;
+            } else {
+                lastReloadLanguage = curLang;
+            }
             spritesDirty = true;
             PUBLISHED_REQUIRED.clear();
             requiredGen++;
@@ -410,15 +464,20 @@ final class Mc264HostAssets {
         if (!fromReload && !mc.isGameLoadFinished()) {
             return;
         }
+        boolean reloadPending = !fromReload && Mc264ClientRegistrySwap.hasActiveLoadingOverlay(mc);
         Language lang = Language.getInstance();
         LanguageManager lm = mc.getLanguageManager();
         String selected = lm != null && lm.getSelected() != null ? lm.getSelected() : Language.DEFAULT;
         boolean needLocale;
         boolean needSprites;
+        int localeGenBefore = 0;
         int nextEpoch = 0;
         int genBefore = 0;
         synchronized (LOCK) {
-            needLocale = localeDirty || lang != lastLanguage || !selected.equals(lastLocaleCode);
+            needLocale = shouldPublishLocale(
+                fromReload, reloadPending, localeDirty, lang, lastLanguage, selected, lastLocaleCode
+            );
+            localeGenBefore = localeGen;
             needSprites = spritesDirty || !spritesPublished;
             genBefore = requiredGen;
             if (needSprites) {
@@ -432,9 +491,14 @@ final class Mc264HostAssets {
         if (needLocale) {
             if (publishClientLocale(rt, mc, lang, selected)) {
                 synchronized (LOCK) {
-                    lastLanguage = lang;
-                    lastLocaleCode = selected;
-                    localeDirty = false;
+                    if (localeGen == localeGenBefore) {
+                        lastLanguage = lang;
+                        lastLocaleCode = selected;
+                        localeDirty = false;
+                        if (fromReload) {
+                            lastReloadLanguage = lang;
+                        }
+                    }
                 }
             }
         }
