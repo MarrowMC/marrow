@@ -133,6 +133,9 @@ pub struct MoveScratch {
     priv heights: Vec<f64>
     priv height_count: u64
     priv cache_gen: u64
+    priv cache_sig_lo: u64
+    priv cache_sig_hi: u64
+    priv cache_len: u64
     priv cache_keys: Vec<u64>
     priv cache_slots: Vec<u32>
 }
@@ -145,6 +148,9 @@ pub fn MoveScratch.new() -> MoveScratch {
         heights: Vec.filled<f64>(MAX_STEP_HEIGHTS, 0.0f64)
         height_count: 0u64
         cache_gen: 0u64
+        cache_sig_lo: 0u64
+        cache_sig_hi: 0u64
+        cache_len: 0u64
         cache_keys: Vec.filled<u64>(SECTION_CACHE_SIZE, 0u64)
         cache_slots: Vec.filled<u32>(SECTION_CACHE_SIZE, SLOT_UNCACHED)
     }
@@ -153,17 +159,27 @@ pub fn MoveScratch.new() -> MoveScratch {
 /// Looks up a section slot via `m`'s direct-mapped cache, falling back to `w.index`.
 @inline(always)
 priv fn cached_slot(w: SectionStore, key: u64, mut m: MoveScratch) -> u32 {
-    if m.cache_gen != w.generation {
+    let wlen: u64 = w.index.len()
+    if m.cache_gen != w.generation
+        || m.cache_sig_lo != w.sig_lo
+        || m.cache_sig_hi != w.sig_hi
+        || m.cache_len != wlen
+    {
         let i: u64 = 0u64
         while i < SECTION_CACHE_SIZE {
             m.cache_slots[i] = SLOT_UNCACHED
             i += 1u64
         }
         m.cache_gen = w.generation
+        m.cache_sig_lo = w.sig_lo
+        m.cache_sig_hi = w.sig_hi
+        m.cache_len = wlen
     }
     let ci: u64 = (key ^ (key >> 10u64) ^ (key >> 32u64)) & (SECTION_CACHE_SIZE - 1u64)
     let cached: u32 = m.cache_slots[ci]
-    if cached != SLOT_UNCACHED && m.cache_keys[ci] == key {
+    if cached != SLOT_UNCACHED && m.cache_keys[ci] == key
+        && (cached == SLOT_AIR || cached.to_u64() < w.pages.len())
+    {
         return cached
     }
     let slot: u32 = w.index.get(key) ?? SLOT_NONE

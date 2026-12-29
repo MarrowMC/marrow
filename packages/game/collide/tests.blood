@@ -387,3 +387,58 @@ test "degenerate boxes, subnormal moves and negative zero match vanilla" {
     let (rx, ry, rz) = st_moved(move_with_step(p, g, 0u32, t, -0.0f64, -0.1f64, -0.0f64, 0.0f32, true, mut m))
     assert ry == 0.0f64 && (1.0f64 / rx) > 0.0f64 && (1.0f64 / rz) > 0.0f64
 }
+
+
+@budget(max_heap_allocs: 0)
+priv fn st_switch_no_alloc(b: Aabb, open: SectionStore, closed: SectionStore, t: ShapeTable, mut m: MoveScratch) -> bool {
+    let a: f64 = st_moved(move_with_step(b, open, 0u32, t, 4.0f64, 0.0f64, 0.0f64, 0.0f32, true, mut m)).0
+    let c: f64 = st_moved(move_with_step(b, closed, 0u32, t, 4.0f64, 0.0f64, 0.0f64, 0.0f32, true, mut m)).0
+    a == 4.0f64 && std.f64.abs(c - 1.2f64) < 0.000001f64
+}
+
+test "issue_2675_move_scratch_reused_across_distinct_section_stores" {
+    let open: SectionStore = SectionStore.new()
+    let closed: SectionStore = SectionStore.new()
+    let ids: Vec<u16> = Vec.filled<u16>(SECTION_BLOCKS, SHAPE_AIR)
+    ids[4u64 * 256u64 + 5u64 * 16u64 + 7u64] = SHAPE_CUBE
+    ids[5u64 * 256u64 + 5u64 * 16u64 + 7u64] = SHAPE_CUBE
+    assert SectionStore.put(mut open, 0u32, 0i64, 4i64, 0i64, [])
+    assert SectionStore.put(mut closed, 0u32, 0i64, 4i64, 0i64, ids.view_of())
+
+    let t: ShapeTable = ShapeTable.new()
+    let scratch: MoveScratch = MoveScratch.new()
+    let fresh: MoveScratch = MoveScratch.new()
+    let b: Aabb = Aabb.new(5.2f64, 68.0f64, 5.2f64, 5.8f64, 69.8f64, 5.8f64)
+
+    // Open (air) -> closed (solid) -> open (air) with the same MoveScratch and equal generation.
+    let .Moved(dx_open, _, _) = move_with_step(b, open, 0u32, t, 4.0f64, 0.0f64, 0.0f64, 0.0f32, true, mut scratch) else { assert false; return }
+    let .Moved(dx_closed, _, _) = move_with_step(b, closed, 0u32, t, 4.0f64, 0.0f64, 0.0f64, 0.0f32, true, mut scratch) else { assert false; return }
+    let .Moved(dx_fresh, _, _) = move_with_step(b, closed, 0u32, t, 4.0f64, 0.0f64, 0.0f64, 0.0f32, true, mut fresh) else { assert false; return }
+    let .Moved(dx_open2, _, _) = move_with_step(b, open, 0u32, t, 4.0f64, 0.0f64, 0.0f64, 0.0f32, true, mut scratch) else { assert false; return }
+    assert dx_open == 4.0f64
+    assert std.f64.abs(dx_closed - 1.2f64) < 0.000001f64
+    assert dx_closed == dx_fresh
+    assert dx_open2 == 4.0f64
+
+    // Two stores with the same two solid sections inserted in opposite order (swapped page slots).
+    let s1: SectionStore = SectionStore.new()
+    let s2: SectionStore = SectionStore.new()
+    let other_ids: Vec<u16> = Vec.filled<u16>(SECTION_BLOCKS, SHAPE_AIR)
+    other_ids[0u64] = SHAPE_CUBE
+    assert SectionStore.put(mut s1, 0u32, 0i64, 4i64, 0i64, other_ids.view_of()) // slot 0 (passage open)
+    assert SectionStore.put(mut s1, 0u32, 1i64, 4i64, 0i64, ids.view_of())       // slot 1
+    assert SectionStore.put(mut s2, 0u32, 1i64, 4i64, 0i64, other_ids.view_of()) // slot 0
+    assert SectionStore.put(mut s2, 0u32, 0i64, 4i64, 0i64, ids.view_of())       // slot 1 (passage closed)
+    let .Moved(d1, _, _) = move_with_step(b, s1, 0u32, t, 4.0f64, 0.0f64, 0.0f64, 0.0f32, true, mut scratch) else { assert false; return }
+    let .Moved(d2, _, _) = move_with_step(b, s2, 0u32, t, 4.0f64, 0.0f64, 0.0f64, 0.0f32, true, mut scratch) else { assert false; return }
+    assert d1 == 4.0f64
+    assert std.f64.abs(d2 - 1.2f64) < 0.000001f64
+
+    // Switching to an empty store (or a store missing the section with equal generation) reports Missing.
+    let missing: SectionStore = SectionStore.new()
+    assert SectionStore.put(mut missing, 0u32, 9i64, 4i64, 9i64, [])
+    assert move_with_step(b, missing, 0u32, t, 4.0f64, 0.0f64, 0.0f64, 0.0f32, true, mut scratch) is .Missing(0i64, 4i64, 0i64)
+
+    // Zero-allocation contract stays intact across store switches.
+    assert st_switch_no_alloc(b, open, closed, t, mut scratch)
+}

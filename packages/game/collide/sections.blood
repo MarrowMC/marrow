@@ -24,6 +24,33 @@ pub struct SectionStore {
     priv free: Vec<u32>
     /// Incremented whenever the `index` mapping changes, so per-thread caches can invalidate.
     priv generation: u64
+    /// Low 64 bits of the XOR-folded `index` `(key, slot)` fingerprint (distinguishes separate stores with equal `generation`).
+    priv sig_lo: u64
+    /// High 64 bits of the XOR-folded `index` `(key, slot)` fingerprint.
+    priv sig_hi: u64
+}
+
+@inline(always)
+@budget(max_heap_allocs: 0)
+priv fn section_entry_sig(key: u64, slot: u32) -> (u64, u64) {
+    let buf: [u8; 12] = [
+        (key & 0xFFu64).to_u8(),
+        ((key >> 8u64) & 0xFFu64).to_u8(),
+        ((key >> 16u64) & 0xFFu64).to_u8(),
+        ((key >> 24u64) & 0xFFu64).to_u8(),
+        ((key >> 32u64) & 0xFFu64).to_u8(),
+        ((key >> 40u64) & 0xFFu64).to_u8(),
+        ((key >> 48u64) & 0xFFu64).to_u8(),
+        ((key >> 56u64) & 0xFFu64).to_u8(),
+        (slot & 0xFFu32).to_u8(),
+        ((slot >> 8u32) & 0xFFu32).to_u8(),
+        ((slot >> 16u32) & 0xFFu32).to_u8(),
+        ((slot >> 24u32) & 0xFFu32).to_u8(),
+    ]
+    (
+        std.hash.xxh64(buf, 0x9E37_79B9_7F4A_7C15u64),
+        std.hash.xxh64(buf, 0xBF58_476D_1CE4_E5B9u64),
+    )
 }
 
 /// Returns an empty store.
@@ -33,6 +60,8 @@ pub fn SectionStore.new() -> SectionStore {
         pages: Vec.new<Vec<u16>>()
         free: Vec.new<u32>()
         generation: 1u64
+        sig_lo: 0u64
+        sig_hi: 0u64
     }
 }
 
@@ -69,6 +98,9 @@ pub fn SectionStore.put(mut s: SectionStore, dim: u32, x: i64, y: i64, z: i64, i
     }
     if !solid {
         s.index.insert(key, SLOT_AIR)
+        let (h0, h1): (u64, u64) = section_entry_sig(key, SLOT_AIR)
+        s.sig_lo = s.sig_lo ^ h0
+        s.sig_hi = s.sig_hi ^ h1
         s.generation += 1u64
         return true
     }
@@ -87,6 +119,9 @@ pub fn SectionStore.put(mut s: SectionStore, dim: u32, x: i64, y: i64, z: i64, i
         i += 1u64
     }
     s.index.insert(key, slot)
+    let (h0, h1): (u64, u64) = section_entry_sig(key, slot)
+    s.sig_lo = s.sig_lo ^ h0
+    s.sig_hi = s.sig_hi ^ h1
     s.generation += 1u64
     true
 }
@@ -116,8 +151,12 @@ pub fn SectionStore.remove(mut s: SectionStore, dim: u32, x: i64, y: i64, z: i64
     if !section_ok(dim, x, y, z) {
         return
     }
-    match s.index.remove(section_key(dim, x, y, z)) {
+    let key: u64 = section_key(dim, x, y, z)
+    match s.index.remove(key) {
         .Some(slot) => {
+            let (h0, h1): (u64, u64) = section_entry_sig(key, slot)
+            s.sig_lo = s.sig_lo ^ h0
+            s.sig_hi = s.sig_hi ^ h1
             s.generation += 1u64
             if slot != SLOT_AIR {
                 s.free.push(slot)
