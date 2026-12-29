@@ -605,16 +605,119 @@ priv fn first_req_for(st: SolverState, target: u32) -> Option<ActiveEdge> {
     fallback
 }
 
-priv fn pick_next_pkg(st: SolverState) -> i32 {
+priv fn pkg_has_hard_outgoing(st: SolverState, pkg: u64, catalog: Vec<PkgRelease>) -> bool {
+    let cands: Vec<u32> = st.candidates[pkg]
+    let ci: u64 = 0u64
+    while ci < cands.len() {
+        let rel: PkgRelease = catalog[cands[ci].to_u64()]
+        let di: u64 = 0u64
+        while di < rel.deps.len() {
+            if rel.deps[di].breaks || !rel.deps[di].optional {
+                return true
+            }
+            di += 1u64
+        }
+        ci += 1u64
+    }
+    false
+}
+
+priv fn count_matching_candidates(
+    st: SolverState,
+    pkg: u64,
+    pkg_u32: u32,
+    roots: Vec<DepEdge>,
+    catalog: Vec<PkgRelease>,
+) -> u64 {
+    let cands: Vec<u32> = st.candidates[pkg]
+    let count: u64 = 0u64
+    let ci: u64 = 0u64
+    while ci < cands.len() {
+        let ver: Version = catalog[cands[ci].to_u64()].version
+        let ok: bool = true
+        let ri: u64 = 0u64
+        while ri < st.active_reqs.len() {
+            let ae: ActiveEdge = st.active_reqs[ri]
+            if ae.target_pkg == pkg_u32 && !edge_matches(ae, roots, catalog, ver) {
+                ok = false
+                break
+            }
+            ri += 1u64
+        }
+        if ok {
+            let bi: u64 = 0u64
+            while bi < st.active_breaks.len() {
+                let be: ActiveEdge = st.active_breaks[bi]
+                if be.target_pkg == pkg_u32 && edge_matches(be, roots, catalog, ver) {
+                    ok = false
+                    break
+                }
+                bi += 1u64
+            }
+        }
+        if ok {
+            count += 1u64
+        }
+        ci += 1u64
+    }
+    count
+}
+
+// Selects the next required unassigned package using minimum remaining values (MRV):
+// missing (0 candidates) and single-candidate packages propagate first without scanning
+// active_reqs; otherwise picks the fewest currently matching candidates, breaking ties in
+// favor of packages with outgoing required/breaks edges and then lexicographically.
+priv fn pick_next_pkg(st: SolverState, roots: Vec<DepEdge>, catalog: Vec<PkgRelease>) -> i32 {
     let n: u64 = st.pkg_names.len()
+    let first_unit: i32 = -1i32
+    let any_multi: bool = false
     let i: u64 = 0u64
     while i < n {
         if st.chosen[i] == -1i32 && st.has_req_count[i] > 0u32 {
-            return i.to_i32()
+            let clen: u64 = st.candidates[i].len()
+            if clen == 0u64 {
+                return i.to_i32()
+            }
+            if clen == 1u64 {
+                if first_unit < 0i32 {
+                    first_unit = i.to_i32()
+                }
+            } else {
+                any_multi = true
+            }
         }
         i += 1u64
     }
-    -1i32
+    if first_unit >= 0i32 {
+        return first_unit
+    }
+    if !any_multi {
+        return -1i32
+    }
+    let best_pkg: i32 = -1i32
+    let best_count: u64 = std.u64.MAX
+    let best_has_out: bool = false
+    i = 0u64
+    while i < n {
+        if st.chosen[i] == -1i32 && st.has_req_count[i] > 0u32 {
+            let cnt: u64 = count_matching_candidates(st, i, i.to_u32(), roots, catalog)
+            if cnt == 0u64 {
+                return i.to_i32()
+            }
+            if cnt < best_count {
+                best_pkg = i.to_i32()
+                best_count = cnt
+                best_has_out = if cnt == 1u64 { true } else { pkg_has_hard_outgoing(st, i, catalog) }
+            } else if cnt == best_count && cnt > 1u64 && !best_has_out {
+                if pkg_has_hard_outgoing(st, i, catalog) {
+                    best_pkg = i.to_i32()
+                    best_has_out = true
+                }
+            }
+        }
+        i += 1u64
+    }
+    best_pkg
 }
 
 priv fn check_step(mut st: SolverState) -> bool {
@@ -627,7 +730,7 @@ priv fn check_step(mut st: SolverState) -> bool {
 }
 
 priv fn solve_required(mut st: SolverState, roots: Vec<DepEdge>, catalog: Vec<PkgRelease>, depth: u32) -> bool {
-    let next_i32: i32 = pick_next_pkg(st)
+    let next_i32: i32 = pick_next_pkg(st, roots, catalog)
     if next_i32 < 0i32 {
         return true
     }

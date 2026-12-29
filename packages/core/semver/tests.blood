@@ -912,3 +912,32 @@ test "a requirement of the maximum length formats to one that still parses" {
     let reparsed_and: VersionReq = parse_req(fmt_and)?
     assert format_req(reparsed_and) == fmt_and
 }
+
+test "issue_3051_mrv_avoids_thrashing_across_unrelated_multi_version_mods" {
+    // 20 unrelated two-version packages between `base` and `zapp` (single-version and two-version).
+    for two_ver_consumer in [false, true] {
+        let cat: Vec<PkgRelease> = []
+        let roots: Vec<DepEdge> = []
+        cat.push(PkgRelease { name: "base", version: parse_version("1.0.0")?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [], blake3_hex: "" })
+        cat.push(PkgRelease { name: "base", version: parse_version("2.0.0")?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [], blake3_hex: "" })
+        roots.push(req_dep("base", "*")?)
+        for i in 0u64..20u64 {
+            let nm: str = "mod${i}"
+            cat.push(PkgRelease { name: nm.clone(), version: parse_version("1.0.0")?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [], blake3_hex: "" })
+            cat.push(PkgRelease { name: nm.clone(), version: parse_version("2.0.0")?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [], blake3_hex: "" })
+            roots.push(req_dep(nm, "*")?)
+        }
+        cat.push(PkgRelease { name: "zapp", version: parse_version("1.0.0")?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [req_dep("base", "=1.0.0")?], blake3_hex: "" })
+        if two_ver_consumer {
+            cat.push(PkgRelease { name: "zapp", version: parse_version("2.0.0")?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [req_dep("base", "=1.0.0")?], blake3_hex: "" })
+        }
+        roots.push(req_dep("zapp", "*")?)
+
+        // Must solve well under a tiny step budget (22 packages, zero exponential backtracking).
+        let res: ResolveResult = resolve(roots, cat, 128u32)
+        assert res.ok
+        assert res.selected.len() == 22u64
+        assert find_selected(res, "base") == .Some("1.0.0")
+        assert find_selected(res, "zapp") == .Some(if two_ver_consumer { "2.0.0" } else { "1.0.0" })
+    }
+}
