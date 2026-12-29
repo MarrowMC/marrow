@@ -1386,6 +1386,130 @@ public final class TerrainSwOccluderTest {
                 boolean exp = refRayClear(wide, minSy, secCount, rx0, ry0, rz0, rx1, ry1, rz1);
                 check(got == exp, "i3449: fuzz parity t=" + t);
             }
+
+            // #3654: exact section-corner/edge/tie parity against the single-voxel DDA.
+            StubSection allAir = (StubSection) alloc.invoke(unsafe, StubSection.class);
+            allAir.solid = new boolean[4096];
+            allAir.solidState = solidState;
+            allAir.airState = airState;
+            StubSection allSolid = (StubSection) alloc.invoke(unsafe, StubSection.class);
+            allSolid.solid = new boolean[4096];
+            java.util.Arrays.fill(allSolid.solid, true);
+            allSolid.solidCount = 4096;
+            allSolid.solidState = solidState;
+            allSolid.airState = airState;
+            StubChunk airCh = (StubChunk) alloc.invoke(unsafe, StubChunk.class);
+            airCh.secs = new net.minecraft.world.level.chunk.LevelChunkSection[]{allAir};
+            StubChunk solidCh = (StubChunk) alloc.invoke(unsafe, StubChunk.class);
+            solidCh.secs = new net.minecraft.world.level.chunk.LevelChunkSection[]{allSolid};
+
+            StubClientChunkCache cornerCache = (StubClientChunkCache) alloc.invoke(unsafe, StubClientChunkCache.class);
+            cornerCache.map = new java.util.HashMap<>();
+            for (int cx = -8; cx <= 8; cx++) {
+                for (int cz = -8; cz <= 8; cz++) {
+                    cornerCache.map.put(Long.valueOf((((long) cx) << 32) | (cz & 0xFFFF_FFFFL)), airCh);
+                }
+            }
+
+            // Exact #3654 15-sample AABB tangency cases and +/-1e-5 controls.
+            int[][] solidSecs = {{-3, -3}, {-4, -1}};
+            double[][] centers = {{-71.55, -48.45}, {-72.45, -23.55}};
+            boolean[][] expectVis = {{true, true, false}, {false, false, true}};
+            double[] shifts = {-1.0e-5, 0.0, 1.0e-5};
+            for (int k = 0; k < 2; k++) {
+                Long key = Long.valueOf((((long) solidSecs[k][0]) << 32) | (solidSecs[k][1] & 0xFFFF_FFFFL));
+                cornerCache.map.put(key, solidCh);
+                for (int si = 0; si < shifts.length; si++) {
+                    double bx = centers[k][0] + shifts[si];
+                    double bz = centers[k][1];
+                    var box = new net.minecraft.world.phys.AABB(bx - 0.3, 7.6, bz - 0.3, bx + 0.3, 9.4, bz + 0.3);
+                    boolean vis = EntityCullBridge.isAabbVisibleDda(
+                        cornerCache, 0, 1, 0.0, 8.5, 0.0, box, box.getXsize(), box.getYsize(), box.getZsize());
+                    check(vis == expectVis[k][si], "i3654: case " + k + " shift=" + shifts[si] + " expected " + expectVis[k][si]);
+                }
+                cornerCache.map.put(key, airCh);
+            }
+
+            // Systematic rational-slope 2D section-corner ties across all 4 XZ quadrants and all 4
+            // sections touching each exact corner (plus +/-1 ULP and +/-1e-12 perturbations).
+            int[][] ratios = {{1, 1}, {2, 1}, {3, 1}, {3, 2}, {4, 3}, {5, 2}, {5, 3}, {5, 4}};
+            double[] nudges = {0.0, -1.0e-12, 1.0e-12};
+            for (int[] r : ratios) {
+                for (int sx : new int[]{-1, 1}) {
+                    for (int sz : new int[]{-1, 1}) {
+                        int cornerX = sx * r[0] * 16;
+                        int cornerZ = sz * r[1] * 16;
+                        double tx = sx * r[0] * 24.0;
+                        double tz = sz * r[1] * 24.0;
+                        int ccx = cornerX >> 4;
+                        int ccz = cornerZ >> 4;
+                        for (int ox = -1; ox <= 0; ox++) {
+                            for (int oz = -1; oz <= 0; oz++) {
+                                Long key = Long.valueOf((((long) (ccx + ox)) << 32) | ((ccz + oz) & 0xFFFF_FFFFL));
+                                cornerCache.map.put(key, solidCh);
+                                for (double nd : nudges) {
+                                    double ex = tx + nd;
+                                    boolean got = EntityCullBridge.isRayClear(cornerCache, 0, 1, 0.0, 8.5, 0.0, ex, 8.5, tz);
+                                    boolean exp = refRayClear(cornerCache, 0, 1, 0.0, 8.5, 0.0, ex, 8.5, tz);
+                                    check(got == exp, "i3654: 2D corner r=" + r[0] + ":" + r[1] + " s=" + sx + "," + sz + " o=" + ox + "," + oz + " nd=" + nd);
+                                }
+                                // 1-ULP nudges on tx and tz, plus endpoint directly on the corner.
+                                for (double ex : new double[]{Math.nextDown(tx), Math.nextUp(tx)}) {
+                                    boolean got = EntityCullBridge.isRayClear(cornerCache, 0, 1, 0.0, 8.5, 0.0, ex, 8.5, tz);
+                                    boolean exp = refRayClear(cornerCache, 0, 1, 0.0, 8.5, 0.0, ex, 8.5, tz);
+                                    check(got == exp, "i3654: 2D corner ulp r=" + r[0] + ":" + r[1]);
+                                }
+                                for (double ex : new double[]{Math.nextDown((double) cornerX), (double) cornerX, Math.nextUp((double) cornerX)}) {
+                                    boolean got = EntityCullBridge.isRayClear(cornerCache, 0, 1, 0.0, 8.5, 0.0, ex, 8.5, (double) cornerZ);
+                                    boolean exp = refRayClear(cornerCache, 0, 1, 0.0, 8.5, 0.0, ex, 8.5, (double) cornerZ);
+                                    check(got == exp, "i3654: endpoint-on-corner r=" + r[0] + ":" + r[1]);
+                                }
+                                cornerCache.map.put(key, airCh);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3D exact section-corner ties across all 8 octants (including Y section boundary).
+            int[][] ratios3 = {{1, 1, 1}, {3, 2, 1}, {2, 3, 2}, {4, 3, 2}};
+            StubClientChunkCache c3 = (StubClientChunkCache) alloc.invoke(unsafe, StubClientChunkCache.class);
+            c3.map = new java.util.HashMap<>();
+            for (int cx = -7; cx <= 7; cx++) {
+                for (int cz = -7; cz <= 7; cz++) {
+                    StubChunk ch = (StubChunk) alloc.invoke(unsafe, StubChunk.class);
+                    ch.secs = new net.minecraft.world.level.chunk.LevelChunkSection[10];
+                    java.util.Arrays.fill(ch.secs, allAir);
+                    c3.map.put(Long.valueOf((((long) cx) << 32) | (cz & 0xFFFF_FFFFL)), ch);
+                }
+            }
+            for (int[] r : ratios3) {
+                for (int sx : new int[]{-1, 1}) {
+                    for (int sy : new int[]{-1, 1}) {
+                        for (int sz : new int[]{-1, 1}) {
+                            int ccx = sx * r[0];
+                            int ccy = 5 + sy * r[1];
+                            int ccz = sz * r[2];
+                            double tx = sx * r[0] * 24.0;
+                            double ty = 80.0 + sy * r[1] * 24.0;
+                            double tz = sz * r[2] * 24.0;
+                            for (int ox = -1; ox <= 0; ox++) {
+                                for (int oy = -1; oy <= 0; oy++) {
+                                    for (int oz = -1; oz <= 0; oz++) {
+                                        StubChunk ch = c3.map.get(Long.valueOf((((long) (ccx + ox)) << 32) | ((ccz + oz) & 0xFFFF_FFFFL)));
+                                        int si = ccy + oy;
+                                        ch.secs[si] = allSolid;
+                                        boolean got = EntityCullBridge.isRayClear(c3, 0, 10, 0.0, 80.0, 0.0, tx, ty, tz);
+                                        boolean exp = refRayClear(c3, 0, 10, 0.0, 80.0, 0.0, tx, ty, tz);
+                                        check(got == exp, "i3654: 3D corner parity");
+                                        ch.secs[si] = allAir;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         private static boolean refRayClear(

@@ -1325,6 +1325,13 @@ public final class EntityCullBridge {
             : (stepY < 0 ? (y0 - y) * tDeltaY : Double.POSITIVE_INFINITY);
         double tMaxZ = stepZ > 0 ? (z + 1.0 - z0) * tDeltaZ
             : (stepZ < 0 ? (z0 - z) * tDeltaZ : Double.POSITIVE_INFINITY);
+        final int startX = x;
+        final int startY = y;
+        final int startZ = z;
+        final double tMaxX0 = tMaxX;
+        final double tMaxY0 = tMaxY;
+        final double tMaxZ0 = tMaxZ;
+        boolean skipped = false;
 
         int lastCx = Integer.MIN_VALUE;
         int lastCz = Integer.MIN_VALUE;
@@ -1334,6 +1341,21 @@ public final class EntityCullBridge {
         boolean lastSectionAir = true;
 
         for (int step = 0; step < MAX_DDA_STEPS; step++) {
+            if (skipped) {
+                // After an empty-section jump, tMax* is within ~MAX_DDA_STEPS * ulp (~5e-14 rel)
+                // of the single-voxel repeated-addition sequence. Resync to exact accumulated
+                // values only when two axes are near a tie or tMin is near 1.0 so corner/edge
+                // crossings match the single-voxel DDA bit-for-bit without slowing clear rays.
+                double tMin = Math.min(tMaxX, Math.min(tMaxY, tMaxZ));
+                double lim = tMin * (1.0 + AIR_SKIP_TIE_TOL);
+                int near = (tMaxX <= lim ? 1 : 0) + (tMaxY <= lim ? 1 : 0) + (tMaxZ <= lim ? 1 : 0);
+                if (near >= 2 || Math.abs(tMin - 1.0) <= AIR_SKIP_TIE_TOL) {
+                    if (stepX != 0) tMaxX = accumulateTMax(tMaxX0, tDeltaX, stepX > 0 ? (x - startX) : (startX - x));
+                    if (stepY != 0) tMaxY = accumulateTMax(tMaxY0, tDeltaY, stepY > 0 ? (y - startY) : (startY - y));
+                    if (stepZ != 0) tMaxZ = accumulateTMax(tMaxZ0, tDeltaZ, stepZ > 0 ? (z - startZ) : (startZ - z));
+                    skipped = false;
+                }
+            }
             double tNext;
             if (tMaxX < tMaxY) {
                 if (tMaxX < tMaxZ) {
@@ -1393,14 +1415,9 @@ public final class EntityCullBridge {
                     return false;
                 }
             } else {
-                // Proven-empty 16x16x16 section: if the target voxel lies in the same section,
-                // monotonicity guarantees the entire remaining segment is air.
-                if ((endX >> 4) == cx && (endY >> 4) == sy && (endZ >> 4) == cz) {
-                    return true;
-                }
-                // Otherwise jump to the last voxel strictly before the section exit (and before
-                // t = 1.0), leaving the actual boundary crossing and any diagonal tie to the
-                // regular single-voxel DDA step on the next iteration.
+                // Proven-empty 16x16x16 section: jump to the last voxel strictly before the
+                // section exit (and before t = 1.0), leaving the boundary crossing and any
+                // near-tie to the regular single-voxel DDA step (with exact tMax resync).
                 int remX = stepX > 0 ? (15 - (x & 15)) : (stepX < 0 ? (x & 15) : 0);
                 int remY = stepY > 0 ? (15 - (y & 15)) : (stepY < 0 ? (y & 15) : 0);
                 int remZ = stepZ > 0 ? (15 - (z & 15)) : (stepZ < 0 ? (z & 15) : 0);
@@ -1408,7 +1425,11 @@ public final class EntityCullBridge {
                 double tExitY = stepY != 0 ? tMaxY + remY * tDeltaY : Double.POSITIVE_INFINITY;
                 double tExitZ = stepZ != 0 ? tMaxZ + remZ * tDeltaZ : Double.POSITIVE_INFINITY;
                 double tExit = Math.min(tExitX, Math.min(tExitY, tExitZ));
-                double tLimit = Math.min(tExit, 1.0) * (1.0 - 1.0e-12);
+                if ((endX >> 4) == cx && (endY >> 4) == sy && (endZ >> 4) == cz
+                    && tExit > 1.0 + AIR_SKIP_TIE_TOL) {
+                    return true;
+                }
+                double tLimit = Math.min(tExit, 1.0) * (1.0 - AIR_SKIP_TIE_TOL);
                 int kx = airSkipAxis(remX, tMaxX, tDeltaX, tLimit);
                 int ky = airSkipAxis(remY, tMaxY, tDeltaY, tLimit);
                 int kz = airSkipAxis(remZ, tMaxZ, tDeltaZ, tLimit);
@@ -1429,11 +1450,30 @@ public final class EntityCullBridge {
                         z += stepZ > 0 ? kz : -kz;
                         tMaxZ = (stepZ > 0 ? (z + 1.0 - z0) : (z0 - z)) * tDeltaZ;
                     }
+                    if (x == endX && y == endY && z == endZ) {
+                        return true;
+                    }
+                    skipped = true;
                     step += skip;
                 }
             }
         }
         return true; // Step cap reached: fail open.
+    }
+
+    /**
+     * Relative tolerance covering worst-case drift between {@code (x - x0) * tDelta} and up to
+     * {@link #MAX_DDA_STEPS} repeated {@code tMax += tDelta} additions (~4.4e-14 relative).
+     */
+    private static final double AIR_SKIP_TIE_TOL = 1.0e-11;
+
+    /** Replays exact single-voxel {@code tMax += tDelta} accumulation for {@code steps} advances. */
+    private static double accumulateTMax(double t0, double tDelta, int steps) {
+        double t = t0;
+        for (int i = 0; i < steps; i++) {
+            t += tDelta;
+        }
+        return t;
     }
 
     /** Returns how many steps in {@code [0, rem]} cross strictly before {@code tLimit}. */
