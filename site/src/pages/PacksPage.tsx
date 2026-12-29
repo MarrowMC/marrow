@@ -157,7 +157,7 @@ function PacksCatalog() {
                   <h2 className="pack-plate-name">{pack.name}</h2>
                   <p className="pack-plate-desc">{pack.summary}</p>
                   <div className="pack-plate-meta">
-                    <span>{pack.modIds.length} mods</span>
+                    <span>{pack.modIds.length} {pack.modIds.length === 1 ? "mod" : "mods"}</span>
                     {rec && (
                       <>
                         <span aria-hidden="true" style={{ width: 4, height: 4, background: "var(--mc-ink-3)", display: "inline-block" }} />

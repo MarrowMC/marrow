@@ -175,6 +175,7 @@ function mergePacks(): CatalogPack[] {
     const seed = seedPackMap.get(r.id);
     const latest = latestNonYanked(r.versions);
     const bannerSrc = toLocalMedia(r.banner);
+    const regAbout = normalizeRegistryModAbout(r.about, r.summary);
     out.push({
       id: r.id,
       name: r.name,
@@ -186,14 +187,16 @@ function mergePacks(): CatalogPack[] {
       banner: seed?.banner ?? (bannerSrc ? { src: bannerSrc, alt: `${r.name} banner` } : PACK_BANNERS[0]),
       modIds: Array.isArray(latest?.mods) ? latest.mods.map((m: any) => String(m.id)) : seed?.modIds ?? [],
       recommendedShader: r.recommended_shader ?? seed?.recommendedShader,
-      overview: seed?.overview ?? [r.summary],
+      overview: regAbout.length > 0 ? regAbout : seed?.overview ?? [r.summary],
     });
   }
   const order = new Map(SEED_PACKS.map((p, i) => [p.id, i]));
   out.sort((a, b) => {
     const oa = order.get(a.id) ?? 9999;
     const ob = order.get(b.id) ?? 9999;
-    return oa !== ob ? oa - ob : a.name.localeCompare(b.name);
+    if (oa !== ob) return oa - ob;
+    if (a.official !== b.official) return a.official ? -1 : 1;
+    return a.name.localeCompare(b.name);
   });
   return out;
 }
