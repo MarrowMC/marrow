@@ -110,6 +110,7 @@ public final class VirtualPackV2Test {
             testIssue3143ClientNamespaceSlotFiltering(backend);
             testIssue3144SingleSourceLangAvoidsFullScan(backend);
             testIssue3146BatchedSlotPublication(backend);
+            testIssue3216SinglePassMitxItemExtraction(backend);
 
             testChunkIngestHeaderAndLayout(backend);
             testChunkIngestRoundTripAllModes(backend);
@@ -13400,6 +13401,76 @@ public final class VirtualPackV2Test {
         checkEq(1, c4.get(), "staged slot closed by clear()");
         checkEq(0, vp.mountedSlotCount(), "pack empty after clear() in batch");
         check(!vp.getNamespaces(false).contains("bns"), "index invalidated after clear()");
+        vp.close();
+    }
+
+    private static void testIssue3216SinglePassMitxItemExtraction(NativeBackend backend) {
+        int count = 4;
+        int pool = ItemDef88.MCNT_HEADER_AND_DIR_BYTES + count * ItemDef88.STRIDE;
+        String[] ids = {"mitx:a", "mitx:b", "mitx:c", "mitx:d"};
+        int size = pool;
+        for (String id : ids) size += id.length();
+        byte[] plain = new byte[size];
+        HostCallCodec.putLe32(plain, 0, ItemDef88.MCNT_MAGIC);
+        HostCallCodec.putLe32(plain, 4, ItemDef88.MCNT_VERSION);
+        HostCallCodec.putLe32(plain, 12, ItemDef88.MCNT_TABLE_COUNT);
+        HostCallCodec.putLe64(plain, 16, size);
+        HostCallCodec.putLe32(plain, 24, pool);
+        HostCallCodec.putLe32(plain, 28, size - pool);
+        int[][] empty = {{0, 48}, {4, 56}, {6, 32}, {8, 40}, {9, 40}, {12, 32}, {13, 32}};
+        for (int[] e : empty) {
+            int d = ItemDef88.MCNT_HEADER_BYTES + e[0] * ItemDef88.MCNT_DIR_ENTRY_BYTES;
+            HostCallCodec.putLe32(plain, d, ItemDef88.MCNT_HEADER_AND_DIR_BYTES);
+            HostCallCodec.putLe32(plain, d + 8, e[1]);
+        }
+        int dir = ItemDef88.MCNT_HEADER_BYTES + ItemDef88.TBL_ITEM * ItemDef88.MCNT_DIR_ENTRY_BYTES;
+        HostCallCodec.putLe32(plain, dir, ItemDef88.MCNT_HEADER_AND_DIR_BYTES);
+        HostCallCodec.putLe32(plain, dir + 4, count);
+        HostCallCodec.putLe32(plain, dir + 8, ItemDef88.STRIDE);
+        int at = pool;
+        for (int i = 0; i < count; i++) {
+            int r = ItemDef88.MCNT_HEADER_AND_DIR_BYTES + i * ItemDef88.STRIDE;
+            byte[] nb = ids[i].getBytes(StandardCharsets.UTF_8);
+            HostCallCodec.putLe64(plain, r + ItemDef88.OFF_ID_HASH, Xxh64.hash(ids[i]));
+            HostCallCodec.putLe32(plain, r + ItemDef88.OFF_NAME_OFF, at - pool);
+            HostCallCodec.putLe32(plain, r + ItemDef88.OFF_NAME_LEN, nb.length);
+            plain[r + ItemDef88.OFF_MAX_STACK] = 64;
+            System.arraycopy(nb, 0, plain, at, nb.length);
+            at += nb.length;
+        }
+        int start = (plain.length + 7) & -8;
+        byte[] withMitx = Arrays.copyOf(plain, start + ItemExtras.HEADER_BYTES + ItemExtras.ENTRY_STRIDE);
+        HostCallCodec.putLe64(withMitx, 16, withMitx.length);
+        HostCallCodec.putLe32(withMitx, 8, ItemExtras.CONTENT_FLAG_ITEM_EXTRAS);
+        HostCallCodec.putLe32(withMitx, ItemExtras.MCNT_MITX_DIR_EXT_OFF, start);
+        HostCallCodec.putLe32(withMitx, start, ItemExtras.MAGIC);
+        HostCallCodec.putLe32(withMitx, start + 4, ItemExtras.VERSION | (ItemExtras.ENTRY_STRIDE << 16));
+        HostCallCodec.putLe32(withMitx, start + 8, 1);
+        HostCallCodec.putLe32(withMitx, start + ItemExtras.HEADER_BYTES, 2); // item index 2 ("mitx:c")
+        HostCallCodec.putLe32(withMitx, start + ItemExtras.HEADER_BYTES + 4, ItemExtras.FLAG_NO_BLOCK);
+
+        VirtualPackV2 vp = new VirtualPackV2(HostAbi.MC_26_4_1);
+        OffHeapRegion rp = backend.allocAligned(plain.length, 64);
+        rp.putBytes(0L, plain, 0, plain.length);
+        vp.mountSlot(0, null, null, rp, null);
+        checkEq(4, vp.slotContentItemIds(0).size(), "i3216: plain has 4 items");
+        check(vp.slotContentNoBlockItemIds(0) == null, "i3216: plain has no NO_BLOCK items");
+
+        OffHeapRegion rm = backend.allocAligned(withMitx.length, 64);
+        rm.putBytes(0L, withMitx, 0, withMitx.length);
+        vp.mountSlot(1, null, null, rm, null);
+        checkEq(4, vp.slotContentItemIds(1).size(), "i3216: mitx has 4 items");
+        check(vp.slotContentNoBlockItemIds(1) != null
+            && vp.slotContentNoBlockItemIds(1).size() == 1
+            && vp.slotContentNoBlockItemIds(1).contains("mitx:c"), "i3216: mitx extracts exact NO_BLOCK item");
+
+        // Malformed item table yields null for both sets without throwing.
+        byte[] bad = Arrays.copyOf(withMitx, withMitx.length);
+        HostCallCodec.putLe32(bad, dir + 4, 999999);
+        OffHeapRegion rb = backend.allocAligned(bad.length, 64);
+        rb.putBytes(0L, bad, 0, bad.length);
+        vp.mountSlot(2, null, null, rb, null);
+        check(vp.slotContentItemIds(2) == null && vp.slotContentNoBlockItemIds(2) == null, "i3216: malformed returns null sets");
         vp.close();
     }
 

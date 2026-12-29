@@ -1606,8 +1606,9 @@ public final class VirtualPackV2 {
         checkSlotIndex(slot);
         byte[] mcnt = readMcntFromRegion(contentDefs);
         Supplier<String> source = mcnt != null ? () -> describeSlotSource(slot, sourcePath) : null;
-        Set<String> contentItems = extractContentItemIds(mcnt, source);
-        Set<String> contentNoBlockItems = extractContentNoBlockItemIds(mcnt);
+        ExtractedContentItems extractedItems = extractContentItems(mcnt, source);
+        Set<String> contentItems = extractedItems.allIds();
+        Set<String> contentNoBlockItems = extractedItems.noBlockIds();
         Set<String> contentBlocks = extractContentBlockIds(mcnt, source);
         Set<String> contentEntities = extractContentEntityIds(mcnt, source);
         Set<String> contentParticles = extractContentParticleIds(mcnt, source);
@@ -1681,8 +1682,9 @@ public final class VirtualPackV2 {
         SectionSpan arenaSpan = sectionSpan(clotBytes, total, SECT_DATA_ARENA);
         byte[] mcnt = readMcntFromBytes(clotBytes, total);
         Supplier<String> source = mcnt != null ? () -> describeSlotSource(slot, clotBytes, total) : null;
-        Set<String> contentItems = extractContentItemIds(mcnt, source);
-        Set<String> contentNoBlockItems = extractContentNoBlockItemIds(mcnt);
+        ExtractedContentItems extractedItems = extractContentItems(mcnt, source);
+        Set<String> contentItems = extractedItems.allIds();
+        Set<String> contentNoBlockItems = extractedItems.noBlockIds();
         Set<String> contentBlocks = extractContentBlockIds(mcnt, source);
         Set<String> contentEntities = extractContentEntityIds(mcnt, source);
         Set<String> contentParticles = extractContentParticleIds(mcnt, source);
@@ -1747,8 +1749,9 @@ public final class VirtualPackV2 {
             SectionSpan arenaSpan = sectionSpan(hdr, total, SECT_DATA_ARENA);
             byte[] mcnt = readMcntFromFile(raf, hdr, total);
             Supplier<String> source = mcnt != null ? () -> describeSlotSource(slot, clotPath) : null;
-            Set<String> contentItems = extractContentItemIds(mcnt, source);
-        Set<String> contentNoBlockItems = extractContentNoBlockItemIds(mcnt);
+            ExtractedContentItems extractedItems = extractContentItems(mcnt, source);
+            Set<String> contentItems = extractedItems.allIds();
+            Set<String> contentNoBlockItems = extractedItems.noBlockIds();
             Set<String> contentBlocks = extractContentBlockIds(mcnt, source);
             Set<String> contentEntities = extractContentEntityIds(mcnt, source);
             Set<String> contentParticles = extractContentParticleIds(mcnt, source);
@@ -8817,57 +8820,59 @@ public final class VirtualPackV2 {
         }
     }
 
-    private static Set<String> extractContentItemIds(byte[] mcnt, Supplier<String> source) {
-        if (mcnt == null || mcnt.length < ItemDef88.MCNT_HEADER_AND_DIR_BYTES) {
-            return null;
-        }
-        if (Xxh64.le32(mcnt, 0) != ItemDef88.MCNT_MAGIC) {
-            return null;
+    private record ExtractedContentItems(Set<String> allIds, Set<String> noBlockIds) {
+        static final ExtractedContentItems EMPTY = new ExtractedContentItems(null, null);
+    }
+
+    /**
+     * Decodes {@code TBL_ITEM} (and optional {@code MITX} extras) once and collects both all valid
+     * item IDs and the {@link ItemExtras#FLAG_NO_BLOCK} subset in a single pass.
+     */
+    private static ExtractedContentItems extractContentItems(byte[] mcnt, Supplier<String> source) {
+        if (mcnt == null || mcnt.length < ItemDef88.MCNT_HEADER_AND_DIR_BYTES
+            || Xxh64.le32(mcnt, 0) != ItemDef88.MCNT_MAGIC) {
+            return ExtractedContentItems.EMPTY;
         }
         ItemDef88[] defs;
         try {
             defs = ItemDef88.decodeTableFromMcnt(mcnt);
         } catch (IllegalArgumentException e) {
             warnMalformedMcnt("item table", source, e.getMessage());
-            return null;
+            return ExtractedContentItems.EMPTY;
         }
         if (defs.length == 0) {
-            return null;
+            return ExtractedContentItems.EMPTY;
         }
+        boolean hasExtras = (Xxh64.le32(mcnt, 8) & ItemExtras.CONTENT_FLAG_ITEM_EXTRAS) != 0;
         HashSet<String> ids = new HashSet<String>(defs.length * 2);
-        for (int i = 0; i < defs.length; i++) {
-            String id = defs[i].id;
-            if (id != null && !id.isEmpty() && id.indexOf(':') > 0) {
-                ids.add(id);
-            }
-        }
-        return ids.isEmpty() ? null : Collections.unmodifiableSet(ids);
-    }
-
-    private static Set<String> extractContentNoBlockItemIds(byte[] mcnt) {
-        if (mcnt == null || mcnt.length < ItemDef88.MCNT_HEADER_AND_DIR_BYTES
-            || Xxh64.le32(mcnt, 0) != ItemDef88.MCNT_MAGIC
-            || (Xxh64.le32(mcnt, 8) & ItemExtras.CONTENT_FLAG_ITEM_EXTRAS) == 0) {
-            return null;
-        }
-        ItemDef88[] defs;
-        try {
-            defs = ItemDef88.decodeTableFromMcnt(mcnt);
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
-        HashSet<String> ids = null;
+        HashSet<String> noBlockIds = null;
         for (int i = 0; i < defs.length; i++) {
             ItemDef88 d = defs[i];
-            if (d.extras != null && d.extras.hasFlag(ItemExtras.FLAG_NO_BLOCK)
-                && d.id != null && !d.id.isEmpty() && d.id.indexOf(':') > 0) {
-                if (ids == null) {
-                    ids = new HashSet<String>();
+            String id = d.id;
+            if (id != null && !id.isEmpty() && id.indexOf(':') > 0) {
+                ids.add(id);
+                if (hasExtras && d.extras != null && d.extras.hasFlag(ItemExtras.FLAG_NO_BLOCK)) {
+                    if (noBlockIds == null) {
+                        noBlockIds = new HashSet<String>();
+                    }
+                    noBlockIds.add(id);
                 }
-                ids.add(d.id);
             }
         }
-        return ids == null ? null : Collections.unmodifiableSet(ids);
+        return new ExtractedContentItems(
+            ids.isEmpty() ? null : Collections.unmodifiableSet(ids),
+            noBlockIds == null ? null : Collections.unmodifiableSet(noBlockIds)
+        );
+    }
+
+    Set<String> slotContentItemIds(int slot) {
+        Slot s = slotsSnapshot[slot];
+        return s != null ? s.contentItemIds : null;
+    }
+
+    Set<String> slotContentNoBlockItemIds(int slot) {
+        Slot s = slotsSnapshot[slot];
+        return s != null ? s.contentNoBlockItemIds : null;
     }
 
     private static Set<String> extractContentTriggerIds(byte[] mcnt, Supplier<String> source) {
