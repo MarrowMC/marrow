@@ -215,6 +215,7 @@ public final class HostCoreIntegrationTest {
         props.setProperty("marrow.accel.ticks", "true");
         props.setProperty("marrow.accel.physics", "true");
         props.setProperty("marrow.accel.ai", "true");
+        props.setProperty("marrow.max_render_distance", "64");
         props.setProperty("marrow.vessel.lazy_dfu", "true");
         props.setProperty("marrow.agent", "true");
         props.setProperty("marrow.agent.port", "3870");
@@ -277,6 +278,9 @@ public final class HostCoreIntegrationTest {
         check(!backend.configs.containsKey("accel.physics"), "marrow.accel.physics stays host-only");
         check(!errText.contains("marrow.accel.physics"), "marrow.accel.physics does not warn IGNORED_PROPERTY");
         check(!backend.configs.containsKey("accel.ai"), "marrow.accel.ai stays host-only");
+        check(!backend.configs.containsKey("max_render_distance"), "marrow.max_render_distance stays host-only");
+        check(!errText.contains("marrow.max_render_distance"),
+            "marrow.max_render_distance does not warn IGNORED_PROPERTY");
         check(!errText.contains("marrow.accel.ai"), "marrow.accel.ai does not warn IGNORED_PROPERTY");
         checkEq("0", backend.configs.get("bloodstream.pack"), "bloodstream.pack");
         checkEq("true", backend.configs.get("vessel.lazy_dfu"), "vessel.lazy_dfu");

@@ -1086,6 +1086,19 @@ public final class TerrainSwOccluderTest {
             Mc264SeamMask.clearWindow(gridA, 4);
             check(Mc264SeamMask.windowsEqual(gridA, new long[128 * 128], 63),
                 "seam window clear: zeroes active window completely");
+
+            // #3991: Mc264SeamMask clamps cleanly without OOB at extended render distance 125.
+            check(Math.min(com.marrow.hostcore.LodBridgeCodec.MRS2_MAX_RADIUS, 125) == 63,
+                "i3991: MRS2 radius clamps RD 125 to 63");
+            check(Mc264SeamMask.computeDrawnLowBit(4, 125, -4, 24) == 0
+                && Mc264SeamMask.computeDrawnHighBit(4, 125, -4, 24) == 23,
+                "i3991: vertical reach clamps cleanly at RD 125");
+            check(Mc264SeamMask.isColumnReachable(0, 0, 125, false, 0, 0, 125, 0)
+                && !Mc264SeamMask.isColumnReachable(0, 0, 125, false, 0, 0, 125, 125),
+                "i3991: horizontal reach works at RD 125");
+            Mc264SeamMask.clearWindow(gridB, 125);
+            check(Mc264SeamMask.windowsEqual(gridA, gridB, 125),
+                "i3991: clearWindow/windowsEqual clamp RD 125 to HALF - 1 without OOB");
         }
 
         try {

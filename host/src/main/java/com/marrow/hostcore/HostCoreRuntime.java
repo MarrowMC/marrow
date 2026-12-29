@@ -4334,6 +4334,7 @@ public final class HostCoreRuntime {
         CpuIsaCheck.PROP_ALLOW_LEGACY,
         LodBridgeCodec.PROP_MAX_VRAM_MB,
         LodBridgeCodec.PROP_UPLOAD_BUDGET_MB,
+        Mc264RenderDistanceHooks.PROP_MAX_RENDER_DISTANCE,
         "marrow.mc",
         "marrow.mcpt",
         "marrow.metal",

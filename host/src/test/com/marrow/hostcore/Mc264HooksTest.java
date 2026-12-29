@@ -11113,8 +11113,183 @@ public final class Mc264HooksTest {
         testPendingBakeQueue();
         testHostWiringMatchesSchema(adapterClass);
         testMc264ClassTransformerRealJar(jarPath);
+        testIssue3991RenderDistanceHooks(jarPath);
         int sdlVerified = testHeadlessSdl3RealJar(jarPath);
         System.out.println("[Mc264HooksTest] PASS (" + checks + " checks, real264ClassesVerified=" + verified + ", realSdlClassesVerified=" + sdlVerified + ")");
+    }
+
+    private static void testIssue3991RenderDistanceHooks(Path jarPath) throws Exception {
+        // 1. Property parsing & clamping (pure, slim-CP-safe).
+        List<String> warns = new ArrayList<>();
+        check(Mc264RenderDistanceHooks.parseMaxRenderDistance(null, warns::add) == 32 && warns.isEmpty(),
+            "i3991: null -> 32 without warning");
+        check(Mc264RenderDistanceHooks.parseMaxRenderDistance("   ", warns::add) == 32 && warns.isEmpty(),
+            "i3991: blank -> 32 without warning");
+        check(Mc264RenderDistanceHooks.parseMaxRenderDistance("32", warns::add) == 32 && warns.isEmpty(),
+            "i3991: 32 -> 32 without warning");
+        check(Mc264RenderDistanceHooks.parseMaxRenderDistance(" 48 ", warns::add) == 48 && warns.isEmpty(),
+            "i3991: 48 -> 48 without warning");
+        check(Mc264RenderDistanceHooks.parseMaxRenderDistance("64", warns::add) == 64 && warns.isEmpty(),
+            "i3991: 64 -> 64 without warning");
+        check(Mc264RenderDistanceHooks.parseMaxRenderDistance("125", warns::add) == 125 && warns.isEmpty(),
+            "i3991: 125 -> 125 without warning");
+        check(Mc264RenderDistanceHooks.parseMaxRenderDistance("16", warns::add) == 32 && warns.size() == 1,
+            "i3991: 16 clamps to 32 with warning");
+        check(Mc264RenderDistanceHooks.parseMaxRenderDistance("-5", warns::add) == 32 && warns.size() == 2,
+            "i3991: -5 clamps to 32 with warning");
+        check(Mc264RenderDistanceHooks.parseMaxRenderDistance("126", warns::add) == 125 && warns.size() == 3,
+            "i3991: 126 clamps to 125 with warning");
+        check(Mc264RenderDistanceHooks.parseMaxRenderDistance("999999", warns::add) == 125 && warns.size() == 4,
+            "i3991: 999999 clamps to 125 with warning");
+        check(Mc264RenderDistanceHooks.parseMaxRenderDistance("abc", warns::add) == 32 && warns.size() == 5,
+            "i3991: non-int rejected to 32 with warning");
+        check(Mc264RenderDistanceHooks.parseMaxRenderDistance("99999999999999", warns::add) == 32 && warns.size() == 6,
+            "i3991: overflow rejected to 32 with warning");
+
+        // 2. Default 32 leaves all classes untouched; server omits client-only Options.
+        check(Mc264RenderDistanceHooks.targetClasses(false, 32).isEmpty(), "i3991: client default 32 empty");
+        check(Mc264RenderDistanceHooks.targetClasses(true, 32).isEmpty(), "i3991: server default 32 empty");
+        check(Mc264RenderDistanceHooks.targetClasses(true, 64).size() == 3
+            && !Mc264RenderDistanceHooks.isTargetClass(Mc264RenderDistanceHooks.CLS_OPTIONS, true, 64),
+            "i3991: server targets 3 common classes and excludes Options");
+        check(Mc264RenderDistanceHooks.targetClasses(false, 64).size() == 4
+            && Mc264RenderDistanceHooks.isTargetClass(Mc264RenderDistanceHooks.CLS_OPTIONS, false, 64),
+            "i3991: client targets all 4 classes");
+        check(Mc264RenderDistanceHooks.patchClass(Mc264RenderDistanceHooks.CLS_CHUNK_MAP, new byte[0], false, 32, null) == null,
+            "i3991: patchClass returns null at default 32");
+        check(Mc264RenderDistanceHooks.patchClass(null, new byte[0], false, 64, null) == null,
+            "i3991: patchClass null name");
+        check(Mc264RenderDistanceHooks.patchClass(Mc264RenderDistanceHooks.CLS_CHUNK_MAP, null, false, 64, null) == null,
+            "i3991: patchClass null bytes");
+
+        if (jarPath == null) {
+            return;
+        }
+        try (JarFile jar = new JarFile(jarPath.toFile())) {
+            ClassHierarchyResolver resolver = ClassFileHooker.offlineResolver(ClassFileHooker.resolverForJar(jar));
+            ClassFile cf = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(resolver));
+            byte[] rawDm = readJarEntry(jar, Mc264RenderDistanceHooks.CLS_DISTANCE_MANAGER + ".class");
+            byte[] rawCm = readJarEntry(jar, Mc264RenderDistanceHooks.CLS_CHUNK_MAP + ".class");
+            byte[] rawPq = readJarEntry(jar, Mc264RenderDistanceHooks.CLS_CHUNK_TASK_PRIORITY_QUEUE + ".class");
+            byte[] rawOpt = readJarEntry(jar, Mc264RenderDistanceHooks.CLS_OPTIONS + ".class");
+            check(rawDm != null && rawCm != null && rawPq != null && rawOpt != null,
+                "i3991: all 4 real 26.4.1 target classes present");
+            check(Mc264RenderDistanceHooks.patchClass(Mc264RenderDistanceHooks.CLS_OPTIONS, rawOpt, true, 64, resolver) == null,
+                "i3991: dedicated server skips Options");
+
+            // Also verify chaining after Mc264Hooks (and Mc264NetSyncAccelHooks for ChunkMap).
+            byte[] baseCm = Mc264Hooks.patchClass(Mc264RenderDistanceHooks.CLS_CHUNK_MAP, rawCm, true, false, false, resolver);
+            if (baseCm == null) baseCm = rawCm;
+            byte[] netCm = Mc264NetSyncAccelHooks.patchClass(Mc264RenderDistanceHooks.CLS_CHUNK_MAP, baseCm, true, resolver);
+            if (netCm != null) baseCm = netCm;
+            byte[] baseOpt = Mc264Hooks.patchClass(Mc264RenderDistanceHooks.CLS_OPTIONS, rawOpt, false, false, false, resolver);
+            if (baseOpt == null) baseOpt = rawOpt;
+
+            for (int cap : new int[] { 48, 64, 125 }) {
+                byte[] pDm = Mc264RenderDistanceHooks.patchClass(
+                    Mc264RenderDistanceHooks.CLS_DISTANCE_MANAGER, rawDm, true, cap, resolver);
+                byte[] pCm = Mc264RenderDistanceHooks.patchClass(
+                    Mc264RenderDistanceHooks.CLS_CHUNK_MAP, baseCm, true, cap, resolver);
+                byte[] pPq = Mc264RenderDistanceHooks.patchClass(
+                    Mc264RenderDistanceHooks.CLS_CHUNK_TASK_PRIORITY_QUEUE, rawPq, true, cap, resolver);
+                byte[] pOpt = Mc264RenderDistanceHooks.patchClass(
+                    Mc264RenderDistanceHooks.CLS_OPTIONS, baseOpt, false, cap, resolver);
+                checkNoNewVerifyErrors("DistanceManager cap=" + cap, rawDm, pDm, resolver);
+                checkNoNewVerifyErrors("ChunkMap cap=" + cap, rawCm, pCm, resolver);
+                checkNoNewVerifyErrors("ChunkTaskPriorityQueue cap=" + cap, rawPq, pPq, resolver);
+                checkNoNewVerifyErrors("Options cap=" + cap, rawOpt, pOpt, resolver);
+
+                // Verify DistanceManager.<init> passes cap to PlayerTicketTracker.<init> and keeps 8 for naturalSpawnChunkCounter.
+                check(hasIntConstBeforeInvoke(cf.parse(pDm), "<init>", cap,
+                        "net/minecraft/server/level/DistanceManager$PlayerTicketTracker", "<init>"),
+                    "i3991: DistanceManager passes " + cap + " to PlayerTicketTracker");
+                // Verify ChunkMap.setServerViewDistance passes cap to Math.clamp.
+                check(hasIntConstBeforeInvoke(cf.parse(pCm), "setServerViewDistance", cap,
+                        "java/lang/Math", "clamp"),
+                    "i3991: ChunkMap.setServerViewDistance passes " + cap + " to Math.clamp");
+                // Verify ChunkTaskPriorityQueue.<clinit> passes cap + 3 to Math.max before putstatic PRIORITY_LEVEL_COUNT.
+                check(hasIntConstBeforeInvoke(cf.parse(pPq), "<clinit>", cap + 3,
+                        "java/lang/Math", "max"),
+                    "i3991: ChunkTaskPriorityQueue.<clinit> floors PRIORITY_LEVEL_COUNT at " + (cap + 3));
+                // Verify Options.<init> raises options.renderDistance to cap (keeping 16) and keeps simulationDistance at 32.
+                int[] rdCaps = collectOptionIntRangeBipushes(cf.parse(pOpt), "options.renderDistance");
+                int[] simCaps = collectOptionIntRangeBipushes(cf.parse(pOpt), "options.simulationDistance");
+                check(java.util.Arrays.equals(rdCaps, new int[] { cap, 16 }),
+                    "i3991: Options renderDistance caps=" + java.util.Arrays.toString(rdCaps) + " expected [" + cap + ", 16]");
+                check(java.util.Arrays.equals(simCaps, new int[] { 32, 16 }),
+                    "i3991: Options simulationDistance stays [32, 16], got " + java.util.Arrays.toString(simCaps));
+            }
+        }
+    }
+
+    private static void checkNoNewVerifyErrors(
+        String label, byte[] raw, byte[] patched, ClassHierarchyResolver resolver
+    ) {
+        check(patched != null && patched.length > 0, "i3991: patched " + label);
+        Set<String> baseline = new java.util.HashSet<>();
+        for (VerifyError e : ClassFileHooker.verify(raw, resolver)) {
+            baseline.add(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*"));
+        }
+        List<VerifyError> errs = ClassFileHooker.verify(patched, resolver).stream()
+            .filter(e -> !baseline.contains(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*")))
+            .toList();
+        check(errs.isEmpty(), "i3991: " + label + " verifies cleanly: " + errs);
+    }
+
+    private static byte[] readJarEntry(JarFile jar, String entryName) throws Exception {
+        var e = jar.getJarEntry(entryName);
+        if (e == null) return null;
+        try (var in = jar.getInputStream(e)) {
+            return in.readAllBytes();
+        }
+    }
+
+    private static boolean hasIntConstBeforeInvoke(
+        ClassModel cm, String methodName, int expectedVal, String owner, String name
+    ) {
+        for (java.lang.classfile.MethodModel mm : cm.methods()) {
+            if (!methodName.equals(mm.methodName().stringValue()) || mm.code().isEmpty()) continue;
+            Integer prevInt = null;
+            for (java.lang.classfile.CodeElement el : mm.code().get()) {
+                if (el instanceof java.lang.classfile.instruction.ConstantInstruction ci
+                    && ci.constantValue() instanceof Integer iv) {
+                    prevInt = iv;
+                } else if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                    if (prevInt != null && prevInt == expectedVal
+                        && owner.equals(inv.owner().asInternalName())
+                        && name.equals(inv.name().stringValue())) {
+                        return true;
+                    }
+                    prevInt = null;
+                } else if (el instanceof java.lang.classfile.Instruction) {
+                    prevInt = null;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static int[] collectOptionIntRangeBipushes(ClassModel cm, String optionKey) {
+        List<Integer> vals = new ArrayList<>();
+        for (java.lang.classfile.MethodModel mm : cm.methods()) {
+            if (!"<init>".equals(mm.methodName().stringValue()) || mm.code().isEmpty()) continue;
+            boolean inOpt = false;
+            for (java.lang.classfile.CodeElement el : mm.code().get()) {
+                if (el instanceof java.lang.classfile.instruction.ConstantInstruction.LoadConstantInstruction lci
+                    && optionKey.equals(lci.constantValue())) {
+                    inOpt = true;
+                } else if (inOpt
+                    && el instanceof java.lang.classfile.instruction.ConstantInstruction.ArgumentConstantInstruction aci
+                    && aci.opcode() == java.lang.classfile.Opcode.BIPUSH) {
+                    vals.add(aci.constantValue());
+                } else if (inOpt && el instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                    && "net/minecraft/client/OptionInstance$IntRange".equals(inv.owner().asInternalName())
+                    && "<init>".equals(inv.name().stringValue())) {
+                    break;
+                }
+            }
+        }
+        return vals.stream().mapToInt(Integer::intValue).toArray();
     }
 
     private static void verifyHookRegistryAndSynthetic(Set<String> serverTargets, Set<String> clientTargets) throws Exception {

@@ -1250,6 +1250,8 @@ public final class HostCoreAgent {
         public static final String PATCH_SET_ENTITY_PHYSICS_ACCEL = "Mc264EntityPhysicsAccelHooks";
         /** Patch-set name for optional {@link Mc264EntityAiAccelHooks}. */
         public static final String PATCH_SET_ENTITY_AI_ACCEL = "Mc264EntityAiAccelHooks";
+        /** Patch-set name for opt-in {@link Mc264RenderDistanceHooks} (empty when default 32). */
+        public static final String PATCH_SET_RENDER_DISTANCE = "Mc264RenderDistanceHooks";
 
         static final String DIAG_TRANSFORM_ERROR = "MC264_TRANSFORM_ERROR";
         static final String DIAG_MISSING_TARGET = "MC264_MISSING_TARGET";
@@ -1454,7 +1456,18 @@ public final class HostCoreAgent {
                     false,
                     Mc264EntityAiAccelHooks.targetClasses(dedicatedServer),
                     (cls, bytes, r) -> Mc264EntityAiAccelHooks.patchClass(cls, bytes, dedicatedServer, r)
-                )
+                ),
+                renderDistancePatchSet(dedicatedServer)
+            );
+        }
+
+        private static PatchSet renderDistancePatchSet(boolean dedicatedServer) {
+            int maxRd = Mc264RenderDistanceHooks.configuredMaxRenderDistance();
+            return new PatchSet(
+                PATCH_SET_RENDER_DISTANCE,
+                false,
+                Mc264RenderDistanceHooks.targetClasses(dedicatedServer, maxRd),
+                (cls, bytes, r) -> Mc264RenderDistanceHooks.patchClass(cls, bytes, dedicatedServer, maxRd, r)
             );
         }
 
