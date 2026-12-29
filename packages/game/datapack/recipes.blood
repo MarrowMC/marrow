@@ -2606,6 +2606,21 @@ pub fn RecipeCompiler.add_json(
         if has_pat && has_key && has_res {
             rkind = .CraftingShaped
             need_payload = true
+        } else if has_pat || has_key || has_res {
+            warnings.push(dp_concat("marrow:custom_crafting shaped display requires pattern, key, and result together: ", recipe_id))
+            return false
+        } else if (try { root.opt_field("display_key")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) is .Some(dk) {
+            let dkk: std.json.Kind = try { dk.kind()? } catch { std.json.Bad { .. } => .Null }
+            let bad_dk: bool = if dkk is .Object {
+                let dit: std.json.Cursor = dk
+                (try { dit.next_field()? } catch { std.json.Bad { .. } => Option<std.json.Field>.None }).is_some()
+            } else {
+                true
+            }
+            if bad_dk {
+                warnings.push(dp_concat("marrow:custom_crafting display_key requires pattern, key, and result: ", recipe_id))
+                return false
+            }
         }
     }
 

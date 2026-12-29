@@ -2703,3 +2703,48 @@ test "issue_2425_tag_compiler_rejects_non_boolean_replace" {
     assert tag_has(mtag.view_of(), .Item, id_hash("demo:pass"), id_hash("minecraft:paper"))
     assert !tag_has(mtag.view_of(), .Item, id_hash("demo:pass"), id_hash("minecraft:diamond"))
 }
+
+test "issue_2427_recipe_compiler_rejects_partial_custom_crafting_display" {
+    let warns: Vec<str> = Vec.new<str>()
+    let empty_tags: [u8] = ""
+    let mods: [u64; 1] = [id_hash("demo")]
+    let rc: RecipeCompiler = RecipeCompiler.new(wire.MC_26_4_1)
+
+    // Every incomplete subset of (pattern, key, result) is rejected with a warning,
+    // matching `MarrowCustomRecipe.MAP_CODEC`.
+    let partials: [str; 6] = [
+        "{\"type\":\"marrow:custom_crafting\",\"id\":\"demo:p1\",\"result\":{\"id\":\"minecraft:emerald\"}}",
+        "{\"type\":\"marrow:custom_crafting\",\"id\":\"demo:p2\",\"pattern\":[\"A\"]}",
+        "{\"type\":\"marrow:custom_crafting\",\"id\":\"demo:p3\",\"key\":{\"A\":\"minecraft:stone\"}}",
+        "{\"type\":\"marrow:custom_crafting\",\"id\":\"demo:p4\",\"pattern\":[\"A\"],\"key\":{\"A\":\"minecraft:stone\"}}",
+        "{\"type\":\"marrow:custom_crafting\",\"id\":\"demo:p5\",\"pattern\":[\"A\"],\"result\":{\"id\":\"minecraft:emerald\"}}",
+        "{\"type\":\"marrow:custom_crafting\",\"id\":\"demo:p6\",\"key\":{\"A\":\"minecraft:stone\"},\"result\":{\"id\":\"minecraft:emerald\"}}",
+    ]
+    for raw in partials {
+        let w0: u64 = warns.len()
+        assert !rc.add_json("demo:partial", raw, mods[0u64..1u64], empty_tags, mut warns)
+        assert warns.len() == w0 + 1u64
+        assert t_bytes_contains(warns[w0], "requires pattern, key, and result together")
+    }
+
+    // Non-empty `display_key` without a shaped display is also rejected; empty `{}` and ID-only stay valid.
+    let w_dk: u64 = warns.len()
+    assert !rc.add_json("demo:dk_only", "{\"type\":\"marrow:custom_crafting\",\"id\":\"demo:dk_only\",\"display_key\":{\"A\":\"minecraft:stone\"}}", mods[0u64..1u64], empty_tags, mut warns)
+    assert warns.len() == w_dk + 1u64
+    assert t_bytes_contains(warns[w_dk], "display_key requires pattern, key, and result")
+
+    let w_ok: u64 = warns.len()
+    assert rc.add_json("demo:id_only", "{\"type\":\"marrow:custom_crafting\",\"id\":\"demo:id_only\"}", mods[0u64..1u64], empty_tags, mut warns)
+    assert rc.add_json("demo:empty_dk", "{\"type\":\"marrow:custom_crafting\",\"id\":\"demo:empty_dk\",\"display_key\":{}}", mods[0u64..1u64], empty_tags, mut warns)
+    assert rc.add_json("demo:full", "{\"type\":\"marrow:custom_crafting\",\"id\":\"demo:full\",\"pattern\":[\"A\"],\"key\":{\"A\":\"minecraft:iron_ingot\"},\"result\":{\"id\":\"minecraft:gold_ingot\"}}", mods[0u64..1u64], empty_tags, mut warns)
+    assert warns.len() == w_ok
+
+    let buf: Vec<u8> = rc.finish_with_tags(empty_tags)
+    let mv: [u8] = buf.view_of()
+    assert verify_mrcp2(mv)
+    assert mrcp2_recipe_count(mv) == 3u32
+    assert mrcp2_recipes_for_output_count(mv, id_hash("minecraft:emerald")) == 0u32
+    assert mrcp2_recipes_for_input_count(mv, id_hash("minecraft:stone")) == 0u32
+    assert mrcp2_recipes_for_output_count(mv, id_hash("minecraft:gold_ingot")) == 1u32
+    assert mrcp2_recipes_for_input_count(mv, id_hash("minecraft:iron_ingot")) == 1u32
+}
