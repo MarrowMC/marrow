@@ -462,3 +462,75 @@ test "issue_2725_sim_host_world_query_isolates_mod_slots" {
         assert st.world_queries.owners.len() == 0u64
     })
 }
+
+test "issue_2744_sim_host_world_query_poll_head_cursor_and_compaction" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let req: TerrainSampleReq = terrain_sample_req_empty()
+    let data: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
+
+    provide { SimHost(s) } {
+        // Interleave 200 completions across slot 1 and slot 2, plus a head-aligned drain of 200.
+        let i: u64 = 0u64
+        while i < 200u64 {
+            let slot: u16 = if (i % 2u64) == 0u64 { 1u16 } else { 2u16 }
+            sim_set_active_mod_slot(s, slot)
+            let id: u64 = WorldRead.terrain_sample_req(req)
+            assert id == i + 1u64
+            assert sim_world_query_complete(s, id, WQ_STATUS_OK, 0u8, 1u8, 0u32, 8u32, data)
+            i += 1u64
+        }
+
+        // Drain slot 1 in pages of 32 while slot 2 stays interleaved in FIFO order.
+        sim_set_active_mod_slot(s, 1u16)
+        let page: [WorldQueryDone; 32] = [world_query_done_empty(); 32]
+        let seen1: u64 = 0u64
+        while seen1 < 100u64 {
+            let n: u32 = WorldRead.world_query_poll(mut page)
+            assert n > 0u32
+            let k: u64 = 0u64
+            while k < n.to_u64() {
+                assert page[k].id == seen1 * 2u64 + 1u64
+                seen1 += 1u64
+                k += 1u64
+            }
+        }
+        assert WorldRead.world_query_poll(mut page) == 0u32
+
+        // Drain 70 of slot 2's 100 completions (triggers head-cursor compaction), cancel 1, drain rest.
+        sim_set_active_mod_slot(s, 2u16)
+        let seen2: u64 = 0u64
+        while seen2 < 64u64 {
+            let n: u32 = WorldRead.world_query_poll(mut page)
+            assert n == 32u32
+            let k: u64 = 0u64
+            while k < 32u64 {
+                assert page[k].id == (seen2 + 1u64) * 2u64
+                seen2 += 1u64
+                k += 1u64
+            }
+        }
+        // Cancel the new head (id 130) and a middle entry (id 140).
+        assert WorldRead.world_query_cancel(130u64)
+        assert WorldRead.world_query_cancel(140u64)
+        let rem_page: [WorldQueryDone; 64] = [world_query_done_empty(); 64]
+        let rn: u32 = WorldRead.world_query_poll(mut rem_page)
+        assert rn == 34u32
+        assert rem_page[0u64].id == 132u64
+        assert rem_page[33u64].id == 200u64
+
+        // Cancel-all on both slots frees all unclaimed payloads cleanly.
+        assert WorldRead.world_query_cancel(0u64)
+        sim_set_active_mod_slot(s, 1u16)
+        assert WorldRead.world_query_cancel(0u64)
+        assert !WorldRead.world_query_cancel(0u64)
+    }
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.world_queries.done.is_empty()
+        assert st.world_queries.done_head == 0u64
+        assert st.world_queries.unclaimed.is_empty()
+        assert st.world_queries.bytes == 0u64
+        assert st.world_queries.owners.len() == 0u64
+    })
+}

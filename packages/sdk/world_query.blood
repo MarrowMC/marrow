@@ -786,6 +786,8 @@ pub struct SimWorldQueryState {
     pub unclaimed: Vec<SimDoneWorldQuery>
     // Query ID -> owning simulated mod slot (absent entries default to slot 0).
     priv owners: Map<u64, u32>
+    // Head cursor into `done` for amortized O(1) FIFO pops with lazy compaction.
+    priv done_head: u64
 }
 
 /// Creates an empty `SimWorldQueryState` with production per-mod caps (`256` queued, `64 MiB`).
@@ -801,6 +803,47 @@ pub fn sim_world_query_state_new() -> SimWorldQueryState {
         done: []
         unclaimed: []
         owners: Map.new<u64, u32>()
+        done_head: 0u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_wq_done_head(ws: SimWorldQueryState) -> u64 {
+    if ws.done_head > ws.done.len() { ws.done.len() } else { ws.done_head }
+}
+
+priv fn sim_wq_take_done_slot(mut v: Vec<SimDoneWorldQuery>, idx: u64) -> SimDoneWorldQuery {
+    let dummy: SimDoneWorldQuery = SimDoneWorldQuery { meta: world_query_done_empty(), payload: [] }
+    std.mem.replace<SimDoneWorldQuery>(mut v[idx], move dummy)
+}
+
+priv fn sim_wq_truncate_done(mut v: Vec<SimDoneWorldQuery>, new_len: u64) {
+    while v.len() > new_len {
+        let _p: Option<SimDoneWorldQuery> = try { .Some(v.pop()?) } catch { std.NotFound { .. } => .None }
+    }
+}
+
+priv fn sim_wq_done_compact(mut ws: SimWorldQueryState) {
+    let head: u64 = sim_wq_done_head(ws)
+    if head == 0u64 {
+        return
+    }
+    let len: u64 = ws.done.len()
+    if head >= len {
+        ws.done.clear()
+        ws.done_head = 0u64
+        return
+    }
+    if head >= 64u64 && head * 2u64 >= len {
+        let rem: u64 = len - head
+        let i: u64 = 0u64
+        while i < rem {
+            let item: SimDoneWorldQuery = sim_wq_take_done_slot(mut ws.done, head + i)
+            ws.done[i] = move item
+            i += 1u64
+        }
+        sim_wq_truncate_done(mut ws.done, rem)
+        ws.done_head = 0u64
     }
 }
 
@@ -998,9 +1041,10 @@ pub fn sim_wq_terrain_sample_in(mut ws: SimWorldQueryState, req: TerrainSampleRe
 /// Cancels one simulated world query (`id != 0`) or all queries (`id == 0`) on `ws`.
 pub fn sim_wq_cancel_in(mut ws: SimWorldQueryState, id: u64) -> bool {
     if id == 0u64 {
-        let any: bool = !ws.queued.is_empty() || !ws.done.is_empty() || !ws.unclaimed.is_empty()
+        let any: bool = !ws.queued.is_empty() || sim_wq_done_head(ws) < ws.done.len() || !ws.unclaimed.is_empty()
         ws.queued.clear()
         ws.done.clear()
+        ws.done_head = 0u64
         ws.unclaimed.clear()
         ws.owners.clear()
         ws.bytes = 0u64
@@ -1028,14 +1072,23 @@ pub fn sim_wq_cancel_in(mut ws: SimWorldQueryState, id: u64) -> bool {
         }
         qi += 1u64
     }
-    let di: u64 = 0u64
+    let head: u64 = sim_wq_done_head(ws)
+    let di: u64 = head
     while di < ws.done.len() {
         if ws.done[di].meta.id == id {
-            if sim_wq_remove_done_ordered(mut ws.done, di) is .Some(d) {
-                let _ = ws.owners.remove(id)
-                sim_wq_sub_bytes(mut ws, d.payload.len())
-                return true
+            let plen: u64 = if di == head {
+                let d: SimDoneWorldQuery = sim_wq_take_done_slot(mut ws.done, di)
+                ws.done_head = head + 1u64
+                d.payload.len()
+            } else if sim_wq_remove_done_ordered(mut ws.done, di) is .Some(d) {
+                d.payload.len()
+            } else {
+                0u64
             }
+            let _ = ws.owners.remove(id)
+            sim_wq_sub_bytes(mut ws, plen)
+            sim_wq_done_compact(mut ws)
+            return true
         }
         di += 1u64
     }
@@ -1073,19 +1126,38 @@ priv fn sim_wq_cancel_slot_in(mut ws: SimWorldQueryState, slot: u32, id: u64) ->
             qi += 1u64
         }
     }
-    let di: u64 = 0u64
-    while di < ws.done.len() {
-        let did: u64 = ws.done[di].meta.id
+    let head: u64 = sim_wq_done_head(ws)
+    let dlen: u64 = ws.done.len()
+    while head < dlen && sim_wq_owner_of(ws, ws.done[head].meta.id) == slot {
+        let d: SimDoneWorldQuery = sim_wq_take_done_slot(mut ws.done, head)
+        let _ = ws.owners.remove(d.meta.id)
+        sim_wq_sub_bytes(mut ws, d.payload.len())
+        head += 1u64
+        any = true
+    }
+    let w: u64 = head
+    let r: u64 = head
+    while r < dlen {
+        let did: u64 = ws.done[r].meta.id
         if sim_wq_owner_of(ws, did) == slot {
-            if sim_wq_remove_done_ordered(mut ws.done, di) is .Some(d) {
-                sim_wq_sub_bytes(mut ws, d.payload.len())
-            }
+            let d: SimDoneWorldQuery = sim_wq_take_done_slot(mut ws.done, r)
             let _ = ws.owners.remove(did)
+            sim_wq_sub_bytes(mut ws, d.payload.len())
             any = true
         } else {
-            di += 1u64
+            if w != r {
+                let keep: SimDoneWorldQuery = sim_wq_take_done_slot(mut ws.done, r)
+                ws.done[w] = move keep
+            }
+            w += 1u64
         }
+        r += 1u64
     }
+    if w < dlen {
+        sim_wq_truncate_done(mut ws.done, w)
+    }
+    ws.done_head = head
+    sim_wq_done_compact(mut ws)
     let ui: u64 = 0u64
     while ui < ws.unclaimed.len() {
         let uid: u64 = ws.unclaimed[ui].meta.id
@@ -1103,45 +1175,75 @@ priv fn sim_wq_cancel_slot_in(mut ws: SimWorldQueryState, slot: u32, id: u64) ->
     any
 }
 
+priv fn sim_wq_finish_pop(mut ws: SimWorldQueryState, move d: SimDoneWorldQuery, mut popped: Vec<WorldQueryDone>) {
+    let did: u64 = d.meta.id
+    popped.push(d.meta)
+    if d.meta.status == WQ_STATUS_OK && d.payload.len() > 0u64 {
+        ws.unclaimed.push(move d)
+    } else {
+        let _ = ws.owners.remove(did)
+        sim_wq_sub_bytes(mut ws, d.payload.len())
+    }
+}
+
 /// Pops up to `cap` completed `WorldQueryDone` records from `ws`, moving non-empty `Ok` payloads to `unclaimed`.
 pub fn sim_wq_poll_vec(mut ws: SimWorldQueryState, cap: u64) -> Vec<WorldQueryDone> {
-    let popped: Vec<WorldQueryDone> = []
-    while popped.len() < cap && !ws.done.is_empty() {
-        let .Some(d) = sim_wq_remove_done_ordered(mut ws.done, 0u64) else {
-            break
-        }
-        let did: u64 = d.meta.id
-        popped.push(d.meta)
-        if d.meta.status == WQ_STATUS_OK && d.payload.len() > 0u64 {
-            ws.unclaimed.push(move d)
-        } else {
-            let _ = ws.owners.remove(did)
-            sim_wq_sub_bytes(mut ws, d.payload.len())
-        }
+    let head: u64 = sim_wq_done_head(ws)
+    let len: u64 = ws.done.len()
+    let avail: u64 = len - head
+    let want: u64 = if avail < cap { avail } else { cap }
+    let popped: Vec<WorldQueryDone> = Vec.with_capacity<WorldQueryDone>(want)
+    while popped.len() < want {
+        let d: SimDoneWorldQuery = sim_wq_take_done_slot(mut ws.done, head)
+        head += 1u64
+        sim_wq_finish_pop(mut ws, move d, mut popped)
     }
+    ws.done_head = head
+    sim_wq_done_compact(mut ws)
     popped
 }
 
 priv fn sim_wq_poll_slot_vec(mut ws: SimWorldQueryState, slot: u32, cap: u64) -> Vec<WorldQueryDone> {
-    let popped: Vec<WorldQueryDone> = []
-    let i: u64 = 0u64
-    while popped.len() < cap && i < ws.done.len() {
-        let did: u64 = ws.done[i].meta.id
-        if sim_wq_owner_of(ws, did) == slot {
-            let .Some(d) = sim_wq_remove_done_ordered(mut ws.done, i) else {
-                break
-            }
-            popped.push(d.meta)
-            if d.meta.status == WQ_STATUS_OK && d.payload.len() > 0u64 {
-                ws.unclaimed.push(move d)
+    let head: u64 = sim_wq_done_head(ws)
+    let len: u64 = ws.done.len()
+    let avail: u64 = len - head
+    if avail == 0u64 || cap == 0u64 {
+        return []
+    }
+    let reserve: u64 = if avail < cap { avail } else { cap }
+    let popped: Vec<WorldQueryDone> = Vec.with_capacity<WorldQueryDone>(reserve)
+    // Fast path: advance head cursor in O(1) for contiguous matching entries.
+    while popped.len() < cap && head < len && sim_wq_owner_of(ws, ws.done[head].meta.id) == slot {
+        let d: SimDoneWorldQuery = sim_wq_take_done_slot(mut ws.done, head)
+        head += 1u64
+        sim_wq_finish_pop(mut ws, move d, mut popped)
+    }
+    // Interleaved multi-slot path: single-pass stable compaction for any remaining matches.
+    if popped.len() < cap && head < len {
+        let w: u64 = head
+        let r: u64 = head
+        while r < len {
+            if popped.len() < cap && sim_wq_owner_of(ws, ws.done[r].meta.id) == slot {
+                let d: SimDoneWorldQuery = sim_wq_take_done_slot(mut ws.done, r)
+                sim_wq_finish_pop(mut ws, move d, mut popped)
             } else {
-                let _ = ws.owners.remove(did)
-                sim_wq_sub_bytes(mut ws, d.payload.len())
+                if w == r && popped.len() >= cap {
+                    break
+                }
+                if w != r {
+                    let keep: SimDoneWorldQuery = sim_wq_take_done_slot(mut ws.done, r)
+                    ws.done[w] = move keep
+                }
+                w += 1u64
             }
-        } else {
-            i += 1u64
+            r += 1u64
+        }
+        if w < r {
+            sim_wq_truncate_done(mut ws.done, w)
         }
     }
+    ws.done_head = head
+    sim_wq_done_compact(mut ws)
     popped
 }
 
