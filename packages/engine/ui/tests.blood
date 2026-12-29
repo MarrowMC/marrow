@@ -2345,3 +2345,30 @@ test "issue_2653_settle_focus_order_syncs_node_focused_on_shift_tab_and_wrap" {
         step += 1u64
     }
 }
+
+test "issue_2958_multiline_glyph_run_and_text_bounds_height_and_clip" {
+    let ctx: UiContext = UiContext.new()
+    begin_frame(mut ctx, 320i32, 200i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+    let _ = push_clip(mut ctx, marrow.rect(0.0f32, 18.0f32, 100.0f32, 8.0f32))
+    // Two rows at y=10 span [10, 26); clip [18, 26) covers the second row.
+    glyph_run(mut ctx, "plain", "A\nB", 4.0f32, 10.0f32, 0u8, 1.0f32, 0xFFFF_FFFFu32, 0u8)
+    glyph_run(mut ctx, "rich", "\u{00A7}aA\n\u{00A7}bB", 4.0f32, 10.0f32, 0u8, 1.0f32, 0xFFFF_FFFFu32, marrow.GLYPH_FLAG_RICH)
+    text_impl(mut ctx, "lbl", "A\r\nB", 4.0f32, 10.0f32, 0xFFFF_FFFFu32)
+    // Single row at y=10 spans [10, 18), completely above clip [18, 26).
+    glyph_run(mut ctx, "one", "A", 4.0f32, 10.0f32, 0u8, 1.0f32, 0xFFFF_FFFFu32, 0u8)
+    // Three rows at scale 2.0 -> 3 * 8 * 2 = 48 px.
+    glyph_run(mut ctx, "scaled", "1\n2\n3", 4.0f32, 0.0f32, 0u8, 2.0f32, 0xFFFF_FFFFu32, 0u8)
+    pop_clip(mut ctx)
+
+    assert ctx.nodes[0u64].bounds.h == 16.0f32 && ctx.nodes[0u64].visible
+    assert ctx.nodes[1u64].bounds.h == 16.0f32 && ctx.nodes[1u64].visible
+    assert ctx.nodes[2u64].bounds.h == 16.0f32 && ctx.nodes[2u64].visible
+    assert ctx.nodes[3u64].bounds.h == 8.0f32 && !ctx.nodes[3u64].visible
+    assert ctx.nodes[4u64].bounds.h == 48.0f32 && ctx.nodes[4u64].visible
+
+    // Clip strictly below both rows [26, 34) marks the two-row label invisible.
+    let _ = push_clip(mut ctx, marrow.rect(0.0f32, 26.0f32, 100.0f32, 8.0f32))
+    glyph_run(mut ctx, "below", "A\nB", 4.0f32, 10.0f32, 0u8, 1.0f32, 0xFFFF_FFFFu32, 0u8)
+    pop_clip(mut ctx)
+    assert ctx.nodes[5u64].bounds.h == 16.0f32 && !ctx.nodes[5u64].visible
+}

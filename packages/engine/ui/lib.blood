@@ -6209,6 +6209,20 @@ priv fn toggle_impl(
     next
 }
 
+@budget(max_heap_allocs: 0)
+priv fn text_line_count(content: str) -> u64 {
+    let raw: [u8] = content
+    let lines: u64 = 1u64
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] == 10u8 {
+            lines += 1u64
+        }
+        i += 1u64
+    }
+    lines
+}
+
 priv fn text_impl(mut ctx: UiContext, id: str, content: str, x: f32, y: f32, rgba: u32) {
     if !std.f32.is_finite(x) || !std.f32.is_finite(y) {
         record_text_node(mut ctx, id, content, marrow.Rect { x: 0.0f32, y: 0.0f32, w: -1.0f32, h: -1.0f32 })
@@ -6218,7 +6232,8 @@ priv fn text_impl(mut ctx: UiContext, id: str, content: str, x: f32, y: f32, rgb
     let sx: f32 = snap_px(x)
     let sy: f32 = snap_px(y)
     let tw: f32 = measure_text_ctx(ctx, content, s)
-    let bounds: marrow.Rect = marrow.Rect { x: sx, y: sy, w: tw, h: FONT_LINE_H * s }
+    let th: f32 = FONT_LINE_H * s * text_line_count(content).to_f32()
+    let bounds: marrow.Rect = marrow.Rect { x: sx, y: sy, w: tw, h: th }
     draw_text_shadow(mut ctx, content, sx, sy, s, rgba)
     record_text_node(mut ctx, id, content, bounds)
 }
@@ -6966,7 +6981,7 @@ pub fn glyph_run(
             x: sx
             y: sy
             w: measured_w
-            h: FONT_LINE_H * sc
+            h: FONT_LINE_H * sc * text_line_count(content).to_f32()
         }
         record_node(mut ctx, full_id, marrow.UiRole.Text, content, sc, false, false, bounds)
     }
