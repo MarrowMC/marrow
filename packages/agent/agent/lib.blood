@@ -4852,7 +4852,20 @@ priv fn effective_active_pack(srv: AgentServer, frame: wire.HostFrame) -> u32 {
     if f_pack != 0u32 { f_pack } else { srv.active_pack }
 }
 
-priv fn effective_in_world(frame: wire.HostFrame) -> bool {
+@budget(max_heap_allocs: 0)
+priv fn effective_in_world(srv: AgentServer, frame: wire.HostFrame) -> bool {
+    if wire.get_u64_le(frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY) != 0u64 {
+        return true
+    }
+    if srv.has_client_loaded && srv.client_loaded {
+        return true
+    }
+    if srv.client_has_player && !srv.client_loading_screen && !srv.has_client_loaded {
+        return true
+    }
+    if srv.has_client_loaded && !srv.client_loaded && !srv.client_has_player && !srv.server_has_player {
+        return false
+    }
     let world_time: i64 = wire.get_i64_le(frame.bytes, wire.HF_WORLD_TIME_TICKS)
     if world_time > 0i64 {
         return true
@@ -5144,7 +5157,7 @@ priv fn encode_state_json_with_server(
     out.push_str(",\"tracing\":")
     out.push_str(if srv.trace_active { "true" } else { "false" })
     out.push_str(",\"in_world\":")
-    out.push_str(if effective_in_world(frame) { "true" } else { "false" })
+    out.push_str(if effective_in_world(srv, frame) { "true" } else { "false" })
     out.push_str(",\"teleport_pending\":")
     out.push_str(if is_teleport_pending(srv) { "true" } else { "false" })
     out.push_str(",\"client_loaded\":")
@@ -5544,7 +5557,7 @@ priv fn state_field_equals(srv: AgentServer, frame: wire.HostFrame, field: str, 
         return cur == expected
     }
     if field == "in_world" {
-        let cur: str = if effective_in_world(frame) { "true" } else { "false" }
+        let cur: str = if effective_in_world(srv, frame) { "true" } else { "false" }
         return cur == expected
     }
     if field == "teleport_pending" {

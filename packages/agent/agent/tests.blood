@@ -4773,3 +4773,52 @@ test "state_view_motion_parity_cases_and_validation" {
     let (cinv, binv) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?view=motion&player=bad!", 70u64, "")
     assert cinv == 400u16 && binv.contains("invalid_name")
 }
+
+test "issue_3123_in_world_origin_camera_and_transitions" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40270u32)
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+    let wait_in: str = "{\"state_eq\":{\"in_world\":true},\"timeout_ms\":0}"
+    let wait_out: str = "{\"state_eq\":{\"in_world\":false},\"timeout_ms\":0}"
+
+    // 1. Title screen with no player reports in_world=false, even with a stale camera offset.
+    let title_json: str = "{\"ready\":false,\"client_loaded\":false,\"screen_class\":\"net.minecraft.client.gui.screens.TitleScreen\",\"overlay_class\":null,\"player\":null}"
+    assert set_client_state_json(mut srv, title_json)
+    wire.put_f64_le(mut frame.bytes, wire.HF_CAM_POS, 12.0f64)
+    let (ct, bt) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 1u64, "")
+    assert ct == 200u16 && bt.contains("\"in_world\":false")
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/wait", 2u64, wait_out).0 == 200u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/wait", 3u64, wait_in).0 == 408u16
+    wire.put_f64_le(mut frame.bytes, wire.HF_CAM_POS, 0.0f64)
+
+    // 2. Loading screen before client_loaded and without a local player entity stays false at origin/t=0.
+    let loading_json: str = "{\"ready\":false,\"client_loaded\":false,\"screen_class\":\"net.minecraft.client.gui.screens.LevelLoadingScreen\",\"overlay_class\":null,\"player\":{\"pos\":[10,64,10]}}"
+    assert set_client_state_json(mut srv, loading_json)
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/wait", 4u64, wait_in).0 == 408u16
+
+    // 3. Loaded player with detached camera at exact origin (0,0,0) and world_time == 0 stays in_world=true.
+    let loaded_json: str = "{\"ready\":true,\"client_loaded\":true,\"camera_override_active\":true,\"screen_class\":null,\"overlay_class\":null,\"player\":{\"pos\":[128,72,-32],\"eye_height\":1.62,\"yaw\":15,\"pitch\":0}}"
+    assert set_client_state_json(mut srv, loaded_json)
+    wire.put_i64_le(mut frame.bytes, wire.HF_WORLD_TIME_TICKS, 0i64)
+    wire.put_u64_le(mut frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY, 42u64)
+    let (c0, b0) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 5u64, "")
+    assert c0 == 200u16 && b0.contains("\"in_world\":true") && b0.contains("\"client_loaded\":true")
+    assert b0.contains("\"pos\":[0,0,0]")
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/wait", 6u64, wait_in).0 == 200u16
+
+    // 4. Client snapshot alone (before HF_LOCAL_PLAYER_ENTITY is populated) also stays in_world=true.
+    wire.put_u64_le(mut frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY, 0u64)
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/wait", 7u64, wait_in).0 == 200u16
+
+    // 5. Frame-only local player entity (first frame before first client tick snapshot) stays in_world=true.
+    assert set_client_state_json(mut srv, "")
+    wire.put_u64_le(mut frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY, 42u64)
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/wait", 8u64, wait_in).0 == 200u16
+
+    // 6. Disconnect clears client snapshot and HF_LOCAL_PLAYER_ENTITY -> in_world=false.
+    wire.put_u64_le(mut frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY, 0u64)
+    let (cd, bd) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 9u64, "")
+    assert cd == 200u16 && bd.contains("\"in_world\":false")
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/wait", 10u64, wait_out).0 == 200u16
+}
