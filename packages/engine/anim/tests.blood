@@ -1673,3 +1673,59 @@ test "issue_2106_validated_clip_dense_512_and_4096_match_control_and_player" {
     sample_validated_player(skel, vclips.view_of(), pl, mut scratch, mut p_4096)
     assert approx(p_4096.pos[0][0], 0.5f32, 1.0e-5f32)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i2423_advance_many(mut p: AnimPlayer, dt: f32, steps: u32) {
+    let i: u32 = 0u32
+    while i < steps {
+        AnimPlayer.advance(mut p, dt)
+        i += 1u32
+    }
+}
+
+test "issue_2423_anim_player_one_hour_60hz_has_no_cumulative_drift" {
+    let p: AnimPlayer = AnimPlayer.new()
+    AnimPlayer.play(mut p, 0i32, 0.0f32)
+    let dt: f32 = 1.0f32 / 60.0f32
+    let steps: u32 = 216000u32
+    i2423_advance_many(mut p, dt, steps)
+
+    let expected: f64 = dt.to_f64() * 216000.0f64
+    assert std.f64.abs(expected - 3600.0f64) < 0.001f64
+    // cur_time stays within 1 f32 ULP (~0.00025 s at 3600 s) of the exact f64 sum.
+    assert std.f64.abs(p.cur_time.to_f64() - expected) < 0.0005f64
+    assert std.f64.abs(player_clock_f64(p.cur_time, p.cur_time_stamp, p.cur_time_rem) - expected) < 1.0e-6f64
+
+    // 2-second looping step gate stays at X = 0 (start of loop), matching the exact f64 sum.
+    let doc: str = "{\"animations\":{\"gate\":{\"loop\":true,\"animation_length\":2,\"bones\":{\"root\":{\"position\":{\"0\":{\"post\":[0,0,0],\"lerp_mode\":\"step\"},\"1\":[1,0,0]}}}}}}"
+    let .Ok(clips) = try parse_bedrock_animations(doc) else { assert false; return }
+    let bones: Vec<BoneDef> = Vec.new<BoneDef>()
+    bones.push(BoneDef {
+        name_hash: hash_name("root"), parent: -1i16,
+        pivot_x: 0.0f32, pivot_y: 0.0f32, pivot_z: 0.0f32,
+        bind_rot: quat_identity(), bind_scale: (1.0f32, 1.0f32, 1.0f32),
+    })
+    let s: Skeleton = Skeleton { bones: move bones }
+    let out: Pose = pose_bind(s)
+    let scratch: Pose = pose_bind(s)
+    sample_player(s, clips.view_of(), p, mut scratch, mut out)
+    assert out.pos[0u64][0u64] == 0.0f32
+
+    // Crossfade preserves the outgoing clock's residual and resets the new clip's residual.
+    let saved_rem: f64 = p.cur_time_rem
+    AnimPlayer.play(mut p, 1i32, 1.0f32)
+    assert p.prev_time_rem == saved_rem && p.cur_time == 0.0f32 && p.cur_time_rem == 0.0f64
+
+    // External overwrite of cur_time discards any stale residual.
+    p.cur_time = 10.0f32
+    p.cur_time_rem = 0.5f64
+    p.cur_time_stamp = 9.0f32
+    AnimPlayer.advance(mut p, 0.25f32)
+    assert p.cur_time == 10.25f32
+    assert std.f64.abs(p.cur_time_rem) < 1.0e-12f64
+
+    // Non-finite residual is ignored safely.
+    p.cur_time_rem = 0.0f64 / 0.0f64
+    AnimPlayer.advance(mut p, 0.25f32)
+    assert p.cur_time == 10.5f32 && std.f64.is_finite(p.cur_time_rem)
+}

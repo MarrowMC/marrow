@@ -201,6 +201,18 @@ pub struct AnimPlayer {
     pub blend_dur: f32
     /// Playback speed multiplier applied to `cur_time` and `prev_time` (default `1.0`).
     pub speed: f32
+    /// Sub-ULP `f64` rounding residual for `cur_time` (discarded if `cur_time` is overwritten externally).
+    pub cur_time_rem: f64 = 0.0f64
+    /// Last `cur_time` written by `AnimPlayer`, used to detect external writes to `cur_time`.
+    pub cur_time_stamp: f32 = 0.0f32
+    /// Sub-ULP `f64` rounding residual for `prev_time` (discarded if `prev_time` is overwritten externally).
+    pub prev_time_rem: f64 = 0.0f64
+    /// Last `prev_time` written by `AnimPlayer`, used to detect external writes to `prev_time`.
+    pub prev_time_stamp: f32 = 0.0f32
+    /// Sub-ULP `f64` rounding residual for `blend_t` (discarded if `blend_t` is overwritten externally).
+    pub blend_t_rem: f64 = 0.0f64
+    /// Last `blend_t` written by `AnimPlayer`, used to detect external writes to `blend_t`.
+    pub blend_t_stamp: f32 = 0.0f32
 }
 
 /// Creates a stopped `AnimPlayer` with `speed = 1.0` and no active or previous clip.
@@ -227,48 +239,112 @@ pub fn AnimPlayer.play(mut p: AnimPlayer, clip: i32, crossfade_s: f32) {
         && p.cur_clip >= 0i32
         && target != p.cur_clip
     {
+        let keep_rem: bool = std.f32.is_finite(p.cur_time)
+            && p.cur_time.to_bits() == p.cur_time_stamp.to_bits()
+            && std.f64.is_finite(p.cur_time_rem)
+        let pt: f32 = finite_f32_or(p.cur_time, 0.0f32)
         p.prev_clip = p.cur_clip
-        p.prev_time = finite_f32_or(p.cur_time, 0.0f32)
+        p.prev_time = pt
+        p.prev_time_stamp = pt
+        p.prev_time_rem = if keep_rem { p.cur_time_rem } else { 0.0f64 }
         p.blend_t = 0.0f32
+        p.blend_t_stamp = 0.0f32
+        p.blend_t_rem = 0.0f64
         p.blend_dur = crossfade_s
     } else {
         p.prev_clip = -1i32
         p.prev_time = 0.0f32
+        p.prev_time_stamp = 0.0f32
+        p.prev_time_rem = 0.0f64
         p.blend_t = 0.0f32
+        p.blend_t_stamp = 0.0f32
+        p.blend_t_rem = 0.0f64
         p.blend_dur = 0.0f32
     }
     p.cur_clip = target
     p.cur_time = 0.0f32
+    p.cur_time_stamp = 0.0f32
+    p.cur_time_rem = 0.0f64
 }
 
-priv fn advance_clock(cur: f32, delta: f32) -> f32 {
+@budget(max_heap_allocs: 0)
+priv fn player_clock_f64(cur: f32, stamp: f32, rem: f64) -> f64 {
+    if !std.f32.is_finite(cur) {
+        return 0.0f64
+    }
+    let base: f64 = no_neg_zero(cur).to_f64()
+    if cur.to_bits() == stamp.to_bits() && std.f64.is_finite(rem) {
+        let sum: f64 = base + rem
+        if std.f64.is_finite(sum) { sum } else { base }
+    } else {
+        base
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn advance_clock_comp(cur: f32, stamp: f32, rem: f64, delta: f64) -> (f32, f32, f64, bool) {
     let base: f32 = finite_f32_or(cur, 0.0f32)
-    let next: f32 = (base.to_f64() + delta.to_f64()).to_f32()
-    if std.f32.is_finite(next) { no_neg_zero(next) } else { base }
+    let carry: f64 = if std.f32.is_finite(cur)
+        && cur.to_bits() == stamp.to_bits()
+        && std.f64.is_finite(rem)
+    {
+        rem
+    } else {
+        0.0f64
+    }
+    let exact: f64 = base.to_f64() + (carry + delta)
+    let next: f32 = exact.to_f32()
+    if std.f64.is_finite(exact) && std.f32.is_finite(next) {
+        let clean: f32 = no_neg_zero(next)
+        let r: f64 = exact - clean.to_f64()
+        (clean, clean, if std.f64.is_finite(r) { r } else { 0.0f64 }, false)
+    } else {
+        (base, base, 0.0f64, true)
+    }
 }
 
-/// Advances playback clocks by `dt_s * speed` and any active crossfade by `dt_s` seconds.
+/// Advances playback clocks by `dt_s * speed` and any active crossfade by `dt_s` seconds,
+/// carrying sub-ULP `f64` rounding residuals across frames so long-running loops do not drift.
 /// Clears `prev_clip` once the crossfade completes. Ignores non-positive or non-finite `dt_s`,
 /// and keeps playback clocks finite on extreme `speed` or overflow.
+@budget(max_heap_allocs: 0)
 pub fn AnimPlayer.advance(mut p: AnimPlayer, dt_s: f32) {
     if !(dt_s > 0.0f32) || !std.f32.is_finite(dt_s) {
         return
     }
-    let scaled: f32 = if std.f32.is_finite(p.speed) {
-        let raw: f32 = (dt_s.to_f64() * p.speed.to_f64()).to_f32()
-        if std.f32.is_finite(raw) { no_neg_zero(raw) } else { 0.0f32 }
+    let dt64: f64 = dt_s.to_f64()
+    let scaled: f64 = if std.f32.is_finite(p.speed) {
+        let raw: f64 = dt64 * p.speed.to_f64()
+        if std.f64.is_finite(raw) && std.f32.is_finite(raw.to_f32()) { raw } else { 0.0f64 }
     } else {
-        0.0f32
+        0.0f64
     }
     if p.cur_clip >= 0i32 {
-        p.cur_time = advance_clock(p.cur_time, scaled)
+        let (ct, cs, cr, _ov) = advance_clock_comp(p.cur_time, p.cur_time_stamp, p.cur_time_rem, scaled)
+        p.cur_time = ct
+        p.cur_time_stamp = cs
+        p.cur_time_rem = cr
     }
     if p.prev_clip >= 0i32 {
-        p.prev_time = advance_clock(p.prev_time, scaled)
-        p.blend_t = if std.f32.is_finite(p.blend_t) {
-            (p.blend_t.to_f64() + dt_s.to_f64()).to_f32()
+        let (pt, ps, pr, _pov) = advance_clock_comp(p.prev_time, p.prev_time_stamp, p.prev_time_rem, scaled)
+        p.prev_time = pt
+        p.prev_time_stamp = ps
+        p.prev_time_rem = pr
+        if std.f32.is_finite(p.blend_t) {
+            let (bt, bs, br, bov) = advance_clock_comp(p.blend_t, p.blend_t_stamp, p.blend_t_rem, dt64)
+            if bov {
+                p.blend_t = p.blend_dur
+                p.blend_t_stamp = p.blend_dur
+                p.blend_t_rem = 0.0f64
+            } else {
+                p.blend_t = bt
+                p.blend_t_stamp = bs
+                p.blend_t_rem = br
+            }
         } else {
-            p.blend_dur
+            p.blend_t = p.blend_dur
+            p.blend_t_stamp = p.blend_dur
+            p.blend_t_rem = 0.0f64
         }
         if !(p.blend_dur > 0.0f32)
             || !std.f32.is_finite(p.blend_dur)
@@ -277,10 +353,12 @@ pub fn AnimPlayer.advance(mut p: AnimPlayer, dt_s: f32) {
         {
             p.prev_clip = -1i32
             p.prev_time = 0.0f32
+            p.prev_time_stamp = 0.0f32
+            p.prev_time_rem = 0.0f64
             p.blend_t = 0.0f32
+            p.blend_t_stamp = 0.0f32
+            p.blend_t_rem = 0.0f64
             p.blend_dur = 0.0f32
-        } else {
-            p.blend_t = no_neg_zero(p.blend_t)
         }
     }
 }
@@ -507,17 +585,32 @@ priv fn eval_track(
     eval_track_sorted(kfs, off, klen, t, fallback)
 }
 
+@budget(max_heap_allocs: 0)
+priv fn rem_euclid_f64_to_f32(a64: f64, b: f32) -> f32 {
+    let m: f64 = std.f64.abs(b.to_f64())
+    if !(m > 0.0f64) || !std.f64.is_finite(a64) || !std.f64.is_finite(m) {
+        return 0.0f32
+    }
+    let r64: f64 = a64 % m
+    if r64 < 0.0f64 {
+        r64 += m
+    }
+    let r: f32 = r64.to_f32()
+    let m32: f32 = std.f32.abs(b)
+    if !(r > 0.0f32) || r >= m32 { 0.0f32 } else { r }
+}
+
 priv fn sample_clip_impl(
     skel: Skeleton,
     clip: AnimClip,
-    time_s: f32,
+    time_s: f64,
     validated: bool,
     all_sorted: bool,
     track_sorted: [bool],
     mut out_pose: Pose,
 ) {
     pose_reset_bind(skel, mut out_pose)
-    let raw_t: f32 = finite_f32_or(time_s, 0.0f32)
+    let raw_t: f64 = if std.f64.is_finite(time_s) { time_s } else { 0.0f64 }
     let len: f32 = if std.f32.is_finite(clip.length_s) && clip.length_s > 0.0f32 {
         clip.length_s
     } else {
@@ -525,25 +618,25 @@ priv fn sample_clip_impl(
     }
     let eff_t: f32 = match clip.loop_mode {
         .Once => {
-            if len > 0.0f32 && raw_t > len {
+            if len > 0.0f32 && raw_t > len.to_f64() {
                 return
             }
-            if raw_t < 0.0f32 { 0.0f32 } else { raw_t }
+            if raw_t <= 0.0f64 { 0.0f32 } else { finite_f32_or(raw_t.to_f32(), std.f32.MAX) }
         },
         .Loop => {
             if len > 0.0f32 {
-                math.rem_euclid_f32(raw_t, len)
+                rem_euclid_f64_to_f32(raw_t, len)
             } else {
                 0.0f32
             }
         },
         .Hold => {
             if len > 0.0f32 {
-                math.clamp_f32(raw_t, 0.0f32, len)
-            } else if raw_t < 0.0f32 {
+                math.clamp_f64(raw_t, 0.0f64, len.to_f64()).to_f32()
+            } else if raw_t <= 0.0f64 {
                 0.0f32
             } else {
-                raw_t
+                finite_f32_or(raw_t.to_f32(), std.f32.MAX)
             }
         },
     }
@@ -610,7 +703,7 @@ priv fn sample_clip_impl(
 @budget(max_heap_allocs: 0)
 pub fn sample_clip(skel: Skeleton, clip: AnimClip, time_s: f32, mut out_pose: Pose) {
     let empty: [bool; 0] = []
-    sample_clip_impl(skel, clip, time_s, false, false, empty, mut out_pose)
+    sample_clip_impl(skel, clip, finite_f32_or(time_s, 0.0f32).to_f64(), false, false, empty, mut out_pose)
 }
 
 /// Samples a pre-validated `ValidatedClip` at `time_s` seconds into `out_pose` with zero heap
@@ -618,7 +711,7 @@ pub fn sample_clip(skel: Skeleton, clip: AnimClip, time_s: f32, mut out_pose: Po
 /// without rescanning every timestamp on every frame.
 @budget(max_heap_allocs: 0)
 pub fn sample_validated_clip(skel: Skeleton, vc: ValidatedClip, time_s: f32, mut out_pose: Pose) {
-    sample_clip_impl(skel, vc.clip, time_s, true, vc.all_sorted, vc.track_sorted.view_of(), mut out_pose)
+    sample_clip_impl(skel, vc.clip, finite_f32_or(time_s, 0.0f32).to_f64(), true, vc.all_sorted, vc.track_sorted.view_of(), mut out_pose)
 }
 
 priv fn blend_player_poses(scratch: Pose, alpha: f32, mut out_pose: Pose) {
@@ -656,17 +749,20 @@ pub fn sample_player(skel: Skeleton, clips: [AnimClip], player: AnimPlayer, mut 
         return
     }
     let ci: u64 = player.cur_clip.to_u64()
+    let empty: [bool; 0] = []
+    let cur_t: f64 = player_clock_f64(player.cur_time, player.cur_time_stamp, player.cur_time_rem)
     if player.prev_clip >= 0i32
         && player.prev_clip.to_u64() < n
         && player.blend_dur > 0.0f32
         && std.f32.is_finite(player.blend_dur)
     {
         let pi: u64 = player.prev_clip.to_u64()
-        sample_clip(skel, clips[pi], player.prev_time, mut scratch)
-        sample_clip(skel, clips[ci], player.cur_time, mut out_pose)
+        let prev_t: f64 = player_clock_f64(player.prev_time, player.prev_time_stamp, player.prev_time_rem)
+        sample_clip_impl(skel, clips[pi], prev_t, false, false, empty, mut scratch)
+        sample_clip_impl(skel, clips[ci], cur_t, false, false, empty, mut out_pose)
         blend_player_poses(scratch, player.blend_alpha(), mut out_pose)
     } else {
-        sample_clip(skel, clips[ci], player.cur_time, mut out_pose)
+        sample_clip_impl(skel, clips[ci], cur_t, false, false, empty, mut out_pose)
     }
 }
 
@@ -680,17 +776,19 @@ pub fn sample_validated_player(skel: Skeleton, clips: [ValidatedClip], player: A
         return
     }
     let ci: u64 = player.cur_clip.to_u64()
+    let cur_t: f64 = player_clock_f64(player.cur_time, player.cur_time_stamp, player.cur_time_rem)
     if player.prev_clip >= 0i32
         && player.prev_clip.to_u64() < n
         && player.blend_dur > 0.0f32
         && std.f32.is_finite(player.blend_dur)
     {
         let pi: u64 = player.prev_clip.to_u64()
-        sample_validated_clip(skel, clips[pi], player.prev_time, mut scratch)
-        sample_validated_clip(skel, clips[ci], player.cur_time, mut out_pose)
+        let prev_t: f64 = player_clock_f64(player.prev_time, player.prev_time_stamp, player.prev_time_rem)
+        sample_clip_impl(skel, clips[pi].clip, prev_t, true, clips[pi].all_sorted, clips[pi].track_sorted.view_of(), mut scratch)
+        sample_clip_impl(skel, clips[ci].clip, cur_t, true, clips[ci].all_sorted, clips[ci].track_sorted.view_of(), mut out_pose)
         blend_player_poses(scratch, player.blend_alpha(), mut out_pose)
     } else {
-        sample_validated_clip(skel, clips[ci], player.cur_time, mut out_pose)
+        sample_clip_impl(skel, clips[ci].clip, cur_t, true, clips[ci].all_sorted, clips[ci].track_sorted.view_of(), mut out_pose)
     }
 }
 
