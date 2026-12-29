@@ -812,3 +812,35 @@ test "dev_events_http_tail_ring_wrap_dropped_and_cap_clamp" {
     let s6: Vec<u64> = de_entry_seqs(b6)
     assert s6.len() == 1u64 && s6[0u64] == 1028u64
 }
+
+test "issue_3368_clear_dev_events_resyncs_active_dev_event_stream_cursors" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 42109u32)
+    srv.ready = true
+    for i in 0u64..50u64 {
+        assert record_dev_event(mut srv, "terrain", 42u32, i, "ok")
+    }
+    record_log(mut srv, 1u8, "terrain", "hello", "")
+    let dev_cursor: u64 = dev_event_next_seq(srv)
+    assert dev_cursor == 51u64
+    let log_cursor: u64 = srv.next_log_seq
+
+    assert park_stream_or_reply(mut srv, 1i32, .DevEvents, dev_cursor, Vec.new<u8>(), .None, false, .None, 30000u64, 0u64) is .None
+    assert park_stream_or_reply(mut srv, 2i32, .Logs, log_cursor, Vec.new<u8>(), .None, false, .None, 30000u64, 0u64) is .None
+    srv.dev_ext[0u64].streams[0u64].out_buf.clear()
+    srv.dev_ext[0u64].streams[1u64].out_buf.clear()
+
+    clear_dev_events(mut srv)
+    assert dev_event_next_seq(srv) == 1u64
+    assert srv.dev_ext[0u64].streams[0u64].active && srv.dev_ext[0u64].streams[0u64].cursor == 1u64
+    assert srv.dev_ext[0u64].streams[1u64].active && srv.dev_ext[0u64].streams[1u64].cursor == log_cursor
+    assert !streams_have_pending_work(srv)
+
+    for i in 0u64..4u64 {
+        assert record_dev_event(mut srv, "terrain", 42u32, 100u64 + i, "new")
+    }
+    assert streams_have_pending_work(srv)
+    let st: PendingStream = std.mem.replace<PendingStream>(mut srv.dev_ext[0u64].streams[0u64], pending_stream_empty())
+    stream_stage_into(srv, mut st, 1u64)
+    assert st.out_buf.len() > 0u64
+    assert st.cursor == 5u64
+}

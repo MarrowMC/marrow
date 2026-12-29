@@ -347,10 +347,24 @@ pub fn flush_dev_event_ring(mut srv: AgentServer, mut pending: DevEventRing) {
     dev_event_ring_drain_into(mut pending, mut srv.dev_ext[0u64].ring)
 }
 
-/// Clears all retained dev events on `srv` without disturbing active streams.
+/// Clears all retained dev events on `srv` and clamps any active `.DevEvents` NDJSON
+/// stream cursor above the reset `next_seq` (`1`) so readers immediately observe events
+/// recorded after the clear. Active `.Logs` streams are untouched.
 pub fn clear_dev_events(mut srv: AgentServer) {
     if !srv.dev_ext.is_empty() {
         dev_event_ring_clear(mut srv.dev_ext[0u64].ring)
+        let reset_seq: u64 = srv.dev_ext[0u64].ring.next_seq
+        let n: u64 = srv.dev_ext[0u64].streams.len()
+        let i: u64 = 0u64
+        while i < n {
+            if srv.dev_ext[0u64].streams[i].active
+                && srv.dev_ext[0u64].streams[i].kind is .DevEvents
+                && srv.dev_ext[0u64].streams[i].cursor > reset_seq
+            {
+                srv.dev_ext[0u64].streams[i].cursor = reset_seq
+            }
+            i += 1u64
+        }
     }
 }
 
