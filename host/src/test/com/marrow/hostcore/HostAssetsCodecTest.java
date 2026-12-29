@@ -26,7 +26,98 @@ public final class HostAssetsCodecTest {
         testMsprAddOwnedParityAndIsolation();
         testRequiredSpritePathValidation();
         testSpriteRequireScratchGrowthAndRelease();
+        testHostLocaleAndSpritesRegionsReleaseOnReloadAndClear();
         System.out.println("HostAssetsCodecTest: OK (" + checks + " checks)");
+    }
+
+    private static void testHostLocaleAndSpritesRegionsReleaseOnReloadAndClear() {
+        FfmNativeBackend ffm = new FfmNativeBackend();
+        java.util.ArrayList<OffHeapRegion> created = new java.util.ArrayList<>();
+        int[] nextRc = new int[] { 0 };
+        boolean[] throwNext = new boolean[] { false };
+        boolean[] wasOpenDuringSetConfig = new boolean[] { true };
+        NativeBackend proxy = (NativeBackend) java.lang.reflect.Proxy.newProxyInstance(
+            HostAssetsCodecTest.class.getClassLoader(),
+            new Class<?>[] { NativeBackend.class },
+            (_, m, args) -> {
+                String name = m.getName();
+                if ("isBound".equals(name)) return Boolean.TRUE;
+                if ("setConfig".equals(name)) {
+                    String val = (String) args[2];
+                    if (!val.isEmpty() && !created.isEmpty()) {
+                        OffHeapRegion newest = created.get(created.size() - 1);
+                        if (newest.isClosed()) wasOpenDuringSetConfig[0] = false;
+                    }
+                    if (throwNext[0]) {
+                        throwNext[0] = false;
+                        throw new IllegalStateException("synthetic setConfig error");
+                    }
+                    int rc = nextRc[0];
+                    nextRc[0] = 0;
+                    return Integer.valueOf(rc);
+                }
+                Object res = m.invoke(ffm, args);
+                if ("allocAlignedCloseable".equals(name) || "allocAligned".equals(name)) {
+                    created.add((OffHeapRegion) res);
+                }
+                return res;
+            }
+        );
+        HostCoreRuntime rt = new HostCoreRuntime(
+            proxy, java.nio.file.Path.of("."), HostAbi.MC_26_4_1, true, false, false
+        );
+        // Ignore permanent ABI regions allocated during HostCoreRuntime construction.
+        created.clear();
+
+        Map<String, String> langMap = new LinkedHashMap<>();
+        for (int i = 0; i < 64; i++) {
+            langMap.put("item.marrow.k" + i, "Value " + i);
+        }
+        byte[] mlc2 = HostAssetsCodec.encodeMlc2SingleLocale("en_us", langMap);
+        byte[] png = new byte[4096];
+        png[0] = 1;
+
+        for (int epoch = 1; epoch <= 8; epoch++) {
+            HostAssetsCodec.SpriteBundleBuilder sb =
+                new HostAssetsCodec.SpriteBundleBuilder(epoch, HostAssetsCodec.MSPR_MAX_BYTES);
+            check(sb.add("marrow", "textures/gui/sprites/icon.png", png, 0), "i3354: add sprite " + epoch);
+            byte[] mspr = sb.build();
+            check(rt.publishHostLocaleRegion(mlc2), "i3354: publish locale " + epoch);
+            check(rt.publishHostSpritesRegion(mspr), "i3354: publish sprites " + epoch);
+            int live = 0;
+            for (OffHeapRegion r : created) {
+                check(r instanceof AutoCloseable, "i3354: region is AutoCloseable");
+                if (!r.isClosed()) live++;
+            }
+            check(live == 2, "i3354: exactly 2 live regions after reload " + epoch + " (got " + live + ")");
+        }
+        check(wasOpenDuringSetConfig[0], "i3354: new region is open during synchronous setConfig");
+
+        // Rejected replacement (rc < 0) and throwing setConfig close the candidate and keep the prior region live.
+        OffHeapRegion prevLocale = rt.hostLocaleRegionForTest();
+        OffHeapRegion prevSprites = rt.hostSpritesRegionForTest();
+        nextRc[0] = -2;
+        check(!rt.publishHostLocaleRegion(mlc2), "i3354: rejected locale returns false");
+        check(rt.hostLocaleRegionForTest() == prevLocale && !prevLocale.isClosed(),
+            "i3354: prior locale stays live on rejection");
+        check(created.get(created.size() - 1).isClosed(), "i3354: rejected candidate closed");
+
+        throwNext[0] = true;
+        HostAssetsCodec.SpriteBundleBuilder sb9 =
+            new HostAssetsCodec.SpriteBundleBuilder(9, HostAssetsCodec.MSPR_MAX_BYTES);
+        sb9.add("marrow", "textures/gui/sprites/icon.png", png, 0);
+        check(!rt.publishHostSpritesRegion(sb9.build()), "i3354: throwing sprites returns false");
+        check(rt.hostSpritesRegionForTest() == prevSprites && !prevSprites.isClosed(),
+            "i3354: prior sprites stay live on throw");
+        check(created.get(created.size() - 1).isClosed(), "i3354: thrown candidate closed");
+
+        // Clear closes the remaining active regions deterministically.
+        rt.clearHostLocaleRegion();
+        rt.clearHostSpritesRegion();
+        check(!rt.hasHostLocaleRegion() && !rt.hasHostSpritesRegion(), "i3354: both cleared");
+        for (OffHeapRegion r : created) {
+            check(r.isClosed(), "i3354: every region closed after clear");
+        }
     }
 
     private static void testMsprAddOwnedParityAndIsolation() {

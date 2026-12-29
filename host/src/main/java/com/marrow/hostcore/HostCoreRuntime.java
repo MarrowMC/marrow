@@ -1906,8 +1906,11 @@ public final class HostCoreRuntime {
     private final byte[] debugKeyScratch = new byte[DebugScreenCodec.DEBUG_KEY_MAILBOX_BYTES];
     private final RetainedRegion registryIdsStaticRegion = new RetainedRegion(CFG_REGISTRY_IDS_STATIC_REGION, "REGISTRY_IDS_STATIC");
     private final RetainedRegion registryIdsDynamicRegion = new RetainedRegion(CFG_REGISTRY_IDS_DYNAMIC_REGION, "REGISTRY_IDS_DYNAMIC");
-    private final RetainedRegion hostLocaleRegion = new RetainedRegion(CFG_HOST_LOCALE_REGION, "HOST_LOCALE");
-    private final RetainedRegion hostSpritesRegion = new RetainedRegion(CFG_HOST_SPRITES_REGION, "HOST_SPRITES");
+    // Both native handlers (rt_apply_host_locale_region and rt_apply_host_sprites_region) copy the
+    // full payload synchronously into owned HostAssetsState Vec<u8> buffers inside setConfig and
+    // never retain the raw address, so superseded or cleared regions can be closed immediately.
+    private final RetainedRegion hostLocaleRegion = new RetainedRegion(CFG_HOST_LOCALE_REGION, "HOST_LOCALE", true);
+    private final RetainedRegion hostSpritesRegion = new RetainedRegion(CFG_HOST_SPRITES_REGION, "HOST_SPRITES", true);
     private final Object spriteRequireLock = new Object();
     private OffHeapRegion spriteRequireScratch;
     private final RetainedRegion keybindsRegion = new RetainedRegion(CFG_KEYBINDS_REGION, "KEYBINDS");
@@ -24995,16 +24998,30 @@ public final class HostCoreRuntime {
         return toolTableRegion.current();
     }
 
+    OffHeapRegion hostLocaleRegionForTest() {
+        return hostLocaleRegion.current();
+    }
+
+    OffHeapRegion hostSpritesRegionForTest() {
+        return hostSpritesRegion.current();
+    }
+
     private final class RetainedRegion {
         private final String cfgKey;
         private final String tag;
+        private final boolean closeable;
         private OffHeapRegion region;
         private long publishedAddr;
         private boolean published;
 
         RetainedRegion(String cfgKey, String tag) {
+            this(cfgKey, tag, false);
+        }
+
+        RetainedRegion(String cfgKey, String tag, boolean closeable) {
             this.cfgKey = cfgKey;
             this.tag = tag;
+            this.closeable = closeable;
         }
 
         synchronized OffHeapRegion current() {
@@ -25056,7 +25073,9 @@ public final class HostCoreRuntime {
             }
             int len = bytes.length;
             OffHeapRegion prev = this.region;
-            OffHeapRegion allocated = backend.allocAligned((long) len, HostAbi.ALIGNMENT);
+            OffHeapRegion allocated = closeable
+                ? backend.allocAlignedCloseable((long) len, HostAbi.ALIGNMENT)
+                : backend.allocAligned((long) len, HostAbi.ALIGNMENT);
             if (allocated == null || allocated.address() == 0L || allocated.byteSize() < (long) len) {
                 retireOffHeapRegion(allocated, tag + "_RETIRE_FAIL");
                 diagRing.warn(tag + "_ALLOC_FAIL", "Failed allocating " + cfgKey + " len=" + len);
