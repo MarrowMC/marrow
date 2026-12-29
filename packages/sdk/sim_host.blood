@@ -8135,6 +8135,7 @@ pub fn sim_remove_entity_extras_locked(mut st: SimState, entity: ai.EntityId) {
             sim_entity_control_remove_target_locked(mut st, resolved.bits)
             sim_minecart_max_speed_remove_entity_locked(mut st.block_policy, resolved.bits)
             sim_entity_effect_immunity_remove_entity_locked(mut st.block_policy, resolved.bits)
+            sim_entity_hard_collision_remove_entity_locked(mut st.block_policy, resolved.bits)
             sim_entity_freeze_remove_entity_locked(mut st.block_policy, resolved.bits)
             sim_entity_aabb_remove_locked(mut st, resolved.bits)
             sim_entity_panic_remove_locked(mut st.expl_animal, resolved.bits)

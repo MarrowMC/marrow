@@ -3898,6 +3898,7 @@ pub fn sim_write_chunk_biomes_batch_locked(mut st: SimState, dim: i32, cx: i32, 
 pub fn sim_transition_world_locked(mut st: SimState, next_identity: WorldIdentity) {
     st.worldgen = sim_worldgen_state_new()
     st.block_policy.structure_exclusions.clear()
+    st.block_policy.hard_collision_entities.clear()
     st.block_policy.structure_starts_locked_dims.clear()
     st.block_policy.chunk_tickets.clear()
     st.block_policy.ticking_chunk_tickets.clear()

@@ -329,6 +329,7 @@ pub struct SimBlockPolicyState {
     pub block_pick_items: Vec<SimBlockPickItem>
     /// Simulated per-entity status-effect immunities for `WorldRead.entity_can_take_effect`.
     pub entity_effect_immunities: Vec<SimEntityEffectImmunity>
+    priv hard_collision_entities: Vec<u64>
     /// Active per-slot `WorldWrite.set_player_display_name` overrides.
     pub player_display_names: Vec<SimPlayerDisplayName>
     /// Simulated per-entity freeze state for `entity_frozen_ticks` / `entity_set_frozen_ticks`.
@@ -770,6 +771,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         mob_target_rules: Vec.new<SimMobTargetRule>(),
         block_pick_items: Vec.new<SimBlockPickItem>(),
         entity_effect_immunities: Vec.new<SimEntityEffectImmunity>(),
+        hard_collision_entities: Vec.new<u64>(),
         player_display_names: Vec.new<SimPlayerDisplayName>(),
         entity_freezes: Vec.new<SimEntityFreeze>(),
         dragon_killed_before: .None,
@@ -6952,6 +6954,91 @@ priv fn sim_sweep_axis_blocks(
     d
 }
 
+/// Enables or disables hard AABB collision for a live simulated `entity` during
+/// `WorldRead.sweep_player` (default `false` for all entities).
+///
+/// Matches live `level.getEntityCollisions` fixtures (such as shulkers or boats) without making
+/// ordinary mobs solid. Returns `false` for null, absent, or stale entity handles. Automatically
+/// cleared when the entity is despawned or when `sim_transition_world` runs.
+pub fn sim_set_entity_hard_collision(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    enabled: bool,
+) -> bool {
+    if ai.EntityId.is_null(entity) {
+        return false
+    }
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if resolved.bits == 0u64 || !ai.EntityWorld.is_alive(st.entities, resolved) {
+            return false
+        }
+        let i: u64 = 0u64
+        while i < st.block_policy.hard_collision_entities.len() {
+            if st.block_policy.hard_collision_entities[i] == resolved.bits {
+                if !enabled {
+                    let _rm = st.block_policy.hard_collision_entities.swap_remove(i) ?? 0u64
+                }
+                return true
+            }
+            i += 1u64
+        }
+        if enabled {
+            st.block_policy.hard_collision_entities.push(resolved.bits)
+        }
+        true
+    })
+}
+
+/// Removes any simulated hard-collision flag for `entity_bits` (called on `entity_despawn`).
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_hard_collision_remove_entity_locked(mut st: SimBlockPolicyState, entity_bits: u64) {
+    let i: u64 = 0u64
+    while i < st.hard_collision_entities.len() {
+        if st.hard_collision_entities[i] == entity_bits {
+            let _rm = st.hard_collision_entities.swap_remove(i) ?? 0u64
+            return
+        }
+        i += 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_sweep_axis_entities(
+    st: SimState,
+    dim: i32,
+    self_bits: u64,
+    axis: u8,
+    bx0: f64, by0: f64, bz0: f64, bx1: f64, by1: f64, bz1: f64,
+    req_d: f64,
+) -> f64 {
+    let d: f64 = req_d
+    if d == 0.0f64 || st.block_policy.hard_collision_entities.is_empty() {
+        return d
+    }
+    let i: u64 = 0u64
+    while i < st.block_policy.hard_collision_entities.len() {
+        let bits: u64 = st.block_policy.hard_collision_entities[i]
+        if bits != self_bits {
+            if sim_entity_get_locked(st, ai.EntityId { bits }) is .Some(info) {
+                if info.dim == dim {
+                    d = sim_sweep_clip_box_axis(
+                        axis, bx0, by0, bz0, bx1, by1, bz1,
+                        info.bb_min.x, info.bb_min.y, info.bb_min.z,
+                        info.bb_max.x, info.bb_max.y, info.bb_max.z,
+                        d,
+                    )
+                    if d == 0.0f64 {
+                        return 0.0f64
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    d
+}
+
 /// Evaluates `WorldRead.sweep_player` against an already-locked `SimState` without mutating the player or loading chunks.
 @budget(max_heap_allocs: 0)
 pub fn sim_sweep_player_locked(st: SimState, player_id: u32, delta: Vec3d) -> Option<PlayerSweep> {
@@ -7049,16 +7136,19 @@ pub fn sim_sweep_player_locked(st: SimState, player_id: u32, delta: Vec3d) -> Op
     let got_y: f64 = 0.0f64
     let got_z: f64 = 0.0f64
     let hit_border: bool = false
+    let self_bits: u64 = st.players[pi].entity_id.bits
     let oi: u64 = 0u64
     while oi < 3u64 {
         let ax: u8 = order[oi]
         if ax == 1u8 && delta.y != 0.0f64 {
             let d: f64 = sim_sweep_axis_blocks(st, dim, 1u8, bx0, by0, bz0, bx1, by1, bz1, min_x, max_x, min_y, max_y, min_z, max_z, delta.y)
+            d = sim_sweep_axis_entities(st, dim, self_bits, 1u8, bx0, by0, bz0, bx1, by1, bz1, d)
             got_y = d
             by0 += d
             by1 += d
         } else if ax == 0u8 && delta.x != 0.0f64 {
             let d: f64 = sim_sweep_axis_blocks(st, dim, 0u8, bx0, by0, bz0, bx1, by1, bz1, min_x, max_x, min_y, max_y, min_z, max_z, delta.x)
+            d = sim_sweep_axis_entities(st, dim, self_bits, 0u8, bx0, by0, bz0, bx1, by1, bz1, d)
             if in_border {
                 if d > 0.0f64 && bx1 + d > wb_max_x {
                     let nd: f64 = if wb_max_x > bx1 { wb_max_x - bx1 } else { 0.0f64 }
@@ -7073,6 +7163,7 @@ pub fn sim_sweep_player_locked(st: SimState, player_id: u32, delta: Vec3d) -> Op
             bx1 += d
         } else if ax == 2u8 && delta.z != 0.0f64 {
             let d: f64 = sim_sweep_axis_blocks(st, dim, 2u8, bx0, by0, bz0, bx1, by1, bz1, min_x, max_x, min_y, max_y, min_z, max_z, delta.z)
+            d = sim_sweep_axis_entities(st, dim, self_bits, 2u8, bx0, by0, bz0, bx1, by1, bz1, d)
             if in_border {
                 if d > 0.0f64 && bz1 + d > wb_max_z {
                     let nd: f64 = if wb_max_z > bz1 { wb_max_z - bz1 } else { 0.0f64 }

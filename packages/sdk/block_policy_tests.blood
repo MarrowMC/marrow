@@ -3688,3 +3688,72 @@ test "issue_2823_sim_sees_sky_column_index_tracks_edits_fills_bounds_and_direct_
         assert !WorldRead.sees_sky(0i32, 9i32, 0i32, 9i32)
     }
 }
+
+test "issue_3356_sim_sweep_player_hard_entity_collision" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    let p: ai.EntityId = sim_add_player(s, 7u32, 0i32, Vec3d { x: 5.5f64, y: 96.0f64, z: 5.5f64 })
+    let actor: ai.EntityId = sim_add_entity(s, "minecraft:shulker", 0i32, Vec3d { x: 7.5f64, y: 96.0f64, z: 5.5f64 }, 0.5f32, 1.0f32, 30.0f32)
+    let behind: ai.EntityId = sim_add_entity(s, "minecraft:shulker", 0i32, Vec3d { x: 3.5f64, y: 96.0f64, z: 5.5f64 }, 0.5f32, 1.0f32, 30.0f32)
+    let other_dim: ai.EntityId = sim_add_entity(s, "minecraft:shulker", -1i32, Vec3d { x: 6.5f64, y: 96.0f64, z: 5.5f64 }, 0.5f32, 1.0f32, 30.0f32)
+    let full: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    sim_register_block_state(s, 41u32, "demo:wall", true, 0u32, 1.0f32, full)
+    let d: Vec3d = Vec3d { x: 4.0f64, y: 0.0f64, z: 0.0f64 }
+
+    // Null/absent handles fail closed.
+    assert !sim_set_entity_hard_collision(s, ai.ENTITY_NULL, true)
+    assert !sim_set_entity_hard_collision(s, ai.EntityId { bits: 0xDEADu64 }, true)
+
+    provide { SimHost(s) } {
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        // Default off: unobstructed.
+        let .Some(a0) = WorldRead.sweep_player(7u32, d) else { assert false; return }
+        assert a0.dx == 4.0f64 && a0.flags == 0u32
+
+        // Self, behind, and other-dimension entities do not block +X sweep.
+        assert sim_set_entity_hard_collision(s, p, true)
+        assert sim_set_entity_hard_collision(s, behind, true)
+        assert sim_set_entity_hard_collision(s, other_dim, true)
+        let .Some(a1) = WorldRead.sweep_player(7u32, d) else { assert false; return }
+        assert a1.dx == 4.0f64 && a1.flags == 0u32
+
+        // Enabling hard collision on the shulker at x=7..8 clips dx to 1.2 with zero allocations.
+        assert sim_set_entity_hard_collision(s, actor, true)
+        let allocs: u64 = std.perf.heap_allocs()
+        let .Some(hit) = WorldRead.sweep_player(7u32, d) else { assert false; return }
+        assert std.perf.heap_allocs() == allocs
+        assert std.f64.abs(hit.dx - 1.2f64) < 0.000001f64 && hit.flags == PLAYER_SWEEP_HIT_X_POS
+
+        // A nearer solid block at x=6..7 still wins (clips dx to 0.2).
+        WorldWrite.set_block(0i32, 6i32, 96i32, 5i32, 41u32)
+        let .Some(near) = WorldRead.sweep_player(7u32, d) else { assert false; return }
+        assert std.f64.abs(near.dx - 0.2f64) < 0.000001f64
+        WorldWrite.set_block(0i32, 6i32, 96i32, 5i32, 0u32)
+
+        // Follows entity movement (shift actor to x=8.5 -> box 8..9 -> dx = 2.2).
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            if ai.EntityWorld.index_of(st.entities, actor) is .Some(ei) {
+                st.entities.px[ei.to_u64()] = 8.5f64
+            }
+        })
+        let .Some(moved) = WorldRead.sweep_player(7u32, d) else { assert false; return }
+        assert std.f64.abs(moved.dx - 2.2f64) < 0.000001f64
+
+        // Despawn purges the flag and rejects the stale handle; slot reuse starts non-solid.
+        assert WorldWrite.entity_despawn(actor)
+        assert !sim_set_entity_hard_collision(s, actor, true)
+        let .Some(gone) = WorldRead.sweep_player(7u32, d) else { assert false; return }
+        assert gone.dx == 4.0f64 && gone.flags == 0u32
+        let reused: ai.EntityId = sim_add_entity(s, "minecraft:shulker", 0i32, Vec3d { x: 7.5f64, y: 96.0f64, z: 5.5f64 }, 0.5f32, 1.0f32, 30.0f32)
+        let .Some(fresh) = WorldRead.sweep_player(7u32, d) else { assert false; return }
+        assert fresh.dx == 4.0f64 && fresh.flags == 0u32
+
+        // World transition clears hard-collision registrations.
+        assert sim_set_entity_hard_collision(s, reused, true)
+        sim_transition_world(s, world_identity_empty())
+        sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+        let .Some(after_tw) = WorldRead.sweep_player(7u32, d) else { assert false; return }
+        assert after_tw.dx == 4.0f64 && after_tw.flags == 0u32
+    }
+}
