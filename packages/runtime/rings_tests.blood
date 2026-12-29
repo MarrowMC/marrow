@@ -1451,7 +1451,7 @@ test "msav dynamic mod rejoin preserves 3929B blob across slot shift without dup
         let c2: RuntimeCore = RuntimeCore.new()
         assert rt_load_world_blobs(mut c2, wdir) == 1u32
         assert c2.save_blobs.mod_ids[0u64] == "enderio"
-        assert c2.save_blobs.mod_ids[dyn_slot.to_u64()].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(c2.save_blobs, dyn_slot.to_u64())
 
         let b2: HostBridge = HostBridge.new()
         rt_test_register_dyn_mod(mut b2, dyn_slot, "enderio")
@@ -1477,7 +1477,7 @@ test "msav dynamic mod rejoin preserves 3929B blob across slot shift without dup
         rt_commit_live_world_to_core(mut c2, mut b2_end)
         assert rt_test_count_save_slots(c2.save_blobs, "enderio") == 1u32
         assert c2.save_blobs.mod_ids[0u64] == "enderio"
-        assert c2.save_blobs.mod_ids[dyn_slot.to_u64()].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(c2.save_blobs, dyn_slot.to_u64())
         assert save.DirtySaveTracker.is_dirty(c2.dirty_saves, 0u64)
         assert !save.DirtySaveTracker.is_dirty(c2.dirty_saves, dyn_slot.to_u64())
         assert rt_save_world_blobs(mut c2, wdir, 2000u64) == 1u32
@@ -1618,9 +1618,10 @@ test "msav reload updates existing slot in place and deduplicates dirty duplicat
 
         // Pre-populated slot 10 (with slots 0..9 empty) reloads into slot 10 without allocating slot 0.
         let reader: RuntimeCore = RuntimeCore.new()
+        assert wsave_ensure_slot(mut reader.save_blobs, 10u64)
         reader.save_blobs.mod_ids[10u64] = "enderio"
         assert rt_load_world_blobs(mut reader, wdir) == 1u32
-        assert reader.save_blobs.mod_ids[0u64].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(reader.save_blobs, 0u64)
         assert reader.save_blobs.mod_ids[10u64] == "enderio"
         assert rt_test_count_save_slots(reader.save_blobs, "enderio") == 1u32
 
@@ -1632,7 +1633,7 @@ test "msav reload updates existing slot in place and deduplicates dirty duplicat
         assert rt_save_blob_put(mut writer, 10u32, "enderio", 7u64, "rev-2-newer")
         assert rt_save_world_blobs(mut writer, wdir, 200u64) == 1u32
         assert rt_load_world_blobs(mut reader, wdir) == 1u32
-        assert reader.save_blobs.mod_ids[0u64].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(reader.save_blobs, 0u64)
         assert rt_test_count_save_slots(reader.save_blobs, "enderio") == 1u32
         assert rt_save_blob_get(reader, 10u32, 7u64, mut buf) == 11i64
         assert bytes_to_str(buf[0u64..11u64]) == "rev-2-newer"
@@ -1642,12 +1643,12 @@ test "msav reload updates existing slot in place and deduplicates dirty duplicat
         assert rt_save_blob_put(mut dup, 0u32, "enderio", 7u64, "canonical-slot-0")
         assert !rt_save_blob_put(mut dup, 12u32, "enderio", 7u64, "rejected-slot-12")
         assert !rt_save_mark_dirty_store(mut dup.save_blobs, mut dup.dirty_saves, 12u32, "enderio")
-        assert dup.save_blobs.mod_ids[12u64].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(dup.save_blobs, 12u64)
         assert !save.DirtySaveTracker.is_dirty(dup.dirty_saves, 12u64)
         assert rt_save_world_blobs(mut dup, wdir, 300u64) == 1u32
         assert !save.DirtySaveTracker.any_dirty(dup.dirty_saves)
         assert rt_load_world_blob_slot(mut dup, wdir, 12u32, "enderio") == WORLD_LOAD_NONE
-        assert dup.save_blobs.mod_ids[12u64].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(dup.save_blobs, 12u64)
 
         let check_dup: RuntimeCore = RuntimeCore.new()
         assert rt_load_world_blobs(mut check_dup, wdir) == 1u32
@@ -1674,6 +1675,7 @@ priv fn rt_test_seed_raw_slot(
     key_seq: u64,
 ) {
     let idx: u64 = slot.to_u64()
+    assert wsave_ensure_slot(mut core.save_blobs, idx)
     core.save_blobs.mod_ids[idx] = mod_id.clone()
     core.save_blobs.buckets[idx].insert(key, rt_copy_slice_to_vec(data))
     if slot_seq > 0u64 {
@@ -1714,7 +1716,7 @@ test "msav world switch and disconnect isolate save blobs and flush pending writ
         // Switch to empty world B: stale blobs and bindings from A must be cleared.
         core.world_dir = dir_b.clone()
         assert rt_load_world_blobs(mut core, dir_b) == 0u32
-        assert core.save_blobs.mod_ids[0u64].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(core.save_blobs, 0u64)
         assert rt_save_find_slot(core.save_blobs, "enderio") is .None
         assert !save.DirtySaveTracker.any_dirty(core.dirty_saves)
 
@@ -1755,7 +1757,7 @@ test "msav world switch and disconnect isolate save blobs and flush pending writ
         sw.world_dir = dir_c.clone()
         assert rt_load_world_blobs(mut sw, dir_c) == 0u32
         assert !save.DirtySaveTracker.any_dirty(sw.dirty_saves)
-        assert sw.save_blobs.mod_ids[0u64].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(sw.save_blobs, 0u64)
         let .Some(cp) = save.build_world_save_journal_paths(dir_c, "enderio") else {
             assert false
             return
@@ -1771,7 +1773,7 @@ test "msav world switch and disconnect isolate save blobs and flush pending writ
         assert rt_save_blob_put(mut check_a, 0u32, "enderio", 3u64, "world-a-dc")
         assert rt_load_world_blobs(mut check_a, "") == 0u32
         assert !save.DirtySaveTracker.any_dirty(check_a.dirty_saves)
-        assert check_a.save_blobs.mod_ids[0u64].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(check_a.save_blobs, 0u64)
         assert rt_save_blob_get(check_a, 0u32, 1u64, mut buf) == -1i64
 
         // Calling rt_save_world_blobs directly with a different dir C never writes A's blobs to C.
@@ -1783,7 +1785,7 @@ test "msav world switch and disconnect isolate save blobs and flush pending writ
         assert rt_save_world_blobs(mut cross, dir_c, 300u64) == 0u32
         assert !rt_test_path_exists(cp.primary)
         assert !save.DirtySaveTracker.any_dirty(cross.dirty_saves)
-        assert cross.save_blobs.mod_ids[0u64].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(cross.save_blobs, 0u64)
 
         // Config-level core.world_dir change to "" or C blocks reads and clears on borrow/put/sync.
         let cfg_c: RuntimeCore = RuntimeCore.new()
@@ -1794,7 +1796,7 @@ test "msav world switch and disconnect isolate save blobs and flush pending writ
         assert rt_save_blob_get(cfg_c, 0u32, 4u64, mut buf) == -1i64
         let b_dc: HostBridge = HostBridge.new()
         rt_borrow_live_world(mut cfg_c, mut b_dc)
-        assert b_dc.save_blobs.mod_ids[0u64].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(b_dc.save_blobs, 0u64)
         rt_return_live_world(mut cfg_c, mut b_dc)
 
         // Switching core.world_dir while borrowed clears bridge store on rt_sync_live_world_from_frame.
@@ -1817,7 +1819,7 @@ test "msav world switch and disconnect isolate save blobs and flush pending writ
         assert b_dc.save_blobs.mod_ids[0u64] == "enderio"
         cfg_c.world_dir = dir_c.clone()
         let _u2: bool = rt_sync_live_world_from_frame(mut cfg_c, mut b_dc, f_addr)
-        assert b_dc.save_blobs.mod_ids[0u64].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(b_dc.save_blobs, 0u64)
         rt_return_live_world(mut cfg_c, mut b_dc)
 
         // rt_save_blob_put after switching core.world_dir wipes stale A before writing B.
@@ -1828,20 +1830,20 @@ test "msav world switch and disconnect isolate save blobs and flush pending writ
         assert rt_save_blob_get(cfg_c, 0u32, 1u64, mut buf) == -1i64
         assert rt_save_blob_get(cfg_c, 0u32, 9u64, mut buf) == 6i64
         rt_clear_world_saves(mut cfg_c)
-        assert cfg_c.save_blobs.mod_ids[0u64].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(cfg_c.save_blobs, 0u64)
         assert !save.DirtySaveTracker.any_dirty(cfg_c.dirty_saves)
 
         // rt_load_world_blob_slot clears stale A when switching to a world without that file.
         let slot_sw: RuntimeCore = RuntimeCore.new()
         assert rt_load_world_blob_slot(mut slot_sw, dir_a, 0u32, "enderio") == WORLD_LOAD_PRIMARY
         assert rt_load_world_blob_slot(mut slot_sw, dir_c, 0u32, "enderio") == WORLD_LOAD_NONE
-        assert slot_sw.save_blobs.mod_ids[0u64].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(slot_sw.save_blobs, 0u64)
 
         // Unbound core with stale dirty data does not leak it when loading empty world C.
         let unbound: RuntimeCore = RuntimeCore.new()
         assert rt_save_blob_put(mut unbound, 3u32, "enderio", 1u64, "unbound-stale")
         assert rt_load_world_blobs(mut unbound, dir_c) == 0u32
-        assert unbound.save_blobs.mod_ids[3u64].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(unbound.save_blobs, 3u64)
         assert !save.DirtySaveTracker.any_dirty(unbound.dirty_saves)
     }
 }
@@ -1863,7 +1865,7 @@ test "msav duplicate dirty slots prefer newest write sequence and guard conflict
         assert rt_save_world_blobs(mut dup1, wdir, 100u64) == 1u32
         assert !save.DirtySaveTracker.any_dirty(dup1.dirty_saves)
         assert dup1.save_blobs.mod_ids[0u64] == "enderio"
-        assert dup1.save_blobs.mod_ids[12u64].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(dup1.save_blobs, 12u64)
 
         let c1: RuntimeCore = RuntimeCore.new()
         assert rt_load_world_blobs(mut c1, wdir) == 1u32
@@ -1923,11 +1925,12 @@ test "msav duplicate dirty slots prefer newest write sequence and guard conflict
 
         // Single dirty slot 12 clears a stale clean duplicate at slot 0 after flushing.
         let clean_dup: RuntimeCore = RuntimeCore.new()
+        assert wsave_ensure_slot(mut clean_dup.save_blobs, 0u64)
         clean_dup.save_blobs.mod_ids[0u64] = "enderio"
         clean_dup.save_blobs.buckets[0u64].insert(7u64, rt_copy_slice_to_vec("stale-clean"))
         rt_test_seed_raw_slot(mut clean_dup, 12u32, "enderio", 7u64, "fresh-dirty", 1u64, 1u64)
         assert rt_save_world_blobs(mut clean_dup, wdir, 500u64) == 1u32
-        assert clean_dup.save_blobs.mod_ids[0u64].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(clean_dup.save_blobs, 0u64)
         assert clean_dup.save_blobs.mod_ids[12u64] == "enderio"
         assert rt_save_find_slot(clean_dup.save_blobs, "enderio") == .Some(12u32)
     }
@@ -2158,7 +2161,7 @@ test "msav failed cross-world and disconnect flush retains dirty writes for retr
         core.world_dir = dir_b.clone()
         assert rt_load_world_blobs(mut core, dir_b) == 0u32
         assert !save.DirtySaveTracker.any_dirty(core.dirty_saves)
-        assert core.save_blobs.mod_ids[0u64].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(core.save_blobs, 0u64)
         assert !rt_test_path_exists(bp.primary)
 
         let after: RuntimeCore = RuntimeCore.new()
@@ -2219,7 +2222,7 @@ test "msav world_dir config change preserves dirty writes and blocks mismatched 
         b.active_mod_id = "enderio"
         rt_borrow_live_world(mut core, mut b)
         assert core.world_borrowed_to_bridge && b.world_borrowed
-        assert b.save_blobs.mod_ids[0u64].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(b.save_blobs, 0u64)
         assert save.DirtySaveTracker.is_dirty(core.dirty_saves, 0u64)
         let bh: u64 = rt_slot_new<HostBridge>(move b)
         provide { RuntimeSave(bh) } {
@@ -2266,7 +2269,7 @@ test "msav world_dir config change preserves dirty writes and blocks mismatched 
         assert rt_save_blob_put_store(mut b2.save_blobs, mut b2.dirty_saves, 0u32, "enderio", 1u64, "borrowed-dirty")
         core.world_dir = dir_b.clone()
         let _u2: bool = rt_sync_live_world_from_frame(mut core, mut b2, f_addr)
-        assert b2.save_blobs.mod_ids[0u64].len() == 0u64
+        assert wsave_slot_mod_id_is_empty(b2.save_blobs, 0u64)
         assert rt_save_blob_get_store(b2.save_blobs, 0u32, 1u64, mut buf) == -1i64
         assert !rt_save_blob_put_store(mut b2.save_blobs, mut b2.dirty_saves, 0u32, "enderio", 4u64, "no")
         assert save.DirtySaveTracker.is_dirty(core.dirty_saves, 0u64)
@@ -3516,6 +3519,7 @@ test "msav autosave coalesces on frozen world time and backs off on fault" {
         blocked.shader_host_enabled = false
         assert rt_load_world_blobs(mut blocked, wdir_b) == 0u32
         assert rt_save_world_load_blocked(blocked, wdir_b)
+        assert wsave_ensure_slot(mut blocked.save_blobs, 0u64)
         blocked.save_blobs.mod_ids[0u64] = "vatmod"
         let _mk: bool = save.DirtySaveTracker.mark_dirty(mut blocked.dirty_saves, 0u64)
         assert !rt_has_pending_dirty_saves(blocked)

@@ -406,3 +406,66 @@ test "wsave_async power-loss crash points recover intact primary or backup witho
         assert nc == 12i64 && bytes_to_str(buf.view_of()[0u64..12u64]) == "gen-1-intact"
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn wsave_test_new_and_empty_read() -> bool {
+    let s: WorldSaveBlobs = WorldSaveBlobs.new()
+    let buf: [u8; 4] = [0u8; 4]
+    s.mod_ids.len() == 0u64
+        && s.buckets.len() == 0u64
+        && s.slot_write_seqs.len() == 0u64
+        && s.key_write_seqs.len() == 0u64
+        && rt_save_slot_is_empty(s, 0u32)
+        && rt_save_slot_is_empty(s, 1023u32)
+        && !rt_save_slot_is_empty(s, 1024u32)
+        && rt_save_find_slot(s, "alpha").is_none()
+        && rt_save_blob_get_store(s, 1023u32, 7u64, mut buf) == -1i64
+}
+
+test "issue_3164_world_save_blobs_lazy_init_and_sparse_slot_1023" {
+    assert wsave_test_new_and_empty_read()
+
+    let s: WorldSaveBlobs = WorldSaveBlobs.new()
+    let dirty: save.DirtySaveTracker = save.DirtySaveTracker.new()
+
+    // Rejected writes must not materialize slot vectors.
+    assert !rt_save_blob_put_store(mut s, mut dirty, 1024u32, "alpha", 1u64, b"x")
+    assert !rt_save_blob_put_store(mut s, mut dirty, 50u32, "BAD/ID", 1u64, b"x")
+    assert s.mod_ids.len() == 0u64
+
+    // Allocation picks BUILTIN_MOD_COUNT without pre-allocating.
+    assert rt_save_find_or_alloc_slot(s, "alpha") == .Some(BUILTIN_MOD_COUNT)
+    assert wsave_find_or_alloc_slot(s, "alpha") == .Some(0u32)
+    assert s.mod_ids.len() == 0u64
+
+    // Sparse write to slot 1023 succeeds and duplicate-owner check rejects slot 0.
+    assert rt_save_blob_put_store(mut s, mut dirty, 1023u32, "alpha", 42u64, b"hello")
+    assert s.mod_ids.len() == 1024u64
+    assert rt_save_find_slot(s, "alpha") == .Some(1023u32)
+    assert !rt_save_blob_put_store(mut s, mut dirty, 0u32, "alpha", 43u64, b"dup")
+    assert !rt_save_mark_dirty_store(mut s, mut dirty, 0u32, "alpha")
+
+    let out: [u8; 8] = [0u8; 8]
+    assert rt_save_blob_get_store(s, 1023u32, 42u64, mut out) == 5i64
+    assert std.bytes.eq(out[0u64..5u64], b"hello")
+
+    // Move ownership between two stores (mirrors bridge <-> core swap).
+    let moved: WorldSaveBlobs = std.mem.replace<WorldSaveBlobs>(mut s, WorldSaveBlobs.new())
+    assert s.mod_ids.len() == 0u64
+    assert rt_save_find_slot(moved, "alpha") == .Some(1023u32)
+
+    // Snapshot restore into a fresh empty store grows lazily through slot 1023.
+    let snap: WorldSaveBlobsSnap = rt_save_blobs_clone_snapshot(moved)
+    let fresh: WorldSaveBlobs = WorldSaveBlobs.new()
+    let fresh_dirty: save.DirtySaveTracker = save.DirtySaveTracker.new()
+    rt_save_blobs_restore_snapshot(mut fresh, snap, mut fresh_dirty, true)
+    assert fresh.mod_ids.len() == 1024u64
+    assert rt_save_find_slot(fresh, "alpha") == .Some(1023u32)
+    let out2: [u8; 8] = [0u8; 8]
+    assert rt_save_blob_get_store(fresh, 1023u32, 42u64, mut out2) == 5i64
+    assert std.bytes.eq(out2[0u64..5u64], b"hello")
+
+    wsave_reset_store(mut fresh, mut fresh_dirty)
+    assert rt_save_find_slot(fresh, "alpha").is_none()
+    assert rt_save_slot_is_empty(fresh, 1023u32)
+}

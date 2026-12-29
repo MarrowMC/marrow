@@ -1130,6 +1130,7 @@ test "timeline_snapshot_restore_rewind_and_eviction" {
                 let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
                 let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
                 let big_blob: Vec<u8> = Vec.filled<u8>(TIMELINE_MAX_SNAPSHOT_BYTES + 64u64, 0x55u8)
+                assert wsave_ensure_slot(mut c_sl[0u64].save_blobs, 2u64)
                 c_sl[0u64].save_blobs.mod_ids[2u64] = "bigmod"
                 c_sl[0u64].save_blobs.buckets[2u64].insert(99u64, move big_blob)
                 assert rt_timeline_snapshot_with(mut c_sl[0u64], "too-big", 9999u64) == SIM_ERR_TOO_LARGE
