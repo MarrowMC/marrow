@@ -2782,6 +2782,140 @@ public final class VirtualPackV2 {
     }
 
     /**
+     * Reads at most the first {@code maxBytes} bytes of a client asset ({@code assets/<ns>/<path>}),
+     * preserving dev-override precedence, slot order, and client-asset transformations.
+     *
+     * <p>For untransformed binary assets (such as {@code .png}), this copies only the requested
+     * prefix from the backing slot arena instead of materializing the entire payload. Returns
+     * {@code null} when missing, when {@code maxBytes < 0}, or when validation fails.
+     */
+    public byte[] getClientResourcePrefix(String namespace, String path, int maxBytes) {
+        if (maxBytes < 0 || !isSafeNamespace(namespace) || !isSafePath(path)) {
+            return null;
+        }
+        if (path.endsWith(SFX_JSON) || path.endsWith(SFX_MCMETA)) {
+            byte[] full = getResource(false, namespace, path);
+            if (full == null) {
+                return null;
+            }
+            return full.length <= maxBytes ? full : Arrays.copyOf(full, maxBytes);
+        }
+        PublishedSlots pub = publishedSlots;
+        String primaryKey = null;
+        if (!pub.devOverrides.isEmpty()) {
+            primaryKey = PFX_ASSETS + namespace + "/" + path;
+            byte[] override = pub.devOverrides.get(primaryKey);
+            if (override != null) {
+                int take = Math.min(override.length, maxBytes);
+                return take == 0 ? EMPTY_BYTES : Arrays.copyOf(override, take);
+            }
+        }
+        Slot[] snap = pub.slots;
+        int[] mounted = pub.mountedSlots;
+        if (mounted.length > 0) {
+            mounted = clientSlotsForNamespace(pub, namespace);
+        }
+        if (mounted.length > 0) {
+            KeyScratch scratch = KEY_SCRATCH.get();
+            boolean ownsScratch = !scratch.inUse;
+            if (ownsScratch) {
+                scratch.inUse = true;
+            }
+            try {
+                byte[] primaryBuf;
+                int primaryLen = ownsScratch
+                    ? tryEncodeAsciiKey(scratch.primary, PFX_ASSETS, namespace, '/', path)
+                    : -1;
+                if (primaryLen >= 0) {
+                    primaryBuf = scratch.primary;
+                } else {
+                    if (primaryKey == null) {
+                        primaryKey = PFX_ASSETS + namespace + "/" + path;
+                    }
+                    primaryBuf = utf8(primaryKey);
+                    primaryLen = primaryBuf.length;
+                }
+                long primaryHash = Xxh64.hash(primaryBuf, 0, primaryLen, 0L);
+                byte[] colonBuf = null;
+                int colonLen = 0;
+                long colonHash = 0L;
+                boolean mappedChecked = false;
+                String mapped = null;
+                byte[] mappedUtf8 = null;
+                long mappedHash = 0L;
+                byte[] mappedColonUtf8 = null;
+                long mappedColonHash = 0L;
+                for (int mi = 0; mi < mounted.length; mi++) {
+                    Slot s = snap[mounted[mi]];
+                    if (s == null || s.count == 0) {
+                        continue;
+                    }
+                    byte[] hit = s.lookup(primaryBuf, primaryLen, primaryHash, maxBytes);
+                    if (hit != null) {
+                        return hit;
+                    }
+                    boolean hasColon = s.mayHaveLegacyColonKeys();
+                    if (hasColon) {
+                        if (colonBuf == null) {
+                            int cLen = ownsScratch
+                                ? tryEncodeAsciiKey(scratch.colon, "", namespace, ':', path)
+                                : -1;
+                            if (cLen >= 0) {
+                                colonBuf = scratch.colon;
+                                colonLen = cLen;
+                            } else {
+                                colonBuf = utf8(namespace + ":" + path);
+                                colonLen = colonBuf.length;
+                            }
+                            colonHash = Xxh64.hash(colonBuf, 0, colonLen, 0L);
+                        }
+                        hit = s.lookup(colonBuf, colonLen, colonHash, maxBytes);
+                        if (hit != null) {
+                            return hit;
+                        }
+                    }
+                    if (legacyPluralFallback) {
+                        if (!mappedChecked) {
+                            mappedChecked = true;
+                            mapped = mapLegacyTexturePath(path);
+                            if (mapped != null) {
+                                mappedUtf8 = utf8(PFX_ASSETS + namespace + "/" + mapped);
+                                mappedHash = Xxh64.hash(mappedUtf8, 0, mappedUtf8.length, 0L);
+                            }
+                        }
+                        if (mapped != null) {
+                            hit = s.lookup(mappedUtf8, mappedUtf8.length, mappedHash, maxBytes);
+                            if (hit != null) {
+                                return hit;
+                            }
+                            if (hasColon) {
+                                if (mappedColonUtf8 == null) {
+                                    mappedColonUtf8 = utf8(namespace + ":" + mapped);
+                                    mappedColonHash = Xxh64.hash(mappedColonUtf8, 0, mappedColonUtf8.length, 0L);
+                                }
+                                hit = s.lookup(mappedColonUtf8, mappedColonUtf8.length, mappedColonHash, maxBytes);
+                                if (hit != null) {
+                                    return hit;
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                if (ownsScratch) {
+                    scratch.inUse = false;
+                }
+            }
+        }
+        // Fallback for extended legacy textures or synthesized client assets.
+        byte[] fallback = getResource(false, namespace, path);
+        if (fallback == null) {
+            return null;
+        }
+        return fallback.length <= maxBytes ? fallback : Arrays.copyOf(fallback, maxBytes);
+    }
+
+    /**
      * Looks up a resource in either {@code assets/} ({@code isServerData == false}) or
      * {@code data/} ({@code isServerData == true}) across slots {@code 0..1023} with slot-0
      * precedence.
@@ -20318,7 +20452,11 @@ public final class VirtualPackV2 {
         }
 
         final byte[] lookup(byte[] keyUtf8, int keyLen, long targetHash) {
-            if (isClosedFast()) {
+            return lookup(keyUtf8, keyLen, targetHash, Integer.MAX_VALUE);
+        }
+
+        final byte[] lookup(byte[] keyUtf8, int keyLen, long targetHash, int maxBytes) {
+            if (isClosedFast() || maxBytes < 0) {
                 return null;
             }
             try {
@@ -20334,10 +20472,11 @@ public final class VirtualPackV2 {
                     || Long.compareUnsigned(dLen, MAX_SECTION_BYTES) > 0) {
                     return null;
                 }
-                if (dLen == 0L) {
+                int take = (int) Math.min(dLen, (long) maxBytes);
+                if (take == 0) {
                     return EMPTY_BYTES;
                 }
-                return copySlice(dOff, (int) dLen);
+                return copySlice(dOff, take);
             } catch (IllegalStateException ex) {
                 if (isClosed()) {
                     return null;

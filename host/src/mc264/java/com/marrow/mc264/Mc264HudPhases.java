@@ -3536,7 +3536,7 @@ public final class Mc264HudPhases {
                     if (id == null || indexedIds.contains(id)) {
                         continue;
                     }
-                    byte[] raw = vpack.getResource(false, ns, path);
+                    byte[] raw = vpack.getClientResourcePrefix(ns, path, 24);
                     long dims = raw != null ? HudPhaseCodec.readPngDimensions(raw, raw.length) : 0L;
                     if (dims == 0L) {
                         continue;

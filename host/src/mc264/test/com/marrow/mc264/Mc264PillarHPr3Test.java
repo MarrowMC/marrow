@@ -1550,6 +1550,71 @@ public final class Mc264PillarHPr3Test {
                     "i3417: gui/sprites keeps first-winner precedence");
             }
 
+            // Issue #3425: VirtualPackV2 HUD sprite indexing reads only the 24-byte PNG IHDR prefix,
+            // skips truncated PNGs, and respects higher-priority slot overrides.
+            {
+                com.marrow.hostcore.NativeBackend mem = com.marrow.hostcore.NativeBackend.create();
+                for (int bodyLen : new int[] { 1024, 16_384, 65_536, 200_000 }) {
+                    int n = 16;
+                    byte[] payload = new byte[bodyLen];
+                    byte[] hdr = fakePngHeader(64, 48);
+                    System.arraycopy(hdr, 0, payload, 0, hdr.length);
+                    String[] keys = new String[n + 1];
+                    for (int i = 0; i < n; i++) keys[i] = "assets/demo/i" + i + ".png";
+                    keys[n] = "assets/demo/trunc.png";
+                    java.util.Arrays.sort(keys, (a, b) -> Long.compareUnsigned(Xxh64.hash(a), Xxh64.hash(b)));
+                    int count = keys.length;
+                    byte[] vfs = new byte[count * 32];
+                    java.io.ByteArrayOutputStream arenaBuf = new java.io.ByteArrayOutputStream();
+                    for (int i = 0; i < count; i++) {
+                        String k = keys[i];
+                        byte[] kb = k.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        byte[] pb = k.endsWith("trunc.png") ? new byte[12] : payload;
+                        com.marrow.hostcore.HostCallCodec.putLe64(vfs, i * 8, Xxh64.hash(k));
+                        com.marrow.hostcore.HostCallCodec.putLe32(vfs, 8 * count + 4 * i, arenaBuf.size());
+                        com.marrow.hostcore.HostCallCodec.putLe32(vfs, 12 * count + 4 * i, kb.length);
+                        arenaBuf.writeBytes(kb);
+                        com.marrow.hostcore.HostCallCodec.putLe64(vfs, 16 * count + 8 * i, arenaBuf.size());
+                        com.marrow.hostcore.HostCallCodec.putLe32(vfs, 24 * count + 4 * i, pb.length);
+                        arenaBuf.writeBytes(pb);
+                    }
+                    byte[] ab = arenaBuf.toByteArray();
+                    OffHeapRegion vfsReg = mem.allocAligned(vfs.length, 64L);
+                    vfsReg.putBytes(0L, vfs, 0, vfs.length);
+                    OffHeapRegion rawArena = mem.allocAligned(ab.length, 64L);
+                    rawArena.putBytes(0L, ab, 0, ab.length);
+                    int[] maxRead = new int[1];
+                    long[] payloadCopied = new long[1];
+                    boolean[] trace = new boolean[1];
+                    OffHeapRegion tracedArena = (OffHeapRegion) java.lang.reflect.Proxy.newProxyInstance(
+                        Mc264PillarHPr3Test.class.getClassLoader(),
+                        new Class<?>[] { OffHeapRegion.class },
+                        (p, m, a) -> {
+                            if (trace[0] && "getBytes".equals(m.getName())) {
+                                int len = ((Integer) a[3]).intValue();
+                                if (len > maxRead[0]) maxRead[0] = len;
+                                payloadCopied[0] += len;
+                            }
+                            return m.invoke(rawArena, a);
+                        });
+                    com.marrow.hostcore.VirtualPackV2 vp = new com.marrow.hostcore.VirtualPackV2(HostAbi.MC_26_4_1);
+                    vp.mountSlot(0, vfsReg, tracedArena);
+                    // Prime path index before tracing buildSpriteIndex payload reads.
+                    check(vp.listPaths(false, "demo", "").size() == count, "i3425: listed all entries");
+                    trace[0] = true;
+                    var vidx = Mc264HudPhases.buildSpriteIndex(mapResourceManager(new HashMap<>()), vp);
+                    trace[0] = false;
+                    check(maxRead[0] <= 24, "i3425: max arena read <= 24 (got " + maxRead[0] + " for bodyLen=" + bodyLen + ")");
+                    check(payloadCopied[0] == n * 24L + 12L, "i3425: copied=" + payloadCopied[0] + " (expected " + (n * 24L + 12L) + ")");
+                    check(!vidx.containsKey(Xxh64.hash("demo:trunc.png")), "i3425: truncated PNG skipped");
+                    for (int i = 0; i < n; i++) {
+                        var sr = vidx.get(Xxh64.hash("demo:i" + i + ".png"));
+                        check(sr != null && sr.width() == 64 && sr.height() == 48, "i3425: dims exact for " + i);
+                    }
+                    System.out.println("i3425: bodyLen=" + bodyLen + " copied_B=" + payloadCopied[0] + " maxRead_B=" + maxRead[0]);
+                }
+            }
+
             // Cap at SPRITE_REQUIRE_MAX (512), deduplicated existing entry still succeeds.
             byte[] tiny = fakePngHeader(4, 4);
             for (int i = 0; i <= com.marrow.hostcore.HostAssetsCodec.SPRITE_REQUIRE_MAX; i++) {
