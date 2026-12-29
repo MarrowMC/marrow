@@ -1117,7 +1117,20 @@ pub fn sim_entity_attr_value_locked(st: SimState, entity: ai.EntityId, attr_hash
         i += 1u64
     }
     let .Some(base) = base_opt else { return .None }
-    .Some(sim_apply_attr_mods_locked(st, bits, attr_hash, base).0)
+    let val: f64 = sim_apply_attr_mods_locked(st, bits, attr_hash, base).0
+    if attr_hash == sim_max_health_attr_hash() {
+        let clamped: f64 = if !std.f64.is_finite(val) {
+            if val > 0.0f64 { SIM_MAX_HEALTH_MAX } else { SIM_MAX_HEALTH_MIN }
+        } else if val < SIM_MAX_HEALTH_MIN {
+            SIM_MAX_HEALTH_MIN
+        } else if val > SIM_MAX_HEALTH_MAX {
+            SIM_MAX_HEALTH_MAX
+        } else {
+            val
+        }
+        return .Some(clamped)
+    }
+    .Some(val)
 }
 
 /// Applies `Gpu.held_item_tint_set` for `owner_slot` against locked `SimState`.
