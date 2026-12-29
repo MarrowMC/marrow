@@ -866,6 +866,162 @@ pub fn stage_carve(mut work: ChunkWork, cfg: GenConfig) {
 // Stage 4: DECORATE (ores, trees, schematic structure stamping)
 // ---------------------------------------------------------------------------
 
+/// Preflight voxel counts for stamping a `schematic.Schematic` into a `ChunkWork`.
+@derive(Copy, Eq)
+pub struct StampCounts {
+    /// Voxels that would be written directly into `work.voxels` (`0..16` in X and Z).
+    pub local: u64
+    /// Voxels in the `+-16`-block neighbor halo (with `Y` in `i16` range) requiring `work.overflow` slots.
+    pub overflow: u64
+}
+
+/// Error returned by `stamp_schematic_checked` when `work.overflow` lacks capacity for all in-halo voxels.
+@derive(Copy, Eq)
+pub struct StampOverflow {
+    /// In-chunk voxels withheld because the stamp did not fit completely.
+    pub local: u64
+    /// In-halo overflow voxels required by the stamp.
+    pub needed_overflow: u64
+    /// Remaining free slots in `work.overflow` (`MAX_OVERFLOW_VOXELS - work.overflow.len()`).
+    pub available_overflow: u64
+}
+
+/// Summary of structure placement outcomes produced by `stage_decorate_checked`.
+@derive(Copy, Eq)
+pub struct DecorateReport {
+    /// Number of selected structure placements committed completely into `work`.
+    pub structures_placed: u64
+    /// Number of selected structure placements skipped without writing because `work.overflow` lacked capacity.
+    pub structures_skipped_overflow: u64
+    /// Total in-halo overflow voxels belonging to skipped structure placements.
+    pub overflow_voxels_rejected: u64
+    /// Index in `GenConfig.structures` of the first structure skipped due to overflow, if any.
+    pub first_overflow_rule: Option<u64>
+}
+
+/// Returns `true` when every selected structure placement fit inside `work.overflow`.
+@budget(max_heap_allocs: 0)
+pub fn DecorateReport.is_complete(r: DecorateReport) -> bool {
+    r.structures_skipped_overflow == 0u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn decorate_report_empty() -> DecorateReport {
+    DecorateReport {
+        structures_placed: 0u64,
+        structures_skipped_overflow: 0u64,
+        overflow_voxels_rejected: 0u64,
+        first_overflow_rule: .None,
+    }
+}
+
+/// Counts how many local and `work.overflow` voxels `stamp_schematic` would write for `schem`
+/// at chunk-local origin `(origin_lx, origin_y, origin_lz)` without mutating `work`.
+///
+/// Uses the exact same clipping and `skip_air` rules as `stamp_schematic` and
+/// `ChunkWork.set_or_overflow`.
+@budget(max_heap_allocs: 0)
+pub fn count_schematic_stamp(
+    work: ChunkWork,
+    schem: schematic.Schematic,
+    palette_map: [u32],
+    origin_lx: i32,
+    origin_y: i32,
+    origin_lz: i32,
+    skip_air: bool,
+    air_state: u32,
+) -> StampCounts {
+    let min_y64: i64 = work.min_y.to_i64()
+    let max_y64: i64 = min_y64 + work.height.to_i64()
+    let lo_xz64: i64 = -OVERFLOW_HALO.to_i64()
+    let hi_xz64: i64 = 16i64 + OVERFLOW_HALO.to_i64()
+    let base_x: i64 = origin_lx.to_i64() + schem.offset_x.to_i64()
+    let base_y: i64 = origin_y.to_i64() + schem.offset_y.to_i64()
+    let base_z: i64 = origin_lz.to_i64() + schem.offset_z.to_i64()
+    let sy_lo_i: i64 = if min_y64 > base_y { min_y64 - base_y } else { 0i64 }
+    let sy_hi_raw: i64 = max_y64 - base_y
+    let sy_hi_i: i64 = if sy_hi_raw < schem.height.to_i64() { sy_hi_raw } else { schem.height.to_i64() }
+    let sz_lo_i: i64 = if lo_xz64 > base_z { lo_xz64 - base_z } else { 0i64 }
+    let sz_hi_raw: i64 = hi_xz64 - base_z
+    let sz_hi_i: i64 = if sz_hi_raw < schem.length.to_i64() { sz_hi_raw } else { schem.length.to_i64() }
+    let sx_lo_i: i64 = if lo_xz64 > base_x { lo_xz64 - base_x } else { 0i64 }
+    let sx_hi_raw: i64 = hi_xz64 - base_x
+    let sx_hi_i: i64 = if sx_hi_raw < schem.width.to_i64() { sx_hi_raw } else { schem.width.to_i64() }
+    if sy_lo_i >= sy_hi_i || sz_lo_i >= sz_hi_i || sx_lo_i >= sx_hi_i {
+        return StampCounts { local: 0u64, overflow: 0u64 }
+    }
+    let local: u64 = 0u64
+    let overflow: u64 = 0u64
+    let sy: u64 = sy_lo_i.to_u64()
+    let sy_hi: u64 = sy_hi_i.to_u64()
+    let sz_lo: u64 = sz_lo_i.to_u64()
+    let sz_hi: u64 = sz_hi_i.to_u64()
+    let sx_lo: u64 = sx_lo_i.to_u64()
+    let sx_hi: u64 = sx_hi_i.to_u64()
+    while sy < sy_hi {
+        let wy: i32 = (base_y + sy.to_i64()).to_i32()
+        let sy16: u16 = sy.to_u16()
+        let sz: u64 = sz_lo
+        while sz < sz_hi {
+            let lz: i32 = (base_z + sz.to_i64()).to_i32()
+            let sz16: u16 = sz.to_u16()
+            let sx: u64 = sx_lo
+            while sx < sx_hi {
+                let lx: i32 = (base_x + sx.to_i64()).to_i32()
+                let pal_idx: u64 = schem.get(sx.to_u16(), sy16, sz16).to_u64()
+                let st: u32 = if pal_idx < palette_map.len() {
+                    palette_map[pal_idx]
+                } else {
+                    air_state
+                }
+                if !(skip_air && st == air_state) {
+                    if lx >= 0i32 && lx < 16i32 && lz >= 0i32 && lz < 16i32 {
+                        if work.voxel_index(lx, wy, lz) is .Some(_) {
+                            local += 1u64
+                        }
+                    } else if wy >= -32768i32 && wy <= 32767i32 {
+                        overflow += 1u64
+                    }
+                }
+                sx += 1u64
+            }
+            sz += 1u64
+        }
+        sy += 1u64
+    }
+    StampCounts { local, overflow }
+}
+
+/// Atomically stamps `schem` into `work` only when all in-halo overflow voxels fit inside the
+/// remaining `MAX_OVERFLOW_VOXELS` capacity of `work.overflow`.
+///
+/// Returns `.Ok(placed)` on commit, or `.Err(StampOverflow)` without mutating `work.voxels`,
+/// `work.overflow`, or `work.flags` when the overflow queue would truncate the structure.
+pub fn stamp_schematic_checked(
+    mut work: ChunkWork,
+    schem: schematic.Schematic,
+    palette_map: [u32],
+    origin_lx: i32,
+    origin_y: i32,
+    origin_lz: i32,
+    skip_air: bool,
+    air_state: u32,
+) -> Result<u64, StampOverflow> {
+    let counts: StampCounts = count_schematic_stamp(
+        work, schem, palette_map, origin_lx, origin_y, origin_lz, skip_air, air_state,
+    )
+    let used: u64 = work.overflow.len()
+    let avail: u64 = if used < MAX_OVERFLOW_VOXELS { MAX_OVERFLOW_VOXELS - used } else { 0u64 }
+    if counts.overflow > avail {
+        return .Err(StampOverflow {
+            local: counts.local,
+            needed_overflow: counts.overflow,
+            available_overflow: avail,
+        })
+    }
+    .Ok(stamp_schematic(mut work, schem, palette_map, origin_lx, origin_y, origin_lz, skip_air, air_state))
+}
+
 /// Stamps `schem` into `work` at chunk-local origin `(origin_lx, origin_y, origin_lz)`
 /// (shifted by `schem.offset_{x,y,z}`), mapping palette indices through `palette_map`.
 ///
@@ -1123,7 +1279,8 @@ priv fn decorate_trees(mut work: ChunkWork, cfg: GenConfig) {
     }
 }
 
-priv fn decorate_structures(mut work: ChunkWork, cfg: GenConfig) {
+priv fn decorate_structures_checked(mut work: ChunkWork, cfg: GenConfig) -> DecorateReport {
+    let report: DecorateReport = decorate_report_empty()
     let si: u64 = 0u64
     while si < cfg.structures.len() {
         let spacing: i32 = cfg.structures[si].spacing_chunks
@@ -1160,7 +1317,7 @@ priv fn decorate_structures(mut work: ChunkWork, cfg: GenConfig) {
                     let bf: i32 = cfg.structures[si].biome_filter
                     let ok_biome: bool = bf < 0i32 || work.biome_at_block(ox, oy, oz).to_i32() == bf
                     if ok_biome {
-                        let _ = stamp_schematic(
+                        match stamp_schematic_checked(
                             mut work,
                             cfg.structures[si].schem,
                             cfg.structures[si].palette_map.view_of(),
@@ -1169,24 +1326,54 @@ priv fn decorate_structures(mut work: ChunkWork, cfg: GenConfig) {
                             oz,
                             cfg.structures[si].skip_air,
                             cfg.air_state,
-                        )
+                        ) {
+                            .Ok(_) => {
+                                report.structures_placed += 1u64
+                            },
+                            .Err(ov) => {
+                                report.structures_skipped_overflow += 1u64
+                                report.overflow_voxels_rejected += ov.needed_overflow
+                                if report.first_overflow_rule is .None {
+                                    report.first_overflow_rule = .Some(si)
+                                }
+                            },
+                        }
                     }
                 }
             }
         }
         si += 1u64
     }
+    report
+}
+
+priv fn decorate_structures(mut work: ChunkWork, cfg: GenConfig) {
+    let _ = decorate_structures_checked(mut work, cfg)
+}
+
+/// Stage 4 (`DECORATE`) with explicit overflow reporting: scatters ores, trees, and grid-jittered
+/// schematic structures deterministically into `work` (and `work.overflow` for cross-border blocks).
+///
+/// Each selected structure is preflighted against the remaining `MAX_OVERFLOW_VOXELS` capacity via
+/// `stamp_schematic_checked`. A structure whose in-halo voxels do not fit is skipped without writing
+/// partial local or overflow voxels and recorded in the returned `DecorateReport`.
+pub fn stage_decorate_checked(mut work: ChunkWork, cfg: GenConfig) -> DecorateReport {
+    if work.height == 0u16 || work.voxels.len() == 0u64 {
+        return decorate_report_empty()
+    }
+    decorate_ores(mut work, cfg)
+    decorate_trees(mut work, cfg)
+    decorate_structures_checked(mut work, cfg)
 }
 
 /// Stage 4 (`DECORATE`): scatters ores, trees, and grid-jittered schematic structures
 /// deterministically into `work` (and `work.overflow` for cross-border blocks).
+///
+/// Structures whose in-halo voxels exceed the remaining `MAX_OVERFLOW_VOXELS` capacity are skipped
+/// atomically instead of being partially stamped; call `stage_decorate_checked` to inspect skipped
+/// structures and rejected overflow counts.
 pub fn stage_decorate(mut work: ChunkWork, cfg: GenConfig) {
-    if work.height == 0u16 || work.voxels.len() == 0u64 {
-        return
-    }
-    decorate_ores(mut work, cfg)
-    decorate_trees(mut work, cfg)
-    decorate_structures(mut work, cfg)
+    let _ = stage_decorate_checked(mut work, cfg)
 }
 
 priv fn classify_state_for_cfg(st: u32, cfg: GenConfig) -> u8 {

@@ -1650,3 +1650,99 @@ test "issue_2573_stage_decorate_only_sets_dirty_voxels_on_write" {
     stage_decorate(mut work, cfg)
     assert (work.flags & CHUNK_FLAG_DIRTY_VOXELS) != 0u32
 }
+
+test "issue_2895_stage_decorate_prevents_and_reports_partial_halo_overflow" {
+    let s: schematic.Schematic = schematic.Schematic.new(32u16, 4u16, 32u16)?
+    s.offset_x = -16i32
+    s.offset_z = -16i32
+    let steel: u16 = s.intern_state("minecraft:iron_block")?
+    for i in 0u64..s.voxel_count() {
+        s.blocks[i] = steel
+    }
+    let cfg: GenConfig = preset_overworld_demo(17u64)
+    cfg.ores.clear()
+    cfg.trees.clear()
+    cfg.structures.clear()
+    let ids: Vec<u32> = Vec.new<u32>()
+    ids.push(cfg.air_state)
+    ids.push(73u32)
+    cfg.structures.push(StructurePlacement {
+        schem: move s,
+        palette_map: move ids,
+        spacing_chunks: 1i32,
+        separation_chunks: 0i32,
+        biome_filter: -1i32,
+        y_offset: 64i16,
+        anchor_surface: false,
+        skip_air: true,
+        salt: 17u64,
+    })
+
+    let w: ChunkWork = ChunkWork.new(-64i16, 384u16)
+    // Preflight counts 1024 local + 3072 in-halo overflow voxels (> MAX_OVERFLOW_VOXELS = 2048).
+    w.reset(0i32, 2i32, 17u64)
+    let counts: StampCounts = count_schematic_stamp(
+        w, cfg.structures[0u64].schem, cfg.structures[0u64].palette_map.view_of(),
+        0i32, 64i32, 0i32, true, cfg.air_state,
+    )
+    assert counts == StampCounts { local: 1024u64, overflow: 3072u64 }
+    let res: Result<u64, StampOverflow> = stamp_schematic_checked(
+        mut w, cfg.structures[0u64].schem, cfg.structures[0u64].palette_map.view_of(),
+        0i32, 64i32, 0i32, true, cfg.air_state,
+    )
+    let err_ok: bool = match res {
+        .Err(ov) => ov == StampOverflow { local: 1024u64, needed_overflow: 3072u64, available_overflow: MAX_OVERFLOW_VOXELS },
+        .Ok(_) => false,
+    }
+    assert err_ok
+    assert count_state(w, 73u32) == 0u64 && w.overflow.len() == 0u64
+    assert (w.flags & CHUNK_FLAG_DIRTY_VOXELS) == 0u32
+
+    // Across every chunk, stage_decorate_checked skips the oversized structure atomically and reports it.
+    for cx in -8i32..8i32 {
+        w.reset(cx, 2i32, 17u64)
+        let rep: DecorateReport = stage_decorate_checked(mut w, cfg)
+        assert !rep.is_complete()
+        assert rep.structures_placed == 0u64
+        assert rep.structures_skipped_overflow == 1u64
+        assert rep.overflow_voxels_rejected == 3072u64
+        assert rep.first_overflow_rule == .Some(0u64)
+        assert count_state(w, 73u32) == 0u64 && w.overflow.len() == 0u64
+        assert (w.flags & CHUNK_FLAG_DIRTY_VOXELS) == 0u32
+    }
+
+    // stage_decorate also avoids committing a partial structure.
+    w.reset(0i32, 2i32, 17u64)
+    stage_decorate(mut w, cfg)
+    assert count_state(w, 73u32) == 0u64 && w.overflow.len() == 0u64
+
+    // A 32x2x32 platform needs 1536 overflow voxels (<= 2048) and commits completely.
+    let fit: schematic.Schematic = schematic.Schematic.new(32u16, 2u16, 32u16)?
+    fit.offset_x = -16i32
+    fit.offset_z = -16i32
+    let fit_steel: u16 = fit.intern_state("minecraft:iron_block")?
+    for i in 0u64..fit.voxel_count() {
+        fit.blocks[i] = fit_steel
+    }
+    let fit_ids: Vec<u32> = Vec.new<u32>()
+    fit_ids.push(cfg.air_state)
+    fit_ids.push(73u32)
+    cfg.structures.clear()
+    cfg.structures.push(StructurePlacement {
+        schem: move fit,
+        palette_map: move fit_ids,
+        spacing_chunks: 1i32,
+        separation_chunks: 0i32,
+        biome_filter: -1i32,
+        y_offset: 64i16,
+        anchor_surface: false,
+        skip_air: true,
+        salt: 17u64,
+    })
+    w.reset(0i32, 2i32, 17u64)
+    let fit_rep: DecorateReport = stage_decorate_checked(mut w, cfg)
+    assert fit_rep.is_complete()
+    assert fit_rep.structures_placed == 1u64
+    assert fit_rep.first_overflow_rule is .None
+    assert count_state(w, 73u32) == 512u64 && w.overflow.len() == 1536u64
+}
