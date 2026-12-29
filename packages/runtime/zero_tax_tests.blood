@@ -1180,3 +1180,55 @@ test "sync_loader_mods_into_tables_bounded_empty_sparse_and_full" {
     assert b.mods[1023u64].hooks_mask == wire.HOOK_SERVER_TICK
     assert b.mods[1023u64].granted_svc_mask == abi_vtable.SVC_BIT_WORLD_READ
 }
+
+test "loader_free_slot_run_hint_and_hole_preservation" {
+    let ldr: BmodLoader = BmodLoader.new()
+    let empty_owners: [u16; 0] = []
+    let empty_ids: [str; 0] = []
+    loader_ensure_slot_len(mut ldr, 16u64)
+
+    // Sequential 1-slot allocations advance the hint without rescanning the occupied prefix.
+    let hint: u32 = BUILTIN_MOD_COUNT
+    let k: u32 = 0u32
+    while k < 4u32 {
+        let .Some(s) = loader_find_free_slot_run_from_inner(ldr, empty_owners, empty_ids, 1u32, hint) else {
+            assert false
+            return
+        }
+        assert s == BUILTIN_MOD_COUNT + k
+        assert loader_slot_run_is_free_inner(ldr, empty_owners, empty_ids, s, 1u32)
+        ldr.slots[s.to_u64()].active = true
+        assert !loader_slot_run_is_free_inner(ldr, empty_owners, empty_ids, s, 1u32)
+        hint = rt_advance_first_free_hint(hint, s, 1u32, s.to_i32(), false)
+        k += 1u32
+    }
+    assert hint == BUILTIN_MOD_COUNT + 4u32
+
+    // Leave a 1-slot hole at hint (4) by occupying slot 5; a 3-slot run picks 6 and preserves hint=4.
+    let hole: u32 = hint
+    ldr.slots[(hole + 1u32).to_u64()].active = true
+    let .Some(s3) = loader_find_free_slot_run_from_inner(ldr, empty_owners, empty_ids, 3u32, hint) else {
+        assert false
+        return
+    }
+    assert s3 == hole + 2u32
+    hint = rt_advance_first_free_hint(hint, s3, 3u32, s3.to_i32(), false)
+    assert hint == hole
+    // Next 1-slot load still finds the earlier hole.
+    let .Some(fill) = loader_find_free_slot_run_from_inner(ldr, empty_owners, empty_ids, 1u32, hint) else {
+        assert false
+        return
+    }
+    assert fill == hole
+
+    // Multi-slot run starting exactly at hint advances by run_len.
+    assert rt_advance_first_free_hint(10u32, 10u32, 3u32, 10i32, false) == 13u32
+    // Data-only .clot (NOT_FOUND with no error) keeps the hint; install error or mismatch resets to BUILTIN_MOD_COUNT.
+    assert rt_advance_first_free_hint(10u32, 10u32, 1u32, LOADER_ERR_NOT_FOUND, false) == 10u32
+    assert rt_advance_first_free_hint(10u32, 10u32, 1u32, LOADER_ERR_INVALID, true) == BUILTIN_MOD_COUNT
+    assert rt_advance_first_free_hint(10u32, 10u32, 1u32, LOADER_ERR_DLOPEN, true) == BUILTIN_MOD_COUNT
+    assert rt_advance_first_free_hint(10u32, 10u32, 1u32, 12i32, false) == BUILTIN_MOD_COUNT
+    // Out-of-range start or run returns None / false.
+    assert loader_find_free_slot_run_from_inner(ldr, empty_owners, empty_ids, 1u32, MAX_MOD_SLOTS).is_none()
+    assert !loader_slot_run_is_free_inner(ldr, empty_owners, empty_ids, MAX_MOD_SLOTS - 1u32, 2u32)
+}

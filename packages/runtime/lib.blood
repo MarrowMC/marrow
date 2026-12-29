@@ -2107,7 +2107,29 @@ priv fn flush_pending_logs_from_bridge(mut core: RuntimeCore, mut b: HostBridge)
     flush_pending_logs_vec_with_hint(mut core, logs, b.diag_ring_addr)
 }
 
-priv fn find_free_clot_bmod_base_slot(core: RuntimeCore, clot_slot: u32) -> u32 needs { sys.SysC, RtC } {
+@budget(max_heap_allocs: 0)
+priv fn rt_advance_first_free_hint(prev_hint: u32, chosen: u32, run_len: u32, loaded_slot: i32, had_error: bool) -> u32 {
+    let base_hint: u32 = if prev_hint > BUILTIN_MOD_COUNT { prev_hint } else { BUILTIN_MOD_COUNT }
+    if loaded_slot == LOADER_ERR_NOT_FOUND && !had_error {
+        return base_hint
+    }
+    if loaded_slot < 0i32 || run_len == 0u32 || loaded_slot.to_u32() != chosen {
+        return BUILTIN_MOD_COUNT
+    }
+    if run_len == 1u32 || chosen == base_hint {
+        let next: u64 = chosen.to_u64() + run_len.to_u64()
+        if next < MAX_MOD_SLOTS.to_u64() { next.to_u32() } else { MAX_MOD_SLOTS }
+    } else {
+        // A multi-slot run skipped a smaller hole in [base_hint, chosen); preserve base_hint.
+        base_hint
+    }
+}
+
+priv fn find_free_clot_bmod_base_slot_from(
+    core: RuntimeCore,
+    clot_slot: u32,
+    start_hint: u32,
+) -> (Option<u32>, u32) needs { sys.SysC, RtC } {
     let raw_n: u32 = if clot_slot < MAX_MMAP_SLOTS {
         let idx: u64 = clot_slot.to_u64()
         count_clot_mod_entries(clot_slot, core.clot_addrs[idx], core.clot_lens[idx], core.clot_gens[idx]) ?? 1u32
@@ -2116,7 +2138,7 @@ priv fn find_free_clot_bmod_base_slot(core: RuntimeCore, clot_slot: u32) -> u32 
     }
     let run_len: u32 = if raw_n > 0u32 { raw_n } else { 1u32 }
     let bh: u64 = bridge_handle()
-    if bh != 0u64 {
+    let found: Option<u32> = if bh != 0u64 {
         let b_bx7: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_sl7: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx7)
         if !core.pack_swap_staging {
@@ -2124,12 +2146,17 @@ priv fn find_free_clot_bmod_base_slot(core: RuntimeCore, clot_slot: u32) -> u32 
             rt_sync_clot_mcfg(core, mut b_sl7[0u64])
             rt_sync_clot_mcmd(core, mut b_sl7[0u64])
         }
-        let found: Option<u32> = loader_find_free_slot_run(core.loader, b_sl7[0u64], run_len)
+        let f: Option<u32> = loader_find_free_slot_run_from(core.loader, b_sl7[0u64], run_len, start_hint)
         rt_box_put<HostBridge>(bh, move b_bx7)
-        found ?? BUILTIN_MOD_COUNT
+        f
     } else {
-        loader_find_free_slot(core.loader) ?? BUILTIN_MOD_COUNT
+        loader_find_free_slot_run_live_from(core.loader, run_len, start_hint)
     }
+    (found, run_len)
+}
+
+priv fn find_free_clot_bmod_base_slot(core: RuntimeCore, clot_slot: u32) -> u32 needs { sys.SysC, RtC } {
+    find_free_clot_bmod_base_slot_from(core, clot_slot, BUILTIN_MOD_COUNT).0 ?? BUILTIN_MOD_COUNT
 }
 
 priv fn rt_load_clot_bmod_slot_with_dyn(
@@ -2139,11 +2166,23 @@ priv fn rt_load_clot_bmod_slot_with_dyn(
     frame_addr: u64,
     allowed_svc_mask: u64,
 ) -> i32 needs { sys.SysC, std.sys.Fs, RtC, LoaderDyn } {
-    let next_slot: u32 = find_free_clot_bmod_base_slot(core, clot_slot)
+    rt_load_clot_bmod_slot_with_dyn_hint(mut core, clot_slot, cache_dir, frame_addr, allowed_svc_mask, BUILTIN_MOD_COUNT).0
+}
+
+priv fn rt_load_clot_bmod_slot_with_dyn_hint(
+    mut core: RuntimeCore,
+    clot_slot: u32,
+    cache_dir: str,
+    frame_addr: u64,
+    allowed_svc_mask: u64,
+    start_hint: u32,
+) -> (i32, u32) needs { sys.SysC, std.sys.Fs, RtC, LoaderDyn } {
+    let (cand_opt, cand_run_len): (Option<u32>, u32) = find_free_clot_bmod_base_slot_from(core, clot_slot, start_hint)
+    let next_slot: u32 = cand_opt ?? BUILTIN_MOD_COUNT
     let (pre_label, is_fused): (str, bool) = compute_clot_dispatch_label(core, clot_slot, next_slot)
     set_active_mod_id(pre_label)
     let prev_err: str = std.mem.replace<str>(mut core.loader.last_error, "")
-    let loaded_slot: i32 = extract_and_load_clot_bmod_with_dyn(
+    let loaded_slot: i32 = extract_and_load_clot_bmod_with_dyn_hint(
         mut core.loader,
         clot_slot,
         cache_dir,
@@ -2151,10 +2190,14 @@ priv fn rt_load_clot_bmod_slot_with_dyn(
         allowed_svc_mask,
         core.host_svc_caps_mask,
         core.mc_version,
+        cand_opt,
+        cand_run_len,
+        start_hint,
     )
+    let had_error: bool = loaded_slot < 0i32 && (loaded_slot != LOADER_ERR_NOT_FOUND || core.loader.last_error.len() > 0u64)
     if loaded_slot >= 0i32 {
         clear_failed_mod_id(mut core.loader, pre_label)
-    } else if loaded_slot != LOADER_ERR_NOT_FOUND || core.loader.last_error.len() > 0u64 {
+    } else if had_error {
         let pack_ver: str = if clot_slot < MAX_MMAP_SLOTS {
             let ci: u64 = clot_slot.to_u64()
             read_clot_mmet_marrow_version(clot_slot, core.clot_addrs[ci], core.clot_lens[ci], core.clot_gens[ci])
@@ -2178,10 +2221,12 @@ priv fn rt_load_clot_bmod_slot_with_dyn(
     // A pack whose module was rejected or failed to start still owns its quarantined slot, so the
     // mod can be found and reloaded there.
     if loaded_slot >= 0i32 || loaded_slot < LOADER_ERR_DLOPEN {
-        rt_gl_aux_set_clot_bmod(clot_slot, next_slot, pre_label, is_fused)
+        let actual_slot: u32 = if loaded_slot >= 0i32 { loaded_slot.to_u32() } else { next_slot }
+        rt_gl_aux_set_clot_bmod(clot_slot, actual_slot, pre_label, is_fused)
     }
     core.active_dyn_slots_valid = false
-    loaded_slot
+    let next_hint: u32 = rt_advance_first_free_hint(start_hint, next_slot, cand_run_len, loaded_slot, had_error)
+    (loaded_slot, next_hint)
 }
 
 priv fn try_load_clot_bmod_post_init_with_dyn(
@@ -11980,9 +12025,11 @@ priv fn rt_init_with_loader_dyn(frame_addr: u64, gl_loader: u64) -> i32 needs {
         let _loaded_cfg: u32 = rt_load_all_mod_configs(core_sl56[0u64].game_dir)
         let cache_dir: str = path_join(core_sl56[0u64].game_dir, BMOD_CACHE_LEAF)
         let ems: u32 = 0u32
+        let first_free_hint: u32 = BUILTIN_MOD_COUNT
         while ems < MAX_MMAP_SLOTS {
             if core_sl56[0u64].clot_addrs[ems.to_u64()] != 0u64 {
-                let _ex: i32 = rt_load_clot_bmod_slot_with_dyn(mut core_sl56[0u64], ems, cache_dir, frame_addr, abi_vtable.SVC_ALL_MASK)
+                let (_ex, nh): (i32, u32) = rt_load_clot_bmod_slot_with_dyn_hint(mut core_sl56[0u64], ems, cache_dir, frame_addr, abi_vtable.SVC_ALL_MASK, first_free_hint)
+                first_free_hint = nh
             }
             ems += 1u32
         }

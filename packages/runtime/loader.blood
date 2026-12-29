@@ -725,14 +725,15 @@ priv fn loader_slot_is_occupied(ldr: BmodLoader, owners: [u16], slot_idx: u64) -
     if slot_idx >= MAX_MOD_SLOTS.to_u64() {
         return true
     }
+    let owner_busy: bool = slot_idx < owners.len() && owners[slot_idx] != RT_CLOT_META_NONE
     if slot_idx >= ldr.slots.len() {
-        return owners[slot_idx] != RT_CLOT_META_NONE
+        return owner_busy
     }
     ldr.slots[slot_idx].active
         || ldr.slots[slot_idx].quarantined
         || ldr.parent_slot[slot_idx] != 0u16
         || ldr.sibling_count[slot_idx] != 0u16
-        || owners[slot_idx] != RT_CLOT_META_NONE
+        || owner_busy
 }
 
 priv fn loader_resolve_root_slot(ldr: BmodLoader, slot: u32) -> u32 {
@@ -784,23 +785,58 @@ priv fn loader_sibling_tail_available(
     true
 }
 
+priv fn loader_slot_run_is_free_inner(
+    ldr: BmodLoader,
+    owners: [u16],
+    mod_ids: [str],
+    base: u32,
+    count: u32,
+) -> bool {
+    if count == 0u32 || base < BUILTIN_MOD_COUNT || base >= MAX_MOD_SLOTS {
+        return false
+    }
+    if count > MAX_MOD_SLOTS - base {
+        return false
+    }
+    let i: u64 = base.to_u64()
+    let end: u64 = i + count.to_u64()
+    while i < end {
+        let has_id: bool = i < mod_ids.len() && mod_ids[i].len() > 0u64
+        if has_id || loader_slot_is_occupied(ldr, owners, i) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
 priv fn loader_find_free_slot_run_inner(
     ldr: BmodLoader,
     owners: [u16],
     mod_ids: [str],
     count: u32,
 ) -> Option<u32> {
+    loader_find_free_slot_run_from_inner(ldr, owners, mod_ids, count, BUILTIN_MOD_COUNT)
+}
+
+priv fn loader_find_free_slot_run_from_inner(
+    ldr: BmodLoader,
+    owners: [u16],
+    mod_ids: [str],
+    count: u32,
+    start: u32,
+) -> Option<u32> {
     if count == 0u32 {
         return .None
     }
     let want: u64 = count.to_u64()
     let n: u64 = MAX_MOD_SLOTS.to_u64()
-    if want > n {
+    let i: u64 = if start > BUILTIN_MOD_COUNT { start.to_u64() } else { BUILTIN_MOD_COUNT.to_u64() }
+    if i >= n || want > n - i {
         return .None
     }
     let run_start: u64 = 0u64
     let run_len: u64 = 0u64
-    let i: u64 = BUILTIN_MOD_COUNT.to_u64()
     while i < n {
         let has_id: bool = i < mod_ids.len() && mod_ids[i].len() > 0u64
         if !loader_slot_is_occupied(ldr, owners, i) && !has_id {
@@ -865,19 +901,72 @@ priv fn loader_format_no_slot_run_error(ldr: BmodLoader, want: u32) -> str needs
     }
 }
 
-priv fn loader_find_free_slot_run_live(ldr: BmodLoader, count: u32) -> Option<u32> needs { RtC } {
-    let owners: Vec<u16> = snapshot_clot_meta_owners()
+priv fn loader_find_free_slot_run_with_aux(
+    ldr: BmodLoader,
+    mod_ids: [str],
+    count: u32,
+    start: u32,
+) -> Option<u32> needs { RtC } {
+    let ah: u64 = rt_gl_aux_handle()
+    if ah == 0u64 {
+        let empty_owners: [u16; 0] = []
+        return loader_find_free_slot_run_from_inner(ldr, empty_owners, mod_ids, count, start)
+    }
+    let aux_bx: std.Box<RtGlAux> = rt_box_take<RtGlAux>(ah)
+    let aux_sl: [RtGlAux] = std.Box.view_of_mut<RtGlAux>(mut aux_bx)
+    let found: Option<u32> = loader_find_free_slot_run_from_inner(ldr, aux_sl[0u64].clot_meta_owner.view_of(), mod_ids, count, start)
+    rt_box_put<RtGlAux>(ah, move aux_bx)
+    found
+}
+
+priv fn loader_slot_run_is_free_with_aux(
+    ldr: BmodLoader,
+    mod_ids: [str],
+    base: u32,
+    count: u32,
+) -> bool needs { RtC } {
+    let ah: u64 = rt_gl_aux_handle()
+    if ah == 0u64 {
+        let empty_owners: [u16; 0] = []
+        return loader_slot_run_is_free_inner(ldr, empty_owners, mod_ids, base, count)
+    }
+    let aux_bx: std.Box<RtGlAux> = rt_box_take<RtGlAux>(ah)
+    let aux_sl: [RtGlAux] = std.Box.view_of_mut<RtGlAux>(mut aux_bx)
+    let ok: bool = loader_slot_run_is_free_inner(ldr, aux_sl[0u64].clot_meta_owner.view_of(), mod_ids, base, count)
+    rt_box_put<RtGlAux>(ah, move aux_bx)
+    ok
+}
+
+priv fn loader_slot_run_is_free_live(ldr: BmodLoader, base: u32, count: u32) -> bool needs { RtC } {
+    let bh: u64 = bridge_handle()
+    if bh != 0u64 {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let ok: bool = loader_slot_run_is_free_with_aux(ldr, b_sl[0u64].mod_ids.view_of(), base, count)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        ok
+    } else {
+        let empty: [str; 0] = []
+        loader_slot_run_is_free_with_aux(ldr, empty, base, count)
+    }
+}
+
+priv fn loader_find_free_slot_run_live_from(ldr: BmodLoader, count: u32, start: u32) -> Option<u32> needs { RtC } {
     let bh: u64 = bridge_handle()
     if bh != 0u64 {
         let b_bx3: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_sl3: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx3)
-        let found: Option<u32> = loader_find_free_slot_run_inner(ldr, owners, b_sl3[0u64].mod_ids.view_of(), count)
+        let found: Option<u32> = loader_find_free_slot_run_with_aux(ldr, b_sl3[0u64].mod_ids.view_of(), count, start)
         rt_box_put<HostBridge>(bh, move b_bx3)
         found
     } else {
         let empty: [str; 0] = []
-        loader_find_free_slot_run_inner(ldr, owners, empty, count)
+        loader_find_free_slot_run_with_aux(ldr, empty, count, start)
     }
+}
+
+priv fn loader_find_free_slot_run_live(ldr: BmodLoader, count: u32) -> Option<u32> needs { RtC } {
+    loader_find_free_slot_run_live_from(ldr, count, BUILTIN_MOD_COUNT)
 }
 
 /// Returns the 0-based owner base slot when `slot` is a reserved fused sibling slot
@@ -899,9 +988,8 @@ pub fn loader_slot_parent(ldr: BmodLoader, slot: u32) -> Option<u32> {
 /// active, quarantined, fused sibling/owner, and `RtGlAux.clot_meta_owner` slots, or
 /// `.None` if all dynamic slots are occupied.
 pub fn loader_find_free_slot(ldr: BmodLoader) -> Option<u32> needs { RtC } {
-    let owners: Vec<u16> = snapshot_clot_meta_owners()
     let empty: [str; 0] = []
-    loader_find_free_slot_run_inner(ldr, owners, empty, 1u32)
+    loader_find_free_slot_run_with_aux(ldr, empty, 1u32, BUILTIN_MOD_COUNT)
 }
 
 /// Returns the first contiguous `[base, base + count)` dynamic slot window at or above
@@ -910,8 +998,11 @@ pub fn loader_find_free_slot(ldr: BmodLoader) -> Option<u32> needs { RtC } {
 /// `RtGlAux.clot_meta_owner` slots, and populated `bridge.mod_ids` entries.
 /// Returns `.None` when `count == 0` or no contiguous window fits.
 pub fn loader_find_free_slot_run(ldr: BmodLoader, bridge: HostBridge, count: u32) -> Option<u32> needs { RtC } {
-    let owners: Vec<u16> = snapshot_clot_meta_owners()
-    loader_find_free_slot_run_inner(ldr, owners, bridge.mod_ids.view_of(), count)
+    loader_find_free_slot_run_with_aux(ldr, bridge.mod_ids.view_of(), count, BUILTIN_MOD_COUNT)
+}
+
+priv fn loader_find_free_slot_run_from(ldr: BmodLoader, bridge: HostBridge, count: u32, start: u32) -> Option<u32> needs { RtC } {
+    loader_find_free_slot_run_with_aux(ldr, bridge.mod_ids.view_of(), count, start)
 }
 
 /// Decodes and validates an 88-byte little-endian `BmodHeader` against `allowed_caps`
@@ -3768,6 +3859,32 @@ priv fn extract_and_load_clot_bmod_with_dyn(
     host_caps_mask: u64,
     mc_code: u32,
 ) -> i32 needs { sys.SysC, std.sys.Fs, RtC, LoaderDyn } {
+    extract_and_load_clot_bmod_with_dyn_hint(
+        mut ldr,
+        clot_slot,
+        cache_dir,
+        frame_addr,
+        allowed_caps,
+        host_caps_mask,
+        mc_code,
+        .None,
+        0u32,
+        BUILTIN_MOD_COUNT,
+    )
+}
+
+priv fn extract_and_load_clot_bmod_with_dyn_hint(
+    mut ldr: BmodLoader,
+    clot_slot: u32,
+    cache_dir: str,
+    frame_addr: u64,
+    allowed_caps: u64,
+    host_caps_mask: u64,
+    mc_code: u32,
+    candidate_slot: Option<u32>,
+    candidate_run_len: u32,
+    start_hint: u32,
+) -> i32 needs { sys.SysC, std.sys.Fs, RtC, LoaderDyn } {
     if clot_slot >= MAX_MMAP_SLOTS || cache_dir.len() == 0u64 {
         return LOADER_ERR_NOT_FOUND
     }
@@ -3797,7 +3914,25 @@ priv fn extract_and_load_clot_bmod_with_dyn(
         return LOADER_ERR_INVALID
     }
     let run_len: u32 = if mod_n > 0u32 { mod_n } else { 1u32 }
-    let .Some(base_slot) = loader_find_free_slot_run_live(ldr, run_len) else {
+    let reused: Option<u32> = if candidate_run_len == run_len {
+        match candidate_slot {
+            .Some(cand) => if loader_slot_run_is_free_live(ldr, cand, run_len) { .Some(cand) } else { .None },
+            .None => .None,
+        }
+    } else {
+        .None
+    }
+    let picked: Option<u32> = if reused.is_some() {
+        reused
+    } else {
+        let from_hint: Option<u32> = loader_find_free_slot_run_live_from(ldr, run_len, start_hint)
+        if from_hint.is_some() || start_hint <= BUILTIN_MOD_COUNT {
+            from_hint
+        } else {
+            loader_find_free_slot_run_live(ldr, run_len)
+        }
+    }
+    let .Some(base_slot) = picked else {
         let detail: str = loader_format_no_slot_run_error(ldr, run_len)
         ldr.last_error = "extract_and_load_clot_bmod: ${detail}"
         return LOADER_ERR_INVALID
