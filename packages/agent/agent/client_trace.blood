@@ -1,0 +1,183 @@
+namespace agent
+
+/// Operation code for `POST /trace/client/arm` in `QUERY_AGENT_CLIENT_TRACE`.
+pub const CLIENT_TRACE_OP_ARM: u8 = 1u8
+/// Operation code for `POST /trace/client/stop` in `QUERY_AGENT_CLIENT_TRACE`.
+pub const CLIENT_TRACE_OP_STOP: u8 = 2u8
+/// Operation code for `POST /trace/client/clear` in `QUERY_AGENT_CLIENT_TRACE`.
+pub const CLIENT_TRACE_OP_CLEAR: u8 = 3u8
+/// Fixed wire byte length of one `QUERY_AGENT_CLIENT_TRACE` payload (`gen: u64 LE, op: u8`).
+pub const CLIENT_TRACE_HDR_BYTES: u64 = 9u64
+
+/// Coalesced pending control command and latest host-published snapshot for `/trace/client*`.
+pub struct ClientTraceState {
+    priv gen: u64
+    priv armed: bool
+    priv pending_op: u8
+    priv snapshot_json: str
+}
+
+/// Returns an empty, disarmed `ClientTraceState`.
+pub fn client_trace_new() -> ClientTraceState {
+    ClientTraceState {
+        gen: 0u64,
+        armed: false,
+        pending_op: 0u8,
+        snapshot_json: "",
+    }
+}
+
+/// Clears the cached client-trace snapshot and disarms without touching `GET /state`.
+pub fn clear_client_trace(mut srv: AgentServer) {
+    srv.client_trace.armed = false
+    srv.client_trace.pending_op = 0u8
+    srv.client_trace.snapshot_json = ""
+}
+
+/// Returns the wire byte length of the pending `QUERY_AGENT_CLIENT_TRACE` command, or `0` when none is pending.
+@budget(max_heap_allocs: 0)
+pub fn next_client_trace_byte_len(srv: AgentServer) -> u64 {
+    if srv.client_trace.pending_op == 0u8 {
+        0u64
+    } else {
+        CLIENT_TRACE_HDR_BYTES
+    }
+}
+
+/// Claims and encodes the pending `QUERY_AGENT_CLIENT_TRACE` command into `dst`
+/// (`gen: u64 LE, op: u8`). Returns bytes written, or `0` if empty or `dst` is too small.
+@budget(max_heap_allocs: 0)
+pub fn take_next_client_trace_bytes(mut srv: AgentServer, mut dst: [u8]) -> u64 {
+    let op: u8 = srv.client_trace.pending_op
+    if op == 0u8 || dst.len() < CLIENT_TRACE_HDR_BYTES {
+        return 0u64
+    }
+    wire.put_u64_le(mut dst, 0u64, srv.client_trace.gen)
+    dst[8u64] = op
+    srv.client_trace.pending_op = 0u8
+    CLIENT_TRACE_HDR_BYTES
+}
+
+/// Stores the latest host-published client-transition trace JSON snapshot (`agent.client_trace_json`).
+/// Empty/whitespace clears the cached snapshot. Stale snapshots whose `gen` does not match the
+/// active `ClientTraceState.gen` are accepted as no-ops. Returns `false` on oversized or malformed JSON.
+pub fn set_client_trace_json(mut srv: AgentServer, json_obj: str) -> bool {
+    let raw: [u8] = trim_json_ws_slice(json_obj)
+    if raw.len() == 0u64 {
+        srv.client_trace.snapshot_json = ""
+        return true
+    }
+    if raw.len() > MAX_EXTRA_STATE_BYTES || !json_object_is_complete(raw) {
+        return false
+    }
+    let c: std.json.Cursor = std.json.Cursor.new(raw)
+    let snap_gen: Option<u64> = try {
+        .Some(c.field("gen")?.as_u64()?)
+    } catch { std.json.Bad { .. } => .None }
+    let .Some(g) = snap_gen else {
+        return false
+    }
+    if g != srv.client_trace.gen {
+        return true
+    }
+    srv.client_trace.snapshot_json = copy_slice_to_str(raw)
+    true
+}
+
+priv fn handle_client_trace_arm(mut srv: AgentServer, body: [u8]) -> std.bytes.Bytes {
+    if !body_is_blank(body) && !json_object_is_complete(body) {
+        return build_json_response(400u16, "{\"error\":\"bad_trace\"}")
+    }
+    srv.client_trace.gen += 1u64
+    srv.client_trace.armed = true
+    srv.client_trace.pending_op = CLIENT_TRACE_OP_ARM
+    srv.client_trace.snapshot_json = ""
+    player_trace_ack(true, srv.client_trace.gen)
+}
+
+priv fn handle_client_trace_stop(mut srv: AgentServer, body: [u8]) -> std.bytes.Bytes {
+    if !body_is_blank(body) && !json_object_is_complete(body) {
+        return build_json_response(400u16, "{\"error\":\"bad_trace\"}")
+    }
+    srv.client_trace.gen += 1u64
+    srv.client_trace.armed = false
+    srv.client_trace.pending_op = CLIENT_TRACE_OP_STOP
+    player_trace_ack(false, srv.client_trace.gen)
+}
+
+priv fn queue_client_trace_clear(mut srv: AgentServer) {
+    srv.client_trace.gen += 1u64
+    srv.client_trace.armed = false
+    srv.client_trace.pending_op = CLIENT_TRACE_OP_CLEAR
+    srv.client_trace.snapshot_json = ""
+}
+
+priv fn handle_client_trace_clear(mut srv: AgentServer, body: [u8]) -> std.bytes.Bytes {
+    if !body_is_blank(body) && !json_object_is_complete(body) {
+        return build_json_response(400u16, "{\"error\":\"bad_trace\"}")
+    }
+    queue_client_trace_clear(mut srv)
+    player_trace_ack(false, srv.client_trace.gen)
+}
+
+priv fn push_opt_u64_field(mut out: std.bytes.Bytes, root: std.json.Cursor, name: str) {
+    let v_opt: Option<u64> = try {
+        match root.opt_field(name)? {
+            .Some(fc) => .Some(fc.as_u64()?),
+            .None => .None,
+        }
+    } catch { std.json.Bad { .. } => .None }
+    match v_opt {
+        .Some(v) => push_dec_u64(mut out, v),
+        .None => out.push_str("null"),
+    }
+}
+
+priv fn handle_client_trace_get(mut srv: AgentServer, query: [u8]) -> std.bytes.Bytes {
+    let .Some(since) = parse_query_u64_default(query, "since", 0u64) else {
+        return build_json_response(400u16, "{\"error\":\"bad_query\"}")
+    }
+    let .Some(consume) = parse_query_bool(query, "consume") else {
+        return build_json_response(400u16, "{\"error\":\"bad_query\"}")
+    }
+    let armed: bool = srv.client_trace.armed
+    let gen: u64 = srv.client_trace.gen
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(192u64 + srv.client_trace.snapshot_json.len())
+    out.push_str("{\"armed\":")
+    out.push_str(if armed { "true" } else { "false" })
+    out.push_str(",\"gen\":")
+    push_dec_u64(mut out, gen)
+    if srv.client_trace.snapshot_json.len() == 0u64 {
+        out.push_str(",\"first_frame\":null,\"last_frame\":null,\"frames_observed\":0,\"lost_intervals\":0,\"lost_frames\":0,\"next_seq\":1,\"truncated\":false,\"transitions\":[]}")
+    } else {
+        let raw: [u8] = srv.client_trace.snapshot_json
+        let c: std.json.Cursor = std.json.Cursor.new(raw)
+        let observed: u64 = try { c.field("frames_observed")?.as_u64()? } catch { std.json.Bad { .. } => 0u64 }
+        let lost_iv: u64 = try { c.field("lost_intervals")?.as_u64()? } catch { std.json.Bad { .. } => 0u64 }
+        let lost_fr: u64 = try { c.field("lost_frames")?.as_u64()? } catch { std.json.Bad { .. } => 0u64 }
+        let next_seq: u64 = try { c.field("next_seq")?.as_u64()? } catch { std.json.Bad { .. } => 1u64 }
+        let last_evicted: u64 = try { c.field("last_evicted_seq")?.as_u64()? } catch { std.json.Bad { .. } => 0u64 }
+        let truncated: bool = last_evicted > 0u64 && since <= last_evicted
+        out.push_str(",\"first_frame\":")
+        push_opt_u64_field(mut out, c, "first_frame")
+        out.push_str(",\"last_frame\":")
+        push_opt_u64_field(mut out, c, "last_frame")
+        out.push_str(",\"frames_observed\":")
+        push_dec_u64(mut out, observed)
+        out.push_str(",\"lost_intervals\":")
+        push_dec_u64(mut out, lost_iv)
+        out.push_str(",\"lost_frames\":")
+        push_dec_u64(mut out, lost_fr)
+        out.push_str(",\"next_seq\":")
+        push_dec_u64(mut out, next_seq)
+        out.push_str(",\"truncated\":")
+        out.push_str(if truncated { "true" } else { "false" })
+        out.push_str(",\"transitions\":")
+        append_filtered_seq_array(mut out, c, "transitions", since)
+        out.push_byte('}')
+    }
+    if consume {
+        queue_client_trace_clear(mut srv)
+    }
+    build_json_response(200u16, finish_utf8(out))
+}

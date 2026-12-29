@@ -135,7 +135,7 @@ priv fn is_valid_json_number(s: str) -> bool {
     i == n
 }
 
-priv const DRIVE_USAGE: str = "usage: marrow drive <state|tree|act|wait|shot|bench|logs|events|bindings|cmd|chat|local-msg|look|goto|place|interact> [args...] [--game-dir <dir>] [--json]"
+priv const DRIVE_USAGE: str = "usage: marrow drive <state|tree|act|wait|shot|bench|logs|events|bindings|client-trace|cmd|chat|local-msg|look|goto|place|interact> [args...] [--game-dir <dir>] [--json]"
 
 priv fn drive_verb_usage(verb: str) -> Option<str> {
     if verb == "state" {
@@ -156,6 +156,8 @@ priv fn drive_verb_usage(verb: str) -> Option<str> {
         .Some("usage: marrow drive events [--mod <id>] [--tag <u32>] [--since <seq>] [--limit <n> | --tail <n>] [--decode <base64|utf8|json>] [--max-bytes <n>] [--game-dir <dir>] [--json]")
     } else if verb == "bindings" {
         .Some("usage: marrow drive bindings [--key <key>]... [--limit <n>] [--game-dir <dir>] [--json]")
+    } else if verb == "client-trace" {
+        .Some("usage: marrow drive client-trace [read|arm|stop|clear] [--since <seq>] [--game-dir <dir>] [--json]")
     } else if verb == "cmd" {
         .Some("usage: marrow drive cmd <slash-cmd> [--no-wait] [--timeout-ms <ms>] [--game-dir <dir>] [--json]")
     } else if verb == "chat" {
@@ -556,7 +558,7 @@ pub fn is_valid_drive_verb(verb: str) -> bool {
         || verb == "bench"
         || verb == "logs"
         || verb == "events"
-        || verb == "bindings"
+        || verb == "bindings" || verb == "client-trace"
         || verb == "cmd"
         || verb == "chat"
         || verb == "local-msg"
@@ -1168,7 +1170,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
             } else if a == "--region" {
                 crop_region = move v
             } else if a == "--since" {
-                if (sub == "events" || sub == "bench") && since_seen {
+                if (sub == "events" || sub == "bench" || sub == "client-trace") && since_seen {
                     return .Err("duplicate --since flag")
                 }
                 since_seen = true
@@ -1358,6 +1360,30 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
         path = match build_bench_query_path(frames_u, since_u, until_u, bench_detail) {
             .Ok { value } => move value,
             .Err { error } => return .Err(move error),
+        }
+    } else if sub == "client-trace" {
+        if pos.len() > 1u64 {
+            return .Err("unexpected argument '${pos[1u64]}' for 'marrow drive client-trace'")
+        }
+        let op: str = if pos.len() == 0u64 { "read" } else { pos[0u64].clone() }
+        if op == "read" {
+            if since_seen {
+                let .Some(sv) = parse_strict_u64_dec(since) else {
+                    return .Err("invalid --since value '${since}' (expected non-negative integer)")
+                }
+                path = "/trace/client?since=${sv}"
+            } else {
+                path = "/trace/client"
+            }
+        } else if op == "arm" || op == "stop" || op == "clear" {
+            if since_seen {
+                return .Err("--since is only valid with 'marrow drive client-trace read'")
+            }
+            method = "POST"
+            path = "/trace/client/${op}"
+            body = "{}"
+        } else {
+            return .Err("unknown client-trace action '${op}' (expected read, arm, stop, or clear)")
         }
     } else if sub == "bindings" {
         if pos.len() > 0u64 {
@@ -5859,6 +5885,58 @@ priv fn mcp_push_events_output_schema(mut b: std.bytes.Bytes) {
     b.push_str("},\"required\":[\"next_seq\",\"dropped\",\"truncated\",\"decode\",\"entries\"],\"additionalProperties\":true}")
 }
 
+priv fn mcp_push_client_trace_output_schema(mut b: std.bytes.Bytes) {
+    b.push_str(",\"outputSchema\":{\"type\":\"object\",\"description\":\"${MCP_UNTRUSTED_SCHEMA_DESC}\",\"properties\":{")
+    b.push_str("\"ok\":{\"type\":\"boolean\"},")
+    b.push_str("\"armed\":{\"type\":\"boolean\"},")
+    b.push_str("\"gen\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"first_frame\":{\"type\":[\"integer\",\"null\"]},")
+    b.push_str("\"last_frame\":{\"type\":[\"integer\",\"null\"]},")
+    b.push_str("\"frames_observed\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"lost_intervals\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"lost_frames\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"next_seq\":{\"type\":\"integer\",\"minimum\":1},")
+    b.push_str("\"truncated\":{\"type\":\"boolean\"},")
+    b.push_str("\"transitions\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":true}}")
+    b.push_str("},\"required\":[\"armed\",\"gen\"],\"additionalProperties\":true}")
+}
+
+priv fn mcp_build_client_trace_request(args_raw: str) -> Result<(str, str, str), str> {
+    let args_bytes: [u8] = args_raw
+    let ac: std.json.Cursor = std.json.Cursor.new(args_bytes)
+    let action: str = match (try { ac.get_field("action")? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.action: malformed JSON") }) {
+        .None => "read",
+        .Some(fc) => try { fc.as_str()? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.action: expected string") },
+    }
+    let since: Option<u64> = match mcp_get_opt_u64_arg(ac, "since") {
+        .Ok { value } => value,
+        .Err { error } => return .Err(move error),
+    }
+    let consume: bool = match (try { ac.get_field("consume")? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.consume: malformed JSON") }) {
+        .None => false,
+        .Some(cc) => try { cc.as_bool()? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.consume: expected boolean") },
+    }
+    if action == "read" {
+        let pb: std.bytes.Bytes = std.bytes.Bytes.new()
+        pb.push_str("/trace/client")
+        let has_q: bool = false
+        if since is .Some(sv) {
+            pb.push_str("?since=")
+            pb.push_u64(sv)
+            has_q = true
+        }
+        if consume {
+            pb.push_byte(if has_q { '&' } else { '?' })
+            pb.push_str("consume=true")
+        }
+        return .Ok(("GET", bytes_to_str_lossy(pb), ""))
+    }
+    if action == "arm" || action == "stop" || action == "clear" {
+        return .Ok(("POST", "/trace/client/${action}", "{}"))
+    }
+    .Err("Invalid params.arguments.action: expected read, arm, stop, or clear")
+}
+
 priv fn mcp_push_bindings_output_schema(mut b: std.bytes.Bytes) {
     b.push_str(",\"outputSchema\":{\"type\":\"object\",\"description\":\"${MCP_UNTRUSTED_SCHEMA_DESC} Matches indicate potential co-activation only; mappings are never modified.\",\"properties\":{")
     b.push_str("\"available\":{\"type\":\"boolean\"},")
@@ -6048,6 +6126,12 @@ priv fn mcp_tools_list_json_with_opts(dialect: McpDialect, read_only: bool) -> s
         mcp_push_tool_sep(mut b, mut first)
         b.push_str("{\"name\":\"mc_bindings\",\"description\":\"Read a bounded, read-only projection of active client key mappings (GET /bindings) before injecting input, without exposing control credentials. Matches represent potential co-activation only and leave mappings untouched. Returns HTTP 409 on dedicated servers or before the client catalog is published.\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"keys\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64},\"description\":\"Optional list of candidate keys (for example 'o', 't', 'escape', 'left_shift', '79', 'key.keyboard.o', 'mouse.right', or 'mouse1') checked in one read.\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1024,\"default\":256,\"description\":\"Maximum matching entries returned (default 256, clamped to 1024).\"}}}")
         if with_out { mcp_push_bindings_output_schema(mut b) }
+        b.push_byte('}')
+    }
+    if !read_only || mcp_tool_is_read_only("mc_client_trace") {
+        mcp_push_tool_sep(mut b, mut first)
+        b.push_str("{\"name\":\"mc_client_trace\",\"description\":\"Arm, stop, clear, or read the opt-in bounded frame-indexed client loading and camera transition trace (/trace/client*). Disabled by default; records screen/overlay class, loading_layer (none, drawn, suppressed), screen_suppressed, ready, client_loaded, camera_override_active, main camera pose, host tick, and continuity counters (first_frame, last_frame, frames_observed, lost_intervals, lost_frames).\",\"annotations\":{\"readOnlyHint\":false},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"read\",\"arm\",\"stop\",\"clear\"],\"default\":\"read\",\"description\":\"Trace action (default read).\"},\"since\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Inclusive starting transition seq when action is read.\"},\"consume\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Clear and disarm the trace after reading (action=read only).\"}}}")
+        if with_out { mcp_push_client_trace_output_schema(mut b) }
         b.push_byte('}')
     }
     if !read_only || mcp_tool_is_read_only("mc_screenshot") {
@@ -6546,6 +6630,15 @@ priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, 
         }
         max_resp = BINDINGS_HTTP_MAX_RESP
         redacted_get = true
+    } else if tname == "mc_client_trace" {
+        match mcp_build_client_trace_request(args_raw) {
+            .Ok { value: (cm, cp, cb) } => {
+                method = move cm
+                path = move cp
+                body = move cb
+            },
+            .Err { error } => return .Err(move error),
+        }
     } else if tname == "mc_screenshot" {
         is_img = true
         max_resp = 16777216u64
@@ -9051,7 +9144,7 @@ test "cli_issue_2311_mcp_act_and_wait_schemas_and_forwarding" {
     let raw_b: [u8] = raw
     let .Ok { value: doc } = car_parse_json_doc(raw_b) else { assert false; return }
     let .Some(tools_arr) = doc.root().get("tools") else { assert false; return }
-    assert tools_arr.is_array() && tools_arr.len() == 9u64
+    assert tools_arr.is_array() && tools_arr.len() == 10u64
 
     // 1. mc_act advertises every core (16) and bot/world/driver (30) action type in type.enum.
     let .Some(act_tool) = mcp_test_find_tool(tools_arr, "mc_act") else { assert false; return }
@@ -10300,6 +10393,35 @@ test "cli_issue_3134_drive_bench_and_mc_bench_detail" {
     assert mcp_build_tool_request("mc_bench", "{\"detail\":1}") is .Err
 }
 
+test "cli_issue_3137_drive_and_mcp_client_trace" {
+    match parse_drive_args(["drive", "client-trace"], ".") {
+        .Ok { value } => assert value.method == "GET" && value.path == "/trace/client",
+        .Err { .. } => assert false,
+    }
+    match parse_drive_args(["drive", "client-trace", "read", "--since", "4"], ".") {
+        .Ok { value } => assert value.method == "GET" && value.path == "/trace/client?since=4",
+        .Err { .. } => assert false,
+    }
+    for op in ["arm", "stop", "clear"] {
+        match parse_drive_args(["drive", "client-trace", op.clone()], ".") {
+            .Ok { value } => assert value.method == "POST" && value.path == "/trace/client/${op}" && value.body == "{}",
+            .Err { .. } => assert false,
+        }
+    }
+    assert parse_drive_args(["drive", "client-trace", "arm", "--since", "1"], ".") is .Err
+    assert parse_drive_args(["drive", "client-trace", "bogus"], ".") is .Err
+    assert !mcp_tool_is_read_only("mc_client_trace")
+    match mcp_build_tool_request("mc_client_trace", "{\"action\":\"read\",\"since\":2,\"consume\":true}") {
+        .Ok { value } => assert value.method == "GET" && value.path == "/trace/client?since=2&consume=true",
+        .Err { .. } => assert false,
+    }
+    match mcp_build_tool_request("mc_client_trace", "{\"action\":\"arm\"}") {
+        .Ok { value } => assert value.method == "POST" && value.path == "/trace/client/arm",
+        .Err { .. } => assert false,
+    }
+    assert mcp_build_tool_request("mc_client_trace", "{\"action\":\"nope\"}") is .Err
+}
+
 test "cli_issue_2349_mcp_protocol_negotiation_and_structured_content" {
     // 1. Version negotiation across 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25, future, and missing/invalid.
     assert mcp_negotiate_dialect("") == .V2024_11_05
@@ -10351,8 +10473,8 @@ test "cli_issue_2349_mcp_protocol_negotiation_and_structured_content" {
         let list_b: [u8] = list_raw
         let .Ok { value: doc } = car_parse_json_doc(list_b) else { assert false; return }
         let .Some(tools_arr) = doc.root().get("tools") else { assert false; return }
-        assert tools_arr.len() == 9u64
-        for tn in ["mc_state", "mc_tree", "mc_act", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_bindings"] {
+        assert tools_arr.len() == 10u64
+        for tn in ["mc_state", "mc_tree", "mc_act", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_bindings", "mc_client_trace"] {
             let .Some(t) = mcp_test_find_tool(tools_arr, tn) else { assert false; return }
             let .Some(os) = t.get("outputSchema") else { assert false; return }
             assert os.is_object()
@@ -10460,7 +10582,7 @@ test "cli_issue_2375_mcp_read_only_observer_mode" {
         let def_b: [u8] = def_raw
         let .Ok { value: def_doc } = car_parse_json_doc(def_b) else { assert false; return }
         let .Some(def_arr) = def_doc.root().get("tools") else { assert false; return }
-        assert def_arr.len() == 9u64
+        assert def_arr.len() == 10u64
         for tn in ro_names {
             let .Some(t) = mcp_test_find_tool(def_arr, tn) else { assert false; return }
             let .Some(ann) = t.get("annotations") else { assert false; return }

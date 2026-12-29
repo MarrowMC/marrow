@@ -27,6 +27,7 @@ priv const CFG_AGENT_ASSET_RELOAD_RESULT: str = "agent.asset_reload_result"
 priv const CFG_AGENT_CMD_RESULT: str = "agent.cmd_result"
 priv const CFG_AGENT_DRIVER_PLAYER_RESULT: str = "agent.driver_player_result"
 priv const CFG_AGENT_PLAYER_TRACE_JSON: str = "agent.player_trace_json"
+priv const CFG_AGENT_CLIENT_TRACE_JSON: str = "agent.client_trace_json"
 priv const CFG_AGENT_DIG_STATE: str = "agent.dig_state"
 priv const CFG_AGENT_JAVA_BLOCK_ENTITIES: str = "agent.java_block_entities"
 priv const CFG_GL_HOST_SHADOW_ADDR: str = "gl.host_shadow_addr"
@@ -125,6 +126,9 @@ pub const QUERY_AGENT_PLAYER_TRACE: u64 = 36u64
 /// `POST /probe` generation (`gen: u64` LE) followed by packed 16-byte `(dim, x, y, z)` records,
 /// or `0` before any probe registration has occurred.
 pub const QUERY_AGENT_PROBE_BLOCKS_V2: u64 = 37u64
+/// Additive `marrow_query` kind (`HostCoreRuntime.QUERY_AGENT_CLIENT_TRACE`) returning and claiming
+/// the latest pending `/trace/client/*` control command (`gen: u64, op: u8`).
+pub const QUERY_AGENT_CLIENT_TRACE: u64 = 38u64
 // Additive QUERY_* opcodes 22..32 are exported from ctl_router.blood (same namespace runtime).
 
 priv fn clamp_viewport_dim(px: i32, scale: f32) -> i32 {
@@ -7376,6 +7380,7 @@ priv fn rt_cfg_would_change(key: str, val: str) -> bool needs { RtC } {
         || key == CFG_AGENT_ASSET_RELOAD_RESULT
         || key == CFG_AGENT_CMD_RESULT
         || key == CFG_AGENT_DRIVER_PLAYER_RESULT
+        || key == CFG_AGENT_CLIENT_TRACE_JSON
         || key == CFG_UI_CLIPBOARD
         || key == "ui.mc_font_ascii_hex"
         || key == "ui.mc_font_nonlatin_hex"
@@ -15720,6 +15725,17 @@ pub fn rt_query(kind: u64, arg: u64, out_ptr: u64, out_len: u64) -> i64 needs { 
             let written: u64 = agent.take_next_player_trace_bytes(mut core_sl79[0u64].agent, mut buf.view_of_mut())
             write_query_bytes(buf.view_of()[0u64..written], out_ptr, out_len)
         }
+    } else if kind == QUERY_AGENT_CLIENT_TRACE {
+        let need: u64 = agent.next_client_trace_byte_len(core_sl79[0u64].agent)
+        if need == 0u64 {
+            0i64
+        } else if out_ptr == 0u64 || out_len < need {
+            need.to_i64()
+        } else {
+            let buf: Vec<u8> = Vec.filled<u8>(need, 0u8)
+            let written: u64 = agent.take_next_client_trace_bytes(mut core_sl79[0u64].agent, mut buf.view_of_mut())
+            write_query_bytes(buf.view_of()[0u64..written], out_ptr, out_len)
+        }
     } else if kind >= QUERY_CDYLIB_BUDGET && kind <= QUERY_CLOT_SLOT_SPANS {
         rt_query_ext(mut core_sl79[0u64], kind, arg, out_ptr, out_len)
     } else {
@@ -16481,6 +16497,8 @@ priv fn apply_config_inner(
         return if agent.complete_driver_player_result(mut core.agent, val) { 0i32 } else { -2i32 }
     } else if key == CFG_AGENT_PLAYER_TRACE_JSON {
         return if agent.set_player_trace_json(mut core.agent, val) { 0i32 } else { -2i32 }
+    } else if key == CFG_AGENT_CLIENT_TRACE_JSON {
+        return if agent.set_client_trace_json(mut core.agent, val) { 0i32 } else { -2i32 }
     } else if key == CFG_AGENT_JAVA_BLOCK_ENTITIES {
         return if agent.set_java_block_entities(mut core.agent, val) { 0i32 } else { -2i32 }
     } else if key == "fog.rgba" {

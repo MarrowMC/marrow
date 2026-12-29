@@ -74,6 +74,7 @@ public final class DedicatedServerTest {
         "Mc264ClientOptions",
         "Mc264ClientSession",
         "Mc264ClientText",
+        "Mc264ClientTrace",
         "Mc264EmiMenu",
         "Mc264ClientRecipes",
         "Mc264ClientRegistrySwap",

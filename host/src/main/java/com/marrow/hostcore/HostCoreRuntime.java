@@ -2009,6 +2009,19 @@ public final class HostCoreRuntime {
     /** Active {@code POST /probe} generation and validated block positions decoded from {@link #QUERY_AGENT_PROBE_BLOCKS_V2}. */
     public record ProbeBlockBatch(long gen, java.util.List<ProbeBlockPos> blocks) {}
 
+    /** Additive {@code marrow_query} opcode claiming the latest {@code /trace/client/*} control command ({@code runtime.QUERY_AGENT_CLIENT_TRACE}). */
+    public static final long QUERY_AGENT_CLIENT_TRACE = 38L;
+    /** Exact byte length of one {@link #QUERY_AGENT_CLIENT_TRACE} payload ({@code gen: u64, op: u8}). */
+    public static final int AGENT_CLIENT_TRACE_BYTES = 9;
+    /** {@link #QUERY_AGENT_CLIENT_TRACE} operation code for {@code POST /trace/client/arm}. */
+    public static final int CLIENT_TRACE_OP_ARM = 1;
+    /** {@link #QUERY_AGENT_CLIENT_TRACE} operation code for {@code POST /trace/client/stop}. */
+    public static final int CLIENT_TRACE_OP_STOP = 2;
+    /** {@link #QUERY_AGENT_CLIENT_TRACE} operation code for {@code POST /trace/client/clear}. */
+    public static final int CLIENT_TRACE_OP_CLEAR = 3;
+    /** Decoded {@code /trace/client/*} control command claimed from {@link #QUERY_AGENT_CLIENT_TRACE}. */
+    public record ClientTraceControl(long gen, int op) {}
+
     /** Host-only control-key prefix dispatched via {@code marrow_set_config}. */
     public static final String CTL_PREFIX = "marrow.ctl.";
     /** Immutable startup dev-mode control key ({@code "dev=0|1;auto_confirm=0|1"}). */
@@ -2354,6 +2367,8 @@ public final class HostCoreRuntime {
     public static final String CFG_AGENT_DRIVER_PLAYER_RESULT = "agent.driver_player_result";
     /** Config key publishing the bounded opt-in player trace snapshot JSON for {@code GET /trace/player}. */
     public static final String CFG_AGENT_PLAYER_TRACE_JSON = "agent.player_trace_json";
+    /** Config key publishing the bounded opt-in client transition trace snapshot JSON for {@code GET /trace/client}. */
+    public static final String CFG_AGENT_CLIENT_TRACE_JSON = "agent.client_trace_json";
     /** Config key publishing the live Java {@code BlockEntity} count and scope for {@code GET /bench}. */
     public static final String CFG_AGENT_JAVA_BLOCK_ENTITIES = "agent.java_block_entities";
     /** Scope tag for {@link #publishJavaBlockEntities}: server ticking chunks across all loaded dimensions. */
@@ -2377,6 +2392,7 @@ public final class HostCoreRuntime {
     private volatile String lastPublishedServerStateJson;
     private volatile String lastPublishedJavaBlockEntities;
     private volatile String lastPublishedPlayerTraceJson;
+    private volatile String lastPublishedClientTraceJson;
     private volatile DigStateSample lastPublishedDigState;
     private final byte[] digTargetScratch = new byte[AGENT_DIG_TARGET_BYTES];
 
@@ -8679,6 +8695,7 @@ public final class HostCoreRuntime {
         this.lastPublishedServerStateJson = null;
         this.lastPublishedJavaBlockEntities = null;
         this.lastPublishedPlayerTraceJson = null;
+        this.lastPublishedClientTraceJson = null;
         this.lastPublishedDigState = null;
         this.blockEntityLutListener = null;
         this.blockEntityLutBytesScratch = null;
@@ -16217,6 +16234,50 @@ public final class HostCoreRuntime {
         }
         if (setConfig(CFG_AGENT_PLAYER_TRACE_JSON, safe) == 0) {
             lastPublishedPlayerTraceJson = safe;
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Decodes a packed 9-byte {@link #QUERY_AGENT_CLIENT_TRACE} payload ({@code gen: u64 LE, op: u8}),
+     * or returns {@code null} when malformed.
+     */
+    public static ClientTraceControl decodeAgentClientTrace(byte[] raw) {
+        if (raw == null || raw.length != AGENT_CLIENT_TRACE_BYTES) {
+            return null;
+        }
+        long gen = (readLe32(raw, 0) & 0xFFFF_FFFFL) | ((readLe32(raw, 4) & 0xFFFF_FFFFL) << 32);
+        int op = raw[8] & 0xFF;
+        if (op < CLIENT_TRACE_OP_ARM || op > CLIENT_TRACE_OP_CLEAR) {
+            return null;
+        }
+        return new ClientTraceControl(gen, op);
+    }
+
+    /**
+     * Claims the latest pending {@link #QUERY_AGENT_CLIENT_TRACE} ({@code 38}) control command, or
+     * returns {@code null} when the agent is disabled, empty, or unavailable.
+     */
+    public ClientTraceControl pollAgentClientTrace() {
+        if (!agentEnabled) {
+            return null;
+        }
+        byte[] raw = pollBoundedClaimQuery(QUERY_AGENT_CLIENT_TRACE, AGENT_CLIENT_TRACE_BYTES);
+        return raw != null ? decodeAgentClientTrace(raw) : null;
+    }
+
+    /** Publishes the bounded opt-in client transition trace snapshot JSON for {@code GET /trace/client}. */
+    public boolean publishClientTraceJson(String json) {
+        if (!agentEnabled || !backend.isBound()) {
+            return false;
+        }
+        String safe = json != null ? json : "";
+        if (safe.equals(lastPublishedClientTraceJson)) {
+            return true;
+        }
+        if (setConfig(CFG_AGENT_CLIENT_TRACE_JSON, safe) == 0) {
+            lastPublishedClientTraceJson = safe;
             return true;
         }
         return false;

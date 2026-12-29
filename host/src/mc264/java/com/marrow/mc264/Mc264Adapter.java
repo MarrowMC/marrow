@@ -9667,6 +9667,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264AgentDriver.flush(mc, ad.runtime, ad.marrowScreenOpen);
             if (ad.runtime.isInitialized()) {
                 Mc264AgentDriver.publishClientState(mc, ad.runtime, ad.marrowScreenOpen, ad::lookupItemStackMeta);
+                Mc264ClientTrace.onClientTick(ad.runtime);
             }
         }
     }
@@ -12242,6 +12243,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 ad.runtime.drainClientCommands();
             }
             ad.worldBridge.flushPostGui(ad.client, ad.runtime);
+            if (ad.runtime.isAgentEnabled()) {
+                Mc264ClientTrace.onFrameEnd(ad.client, ad.runtime);
+            }
             Mc264WorldItemText witEnd = ad.worldItemText;
             if (witEnd != null) {
                 witEnd.endFrame();

@@ -659,6 +659,8 @@ pub struct AgentServer {
     priv server_state_json: str
     /// Opt-in bounded player movement and resolved-damage trace state (`/trace/player*`).
     priv player_trace: PlayerTraceState
+    /// Opt-in bounded frame-indexed client loading and camera transition trace state (`/trace/client*`).
+    priv client_trace: ClientTraceState
     /// `true` when `client_state_json` reports a non-null `player` object.
     priv client_has_player: bool
     /// `true` when `client_state_json` explicitly includes boolean `client_loaded`.
@@ -1754,6 +1756,7 @@ pub fn new_offline(game_dir: str, mc_ver: str, token: str, port: u32) -> AgentSe
         client_player_pose: .None,
         server_state_json: "",
         player_trace: player_trace_new(),
+        client_trace: client_trace_new(),
         client_has_player: false,
         has_client_loaded: false,
         client_loaded: false,
@@ -3742,6 +3745,7 @@ pub fn clear_extra_state(mut srv: AgentServer) {
     srv.server_state_json = ""
     clear_server_readiness(mut srv)
     clear_player_trace(mut srv)
+    clear_client_trace(mut srv)
     srv.world_probe_body = ""
     srv.probe_has_sampled_tick = false
     srv.probe_sampled_tick = 0i64
@@ -7120,6 +7124,22 @@ priv fn dispatch_http_core(
     if eq_str_bytes("/trace/player/clear", path) {
         if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
         return .Reply(handle_player_trace_clear(mut srv, body))
+    }
+    if eq_str_bytes("/trace/client", path) {
+        if !is_get { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
+        return .Reply(handle_client_trace_get(mut srv, query))
+    }
+    if eq_str_bytes("/trace/client/arm", path) {
+        if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
+        return .Reply(handle_client_trace_arm(mut srv, body))
+    }
+    if eq_str_bytes("/trace/client/stop", path) {
+        if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
+        return .Reply(handle_client_trace_stop(mut srv, body))
+    }
+    if eq_str_bytes("/trace/client/clear", path) {
+        if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
+        return .Reply(handle_client_trace_clear(mut srv, body))
     }
     if eq_str_bytes("/config", path) {
         if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }

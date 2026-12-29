@@ -247,6 +247,50 @@ public final class Mc264HostSpineTest {
             } finally {
                 Mc264PlayerTrace.reset();
             }
+
+            // Issue #3137: Mc264ClientTrace decoder, transitions, suppressed loading screen, gaps, and cap.
+            check(HostCoreRuntime.QUERY_AGENT_CLIENT_TRACE == 38L, "i3137: opcode 38");
+            check(HostCoreRuntime.decodeAgentClientTrace(null) == null, "i3137: null rejected");
+            check(HostCoreRuntime.decodeAgentClientTrace(new byte[8]) == null, "i3137: short rejected");
+            byte[] ctRaw = new byte[] { 5, 0, 0, 0, 0, 0, 0, 0, 1 };
+            HostCoreRuntime.ClientTraceControl ctCtl = HostCoreRuntime.decodeAgentClientTrace(ctRaw);
+            check(ctCtl != null && ctCtl.gen() == 5L && ctCtl.op() == HostCoreRuntime.CLIENT_TRACE_OP_ARM, "i3137: decode arm");
+            ctRaw[8] = 9;
+            check(HostCoreRuntime.decodeAgentClientTrace(ctRaw) == null, "i3137: bad op rejected");
+            Mc264ClientTrace.reset();
+            try {
+                check(!Mc264ClientTrace.isArmed(), "i3137: disarmed by default");
+                Mc264ClientTrace.arm(5L);
+                check(Mc264ClientTrace.isArmed(), "i3137: armed");
+                String loadCls = "net.minecraft.client.gui.screens.LevelLoadingScreen";
+                check(Mc264ClientTrace.recordFrameSample(10L, 1L, null, null, "none", false, true, true, true, 0, 70, 0, 10f, 0f), "i3137: baseline");
+                check(!Mc264ClientTrace.recordFrameSample(11L, 1L, null, null, "none", false, true, true, true, 5, 70, 0, 10f, 0f), "i3137: steady frame skipped");
+                // Gap of 2 frames (12, 13) + single-frame drawn LevelLoadingScreen flash at frame 14.
+                check(Mc264ClientTrace.recordFrameSample(14L, 2L, loadCls, null,
+                    Mc264ClientTrace.classifyLoadingLayer(false, false, true, false),
+                    false, false, false, true, 10, 70, 0, 10f, 0f), "i3137: drawn flash");
+                // Suppressed LevelLoadingScreen control at frame 15.
+                check(Mc264ClientTrace.recordFrameSample(15L, 2L, loadCls, null,
+                    Mc264ClientTrace.classifyLoadingLayer(false, false, true, true),
+                    true, false, false, true, Double.NaN, 70, 0, 10f, 0f), "i3137: suppressed control");
+                String cj = Mc264ClientTrace.encodeSnapshotJson();
+                check(cj.contains("\"first_frame\":10") && cj.contains("\"last_frame\":15"), "i3137: first/last");
+                check(cj.contains("\"frames_observed\":4") && cj.contains("\"lost_intervals\":1") && cj.contains("\"lost_frames\":2"), "i3137: continuity");
+                check(cj.contains("\"loading_layer\":\"drawn\"") && cj.contains("\"loading_layer\":\"suppressed\""), "i3137: draw disposition");
+                // Wraparound cap at MAX_TRANSITIONS = 128.
+                for (int i = 0; i < 140; i++) {
+                    Mc264ClientTrace.recordFrameSample(20L + i, 3L, null, null, "none", false, true, true, (i & 1) == 0, 0, 0, 0, 0f, 0f);
+                }
+                check(Mc264ClientTrace.transitionCount() == Mc264ClientTrace.MAX_TRANSITIONS, "i3137: capped at 128");
+                String cw = Mc264ClientTrace.encodeSnapshotJson();
+                check(cw.contains("\"last_evicted_seq\":15"), "i3137: last_evicted_seq");
+                Mc264ClientTrace.stop(6L);
+                check(!Mc264ClientTrace.isArmed() && Mc264ClientTrace.transitionCount() == Mc264ClientTrace.MAX_TRANSITIONS, "i3137: stop keeps window");
+                Mc264ClientTrace.clear(7L);
+                check(Mc264ClientTrace.transitionCount() == 0, "i3137: clear empties");
+            } finally {
+                Mc264ClientTrace.reset();
+            }
         }
     }
 
