@@ -3722,7 +3722,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_keybind_text_of(st.keybinds.entries[idx], kind)
         })
         let raw: [u8] = txt
-        let _w: u64 = copy_bytes_into(raw, mut out)
+        let hard: u64 = KEYBIND_TEXT_MAX_BYTES.to_u64()
+        let cap: u64 = if out.len() < hard { out.len() } else { hard }
+        let _w: u64 = copy_bytes_into(raw, mut out[0u64..cap])
         raw.len().to_u32()
     }
     fn known_key_count() -> u32 {
@@ -3768,7 +3770,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             }
         })
         let raw: [u8] = txt
-        let _w: u64 = copy_bytes_into(raw, mut out)
+        let hard: u64 = KEYBIND_TEXT_MAX_BYTES.to_u64()
+        let cap: u64 = if out.len() < hard { out.len() } else { hard }
+        let _w: u64 = copy_bytes_into(raw, mut out[0u64..cap])
         raw.len().to_u32()
     }
     fn raw_event() -> Option<RawInputEvent> {

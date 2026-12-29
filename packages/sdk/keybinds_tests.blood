@@ -646,3 +646,68 @@ test "issue_2821_sim_set_keybinds_prunes_removed_ids_and_aliases" {
         assert Input.keybind_down(k_raw)
     }
 }
+
+test "issue_2826_sim_host_keybind_and_known_key_text_cap_1024" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let long_label: str = "A"
+    let r: u64 = 0u64
+    while r < 11u64 {
+        long_label = "${long_label}${long_label}"
+        r += 1u64
+    }
+    assert long_label.len() == 2048u64
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let kk: SimKnownKeyEntry = SimKnownKeyEntry {
+            info: KnownKeyInfo {
+                name_hash: prim.id_hash_full("key.keyboard.c"),
+                code: 6i32,
+                key_type: KEY_TYPE_KEYBOARD,
+                flags: 0u8,
+            },
+            name: "key.keyboard.c",
+            display_name: long_label.clone(),
+        }
+        sim_set_known_keys(mut st, [move kk])
+
+        let info: KeybindInfo = keybind_info_empty()
+        info.id_hash = prim.id_hash_full("key.test.long")
+        info.category_hash = prim.id_hash_full("key.category.test")
+        info.key_code = 6i32
+        info.default_key_code = 6i32
+        let kb: SimKeybindEntry = SimKeybindEntry {
+            info: info,
+            def_id_hash: 0u64,
+            name_key: "key.test.long",
+            display_name: long_label.clone(),
+            category_key: "key.category.test",
+            category_label: "Test",
+            key_name: "key.keyboard.c",
+            key_label: "C",
+            default_key_name: "key.keyboard.c",
+            default_key_label: "C",
+        }
+        sim_set_keybinds(mut st, [move kb])
+    })
+
+    let max_b: u64 = KEYBIND_TEXT_MAX_BYTES.to_u64()
+    assert max_b == 1024u64
+    provide { SimHost(s) } {
+        let buf: [u8; 2049] = [0xEEu8; 2049]
+        assert Input.known_key_text(0u32, KNOWN_KEY_TEXT_DISPLAY_NAME, mut buf[0u64..0u64]) == 2048u32
+        assert buf[0u64] == 0xEEu8
+        assert Input.known_key_text(0u32, KNOWN_KEY_TEXT_DISPLAY_NAME, mut buf[0u64..8u64]) == 2048u32
+        assert buf[7u64] == 65u8 && buf[8u64] == 0xEEu8
+        assert Input.known_key_text(0u32, KNOWN_KEY_TEXT_DISPLAY_NAME, mut buf) == 2048u32
+        assert buf[max_b - 1u64] == 65u8
+        assert buf[max_b] == 0xEEu8
+        assert buf[2047u64] == 0xEEu8 && buf[2048u64] == 0xEEu8
+
+        let kbuf: [u8; 2049] = [0xDDu8; 2049]
+        assert Input.keybind_text(0u32, KEYBIND_TEXT_DISPLAY_NAME, mut kbuf) == 2048u32
+        assert kbuf[max_b - 1u64] == 65u8
+        assert kbuf[max_b] == 0xDDu8
+        assert kbuf[2048u64] == 0xDDu8
+    }
+}
