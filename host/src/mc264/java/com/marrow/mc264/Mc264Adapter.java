@@ -1188,6 +1188,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Path cfgDir = server != null && server.getServerDirectory() != null
                 ? server.getServerDirectory()
                 : runtime.gameDir();
+            touchedDeclMask |= DECL_VANILLA_BLOCK_LIGHT;
             Mc264VanillaBlockLight.applyForLocalConfig(vblDefs, cfgDir, runtime.diagnostics());
             invalidateBlockExtraPublish();
         }
@@ -8084,6 +8085,40 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     // -----------------------------------------------------------------------
 
     private volatile boolean contentRegistered;
+    // Tracks which stateful static declaration handlers have been populated (or invalidated by a
+    // FULL_REBUILD / append swap) so a pristine empty or sparse first freeze skips loading unused
+    // handler classes while swaps back to empty still clear every previously touched handler.
+    private static final int DECL_VILLAGER_THREATS = 1 << 0;
+    private static final int DECL_ENTITY_SOUNDS = 1 << 1;
+    private static final int DECL_VANILLA_BLOCK_LIGHT = 1 << 2;
+    private static final int DECL_REGISTRY_ALIASES = 1 << 3;
+    private static final int DECL_CRAFT_REMAINDERS = 1 << 4;
+    private static final int DECL_BEACON_EFFECTS = 1 << 5;
+    private static final int DECL_STACK_CLICKS = 1 << 6;
+    private static final int DECL_ITEM_USES = 1 << 7;
+    private static final int DECL_ITEM_BREAKS = 1 << 8;
+    private static final int DECL_ENTITY_ADDS = 1 << 9;
+    private static final int DECL_PLANT_SUPPORT = 1 << 10;
+    private static final int DECL_TOOL_CHANGES = 1 << 11;
+    private static final int DECL_ALWAYS_EAT_EFFECTS = 1 << 12;
+    static final int DECL_ALL = (1 << 13) - 1;
+    private static volatile int touchedDeclMask;
+
+    static void markStaticDeclHandlersTouched() {
+        touchedDeclMask = DECL_ALL;
+    }
+
+    static int touchedDeclMaskForTest() {
+        return touchedDeclMask;
+    }
+
+    static boolean shouldRunStatefulDecl(boolean hasInput, int touchedMask, int bit) {
+        return hasInput || (touchedMask & bit) != 0;
+    }
+
+    private static boolean nonEmpty(Object[] arr) {
+        return arr != null && arr.length > 0;
+    }
     private final ConcurrentHashMap<Long, McntDefs.BlockDef> registeredBlockDefsByHash = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Block> registeredBlocksByHash = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Item> registeredItemsByHash = new ConcurrentHashMap<>();
@@ -8295,6 +8330,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     /** Clears all registered-content maps and adapter caches ahead of a {@code FULL_REBUILD} swap. */
     synchronized void resetForFullRegistryRebuild() {
         contentRegistered = false;
+        touchedDeclMask = DECL_ALL;
         registeredBlocksByDefId.clear();
         registeredItemsByDefId.clear();
         if (!runtime.isDedicatedServer()) {
@@ -8386,178 +8422,289 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             return 0;
         }
         contentRegistered = true;
+        final int touched = touchedDeclMask;
+        var vpack = runtime.getVirtualPack();
+        boolean hasVpackData = vpack != null && (vpack.mountedSlotCount() > 0 || vpack.devDataOverrideCount() > 0);
+        if (touched == 0 && !hasVpackData && !runtime.hasRegistrationDefs()) {
+            invalidateBlockExtraPublish();
+            return 0;
+        }
+        int nextTouched = 0;
         McntDefs.BlockDef[] blocks = runtime.blockDefs();
         ItemDef88[] items = runtime.itemDefs();
-        Msh2ShapeReader shapes = runtime.shapeReader();
+        McntDefs.FluidDef[] fluids = runtime.fluidDefs();
         nextBlockDefId = Math.max(nextBlockDefId, blocks.length);
         nextItemDefId = Math.max(nextItemDefId, items.length);
-        HashMap<String, Block> byId = new HashMap<>(Math.max(16, blocks.length * 2));
-        HashMap<Integer, Block> byDefId = new HashMap<>(Math.max(16, blocks.length * 2));
-        int registered = Mc264Fluids.registerLoadedFluids(
-            runtime, runtime.fluidDefs(), blocks, items, byId, registeredBlocksByHash);
+        boolean needBlockMaps = blocks.length > 0 || nonEmpty(fluids);
+        Map<String, Block> byId = needBlockMaps ? new HashMap<>(Math.max(16, blocks.length * 2)) : Collections.emptyMap();
+        Map<Integer, Block> byDefId = needBlockMaps ? new HashMap<>(Math.max(16, blocks.length * 2)) : Collections.emptyMap();
+        int registered = nonEmpty(fluids)
+            ? Mc264Fluids.registerLoadedFluids(runtime, fluids, blocks, items, byId, registeredBlocksByHash)
+            : 0;
         // Register sound events before blocks and items so MBSO open/close sounds resolve mod SoundEvents.
         McntDefs.SoundDef[] sounds = runtime.soundDefs();
         nextSoundDefId = Math.max(nextSoundDefId, sounds.length);
-        registered += registerLoadedSounds(sounds);
+        if (sounds.length > 0) {
+            registered += registerLoadedSounds(sounds);
+        }
         // Register non-dependent blocks (including mutually-linked growing plants, which resolve
         // lazily) first so Stairs.of / WallSign.of / FlowerPot.of resolve in any declaration order.
-        for (int pass = 0; pass < 2; pass++) {
-            boolean stairsPass = pass == 1;
-            for (McntDefs.BlockDef bd : blocks) {
-                int bk = bd.base().kind();
-                boolean isStairs = McntDefs.blockBaseRefsBlock(bk) && !McntDefs.isGrowingPlantKind(bk);
-                if (isStairs != stairsPass) {
-                    continue;
+        if (blocks.length > 0) {
+            Msh2ShapeReader shapes = runtime.shapeReader();
+            for (int pass = 0; pass < 2; pass++) {
+                boolean stairsPass = pass == 1;
+                for (McntDefs.BlockDef bd : blocks) {
+                    int bk = bd.base().kind();
+                    boolean isStairs = McntDefs.blockBaseRefsBlock(bk) && !McntDefs.isGrowingPlantKind(bk);
+                    if (isStairs != stairsPass) {
+                        continue;
+                    }
+                    Identifier parsed = Identifier.tryParse(bd.id());
+                    if (parsed == null) {
+                        runtime.diagnostics().warn("MCNT_BLOCK_ID", "Skipping invalid block ID: " + bd.id());
+                        continue;
+                    }
+                    if (BuiltInRegistries.BLOCK.containsKey(parsed)) {
+                        Block existing = BuiltInRegistries.BLOCK.getValue(parsed);
+                        byId.put(bd.id(), existing);
+                        byDefId.put(bd.defId(), existing);
+                        registeredBlocksByDefId.put(bd.defId(), existing);
+                        long hash = Mc264RegistrySwap.effectiveHash(bd.idHash(), bd.id());
+                        registeredBlocksByHash.putIfAbsent(hash, existing);
+                        registeredBlockDefsByHash.putIfAbsent(hash, bd);
+                        nextBlockDefId = Math.max(nextBlockDefId, bd.defId() + 1);
+                        continue;
+                    }
+                    Block blk = registerBlockDef(bd, parsed, shapes, byId);
+                    if (blk != null && (bd.flags() & McntDefs.BLK_ATTACK_INTERACT) != 0) {
+                        attackInteractBlocks.add(blk);
+                    }
+                    byId.put(bd.id(), blk);
+                    byDefId.put(bd.defId(), blk);
+                    registered++;
                 }
-                Identifier parsed = Identifier.tryParse(bd.id());
-                if (parsed == null) {
-                    runtime.diagnostics().warn("MCNT_BLOCK_ID", "Skipping invalid block ID: " + bd.id());
-                    continue;
-                }
-                if (BuiltInRegistries.BLOCK.containsKey(parsed)) {
-                    Block existing = BuiltInRegistries.BLOCK.getValue(parsed);
-                    byId.put(bd.id(), existing);
-                    byDefId.put(bd.defId(), existing);
-                    registeredBlocksByDefId.put(bd.defId(), existing);
-                    long hash = Mc264RegistrySwap.effectiveHash(bd.idHash(), bd.id());
-                    registeredBlocksByHash.putIfAbsent(hash, existing);
-                    registeredBlockDefsByHash.putIfAbsent(hash, bd);
-                    nextBlockDefId = Math.max(nextBlockDefId, bd.defId() + 1);
-                    continue;
-                }
-                Block blk = registerBlockDef(bd, parsed, shapes, byId);
-                if (blk != null && (bd.flags() & McntDefs.BLK_ATTACK_INTERACT) != 0) {
-                    attackInteractBlocks.add(blk);
-                }
-                byId.put(bd.id(), blk);
-                byDefId.put(bd.defId(), blk);
-                registered++;
             }
         }
-        MarrowBlockBases.validateGrowingPlantLinks(byId.values());
+        if (!byId.isEmpty()) {
+            MarrowBlockBases.validateGrowingPlantLinks(byId.values());
+        }
         McntDefs.EntityDef[] entities = runtime.entityDefs();
-        Mc264ThrownItem.indexDispenseItems(entities);
         // Register entities before items so MSEG SpawnEggItem can bind Item.Properties.spawns(EntityType).
         nextEntityDefId = Math.max(nextEntityDefId, entities.length);
-        for (McntDefs.EntityDef ed : entities) {
-            Identifier parsed = Identifier.tryParse(ed.id);
-            if (parsed == null) {
-                runtime.diagnostics().warn("MCNT_ENTITY_ID", "Skipping invalid entity ID: " + ed.id);
-                continue;
-            }
-            if (BuiltInRegistries.ENTITY_TYPE.containsKey(parsed)) {
-                nextEntityDefId = Math.max(nextEntityDefId, ed.defId + 1);
-                continue;
-            }
-            if (ed.base != null && ed.base.isThrownItem()) {
-                Mc264ThrownItem.register(ed, parsed);
-                nextEntityDefId = Math.max(nextEntityDefId, ed.defId + 1);
-            } else if (ed.base != null && ed.base.isCustomProjectile()) {
-                Mc264Projectiles.register(ed, parsed, runtime);
-                nextEntityDefId = Math.max(nextEntityDefId, ed.defId + 1);
-            } else if (ed.base != null && ed.base.isAnyBoat()) {
-                Mc264Boats.registerBoat(ed, parsed);
-                nextEntityDefId = Math.max(nextEntityDefId, ed.defId + 1);
-            } else if (ed.base != null && ed.base.isZombie()) {
-                Mc264Boats.registerZombie(ed, parsed, runtime);
-                nextEntityDefId = Math.max(nextEntityDefId, ed.defId + 1);
-            } else if (ed.base != null && ed.base.isExtendedBase()) {
-                Mc264EntityBases.register(ed, parsed, runtime);
-                nextEntityDefId = Math.max(nextEntityDefId, ed.defId + 1);
-            } else if ((ed.flags & McntDefs.ENT_NON_LIVING) != 0) {
-                MarrowPlainEntity.register(ed, parsed);
-                Mc264BlockExtras.markPlainEntityRegistered();
-                nextEntityDefId = Math.max(nextEntityDefId, ed.defId + 1);
-            } else {
-                com.marrow.hostcore.McntExtDir.RaiderDef rd = runtime != null
-                    ? runtime.raiderDef(Mc264RegistrySwap.effectiveHash(ed.idHash, ed.id))
-                    : null;
-                if (rd != null) {
-                    Mc264EntityBases.registerRaider(ed, parsed, rd);
+        if (entities.length > 0) {
+            Mc264ThrownItem.indexDispenseItems(entities);
+            for (McntDefs.EntityDef ed : entities) {
+                Identifier parsed = Identifier.tryParse(ed.id);
+                if (parsed == null) {
+                    runtime.diagnostics().warn("MCNT_ENTITY_ID", "Skipping invalid entity ID: " + ed.id);
+                    continue;
+                }
+                if (BuiltInRegistries.ENTITY_TYPE.containsKey(parsed)) {
+                    nextEntityDefId = Math.max(nextEntityDefId, ed.defId + 1);
+                    continue;
+                }
+                if (ed.base != null && ed.base.isThrownItem()) {
+                    Mc264ThrownItem.register(ed, parsed);
+                    nextEntityDefId = Math.max(nextEntityDefId, ed.defId + 1);
+                } else if (ed.base != null && ed.base.isCustomProjectile()) {
+                    Mc264Projectiles.register(ed, parsed, runtime);
+                    nextEntityDefId = Math.max(nextEntityDefId, ed.defId + 1);
+                } else if (ed.base != null && ed.base.isAnyBoat()) {
+                    Mc264Boats.registerBoat(ed, parsed);
+                    nextEntityDefId = Math.max(nextEntityDefId, ed.defId + 1);
+                } else if (ed.base != null && ed.base.isZombie()) {
+                    Mc264Boats.registerZombie(ed, parsed, runtime);
+                    nextEntityDefId = Math.max(nextEntityDefId, ed.defId + 1);
+                } else if (ed.base != null && ed.base.isExtendedBase()) {
+                    Mc264EntityBases.register(ed, parsed, runtime);
+                    nextEntityDefId = Math.max(nextEntityDefId, ed.defId + 1);
+                } else if ((ed.flags & McntDefs.ENT_NON_LIVING) != 0) {
+                    MarrowPlainEntity.register(ed, parsed);
+                    Mc264BlockExtras.markPlainEntityRegistered();
                     nextEntityDefId = Math.max(nextEntityDefId, ed.defId + 1);
                 } else {
-                    registerEntityDef(ed, parsed);
-                }
-            }
-            registered++;
-        }
-        Mc264Boats.applySpawnPlacements(runtime.spawnPlacementDefs(), runtime.diagnostics());
-        Mc264EntityBases.applyVillagerThreats(runtime.villagerThreatDefs());
-        Mc264EntityBases.applyEntitySounds(runtime.entitySoundDefs(), this::resolveSoundByHash, runtime.diagnostics());
-        Mc264VanillaBlockLight.apply(runtime.vanillaBlockLightDefs(), vanillaLightConfigDir(), runtime.diagnostics());
-        invalidateBlockExtraPublish();
-        Mc264BlockPolish.loadRegistryAliases(runtime.getVirtualPack(), runtime.diagnostics());
-        HashMap<Integer, Item> itemsByDefId = new HashMap<>(Math.max(16, items.length * 2));
-        ArrayList<RegisteredModItem> registeredModItems = new ArrayList<>(items.length);
-        java.util.IdentityHashMap<Item, List<McntDefs.ItemTooltipLine>> pendingTooltips = null;
-        boolean collectTooltips = !runtime.isDedicatedServer();
-        // Register items without craft_remainder first so mod-item remainders resolve regardless of order.
-        for (int pass = 0; pass < 2; pass++) {
-            boolean remPass = pass == 1;
-            for (ItemDef88 it : items) {
-                boolean hasRem = it.extras != null && !it.extras.craftRemainder.isEmpty();
-                if (hasRem != remPass) {
-                    continue;
-                }
-                Identifier parsed = Identifier.tryParse(it.id);
-                if (parsed == null) {
-                    runtime.diagnostics().warn("MCNT_ITEM_ID", "Skipping invalid item ID: " + it.id);
-                    continue;
-                }
-                if (BuiltInRegistries.ITEM.containsKey(parsed)) {
-                    Item existing = BuiltInRegistries.ITEM.getValue(parsed);
-                    registeredItemsByDefId.put(it.defId, existing);
-                    itemsByDefId.put(it.defId, existing);
-                    registeredItemsByHash.putIfAbsent(Mc264RegistrySwap.effectiveHash(it.idHash, it.id), existing);
-                    nextItemDefId = Math.max(nextItemDefId, it.defId + 1);
-                    continue;
-                }
-                Item regItem = Mc264ItemProps.registerModItem(it, parsed, byId, byDefId, runtime);
-                if (collectTooltips) {
-                    List<McntDefs.ItemTooltipLine> tips = runtime.itemTooltips(it.defId);
-                    if (tips != null && !tips.isEmpty()) {
-                        if (pendingTooltips == null) {
-                            pendingTooltips = new java.util.IdentityHashMap<>();
-                        }
-                        pendingTooltips.put(regItem, tips);
+                    com.marrow.hostcore.McntExtDir.RaiderDef rd = runtime != null
+                        ? runtime.raiderDef(Mc264RegistrySwap.effectiveHash(ed.idHash, ed.id))
+                        : null;
+                    if (rd != null) {
+                        Mc264EntityBases.registerRaider(ed, parsed, rd);
+                        nextEntityDefId = Math.max(nextEntityDefId, ed.defId + 1);
+                    } else {
+                        registerEntityDef(ed, parsed);
                     }
                 }
-                registeredItemsByDefId.put(it.defId, regItem);
-                itemsByDefId.put(it.defId, regItem);
-                registeredItemsByHash.put(Mc264RegistrySwap.effectiveHash(it.idHash, it.id), regItem);
-                nextItemDefId = Math.max(nextItemDefId, it.defId + 1);
-                registeredModItems.add(new RegisteredModItem(it, regItem));
                 registered++;
             }
-            Mc264ItemProps.resolveDeferredCraftRemainders(runtime.diagnostics());
         }
-        if (pendingTooltips != null) {
-            Mc264ItemTooltips.setStaticTooltipsBatch(pendingTooltips);
+        var spawnPlacements = runtime.spawnPlacementDefs();
+        if (nonEmpty(spawnPlacements)) {
+            Mc264Boats.applySpawnPlacements(spawnPlacements, runtime.diagnostics());
+        }
+        var villagerThreats = runtime.villagerThreatDefs();
+        if (shouldRunStatefulDecl(nonEmpty(villagerThreats), touched, DECL_VILLAGER_THREATS)) {
+            Mc264EntityBases.applyVillagerThreats(villagerThreats);
+            if (nonEmpty(villagerThreats)) nextTouched |= DECL_VILLAGER_THREATS;
+        }
+        var entitySounds = runtime.entitySoundDefs();
+        if (shouldRunStatefulDecl(nonEmpty(entitySounds), touched, DECL_ENTITY_SOUNDS)) {
+            Mc264EntityBases.applyEntitySounds(entitySounds, this::resolveSoundByHash, runtime.diagnostics());
+            if (nonEmpty(entitySounds)) nextTouched |= DECL_ENTITY_SOUNDS;
+        }
+        var vanillaBlockLights = runtime.vanillaBlockLightDefs();
+        if (shouldRunStatefulDecl(nonEmpty(vanillaBlockLights), touched, DECL_VANILLA_BLOCK_LIGHT)) {
+            Mc264VanillaBlockLight.apply(vanillaBlockLights, vanillaLightConfigDir(), runtime.diagnostics());
+            if (nonEmpty(vanillaBlockLights)) nextTouched |= DECL_VANILLA_BLOCK_LIGHT;
+        }
+        invalidateBlockExtraPublish();
+        if (shouldRunStatefulDecl(hasVpackData, touched, DECL_REGISTRY_ALIASES)) {
+            Mc264BlockPolish.loadRegistryAliases(vpack, runtime.diagnostics());
+            if (hasVpackData) nextTouched |= DECL_REGISTRY_ALIASES;
+        }
+        Map<Integer, Item> itemsByDefId = items.length > 0
+            ? new HashMap<>(Math.max(16, items.length * 2))
+            : Collections.emptyMap();
+        List<RegisteredModItem> registeredModItems = items.length > 0
+            ? new ArrayList<>(items.length)
+            : Collections.emptyList();
+        if (items.length > 0) {
+            java.util.IdentityHashMap<Item, List<McntDefs.ItemTooltipLine>> pendingTooltips = null;
+            boolean collectTooltips = !runtime.isDedicatedServer();
+            boolean registeredAnyModItem = false;
+            // Register items without craft_remainder first so mod-item remainders resolve regardless of order.
+            for (int pass = 0; pass < 2; pass++) {
+                boolean remPass = pass == 1;
+                for (ItemDef88 it : items) {
+                    boolean hasRem = it.extras != null && !it.extras.craftRemainder.isEmpty();
+                    if (hasRem != remPass) {
+                        continue;
+                    }
+                    Identifier parsed = Identifier.tryParse(it.id);
+                    if (parsed == null) {
+                        runtime.diagnostics().warn("MCNT_ITEM_ID", "Skipping invalid item ID: " + it.id);
+                        continue;
+                    }
+                    if (BuiltInRegistries.ITEM.containsKey(parsed)) {
+                        Item existing = BuiltInRegistries.ITEM.getValue(parsed);
+                        registeredItemsByDefId.put(it.defId, existing);
+                        itemsByDefId.put(it.defId, existing);
+                        registeredItemsByHash.putIfAbsent(Mc264RegistrySwap.effectiveHash(it.idHash, it.id), existing);
+                        nextItemDefId = Math.max(nextItemDefId, it.defId + 1);
+                        continue;
+                    }
+                    Item regItem = Mc264ItemProps.registerModItem(it, parsed, byId, byDefId, runtime);
+                    registeredAnyModItem = true;
+                    if (collectTooltips) {
+                        List<McntDefs.ItemTooltipLine> tips = runtime.itemTooltips(it.defId);
+                        if (tips != null && !tips.isEmpty()) {
+                            if (pendingTooltips == null) {
+                                pendingTooltips = new java.util.IdentityHashMap<>();
+                            }
+                            pendingTooltips.put(regItem, tips);
+                        }
+                    }
+                    registeredItemsByDefId.put(it.defId, regItem);
+                    itemsByDefId.put(it.defId, regItem);
+                    registeredItemsByHash.put(Mc264RegistrySwap.effectiveHash(it.idHash, it.id), regItem);
+                    nextItemDefId = Math.max(nextItemDefId, it.defId + 1);
+                    registeredModItems.add(new RegisteredModItem(it, regItem));
+                    registered++;
+                }
+                if (shouldRunStatefulDecl(registeredAnyModItem, touched, DECL_CRAFT_REMAINDERS)) {
+                    Mc264ItemProps.resolveDeferredCraftRemainders(runtime.diagnostics());
+                }
+            }
+            if (registeredAnyModItem) {
+                nextTouched |= DECL_CRAFT_REMAINDERS;
+            }
+            if (pendingTooltips != null) {
+                Mc264ItemTooltips.setStaticTooltipsBatch(pendingTooltips);
+            }
+        } else if ((touched & DECL_CRAFT_REMAINDERS) != 0) {
+            Mc264ItemProps.resolveDeferredCraftRemainders(runtime.diagnostics());
         }
         McntDefs.EffectDef[] effects = runtime.effectDefs();
         nextEffectDefId = Math.max(nextEffectDefId, effects.length);
-        registered += registerLoadedEffects(effects);
-        registered += Mc264Potions.registerPotions(runtime.potionDefs(), runtime.diagnostics());
-        Mc264BeaconEffects.apply(runtime.beaconEffectDefs(), runtime.diagnostics());
-        Mc264StackClicks.apply(runtime.stackClickDefs());
-        Mc264ItemUses.apply(runtime.itemUseDefs());
-        Mc264ItemBreaks.apply(runtime.itemBreakDefs());
-        Mc264EntityAdds.apply(runtime.entityAddDefs());
-        Mc264PlantSupport.apply(runtime.plantSupportDefs());
-        Mc264ToolChanges.apply(runtime.toolChangeDefs(), runtime.diagnostics());
+        if (effects.length > 0) {
+            registered += registerLoadedEffects(effects);
+        }
+        var potions = runtime.potionDefs();
+        if (nonEmpty(potions)) {
+            registered += Mc264Potions.registerPotions(potions, runtime.diagnostics());
+        }
+        var beaconEffects = runtime.beaconEffectDefs();
+        if (shouldRunStatefulDecl(nonEmpty(beaconEffects), touched, DECL_BEACON_EFFECTS)) {
+            Mc264BeaconEffects.apply(beaconEffects, runtime.diagnostics());
+            if (nonEmpty(beaconEffects)) nextTouched |= DECL_BEACON_EFFECTS;
+        }
+        var stackClicks = runtime.stackClickDefs();
+        if (shouldRunStatefulDecl(nonEmpty(stackClicks), touched, DECL_STACK_CLICKS)) {
+            Mc264StackClicks.apply(stackClicks);
+            if (nonEmpty(stackClicks)) nextTouched |= DECL_STACK_CLICKS;
+        }
+        var itemUses = runtime.itemUseDefs();
+        if (shouldRunStatefulDecl(nonEmpty(itemUses), touched, DECL_ITEM_USES)) {
+            Mc264ItemUses.apply(itemUses);
+            if (nonEmpty(itemUses)) nextTouched |= DECL_ITEM_USES;
+        }
+        var itemBreaks = runtime.itemBreakDefs();
+        if (shouldRunStatefulDecl(nonEmpty(itemBreaks), touched, DECL_ITEM_BREAKS)) {
+            Mc264ItemBreaks.apply(itemBreaks);
+            if (nonEmpty(itemBreaks)) nextTouched |= DECL_ITEM_BREAKS;
+        }
+        var entityAdds = runtime.entityAddDefs();
+        if (shouldRunStatefulDecl(nonEmpty(entityAdds), touched, DECL_ENTITY_ADDS)) {
+            Mc264EntityAdds.apply(entityAdds);
+            if (nonEmpty(entityAdds)) nextTouched |= DECL_ENTITY_ADDS;
+        }
+        var plantSupports = runtime.plantSupportDefs();
+        if (shouldRunStatefulDecl(nonEmpty(plantSupports), touched, DECL_PLANT_SUPPORT)) {
+            Mc264PlantSupport.apply(plantSupports);
+            if (nonEmpty(plantSupports)) nextTouched |= DECL_PLANT_SUPPORT;
+        }
+        var toolChanges = runtime.toolChangeDefs();
+        if (shouldRunStatefulDecl(nonEmpty(toolChanges), touched, DECL_TOOL_CHANGES)) {
+            Mc264ToolChanges.apply(toolChanges, runtime.diagnostics());
+            if (nonEmpty(toolChanges)) nextTouched |= DECL_TOOL_CHANGES;
+        }
         McntDefs.ParticleDef[] particles = runtime.particleDefs();
         nextParticleDefId = Math.max(nextParticleDefId, particles.length);
-        registered += registerLoadedParticles(particles);
-        registered += playerOps.registerCustomStats(runtime.customStatDefs());
-        registered += playerOps.registerGameRules(runtime.gameRuleDefs());
-        registered += attributes.registerCriterionTriggers(runtime.criterionTriggerDefs());
-        registered += Mc264EntityCombat.registerGameEvents(runtime.gameEventDefs(), runtime.diagnostics());
-        registered += Mc264VillagerPoi.registerPoiTypes(runtime.poiTypeDefs(), runtime.diagnostics());
-        registered += Mc264VillagerPoi.registerVillagerProfessions(runtime.villagerProfDefs(), runtime.diagnostics());
-        playerOps.refreshAlwaysEatEffects(runtime.effectDefs());
+        if (particles.length > 0) {
+            registered += registerLoadedParticles(particles);
+        }
+        var customStats = runtime.customStatDefs();
+        if (nonEmpty(customStats)) {
+            registered += playerOps.registerCustomStats(customStats);
+        }
+        var gameRules = runtime.gameRuleDefs();
+        if (nonEmpty(gameRules)) {
+            registered += playerOps.registerGameRules(gameRules);
+        }
+        var criterionTriggers = runtime.criterionTriggerDefs();
+        if (nonEmpty(criterionTriggers)) {
+            registered += attributes.registerCriterionTriggers(criterionTriggers);
+        }
+        var gameEvents = runtime.gameEventDefs();
+        if (nonEmpty(gameEvents)) {
+            registered += Mc264EntityCombat.registerGameEvents(gameEvents, runtime.diagnostics());
+        }
+        var poiTypes = runtime.poiTypeDefs();
+        if (nonEmpty(poiTypes)) {
+            registered += Mc264VillagerPoi.registerPoiTypes(poiTypes, runtime.diagnostics());
+        }
+        var villagerProfs = runtime.villagerProfDefs();
+        if (nonEmpty(villagerProfs)) {
+            registered += Mc264VillagerPoi.registerVillagerProfessions(villagerProfs, runtime.diagnostics());
+        }
+        if (shouldRunStatefulDecl(effects.length > 0, touched, DECL_ALWAYS_EAT_EFFECTS)) {
+            playerOps.refreshAlwaysEatEffects(effects);
+            if (effects.length > 0) nextTouched |= DECL_ALWAYS_EAT_EFFECTS;
+        }
         McntDefs.CreativeTabDef[] tabs = runtime.creativeTabDefs();
         nextTabDefId = Math.max(nextTabDefId, tabs.length);
-        registered += registerLoadedCreativeTabs(tabs, itemsByDefId, registeredModItems, false);
+        if (tabs.length > 0 || !registeredModItems.isEmpty()) {
+            registered += registerLoadedCreativeTabs(tabs, itemsByDefId, registeredModItems, false);
+        }
+        touchedDeclMask = (touchedDeclMask & ~touched) | nextTouched;
         return registered;
     }
 
@@ -11650,6 +11797,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         } else {
             if (Mc264VanillaBlockLight.isSuppressedForRemoteVanilla()
                 || Mc264VanillaBlockLight.isRemoteConfigActive()) {
+                touchedDeclMask |= DECL_VANILLA_BLOCK_LIGHT;
                 Mc264VanillaBlockLight.applyForLocalConfig(
                     ad.runtime.vanillaBlockLightDefs(), ad.vanillaLightConfigDir(), ad.runtime.diagnostics());
                 ad.invalidateBlockExtraPublish();
@@ -13123,6 +13271,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 || Mc264VanillaBlockLight.isRemoteConfigActive()
                 || Mc264VanillaBlockLight.hasConfigKeys(vblDefs)) {
                 Path vblCfgDir = srv.getServerDirectory() != null ? srv.getServerDirectory() : ad.runtime.gameDir();
+                touchedDeclMask |= DECL_VANILLA_BLOCK_LIGHT;
                 Mc264VanillaBlockLight.applyForLocalConfig(vblDefs, vblCfgDir, ad.runtime.diagnostics());
                 ad.invalidateBlockExtraPublish();
             }

@@ -1981,6 +1981,7 @@ public final class Mc264RegistrySwap {
                 adapter.runtime().appendEffectDefs(addedEffectDefs.toArray(new McntDefs.EffectDef[0]));
                 adapter.refreshAlwaysEatEffects();
             }
+            Mc264Adapter.markStaticDeclHandlersTouched();
             Mc264BeaconEffects.apply(adapter.runtime().beaconEffectDefs(), adapter.runtime().diagnostics());
             Mc264StackClicks.apply(adapter.runtime().stackClickDefs());
             Mc264ItemUses.apply(adapter.runtime().itemUseDefs());

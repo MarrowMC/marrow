@@ -20055,6 +20055,39 @@ public final class HostCoreRuntime {
     public Msh2ShapeReader shapeReader() { return shapeReader; }
     /** Combined {@code required_pack_hash} across mounted {@code .clot} {@code MMET} records (excludes client-only mods). */
     public long requiredPackHash() { return requiredPackHash; }
+    /**
+     * Zero-allocation check returning {@code true} when any declaration table consumed by
+     * registry-freeze content registration is non-empty (including {@code MEXT} tables merged
+     * directly without setting {@link #hasContentDefs}).
+     */
+    public boolean hasRegistrationDefs() {
+        return blockDefs.length > 0
+            || itemDefs.length > 0
+            || fluidDefs.length > 0
+            || soundDefs.length > 0
+            || entityDefs.length > 0
+            || spawnPlacementDefs.length > 0
+            || !villagerThreatsByEntityHash.isEmpty()
+            || !entitySoundsByEntityHash.isEmpty()
+            || vanillaBlockLightDefs.length > 0
+            || effectDefs.length > 0
+            || potionDefs.length > 0
+            || beaconEffectDefs.length > 0
+            || stackClickDefs.length > 0
+            || itemUseDefs.length > 0
+            || itemBreakDefs.length > 0
+            || entityAddDefs.length > 0
+            || plantSupportDefs.length > 0
+            || toolChangeDefs.length > 0
+            || particleDefs.length > 0
+            || customStatDefs.length > 0
+            || gameRuleDefs.length > 0
+            || criterionTriggerDefs.length > 0
+            || gameEventDefs.length > 0
+            || poiTypeDefs.length > 0
+            || villagerProfDefs.length > 0
+            || creativeTabDefs.length > 0;
+    }
     public McntDefs.BlockDef[] blockDefs() { return blockDefs.clone(); }
     public ItemDef88[] itemDefs() { return itemDefs.clone(); }
     ItemDef88 itemDefByHash(long idHash) { return itemDefsByHash.get(Long.valueOf(idHash)); }
