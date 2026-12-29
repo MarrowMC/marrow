@@ -3373,6 +3373,49 @@ int64_t msys_cache_take_to_addr(
     return mc_take_impl(handle, owner_slot, mod_id, mod_id_len, req_id, dst, (size_t)dst_cap, total_len_out);
 }
 
+
+int32_t msys_cache_discard(
+    uint64_t handle,
+    uint32_t owner_slot,
+    const uint8_t *mod_id, size_t mod_id_len,
+    uint64_t req_id
+) {
+    if (owner_slot >= MC_MAX_MOD_SLOTS || req_id == 0u) return 0;
+    if (!mc_valid_mod_id(mod_id, mod_id_len)) return 0;
+
+    char mbuf[MC_MAX_MOD_ID + 1u];
+    memcpy(mbuf, mod_id, mod_id_len);
+    mbuf[mod_id_len] = '\0';
+
+    McStore *s = mc_pin(handle);
+    if (!s) return 0;
+
+    int32_t removed = 0;
+    uint8_t *to_free = NULL;
+
+    mc_mutex_lock(&s->lock);
+    uint64_t cur_gen = s->slot_gen[owner_slot];
+    McUnclaimed *prev = NULL;
+    McUnclaimed *cur = s->unclaimed_head;
+    while (cur != NULL) {
+        if (cur->id == req_id && cur->owner_slot == owner_slot && cur->slot_gen == cur_gen && strcmp(cur->mod_id, mbuf) == 0) {
+            if (prev) prev->next = cur->next; else s->unclaimed_head = cur->next;
+            McModState *ms = mc_mod_find_locked(s, mbuf);
+            if (ms) ms->unclaimed_bytes = mc_sat_sub(ms->unclaimed_bytes, (uint64_t)cur->len);
+            to_free = cur->data;
+            free(cur);
+            removed = 1;
+            break;
+        }
+        prev = cur;
+        cur = cur->next;
+    }
+    mc_mutex_unlock(&s->lock);
+    mc_unpin(s);
+
+    free(to_free);
+    return removed;
+}
 int32_t msys_cache_stats(
     uint64_t handle,
     const uint8_t *game_dir, size_t game_dir_len,

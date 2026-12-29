@@ -774,7 +774,7 @@ test "every operation keeps its number" {
     ])
     check_opcodes(abi_vtable.SVC_CACHE, [
         OP_CACHE_GET, OP_CACHE_PUT, OP_CACHE_DELETE, OP_CACHE_POLL,
-        OP_CACHE_TAKE, OP_CACHE_STATS, OP_CACHE_CLEAR, OP_CACHE_FLUSH,
+        OP_CACHE_TAKE, OP_CACHE_STATS, OP_CACHE_CLEAR, OP_CACHE_FLUSH, OP_CACHE_DISCARD,
     ])
     assert !op_is_valid(abi_vtable.SVC_COUNT, encode_sdk_op(abi_vtable.SVC_COUNT, 1u32))
     // Widened 0x00HH_SSLL helpers in generated opcodes_gen.blood.

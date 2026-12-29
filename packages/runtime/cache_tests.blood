@@ -305,6 +305,42 @@ test "svc_cache caps, vtable compat, NoWorld, CRUD, restart, torn tail, corrupt,
             }
         }
 
+        // 4b. Cache.discard (#2751): releases completed unclaimed get without copying,
+        //     rejects unknown/already-taken/cross-slot IDs, and preserves stored disk record.
+        let gd1: u64 = 0u64
+        let gd2: u64 = 0u64
+        provide { RctMrtInvoker } {
+            provide { marrow.Cache = marrow.BmodCacheLayer(ctx_a) } {
+                assert !marrow.Cache.discard(0u64)
+                assert !marrow.Cache.discard(999_999u64)
+                assert !marrow.Cache.discard(g1)
+                gd1 = marrow.Cache.get(1u64, 100u64)
+                gd2 = marrow.Cache.get(1u64, 102u64)
+            }
+        }
+        rct_wait_idle()
+        provide { RctMrtInvoker } {
+            provide { marrow.Cache = marrow.BmodCacheLayer(ctx_b) } {
+                assert !marrow.Cache.discard(gd1)
+            }
+            provide { marrow.Cache = marrow.BmodCacheLayer(ctx_a) } {
+                assert marrow.Cache.poll(mut done) == 2u32
+                let tiny_d: [u8; 2] = [0u8; 2]
+                assert marrow.Cache.take(gd1, mut tiny_d) == marrow.CACHE_TAKE_TOO_SMALL
+                assert marrow.Cache.discard(gd1)
+                assert !marrow.Cache.discard(gd1)
+                assert marrow.Cache.take(gd1, mut tiny_d) == marrow.CACHE_TAKE_MISSING
+                // Zero-byte unclaimed entry can also be discarded.
+                assert marrow.Cache.discard(gd2)
+                assert !marrow.Cache.discard(gd2)
+            }
+        }
+        let d_req8: [u8; 8] = [1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+        let d_out0: [u8; 0] = []
+        assert rct_raw_mrt_call(abi_vtable.SVC_CACHE, slot_nocap, marrow.OP_CACHE_DISCARD, d_req8, mut out8) == abi_vtable.SVC_ERR_DENIED
+        assert rct_raw_mrt_call(abi_vtable.SVC_CACHE, slot_a, marrow.OP_CACHE_DISCARD, out4, mut out8) == abi_vtable.SVC_ERR_BAD_ARG
+        assert rct_raw_mrt_call(abi_vtable.SVC_CACHE, slot_a, marrow.OP_CACHE_DISCARD, d_req8, mut d_out0) == abi_vtable.SVC_ERR_TOO_SMALL
+
         // 5. world_epoch swap: submit in wid1 (epoch 10), immediately swap to wid2 (epoch 11) and submit.
         let ep1_id: u64 = 0u64
         let ep2_id: u64 = 0u64

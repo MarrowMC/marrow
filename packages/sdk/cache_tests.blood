@@ -176,3 +176,71 @@ test "SimHost Cache covers NoWorld, CRUD, take -1/-4, clear(ns/all), quotas, dis
         assert (Cache.stats().flags & CACHE_STATS_FLAG_DISK_LOW) != 0u32
     }
 }
+
+test "cache_issue_2751_discard_frees_unclaimed_budget_without_copy" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let wid: WorldIdentity = world_identity_empty()
+    wid.source = 1u8
+    wid.world_id[0u64] = 11u8
+    wid.world_epoch = 7u64
+    sim_set_world_identity(s, wid)
+
+    let page: Vec<u8> = Vec.filled<u8>(CACHE_MAX_ENTRY_BYTES, 0x2Au8)
+    let done: [CacheDone; 16] = [cache_done_empty(); 16]
+    provide { SimHost(s) } {
+        assert !Cache.discard(0u64)
+        assert !Cache.discard(999_999u64)
+
+        assert Cache.put(1u64, 1u64, page.view_of()) != 0u64
+        assert Cache.poll(mut done) == 1u32 && done[0u64].status == CACHE_STATUS_OK
+
+        // Fill the entire 64 MiB unclaimed allowance (16 * 4 MiB).
+        let n: u64 = 0u64
+        while n < 16u64 {
+            assert Cache.get(1u64, 1u64) != 0u64
+            n += 1u64
+        }
+        wid.world_id[0u64] = 22u8
+        wid.world_epoch = 8u64
+        sim_set_world_identity(s, wid)
+        assert Cache.poll(mut done) == 16u32
+        let old0: u64 = done[0u64].id
+        let old1: u64 = done[1u64].id
+
+        assert Cache.put(1u64, 1u64, "new") != 0u64
+        assert Cache.poll(mut done) == 1u32 && done[0u64].status == CACHE_STATUS_OK
+        assert Cache.get(1u64, 1u64) == 0u64
+
+        // Short take keeps the buffer unclaimed.
+        let short: [u8; 3] = [0u8; 3]
+        assert Cache.take(old0, mut short) == CACHE_TAKE_TOO_SMALL
+        assert Cache.get(1u64, 1u64) == 0u64
+
+        // Another mod slot cannot discard slot 0's unclaimed buffer.
+        sim_set_active_mod_slot(s, 2u16)
+        assert !Cache.discard(old0)
+        sim_set_active_mod_slot(s, 0u16)
+
+        // Discarding old0 frees 4 MiB without copying; repeat discard is false; take returns MISSING.
+        assert Cache.discard(old0)
+        assert !Cache.discard(old0)
+        assert Cache.take(old0, mut short) == CACHE_TAKE_MISSING
+
+        // Other unclaimed results remain intact.
+        assert Cache.take(old1, mut short) == CACHE_TAKE_TOO_SMALL
+
+        // New-world lookup now succeeds; discarding an already-taken ID returns false.
+        let fresh: u64 = Cache.get(1u64, 1u64)
+        assert fresh != 0u64
+        assert Cache.poll(mut done) == 1u32 && done[0u64].world_epoch == 8u64
+        assert Cache.take(fresh, mut short) == 3i64 && std.bytes.eq(short, "new")
+        assert !Cache.discard(fresh)
+
+        // Stored record in world 7 is untouched after discard.
+        wid.world_id[0u64] = 11u8
+        wid.world_epoch = 9u64
+        sim_set_world_identity(s, wid)
+        assert Cache.stats().entry_count == 1u64
+    }
+}

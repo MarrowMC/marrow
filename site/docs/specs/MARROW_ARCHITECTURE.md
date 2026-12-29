@@ -119,7 +119,7 @@ Every mod crosses two capability firewalls:
 
 ## 4. SDK v3 & Append-Only `.bmod` Vtable ABI v4
 
-`packages/sdk` (`namespace marrow`, `SDK_VERSION = 3`) exposes **17** capability-split, side-scoped services and **1019** opcodes generated from `packages/core/wire/sdk_schema.blood` into `packages/sdk/opcodes_gen.blood` (`SDK_SCHEMA_HASH = 0xD1A3F096F716B70E`):
+`packages/sdk` (`namespace marrow`, `SDK_VERSION = 3`) exposes **17** capability-split, side-scoped services and **1020** opcodes generated from `packages/core/wire/sdk_schema.blood` into `packages/sdk/opcodes_gen.blood` (`SDK_SCHEMA_HASH = 0x29D2A9B094A9095A`):
 
 | ID | Service | Ops | Capability | Side |
 |---:|---|---:|---|---|
@@ -139,7 +139,7 @@ Every mod crosses two capability firewalls:
 | `13` | `Audio` | 11 | `.Audio` | Client |
 | `14` | `Mic` | 5 | `.Mic` | Client |
 | `15` | `Files` | 6 | `.Files` | Common |
-| `16` | `Cache` | 8 | `.Cache` | Common |
+| `16` | `Cache` | 9 | `.Cache` | Common |
 
 - **No silent defaults:** Service traits have no silent fallback bodies; denied or broken `.bmod` calls fail loudly via `VtableInvoker.on_error`.
 - **In-memory testing:** `marrow.SimHost` implements all 17 services with zero JVM or GPU.

@@ -302,6 +302,10 @@ pub shareable service Cache {
     /// Queues an async `fsync` barrier for all dirty shards of the calling mod in the active
     /// world. Returns a non-zero request ID, or `0` when rejected.
     fn flush() -> u64
+    /// Releases a completed, unclaimed `get` payload for `id` owned by the calling mod slot and
+    /// debits its retained unclaimed-byte count without copying the payload. Returns `false` for
+    /// unknown, pending, or already claimed IDs. Leaves stored records and other requests alone.
+    fn discard(id: u64) -> bool
 }
 
 // ---------------------------------------------------------------------------
@@ -479,6 +483,14 @@ pub layer BmodCacheLayer(ctx: VtableCallCtx): Cache needs { VtableInvoker } {
     fn flush() -> u64 {
         let req: [u8; 0] = []
         bmod_call_u64(ctx, abi_vtable.SVC_CACHE, OP_CACHE_FLUSH, req)
+    }
+    fn discard(id: u64) -> bool {
+        if id == 0u64 {
+            return false
+        }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, id)
+        bmod_call_bool(ctx, abi_vtable.SVC_CACHE, OP_CACHE_DISCARD, req)
     }
 }
 
@@ -793,6 +805,24 @@ priv fn sim_cache_take_locked(mut cs: SimCacheState, owner: u32, id: u64, out_ca
     .Err(CACHE_TAKE_MISSING)
 }
 
+priv fn sim_cache_discard_locked(mut cs: SimCacheState, owner: u32, id: u64) -> bool {
+    if id == 0u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < cs.unclaimed.len() {
+        if cs.unclaimed[i].owner_slot == owner && cs.unclaimed[i].id == id {
+            let _: Option<SimCacheUnclaimed> = try {
+                .Some(cs.unclaimed.swap_remove(i)?)
+            } catch {
+                NotFound { .. } => .None,
+            }
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
 priv fn sim_cache_stats_locked(cs: SimCacheState, owner: u32, wid: WorldIdentity) -> CacheStats {
     let active: bool = sim_cache_has_world(wid)
     let (used, total, cnt): (u64, u64, u64) = sim_cache_usage(cs, owner, wid.world_id, active)

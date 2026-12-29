@@ -15542,6 +15542,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_cache_flush_locked(mut st.cache, owner, wid)
         })
     }
+    fn discard(id: u64) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            let owner: u32 = st.active_mod_slot.to_u32()
+            sim_cache_discard_locked(mut st.cache, owner, id)
+        })
+    }
 }
 
 priv fn sim_record_world_text(

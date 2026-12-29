@@ -313,6 +313,31 @@ priv fn svc_cache_take(
     (hdr_n + payload_n).to_i32()
 }
 
+priv fn svc_cache_discard(
+    ch: u64,
+    bh: u64,
+    mod_slot: u32,
+    in_bytes: [u8],
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if in_bytes.len() != 8u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if out_cap < 1u32 {
+        return abi_vtable.SVC_ERR_TOO_SMALL
+    }
+    if out_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let req_id: u64 = wire.get_u64_le(in_bytes, 0u64)
+    let snap: CacheCallSnap = cache_snapshot_caller(bh, mod_slot, false)
+    if req_id == 0u64 || !marrow.cache_is_valid_mod_id(snap.mod_id) {
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    let removed: i32 = sys.SysC.msys_cache_discard(ch, mod_slot, snap.mod_id, req_id)
+    svc_reply_bool(out_ptr, out_cap, removed != 0i32)
+}
 priv fn svc_cache_stats(
     ch: u64,
     bh: u64,
@@ -397,6 +422,8 @@ priv fn svc_dispatch_cache(
     } else if op == marrow.OP_CACHE_FLUSH {
         if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
         svc_cache_submit_simple(ch, bh, mod_slot, marrow.CACHE_OP_FLUSH.to_u32(), 0u64, 0u64, empty, out_ptr, out_cap)
+    } else if op == marrow.OP_CACHE_DISCARD {
+        svc_cache_discard(ch, bh, mod_slot, in_bytes, out_ptr, out_cap)
     } else {
         abi_vtable.SVC_ERR_UNKNOWN_OP
     }

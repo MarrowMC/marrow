@@ -424,6 +424,16 @@ pub shareable extern service SysC {
         mut total_len_out: u64,
     ) -> i64 = "msys_cache_take_to_addr"
 
+    /// Frees the unclaimed `get` payload for `req_id` owned by `(owner_slot, mod_id)` without
+    /// copying it, debiting `unclaimed_bytes`. Returns `1` if removed, or `0` if unknown, pending,
+    /// already claimed, or owned by another slot/generation.
+    fn msys_cache_discard(
+        handle: u64,
+        owner_slot: u32,
+        mod_id: [u8],
+        req_id: u64,
+    ) -> i32 = "msys_cache_discard"
+
     /// Writes a 56-byte little-endian `CacheStats` snapshot into `out` without doing disk I/O.
     /// Returns `0` on success or `-1` on invalid handle/buffer.
     fn msys_cache_stats(

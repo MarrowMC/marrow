@@ -2041,6 +2041,8 @@ pub const OP_CACHE_STATS: u32 = 0x1006u32
 pub const OP_CACHE_CLEAR: u32 = 0x1007u32
 /// Generated SDK vtable opcode for `OP_CACHE_FLUSH`.
 pub const OP_CACHE_FLUSH: u32 = 0x1008u32
+/// Generated SDK vtable opcode for `OP_CACHE_DISCARD`.
+pub const OP_CACHE_DISCARD: u32 = 0x1009u32
 
 /// Total number of canonical SDK services.
 pub const SDK_SERVICE_COUNT: u32 = 17u32
@@ -2049,17 +2051,18 @@ pub const SDK_SERVICE_COUNT: u32 = 17u32
 pub const SDK_SCHEMA_PREFIX_TAG: u64 = 0x5344_4B31_0000_0000u64
 
 /// Total number of canonical SDK v3 opcodes across all services.
-pub const SDK_OP_COUNT: u32 = 1019u32
+pub const SDK_OP_COUNT: u32 = 1020u32
 
 /// Deterministic 64-bit FNV-1a fingerprint of the canonical SDK v3 service and opcode schema.
-pub const SDK_SCHEMA_HASH: u64 = 0xD1A3F096F716B70Eu64
+pub const SDK_SCHEMA_HASH: u64 = 0x29D2A9B094A9095Au64
 
 /// Per-service opcode counts formatted as a compact JSON array for `release.json` and registry `SDK1` matching.
-pub const SDK_OP_COUNTS_JSON: str = "[49,28,4,22,6,181,125,251,263,6,23,22,9,11,5,6,8]"
+pub const SDK_OP_COUNTS_JSON: str = "[49,28,4,22,6,181,125,251,263,6,23,22,9,11,5,6,9]"
 
 /// Returns `true` when `hash` equals `SDK_SCHEMA_HASH` or a verified additive ABI v4 prefix snapshot.
 pub fn is_compatible_sdk_schema_hash(hash: u64) -> bool {
     match hash {
+        0x29D2A9B094A9095Au64 => true,
         0xD1A3F096F716B70Eu64 => true,
         0xDC5AE3885492529Cu64 => true,
         0x25F0FB7D1F65539Eu64 => true,
@@ -2460,7 +2463,7 @@ pub fn op_count_for_service(svc_id: u32) -> u32 {
         13u32 => 11u32,
         14u32 => 5u32,
         15u32 => 6u32,
-        16u32 => 8u32,
+        16u32 => 9u32,
         _ => 0u32,
     }
 }
