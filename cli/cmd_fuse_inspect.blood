@@ -1286,53 +1286,104 @@ priv fn fuse_sibling_member_rank(mrel: str) -> u8 {
     }
 }
 
+priv fn fuse_push_unique_dir(mut dirs: Vec<str>, cand_dir: str) {
+    let i: u64 = 0u64
+    while i < dirs.len() {
+        if dirs[i] == cand_dir {
+            return
+        }
+        i += 1u64
+    }
+    dirs.push(cand_dir.clone())
+}
+
+priv fn fuse_insert_manifest_id_dir(
+    key: str,
+    cand_dir: str,
+    mut id_to_slot: Map<str, u64>,
+    mut dir_buckets: Vec<Vec<str>>,
+) {
+    if key.len() == 0u64 {
+        return
+    }
+    match id_to_slot.lookup(key) {
+        .Some(slot) => {
+            fuse_push_unique_dir(mut dir_buckets[slot], cand_dir)
+        },
+        .None => {
+            let slot: u64 = dir_buckets.len()
+            id_to_slot.insert(key.clone(), slot)
+            dir_buckets.push([cand_dir.clone()])
+        },
+    }
+}
+
 priv fn fuse_insert_ranked_manifest_id(
     key: str,
     cand_dir: str,
     rank: u8,
-    mut id_to_dir: Map<str, str>,
+    mut id_to_slot: Map<str, u64>,
+    mut dir_buckets: Vec<Vec<str>>,
     mut id_to_rank: Map<str, u8>,
 ) {
     if key.len() == 0u64 {
         return
     }
-    let replace: bool = match id_to_rank.lookup(key) {
-        .Some(prev) => rank < prev,
-        .None => true,
-    }
-    if replace {
-        id_to_dir.insert(key.clone(), cand_dir.clone())
-        id_to_rank.insert(key.clone(), rank)
+    match id_to_rank.lookup(key) {
+        .Some(prev) => {
+            if rank < prev {
+                if id_to_slot.lookup(key) is .Some(slot) {
+                    dir_buckets[slot] = [cand_dir.clone()]
+                } else {
+                    let slot: u64 = dir_buckets.len()
+                    id_to_slot.insert(key.clone(), slot)
+                    dir_buckets.push([cand_dir.clone()])
+                }
+                id_to_rank.insert(key.clone(), rank)
+            } else if rank == prev {
+                if id_to_slot.lookup(key) is .Some(slot) {
+                    fuse_push_unique_dir(mut dir_buckets[slot], cand_dir)
+                }
+            }
+        },
+        .None => {
+            let slot: u64 = dir_buckets.len()
+            id_to_slot.insert(key.clone(), slot)
+            dir_buckets.push([cand_dir.clone()])
+            id_to_rank.insert(key.clone(), rank)
+        },
     }
 }
 
-priv fn fuse_find_direct_sibling_dir(sdk_root: str, dep_id: str) -> str needs { std.sys.Fs } {
+priv fn fuse_find_direct_sibling_dir(sdk_root: str, dep_id: str) -> (str, u8) needs { std.sys.Fs } {
     if !is_confined_rel_file_path(dep_id) {
-        return ""
+        return ("", 255u8)
     }
     let roots: Vec<str> = ["mods", "examples", "kits"]
     let ri: u64 = 0u64
     while ri < roots.len() {
         let direct_dir: str = pjoin(pjoin(sdk_root, roots[ri]), dep_id)
         if fs_exists(pjoin(direct_dir, "marrow.blood")) && fuse_dir_provides_id(direct_dir, dep_id) {
-            return direct_dir
+            return (direct_dir, ri.to_u8())
         }
         ri += 1u64
     }
-    ""
+    ("", 255u8)
 }
 
 priv fn fuse_index_workspace_manifests(
     sdk_root: str,
-    mut id_to_dir: Map<str, str>,
-    mut sibling_id_to_dir: Map<str, str>,
+    mut id_to_slot: Map<str, u64>,
+    mut id_buckets: Vec<Vec<str>>,
+    mut sibling_id_to_slot: Map<str, u64>,
+    mut sibling_buckets: Vec<Vec<str>>,
+    mut sibling_ranks: Map<str, u8>,
 ) needs { std.sys.Fs } {
     let .Some(ws_raw) = fs_read_text(pjoin(sdk_root, "workspace.blood")) else {
         return
     }
     let members: Vec<str> = doc_parse_workspace_members(strip_utf8_bom(ws_raw))
     members.sort()
-    let sibling_ranks: Map<str, u8> = Map.new<str, u8>()
     let i: u64 = 0u64
     while i < members.len() {
         let mrel: str = doc_normalize_path(members[i])
@@ -1341,20 +1392,16 @@ priv fn fuse_index_workspace_manifests(
             if fs_read_text(pjoin(cand_dir, "marrow.blood")) is .Some(src) {
                 if tree_parse_manifest_opt(src) is .Some(parsed) {
                     let srank: u8 = fuse_sibling_member_rank(mrel)
-                    if parsed.id.len() > 0u64 && id_to_dir.lookup(parsed.id) is .None {
-                        id_to_dir.insert(parsed.id.clone(), cand_dir.clone())
-                    }
+                    fuse_insert_manifest_id_dir(parsed.id, cand_dir, mut id_to_slot, mut id_buckets)
                     if srank < 255u8 {
-                        fuse_insert_ranked_manifest_id(parsed.id, cand_dir, srank, mut sibling_id_to_dir, mut sibling_ranks)
+                        fuse_insert_ranked_manifest_id(parsed.id, cand_dir, srank, mut sibling_id_to_slot, mut sibling_buckets, mut sibling_ranks)
                     }
                     let pi: u64 = 0u64
                     while pi < parsed.provides.len() {
                         let tok: str = parsed.provides[pi]
-                        if tok.len() > 0u64 && id_to_dir.lookup(tok) is .None {
-                            id_to_dir.insert(tok.clone(), cand_dir.clone())
-                        }
+                        fuse_insert_manifest_id_dir(tok, cand_dir, mut id_to_slot, mut id_buckets)
                         if srank < 255u8 {
-                            fuse_insert_ranked_manifest_id(tok, cand_dir, srank, mut sibling_id_to_dir, mut sibling_ranks)
+                            fuse_insert_ranked_manifest_id(tok, cand_dir, srank, mut sibling_id_to_slot, mut sibling_buckets, mut sibling_ranks)
                         }
                         pi += 1u64
                     }
@@ -1374,9 +1421,13 @@ priv fn fuse_resolve_sdk_manifest_deps(
         return .Ok(())
     }
     let have_ids: Map<str, bool> = Map.new<str, bool>()
+    let have_dirs: Set<str> = Set.new<str>()
     let init_i: u64 = 0u64
     while init_i < mods.len() {
         have_ids.insert(mods[init_i].id.clone(), true)
+        if init_i < mod_dirs.len() {
+            let _ins_d: bool = have_dirs.insert(mod_dirs[init_i].clone())
+        }
         let pi: u64 = 0u64
         while pi < mods[init_i].provides.len() {
             have_ids.insert(mods[init_i].provides[pi].clone(), true)
@@ -1386,8 +1437,11 @@ priv fn fuse_resolve_sdk_manifest_deps(
     }
 
     let ws_indexed: bool = false
-    let ws_id_to_dir: Map<str, str> = Map.new<str, str>()
-    let ws_sibling_id_to_dir: Map<str, str> = Map.new<str, str>()
+    let ws_id_to_slot: Map<str, u64> = Map.new<str, u64>()
+    let ws_id_buckets: Vec<Vec<str>> = Vec.new<Vec<str>>()
+    let ws_sibling_id_to_slot: Map<str, u64> = Map.new<str, u64>()
+    let ws_sibling_buckets: Vec<Vec<str>> = Vec.new<Vec<str>>()
+    let ws_sibling_ranks: Map<str, u8> = Map.new<str, u8>()
     let mi: u64 = 0u64
     while mi < mods.len() {
         let deps_n: u64 = mods[mi].deps.len()
@@ -1397,49 +1451,73 @@ priv fn fuse_resolve_sdk_manifest_deps(
             let is_marrow: bool = dep_id.starts_with("marrow/")
             let is_bare: bool = !is_marrow && !dep_id.contains("/")
             if have_ids.lookup(dep_id) is .None && manifest.is_safe_pkg_id(dep_id) && (is_marrow || is_bare) {
-                let matched_dir: str = ""
+                let matched_dirs: Vec<str> = Vec.new<str>()
                 if is_marrow {
                     let rel: str = dep_id[7u64..dep_id.len()].clone()
                     if is_confined_rel_file_path(rel) {
                         let direct_dir: str = pjoin(sdk_root, rel)
                         if fs_exists(pjoin(direct_dir, "marrow.blood")) && fuse_dir_provides_id(direct_dir, dep_id) {
-                            matched_dir = move direct_dir
+                            matched_dirs.push(move direct_dir)
                         }
                     }
-                    if matched_dir.len() == 0u64 {
+                    if matched_dirs.len() == 0u64 {
                         if !ws_indexed {
                             ws_indexed = true
-                            fuse_index_workspace_manifests(sdk_root, mut ws_id_to_dir, mut ws_sibling_id_to_dir)
+                            fuse_index_workspace_manifests(sdk_root, mut ws_id_to_slot, mut ws_id_buckets, mut ws_sibling_id_to_slot, mut ws_sibling_buckets, mut ws_sibling_ranks)
                         }
-                        if ws_id_to_dir.lookup(dep_id) is .Some(found_dir) {
-                            matched_dir = found_dir.clone()
+                        if ws_id_to_slot.lookup(dep_id) is .Some(slot) {
+                            let bi: u64 = 0u64
+                            while bi < ws_id_buckets[slot].len() {
+                                fuse_push_unique_dir(mut matched_dirs, ws_id_buckets[slot][bi])
+                                bi += 1u64
+                            }
                         }
                     }
                 } else {
-                    matched_dir = fuse_find_direct_sibling_dir(sdk_root, dep_id)
-                    if matched_dir.len() == 0u64 {
-                        if !ws_indexed {
-                            ws_indexed = true
-                            fuse_index_workspace_manifests(sdk_root, mut ws_id_to_dir, mut ws_sibling_id_to_dir)
+                    let (direct_dir, direct_rank): (str, u8) = fuse_find_direct_sibling_dir(sdk_root, dep_id)
+                    if !ws_indexed {
+                        ws_indexed = true
+                        fuse_index_workspace_manifests(sdk_root, mut ws_id_to_slot, mut ws_id_buckets, mut ws_sibling_id_to_slot, mut ws_sibling_buckets, mut ws_sibling_ranks)
+                    }
+                    let ws_rank: u8 = ws_sibling_ranks.lookup(dep_id) ?? 255u8
+                    let best_rank: u8 = if direct_rank < ws_rank { direct_rank } else { ws_rank }
+                    if best_rank < 255u8 {
+                        if direct_rank == best_rank && direct_dir.len() > 0u64 {
+                            fuse_push_unique_dir(mut matched_dirs, direct_dir)
                         }
-                        if ws_sibling_id_to_dir.lookup(dep_id) is .Some(found_dir) {
-                            matched_dir = found_dir.clone()
+                        if ws_rank == best_rank {
+                            if ws_sibling_id_to_slot.lookup(dep_id) is .Some(slot) {
+                                let bi: u64 = 0u64
+                                while bi < ws_sibling_buckets[slot].len() {
+                                    fuse_push_unique_dir(mut matched_dirs, ws_sibling_buckets[slot][bi])
+                                    bi += 1u64
+                                }
+                            }
+                        }
+                        if matched_dirs.len() > 1u64 {
+                            matched_dirs.sort()
                         }
                     }
                 }
-                if matched_dir.len() > 0u64 {
-                    match fuse_load_mod_dir(matched_dir, mut mods, mut mod_dirs) {
-                        .Ok { .. } => {
-                            let added_idx: u64 = mods.len() - 1u64
-                            have_ids.insert(mods[added_idx].id.clone(), true)
-                            let pi: u64 = 0u64
-                            while pi < mods[added_idx].provides.len() {
-                                have_ids.insert(mods[added_idx].provides[pi].clone(), true)
-                                pi += 1u64
-                            }
-                        },
-                        .Err { error } => return .Err(move error),
+                let mdi: u64 = 0u64
+                while mdi < matched_dirs.len() {
+                    let mdir: str = matched_dirs[mdi].clone()
+                    if !have_dirs.contains(mdir) {
+                        match fuse_load_mod_dir(mdir, mut mods, mut mod_dirs) {
+                            .Ok { .. } => {
+                                let _ins_d: bool = have_dirs.insert(mdir)
+                                let added_idx: u64 = mods.len() - 1u64
+                                have_ids.insert(mods[added_idx].id.clone(), true)
+                                let pi: u64 = 0u64
+                                while pi < mods[added_idx].provides.len() {
+                                    have_ids.insert(mods[added_idx].provides[pi].clone(), true)
+                                    pi += 1u64
+                                }
+                            },
+                            .Err { error } => return .Err(move error),
+                        }
                     }
+                    mdi += 1u64
                 }
             }
             di += 1u64
@@ -19203,6 +19281,50 @@ test "issue_3367_fuse_does_not_charge_rejected_releases_to_slot_limit" {
         assert pack.mod_count(mrun.summary.image.view_of()) == 205u32
         assert mrun.summary.lock_text.contains("\"0.2.5\"")
         assert !mrun.summary.lock_text.contains("\"0.2.1\"")
+    }
+}
+
+test "issue_3377_workspace_sibling_lookup_keeps_all_winning_rank_releases" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3377-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let ws: str = pjoin(base, "choice")
+        // `mods/aold` sorts before `mods/newer`, and both share rank 0 (`mods/`).
+        // `examples/harbor_ex` has rank 1 and must remain shadowed by `mods/`.
+        assert fs_write_text(pjoin(ws, "mods/aold/marrow.blood"), "Mod { id: \"harbor\" version: \"0.1.0\" mc: [\"26.4.1\"] caps: [] hooks: [] deps: [] }\n")
+        assert fs_write_text(pjoin(ws, "mods/newer/marrow.blood"), "Mod { id: \"harbor\" version: \"0.2.0\" mc: [\"26.4.1\"] caps: [] hooks: [] deps: [] }\n")
+        assert fs_write_text(pjoin(ws, "examples/harbor_ex/marrow.blood"), "Mod { id: \"harbor\" version: \"0.9.0\" mc: [\"26.4.1\"] caps: [] hooks: [] deps: [] }\n")
+        assert write_workspace_blood(ws, ["mods/aold", "mods/newer", "examples/harbor_ex"])
+
+        let consumer: str = pjoin(base, "consumer")
+        assert fs_write_text(pjoin(consumer, "marrow.blood"), "Mod { id: \"beacon\" version: \"0.1.0\" mc: [\"26.4.1\"] caps: [] hooks: [] deps: [Dep { id: \"harbor\", req: \"=0.2.0\" }] }\n")
+
+        let r_new: FuseRunResult = fuse_mods_from_dir_with_opts(consumer, ws, "26.4.1", false, false, fuse_extra_opts_empty())
+        assert r_new.summary.err.len() == 0u64
+        assert r_new.summary.mod_count == 2u64
+        assert r_new.summary.lock_text.contains("\"0.2.0\"")
+
+        // Pinning the older release also resolves cleanly from the same workspace.
+        assert fs_write_text(pjoin(consumer, "marrow.blood"), "Mod { id: \"beacon\" version: \"0.1.0\" mc: [\"26.4.1\"] caps: [] hooks: [] deps: [Dep { id: \"harbor\", req: \"=0.1.0\" }] }\n")
+        let r_old: FuseRunResult = fuse_mods_from_dir_with_opts(consumer, ws, "26.4.1", false, false, fuse_extra_opts_empty())
+        assert r_old.summary.err.len() == 0u64
+        assert r_old.summary.mod_count == 2u64
+        assert !r_old.summary.lock_text.contains("\"0.2.0\"")
+
+        // Lower-priority `examples/` release (0.9.0) stays shadowed by `mods/`.
+        assert fs_write_text(pjoin(consumer, "marrow.blood"), "Mod { id: \"beacon\" version: \"0.1.0\" mc: [\"26.4.1\"] caps: [] hooks: [] deps: [Dep { id: \"harbor\", req: \"=0.9.0\" }] }\n")
+        let r_ex: FuseRunResult = fuse_mods_from_dir_with_opts(consumer, ws, "26.4.1", false, false, fuse_extra_opts_empty())
+        assert r_ex.summary.err.len() > 0u64
+
+        // Direct `mods/harbor` (0.1.0) does not hide a sibling `mods/newer` (0.2.0) at equal rank.
+        assert fs_write_text(pjoin(ws, "mods/harbor/marrow.blood"), "Mod { id: \"harbor\" version: \"0.0.5\" mc: [\"26.4.1\"] caps: [] hooks: [] deps: [] }\n")
+        assert write_workspace_blood(ws, ["mods/harbor", "mods/aold", "mods/newer", "examples/harbor_ex"])
+        assert fs_write_text(pjoin(consumer, "marrow.blood"), "Mod { id: \"beacon\" version: \"0.1.0\" mc: [\"26.4.1\"] caps: [] hooks: [] deps: [Dep { id: \"harbor\", req: \"=0.2.0\" }] }\n")
+        let r_dir: FuseRunResult = fuse_mods_from_dir_with_opts(consumer, ws, "26.4.1", false, false, fuse_extra_opts_empty())
+        assert r_dir.summary.err.len() == 0u64
+        assert std.bytes.eq(r_dir.summary.image.view_of(), r_new.summary.image.view_of())
     }
 }
 
