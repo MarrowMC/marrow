@@ -21,7 +21,9 @@ import com.mojang.serialization.DataResult;
 import com.mojang.serialization.Decoder;
 import com.mojang.serialization.Dynamic;
 import com.mojang.serialization.DynamicOps;
-import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.Reader;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -409,6 +411,17 @@ public final class MarrowRecipeConditions {
         }
     }
 
+    /**
+     * Parses a UTF-8 JSON {@link Resource} without the redundant 16 KiB {@code BufferedReader}
+     * allocated by {@link Resource#openAsReader()} ({@code InputStreamReader}'s decoder and
+     * Gson's {@code JsonReader} already buffer bytes and chars internally).
+     */
+    static JsonElement parseResourceJson(Resource resource) throws IOException {
+        try (Reader reader = new InputStreamReader(resource.open(), StandardCharsets.UTF_8)) {
+            return StrictJsonParser.parse(reader);
+        }
+    }
+
     private static <A> Either<A, Exception> tryLoadConditionalResource(
         Decoder<A> decoder,
         RegistryOps<JsonElement> ops,
@@ -417,8 +430,8 @@ public final class MarrowRecipeConditions {
         Identifier fileId,
         boolean allowTagNotEmpty
     ) {
-        try (BufferedReader reader = resource.openAsReader()) {
-            JsonElement json = StrictJsonParser.parse(reader);
+        try {
+            JsonElement json = parseResourceJson(resource);
             if (json instanceof JsonObject obj && obj.has(VirtualPackV2.KEY_MARROW_CONDITIONS)) {
                 EvalOutcome outcome = evaluateRootConditions(
                     obj.get(VirtualPackV2.KEY_MARROW_CONDITIONS), key.identifier(), ops, ops, allowTagNotEmpty

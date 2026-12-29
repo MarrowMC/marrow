@@ -3048,7 +3048,49 @@ public final class Mc264PillarNPr1Test {
             }
         }
 
+        private static void testParseResourceJsonDirectParity() throws Exception {
+            // #3798: parseResourceJson matches Resource.openAsReader() + StrictJsonParser.parse
+            // across multibyte UTF-8 buffer boundaries, condition-bearing/edge/invalid JSON, and
+            // always closes the underlying InputStream on both success and failure.
+            for (int pad : new int[] { 0, 1, 1021, 1022, 1023, 1024, 8189, 8190, 8191, 8192, 65535 }) {
+                byte[] bytes = ("{\"type\":\"demo\",\"name\":\"" + "x".repeat(pad) + "\u00e1\u65e5\ud83c\udf3f\"}")
+                    .getBytes(StandardCharsets.UTF_8);
+                final boolean[] closed = { false };
+                var res = new net.minecraft.server.packs.resources.Resource(null, () -> new java.io.ByteArrayInputStream(bytes) {
+                    @Override public void close() throws java.io.IOException { closed[0] = true; super.close(); }
+                });
+                com.google.gson.JsonElement got = MarrowRecipeConditions.parseResourceJson(res);
+                com.google.gson.JsonElement exp;
+                try (var rd = new net.minecraft.server.packs.resources.Resource(null, () -> new java.io.ByteArrayInputStream(bytes)).openAsReader()) {
+                    exp = net.minecraft.util.StrictJsonParser.parse(rd);
+                }
+                check(closed[0] && got.equals(exp) && got.toString().equals(exp.toString()),
+                    "parseResourceJson UTF-8 parity & close pad=" + pad);
+            }
+            for (String s : new String[] { "", "{}", "[]", "1 2", "{\"a\":0,\"a\":1}", "{\"x\":", "\"\\u0061\"",
+                "{\"marrow:conditions\":[{\"type\":\"marrow:config\"}],\"type\":\"example\"}" }) {
+                byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
+                final boolean[] closed = { false };
+                String gotStr, expStr;
+                try {
+                    var res = new net.minecraft.server.packs.resources.Resource(null, () -> new java.io.ByteArrayInputStream(bytes) {
+                        @Override public void close() throws java.io.IOException { closed[0] = true; super.close(); }
+                    });
+                    gotStr = "ok=" + MarrowRecipeConditions.parseResourceJson(res);
+                } catch (RuntimeException ex) {
+                    gotStr = ex.getClass().getName() + ":" + ex.getMessage();
+                }
+                try (var rd = new net.minecraft.server.packs.resources.Resource(null, () -> new java.io.ByteArrayInputStream(bytes)).openAsReader()) {
+                    expStr = "ok=" + net.minecraft.util.StrictJsonParser.parse(rd);
+                } catch (RuntimeException ex) {
+                    expStr = ex.getClass().getName() + ":" + ex.getMessage();
+                }
+                check(closed[0] && gotStr.equals(expStr), "parseResourceJson edge/error parity & close");
+            }
+        }
+
         private static void testMarrowRecipeConditionsLifecycle(RegistryAccess.Frozen regs) throws Exception {
+            testParseResourceJsonDirectParity();
             Path pack1 = Files.createTempDirectory("marrow-pn1-945-p1-");
             Path pack2 = Files.createTempDirectory("marrow-pn1-945-p2-");
             Path layer0 = Files.createTempDirectory("marrow-pn1-945-l0-");
