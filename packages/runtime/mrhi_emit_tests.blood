@@ -6385,3 +6385,81 @@ test "issue_3749_slot_atlas_cache_allocates_only_mounted_sparse_slots" {
         assert atlas_cache_slot_idx(mut c1, 512u64) == 2u64
     }
 }
+test "issue_3750_gui_sprite_preload_filters_before_sort_and_zero_alloc_on_non_gui" {
+    assert !is_extra_gui_sprite_path_bytes("")
+    assert !is_extra_gui_sprite_path_bytes(".png")
+    assert !is_extra_gui_sprite_path_bytes("assets//textures/gui/a.png")
+    assert !is_extra_gui_sprite_path_bytes("data/m/textures/gui/a.png")
+    assert !is_extra_gui_sprite_path_bytes("assets/m/textures/item/a.png")
+    assert !is_extra_gui_sprite_path_bytes("assets/m/textures/gui/a.png.mcmeta")
+    assert !is_extra_gui_sprite_path_bytes(":textures/gui/a.png")
+    assert is_extra_gui_sprite_path_bytes("assets/m/textures/gui/a.png")
+    assert is_extra_gui_sprite_path_bytes("m:textures/gui/sub/b.png")
+
+    provide { sys.SysC, RtC } {
+        // 1. Pack with 64 non-GUI assets (<= 256 B paths): 0 GUI sprites and 0 heap allocations.
+        let cb_none: pack.ClotBuilder = pack.ClotBuilder.new()
+        let k: u64 = 0u64
+        while k < 64u64 {
+            let p: str = if (k % 2u64) == 0u64 {
+                "assets/demo/textures/item/icon_$k.png"
+            } else {
+                "assets/demo/models/item/model_$k.json"
+            }
+            cb_none.add_asset(p, [1u8, 2u8, 3u8, 4u8])
+            k += 1u64
+        }
+        let none_bytes: Vec<u8> = cb_none.finish()
+        let none_addr: u64 = test_alloc_copy(none_bytes.view_of())
+        defer RtC.mrt_free(none_addr)
+        let addrs0: [u64; 2] = [none_addr, 0u64]
+        let lens0: [u64; 2] = [none_bytes.len(), 0u64]
+        let cache0: SlotAtlasCache = slot_atlas_cache_new()
+        let seen0: Map<str, bool> = Map.new<str, bool>()
+        let out0: Vec<GuiSpritePreloadEntry> = Vec.new<GuiSpritePreloadEntry>()
+        let a_before: u64 = std.perf.heap_allocs()
+        collect_clot_slot_gui_sprites(addrs0, lens0, none_addr, none_bytes.len(), mut cache0, mut seen0, mut out0)
+        let a_after: u64 = std.perf.heap_allocs()
+        assert out0.len() == 0u64 && seen0.len() == 0u64
+        assert a_after == a_before
+
+        // 2. Two slots with duplicates, both namespace forms, failed dim lookup, and non-GUI noise.
+        let cb0: pack.ClotBuilder = pack.ClotBuilder.new()
+        cb0.add_asset("assets/demo/textures/item/skip.png", [0u8; 8])
+        cb0.add_asset("assets/demo/textures/gui/z.png", [0u8; 8])
+        cb0.add_asset("demo:textures/gui/a.png", [0u8; 8])
+        let b0: Vec<u8> = cb0.finish()
+        let p0: u64 = test_alloc_copy(b0.view_of())
+        defer RtC.mrt_free(p0)
+
+        let cb1: pack.ClotBuilder = pack.ClotBuilder.new()
+        cb1.add_asset("assets/demo/textures/gui/z.png", [0u8; 8]) // duplicate across slots
+        cb1.add_asset("assets/demo/textures/gui/m.png", [0u8; 8])
+        cb1.add_asset("assets/demo/models/block/x.json", [0u8; 8])
+        let b1: Vec<u8> = cb1.finish()
+        let p1: u64 = test_alloc_copy(b1.view_of())
+        defer RtC.mrt_free(p1)
+
+        let addrs: [u64; 2] = [p0, p1]
+        let lens: [u64; 2] = [b0.len(), b1.len()]
+        let cache: SlotAtlasCache = slot_atlas_cache_new()
+        let seen: Map<str, bool> = Map.new<str, bool>()
+        let entries: Vec<GuiSpritePreloadEntry> = Vec.new<GuiSpritePreloadEntry>()
+        collect_clot_slot_gui_sprites(addrs, lens, p0, b0.len(), mut cache, mut seen, mut entries)
+        collect_clot_slot_gui_sprites(addrs, lens, p1, b1.len(), mut cache, mut seen, mut entries)
+        assert entries.len() == 3u64
+        let order: Vec<u64> = sort_gui_sprite_preload_order(entries.view_of())
+        assert entries[order[0u64]].path == "assets/demo/textures/gui/m.png"
+        assert entries[order[1u64]].path == "assets/demo/textures/gui/z.png"
+        assert entries[order[2u64]].path == "demo:textures/gui/a.png"
+        // Public clot_slots_build_asset_list remains unchanged (all 5 unique paths).
+        let full: Vec<u8> = clot_slots_build_asset_list(addrs, lens, 0u64)
+        let nuls: u64 = 0u64
+        let fi: u64 = 0u64
+        while fi < full.len() {
+            if full[fi] == 0u8 { nuls += 1u64 }
+            fi += 1u64
+        }
+        assert nuls == 4u64
+    }
+}
