@@ -205,21 +205,45 @@ pub fn state_try_claim_domain<T: std.Storable>(domain: u32) -> StateClaim<T> nee
 }
 
 /// Installs `initial` as the calling mod's persistent `T` state box in `domain` and returns
-/// an exclusive lease. Returns `.None` (reclaiming the box) when `domain` is invalid,
-/// concurrently busy, or soft-denied (on the opposite pass of `on_config_reload`, or in `SimHost`
-/// via `sim_set_active_state_domain`). On other hooks where `domain` is denied, the live runtime
-/// returns `SVC_ERR_DENIED` (trapping via `VtableInvoker.on_error` by default).
+/// an exclusive lease, replacing and dropping any prior idle same-type box (foreign-type handles
+/// are overwritten without dropping). Returns `.None` without disturbing the active handle when
+/// `domain` is invalid, currently busy, or soft-denied (on the opposite pass of `on_config_reload`,
+/// or in `SimHost` via `sim_set_active_state_domain`). On other hooks where `domain` is denied,
+/// the live runtime returns `SVC_ERR_DENIED` (trapping via `VtableInvoker.on_error` by default).
 pub fn state_init_domain<T: std.Storable>(domain: u32, move initial: T) -> Option<StateLease<T>> needs { Core } {
     if domain >= STATE_DOMAIN_COUNT {
         return .None
     }
+    let old_h: u64 = Core.state_handle_get_domain(domain)
+    let old_claimed: Option<T> = .None
+    if old_h != 0u64 {
+        match std.hot.try_box_claim<T>(old_h) {
+            .Claimed { value } => {
+                old_claimed = .Some(move value)
+            },
+            .Busy => return .None,
+            .Invalid => {},
+        }
+    }
     let new_h: u64 = match std.hot.try_box_new_shared<T>(move initial) {
         .Ok(val) => val,
-        .Err(_unboxed) => return .None,
+        .Err(_unboxed) => {
+            if move old_claimed is .Some(prev) {
+                let _: Option<T> = std.hot.try_box_put<T>(old_h, move prev)
+            }
+            return .None
+        },
     }
     if !Core.state_handle_set_domain(domain, new_h) || Core.state_handle_get_domain(domain) != new_h {
         let _: Option<T> = std.hot.try_box_into_inner<T>(new_h)
+        if move old_claimed is .Some(prev) {
+            let _: Option<T> = std.hot.try_box_put<T>(old_h, move prev)
+        }
         return .None
+    }
+    if move old_claimed is .Some(prev) {
+        let _: Option<T> = std.hot.try_box_put<T>(old_h, move prev)
+        let _: bool = std.hot.try_box_drop<T>(old_h)
     }
     match std.hot.try_box_claim<T>(new_h) {
         .Claimed { value } => .Some(StateLease { handle: new_h, value: move value }),
@@ -701,6 +725,81 @@ test "state_claim_domain_and_job_state_claim_isolation_and_lifecycle" {
         assert Core.job_state_put(0u64)
     }
     std.sync.Shared.release_mutex<SimState>(move sim)
+}
+
+test "state_init_domain_rejects_busy_and_replaces_idle_cleanly" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    provide { SimHost(sim) } {
+        // Busy client domain preserves the first lease's handle and writes.
+        let .Some(first) = state_init_domain<StateTestBox>(STATE_DOMAIN_CLIENT, StateTestBox { count: 5u32, label_id: 1u64 }) else {
+            assert false
+            return
+        }
+        let first_h: u64 = first.handle
+        assert state_try_claim_domain<StateTestBox>(STATE_DOMAIN_CLIENT) is .Busy
+        assert state_init_domain<StateTestBox>(STATE_DOMAIN_CLIENT, StateTestBox { count: 6u32, label_id: 2u64 }) is .None
+        assert Core.state_handle_get_domain(STATE_DOMAIN_CLIENT) == first_h
+        first.value.count = 7u32
+        state_release<StateTestBox>(move first)
+
+        let .Some(seen) = state_claim_client<StateTestBox>(|| StateTestBox { count: 0u32, label_id: 0u64 }) else {
+            assert false
+            return
+        }
+        assert seen.handle == first_h && seen.value.count == 7u32
+        state_release<StateTestBox>(move seen)
+
+        // Replacing an idle same-type box drops the previous box cleanly (no leak).
+        let .Some(replaced) = state_init_domain<StateTestBox>(STATE_DOMAIN_CLIENT, StateTestBox { count: 9u32, label_id: 3u64 }) else {
+            assert false
+            return
+        }
+        let replaced_h: u64 = replaced.handle
+        assert replaced_h != first_h
+        assert std.hot.try_box_claim<StateTestBox>(first_h) is .Invalid
+        state_release<StateTestBox>(move replaced)
+        state_drop_client<StateTestBox>()
+        assert !std.hot.try_box_drop<StateTestBox>(first_h)
+        assert !std.hot.try_box_drop<StateTestBox>(replaced_h)
+
+        // Busy shared and server domains are also rejected without replacing the active handle.
+        let .Some(sh) = state_init_domain<u64>(STATE_DOMAIN_SHARED, 10u64) else { assert false; return }
+        assert state_init_domain<u64>(STATE_DOMAIN_SHARED, 20u64) is .None
+        sh.value = 15u64
+        state_release<u64>(move sh)
+        let .Some(sh2) = state_claim<u64>(|| 0u64) else { assert false; return }
+        assert sh2.value == 15u64
+        state_release<u64>(move sh2)
+        state_drop<u64>()
+
+        let .Some(sv) = state_init_domain<u64>(STATE_DOMAIN_SERVER, 30u64) else { assert false; return }
+        assert state_init_domain<u64>(STATE_DOMAIN_SERVER, 40u64) is .None
+        sv.value = 35u64
+        state_release<u64>(move sv)
+        // Soft-denied domain returns None without disturbing the parked server box.
+        sim_set_active_state_domain(sim, STATE_DOMAIN_CLIENT)
+        assert state_init_domain<u64>(STATE_DOMAIN_SERVER, 99u64) is .None
+        sim_set_active_state_domain(sim, STATE_DOMAIN_SHARED)
+        let .Some(sv2) = state_claim_server<u64>(|| 0u64) else { assert false; return }
+        assert sv2.value == 35u64
+        state_release<u64>(move sv2)
+        state_drop_server<u64>()
+
+        // Foreign-type handle in the slot is overwritten without dropping the foreign box.
+        let .Ok(other_h) = std.hot.try_box_new_shared<StateTestOther>(StateTestOther { flag: true }) else {
+            assert false
+            return
+        }
+        assert Core.state_handle_set_domain(STATE_DOMAIN_CLIENT, other_h)
+        let .Some(fresh) = state_init_domain<StateTestBox>(STATE_DOMAIN_CLIENT, StateTestBox { count: 1u32, label_id: 1u64 }) else {
+            assert false
+            return
+        }
+        state_release<StateTestBox>(move fresh)
+        state_drop_client<StateTestBox>()
+        assert std.hot.try_box_drop<StateTestOther>(other_h)
+    }
 }
 
 /// Typed block-interaction, placement, break, or neighbor-change event snapshot.
