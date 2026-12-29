@@ -812,6 +812,7 @@ public final class BulkNetScheduler {
         boolean marrowPeer;
         boolean bulkPeer;
         boolean helloDirty;
+        boolean sentInitialHello;
         boolean policyDirty;
         boolean sentInitialPolicy;
         boolean lastMemoryLocal;
@@ -821,6 +822,7 @@ public final class BulkNetScheduler {
         int cx;
         int cz;
 
+        final LinkedHashSet<SubKey> sentSubs = new LinkedHashSet<>();
         final LinkedHashSet<SubKey> remoteSubs = new LinkedHashSet<>();
         final HashMap<Long, Integer> remoteSubCountByMod = new HashMap<>();
 
@@ -1066,6 +1068,8 @@ public final class BulkNetScheduler {
         p.lastMemoryLocal = memoryLocal;
         if (!p.marrowPeer) {
             p.marrowPeer = true;
+            p.sentInitialHello = false;
+            p.sentSubs.clear();
             p.helloDirty = true;
             if (serverSide) {
                 p.policyDirty = true;
@@ -1955,17 +1959,67 @@ public final class BulkNetScheduler {
             }
         }
         if (p.helloDirty && p.marrowPeer) {
-            List<SubKey> all = new ArrayList<>(localSubs);
             boolean ok = true;
-            if (all.isEmpty()) {
-                ok = sender.send(p.peerId, encodeHello(HELLO_FLAG_RESET, all, 0, 0));
+            if (!p.sentInitialHello) {
+                List<SubKey> all = new ArrayList<>(localSubs);
+                if (all.isEmpty()) {
+                    ok = sender.send(p.peerId, encodeHello(HELLO_FLAG_RESET, all, 0, 0));
+                    if (ok) {
+                        p.sentSubs.clear();
+                        p.sentInitialHello = true;
+                    }
+                } else {
+                    for (int off = 0; off < all.size(); off += MAX_HELLO_ENTRIES_PER_FRAME) {
+                        int cnt = Math.min(MAX_HELLO_ENTRIES_PER_FRAME, all.size() - off);
+                        int flags = off == 0 ? HELLO_FLAG_RESET : 0;
+                        if (!sender.send(p.peerId, encodeHello(flags, all, off, cnt))) {
+                            ok = false;
+                            break;
+                        }
+                        if (off == 0) {
+                            p.sentSubs.clear();
+                            p.sentInitialHello = true;
+                        }
+                        for (int i = off; i < off + cnt; i++) {
+                            p.sentSubs.add(all.get(i));
+                        }
+                    }
+                }
             } else {
-                for (int off = 0; off < all.size(); off += MAX_HELLO_ENTRIES_PER_FRAME) {
-                    int cnt = Math.min(MAX_HELLO_ENTRIES_PER_FRAME, all.size() - off);
-                    int flags = off == 0 ? HELLO_FLAG_RESET : 0;
-                    if (!sender.send(p.peerId, encodeHello(flags, all, off, cnt))) {
+                // Emit deltas (removals before additions) so refreshing >1,024 subscriptions never
+                // withdraws surviving channels in later frames or transiently exceeds peer/mod caps.
+                List<SubKey> removed = new ArrayList<>();
+                for (SubKey k : p.sentSubs) {
+                    if (!localSubs.contains(k)) {
+                        removed.add(k);
+                    }
+                }
+                List<SubKey> added = new ArrayList<>();
+                for (SubKey k : localSubs) {
+                    if (!p.sentSubs.contains(k)) {
+                        added.add(k);
+                    }
+                }
+                for (int off = 0; off < removed.size(); off += MAX_HELLO_ENTRIES_PER_FRAME) {
+                    int cnt = Math.min(MAX_HELLO_ENTRIES_PER_FRAME, removed.size() - off);
+                    if (!sender.send(p.peerId, encodeHello(HELLO_FLAG_REMOVE, removed, off, cnt))) {
                         ok = false;
                         break;
+                    }
+                    for (int i = off; i < off + cnt; i++) {
+                        p.sentSubs.remove(removed.get(i));
+                    }
+                }
+                if (ok) {
+                    for (int off = 0; off < added.size(); off += MAX_HELLO_ENTRIES_PER_FRAME) {
+                        int cnt = Math.min(MAX_HELLO_ENTRIES_PER_FRAME, added.size() - off);
+                        if (!sender.send(p.peerId, encodeHello(0, added, off, cnt))) {
+                            ok = false;
+                            break;
+                        }
+                        for (int i = off; i < off + cnt; i++) {
+                            p.sentSubs.add(added.get(i));
+                        }
                     }
                 }
             }

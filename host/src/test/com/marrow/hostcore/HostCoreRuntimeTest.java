@@ -13061,6 +13061,109 @@ public final class HostCoreRuntimeTest {
         }
         check(fs.onInboundFrame(6, BulkNetScheduler.encodeHello(0, List.of(new BulkNetScheduler.SubKey(9999L, 0)), 0, 1), ft, false)
             == BulkNetScheduler.InboundResult.REJECTED_LIMIT, "i369: HELLO >4096/peer rejected");
+
+        // #2692: Multi-frame (>1,024) subscription refresh emits deltas (removals before additions)
+        // so surviving channels in later frames are never withdrawn or cancelled with PEER_MISSING.
+        for (int fullMods : new int[] { 3, 4 }) {
+            BulkNetScheduler s2692 = new BulkNetScheduler(true, BulkNetScheduler.Policy.defaults());
+            BulkNetScheduler c2692 = new BulkNetScheduler(false, BulkNetScheduler.Policy.defaults());
+            BulkNetScheduler.LinkState mem = new BulkNetScheduler.LinkState(
+                true, true, BulkNetScheduler.MEMORY_LOCAL_TICK_BYTES, true);
+            c2692.onMarrowPeerReady(BulkNetScheduler.SERVER_PEER_ID, true);
+            s2692.onMarrowPeerReady(9, true);
+            for (int m = 0; m < fullMods; m++) {
+                long mh = 0x2692_0000L + m + 1L;
+                for (int ch = 0; ch < BulkNetScheduler.MAX_SUBS_PER_MOD; ch++) {
+                    check(c2692.subscribe(mh, ch, true), "i2692: sub m=" + m + " ch=" + ch);
+                }
+            }
+            long fifth = 0x2692_00FFL;
+            check(c2692.subscribe(fifth, 17, true), "i2692: sub 17");
+            check(c2692.subscribe(fifth, 18, true), "i2692: sub 18");
+            long t0 = 50_000_000_000L;
+            c2692.drainTick(t0, 10.0, pid -> mem, (pid, f) -> {
+                check(s2692.onInboundFrame(9, f, t0, true) == BulkNetScheduler.InboundResult.ACCEPTED,
+                    "i2692: initial hello accepted (fullMods=" + fullMods + ")");
+                return true;
+            });
+            check(s2692.peerHasChannel(9, fifth, 17), "i2692: initial has 17");
+            check(s2692.peerHasChannel(9, fifth, 18), "i2692: initial has 18");
+            // Drain initial control records from server RX before queueing test transfers.
+            s2692.flushRx(new BulkNetScheduler.RxSink() {
+                @Override public boolean pushControl(byte[] rec) { return true; }
+                @Override public boolean pushData(byte[] rec) { return true; }
+            });
+            byte[] snap = new byte[131_232];
+            checkEq(BulkNetScheduler.STATUS_OK, s2692.enqueueTx(1L, fifth, 9, 17, 1, 0, snap), "i2692: enqueue 17");
+            checkEq(BulkNetScheduler.STATUS_OK, s2692.enqueueTx(2L, fifth, 9, 18, 1, 0, new byte[64]), "i2692: enqueue 18");
+
+            // Unsubscribe only channel 18, and swap a channel on a full 256-sub mod in the same tick.
+            check(c2692.subscribe(fifth, 18, false), "i2692: unsub 18");
+            long firstMod = 0x2692_0001L;
+            check(c2692.subscribe(firstMod, 0, false), "i2692: unsub m0:0");
+            check(c2692.subscribe(firstMod, 256, true), "i2692: sub m0:256");
+            long t1 = t0 + 50_000_000L;
+            boolean[] sawReset = { false };
+            c2692.drainTick(t1, 10.0, pid -> mem, (pid, f) -> {
+                if ((f[5] & 0xFF) == BulkNetScheduler.MBL1_OP_HELLO) {
+                    int hflags = BulkNetScheduler.le16(f, 6);
+                    if ((hflags & BulkNetScheduler.HELLO_FLAG_RESET) != 0) sawReset[0] = true;
+                }
+                check(s2692.onInboundFrame(9, f, t1, true) == BulkNetScheduler.InboundResult.ACCEPTED,
+                    "i2692: delta hello accepted (fullMods=" + fullMods + ")");
+                return true;
+            });
+            check(!sawReset[0], "i2692: refresh uses delta without RESET");
+            check(s2692.peerHasChannel(9, fifth, 17), "i2692: 17 stays subscribed");
+            check(!s2692.peerHasChannel(9, fifth, 18), "i2692: 18 removed");
+            check(!s2692.peerHasChannel(9, firstMod, 0) && s2692.peerHasChannel(9, firstMod, 256),
+                "i2692: full-mod swap accepted (remove before add)");
+            checkEq(131_232L, s2692.peerQueuedTxBytes(9), "i2692: 17 transfer stays queued (fullMods=" + fullMods + ")");
+            List<Long> doneIds = new ArrayList<>();
+            List<Integer> doneStatuses = new ArrayList<>();
+            s2692.flushRx(new BulkNetScheduler.RxSink() {
+                @Override public boolean pushControl(byte[] rec) {
+                    if ((rec[5] & 0xFF) == BulkNetScheduler.MBN1_RX_EVENT) {
+                        doneIds.add(BulkNetScheduler.le64(rec, 16));
+                        doneStatuses.add(rec[33] & 0xFF);
+                    }
+                    return true;
+                }
+                @Override public boolean pushData(byte[] rec) { return true; }
+            });
+            checkEq(1, doneIds.size(), "i2692: only transfer 2 cancelled");
+            checkEq(2L, doneIds.get(0).longValue(), "i2692: cancelled id is 2");
+            checkEq(BulkNetScheduler.STATUS_PEER_MISSING, doneStatuses.get(0).intValue(), "i2692: status PEER_MISSING");
+        }
+
+        // #2692: Partial send failure on frame 2 of initial >1,024 HELLO resumes as a delta without re-sending RESET.
+        {
+            BulkNetScheduler sp = new BulkNetScheduler(true, BulkNetScheduler.Policy.defaults());
+            BulkNetScheduler cp = new BulkNetScheduler(false, BulkNetScheduler.Policy.defaults());
+            BulkNetScheduler.LinkState mem = new BulkNetScheduler.LinkState(
+                true, true, BulkNetScheduler.MEMORY_LOCAL_TICK_BYTES, true);
+            cp.onMarrowPeerReady(BulkNetScheduler.SERVER_PEER_ID, true);
+            sp.onMarrowPeerReady(9, true);
+            for (int m = 0; m < 4; m++) {
+                long mh = 0x2693_0000L + m + 1L;
+                for (int ch = 0; ch < 256; ch++) cp.subscribe(mh, ch, true);
+            }
+            cp.subscribe(0x2693_00FFL, 17, true);
+            int[] sent = { 0 };
+            cp.drainTick(60_000_000_000L, 10.0, pid -> mem, (pid, f) -> {
+                if (++sent[0] == 2) return false;
+                check(sp.onInboundFrame(9, f, 60_000_000_000L, true) == BulkNetScheduler.InboundResult.ACCEPTED, "i2692: part 1 ok");
+                return true;
+            });
+            check(!sp.peerHasChannel(9, 0x2693_00FFL, 17), "i2692: part 2 not yet delivered");
+            boolean[] sawReset2 = { false };
+            cp.drainTick(60_050_000_000L, 10.0, pid -> mem, (pid, f) -> {
+                if ((BulkNetScheduler.le16(f, 6) & BulkNetScheduler.HELLO_FLAG_RESET) != 0) sawReset2[0] = true;
+                check(sp.onInboundFrame(9, f, 60_050_000_000L, true) == BulkNetScheduler.InboundResult.ACCEPTED, "i2692: part 2 retry ok");
+                return true;
+            });
+            check(!sawReset2[0] && sp.peerHasChannel(9, 0x2693_00FFL, 17), "i2692: resumed without RESET");
+        }
     }
 
     private static void testIssue363And364WorldQueryCodecMcaAndQueue(Path tmp) throws Exception {
