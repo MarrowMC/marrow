@@ -511,6 +511,38 @@ test "issue_1401_set_map_scan_codec_and_simhost" {
     assert sim_map_scan(s, -1i32) is .None
 }
 
+test "issue_3186_sim_rejects_client_domain_tracking_and_movement_reads" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let pos: Vec3d = Vec3d { x: 0.5f64, y: 199.0f64, z: 0.5f64 }
+    let vel: Vec3d = Vec3d { x: 1.5f64, y: -0.25f64, z: 0.5f64 }
+    let _p = sim_add_player(s, 42u32, 0i32, pos)
+    sim_set_player_tracks_chunk(s, 42u32, 0i32, -2i32, 7i32, true)
+    sim_set_player_known_movement(s, 42u32, .Some(vel))
+    sim_set_player_move_discontinuities(s, 42u32, 12u64)
+
+    provide { SimHost(s) } {
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert WorldRead.player_tracks_chunk(42u32, 0i32, -2i32, 7i32)
+        let .Some(sv) = WorldRead.player_known_movement(42u32) else { assert false; return }
+        assert sv.x == 1.5f64 && sv.y == -0.25f64 && sv.z == 0.5f64
+        let .Some(ss) = WorldRead.player_movement_sample(42u32) else { assert false; return }
+        assert ss.discontinuities == 12u64
+
+        // Client domain must refuse all three server-only reads.
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert !WorldRead.player_tracks_chunk(42u32, 0i32, -2i32, 7i32)
+        assert WorldRead.player_known_movement(42u32) is .None
+        assert WorldRead.player_movement_sample(42u32) is .None
+
+        // Returning to server domain still reads the intact fixtures.
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert WorldRead.player_tracks_chunk(42u32, 0i32, -2i32, 7i32)
+        assert WorldRead.player_known_movement(42u32).is_some()
+        assert WorldRead.player_movement_sample(42u32).is_some()
+    }
+}
+
 test "issue_1479_chunk_ticket_ticking_bounds_and_simhost" {
     assert CHUNK_TICKET_TICKING_MAX_RADIUS == 16u8
     assert CHUNK_TICKET_TICKING_MAX_TICKS == 72_000u32
