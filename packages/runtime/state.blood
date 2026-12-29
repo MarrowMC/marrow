@@ -1002,12 +1002,16 @@ pub struct HostBridge {
     pub mod_screen_press_mask: u16
     /// Cached bitwise OR of `mod_held_actions` across all `MAX_MOD_SLOTS` slots.
     pub mod_held_union: u32
+    /// Per-bit count of mod slots holding each `mod_held_actions` bit (`0..31`) for `O(1)` release.
+    pub mod_held_action_counts: [u16; 32]
     /// Last effective mod hold mask pushed to the host via `wire.CMD_INPUT_WRITE`.
     pub last_sent_hold_mask: u32
     /// Per-mod-slot (`MAX_MOD_SLOTS`) held movement-input bitmask (`InputWrite.movement_set_held`, `MOVE_HELD_*`).
     pub mod_held_movement: Vec<u32>
     /// Cached bitwise OR of `mod_held_movement` across all `MAX_MOD_SLOTS` slots.
     pub mod_held_movement_union: u32
+    /// Per-bit count of mod slots holding each `MOVE_HELD_*` bit (`0..7`) for `O(1)` release.
+    pub mod_held_movement_counts: [u16; 8]
     /// 1024-bit mask of mod slots awaiting a host-side `SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD(slot, 0)` clear.
     pub mod_move_clear_pending: [u64; 16]
     /// `true` when at least one bit in `mod_move_clear_pending` is set.
@@ -2322,9 +2326,11 @@ pub fn HostBridge.new() -> HostBridge {
         mod_screen_press_words: [0u64; 16],
         mod_screen_press_mask: 0u16,
         mod_held_union: 0u32,
+        mod_held_action_counts: [0u16; 32],
         last_sent_hold_mask: 0u32,
         mod_held_movement: Vec.filled<u32>(MAX_MOD_SLOTS.to_u64(), 0u32),
         mod_held_movement_union: 0u32,
+        mod_held_movement_counts: [0u16; 8],
         mod_move_clear_pending: [0u64; 16],
         mod_move_clear_dirty: false,
         bot_input: NO_INPUT,
@@ -3166,30 +3172,96 @@ pub fn rt_input_effective_actions(b: HostBridge) -> u32 {
     (b.raw_actions | mod_mask) & wire.ACTION_VALID_MASK
 }
 
-/// Recomputes `b.mod_held_union` as the bitwise OR across all `MAX_MOD_SLOTS` slots.
+@budget(max_heap_allocs: 0)
+priv fn rt_apply_hold_delta(mut b: HostBridge, added: u32, removed: u32) {
+    let add_m: u64 = (added & wire.ACTION_VALID_MASK).to_u64()
+    while add_m != 0u64 {
+        let bi: u64 = std.u64.trailing_zeros(add_m)
+        add_m = add_m & (add_m - 1u64)
+        b.mod_held_action_counts[bi] += 1u16
+    }
+    let u: u32 = (b.mod_held_union | added) & wire.ACTION_VALID_MASK
+    let rem_m: u64 = (removed & wire.ACTION_VALID_MASK).to_u64()
+    while rem_m != 0u64 {
+        let bi: u64 = std.u64.trailing_zeros(rem_m)
+        rem_m = rem_m & (rem_m - 1u64)
+        let c: u16 = b.mod_held_action_counts[bi]
+        let nc: u16 = if c > 0u16 { c - 1u16 } else { 0u16 }
+        b.mod_held_action_counts[bi] = nc
+        if nc == 0u16 {
+            u = u & (~(1u32 << bi.to_u32()))
+        }
+    }
+    b.mod_held_union = u
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rt_apply_movement_delta(mut b: HostBridge, added: u32, removed: u32) {
+    let add_m: u64 = (added & marrow.MOVE_HELD_MASK).to_u64()
+    while add_m != 0u64 {
+        let bi: u64 = std.u64.trailing_zeros(add_m)
+        add_m = add_m & (add_m - 1u64)
+        b.mod_held_movement_counts[bi] += 1u16
+    }
+    let u: u32 = (b.mod_held_movement_union | added) & marrow.MOVE_HELD_MASK
+    let rem_m: u64 = (removed & marrow.MOVE_HELD_MASK).to_u64()
+    while rem_m != 0u64 {
+        let bi: u64 = std.u64.trailing_zeros(rem_m)
+        rem_m = rem_m & (rem_m - 1u64)
+        let c: u16 = b.mod_held_movement_counts[bi]
+        let nc: u16 = if c > 0u16 { c - 1u16 } else { 0u16 }
+        b.mod_held_movement_counts[bi] = nc
+        if nc == 0u16 {
+            u = u & (~(1u32 << bi.to_u32()))
+        }
+    }
+    b.mod_held_movement_union = u
+}
+
+/// Recomputes `b.mod_held_union` and `b.mod_held_action_counts` across all `MAX_MOD_SLOTS` slots.
 @budget(max_heap_allocs: 0)
 pub fn rt_input_write_recompute_hold_union(mut b: HostBridge) {
+    b.mod_held_action_counts = [0u16; 32]
     let acc: u32 = 0u32
     let n: u64 = b.mod_held_actions.len()
     let i: u64 = 0u64
     while i < n {
-        acc = acc | b.mod_held_actions[i]
+        let m: u32 = b.mod_held_actions[i] & wire.ACTION_VALID_MASK
+        if m != 0u32 {
+            acc = acc | m
+            let bm: u64 = m.to_u64()
+            while bm != 0u64 {
+                let bi: u64 = std.u64.trailing_zeros(bm)
+                bm = bm & (bm - 1u64)
+                b.mod_held_action_counts[bi] += 1u16
+            }
+        }
         i += 1u64
     }
-    b.mod_held_union = acc & wire.ACTION_VALID_MASK
+    b.mod_held_union = acc
 }
 
-/// Recomputes `b.mod_held_movement_union` as the bitwise OR across all `MAX_MOD_SLOTS` slots.
+/// Recomputes `b.mod_held_movement_union` and `b.mod_held_movement_counts` across all `MAX_MOD_SLOTS` slots.
 @budget(max_heap_allocs: 0)
 pub fn rt_input_write_recompute_movement_union(mut b: HostBridge) {
+    b.mod_held_movement_counts = [0u16; 8]
     let acc: u32 = 0u32
     let n: u64 = b.mod_held_movement.len()
     let i: u64 = 0u64
     while i < n {
-        acc = acc | b.mod_held_movement[i]
+        let m: u32 = b.mod_held_movement[i] & marrow.MOVE_HELD_MASK
+        if m != 0u32 {
+            acc = acc | m
+            let bm: u64 = m.to_u64()
+            while bm != 0u64 {
+                let bi: u64 = std.u64.trailing_zeros(bm)
+                bm = bm & (bm - 1u64)
+                b.mod_held_movement_counts[bi] += 1u16
+            }
+        }
         i += 1u64
     }
-    b.mod_held_movement_union = acc & marrow.MOVE_HELD_MASK
+    b.mod_held_movement_union = acc
 }
 
 /// Records `slot`'s `MOVE_HELD_*` mask locally, refreshes `mod_held_movement_union`, and clears
@@ -3207,11 +3279,7 @@ pub fn rt_input_write_record_movement_slot(mut b: HostBridge, slot: u32, mask: u
     let prev: u32 = b.mod_held_movement[idx]
     if clean != prev {
         b.mod_held_movement[idx] = clean
-        if (prev & (~clean)) == 0u32 {
-            b.mod_held_movement_union = (b.mod_held_movement_union | clean) & marrow.MOVE_HELD_MASK
-        } else {
-            rt_input_write_recompute_movement_union(mut b)
-        }
+        rt_apply_movement_delta(mut b, clean & (~prev), prev & (~clean))
     }
     let w: u64 = (slot / 64u32).to_u64()
     if w < 16u64 {
@@ -3224,23 +3292,26 @@ pub fn rt_input_write_record_movement_slot(mut b: HostBridge, slot: u32, mask: u
 /// host-side clears for any active slot when a live host sync callback is bound.
 @budget(max_heap_allocs: 0)
 pub fn rt_input_write_clear_movement_all(mut b: HostBridge) {
-    let queue_host: bool = b.host_sync_call_fn != 0u64
-    let n: u64 = b.mod_held_movement.len()
-    let i: u64 = 0u64
-    while i < n {
-        if b.mod_held_movement[i] != 0u32 {
-            b.mod_held_movement[i] = 0u32
-            if queue_host {
-                let w: u64 = i / 64u64
-                if w < 16u64 {
-                    b.mod_move_clear_pending[w] = b.mod_move_clear_pending[w] | (1u64 << (i % 64u64))
-                    b.mod_move_clear_dirty = true
+    if b.mod_held_movement_union != 0u32 {
+        let queue_host: bool = b.host_sync_call_fn != 0u64
+        let n: u64 = b.mod_held_movement.len()
+        let i: u64 = 0u64
+        while i < n {
+            if b.mod_held_movement[i] != 0u32 {
+                b.mod_held_movement[i] = 0u32
+                if queue_host {
+                    let w: u64 = i / 64u64
+                    if w < 16u64 {
+                        b.mod_move_clear_pending[w] = b.mod_move_clear_pending[w] | (1u64 << (i % 64u64))
+                        b.mod_move_clear_dirty = true
+                    }
                 }
             }
+            i += 1u64
         }
-        i += 1u64
     }
     b.mod_held_movement_union = 0u32
+    b.mod_held_movement_counts = [0u16; 8]
     if b.frame_addr == 0u64 {
         marrow.sim_clear_mod_held_movement_locked(mut b.sim)
     }
@@ -3315,8 +3386,8 @@ pub fn rt_input_write_clear_slot(mut b: HostBridge, slot: u32) {
         return
     }
     let idx: u64 = slot.to_u64()
-    let had_hold: bool = idx < b.mod_held_actions.len() && b.mod_held_actions[idx] != 0u32
-    let had_move: bool = idx < b.mod_held_movement.len() && b.mod_held_movement[idx] != 0u32
+    let prev_hold: u32 = if idx < b.mod_held_actions.len() { b.mod_held_actions[idx] } else { 0u32 }
+    let prev_move: u32 = if idx < b.mod_held_movement.len() { b.mod_held_movement[idx] } else { 0u32 }
     if idx < b.mod_held_actions.len() { b.mod_held_actions[idx] = 0u32 }
     if idx < b.mod_held_movement.len() { b.mod_held_movement[idx] = 0u32 }
     if idx < b.mod_click_actions.len() { b.mod_click_actions[idx] = 0u32 }
@@ -3326,11 +3397,11 @@ pub fn rt_input_write_clear_slot(mut b: HostBridge, slot: u32) {
     rt_unmark_input_dirty(mut b, idx)
     rt_unmark_screen_press_dirty(mut b, idx)
     let _st_drop: u32 = rt_screen_text_drop_slot(mut b, slot)
-    if had_hold {
-        rt_input_write_recompute_hold_union(mut b)
+    if prev_hold != 0u32 {
+        rt_apply_hold_delta(mut b, 0u32, prev_hold)
     }
-    if had_move {
-        rt_input_write_recompute_movement_union(mut b)
+    if prev_move != 0u32 {
+        rt_apply_movement_delta(mut b, 0u32, prev_move)
         if b.host_sync_call_fn != 0u64 {
             let w: u64 = idx / 64u64
             if w < 16u64 {
@@ -3348,15 +3419,18 @@ pub fn rt_input_write_clear_slot(mut b: HostBridge, slot: u32) {
 /// Clears all held logical actions, movement holds, and queued clicks/turn deltas across every mod slot.
 @budget(max_heap_allocs: 0)
 pub fn rt_input_write_clear_all(mut b: HostBridge) {
-    let i: u64 = 0u64
-    let n: u64 = MAX_MOD_SLOTS.to_u64()
-    while i < n {
-        if i < b.mod_held_actions.len() { b.mod_held_actions[i] = 0u32 }
-        i += 1u64
+    if b.mod_held_union != 0u32 {
+        let i: u64 = 0u64
+        let n: u64 = b.mod_held_actions.len()
+        while i < n {
+            b.mod_held_actions[i] = 0u32
+            i += 1u64
+        }
     }
     rt_clear_dirty_input_slots(mut b)
     rt_mask_screen_presses(mut b, 0u16)
     b.mod_held_union = 0u32
+    b.mod_held_action_counts = [0u16; 32]
     rt_input_write_clear_movement_all(mut b)
     rt_screen_text_clear(mut b)
 }
@@ -3373,13 +3447,20 @@ pub fn rt_input_write_set_held(mut b: HostBridge, slot: u32, action: u32, held: 
     }
     let bit: u32 = 1u32 << action
     let prev: u32 = b.mod_held_actions[idx]
-    let next: u32 = if held { prev | bit } else { prev & (~bit) }
+    let next: u32 = (if held { prev | bit } else { prev & (~bit) }) & wire.ACTION_VALID_MASK
     if next != prev {
-        b.mod_held_actions[idx] = next & wire.ACTION_VALID_MASK
+        b.mod_held_actions[idx] = next
+        let ai: u64 = action.to_u64()
         if held {
+            b.mod_held_action_counts[ai] += 1u16
             b.mod_held_union = (b.mod_held_union | bit) & wire.ACTION_VALID_MASK
         } else {
-            rt_input_write_recompute_hold_union(mut b)
+            let c: u16 = b.mod_held_action_counts[ai]
+            let nc: u16 = if c > 0u16 { c - 1u16 } else { 0u16 }
+            b.mod_held_action_counts[ai] = nc
+            if nc == 0u16 {
+                b.mod_held_union = b.mod_held_union & (~bit)
+            }
         }
     }
     true

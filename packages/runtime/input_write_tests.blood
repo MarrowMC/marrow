@@ -71,3 +71,51 @@ test "input_write_issue_3457_dirty_bitset_flush_order_retry_and_gui_drop" {
         assert b.mod_screen_press_mask == 0u16
     }
 }
+
+test "input_write_issue_3458_per_bit_holder_counts_actions_and_movement" {
+    let b: HostBridge = HostBridge.new()
+
+    // Two slots holding the same action bit; repeated press/release are idempotent.
+    assert rt_input_write_set_held(mut b, 0u32, 3u32, true)
+    assert rt_input_write_set_held(mut b, 0u32, 3u32, true)
+    assert rt_input_write_set_held(mut b, 1023u32, 3u32, true)
+    assert rt_input_write_set_held(mut b, 1023u32, 5u32, true)
+    assert b.mod_held_action_counts[3u64] == 2u16
+    assert b.mod_held_union == ((1u32 << 3u32) | (1u32 << 5u32))
+
+    assert rt_input_write_set_held(mut b, 0u32, 3u32, false)
+    assert rt_input_write_set_held(mut b, 0u32, 3u32, false)
+    assert b.mod_held_action_counts[3u64] == 1u16
+    assert b.mod_held_union == ((1u32 << 3u32) | (1u32 << 5u32))
+
+    // Movement partial mask changes across overlapping slots.
+    rt_input_write_record_movement_slot(mut b, 2u32, 0x05u32)
+    rt_input_write_record_movement_slot(mut b, 900u32, 0x03u32)
+    assert b.mod_held_movement_counts[0u64] == 2u16
+    assert b.mod_held_movement_union == 0x07u32
+    rt_input_write_record_movement_slot(mut b, 2u32, 0x08u32)
+    assert b.mod_held_movement_counts[0u64] == 1u16
+    assert b.mod_held_movement_counts[2u64] == 0u16
+    assert b.mod_held_movement_counts[3u64] == 1u16
+    assert b.mod_held_movement_union == 0x0Bu32
+
+    // Slot clear updates both action and movement counts without scanning all 1,024 slots.
+    rt_input_write_clear_slot(mut b, 1023u32)
+    assert b.mod_held_union == 0u32
+    assert b.mod_held_action_counts[3u64] == 0u16 && b.mod_held_action_counts[5u64] == 0u16
+    rt_input_write_clear_slot(mut b, 900u32)
+    assert b.mod_held_movement_union == 0x08u32
+    assert b.mod_held_movement_counts[0u64] == 0u16 && b.mod_held_movement_counts[1u64] == 0u16
+
+    // Full clear resets counts and unions; recompute rebuilds counts from raw vectors.
+    assert rt_input_write_set_held(mut b, 4u32, 0u32, true)
+    rt_input_write_clear_all(mut b)
+    assert b.mod_held_union == 0u32 && b.mod_held_action_counts[0u64] == 0u16
+    assert b.mod_held_movement_union == 0u32 && b.mod_held_movement_counts[3u64] == 0u16
+
+    b.mod_held_actions[10u64] = 0x03u32
+    b.mod_held_actions[20u64] = 0x02u32
+    rt_input_write_recompute_hold_union(mut b)
+    assert b.mod_held_union == 0x03u32
+    assert b.mod_held_action_counts[0u64] == 1u16 && b.mod_held_action_counts[1u64] == 2u16
+}
