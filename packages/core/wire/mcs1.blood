@@ -397,11 +397,122 @@ pub fn mcs1_sink_u32_slice_le(mut out: [u8], pos: u64, vals: [u32]) -> u64 {
     pos + total
 }
 
+/// Returns `true` when every packed palette index in a section's state array at `states_off` is
+/// strictly less than `palette_len` (matching `Mcs1Reader.open`). Returns `false` if the state
+/// array is truncated or `mode`/`palette_len` is invalid.
+@budget(max_heap_allocs: 0)
+pub fn mcs1_palette_indices_valid(buf: [u8], states_off: u64, mode: u8, palette_len: u16) -> bool {
+    let .Some(st_bytes) = mcs1_mode_states_bytes(mode) else {
+        return false
+    }
+    if !mcs1_palette_len_valid(mode, palette_len) || !prim.has_range(buf.len(), states_off, st_bytes) {
+        return false
+    }
+    if mode == MCS1_MODE_PAL4 && palette_len < MCS1_PAL4_MAX_LEN {
+        let pl: u8 = palette_len.to_u8()
+        let i: u64 = 0u64
+        while i < MCS1_PAL4_STATE_BYTES {
+            let b: u8 = buf[states_off + i]
+            if (b & 0x0Fu8) >= pl || ((b >> 4u8) & 0x0Fu8) >= pl {
+                return false
+            }
+            i += 1u64
+        }
+    } else if mode == MCS1_MODE_PAL8 && palette_len < MCS1_PAL8_MAX_LEN {
+        let pl: u8 = palette_len.to_u8()
+        let i: u64 = 0u64
+        while i < MCS1_PAL8_STATE_BYTES {
+            if buf[states_off + i] >= pl {
+                return false
+            }
+            i += 1u64
+        }
+    } else if mode == MCS1_MODE_PAL16 {
+        let i: u64 = 0u64
+        while i < MCS1_SECTION_VOL {
+            if get_u16_le(buf, states_off + (i << 1u64)) >= palette_len {
+                return false
+            }
+            i += 1u64
+        }
+    }
+    true
+}
+
+/// Strictly validates an entire `MCS1` v1 snapshot buffer (header, every section header and payload
+/// bound, strictly ascending `sy >= min_section_y`, every `PAL4`/`PAL8`/`PAL16` palette index, and
+/// exact length with no trailing bytes) with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn mcs1_validate(src: [u8]) -> bool {
+    if src.len() < MCS1_HEADER_BYTES {
+        return false
+    }
+    if get_u32_le(src, 0u64) != MCS1_MAGIC || get_u16_le(src, 4u64) != MCS1_VERSION {
+        return false
+    }
+    let raw_flags: u16 = get_u16_le(src, 6u64)
+    if (raw_flags & (~MCS1_FLAG_VALID_MASK)) != 0u16 {
+        return false
+    }
+    let min_sy: i16 = mcs1_u16_to_i16(get_u16_le(src, 20u64))
+    let sec_count: u16 = get_u16_le(src, 22u64)
+    if sec_count > MCS1_MAX_SECTIONS || src[25u64] > MCS1_ACCURACY_FEATURES || get_u16_le(src, 26u64) != 0u16 {
+        return false
+    }
+    let src_pos: u64 = MCS1_HEADER_BYTES
+    let prev_sy: i16 = 0i16
+    let si: u16 = 0u16
+    while si < sec_count {
+        if !prim.has_range(src.len(), src_pos, MCS1_SECTION_HEADER_BYTES) {
+            return false
+        }
+        let sy: i16 = mcs1_u16_to_i16(get_u16_le(src, src_pos))
+        if si == 0u16 {
+            if sy < min_sy { return false }
+        } else if sy <= prev_sy {
+            return false
+        }
+        prev_sy = sy
+        let mode: u8 = src[src_pos + 2u64]
+        let sf: u8 = src[src_pos + 3u64]
+        let sky_fill: u8 = src[src_pos + 4u64]
+        let blk_fill: u8 = src[src_pos + 5u64]
+        let pal_len: u16 = get_u16_le(src, src_pos + 6u64)
+        let .Some(st_bytes) = mcs1_mode_states_bytes(mode) else {
+            return false
+        }
+        if !mcs1_palette_len_valid(mode, pal_len)
+            || !mcs1_sec_flags_valid(sf)
+            || sky_fill > MCS1_MAX_LIGHT_FILL
+            || blk_fill > MCS1_MAX_LIGHT_FILL
+        {
+            return false
+        }
+        let pal_bytes: u64 = pal_len.to_u64() * 4u64
+        let sky_bytes: u64 = if (sf & MCS1_SEC_HAS_SKY) != 0u8 { MCS1_LIGHT_BYTES } else { 0u64 }
+        let blk_bytes: u64 = if (sf & MCS1_SEC_HAS_BLOCK) != 0u8 { MCS1_LIGHT_BYTES } else { 0u64 }
+        let bio_bytes: u64 = mcs1_biomes_bytes(sf)
+        let body_off: u64 = src_pos + MCS1_SECTION_HEADER_BYTES
+        let total_body: u64 = pal_bytes + st_bytes + sky_bytes + blk_bytes + bio_bytes
+        if !prim.has_range(src.len(), body_off, total_body) {
+            return false
+        }
+        if !mcs1_palette_indices_valid(src, body_off + pal_bytes, mode, pal_len) {
+            return false
+        }
+        src_pos = body_off + total_body
+        si += 1u16
+    }
+    src_pos == src.len()
+}
+
 /// Copies a valid `MCS1` snapshot `src` into `out` while optionally stripping light (`no_light`),
 /// stripping biomes (`no_biomes`), and OR-ing `extra_flags` into the header.
 ///
-/// Copies at most `out.len()` leading bytes and returns the full filtered byte length, or `-1`
-/// when `src` is malformed or `extra_flags` has reserved bits.
+/// Strictly validates `src` with `mcs1_validate` before writing to `out` (including on the
+/// unchanged-flags fast path). Copies at most `out.len()` leading bytes and returns the full
+/// filtered byte length, or `-1` without modifying `out` when `src` is malformed or `extra_flags`
+/// has reserved bits.
 @budget(max_heap_allocs: 0)
 pub fn mcs1_filter_into(
     src: [u8],
@@ -410,20 +521,11 @@ pub fn mcs1_filter_into(
     extra_flags: u16,
     mut out: [u8],
 ) -> i64 {
-    if src.len() < MCS1_HEADER_BYTES || (extra_flags & (~MCS1_FLAG_VALID_MASK)) != 0u16 {
-        return -1i64
-    }
-    if get_u32_le(src, 0u64) != MCS1_MAGIC || get_u16_le(src, 4u64) != MCS1_VERSION {
+    if (extra_flags & (~MCS1_FLAG_VALID_MASK)) != 0u16 || !mcs1_validate(src) {
         return -1i64
     }
     let raw_flags: u16 = get_u16_le(src, 6u64)
-    if (raw_flags & (~MCS1_FLAG_VALID_MASK)) != 0u16 {
-        return -1i64
-    }
     let sec_count: u16 = get_u16_le(src, 22u64)
-    if sec_count > MCS1_MAX_SECTIONS || src[25u64] > MCS1_ACCURACY_FEATURES || get_u16_le(src, 26u64) != 0u16 {
-        return -1i64
-    }
     let new_flags: u16 = raw_flags | extra_flags
     if no_light {
         new_flags = new_flags & (~MCS1_FLAG_LIGHT_CORRECT)
@@ -522,4 +624,89 @@ test "mcs1_wire_accuracy_features_and_bounds" {
     assert !mcs1_write_header(mut hdr, MCS1_FLAG_PREVIEW_ONLY, 0i32, 0i32, 0i32, -4i16, 0u16, 6u8, 5u8, 0u32)
     hdr[25u64] = 5u8
     assert mcs1_filter_into(hdr, false, false, 0u16, mut out) == -1i64
+}
+
+test "issue_2785_mcs1_filter_into_fails_closed_without_partial_output" {
+    // 1. Valid 1-section PAL4 snapshot (32 + 8 + 4 + 2048 = 2092 B) round-trips and supports short-out probe.
+    let src: [u8; 2092] = [0u8; 2092]
+    assert mcs1_write_header(mut src, MCS1_FLAG_PREVIEW_ONLY, 0i32, 0i32, 0i32, -4i16, 1u16, 5u8, 2u8, 0u32)
+    assert mcs1_write_section_header(mut src[32u64..40u64], -4i16, MCS1_MODE_PAL4, 0u8, 0u8, 0u8, 1u16)
+    let out: [u8; 2092] = [0xCCu8; 2092]
+    assert mcs1_filter_into(src, false, false, 0u16, mut out) == 2092i64
+    assert out == src
+    let probe: [u8; 0] = []
+    assert mcs1_filter_into(src, false, false, 0u16, mut probe) == 2092i64
+
+    // 2. Truncated header-only (32 B) and truncated body (2091 B) fail closed on all flag combinations.
+    for nl in [false, true] {
+        for nb in [false, true] {
+            let sentinel: [u8; 64] = [0xA5u8; 64]
+            assert mcs1_filter_into(src[0u64..32u64], nl, nb, 0u16, mut sentinel) == -1i64
+            assert mcs1_filter_into(src[0u64..2091u64], nl, nb, 0u16, mut sentinel) == -1i64
+            assert sentinel[0u64] == 0xA5u8 && sentinel[31u64] == 0xA5u8 && sentinel[63u64] == 0xA5u8
+        }
+    }
+
+    // 3. Trailing byte rejected without touching out (including unchanged-flags fast path).
+    let trailing: [u8; 33] = [0u8; 33]
+    assert mcs1_write_header(mut trailing, 0u16, 0i32, 0i32, 0i32, -4i16, 0u16, 10u8, 0u8, 1u32)
+    let s_tr: [u8; 33] = [0x5Au8; 33]
+    assert mcs1_filter_into(trailing, false, false, 0u16, mut s_tr) == -1i64
+    assert s_tr[0u64] == 0x5Au8
+
+    // 4. PAL4 OOB high nibble (0x10) and low nibble (0x01) rejected across all stripping combinations.
+    for bad_byte in [0x10u8, 0x01u8] {
+        src[2091u64] = bad_byte
+        for nl in [false, true] {
+            for nb in [false, true] {
+                let sentinel: [u8; 64] = [0xA5u8; 64]
+                assert mcs1_filter_into(src, nl, nb, 0u16, mut sentinel) == -1i64
+                assert sentinel[0u64] == 0xA5u8 && sentinel[63u64] == 0xA5u8
+            }
+        }
+    }
+    src[2091u64] = 0u8
+
+    // 5. Section below min_section_y rejected across all stripping combinations.
+    assert mcs1_write_section_header(mut src[32u64..40u64], -5i16, MCS1_MODE_PAL4, 0u8, 0u8, 0u8, 1u16)
+    for nl in [false, true] {
+        for nb in [false, true] {
+            let sentinel: [u8; 64] = [0xA5u8; 64]
+            assert mcs1_filter_into(src, nl, nb, 0u16, mut sentinel) == -1i64
+            assert sentinel[0u64] == 0xA5u8
+        }
+    }
+
+    // 6. Duplicate and descending section Y (two UNIFORM sections: 32 + 12 + 12 = 56 B).
+    let two: [u8; 56] = [0u8; 56]
+    assert mcs1_write_header(mut two, 0u16, 0i32, 0i32, 0i32, -4i16, 2u16, 10u8, 0u8, 1u32)
+    assert mcs1_write_section_header(mut two[32u64..40u64], 0i16, MCS1_MODE_UNIFORM, 0u8, 0u8, 0u8, 1u16)
+    for bad_sy in [0i16, -1i16] {
+        assert mcs1_write_section_header(mut two[44u64..52u64], bad_sy, MCS1_MODE_UNIFORM, 0u8, 0u8, 0u8, 1u16)
+        let s2: [u8; 56] = [0x77u8; 56]
+        assert mcs1_filter_into(two, false, false, 0u16, mut s2) == -1i64
+        assert mcs1_filter_into(two, true, true, 0u16, mut s2) == -1i64
+        assert s2[0u64] == 0x77u8 && s2[32u64] == 0x77u8
+    }
+    assert mcs1_write_section_header(mut two[44u64..52u64], 1i16, MCS1_MODE_UNIFORM, 0u8, 0u8, 0u8, 1u16)
+    let s2_ok: [u8; 56] = [0u8; 56]
+    assert mcs1_filter_into(two, false, false, MCS1_FLAG_UNLOADING, mut s2_ok) == 56i64
+    assert mcs1_filter_into(two, false, false, 0x0100u16, mut s2_ok) == -1i64
+
+    // 7. PAL8 (32 + 8 + 8 + 4096 = 4144 B) and PAL16 (32 + 8 + 8 + 8192 = 8240 B) OOB indices.
+    let p8: Vec<u8> = Vec.filled<u8>(4144u64, 0u8)
+    assert mcs1_write_header(mut p8.view_of_mut(), 0u16, 0i32, 0i32, 0i32, 0i16, 1u16, 10u8, 0u8, 1u32)
+    { let p8v = p8.view_of_mut(); assert mcs1_write_section_header(mut p8v[32u64..40u64], 0i16, MCS1_MODE_PAL8, 0u8, 0u8, 0u8, 2u16) }
+    p8[4143u64] = 1u8
+    assert mcs1_validate(p8.view_of())
+    p8[4143u64] = 2u8
+    assert mcs1_filter_into(p8.view_of(), false, false, 0u16, mut probe) == -1i64
+
+    let p16: Vec<u8> = Vec.filled<u8>(8240u64, 0u8)
+    assert mcs1_write_header(mut p16.view_of_mut(), 0u16, 0i32, 0i32, 0i32, 0i16, 1u16, 10u8, 0u8, 1u32)
+    { let p16v = p16.view_of_mut(); assert mcs1_write_section_header(mut p16v[32u64..40u64], 0i16, MCS1_MODE_PAL16, 0u8, 0u8, 0u8, 2u16) }
+    p16[8238u64] = 1u8
+    assert mcs1_validate(p16.view_of())
+    p16[8238u64] = 2u8
+    assert mcs1_filter_into(p16.view_of(), true, false, 0u16, mut probe) == -1i64
 }

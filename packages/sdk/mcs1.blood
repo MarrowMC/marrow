@@ -800,36 +800,8 @@ priv fn mcs1_parse_section_at(buf: [u8], off: u64, check_palette_indices: bool) 
     let biomes_off: u64 = block_off + block_len
     let end_off: u64 = biomes_off + biomes_len
 
-    if check_palette_indices {
-        if mode == MCS1_MODE_PAL4 && palette_len < 16u16 {
-            let pl: u8 = palette_len.to_u8()
-            let i: u64 = 0u64
-            while i < wire.MCS1_PAL4_STATE_BYTES {
-                let b: u8 = buf[states_off + i]
-                if (b & 0x0Fu8) >= pl || ((b >> 4u8) & 0x0Fu8) >= pl {
-                    return .Err(.PaletteIndexOutOfRange)
-                }
-                i += 1u64
-            }
-        } else if mode == MCS1_MODE_PAL8 && palette_len < 256u16 {
-            let pl: u8 = palette_len.to_u8()
-            let i: u64 = 0u64
-            while i < wire.MCS1_PAL8_STATE_BYTES {
-                if buf[states_off + i] >= pl {
-                    return .Err(.PaletteIndexOutOfRange)
-                }
-                i += 1u64
-            }
-        } else if mode == MCS1_MODE_PAL16 {
-            let i: u64 = 0u64
-            while i < MCS1_SECTION_VOL {
-                let pi: u16 = wire.get_u16_le(buf, states_off + (i << 1u64))
-                if pi >= palette_len {
-                    return .Err(.PaletteIndexOutOfRange)
-                }
-                i += 1u64
-            }
-        }
+    if check_palette_indices && !wire.mcs1_palette_indices_valid(buf, states_off, mode, palette_len) {
+        return .Err(.PaletteIndexOutOfRange)
     }
 
     .Ok(Mcs1Section {
