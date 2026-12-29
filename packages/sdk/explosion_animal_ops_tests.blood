@@ -1072,3 +1072,38 @@ priv fn issue_1856_codec_roundtrip_no_alloc() -> bool {
 test "issue_1856_explosion_target_removed_codec" {
     assert issue_1856_codec_roundtrip_no_alloc()
 }
+
+test "issue_2479_entity_despawn_releases_panic_slot" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    let pos: Vec3d = Vec3d { x: 2.0f64, y: 64.0f64, z: -3.0f64 }
+    let keeper: ai.EntityId = sim_add_entity(sim, "minecraft:sheep", 0i32, pos, 0.45f32, 1.3f32, 8.0f32)
+    sim_set_entity_flags(sim, keeper, ENTITY_FLAG_MOB | ENTITY_FLAG_AGEABLE)
+
+    provide { SimHost(sim) } {
+        assert WorldWrite.entity_panic(keeper, ai.ENTITY_NULL, 200i32)
+        let i: u64 = 0u64
+        while i < ENTITY_PANIC_MAX_TRACKED {
+            let mob: ai.EntityId = sim_add_entity(sim, "minecraft:sheep", 0i32, pos, 0.45f32, 1.3f32, 8.0f32)
+            sim_set_entity_flags(sim, mob, ENTITY_FLAG_MOB | ENTITY_FLAG_AGEABLE)
+            sim_set_entity_can_panic(sim, mob, true)
+            assert WorldWrite.entity_panic(mob, ai.ENTITY_NULL, 200i32)
+            assert sim_is_entity_panicking(sim, mob)
+            assert WorldWrite.entity_despawn(mob)
+            assert !sim_is_entity_panicking(sim, mob)
+            assert sim_entity_panic_entry(sim, mob) is .None
+            i += 1u64
+        }
+        // Unrelated live mob keeps its panic entry, and a fresh mob can panic right away.
+        assert sim_is_entity_panicking(sim, keeper)
+        let fresh: ai.EntityId = sim_add_entity(sim, "minecraft:sheep", 0i32, pos, 0.45f32, 1.3f32, 8.0f32)
+        sim_set_entity_flags(sim, fresh, ENTITY_FLAG_MOB | ENTITY_FLAG_AGEABLE)
+        assert WorldWrite.entity_panic(fresh, ai.ENTITY_NULL, 200i32)
+        assert sim_is_entity_panicking(sim, fresh)
+    }
+
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        assert st.expl_animal.panics.len() == 2u64
+        assert st.expl_animal.panic_overrides.len() == 0u64
+    })
+}

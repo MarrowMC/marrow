@@ -630,6 +630,31 @@ priv fn sim_panic_purge_expired_locked(mut ea: SimExplosionAnimalState, now: u64
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn sim_entity_panic_remove_locked(mut ea: SimExplosionAnimalState, entity_bits: u64) {
+    let i: u64 = 0u64
+    while i < ea.panics.len() {
+        if ea.panics[i].entity_bits == entity_bits {
+            let _rm = ea.panics.swap_remove(i) ?? SimEntityPanicEntry {
+                entity_bits: 0u64,
+                attacker_bits: 0u64,
+                ticks: 0i32,
+                expires_at: 0u64,
+            }
+        } else {
+            i += 1u64
+        }
+    }
+    let oi: u64 = 0u64
+    while oi < ea.panic_overrides.len() {
+        if ea.panic_overrides[oi].0 == entity_bits {
+            let _rm = ea.panic_overrides.swap_remove(oi) ?? (0u64, false)
+        } else {
+            oi += 1u64
+        }
+    }
+}
+
 /// Locked `SimHost` implementation of `WorldWrite.entity_panic`.
 /// Accepts `ticks` in `1..=ENTITY_PANIC_MAX_TICKS`, rejects null, unknown, player, dead, `NoAI`,
 /// and non-panic-capable entities, leaves health, hurt flags, anger, and attack targets untouched,
