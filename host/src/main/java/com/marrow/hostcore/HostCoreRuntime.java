@@ -1846,8 +1846,11 @@ public final class HostCoreRuntime {
     private long blockStatesPublishedAddr;
     private int blockStatesPublishedLen;
     private boolean blockStatesPublished;
-    private final RetainedRegion blockFactsRegion = new RetainedRegion(CFG_BLOCK_FACTS_REGION, "BLOCK_FACTS");
-    private final RetainedRegion blockExtraRegion = new RetainedRegion(CFG_BLOCK_EXTRA_REGION, "BLOCK_EXTRA");
+    // rt_apply_block_facts_region and rt_apply_block_extra_region copy the full payload
+    // synchronously into owned Vec<u8> buffers inside setConfig and never retain the raw address,
+    // so superseded or cleared regions can be closed immediately after setConfig returns.
+    private final RetainedRegion blockFactsRegion = new RetainedRegion(CFG_BLOCK_FACTS_REGION, "BLOCK_FACTS", true);
+    private final RetainedRegion blockExtraRegion = new RetainedRegion(CFG_BLOCK_EXTRA_REGION, "BLOCK_EXTRA", true);
     private final RetainedRegion eventHitRegion = new RetainedRegion(CFG_EVENT_HIT_REGION, "EVENT_HIT");
     private final RetainedRegion lootMailboxRegion = new RetainedRegion(CFG_LOOT_MAILBOX_REGION, "LOOT_MAILBOX");
     private final RetainedRegion portIoRegion = new RetainedRegion(CFG_PORT_IO_REGION, "PORT_IO");
@@ -1904,7 +1907,9 @@ public final class HostCoreRuntime {
     private final RetainedRegion debugKeyRegion = new RetainedRegion(CFG_DEBUG_KEY_REGION, "DEBUG_KEY");
     private final ThreadLocal<int[]> debugKeyGuard = ThreadLocal.withInitial(() -> new int[1]);
     private final byte[] debugKeyScratch = new byte[DebugScreenCodec.DEBUG_KEY_MAILBOX_BYTES];
-    private final RetainedRegion registryIdsStaticRegion = new RetainedRegion(CFG_REGISTRY_IDS_STATIC_REGION, "REGISTRY_IDS_STATIC");
+    // rt_apply_registry_ids_region copies the full MRG1 payload synchronously into an owned
+    // Vec<u8> inside setConfig and never retains the raw address.
+    private final RetainedRegion registryIdsStaticRegion = new RetainedRegion(CFG_REGISTRY_IDS_STATIC_REGION, "REGISTRY_IDS_STATIC", true);
     private final RetainedRegion registryIdsDynamicRegion = new RetainedRegion(CFG_REGISTRY_IDS_DYNAMIC_REGION, "REGISTRY_IDS_DYNAMIC");
     // Both native handlers (rt_apply_host_locale_region and rt_apply_host_sprites_region) copy the
     // full payload synchronously into owned HostAssetsState Vec<u8> buffers inside setConfig and
@@ -25112,6 +25117,10 @@ public final class HostCoreRuntime {
 
     OffHeapRegion blockFactsRegionForTest() {
         return blockFactsRegion.current();
+    }
+
+    OffHeapRegion blockExtraRegionForTest() {
+        return blockExtraRegion.current();
     }
 
     OffHeapRegion blockAppearanceRegionForTest() {

@@ -6129,6 +6129,108 @@ public final class HostCoreRuntimeTest {
             check(rt.blockFactsRegionForTest() == null && rt.toolTableRegionForTest() == null, "i228: regions released");
         }
         checkEq(0x115DB6A9205AF6A3L, HostAbi.ABI_SCHEMA_HASH, "i228: ABI_SCHEMA_HASH preserved");
+
+        // #3583: MBF1, MBX1, and static MRG1 use closeable FFM regions, retire superseded
+        // regions only after synchronous setConfig succeeds, keep prior regions live on
+        // rejection/throw, and close all active regions on shutdown.
+        {
+            FfmNativeBackend ffm = new FfmNativeBackend();
+            ArrayList<OffHeapRegion> created = new ArrayList<>();
+            int[] nextRc = { 0 };
+            boolean[] throwNext = { false };
+            boolean[] openDuringSetConfig = { true };
+            boolean[] prevOpenDuringSetConfig = { true };
+            OffHeapRegion[] expectedPrev = { null };
+            boolean[] observe = { false };
+            NativeBackend proxy = (NativeBackend) java.lang.reflect.Proxy.newProxyInstance(
+                HostCoreRuntimeTest.class.getClassLoader(),
+                new Class<?>[] { NativeBackend.class },
+                (_, m, args) -> {
+                    String name = m.getName();
+                    if (observe[0] && "isBound".equals(name)) return Boolean.TRUE;
+                    if (observe[0] && "setConfig".equals(name)) {
+                        String val = (String) args[2];
+                        if (!val.isEmpty() && !created.isEmpty()) {
+                            if (created.get(created.size() - 1).isClosed()) {
+                                openDuringSetConfig[0] = false;
+                            }
+                            if (expectedPrev[0] != null && expectedPrev[0].isClosed()) {
+                                prevOpenDuringSetConfig[0] = false;
+                            }
+                        }
+                        if (throwNext[0]) {
+                            throwNext[0] = false;
+                            throw new IllegalStateException("synthetic setConfig failure");
+                        }
+                        int rc = nextRc[0];
+                        nextRc[0] = 0;
+                        return Integer.valueOf(rc);
+                    }
+                    Object res = m.invoke(ffm, args);
+                    if (observe[0] && ("allocAlignedCloseable".equals(name) || "allocAligned".equals(name))) {
+                        created.add((OffHeapRegion) res);
+                    }
+                    return res;
+                }
+            );
+            HostCoreRuntime rt = new HostCoreRuntime(
+                proxy, tmp.resolve("i3583"), HostAbi.MC_26_4_1, true, false, false
+            );
+            byte[] mbxA = HostCallCodec.encodeMbx1(
+                List.of(new HostCallCodec.MbxBlockEntry(1L, 2L, 3L, HostCallCodec.MBX1_HOST_SELF, "Block", 0)),
+                List.of(new HostCallCodec.MbxStateEntry(0, 0, HostCallCodec.MBX1_STATE_KNOWN, 0)),
+                List.of(), List.of(), List.of());
+            byte[] mbxB = HostCallCodec.encodeMbx1(
+                List.of(new HostCallCodec.MbxBlockEntry(1L, 2L, 4L, HostCallCodec.MBX1_HOST_SELF, "Block", 0)),
+                List.of(new HostCallCodec.MbxStateEntry(0, 0, HostCallCodec.MBX1_STATE_KNOWN, 0)),
+                List.of(), List.of(), List.of());
+            byte[] mrg = RegistryIdsCodec.encode(List.of(
+                new RegistryIdsCodec.RegistryEntry(
+                    Xxh64.hash(RegistryIdsCodec.REG_ITEM), "minecraft:stone\n".getBytes(StandardCharsets.UTF_8))
+            ));
+            observe[0] = true;
+            for (int round = 1; round <= 4; round++) {
+                expectedPrev[0] = rt.blockFactsRegionForTest();
+                check(rt.publishBlockFactsRegion(mbf1), "i3583: publish MBF1 r=" + round);
+                expectedPrev[0] = rt.blockExtraRegionForTest();
+                check(rt.publishBlockExtraRegion(round == 1 ? mbxA : mbxB), "i3583: publish MBX1 r=" + round);
+                expectedPrev[0] = rt.registryIdsStaticRegionForTest();
+                check(rt.publishRegistryIdsStaticRegion(mrg), "i3583: publish MRG1 r=" + round);
+                if (round == 1) {
+                    expectedPrev[0] = rt.blockExtraRegionForTest();
+                    check(rt.publishBlockExtraRegion(mbxB), "i3583: replace MBX1 after binding");
+                }
+                int live = 0;
+                for (OffHeapRegion r : created) {
+                    check(r instanceof AutoCloseable, "i3583: region is AutoCloseable");
+                    if (!r.isClosed()) live++;
+                }
+                checkEq(3, live, "i3583: exactly 3 live regions after round " + round);
+            }
+            check(openDuringSetConfig[0], "i3583: candidate open during synchronous setConfig");
+            check(prevOpenDuringSetConfig[0], "i3583: prior region stays open until setConfig returns");
+
+            // Rejected (rc < 0) and throwing setConfig close the candidate and preserve the active region.
+            OffHeapRegion prevBf = rt.blockFactsRegionForTest();
+            expectedPrev[0] = prevBf;
+            nextRc[0] = -2;
+            check(!rt.publishBlockFactsRegion(mbf1), "i3583: rejected MBF1 returns false");
+            check(rt.blockFactsRegionForTest() == prevBf && !prevBf.isClosed(), "i3583: prior MBF1 kept on reject");
+            check(created.get(created.size() - 1).isClosed(), "i3583: rejected MBF1 candidate closed");
+
+            OffHeapRegion prevMrg = rt.registryIdsStaticRegionForTest();
+            expectedPrev[0] = prevMrg;
+            throwNext[0] = true;
+            check(!rt.publishRegistryIdsStaticRegion(mrg), "i3583: throwing MRG1 returns false");
+            check(rt.registryIdsStaticRegionForTest() == prevMrg && !prevMrg.isClosed(), "i3583: prior MRG1 kept on throw");
+            check(created.get(created.size() - 1).isClosed(), "i3583: thrown MRG1 candidate closed");
+
+            observe[0] = false;
+            rt.shutdown();
+            for (OffHeapRegion r : created) {
+                check(r.isClosed(), "i3583: every region closed on shutdown");
+            }
+        }
     }
 
     private static void testIssue200Mem1PlayerVitalsAndEffectsEncoding() {
