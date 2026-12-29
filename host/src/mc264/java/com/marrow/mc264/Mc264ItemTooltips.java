@@ -107,21 +107,26 @@ public final class Mc264ItemTooltips {
         return comp.setStyle(style);
     }
 
+    private static Component[] buildStaticLines(List<McntDefs.ItemTooltipLine> lines) {
+        if (lines == null || lines.isEmpty()) {
+            return EMPTY_COMPONENTS;
+        }
+        int n = Math.min(lines.size(), McntDefs.MAX_ITEM_TOOLTIP_LINES);
+        Component[] built = new Component[n];
+        for (int i = 0; i < n; i++) {
+            McntDefs.ItemTooltipLine ln = lines.get(i);
+            built[i] = buildComponent(ln.key(), ln.colorRgb(), ln.flags(), true);
+        }
+        return built;
+    }
+
     /** Installs or removes pre-built static {@code MTTP} tooltip lines for {@code item}. */
     static void setStaticTooltips(Item item, List<McntDefs.ItemTooltipLine> lines) {
         if (item == null) {
             return;
         }
-        boolean empty = lines == null || lines.isEmpty();
-        Component[] built = null;
-        if (!empty) {
-            int n = Math.min(lines.size(), McntDefs.MAX_ITEM_TOOLTIP_LINES);
-            built = new Component[n];
-            for (int i = 0; i < n; i++) {
-                McntDefs.ItemTooltipLine ln = lines.get(i);
-                built[i] = buildComponent(ln.key(), ln.colorRgb(), ln.flags(), true);
-            }
-        }
+        Component[] built = buildStaticLines(lines);
+        boolean empty = built.length == 0;
         synchronized (STATIC_LOCK) {
             Map<Item, Component[]> cur = staticTooltips;
             if (empty && !cur.containsKey(item)) {
@@ -133,6 +138,65 @@ public final class Mc264ItemTooltips {
                 next.remove(item);
             } else {
                 next.put(item, built);
+            }
+            if (next.isEmpty()) {
+                staticTooltips = Map.of();
+                hasStaticTooltips = false;
+            } else {
+                staticTooltips = Collections.unmodifiableMap(next);
+                hasStaticTooltips = true;
+            }
+        }
+    }
+
+    /**
+     * Installs or removes static {@code MTTP} tooltip lines for multiple items in a single
+     * copy-on-write snapshot publish (empty or {@code null} lists remove existing entries).
+     * Concurrent readers continue to observe only complete, immutable snapshots without locking.
+     */
+    static void setStaticTooltipsBatch(Map<Item, List<McntDefs.ItemTooltipLine>> updates) {
+        if (updates == null || updates.isEmpty()) {
+            return;
+        }
+        IdentityHashMap<Item, Component[]> staged = new IdentityHashMap<>(updates.size());
+        int nonEmpty = 0;
+        for (Map.Entry<Item, List<McntDefs.ItemTooltipLine>> e : updates.entrySet()) {
+            Item item = e.getKey();
+            if (item == null) {
+                continue;
+            }
+            Component[] built = buildStaticLines(e.getValue());
+            if (built.length > 0) {
+                nonEmpty++;
+            }
+            staged.put(item, built);
+        }
+        if (staged.isEmpty()) {
+            return;
+        }
+        synchronized (STATIC_LOCK) {
+            Map<Item, Component[]> cur = staticTooltips;
+            if (nonEmpty == 0) {
+                boolean anyPresent = false;
+                for (Item item : staged.keySet()) {
+                    if (cur.containsKey(item)) {
+                        anyPresent = true;
+                        break;
+                    }
+                }
+                if (!anyPresent) {
+                    return;
+                }
+            }
+            IdentityHashMap<Item, Component[]> next = new IdentityHashMap<>(cur.size() + nonEmpty);
+            next.putAll(cur);
+            for (Map.Entry<Item, Component[]> e : staged.entrySet()) {
+                Component[] built = e.getValue();
+                if (built.length == 0) {
+                    next.remove(e.getKey());
+                } else {
+                    next.put(e.getKey(), built);
+                }
             }
             if (next.isEmpty()) {
                 staticTooltips = Map.of();

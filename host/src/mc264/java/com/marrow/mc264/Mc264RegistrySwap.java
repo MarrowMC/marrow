@@ -1745,6 +1745,8 @@ public final class Mc264RegistrySwap {
 
                 // 4c. Items: resolve paired block_id by id_hash; keep slot-local tab_id for tab resolution below.
                 ArrayList<Mc264Adapter.RegisteredModItem> newModItems = new ArrayList<>(pendingItems.size());
+                java.util.IdentityHashMap<Item, List<McntDefs.ItemTooltipLine>> pendingTooltips = null;
+                boolean collectTooltips = !adapter.runtime().isDedicatedServer();
                 for (PendingItem pi : pendingItems) {
                     ItemDef88 raw = pi.raw();
                     Block paired = resolveAppendPairedBlock(raw, pi.id(), localBlocksById, slotBlocks, adapter);
@@ -1760,13 +1762,24 @@ public final class Mc264RegistrySwap {
                     }
                     ItemDef88 rebased = rebaseItemDef(raw, pi.assignedDefId(), resolvedBlockDefId, raw.tabId);
                     McntDefs.ItemMeta meta = slot.itemMeta().get(Integer.valueOf(pi.localIdx()));
-                    List<McntDefs.ItemTooltipLine> tips = slot.itemTooltips().getOrDefault(Integer.valueOf(pi.localIdx()), List.of());
-                    Item regItem = adapter.registerItemDef(rebased, pi.id(), paired, meta, tips);
+                    Item regItem = adapter.registerItemDef(rebased, pi.id(), paired, meta);
+                    if (collectTooltips) {
+                        List<McntDefs.ItemTooltipLine> tips = slot.itemTooltips().get(Integer.valueOf(pi.localIdx()));
+                        if (tips != null && !tips.isEmpty()) {
+                            if (pendingTooltips == null) {
+                                pendingTooltips = new java.util.IdentityHashMap<>();
+                            }
+                            pendingTooltips.put(regItem, tips);
+                        }
+                    }
                     itemsByLocalIdx.put(pi.localIdx(), regItem);
                     addedItems.add(regItem);
                     addedItemDefs.add(rebased);
                     newValues.add(regItem);
                     newModItems.add(new Mc264Adapter.RegisteredModItem(rebased, regItem));
+                }
+                if (pendingTooltips != null) {
+                    Mc264ItemTooltips.setStaticTooltipsBatch(pendingTooltips);
                 }
                 Mc264ItemProps.resolveDeferredCraftRemainders(adapter.runtime().diagnostics());
 

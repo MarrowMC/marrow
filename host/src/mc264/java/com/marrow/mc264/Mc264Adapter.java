@@ -8412,6 +8412,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264BlockPolish.loadRegistryAliases(runtime.getVirtualPack(), runtime.diagnostics());
         HashMap<Integer, Item> itemsByDefId = new HashMap<>(Math.max(16, items.length * 2));
         ArrayList<RegisteredModItem> registeredModItems = new ArrayList<>(items.length);
+        java.util.IdentityHashMap<Item, List<McntDefs.ItemTooltipLine>> pendingTooltips = null;
+        boolean collectTooltips = !runtime.isDedicatedServer();
         // Register items without craft_remainder first so mod-item remainders resolve regardless of order.
         for (int pass = 0; pass < 2; pass++) {
             boolean remPass = pass == 1;
@@ -8434,8 +8436,14 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     continue;
                 }
                 Item regItem = Mc264ItemProps.registerModItem(it, parsed, byId, byDefId, runtime);
-                if (!runtime.isDedicatedServer()) {
-                    Mc264ItemTooltips.setStaticTooltips(regItem, runtime.itemTooltips(it.defId));
+                if (collectTooltips) {
+                    List<McntDefs.ItemTooltipLine> tips = runtime.itemTooltips(it.defId);
+                    if (tips != null && !tips.isEmpty()) {
+                        if (pendingTooltips == null) {
+                            pendingTooltips = new java.util.IdentityHashMap<>();
+                        }
+                        pendingTooltips.put(regItem, tips);
+                    }
                 }
                 registeredItemsByDefId.put(it.defId, regItem);
                 itemsByDefId.put(it.defId, regItem);
@@ -8445,6 +8453,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 registered++;
             }
             Mc264ItemProps.resolveDeferredCraftRemainders(runtime.diagnostics());
+        }
+        if (pendingTooltips != null) {
+            Mc264ItemTooltips.setStaticTooltipsBatch(pendingTooltips);
         }
         McntDefs.EffectDef[] effects = runtime.effectDefs();
         nextEffectDefId = Math.max(nextEffectDefId, effects.length);

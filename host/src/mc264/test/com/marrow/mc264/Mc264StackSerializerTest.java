@@ -2166,6 +2166,69 @@ public final class Mc264StackSerializerTest {
                     new ItemStack(apple, 1), shown, net.minecraft.world.item.TooltipFlag.NORMAL, out::add);
                 check(out.isEmpty(), "restoreStaticTooltips rolls back appended item");
 
+                // Issue #3430: batched static tooltip publish (mixed add/update/remove, rollback, and 1,024-item alloc check).
+                {
+                    Map<Item, Component[]> pre = Mc264ItemTooltips.snapshotStaticTooltips();
+                    java.util.IdentityHashMap<Item, List<com.marrow.hostcore.McntDefs.ItemTooltipLine>> mixed =
+                        new java.util.IdentityHashMap<>();
+                    mixed.put(sword, List.of()); // remove existing
+                    mixed.put(apple, List.of(new com.marrow.hostcore.McntDefs.ItemTooltipLine("tooltip.demo.apple_b", 0x112233, 0)));
+                    Mc264ItemTooltips.setStaticTooltipsBatch(mixed);
+                    Map<Item, Component[]> afterMixed = Mc264ItemTooltips.snapshotStaticTooltips();
+                    check(!afterMixed.containsKey(sword) && afterMixed.containsKey(apple), "i3430: mixed batch remove+add");
+                    check(pre.containsKey(sword) && !pre.containsKey(apple), "i3430: prior snapshot stays immutable");
+                    // Removing only absent items does not replace the published snapshot instance.
+                    java.util.IdentityHashMap<Item, List<com.marrow.hostcore.McntDefs.ItemTooltipLine>> noop =
+                        new java.util.IdentityHashMap<>();
+                    noop.put(sword, List.of());
+                    Mc264ItemTooltips.setStaticTooltipsBatch(noop);
+                    check(Mc264ItemTooltips.snapshotStaticTooltips() == afterMixed, "i3430: absent-only removal is no-op");
+
+                    // 1,024-item single vs batch equality and allocation measurement.
+                    java.util.ArrayList<Item> sample = new java.util.ArrayList<>(1024);
+                    for (Item it : BuiltInRegistries.ITEM) {
+                        sample.add(it);
+                        if (sample.size() == 1024) break;
+                    }
+                    check(sample.size() == 1024, "i3430: 1024 registry items");
+                    List<com.marrow.hostcore.McntDefs.ItemTooltipLine> oneLine =
+                        List.of(new com.marrow.hostcore.McntDefs.ItemTooltipLine("tooltip.demo.bulk", 0, 0));
+                    com.sun.management.ThreadMXBean tmx =
+                        (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+                    Mc264ItemTooltips.clearStaticTooltips();
+                    long a0 = tmx.getCurrentThreadAllocatedBytes();
+                    long t0 = System.nanoTime();
+                    for (Item it : sample) {
+                        Mc264ItemTooltips.setStaticTooltips(it, oneLine);
+                    }
+                    long singleNs = System.nanoTime() - t0;
+                    long singleB = tmx.getCurrentThreadAllocatedBytes() - a0;
+                    Map<Item, Component[]> singleSnap = Mc264ItemTooltips.snapshotStaticTooltips();
+
+                    Mc264ItemTooltips.clearStaticTooltips();
+                    long a1 = tmx.getCurrentThreadAllocatedBytes();
+                    long t1 = System.nanoTime();
+                    java.util.IdentityHashMap<Item, List<com.marrow.hostcore.McntDefs.ItemTooltipLine>> batch =
+                        new java.util.IdentityHashMap<>(sample.size());
+                    for (Item it : sample) {
+                        batch.put(it, oneLine);
+                    }
+                    Mc264ItemTooltips.setStaticTooltipsBatch(batch);
+                    long batchNs = System.nanoTime() - t1;
+                    long batchB = tmx.getCurrentThreadAllocatedBytes() - a1;
+                    Map<Item, Component[]> batchSnap = Mc264ItemTooltips.snapshotStaticTooltips();
+
+                    check(batchSnap.size() == 1024 && singleSnap.size() == 1024, "i3430: 1024 entries");
+                    for (Item it : sample) {
+                        check(java.util.Arrays.equals(singleSnap.get(it), batchSnap.get(it)), "i3430: component parity");
+                    }
+                    check(batchB * 10L < singleB, "i3430: batch alloc (" + batchB + ") << single (" + singleB + ")");
+                    System.out.println("i3430: n=1024 single_B=" + singleB + " single_ns=" + singleNs
+                        + " batch_B=" + batchB + " batch_ns=" + batchNs);
+
+                    Mc264ItemTooltips.restoreStaticTooltips(pre);
+                }
+
                 // 2. Dynamic MTL1 lines: bound to exact (item, components, count), render thread only, inside Gui extract.
                 ItemStack apple2 = new ItemStack(apple, 2);
                 byte[] lit = "Nutrition: +4".getBytes(StandardCharsets.UTF_8);
