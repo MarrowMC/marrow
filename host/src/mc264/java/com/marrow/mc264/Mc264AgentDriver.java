@@ -835,6 +835,7 @@ final class Mc264AgentDriver {
         Mc264ServerState.appendFinite(sb, camInit ? mainCam.xRot() : 0.0);
         sb.append(",\"camera_detached\":").append(mainCam != null && mainCam.isDetached());
         sb.append(",\"camera_override_active\":").append(Mc264DetachedCamera.isActive());
+        appendCameraParallelHeight(sb, Mc264DetachedCamera.activeParallelHeight());
         sb.append(",\"smart_cull\":").append(mc.smartCull);
         sb.append(",\"crosshair\":");
         appendCrosshair(sb, mc);
@@ -997,6 +998,22 @@ final class Mc264AgentDriver {
                 collectScreenWidgets(sb, ceh.children(), depth + 1, count);
             }
         }
+    }
+
+    /**
+     * Appends {@code ,"camera_parallel_height":<blocks>} to the client state JSON object.
+     *
+     * <p>Emits the active centered orthographic view height in blocks, or {@code 0} when the camera
+     * is in perspective mode, inactive, or non-finite/non-positive. Because the orthographic
+     * frustum uses {@code aspect = width / height}, a logical GUI viewport of {@code (gui_w, gui_h)}
+     * maps camera-space offset {@code (dx, dy)} (right, up) to
+     * {@code (gui_w * 0.5 + dx * s, gui_h * 0.5 - dy * s)} where
+     * {@code s = gui_h / camera_parallel_height} logical pixels per block.
+     */
+    static void appendCameraParallelHeight(StringBuilder sb, float parallelHeight) {
+        double h = (Float.isFinite(parallelHeight) && parallelHeight > 0.0f) ? parallelHeight : 0.0;
+        sb.append(",\"camera_parallel_height\":");
+        Mc264ServerState.appendFinite(sb, h);
     }
 
     private static void appendCrosshair(StringBuilder sb, Minecraft mc) {

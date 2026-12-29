@@ -130,6 +130,12 @@ public final class Mc264PillarKFcTest {
             new DetachedCameraSpec(LodBridgeCodec.CAM_DETACH_ACTIVE, 0, 64, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0f, 20.0f), null);
         check(Mc264DetachedCamera.isParallelProjection() && Mc264DetachedCamera.activeParallelHeight() == 20.0f,
             "parallel active at 20.0f");
+        StringBuilder phActive = new StringBuilder();
+        Mc264AgentDriver.appendCameraParallelHeight(phActive, Mc264DetachedCamera.activeParallelHeight());
+        String phActiveStr = phActive.toString();
+        check(phActiveStr.startsWith(",\"camera_parallel_height\":")
+                && Double.parseDouble(phActiveStr.substring(phActiveStr.indexOf(':') + 1)) == 20.0,
+            "agent client state emits camera_parallel_height=20 when parallel: " + phActiveStr);
         Matrix4f cullOrtho = Mc264DetachedCamera.onCullFrustumProjection(new Matrix4f(), 1.0f, 2.0f, 0.05f, 256.0f, false);
         check(cullOrtho.m23() == 0.0f && cullOrtho.m33() == 1.0f
                 && Math.abs(cullOrtho.m00() - orthoRz01.m00()) < 1e-6f
@@ -152,6 +158,14 @@ public final class Mc264PillarKFcTest {
         Mc264DetachedCamera.reset(null);
         check(!Mc264DetachedCamera.isParallelProjection() && Mc264DetachedCamera.activeParallelHeight() == 0.0f,
             "parallel cleared on reset");
+        for (float inactive : new float[] {Mc264DetachedCamera.activeParallelHeight(), -5.0f, Float.NaN, Float.POSITIVE_INFINITY}) {
+            StringBuilder phOff = new StringBuilder();
+            Mc264AgentDriver.appendCameraParallelHeight(phOff, inactive);
+            String phOffStr = phOff.toString();
+            check(phOffStr.startsWith(",\"camera_parallel_height\":")
+                    && Double.parseDouble(phOffStr.substring(phOffStr.indexOf(':') + 1)) == 0.0,
+                "agent client state emits camera_parallel_height=0 when inactive/invalid: " + phOffStr);
+        }
         check(LodBridgeCodec.CAM_DETACH_SHOW_FAR_ENTITIES == (1 << 10), "CAM_DETACH_SHOW_FAR_ENTITIES is bit 10");
         check(LodBridgeCodec.encodeDetachedCamera(dbuf, 0, LodBridgeCodec.CAM_DETACH_ACTIVE | (1 << 11), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == -1, "bit 11 rejected");
         check(LodBridgeCodec.encodeDetachedCamera(dbuf, 0, LodBridgeCodec.CAM_DETACH_SHOW_FAR_ENTITIES, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == -1, "SHOW_FAR_ENTITIES without ACTIVE rejected");
