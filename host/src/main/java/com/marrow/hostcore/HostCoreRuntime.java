@@ -14467,6 +14467,12 @@ public final class HostCoreRuntime {
                 ComponentInternBridge.putI64Le(out, 24, 0L);
                 return HostQueryCodec.ENSURE_SIDEBAND_REPLY_BYTES;
             }
+            case HostQueryCodec.SIDEBAND_KIND_REDSTONE_ACTION -> {
+                r0 = redstoneAction.ensure();
+                if (r0 == null) {
+                    return HostQueryCodec.ERR_NOT_FOUND;
+                }
+            }
             default -> {
                 return HostQueryCodec.ERR_NOT_FOUND;
             }

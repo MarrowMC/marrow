@@ -2341,13 +2341,7 @@ priv fn sim_sink_flush_redstone(
     if s.redstone_cursor >= s.redstone.len() {
         return
     }
-    let cfg_opt: Option<str> = b.config.lookup(CFG_REDSTONE_ACTION_RING)
-    rt_refresh_menu_ring_cfg(
-        cfg_opt,
-        mut b.redstone_action_ring_cfg,
-        mut b.redstone_action_ring_addr,
-        mut b.redstone_action_ring_len,
-    )
+    rt_ensure_redstone_action_ring(mut b)
     let ring_addr: u64 = b.redstone_action_ring_addr
     let ring_len: u64 = b.redstone_action_ring_len
     let has_ring: bool = ring_addr != 0u64

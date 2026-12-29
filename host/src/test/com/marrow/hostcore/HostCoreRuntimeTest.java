@@ -3448,6 +3448,45 @@ public final class HostCoreRuntimeTest {
             check(rt.init(0L), "i476: dedicated init");
             check(!rt.hasActiveExtHooks(), "i476: no ext hooks initially");
             check(!rt.beginEntityEventHit(), "i476: beginEntityEventHit false when unsubscribed");
+            // #3721: redstone mirror and action rings stay unallocated until first signal/watch/action.
+            for (boolean dedi : new boolean[] { false, true }) {
+                HostCoreRuntime rrt = new HostCoreRuntime(
+                    new FfmNativeBackend(), tmp.resolve("i3721-" + dedi), HostAbi.MC_26_4_1, true, false, dedi);
+                HostCoreRuntime mrt = new HostCoreRuntime(
+                    new FfmNativeBackend(), tmp.resolve("i3721-m-" + dedi), HostAbi.MC_26_4_1, true, false, dedi);
+                byte[] req = new byte[4];
+                byte[] out = new byte[32];
+                PlayerOpsCodec.putLe32(req, 0, HostQueryCodec.SIDEBAND_KIND_REDSTONE_ACTION);
+                try {
+                    rrt.hostFrame().putInt(HostCoreRuntime.HF_ACTIVE_CAPS_MASK,
+                        (int) (HostAbi.CAP_WORLD_READ | HostAbi.CAP_WORLD_WRITE));
+                    rrt.syncHooksMask();
+                    checkEq(0L, rrt.redstoneMirrorRingAddress(), "i3721: mirror 0 initially");
+                    checkEq(0L, rrt.redstoneActionRingAddress(), "i3721: action 0 initially");
+                    check(rrt.publishRedstoneSignalIfChanged(0, 1, 64, 2, 0), "i3721: unchanged zero ok");
+                    checkEq(0L, rrt.redstoneMirrorRingAddress(), "i3721: mirror still 0 on unchanged zero");
+                    checkEq(0L, rrt.redstoneActionRingAddress(), "i3721: action still 0 on unchanged zero");
+                    checkEq(32L, rrt.handleEnsureSidebandRingQuery(req, out), "i3721: ensure action ok");
+                    var bb = java.nio.ByteBuffer.wrap(out).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                    long a0 = bb.getLong(0);
+                    check(a0 != 0L && a0 == rrt.redstoneActionRingAddress(), "i3721: action addr matches");
+                    checkEq(65_728L, bb.getLong(8), "i3721: action 64 KiB + hdr");
+                    checkEq(0L, bb.getLong(16), "i3721: addr1 0");
+                    checkEq(0L, bb.getLong(24), "i3721: len1 0");
+                    checkEq(0L, rrt.redstoneMirrorRingAddress(), "i3721: mirror independent of action");
+                    checkEq(32L, rrt.handleEnsureSidebandRingQuery(req, out), "i3721: ensure action idempotent");
+                    checkEq(a0, bb.getLong(0), "i3721: same action addr");
+                    // Forced initial zero response (fresh watch) allocates only mirror ring.
+                    check(mrt.publishRedstoneSignal(0, 1, 64, 2, 0), "i3721: forced zero ok");
+                    check(mrt.redstoneMirrorRingAddress() != 0L, "i3721: mirror allocated on forced zero");
+                    checkEq(131_264L, mrt.redstoneMirrorRing().byteSize(), "i3721: mirror 128 KiB + hdr");
+                    checkEq(0L, mrt.redstoneActionRingAddress(), "i3721: action independent of mirror");
+                } finally {
+                    rrt.shutdown();
+                    mrt.shutdown();
+                }
+                checkEq(HostQueryCodec.ERR_NOT_FOUND, rrt.handleEnsureSidebandRingQuery(req, out), "i3721: rejected after shutdown");
+            }
             // #3517: SIDEBAND_KIND_MRHI_ARENA invokes provider lazily on client and rejects on dedicated server.
             {
                 HostCoreRuntime mcli = new HostCoreRuntime(

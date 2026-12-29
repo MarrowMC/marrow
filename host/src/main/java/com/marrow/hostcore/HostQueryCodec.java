@@ -208,6 +208,8 @@ public final class HostQueryCodec {
     public static final int SIDEBAND_KIND_LOD_CMD = 4;
     /** {@link #OP_ENSURE_SIDEBAND_RING} kind: client-only 3-frame shared {@code MRHI} staging arena. */
     public static final int SIDEBAND_KIND_MRHI_ARENA = 5;
+    /** {@link #OP_ENSURE_SIDEBAND_RING} kind: {@code MRS1} redstone action ring (watches and writes). */
+    public static final int SIDEBAND_KIND_REDSTONE_ACTION = 6;
 
     /** Fixed request header byte size for {@link #OP_SET_TAB_PING_TEXT}: {@code owner_slot: u32, uuid_hi: u64, uuid_lo: u64, rgba: u32, flags: u32}. */
     public static final int SET_TAB_PING_TEXT_REQ_HDR_BYTES = 28;

@@ -16111,10 +16111,6 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if (ad.runtime.isDedicatedServer() || (srv != null && srv.isPublished())) {
                 ad.runtime.publishSessionState(false, false);
             }
-            if ((ad.runtime.activeCapsMask() & (HostAbi.CAP_WORLD_READ | HostAbi.CAP_WORLD_WRITE)) != 0L) {
-                ad.runtime.redstoneMirrorRing();
-                ad.runtime.redstoneActionRing();
-            }
             ad.publishBlockFactsIfNeeded();
             ad.publishStaticRegistryIdsIfNeeded();
             ad.publishServerDefaultLocaleIfNeeded();

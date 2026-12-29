@@ -1536,6 +1536,26 @@ pub fn rt_stage_pending_redstone_action(
     true
 }
 
+priv fn rt_ensure_redstone_action_ring(mut b: HostBridge) needs { sys.SysC } {
+    let cfg_opt: Option<str> = b.config.lookup(CFG_REDSTONE_ACTION_RING)
+    rt_refresh_menu_ring_cfg(
+        cfg_opt,
+        mut b.redstone_action_ring_cfg,
+        mut b.redstone_action_ring_addr,
+        mut b.redstone_action_ring_len,
+    )
+    if b.redstone_action_ring_addr == 0u64 && b.frame_addr != 0u64 {
+        let (addr, len, _a1, _l1) = rt_ensure_sideband_ring(SIDEBAND_KIND_REDSTONE_ACTION)
+        if addr != 0u64 && len >= wire.RING_HEADER_BYTES {
+            let desc: str = "${addr}:${len}"
+            b.config.insert(CFG_REDSTONE_ACTION_RING.clone(), desc.clone())
+            b.redstone_action_ring_cfg = desc
+            b.redstone_action_ring_addr = addr
+            b.redstone_action_ring_len = len
+        }
+    }
+}
+
 /// Flushes queued `MRS1` redstone actions in FIFO order into `CFG_REDSTONE_ACTION_RING`
 /// (`"marrow.redstone_action_ring"`), retaining any unsent suffix when unbound or full.
 pub fn rt_flush_pending_redstone_actions(mut b: HostBridge) -> u64 needs { sys.SysC } {
@@ -1545,13 +1565,7 @@ pub fn rt_flush_pending_redstone_actions(mut b: HostBridge) -> u64 needs { sys.S
     if b.pending_redstone_actions.len() == 0u64 {
         return 0u64
     }
-    let cfg_opt: Option<str> = b.config.lookup(CFG_REDSTONE_ACTION_RING)
-    rt_refresh_menu_ring_cfg(
-        cfg_opt,
-        mut b.redstone_action_ring_cfg,
-        mut b.redstone_action_ring_addr,
-        mut b.redstone_action_ring_len,
-    )
+    rt_ensure_redstone_action_ring(mut b)
     let ring_addr: u64 = b.redstone_action_ring_addr
     let ring_len: u64 = b.redstone_action_ring_len
     if ring_addr == 0u64
