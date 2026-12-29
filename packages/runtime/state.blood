@@ -193,6 +193,8 @@ pub const CFG_WORLD_SEED: str = "marrow.world_seed"
 
 /// Config key carrying lowercase hex of host-exported vanilla `MTAG` v1 tag tables.
 pub const CFG_VANILLA_TAGS_MTAG_HEX: str = "ui.vanilla_tags_mtag_hex"
+/// Config key carrying `"<addr>:<len>"` of the binary host-exported vanilla `MTAG` v1 region.
+pub const CFG_VANILLA_TAGS_MTAG_REGION: str = "marrow.vanilla_tags_mtag_region"
 
 /// Bitmask of client-only `abi_vtable.SVC_BIT_*` services excluded on dedicated servers.
 pub const RT_SVC_CLIENT_ONLY_MASK: u64 = abi_vtable.SVC_BIT_INPUT

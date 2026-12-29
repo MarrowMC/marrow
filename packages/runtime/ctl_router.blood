@@ -97,6 +97,7 @@ pub fn rt_is_host_only_cfg_key(key: str) -> bool {
         || key.starts_with("clot_path")
         || key == CFG_HOST_SYNC_CALL
         || key == CFG_BLOCK_EXTRA_REGION
+        || key == CFG_VANILLA_TAGS_MTAG_REGION
         || key == CFG_EVENT_HIT_REGION
         || key == CFG_LOOT_MAILBOX_REGION
         || key == CFG_PORT_IO_REGION

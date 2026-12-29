@@ -565,6 +565,8 @@ public final class HostCoreRuntime {
 
     /** Native config key carrying lowercase hex of host-exported vanilla {@code MTAG} item tags. */
     public static final String CFG_VANILLA_TAGS_MTAG_HEX = "ui.vanilla_tags_mtag_hex";
+    /** Native config key carrying {@code "<addr>:<len>"} of the binary host-exported vanilla {@code MTAG} v1 region. */
+    public static final String CFG_VANILLA_TAGS_MTAG_REGION = "marrow.vanilla_tags_mtag_region";
 
     private static final String FONT_ASCII_REL_PATH = "textures/font/ascii.png";
     private static final String FONT_ASCII_FULL_PATH = "assets/minecraft/" + FONT_ASCII_REL_PATH;
@@ -1850,6 +1852,8 @@ public final class HostCoreRuntime {
     // so superseded or cleared regions can be closed immediately after setConfig returns.
     private final RetainedRegion blockFactsRegion = new RetainedRegion(CFG_BLOCK_FACTS_REGION, "BLOCK_FACTS", true);
     private final RetainedRegion blockExtraRegion = new RetainedRegion(CFG_BLOCK_EXTRA_REGION, "BLOCK_EXTRA", true);
+    // rt_apply_vanilla_tags_mtag_region copies synchronously into an owned Vec<u8> inside setConfig.
+    private final RetainedRegion vanillaTagsRegion = new RetainedRegion(CFG_VANILLA_TAGS_MTAG_REGION, "VANILLA_TAGS_MTAG", true);
     private final RetainedRegion eventHitRegion = new RetainedRegion(CFG_EVENT_HIT_REGION, "EVENT_HIT");
     private final RetainedRegion lootMailboxRegion = new RetainedRegion(CFG_LOOT_MAILBOX_REGION, "LOOT_MAILBOX");
     private final RetainedRegion portIoRegion = new RetainedRegion(CFG_PORT_IO_REGION, "PORT_IO");
@@ -9040,6 +9044,7 @@ public final class HostCoreRuntime {
         publishedHostSvcCapsMask = -1L;
         blockFactsRegion.clearOnShutdown();
         blockExtraRegion.clearOnShutdown();
+        vanillaTagsRegion.clearOnShutdown();
         eventHitRegion.clearOnShutdown();
         lootMailboxRegion.clearOnShutdown();
         portIoRegion.clearOnShutdown();
@@ -24131,8 +24136,10 @@ public final class HostCoreRuntime {
     }
 
     /**
-     * Publishes a compiled {@code MTAG} v1 CSR byte buffer to native runtime via
-     * {@value #CFG_VANILLA_TAGS_MTAG_HEX}. Rejects {@code null}, empty, or oversized payloads.
+     * Publishes a compiled {@code MTAG} v1 CSR byte buffer to native runtime as a binary
+     * {@code "<addr>:<len>"} region under {@value #CFG_VANILLA_TAGS_MTAG_REGION} so the runtime
+     * copies a ready-to-query snapshot synchronously without hex encoding or lazy first-read hex
+     * decoding. Rejects {@code null}, empty, or oversized payloads.
      */
     public boolean publishVanillaTagsMtag(byte[] mtag) {
         if (shutdownDone || mtag == null || mtag.length < MTAG_V1_HEADER_BYTES) {
@@ -24145,17 +24152,17 @@ public final class HostCoreRuntime {
         if (!backend.isBound()) {
             return false;
         }
-        return setConfigLowerHex(0L, CFG_VANILLA_TAGS_MTAG_HEX, mtag) == 0;
+        return vanillaTagsRegion.publish(mtag, MTAG_V1_HEADER_BYTES, MAX_VANILLA_TAGS_MTAG_BYTES);
     }
 
     /**
-     * Empties {@value #CFG_VANILLA_TAGS_MTAG_HEX} when a local server stops or a remote client
-     * disconnects, so dynamic-registry tags (such as biomes and structures) from the previous world
-     * do not linger or leak into the next session.
+     * Clears and retires any published {@value #CFG_VANILLA_TAGS_MTAG_REGION} when a local server
+     * stops or a remote client disconnects, so dynamic-registry tags (such as biomes and
+     * structures) from the previous world do not linger or leak into the next session.
      */
     public void clearVanillaTagsMtag() {
-        if (!shutdownDone && backend.isBound()) {
-            setConfig(0L, CFG_VANILLA_TAGS_MTAG_HEX, "");
+        if (!shutdownDone) {
+            vanillaTagsRegion.clearOnShutdown();
         }
     }
 
@@ -25501,6 +25508,10 @@ public final class HostCoreRuntime {
 
     OffHeapRegion blockExtraRegionForTest() {
         return blockExtraRegion.current();
+    }
+
+    OffHeapRegion vanillaTagsRegionForTest() {
+        return vanillaTagsRegion.current();
     }
 
     OffHeapRegion blockAppearanceRegionForTest() {

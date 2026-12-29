@@ -223,6 +223,97 @@ test "cfg_table_sync_flags_skip_rehash_until_host_writes_again" {
     }
 }
 
+test "issue_4015_vanilla_tags_mtag_region_ready_on_publish_and_reload" {
+    assert rt_is_host_only_cfg_key(CFG_VANILLA_TAGS_MTAG_REGION)
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+
+        let tag_a: u64 = content.id_hash("c", "gems/diamond")
+        let entry_a: u64 = content.id_hash("minecraft", "diamond")
+        let entry_b: u64 = content.id_hash("minecraft", "emerald")
+        let mt_a: Vec<u8> = lst_build_mtag_single(1u64, tag_a, entry_a, entry_a)
+        let mt_b: Vec<u8> = lst_build_mtag_single(1u64, tag_a, entry_b, entry_b)
+        let bad: [u8; 48] = [0u8; 48]
+        let addr_a: u64 = test_alloc_copy(mt_a.view_of())
+        let addr_b: u64 = test_alloc_copy(mt_b.view_of())
+        let addr_bad: u64 = test_alloc_copy(bad)
+        defer RtC.mrt_free(addr_a)
+        defer RtC.mrt_free(addr_b)
+        defer RtC.mrt_free(addr_bad)
+
+        // Simulate a dedicated server runtime.
+        let bh: u64 = bridge_handle()
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            b.host_flags = b.host_flags | wire.HOST_FLAG_SERVER
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+
+        // Reject malformed descriptors, zero/overflow addresses, short/oversized lengths, and bad magic.
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_REGION, "bad") == -2i32
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_REGION, "0:64") == -2i32
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_REGION, "${addr_a}:8") == -2i32
+        let over_len: u64 = MAX_MC_FONT_CFG_VAL_BYTES / 2u64 + 1u64
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_REGION, "${addr_a}:${over_len}") == -2i32
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_REGION, "${std.u64.MAX - 16u64}:64") == -2i32
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_REGION, "${addr_bad}:48") == -2i32
+
+        // Publish mt_a: immediately ready to query (synced == true), no hex string stored in b.config.
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_REGION, "${addr_a}:${mt_a.len()}") == 0i32
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert b.vanilla_mtag_synced
+            assert b.config.get_view(CFG_VANILLA_TAGS_MTAG_HEX).is_none()
+            assert b.config.get_view(CFG_VANILLA_TAGS_MTAG_REGION).is_none()
+            assert rtw_tag_has(mut b, tag_a, resource.key_from_bits(entry_a))
+            assert !rtw_tag_has(mut b, tag_a, resource.key_from_bits(entry_b))
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+
+        // Rejected bad payload leaves active mt_a intact.
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_REGION, "${addr_bad}:48") == -2i32
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert b.vanilla_mtag_synced
+            assert rtw_tag_has(mut b, tag_a, resource.key_from_bits(entry_a))
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+
+        // Reload with mt_b: immediately synced and replaces mt_a.
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_REGION, "${addr_b}:${mt_b.len()}") == 0i32
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert b.vanilla_mtag_synced
+            assert !rtw_tag_has(mut b, tag_a, resource.key_from_bits(entry_a))
+            assert rtw_tag_has(mut b, tag_a, resource.key_from_bits(entry_b))
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+
+        // Clear with empty descriptor: immediately empty and synced.
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_REGION, "") == 0i32
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert b.vanilla_mtag_synced
+            assert b.vanilla_mtag.len() == 0u64
+            assert !rtw_tag_has(mut b, tag_a, resource.key_from_bits(entry_b))
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+
+        // Legacy hex key still invalidates and decodes cleanly.
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_HEX, lst_to_lower_hex(mt_a.view_of())) == 0i32
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert !b.vanilla_mtag_synced
+            assert rtw_tag_has(mut b, tag_a, resource.key_from_bits(entry_a))
+            assert b.vanilla_mtag_synced
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+
+        rt_shutdown()
+    }
+}
+
 test "issue_155_redstone_live_mirror_and_action_rings" {
     provide { sys.SysC, RtC } {
         let cap: u64 = 1024u64

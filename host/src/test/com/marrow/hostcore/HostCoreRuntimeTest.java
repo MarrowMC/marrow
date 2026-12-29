@@ -7099,11 +7099,20 @@ public final class HostCoreRuntimeTest {
             checkEq(0x05L, mb.getLong(memBase + 2 * 8), "MTAG item member[0] unsigned sorted");
             checkEq(0xF000_0000_0000_0001L, mb.getLong(memBase + 3 * 8), "MTAG item member[1] unsigned sorted");
             check(srvRt.publishVanillaTagsMtag(mtag), "publishVanillaTagsMtag succeeds");
-            String hex = srvBackend.configs.get(HostCoreRuntime.CFG_VANILLA_TAGS_MTAG_HEX);
-            check(hex != null && hex.length() == mtag.length * 2, "published MTAG hex length matches");
+            OffHeapRegion mtagReg = srvRt.vanillaTagsRegionForTest();
+            check(mtagReg != null && mtagReg.address() != 0L, "i4015: MTAG region allocated");
+            checkEq(Long.toUnsignedString(mtagReg.address()) + ":" + mtag.length,
+                srvBackend.configs.get(HostCoreRuntime.CFG_VANILLA_TAGS_MTAG_REGION),
+                "i4015: published MTAG region descriptor matches");
+            byte[] mtagReadBack = new byte[mtag.length];
+            mtagReg.getBytes(0L, mtagReadBack, 0, mtag.length);
+            check(Arrays.equals(mtag, mtagReadBack), "i4015: published MTAG region bytes match");
+            check(srvBackend.configs.get(HostCoreRuntime.CFG_VANILLA_TAGS_MTAG_HEX) == null,
+                "i4015: legacy MTAG hex key not written");
             check(!srvRt.publishVanillaTagsMtag(new byte[8]), "truncated MTAG rejected");
             srvRt.clearVanillaTagsMtag();
-            checkEq("", srvBackend.configs.get(HostCoreRuntime.CFG_VANILLA_TAGS_MTAG_HEX), "vanilla tags emptied");
+            checkEq("", srvBackend.configs.get(HostCoreRuntime.CFG_VANILLA_TAGS_MTAG_REGION), "vanilla tags emptied");
+            check(srvRt.vanillaTagsRegionForTest() == null, "i4015: MTAG region cleared");
             long structRegH = Xxh64.hash("minecraft:worldgen/structure");
             long enchRegH = Xxh64.hash("minecraft:enchantment");
             long villageH = Xxh64.hash("minecraft:village");
