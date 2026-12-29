@@ -537,6 +537,30 @@ test "issue_1080_sim_player_respawn_and_codecs" {
     std.sync.Shared.release_mutex<SimState>(move s)
 }
 
+test "issue_3542_sim_player_save_rejects_client_domain" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let _pilot = sim_add_player(s, 42u32, 0i32, Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+
+    provide { SimHost(s) } {
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert !WorldWrite.player_save(0u32)
+        assert !WorldWrite.player_save(99u32)
+        assert WorldWrite.player_save(42u32)
+        assert sim_player_saves(s).len() == 1u64
+        sim_clear_player_saves(s)
+
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert !WorldWrite.player_save(42u32)
+        assert sim_player_saves(s).is_empty()
+
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert WorldWrite.player_save(42u32)
+        let rec: Vec<u32> = sim_player_saves(s)
+        assert rec.len() == 1u64 && rec[0u64] == 42u32
+    }
+}
+
 test "issue_1258_sim_player_save" {
     let s = sim_new()
     let pid: u32 = 7u32

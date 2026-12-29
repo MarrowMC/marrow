@@ -1585,7 +1585,10 @@ pub fn sim_player_use_block_locked(
 /// Rejects `player_id == 0`, missing `.WorldWrite` capability, and unknown players; records
 /// accepted `player_id` values in `st.player_ops.saved_players` and returns `true`.
 pub fn sim_player_save_locked(mut st: SimState, player_id: u32) -> bool {
-    if player_id == 0u32 || (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+    if player_id == 0u32
+        || (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+        || st.active_state_domain == STATE_DOMAIN_CLIENT
+    {
         return false
     }
     if find_player_idx(st, player_id).is_none() {
