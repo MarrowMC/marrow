@@ -2501,107 +2501,111 @@ pub fn format_docs_json_full(items: Vec<DocItem>, packages: Vec<DocPackage>, sit
     let i: u64 = 0u64
     while i < items.len() {
         if i > 0u64 { b.push_byte(',') }
-        let item_id: str = if items[i].id.len() > 0u64 {
-            items[i].id.clone()
-        } else {
-            "${items[i].package}:${items[i].kind}:${items[i].name}"
-        }
-        b.push_str("{\"id\":")
-        json_push_str(mut b, item_id)
-        b.push_str(",\"pkg\":")
-        json_push_str(mut b, items[i].package)
-        if !site_schema {
-            b.push_str(",\"package\":")
-            json_push_str(mut b, items[i].package)
-        }
-        b.push_str(",\"namespace\":")
-        json_push_str(mut b, items[i].namespace_name)
-        b.push_str(",\"tier\":")
-        b.push_u64(items[i].tier.to_u64())
-        b.push_str(",\"kind\":")
-        json_push_str(mut b, items[i].kind)
-        b.push_str(",\"name\":")
-        json_push_str(mut b, items[i].name)
-        b.push_str(",\"signature\":")
-        json_push_str(mut b, items[i].signature)
-        b.push_str(",\"doc\":")
-        json_push_str(mut b, items[i].doc)
-        b.push_str(",\"attrs\":")
-        doc_push_str_array(mut b, items[i].attrs)
-        b.push_str(",\"needs\":")
-        doc_push_str_array(mut b, items[i].needs)
-        b.push_str(",\"fails\":")
-        doc_push_str_array(mut b, items[i].fails)
-        if items[i].kind == "service" || items[i].methods.len() > 0u64 {
-            b.push_str(",\"methods\":[")
-            let mi: u64 = 0u64
-            while mi < items[i].methods.len() {
-                if mi > 0u64 { b.push_byte(',') }
-                b.push_str("{\"name\":")
-                json_push_str(mut b, items[i].methods[mi].name)
-                b.push_str(",\"signature\":")
-                json_push_str(mut b, items[i].methods[mi].signature)
-                b.push_str(",\"doc\":")
-                json_push_str(mut b, items[i].methods[mi].doc)
-                b.push_str(",\"needs\":")
-                doc_push_str_array(mut b, items[i].methods[mi].needs)
-                b.push_str(",\"fails\":")
-                doc_push_str_array(mut b, items[i].methods[mi].fails)
-                if !site_schema {
-                    b.push_str(",\"line\":")
-                    b.push_str("${items[i].methods[mi].line}")
-                }
-                b.push_byte('}')
-                mi += 1u64
-            }
-            b.push_byte(']')
-        }
-        if items[i].fields.len() > 0u64 {
-            b.push_str(",\"fields\":[")
-            let fi: u64 = 0u64
-            while fi < items[i].fields.len() {
-                if fi > 0u64 { b.push_byte(',') }
-                b.push_str("{\"name\":")
-                json_push_str(mut b, items[i].fields[fi].name)
-                b.push_str(",\"type\":")
-                json_push_str(mut b, items[i].fields[fi].type_name)
-                if items[i].fields[fi].doc.len() > 0u64 {
-                    b.push_str(",\"doc\":")
-                    json_push_str(mut b, items[i].fields[fi].doc)
-                }
-                b.push_byte('}')
-                fi += 1u64
-            }
-            b.push_byte(']')
-        }
-        if items[i].variants.len() > 0u64 {
-            b.push_str(",\"variants\":[")
-            let vi: u64 = 0u64
-            while vi < items[i].variants.len() {
-                if vi > 0u64 { b.push_byte(',') }
-                b.push_str("{\"name\":")
-                json_push_str(mut b, items[i].variants[vi].name)
-                if items[i].variants[vi].doc.len() > 0u64 {
-                    b.push_str(",\"doc\":")
-                    json_push_str(mut b, items[i].variants[vi].doc)
-                }
-                b.push_byte('}')
-                vi += 1u64
-            }
-            b.push_byte(']')
-        }
-        b.push_str(",\"file\":")
-        json_push_str(mut b, items[i].file)
-        b.push_str(",\"line\":")
-        b.push_u64(items[i].line.to_u64())
-        b.push_str(",\"origin\":")
-        let orig: str = if items[i].origin.len() > 0u64 { items[i].origin } else { "source" }
-        json_push_str(mut b, orig)
-        b.push_byte('}')
+        doc_push_item_json(mut b, items[i], site_schema)
         i += 1u64
     }
     b.push_str("]}")
     bytes_to_str_lossy(b)
+}
+
+priv fn doc_push_item_json(mut b: std.bytes.Bytes, item: DocItem, site_schema: bool) {
+    let item_id: str = if item.id.len() > 0u64 {
+        item.id.clone()
+    } else {
+        "${item.package}:${item.kind}:${item.name}"
+    }
+    b.push_str("{\"id\":")
+    json_push_str(mut b, item_id)
+    b.push_str(",\"pkg\":")
+    json_push_str(mut b, item.package)
+    if !site_schema {
+        b.push_str(",\"package\":")
+        json_push_str(mut b, item.package)
+    }
+    b.push_str(",\"namespace\":")
+    json_push_str(mut b, item.namespace_name)
+    b.push_str(",\"tier\":")
+    b.push_u64(item.tier.to_u64())
+    b.push_str(",\"kind\":")
+    json_push_str(mut b, item.kind)
+    b.push_str(",\"name\":")
+    json_push_str(mut b, item.name)
+    b.push_str(",\"signature\":")
+    json_push_str(mut b, item.signature)
+    b.push_str(",\"doc\":")
+    json_push_str(mut b, item.doc)
+    b.push_str(",\"attrs\":")
+    doc_push_str_array(mut b, item.attrs)
+    b.push_str(",\"needs\":")
+    doc_push_str_array(mut b, item.needs)
+    b.push_str(",\"fails\":")
+    doc_push_str_array(mut b, item.fails)
+    if item.kind == "service" || item.methods.len() > 0u64 {
+        b.push_str(",\"methods\":[")
+        let mi: u64 = 0u64
+        while mi < item.methods.len() {
+            if mi > 0u64 { b.push_byte(',') }
+            b.push_str("{\"name\":")
+            json_push_str(mut b, item.methods[mi].name)
+            b.push_str(",\"signature\":")
+            json_push_str(mut b, item.methods[mi].signature)
+            b.push_str(",\"doc\":")
+            json_push_str(mut b, item.methods[mi].doc)
+            b.push_str(",\"needs\":")
+            doc_push_str_array(mut b, item.methods[mi].needs)
+            b.push_str(",\"fails\":")
+            doc_push_str_array(mut b, item.methods[mi].fails)
+            if !site_schema {
+                b.push_str(",\"line\":")
+                b.push_str("${item.methods[mi].line}")
+            }
+            b.push_byte('}')
+            mi += 1u64
+        }
+        b.push_byte(']')
+    }
+    if item.fields.len() > 0u64 {
+        b.push_str(",\"fields\":[")
+        let fi: u64 = 0u64
+        while fi < item.fields.len() {
+            if fi > 0u64 { b.push_byte(',') }
+            b.push_str("{\"name\":")
+            json_push_str(mut b, item.fields[fi].name)
+            b.push_str(",\"type\":")
+            json_push_str(mut b, item.fields[fi].type_name)
+            if item.fields[fi].doc.len() > 0u64 {
+                b.push_str(",\"doc\":")
+                json_push_str(mut b, item.fields[fi].doc)
+            }
+            b.push_byte('}')
+            fi += 1u64
+        }
+        b.push_byte(']')
+    }
+    if item.variants.len() > 0u64 {
+        b.push_str(",\"variants\":[")
+        let vi: u64 = 0u64
+        while vi < item.variants.len() {
+            if vi > 0u64 { b.push_byte(',') }
+            b.push_str("{\"name\":")
+            json_push_str(mut b, item.variants[vi].name)
+            if item.variants[vi].doc.len() > 0u64 {
+                b.push_str(",\"doc\":")
+                json_push_str(mut b, item.variants[vi].doc)
+            }
+            b.push_byte('}')
+            vi += 1u64
+        }
+        b.push_byte(']')
+    }
+    b.push_str(",\"file\":")
+    json_push_str(mut b, item.file)
+    b.push_str(",\"line\":")
+    b.push_u64(item.line.to_u64())
+    b.push_str(",\"origin\":")
+    let orig: str = if item.origin.len() > 0u64 { item.origin } else { "source" }
+    json_push_str(mut b, orig)
+    b.push_byte('}')
 }
 
 /// Serializes extracted `DocItem`s into RFC 8259 JSON matching `apiDocs.ts` fields,
@@ -2792,14 +2796,307 @@ priv fn doc_resolve_package(
     (move found_name, move found_dir)
 }
 
+priv const DOCS_SYMBOLS_FROM_MAX_QUERIES: u64 = 16384u64
+priv const DOCS_SYMBOLS_FROM_MAX_BYTES: u64 = 4u64 * 1024u64 * 1024u64
+priv const DOCS_PREFILTER_PER_QUERY_MAX: u64 = 32u64
+
+priv struct DocSymQuery {
+    priv raw: str
+    priv first: str
+    priv mid: str
+    priv leaf: str
+    priv rest_after_first: str
+    priv prefix_before_last: str
+    priv dots: u64
+}
+
+priv fn doc_parse_sym_query(sym: str) -> DocSymQuery {
+    let n: u64 = sym.len()
+    let dots: u64 = 0u64
+    let first_dot: u64 = n
+    let prev_dot: u64 = n
+    let last_dot: u64 = n
+    let i: u64 = 0u64
+    while i < n {
+        if sym.byte(i) == '.' {
+            if dots == 0u64 { first_dot = i }
+            prev_dot = last_dot
+            last_dot = i
+            dots += 1u64
+        }
+        i += 1u64
+    }
+    if dots == 0u64 {
+        return DocSymQuery {
+            raw: sym.clone()
+            first: sym.clone()
+            mid: ""
+            leaf: sym.clone()
+            rest_after_first: ""
+            prefix_before_last: ""
+            dots: 0u64
+        }
+    }
+    let first: str = sym[0u64..first_dot].clone()
+    let rest: str = sym[(first_dot + 1u64)..n].clone()
+    let prefix: str = sym[0u64..last_dot].clone()
+    let leaf: str = sym[(last_dot + 1u64)..n].clone()
+    let mid: str = if dots >= 2u64 {
+        sym[(prev_dot + 1u64)..last_dot].clone()
+    } else {
+        ""
+    }
+    DocSymQuery {
+        raw: sym.clone()
+        first: move first
+        mid: move mid
+        leaf: move leaf
+        rest_after_first: move rest
+        prefix_before_last: move prefix
+        dots: dots
+    }
+}
+
+/// Returns `true` when `src` contains `kw` followed by one or more spaces/tabs and `ident`.
+priv fn doc_src_has_kw_then_ident(src: str, kw: str, ident: str) -> bool {
+    let sn: u64 = src.len()
+    let kn: u64 = kw.len()
+    let in_len: u64 = ident.len()
+    if kn == 0u64 || in_len == 0u64 || sn < kn + 1u64 + in_len {
+        return false
+    }
+    let k0: u8 = kw.byte(0u64)
+    let limit: u64 = sn - (kn + 1u64 + in_len)
+    let i: u64 = 0u64
+    while i <= limit {
+        if src.byte(i) == k0 {
+            let ok: bool = true
+            let j: u64 = 1u64
+            while j < kn {
+                if src.byte(i + j) != kw.byte(j) { ok = false; break }
+                j += 1u64
+            }
+            if ok {
+                let p: u64 = i + kn
+                let sp: u8 = src.byte(p)
+                if sp == ' ' || sp == '\t' {
+                    while p < sn && (src.byte(p) == ' ' || src.byte(p) == '\t') {
+                        p += 1u64
+                    }
+                    if p + in_len <= sn {
+                        let mok: bool = true
+                        let m: u64 = 0u64
+                        while m < in_len {
+                            if src.byte(p + m) != ident.byte(m) { mok = false; break }
+                            m += 1u64
+                        }
+                        if mok { return true }
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Zero-allocation line scan returning `true` when `src` may declare a `pub ... service`,
+/// a dotted `pub ... fn Type.method`, or a dotted `namespace a.b`.
+priv fn doc_src_has_pub_service_or_dotted_fn(src: str) -> bool {
+    let n: u64 = src.len()
+    let i: u64 = 0u64
+    while i < n {
+        let ls: u64 = i
+        while ls < n && (src.byte(ls) == ' ' || src.byte(ls) == '\t') {
+            ls += 1u64
+        }
+        let le: u64 = ls
+        while le < n && src.byte(le) != '\n' {
+            le += 1u64
+        }
+        let line: str = src[ls..le]
+        if line.len() >= 4u64 && !(line.byte(0u64) == '/' && line.byte(1u64) == '/') {
+            if line.starts_with("namespace ") && line.contains(".") {
+                return true
+            }
+            if (line.starts_with("pub ") || line.starts_with("pub\t") || (line.byte(0u64) == '@' && line.contains("pub "))) {
+                if line.contains("service") {
+                    return true
+                }
+                if line.contains("fn") {
+                    let hp: u64 = 0u64
+                    while hp < line.len() && line.byte(hp) != '(' && line.byte(hp) != '{' && line.byte(hp) != '<' {
+                        hp += 1u64
+                    }
+                    if line[0u64..hp].contains(".") {
+                        return true
+                    }
+                }
+            }
+        }
+        i = le + 1u64
+    }
+    false
+}
+
+/// Sound prefilter: returns `false` only when `extract_blood_docs(src, pkg_hint, _)` cannot
+/// possibly produce an item or service method matching `q`.
+priv fn doc_src_may_match_query(src: str, pkg_hint: str, q: DocSymQuery) -> bool {
+    if q.leaf.len() > 0u64 && !src.contains(q.leaf) {
+        return false
+    }
+    if q.dots == 0u64 {
+        return true
+    }
+    if q.dots == 1u64 {
+        if pkg_hint.len() == 0u64 || pkg_hint == q.first {
+            return true
+        }
+        return doc_src_has_kw_then_ident(src, "service", q.first)
+            || doc_src_has_kw_then_ident(src, "fn", q.raw)
+            || doc_src_has_kw_then_ident(src, "namespace", q.first)
+    }
+    if pkg_hint.len() > 0u64 && pkg_hint != q.first {
+        if !doc_src_has_kw_then_ident(src, "namespace", q.first)
+            && !doc_src_has_kw_then_ident(src, "namespace", q.prefix_before_last)
+            && !doc_src_has_kw_then_ident(src, "fn", q.raw)
+        {
+            return false
+        }
+    }
+    doc_src_has_kw_then_ident(src, "service", q.mid)
+        || doc_src_has_kw_then_ident(src, "fn", q.rest_after_first)
+        || doc_src_has_kw_then_ident(src, "fn", q.raw)
+        || doc_src_has_kw_then_ident(src, "namespace", q.prefix_before_last)
+}
+
+priv fn doc_src_may_match_any(src: str, pkg_hint: str, queries: Vec<DocSymQuery>, all_two_plus_dots: bool) -> bool {
+    if queries.len() == 0u64 {
+        return true
+    }
+    if queries.len() > DOCS_PREFILTER_PER_QUERY_MAX {
+        if all_two_plus_dots {
+            return doc_src_has_pub_service_or_dotted_fn(src)
+        }
+        return true
+    }
+    let i: u64 = 0u64
+    while i < queries.len() {
+        if doc_src_may_match_query(src, pkg_hint, queries[i]) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn doc_make_method_item(svc: DocItem, m: DocMethod) -> DocItem {
+    let mname: str = m.name.clone()
+    let mid: str = "${svc.package}:fn:${svc.name}.${mname}"
+    DocItem {
+        id: move mid
+        package: svc.package.clone()
+        namespace_name: "${svc.namespace_name}.${svc.name}"
+        tier: svc.tier
+        kind: "fn"
+        name: move mname
+        signature: m.signature.clone()
+        doc: m.doc.clone()
+        attrs: Vec.new<str>()
+        needs: m.needs.clone()
+        fails: m.fails.clone()
+        file: svc.file.clone()
+        line: m.line
+        origin: "source"
+        methods: Vec.new<DocMethod>()
+        fields: Vec.new<DocField>()
+        variants: Vec.new<DocVariant>()
+    }
+}
+
+priv fn doc_index_push(mut idx: Map<str, Vec<u64>>, key: str, val: u64) {
+    match idx.lookup(key) {
+        .Some(existing) => {
+            let i: u64 = 0u64
+            while i < existing.len() {
+                if existing[i] == val { return }
+                i += 1u64
+            }
+            let next: Vec<u64> = existing.clone()
+            next.push(val)
+            idx.insert(key.clone(), move next)
+        },
+        .None => {
+            let v: Vec<u64> = Vec.new<u64>()
+            v.push(val)
+            idx.insert(key.clone(), move v)
+        },
+    }
+}
+
+/// Reads a bounded newline-delimited list of symbol queries for `marrow docs --symbols-from`.
+/// Returns `(exit_code, error_message)` on failure.
+priv fn doc_read_symbols_from(path: str) -> Result<Vec<str>, (u8, str)> needs { std.sys.Fs } {
+    if path.len() == 0u64 {
+        return .Err((2u8, "--symbols-from requires a non-empty file path"))
+    }
+    match parity_lstat_res(path) {
+        .Err(kind) => {
+            if kind == std.sys.IoKind.NotFound {
+                return .Err((1u8, "symbols file not found: ${path}"))
+            }
+            return .Err((1u8, "cannot inspect symbols file '${path}'"))
+        },
+        .Ok(st) => {
+            if st.kind == std.sys.FileKind.Symlink {
+                return .Err((1u8, "refusing symlink symbols file '${path}'"))
+            }
+            if st.kind != std.sys.FileKind.File {
+                return .Err((1u8, "symbols file '${path}' is not a regular file"))
+            }
+            if st.len > DOCS_SYMBOLS_FROM_MAX_BYTES {
+                return .Err((2u8, "symbols file '${path}' exceeds ${DOCS_SYMBOLS_FROM_MAX_BYTES} byte limit (${st.len} bytes)"))
+            }
+        },
+    }
+    let .Some(txt) = fs_read_text(path) else {
+        return .Err((1u8, "failed to read symbols file '${path}'"))
+    }
+    if txt.len() > DOCS_SYMBOLS_FROM_MAX_BYTES {
+        return .Err((2u8, "symbols file '${path}' exceeds ${DOCS_SYMBOLS_FROM_MAX_BYTES} byte limit (${txt.len()} bytes)"))
+    }
+    let lines: Vec<str> = doc_split_lines(txt)
+    let out: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let t: str = lines[i].trim().clone()
+        if t.len() > 0u64 {
+            if out.len() >= DOCS_SYMBOLS_FROM_MAX_QUERIES {
+                return .Err((2u8, "symbols file '${path}' exceeds ${DOCS_SYMBOLS_FROM_MAX_QUERIES} query limit"))
+            }
+            out.push(move t)
+        }
+        i += 1u64
+    }
+    if out.len() == 0u64 {
+        return .Err((2u8, "symbols file '${path}' contains no symbol queries"))
+    }
+    .Ok(move out)
+}
+
 priv fn doc_collect_workspace_targets(
     ws_root: str,
     members: Vec<str>,
+    pkg_filter: str,
+    queries: Vec<DocSymQuery>,
     mut targets: Vec<DocTarget>,
     mut pkg_dirs: Map<str, str>,
 ) needs { std.sys.Fs } {
     let sorted: Vec<str> = members.clone()
     sorted.sort()
+    let valid_members: Vec<str> = Vec.new<str>()
+    let valid_disks: Vec<str> = Vec.new<str>()
+    let valid_pnames: Vec<str> = Vec.new<str>()
     let mi: u64 = 0u64
     while mi < sorted.len() {
         let member: str = sorted[mi].clone()
@@ -2816,22 +3113,62 @@ priv fn doc_collect_workspace_targets(
             if pname.len() > 0u64 {
                 pkg_dirs.insert(pname.clone(), member.clone())
             }
-            let rels: Vec<str> = Vec.new<str>()
-            collect_doc_files_rec(member_disk, "", mut rels)
-            let ri: u64 = 0u64
-            while ri < rels.len() {
-                if !doc_should_skip_file(rels[ri]) {
-                    targets.push(DocTarget {
-                        disk_path: pjoin(member_disk, rels[ri])
-                        report_path: doc_normalize_path(pjoin(member, rels[ri]))
-                        pkg_name: pname.clone()
-                        pkg_dir: member.clone()
-                    })
-                }
-                ri += 1u64
-            }
+            valid_members.push(move member)
+            valid_disks.push(move member_disk)
+            valid_pnames.push(move pname)
         }
         mi += 1u64
+    }
+
+    // In a Blood workspace, each package's namespace matches its `package.blood` name.
+    // Prune non-matching members only when the target package name is a known workspace member
+    // (and always keep members without a `package.blood` name).
+    let restrict_pkg: bool = pkg_filter.len() > 0u64 && pkg_dirs.lookup(pkg_filter) is .Some(_)
+    let query_pkgs: Map<str, bool> = Map.new<str, bool>()
+    let restrict_queries: bool = queries.len() > 0u64
+    if restrict_queries {
+        let qi: u64 = 0u64
+        while qi < queries.len() {
+            if queries[qi].dots >= 2u64 && pkg_dirs.lookup(queries[qi].first) is .Some(_) {
+                query_pkgs.insert(queries[qi].first.clone(), true)
+            } else {
+                restrict_queries = false
+                break
+            }
+            qi += 1u64
+        }
+    }
+
+    let vi: u64 = 0u64
+    while vi < valid_members.len() {
+        let pname: str = valid_pnames[vi].clone()
+        if pname.len() > 0u64 {
+            if restrict_pkg && pname != pkg_filter {
+                vi += 1u64
+                continue
+            }
+            if restrict_queries && query_pkgs.lookup(pname) is .None {
+                vi += 1u64
+                continue
+            }
+        }
+        let member: str = valid_members[vi].clone()
+        let member_disk: str = valid_disks[vi].clone()
+        let rels: Vec<str> = Vec.new<str>()
+        collect_doc_files_rec(member_disk, "", mut rels)
+        let ri: u64 = 0u64
+        while ri < rels.len() {
+            if !doc_should_skip_file(rels[ri]) {
+                targets.push(DocTarget {
+                    disk_path: pjoin(member_disk, rels[ri])
+                    report_path: doc_normalize_path(pjoin(member, rels[ri]))
+                    pkg_name: pname.clone()
+                    pkg_dir: member.clone()
+                })
+            }
+            ri += 1u64
+        }
+        vi += 1u64
     }
 }
 
@@ -2897,12 +3234,14 @@ priv fn doc_print_item_detail(it: DocItem) needs { std.sys.Stdio } {
     }
 }
 
-priv const DOCS_USAGE: str = "usage: marrow docs [--root <dir>] [--symbol <name>] [--pkg <name>] [--out <file.json>] [--json] [--site-schema] | marrow docs --hook <name> [--json] | marrow docs --list-hooks [--json] | marrow docs --verify [--root <dir>] [--json]"
+priv const DOCS_USAGE: str = "usage: marrow docs [--root <dir>] [--symbol <name> ...] [--symbols-from <file>] [--pkg <name>] [--out <file.json>] [--json] [--site-schema] | marrow docs --hook <name> [--json] | marrow docs --list-hooks [--json] | marrow docs --verify [--root <dir>] [--json]"
 
 priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let root: str = ""
     let root_set: bool = false
-    let symbol: str = ""
+    let symbols: Vec<str> = Vec.new<str>()
+    let symbols_from: str = ""
+    let symbols_from_set: bool = false
     let pkg_filter: str = ""
     let out_file: str = ""
     let hook_query: str = ""
@@ -2922,7 +3261,21 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             root_set = true
         } else if a == "--symbol" && i + 1u64 < args.len() {
             i += 1u64
-            symbol = args[i].clone()
+            let sv: str = args[i].clone()
+            if sv.len() == 0u64 {
+                cli_err_out(want_json, "--symbol requires a non-empty value")
+                return 2u8
+            }
+            symbols.push(move sv)
+        } else if a == "--symbols-from" && i + 1u64 < args.len() {
+            i += 1u64
+            let sf: str = args[i].clone()
+            if sf.len() == 0u64 {
+                cli_err_out(want_json, "--symbols-from requires a non-empty file path")
+                return 2u8
+            }
+            symbols_from = move sf
+            symbols_from_set = true
         } else if a == "--pkg" && i + 1u64 < args.len() {
             i += 1u64
             pkg_filter = args[i].clone()
@@ -2945,7 +3298,7 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         } else if a == "-h" || a == "--help" {
             out_line(DOCS_USAGE)
             return 0u8
-        } else if a == "--root" || a == "--symbol" || a == "--pkg" || a == "--out" || a == "--hook" {
+        } else if a == "--root" || a == "--symbol" || a == "--symbols-from" || a == "--pkg" || a == "--out" || a == "--hook" {
             cli_err_out(want_json, "${a} requires a value (${DOCS_USAGE})")
             return 2u8
         } else {
@@ -2956,8 +3309,8 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     }
 
     if verify_mode {
-        if symbol.len() > 0u64 || pkg_filter.len() > 0u64 || out_file.len() > 0u64 || site_schema || hook_set || list_hooks {
-            cli_err_out(want_json, "--verify cannot be combined with --symbol, --pkg, --out, --site-schema, --hook, or --list-hooks")
+        if symbols.len() > 0u64 || symbols_from_set || pkg_filter.len() > 0u64 || out_file.len() > 0u64 || site_schema || hook_set || list_hooks {
+            cli_err_out(want_json, "--verify cannot be combined with --symbol, --symbols-from, --pkg, --out, --site-schema, --hook, or --list-hooks")
             return 2u8
         }
         let vroot: str = if root_set { root } else { "." }
@@ -2969,9 +3322,9 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         return 2u8
     }
     if hook_set || list_hooks {
-        if root_set || symbol.len() > 0u64 || pkg_filter.len() > 0u64 || out_file.len() > 0u64 || site_schema {
+        if root_set || symbols.len() > 0u64 || symbols_from_set || pkg_filter.len() > 0u64 || out_file.len() > 0u64 || site_schema {
             let mode_flag: str = if hook_set { "--hook" } else { "--list-hooks" }
-            cli_err_out(want_json, "${mode_flag} cannot be combined with --root, --symbol, --pkg, --out, or --site-schema")
+            cli_err_out(want_json, "${mode_flag} cannot be combined with --root, --symbol, --symbols-from, --pkg, --out, or --site-schema")
             return 2u8
         }
         if hook_set {
@@ -2979,6 +3332,37 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         }
         return run_docs_list_hooks(as_json)
     }
+
+    if symbols_from_set && symbols.len() > 0u64 {
+        cli_err_out(want_json, "--symbols-from cannot be combined with --symbol")
+        return 2u8
+    }
+    let batch_mode: bool = symbols_from_set
+    if batch_mode {
+        match doc_read_symbols_from(symbols_from) {
+            .Ok { value } => { symbols = move value },
+            .Err { error } => {
+                let (code, msg) = error
+                cli_err_out(want_json, msg)
+                return code
+            },
+        }
+    }
+    let queries: Vec<DocSymQuery> = Vec.with_capacity<DocSymQuery>(symbols.len())
+    let wanted_set: Map<str, bool> = Map.new<str, bool>()
+    let all_two_plus_dots: bool = symbols.len() > 0u64
+    let qi0: u64 = 0u64
+    while qi0 < symbols.len() {
+        let q: DocSymQuery = doc_parse_sym_query(symbols[qi0])
+        if q.dots < 2u64 { all_two_plus_dots = false }
+        if batch_mode || symbols.len() > 1u64 {
+            wanted_set.insert(symbols[qi0].clone(), true)
+        }
+        queries.push(move q)
+        qi0 += 1u64
+    }
+    let symbol: str = if !batch_mode && symbols.len() == 1u64 { symbols[0u64].clone() } else { "" }
+    let use_index: bool = batch_mode || symbols.len() > 1u64
 
     if !root_set {
         if fs_exists("workspace.blood") {
@@ -3012,7 +3396,7 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             .Some(ws_src) => {
                 let members: Vec<str> = doc_parse_workspace_members(ws_src)
                 if members.len() > 0u64 {
-                    doc_collect_workspace_targets(root, members, mut targets, mut pkg_dirs)
+                    doc_collect_workspace_targets(root, members, pkg_filter, queries, mut targets, mut pkg_dirs)
                     used_ws = true
                 }
             },
@@ -3050,6 +3434,8 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     let pkg_name_cache: Map<str, str> = Map.new<str, str>()
     let pkg_dir_cache: Map<str, str> = Map.new<str, str>()
     let matched: Vec<DocItem> = Vec.new<DocItem>()
+    let pool: Vec<DocItem> = Vec.new<DocItem>()
+    let sym_index: Map<str, Vec<u64>> = Map.new<str, Vec<u64>>()
     let ti: u64 = 0u64
     while ti < targets.len() {
         let fp: str = targets[ti].disk_path.clone()
@@ -3065,54 +3451,72 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
                         pkg_dirs.insert(pkg_hint.clone(), pdir.clone())
                     }
                 }
-                let report: str = targets[ti].report_path.clone()
-                let file_items: Vec<DocItem> = extract_blood_docs(src, pkg_hint, report)
-                let fi: u64 = 0u64
-                while fi < file_items.len() {
-                    if site_schema && file_items[fi].kind == "layer" {
-                        fi += 1u64
-                        continue
-                    }
-                    let pkg_ok: bool = pkg_filter.len() == 0u64
-                        || file_items[fi].package == pkg_filter
-                        || file_items[fi].namespace_name == pkg_filter
-                    if pkg_ok {
-                        if symbol.len() == 0u64 || doc_item_matches_symbol(file_items[fi], symbol) {
-                            matched.push(doc_clone_item(file_items[fi]))
-                        } else if file_items[fi].kind == "service" {
-                            // Also match `<ns>.<Service>.<method>` or `<Service>.<method>`.
-                            let mi: u64 = 0u64
-                            while mi < file_items[fi].methods.len() {
-                                let mname: str = file_items[fi].methods[mi].name.clone()
-                                let short_q: str = "${file_items[fi].name}.${mname}"
-                                let full_q: str = "${file_items[fi].namespace_name}.${file_items[fi].name}.${mname}"
-                                if symbol == short_q || symbol == full_q {
-                                    let mid: str = "${file_items[fi].package}:fn:${file_items[fi].name}.${mname}"
-                                    matched.push(DocItem {
-                                        id: move mid
-                                        package: file_items[fi].package.clone()
-                                        namespace_name: "${file_items[fi].namespace_name}.${file_items[fi].name}"
-                                        tier: file_items[fi].tier
-                                        kind: "fn"
-                                        name: move mname
-                                        signature: file_items[fi].methods[mi].signature.clone()
-                                        doc: file_items[fi].methods[mi].doc.clone()
-                                        attrs: Vec.new<str>()
-                                        needs: file_items[fi].methods[mi].needs.clone()
-                                        fails: file_items[fi].methods[mi].fails.clone()
-                                        file: file_items[fi].file.clone()
-                                        line: file_items[fi].methods[mi].line
-                                        origin: "source"
-                                        methods: Vec.new<DocMethod>()
-                                        fields: Vec.new<DocField>()
-                                        variants: Vec.new<DocVariant>()
-                                    })
+                let pkg_maybe: bool = pkg_filter.len() == 0u64
+                    || pkg_hint.len() == 0u64
+                    || pkg_hint == pkg_filter
+                    || src.contains(pkg_filter)
+                if pkg_maybe && doc_src_may_match_any(src, pkg_hint, queries, all_two_plus_dots) {
+                    let report: str = targets[ti].report_path.clone()
+                    let file_items: Vec<DocItem> = extract_blood_docs(src, pkg_hint, report)
+                    let fi: u64 = 0u64
+                    while fi < file_items.len() {
+                        if site_schema && file_items[fi].kind == "layer" {
+                            fi += 1u64
+                            continue
+                        }
+                        let pkg_ok: bool = pkg_filter.len() == 0u64
+                            || file_items[fi].package == pkg_filter
+                            || file_items[fi].namespace_name == pkg_filter
+                        if pkg_ok {
+                            if use_index {
+                                let k_name: str = file_items[fi].name.clone()
+                                let k_ns: str = "${file_items[fi].namespace_name}.${k_name}"
+                                let k_pkg: str = "${file_items[fi].package}.${k_name}"
+                                let w_name: bool = wanted_set.lookup(k_name) is .Some(_)
+                                let w_ns: bool = wanted_set.lookup(k_ns) is .Some(_)
+                                let w_pkg: bool = wanted_set.lookup(k_pkg) is .Some(_)
+                                if w_name || w_ns || w_pkg {
+                                    let pidx: u64 = pool.len()
+                                    pool.push(doc_clone_item(file_items[fi]))
+                                    if w_name { doc_index_push(mut sym_index, k_name, pidx) }
+                                    if w_ns { doc_index_push(mut sym_index, k_ns, pidx) }
+                                    if w_pkg { doc_index_push(mut sym_index, k_pkg, pidx) }
                                 }
-                                mi += 1u64
+                                if file_items[fi].kind == "service" {
+                                    let mi: u64 = 0u64
+                                    while mi < file_items[fi].methods.len() {
+                                        let mname: str = file_items[fi].methods[mi].name.clone()
+                                        let short_q: str = "${file_items[fi].name}.${mname}"
+                                        let full_q: str = "${file_items[fi].namespace_name}.${file_items[fi].name}.${mname}"
+                                        let w_short: bool = wanted_set.lookup(short_q) is .Some(_)
+                                        let w_full: bool = wanted_set.lookup(full_q) is .Some(_)
+                                        if w_short || w_full {
+                                            let midx: u64 = pool.len()
+                                            pool.push(doc_make_method_item(file_items[fi], file_items[fi].methods[mi]))
+                                            if w_short { doc_index_push(mut sym_index, short_q, midx) }
+                                            if w_full { doc_index_push(mut sym_index, full_q, midx) }
+                                        }
+                                        mi += 1u64
+                                    }
+                                }
+                            } else if symbol.len() == 0u64 || doc_item_matches_symbol(file_items[fi], symbol) {
+                                matched.push(doc_clone_item(file_items[fi]))
+                            } else if file_items[fi].kind == "service" {
+                                // Also match `<ns>.<Service>.<method>` or `<Service>.<method>`.
+                                let mi: u64 = 0u64
+                                while mi < file_items[fi].methods.len() {
+                                    let mname: str = file_items[fi].methods[mi].name.clone()
+                                    let short_q: str = "${file_items[fi].name}.${mname}"
+                                    let full_q: str = "${file_items[fi].namespace_name}.${file_items[fi].name}.${mname}"
+                                    if symbol == short_q || symbol == full_q {
+                                        matched.push(doc_make_method_item(file_items[fi], file_items[fi].methods[mi]))
+                                    }
+                                    mi += 1u64
+                                }
                             }
                         }
+                        fi += 1u64
                     }
-                    fi += 1u64
                 }
             },
             .None => (),
@@ -3120,9 +3524,156 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         ti += 1u64
     }
 
+    if batch_mode {
+        let matched_q: u64 = 0u64
+        let missing_q: u64 = 0u64
+        let qc: u64 = 0u64
+        while qc < symbols.len() {
+            if sym_index.lookup(symbols[qc]) is .Some(_) {
+                matched_q += 1u64
+            } else {
+                missing_q += 1u64
+            }
+            qc += 1u64
+        }
+        let all_ok: bool = missing_q == 0u64
+        if as_json || out_file.len() > 0u64 {
+            let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(symbols.len() * 256u64 + 128u64)
+            b.push_str("{\"ok\":")
+            b.push_str(if all_ok { "true" } else { "false" })
+            b.push_str(",\"query_count\":")
+            b.push_u64(symbols.len())
+            b.push_str(",\"matched_queries\":")
+            b.push_u64(matched_q)
+            b.push_str(",\"missing_queries\":")
+            b.push_u64(missing_q)
+            b.push_str(",\"results\":[")
+            let qi: u64 = 0u64
+            while qi < symbols.len() {
+                if qi > 0u64 { b.push_byte(',') }
+                let qstr: str = symbols[qi].clone()
+                b.push_str("{\"query\":")
+                json_push_str(mut b, qstr)
+                match sym_index.lookup(qstr) {
+                    .Some(idxs) => {
+                        let qitems: Vec<DocItem> = Vec.with_capacity<DocItem>(idxs.len())
+                        let ii: u64 = 0u64
+                        while ii < idxs.len() {
+                            qitems.push(doc_clone_item(pool[idxs[ii]]))
+                            ii += 1u64
+                        }
+                        let qord: Vec<DocItem> = if qitems.len() > 1u64 { doc_sorted_items(qitems) } else { move qitems }
+                        if qord.len() > 1u64 { doc_dedup_ids(mut qord) }
+                        b.push_str(",\"ok\":true,\"count\":")
+                        b.push_u64(qord.len())
+                        b.push_str(",\"items\":[")
+                        let oi: u64 = 0u64
+                        while oi < qord.len() {
+                            if oi > 0u64 { b.push_byte(',') }
+                            doc_push_item_json(mut b, qord[oi], site_schema)
+                            oi += 1u64
+                        }
+                        b.push_str("]}")
+                    },
+                    .None => {
+                        b.push_str(",\"ok\":false,\"count\":0,\"items\":[]}")
+                    },
+                }
+                qi += 1u64
+            }
+            b.push_str("]}")
+            let payload: str = bytes_to_str_lossy(b)
+            if out_file.len() > 0u64 {
+                if !fs_write_text(out_file, payload) {
+                    cli_err_out(as_json, "failed to write ${out_file}")
+                    return 1u8
+                }
+                if as_json {
+                    let jb: std.bytes.Bytes = std.bytes.Bytes.new()
+                    jb.push_str("{\"ok\":")
+                    jb.push_str(if all_ok { "true" } else { "false" })
+                    jb.push_str(",\"out\":")
+                    json_push_str(mut jb, out_file)
+                    jb.push_str(",\"query_count\":")
+                    jb.push_u64(symbols.len())
+                    jb.push_str(",\"matched_queries\":")
+                    jb.push_u64(matched_q)
+                    jb.push_str(",\"missing_queries\":")
+                    jb.push_u64(missing_q)
+                    if !all_ok {
+                        jb.push_str(",\"error\":")
+                        json_push_str(mut jb, "${missing_q} symbol(s) not found under ${root}")
+                    }
+                    jb.push_byte('}')
+                    out_line(bytes_to_str_lossy(jb))
+                } else {
+                    out_line("wrote ${symbols.len()} symbol query results (${matched_q} matched, ${missing_q} missing) to ${out_file}")
+                }
+            } else {
+                out_line(payload)
+            }
+            return if all_ok { 0u8 } else { 1u8 }
+        }
+        let printed: u64 = 0u64
+        let qi: u64 = 0u64
+        while qi < symbols.len() {
+            let qstr: str = symbols[qi].clone()
+            match sym_index.lookup(qstr) {
+                .Some(idxs) => {
+                    let qitems: Vec<DocItem> = Vec.with_capacity<DocItem>(idxs.len())
+                    let ii: u64 = 0u64
+                    while ii < idxs.len() {
+                        qitems.push(doc_clone_item(pool[idxs[ii]]))
+                        ii += 1u64
+                    }
+                    let qord: Vec<DocItem> = if qitems.len() > 1u64 { doc_sorted_items(qitems) } else { move qitems }
+                    if qord.len() > 1u64 { doc_dedup_ids(mut qord) }
+                    let oi: u64 = 0u64
+                    while oi < qord.len() {
+                        if printed > 0u64 { out_line("") }
+                        doc_print_item_detail(qord[oi])
+                        printed += 1u64
+                        oi += 1u64
+                    }
+                },
+                .None => {
+                    err_line("error: symbol '${qstr}' not found under ${root}")
+                },
+            }
+            qi += 1u64
+        }
+        return if all_ok { 0u8 } else { 1u8 }
+    }
+
+    let missing_syms: Vec<str> = Vec.new<str>()
+    if use_index {
+        let seen: Vec<bool> = Vec.filled<bool>(pool.len(), false)
+        let qi: u64 = 0u64
+        while qi < symbols.len() {
+            match sym_index.lookup(symbols[qi]) {
+                .Some(idxs) => {
+                    let ii: u64 = 0u64
+                    while ii < idxs.len() {
+                        let pi: u64 = idxs[ii]
+                        if !seen[pi] {
+                            seen[pi] = true
+                            matched.push(doc_clone_item(pool[pi]))
+                        }
+                        ii += 1u64
+                    }
+                },
+                .None => {
+                    missing_syms.push(symbols[qi].clone())
+                },
+            }
+            qi += 1u64
+        }
+    }
+
     let ordered: Vec<DocItem> = doc_sorted_items(matched)
     doc_dedup_ids(mut ordered)
     let packages: Vec<DocPackage> = doc_build_packages(ordered, pkg_dirs)
+    let sym_missed: bool = (symbol.len() > 0u64 && ordered.len() == 0u64) || missing_syms.len() > 0u64
 
     if out_file.len() > 0u64 {
         let payload: str = if !site_schema && pkg_dirs.len() == 0u64 {
@@ -3147,7 +3698,7 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         } else {
             out_line("wrote ${ordered.len()} API docs items across ${packages.len()} packages to ${out_file}")
         }
-        return if symbol.len() > 0u64 && ordered.len() == 0u64 { 1u8 } else { 0u8 }
+        return if sym_missed { 1u8 } else { 0u8 }
     }
 
     if as_json {
@@ -3157,11 +3708,11 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             format_docs_json_full(ordered, packages, site_schema)
         }
         out_line(payload)
-        return if symbol.len() > 0u64 && ordered.len() == 0u64 { 1u8 } else { 0u8 }
+        return if sym_missed { 1u8 } else { 0u8 }
     }
 
-    if symbol.len() > 0u64 {
-        if ordered.len() == 0u64 {
+    if symbols.len() > 0u64 {
+        if symbol.len() > 0u64 && ordered.len() == 0u64 {
             err_line("error: symbol '${symbol}' not found under ${root}")
             return 1u8
         }
@@ -3171,7 +3722,12 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             doc_print_item_detail(ordered[mi])
             mi += 1u64
         }
-        return 0u8
+        let msi: u64 = 0u64
+        while msi < missing_syms.len() {
+            err_line("error: symbol '${missing_syms[msi]}' not found under ${root}")
+            msi += 1u64
+        }
+        return if sym_missed { 1u8 } else { 0u8 }
     }
 
     let si: u64 = 0u64
@@ -3842,6 +4398,97 @@ test "docs_symbol_service_method_ids_and_lines_issue_2306" {
         assert cmd_docs(["docs", "--root", base.clone(), "--json", "--site-schema", "--symbol", "demo.Beta"]) == 0u8
         let jss: str = install_capture_take(out_cap)
         assert jss.contains("\"line\":13") && !jss.contains("\"line\":15")
+        assert install_capture_take(err_cap).len() == 0u64
+    }
+}
+
+test "docs_symbol_prefilter_repeatable_and_symbols_from" {
+    // Prefilter soundness: service (including shareable/extra whitespace), dotted pub fn, and skips.
+    let svc_src: str = "namespace demo\npub shareable service  Core {\n    fn rng_seed() -> u64\n}\n"
+    let other_src: str = "namespace demo\npub fn caller() { Core.rng_seed() }\n"
+    let dfn_src: str = "namespace demo\npub fn Core.rng_seed() -> u64 { 0u64 }\n"
+    let q3: DocSymQuery = doc_parse_sym_query("demo.Core.rng_seed")
+    assert doc_src_may_match_query(svc_src, "demo", q3)
+    assert !doc_src_may_match_query(other_src, "demo", q3)
+    assert doc_src_may_match_query(dfn_src, "demo", q3)
+    assert doc_src_may_match_query(svc_src, "other", q3)
+    let other_ns_svc: str = "namespace other\npub shareable service Core {\n    fn rng_seed() -> u64\n}\n"
+    assert !doc_src_may_match_query(other_ns_svc, "other", q3)
+    assert doc_src_has_pub_service_or_dotted_fn(svc_src)
+    assert doc_src_has_pub_service_or_dotted_fn(dfn_src)
+    assert !doc_src_has_pub_service_or_dotted_fn(other_src)
+
+    let q2: DocSymQuery = doc_parse_sym_query("Core.rng_seed")
+    assert doc_src_may_match_query(svc_src, "demo", q2)
+    assert !doc_src_may_match_query(other_src, "demo", q2)
+
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-docs-2327-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        assert fs_mkdir_all(base)
+        assert fs_write_text(pjoin(base, "package.blood"), "Package { name: \"demo\", version: \"0.1.0\" }\n")
+        assert fs_write_text(pjoin(base, "lib.blood"), "namespace demo\n/// Alpha service.\npub shareable service Alpha {\n    /// First.\n    fn one() -> u32\n    /// Second.\n    fn two() -> u32\n}\n")
+
+        // Repeatable --symbol deduplicates and returns 0 when all hit, 1 when any misses.
+        assert cmd_docs(["docs", "--root", base.clone(), "--json", "--symbol", "demo.Alpha.two", "--symbol", "demo.Alpha.one", "--symbol", "demo.Alpha.two"]) == 0u8
+        let r_ok: str = install_capture_take(out_cap)
+        assert is_valid_json_text(r_ok.trim())
+        assert r_ok.contains("\"count\":2") && r_ok.contains("demo:fn:Alpha.one") && r_ok.contains("demo:fn:Alpha.two")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_docs(["docs", "--root", base.clone(), "--json", "--symbol", "demo.Alpha.one", "--symbol", "demo.Alpha.nope"]) == 1u8
+        let r_mix: str = install_capture_take(out_cap)
+        assert is_valid_json_text(r_mix.trim())
+        assert r_mix.contains("\"count\":1") && r_mix.contains("demo:fn:Alpha.one")
+
+        // Empty --symbol rejected with JSON and exit 2.
+        assert cmd_docs(["docs", "--symbol", "", "--json"]) == 2u8
+        let r_emp: str = install_capture_take(out_cap)
+        assert is_valid_json_text(r_emp.trim()) && r_emp.starts_with("{\"ok\":false,\"error\":")
+
+        // --symbols-from preserves input order, retains hits on mixed queries, and skips blank lines.
+        let qf: str = pjoin(base, "queries.txt")
+        assert fs_write_text(qf, "  demo.Alpha.two \n\ndemo.Alpha.missing\nAlpha.one\ndemo.Alpha.two\n")
+        assert cmd_docs(["docs", "--root", base.clone(), "--symbols-from", qf.clone(), "--json"]) == 1u8
+        let b_mix: str = install_capture_take(out_cap)
+        assert is_valid_json_text(b_mix.trim())
+        assert b_mix.starts_with("{\"ok\":false,\"query_count\":4,\"matched_queries\":3,\"missing_queries\":1,\"results\":[{\"query\":\"demo.Alpha.two\",\"ok\":true,\"count\":1,")
+        assert b_mix.contains("{\"query\":\"demo.Alpha.missing\",\"ok\":false,\"count\":0,\"items\":[]}")
+        assert b_mix.contains("\"query\":\"Alpha.one\",\"ok\":true,\"count\":1,")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        // All-hit --symbols-from exits 0 with ok:true.
+        let qf_ok: str = pjoin(base, "queries_ok.txt")
+        assert fs_write_text(qf_ok, "demo.Alpha.two\ndemo.Alpha.one\n")
+        assert cmd_docs(["docs", "--root", base.clone(), "--symbols-from", qf_ok.clone(), "--json"]) == 0u8
+        let b_ok: str = install_capture_take(out_cap)
+        assert is_valid_json_text(b_ok.trim())
+        assert b_ok.starts_with("{\"ok\":true,\"query_count\":2,\"matched_queries\":2,\"missing_queries\":0,")
+
+        // --symbols-from error paths (missing, empty, conflicts) emit JSON with --json.
+        assert cmd_docs(["docs", "--symbols-from", pjoin(base, "nope.txt"), "--json"]) == 1u8
+        assert install_capture_take(out_cap).starts_with("{\"ok\":false,\"error\":")
+        let qf_empty: str = pjoin(base, "empty.txt")
+        assert fs_write_text(qf_empty, "  \n\n")
+        assert cmd_docs(["docs", "--symbols-from", qf_empty, "--json"]) == 2u8
+        assert install_capture_take(out_cap).starts_with("{\"ok\":false,\"error\":")
+        assert cmd_docs(["docs", "--symbols-from", qf_ok.clone(), "--symbol", "Alpha.one", "--json"]) == 2u8
+        assert install_capture_take(out_cap).starts_with("{\"ok\":false,\"error\":")
+        assert cmd_docs(["docs", "--verify", "--symbols-from", qf_ok, "--json"]) == 2u8
+        assert install_capture_take(out_cap).starts_with("{\"ok\":false,\"error\":")
         assert install_capture_take(err_cap).len() == 0u64
     }
 }
