@@ -13079,6 +13079,57 @@ public final class HostCoreRuntimeTest {
         check(fs.onInboundFrame(6, BulkNetScheduler.encodeHello(0, List.of(new BulkNetScheduler.SubKey(9999L, 0)), 0, 1), ft, false)
             == BulkNetScheduler.InboundResult.REJECTED_LIMIT, "i369: HELLO >4096/peer rejected");
 
+        // #2962: Incremental per-peer pending subscription deltas across 64 synchronized peers:
+        // single-entry delta, coalesce (remove+add before drain -> 0 frames), per-peer backpressure retry, and onModReset.
+        {
+            BulkNetScheduler s2962 = new BulkNetScheduler(true, BulkNetScheduler.Policy.defaults());
+            BulkNetScheduler.LinkState mem = new BulkNetScheduler.LinkState(true, true, BulkNetScheduler.MEMORY_LOCAL_TICK_BYTES, true);
+            for (int ch = 0; ch < 64; ch++) check(s2962.subscribe(modA, ch, true), "i2962: init sub");
+            for (int pid = 1; pid <= 64; pid++) s2962.onMarrowPeerReady(pid, true);
+            s2962.drainTick(120_000_000_000L, 10.0, pid -> mem, (pid, f) -> true);
+
+            // Coalesce remove + add of the same channel before drain -> 0 HELLO frames.
+            check(s2962.subscribe(modA, 5, false), "i2962: rm 5");
+            check(s2962.subscribe(modA, 5, true), "i2962: re-add 5");
+            int[] hellos0 = { 0 };
+            s2962.drainTick(120_050_000_000L, 10.0, pid -> mem, (pid, f) -> {
+                if ((f[5] & 0xFF) == BulkNetScheduler.MBL1_OP_HELLO) hellos0[0]++;
+                return true;
+            });
+            checkEq(0, hellos0[0], "i2962: coalesced no-op sends 0 frames");
+
+            // One add with peer 17 backpressured: 63 peers receive 1-entry HELLO now, peer 17 retries alone next tick.
+            check(s2962.subscribe(modA, 99, true), "i2962: add 99");
+            int[] delivered = { 0 };
+            s2962.drainTick(120_100_000_000L, 10.0, pid -> mem, (pid, f) -> {
+                if ((f[5] & 0xFF) == BulkNetScheduler.MBL1_OP_HELLO) {
+                    if (pid == 17) return false;
+                    checkEq(1, BulkNetScheduler.le32(f, 8), "i2962: 1-entry delta");
+                    delivered[0]++;
+                }
+                return true;
+            });
+            checkEq(63, delivered[0], "i2962: 63 delivered");
+            List<Integer> retried = new ArrayList<>();
+            s2962.drainTick(120_150_000_000L, 10.0, pid -> mem, (pid, f) -> {
+                if ((f[5] & 0xFF) == BulkNetScheduler.MBL1_OP_HELLO) retried.add(pid);
+                return true;
+            });
+            checkEq(List.of(17), retried, "i2962: only peer 17 retried");
+
+            // onModReset queues REMOVE deltas for all 65 channels of modA.
+            s2962.onModReset(modA);
+            int[] rmCountP1 = { 0 };
+            s2962.drainTick(120_200_000_000L, 10.0, pid -> mem, (pid, f) -> {
+                if (pid == 1 && (f[5] & 0xFF) == BulkNetScheduler.MBL1_OP_HELLO) {
+                    checkEq(BulkNetScheduler.HELLO_FLAG_REMOVE, BulkNetScheduler.le16(f, 6), "i2962: reset sends REMOVE");
+                    rmCountP1[0] += BulkNetScheduler.le32(f, 8);
+                }
+                return true;
+            });
+            checkEq(65, rmCountP1[0], "i2962: all 65 modA subs removed");
+        }
+
         // #2961: applyTxRecord(MBN1_TX_SEND) validates before copying payload; rejected 4 MiB send
         // emits one STATUS_PEER_MISSING with original length, and accepted send owns an isolated copy.
         {

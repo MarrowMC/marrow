@@ -993,7 +993,8 @@ public final class BulkNetScheduler {
         int cx;
         int cz;
 
-        final LinkedHashSet<SubKey> sentSubs = new LinkedHashSet<>();
+        final LinkedHashSet<SubKey> pendingSubAdds = new LinkedHashSet<>();
+        final LinkedHashSet<SubKey> pendingSubRemoves = new LinkedHashSet<>();
         final LinkedHashSet<SubKey> remoteSubs = new LinkedHashSet<>();
         final HashMap<Long, Integer> remoteSubCountByMod = new HashMap<>();
 
@@ -1243,7 +1244,8 @@ public final class BulkNetScheduler {
         if (!p.marrowPeer) {
             p.marrowPeer = true;
             p.sentInitialHello = false;
-            p.sentSubs.clear();
+            p.pendingSubAdds.clear();
+            p.pendingSubRemoves.clear();
             p.helloDirty = true;
             if (serverSide) {
                 p.policyDirty = true;
@@ -1360,10 +1362,25 @@ public final class BulkNetScheduler {
         }
         for (PeerState p : peers.values()) {
             if (p.marrowPeer) {
-                p.helloDirty = true;
+                recordPeerSubDelta(p, key, accept);
             }
         }
         return true;
+    }
+
+    private static void recordPeerSubDelta(PeerState p, SubKey key, boolean added) {
+        if (p.sentInitialHello) {
+            if (added) {
+                if (!p.pendingSubRemoves.remove(key)) {
+                    p.pendingSubAdds.add(key);
+                }
+            } else {
+                if (!p.pendingSubAdds.remove(key)) {
+                    p.pendingSubRemoves.add(key);
+                }
+            }
+        }
+        p.helloDirty = true;
     }
 
     /**
@@ -1505,12 +1522,16 @@ public final class BulkNetScheduler {
         if (modIdHash == 0L) {
             return;
         }
-        boolean subsChanged = false;
+        ArrayList<SubKey> removedSubs = null;
         Iterator<SubKey> it = localSubs.iterator();
         while (it.hasNext()) {
-            if (it.next().modIdHash() == modIdHash) {
+            SubKey k = it.next();
+            if (k.modIdHash() == modIdHash) {
                 it.remove();
-                subsChanged = true;
+                if (removedSubs == null) {
+                    removedSubs = new ArrayList<>();
+                }
+                removedSubs.add(k);
             }
         }
         localSubCountByMod.remove(Long.valueOf(modIdHash));
@@ -1518,8 +1539,10 @@ public final class BulkNetScheduler {
             cancelPeerModTx(p, modIdHash, STATUS_CANCELLED, true, false);
             dropPeerRxForMod(p, modIdHash, true);
             p.modBuckets.remove(Long.valueOf(modIdHash));
-            if (subsChanged && p.marrowPeer) {
-                p.helloDirty = true;
+            if (removedSubs != null && p.marrowPeer) {
+                for (int ri = 0; ri < removedSubs.size(); ri++) {
+                    recordPeerSubDelta(p, removedSubs.get(ri), false);
+                }
             }
         }
     }
@@ -2173,7 +2196,8 @@ public final class BulkNetScheduler {
                 if (all.isEmpty()) {
                     ok = sender.send(p.peerId, encodeHello(HELLO_FLAG_RESET, all, 0, 0));
                     if (ok) {
-                        p.sentSubs.clear();
+                        p.pendingSubAdds.clear();
+                        p.pendingSubRemoves.clear();
                         p.sentInitialHello = true;
                     }
                 } else {
@@ -2181,44 +2205,39 @@ public final class BulkNetScheduler {
                         int cnt = Math.min(MAX_HELLO_ENTRIES_PER_FRAME, all.size() - off);
                         int flags = off == 0 ? HELLO_FLAG_RESET : 0;
                         if (!sender.send(p.peerId, encodeHello(flags, all, off, cnt))) {
+                            if (p.sentInitialHello) {
+                                for (int i = off; i < all.size(); i++) {
+                                    p.pendingSubAdds.add(all.get(i));
+                                }
+                            }
                             ok = false;
                             break;
                         }
                         if (off == 0) {
-                            p.sentSubs.clear();
+                            p.pendingSubAdds.clear();
+                            p.pendingSubRemoves.clear();
                             p.sentInitialHello = true;
-                        }
-                        for (int i = off; i < off + cnt; i++) {
-                            p.sentSubs.add(all.get(i));
                         }
                     }
                 }
             } else {
-                // Emit deltas (removals before additions) so refreshing >1,024 subscriptions never
-                // withdraws surviving channels in later frames or transiently exceeds peer/mod caps.
-                List<SubKey> removed = new ArrayList<>();
-                for (SubKey k : p.sentSubs) {
-                    if (!localSubs.contains(k)) {
-                        removed.add(k);
+                // Drain incremental per-peer deltas (removals before additions) in O(delta)
+                // without diffing the full subscription set on every peer.
+                if (!p.pendingSubRemoves.isEmpty()) {
+                    List<SubKey> removed = new ArrayList<>(p.pendingSubRemoves);
+                    for (int off = 0; off < removed.size(); off += MAX_HELLO_ENTRIES_PER_FRAME) {
+                        int cnt = Math.min(MAX_HELLO_ENTRIES_PER_FRAME, removed.size() - off);
+                        if (!sender.send(p.peerId, encodeHello(HELLO_FLAG_REMOVE, removed, off, cnt))) {
+                            ok = false;
+                            break;
+                        }
+                        for (int i = off; i < off + cnt; i++) {
+                            p.pendingSubRemoves.remove(removed.get(i));
+                        }
                     }
                 }
-                List<SubKey> added = new ArrayList<>();
-                for (SubKey k : localSubs) {
-                    if (!p.sentSubs.contains(k)) {
-                        added.add(k);
-                    }
-                }
-                for (int off = 0; off < removed.size(); off += MAX_HELLO_ENTRIES_PER_FRAME) {
-                    int cnt = Math.min(MAX_HELLO_ENTRIES_PER_FRAME, removed.size() - off);
-                    if (!sender.send(p.peerId, encodeHello(HELLO_FLAG_REMOVE, removed, off, cnt))) {
-                        ok = false;
-                        break;
-                    }
-                    for (int i = off; i < off + cnt; i++) {
-                        p.sentSubs.remove(removed.get(i));
-                    }
-                }
-                if (ok) {
+                if (ok && !p.pendingSubAdds.isEmpty()) {
+                    List<SubKey> added = new ArrayList<>(p.pendingSubAdds);
                     for (int off = 0; off < added.size(); off += MAX_HELLO_ENTRIES_PER_FRAME) {
                         int cnt = Math.min(MAX_HELLO_ENTRIES_PER_FRAME, added.size() - off);
                         if (!sender.send(p.peerId, encodeHello(0, added, off, cnt))) {
@@ -2226,7 +2245,7 @@ public final class BulkNetScheduler {
                             break;
                         }
                         for (int i = off; i < off + cnt; i++) {
-                            p.sentSubs.add(added.get(i));
+                            p.pendingSubAdds.remove(added.get(i));
                         }
                     }
                 }
