@@ -5131,13 +5131,15 @@ priv fn dt_sec_to_ns(dt: f32) -> Option<u64> {
     .Some(if ns == 0u64 { 1u64 } else { ns })
 }
 
-priv fn record_bench_frame(mut srv: AgentServer, frame: wire.HostFrame) {
-    let frame_idx: u64 = wire.get_u64_le(frame.bytes, wire.HF_FRAME_INDEX)
+/// Records one frame delta in seconds keyed by `frame_idx` into the `GET /bench` ring
+/// and continuous spike counters. Duplicate or older indices and non-positive or
+/// non-finite deltas are ignored without allocating.
+@budget(max_heap_allocs: 0)
+pub fn record_bench_frame_sample(mut srv: AgentServer, frame_idx: u64, dt_sec: f32) {
     if srv.bench_has_last_frame && frame_idx <= srv.bench_last_frame_idx {
         return
     }
-    let dt: f32 = wire.get_f32_le(frame.bytes, wire.HF_DT_SEC)
-    let .Some(dt_ns) = dt_sec_to_ns(dt) else {
+    let .Some(dt_ns) = dt_sec_to_ns(dt_sec) else {
         return
     }
     if srv.bench_frame_ns.len() < MAX_BENCH_FRAMES {
@@ -5165,6 +5167,12 @@ priv fn record_bench_frame(mut srv: AgentServer, frame: wire.HostFrame) {
     }
     srv.bench_last_frame_idx = frame_idx
     srv.bench_has_last_frame = true
+}
+
+priv fn record_bench_frame(mut srv: AgentServer, frame: wire.HostFrame) {
+    let frame_idx: u64 = wire.get_u64_le(frame.bytes, wire.HF_FRAME_INDEX)
+    let dt: f32 = wire.get_f32_le(frame.bytes, wire.HF_DT_SEC)
+    record_bench_frame_sample(mut srv, frame_idx, dt)
 }
 
 priv fn parse_bench_query_u64(query: [u8], key: [u8], mut out: Option<u64>) -> bool {
