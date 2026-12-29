@@ -2120,6 +2120,12 @@ pub struct RuntimeCore {
     pub mod_timings_total_traps: u32
     /// Snapshot of `bridge.mods.len()` at the last `sync_bridge_mod_timings_dirty` or `sync_mod_tables`.
     pub mod_timings_mods_len: u64
+    /// Cached indices (`< MAX_MOD_SLOTS`) where `agent.mod_ids[s] == "bloodstream"`, rebuilt in `sync_mod_tables`.
+    pub bloodstream_slots: Vec<u16>
+    /// `true` when `bloodstream_slots` matches `agent.mod_ids`.
+    pub bloodstream_slots_valid: bool
+    /// Snapshot of `agent.mod_ids.len()` when `bloodstream_slots` was last built.
+    pub bloodstream_slots_mod_ids_len: u64
     /// `true` when `active_dyn_slots` matches the current `loader.slots` table.
     pub active_dyn_slots_valid: bool
     /// 1024-bit mask of dynamic mod slots that emitted visible `UiLayer.Popover` nodes or rects on the last `HOOK_HUD_2D` pass.
@@ -4219,6 +4225,9 @@ pub fn RuntimeCore.new() -> RuntimeCore {
         mod_timings_dirty_all: true,
         mod_timings_total_traps: 0u32,
         mod_timings_mods_len: 0u64,
+        bloodstream_slots: Vec.new<u16>(),
+        bloodstream_slots_valid: false,
+        bloodstream_slots_mod_ids_len: 0u64,
         active_dyn_slots_valid: false,
         hud_popover_slots: [0u64; 16],
         hud_focus_slot: NO_ACTIVE_MOD_SLOT,
@@ -12799,6 +12808,7 @@ pub fn sync_mod_tables(mut core: RuntimeCore, mut bridge: HostBridge) {
     core.agent.mod_count = core.mod_count
     sync_agent_mod_health(mut core)
     core.agent.mod_ids.clear()
+    core.bloodstream_slots.clear()
     let i: u64 = 0u64
     while i < bridge.mods.len() {
         let s: u32 = bridge.mods[i].slot
@@ -12806,9 +12816,14 @@ pub fn sync_mod_tables(mut core: RuntimeCore, mut bridge: HostBridge) {
         bridge.mods[i].quarantined = core.agent.traps.quarantined[s.to_u64()]
         bridge.mods[i].traps = core.agent.traps.counts[s.to_u64()]
         bridge.mods[i].last_us = core.agent.mod_last_us[s.to_u64()]
+        if i < MAX_MOD_SLOTS.to_u64() && bridge.mods[i].id == "bloodstream" {
+            core.bloodstream_slots.push(i.to_u16())
+        }
         core.agent.mod_ids.push(bridge.mods[i].id.clone())
         i += 1u64
     }
+    core.bloodstream_slots_mod_ids_len = core.agent.mod_ids.len()
+    core.bloodstream_slots_valid = true
     core.mod_timings_dirty = [0u64; 16]
     core.mod_timings_dirty_all = false
     core.mod_timings_total_traps = core.agent.traps.total_traps

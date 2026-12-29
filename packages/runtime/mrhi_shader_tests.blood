@@ -554,6 +554,7 @@ test "bsv2 clears drawer_open and peek on disable, quarantine, world load, and d
             } else {
                 cs[0u64].agent.mod_ids[0u64] = "bloodstream"
             }
+            cs[0u64].bloodstream_slots_valid = false
             cs[0u64].agent.traps.quarantined[0u64] = true
             assert !rt_has_open_marrow_panel(cs[0u64])
             assert !marrow_screen_consuming_keys(cs[0u64], 0u32)
@@ -567,6 +568,7 @@ test "bsv2 clears drawer_open and peek on disable, quarantine, world load, and d
             let cs: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut cx)
             assert !cs[0u64].shader_host.drawer_open && !cs[0u64].shader_host.peek_vanilla
             cs[0u64].agent.mod_ids.clear()
+            cs[0u64].bloodstream_slots_valid = false
             cs[0u64].agent.traps.quarantined[0u64] = false
             rt_box_put<RuntimeCore>(ch, move cx)
         }

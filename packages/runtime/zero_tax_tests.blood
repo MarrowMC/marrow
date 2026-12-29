@@ -1337,3 +1337,57 @@ test "loader_spare_dyn_slot_tracks_occupancy_and_exhaustion" {
     // Primary 0 is now free again after retirement.
     assert loader_spare_dyn_slot(rldr, 0u32) == .Some(0u32)
 }
+
+test "rt_shader_host_active_uses_cached_bloodstream_slots" {
+    provide { RtC } {
+        let core: RuntimeCore = RuntimeCore.new()
+        let b: HostBridge = HostBridge.new()
+        let i: u32 = 0u32
+        while i < 64u32 {
+            b.mods.push(ModMeta {
+                slot: i, id: "mod_${i}", caps_mask: 0u64, hooks_mask: 0u64,
+                traps: 0u32, enabled: true, quarantined: false, last_us: 0u32,
+            })
+            core.agent.mod_enabled[i.to_u64()] = true
+            i += 1u32
+        }
+        core.mod_count = 64u32
+        sync_mod_tables(mut core, mut b)
+        assert core.bloodstream_slots_valid && core.bloodstream_slots.len() == 0u64
+        assert !rt_shader_host_active(core)
+        core.shader_host_explicit_on = true
+        assert rt_shader_host_active(core)
+
+        // Mount duplicate "bloodstream" entries at slots 10 and 60; disabled/quarantined suppresses fallback.
+        b.mods[10u64].id = "bloodstream"
+        b.mods[60u64].id = "bloodstream"
+        core.agent.mod_enabled[10u64] = false
+        core.agent.mod_enabled[60u64] = false
+        sync_mod_tables(mut core, mut b)
+        assert core.bloodstream_slots.len() == 2u64
+        assert core.bloodstream_slots[0u64] == 10u16 && core.bloodstream_slots[1u64] == 60u16
+        assert !rt_shader_host_active(core)
+
+        // Enabling the second slot takes effect immediately without rebuilding mod_ids.
+        core.agent.mod_enabled[60u64] = true
+        assert rt_shader_host_active(core)
+        core.agent.traps.quarantined[60u64] = true
+        assert !rt_shader_host_active(core)
+
+        // Fused parent disabled blocks slot 10 unless per_slot_dispatch is true.
+        core.agent.mod_enabled[10u64] = true
+        loader_ensure_slot_len(mut core.loader, 11u64)
+        core.loader.parent_slot[10u64] = 1u16
+        core.agent.mod_enabled[0u64] = false
+        assert !rt_shader_host_active(core)
+        core.loader.per_slot_dispatch[0u64] = true
+        assert rt_shader_host_active(core)
+
+        // Table swap removing bloodstream restores standalone fallback.
+        b.mods[10u64].id = "mod_10"
+        b.mods[60u64].id = "mod_60"
+        sync_mod_tables(mut core, mut b)
+        assert core.bloodstream_slots.len() == 0u64
+        assert rt_shader_host_active(core)
+    }
+}
