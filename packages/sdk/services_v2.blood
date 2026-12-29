@@ -10169,6 +10169,16 @@ pub shareable service WorldWrite {
     /// `DROP_CONTAINER_MAX_ENTITIES` (`256`) with `accepted == 0` and zero entities spawned.
     /// Test offline with `sim_set_drop_container_refusal` and `sim_container_drops_len`.
     fn drop_container_stack(dim: i32, x: i32, y: i32, z: i32, stack: StackHandle) -> DropResult
+    /// Server-only (active `CommandExec` callback only): parses `component_json` (`1..=16384` UTF-8
+    /// bytes, same strict component rules as `chat_message_set`: allows `text`/`translatable`/`keybind`
+    /// and `hover_event`, rejects `click_event`, `nbt`/`selector`/`score`/`object`, and NUL) and
+    /// delegates to the original `CommandSourceStack.sendSuccess(() -> comp, broadcast_to_admins)`,
+    /// preserving vanilla permission, suppression, gamerule, and console routing.
+    ///
+    /// Fails closed (`false`, never falls back to public chat) outside `CommandExec`, on invalid
+    /// components, or when `broadcast_to_admins` is `true` for a sender with permission level `< 2`.
+    /// Test offline with `sim_set_command_exec_active` and `sim_command_success_len`.
+    fn command_send_success(component_json: str, broadcast_to_admins: bool) -> bool
     /// Sets or clears (`target == ai.ENTITY_NULL`) any live `Mob`'s attack target in the same `ServerLevel`.
     /// When `ignore_ticks > 0` (clamped to `ENTITY_TARGET_IGNORE_MAX_TICKS`), vetoes `Mob.setTarget` for
     /// `ignore_entity` (or all targets when `ignore_entity == ai.ENTITY_NULL`) with zero FFM upcall.

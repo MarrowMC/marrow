@@ -58,6 +58,7 @@ import net.minecraft.server.permissions.Permissions;
 public final class Mc264Brigadier {
     private static final ThreadLocal<Boolean> IN_BRIGADIER_EXEC = ThreadLocal.withInitial(() -> Boolean.FALSE);
     private static final ThreadLocal<java.util.ArrayDeque<CommandContext<CommandSourceStack>>> ACTIVE_SERVER_CTX = new ThreadLocal<>();
+    private static final ThreadLocal<java.util.ArrayDeque<CommandSourceStack>> ACTIVE_EXEC_SOURCE = new ThreadLocal<>();
     private static final Command<SuggestionContext> CLIENT_NOOP = ctx -> 0;
     private static volatile java.util.Set<String> registeredServerRoots = java.util.Set.of();
 
@@ -228,8 +229,87 @@ public final class Mc264Brigadier {
     }
 
     /** Clears any active server {@link CommandContext} stack on the calling thread (reset/uninstall). */
+    static boolean pushExecSource(CommandSourceStack source) {
+        if (source == null) {
+            return false;
+        }
+        java.util.ArrayDeque<CommandSourceStack> q = ACTIVE_EXEC_SOURCE.get();
+        if (q == null) {
+            q = new java.util.ArrayDeque<>(2);
+            ACTIVE_EXEC_SOURCE.set(q);
+        }
+        q.addLast(source);
+        return true;
+    }
+
+    static void popExecSource() {
+        java.util.ArrayDeque<CommandSourceStack> q = ACTIVE_EXEC_SOURCE.get();
+        if (q == null) {
+            return;
+        }
+        q.pollLast();
+        if (q.isEmpty()) {
+            ACTIVE_EXEC_SOURCE.remove();
+        }
+    }
+
+    static CommandSourceStack currentExecSource() {
+        java.util.ArrayDeque<CommandSourceStack> q = ACTIVE_EXEC_SOURCE.get();
+        return q != null ? q.peekLast() : null;
+    }
+
     static void clearActiveServerContexts() {
         ACTIVE_SERVER_CTX.remove();
+        ACTIVE_EXEC_SOURCE.remove();
+    }
+
+    /**
+     * Server-only, mutating handler for {@link com.marrow.hostcore.ServerPolicyCodec#SYNC_OP_COMMAND_SEND_SUCCESS}.
+     * Delegates to the active {@code CommandExec} {@link CommandSourceStack#sendSuccess} with zero fallback to public chat.
+     */
+    static int hcCommandSendSuccess(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        int hdr = com.marrow.hostcore.ServerPolicyCodec.COMMAND_SEND_SUCCESS_REQ_HDR_BYTES;
+        if (in == null || inLen < hdr + 1 || in.length < inLen
+            || inLen > hdr + com.marrow.hostcore.ServerPolicyCodec.COMMAND_SEND_SUCCESS_MAX_BYTES) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int flags = in[0] & 0xFF;
+        if ((flags & ~com.marrow.hostcore.ServerPolicyCodec.COMMAND_SEND_SUCCESS_FLAG_BROADCAST) != 0) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < 1) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return 1;
+        }
+        net.minecraft.server.MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return 1;
+        }
+        CommandSourceStack src = currentExecSource();
+        if (src == null) {
+            return 1;
+        }
+        boolean broadcast = (flags & com.marrow.hostcore.ServerPolicyCodec.COMMAND_SEND_SUCCESS_FLAG_BROADCAST) != 0;
+        if (broadcast && Mc264Adapter.permissionLevel(src) < 2) {
+            return 1;
+        }
+        String text = com.marrow.hostcore.HudBridgeCodec.decodeStrictUtf8(in, hdr, inLen - hdr);
+        if (text == null) {
+            return 1;
+        }
+        com.mojang.serialization.DynamicOps<com.google.gson.JsonElement> ops =
+            srv.registryAccess().createSerializationContext(com.mojang.serialization.JsonOps.INSTANCE);
+        com.marrow.hostcore.HostDiagRing diag = ad.runtime() != null ? ad.runtime().diagnostics() : null;
+        net.minecraft.network.chat.Component comp = Mc264PlayerOps.parseChatMessageJsonComponent(ops, text, diag);
+        if (comp == null) {
+            return 1;
+        }
+        src.sendSuccess(() -> comp, broadcast);
+        out[0] = 1;
+        return 1;
     }
 
     private static int writeCmdArgHeader(byte[] out, long total, int copied) {

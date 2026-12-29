@@ -836,6 +836,8 @@ public final class Mc264ServerPolicy {
                 Mc264PortBeOps.syncContainerUnpackLoot(ad != null ? ad.server() : null, ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_DROP_CONTAINER_STACK ->
                 hcDropContainerStack(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_COMMAND_SEND_SUCCESS ->
+                Mc264Brigadier.hcCommandSendSuccess(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR ->
                 Mc264EnchantRules.hcEnchantmentDenyPair(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY ->

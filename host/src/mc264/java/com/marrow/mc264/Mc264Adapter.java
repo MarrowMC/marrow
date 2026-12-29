@@ -17126,7 +17126,14 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 refreshActingPlayer(sp);
             }
         }
-        return ad.runtime.dispatchCommandExec(entity != null ? entity.getId() : 0L, permissionLevel(source), command);
+        boolean pushedSrc = Mc264Brigadier.pushExecSource(source);
+        try {
+            return ad.runtime.dispatchCommandExec(entity != null ? entity.getId() : 0L, permissionLevel(source), command);
+        } finally {
+            if (pushedSrc) {
+                Mc264Brigadier.popExecSource();
+            }
+        }
     }
 
     static int permissionLevel(CommandSourceStack source) {

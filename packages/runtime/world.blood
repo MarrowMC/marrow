@@ -10773,6 +10773,13 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_drop_container_stack(mut b_sl[0u64], dim, x, y, z, stack)
     }
+    fn command_send_success(component_json: str, broadcast_to_admins: bool) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_command_send_success(mut b_sl[0u64], component_json, broadcast_to_admins)
+    }
     fn entity_set_flags(entity: ai.EntityId, set_mask: u32, clear_mask: u32) -> bool {
         if h == 0u64 { return false }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

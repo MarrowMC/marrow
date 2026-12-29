@@ -3888,3 +3888,38 @@ test "issue_4002_drop_container_stack_simhost_and_codec" {
         assert WorldWrite.drop_container_stack(0i32, 1i32, 64i32, 2i32, st_ok) == DropResult { status: DROP_ERR_DENIED, accepted: 0i64 }
     }
 }
+
+
+test "issue_4004_command_send_success_simhost_and_guards" {
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+    assert OP_WW_COMMAND_SEND_SUCCESS == 0x010809u32
+    assert !command_send_success_json_valid("")
+    assert command_send_success_json_valid("{\"text\":\"ok\"}")
+    assert !command_send_success_json_valid("{\"text\":\"a\0b\"}")
+
+    let s = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        // Rejected outside active CommandExec.
+        assert !WorldWrite.command_send_success("{\"text\":\"ok\"}", false)
+        assert sim_command_success_len(s) == 0u64
+
+        // Active CommandExec with perm_level 0: sender reply ok, admin broadcast rejected.
+        sim_set_command_exec_active(s, true, 0u8)
+        assert WorldWrite.command_send_success("{\"text\":\"ok\"}", false)
+        assert !WorldWrite.command_send_success("{\"text\":\"op\"}", true)
+        assert !WorldWrite.command_send_success("", false)
+        assert sim_command_success_len(s) == 1u64
+
+        // Active CommandExec with perm_level 2: admin broadcast allowed.
+        sim_set_command_exec_active(s, true, 2u8)
+        assert WorldWrite.command_send_success("{\"translate\":\"dyson.ok\"}", true)
+        assert sim_command_success_len(s) == 2u64
+
+        // Client domain rejected.
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert !WorldWrite.command_send_success("{\"text\":\"no\"}", false)
+        sim_set_command_exec_active(s, false, 0u8)
+    }
+}

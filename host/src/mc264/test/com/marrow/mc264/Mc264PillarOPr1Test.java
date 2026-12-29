@@ -719,6 +719,20 @@ public final class Mc264PillarOPr1Test {
             checkEq(com.marrow.hostcore.ServerPolicyCodec.DROP_ERR_DENIED, HostCallCodec.getLe32(out12, 0), "i4002: null ad denied");
             checkEq(0L, HostCallCodec.getLe64(out12, 4), "i4002: null ad accepted=0");
 
+            int opCmdOk = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_COMMAND_SEND_SUCCESS;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opCmdOk, new byte[1], 1, out1, 1), "i4004: empty json");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opCmdOk, new byte[] { 2, '{' }, 2, out1, 1), "i4004: bad flag");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opCmdOk, new byte[16386], 16386, out1, 1), "i4004: oversize");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, opCmdOk, new byte[] { 0, '{' }, 2, out1, 0), "i4004: small out");
+            out1[0] = 9;
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, opCmdOk, new byte[] { 0, '{' }, 2, out1, 1), "i4004: null ad rc=1");
+            checkEq(0, out1[0], "i4004: null ad -> false");
+            check(!Mc264Brigadier.pushExecSource(null) && Mc264Brigadier.currentExecSource() == null, "i4004: null source ignored");
+
             // Last-writer-wins and [-2048, 2031] bounds.
             check(!Mc264ServerPolicy.setMapScanFor(0, -1, 40), "i1654: neg mapId");
             check(Mc264ServerPolicy.setMapScanFor(0, 7, -2048), "i1654: min -2048");

@@ -14847,6 +14847,25 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         decode_drop_container_stack_resp(resp[0u64..n])
     }
+    fn command_send_success(component_json: str, broadcast_to_admins: bool) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !command_send_success_json_valid(component_json) {
+            return false
+        }
+        let raw: [u8] = component_json
+        let total: u64 = COMMAND_SEND_SUCCESS_REQ_HDR_BYTES + raw.len()
+        let fl: u8 = if broadcast_to_admins { COMMAND_SEND_SUCCESS_FLAG_BROADCAST } else { 0u8 }
+        if total <= 512u64 {
+            let sreq: [u8; 512] = [0u8; 512]
+            sreq[0u64] = fl
+            let _c: u64 = copy_bytes_into(raw, mut sreq[1u64..total])
+            return bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_COMMAND_SEND_SUCCESS, sreq[0u64..total])
+        }
+        let req: Vec<u8> = Vec.filled<u8>(total, 0u8)
+        let rm: [u8] = req.view_of_mut()
+        rm[0u64] = fl
+        let _c: u64 = copy_bytes_into(raw, mut rm[1u64..total])
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_COMMAND_SEND_SUCCESS, req.view_of())
+    }
     fn entity_set_flags(entity: ai.EntityId, set_mask: u32, clear_mask: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !entity_set_flags_args_ok(entity, set_mask, clear_mask) {
             return false

@@ -23428,6 +23428,11 @@ public final class HostCoreRuntimeTest {
         checkEq(931, ServerPolicyCodec.SYNC_OP_DIMENSION_FLAGS, "i1654: SYNC_OP_DIMENSION_FLAGS == 931");
         checkEq(962, ServerPolicyCodec.SYNC_OP_DIMENSION_IS_DAY, "i4001: SYNC_OP_DIMENSION_IS_DAY == 962");
         checkEq(963, ServerPolicyCodec.SYNC_OP_DROP_CONTAINER_STACK, "i4002: SYNC_OP_DROP_CONTAINER_STACK == 963");
+        checkEq(964, ServerPolicyCodec.SYNC_OP_COMMAND_SEND_SUCCESS, "i4004: SYNC_OP_COMMAND_SEND_SUCCESS == 964");
+        checkEq(16384, ServerPolicyCodec.COMMAND_SEND_SUCCESS_MAX_BYTES, "i4004: max 16 KiB");
+        check(VersionPolicy.checkClotCompat("prev-1029.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x674E4AA3222DAAADL, 0L, 5141, "0.3.25"),
+            HostAbi.MC_26_4_1, true).ok(), "i4004: prior 1029-op SDK_SCHEMA_HASH stays compatible");
         checkEq(7, ServerPolicyCodec.dropContainerWorstCaseEntities(64L, 64), "i4002: 64/64 -> 7");
         checkEq(256, ServerPolicyCodec.dropContainerWorstCaseEntities(256L, 1), "i4002: 256/1 -> 256");
         checkEq(-1, ServerPolicyCodec.dropContainerWorstCaseEntities(257L, 1), "i4002: 257/1 overflow");

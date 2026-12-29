@@ -885,6 +885,14 @@ public final class ServerPolicyCodec {
     public static final int DROP_ERR_UNLOADED = 3;
     /** {@link #SYNC_OP_DROP_CONTAINER_STACK} status: worst-case split count exceeds {@link #DROP_CONTAINER_MAX_ENTITIES}. */
     public static final int DROP_ERR_OVERFLOW = 4;
+    /** {@code WorldWrite.command_send_success} (server-only, mutating, active {@code CommandExec} only; {@code flags:u8 + json} -> {@code 1 B} bool). */
+    public static final int SYNC_OP_COMMAND_SEND_SUCCESS = 964;
+    /** Request header byte size for {@link #SYNC_OP_COMMAND_SEND_SUCCESS}. */
+    public static final int COMMAND_SEND_SUCCESS_REQ_HDR_BYTES = 1;
+    /** Maximum UTF-8 JSON component byte length for {@link #SYNC_OP_COMMAND_SEND_SUCCESS} ({@code 16 KiB}). */
+    public static final int COMMAND_SEND_SUCCESS_MAX_BYTES = CombatEntityCodec.CHAT_MESSAGE_JSON_MAX_BYTES;
+    /** {@link #SYNC_OP_COMMAND_SEND_SUCCESS} flag bit 0: broadcast to admins via {@code CommandSourceStack.sendSuccess}. */
+    public static final int COMMAND_SEND_SUCCESS_FLAG_BROADCAST = 1;
 
     /**
      * Returns the worst-case number of {@code ItemEntity} spawns produced by vanilla

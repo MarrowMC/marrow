@@ -366,6 +366,12 @@ pub struct SimBlockPolicyState {
     pub container_drops: Vec<SimContainerDrop>
     /// Optional injected refusal status for `WorldWrite.drop_container_stack` in `SimHost` (`0` = none).
     pub drop_container_refusal: u32
+    /// `true` while a simulated `CommandExec` callback is active in `SimHost`.
+    pub command_exec_active: bool
+    /// Simulated sender permission level (`0..=4`) for `WorldWrite.command_send_success` in `SimHost`.
+    pub command_exec_perm_level: u8
+    /// Recorded `WorldWrite.command_send_success` calls in `SimHost`.
+    pub command_success_log: Vec<SimCommandSuccess>
     /// Locked map images created via `WorldWrite.map_create_image`.
     pub map_images: Vec<SimMapImage>
     /// Next simulated `MapId` allocated by `WorldWrite.map_create_image`.
@@ -804,6 +810,9 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         number_symbols: .Some(number_symbols_default()),
         container_drops: Vec.new<SimContainerDrop>(),
         drop_container_refusal: 0u32,
+        command_exec_active: false,
+        command_exec_perm_level: 4u8,
+        command_success_log: Vec.new<SimCommandSuccess>(),
         map_images: Vec.new<SimMapImage>(),
         next_map_id: 0i32,
         map_create_frame: 0u64,
@@ -9756,4 +9765,72 @@ pub fn sim_drop_container_stack_locked(
     }
     st.block_policy.container_drops.push(SimContainerDrop { dim, x, y, z, stack })
     DropResult { status: DROP_OK, accepted: stack.amount }
+}
+
+/// Request header byte size for `WorldWrite.command_send_success` (`1` byte: `flags: u8`).
+pub const COMMAND_SEND_SUCCESS_REQ_HDR_BYTES: u64 = 1u64
+
+/// Maximum UTF-8 JSON component byte length accepted by `WorldWrite.command_send_success` (`16 KiB`).
+pub const COMMAND_SEND_SUCCESS_MAX_BYTES: u64 = 16384u64
+
+/// `WorldWrite.command_send_success` request flag bit 0: pass `broadcastToAdmins = true` to `CommandSourceStack.sendSuccess`.
+pub const COMMAND_SEND_SUCCESS_FLAG_BROADCAST: u8 = 1u8
+
+/// Recorded `WorldWrite.command_send_success` invocation inside `SimHost`.
+pub struct SimCommandSuccess {
+    /// Submitted JSON component string.
+    pub component_json: str
+    /// Whether `broadcast_to_admins` was requested.
+    pub broadcast_to_admins: bool
+}
+
+/// Returns `true` when `component_json` is non-empty, at most `COMMAND_SEND_SUCCESS_MAX_BYTES`, and contains no raw NUL byte.
+@budget(max_heap_allocs: 0)
+pub fn command_send_success_json_valid(component_json: str) -> bool {
+    let raw: [u8] = component_json
+    if raw.len() == 0u64 || raw.len() > COMMAND_SEND_SUCCESS_MAX_BYTES {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] == 0u8 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Sets whether a simulated `CommandExec` scope is active (and its sender permission level `0..=4`) on `SimHost`.
+pub fn sim_set_command_exec_active(s: std.sync.Shared<std.sync.Mutex<SimState>>, active: bool, perm_level: u8) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.command_exec_active = active
+        st.block_policy.command_exec_perm_level = perm_level
+    })
+}
+
+/// Returns the number of accepted `WorldWrite.command_send_success` calls recorded in `SimHost`.
+pub fn sim_command_success_len(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.block_policy.command_success_log.len()
+    })
+}
+
+/// Applies `WorldWrite.command_send_success` against an already-locked `SimState`.
+pub fn sim_command_send_success_locked(
+    mut st: SimState,
+    component_json: str,
+    broadcast_to_admins: bool,
+) -> bool {
+    if !st.block_policy.command_exec_active || !command_send_success_json_valid(component_json) {
+        return false
+    }
+    if broadcast_to_admins && st.block_policy.command_exec_perm_level < 2u8 {
+        return false
+    }
+    st.block_policy.command_success_log.push(SimCommandSuccess {
+        component_json: component_json.clone(),
+        broadcast_to_admins,
+    })
+    true
 }
