@@ -556,6 +556,7 @@ public final class Mc264ChunkTickets {
         private int totalLeases;
         private int totalChunks;
         private long currentTick;
+        private long nextExpiryTick = Long.MAX_VALUE;
         volatile boolean hasAny;
 
         Pool(int maxPerSlot, int maxGlobal, int maxChunksPerSlot, int maxChunksGlobal) {
@@ -664,6 +665,9 @@ public final class Mc264ChunkTickets {
                             leases.put(dc, bySlot);
                         }
                         bySlot.put(slotKey, new Lease(radius, newExpiry));
+                        if (newExpiry < nextExpiryTick) {
+                            nextExpiryTick = newExpiry;
+                        }
                         slotCounts.put(slotKey, Integer.valueOf(slotCount + 1));
                         slotChunks.put(slotKey, Integer.valueOf(curSlotChunks + addChunks));
                         totalLeases++;
@@ -737,8 +741,10 @@ public final class Mc264ChunkTickets {
                 return 0;
             }
             int expired = 0;
+            boolean needFlush;
             synchronized (lock) {
                 if (totalLeases == 0 && installed.isEmpty() && dirty.isEmpty()) {
+                    nextExpiryTick = Long.MAX_VALUE;
                     hasAny = false;
                     return 0;
                 }
@@ -746,7 +752,10 @@ public final class Mc264ChunkTickets {
                     currentTick++;
                 }
                 long now = currentTick;
-                if (totalLeases > 0) {
+                if (totalLeases == 0) {
+                    nextExpiryTick = Long.MAX_VALUE;
+                } else if (now >= nextExpiryTick) {
+                    long minNext = Long.MAX_VALUE;
                     Iterator<Map.Entry<DimChunk, HashMap<Integer, Lease>>> it = leases.entrySet().iterator();
                     while (it.hasNext()) {
                         Map.Entry<DimChunk, HashMap<Integer, Lease>> entry = it.next();
@@ -755,13 +764,16 @@ public final class Mc264ChunkTickets {
                         Iterator<Map.Entry<Integer, Lease>> sit = bySlot.entrySet().iterator();
                         while (sit.hasNext()) {
                             Map.Entry<Integer, Lease> se = sit.next();
-                            if (se.getValue().expiresAtTick() <= now) {
+                            long exp = se.getValue().expiresAtTick();
+                            if (exp <= now) {
                                 int cost = ServerPolicyCodec.chunkTicketSquareChunks(se.getValue().radius());
                                 sit.remove();
                                 decrementSlotLocked(se.getKey(), cost);
                                 totalLeases--;
                                 expired++;
                                 chunkChanged = true;
+                            } else if (exp < minNext) {
+                                minNext = exp;
                             }
                         }
                         if (chunkChanged) {
@@ -772,10 +784,12 @@ public final class Mc264ChunkTickets {
                             markDirtyIfChangedLocked(dc);
                         }
                     }
+                    nextExpiryTick = minNext;
                 }
                 refreshHasAnyLocked();
+                needFlush = sink != null && !dirty.isEmpty();
             }
-            if (sink != null) {
+            if (needFlush) {
                 flushDirty(sink, null);
             }
             return expired;
@@ -811,6 +825,7 @@ public final class Mc264ChunkTickets {
             totalLeases = 0;
             totalChunks = 0;
             currentTick = 0L;
+            nextExpiryTick = Long.MAX_VALUE;
             hasAny = false;
         }
 

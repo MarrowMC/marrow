@@ -129,9 +129,38 @@ public final class Mc264ChunkTicketsTest {
             Mc264ChunkTickets.reset();
         }
     }
+    private static void testNextExpiryEarlyExitAndBoundaries() {
+        try {
+            Mc264ChunkTickets.reset();
+            int[] rems = { 0 };
+            Mc264ChunkTickets.TicketSink sink = new Mc264ChunkTickets.TicketSink() {
+                @Override public boolean add(int d, int x, int z, int r) { return true; }
+                @Override public boolean remove(int d, int x, int z, int r) { rems[0]++; return true; }
+            };
+            check(Mc264ChunkTickets.applyTicking(0, 0, 1, 0, 0, 100, sink), "3093: far");
+            check(Mc264ChunkTickets.tickTicking(sink) == 0, "3093: t=1");
+            check(Mc264ChunkTickets.applyTicking(0, 0, 2, 0, 0, 2, sink), "3093: short -> t=3");
+            check(Mc264ChunkTickets.tickTicking(sink) == 0, "3093: t=2");
+            check(Mc264ChunkTickets.applyTicking(0, 0, 2, 0, 0, 3, sink), "3093: extend -> t=5");
+            check(Mc264ChunkTickets.tickTicking(sink) == 0, "3093: t=3 stale wakeup");
+            check(Mc264ChunkTickets.tickTicking(sink) == 0, "3093: t=4");
+            check(Mc264ChunkTickets.tickTicking(sink) == 1 && rems[0] == 1, "3093: t=5 exact expiry");
+            check(Mc264ChunkTickets.applyTicking(1, 0, 3, 0, 0, 500, sink), "3093: s1");
+            check(Mc264ChunkTickets.clearSlotTicking(1, null) == 1, "3093: defer s1");
+            check(Mc264ChunkTickets.tickTicking(sink) == 0 && rems[0] == 2
+                && Mc264ChunkTickets.pendingTickingDirtyCount() == 0, "3093: dirty flushed before expiry");
+            Mc264ChunkTickets.reset();
+            rems[0] = 0;
+            check(Mc264ChunkTickets.applyTicking(0, 0, 9, 0, 0, 1, sink), "3093: post-reset t=1");
+            check(Mc264ChunkTickets.tickTicking(sink) == 1 && rems[0] == 1, "3093: post-reset expiry");
+        } finally {
+            Mc264ChunkTickets.reset();
+        }
+    }
     public static void main(String[] args) {
         testDeferredDirtyFlushExactOnceAndReentry();
         testRenewalSkipsUnchangedGeometryAndFlushesDirty();
+        testNextExpiryEarlyExitAndBoundaries();
         System.out.println("Mc264ChunkTicketsTest: OK");
     }
 }
