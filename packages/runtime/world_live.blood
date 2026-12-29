@@ -585,10 +585,8 @@ pub fn rt_save_blob_get_store(blobs: WorldSaveBlobs, slot: u32, key: u64, mut ou
     if blobs.buckets[idx].get_view(key) is .Some(data) {
         let total: u64 = data.len()
         let take: u64 = if total < out.len() { total } else { out.len() }
-        let i: u64 = 0u64
-        while i < take {
-            out[i] = data[i]
-            i += 1u64
+        if take > 0u64 {
+            let _: u64 = std.slice.copy_bytes(mut out[0u64..take], data.view_of()[0u64..take])
         }
         total.to_i64()
     } else {
