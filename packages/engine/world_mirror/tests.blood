@@ -6621,7 +6621,8 @@ priv fn i2108_assert_spatial_invariants(em: EntityMirror) {
     while i < em.count {
         let sp: EntityCellSpan = em.spans[i]
         if sp.oversized != 0u8 {
-            assert em.ent_heads[i] == WM_NONE_U32
+            let opos: u64 = em.ent_heads[i].to_u64()
+            assert opos < em.oversized_len && em.oversized[opos] == i.to_u32()
             over_count += 1u64
         } else {
             let want: u64 = ((sp.cx1.to_i64() - sp.cx0.to_i64() + 1i64)
@@ -7321,4 +7322,59 @@ test "issue_2921_passenger_link_index_distinct_replace_remove_and_clear" {
     assert em.passenger_links.is_empty() && em.passenger_set.is_empty()
     clear_entities_snapshot(mut em)
     assert set_passenger_link(mut em, 50u64, 60u64) && has_passenger_link(em, 60u64)
+}
+
+
+test "issue_2968_oversized_entity_remove_reverse_forward_and_resize" {
+    let em: EntityMirror = EntityMirror.with_capacity(2048u64)
+    let n: u64 = 2048u64
+    let i: u64 = 0u64
+    while i < n {
+        let e: MirroredEntity = mirrored_entity_empty()
+        e.entity_id = i + 1u64
+        e.bb_min_x = -65.0f64; e.bb_max_x = 65.0f64
+        e.bb_min_y = 0.0f64; e.bb_max_y = 1.5f64
+        e.bb_min_z = -65.0f64; e.bb_max_z = 65.0f64
+        assert upsert_entity(mut em, e)
+        i += 1u64
+    }
+    assert em.oversized_len == n
+    // Reverse removal (always hits last dense entity and last oversized slot).
+    let r: u64 = n
+    while r > 0u64 {
+        assert remove_entity(mut em, r)
+        r -= 1u64
+    }
+    assert entity_count(em) == 0u64 && em.oversized_len == 0u64
+
+    // Forward removal (exercises swap-remove + entity_spatial_repoint) and oversized -> normal -> oversized resize.
+    let j: u64 = 1u64
+    while j <= 64u64 {
+        let e: MirroredEntity = mirrored_entity_empty()
+        e.entity_id = j
+        e.bb_min_x = -65.0f64; e.bb_max_x = 65.0f64
+        e.bb_min_y = 0.0f64; e.bb_max_y = 1.5f64
+        e.bb_min_z = -65.0f64; e.bb_max_z = 65.0f64
+        assert upsert_entity(mut em, e)
+        j += 1u64
+    }
+    // Shrink entity 10 to a normal 1x1x1 box, then remove 1..=32 forward.
+    let small: MirroredEntity = mirrored_entity_empty()
+    small.entity_id = 10u64
+    small.bb_max_x = 1.0f64; small.bb_max_y = 1.0f64; small.bb_max_z = 1.0f64
+    assert upsert_entity(mut em, small)
+    assert em.oversized_len == 63u64
+    let f: u64 = 1u64
+    while f <= 32u64 {
+        assert remove_entity(mut em, f)
+        f += 1u64
+    }
+    assert entity_count(em) == 32u64 && em.oversized_len == 32u64
+    let out: [u64; 64] = [0u64; 64]
+    assert entity_query_box(em, 0i32, 0.0f64, 0.0f64, 0.0f64, 1.0f64, 1.0f64, 1.0f64, mut out) == 32u32
+    while f <= 64u64 {
+        assert remove_entity(mut em, f)
+        f += 1u64
+    }
+    assert entity_count(em) == 0u64 && em.oversized_len == 0u64
 }

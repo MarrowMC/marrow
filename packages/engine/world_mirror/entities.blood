@@ -266,7 +266,8 @@ pub struct EntityMirror {
     priv entities: Vec<MirroredEntity>
     /// Cached spatial cell span parallel to `entities[0..count]`.
     priv spans: Vec<EntityCellSpan>
-    /// Head index into `nodes` for each active entity's intrusive `ent_next` list, parallel to `entities[0..count]`.
+    /// Head index into `nodes` for each active entity's intrusive `ent_next` list (or its slot index
+    /// inside `oversized[0..oversized_len]` when `spans[i].oversized != 0`), parallel to `entities[0..count]`.
     priv ent_heads: Vec<u32>
     /// Number of active entities.
     priv count: u64
@@ -558,7 +559,7 @@ priv fn entity_free_node(mut em: EntityMirror, ni: u32) {
 
 priv fn entity_spatial_insert(mut em: EntityMirror, dense_idx: u32, span: EntityCellSpan) {
     if span.oversized != 0u8 {
-        em.ent_heads[dense_idx.to_u64()] = WM_NONE_U32
+        em.ent_heads[dense_idx.to_u64()] = em.oversized_len.to_u32()
         if em.oversized_len < em.oversized.len() {
             em.oversized[em.oversized_len] = dense_idx
         } else {
@@ -605,15 +606,16 @@ priv fn entity_spatial_insert(mut em: EntityMirror, dense_idx: u32, span: Entity
 priv fn entity_spatial_remove(mut em: EntityMirror, dense_idx: u32, span: EntityCellSpan) {
     let du: u64 = dense_idx.to_u64()
     if span.oversized != 0u8 {
+        let pos_u32: u32 = em.ent_heads[du]
         em.ent_heads[du] = WM_NONE_U32
-        let i: u64 = 0u64
-        while i < em.oversized_len {
-            if em.oversized[i] == dense_idx {
-                em.oversized_len -= 1u64
-                em.oversized[i] = em.oversized[em.oversized_len]
-                return
+        let pos: u64 = pos_u32.to_u64()
+        if pos < em.oversized_len && em.oversized[pos] == dense_idx {
+            em.oversized_len -= 1u64
+            if pos != em.oversized_len {
+                let moved: u32 = em.oversized[em.oversized_len]
+                em.oversized[pos] = moved
+                em.ent_heads[moved.to_u64()] = pos_u32
             }
-            i += 1u64
         }
         return
     }
@@ -639,13 +641,10 @@ priv fn entity_spatial_remove(mut em: EntityMirror, dense_idx: u32, span: Entity
 @budget(max_heap_allocs: 0)
 priv fn entity_spatial_repoint(mut em: EntityMirror, old_dense: u32, new_dense: u32, span: EntityCellSpan) {
     if span.oversized != 0u8 {
-        let i: u64 = 0u64
-        while i < em.oversized_len {
-            if em.oversized[i] == old_dense {
-                em.oversized[i] = new_dense
-                return
-            }
-            i += 1u64
+        // Caller moves `ent_heads[old_dense]` into `ent_heads[new_dense]` before repointing.
+        let pos: u64 = em.ent_heads[new_dense.to_u64()].to_u64()
+        if pos < em.oversized_len && em.oversized[pos] == old_dense {
+            em.oversized[pos] = new_dense
         }
         return
     }
