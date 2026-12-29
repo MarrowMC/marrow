@@ -241,3 +241,65 @@ test "issue_2343_sdk_terrain_scratch_drop_all_sim_host_and_bmod" {
     let tiny: [u64; 4] = [0u64; 4]
     assert tw_drain_bmod_zero_alloc(ctx, 0u32, 1u64, 2u64, mut tiny) == 0u32
 }
+
+test "issue_3364_sim_transition_world_isolates_terrain_plan_and_scratch" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let id: WorldIdentity = world_identity_empty()
+    id.source = WORLD_SOURCE_LOCAL
+    id.confidence = WORLD_CONFIDENCE_AUTHORITATIVE
+    id.world_id[0u64] = 31u8
+    id.world_id[6u64] = 64u8
+    id.world_id[8u64] = 128u8
+    id.world_epoch = 1u64
+    id.dim_epoch = 1u64
+    id.dim_key_hash = std.hash.xxh64("minecraft:overworld", 0u64)
+    sim_transition_world(s, id)
+    sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+    provide { SimHost(s) } {
+        assert terrain_plan_publish<u32>(0i32, 77u64, 1u64, 192u32)
+        provide { TerrainWorker = SimTerrainWorker } {
+            sim_set_terrain_worker_slot(s, 7u32)
+            let .Some(a) = terrain_scratch_init<Vec<u16>>(Vec.filled<u16>(64u64, 191u16)) else { assert false; return }
+            terrain_scratch_release<Vec<u16>>(move a)
+            // Also hold one lease across the transition on slot 9 to verify stale release drops cleanly.
+            sim_set_terrain_worker_slot(s, 9u32)
+            let .Some(inflight) = terrain_scratch_init<Vec<u16>>(Vec.filled<u16>(16u64, 77u16)) else { assert false; return }
+
+            sim_set_terrain_worker_slot(s, 7u32)
+            assert TerrainWorker.plan_get_raw(0i32, 77u64, 1u64) != 0u64
+
+            id.world_id[0u64] = 32u8
+            id.world_epoch = 2u64
+            sim_transition_world(s, id)
+            assert WorldRead.world_identity().world_epoch == 2u64
+
+            // Prior-epoch plan and parked scratch miss in epoch 2 even with the same seed and revision.
+            assert TerrainWorker.plan_get_raw(0i32, 77u64, 1u64) == 0u64
+            match terrain_plan_acquire<u32>(0i32, 77u64, 1u64) {
+                .None => (),
+                .Some(stale) => {
+                    std.sync.Shared.release<u32>(move stale)
+                    assert false
+                },
+            }
+            assert terrain_scratch_try_claim<Vec<u16>>() is .Missing
+
+            // Releasing the in-flight epoch-1 lease does not publish it into epoch 2.
+            sim_set_terrain_worker_slot(s, 9u32)
+            terrain_scratch_release<Vec<u16>>(move inflight)
+            assert terrain_scratch_try_claim<Vec<u16>>() is .Missing
+
+            // Prior-epoch displaced scratch and plan remain safely drainable/clearable.
+            assert terrain_scratch_drop_all<Vec<u16>>() == 1u32
+            assert terrain_plan_clear<u32>(0i32)
+
+            // Publishing fresh plan and scratch in epoch 2 works normally.
+            assert terrain_plan_publish<u32>(0i32, 77u64, 1u64, 255u32)
+            let .Some(plan2) = terrain_plan_acquire<u32>(0i32, 77u64, 1u64) else { assert false; return }
+            assert std.sync.Shared.with<u32, u32>(plan2, |n: u32| -> u32 { n }) == 255u32
+            std.sync.Shared.release<u32>(move plan2)
+            assert terrain_plan_clear<u32>(0i32)
+        }
+    }
+}

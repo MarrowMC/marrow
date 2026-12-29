@@ -674,6 +674,11 @@ pub struct SimTerrainWorkerState {
     pub scratch_held: Map<u64, bool>
     /// Active simulated `worker_slot` (`0..=32`).
     pub active_worker_slot: u32
+    priv world_epoch: u64
+    priv plan_epochs: Vec<u64>
+    priv scratch_epochs: Map<u64, u64>
+    priv scratch_lease_epochs: Map<u64, u64>
+    priv retired_scratch: Vec<(u32, u64)>
 }
 
 /// Creates an empty `SimTerrainWorkerState`.
@@ -683,7 +688,19 @@ pub fn sim_terrain_worker_state_new() -> SimTerrainWorkerState {
         scratch_handles: Map.new<u64, u64>(),
         scratch_held: Map.new<u64, bool>(),
         active_worker_slot: 0u32,
+        world_epoch: 1u64,
+        plan_epochs: Vec.new<u64>(),
+        scratch_epochs: Map.new<u64, u64>(),
+        scratch_lease_epochs: Map.new<u64, u64>(),
+        retired_scratch: Vec.new<(u32, u64)>(),
     }
+}
+
+// Advances the simulated terrain-worker world epoch on world transition without dropping
+// untyped handles, so prior-epoch plans/scratch miss new lookups while remaining drainable.
+@budget(max_heap_allocs: 0)
+priv fn sim_terrain_worker_bump_epoch_locked(mut tw: SimTerrainWorkerState) {
+    tw.world_epoch = std.u64.saturating_add(tw.world_epoch, 1u64)
 }
 
 /// Sets the active simulated `worker_slot` (`0..=32`) used by `SimHost` terrain-scratch calls.

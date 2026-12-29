@@ -3952,6 +3952,7 @@ pub fn sim_write_chunk_biomes_batch_locked(mut st: SimState, dim: i32, cx: i32, 
 /// `Save` config/buckets, and fault-injection schedules. Low-level setters remain independent.
 pub fn sim_transition_world_locked(mut st: SimState, next_identity: WorldIdentity) {
     st.worldgen = sim_worldgen_state_new()
+    sim_terrain_worker_bump_epoch_locked(mut st.terrain_worker)
     st.block_policy.structure_exclusions.clear()
     st.block_policy.hard_collision_entities.clear()
     st.block_policy.structure_starts_locked_dims.clear()

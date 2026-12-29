@@ -3418,22 +3418,35 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn terrain_plan_publish_raw(dim: i32, seed: u64, data_revision: u64, handle: u64) -> Option<u64> {
         std.sync.Shared.with_mutex<SimState, Option<u64>>(s, |mut st: SimState| -> Option<u64> {
             let slot: u32 = st.active_mod_slot.to_u32()
+            let cur_ep: u64 = st.terrain_worker.world_epoch
             let i: u64 = 0u64
             while i < st.terrain_worker.plans.len() {
                 let e: SimTerrainPlanEntry = st.terrain_worker.plans[i]
+                // Match across epochs so terrain_plan_clear / republish still returns the old handle for cleanup.
                 if e.slot == slot && e.dim == dim {
                     let old_h: u64 = e.handle
                     if handle == 0u64 {
                         try { let _ = st.terrain_worker.plans.remove(i)? } catch { _ => () }
+                        if i < st.terrain_worker.plan_epochs.len() {
+                            try { let _ = st.terrain_worker.plan_epochs.remove(i)? } catch { _ => () }
+                        }
                     } else {
                         st.terrain_worker.plans[i] = SimTerrainPlanEntry { slot, dim, seed, data_revision, handle }
+                        while st.terrain_worker.plan_epochs.len() <= i {
+                            st.terrain_worker.plan_epochs.push(0u64)
+                        }
+                        st.terrain_worker.plan_epochs[i] = cur_ep
                     }
                     return .Some(old_h)
                 }
                 i += 1u64
             }
             if handle != 0u64 {
+                while st.terrain_worker.plan_epochs.len() < st.terrain_worker.plans.len() {
+                    st.terrain_worker.plan_epochs.push(0u64)
+                }
                 st.terrain_worker.plans.push(SimTerrainPlanEntry { slot, dim, seed, data_revision, handle })
+                st.terrain_worker.plan_epochs.push(cur_ep)
             }
             .Some(0u64)
         })
@@ -3441,10 +3454,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn terrain_plan_get_raw(dim: i32, seed: u64, data_revision: u64) -> u64 {
         std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
             let slot: u32 = st.active_mod_slot.to_u32()
+            let cur_ep: u64 = st.terrain_worker.world_epoch
             let i: u64 = 0u64
             while i < st.terrain_worker.plans.len() {
                 let e: SimTerrainPlanEntry = st.terrain_worker.plans[i]
-                if e.slot == slot && e.dim == dim && e.seed == seed && e.data_revision == data_revision {
+                let ep: u64 = if i < st.terrain_worker.plan_epochs.len() { st.terrain_worker.plan_epochs[i] } else { 0u64 }
+                if e.slot == slot && ep == cur_ep && e.dim == dim && e.seed == seed && e.data_revision == data_revision {
                     return e.handle
                 }
                 i += 1u64
@@ -3454,12 +3469,26 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn terrain_scratch_take() -> Option<u64> {
         std.sync.Shared.with_mutex<SimState, Option<u64>>(s, |mut st: SimState| -> Option<u64> {
-            let key: u64 = (st.active_mod_slot.to_u64() << 8u64) | st.terrain_worker.active_worker_slot.to_u64()
+            let slot: u32 = st.active_mod_slot.to_u32()
+            let key: u64 = (slot.to_u64() << 8u64) | st.terrain_worker.active_worker_slot.to_u64()
             if (st.terrain_worker.scratch_held.get(key) ?? false) {
                 return .None
             }
+            let cur_ep: u64 = st.terrain_worker.world_epoch
+            let stored_h: u64 = st.terrain_worker.scratch_handles.get(key) ?? 0u64
+            let stored_ep: u64 = st.terrain_worker.scratch_epochs.get(key) ?? 0u64
+            let out_h: u64 = if stored_h != 0u64 && stored_ep != cur_ep {
+                // Start the slot cold in the new epoch while keeping the old box drainable.
+                st.terrain_worker.retired_scratch.push((slot, stored_h))
+                let _ = st.terrain_worker.scratch_handles.insert(key, 0u64)
+                let _ = st.terrain_worker.scratch_epochs.insert(key, cur_ep)
+                0u64
+            } else {
+                stored_h
+            }
             let _ = st.terrain_worker.scratch_held.insert(key, true)
-            .Some(st.terrain_worker.scratch_handles.get(key) ?? 0u64)
+            let _ = st.terrain_worker.scratch_lease_epochs.insert(key, cur_ep)
+            .Some(out_h)
         })
     }
     fn terrain_scratch_put(handle: u64) -> bool {
@@ -3468,8 +3497,16 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if !(st.terrain_worker.scratch_held.get(key) ?? false) {
                 return false
             }
+            let cur_ep: u64 = st.terrain_worker.world_epoch
+            let lease_ep: u64 = st.terrain_worker.scratch_lease_epochs.get(key) ?? cur_ep
             let _ = st.terrain_worker.scratch_held.insert(key, false)
+            if lease_ep != cur_ep {
+                let _ = st.terrain_worker.scratch_handles.insert(key, 0u64)
+                let _ = st.terrain_worker.scratch_epochs.insert(key, cur_ep)
+                return false
+            }
             let _ = st.terrain_worker.scratch_handles.insert(key, handle)
+            let _ = st.terrain_worker.scratch_epochs.insert(key, cur_ep)
             true
         })
     }
@@ -3480,7 +3517,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         let (cnt, snap): (u32, [u64; 33]) = std.sync.Shared.with_mutex<SimState, (u32, [u64; 33])>(s, |mut st: SimState| -> (u32, [u64; 33]) {
             let buf: [u64; 33] = [0u64; 33]
             let n: u32 = 0u32
-            let base: u64 = st.active_mod_slot.to_u64() << 8u64
+            let slot: u32 = st.active_mod_slot.to_u32()
+            let base: u64 = slot.to_u64() << 8u64
             let ws: u64 = 0u64
             while ws < TERRAIN_WORKER_SCRATCH_SLOTS {
                 let key: u64 = base | ws
@@ -3493,6 +3531,19 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                     }
                 }
                 ws += 1u64
+            }
+            let ri: u64 = 0u64
+            while ri < st.terrain_worker.retired_scratch.len() && n.to_u64() < TERRAIN_WORKER_SCRATCH_SLOTS {
+                let (rs, rh): (u32, u64) = st.terrain_worker.retired_scratch[ri]
+                if rs == slot {
+                    let _rm = st.terrain_worker.retired_scratch.swap_remove(ri) ?? (0u32, 0u64)
+                    if rh != 0u64 {
+                        buf[n.to_u64()] = rh
+                        n += 1u32
+                    }
+                } else {
+                    ri += 1u64
+                }
             }
             (n, buf)
         })
