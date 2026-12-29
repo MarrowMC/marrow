@@ -591,7 +591,25 @@ priv fn dispatch_goto_act(mut srv: AgentServer, c: std.json.Cursor) -> std.bytes
 }
 
 priv fn dispatch_stop_act(mut srv: AgentServer, c: std.json.Cursor) -> std.bytes.Bytes fails { std.json.Bad } {
-    if c.opt_u64("job_id")? is .Some(jid_u64) {
+    let jid_opt: Option<u64> = c.opt_u64("job_id")?
+    let sid_opt: Option<u64> = c.opt_u64("seq_id")?
+    if jid_opt is .Some && sid_opt is .Some {
+        fail bad_json(c.offset())
+    }
+    if sid_opt is .Some(sid) {
+        if sid == 0u64 {
+            fail bad_json(c.offset())
+        }
+        let cancelled: bool = cancel_input_sequence_by_id(mut srv, sid)
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(48u64)
+        out.push_str("{\"ok\":true,\"seq_id\":")
+        push_dec_u64(mut out, sid)
+        out.push_str(",\"cancelled\":")
+        out.push_str(if cancelled { "true" } else { "false" })
+        out.push_byte('}')
+        return build_json_response(200u16, finish_utf8(out))
+    }
+    if jid_opt is .Some(jid_u64) {
         if jid_u64 == 0u64 || jid_u64 > U32_MAX_U64 {
             fail bad_json(c.offset())
         }
@@ -606,6 +624,7 @@ priv fn dispatch_stop_act(mut srv: AgentServer, c: std.json.Cursor) -> std.bytes
         return build_json_response(200u16, finish_utf8(out))
     }
     bot.cancel_all(mut srv.bot_ctrl)
+    let _ = cancel_input_sequence(mut srv, "cancelled", true)
     build_json_response(200u16, "{\"ok\":true,\"job_id\":0,\"cancelled\":true}")
 }
 
@@ -938,6 +957,7 @@ priv fn handle_bot_media_action(
         if kind == "move" { return .Some(dispatch_move_act(mut srv, c)?) }
         if kind == "look" { return .Some(dispatch_look_act(mut srv, frame, c)?) }
         if kind == "goto" { return .Some(dispatch_goto_act(mut srv, c)?) }
+        if kind == "sequence" { return .Some(dispatch_sequence_act(mut srv, frame, c)) }
         if kind == "stop" { return .Some(dispatch_stop_act(mut srv, c)?) }
         if kind == "dig" { return .Some(dispatch_dig_act(mut srv, c)?) }
         if kind == "place" { return .Some(dispatch_place_act(mut srv, c)?) }

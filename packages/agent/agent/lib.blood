@@ -514,6 +514,10 @@ pub struct AgentServer {
     priv dev_ext: Vec<DevEventExt>
     /// Number of active `stream=1` NDJSON connections (fast zero-alloc idle check).
     priv active_stream_count: u32
+    /// Lazily allocated (0 or 1 item) state for `POST /act` `sequence` and `GET /act/sequence`.
+    priv seq_ext: Vec<InputSeqExt>
+    /// `true` while a relative-tick input sequence is queued or running (fast zero-alloc idle check).
+    priv seq_active: bool
     /// Current operating system process ID (truncated to `u32`).
     pub pid: u32
     /// Active clock progression mode (`Wall` or `Step`).
@@ -1741,6 +1745,8 @@ pub fn new_offline(game_dir: str, mc_ver: str, token: str, port: u32) -> AgentSe
         wb_ext: Vec.new<AgentModExt>(),
         dev_ext: Vec.new<DevEventExt>(),
         active_stream_count: 0u32,
+        seq_ext: Vec.new<InputSeqExt>(),
+        seq_active: false,
         world_probe_body: "",
         probe_blocks: Vec.new<ProbeBlockPos>(),
         extra_state_mask: 0u16,
@@ -1828,6 +1834,7 @@ priv fn reset_server_stopped(mut srv: AgentServer) needs { std.sys.Fs } {
     srv.pending_local_msgs.clear()
     reset_mod_ext_on_stop(mut srv)
     reset_dev_ext_on_stop(mut srv)
+    reset_input_sequence(mut srv)
     srv.bench_frame_ns.clear()
     srv.bench_frame_ids.clear()
     srv.bench_frame_head = 0u64
@@ -2202,6 +2209,7 @@ pub fn set_client_state_json(mut srv: AgentServer, json_obj: str) -> bool {
         srv.client_state_json = ""
         srv.client_player_pose = .None
         clear_client_readiness(mut srv)
+        let _ = cancel_input_sequence(mut srv, "disconnected", false)
         return true
     }
     if raw.len() > MAX_EXTRA_STATE_BYTES || !json_object_is_complete(raw) {
@@ -2210,6 +2218,7 @@ pub fn set_client_state_json(mut srv: AgentServer, json_obj: str) -> bool {
     srv.client_state_json = copy_slice_to_str(raw)
     srv.client_player_pose = parse_client_player_pose(srv.client_state_json)
     update_client_readiness(mut srv, raw)
+    observe_input_sequence_client_state(mut srv, raw)
     true
 }
 
@@ -5555,6 +5564,7 @@ priv fn is_server_idle(srv: AgentServer, ui_ctx: ui.UiContext) -> bool {
         && !is_teleport_pending(srv)
         && !is_client_load_pending(srv)
         && srv.client_synth_queue_len == 0u64
+        && !srv.seq_active
 }
 
 priv fn wait_is_satisfied(
@@ -6377,6 +6387,10 @@ priv fn dispatch_http_core(
     if eq_str_bytes("/tree", path) {
         if !is_get { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
         return .Reply(build_json_response(200u16, ui.encode_tree_json(ui_ctx)))
+    }
+    if eq_str_bytes("/act/sequence", path) {
+        if !is_get { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
+        return .Reply(handle_input_sequence_status(srv))
     }
     if eq_str_bytes("/act", path) {
         if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }

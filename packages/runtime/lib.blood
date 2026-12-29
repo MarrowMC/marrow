@@ -11620,6 +11620,7 @@ priv fn rt_init_with_loader_dyn(frame_addr: u64, gl_loader: u64) -> i32 needs {
     core_sl56[0u64].view_pitch = 0.0f32
     core_sl56[0u64].has_view_angles = false
     agent.clear_client_player_pose(mut core_sl56[0u64].agent)
+    agent.reset_input_sequence(mut core_sl56[0u64].agent)
     core_sl56[0u64].frame_begin_ns = 0u64
     core_sl56[0u64].last_control_poll_ns = 0u64
     core_sl56[0u64].control_active_until_ns = 0u64
@@ -12053,6 +12054,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     core_sl59[0u64].view_pitch = 0.0f32
     core_sl59[0u64].has_view_angles = false
     agent.clear_client_player_pose(mut core_sl59[0u64].agent)
+    agent.reset_input_sequence(mut core_sl59[0u64].agent)
     core_sl59[0u64].frame_begin_ns = 0u64
     core_sl59[0u64].ui_icons_dirty = false
     core_sl59[0u64].cmd_ring_dropped = 0u64
@@ -12978,6 +12980,9 @@ priv fn rt_dispatch_client_tick_pre(
     let panel_open_before: bool = rt_has_open_marrow_panel(core)
     if core.agent.pending_reloads.len() > 0u64 {
         let _cfg_flushed: u32 = rt_flush_mod_configs(core.game_dir)
+    }
+    if agent.has_active_input_sequence(core.agent) {
+        agent.step_input_sequence(mut core.agent, core.frame)
     }
     let _cmds_ok: bool = drain_agent_actions(mut core)
     let (had_agent_key_down, had_agent_escape_raw): (bool, bool) = rt_gl_aux_take_agent_key_pending()
@@ -16909,6 +16914,7 @@ priv fn apply_config_inner(
             b_sl87[0u64].session_sim_activity = false
             core.bot_dig_watch = BotDigWatch.empty()
             agent.clear_client_player_pose(mut core.agent)
+            let _ = agent.cancel_input_sequence(mut core.agent, "world_changed", true)
         }
         if cleared_world_dir {
             core.view_yaw = 0.0f32

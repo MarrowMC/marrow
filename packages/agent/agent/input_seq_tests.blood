@@ -1,0 +1,246 @@
+namespace agent
+
+test "issue_2371_input_sequence_auth_validation_and_atomic_reject" {
+    let port: u32 = 42371u32
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, port)
+    srv.ready = true
+    srv.host_synth_input = true
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // 401/403 auth on both POST /act (sequence) and GET /act/sequence; 405 on POST /act/sequence.
+    let valid_body: str = "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"key\":\"w\",\"action\":\"down\"}]}"
+    let r_401_p: Vec<u8> = make_req("POST", "/act", port, "deadbeef", "", valid_body)
+    assert split_resp(dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 0u64, r_401_p.view_of()).unwrap_or(Vec.new<u8>()).view_of()).0 == 401u16
+    let r_401_g: Vec<u8> = make_req("GET", "/act/sequence", port, "deadbeef", "", "")
+    assert split_resp(dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 0u64, r_401_g.view_of()).unwrap_or(Vec.new<u8>()).view_of()).0 == 401u16
+    let r_403_g: Vec<u8> = make_req("GET", "/act/sequence", port, TEST_TOKEN, "Origin: https://evil.example\r\n", "")
+    assert split_resp(dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 0u64, r_403_g.view_of()).unwrap_or(Vec.new<u8>()).view_of()).0 == 403u16
+    let (c_405, _) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act/sequence", 0u64, "{}")
+    assert c_405 == 405u16
+
+    // Idle GET /act/sequence does not allocate seq_ext.
+    let (ci, bi) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/act/sequence", 0u64, "")
+    assert ci == 200u16 && bi.contains("\"status\":\"idle\"") && bi.contains("\"active\":false")
+    assert srv.seq_ext.is_empty() && !has_active_input_sequence(srv)
+
+    // Atomic 400 rejections: empty, missing, unsorted, negative, float, out-of-range, tap overflow,
+    // hold_ticks on down, nested sequence, disallowed verbs, widget-id click, unknown key, bad look.
+    let bads: Vec<str> = [
+        "{\"type\":\"sequence\"}",
+        "{\"type\":\"sequence\",\"actions\":\"nope\"}",
+        "{\"type\":\"sequence\",\"actions\":[]}",
+        "{\"type\":\"sequence\",\"actions\":[{\"type\":\"key\",\"key\":\"w\"}]}",
+        "{\"type\":\"sequence\",\"actions\":[{\"tick\":-1,\"type\":\"key\",\"key\":\"w\"}]}",
+        "{\"type\":\"sequence\",\"actions\":[{\"tick\":1.5,\"type\":\"key\",\"key\":\"w\"}]}",
+        "{\"type\":\"sequence\",\"actions\":[{\"tick\":\"0\",\"type\":\"key\",\"key\":\"w\"}]}",
+        "{\"type\":\"sequence\",\"actions\":[{\"tick\":201,\"type\":\"key\",\"key\":\"w\",\"action\":\"down\"}]}",
+        "{\"type\":\"sequence\",\"actions\":[{\"tick\":200,\"type\":\"key\",\"key\":\"w\",\"action\":\"tap\"}]}",
+        "{\"type\":\"sequence\",\"actions\":[{\"tick\":198,\"type\":\"key\",\"key\":\"w\",\"action\":\"tap\",\"hold_ticks\":3}]}",
+        "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"key\":\"w\",\"action\":\"down\",\"hold_ticks\":2}]}",
+        "{\"type\":\"sequence\",\"actions\":[{\"tick\":3,\"type\":\"key\",\"key\":\"w\",\"action\":\"down\"},{\"tick\":2,\"type\":\"key\",\"key\":\"w\",\"action\":\"up\"}]}",
+        "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"key\":\"w\",\"action\":\"down\"},{\"tick\":1,\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"key\":\"a\"}]}]}",
+        "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"key\":\"w\",\"action\":\"down\"},{\"tick\":1,\"type\":\"cmd\",\"text\":\"/say hi\"}]}",
+        "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"chat\",\"text\":\"hi\"}]}",
+        "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"teleport\",\"x\":0,\"y\":64,\"z\":0}]}",
+        "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"quit\"}]}",
+        "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"click\",\"id\":\"btn_ok\"}]}",
+        "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"key\":\"w\",\"action\":\"down\"},{\"tick\":1,\"type\":\"key\",\"key\":\"not_a_key\"}]}",
+        "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"look\"}]}",
+        "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"look\",\"yaw\":90,\"max_deg\":-1}]}",
+    ]
+    let k: u64 = 0u64
+    while k < bads.len() {
+        let (cb, bb) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, bads[k])
+        assert cb == 400u16 && bb.contains("\"bad_action\"")
+        assert !has_active_input_sequence(srv)
+        assert srv.pending_input.is_empty()
+        k += 1u64
+    }
+
+    // Oversized sequence (65 > INPUT_SEQ_MAX_STEPS = 64) rejected atomically.
+    let big: std.bytes.Bytes = std.bytes.Bytes.new()
+    big.push_str("{\"type\":\"sequence\",\"actions\":[")
+    let si: u64 = 0u64
+    while si <= INPUT_SEQ_MAX_STEPS {
+        if si > 0u64 { big.push_byte(',') }
+        big.push_str("{\"tick\":0,\"type\":\"mouse_move\",\"dx\":1,\"dy\":0}")
+        si += 1u64
+    }
+    big.push_str("]}")
+    let (c_big, _) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, finish_utf8(big))
+    assert c_big == 400u16 && !has_active_input_sequence(srv) && srv.pending_input.is_empty()
+
+    // Dedicated server returns 409 dedicated_server (both HOST_FLAG_SERVER and ASSET_RELOAD_MODE_SERVER).
+    let ds_srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, port)
+    ds_srv.ready = true
+    let ds_frame: wire.HostFrame = make_frame()
+    wire.put_u32_le(mut ds_frame.bytes, wire.HF_HOST_FLAGS, wire.HOST_FLAG_SERVER)
+    let (c_ds, b_ds) = send_pure(mut ds_srv, mut ds_frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, valid_body)
+    assert c_ds == 409u16 && b_ds.contains("\"dedicated_server\"")
+    assert !has_active_input_sequence(ds_srv)
+    ds_srv.host_asset_reload_mode = ASSET_RELOAD_MODE_SERVER
+    let (c_ds2, b_ds2) = send_pure(mut ds_srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, valid_body)
+    assert c_ds2 == 409u16 && b_ds2.contains("\"dedicated_server\"")
+    assert !has_active_input_sequence(ds_srv)
+}
+
+test "issue_2371_input_sequence_same_tick_ordering_multitick_and_tap_release" {
+    let port: u32 = 42372u32
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, port)
+    srv.ready = true
+    srv.host_synth_input = true
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // Tick 0: look(yaw=90) + hotbar '2' tap (code 50) + 'd' down (code 68) (same-tick tie, tap must NOT stall 'd'!).
+    // Tick 2: mouse_move + scroll + click tap (hold_ticks=1 -> release at tick 3).
+    // Tick 12: 'd' up.
+    let seq_json: str = "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"look\",\"yaw\":90,\"pitch\":0},{\"tick\":0,\"type\":\"key\",\"key\":\"2\",\"action\":\"tap\"},{\"tick\":0,\"type\":\"key\",\"key\":\"d\",\"action\":\"down\"},{\"tick\":2,\"type\":\"mouse_move\",\"dx\":4,\"dy\":-2},{\"tick\":2,\"type\":\"scroll\",\"dy\":1},{\"tick\":2,\"type\":\"click\",\"x\":100,\"y\":200,\"button\":0,\"action\":\"tap\"},{\"tick\":12,\"type\":\"key\",\"key\":\"d\",\"action\":\"up\"}]}"
+    let (cq, bq) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, seq_json)
+    assert cq == 200u16
+    assert bq == "{\"ok\":true,\"seq_id\":1,\"status\":\"queued\",\"count\":7,\"duration_ticks\":12,\"planned\":[0,0,0,2,2,2,12]}"
+    assert has_active_input_sequence(srv)
+    assert !is_server_idle(srv, ui_ctx)
+    // Nothing emitted before the first client tick boundary.
+    assert take_pending_input(mut srv).is_empty()
+
+    // Second concurrent sequence is rejected with 409 sequence_active.
+    let (c_dup, b_dup) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"key\":\"a\",\"action\":\"down\"}]}")
+    assert c_dup == 409u16 && b_dup.contains("\"sequence_active\"")
+
+    // Tick 0: look enqueued, '2' DOWN (hold_ticks=0) then 'd' DOWN (hold_ticks=0) in exact order.
+    step_input_sequence(mut srv, frame)
+    let ev0: Vec<PendingInput> = take_pending_input(mut srv)
+    assert ev0.len() == 2u64
+    assert ev0[0u64] == .Key { code: 50u32, action: KEY_ACTION_DOWN, mods: 0u8, hold_ticks: 0u32 }
+    assert ev0[1u64] == .Key { code: 68u32, action: KEY_ACTION_DOWN, mods: 0u8, hold_ticks: 0u32 }
+    assert !bot.is_idle(srv.bot_ctrl)
+    bot.cancel_all(mut srv.bot_ctrl)
+
+    // Tick 1: '2' tap auto-release UP only.
+    step_input_sequence(mut srv, frame)
+    let ev1: Vec<PendingInput> = take_pending_input(mut srv)
+    assert ev1.len() == 1u64
+    assert ev1[0u64] == .Key { code: 50u32, action: KEY_ACTION_UP, mods: 0u8, hold_ticks: 0u32 }
+
+    // Tick 2: mouse_move, scroll, click DOWN (no WaitTicks!).
+    step_input_sequence(mut srv, frame)
+    let ev2: Vec<PendingInput> = take_pending_input(mut srv)
+    assert ev2.len() == 3u64
+    assert ev2[0u64] is .Mouse { action: MOUSE_ACTION_MOVE, .. }
+    assert ev2[1u64] is .Mouse { action: MOUSE_ACTION_SCROLL, .. }
+    assert ev2[2u64] is .Mouse { button: 0u8, action: MOUSE_ACTION_DOWN, .. }
+
+    // Tick 3: click tap auto-release UP.
+    step_input_sequence(mut srv, frame)
+    let ev3: Vec<PendingInput> = take_pending_input(mut srv)
+    assert ev3.len() == 1u64
+    assert ev3[0u64] is .Mouse { button: 0u8, action: MOUSE_ACTION_UP, .. }
+
+    // Ticks 4..=11: quiet, still active.
+    let t: u32 = 4u32
+    while t <= 11u32 {
+        step_input_sequence(mut srv, frame)
+        assert take_pending_input(mut srv).is_empty()
+        assert has_active_input_sequence(srv)
+        t += 1u32
+    }
+
+    // Tick 12: 'd' UP, sequence finishes cleanly.
+    step_input_sequence(mut srv, frame)
+    let ev12: Vec<PendingInput> = take_pending_input(mut srv)
+    assert ev12.len() == 1u64
+    assert ev12[0u64] == .Key { code: 68u32, action: KEY_ACTION_UP, mods: 0u8, hold_ticks: 0u32 }
+    assert !has_active_input_sequence(srv)
+    assert is_server_idle(srv, ui_ctx)
+
+    let (cs, bs) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/act/sequence", 0u64, "")
+    assert cs == 200u16
+    assert bs == "{\"active\":false,\"seq_id\":1,\"status\":\"done\",\"elapsed_ticks\":13,\"duration_ticks\":12,\"cancel_reason\":null,\"planned\":[0,0,0,2,2,2,12],\"observed\":[0,0,0,2,2,2,12],\"late\":0,\"cancelled\":0}"
+}
+
+test "issue_2371_input_sequence_cancel_focus_disconnect_and_reset_cleanup" {
+    let port: u32 = 42373u32
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, port)
+    srv.ready = true
+    srv.host_synth_input = true
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // 1. Cancel on tick 5 releases ONLY the sequence's held key ('d' = 68), not unrelated 'w' (87).
+    let (cw, _) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"key\",\"key\":\"w\",\"action\":\"down\"}")
+    assert cw == 200u16
+    let _ = take_pending_input(mut srv)
+
+    let strafe: str = "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"key\":\"2\",\"action\":\"tap\"},{\"tick\":3,\"type\":\"key\",\"key\":\"d\",\"action\":\"down\"},{\"tick\":8,\"type\":\"key\",\"key\":\"d\",\"action\":\"up\"}]}"
+    let (c1, _) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, strafe)
+    assert c1 == 200u16
+    let i: u32 = 0u32
+    while i < 5u32 {
+        step_input_sequence(mut srv, frame)
+        let _ = take_pending_input(mut srv)
+        i += 1u32
+    }
+    // Wrong seq_id does not cancel; matching seq_id=1 cancels and releases only 'd' (68).
+    let (cmiss, bmiss) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"stop\",\"seq_id\":99}")
+    assert cmiss == 200u16 && bmiss == "{\"ok\":true,\"seq_id\":99,\"cancelled\":false}"
+    assert has_active_input_sequence(srv)
+    // Both job_id and seq_id -> 400.
+    let (cboth, _) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"stop\",\"job_id\":1,\"seq_id\":1}")
+    assert cboth == 400u16
+
+    let (ccan, bcan) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"stop\",\"seq_id\":1}")
+    assert ccan == 200u16 && bcan == "{\"ok\":true,\"seq_id\":1,\"cancelled\":true}"
+    assert !has_active_input_sequence(srv)
+    let rel: Vec<PendingInput> = take_pending_input(mut srv)
+    assert rel.len() == 1u64
+    assert rel[0u64] == .Key { code: 68u32, action: KEY_ACTION_UP, mods: 0u8, hold_ticks: 0u32 }
+    let (_, bs1) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/act/sequence", 0u64, "")
+    assert bs1.contains("\"status\":\"cancelled\"") && bs1.contains("\"cancel_reason\":\"cancelled\"")
+    assert bs1.contains("\"observed\":[0,3,null]") && bs1.contains("\"cancelled\":1")
+
+    // 2. Headless unfocused from start does NOT cancel; focused -> unfocused DOES cancel and release.
+    assert set_client_state_json(mut srv, "{\"ready\":true,\"window_focused\":false,\"player\":{\"pos\":[0,64,0]}}")
+    let (c2, _) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"key\":\"a\",\"action\":\"down\"},{\"tick\":10,\"type\":\"key\",\"key\":\"a\",\"action\":\"up\"}]}")
+    assert c2 == 200u16
+    step_input_sequence(mut srv, frame)
+    let _ = take_pending_input(mut srv)
+    assert set_client_state_json(mut srv, "{\"ready\":true,\"window_focused\":false,\"player\":{\"pos\":[0,64,0]}}")
+    assert has_active_input_sequence(srv)
+    assert set_client_state_json(mut srv, "{\"ready\":true,\"window_focused\":true,\"player\":{\"pos\":[0,64,0]}}")
+    assert has_active_input_sequence(srv)
+    assert set_client_state_json(mut srv, "{\"ready\":true,\"window_focused\":false,\"player\":{\"pos\":[0,64,0]}}")
+    assert !has_active_input_sequence(srv)
+    let rel2: Vec<PendingInput> = take_pending_input(mut srv)
+    assert rel2.len() == 1u64 && rel2[0u64] == .Key { code: 65u32, action: KEY_ACTION_UP, mods: 0u8, hold_ticks: 0u32 }
+    let (_, bs2) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/act/sequence", 0u64, "")
+    assert bs2.contains("\"cancel_reason\":\"focus_lost\"")
+
+    // 3. Disconnect (player -> null) and bare stop and reset_server_stopped.
+    let (c3, _) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"key\":\"s\",\"action\":\"down\"},{\"tick\":10,\"type\":\"key\",\"key\":\"s\",\"action\":\"up\"}]}")
+    assert c3 == 200u16
+    step_input_sequence(mut srv, frame)
+    let _ = take_pending_input(mut srv)
+    assert set_client_state_json(mut srv, "{\"ready\":false,\"window_focused\":false,\"player\":null}")
+    assert !has_active_input_sequence(srv)
+    let rel3: Vec<PendingInput> = take_pending_input(mut srv)
+    assert rel3.len() == 1u64 && rel3[0u64] == .Key { code: 83u32, action: KEY_ACTION_UP, mods: 0u8, hold_ticks: 0u32 }
+    let (_, bs3) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/act/sequence", 0u64, "")
+    assert bs3.contains("\"cancel_reason\":\"disconnected\"")
+
+    // Bare stop cancels active sequence.
+    let (c4, _) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"key\":\"s\",\"action\":\"down\"},{\"tick\":5,\"type\":\"key\",\"key\":\"s\",\"action\":\"up\"}]}")
+    assert c4 == 200u16
+    let (cs4, _) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"stop\"}")
+    assert cs4 == 200u16 && !has_active_input_sequence(srv)
+
+    // Shutdown clears seq_ext completely.
+    provide { std.sys.MemFs } {
+        reset_server_stopped(mut srv)
+    }
+    assert !has_active_input_sequence(srv) && srv.seq_ext.is_empty()
+}

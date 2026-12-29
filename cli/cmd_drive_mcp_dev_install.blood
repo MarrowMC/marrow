@@ -5731,8 +5731,8 @@ priv fn mcp_push_events_output_schema(mut b: std.bytes.Bytes) {
     b.push_str("},\"required\":[\"next_seq\",\"dropped\",\"truncated\",\"decode\",\"entries\"],\"additionalProperties\":true}")
 }
 priv fn mcp_push_act_tool_json(mut b: std.bytes.Bytes, with_out: bool) {
-    b.push_str("{\"name\":\"mc_act\",\"description\":\"Send a virtual input, UI, clock/frame-step, command, local_msg, bot, world, or mod_reload action without stealing focus (POST /act). Required fields by type: key (key|code), click (id, or x+y), mouse_move (x+y, or dx/dy), drag (points), scroll (dy), slider (id+value:number), text (id + value:string|text), toggle (id), pack/set_pack (index), knob/set_knob (name+value:number), cmd (text|cmd), local_msg (text), clock (mode and/or steps; e.g. {\\\"type\\\":\\\"clock\\\",\\\"mode\\\":\\\"step\\\",\\\"steps\\\":1}), mod_reload (slot), mod_toggle (slot+enabled), quit (none), teleport (pos|x+y+z), player_join/player_leave (name), move (optional), look (at|x+y+z|yaw|pitch), goto (waypoints|to|x+y+z), stop (optional job_id), dig/place/interact (pos|x+y+z), use_item (optional), attack (target|pos|x+y+z|entity_id), give (id|item), spawn_entity (id|entity + pos|x+y+z), fill_blocks (min|from + max|to + id|block), load_schematic (path + pos|x+y+z), load_chunk/unload_chunk (cx|x + cz|z), save_world/reload_world (none), set_time (ticks|time), set_weather (kind|weather), chat (text|message), click_slot (index|slot), select_hotbar (slot), type_text/type (text|value:string).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{")
-    b.push_str("\"type\":{\"type\":\"string\",\"enum\":[\"key\",\"click\",\"mouse_move\",\"drag\",\"scroll\",\"slider\",\"text\",\"toggle\",\"pack\",\"knob\",\"cmd\",\"local_msg\",\"clock\",\"mod_reload\",\"mod_toggle\",\"quit\",\"teleport\",\"player_join\",\"player_leave\",\"move\",\"look\",\"goto\",\"stop\",\"dig\",\"place\",\"interact\",\"use_item\",\"attack\",\"give\",\"spawn_entity\",\"fill_blocks\",\"load_schematic\",\"load_chunk\",\"unload_chunk\",\"save_world\",\"reload_world\",\"set_time\",\"set_weather\",\"chat\",\"click_slot\",\"select_hotbar\",\"type_text\",\"type\",\"set_pack\",\"set_knob\"],\"description\":\"Action verb.\"},")
+    b.push_str("{\"name\":\"mc_act\",\"description\":\"Send a virtual input, UI, clock/frame-step, command, local_msg, bot, world, or mod_reload action without stealing focus (POST /act). Required fields by type: key (key|code), click (id, or x+y), mouse_move (x+y, or dx/dy), drag (points), scroll (dy), slider (id+value:number), text (id + value:string|text), toggle (id), pack/set_pack (index), knob/set_knob (name+value:number), cmd (text|cmd), local_msg (text), clock (mode and/or steps; e.g. {\\\"type\\\":\\\"clock\\\",\\\"mode\\\":\\\"step\\\",\\\"steps\\\":1}), mod_reload (slot), mod_toggle (slot+enabled), quit (none), teleport (pos|x+y+z), player_join/player_leave (name), move (optional), look (at|x+y+z|yaw|pitch), goto (waypoints|to|x+y+z), sequence (actions), stop (optional job_id|seq_id), dig/place/interact (pos|x+y+z), use_item (optional), attack (target|pos|x+y+z|entity_id), give (id|item), spawn_entity (id|entity + pos|x+y+z), fill_blocks (min|from + max|to + id|block), load_schematic (path + pos|x+y+z), load_chunk/unload_chunk (cx|x + cz|z), save_world/reload_world (none), set_time (ticks|time), set_weather (kind|weather), chat (text|message), click_slot (index|slot), select_hotbar (slot), type_text/type (text|value:string).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{")
+    b.push_str("\"type\":{\"type\":\"string\",\"enum\":[\"key\",\"click\",\"mouse_move\",\"drag\",\"scroll\",\"slider\",\"text\",\"toggle\",\"pack\",\"knob\",\"cmd\",\"local_msg\",\"clock\",\"mod_reload\",\"mod_toggle\",\"quit\",\"teleport\",\"player_join\",\"player_leave\",\"move\",\"look\",\"goto\",\"sequence\",\"stop\",\"dig\",\"place\",\"interact\",\"use_item\",\"attack\",\"give\",\"spawn_entity\",\"fill_blocks\",\"load_schematic\",\"load_chunk\",\"unload_chunk\",\"save_world\",\"reload_world\",\"set_time\",\"set_weather\",\"chat\",\"click_slot\",\"select_hotbar\",\"type_text\",\"type\",\"set_pack\",\"set_knob\"],\"description\":\"Action verb.\"},")
     b.push_str("\"id\":{\"type\":\"string\",\"description\":\"UI node id (click, slider, text, toggle, optional type_text/type) or registry id (give, spawn_entity, fill_blocks).\"},")
     b.push_str("\"key\":{\"type\":\"string\",\"description\":\"Key name for key action (alternative to code).\"},")
     b.push_str("\"code\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":65535,\"description\":\"Numeric key code for key action (alternative to key).\"},")
@@ -5815,7 +5815,9 @@ priv fn mcp_push_act_tool_json(mut b: std.bytes.Bytes, with_out: bool) {
     b.push_str("\"screen_id\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":65535,\"description\":\"Optional container screen id for click_slot.\"},")
     b.push_str("\"rev\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Optional container revision for click_slot.\"},")
     b.push_str("\"region\":{\"type\":\"string\",\"description\":\"Optional slot region name for click_slot.\"},")
-    b.push_str("\"shift\":{\"type\":\"boolean\",\"description\":\"Hold shift during click_slot (default false).\"}")
+    b.push_str("\"shift\":{\"type\":\"boolean\",\"description\":\"Hold shift during click_slot (default false).\"},")
+    b.push_str("\"actions\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":64,\"items\":{\"type\":\"object\"},\"description\":\"Non-decreasing relative client-tick input steps for sequence (each object has tick 0..200 and type key|click|mouse_move|scroll|look; no nested sequences or commands).\"},")
+    b.push_str("\"seq_id\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Optional input sequence id for stop (mutually exclusive with job_id).\"}")
     b.push_str("},\"required\":[\"type\"]}")
     if with_out { mcp_push_act_output_schema(mut b) }
     b.push_str("},")
@@ -8718,7 +8720,7 @@ test "cli_issue_2311_mcp_act_and_wait_schemas_and_forwarding" {
     let .Some(tools_arr) = doc.root().get("tools") else { assert false; return }
     assert tools_arr.is_array() && tools_arr.len() == 8u64
 
-    // 1. mc_act advertises every core (16) and bot/world/driver (29) action type in type.enum.
+    // 1. mc_act advertises every core (16) and bot/world/driver (30) action type in type.enum.
     let .Some(act_tool) = mcp_test_find_tool(tools_arr, "mc_act") else { assert false; return }
     let .Some(act_schema) = act_tool.get("inputSchema") else { assert false; return }
     let .Some(act_req) = act_schema.get("required") else { assert false; return }
@@ -8727,24 +8729,24 @@ test "cli_issue_2311_mcp_act_and_wait_schemas_and_forwarding" {
     assert act_props.is_object()
     let .Some(type_prop) = act_props.get("type") else { assert false; return }
     let .Some(type_enum) = type_prop.get("enum") else { assert false; return }
-    let all_types: [str; 45] = [
+    let all_types: [str; 46] = [
         // Core (packages/agent/agent/lib.blood parse_action_bytes)
         "key", "click", "mouse_move", "drag", "scroll", "slider", "text", "toggle",
         "pack", "knob", "cmd", "local_msg", "clock", "mod_reload", "mod_toggle", "quit",
         // Bot / world / driver (packages/agent/agent/bot_media.blood handle_bot_media_action)
-        "teleport", "player_join", "player_leave", "move", "look", "goto", "stop",
+        "teleport", "player_join", "player_leave", "move", "look", "goto", "sequence", "stop",
         "dig", "place", "interact", "use_item", "attack", "give", "spawn_entity",
         "fill_blocks", "load_schematic", "load_chunk", "unload_chunk", "save_world",
         "reload_world", "set_time", "set_weather", "chat", "click_slot", "select_hotbar",
         "type_text", "type", "set_pack", "set_knob",
     ]
-    assert type_enum.len() == 45u64
+    assert type_enum.len() == 46u64
     for tv in all_types {
         assert mcp_test_arr_has_str(type_enum, tv)
     }
 
     // 2. Every field accepted by the core and bot/world/driver action parsers is advertised.
-    let all_act_fields: [str; 80] = [
+    let all_act_fields: [str; 82] = [
         "type", "id", "key", "code", "text", "cmd", "message", "kind", "weather",
         "value", "checked", "enabled", "mode", "steps", "index", "instant", "name",
         "slot", "hotbar_slot", "path", "x", "y", "z", "dx", "dy", "relative",
@@ -8754,7 +8756,7 @@ test "cli_issue_2311_mcp_act_and_wait_schemas_and_forwarding" {
         "left", "right", "strafe", "jump", "sprint", "sneak", "job_id", "entity_id",
         "item", "entity", "block", "count", "meta_id", "aux_val", "snbt", "state_meta",
         "include_air", "cx", "cz", "dim", "ticket", "flush", "ticks", "time", "lock",
-        "expected_ticks", "timeout_ticks", "timeout_ms", "wait",
+        "expected_ticks", "timeout_ticks", "timeout_ms", "wait", "actions", "seq_id",
     ]
     for fk in all_act_fields {
         assert act_props.get(fk).is_some()

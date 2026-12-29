@@ -1,0 +1,740 @@
+namespace agent
+
+// Lazily allocated, strictly bounded relative-client-tick input sequence
+// scheduler for `POST /act` (`type: "sequence"`) and `GET /act/sequence` (#2371).
+//
+// Keeps `AgentServer` inline growth to one 24-byte `Vec<InputSeqExt>` (0 or 1
+// element) plus one `bool` active flag so idle runs allocate 0 bytes and
+// `step_input_sequence` is a single branch when inactive.
+
+/// Maximum number of user steps accepted in one `POST /act` `sequence`.
+pub const INPUT_SEQ_MAX_STEPS: u64 = 64u64
+
+/// Maximum relative client-tick offset (and `tap` release tick) accepted in one `sequence` (`10 s` at `20 TPS`).
+pub const INPUT_SEQ_MAX_TICK: u32 = 200u32
+
+@derive(Copy, Eq)
+priv enum InputSeqStatus {
+    Idle,
+    Queued,
+    Running,
+    Done,
+    Cancelled,
+}
+
+@derive(Copy)
+priv enum SeqLookTarget {
+    Point(f64, f64, f64, f32, u32),
+    Angles(Option<f32>, Option<f32>, f32, u32),
+}
+
+@derive(Copy)
+priv enum SeqStepKind {
+    Key(u32, u8, u8, u32),
+    ClickPos(f32, f32, u8, u8, u32, u32),
+    MouseMove(f32, f32, u32),
+    Scroll(Option<(f32, f32)>, f32, f32, u32),
+    Look(SeqLookTarget),
+}
+
+@derive(Copy)
+priv struct SeqStep {
+    pub tick: u32
+    pub kind: SeqStepKind
+}
+
+@derive(Copy, Eq)
+priv struct SeqHeldKey {
+    pub code: u32
+    pub mods: u8
+}
+
+@derive(Copy)
+priv struct SeqHeldButton {
+    pub button: u8
+    pub x: f32
+    pub y: f32
+    pub flags: u32
+}
+
+@derive(Copy)
+priv enum SeqAutoReleaseKind {
+    Key(u32, u8),
+    Button(u8, f32, f32, u32),
+}
+
+@derive(Copy)
+priv struct SeqAutoRelease {
+    pub tick: u32
+    pub kind: SeqAutoReleaseKind
+}
+
+/// Lazily allocated (0 or 1 item on `AgentServer`) state for the active or most recent input sequence.
+priv struct InputSeqExt {
+    priv next_id: u64
+    priv seq_id: u64
+    priv status: InputSeqStatus
+    priv elapsed_ticks: u32
+    priv duration_ticks: u32
+    priv cancel_reason: str
+    priv steps: Vec<SeqStep>
+    priv next_step: u64
+    priv planned: Vec<u32>
+    priv observed: Vec<Option<u32>>
+    priv late_count: u32
+    priv cancelled_count: u32
+    priv held_keys: Vec<SeqHeldKey>
+    priv held_buttons: Vec<SeqHeldButton>
+    priv auto_releases: Vec<SeqAutoRelease>
+    priv last_look_job_id: u32
+    priv saw_focused: bool
+    priv saw_player: bool
+}
+
+priv fn input_seq_ext_new() -> InputSeqExt {
+    InputSeqExt {
+        next_id: 1u64,
+        seq_id: 0u64,
+        status: .Idle,
+        elapsed_ticks: 0u32,
+        duration_ticks: 0u32,
+        cancel_reason: "",
+        steps: Vec.new<SeqStep>(),
+        next_step: 0u64,
+        planned: Vec.new<u32>(),
+        observed: Vec.new<Option<u32>>(),
+        late_count: 0u32,
+        cancelled_count: 0u32,
+        held_keys: Vec.new<SeqHeldKey>(),
+        held_buttons: Vec.new<SeqHeldButton>(),
+        auto_releases: Vec.new<SeqAutoRelease>(),
+        last_look_job_id: 0u32,
+        saw_focused: false,
+        saw_player: false,
+    }
+}
+
+priv fn input_seq_status_name(st: InputSeqStatus) -> str {
+    match st {
+        .Idle => "idle",
+        .Queued => "queued",
+        .Running => "running",
+        .Done => "done",
+        .Cancelled => "cancelled",
+    }
+}
+
+/// Returns `true` when a queued or running relative-tick input sequence is active on `srv`.
+@budget(max_heap_allocs: 0)
+pub fn has_active_input_sequence(srv: AgentServer) -> bool {
+    srv.seq_active
+}
+
+/// Clears any active or retained input sequence state without emitting release events (for init/shutdown).
+pub fn reset_input_sequence(mut srv: AgentServer) {
+    srv.seq_active = false
+    if !srv.seq_ext.is_empty() {
+        srv.seq_ext.clear()
+    }
+}
+
+priv fn seq_bad_action(msg: str) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(48u64 + msg.len())
+    out.push_str("{\"error\":\"bad_action\",\"message\":")
+    push_json_str(mut out, msg, MAX_LOG_STR_BYTES)
+    out.push_byte('}')
+    build_json_response(400u16, finish_utf8(out))
+}
+
+priv fn seq_parse_look_step(srv: AgentServer, c: std.json.Cursor, idx: u64) -> Result<SeqLookTarget, str> {
+    let parsed: Option<SeqLookTarget> = try {
+        let timeout: u32 = parse_timeout_ticks(c, DEFAULT_LOOK_TIMEOUT_TICKS)?
+        if c.opt_field("at")? is .Some(ac) {
+            let (tx, ty, tz) = parse_vec3_f64(ac)?
+            let max_deg: f32 = finite_f32_or(c, "max_deg", srv.bot_ctrl.turn_rate_deg.to_f64())?
+            if max_deg < 0.0f32 {
+                return .Err("actions[${idx}]: look max_deg must be >= 0")
+            }
+            .Some(.Point(tx, ty, tz, max_deg, timeout))
+        } else if c.opt_field("x")? is .Some {
+            let tx: f64 = req_finite_f64_field(c, "x")?
+            let ty: f64 = req_finite_f64_field(c, "y")?
+            let tz: f64 = req_finite_f64_field(c, "z")?
+            let max_deg: f32 = finite_f32_or(c, "max_deg", srv.bot_ctrl.turn_rate_deg.to_f64())?
+            if max_deg < 0.0f32 {
+                return .Err("actions[${idx}]: look max_deg must be >= 0")
+            }
+            .Some(.Point(tx, ty, tz, max_deg, timeout))
+        } else {
+            let has_yaw: Option<f64> = c.opt_f64("yaw")?
+            let has_pitch: Option<f64> = c.opt_f64("pitch")?
+            if has_yaw is .None && has_pitch is .None {
+                return .Err("actions[${idx}]: look requires at, x+y+z, yaw, or pitch")
+            }
+            let yf: Option<f32> = match has_yaw {
+                .None => .None,
+                .Some(y) => match f64_to_finite_f32(y) {
+                    .Some(v) => .Some(v),
+                    .None => return .Err("actions[${idx}]: look yaw must be finite"),
+                },
+            }
+            let pf: Option<f32> = match has_pitch {
+                .None => .None,
+                .Some(p) => match f64_to_finite_f32(p) {
+                    .Some(v) => .Some(v),
+                    .None => return .Err("actions[${idx}]: look pitch must be finite"),
+                },
+            }
+            let max_deg: f32 = finite_f32_or(c, "max_deg", 0.0f64)?
+            if max_deg < 0.0f32 {
+                return .Err("actions[${idx}]: look max_deg must be >= 0")
+            }
+            .Some(.Angles(yf, pf, max_deg, timeout))
+        }
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    match parsed {
+        .Some(t) => .Ok(t),
+        .None => .Err("actions[${idx}]: invalid look step"),
+    }
+}
+
+priv fn seq_parse_step(
+    srv: AgentServer,
+    sc: std.json.Cursor,
+    idx: u64,
+    prev_tick: u32,
+) -> Result<(SeqStep, u32), str> {
+    let is_obj: bool = try { sc.kind()? is .Object } catch { std.json.Bad { .. } => false }
+    if !is_obj {
+        return .Err("actions[${idx}]: expected JSON object")
+    }
+    let tick_u64: u64 = try {
+        sc.field("tick")?.as_u64()?
+    } catch {
+        std.json.Bad { .. } => return .Err("actions[${idx}]: missing or invalid non-negative integer 'tick'"),
+    }
+    if tick_u64 > INPUT_SEQ_MAX_TICK.to_u64() {
+        return .Err("actions[${idx}]: tick ${tick_u64} exceeds max ${INPUT_SEQ_MAX_TICK}")
+    }
+    let tick: u32 = tick_u64.to_u32()
+    if idx > 0u64 && tick < prev_tick {
+        return .Err("actions[${idx}]: tick offsets must be non-decreasing (${tick} < ${prev_tick})")
+    }
+    let kind: str = try {
+        sc.field("type")?.as_str()?
+    } catch {
+        std.json.Bad { .. } => return .Err("actions[${idx}]: missing string 'type'"),
+    }
+    if kind == "look" {
+        let lt: SeqLookTarget = match seq_parse_look_step(srv, sc, idx) {
+            .Ok { value } => value,
+            .Err { error } => return .Err(move error),
+        }
+        return .Ok((SeqStep { tick: tick, kind: .Look(lt) }, tick))
+    }
+    if kind != "key" && kind != "click" && kind != "mouse_move" && kind != "scroll" {
+        return .Err("actions[${idx}]: disallowed action type '${kind}' (allowed: key, click, mouse_move, scroll, look)")
+    }
+    let raw_step: [u8] = try {
+        sc.raw()?
+    } catch {
+        std.json.Bad { .. } => return .Err("actions[${idx}]: malformed step JSON"),
+    }
+    match parse_action_bytes(raw_step) {
+        .Parsed(act) => match act {
+            .Key(code, act_code, mods, hold_ticks) => {
+                if act_code == INPUT_ACTION_TAP {
+                    let hold: u32 = if hold_ticks > 0u32 { hold_ticks } else { 1u32 }
+                    if tick.to_u64() + hold.to_u64() > INPUT_SEQ_MAX_TICK.to_u64() {
+                        return .Err("actions[${idx}]: key tap release tick exceeds max ${INPUT_SEQ_MAX_TICK}")
+                    }
+                    .Ok((SeqStep { tick: tick, kind: .Key(code, act_code, mods, hold) }, tick + hold))
+                } else {
+                    if hold_ticks > 0u32 {
+                        return .Err("actions[${idx}]: hold_ticks is only allowed on tap inside a sequence")
+                    }
+                    .Ok((SeqStep { tick: tick, kind: .Key(code, act_code, mods, 0u32) }, tick))
+                }
+            },
+            .ClickPos(x, y, button, act_code, flags, hold_ticks) => {
+                if act_code == INPUT_ACTION_TAP {
+                    let hold: u32 = if hold_ticks > 0u32 { hold_ticks } else { 1u32 }
+                    if tick.to_u64() + hold.to_u64() > INPUT_SEQ_MAX_TICK.to_u64() {
+                        return .Err("actions[${idx}]: click tap release tick exceeds max ${INPUT_SEQ_MAX_TICK}")
+                    }
+                    .Ok((SeqStep { tick: tick, kind: .ClickPos(x, y, button, act_code, flags, hold) }, tick + hold))
+                } else {
+                    if hold_ticks > 0u32 {
+                        return .Err("actions[${idx}]: hold_ticks is only allowed on tap inside a sequence")
+                    }
+                    .Ok((SeqStep { tick: tick, kind: .ClickPos(x, y, button, act_code, flags, 0u32) }, tick))
+                }
+            },
+            .Click(_) => .Err("actions[${idx}]: sequence click requires x and y coordinates (widget id clicks are disallowed)"),
+            .MouseMove(x, y, flags) => .Ok((SeqStep { tick: tick, kind: .MouseMove(x, y, flags) }, tick)),
+            .Scroll(pos, dx, dy, flags) => .Ok((SeqStep { tick: tick, kind: .Scroll(pos, dx, dy, flags) }, tick)),
+            _ => .Err("actions[${idx}]: disallowed action type '${kind}'"),
+        },
+        .InvalidKey(bad_key) => .Err("actions[${idx}]: unknown key '${bad_key}'"),
+        _ => .Err("actions[${idx}]: invalid '${kind}' step"),
+    }
+}
+
+priv fn seq_client_window_focused(client_json: str) -> Option<bool> {
+    if client_json.len() == 0u64 {
+        return .None
+    }
+    let raw: [u8] = client_json
+    try {
+        match std.json.Cursor.new(raw).opt_field("window_focused")? {
+            .Some(fc) => .Some(fc.as_bool()?),
+            .None => .None,
+        }
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+/// Validates and atomically queues a bounded `POST /act` `{"type":"sequence","actions":[...]}` job.
+priv fn dispatch_sequence_act(
+    mut srv: AgentServer,
+    frame: wire.HostFrame,
+    c: std.json.Cursor,
+) -> std.bytes.Bytes {
+    if is_dedicated_server_host(srv, frame) {
+        return build_json_response(409u16, "{\"error\":\"dedicated_server\",\"message\":\"sequence is unavailable on a dedicated server\"}")
+    }
+    let arr: std.json.Cursor = try {
+        let ac: std.json.Cursor = c.field("actions")?
+        if !(ac.kind()? is .Array) {
+            return seq_bad_action("sequence requires an 'actions' array")
+        }
+        ac
+    } catch {
+        std.json.Bad { .. } => return seq_bad_action("sequence requires an 'actions' array"),
+    }
+
+    let steps: Vec<SeqStep> = Vec.new<SeqStep>()
+    let planned: Vec<u32> = Vec.new<u32>()
+    let observed: Vec<Option<u32>> = Vec.new<Option<u32>>()
+    let prev_tick: u32 = 0u32
+    let duration_ticks: u32 = 0u32
+    let i: u64 = 0u64
+    while true {
+        let elem_opt: Option<std.json.Cursor> = try {
+            .Some(arr.index(i)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        let .Some(sc) = elem_opt else {
+            break
+        }
+        if i >= INPUT_SEQ_MAX_STEPS {
+            return seq_bad_action("sequence exceeds max ${INPUT_SEQ_MAX_STEPS} actions")
+        }
+        let (step, end_tick) = match seq_parse_step(srv, sc, i, prev_tick) {
+            .Ok { value } => value,
+            .Err { error } => return seq_bad_action(error),
+        }
+        prev_tick = step.tick
+        if end_tick > duration_ticks {
+            duration_ticks = end_tick
+        }
+        planned.push(step.tick)
+        observed.push(.None)
+        steps.push(step)
+        i += 1u64
+    }
+    if steps.is_empty() {
+        return seq_bad_action("sequence 'actions' must not be empty")
+    }
+
+    if srv.seq_active && !srv.seq_ext.is_empty() {
+        let active_id: u64 = srv.seq_ext[0u64].seq_id
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+        out.push_str("{\"error\":\"sequence_active\",\"seq_id\":")
+        push_dec_u64(mut out, active_id)
+        out.push_str(",\"message\":\"an input sequence is already active; cancel it with stop or wait for idle\"}")
+        return build_json_response(409u16, finish_utf8(out))
+    }
+
+    if srv.seq_ext.is_empty() {
+        srv.seq_ext.push(input_seq_ext_new())
+    }
+    let sid: u64 = srv.seq_ext[0u64].next_id
+    let count: u64 = steps.len()
+    let saw_focused: bool = seq_client_window_focused(srv.client_state_json) == .Some(true)
+    let saw_player: bool = srv.client_has_player
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64 + count * 4u64)
+    out.push_str("{\"ok\":true,\"seq_id\":")
+    push_dec_u64(mut out, sid)
+    out.push_str(",\"status\":\"queued\",\"count\":")
+    push_dec_u64(mut out, count)
+    out.push_str(",\"duration_ticks\":")
+    push_dec_u64(mut out, duration_ticks.to_u64())
+    out.push_str(",\"planned\":[")
+    let pi: u64 = 0u64
+    while pi < planned.len() {
+        if pi > 0u64 { out.push_byte(',') }
+        push_dec_u64(mut out, planned[pi].to_u64())
+        pi += 1u64
+    }
+    out.push_str("]}")
+
+    srv.seq_ext[0u64].next_id = std.u64.saturating_add(sid, 1u64)
+    srv.seq_ext[0u64].seq_id = sid
+    srv.seq_ext[0u64].status = .Queued
+    srv.seq_ext[0u64].elapsed_ticks = 0u32
+    srv.seq_ext[0u64].duration_ticks = duration_ticks
+    srv.seq_ext[0u64].cancel_reason = ""
+    srv.seq_ext[0u64].steps = move steps
+    srv.seq_ext[0u64].next_step = 0u64
+    srv.seq_ext[0u64].planned = move planned
+    srv.seq_ext[0u64].observed = move observed
+    srv.seq_ext[0u64].late_count = 0u32
+    srv.seq_ext[0u64].cancelled_count = 0u32
+    srv.seq_ext[0u64].held_keys.clear()
+    srv.seq_ext[0u64].held_buttons.clear()
+    srv.seq_ext[0u64].auto_releases.clear()
+    srv.seq_ext[0u64].last_look_job_id = 0u32
+    srv.seq_ext[0u64].saw_focused = saw_focused
+    srv.seq_ext[0u64].saw_player = saw_player
+    srv.seq_active = true
+
+    build_json_response(200u16, finish_utf8(out))
+}
+
+priv fn seq_emit_key(mut srv: AgentServer, code: u32, action: u8, mods: u8) {
+    if srv.host_synth_input {
+        srv.pending_input.push(.Key { code: code, action: action, mods: mods, hold_ticks: 0u32 })
+    } else if action == KEY_ACTION_REPEAT {
+        srv.pending_keys.push((code, KEY_ACTION_DOWN))
+    } else {
+        srv.pending_keys.push((code, action))
+    }
+}
+
+priv fn seq_emit_mouse(mut srv: AgentServer, x: f32, y: f32, button: u8, action: u8, flags: u32) {
+    if srv.host_synth_input {
+        srv.pending_input.push(.Mouse { x: x, y: y, button: button, action: action, flags: flags })
+    } else if action != MOUSE_ACTION_MOVE || (flags & wire.SYNTH_MOUSE_FLAG_RELATIVE) == 0u32 {
+        srv.pending_mouse.push(PendingMouse { x: x, y: y, button: button, action: action })
+    }
+}
+
+priv fn seq_track_key_down(mut held: Vec<SeqHeldKey>, code: u32, mods: u8) {
+    let i: u64 = 0u64
+    while i < held.len() {
+        if held[i].code == code {
+            held[i].mods = mods
+            return
+        }
+        i += 1u64
+    }
+    held.push(SeqHeldKey { code: code, mods: mods })
+}
+
+priv fn seq_track_key_up(mut held: Vec<SeqHeldKey>, code: u32) {
+    let i: u64 = 0u64
+    while i < held.len() {
+        if held[i].code == code {
+            try { let _ = held.swap_remove(i)? } catch { std.NotFound { .. } => () }
+            return
+        }
+        i += 1u64
+    }
+}
+
+priv fn seq_track_btn_down(mut held: Vec<SeqHeldButton>, button: u8, x: f32, y: f32, flags: u32) {
+    let i: u64 = 0u64
+    while i < held.len() {
+        if held[i].button == button {
+            held[i] = SeqHeldButton { button: button, x: x, y: y, flags: flags }
+            return
+        }
+        i += 1u64
+    }
+    held.push(SeqHeldButton { button: button, x: x, y: y, flags: flags })
+}
+
+priv fn seq_track_btn_up(mut held: Vec<SeqHeldButton>, button: u8) {
+    let i: u64 = 0u64
+    while i < held.len() {
+        if held[i].button == button {
+            try { let _ = held.swap_remove(i)? } catch { std.NotFound { .. } => () }
+            return
+        }
+        i += 1u64
+    }
+}
+
+priv fn seq_emit_look(mut srv: AgentServer, frame: wire.HostFrame, target: SeqLookTarget) -> u32 {
+    match target {
+        .Point(tx, ty, tz, max_deg, timeout) => bot.enqueue_look(mut srv.bot_ctrl, tx, ty, tz, max_deg, timeout),
+        .Angles(yaw_opt, pitch_opt, max_deg, timeout) => {
+            let own: bot.BotPose = client_player_pose(srv) ?? bot.BotPose {
+                x: wire.get_f64_le(frame.bytes, wire.HF_CAM_POS),
+                eye_y: wire.get_f64_le(frame.bytes, wire.HF_CAM_POS + 8u64),
+                z: wire.get_f64_le(frame.bytes, wire.HF_CAM_POS + 16u64),
+                yaw: wire.get_f32_le(frame.bytes, wire.HF_CAM_YAW),
+                pitch: wire.get_f32_le(frame.bytes, wire.HF_CAM_PITCH),
+                ..bot.bot_pose(0.0f64, 0.0f64, 0.0f64, 0.0f32, 0.0f32)
+            }
+            let yaw: f32 = yaw_opt ?? own.yaw
+            let pitch: f32 = pitch_opt ?? own.pitch
+            if !std.f32.is_finite(yaw) || !std.f32.is_finite(pitch) {
+                return 0u32
+            }
+            let dir: math.V3 = bot.look_direction(yaw, pitch)
+            let cx: f64 = if std.f64.is_finite(own.x) { own.x } else { 0.0f64 }
+            let cy: f64 = if std.f64.is_finite(own.eye_y) { own.eye_y } else { 0.0f64 }
+            let cz: f64 = if std.f64.is_finite(own.z) { own.z } else { 0.0f64 }
+            let tx: f64 = cx + dir.x.to_f64() * LOOK_RAY_DIST
+            let ty: f64 = cy + dir.y.to_f64() * LOOK_RAY_DIST
+            let tz: f64 = cz + dir.z.to_f64() * LOOK_RAY_DIST
+            if !std.f64.is_finite(tx) || !std.f64.is_finite(ty) || !std.f64.is_finite(tz) {
+                return 0u32
+            }
+            bot.enqueue_look(mut srv.bot_ctrl, tx, ty, tz, max_deg, timeout)
+        },
+    }
+}
+
+/// Advances the active input sequence by one client tick (call on `HOOK_CLIENT_TICK`
+/// immediately before draining agent actions and stepping the bot controller).
+///
+/// Performs zero work and zero heap allocations when no sequence is active.
+pub fn step_input_sequence(mut srv: AgentServer, frame: wire.HostFrame) {
+    if !srv.seq_active || srv.seq_ext.is_empty() {
+        return
+    }
+    let st: InputSeqExt = std.mem.replace<InputSeqExt>(mut srv.seq_ext[0u64], input_seq_ext_new())
+    let t: u32 = st.elapsed_ticks
+    st.status = .Running
+
+    // 1. Emit due tap auto-releases first so a same-tick re-press sees the release first.
+    if !st.auto_releases.is_empty() {
+        let keep: Vec<SeqAutoRelease> = Vec.new<SeqAutoRelease>()
+        let ri: u64 = 0u64
+        while ri < st.auto_releases.len() {
+            let rel: SeqAutoRelease = st.auto_releases[ri]
+            if rel.tick <= t {
+                match rel.kind {
+                    .Key(code, mods) => {
+                        seq_emit_key(mut srv, code, KEY_ACTION_UP, mods)
+                        seq_track_key_up(mut st.held_keys, code)
+                    },
+                    .Button(btn, x, y, flags) => {
+                        seq_emit_mouse(mut srv, x, y, btn, MOUSE_ACTION_UP, flags)
+                        seq_track_btn_up(mut st.held_buttons, btn)
+                    },
+                }
+            } else {
+                keep.push(rel)
+            }
+            ri += 1u64
+        }
+        st.auto_releases = move keep
+    }
+
+    // 2. Emit all due user steps in exact submission order.
+    while st.next_step < st.steps.len() && st.steps[st.next_step].tick <= t {
+        let idx: u64 = st.next_step
+        let step: SeqStep = st.steps[idx]
+        match step.kind {
+            .Key(code, act_code, mods, hold) => {
+                if act_code == INPUT_ACTION_TAP {
+                    seq_emit_key(mut srv, code, KEY_ACTION_DOWN, mods)
+                    seq_track_key_down(mut st.held_keys, code, mods)
+                    st.auto_releases.push(SeqAutoRelease { tick: std.u32.saturating_add(t, hold), kind: .Key(code, mods) })
+                } else if act_code == KEY_ACTION_DOWN {
+                    seq_emit_key(mut srv, code, KEY_ACTION_DOWN, mods)
+                    seq_track_key_down(mut st.held_keys, code, mods)
+                } else if act_code == KEY_ACTION_UP {
+                    seq_emit_key(mut srv, code, KEY_ACTION_UP, mods)
+                    seq_track_key_up(mut st.held_keys, code)
+                } else {
+                    seq_emit_key(mut srv, code, act_code, mods)
+                }
+            },
+            .ClickPos(x, y, button, act_code, flags, hold) => {
+                if act_code == INPUT_ACTION_TAP {
+                    seq_emit_mouse(mut srv, x, y, button, MOUSE_ACTION_DOWN, flags)
+                    seq_track_btn_down(mut st.held_buttons, button, x, y, flags)
+                    st.auto_releases.push(SeqAutoRelease { tick: std.u32.saturating_add(t, hold), kind: .Button(button, x, y, flags) })
+                } else if act_code == KEY_ACTION_DOWN {
+                    seq_emit_mouse(mut srv, x, y, button, MOUSE_ACTION_DOWN, flags)
+                    seq_track_btn_down(mut st.held_buttons, button, x, y, flags)
+                } else {
+                    seq_emit_mouse(mut srv, x, y, button, MOUSE_ACTION_UP, flags)
+                    seq_track_btn_up(mut st.held_buttons, button)
+                }
+            },
+            .MouseMove(x, y, flags) => {
+                seq_emit_mouse(mut srv, x, y, 0u8, MOUSE_ACTION_MOVE, flags)
+            },
+            .Scroll(pos, dx, dy, flags) => {
+                if pos is .Some((px, py)) {
+                    let move_flags: u32 = flags & wire.SYNTH_MOUSE_FLAG_FRAMEBUFFER
+                    seq_emit_mouse(mut srv, px, py, 0u8, MOUSE_ACTION_MOVE, move_flags)
+                }
+                seq_emit_mouse(mut srv, dx, dy, 0u8, MOUSE_ACTION_SCROLL, flags)
+            },
+            .Look(target) => {
+                let jid: u32 = seq_emit_look(mut srv, frame, target)
+                if jid != 0u32 {
+                    st.last_look_job_id = jid
+                }
+            },
+        }
+        st.observed[idx] = .Some(t)
+        if t > step.tick {
+            st.late_count = std.u32.saturating_add(st.late_count, 1u32)
+        }
+        st.next_step += 1u64
+    }
+
+    st.elapsed_ticks = std.u32.saturating_add(t, 1u32)
+    if st.next_step >= st.steps.len() && st.auto_releases.is_empty() {
+        st.status = .Done
+        st.steps.clear()
+        st.held_keys.clear()
+        st.held_buttons.clear()
+        st.last_look_job_id = 0u32
+        srv.seq_active = false
+    }
+    srv.seq_ext[0u64] = move st
+}
+
+/// Cancels the active input sequence (if any), optionally emitting synthetic `UP`
+/// events strictly for keys and mouse buttons still held by that sequence.
+/// Returns `true` when an active sequence was cancelled.
+pub fn cancel_input_sequence(mut srv: AgentServer, reason: str, emit_releases: bool) -> bool {
+    if !srv.seq_active || srv.seq_ext.is_empty() {
+        return false
+    }
+    let st: InputSeqExt = std.mem.replace<InputSeqExt>(mut srv.seq_ext[0u64], input_seq_ext_new())
+    srv.seq_active = false
+    let rem: u64 = if st.steps.len() > st.next_step { st.steps.len() - st.next_step } else { 0u64 }
+    st.cancelled_count = rem.to_u32()
+    st.status = .Cancelled
+    st.cancel_reason = reason.clone()
+    if emit_releases {
+        let ki: u64 = 0u64
+        while ki < st.held_keys.len() {
+            seq_emit_key(mut srv, st.held_keys[ki].code, KEY_ACTION_UP, st.held_keys[ki].mods)
+            ki += 1u64
+        }
+        let bi: u64 = 0u64
+        while bi < st.held_buttons.len() {
+            let hb: SeqHeldButton = st.held_buttons[bi]
+            seq_emit_mouse(mut srv, hb.x, hb.y, hb.button, MOUSE_ACTION_UP, hb.flags)
+            bi += 1u64
+        }
+    }
+    if st.last_look_job_id != 0u32 {
+        let _ = bot.cancel_job(mut srv.bot_ctrl, st.last_look_job_id)
+        st.last_look_job_id = 0u32
+    }
+    st.steps.clear()
+    st.held_keys.clear()
+    st.held_buttons.clear()
+    st.auto_releases.clear()
+    srv.seq_ext[0u64] = move st
+    true
+}
+
+priv fn cancel_input_sequence_by_id(mut srv: AgentServer, seq_id: u64) -> bool {
+    if !srv.seq_active || srv.seq_ext.is_empty() || srv.seq_ext[0u64].seq_id != seq_id {
+        return false
+    }
+    cancel_input_sequence(mut srv, "cancelled", true)
+}
+
+/// Observes a fresh client telemetry snapshot and cancels any active input sequence
+/// on focus loss (only after the window was observed focused, so headless unfocused
+/// runs are unaffected), loading screen entry, or player disappearance.
+priv fn observe_input_sequence_client_state(mut srv: AgentServer, raw: [u8]) {
+    if !srv.seq_active || srv.seq_ext.is_empty() {
+        return
+    }
+    if srv.client_loading_screen {
+        let _ = cancel_input_sequence(mut srv, "world_changed", true)
+        return
+    }
+    if srv.client_has_player {
+        srv.seq_ext[0u64].saw_player = true
+    } else if srv.seq_ext[0u64].saw_player {
+        let _ = cancel_input_sequence(mut srv, "disconnected", true)
+        return
+    }
+    let focused_opt: Option<bool> = try {
+        match std.json.Cursor.new(raw).opt_field("window_focused")? {
+            .Some(fc) => .Some(fc.as_bool()?),
+            .None => .None,
+        }
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    if focused_opt is .Some(fv) {
+        if fv {
+            srv.seq_ext[0u64].saw_focused = true
+        } else if srv.seq_ext[0u64].saw_focused {
+            let _ = cancel_input_sequence(mut srv, "focus_lost", true)
+        }
+    }
+}
+
+/// Encodes the compact status and planned/observed offsets for `GET /act/sequence`.
+priv fn handle_input_sequence_status(srv: AgentServer) -> std.bytes.Bytes {
+    if srv.seq_ext.is_empty() {
+        return build_json_response(
+            200u16,
+            "{\"active\":false,\"seq_id\":0,\"status\":\"idle\",\"elapsed_ticks\":0,\"duration_ticks\":0,\"cancel_reason\":null,\"planned\":[],\"observed\":[],\"late\":0,\"cancelled\":0}",
+        )
+    }
+    let st: InputSeqExt = srv.seq_ext[0u64]
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(192u64 + st.planned.len() * 10u64)
+    out.push_str("{\"active\":")
+    out.push_str(if srv.seq_active { "true" } else { "false" })
+    out.push_str(",\"seq_id\":")
+    push_dec_u64(mut out, st.seq_id)
+    out.push_str(",\"status\":\"")
+    out.push_str(input_seq_status_name(st.status))
+    out.push_str("\",\"elapsed_ticks\":")
+    push_dec_u64(mut out, st.elapsed_ticks.to_u64())
+    out.push_str(",\"duration_ticks\":")
+    push_dec_u64(mut out, st.duration_ticks.to_u64())
+    out.push_str(",\"cancel_reason\":")
+    if st.cancel_reason.len() == 0u64 {
+        out.push_str("null")
+    } else {
+        push_json_str(mut out, st.cancel_reason, 64u64)
+    }
+    out.push_str(",\"planned\":[")
+    let i: u64 = 0u64
+    while i < st.planned.len() {
+        if i > 0u64 { out.push_byte(',') }
+        push_dec_u64(mut out, st.planned[i].to_u64())
+        i += 1u64
+    }
+    out.push_str("],\"observed\":[")
+    let j: u64 = 0u64
+    while j < st.observed.len() {
+        if j > 0u64 { out.push_byte(',') }
+        match st.observed[j] {
+            .Some(ot) => push_dec_u64(mut out, ot.to_u64()),
+            .None => out.push_str("null"),
+        }
+        j += 1u64
+    }
+    out.push_str("],\"late\":")
+    push_dec_u64(mut out, st.late_count.to_u64())
+    out.push_str(",\"cancelled\":")
+    push_dec_u64(mut out, st.cancelled_count.to_u64())
+    out.push_byte('}')
+    build_json_response(200u16, finish_utf8(out))
+}
