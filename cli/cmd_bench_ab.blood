@@ -9755,6 +9755,76 @@ priv fn bab_run_marrow_session(
     out
 }
 
+priv const BENCH_AB_NATIVE_STATUS_PREFIX: str = "[Marrow] native_status: "
+
+/// Returns `true` only when `stdout_txt` contains a canonical, non-mod-log
+/// `[Marrow] native_status: active=true pid=<expected_pid> backend=<name> ...`
+/// line emitted by `HostCoreRuntime.init` for `expected_pid`, with no
+/// `active=false` marker and no `[Marrow ERROR] NATIVE_INIT_FAILED` line in
+/// either `stdout_txt` or `stderr_txt` (#3965).
+priv fn bab_log_reports_native_active(stdout_txt: str, stderr_txt: str, expected_pid: u64) -> bool {
+    if expected_pid == 0u64 {
+        return false
+    }
+    if stdout_txt.contains("[Marrow ERROR] NATIVE_INIT_FAILED")
+        || stderr_txt.contains("[Marrow ERROR] NATIVE_INIT_FAILED")
+    {
+        return false
+    }
+    let saw_active: bool = false
+    let pos: u64 = 0u64
+    let n: u64 = stdout_txt.len()
+    while pos < n {
+        let end: u64 = pos
+        while end < n && stdout_txt.byte(end) != '\n' { end += 1u64 }
+        let lend: u64 = if end > pos && stdout_txt.byte(end - 1u64) == '\r' { end - 1u64 } else { end }
+        let line: str = stdout_txt[pos..lend]
+        pos = if end < n { end + 1u64 } else { end }
+        // Strip at most the first Log4j `[STDOUT]: ` wrapper prefix so mod logs
+        // (`[Marrow/<id> INFO] ...`) cannot spoof a host-emitted status line.
+        if line.starts_with("[Marrow/") {
+            continue
+        }
+        let payload: str = try {
+            let idx: u64 = line.find("[STDOUT]: ")?
+            line[(idx + 10u64)..line.len()]
+        } catch {
+            std.NotFound { .. } => line,
+        }
+        if !payload.starts_with(BENCH_AB_NATIVE_STATUS_PREFIX) {
+            continue
+        }
+        let rest: str = payload[BENCH_AB_NATIVE_STATUS_PREFIX.len()..payload.len()]
+        let active_val: str = ""
+        let pid_val: u64 = 0u64
+        let backend_val: str = ""
+        let toks: Vec<str> = bab_split_byte(rest, ' ')
+        let ti: u64 = 0u64
+        while ti < toks.len() {
+            let tok: str = toks[ti]
+            if tok.starts_with("active=") {
+                active_val = tok[7u64..tok.len()].clone()
+            } else if tok.starts_with("pid=") {
+                pid_val = parse_u64_dec_opt(tok[4u64..tok.len()]) ?? 0u64
+            } else if tok.starts_with("backend=") {
+                backend_val = tok[8u64..tok.len()].clone()
+            }
+            ti += 1u64
+        }
+        if active_val == "false" {
+            return false
+        }
+        if active_val == "true"
+            && pid_val == expected_pid
+            && backend_val.len() > 0u64
+            && backend_val != "none"
+        {
+            saw_active = true
+        }
+    }
+    saw_active
+}
+
 priv fn bab_run_probe_session(
     move child: std.sys.PipeChild,
     plan: BenchAbLaunchPlan,
@@ -9807,7 +9877,8 @@ priv fn bab_run_probe_session(
     bab_parse_probe_trial_payload(probe_txt, item.resolution, bab_scale_hint(plan), mut out)
     if plan.requires_native_active {
         let log_txt: str = match fs_read_text(stdout_log) { .Some(t) => move t, .None => "" }
-        let active: bool = log_txt.contains("[Marrow] phase_ms:") && !log_txt.contains("native_init=-1")
+        let err_txt: str = match fs_read_text(pjoin(plan.game_dir, "stderr.log")) { .Some(t) => move t, .None => "" }
+        let active: bool = bab_log_reports_native_active(log_txt, err_txt, cpid)
         out.native_active = .Some(active)
         if !active && out.err is .None {
             out.err = .Some("Marrow native runtime did not report active initialization in stdout log")

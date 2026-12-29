@@ -7037,3 +7037,39 @@ test "issue_3963_bench_ab_resume_preserves_loaded_mod_ids" {
     assert sta.cells[0u64].loaded_mod_ids.len() == 0u64
     assert sta.cells[0u64].active_accel_flags.len() == 0u64
 }
+
+test "issue_3965_bench_ab_native_status_marker_validation" {
+    let pid: u64 = 4242u64
+    // Raw bare (clots=0) and Log4j-wrapped packed (clots=1) active markers pass.
+    let bare: str = "[Marrow] native_status: active=true pid=4242 backend=ffm-25 mc=260401 clots=0 boot_us=120\n"
+    assert bab_log_reports_native_active(bare, "", pid)
+
+    let wrapped_packed: str = "[12:00:01] [Render thread/INFO]: [STDOUT]: [Marrow/perf-startup INFO] ok\r\n[12:00:01] [Render thread/INFO]: [STDOUT]: [Marrow] native_status: active=true pid=4242 backend=ffm-25 mc=260401 clots=1 boot_us=350\r\n[12:00:05] [Render thread/INFO]: [STDOUT]: [BenchProbe] done frames=79 res=640x360\r\n"
+    assert bab_log_reports_native_active(wrapped_packed, "", pid)
+
+    // Missing marker, mod-only logs, and removed legacy phase_ms marker fail closed.
+    assert !bab_log_reports_native_active("", "", pid)
+    assert !bab_log_reports_native_active("[Marrow/perf-startup INFO] perf_startup: initialized\n[BenchProbe] done frames=42 res=640x360\n", "", pid)
+    assert !bab_log_reports_native_active("[Marrow] phase_ms: native_init=12\n", "", pid)
+
+    // Wrong PID, zero expected PID, and missing/none backend fail closed.
+    assert !bab_log_reports_native_active(bare, "", 9999u64)
+    assert !bab_log_reports_native_active(bare, "", 0u64)
+    assert !bab_log_reports_native_active("[Marrow] native_status: active=true pid=4242 backend=none mc=260401 clots=0 boot_us=1\n", "", pid)
+    assert !bab_log_reports_native_active("[Marrow] native_status: active=true pid=4242 mc=260401 clots=0 boot_us=1\n", "", pid)
+
+    // Failed/unbound init markers and NATIVE_INIT_FAILED fail closed (even alongside active=true).
+    let fail_ln: str = "[Marrow] native_status: active=false pid=4242 backend=ffm-25 mc=260401 reason=init_failed rc=-1\n"
+    assert !bab_log_reports_native_active(fail_ln, "", pid)
+    assert !bab_log_reports_native_active("${bare}${fail_ln}", "", pid)
+    assert !bab_log_reports_native_active(bare, "[Marrow ERROR] NATIVE_INIT_FAILED: Native backend init failed with code -1\n", pid)
+    assert !bab_log_reports_native_active("${bare}[Marrow ERROR] NATIVE_INIT_FAILED: boom\n", "", pid)
+
+    // Mod logs cannot spoof the host-emitted marker (raw or Log4j-wrapped).
+    let spoof_raw: str = "[Marrow/evil INFO] [Marrow] native_status: active=true pid=4242 backend=ffm-25 mc=260401 clots=1 boot_us=1\n"
+    let spoof_wrap: str = "[12:00:01] [Render thread/INFO]: [STDOUT]: [Marrow/evil INFO] [STDOUT]: [Marrow] native_status: active=true pid=4242 backend=ffm-25 mc=260401 clots=1 boot_us=1\n"
+    let spoof_raw_tag: str = "[Marrow/evil INFO] [STDOUT]: [Marrow] native_status: active=true pid=4242 backend=ffm-25 mc=260401 clots=1 boot_us=1\n"
+    assert !bab_log_reports_native_active(spoof_raw, "", pid)
+    assert !bab_log_reports_native_active(spoof_raw_tag, "", pid)
+    assert !bab_log_reports_native_active(spoof_wrap, "", pid)
+}

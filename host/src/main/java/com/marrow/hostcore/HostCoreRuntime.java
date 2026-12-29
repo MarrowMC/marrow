@@ -3997,6 +3997,10 @@ public final class HostCoreRuntime {
         }
         if (!backend.isBound()) {
             diagRing.warn("INIT_UNBOUND", "HostCoreRuntime.init called while native backend is unbound");
+            if (shouldEmitNativeStatus(backend, emitNativeStatusForTest)) {
+                diagRing.emitLogLine(false, formatNativeStatusLine(
+                    false, ProcessHandle.current().pid(), backend.backendName(), mcVersion, mountedClotCount, 0L, "reason=unbound"));
+            }
             return false;
         }
         ensureOffHeapAddressesBound();
@@ -4043,6 +4047,10 @@ public final class HostCoreRuntime {
             }
             String msg = "Native backend init failed with code " + rc;
             diagRing.error("NATIVE_INIT_FAILED", msg);
+            if (shouldEmitNativeStatus(backend, emitNativeStatusForTest)) {
+                diagRing.emitLogLine(false, formatNativeStatusLine(
+                    false, ProcessHandle.current().pid(), backend.backendName(), mcVersion, mountedClotCount, 0L, "reason=init_failed rc=" + rc));
+            }
             throw new IllegalStateException(msg);
         }
         long bootUs = Math.max(1L, (System.nanoTime() - startNs) / 1000L);
@@ -4149,6 +4157,10 @@ public final class HostCoreRuntime {
                 + " clots=" + mountedClotCount
                 + " hooks=0x" + Long.toHexString(activeHooksMask)
         );
+        if (shouldEmitNativeStatus(backend, emitNativeStatusForTest)) {
+            diagRing.emitLogLine(false, formatNativeStatusLine(
+                true, ProcessHandle.current().pid(), backend.backendName(), mcVersion, mountedClotCount, bootUs, null));
+        }
         publishDiagnostics();
         Object initClient = this.lastClientInstance;
         if (!dedicatedServer && (glLoaderAddr != 0L || initClient != null)) {
@@ -4158,6 +4170,48 @@ public final class HostCoreRuntime {
             streamMinecraftFontsFromContext(initClient, true);
         }
         return true;
+    }
+
+    /** Canonical structured stdout marker prefix emitted by {@link #init} for native-runtime verification (#3965). */
+    static final String NATIVE_STATUS_PREFIX = "[Marrow] native_status: ";
+    private boolean emitNativeStatusForTest;
+
+    /** Enables {@link #NATIVE_STATUS_PREFIX} emission on non-FFM test backends. */
+    void setEmitNativeStatusForTest(boolean enabled) {
+        this.emitNativeStatusForTest = enabled;
+    }
+
+    /** Returns {@code true} when {@link #init} should emit the canonical {@link #NATIVE_STATUS_PREFIX} line. */
+    static boolean shouldEmitNativeStatus(NativeBackend backend, boolean forceForTest) {
+        return forceForTest || backend instanceof FfmNativeBackend;
+    }
+
+    /** Formats a single-line, control-free, process-scoped native initialization status marker. */
+    static String formatNativeStatusLine(
+        boolean active,
+        long pid,
+        String backendName,
+        int mcVersion,
+        int clots,
+        long bootUs,
+        String failureDetail
+    ) {
+        String safeBackend = (backendName == null || backendName.isEmpty())
+            ? "none"
+            : backendName.replaceAll("[^A-Za-z0-9._-]", "_");
+        StringBuilder sb = new StringBuilder(96);
+        sb.append(NATIVE_STATUS_PREFIX)
+            .append("active=").append(active)
+            .append(" pid=").append(pid)
+            .append(" backend=").append(safeBackend)
+            .append(" mc=").append(mcVersion);
+        if (active) {
+            sb.append(" clots=").append(clots)
+                .append(" boot_us=").append(bootUs);
+        } else if (failureDetail != null && !failureDetail.isEmpty()) {
+            sb.append(' ').append(failureDetail);
+        }
+        return sb.toString();
     }
 
     /** Native config key receiving the normalized {@value HostDiagRing#PROP_LOG_LEVEL} setting. */

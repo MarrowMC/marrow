@@ -153,6 +153,7 @@ public final class HostCoreRuntimeTest {
             testIssue3211PushClientEventReusesScratch(tmp);
             testIssue3212SkipRedundantItemDefSync(tmp);
             testIssue3214BatchedMcntItemAppend(tmp);
+            testIssue3965NativeStatusMarker(tmp);
             System.out.println("[HostCoreRuntimeTest] PASS (" + passed + " checks)");
         } finally {
             deleteRecursive(tmp);
@@ -690,7 +691,7 @@ public final class HostCoreRuntimeTest {
         @Override public synchronized void fillZero(long o, long len) { Arrays.fill(data, (int) o, (int) (o + len), (byte) 0); }
     }
 
-    private static final class MockBackend implements NativeBackend {
+    private static class MockBackend implements NativeBackend {
         private long nextAddr = 0x20000000L;
         private final Map<Long, HeapRegion> regions = new LinkedHashMap<Long, HeapRegion>();
         final Map<String, String> configs = Collections.synchronizedMap(new LinkedHashMap<String, String>());
@@ -25382,6 +25383,91 @@ public final class HostCoreRuntimeTest {
             rt.shutdown();
             backend.shutdown();
         }
+    }
+
+    private static void testIssue3965NativeStatusMarker(Path tmp) {
+        check(HostCoreRuntime.shouldEmitNativeStatus(new FfmNativeBackend(), false),
+            "i3965: FfmNativeBackend always emits native_status");
+        check(!HostCoreRuntime.shouldEmitNativeStatus(new MockBackend(), false),
+            "i3965: MockBackend stays quiet unless enabled for test");
+
+        long pid = ProcessHandle.current().pid();
+        String packedLine = HostCoreRuntime.formatNativeStatusLine(true, pid, "ffm-25", HostAbi.MC_26_4_1, 1, 42L, null);
+        checkEq("[Marrow] native_status: active=true pid=" + pid + " backend=ffm-25 mc=" + HostAbi.MC_26_4_1 + " clots=1 boot_us=42",
+            packedLine, "i3965: packed active marker format");
+
+        java.io.PrintStream prevOut = System.out;
+        java.io.PrintStream prevErr = System.err;
+
+        // 1. Bare active init emits active=true once (idempotent on second init call).
+        MockBackend bOk = new MockBackend();
+        HostCoreRuntime rtOk = new HostCoreRuntime(bOk, tmp.resolve("i3965-ok"), HostAbi.MC_26_4_1, false, false, false);
+        rtOk.setEmitNativeStatusForTest(true);
+        ByteArrayOutputStream okOut = new ByteArrayOutputStream();
+        try {
+            System.setOut(new java.io.PrintStream(okOut, true, StandardCharsets.UTF_8));
+            check(rtOk.init(0L), "i3965: bare init succeeds");
+            check(rtOk.init(0L), "i3965: repeat init succeeds");
+        } finally {
+            System.setOut(prevOut);
+            rtOk.shutdown();
+            bOk.shutdown();
+        }
+        String okText = okOut.toString(StandardCharsets.UTF_8).replace("\r\n", "\n");
+        checkEq(1, countOccurrences(okText, HostCoreRuntime.NATIVE_STATUS_PREFIX), "i3965: emitted exactly once");
+        check(okText.contains("active=true pid=" + pid + " backend=" + bOk.backendName() + " mc=" + HostAbi.MC_26_4_1 + " clots=0 boot_us="),
+            "i3965: bare active marker fields: " + okText);
+
+        // 2. Failed backend.init emits active=false with rc and never active=true.
+        MockBackend bFail = new MockBackend() {
+            @Override public synchronized int init(long frameAddr, long glLoaderAddr) {
+                return -7;
+            }
+        };
+        HostCoreRuntime rtFail = new HostCoreRuntime(bFail, tmp.resolve("i3965-fail"), HostAbi.MC_26_4_1, false, false, false);
+        rtFail.setEmitNativeStatusForTest(true);
+        ByteArrayOutputStream failOut = new ByteArrayOutputStream();
+        ByteArrayOutputStream failErr = new ByteArrayOutputStream();
+        boolean threw = false;
+        try {
+            System.setOut(new java.io.PrintStream(failOut, true, StandardCharsets.UTF_8));
+            System.setErr(new java.io.PrintStream(failErr, true, StandardCharsets.UTF_8));
+            rtFail.init(0L);
+        } catch (IllegalStateException expected) {
+            threw = true;
+        } finally {
+            System.setOut(prevOut);
+            System.setErr(prevErr);
+            rtFail.shutdown();
+            bFail.shutdown();
+        }
+        check(threw, "i3965: failed init throws");
+        String failText = failOut.toString(StandardCharsets.UTF_8);
+        check(!failText.contains("active=true"), "i3965: failed init never emits active=true");
+        check(failText.contains("[Marrow] native_status: active=false pid=" + pid) && failText.contains("reason=init_failed rc=-7"),
+            "i3965: failed init emits active=false: " + failText);
+
+        // 3. Unbound backend emits active=false reason=unbound and never active=true.
+        MockBackend bUnb = new MockBackend();
+        bUnb.bound = false;
+        HostCoreRuntime rtUnb = new HostCoreRuntime(bUnb, tmp.resolve("i3965-unb"), HostAbi.MC_26_4_1, false, false, false);
+        rtUnb.setEmitNativeStatusForTest(true);
+        ByteArrayOutputStream unbOut = new ByteArrayOutputStream();
+        ByteArrayOutputStream unbErr = new ByteArrayOutputStream();
+        try {
+            System.setOut(new java.io.PrintStream(unbOut, true, StandardCharsets.UTF_8));
+            System.setErr(new java.io.PrintStream(unbErr, true, StandardCharsets.UTF_8));
+            check(!rtUnb.init(0L), "i3965: unbound init returns false");
+        } finally {
+            System.setOut(prevOut);
+            System.setErr(prevErr);
+            rtUnb.shutdown();
+            bUnb.shutdown();
+        }
+        String unbText = unbOut.toString(StandardCharsets.UTF_8);
+        check(!unbText.contains("active=true"), "i3965: unbound init never emits active=true");
+        check(unbText.contains("[Marrow] native_status: active=false pid=" + pid) && unbText.contains("reason=unbound"),
+            "i3965: unbound init emits active=false: " + unbText);
     }
 
     private static void deleteRecursive(Path root) throws IOException {
