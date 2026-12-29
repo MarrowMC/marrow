@@ -1002,10 +1002,191 @@ public final class ClientArrivalAccelTest {
         }
     }
 
+    private static void verifyRowSpanMatchesCellBfs(String label, long[] mask, int[] queue) {
+        long[] a = mask.clone();
+        long[] b = mask.clone();
+        long[] c = mask.clone();
+        int solidCount = 0;
+        for (long w : mask) {
+            solidCount += Long.bitCount(w);
+        }
+        long cell = ClientArrivalAccel.floodCellBfs(a, queue);
+        long span = ClientArrivalAccel.floodRowSpans(b, queue);
+        check(span == cell,
+            "i3950 row-span mismatch for " + label
+                + ": cell=0x" + Long.toHexString(cell)
+                + " span=0x" + Long.toHexString(span));
+        // Symmetry check on all 36 bits (d1 -> d2 iff d2 -> d1).
+        for (int d1 = 0; d1 < 6; d1++) {
+            for (int d2 = d1 + 1; d2 < 6; d2++) {
+                boolean ab = ((span >>> (d1 * 6 + d2)) & 1L) != 0L;
+                boolean ba = ((span >>> (d2 * 6 + d1)) & 1L) != 0L;
+                if (ab != ba) {
+                    check(false, "i3950 asymmetric visBits for " + label + " (" + d1 + "," + d2 + ")");
+                }
+            }
+        }
+        if (solidCount >= 256 && solidCount < 4096) {
+            long full = ClientArrivalAccel.computeVisibilityBitsFromOpaque(c, solidCount, queue);
+            check(full == cell,
+                "i3950 computeVisibilityBitsFromOpaque mismatch for " + label
+                    + ": cell=0x" + Long.toHexString(cell)
+                    + " full=0x" + Long.toHexString(full));
+        }
+    }
+
+    private static void testIssue3950RowSpanFloodParity() {
+        int[] queue = new int[4096];
+
+        // 1. 3D checkerboard (guard must route to per-cell BFS; direct row-span still matches).
+        long[] checker = new long[64];
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    if (((x + y + z) & 1) == 0) {
+                        int idx = (y << 8) | (z << 4) | x;
+                        checker[idx >>> 6] |= 1L << idx;
+                    }
+                }
+            }
+        }
+        check(!ClientArrivalAccel.hasContiguousAirRuns(checker),
+            "i3950: 3D checkerboard stays on per-cell BFS");
+        verifyRowSpanMatchesCellBfs("checker_3d", checker, queue);
+
+        // 2. 1-cell alternating X stripes (mean run length == 1) and 2-cell runs (mean == 2).
+        long[] run2 = new long[64];
+        Arrays.fill(run2, 0x3333_3333_3333_3333L);
+        check(!ClientArrivalAccel.hasContiguousAirRuns(run2),
+            "i3950: mean run length 2 stays on per-cell BFS");
+        verifyRowSpanMatchesCellBfs("run_len_2", run2, queue);
+
+        // 3. Clustered uneven hillside with 1 blocked top cell and 1 bottom hole (bypasses Y fast path).
+        long[] hill = new long[64];
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    int h = 3 + ((x + z) >> 1);
+                    if (y < h) {
+                        int idx = (y << 8) | (z << 4) | x;
+                        hill[idx >>> 6] |= 1L << idx;
+                    }
+                }
+            }
+        }
+        hill[0] &= ~1L;
+        hill[63] |= 1L << 63;
+        check(ClientArrivalAccel.hasContiguousAirRuns(hill),
+            "i3950: clustered hillside selects row-span BFS");
+        verifyRowSpanMatchesCellBfs("hillside_hole", hill, queue);
+
+        // 4. Disconnected components sharing the same X-row (verifies single-bit boundary seeding).
+        long[] splitRow = new long[64];
+        Arrays.fill(splitRow, -1L);
+        for (int z = 0; z < 16; z++) {
+            // Two separate X-runs on y=8: [0..5] touches WEST, [10..15] touches EAST, blocked at [6..9].
+            int yz = (8 << 4) | z;
+            int shift = (yz & 3) << 4;
+            if (z == 0) {
+                splitRow[yz >>> 2] &= ~((0x003FL | 0xFC00L) << shift);
+            } else if (z < 15) {
+                splitRow[yz >>> 2] &= ~(0x0003L << shift);
+            }
+        }
+        verifyRowSpanMatchesCellBfs("split_same_row", splitRow, queue);
+
+        // 5. Forked multi-run row reached from a single component (tests carry +X and prefix -X union).
+        long[] fork = new long[64];
+        Arrays.fill(fork, -1L);
+        // Open bar at y=4, z=0: x=0..15
+        fork[16] &= ~0xFFFFL;
+        // Three narrow bridges at y=4, z=1: x=2, x=7, x=13
+        fork[16] &= ~((1L << 2 | 1L << 7 | 1L << 13) << 16);
+        // Three wider disjoint runs at y=4, z=2: [0..4], [6..10], [12..15] (separated at 5 and 11)
+        fork[16] &= ~((0x001FL | 0x07C0L | 0xF000L) << 32);
+        // Continue only x=0 (left-expanded) to z=15 (SOUTH)
+        for (int z = 3; z < 16; z++) {
+            int idx = (4 << 8) | (z << 4);
+            fork[idx >>> 6] &= ~(1L << idx);
+        }
+        verifyRowSpanMatchesCellBfs("fork_multi_run", fork, queue);
+
+        // 6. 1-cell winding tunnel, vertical shaft, diagonal wall, and sealed interior cavity.
+        long[] tunnel = new long[64];
+        Arrays.fill(tunnel, -1L);
+        for (int i = 0; i < 16; i++) {
+            int idx1 = (i << 8) | (i << 4) | i;
+            tunnel[idx1 >>> 6] &= ~(1L << idx1);
+            if (i + 1 < 16) {
+                int idx2 = (i << 8) | (i << 4) | (i + 1);
+                int idx3 = (i << 8) | ((i + 1) << 4) | (i + 1);
+                tunnel[idx2 >>> 6] &= ~(1L << idx2);
+                tunnel[idx3 >>> 6] &= ~(1L << idx3);
+            }
+        }
+        verifyRowSpanMatchesCellBfs("winding_tunnel", tunnel, queue);
+
+        long[] diagWall = new long[64];
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                int x = z;
+                int idx = (y << 8) | (z << 4) | x;
+                diagWall[idx >>> 6] |= 1L << idx;
+                if (x + 1 < 16) {
+                    int idx2 = idx + 1;
+                    diagWall[idx2 >>> 6] |= 1L << idx2;
+                }
+            }
+        }
+        verifyRowSpanMatchesCellBfs("diag_wall", diagWall, queue);
+
+        // 7. Randomized parity across occupancies (both i.i.d. and clustered run-length masks).
+        Random rng = new Random(0x3950_2641L);
+        long[] m = new long[64];
+        for (int t = 0; t < 300; t++) {
+            Arrays.fill(m, 0L);
+            if (t < 150) {
+                double p = 0.08 + (t % 15) * 0.06;
+                for (int i = 0; i < 4096; i++) {
+                    if (rng.nextDouble() < p) {
+                        m[i >>> 6] |= 1L << i;
+                    }
+                }
+            } else {
+                // Clustered 3D boxes + random X-runs (exercises both multi-run merges and splits).
+                boolean startSolid = (t & 1) == 0;
+                if (startSolid) {
+                    Arrays.fill(m, -1L);
+                }
+                int boxes = 2 + rng.nextInt(12);
+                for (int b = 0; b < boxes; b++) {
+                    int x0 = rng.nextInt(16), x1 = x0 + rng.nextInt(16 - x0);
+                    int y0 = rng.nextInt(16), y1 = y0 + rng.nextInt(16 - y0);
+                    int z0 = rng.nextInt(16), z1 = z0 + rng.nextInt(16 - z0);
+                    boolean fill = rng.nextBoolean();
+                    int xMask = ((1 << (x1 - x0 + 1)) - 1) << x0;
+                    for (int y = y0; y <= y1; y++) {
+                        for (int z = z0; z <= z1; z++) {
+                            int yz = (y << 4) | z;
+                            long shifted = (long) xMask << ((yz & 3) << 4);
+                            if (fill) {
+                                m[yz >>> 2] |= shifted;
+                            } else {
+                                m[yz >>> 2] &= ~shifted;
+                            }
+                        }
+                    }
+                }
+            }
+            verifyRowSpanMatchesCellBfs("rand_" + t, m, queue);
+        }
+    }
+
     /** Test suite entrypoint invoked by {@code build-core.sh} and {@code build-core.ps1}. */
     public static void main(String[] args) {
         testLightPollBudget();
         testVisibilityParity();
+        testIssue3950RowSpanFloodParity();
         testTaskQueueScoring();
         testQueueGateAndEmptyPoll();
         testOpaqueKeySortDisorder();

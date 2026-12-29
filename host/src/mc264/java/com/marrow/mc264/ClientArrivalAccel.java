@@ -735,6 +735,136 @@ public final class ClientArrivalAccel {
                 return vis;
             }
         }
+        return hasContiguousAirRuns(opaqueBits)
+            ? floodRowSpans(opaqueBits, queue)
+            : floodCellBfs(opaqueBits, queue);
+    }
+
+    /**
+     * Samples 8 words spread across Y layers and all four Z quarters (32 X-rows total) to decide
+     * whether contiguous horizontal air runs average more than 2 cells. Selection-only heuristic:
+     * {@link #floodRowSpans} and {@link #floodCellBfs} return identical 36-bit visibility matrices.
+     */
+    static boolean hasContiguousAirRuns(long[] opaqueBits) {
+        int airBits = 0;
+        int runStarts = 0;
+        for (int i = 0; i < 8; i++) {
+            long air = ~opaqueBits[(i << 3) | (i & 3)];
+            airBits += Long.bitCount(air);
+            long prevAir = (air << 1) & 0xFFFE_FFFE_FFFE_FFFEL;
+            runStarts += Long.bitCount(air & ~prevAir);
+        }
+        return airBits > (runStarts << 1);
+    }
+
+    /**
+     * Expands every open cell in {@code seedMask} within the 16-bit X-row {@code yz} to its
+     * maximal contiguous unvisited air run, marks the union visited in {@code opaqueBits}, and
+     * appends one packed {@code (yz << 16) | reached} entry to {@code queue}.
+     */
+    private static int enqueueAirSpans(long[] opaqueBits, int[] queue, int tail, int yz, int seedMask) {
+        int wordIdx = yz >>> 2;
+        int shift = (yz & 3) << 4;
+        long word = opaqueBits[wordIdx];
+        int rowOpaque = (int) (word >>> shift) & 0xFFFF;
+        int rowAir = rowOpaque ^ 0xFFFF;
+        int hit = seedMask & rowAir;
+        if (hit == 0) {
+            return tail;
+        }
+        int reached;
+        if (rowOpaque == 0) {
+            reached = 0xFFFF;
+        } else {
+            // Carry-propagate toward +X inside each maximal 1-run of rowAir (carries stop at 0 bits),
+            // then propagate toward -X with a 4-step parallel prefix when any left neighbor is open.
+            reached = hit | (((rowAir + hit) ^ rowAir) & rowAir);
+            if ((rowAir & (reached >>> 1) & ~reached) != 0) {
+                int p = rowAir;
+                reached |= p & (reached >>> 1);
+                p &= p >>> 1;
+                reached |= p & (reached >>> 2);
+                p &= p >>> 2;
+                reached |= p & (reached >>> 4);
+                p &= p >>> 4;
+                reached |= p & (reached >>> 8);
+            }
+        }
+        opaqueBits[wordIdx] = word | ((long) reached << shift);
+        queue[tail] = (yz << 16) | reached;
+        return tail + 1;
+    }
+
+    /**
+     * Row-span BFS over the 256 16-bit X-rows ({@code yz = (y << 4) | z}). Seeds one unvisited
+     * boundary cell per connected component and propagates the union of reached X-runs per row,
+     * bounding {@code queue} usage to at most 2048 entries (inside the caller's {@code int[4096]}).
+     */
+    static long floodRowSpans(long[] opaqueBits, int[] queue) {
+        long visBits = 0L;
+        for (int yz = 0; yz < 256; yz++) {
+            int wordIdx = yz >>> 2;
+            long word = opaqueBits[wordIdx];
+            if (word == -1L) {
+                yz |= 3;
+                continue;
+            }
+            int z = yz & 15;
+            int edgeMask = (yz < 16 || yz >= 240 || z == 0 || z == 15) ? 0xFFFF : 0x8001;
+            int shift = (yz & 3) << 4;
+            for (;;) {
+                int openEdge = edgeMask & ~((int) (opaqueBits[wordIdx] >>> shift));
+                if (openEdge == 0) {
+                    break;
+                }
+                int tail = enqueueAirSpans(opaqueBits, queue, 0, yz, openEdge & -openEdge);
+                int faceMask = 0;
+                for (int head = 0; head < tail; head++) {
+                    int entry = queue[head];
+                    int curYz = entry >>> 16;
+                    int span = entry & 0xFFFF;
+                    if ((span & 1) != 0) {
+                        faceMask |= 1 << DIR_WEST;
+                    }
+                    if ((span & 0x8000) != 0) {
+                        faceMask |= 1 << DIR_EAST;
+                    }
+                    int curZ = curYz & 15;
+                    if (curZ == 0) {
+                        faceMask |= 1 << DIR_NORTH;
+                    } else {
+                        tail = enqueueAirSpans(opaqueBits, queue, tail, curYz - 1, span);
+                    }
+                    if (curZ == 15) {
+                        faceMask |= 1 << DIR_SOUTH;
+                    } else {
+                        tail = enqueueAirSpans(opaqueBits, queue, tail, curYz + 1, span);
+                    }
+                    if (curYz < 16) {
+                        faceMask |= 1 << DIR_DOWN;
+                    } else {
+                        tail = enqueueAirSpans(opaqueBits, queue, tail, curYz - 16, span);
+                    }
+                    if (curYz >= 240) {
+                        faceMask |= 1 << DIR_UP;
+                    } else {
+                        tail = enqueueAirSpans(opaqueBits, queue, tail, curYz + 16, span);
+                    }
+                    if (faceMask == 0x3F) {
+                        return ALL_VIS_BITS;
+                    }
+                }
+                visBits |= FACE_MASK_TO_VIS_BITS[faceMask];
+                if (visBits == ALL_VIS_BITS) {
+                    return ALL_VIS_BITS;
+                }
+            }
+        }
+        return visBits;
+    }
+
+    /** Per-cell BFS fallback used when horizontal air is fragmented (for example checkerboards). */
+    static long floodCellBfs(long[] opaqueBits, int[] queue) {
         long visBits = 0L;
         int[] edges = EDGE_INDICES;
         for (int e = 0; e < edges.length; e++) {
