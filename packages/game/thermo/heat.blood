@@ -110,14 +110,17 @@ pub fn HeatGrid.add_link(mut g: HeatGrid, a: u32, b: u32, conductance: i64) {
     if a == b || ia >= n || ib >= n {
         return
     }
+    let cond: i64 = max_i64(0i64, conductance)
     g.edge_a.push(a)
     g.edge_b.push(b)
-    g.edge_conductance.push(max_i64(0i64, conductance))
-    if g.degree[ia] < 0xFFFF_FFFFu32 {
-        g.degree[ia] = g.degree[ia] + 1u32
-    }
-    if g.degree[ib] < 0xFFFF_FFFFu32 {
-        g.degree[ib] = g.degree[ib] + 1u32
+    g.edge_conductance.push(cond)
+    if cond > 0i64 {
+        if g.degree[ia] < 0xFFFF_FFFFu32 {
+            g.degree[ia] = g.degree[ia] + 1u32
+        }
+        if g.degree[ib] < 0xFFFF_FFFFu32 {
+            g.degree[ib] = g.degree[ib] + 1u32
+        }
     }
 }
 
@@ -366,9 +369,37 @@ priv fn apply_node_delta(mut g: HeatGrid, i: u64, dj: i64) {
 ///
 /// Edge and ambient transfers are clamped by the degree-scaled equilibrating flow
 /// so stiff nodes never overshoot equilibrium or drop below `TEMP_ZERO_MK`.
+@budget(max_heap_allocs: 0)
 pub fn HeatGrid.step(mut g: HeatGrid, ticks: u32) {
     let n: u64 = g.temp_mk.len()
     let m: u64 = min_u64(g.edge_a.len(), min_u64(g.edge_b.len(), g.edge_conductance.len()))
+    if ticks == 0u32 || n == 0u64 {
+        return
+    }
+    // Refresh active (conductance > 0) node degrees once per step call so closed
+    // branches (added at 0 or toggled via `edge_conductance`) never damp active links
+    // and reopened branches stay stability-clamped.
+    let di: u64 = 0u64
+    while di < n {
+        g.degree[di] = 0u32
+        di += 1u64
+    }
+    let de: u64 = 0u64
+    while de < m {
+        if g.edge_conductance[de] > 0i64 {
+            let ia: u64 = g.edge_a[de].to_u64()
+            let ib: u64 = g.edge_b[de].to_u64()
+            if ia < n && ib < n && ia != ib {
+                if g.degree[ia] < 0xFFFF_FFFFu32 {
+                    g.degree[ia] = g.degree[ia] + 1u32
+                }
+                if g.degree[ib] < 0xFFFF_FFFFu32 {
+                    g.degree[ib] = g.degree[ib] + 1u32
+                }
+            }
+        }
+        de += 1u64
+    }
     let tick: u32 = 0u32
     while tick < ticks {
         if m > 0u64 {

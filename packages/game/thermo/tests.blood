@@ -1385,3 +1385,45 @@ test "issue_2865_fluid_pool_shares_tank_flow_rate_across_pipes_per_tick" {
     assert FluidPool.total_of(pi, 1u32) == 6i64 * DROPLETS_PER_BUCKET
     assert pi.amount[0u64] == 100i64
 }
+
+@budget(max_heap_allocs: 0)
+priv fn t2866_step_no_alloc(mut g: HeatGrid, ticks: u32) {
+    HeatGrid.step(mut g, ticks)
+}
+
+test "issue_2866_heat_grid_zero_conductance_branch_does_not_freeze_active_link" {
+    // 1. Adding a zero-conductance (or negative, clamped to 0) branch leaves the active pair able to equilibrate.
+    let g: HeatGrid = HeatGrid.new()
+    let a: u32 = HeatGrid.add_node(mut g, 302_000i64, 1i64, 1i64, INSULATION_PERFECT, 0i64)
+    let b: u32 = HeatGrid.add_node(mut g, 300_000i64, 1i64, 1i64, INSULATION_PERFECT, 0i64)
+    let c: u32 = HeatGrid.add_node(mut g, 300_000i64, 1i64, 1i64, INSULATION_PERFECT, 0i64)
+    HeatGrid.add_link(mut g, a, b, 100i64)
+    HeatGrid.add_link(mut g, a, c, 0i64)
+    HeatGrid.add_link(mut g, b, c, -50i64)
+    t2866_step_no_alloc(mut g, 1_000u32)
+    assert HeatGrid.total_energy_j(g) == 902i64
+    assert g.temp_mk[0u64] == 301_000i64
+    assert g.temp_mk[1u64] == 301_000i64
+    assert g.temp_mk[2u64] == 300_000i64
+
+    // 2. Closing a previously open valve via edge_conductance also removes it from active degree.
+    let gv: HeatGrid = HeatGrid.new()
+    let va: u32 = HeatGrid.add_node(mut gv, 302_000i64, 1i64, 1i64, INSULATION_PERFECT, 0i64)
+    let vb: u32 = HeatGrid.add_node(mut gv, 300_000i64, 1i64, 1i64, INSULATION_PERFECT, 0i64)
+    let vc: u32 = HeatGrid.add_node(mut gv, 300_000i64, 1i64, 1i64, INSULATION_PERFECT, 0i64)
+    HeatGrid.add_link(mut gv, va, vb, 100i64)
+    HeatGrid.add_link(mut gv, va, vc, 100i64)
+    gv.edge_conductance[1u64] = 0i64
+    t2866_step_no_alloc(mut gv, 10u32)
+    assert HeatGrid.total_energy_j(gv) == 902i64
+    assert gv.temp_mk[0u64] == 301_000i64 && gv.temp_mk[1u64] == 301_000i64 && gv.temp_mk[2u64] == 300_000i64
+
+    // 3. Reopening a closed valve transfers heat cleanly without losing energy or overshooting.
+    HeatGrid.set_temp_mk(mut gv, va, 310_000i64)
+    HeatGrid.set_temp_mk(mut gv, vb, 300_000i64)
+    HeatGrid.set_temp_mk(mut gv, vc, 300_000i64)
+    gv.edge_conductance[1u64] = 1_000i64
+    t2866_step_no_alloc(mut gv, 1u32)
+    assert HeatGrid.total_energy_j(gv) == 910i64
+    assert gv.temp_mk[0u64] >= 300_000i64 && gv.temp_mk[2u64] > 300_000i64
+}
