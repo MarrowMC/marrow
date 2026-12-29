@@ -531,6 +531,11 @@ public final class ChunkIngestQueue {
         pendingPerColumn.put(col, cur == null ? 1 : cur + 1);
     }
 
+    private void addPendingColLocked(ColumnKey col, int delta) {
+        Integer cur = pendingPerColumn.get(col);
+        pendingPerColumn.put(col, cur == null ? delta : cur + delta);
+    }
+
     private int decPendingColLocked(ColumnKey col) {
         if (!fullBlockLoadColumns.isEmpty()) {
             fullBlockLoadColumns.remove(col);
@@ -1287,6 +1292,7 @@ public final class ChunkIngestQueue {
         if (sameRange && fullBlockLoadColumns.contains(col)) {
             return true;
         }
+        int added = 0;
         boolean allQueued = true;
         for (int sy = minSy; sy <= maxSy; sy++) {
             SectionKey key = new SectionKey(dim, cx, sy, cz);
@@ -1301,7 +1307,10 @@ public final class ChunkIngestQueue {
             }
             pendingLoads.add(key);
             sectionReasons.remove(key);
-            incPendingColLocked(col);
+            added++;
+        }
+        if (added > 0) {
+            addPendingColLocked(col, added);
         }
         if (allQueued) {
             fullBlockLoadColumns.add(col);

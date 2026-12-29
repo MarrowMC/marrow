@@ -432,6 +432,26 @@ public final class ChunkIngestQueueTest {
         force5[0] = true;
         check(uq.drainFlagged(ring, 16, 16, a0, unkeyed, writer) == 3, "2976: unkeyed sees mutation");
     }
+    private static void testBatchedPendingCountOnPartialOverflow(OffHeapRegion ring) {
+        ChunkIngestBridge.resetRing(ring);
+        ChunkIngestQueue q = new ChunkIngestQueue(30, 64, 72);
+        check(q.enqueueColumnLoad(0, 0, 0, -4, 19), "3892: first col fits");
+        check(!q.enqueueColumnLoad(0, 1, 0, -4, 19), "3892: second col partially overflows");
+        check(q.pendingSectionCount() == 30 && q.overflowedSections() == 18, "3892: 30 pending, 18 overflowed");
+        check(q.hasPendingColumnSections(0, 1, 0), "3892: partial col tracked");
+        q.enqueueColumnUnload(0, 1, 0);
+        check(q.pendingSectionCount() == 24 && q.pendingUnloadCount() == 0, "3892: partial unload leaves 24");
+        check(!q.hasPendingColumnSections(0, 1, 0), "3892: partial col cleared");
+        check(q.drainFlagged(ring, 64, 64, List.of(), null, uniformWriter()) == 24 && q.isIdle(), "3892: drains idle");
+
+        // Re-load with one already-pending priority section adds only the 23 new sections.
+        check(q.enqueueSection(0, 0, 0, 0, true), "3892: priority edit");
+        check(q.enqueueColumnLoad(0, 0, 0, -4, 19), "3892: reload over priority");
+        check(q.pendingSectionCount() == 24, "3892: 24 total without double count");
+        q.enqueueColumnUnload(0, 0, 0);
+        check(q.pendingSectionCount() == 0 && !q.hasPendingColumnSections(0, 0, 0), "3892: reload cancelled cleanly");
+    }
+
     public static void main(String[] args) {
         HostSuite.expectHostErrors();
         OffHeapRegion ring = ChunkIngestBridge.allocateRing(new FfmNativeBackend());
@@ -441,6 +461,7 @@ public final class ChunkIngestQueueTest {
         testVictimSelectionCachedPerDrain(ring);
         testDrainBoundsNonWrittenSections(ring);
         testIdleFullMirrorNoProgressCache(ring);
+        testBatchedPendingCountOnPartialOverflow(ring);
         System.out.println("ChunkIngestQueueTest: OK");
     }
 }
