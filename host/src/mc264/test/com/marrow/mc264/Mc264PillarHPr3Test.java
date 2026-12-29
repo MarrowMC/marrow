@@ -190,6 +190,7 @@ public final class Mc264PillarHPr3Test {
             testBlockBasesLightBlocking();
             testIssue1587PathDoorBootstrap();
             EntityInsideRuntime.run();
+            testRequiredGuiSpriteSingleOpen();
             testReadScratchReuseAndBounds();
             testAnimatedGuiSpriteFrameDims();
             testSpriteRequireAndReload();
@@ -1516,6 +1517,104 @@ public final class Mc264PillarHPr3Test {
                 "513th distinct path rejected");
             check(Mc264HostAssets.requiredSpriteIds().size() == com.marrow.hostcore.HostAssetsCodec.SPRITE_REQUIRE_MAX,
                 "cap stays 512");
+        } finally {
+            Mc264HostAssets.reset();
+        }
+    }
+
+    private static void testRequiredGuiSpriteSingleOpen() {
+        Mc264HostAssets.reset();
+        try {
+            var loc = new net.minecraft.server.packs.PackLocationInfo(
+                "t3238", net.minecraft.network.chat.Component.literal("t3238"),
+                net.minecraft.server.packs.repository.PackSource.DEFAULT, Optional.empty());
+            var pack = new MarrowPackResources(loc, new com.marrow.hostcore.VirtualPackV2(com.marrow.hostcore.HostAbi.MC_26_4_1));
+            byte[] okPng = new byte[] {
+                (byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+                0, 0, 0, 13, 'I', 'H', 'D', 'R',
+                0, 0, 0, 16, 0, 0, 0, 16, 0
+            };
+            byte[] bigDimPng = new byte[] {
+                (byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+                0, 0, 0, 13, 'I', 'H', 'D', 'R',
+                0, 0, 0x10, 0x01, 0, 0, 0, 16, 0 // 4097x16
+            };
+            byte[] notPng = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+            byte[] overBytes = new byte[com.marrow.hostcore.HostAssetsCodec.MSPR_MAX_PNG_BYTES + 1];
+            System.arraycopy(okPng, 0, overBytes, 0, okPng.length);
+
+            net.minecraft.resources.Identifier guiId = net.minecraft.resources.Identifier.tryBuild("demo", "textures/gui/sprites/icon.png");
+            net.minecraft.resources.Identifier badId = net.minecraft.resources.Identifier.tryBuild("demo", "textures/gui/sprites/bad.png");
+            net.minecraft.resources.Identifier dimId = net.minecraft.resources.Identifier.tryBuild("demo", "textures/gui/sprites/huge.png");
+            net.minecraft.resources.Identifier overId = net.minecraft.resources.Identifier.tryBuild("demo", "textures/gui/sprites/over.png");
+            net.minecraft.resources.Identifier missId = net.minecraft.resources.Identifier.tryBuild("demo", "textures/gui/sprites/miss.png");
+            net.minecraft.resources.Identifier entId = net.minecraft.resources.Identifier.tryBuild("demo", "textures/entity/orb.png");
+
+            java.util.Map<net.minecraft.resources.Identifier, byte[]> data = new java.util.LinkedHashMap<>();
+            data.put(guiId, okPng);
+            data.put(badId, okPng);
+            data.put(dimId, okPng);
+            data.put(overId, okPng);
+            data.put(missId, okPng);
+            data.put(entId, okPng);
+            java.util.Map<net.minecraft.resources.Identifier, Integer> opens = new java.util.HashMap<>();
+
+            java.util.function.Function<net.minecraft.resources.Identifier, net.minecraft.server.packs.resources.Resource> mk = id ->
+                new net.minecraft.server.packs.resources.Resource(pack, () -> {
+                    opens.merge(id, 1, Integer::sum);
+                    return new java.io.ByteArrayInputStream(data.get(id));
+                });
+
+            var rm = (net.minecraft.server.packs.resources.ResourceManager) java.lang.reflect.Proxy.newProxyInstance(
+                Mc264PillarHPr3Test.class.getClassLoader(),
+                new Class<?>[] { net.minecraft.server.packs.resources.ResourceManager.class },
+                (p, m, a) -> {
+                    if ("getResource".equals(m.getName())) {
+                        var id = (net.minecraft.resources.Identifier) a[0];
+                        return data.containsKey(id) ? Optional.of(mk.apply(id)) : Optional.empty();
+                    }
+                    if ("listResources".equals(m.getName())) {
+                        if (!"textures/gui/sprites".equals(a[0])) return java.util.Map.of();
+                        java.util.Map<net.minecraft.resources.Identifier, net.minecraft.server.packs.resources.Resource> out = new java.util.LinkedHashMap<>();
+                        for (var id : data.keySet()) {
+                            if (id.getPath().startsWith("textures/gui/sprites/")) out.put(id, mk.apply(id));
+                        }
+                        return out;
+                    }
+                    throw new AssertionError("unexpected " + m);
+                });
+
+            java.util.Map<net.minecraft.resources.Identifier, byte[]> saved = new java.util.LinkedHashMap<>(data);
+            data.clear();
+            data.put(guiId, okPng);
+            byte[] baseline = Mc264HostAssets.buildClientSpritesBundle(null, rm, null, 1, null);
+            check(Mc264HostAssets.requireSprite(rm, guiId.toString(), 0, false) != null, "3238: require guiId");
+            opens.clear();
+            java.util.Set<String> pub0 = new java.util.HashSet<>();
+            byte[] withReq = Mc264HostAssets.buildClientSpritesBundle(null, rm, null, 1, pub0);
+            check(java.util.Arrays.equals(baseline, withReq), "3238: bundle byte-identical when guiId required");
+            check(opens.getOrDefault(guiId, 0) == 1, "3238: guiId opened once (got " + opens.get(guiId) + ")");
+            check(pub0.contains(guiId.toString()), "3238: guiId marked published");
+
+            data.clear();
+            data.putAll(saved);
+            for (var id : java.util.List.of(badId, dimId, overId, missId, entId)) {
+                check(Mc264HostAssets.requireSprite(rm, id.toString(), 0, false) != null, "3238: require " + id);
+            }
+            data.put(badId, notPng);
+            data.put(dimId, bigDimPng);
+            data.put(overId, overBytes);
+            data.remove(missId);
+            opens.clear();
+            java.util.Set<String> pub1 = new java.util.HashSet<>();
+            Mc264HostAssets.buildClientSpritesBundle(null, rm, null, 2, pub1);
+            check(opens.getOrDefault(guiId, 0) == 1, "3238: valid guiId still opened once");
+            check(opens.getOrDefault(entId, 0) == 1, "3238: non-GUI required sprite opened once");
+            check(pub1.contains(guiId.toString()) && pub1.contains(entId.toString()), "3238: valid sprites published");
+            check(!pub1.contains(badId.toString()), "3238: non-PNG not marked published");
+            check(!pub1.contains(dimId.toString()), "3238: 4097px PNG not marked published");
+            check(!pub1.contains(overId.toString()), "3238: >4MiB PNG not marked published");
+            check(!pub1.contains(missId.toString()), "3238: missing PNG not marked published");
         } finally {
             Mc264HostAssets.reset();
         }

@@ -552,24 +552,48 @@ final class Mc264HostAssets {
             new HostAssetsCodec.SpriteBundleBuilder(epoch, HostAssetsCodec.MSPR_MAX_BYTES);
         int[] skippedOversize = new int[1];
         ReadScratch scratch = new ReadScratch();
+        List<String> required = requiredSpriteIds();
+        java.util.Set<Identifier> pendingRequired = null;
+        java.util.Set<Identifier> acceptedRequired = null;
+        if (!required.isEmpty()) {
+            pendingRequired = new java.util.HashSet<>(required.size() * 2);
+            for (String raw : required) {
+                if (HostAssetsCodec.isValidRequiredSpritePath(raw)) {
+                    Identifier rid = Identifier.tryParse(raw);
+                    if (rid != null) {
+                        pendingRequired.add(rid);
+                    }
+                }
+            }
+            if (pendingRequired.isEmpty()) {
+                pendingRequired = null;
+            } else {
+                acceptedRequired = new java.util.HashSet<>(pendingRequired.size() * 2);
+            }
+        }
 
         // Priority 1: GUI atlas sprites across all namespaces (HUD hearts, food, armor, widgets).
         appendResources(rt, builder, skippedOversize, scratch,
-            rm.listResources("textures/gui/sprites", id -> id.getPath().endsWith(".png")));
+            rm.listResources("textures/gui/sprites", id -> id.getPath().endsWith(".png")),
+            0, pendingRequired, acceptedRequired);
         // Priority 2: fluid still/flow block textures across all namespaces (first frame).
         appendResources(rt, builder, skippedOversize, scratch,
-            rm.listResources("textures/block", id -> HostAssetsCodec.isAnimatedFluidPath(id.getPath())));
+            rm.listResources("textures/block", id -> HostAssetsCodec.isAnimatedFluidPath(id.getPath())),
+            0, pendingRequired, acceptedRequired);
         // Priority 2b: explicit MFLX still_tex/flow_tex sprites with custom names (first frame).
         appendResources(rt, builder, skippedOversize, scratch,
-            collectMflxFluidSprites(fluidDefs, rm), HostAssetsCodec.MSPR_FLAG_FIRST_FRAME);
+            collectMflxFluidSprites(fluidDefs, rm), HostAssetsCodec.MSPR_FLAG_FIRST_FRAME,
+            pendingRequired, acceptedRequired);
         // Priority 3: dedicated fluid textures across all namespaces.
         appendResources(rt, builder, skippedOversize, scratch,
-            rm.listResources("textures/fluid", id -> id.getPath().endsWith(".png")));
+            rm.listResources("textures/fluid", id -> id.getPath().endsWith(".png")),
+            0, pendingRequired, acceptedRequired);
         // Priority 3b: mob effect icons across all namespaces (aliased as <ns>:mob_effect/<name>).
         appendResources(rt, builder, skippedOversize, scratch,
-            rm.listResources("textures/mob_effect", id -> id.getPath().endsWith(".png")));
+            rm.listResources("textures/mob_effect", id -> id.getPath().endsWith(".png")),
+            0, pendingRequired, acceptedRequired);
         // Priority 3c: textures explicitly requested via Ui.sprite_require (before large GUI sheets).
-        appendRequiredSprites(builder, skippedOversize, scratch, rm, requiredSpriteIds(), publishedReqOut);
+        appendRequiredSprites(builder, skippedOversize, scratch, rm, required, acceptedRequired, publishedReqOut);
         // Priority 4: remaining vanilla GUI sheets (excluding large title panorama backdrops).
         appendResources(rt, builder, skippedOversize, scratch,
             rm.listResources("textures/gui", id ->
@@ -594,6 +618,7 @@ final class Mc264HostAssets {
         ReadScratch scratch,
         ResourceManager rm,
         List<String> required,
+        java.util.Set<Identifier> acceptedRequired,
         java.util.Set<String> publishedReqOut
     ) {
         if (required == null || required.isEmpty() || rm == null) {
@@ -607,6 +632,12 @@ final class Mc264HostAssets {
             }
             Identifier id = Identifier.tryParse(raw);
             if (id == null) {
+                continue;
+            }
+            if (acceptedRequired != null && acceptedRequired.contains(id)) {
+                if (publishedReqOut != null) {
+                    publishedReqOut.add(raw);
+                }
                 continue;
             }
             Optional<Resource> opt;
@@ -708,7 +739,7 @@ final class Mc264HostAssets {
         ReadScratch scratch,
         Map<Identifier, Resource> found
     ) {
-        appendResources(rt, builder, skippedOversize, scratch, found, 0);
+        appendResources(rt, builder, skippedOversize, scratch, found, 0, null, null);
     }
 
     private static void appendResources(
@@ -717,7 +748,9 @@ final class Mc264HostAssets {
         int[] skippedOversize,
         ReadScratch scratch,
         Map<Identifier, Resource> found,
-        int extraFlags
+        int extraFlags,
+        java.util.Set<Identifier> pendingRequired,
+        java.util.Set<Identifier> acceptedRequired
     ) {
         if (found == null || found.isEmpty()) {
             return;
@@ -763,7 +796,10 @@ final class Mc264HostAssets {
             if (isPackOverride(res)) {
                 flags |= HostAssetsCodec.MSPR_FLAG_PACK_OVERRIDE;
             }
-            builder.add(id.getNamespace(), path, bytes, flags, frameW, frameH);
+            boolean added = builder.add(id.getNamespace(), path, bytes, flags, frameW, frameH);
+            if (added && pendingRequired != null && pendingRequired.contains(id) && hasValidRequiredPngDims(bytes)) {
+                acceptedRequired.add(id);
+            }
         }
     }
 
