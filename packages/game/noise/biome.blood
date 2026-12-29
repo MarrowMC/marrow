@@ -225,6 +225,153 @@ pub fn BiomeIndex.find(idx: BiomeIndex, point: ClimatePoint) -> u16 {
     id
 }
 
+@budget(max_heap_allocs: 0)
+priv fn non_depth_sq_dist(range: ClimateRange, base: ClimatePoint) -> i64 {
+    let acc: i64 = sat_square_i64(range.temp.distance(base.temp))
+    acc = prim.sat_add_i64(acc, sat_square_i64(range.humid.distance(base.humid)))
+    acc = prim.sat_add_i64(acc, sat_square_i64(range.cont.distance(base.cont)))
+    acc = prim.sat_add_i64(acc, sat_square_i64(range.erosion.distance(base.erosion)))
+    acc = prim.sat_add_i64(acc, sat_square_i64(range.weird.distance(base.weird)))
+    prim.sat_add_i64(acc, sat_square_i64(range.offset.to_i64() - base.offset.to_i64()))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn span_min_dist_to_range(s: ClimateSpan, lo: i32, hi: i32) -> i64 {
+    if s.min > s.max {
+        return 0i64
+    }
+    if hi < s.min {
+        s.min.to_i64() - hi.to_i64()
+    } else if lo > s.max {
+        lo.to_i64() - s.max.to_i64()
+    } else {
+        0i64
+    }
+}
+
+/// Evaluates `BiomeIndex.find` across a vertical column of `depths` sharing `base`'s non-depth
+/// climate axes (`temp`, `humid`, `cont`, `erosion`, `weird`, `offset`), writing
+/// `min(depths.len(), out.len())` biome IDs into `out` with zero heap allocations.
+///
+/// Prunes targets whose minimum possible squared distance across `[min(depths), max(depths)]`
+/// exceeds the tightest worst-case target distance over that same interval, preserving exact
+/// `ClimateRange.squared_distance` results and first-match tie-breaking. `depths` need not be
+/// sorted. Returns the number of retained candidate targets (or `idx.len()` when `cand_scratch`
+/// is too small to hold all surviving candidates and the call falls back to exact full scans;
+/// size `cand_scratch` to at least `idx.len()` to prevent fallback).
+@budget(max_heap_allocs: 0)
+pub fn BiomeIndex.find_column(
+    idx: BiomeIndex,
+    base: ClimatePoint,
+    depths: [i32],
+    mut cand_scratch: [u32],
+    mut out: [u16],
+) -> u64 {
+    let m: u64 = if depths.len() < out.len() { depths.len() } else { out.len() }
+    if m == 0u64 {
+        return 0u64
+    }
+    let n: u64 = idx.targets.len()
+    if n == 0u64 {
+        let j: u64 = 0u64
+        while j < m {
+            out[j] = idx.default_biome
+            j += 1u64
+        }
+        return 0u64
+    }
+    if m == 1u64 || n <= 4u64 || cand_scratch.len() == 0u64 || n > 0xFFFF_FFFFu64 {
+        let j: u64 = 0u64
+        while j < m {
+            out[j] = idx.find(ClimatePoint { depth: depths[j], ..base })
+            j += 1u64
+        }
+        return n
+    }
+
+    let d_lo: i32 = depths[0u64]
+    let d_hi: i32 = depths[0u64]
+    let dj: u64 = 1u64
+    while dj < m {
+        let dv: i32 = depths[dj]
+        if dv < d_lo { d_lo = dv }
+        if dv > d_hi { d_hi = dv }
+        dj += 1u64
+    }
+
+    // Pass 1: tightest upper bound valid for every depth in [d_lo, d_hi].
+    let upper: i64 = std.i64.MAX
+    let i: u64 = 0u64
+    while i < n {
+        let r: ClimateRange = idx.targets[i].range
+        if r.depth.min <= r.depth.max {
+            let hd: i64 = non_depth_sq_dist(r, base)
+            if hd < upper {
+                let dl: i64 = r.depth.distance(d_lo)
+                let dh: i64 = r.depth.distance(d_hi)
+                let dmax: i64 = if dl > dh { dl } else { dh }
+                let far: i64 = prim.sat_add_i64(hd, sat_square_i64(dmax))
+                if far < upper {
+                    upper = far
+                    if upper == 0i64 {
+                        break
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+
+    // Pass 2: retain candidates in ascending registration order whose lower bound is <= upper.
+    let count: u64 = 0u64
+    let cap: u64 = cand_scratch.len()
+    i = 0u64
+    while i < n {
+        let r: ClimateRange = idx.targets[i].range
+        let hd: i64 = non_depth_sq_dist(r, base)
+        if hd <= upper {
+            let dmin: i64 = span_min_dist_to_range(r.depth, d_lo, d_hi)
+            if prim.sat_add_i64(hd, sat_square_i64(dmin)) <= upper {
+                if count >= cap {
+                    let j: u64 = 0u64
+                    while j < m {
+                        out[j] = idx.find(ClimatePoint { depth: depths[j], ..base })
+                        j += 1u64
+                    }
+                    return n
+                }
+                cand_scratch[count] = i.to_u32()
+                count += 1u64
+            }
+        }
+        i += 1u64
+    }
+
+    // Pass 3: evaluate each depth against the pruned, registration-ordered candidate list.
+    let j: u64 = 0u64
+    while j < m {
+        let pt: ClimatePoint = ClimatePoint { depth: depths[j], ..base }
+        let best_id: u16 = idx.default_biome
+        let best_dist: i64 = std.i64.MAX
+        let k: u64 = 0u64
+        while k < count {
+            let t: BiomeTarget = idx.targets[cand_scratch[k].to_u64()]
+            let d: i64 = t.range.squared_distance(pt)
+            if k == 0u64 || d < best_dist {
+                best_dist = d
+                best_id = t.biome_id
+                if d == 0i64 {
+                    break
+                }
+            }
+            k += 1u64
+        }
+        out[j] = best_id
+        j += 1u64
+    }
+    count
+}
+
 /// Reference anchor for `SurfaceRule.AboveY` and `SurfaceRule.BelowY` thresholds.
 @derive(Copy, Eq)
 pub enum YAnchor {

@@ -1676,3 +1676,60 @@ test "issue_3062_climate_distance_exact_at_sqrt_i64_max" {
     idx.add(nearer, 3u16)
     assert idx.find(p) == 3u16
 }
+
+test "issue_3065_biome_index_find_column_matches_scalar_find" {
+    let idx: BiomeIndex = BiomeIndex.new(7u16)
+    let empty_depths: [i32; 4] = [0i32, 100i32, -100i32, 500i32]
+    let empty_out: [u16; 4] = [0u16; 4]
+    let tiny_cand: [u32; 2] = [0u32; 2]
+    let zero_pt: ClimatePoint = ClimatePoint.from_f64(0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    assert idx.find_column(zero_pt, empty_depths, mut tiny_cand, mut empty_out) == 0u64
+    for j in 0u64..4u64 { assert empty_out[j] == 7u16 }
+
+    let rng: Xoroshiro128pp = Xoroshiro128pp.from_seed(3065u64)
+    for i in 0u32..128u32 {
+        let r: ClimateRange = ClimateRange {
+            temp: ClimateSpan.new(rng.next_i32_bound(20001i32) - 10000i32, rng.next_i32_bound(20001i32) - 10000i32),
+            humid: ClimateSpan.new(rng.next_i32_bound(20001i32) - 10000i32, rng.next_i32_bound(20001i32) - 10000i32),
+            cont: ClimateSpan.new(rng.next_i32_bound(20001i32) - 10000i32, rng.next_i32_bound(20001i32) - 10000i32),
+            erosion: ClimateSpan.new(rng.next_i32_bound(20001i32) - 10000i32, rng.next_i32_bound(20001i32) - 10000i32),
+            depth: ClimateSpan.new(rng.next_i32_bound(20001i32) - 10000i32, rng.next_i32_bound(20001i32) - 10000i32),
+            weird: ClimateSpan.new(rng.next_i32_bound(20001i32) - 10000i32, rng.next_i32_bound(20001i32) - 10000i32),
+            offset: rng.next_i32_bound(250i32),
+        }
+        idx.add(r, (i + 1u32).to_u16())
+    }
+    // Duplicate target to verify first-match tie-breaking.
+    idx.add(idx.targets[10u64].range, 999u16)
+
+    let cand: [u32; 129] = [0u32; 129]
+    let depths: [i32; 96] = [0i32; 96]
+    let out: [u16; 96] = [0u16; 96]
+    let out_small: [u16; 96] = [0u16; 96]
+    let saw_pruned: bool = false
+    for _col in 0u32..8u32 {
+        let base: ClimatePoint = ClimatePoint {
+            temp: rng.next_i32_bound(20001i32) - 10000i32,
+            humid: rng.next_i32_bound(20001i32) - 10000i32,
+            cont: rng.next_i32_bound(20001i32) - 10000i32,
+            erosion: rng.next_i32_bound(20001i32) - 10000i32,
+            depth: 0i32,
+            weird: rng.next_i32_bound(20001i32) - 10000i32,
+            offset: 0i32,
+        }
+        // Unsorted depths (mix of ascending/descending) to confirm no monotonicity assumption.
+        for j in 0u64..96u64 {
+            let k: i32 = ((j * 37u64) % 96u64).to_i32()
+            depths[j] = (122i32 - 4i32 * k) * 10000i32 / 384i32
+        }
+        let retained: u64 = idx.find_column(base, depths, mut cand, mut out)
+        if retained < idx.len() { saw_pruned = true }
+        let _ = idx.find_column(base, depths, mut tiny_cand, mut out_small)
+        for j in 0u64..96u64 {
+            let want: u16 = idx.find(ClimatePoint { depth: depths[j], ..base })
+            assert out[j] == want
+            assert out_small[j] == want
+        }
+    }
+    assert saw_pruned
+}
