@@ -880,3 +880,56 @@ test "issue_2803_sample_particle_wind_field_rejects_invalid_flow" {
     let grid: [f32; 8] = [1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, std.f32.NAN, 0.0f32]
     assert sample_particle_wind_field(0i32, 0i32, 2u32, 2u32, 2u32, grid, 0.5f64, 0.5f64) == (0.0f64, 0.0f64)
 }
+
+test "issue_2806_sim_gpu_atmosphere_and_weather_gate_server_and_caps" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let fog: FogOverride = fog_override_empty()
+    fog.mask = FOG_FLAG_SKY_END
+    fog.sky_end = 256.0f32
+
+    // Server domain rejects every client atmosphere/weather/wind write without mutating state.
+    sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+    provide { SimHost(s) } {
+        assert !Gpu.set_far_plane(8192.0f32)
+        assert !Gpu.set_cloud_range(96u32)
+        assert !Gpu.set_fog_override(fog)
+        assert !Gpu.set_weather_suppress(WEATHER_SUPPRESS_RAIN_SOUND)
+        assert !Gpu.set_client_particle_wind(0.05f32, 0.0f32, 0.0f32, 0u32)
+        assert !Gpu.set_client_particle_wind_field(0i32, 0i32, 1u32, 1u32, 1u32, [1.0f32, 0.0f32])
+    }
+    assert sim_active_far_plane(s) == 0.0f32
+    assert sim_active_cloud_range(s) == 0u32
+    assert sim_active_fog_override(s).mask == 0u32
+    assert sim_sample_client_particle_wind_field(s, 0u32, 0.5f64, 0.5f64) == (0.0f64, 0.0f64)
+    assert std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        st.client_vfx.weather_suppress_mask == 0u32
+    })
+
+    // Client domain with SVC_BIT_GPU succeeds.
+    sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+    provide { SimHost(s) } {
+        assert Gpu.set_far_plane(8192.0f32)
+        assert Gpu.set_cloud_range(96u32)
+        assert Gpu.set_fog_override(fog)
+        assert Gpu.set_weather_suppress(WEATHER_SUPPRESS_RAIN_SOUND)
+        assert Gpu.set_client_particle_wind(0.05f32, 0.0f32, 0.0f32, 0u32)
+        assert Gpu.set_client_particle_wind_field(0i32, 0i32, 1u32, 1u32, 1u32, [1.0f32, 0.0f32])
+
+        // Dropping SVC_BIT_GPU denies clears and preserves existing overrides.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_GPU)
+        })
+        assert !Gpu.set_far_plane(0.0f32)
+        assert !Gpu.set_cloud_range(0u32)
+        assert !Gpu.set_fog_override(fog_override_empty())
+        assert !Gpu.set_weather_suppress(0u32)
+        assert !Gpu.set_client_particle_wind(0.0f32, 0.0f32, 0.0f32, 0u32)
+        let empty: [f32; 0] = []
+        assert !Gpu.set_client_particle_wind_field(0i32, 0i32, 0u32, 0u32, 0u32, empty)
+    }
+    assert sim_active_far_plane(s) == 8192.0f32
+    assert sim_active_cloud_range(s) == 96u32
+    assert sim_active_fog_override(s).sky_end == 256.0f32
+    assert sim_sample_client_particle_wind_field(s, 0u32, 0.5f64, 0.5f64) == (1.0f64, 0.0f64)
+}

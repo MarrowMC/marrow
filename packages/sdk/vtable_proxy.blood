@@ -5117,6 +5117,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn set_far_plane(far_blocks: f32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_atmo_set_far_plane(mut st.lod.atmo, slot, far_blocks)
         })
@@ -5128,12 +5130,16 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn set_fog_override(ov: FogOverride) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_atmo_set_fog_override(mut st.lod.atmo, slot, ov)
         })
     }
     fn set_cloud_range(chunks: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_atmo_set_cloud_range(mut st.lod.atmo, slot, chunks)
         })
@@ -5235,6 +5241,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         if (mask & (~WEATHER_SUPPRESS_VALID_MASK)) != 0u32 { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_set_weather_suppress_locked(mut st, slot, mask)
         })
@@ -5334,6 +5341,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         if !particle_wind_valid(ax, ay, az, flags) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_set_client_particle_wind_locked(mut st, slot, ax, ay, az, flags)
         })
@@ -5342,6 +5350,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         if !particle_wind_field_valid(cell, nx, nz, flow) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_set_client_particle_wind_field_locked(mut st, slot, x0, z0, cell, nx, nz, flow)
         })
