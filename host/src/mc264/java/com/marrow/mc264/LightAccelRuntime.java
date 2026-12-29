@@ -549,6 +549,9 @@ public final class LightAccelRuntime {
     private static final int LINEAR_DEDUP_LIMIT = 16;
     private static final int MAX_POOLED_BITSETS = 32;
     private static final int MAX_POOLED_BUCKETS = 32;
+    /** Maximum reusable scratch {@code keys} length kept on a pooled {@link ChunkBucket} (16 KiB). */
+    static final int MAX_RETAINED_BUCKET_KEYS = 4096;
+    private static final int[] EMPTY_KEYS = new int[0];
 
     static final class FlushedChunk {
         final int cx;
@@ -581,7 +584,9 @@ public final class LightAccelRuntime {
             this.cx = cx;
             this.cz = cz;
             this.chunkKey = chunkKey;
-            this.keys = new int[LINEAR_DEDUP_LIMIT];
+            if (this.keys == null) {
+                this.keys = new int[LINEAR_DEDUP_LIMIT];
+            }
             this.size = 0;
             this.firstSecY = Integer.MIN_VALUE;
             this.firstSecBits = null;
@@ -670,8 +675,22 @@ public final class LightAccelRuntime {
         }
 
         FlushedChunk detachAndRecycleBitsets(ThreadedState pool) {
-            FlushedChunk fc = new FlushedChunk(cx, cz, keys, size);
-            keys = null;
+            int n = size;
+            int[] detached;
+            if (n == 0) {
+                detached = EMPTY_KEYS;
+                if (keys != null && keys.length > MAX_RETAINED_BUCKET_KEYS) {
+                    keys = null;
+                }
+            } else if (keys.length > MAX_RETAINED_BUCKET_KEYS) {
+                detached = keys;
+                keys = null;
+            } else {
+                // Keep the bounded scratch array for the next borrow; hand queued slices an
+                // exact-sized independent copy so reuse can never overwrite in-flight tasks.
+                detached = Arrays.copyOf(keys, n);
+            }
+            FlushedChunk fc = new FlushedChunk(cx, cz, detached, n);
             size = 0;
             if (firstSecBits != null) {
                 pool.returnBitset(firstSecBits);

@@ -291,6 +291,40 @@ public final class LightAccelParityTest {
         st.returnBucket(b);
         check(st.bucketPoolSize == 1, "recycled bucket into pool");
 
+        // #2929: Pooled ChunkBucket reuses its bounded scratch key array (<= 4096) without
+        // aliasing or overwriting an earlier detached FlushedChunk, and drops > 4096 arrays.
+        LightAccelRuntime.ChunkBucket rb1 = st.borrowBucket(0, 0, 1L);
+        for (int i = 0; i < 300; i++) {
+            check(rb1.add(i, 0, i, st), "rb1 add " + i);
+        }
+        int[] scratchRef = rb1.keys;
+        LightAccelRuntime.FlushedChunk rfc1 = rb1.detachAndRecycleBitsets(st);
+        check(rfc1.size == 300 && rfc1.keys.length == 300 && rfc1.keys != scratchRef,
+            "detached keys are exact-sized and independent of scratch");
+        st.returnBucket(rb1);
+        LightAccelRuntime.ChunkBucket rb2 = st.borrowBucket(0, 0, 2L);
+        check(rb2 == rb1 && rb2.keys == scratchRef, "reused bucket keeps bounded scratch keys");
+        for (int i = 0; i < 5; i++) {
+            int lk = 1000 + i;
+            check(rb2.add(lk, 0, lk, st), "rb2 add " + i);
+        }
+        LightAccelRuntime.FlushedChunk rfc2 = rb2.detachAndRecycleBitsets(st);
+        check(rfc2.size == 5 && rfc2.keys.length == 5 && rfc1.keys[0] == 0 && rfc1.keys[4] == 4,
+            "subsequent borrow does not overwrite earlier detached keys");
+        st.returnBucket(rb2);
+        LightAccelRuntime.ChunkBucket rb3 = st.borrowBucket(0, 0, 3L);
+        for (int i = 0; i < LightAccelRuntime.MAX_RETAINED_BUCKET_KEYS + 1; i++) {
+            int sy = i >>> 12;
+            int idx = i & 4095;
+            int y = (sy << 4) | (idx >>> 8);
+            int lk = ((y & 0xFFF) << 8) | (idx & 0xFF);
+            check(rb3.add(lk, sy, idx, st), "rb3 add " + i);
+        }
+        int[] hugeRef = rb3.keys;
+        LightAccelRuntime.FlushedChunk rfc3 = rb3.detachAndRecycleBitsets(st);
+        check(rfc3.keys == hugeRef && rb3.keys == null, "oversized bucket keys handed off and not retained");
+        st.returnBucket(rb3);
+
         // Ring-buffer wraparound growth and MAX_RETAINED_QUEUE_CAP retention eviction (works on compile-only CP).
         LightAccelRuntime.EngineScratch ringSc = new LightAccelRuntime.EngineScratch();
         for (int i = 0; i < 600; i++) {
