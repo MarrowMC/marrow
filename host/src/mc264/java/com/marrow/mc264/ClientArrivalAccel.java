@@ -508,6 +508,39 @@ public final class ClientArrivalAccel {
         if (solidCount >= 4096) {
             return 0L;
         }
+        if ((solidCount & 255) == 0) {
+            // Fast path for sections made strictly of all-opaque and all-empty horizontal Y layers
+            // (flat floors, roofs, platforms, superflat boundaries). Each Y layer is 4 longs.
+            int solidLayers = 0;
+            boolean uniform = true;
+            for (int y = 0; y < 16; y++) {
+                int b = y << 2;
+                long w0 = opaqueBits[b];
+                long w1 = opaqueBits[b + 1];
+                long w2 = opaqueBits[b + 2];
+                long w3 = opaqueBits[b + 3];
+                if ((w0 | w1 | w2 | w3) == 0L) {
+                    continue;
+                }
+                if ((w0 & w1 & w2 & w3) == -1L) {
+                    solidLayers |= (1 << y);
+                } else {
+                    uniform = false;
+                    break;
+                }
+            }
+            if (uniform) {
+                int horiz = (1 << DIR_NORTH) | (1 << DIR_SOUTH) | (1 << DIR_WEST) | (1 << DIR_EAST);
+                long vis = FACE_MASK_TO_VIS_BITS[horiz];
+                if ((solidLayers & 1) == 0) {
+                    vis |= FACE_MASK_TO_VIS_BITS[horiz | (1 << DIR_DOWN)];
+                }
+                if ((solidLayers & (1 << 15)) == 0) {
+                    vis |= FACE_MASK_TO_VIS_BITS[horiz | (1 << DIR_UP)];
+                }
+                return vis;
+            }
+        }
         long visBits = 0L;
         int[] edges = EDGE_INDICES;
         for (int e = 0; e < edges.length; e++) {

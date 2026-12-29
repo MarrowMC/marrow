@@ -332,6 +332,40 @@ public final class ClientArrivalAccelTest {
         }
         verifyVisParity("checker_3d", checker3d);
 
+        // #3342: Uniform horizontal Y layers (all floor heights, all roof heights, middle slab,
+        // floor+roof, and 1-hole/moved-voxel variants) match vanilla VisGraph bit-for-bit without
+        // flooding open cells on uniform sections.
+        for (int h = 1; h <= 15; h++) {
+            boolean[] floor = new boolean[4096];
+            Arrays.fill(floor, 0, h * 256, true);
+            verifyVisParity("flat_floor_h" + h, floor);
+
+            boolean[] roof = new boolean[4096];
+            Arrays.fill(roof, (16 - h) * 256, 4096, true);
+            verifyVisParity("flat_roof_h" + h, roof);
+
+            // One hole in the top layer of the floor, moved to an upper layer so solidCount stays % 256 == 0.
+            boolean[] moved = floor.clone();
+            moved[(h - 1) * 256 + 135] = false;
+            moved[h * 256 + 7] = true;
+            verifyVisParity("flat_floor_hole_moved_h" + h, moved);
+        }
+        boolean[] midSlab = new boolean[4096];
+        Arrays.fill(midSlab, 8 * 256, 9 * 256, true);
+        verifyVisParity("flat_mid_slab_y8", midSlab);
+        boolean[] floorAndRoof = new boolean[4096];
+        Arrays.fill(floorAndRoof, 0, 256, true);
+        Arrays.fill(floorAndRoof, 15 * 256, 4096, true);
+        verifyVisParity("flat_floor_and_roof", floorAndRoof);
+        // Confirm zero open cells are marked on a 1-layer solid floor.
+        long[] floorBits = new long[64];
+        Arrays.fill(floorBits, 0, 4, -1L);
+        long floorVis = ClientArrivalAccel.computeVisibilityBitsFromOpaque(floorBits, 256, new int[4096]);
+        int setAfter = 0;
+        for (long w : floorBits) setAfter += Long.bitCount(w);
+        check(setAfter == 256 && Long.bitCount(floorVis) == 25,
+            "1-layer solid floor skips flood fill (marked=" + (setAfter - 256) + ", vis=" + Long.bitCount(floorVis) + ")");
+
         // 4. Single horizontal solid slab at y=8 (separates UP from DOWN, all sides still connected via air)
         boolean[] slabY = new boolean[4096];
         for (int z = 0; z < 16; z++) {
