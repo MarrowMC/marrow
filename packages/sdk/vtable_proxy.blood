@@ -4988,16 +4988,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             let ok: bool = if st.record_draws {
                 SimGpuVfxState.push_vfx(mut st.vfx, material_id, tex_id, verts_24b, indices)
             } else {
-                if !st.vfx.material_is_valid(material_id) || st.vfx.vfx_draws.len() >= GPU_MAX_VFX_DRAWS { return false }
-                if verts_24b.len() == 0u64 || (verts_24b.len() % GPU_VFX_VERTEX_BYTES) != 0u64 { return false }
-                if indices.len() == 0u64 || (indices.len() % 3u64) != 0u64 { return false }
-                let vc: u64 = verts_24b.len() / GPU_VFX_VERTEX_BYTES
-                let ii: u64 = 0u64
-                while ii < indices.len() {
-                    if indices[ii].to_u64() >= vc { return false }
-                    ii += 1u64
-                }
-                true
+                gv_accept_vfx_unrecorded(mut st.vfx, material_id, verts_24b, indices)
             }
             if ok { st.draw_count += 1u64 }
             ok
@@ -5008,10 +4999,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             let ok: bool = if st.record_draws {
                 SimGpuVfxState.push_decals(mut st.vfx, decals_64b)
             } else {
-                if decals_64b.len() == 0u64 || (decals_64b.len() % GPU_DECAL_BYTES) != 0u64 { return false }
-                let cur: u64 = st.vfx.decals_64b.len() / GPU_DECAL_BYTES
-                let add: u64 = decals_64b.len() / GPU_DECAL_BYTES
-                add <= GPU_MAX_FRAME_DECALS && cur <= GPU_MAX_FRAME_DECALS - add
+                gv_accept_decals_unrecorded(mut st.vfx, decals_64b)
             }
             if ok { st.draw_count += 1u64 }
             ok
@@ -5022,10 +5010,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             let ok: bool = if st.record_draws {
                 SimGpuVfxState.push_lights(mut st.vfx, lights_32b)
             } else {
-                if lights_32b.len() == 0u64 || (lights_32b.len() % GPU_LIGHT_BYTES) != 0u64 { return false }
-                let cur: u64 = st.vfx.lights_32b.len() / GPU_LIGHT_BYTES
-                let add: u64 = lights_32b.len() / GPU_LIGHT_BYTES
-                add <= GPU_MAX_FRAME_LIGHTS && cur <= GPU_MAX_FRAME_LIGHTS - add
+                gv_accept_lights_unrecorded(mut st.vfx, lights_32b)
             }
             if ok { st.draw_count += 1u64 }
             ok

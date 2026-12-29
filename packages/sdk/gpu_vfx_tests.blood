@@ -949,3 +949,95 @@ test "issue_2402_mesh_draw_encode_into_byte_identical_and_zero_alloc" {
     assert encode_mesh_draw_req_into(mut guard[0u64..71u64], 7u32, av[0u64..1u64]) == 0u64
     for i in 0u64..72u64 { assert guard[i] == 0x5Au8 }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn gv_2416_fill_limits_zero_alloc(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    let one_light: [u8; 32] = [0u8; 32]
+    let one_decal: [u8; 64] = [0u8; 64]
+    let tri_v: [u8; 72] = [0u8; 72]
+    let tri_i: [u32; 3] = [0u32, 1u32, 2u32]
+    provide { SimHost(s) } {
+        // Invalid payloads fail without consuming budget.
+        assert !Gpu.light_emit(one_light[0u64..31u64])
+        assert !Gpu.decal_draw(GPU_MAT_DECAL_ALPHA, one_decal[0u64..63u64])
+        assert !Gpu.vfx_draw(GPU_MAT_VFX_ALPHA, 0u32, tri_v, [0u32, 1u32, 9u32])
+        for _i in 0u64..GPU_MAX_FRAME_LIGHTS {
+            assert Gpu.light_emit(one_light)
+        }
+        assert !Gpu.light_emit(one_light)
+        for _i in 0u64..GPU_MAX_FRAME_DECALS {
+            assert Gpu.decal_draw(GPU_MAT_DECAL_ALPHA, one_decal)
+        }
+        assert !Gpu.decal_draw(GPU_MAT_DECAL_ALPHA, one_decal)
+        for _i in 0u64..GPU_MAX_VFX_DRAWS {
+            assert Gpu.vfx_draw(GPU_MAT_VFX_ALPHA, 0u32, tri_v, tri_i)
+        }
+        assert !Gpu.vfx_draw(GPU_MAT_VFX_ALPHA, 0u32, tri_v, tri_i)
+    }
+}
+
+test "issue_2416_simhost_unrecorded_enforces_per_frame_vfx_decal_light_limits" {
+    let one_light: [u8; 32] = [0u8; 32]
+    let one_decal: [u8; 64] = [0u8; 64]
+    let tri_v: [u8; 72] = [0u8; 72]
+    let tri_i: [u32; 3] = [0u32, 1u32, 2u32]
+    let expected_calls: u64 = GPU_MAX_FRAME_LIGHTS + GPU_MAX_FRAME_DECALS + GPU_MAX_VFX_DRAWS
+
+    // 1. Both record_draws = false (zero-alloc) and record_draws = true enforce identical limits.
+    for mode in 0u64..2u64 {
+        let rec: bool = mode == 1u64
+        let s = sim_new()
+        defer sim_close(move s)
+        sim_record_draws(s, rec)
+        if !rec {
+            gv_2416_fill_limits_zero_alloc(s)
+        } else {
+            provide { SimHost(s) } {
+                for _i in 0u64..GPU_MAX_FRAME_LIGHTS { assert Gpu.light_emit(one_light) }
+                assert !Gpu.light_emit(one_light)
+                for _i in 0u64..GPU_MAX_FRAME_DECALS { assert Gpu.decal_draw(GPU_MAT_DECAL_ALPHA, one_decal) }
+                assert !Gpu.decal_draw(GPU_MAT_DECAL_ALPHA, one_decal)
+                for _i in 0u64..GPU_MAX_VFX_DRAWS { assert Gpu.vfx_draw(GPU_MAT_VFX_ALPHA, 0u32, tri_v, tri_i) }
+                assert !Gpu.vfx_draw(GPU_MAT_VFX_ALPHA, 0u32, tri_v, tri_i)
+            }
+        }
+        assert sim_draw_count(s) == expected_calls
+        if !rec {
+            std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+                assert st.vfx.lights_32b.is_empty() && st.vfx.decals_64b.is_empty() && st.vfx.vfx_draws.is_empty()
+            })
+        }
+        // Frame advance resets all three limits.
+        sim_advance_frame(s)
+        provide { SimHost(s) } {
+            assert Gpu.light_emit(one_light)
+            assert Gpu.decal_draw(GPU_MAT_DECAL_ALPHA, one_decal)
+            assert Gpu.vfx_draw(GPU_MAT_VFX_ALPHA, 0u32, tri_v, tri_i)
+        }
+    }
+
+    // 2. Toggling sim_record_draws mid-frame shares the same per-frame caps.
+    let s2 = sim_new()
+    defer sim_close(move s2)
+    sim_record_draws(s2, false)
+    provide { SimHost(s2) } {
+        assert Gpu.light_emit([0u8; 320]) // 10 lights unrecorded
+        assert Gpu.decal_draw(GPU_MAT_DECAL_ALPHA, [0u8; 4096]) // 64 decals unrecorded
+        for _i in 0u64..200u64 { assert Gpu.vfx_draw(GPU_MAT_VFX_ALPHA, 0u32, tri_v, tri_i) }
+    }
+    sim_record_draws(s2, true)
+    provide { SimHost(s2) } {
+        assert Gpu.light_emit([0u8; 192]) // +6 = 16
+        assert !Gpu.light_emit(one_light)
+        assert Gpu.decal_draw(GPU_MAT_DECAL_ALPHA, [0u8; 4096]) // +64 = 128
+        assert !Gpu.decal_draw(GPU_MAT_DECAL_ALPHA, one_decal)
+        for _i in 0u64..56u64 { assert Gpu.vfx_draw(GPU_MAT_VFX_ALPHA, 0u32, tri_v, tri_i) } // +56 = 256
+        assert !Gpu.vfx_draw(GPU_MAT_VFX_ALPHA, 0u32, tri_v, tri_i)
+    }
+    sim_record_draws(s2, false)
+    provide { SimHost(s2) } {
+        assert !Gpu.light_emit(one_light)
+        assert !Gpu.decal_draw(GPU_MAT_DECAL_ALPHA, one_decal)
+        assert !Gpu.vfx_draw(GPU_MAT_VFX_ALPHA, 0u32, tri_v, tri_i)
+    }
+}

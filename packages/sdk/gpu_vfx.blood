@@ -510,6 +510,9 @@ pub struct SimGpuVfxState {
     pub post_pass_seq: u64,
     /// Retired `MRHI` post-pass pipeline handles awaiting host `RES_DESTROY_PIPELINE` emission.
     pub pending_post_pipeline_deletes: Vec<u32>,
+    priv unrecorded_vfx_draws: u64,
+    priv unrecorded_decals: u64,
+    priv unrecorded_lights: u64,
 }
 
 /// Creates an empty `SimGpuVfxState`.
@@ -528,6 +531,9 @@ pub fn SimGpuVfxState.new() -> SimGpuVfxState {
         post_pass_cache: Vec.new<SimPostPassCacheEntry>(),
         post_pass_seq: 0u64,
         pending_post_pipeline_deletes: Vec.new<u32>(),
+        unrecorded_vfx_draws: 0u64,
+        unrecorded_decals: 0u64,
+        unrecorded_lights: 0u64,
     }
 }
 
@@ -539,6 +545,9 @@ pub fn SimGpuVfxState.clear_frame(mut s: SimGpuVfxState) {
     s.lights_32b.clear()
     s.post_passes.clear()
     s.final_post_passes.clear()
+    s.unrecorded_vfx_draws = 0u64
+    s.unrecorded_decals = 0u64
+    s.unrecorded_lights = 0u64
 }
 
 /// Finds the lowest starting bone index in `1..=255` where `count` contiguous bones are free,
@@ -697,9 +706,10 @@ pub fn SimGpuVfxState.create_material(mut s: SimGpuVfxState, desc: [u8], vert_sp
     (id, flags, pb)
 }
 
-/// Validates and queues a 24-byte `RibbonVertex` indexed draw call.
-pub fn SimGpuVfxState.push_vfx(mut s: SimGpuVfxState, mat_id: u32, tex_id: u32, verts_24b: [u8], indices: [u32]) -> bool {
-    if !s.material_is_valid(mat_id) || s.vfx_draws.len() >= GPU_MAX_VFX_DRAWS { return false }
+@budget(max_heap_allocs: 0)
+priv fn gv_vfx_can_add(s: SimGpuVfxState, mat_id: u32, verts_24b: [u8], indices: [u32]) -> bool {
+    let cur: u64 = std.u64.saturating_add(s.vfx_draws.len(), s.unrecorded_vfx_draws)
+    if !s.material_is_valid(mat_id) || cur >= GPU_MAX_VFX_DRAWS { return false }
     if verts_24b.len() == 0u64 || (verts_24b.len() % GPU_VFX_VERTEX_BYTES) != 0u64 { return false }
     if indices.len() == 0u64 || (indices.len() % 3u64) != 0u64 { return false }
     let vc: u64 = verts_24b.len() / GPU_VFX_VERTEX_BYTES
@@ -708,6 +718,51 @@ pub fn SimGpuVfxState.push_vfx(mut s: SimGpuVfxState, mat_id: u32, tex_id: u32, 
         if indices[ii].to_u64() >= vc { return false }
         ii += 1u64
     }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gv_accept_vfx_unrecorded(mut s: SimGpuVfxState, mat_id: u32, verts_24b: [u8], indices: [u32]) -> bool {
+    if !gv_vfx_can_add(s, mat_id, verts_24b, indices) { return false }
+    s.unrecorded_vfx_draws += 1u64
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gv_decals_add_count(s: SimGpuVfxState, decals_64b: [u8]) -> Option<u64> {
+    if decals_64b.len() == 0u64 || (decals_64b.len() % GPU_DECAL_BYTES) != 0u64 { return .None }
+    let cur: u64 = std.u64.saturating_add(s.decals_64b.len() / GPU_DECAL_BYTES, s.unrecorded_decals)
+    let add: u64 = decals_64b.len() / GPU_DECAL_BYTES
+    if add > GPU_MAX_FRAME_DECALS || cur > GPU_MAX_FRAME_DECALS - add { return .None }
+    .Some(add)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gv_accept_decals_unrecorded(mut s: SimGpuVfxState, decals_64b: [u8]) -> bool {
+    let .Some(add) = gv_decals_add_count(s, decals_64b) else { return false }
+    s.unrecorded_decals += add
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gv_lights_add_count(s: SimGpuVfxState, lights_32b: [u8]) -> Option<u64> {
+    if lights_32b.len() == 0u64 || (lights_32b.len() % GPU_LIGHT_BYTES) != 0u64 { return .None }
+    let cur: u64 = std.u64.saturating_add(s.lights_32b.len() / GPU_LIGHT_BYTES, s.unrecorded_lights)
+    let add: u64 = lights_32b.len() / GPU_LIGHT_BYTES
+    if add > GPU_MAX_FRAME_LIGHTS || cur > GPU_MAX_FRAME_LIGHTS - add { return .None }
+    .Some(add)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gv_accept_lights_unrecorded(mut s: SimGpuVfxState, lights_32b: [u8]) -> bool {
+    let .Some(add) = gv_lights_add_count(s, lights_32b) else { return false }
+    s.unrecorded_lights += add
+    true
+}
+
+/// Validates and queues a 24-byte `RibbonVertex` indexed draw call.
+pub fn SimGpuVfxState.push_vfx(mut s: SimGpuVfxState, mat_id: u32, tex_id: u32, verts_24b: [u8], indices: [u32]) -> bool {
+    if !gv_vfx_can_add(s, mat_id, verts_24b, indices) { return false }
     let vv: Vec<u8> = Vec.with_capacity<u8>(verts_24b.len())
     let vi: u64 = 0u64
     while vi < verts_24b.len() { vv.push(verts_24b[vi]); vi += 1u64 }
@@ -720,10 +775,7 @@ pub fn SimGpuVfxState.push_vfx(mut s: SimGpuVfxState, mat_id: u32, tex_id: u32, 
 
 /// Validates and queues packed 64-byte `std140` `DecalDesc` records.
 pub fn SimGpuVfxState.push_decals(mut s: SimGpuVfxState, decals_64b: [u8]) -> bool {
-    if decals_64b.len() == 0u64 || (decals_64b.len() % GPU_DECAL_BYTES) != 0u64 { return false }
-    let cur: u64 = s.decals_64b.len() / GPU_DECAL_BYTES
-    let add: u64 = decals_64b.len() / GPU_DECAL_BYTES
-    if add > GPU_MAX_FRAME_DECALS || cur > GPU_MAX_FRAME_DECALS - add { return false }
+    if gv_decals_add_count(s, decals_64b) is .None { return false }
     let i: u64 = 0u64
     while i < decals_64b.len() { s.decals_64b.push(decals_64b[i]); i += 1u64 }
     true
@@ -731,10 +783,7 @@ pub fn SimGpuVfxState.push_decals(mut s: SimGpuVfxState, decals_64b: [u8]) -> bo
 
 /// Validates and queues packed 32-byte `std140` `DynamicLight` records (up to `16` per frame).
 pub fn SimGpuVfxState.push_lights(mut s: SimGpuVfxState, lights_32b: [u8]) -> bool {
-    if lights_32b.len() == 0u64 || (lights_32b.len() % GPU_LIGHT_BYTES) != 0u64 { return false }
-    let cur: u64 = s.lights_32b.len() / GPU_LIGHT_BYTES
-    let add: u64 = lights_32b.len() / GPU_LIGHT_BYTES
-    if add > GPU_MAX_FRAME_LIGHTS || cur > GPU_MAX_FRAME_LIGHTS - add { return false }
+    if gv_lights_add_count(s, lights_32b) is .None { return false }
     let i: u64 = 0u64
     while i < lights_32b.len() { s.lights_32b.push(lights_32b[i]); i += 1u64 }
     true
