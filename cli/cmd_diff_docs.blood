@@ -3687,12 +3687,25 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         }
         if as_json {
             let jb: std.bytes.Bytes = std.bytes.Bytes.new()
-            jb.push_str("{\"ok\":true,\"out\":")
+            jb.push_str("{\"ok\":")
+            jb.push_str(if sym_missed { "false" } else { "true" })
+            jb.push_str(",\"out\":")
             json_push_str(mut jb, out_file)
             jb.push_str(",\"count\":")
             jb.push_u64(ordered.len())
             jb.push_str(",\"package_count\":")
             jb.push_u64(packages.len())
+            if sym_missed {
+                let reason: str = if symbol.len() > 0u64 {
+                    "symbol '${symbol}' not found under ${root}"
+                } else if missing_syms.len() == 1u64 {
+                    "symbol '${missing_syms[0u64]}' not found under ${root}"
+                } else {
+                    "${missing_syms.len()} symbol(s) not found under ${root}"
+                }
+                jb.push_str(",\"error\":")
+                json_push_str(mut jb, reason)
+            }
             jb.push_byte('}')
             out_line(bytes_to_str_lossy(jb))
         } else {
@@ -4489,6 +4502,58 @@ test "docs_symbol_prefilter_repeatable_and_symbols_from" {
         assert install_capture_take(out_cap).starts_with("{\"ok\":false,\"error\":")
         assert cmd_docs(["docs", "--verify", "--symbols-from", qf_ok, "--json"]) == 2u8
         assert install_capture_take(out_cap).starts_with("{\"ok\":false,\"error\":")
+        assert install_capture_take(err_cap).len() == 0u64
+    }
+}
+
+test "docs_out_json_reports_ok_false_on_symbol_miss" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-docs-2331-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        assert fs_mkdir_all(base)
+        assert fs_write_text(pjoin(base, "package.blood"), "Package { name: \"demo\", version: \"0.1.0\" }\n")
+        assert fs_write_text(pjoin(base, "lib.blood"), "namespace demo\n/// Core service.\npub shareable service Core {\n    fn ping() -> u32\n}\n")
+
+        // Hit: exit 0, ok:true, no error field.
+        let hit_f: str = pjoin(base, "hit.json")
+        assert cmd_docs(["docs", "--root", base.clone(), "--symbol", "demo.Core", "--out", hit_f.clone(), "--json"]) == 0u8
+        let hit_out: str = install_capture_take(out_cap)
+        assert is_valid_json_text(hit_out.trim())
+        assert hit_out.starts_with("{\"ok\":true,\"out\":")
+        assert hit_out.contains("\"count\":1,\"package_count\":1}")
+        assert !hit_out.contains("\"error\":")
+        assert fs_exists(hit_f)
+
+        // Single-symbol miss: writes valid zero-item file, exits 1, ok:false with path, counts, and error.
+        let miss_f: str = pjoin(base, "miss.json")
+        assert cmd_docs(["docs", "--root", base.clone(), "--symbol", "demo.NoSuchName", "--out", miss_f.clone(), "--json"]) == 1u8
+        let miss_out: str = install_capture_take(out_cap)
+        assert is_valid_json_text(miss_out.trim())
+        assert miss_out.starts_with("{\"ok\":false,\"out\":")
+        assert miss_out.contains("\"count\":0,\"package_count\":0,\"error\":\"symbol 'demo.NoSuchName' not found under ")
+        let .Some(miss_body) = fs_read_text(miss_f) else { assert false; return }
+        assert miss_body == "{\"count\":0,\"packages\":[],\"items\":[]}"
+
+        // Repeatable --symbol partial miss: exits 1, ok:false, retains count:1 and names missing symbol.
+        let mix_f: str = pjoin(base, "mix.json")
+        assert cmd_docs(["docs", "--root", base.clone(), "--symbol", "demo.Core", "--symbol", "demo.Nope", "--out", mix_f, "--json"]) == 1u8
+        let mix_out: str = install_capture_take(out_cap)
+        assert is_valid_json_text(mix_out.trim())
+        assert mix_out.starts_with("{\"ok\":false,\"out\":")
+        assert mix_out.contains("\"count\":1,\"package_count\":1,\"error\":\"symbol 'demo.Nope' not found under ")
         assert install_capture_take(err_cap).len() == 0u64
     }
 }
