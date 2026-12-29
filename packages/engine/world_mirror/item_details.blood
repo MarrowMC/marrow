@@ -513,14 +513,9 @@ priv fn item_details_put_validated(
             let _rm: bool = item_details_remove(mut store, owner_id, slot)
             return false
         }
-        let copied: Vec<u8> = Vec.with_capacity<u8>(plen)
-        let i: u64 = 0u64
-        while i < plen {
-            copied.push(payload[i])
-            i += 1u64
-        }
+        store.entries[du].payload.clear()
+        store.entries[du].payload.push_bytes(payload)
         store.entries[du].summary = summary
-        store.entries[du].payload = move copied
         store.used_bytes = base_used + new_cost
         return true
     }
@@ -532,11 +527,7 @@ priv fn item_details_put_validated(
     }
     item_details_ensure_bucket_cap(mut store)
     let copied: Vec<u8> = Vec.with_capacity<u8>(plen)
-    let i: u64 = 0u64
-    while i < plen {
-        copied.push(payload[i])
-        i += 1u64
-    }
+    copied.push_bytes(payload)
     let du: u64 = store.entries.len()
     store.entries.push(ItemDetailsEntry {
         owner_id,
@@ -951,4 +942,54 @@ test "issue_2981_mid1_utf8_boundaries_and_split_segments" {
     let st: ItemDetailsStore = ItemDetailsStore.new(4u64, 4096u64)
     assert !item_details_apply_mid1(mut st, rec.view_of(), 1u32, false, true, 1u64)
     assert item_details_len(st) == 0u64
+}
+
+test "issue_2982_mid1_replace_reuses_buffer_and_tracks_bytes" {
+    let big_page: str = ""
+    for _i in 0u64..32u64 { big_page.push("0123456789abcdef") }
+    let p2: Vec<str> = Vec.filled<str>(2u64, big_page.clone())
+    let p3: Vec<str> = Vec.filled<str>(3u64, big_page.clone())
+    let p5: Vec<str> = Vec.filled<str>(5u64, big_page.clone())
+    let .Some(r_big) = encode_mid1_set(1u64, 0u32, 1u32, 0u32, 0u32, 0u32, 0u64, [], "Big", "", "", "", [], p2.view_of()) else {
+        assert false
+        return
+    }
+    let .Some(r_small) = encode_mid1_set(1u64, 0u32, 16u32, 2u32, 10u32, 0u32, 0u64, [], "Sm", "", "", "", [], ["ok"]) else {
+        assert false
+        return
+    }
+    let .Some(r_bigger) = encode_mid1_set(1u64, 0u32, 1u32, 0u32, 0u32, 0u32, 0u64, [], "Bigger", "", "", "", [], p3.view_of()) else {
+        assert false
+        return
+    }
+    let .Some(r_huge) = encode_mid1_set(1u64, 0u32, 1u32, 0u32, 0u32, 0u32, 0u64, [], "Huge", "", "", "", [], p5.view_of()) else {
+        assert false
+        return
+    }
+    let cap_bytes: u64 = (r_bigger.len() - MID1_HEADER_BYTES) + ITEM_DETAILS_ENTRY_OVERHEAD
+    let st: ItemDetailsStore = ItemDetailsStore.new(4u64, cap_bytes)
+
+    // Initial insert + repeated identical updates.
+    for _i in 0u64..8u64 {
+        assert item_details_apply_mid1(mut st, r_big.view_of(), 2u32, true, true, 1u64)
+        assert item_details_len(st) == 1u64
+        assert item_details_used_bytes(st) == (r_big.len() - MID1_HEADER_BYTES) + ITEM_DETAILS_ENTRY_OVERHEAD
+    }
+    // Smaller replacement updates content and used_bytes.
+    assert item_details_apply_mid1(mut st, r_small.view_of(), 2u32, true, true, 1u64)
+    assert item_details_used_bytes(st) == (r_small.len() - MID1_HEADER_BYTES) + ITEM_DETAILS_ENTRY_OVERHEAD
+    let out: [u8; 8] = [0u8; 8]
+    assert item_details_get_text(st, 1u64, 0u32, ITEM_TEXT_BOOK_PAGE, 0u32, mut out) == 2u32
+    assert out[0u64] == 0x6Fu8 && out[1u64] == 0x6Bu8
+    assert item_details_get_text(st, 1u64, 0u32, ITEM_TEXT_BOOK_PAGE, 1u32, mut out) == 0u32
+
+    // Larger replacement (exact budget fit) grows cleanly.
+    assert item_details_apply_mid1(mut st, r_bigger.view_of(), 2u32, true, true, 1u64)
+    assert item_details_used_bytes(st) == cap_bytes
+    let .Some(d) = item_details_get(st, 1u64, 0u32) else { assert false; return }
+    assert d.book_pages == 3u32
+
+    // Over-budget replacement drops stale slot and resets used_bytes to 0.
+    assert !item_details_apply_mid1(mut st, r_huge.view_of(), 2u32, true, true, 1u64)
+    assert item_details_len(st) == 0u64 && item_details_used_bytes(st) == 0u64
 }
