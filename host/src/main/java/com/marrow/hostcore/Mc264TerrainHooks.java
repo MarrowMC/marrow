@@ -2431,7 +2431,17 @@ public final class Mc264TerrainHooks {
                 String desc = mm.methodType().stringValue();
                 if ("setDirty".equals(name) && "(Z)V".equals(desc)) {
                     matched[0] = true;
-                    cb.transformMethod(mm, prependVoidStatic(CD_ACCEL, "bumpDirtyMutationEpoch"));
+                    MethodTypeDesc nodeMtd = MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_long);
+                    cb.transformMethod(mm, MethodTransform.transformingCode((code, el) -> {
+                        if (el instanceof ReturnInstruction) {
+                            // Publish after isDirty/isDirtyFromPlayer are written so readers seeing
+                            // the bumped epoch observe the updated dirty state.
+                            code.aload(0);
+                            code.getfield(cdSelf, "sectionNode", ConstantDescs.CD_long);
+                            code.invokestatic(CD_ACCEL, "onSectionMarkedDirty", nodeMtd);
+                        }
+                        code.with(el);
+                    }));
                     return;
                 }
                 if ("setSectionNode".equals(name) && "(J)V".equals(desc)) {

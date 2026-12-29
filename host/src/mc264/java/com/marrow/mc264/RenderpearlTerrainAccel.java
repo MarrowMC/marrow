@@ -405,6 +405,23 @@ public final class RenderpearlTerrainAccel {
     private static SectionRenderDispatcher.RenderSection[] deferredDirty =
         new SectionRenderDispatcher.RenderSection[64];
     private static int deferredDirtyCount;
+    /** Maximum distinct dirty section nodes queued between extractions before falling back to a full scan. */
+    static final int MAX_PENDING_DIRTY_NODES = 128;
+    private static final int MAX_DIRTY_VIS_INDEX = 16_384;
+    private static final Object DIRTY_QUEUE_LOCK = new Object();
+    private static final long[] pendingDirtyNodes = new long[MAX_PENDING_DIRTY_NODES];
+    private static int pendingDirtyCount;
+    private static volatile boolean pendingDirtyOverflow = true;
+    private static final long[] dirtyDrainScratch = new long[MAX_PENDING_DIRTY_NODES];
+    private static final int[] dirtyVisIdxScratch = new int[MAX_PENDING_DIRTY_NODES];
+    private static final Long2IntOpenHashMap dirtyVisIndex = new Long2IntOpenHashMap(256);
+    private static long dirtyVisIndexEpoch = -1L;
+    private static ObjectArrayList<SectionRenderDispatcher.RenderSection> dirtyVisIndexRef;
+    private static int dirtyVisIndexSize = -1;
+
+    static {
+        dirtyVisIndex.defaultReturnValue(-1);
+    }
 
     // Render-thread-only translucent resort skip state.
     private static int lastResortBx = Integer.MIN_VALUE;
@@ -582,9 +599,76 @@ public final class RenderpearlTerrainAccel {
         VH_MESH_EPOCH.getAndAdd(1L);
     }
 
-    /** Atomically increments {@link #dirtyMutationEpoch}. */
+    /**
+     * Atomically increments {@link #dirtyMutationEpoch} and forces the next
+     * {@link #tryExtractDirtySections} call to run a full scan (used for tracker construction,
+     * section-node reassignment, and level reset).
+     */
     public static void bumpDirtyMutationEpoch() {
-        VH_DIRTY_EPOCH.getAndAdd(1L);
+        synchronized (DIRTY_QUEUE_LOCK) {
+            pendingDirtyOverflow = true;
+            pendingDirtyCount = 0;
+            VH_DIRTY_EPOCH.getAndAdd(1L);
+        }
+    }
+
+    /**
+     * Hooked at the tail of {@code SectionUpdateTracker$SectionDirtyState.setDirty(boolean)}.
+     * Records {@code sectionNode} in the bounded, deduplicated pending queue (overflowing cleanly
+     * to a full scan past {@link #MAX_PENDING_DIRTY_NODES}) and bumps {@link #dirtyMutationEpoch}.
+     */
+    public static void onSectionMarkedDirty(long sectionNode) {
+        if (!terrainRebuildEnabled || DISABLE_DIRTY_SCAN) {
+            pendingDirtyOverflow = true;
+            VH_DIRTY_EPOCH.getAndAdd(1L);
+            return;
+        }
+        synchronized (DIRTY_QUEUE_LOCK) {
+            if (!pendingDirtyOverflow) {
+                int c = pendingDirtyCount;
+                boolean dup = false;
+                for (int i = 0; i < c; i++) {
+                    if (pendingDirtyNodes[i] == sectionNode) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    if (c < MAX_PENDING_DIRTY_NODES) {
+                        pendingDirtyNodes[c] = sectionNode;
+                        pendingDirtyCount = c + 1;
+                    } else {
+                        pendingDirtyOverflow = true;
+                        pendingDirtyCount = 0;
+                    }
+                }
+            }
+            VH_DIRTY_EPOCH.getAndAdd(1L);
+        }
+    }
+
+    /**
+     * Atomically drains the pending dirty-node queue into {@code out} (length at least
+     * {@link #MAX_PENDING_DIRTY_NODES}) and writes the matching {@link #dirtyMutationEpoch} to
+     * {@code epochOut[0]} when non-null. Returns the drained count, or {@code -1} when overflowed
+     * (requiring a full scan).
+     */
+    static int drainPendingDirtyNodes(long[] out, long[] epochOut) {
+        synchronized (DIRTY_QUEUE_LOCK) {
+            if (epochOut != null) {
+                epochOut[0] = dirtyMutationEpoch;
+            }
+            int drained = -1;
+            if (!pendingDirtyOverflow) {
+                drained = pendingDirtyCount;
+                if (drained > 0) {
+                    System.arraycopy(pendingDirtyNodes, 0, out, 0, drained);
+                }
+            }
+            pendingDirtyCount = 0;
+            pendingDirtyOverflow = false;
+            return drained;
+        }
     }
 
     /** Atomically increments {@link #occInvalidateEpoch}. */
@@ -634,6 +718,11 @@ public final class RenderpearlTerrainAccel {
             hasAnyAllOpaqueSection = false;
         }
         clearDeferredDirty();
+        dirtyVisIndex.clear();
+        dirtyVisIndex.trim(256);
+        dirtyVisIndexEpoch = -1L;
+        dirtyVisIndexRef = null;
+        dirtyVisIndexSize = -1;
         lastDirtyTracker = null;
         lastDirtyEpoch = -1L;
         lastDirtyVisEpoch = -1L;
@@ -2972,10 +3061,118 @@ public final class RenderpearlTerrainAccel {
             extractDeferredDirty(tracker, level, levelRenderState.sectionUpdateRenderStates);
             return true;
         }
-        extractAllDirty(tracker, level, levelRenderer, levelRenderState.sectionUpdateRenderStates);
+        int drained;
+        synchronized (DIRTY_QUEUE_LOCK) {
+            de = dirtyMutationEpoch;
+            if (!pendingDirtyOverflow) {
+                drained = pendingDirtyCount;
+                if (drained > 0) {
+                    System.arraycopy(pendingDirtyNodes, 0, dirtyDrainScratch, 0, drained);
+                }
+            } else {
+                drained = -1;
+            }
+            pendingDirtyCount = 0;
+            pendingDirtyOverflow = false;
+        }
+        ObjectArrayList<SectionRenderDispatcher.RenderSection> vis = levelRenderer.visibleSections();
+        List<SectionUpdateRenderState> out = levelRenderState.sectionUpdateRenderStates;
+        boolean handled = false;
+        if (drained >= 0
+            && deferredDirtyCount == 0
+            && tracker == lastDirtyTracker
+            && ve == lastDirtyVisEpoch
+            && dirtyVisIndexEpoch == ve
+            && vis == dirtyVisIndexRef
+            && vis.size() == dirtyVisIndexSize) {
+            handled = extractChangedDirty(tracker, level, vis, drained, out);
+        }
+        if (!handled) {
+            extractAllDirty(tracker, level, vis, ve, out);
+        }
         lastDirtyTracker = tracker;
         lastDirtyEpoch = de;
         lastDirtyVisEpoch = ve;
+        return true;
+    }
+
+    /**
+     * Resolves {@code drained} unique dirty section nodes against {@link #dirtyVisIndex} and
+     * writes their sorted {@code visibleSections} indices into {@code idxOut}. Returns the count of
+     * visible hits, or {@code -1} if an unexpected in-place mutation of {@code vis} is detected.
+     */
+    static int resolveChangedDirtyIndices(
+        long[] nodes, int drained, Long2IntOpenHashMap visIndex,
+        Object[] elems, int visSize, int[] idxOut
+    ) {
+        int hits = 0;
+        for (int i = 0; i < drained; i++) {
+            long node = nodes[i];
+            int vi = visIndex.get(node);
+            if (vi < 0) {
+                continue;
+            }
+            if (vi >= visSize) {
+                return -1;
+            }
+            SectionRenderDispatcher.RenderSection sec = (SectionRenderDispatcher.RenderSection) elems[vi];
+            if (sec == null || sec.getSectionNode() != node) {
+                return -1;
+            }
+            idxOut[hits++] = vi;
+        }
+        if (hits > 1) {
+            Arrays.sort(idxOut, 0, hits);
+        }
+        return hits;
+    }
+
+    private static boolean extractChangedDirty(
+        SectionUpdateTracker tracker,
+        ClientLevel level,
+        ObjectArrayList<SectionRenderDispatcher.RenderSection> vis,
+        int drained,
+        List<SectionUpdateRenderState> out
+    ) {
+        if (drained == 0) {
+            statDirtyScansSkipped++;
+            return true;
+        }
+        Object[] elems = vis.elements();
+        int hits = resolveChangedDirtyIndices(
+            dirtyDrainScratch, drained, dirtyVisIndex, elems, vis.size(), dirtyVisIdxScratch);
+        if (hits < 0) {
+            return false;
+        }
+        if (hits == 0) {
+            statDirtyScansSkipped++;
+            return true;
+        }
+        RenderRegionCache cache = null;
+        int prevVi = -1;
+        for (int k = 0; k < hits; k++) {
+            int vi = dirtyVisIdxScratch[k];
+            if (vi == prevVi) {
+                continue;
+            }
+            prevVi = vi;
+            SectionRenderDispatcher.RenderSection sec = (SectionRenderDispatcher.RenderSection) elems[vi];
+            long node = sec.getSectionNode();
+            SectionUpdateTracker.SectionDirtyState ds = tracker.getDirtyState(node);
+            if (ds == null || !ds.isDirty()) {
+                continue;
+            }
+            if (sec.sectionMesh.get() == CompiledSectionMesh.UNCOMPILED
+                && !tracker.hasAllNeighbors(level, node)) {
+                pushDeferredDirty(sec);
+                continue;
+            }
+            if (cache == null) {
+                cache = new RenderRegionCache();
+            }
+            out.add(new SectionUpdateRenderState(node, ds.isDirtyFromPlayer(), cache.createRegion(level, node)));
+            ds.setNotDirty();
+        }
         return true;
     }
 
@@ -3013,18 +3210,34 @@ public final class RenderpearlTerrainAccel {
     private static void extractAllDirty(
         SectionUpdateTracker tracker,
         ClientLevel level,
-        LevelRenderer levelRenderer,
+        ObjectArrayList<SectionRenderDispatcher.RenderSection> vis,
+        long ve,
         List<SectionUpdateRenderState> out
     ) {
         statDirtyScansFull++;
         clearDeferredDirty();
-        ObjectArrayList<SectionRenderDispatcher.RenderSection> vis = levelRenderer.visibleSections();
         int n = vis.size();
         Object[] elems = vis.elements();
+        boolean rebuildIdx = n <= MAX_DIRTY_VIS_INDEX
+            && (dirtyVisIndexEpoch != ve || dirtyVisIndexRef != vis || dirtyVisIndexSize != n);
+        if (rebuildIdx) {
+            dirtyVisIndex.clear();
+            dirtyVisIndexEpoch = ve;
+            dirtyVisIndexRef = vis;
+            dirtyVisIndexSize = n;
+        } else if (n > MAX_DIRTY_VIS_INDEX) {
+            dirtyVisIndex.clear();
+            dirtyVisIndexEpoch = -1L;
+            dirtyVisIndexRef = null;
+            dirtyVisIndexSize = -1;
+        }
         RenderRegionCache cache = null;
         for (int i = 0; i < n; i++) {
             SectionRenderDispatcher.RenderSection sec = (SectionRenderDispatcher.RenderSection) elems[i];
             long node = sec.getSectionNode();
+            if (rebuildIdx) {
+                dirtyVisIndex.put(node, i);
+            }
             SectionUpdateTracker.SectionDirtyState ds = tracker.getDirtyState(node);
             if (ds == null || !ds.isDirty()) {
                 continue;

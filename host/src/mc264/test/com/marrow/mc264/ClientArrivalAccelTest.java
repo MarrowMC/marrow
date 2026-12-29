@@ -1268,5 +1268,53 @@ public final class ClientArrivalAccelTest {
         dsAnim.beginRebuild();
         check(!dsAnim.curAnyAnimated && dsAnim.animCount == 0,
             "i3934: beginRebuild resets curAnyAnimated");
+
+        // #3937: Bounded, deduplicated pending dirty-node queue, overflow/reassignment fallback,
+        // and visible-index resolution (0 hits for off-screen nodes, sorted visibleSections order,
+        // and -1 fallback on unexpected in-place mutation).
+        boolean prevRb = RenderpearlTerrainAccel.terrainRebuildEnabled;
+        try {
+            RenderpearlTerrainAccel.terrainRebuildEnabled = true;
+            long[] drainedBuf = new long[RenderpearlTerrainAccel.MAX_PENDING_DIRTY_NODES];
+            long[] epOut = new long[1];
+            // Reset to clean (non-overflowed) state.
+            RenderpearlTerrainAccel.drainPendingDirtyNodes(drainedBuf, epOut);
+            // 54 setDirty calls across 27 distinct nodes (2x duplicates) collapse to 27.
+            for (int r = 0; r < 2; r++) {
+                for (int i = 0; i < 27; i++) {
+                    RenderpearlTerrainAccel.onSectionMarkedDirty(1000L + i);
+                }
+            }
+            int d27 = RenderpearlTerrainAccel.drainPendingDirtyNodes(drainedBuf, epOut);
+            check(d27 == 27, "i3937: 54 duplicate dirty calls collapse to 27, got " + d27);
+            // Overflow past MAX_PENDING_DIRTY_NODES returns -1 (forces full scan), then resets.
+            for (int i = 0; i <= RenderpearlTerrainAccel.MAX_PENDING_DIRTY_NODES; i++) {
+                RenderpearlTerrainAccel.onSectionMarkedDirty(5000L + i);
+            }
+            check(RenderpearlTerrainAccel.drainPendingDirtyNodes(drainedBuf, epOut) == -1,
+                "i3937: overflow past MAX_PENDING_DIRTY_NODES requests full scan");
+            check(RenderpearlTerrainAccel.drainPendingDirtyNodes(drainedBuf, epOut) == 0,
+                "i3937: drain after overflow resets to empty");
+            // bumpDirtyMutationEpoch (reassignment / tracker init / reset) forces full scan.
+            RenderpearlTerrainAccel.onSectionMarkedDirty(42L);
+            RenderpearlTerrainAccel.bumpDirtyMutationEpoch();
+            check(RenderpearlTerrainAccel.drainPendingDirtyNodes(drainedBuf, epOut) == -1,
+                "i3937: bumpDirtyMutationEpoch forces full scan");
+
+            // resolveChangedDirtyIndices: off-screen -> 0 hits; stale/null slot -> -1 fallback.
+            var visIdx = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+            visIdx.defaultReturnValue(-1);
+            for (int i = 0; i < 310; i++) visIdx.put(10_000L + i, i);
+            int[] idxOut = new int[16];
+            check(RenderpearlTerrainAccel.resolveChangedDirtyIndices(
+                new long[] { 999L, 888L, 777L }, 3, visIdx, new Object[310], 310, idxOut) == 0,
+                "i3937: off-screen dirty nodes produce 0 visible hits");
+            check(RenderpearlTerrainAccel.resolveChangedDirtyIndices(
+                new long[] { 10_005L }, 1, visIdx, new Object[310], 310, idxOut) == -1,
+                "i3937: null/stale visibleSections entry falls back to full scan");
+            RenderpearlTerrainAccel.onLevelReset();
+        } finally {
+            RenderpearlTerrainAccel.terrainRebuildEnabled = prevRb;
+        }
     }
 }
