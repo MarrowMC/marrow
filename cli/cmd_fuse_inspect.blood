@@ -1583,6 +1583,7 @@ priv fn fuse_mc_candidates(mods_dir: str, sdk_root: str) -> Result<Vec<str>, str
         .Ok { .. } => (),
         .Err { error } => return .Err(move error),
     }
+    let initial_mod_count: u64 = mods.len()
     match fuse_resolve_sdk_manifest_deps(sdk_root, mut mods, mut mod_dirs) {
         .Ok { .. } => (),
         .Err { error } => return .Err(move error),
@@ -1590,11 +1591,22 @@ priv fn fuse_mc_candidates(mods_dir: str, sdk_root: str) -> Result<Vec<str>, str
     if mods.len() == 0u64 {
         return .Err(fuse_no_manifest_err(mods_dir))
     }
-    match fuse_check_mod_count(mods.len()) {
+    match fuse_check_mod_count(fuse_count_distinct_mod_ids(mods, initial_mod_count)) {
         .Ok { .. } => (),
         .Err { error } => return .Err(move error),
     }
     require_common_mc_versions(mods)
+}
+
+priv fn fuse_count_distinct_mod_ids(mods: Vec<manifest.ModManifest>, limit: u64) -> u64 {
+    let n: u64 = if limit < mods.len() { limit } else { mods.len() }
+    let seen: Set<str> = Set.new<str>()
+    let i: u64 = 0u64
+    while i < n {
+        let _ins: bool = seen.insert(mods[i].id.clone())
+        i += 1u64
+    }
+    seen.len()
 }
 
 priv fn fuse_check_mod_count(count: u64) -> Result<(), str> {
@@ -1694,7 +1706,7 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
     if mods.len() == 0u64 {
         return empty_fuse_run_err(fuse_no_manifest_err(mods_dir))
     }
-    match fuse_check_mod_count(mods.len()) {
+    match fuse_check_mod_count(fuse_count_distinct_mod_ids(mods, initial_mod_count)) {
         .Ok { .. } => (),
         .Err { error } => return empty_fuse_run_err(error),
     }
@@ -1703,6 +1715,10 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
     let allowed_caps: u64 = if allow_host_caps { manifest.CAP_HOST_MASK } else { 0u64 }
     let solved: manifest.ResolvedPackV2 = match fuse_solve_with_sdk_compat(mods, initial_mod_count, mc_ver, allowed_caps, extra.allow_external_deps, wire.MARROW_VERSION) {
         .Ok { value } => move value,
+        .Err { error } => return empty_fuse_run_err(error),
+    }
+    match fuse_check_mod_count(solved.order.len()) {
+        .Ok { .. } => (),
         .Err { error } => return empty_fuse_run_err(error),
     }
     let cfg_chk_i: u64 = 0u64
@@ -10865,7 +10881,7 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
     if mods.len() == 0u64 {
         return .Err(fuse_no_manifest_err(mods_dir))
     }
-    match fuse_check_mod_count(mods.len()) {
+    match fuse_check_mod_count(fuse_count_distinct_mod_ids(mods, initial_mod_count)) {
         .Ok { .. } => (),
         .Err { error } => return .Err(move error),
     }
@@ -10874,6 +10890,10 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
     let allowed_caps: u64 = if allow_host_caps { manifest.CAP_HOST_MASK } else { 0u64 }
     let solved: manifest.ResolvedPackV2 = match fuse_solve_with_sdk_compat(mods, initial_mod_count, mc_ver, allowed_caps, extra.allow_external_deps, wire.MARROW_VERSION) {
         .Ok { value } => move value,
+        .Err { error } => return .Err(move error),
+    }
+    match fuse_check_mod_count(solved.order.len()) {
+        .Ok { .. } => (),
         .Err { error } => return .Err(move error),
     }
     let solve_ns: u64 = std.sys.Clock.now() - t_solve0
@@ -11240,7 +11260,7 @@ priv fn compile_mods_to_bmod_with_diag(
         .Ok { .. } => (),
         .Err { error } => return .Err(move error),
     }
-    match fuse_check_mod_count(mods.len()) {
+    match fuse_check_mod_count(fuse_count_distinct_mod_ids(mods, initial_mod_count)) {
         .Ok { .. } => (),
         .Err { error } => return .Err(move error),
     }
@@ -11259,6 +11279,10 @@ priv fn compile_mods_to_bmod_with_diag(
     let allowed_caps: u64 = if allow_host_caps { manifest.CAP_HOST_MASK } else { 0u64 }
     let solved: manifest.ResolvedPackV2 = match fuse_solve_with_sdk_compat(mods, initial_mod_count, mc_ver, allowed_caps, allow_external_deps, wire.MARROW_VERSION) {
         .Ok { value } => move value,
+        .Err { error } => return .Err(move error),
+    }
+    match fuse_check_mod_count(solved.order.len()) {
+        .Ok { .. } => (),
         .Err { error } => return .Err(move error),
     }
     let mc: str = solved.mc_code.clone()
@@ -19148,6 +19172,37 @@ test "issue_3362_fuse_excludes_kit_from_rejected_candidate" {
         assert used_run.summary.mod_count == 3u64
         assert (used_run.summary.union_caps & manifest.CAP_HUD) != 0u64
         assert used_run.summary.lock_text.contains("marrow/kits/studio")
+    }
+}
+
+test "issue_3367_fuse_does_not_charge_rejected_releases_to_slot_limit" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3367-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        // 205 distinct mod IDs x 5 candidate releases = 1,025 manifests, 205 selected slots.
+        let matrix: str = pjoin(base, "matrix")
+        let i: u64 = 1u64
+        while i <= 205u64 {
+            let j: u64 = 1u64
+            while j <= 5u64 {
+                let d: str = pjoin(matrix, "b${i}r${j}")
+                assert fs_write_text(
+                    pjoin(d, "marrow.blood"),
+                    "Mod { id: \"b${i}\" version: \"0.2.${j}\" mc: [\"26.4.1\"] caps: [] hooks: [] deps: [] }\n",
+                )
+                j += 1u64
+            }
+            i += 1u64
+        }
+        // `fuse_mods_from_dir_opts` exercises `fuse_mc_candidates` (no explicit --mc) as well as solve.
+        let mrun: FuseRunResult = fuse_mods_from_dir_opts(matrix, false, false)
+        assert mrun.summary.err.len() == 0u64
+        assert mrun.summary.mod_count == 205u64
+        assert pack.mod_count(mrun.summary.image.view_of()) == 205u32
+        assert mrun.summary.lock_text.contains("\"0.2.5\"")
+        assert !mrun.summary.lock_text.contains("\"0.2.1\"")
     }
 }
 
