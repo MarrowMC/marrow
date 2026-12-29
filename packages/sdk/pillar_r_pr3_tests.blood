@@ -20,6 +20,54 @@ priv fn pr3_helpers_zero_alloc() -> bool {
     block_event_creaking_attacker(ev).bits == 0u64
 }
 
+test "issue_3695_sim_block_tint_batch_indexed_updates_and_clears" {
+    let pos: Vec<i32> = Vec.filled<i32>(3u64 * 4096u64, 64i32)
+    for i in 0u64..4096u64 {
+        pos[3u64 * i] = i.to_i32() - 2048i32
+        pos[3u64 * i + 2u64] = -5i32
+    }
+    let head_batch: [i32] = pos.view_of()[0u64..384u64]
+    let others: [i32] = pos.view_of()[384u64..(3u64 * 4096u64)]
+    let empty: [i32; 0] = []
+
+    let s = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        // Insert 3,968 entries first, then 128 target entries at the tail, and repaint the tail 64 times.
+        sim_set_active_mod_slot(s, 1u16)
+        assert Gpu.set_block_tint_batch(0i32, 0x5533_DDFFu32, others) == 3968u32
+        assert Gpu.set_block_tint_batch(0i32, 0x5533_DDFFu32, head_batch) == 128u32
+        for k in 0u32..64u32 {
+            assert Gpu.set_block_tint_batch(0i32, 0x22AA_00FFu32 + (k << 8u32), head_batch) == 128u32
+        }
+        // Owner-scoped clear: slot 2 cannot remove slot 1's entries.
+        sim_set_active_mod_slot(s, 2u16)
+        assert Gpu.set_block_tint_batch(0i32, 0u32, head_batch) == 0u32
+        // Slot 1 removes the very first-inserted entry (swap-removing the tail) and updates the tail again.
+        sim_set_active_mod_slot(s, 1u16)
+        assert Gpu.set_block_tint_batch(0i32, 0u32, others[0u64..3u64]) == 1u32
+        assert Gpu.set_block_tint_batch(0i32, 0x1122_33FFu32, head_batch[381u64..384u64]) == 1u32
+        assert Gpu.set_block_tint_batch(0i32, 0u32, empty) == 4095u32
+
+        // Same check for per-layer tints (layer 1).
+        assert Gpu.set_block_tint_layer_batch(0i32, 1u8, 0x5533_DDFFu32, others) == 3968u32
+        assert Gpu.set_block_tint_layer_batch(0i32, 1u8, 0x5533_DDFFu32, head_batch) == 128u32
+        for k in 0u32..64u32 {
+            assert Gpu.set_block_tint_layer_batch(0i32, 1u8, 0x22AA_00FFu32 + (k << 8u32), head_batch) == 128u32
+        }
+        assert sim_block_tint_layer_at(s, 0i32, head_batch[0u64], 64i32, -5i32, 1u8) == .Some(0x22AA_3FFFu32)
+        assert sim_block_tint_layer_at(s, 0i32, head_batch[381u64], 64i32, -5i32, 1u8) == .Some(0x22AA_3FFFu32)
+        // Swap-remove repairs moved tail entry's index.
+        assert Gpu.set_block_tint_layer_batch(0i32, 1u8, 0u32, others[0u64..3u64]) == 1u32
+        assert sim_block_tint_layer_at(s, 0i32, others[0u64], 64i32, -5i32, 1u8) is .None
+        assert sim_block_tint_layer_at(s, 0i32, head_batch[381u64], 64i32, -5i32, 1u8) == .Some(0x22AA_3FFFu32)
+        sim_set_active_mod_slot(s, 2u16)
+        assert Gpu.set_block_tint_layer_batch(0i32, 1u8, 0u32, empty) == 0u32
+        sim_set_active_mod_slot(s, 1u16)
+        assert Gpu.set_block_tint_layer_batch(0i32, 1u8, 0u32, empty) == 4095u32
+    }
+}
+
 test "pillar_r_pr3_layer_tints_creaking_bind_and_bev" {
     assert OP_GPU_SET_BLOCK_TINT_LAYER_BATCH == 0x0656u32
     assert OP_WW_ENTITY_BIND_HOME == 0x089Fu32

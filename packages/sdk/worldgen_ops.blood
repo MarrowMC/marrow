@@ -4418,8 +4418,7 @@ pub fn sim_transition_world_locked(mut st: SimState, next_identity: WorldIdentit
     st.block_policy.pending_ticket_chunks.clear()
     st.loaded_chunks_epoch = std.u64.saturating_add(st.loaded_chunks_epoch, 1u64)
     st.loaded_chunks_cache_valid = false
-    st.block_policy.tints.clear()
-    st.block_policy.layer_tints.clear()
+    sim_block_tints_clear_all_locked(mut st.block_policy)
     sim_clear_heightmaps_locked(mut st.client_vfx)
     st.client_vfx.climates.clear()
     st.client_vfx.climates_exact.clear()

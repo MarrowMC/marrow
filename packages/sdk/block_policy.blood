@@ -284,6 +284,8 @@ pub struct SimBlockPolicyState {
     pub blast_overrides: Vec<SimBlockBlastOverride>
     /// Active client-side per-position block tints.
     pub tints: Vec<SimBlockTint>
+    priv tint_index_map: Map<SimBlockTintKey, u64>
+    priv tint_indexed_len: u64
     /// Active per-block runtime `MBLX_*` flag-disable overrides.
     pub flag_overrides: Vec<SimBlockFlagOverride>
     /// Active per-position dynamic multi-AABB block shapes (`WorldWrite.set_block_shape`).
@@ -293,6 +295,8 @@ pub struct SimBlockPolicyState {
     priv shape_index_valid: bool
     /// Active client-side per-position, per-layer (`0..=7`) block-tint overrides.
     pub layer_tints: Vec<SimBlockLayerTint>
+    priv layer_tint_index_map: Map<SimBlockLayerTintKey, u64>
+    priv layer_tint_indexed_len: u64
     /// Active server-side `WorldWrite.entity_bind_home` bindings.
     pub home_bindings: Vec<SimEntityHomeBinding>
     /// Active server-side `WorldWrite.chunk_ticket` temporary chunk loading tickets.
@@ -746,12 +750,16 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         inside_effects: Vec.new<SimBlockTypeInsideEffect>(),
         blast_overrides: Vec.new<SimBlockBlastOverride>(),
         tints: Vec.new<SimBlockTint>(),
+        tint_index_map: Map.new<SimBlockTintKey, u64>(),
+        tint_indexed_len: 0u64,
         flag_overrides: Vec.new<SimBlockFlagOverride>(),
         shapes: Vec.new<SimBlockShape>(),
         shape_index: Map.new<u64, u64>(),
         shape_index_len: 0u64,
         shape_index_valid: true,
         layer_tints: Vec.new<SimBlockLayerTint>(),
+        layer_tint_index_map: Map.new<SimBlockLayerTintKey, u64>(),
+        layer_tint_indexed_len: 0u64,
         home_bindings: Vec.new<SimEntityHomeBinding>(),
         chunk_tickets: Vec.new<SimChunkTicket>(),
         ticking_chunk_tickets: Vec.new<SimChunkTicket>(),
@@ -1040,6 +1048,89 @@ pub fn sim_set_block_blast_resistance_locked(
     true
 }
 
+@derive(Copy, Eq, Hash)
+priv struct SimBlockTintKey {
+    priv dim: i32
+    priv x: i32
+    priv y: i32
+    priv z: i32
+}
+
+@derive(Copy, Eq, Hash)
+priv struct SimBlockLayerTintKey {
+    priv dim: i32
+    priv x: i32
+    priv y: i32
+    priv z: i32
+    priv tint_index: u8
+}
+
+priv fn sim_tint_index_ensure(mut st: SimBlockPolicyState) {
+    if st.tint_indexed_len == st.tints.len() {
+        return
+    }
+    st.tint_index_map.clear()
+    let i: u64 = 0u64
+    while i < st.tints.len() {
+        let t: SimBlockTint = st.tints[i]
+        let k: SimBlockTintKey = SimBlockTintKey { dim: t.dim, x: t.x, y: t.y, z: t.z }
+        if !st.tint_index_map.contains(k) {
+            st.tint_index_map.insert(k, i)
+        }
+        i += 1u64
+    }
+    st.tint_indexed_len = st.tints.len()
+}
+
+priv fn sim_tint_swap_remove(mut st: SimBlockPolicyState, idx: u64) {
+    let cur: SimBlockTint = st.tints[idx]
+    let _ = st.tint_index_map.remove(SimBlockTintKey { dim: cur.dim, x: cur.x, y: cur.y, z: cur.z })
+    let _rm = st.tints.swap_remove(idx) ?? SimBlockTint { owner_slot: 0u32, dim: 0i32, x: 0i32, y: 0i32, z: 0i32, tint_rgba: 0u32 }
+    if idx < st.tints.len() {
+        let mv: SimBlockTint = st.tints[idx]
+        st.tint_index_map.insert(SimBlockTintKey { dim: mv.dim, x: mv.x, y: mv.y, z: mv.z }, idx)
+    }
+    st.tint_indexed_len = st.tints.len()
+}
+
+priv fn sim_layer_tint_index_ensure(mut st: SimBlockPolicyState) {
+    if st.layer_tint_indexed_len == st.layer_tints.len() {
+        return
+    }
+    st.layer_tint_index_map.clear()
+    let i: u64 = 0u64
+    while i < st.layer_tints.len() {
+        let t: SimBlockLayerTint = st.layer_tints[i]
+        let k: SimBlockLayerTintKey = SimBlockLayerTintKey { dim: t.dim, x: t.x, y: t.y, z: t.z, tint_index: t.tint_index }
+        if !st.layer_tint_index_map.contains(k) {
+            st.layer_tint_index_map.insert(k, i)
+        }
+        i += 1u64
+    }
+    st.layer_tint_indexed_len = st.layer_tints.len()
+}
+
+priv fn sim_layer_tint_swap_remove(mut st: SimBlockPolicyState, idx: u64) {
+    let cur: SimBlockLayerTint = st.layer_tints[idx]
+    let _ = st.layer_tint_index_map.remove(SimBlockLayerTintKey { dim: cur.dim, x: cur.x, y: cur.y, z: cur.z, tint_index: cur.tint_index })
+    let _rm = st.layer_tints.swap_remove(idx) ?? SimBlockLayerTint { owner_slot: 0u32, dim: 0i32, x: 0i32, y: 0i32, z: 0i32, tint_index: 0u8, tint_rgba: 0u32 }
+    if idx < st.layer_tints.len() {
+        let mv: SimBlockLayerTint = st.layer_tints[idx]
+        st.layer_tint_index_map.insert(SimBlockLayerTintKey { dim: mv.dim, x: mv.x, y: mv.y, z: mv.z, tint_index: mv.tint_index }, idx)
+    }
+    st.layer_tint_indexed_len = st.layer_tints.len()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_block_tints_clear_all_locked(mut st: SimBlockPolicyState) {
+    st.tints.clear()
+    st.tint_index_map.clear()
+    st.tint_indexed_len = 0u64
+    st.layer_tints.clear()
+    st.layer_tint_index_map.clear()
+    st.layer_tint_indexed_len = 0u64
+}
+
 /// Applies `Gpu.set_block_tint_batch` against `SimBlockPolicyState`.
 pub fn sim_set_block_tint_batch_locked(
     mut st: SimBlockPolicyState,
@@ -1057,26 +1148,19 @@ pub fn sim_set_block_tint_batch_locked(
         }
         return 0u32
     }
+    sim_tint_index_ensure(mut st)
     let applied: u32 = 0u32
     let i: u64 = 0u64
     while i < count {
         let x: i32 = coords[i * 3u64]
         let y: i32 = coords[i * 3u64 + 1u64]
         let z: i32 = coords[i * 3u64 + 2u64]
-        let found: Option<u64> = .None
-        let j: u64 = 0u64
-        while j < st.tints.len() {
-            let t: SimBlockTint = st.tints[j]
-            if t.dim == dim && t.x == x && t.y == y && t.z == z {
-                found = .Some(j)
-                break
-            }
-            j += 1u64
-        }
+        let key: SimBlockTintKey = SimBlockTintKey { dim, x, y, z }
+        let found: Option<u64> = st.tint_index_map.lookup(key)
         if tint_rgba == 0u32 {
             if found is .Some(idx) {
                 if st.tints[idx].owner_slot == slot {
-                    let _rm = st.tints.swap_remove(idx) ?? SimBlockTint { owner_slot: 0u32, dim: 0i32, x: 0i32, y: 0i32, z: 0i32, tint_rgba: 0u32 }
+                    sim_tint_swap_remove(mut st, idx)
                     applied += 1u32
                 }
             }
@@ -1084,7 +1168,10 @@ pub fn sim_set_block_tint_batch_locked(
             st.tints[idx] = SimBlockTint { owner_slot: slot, dim, x, y, z, tint_rgba }
             applied += 1u32
         } else if st.tints.len() + st.layer_tints.len() < BLOCK_TINT_MAX_ENTRIES {
+            let idx: u64 = st.tints.len()
             st.tints.push(SimBlockTint { owner_slot: slot, dim, x, y, z, tint_rgba })
+            st.tint_index_map.insert(key, idx)
+            st.tint_indexed_len = st.tints.len()
             applied += 1u32
         }
         i += 1u64
@@ -1524,26 +1611,19 @@ pub fn sim_set_block_tint_layer_batch_locked(
         }
         return 0u32
     }
+    sim_layer_tint_index_ensure(mut st)
     let applied: u32 = 0u32
     let i: u64 = 0u64
     while i < count {
         let x: i32 = coords[i * 3u64]
         let y: i32 = coords[i * 3u64 + 1u64]
         let z: i32 = coords[i * 3u64 + 2u64]
-        let found: Option<u64> = .None
-        let j: u64 = 0u64
-        while j < st.layer_tints.len() {
-            let t: SimBlockLayerTint = st.layer_tints[j]
-            if t.dim == dim && t.x == x && t.y == y && t.z == z && t.tint_index == tint_index {
-                found = .Some(j)
-                break
-            }
-            j += 1u64
-        }
+        let key: SimBlockLayerTintKey = SimBlockLayerTintKey { dim, x, y, z, tint_index }
+        let found: Option<u64> = st.layer_tint_index_map.lookup(key)
         if tint_rgba == 0u32 {
             if found is .Some(idx) {
                 if st.layer_tints[idx].owner_slot == slot {
-                    let _rm = st.layer_tints.swap_remove(idx) ?? SimBlockLayerTint { owner_slot: 0u32, dim: 0i32, x: 0i32, y: 0i32, z: 0i32, tint_index: 0u8, tint_rgba: 0u32 }
+                    sim_layer_tint_swap_remove(mut st, idx)
                     applied += 1u32
                 }
             }
@@ -1551,7 +1631,10 @@ pub fn sim_set_block_tint_layer_batch_locked(
             st.layer_tints[idx] = SimBlockLayerTint { owner_slot: slot, dim, x, y, z, tint_index, tint_rgba }
             applied += 1u32
         } else if st.tints.len() + st.layer_tints.len() < BLOCK_TINT_MAX_ENTRIES {
+            let idx: u64 = st.layer_tints.len()
             st.layer_tints.push(SimBlockLayerTint { owner_slot: slot, dim, x, y, z, tint_index, tint_rgba })
+            st.layer_tint_index_map.insert(key, idx)
+            st.layer_tint_indexed_len = st.layer_tints.len()
             applied += 1u32
         }
         i += 1u64
@@ -1561,11 +1644,12 @@ pub fn sim_set_block_tint_layer_batch_locked(
 
 /// Clears client-side per-position block tints on `tint_index` owned by `slot`.
 pub fn sim_block_tint_layer_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32, tint_index: u8) -> u32 {
+    sim_layer_tint_index_ensure(mut st)
     let removed: u32 = 0u32
     let i: u64 = 0u64
     while i < st.layer_tints.len() {
         if st.layer_tints[i].owner_slot == slot && st.layer_tints[i].tint_index == tint_index {
-            let _rm = st.layer_tints.swap_remove(i) ?? SimBlockLayerTint { owner_slot: 0u32, dim: 0i32, x: 0i32, y: 0i32, z: 0i32, tint_index: 0u8, tint_rgba: 0u32 }
+            sim_layer_tint_swap_remove(mut st, i)
             removed += 1u32
         } else {
             i += 1u64
@@ -1577,13 +1661,10 @@ pub fn sim_block_tint_layer_clear_slot_locked(mut st: SimBlockPolicyState, slot:
 /// Returns the simulated per-layer `0xRRGGBBAA` tint override at `(dim, x, y, z, tint_index)`, if any.
 pub fn sim_block_tint_layer_at(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, x: i32, y: i32, z: i32, tint_index: u8) -> Option<u32> {
     std.sync.Shared.with_mutex<SimState, Option<u32>>(s, |mut st: SimState| -> Option<u32> {
-        let i: u64 = 0u64
-        while i < st.block_policy.layer_tints.len() {
-            let t: SimBlockLayerTint = st.block_policy.layer_tints[i]
-            if t.dim == dim && t.x == x && t.y == y && t.z == z && t.tint_index == tint_index {
-                return .Some(t.tint_rgba)
-            }
-            i += 1u64
+        sim_layer_tint_index_ensure(mut st.block_policy)
+        let key: SimBlockLayerTintKey = SimBlockLayerTintKey { dim, x, y, z, tint_index }
+        if st.block_policy.layer_tint_index_map.lookup(key) is .Some(idx) {
+            return .Some(st.block_policy.layer_tints[idx].tint_rgba)
         }
         .None
     })
@@ -1857,11 +1938,13 @@ pub fn sim_chunk_ticket_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u
 
 /// Clears all client-side per-position block tints (all-quad and per-layer) owned by `slot`.
 pub fn sim_block_tint_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32) -> u32 {
+    sim_tint_index_ensure(mut st)
+    sim_layer_tint_index_ensure(mut st)
     let removed: u32 = 0u32
     let i: u64 = 0u64
     while i < st.tints.len() {
         if st.tints[i].owner_slot == slot {
-            let _rm = st.tints.swap_remove(i) ?? SimBlockTint { owner_slot: 0u32, dim: 0i32, x: 0i32, y: 0i32, z: 0i32, tint_rgba: 0u32 }
+            sim_tint_swap_remove(mut st, i)
             removed += 1u32
         } else {
             i += 1u64
@@ -1870,7 +1953,7 @@ pub fn sim_block_tint_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32) 
     i = 0u64
     while i < st.layer_tints.len() {
         if st.layer_tints[i].owner_slot == slot {
-            let _rm = st.layer_tints.swap_remove(i) ?? SimBlockLayerTint { owner_slot: 0u32, dim: 0i32, x: 0i32, y: 0i32, z: 0i32, tint_index: 0u8, tint_rgba: 0u32 }
+            sim_layer_tint_swap_remove(mut st, i)
             removed += 1u32
         } else {
             i += 1u64
