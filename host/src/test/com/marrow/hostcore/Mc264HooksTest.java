@@ -3875,6 +3875,9 @@ public final class Mc264HooksTest {
             cb.withMethodBody("hurtClient",
                 MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/damagesource/DamageSource;)Z"), pub, c ->
                     c.iconst_0().ireturn());
+            cb.withMethodBody("shouldRender",
+                MethodTypeDesc.ofDescriptor("(DDD)Z"), pub, c ->
+                    c.iconst_0().ireturn());
             cb.withMethodBody("collide", MethodTypeDesc.of(cdVec3, cdVec3), ClassFile.ACC_PRIVATE, c ->
                 c.aload(1).areturn());
             cb.withMethodBody("move",
@@ -12527,6 +12530,13 @@ public final class Mc264HooksTest {
                 "patched 26.4.1 LevelExtractor.lambda$getViewBlockingState$1 redirects isViewBlocking: " + vbInv);
         }
         if (Mc264Hooks.CLS_ENTITY.equals(internal)) {
+            Set<String> srInv = methodInvokes(patched, "shouldRender", "(DDD)Z");
+            check(srInv.contains(Mc264Hooks.DETACHED_CAM + ".shouldShowFarEntities"),
+                "i2278: client-patched 26.4.1 Entity.shouldRender(DDD) calls shouldShowFarEntities: " + srInv);
+            byte[] srvEnt = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvEnt != null && !methodInvokes(srvEnt, "shouldRender", "(DDD)Z")
+                    .contains(Mc264Hooks.DETACHED_CAM + ".shouldShowFarEntities"),
+                "i2278: dedicated-server Entity.shouldRender(DDD) does not reference Mc264DetachedCamera");
             Set<String> hpInv = methodInvokes(patched, "handlePortal", "()V");
             check(hpInv.contains(Mc264Hooks.SERVER_POLICY + ".onPortalGetDestination")
                     && !hpInv.contains("net/minecraft/world/entity/PortalProcessor.getPortalDestination"),

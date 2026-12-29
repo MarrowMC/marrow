@@ -157,6 +157,17 @@ public final class Mc264DetachedCamera {
         return (detachFlags & LodBridgeCodec.CAM_DETACH_ACTIVE) != 0;
     }
 
+    /**
+     * Client-only head veto (returning {@code true}) on {@code Entity.shouldRender(double, double, double)}.
+     * Bypasses vanilla's entity size/distance cutoff while {@link LodBridgeCodec#CAM_DETACH_SHOW_FAR_ENTITIES}
+     * is set on the active detached camera; frustum culling and other hidden checks remain active.
+     */
+    public static boolean shouldShowFarEntities() {
+        int fl = detachFlags;
+        return (fl & LodBridgeCodec.CAM_DETACH_ACTIVE) != 0
+            && (fl & LodBridgeCodec.CAM_DETACH_SHOW_FAR_ENTITIES) != 0;
+    }
+
     /** Returns the active {@code CAM_DETACH_*} bitmask. */
     public static int activeDetachFlags() {
         return detachFlags;

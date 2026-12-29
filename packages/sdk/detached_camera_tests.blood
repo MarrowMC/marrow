@@ -7,7 +7,7 @@ priv fn fc_t_zero_alloc_codecs() -> bool {
             | CAM_DETACH_SHOW_LOCAL_PLAYER | CAM_DETACH_OUTLINE_LOCAL_PLAYER
             | CAM_DETACH_HAND_FOLLOW_CAMERA | CAM_DETACH_HIDE_SUBMERSION_FOG
             | CAM_DETACH_HIDE_IN_BLOCK_OVERLAY | CAM_DETACH_PICK_FROM_CAMERA
-            | CAM_DETACH_SNAP_ROTATION,
+            | CAM_DETACH_SNAP_ROTATION | CAM_DETACH_SHOW_FAR_ENTITIES,
         prev_x: 1.0f64, prev_y: 64.0f64, prev_z: -2.0f64,
         x: 1.5f64, y: 64.5f64, z: -1.5f64,
         yaw: 180.0f32, pitch: 120.0f32,
@@ -47,7 +47,11 @@ test "pillar_k_fc_codecs_and_validation" {
     bad.flags = CAM_DETACH_SHOW_LOCAL_PLAYER
     assert !detached_camera_spec_valid(bad)
     // Unknown flag bit rejected.
-    bad.flags = CAM_DETACH_ACTIVE | (1u32 << 10u32)
+    bad.flags = CAM_DETACH_SHOW_FAR_ENTITIES
+    assert !detached_camera_spec_valid(bad)
+    bad.flags = CAM_DETACH_ACTIVE | CAM_DETACH_SHOW_FAR_ENTITIES
+    assert detached_camera_spec_valid(bad)
+    bad.flags = CAM_DETACH_ACTIVE | (1u32 << 11u32)
     assert !detached_camera_spec_valid(bad)
     // Non-finite yaw rejected.
     bad.flags = CAM_DETACH_ACTIVE

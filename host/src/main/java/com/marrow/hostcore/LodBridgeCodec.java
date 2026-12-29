@@ -169,7 +169,8 @@ public final class LodBridgeCodec {
     public static final int CAM_DETACH_HIDE_IN_BLOCK_OVERLAY = 1 << 7;
     public static final int CAM_DETACH_PICK_FROM_CAMERA = 1 << 8;
     public static final int CAM_DETACH_SNAP_ROTATION = 1 << 9;
-    public static final int CAM_DETACH_FLAG_MASK = (1 << 10) - 1;
+    public static final int CAM_DETACH_SHOW_FAR_ENTITIES = 1 << 10;
+    public static final int CAM_DETACH_FLAG_MASK = (1 << 11) - 1;
     /** Largest absolute detached camera coordinate in blocks (mirrors {@code marrow.CAMERA_COORD_MAX}). */
     public static final double CAMERA_COORD_MAX = 30_000_000.0;
 

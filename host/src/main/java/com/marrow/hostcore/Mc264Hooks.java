@@ -6413,6 +6413,13 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/client/renderer/state/LightmapRenderState;)V",
                 Arg.aload(1))
         )),
+        Map.entry(CLS_ENTITY, List.of(
+            // #2278: bypass Entity.shouldRender(DDD) distance cutoff while CAM_DETACH_SHOW_FAR_ENTITIES
+            // is active on the detached camera (client-only; frustum culling and hidden checks remain).
+            Hook.headVeto("shouldRender", "(DDD)Z",
+                DETACHED_CAM, "shouldShowFarEntities", "()Z",
+                false, true)
+        )),
         Map.entry(CLS_ENTITY_RENDER_DISPATCHER, List.of(
             Hook.headVeto("shouldRender",
                 "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/culling/Frustum;DDDF)Z",
