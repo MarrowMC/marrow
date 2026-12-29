@@ -2887,6 +2887,7 @@ public final class Mc264WorldgenAdditionsTest {
         private static final class MockHeightmap implements Mc264WorldgenAccelHooks.HeightmapBridge {
             final java.util.function.Predicate<net.minecraft.world.level.block.state.BlockState> pred;
             final int[] heights = new int[256];
+            final int[] writes = new int[256];
 
             MockHeightmap(java.util.function.Predicate<net.minecraft.world.level.block.state.BlockState> pred, int minY) {
                 this.pred = pred;
@@ -2894,7 +2895,11 @@ public final class Mc264WorldgenAdditionsTest {
             }
 
             @Override public Object marrow$isOpaque() { return pred; }
-            @Override public void marrow$setHeight(int x, int z, int y) { heights[(z << 4) | x] = y; }
+            @Override public void marrow$setHeight(int x, int z, int y) {
+                int idx = (z << 4) | x;
+                heights[idx] = y;
+                writes[idx]++;
+            }
         }
 
         @SuppressWarnings({"unchecked", "rawtypes"})
@@ -3062,10 +3067,184 @@ public final class Mc264WorldgenAdditionsTest {
                     }
                 }
             }
+            // #3977 (full CP): Repeated 4-bit rows with rotated air indices (palMask[0] != 0),
+            // section-boundary palette remaps sharing identical raw words, and never-matching predicate.
+            {
+                java.util.function.Predicate<net.minecraft.world.level.block.state.BlockState>[] p3977 =
+                    new java.util.function.Predicate[] {
+                        net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE.isOpaque(),
+                        net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR.isOpaque(),
+                        net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING.isOpaque(),
+                        net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES.isOpaque(),
+                        (java.util.function.Predicate<net.minecraft.world.level.block.state.BlockState>) s -> false
+                    };
+                var secs = new net.minecraft.world.level.chunk.LevelChunkSection[2];
+                var pals = new net.minecraft.world.level.chunk.Palette[2];
+                var stors = new net.minecraft.util.BitStorage[2];
+                // Upper section (s=1): id 0 = water, id 1 = air, id 2 = leaves (repeated across ly=15..0).
+                // Lower section (s=0): SAME raw word (all 0s), but id 0 = stone, id 1 = caveAir!
+                // Must NOT skip ly=15 of s=0 because palette changed across the section boundary.
+                List<net.minecraft.world.level.block.state.BlockState> upperList = List.of(water, air, leaves);
+                List<net.minecraft.world.level.block.state.BlockState> lowerList = List.of(stone, caveAir, bedrock);
+                for (int s = 0; s < 2; s++) {
+                    var biomes = new net.minecraft.world.level.chunk.PalettedContainer<>(biomeHolder, biomeStrategy);
+                    var states = new net.minecraft.world.level.chunk.PalettedContainer<>(air, blockStrategy);
+                    var sec = new net.minecraft.world.level.chunk.LevelChunkSection(states, biomes);
+                    var list = s == 1 ? upperList : lowerList;
+                    var sbs = new net.minecraft.util.SimpleBitStorage(4, 4096);
+                    for (int y = 0; y < 16; y++) {
+                        for (int z = 0; z < 16; z++) {
+                            for (int x = 0; x < 16; x++) {
+                                int id = (s == 1 && y >= 10) ? 1 : (s == 1 && z == 3 && (y == 5 || y == 4 || y == 3) ? 2 : 0);
+                                sec.setBlockState(x, y, z, list.get(id), false);
+                                sbs.set((y << 8) | (z << 4) | x, id);
+                            }
+                        }
+                    }
+                    secs[s] = sec;
+                    pals[s] = net.minecraft.world.level.chunk.LinearPalette.create(4, list);
+                    stors[s] = sbs;
+                }
+                var fastM = new MockHeightmap[p3977.length];
+                var refM = new MockHeightmap[p3977.length];
+                for (int p = 0; p < p3977.length; p++) {
+                    fastM[p] = new MockHeightmap(p3977[p], 0);
+                    refM[p] = new MockHeightmap(p3977[p], 0);
+                }
+                WorldgenAccelRuntime.primeHeightmapsSections(secs, 0, 1, fastM, p3977, p3977.length, pals, stors);
+                WorldgenAccelRuntime.primeHeightmapsSections(secs, 0, 1, refM, p3977, p3977.length, null, null);
+                for (int p = 0; p < p3977.length; p++) {
+                    check(Arrays.equals(refM[p].heights, fastM[p].heights),
+                        "i3977: rotated/boundary heightmap parity pred=" + p);
+                    check(Arrays.equals(refM[p].writes, fastM[p].writes),
+                        "i3977: rotated/boundary write-count parity pred=" + p);
+                    for (int w : fastM[p].writes) {
+                        if (w > 1) check(false, "i3977: duplicate write pred=" + p + " count=" + w);
+                    }
+                }
+            }
+
             check(WorldgenAccelRuntime.tryPrimeHeightmaps(null, java.util.Set.of()) == false, "null chunk falls back");
             WorldgenAccelState.worldgenAccel = false;
             check(WorldgenAccelRuntime.tryPrimeHeightmaps(null, null) == false, "disabled falls back");
             WorldgenAccelState.worldgenAccel = true;
+        }
+
+        private static void testIssue3977Packed4BitRowSkipStandalone() {
+            // Slim-CP-safe (never touches Heightmap.Types or Bootstrap): verify
+            // scanPacked4BitHeightmapSection matches a naive top-down 4-bit scan across
+            // repeated rows, W -> 0 -> W gaps, palMask[0] != 0 (word == 0L at ly=15),
+            // out-of-range nibble IDs (>= palSize), partial rowActive, and up to 31 predicates.
+            var rng = new java.util.Random(0x3977_2641L);
+            for (int trial = 0; trial < 120; trial++) {
+                int n = (trial % 6 == 0) ? 31 : 1 + (trial % 5);
+                int allMask = (n == 31) ? 0x7FFF_FFFF : ((1 << n) - 1);
+                int palSize = 1 + rng.nextInt(16);
+                int[] palMask = new int[16];
+                for (int id = 0; id < palSize; id++) {
+                    int r = rng.nextInt(4);
+                    palMask[id] = r == 0 ? 0 : (r == 1 ? allMask : (rng.nextInt() & allMask));
+                }
+                if (trial % 3 == 0) palMask[0] = 0;
+                else if (trial % 3 == 1) palMask[0] = allMask & ~1; // non-zero id 0 (e.g. water)
+                long[] raw = new long[256];
+                for (int z = 0; z < 16; z++) {
+                    long cur = 0L;
+                    for (int ly = 15; ly >= 0; ly--) {
+                        int mode = rng.nextInt(5);
+                        if (ly < 15 && (mode == 0 || mode == 1)) {
+                            raw[(ly << 4) | z] = cur; // repeat row above
+                        } else if (mode == 2) {
+                            raw[(ly << 4) | z] = 0L; // zero row (tests W -> 0 -> W and !skipZero)
+                            if (trial % 2 == 0) cur = 0L;
+                        } else if (mode == 3) {
+                            long w = 0L;
+                            for (int x = 0; x < 16; x++) {
+                                int id = rng.nextInt(palSize);
+                                w |= ((long) id) << (x << 2);
+                            }
+                            raw[(ly << 4) | z] = w;
+                            cur = w;
+                        } else {
+                            // Includes occasional nibble >= palSize (defensive skip).
+                            long w = rng.nextLong();
+                            raw[(ly << 4) | z] = w;
+                            cur = w;
+                        }
+                    }
+                }
+                int[] remRef = new int[256];
+                short[] actRef = new short[16];
+                int activeRef = 0;
+                for (int z = 0; z < 16; z++) {
+                    int rb = 0;
+                    for (int x = 0; x < 16; x++) {
+                        int m = (trial % 4 == 0 && rng.nextInt(3) == 0) ? 0 : (allMask & (rng.nextBoolean() ? allMask : rng.nextInt()));
+                        if (trial % 4 != 0) m = allMask;
+                        remRef[(z << 4) | x] = m;
+                        if (m != 0) {
+                            rb |= 1 << x;
+                            activeRef++;
+                        }
+                    }
+                    actRef[z] = (short) rb;
+                }
+                int[] remFast = remRef.clone();
+                short[] actFast = actRef.clone();
+                var refB = new MockHeightmap[n];
+                var fastB = new MockHeightmap[n];
+                for (int p = 0; p < n; p++) {
+                    refB[p] = new MockHeightmap(null, -999);
+                    fastB[p] = new MockHeightmap(null, -999);
+                }
+                int secBaseY = (trial - 4) * 16;
+                // Naive reference scan (no row skipping).
+                for (int ly = 15; ly >= 0; ly--) {
+                    int y1 = secBaseY + ly + 1;
+                    for (int z = 0; z < 16; z++) {
+                        long word = raw[(ly << 4) | z];
+                        for (int x = 0; x < 16; x++) {
+                            int xz = (z << 4) | x;
+                            int rem = remRef[xz];
+                            if (rem == 0) continue;
+                            int id = (int) (word >>> (x << 2)) & 0xF;
+                            if (id >= palSize) continue;
+                            int hit = rem & palMask[id];
+                            if (hit != 0) {
+                                for (int p = 0; p < n; p++) {
+                                    if ((hit & (1 << p)) != 0) refB[p].marrow$setHeight(x, z, y1);
+                                }
+                                rem &= ~hit;
+                                remRef[xz] = rem;
+                                if (rem == 0) {
+                                    actRef[z] = (short) (actRef[z] & ~(1 << x));
+                                    activeRef--;
+                                }
+                            }
+                        }
+                    }
+                }
+                int activeFast = WorldgenAccelRuntime.scanPacked4BitHeightmapSection(
+                    raw, palMask, palSize, secBaseY, remFast, actFast,
+                    countActive(actFast), fastB);
+                boolean ok = activeFast == activeRef
+                    && Arrays.equals(remRef, remFast)
+                    && Arrays.equals(actRef, actFast);
+                for (int p = 0; p < n && ok; p++) {
+                    ok = Arrays.equals(refB[p].heights, fastB[p].heights)
+                        && Arrays.equals(refB[p].writes, fastB[p].writes);
+                    for (int w : fastB[p].writes) {
+                        if (w > 1) { ok = false; break; }
+                    }
+                }
+                check(ok, "i3977 standalone 4-bit parity trial=" + trial + " n=" + n + " palSize=" + palSize);
+            }
+        }
+
+        private static int countActive(short[] rowActive) {
+            int c = 0;
+            for (short s : rowActive) c += Integer.bitCount(s & 0xFFFF);
+            return c;
         }
 
         static int runAll() {
@@ -3126,6 +3305,7 @@ public final class Mc264WorldgenAdditionsTest {
                 check(!WorldgenAccelRuntime.tryPrimeHeightmaps(null, null),
                     "disabled falls back");
                 WorldgenAccelState.worldgenAccel = true;
+                testIssue3977Packed4BitRowSkipStandalone();
                 if (hasRuntimeDeps()) {
                     testClimate();
                     testHeightmapPrime();

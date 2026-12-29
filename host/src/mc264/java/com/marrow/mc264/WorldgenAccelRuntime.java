@@ -1837,40 +1837,8 @@ public final class WorldgenAccelRuntime {
                     }
 
                     if (bits == 4 && precomputed && raw != null && raw.length == 256) {
-                        boolean skipZero = palMask[0] == 0;
-                        for (int ly = 15; ly >= 0 && activeCols > 0; ly--) {
-                            int y1 = secBaseY + ly + 1;
-                            int rowBase = ly << 4;
-                            for (int z = 0; z < 16; z++) {
-                                int rb = rowActive[z] & 0xFFFF;
-                                if (rb == 0) continue;
-                                long word = raw[rowBase | z];
-                                if (word == 0L && skipZero) continue;
-                                int zBase = z << 4;
-                                int nextRb = rb;
-                                while (rb != 0) {
-                                    int x = Integer.numberOfTrailingZeros(rb);
-                                    rb &= rb - 1;
-                                    int id = (int) (word >>> (x << 2)) & 0xF;
-                                    if (id >= palSize) continue;
-                                    int pm = palMask[id];
-                                    if (pm == 0) continue;
-                                    int xz = zBase | x;
-                                    int rem = colRem[xz];
-                                    int hit = rem & pm;
-                                    if (hit != 0) {
-                                        applyHeightHits(bridges, x, z, y1, hit);
-                                        rem &= ~hit;
-                                        colRem[xz] = rem;
-                                        if (rem == 0) {
-                                            nextRb &= ~(1 << x);
-                                            activeCols--;
-                                        }
-                                    }
-                                }
-                                rowActive[z] = (short) nextRb;
-                            }
-                        }
+                        activeCols = scanPacked4BitHeightmapSection(
+                            raw, palMask, palSize, secBaseY, colRem, rowActive, activeCols, bridges);
                     } else {
                         for (int ly = 15; ly >= 0 && activeCols > 0; ly--) {
                             int y1 = secBaseY + ly + 1;
@@ -1964,6 +1932,62 @@ public final class WorldgenAccelRuntime {
             }
         }
         return m;
+    }
+
+    /**
+     * Scans one 4-bit precomputed section ({@code raw.length == 256}, 16 nibbles per X-row)
+     * top-down per Z slice. Because {@code colRem} only loses bits and every row in {@code raw}
+     * shares the same {@code palMask}, any row whose 64-bit word matches the last processed row
+     * above it in the same section and Z slice cannot satisfy a new predicate bit and is skipped.
+     */
+    static int scanPacked4BitHeightmapSection(
+        long[] raw,
+        int[] palMask,
+        int palSize,
+        int secBaseY,
+        int[] colRem,
+        short[] rowActive,
+        int activeCols,
+        HeightmapBridge[] bridges
+    ) {
+        boolean skipZero = palMask[0] == 0;
+        for (int z = 0; z < 16 && activeCols > 0; z++) {
+            int active = rowActive[z] & 0xFFFF;
+            if (active == 0) continue;
+            int zBase = z << 4;
+            long prevWord = 0L;
+            for (int ly = 15; ly >= 0; ly--) {
+                long word = raw[(ly << 4) | z];
+                if (word == 0L && skipZero) continue;
+                if (ly < 15 && word == prevWord) continue;
+                prevWord = word;
+                int y1 = secBaseY + ly + 1;
+                int rb = active;
+                while (rb != 0) {
+                    int x = Integer.numberOfTrailingZeros(rb);
+                    rb &= rb - 1;
+                    int id = (int) (word >>> (x << 2)) & 0xF;
+                    if (id >= palSize) continue;
+                    int pm = palMask[id];
+                    if (pm == 0) continue;
+                    int xz = zBase | x;
+                    int rem = colRem[xz];
+                    int hit = rem & pm;
+                    if (hit != 0) {
+                        applyHeightHits(bridges, x, z, y1, hit);
+                        rem &= ~hit;
+                        colRem[xz] = rem;
+                        if (rem == 0) {
+                            active &= ~(1 << x);
+                            activeCols--;
+                        }
+                    }
+                }
+                if (active == 0) break;
+            }
+            rowActive[z] = (short) active;
+        }
+        return activeCols;
     }
 
     private static void applyHeightHits(HeightmapBridge[] bridges, int x, int z, int y1, int hitMask) {
