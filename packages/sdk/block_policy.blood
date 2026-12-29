@@ -585,6 +585,19 @@ priv fn bp_empty_sim_shape() -> SimBlockShape {
     }
 }
 
+/// Clears any simulated `WorldWrite.set_block_shape` override at `(dim, x, y, z)`.
+@budget(max_heap_allocs: 0)
+pub fn sim_block_shape_clear_pos_locked(mut st: SimBlockPolicyState, dim: i32, x: i32, y: i32, z: i32) {
+    let i: u64 = 0u64
+    while i < st.shapes.len() {
+        if st.shapes[i].dim == dim && st.shapes[i].x == x && st.shapes[i].y == y && st.shapes[i].z == z {
+            let _rm = st.shapes.swap_remove(i) ?? bp_empty_sim_shape()
+            return
+        }
+        i += 1u64
+    }
+}
+
 /// Applies `WorldWrite.set_block_shape` against `SimBlockPolicyState`.
 pub fn sim_set_block_shape_locked(
     mut st: SimBlockPolicyState,

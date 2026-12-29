@@ -4269,6 +4269,7 @@ priv fn set_block_locked_ex(
         if state_id == 0u32 {
             let _ = sim_block_lid_set_locked(mut st, dim, x, y, z, false)
             sim_block_pick_item_clear_pos_locked(mut st.block_policy, dim, x, y, z)
+            sim_block_shape_clear_pos_locked(mut st.block_policy, dim, x, y, z)
         }
         if record_change {
             let _seq: u64 = sim_push_block_change_locked(mut st, dim, x, y, z, state_id)

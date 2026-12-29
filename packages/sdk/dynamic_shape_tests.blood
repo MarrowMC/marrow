@@ -98,3 +98,45 @@ test "issue_2642_sim_sweep_player_uses_dynamic_collision_shape" {
         assert std.f64.abs(restored.dx - 1.2f64) < 0.000001f64
     }
 }
+
+test "issue_2643_sim_block_removal_clears_dynamic_shape_channels" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    sim_set_chunk_loaded(s, -1i32, 0i32, 0i32, true)
+    sim_set_mod_block_state(s, 3u32, 41u32)
+    let door: u32 = mod_block_state(3u32)
+    let leaf: content.QuarterBox = content.QuarterBox {
+        min_x: 0i16, min_y: 0i16, min_z: 0i16,
+        max_x: 64i16, max_y: 64i16, max_z: 12i16,
+    }
+    let empty: [content.QuarterBox; 0] = []
+    provide { SimHost(s) } {
+        WorldWrite.set_block(0i32, 7i32, 68i32, 5i32, door)
+        WorldWrite.set_block(0i32, 8i32, 68i32, 5i32, door)
+        WorldWrite.set_block(-1i32, 7i32, 68i32, 5i32, door)
+        assert WorldWrite.set_block_shape(0i32, 7i32, 68i32, 5i32, BLOCK_SHAPE_CH_ALL, [leaf], 0x55u64)
+        assert WorldWrite.set_block_shape(0i32, 8i32, 68i32, 5i32, BLOCK_SHAPE_CH_ALL, [leaf], 0u64)
+        assert WorldWrite.set_block_shape(-1i32, 7i32, 68i32, 5i32, BLOCK_SHAPE_CH_ALL, [leaf], 0u64)
+
+        // Removing (0, 7, 68, 5) clears only its shape entry; neighbor and other dim stay intact.
+        WorldWrite.set_block(0i32, 7i32, 68i32, 5i32, 0u32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.block_policy.shapes.len() == 2u64
+        })
+
+        // Rebuilding and clearing only outline does not resurrect stale collision/raycast/pick channels.
+        WorldWrite.set_block(0i32, 7i32, 68i32, 5i32, door)
+        assert WorldWrite.set_block_shape(0i32, 7i32, 68i32, 5i32, BLOCK_SHAPE_CH_OUTLINE, empty, 0u64)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.block_policy.shapes.len() == 2u64
+        })
+
+        // fill_box to air also clears the neighbor's dynamic shape.
+        WorldWrite.fill_box(0i32, 8i32, 68i32, 5i32, 8i32, 68i32, 5i32, 0u32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.block_policy.shapes.len() == 1u64
+            assert st.block_policy.shapes[0u64].dim == -1i32
+        })
+    }
+}
