@@ -467,3 +467,132 @@ test "issue_1829_runtime_component_intern_1mib_boundaries" {
         }
     }
 }
+
+test "issue_3499_flush_pending_queues_retain_in_place_on_blocked_head" {
+    provide { sys.SysC, RtC } {
+        let prev_hq: u64 = sys.SysC.msys_host_query_get_fn()
+        sys.SysC.msys_host_query_set_fn(0u64)
+        defer sys.SysC.msys_host_query_set_fn(prev_hq)
+
+        let tiny_s: u64 = lt_alloc_ring(64u64)
+        let tiny_c: u64 = lt_alloc_ring(64u64)
+        let big_s: u64 = lt_alloc_ring(65_536u64)
+        let big_c: u64 = lt_alloc_ring(65_536u64)
+        defer RtC.mrt_free(tiny_s)
+        defer RtC.mrt_free(tiny_c)
+        defer RtC.mrt_free(big_s)
+        defer RtC.mrt_free(big_c)
+
+        let b: HostBridge = HostBridge.new()
+        b.ring_routes.is_dual = true
+        b.ring_routes.server_cmd = tiny_s
+        b.ring_routes.client_cmd = tiny_c
+
+        // Fill both 64-byte rings with a single 48-byte record so the next push fails immediately.
+        let filler: [u8; 40] = [0x5Au8; 40]
+        assert dual_ring_cmd_push(tiny_s, wire.CMD_CHAT, 0u16, filler)
+        assert dual_ring_cmd_push(tiny_c, wire.CMD_CHAT, 0u16, filler)
+
+        // 1. Component interns: 3 entries (12 + 16 + 20 = 48 B), blocked head -> 0 consumed across retries.
+        let p0: [u8; 12] = [1u8; 12]
+        let p1: [u8; 16] = [2u8; 16]
+        let p2: [u8; 20] = [3u8; 20]
+        assert rt_stage_pending_component_intern(mut b, 0x8000_3001u32, p0)
+        assert rt_stage_pending_component_intern(mut b, 0x8000_3002u32, p1)
+        assert rt_stage_pending_component_intern(mut b, 0x8000_3003u32, p2)
+        let r: u64 = 0u64
+        while r < 8u64 {
+            assert rt_flush_pending_component_interns(mut b) == 0u64
+            assert b.pending_component_interns.len() == 3u64
+            assert b.pending_component_intern_bytes == 48u64
+            assert b.pending_component_interns[0u64].meta_id == 0x8000_3001u32
+            assert b.pending_component_interns[1u64].meta_id == 0x8000_3002u32
+            assert b.pending_component_interns[2u64].meta_id == 0x8000_3003u32
+            r += 1u64
+        }
+
+        // 2. Chunk forces: 3 entries, blocked head -> 0 pushed across retries.
+        assert rt_stage_pending_chunk_force(mut b, 0i32, 1i32, 2i32, true)
+        assert rt_stage_pending_chunk_force(mut b, -1i32, 3i32, 4i32, false)
+        assert rt_stage_pending_chunk_force(mut b, 1i32, 5i32, 6i32, true)
+        let rf: u64 = 0u64
+        while rf < 8u64 {
+            assert rt_flush_pending_chunk_forces(mut b) == 0u64
+            assert b.pending_chunk_forces.len() == 3u64
+            assert b.pending_chunk_forces[0u64].cx == 1i32
+            assert b.pending_chunk_forces[1u64].cx == 3i32
+            assert b.pending_chunk_forces[2u64].cx == 5i32
+            rf += 1u64
+        }
+
+        // 3. Chats: 3 entries, blocked head -> 0 pushed across retries.
+        b.pending_chats.push("alpha-message-0001")
+        b.pending_chats.push("beta-message-00002")
+        b.pending_chats.push("gamma-message-0003")
+        let rc: u64 = 0u64
+        while rc < 8u64 {
+            assert rt_flush_pending_chats(mut b) == 0u64
+            assert b.pending_chats.len() == 3u64
+            assert b.pending_chats[0u64] == "alpha-message-0001"
+            assert b.pending_chats[1u64] == "beta-message-00002"
+            assert b.pending_chats[2u64] == "gamma-message-0003"
+            rc += 1u64
+        }
+
+        // 4. Pop fillers -> partial consumption on tiny 64-byte rings (1 component intern fits: 8 hdr + 16 + 12 = 36 B).
+        let scratch: [u8; 128] = [0u8; 128]
+        assert dual_ring_cmd_pop(tiny_s, mut scratch) is .Some(_)
+        assert rt_flush_pending_component_interns(mut b) == 1u64
+        assert b.pending_component_interns.len() == 2u64
+        assert b.pending_component_intern_bytes == 36u64
+        assert b.pending_component_interns[0u64].meta_id == 0x8000_3002u32
+        assert b.pending_component_interns[1u64].meta_id == 0x8000_3003u32
+        let .Some((op_ci, _, _)) = dual_ring_cmd_pop(tiny_s, mut scratch) else { assert false; return }
+        assert op_ci == wire.CMD_COMPONENT_INTERN && wire.get_u32_le(scratch, 0u64) == 0x8000_3001u32
+
+        // Partial chunk force drain on tiny_s (each record is 8 + 16 = 24 B, so 2 fit in 64 B).
+        assert rt_flush_pending_chunk_forces(mut b) == 2u64
+        assert b.pending_chunk_forces.len() == 1u64
+        assert b.pending_chunk_forces[0u64].cx == 5i32
+
+        // Partial chat drain on tiny_c (each 18-byte msg is 8 + 24 = 32 B aligned -> 1 or 2 fit).
+        assert dual_ring_cmd_pop(tiny_c, mut scratch) is .Some(_)
+        let chat_part: u64 = rt_flush_pending_chats(mut b)
+        assert chat_part >= 1u64 && chat_part < 3u64
+        assert b.pending_chats.len() == 3u64 - chat_part
+
+        // 5. Full drain onto big rings preserves FIFO order and zeroes counts/quotas.
+        b.ring_routes.server_cmd = big_s
+        b.ring_routes.client_cmd = big_c
+        assert rt_flush_pending_component_interns(mut b) == 2u64
+        assert b.pending_component_interns.is_empty() && b.pending_component_intern_bytes == 0u64
+        let .Some((_, _, _)) = dual_ring_cmd_pop(big_s, mut scratch) else { assert false; return }
+        assert wire.get_u32_le(scratch, 0u64) == 0x8000_3002u32
+        let .Some((_, _, _)) = dual_ring_cmd_pop(big_s, mut scratch) else { assert false; return }
+        assert wire.get_u32_le(scratch, 0u64) == 0x8000_3003u32
+
+        assert rt_flush_pending_chunk_forces(mut b) == 1u64
+        assert b.pending_chunk_forces.is_empty()
+        assert rt_flush_pending_chats(mut b) == 3u64 - chat_part
+        assert b.pending_chats.is_empty()
+
+        // 6. Oversized component intern with host_query_fn == 0 stops at consumed == 0 and keeps quota.
+        let big_len: u64 = marrow.CMD_COMPONENT_INTERN_MAX_BYTES + 1u64
+        let big_p: Vec<u8> = Vec.filled<u8>(big_len, 0x33u8)
+        assert rt_stage_pending_component_intern(mut b, 0x8000_3010u32, big_p.view_of())
+        assert rt_flush_pending_component_interns(mut b) == 0u64
+        assert b.pending_component_interns.len() == 1u64
+        assert b.pending_component_intern_bytes == big_len
+
+        // 7. No-ring (non-dual, unbound) reset path still drops component interns and chats, retains chunk forces.
+        b.ring_routes.is_dual = false
+        b.ring_routes.server_cmd = 0u64
+        b.ring_routes.client_cmd = 0u64
+        b.pending_chats.push("dropped")
+        assert rt_stage_pending_chunk_force(mut b, 0i32, 9i32, 9i32, true)
+        assert rt_flush_pending_component_interns(mut b) == 0u64
+        assert b.pending_component_interns.is_empty() && b.pending_component_intern_bytes == 0u64
+        assert rt_flush_pending_chats(mut b) == 0u64 && b.pending_chats.is_empty()
+        assert rt_flush_pending_chunk_forces(mut b) == 0u64 && b.pending_chunk_forces.len() == 1u64
+    }
+}
