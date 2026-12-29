@@ -625,3 +625,50 @@ test "loader_csr_indexes_hook_xp_orb_and_high_hook_bits" {
         assert abi_vtable.decode_per_slot_dispatch_hook(a1) == wire.HOOK_XP_ORB
     }
 }
+
+test "loader_refresh_hooks_single_pass_matches_summaries" {
+    let ldr: BmodLoader = BmodLoader.new()
+    // Active + enabled + healthy slots.
+    ldr.slots[1u64].active = true
+    ldr.slots[1u64].enabled = true
+    ldr.slots[1u64].hooks_mask = wire.HOOK_SERVER_TICK
+    ldr.slots[1u64].ext_hooks_mask = wire.EXT_HOOK_CRAFT_EVAL
+    ldr.slots[1u64].audio_tick = true
+
+    ldr.slots[30u64].active = true
+    ldr.slots[30u64].enabled = true
+    ldr.slots[30u64].hooks_mask = wire.HOOK_SERVER_TICK | wire.HOOK_XP_ORB
+    ldr.slots[30u64].ext_hooks_mask = wire.EXT_HOOK_PORT_IO
+
+    // Disabled, quarantined, and inactive slots must be excluded.
+    ldr.slots[5u64].active = true
+    ldr.slots[5u64].enabled = false
+    ldr.slots[5u64].hooks_mask = wire.HOOK_CHUNK_NOISE
+    ldr.slots[5u64].ext_hooks_mask = wire.EXT_HOOK_REDSTONE_WIRE
+    ldr.slots[5u64].audio_tick = true
+
+    ldr.slots[7u64].active = true
+    ldr.slots[7u64].enabled = true
+    ldr.slots[7u64].quarantined = true
+    ldr.slots[7u64].hooks_mask = wire.HOOK_CHUNK_NOISE
+    ldr.slots[7u64].ext_hooks_mask = wire.EXT_HOOK_REDSTONE_WIRE
+    ldr.slots[7u64].audio_tick = true
+
+    ldr.slots[9u64].active = false
+    ldr.slots[9u64].enabled = true
+    ldr.slots[9u64].hooks_mask = wire.HOOK_CHUNK_NOISE
+    ldr.slots[9u64].audio_tick = true
+
+    loader_refresh_hooks(mut ldr)
+    assert ldr.active_hooks_mask == (wire.HOOK_SERVER_TICK | wire.HOOK_XP_ORB)
+    assert ldr.active_hooks_mask == loader_active_hooks_mask(ldr)
+    assert ldr.active_ext_hooks_mask == (wire.EXT_HOOK_CRAFT_EVAL | wire.EXT_HOOK_PORT_IO)
+    assert ldr.active_ext_hooks_mask == loader_active_ext_hooks_mask(ldr)
+    assert ldr.active_audio_tick_count == 1u32
+    assert ldr.active_audio_tick_count == loader_active_audio_tick_count(ldr)
+
+    let st_idx: u64 = std.u64.trailing_zeros(wire.HOOK_SERVER_TICK)
+    let (s, e): (u64, u64) = loader_hook_subscribers_range(ldr, st_idx)
+    assert e - s == 2u64
+    assert ldr.hook_sub_slots[s] == 1u16 && ldr.hook_sub_slots[s + 1u64] == 30u16
+}

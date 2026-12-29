@@ -455,11 +455,27 @@ pub fn loader_rebuild_hook_subscribers(mut ldr: BmodLoader) {
     ldr.hook_subs_gen = std.u64.saturating_add(ldr.hook_subs_gen, 1u64)
 }
 
-/// Recomputes `ldr.active_hooks_mask` and rebuilds the compact per-hook CSR subscriber table.
+/// Recomputes `ldr.active_hooks_mask`, `ldr.active_ext_hooks_mask`, and `ldr.active_audio_tick_count`
+/// in a single pass and rebuilds the compact per-hook CSR subscriber table.
 pub fn loader_refresh_hooks(mut ldr: BmodLoader) {
-    ldr.active_hooks_mask = loader_active_hooks_mask(ldr)
-    ldr.active_ext_hooks_mask = loader_active_ext_hooks_mask(ldr)
-    ldr.active_audio_tick_count = loader_active_audio_tick_count(ldr)
+    let hooks_mask: u64 = 0u64
+    let ext_mask: u64 = 0u64
+    let audio_count: u32 = 0u32
+    let i: u64 = 0u64
+    let n: u64 = ldr.slots.len()
+    while i < n {
+        if ldr.slots[i].active && ldr.slots[i].enabled && !ldr.slots[i].quarantined {
+            hooks_mask = hooks_mask | ldr.slots[i].hooks_mask
+            ext_mask = ext_mask | ldr.slots[i].ext_hooks_mask
+            if ldr.slots[i].audio_tick {
+                audio_count += 1u32
+            }
+        }
+        i += 1u64
+    }
+    ldr.active_hooks_mask = hooks_mask
+    ldr.active_ext_hooks_mask = ext_mask
+    ldr.active_audio_tick_count = audio_count
     loader_rebuild_hook_subscribers(mut ldr)
 }
 
