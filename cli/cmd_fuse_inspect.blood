@@ -578,6 +578,8 @@ priv struct FuseExtraOptions {
     pub allow_input_write: bool = false
     /// When true (`--allow-files`, requires `--sandbox`), allows the engine-sandboxed `.Files` capability.
     pub allow_files: bool = false
+    /// When true (`--exclude-tests`, requires `--sandbox`), excludes `test_caps` and proven top-level `test "..." { ... }` blocks (stripped during staging).
+    pub exclude_tests: bool = false
     /// When true (`--allow-external-deps`), allows missing external (non-`marrow/*`, non-self)
     /// required `deps` during pack solve while preserving them verbatim in `MCAT` and `marrow.lock`.
     pub allow_external_deps: bool = false
@@ -1446,7 +1448,7 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
         if allow_host_caps {
             return empty_fuse_run_err("--sandbox cannot be combined with --allow-host-caps")
         }
-        match fuse_run_sandbox_gate(mod_dirs, sdk_root, SandboxOptions { allow_input_write: extra.allow_input_write, allow_files: extra.allow_files }) {
+        match fuse_run_sandbox_gate(mod_dirs, sdk_root, SandboxOptions { allow_input_write: extra.allow_input_write, allow_files: extra.allow_files, exclude_tests: extra.exclude_tests }) {
             .Ok { .. } => (),
             .Err { error } => return empty_fuse_run_err(error),
         }
@@ -9630,6 +9632,7 @@ priv fn emit_and_build_fused_bmod(
     no_export_content: bool,
     db_dir: str,
     sandbox: bool,
+    exclude_tests: bool,
     store_mod_dir: str,
     clean_db: bool,
     discover_solve_ns: u64,
@@ -9705,13 +9708,18 @@ priv fn emit_and_build_fused_bmod(
                 let .Some(spkg_src) = fs_read_text(spkg_path) else {
                     return .Err("missing staged package.blood at '${spkg_path}'")
                 }
-                let parsed_sb: SandboxPkg = match parse_sandbox_package_blood(spkg_src) {
+                let parsed_sb: SandboxPkg = match parse_sandbox_package_blood_opts(spkg_src, exclude_tests) {
                     .Ok { value } => move value,
                     .Err { error } => return .Err("sandbox rejected staged package.blood for '${staged.mods[sbi].pkg_name}': ${error}"),
                 }
                 let clean_pkg: str = synthesize_sandbox_package_blood(parsed_sb)
                 if !fs_write_text(spkg_path, clean_pkg) {
                     return .Err("failed to write synthesized package.blood at '${spkg_path}'")
+                }
+                if exclude_tests {
+                    if sb_strip_staged_mod_tests(staged.mods[sbi].staged_dir) is .Err { error } {
+                        return .Err(move error)
+                    }
                 }
             }
             sbi += 1u64
@@ -10784,6 +10792,7 @@ priv fn compile_mods_to_bmod_with_diag(
         export_dir.len() == 0u64,
         db_dir,
         sandbox,
+        sb_opts.exclude_tests,
         mods_dir,
         clean_db,
         ds_ns,
@@ -10887,7 +10896,7 @@ priv fn fuse_compile_mods_dir_with_outputs_and_db_tasks(
         export_dir,
         db_dir,
         extra.sandbox,
-        SandboxOptions { allow_input_write: extra.allow_input_write, allow_files: extra.allow_files },
+        SandboxOptions { allow_input_write: extra.allow_input_write, allow_files: extra.allow_files, exclude_tests: extra.exclude_tests },
         extra.allow_external_deps,
         clean_db,
         extra.require_packable_ids,
@@ -10933,6 +10942,7 @@ priv fn fuse_compile_mods_dir_with_outputs_and_db_tasks(
         sandbox: extra.sandbox
         allow_input_write: extra.allow_input_write
         allow_files: extra.allow_files
+        exclude_tests: extra.exclude_tests
         allow_external_deps: extra.allow_external_deps
     }
     let default_sdk: str = find_sdk_workspace_ancestor(mods_dir) ?? ""
@@ -11214,7 +11224,7 @@ priv fn fuse_take_flag_val(args: Vec<str>, mut i: u64, flag: str) -> Result<str,
     .Ok(move v)
 }
 
-priv const FUSE_HELP_USAGE: str = "usage: marrow fuse [--compile] <mod-or-mods-dir> -o <out.clot> [--mc 26.4.1] [--sdk <dir>] [--db <dir>] [--clean] [--merge-clot <path>]... [--assets-dir <dir>]... [--assets-from <dir>|--include-upstream <dir>]... [--no-export-content] [--no-vessel-patches] [--lock <marrow.lock>] [--dispatch <generated_dispatch.blood>] [--release|--dev] [--opt=0|2] [--sandbox] [--allow-input-write] [--allow-files] [--allow-host-caps] [--allow-external-deps] [--include-c-tags] [--timings] [--json]"
+priv const FUSE_HELP_USAGE: str = "usage: marrow fuse [--compile] <mod-or-mods-dir> -o <out.clot> [--mc 26.4.1] [--sdk <dir>] [--db <dir>] [--clean] [--merge-clot <path>]... [--assets-dir <dir>]... [--assets-from <dir>|--include-upstream <dir>]... [--no-export-content] [--no-vessel-patches] [--lock <marrow.lock>] [--dispatch <generated_dispatch.blood>] [--release|--dev] [--opt=0|2] [--sandbox] [--allow-input-write] [--allow-files] [--exclude-tests] [--allow-host-caps] [--allow-external-deps] [--include-c-tags] [--timings] [--json]"
 
 priv fn cmd_fuse(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
     provide { std.tasks.Tasks.Deterministic } {
@@ -11368,6 +11378,8 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
             extra.allow_input_write = true
         } else if a == "--allow-files" {
             extra.allow_files = true
+        } else if a == "--exclude-tests" {
+            extra.exclude_tests = true
         } else if a == "--allow-host-caps" {
             allow_host = true
         } else if a == "--allow-external-deps" {
@@ -11394,6 +11406,10 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
     }
     if extra.allow_files && !extra.sandbox {
         cli_err_out(as_json, "--allow-files requires --sandbox")
+        return 2u8
+    }
+    if extra.exclude_tests && !extra.sandbox {
+        cli_err_out(as_json, "--exclude-tests requires --sandbox")
         return 2u8
     }
     if extra.sandbox && allow_host {

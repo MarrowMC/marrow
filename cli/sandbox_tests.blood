@@ -1319,3 +1319,43 @@ test "sandbox_allows_multiline_double_quoted_string_and_keeps_line_tracking" {
     assert v_bad[0u64].rule == "unterminated_literal"
     assert v_bad[0u64].line == 3u64
 }
+
+test "sandbox_exclude_tests_allows_test_caps_and_test_blocks_only" {
+    let pkg_tc: str = "Package {\n    name: \"fixture\"\n    caps: []\n    test_caps: [.Fs, .Env]\n    unloaded: [\"marrow.blood\"]\n    deps: [Dep { name: \"marrow\", caps: [] }]\n}\n"
+    // Default stays strict (rejects non-empty test_caps).
+    assert parse_sandbox_package_blood(pkg_tc) is .Err { .. }
+    // exclude_tests accepts well-formed test_caps and strips them from synthesized package.blood.
+    let .Ok { value: parsed } = parse_sandbox_package_blood_opts(pkg_tc, true) else { assert false; return }
+    let synth: str = synthesize_sandbox_package_blood(parsed)
+    assert !synth.contains("test_caps") && synth.contains("caps: []")
+    // Runtime caps and malformed test_caps stay rejected even with exclude_tests.
+    let pkg_rt: str = "Package { name: \"fixture\", caps: [.Fs], deps: [] }\n"
+    assert parse_sandbox_package_blood_opts(pkg_rt, true) is .Err { .. }
+    let pkg_bad_tc: str = "Package { name: \"fixture\", caps: [], test_caps: [\"Fs\"], deps: [] }\n"
+    assert parse_sandbox_package_blood_opts(pkg_bad_tc, true) is .Err { .. }
+
+    // Top-level `test "..." { ... }` fixture read is rejected by default, allowed with exclude_tests.
+    let t_src: str = "namespace fixture\npub fn on_init() {}\ntest \"read_fixture\" {\n    provide { std.sys.SystemFs } {\n        let _ = std.sys.Fs.exists(\"x\")\n    }\n}\npub fn keep() -> u32 { 1u32 }\n"
+    let v_def: Vec<SandboxViolation> = Vec.new<SandboxViolation>()
+    scan_sandbox_blood_source(t_src, "tests.blood", mut v_def)
+    assert v_def.len() >= 1u64
+    let v_ex: Vec<SandboxViolation> = Vec.new<SandboxViolation>()
+    scan_sandbox_blood_source_opts(t_src, "tests.blood", true, mut v_ex)
+    assert v_ex.len() == 0u64
+    // Stripping removes the test block while preserving line count and production code.
+    let .Ok { value: stripped } = sb_strip_top_level_tests(t_src, "tests.blood") else { assert false; return }
+    assert !stripped.contains("SystemFs") && stripped.contains("pub fn on_init()") && stripped.contains("pub fn keep()")
+    assert doc_split_lines(stripped).len() == doc_split_lines(t_src).len()
+
+    // Never trust filename: a helper fn in `tests.blood` touching std.sys is still rejected.
+    let mixed_src: str = "namespace fixture\ntest \"ok\" { assert true }\npriv fn sneaky() -> bool needs { std.sys.Fs } { std.sys.Fs.exists(\"x\") }\n"
+    let v_mix: Vec<SandboxViolation> = Vec.new<SandboxViolation>()
+    scan_sandbox_blood_source_opts(mixed_src, "tests.blood", true, mut v_mix)
+    assert v_mix.len() >= 1u64 && v_mix[0u64].line == 3u64
+
+    // Unclosed test block fails closed.
+    let unclosed: str = "namespace fixture\ntest \"oops\" {\n    assert true\n"
+    let v_unc: Vec<SandboxViolation> = Vec.new<SandboxViolation>()
+    scan_sandbox_blood_source_opts(unclosed, "tests.blood", true, mut v_unc)
+    assert v_unc.len() >= 1u64 && v_unc[0u64].rule == "unterminated_literal"
+}

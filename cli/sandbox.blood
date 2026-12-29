@@ -55,6 +55,8 @@ pub struct SandboxOptions {
     pub allow_input_write: bool = false
     /// Permits the engine-sandboxed `.Files` capability (`.Host`, `.Mic`, and OS host caps such as `.Fs` stay denied).
     pub allow_files: bool = false
+    /// Excludes `test_caps` (stripped during staging) and proven top-level `test "..." { ... }` blocks for release verification.
+    pub exclude_tests: bool = false
 }
 
 /// Validated, allowlisted subset of a sandboxed mod's `package.blood`.
@@ -81,7 +83,7 @@ pub struct TimedCmdResult {
 
 /// Returns default strict `SandboxOptions` (`allow_input_write: false`, `allow_files: false`).
 pub fn sandbox_options_default() -> SandboxOptions {
-    SandboxOptions { allow_input_write: false, allow_files: false }
+    SandboxOptions { allow_input_write: false, allow_files: false, exclude_tests: false }
 }
 
 priv fn sb_push(mut out: Vec<SandboxViolation>, rule: str, path: str, line: u64, message: str) {
@@ -405,6 +407,50 @@ priv fn sb_pkg_parse_empty_list(
     sb_pkg_skip_simple_brackets(src, mut pos, mut line, path, mut out)
 }
 
+/// Strictly parses a `test_caps: [.Ident, ...]` list when `exclude_tests` is enabled.
+/// Rejects any non-`.Ident` element or malformed syntax; `synthesize_sandbox_package_blood`
+/// still omits `test_caps` completely from the staged production `package.blood`.
+priv fn sb_pkg_parse_cap_tag_list(
+    src: str,
+    mut pos: u64,
+    mut line: u64,
+    path: str,
+    mut out: Vec<SandboxViolation>,
+) -> bool {
+    let n: u64 = src.len()
+    let fline: u64 = line
+    if pos >= n || src.byte(pos) != '[' {
+        sb_push(mut out, "pkg_syntax", path, fline, "expected '[' for test_caps list")
+        return false
+    }
+    pos += 1u64
+    while pos < n {
+        if !sb_pkg_skip_trivia(src, mut pos, mut line, path, mut out) {
+            return false
+        }
+        if pos >= n { break }
+        let c: u8 = src.byte(pos)
+        if c == ']' {
+            pos += 1u64
+            return true
+        }
+        if c == ',' {
+            pos += 1u64
+            continue
+        }
+        if c != '.' {
+            sb_push(mut out, "pkg_syntax", path, line, "expected '.<Cap>' entry in test_caps list")
+            return false
+        }
+        pos += 1u64
+        if sb_pkg_read_ident(src, mut pos, line, path, mut out) is .None {
+            return false
+        }
+    }
+    sb_push(mut out, "pkg_syntax", path, fline, "unterminated test_caps list in package.blood")
+    false
+}
+
 priv fn sb_pkg_parse_dep(
     src: str,
     mut pos: u64,
@@ -522,6 +568,17 @@ pub fn validate_sandbox_package_blood(
     path: str,
     mut out: Vec<SandboxViolation>,
 ) -> Option<SandboxPkg> {
+    validate_sandbox_package_blood_opts(src, path, false, mut out)
+}
+
+/// Same as `validate_sandbox_package_blood`, optionally permitting well-formed
+/// `test_caps: [.Cap, ...]` entries when `exclude_tests` is `true` (stripped when staged).
+pub fn validate_sandbox_package_blood_opts(
+    src: str,
+    path: str,
+    exclude_tests: bool,
+    mut out: Vec<SandboxViolation>,
+) -> Option<SandboxPkg> {
     let before: u64 = out.len()
     if !sb_check_text_hygiene(src, path, mut out) {
         return .None
@@ -626,7 +683,12 @@ pub fn validate_sandbox_package_blood(
                 return .None
             }
             saw_test_caps = true
-            if !sb_pkg_parse_empty_list(src, mut pos, mut line, "pkg_test_caps", "test_caps", path, mut out) {
+            let tc_ok: bool = if exclude_tests {
+                sb_pkg_parse_cap_tag_list(src, mut pos, mut line, path, mut out)
+            } else {
+                sb_pkg_parse_empty_list(src, mut pos, mut line, "pkg_test_caps", "test_caps", path, mut out)
+            }
+            if !tc_ok {
                 return .None
             }
         } else if key == "unloaded" {
@@ -744,8 +806,14 @@ pub fn validate_sandbox_package_blood(
 /// Parses and validates `src` as a sandboxed `package.blood`, returning the first
 /// violation message on failure.
 pub fn parse_sandbox_package_blood(src: str) -> Result<SandboxPkg, str> {
+    parse_sandbox_package_blood_opts(src, false)
+}
+
+/// Same as `parse_sandbox_package_blood`, optionally permitting well-formed `test_caps`
+/// when `exclude_tests` is `true` (stripped by `synthesize_sandbox_package_blood`).
+pub fn parse_sandbox_package_blood_opts(src: str, exclude_tests: bool) -> Result<SandboxPkg, str> {
     let violations: Vec<SandboxViolation> = Vec.new<SandboxViolation>()
-    match validate_sandbox_package_blood(src, "package.blood", mut violations) {
+    match validate_sandbox_package_blood_opts(src, "package.blood", exclude_tests, mut violations) {
         .Some(pkg) => .Ok(move pkg),
         .None => {
             if violations.len() > 0u64 {
@@ -1105,6 +1173,83 @@ priv fn sb_step_ident(
     }
 }
 
+/// Matches the exact header of a top-level Blood `test "<name>" {` declaration after the
+/// `test` keyword (plain non-interpolated string literal only). Returns `.None` on any
+/// ambiguous form so the caller fails closed and scans the tokens normally.
+priv fn sb_try_skip_top_level_test_header(src: str, start_pos: u64, start_line: u64) -> Option<(u64, u64)> {
+    let n: u64 = src.len()
+    let pos: u64 = start_pos
+    let line: u64 = start_line
+    while pos < n {
+        let c: u8 = src.byte(pos)
+        if c == ' ' || c == '\t' || c == '\r' {
+            pos += 1u64
+        } else if c == '\n' {
+            line += 1u64
+            pos += 1u64
+        } else if c == '/' && pos + 1u64 < n && src.byte(pos + 1u64) == '/' {
+            pos += 2u64
+            while pos < n && src.byte(pos) != '\n' { pos += 1u64 }
+        } else {
+            break
+        }
+    }
+    if pos >= n || src.byte(pos) != '"' {
+        return .None
+    }
+    // Reject triple-quoted header names (fail closed).
+    if pos + 2u64 < n && src.byte(pos + 1u64) == '"' && src.byte(pos + 2u64) == '"' {
+        return .None
+    }
+    pos += 1u64
+    let closed: bool = false
+    while pos < n {
+        let c: u8 = src.byte(pos)
+        if c == '\\' {
+            pos += 1u64
+            if pos >= n { return .None }
+            if src.byte(pos) == '\n' { line += 1u64 }
+            pos += 1u64
+        } else if c == '$' && pos + 1u64 < n && src.byte(pos + 1u64) == '{' {
+            return .None
+        } else if c == '"' {
+            pos += 1u64
+            closed = true
+            break
+        } else if c == '\n' {
+            return .None
+        } else {
+            pos += 1u64
+        }
+    }
+    if !closed { return .None }
+    while pos < n {
+        let c: u8 = src.byte(pos)
+        if c == ' ' || c == '\t' || c == '\r' {
+            pos += 1u64
+        } else if c == '\n' {
+            line += 1u64
+            pos += 1u64
+        } else if c == '/' && pos + 1u64 < n && src.byte(pos + 1u64) == '/' {
+            pos += 2u64
+            while pos < n && src.byte(pos) != '\n' { pos += 1u64 }
+        } else {
+            break
+        }
+    }
+    if pos < n && src.byte(pos) == '{' {
+        return .Some((pos + 1u64, line))
+    }
+    .None
+}
+
+priv fn sb_is_lexical_violation(rule: str) -> bool {
+    rule == "unterminated_literal"
+        || rule == "comment_smuggling"
+        || rule == "syntax_depth"
+        || rule == "forbidden_namespace"
+}
+
 priv fn sb_scan_code(
     src: str,
     mut pos: u64,
@@ -1113,6 +1258,21 @@ priv fn sb_scan_code(
     depth: u32,
     path: str,
     mut out: Vec<SandboxViolation>,
+) -> bool {
+    let spans: Vec<(u64, u64)> = Vec.new<(u64, u64)>()
+    sb_scan_code_opts(src, mut pos, mut line, stop_at_rbrace, depth, false, path, mut out, mut spans)
+}
+
+priv fn sb_scan_code_opts(
+    src: str,
+    mut pos: u64,
+    mut line: u64,
+    stop_at_rbrace: bool,
+    depth: u32,
+    exclude_tests: bool,
+    path: str,
+    mut out: Vec<SandboxViolation>,
+    mut test_spans: Vec<(u64, u64)>,
 ) -> bool {
     if depth > SANDBOX_MAX_INTERP_DEPTH {
         sb_push(mut out, "syntax_depth", path, line, "string interpolation nesting exceeds sandbox limit")
@@ -1189,6 +1349,30 @@ priv fn sb_scan_code(
                 pos += 1u64
             }
             let id: str = src[istart..pos].clone()
+            if exclude_tests && !stop_at_rbrace && brace_depth == 0u32 && state == SbTokState.None && id == "test" {
+                if sb_try_skip_top_level_test_header(src, pos, line) is .Some((bp0, bl0)) {
+                    let bp: u64 = bp0
+                    let bl: u64 = bl0
+                    let test_v: Vec<SandboxViolation> = Vec.new<SandboxViolation>()
+                    let dummy: Vec<(u64, u64)> = Vec.new<(u64, u64)>()
+                    let tok: bool = sb_scan_code_opts(src, mut bp, mut bl, true, depth, false, path, mut test_v, mut dummy)
+                    let tvi: u64 = 0u64
+                    while tvi < test_v.len() {
+                        if sb_is_lexical_violation(test_v[tvi].rule) {
+                            sb_push(mut out, test_v[tvi].rule, test_v[tvi].path, test_v[tvi].line, test_v[tvi].message)
+                        }
+                        tvi += 1u64
+                    }
+                    if !tok {
+                        return false
+                    }
+                    test_spans.push((istart, bp))
+                    pos = bp
+                    line = bl
+                    state = SbTokState.None
+                    continue
+                }
+            }
             state = sb_step_ident(id, state, line, path, mut out)
         } else if c >= '0' && c <= '9' {
             pos += 1u64
@@ -1223,16 +1407,14 @@ priv fn sb_scan_code(
             state = SbTokState.At
         } else if c == '{' {
             pos += 1u64
-            if stop_at_rbrace {
-                brace_depth += 1u32
-            }
+            brace_depth += 1u32
             state = SbTokState.None
         } else if c == '}' {
             pos += 1u64
-            if stop_at_rbrace {
-                if brace_depth == 0u32 {
-                    return true
-                }
+            if stop_at_rbrace && brace_depth == 0u32 {
+                return true
+            }
+            if brace_depth > 0u32 {
                 brace_depth -= 1u32
             }
             state = SbTokState.None
@@ -1254,12 +1436,90 @@ priv fn sb_scan_code(
 /// `std.test.TrapChild`, and reserved `namespace` or qualified item
 /// declarations), appending violations to `out`.
 pub fn scan_sandbox_blood_source(src: str, path: str, mut out: Vec<SandboxViolation>) {
+    scan_sandbox_blood_source_opts(src, path, false, mut out)
+}
+
+/// Scans one `.blood` source file with optional exclusion of proven top-level
+/// `test "<name>" { ... }` blocks (`exclude_tests: true`). Never trusts filenames;
+/// all other declarations (including `priv fn` helpers in `tests.blood`) are scanned.
+pub fn scan_sandbox_blood_source_opts(src: str, path: str, exclude_tests: bool, mut out: Vec<SandboxViolation>) {
     if !sb_check_text_hygiene(src, path, mut out) {
         return
     }
     let pos: u64 = 0u64
     let line: u64 = 1u64
-    let _ok: bool = sb_scan_code(src, mut pos, mut line, false, 0u32, path, mut out)
+    let spans: Vec<(u64, u64)> = Vec.new<(u64, u64)>()
+    let _ok: bool = sb_scan_code_opts(src, mut pos, mut line, false, 0u32, exclude_tests, path, mut out, mut spans)
+}
+
+/// Replaces proven top-level `test "<name>" { ... }` blocks in `src` with spaces while
+/// preserving every `\n` so diagnostic line numbers stay exact. Fails closed on any
+/// sandbox or lexical violation outside (or lexical violation inside) a test block.
+priv fn sb_strip_top_level_tests(src: str, path: str) -> Result<str, str> {
+    let out_v: Vec<SandboxViolation> = Vec.new<SandboxViolation>()
+    if !sb_check_text_hygiene(src, path, mut out_v) {
+        return .Err(if out_v.len() > 0u64 { out_v[0u64].message.clone() } else { "invalid source hygiene in ${path}" })
+    }
+    let pos: u64 = 0u64
+    let line: u64 = 1u64
+    let spans: Vec<(u64, u64)> = Vec.new<(u64, u64)>()
+    let ok: bool = sb_scan_code_opts(src, mut pos, mut line, false, 0u32, true, path, mut out_v, mut spans)
+    if !ok || out_v.len() > 0u64 {
+        return .Err(if out_v.len() > 0u64 { out_v[0u64].message.clone() } else { "failed to scan ${path}" })
+    }
+    if spans.len() == 0u64 {
+        return .Ok(src.clone())
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(src.len())
+    let cur: u64 = 0u64
+    let si: u64 = 0u64
+    while si < spans.len() {
+        let (ts, te) = spans[si]
+        if ts > cur {
+            b.push_str(src[cur..ts])
+        }
+        let k: u64 = ts
+        while k < te {
+            let ch: u8 = src.byte(k)
+            b.push_byte(if ch == '\n' { '\n' } else { ' ' })
+            k += 1u64
+        }
+        cur = te
+        si += 1u64
+    }
+    if cur < src.len() {
+        b.push_str(src[cur..src.len()])
+    }
+    .Ok(bytes_to_str_lossy(b))
+}
+
+/// Strips proven top-level `test "<name>" { ... }` blocks from every staged `.blood`
+/// source file under `staged_dir` (excluding `package.blood` and `marrow.blood`).
+priv fn sb_strip_staged_mod_tests(staged_dir: str) -> Result<(), str> needs { std.sys.Fs } {
+    let rels: Vec<str> = Vec.new<str>()
+    collect_doc_files_rec(staged_dir, "", mut rels)
+    let i: u64 = 0u64
+    while i < rels.len() {
+        let rel: str = rels[i].clone()
+        i += 1u64
+        let base_lo: str = prim.ascii_to_lower(pbase(rel))
+        if base_lo == "package.blood" || base_lo == "marrow.blood" {
+            continue
+        }
+        let full: str = pjoin_os(staged_dir, rel)
+        let .Some(src) = fs_read_text(full) else {
+            return .Err("cannot read staged Blood source '${rel}'")
+        }
+        match sb_strip_top_level_tests(src, rel) {
+            .Ok { value: stripped } => {
+                if stripped != src && !fs_write_text(full, stripped) {
+                    return .Err("failed to write test-stripped staged source '${rel}'")
+                }
+            },
+            .Err { error } => return .Err("sandbox rejected staged '${rel}': ${error}"),
+        }
+    }
+    .Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1562,7 +1822,7 @@ pub fn check_mod_dir_sandbox(
                         if pkg_src.len() > manifest.MAX_MANIFEST_BYTES {
                             sb_push(mut out, "file_too_large", "package.blood", 0u64, "package.blood exceeds 1 MiB sandbox limit")
                         } else {
-                            let _ = validate_sandbox_package_blood(pkg_src, "package.blood", mut out)
+                            let _ = validate_sandbox_package_blood_opts(pkg_src, "package.blood", opts.exclude_tests, mut out)
                         }
                     },
                     .None => sb_push(mut out, "unreadable_file", "package.blood", 0u64, "cannot read package.blood as UTF-8"),
@@ -1676,7 +1936,7 @@ pub fn check_mod_dir_sandbox(
                 } else {
                     let txt_res: Result<str, std.Malformed> = try std.text.from_utf8_slice(raw.view_of())
                     match txt_res {
-                        .Ok { value } => scan_sandbox_blood_source(value, rel, mut out),
+                        .Ok { value } => scan_sandbox_blood_source_opts(value, rel, opts.exclude_tests, mut out),
                         .Err { .. } => sb_push(mut out, "unreadable_file", rel, 0u64, "Blood source file is not valid UTF-8"),
                     }
                 }
@@ -1852,11 +2112,11 @@ pub fn check_marrow_archive_bytes_sandbox(
         }
         if rel == "package.blood" {
             saw_pkg = true
-            let _ = validate_sandbox_package_blood(src, "package.blood", mut out)
+            let _ = validate_sandbox_package_blood_opts(src, "package.blood", opts.exclude_tests, mut out)
         } else if rel == "marrow.blood" {
             let _ = sb_check_text_hygiene(src, "marrow.blood", mut out)
         } else {
-            scan_sandbox_blood_source(src, rel, mut out)
+            scan_sandbox_blood_source_opts(src, rel, opts.exclude_tests, mut out)
         }
     }
     if !saw_pkg {

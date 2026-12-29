@@ -2111,7 +2111,7 @@ priv fn check_load_from_workspace(
     1i32
 }
 
-priv const CHECK_USAGE: str = "usage: marrow check [root] [--blood | --names] [--db <dir>] [--clean] [--strict-wiring] [--check-textures] [--assets-dir <dir>]... [--sandbox] [--allow-input-write] [--allow-files] [--json]"
+priv const CHECK_USAGE: str = "usage: marrow check [root] [--blood | --names] [--db <dir>] [--clean] [--strict-wiring] [--check-textures] [--assets-dir <dir>]... [--sandbox] [--allow-input-write] [--allow-files] [--exclude-tests] [--json]"
 
 /// Arguments for a `blood` run that parses every file and resolves every name, and stops there.
 priv fn check_names_args(db: str) -> Vec<str> {
@@ -2182,6 +2182,7 @@ priv fn check_run_compiler(
     db_arg: str,
     clean_db: bool,
     sandbox: bool,
+    exclude_tests: bool,
     as_json: bool,
     mut diags: Vec<CliDiag>,
 ) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
@@ -2292,7 +2293,7 @@ priv fn check_run_compiler(
                 err_line("error: missing staged package.blood at '${spkg_path}'")
                 return 1u8
             }
-            let parsed_sb: SandboxPkg = match parse_sandbox_package_blood(spkg_src) {
+            let parsed_sb: SandboxPkg = match parse_sandbox_package_blood_opts(spkg_src, exclude_tests) {
                 .Ok { value } => move value,
                 .Err { error } => {
                     err_line("error: sandbox rejected staged package.blood: ${error}")
@@ -2302,6 +2303,12 @@ priv fn check_run_compiler(
             if !fs_write_text(spkg_path, synthesize_sandbox_package_blood(parsed_sb)) {
                 err_line("error: failed to write synthesized package.blood at '${spkg_path}'")
                 return 1u8
+            }
+            if exclude_tests {
+                if sb_strip_staged_mod_tests(staged.mods[0u64].staged_dir) is .Err { error } {
+                    err_line("error: ${error}")
+                    return 1u8
+                }
             }
         }
         path_rules = build_staged_path_rules(staged)
@@ -2398,6 +2405,7 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
     let sandbox: bool = false
     let allow_input_write: bool = false
     let allow_files: bool = false
+    let exclude_tests: bool = false
     let assets_dirs: Vec<str> = Vec.new<str>()
     let as_json: bool = has_flag(args, "--json")
     let i: u64 = 1u64
@@ -2437,6 +2445,8 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
             allow_input_write = true
         } else if a == "--allow-files" {
             allow_files = true
+        } else if a == "--exclude-tests" {
+            exclude_tests = true
         } else if a == "--assets-dir" {
             match fuse_take_flag_val(args, mut i, "--assets-dir") {
                 .Ok { value } => assets_dirs.push(move value),
@@ -2470,6 +2480,10 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
         cli_err_out(as_json, "--allow-files requires --sandbox")
         return 2u8
     }
+    if exclude_tests && !sandbox {
+        cli_err_out(as_json, "--exclude-tests requires --sandbox")
+        return 2u8
+    }
     if names_only && (run_blood || sandbox) {
         cli_err_out(as_json, "--names cannot be combined with --blood or --sandbox")
         return 2u8
@@ -2500,7 +2514,7 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
         adi += 1u64
     }
 
-    let sb_opts: SandboxOptions = SandboxOptions { allow_input_write: allow_input_write, allow_files: allow_files }
+    let sb_opts: SandboxOptions = SandboxOptions { allow_input_write: allow_input_write, allow_files: allow_files, exclude_tests: exclude_tests }
     let sb_checked_root: bool = false
     if sandbox {
         let root_raw: [u8] = root
@@ -2869,7 +2883,7 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
     let blood_ok: Option<bool> = .None
     let names_ok: Option<bool> = .None
     if run_blood || names_only {
-        rc = check_run_compiler(root, standalone_pkg, names_only, db_arg, clean_db, sandbox, as_json, mut check_diags)
+        rc = check_run_compiler(root, standalone_pkg, names_only, db_arg, clean_db, sandbox, exclude_tests, as_json, mut check_diags)
         if names_only {
             names_ok = .Some(rc == 0u8)
         } else {
