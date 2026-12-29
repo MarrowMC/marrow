@@ -2128,3 +2128,57 @@ test "issue_3410_section_and_biome_batch_ordered_and_unordered_uniqueness" {
     ChunkBiomeBatch.clear(mut bb)
     assert ChunkBiomeBatch.push_uniform(mut bb, 0i32, bh)
 }
+
+test "issue_3414_sim_gen_cells_section_index_lookup_and_swap_remove" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let m1: [u64; 64] = [0u64; 64]
+        let m2: [u64; 64] = [0u64; 64]
+        m1[0u64] = 0x1u64
+        m2[0u64] = 0x2u64
+        st.worldgen.gen_stage = SimGenStageCtx {
+            active: true, stage: CHUNK_STAGE_NOISE, dim: 0i32, cx: 0i32, cz: 0i32,
+            min_sec_y: -4i32, max_sec_y: 19i32, decorate_radius: 0i32,
+        }
+        let cx: i32 = 0i32
+        while cx < 16i32 {
+            st.worldgen.gen_stage.cx = cx
+            assert sim_reserve_generation_cells_locked(mut st.worldgen, 1u32, 0i32, cx, 0i32, 0i32, m1)
+            assert sim_reserve_generation_cells_locked(mut st.worldgen, 2u32, 0i32, cx, 0i32, 1i32, m2)
+            cx += 1i32
+        }
+        // Same-owner union succeeds; conflicting owner fails.
+        st.worldgen.gen_stage.cx = 15i32
+        assert !sim_reserve_generation_cells_locked(mut st.worldgen, 2u32, 0i32, 15i32, 0i32, 0i32, m1)
+        assert sim_reserve_generation_cells_locked(mut st.worldgen, 1u32, 0i32, 15i32, 0i32, 0i32, m2)
+
+        // Release chunk 0 (swap-removes tail sections into slots 0..1) and verify chunk 15 still reads accurately.
+        sim_release_generation_cells_locked(mut st.worldgen, 0i32, 0i32, 0i32)
+        assert st.worldgen.gen_cell_sections.len() == 30u64
+        assert st.worldgen.gen_cell_sec_idx.len() == 30u64
+        st.worldgen.gen_stage.stage = CHUNK_STAGE_CARVE
+        let out: [u64; 64] = [0u64; 64]
+        assert sim_reserved_generation_cells_locked(st.worldgen, 0i32, 15i32, 0i32, 0i32, mut out)
+        assert out[0u64] == 0x3u64
+        assert sim_reserved_generation_cells_locked(st.worldgen, 0i32, 15i32, 0i32, 1i32, mut out)
+        assert out[0u64] == 0x2u64
+        st.worldgen.gen_stage.cx = 0i32
+        assert sim_reserved_generation_cells_locked(st.worldgen, 0i32, 0i32, 0i32, 0i32, mut out)
+        assert out[0u64] == 0u64
+
+        // Clear slot 2 and verify slot 1 sections stay indexed.
+        sim_gen_cells_clear_slot_locked(mut st.worldgen, 2u32)
+        assert st.worldgen.gen_cell_sections.len() == 15u64
+        assert st.worldgen.gen_cell_sec_idx.len() == 15u64
+        st.worldgen.gen_stage.cx = 15i32
+        assert sim_reserved_generation_cells_locked(st.worldgen, 0i32, 15i32, 0i32, 0i32, mut out)
+        assert out[0u64] == 0x3u64
+        assert sim_reserved_generation_cells_locked(st.worldgen, 0i32, 15i32, 0i32, 1i32, mut out)
+        assert out[0u64] == 0u64
+    })
+    sim_reset_generation_cells(s)
+    assert std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        st.worldgen.gen_cell_sections.is_empty() && st.worldgen.gen_cell_sec_idx.is_empty()
+    })
+}
