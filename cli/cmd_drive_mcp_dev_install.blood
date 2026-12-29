@@ -770,6 +770,44 @@ priv fn trim_ascii_json_ws(s: [u8]) -> [u8] {
     s[lo..hi]
 }
 
+// Reserve 5 nesting levels inside std.json's 128-level limit for the full MCP JSON-RPC envelope:
+// jsonrpc root -> result -> structuredContent -> entries array -> entry object.
+priv const DEV_EVENT_JSON_MAX_DEPTH: u64 = 123u64
+
+@budget(max_heap_allocs: 0)
+priv fn dev_event_json_within_depth(raw: [u8], max_depth: u64) -> bool {
+    let depth: u64 = 0u64
+    let in_str: bool = false
+    let escaped: bool = false
+    let i: u64 = 0u64
+    let n: u64 = raw.len()
+    while i < n {
+        let c: u8 = raw[i]
+        if in_str {
+            if escaped {
+                escaped = false
+            } else if c == '\\' {
+                escaped = true
+            } else if c == '"' {
+                in_str = false
+            }
+        } else if c == '"' {
+            in_str = true
+        } else if c == '[' || c == '{' {
+            depth += 1u64
+            if depth > max_depth {
+                return false
+            }
+        } else if c == ']' || c == '}' {
+            if depth > 0u64 {
+                depth -= 1u64
+            }
+        }
+        i += 1u64
+    }
+    true
+}
+
 priv fn format_dev_event_entry(ec: std.json.Cursor, decode: DevEventsDecode) -> Result<(u64, str), str> {
     let parsed: Option<(u64, str, u32, u64, u64, str)> = try {
         let seq: u64 = ec.field("seq")?.as_u64()?
@@ -828,7 +866,7 @@ priv fn format_dev_event_entry(ec: std.json.Cursor, decode: DevEventsDecode) -> 
                         try {
                             let jc: std.json.Cursor = std.json.Cursor.new(trimmed)
                             let rv: [u8] = jc.raw()?
-                            rv.len() == trimmed.len()
+                            rv.len() == trimmed.len() && dev_event_json_within_depth(trimmed, DEV_EVENT_JSON_MAX_DEPTH)
                         } catch {
                             std.json.Bad { .. } => false,
                         }
@@ -10965,4 +11003,38 @@ test "cli_issue_3374_logs_max_resp_covers_worst_case_ring" {
     assert dp.max_resp == LOGS_HTTP_MAX_RESP
     let .Ok { value: mp } = mcp_build_tool_request("mc_logs", "{}") else { assert false; return }
     assert mp.max_resp == LOGS_HTTP_MAX_RESP
+}
+
+test "cli_issue_3378_mc_events_deep_json_preserves_structured_result" {
+    let opts: DevEventsOpts = DevEventsOpts { decode: .Json, max_bytes: 65_536u64, is_tail: false, max_count: 8u64 }
+    let ok_b64: str = http.base64_encode("{\"ok\":true}")
+    for depth in [0u64, 1u64, 122u64, 123u64, 124u64, 125u64, 126u64, 127u64, 128u64, 129u64] {
+        let p: std.bytes.Bytes = std.bytes.Bytes.with_capacity(depth * 2u64 + 1u64)
+        for _i in 0u64..depth { p.push_byte('[') }
+        p.push_byte('1')
+        for _i in 0u64..depth { p.push_byte(']') }
+        let b64: str = http.base64_encode(p.view_of())
+        let raw: str = "{\"next_seq\":3,\"dropped\":0,\"entries\":[{\"seq\":1,\"mod_id\":\"terrain\",\"tag\":42,\"ts_ns\":1,\"len\":${p.len()},\"data_b64\":\"${b64}\"},{\"seq\":2,\"mod_id\":\"terrain\",\"tag\":42,\"ts_ns\":2,\"len\":11,\"data_b64\":\"${ok_b64}\"}]}"
+        let .Ok { value: reply } = format_dev_events_response(raw, opts) else { assert false; return }
+        assert reply.contains(b64)
+        assert reply.contains("\"data_json\":{\"ok\":true}")
+        if depth <= DEV_EVENT_JSON_MAX_DEPTH {
+            assert !reply.contains("decode_error")
+        } else {
+            assert reply.contains("\"decode_error\":\"invalid_json\"")
+        }
+        let wire_reply: str = mcp_tool_json_result(reply, true)
+        assert !wire_reply.contains("malformed JSON object")
+        assert wire_reply.contains("\"isError\":false")
+        assert wire_reply.contains("\"structuredContent\":")
+        assert_valid_json_str(wire_reply)
+        let rpc: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":${wire_reply}}"
+        assert_valid_json_str(rpc)
+    }
+    // Brackets inside JSON strings do not count toward nesting depth.
+    let sb: std.bytes.Bytes = std.bytes.Bytes.new()
+    sb.push_byte('"')
+    for _i in 0u64..200u64 { sb.push_byte('[') }
+    sb.push_byte('"')
+    assert dev_event_json_within_depth(sb.view_of(), DEV_EVENT_JSON_MAX_DEPTH)
 }
