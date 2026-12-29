@@ -2481,8 +2481,9 @@ priv fn ps_sync_tables_and_masks(mut core: RuntimeCore) needs { sys.SysC, RtC } 
         sync_loader_mods_into_tables(mut core, mut b_sl[0u64])
         sync_clot_mod_tables(mut core, mut b_sl[0u64])
         flush_pending_logs_from_bridge(mut core, mut b_sl[0u64])
-        core.active_hooks_mask = rt_compute_active_hooks_for_bridge(core, b_sl[0u64])
-        core.active_caps_mask = compute_active_caps(core, b_sl[0u64].mods)
+        let (next_hooks, next_caps): (u64, u64) = rt_compute_active_masks_for_bridge(core, b_sl[0u64])
+        core.active_hooks_mask = next_hooks
+        core.active_caps_mask = next_caps
         rt_box_put<HostBridge>(bh, move b_bx)
     }
     let fa: u64 = core.frame_addr

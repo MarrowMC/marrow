@@ -12015,6 +12015,16 @@ pub fn compute_active_hooks(
     core: RuntimeCore,
     mods_meta: Vec<ModMeta>,
 ) -> u64 {
+    compute_active_hooks_with_caps(core, mods_meta, compute_active_caps(core, mods_meta))
+}
+
+/// Computes the union of enabled, non-quarantined hook bits across built-in and dynamic mods,
+/// reusing a precomputed `live_caps` from `compute_active_caps` to avoid a second 1,024-slot walk.
+pub fn compute_active_hooks_with_caps(
+    core: RuntimeCore,
+    mods_meta: Vec<ModMeta>,
+    live_caps: u64,
+) -> u64 {
     let mod_hooks: u64 = core.loader.active_hooks_mask
     let has_input_cap: bool = false
     let has_input_write_cap: bool = false
@@ -12067,7 +12077,7 @@ pub fn compute_active_hooks(
     if is_client && core.loader.active_audio_tick_count > 0u32 {
         mask = mask | wire.AUDIO_TICK_ACTIVE_BIT
     }
-    if (compute_active_caps(core, mods_meta) & (wire.ABI_CAP_WORLD_READ | wire.ABI_CAP_WORLD_WRITE)) != 0u64 {
+    if (live_caps & (wire.ABI_CAP_WORLD_READ | wire.ABI_CAP_WORLD_WRITE)) != 0u64 {
         mask = mask | wire.HOOK_SERVER_TICK
         if is_client {
             mask = mask | wire.HOOK_CLIENT_TICK

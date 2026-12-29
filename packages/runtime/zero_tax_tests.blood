@@ -807,3 +807,31 @@ test "rt_active_ext_topo_order_sorts_once_and_tracks_topo_gen" {
     assert core.active_dyn_slots[core.active_ext_topo_order[0u64].to_u64()] == 1u32
     assert core.active_dyn_slots[core.active_ext_topo_order[1u64].to_u64()] == 0u32
 }
+
+test "compute_active_hooks_with_caps_matches_paired" {
+    let core: RuntimeCore = RuntimeCore.new()
+    let empty: Vec<ModMeta> = Vec.new<ModMeta>()
+    core.loader.slots[0u64].active = true
+    core.loader.slots[0u64].enabled = true
+    core.loader.slots[0u64].hooks_mask = wire.HOOK_COMMAND_EXEC
+    core.loader.active_hooks_mask = wire.HOOK_COMMAND_EXEC
+
+    let grants: [u64; 4] = [
+        0u64,
+        abi_vtable.SVC_BIT_UI,
+        abi_vtable.SVC_BIT_WORLD_READ,
+        abi_vtable.SVC_BIT_WORLD_WRITE | abi_vtable.SVC_BIT_INPUT_WRITE,
+    ]
+    let i: u64 = 0u64
+    while i < 4u64 {
+        core.loader.slots[0u64].granted_caps = grants[i]
+        core.agent.trace_active = (i % 2u64) == 1u64
+        core.host_flags = 0u32
+        let caps_c: u64 = compute_active_caps(core, empty)
+        assert compute_active_hooks_with_caps(core, empty, caps_c) == compute_active_hooks(core, empty)
+        core.host_flags = wire.HOST_FLAG_SERVER
+        let caps_s: u64 = compute_active_caps(core, empty)
+        assert compute_active_hooks_with_caps(core, empty, caps_s) == compute_active_hooks(core, empty)
+        i += 1u64
+    }
+}

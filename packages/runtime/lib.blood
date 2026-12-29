@@ -1605,8 +1605,9 @@ priv fn sync_clot_mod_tables_locked(mut core: RuntimeCore) needs { sys.SysC, RtC
         let b_bx5: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_sl5: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx5)
         sync_clot_mod_tables(mut core, mut b_sl5[0u64])
-        core.active_hooks_mask = rt_compute_active_hooks_for_bridge(core, b_sl5[0u64])
-        core.active_caps_mask = compute_active_caps(core, b_sl5[0u64].mods)
+        let (next_hooks, next_caps): (u64, u64) = rt_compute_active_masks_for_bridge(core, b_sl5[0u64])
+        core.active_hooks_mask = next_hooks
+        core.active_caps_mask = next_caps
         rt_box_put<HostBridge>(bh, move b_bx5)
     }
     write_core_active_masks(core, core.frame_addr)
@@ -2167,8 +2168,9 @@ priv fn try_load_clot_bmod_post_init_with_dyn(
             sync_clot_mod_tables(mut core, mut b_sl8[0u64])
             flush_pending_logs_from_bridge(mut core, mut b_sl8[0u64])
             rt_flush_pending_dev_events_from_bridge(mut core, mut b_sl8[0u64])
-            core.active_hooks_mask = rt_compute_active_hooks_for_bridge(core, b_sl8[0u64])
-            core.active_caps_mask = compute_active_caps(core, b_sl8[0u64].mods)
+            let (next_hooks, next_caps): (u64, u64) = rt_compute_active_masks_for_bridge(core, b_sl8[0u64])
+            core.active_hooks_mask = next_hooks
+            core.active_caps_mask = next_caps
             rt_box_put<HostBridge>(bh, move b_bx8)
         }
         write_core_active_masks(core, core.frame_addr)
@@ -5470,8 +5472,9 @@ priv fn reload_slot_with_dyn(
         }
         flush_pending_logs_from_bridge(mut core, mut b_sl32[0u64])
         rt_flush_pending_dev_events_from_bridge(mut core, mut b_sl32[0u64])
-        core.active_hooks_mask = rt_compute_active_hooks_for_bridge(core, b_sl32[0u64])
-        core.active_caps_mask = compute_active_caps(core, b_sl32[0u64].mods)
+        let (next_hooks, next_caps): (u64, u64) = rt_compute_active_masks_for_bridge(core, b_sl32[0u64])
+        core.active_hooks_mask = next_hooks
+        core.active_caps_mask = next_caps
         write_core_active_masks(core, core.frame_addr)
         if core.frame_addr != 0u64 {
             raw_write_u32(core.frame_addr + wire.HF_QUARANTINED_COUNT, core.agent.traps.quarantined_count)
@@ -6373,8 +6376,9 @@ priv fn drain_agent_actions(
         defer rt_box_put<HostBridge>(bh, move b_bx36)
         let b_sl36: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx36)
         sync_mod_tables(mut core, mut b_sl36[0u64])
-        core.active_hooks_mask = rt_compute_active_hooks_for_bridge(core, b_sl36[0u64])
-        core.active_caps_mask = compute_active_caps(core, b_sl36[0u64].mods)
+        let (next_hooks, next_caps): (u64, u64) = rt_compute_active_masks_for_bridge(core, b_sl36[0u64])
+        core.active_hooks_mask = next_hooks
+        core.active_caps_mask = next_caps
         write_core_active_masks(core, core.frame_addr)
         rt_audio_tick_sync_desired(core)
         rt_tw_sync_table(core)
@@ -6965,7 +6969,11 @@ priv fn rt_shader_pack_active(core: RuntimeCore) -> bool needs { sys.SysC, RtC }
 }
 
 priv fn rt_compute_active_hooks(core: RuntimeCore, mods_meta: Vec<ModMeta>) -> u64 needs { sys.SysC, RtC } {
-    let base_mask: u64 = compute_active_hooks(core, mods_meta)
+    rt_compute_active_hooks_with_caps(core, mods_meta, compute_active_caps(core, mods_meta))
+}
+
+priv fn rt_compute_active_hooks_with_caps(core: RuntimeCore, mods_meta: Vec<ModMeta>, live_caps: u64) -> u64 needs { sys.SysC, RtC } {
+    let base_mask: u64 = compute_active_hooks_with_caps(core, mods_meta, live_caps)
     let mask: u64 = if core.pending_server_cfg_reload { base_mask | wire.HOOK_SERVER_TICK } else { base_mask }
     if (core.host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
         return mask
@@ -6996,13 +7004,19 @@ priv fn rt_compute_active_hooks(core: RuntimeCore, mods_meta: Vec<ModMeta>) -> u
     }
 }
 
-priv fn rt_compute_active_hooks_for_bridge(core: RuntimeCore, b: HostBridge) -> u64 needs { sys.SysC, RtC } {
-    let mask: u64 = rt_compute_active_hooks(core, b.mods)
-    if (core.host_flags & wire.HOST_FLAG_SERVER) == 0u32 && rt_bridge_has_marrow_screen(b) {
+priv fn rt_compute_active_masks_for_bridge(core: RuntimeCore, b: HostBridge) -> (u64, u64) needs { sys.SysC, RtC } {
+    let caps: u64 = compute_active_caps(core, b.mods)
+    let mask: u64 = rt_compute_active_hooks_with_caps(core, b.mods, caps)
+    let hooks: u64 = if (core.host_flags & wire.HOST_FLAG_SERVER) == 0u32 && rt_bridge_has_marrow_screen(b) {
         mask | wire.HOOK_INPUT
     } else {
         mask
     }
+    (hooks, caps)
+}
+
+priv fn rt_compute_active_hooks_for_bridge(core: RuntimeCore, b: HostBridge) -> u64 needs { sys.SysC, RtC } {
+    rt_compute_active_masks_for_bridge(core, b).0
 }
 
 priv fn rt_refresh_active_hooks_mask(mut core: RuntimeCore, frame_addr: u64) needs { sys.SysC, RtC } {
@@ -7343,8 +7357,9 @@ priv fn rt_dispatch_config_reload_pass_with(mut core: RuntimeCore, server_pass: 
                 }
             }
             let _lf: u64 = rt_flush_pending_lod(mut b_sl45[0u64])
-            core.active_hooks_mask = rt_compute_active_hooks_for_bridge(core, b_sl45[0u64])
-            core.active_caps_mask = compute_active_caps(core, b_sl45[0u64].mods)
+            let (next_hooks, next_caps): (u64, u64) = rt_compute_active_masks_for_bridge(core, b_sl45[0u64])
+            core.active_hooks_mask = next_hooks
+            core.active_caps_mask = next_caps
             write_ext_hooks_mask_raw(core.ext_hooks_mask_addr, compute_active_ext_hooks(core))
             if frame_addr != 0u64 {
                 write_active_masks(frame_addr, core.active_hooks_mask, core.active_caps_mask)
@@ -8456,8 +8471,9 @@ priv fn rt_sync_after_dyn_quarantine(mut core: RuntimeCore, frame_addr: u64) nee
         rt_rwe_flush_pending(mut b_sl49[0u64])
         rt_block_policy_flush_pending(mut b_sl49[0u64])
         let _cs49: u64 = rt_flush_pending_cmd_suggest_clears(mut b_sl49[0u64])
-        core.active_hooks_mask = rt_compute_active_hooks_for_bridge(core, b_sl49[0u64])
-        core.active_caps_mask = compute_active_caps(core, b_sl49[0u64].mods)
+        let (next_hooks, next_caps): (u64, u64) = rt_compute_active_masks_for_bridge(core, b_sl49[0u64])
+        core.active_hooks_mask = next_hooks
+        core.active_caps_mask = next_caps
     }
     write_ext_hooks_mask_raw(core.ext_hooks_mask_addr, compute_active_ext_hooks(core))
     if frame_addr != 0u64 {
@@ -11856,8 +11872,9 @@ priv fn rt_init_with_loader_dyn(frame_addr: u64, gl_loader: u64) -> i32 needs {
     }
     let _wp_ok: bool = worker_pool_init(wp_threads)
     job_pool_sync_all_mod_limits(b_sl58[0u64])
-    core_sl56[0u64].active_hooks_mask = rt_compute_active_hooks_for_bridge(core_sl56[0u64], b_sl58[0u64])
-    core_sl56[0u64].active_caps_mask = compute_active_caps(core_sl56[0u64], b_sl58[0u64].mods)
+    let (next_hooks, next_caps): (u64, u64) = rt_compute_active_masks_for_bridge(core_sl56[0u64], b_sl58[0u64])
+    core_sl56[0u64].active_hooks_mask = next_hooks
+    core_sl56[0u64].active_caps_mask = next_caps
     let shader_host_on: bool = rt_shader_host_active(core_sl56[0u64])
     if core_sl56[0u64].game_dir.len() > 0u64
         && (core_sl56[0u64].host_flags & wire.HOST_FLAG_SERVER) == 0u32
