@@ -1,0 +1,629 @@
+namespace ui
+
+// Opt-in single-line bidirectional visual ordering (UAX #9 implicit subset) and
+// contextual Arabic joining (Unicode Presentation Forms-A/B) for standalone Blood
+// HUD labels (#2990). Zero external dependencies and zero ABI/SDK schema change.
+//
+// `ui.glyph_run` stays strictly literal so callers with already-visual text are
+// never double-reordered. Call `layout_label` + `draw_label_layout` to opt in
+// while keeping the exported `UiNode.label` in logical order.
+
+/// Base paragraph direction passed to `layout_label`.
+@derive(Copy, Eq)
+pub enum TextDirection {
+    /// Detect base direction from the first strong `L`, `R`, or `AL` scalar (defaults to LTR).
+    Auto,
+    /// Force left-to-right base direction (embedding level `0`).
+    Ltr,
+    /// Force right-to-left base direction (embedding level `1`).
+    Rtl,
+    /// Treat input as already in visual order (no Arabic joining or bidi reordering).
+    Visual,
+}
+
+/// One visually positioned glyph produced by `layout_label`.
+@derive(Copy, Eq)
+pub struct PlacedGlyph {
+    /// Codepoint selected for drawing (shaped form when packed in the atlas, else base fallback).
+    pub codepoint: u32
+    /// Desired codepoint after contextual Arabic joining (and RTL bracket mirroring).
+    pub requested_codepoint: u32
+    /// `true` when `requested_codepoint` is available in `ctx.font_bridge` (or on the built-in ASCII atlas).
+    pub form_available: bool
+    /// Horizontal offset from the label origin in logical GUI pixels (already scaled by `scale`).
+    pub x: f32
+    /// Horizontal advance in logical GUI pixels (already scaled by `scale`).
+    pub advance: f32
+    /// Inclusive start byte offset in the original logical UTF-8 string.
+    pub src_start: u64
+    /// Exclusive end byte offset in the original logical UTF-8 string.
+    pub src_end: u64
+    /// `true` when this glyph resolved to an odd (right-to-left) embedding level.
+    pub rtl: bool
+}
+
+/// Visual layout and logical-source mapping returned by `layout_label`.
+pub struct LabelLayout {
+    /// Glyphs ordered left to right for rendering.
+    pub glyphs: Vec<PlacedGlyph>
+    /// Total measured width in logical GUI pixels (already scaled by `scale`).
+    pub width: f32
+    /// Resolved base paragraph direction (`true` when RTL).
+    pub base_rtl: bool
+    /// Count of glyphs whose `requested_codepoint` was absent from the active Unicode atlas.
+    pub missing_forms: u32
+}
+
+priv const BC_L: u8 = 0u8
+priv const BC_R: u8 = 1u8
+priv const BC_AL: u8 = 2u8
+priv const BC_EN: u8 = 3u8
+priv const BC_AN: u8 = 4u8
+priv const BC_NSM: u8 = 5u8
+priv const BC_ON: u8 = 6u8
+
+@derive(Copy)
+priv struct BidiItem {
+    pub base_cp: u32
+    pub req_cp: u32
+    pub draw_cp: u32
+    pub available: bool
+    pub cls: u8
+    pub level: u8
+    pub src_start: u64
+    pub src_end: u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_arabic_transparent(cp: u32) -> bool {
+    (cp >= 0x064Bu32 && cp <= 0x065Fu32) || cp == 0x0670u32 || (cp >= 0x0610u32 && cp <= 0x061Au32)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bidi_classify(cp: u32) -> u8 {
+    if cp >= 0x0030u32 && cp <= 0x0039u32 {
+        return BC_EN
+    }
+    if (cp >= 0x0660u32 && cp <= 0x0669u32) || (cp >= 0x06F0u32 && cp <= 0x06F9u32) {
+        return BC_AN
+    }
+    if (cp >= 0x0300u32 && cp <= 0x036Fu32)
+        || (cp >= 0x0591u32 && cp <= 0x05BDu32)
+        || cp == 0x05BFu32
+        || cp == 0x05C1u32
+        || cp == 0x05C2u32
+        || cp == 0x05C4u32
+        || cp == 0x05C5u32
+        || cp == 0x05C7u32
+        || is_arabic_transparent(cp)
+    {
+        return BC_NSM
+    }
+    if (cp >= 0x0590u32 && cp <= 0x05FFu32)
+        || (cp >= 0xFB1Du32 && cp <= 0xFB4Fu32)
+        || cp == 0x200Fu32
+    {
+        return BC_R
+    }
+    if (cp >= 0x0600u32 && cp <= 0x06FFu32)
+        || (cp >= 0x0750u32 && cp <= 0x077Fu32)
+        || (cp >= 0x08A0u32 && cp <= 0x08FFu32)
+        || (cp >= 0xFB50u32 && cp <= 0xFDFFu32)
+        || (cp >= 0xFE70u32 && cp <= 0xFEFCu32)
+    {
+        return BC_AL
+    }
+    if cp <= 0x002Fu32
+        || (cp >= 0x003Au32 && cp <= 0x0040u32)
+        || (cp >= 0x005Bu32 && cp <= 0x0060u32)
+        || (cp >= 0x007Bu32 && cp <= 0x007Fu32)
+        || cp == 0x00A0u32
+        || (cp >= 0x2000u32 && cp <= 0x200Bu32)
+        || (cp >= 0x2010u32 && cp <= 0x2027u32)
+    {
+        return BC_ON
+    }
+    BC_L
+}
+
+// Returns (isolated, final, initial, medial); 0 means that positional form does not exist.
+@budget(max_heap_allocs: 0)
+priv fn arabic_forms(cp: u32) -> (u32, u32, u32, u32) {
+    match cp {
+        0x0621u32 => (0xFE80u32, 0u32, 0u32, 0u32),
+        0x0622u32 => (0xFE81u32, 0xFE82u32, 0u32, 0u32),
+        0x0623u32 => (0xFE83u32, 0xFE84u32, 0u32, 0u32),
+        0x0624u32 => (0xFE85u32, 0xFE86u32, 0u32, 0u32),
+        0x0625u32 => (0xFE87u32, 0xFE88u32, 0u32, 0u32),
+        0x0626u32 => (0xFE89u32, 0xFE8Au32, 0xFE8Bu32, 0xFE8Cu32),
+        0x0627u32 => (0xFE8Du32, 0xFE8Eu32, 0u32, 0u32),
+        0x0628u32 => (0xFE8Fu32, 0xFE90u32, 0xFE91u32, 0xFE92u32),
+        0x0629u32 => (0xFE93u32, 0xFE94u32, 0u32, 0u32),
+        0x062Au32 => (0xFE95u32, 0xFE96u32, 0xFE97u32, 0xFE98u32),
+        0x062Bu32 => (0xFE99u32, 0xFE9Au32, 0xFE9Bu32, 0xFE9Cu32),
+        0x062Cu32 => (0xFE9Du32, 0xFE9Eu32, 0xFE9Fu32, 0xFEA0u32),
+        0x062Du32 => (0xFEA1u32, 0xFEA2u32, 0xFEA3u32, 0xFEA4u32),
+        0x062Eu32 => (0xFEA5u32, 0xFEA6u32, 0xFEA7u32, 0xFEA8u32),
+        0x062Fu32 => (0xFEA9u32, 0xFEAAu32, 0u32, 0u32),
+        0x0630u32 => (0xFEABu32, 0xFEACu32, 0u32, 0u32),
+        0x0631u32 => (0xFEADu32, 0xFEAEu32, 0u32, 0u32),
+        0x0632u32 => (0xFEAFu32, 0xFEB0u32, 0u32, 0u32),
+        0x0633u32 => (0xFEB1u32, 0xFEB2u32, 0xFEB3u32, 0xFEB4u32),
+        0x0634u32 => (0xFEB5u32, 0xFEB6u32, 0xFEB7u32, 0xFEB8u32),
+        0x0635u32 => (0xFEB9u32, 0xFEBAu32, 0xFEBBu32, 0xFEBCu32),
+        0x0636u32 => (0xFEBDu32, 0xFEBEu32, 0xFEBFu32, 0xFEC0u32),
+        0x0637u32 => (0xFEC1u32, 0xFEC2u32, 0xFEC3u32, 0xFEC4u32),
+        0x0638u32 => (0xFEC5u32, 0xFEC6u32, 0xFEC7u32, 0xFEC8u32),
+        0x0639u32 => (0xFEC9u32, 0xFECAu32, 0xFECBu32, 0xFECCu32),
+        0x063Au32 => (0xFECDu32, 0xFECEu32, 0xFECFu32, 0xFED0u32),
+        0x0640u32 => (0x0640u32, 0x0640u32, 0x0640u32, 0x0640u32),
+        0x0641u32 => (0xFED1u32, 0xFED2u32, 0xFED3u32, 0xFED4u32),
+        0x0642u32 => (0xFED5u32, 0xFED6u32, 0xFED7u32, 0xFED8u32),
+        0x0643u32 => (0xFED9u32, 0xFEDAu32, 0xFEDBu32, 0xFEDCu32),
+        0x0644u32 => (0xFEDDu32, 0xFEDEu32, 0xFEDFu32, 0xFEE0u32),
+        0x0645u32 => (0xFEE1u32, 0xFEE2u32, 0xFEE3u32, 0xFEE4u32),
+        0x0646u32 => (0xFEE5u32, 0xFEE6u32, 0xFEE7u32, 0xFEE8u32),
+        0x0647u32 => (0xFEE9u32, 0xFEEAu32, 0xFEEBu32, 0xFEECu32),
+        0x0648u32 => (0xFEEDu32, 0xFEEEu32, 0u32, 0u32),
+        0x0649u32 => (0xFEEFu32, 0xFEF0u32, 0u32, 0u32),
+        0x064Au32 => (0xFEF1u32, 0xFEF2u32, 0xFEF3u32, 0xFEF4u32),
+        0x067Eu32 => (0xFB56u32, 0xFB57u32, 0xFB58u32, 0xFB59u32),
+        0x0686u32 => (0xFB7Au32, 0xFB7Bu32, 0xFB7Cu32, 0xFB7Du32),
+        0x0698u32 => (0xFB8Au32, 0xFB8Bu32, 0u32, 0u32),
+        0x06A9u32 => (0xFB8Eu32, 0xFB8Fu32, 0xFB90u32, 0xFB91u32),
+        0x06AFu32 => (0xFB92u32, 0xFB93u32, 0xFB94u32, 0xFB95u32),
+        0x06CCu32 => (0xFBFCu32, 0xFBFDu32, 0xFBFEu32, 0xFBFFu32),
+        _ => (0u32, 0u32, 0u32, 0u32),
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn arabic_lam_alef(alef_cp: u32) -> (u32, u32) {
+    match alef_cp {
+        0x0622u32 => (0xFEF5u32, 0xFEF6u32),
+        0x0623u32 => (0xFEF7u32, 0xFEF8u32),
+        0x0625u32 => (0xFEF9u32, 0xFEFAu32),
+        0x0627u32 => (0xFEFBu32, 0xFEFCu32),
+        _ => (0u32, 0u32),
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn arabic_joins_next(cp: u32) -> bool {
+    let f = arabic_forms(cp)
+    f.2 != 0u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn arabic_joins_prev(cp: u32) -> bool {
+    let f = arabic_forms(cp)
+    f.1 != 0u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bidi_mirror(cp: u32) -> u32 {
+    match cp {
+        0x0028u32 => 0x0029u32,
+        0x0029u32 => 0x0028u32,
+        0x003Cu32 => 0x003Eu32,
+        0x003Eu32 => 0x003Cu32,
+        0x005Bu32 => 0x005Du32,
+        0x005Du32 => 0x005Bu32,
+        0x007Bu32 => 0x007Du32,
+        0x007Du32 => 0x007Bu32,
+        _ => cp,
+    }
+}
+
+priv fn bidi_has_glyph(ctx: UiContext, cp: u32) -> bool {
+    if ctx.use_unicode_atlas {
+        lookup_glyph_uv(ctx.font_bridge, cp).is_some()
+    } else {
+        cp >= 32u32 && cp < 127u32
+    }
+}
+
+priv fn bidi_glyph_advance(ctx: UiContext, cp: u32) -> f32 {
+    if ctx.use_unicode_atlas {
+        match lookup_glyph_uv_or_tofu(ctx.font_bridge, cp) {
+            .Some(g) => g.advance.to_f32(),
+            .None => font.TOFU_FALLBACK_ADVANCE.to_f32(),
+        }
+    } else {
+        let s: str = std.text.from_scalar(cp)
+        let raw: [u8] = s
+        if raw.len() == 0u64 { return 0.0f32 }
+        let (adv, _step): (f32, u64) = ctx_glyph_advance_at(ctx, raw, 0u64)
+        adv
+    }
+}
+
+priv fn bidi_shape_arabic(ctx: UiContext, items: [BidiItem]) -> Vec<BidiItem> {
+    let n: u64 = items.len()
+    let out: Vec<BidiItem> = Vec.with_capacity<BidiItem>(n)
+    let i: u64 = 0u64
+    while i < n {
+        let cur: BidiItem = items[i]
+        let forms = arabic_forms(cur.base_cp)
+        if forms.0 == 0u32 {
+            out.push(cur)
+            i += 1u64
+            continue
+        }
+        let prev_joins: bool = false
+        let p: u64 = i
+        while p > 0u64 {
+            p -= 1u64
+            let pcp: u32 = items[p].base_cp
+            if !is_arabic_transparent(pcp) {
+                prev_joins = arabic_joins_next(pcp)
+                break
+            }
+        }
+        if cur.base_cp == 0x0644u32 && i + 1u64 < n {
+            let lig = arabic_lam_alef(items[i + 1u64].base_cp)
+            if lig.0 != 0u32 {
+                let lig_cp: u32 = if prev_joins { lig.1 } else { lig.0 }
+                if bidi_has_glyph(ctx, lig_cp) {
+                    out.push(BidiItem {
+                        base_cp: cur.base_cp,
+                        req_cp: lig_cp,
+                        draw_cp: lig_cp,
+                        available: true,
+                        cls: BC_AL,
+                        level: 0u8,
+                        src_start: cur.src_start,
+                        src_end: items[i + 1u64].src_end,
+                    })
+                    i += 2u64
+                    continue
+                }
+            }
+        }
+        let next_joins: bool = false
+        let q: u64 = i + 1u64
+        while q < n {
+            let qcp: u32 = items[q].base_cp
+            if !is_arabic_transparent(qcp) {
+                next_joins = arabic_joins_prev(qcp)
+                break
+            }
+            q += 1u64
+        }
+        let can_prev: bool = prev_joins && forms.1 != 0u32
+        let can_next: bool = next_joins && forms.2 != 0u32
+        let req: u32 = if can_prev && can_next && forms.3 != 0u32 {
+            forms.3
+        } else if can_prev {
+            forms.1
+        } else if can_next {
+            forms.2
+        } else {
+            forms.0
+        }
+        let avail: bool = bidi_has_glyph(ctx, req)
+        let draw: u32 = if avail {
+            req
+        } else if bidi_has_glyph(ctx, cur.base_cp) {
+            cur.base_cp
+        } else {
+            req
+        }
+        out.push(BidiItem {
+            base_cp: cur.base_cp,
+            req_cp: req,
+            draw_cp: draw,
+            available: avail,
+            cls: cur.cls,
+            level: 0u8,
+            src_start: cur.src_start,
+            src_end: cur.src_end,
+        })
+        i += 1u64
+    }
+    out
+}
+
+priv fn bidi_reverse_range(mut items: Vec<BidiItem>, lo: u64, hi_excl: u64) {
+    if hi_excl <= lo + 1u64 { return }
+    let a: u64 = lo
+    let b: u64 = hi_excl - 1u64
+    while a < b {
+        let tmp: BidiItem = items[a]
+        items[a] = items[b]
+        items[b] = tmp
+        a += 1u64
+        b -= 1u64
+    }
+}
+
+/// Computes visual glyph placements for a single-line `logical` UTF-8 label using `ctx`'s active
+/// font metrics, applying contextual Arabic joining (Presentation Forms-A/B and `lam-alef`
+/// ligatures when present in the atlas) and UAX #9 implicit bidirectional reordering for mixed
+/// LTR, Hebrew, Arabic, ASCII digit, and Arabic-Indic digit runs.
+///
+/// Pass `TextDirection.Visual` for strings already in visual order to skip shaping and reordering.
+/// Unavailable contextual forms fall back to the base codepoint when packed and set
+/// `PlacedGlyph.form_available = false` (incrementing `LabelLayout.missing_forms`).
+pub fn layout_label(ctx: UiContext, logical: str, direction: TextDirection, scale: f32) -> LabelLayout {
+    let sc: f32 = if scale > 0.0f32 && std.f32.is_finite(scale) { scale } else { 1.0f32 }
+    let raw: [u8] = logical
+    let rn: u64 = raw.len()
+    let decoded: Vec<BidiItem> = Vec.new<BidiItem>()
+    let i: u64 = 0u64
+    while i < rn {
+        let dec: (u32, u64) = try {
+            let d: std.text.Decoded = std.bytes.decode_utf8_at(raw, i)?
+            let dc: u32 = d.c
+            let dl: u64 = if d.len > 0u64 { d.len } else { 1u64 }
+            (dc, dl)
+        } catch {
+            std.Malformed { .. } => (font.TOFU_CODEPOINT, 1u64),
+        }
+        let cp: u32 = dec.0
+        let end: u64 = i + dec.1
+        if cp == 10u32 || cp == 13u32 {
+            break
+        }
+        decoded.push(BidiItem {
+            base_cp: cp,
+            req_cp: cp,
+            draw_cp: cp,
+            available: bidi_has_glyph(ctx, cp),
+            cls: bidi_classify(cp),
+            level: 0u8,
+            src_start: i,
+            src_end: end,
+        })
+        i = end
+    }
+
+    let base_rtl: bool = match direction {
+        .Ltr => false,
+        .Rtl => true,
+        .Visual => false,
+        .Auto => {
+            let found_rtl: bool = false
+            let k: u64 = 0u64
+            while k < decoded.len() {
+                let c: u8 = decoded[k].cls
+                if c == BC_L {
+                    found_rtl = false
+                    break
+                }
+                if c == BC_R || c == BC_AL {
+                    found_rtl = true
+                    break
+                }
+                k += 1u64
+            }
+            found_rtl
+        },
+    }
+
+    let items: Vec<BidiItem> = if direction == .Visual {
+        move decoded
+    } else {
+        bidi_shape_arabic(ctx, decoded.view_of())
+    }
+
+    if direction != .Visual && items.len() > 0u64 {
+        let n: u64 = items.len()
+        let base_lvl: u8 = if base_rtl { 1u8 } else { 0u8 }
+        let e_cls: u8 = if base_rtl { BC_R } else { BC_L }
+
+        // W1 (NSM), W2 (EN after AL -> AN), W3 (AL -> R).
+        let prev_cls: u8 = e_cls
+        let last_strong: u8 = e_cls
+        let wi: u64 = 0u64
+        while wi < n {
+            let c: u8 = items[wi].cls
+            if c == BC_NSM {
+                c = prev_cls
+            }
+            if c == BC_L || c == BC_R || c == BC_AL {
+                last_strong = c
+            } else if c == BC_EN && last_strong == BC_AL {
+                c = BC_AN
+            }
+            prev_cls = c
+            if c == BC_AL {
+                c = BC_R
+            }
+            items[wi].cls = c
+            wi += 1u64
+        }
+
+        // N1/N2: resolve neutral runs (EN/AN act as R for surrounding-strong check).
+        let ni: u64 = 0u64
+        while ni < n {
+            if items[ni].cls != BC_ON {
+                ni += 1u64
+                continue
+            }
+            let r_start: u64 = ni
+            while ni < n && items[ni].cls == BC_ON {
+                ni += 1u64
+            }
+            let left_s: u8 = if r_start == 0u64 {
+                e_cls
+            } else if items[r_start - 1u64].cls == BC_L {
+                BC_L
+            } else {
+                BC_R
+            }
+            let right_s: u8 = if ni >= n {
+                e_cls
+            } else if items[ni].cls == BC_L {
+                BC_L
+            } else {
+                BC_R
+            }
+            let resolved: u8 = if left_s == right_s { left_s } else { e_cls }
+            let m: u64 = r_start
+            while m < ni {
+                items[m].cls = resolved
+                m += 1u64
+            }
+        }
+
+        // I1/I2: implicit embedding levels.
+        let max_lvl: u8 = base_lvl
+        let ii: u64 = 0u64
+        while ii < n {
+            let c: u8 = items[ii].cls
+            let lvl: u8 = if base_lvl == 0u8 {
+                if c == BC_R { 1u8 } else if c == BC_EN || c == BC_AN { 2u8 } else { 0u8 }
+            } else {
+                if c == BC_L || c == BC_EN || c == BC_AN { 2u8 } else { 1u8 }
+            }
+            items[ii].level = lvl
+            if lvl > max_lvl { max_lvl = lvl }
+            ii += 1u64
+        }
+
+        // L2: reverse contiguous runs from max_lvl down to 1.
+        let lvl_cur: u8 = max_lvl
+        while lvl_cur >= 1u8 {
+            let ri: u64 = 0u64
+            while ri < n {
+                if items[ri].level < lvl_cur {
+                    ri += 1u64
+                    continue
+                }
+                let lo: u64 = ri
+                while ri < n && items[ri].level >= lvl_cur {
+                    ri += 1u64
+                }
+                bidi_reverse_range(mut items, lo, ri)
+            }
+            lvl_cur -= 1u8
+        }
+
+        // L4: mirror paired ASCII brackets at odd levels.
+        let mi: u64 = 0u64
+        while mi < n {
+            if (items[mi].level & 1u8) == 1u8 {
+                let mir: u32 = bidi_mirror(items[mi].req_cp)
+                if mir != items[mi].req_cp {
+                    let ok: bool = bidi_has_glyph(ctx, mir)
+                    items[mi].req_cp = mir
+                    items[mi].available = ok
+                    if ok {
+                        items[mi].draw_cp = mir
+                    }
+                }
+            }
+            mi += 1u64
+        }
+    }
+
+    let glyphs: Vec<PlacedGlyph> = Vec.with_capacity<PlacedGlyph>(items.len())
+    let pen_x: f32 = 0.0f32
+    let missing: u32 = 0u32
+    let gi: u64 = 0u64
+    while gi < items.len() {
+        let it: BidiItem = items[gi]
+        if !it.available {
+            missing += 1u32
+        }
+        let adv: f32 = bidi_glyph_advance(ctx, it.draw_cp) * sc
+        glyphs.push(PlacedGlyph {
+            codepoint: it.draw_cp,
+            requested_codepoint: it.req_cp,
+            form_available: it.available,
+            x: pen_x,
+            advance: adv,
+            src_start: it.src_start,
+            src_end: it.src_end,
+            rtl: (it.level & 1u8) == 1u8,
+        })
+        pen_x += adv
+        gi += 1u64
+    }
+    LabelLayout { glyphs: move glyphs, width: pen_x, base_rtl, missing_forms: missing }
+}
+
+priv fn emit_placed_glyphs(mut ctx: UiContext, layout: LabelLayout, sx: f32, sy: f32, sc: f32, rgba: u32) {
+    if (rgba & 0xFFu32) == 0u32 { return }
+    let packed: u32 = pack_rgba_le(rgba)
+    let i: u64 = 0u64
+    while i < layout.glyphs.len() {
+        let pg: PlacedGlyph = layout.glyphs[i]
+        if ctx.use_unicode_atlas {
+            if lookup_glyph_uv_or_tofu(ctx.font_bridge, pg.codepoint) is .Some(g) {
+                if g.w > 0u16 && g.h > 0u16 {
+                    let g_scale: f32 = sc * (g.height.to_f32() / g.h.to_f32())
+                    let qw: f32 = g.w.to_f32() * g_scale
+                    let qh: f32 = g.h.to_f32() * g_scale
+                    let gy: f32 = snap_text_px(ctx, sy + (FONT_CAP_H - g.ascent.to_f32()) * sc, sc)
+                    let tex_layer: u8 = if g.page > 255u16 { 255u8 } else { g.page.to_u8() }
+                    emit_inst_layer(
+                        mut ctx,
+                        UiInstance {
+                            x: snap_text_px(ctx, sx + pg.x, sc)
+                            y: gy
+                            w: qw
+                            h: qh
+                            u0: g.u0
+                            v0: g.v0
+                            u1: g.u1
+                            v1: g.v1
+                            rgba: packed
+                            radius_px: 0u8
+                            border_px: 0u8
+                            clip_idx: ctx.current_clip
+                            flags: FLAG_GLYPH
+                            rgba1: 0u32
+                            aux0: 0u8
+                            aux1: 0u8
+                            aux2: 0u8
+                            aux3: tex_layer
+                        },
+                        tex_layer,
+                    )
+                }
+            }
+        } else {
+            let s: str = std.text.from_scalar(pg.codepoint)
+            draw_text_raw(mut ctx, s, sx + pg.x, sy, sc, rgba)
+        }
+        i += 1u64
+    }
+}
+
+/// Draws a precomputed `LabelLayout` at `(x, y)` reusing its visual `PlacedGlyph` positions, and
+/// records a `UiRole.Text` semantic node whose `label` stays in `logical` order (unless
+/// `GLYPH_FLAG_NO_NODE` is set). Supports `GLYPH_FLAG_SHADOW`.
+pub fn draw_label_layout(
+    mut ctx: UiContext,
+    id: str,
+    logical: str,
+    layout: LabelLayout,
+    x: f32,
+    y: f32,
+    scale: f32,
+    rgba: u32,
+    flags: u8,
+) {
+    let sc: f32 = if scale > 0.0f32 && std.f32.is_finite(scale) { scale } else { 1.0f32 }
+    let full_id: str = qualify_id(ctx.owner_mod, id)
+    let no_node: bool = (flags & marrow.GLYPH_FLAG_NO_NODE) != 0u8
+    if !std.f32.is_finite(x) || !std.f32.is_finite(y) {
+        if !no_node {
+            record_node(mut ctx, full_id, marrow.UiRole.Text, logical, sc, false, false, marrow.Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 })
+        }
+        return
+    }
+    let sx: f32 = snap_text_px(ctx, x, sc)
+    let sy: f32 = snap_text_px(ctx, y, sc)
+    if (flags & marrow.GLYPH_FLAG_SHADOW) != 0u8 {
+        let sh_off: f32 = text_shadow_offset(ctx, sc)
+        emit_placed_glyphs(mut ctx, layout, sx + sh_off, sy + sh_off, sc, mc_shadow_color(rgba))
+    }
+    emit_placed_glyphs(mut ctx, layout, sx, sy, sc, rgba)
+    if !no_node {
+        let bounds: marrow.Rect = marrow.Rect { x: sx, y: sy, w: layout.width, h: FONT_LINE_H * sc }
+        record_node(mut ctx, full_id, marrow.UiRole.Text, logical, sc, false, false, bounds)
+    }
+}

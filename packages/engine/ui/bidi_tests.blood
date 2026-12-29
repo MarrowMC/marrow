@@ -1,0 +1,64 @@
+namespace ui
+
+test "issue_2990_layout_label_bidi_hebrew_arabic_joining_and_visual_mode" {
+    let ctx: UiContext = UiContext.new()
+    begin_frame(mut ctx, 320i32, 200i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+    // Pack: alef(05D0), bet(05D1), '1', '2', beh(0628), beh_init(FE91), beh_final(FE90), 3(0663), 4(0664), '(', ')'
+    let desc: str = r#"{"providers":[{"type":"bitmap","file":"hud:bidi.png","ascent":7,"chars":["\u05D0\u05D112\u0628\uFE91\uFE90\u0663\u0664()"]}]}"#
+    assert load_default_font_json(mut ctx, desc)? == 1u32
+    let px: Vec<u8> = Vec.filled<u8>(11u64 * 8u64 * 4u64, 255u8)
+    assert load_bitmap_provider_by_file(mut ctx.font_bridge, "hud:bidi.png", px.view_of(), 11i32, 8i32)? == 11u32
+
+    // 1. Hebrew + ASCII digits (Auto -> RTL): digits stay "12" on the left, Hebrew reads RTL on the right.
+    let heb: str = "\u{05D0}\u{05D1}12"
+    let lh: LabelLayout = layout_label(ctx, heb, .Auto, 1.0f32)
+    assert lh.base_rtl && lh.missing_forms == 0u32 && lh.glyphs.len() == 4u64 && lh.width == 8.0f32
+    assert lh.glyphs[0u64].codepoint == 0x31u32 && lh.glyphs[0u64].src_start == 4u64 && lh.glyphs[0u64].src_end == 5u64
+    assert lh.glyphs[1u64].codepoint == 0x32u32 && lh.glyphs[1u64].src_start == 5u64 && lh.glyphs[1u64].src_end == 6u64
+    assert lh.glyphs[2u64].codepoint == 0x05D1u32 && lh.glyphs[2u64].src_start == 2u64 && lh.glyphs[2u64].src_end == 4u64 && lh.glyphs[2u64].rtl
+    assert lh.glyphs[3u64].codepoint == 0x05D0u32 && lh.glyphs[3u64].src_start == 0u64 && lh.glyphs[3u64].src_end == 2u64 && lh.glyphs[3u64].rtl
+
+    // 2. Arabic beh+beh + Arabic-Indic digits (Auto -> RTL): initial FE91 on right, final FE90 left of it, digits LTR on left.
+    let ar: str = "\u{0628}\u{0628}\u{0663}\u{0664}"
+    let la: LabelLayout = layout_label(ctx, ar, .Auto, 1.0f32)
+    assert la.base_rtl && la.missing_forms == 0u32 && la.glyphs.len() == 4u64
+    assert la.glyphs[0u64].codepoint == 0x0663u32
+    assert la.glyphs[1u64].codepoint == 0x0664u32
+    assert la.glyphs[2u64].codepoint == 0xFE90u32 && la.glyphs[2u64].form_available
+    assert la.glyphs[3u64].codepoint == 0xFE91u32 && la.glyphs[3u64].form_available
+
+    // 3. Missing medial form (FE92 is not packed) is reported explicitly and falls back to base beh (0628).
+    let ar3: str = "\u{0628}\u{0628}\u{0628}"
+    let lm: LabelLayout = layout_label(ctx, ar3, .Rtl, 1.0f32)
+    assert lm.missing_forms == 1u32 && lm.glyphs.len() == 3u64
+    assert lm.glyphs[1u64].requested_codepoint == 0xFE92u32
+    assert lm.glyphs[1u64].codepoint == 0x0628u32
+    assert !lm.glyphs[1u64].form_available
+
+    // 4. Visual mode does not reorder or shape already-visual inputs.
+    let lv: LabelLayout = layout_label(ctx, heb, .Visual, 1.0f32)
+    assert !lv.base_rtl
+    assert lv.glyphs[0u64].codepoint == 0x05D0u32 && lv.glyphs[1u64].codepoint == 0x05D1u32
+    assert lv.glyphs[2u64].codepoint == 0x31u32 && lv.glyphs[3u64].codepoint == 0x32u32
+
+    // 5. RTL bracket mirroring (L4).
+    let lb: LabelLayout = layout_label(ctx, "(\u{05D0})", .Rtl, 1.0f32)
+    assert lb.glyphs[0u64].codepoint == 0x0028u32 && lb.glyphs[1u64].codepoint == 0x05D0u32 && lb.glyphs[2u64].codepoint == 0x0029u32
+
+    // 6. draw_label_layout emits visual UVs and keeps semantic UiNode.label in logical order.
+    draw_label_layout(mut ctx, "team", heb, lh, 0.0f32, 0.0f32, 1.0f32, 0xFFFF_FFFFu32, 0u8)
+    draw_label_layout(mut ctx, "lives", ar, la, 0.0f32, 12.0f32, 1.0f32, 0xFFFF_FFFFu32, 0u8)
+    assemble_layers_48(mut ctx)
+    assert ctx.inst_count_48 == 8u32
+    let want: [u32; 8] = [0x31u32, 0x32u32, 0x05D1u32, 0x05D0u32, 0x0663u32, 0x0664u32, 0xFE90u32, 0xFE91u32]
+    let raw: [u8] = ctx.inst_bytes_48.view_of()
+    let i: u64 = 0u64
+    while i < 8u64 {
+        let off: u64 = i * UI_INSTANCE_48_BYTES
+        assert wire.get_f32_le(raw, off) == (i % 4u64).to_f32() * 2.0f32
+        let .Some(g) = lookup_glyph_uv(ctx.font_bridge, want[i]) else { assert false; return }
+        assert wire.get_u16_le(raw, off + 16u64) == g.u0
+        i += 1u64
+    }
+    assert ctx.nodes[0u64].label == heb && ctx.nodes[1u64].label == ar
+}
