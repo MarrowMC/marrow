@@ -475,23 +475,53 @@ public final class Mc264ChunkTickets {
      * ticking ticket's {@code (2 * radius + 1)} square so {@link ChunkIngestQueue} keeps ticketed
      * chunks in {@code world_mirror} under mirror-budget pressure, or {@code null} when idle.
      */
+    private static volatile TicketCoveragePredicate cachedPredicate;
+
+    private static final class PoolSnapshot {
+        final long gen;
+        final int[] quads;
+
+        PoolSnapshot(long gen, int[] quads) {
+            this.gen = gen;
+            this.quads = quads;
+        }
+    }
+
     static ChunkIngestQueue.ForcedColumnPredicate snapshotCoveredPredicate() {
         if (!hasAny()) {
             return null;
         }
-        final int[] loadSnap = LOADING.snapshotQuads();
-        final int[] tickSnap = TICKING.snapshotQuads();
-        if (loadSnap == null && tickSnap == null) {
+        long lg = LOADING.geometryGen;
+        long tg = TICKING.geometryGen;
+        TicketCoveragePredicate cur = cachedPredicate;
+        if (cur != null && cur.loadGen == lg && cur.tickGen == tg) {
+            return cur;
+        }
+        PoolSnapshot ls = LOADING.snapshot();
+        PoolSnapshot ts = TICKING.snapshot();
+        if (ls == null && ts == null) {
             return null;
         }
-        return new TicketCoveragePredicate(loadSnap, tickSnap);
+        long effLg = ls != null ? ls.gen : lg;
+        long effTg = ts != null ? ts.gen : tg;
+        TicketCoveragePredicate built = new TicketCoveragePredicate(
+            effLg, effTg, ls != null ? ls.quads : null, ts != null ? ts.quads : null
+        );
+        if (LOADING.geometryGen == effLg && TICKING.geometryGen == effTg) {
+            cachedPredicate = built;
+        }
+        return built;
     }
 
     private static final class TicketCoveragePredicate implements ChunkIngestQueue.ForcedColumnPredicate {
+        final long loadGen;
+        final long tickGen;
         final int[] loadSnap;
         final int[] tickSnap;
 
-        TicketCoveragePredicate(int[] loadSnap, int[] tickSnap) {
+        TicketCoveragePredicate(long loadGen, long tickGen, int[] loadSnap, int[] tickSnap) {
+            this.loadGen = loadGen;
+            this.tickGen = tickGen;
             this.loadSnap = loadSnap;
             this.tickSnap = tickSnap;
         }
@@ -559,6 +589,8 @@ public final class Mc264ChunkTickets {
         private int totalChunks;
         private long currentTick;
         private long nextExpiryTick = Long.MAX_VALUE;
+        volatile long geometryGen;
+        private volatile PoolSnapshot cachedSnapshot;
         volatile boolean hasAny;
 
         Pool(int maxPerSlot, int maxGlobal, int maxChunksPerSlot, int maxChunksGlobal) {
@@ -623,6 +655,7 @@ public final class Mc264ChunkTickets {
                             if (bySlot.isEmpty()) {
                                 leases.remove(dc);
                             }
+                            invalidateGeometryLocked();
                             markDirtyIfChangedLocked(dc);
                         }
                     }
@@ -652,6 +685,7 @@ public final class Mc264ChunkTickets {
                                 slotChunks.put(slotKey, Integer.valueOf(curSlotChunks + delta));
                                 totalChunks += delta;
                             }
+                            invalidateGeometryLocked();
                             markDirtyIfChangedLocked(dc);
                         }
                     } else {
@@ -676,6 +710,7 @@ public final class Mc264ChunkTickets {
                         slotChunks.put(slotKey, Integer.valueOf(curSlotChunks + addChunks));
                         totalLeases++;
                         totalChunks += addChunks;
+                        invalidateGeometryLocked();
                         markDirtyIfChangedLocked(dc);
                     }
                 }
@@ -730,6 +765,9 @@ public final class Mc264ChunkTickets {
                             }
                             markDirtyIfChangedLocked(dc);
                         }
+                    }
+                    if (removed > 0) {
+                        invalidateGeometryLocked();
                     }
                     slotCounts.remove(slotKey);
                     slotChunks.remove(slotKey);
@@ -792,6 +830,9 @@ public final class Mc264ChunkTickets {
                             markDirtyIfChangedLocked(dc);
                         }
                     }
+                    if (expired > 0) {
+                        invalidateGeometryLocked();
+                    }
                     nextExpiryTick = minNext;
                 }
                 refreshHasAnyLocked();
@@ -835,16 +876,32 @@ public final class Mc264ChunkTickets {
             totalChunks = 0;
             currentTick = 0L;
             nextExpiryTick = Long.MAX_VALUE;
+            invalidateGeometryLocked();
+            cachedPredicate = null;
             hasAny = false;
         }
 
-        int[] snapshotQuads() {
+        private void invalidateGeometryLocked() {
+            geometryGen++;
+            cachedSnapshot = null;
+        }
+
+        PoolSnapshot snapshot() {
             if (!hasAny) {
                 return null;
+            }
+            long g = geometryGen;
+            PoolSnapshot cur = cachedSnapshot;
+            if (cur != null && cur.gen == g) {
+                return cur;
             }
             synchronized (lock) {
                 if (leases.isEmpty()) {
                     return null;
+                }
+                cur = cachedSnapshot;
+                if (cur != null && cur.gen == geometryGen) {
+                    return cur;
                 }
                 int[] snap = new int[leases.size() * 4];
                 int p = 0;
@@ -861,7 +918,10 @@ public final class Mc264ChunkTickets {
                 if (p == 0) {
                     return null;
                 }
-                return p == snap.length ? snap : java.util.Arrays.copyOf(snap, p);
+                int[] out = p == snap.length ? snap : java.util.Arrays.copyOf(snap, p);
+                cur = new PoolSnapshot(geometryGen, out);
+                cachedSnapshot = cur;
+                return cur;
             }
         }
 
@@ -920,6 +980,7 @@ public final class Mc264ChunkTickets {
             if (bySlot == null) {
                 return;
             }
+            invalidateGeometryLocked();
             for (Map.Entry<Integer, Lease> e : bySlot.entrySet()) {
                 removeSlotCenterLocked(e.getKey(), dc);
                 decrementSlotLocked(e.getKey(), ServerPolicyCodec.chunkTicketSquareChunks(e.getValue().radius()));

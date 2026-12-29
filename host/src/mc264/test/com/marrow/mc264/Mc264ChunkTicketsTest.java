@@ -191,11 +191,64 @@ public final class Mc264ChunkTicketsTest {
             Mc264ChunkTickets.reset();
         }
     }
+    private static void testSnapshotReuseAndInvalidation() {
+        try {
+            Mc264ChunkTickets.reset();
+            boolean[] failNext = { false };
+            Mc264ChunkTickets.TicketSink sink = new Mc264ChunkTickets.TicketSink() {
+                @Override public boolean add(int d, int x, int z, int r) { return !failNext[0]; }
+                @Override public boolean remove(int d, int x, int z, int r) { return true; }
+            };
+            check(Mc264ChunkTickets.snapshotCoveredPredicate() == null, "3085: idle null");
+            check(Mc264ChunkTickets.applyTicking(0, 0, 5, 5, 0, 10, sink), "3085: add (5,5)");
+            var p1 = Mc264ChunkTickets.snapshotCoveredPredicate();
+            var p2 = Mc264ChunkTickets.snapshotCoveredPredicate();
+            check(p1 != null && p1 == p2, "3085: unchanged returns same instance");
+
+            // Pure expiry extension reuses the exact same snapshot instance.
+            check(Mc264ChunkTickets.applyTicking(0, 0, 5, 5, 0, 50, sink), "3085: extend");
+            var p3 = Mc264ChunkTickets.snapshotCoveredPredicate();
+            check(p3 == p1, "3085: expiry-only extension reuses snapshot");
+
+            // Radius expansion invalidates and leaves old snapshot isolated.
+            check(Mc264ChunkTickets.applyTicking(0, 0, 5, 5, 2, 50, sink), "3085: expand r=2");
+            var p4 = Mc264ChunkTickets.snapshotCoveredPredicate();
+            check(p4 != p1 && p4.isForced(0, 7, 7) && !p1.isForced(0, 7, 7), "3085: old snapshot isolated");
+
+            // Failed install does not leak into subsequent snapshot.
+            failNext[0] = true;
+            check(!Mc264ChunkTickets.applyTicking(0, 0, 99, 99, 0, 10, sink), "3085: fail (99,99)");
+            failNext[0] = false;
+            var p5 = Mc264ChunkTickets.snapshotCoveredPredicate();
+            check(p5 != null && !p5.isForced(0, 99, 99) && p5.isForced(0, 7, 7), "3085: failed install excluded");
+
+            // Adding in LOADING pool invalidates combined predicate.
+            check(Mc264ChunkTickets.apply(0, -1, 3, 3, 0, 1, sink), "3085: loading add");
+            var p6 = Mc264ChunkTickets.snapshotCoveredPredicate();
+            check(p6 != p5 && p6.isForced(-1, 3, 3) && !p5.isForced(-1, 3, 3), "3085: loading included");
+
+            // Expiry in LOADING pool invalidates.
+            check(Mc264ChunkTickets.tick(sink) == 1, "3085: loading expire");
+            var p7 = Mc264ChunkTickets.snapshotCoveredPredicate();
+            check(p7 != p6 && !p7.isForced(-1, 3, 3) && p6.isForced(-1, 3, 3), "3085: expired excluded");
+
+            // Release + reset invalidate back to null.
+            check(Mc264ChunkTickets.applyTicking(0, 0, 5, 5, 0, 0, sink), "3085: release");
+            check(Mc264ChunkTickets.snapshotCoveredPredicate() == null, "3085: null after release");
+            check(Mc264ChunkTickets.applyTicking(0, 0, 1, 1, 0, 10, sink), "3085: re-add");
+            check(Mc264ChunkTickets.snapshotCoveredPredicate() != null, "3085: non-null after re-add");
+            Mc264ChunkTickets.reset();
+            check(Mc264ChunkTickets.snapshotCoveredPredicate() == null, "3085: null after reset");
+        } finally {
+            Mc264ChunkTickets.reset();
+        }
+    }
     public static void main(String[] args) {
         testDeferredDirtyFlushExactOnceAndReentry();
         testRenewalSkipsUnchangedGeometryAndFlushesDirty();
         testNextExpiryEarlyExitAndBoundaries();
         testPerSlotOwnershipIndex();
+        testSnapshotReuseAndInvalidation();
         System.out.println("Mc264ChunkTicketsTest: OK");
     }
 }
