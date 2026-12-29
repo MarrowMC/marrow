@@ -828,27 +828,44 @@ pub fn read_owned_icon_rgba8(ctx: UiContext, slot_idx: u16, pending_map: [i32], 
 }
 
 priv fn scale_rgba8_nn(rgba: [u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8> {
+    if src_w == dst_w && src_h == dst_h {
+        return copy_rgba8_exact(rgba, dst_w, dst_h)
+    }
     let sw: u64 = src_w.to_u64()
     let sh: u64 = src_h.to_u64()
     let dw: u64 = dst_w.to_u64()
     let dh: u64 = dst_h.to_u64()
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(dw * dh * 4u64)
+    let row_bytes: u64 = dw * 4u64
+    let out: Vec<u8> = Vec.filled<u8>(dh * row_bytes, 0u8)
+    let dst: [u8] = out.view_of_mut()
+    let prev_sy: u64 = std.u64.MAX
     let dy: u64 = 0u64
     while dy < dh {
         let sy: u64 = (dy * sh) / dh
-        let dx: u64 = 0u64
-        while dx < dw {
-            let sx: u64 = (dx * sw) / dw
-            let off: u64 = (sy * sw + sx) * 4u64
-            out.push_byte(rgba[off])
-            out.push_byte(rgba[off + 1u64])
-            out.push_byte(rgba[off + 2u64])
-            out.push_byte(rgba[off + 3u64])
-            dx += 1u64
+        let dst_row: u64 = dy * row_bytes
+        if sy == prev_sy {
+            // Upscaling (such as 16x16 -> 64x64) repeats source rows: duplicate the prior scaled row.
+            let prev_row: u64 = dst_row - row_bytes
+            let c: u64 = 0u64
+            while c < row_bytes {
+                let px: u32 = wire.get_u32_le(dst, prev_row + c)
+                wire.put_u32_le(mut dst, dst_row + c, px)
+                c += 4u64
+            }
+        } else {
+            let src_row: u64 = sy * sw * 4u64
+            let dx: u64 = 0u64
+            while dx < dw {
+                let sx: u64 = (dx * sw) / dw
+                let px: u32 = wire.get_u32_le(rgba, src_row + sx * 4u64)
+                wire.put_u32_le(mut dst, dst_row + dx * 4u64, px)
+                dx += 1u64
+            }
+            prev_sy = sy
         }
         dy += 1u64
     }
-    out.into_vec()
+    out
 }
 
 /// Allocates (or returns the existing) `64x64` icon slot (`0..ITEM_ATLAS_SLOTS`) in the
