@@ -919,3 +919,39 @@ test "issue_365_runtime_terrain_preview_pipeline_gating_and_isolation" {
         assert (d11.flags & wire.MTS1_FLAG_HAS_MOD_PREVIEW.to_u32()) != 0u32
     }
 }
+
+test "terrain_preview_issue_3038_drop_requester_single_pass_fifo" {
+    let tp: TerrainPreviewState = rt_terrain_preview_state_new()
+    assert !tp_drop_pending_for_requester(mut tp, 1u32)
+
+    for i in 0u64..10u64 {
+        let p: TpPending = tp_pending_empty()
+        p.id = i + 1u64
+        p.mod_slot = if (i % 2u64) == 0u64 { 1u32 } else { 2u32 }
+        if p.mod_slot == 1u32 && (i == 0u64 || i == 6u64) {
+            p.active_provider_slot = 9u32
+            p.active_job_id = 100u64 + i
+        }
+        if p.mod_slot == 2u32 && i == 3u64 {
+            p.active_provider_slot = 8u32
+            p.active_job_id = 555u64
+        }
+        tp.pending.push(move p)
+    }
+
+    assert !tp_drop_pending_for_requester(mut tp, 7u32)
+    assert tp.pending.len() == 10u64 && tp.orphan_cancels.is_empty()
+
+    assert tp_drop_pending_for_requester(mut tp, 1u32)
+    assert tp.pending.len() == 5u64
+    for k in 0u64..5u64 {
+        assert tp.pending[k].id == k * 2u64 + 2u64
+        assert tp.pending[k].mod_slot == 2u32
+    }
+    assert tp.orphan_cancels.len() == 2u64
+    assert tp.orphan_cancels[0u64] == (9u32, 100u64)
+    assert tp.orphan_cancels[1u64] == (9u32, 106u64)
+
+    assert !tp_drop_pending_for_requester(mut tp, 1u32)
+    assert tp.orphan_cancels.len() == 2u64
+}

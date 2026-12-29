@@ -346,21 +346,29 @@ priv fn tp_cancel_pending_id(mut tp: TerrainPreviewState, mod_slot: u32, id: u64
 }
 
 priv fn tp_drop_pending_for_requester(mut tp: TerrainPreviewState, mod_slot: u32) -> bool {
-    let any: bool = false
-    let i: u64 = 0u64
-    while i < tp.pending.len() {
-        if tp.pending[i].mod_slot == mod_slot {
-            any = true
-            if tp_remove_pending_ordered(mut tp.pending, i) is .Some(p) {
-                if p.active_job_id != 0u64 {
-                    tp_queue_orphan_cancel(mut tp, p.active_provider_slot, p.active_job_id)
-                }
+    let n: u64 = tp.pending.len()
+    let w: u64 = 0u64
+    let r: u64 = 0u64
+    while r < n {
+        if tp.pending[r].mod_slot == mod_slot {
+            let p: TpPending = std.mem.replace<TpPending>(mut tp.pending[r], tp_pending_empty())
+            if p.active_job_id != 0u64 {
+                tp_queue_orphan_cancel(mut tp, p.active_provider_slot, p.active_job_id)
             }
         } else {
-            i += 1u64
+            if w != r {
+                let keep: TpPending = std.mem.replace<TpPending>(mut tp.pending[r], tp_pending_empty())
+                tp.pending[w] = move keep
+            }
+            w += 1u64
         }
+        r += 1u64
     }
-    any
+    if w < n {
+        tp.pending.truncate(w)
+        return true
+    }
+    false
 }
 
 priv fn tp_drop_all_pending(mut tp: TerrainPreviewState) {
