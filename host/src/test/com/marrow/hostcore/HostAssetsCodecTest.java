@@ -23,9 +23,47 @@ public final class HostAssetsCodecTest {
         testMlc2EncodingAndValidation();
         testMlc2DirectUtf8AndCapBoundaries();
         testMsprAliasesAndBundle();
+        testMsprAddOwnedParityAndIsolation();
         testRequiredSpritePathValidation();
         testSpriteRequireScratchGrowthAndRelease();
         System.out.println("HostAssetsCodecTest: OK (" + checks + " checks)");
+    }
+
+    private static void testMsprAddOwnedParityAndIsolation() {
+        byte[] p1 = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+        byte[] p2 = new byte[] { 10, 20, 30, 40 };
+        byte[] p1Copy = java.util.Arrays.copyOf(p1, p1.length);
+        byte[] p2Copy = java.util.Arrays.copyOf(p2, p2.length);
+
+        HostAssetsCodec.SpriteBundleBuilder bCopy =
+            new HostAssetsCodec.SpriteBundleBuilder(7, HostAssetsCodec.MSPR_MAX_BYTES);
+        HostAssetsCodec.SpriteBundleBuilder bOwned =
+            new HostAssetsCodec.SpriteBundleBuilder(7, HostAssetsCodec.MSPR_MAX_BYTES);
+
+        check(bCopy.add("marrow", "textures/gui/sprites/heart.png", p1Copy, 0), "copy add p1");
+        // Mutating caller array after public add() must not affect serialized output.
+        p1Copy[0] = 99;
+        check(bCopy.add("marrow", "textures/block/water_still.png", p2Copy,
+            HostAssetsCodec.MSPR_FLAG_FIRST_FRAME, 16, 16), "copy add animated p2");
+        check(!bCopy.add("marrow", "textures/gui/sprites/heart.png", p2Copy, 0), "copy rejects dup");
+        check(!bCopy.add("marrow", "textures/gui/sprites/bad.png", p2Copy, 0, 16, 16), "copy rejects dims w/o flag");
+
+        check(bOwned.addOwned("marrow", "textures/gui/sprites/heart.png", p1, 0), "owned add p1");
+        check(bOwned.addOwned("marrow", "textures/block/water_still.png", p2,
+            HostAssetsCodec.MSPR_FLAG_FIRST_FRAME, 16, 16), "owned add animated p2");
+        check(!bOwned.addOwned("marrow", "textures/gui/sprites/heart.png", p2, 0), "owned rejects dup");
+        check(!bOwned.addOwned("marrow", "textures/gui/sprites/bad.png", p2, 0, 16, 16), "owned rejects dims w/o flag");
+
+        byte[] outCopy = bCopy.build();
+        byte[] outOwned = bOwned.build();
+        check(java.util.Arrays.equals(outCopy, outOwned), "addOwned output matches add byte-for-byte");
+        check(bCopy.blobCount() == bOwned.blobCount() && bCopy.entryCount() == bOwned.entryCount(),
+            "addOwned counts match add");
+
+        // Budget rejection on addOwned increments skippedOverBudget without storing the blob.
+        HostAssetsCodec.SpriteBundleBuilder bTight = new HostAssetsCodec.SpriteBundleBuilder(1, 64);
+        check(!bTight.addOwned("marrow", "textures/gui/sprites/big.png", new byte[128], 0), "owned over budget");
+        check(bTight.blobCount() == 0 && bTight.skippedOverBudget() == 1, "owned over budget tracked");
     }
 
     private static void testMlc2DirectUtf8AndCapBoundaries() {

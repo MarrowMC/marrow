@@ -671,7 +671,7 @@ final class Mc264HostAssets {
                 flags |= HostAssetsCodec.MSPR_FLAG_PACK_OVERRIDE;
             }
             int beforeSkip = builder.skippedOverBudget();
-            boolean added = builder.add(id.getNamespace(), id.getPath(), bytes, flags, frameW, frameH);
+            boolean added = builder.addOwned(id.getNamespace(), id.getPath(), bytes, flags, frameW, frameH);
             if (publishedReqOut != null && (added || builder.skippedOverBudget() == beforeSkip)) {
                 // Already present from a higher-priority folder also counts as published.
                 publishedReqOut.add(raw);
@@ -796,7 +796,7 @@ final class Mc264HostAssets {
             if (isPackOverride(res)) {
                 flags |= HostAssetsCodec.MSPR_FLAG_PACK_OVERRIDE;
             }
-            boolean added = builder.add(id.getNamespace(), path, bytes, flags, frameW, frameH);
+            boolean added = builder.addOwned(id.getNamespace(), path, bytes, flags, frameW, frameH);
             if (added && pendingRequired != null && pendingRequired.contains(id) && hasValidRequiredPngDims(bytes)) {
                 acceptedRequired.add(id);
             }

@@ -553,6 +553,44 @@ public final class HostAssetsCodec {
             int frameWidth,
             int frameHeight
         ) {
+            return addImpl(namespace, path, pngBytes, flags, frameWidth, frameHeight, true);
+        }
+
+        /**
+         * Ownership-transferring variant of {@link #add(String, String, byte[], int)} for freshly
+         * read PNG arrays owned exclusively by the caller. Callers <b>must not</b> mutate
+         * {@code pngBytes} after this call returns {@code true}.
+         */
+        public boolean addOwned(String namespace, String path, byte[] pngBytes, int flags) {
+            return addImpl(namespace, path, pngBytes, flags, 0, 0, false);
+        }
+
+        /**
+         * Ownership-transferring variant of
+         * {@link #add(String, String, byte[], int, int, int)} for freshly read PNG arrays owned
+         * exclusively by the caller. Callers <b>must not</b> mutate {@code pngBytes} after this
+         * call returns {@code true}.
+         */
+        public boolean addOwned(
+            String namespace,
+            String path,
+            byte[] pngBytes,
+            int flags,
+            int frameWidth,
+            int frameHeight
+        ) {
+            return addImpl(namespace, path, pngBytes, flags, frameWidth, frameHeight, false);
+        }
+
+        private boolean addImpl(
+            String namespace,
+            String path,
+            byte[] pngBytes,
+            int flags,
+            int frameWidth,
+            int frameHeight,
+            boolean copyBytes
+        ) {
             if (pngBytes == null || pngBytes.length == 0 || (flags & ~MSPR_FLAG_MASK) != 0) {
                 return false;
             }
@@ -604,13 +642,13 @@ public final class HostAssetsCodec {
                 return false;
             }
             int off = poolBytes;
-            byte[] copy = Arrays.copyOf(pngBytes, pngBytes.length);
-            blobs.add(copy);
-            poolBytes += copy.length;
+            byte[] stored = copyBytes ? Arrays.copyOf(pngBytes, pngBytes.length) : pngBytes;
+            blobs.add(stored);
+            poolBytes += stored.length;
             for (int i = 0; i < newCount; i++) {
                 long h = newHashes[i];
                 seenHashes.add(h);
-                entries.add(new AliasEntry(h, off, copy.length, flags, frameDims));
+                entries.add(new AliasEntry(h, off, stored.length, flags, frameDims));
             }
             return true;
         }
