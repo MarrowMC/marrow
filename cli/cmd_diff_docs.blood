@@ -935,6 +935,8 @@ pub struct DocMethod {
     pub needs: Vec<str>
     /// Error types listed inside `fails { ... }`.
     pub fails: Vec<str>
+    /// 1-based line number of the method's `fn` declaration.
+    pub line: u32
 }
 
 /// Extracted public field entry inside a `pub struct` declaration.
@@ -2086,6 +2088,7 @@ pub fn extract_blood_docs(src: str, pkg_hint: str, file_path: str) -> Vec<DocIte
                         if first_w == "fn" {
                             let mname: str = doc_read_word(mbody, mut mpos, false)
                             if mname.len() > 0u64 {
+                                let mline: u32 = (i + 1u64).to_u32()
                                 let cur_m: str = mbody.clone()
                                 let mparen: i32 = doc_paren_delta(cur_m)
                                 while doc_find_body_brace(cur_m) is .None
@@ -2124,6 +2127,7 @@ pub fn extract_blood_docs(src: str, pkg_hint: str, file_path: str) -> Vec<DocIte
                                     doc: move mdoc
                                     needs: move mneeds
                                     fails: move mfails
+                                    line: mline
                                 })
                             }
                         }
@@ -2258,6 +2262,7 @@ priv fn doc_clone_item(it: DocItem) -> DocItem {
             doc: it.methods[mi].doc.clone()
             needs: it.methods[mi].needs.clone()
             fails: it.methods[mi].fails.clone()
+            line: it.methods[mi].line
         })
         mi += 1u64
     }
@@ -2542,6 +2547,10 @@ pub fn format_docs_json_full(items: Vec<DocItem>, packages: Vec<DocPackage>, sit
                 doc_push_str_array(mut b, items[i].methods[mi].needs)
                 b.push_str(",\"fails\":")
                 doc_push_str_array(mut b, items[i].methods[mi].fails)
+                if !site_schema {
+                    b.push_str(",\"line\":")
+                    b.push_str("${items[i].methods[mi].line}")
+                }
                 b.push_byte('}')
                 mi += 1u64
             }
@@ -3049,7 +3058,7 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
                                 let short_q: str = "${file_items[fi].name}.${mname}"
                                 let full_q: str = "${file_items[fi].namespace_name}.${file_items[fi].name}.${mname}"
                                 if symbol == short_q || symbol == full_q {
-                                    let mid: str = "${file_items[fi].package}:fn:${mname}"
+                                    let mid: str = "${file_items[fi].package}:fn:${file_items[fi].name}.${mname}"
                                     matched.push(DocItem {
                                         id: move mid
                                         package: file_items[fi].package.clone()
@@ -3063,7 +3072,7 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
                                         needs: file_items[fi].methods[mi].needs.clone()
                                         fails: file_items[fi].methods[mi].fails.clone()
                                         file: file_items[fi].file.clone()
-                                        line: file_items[fi].line
+                                        line: file_items[fi].methods[mi].line
                                         origin: "source"
                                         methods: Vec.new<DocMethod>()
                                         fields: Vec.new<DocField>()
@@ -3200,10 +3209,13 @@ test "docs_multiline_service_method_and_callback_clauses" {
     let items: Vec<DocItem> = extract_blood_docs(sample, "marrow", "packages/sdk/lib.blood")
     assert items.len() == 4u64
     assert items[0u64].methods.len() == 2u64
+    assert items[0u64].line == 4u32
     assert items[0u64].methods[0u64].name == "transfer"
+    assert items[0u64].methods[0u64].line == 6u32
     assert items[0u64].methods[0u64].signature == "fn transfer( dim: i32, key: u64, ) -> i64 fails { IoErr }"
     assert items[0u64].methods[0u64].fails.len() == 1u64 && items[0u64].methods[0u64].fails[0u64] == "IoErr"
     assert items[0u64].methods[1u64].name == "r#region"
+    assert items[0u64].methods[1u64].line == 11u32
     assert items[1u64].name == "Marker" && items[1u64].methods.len() == 0u64
     // Callback `needs { Inner }` inside parens must not attach to outer function.
     assert items[2u64].needs.len() == 1u64 && items[2u64].needs[0u64] == "Outer"
@@ -3739,6 +3751,68 @@ test "cli_issue_65_docs_missing_root_hint_and_json" {
         assert dj.contains("\"ok\":false")
         assert dj.contains("marrow sdk install")
         assert dj.contains("MARROW_SDK")
+        assert install_capture_take(err_cap).len() == 0u64
+    }
+}
+test "docs_symbol_service_method_ids_and_lines_issue_2306" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-i2306-docs") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert base.len() > 0u64
+        defer { fs_remove_tree_quiet(base) }
+
+        let pkg_dir: str = pjoin(base, "demo")
+        assert fs_mkdir_all(pkg_dir)
+        assert fs_write_text(pjoin(base, "workspace.blood"), "Workspace {\n    members: [\"demo\"]\n}\n")
+        assert fs_write_text(pjoin(pkg_dir, "package.blood"), "Package {\n    name: \"demo\"\n    caps: []\n}\n")
+        let src: str = "namespace demo\n\n/// First service.\npub shareable service Alpha {\n    /// Writes a batch (multi-line).\n    fn write_batch(\n        dim: i32,\n        payload: [u8],\n    ) -> bool\n}\n\n/// Second service.\npub shareable service Beta {\n    /// Other op.\n    fn ping() -> u64\n    /// Writes a batch (single-line).\n    fn write_batch(dim: i32, payload: [u8]) -> bool\n}\n"
+        assert fs_write_text(pjoin(pkg_dir, "lib.blood"), src)
+
+        // Independent --symbol lookups must emit distinct, service-qualified IDs and exact fn lines.
+        assert cmd_docs(["docs", "--root", base.clone(), "--json", "--symbol", "demo.Alpha.write_batch"]) == 0u8
+        let ja: str = install_capture_take(out_cap)
+        assert is_valid_json_text(ja.trim())
+        assert ja.contains("\"id\":\"demo:fn:Alpha.write_batch\"")
+        assert ja.contains("\"namespace\":\"demo.Alpha\"")
+        assert ja.contains("\"line\":6")
+        assert !ja.contains("\"line\":4")
+
+        assert cmd_docs(["docs", "--root", base.clone(), "--json", "--symbol", "demo.Beta.write_batch"]) == 0u8
+        let jb: str = install_capture_take(out_cap)
+        assert is_valid_json_text(jb.trim())
+        assert jb.contains("\"id\":\"demo:fn:Beta.write_batch\"")
+        assert jb.contains("\"namespace\":\"demo.Beta\"")
+        assert jb.contains("\"line\":17")
+        assert !jb.contains("\"line\":13")
+
+        // Short-form <Service>.<method> lookup also uses the service-qualified ID and method line.
+        assert cmd_docs(["docs", "--root", base.clone(), "--json", "--symbol", "Beta.ping"]) == 0u8
+        let jp: str = install_capture_take(out_cap)
+        assert is_valid_json_text(jp.trim())
+        assert jp.contains("\"id\":\"demo:fn:Beta.ping\"")
+        assert jp.contains("\"line\":15")
+
+        // Default --json includes method line inside service.methods[]; --site-schema stays compact.
+        assert cmd_docs(["docs", "--root", base.clone(), "--json", "--symbol", "demo.Beta"]) == 0u8
+        let js: str = install_capture_take(out_cap)
+        assert js.contains("\"name\":\"ping\"") && js.contains("\"line\":15") && js.contains("\"line\":17")
+
+        assert cmd_docs(["docs", "--root", base.clone(), "--json", "--site-schema", "--symbol", "demo.Beta"]) == 0u8
+        let jss: str = install_capture_take(out_cap)
+        assert jss.contains("\"line\":13") && !jss.contains("\"line\":15")
         assert install_capture_take(err_cap).len() == 0u64
     }
 }
