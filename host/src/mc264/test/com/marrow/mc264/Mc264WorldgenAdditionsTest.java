@@ -2286,6 +2286,59 @@ public final class Mc264WorldgenAdditionsTest {
                 var customSbs = new net.minecraft.util.SimpleBitStorage(4, 64) {};
                 check(WorldgenAccelRuntime.tryPackSnapshot(pal4, customSbs, 64, sz -> 4) == null,
                     "pack custom BitStorage subclass falls back to null");
+
+                // 10. #3008: SWAR tail validation when seenOldIds == palSize < maxIds.
+                var pal15 = net.minecraft.world.level.chunk.LinearPalette.create(4, vals256.subList(0, 15));
+                int[] d15 = new int[4096];
+                for (int i = 0; i < 4096; i++) {
+                    d15[i] = i < 15 ? i : ((i * 17) % 15);
+                }
+                var sbs15 = new net.minecraft.util.SimpleBitStorage(4, 4096, d15);
+                assertPackedEqual(
+                    vanillaPackRef(pal15, sbs15, 4096, sz -> 4),
+                    WorldgenAccelRuntime.tryPackSnapshot(pal15, sbs15, 4096, sz -> 4),
+                    "pack 4-bit 15/16 identity parity");
+                d15[4095] = 15;
+                check(WorldgenAccelRuntime.tryPackSnapshot(
+                    pal15, new net.minecraft.util.SimpleBitStorage(4, 4096, d15), 4096, sz -> 4) == null,
+                    "pack 4-bit 15-value rejects late corrupt ID 15 at tail");
+                d15[4095] = 0;
+                d15[2048] = 15;
+                check(WorldgenAccelRuntime.tryPackSnapshot(
+                    pal15, new net.minecraft.util.SimpleBitStorage(4, 4096, d15), 4096, sz -> 4) == null,
+                    "pack 4-bit 15-value rejects corrupt ID 15 mid-section");
+                long[] swarBuf = new long[2];
+                for (int b = 1; b <= 8; b++) {
+                    int maxV = 1 << b;
+                    int vpl = 64 / b;
+                    long dirtyFull = (vpl * b < 64) ? (-1L << (vpl * b)) : 0L;
+                    int tailCnt = Math.max(1, vpl - 1);
+                    long dirtyTail = (tailCnt * b < 64) ? (-1L << (tailCnt * b)) : 0L;
+                    for (int ps = 1; ps < maxV; ps++) {
+                        long okFull = dirtyFull;
+                        for (int ln = 0; ln < vpl; ln++) {
+                            okFull |= ((long) (ps - 1)) << (ln * b);
+                        }
+                        long okTail = dirtyTail;
+                        for (int ln = 0; ln < tailCnt; ln++) {
+                            okTail |= ((long) (ps - 1)) << (ln * b);
+                        }
+                        swarBuf[0] = okFull;
+                        swarBuf[1] = okTail;
+                        check(WorldgenAccelRuntime.allRemainingLanesBelow(swarBuf, 0, 1, tailCnt, b, vpl, ps),
+                            "swar valid b=" + b + " ps=" + ps);
+                        long laneMask = (long) (maxV - 1);
+                        int hiShift = (vpl - 1) * b;
+                        swarBuf[0] = (okFull & ~(laneMask << hiShift)) | (((long) ps) << hiShift);
+                        check(!WorldgenAccelRuntime.allRemainingLanesBelow(swarBuf, 0, 1, tailCnt, b, vpl, ps),
+                            "swar rejects ps in full word b=" + b + " ps=" + ps);
+                        swarBuf[0] = okFull;
+                        int tShift = (tailCnt - 1) * b;
+                        swarBuf[1] = (okTail & ~(laneMask << tShift)) | (((long) (maxV - 1)) << tShift);
+                        check(!WorldgenAccelRuntime.allRemainingLanesBelow(swarBuf, 0, 1, tailCnt, b, vpl, ps),
+                            "swar rejects maxV-1 in tail word b=" + b + " ps=" + ps);
+                    }
+                }
             } finally {
                 WorldgenAccelState.worldgenAccel = orig;
             }

@@ -847,9 +847,14 @@ public final class WorldgenAccelRuntime {
                 lastWord = word;
                 haveLastWord = true;
             }
-            // Only stop early when every representable bit pattern has been mapped so a corrupt
-            // oldId >= palSize in a later word still falls back to vanilla.
-            if (seenOldIds == maxIds) {
+            // Once every valid palette ID has been mapped, validate remaining words with a
+            // branchless SWAR check (when palSize < maxIds) so a corrupt oldId >= palSize in a
+            // later word still falls back to vanilla without decoding every lane.
+            if (seenOldIds == palSize) {
+                if (palSize < maxIds && w < lastWordIdx
+                    && !allRemainingLanesBelow(raw, w + 1, lastWordIdx, tailCount, bits, valuesPerLong, palSize)) {
+                    return recordPackFallback();
+                }
                 break;
             }
         }
@@ -1033,6 +1038,67 @@ public final class WorldgenAccelRuntime {
         if (outLane > 0) {
             out[outWordIdx] = outWord;
         }
+    }
+
+    /** Bitmask with bit 0 set in every {@code bits}-wide lane of a 64-bit word (for {@code bits} in 1..8). */
+    private static final long[] PACK_LANE_ONES = buildPackLaneOnes();
+
+    private static long[] buildPackLaneOnes() {
+        long[] out = new long[9];
+        for (int bits = 1; bits <= 8; bits++) {
+            int vpl = 64 / bits;
+            long m = 0L;
+            for (int lane = 0; lane < vpl; lane++) {
+                m |= 1L << (lane * bits);
+            }
+            out[bits] = m;
+        }
+        return out;
+    }
+
+    /**
+     * Branchless SWAR check verifying every active {@code bits}-wide lane in
+     * {@code raw[startWord..lastWordIdx]} is strictly less than {@code palSize}
+     * ({@code 1 <= bits <= 8}, {@code 1 <= palSize < (1 << bits)}). Ignores unused upper padding
+     * bits in full words and unused trailing lanes in {@code raw[lastWordIdx]}.
+     */
+    static boolean allRemainingLanesBelow(
+        long[] raw,
+        int startWord,
+        int lastWordIdx,
+        int tailCount,
+        int bits,
+        int valuesPerLong,
+        int palSize
+    ) {
+        long ones = PACK_LANE_ONES[bits];
+        int half = 1 << (bits - 1);
+        long hiMask = ones << (bits - 1);
+        long loMask = ones * (half - 1);
+        int fullEnd = (tailCount == valuesPerLong) ? (lastWordIdx + 1) : lastWordIdx;
+        long bad = 0L;
+        if (palSize <= half) {
+            long add = ones * (half - palSize);
+            for (int w = startWord; w < fullEnd; w++) {
+                long word = raw[w];
+                bad |= (((word & loMask) + add) | word) & hiMask;
+            }
+            if (tailCount < valuesPerLong && startWord <= lastWordIdx) {
+                long tail = raw[lastWordIdx] & ((1L << (tailCount * bits)) - 1L);
+                bad |= (((tail & loMask) + add) | tail) & hiMask;
+            }
+        } else {
+            long add = ones * ((half << 1) - palSize);
+            for (int w = startWord; w < fullEnd; w++) {
+                long word = raw[w];
+                bad |= ((word & loMask) + add) & word & hiMask;
+            }
+            if (tailCount < valuesPerLong && startWord <= lastWordIdx) {
+                long tail = raw[lastWordIdx] & ((1L << (tailCount * bits)) - 1L);
+                bad |= ((tail & loMask) + add) & tail & hiMask;
+            }
+        }
+        return bad == 0L;
     }
 
     private static <T> PalettedContainerRO.PackedData<T> recordPackFallback() {
