@@ -1940,3 +1940,68 @@ test "issue_2577_sim_sample_gen_columns_indexed_priority_replace_and_scale" {
     })
     assert total == 2053u64
 }
+test "issue_2578_sim_transition_world_and_dimension_lifetimes" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    let id1: WorldIdentity = world_identity_empty()
+    id1.source = WORLD_SOURCE_LOCAL
+    id1.confidence = WORLD_CONFIDENCE_AUTHORITATIVE
+    id1.world_id[0u64] = 32u8
+    id1.world_id[6u64] = 64u8
+    id1.world_id[8u64] = 128u8
+    id1.world_epoch = 1u64
+    id1.dim_epoch = 1u64
+    id1.dim_key_hash = std.hash.xxh64("minecraft:overworld", 0u64)
+    sim_transition_world(s, id1)
+    assert sim_set_dimension_name(s, 8i32, "undertow:reef")
+    sim_set_world_info(s, 0i32, WorldInfo { min_y: -64i32, height: 384i32, ..world_info_empty() })
+    sim_set_gen_column(s, 0i32, 255u8, 0i32, 0i32, GenColumnSample { height: 120i32, sea_level: 63i32, biome_hash: 7u64 })
+
+    let mask: [u64; 64] = [0u64; 64]
+    mask[0u64] = 1u64
+    provide { SimHost(s) } {
+        Save.cfg_set("keep_me", "yes")
+        sim_set_active_mod_slot(s, 1u16)
+        assert WorldWrite.set_world_spawn(0i32, 10i32, 70i32, 10i32, 0.0f32, 0.0f32)
+        sim_set_gen_stage(s, 0i32, -3i32, 1i32, CHUNK_STAGE_NOISE, -4i32, 19i32, 0i32)
+        assert WorldWrite.reserve_generation_cells(0i32, -3i32, 1i32, 0i32, mask)
+
+        // Same-world dimension transition keeps world-scoped fixtures and bumps dim_epoch, clearing active stage.
+        let reef_h: u64 = std.hash.xxh64("undertow:reef", 0u64)
+        sim_transition_dimension(s, 8i32, reef_h, reef_h)
+        let wi_dim: WorldIdentity = WorldRead.world_identity()
+        assert wi_dim.world_epoch == 1u64 && wi_dim.dim_epoch == 2u64 && wi_dim.dim == 8i32 && wi_dim.dim_key_hash == reef_h
+        let name: [u8; 16] = [0u8; 16]
+        assert WorldRead.dimension_name(8i32, mut name) == 13i64
+        assert WorldRead.world_spawn() is .Some(_)
+        assert !WorldWrite.reserve_generation_cells(0i32, -3i32, 1i32, 0i32, mask)
+
+        // Full disconnect clears dimension names, world_info, spawn, reservations, and columns; preserves config.
+        let init_ev: WorldSpawnEvent = WorldSpawnEvent { kind: WORLD_SPAWN_INITIAL, flags: 0u8, dim: 0i32, x: 0i32, y: 64i32, z: 0i32, seed: 1u64 }
+        sim_set_event_context(s, world_spawn_event_context(init_ev))
+        assert WorldWrite.set_world_spawn(0i32, 50i32, 80i32, 50i32, 0.0f32, 0.0f32)
+        sim_transition_world(s, world_identity_empty())
+        assert !world_identity_is_connected(WorldRead.world_identity())
+        assert WorldRead.dimension_name(8i32, mut name) == -1i64
+        assert WorldRead.world_info(0i32) is .None
+        assert WorldRead.world_spawn() is .None
+        assert sim_generation_cells_section_count(s) == 0u64
+        assert Save.cfg_get("keep_me", "no") == "yes"
+        let sample_out: [GenColumnSample; 1] = [gen_column_sample_empty()]
+        assert WorldRead.sample_gen_columns(0i32, 0u8, 0u8, [0i32, 0i32], mut sample_out) == 1u32
+        assert sample_out[0u64].height == 64i32
+
+        // Open a second distinct world: a different mod slot can reserve the exact same chunk and cell.
+        let id2: WorldIdentity = id1
+        id2.world_id[0u64] = 33u8
+        id2.world_epoch = 2u64
+        id2.dim_epoch = 3u64
+        sim_transition_world(s, id2)
+        assert WorldRead.world_identity().world_epoch == 2u64
+        sim_set_active_mod_slot(s, 2u16)
+        sim_set_gen_stage(s, 0i32, -3i32, 1i32, CHUNK_STAGE_NOISE, -4i32, 19i32, 0i32)
+        assert WorldWrite.reserve_generation_cells(0i32, -3i32, 1i32, 0i32, mask)
+        sim_clear_gen_stage(s)
+    }
+}

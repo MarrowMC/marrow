@@ -3737,3 +3737,92 @@ pub fn sim_write_chunk_biomes_batch_locked(mut st: SimState, dim: i32, cx: i32, 
     }
     true
 }
+
+/// Transitions a locked `SimState` to a new world (or disconnects when `next_identity` is `world_identity_empty()`).
+///
+/// Clears world-scoped fixtures and transient dispatch state:
+/// - `worldgen` (active `gen_stage`, staged `NOISE_BIOMES` quarts, generation-cell reservations,
+///   global and pending `world_spawn` overrides, dimension worldgen descriptors/JSON, column samples
+///   and their index, chunk structure refs, structure starts, spawners, POI syncs, and structure-find jobs)
+/// - `block_policy` structure exclusions and locked structure-start dimensions
+/// - `dim_names`, `world_info`, `dims`, `chunk_gens`, `evicting_chunks`, `signs`, and `entity_extras`
+/// - `chunk_events` and `block_changes` (incrementing `block_changes.reset_epoch`)
+/// - `current_event`, `event_cancelled`, and `block_ops.event_hit`
+///
+/// Preserves process-level state: `active_mod_slot`, mod identities, `host_caps_mask`, `registry_ids`,
+/// `Save` config/buckets, and fault-injection schedules. Low-level setters remain independent.
+pub fn sim_transition_world_locked(mut st: SimState, next_identity: WorldIdentity) {
+    st.worldgen = sim_worldgen_state_new()
+    st.block_policy.structure_exclusions.clear()
+    st.block_policy.structure_starts_locked_dims.clear()
+    st.dim_names.clear()
+    st.world_info.clear()
+    st.dims.clear()
+    st.chunk_gens.clear()
+    st.evicting_chunks.clear()
+    st.signs.clear()
+    st.entity_extras.clear()
+    sim_clear_chunk_events_locked(mut st)
+    st.block_changes.entries.clear()
+    st.block_changes.head = 0u64
+    st.block_changes.len = 0u64
+    st.block_changes.reset_epoch = std.u64.saturating_add(st.block_changes.reset_epoch, 1u64)
+    st.current_event = event_context_empty()
+    st.event_cancelled = false
+    st.block_ops.event_hit = .None
+    st.world_identity = world_identity_sanitize(next_identity)
+}
+
+/// Transitions `s` to a new world (or disconnects when `next_identity` is `world_identity_empty()`),
+/// clearing world-scoped dimension, generation, spawn, and event fixtures while preserving process-level state.
+pub fn sim_transition_world(s: std.sync.Shared<std.sync.Mutex<SimState>>, next_identity: WorldIdentity) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_transition_world_locked(mut st, next_identity)
+    })
+}
+
+/// Transitions a locked `SimState` to another dimension within the same world.
+///
+/// Preserves `world_id`, `world_epoch`, `dim_names`, `world_info`, `dims`, `world_spawn`,
+/// dimension worldgen descriptors, generation-cell reservations, column/structure fixtures, and
+/// process-level state. Clears transient per-dispatch/per-dimension state (`gen_stage`, uncommitted
+/// `NOISE_BIOMES` quarts, pending `initial_spawn_override` and `find_spawn_override` without
+/// committing, `evicting_chunks`, `current_event`, `event_cancelled`, and `block_ops.event_hit`).
+/// When `world_identity` is connected, updates `dim`, `dim_key_hash`, and `dim_type_hash` and
+/// increments `dim_epoch` (saturating).
+pub fn sim_transition_dimension_locked(
+    mut st: SimState,
+    dim: i32,
+    dim_key_hash: u64,
+    dim_type_hash: u64,
+) {
+    st.worldgen.noise_biomes_quarts = Vec.new<u64>()
+    st.worldgen.gen_stage = sim_gen_stage_ctx_none()
+    st.worldgen.initial_spawn_override = .None
+    st.worldgen.find_spawn_override = .None
+    st.evicting_chunks.clear()
+    st.current_event = event_context_empty()
+    st.event_cancelled = false
+    st.block_ops.event_hit = .None
+    if world_identity_is_connected(st.world_identity) {
+        let next: WorldIdentity = st.world_identity
+        next.dim = dim
+        next.dim_key_hash = dim_key_hash
+        next.dim_type_hash = dim_type_hash
+        next.dim_epoch = std.u64.saturating_add(next.dim_epoch, 1u64)
+        st.world_identity = world_identity_sanitize(next)
+    }
+}
+
+/// Transitions `s` to another dimension within the same world, preserving world-scoped fixtures and
+/// clearing transient stage, pending-spawn, eviction, and event state.
+pub fn sim_transition_dimension(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    dim_key_hash: u64,
+    dim_type_hash: u64,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_transition_dimension_locked(mut st, dim, dim_key_hash, dim_type_hash)
+    })
+}
