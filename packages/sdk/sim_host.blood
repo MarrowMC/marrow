@@ -5149,6 +5149,30 @@ priv fn sim_world_write_spawn_entity_locked(
     eid
 }
 
+// Returns the reserved `st.entities` slot index when `resolved` is a queued `spawn_entity` handle
+// awaiting activation on the next `sim_advance_frame`, or `.None` otherwise.
+@budget(max_heap_allocs: 0)
+priv fn sim_pending_spawn_slot_locked(st: SimState, resolved: ai.EntityId) -> Option<u64> {
+    if ai.EntityId.is_null(resolved) || st.pending_entity_spawns.len() == 0u64 {
+        return .None
+    }
+    let si: u64 = ai.EntityId.index(resolved).to_u64()
+    if si >= st.entities.gen.len()
+        || st.entities.gen[si] != ai.EntityId.gen(resolved)
+        || st.entities.alive[si] != 0u8
+    {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < st.pending_entity_spawns.len() {
+        if st.pending_entity_spawns[i].bits == resolved.bits {
+            return .Some(si)
+        }
+        i += 1u64
+    }
+    .None
+}
+
 // Cancels a queued `spawn_entity` handle before `sim_advance_frame` activates it, freeing the
 // reserved slot and advancing its generation (skipping `0` and `LIVE_ENTITY_GEN`).
 priv fn sim_cancel_pending_spawn_locked(mut st: SimState, resolved: ai.EntityId) -> bool {
@@ -8291,13 +8315,22 @@ pub fn sim_entity_set_pose_locked(
         return false
     }
     let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
-    if !ai.EntityWorld.set_pos(mut st.entities, resolved, x, y, z) {
+    if ai.EntityWorld.set_pos(mut st.entities, resolved, x, y, z) {
+        if ai.EntityWorld.index_of(st.entities, resolved) is .Some(eslot) {
+            let ei: u64 = eslot.to_u64()
+            st.entities.yaw[ei] = yaw
+            st.entities.pitch[ei] = pitch
+        }
+    } else if sim_pending_spawn_slot_locked(st, resolved) is .Some(si) {
+        // Queued spawn_entity handles accept entity_set_pose before activation (matching live host).
+        st.entities.px[si] = x
+        st.entities.py[si] = y
+        st.entities.pz[si] = z
+        st.entities.yaw[si] = yaw
+        st.entities.pitch[si] = pitch
+        st.entities.dirty[si] = st.entities.dirty[si] | ai.DIRTY_POS
+    } else {
         return false
-    }
-    if ai.EntityWorld.index_of(st.entities, resolved) is .Some(eslot) {
-        let ei: u64 = eslot.to_u64()
-        st.entities.yaw[ei] = yaw
-        st.entities.pitch[ei] = pitch
     }
     let rec: SimEntityPose = SimEntityPose { entity: resolved, x: x, y: y, z: z, yaw: yaw, pitch: pitch }
     let i: u64 = 0u64
@@ -8443,7 +8476,18 @@ pub fn sim_entity_set_velocity_locked(
         }
         pi += 1u64
     }
-    ai.EntityWorld.set_vel(mut st.entities, resolved, vx, vy, vz)
+    if ai.EntityWorld.set_vel(mut st.entities, resolved, vx, vy, vz) {
+        return true
+    }
+    if sim_pending_spawn_slot_locked(st, resolved) is .Some(si) {
+        // Queued spawn_entity handles accept entity_set_velocity before activation (matching live host).
+        st.entities.vx[si] = vx
+        st.entities.vy[si] = vy
+        st.entities.vz[si] = vz
+        st.entities.dirty[si] = st.entities.dirty[si] | ai.DIRTY_VEL
+        return true
+    }
+    false
 }
 
 /// Returns the simulated velocity of `entity` from `EntityWorld`, or `.None` when absent.

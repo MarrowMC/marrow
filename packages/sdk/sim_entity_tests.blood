@@ -952,3 +952,45 @@ test "issue_2454_simhost_spawn_entity_preserves_content_pack_type_hash" {
         assert entity_type(e) == .Some(ray_h)
     }
 }
+
+test "issue_2456_simhost_live_entities_accepts_pose_and_velocity_on_pending_spawn" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_live_entities(s, true)
+    sim_register_def(s, content.TBL_ENTITY.to_u8(), std.hash.xxh64("shoal:ray", 0u64), 7u32)
+
+    let pos: Vec3d = Vec3d { x: 7.0f64, y: 54.0f64, z: -3.0f64 }
+    let mob: ai.EntityId = ai.ENTITY_NULL
+    let cancelled: ai.EntityId = ai.ENTITY_NULL
+    provide { SimHost(s) } {
+        mob = WorldWrite.spawn_entity(7u32, 0i32, pos, 0.3f32, 1.0f32, 8.0f32)
+        cancelled = WorldWrite.spawn_entity(7u32, 0i32, pos, 0.3f32, 1.0f32, 8.0f32)
+        assert !ai.EntityId.is_null(mob) && WorldRead.entity_get(mob) is .None
+
+        // Queued pose and velocity succeed while the entity stays hidden until activation.
+        assert WorldWrite.entity_set_pose(mob, 8.0f64, 55.5f64, -2.0f64, 90.0f32, -10.0f32)
+        assert WorldWrite.entity_set_velocity(mob, 0.25f32, -0.5f32, 0.75f32)
+        assert WorldRead.entity_get(mob) is .None
+
+        // Non-finite writes are still rejected on pending handles.
+        let nan64: f64 = std.f64.from_bits(0x7FF8_0000_0000_0000u64)
+        let nan32: f32 = std.f32.from_bits(0x7FC0_0000u32)
+        assert !WorldWrite.entity_set_pose(mob, nan64, 54.0f64, -3.0f64, 0.0f32, 0.0f32)
+        assert !WorldWrite.entity_set_velocity(mob, nan32, 0.0f32, 0.0f32)
+
+        // Cancelling a pending spawn with entity_despawn rejects subsequent pose/velocity writes.
+        assert WorldWrite.entity_set_pose(cancelled, 12.0f64, 54.0f64, 0.0f64, 45.0f32, 0.0f32)
+        assert WorldWrite.entity_despawn(cancelled)
+        assert !WorldWrite.entity_set_pose(cancelled, 13.0f64, 54.0f64, 0.0f64, 0.0f32, 0.0f32)
+        assert !WorldWrite.entity_set_velocity(cancelled, 1.0f32, 0.0f32, 0.0f32)
+    }
+
+    sim_advance_frame(s)
+    provide { SimHost(s) } {
+        assert WorldRead.entity_get(cancelled) is .None
+        let .Some(info) = WorldRead.entity_get(mob) else { assert false; return }
+        assert info.pos.x == 8.0f64 && info.pos.y == 55.5f64 && info.pos.z == -2.0f64
+        assert info.yaw == 90.0f32 && info.pitch == -10.0f32
+        assert info.vel.x == 0.25f64 && info.vel.y == -0.5f64 && info.vel.z == 0.75f64
+    }
+}
