@@ -233,6 +233,27 @@ public final class CombatEntityCodec {
     public static final int SYNC_OP_SET_MINECART_MAX_SPEED = 557;
     /** Server-only, mutating {@code WorldWrite.mob_target_rule}: {@code slot:u32@0, mob_type:u64@4, target_type:u64@12, rule:i32@20 -> ok:u8}. */
     public static final int SYNC_OP_MOB_TARGET_RULE = 565;
+    /** Server-only: play a vanilla swing or broadcast an {@code EntityEvent} on a non-player entity (12 B -> 1 B bool). */
+    public static final int SYNC_OP_ENTITY_ANIMATE = 566;
+    /** Exact request byte length for {@link #SYNC_OP_ENTITY_ANIMATE} ({@code entity:u64, action:u32}). */
+    public static final int ENTITY_ANIMATE_REQ_BYTES = 12;
+    /** {@code WorldWrite.entity_animate}: vanilla {@code EntityEvent.START_ATTACKING}. */
+    public static final int ENTITY_ANIM_ATTACK = 4;
+    /** {@code WorldWrite.entity_animate}: vanilla {@code EntityEvent.STOP_ATTACKING}. */
+    public static final int ENTITY_ANIM_STOP_ATTACK = 5;
+    /** Highest raw {@code EntityEvent} byte accepted by {@link #SYNC_OP_ENTITY_ANIMATE}. */
+    public static final int ENTITY_ANIM_EVENT_MAX = 255;
+    /** {@code WorldWrite.entity_animate}: swing main hand with held item's attack {@code SwingAnimation}. */
+    public static final int ENTITY_ANIM_SWING_MAIN_HAND = 256;
+    /** {@code WorldWrite.entity_animate}: swing off hand with held item's attack {@code SwingAnimation}. */
+    public static final int ENTITY_ANIM_SWING_OFF_HAND = 257;
+    /** Highest valid {@code action} accepted by {@link #SYNC_OP_ENTITY_ANIMATE}. */
+    public static final int ENTITY_ANIM_MAX = ENTITY_ANIM_SWING_OFF_HAND;
+
+    /** Returns {@code true} when {@code action} is in {@code 0..=257} (unsigned). */
+    public static boolean isValidEntityAnimAction(int action) {
+        return action >= 0 && action <= ENTITY_ANIM_MAX;
+    }
     /** Exact host-call request byte length for {@link #SYNC_OP_MOB_TARGET_RULE}. */
     public static final int MOB_TARGET_RULE_HC_REQ_BYTES = 24;
     /** {@code WorldWrite.mob_target_rule}: forbid {@code mob_type} from attacking {@code target_type} (wins over allow and vanilla). */

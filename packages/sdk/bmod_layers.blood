@@ -14324,6 +14324,14 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         if n < 2u64 { 0u16 } else { wire.get_u16_le(resp, 0u64) }
     }
+    fn entity_animate(entity: ai.EntityId, action: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !entity_animate_args_ok(entity, action) {
+            return false
+        }
+        let req: [u8; 12] = [0u8; 12]
+        if !encode_entity_animate_req(mut req, entity, action) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_ANIMATE, req)
+    }
     fn entity_set_flags(entity: ai.EntityId, set_mask: u32, clear_mask: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !entity_set_flags_args_ok(entity, set_mask, clear_mask) {
             return false

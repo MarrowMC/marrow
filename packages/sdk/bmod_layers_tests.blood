@@ -2625,6 +2625,11 @@ priv fn mock_dispatch(
             wire.put_u32_le(mut out, 0u64, CREATE_WORLD_SEED_APPLIED)
             mock_finish(lm, 4u64)
         },
+        0x010807u32 => {
+            let .Some(_) = decode_entity_animate_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            out[0u64] = 1u8
+            mock_finish(lm, 1u64)
+        },
         0x07FAu32 => {
             let .Some((after_seq, _)) = decode_block_collider_compressions_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
             wire.put_u32_le(mut out, 0u64, 1u32)
@@ -15762,6 +15767,26 @@ test "issue_2212_bmod_ui_set_create_world_seed_wire_and_gates" {
         }
         provide { marrow.Ui = BmodUiLayer(ctx_no) } {
             assert Ui.set_create_world_seed(-2295477193889152579i64) == CREATE_WORLD_SEED_UNAVAILABLE
+        }
+    }
+}
+
+test "issue_2280_bmod_entity_animate_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let eid: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 7u64 }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.entity_animate(eid, ENTITY_ANIM_SWING_MAIN_HAND)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_ANIMATE)
+            assert decode_entity_animate_req(mock_last_req(s).view_of()) == .Some((eid, ENTITY_ANIM_SWING_MAIN_HAND))
+            assert !WorldWrite.entity_animate(ai.ENTITY_NULL, ENTITY_ANIM_ATTACK)
+            assert !WorldWrite.entity_animate(eid, 258u32)
+        }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.entity_animate(eid, ENTITY_ANIM_ATTACK)
         }
     }
 }

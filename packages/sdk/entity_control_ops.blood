@@ -556,6 +556,8 @@ pub struct SimEntityControlState {
     pub melee_goals: Vec<SimEntityMelee>
     /// Entity IDs marked ineligible for `WorldWrite.entity_set_melee` (brain-driven or non-`PathfinderMob`).
     pub melee_ineligible: Set<u64>
+    /// Recorded `(entity.bits, action)` calls from `WorldWrite.entity_animate` in `SimHost`.
+    pub animations: Vec<(u64, u32)>
 }
 
 /// Constructs an empty `SimEntityControlState`.
@@ -574,6 +576,7 @@ pub fn SimEntityControlState.new() -> SimEntityControlState {
         villager_pois_released: Map.new<u64, u32>(),
         melee_goals: Vec.new<SimEntityMelee>(),
         melee_ineligible: Set.new<u64>(),
+        animations: Vec.new<(u64, u32)>(),
     }
 }
 
@@ -1721,4 +1724,69 @@ pub fn sim_villager_release_pois_locked(mut st: SimState, entity: ai.EntityId) -
     let next: u32 = if prev == 0xFFFF_FFFFu32 { prev } else { prev + 1u32 }
     let _ = st.world_ops.entity_ctrl.villager_pois_released.insert(resolved.bits, next)
     true
+}
+
+/// Fixed little-endian request byte size for `OP_WW_ENTITY_ANIMATE` (`entity: u64 @ 0, action: u32 @ 8`).
+pub const ENTITY_ANIMATE_REQ_BYTES: u64 = 12u64
+/// `WorldWrite.entity_animate` action: vanilla `EntityEvent.START_ATTACKING` (`4`, e.g. iron golem, ravager, hoglin, warden).
+pub const ENTITY_ANIM_ATTACK: u32 = 4u32
+/// `WorldWrite.entity_animate` action: vanilla `EntityEvent.STOP_ATTACKING` (`5`).
+pub const ENTITY_ANIM_STOP_ATTACK: u32 = 5u32
+/// Highest raw `EntityEvent` byte accepted by `WorldWrite.entity_animate` (`0..=255`).
+pub const ENTITY_ANIM_EVENT_MAX: u32 = 255u32
+/// `WorldWrite.entity_animate` action: swing a `LivingEntity`'s main hand using the held item's attack `SwingAnimation`.
+pub const ENTITY_ANIM_SWING_MAIN_HAND: u32 = 256u32
+/// `WorldWrite.entity_animate` action: swing a `LivingEntity`'s off hand using the held item's attack `SwingAnimation`.
+pub const ENTITY_ANIM_SWING_OFF_HAND: u32 = 257u32
+/// Highest valid `action` accepted by `WorldWrite.entity_animate` (`257`).
+pub const ENTITY_ANIM_MAX: u32 = ENTITY_ANIM_SWING_OFF_HAND
+
+/// Returns `true` when `entity` is non-null and `action <= ENTITY_ANIM_MAX` (`257`).
+@budget(max_heap_allocs: 0)
+pub fn entity_animate_args_ok(entity: ai.EntityId, action: u32) -> bool {
+    !ai.EntityId.is_null(entity) && action <= ENTITY_ANIM_MAX
+}
+
+/// Encodes a 12-byte little-endian `OP_WW_ENTITY_ANIMATE` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_entity_animate_req(mut out: [u8], entity: ai.EntityId, action: u32) -> bool {
+    if out.len() < ENTITY_ANIMATE_REQ_BYTES || !entity_animate_args_ok(entity, action) {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, entity.bits)
+    wire.put_u32_le(mut out, 8u64, action)
+    true
+}
+
+/// Decodes a 12-byte little-endian `OP_WW_ENTITY_ANIMATE` request (rejects wrong length, null entity, or `action > 257`).
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_animate_req(raw: [u8]) -> Option<(ai.EntityId, u32)> {
+    if raw.len() != ENTITY_ANIMATE_REQ_BYTES { return .None }
+    let entity: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(raw, 0u64) }
+    let action: u32 = wire.get_u32_le(raw, 8u64)
+    if !entity_animate_args_ok(entity, action) { return .None }
+    .Some((entity, action))
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.entity_animate`.
+/// Rejects null, missing, dead, and player entities, plus unknown `action > ENTITY_ANIM_MAX`.
+pub fn sim_entity_animate_locked(mut st: SimState, entity: ai.EntityId, action: u32) -> bool {
+    if !entity_animate_args_ok(entity, action) { return false }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if resolved.bits == 0u64 { return false }
+    let .Some(idx) = ai.EntityWorld.index_of(st.entities, resolved) else { return false }
+    let flags: u32 = st.entities.flags[idx.to_u64()]
+    if (flags & (ENTITY_FLAG_PLAYER | ENTITY_FLAG_DEAD)) != 0u32 || sim_ei_is_player(st, resolved) {
+        return false
+    }
+    st.world_ops.entity_ctrl.animations.push((resolved.bits, action))
+    true
+}
+
+/// Returns the most recent `(entity.bits, action)` recorded by `WorldWrite.entity_animate` in `SimHost`.
+pub fn sim_last_entity_animation(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Option<(u64, u32)> {
+    std.sync.Shared.with_mutex<SimState, Option<(u64, u32)>>(s, |mut st: SimState| -> Option<(u64, u32)> {
+        let n: u64 = st.world_ops.entity_ctrl.animations.len()
+        if n == 0u64 { .None } else { .Some(st.world_ops.entity_ctrl.animations[n - 1u64]) }
+    })
 }

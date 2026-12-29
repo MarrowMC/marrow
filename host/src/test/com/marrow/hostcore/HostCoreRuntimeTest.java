@@ -19457,6 +19457,13 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 322, "i1892: at least 322 compatible ABI v4 hashes");
         checkEq(944, ServerPolicyCodec.SYNC_OP_COMMAND_ARG_ENTITIES, "i1892: sync op");
         checkEq(565, CombatEntityCodec.SYNC_OP_MOB_TARGET_RULE, "i1871: sync op");
+        checkEq(566, CombatEntityCodec.SYNC_OP_ENTITY_ANIMATE, "i2280: sync op");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_ANIMATE), "i2280: in range");
+        check(CombatEntityCodec.isValidEntityAnimAction(0) && CombatEntityCodec.isValidEntityAnimAction(257), "i2280: valid bounds");
+        check(!CombatEntityCodec.isValidEntityAnimAction(-1) && !CombatEntityCodec.isValidEntityAnimAction(258), "i2280: invalid bounds");
+        check(VersionPolicy.checkClotCompat("prev-1015.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x518A3D684D6AA68DL, 0L, 5141, "0.3.23"),
+            HostAbi.MC_26_4_1, true).ok(), "i2280: prior 1015-op SDK_SCHEMA_HASH stays compatible");
         checkEq(947, ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS, "i1917: sync op");
         checkEq(951, ServerPolicyCodec.SYNC_OP_PLAYER_STAT, "i1970: sync op");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_STAT), "i1970: 951 in range");

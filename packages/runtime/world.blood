@@ -10661,6 +10661,13 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_tick_block_entity(mut b_sl[0u64], dim, x, y, z, extra_ticks)
     }
+    fn entity_animate(entity: ai.EntityId, action: u32) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_entity_animate(mut b_sl[0u64], entity, action)
+    }
     fn entity_set_flags(entity: ai.EntityId, set_mask: u32, clear_mask: u32) -> bool {
         if h == 0u64 { return false }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

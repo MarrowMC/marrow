@@ -761,6 +761,56 @@ public final class Mc264EntityControl {
         return be.getBlockState().getTicker(sl, type) != null;
     }
 
+
+    // --- 566: WorldWrite.entity_animate (12 B: entity:u64, action:u32 -> 1 B bool) ---
+    static int syncEntityAnimate(
+        MinecraftServer srv, Mc264Adapter adapter, byte[] in, int inLen, byte[] out, int outCap
+    ) {
+        if (in == null || inLen != CombatEntityCodec.ENTITY_ANIMATE_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        long entityBits = PlayerOpsCodec.le64(in, 0);
+        int action = PlayerOpsCodec.le32(in, 8);
+        if (entityBits == 0L || !CombatEntityCodec.isValidEntityAnimAction(action)) {
+            return replyBool(out, false);
+        }
+        if (srv == null || adapter == null || !srv.isSameThread()) {
+            return replyBool(out, false);
+        }
+        Entity e = adapter.resolveTargetEntity(srv, entityBits, (int) entityBits);
+        return replyBool(out, applyEntityAnimate(e, action));
+    }
+
+    /**
+     * Plays a vanilla swing ({@code 256}/{@code 257}) or broadcasts a raw {@code EntityEvent}
+     * ({@code 0..=255}) on a live non-player entity (#2280). Strictly rejects {@link Player}
+     * because player entity events (such as {@code 22..23} and {@code 24..28}) modify client debug
+     * and permission-level state.
+     */
+    static boolean applyEntityAnimate(Entity e, int action) {
+        if (e == null || e.isRemoved() || e instanceof Player
+            || !CombatEntityCodec.isValidEntityAnimAction(action)) {
+            return false;
+        }
+        if (action == CombatEntityCodec.ENTITY_ANIM_SWING_MAIN_HAND
+            || action == CombatEntityCodec.ENTITY_ANIM_SWING_OFF_HAND) {
+            if (!(e instanceof LivingEntity living)) {
+                return false;
+            }
+            InteractionHand hand = action == CombatEntityCodec.ENTITY_ANIM_SWING_MAIN_HAND
+                ? InteractionHand.MAIN_HAND
+                : InteractionHand.OFF_HAND;
+            return living.swing(hand, living.getItemInHand(hand).getAttackAnimation(), true);
+        }
+        if (!(e.level() instanceof ServerLevel sl)) {
+            return false;
+        }
+        sl.broadcastEntityEvent(e, (byte) action);
+        return true;
+    }
     // --- 513: WorldWrite.entity_set_flags (20 B: slot:u32, entity:u64, set:u32, clear:u32 -> 1 B bool) ---
     static int syncEntitySetFlags(
         MinecraftServer srv, Mc264Adapter adapter, byte[] in, int inLen, byte[] out, int outCap

@@ -1037,3 +1037,50 @@ test "issue_1764_sim_entity_save_nbt_applies_strip_flags_before_size_cap" {
     }
     sim_close(move s)
 }
+
+
+test "issue_2280_entity_animate_codec_and_simhost" {
+    assert OP_WW_ENTITY_ANIMATE == 0x010807u32
+    assert ENTITY_ANIMATE_REQ_BYTES == 12u64
+    assert ENTITY_ANIM_ATTACK == 4u32
+    assert ENTITY_ANIM_STOP_ATTACK == 5u32
+    assert ENTITY_ANIM_EVENT_MAX == 255u32
+    assert ENTITY_ANIM_SWING_MAIN_HAND == 256u32
+    assert ENTITY_ANIM_SWING_OFF_HAND == 257u32
+    assert ENTITY_ANIM_MAX == 257u32
+
+    let eid: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 19u64 }
+    let req: [u8; 12] = [0u8; 12]
+    assert !encode_entity_animate_req(mut req[0u64..11u64], eid, ENTITY_ANIM_ATTACK)
+    assert !encode_entity_animate_req(mut req, ai.ENTITY_NULL, ENTITY_ANIM_ATTACK)
+    assert !encode_entity_animate_req(mut req, eid, 258u32)
+    assert encode_entity_animate_req(mut req, eid, ENTITY_ANIM_SWING_OFF_HAND)
+    assert decode_entity_animate_req(req) == .Some((eid, ENTITY_ANIM_SWING_OFF_HAND))
+    assert decode_entity_animate_req(req[0u64..11u64]) is .None
+    wire.put_u32_le(mut req, 8u64, 258u32)
+    assert decode_entity_animate_req(req) is .None
+
+    let s = sim_new()
+    defer sim_close(move s)
+    let pos: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let zombie: ai.EntityId = sim_add_entity(s, "minecraft:zombie", 0i32, pos, 0.3f32, 1.95f32, 20.0f32)
+    let player: ai.EntityId = sim_add_entity(s, "minecraft:player", 0i32, pos, 0.3f32, 1.8f32, 20.0f32)
+    sim_set_entity_flags(s, player, ENTITY_FLAG_PLAYER)
+    let missing: ai.EntityId = ai.EntityId { bits: (9u64 << 32u64) | 999u64 }
+
+    provide { SimHost(s) } {
+        assert !WorldWrite.entity_animate(ai.ENTITY_NULL, ENTITY_ANIM_ATTACK)
+        assert !WorldWrite.entity_animate(missing, ENTITY_ANIM_ATTACK)
+        assert !WorldWrite.entity_animate(player, 24u32)
+        assert !WorldWrite.entity_animate(player, ENTITY_ANIM_SWING_MAIN_HAND)
+        assert !WorldWrite.entity_animate(zombie, 258u32)
+        assert WorldWrite.entity_animate(zombie, ENTITY_ANIM_ATTACK)
+        assert sim_last_entity_animation(s) == .Some((zombie.bits, ENTITY_ANIM_ATTACK))
+        assert WorldWrite.entity_animate(zombie, ENTITY_ANIM_SWING_MAIN_HAND)
+        assert sim_last_entity_animation(s) == .Some((zombie.bits, ENTITY_ANIM_SWING_MAIN_HAND))
+        assert WorldWrite.entity_animate(zombie, ENTITY_ANIM_SWING_OFF_HAND)
+        assert sim_last_entity_animation(s) == .Some((zombie.bits, ENTITY_ANIM_SWING_OFF_HAND))
+        assert WorldWrite.entity_animate(zombie, 255u32)
+        assert sim_last_entity_animation(s) == .Some((zombie.bits, 255u32))
+    }
+}

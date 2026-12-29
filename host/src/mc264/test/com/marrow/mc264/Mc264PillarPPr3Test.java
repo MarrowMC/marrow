@@ -676,6 +676,25 @@ public final class Mc264PillarPPr3Test {
         checkEq(1,
             Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_SET_FROZEN_TICKS, ftSetReq, 12, out, 1), "i1849: set null srv 1B");
         checkEq(0, out[0], "i1849: set null srv -> false");
+        // --- #2280: entity_animate framing & validation ---
+        {
+            checkEq(566, CombatEntityCodec.SYNC_OP_ENTITY_ANIMATE, "i2280: op id");
+            byte[] ea = new byte[CombatEntityCodec.ENTITY_ANIMATE_REQ_BYTES];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_ANIMATE, ea, 11, out, 1), "i2280: short");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_ANIMATE, ea, 12, out, 0), "i2280: small out");
+            HostCallCodec.putLe64(ea, 0, (1L << 32) | 7L);
+            HostCallCodec.putLe32(ea, 8, 258);
+            out[0] = 9;
+            checkEq(1, Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_ANIMATE, ea, 12, out, 1), "i2280: bad action 1B");
+            checkEq(0, out[0], "i2280: bad action -> false");
+            HostCallCodec.putLe32(ea, 8, CombatEntityCodec.ENTITY_ANIM_ATTACK);
+            out[0] = 9;
+            checkEq(1, Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_ANIMATE, ea, 12, out, 1), "i2280: null srv 1B");
+            checkEq(0, out[0], "i2280: null srv -> false");
+            check(!Mc264EntityControl.applyEntityAnimate(null, CombatEntityCodec.ENTITY_ANIM_ATTACK), "i2280: null entity");
+        }
         // --- #1871: mob_target_rule framing, normalization, deny-wins, clearSlot, stop ---
         Mc264ServerPolicy.reset();
         try {
@@ -926,6 +945,26 @@ public final class Mc264PillarPPr3Test {
                 check(Mc264EntityControl.applyEntityFlags(1, aggZombie, 0, agg), "i2281: Zombie clear AGGRESSIVE");
                 check(!aggZombie.isAggressive() && (Mc264EntityControl.readFlagBits(aggZombie) & agg) == 0,
                     "i2281: Zombie non-aggressive after clear");
+                // #2280: applyEntityAnimate rejects non-LivingEntity swing, unknown action, Player, and removed entity;
+                //        swings Zombie on non-ServerLevel stub (startIfAble succeeds without chunkSource).
+                check(!Mc264EntityControl.applyEntityAnimate(frame, CombatEntityCodec.ENTITY_ANIM_SWING_MAIN_HAND),
+                    "i2280: non-LivingEntity rejects swing");
+                check(!Mc264EntityControl.applyEntityAnimate(aggZombie, 258), "i2280: rejects action > 257");
+                check(!Mc264EntityControl.applyEntityAnimate(aggZombie, -1), "i2280: rejects negative action");
+                net.minecraft.server.level.ServerPlayer fakeSp = (net.minecraft.server.level.ServerPlayer)
+                    unsafe.getClass().getMethod("allocateInstance", Class.class)
+                        .invoke(unsafe, net.minecraft.server.level.ServerPlayer.class);
+                check(!Mc264EntityControl.applyEntityAnimate(fakeSp, 24), "i2280: Player rejects perm event 24");
+                check(!Mc264EntityControl.applyEntityAnimate(fakeSp, CombatEntityCodec.ENTITY_ANIM_SWING_MAIN_HAND),
+                    "i2280: Player rejects swing");
+                check(!Mc264EntityControl.applyEntityAnimate(aggZombie, CombatEntityCodec.ENTITY_ANIM_ATTACK),
+                    "i2280: raw event requires ServerLevel");
+                check(Mc264EntityControl.applyEntityAnimate(aggZombie, CombatEntityCodec.ENTITY_ANIM_SWING_MAIN_HAND),
+                    "i2280: Zombie swing main hand");
+                check(aggZombie.isSwinging(), "i2280: Zombie isSwinging after main hand swing");
+                aggZombie.discard();
+                check(!Mc264EntityControl.applyEntityAnimate(aggZombie, CombatEntityCodec.ENTITY_ANIM_ATTACK),
+                    "i2280: removed entity rejected");
                 Zombie zombie = new Zombie(EntityTypes.ZOMBIE, mobLvl);
                 // #1870: entity_set_target returns false when Mob.setTarget/asValidTarget refuses the target.
                 var golem = new net.minecraft.world.entity.animal.golem.IronGolem(EntityTypes.IRON_GOLEM, mobLvl);
