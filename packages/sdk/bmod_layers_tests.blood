@@ -15701,6 +15701,56 @@ test "issue_2161_ui_draw_mesh_codec_bmod_and_sim_host" {
     })
 }
 
+test "issue_2579_sim_ui_draw_mesh_enforces_per_frame_cap" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let vp: [f32; 16] = [
+        1.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 1.0f32, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, 1.0f32,
+    ]
+    let dst: Rect = rect(2.0f32, 2.0f32, 16.0f32, 16.0f32)
+    let verts: [u8; 96] = [0u8; 96]
+    let idxs: [u32; 3] = [0u32, 1u32, 2u32]
+    provide { SimHost(s) } {
+        let m: u32 = Gpu.mesh_upload_v32(19u64, verts, idxs, 0u32)
+        assert m != 0u32 && UI_DRAW_MESH_MAX_PER_FRAME == 64u64
+
+        // Frame 0: record_draws = true; Frame 1: record_draws = false.
+        let frame: u64 = 0u64
+        while frame < 2u64 {
+            let rec: bool = frame == 0u64
+            sim_record_draws(s, rec)
+            let i: u64 = 0u64
+            while i < UI_DRAW_MESH_MAX_PER_FRAME {
+                assert Ui.draw_mesh(dst, m, 0u32, vp, 0xFFFF_FFFFu32)
+                i += 1u64
+            }
+            assert sim_draw_count(s) == UI_DRAW_MESH_MAX_PER_FRAME
+            // 65th draw is rejected and does not increment sim_draw_count.
+            assert !Ui.draw_mesh(dst, m, 0u32, vp, 0xFFFF_FFFFu32)
+            assert sim_draw_count(s) == UI_DRAW_MESH_MAX_PER_FRAME
+            std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+                assert st.frame_capture.ui_mesh_draws_this_frame == UI_DRAW_MESH_MAX_PER_FRAME
+                assert st.frame_capture.ui_mesh_draws.len() == (if rec { UI_DRAW_MESH_MAX_PER_FRAME } else { 0u64 })
+            })
+            sim_advance_frame(s)
+            frame += 1u64
+        }
+
+        // Fresh frame resets the budget; alpha == 0 returns true without consuming a mesh-bind slot.
+        sim_record_draws(s, false)
+        assert Ui.draw_mesh(dst, m, 0u32, vp, 0xFFFF_FF00u32)
+        let k: u64 = 0u64
+        while k < UI_DRAW_MESH_MAX_PER_FRAME {
+            assert Ui.draw_mesh(dst, m, 0u32, vp, 0xFFFF_FFFFu32)
+            k += 1u64
+        }
+        assert !Ui.draw_mesh(dst, m, 0u32, vp, 0xFFFF_FFFFu32)
+    }
+}
+
 
 test "issue_2181_bmod_player_tracks_chunk_wire_and_gates" {
     let s = mock_invoker_new()

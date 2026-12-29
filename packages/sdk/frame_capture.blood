@@ -432,8 +432,10 @@ pub struct SimFrameCaptureState {
     pub injected_payloads: Vec<Vec<u8>>
     /// Recorded `Ui.draw_gpu_tex` calls.
     pub gpu_tex_draws: Vec<SimGpuTexDraw>
-    /// Recorded `Ui.draw_mesh` calls.
+    /// Recorded `Ui.draw_mesh` calls for the current frame.
     pub ui_mesh_draws: Vec<SimUiMeshDraw>
+    /// Accepted non-zero-alpha `Ui.draw_mesh` calls in the current frame (tracked even when `record_draws` is `false`).
+    pub ui_mesh_draws_this_frame: u64
     /// Per-slot look-sensitivity overrides (`(slot, scale)`).
     pub look_sens_by_slot: Vec<(u32, f32)>
     /// Composed multiplicative look-sensitivity scale clamped to `[0.01, 4.0]`.
@@ -448,6 +450,7 @@ pub fn SimFrameCaptureState.new() -> SimFrameCaptureState {
         injected_payloads: Vec.new<Vec<u8>>(),
         gpu_tex_draws: Vec.new<SimGpuTexDraw>(),
         ui_mesh_draws: Vec.new<SimUiMeshDraw>(),
+        ui_mesh_draws_this_frame: 0u64,
         look_sens_by_slot: Vec.new<(u32, f32)>(),
         look_sensitivity_scale: 1.0f32,
     }

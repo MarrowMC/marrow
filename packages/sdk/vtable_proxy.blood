@@ -11518,6 +11518,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if texture_id != 0u32 && !sim_gpu_can_bind(st, slot, GPU_BIND_TEXTURE, texture_id) {
                 return false
             }
+            if st.frame_capture.ui_mesh_draws_this_frame >= UI_DRAW_MESH_MAX_PER_FRAME {
+                return false
+            }
+            if (tint_rgba & 0xFFu32) != 0u32 {
+                st.frame_capture.ui_mesh_draws_this_frame += 1u64
+            }
             st.draw_count += 1u64
             if !st.record_draws { return true }
             st.frame_capture.ui_mesh_draws.push(SimUiMeshDraw {
