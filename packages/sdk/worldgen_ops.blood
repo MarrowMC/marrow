@@ -3875,6 +3875,7 @@ pub fn sim_write_chunk_biomes_batch_locked(mut st: SimState, dim: i32, cx: i32, 
 /// - `block_policy` structure exclusions and locked structure-start dimensions
 /// - `dim_names`, `world_info`, `dims`, `chunk_gens`, `evicting_chunks`, `signs`, and `entity_extras`
 /// - `chunk_events` and `block_changes` (incrementing `block_changes.reset_epoch`)
+/// - resident `lod` regions, per-owner indexes, and `used_bytes` (preserving `lod.mem_info` budgets and `lod.force_busy`)
 /// - `current_event`, `event_cancelled`, and `block_ops.event_hit`
 ///
 /// Preserves process-level state: `active_mod_slot`, mod identities, `host_caps_mask`, `registry_ids`,
@@ -3889,6 +3890,7 @@ pub fn sim_transition_world_locked(mut st: SimState, next_identity: WorldIdentit
     st.loaded_chunks_epoch = std.u64.saturating_add(st.loaded_chunks_epoch, 1u64)
     st.loaded_chunks_cache_valid = false
     sim_clear_heightmaps_locked(mut st.client_vfx)
+    sim_lod_clear_all(mut st.lod)
     st.lod.atmo.sections_meta = rendered_sections_meta_empty()
     st.lod.atmo.sections.clear()
     st.lod.atmo.sections_index.clear()

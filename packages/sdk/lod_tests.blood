@@ -560,3 +560,92 @@ test "issue_3380_simhost_lod_denies_server_domain_and_missing_gpu_cap" {
         mode += 1u32
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn lod_3432_clear_all_zero_alloc(mut st: SimLodState) {
+    sim_lod_clear_all(mut st)
+}
+
+test "issue_3432_sim_transition_world_clears_lod_regions_and_keeps_budget" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+    sim_set_lod_budget(s, 8192u64)
+
+    let w1: WorldIdentity = world_identity_empty()
+    w1.source = WORLD_SOURCE_LOCAL
+    w1.world_id[0u64] = 1u8
+    w1.world_epoch = 1u64
+    w1.dim_epoch = 1u64
+    sim_transition_world(s, w1)
+
+    let q: [u8; 64] = [0u8; 64]
+    provide { SimHost(s) } {
+        // Fill the 8,192-byte budget across two mod slots (64 x 64 B each).
+        sim_set_active_mod_slot(s, 1u16)
+        for i in 0u64..64u64 {
+            assert Gpu.lod_upsert(lod_test_desc(i, LOD_FMT_QUAD_V16), q) == LOD_OK
+        }
+        sim_set_active_mod_slot(s, 2u16)
+        for i in 0u64..64u64 {
+            assert Gpu.lod_upsert(lod_test_desc(i, LOD_FMT_QUAD_V16), q) == LOD_OK
+        }
+        let m2_full: GpuMemoryInfo = Gpu.memory_info()
+        assert m2_full.lod_budget_bytes == 8192u64
+        assert m2_full.lod_regions_live == 128u32
+        assert m2_full.lod_used_bytes == 8192u64
+        assert m2_full.mod_used_bytes == 4096u64
+        assert Gpu.lod_upsert(lod_test_desc(128u64, LOD_FMT_QUAD_V16), q) == LOD_OVER_BUDGET
+
+        sim_set_active_mod_slot(s, 1u16)
+        assert Gpu.memory_info().mod_used_bytes == 4096u64
+        assert Gpu.lod_set_visible(0u64, true, 0.5f32)
+
+        // Switch to a second save: budget stays 8,192 B, all regions and owner totals reset.
+        let w2: WorldIdentity = world_identity_empty()
+        w2.source = WORLD_SOURCE_LOCAL
+        w2.world_id[0u64] = 2u8
+        w2.world_epoch = 2u64
+        w2.dim_epoch = 1u64
+        sim_transition_world(s, w2)
+        assert WorldRead.world_identity().world_epoch == 2u64
+
+        let m1_after: GpuMemoryInfo = Gpu.memory_info()
+        assert m1_after.lod_budget_bytes == 8192u64
+        assert m1_after.lod_regions_live == 0u32
+        assert m1_after.lod_used_bytes == 0u64
+        assert m1_after.mod_used_bytes == 0u64
+        assert !Gpu.lod_set_visible(0u64, true, 0.5f32)
+        assert !Gpu.lod_remove(0u64)
+
+        sim_set_active_mod_slot(s, 2u16)
+        let m2_after: GpuMemoryInfo = Gpu.memory_info()
+        assert m2_after.mod_used_bytes == 0u64
+        assert !Gpu.lod_set_visible(0u64, true, 0.5f32)
+        assert !Gpu.lod_remove(0u64)
+
+        // Fresh upload fits in the new save.
+        sim_set_active_mod_slot(s, 1u16)
+        assert Gpu.lod_upsert(lod_test_desc(128u64, LOD_FMT_QUAD_V16), q) == LOD_OK
+        let m1_new: GpuMemoryInfo = Gpu.memory_info()
+        assert m1_new.lod_regions_live == 1u32 && m1_new.lod_used_bytes == 64u64 && m1_new.mod_used_bytes == 64u64
+
+        // Disconnect clears again while preserving budget and fault-injection force_busy.
+        sim_set_lod_busy(s, true)
+        sim_transition_world(s, world_identity_empty())
+        assert WorldRead.world_identity().world_epoch == 0u64
+        let m_disc: GpuMemoryInfo = Gpu.memory_info()
+        assert m_disc.lod_budget_bytes == 8192u64
+        assert m_disc.lod_regions_live == 0u32 && m_disc.lod_used_bytes == 0u64 && m_disc.mod_used_bytes == 0u64
+        assert !Gpu.lod_set_visible(128u64, true, 0.5f32)
+        assert Gpu.lod_upsert(lod_test_desc(129u64, LOD_FMT_QUAD_V16), q) == LOD_BUSY
+        sim_set_lod_busy(s, false)
+        assert Gpu.lod_upsert(lod_test_desc(129u64, LOD_FMT_QUAD_V16), q) == LOD_OK
+    }
+
+    // Zero-allocation check on sim_lod_clear_all.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        lod_3432_clear_all_zero_alloc(mut st.lod)
+        assert st.lod.regions.len() == 0u64 && st.lod.used_bytes == 0u64
+    })
+}

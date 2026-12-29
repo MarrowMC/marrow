@@ -911,6 +911,17 @@ pub fn sim_lod_clear(mut st: SimLodState, owner_slot: u32) -> bool {
     true
 }
 
+/// Removes all resident LOD regions across every mod slot and resets per-owner indexes and byte
+/// accounting while preserving configured `mem_info` budgets, `force_busy`, and `atmo`.
+@budget(max_heap_allocs: 0)
+pub fn sim_lod_clear_all(mut st: SimLodState) {
+    st.regions.clear()
+    st.used_bytes = 0u64
+    st.owner_slots.clear()
+    st.owner_tables.clear()
+    st.indexed_len = 0u64
+}
+
 /// Computes `GpuMemoryInfo` for `owner_slot` from `SimLodState`.
 @budget(max_heap_allocs: 0)
 pub fn sim_lod_memory_info(st: SimLodState, owner_slot: u32) -> GpuMemoryInfo {
