@@ -6875,3 +6875,165 @@ test "issue_3952_bench_ab_local_machine_profile_and_linux_natives" {
         assert validate_bench_receipt(loc_js).len() == 0u64
     }
 }
+
+priv fn i3963_round_trip_cell(arm: BenchAbArm, mod_ids: Vec<str>, runs: u32) {
+    let clot_hex: str = "1111111111111111111111111111111111111111111111111111111111111111"
+    let bridge_hex: str = "2222222222222222222222222222222222222222222222222222222222222222"
+    let mach: BenchAbMachine = BenchAbMachine.Adais
+    let .Ok(sched) = bench_ab_build_schedule([arm], ["1920x1080", "1280x720"], runs, .None) else {
+        assert false; return
+    }
+    let mods_meta: Vec<BenchAbEnvEntry> = Vec.new<BenchAbEnvEntry>()
+    if mod_ids.len() > 0u64 || arm == BenchAbArm.M {
+        mods_meta.push(BenchAbEnvEntry { key: BENCH_AB_CLOT_DIGEST_KEY, value: clot_hex.clone() })
+    } else {
+        mods_meta.push(BenchAbEnvEntry { key: BENCH_AB_CLOT_DIGEST_KEY, value: BENCH_AB_CLOT_NONE })
+    }
+    mods_meta.push(BenchAbEnvEntry { key: BENCH_AB_BRIDGE_DIGEST_KEY, value: bridge_hex.clone() })
+    if mod_ids.len() > 0u64 {
+        mods_meta.push(BenchAbEnvEntry { key: BENCH_AB_CLOT_MODS_KEY, value: bab_join_csv_compact(mod_ids.clone()) })
+    }
+
+    let expected_total: u64 = runs.to_u64() * 2u64
+    let rec: BenchAbReceipt = bab_test_make_marrow_arm_receipt(arm, false, mods_meta.clone(), runs, expected_total)
+    let base_tr: BenchAbTrialRecord = rec.arms[0u64].trials[0u64].clone()
+
+    // Populate first cell completely; leave second cell pending (or partial when runs > 1).
+    let cells: Vec<BabCellBucket> = Vec.new<BabCellBucket>()
+    let si: u64 = 0u64
+    while si < sched.len() {
+        let _ = bab_find_or_add_cell(mut cells, sched[si])
+        si += 1u64
+    }
+    assert cells.len() == 2u64
+    let ok_done: u64 = 0u64
+    let ti: u32 = 0u32
+    while ti < runs {
+        let t: BenchAbTrialRecord = base_tr.clone()
+        t.actual_gl_res = .Some(cells[0u64].resolution.clone())
+        t.trial_index = ti
+        bab_upsert_cell_trial(mut cells, 0u64, move t)
+        ok_done += 1u64
+        ti += 1u32
+    }
+    cells[0u64].mods_sha256 = mods_meta.clone()
+    if runs > 1u32 {
+        let tp: BenchAbTrialRecord = base_tr.clone()
+        tp.actual_gl_res = .Some(cells[1u64].resolution.clone())
+        tp.trial_index = 0u32
+        bab_upsert_cell_trial(mut cells, 1u64, move tp)
+        cells[1u64].mods_sha256 = mods_meta.clone()
+        ok_done += 1u64
+    }
+
+    let (init_entries, init_done) = bab_build_arm_entries(cells, mach, runs, 4096u32, false)
+    assert !init_done
+    assert init_entries[0u64].status == "complete"
+    assert init_entries[0u64].loaded_mod_ids == mod_ids
+    rec.arms = move init_entries
+    rec.completed_trials = .Some(ok_done)
+    rec.expected_trials = .Some(expected_total)
+    let partial_json: str = bench_ab_format_receipt_json(rec)
+    assert !partial_json.contains(BENCH_AB_CLOT_MODS_KEY)
+    assert validate_bench_receipt(partial_json).len() == 0u64
+
+    let pinned_clot: Option<str> = if mod_ids.len() > 0u64 || arm == BenchAbArm.M { .Some(clot_hex.clone()) } else { .None }
+    let expect: BenchAbResumeExpect = BenchAbResumeExpect {
+        machine: mach
+        arms: [arm]
+        resolutions: ["1920x1080", "1280x720"]
+        runs: runs
+        display_scale: 1u32
+        render_distance: 12u32
+        allow_clouds: false
+        hide_hud: false
+        hide_hand: false
+        arm_b_clot_sha256: bab_clone_opt_str(pinned_clot)
+    }
+    let .Ok(rstate) = bab_load_resume_checkpoint_with_protocol(
+        partial_json, expect, 120u32, 300u32, 4096u32, true, bab_clone_opt_str(pinned_clot), sched.view_of(),
+    ) else {
+        assert false; return
+    }
+    assert rstate.completed_trials == ok_done
+    assert rstate.cells[0u64].loaded_mod_ids == mod_ids
+    assert bab_check_resume_marrow_bridge(rstate.cells, .Some(bridge_hex.clone())) is .Ok(_)
+
+    // Restore buckets identically to bab_execute_run, then finish only the remaining trials in cell 1.
+    let restored: Vec<BabCellBucket> = Vec.new<BabCellBucket>()
+    si = 0u64
+    while si < sched.len() {
+        let _ = bab_find_or_add_cell(mut restored, sched[si])
+        si += 1u64
+    }
+    let rci: u64 = 0u64
+    while rci < rstate.cells.len() {
+        let rce: view BenchAbArmEntry = rstate.cells[rci]
+        let rti: u64 = 0u64
+        while rti < rce.trials.len() {
+            bab_upsert_cell_trial(mut restored, rci, rce.trials[rti].clone())
+            rti += 1u64
+        }
+        if rce.trials.len() > 0u64 && rce.mods_sha256.len() > 0u64 {
+            restored[rci].mods_sha256 = rce.mods_sha256.clone()
+        }
+        rci += 1u64
+    }
+    let start_t: u32 = if runs > 1u32 { 1u32 } else { 0u32 }
+    let ft: u32 = start_t
+    while ft < runs {
+        let t2: BenchAbTrialRecord = base_tr.clone()
+        t2.actual_gl_res = .Some(restored[1u64].resolution.clone())
+        t2.trial_index = ft
+        let has_ok: bool = bab_cell_any_ok_trial(restored[1u64].trials)
+        let .Ok(merged) = bab_merge_cell_mods_sha256_with_bridge(
+            arm, bab_clone_opt_str(pinned_clot), .Some(bridge_hex.clone()),
+            restored[1u64].mods_sha256, has_ok, true, mods_meta.clone(),
+        ) else {
+            assert false; return
+        }
+        restored[1u64].mods_sha256 = move merged
+        bab_upsert_cell_trial(mut restored, 1u64, move t2)
+        ft += 1u32
+    }
+
+    let (final_entries, all_done) = bab_build_arm_entries(restored, mach, runs, 4096u32, false)
+    assert all_done
+    assert final_entries[0u64].status == "complete" && final_entries[1u64].status == "complete"
+    assert final_entries[0u64].loaded_mod_ids == mod_ids
+    assert final_entries[1u64].loaded_mod_ids == mod_ids
+    if arm == BenchAbArm.M {
+        assert final_entries[0u64].active_accel_flags.contains("marrow.perf.enabled=true")
+    }
+    rec.arms = move final_entries
+    rec.status = "complete"
+    rec.completed_trials = .None
+    rec.expected_trials = .None
+    let final_json: str = bench_ab_format_receipt_json(rec)
+    assert !final_json.contains(BENCH_AB_CLOT_MODS_KEY)
+    assert validate_bench_receipt(final_json).len() == 0u64
+}
+
+test "issue_3963_bench_ab_resume_preserves_loaded_mod_ids" {
+    // Completed + pending (runs = 1) and completed + partial (runs = 2) for Arm M, packed L, and bare L.
+    i3963_round_trip_cell(BenchAbArm.M, ["vessel", "renderpearl"], 1u32)
+    i3963_round_trip_cell(BenchAbArm.M, ["vessel", "renderpearl"], 2u32)
+    i3963_round_trip_cell(BenchAbArm.L, ["content_fixture"], 1u32)
+    i3963_round_trip_cell(BenchAbArm.L, Vec.new<str>(), 1u32)
+
+    // Historical Arm A checkpoint without loaded_mod_ids / active_accel_flags still parses with empty vecs.
+    let .Ok(sa) = bench_ab_build_schedule([BenchAbArm.A], ["1920x1080"], 1u32, .None) else { assert false; return }
+    let ra: BenchAbReceipt = bab_test_make_marrow_arm_receipt(BenchAbArm.A, false, Vec.new<BenchAbEnvEntry>(), 1u32, 1u64)
+    let raw_a: str = bench_ab_format_receipt_json(ra)
+    assert !raw_a.contains("\"loaded_mod_ids\"")
+    let exp_a: BenchAbResumeExpect = BenchAbResumeExpect {
+        machine: BenchAbMachine.Adais, arms: [BenchAbArm.A], resolutions: ["1920x1080"],
+        runs: 1u32, display_scale: 1u32, render_distance: 12u32, allow_clouds: false,
+        hide_hud: false, hide_hand: false, arm_b_clot_sha256: .None,
+    }
+    let .Ok(sta) = bab_load_resume_checkpoint_with_protocol(raw_a, exp_a, 120u32, 300u32, 4096u32, false, .None, sa.view_of()) else {
+        assert false; return
+    }
+    assert sta.cells[0u64].loaded_mod_ids.len() == 0u64
+    assert sta.cells[0u64].active_accel_flags.len() == 0u64
+}

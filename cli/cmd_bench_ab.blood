@@ -8714,6 +8714,14 @@ priv fn bab_parse_receipt_for_summary(raw_json: str) -> Result<BenchAbReceipt, s
                                             .None => Vec.new<BenchAbEnvEntry>(),
                                         }
                                         expected_mods: Vec.new<str>()
+                                        loaded_mod_ids: match ec.get_field("loaded_mod_ids")? {
+                                            .Some(lmc) => bab_parse_json_str_array(lmc) ?? Vec.new<str>(),
+                                            .None => Vec.new<str>(),
+                                        }
+                                        active_accel_flags: match ec.get_field("active_accel_flags")? {
+                                            .Some(afc) => bab_parse_json_str_array(afc) ?? Vec.new<str>(),
+                                            .None => Vec.new<str>(),
+                                        }
                                         median: med
                                         trials: {
                                             let parsed_trials: Vec<BenchAbTrialRecord> = Vec.new<BenchAbTrialRecord>()
@@ -11554,6 +11562,8 @@ pub fn bench_ab_load_resume_checkpoint(
         }
         bab_sort_trials_by_index(mut ok_trials)
         let cell_mods: Vec<BenchAbEnvEntry> = entry.mods_sha256
+        let cell_loaded_ids: Vec<str> = entry.loaded_mod_ids
+        let cell_accel_flags: Vec<str> = entry.active_accel_flags
         let cell_actual_res: Option<str> = entry.actual_gl_res
         let cell_status: str = entry.status
         if spec.driver == BenchAbDriver.Marrow && ok_trials.len() > 0u64 {
@@ -11566,15 +11576,28 @@ pub fn bench_ab_load_resume_checkpoint(
             if !keep {
                 ok_trials.clear()
                 cell_mods = Vec.new<BenchAbEnvEntry>()
+                cell_loaded_ids = Vec.new<str>()
+                cell_accel_flags = Vec.new<str>()
                 cell_actual_res = .None
                 cell_status = "pending"
             }
         }
         if ok_trials.len() == 0u64 {
             cell_mods = Vec.new<BenchAbEnvEntry>()
+            cell_loaded_ids = Vec.new<str>()
+            cell_accel_flags = Vec.new<str>()
             cell_actual_res = .None
             cell_status = "pending"
         } else {
+            // Re-attach the internal mod-ID inventory key so restoring `mods_sha256` into
+            // `BabCellBucket` preserves `loaded_mod_ids` for skipped/partial cells (#3963).
+            // `bab_build_arm_entries` strips it back out before serializing `mods_sha256`.
+            if cell_loaded_ids.len() > 0u64 && bab_env_get(cell_mods, BENCH_AB_CLOT_MODS_KEY) is .None {
+                cell_mods.push(BenchAbEnvEntry {
+                    key: BENCH_AB_CLOT_MODS_KEY
+                    value: bab_join_csv_compact(cell_loaded_ids.clone())
+                })
+            }
             retained_ok_total += ok_trials.len()
         }
         retained_cells.push(BenchAbArmEntry {
@@ -11594,6 +11617,8 @@ pub fn bench_ab_load_resume_checkpoint(
             blocker: entry.blocker
             mods_sha256: move cell_mods
             expected_mods: entry.expected_mods
+            loaded_mod_ids: move cell_loaded_ids
+            active_accel_flags: move cell_accel_flags
             median: bench_ab_empty_median()
             trials: move ok_trials
         })
