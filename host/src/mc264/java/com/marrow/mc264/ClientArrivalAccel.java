@@ -569,6 +569,17 @@ public final class ClientArrivalAccel {
         if (solidCount >= 4096) {
             return 0L;
         }
+        // Fast path when one Y boundary face is completely opaque (unreachable) and the opposite
+        // Y boundary face is completely open (connecting that face and all 4 horizontal faces in
+        // one plane), regardless of arbitrary uneven terrain or cavities in y = 1..14.
+        long b0 = opaqueBits[0], b1 = opaqueBits[1], b2 = opaqueBits[2], b3 = opaqueBits[3];
+        long t0 = opaqueBits[60], t1 = opaqueBits[61], t2 = opaqueBits[62], t3 = opaqueBits[63];
+        if ((b0 & b1 & b2 & b3) == -1L && (t0 | t1 | t2 | t3) == 0L) {
+            return FACE_MASK_TO_VIS_BITS[0x3F ^ (1 << DIR_DOWN)];
+        }
+        if ((t0 & t1 & t2 & t3) == -1L && (b0 | b1 | b2 | b3) == 0L) {
+            return FACE_MASK_TO_VIS_BITS[0x3F ^ (1 << DIR_UP)];
+        }
         if ((solidCount & 255) == 0) {
             // Fast path for sections made strictly of all-opaque and all-empty horizontal Y layers
             // (flat floors, roofs, platforms, superflat boundaries). Each Y layer is 4 longs.

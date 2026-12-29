@@ -410,6 +410,55 @@ public final class ClientArrivalAccelTest {
         check(setAfter == 256 && Long.bitCount(floorVis) == 25,
             "1-layer solid floor skips flood fill (marked=" + (setAfter - 256) + ", vis=" + Long.bitCount(floorVis) + ")");
 
+        // #3673: Uneven terrain/ceilings with one sealed Y face and one completely open opposite
+        // Y face skip BFS (0 open cells marked) and match VisGraph across both orientations, while
+        // 1-hole, 1-block-on-open-face, and both-sealed controls retain exact parity.
+        boolean[] floorPlus1 = new boolean[4096];
+        Arrays.fill(floorPlus1, 0, 256, true);
+        floorPlus1[256 + 8 * 16 + 8] = true;
+        verifyVisParity("sealed_bot_plus_1", floorPlus1);
+        long[] fpBits = new long[64];
+        Arrays.fill(fpBits, 0, 4, -1L);
+        fpBits[6] |= 1L << 8;
+        long fpVis = ClientArrivalAccel.computeVisibilityBitsFromOpaque(fpBits, 257, new int[4096]);
+        int fpAfter = 0;
+        for (long w : fpBits) fpAfter += Long.bitCount(w);
+        check(fpAfter == 257 && Long.bitCount(fpVis) == 25,
+            "sealed floor + 1 block skips flood fill (marked=" + (fpAfter - 257) + ")");
+
+        boolean[] hillside = new boolean[4096];
+        boolean[] ceiling = new boolean[4096];
+        boolean[] hillHole = new boolean[4096];
+        boolean[] hillTopBlocked = new boolean[4096];
+        boolean[] bothSealedWall = new boolean[4096];
+        for (int i = 0; i < 4096; i++) {
+            int x = i & 15, z = (i >>> 4) & 15, y = i >>> 8;
+            hillside[i] = y <= x / 2 + z / 4;
+            ceiling[i] = (15 - y) <= x / 2 + z / 4;
+            hillHole[i] = y <= x / 2 + z / 4 && (x != 8 || z != 8);
+            hillTopBlocked[i] = y == 0 || (x == 8 && y >= 1);
+            bothSealedWall[i] = y == 0 || y == 15 || x == 8;
+        }
+        verifyVisParity("sealed_bot_hillside", hillside);
+        verifyVisParity("sealed_top_ceiling", ceiling);
+        verifyVisParity("hillside_one_hole", hillHole);
+        verifyVisParity("sealed_bot_wall_to_top", hillTopBlocked);
+        verifyVisParity("both_sealed_with_wall", bothSealedWall);
+
+        java.util.Random visRng = new java.util.Random(3673L);
+        for (int c = 0; c < 64; c++) {
+            boolean invert = (c & 1) != 0;
+            boolean hole = (c & 2) != 0;
+            int holeIdx = visRng.nextInt(256);
+            int density = (c * 2) + 1;
+            boolean[] shape = new boolean[4096];
+            for (int i = 0; i < 4096; i++) {
+                int y = invert ? (15 - (i >>> 8)) : (i >>> 8);
+                shape[i] = y == 0 ? (!hole || (i & 255) != holeIdx) : (y != 15 && visRng.nextInt(128) < density);
+            }
+            verifyVisParity("sealed_open_rand_" + c, shape);
+        }
+
         // 4. Single horizontal solid slab at y=8 (separates UP from DOWN, all sides still connected via air)
         boolean[] slabY = new boolean[4096];
         for (int z = 0; z < 16; z++) {
