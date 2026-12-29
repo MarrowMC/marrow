@@ -125,6 +125,8 @@ pub enum BenchAbMachine {
     Blade,
     /// Fanless Apple Silicon macOS host (Apple M4).
     Air,
+    /// Local-only host profile resolved from the current OS/CPU (hostname omitted; excluded from release gates).
+    Local,
 }
 
 /// Supported benchmark comparison arm (`A` through `K`).
@@ -1705,7 +1707,7 @@ priv fn bab_find_repo_root() -> str needs { std.sys.Fs, std.sys.Env } {
 }
 
 priv fn bab_is_local_os(plat: str) -> bool {
-    (plat == "win32" && is_win()) || (plat == "darwin" && is_macos())
+    (plat == "win32" && is_win()) || (plat == "darwin" && is_macos()) || (plat == "linux" && !is_win() && !is_macos())
 }
 
 priv fn bab_format_repo_root_warning(repo_root: str, env_repo_set: bool, has_workspace: bool) -> Option<str> {
@@ -1966,6 +1968,7 @@ pub fn bench_ab_machine_name(m: BenchAbMachine) -> str {
         .Adais => "adais",
         .Blade => "blade",
         .Air => "air",
+        .Local => "local",
     }
 }
 
@@ -2015,16 +2018,17 @@ pub fn bench_ab_java_slot_name(s: BenchAbJavaSlot) -> str {
     }
 }
 
-/// Returns the default display backing scale (`2` on `air`, `1` on Windows machines).
+/// Returns the default display backing scale (`2` on `air` or macOS `local`, `1` otherwise).
 pub fn bench_ab_default_display_scale(machine: BenchAbMachine) -> u32 {
     match machine {
         .Air => 2u32,
         .Adais => 1u32,
         .Blade => 1u32,
+        .Local => if is_macos() { 2u32 } else { 1u32 },
     }
 }
 
-/// Parses a machine identifier (`adais`, `blade`, or `air`, case-insensitive).
+/// Parses a machine identifier (`adais`, `blade`, `air`, or `local`, case-insensitive).
 pub fn bench_ab_parse_machine(raw: str) -> Result<BenchAbMachine, str> {
     let low: str = bab_lower(raw.trim().clone())
     if low == "adais" {
@@ -2033,8 +2037,10 @@ pub fn bench_ab_parse_machine(raw: str) -> Result<BenchAbMachine, str> {
         .Ok(BenchAbMachine.Blade)
     } else if low == "air" {
         .Ok(BenchAbMachine.Air)
+    } else if low == "local" {
+        .Ok(BenchAbMachine.Local)
     } else {
-        .Err("Unknown machine \"${raw}\" (expected one of: adais, blade, air)")
+        .Err("Unknown machine \"${raw}\" (expected one of: adais, blade, air, local)")
     }
 }
 
@@ -2236,12 +2242,12 @@ pub fn bench_ab_machine_profile(machine: BenchAbMachine) -> BenchAbMachineProfil
         mac_temp = mac_temp[0u64..mac_temp.len() - 1u64].clone()
     }
     let mac_repo: str = if host_mac {
-        if env_repo.len() > 0u64 { env_repo } else { local_repo }
+        if env_repo.len() > 0u64 { env_repo.clone() } else { local_repo.clone() }
     } else {
         bab_env_get_first(["MARROW_AIR_REPO_ROOT"]) ?? bab_pjoin_plat("darwin", mac_home.clone(), "repos/blood-shaders")
     }
     let mac_prism: str = if host_mac && env_prism.len() > 0u64 {
-        move env_prism
+        env_prism.clone()
     } else {
         bab_pjoin_plat("darwin", mac_home, "Library/Application Support/PrismLauncher")
     }
@@ -2306,6 +2312,59 @@ pub fn bench_ab_machine_profile(machine: BenchAbMachine) -> BenchAbMachineProfil
             java_exe_name: "java"
             cp_sep: ":"
             notes: "Fanless Apple Silicon host; requires >= 180 s cooldown and Nominal thermal pressure between trials."
+        },
+        .Local => {
+            let loc_plat: str = platform_name()
+            let loc_arch: str = if host_cpu() is .Arm64 { "arm64" } else { "x64" }
+            let arch_label: str = if loc_arch == "arm64" { "arm64" } else { "x86_64" }
+            let loc_os: str = if host_win {
+                "Windows ${arch_label}"
+            } else if host_mac {
+                "macOS ${arch_label}"
+            } else {
+                "Linux ${arch_label}"
+            }
+            let (loc_prism, loc_temp, loc_repo): (str, str, str) = if host_win {
+                (win_prism, bab_pjoin_plat("win32", win_temp, "opencode/marrow-ab"), win_repo)
+            } else if host_mac {
+                (mac_prism, bab_pjoin_plat("darwin", mac_temp, "opencode/marrow-ab"), mac_repo)
+            } else {
+                let lnx_home: str = bab_env_get_first(["HOME"]) ?? "/var/tmp"
+                let lnx_data: str = bab_env_get_first(["XDG_DATA_HOME"]) ?? bab_pjoin_plat("linux", lnx_home, ".local/share")
+                let lnx_prism: str = if env_prism.len() > 0u64 {
+                    env_prism.clone()
+                } else {
+                    bab_pjoin_plat("linux", lnx_data, "PrismLauncher")
+                }
+                let lnx_temp_raw: str = bab_env_get_first(["TMPDIR"]) ?? std.sys.temp_dir()
+                let lnx_temp: str = lnx_temp_raw.clone()
+                while lnx_temp.len() > 1u64 && lnx_temp.ends_with("/") {
+                    lnx_temp = lnx_temp[0u64..lnx_temp.len() - 1u64].clone()
+                }
+                let lnx_repo: str = if env_repo.len() > 0u64 { env_repo.clone() } else { local_repo.clone() }
+                (move lnx_prism, bab_pjoin_plat("linux", lnx_temp, "opencode/marrow-ab"), move lnx_repo)
+            }
+            let loc_bench: str = bab_pjoin_plat(loc_plat, loc_repo.clone(), "bench")
+            BenchAbMachineProfile {
+                machine: BenchAbMachine.Local
+                platform: move loc_plat
+                arch: move loc_arch
+                os_label: move loc_os
+                gpu_label: "unknown"
+                gl_version: .None
+                java_version: .None
+                prism_root: move loc_prism
+                temp_root: move loc_temp
+                bench_root: move loc_bench
+                repo_root: move loc_repo
+                default_resolutions: ["1920x1080"]
+                cooldown_sec: 0u32
+                fanless: false
+                native_lib_name: runtime_lib_name()
+                java_exe_name: if host_win { "java.exe" } else { "java" }
+                cp_sep: if host_win { ";" } else { ":" }
+                notes: "Local-only host profile (hostname omitted); excluded from controlled 3-machine release gates."
+            }
         },
     }
 }
@@ -3854,6 +3913,28 @@ priv fn bab_java_path_for_slot(
         }
         return prism_java
     }
+    if profile.platform == "linux" {
+        let prism_java: str = bab_pjoin_plat("linux", prism_root, "java/${runtime_dir}/bin/java")
+        if !is_win() && !is_macos() {
+            if fs_exists(prism_java) {
+                return prism_java
+            }
+            if slot == BenchAbJavaSlot.Java25 {
+                match std.sys.Env.var("JAVA_HOME") {
+                    .Some(jh) => {
+                        if jh.len() > 0u64 {
+                            let hj: str = bab_pjoin_plat("linux", jh, "bin/java")
+                            if fs_exists(hj) {
+                                return hj
+                            }
+                        }
+                    },
+                    .None => (),
+                }
+            }
+        }
+        return prism_java
+    }
     bab_pjoin_plat("win32", prism_root, "java/${runtime_dir}/bin/java.exe")
 }
 
@@ -3863,6 +3944,12 @@ priv fn bab_profile_os_matches(name_low: str, platform: str, arch: str) -> bool 
             name_low == "osx" || name_low == "osx-arm64"
         } else {
             name_low == "osx" || name_low == "osx-x64"
+        }
+    } else if platform == "linux" {
+        if arch == "arm64" {
+            name_low == "linux" || name_low == "linux-arm64"
+        } else {
+            name_low == "linux" || name_low == "linux-x64"
         }
     } else {
         if arch == "arm64" {
@@ -3928,6 +4015,19 @@ priv fn bab_is_wrong_arch_native(text: str, platform: str, arch: str) -> bool {
                 return true
             }
         } else if low.contains("natives-windows-x86") || low.contains("natives-windows-arm64") {
+            return true
+        }
+    } else if platform == "linux" {
+        if low.contains("natives-windows") || low.contains("natives-macos") || low.contains("natives-osx") {
+            return true
+        }
+        if arch == "arm64" {
+            if low.contains("natives-linux") && !low.contains("arm64") {
+                return true
+            }
+        } else if low.contains("natives-linux-arm64") || low.contains("natives-linux-arm32")
+            || low.contains("natives-linux-riscv64") || low.contains("natives-linux-ppc64le")
+        {
             return true
         }
     } else {
@@ -4127,6 +4227,8 @@ priv fn bab_collect_classpath_local(
 
     let os_keys: Vec<str> = if platform == "darwin" {
         if arch == "arm64" { ["osx-arm64", "osx"] } else { ["osx-x64", "osx"] }
+    } else if platform == "linux" {
+        if arch == "arm64" { ["linux-arm64", "linux"] } else { ["linux-x64", "linux"] }
     } else {
         if arch == "arm64" { ["windows-arm64", "windows"] } else { ["windows-x64", "windows"] }
     }
@@ -4617,7 +4719,7 @@ priv fn bab_is_same_machine(
     has_prism_override: bool,
 ) -> bool needs { std.sys.Env } {
     let local_os: bool = bab_is_local_os(profile.platform)
-    if has_prism_override {
+    if has_prism_override || profile.machine == BenchAbMachine.Local {
         return local_os
     }
     let detected_local: Option<BenchAbMachine> = bench_ab_detect_local_machine(bab_host_hostname())
@@ -7310,7 +7412,7 @@ pub fn validate_bench_receipt(raw_json: str) -> Vec<str> {
             std.json.Bad { .. } => false,
         }
         if !mach_ok {
-            errors.push("${prefix}.machine must be adais|blade|air when present.")
+            errors.push("${prefix}.machine must be adais|blade|air|local when present.")
         }
         match bab_cur_opt_str(a, "mc_version") {
             .Some(mv) => if !bab_is_valid_mc_version(mv) { errors.push("${prefix}.mc_version must be 1.21.1, 26.1.2, 26.4.1, or 1.7.10.") },
@@ -7719,6 +7821,9 @@ priv fn bab_json_push_host_info(mut b: std.bytes.Bytes, h: BenchAbHostInfo, inde
     b.push_str(indent)
     b.push_str("\"machine\": ")
     json_push_str(mut b, h.machine)
+    if h.machine == "local" {
+        b.push_str(",\n${indent}\"local_only\": true")
+    }
     b.push_str(",\n${indent}\"os\": ")
     bab_json_push_opt_str(mut b, h.os)
     b.push_str(",\n${indent}\"gpu\": ")
@@ -7905,6 +8010,9 @@ priv fn bab_format_receipt_json_with_worlds(
     b.push_str(",\n  \"repo_dirty\": ${dirty_s}")
     b.push_str(",\n  \"status\": ")
     json_push_str(mut b, r.status)
+    if r.host.machine == "local" {
+        b.push_str(",\n  \"local_only\": true,\n  \"release_gate_eligible\": false")
+    }
     match r.completed_trials {
         .Some(ct) => b.push_str(",\n  \"completed_trials\": ${ct}"),
         .None => (),
@@ -8299,6 +8407,9 @@ pub fn bench_ab_format_summary_markdown(r: BenchAbReceipt, show_all: bool) -> st
     let order_s: str = if r.protocol.interleaved { "interleaved" } else { "blocked" }
     b.push_str("# Marrow A/B Performance Parity Summary\n\n")
     b.push_str("- Schema: `${r.schema_version}` | Status: `${r.status}` | Head: `${r.repo_head}`${dirty}\n")
+    if r.host.machine == "local" {
+        b.push_str("- Scope: **local-only** (not eligible for controlled 3-machine release gates)\n")
+    }
     b.push_str("- Protocol: world=`${r.protocol.world}`, camera=`[${fmt_f64_n(r.protocol.cam_x, 1u8)}, ${fmt_f64_n(r.protocol.cam_y, 1u8)}, ${fmt_f64_n(r.protocol.cam_z, 1u8)}, ${fmt_f64_n(r.protocol.cam_yaw, 1u8)}, ${fmt_f64_n(r.protocol.cam_pitch, 1u8)}]`, time=`${r.protocol.world_time_ticks}`, rd=`${r.protocol.render_distance}`, warmup=`${r.protocol.warmup_frames}`, frames=`${r.protocol.measured_frames}` x `${r.protocol.runs_per_cell}` ${order_s}, `ALSOFT_DRIVERS=${r.protocol.audio_driver}`\n\n")
     let grp1: [BenchAbArm; 3] = [BenchAbArm.A, BenchAbArm.D, BenchAbArm.C]
     let grp2: [BenchAbArm; 3] = [BenchAbArm.I, BenchAbArm.K, BenchAbArm.J]
@@ -12760,7 +12871,7 @@ pub fn parse_bench_ab_args(args: [str]) -> Result<BenchAbOptions, str> {
 priv fn bab_print_usage() needs { std.sys.Stdio } {
     out_line("Usage:")
     out_line("  marrow bench-ab --list-arms [--json]")
-    out_line("  marrow bench-ab --dry-run --arm <A..M>|--arms <A,B,...> [--machine <adais|blade|air>] [options]")
+    out_line("  marrow bench-ab --dry-run --arm <A..M>|--arms <A,B,...> [--machine <adais|blade|air|local>] [options]")
     out_line("  marrow bench-ab --check-idle [options]")
     out_line("  marrow bench-ab --summarize <receipt.json> [--all]")
     out_line("  marrow bench-ab --init-receipt [--out <receipt.json>] [--force]")
@@ -12777,7 +12888,7 @@ priv fn bab_print_usage() needs { std.sys.Stdio } {
     out_line("Selection and display:")
     out_line("  --arm <A..M>                  select a single benchmark arm")
     out_line("  --arms <A,B,...>              select comma-separated benchmark arms")
-    out_line("  --machine <adais|blade|air>   target machine profile (default: detect from hostname)")
+    out_line("  --machine <adais|blade|air|local>  target machine profile (default: detect from hostname, else local)")
     out_line("  --width <px>                  physical width in 320..=15360 (default: 1920)")
     out_line("  --height <px>                 physical height in 240..=8640 (default: 1080)")
     out_line("  --res <WxH,...>               comma-separated resolutions (overrides --width/--height)")
@@ -12902,6 +13013,9 @@ priv fn bab_format_plan_json(p: BenchAbLaunchPlan) -> str {
     let rem_s: str = if p.remote_plan { "true" } else { "false" }
     b.push_str("{\n  \"machine\": ")
     json_push_str(mut b, bench_ab_machine_name(p.machine))
+    if p.machine == BenchAbMachine.Local {
+        b.push_str(",\n  \"localOnly\": true")
+    }
     b.push_str(",\n  \"arm\": ")
     json_push_str(mut b, bench_ab_arm_name(p.arm))
     b.push_str(",\n  \"mcVersion\": ")
@@ -13268,7 +13382,7 @@ pub fn cmd_bench_ab(args: [str]) -> i32 needs {
                 .Ok(m) => m,
                 .Err(e) => { err_line("Error: ${e}"); return 2i32 },
             },
-            .None => bench_ab_detect_local_machine(bab_host_hostname()) ?? BenchAbMachine.Adais,
+            .None => bench_ab_detect_local_machine(bab_host_hostname()) ?? BenchAbMachine.Local,
         }
         let arms: Vec<BenchAbArm> = match bab_collect_arms_from_opts(opts) {
             .Ok(v) => move v,
@@ -13383,13 +13497,7 @@ pub fn cmd_bench_ab(args: [str]) -> i32 needs {
             .Ok(m) => m,
             .Err(e) => { err_line("Error: ${e}"); return 2i32 },
         },
-        .None => match detected {
-            .Some(m) => m,
-            .None => {
-                err_line("Error: Could not detect machine from hostname \"${hn}\"; pass --machine <adais|blade|air>")
-                return 2i32
-            },
-        },
+        .None => detected ?? BenchAbMachine.Local,
     }
     let arms: Vec<BenchAbArm> = match bab_collect_arms_from_opts(opts) {
         .Ok(v) => move v,

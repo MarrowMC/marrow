@@ -293,7 +293,7 @@ priv fn cli_build_command_catalog() -> Vec<CatCmd> {
         source_files: ["cli/cmd_bench_audit.blood"],
     })
     out.push(CatCmd {
-        name: "bench-ab", summary: "Run the 3-machine A/B performance parity suite.",
+        name: "bench-ab", summary: "Run the A/B performance parity suite (adais, blade, air, or local).",
         supports_json: true, supports_dry_run: true, requires_live_game: false, writes_files: true,
         forwards_args: "",
         positionals: [],

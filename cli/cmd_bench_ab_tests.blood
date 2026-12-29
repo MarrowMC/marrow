@@ -6707,3 +6707,116 @@ test "bench_ab_mc264_arms_l_and_m_dry_run_and_receipt_validation" {
         assert validate_bench_receipt(bench_ab_format_receipt_json(init_r)).len() == 0u64
     }
 }
+
+test "issue_3952_bench_ab_local_machine_profile_and_linux_natives" {
+    // 1. Parsing and controlled 3-machine matrix preservation.
+    assert bench_ab_parse_machine("local") == .Ok(BenchAbMachine.Local)
+    assert bench_ab_parse_machine("LOCAL") == .Ok(BenchAbMachine.Local)
+    assert bench_ab_parse_machine("linux") is .Err
+    assert bench_ab_machine_name(BenchAbMachine.Local) == "local"
+    assert bench_ab_all_machines().len() == 3u64
+    assert bench_ab_detect_local_machine("secret-dev-box-99.local") is .None
+
+    // 2. Linux OS rule matching and native JAR filtering (x64 and arm64).
+    assert bab_profile_os_matches("linux", "linux", "x64")
+    assert bab_profile_os_matches("linux-x64", "linux", "x64")
+    assert !bab_profile_os_matches("linux-arm64", "linux", "x64")
+    assert !bab_profile_os_matches("windows", "linux", "x64")
+    assert !bab_profile_os_matches("osx", "linux", "x64")
+    assert bab_profile_os_matches("linux-arm64", "linux", "arm64")
+    assert !bab_profile_os_matches("linux-x64", "linux", "arm64")
+
+    assert !bab_is_wrong_arch_native("lwjgl-3.4.3-natives-linux.jar", "linux", "x64")
+    assert bab_is_wrong_arch_native("lwjgl-3.4.3-natives-linux-arm64.jar", "linux", "x64")
+    assert bab_is_wrong_arch_native("lwjgl-3.4.3-natives-linux-arm32.jar", "linux", "x64")
+    assert bab_is_wrong_arch_native("lwjgl-3.4.3-natives-windows.jar", "linux", "x64")
+    assert bab_is_wrong_arch_native("lwjgl-3.4.3-natives-macos-arm64.jar", "linux", "x64")
+    assert !bab_is_wrong_arch_native("lwjgl-3.4.3-natives-linux-arm64.jar", "linux", "arm64")
+    assert bab_is_wrong_arch_native("lwjgl-3.4.3-natives-linux.jar", "linux", "arm64")
+
+    // 3. Local profile resolves host OS/arch/lib/cp_sep without adopting adais or leaking hostname.
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> = std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer std.sync.Shared.release_mutex(move out_cap)
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> = std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer std.sync.Shared.release_mutex(move err_cap)
+
+    provide { BabCaptureBothStdio(out_cap, err_cap), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, sys.SysC } {
+        let scratch: str = pjoin(std.sys.temp_dir(), "marrow-bab-3952-${sys.SysC.msys_pid()}")
+        fs_remove_tree_quiet(scratch)
+        defer fs_remove_tree_quiet(scratch)
+        let repo: str = pjoin(scratch, "repo")
+        let tmp_root: str = pjoin(scratch, "tmp")
+        assert fs_mkdir_all(tmp_root)
+        assert fs_write_text(pjoin(repo, "workspace.blood"), "Workspace { members: [] }\n")
+
+        provide { BabTestEnv("", "", repo, "secret-dev-box-99") } {
+            let prof: BenchAbMachineProfile = bench_ab_machine_profile(BenchAbMachine.Local)
+            assert prof.platform == platform_name()
+            assert prof.native_lib_name == runtime_lib_name()
+            assert prof.cp_sep == (if is_win() { ";" } else { ":" })
+            assert prof.java_exe_name == (if is_win() { "java.exe" } else { "java" })
+            assert prof.gpu_label == "unknown"
+            assert bab_is_local_os(prof.platform)
+            assert bab_is_same_machine(prof, false)
+
+            // Dry-run on an unrecognized hostname selects `local`, sets localOnly, and hides hostname.
+            assert cmd_bench_ab(["--dry-run", "--arm", "L", "--windowed", "--width", "640", "--height", "360", "--temp-root", tmp_root.clone(), "--json"]) == 0i32
+            let dry_js: str = bab_test_take(out_cap)
+            let _ = bab_test_take(err_cap)
+            assert is_valid_json_text(dry_js)
+            assert dry_js.contains("\"machine\": \"local\"")
+            assert dry_js.contains("\"localOnly\": true")
+            assert !dry_js.contains("\"machine\": \"adais\"")
+            assert !dry_js.contains("secret-dev-box-99")
+
+            // Named profile dry-run does not emit localOnly.
+            assert cmd_bench_ab(["--dry-run", "--arm", "L", "--machine", "adais", "--windowed", "--width", "640", "--height", "360", "--json"]) == 0i32
+            let ad_js: str = bab_test_take(out_cap)
+            let _ = bab_test_take(err_cap)
+            assert !ad_js.contains("\"localOnly\"")
+
+            // --run on an unrecognized hostname proceeds past machine detection to the missing-asset check.
+            let out_rec: str = pjoin(scratch, "ab-res.json")
+            let rc: i32 = cmd_bench_ab([
+                "--run", "--arm", "L", "--runs", "1", "--sample-ms", "100", "--cooldown-sec", "0",
+                "--windowed", "--allow-busy",
+                "--out", out_rec.clone(), "--temp-root", tmp_root,
+                "--world", pjoin(scratch, "missing-world"),
+                "--java", pjoin(scratch, "missing-java"),
+                "--prism", pjoin(scratch, "missing-prism"),
+            ])
+            let run_out: str = bab_test_take(out_cap)
+            let run_err: str = bab_test_take(err_cap)
+            assert rc != 0i32
+            assert !run_err.contains("Could not detect machine")
+            assert !run_err.contains("secret-dev-box-99")
+            assert !run_out.contains("secret-dev-box-99")
+            let written: str = fs_read_text(out_rec) ?? ""
+            if written.len() > 0u64 {
+                assert written.contains("\"machine\": \"local\"")
+                assert written.contains("\"local_only\": true")
+                assert written.contains("\"release_gate_eligible\": false")
+                assert !written.contains("secret-dev-box-99")
+            }
+        }
+
+        // 4. Local receipt formatting marks local_only + release_gate_eligible=false and validates cleanly.
+        let rec: BenchAbReceipt = bench_ab_build_initial_receipt("deadbeef", "2026-12-29T00:00:00Z")
+        let std_js: str = bab_format_receipt_json_with_worlds(rec, Vec.new<BenchAbEnvEntry>())
+        assert !std_js.contains("\"local_only\"")
+        rec.host.machine = "local"
+        rec.host.os = .Some("Linux x86_64")
+        rec.host.gpu = .Some("unknown")
+        rec.hosts = Vec.new<BenchAbHostInfo>()
+        let ai: u64 = 0u64
+        while ai < rec.arms.len() {
+            rec.arms[ai].machine = BenchAbMachine.Local
+            ai += 1u64
+        }
+        let loc_js: str = bab_format_receipt_json_with_worlds(rec, Vec.new<BenchAbEnvEntry>())
+        assert is_valid_json_text(loc_js)
+        assert loc_js.contains("\"local_only\": true")
+        assert loc_js.contains("\"release_gate_eligible\": false")
+        assert validate_bench_receipt(loc_js).len() == 0u64
+    }
+}
