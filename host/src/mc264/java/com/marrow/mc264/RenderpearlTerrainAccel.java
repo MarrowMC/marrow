@@ -419,6 +419,18 @@ public final class RenderpearlTerrainAccel {
     private static ObjectArrayList<SectionRenderDispatcher.RenderSection> dirtyVisIndexRef;
     private static int dirtyVisIndexSize = -1;
 
+    // Render-thread-only, single-pass direct-mapped cache for SectionUpdateTracker.hasAllNeighbors.
+    // In 26.4.1, hasAllNeighbors depends only on the (x, z) column (SectionPos.getZeroNode(node) ==
+    // node & ~0xFFFFFL). Each 64-bit slot packs [col(44) | ready(1) | stamp(19)] in a single 4 KiB
+    // array; stamp 0 is reserved for empty, so results never leak across passes or frames.
+    static final long SECTION_COL_MASK = ~0xFFFFFL;
+    static final int NEIGHBOR_READY_SLOTS = 512;
+    private static final int NEIGHBOR_READY_SLOT_MASK = NEIGHBOR_READY_SLOTS - 1;
+    static final long NEIGHBOR_READY_BIT = 1L << 19;
+    static final int NEIGHBOR_READY_MAX_STAMP = (1 << 19) - 1;
+    private static final long[] neighborReadyTable = new long[NEIGHBOR_READY_SLOTS];
+    static int neighborReadyStamp;
+
     static {
         dirtyVisIndex.defaultReturnValue(-1);
     }
@@ -723,6 +735,8 @@ public final class RenderpearlTerrainAccel {
         dirtyVisIndexEpoch = -1L;
         dirtyVisIndexRef = null;
         dirtyVisIndexSize = -1;
+        Arrays.fill(neighborReadyTable, 0L);
+        neighborReadyStamp = 0;
         lastDirtyTracker = null;
         lastDirtyEpoch = -1L;
         lastDirtyVisEpoch = -1L;
@@ -3149,6 +3163,7 @@ public final class RenderpearlTerrainAccel {
             return true;
         }
         RenderRegionCache cache = null;
+        int nrStamp = 0;
         int prevVi = -1;
         for (int k = 0; k < hits; k++) {
             int vi = dirtyVisIdxScratch[k];
@@ -3162,10 +3177,20 @@ public final class RenderpearlTerrainAccel {
             if (ds == null || !ds.isDirty()) {
                 continue;
             }
-            if (sec.sectionMesh.get() == CompiledSectionMesh.UNCOMPILED
-                && !tracker.hasAllNeighbors(level, node)) {
-                pushDeferredDirty(sec);
-                continue;
+            if (sec.sectionMesh.get() == CompiledSectionMesh.UNCOMPILED) {
+                boolean ready;
+                if (hits == 1) {
+                    ready = tracker.hasAllNeighbors(level, node);
+                } else {
+                    if (nrStamp == 0) {
+                        nrStamp = beginNeighborReadyPass();
+                    }
+                    ready = hasAllNeighborsCached(tracker, level, node, nrStamp);
+                }
+                if (!ready) {
+                    pushDeferredDirty(sec);
+                    continue;
+                }
             }
             if (cache == null) {
                 cache = new RenderRegionCache();
@@ -3182,6 +3207,7 @@ public final class RenderpearlTerrainAccel {
         statDirtyScansDeferredOnly++;
         int defCount = deferredDirtyCount;
         RenderRegionCache cache = null;
+        int nrStamp = 0;
         int keep = 0;
         for (int i = 0; i < defCount; i++) {
             SectionRenderDispatcher.RenderSection sec = deferredDirty[i];
@@ -3190,10 +3216,20 @@ public final class RenderpearlTerrainAccel {
             if (ds == null || !ds.isDirty()) {
                 continue;
             }
-            if (sec.sectionMesh.get() == CompiledSectionMesh.UNCOMPILED
-                && !tracker.hasAllNeighbors(level, node)) {
-                deferredDirty[keep++] = sec;
-                continue;
+            if (sec.sectionMesh.get() == CompiledSectionMesh.UNCOMPILED) {
+                boolean ready;
+                if (defCount == 1) {
+                    ready = tracker.hasAllNeighbors(level, node);
+                } else {
+                    if (nrStamp == 0) {
+                        nrStamp = beginNeighborReadyPass();
+                    }
+                    ready = hasAllNeighborsCached(tracker, level, node, nrStamp);
+                }
+                if (!ready) {
+                    deferredDirty[keep++] = sec;
+                    continue;
+                }
             }
             if (cache == null) {
                 cache = new RenderRegionCache();
@@ -3232,6 +3268,7 @@ public final class RenderpearlTerrainAccel {
             dirtyVisIndexSize = -1;
         }
         RenderRegionCache cache = null;
+        int nrStamp = 0;
         for (int i = 0; i < n; i++) {
             SectionRenderDispatcher.RenderSection sec = (SectionRenderDispatcher.RenderSection) elems[i];
             long node = sec.getSectionNode();
@@ -3242,10 +3279,20 @@ public final class RenderpearlTerrainAccel {
             if (ds == null || !ds.isDirty()) {
                 continue;
             }
-            if (sec.sectionMesh.get() == CompiledSectionMesh.UNCOMPILED
-                && !tracker.hasAllNeighbors(level, node)) {
-                pushDeferredDirty(sec);
-                continue;
+            if (sec.sectionMesh.get() == CompiledSectionMesh.UNCOMPILED) {
+                boolean ready;
+                if (n == 1) {
+                    ready = tracker.hasAllNeighbors(level, node);
+                } else {
+                    if (nrStamp == 0) {
+                        nrStamp = beginNeighborReadyPass();
+                    }
+                    ready = hasAllNeighborsCached(tracker, level, node, nrStamp);
+                }
+                if (!ready) {
+                    pushDeferredDirty(sec);
+                    continue;
+                }
             }
             if (cache == null) {
                 cache = new RenderRegionCache();
@@ -3253,6 +3300,62 @@ public final class RenderpearlTerrainAccel {
             out.add(new SectionUpdateRenderState(node, ds.isDirtyFromPlayer(), cache.createRegion(level, node)));
             ds.setNotDirty();
         }
+    }
+
+    /**
+     * Advances the single-pass neighbor-readiness stamp in {@code 1..NEIGHBOR_READY_MAX_STAMP},
+     * clearing {@link #neighborReadyTable} on wrap so stale results are never reused across passes.
+     */
+    static int beginNeighborReadyPass() {
+        int next = neighborReadyStamp + 1;
+        if (next > NEIGHBOR_READY_MAX_STAMP) {
+            Arrays.fill(neighborReadyTable, 0L);
+            next = 1;
+        }
+        neighborReadyStamp = next;
+        return next;
+    }
+
+    /**
+     * Maps a masked column key ({@code node & SECTION_COL_MASK}) into {@code 0..511}.
+     * Stride 23 is collision-free across any contiguous 22x22 chunk region (including negative coords).
+     */
+    static int neighborReadySlot(long col) {
+        int x = (int) (col >>> 42);
+        int z = (int) (col >>> 20);
+        return (x * 23 + z) & NEIGHBOR_READY_SLOT_MASK;
+    }
+
+    /** Returns {@code 1} for cached ready, {@code 0} for cached not-ready, or {@code -1} on miss. */
+    static int lookupNeighborReady(long node, int stamp) {
+        long col = node & SECTION_COL_MASK;
+        long entry = neighborReadyTable[neighborReadySlot(col)];
+        if ((entry & ~NEIGHBOR_READY_BIT) != (col | stamp)) {
+            return -1;
+        }
+        return (entry & NEIGHBOR_READY_BIT) != 0L ? 1 : 0;
+    }
+
+    /** Stores a single-pass readiness result for {@code node}'s {@code (x, z)} column. */
+    static void storeNeighborReady(long node, int stamp, boolean ready) {
+        long col = node & SECTION_COL_MASK;
+        neighborReadyTable[neighborReadySlot(col)] =
+            col | stamp | (ready ? NEIGHBOR_READY_BIT : 0L);
+    }
+
+    private static boolean hasAllNeighborsCached(
+        SectionUpdateTracker tracker, ClientLevel level, long node, int stamp
+    ) {
+        long col = node & SECTION_COL_MASK;
+        int slot = neighborReadySlot(col);
+        long tag = col | stamp;
+        long entry = neighborReadyTable[slot];
+        if ((entry & ~NEIGHBOR_READY_BIT) == tag) {
+            return (entry & NEIGHBOR_READY_BIT) != 0L;
+        }
+        boolean ready = tracker.hasAllNeighbors(level, node);
+        neighborReadyTable[slot] = tag | (ready ? NEIGHBOR_READY_BIT : 0L);
+        return ready;
     }
 
     private static void pushDeferredDirty(SectionRenderDispatcher.RenderSection sec) {

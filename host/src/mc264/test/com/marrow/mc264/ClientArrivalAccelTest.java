@@ -1210,6 +1210,72 @@ public final class ClientArrivalAccelTest {
             (byte) (RenderpearlTerrainAccel.BUCKET_NEG_Y << 4),
             (byte) (RenderpearlTerrainAccel.BUCKET_POS_X << 4)
         }, cur0, 3), "EMIT_ORDER NEG_X, NEG_Y, POS_X is already partitioned");
+        // #3961: Single-pass packed neighbor-readiness column cache (slim-CP-safe).
+        {
+            long mask = RenderpearlTerrainAccel.SECTION_COL_MASK;
+            long bit = RenderpearlTerrainAccel.NEIGHBOR_READY_BIT;
+            long maxStamp = RenderpearlTerrainAccel.NEIGHBOR_READY_MAX_STAMP;
+            check((mask & bit) == 0L && (mask & maxStamp) == 0L && (bit & maxStamp) == 0L
+                && (mask | bit | maxStamp) == -1L,
+                "i3961: packed [col(44)|ready(1)|stamp(19)] fields partition 64 bits");
+
+            int s1 = RenderpearlTerrainAccel.beginNeighborReadyPass();
+            check(s1 >= 1 && s1 <= RenderpearlTerrainAccel.NEIGHBOR_READY_MAX_STAMP, "i3961: valid stamp");
+            // Chunk (0, 0) at y = 0 must miss on a fresh pass (stamp != 0).
+            check(RenderpearlTerrainAccel.lookupNeighborReady(0L, s1) == -1, "i3961: (0,0,0) misses initially");
+            RenderpearlTerrainAccel.storeNeighborReady(0L, s1, false);
+            // Same (0, 0) column across positive and negative 20-bit Y values hits cached false.
+            check(RenderpearlTerrainAccel.lookupNeighborReady(19L, s1) == 0, "i3961: (0,19,0) hits false");
+            check(RenderpearlTerrainAccel.lookupNeighborReady(0xFFFFCL, s1) == 0, "i3961: (0,-4,0) hits false");
+
+            // Negative (x, z) column (-17, -9) hits cached true across distinct Y sections.
+            long negBase = (((long) (-17 & 0x3FFFFF)) << 42) | (((long) (-9 & 0x3FFFFF)) << 20);
+            check(RenderpearlTerrainAccel.lookupNeighborReady(negBase | 5L, s1) == -1, "i3961: neg col misses");
+            RenderpearlTerrainAccel.storeNeighborReady(negBase | 5L, s1, true);
+            check(RenderpearlTerrainAccel.lookupNeighborReady(negBase | 0xFFFFFL, s1) == 1, "i3961: neg col hits true");
+
+            // Direct-mapped slot collision (z + 512) misses and replaces cleanly without leaking readiness.
+            long collide = (((long) (-17 & 0x3FFFFF)) << 42) | (((long) ((-9 + 512) & 0x3FFFFF)) << 20);
+            check(RenderpearlTerrainAccel.neighborReadySlot(negBase)
+                == RenderpearlTerrainAccel.neighborReadySlot(collide), "i3961: collision shares slot");
+            check(RenderpearlTerrainAccel.lookupNeighborReady(collide | 5L, s1) == -1, "i3961: colliding col misses");
+            RenderpearlTerrainAccel.storeNeighborReady(collide | 5L, s1, false);
+            check(RenderpearlTerrainAccel.lookupNeighborReady(collide | 2L, s1) == 0, "i3961: colliding col hits false");
+            check(RenderpearlTerrainAccel.lookupNeighborReady(negBase | 5L, s1) == -1, "i3961: evicted col misses");
+
+            // Zero collisions across a contiguous 22x22 chunk region spanning negative and positive coords.
+            boolean[] seen = new boolean[RenderpearlTerrainAccel.NEIGHBOR_READY_SLOTS];
+            boolean dup = false;
+            for (int x = -11; x <= 10; x++) {
+                for (int z = -11; z <= 10; z++) {
+                    long col = (((long) (x & 0x3FFFFF)) << 42) | (((long) (z & 0x3FFFFF)) << 20);
+                    int sl = RenderpearlTerrainAccel.neighborReadySlot(col);
+                    if (seen[sl]) dup = true;
+                    seen[sl] = true;
+                }
+            }
+            check(!dup, "i3961: 22x22 chunk region has zero slot collisions");
+
+            // Next pass never retains positive or negative results from s1.
+            int s2 = RenderpearlTerrainAccel.beginNeighborReadyPass();
+            check(s2 != s1, "i3961: next pass advances stamp");
+            check(RenderpearlTerrainAccel.lookupNeighborReady(0L, s2) == -1, "i3961: negative result not retained");
+            check(RenderpearlTerrainAccel.lookupNeighborReady(collide, s2) == -1, "i3961: prior entry not retained");
+
+            // Stamp wrap from NEIGHBOR_READY_MAX_STAMP clears the table (no stale stamp=1 match).
+            RenderpearlTerrainAccel.storeNeighborReady(0L, 1, true);
+            RenderpearlTerrainAccel.neighborReadyStamp = RenderpearlTerrainAccel.NEIGHBOR_READY_MAX_STAMP;
+            int sw = RenderpearlTerrainAccel.beginNeighborReadyPass();
+            check(sw == 1, "i3961: stamp wraps to 1");
+            check(RenderpearlTerrainAccel.lookupNeighborReady(0L, sw) == -1, "i3961: wrap clears stale stamp=1 entry");
+
+            // onLevelReset clears cached entries and resets stamp to 0.
+            RenderpearlTerrainAccel.storeNeighborReady(0L, sw, true);
+            RenderpearlTerrainAccel.onLevelReset();
+            check(RenderpearlTerrainAccel.neighborReadyStamp == 0
+                && RenderpearlTerrainAccel.lookupNeighborReady(0L, sw) == -1,
+                "i3961: onLevelReset clears neighborReadyTable and stamp");
+        }
         try {
             // CompileContext.<init> constructs MutableBlockPos (Vec3i.<clinit> needs netty-codec).
             Class.forName("io.netty.handler.codec.DecoderException");
@@ -1496,6 +1562,14 @@ public final class ClientArrivalAccelTest {
             RenderpearlTerrainAccel.onLevelReset();
         } finally {
             RenderpearlTerrainAccel.terrainRebuildEnabled = prevRb;
+        }
+
+        // #3961 (full CP): Confirm SECTION_COL_MASK matches 26.4.1 SectionPos.getZeroNode bit-for-bit.
+        int[][] coords = { { 0, -4, 0 }, { -1, 19, -1 }, { 12345, -64, -54321 }, { -1875000, 127, 1875000 } };
+        for (int[] c : coords) {
+            long n = net.minecraft.core.SectionPos.asLong(c[0], c[1], c[2]);
+            check((n & RenderpearlTerrainAccel.SECTION_COL_MASK) == net.minecraft.core.SectionPos.getZeroNode(n),
+                "i3961: SECTION_COL_MASK matches SectionPos.getZeroNode for " + Arrays.toString(c));
         }
     }
 }
