@@ -91,10 +91,10 @@ pub struct SdkSchema {
     pub ops: Vec<SdkOpSpec>
 }
 
-/// Returns the canonical Marrow SDK v3 schema (17 services, 1021 opcodes).
+/// Returns the canonical Marrow SDK v3 schema (17 services, 1023 opcodes).
 pub fn canonical_sdk_schema() -> SdkSchema {
     let svcs: Vec<SdkServiceSpec> = Vec.with_capacity<SdkServiceSpec>(17u64)
-    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(1021u64)
+    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(1023u64)
     svcs.push(SdkServiceSpec { id: 0u32, name: "Core", side: .Common, cap_bit: 1u64 << 0u64, op_count: 49u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 1u32, name: "OP_CORE_TICK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 2u32, name: "OP_CORE_DT", wire_rev: 1u32 })
@@ -391,7 +391,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 179u32, name: "OP_UI_DRAW_MESH", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 180u32, name: "OP_UI_SET_CREATE_WORLD_SEED", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 181u32, name: "OP_UI_SCOREBOARD_PAGE", wire_rev: 1u32 })
-    svcs.push(SdkServiceSpec { id: 6u32, name: "Gpu", side: .Client, cap_bit: 1u64 << 6u64, op_count: 126u32 })
+    svcs.push(SdkServiceSpec { id: 6u32, name: "Gpu", side: .Client, cap_bit: 1u64 << 6u64, op_count: 128u32 })
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 1u32, name: "OP_GPU_MESH_REGISTER", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 2u32, name: "OP_GPU_MESH_DRAW_INSTANCED", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 3u32, name: "OP_GPU_BONES_UPLOAD", wire_rev: 1u32 })
@@ -518,6 +518,8 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 124u32, name: "OP_GPU_ENTITY_ATTACHMENTS_UPDATE_TRANSFORMS", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 125u32, name: "OP_GPU_SET_THIRD_PERSON_DISTANCE_SCALE", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 126u32, name: "OP_GPU_TEX_STREAM_INFO", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 127u32, name: "OP_GPU_TEX_UPLOAD_R8", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 128u32, name: "OP_GPU_TEX_WRITE_R8", wire_rev: 1u32 })
     svcs.push(SdkServiceSpec { id: 7u32, name: "WorldRead", side: .Common, cap_bit: 1u64 << 7u64, op_count: 251u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 1u32, name: "OP_WR_GET_BLOCK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 2u32, name: "OP_WR_IS_LOADED", wire_rev: 1u32 })
@@ -1334,6 +1336,13 @@ pub fn sdk_compat_schema_hashes(schema: SdkSchema) -> Vec<u64> {
     let cur: u64 = sdk_schema_hash(schema)
     if cur != 0u64 {
         out.push(cur)
+    }
+    // 1021-opcode ABI v4 snapshot (17 services, prior main 0f726c3b5, 0x7D9B8EE7B4FF08E8).
+    let p1021_counts: [u32; 17] = [49u32, 28u32, 4u32, 22u32, 6u32, 181u32, 126u32, 251u32, 263u32, 6u32, 23u32, 22u32, 9u32, 11u32, 5u32, 6u32, 9u32]
+    if sdk_schema_hash_prefix(schema, p1021_counts) is .Some(h1021) {
+        if !out.contains(h1021) {
+            out.push(h1021)
+        }
     }
     // 1020-opcode ABI v4 snapshot (17 services, prior main 3464f6c7e, 0x29D2A9B094A9095A).
     let p1020_counts: [u32; 17] = [49u32, 28u32, 4u32, 22u32, 6u32, 181u32, 125u32, 251u32, 263u32, 6u32, 23u32, 22u32, 9u32, 11u32, 5u32, 6u32, 9u32]
@@ -3956,7 +3965,7 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
 test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     let schema: SdkSchema = canonical_sdk_schema()
     assert schema.services.len() == 17u64
-    assert validate_sdk_schema(schema) == .Ok(1021u32)
+    assert validate_sdk_schema(schema) == .Ok(1023u32)
     assert sdk_schema_hash(schema) != 0u64
     let emitted: str = emit_sdk_opcodes(schema)
     assert emitted.contains("pub const OP_CORE_TICK: u32 = 0x0001u32")
@@ -4724,7 +4733,10 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_WW_ENTITY_ANIMATE: u32 = 0x010807u32")
     assert emitted.contains("pub const OP_WR_PLAYER_MOVEMENT_SAMPLE: u32 = 0x07FBu32")
     assert emitted.contains("pub const OP_GPU_TEX_STREAM_INFO: u32 = 0x067Eu32")
-    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 1021u32")
+    assert emitted.contains("pub const OP_GPU_TEX_UPLOAD_R8: u32 = 0x067Fu32")
+    assert emitted.contains("pub const OP_GPU_TEX_WRITE_R8: u32 = 0x0680u32")
+    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 1023u32")
+    assert emitted.contains("0x7D9B8EE7B4FF08E8u64 => true,")
     assert emitted.contains("0x29D2A9B094A9095Au64 => true,")
     assert emitted.contains("0xD1A3F096F716B70Eu64 => true,")
     assert emitted.contains("0x25F0FB7D1F65539Eu64 => true,")

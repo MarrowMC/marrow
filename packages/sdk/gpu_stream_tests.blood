@@ -1100,3 +1100,83 @@ test "gpu_stream texture_stream_info codec BmodGpuLayer and SimHost override" {
         assert st.gpu_stream.tex_stream_overrides.len() == 0u64
     })
 }
+test "gpu_stream texture_upload_r8 and texture_write_r8 layout quota mismatch and guards" {
+    assert OP_GPU_TEX_UPLOAD_R8 == 0x067Fu32
+    assert OP_GPU_TEX_WRITE_R8 == 0x0680u32
+    assert GPU_TEX_R8_MAX_BYTES == 16u64 * 1024u64 * 1024u64
+    assert GPU_TEX_R8_FLAG_MASK == (GPU_TEX_FLAG_MASK & (~TEX_FLAG_MIPMAPS))
+    assert tex_accounted_total_bytes(TEX_FMT_R8, 8u32, 4u32, 0u32) == .Some(32u64)
+    assert tex_accounted_total_bytes(TEX_FMT_RGBA8, 8u32, 4u32, 0u32) == .Some(128u64)
+    assert tex_accounted_total_bytes(TEX_FMT_RGBA16F, 8u32, 4u32, 0u32) is .None
+
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+    sim_set_active_mod_slot(s, 1u16)
+
+    provide { SimHost(s) } {
+        // Rejects unsupported flags (including MIPMAPS), zero/oversized dims, and mismatched length.
+        assert Gpu.texture_upload_r8(4u32, 4u32, [1u8; 16], TEX_FLAG_MIPMAPS) == 0u32
+        assert Gpu.texture_upload_r8(4u32, 4u32, [1u8; 16], 1u32 << 5u32) == 0u32
+        assert Gpu.texture_upload_r8(0u32, 4u32, [], 0u32) == 0u32
+        assert Gpu.texture_upload_r8(4u32, 4u32, [1u8; 64], 0u32) == 0u32
+
+        let r8: u32 = Gpu.texture_upload_r8(4u32, 4u32, [0x10u8; 16], TEX_FLAG_LINEAR | TEX_FLAG_REPEAT_U)
+        let rgba: u32 = Gpu.texture_upload_rgba8(2u32, 2u32, [0x20u8; 16], 0u32)
+        assert r8 != 0u32 && rgba != 0u32
+
+        // Format-mismatched writes are rejected without mutating storage.
+        assert !Gpu.texture_write_rgba8(r8, 0u32, 0u32, 2u32, 2u32, [0xFFu8; 16])
+        assert !Gpu.texture_write_r8(rgba, 0u32, 0u32, 2u32, 2u32, [0xFFu8; 4])
+        assert !Gpu.texture_write_r8(r8, 3u32, 0u32, 2u32, 1u32, [0xFFu8; 2])
+        assert !Gpu.texture_write_r8(r8, 0u32, 0u32, 2u32, 2u32, [0xFFu8; 3])
+
+        // Contiguous full-width strip (rows 1..3) and interior 2x2 sub-rectangle at (1, 1).
+        let strip: [u8; 8] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]
+        assert Gpu.texture_write_r8(r8, 0u32, 1u32, 4u32, 2u32, strip)
+        let patch: [u8; 4] = [0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8]
+        assert Gpu.texture_write_r8(r8, 1u32, 1u32, 2u32, 2u32, patch)
+
+        // Foreign slot, server domain, and missing SVC_BIT_GPU are rejected.
+        sim_set_active_mod_slot(s, 2u16)
+        assert !Gpu.texture_write_r8(r8, 0u32, 0u32, 1u32, 1u32, [9u8])
+        sim_set_active_mod_slot(s, 1u16)
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert Gpu.texture_upload_r8(1u32, 1u32, [1u8], 0u32) == 0u32
+        assert !Gpu.texture_write_r8(r8, 0u32, 0u32, 1u32, 1u32, [9u8])
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        let saved: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+            assert st.custom_tex_bytes == 32u64 // 16 B R8 + 16 B RGBA8
+            assert st.textures[0u64].format == TEX_FMT_R8
+            assert st.textures[0u64].pixels.len() == 16u64
+            let want: [u8; 16] = [
+                0x10u8, 0x10u8, 0x10u8, 0x10u8,
+                1u8, 0xAAu8, 0xBBu8, 4u8,
+                5u8, 0xCCu8, 0xDDu8, 8u8,
+                0x10u8, 0x10u8, 0x10u8, 0x10u8,
+            ]
+            assert std.bytes.eq(st.textures[0u64].pixels.view_of(), want)
+            assert st.gpu_stream.tex_write_count == 2u64
+            let p: u64 = st.host_caps_mask
+            st.host_caps_mask = 0u64
+            p
+        })
+        assert Gpu.texture_upload_r8(1u32, 1u32, [1u8], 0u32) == 0u32
+        assert !Gpu.texture_write_r8(r8, 0u32, 0u32, 1u32, 1u32, [9u8])
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.host_caps_mask = saved })
+
+        // Destroying R8 refunds exact 16 B (not 64 B), leaving the 16 B RGBA8 texture accounted.
+        assert Gpu.tex_destroy(r8)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.custom_tex_bytes == 16u64
+        })
+        // Slot cleanup also refunds exact 1 B/texel for R8.
+        let r8b: u32 = Gpu.texture_upload_r8(4u32, 2u32, [0x77u8; 8], 0u32)
+        assert r8b != 0u32
+        assert sim_gpu_clear_slot(s, 1u32) == 0u32
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.custom_tex_bytes == 0u64
+            assert st.custom_tex_ids.len() == 0u64
+        })
+    }
+}

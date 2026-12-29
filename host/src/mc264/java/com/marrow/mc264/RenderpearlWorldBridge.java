@@ -306,6 +306,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     public static final int RES_REQUEST_OPAQUE_DEPTH = 15;
     /** Exact byte length of one {@link #RES_REQUEST_OPAQUE_DEPTH} packet. */
     public static final int REQUEST_OPAQUE_DEPTH_BYTES = 16;
+    /** {@code CMD_MRHI_RESOURCE} sub-op: create a non-mipmapped user-owned {@code R8_UNORM} 2D texture. */
+    public static final int RES_CREATE_TEXTURE_R8 = 16;
     private static final java.util.function.Supplier<String> DBG_MAIN_TRANSLUCENT = () -> "marrow_main_translucent";
     /** Maximum concurrent mods holding non-empty terrain-pass bindings (matches {@code marrow.GPU_TERRAIN_MAX_MODS}). */
     public static final int MAX_TERRAIN_BINDING_MODS = 32;
@@ -322,6 +324,9 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     /** Matches {@code marrow.GPU_TEX_FLAG_MASK} ({@code LINEAR | REPEAT | MIPMAPS | REPEAT_U | REPEAT_V}). */
     public static final int TEX_FLAG_MASK =
         TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS | TEX_FLAG_REPEAT_U | TEX_FLAG_REPEAT_V;
+    /** Matches {@code marrow.GPU_TEX_R8_FLAG_MASK} (non-mipmapped: {@code LINEAR | REPEAT | REPEAT_U | REPEAT_V}). */
+    public static final int TEX_R8_FLAG_MASK =
+        TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_REPEAT_U | TEX_FLAG_REPEAT_V;
     /** Maximum width or height in texels for {@link #RES_CREATE_TEXTURE_RGBA8} (matches {@code marrow.GPU_TEX_MAX_DIM}). */
     public static final int MAX_USER_TEX_DIM = 4096;
     /** Maximum total RGBA8 bytes (including mip chains) across live {@link #NS_TEXTURE} handles (matches {@code marrow.GPU_TEX_MAX_TOTAL_BYTES}, 512 MiB). */
@@ -1047,6 +1052,9 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     }
 
     private static long textureAccountedBytes(GpuTexture tex) {
+        if (tex.getFormat() == GpuFormat.R8_UNORM) {
+            return (long) tex.getWidth(0) * (long) tex.getHeight(0);
+        }
         return rgba8TextureBytes(tex.getWidth(0), tex.getHeight(0), Math.max(1, tex.getMipLevels()));
     }
 
@@ -2023,6 +2031,36 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                     if (mipLevels > 1) {
                         mipInitialPending.add(handle);
                     }
+                } else if (subop == RES_CREATE_TEXTURE_R8) {
+                    if (isBuiltinTexture(handle) || (recLen != 16 && recLen != 20)) continue;
+                    int w = bb.getInt();
+                    int h = bb.getInt();
+                    int flags = recLen == 20 ? bb.getInt() : 0;
+                    int maxDim = MAX_USER_TEX_DIM;
+                    var devInfo = device.getDeviceInfo();
+                    if (devInfo != null && devInfo.limits() != null && devInfo.limits().maxTextureSize() > 0) {
+                        maxDim = Math.min(maxDim, devInfo.limits().maxTextureSize());
+                    }
+                    if (w <= 0 || h <= 0 || w > maxDim || h > maxDim || (flags & ~TEX_R8_FLAG_MASK) != 0) continue;
+                    if (isUserTextureHandle(handle)) {
+                        long addBytes = (long) w * (long) h;
+                        GpuTexture prev = textures.get(handle);
+                        long prevBytes = prev != null ? textureAccountedBytes(prev) : 0L;
+                        long baseBytes = Math.max(0L, liveUserTextureBytes - prevBytes);
+                        if (addBytes > MAX_USER_TEX_TOTAL_BYTES || baseBytes > MAX_USER_TEX_TOTAL_BYTES - addBytes) {
+                            if (runtime != null) {
+                                runtime.diagnostics().warn("MRHI_TEX_BUDGET",
+                                    "Rejected RES_CREATE_TEXTURE_R8 handle=" + handle + " (" + w + "x" + h
+                                        + ", " + addBytes + " B): exceeds "
+                                        + MAX_USER_TEX_TOTAL_BYTES + " B live budget");
+                            }
+                            continue;
+                        }
+                    }
+                    int usage = GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_DST;
+                    GpuTexture t = device.createTexture(
+                        "marrow_tex_r8_" + handle, usage, GpuFormat.R8_UNORM, w, h, 1, 1);
+                    registerTexture(handle, t, device.createTextureView(t));
                 } else if (subop == RES_WRITE_TEXTURE_ROWS) {
                     int y = bb.getInt();
                     int rows = bb.getInt();
@@ -2030,7 +2068,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                     if (t == null || y < 0 || rows <= 0) continue;
                     int tw = t.getWidth(0), th = t.getHeight(0);
                     if (y > th || rows > th - y) continue;
-                    long need = (long) tw * (long) rows * 4L;
+                    long bpp = t.getFormat() == GpuFormat.R8_UNORM ? 1L : 4L;
+                    long need = (long) tw * (long) rows * bpp;
                     if (need != (long) (recLen - 16)) continue;
                     ByteBuffer d = directSlice(rec, 16, (int) need);
                     encoder.writeToTexture(t, d, 0, 0, 0, y, tw, rows);
@@ -2051,9 +2090,10 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                     int w = bb.getInt();
                     int rows = bb.getInt();
                     if (x < 0 || y < 0 || w <= 0 || rows <= 0) continue;
-                    long need = (long) w * (long) rows * 4L;
-                    if (need != (long) (recLen - 24)) continue;
                     GpuTexture t = textures.get(handle);
+                    long bpp = (t != null && t.getFormat() == GpuFormat.R8_UNORM) ? 1L : 4L;
+                    long need = (long) w * (long) rows * bpp;
+                    if (need != (long) (recLen - 24)) continue;
                     int tw;
                     int th;
                     if (t == null) {

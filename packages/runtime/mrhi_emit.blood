@@ -22,6 +22,7 @@ priv const MRHI_RES_CAMERA_OFFSET: u32 = 10u32
 priv const MRHI_RES_CAPTURE_SCREENSHOT: u32 = 11u32
 priv const MRHI_RES_WRITE_TEXTURE_SUBRECT: u32 = 12u32
 priv const MRHI_RES_BAKE_ITEM_ICON: u32 = 13u32
+priv const MRHI_RES_CREATE_TEXTURE_R8: u32 = 16u32
 priv const MRHI_UI_UNI_PAGE_PX: u32 = 512u32
 priv const MRHI_UI_UNI_COLS: u32 = 8u32
 priv const MRHI_UI_UNI_ROWS: u32 = 4u32
@@ -566,6 +567,20 @@ priv fn mrhi_queue_tex_create(mut b: HostBridge, handle: u32, width: u32, height
     })
 }
 
+priv fn mrhi_queue_tex_r8_with_flags(mut b: HostBridge, handle: u32, width: u32, height: u32, flags: u32, move pixels: Vec<u8>) -> bool {
+    let rb: u64 = width.to_u64()
+    if rb == 0u64 || height == 0u32 || width > 4096u32 || height > 4096u32 || pixels.len() < rb * height.to_u64() { return false }
+    if (flags & (~marrow.GPU_TEX_R8_FLAG_MASK)) != 0u32 { return false }
+    let was_ready: bool = b.mrhi_ready_textures.remove(handle)
+    let (_prev_pend, prev_live): (bool, bool) = mrhi_cancel_uploads(mut b, handle)
+    b.mrhi_uploads.push(MrhiPendingUpload {
+        kind: 6u8, handle: handle, aux0: width, aux1: height,
+        created: false, replaces_live: was_ready || prev_live, cursor: 0u64,
+        mesh_id: flags, mesh_ic: 0u32, data: move pixels,
+    })
+    true
+}
+
 priv fn mrhi_queue_tex_subrect(mut b: HostBridge, handle: u32, dst_x: u32, dst_y: u32, width: u32, height: u32, move rgba: Vec<u8>) {
     let rb: u64 = width.to_u64() * 4u64
     if rb == 0u64 || height == 0u32 || rgba.len() < rb * height.to_u64() || rb > 49152u64 { return }
@@ -573,6 +588,15 @@ priv fn mrhi_queue_tex_subrect(mut b: HostBridge, handle: u32, dst_x: u32, dst_y
     b.mrhi_uploads.push(MrhiPendingUpload {
         kind: 2u8, handle: handle, aux0: width, aux1: height,
         created: true, replaces_live: false, cursor: 0u64, mesh_id: dst_x, mesh_ic: dst_y, data: move rgba,
+    })
+}
+
+priv fn mrhi_queue_tex_subrect_r8(mut b: HostBridge, handle: u32, dst_x: u32, dst_y: u32, width: u32, height: u32, move pixels: Vec<u8>) {
+    let rb: u64 = width.to_u64()
+    if rb == 0u64 || height == 0u32 || width > 4096u32 || pixels.len() < rb * height.to_u64() { return }
+    b.mrhi_uploads.push(MrhiPendingUpload {
+        kind: 7u8, handle: handle, aux0: width, aux1: height,
+        created: true, replaces_live: false, cursor: 0u64, mesh_id: dst_x, mesh_ic: dst_y, data: move pixels,
     })
 }
 
@@ -733,6 +757,13 @@ pub fn mrhi_drain_uploads(mut b: HostBridge) needs { sys.SysC } {
                 wire.put_u32_le(mut hdr, 8u64, aux0)
                 wire.put_u32_le(mut hdr, 12u64, bsz)
                 mrhi_try_push_upload(b, hdr)
+            } else if kind == 6u8 {
+                let hdr: [u8; 16] = [0u8; 16]
+                wire.put_u32_le(mut hdr, 0u64, MRHI_RES_CREATE_TEXTURE_R8)
+                wire.put_u32_le(mut hdr, 4u64, handle)
+                wire.put_u32_le(mut hdr, 8u64, aux0)
+                wire.put_u32_le(mut hdr, 12u64, aux1)
+                mrhi_try_push_upload(b, hdr)
             } else {
                 let tf: u32 = if kind == 1u8 { b.mrhi_uploads[done].mesh_id & marrow.GPU_TEX_FLAG_MASK } else { 0u32 }
                 if (tf & marrow.TEX_FLAG_MIPMAPS) != 0u32 {
@@ -814,10 +845,11 @@ pub fn mrhi_drain_uploads(mut b: HostBridge) needs { sys.SysC } {
             // Create-only RGBA8 texture header (already pushed above).
             let _ = b.mrhi_ready_textures.insert(handle)
             done += 1u64
-        } else if kind == 2u8 {
+        } else if kind == 2u8 || kind == 7u8 {
             let dst_x: u32 = b.mrhi_uploads[done].mesh_id
             let dst_y: u32 = b.mrhi_uploads[done].mesh_ic
-            let rb: u64 = aux0.to_u64() * 4u64
+            let bpp: u64 = if kind == 7u8 { 1u64 } else { 4u64 }
+            let rb: u64 = aux0.to_u64() * bpp
             let h: u64 = aux1.to_u64()
             let inline_cap: u64 = MRHI_CHUNK_BYTES - 8u64
             let inline_max_rows: u64 = if rb >= inline_cap { 1u64 } else { inline_cap / rb }
@@ -863,7 +895,8 @@ pub fn mrhi_drain_uploads(mut b: HostBridge) needs { sys.SysC } {
             b.mrhi_uploads[done].data = move data_tmp
             if !full { done += 1u64 }
         } else {
-            let rb: u64 = aux0.to_u64() * 4u64
+            let bpp: u64 = if kind == 6u8 { 1u64 } else { 4u64 }
+            let rb: u64 = aux0.to_u64() * bpp
             let h: u64 = aux1.to_u64()
             let inline_max_rows: u64 = if rb >= MRHI_CHUNK_BYTES { 1u64 } else { MRHI_CHUNK_BYTES / rb }
             let data_tmp: Vec<u8> = std.mem.replace<Vec<u8>>(mut b.mrhi_uploads[done].data, Vec.new<u8>())
@@ -3676,7 +3709,12 @@ priv fn mrhi_stage_and_drain_resources(mut b: HostBridge) needs { sys.SysC } {
             let th: u32 = tex_ups[tu].height
             let tf: u32 = tex_ups[tu].flags & marrow.GPU_TEX_FLAG_MASK
             let px: Vec<u8> = std.mem.replace<Vec<u8>>(mut tex_ups[tu].rgba, Vec.new<u8>())
-            if mrhi_queue_tex_with_flags(mut b, h, tw, th, tf, move px) && tid != 0u32 {
+            let queued: bool = if b.gpu_stream.r8_tex_ids.contains(tid) {
+                mrhi_queue_tex_r8_with_flags(mut b, h, tw, th, tf, move px)
+            } else {
+                mrhi_queue_tex_with_flags(mut b, h, tw, th, tf, move px)
+            }
+            if queued && tid != 0u32 {
                 let _ = b.mrhi_tex_flags.insert(tid, tf)
             }
             tu += 1u64
@@ -3687,9 +3725,14 @@ priv fn mrhi_stage_and_drain_resources(mut b: HostBridge) needs { sys.SysC } {
         let tex_ws: Vec<marrow.TexWriteRgba8> = std.mem.replace<Vec<marrow.TexWriteRgba8>>(mut b.gpu_stream.pending_tex_writes, Vec.new<marrow.TexWriteRgba8>())
         let twi: u64 = 0u64
         while twi < tex_ws.len() {
-            let h: u32 = rhi.MRHI_NS_TEXTURE | (tex_ws[twi].tex_id & marrow.GPU_STREAM_MAX_HANDLE)
+            let wtid: u32 = tex_ws[twi].tex_id
+            let h: u32 = rhi.MRHI_NS_TEXTURE | (wtid & marrow.GPU_STREAM_MAX_HANDLE)
             let px: Vec<u8> = std.mem.replace<Vec<u8>>(mut tex_ws[twi].rgba, Vec.new<u8>())
-            mrhi_queue_tex_subrect(mut b, h, tex_ws[twi].x, tex_ws[twi].y, tex_ws[twi].width, tex_ws[twi].height, move px)
+            if b.gpu_stream.r8_tex_ids.contains(wtid) {
+                mrhi_queue_tex_subrect_r8(mut b, h, tex_ws[twi].x, tex_ws[twi].y, tex_ws[twi].width, tex_ws[twi].height, move px)
+            } else {
+                mrhi_queue_tex_subrect(mut b, h, tex_ws[twi].x, tex_ws[twi].y, tex_ws[twi].width, tex_ws[twi].height, move px)
+            }
             twi += 1u64
         }
     }

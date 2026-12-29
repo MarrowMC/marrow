@@ -1376,7 +1376,7 @@ public final class RenderpearlWorldBridgeTest {
                 }
                 if ("createTexture".equals(mn)) {
                     String label = a[0] instanceof java.util.function.Supplier<?> sup ? String.valueOf(sup.get()) : String.valueOf(a[0]);
-                    return new FakeTexture(label, (Integer) a[3], (Integer) a[4]);
+                    return new FakeTexture(label, (Integer) a[3], (Integer) a[4], (GpuFormat) a[2], (Integer) a[1]);
                 }
                 if ("createTextureView".equals(mn)) {
                     return new FakeTextureView((GpuTexture) a[0]);
@@ -6453,6 +6453,61 @@ public final class RenderpearlWorldBridgeTest {
             "bridge.close() closes shadowDynInstVboRing");
     }
 
+    private static void testIssue2935R8TextureCreateWriteAndBudget() {
+        check(RenderpearlWorldBridge.RES_CREATE_TEXTURE_R8 == 16, "i2935: RES_CREATE_TEXTURE_R8 == 16");
+        check(RenderpearlWorldBridge.TEX_R8_FLAG_MASK == (RenderpearlWorldBridge.TEX_FLAG_MASK & ~RenderpearlWorldBridge.TEX_FLAG_MIPMAPS),
+            "i2935: TEX_R8_FLAG_MASK excludes MIPMAPS");
+        List<RecordingBuffer> created = new ArrayList<>();
+        int[] submits = {0};
+        int[] texWrites = {0};
+        int[] bufWrites = {0};
+        var dev = makeRecordingDevice(created, submits, texWrites, bufWrites);
+        FakeTextureView color = new FakeTextureView(new FakeTexture("main_color", 32, 32));
+
+        try (RenderpearlWorldBridge bridge = new RenderpearlWorldBridge()) {
+            int hR8 = (int) (RenderpearlWorldBridge.NS_TEXTURE | 11L);
+            int hMip = (int) (RenderpearlWorldBridge.NS_TEXTURE | 12L);
+            int hBad = (int) (RenderpearlWorldBridge.NS_TEXTURE | 13L);
+            int hBuiltin = (int) RenderpearlWorldBridge.HANDLE_OPAQUE_DEPTH_COPY;
+
+            bridge.enqueueResourceCommand(ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(RenderpearlWorldBridge.RES_CREATE_TEXTURE_R8).putInt(hR8).putInt(8).putInt(4).array());
+            bridge.enqueueResourceCommand(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(RenderpearlWorldBridge.RES_CREATE_TEXTURE_R8).putInt(hMip).putInt(8).putInt(4)
+                .putInt(RenderpearlWorldBridge.TEX_FLAG_MIPMAPS).array());
+            bridge.enqueueResourceCommand(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(RenderpearlWorldBridge.RES_CREATE_TEXTURE_R8).putInt(hBad).putInt(8).putInt(4)
+                .putInt(1 << 5).array());
+            bridge.enqueueResourceCommand(ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(RenderpearlWorldBridge.RES_CREATE_TEXTURE_R8).putInt(hBuiltin).putInt(4).putInt(4).array());
+            // Valid 1 B/texel full-row write (8*4 = 32 B) and subrect write (3*2 = 6 B).
+            bridge.enqueueResourceCommand(ByteBuffer.allocate(16 + 32).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(RenderpearlWorldBridge.RES_WRITE_TEXTURE_ROWS).putInt(hR8).putInt(0).putInt(4)
+                .put(new byte[32]).array());
+            bridge.enqueueResourceCommand(ByteBuffer.allocate(24 + 6).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(RenderpearlWorldBridge.RES_WRITE_TEXTURE_SUBRECT).putInt(hR8).putInt(2).putInt(1).putInt(3).putInt(2)
+                .put(new byte[6]).array());
+            // Mismatched 4 B/texel payloads must be ignored.
+            bridge.enqueueResourceCommand(ByteBuffer.allocate(16 + 128).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(RenderpearlWorldBridge.RES_WRITE_TEXTURE_ROWS).putInt(hR8).putInt(0).putInt(4)
+                .put(new byte[128]).array());
+            bridge.enqueueResourceCommand(ByteBuffer.allocate(24 + 24).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(RenderpearlWorldBridge.RES_WRITE_TEXTURE_SUBRECT).putInt(hR8).putInt(2).putInt(1).putInt(3).putInt(2)
+                .put(new byte[24]).array());
+
+            bridge.flushPendingResources(dev, color, null, null);
+            GpuTextureView v = bridge.textureView(hR8);
+            check(v != null && v.texture().getFormat() == GpuFormat.R8_UNORM, "i2935: created R8_UNORM texture");
+            check(bridge.textureView(hMip) == null, "i2935: rejects TEX_FLAG_MIPMAPS");
+            check(bridge.textureView(hBad) == null, "i2935: rejects unknown flag bit");
+            check(bridge.liveUserTextureBytes() == 32L, "i2935: accounts 1 B/texel (32 B)");
+            check(texWrites[0] == 2, "i2935: only 1 B/texel row and subrect writes accepted");
+
+            check(bridge.destroyTexture(hR8), "i2935: destroyTexture succeeds");
+            check(bridge.liveUserTextureBytes() == 0L, "i2935: refunds exact 1 B/texel on destroy");
+        }
+    }
+
     private static void testIssue2932PerAxisRepeatSamplers() {
         check(RenderpearlWorldBridge.TEX_FLAG_REPEAT_U == 8, "i2932: TEX_FLAG_REPEAT_U == 8");
         check(RenderpearlWorldBridge.TEX_FLAG_REPEAT_V == 16, "i2932: TEX_FLAG_REPEAT_V == 16");
@@ -6615,6 +6670,7 @@ public final class RenderpearlWorldBridgeTest {
         testIssue2200BloodstreamV32Gbuffer();
         testIssue2201BloodstreamV32Shadow();
         testIssue2932PerAxisRepeatSamplers();
+        testIssue2935R8TextureCreateWriteAndBudget();
         System.out.println("[RenderpearlWorldBridgeTest] PASS (" + checks + " checks)");
     }
 }

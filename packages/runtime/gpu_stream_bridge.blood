@@ -29,6 +29,8 @@ pub struct PendingUboWrite {
 pub struct GpuStreamBridgeState {
     /// Queued in-place RGBA8 sub-rectangle writes staged by `Gpu.texture_write_rgba8`.
     pub pending_tex_writes: Vec<marrow.TexWriteRgba8>,
+    /// Live 1-based custom `tex_id` handles created with `TEX_FMT_R8` (`1` byte/texel).
+    pub r8_tex_ids: Set<u32>,
     /// Queued `(ubo_id, aligned_size)` creations staged by `Gpu.ubo_create`.
     pub pending_ubo_creates: Vec<(u32, u32)>,
     /// Queued sub-range writes staged by `Gpu.ubo_write`.
@@ -49,6 +51,7 @@ pub struct GpuStreamBridgeState {
 pub fn rt_gpu_stream_state_new() -> GpuStreamBridgeState {
     GpuStreamBridgeState {
         pending_tex_writes: Vec.new<marrow.TexWriteRgba8>(),
+        r8_tex_ids: Set.new<u32>(),
         pending_ubo_creates: Vec.new<(u32, u32)>(),
         pending_ubo_writes: Vec.new<PendingUboWrite>(),
         pending_ubo_deletes: Vec.new<u32>(),
@@ -66,6 +69,8 @@ pub fn rt_is_gpu_stream_op(op: u32) -> bool {
         || op == marrow.OP_GPU_TERRAIN_SET_BINDINGS
         || op == marrow.OP_GPU_POST_PASS_FINAL
         || op == marrow.OP_GPU_TEX_STREAM_INFO
+        || op == marrow.OP_GPU_TEX_UPLOAD_R8
+        || op == marrow.OP_GPU_TEX_WRITE_R8
 }
 
 /// Computes `Gpu.texture_stream_info` for `tex_id` owned by `mod_slot` without allocating.
@@ -103,12 +108,13 @@ pub fn rt_gpu_stream_tex_info(b: HostBridge, mod_slot: u32, tex_id: u32) -> Opti
     while mi < b.mrhi_uploads.len() {
         if b.mrhi_uploads[mi].handle == th {
             let k: u8 = b.mrhi_uploads[mi].kind
-            if k == 1u8 || k == 2u8 {
+            if k == 1u8 || k == 2u8 || k == 6u8 || k == 7u8 {
                 let h: u64 = b.mrhi_uploads[mi].aux1.to_u64()
                 let rem_rows: u64 = std.u64.saturating_sub(h, b.mrhi_uploads[mi].cursor)
-                let rb: u64 = b.mrhi_uploads[mi].aux0.to_u64() * 4u64
+                let bpp: u64 = if k == 6u8 || k == 7u8 { 1u64 } else { 4u64 }
+                let rb: u64 = b.mrhi_uploads[mi].aux0.to_u64() * bpp
                 pending_bytes = std.u64.saturating_add(pending_bytes, rem_rows * rb)
-                if k == 2u8 {
+                if k == 2u8 || k == 7u8 {
                     pending_writes = std.u64.saturating_add(pending_writes, 1u64)
                 }
             }
@@ -275,6 +281,7 @@ priv fn rt_gpu_stream_drop_ubo_pending(mut st: GpuStreamBridgeState, ubo_id: u32
 /// Cleans up ownership, shares, pending sub-rectangle writes, terrain bindings, and queued post passes when `tex_id` is destroyed.
 pub fn rt_gpu_stream_on_tex_destroyed(mut b: HostBridge, tex_id: u32) {
     let _own: Option<u32> = b.sim.gpu_stream.tex_owners.remove(tex_id)
+    let _r8: bool = b.gpu_stream.r8_tex_ids.remove(tex_id)
     let _ov: Option<marrow.TextureStreamInfo> = b.sim.gpu_stream.tex_stream_overrides.remove(tex_id)
     let _us: u32 = marrow.SimGpuStreamState.unshare_handle(mut b.sim.gpu_stream, marrow.GPU_BIND_TEXTURE, tex_id)
     rt_gpu_stream_drop_tex_writes(mut b.gpu_stream, tex_id)
@@ -349,7 +356,8 @@ pub fn rt_gpu_stream_clear_slot(mut b: HostBridge, slot: u32) {
             let tid: u32 = owned_tex[ti]
             let rem_bytes: u64 = 0u64
             if rt_find_tex_idx(b.sim, tid) is .Some(idx) {
-                rem_bytes = marrow.tex_rgba8_total_bytes(
+                rem_bytes = marrow.tex_accounted_total_bytes(
+                    b.sim.textures[idx].format,
                     b.sim.textures[idx].width,
                     b.sim.textures[idx].height,
                     b.sim.textures[idx].flags,
@@ -412,6 +420,7 @@ pub fn rt_gpu_stream_clear_all(mut b: HostBridge, emit_host_deletes: bool) {
         }
     }
     b.gpu_stream.pending_tex_writes.clear()
+    b.gpu_stream.r8_tex_ids.clear()
     b.gpu_stream.pending_ubo_creates.clear()
     b.gpu_stream.pending_ubo_writes.clear()
     b.gpu_stream.ready_ubos.clear()
@@ -771,6 +780,59 @@ pub fn rt_svc_dispatch_gpu_stream(
             }
         }
         svc_reply_bool(out_ptr, out_cap, ok)
+    } else if op == marrow.OP_GPU_TEX_UPLOAD_R8 {
+        let .Some((width, height, flags, blen)) = marrow.decode_tex_upload_rgba8_hdr(in_bytes) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 4u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if (flags & (~marrow.GPU_TEX_R8_FLAG_MASK)) != 0u32 || !marrow.tex_upload_r8_dims_ok(width, height, blen) {
+            return svc_reply_u32(out_ptr, out_cap, 0u32)
+        }
+        let start: u64 = marrow.TEX_UPLOAD_RGBA8_HDR_WIRE_BYTES
+        let raw: [u8] = in_bytes[start..(start + blen)]
+        let id: u32 = svc_gpu_alloc_custom_tex_r8(mut b_sl[0u64], mod_slot, width, height, flags, raw)
+        svc_reply_u32(out_ptr, out_cap, id)
+    } else if op == marrow.OP_GPU_TEX_WRITE_R8 {
+        let .Some((tex_id, x, y, width, height, blen)) = marrow.decode_tex_write_rgba8_hdr(in_bytes) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        let start: u64 = marrow.TEX_WRITE_RGBA8_HDR_WIRE_BYTES
+        let pixels: [u8] = in_bytes[start..(start + blen)]
+        if !marrow.sim_gpu_write_tex_pixels_r8(mut b_sl[0u64].sim, mod_slot, tex_id, x, y, width, height, pixels) {
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
+        let th: u32 = rhi.MRHI_NS_TEXTURE | (tex_id & marrow.GPU_STREAM_MAX_HANDLE)
+        let direct_ok: bool = if b_sl[0u64].mrhi_arena_addr != 0u64
+            && b_sl[0u64].mrhi_ready_textures.contains(th)
+            && !rt_gpu_stream_has_pending_tex_upload(b_sl[0u64], tex_id)
+            && !rt_gpu_stream_has_pending_tex_write(b_sl[0u64].gpu_stream, tex_id)
+            && !mrhi_has_pending_upload(b_sl[0u64], th)
+        {
+            let wh: [u8; 24] = [0u8; 24]
+            wire.put_u32_le(mut wh, 0u64, MRHI_RES_WRITE_TEXTURE_SUBRECT)
+            wire.put_u32_le(mut wh, 4u64, th)
+            wire.put_u32_le(mut wh, 8u64, x)
+            wire.put_u32_le(mut wh, 12u64, y)
+            wire.put_u32_le(mut wh, 16u64, width)
+            wire.put_u32_le(mut wh, 20u64, height)
+            let slab_res: u64 = mrhi_arena_upload_slab_reserve(b_sl[0u64])
+            mrhi_try_push_arena_parts(mut b_sl[0u64], wire.CMD_MRHI_RESOURCE, 0u16, wh, pixels, slab_res, MRHI_UPLOAD_RESERVE_BYTES)
+        } else {
+            false
+        }
+        if !direct_ok {
+            let copied: Vec<u8> = svc_copy_vec_from_slice(pixels)
+            b_sl[0u64].gpu_stream.pending_tex_writes.push(marrow.TexWriteRgba8 {
+                tex_id: tex_id,
+                x: x,
+                y: y,
+                width: width,
+                height: height,
+                rgba: move copied,
+            })
+        }
+        svc_reply_bool(out_ptr, out_cap, true)
     } else if op == marrow.OP_GPU_TEX_STREAM_INFO {
         if in_bytes.len() != 4u64 { return abi_vtable.SVC_ERR_BAD_ARG }
         if out_cap < marrow.TEX_STREAM_INFO_WIRE_BYTES.to_u32() { return abi_vtable.SVC_ERR_TOO_SMALL }

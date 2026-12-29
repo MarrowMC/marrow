@@ -342,6 +342,39 @@ pub fn tex_rgba8_total_bytes(width: u32, height: u32, flags: u32) -> Option<u64>
     .Some(total)
 }
 
+/// Returns the overflow-checked `R8_UNORM` byte count `width * height` when both dimensions lie in
+/// `1..=GPU_TEX_MAX_DIM`, or `.None` on invalid dimensions.
+@budget(max_heap_allocs: 0)
+pub fn tex_upload_r8_byte_len(width: u32, height: u32) -> Option<u64> {
+    if width == 0u32 || height == 0u32 || width > GPU_TEX_MAX_DIM || height > GPU_TEX_MAX_DIM {
+        return .None
+    }
+    .Some(width.to_u64() * height.to_u64())
+}
+
+/// Returns `true` when `(width, height)` lie in `1..=GPU_TEX_MAX_DIM` and `byte_len == width * height`.
+@budget(max_heap_allocs: 0)
+pub fn tex_upload_r8_dims_ok(width: u32, height: u32, byte_len: u64) -> bool {
+    match tex_upload_r8_byte_len(width, height) {
+        .Some(need) => byte_len == need,
+        .None => false,
+    }
+}
+
+/// Returns the accounted byte footprint for a custom texture of `format` (`TEX_FMT_RGBA8` or
+/// `TEX_FMT_R8`), including mip levels for RGBA8 when `TEX_FLAG_MIPMAPS` is set, or `.None` on
+/// unsupported formats or invalid dimensions.
+@budget(max_heap_allocs: 0)
+pub fn tex_accounted_total_bytes(format: u32, width: u32, height: u32, flags: u32) -> Option<u64> {
+    if format == TEX_FMT_R8 {
+        tex_upload_r8_byte_len(width, height)
+    } else if format == TEX_FMT_RGBA8 {
+        tex_rgba8_total_bytes(width, height, flags)
+    } else {
+        .None
+    }
+}
+
 /// Returns `true` when `pass_id <= GPU_TERRAIN_MAX_PASS_ID` and `byte_len` lies in
 /// `1..=GPU_TERRAIN_REGION_MAX_BYTES`.
 pub fn terrain_region_submit_ok(pass_id: u8, byte_len: u64) -> bool {
@@ -4752,7 +4785,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             let .Some(idx) = find_tex_idx(st, tex_id) else {
                 return false
             }
-            let rem_bytes: u64 = tex_rgba8_total_bytes(st.textures[idx].width, st.textures[idx].height, st.textures[idx].flags) ?? 0u64
+            let rem_bytes: u64 = tex_accounted_total_bytes(st.textures[idx].format, st.textures[idx].width, st.textures[idx].height, st.textures[idx].flags) ?? 0u64
             let ok: bool = try {
                 let _removed: SimTexture = st.textures.swap_remove(idx)?
                 true
@@ -4918,6 +4951,51 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 format: TEX_FMT_RGBA8
                 flags: norm_flags
                 pixels: move pixels
+                uploads: 1u32
+            })
+            st.custom_tex_ids.insert(id)
+            st.custom_tex_bytes = st.custom_tex_bytes + acct_bytes
+            let owner: u32 = st.active_mod_slot.to_u32()
+            let _ = st.gpu_stream.tex_owners.insert(id, owner)
+            id
+        })
+    }
+    fn texture_upload_r8(width: u32, height: u32, pixels: [u8], flags: u32) -> u32 {
+        if (flags & (~GPU_TEX_R8_FLAG_MASK)) != 0u32 || !tex_upload_r8_dims_ok(width, height, pixels.len()) {
+            return 0u32
+        }
+        let .Some(acct_bytes) = tex_upload_r8_byte_len(width, height) else {
+            return 0u32
+        }
+        let can_alloc: bool = std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) != 0u64
+                && st.active_state_domain != STATE_DOMAIN_SERVER
+                && st.custom_tex_ids.len() < GPU_TEX_MAX_LIVE.to_u64()
+                && st.next_tex_id != 0u32
+                && sim_custom_tex_fits_budget(st.custom_tex_bytes, acct_bytes)
+        })
+        if !can_alloc {
+            return 0u32
+        }
+        let copied: Vec<u8> = copy_slice_to_vec(pixels)
+        std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_SERVER
+                || st.custom_tex_ids.len() >= GPU_TEX_MAX_LIVE.to_u64()
+                || st.next_tex_id == 0u32
+                || !sim_custom_tex_fits_budget(st.custom_tex_bytes, acct_bytes)
+            {
+                return 0u32
+            }
+            let id: u32 = st.next_tex_id
+            st.next_tex_id = if id == 0xFFFF_FFFFu32 { 0u32 } else { id + 1u32 }
+            st.textures.push(SimTexture {
+                id
+                width
+                height
+                format: TEX_FMT_R8
+                flags
+                pixels: move copied
                 uploads: 1u32
             })
             st.custom_tex_ids.insert(id)
@@ -6115,6 +6193,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
             let owner: u32 = st.active_mod_slot.to_u32()
             sim_gpu_write_tex_pixels(mut st, owner, tex_id, x, y, width, height, rgba)
+        })
+    }
+    fn texture_write_r8(tex_id: u32, x: u32, y: u32, width: u32, height: u32, pixels: [u8]) -> bool {
+        if !tex_write_r8_args_ok(tex_id, x, y, width, height, pixels.len()) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
+            let owner: u32 = st.active_mod_slot.to_u32()
+            sim_gpu_write_tex_pixels_r8(mut st, owner, tex_id, x, y, width, height, pixels)
         })
     }
     fn texture_stream_info(tex_id: u32) -> Option<TextureStreamInfo> {

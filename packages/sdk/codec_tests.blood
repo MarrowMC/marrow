@@ -618,6 +618,8 @@ test "every operation keeps its number" {
         OP_GPU_ENTITY_ATTACHMENTS_UPDATE_TRANSFORMS,
         OP_GPU_SET_THIRD_PERSON_DISTANCE_SCALE,
         OP_GPU_TEX_STREAM_INFO,
+        OP_GPU_TEX_UPLOAD_R8,
+        OP_GPU_TEX_WRITE_R8,
     ])
     check_opcodes(abi_vtable.SVC_WORLD_READ, [
         OP_WR_GET_BLOCK, OP_WR_IS_LOADED, OP_WR_RAYCAST, OP_WR_LIGHT_AT, OP_WR_SEES_SKY, OP_WR_BIOME_AT,

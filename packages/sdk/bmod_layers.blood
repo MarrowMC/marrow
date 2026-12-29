@@ -5687,6 +5687,25 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         let req: Vec<u8> = encode_tex_upload_rgba8_req(width, height, rgba, flags)
         bmod_call_u32(ctx, abi_vtable.SVC_GPU, OP_GPU_TEX_UPLOAD_RGBA8, req.view_of())
     }
+    fn texture_upload_r8(width: u32, height: u32, pixels: [u8], flags: u32) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return 0u32 }
+        if (flags & (~GPU_TEX_R8_FLAG_MASK)) != 0u32 || !tex_upload_r8_dims_ok(width, height, pixels.len()) {
+            return 0u32
+        }
+        let blen: u64 = pixels.len()
+        if blen <= 256u64 - TEX_UPLOAD_RGBA8_HDR_WIRE_BYTES {
+            let stack_req: [u8; 256] = [0u8; 256]
+            wire.put_u32_le(mut stack_req, 0u64, width)
+            wire.put_u32_le(mut stack_req, 4u64, height)
+            wire.put_u32_le(mut stack_req, 8u64, flags)
+            wire.put_u32_le(mut stack_req, 12u64, blen.to_u32())
+            let end: u64 = TEX_UPLOAD_RGBA8_HDR_WIRE_BYTES + blen
+            let _w: u64 = copy_bytes_into(pixels, mut stack_req[TEX_UPLOAD_RGBA8_HDR_WIRE_BYTES..end])
+            return bmod_call_u32(ctx, abi_vtable.SVC_GPU, OP_GPU_TEX_UPLOAD_R8, stack_req[0u64..end])
+        }
+        let req: Vec<u8> = encode_tex_upload_rgba8_req(width, height, pixels, flags)
+        bmod_call_u32(ctx, abi_vtable.SVC_GPU, OP_GPU_TEX_UPLOAD_R8, req.view_of())
+    }
     fn mesh_set_texture(mesh_id: u32, tex_id: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) {
             return false
@@ -6833,6 +6852,20 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
         if !encode_tex_write_rgba8_hdr_in_place(mut buf, tex_id, x, y, width, height) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_TEX_WRITE_RGBA8, buf)
+    }
+    fn texture_write_r8(tex_id: u32, x: u32, y: u32, width: u32, height: u32, pixels: [u8]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
+        let blen: u64 = pixels.len()
+        if !tex_write_r8_args_ok(tex_id, x, y, width, height, blen) { return false }
+        if blen <= 1024u64 {
+            let stack_req: [u8; 1048] = [0u8; 1048]
+            let _h: bool = encode_tex_write_rgba8_hdr(mut stack_req, tex_id, x, y, width, height, blen.to_u32())
+            let end: u64 = TEX_WRITE_RGBA8_HDR_WIRE_BYTES + blen
+            let _w: u64 = copy_bytes_into(pixels, mut stack_req[TEX_WRITE_RGBA8_HDR_WIRE_BYTES..end])
+            return bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_TEX_WRITE_R8, stack_req[0u64..end])
+        }
+        let req: Vec<u8> = encode_tex_write_rgba8_req(tex_id, x, y, width, height, pixels)
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_TEX_WRITE_R8, req.view_of())
     }
     fn texture_stream_info(tex_id: u32) -> Option<TextureStreamInfo> {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || tex_id == 0u32 { return .None }

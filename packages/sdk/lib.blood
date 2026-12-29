@@ -47,8 +47,8 @@ pub const SURF_FLAG_TILE_CENTER: u8 = 1u8 << 7u8
 /// Pixel format identifier for tightly packed 8-bit `RGBA` pixels (4 bytes/pixel).
 /// This is the only format created by `Gpu.texture_upload_rgba8` and `Gpu.texture_from_sprite`, and the only format accepted by `Gpu.texture_write_rgba8`.
 pub const TEX_FMT_RGBA8: u32 = 0u32
-/// Internal pixel format identifier for tightly packed 8-bit single-channel `R` pixels (1 byte/pixel).
-/// Used only for internal runtime and simulator storage; mods cannot request it through `Gpu` (use `Gpu.texture_upload_rgba8` for `TEX_FMT_RGBA8`).
+/// Pixel format identifier for tightly packed 8-bit unsigned-normalized single-channel `R` pixels (1 byte/pixel, `R8_UNORM`).
+/// Created with `Gpu.texture_upload_r8` and updated in place with `Gpu.texture_write_r8` (sampled from `.r` in `sampler2D`).
 pub const TEX_FMT_R8: u32 = 1u32
 /// Internal pixel format identifier for 16-bit floating-point `RGBA` pixels (8 bytes/pixel).
 /// Used only for internal runtime and simulator storage; mods cannot request it through `Gpu` (use `Gpu.texture_upload_rgba8` for `TEX_FMT_RGBA8`).

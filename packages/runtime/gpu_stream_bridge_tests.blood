@@ -953,3 +953,97 @@ test "issue_2934_gpu_tex_stream_info_tracks_handoff_partial_cursor_and_denial" {
         assert gsb_call_stream_info(bh, 1u32, tid, p_in, p_out) == (abi_vtable.SVC_ERR_DENIED, .None)
     }
 }
+test "issue_2935_gpu_tex_r8_upload_write_mrhi_stream_info_and_refund" {
+    provide { sys.SysC, RtC } {
+        let cc_cap: u64 = 65536u64
+        let cc: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(cc_cap))
+        let p_in: u64 = RtC.mrt_alloc_zero(1024u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(64u64)
+        assert cc != 0u64 && p_in != 0u64 && p_out != 0u64
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        assert dual_ring_init(cc, cc_cap)
+
+        let b0: HostBridge = HostBridge.new()
+        b0.ring_routes.is_dual = true
+        b0.ring_routes.client_cmd = 0u64
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _drop: HostBridge = rt_slot_take<HostBridge>(bh) }
+
+        assert svc_max_in_for_op(abi_vtable.SVC_GPU, marrow.OP_GPU_TEX_UPLOAD_R8) == marrow.GPU_TEX_R8_MAX_BYTES.to_u32() + 16u32
+        assert svc_max_in_for_op(abi_vtable.SVC_GPU, marrow.OP_GPU_TEX_WRITE_R8) == marrow.GPU_TEX_R8_MAX_BYTES.to_u32() + 24u32
+
+        // Rejects TEX_FLAG_MIPMAPS and unknown flag bits.
+        let bad_mip: Vec<u8> = marrow.encode_tex_upload_rgba8_req(4u32, 4u32, [1u8; 16], marrow.TEX_FLAG_MIPMAPS)
+        assert gsb_call_u32(bh, 1u32, marrow.OP_GPU_TEX_UPLOAD_R8, bad_mip.view_of(), p_in, p_out) == (4i32, 0u32)
+
+        // Upload 4x4 R8 (16 B) + 2x2 RGBA8 (16 B) + write 4x2 R8 (8 B).
+        let up_r8: Vec<u8> = marrow.encode_tex_upload_rgba8_req(4u32, 4u32, [0x42u8; 16], marrow.TEX_FLAG_LINEAR)
+        let (rc_r8, tid_r8): (i32, u32) = gsb_call_u32(bh, 1u32, marrow.OP_GPU_TEX_UPLOAD_R8, up_r8.view_of(), p_in, p_out)
+        assert rc_r8 == 4i32 && tid_r8 == 1u32
+        let up_rgba: Vec<u8> = marrow.encode_tex_upload_rgba8_req(2u32, 2u32, [0x11u8; 16], 0u32)
+        let (rc_rgba, tid_rgba): (i32, u32) = gsb_call_u32(bh, 1u32, marrow.OP_GPU_TEX_UPLOAD_RGBA8, up_rgba.view_of(), p_in, p_out)
+        assert rc_rgba == 4i32 && tid_rgba == 2u32
+
+        let wr_r8: Vec<u8> = marrow.encode_tex_write_rgba8_req(tid_r8, 0u32, 1u32, 4u32, 2u32, [0x99u8; 8])
+        assert gsb_call_bool(bh, 1u32, marrow.OP_GPU_TEX_WRITE_R8, wr_r8.view_of(), p_in, p_out) == (1i32, true)
+        // Format mismatch and foreign slot rejected.
+        let wr_mis: Vec<u8> = marrow.encode_tex_write_rgba8_req(tid_rgba, 0u32, 0u32, 2u32, 2u32, [0x55u8; 4])
+        assert gsb_call_bool(bh, 1u32, marrow.OP_GPU_TEX_WRITE_R8, wr_mis.view_of(), p_in, p_out) == (1i32, false)
+        assert gsb_call_bool(bh, 2u32, marrow.OP_GPU_TEX_WRITE_R8, wr_r8.view_of(), p_in, p_out) == (1i32, false)
+
+        // Stage into mrhi_uploads without ring: texture_stream_info counts 1 B/texel (16 + 8 = 24 B).
+        {
+            let b1: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert b1.sim.custom_tex_bytes == 32u64
+            mrhi_stage_and_drain_resources(mut b1)
+            rt_slot_put<HostBridge>(bh, move b1)
+        }
+        assert gsb_call_stream_info(bh, 1u32, tid_r8, p_in, p_out) == (24i32, .Some(marrow.TextureStreamInfo {
+            ready: false, pending_bytes: 24u64, last_submitted_write_seq: 0u64,
+        }))
+
+        // Drain to ring and confirm MRHI_RES_CREATE_TEXTURE_R8 (16 B) + rows (16+16 B) + subrect (24+8 B).
+        {
+            let b2: HostBridge = rt_slot_take<HostBridge>(bh)
+            b2.ring_routes.client_cmd = cc
+            mrhi_drain_uploads(mut b2)
+            rt_slot_put<HostBridge>(bh, move b2)
+        }
+        let th_r8: u32 = rhi.MRHI_NS_TEXTURE | tid_r8
+        let saw_create: bool = false
+        let saw_rows: bool = false
+        let saw_sub: bool = false
+        let pkt: [u8; 256] = [0u8; 256]
+        while dual_ring_cmd_pop(cc, mut pkt) is .Some((op, _, len)) {
+            if op == wire.CMD_MRHI_RESOURCE && wire.get_u32_le(pkt, 4u64) == th_r8 {
+                let sub: u32 = wire.get_u32_le(pkt, 0u64)
+                if sub == MRHI_RES_CREATE_TEXTURE_R8 && len == 16u32 { saw_create = true }
+                if sub == MRHI_RES_WRITE_TEXTURE_ROWS && len == 32u32 { saw_rows = true }
+                if sub == MRHI_RES_WRITE_TEXTURE_SUBRECT && len == 32u32 { saw_sub = true }
+            }
+        }
+        assert saw_create && saw_rows && saw_sub
+        assert gsb_call_stream_info(bh, 1u32, tid_r8, p_in, p_out) == (24i32, .Some(marrow.TextureStreamInfo {
+            ready: true, pending_bytes: 0u64, last_submitted_write_seq: 1u64,
+        }))
+
+        // Destroy R8 refunds exact 16 B, leaving 16 B for RGBA8 and clearing r8_tex_ids.
+        let db: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut db, 0u64, tid_r8)
+        assert gsb_call_bool(bh, 1u32, marrow.OP_GPU_TEX_DESTROY, db, p_in, p_out) == (1i32, true)
+        {
+            let b3: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert b3.sim.custom_tex_bytes == 16u64
+            assert !b3.gpu_stream.r8_tex_ids.contains(tid_r8)
+            b3.is_server_hook = true
+            rt_slot_put<HostBridge>(bh, move b3)
+        }
+        // Server hook denied for both R8 ops.
+        let (rc_su, _): (i32, u32) = gsb_call_u32(bh, 1u32, marrow.OP_GPU_TEX_UPLOAD_R8, up_r8.view_of(), p_in, p_out)
+        assert rc_su == abi_vtable.SVC_ERR_DENIED
+        let (rc_sw, _): (i32, bool) = gsb_call_bool(bh, 1u32, marrow.OP_GPU_TEX_WRITE_R8, wr_r8.view_of(), p_in, p_out)
+        assert rc_sw == abi_vtable.SVC_ERR_DENIED
+    }
+}

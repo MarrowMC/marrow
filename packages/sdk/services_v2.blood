@@ -3988,6 +3988,10 @@ pub const GPU_TEX_MAX_LIVE: u32 = 256u32
 pub const GPU_TEX_MAX_TOTAL_BYTES: u64 = 512u64 * 1024u64 * 1024u64
 /// Canonical `TEX_FLAG_*` bitmask retained by `Gpu.texture_upload_rgba8` and accepted by `Gpu.texture_from_sprite` (`LINEAR | REPEAT | MIPMAPS | REPEAT_U | REPEAT_V`).
 pub const GPU_TEX_FLAG_MASK: u32 = TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS | TEX_FLAG_REPEAT_U | TEX_FLAG_REPEAT_V
+/// Maximum byte length of a single `Gpu.texture_upload_r8` or `Gpu.texture_write_r8` payload (`4096 * 4096 * 1`, `16 MiB`).
+pub const GPU_TEX_R8_MAX_BYTES: u64 = 16u64 * 1024u64 * 1024u64
+/// Canonical `TEX_FLAG_*` bitmask accepted by `Gpu.texture_upload_r8` (non-mipmapped: `LINEAR | REPEAT | REPEAT_U | REPEAT_V`).
+pub const GPU_TEX_R8_FLAG_MASK: u32 = TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_REPEAT_U | TEX_FLAG_REPEAT_V
 /// Highest valid terrain render pass index accepted by `Gpu.terrain_host_pass` and `Gpu.terrain_region_submit` (`4`).
 pub const GPU_TERRAIN_MAX_PASS_ID: u8 = 4u8
 /// Maximum payload byte length accepted by `Gpu.terrain_region_submit` (`16 MiB`).
@@ -4091,6 +4095,14 @@ pub shareable service Gpu {
     /// the memory of level 0) and rebuilds it once after the last row arrives and once per
     /// resource drain after `Gpu.texture_write_rgba8`.
     fn texture_upload_rgba8(_width: u32, _height: u32, _rgba: [u8], _flags: u32) -> u32
+    /// Uploads a tightly packed single-channel `R8_UNORM` 2D texture (`1..=GPU_TEX_MAX_DIM` per axis,
+    /// `pixels.len() == width * height`, 1 byte/texel, `TEX_FMT_R8`) and returns its 1-based handle
+    /// (`0` on invalid dimensions, overflow, unsupported flags, cap exhaustion, or server/cap denial).
+    ///
+    /// Shares `GPU_TEX_MAX_LIVE` and `GPU_TEX_MAX_TOTAL_BYTES` (charged at 1 byte/texel) and exposes
+    /// the normalized red channel (`.r`) to `sampler2D`. Accepts only `GPU_TEX_R8_FLAG_MASK`
+    /// (`TEX_FLAG_MIPMAPS` and unknown flag bits are rejected with `0` before mutating storage).
+    fn texture_upload_r8(width: u32, height: u32, pixels: [u8], flags: u32) -> u32
     /// Creates a custom RGBA8 2D GPU texture from a host-published sprite (`sprite_key` is the
     /// same `xxh64(id, 0)` key accepted by `Ui.sprite`, such as `minecraft:hud/heart/full`,
     /// `minecraft:mob_effect/speed`, `minecraft:textures/gui/sprites/hud/heart/full.png`, or any
@@ -4382,6 +4394,14 @@ pub shareable service Gpu {
     /// or on server-domain / missing `.Render` denial. `SimHost` reports immediate readiness and
     /// `0` pending bytes unless overridden with `sim_gpu_set_tex_stream_override`.
     fn texture_stream_info(tex_id: u32) -> Option<TextureStreamInfo>
+    /// Writes a tightly packed single-channel `R8_UNORM` sub-rectangle `(x, y, width, height)` in place
+    /// into a live `TEX_FMT_R8` custom 2D texture `tex_id` owned by the calling mod
+    /// (`pixels.len() == width * height`, 1 byte/texel).
+    ///
+    /// Returns `false` without mutating storage on zero dimensions, out-of-bounds or overflowing
+    /// coordinates, mismatched byte length, format mismatch (for example an RGBA8 texture), unknown
+    /// or foreign (including shared read-only) handles, or server/cap denial.
+    fn texture_write_r8(tex_id: u32, x: u32, y: u32, width: u32, height: u32, pixels: [u8]) -> bool
     /// Creates a zero-initialized, 3-frame host-ringed uniform buffer owned by the calling mod
     /// (`1..=GPU_UBO_MAX_BYTES`, `64 KiB` max; up to `GPU_UBO_MAX_PER_MOD` per mod and
     /// `GPU_UBO_MAX_LIVE` globally) and returns its 1-based handle (`0` on error or denial).
