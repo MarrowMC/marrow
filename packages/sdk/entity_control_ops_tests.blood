@@ -1184,6 +1184,43 @@ test "issue_2545_simhost_tick_block_entity_enforces_global_tick_budget" {
     }
 }
 
+test "issue_2546_simhost_tick_block_entity_requires_has_ticker" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+
+    let barrel: BlockEntityInfo = block_entity_info_empty()
+    barrel.type_hash = channel_hash("minecraft:barrel")
+    barrel.type_id_len = 16u32
+    sim_set_block_entity_info(s, 0i32, 1i32, 64i32, 1i32, barrel, "minecraft:barrel")
+
+    let furnace: BlockEntityInfo = block_entity_info_empty()
+    furnace.kind = BE_KIND_FURNACE
+    furnace.flags = BE_FLAG_HAS_TICKER
+    sim_set_block_entity_info(s, 0i32, 3i32, 64i32, 1i32, furnace, "minecraft:furnace")
+
+    provide { SimHost(s) } {
+        let buf: [u8; 32] = [0u8; 32]
+        let .Some(info) = WorldRead.block_entity_info(0i32, 1i32, 64i32, 1i32, mut buf) else { assert false; return }
+        assert (info.flags & BE_FLAG_HAS_TICKER) == 0u32
+        assert WorldWrite.tick_block_entity(0i32, 2i32, 64i32, 1i32, 5u16) == 0u16
+        assert WorldWrite.tick_block_entity(0i32, 1i32, 64i32, 1i32, 256u16) == 0u16
+
+        // Rejected non-ticking block entity must not spend the global per-tick budget.
+        let total: u32 = 0u32
+        let i: u32 = 0u32
+        while i < 32u32 {
+            total += WorldWrite.tick_block_entity(0i32, 3i32, 64i32, 1i32, 256u16).to_u32()
+            i += 1u32
+        }
+        assert total == TICK_BE_MAX_PER_SERVER_TICK
+    }
+    let rec_count: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.world_ops.entity_ctrl.be_extra_ticks.len()
+    })
+    assert rec_count == 32u64
+}
+
 test "issue_2433_simhost_clear_slot_preserves_and_restores_no_ai_baseline" {
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
     defer sim_close(move s)
