@@ -2310,3 +2310,23 @@ test "issue_2887_sponge_v3_entity_only_without_blocks" {
     let bad = nbt.parse_snbt("{Schematic:{Version:3,DataVersion:3953,Width:1s,Height:1s,Length:1s,Blocks:{}}}")?
     assert (try decode_sponge_doc(bad, 1u64)) is .Err(SchemError.MissingField)
 }
+
+test "issue_2888_sponge_unqualified_air_defaults_to_minecraft_namespace" {
+    let d = nbt.parse_snbt("{Schematic:{Version:3,DataVersion:3953,Width:2s,Height:1s,Length:1s,Blocks:{Palette:{air:0,'minecraft:stone':1},Data:[B;0b,1b]}}}")?
+    let s = decode_sponge_doc(d, 2u64)?
+    assert s.state_at(0u16, 0u16, 0u16) == AIR_STATE
+    assert s.non_air_count() == 1u64
+    let raw = encode_litematic(s)
+    let out = nbt.decode_nbt(raw.view_of(), 64u32, 1024u32)?
+    let meta = out.get_field(out.root, "Metadata") ?? nbt.NO_NODE
+    assert out.as_i64(out.get_field(meta, "TotalBlocks") ?? nbt.NO_NODE) == .Some(1i64)
+
+    // Unqualified state with properties, custom namespace, and alias deduplication.
+    let d2 = nbt.parse_snbt("{Schematic:{Version:3,DataVersion:3953,Width:4s,Height:1s,Length:1s,Blocks:{Palette:{air:0,'minecraft:air':1,'oak_log[axis=y]':2,'yard:crate[tag=a:b]':3},Data:[B;0b,1b,2b,3b]}}}")?
+    let s2 = decode_sponge_doc(d2, 4u64)?
+    assert s2.palette.len() == 3u64
+    assert s2.get(0u16, 0u16, 0u16) == s2.get(1u16, 0u16, 0u16)
+    assert s2.state_at(2u16, 0u16, 0u16) == "minecraft:oak_log[axis=y]"
+    assert s2.state_at(3u16, 0u16, 0u16) == "yard:crate[tag=a:b]"
+    assert s2.non_air_count() == 2u64
+}

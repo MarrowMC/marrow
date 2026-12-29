@@ -11,6 +11,24 @@ namespace schematic
 priv const SPONGE_V2: i64 = 2i64
 priv const SPONGE_V3: i64 = 3i64
 
+/// Prepends `minecraft:` when a Sponge blockstate or biome key omits a namespace
+/// before any `[` property list.
+priv fn normalize_sponge_resource_id(state_str: str) -> str {
+    let raw: [u8] = state_str
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let c: u8 = raw[i]
+        if c == ':' {
+            return clone_str(state_str)
+        }
+        if c == '[' {
+            break
+        }
+        i += 1u64
+    }
+    "minecraft:${state_str}"
+}
+
 priv fn read_pos_dim(doc: nbt.NbtDoc, container: u32, field: str) -> u16 fails { SchemError } {
     let .Some(node) = doc.get_field(container, field) else {
         fail SchemError.MissingField
@@ -423,10 +441,12 @@ pub fn decode_sponge_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails { 
         cur = ch.next
     }
 
-    // Compact into ascending-ID order (preserves exact indices for dense palettes).
+    // Compact into ascending-ID order, expanding the implicit `minecraft:` namespace
+    // per the Sponge schematic resource-location spec and deduplicating aliases (#2888).
     let pool: [u8] = doc.strings.view_of()
     let id_to_slot: Vec<u32> = Vec.filled<u32>(max_id + 1u64, NO_SLOT)
     let palette: Vec<str> = Vec.with_capacity<str>(pal_count)
+    let seen_states: Map<str, u32> = Map.with_capacity<str, u32>(pal_count)
     let uid: u64 = 0u64
     while uid <= max_id {
         let link: u32 = id_to_child[uid]
@@ -436,9 +456,16 @@ pub fn decode_sponge_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails { 
             if ch.name_off > pool.len() || nlen > pool.len() - ch.name_off {
                 fail SchemError.BadPalette
             }
-            let st: str = bytes_to_str_checked(pool[ch.name_off..ch.name_off + nlen])?
-            id_to_slot[uid] = palette.len().to_u32()
-            palette.push(move st)
+            let raw_st: str = bytes_to_str_checked(pool[ch.name_off..ch.name_off + nlen])?
+            let st: str = normalize_sponge_resource_id(raw_st)
+            if seen_states.lookup_str(st) is .Some(existing_slot) {
+                id_to_slot[uid] = existing_slot
+            } else {
+                let slot: u32 = palette.len().to_u32()
+                id_to_slot[uid] = slot
+                seen_states.insert(clone_str(st), slot)
+                palette.push(move st)
+            }
         }
         uid += 1u64
     }
