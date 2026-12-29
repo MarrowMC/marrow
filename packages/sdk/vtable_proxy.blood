@@ -16604,25 +16604,7 @@ pub fn sim_remove_sign(
     z: i32,
 ) -> bool {
     std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-        let i: u64 = 0u64
-        while i < st.signs.len() {
-            if st.signs[i].dim == dim
-                && st.signs[i].x == x
-                && st.signs[i].y == y
-                && st.signs[i].z == z
-            {
-                let last: u64 = st.signs.len() - 1u64
-                let popped: Option<SimSignEntry> = try { .Some(st.signs.pop()?) } catch { std.NotFound { .. } => .None }
-                if popped is .Some(tail) {
-                    if i < last {
-                        st.signs[i] = move tail
-                    }
-                }
-                return true
-            }
-            i += 1u64
-        }
-        false
+        sim_remove_sign_locked(mut st, dim, x, y, z)
     })
 }
 

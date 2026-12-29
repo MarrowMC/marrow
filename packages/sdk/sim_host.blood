@@ -2451,6 +2451,8 @@ pub struct SimSignEntry {
     pub z: i32
     /// Plain UTF-8 bytes for all 8 lines (`0..4` front, `4..8` back; each at most `SIGN_LINE_MAX_BYTES`).
     pub lines: Vec<Vec<u8>>
+    /// True for explicit `sim_set_sign_text` test fixtures (readable without a placed sign block or loaded chunk).
+    priv seeded: bool
 }
 
 /// Returns a new `SimSignEntry` at `(dim, x, y, z)` with 8 empty lines.
@@ -2461,7 +2463,7 @@ pub fn SimSignEntry.new(dim: i32, x: i32, y: i32, z: i32) -> SimSignEntry {
         lines.push(Vec.new<u8>())
         i += 1u64
     }
-    SimSignEntry { dim: dim, x: x, y: y, z: z, lines: move lines }
+    SimSignEntry { dim: dim, x: x, y: y, z: z, lines: move lines, seeded: true }
 }
 
 /// One simulated client recipe book entry stored in `SimRecipesState` using flat CSR ingredient storage.
@@ -3633,6 +3635,20 @@ pub fn sim_sign_text_locked(
             && st.signs[i].y == y
             && st.signs[i].z == z
         {
+            let seeded: bool = st.signs[i].seeded
+            if !seeded && !sim_is_chunk_loaded_locked(st, dim, x >> 4i32, z >> 4i32) {
+                return .None
+            }
+            let sid: u32 = get_block_locked(st, dim, x, y, z)
+            if sid == 0u32 {
+                if !seeded {
+                    return .None
+                }
+            } else if st.block_state_names.get_view(sid) is .Some(name) {
+                if !sim_is_sign_block_name(name) {
+                    return .None
+                }
+            }
             if slot >= st.signs[i].lines.len() {
                 return .Some(0u32)
             }
@@ -4036,11 +4052,42 @@ pub fn sim_block_changes_locked(st: SimState, after_seq: u64, mut out: [BlockCha
     n.to_u32()
 }
 
+priv fn sim_remove_sign_locked(mut st: SimState, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let i: u64 = 0u64
+    while i < st.signs.len() {
+        if st.signs[i].dim == dim
+            && st.signs[i].x == x
+            && st.signs[i].y == y
+            && st.signs[i].z == z
+        {
+            let last: u64 = st.signs.len() - 1u64
+            let popped: Option<SimSignEntry> = try { .Some(st.signs.pop()?) } catch { std.NotFound { .. } => .None }
+            if popped is .Some(tail) {
+                if i < last {
+                    st.signs[i] = move tail
+                }
+            }
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
 priv fn set_block_locked(mut st: SimState, dim: i32, x: i32, y: i32, z: i32, state_id: u32) {
     let idx: u64 = ensure_dim_idx(mut st, dim)
     let key: u64 = pack_block_pos(x, y, z)
     let prev: u32 = st.dims[idx].blocks.lookup(key) ?? 0u32
     st.dims[idx].blocks.insert(key, state_id)
+    if state_id == 0u32 {
+        let _ = sim_remove_sign_locked(mut st, dim, x, y, z)
+    } else if prev != state_id {
+        if st.block_state_names.get_view(state_id) is .Some(name) {
+            if !sim_is_sign_block_name(name) {
+                let _ = sim_remove_sign_locked(mut st, dim, x, y, z)
+            }
+        }
+    }
     if prev != state_id {
         if state_id == 0u32 {
             let _ = sim_block_lid_set_locked(mut st, dim, x, y, z, false)

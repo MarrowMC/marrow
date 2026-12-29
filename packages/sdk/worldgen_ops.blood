@@ -1982,12 +1982,18 @@ pub fn sim_set_sign_text_locked(
     if found is .None && !has_sign_block {
         return false
     }
+    if found is .Some(si) {
+        if sid == 0u32 && !st.signs[si].seeded {
+            return false
+        }
+    }
     let slot: u64 = (if front { 0u32 } else { SIGN_LINES } + line).to_u64()
     let bytes: Vec<u8> = std.bytes.of_str(text)
     if found is .Some(si) {
         st.signs[si].lines[slot] = move bytes
     } else {
         let entry: SimSignEntry = SimSignEntry.new(dim, x, y, z)
+        entry.seeded = false
         entry.lines[slot] = move bytes
         st.signs.push(move entry)
     }

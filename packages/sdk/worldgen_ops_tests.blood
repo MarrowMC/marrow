@@ -1642,3 +1642,41 @@ test "issue_2338_sim_set_world_spawn_bounds_and_unmapped_dim" {
     })
     assert ov_ok
 }
+
+test "issue_2400_sim_sign_text_unload_removal_replacement_and_reseed" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let boxes: [f32; 0] = []
+    sim_register_block_state(s, 1u32, "minecraft:stone", true, 0u32, 1.5f32, boxes)
+    sim_register_block_state(s, 100u32, "minecraft:oak_sign", true, BLOCK_ENTITY, 1.0f32, boxes)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    provide { SimHost(s) } {
+        let b: [u8; 16] = [0u8; 16]
+        assert !WorldWrite.set_sign_text(0i32, 2i32, 96i32, 3i32, true, 0u32, "empty")
+        WorldWrite.set_block(0i32, 2i32, 96i32, 3i32, 100u32)
+        assert WorldWrite.set_sign_text(0i32, 2i32, 96i32, 3i32, true, 0u32, "reef")
+        assert WorldRead.sign_text(0i32, 2i32, 96i32, 3i32, true, 0u32, mut b) == .Some(4u32)
+
+        // Unloaded chunk hides placed sign reads and rejects writes; reload restores unchanged text.
+        sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, false)
+        assert !WorldRead.is_loaded(0i32, 0i32, 0i32)
+        assert !WorldWrite.set_sign_text(0i32, 2i32, 96i32, 3i32, true, 0u32, "offline")
+        assert WorldRead.sign_text(0i32, 2i32, 96i32, 3i32, true, 0u32, mut b) is .None
+        sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+        assert WorldRead.sign_text(0i32, 2i32, 96i32, 3i32, true, 0u32, mut b) == .Some(4u32)
+
+        // Removing to air clears the sign and rejects set_sign_text on air.
+        WorldWrite.set_block(0i32, 2i32, 96i32, 3i32, 0u32)
+        assert WorldRead.get_block(0i32, 2i32, 96i32, 3i32) == 0u32
+        assert WorldRead.sign_text(0i32, 2i32, 96i32, 3i32, true, 0u32, mut b) is .None
+        assert !WorldWrite.set_sign_text(0i32, 2i32, 96i32, 3i32, true, 0u32, "ghost")
+
+        // Fresh re-placement starts without stale text; replacing with stone clears it too.
+        WorldWrite.set_block(0i32, 2i32, 96i32, 3i32, 100u32)
+        assert WorldRead.sign_text(0i32, 2i32, 96i32, 3i32, true, 0u32, mut b) is .None
+        assert WorldWrite.set_sign_text(0i32, 2i32, 96i32, 3i32, true, 0u32, "new")
+        WorldWrite.set_block(0i32, 2i32, 96i32, 3i32, 1u32)
+        assert !WorldWrite.set_sign_text(0i32, 2i32, 96i32, 3i32, true, 0u32, "stone")
+        assert WorldRead.sign_text(0i32, 2i32, 96i32, 3i32, true, 0u32, mut b) is .None
+    }
+}
