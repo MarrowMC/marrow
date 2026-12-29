@@ -4185,6 +4185,12 @@ pub shareable service Gpu {
     /// Returns `LOD_OK` (`0`), `LOD_BUSY` (`1`), `LOD_OVER_BUDGET` (`2`), `LOD_BAD_ARG` (`3`),
     /// or `LOD_DENIED` (`4`).
     fn lod_upsert(desc: LodRegionDesc, verts_16b: [u8]) -> u32
+    /// Zero-copy variant of `lod_upsert` over a caller-owned buffer whose first
+    /// `LOD_UPSERT_HDR_WIRE_BYTES` (`84`) bytes are reserved for the request header and whose
+    /// tail `buf[84..]` holds packed 16-byte `LodVertex16` vertices. Validates and writes the
+    /// header in place (leaving `buf` untouched and returning `LOD_BAD_ARG` on invalid input),
+    /// then submits via the existing `OP_GPU_LOD_UPSERT` opcode with zero heap allocations.
+    fn lod_upsert_buf(desc: LodRegionDesc, mut buf: [u8]) -> u32
     /// Removes a persistent LOD region owned by the calling mod. Returns `true` if queued/removed.
     fn lod_remove(id: u64) -> bool
     /// Sets visibility and fade (`0.0..=1.0`, clamped; non-finite rejected) on a live LOD region

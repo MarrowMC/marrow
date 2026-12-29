@@ -483,7 +483,60 @@ pub fn decode_lod_region_desc(src: [u8]) -> Option<LodRegionDesc> {
     })
 }
 
+/// Returns the exact `OP_GPU_LOD_UPSERT` wire buffer length (`84 + vert_bytes`) when
+/// `1 <= vert_bytes <= LOD_MAX_UPSERT_BYTES`, or `.None` otherwise.
+@budget(max_heap_allocs: 0)
+pub fn lod_upsert_req_byte_len(vert_bytes: u64) -> Option<u64> {
+    if vert_bytes == 0u64 || vert_bytes > LOD_MAX_UPSERT_BYTES {
+        return .None
+    }
+    .Some(LOD_UPSERT_HDR_WIRE_BYTES + vert_bytes)
+}
+
+/// Writes and validates the 84-byte `Gpu.lod_upsert` request header in place into
+/// `buf[0..LOD_UPSERT_HDR_WIRE_BYTES]` ahead of caller-populated vertices in
+/// `buf[LOD_UPSERT_HDR_WIRE_BYTES..buf.len()]`, with zero heap allocations and zero vertex copy.
+///
+/// Returns `false` without modifying `buf` when `buf` is shorter than `84` bytes or
+/// `lod_upsert_args_ok(desc, buf.len() - 84)` is `false`.
+@budget(max_heap_allocs: 0)
+pub fn encode_lod_upsert_hdr_in_place(mut buf: [u8], desc: LodRegionDesc) -> bool {
+    if buf.len() < LOD_UPSERT_HDR_WIRE_BYTES {
+        return false
+    }
+    let vert_bytes: u64 = buf.len() - LOD_UPSERT_HDR_WIRE_BYTES
+    if !lod_upsert_args_ok(desc, vert_bytes) {
+        return false
+    }
+    if !encode_lod_region_desc(mut buf[0u64..LOD_REGION_DESC_WIRE_BYTES], desc) {
+        return false
+    }
+    wire.put_u32_le(mut buf, LOD_REGION_DESC_WIRE_BYTES, vert_bytes.to_u32())
+    true
+}
+
+/// Encodes a validated `Gpu.lod_upsert` request (`84`-byte header + `verts_16b`) into
+/// caller-owned `dst`, returning the total byte count written (`0` without modifying `dst`
+/// when `desc`/`verts_16b` fail `lod_upsert_args_ok` or `dst` is too small).
+@budget(max_heap_allocs: 0)
+pub fn encode_lod_upsert_req_into(mut dst: [u8], desc: LodRegionDesc, verts_16b: [u8]) -> u64 {
+    let vb: u64 = verts_16b.len()
+    if !lod_upsert_args_ok(desc, vb) {
+        return 0u64
+    }
+    let total: u64 = LOD_UPSERT_HDR_WIRE_BYTES + vb
+    if dst.len() < total {
+        return 0u64
+    }
+    let _ok: bool = encode_lod_region_desc(mut dst[0u64..LOD_REGION_DESC_WIRE_BYTES], desc)
+    wire.put_u32_le(mut dst, LOD_REGION_DESC_WIRE_BYTES, vb.to_u32())
+    let _n: u64 = copy_bytes_into(verts_16b, mut dst[LOD_UPSERT_HDR_WIRE_BYTES..total])
+    total
+}
+
 /// Encodes a `Gpu.lod_upsert` request (`84`-byte header + raw `verts_16b`).
+/// Prefer `encode_lod_upsert_hdr_in_place` (with `Gpu.lod_upsert_buf`) or
+/// `encode_lod_upsert_req_into` to avoid allocating and copying vertex buffers.
 pub fn encode_lod_upsert_req(desc: LodRegionDesc, verts_16b: [u8]) -> Vec<u8> {
     let total: u64 = LOD_UPSERT_HDR_WIRE_BYTES + verts_16b.len()
     let out: Vec<u8> = Vec.filled<u8>(total, 0u8)

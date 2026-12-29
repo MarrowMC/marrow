@@ -5062,6 +5062,16 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_lod_upsert(mut st.lod, slot, desc, verts_16b)
         })
     }
+    fn lod_upsert_buf(desc: LodRegionDesc, mut buf: [u8]) -> u32 {
+        if !encode_lod_upsert_hdr_in_place(mut buf, desc) {
+            return LOD_BAD_ARG
+        }
+        let verts: [u8] = buf[LOD_UPSERT_HDR_WIRE_BYTES..buf.len()]
+        std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_lod_upsert(mut st.lod, slot, desc, verts)
+        })
+    }
     fn lod_remove(id: u64) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             let slot: u32 = st.active_mod_slot.to_u32()

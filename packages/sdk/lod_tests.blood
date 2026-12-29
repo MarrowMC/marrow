@@ -423,3 +423,97 @@ test "issue_2774_sim_lod_indexed_lookup_multi_owner_swap_remove_and_capacity" {
     assert sim_lod_upsert(mut st, 3u32, lod_test_desc(9u64, LOD_FMT_QUAD_V16), q) == LOD_OK
     assert sim_lod_memory_info(st, 3u32).mod_used_bytes == 64u64
 }
+
+
+@budget(max_heap_allocs: 0)
+priv fn lod_2773_bmod_upsert_buf_zero_alloc(desc: LodRegionDesc, mut buf: [u8]) -> u32 needs { Gpu } {
+    Gpu.lod_upsert_buf(desc, mut buf)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn lod_2773_encode_into_zero_alloc(mut dst: [u8], desc: LodRegionDesc, verts: [u8]) -> u64 {
+    encode_lod_upsert_req_into(mut dst, desc, verts)
+}
+
+test "issue_2773_lod_upsert_caller_owned_buffer_zero_alloc_and_parity" {
+    assert lod_upsert_req_byte_len(0u64) is .None
+    assert lod_upsert_req_byte_len(64u64) == .Some(148u64)
+    assert lod_upsert_req_byte_len(LOD_MAX_UPSERT_BYTES) == .Some(LOD_UPSERT_HDR_WIRE_BYTES + LOD_MAX_UPSERT_BYTES)
+    assert lod_upsert_req_byte_len(LOD_MAX_UPSERT_BYTES + 1u64) is .None
+
+    let d: LodRegionDesc = lod_test_desc(42u64, LOD_FMT_QUAD_V16)
+
+    // Rejects every incomplete header and every non-quad payload below 128 bytes without mutating buf.
+    let sentinel: [u8; 212] = [0xA5u8; 212]
+    let n: u64 = 0u64
+    while n < 212u64 {
+        let work: [u8; 212] = sentinel
+        let ok: bool = encode_lod_upsert_hdr_in_place(mut work[0u64..n], d)
+        if n == 148u64 {
+            assert ok
+        } else {
+            assert !ok && std.bytes.eq(work, sentinel)
+        }
+        n += 1u64
+    }
+
+    // Invalid descriptor leaves buf untouched.
+    let bad_d: LodRegionDesc = LodRegionDesc { scale_xz: 0.0f32, ..d }
+    let guard: [u8; 148] = [0x5Au8; 148]
+    let orig: [u8; 148] = guard
+    assert !encode_lod_upsert_hdr_in_place(mut guard, bad_d)
+    assert std.bytes.eq(guard, orig)
+
+    // Byte-for-byte parity with encode_lod_upsert_req for both in-place and _into (quad and tri).
+    let buf: Vec<u8> = Vec.filled<u8>(LOD_UPSERT_HDR_WIRE_BYTES + 65536u64, 0u8)
+    let i: u64 = 0u64
+    while i < 65536u64 {
+        buf[LOD_UPSERT_HDR_WIRE_BYTES + i] = ((i * 37u64 + (i >> 8u64)) & 0xFFu64).to_u8()
+        i += 1u64
+    }
+    let expected: Vec<u8> = encode_lod_upsert_req(d, buf.view_of()[LOD_UPSERT_HDR_WIRE_BYTES..buf.len()])
+    assert encode_lod_upsert_hdr_in_place(mut buf.view_of_mut(), d)
+    assert std.bytes.eq(buf.view_of(), expected.view_of())
+    let .Some((back, vlen)) = decode_lod_upsert_hdr(buf.view_of()) else { assert false; return }
+    assert back.id == 42u64 && vlen == 65536u64
+
+    let dst: [u8; 148] = [0xCCu8; 148]
+    let q64: [u8; 64] = [0x33u8; 64]
+    assert lod_2773_encode_into_zero_alloc(mut dst[0u64..147u64], d, q64) == 0u64
+    assert dst[0u64] == 0xCCu8
+    assert lod_2773_encode_into_zero_alloc(mut dst, d, q64) == 148u64
+    assert std.bytes.eq(dst, encode_lod_upsert_req(d, q64).view_of())
+
+    let dt: LodRegionDesc = lod_test_desc(43u64, LOD_FMT_TRI_V16)
+    let tbuf: [u8; 132] = [0x77u8; 132]
+    assert encode_lod_upsert_hdr_in_place(mut tbuf, dt)
+    assert decode_lod_upsert_hdr(tbuf) is .Some((_, 48u64))
+
+    // BmodGpuLayer.lod_upsert_buf reuses OP_GPU_LOD_UPSERT with 0 heap allocations (even at 64 KiB).
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_CORE)
+    let ms = std.sync.Shared.new_mutex<Lod359MockState>(Lod359MockState { calls: 0u32, denied: 0u32, mode: 0u32 })
+    defer std.sync.Shared.release_mutex<Lod359MockState>(move ms)
+    provide { VtableInvoker = Lod359MockInvoker(ms) } {
+        provide { Gpu = BmodGpuLayer(ctx_no) } {
+            assert lod_2773_bmod_upsert_buf_zero_alloc(d, mut buf.view_of_mut()) == LOD_DENIED
+        }
+        provide { Gpu = BmodGpuLayer(ctx) } {
+            assert lod_2773_bmod_upsert_buf_zero_alloc(d, mut buf.view_of_mut()) == LOD_OK
+            let short_b: [u8; 100] = [0u8; 100]
+            assert lod_2773_bmod_upsert_buf_zero_alloc(d, mut short_b) == LOD_BAD_ARG
+        }
+    }
+
+    // SimHost.lod_upsert_buf validates/writes header and stores buf[84..].
+    let s = sim_new()
+    defer sim_close(move s)
+    let sbuf: [u8; 148] = [0x44u8; 148]
+    provide { SimHost(s) } {
+        assert Gpu.lod_upsert_buf(d, mut sbuf[0u64..100u64]) == LOD_BAD_ARG
+        assert Gpu.lod_upsert_buf(d, mut sbuf) == LOD_OK
+        assert sim_lod_region_count(s) == 1u32
+        assert Gpu.memory_info().mod_used_bytes == 64u64
+    }
+    assert decode_lod_upsert_hdr(sbuf) is .Some((_, 64u64))
+}
