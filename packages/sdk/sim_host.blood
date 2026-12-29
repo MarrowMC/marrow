@@ -5216,6 +5216,277 @@ pub fn sim_add_player(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_id: u
     })
 }
 
+priv fn sim_despawn_entity_locked(mut st: SimState, id: ai.EntityId) -> bool {
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, id)
+    let ok: bool = ai.EntityWorld.despawn(mut st.entities, resolved)
+        || sim_cancel_pending_spawn_locked(mut st, resolved)
+    if ok {
+        sim_remove_pending_heals_locked(mut st, resolved.bits)
+        sim_remove_entity_attr_mods_locked(mut st.wearables, resolved.bits)
+        sim_remove_ride_links_for_locked(mut st, resolved)
+        sim_remove_entity_extras_locked(mut st, resolved)
+        let _ = st.ei.eye_heights.remove(resolved.bits)
+        let _ = st.ei.max_healths.remove(resolved.bits)
+        let _ = st.ei.owners.remove(resolved.bits)
+        let _ = st.ei.owner_uuids.remove(resolved.bits)
+        let _ = st.ei.leash_holders.remove(resolved.bits)
+        let _ = st.ei.fuses.remove(resolved.bits)
+        let _ = st.ei.fire_ticks.remove(resolved.bits)
+        let _ = st.ei.placements.remove(resolved.bits)
+        let _ = st.ei.prev_placements.remove(resolved.bits)
+        let _ = st.ei.block_states.remove(resolved.bits)
+        let _ = st.world_telemetry.entity_sounds.remove(resolved.bits)
+        let _ = st.world_telemetry.entity_sound_overrides.remove(resolved.bits)
+        let _ = st.ei.villager_info.remove(resolved.bits)
+        let _ = st.ei.villager_restock.remove(resolved.bits)
+        let _ = st.ei.zombie_villager_conversion.remove(resolved.bits)
+        let _ = st.ei.pose_info.remove(resolved.bits)
+        let _ = st.ei.copper_golem_state.remove(resolved.bits)
+        let _ = st.ei.mannequin_descriptions.remove(resolved.bits)
+        let _ = st.ei.arrow_colors.remove(resolved.bits)
+        let _ = st.ei.nav_states.remove(resolved.bits)
+        let _ = st.ei.nav_targets.remove(resolved.bits)
+        let _ = st.port_be.entity_loot_tables.remove(resolved.bits)
+        let _ = st.port_be.entity_pending_loot.remove(resolved.bits)
+        let _ = st.ei.effects.remove(resolved.bits)
+        let _ = st.ei.effects_ex.remove(resolved.bits)
+        let _ = st.ei.drop_timers.remove(resolved.bits)
+        let _ht: u32 = sim_held_item_tint_remove_entity_locked(mut st.wearables, resolved.bits)
+        let _ = st.client_vfx.entity_ages.remove(resolved.bits)
+    }
+    ok
+}
+
+priv fn sim_matches_entity_handle(bits: u64, eid: ai.EntityId, live_eid: ai.EntityId) -> bool {
+    (eid.bits != 0u64 && bits == eid.bits) || (live_eid.bits != 0u64 && bits == live_eid.bits)
+}
+
+priv fn sim_vec_drop_at<T>(mut v: Vec<T>, idx: u64) {
+    let _ = try { let _x: T = v.remove(idx)?; true } catch { std.NotFound { .. } => false }
+}
+
+/// Disconnects `player_id` from a locked `SimState`, returning `false` when no matching simulated
+/// player exists. See `sim_disconnect_player` for the exact cleared and preserved state.
+pub fn sim_disconnect_player_locked(mut st: SimState, player_id: u32) -> bool {
+    let live_eid: ai.EntityId = if player_id != 0u32 { player_entity(player_id) } else { ai.ENTITY_NULL }
+    let removed: bool = false
+    while find_player_idx(st, player_id) is .Some(idx) {
+        removed = true
+        let eid: ai.EntityId = st.players[idx].entity_id
+        // Detach ride links before removing the player record so player_entity(id) still resolves.
+        if eid.bits != 0u64 {
+            sim_remove_ride_links_for_locked(mut st, eid)
+        }
+        if live_eid.bits != 0u64 {
+            sim_remove_ride_links_for_locked(mut st, live_eid)
+        }
+        let ri: u64 = 0u64
+        while ri < st.rider_inputs.len() {
+            if sim_matches_entity_handle(st.rider_inputs[ri].rider.bits, eid, live_eid) {
+                sim_vec_drop_at<SimRiderInputEntry>(mut st.rider_inputs, ri)
+            } else {
+                ri += 1u64
+            }
+        }
+        let ci: u64 = 0u64
+        while ci < st.automation.carriers.len() {
+            if sim_matches_entity_handle(st.automation.carriers[ci].entity.bits, eid, live_eid) {
+                sim_vec_drop_at<SimEntityCarrier>(mut st.automation.carriers, ci)
+            } else {
+                ci += 1u64
+            }
+        }
+        let bsi: u64 = 0u64
+        while bsi < st.world_ops.entity_ctrl.break_speeds.len() {
+            if sim_matches_entity_handle(st.world_ops.entity_ctrl.break_speeds[bsi].player_id, eid, live_eid) {
+                sim_vec_drop_at<SimBreakSpeedOverride>(mut st.world_ops.entity_ctrl.break_speeds, bsi)
+            } else {
+                bsi += 1u64
+            }
+        }
+        let pei: u64 = 0u64
+        while pei < st.player_effects.len() {
+            if sim_matches_entity_handle(st.player_effects[pei].player_entity_id, eid, live_eid) {
+                sim_vec_drop_at<SimPlayerEffect>(mut st.player_effects, pei)
+            } else {
+                pei += 1u64
+            }
+        }
+        if eid.bits != 0u64 {
+            let _ = sim_despawn_entity_locked(mut st, eid)
+        }
+        sim_vec_drop_at<SimPlayer>(mut st.players, idx)
+    }
+    if !removed {
+        return false
+    }
+
+    let _ = st.senses.remove(player_id)
+
+    let drop_item_keys: Vec<u64> = Vec.new<u64>()
+    let pid_u64: u64 = player_id.to_u64()
+    for k in st.player_item_details.keys_view() {
+        if (k >> 16u64) == pid_u64 {
+            drop_item_keys.push(k)
+        }
+    }
+    for k in drop_item_keys.view_of() {
+        let _ = st.player_item_details.remove(k)
+    }
+
+    let drop_cd_keys: Vec<u64> = Vec.new<u64>()
+    for k in st.world_ops.cooldown_owners.keys_view() {
+        if st.world_ops.cooldown_owners.lookup(k) == .Some(player_id) {
+            drop_cd_keys.push(k)
+        }
+    }
+    for k in drop_cd_keys.view_of() {
+        let _ = st.world_ops.cooldowns.remove(k)
+        let _ = st.world_ops.cooldown_owners.remove(k)
+    }
+
+    let i: u64 = 0u64
+    while i < st.player_ops.player_ext.len() {
+        if st.player_ops.player_ext[i].player_id == player_id {
+            sim_vec_drop_at<SimPlayerExt>(mut st.player_ops.player_ext, i)
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.player_ops.ender_chests.len() {
+        if st.player_ops.ender_chests[i].player_id == player_id {
+            sim_vec_drop_at<SimEnderChest>(mut st.player_ops.ender_chests, i)
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.player_ops.completed_advancements.len() {
+        if st.player_ops.completed_advancements[i].player_id == player_id {
+            sim_vec_drop_at<SimPlayerAdvancement>(mut st.player_ops.completed_advancements, i)
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.player_ops.deferred_use_blocks.len() {
+        if st.player_ops.deferred_use_blocks[i].player_id == player_id {
+            sim_vec_drop_at<SimDeferredPlayerUseBlock>(mut st.player_ops.deferred_use_blocks, i)
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.player_ops.deferred_break_blocks.len() {
+        if st.player_ops.deferred_break_blocks[i].player_id == player_id {
+            sim_vec_drop_at<SimDeferredPlayerBreakBlock>(mut st.player_ops.deferred_break_blocks, i)
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.menu_ex.server_menus.len() {
+        if st.menu_ex.server_menus[i].player_id == player_id {
+            sim_vec_drop_at<SimServerMenu>(mut st.menu_ex.server_menus, i)
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.menu_ex.server_menu_data.len() {
+        if st.menu_ex.server_menu_data[i].player_id == player_id {
+            sim_vec_drop_at<SimServerMenuData>(mut st.menu_ex.server_menu_data, i)
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.menu_ex.server_menu_slot_stacks.len() {
+        if st.menu_ex.server_menu_slot_stacks[i].player_id == player_id {
+            sim_vec_drop_at<SimServerMenuSlotStack>(mut st.menu_ex.server_menu_slot_stacks, i)
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.world_ops.active_player_inv_sessions.len() {
+        let sess: SimPlayerInvSession = st.world_ops.active_player_inv_sessions[i]
+        if sess.viewer_id == player_id || sess.target_id == player_id {
+            sim_vec_drop_at<SimPlayerInvSession>(mut st.world_ops.active_player_inv_sessions, i)
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.detached_containers.entries.len() {
+        let vi: u64 = 0u64
+        while vi < st.detached_containers.entries[i].viewers.len() {
+            if st.detached_containers.entries[i].viewers[vi] == player_id {
+                sim_vec_drop_at<u32>(mut st.detached_containers.entries[i].viewers, vi)
+            } else {
+                vi += 1u64
+            }
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < st.block_policy.movement_check_disables.len() {
+        if st.block_policy.movement_check_disables[i].player_id == player_id {
+            sim_vec_drop_at<SimMovementCheckDisable>(mut st.block_policy.movement_check_disables, i)
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.block_policy.waypoints.len() {
+        if st.block_policy.waypoints[i].player_id == player_id {
+            sim_vec_drop_at<SimWaypoint>(mut st.block_policy.waypoints, i)
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.block_policy.boss_bars.len() {
+        let bi: u64 = 0u64
+        while bi < st.block_policy.boss_bars[i].players.len() {
+            if st.block_policy.boss_bars[i].players[bi] == player_id {
+                sim_vec_drop_at<u32>(mut st.block_policy.boss_bars[i].players, bi)
+            } else {
+                bi += 1u64
+            }
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Removes a simulated player session added via `sim_add_player`, returning `true` if `player_id`
+/// was present and `false` for unknown or already-disconnected IDs.
+///
+/// Removes `player_id` from `SimState.players` (so `player_list`, `player_save`, `player_respawn`,
+/// and other player-scoped operations no longer see it), despawns its backing entity from
+/// `SimState.entities` and spatial queries (along with entity extras, attribute modifiers, and
+/// inspection entries), detaches ride links (as rider or vehicle), and clears transient per-player
+/// state: `rider_inputs`, carriers, break-speed overrides, `player_effects`, `senses`,
+/// `player_item_details`, item cooldowns, `player_ops` extended attributes (including respawn),
+/// Ender Chest, completed advancements, pending deferred block uses/breaks, server menus, active
+/// `open_player_inventory` sessions, detached-container viewer entries, movement-check disables,
+/// waypoints, and server boss-bar subscriptions. Re-adding the same `player_id` via
+/// `sim_add_player` yields one clean active player with no stale inventory, controls, or respawn.
+///
+/// Preserves other players, world blocks, unrelated entities and chunk tickets, `Save` blobs and
+/// config, and previously recorded observation logs for assertions (`sim_player_saves`,
+/// `player_ops.messages`, `swings`, `stats`, `item_damages`, `advancements`, `used_blocks`,
+/// `used_items_on`, `broken_blocks`, `placed_from_slot`, `sim_player_give_drops`,
+/// `sim_anger_piglins_calls`, `screens`, `sounds`, `particles`, `dropped_items`, and `sent`).
+/// Does not emit a live hook.
+pub fn sim_disconnect_player(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_id: u32) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        sim_disconnect_player_locked(mut st, player_id)
+    })
+}
+
 /// Sets the simulated profile name returned by `WorldRead.player_name(player_id)` on `SimHost`.
 /// Pass `LOCAL_PLAYER_ID` (`0`) to set the local player's name (even without `sim_add_player`).
 /// Ignored for non-zero `player_id` when no matching simulated player exists.

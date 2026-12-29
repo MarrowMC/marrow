@@ -1097,3 +1097,112 @@ test "issue_2401_sim_player_set_respawn_enforces_build_height_and_mapped_dim" {
         assert WorldRead.player_respawn(42u32) is .None
     }
 }
+
+test "issue_2430_sim_disconnect_player_lifecycle_and_rejoin" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let pos1: Vec3d = Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 }
+    let pos2: Vec3d = Vec3d { x: 2.5f64, y: 64.0f64, z: 0.5f64 }
+    let p1: ai.EntityId = sim_add_player(s, 42u32, 0i32, pos1)
+    let p2: ai.EntityId = sim_add_player(s, 43u32, 0i32, pos2)
+    let boat: ai.EntityId = sim_add_entity(s, "minecraft:oak_boat", 0i32, pos1, 0.7f32, 0.56f32, 1.0f32)
+    let emerald_h: u64 = std.hash.xxh64("minecraft:emerald", 0u64)
+    let good: PlayerRespawn = PlayerRespawn { dim: 0i32, x: 10i32, y: 96i32, z: -20i32, yaw: 90.0f32, pitch: -2.0f32, forced: true }
+    let empty_ec: [ContainerSlot; 0] = []
+    assert sim_set_player_ender_chest(s, 42u32, empty_ec) == 1u64
+    assert sim_set_player_ender_chest(s, 43u32, empty_ec) == 1u64
+
+    // Unknown IDs return false without disturbing existing players.
+    assert !sim_disconnect_player(s, 0u32)
+    assert !sim_disconnect_player(s, 999u32)
+
+    provide { SimHost(s) } {
+        WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, 55u32)
+        assert Save.save_blob(42u64, [1u8, 2u8, 3u8])
+        assert WorldWrite.player_set_respawn(42u32, .Some(good))
+        assert WorldWrite.player_set_respawn(43u32, .Some(good))
+        assert WorldWrite.player_give(42u32, emerald_h, 0u32, 5u32)
+        assert WorldWrite.player_give(43u32, emerald_h, 0u32, 3u32)
+        assert WorldWrite.player_set_item_cooldown(42u32, emerald_h, 40i32)
+        assert WorldWrite.player_set_item_cooldown(43u32, emerald_h, 40i32)
+        assert WorldWrite.entity_mount(p1, boat, 0u32)
+        assert WorldWrite.player_save(42u32)
+        assert sim_player_saves(s).len() == 1u64
+
+        // Dead-but-present player 43 remains saveable.
+        let _ = sim_player_death(s, 43u32, damage_type_hash("minecraft:fall"), ai.ENTITY_NULL, ai.ENTITY_NULL, false, false, false)
+        assert WorldWrite.player_save(43u32)
+        assert sim_player_saves(s).len() == 2u64
+    }
+    let det: SimItemDetails = sim_item_details_new(64u32, 0u32, 0u32, 0u64, 0u32, "Gem", "", [], [], "", "", [])
+    sim_set_player_item_details(s, 42u32, 0u16, move det)
+    sim_set_rider_input(s, p1, RiderInput { forward: 1i8, strafe: 0i8, jump: true, sneak: false, sprint: false })
+
+    // Disconnect player 42; repeating disconnect returns false.
+    assert sim_disconnect_player(s, 42u32)
+    assert !sim_disconnect_player(s, 42u32)
+
+    provide { SimHost(s) } {
+        // Removed from roster, entity lookups, spatial queries, and ride links.
+        let roster: [u32; 4] = [0u32; 4]
+        assert WorldRead.player_list(mut roster) == 1u32 && roster[0u64] == 43u32
+        assert WorldRead.entity_get(p1) is .None
+        assert WorldRead.entity_get(player_entity(42u32)) is .None
+        let q: [ai.EntityId; 8] = [ai.ENTITY_NULL; 8]
+        let qn: u32 = WorldRead.entity_query_box(0i32, Vec3d { x: -5.0f64, y: 60.0f64, z: -5.0f64 }, Vec3d { x: 5.0f64, y: 70.0f64, z: 5.0f64 }, mut q)
+        let qi: u64 = 0u64
+        while qi < qn.to_u64() {
+            assert q[qi].bits != p1.bits && q[qi].bits != player_entity(42u32).bits
+            qi += 1u64
+        }
+        let pax: [ai.EntityId; 4] = [ai.ENTITY_NULL; 4]
+        assert WorldRead.entity_passengers(boat, mut pax) == 0u32
+
+        // Player-scoped operations and transient state fail closed / are cleared.
+        assert !WorldWrite.player_save(42u32)
+        assert WorldRead.player_respawn(42u32) is .None
+        assert !WorldWrite.player_set_respawn(42u32, .Some(good))
+        assert WorldRead.player_ender_chest_revision(42u32) == 0u64
+        assert WorldRead.player_item_details(42u32, 0u16) is .None
+        assert WorldRead.player_item_cooldown(42u32, emerald_h) == 0.0f32
+
+        // Prior observations, world blocks, save blobs, and player 43 stay intact.
+        assert sim_player_saves(s).len() == 2u64
+        assert WorldRead.get_block(0i32, 1i32, 64i32, 1i32) == 55u32
+        let blob: [u8; 4] = [0u8; 4]
+        assert Save.load_blob(42u64, mut blob) == 3i64 && blob[0u64] == 1u8 && blob[2u64] == 3u8
+        assert WorldRead.entity_get(p2) is .Some(_)
+        assert WorldRead.player_respawn(43u32) == .Some(good)
+        assert WorldRead.player_slot_get(43u32, 0u16).amount == 3i64
+        assert WorldRead.player_item_cooldown(43u32, emerald_h) > 0.0f32
+        assert WorldRead.player_ender_chest_revision(43u32) == 1u64
+        assert WorldWrite.player_save(43u32)
+    }
+
+    // Re-adding ID 42 yields one clean active player with no stale equipment, respawn, or controls.
+    let p1_new: ai.EntityId = sim_add_player(s, 42u32, 0i32, Vec3d { x: 10.0f64, y: 70.0f64, z: 10.0f64 })
+    assert p1_new.bits != p1.bits
+    provide { SimHost(s) } {
+        let roster: [u32; 4] = [0u32; 4]
+        assert WorldRead.player_list(mut roster) == 2u32
+        assert WorldRead.entity_get(p1_new) is .Some(_)
+        assert WorldRead.entity_get(player_entity(42u32)) is .Some(_)
+        assert stack_handle_is_empty(WorldRead.player_slot_get(42u32, 0u16))
+        assert WorldRead.player_respawn(42u32) is .None
+        assert WorldRead.player_item_details(42u32, 0u16) is .None
+        assert WorldRead.player_item_cooldown(42u32, emerald_h) == 0.0f32
+        assert WorldRead.rider_input(p1_new).forward == 0i8
+        assert WorldWrite.player_save(42u32)
+        // Explicit restore from saved blob still works.
+        let blob: [u8; 4] = [0u8; 4]
+        assert Save.load_blob(42u64, mut blob) == 3i64
+    }
+    // Disconnecting a player whose backing entity was already despawned also succeeds cleanly.
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_despawn(p1_new)
+    }
+    assert sim_disconnect_player(s, 42u32)
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_save(42u32)
+    }
+}

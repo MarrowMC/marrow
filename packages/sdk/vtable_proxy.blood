@@ -12048,44 +12048,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn entity_despawn(id: ai.EntityId) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            let resolved: ai.EntityId = sim_resolve_entity_locked(st, id)
-            let ok: bool = ai.EntityWorld.despawn(mut st.entities, resolved)
-                || sim_cancel_pending_spawn_locked(mut st, resolved)
-            if ok {
-                sim_remove_pending_heals_locked(mut st, resolved.bits)
-                sim_remove_entity_attr_mods_locked(mut st.wearables, resolved.bits)
-                sim_remove_ride_links_for_locked(mut st, resolved)
-                sim_remove_entity_extras_locked(mut st, resolved)
-                let _ = st.ei.eye_heights.remove(resolved.bits)
-                let _ = st.ei.max_healths.remove(resolved.bits)
-                let _ = st.ei.owners.remove(resolved.bits)
-                let _ = st.ei.owner_uuids.remove(resolved.bits)
-                let _ = st.ei.leash_holders.remove(resolved.bits)
-                let _ = st.ei.fuses.remove(resolved.bits)
-                let _ = st.ei.fire_ticks.remove(resolved.bits)
-                let _ = st.ei.placements.remove(resolved.bits)
-                let _ = st.ei.prev_placements.remove(resolved.bits)
-                let _ = st.ei.block_states.remove(resolved.bits)
-                let _ = st.world_telemetry.entity_sounds.remove(resolved.bits)
-                let _ = st.world_telemetry.entity_sound_overrides.remove(resolved.bits)
-                let _ = st.ei.villager_info.remove(resolved.bits)
-                let _ = st.ei.villager_restock.remove(resolved.bits)
-                let _ = st.ei.zombie_villager_conversion.remove(resolved.bits)
-                let _ = st.ei.pose_info.remove(resolved.bits)
-                let _ = st.ei.copper_golem_state.remove(resolved.bits)
-                let _ = st.ei.mannequin_descriptions.remove(resolved.bits)
-                let _ = st.ei.arrow_colors.remove(resolved.bits)
-                let _ = st.ei.nav_states.remove(resolved.bits)
-                let _ = st.ei.nav_targets.remove(resolved.bits)
-                let _ = st.port_be.entity_loot_tables.remove(resolved.bits)
-                let _ = st.port_be.entity_pending_loot.remove(resolved.bits)
-                let _ = st.ei.effects.remove(resolved.bits)
-                let _ = st.ei.effects_ex.remove(resolved.bits)
-                let _ = st.ei.drop_timers.remove(resolved.bits)
-                let _ht: u32 = sim_held_item_tint_remove_entity_locked(mut st.wearables, resolved.bits)
-                let _ = st.client_vfx.entity_ages.remove(resolved.bits)
-            }
-            ok
+            sim_despawn_entity_locked(mut st, id)
         })
     }
     fn redstone_set(dim: i32, x: i32, y: i32, z: i32, power: u8) {

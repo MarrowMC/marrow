@@ -555,6 +555,8 @@ pub struct SimWorldOpsState {
     pub borders: Map<i32, WorldBorderInfo>
     /// Per-`(player_id, item_hash)` cooldown `(remaining_ticks, total_ticks)` keyed by mixed `u64`.
     pub cooldowns: Map<u64, (i32, i32)>
+    /// Owning `player_id` for each entry in `cooldowns` (used to clear cooldowns on disconnect).
+    priv cooldown_owners: Map<u64, u32>
     /// Recorded `spawn_entity_nbt` calls.
     pub spawned_nbt: Vec<SimSpawnedEntityNbt>
     /// Next synthetic `meta_id` allocated by `sim_component_intern_snbt_locked`.
@@ -598,6 +600,7 @@ pub fn SimWorldOpsState.new() -> SimWorldOpsState {
         last_death_text: "",
         borders: Map.new<i32, WorldBorderInfo>(),
         cooldowns: Map.new<u64, (i32, i32)>(),
+        cooldown_owners: Map.new<u64, u32>(),
         spawned_nbt: Vec.new<SimSpawnedEntityNbt>(),
         next_snbt_meta_id: 0x7000_0001u32,
         interned_snbt: Map.new<u32, str>(),
@@ -692,10 +695,12 @@ pub fn sim_set_player_item_cooldown(
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         if remaining_ticks <= 0i32 || total_ticks <= 0i32 {
             let _r: Option<(i32, i32)> = st.world_ops.cooldowns.remove(k)
+            let _o: Option<u32> = st.world_ops.cooldown_owners.remove(k)
         } else {
             let tot: i32 = if total_ticks > ITEM_COOLDOWN_MAX_TICKS { ITEM_COOLDOWN_MAX_TICKS } else { total_ticks }
             let rem: i32 = if remaining_ticks > tot { tot } else { remaining_ticks }
             st.world_ops.cooldowns.insert(k, (rem, tot))
+            st.world_ops.cooldown_owners.insert(k, player_id)
         }
     })
 }
@@ -772,8 +777,10 @@ pub fn sim_player_set_item_cooldown_locked(mut st: SimState, player_id: u32, ite
     let k: u64 = wo_cooldown_key(player_id, item_hash)
     if ticks <= 0i32 {
         let _r: Option<(i32, i32)> = st.world_ops.cooldowns.remove(k)
+        let _o: Option<u32> = st.world_ops.cooldown_owners.remove(k)
     } else {
         st.world_ops.cooldowns.insert(k, (ticks, ticks))
+        st.world_ops.cooldown_owners.insert(k, player_id)
     }
     true
 }
