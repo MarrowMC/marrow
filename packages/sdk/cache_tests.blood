@@ -177,6 +177,38 @@ test "SimHost Cache covers NoWorld, CRUD, take -1/-4, clear(ns/all), quotas, dis
     }
 }
 
+test "issue_3667_sim_cache_poll_clamps_to_max_batch" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let w: WorldIdentity = world_identity_empty()
+    w.source = WORLD_SOURCE_LOCAL
+    w.world_id[0u64] = 1u8
+    w.world_epoch = 1u64
+    sim_set_world_identity(s, w)
+
+    let total: u64 = CACHE_POLL_MAX_BATCH.to_u64() + 1u64
+    let rows: [CacheDone; 513] = [cache_done_empty(); 513]
+    rows[512u64].id = 0xDEAD_BEEFu64
+
+    provide { SimHost(s) } {
+        for k in 0u64..total {
+            assert Cache.get(1u64, k) == k + 1u64
+        }
+        let first: u32 = Cache.poll(mut rows)
+        assert first == CACHE_POLL_MAX_BATCH
+        for i in 0u64..512u64 {
+            assert rows[i].id == i + 1u64 && rows[i].status == CACHE_STATUS_NOT_FOUND
+        }
+        // Trailing slot beyond CACHE_POLL_MAX_BATCH stays untouched.
+        assert rows[512u64].id == 0xDEAD_BEEFu64
+
+        let second: u32 = Cache.poll(mut rows)
+        assert second == 1u32
+        assert rows[0u64].id == 513u64 && rows[0u64].status == CACHE_STATUS_NOT_FOUND
+        assert Cache.poll(mut rows) == 0u32
+    }
+}
+
 test "cache_issue_2751_discard_frees_unclaimed_budget_without_copy" {
     let s = sim_new()
     defer sim_close(move s)

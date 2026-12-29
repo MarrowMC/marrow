@@ -15789,7 +15789,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         })
     }
     fn poll(mut out: [CacheDone]) -> u32 {
-        let cap: u64 = out.len()
+        let max_b: u64 = CACHE_POLL_MAX_BATCH.to_u64()
+        let cap: u64 = if out.len() < max_b { out.len() } else { max_b }
         if cap == 0u64 {
             return 0u32
         }
