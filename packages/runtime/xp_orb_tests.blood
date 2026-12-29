@@ -18,6 +18,7 @@ test "xp_orb MSE1 mailbox, hook classification, mod-scoped entity_data, and clie
         }
 
         let b0: HostBridge = HostBridge.new()
+        rt_bridge_ensure_slot_len(mut b0, MAX_MOD_SLOTS.to_u64())
         b0.mod_ids[0u64] = "clumps"
         b0.mod_ids[1u64] = "other_mod"
         let prev_bh: u64 = RtC.mrt_slot_get(SLOT_BRIDGE)

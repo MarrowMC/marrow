@@ -165,6 +165,7 @@ test "issue_765_svc_error_records_and_ignores_ok_and_too_small" {
 
         {
             let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_bridge_ensure_slot_len(mut b, MAX_MOD_SLOTS.to_u64())
             assert !b.has_unlogged_svc_errors
             assert b.svc_errors[slot.to_u64()] == svc_error_record_empty()
             sed_zero_alloc_idle_queue(mut b)
@@ -189,6 +190,7 @@ test "issue_765_svc_error_records_and_ignores_ok_and_too_small" {
 
         {
             let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_bridge_ensure_slot_len(mut b, MAX_MOD_SLOTS.to_u64())
             let rec: SvcErrorRecord = b.svc_errors[slot.to_u64()]
             assert rec.svc_id == abi_vtable.SVC_CORE
             assert rec.op == marrow.OP_CORE_STATE_HANDLE_GET_DOMAIN
@@ -226,6 +228,7 @@ test "issue_765_svc_error_records_and_ignores_ok_and_too_small" {
 
         {
             let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_bridge_ensure_slot_len(mut b, MAX_MOD_SLOTS.to_u64())
             queue_svc_error_logs_at(mut b, 200u64)
             assert b.pending_logs.len() == 2u64
             assert b.pending_logs[0u64].msg == "svc call failed: mod=emi slot=12 svc_id=0(core) op=0x0024 code=-1(SVC_ERR_DENIED) hook=25(WorldLoad) domain=exclusive(server_hook)"
@@ -247,6 +250,7 @@ test "issue_765_svc_error_records_and_ignores_ok_and_too_small" {
 
 test "issue_765_svc_error_rate_limit_and_coalescing" {
     let b: HostBridge = HostBridge.new()
+    rt_bridge_ensure_slot_len(mut b, MAX_MOD_SLOTS.to_u64())
     let s1: u32 = 5u32
     let s2: u32 = 6u32
     rt_slot_mod_id_set(mut b, s1, "noisy")
@@ -513,6 +517,7 @@ test "issue_765_audio_domain_reject_and_parked_hook_id_isolation" {
         assert rc == abi_vtable.SVC_ERR_DENIED
 
         let b_chk: HostBridge = rt_slot_take<HostBridge>(bh)
+        rt_bridge_ensure_slot_len(mut b_chk, MAX_MOD_SLOTS.to_u64())
         // Client domain's mounted active_hook_id was untouched by the audio early-reject.
         assert b_chk.active_hook_id == 6u16
         let rec: SvcErrorRecord = b_chk.svc_errors[slot.to_u64()]

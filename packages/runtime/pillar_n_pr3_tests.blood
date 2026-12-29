@@ -88,6 +88,7 @@ test "pillar_n_pr3_dispatch_caps_side_and_slot_cleanup" {
         {
             let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            rt_bridge_ensure_slot_len(mut sl[0u64], MAX_MOD_SLOTS.to_u64())
             assert sl[0u64].sim.media_extras.potion_colors.len() == 1u64
             rt_client_media_clear_slot(mut sl[0u64], 2u32)
             assert sl[0u64].sim.media_extras.potion_colors.len() == 0u64

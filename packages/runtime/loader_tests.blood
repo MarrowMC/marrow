@@ -4705,6 +4705,7 @@ test "reload_swaps_module_with_its_services_or_leaves_the_running_one_alone" {
             let i: u64 = 0u64
             while i < 7u64 {
                 let other: HostBridge = rt_slot_take<HostBridge>(bh)
+                rt_bridge_ensure_slot_len(mut other, MAX_MOD_SLOTS.to_u64())
                 other.denied_svcs[40u64] = 1u64 << abi_vtable.SVC_SAVE
                 other.has_unlogged_denials = true
                 rt_slot_put<HostBridge>(bh, move other)
@@ -6134,6 +6135,7 @@ test "svc_dispatch_hot_zero_alloc_ui_owner_swap_and_spill" {
 
         // Verify exact message bytes, attribution, and intact HostBridge slot/meta IDs.
         let b_chk: HostBridge = rt_slot_take<HostBridge>(bh)
+        rt_bridge_ensure_slot_len(mut b_chk, MAX_MOD_SLOTS.to_u64())
         assert b_chk.active_mod_id == long_parent
         assert b_chk.active_mod_slot == NO_ACTIVE_MOD_SLOT
         assert b_chk.mod_ids[slot_diff.to_u64()] == long_child
@@ -13041,6 +13043,7 @@ test "input_actions_and_input_write_isolation_flush_denial_and_cleanup" {
         assert lt_raw_mrt_call(abi_vtable.SVC_INPUT_WRITE, slot_b, marrow.OP_INPUT_WRITE_TURN_VIEW, turn_b, mut empty_out) == abi_vtable.SVC_ERR_OK
         {
             let bf: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_bridge_ensure_slot_len(mut bf, MAX_MOD_SLOTS.to_u64())
             assert rt_flush_pending_input_write(mut bf)
             // Second flush with unchanged hold and drained clicks/turns emits nothing.
             assert rt_flush_pending_input_write(mut bf)
@@ -13066,6 +13069,7 @@ test "input_actions_and_input_write_isolation_flush_denial_and_cleanup" {
         assert lt_raw_mrt_call(abi_vtable.SVC_INPUT_WRITE, slot_b, marrow.OP_INPUT_WRITE_TURN_VIEW, turn_b, mut empty_out) == abi_vtable.SVC_ERR_OK
         {
             let bf: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_bridge_ensure_slot_len(mut bf, MAX_MOD_SLOTS.to_u64())
             bf.screen_open = true
             assert rt_flush_pending_input_write(mut bf)
             bf.screen_open = false
@@ -13086,6 +13090,7 @@ test "input_actions_and_input_write_isolation_flush_denial_and_cleanup" {
         for bi in 0..3u64 {
             {
                 let bf: HostBridge = rt_slot_take<HostBridge>(bh)
+                rt_bridge_ensure_slot_len(mut bf, MAX_MOD_SLOTS.to_u64())
                 if bi < 2u64 { bf.bot_input = use_input }
                 bf.screen_open = bi == 1u64
                 assert rt_flush_pending_input_write(mut bf)
@@ -13113,6 +13118,7 @@ test "input_actions_and_input_write_isolation_flush_denial_and_cleanup" {
         while si < 2u64 {
             {
                 let bf: HostBridge = rt_slot_take<HostBridge>(bh)
+                rt_bridge_ensure_slot_len(mut bf, MAX_MOD_SLOTS.to_u64())
                 bf.screen_open = screens[si]
                 assert rt_flush_pending_input_write(mut bf)
                 bf.screen_open = false
@@ -13137,6 +13143,7 @@ test "input_actions_and_input_write_isolation_flush_denial_and_cleanup" {
         defer RtC.mrt_free(fr)
         {
             let bf: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_bridge_ensure_slot_len(mut bf, MAX_MOD_SLOTS.to_u64())
             bf.frame_addr = fr
             rt_slot_put<HostBridge>(bh, move bf)
         }
@@ -13155,6 +13162,7 @@ test "input_actions_and_input_write_isolation_flush_denial_and_cleanup" {
         assert mrt_svc_dispatch(abi_vtable.SVC_INPUT_WRITE, 0u64, slot_b, marrow.OP_INPUT_WRITE_RESPAWN, 0u64, 0u32, 0u64, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
         {
             let bf: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_bridge_ensure_slot_len(mut bf, MAX_MOD_SLOTS.to_u64())
             assert bf.mod_screen_presses[slot_b.to_u64()] == 0u16
             assert !rt_input_write_press_screen(mut bf, slot_b, 0u16)
             assert !rt_input_write_press_screen(mut bf, slot_b, 1u16)
@@ -13166,6 +13174,7 @@ test "input_actions_and_input_write_isolation_flush_denial_and_cleanup" {
         assert lt_raw_mrt_call(abi_vtable.SVC_INPUT_WRITE, slot_b, marrow.OP_INPUT_WRITE_RESPAWN, "", mut pressed) == 1i32 && pressed[0u64] == 1u8
         {
             let bf: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_bridge_ensure_slot_len(mut bf, MAX_MOD_SLOTS.to_u64())
             bf.screen_open = true
             // Unbound dual client ring retains the still-shown press and reports false.
             bf.ring_routes.client_cmd = 0u64
@@ -13185,6 +13194,7 @@ test "input_actions_and_input_write_isolation_flush_denial_and_cleanup" {
         raw_write_u32(fr + wire.HF_MC_SCREEN_OPEN, 1u32)
         {
             let bf: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_bridge_ensure_slot_len(mut bf, MAX_MOD_SLOTS.to_u64())
             assert rt_flush_pending_input_write(mut bf)
             assert bf.mod_screen_presses[slot_b.to_u64()] == 0u16
             rt_slot_put<HostBridge>(bh, move bf)
@@ -13196,6 +13206,7 @@ test "input_actions_and_input_write_isolation_flush_denial_and_cleanup" {
         assert lt_raw_mrt_call(abi_vtable.SVC_INPUT_WRITE, slot_b, marrow.OP_INPUT_WRITE_LEAVE_BED, "", mut pressed) == 1i32 && pressed[0u64] == 1u8
         {
             let bf: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_bridge_ensure_slot_len(mut bf, MAX_MOD_SLOTS.to_u64())
             assert rt_flush_pending_input_write(mut bf)
             bf.screen_open = false
             rt_slot_put<HostBridge>(bh, move bf)
@@ -13222,6 +13233,7 @@ test "input_actions_and_input_write_isolation_flush_denial_and_cleanup" {
         quarantine_slot(mut ldr, slot_b, "boom")
         {
             let bc: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_bridge_ensure_slot_len(mut bc, MAX_MOD_SLOTS.to_u64())
             assert bc.mod_held_actions[slot_b.to_u64()] == 0u32
             assert bc.mod_click_actions[slot_b.to_u64()] == 0u32
             assert bc.mod_screen_presses[slot_b.to_u64()] == 0u16
@@ -13238,6 +13250,7 @@ test "input_actions_and_input_write_isolation_flush_denial_and_cleanup" {
         clear_bridge_input_write_range(slot_a, 1u32)
         {
             let bc: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_bridge_ensure_slot_len(mut bc, MAX_MOD_SLOTS.to_u64())
             assert bc.mod_held_union == 0u32
             assert bc.mod_click_actions[slot_a.to_u64()] == 0u32
             assert bc.mod_screen_presses[slot_a.to_u64()] == 0u16
@@ -13251,6 +13264,7 @@ test "input_actions_and_input_write_isolation_flush_denial_and_cleanup" {
         assert unload_bmod_slot(mut ldr, slot_a)
         {
             let bc: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_bridge_ensure_slot_len(mut bc, MAX_MOD_SLOTS.to_u64())
             assert bc.mod_held_union == 0u32
             assert bc.mod_screen_presses[slot_a.to_u64()] == 0u16
             assert rt_input_write_press_screen(mut bc, slot_a, RT_SCREEN_PRESS_LEAVE_BED)
@@ -17404,6 +17418,7 @@ test "issue_314_world_meta_and_server_address_vtable" {
 test "svc_ui_exclusions_swaps_fused_child_owner_mod_without_self_exclusion" {
     provide { sys.SysC, RtC } {
         let b0: HostBridge = HostBridge.new()
+        rt_bridge_ensure_slot_len(mut b0, MAX_MOD_SLOTS.to_u64())
         while b0.mod_ids.len() < 4u64 { b0.mod_ids.push("") }
         b0.mod_ids[1u64] = "jei"
         b0.mod_ids[2u64] = "mekanism"
@@ -17457,6 +17472,7 @@ test "svc_ui_exclusions_swaps_fused_child_owner_mod_without_self_exclusion" {
         assert ux.owner_mod == "fused_pack"
         rt_slot_put<ui.UiContext>(uh, move ux)
         let bx: HostBridge = rt_slot_take<HostBridge>(bh)
+        rt_bridge_ensure_slot_len(mut bx, MAX_MOD_SLOTS.to_u64())
         assert bx.mod_ids[1u64] == "jei"
         rt_slot_put<HostBridge>(bh, move bx)
     }

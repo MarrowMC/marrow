@@ -20,6 +20,7 @@ test "container_bridge comparator MRS1, vtable gating, null out_ptr safety, and 
         // 1. Offline bridge: publish on slot 3 ("drawers"), hopper inserts, unload slot 3,
         //    reload "drawers" on slot 7 -> pending delta retained, null out_ptr does not drop it.
         let b_off: HostBridge = HostBridge.new()
+        rt_bridge_ensure_slot_len(mut b_off, MAX_MOD_SLOTS.to_u64())
         b_off.is_headless_sim = true
         while b_off.mod_ids.len() < 16u64 {
             b_off.mod_ids.push("")
@@ -52,6 +53,7 @@ test "container_bridge comparator MRS1, vtable gating, null out_ptr safety, and 
         {
             let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh_off)
             let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            rt_bridge_ensure_slot_len(mut sl[0u64], MAX_MOD_SLOTS.to_u64())
             assert marrow.sim_container_hopper_insert_locked(mut sl[0u64].sim, 0i32, 4i32, 64i32, -2i32, 0u16, 1u8, 0x55u64, 0u32, 1u32, 64u32) == 1u32
             reset_bridge_slot_in(mut sl[0u64], 3u32)
             // Hopper insert rejected while unloaded.
@@ -82,6 +84,7 @@ test "container_bridge comparator MRS1, vtable gating, null out_ptr safety, and 
         // 2. Live bridge: comparator_set stages & coalesces RT_REDSTONE_OP_COMPARATOR_SET (3),
         //    client-hook calls return SVC_ERR_DENIED, and live unload stages zero-alloc.
         let b_live: HostBridge = HostBridge.new()
+        rt_bridge_ensure_slot_len(mut b_live, MAX_MOD_SLOTS.to_u64())
         b_live.world_borrowed = true
         b_live.is_headless_sim = false
         b_live.frame_addr = f_addr

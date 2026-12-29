@@ -777,6 +777,13 @@ test "rt_domain_scoped_state_handles_gating_isolation_and_reset" {
         // Use a high slot (> 256) to verify heap-backed Vec sizing tracks MAX_MOD_SLOTS (1024).
         let slot: u32 = 700u32
         RtC.mrt_slot_caps_set(slot, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_HAS_JOBS)
+        {
+            let bh_init: u64 = bridge_handle()
+            let bi_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh_init)
+            let bi_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bi_bx)
+            rt_bridge_ensure_slot_len(mut bi_sl[0u64], slot.to_u64() + 1u64)
+            rt_box_put<HostBridge>(bh_init, move bi_bx)
+        }
 
         // Exclusive/lifecycle context (no active domain): SHARED, CLIENT, SERVER all allowed and isolated.
         assert dl_dom_set_call(slot, marrow.STATE_DOMAIN_SHARED, 0x111u64, in_a, out_a) == 1i32
@@ -854,6 +861,7 @@ test "rt_domain_scoped_state_handles_gating_isolation_and_reset" {
         rt_box_put<RuntimeCore>(ch, move c_bx)
         let b4: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b4s: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b4)
+        rt_bridge_ensure_slot_len(mut b4s[0u64], MAX_MOD_SLOTS.to_u64())
         assert rt_state_handle_get_domain(b4s[0u64], slot, marrow.STATE_DOMAIN_SHARED) == 0u64
         assert rt_state_handle_get_domain(b4s[0u64], slot, marrow.STATE_DOMAIN_CLIENT) == 0u64
         assert rt_state_handle_get_domain(b4s[0u64], slot, marrow.STATE_DOMAIN_SERVER) == 0u64
@@ -931,6 +939,12 @@ test "issue_1995_state_drop_denied_domain_is_safe_noop" {
             vtable_addr: 1u64, host_ctx: 0u64, mod_slot: slot, granted_caps: abi_vtable.SVC_BIT_CORE,
         }
         let bh: u64 = bridge_handle()
+        {
+            let bi: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let bis: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bi)
+            rt_bridge_ensure_slot_len(mut bis[0u64], slot.to_u64() + 1u64)
+            rt_box_put<HostBridge>(bh, move bi)
+        }
 
         provide { Dl1995Invoker(sh), marrow.BmodCoreLayer(ctx) } {
             // Seed both client and server state boxes in exclusive lifecycle context.
@@ -943,6 +957,7 @@ test "issue_1995_state_drop_denied_domain_is_safe_noop" {
             {
                 let b: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
                 let bs: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b)
+                rt_bridge_ensure_slot_len(mut bs[0u64], MAX_MOD_SLOTS.to_u64())
                 bs[0u64].is_server_hook = true
                 bs[0u64].active_hook_id = 25u16
                 rt_box_put<HostBridge>(bh, move b)
@@ -951,6 +966,7 @@ test "issue_1995_state_drop_denied_domain_is_safe_noop" {
             {
                 let b: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
                 let bs: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b)
+                rt_bridge_ensure_slot_len(mut bs[0u64], MAX_MOD_SLOTS.to_u64())
                 bs[0u64].is_server_hook = false
                 bs[0u64].active_hook_id = NO_ACTIVE_HOOK_ID
                 rt_box_put<HostBridge>(bh, move b)
@@ -965,6 +981,7 @@ test "issue_1995_state_drop_denied_domain_is_safe_noop" {
             {
                 let b: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
                 let bs: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b)
+                rt_bridge_ensure_slot_len(mut bs[0u64], MAX_MOD_SLOTS.to_u64())
                 bs[0u64].is_server_hook = false
                 bs[0u64].host_flags = wire.HOST_FLAG_SERVER
                 rt_box_put<HostBridge>(bh, move b)
@@ -973,6 +990,7 @@ test "issue_1995_state_drop_denied_domain_is_safe_noop" {
             {
                 let b: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
                 let bs: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b)
+                rt_bridge_ensure_slot_len(mut bs[0u64], MAX_MOD_SLOTS.to_u64())
                 bs[0u64].host_flags = 0u32
                 bs[0u64].active_hook_id = NO_ACTIVE_HOOK_ID
                 rt_box_put<HostBridge>(bh, move b)
@@ -995,6 +1013,7 @@ test "issue_1995_state_drop_denied_domain_is_safe_noop" {
             {
                 let b: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
                 let bs: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b)
+                rt_bridge_ensure_slot_len(mut bs[0u64], MAX_MOD_SLOTS.to_u64())
                 assert bs[0u64].svc_errors[slot.to_u64()].code == 0i32
                 rt_box_put<HostBridge>(bh, move b)
             }

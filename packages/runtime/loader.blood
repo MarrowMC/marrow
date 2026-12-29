@@ -1469,6 +1469,7 @@ pub fn activate_fused_sibling_slots(
     if activated == 0u32 {
         return 0u32
     }
+    rt_bridge_ensure_slot_len(mut bridge, base_slot.to_u64() + activated.to_u64())
     let i: u32 = 0u32
     while i < activated {
         rt_slot_mod_id_set(mut bridge, base_slot + i, siblings[i.to_u64()].id)
@@ -1590,9 +1591,16 @@ pub fn quarantine_slot(mut ldr: BmodLoader, slot: u32, reason: str) needs { RtC 
 /// `HostBridge.state_handles` and `mod_ids`, and unregisters all `PortBus` endpoints.
 /// Returns `true` when `slot` was within bounds.
 pub fn unload_bmod_slot(mut ldr: BmodLoader, slot: u32) -> bool needs { sys.SysC, RtC } {
-    let in_idx: u64 = slot.to_u64()
-    if in_idx >= ldr.slots.len() || slot >= MAX_MOD_SLOTS {
+    if slot >= MAX_MOD_SLOTS {
         return false
+    }
+    let in_idx: u64 = slot.to_u64()
+    if in_idx >= ldr.slots.len() {
+        job_pool_purge_slot(slot)
+        job_pool_unbind_slot(slot)
+        sync_slot_c_state(slot, false, false, 0u64)
+        reset_bridge_slot_state(slot)
+        return true
     }
     let root: u32 = loader_resolve_root_slot(ldr, slot)
     let idx: u64 = root.to_u64()
@@ -2319,6 +2327,7 @@ priv fn start_module(
             b_sl9[0u64].active_hook_id = 0u16
             set_init_hook = true
         }
+        rt_bridge_ensure_slot_len(mut b_sl9[0u64], slot.to_u64() + run_len.to_u64())
         let i: u32 = 0u32
         while i < run_len {
             rt_state_handle_reset(mut b_sl9[0u64], slot + i)
@@ -2761,6 +2770,13 @@ priv fn install_module_ex(
     }
     let run_len: u32 = if mods.len() > 0u64 { mods.len().to_u32() } else { 1u32 }
     loader_ensure_slot_len(mut ldr, idx + run_len.to_u64())
+    let bh_grow: u64 = bridge_handle()
+    if bh_grow != 0u64 {
+        let bg_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh_grow)
+        let bg_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bg_bx)
+        rt_bridge_ensure_slot_len(mut bg_sl[0u64], idx + run_len.to_u64())
+        rt_box_put<HostBridge>(bh_grow, move bg_bx)
+    }
     let running: bool = loader_pack_has_active_slot(ldr, slot)
     let pack_any_q: bool = loader_pack_has_quarantined_slot(ldr, slot)
     let prev_active: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())
@@ -5037,6 +5053,9 @@ priv fn svc_dispatch_core(
             if marrow.state_mismatch_warn_domain(msg) is .Some(dom) {
                 let b_bx_w: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
                 let b_sl_w: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx_w)
+                if mod_slot < MAX_MOD_SLOTS && mod_slot.to_u64() >= b_sl_w[0u64].state_mismatch_warned.len() {
+                    rt_bridge_ensure_slot_len(mut b_sl_w[0u64], mod_slot.to_u64() + 1u64)
+                }
                 let emit: bool = rt_state_mismatch_should_warn(mut b_sl_w[0u64], mod_slot, dom)
                 rt_box_put<HostBridge>(bh, move b_bx_w)
                 if !emit {
@@ -5723,6 +5742,9 @@ priv fn svc_dispatch_input_write(
     let b_sl36: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx36)
     if b_sl36[0u64].is_server_hook {
         return abi_vtable.SVC_ERR_DENIED
+    }
+    if mod_slot < MAX_MOD_SLOTS && mod_slot.to_u64() >= b_sl36[0u64].mod_held_actions.len() {
+        rt_bridge_ensure_slot_len(mut b_sl36[0u64], mod_slot.to_u64() + 1u64)
     }
     if op == marrow.OP_INPUT_WRITE_ACTION_SET_HELD {
         if in_bytes.len() != 5u64 { return abi_vtable.SVC_ERR_BAD_ARG }
@@ -12218,9 +12240,15 @@ priv fn svc_dispatch_with_handles(
 // call answers like any other failure, so without a log line the mod just seems to do nothing.
 // Service calls must not allocate, so the line itself is written by `queue_denial_logs`.
 priv fn note_denied_service(bh: u64, mod_slot: u32, svc_id: u32) {
+    if mod_slot >= MAX_MOD_SLOTS {
+        return
+    }
     let b_bx96: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
     defer rt_box_put<HostBridge>(bh, move b_bx96)
     let b_sl96: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx96)
+    if mod_slot.to_u64() >= b_sl96[0u64].denied_svcs.len() {
+        return
+    }
     let bit: u64 = 1u64 << svc_id
     let seen: u64 = b_sl96[0u64].denied_svcs[mod_slot.to_u64()]
     if (seen & (bit | (bit << 32u32))) == 0u64 {
@@ -12234,8 +12262,9 @@ priv fn queue_denial_logs(mut b: HostBridge) {
         return
     }
     b.has_unlogged_denials = false
+    let dlen: u32 = std.num.min<u64>(b.denied_svcs.len(), MAX_MOD_SLOTS.to_u64()).to_u32()
     let slot: u32 = 0u32
-    while slot < MAX_MOD_SLOTS {
+    while slot < dlen {
         if (b.denied_svcs[slot.to_u64()] & 0xFFFF_FFFFu64) == 0u64 {
             slot += 1u32
             continue

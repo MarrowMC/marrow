@@ -1935,6 +1935,9 @@ pub fn rt_gpu_queue_mesh_draw(
     mesh_id: u32,
     move instances: Vec<marrow.MeshInstance>,
 ) {
+    if owner_slot < MAX_MOD_SLOTS && owner_slot.to_u64() >= b.mrhi_dropped_instances.len() {
+        rt_bridge_ensure_slot_len(mut b, owner_slot.to_u64() + 1u64)
+    }
     let before: u64 = b.sim.mesh_draws.len()
     if b.mesh_draw_owners.len() > before {
         b.mesh_draw_owners.truncate(before)
@@ -2090,6 +2093,9 @@ pub fn rt_gpu_queue_particle_draw(
     tex_id: u32,
     move instances_32b: Vec<u8>,
 ) {
+    if owner_slot < MAX_MOD_SLOTS && owner_slot.to_u64() >= b.mrhi_dropped_instances.len() {
+        rt_bridge_ensure_slot_len(mut b, owner_slot.to_u64() + 1u64)
+    }
     let before: u64 = b.sim.particle_draws.len()
     if b.particle_draw_owners.len() > before {
         b.particle_draw_owners.truncate(before)
@@ -2185,6 +2191,9 @@ pub fn rt_gpu_queue_line_draw(
     move segments: Vec<marrow.BeamSegment>,
     additive: bool,
 ) {
+    if owner_slot < MAX_MOD_SLOTS && owner_slot.to_u64() >= b.mrhi_dropped_instances.len() {
+        rt_bridge_ensure_slot_len(mut b, owner_slot.to_u64() + 1u64)
+    }
     let before: u64 = b.sim.beam_draws.len()
     if b.beam_draw_owners.len() > before {
         b.beam_draw_owners.truncate(before)
@@ -2205,6 +2214,9 @@ pub fn rt_gpu_queue_beam_draw(
     move segments: Vec<marrow.BeamSegment>,
     additive: bool,
 ) {
+    if owner_slot < MAX_MOD_SLOTS && owner_slot.to_u64() >= b.mrhi_dropped_instances.len() {
+        rt_bridge_ensure_slot_len(mut b, owner_slot.to_u64() + 1u64)
+    }
     let before: u64 = b.sim.volumetric_beams.len()
     if b.volumetric_beam_owners.len() > before {
         b.volumetric_beam_owners.truncate(before)

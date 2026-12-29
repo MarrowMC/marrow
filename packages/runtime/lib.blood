@@ -1373,6 +1373,7 @@ priv fn is_builtin_mod_id(_mods: [ModMeta], _mod_id: str) -> bool {
 }
 
 priv fn ensure_mod_meta_len(mut core: RuntimeCore, mut b: HostBridge, target_len: u64) {
+    rt_bridge_ensure_slot_len(mut b, target_len)
     while b.mods.len() < target_len {
         let s: u32 = b.mods.len().to_u32()
         b.mods.push(ModMeta {

@@ -51,7 +51,9 @@ priv fn rtc_mark_slot_seen(mut b: HostBridge, mod_slot: u32, owner_key: u64) {
         let word: u64 = (mod_slot >> 6u32).to_u64()
         let bit: u64 = 1u64 << (mod_slot & 63u32).to_u64()
         b.container_slots_seen[word] = b.container_slots_seen[word] | bit
-        b.container_slot_owners[mod_slot.to_u64()] = owner_key
+        if mod_slot.to_u64() < b.container_slot_owners.len() {
+            b.container_slot_owners[mod_slot.to_u64()] = owner_key
+        }
     } else {
         b.container_unscoped_seen = true
     }
@@ -70,7 +72,7 @@ pub fn rt_container_unload_slot(mut b: HostBridge, slot: u32) {
         return
     }
     b.container_slots_seen[word] = b.container_slots_seen[word] & (~bit)
-    let owner: u64 = b.container_slot_owners[slot.to_u64()]
+    let owner: u64 = if slot.to_u64() < b.container_slot_owners.len() { b.container_slot_owners[slot.to_u64()] } else { 0u64 }
     if owner == 0u64 {
         return
     }
@@ -155,7 +157,7 @@ pub fn rt_flush_pending_container_unloads(mut b: HostBridge) -> u64 needs { sys.
                 let bit: u64 = 1u64 << k
                 if (mask & bit) != 0u64 {
                     let idx: u64 = w * 64u64 + k
-                    let owner: u64 = b.container_slot_owners[idx]
+                    let owner: u64 = if idx < b.container_slot_owners.len() { b.container_slot_owners[idx] } else { 0u64 }
                     if owner == 0u64 {
                         b.pending_container_unloads[w] = b.pending_container_unloads[w] & (~bit)
                     } else {
@@ -263,12 +265,18 @@ pub fn rtw_container_publish_slot_for(
             return marrow.published_slot_result_status(marrow.PUBLISHED_SLOT_UNAVAILABLE)
         }
         if res.is_ok() {
+            if mod_slot < MAX_MOD_SLOTS && mod_slot.to_u64() >= b.container_slot_owners.len() {
+                rt_bridge_ensure_slot_len(mut b, mod_slot.to_u64() + 1u64)
+            }
             rtc_mark_slot_seen(mut b, mod_slot, owner)
         }
         return res
     }
     let res: marrow.PublishedSlotResult = marrow.sim_container_publish_slot_locked(mut b.sim, owner, dim, x, y, z, spec)
     if res.is_ok() {
+        if mod_slot < MAX_MOD_SLOTS && mod_slot.to_u64() >= b.container_slot_owners.len() {
+            rt_bridge_ensure_slot_len(mut b, mod_slot.to_u64() + 1u64)
+        }
         rtc_mark_slot_seen(mut b, mod_slot, owner)
     }
     res

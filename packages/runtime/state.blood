@@ -2284,7 +2284,81 @@ pub fn default_mod_metas() -> Vec<ModMeta> {
     Vec.new<ModMeta>()
 }
 
-/// Constructs an empty `HostBridge`.
+priv fn rt_grow_u8_vec(mut v: Vec<u8>, target: u64, fill: u8) {
+    if v.len() < target {
+        v.reserve(target - v.len())
+        while v.len() < target { v.push(fill) }
+    }
+}
+
+priv fn rt_grow_u16_vec(mut v: Vec<u16>, target: u64, fill: u16) {
+    if v.len() < target {
+        v.reserve(target - v.len())
+        while v.len() < target { v.push(fill) }
+    }
+}
+
+priv fn rt_grow_u32_vec(mut v: Vec<u32>, target: u64, fill: u32) {
+    if v.len() < target {
+        v.reserve(target - v.len())
+        while v.len() < target { v.push(fill) }
+    }
+}
+
+priv fn rt_grow_u64_vec(mut v: Vec<u64>, target: u64, fill: u64) {
+    if v.len() < target {
+        v.reserve(target - v.len())
+        while v.len() < target { v.push(fill) }
+    }
+}
+
+priv fn rt_grow_f32_vec(mut v: Vec<f32>, target: u64, fill: f32) {
+    if v.len() < target {
+        v.reserve(target - v.len())
+        while v.len() < target { v.push(fill) }
+    }
+}
+
+/// Grows all 18 per-mod-slot vectors on `b` in lockstep to at least `min(min_len, MAX_MOD_SLOTS)`
+/// default-initialized entries so `@budget(max_heap_allocs: 0)` service, input, and render paths
+/// never allocate for any materialized mod slot.
+pub fn rt_bridge_ensure_slot_len(mut b: HostBridge, min_len: u64) {
+    let target: u64 = std.num.min<u64>(min_len, MAX_MOD_SLOTS.to_u64())
+    if target == 0u64 {
+        return
+    }
+    rt_grow_u32_vec(mut b.mod_held_actions, target, 0u32)
+    rt_grow_u32_vec(mut b.mod_click_actions, target, 0u32)
+    rt_grow_u16_vec(mut b.mod_screen_presses, target, 0u16)
+    rt_grow_f32_vec(mut b.mod_turn_dyaw, target, 0.0f32)
+    rt_grow_f32_vec(mut b.mod_turn_dpitch, target, 0.0f32)
+    rt_grow_u32_vec(mut b.mod_held_movement, target, 0u32)
+    rt_grow_u64_vec(mut b.state_handles, target, 0u64)
+    rt_grow_u64_vec(mut b.client_state_handles, target, 0u64)
+    rt_grow_u64_vec(mut b.server_state_handles, target, 0u64)
+    rt_grow_u8_vec(mut b.state_mismatch_warned, target, 0u8)
+    rt_grow_u64_vec(mut b.denied_svcs, target, 0u64)
+    if b.svc_errors.len() < target {
+        b.svc_errors.reserve(target - b.svc_errors.len())
+        while b.svc_errors.len() < target {
+            b.svc_errors.push(svc_error_record_empty())
+        }
+    }
+    if b.mod_ids.len() < target {
+        b.mod_ids.reserve(target - b.mod_ids.len())
+        while b.mod_ids.len() < target {
+            b.mod_ids.push("")
+        }
+    }
+    rt_grow_u32_vec(mut b.mrhi_dropped_instances, target, 0u32)
+    rt_grow_u32_vec(mut b.mrhi_dropped_particles, target, 0u32)
+    rt_grow_u32_vec(mut b.mrhi_pending_beam_drops, target, 0u32)
+    rt_grow_u32_vec(mut b.mrhi_dropped_beam_calls, target, 0u32)
+    rt_grow_u64_vec(mut b.container_slot_owners, target, 0u64)
+}
+
+/// Constructs an empty `HostBridge` whose 18 per-mod-slot arrays grow lazily on demand up to
+/// `MAX_MOD_SLOTS` (`1024`) via `rt_bridge_ensure_slot_len`.
 pub fn HostBridge.new() -> HostBridge {
     HostBridge {
         mc_version: wire.MC_26_1_2,
@@ -2322,11 +2396,11 @@ pub fn HostBridge.new() -> HostBridge {
         view_yaw: 0.0f32,
         view_pitch: 0.0f32,
         has_view_angles: false,
-        mod_held_actions: Vec.filled<u32>(MAX_MOD_SLOTS.to_u64(), 0u32),
-        mod_click_actions: Vec.filled<u32>(MAX_MOD_SLOTS.to_u64(), 0u32),
-        mod_screen_presses: Vec.filled<u16>(MAX_MOD_SLOTS.to_u64(), 0u16),
-        mod_turn_dyaw: Vec.filled<f32>(MAX_MOD_SLOTS.to_u64(), 0.0f32),
-        mod_turn_dpitch: Vec.filled<f32>(MAX_MOD_SLOTS.to_u64(), 0.0f32),
+        mod_held_actions: Vec.new<u32>(),
+        mod_click_actions: Vec.new<u32>(),
+        mod_screen_presses: Vec.new<u16>(),
+        mod_turn_dyaw: Vec.new<f32>(),
+        mod_turn_dpitch: Vec.new<f32>(),
         mod_input_dirty_words: [0u64; 16],
         mod_input_dirty_mask: 0u16,
         mod_screen_press_words: [0u64; 16],
@@ -2334,7 +2408,7 @@ pub fn HostBridge.new() -> HostBridge {
         mod_held_union: 0u32,
         mod_held_action_counts: [0u16; 32],
         last_sent_hold_mask: 0u32,
-        mod_held_movement: Vec.filled<u32>(MAX_MOD_SLOTS.to_u64(), 0u32),
+        mod_held_movement: Vec.new<u32>(),
         mod_held_movement_union: 0u32,
         mod_held_movement_counts: [0u16; 8],
         mod_move_clear_pending: [0u64; 16],
@@ -2405,15 +2479,15 @@ pub fn HostBridge.new() -> HostBridge {
         dirty_saves: save.DirtySaveTracker.new(),
         world_borrowed: false,
         warned_entity_mirror_unwired: false,
-        state_handles: Vec.filled<u64>(MAX_MOD_SLOTS.to_u64(), 0u64),
-        client_state_handles: Vec.filled<u64>(MAX_MOD_SLOTS.to_u64(), 0u64),
-        server_state_handles: Vec.filled<u64>(MAX_MOD_SLOTS.to_u64(), 0u64),
-        state_mismatch_warned: Vec.filled<u8>(MAX_MOD_SLOTS.to_u64(), 0u8),
-        denied_svcs: Vec.filled<u64>(MAX_MOD_SLOTS.to_u64(), 0u64),
+        state_handles: Vec.new<u64>(),
+        client_state_handles: Vec.new<u64>(),
+        server_state_handles: Vec.new<u64>(),
+        state_mismatch_warned: Vec.new<u8>(),
+        denied_svcs: Vec.new<u64>(),
         has_unlogged_denials: false,
-        svc_errors: Vec.filled<SvcErrorRecord>(MAX_MOD_SLOTS.to_u64(), svc_error_record_empty()),
+        svc_errors: Vec.new<SvcErrorRecord>(),
         has_unlogged_svc_errors: false,
-        mod_ids: empty_slot_mod_ids(),
+        mod_ids: Vec.new<str>(),
         port_bus: world_mirror.PortBus.with_capacity(4u64),
         pending_mesh_uploads: Vec.new<marrow.MeshUploadV32>(),
         light_draw_owners: Vec.new<u32>(),
@@ -2458,13 +2532,13 @@ pub fn HostBridge.new() -> HostBridge {
         mrhi_overflow_frames: 0u64,
         mrhi_overflow_peak: 0u64,
         mrhi_overflow_dropped_total: 0u64,
-        mrhi_dropped_instances: Vec.filled<u32>(MAX_MOD_SLOTS.to_u64(), 0u32),
+        mrhi_dropped_instances: Vec.new<u32>(),
         mrhi_dropped_instances_any: false,
-        mrhi_dropped_particles: Vec.filled<u32>(MAX_MOD_SLOTS.to_u64(), 0u32),
+        mrhi_dropped_particles: Vec.new<u32>(),
         mrhi_dropped_particles_any: false,
-        mrhi_pending_beam_drops: Vec.filled<u32>(MAX_MOD_SLOTS.to_u64(), 0u32),
+        mrhi_pending_beam_drops: Vec.new<u32>(),
         mrhi_pending_beam_drops_any: false,
-        mrhi_dropped_beam_calls: Vec.filled<u32>(MAX_MOD_SLOTS.to_u64(), 0u32),
+        mrhi_dropped_beam_calls: Vec.new<u32>(),
         mrhi_dropped_beam_calls_any: false,
         terrain_host_pass_active: false,
         warned_terrain_region_unwired: false,
@@ -2480,7 +2554,7 @@ pub fn HostBridge.new() -> HostBridge {
         act_unscoped_seen: false,
         container_slots_seen: [0u64; 16],
         pending_container_unloads: [0u64; 16],
-        container_slot_owners: Vec.filled<u64>(MAX_MOD_SLOTS.to_u64(), 0u64),
+        container_slot_owners: Vec.new<u64>(),
         container_unscoped_seen: false,
         pending_container_unload_all: false,
         cmd_results: cmd_result_bridge_state_new(),
@@ -2712,10 +2786,17 @@ pub fn rt_state_handle_get(b: HostBridge, slot: u32) -> u64 {
 
 /// Stores `handle` in the per-mod-slot state handle slot for `slot` (no-op if out of range).
 pub fn rt_state_handle_set(mut b: HostBridge, slot: u32, handle: u64) {
-    let idx: u64 = slot.to_u64()
-    if idx < b.state_handles.len() {
-        b.state_handles[idx] = handle
+    if slot >= MAX_MOD_SLOTS {
+        return
     }
+    let idx: u64 = slot.to_u64()
+    if handle == 0u64 && idx >= b.state_handles.len() {
+        return
+    }
+    if idx >= b.state_handles.len() {
+        rt_bridge_ensure_slot_len(mut b, idx + 1u64)
+    }
+    b.state_handles[idx] = handle
 }
 
 /// Returns `true` when `req_domain` (`marrow.STATE_DOMAIN_*`) may be accessed under the
@@ -3962,15 +4043,6 @@ pub fn rt_flush_pending_chats(mut b: HostBridge) -> u64 needs { sys.SysC } {
     pushed
 }
 
-priv fn empty_slot_mod_ids() -> Vec<str> {
-    let out: Vec<str> = Vec.with_capacity<str>(MAX_MOD_SLOTS.to_u64())
-    let i: u32 = 0u32
-    while i < MAX_MOD_SLOTS {
-        out.push("")
-        i += 1u32
-    }
-    out
-}
 
 /// Returns the per-mod-slot canonical mod ID stored for `slot`, or `""` if unset or out of range.
 pub fn rt_slot_mod_id_get(b: HostBridge, slot: u32) -> str {
@@ -3984,10 +4056,17 @@ pub fn rt_slot_mod_id_get(b: HostBridge, slot: u32) -> str {
 
 /// Stores `mod_id` in the per-mod-slot ID table for `slot` (no-op if out of range).
 pub fn rt_slot_mod_id_set(mut b: HostBridge, slot: u32, mod_id: str) {
-    let idx: u64 = slot.to_u64()
-    if idx < b.mod_ids.len() {
-        b.mod_ids[idx] = mod_id.clone()
+    if slot >= MAX_MOD_SLOTS {
+        return
     }
+    let idx: u64 = slot.to_u64()
+    if mod_id.len() == 0u64 && idx >= b.mod_ids.len() {
+        return
+    }
+    if idx >= b.mod_ids.len() {
+        rt_bridge_ensure_slot_len(mut b, idx + 1u64)
+    }
+    b.mod_ids[idx] = mod_id.clone()
 }
 
 /// Clears the per-mod-slot ID stored for `slot` back to `""` (no-op if out of range).
@@ -12702,6 +12781,8 @@ pub fn ensure_agent_mod_health(mut core: RuntimeCore) {
 
 /// Ensures `bridge.mods` contains an entry for every slot up to `count` and syncs `agent.mod_ids`.
 pub fn sync_mod_tables(mut core: RuntimeCore, mut bridge: HostBridge) {
+    let b_need: u64 = if core.loader.slots.len() > core.mod_count.to_u64() { core.loader.slots.len() } else { core.mod_count.to_u64() }
+    rt_bridge_ensure_slot_len(mut bridge, b_need)
     while bridge.mods.len() < core.mod_count.to_u64() {
         let s: u32 = bridge.mods.len().to_u32()
         bridge.mods.push(ModMeta {

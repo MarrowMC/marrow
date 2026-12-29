@@ -4479,6 +4479,7 @@ test "mrhi OP_GPU_DROPPED_INSTANCES vtable isolation, server gate, submit drop, 
         {
             let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            rt_bridge_ensure_slot_len(mut sl[0u64], MAX_MOD_SLOTS.to_u64())
             sl[0u64].is_server_hook = true
             assert mrhi_t_dropped_read_zero_alloc(sl[0u64], 7u32) == 0u32
             rt_box_put<HostBridge>(bh, move bx)
@@ -4487,6 +4488,7 @@ test "mrhi OP_GPU_DROPPED_INSTANCES vtable isolation, server gate, submit drop, 
         {
             let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            rt_bridge_ensure_slot_len(mut sl[0u64], MAX_MOD_SLOTS.to_u64())
             sl[0u64].is_server_hook = false
             sl[0u64].host_flags = wire.HOST_FLAG_SERVER
             assert mrhi_t_dropped_read_zero_alloc(sl[0u64], 7u32) == 0u32
@@ -4496,6 +4498,7 @@ test "mrhi OP_GPU_DROPPED_INSTANCES vtable isolation, server gate, submit drop, 
         {
             let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            rt_bridge_ensure_slot_len(mut sl[0u64], MAX_MOD_SLOTS.to_u64())
             sl[0u64].host_flags = 0u32
             // Reload/unload clear via rt_lod_clear_slot clears slot 7 only, leaving last_slot intact.
             let _ = rt_lod_clear_slot(mut sl[0u64], 7u32)
@@ -4510,6 +4513,7 @@ test "mrhi OP_GPU_DROPPED_INSTANCES vtable isolation, server gate, submit drop, 
         {
             let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            rt_bridge_ensure_slot_len(mut sl[0u64], MAX_MOD_SLOTS.to_u64())
             mrhi_t_dropped_clear_slot_zero_alloc(mut sl[0u64], 7u32)
             rt_box_put<HostBridge>(bh, move bx)
         }
@@ -4526,6 +4530,7 @@ test "mrhi OP_GPU_DROPPED_INSTANCES vtable isolation, server gate, submit drop, 
         {
             let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            rt_bridge_ensure_slot_len(mut sl[0u64], MAX_MOD_SLOTS.to_u64())
             sl[0u64].ring_routes.client_cmd = tiny_cc
             rt_box_put<HostBridge>(bh, move bx)
         }
@@ -4550,6 +4555,7 @@ test "mrhi OP_GPU_DROPPED_INSTANCES vtable isolation, server gate, submit drop, 
         {
             let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            rt_bridge_ensure_slot_len(mut sl[0u64], MAX_MOD_SLOTS.to_u64())
             rt_lod_clear_all(mut sl[0u64], false)
             assert mrhi_t_dropped_read_zero_alloc(sl[0u64], 1u32) == 0u32
             sl[0u64].mrhi_dropped_instances[3u64] = 12u32
@@ -5053,6 +5059,7 @@ test "issue_2024_mrhi_OP_GPU_DROPPED_PARTICLES_vtable_isolation_and_clear" {
         {
             let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            rt_bridge_ensure_slot_len(mut sl[0u64], MAX_MOD_SLOTS.to_u64())
             rt_gpu_queue_particle_draw(mut sl[0u64], 9u32, 1u8, 77u32, move p15)
             rt_box_put<HostBridge>(bh, move bx)
         }
@@ -5078,6 +5085,7 @@ test "issue_2024_mrhi_OP_GPU_DROPPED_PARTICLES_vtable_isolation_and_clear" {
         {
             let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            rt_bridge_ensure_slot_len(mut sl[0u64], MAX_MOD_SLOTS.to_u64())
             sl[0u64].is_server_hook = true
             assert mrhi_t_dropped_particles_read_zero_alloc(sl[0u64], 5u32) == 0u32
             rt_box_put<HostBridge>(bh, move bx)
@@ -5086,6 +5094,7 @@ test "issue_2024_mrhi_OP_GPU_DROPPED_PARTICLES_vtable_isolation_and_clear" {
         {
             let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            rt_bridge_ensure_slot_len(mut sl[0u64], MAX_MOD_SLOTS.to_u64())
             sl[0u64].is_server_hook = false
             sl[0u64].host_flags = wire.HOST_FLAG_SERVER
             assert mrhi_t_dropped_particles_read_zero_alloc(sl[0u64], 5u32) == 0u32
@@ -5095,6 +5104,7 @@ test "issue_2024_mrhi_OP_GPU_DROPPED_PARTICLES_vtable_isolation_and_clear" {
         {
             let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            rt_bridge_ensure_slot_len(mut sl[0u64], MAX_MOD_SLOTS.to_u64())
             sl[0u64].host_flags = 0u32
             sl[0u64].mrhi_dropped_particles[6u64] = 11u32
             let _ = rt_lod_clear_slot(mut sl[0u64], 5u32)

@@ -39,6 +39,7 @@ test "exec_cmd_req and exec_cmd_take gate caps, quarantine, side, sim_cmd_mode, 
             sys.SysC.msys_mem_free(out_addr)
         }
         let b: HostBridge = HostBridge.new()
+        rt_bridge_ensure_slot_len(mut b, MAX_MOD_SLOTS.to_u64())
         b.is_headless_sim = true
         while b.mod_ids.len() < 16u64 {
             b.mod_ids.push("")

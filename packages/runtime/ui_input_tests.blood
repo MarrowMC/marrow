@@ -1578,6 +1578,7 @@ test "ui_vtable_text_edit_no_wrap_and_scroll_round_trip" {
         defer RtC.mrt_slot_caps_set(slot_b, 0u64, 0u32)
 
         let nb: HostBridge = HostBridge.new()
+        rt_bridge_ensure_slot_len(mut nb, MAX_MOD_SLOTS.to_u64())
         while nb.mod_ids.len() <= slot_b.to_u64() {
             nb.mod_ids.push("")
         }

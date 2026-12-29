@@ -262,6 +262,7 @@ test "pillar_k_pw_ui_item_ex_hud2d_dispatch_flags_tint_clip_and_validation" {
         }
 
         let nb: HostBridge = HostBridge.new()
+        rt_bridge_ensure_slot_len(mut nb, MAX_MOD_SLOTS.to_u64())
         while nb.mod_ids.len() <= 1u64 { nb.mod_ids.push("") }
         nb.mod_ids[1u64] = "extendeddrawers"
         rt_slot_put<HostBridge>(bh, move nb)

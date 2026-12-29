@@ -1232,3 +1232,61 @@ test "loader_free_slot_run_hint_and_hole_preservation" {
     assert loader_find_free_slot_run_from_inner(ldr, empty_owners, empty_ids, 1u32, MAX_MOD_SLOTS).is_none()
     assert !loader_slot_run_is_free_inner(ldr, empty_owners, empty_ids, MAX_MOD_SLOTS - 1u32, 2u32)
 }
+
+test "host_bridge_new_starts_empty_and_grows_lazily" {
+    let b: HostBridge = HostBridge.new()
+    assert b.mod_held_actions.len() == 0u64
+    assert b.mod_click_actions.len() == 0u64
+    assert b.mod_screen_presses.len() == 0u64
+    assert b.mod_turn_dyaw.len() == 0u64
+    assert b.mod_turn_dpitch.len() == 0u64
+    assert b.mod_held_movement.len() == 0u64
+    assert b.state_handles.len() == 0u64
+    assert b.client_state_handles.len() == 0u64
+    assert b.server_state_handles.len() == 0u64
+    assert b.state_mismatch_warned.len() == 0u64
+    assert b.denied_svcs.len() == 0u64
+    assert b.svc_errors.len() == 0u64
+    assert b.mod_ids.len() == 0u64
+    assert b.mrhi_dropped_instances.len() == 0u64
+    assert b.mrhi_dropped_particles.len() == 0u64
+    assert b.mrhi_pending_beam_drops.len() == 0u64
+    assert b.mrhi_dropped_beam_calls.len() == 0u64
+    assert b.container_slot_owners.len() == 0u64
+
+    // Empty/zero writes on unmaterialized slots and out-of-range slots do not allocate.
+    assert rt_slot_mod_id_get(b, 0u32) == ""
+    assert rt_state_handle_get(b, 0u32) == 0u64
+    rt_slot_mod_id_set(mut b, 5u32, "")
+    rt_state_handle_set(mut b, 5u32, 0u64)
+    rt_slot_mod_id_set(mut b, MAX_MOD_SLOTS, "oob")
+    assert b.mod_ids.len() == 0u64 && b.state_handles.len() == 0u64
+
+    // One-slot growth via rt_slot_mod_id_set materializes all 18 arrays in lockstep with defaults.
+    rt_slot_mod_id_set(mut b, 0u32, "hud_only")
+    assert b.mod_ids.len() == 1u64 && b.mod_ids[0u64] == "hud_only"
+    assert b.svc_errors.len() == 1u64 && b.svc_errors[0u64] == svc_error_record_empty()
+    assert b.svc_errors[0u64].hook_id == NO_ACTIVE_HOOK_ID
+    assert b.mod_held_actions.len() == 1u64 && b.container_slot_owners.len() == 1u64
+    assert b.mrhi_dropped_instances.len() == 1u64 && b.denied_svcs.len() == 1u64
+
+    // Sparse high slot via rt_state_handle_set, and idempotent smaller ensure / retained high-water on reset.
+    rt_state_handle_set(mut b, 300u32, 0xBEEFu64)
+    assert b.state_handles.len() == 301u64 && rt_state_handle_get(b, 300u32) == 0xBEEFu64
+    assert b.mod_ids.len() == 301u64 && b.mod_ids[300u64] == ""
+    assert b.svc_errors[300u64] == svc_error_record_empty()
+    rt_bridge_ensure_slot_len(mut b, 8u64)
+    assert b.state_handles.len() == 301u64
+    rt_state_handle_reset(mut b, 300u32)
+    rt_slot_mod_id_clear(mut b, 0u32)
+    assert rt_state_handle_get(b, 300u32) == 0u64 && rt_slot_mod_id_get(b, 0u32) == ""
+    assert b.state_handles.len() == 301u64
+
+    // Clamps to MAX_MOD_SLOTS.
+    rt_bridge_ensure_slot_len(mut b, 9999u64)
+    assert b.mod_held_actions.len() == MAX_MOD_SLOTS.to_u64()
+    assert b.svc_errors.len() == MAX_MOD_SLOTS.to_u64()
+    assert b.mod_ids.len() == MAX_MOD_SLOTS.to_u64()
+    assert b.container_slot_owners.len() == MAX_MOD_SLOTS.to_u64()
+    assert b.mrhi_dropped_beam_calls.len() == MAX_MOD_SLOTS.to_u64()
+}

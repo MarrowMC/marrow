@@ -9,6 +9,7 @@ test "input_write_issue_3457_dirty_bitset_flush_order_retry_and_gui_drop" {
         assert dual_ring_init(ring_addr, ring_cap)
 
         let b: HostBridge = HostBridge.new()
+        rt_bridge_ensure_slot_len(mut b, MAX_MOD_SLOTS.to_u64())
         b.ring_routes.is_dual = true
         b.ring_routes.client_cmd = 0u64
 
@@ -74,6 +75,7 @@ test "input_write_issue_3457_dirty_bitset_flush_order_retry_and_gui_drop" {
 
 test "input_write_issue_3458_per_bit_holder_counts_actions_and_movement" {
     let b: HostBridge = HostBridge.new()
+    rt_bridge_ensure_slot_len(mut b, MAX_MOD_SLOTS.to_u64())
 
     // Two slots holding the same action bit; repeated press/release are idempotent.
     assert rt_input_write_set_held(mut b, 0u32, 3u32, true)

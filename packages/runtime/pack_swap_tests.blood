@@ -1378,6 +1378,7 @@ test "pack_swap_quarantine_enable_restart_and_disable_cleanup" {
                 let bh: u64 = bridge_handle()
                 let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
                 let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+                rt_bridge_ensure_slot_len(mut b_sl[0u64], MAX_MOD_SLOTS.to_u64())
                 assert rt_input_write_set_held(mut b_sl[0u64], 0u32, 0u32, true)
                 let sid: u32 = rt_audio_stream_open(mut b_sl[0u64], 0u32)
                 b_sl[0u64].hud.tooltip_target = .Some(marrow.HoveredTooltip {
@@ -1404,6 +1405,7 @@ test "pack_swap_quarantine_enable_restart_and_disable_cleanup" {
                 let bh: u64 = bridge_handle()
                 let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
                 let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+                rt_bridge_ensure_slot_len(mut b_sl[0u64], MAX_MOD_SLOTS.to_u64())
                 assert b_sl[0u64].mod_held_actions[0u64] == 0u32
                 assert !rt_audio_stream_close(mut b_sl[0u64], 0u32, stream_id)
                 assert b_sl[0u64].hud.tooltip_lines.len() == 1u64

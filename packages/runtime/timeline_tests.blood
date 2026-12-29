@@ -3228,6 +3228,7 @@ test "timeline_sim_sink_guards_sync_call_bridges_and_preserves_pending_flushes" 
         {
             let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            rt_bridge_ensure_slot_len(mut b_sl[0u64], MAX_MOD_SLOTS.to_u64())
             b_sl[0u64].world_borrowed = true
             b_sl[0u64].is_server_hook = true
             b_sl[0u64].host_sync_call_fn = spy_fn
