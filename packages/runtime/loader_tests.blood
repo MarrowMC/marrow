@@ -733,9 +733,9 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
             assert mrt_svc_dispatch(svc, 0u64, slot, max_op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_UNKNOWN_OP
             svc += 1u32
         }
-        assert total_ops == 1016u32
+        assert total_ops == 1017u32
 
-        // Contiguous Core opcodes through OP_CORE_TERRAIN_SCRATCH_PUT (0x0030) and bounds check at 0x0031.
+        // Contiguous Core opcodes through OP_CORE_TERRAIN_SCRATCH_DRAIN (0x0031) and bounds check at 0x0032.
         let core_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_CORE)
         assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_JOB_STATS) == core_bit
         assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_PREVIEW_CONFIG) == core_bit
@@ -757,7 +757,8 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
         assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_PLAN_GET) == core_bit
         assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_SCRATCH_TAKE) == core_bit
         assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_SCRATCH_PUT) == core_bit
-        assert required_cap_for_op(abi_vtable.SVC_CORE, 0x0031u32) == 0u64
+        assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_SCRATCH_DRAIN) == core_bit
+        assert required_cap_for_op(abi_vtable.SVC_CORE, 0x0032u32) == 0u64
 
         // Contiguous Assets opcodes through OP_ASSETS_READ_ASSET_RANGE (0x0204) and bounds check at 0x0205.
         let assets_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_ASSETS)

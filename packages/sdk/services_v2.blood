@@ -1114,6 +1114,12 @@ pub shareable service Core {
     fn terrain_scratch_take() -> Option<u64>
     /// Low-level worker-local scratch-handle release backing `marrow.terrain_scratch_release`.
     fn terrain_scratch_put(handle: u64) -> bool
+    /// Low-level post-drain bulk scratch-handle extraction backing `marrow.terrain_scratch_drop_all`.
+    /// Drains active terrain workers for the calling mod slot, clears every unleased parked scratch
+    /// handle (parallel slots `0..31` and `TERRAIN_WORKER_SERIAL_SLOT`) for the current mod
+    /// generation, writes the non-zero handles into `out_handles`, and returns the count written.
+    /// Returns `0` without clearing when `out_handles.len() < TERRAIN_WORKER_SCRATCH_SLOTS`.
+    fn terrain_scratch_drain(mut out_handles: [u64]) -> u32
     /// Emits an opaque, non-log developer event `(tag, payload)` to the bounded,
     /// drop-oldest loopback agent ring (`GET /dev-events`, including `stream=1`).
     /// Strictly gated on an active `--agent` control server: returns `false`

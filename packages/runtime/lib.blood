@@ -11923,8 +11923,11 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     // Domain 2 is held exclusively here, so any in-flight on_audio_tick has finished
     // and the timer thread joins cleanly without deadlock before modules shut down.
     rt_audio_tick_stop_and_join()
-    RtC.mrt_tw_shutdown()
+    // Quiesce parallel terrain workers before module shutdown while keeping parked scratch
+    // handles and slot generations intact so on_shutdown can call terrain_scratch_drop_all.
+    RtC.mrt_tw_quiesce_all()
     if RtC.mrt_slot_get(SLOT_CORE) == 0u64 {
+        RtC.mrt_tw_shutdown()
         wsave_async_shutdown()
         return
     }
@@ -12000,6 +12003,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     wsave_async_shutdown()
     worker_pool_shutdown()
     loader_shutdown_all(mut core_sl59[0u64].loader)
+    RtC.mrt_tw_shutdown()
     close_all_mmaps()
 
     core_sl59[0u64].initialized = false

@@ -19469,6 +19469,9 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-1015.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x518A3D684D6AA68DL, 0L, 5141, "0.3.23"),
             HostAbi.MC_26_4_1, true).ok(), "i2280: prior 1015-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-1016.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x3521C6CE09A65929L, 0L, 5141, "0.3.24"),
+            HostAbi.MC_26_4_1, true).ok(), "i2343: prior 1016-op SDK_SCHEMA_HASH stays compatible");
         checkEq(947, ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS, "i1917: sync op");
         checkEq(951, ServerPolicyCodec.SYNC_OP_PLAYER_STAT, "i1970: sync op");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_STAT), "i1970: 951 in range");

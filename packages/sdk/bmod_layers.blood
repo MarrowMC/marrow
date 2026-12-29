@@ -1984,6 +1984,26 @@ pub layer BmodCoreLayer(ctx: VtableCallCtx): Core needs { VtableInvoker } {
         wire.put_u64_le(mut req, 0u64, handle)
         bmod_call_bool(ctx, abi_vtable.SVC_CORE, OP_CORE_TERRAIN_SCRATCH_PUT, req)
     }
+    fn terrain_scratch_drain(mut out_handles: [u64]) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_CORE) || out_handles.len() < TERRAIN_WORKER_SCRATCH_SLOTS {
+            return 0u32
+        }
+        let empty: [u8; 0] = []
+        let resp: [u8; 268] = [0u8; 268]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_CORE, OP_CORE_TERRAIN_SCRATCH_DRAIN, empty, mut resp) else {
+            return 0u32
+        }
+        if n < 4u64 || n > TERRAIN_SCRATCH_DRAIN_RESP_BYTES { return 0u32 }
+        let cnt: u32 = wire.get_u32_le(resp, 0u64)
+        let cu: u64 = cnt.to_u64()
+        if cu > TERRAIN_WORKER_SCRATCH_SLOTS || 4u64 + cu * 8u64 != n { return 0u32 }
+        let i: u64 = 0u64
+        while i < cu {
+            out_handles[i] = wire.get_u64_le(resp, 4u64 + i * 8u64)
+            i += 1u64
+        }
+        cnt
+    }
     fn job_state_take() -> Option<u64> {
         if !bmod_can_call(ctx, abi_vtable.SVC_CORE) {
             return .None

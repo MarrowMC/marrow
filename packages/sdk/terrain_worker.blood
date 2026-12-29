@@ -22,8 +22,12 @@ pub const TERRAIN_PLAN_PUBLISH_REQ_BYTES: u64 = 28u64
 pub const TERRAIN_PLAN_PUBLISH_RESP_BYTES: u64 = 9u64
 /// Exact wire byte size of `OP_CORE_TERRAIN_PLAN_GET` request (`20 B`).
 pub const TERRAIN_PLAN_GET_REQ_BYTES: u64 = 20u64
+/// Total terrain-worker scratch slots per mod (`0..31` parallel plus `TERRAIN_WORKER_SERIAL_SLOT`).
+pub const TERRAIN_WORKER_SCRATCH_SLOTS: u64 = 33u64
 /// Exact wire byte size of `OP_CORE_TERRAIN_SCRATCH_TAKE` response (`9 B`: `ok:u8, handle:u64`).
 pub const TERRAIN_SCRATCH_TAKE_RESP_BYTES: u64 = 9u64
+/// Maximum (and required caller buffer) wire byte size of `OP_CORE_TERRAIN_SCRATCH_DRAIN` response (`268 B`: `count:u32, handles[0..33]:u64`).
+pub const TERRAIN_SCRATCH_DRAIN_RESP_BYTES: u64 = 268u64
 
 /// Per-chunk invocation context passed to `on_chunk_noise_worker`,
 /// `on_chunk_surface_worker`, and `on_chunk_carve_worker`.
@@ -563,8 +567,10 @@ pub fn terrain_scratch_release<T: std.Storable>(move lease: TerrainScratchLease<
     }
 }
 
-/// Drops the calling terrain worker's `T` scratch box (if present and of type `T`) and clears
-/// its slot handle. Call before unload or reload to reclaim large per-worker buffers promptly.
+/// Drops only the calling terrain worker's `T` scratch box (if present and of type `T`) and clears
+/// its slot handle. For mod-wide cleanup of all parked parallel slots and
+/// `TERRAIN_WORKER_SERIAL_SLOT`, call `terrain_scratch_drop_all<T>()` from `on_shutdown`,
+/// `on_world_load`, `on_world_save`, or the server pass of `on_config_reload`.
 /// Leaves a busy box untouched and clears a stale or foreign-type handle without dropping it.
 pub fn terrain_scratch_drop<T: std.Storable>() needs { TerrainWorker } {
     let .Some(h) = TerrainWorker.scratch_take_raw() else { return }
@@ -585,6 +591,41 @@ pub fn terrain_scratch_drop<T: std.Storable>() needs { TerrainWorker } {
             let _ = TerrainWorker.scratch_put_raw(0u64)
         },
     }
+}
+
+/// Drains active parallel terrain workers for the calling mod slot, then drops every unleased
+/// parked `T` scratch box across all parallel worker slots (`0..31`) and
+/// `TERRAIN_WORKER_SERIAL_SLOT` (`32`) owned by the current mod generation, returning the number
+/// of `T` boxes dropped.
+///
+/// Call from `on_shutdown`, `on_world_load`, `on_world_save`, or the server pass of
+/// `on_config_reload` (the client pass of `on_config_reload` and remote-session `on_shutdown`
+/// soft-return `0` for `.Both` mods). Denied inside parallel terrain workers, job workers, and
+/// audio ticks. Any in-flight worker releasing its lease while draining drops its own box inside
+/// `terrain_scratch_release`, and stale or foreign-type handles are cleared without dropping the
+/// wrong type.
+pub fn terrain_scratch_drop_all<T: std.Storable>() -> u32 needs { Core } {
+    let handles: [u64; 33] = [0u64; 33]
+    let n: u32 = Core.terrain_scratch_drain(mut handles)
+    let lim: u64 = if n.to_u64() <= TERRAIN_WORKER_SCRATCH_SLOTS { n.to_u64() } else { TERRAIN_WORKER_SCRATCH_SLOTS }
+    let dropped: u32 = 0u32
+    let i: u64 = 0u64
+    while i < lim {
+        let h: u64 = handles[i]
+        i += 1u64
+        if h == 0u64 { continue }
+        match std.hot.try_box_claim<T>(h) {
+            .Claimed { value } => {
+                let _: Option<T> = std.hot.try_box_put<T>(h, move value)
+                if std.hot.try_box_drop<T>(h) {
+                    dropped += 1u32
+                }
+            },
+            .Busy => (),
+            .Invalid => (),
+        }
+    }
+    dropped
 }
 
 // ---------------------------------------------------------------------------

@@ -91,11 +91,11 @@ pub struct SdkSchema {
     pub ops: Vec<SdkOpSpec>
 }
 
-/// Returns the canonical Marrow SDK v3 schema (17 services, 1016 opcodes).
+/// Returns the canonical Marrow SDK v3 schema (17 services, 1017 opcodes).
 pub fn canonical_sdk_schema() -> SdkSchema {
     let svcs: Vec<SdkServiceSpec> = Vec.with_capacity<SdkServiceSpec>(17u64)
-    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(1016u64)
-    svcs.push(SdkServiceSpec { id: 0u32, name: "Core", side: .Common, cap_bit: 1u64 << 0u64, op_count: 48u32 })
+    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(1017u64)
+    svcs.push(SdkServiceSpec { id: 0u32, name: "Core", side: .Common, cap_bit: 1u64 << 0u64, op_count: 49u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 1u32, name: "OP_CORE_TICK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 2u32, name: "OP_CORE_DT", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 3u32, name: "OP_CORE_WALL_TIME_NS", wire_rev: 1u32 })
@@ -144,6 +144,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 46u32, name: "OP_CORE_TERRAIN_PLAN_GET", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 47u32, name: "OP_CORE_TERRAIN_SCRATCH_TAKE", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 48u32, name: "OP_CORE_TERRAIN_SCRATCH_PUT", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 49u32, name: "OP_CORE_TERRAIN_SCRATCH_DRAIN", wire_rev: 1u32 })
     svcs.push(SdkServiceSpec { id: 1u32, name: "Input", side: .Client, cap_bit: 1u64 << 1u64, op_count: 28u32 })
     ops.push(SdkOpSpec { svc_id: 1u32, local_idx: 1u32, name: "OP_INPUT_KEY_DOWN", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 1u32, local_idx: 2u32, name: "OP_INPUT_MOUSE_POS", wire_rev: 1u32 })
@@ -1329,6 +1330,13 @@ pub fn sdk_compat_schema_hashes(schema: SdkSchema) -> Vec<u64> {
     let cur: u64 = sdk_schema_hash(schema)
     if cur != 0u64 {
         out.push(cur)
+    }
+    // 1016-opcode ABI v4 snapshot (17 services, prior main b70f62bde, #2280 WorldWrite.entity_animate).
+    let p1016_counts: [u32; 17] = [48u32, 28u32, 4u32, 22u32, 6u32, 180u32, 125u32, 250u32, 263u32, 6u32, 23u32, 22u32, 9u32, 11u32, 5u32, 6u32, 8u32]
+    if sdk_schema_hash_prefix(schema, p1016_counts) is .Some(h1016) {
+        if !out.contains(h1016) {
+            out.push(h1016)
+        }
     }
     // 1015-opcode ABI v4 snapshot (17 services, v0.3.23 / prior main 2fcfd0bb7, WorldWrite.write_chunk_biomes_batch).
     let p1015_counts: [u32; 17] = [48u32, 28u32, 4u32, 22u32, 6u32, 180u32, 125u32, 250u32, 262u32, 6u32, 23u32, 22u32, 9u32, 11u32, 5u32, 6u32, 8u32]
@@ -3916,7 +3924,7 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
 test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     let schema: SdkSchema = canonical_sdk_schema()
     assert schema.services.len() == 17u64
-    assert validate_sdk_schema(schema) == .Ok(1016u32)
+    assert validate_sdk_schema(schema) == .Ok(1017u32)
     assert sdk_schema_hash(schema) != 0u64
     let emitted: str = emit_sdk_opcodes(schema)
     assert emitted.contains("pub const OP_CORE_TICK: u32 = 0x0001u32")
@@ -4660,6 +4668,7 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_CORE_TERRAIN_PLAN_GET: u32 = 0x002Eu32")
     assert emitted.contains("pub const OP_CORE_TERRAIN_SCRATCH_TAKE: u32 = 0x002Fu32")
     assert emitted.contains("pub const OP_CORE_TERRAIN_SCRATCH_PUT: u32 = 0x0030u32")
+    assert emitted.contains("pub const OP_CORE_TERRAIN_SCRATCH_DRAIN: u32 = 0x0031u32")
     assert emitted.contains("pub const OP_GPU_DROPPED_PARTICLES: u32 = 0x067Au32")
     assert emitted.contains("pub const OP_GPU_DROPPED_BEAM_CALLS: u32 = 0x067Bu32")
     assert emitted.contains("pub const OP_WR_SERVER_TICK_STATE: u32 = 0x07F2u32")
@@ -4679,7 +4688,8 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_WW_WRITE_CHUNK_SECTIONS_BATCH: u32 = 0x010805u32")
     assert emitted.contains("pub const OP_WW_WRITE_CHUNK_BIOMES_BATCH: u32 = 0x010806u32")
     assert emitted.contains("pub const OP_WW_ENTITY_ANIMATE: u32 = 0x010807u32")
-    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 1016u32")
+    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 1017u32")
+    assert emitted.contains("0x3521C6CE09A65929u64 => true,")
     assert emitted.contains("0x518A3D684D6AA68Du64 => true,")
     assert emitted.contains("0xBCE9976A8AE5A7A5u64 => true,")
     assert emitted.contains("0xB30B428954BE358Du64 => true,")

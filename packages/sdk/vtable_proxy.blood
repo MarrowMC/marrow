@@ -3395,6 +3395,36 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             true
         })
     }
+    fn terrain_scratch_drain(mut out_handles: [u64]) -> u32 {
+        if out_handles.len() < TERRAIN_WORKER_SCRATCH_SLOTS {
+            return 0u32
+        }
+        let (cnt, snap): (u32, [u64; 33]) = std.sync.Shared.with_mutex<SimState, (u32, [u64; 33])>(s, |mut st: SimState| -> (u32, [u64; 33]) {
+            let buf: [u64; 33] = [0u64; 33]
+            let n: u32 = 0u32
+            let base: u64 = st.active_mod_slot.to_u64() << 8u64
+            let ws: u64 = 0u64
+            while ws < TERRAIN_WORKER_SCRATCH_SLOTS {
+                let key: u64 = base | ws
+                if !(st.terrain_worker.scratch_held.get(key) ?? false) {
+                    let h: u64 = st.terrain_worker.scratch_handles.get(key) ?? 0u64
+                    if h != 0u64 {
+                        let _ = st.terrain_worker.scratch_handles.insert(key, 0u64)
+                        buf[n.to_u64()] = h
+                        n += 1u32
+                    }
+                }
+                ws += 1u64
+            }
+            (n, buf)
+        })
+        let i: u64 = 0u64
+        while i < cnt.to_u64() {
+            out_handles[i] = snap[i]
+            i += 1u64
+        }
+        cnt
+    }
     fn job_state_take() -> Option<u64> {
         std.sync.Shared.with_mutex<SimState, Option<u64>>(s, |mut st: SimState| -> Option<u64> {
             if !st.jobs.enabled {

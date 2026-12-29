@@ -757,10 +757,18 @@ pub shareable extern service RtC {
     fn mrt_tw_scratch_take(mod_slot: u32, worker_slot: u32, dyn_gen: u32, mut out_handle: u64) -> i32 = "mrt_tw_scratch_take"
     /// Releases `(mod_slot, worker_slot)`'s scratch lease and stores `handle`.
     fn mrt_tw_scratch_put(mod_slot: u32, worker_slot: u32, dyn_gen: u32, handle: u64) -> i32 = "mrt_tw_scratch_put"
+    /// Drains active terrain workers for `mod_slot` and extracts/clears all unleased parked scratch handles for `(mod_slot, dyn_gen)` into `out_bytes` (`>= 264 B`).
+    fn mrt_tw_scratch_drain(mod_slot: u32, dyn_gen: u32, mut out_bytes: [u8]) -> u32 = "mrt_tw_scratch_drain"
+    /// Removes `slot` from parallel stage snapshots and drains its active terrain workers while keeping plans and parked scratch handles intact for `on_shutdown`.
+    fn mrt_tw_quiesce_slot(slot: u32) = "mrt_tw_quiesce_slot"
+    /// Disables parallel terrain dispatch and drains all active terrain workers while keeping plans and parked scratch handles intact for `on_shutdown`.
+    fn mrt_tw_quiesce_all() = "mrt_tw_quiesce_all"
     /// Drains active terrain workers for `slot` and clears its published plans and scratch handles.
     fn mrt_tw_drain_and_invalidate_slot(slot: u32) = "mrt_tw_drain_and_invalidate_slot"
-    /// Drains all active terrain workers, bumps `world_epoch`, and clears all plans and scratch handles.
+    /// Drains all active terrain workers, bumps `world_epoch`, and clears all plans (keeping parked scratch tagged with its old epoch for `mrt_tw_scratch_drain`).
     fn mrt_tw_drain_and_bump_world() = "mrt_tw_drain_and_bump_world"
+    /// Drains all active terrain workers, bumps `world_epoch`, and clears both plans and scratch tables.
+    fn mrt_tw_drain_and_reset_state() = "mrt_tw_drain_and_reset_state"
     /// Disables parallel terrain dispatch, drains all active workers, and resets all state.
     fn mrt_tw_shutdown() = "mrt_tw_shutdown"
     /// Pushes a terrain-worker trap record without acquiring `g_mrt_lock`.

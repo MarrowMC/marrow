@@ -20,13 +20,14 @@ priv const RT_TW_TRAP_HDR_BYTES: u64 = 16u64
 /// Maximum terrain-worker trap entries drained per tick.
 priv const RT_TW_TRAP_DRAIN_LIMIT: u32 = 32u32
 
-/// Returns `true` when `op` is one of the 4 `Core` terrain-plan / terrain-scratch opcodes.
+/// Returns `true` when `op` is one of the 5 `Core` terrain-plan / terrain-scratch opcodes.
 @budget(max_heap_allocs: 0)
 pub fn rt_tw_is_core_op(op: u32) -> bool {
     op == marrow.OP_CORE_TERRAIN_PLAN_PUBLISH
         || op == marrow.OP_CORE_TERRAIN_PLAN_GET
         || op == marrow.OP_CORE_TERRAIN_SCRATCH_TAKE
         || op == marrow.OP_CORE_TERRAIN_SCRATCH_PUT
+        || op == marrow.OP_CORE_TERRAIN_SCRATCH_DRAIN
 }
 
 /// Returns the `CHUNK_STAGE_*` ordinal (`3..=6`) for a terrain hook bit, or `0` otherwise.
@@ -638,6 +639,11 @@ priv fn rt_tw_soft_deny_reply(op: u32, out_ptr: u64, out_cap: u32) -> i32 needs 
         if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
         return svc_reply_u64(out_ptr, out_cap, 0u64)
     }
+    if op == marrow.OP_CORE_TERRAIN_SCRATCH_DRAIN {
+        if out_cap < marrow.TERRAIN_SCRATCH_DRAIN_RESP_BYTES.to_u32() { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        return svc_reply_u32(out_ptr, out_cap, 0u32)
+    }
     if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
     if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
     svc_reply_u8(out_ptr, out_cap, 0u8)
@@ -671,6 +677,7 @@ pub fn rt_tw_dispatch_core_serial(
         return abi_vtable.SVC_ERR_DENIED
     }
     let soft_deny: bool = false
+    let in_shutdown: bool = false
     {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
@@ -680,15 +687,24 @@ pub fn rt_tw_dispatch_core_serial(
         let is_ded: bool = (b_sl[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32
         let in_cfg: bool = b_sl[0u64].in_cfg_reload
         let init_id: u16 = std.u64.trailing_zeros(wire.HOOK_INIT).to_u16()
+        let shut_id: u16 = std.u64.trailing_zeros(wire.HOOK_SHUTDOWN).to_u16()
         let is_init: bool = b_sl[0u64].active_hook_id == init_id
+        let is_shut: bool = b_sl[0u64].active_hook_id == shut_id
+        in_shutdown = is_shut
         rt_box_put<HostBridge>(bh, move b_bx)
+        let shut_cleanup_op: bool = op == marrow.OP_CORE_TERRAIN_SCRATCH_DRAIN
+            || op == marrow.OP_CORE_TERRAIN_PLAN_PUBLISH
         if is_remote {
-            return abi_vtable.SVC_ERR_DENIED
-        }
-        if in_cfg && !is_srv && !is_ded {
+            if is_shut && op == marrow.OP_CORE_TERRAIN_SCRATCH_DRAIN {
+                // Soft-return 0 when a .Both mod runs on_shutdown while connected to a remote server.
+                soft_deny = true
+            } else {
+                return abi_vtable.SVC_ERR_DENIED
+            }
+        } else if in_cfg && !is_srv && !is_ded {
             // Soft-return empty/false on the client pass of on_config_reload (#1948) so .Both mods do not trap.
             soft_deny = true
-        } else if is_live && !is_srv && !is_ded && !is_init {
+        } else if is_live && !is_srv && !is_ded && !is_init && !(is_shut && shut_cleanup_op) {
             return abi_vtable.SVC_ERR_DENIED
         }
     }
@@ -706,6 +722,10 @@ pub fn rt_tw_dispatch_core_serial(
         let seed: u64 = wire.get_u64_le(req, 4u64)
         let drev: u64 = wire.get_u64_le(req, 12u64)
         let handle: u64 = wire.get_u64_le(req, 20u64)
+        if in_shutdown && handle != 0u64 {
+            // Allow terrain_plan_clear (handle == 0) during on_shutdown, never new plan publication.
+            return abi_vtable.SVC_ERR_DENIED
+        }
         let old_h: u64 = 0u64
         let ok: i32 = RtC.mrt_tw_plan_publish(mod_slot, dgen, dim, seed, drev, handle, mut old_h)
         let resp: [u8; 9] = [0u8; 9]
@@ -745,6 +765,16 @@ pub fn rt_tw_dispatch_core_serial(
         let h: u64 = wire.get_u64_le(req, 0u64)
         let ok: i32 = RtC.mrt_tw_scratch_put(mod_slot, wire.TERRAIN_WORKER_SERIAL_SLOT, dgen, h)
         return svc_reply_u8(out_ptr, out_cap, if ok != 0i32 { 1u8 } else { 0u8 })
+    }
+    if op == marrow.OP_CORE_TERRAIN_SCRATCH_DRAIN {
+        if in_len != 0u32 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < marrow.TERRAIN_SCRATCH_DRAIN_RESP_BYTES.to_u32() { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let resp: [u8; 268] = [0u8; 268]
+        let cnt: u32 = RtC.mrt_tw_scratch_drain(mod_slot, dgen, mut resp[4u64..268u64])
+        let n: u64 = if cnt.to_u64() <= marrow.TERRAIN_WORKER_SCRATCH_SLOTS { cnt.to_u64() } else { 0u64 }
+        wire.put_u32_le(mut resp, 0u64, n.to_u32())
+        return svc_reply_bytes(out_ptr, out_cap, resp[0u64..(4u64 + n * 8u64)])
     }
     abi_vtable.SVC_ERR_UNKNOWN_OP
 }

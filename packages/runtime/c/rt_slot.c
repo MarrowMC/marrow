@@ -1774,6 +1774,65 @@ int32_t mrt_tw_scratch_put(uint32_t mod_slot, uint32_t worker_slot, uint32_t dyn
     return ok;
 }
 
+/* Drains active parallel terrain workers for `mod_slot`, then atomically extracts and clears
+ * every unleased non-zero parked scratch handle (slots 0..31 plus MRT_TW_SERIAL_SLOT) owned by
+ * `(mod_slot, dyn_gen)` into `out_bytes` as packed 8-byte little-endian u64 values.
+ *
+ * Refuses calls from inside a terrain worker or job worker (no self-deadlock), calls with
+ * `dyn_gen == 0`, or buffers smaller than `MRT_TW_SCRATCH_SLOTS * 8` (264 B) without clearing
+ * any handle. Matches `(mod_slot, dyn_gen)` across prior `world_epoch` values so `on_shutdown`
+ * or the next `on_world_load` can still reclaim parked buffers after `world_dir` is cleared.
+ * Any in-flight worker releasing a lease while `g_mrt_tw_slot_draining[mod_slot] > 0` receives
+ * 0 from `mrt_tw_scratch_put` and drops its own box on the worker thread (no double-drop). */
+uint32_t mrt_tw_scratch_drain(uint32_t mod_slot, uint32_t dyn_gen, uint8_t *out_bytes, size_t out_cap) {
+    if (mod_slot >= MRT_MOD_SLOTS
+        || dyn_gen == 0u
+        || out_bytes == NULL
+        || out_cap < (size_t)MRT_TW_SCRATCH_SLOTS * 8u
+        || g_mrt_tw_tls.active != 0
+        || g_mrt_in_job_worker != 0) {
+        return 0u;
+    }
+    mrt_tw_lock();
+    if (g_mrt_tw_slot_draining[mod_slot] < UINT32_MAX) {
+        g_mrt_tw_slot_draining[mod_slot]++;
+    }
+    mrt_tw_wake_all();
+    while (g_mrt_tw_active_slot[mod_slot] > 0u) {
+        mrt_tw_wait();
+    }
+    uint32_t count = 0u;
+    for (uint32_t i = 0u; i < MRT_TW_MAX_SCRATCH_MODS; i++) {
+        MrtTwScratchMod *m = &g_mrt_tw_scratch[i];
+        if (m->used != 0u && m->mod_slot == mod_slot) {
+            if (m->dyn_gen == dyn_gen) {
+                for (uint32_t ws = 0u; ws < MRT_TW_SCRATCH_SLOTS; ws++) {
+                    uint64_t bit = 1ULL << ws;
+                    if ((m->held_mask & bit) != 0u) {
+                        continue;
+                    }
+                    uint64_t h = m->handles[ws];
+                    if (h != 0u) {
+                        m->handles[ws] = 0u;
+                        memcpy(out_bytes + (size_t)count * 8u, &h, 8u);
+                        count++;
+                    }
+                }
+                if (m->held_mask == 0u) {
+                    memset(m, 0, sizeof(*m));
+                }
+            }
+            break;
+        }
+    }
+    if (g_mrt_tw_slot_draining[mod_slot] > 0u) {
+        g_mrt_tw_slot_draining[mod_slot]--;
+    }
+    mrt_tw_wake_all();
+    mrt_tw_unlock();
+    return count;
+}
+
 static void mrt_tw_clear_slot_state_locked(uint32_t slot) {
     for (uint32_t i = 0u; i < MRT_TW_MAX_PLANS; i++) {
         if (g_mrt_tw_plans[i].used != 0u && g_mrt_tw_plans[i].mod_slot == slot) {
@@ -1805,6 +1864,54 @@ static void mrt_tw_clear_stages_containing_slot_locked(uint32_t slot) {
     }
 }
 
+/* Removes `slot` from parallel stage snapshots and drains its active terrain workers while
+ * keeping its `dyn_gen`, plans, and parked scratch handles intact so `on_shutdown` can run
+ * typed cleanup before `mrt_tw_drain_and_invalidate_slot`. */
+void mrt_tw_quiesce_slot(uint32_t slot) {
+    if (slot >= MRT_MOD_SLOTS) return;
+    mrt_tw_lock();
+    mrt_tw_clear_stages_containing_slot_locked(slot);
+    if (g_mrt_tw_slot_draining[slot] < UINT32_MAX) {
+        g_mrt_tw_slot_draining[slot]++;
+    }
+    mrt_tw_wake_all();
+    if (g_mrt_tw_tls.active == 0) {
+        while (g_mrt_tw_active_slot[slot] > 0u) {
+            mrt_tw_wait();
+        }
+    }
+    if (g_mrt_tw_slot_draining[slot] > 0u) {
+        g_mrt_tw_slot_draining[slot]--;
+    }
+    mrt_tw_wake_all();
+    mrt_tw_unlock();
+}
+
+/* Disables parallel terrain dispatch and drains all active terrain workers while preserving
+ * `slot_gen`, plans, and parked scratch handles for module `on_shutdown` callbacks. */
+void mrt_tw_quiesce_all(void) {
+    mrt_tw_lock();
+    mrt_store_u32_rel(&g_mrt_tw_parallel_mask, 0u);
+    memset(g_mrt_tw_sub_count, 0, sizeof(g_mrt_tw_sub_count));
+    memset(g_mrt_tw_subs, 0, sizeof(g_mrt_tw_subs));
+    if (g_mrt_tw_drain_depth < UINT32_MAX) {
+        g_mrt_tw_drain_depth++;
+    }
+    mrt_store_u32_rel(&g_mrt_tw_draining, g_mrt_tw_drain_depth);
+    mrt_tw_wake_all();
+    if (g_mrt_tw_tls.active == 0) {
+        while (g_mrt_tw_active_total > 0u) {
+            mrt_tw_wait();
+        }
+    }
+    if (g_mrt_tw_drain_depth > 0u) {
+        g_mrt_tw_drain_depth--;
+    }
+    mrt_store_u32_rel(&g_mrt_tw_draining, g_mrt_tw_drain_depth);
+    mrt_tw_wake_all();
+    mrt_tw_unlock();
+}
+
 void mrt_tw_drain_and_invalidate_slot(uint32_t slot) {
     if (slot >= MRT_MOD_SLOTS) return;
     mrt_tw_lock();
@@ -1828,7 +1935,7 @@ void mrt_tw_drain_and_invalidate_slot(uint32_t slot) {
     mrt_tw_unlock();
 }
 
-void mrt_tw_drain_and_bump_world(void) {
+static void mrt_tw_drain_and_bump_world_impl(int32_t clear_scratch) {
     mrt_tw_lock();
     if (g_mrt_tw_drain_depth < UINT32_MAX) {
         g_mrt_tw_drain_depth++;
@@ -1843,13 +1950,29 @@ void mrt_tw_drain_and_bump_world(void) {
     g_mrt_tw_world_epoch++;
     if (g_mrt_tw_world_epoch == 0u) g_mrt_tw_world_epoch = 1u;
     memset(g_mrt_tw_plans, 0, sizeof(g_mrt_tw_plans));
-    memset(g_mrt_tw_scratch, 0, sizeof(g_mrt_tw_scratch));
+    if (clear_scratch != 0) {
+        memset(g_mrt_tw_scratch, 0, sizeof(g_mrt_tw_scratch));
+    }
     if (g_mrt_tw_drain_depth > 0u) {
         g_mrt_tw_drain_depth--;
     }
     mrt_store_u32_rel(&g_mrt_tw_draining, g_mrt_tw_drain_depth);
     mrt_tw_wake_all();
     mrt_tw_unlock();
+}
+
+/* Drains all active workers, bumps `world_epoch`, and clears published plans.
+ * Parked scratch entries stay tagged with their old `world_epoch` (hidden from
+ * `mrt_tw_scratch_take` in the new epoch) so the owning `(mod_slot, dyn_gen)` can
+ * still reclaim them via `mrt_tw_scratch_drain` during `on_shutdown` or `on_world_load`. */
+void mrt_tw_drain_and_bump_world(void) {
+    mrt_tw_drain_and_bump_world_impl(0);
+}
+
+/* Drains all active workers, bumps `world_epoch`, and clears both plans and scratch tables
+ * (preserving `sync_call_fn` and remote/sim block flags for pack swap and full loader reset). */
+void mrt_tw_drain_and_reset_state(void) {
+    mrt_tw_drain_and_bump_world_impl(1);
 }
 
 void mrt_tw_shutdown(void) {

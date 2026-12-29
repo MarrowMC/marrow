@@ -1114,7 +1114,7 @@ priv fn reset_all_bridge_slot_states() needs { RtC } {
     let b_sl7: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx7)
     rt_cache_drop_all_slots()
     RtC.mrt_job_state_invalidate_all()
-    RtC.mrt_tw_drain_and_bump_world()
+    RtC.mrt_tw_drain_and_reset_state()
     rt_state_handles_reset_all(mut b_sl7[0u64])
     rt_svc_errors_reset_all(mut b_sl7[0u64])
     rt_slot_mod_ids_reset_all(mut b_sl7[0u64])
@@ -2462,19 +2462,47 @@ priv fn rehearse_module(
 }
 
 // Shuts the running module down. The ports it leaves registered wait for the next one.
+priv fn rt_enter_shutdown_hook_id(bh: u64) -> bool {
+    if bh == 0u64 {
+        return false
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let set_it: bool = b_sl[0u64].active_hook_id == NO_ACTIVE_HOOK_ID
+    if set_it {
+        b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_SHUTDOWN).to_u16()
+    }
+    rt_box_put<HostBridge>(bh, move b_bx)
+    set_it
+}
+
+priv fn rt_leave_shutdown_hook_id(bh: u64, set_it: bool) {
+    if bh == 0u64 || !set_it {
+        return
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    b_sl[0u64].active_hook_id = NO_ACTIVE_HOOK_ID
+    rt_box_put<HostBridge>(bh, move b_bx)
+}
+
 priv fn stop_module(slot: u32, run_len: u32, dyn_slot: u32) needs { RtC, LoaderDyn } {
     let pi: u32 = 0u32
     while pi < run_len && slot + pi < MAX_MOD_SLOTS {
         RtC.mrt_job_purge_slot(slot + pi)
+        RtC.mrt_tw_quiesce_slot(slot + pi)
         pi += 1u32
     }
+    let bh: u64 = bridge_handle()
+    let set_shut_hook: bool = rt_enter_shutdown_hook_id(bh)
     let trap: str = LoaderDyn.retire_slot(dyn_slot)
+    rt_leave_shutdown_hook_id(bh, set_shut_hook)
     let ci_js: u32 = 0u32
     while ci_js < run_len && slot + ci_js < MAX_MOD_SLOTS {
         RtC.mrt_job_state_clear_slot(slot + ci_js)
+        RtC.mrt_tw_drain_and_invalidate_slot(slot + ci_js)
         ci_js += 1u32
     }
-    let bh: u64 = bridge_handle()
     if bh == 0u64 {
         return
     }
@@ -3107,6 +3135,9 @@ pub fn loader_shutdown_all(mut ldr: BmodLoader) needs { sys.SysC, RtC } {
             pi += 1u64
         }
     }
+    RtC.mrt_tw_quiesce_all()
+    let bh_sd: u64 = bridge_handle()
+    let set_shut_hook: bool = rt_enter_shutdown_hook_id(bh_sd)
     let wait_ms: u32 = if has_jp { JOB_POOL_RELOAD_WAIT_MS } else { 0u32 }
     let trap_buf: [u8; 1] = [0u8; 1]
     let i: u64 = 0u64
@@ -3115,6 +3146,7 @@ pub fn loader_shutdown_all(mut ldr: BmodLoader) needs { sys.SysC, RtC } {
         ldr.slots[i] = bmod_slot_empty()
         i += 1u64
     }
+    rt_leave_shutdown_hook_id(bh_sd, set_shut_hook)
     ldr.active_hooks_mask = 0u64
     ldr.active_ext_hooks_mask = 0u64
     ldr.active_audio_tick_count = 0u32
@@ -3145,6 +3177,9 @@ priv fn loader_shutdown_all_with_dyn(mut ldr: BmodLoader) needs { sys.SysC, RtC,
             pi += 1u64
         }
     }
+    RtC.mrt_tw_quiesce_all()
+    let bh_sd: u64 = bridge_handle()
+    let set_shut_hook: bool = rt_enter_shutdown_hook_id(bh_sd)
     let i: u64 = 0u64
     while i < n {
         let ds: u32 = ldr.slots[i].dyn_slot
@@ -3154,6 +3189,7 @@ priv fn loader_shutdown_all_with_dyn(mut ldr: BmodLoader) needs { sys.SysC, RtC,
         ldr.slots[i] = bmod_slot_empty()
         i += 1u64
     }
+    rt_leave_shutdown_hook_id(bh_sd, set_shut_hook)
     ldr.active_hooks_mask = 0u64
     ldr.active_ext_hooks_mask = 0u64
     ldr.active_audio_tick_count = 0u32

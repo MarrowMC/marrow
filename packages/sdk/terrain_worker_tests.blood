@@ -101,3 +101,143 @@ test "issue_1996_sdk_terrain_plan_and_scratch_sim_host" {
         }
     }
 }
+
+priv layer TwDrainMockInvoker(mode: u32, h0: u64, h1: u64): VtableInvoker {
+    fn on_error(_ctx: VtableCallCtx, _svc_id: u32, _op: u32, _code: i32) {
+        assert false
+    }
+    fn call(_ctx: VtableCallCtx, svc_id: u32, op: u32, in_bytes: [u8], mut out_buf: [u8]) -> i32 {
+        assert svc_id == abi_vtable.SVC_CORE
+        assert op == OP_CORE_TERRAIN_SCRATCH_DRAIN
+        assert in_bytes.len() == 0u64
+        assert out_buf.len() == TERRAIN_SCRATCH_DRAIN_RESP_BYTES
+        if mode == 0u32 {
+            wire.put_u32_le(mut out_buf, 0u64, 2u32)
+            wire.put_u64_le(mut out_buf, 4u64, h0)
+            wire.put_u64_le(mut out_buf, 12u64, h1)
+            return 20i32
+        }
+        if mode == 1u32 {
+            wire.put_u32_le(mut out_buf, 0u64, 0u32)
+            return 4i32
+        }
+        if mode == 2u32 {
+            // Mismatched count vs returned byte length.
+            wire.put_u32_le(mut out_buf, 0u64, 2u32)
+            return 12i32
+        }
+        // Over-cap count.
+        wire.put_u32_le(mut out_buf, 0u64, 34u32)
+        4i32
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn tw_drain_bmod_zero_alloc(ctx: VtableCallCtx, mode: u32, h0: u64, h1: u64, mut out: [u64]) -> u32 {
+    provide { VtableInvoker = TwDrainMockInvoker(mode, h0, h1) } {
+        provide { Core = BmodCoreLayer(ctx) } {
+            Core.terrain_scratch_drain(mut out)
+        }
+    }
+}
+
+test "issue_2343_sdk_terrain_scratch_drop_all_sim_host_and_bmod" {
+    assert OP_CORE_TERRAIN_SCRATCH_DRAIN == 0x0031u32
+    assert TERRAIN_WORKER_SCRATCH_SLOTS == 33u64
+    assert TERRAIN_SCRATCH_DRAIN_RESP_BYTES == 268u64
+
+    let st: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move st)
+
+    let parked_slots: [u32; 4] = [0u32, 1u32, 31u32, TERRAIN_WORKER_SERIAL_SLOT]
+    let parked_h: [u64; 4] = [0u64; 4]
+    let foreign_h: u64 = 0u64
+    let other_mod_h: u64 = 0u64
+    let held_h: u64 = 0u64
+
+    provide { SimHost(st) } {
+        provide { TerrainWorker = SimTerrainWorker } {
+            // Park 4 typed buffers for mod slot 0 (parallel 0, 1, 31 + serial 32).
+            let i: u64 = 0u64
+            while i < 4u64 {
+                sim_set_terrain_worker_slot(st, parked_slots[i])
+                let .Some(ls) = terrain_scratch_init<TwTestScratch>(TwTestScratch { calls: (i + 1u64).to_u32(), last_cx: i.to_i32() }) else {
+                    assert false
+                    return
+                }
+                parked_h[i] = ls.handle
+                terrain_scratch_release<TwTestScratch>(move ls)
+                i += 1u64
+            }
+
+            // Park a foreign-type buffer in slot 5 of mod slot 0.
+            sim_set_terrain_worker_slot(st, 5u32)
+            let .Some(fl) = terrain_scratch_init<u64>(0xCAFE_BABEu64) else { assert false; return }
+            foreign_h = fl.handle
+            terrain_scratch_release<u64>(move fl)
+
+            // Park a buffer for a different mod slot (slot 2).
+            std.sync.Shared.with_mutex<SimState, ()>(st, |mut s: SimState| { s.active_mod_slot = 2u16 })
+            sim_set_terrain_worker_slot(st, 0u32)
+            let .Some(ol) = terrain_scratch_init<TwTestScratch>(TwTestScratch { calls: 77u32, last_cx: 9i32 }) else { assert false; return }
+            other_mod_h = ol.handle
+            terrain_scratch_release<TwTestScratch>(move ol)
+            std.sync.Shared.with_mutex<SimState, ()>(st, |mut s: SimState| { s.active_mod_slot = 0u16 })
+
+            // Hold an active lease on slot 7 of mod slot 0: must not be drained or dropped.
+            sim_set_terrain_worker_slot(st, 7u32)
+            let .Some(hl) = terrain_scratch_init<TwTestScratch>(TwTestScratch { calls: 55u32, last_cx: -3i32 }) else { assert false; return }
+            held_h = hl.handle
+
+            // Short caller slice fails closed without clearing any parked handle.
+            let short_out: [u64; 32] = [0u64; 32]
+            assert Core.terrain_scratch_drain(mut short_out) == 0u32
+
+            // Drop all unleased parked TwTestScratch boxes for mod slot 0.
+            assert terrain_scratch_drop_all<TwTestScratch>() == 4u32
+            // Idempotent: second call drops nothing.
+            assert terrain_scratch_drop_all<TwTestScratch>() == 0u32
+
+            // Release the held lease and verify it is still intact, then drop it.
+            terrain_scratch_release<TwTestScratch>(move hl)
+            let .Ready { lease: hl2 } = terrain_scratch_try_claim<TwTestScratch>() else { assert false; return }
+            assert hl2.value.calls == 55u32 && hl2.value.last_cx == -3i32
+            terrain_scratch_release<TwTestScratch>(move hl2)
+            assert terrain_scratch_drop_all<TwTestScratch>() == 1u32
+
+            // Foreign-type slot was cleared without dropping the u64 box.
+            sim_set_terrain_worker_slot(st, 5u32)
+            assert terrain_scratch_try_claim<u64>() is .Missing
+            assert std.hot.try_box_drop<u64>(foreign_h)
+
+            // Every dropped mod-0 handle is already gone (no leak, no double-drop).
+            let j: u64 = 0u64
+            while j < 4u64 {
+                assert !std.hot.try_box_drop<TwTestScratch>(parked_h[j])
+                j += 1u64
+            }
+            assert !std.hot.try_box_drop<TwTestScratch>(held_h)
+
+            // Mod slot 2's parked box is untouched until mod slot 2 drops it.
+            std.sync.Shared.with_mutex<SimState, ()>(st, |mut s: SimState| { s.active_mod_slot = 2u16 })
+            assert terrain_scratch_drop_all<TwTestScratch>() == 1u32
+            assert !std.hot.try_box_drop<TwTestScratch>(other_mod_h)
+        }
+    }
+
+    // BmodCoreLayer zero-alloc wire framing and malformed-response rejection.
+    let ctx: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0x1000u64,
+        host_ctx: 0u64,
+        mod_slot: 3u32,
+        granted_caps: abi_vtable.SVC_BIT_CORE,
+    }
+    let out: [u64; 33] = [0u64; 33]
+    assert tw_drain_bmod_zero_alloc(ctx, 0u32, 0x1111u64, 0x2222_3333_4444_5555u64, mut out) == 2u32
+    assert out[0u64] == 0x1111u64 && out[1u64] == 0x2222_3333_4444_5555u64
+    assert tw_drain_bmod_zero_alloc(ctx, 1u32, 0u64, 0u64, mut out) == 0u32
+    assert tw_drain_bmod_zero_alloc(ctx, 2u32, 0u64, 0u64, mut out) == 0u32
+    assert tw_drain_bmod_zero_alloc(ctx, 3u32, 0u64, 0u64, mut out) == 0u32
+    let tiny: [u64; 4] = [0u64; 4]
+    assert tw_drain_bmod_zero_alloc(ctx, 0u32, 1u64, 2u64, mut tiny) == 0u32
+}
