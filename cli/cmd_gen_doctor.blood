@@ -13,7 +13,7 @@ pub const DEFAULT_GEN_PACK_SEED: u64 = 0x6D6172726F77u64
 pub struct SynthModSpec {
     /// Zero-based generation index.
     pub index: u32
-    /// Canonical lowercase mod identifier (e.g. `synth_content_000`).
+    /// Canonical lowercase mod identifier (e.g. `synth-content-000`).
     pub id: str
     /// Human-readable display name.
     pub name: str
@@ -155,7 +155,7 @@ pub fn gen_pack_plan(count: u32, seed: u64) -> Vec<SynthModSpec> {
         }
 
         let num: str = pad3(seq)
-        let id: str = "synth_${prefix}_${num}"
+        let id: str = "synth-${prefix}-${num}"
         let name: str = "Synth ${title_pfx} ${num}"
         let minor: u32 = 1u32 + (seq % 4u32)
         let patch: u32 = seq % 10u32
@@ -287,9 +287,10 @@ pub fn gen_pack_manifest(spec: SynthModSpec) -> str {
 
 /// Renders `package.blood` for a synthetic mod spec.
 pub fn gen_pack_package(spec: SynthModSpec) -> str {
+    let pkg_name: str = sanitize_ident(spec.id)
     let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64)
     b.push_str("Package {\n    name: \"")
-    b.push_str(spec.id)
+    b.push_str(pkg_name)
     b.push_str("\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n}\n")
     bytes_to_str_lossy(b)
 }
@@ -302,7 +303,7 @@ pub fn gen_pack_lib(spec: SynthModSpec) -> str {
     b.push_str(", layer ")
     b.push_u64(spec.layer.to_u64())
     b.push_str(")\nnamespace ")
-    b.push_str(spec.id)
+    b.push_str(sanitize_ident(spec.id))
     b.push_str("\n\n/// Zero-based synthetic mod index.\npub const MOD_INDEX: u32 = ")
     b.push_u64(spec.index.to_u64())
     b.push_str("u32\n/// Acyclic dependency layer.\npub const MOD_LAYER: u32 = ")
@@ -2297,9 +2298,16 @@ test "cmd_doctor_java_version_and_jdk25_home" {
 test "gen-pack and gen-200-mods output resolves and passes recipe and manifest checks" {
     let mods: Vec<manifest.ModManifest> = Vec.new<manifest.ModManifest>()
     for spec in gen_pack_plan(200u32, DEFAULT_GEN_PACK_SEED) {
+        assert is_valid_mod_id(spec.id)
+        assert validate_new_mod_id(spec.id) is .None
+        let ns: str = sanitize_ident(spec.id)
         mods.push(manifest.parse_manifest(gen_pack_manifest(spec))?)
-        assert !gen_pack_lib(spec).contains("frame_addr")
-        assert gen_pack_package(spec).contains("unloaded: [\"marrow.blood\"]")
+        let lib_src: str = gen_pack_lib(spec)
+        let pkg_src: str = gen_pack_package(spec)
+        assert !lib_src.contains("frame_addr")
+        assert lib_src.contains("namespace ${ns}\n")
+        assert pkg_src.contains("name: \"${ns}\"")
+        assert pkg_src.contains("unloaded: [\"marrow.blood\"]")
         assert fuse_validate_recipe_json("data/${spec.id}/recipe/alloy_0.json", gp_recipe_json(spec, 0u32), wire.MC_26_4_1).is_empty()
         assert fuse_validate_recipe_json("data/${spec.id}/recipe/alloy_1.json", gp_recipe_json(spec, 1u32), wire.MC_26_4_1).is_empty()
     }
@@ -2317,14 +2325,85 @@ test "gen-pack and gen-200-mods output resolves and passes recipe and manifest c
     }
     let mods200: Vec<manifest.ModManifest> = Vec.new<manifest.ModManifest>()
     for m in plan.mods {
+        assert is_valid_mod_id(m.id)
+        assert validate_new_mod_id(m.id) is .None
+        let ns: str = sanitize_ident(m.id)
         mods200.push(manifest.parse_manifest(format_gen_200_manifest(m, Gen200DepFormat.Dep))?)
-        assert !format_gen_200_lib(m).contains("frame_addr")
-        assert format_gen_200_package(m).contains("unloaded: [\"marrow.blood\"]")
+        let lib_src: str = format_gen_200_lib(m)
+        let pkg_src: str = format_gen_200_package(m)
+        assert !lib_src.contains("frame_addr")
+        assert lib_src.contains("namespace ${ns}\n")
+        assert pkg_src.contains("name: \"${ns}\"")
+        assert pkg_src.contains("unloaded: [\"marrow.blood\"]")
         assert fuse_validate_recipe_json("data/${m.id}/recipe/alloy_0.json", format_gen_200_recipe(m, 0u32), wire.MC_26_4_1).is_empty()
         assert fuse_validate_recipe_json("data/${m.id}/recipe/alloy_1.json", format_gen_200_recipe(m, 1u32), wire.MC_26_4_1).is_empty()
     }
     match manifest.solve_pack_v2(mods200, "26.4.1", 0u64) {
         .Ok { value } => assert value.order.len() == 20u64,
         .Err { error } => assert manifest.format_solve_error(error) == "",
+    }
+}
+
+test "gen-pack and gen-200-mods output passes marrow check and marrow pack" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-gen-ids-2390-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        assert fs_mkdir_all(base)
+
+        // 1. gen-pack (single mod + 8-mod pack covering all 4 categories and deps).
+        let gp1: str = pjoin(base, "gp1")
+        assert cmd_gen_pack(["gen-pack", "--count", "1", "--seed", "0xa11ce", "-o", gp1.clone(), "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        assert cmd_check(["check", gp1.clone(), "--json"]) == 0u8
+        assert install_capture_take(out_cap).contains("\"ok\":true")
+        let gp1_arch: str = pjoin(base, "gp1_arch")
+        assert cmd_pack(["pack", pjoin(gp1, "mods/synth-lazy-000"), "--no-export-content", "--no-shrink", "-o", gp1_arch.clone(), "--json"]) == 0u8
+        assert install_capture_take(out_cap).contains("\"ok\":true")
+        assert fs_exists(pjoin(gp1_arch, "synth-lazy-000-0.1.0.marrow"))
+
+        let gp8: str = pjoin(base, "gp8")
+        assert cmd_gen_pack(["gen-pack", "--count", "8", "--seed", "0xa11ce", "-o", gp8.clone(), "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        assert cmd_check(["check", gp8.clone(), "--json"]) == 0u8
+        assert install_capture_take(out_cap).contains("\"ok\":true")
+        let gp8_arch: str = pjoin(base, "gp8_arch")
+        assert cmd_pack(["pack", pjoin(gp8, "mods/synth-content-000"), "--no-export-content", "--no-shrink", "-o", gp8_arch.clone(), "--json"]) == 0u8
+        assert install_capture_take(out_cap).contains("\"ok\":true")
+
+        // 2. gen-200-mods (single mod + 8-mod pack covering all 4 categories and deps).
+        let g2_1: str = pjoin(base, "g2_1")
+        assert cmd_gen_200_mods(["gen-200-mods", "--count", "1", "--seed", "0xa11ce", "--out", g2_1.clone(), "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        assert cmd_check(["check", g2_1.clone(), "--json"]) == 0u8
+        assert install_capture_take(out_cap).contains("\"ok\":true")
+        let g2_1_arch: str = pjoin(base, "g2_1_arch")
+        assert cmd_pack(["pack", pjoin(g2_1, "mods/synth-lazy-000"), "--no-export-content", "--no-shrink", "-o", g2_1_arch.clone(), "--json"]) == 0u8
+        assert install_capture_take(out_cap).contains("\"ok\":true")
+        assert fs_exists(pjoin(g2_1_arch, "synth-lazy-000-0.1.0.marrow"))
+
+        let g2_8: str = pjoin(base, "g2_8")
+        assert cmd_gen_200_mods(["gen-200-mods", "--count", "8", "--seed", "0xa11ce", "--out", g2_8.clone(), "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        assert cmd_check(["check", g2_8.clone(), "--json"]) == 0u8
+        assert install_capture_take(out_cap).contains("\"ok\":true")
+        let g2_8_arch: str = pjoin(base, "g2_8_arch")
+        assert cmd_pack(["pack", pjoin(g2_8, "mods/synth-content-000"), "--no-export-content", "--no-shrink", "-o", g2_8_arch.clone(), "--json"]) == 0u8
+        assert install_capture_take(out_cap).contains("\"ok\":true")
+        assert install_capture_take(err_cap).len() == 0u64
     }
 }

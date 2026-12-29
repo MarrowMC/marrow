@@ -687,7 +687,7 @@ pub struct Gen200ModsOptions {
 pub struct Gen200Mod {
     /// Zero-based generation index.
     pub index: u32,
-    /// Canonical lowercase mod identifier (for example `synth_content_000`).
+    /// Canonical lowercase mod identifier (for example `synth-content-000`).
     pub id: str,
     /// Human-readable display name.
     pub name: str,
@@ -1186,7 +1186,7 @@ pub fn gen_200_mods_plan(count: u32, seed: u64) -> Result<Gen200Plan, str> {
         }
 
         let p3: str = pad3(seq)
-        let id: str = "synth_${prefix}_${p3}"
+        let id: str = "synth-${prefix}-${p3}"
         let name: str = "Synth ${title_pfx} ${p3}"
         let version: str = "0.${1u32 + (seq % 4u32)}.${seq % 10u32}"
 
@@ -1387,7 +1387,8 @@ pub fn format_gen_200_manifest(m: Gen200Mod, dep_format: Gen200DepFormat) -> str
 
 /// Formats `package.blood` for `m`, matching `tests/bench/gen_200_mods.ts`.
 pub fn format_gen_200_package(m: Gen200Mod) -> str {
-    "Package {\n    name: \"${m.id}\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n}\n"
+    let pkg_name: str = sanitize_ident(m.id)
+    "Package {\n    name: \"${pkg_name}\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n}\n"
 }
 
 /// Formats `lib.blood` for `m`, matching `tests/bench/gen_200_mods.ts`.
@@ -1398,7 +1399,7 @@ pub fn format_gen_200_lib(m: Gen200Mod) -> str {
     b.push_str(", layer ")
     b.push_u64(m.layer.to_u64())
     b.push_str(")\nnamespace ")
-    b.push_str(m.id)
+    b.push_str(sanitize_ident(m.id))
     b.push_str("\n\npub const MOD_INDEX: u32 = ")
     b.push_u64(m.index.to_u64())
     b.push_str("u32\npub const MOD_LAYER: u32 = ")
@@ -1914,10 +1915,10 @@ test "cli_gen_200_mods_plan_matches_oracle_and_writes_disk" {
         assert !fs_exists(pjoin(base, "stale.txt"))
         assert fs_exists(pjoin(base, "pack_index.json"))
         assert fs_exists(pjoin(base, "mods_list.txt"))
-        assert fs_exists(pjoin(base, "mods/synth_content_000/marrow.blood"))
-        assert fs_exists(pjoin(base, "mods/synth_content_000/data/synth_content_000/recipe/alloy_0.json"))
-        assert fs_exists(pjoin(base, "mods/synth_content_000/assets/synth_content_000/lang/en_us.json"))
-        assert !fs_exists(pjoin(base, "mods/synth_tick_000/assets/synth_tick_000/lang/en_us.json"))
+        assert fs_exists(pjoin(base, "mods/synth-content-000/marrow.blood"))
+        assert fs_exists(pjoin(base, "mods/synth-content-000/data/synth-content-000/recipe/alloy_0.json"))
+        assert fs_exists(pjoin(base, "mods/synth-content-000/assets/synth-content-000/lang/en_us.json"))
+        assert !fs_exists(pjoin(base, "mods/synth-tick-000/assets/synth-tick-000/lang/en_us.json"))
 
         let idx_txt: str = fs_read_text(pjoin(base, "pack_index.json")) ?? ""
         assert idx_txt.contains("\"schema_version\": \"marrow.synth_pack/1\"")
