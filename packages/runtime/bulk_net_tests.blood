@@ -435,3 +435,58 @@ test "issue_3076_bulk_net_rx_quota_per_mod_running_totals" {
     bn_side_reset_world(mut st.client)
     assert st.client.rx_blob_bytes == 0u64 && st.client.rx_blob_bytes_by_mod.is_empty()
 }
+
+priv fn bnt_mk_peer_subs(peer: u32, flags: u16, chs: [u32]) -> Vec<u8> {
+    let raw: Vec<u8> = Vec.filled<u8>(16u64 + chs.len() * 12u64, 0u8)
+    bn_put_hdr(mut raw.view_of_mut(), MBN1_RX_PEER_SUBS, MBN1_SIDE_SERVER)
+    wire.put_u32_le(mut raw.view_of_mut(), 8u64, peer)
+    wire.put_u16_le(mut raw.view_of_mut(), 12u64, flags)
+    wire.put_u16_le(mut raw.view_of_mut(), 14u64, chs.len().to_u16())
+    let i: u64 = 0u64
+    while i < chs.len() {
+        wire.put_u64_le(mut raw.view_of_mut(), 16u64 + i * 12u64, 91u64)
+        wire.put_u32_le(mut raw.view_of_mut(), 24u64 + i * 12u64, chs[i])
+        i += 1u64
+    }
+    raw
+}
+
+test "issue_3077_bulk_net_peer_subs_indexed_reset_delta_and_cleanup" {
+    let st: BulkNetState = rt_bulk_net_state_new()
+
+    // RESET with duplicates + split incremental add on peer 1, independent peer 2.
+    let p1_a: Vec<u8> = bnt_mk_peer_subs(1u32, MBN1_SUBS_FLAG_RESET, [1u32, 2u32, 2u32])
+    let p1_b: Vec<u8> = bnt_mk_peer_subs(1u32, 0u16, [2u32, 3u32])
+    let p2_a: Vec<u8> = bnt_mk_peer_subs(2u32, MBN1_SUBS_FLAG_RESET, [1u32, 4u32])
+    assert rt_bulk_net_apply_rx_record(mut st, p1_a.view_of())
+    assert rt_bulk_net_apply_rx_record(mut st, p1_b.view_of())
+    assert rt_bulk_net_apply_rx_record(mut st, p2_a.view_of())
+    assert st.server.peer_subs.len() == 5u64 && st.server.peer_subs_idx.len() == 5u64
+    assert bn_side_peer_has(st.server, 1u32, 91u64, 3u32)
+    assert !bn_side_peer_has(st.server, 1u32, 91u64, 4u32)
+    assert bn_side_peer_has(st.server, 2u32, 91u64, 4u32)
+
+    // Incremental removal (including absent channel) updates swap-removed indices cleanly.
+    let p1_rm: Vec<u8> = bnt_mk_peer_subs(1u32, MBN1_SUBS_FLAG_REMOVE, [1u32, 99u32])
+    assert rt_bulk_net_apply_rx_record(mut st, p1_rm.view_of())
+    assert !bn_side_peer_has(st.server, 1u32, 91u64, 1u32)
+    assert bn_side_peer_has(st.server, 2u32, 91u64, 1u32)
+    assert bn_side_peer_has(st.server, 2u32, 91u64, 4u32)
+    assert st.server.peer_sub_counts.lookup(1u32) == .Some(2u64)
+
+    // RESET on existing peer 1 replaces only peer 1's channels.
+    let p1_rst: Vec<u8> = bnt_mk_peer_subs(1u32, MBN1_SUBS_FLAG_RESET, [7u32])
+    assert rt_bulk_net_apply_rx_record(mut st, p1_rst.view_of())
+    assert !bn_side_peer_has(st.server, 1u32, 91u64, 2u32)
+    assert bn_side_peer_has(st.server, 1u32, 91u64, 7u32)
+    assert bn_side_peer_has(st.server, 2u32, 91u64, 1u32)
+    assert st.server.peer_subs.len() == 3u64 && st.server.peer_subs_idx.len() == 3u64
+
+    // Disconnect peer 2, then world reset.
+    bn_side_remove_peer(mut st.server, 2u32)
+    assert st.server.peer_sub_counts.lookup(2u32) is .None
+    assert !bn_side_peer_has(st.server, 2u32, 91u64, 4u32)
+    assert bn_side_peer_has(st.server, 1u32, 91u64, 7u32)
+    bn_side_reset_world(mut st.server)
+    assert st.server.peer_subs.is_empty() && st.server.peer_subs_idx.is_empty() && st.server.peer_sub_counts.is_empty()
+}

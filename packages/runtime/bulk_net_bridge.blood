@@ -106,7 +106,7 @@ pub struct BulkSubEntry {
 }
 
 /// Remote peer subscription `(peer_id, mod_hash, channel)` on one logical side.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Hash)
 pub struct BulkPeerSubEntry {
     /// Player entity ID on the server, or `0` on the client.
     pub peer_id: u32
@@ -176,6 +176,8 @@ pub struct BulkNetSideState {
     pub local_subs: Vec<BulkSubEntry>
     /// Remote peer subscriptions learned via `MBN1_RX_PEER_SUBS`.
     pub peer_subs: Vec<BulkPeerSubEntry>
+    priv peer_subs_idx: Map<BulkPeerSubEntry, u64>
+    priv peer_sub_counts: Map<u32, u64>
     /// Latest per-peer `NetLinkStats`.
     pub links: Vec<BulkLinkEntry>
     /// Active outbound transfers awaiting `TxDone` or `bulk_cancel`.
@@ -229,6 +231,8 @@ priv fn bn_side_new() -> BulkNetSideState {
         mod_policies: Vec.new<BulkModPolicy>(),
         local_subs: Vec.new<BulkSubEntry>(),
         peer_subs: Vec.new<BulkPeerSubEntry>(),
+        peer_subs_idx: Map.new<BulkPeerSubEntry, u64>(),
+        peer_sub_counts: Map.new<u32, u64>(),
         links: Vec.new<BulkLinkEntry>(),
         active_tx: Vec.new<BulkActiveTx>(),
         active_tx_idx: Map.new<u64, u64>(),
@@ -452,16 +456,35 @@ priv fn bn_side_has_any_local_sub(ss: BulkNetSideState, mod_hash: u64) -> bool {
     false
 }
 
+@budget(max_heap_allocs: 0)
 priv fn bn_side_peer_has(ss: BulkNetSideState, peer_id: u32, mod_hash: u64, channel: u32) -> bool {
-    let i: u64 = 0u64
-    while i < ss.peer_subs.len() {
-        let e: BulkPeerSubEntry = ss.peer_subs[i]
-        if e.peer_id == peer_id && e.mod_hash == mod_hash && e.channel == channel {
-            return true
-        }
-        i += 1u64
+    ss.peer_subs_idx.lookup(BulkPeerSubEntry { peer_id, mod_hash, channel }) is .Some(_)
+}
+
+priv fn bn_side_remove_peer_subs(mut ss: BulkNetSideState, peer_id: u32) {
+    let expected: u64 = ss.peer_sub_counts.lookup(peer_id) ?? 0u64
+    if expected == 0u64 {
+        return
     }
-    false
+    let _ = ss.peer_sub_counts.remove(peer_id)
+    let removed: u64 = 0u64
+    let i: u64 = 0u64
+    while i < ss.peer_subs.len() && removed < expected {
+        let cur: BulkPeerSubEntry = ss.peer_subs[i]
+        if cur.peer_id == peer_id {
+            let _ = ss.peer_subs_idx.remove(cur)
+            let last: u64 = ss.peer_subs.len() - 1u64
+            if i != last {
+                let moved: BulkPeerSubEntry = ss.peer_subs[last]
+                ss.peer_subs[i] = moved
+                ss.peer_subs_idx.insert(moved, i)
+            }
+            let _d: BulkPeerSubEntry = ss.peer_subs.pop() ?? BulkPeerSubEntry { peer_id: 0u32, mod_hash: 0u64, channel: 0u32 }
+            removed += 1u64
+        } else {
+            i += 1u64
+        }
+    }
 }
 
 priv fn bn_side_mod_enabled(ss: BulkNetSideState, mod_hash: u64) -> bool {
@@ -664,6 +687,8 @@ priv fn bn_side_clear_mod(mut ss: BulkNetSideState, mod_hash: u64) {
 
 priv fn bn_side_reset_world(mut ss: BulkNetSideState) {
     ss.peer_subs.clear()
+    ss.peer_subs_idx.clear()
+    ss.peer_sub_counts.clear()
     ss.links.clear()
     ss.active_tx.clear()
     ss.active_tx_idx.clear()
@@ -675,21 +700,7 @@ priv fn bn_side_reset_world(mut ss: BulkNetSideState) {
 }
 
 priv fn bn_side_remove_peer(mut ss: BulkNetSideState, peer_id: u32) {
-    let w: u64 = 0u64
-    let r: u64 = 0u64
-    let n: u64 = ss.peer_subs.len()
-    while r < n {
-        if ss.peer_subs[r].peer_id != peer_id {
-            if w != r {
-                ss.peer_subs[w] = ss.peer_subs[r]
-            }
-            w += 1u64
-        }
-        r += 1u64
-    }
-    while ss.peer_subs.len() > w {
-        let _d: BulkPeerSubEntry = ss.peer_subs.pop() ?? BulkPeerSubEntry { peer_id: 0u32, mod_hash: 0u64, channel: 0u32 }
-    }
+    bn_side_remove_peer_subs(mut ss, peer_id)
     let i: u64 = 0u64
     while i < ss.links.len() {
         if ss.links[i].peer_id == peer_id {
@@ -857,21 +868,7 @@ priv fn bn_side_apply_peer_subs(mut ss: BulkNetSideState, src: [u8]) -> bool {
     let reset: bool = (flags & MBN1_SUBS_FLAG_RESET) != 0u16
     let remove: bool = (flags & MBN1_SUBS_FLAG_REMOVE) != 0u16
     if reset {
-        let w: u64 = 0u64
-        let r: u64 = 0u64
-        let n: u64 = ss.peer_subs.len()
-        while r < n {
-            if ss.peer_subs[r].peer_id != peer_id {
-                if w != r {
-                    ss.peer_subs[w] = ss.peer_subs[r]
-                }
-                w += 1u64
-            }
-            r += 1u64
-        }
-        while ss.peer_subs.len() > w {
-            let _d: BulkPeerSubEntry = ss.peer_subs.pop() ?? BulkPeerSubEntry { peer_id: 0u32, mod_hash: 0u64, channel: 0u32 }
-        }
+        bn_side_remove_peer_subs(mut ss, peer_id)
     }
     let i: u64 = 0u64
     while i < count {
@@ -879,22 +876,30 @@ priv fn bn_side_apply_peer_subs(mut ss: BulkNetSideState, src: [u8]) -> bool {
         let mod_hash: u64 = wire.get_u64_le(src, off)
         let channel: u32 = wire.get_u32_le(src, off + 8u64)
         if mod_hash != 0u64 {
+            let key: BulkPeerSubEntry = BulkPeerSubEntry { peer_id, mod_hash, channel }
             if remove {
-                let j: u64 = 0u64
-                while j < ss.peer_subs.len() {
-                    let e: BulkPeerSubEntry = ss.peer_subs[j]
-                    if e.peer_id == peer_id && e.mod_hash == mod_hash && e.channel == channel {
-                        let last: u64 = ss.peer_subs.len() - 1u64
-                        if j != last {
-                            ss.peer_subs[j] = ss.peer_subs[last]
-                        }
-                        let _d: BulkPeerSubEntry = ss.peer_subs.pop() ?? BulkPeerSubEntry { peer_id: 0u32, mod_hash: 0u64, channel: 0u32 }
-                        break
+                if ss.peer_subs_idx.lookup(key) is .Some(j) {
+                    let _ = ss.peer_subs_idx.remove(key)
+                    let last: u64 = ss.peer_subs.len() - 1u64
+                    if j != last {
+                        let moved: BulkPeerSubEntry = ss.peer_subs[last]
+                        ss.peer_subs[j] = moved
+                        ss.peer_subs_idx.insert(moved, j)
                     }
-                    j += 1u64
+                    let _d: BulkPeerSubEntry = ss.peer_subs.pop() ?? BulkPeerSubEntry { peer_id: 0u32, mod_hash: 0u64, channel: 0u32 }
+                    let pc: u64 = ss.peer_sub_counts.lookup(peer_id) ?? 0u64
+                    if pc <= 1u64 {
+                        let _ = ss.peer_sub_counts.remove(peer_id)
+                    } else {
+                        ss.peer_sub_counts.insert(peer_id, pc - 1u64)
+                    }
                 }
-            } else if !bn_side_peer_has(ss, peer_id, mod_hash, channel) {
-                ss.peer_subs.push(BulkPeerSubEntry { peer_id, mod_hash, channel })
+            } else if ss.peer_subs_idx.lookup(key) is .None {
+                let slot: u64 = ss.peer_subs.len()
+                ss.peer_subs.push(key)
+                ss.peer_subs_idx.insert(key, slot)
+                let pc: u64 = ss.peer_sub_counts.lookup(peer_id) ?? 0u64
+                ss.peer_sub_counts.insert(peer_id, pc + 1u64)
             }
         }
         i += 1u64
