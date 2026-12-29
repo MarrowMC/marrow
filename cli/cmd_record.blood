@@ -2736,8 +2736,56 @@ priv fn rec_exec_step(
     }
 }
 
+priv fn rec_shot_region_size(shot_path: str) -> Option<(u32, u32)> {
+    let raw: [u8] = shot_path
+    let needle: [u8] = "region="
+    if raw.len() <= needle.len() {
+        return .None
+    }
+    let pos: u64 = 0u64
+    let found: bool = false
+    while pos + needle.len() <= raw.len() {
+        let prev_ok: bool = pos > 0u64 && (raw[pos - 1u64] == '?' || raw[pos - 1u64] == '&')
+        if prev_ok && std.bytes.eq(raw[pos..(pos + needle.len())], needle) {
+            pos += needle.len()
+            found = true
+            break
+        }
+        pos += 1u64
+    }
+    if !found {
+        return .None
+    }
+    let vals: [u64; 4] = [0u64; 4]
+    let vi: u64 = 0u64
+    let digits: u64 = 0u64
+    while pos < raw.len() && raw[pos] != '&' {
+        let c: u8 = raw[pos]
+        if c == ',' {
+            if digits == 0u64 || vi >= 3u64 {
+                return .None
+            }
+            vi += 1u64
+            digits = 0u64
+        } else if c >= '0' && c <= '9' {
+            vals[vi] = vals[vi] * 10u64 + (c - '0').to_u64()
+            digits += 1u64
+        } else {
+            return .None
+        }
+        pos += 1u64
+    }
+    if vi != 3u64 || digits == 0u64 || vals[2u64] == 0u64 || vals[3u64] == 0u64 {
+        return .None
+    }
+    .Some((vals[2u64].to_u32(), vals[3u64].to_u32()))
+}
+
 priv fn rec_count_planned_frames(sc: RecordScenario, fps: u32) -> Result<u64, str> {
     let total: u64 = 0u64
+    let has_dim: bool = false
+    let first_w: u32 = 0u32
+    let first_h: u32 = 0u32
     let i: u64 = 0u64
     while i < sc.steps.len() {
         let k: RecordStepKind = sc.steps[i].kind
@@ -2745,6 +2793,22 @@ priv fn rec_count_planned_frames(sc: RecordScenario, fps: u32) -> Result<u64, st
             || (k == .CameraSweep && sc.steps[i].sweep.capture)
             || (k == .Orbit && sc.steps[i].orbit.capture)
         {
+            let dim_opt: Option<(u32, u32)> = match rec_shot_region_size(sc.steps[i].shot_path) {
+                .Some(wh) => .Some(wh),
+                .None => match (sc.width, sc.height) {
+                    (.Some(sw), .Some(sh)) => .Some((sw, sh)),
+                    _ => .None,
+                },
+            }
+            if dim_opt is .Some((dw, dh)) {
+                if !has_dim {
+                    has_dim = true
+                    first_w = dw
+                    first_h = dh
+                } else if dw != first_w || dh != first_h {
+                    return .Err("scenario.steps[${sc.steps[i].source_index}]: captured frame size ${dw}x${dh} does not match earlier captured size ${first_w}x${first_h}")
+                }
+            }
             let n: u64 = match resolve_step_frame_count(sc.steps[i], fps) {
                 .Ok(v) => v,
                 .Err(msg) => return .Err("scenario.steps[${sc.steps[i].source_index}]: ${msg}"),
@@ -4080,4 +4144,33 @@ test "issue_2561_record_keyframe_sweep_validates_mode" {
     let keytp: str = "{\"steps\":[{\"type\":\"camera_sweep\",\"mode\":\"teleport\",\"frames\":5,\"keyframes\":[{\"pos\":[1,64,1]},{\"pos\":[3,64,1]}]}]}"
     let .Ok(sc_t) = parse_record_scenario_json(keytp) else { assert false; return }
     assert sc_t.steps[0u64].sweep.mode == .Teleport
+}
+
+test "issue_2562_record_rejects_mixed_region_sizes" {
+    let mixed: str = "{\"width\":640,\"height\":360,\"steps\":[{\"type\":\"capture\",\"frames\":2,\"region\":[0,0,320,180]},{\"type\":\"capture\",\"frames\":2,\"region\":[0,0,640,360]}]}"
+    let .Ok(sc_m) = parse_record_scenario_json(mixed) else { assert false; return }
+    match rec_count_planned_frames(sc_m, 30u32) {
+        .Err(msg) => assert msg.contains("scenario.steps[1]") && msg.contains("640x360") && msg.contains("320x180"),
+        .Ok(_) => assert false,
+    }
+
+    // Same region size at a different offset is allowed.
+    let moved: str = "{\"width\":640,\"height\":360,\"steps\":[{\"type\":\"capture\",\"frames\":2,\"region\":[0,0,320,180]},{\"type\":\"capture\",\"frames\":2,\"region\":[10,10,320,180]}]}"
+    let .Ok(sc_ok) = parse_record_scenario_json(moved) else { assert false; return }
+    assert rec_count_planned_frames(sc_ok, 30u32) == .Ok(4u64)
+
+    // Non-capturing movement with a different region is ignored.
+    let nocap: str = "{\"steps\":[{\"type\":\"camera_sweep\",\"frames\":2,\"from_yaw\":0,\"to_yaw\":10,\"capture\":false,\"region\":[0,0,100,100]},{\"type\":\"capture\",\"frames\":2,\"region\":[0,0,320,180]}]}"
+    let .Ok(sc_nc) = parse_record_scenario_json(nocap) else { assert false; return }
+    assert rec_count_planned_frames(sc_nc, 30u32) == .Ok(2u64)
+
+    // Region vs declared full-frame mismatch is rejected when width/height are declared.
+    let vs_full: str = "{\"width\":640,\"height\":360,\"steps\":[{\"type\":\"capture\",\"frames\":1,\"region\":[0,0,320,180]},{\"type\":\"capture\",\"frames\":1}]}"
+    let .Ok(sc_vf) = parse_record_scenario_json(vs_full) else { assert false; return }
+    assert rec_count_planned_frames(sc_vf, 30u32) is .Err
+
+    // Unknown full-frame size (no declared width/height) is deferred to the runtime PNG writer check.
+    let unk_full: str = "{\"steps\":[{\"type\":\"capture\",\"frames\":1,\"region\":[0,0,320,180]},{\"type\":\"capture\",\"frames\":1}]}"
+    let .Ok(sc_uf) = parse_record_scenario_json(unk_full) else { assert false; return }
+    assert rec_count_planned_frames(sc_uf, 30u32) == .Ok(2u64)
 }
