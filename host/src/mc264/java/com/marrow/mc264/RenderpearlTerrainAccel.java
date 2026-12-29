@@ -6600,7 +6600,13 @@ public final class RenderpearlTerrainAccel {
         WeakReference<BlockStateModelSet> cachedModelSetRef;
         boolean cachedCutoutLeaves;
         int localCacheEpoch;
+        static final int MODEL_CACHE_MAX = 4096;
+        /** 2-way LRU overflow cache (256 sets x 2 ways = 512 slots), lazily allocated once {@link #modelCache} hits {@link #MODEL_CACHE_MAX}. */
+        static final int MODEL_OVERFLOW_SETS = 256;
+        private static final int MODEL_OVERFLOW_SET_MASK = MODEL_OVERFLOW_SETS - 1;
         final Reference2ObjectOpenHashMap<BlockState, ModelEntry> modelCache = new Reference2ObjectOpenHashMap<>(128);
+        BlockState[] modelOverflowKeys;
+        ModelEntry[] modelOverflowVals;
         final ArrayList<BlockStateModelPart> scratchParts = new ArrayList<>(4);
         final RandomSource scratchRandom = RandomSource.createThreadLocalInstance(0L);
         final Reference2IntOpenHashMap<BakedQuad> quadShapeCache = new Reference2IntOpenHashMap<>(256);
@@ -6622,6 +6628,8 @@ public final class RenderpearlTerrainAccel {
             cachedModelRendererRef = null;
             cachedFluidRendererRef = null;
             modelCache.clear();
+            modelOverflowKeys = null;
+            modelOverflowVals = null;
             quadShapeCache.clear();
             fluidQuadCache.clear();
             fluidQuadCache.boundModelSetRef = null;
@@ -6669,10 +6677,31 @@ public final class RenderpearlTerrainAccel {
                 cachedModelSetRef = new WeakReference<>(modelSet);
                 cachedCutoutLeaves = cutoutLeaves;
                 modelCache.clear();
+                if (modelOverflowKeys != null) {
+                    Arrays.fill(modelOverflowKeys, null);
+                    Arrays.fill(modelOverflowVals, null);
+                }
             }
             ModelEntry entry = modelCache.get(state);
             if (entry != null) {
                 return entry;
+            }
+            BlockState[] ovKeys = modelOverflowKeys;
+            int ovSlot = -1;
+            if (ovKeys != null && state != null) {
+                int h = System.identityHashCode(state) * 0x9E3779B9;
+                ovSlot = ((h ^ (h >>> 16)) & MODEL_OVERFLOW_SET_MASK) << 1;
+                if (ovKeys[ovSlot] == state) {
+                    return modelOverflowVals[ovSlot];
+                }
+                if (ovKeys[ovSlot + 1] == state) {
+                    ModelEntry hit = modelOverflowVals[ovSlot + 1];
+                    ovKeys[ovSlot + 1] = ovKeys[ovSlot];
+                    modelOverflowVals[ovSlot + 1] = modelOverflowVals[ovSlot];
+                    ovKeys[ovSlot] = state;
+                    modelOverflowVals[ovSlot] = hit;
+                    return hit;
+                }
             }
             BlockStateModel model = modelSet.get(state);
             boolean forceOpaque = ModelBlockRenderer.forceOpaque(cutoutLeaves, state);
@@ -6683,8 +6712,20 @@ public final class RenderpearlTerrainAccel {
                 : null;
             boolean noUnculled = !isMarrow && (svMeta != null ? svMeta.unculledQuads == null : hasNoUnculledQuads(model));
             entry = new ModelEntry(model, forceOpaque, noUnculled, isMarrow, isSingleVariant, svMeta);
-            if (modelCache.size() < 4096) {
+            if (modelCache.size() < MODEL_CACHE_MAX) {
                 modelCache.put(state, entry);
+            } else {
+                if (ovKeys == null) {
+                    ovKeys = new BlockState[MODEL_OVERFLOW_SETS << 1];
+                    modelOverflowKeys = ovKeys;
+                    modelOverflowVals = new ModelEntry[MODEL_OVERFLOW_SETS << 1];
+                    int h = System.identityHashCode(state) * 0x9E3779B9;
+                    ovSlot = ((h ^ (h >>> 16)) & MODEL_OVERFLOW_SET_MASK) << 1;
+                }
+                ovKeys[ovSlot + 1] = ovKeys[ovSlot];
+                modelOverflowVals[ovSlot + 1] = modelOverflowVals[ovSlot];
+                ovKeys[ovSlot] = state;
+                modelOverflowVals[ovSlot] = entry;
             }
             return entry;
         }
@@ -7558,7 +7599,7 @@ public final class RenderpearlTerrainAccel {
         }
     }
 
-    private static final class ModelEntry {
+    static final class ModelEntry {
         final BlockStateModel model;
         final boolean forceOpaque;
         final boolean noUnculledQuads;

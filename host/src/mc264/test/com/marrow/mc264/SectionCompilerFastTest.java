@@ -966,7 +966,75 @@ public final class SectionCompilerFastTest {
             return box;
         }
 
+        private static void testModelCacheOverflowSaturation() {
+            // #3797: Once modelCache reaches MODEL_CACHE_MAX (4,096), late hot states are admitted
+            // into the bounded 2-way LRU overflow table (512 slots) with 0 repeated lookups, while
+            // cutout changes, model-set swaps, and clearModelCaches() invalidate both tiers.
+            BlockState[] states = new BlockState[4352];
+            int idx = 0;
+            for (BlockState st : net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY) {
+                states[idx++] = st;
+                if (idx == states.length) break;
+            }
+            check(idx == states.length, "enough bootstrapped BlockStates for saturation test");
+            final int[] lookups = { 0 };
+            var map = new java.util.IdentityHashMap<BlockState, net.minecraft.client.renderer.block.dispatch.BlockStateModel>() {
+                private static final long serialVersionUID = 1L;
+                @Override public net.minecraft.client.renderer.block.dispatch.BlockStateModel getOrDefault(
+                    Object k, net.minecraft.client.renderer.block.dispatch.BlockStateModel def
+                ) {
+                    lookups[0]++;
+                    return super.getOrDefault(k, def);
+                }
+            };
+            var qb = new net.minecraft.client.resources.model.geometry.QuadCollection.Builder();
+            var mi = new BakedQuad.MaterialInfo(null, null, null, null, null, -1, null, 0);
+            for (Direction d : Direction.values()) {
+                qb.addCulledFace(d, new BakedQuad(
+                    new org.joml.Vector3f(0, 0, 0), new org.joml.Vector3f(1, 0, 0),
+                    new org.joml.Vector3f(1, 1, 0), new org.joml.Vector3f(0, 1, 0),
+                    0, 0, 0, 0, d, mi));
+            }
+            var modelA = new net.minecraft.client.renderer.block.dispatch.SingleVariant(
+                new net.minecraft.client.resources.model.SimpleModelWrapper(qb.build(), true, null));
+            var modelB = new net.minecraft.client.renderer.block.dispatch.SingleVariant(
+                new net.minecraft.client.resources.model.SimpleModelWrapper(qb.build(), true, null));
+            for (BlockState s : states) map.put(s, modelA);
+            var setA = new BlockStateModelSet(map, modelA);
+            var ctx = new RenderpearlTerrainAccel.CompileContext();
+            for (int i = 0; i < 4096; i++) ctx.getModelEntry(setA, true, states[i]);
+            check(ctx.modelCache.size() == 4096 && ctx.modelOverflowKeys == null,
+                "overflow table stays null at 4,096 states");
+            for (int i = 4096; i < states.length; i++) ctx.getModelEntry(setA, true, states[i]);
+            check(ctx.modelCache.size() == 4096 && ctx.modelOverflowKeys != null
+                && ctx.modelOverflowKeys.length == RenderpearlTerrainAccel.CompileContext.MODEL_OVERFLOW_SETS * 2,
+                "overflow table stays bounded at 512 slots past 4,096 states");
+            var late = ctx.getModelEntry(setA, true, states[4351]);
+            var first = ctx.getModelEntry(setA, true, states[0]);
+            lookups[0] = 0;
+            boolean sameLate = true, sameFirst = true;
+            for (int i = 0; i < 64; i++) {
+                if (ctx.getModelEntry(setA, true, states[4351]) != late) sameLate = false;
+                if (ctx.getModelEntry(setA, true, states[0]) != first) sameFirst = false;
+            }
+            check(lookups[0] == 0 && sameLate && sameFirst,
+                "repeated late and first states hit cache with 0 lookups, got " + lookups[0]);
+            // Cutout toggle invalidates overflow tier.
+            var afterCutout = ctx.getModelEntry(setA, false, states[4351]);
+            check(afterCutout != late && ctx.modelCache.size() == 1, "cutout toggle invalidates overflow entry");
+            // Re-saturate and swap modelSet.
+            for (int i = 0; i < states.length; i++) ctx.getModelEntry(setA, false, states[i]);
+            var setB = new BlockStateModelSet(new java.util.IdentityHashMap<>(), modelB);
+            var afterSwap = ctx.getModelEntry(setB, false, states[4351]);
+            check(afterSwap.model == modelB, "modelSet swap invalidates overflow entry");
+            // clearModelCaches releases overflow arrays.
+            ctx.clearModelCaches();
+            check(ctx.modelOverflowKeys == null && ctx.modelOverflowVals == null,
+                "clearModelCaches releases overflow arrays");
+        }
+
         private static void testFastVisGraphVanillaParity() {
+            testModelCacheOverflowSaturation();
             RenderpearlTerrainAccel.CompileContext ctx = new RenderpearlTerrainAccel.CompileContext();
             check(ctx.visOpaqueBits.length == 64 && !ctx.visOpaqueDirty && ctx.visQueue == null,
                 "fresh CompileContext vis scratch starts clean with lazy queue");
