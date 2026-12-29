@@ -1301,11 +1301,25 @@ pub struct RtSoundWatchEntry {
 
 /// Removes `slot`'s mirrored `Ui.sound_watch` entry.
 pub fn rt_sound_watch_clear_slot(mut entries: Vec<RtSoundWatchEntry>, slot: u32) {
-    if entries.len() == 0u64 {
+    let n: u64 = entries.len()
+    if n == 0u64 {
+        return
+    }
+    let found: bool = false
+    let fi: u64 = 0u64
+    while fi < n {
+        if entries[fi].slot == slot {
+            found = true
+            fi = n
+        } else {
+            fi += 1u64
+        }
+    }
+    if !found {
         return
     }
     let old: Vec<RtSoundWatchEntry> = std.mem.replace<Vec<RtSoundWatchEntry>>(mut entries, Vec.new<RtSoundWatchEntry>())
-    let keep: Vec<RtSoundWatchEntry> = Vec.with_capacity<RtSoundWatchEntry>(old.len())
+    let keep: Vec<RtSoundWatchEntry> = Vec.with_capacity<RtSoundWatchEntry>(old.len() - 1u64)
     let i: u64 = 0u64
     while i < old.len() {
         if old[i].slot != slot {

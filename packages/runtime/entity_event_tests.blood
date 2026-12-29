@@ -2437,6 +2437,36 @@ test "rt_sound_watch_dedup_sorted_orders_and_dedups" {
     assert a_out.len() == 2u64 && a_out[0u64] == 5u64 && a_out[1u64] == 7u64
 }
 
+test "rt_sound_watch_clear_slot_absent_preserves_and_present_removes" {
+    let entries: Vec<RtSoundWatchEntry> = Vec.new<RtSoundWatchEntry>()
+    rt_sound_watch_clear_slot(mut entries, 0u32)
+    assert entries.len() == 0u64
+
+    let i: u32 = 0u32
+    while i < 32u32 {
+        let hs: Vec<u64> = Vec.new<u64>()
+        hs.push(1000u64 + i.to_u64())
+        rt_sound_watch_set(mut entries, i, false, move hs)
+        i += 1u32
+    }
+    let a: u32 = 768u32
+    while a < 832u32 {
+        rt_sound_watch_clear_slot(mut entries, a)
+        assert entries.len() == 32u64
+        a += 1u32
+    }
+    let k: u32 = 0u32
+    while k < 32u32 {
+        assert rt_sound_watch_slot_matches(entries.view_of(), k, 1000u64 + k.to_u64())
+        k += 1u32
+    }
+    rt_sound_watch_clear_slot(mut entries, 15u32)
+    assert entries.len() == 31u64
+    assert !rt_sound_watch_slot_matches(entries.view_of(), 15u32, 1015u64)
+    assert rt_sound_watch_slot_matches(entries.view_of(), 14u32, 1014u64)
+    assert rt_sound_watch_slot_matches(entries.view_of(), 16u32, 1016u64)
+}
+
 priv struct BbcSeen {
     pub slot: u32
     pub ext_id: u64
