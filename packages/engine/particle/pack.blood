@@ -19,12 +19,14 @@ pub const INST_OFF_SIZE: u64 = 12u64
 pub const INST_OFF_ROT: u64 = 16u64
 
 /// Byte offset of `sprite_id: u16` inside a packed `ParticleInstance`.
+/// Ignored by `26.4.1` `MRHI` `Gpu.particles_draw` / `Gpu.particles_draw_textured` (full `[0, 1]` UV).
 pub const INST_OFF_SPRITE_ID: u64 = 20u64
 
 /// Byte offset of packed little-endian RGBA (`[r, g, b, a]` bytes, `0xAABBGGRR`) inside a packed `ParticleInstance`.
 pub const INST_OFF_RGBA: u64 = 24u64
 
 /// Byte offset of `emissive: u8` (`0..=255`) inside a packed `ParticleInstance`.
+/// Ignored by `26.4.1` `MRHI` `Gpu.particles_draw` / `Gpu.particles_draw_textured` (drawn unlit).
 pub const INST_OFF_EMISSIVE: u64 = 28u64
 
 /// Byte offset of `blend: u8` (`BLEND_*`) inside a packed `ParticleInstance`.
@@ -49,12 +51,16 @@ pub struct ParticleInstance {
     /// Roll angle in radians (offset `16`, 4 B).
     pub rot: f32
     /// Atlas sprite identifier (offset `20`, 2 B).
+    /// Serialized in the 32 B record, but ignored on `26.4.1` `MRHI` `Gpu.particles_draw*`
+    /// (no atlas-grid opcode; draws full `[0, 1]` UV). Use `Gpu.vfx_draw` with `VfxWriter` for subrect UVs.
     pub sprite_id: u16
     /// Reserved zero padding (offset `22`, 2 B).
     pub pad_u16: u16
     /// Little-endian RGBA (`0xAABBGGRR`; memory bytes `[r, g, b, a]`, offset `24`, 4 B).
     pub rgba_le: u32
     /// Emissive intensity in `0..=255` (offset `28`, 1 B).
+    /// Serialized in the 32 B record, but ignored on `26.4.1` `MRHI` `Gpu.particles_draw*`
+    /// (expanded into the shared unlit 24 B `RibbonVertex` / `color_vfx.frag` pipeline).
     pub emissive: u8
     /// Blend bucket discriminant (`BLEND_*`, offset `29`, 1 B).
     pub blend: u8

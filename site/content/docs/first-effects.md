@@ -72,6 +72,7 @@ pub fn spawn_forge_burst(
     def.col_start = SPARK_COLOR_START
     def.col_end = SPARK_COLOR_END
     def.blend = particle.BlendKind.Additive
+    // Note: 26.4.1 MRHI ignores emissive and sprite_id (particles_draw* draws unlit at full [0, 1] UV).
     def.emissive = 255u8
     particle.emit_burst(mut pool, def, x, y, z, 40u32, mut rng)
 }
@@ -121,6 +122,8 @@ pub fn synth_forge_hum(base_hz: f32) -> audio.AudioClip {
     audio.synth_machine_hum(audio.DEFAULT_SAMPLE_RATE, 2.0f32, base_hz)
 }
 ```
+
+On Minecraft 26.4.1 MRHI, `Gpu.particles_draw` and `Gpu.particles_draw_textured` expand each particle into the shared unlit 24-byte `RibbonVertex` pipeline (`color_vfx.frag`) at full `[0, 1]` UV. Both `sprite_id` (no atlas-grid opcode on `particles_draw*`) and `emissive` are stored in the packed 32-byte record but ignored when rendering; use `Gpu.vfx_draw` with `VfxWriter` for custom atlas subrect UVs.
 
 :::details Show ParticleDef/SoundDef registration and effects_tests.blood
 ```blood title=ember/effects_tests.blood

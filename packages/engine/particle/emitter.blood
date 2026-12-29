@@ -188,10 +188,13 @@ pub struct EmitterDef {
     /// Canonical `0xRRGGBBAA` color at expiration.
     pub col_end: u32
     /// Atlas sprite identifier assigned to emitted particles.
+    /// Ignored on `26.4.1` `MRHI` `Gpu.particles_draw*` (draws full `[0, 1]` UV; no atlas-grid opcode).
+    /// Use `Gpu.vfx_draw` with `VfxWriter` for custom subrect UVs.
     pub sprite_id: u16
     /// Render blend bucket assigned to emitted particles.
     pub blend: BlendKind
     /// Emissive intensity in `0..=255`.
+    /// Ignored on `26.4.1` `MRHI` `Gpu.particles_draw*` (shared unlit 24 B `RibbonVertex` / `color_vfx.frag`).
     pub emissive: u8
     /// Continuous spawn rate in particles per second (clamped to `>= 0`).
     pub rate: f32

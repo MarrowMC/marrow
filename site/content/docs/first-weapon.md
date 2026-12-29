@@ -83,6 +83,7 @@ pub fn spawn_slash(
     def.col_start = SLASH_COLOR
     def.col_end = SLASH_FADE
     def.blend = particle.BlendKind.Additive
+    // Note: 26.4.1 MRHI ignores emissive and sprite_id (particles_draw* draws unlit at full [0, 1] UV).
     def.emissive = 1u8
     particle.emit_burst(mut pool, def, x, y, z, 36u32, mut rng)
 }
