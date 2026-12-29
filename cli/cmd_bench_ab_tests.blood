@@ -86,6 +86,12 @@ priv fn bab_test_make_trial(status: str, fps: f64, p50_ms: f64, native: Option<b
         p50_ms: .Some(p50_ms)
         p95_ms: .Some(p50_ms * 1.1f64)
         p99_ms: .Some(p50_ms * 1.25f64)
+        p999_ms: .None
+        max_ms: .None
+        p01_low_fps: .None
+        spikes_gt_16_7ms: .None
+        spikes_gt_33_3ms: .None
+        spikes_gt_100ms: .None
         rss_mb_steady: .Some(2048.5f64)
         rss_mb_peak: .Some(2560.0f64)
         cold_startup_ms: .Some(1800.0f64)
@@ -7317,3 +7323,113 @@ test "issue_3975_bench_ab_rejects_truncated_timed_sample" {
     assert bab_verify_sample_duration("{}", full_ns.view_of(), 10000u32) is .Ok(())
 }
 
+
+test "issue_3979_bench_ab_trial_tail_and_hitch_counts" {
+    // 1. Two 300-frame samples with identical sum and first 297 ranks (same avg_fps & p99_ms)
+    //    are distinguished by p999_ms, max_ms, p01_low_fps, and spike counts.
+    let a: Vec<f64> = Vec.with_capacity<f64>(300u64)
+    let b: Vec<f64> = Vec.with_capacity<f64>(300u64)
+    let i: u64 = 0u64
+    while i < 297u64 {
+        a.push(10000000.0f64)
+        b.push(10000000.0f64)
+        i += 1u64
+    }
+    a.push(110000000.0f64); a.push(110000000.0f64); a.push(110000000.0f64)
+    b.push(11000000.0f64); b.push(11000000.0f64); b.push(308000000.0f64)
+    let .Ok(sa) = bench_ab_compute_frame_stats(a.view_of()) else { assert false; return }
+    let .Ok(sb) = bench_ab_compute_frame_stats(b.view_of()) else { assert false; return }
+    assert bab_test_close(sa.avg_fps, sb.avg_fps, 1.0e-9f64)
+    assert bab_test_close(sa.p99_ms, 10.0f64, 1.0e-12f64)
+    assert bab_test_close(sb.p99_ms, 10.0f64, 1.0e-12f64)
+    assert bab_test_close(sa.p999_ms, 110.0f64, 1.0e-12f64)
+    assert bab_test_close(sa.max_ms, 110.0f64, 1.0e-12f64)
+    assert bab_test_close(sa.p01_low_fps, 1000.0f64 / 110.0f64, 1.0e-9f64)
+    assert sa.spikes_gt_16_7ms == 3u64 && sa.spikes_gt_33_3ms == 3u64 && sa.spikes_gt_100ms == 3u64
+    assert bab_test_close(sb.p999_ms, 308.0f64, 1.0e-12f64)
+    assert bab_test_close(sb.max_ms, 308.0f64, 1.0e-12f64)
+    assert bab_test_close(sb.p01_low_fps, 1000.0f64 / 308.0f64, 1.0e-9f64)
+    assert sb.spikes_gt_16_7ms == 1u64 && sb.spikes_gt_33_3ms == 1u64 && sb.spikes_gt_100ms == 1u64
+
+    // 2. Strict greater-than thresholds matching BenchProbeAgent (16.7, 33.3, 100 ms).
+    let edge: [f64; 6] = [
+        16700000.0f64, 16700001.0f64,
+        33300000.0f64, 33300001.0f64,
+        100000000.0f64, 100000001.0f64,
+    ]
+    let .Ok(se) = bench_ab_compute_frame_stats(edge) else { assert false; return }
+    assert se.spikes_gt_16_7ms == 5u64
+    assert se.spikes_gt_33_3ms == 3u64
+    assert se.spikes_gt_100ms == 1u64
+
+    // 3. n = 1000 distinguishes p999_ms (exact rank 999, avoiding 99.9/100.0 drift) from max_ms (rank 1000).
+    let k: Vec<f64> = Vec.with_capacity<f64>(1000u64)
+    i = 0u64
+    while i < 998u64 { k.push(5000000.0f64); i += 1u64 }
+    k.push(40000000.0f64)
+    k.push(250000000.0f64)
+    let .Ok(sk) = bench_ab_compute_frame_stats(k.view_of()) else { assert false; return }
+    assert bab_test_close(sk.p999_ms, 40.0f64, 1.0e-12f64)
+    assert bab_test_close(sk.max_ms, 250.0f64, 1.0e-12f64)
+    assert bab_test_close(sk.p01_low_fps, 25.0f64, 1.0e-9f64)
+    assert sk.spikes_gt_16_7ms == 2u64 && sk.spikes_gt_33_3ms == 2u64 && sk.spikes_gt_100ms == 1u64
+
+    // 4. Receipt serialization, validation, and resume round-trip (plus historical omitted/null compatibility).
+    let .Ok(sched) = bench_ab_build_schedule([BenchAbArm.A], ["1920x1080"], 1u32, .None) else { assert false; return }
+    let exp: BenchAbResumeExpect = BenchAbResumeExpect {
+        machine: BenchAbMachine.Adais, arms: [BenchAbArm.A], resolutions: ["1920x1080"],
+        runs: 1u32, display_scale: 1u32, render_distance: 12u32, allow_clouds: false,
+        hide_hud: false, hide_hand: false, arm_b_clot_sha256: .None,
+    }
+    let rec_hist: BenchAbReceipt = bab_test_make_marrow_arm_receipt(BenchAbArm.A, false, Vec.new<BenchAbEnvEntry>(), 1u32, 1u64)
+    let j_hist: str = bench_ab_format_receipt_json(rec_hist)
+    assert !j_hist.contains("\"max_ms\"") && !j_hist.contains("\"p999_ms\"") && !j_hist.contains("\"p01_low_fps\"")
+    assert !j_hist.contains("\"spikes_gt_16_7ms\"") && !j_hist.contains("\"spikes_gt_33_3ms\"") && !j_hist.contains("\"spikes_gt_100ms\"")
+    assert validate_bench_receipt(j_hist).len() == 0u64
+    let .Ok(st_hist) = bab_load_resume_checkpoint_with_protocol(j_hist, exp, 120u32, 300u32, 4096u32, false, .None, sched.view_of()) else {
+        assert false; return
+    }
+    let th: BenchAbTrialRecord = st_hist.cells[0u64].trials[0u64].clone()
+    assert th.p999_ms is .None && th.max_ms is .None && th.p01_low_fps is .None
+    assert th.spikes_gt_16_7ms is .None && th.spikes_gt_33_3ms is .None && th.spikes_gt_100ms is .None
+
+    let rec_new: BenchAbReceipt = bab_test_make_marrow_arm_receipt(BenchAbArm.A, false, Vec.new<BenchAbEnvEntry>(), 1u32, 1u64)
+    rec_new.arms[0u64].trials[0u64].frame_count = 300u64
+    rec_new.arms[0u64].trials[0u64].p999_ms = .Some(156.0212f64)
+    rec_new.arms[0u64].trials[0u64].max_ms = .Some(156.0212f64)
+    rec_new.arms[0u64].trials[0u64].p01_low_fps = .Some(6.409f64)
+    rec_new.arms[0u64].trials[0u64].spikes_gt_16_7ms = .Some(300u64)
+    rec_new.arms[0u64].trials[0u64].spikes_gt_33_3ms = .Some(290u64)
+    rec_new.arms[0u64].trials[0u64].spikes_gt_100ms = .Some(161u64)
+    let j_new: str = bench_ab_format_receipt_json(rec_new)
+    assert j_new.contains("\"p999_ms\": 156.0212")
+    assert j_new.contains("\"max_ms\": 156.0212")
+    assert j_new.contains("\"p01_low_fps\": 6.409")
+    assert j_new.contains("\"spikes_gt_16_7ms\": 300")
+    assert j_new.contains("\"spikes_gt_33_3ms\": 290")
+    assert j_new.contains("\"spikes_gt_100ms\": 161")
+    assert validate_bench_receipt(j_new).len() == 0u64
+
+    let exp2: BenchAbResumeExpect = BenchAbResumeExpect {
+        machine: BenchAbMachine.Adais, arms: [BenchAbArm.A], resolutions: ["1920x1080"],
+        runs: 1u32, display_scale: 1u32, render_distance: 12u32, allow_clouds: false,
+        hide_hud: false, hide_hand: false, arm_b_clot_sha256: .None,
+    }
+    let .Ok(st_new) = bab_load_resume_checkpoint_with_protocol(j_new, exp2, 120u32, 300u32, 4096u32, false, .None, sched.view_of()) else {
+        assert false; return
+    }
+    let tn: BenchAbTrialRecord = st_new.cells[0u64].trials[0u64].clone()
+    assert tn.p999_ms == .Some(156.0212f64) && tn.max_ms == .Some(156.0212f64) && tn.p01_low_fps == .Some(6.409f64)
+    assert tn.spikes_gt_16_7ms == .Some(300u64) && tn.spikes_gt_33_3ms == .Some(290u64) && tn.spikes_gt_100ms == .Some(161u64)
+
+    // Explicit nulls remain valid; negative/fractional/string/out-of-range values fail closed.
+    assert validate_bench_receipt(bab_replace_str(j_new, "\"max_ms\": 156.0212", "\"max_ms\": null")).len() == 0u64
+    assert validate_bench_receipt(bab_replace_str(j_new, "\"spikes_gt_100ms\": 161", "\"spikes_gt_100ms\": null")).len() == 0u64
+    assert validate_bench_receipt(bab_replace_str(j_new, "\"max_ms\": 156.0212", "\"max_ms\": -1.0")).len() > 0u64
+    assert validate_bench_receipt(bab_replace_str(j_new, "\"p999_ms\": 156.0212", "\"p999_ms\": \"bad\"")).len() > 0u64
+    assert validate_bench_receipt(bab_replace_str(j_new, "\"p01_low_fps\": 6.409", "\"p01_low_fps\": -0.1")).len() > 0u64
+    assert validate_bench_receipt(bab_replace_str(j_new, "\"spikes_gt_100ms\": 161", "\"spikes_gt_100ms\": -1")).len() > 0u64
+    assert validate_bench_receipt(bab_replace_str(j_new, "\"spikes_gt_100ms\": 161", "\"spikes_gt_100ms\": 1.5")).len() > 0u64
+    assert validate_bench_receipt(bab_replace_str(j_new, "\"spikes_gt_100ms\": 161", "\"spikes_gt_100ms\": \"1\"")).len() > 0u64
+    assert validate_bench_receipt(bab_replace_str(j_new, "\"spikes_gt_16_7ms\": 300", "\"spikes_gt_16_7ms\": 301")).len() > 0u64
+}

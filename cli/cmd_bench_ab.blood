@@ -691,6 +691,18 @@ pub struct BenchAbFrameStats {
     pub p95_ms: f64
     /// 99th percentile frame time in milliseconds.
     pub p99_ms: f64
+    /// 99.9th percentile frame time in milliseconds (exact nearest-rank).
+    pub p999_ms: f64
+    /// Maximum (worst) frame time in milliseconds.
+    pub max_ms: f64
+    /// 0.1% low FPS (`1e9 / p999_ns`).
+    pub p01_low_fps: f64
+    /// Count of frame deltas strictly greater than 16.7 ms (`16_700_000` ns).
+    pub spikes_gt_16_7ms: u64
+    /// Count of frame deltas strictly greater than 33.3 ms (`33_300_000` ns).
+    pub spikes_gt_33_3ms: u64
+    /// Count of frame deltas strictly greater than 100 ms (`100_000_000` ns).
+    pub spikes_gt_100ms: u64
 }
 
 /// Per-arm median metrics stored in `arms[i].median`.
@@ -769,6 +781,18 @@ pub struct BenchAbTrialRecord {
     pub p95_ms: Option<f64>
     /// 99th percentile frame time in ms.
     pub p99_ms: Option<f64>
+    /// Optional 99.9th percentile frame time in ms (omitted in historical receipts).
+    pub p999_ms: Option<f64>
+    /// Optional maximum (worst) frame time in ms (omitted in historical receipts).
+    pub max_ms: Option<f64>
+    /// Optional 0.1% low FPS (`1e9 / p999_ns`; omitted in historical receipts).
+    pub p01_low_fps: Option<f64>
+    /// Optional count of frame deltas strictly greater than 16.7 ms (omitted in historical receipts).
+    pub spikes_gt_16_7ms: Option<u64>
+    /// Optional count of frame deltas strictly greater than 33.3 ms (omitted in historical receipts).
+    pub spikes_gt_33_3ms: Option<u64>
+    /// Optional count of frame deltas strictly greater than 100 ms (omitted in historical receipts).
+    pub spikes_gt_100ms: Option<u64>
     /// Steady-state RSS in MiB.
     pub rss_mb_steady: Option<f64>
     /// Peak RSS in MiB.
@@ -2780,6 +2804,9 @@ pub fn bench_ab_compute_frame_stats(frame_deltas_ns: [f64]) -> Result<BenchAbFra
     }
     let sorted: Vec<f64> = Vec.with_capacity<f64>(frame_deltas_ns.len())
     let sum_ns: f64 = 0.0f64
+    let sp16: u64 = 0u64
+    let sp33: u64 = 0u64
+    let sp100: u64 = 0u64
     let i: u64 = 0u64
     while i < frame_deltas_ns.len() {
         let v: f64 = frame_deltas_ns[i]
@@ -2787,6 +2814,9 @@ pub fn bench_ab_compute_frame_stats(frame_deltas_ns: [f64]) -> Result<BenchAbFra
             return .Err("Invalid frame delta at index ${i}")
         }
         sum_ns += v
+        if v > 16700000.0f64 { sp16 += 1u64 }
+        if v > 33300000.0f64 { sp33 += 1u64 }
+        if v > 100000000.0f64 { sp100 += 1u64 }
         sorted.push(v)
         i += 1u64
     }
@@ -2798,6 +2828,11 @@ pub fn bench_ab_compute_frame_stats(frame_deltas_ns: [f64]) -> Result<BenchAbFra
     let p50_ns: f64 = match bench_ab_nearest_rank(view, 50.0f64) { .Ok(v) => v, .Err(e) => return .Err(e) }
     let p95_ns: f64 = match bench_ab_nearest_rank(view, 95.0f64) { .Ok(v) => v, .Err(e) => return .Err(e) }
     let p99_ns: f64 = match bench_ab_nearest_rank(view, 99.0f64) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    // Exact integer ceil(999 * n / 1000) - 1 avoids IEEE 754 (99.9 / 100.0) * 1000 > 999 rounding up to rank 1000.
+    let n_cnt: u64 = sorted.len()
+    let p999_idx: u64 = (n_cnt - 1u64) - (n_cnt / 1000u64)
+    let p999_ns: f64 = sorted[p999_idx]
+    let max_ns: f64 = sorted[n_cnt - 1u64]
     let mean_ns: f64 = sum_ns / sorted.len().to_f64()
     .Ok(BenchAbFrameStats {
         count: sorted.len()
@@ -2812,6 +2847,12 @@ pub fn bench_ab_compute_frame_stats(frame_deltas_ns: [f64]) -> Result<BenchAbFra
         p50_ms: p50_ns / 1000000.0f64
         p95_ms: p95_ns / 1000000.0f64
         p99_ms: p99_ns / 1000000.0f64
+        p999_ms: p999_ns / 1000000.0f64
+        max_ms: max_ns / 1000000.0f64
+        p01_low_fps: 1000000000.0f64 / p999_ns
+        spikes_gt_16_7ms: sp16
+        spikes_gt_33_3ms: sp33
+        spikes_gt_100ms: sp100
     })
 }
 
@@ -7702,10 +7743,11 @@ pub fn validate_bench_receipt(raw_json: str) -> Vec<str> {
                         }
                         bki += 1u64
                     }
-                    let nkeys: [str; 3] = ["verify_rgb_mae_vs_arm_a", "verify_rgba_mae_vs_arm_a", "min_ms"]
+                    let nkeys: [str; 6] = ["verify_rgb_mae_vs_arm_a", "verify_rgba_mae_vs_arm_a", "min_ms", "p999_ms", "max_ms", "p01_low_fps"]
                     let nki: u64 = 0u64
-                    while nki < 3u64 {
+                    while nki < 6u64 {
                         let nk: str = nkeys[nki]
+                        let non_neg: bool = nk == "min_ms" || nk == "p999_ms" || nk == "max_ms" || nk == "p01_low_fps"
                         let ok_n: bool = try {
                             match tr.get_field(nk)? {
                                 .Some(fc) => {
@@ -7714,7 +7756,7 @@ pub fn validate_bench_receipt(raw_json: str) -> Vec<str> {
                                         true
                                     } else if fk == std.json.Kind.Number {
                                         let fv: f64 = fc.as_f64()?
-                                        if nk == "min_ms" {
+                                        if non_neg {
                                             std.f64.is_finite(fv) && fv >= 0.0f64
                                         } else {
                                             std.f64.is_finite(fv)
@@ -7729,13 +7771,44 @@ pub fn validate_bench_receipt(raw_json: str) -> Vec<str> {
                             std.json.Bad { .. } => false,
                         }
                         if !ok_n {
-                            if nk == "min_ms" {
-                                errors.push("${prefix}.trials[${ti}].min_ms must be a non-negative finite number or null.")
+                            if non_neg {
+                                errors.push("${prefix}.trials[${ti}].${nk} must be a non-negative finite number or null.")
                             } else {
                                 errors.push("${prefix}.trials[${ti}].${nk} must be a finite number or null.")
                             }
                         }
                         nki += 1u64
+                    }
+                    let tr_fc_opt: Option<u64> = bab_cur_opt_u64(tr, "frame_count")
+                    let skeys: [str; 3] = ["spikes_gt_16_7ms", "spikes_gt_33_3ms", "spikes_gt_100ms"]
+                    let ski: u64 = 0u64
+                    while ski < 3u64 {
+                        let sk: str = skeys[ski]
+                        let ok_s: bool = try {
+                            match tr.get_field(sk)? {
+                                .Some(fc) => {
+                                    let fk: std.json.Kind = fc.kind()?
+                                    if fk == std.json.Kind.Null {
+                                        true
+                                    } else if fk == std.json.Kind.Number {
+                                        let sv: u64 = fc.as_u64()?
+                                        match tr_fc_opt {
+                                            .Some(lim) => sv <= lim,
+                                            .None => true,
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                },
+                                .None => true,
+                            }
+                        } catch {
+                            std.json.Bad { .. } => false,
+                        }
+                        if !ok_s {
+                            errors.push("${prefix}.trials[${ti}].${sk} must be a non-negative integer <= frame_count or null.")
+                        }
+                        ski += 1u64
                     }
                 }
             },
@@ -7988,6 +8061,39 @@ priv fn bab_json_push_trial(mut b: std.bytes.Bytes, t: BenchAbTrialRecord) {
     bab_json_push_opt_f64(mut b, t.p95_ms, 4u8)
     b.push_str(",\n          \"p99_ms\": ")
     bab_json_push_opt_f64(mut b, t.p99_ms, 4u8)
+    match t.p999_ms {
+        .Some(v) => {
+            b.push_str(",\n          \"p999_ms\": ")
+            bab_json_push_opt_f64(mut b, .Some(v), 4u8)
+        },
+        .None => (),
+    }
+    match t.max_ms {
+        .Some(v) => {
+            b.push_str(",\n          \"max_ms\": ")
+            bab_json_push_opt_f64(mut b, .Some(v), 4u8)
+        },
+        .None => (),
+    }
+    match t.p01_low_fps {
+        .Some(v) => {
+            b.push_str(",\n          \"p01_low_fps\": ")
+            bab_json_push_opt_f64(mut b, .Some(v), 3u8)
+        },
+        .None => (),
+    }
+    match t.spikes_gt_16_7ms {
+        .Some(v) => b.push_str(",\n          \"spikes_gt_16_7ms\": ${v}"),
+        .None => (),
+    }
+    match t.spikes_gt_33_3ms {
+        .Some(v) => b.push_str(",\n          \"spikes_gt_33_3ms\": ${v}"),
+        .None => (),
+    }
+    match t.spikes_gt_100ms {
+        .Some(v) => b.push_str(",\n          \"spikes_gt_100ms\": ${v}"),
+        .None => (),
+    }
     b.push_str(",\n          \"rss_mb_steady\": ")
     bab_json_push_opt_f64(mut b, t.rss_mb_steady, 1u8)
     b.push_str(",\n          \"rss_mb_peak\": ")
@@ -8532,6 +8638,12 @@ priv fn bab_parse_trial_record(tc: std.json.Cursor) -> Result<BenchAbTrialRecord
         p50_ms: bab_cur_opt_f64(tc, "p50_ms")
         p95_ms: bab_cur_opt_f64(tc, "p95_ms")
         p99_ms: bab_cur_opt_f64(tc, "p99_ms")
+        p999_ms: bab_cur_opt_f64(tc, "p999_ms")
+        max_ms: bab_cur_opt_f64(tc, "max_ms")
+        p01_low_fps: bab_cur_opt_f64(tc, "p01_low_fps")
+        spikes_gt_16_7ms: bab_cur_opt_u64(tc, "spikes_gt_16_7ms")
+        spikes_gt_33_3ms: bab_cur_opt_u64(tc, "spikes_gt_33_3ms")
+        spikes_gt_100ms: bab_cur_opt_u64(tc, "spikes_gt_100ms")
         rss_mb_steady: bab_cur_opt_f64(tc, "rss_mb_steady")
         rss_mb_peak: bab_cur_opt_f64(tc, "rss_mb_peak")
         cold_startup_ms: bab_cur_opt_f64(tc, "cold_startup_ms")
@@ -9101,6 +9213,12 @@ priv fn bab_make_empty_trial(item: BenchAbScheduleItem, idle: BenchAbIdleSample,
         p50_ms: .None
         p95_ms: .None
         p99_ms: .None
+        p999_ms: .None
+        max_ms: .None
+        p01_low_fps: .None
+        spikes_gt_16_7ms: .None
+        spikes_gt_33_3ms: .None
+        spikes_gt_100ms: .None
         rss_mb_steady: .None
         rss_mb_peak: .None
         cold_startup_ms: .None
@@ -10827,6 +10945,12 @@ priv fn bab_run_single_trial_pinned(
                                     tr.p50_ms = .Some(bab_round_f64(stats.p50_ms, 4u8))
                                     tr.p95_ms = .Some(bab_round_f64(stats.p95_ms, 4u8))
                                     tr.p99_ms = .Some(bab_round_f64(stats.p99_ms, 4u8))
+                                    tr.p999_ms = .Some(bab_round_f64(stats.p999_ms, 4u8))
+                                    tr.max_ms = .Some(bab_round_f64(stats.max_ms, 4u8))
+                                    tr.p01_low_fps = .Some(bab_round_f64(stats.p01_low_fps, 3u8))
+                                    tr.spikes_gt_16_7ms = .Some(stats.spikes_gt_16_7ms)
+                                    tr.spikes_gt_33_3ms = .Some(stats.spikes_gt_33_3ms)
+                                    tr.spikes_gt_100ms = .Some(stats.spikes_gt_100ms)
                                     if fs_exists(verify_png_local) {
                                         match bab_archive_verify_png(verify_png_local, archive_dir, item.tag) {
                                             .Ok((sha, dst)) => {
@@ -10931,6 +11055,12 @@ priv fn bab_run_single_trial_pinned(
             tr.p50_ms = .None
             tr.p95_ms = .None
             tr.p99_ms = .None
+            tr.p999_ms = .None
+            tr.max_ms = .None
+            tr.p01_low_fps = .None
+            tr.spikes_gt_16_7ms = .None
+            tr.spikes_gt_33_3ms = .None
+            tr.spikes_gt_100ms = .None
             tr.rss_mb_steady = .None
             tr.rss_mb_peak = .None
             tr.cold_startup_ms = .None
