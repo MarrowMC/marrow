@@ -1020,6 +1020,8 @@ public final class Mc264PillarNPr1Test {
             "publishVanillaCatalogAndRecipesIfNeeded checks srv.isDedicatedServer");
         check(pubInv.contains("net/minecraft/server/MinecraftServer.isSameThread"),
             "publishVanillaCatalogAndRecipesIfNeeded checks srv.isSameThread");
+        check(pubInv.contains("com/marrow/hostcore/HostCoreRuntime.shouldPublishVanillaCatalog"),
+            "publishVanillaCatalogAndRecipesIfNeeded gates VCAT on shouldPublishVanillaCatalog (#3792)");
         check(pubInv.contains("com/marrow/mc264/Mc264VanillaCatalog.buildServerVcat"),
             "publishVanillaCatalogAndRecipesIfNeeded calls buildServerVcat");
         check(pubInv.contains("com/marrow/mc264/Mc264Adapter.publishServerVcat"),

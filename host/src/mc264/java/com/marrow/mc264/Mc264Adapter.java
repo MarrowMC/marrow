@@ -9638,7 +9638,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 frame.putInt(HostAbi.HF_HOST_FLAGS, flags | HostAbi.HOST_FLAG_SPLASH_DONE);
             }
             // In 26.4.1, item Holder.Reference components bind on world/registry sync (mc.level != null).
-            if (!ad.clientVcatPublished && mc.level != null && mc.isGameLoadFinished() && ad.runtime.isInitialized()) {
+            if (!ad.clientVcatPublished && mc.level != null && mc.isGameLoadFinished()
+                && ad.runtime.shouldPublishVanillaCatalog()) {
                 long resetEpoch = ad.vcatResetEpoch;
                 Mc264VanillaCatalog.VcatBuild built = Mc264EmiMenu.buildClientVcat(mc);
                 if (built != null) {
@@ -15705,6 +15706,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private MinecraftServer lastToolsServer;
     private ClientLevel lastToolsClientLevel;
     private volatile Object lastRecipesManager;
+    private volatile Object lastServerVcatManager;
     private final Object vcatPublishGate = new Object();
     private volatile long vcatResetEpoch;
     private long publishedVcatTabSeq = -1L;
@@ -16128,6 +16130,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             vcatResetEpoch++;
             publishedVcatTabSeq = -1L;
             clientVcatPublished = false;
+            lastServerVcatManager = null;
             Mc264VanillaCatalog.clearCreativeTabSnapshot();
         }
     }
@@ -16191,6 +16194,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     void resetRecipesPublishState() {
         lastRecipesManager = null;
+        lastServerVcatManager = null;
     }
 
     /**
@@ -16238,25 +16242,37 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             return;
         }
         Object rm = srv.getRecipeManager();
-        if (rm == null || rm == lastRecipesManager || srv.overworld() == null) {
+        if (rm == null || srv.overworld() == null) {
             return;
         }
-        // On an integrated server, Render thread owns shared static CreativeModeTabs and each
-        // CreativeModeTab's unsynchronized displayItems set (ObjectLinkedOpenCustomHashSet).
-        // Only a dedicated server on its own Server thread may read live displayItems directly;
-        // integrated servers read the immutable snapshot published by Render thread.
-        boolean dedicated = runtime.isDedicatedServer() && srv.isDedicatedServer() && srv.isSameThread();
-        long resetEpoch = vcatResetEpoch;
-        Mc264VanillaCatalog.VcatBuild built = Mc264VanillaCatalog.buildServerVcat(dedicated);
-        if (built == null || !publishServerVcat(built, resetEpoch)) {
+        boolean needVcat = runtime.shouldPublishVanillaCatalog() && rm != lastServerVcatManager;
+        boolean needRecipes = rm != lastRecipesManager;
+        if (!needVcat && !needRecipes) {
             return;
         }
-        publishVanillaRecipesForManager(
-            rm,
-            built.bytes().length,
-            () -> Mc264VanillaCatalog.buildMrc2(srv, HostAbi.MC_26_4_1),
-            runtime::publishVanillaRecipesMrc2Status
-        );
+        int vcatBytes = 0;
+        if (needVcat) {
+            // On an integrated server, Render thread owns shared static CreativeModeTabs and each
+            // CreativeModeTab's unsynchronized displayItems set (ObjectLinkedOpenCustomHashSet).
+            // Only a dedicated server on its own Server thread may read live displayItems directly;
+            // integrated servers read the immutable snapshot published by Render thread.
+            boolean dedicated = runtime.isDedicatedServer() && srv.isDedicatedServer() && srv.isSameThread();
+            long resetEpoch = vcatResetEpoch;
+            Mc264VanillaCatalog.VcatBuild built = Mc264VanillaCatalog.buildServerVcat(dedicated);
+            if (built == null || !publishServerVcat(built, resetEpoch)) {
+                return;
+            }
+            lastServerVcatManager = rm;
+            vcatBytes = built.bytes().length;
+        }
+        if (needRecipes) {
+            publishVanillaRecipesForManager(
+                rm,
+                vcatBytes,
+                () -> Mc264VanillaCatalog.buildMrc2(srv, HostAbi.MC_26_4_1),
+                runtime::publishVanillaRecipesMrc2Status
+            );
+        }
     }
 
     private void syncWatchedRedstone() {

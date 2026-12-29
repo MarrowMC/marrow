@@ -17239,6 +17239,7 @@ public final class HostCoreRuntimeTest {
             rt.exitClientCommandSuppress();
             check(!rt.isClientCommandSuppressed(), "unsuppressed after exit");
             check(!rt.shouldPollClientModQueues(), "zero-tax when unbound/0-mod/non-dev/non-agent");
+            check(!rt.shouldPublishVanillaCatalog(), "i3792: VCAT deferred when unbound/uninitialized");
             check(!rt.hasMountedMods(), "no mounted mods initially");
 
             HostCoreRuntime.ClotSlotProbe mp = rt.mountSingleVirtualPackSlot(3, r1);
@@ -17256,6 +17257,43 @@ public final class HostCoreRuntimeTest {
             check(rt.isAppendModeDirty(), "appendModeDirty set");
         } finally {
             rt.shutdown();
+        }
+
+        // #3792: shouldPublishVanillaCatalog gate across bare, late-mount, cap, agent, dedicated, and shutdown.
+        {
+            MockBackend fb = new MockBackend();
+            Path bareDir = tmp.resolve("i3792-bare");
+            Files.createDirectories(bareDir);
+            HostCoreRuntime bare = new HostCoreRuntime(fb, bareDir, HostAbi.MC_26_4_1, true, false, false);
+            try {
+                check(!bare.shouldPublishVanillaCatalog(), "i3792: false before init");
+                check(bare.init(0L), "i3792: bare init");
+                check(!bare.shouldPublishVanillaCatalog(), "i3792: false for bare 0-mod non-dev non-agent");
+                // Active capability turns gate on (even without a mounted .clot).
+                bare.hostFrame().putInt(HostCoreRuntime.HF_ACTIVE_CAPS_MASK, (int) HostAbi.CAP_WORLD_READ);
+                bare.syncHooksMask();
+                check(bare.shouldPublishVanillaCatalog(), "i3792: true when capability active");
+                bare.hostFrame().putInt(HostCoreRuntime.HF_ACTIVE_CAPS_MASK, 0);
+                bare.syncHooksMask();
+                check(!bare.shouldPublishVanillaCatalog(), "i3792: false once capability cleared");
+                // Late mount turns gate on; unmount turns it back off.
+                check(bare.mountSingleVirtualPackSlot(0, r1).mounted(), "i3792: late mount");
+                check(bare.shouldPublishVanillaCatalog(), "i3792: true after late mount");
+                bare.unmountVirtualPackSlot(0);
+                check(!bare.shouldPublishVanillaCatalog(), "i3792: false after unmount");
+            } finally {
+                bare.shutdown();
+            }
+            check(!bare.shouldPublishVanillaCatalog(), "i3792: false after shutdown");
+
+            MockBackend fbAgent = new MockBackend();
+            HostCoreRuntime agentRt = new HostCoreRuntime(fbAgent, bareDir, HostAbi.MC_26_4_1, true, true, true);
+            try {
+                check(agentRt.init(0L), "i3792: agent dedicated init");
+                check(agentRt.shouldPublishVanillaCatalog(), "i3792: true when agentEnabled (incl. dedicated)");
+            } finally {
+                agentRt.shutdown();
+            }
         }
     }
 

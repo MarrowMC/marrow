@@ -6725,6 +6725,18 @@ public final class HostCoreRuntime {
             && (agentEnabled || devMode || hasMountedMods());
     }
 
+    /**
+     * Zero-tax gate for building and publishing the vanilla item/fluid catalog ({@code VCAT}) and
+     * triggering client creative-tab population on world open. Bare 0-mod, non-dev, non-agent
+     * sessions with no active capabilities return {@code false}; once a mod is mounted (including
+     * late mounts), a capability becomes active, or agent/dev mode is enabled, this returns
+     * {@code true} so the next tick (or command hook) hydrates {@code VCAT}.
+     */
+    public boolean shouldPublishVanillaCatalog() {
+        return initialized && !shutdownDone && backend.isBound()
+            && (agentEnabled || devMode || hasMountedMods() || activeCapsMask != 0L);
+    }
+
     /** Returns {@code true} when a mid-world {@code APPEND_ONLY} registry append occurred in this session. */
     public boolean isAppendModeDirty() {
         return appendModeDirty;
