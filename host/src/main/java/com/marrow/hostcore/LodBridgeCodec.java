@@ -39,6 +39,10 @@ public final class LodBridgeCodec {
     public static final int MGM1_OP_CAMERA_MATRICES = 5;
     /** {@code MGM1} opcode: intercepted mouse-look delta in degrees ({@code 16} bytes). */
     public static final int MGM1_OP_CAPTURED_LOOK = 6;
+    /** {@code MGM1} opcode: permanent host-side rejection of an {@code MLD1} LOD upsert ({@code 32} bytes). */
+    public static final int MGM1_OP_LOD_REJECT = 7;
+    /** Exact byte size of {@link #MGM1_OP_LOD_REJECT} ({@code 8 hdr + epoch + slot + id + rejected + retained}). */
+    public static final int MGM1_LOD_REJECT_BYTES = 32;
 
     /** Four-byte little-endian magic {@code "MRS2"} ({@code 0x3253524D}); distinct from {@code MRS1} redstone. */
     public static final int MRS2_MAGIC = 0x3253_524D;
@@ -740,6 +744,50 @@ public final class LodBridgeCodec {
             getIntLE(src, p + 76),
             getIntLE(src, p + 80)
         );
+    }
+
+    /** Decoded {@link #MGM1_OP_LOD_REJECT} record. */
+    public record LodReject(int worldEpoch, int modSlot, long id, int rejectedBytes, int retainedBytes) {}
+
+    /** Encodes a 32-byte {@link #MGM1_OP_LOD_REJECT} record, returning {@code 32} or {@code -1}. */
+    public static int encodeLodReject(
+        byte[] dst, int off, int worldEpoch, int modSlot, long id, int rejectedBytes, int retainedBytes
+    ) {
+        if (dst == null || off < 0 || off > dst.length - MGM1_LOD_REJECT_BYTES
+            || modSlot < 0 || modSlot >= MAX_MOD_SLOTS
+            || rejectedBytes <= 0 || rejectedBytes > MAX_UPSERT_BYTES
+            || retainedBytes < 0 || retainedBytes > MAX_UPSERT_BYTES) {
+            return -1;
+        }
+        putIntLE(dst, off, MGM1_MAGIC);
+        putIntLE(dst, off + 4, MGM1_OP_LOD_REJECT);
+        putIntLE(dst, off + 8, worldEpoch);
+        putIntLE(dst, off + 12, modSlot);
+        putLongLE(dst, off + 16, id);
+        putIntLE(dst, off + 24, rejectedBytes);
+        putIntLE(dst, off + 28, retainedBytes);
+        return MGM1_LOD_REJECT_BYTES;
+    }
+
+    /** Decodes a 32-byte {@link #MGM1_OP_LOD_REJECT} record, or returns {@code null} if invalid. */
+    public static LodReject decodeLodReject(byte[] src, int off, int len) {
+        if (src == null || off < 0 || len != MGM1_LOD_REJECT_BYTES || off > src.length - len) {
+            return null;
+        }
+        if (getIntLE(src, off) != MGM1_MAGIC || getIntLE(src, off + 4) != MGM1_OP_LOD_REJECT) {
+            return null;
+        }
+        int epoch = getIntLE(src, off + 8);
+        int slot = getIntLE(src, off + 12);
+        long id = getLongLE(src, off + 16);
+        int rejected = getIntLE(src, off + 24);
+        int retained = getIntLE(src, off + 28);
+        if (slot < 0 || slot >= MAX_MOD_SLOTS
+            || rejected <= 0 || rejected > MAX_UPSERT_BYTES
+            || retained < 0 || retained > MAX_UPSERT_BYTES) {
+            return null;
+        }
+        return new LodReject(epoch, slot, id, rejected, retained);
     }
 
 /** Decoded 48-byte {@code FogOverride} plus optional per-field {@code fluidMask} ({@code bits 0..4}). */

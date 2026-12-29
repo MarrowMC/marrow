@@ -678,3 +678,73 @@ test "issue_3376_lod_clear_is_per_slot_and_zero_alloc" {
         assert b.lod.total_regions == 0u32 && b.lod.total_used_bytes == 0u64
     }
 }
+
+
+test "issue_3370_mgm1_lod_reject_releases_budget_and_invalidates_region" {
+    provide { sys.SysC, RtC } {
+        let cmd_cap: u64 = 65536u64
+        let meta_cap: u64 = 16384u64
+        let cmd_len: u64 = dual_ring_total_bytes(cmd_cap)
+        let meta_len: u64 = dual_ring_total_bytes(meta_cap)
+        let cmd: u64 = RtC.mrt_alloc_zero(cmd_len)
+        let meta: u64 = RtC.mrt_alloc_zero(meta_len)
+        defer RtC.mrt_free(cmd)
+        defer RtC.mrt_free(meta)
+        assert dual_ring_init(cmd, cmd_cap)
+        assert dual_ring_init(meta, meta_cap)
+        let b: HostBridge = HostBridge.new()
+        let cs: str = "${cmd}:${cmd_len}"
+        let ms: str = "${meta}:${meta_len}"
+        b.config.insert(CFG_LOD_CMD_RING.clone(), cs.clone())
+        b.config.insert(CFG_GPU_META_RING.clone(), ms.clone())
+        rt_lod_refresh_cfg_key(mut b, CFG_LOD_CMD_RING, cs)
+        rt_lod_refresh_cfg_key(mut b, CFG_GPU_META_RING, ms)
+
+        let mi: marrow.GpuMemoryInfo = marrow.gpu_memory_info_empty()
+        mi.lod_budget_bytes = 320u64
+        mi.upload_budget_per_frame = 4096u32
+        let mbuf: [u8; 100] = [0u8; 100]
+        assert rt_mgm1_encode_mem_info(mut mbuf, 1u32, mi)
+        assert dual_ring_push(meta, mbuf)
+
+        let q64: [u8; 64] = [0u8; 64]
+        let q128: [u8; 128] = [0u8; 128]
+        let pop: [u8; 512] = [0u8; 512]
+        let i: u64 = 0u64
+        while i < 5u64 {
+            assert rt_lod_upsert(mut b, 1u32, lt359_desc(i, 0u8), q64) == marrow.LOD_OK
+            assert dual_ring_pop(cmd, mut pop) > 0i64
+            i += 1u64
+        }
+        assert rt_lod_upsert(mut b, 2u32, lt359_desc(0u64, 0u8), q64) == marrow.LOD_OVER_BUDGET
+
+        let rbuf: [u8; 32] = [0u8; 32]
+        assert rt_mgm1_encode_lod_reject(mut rbuf, 99u32, 1u32, 4u64, 64u32, 0u32)
+        assert dual_ring_push(meta, rbuf)
+        assert rt_lod_memory_info(mut b, 1u32).lod_used_bytes == 320u64
+
+        assert rt_mgm1_encode_lod_reject(mut rbuf, 1u32, 1u32, 4u64, 64u32, 0u32)
+        assert dual_ring_push(meta, rbuf)
+        let after: marrow.GpuMemoryInfo = rt_lod_memory_info(mut b, 1u32)
+        assert after.lod_used_bytes == 256u64 && after.mod_used_bytes == 256u64 && after.lod_regions_live == 4u32
+        assert !rt_lod_set_visible(mut b, 1u32, 4u64, true, 0.5f32)
+
+        assert rt_lod_upsert(mut b, 2u32, lt359_desc(0u64, 0u8), q64) == marrow.LOD_OK
+        assert dual_ring_pop(cmd, mut pop) > 0i64
+
+        mi.lod_budget_bytes = 384u64
+        assert rt_mgm1_encode_mem_info(mut mbuf, 1u32, mi)
+        assert dual_ring_push(meta, mbuf)
+        assert rt_lod_upsert(mut b, 1u32, lt359_desc(0u64, 0u8), q128) == marrow.LOD_OK
+        assert dual_ring_pop(cmd, mut pop) > 0i64
+        assert rt_lod_memory_info(mut b, 1u32).lod_used_bytes == 384u64
+        assert rt_mgm1_encode_lod_reject(mut rbuf, 1u32, 1u32, 0u64, 192u32, 64u32)
+        assert dual_ring_push(meta, rbuf)
+        assert rt_lod_memory_info(mut b, 1u32).lod_used_bytes == 384u64
+        assert rt_mgm1_encode_lod_reject(mut rbuf, 1u32, 1u32, 0u64, 128u32, 64u32)
+        assert dual_ring_push(meta, rbuf)
+        let rep: marrow.GpuMemoryInfo = rt_lod_memory_info(mut b, 1u32)
+        assert rep.lod_used_bytes == 320u64 && rep.mod_used_bytes == 256u64 && rep.lod_regions_live == 5u32
+        assert rt_lod_set_visible(mut b, 1u32, 0u64, true, 1.0f32)
+    }
+}

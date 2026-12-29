@@ -720,6 +720,32 @@ public final class TerrainSwOccluderTest {
             lr.advanceFrameSlot();
             lr.advanceFrameSlot();
             check(lr.deferredFreeBytesForTest() == 0L, "all deferred frees drained after world change");
+
+            // #3370: permanently rejected upserts queue MGM1_OP_LOD_REJECT (new -> retained=0, replace -> retained=old).
+            lr.setLodBudgetForTest(128L);
+            n = com.marrow.hostcore.LodBridgeCodec.encodeUpsert(
+                rec, 0, 1, lodDesc(100L, 0, 0, 0, 0, 0, 0, -50, 0f, 0f), q64, 0, q64.length);
+            check(lr.applyCommand(rec, n, null, null) == 64, "i3370: accept 64 B");
+            n = com.marrow.hostcore.LodBridgeCodec.encodeUpsert(
+                rec, 0, 1, lodDesc(101L, 0, 0, 0, 0, 0, 0, -50, 0f, 0f), q192, 0, q192.length);
+            check(lr.applyCommand(rec, n, null, null) == 0, "i3370: reject new 192 B");
+            n = com.marrow.hostcore.LodBridgeCodec.encodeUpsert(
+                rec, 0, 1, lodDesc(100L, 0, 0, 0, 0, 0, 0, -50, 0f, 0f), q192, 0, q192.length);
+            check(lr.applyCommand(rec, n, null, null) == 0, "i3370: reject replace 192 B");
+            check(lr.pendingRejectCountForTest() == 2, "i3370: 2 rejects queued");
+            byte[] rj0 = lr.pollRejectRecordForTest();
+            var d0 = com.marrow.hostcore.LodBridgeCodec.decodeLodReject(rj0, 0, rj0.length);
+            check(d0 != null && d0.modSlot() == 1 && d0.id() == 101L && d0.rejectedBytes() == 192 && d0.retainedBytes() == 0,
+                "i3370: new reject record exact");
+            byte[] rj1 = lr.pollRejectRecordForTest();
+            var d1 = com.marrow.hostcore.LodBridgeCodec.decodeLodReject(rj1, 0, rj1.length);
+            check(d1 != null && d1.modSlot() == 1 && d1.id() == 100L && d1.rejectedBytes() == 192 && d1.retainedBytes() == 64,
+                "i3370: replace reject retains old 64 B");
+            lr.applyCommand(rec, n, null, null);
+            check(lr.pendingRejectCountForTest() == 1, "i3370: reject queued before world change");
+            lr.onWorldChanged(null);
+            check(lr.pendingRejectCountForTest() == 0, "i3370: world change clears pending rejects");
+            lr.setLodBudgetForTest(4096L);
             System.out.println("[TerrainSwOccluderTest] Mc264LodRenderer + TlsfAllocator lifecycle PASS");
         }
     }

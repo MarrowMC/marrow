@@ -39,6 +39,7 @@ import com.mojang.renderpearl.util.ShaderCompileException;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -450,6 +451,8 @@ public final class Mc264LodRenderer implements AutoCloseable {
     private final long[] memQueryScratch = new long[3];
     private final byte[] memInfoBuf = new byte[LodBridgeCodec.MGM1_MEM_INFO_BYTES];
     private final byte[] lastPublishedMemInfo = new byte[LodBridgeCodec.MGM1_MEM_INFO_BYTES];
+    private final byte[] rejectBuf = new byte[LodBridgeCodec.MGM1_LOD_REJECT_BYTES];
+    private final ArrayDeque<LodBridgeCodec.LodReject> pendingRejects = new ArrayDeque<>();
     private boolean hasPublishedMemInfo;
     private long lastMemQueryNs;
     private boolean hasMemQuery;
@@ -689,6 +692,7 @@ public final class Mc264LodRenderer implements AutoCloseable {
 
         CommandEncoder encoder = device.createCommandEncoder();
         drainCommands(runtime, device, encoder);
+        flushPendingRejects(runtime);
         reclaimEmptyHeaps(regionCount == 0);
 
         // Update zero-lag compiled-section seam mask only when live LOD regions exist or a mod queried it.
@@ -1236,6 +1240,7 @@ public final class Mc264LodRenderer implements AutoCloseable {
         bumpWorldEpoch();
         stalledCmd = null;
         stalledCmdLen = 0;
+        pendingRejects.clear();
         if (runtime != null) {
             runtime.clearLodCmdRing();
         }
@@ -1259,6 +1264,7 @@ public final class Mc264LodRenderer implements AutoCloseable {
     public void close() {
         stalledCmd = null;
         stalledCmdLen = 0;
+        pendingRejects.clear();
         framePrepared = false;
         preparedVisCount = 0;
         preparedOpaqueCount = 0;
@@ -1633,11 +1639,13 @@ public final class Mc264LodRenderer implements AutoCloseable {
         int oldBytes = existingIdx >= 0 ? rVertBytes[existingIdx] : 0;
         if (existingIdx < 0 && regionCount >= LodBridgeCodec.MAX_REGIONS) {
             warnAllocFail("region cap " + LodBridgeCodec.MAX_REGIONS + " reached");
+            queueReject(modSlot, desc.id(), vertBytes, oldBytes);
             return APPLY_OK;
         }
         long baseUsed = Math.max(0L, lodUsedBytes - oldBytes);
         if (vertBytes > lodBudgetBytes || baseUsed > lodBudgetBytes - vertBytes) {
             warnAllocFail("LOD budget exceeded: need=" + (baseUsed + vertBytes) + " budget=" + lodBudgetBytes);
+            queueReject(modSlot, desc.id(), vertBytes, oldBytes);
             return APPLY_OK;
         }
         if (!allocateVertexRange(device, vertBytes)) {
@@ -1645,6 +1653,7 @@ public final class Mc264LodRenderer implements AutoCloseable {
                 return APPLY_STALL;
             }
             warnAllocFail("TLSF heap allocation failed for " + vertBytes + " B");
+            queueReject(modSlot, desc.id(), vertBytes, oldBytes);
             return APPLY_OK;
         }
         LodHeap heap = allocScratch.heap;
@@ -2612,7 +2621,41 @@ public final class Mc264LodRenderer implements AutoCloseable {
         return total;
     }
 
+    private void queueReject(int modSlot, long id, int rejectedBytes, int retainedBytes) {
+        if (pendingRejects.size() < LodBridgeCodec.MAX_REGIONS) {
+            pendingRejects.addLast(new LodBridgeCodec.LodReject(worldEpoch, modSlot, id, rejectedBytes, retainedBytes));
+        }
+    }
+
+    private void flushPendingRejects(HostCoreRuntime runtime) {
+        if (runtime == null || pendingRejects.isEmpty()) {
+            return;
+        }
+        while (!pendingRejects.isEmpty()) {
+            LodBridgeCodec.LodReject r = pendingRejects.peekFirst();
+            if (r.worldEpoch() != worldEpoch) {
+                pendingRejects.pollFirst();
+                continue;
+            }
+            int len = LodBridgeCodec.encodeLodReject(
+                rejectBuf, 0, r.worldEpoch(), r.modSlot(), r.id(), r.rejectedBytes(), r.retainedBytes());
+            if (len <= 0) {
+                pendingRejects.pollFirst();
+                continue;
+            }
+            if (!runtime.publishGpuMetaRecord(rejectBuf, 0, len)) {
+                break;
+            }
+            pendingRejects.pollFirst();
+        }
+    }
+
     private void publishMemInfoIfChanged(HostCoreRuntime runtime, boolean forceEpoch) {
+        if (forceEpoch) {
+            pendingRejects.clear();
+        } else {
+            flushPendingRejects(runtime);
+        }
         long pending = runtime.lodCmdRingUsedBytes() + (stalledCmd != null ? stalledCmdLen : 0L);
         int len = LodBridgeCodec.encodeMemInfo(
             memInfoBuf, 0,
@@ -2728,4 +2771,12 @@ public final class Mc264LodRenderer implements AutoCloseable {
     float sortedRelXForTest(int k) { return visRelX[sortedOrder[k]]; }
     float sortedRelYForTest(int k) { return visRelY[sortedOrder[k]]; }
     float sortedRelZForTest(int k) { return visRelZ[sortedOrder[k]]; }
+    int pendingRejectCountForTest() { return pendingRejects.size(); }
+    byte[] pollRejectRecordForTest() {
+        LodBridgeCodec.LodReject r = pendingRejects.pollFirst();
+        if (r == null) return null;
+        byte[] out = new byte[LodBridgeCodec.MGM1_LOD_REJECT_BYTES];
+        LodBridgeCodec.encodeLodReject(out, 0, r.worldEpoch(), r.modSlot(), r.id(), r.rejectedBytes(), r.retainedBytes());
+        return out;
+    }
 }

@@ -53,6 +53,10 @@ pub const MGM1_ATMOSPHERE_INFO_BYTES: u64 = 108u64
 pub const MGM1_OP_RENDERED_SECTIONS_EPOCH: u32 = 3u32
 /// Exact byte size of an `MGM1_OP_RENDERED_SECTIONS_EPOCH` record (`8 B` hdr + `28 B` `RenderedSectionsMeta`).
 pub const MGM1_RENDERED_SECTIONS_EPOCH_BYTES: u64 = 36u64
+/// `MGM1` opcode: permanent host-side rejection of an `MLD1_OP_UPSERT` (`32` bytes).
+pub const MGM1_OP_LOD_REJECT: u32 = 7u32
+/// Exact byte size of an `MGM1_OP_LOD_REJECT` record (`8 B` hdr + `world_epoch: u32` + `mod_slot: u32` + `id: u64` + `rejected_bytes: u32` + `retained_bytes: u32`).
+pub const MGM1_LOD_REJECT_BYTES: u64 = 32u64
 
 /// Four-byte little-endian magic `"MRS2"` (`0x3253524D`) for `marrow.rendered_sections_region` (distinct from `MRS1` redstone).
 pub const MRS2_MAGIC: u32 = 0x3253_524Du32
@@ -481,7 +485,88 @@ pub fn rt_gpu_meta_apply_record(mut st: LodBridgeState, src: [u8]) -> bool {
     if op == MGM1_OP_CAPTURED_LOOK {
         return rt_cam_apply_mgm1_captured_look(mut st.cam, src)
     }
+    if op == MGM1_OP_LOD_REJECT {
+        return lod_apply_mgm1_reject(mut st, src)
+    }
     false
+}
+
+/// Encodes a 32-byte `MGM1_OP_LOD_REJECT` record into `out[0..32]`.
+@budget(max_heap_allocs: 0)
+pub fn rt_mgm1_encode_lod_reject(
+    mut out: [u8],
+    world_epoch: u32,
+    mod_slot: u32,
+    id: u64,
+    rejected_bytes: u32,
+    retained_bytes: u32,
+) -> bool {
+    let max_u: u32 = marrow.LOD_MAX_UPSERT_BYTES.to_u32()
+    if out.len() < MGM1_LOD_REJECT_BYTES
+        || mod_slot >= MAX_MOD_SLOTS
+        || rejected_bytes == 0u32
+        || rejected_bytes > max_u
+        || retained_bytes > max_u
+    {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, MGM1_MAGIC)
+    wire.put_u32_le(mut out, 4u64, MGM1_OP_LOD_REJECT)
+    wire.put_u32_le(mut out, 8u64, world_epoch)
+    wire.put_u32_le(mut out, 12u64, mod_slot)
+    wire.put_u64_le(mut out, 16u64, id)
+    wire.put_u32_le(mut out, 24u64, rejected_bytes)
+    wire.put_u32_le(mut out, 28u64, retained_bytes)
+    true
+}
+
+priv fn lod_apply_mgm1_reject(mut st: LodBridgeState, src: [u8]) -> bool {
+    if src.len() != MGM1_LOD_REJECT_BYTES {
+        return false
+    }
+    let epoch: u32 = wire.get_u32_le(src, 8u64)
+    let mod_slot: u32 = wire.get_u32_le(src, 12u64)
+    let id: u64 = wire.get_u64_le(src, 16u64)
+    let rejected: u32 = wire.get_u32_le(src, 24u64)
+    let retained: u32 = wire.get_u32_le(src, 28u64)
+    let max_u: u32 = marrow.LOD_MAX_UPSERT_BYTES.to_u32()
+    if mod_slot >= MAX_MOD_SLOTS || rejected == 0u32 || rejected > max_u || retained > max_u {
+        return false
+    }
+    if epoch != 0u32 && st.world_epoch != 0u32 && epoch != st.world_epoch {
+        return true
+    }
+    let si: u64 = mod_slot.to_u64()
+    if si >= st.slot_regions.len() {
+        return true
+    }
+    let .Some(cur) = st.slot_regions[si].lookup(id) else {
+        return true
+    }
+    if cur != rejected {
+        return true
+    }
+    let cur_u: u64 = cur.to_u64()
+    let ret_u: u64 = retained.to_u64()
+    if retained == 0u32 {
+        let _rm: Option<u32> = st.slot_regions[si].remove(id)
+        if si < st.slot_region_count.len() && st.slot_region_count[si] > 0u32 {
+            st.slot_region_count[si] -= 1u32
+        }
+        if st.total_regions > 0u32 {
+            st.total_regions -= 1u32
+        }
+    } else {
+        st.slot_regions[si].insert(id, retained)
+    }
+    if si < st.slot_used_bytes.len() {
+        let ps: u64 = st.slot_used_bytes[si]
+        let base_s: u64 = if ps >= cur_u { ps - cur_u } else { 0u64 }
+        st.slot_used_bytes[si] = base_s + ret_u
+    }
+    let base_t: u64 = if st.total_used_bytes >= cur_u { st.total_used_bytes - cur_u } else { 0u64 }
+    st.total_used_bytes = base_t + ret_u
+    true
 }
 
 priv fn lod_ring_valid_cap(ring_addr: u64, ring_len: u64) -> u64 needs { sys.SysC } {
