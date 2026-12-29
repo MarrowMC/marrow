@@ -489,11 +489,11 @@ pub fn sim_player_absorb_xp_batch_locked(
         }
         bi += 1u64
     }
-    let cur_tot: u64 = if st.players[pi].xp_total > 0i32 { st.players[pi].xp_total.to_u64() } else { 0u64 }
-    let max_i32: u64 = 2147483647u64
-    let next_u: u64 = sxp_sat_add_u64(cur_tot, to_give)
-    let next_tot: i32 = if next_u > max_i32 { 2147483647i32 } else { next_u.to_i32() }
-    st.players[pi].xp_total = next_tot
+    if to_give > 0u64 {
+        let max_i32: u64 = 2147483647u64
+        let grant: i32 = if to_give > max_i32 { 2147483647i32 } else { to_give.to_i32() }
+        let _ = sim_player_add_xp_ex_locked(mut st, player_id, grant, XP_FLAG_NONE)
+    }
     true
 }
 
