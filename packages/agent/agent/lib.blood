@@ -7390,11 +7390,11 @@ priv fn dispatch_http_core(
     }
     if eq_str_bytes("/capture/raw/stop", path) {
         if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
-        return .Reply(handle_raw_capture_stop(mut srv, body))
+        return .Reply(handle_raw_capture_stop(mut srv, frame, body, now_ns))
     }
     if eq_str_bytes("/capture/raw/status", path) {
         if !is_get { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
-        return .Reply(build_json_response(200u16, encode_raw_capture_status_json(srv, false)))
+        return .Reply(handle_raw_capture_status(mut srv, frame, now_ns))
     }
     if eq_str_bytes("/capture/raw/frame", path) {
         if !is_get { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }

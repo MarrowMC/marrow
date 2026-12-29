@@ -382,10 +382,49 @@ priv fn handle_raw_capture_start(mut srv: AgentServer, frame: wire.HostFrame, bo
     build_json_response(200u16, encode_raw_capture_status_json(srv, true))
 }
 
-priv fn handle_raw_capture_stop(mut srv: AgentServer, body: [u8]) -> std.bytes.Bytes {
+/// Evaluates session closure conditions (disconnect, dimension change, framebuffer resize,
+/// duration limit, and delivered frame limit) without touching rate or drop counters.
+priv fn refresh_raw_capture_state(mut srv: AgentServer, frame: wire.HostFrame, now_ns: u64) {
+    if !srv.raw_cap.active {
+        return
+    }
+    if srv.raw_cap.started_in_world && !effective_in_world(srv, frame) {
+        close_raw_capture(mut srv, "disconnected")
+        return
+    }
+    let cur_dim: i32 = wire.get_i32_le(frame.bytes, wire.HF_DIMENSION_ID)
+    if srv.raw_cap.started_in_world && cur_dim != srv.raw_cap.dim {
+        close_raw_capture(mut srv, "world_changed")
+        return
+    }
+    let fb_w: i32 = wire.get_i32_le(frame.bytes, wire.HF_FB_WIDTH)
+    let fb_h: i32 = wire.get_i32_le(frame.bytes, wire.HF_FB_HEIGHT)
+    if fb_w != srv.raw_cap.width || fb_h != srv.raw_cap.height || raw_frame_total_bytes(fb_w, fb_h) is .None {
+        close_raw_capture(mut srv, "resized")
+        return
+    }
+    if srv.raw_cap.max_duration_ms > 0u64 && now_ns >= srv.raw_cap.started_ns {
+        let dur_ns: u64 = std.u64.saturating_mul(srv.raw_cap.max_duration_ms, 1_000_000u64)
+        if now_ns - srv.raw_cap.started_ns >= dur_ns {
+            close_raw_capture(mut srv, "duration_limit")
+            return
+        }
+    }
+    if srv.raw_cap.max_frames > 0u64 && srv.raw_cap.delivered_frames >= srv.raw_cap.max_frames {
+        close_raw_capture(mut srv, "frame_limit")
+    }
+}
+
+priv fn handle_raw_capture_status(mut srv: AgentServer, frame: wire.HostFrame, now_ns: u64) -> std.bytes.Bytes {
+    refresh_raw_capture_state(mut srv, frame, now_ns)
+    build_json_response(200u16, encode_raw_capture_status_json(srv, false))
+}
+
+priv fn handle_raw_capture_stop(mut srv: AgentServer, frame: wire.HostFrame, body: [u8], now_ns: u64) -> std.bytes.Bytes {
     if !body_is_blank(body) && !json_object_is_complete(body) {
         return build_json_response(400u16, "{\"error\":\"bad_capture\"}")
     }
+    refresh_raw_capture_state(mut srv, frame, now_ns)
     close_raw_capture(mut srv, "stopped")
     build_json_response(200u16, encode_raw_capture_status_json(srv, true))
 }
@@ -396,36 +435,13 @@ priv fn handle_raw_capture_frame(
     client_id: i32,
     now_ns: u64,
 ) -> DispatchOutcome {
+    refresh_raw_capture_state(mut srv, frame, now_ns)
     if !srv.raw_cap.active {
-        return .Reply(raw_capture_closed_resp(srv))
-    }
-    if srv.raw_cap.started_in_world && !effective_in_world(srv, frame) {
-        close_raw_capture(mut srv, "disconnected")
-        return .Reply(raw_capture_closed_resp(srv))
-    }
-    let cur_dim: i32 = wire.get_i32_le(frame.bytes, wire.HF_DIMENSION_ID)
-    if srv.raw_cap.started_in_world && cur_dim != srv.raw_cap.dim {
-        close_raw_capture(mut srv, "world_changed")
         return .Reply(raw_capture_closed_resp(srv))
     }
     let fb_w: i32 = wire.get_i32_le(frame.bytes, wire.HF_FB_WIDTH)
     let fb_h: i32 = wire.get_i32_le(frame.bytes, wire.HF_FB_HEIGHT)
-    if fb_w != srv.raw_cap.width || fb_h != srv.raw_cap.height {
-        close_raw_capture(mut srv, "resized")
-        return .Reply(raw_capture_closed_resp(srv))
-    }
-    if srv.raw_cap.max_duration_ms > 0u64 && now_ns >= srv.raw_cap.started_ns {
-        let dur_ns: u64 = std.u64.saturating_mul(srv.raw_cap.max_duration_ms, 1_000_000u64)
-        if now_ns - srv.raw_cap.started_ns >= dur_ns {
-            close_raw_capture(mut srv, "duration_limit")
-            return .Reply(raw_capture_closed_resp(srv))
-        }
-    }
     if srv.raw_cap.max_frames > 0u64 {
-        if srv.raw_cap.delivered_frames >= srv.raw_cap.max_frames {
-            close_raw_capture(mut srv, "frame_limit")
-            return .Reply(raw_capture_closed_resp(srv))
-        }
         let in_flight: u64 = in_flight_raw_capture_frames(srv, srv.raw_cap.gen)
         if std.u64.saturating_add(srv.raw_cap.delivered_frames, in_flight) >= srv.raw_cap.max_frames {
             return .Reply(build_json_response(

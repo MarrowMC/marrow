@@ -886,6 +886,47 @@ test "issue_3665_raw_capture_max_frames_reserves_in_flight" {
     assert cf == 409u16 && bf.contains("\"capture_closed\"") && bf.contains("\"frame_limit\"")
 }
 
+test "issue_3666_raw_capture_status_refreshes_closure_reasons" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40292u32)
+    srv.host_screenshot_enabled = true
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+    wire.put_i32_le(mut frame.bytes, wire.HF_FB_WIDTH, 960i32)
+    wire.put_i32_le(mut frame.bytes, wire.HF_FB_HEIGHT, 600i32)
+    wire.put_u64_le(mut frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY, 1u64)
+
+    // 1. Duration limit: active at 99 ms, closed with duration_limit at 100 ms via GET /capture/raw/status.
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/capture/raw/start", 0u64, "{\"max_duration_ms\":100}").0 == 200u16
+    let (_, b_live) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/capture/raw/status", 99_000_000u64, "")
+    assert b_live.contains("\"active\":true") && b_live.contains("\"close_reason\":null")
+    let (_, b_exp) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/capture/raw/status", 100_000_000u64, "")
+    assert b_exp.contains("\"active\":false") && b_exp.contains("\"close_reason\":\"duration_limit\"") && b_exp.contains("\"dropped_frames\":0")
+    assert srv.pending_shots.is_empty()
+
+    // 2. Framebuffer resize observed directly by GET /capture/raw/status.
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/capture/raw/start", 200_000_000u64, "{}").0 == 200u16
+    wire.put_i32_le(mut frame.bytes, wire.HF_FB_WIDTH, 800i32)
+    let (_, b_rz) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/capture/raw/status", 250_000_000u64, "")
+    assert b_rz.contains("\"active\":false") && b_rz.contains("\"close_reason\":\"resized\"")
+
+    // 3. Dimension change and disconnect observed directly by GET /capture/raw/status.
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/capture/raw/start", 300_000_000u64, "{}").0 == 200u16
+    wire.put_i32_le(mut frame.bytes, wire.HF_DIMENSION_ID, -1i32)
+    let (_, b_wc) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/capture/raw/status", 350_000_000u64, "")
+    assert b_wc.contains("\"active\":false") && b_wc.contains("\"close_reason\":\"world_changed\"")
+
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/capture/raw/start", 400_000_000u64, "{}").0 == 200u16
+    wire.put_u64_le(mut frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY, 0u64)
+    let (_, b_dc) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/capture/raw/status", 450_000_000u64, "")
+    assert b_dc.contains("\"active\":false") && b_dc.contains("\"close_reason\":\"disconnected\"")
+
+    // 4. Stopping an already-expired session preserves duration_limit instead of overwriting with stopped.
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/capture/raw/start", 500_000_000u64, "{\"max_duration_ms\":50}").0 == 200u16
+    let (_, b_stop) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/capture/raw/stop", 600_000_000u64, "{}")
+    assert b_stop.contains("\"active\":false") && b_stop.contains("\"close_reason\":\"duration_limit\"")
+}
+
 test "player trace routes enforce auth, cursor, truncation, consume, and keep /state unchanged (pure)" {
     let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40106u32)
     let frame: wire.HostFrame = make_frame()
