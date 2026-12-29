@@ -4102,6 +4102,29 @@ priv fn e2e_parse_screenshot_ok(obj: std.json.Cursor, is_assertion: bool, ctx: s
     .Ok(move step)
 }
 
+priv fn e2e_check_f64_interval(
+    lo: Option<f64>,
+    hi: Option<f64>,
+    lo_name: str,
+    hi_name: str,
+    ctx: str,
+) -> Result<(), str> {
+    if lo is .Some(a) && hi is .Some(b) && a > b {
+        return .Err("${ctx}: ${lo_name} cannot exceed ${hi_name}")
+    }
+    .Ok(())
+}
+
+priv fn e2e_effective_mae_bound(norm: Option<f64>, pct: Option<f64>) -> Option<f64> {
+    match norm {
+        .Some(v) => .Some(v),
+        .None => match pct {
+            .Some(p) => .Some(p / 100.0f64),
+            .None => .None,
+        },
+    }
+}
+
 priv fn e2e_parse_region_pixel_delta(obj: std.json.Cursor, is_assertion: bool, ctx: str) -> Result<E2eStep, str> {
     let ref_a: str = match e2e_req_nonempty_str(obj, "a", ctx) {
         .Ok(s) => move s,
@@ -4196,12 +4219,13 @@ priv fn e2e_parse_region_pixel_delta(obj: std.json.Cursor, is_assertion: bool, c
     if !has_bound {
         return .Err("${ctx}: region_pixel_delta requires at least one of min_mae, max_mae, min_mae_pct, max_mae_pct, min_pixels, or max_pixels")
     }
-    if min_mae is .Some(lo) && max_mae is .Some(hi) && lo > hi {
-        return .Err("${ctx}: min_mae cannot exceed max_mae")
-    }
-    if min_mae_pct is .Some(lo) && max_mae_pct is .Some(hi) && lo > hi {
-        return .Err("${ctx}: min_mae_pct cannot exceed max_mae_pct")
-    }
+    e2e_check_f64_interval(min_mae, max_mae, "min_mae", "max_mae", ctx)?
+    e2e_check_f64_interval(min_mae_pct, max_mae_pct, "min_mae_pct", "max_mae_pct", ctx)?
+    let eff_min_mae: Option<f64> = e2e_effective_mae_bound(min_mae, min_mae_pct)
+    let eff_max_mae: Option<f64> = e2e_effective_mae_bound(max_mae, max_mae_pct)
+    let lo_label: str = if min_mae is .Some(_) { "min_mae" } else { "min_mae_pct" }
+    let hi_label: str = if max_mae is .Some(_) { "max_mae" } else { "max_mae_pct" }
+    e2e_check_f64_interval(eff_min_mae, eff_max_mae, lo_label, hi_label, ctx)?
     if min_px is .Some(lo) && max_px is .Some(hi) && lo > hi {
         return .Err("${ctx}: min_pixels cannot exceed max_pixels")
     }
@@ -5229,6 +5253,9 @@ priv fn e2e_parse_image_compare(obj: std.json.Cursor, is_assertion: bool, ctx: s
     if min_de is .None && max_de is .None && min_cp is .None && max_cp is .None && min_ss is .None && max_ss is .None {
         return .Err("${ctx}: image_compare requires at least one threshold (min_delta_e, max_delta_e, min_changed_pct, max_changed_pct, min_ssim, max_ssim)")
     }
+    e2e_check_f64_interval(min_de, max_de, "min_delta_e", "max_delta_e", ctx)?
+    e2e_check_f64_interval(min_cp, max_cp, "min_changed_pct", "max_changed_pct", ctx)?
+    e2e_check_f64_interval(min_ss, max_ss, "min_ssim", "max_ssim", ctx)?
     let diff_out: str = e2e_opt_str_field(obj, "diff_out", ctx)? ?? ""
     if diff_out.len() > 0u64 && !is_safe_cli_file_path(diff_out) {
         return .Err("${ctx}.diff_out: unsafe file path '${diff_out}'")
@@ -10294,6 +10321,9 @@ pub fn eval_e2e_image_compare(
     let max_cp: Option<f64> = e2e_opt_f64_range(sc, "max_changed_pct", 0.0f64, 100.0f64, "image_compare")?
     let min_ss: Option<f64> = e2e_opt_f64_range(sc, "min_ssim", -1.0f64, 1.0f64, "image_compare")?
     let max_ss: Option<f64> = e2e_opt_f64_range(sc, "max_ssim", -1.0f64, 1.0f64, "image_compare")?
+    e2e_check_f64_interval(min_de, max_de, "min_delta_e", "max_delta_e", "image_compare")?
+    e2e_check_f64_interval(min_cp, max_cp, "min_changed_pct", "max_changed_pct", "image_compare")?
+    e2e_check_f64_interval(min_ss, max_ss, "min_ssim", "max_ssim", "image_compare")?
 
     let ca: image.RgbaImage = match roi_a {
         .Some(cr) => match crop_rgba_image(img_a, cr) {
@@ -16720,4 +16750,48 @@ test "cli_issue_2759_e2e_dir_validate_per_file_diagnostics" {
         assert j3.contains("\"files_invalid\":135")
         assert j3.contains("\"diagnostics_truncated\":true")
     }
+}
+
+priv fn e2e_test_step_err(step_json: str) -> Option<str> {
+    let doc: str = "{\"id\":\"tile-check\",\"mc_versions\":[\"26.4.1\"],\"steps\":[${step_json}],\"assertions\":[]}"
+    match parse_e2e_scenarios_json(doc) {
+        .Ok(_) => .None,
+        .Err(msg) => .Some(move msg),
+    }
+}
+
+test "cli_issue_2859_e2e_image_compare_and_rpd_intervals" {
+    // Inverted image_compare intervals must be rejected with step and bound names.
+    let .Some(e_cp) = e2e_test_step_err("{\"type\":\"image_compare\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_changed_pct\":80,\"max_changed_pct\":20}") else { assert false; return }
+    assert e_cp.contains("steps[0]") && e_cp.contains("min_changed_pct cannot exceed max_changed_pct")
+
+    let .Some(e_de) = e2e_test_step_err("{\"type\":\"image_compare\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_delta_e\":0.8,\"max_delta_e\":0.2}") else { assert false; return }
+    assert e_de.contains("steps[0]") && e_de.contains("min_delta_e cannot exceed max_delta_e")
+
+    let .Some(e_ss) = e2e_test_step_err("{\"type\":\"image_compare\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_ssim\":0.7,\"max_ssim\":0.6}") else { assert false; return }
+    assert e_ss.contains("steps[0]") && e_ss.contains("min_ssim cannot exceed max_ssim")
+
+    // Inverted mixed-unit and same-unit region_pixel_delta intervals must be rejected.
+    let .Some(e_pm) = e2e_test_step_err("{\"type\":\"region_pixel_delta\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_mae_pct\":80,\"max_mae\":0.2}") else { assert false; return }
+    assert e_pm.contains("steps[0]") && e_pm.contains("min_mae_pct cannot exceed max_mae")
+
+    let .Some(e_mp) = e2e_test_step_err("{\"type\":\"region_pixel_delta\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_mae\":0.8,\"max_mae_pct\":20}") else { assert false; return }
+    assert e_mp.contains("steps[0]") && e_mp.contains("min_mae cannot exceed max_mae_pct")
+
+    assert e2e_test_step_err("{\"type\":\"region_pixel_delta\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_mae\":0.8,\"max_mae\":0.2}") is .Some(_)
+    assert e2e_test_step_err("{\"type\":\"region_pixel_delta\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_mae_pct\":80,\"max_mae_pct\":20}") is .Some(_)
+    assert e2e_test_step_err("{\"type\":\"region_pixel_delta\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_pixels\":150,\"max_pixels\":20}") is .Some(_)
+    assert e2e_test_step_err("{\"type\":\"image_compare\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_changed_pct\":0,\"max_changed_pct\":101}") is .Some(_)
+
+    // Also rejected inside assertions[].
+    let asrt_doc: str = "{\"id\":\"tile-check\",\"mc_versions\":[\"26.4.1\"],\"steps\":[{\"method\":\"POST\",\"path\":\"/wait\",\"body\":{\"ticks\":0}}],\"assertions\":[{\"type\":\"image_compare\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_ssim\":0.9,\"max_ssim\":0.5}]}"
+    assert parse_e2e_scenarios_json(asrt_doc) is .Err(_)
+
+    // Equal endpoints and properly ordered bounds (including mixed-unit) remain valid.
+    assert e2e_test_step_err("{\"type\":\"image_compare\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_changed_pct\":42,\"max_changed_pct\":42}") is .None
+    assert e2e_test_step_err("{\"type\":\"image_compare\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_changed_pct\":40,\"max_changed_pct\":60}") is .None
+    assert e2e_test_step_err("{\"type\":\"image_compare\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_delta_e\":0.2,\"max_delta_e\":0.2,\"min_ssim\":-0.5,\"max_ssim\":0.5}") is .None
+    assert e2e_test_step_err("{\"type\":\"region_pixel_delta\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_mae\":0.1,\"max_mae_pct\":30}") is .None
+    assert e2e_test_step_err("{\"type\":\"region_pixel_delta\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_mae_pct\":20,\"max_mae\":0.2}") is .None
+    assert e2e_test_step_err("{\"type\":\"region_pixel_delta\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_mae\":0.25,\"max_mae_pct\":25}") is .None
 }
