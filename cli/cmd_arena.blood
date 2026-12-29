@@ -1,7 +1,7 @@
 namespace cli
 
 // Subcommand:
-//   marrow arena-init --version <26.4.1> --game-dir <dir> [--seed <N|0xHEX>] [--name <world>] [--day-time <T>] [--write-options] [--overwrite|--force] [--json]
+//   marrow arena-init --version <26.4.1> --game-dir <dir> [--preset <superflat|default|deep_flat>] [--structures|--no-structures] [--seed <N|0xHEX>] [--name <world>] [--day-time <T>] [--write-options] [--overwrite|--force] [--json]
 
 /// Default world folder name and `Data.LevelName` for `marrow arena-init`.
 pub const DEFAULT_ARENA_WORLD_NAME: str = "marrow_arena"
@@ -23,6 +23,10 @@ pub struct ArenaInitOptions {
     pub seed: i64
     /// Initial time of day in ticks (default `6000`).
     pub day_time: i64
+    /// Overworld generator preset (default `.Superflat`).
+    pub preset: launcher.ArenaWorldPreset
+    /// Effective `generate_structures` flag (defaults to `true` for `.Default`, `false` for flat presets).
+    pub generate_structures: bool
     /// Overwrite `<game-dir>/options.txt` even if it already exists.
     pub write_options: bool
     /// Overwrite an existing world inside `<game-dir>/saves/<name>` when true.
@@ -156,6 +160,10 @@ pub fn parse_arena_init_args(args: Vec<str>) -> Result<ArenaInitOptions, str> {
     let name: str = DEFAULT_ARENA_WORLD_NAME
     let seed: i64 = launcher.DEFAULT_ARENA_SEED
     let day_time: i64 = launcher.DEFAULT_ARENA_DAY_TIME
+    let preset: launcher.ArenaWorldPreset = .Superflat
+    let seen_preset: bool = false
+    let saw_structures: bool = false
+    let saw_no_structures: bool = false
     let write_options: bool = false
     let overwrite: bool = false
     let as_json: bool = false
@@ -170,11 +178,35 @@ pub fn parse_arena_init_args(args: Vec<str>) -> Result<ArenaInitOptions, str> {
                 name: DEFAULT_ARENA_WORLD_NAME,
                 seed: launcher.DEFAULT_ARENA_SEED,
                 day_time: launcher.DEFAULT_ARENA_DAY_TIME,
+                preset: .Superflat,
+                generate_structures: false,
                 write_options: false,
                 overwrite: false,
                 as_json: false,
                 show_help: true,
             })
+        } else if a == "--preset" {
+            if seen_preset {
+                return .Err("duplicate option --preset")
+            }
+            if i + 1u64 >= args.len() {
+                return .Err("missing value for --preset (expected superflat, default, or deep_flat)")
+            }
+            i += 1u64
+            let raw_preset: str = args[i].clone()
+            if raw_preset.len() == 0u64 || raw_preset.starts_with("-") {
+                return .Err("missing value for --preset (expected superflat, default, or deep_flat)")
+            }
+            let lower_preset: str = ascii_lower_str(raw_preset)
+            match launcher.ArenaWorldPreset.parse(lower_preset) {
+                .Some(p) => { preset = p },
+                .None => return .Err("invalid --preset '${raw_preset}' (expected superflat, default, or deep_flat)"),
+            }
+            seen_preset = true
+        } else if a == "--structures" {
+            saw_structures = true
+        } else if a == "--no-structures" {
+            saw_no_structures = true
         } else if a == "--write-options" {
             write_options = true
         } else if a == "--force" || a == "--overwrite" {
@@ -245,6 +277,19 @@ pub fn parse_arena_init_args(args: Vec<str>) -> Result<ArenaInitOptions, str> {
     if !is_safe_arena_world_name(name) {
         return .Err("invalid --name '${name}' (must be a safe single-segment world folder name)")
     }
+    if saw_structures && saw_no_structures {
+        return .Err("conflicting options --structures and --no-structures")
+    }
+    let generate_structures: bool = if saw_structures {
+        true
+    } else if saw_no_structures {
+        false
+    } else {
+        launcher.ArenaWorldPreset.default_generate_structures(preset)
+    }
+    if launcher.is_mc_1_7_10(version) && (preset != .Superflat || generate_structures) {
+        return .Err("--preset '${launcher.ArenaWorldPreset.as_str(preset)}' and --structures are not supported for --version 1.7.10")
+    }
 
     .Ok(ArenaInitOptions {
         version: move version,
@@ -252,6 +297,8 @@ pub fn parse_arena_init_args(args: Vec<str>) -> Result<ArenaInitOptions, str> {
         name: move name,
         seed: seed,
         day_time: day_time,
+        preset: preset,
+        generate_structures: generate_structures,
         write_options: write_options,
         overwrite: overwrite,
         as_json: as_json,
@@ -277,6 +324,9 @@ pub fn build_arena_config(opts: ArenaInitOptions) -> launcher.ArenaConfig {
     cfg.name = opts.name.clone()
     cfg.seed = opts.seed
     cfg.day_time = opts.day_time
+    if !launcher.is_mc_1_7_10(opts.version) {
+        cfg.spawn_y = launcher.ArenaWorldPreset.default_spawn_y(opts.preset)
+    }
     cfg
 }
 
@@ -286,6 +336,9 @@ pub fn format_arena_init_json(
     world_name: str,
     seed: i64,
     day_time: i64,
+    preset: launcher.ArenaWorldPreset,
+    generate_structures: bool,
+    spawn_y: i32,
     paths: Vec<str>,
     options_written: bool,
 ) -> str {
@@ -301,6 +354,12 @@ pub fn format_arena_init_json(
     json_push_str(mut jb, seed_hex)
     jb.push_str(",\"day_time\":")
     arena_push_i64(mut jb, day_time)
+    jb.push_str(",\"preset\":")
+    json_push_str(mut jb, launcher.ArenaWorldPreset.as_str(preset))
+    jb.push_str(",\"generate_structures\":")
+    jb.push_str(if generate_structures { "true" } else { "false" })
+    jb.push_str(",\"spawn_y\":")
+    arena_push_i64(mut jb, spawn_y.to_i64())
     jb.push_str(",\"files_written\":")
     jb.push_u64(paths.len())
     jb.push_str(",\"paths\":[")
@@ -333,6 +392,9 @@ priv fn arena_print_usage() needs { std.sys.Stdio } {
     out_line("usage: marrow arena-init --version <26.4.1> --game-dir <dir> [options]")
     out_line("  --version <26.4.1>  target vanilla Minecraft version (required)")
     out_line("  --game-dir <dir>           target Minecraft game directory (required)")
+    out_line("  --preset <name>            world preset: superflat, default (alias: normal), or deep_flat (default: superflat)")
+    out_line("  --structures               enable structure generation (default: on for default, off for flat presets)")
+    out_line("  --no-structures            disable structure generation")
     out_line("  --seed <N|0xHEX>           64-bit world seed (default: 0x6D6172726F77)")
     out_line("  --name <world>             world folder name and LevelName (default: marrow_arena)")
     out_line("  --day-time <T>             initial time of day in ticks (default: 6000)")
@@ -369,13 +431,25 @@ priv fn arena_collect_existing_rel_paths(world_dir: str) -> Vec<str> needs { std
     out
 }
 
+priv fn arena_plan_preset_world_for_dir(
+    cfg: launcher.ArenaConfig,
+    preset: launcher.ArenaWorldPreset,
+    generate_structures: bool,
+    world_dir: str,
+    overwrite: bool,
+) -> launcher.ArenaWritePlan needs { std.sys.Fs } {
+    let existing: Vec<str> = arena_collect_existing_rel_paths(world_dir)
+    launcher.plan_preset_world_files_with_rules(
+        cfg, preset, generate_structures, launcher.ArenaRuleOptions.none(), existing.view_of(), overwrite,
+    )
+}
+
 priv fn arena_plan_world_for_dir(
     cfg: launcher.ArenaConfig,
     world_dir: str,
     overwrite: bool,
 ) -> launcher.ArenaWritePlan needs { std.sys.Fs } {
-    let existing: Vec<str> = arena_collect_existing_rel_paths(world_dir)
-    launcher.plan_arena_world_files(cfg, existing.view_of(), overwrite)
+    arena_plan_preset_world_for_dir(cfg, .Superflat, false, world_dir, overwrite)
 }
 
 priv fn arena_write_planned_world(
@@ -404,10 +478,11 @@ priv fn arena_write_planned_world(
 }
 
 priv fn cmd_arena_init(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let want_json: bool = has_flag(args, "--json")
     let opts: ArenaInitOptions = match parse_arena_init_args(args) {
         .Ok { value } => move value,
         .Err { error } => {
-            err_line("error: ${error}")
+            cli_err_out(want_json, error)
             return 2u8
         },
     }
@@ -417,17 +492,20 @@ priv fn cmd_arena_init(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs }
     }
 
     let cfg: launcher.ArenaConfig = build_arena_config(opts)
+    let spawn_y: i32 = cfg.spawn_y
     let saves_dir: str = pjoin(opts.game_dir, "saves")
     let world_dir: str = pjoin(saves_dir, opts.name)
-    let plan: launcher.ArenaWritePlan = arena_plan_world_for_dir(cfg, world_dir, opts.overwrite)
+    let plan: launcher.ArenaWritePlan = arena_plan_preset_world_for_dir(
+        cfg, opts.preset, opts.generate_structures, world_dir, opts.overwrite,
+    )
     if plan.skipped {
-        err_line("error: refusing to overwrite existing world in '${world_dir}' (pass --overwrite or --force to replace)")
+        cli_err_out(opts.as_json, "refusing to overwrite existing world in '${world_dir}' (pass --overwrite or --force to replace)")
         return 1u8
     }
     let written_paths: Vec<str> = match arena_write_planned_world(plan, world_dir, false) {
         .Ok { value } => move value,
         .Err { error } => {
-            err_line("error: ${error}")
+            cli_err_out(opts.as_json, error)
             return 1u8
         },
     }
@@ -437,7 +515,7 @@ priv fn cmd_arena_init(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs }
     if opts.write_options || !fs_exists(opts_path) {
         let opts_txt: str = arena_options_txt(opts.version)
         if !fs_write_text(opts_path, opts_txt) {
-            err_line("error: failed to write '${opts_path}'")
+            cli_err_out(opts.as_json, "failed to write '${opts_path}'")
             return 1u8
         }
         options_written = true
@@ -449,13 +527,17 @@ priv fn cmd_arena_init(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs }
             opts.name,
             opts.seed,
             opts.day_time,
+            opts.preset,
+            opts.generate_structures,
+            spawn_y,
             written_paths,
             options_written,
         ))
     } else {
         let shex: str = format_arena_seed_hex(opts.seed)
+        let pstr: str = launcher.ArenaWorldPreset.as_str(opts.preset)
         let opt_note: str = if options_written { " (wrote silent options.txt)" } else { "" }
-        out_line("initialized arena '${opts.name}' (${opts.version}, seed ${shex}, day_time ${opts.day_time}): ${written_paths.len()} files in ${world_dir}${opt_note}")
+        out_line("initialized arena '${opts.name}' (${opts.version}, preset ${pstr}, structures ${opts.generate_structures}, spawn_y ${spawn_y}, seed ${shex}, day_time ${opts.day_time}): ${written_paths.len()} files in ${world_dir}${opt_note}")
     }
     0u8
 }
@@ -538,6 +620,9 @@ test "cli_arena_init_1_7_10_support" {
         opts.name,
         opts.seed,
         opts.day_time,
+        opts.preset,
+        opts.generate_structures,
+        cfg.spawn_y,
         ["tmp/gd17/saves/arena_1710/level.dat"],
         true,
     )
@@ -604,5 +689,266 @@ test "cmd_arena_overwrite_guard" {
         assert cmd_arena_init(["arena-init", "--version", "26.1.2", "--game-dir", gd.clone(), "--name", "w3"]) == 1u8
         assert cmd_arena_init(["arena-init", "--version", "26.1.2", "--game-dir", gd.clone(), "--name", "w3", "--overwrite"]) == 0u8
     }
+    }
+}
+
+priv fn arena_t_parse_json_error(raw: str) -> Option<str> {
+    let t: str = raw.trim()
+    if t.len() == 0u64 || t.contains("\n") {
+        return .None
+    }
+    let c: std.json.Cursor = std.json.Cursor.new(t)
+    try {
+        if c.kind()? != .Object { return .None }
+        let ok: bool = c.field("ok")?.as_bool()?
+        if ok { return .None }
+        let msg: str = c.field("error")?.as_str()?
+        .Some(msg)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+priv fn arena_t_parse_json_ok(raw: str) -> Option<(str, bool, i64, i64)> {
+    let t: str = raw.trim()
+    if t.len() == 0u64 || t.contains("\n") {
+        return .None
+    }
+    let c: std.json.Cursor = std.json.Cursor.new(t)
+    try {
+        if c.kind()? != .Object { return .None }
+        if !c.field("ok")?.as_bool()? { return .None }
+        let preset: str = c.field("preset")?.as_str()?
+        let gs: bool = c.field("generate_structures")?.as_bool()?
+        let sy: i64 = c.field("spawn_y")?.as_i64()?
+        let fw: i64 = c.field("files_written")?.as_i64()?
+        .Some((preset, gs, sy, fw))
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+test "cmd_arena_presets_structures_and_json_errors" {
+    // 1. Default preset preserves superflat, generate_structures = false, spawn_y = -60.
+    let .Ok(d) = parse_arena_init_args(["arena-init", "--version", "26.4.1", "--game-dir", "tmp/gd"]) else {
+        assert false; return
+    }
+    assert d.preset == .Superflat && !d.generate_structures
+    assert build_arena_config(d).spawn_y == -60i32
+
+    // 2. All 3 presets (+ `normal` alias and uppercase) and default generate_structures / spawn_y.
+    let .Ok(o_def) = parse_arena_init_args(["arena-init", "--version", "26.4.1", "--game-dir", "tmp/gd", "--preset", "default"]) else {
+        assert false; return
+    }
+    assert o_def.preset == .Default && o_def.generate_structures
+    assert build_arena_config(o_def).spawn_y == 64i32
+
+    let .Ok(o_norm) = parse_arena_init_args(["arena-init", "--version", "26.4.1", "--game-dir", "tmp/gd", "--preset", "normal"]) else {
+        assert false; return
+    }
+    assert o_norm.preset == .Default && o_norm.generate_structures
+
+    let .Ok(o_df) = parse_arena_init_args(["arena-init", "--version", "26.4.1", "--game-dir", "tmp/gd", "--preset", "DEEP_FLAT"]) else {
+        assert false; return
+    }
+    assert o_df.preset == .DeepFlat && !o_df.generate_structures
+    assert build_arena_config(o_df).spawn_y == 71i32
+
+    // 3. Explicit --structures / --no-structures overrides (regardless of flag order).
+    let .Ok(o_def_ns) = parse_arena_init_args(["arena-init", "--version", "26.4.1", "--game-dir", "tmp/gd", "--no-structures", "--preset", "default"]) else {
+        assert false; return
+    }
+    assert o_def_ns.preset == .Default && !o_def_ns.generate_structures
+
+    let .Ok(o_sf_s) = parse_arena_init_args(["arena-init", "--version", "26.4.1", "--game-dir", "tmp/gd", "--structures"]) else {
+        assert false; return
+    }
+    assert o_sf_s.preset == .Superflat && o_sf_s.generate_structures
+
+    let .Ok(o_df_s) = parse_arena_init_args(["arena-init", "--version", "26.4.1", "--game-dir", "tmp/gd", "--preset", "deep_flat", "--structures"]) else {
+        assert false; return
+    }
+    assert o_df_s.preset == .DeepFlat && o_df_s.generate_structures
+
+    // 4. Reject unknown, empty, missing, duplicate --preset, conflicting structure flags, and 1.7.10 non-superflat/structures.
+    assert parse_arena_init_args(["arena-init", "--version", "26.4.1", "--game-dir", "tmp/gd", "--preset", "amplified"]) is .Err
+    assert parse_arena_init_args(["arena-init", "--version", "26.4.1", "--game-dir", "tmp/gd", "--preset", ""]) is .Err
+    assert parse_arena_init_args(["arena-init", "--version", "26.4.1", "--game-dir", "tmp/gd", "--preset"]) is .Err
+    assert parse_arena_init_args(["arena-init", "--version", "26.4.1", "--game-dir", "tmp/gd", "--preset", "default", "--preset", "superflat"]) is .Err
+    assert parse_arena_init_args(["arena-init", "--version", "26.4.1", "--game-dir", "tmp/gd", "--structures", "--no-structures"]) is .Err
+    assert parse_arena_init_args(["arena-init", "--version", "26.4.1", "--game-dir", "tmp/gd", "--no-structures", "--structures"]) is .Err
+    assert parse_arena_init_args(["arena-init", "--version", "1.7.10", "--game-dir", "tmp/gd", "--preset", "default"]) is .Err
+    assert parse_arena_init_args(["arena-init", "--version", "1.7.10", "--game-dir", "tmp/gd", "--structures"]) is .Err
+    assert parse_arena_init_args(["arena-init", "--version", "1.7.10", "--game-dir", "tmp/gd", "--preset", "superflat", "--no-structures"]) is .Ok
+
+    // 5. Early --json pre-scan emits a single valid JSON error on stdout (empty stderr) even when --json trails the bad flag.
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let out_buf: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+            std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+        defer std.sync.Shared.release_mutex(move out_buf)
+        let err_buf: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+            std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+        defer std.sync.Shared.release_mutex(move err_buf)
+        provide { InstallCaptureStdio(out_buf, err_buf) } {
+            assert cmd_arena_init(["arena-init", "--version", "26.4.1", "--game-dir", "tmp/gd", "--preset", "amplified", "--json"]) == 2u8
+            let .Some(m1) = arena_t_parse_json_error(install_capture_take(out_buf)) else { assert false; return }
+            assert m1.contains("amplified") && m1.contains("deep_flat")
+            assert install_capture_take(err_buf).len() == 0u64
+
+            assert cmd_arena_init(["arena-init", "--version", "26.4.1", "--game-dir", "tmp/gd", "--preset", "", "--json"]) == 2u8
+            assert arena_t_parse_json_error(install_capture_take(out_buf)) is .Some(_)
+            assert install_capture_take(err_buf).len() == 0u64
+
+            assert cmd_arena_init(["arena-init", "--version", "26.4.1", "--game-dir", "tmp/gd", "--preset", "--json"]) == 2u8
+            let .Some(m_miss) = arena_t_parse_json_error(install_capture_take(out_buf)) else { assert false; return }
+            assert m_miss.contains("--preset")
+            assert install_capture_take(err_buf).len() == 0u64
+
+            assert cmd_arena_init(["arena-init", "--version", "26.4.1", "--game-dir", "tmp/gd", "--preset", "default", "--preset", "default", "--json"]) == 2u8
+            let .Some(m_dup) = arena_t_parse_json_error(install_capture_take(out_buf)) else { assert false; return }
+            assert m_dup.contains("duplicate")
+            assert install_capture_take(err_buf).len() == 0u64
+
+            assert cmd_arena_init(["arena-init", "--version", "26.4.1", "--game-dir", "tmp/gd", "--structures", "--no-structures", "--json"]) == 2u8
+            let .Some(m_cf) = arena_t_parse_json_error(install_capture_take(out_buf)) else { assert false; return }
+            assert m_cf.contains("conflicting")
+            assert install_capture_take(err_buf).len() == 0u64
+        }
+    }
+}
+
+test "cmd_arena_26_4_1_split_files_and_mc_driver_parity" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base: str = temp_stage_dir("arena-presets", std.sys.Clock.now())
+        fs_remove_tree_quiet(base)
+        let cleanup: str = base.clone()
+        defer fs_remove_tree_quiet(cleanup)
+
+        let out_buf: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+            std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+        defer std.sync.Shared.release_mutex(move out_buf)
+        let err_buf: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+            std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+        defer std.sync.Shared.release_mutex(move err_buf)
+
+        let expected_rels: [str; 5] = [
+            "level.dat",
+            "data/minecraft/world_gen_settings.dat",
+            "data/minecraft/game_rules.dat",
+            "data/minecraft/weather.dat",
+            "data/minecraft/world_clocks.dat",
+        ]
+        let cases: [(str, launcher.ArenaWorldPreset, str, bool, i32); 6] = [
+            ("superflat", .Superflat, "", false, -60i32),
+            ("superflat", .Superflat, "--structures", true, -60i32),
+            ("default", .Default, "", true, 64i32),
+            ("default", .Default, "--no-structures", false, 64i32),
+            ("deep_flat", .DeepFlat, "", false, 71i32),
+            ("deep_flat", .DeepFlat, "--structures", true, 71i32),
+        ]
+
+        provide { InstallCaptureStdio(out_buf, err_buf) } {
+            let gd: str = pjoin(base, "arena_gd")
+            let md_gd: str = pjoin(base, "md_gd")
+            let seed: i64 = -2295477193889152579i64
+
+            let ci: u64 = 0u64
+            while ci < 6u64 {
+                let (pname, pkind, sflag, exp_gs, exp_sy) = cases[ci]
+                let wname: str = "w_${ci}"
+                let argv: Vec<str> = [
+                    "arena-init", "--version", "26.4.1", "--game-dir", gd.clone(),
+                    "--name", wname.clone(), "--seed", "${seed}", "--preset", pname.clone(), "--json",
+                ]
+                if sflag.len() > 0u64 {
+                    argv.push(sflag.clone())
+                }
+                let _ = install_capture_take(out_buf)
+                let _ = install_capture_take(err_buf)
+                assert cmd_arena_init(argv) == 0u8
+                assert install_capture_take(err_buf).len() == 0u64
+                let .Some((jp, jgs, jsy, jfw)) = arena_t_parse_json_ok(install_capture_take(out_buf)) else {
+                    assert false; return
+                }
+                assert jp == pname && jgs == exp_gs && jsy == exp_sy.to_i64() && jfw == 5i64
+
+                // Verify all 5 split files match build_preset_world_files_with_rules byte-for-byte.
+                let .Ok(opts) = parse_arena_init_args(argv) else { assert false; return }
+                let cfg: launcher.ArenaConfig = build_arena_config(opts)
+                let exp_files: Vec<launcher.ArenaFile> = launcher.build_preset_world_files_with_rules(
+                    cfg, pkind, exp_gs, launcher.ArenaRuleOptions.none(),
+                )
+                assert exp_files.len() == 5u64
+                let wdir: str = pjoin(pjoin(gd, "saves"), wname)
+                let fi: u64 = 0u64
+                while fi < 5u64 {
+                    assert exp_files[fi].rel_path == expected_rels[fi]
+                    let actual: Vec<u8> = fs_read_bytes(pjoin(wdir, expected_rels[fi])) ?? Vec.new<u8>()
+                    assert actual.len() > 2u64 && actual[0u64] == 0x1Fu8 && actual[1u64] == 0x8Bu8
+                    assert std.bytes.eq(actual.view_of(), exp_files[fi].bytes.view_of())
+                    fi += 1u64
+                }
+
+                // Parity with matching mc-driver world config:
+                // - world_gen_settings.dat, weather.dat, and world_clocks.dat are byte-for-byte identical.
+                // - All 5 files match build_preset_world_files_with_rules(cfg, ..., quiet_capture()),
+                //   proving the only difference is mc-driver's quiet_capture() game-rule overrides.
+                let md_spec: MdWorldStageSpec = MdWorldStageSpec {
+                    name: wname.clone(),
+                    preset: pname.clone(),
+                    seed: .Some(seed),
+                    generate_structures: if sflag.len() == 0u64 { .None } else { .Some(exp_gs) },
+                    mode: "",
+                    cheats: .None,
+                    difficulty: "",
+                }
+                assert md_stage_preset_world(md_gd, "26.4.1", md_spec) is .Ok { .. }
+                let md_wdir: str = pjoin(pjoin(md_gd, "saves"), wname)
+                let quiet_files: Vec<launcher.ArenaFile> = launcher.build_preset_world_files_with_rules(
+                    cfg, pkind, exp_gs, launcher.ArenaRuleOptions.quiet_capture(),
+                )
+                let qi: u64 = 0u64
+                while qi < 5u64 {
+                    let md_bytes: Vec<u8> = fs_read_bytes(pjoin(md_wdir, expected_rels[qi])) ?? Vec.new<u8>()
+                    assert std.bytes.eq(md_bytes.view_of(), quiet_files[qi].bytes.view_of())
+                    if qi == 1u64 || qi == 3u64 || qi == 4u64 {
+                        let ar_bytes: Vec<u8> = fs_read_bytes(pjoin(wdir, expected_rels[qi])) ?? Vec.new<u8>()
+                        assert std.bytes.eq(ar_bytes.view_of(), md_bytes.view_of())
+                    }
+                    qi += 1u64
+                }
+
+                ci += 1u64
+            }
+
+            // Existing-world refusal with --json emits a single valid JSON error on stdout (empty stderr).
+            let _ = install_capture_take(out_buf)
+            let _ = install_capture_take(err_buf)
+            assert cmd_arena_init([
+                "arena-init", "--version", "26.4.1", "--game-dir", gd.clone(),
+                "--name", "w_2", "--preset", "default", "--json",
+            ]) == 1u8
+            let .Some(ref_msg) = arena_t_parse_json_error(install_capture_take(out_buf)) else {
+                assert false; return
+            }
+            assert ref_msg.contains("refusing to overwrite")
+            assert install_capture_take(err_buf).len() == 0u64
+
+            // Default (omitted --preset) matches build_arena_world_files byte-for-byte.
+            assert cmd_arena_init([
+                "arena-init", "--version", "26.4.1", "--game-dir", gd.clone(),
+                "--name", "w_omitted", "--json",
+            ]) == 0u8
+            let def_cfg: launcher.ArenaConfig = launcher.ArenaConfig.default_26_4_1()
+            def_cfg.name = "w_omitted"
+            let def_files: Vec<launcher.ArenaFile> = launcher.build_arena_world_files(def_cfg)
+            let om_dir: str = pjoin(pjoin(gd, "saves"), "w_omitted")
+            let di: u64 = 0u64
+            while di < 5u64 {
+                let actual: Vec<u8> = fs_read_bytes(pjoin(om_dir, def_files[di].rel_path)) ?? Vec.new<u8>()
+                assert std.bytes.eq(actual.view_of(), def_files[di].bytes.view_of())
+                di += 1u64
+            }
+        }
     }
 }

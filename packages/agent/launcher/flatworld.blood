@@ -953,6 +953,20 @@ pub fn plan_arena_world_files_with_rules(
     existing_rel_paths: [str],
     overwrite: bool,
 ) -> ArenaWritePlan {
+    plan_preset_world_files_with_rules(cfg, .Superflat, false, extra, existing_rel_paths, overwrite)
+}
+
+/// Plans the preset world files to write for `cfg`, `preset`, and `generate_structures`
+/// with optional `extra` game rules, never overwriting an existing world unless `overwrite`
+/// is `true`. Uses the same conflict and path-safety guard as `plan_arena_world_files_with_rules`.
+pub fn plan_preset_world_files_with_rules(
+    cfg: ArenaConfig,
+    preset: ArenaWorldPreset,
+    generate_structures: bool,
+    extra: ArenaRuleOptions,
+    existing_rel_paths: [str],
+    overwrite: bool,
+) -> ArenaWritePlan {
     if fw_has_unsafe_rel_path(existing_rel_paths) || (!overwrite && fw_world_has_conflict(cfg, existing_rel_paths)) {
         return ArenaWritePlan {
             skipped: true,
@@ -961,7 +975,7 @@ pub fn plan_arena_world_files_with_rules(
     }
     ArenaWritePlan {
         skipped: false,
-        files: build_arena_world_files_with_rules(cfg, extra),
+        files: build_preset_world_files_with_rules(cfg, preset, generate_structures, extra),
     }
 }
 

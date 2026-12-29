@@ -55,7 +55,7 @@ priv fn print_usage() needs { std.sys.Stdio } {
     b.push_str("  snapshot --actual <d> --golden <d> [--update] compare or update PNG snapshots\n")
     b.push_str("  sdk <install|path> [--full] [--dest <d>] [--from <d>]  install or locate the Marrow SDK\n")
     b.push_str("  docs [--root <d>] [--symbol <s>] [--verify]   extract /// API docs or verify doc snippets\n")
-    b.push_str("  arena-init --version <V> --game-dir <d>       create deterministic superflat arena world\n")
+    b.push_str("  arena-init --version <V> --game-dir <d>       create deterministic arena world (superflat|default|deep_flat)\n")
     b.push_str("  launch-plan --version <V> --game-dir <d>      resolve PrismLauncher/LWJGL/audio launch plan\n")
     b.push_str("  capture-docs [--slug <s>] [--out <d>] [--list] capture docs DemoStage media and encode web\n")
     b.push_str("  capture-site [--all|--only <ids>|--list]      capture and encode site media plan assets\n")
@@ -1486,7 +1486,7 @@ test "cli_arena_init_config_parsing" {
         .Ok { value } => {
             let cfg: launcher.ArenaConfig = build_arena_config(value)
             let files: Vec<launcher.ArenaFile> = launcher.build_arena_world_files(cfg)
-            let j: str = format_arena_init_json(value.version, value.name, value.seed, value.day_time, ["tmp/gd/saves/custom_world/level.dat"], true)
+            let j: str = format_arena_init_json(value.version, value.name, value.seed, value.day_time, value.preset, value.generate_structures, cfg.spawn_y, ["tmp/gd/saves/custom_world/level.dat"], true)
             value.seed == 120265299357559i64
                 && value.name == "custom_world"
                 && value.day_time == 12250i64

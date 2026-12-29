@@ -6,7 +6,7 @@ description: Drive a real Minecraft client headlessly with deterministic seeds, 
 > [!IMPORTANT] Status
 > Targets Minecraft 26.4.1 (JDK 25, SDK v3).
 
-Every guide in these docs can be run headlessly without touching your mouse or keyboard. Create a clean flat world with `marrow arena-init` (default seed `0x6D6172726F77`, ASCII "marrow", `120265299357559`), then launch Minecraft with `--agent --headless --seed 0x6D6172726F77` to start Marrow's loopback server on `127.0.0.1` and drive it from the terminal, CI, or an MCP client.
+Every guide in these docs can be run headlessly without touching your mouse or keyboard. Create a clean world with `marrow arena-init` (defaults to `--preset superflat` and seed `0x6D6172726F77`, ASCII "marrow", `120265299357559`; also supports `--preset default` or `--preset deep_flat` with `--structures` / `--no-structures`), then launch Minecraft with `--agent --headless --seed 0x6D6172726F77` to start Marrow's loopback server on `127.0.0.1` and drive it from the terminal, CI, or an MCP client.
 
 ## Physical input and injected actions {#physical-input}
 
