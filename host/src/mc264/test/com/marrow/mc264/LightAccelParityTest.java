@@ -484,6 +484,30 @@ public final class LightAccelParityTest {
         drainSc.clearCaches();
         drainSc.drainIntoInc(hugeFifo);
         check(hugeFifo.isEmpty() && hugeFifo.capacity() <= 4, "oversized vanilla FIFO trimmed after drain");
+        // #3098 follow-up: after a 4,096-pair spike, FIFO_LOW_OCC_GRACE consecutive small drains
+        // right-size the vanilla FIFO to vsz + 1 so subsequent drains stay on the 0-byte rotate path.
+        for (int smallPairs : new int[] { 2, 64, 1280 }) {
+            LongArrayFIFOQueue spFifo = new LongArrayFIFOQueue();
+            LightAccelRuntime.EngineScratch spSc = new LightAccelRuntime.EngineScratch();
+            for (int j = 0; j < 4096; j++) { spFifo.enqueue(j); spFifo.enqueue(~((long) j)); }
+            spSc.drainIntoInc(spFifo);
+            int spikeCap = spFifo.capacity();
+            spSc.clearCaches();
+            for (int r = 1; r <= LightAccelRuntime.EngineScratch.FIFO_LOW_OCC_GRACE + 2; r++) {
+                for (int j = 0; j < smallPairs; j++) { spFifo.enqueue(j); spFifo.enqueue(~((long) j)); }
+                spSc.drainIntoInc(spFifo);
+                check(spFifo.isEmpty() && spSc.incT == smallPairs * 2, "post-spike drain count " + smallPairs);
+                check(spSc.incQ[0] == 0L && spSc.incQ[smallPairs * 2 - 1] == ~((long) (smallPairs - 1)),
+                    "post-spike FIFO order " + smallPairs);
+                if (r < LightAccelRuntime.EngineScratch.FIFO_LOW_OCC_GRACE) {
+                    check(spFifo.capacity() == spikeCap, "post-spike keeps warm cap during grace " + r);
+                } else {
+                    check(spFifo.capacity() == smallPairs * 2 + 1,
+                        "post-spike right-sized to vsz+1 for pairs=" + smallPairs + " got " + spFifo.capacity());
+                }
+                spSc.clearCaches();
+            }
+        }
 
         // #3099: clearAndTrimNodes keeps dense (<= 16,384) node-set capacity warm across
         // NODE_SET_GRACE_PASSES sparse passes, trims back to 512 once cold, and trims spikes

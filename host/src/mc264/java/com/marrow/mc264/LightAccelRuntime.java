@@ -1345,6 +1345,8 @@ public final class LightAccelRuntime {
         static final int OVERSIZE_GRACE_PASSES = 4;
         /** Upper bound (longs, 512 KiB) retained on a drained vanilla {@link LongArrayFIFOQueue}. */
         static final int MAX_RETAINED_FIFO_CAP = 65_536;
+        /** Consecutive sub-quarter drains before right-sizing a warm vanilla FIFO via {@code trim()}. */
+        static final int FIFO_LOW_OCC_GRACE = 4;
         static final int NODE_SET_BASE_TRIM = 512;
         /** Upper bound (expected keys) kept warm in {@code blockNodesToCheck} across dense passes. */
         static final int NODE_SET_MAX_WARM = 16_384;
@@ -1398,6 +1400,7 @@ public final class LightAccelRuntime {
         private int incOversizeGrace;
         private int nodesTrimGrace;
         private int skyColsTrimGrace;
+        private int fifoLowOccStreak;
         long lastAffectedSec = Long.MIN_VALUE;
         int lastBx0 = Integer.MIN_VALUE;
         int lastBx1;
@@ -1651,6 +1654,18 @@ public final class LightAccelRuntime {
             // above the shrink threshold (and below expand()) with zero allocations and zero
             // reflection; exceptional spikes above MAX_RETAINED_FIFO_CAP are trimmed once empty.
             boolean canRotate = cap > 4 && (vsz - 1) > (cap >>> 2);
+            if (vsz > 2) {
+                if (canRotate || cap <= 4) {
+                    fifoLowOccStreak = 0;
+                } else if (++fifoLowOccStreak >= FIFO_LOW_OCC_GRACE) {
+                    // Right-size to vsz + 1 before draining so this and subsequent steady
+                    // smaller batches take the 0-byte rotate path instead of toArray().
+                    vanInc.trim();
+                    cap = vanInc.capacity();
+                    canRotate = cap > 4 && (vsz - 1) > (cap >>> 2);
+                    fifoLowOccStreak = 0;
+                }
+            }
             if (incH == incT) {
                 ensureEmptyIncCap(vsz);
                 long[] q = incQ;
@@ -1668,7 +1683,7 @@ public final class LightAccelRuntime {
                         q[i] = v;
                     }
                     vanInc.clear();
-                } else if (cap > 64) {
+                } else if (cap > 4) {
                     long[] snap = vanInc.toArray();
                     System.arraycopy(snap, 0, q, 0, vsz);
                     vanInc.clear();
@@ -1693,7 +1708,7 @@ public final class LightAccelRuntime {
                     pushInc(pos, entry);
                 }
                 vanInc.clear();
-            } else if (cap > 64 && (vsz & 1) == 0) {
+            } else if (cap > 4 && (vsz & 1) == 0) {
                 long[] snap = vanInc.toArray();
                 vanInc.clear();
                 for (int i = 0; i < vsz; i += 2) {
