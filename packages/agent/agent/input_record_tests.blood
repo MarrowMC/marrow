@@ -234,3 +234,95 @@ test "issue_3835_input_record_omits_out_of_range_scroll_and_mouse_deltas" {
         }
     }
 }
+
+priv fn count_drained_events(body: str, mut last_ack: u64) -> u64 {
+    let total: u64 = 0u64
+    let ok: bool = try {
+        let it: std.json.Cursor = std.json.Cursor.new(body).field("pages")?
+        while it.next_elem()? is .Some(pg) {
+            let ps: u64 = pg.field("page_seq")?.as_u64()?
+            assert ps == last_ack + 1u64
+            last_ack = ps
+            let evs: std.json.Cursor = pg.field("events")?
+            while evs.next_elem()? is .Some(_) {
+                total += 1u64
+            }
+        }
+        true
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    assert ok
+    total
+}
+
+test "issue_3890_input_record_paged_drain_6000_ticks_and_overflow" {
+    let port: u32 = 41290u32
+    // 1. Auth/method/mode guards on /input-record/drain and /input-record/start.
+    let gsrv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, port)
+    gsrv.ready = true
+    let gframe: wire.HostFrame = make_frame()
+    let gui: ui.UiContext = ui.UiContext.new()
+    let ggpu: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+    let r401: Vec<u8> = make_req("POST", "/input-record/drain", port, "deadbeef", "", "{}")
+    assert split_resp(dispatch_http_pure(mut gsrv, mut gframe, mut gui, ggpu, 1i32, 0u64, r401.view_of()).unwrap_or(Vec.new<u8>()).view_of()).0 == 401u16
+    assert send_pure(mut gsrv, mut gframe, mut gui, ggpu, "GET", "/input-record/drain", 0u64, "").0 == 405u16
+    assert send_pure(mut gsrv, mut gframe, mut gui, ggpu, "POST", "/input-record/drain", 0u64, "{}").0 == 409u16
+    assert send_pure(mut gsrv, mut gframe, mut gui, ggpu, "POST", "/input-record/start", 0u64, "{\"mode\":\"nope\"}").0 == 400u16
+
+    // 2. Sparse (2 edges) and dense (6,000 edges) 6,000-tick runs drained without gaps.
+    for dense in [false, true] {
+        let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, port)
+        srv.ready = true
+        srv.bindings_revision = 11u64
+        let frame: wire.HostFrame = make_frame()
+        let ui_ctx: ui.UiContext = ui.UiContext.new()
+        let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+        assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/start", 0u64, "{\"mode\":\"paged\"}").0 == 200u16
+        assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/drain", 0u64, "{\"rec_id\":99}").0 == 409u16
+
+        let ack: u64 = 0u64
+        let seen: u64 = 0u64
+        for t in 0u32..6000u32 {
+            if dense || t == 0u32 || t == 5999u32 {
+                let down: bool = if dense { (t & 1u32) == 0u32 } else { t == 0u32 }
+                let ev: wire.EventRecord = wire.EventRecord { kind: wire.EV_KEY, mods: 0u16, a: 87i32, b: if down { 1i32 } else { 0i32 }, c: 0u32 }
+                record_gameplay_input_event(mut srv, ev, false, false, 0.0f32, 0.0f32)
+            }
+            step_input_recording(mut srv, frame)
+            if (t % 200u32) == 199u32 {
+                let q: str = "{\"rec_id\":1,\"ack_page\":${ack},\"flush\":true}"
+                let (cd, bd) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/drain", 0u64, q)
+                assert cd == 200u16 && bd.contains("\"truncated\":false")
+                seen += count_drained_events(bd, mut ack)
+                // Sparse hold straddles pages with no invented release/repress.
+                if !dense && t == 199u32 {
+                    assert bd.contains("\"end_held\":{\"keys\":[87],\"buttons\":[]}")
+                }
+            }
+        }
+        assert has_active_input_recording(srv)
+        let (_, bs) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/stop", 0u64, "")
+        assert bs.contains("\"end_held\":{\"keys\":[],\"buttons\":[]}") && bs.contains("\"truncated\":false")
+        let (cf, bf) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/drain", 0u64, "{\"rec_id\":1,\"ack_page\":${ack}}")
+        assert cf == 200u16
+        seen += count_drained_events(bf, mut ack)
+        assert seen == (if dense { 6000u64 } else { 2u64 })
+    }
+
+    // 3. Undrained dense run stops with bounded memory and explicit overflow metadata.
+    let osrv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, port)
+    osrv.ready = true
+    assert send_pure(mut osrv, mut gframe, mut gui, ggpu, "POST", "/input-record/start", 0u64, "{\"mode\":\"paged\"}").0 == 200u16
+    for t in 0u32..1000u32 {
+        let act: i32 = if (t & 1u32) == 0u32 { 1i32 } else { 0i32 }
+        record_gameplay_input_event(mut osrv, wire.EventRecord { kind: wire.EV_KEY, mods: 0u16, a: 87i32, b: act, c: 0u32 }, false, false, 0.0f32, 0.0f32)
+        step_input_recording(mut osrv, gframe)
+    }
+    assert !has_active_input_recording(osrv)
+    assert osrv.rec_input_ext[0u64].sealed_pages.len() == INPUT_REC_MAX_QUEUED_PAGES
+    assert osrv.rec_input_ext[0u64].actions.len() == INPUT_REC_PAGE_MAX_STEPS
+    let (co, bo) = send_pure(mut osrv, mut gframe, mut gui, ggpu, "POST", "/input-record/drain", 0u64, "{}")
+    assert co == 200u16 && bo.contains("\"stop_reason\":\"page_queue_full\"") && bo.contains("\"truncated\":true")
+    assert bo.contains("\"last_complete_tick\":575") && bo.contains("\"overflow_partial_tick\":false")
+}

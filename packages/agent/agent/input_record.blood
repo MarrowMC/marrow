@@ -13,6 +13,11 @@ namespace agent
 // and GUI input, stops automatically on focus loss, GUI entry, loading screen,
 // or disconnect, and allocates zero bytes when idle.
 
+/// Maximum recorded events stored in one sealed page during `mode: "paged"` input recording.
+pub const INPUT_REC_PAGE_MAX_STEPS: u64 = INPUT_SEQ_MAX_STEPS
+/// Maximum sealed, unacknowledged pages retained in memory during `mode: "paged"` input recording.
+pub const INPUT_REC_MAX_QUEUED_PAGES: u64 = 8u64
+
 priv const INPUT_REC_MAX_HELD_KEYS: u64 = 128u64
 priv const INPUT_REC_LOOK_EPS_DEG: f32 = 0.001f32
 
@@ -59,7 +64,20 @@ priv enum RecActionKind {
 @derive(Copy)
 priv struct RecAction {
     pub tick: u32
+    pub ordinal: u32
     pub kind: RecActionKind
+}
+
+priv struct InputRecPage {
+    pub page_seq: u64
+    pub start_tick: u32
+    pub end_tick: u32
+    pub bindings_revision: u64
+    pub start_held_keys: Vec<u32>
+    pub start_held_buttons: u32
+    pub end_held_keys: Vec<u32>
+    pub end_held_buttons: u32
+    pub actions: Vec<RecAction>
 }
 
 /// Lazily allocated (0 or 1 item on `AgentServer`) state for gameplay input recording.
@@ -83,6 +101,15 @@ priv struct InputRecExt {
     priv start_held_buttons: u32
     priv cur_held_buttons: u32
     priv actions: Vec<RecAction>
+    priv paged: bool
+    priv page_seq: u64
+    priv page_start_tick: u32
+    priv tick_ordinal: u32
+    priv page_start_keys: Vec<u32>
+    priv page_start_buttons: u32
+    priv sealed_pages: Vec<InputRecPage>
+    priv overflow_partial_tick: bool
+    priv last_complete_tick: Option<u32>
 }
 
 priv fn input_rec_ext_new() -> InputRecExt {
@@ -106,6 +133,15 @@ priv fn input_rec_ext_new() -> InputRecExt {
         start_held_buttons: 0u32,
         cur_held_buttons: 0u32,
         actions: Vec.new<RecAction>(),
+        paged: false,
+        page_seq: 1u64,
+        page_start_tick: 0u32,
+        tick_ordinal: 0u32,
+        page_start_keys: Vec.new<u32>(),
+        page_start_buttons: 0u32,
+        sealed_pages: Vec.new<InputRecPage>(),
+        overflow_partial_tick: false,
+        last_complete_tick: .None,
     }
 }
 
@@ -180,6 +216,7 @@ pub fn seed_input_recording_held_bitmap(mut srv: AgentServer, keys_down: [u64; 8
                     if is_supported_glfw_key_code(code) {
                         rec_key_add(mut st.start_held_keys, code)
                         rec_key_add(mut st.cur_held_keys, code)
+                        rec_key_add(mut st.page_start_keys, code)
                     }
                 }
                 b += 1u64
@@ -203,7 +240,63 @@ pub fn stop_input_recording(mut srv: AgentServer, reason: str) -> bool {
     true
 }
 
+priv fn rec_clone_keys(src: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(src.len())
+    let i: u64 = 0u64
+    while i < src.len() {
+        out.push(src[i])
+        i += 1u64
+    }
+    out
+}
+
+priv fn rec_seal_current_page(mut st: InputRecExt) -> bool {
+    if st.sealed_pages.len() >= INPUT_REC_MAX_QUEUED_PAGES {
+        return false
+    }
+    let page_actions: Vec<RecAction> = std.mem.replace<Vec<RecAction>>(mut st.actions, Vec.new<RecAction>())
+    let p_start_keys: Vec<u32> = std.mem.replace<Vec<u32>>(mut st.page_start_keys, rec_clone_keys(st.cur_held_keys.view_of()))
+    let p_end_keys: Vec<u32> = rec_clone_keys(st.cur_held_keys.view_of())
+    let p_start_btns: u32 = st.page_start_buttons
+    let p_end_btns: u32 = st.cur_held_buttons
+    let p_seq: u64 = st.page_seq
+    let p_start_tick: u32 = st.page_start_tick
+    let p_end_tick: u32 = st.elapsed_ticks
+    st.sealed_pages.push(InputRecPage {
+        page_seq: p_seq,
+        start_tick: p_start_tick,
+        end_tick: p_end_tick,
+        bindings_revision: st.bindings_revision,
+        start_held_keys: move p_start_keys,
+        start_held_buttons: p_start_btns,
+        end_held_keys: move p_end_keys,
+        end_held_buttons: p_end_btns,
+        actions: move page_actions,
+    })
+    st.page_seq = std.u64.saturating_add(p_seq, 1u64)
+    st.page_start_tick = p_end_tick
+    st.page_start_buttons = p_end_btns
+    true
+}
+
 priv fn rec_push_action(mut st: InputRecExt, kind: RecActionKind) -> bool {
+    if st.paged {
+        if st.actions.len() >= INPUT_REC_PAGE_MAX_STEPS {
+            if !rec_seal_current_page(mut st) {
+                st.truncated = true
+                st.status = .Stopped
+                st.stop_reason = "page_queue_full"
+                st.overflow_partial_tick = st.tick_ordinal > 0u32
+                st.last_complete_tick = if st.elapsed_ticks > 0u32 { .Some(st.elapsed_ticks - 1u32) } else { .None }
+                st.needs_seed = false
+                return false
+            }
+        }
+        let ord: u32 = st.tick_ordinal
+        st.actions.push(RecAction { tick: st.elapsed_ticks, ordinal: ord, kind: kind })
+        st.tick_ordinal = std.u32.saturating_add(ord, 1u32)
+        return true
+    }
     if st.elapsed_ticks > INPUT_SEQ_MAX_TICK {
         st.truncated = true
         st.status = .Stopped
@@ -218,7 +311,9 @@ priv fn rec_push_action(mut st: InputRecExt, kind: RecActionKind) -> bool {
         st.needs_seed = false
         return false
     }
-    st.actions.push(RecAction { tick: st.elapsed_ticks, kind: kind })
+    let ord: u32 = st.tick_ordinal
+    st.actions.push(RecAction { tick: st.elapsed_ticks, ordinal: ord, kind: kind })
+    st.tick_ordinal = std.u32.saturating_add(ord, 1u32)
     true
 }
 
@@ -413,7 +508,8 @@ pub fn step_input_recording(mut srv: AgentServer, frame: wire.HostFrame) {
     }
     if keep_active {
         st.elapsed_ticks = std.u32.saturating_add(st.elapsed_ticks, 1u32)
-        if st.elapsed_ticks > INPUT_SEQ_MAX_TICK {
+        st.tick_ordinal = 0u32
+        if (!st.paged && st.elapsed_ticks > INPUT_SEQ_MAX_TICK) || st.elapsed_ticks == std.u32.MAX {
             st.truncated = true
             st.status = .Stopped
             st.stop_reason = "max_ticks"
@@ -461,7 +557,28 @@ priv fn observe_input_recording_client_state(mut srv: AgentServer, raw: [u8]) {
     }
 }
 
-priv fn handle_input_record_start(mut srv: AgentServer, frame: wire.HostFrame) -> std.bytes.Bytes {
+priv fn handle_input_record_start(mut srv: AgentServer, frame: wire.HostFrame, body: [u8]) -> std.bytes.Bytes {
+    let trimmed: [u8] = trim_json_ws_slice(body)
+    let paged: bool = if trimmed.len() == 0u64 {
+        false
+    } else {
+        if !json_object_is_complete(trimmed) {
+            return build_json_response(400u16, "{\"error\":\"bad_request\",\"message\":\"expected JSON object body\"}")
+        }
+        try {
+            match std.json.Cursor.new(trimmed).opt_field("mode")? {
+                .None => false,
+                .Some(mc) => {
+                    let ms: str = mc.as_str()?
+                    if ms == "single" { false }
+                    else if ms == "paged" { true }
+                    else { return build_json_response(400u16, "{\"error\":\"bad_request\",\"message\":\"mode must be 'single' or 'paged'\"}") }
+                },
+            }
+        } catch {
+            std.json.Bad { .. } => return build_json_response(400u16, "{\"error\":\"bad_request\",\"message\":\"mode must be 'single' or 'paged'\"}"),
+        }
+    }
     if is_dedicated_server_host(srv, frame) {
         return build_json_response(409u16, "{\"error\":\"dedicated_server\",\"message\":\"input recording is unavailable on a dedicated server\"}")
     }
@@ -503,6 +620,15 @@ priv fn handle_input_record_start(mut srv: AgentServer, frame: wire.HostFrame) -
     srv.rec_input_ext[0u64].start_held_buttons = btns
     srv.rec_input_ext[0u64].cur_held_buttons = btns
     srv.rec_input_ext[0u64].actions.clear()
+    srv.rec_input_ext[0u64].paged = paged
+    srv.rec_input_ext[0u64].page_seq = 1u64
+    srv.rec_input_ext[0u64].page_start_tick = 0u32
+    srv.rec_input_ext[0u64].tick_ordinal = 0u32
+    srv.rec_input_ext[0u64].page_start_keys.clear()
+    srv.rec_input_ext[0u64].page_start_buttons = btns
+    srv.rec_input_ext[0u64].sealed_pages.clear()
+    srv.rec_input_ext[0u64].overflow_partial_tick = false
+    srv.rec_input_ext[0u64].last_complete_tick = .None
     srv.rec_input_active = true
 
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
@@ -650,6 +776,183 @@ priv fn handle_input_record_status(srv: AgentServer) -> std.bytes.Bytes {
         i += 1u64
     }
     out.push_str("]}}")
+    build_json_response(200u16, finish_utf8(out))
+}
+
+priv fn push_rec_action_json(mut out: std.bytes.Bytes, a: RecAction, include_ordinal: bool) {
+    out.push_str("{\"tick\":")
+    push_dec_u64(mut out, a.tick.to_u64())
+    if include_ordinal {
+        out.push_str(",\"ordinal\":")
+        push_dec_u64(mut out, a.ordinal.to_u64())
+    }
+    match a.kind {
+        .Key(code, is_down, mods) => {
+            out.push_str(",\"type\":\"key\",\"code\":")
+            push_dec_u64(mut out, code.to_u64())
+            out.push_str(if is_down { ",\"action\":\"down\"" } else { ",\"action\":\"up\"" })
+            push_rec_mods_json(mut out, mods)
+            out.push_byte('}')
+        },
+        .Button(btn, is_down, mx, my, mods) => {
+            out.push_str(",\"type\":\"click\",\"x\":")
+            push_fixed_f32(mut out, mx)
+            out.push_str(",\"y\":")
+            push_fixed_f32(mut out, my)
+            out.push_str(",\"button\":")
+            push_dec_u64(mut out, btn.to_u64())
+            out.push_str(if is_down { ",\"action\":\"down\"" } else { ",\"action\":\"up\"" })
+            push_rec_mods_json(mut out, mods)
+            out.push_byte('}')
+        },
+        .Scroll(dx, dy, mods) => {
+            out.push_str(",\"type\":\"scroll\",\"dx\":")
+            push_fixed_f32(mut out, dx)
+            out.push_str(",\"dy\":")
+            push_fixed_f32(mut out, dy)
+            push_rec_mods_json(mut out, mods)
+            out.push_byte('}')
+        },
+        .MouseDelta(dx, dy) => {
+            out.push_str(",\"type\":\"mouse_move\",\"dx\":")
+            push_fixed_f32(mut out, dx)
+            out.push_str(",\"dy\":")
+            push_fixed_f32(mut out, dy)
+            out.push_byte('}')
+        },
+        .Look(yaw, pitch) => {
+            out.push_str(",\"type\":\"look\",\"yaw\":")
+            push_fixed_f32(mut out, yaw)
+            out.push_str(",\"pitch\":")
+            push_fixed_f32(mut out, pitch)
+            out.push_byte('}')
+        },
+    }
+}
+
+priv fn handle_input_record_drain(mut srv: AgentServer, body: [u8]) -> std.bytes.Bytes {
+    if srv.rec_input_ext.is_empty() || !srv.rec_input_ext[0u64].paged {
+        return build_json_response(409u16, "{\"error\":\"not_paged_recording\",\"message\":\"start a recording with mode 'paged' to drain pages\"}")
+    }
+    let trimmed: [u8] = trim_json_ws_slice(body)
+    let want_rec_id: Option<u64> = .None
+    let ack_page: u64 = 0u64
+    let flush: bool = false
+    if trimmed.len() > 0u64 {
+        if !json_object_is_complete(trimmed) {
+            return build_json_response(400u16, "{\"error\":\"bad_request\",\"message\":\"expected JSON object body\"}")
+        }
+        let parsed: Option<(Option<u64>, u64, bool)> = try {
+            let c: std.json.Cursor = std.json.Cursor.new(trimmed)
+            let rid: Option<u64> = c.opt_u64("rec_id")?
+            let ack: u64 = c.opt_u64("ack_page")? ?? 0u64
+            let fl: bool = c.opt_bool("flush")? ?? false
+            .Some((rid, ack, fl))
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        let .Some((rid, ack, fl)) = parsed else {
+            return build_json_response(400u16, "{\"error\":\"bad_request\",\"message\":\"invalid rec_id, ack_page, or flush\"}")
+        }
+        want_rec_id = rid
+        ack_page = ack
+        flush = fl
+    }
+    let cur_id: u64 = srv.rec_input_ext[0u64].rec_id
+    if want_rec_id is .Some(wr) && wr != cur_id {
+        let eb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64)
+        eb.push_str("{\"error\":\"rec_id_mismatch\",\"expected\":")
+        push_dec_u64(mut eb, wr)
+        eb.push_str(",\"current\":")
+        push_dec_u64(mut eb, cur_id)
+        eb.push_byte('}')
+        return build_json_response(409u16, finish_utf8(eb))
+    }
+
+    let st: InputRecExt = std.mem.replace<InputRecExt>(mut srv.rec_input_ext[0u64], input_rec_ext_new())
+    if ack_page > 0u64 && !st.sealed_pages.is_empty() {
+        let kept: Vec<InputRecPage> = Vec.with_capacity<InputRecPage>(st.sealed_pages.len())
+        let old: Vec<InputRecPage> = std.mem.replace<Vec<InputRecPage>>(mut st.sealed_pages, Vec.new<InputRecPage>())
+        let i: u64 = 0u64
+        while i < old.len() {
+            if old[i].page_seq > ack_page {
+                kept.push(InputRecPage {
+                    page_seq: old[i].page_seq,
+                    start_tick: old[i].start_tick,
+                    end_tick: old[i].end_tick,
+                    bindings_revision: old[i].bindings_revision,
+                    start_held_keys: rec_clone_keys(old[i].start_held_keys.view_of()),
+                    start_held_buttons: old[i].start_held_buttons,
+                    end_held_keys: rec_clone_keys(old[i].end_held_keys.view_of()),
+                    end_held_buttons: old[i].end_held_buttons,
+                    actions: old[i].actions.clone(),
+                })
+            }
+            i += 1u64
+        }
+        st.sealed_pages = move kept
+    }
+    if (flush || !srv.rec_input_active) && (!st.actions.is_empty() || st.elapsed_ticks > st.page_start_tick) {
+        let _ = rec_seal_current_page(mut st)
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64 + st.sealed_pages.len() * 1024u64)
+    out.push_str("{\"active\":")
+    out.push_str(if srv.rec_input_active { "true" } else { "false" })
+    out.push_str(",\"rec_id\":")
+    push_dec_u64(mut out, st.rec_id)
+    out.push_str(",\"mode\":\"paged\",\"status\":\"")
+    out.push_str(input_rec_status_name(st.status))
+    out.push_str("\",\"stop_reason\":")
+    if st.stop_reason.len() == 0u64 { out.push_str("null") } else { push_json_str(mut out, st.stop_reason, 64u64) }
+    out.push_str(",\"elapsed_ticks\":")
+    push_dec_u64(mut out, st.elapsed_ticks.to_u64())
+    out.push_str(",\"bindings_revision\":")
+    push_dec_u64(mut out, st.bindings_revision)
+    out.push_str(",\"truncated\":")
+    out.push_str(if st.truncated { "true" } else { "false" })
+    out.push_str(",\"overflow_partial_tick\":")
+    out.push_str(if st.overflow_partial_tick { "true" } else { "false" })
+    out.push_str(",\"last_complete_tick\":")
+    match st.last_complete_tick {
+        .Some(lct) => push_dec_u64(mut out, lct.to_u64()),
+        .None => out.push_str("null"),
+    }
+    out.push_str(",\"unsupported_count\":")
+    push_dec_u64(mut out, st.unsupported_count.to_u64())
+    out.push_str(",\"open_page_seq\":")
+    push_dec_u64(mut out, st.page_seq)
+    out.push_str(",\"open_page_actions\":")
+    push_dec_u64(mut out, st.actions.len())
+    out.push_str(",\"pages\":[")
+    let pi: u64 = 0u64
+    while pi < st.sealed_pages.len() {
+        if pi > 0u64 { out.push_byte(',') }
+        let pg: InputRecPage = st.sealed_pages[pi]
+        out.push_str("{\"page_seq\":")
+        push_dec_u64(mut out, pg.page_seq)
+        out.push_str(",\"start_tick\":")
+        push_dec_u64(mut out, pg.start_tick.to_u64())
+        out.push_str(",\"end_tick\":")
+        push_dec_u64(mut out, pg.end_tick.to_u64())
+        out.push_str(",\"bindings_revision\":")
+        push_dec_u64(mut out, pg.bindings_revision)
+        out.push_str(",\"start_held\":")
+        push_held_state_json(mut out, pg.start_held_keys.view_of(), pg.start_held_buttons)
+        out.push_str(",\"end_held\":")
+        push_held_state_json(mut out, pg.end_held_keys.view_of(), pg.end_held_buttons)
+        out.push_str(",\"events\":[")
+        let ei: u64 = 0u64
+        while ei < pg.actions.len() {
+            if ei > 0u64 { out.push_byte(',') }
+            push_rec_action_json(mut out, pg.actions[ei], true)
+            ei += 1u64
+        }
+        out.push_str("]}")
+        pi += 1u64
+    }
+    out.push_str("]}")
+    srv.rec_input_ext[0u64] = move st
     build_json_response(200u16, finish_utf8(out))
 }
 

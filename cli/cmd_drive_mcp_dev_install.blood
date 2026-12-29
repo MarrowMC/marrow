@@ -6545,7 +6545,8 @@ priv fn format_agent_http_error(path: str, status: u32, body: str) -> str {
         && (path == "/act/sequence"
             || path == "/input-record"
             || path == "/input-record/start"
-            || path == "/input-record/stop")
+            || path == "/input-record/stop"
+            || path == "/input-record/drain")
     {
         return "unsupported_agent_version: HTTP 404 on ${path} (this running agent does not support this endpoint; upgrade the Marrow agent/runtime)"
     }

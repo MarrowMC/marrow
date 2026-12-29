@@ -7229,11 +7229,15 @@ priv fn dispatch_http_core(
     }
     if eq_str_bytes("/input-record/start", path) {
         if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
-        return .Reply(handle_input_record_start(mut srv, frame))
+        return .Reply(handle_input_record_start(mut srv, frame, body))
     }
     if eq_str_bytes("/input-record/stop", path) {
         if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
         return .Reply(handle_input_record_stop(mut srv))
+    }
+    if eq_str_bytes("/input-record/drain", path) {
+        if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
+        return .Reply(handle_input_record_drain(mut srv, body))
     }
     if eq_str_bytes("/act", path) {
         if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
