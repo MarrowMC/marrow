@@ -14416,6 +14416,15 @@ public final class HostCoreRuntime {
                     hook.run();
                 }
             }
+            case HostQueryCodec.SIDEBAND_KIND_LOD_CMD -> {
+                if (dedicatedServer) {
+                    return HostQueryCodec.ERR_NOT_FOUND;
+                }
+                r0 = lodCmd.ensure();
+                if (r0 == null) {
+                    return HostQueryCodec.ERR_NOT_FOUND;
+                }
+            }
             default -> {
                 return HostQueryCodec.ERR_NOT_FOUND;
             }

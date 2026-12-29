@@ -629,7 +629,6 @@ public final class Mc264LodRenderer implements AutoCloseable {
             return;
         }
         if (runtime.isRenderCapActive()) {
-            runtime.lodCmdRing();
             runtime.gpuMetaRing();
             refreshDeviceMemory(false);
             publishMemInfoIfChanged(runtime, false);
@@ -698,7 +697,6 @@ public final class Mc264LodRenderer implements AutoCloseable {
 
         // Publish latest telemetry (including the previous frame's drawn counts) before resetting.
         if (renderCap) {
-            runtime.lodCmdRing();
             runtime.gpuMetaRing();
             publishMemInfoIfChanged(runtime, false);
         }

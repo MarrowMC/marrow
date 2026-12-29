@@ -3381,6 +3381,30 @@ public final class HostCoreRuntimeTest {
             check(rt.init(0L), "i476: dedicated init");
             check(!rt.hasActiveExtHooks(), "i476: no ext hooks initially");
             check(!rt.beginEntityEventHit(), "i476: beginEntityEventHit false when unsubscribed");
+            // #3328: lodCmd ring stays unallocated when only gpuMetaRing is used, allocates on demand on
+            // client, and is rejected on dedicated server.
+            {
+                HostCoreRuntime lcli = new HostCoreRuntime(
+                    new FfmNativeBackend(), tmp.resolve("i3328-cli"), HostAbi.MC_26_4_1, true, false, false);
+                HostCoreRuntime lsrv = new HostCoreRuntime(
+                    new FfmNativeBackend(), tmp.resolve("i3328-srv"), HostAbi.MC_26_4_1, true, false, true);
+                try {
+                    check(lcli.gpuMetaRing() != null, "i3328: gpuMetaRing independent");
+                    checkEq(0L, lcli.lodCmdRingAddress(), "i3328: lodCmd still 0 after gpuMetaRing");
+                    byte[] req = new byte[4];
+                    byte[] out = new byte[32];
+                    PlayerOpsCodec.putLe32(req, 0, HostQueryCodec.SIDEBAND_KIND_LOD_CMD);
+                    checkEq(HostQueryCodec.ERR_NOT_FOUND, lsrv.handleEnsureSidebandRingQuery(req, out), "i3328: dedi rejected");
+                    checkEq(32L, lcli.handleEnsureSidebandRingQuery(req, out), "i3328: client ensure ok");
+                    long a0 = java.nio.ByteBuffer.wrap(out).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong(0);
+                    long l0 = java.nio.ByteBuffer.wrap(out).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong(8);
+                    checkEq(lcli.lodCmdRingAddress(), a0, "i3328: lodCmd addr matches");
+                    checkEq(33_554_624L, l0, "i3328: lodCmd 32 MiB + hdr");
+                } finally {
+                    lcli.shutdown();
+                    lsrv.shutdown();
+                }
+            }
             // #3326: bulk and lossy sideband rings stay independent and invoke activation hooks once ensured.
             {
                 HostCoreRuntime nrt = new HostCoreRuntime(

@@ -632,6 +632,19 @@ priv fn lod_refresh_cmd_ring_from_cfg(mut b: HostBridge) {
     )
 }
 
+priv fn lod_ensure_cmd_ring(mut b: HostBridge) needs { sys.SysC } {
+    if b.lod_cmd_ring_addr == 0u64 {
+        lod_refresh_cmd_ring_from_cfg(mut b)
+    }
+    if b.lod_cmd_ring_addr == 0u64 && b.frame_addr != 0u64 {
+        let (addr, len, _a1, _l1) = rt_ensure_sideband_ring(SIDEBAND_KIND_LOD_CMD)
+        if addr != 0u64 && len != 0u64 {
+            b.lod_cmd_ring_addr = addr
+            b.lod_cmd_ring_len = len
+        }
+    }
+}
+
 /// Drains up to `max_records` `MGM1` records from `ring_addr` into `st`.
 pub fn rt_drain_gpu_meta_ring(
     mut st: LodBridgeState,
@@ -802,7 +815,11 @@ pub fn rt_flush_pending_lod(mut b: HostBridge) -> u64 needs { sys.SysC } {
         return pushed
     }
     if b.lod_cmd_ring_addr == 0u64 {
-        lod_refresh_cmd_ring_from_cfg(mut b)
+        if b.lod.pending_seam_sync {
+            lod_ensure_cmd_ring(mut b)
+        } else {
+            lod_refresh_cmd_ring_from_cfg(mut b)
+        }
     }
     let ring_addr: u64 = b.lod_cmd_ring_addr
     let ring_len: u64 = b.lod_cmd_ring_len
@@ -867,9 +884,7 @@ priv fn lod_upsert_precheck(
         return (marrow.LOD_BAD_ARG, 0u64, false, 0u64)
     }
     let _dm: u32 = rt_sync_gpu_meta_from_bridge(mut b)
-    if b.lod_cmd_ring_addr == 0u64 {
-        lod_refresh_cmd_ring_from_cfg(mut b)
-    }
+    lod_ensure_cmd_ring(mut b)
     let _fl: u64 = rt_flush_pending_lod(mut b)
     if lod_has_pending_clears(b.lod) {
         return (marrow.LOD_BUSY, 0u64, false, 0u64)

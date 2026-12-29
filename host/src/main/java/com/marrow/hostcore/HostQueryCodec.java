@@ -204,6 +204,8 @@ public final class HostQueryCodec {
     public static final int SIDEBAND_KIND_BULK_NET = 2;
     /** {@link #OP_ENSURE_SIDEBAND_RING} kind: {@code MLN1} lossy-net tx/rx rings. */
     public static final int SIDEBAND_KIND_LOSSY_NET = 3;
+    /** {@link #OP_ENSURE_SIDEBAND_RING} kind: client-only {@code MLD1} LOD command ring. */
+    public static final int SIDEBAND_KIND_LOD_CMD = 4;
 
     /** Fixed request header byte size for {@link #OP_SET_TAB_PING_TEXT}: {@code owner_slot: u32, uuid_hi: u64, uuid_lo: u64, rgba: u32, flags: u32}. */
     public static final int SET_TAB_PING_TEXT_REQ_HDR_BYTES = 28;
