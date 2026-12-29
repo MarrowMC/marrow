@@ -1157,6 +1157,10 @@ pub fn sim_push_intercepted_particle(s: std.sync.Shared<std.sync.Mutex<SimState>
         let .Some(f) = st.client_vfx.filters.remove(slot) else {
             return false
         }
+        if f.mode != PARTICLE_FILTER_INTERCEPT {
+            st.client_vfx.filters.insert(slot, move f)
+            return false
+        }
         let rec: InterceptedParticle = p
         rec.seq = st.client_vfx.next_intercept_seq
         rec.flags = p.flags & INTERCEPTED_PARTICLE_FLAG_MASK

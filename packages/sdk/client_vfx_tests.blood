@@ -723,3 +723,50 @@ test "issue_1599_animated_blocks_codec_and_simhost" {
         assert Gpu.animated_blocks(mut out) == 0u32
     }
 }
+
+test "issue_2438_sim_push_intercepted_particle_requires_intercept_mode" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_active_mod_slot(s, 3u16)
+    let flame: u64 = std.hash.xxh64("minecraft:flame", 0u64)
+    let p: InterceptedParticle = intercepted_particle_empty()
+    p.particle_hash = flame
+    let out: [InterceptedParticle; 2] = [intercepted_particle_empty(); 2]
+
+    // SUPPRESS rejects fixture push, preserves the installed filter, and does not advance seq.
+    provide { SimHost(s) } {
+        assert Gpu.set_particle_filter([flame], PARTICLE_FILTER_SUPPRESS, 0u8, 0u64)
+    }
+    let seq_before: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.client_vfx.next_intercept_seq
+    })
+    assert !sim_push_intercepted_particle(s, 3u32, p)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.client_vfx.next_intercept_seq == seq_before
+        assert st.client_vfx.filters.contains(3u32)
+    })
+    provide { SimHost(s) } {
+        assert Gpu.poll_intercepted_particles(mut out) == 0u32
+    }
+
+    // INTERCEPT accepts and delivers the record with the unconsumed sequence number.
+    provide { SimHost(s) } {
+        assert Gpu.set_particle_filter([flame], PARTICLE_FILTER_INTERCEPT, 0u8, 0u64)
+    }
+    assert sim_push_intercepted_particle(s, 3u32, p)
+    provide { SimHost(s) } {
+        assert Gpu.poll_intercepted_particles(mut out) == 1u32
+        assert out[0u64].particle_hash == flame
+        assert out[0u64].seq == seq_before
+        assert Gpu.poll_intercepted_particles(mut out) == 0u32
+    }
+
+    // OFF removes the filter and rejects fixture push.
+    provide { SimHost(s) } {
+        assert Gpu.set_particle_filter([flame], PARTICLE_FILTER_OFF, 0u8, 0u64)
+    }
+    assert !sim_push_intercepted_particle(s, 3u32, p)
+    provide { SimHost(s) } {
+        assert Gpu.poll_intercepted_particles(mut out) == 0u32
+    }
+}
