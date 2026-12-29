@@ -1169,3 +1169,39 @@ test "issue_2959_measure_text_px_skips_hash_hex_color_and_clears_bold" {
     assert measure_text_px(atlas, "\u{00A7}#GGGGGG", false) == 6i32 * unit
     assert measure_text_px(atlas, "\u{00A7}l\u{00A7}#12345", false) == 5i32 * (unit + 1i32)
 }
+
+test "issue_3297_font_resolve_index_last_wins_namespace_and_missing" {
+    let fs: FontSystem = new_font_system()
+    let sp4: str = "{\"providers\":[{\"type\":\"space\",\"advances\":{\" \":4}}]}"
+    let sp9: str = "{\"providers\":[{\"type\":\"space\",\"advances\":{\" \":9}}]}"
+    // Bare "shared" normalizes to "minecraft:shared"; later explicit "minecraft:shared" must win.
+    font_system_load_json(mut fs, "shared", sp4)?
+    for i in 0u64..32u64 {
+        font_system_load_json(mut fs, "mod:pad_${i}", sp4)?
+    }
+    font_system_load_json(mut fs, "minecraft:shared", sp9)?
+    let root: str = "{\"providers\":[{\"type\":\"reference\",\"id\":\"shared\"},{\"type\":\"reference\",\"id\":\"minecraft:shared\"},{\"type\":\"reference\",\"id\":\"mod:pad_0\"}]}"
+    font_system_load_json(mut fs, "mod:root", root)?
+    font_system_resolve(mut fs, "mod:root")?
+    assert fs.providers.len() == 3u64
+    match fs.providers[0u64].kind {
+        .Space(sp) => assert sp.advances.len() == 1u64 && sp.advances[0u64].advance == 9.0f32,
+        _ => assert false,
+    }
+    match fs.providers[1u64].kind {
+        .Space(sp) => assert sp.advances.len() == 1u64 && sp.advances[0u64].advance == 9.0f32,
+        _ => assert false,
+    }
+    match fs.providers[2u64].kind {
+        .Space(sp) => assert sp.advances.len() == 1u64 && sp.advances[0u64].advance == 4.0f32,
+        _ => assert false,
+    }
+
+    // Missing reference fails strict resolve and is skipped in partial resolve.
+    let bad: str = "{\"providers\":[{\"type\":\"reference\",\"id\":\"mod:missing\"},{\"type\":\"reference\",\"id\":\"shared\"}]}"
+    font_system_load_json(mut fs, "mod:bad", bad)?
+    let strict_ok: bool = try { font_system_resolve(mut fs, "mod:bad")?; true } catch { _ => false }
+    assert !strict_ok
+    let part: Vec<McFontProvider> = resolve_font_def_partial("mod:bad", fs.defs.view_of(), fs.opts)?
+    assert part.len() == 1u64
+}
