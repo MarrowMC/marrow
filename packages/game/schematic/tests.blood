@@ -2365,3 +2365,39 @@ test "issue_2890_sponge_large_palette_and_put_int_batch_dedup" {
     assert Schematic.diff_count(s, decode_sponge(v2.view_of(), 1024u64)?) == 0u64
     assert Schematic.diff_count(s, decode_sponge(v3.view_of(), 1024u64)?) == 0u64
 }
+
+test "issue_2912_structure_variants_roundtrip_materialize_and_reject_bad_slot" {
+    // Variant 0 has identical entries at slots 0 and 1, while variant 1 distinguishes them.
+    let doc = nbt.parse_snbt("{DataVersion:3953,size:[3,1,1],palettes:[[{Name:'minecraft:oak_planks'},{Name:'minecraft:oak_planks'}],[{Name:'minecraft:spruce_planks'},{Name:'minecraft:dark_oak_planks'}]],blocks:[{pos:[0,0,0],state:0},{pos:[1,0,0],state:1}],entities:[]}")?
+    let raw = nbt.encode_nbt(doc)
+    let v = decode_structure_variants(raw.view_of(), 3u64)?
+    assert v.palettes.len() == 2u64
+    assert v.palettes[0u64].len() == 2u64 && v.palettes[1u64].len() == 2u64
+    assert v.blocks[0u64] == 0u32 && v.blocks[1u64] == 1u32 && v.blocks[2u64] == VARIANT_EMPTY_SLOT
+
+    let m0 = v.materialize(0u64)?
+    assert m0.state_at(0u16, 0u16, 0u16) == "minecraft:oak_planks"
+    assert m0.state_at(1u16, 0u16, 0u16) == "minecraft:oak_planks"
+    assert m0.state_at(2u16, 0u16, 0u16) == AIR_STATE
+
+    let m1 = v.materialize(1u64)?
+    assert m1.state_at(0u16, 0u16, 0u16) == "minecraft:spruce_planks"
+    assert m1.state_at(1u16, 0u16, 0u16) == "minecraft:dark_oak_planks"
+    assert m1.state_at(2u16, 0u16, 0u16) == AIR_STATE
+
+    assert (try v.materialize(2u64)) is .Err(SchemError.BadPalette)
+
+    // Round-trip preserves both palettes and distinct slot indices.
+    let saved = encode_structure_variants(v)?
+    let out = nbt.decode_nbt(saved.view_of(), 64u32, 1024u32)?
+    assert out.list_len(out.get_field(out.root, "palettes") ?? nbt.NO_NODE) == 2u32
+    let back = decode_structure_variants(saved.view_of(), 3u64)?
+    assert Schematic.diff_count(m1, back.materialize(1u64)?) == 0u64
+
+    // Existing convenience decoder still selects variant 0.
+    assert decode_structure_nbt(saved.view_of(), 3u64)?.state_at(0u16, 0u16, 0u16) == "minecraft:oak_planks"
+
+    // Referenced slot absent from the second variant fails with BadPalette.
+    let bad = nbt.parse_snbt("{DataVersion:3953,size:[1,1,1],palettes:[[{Name:'minecraft:oak_planks'},{Name:'minecraft:birch_planks'}],[{Name:'minecraft:spruce_planks'}]],blocks:[{pos:[0,0,0],state:1}],entities:[]}")?
+    assert (try decode_structure_variants_doc(bad, 1u64)) is .Err(SchemError.BadPalette)
+}
