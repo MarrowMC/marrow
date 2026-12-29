@@ -2765,13 +2765,49 @@ pub fn sim_set_structure_find_hold(s: std.sync.Shared<std.sync.Mutex<SimState>>,
     })
 }
 
+@budget(max_heap_allocs: 0)
+priv fn sim_structure_find_trim_completed_locked(mut wg: SimWorldGenState, slot: u32, max_keep: u64) {
+    let done_count: u64 = 0u64
+    let ci: u64 = 0u64
+    while ci < wg.find_jobs.len() {
+        if wg.find_jobs[ci].slot == slot && !wg.find_jobs[ci].pending {
+            done_count += 1u64
+        }
+        ci += 1u64
+    }
+    while done_count > max_keep {
+        let ri: u64 = 0u64
+        let removed: bool = false
+        while ri < wg.find_jobs.len() {
+            if wg.find_jobs[ri].slot == slot && !wg.find_jobs[ri].pending {
+                try { let _ = wg.find_jobs.remove(ri)? } catch { _ => () }
+                done_count -= 1u64
+                removed = true
+                break
+            }
+            ri += 1u64
+        }
+        if !removed { break }
+    }
+}
+
 /// Marks all pending `SimHost` `structure_find` requests as completed.
 pub fn sim_complete_structure_finds(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
-        let i: u64 = 0u64
-        while i < st.worldgen.find_jobs.len() {
-            st.worldgen.find_jobs[i].pending = false
-            i += 1u64
+        while true {
+            let found: Option<u64> = .None
+            let i: u64 = 0u64
+            while i < st.worldgen.find_jobs.len() {
+                if st.worldgen.find_jobs[i].pending {
+                    found = .Some(i)
+                    break
+                }
+                i += 1u64
+            }
+            let .Some(idx) = found else { break }
+            let slot: u32 = st.worldgen.find_jobs[idx].slot
+            st.worldgen.find_jobs[idx].pending = false
+            sim_structure_find_trim_completed_locked(mut st.worldgen, slot, STRUCTURE_FIND_MAX_COMPLETED_PER_SLOT)
         }
     })
 }
@@ -2829,29 +2865,6 @@ pub fn sim_structure_find_locked(
         }
         ti += 1u64
     }
-    // Evict oldest completed jobs for this slot beyond the retention cap.
-    let done_count: u64 = 0u64
-    let ci: u64 = 0u64
-    while ci < wg.find_jobs.len() {
-        if wg.find_jobs[ci].slot == slot && !wg.find_jobs[ci].pending {
-            done_count += 1u64
-        }
-        ci += 1u64
-    }
-    while !wg.find_hold_pending && done_count >= STRUCTURE_FIND_MAX_COMPLETED_PER_SLOT {
-        let ri: u64 = 0u64
-        let removed: bool = false
-        while ri < wg.find_jobs.len() {
-            if wg.find_jobs[ri].slot == slot && !wg.find_jobs[ri].pending {
-                try { let _ = wg.find_jobs.remove(ri)? } catch { _ => () }
-                done_count -= 1u64
-                removed = true
-                break
-            }
-            ri += 1u64
-        }
-        if !removed { break }
-    }
     let req_id: u32 = if wg.find_next_req_id == 0u32 { 1u32 } else { wg.find_next_req_id }
     wg.find_next_req_id = if req_id == 0xFFFF_FFFFu32 { 1u32 } else { req_id + 1u32 }
     wg.find_jobs.push(SimStructureFindJob {
@@ -2860,6 +2873,9 @@ pub fn sim_structure_find_locked(
         pending: wg.find_hold_pending,
         result: best,
     })
+    if !wg.find_hold_pending {
+        sim_structure_find_trim_completed_locked(mut wg, slot, STRUCTURE_FIND_MAX_COMPLETED_PER_SLOT)
+    }
     req_id
 }
 

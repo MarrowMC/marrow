@@ -2492,6 +2492,63 @@ test "issue_2945_sim_structure_find_isolates_mod_slots" {
     }
 }
 
+test "issue_2946_sim_structure_find_held_enforces_completed_cap" {
+    let hash: u64 = std.hash.xxh64("minecraft:desert_pyramid", 0u64)
+    for hold in [false, true] {
+        let s = sim_new()
+        defer sim_close(move s)
+        sim_add_structure_find_target(s, 0i32, 0i32, 72i32, 0i32, hash, 0u64, false)
+        sim_set_structure_find_hold(s, hold)
+        provide { SimHost(s) } {
+            // Another slot's completed job must not be evicted by slot 1's overflow.
+            sim_set_active_mod_slot(s, 2u16)
+            let other_id: u32 = WorldRead.structure_find(0i32, 0i32, 0i32, hash, 1u32, false)
+            assert other_id != 0u32
+            if hold { sim_complete_structure_finds(s) }
+
+            sim_set_active_mod_slot(s, 1u16)
+            let ids: [u32; 12] = [0u32; 12]
+            for i in 0u64..12u64 {
+                let req: u32 = WorldRead.structure_find(0i32, 0i32, 0i32, hash, 1u32, false)
+                assert req != 0u32
+                ids[i] = req
+                if hold {
+                    assert WorldRead.structure_find_poll(req).status == STRUCTURE_FIND_PENDING
+                    sim_complete_structure_finds(s)
+                }
+            }
+            for i in 0u64..8u64 {
+                assert WorldRead.structure_find_poll(ids[i]).status == STRUCTURE_FIND_NONE
+            }
+            for i in 8u64..12u64 {
+                assert WorldRead.structure_find_poll(ids[i]).status == STRUCTURE_FIND_FOUND
+            }
+
+            sim_set_active_mod_slot(s, 2u16)
+            assert WorldRead.structure_find_poll(other_id).status == STRUCTURE_FIND_FOUND
+        }
+    }
+
+    // Mode toggle: 4 immediate completions + 1 held completion evicts the oldest on completion.
+    let sm = sim_new()
+    defer sim_close(move sm)
+    sim_add_structure_find_target(sm, 0i32, 0i32, 72i32, 0i32, hash, 0u64, false)
+    provide { SimHost(sm) } {
+        let ids: [u32; 5] = [0u32; 5]
+        for i in 0u64..4u64 {
+            ids[i] = WorldRead.structure_find(0i32, 0i32, 0i32, hash, 1u32, false)
+        }
+        sim_set_structure_find_hold(sm, true)
+        ids[4u64] = WorldRead.structure_find(0i32, 0i32, 0i32, hash, 1u32, false)
+        sim_set_structure_find_hold(sm, false)
+        sim_complete_structure_finds(sm)
+        assert WorldRead.structure_find_poll(ids[0u64]).status == STRUCTURE_FIND_NONE
+        for i in 1u64..5u64 {
+            assert WorldRead.structure_find_poll(ids[i]).status == STRUCTURE_FIND_FOUND
+        }
+    }
+}
+
 test "issue_1968_sim_host_structure_find_and_poll" {
     assert OP_WR_STRUCTURE_FIND == 0x07F0u32
     assert OP_WR_STRUCTURE_FIND_POLL == 0x07F1u32
