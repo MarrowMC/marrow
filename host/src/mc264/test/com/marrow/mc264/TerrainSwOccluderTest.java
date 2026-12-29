@@ -876,6 +876,64 @@ public final class TerrainSwOccluderTest {
             check(gotTop == 63, "seam window: MRS2 header preserves +63 (got " + gotTop + ")");
         }
 
+        try (Mc264SeamMask sm = new Mc264SeamMask()) {
+            // 3c. #2273: vertical SectionOcclusionGraph reachability bounds + horizontal ChunkTrackingView filter.
+            // Vanilla 24-section overworld (minSy = -4, secCnt = 24), render distance 12 (span = 11).
+            check(Mc264SeamMask.computeDrawnLowBit(4, 12, -4, 24) == 0, "i2273: ground cam lowBit=0");
+            check(Mc264SeamMask.computeDrawnHighBit(4, 12, -4, 24) == 19, "i2273: ground cam highBit=19 (secY=15)");
+            // Climbing to camSecY=16 (y=256): ground secY=4 (bit 8) is excluded (lowBit=9 -> secY=5).
+            check(Mc264SeamMask.computeDrawnLowBit(16, 12, -4, 24) == 9, "i2273: climb camSecY=16 lowBit=9");
+            check(Mc264SeamMask.computeDrawnHighBit(16, 12, -4, 24) == 23, "i2273: climb camSecY=16 highBit=23");
+            // High climb (y=8000 -> camSecY=500): empty range (lowBit > highBit).
+            int hiLo = Mc264SeamMask.computeDrawnLowBit(500, 12, -4, 24);
+            int hiHi = Mc264SeamMask.computeDrawnHighBit(500, 12, -4, 24);
+            check(hiLo > hiHi && hiLo == 24, "i2273: camSecY=500 empty range");
+            // Deep fall (camSecY=-500): empty range (lowBit > highBit).
+            int loLo = Mc264SeamMask.computeDrawnLowBit(-500, 12, -4, 24);
+            int loHi = Mc264SeamMask.computeDrawnHighBit(-500, 12, -4, 24);
+            check(loLo > loHi && loHi == -1, "i2273: camSecY=-500 empty range");
+            // Tall world (-127, 254) centered on camSecY=4 -> window [-28, 35], vd=12 -> secY [-7, 15] -> bits [21, 43].
+            int tw = Mc264SeamMask.computeWindowMinSectionY(-127, 254, 4);
+            check(Mc264SeamMask.computeDrawnLowBit(4, 12, tw, 64) == 21, "i2273: tall world lowBit=21");
+            check(Mc264SeamMask.computeDrawnHighBit(4, 12, tw, 64) == 43, "i2273: tall world highBit=43");
+            // Edge cases: viewDistance=0 (empty), viewDistance=1 (only camSecY), secCnt=0, int overflow safety.
+            check(Mc264SeamMask.computeDrawnLowBit(4, 0, -4, 24) > Mc264SeamMask.computeDrawnHighBit(4, 0, -4, 24),
+                "i2273: vd=0 empty");
+            check(Mc264SeamMask.computeDrawnLowBit(4, 1, -4, 24) == 8
+                && Mc264SeamMask.computeDrawnHighBit(4, 1, -4, 24) == 8, "i2273: vd=1 only camSecY");
+            check(Mc264SeamMask.computeDrawnLowBit(4, 12, -4, 0) > Mc264SeamMask.computeDrawnHighBit(4, 12, -4, 0),
+                "i2273: secCnt=0 empty");
+            check(Mc264SeamMask.computeDrawnLowBit(Integer.MAX_VALUE, 12, -4, 24)
+                > Mc264SeamMask.computeDrawnHighBit(Integer.MAX_VALUE, 12, -4, 24), "i2273: MAX_VALUE safe");
+            check(Mc264SeamMask.computeDrawnLowBit(Integer.MIN_VALUE, 12, -4, 24)
+                > Mc264SeamMask.computeDrawnHighBit(Integer.MIN_VALUE, 12, -4, 24), "i2273: MIN_VALUE safe");
+
+            // Horizontal filter matches ChunkTrackingView.isInViewDistance (excludes square corners).
+            check(Mc264SeamMask.isColumnInViewDistance(0, 0, 12, 0, 0), "i2273: center in view");
+            check(Mc264SeamMask.isColumnInViewDistance(0, 0, 12, 12, 0), "i2273: axis edge in view");
+            check(!Mc264SeamMask.isColumnInViewDistance(0, 0, 12, 12, 12), "i2273: corner (12,12) excluded");
+            check(!Mc264SeamMask.isColumnInViewDistance(0, 0, 12, -10, 10), "i2273: corner (-10,10) excluded");
+            check(Mc264SeamMask.isColumnInViewDistance(0, 0, 12, 9, 9), "i2273: (9,9) in view (8^2+8^2=128<144)");
+
+            // Vertical range dirty-tracking triggers rescan even when minSectionY is unchanged (vanilla 24-sec).
+            check(sm.isRangeChanged(0, 19, 12), "i2273: initial range dirty");
+            sm.recordRangeForTest(0, 19, 12);
+            check(!sm.isRangeChanged(0, 19, 12), "i2273: unchanged range clean");
+            check(sm.isRangeChanged(0, 20, 12), "i2273: highBit shift dirty");
+            check(sm.isRangeChanged(1, 19, 12), "i2273: lowBit shift dirty");
+            check(sm.isRangeChanged(0, 19, 64), "i2273: viewDist shift dirty");
+            // Fast-fall async Octree intersection keeps range empty until the new Octree is published.
+            int fallLo = Math.max(
+                Mc264SeamMask.computeDrawnLowBit(4, 12, -4, 24),
+                Mc264SeamMask.computeDrawnLowBit(500, 12, -4, 24));
+            int fallHi = Math.min(
+                Mc264SeamMask.computeDrawnHighBit(4, 12, -4, 24),
+                Mc264SeamMask.computeDrawnHighBit(500, 12, -4, 24));
+            check(fallLo > fallHi, "i2273: fast fall 500->4 stays unmasked until graph swaps");
+            sm.onWorldChanged(null);
+            check(sm.isRangeChanged(0, 19, 12), "i2273: onWorldChanged resets range tracking");
+        }
+
         try {
             java.nio.file.Path bsc = java.nio.file.Path.of("host/src/mc264/shaders/bs/bs_common.glsl");
             java.nio.file.Path gi = java.nio.file.Path.of("host/src/mc264/shaders/bs/gi.frag");

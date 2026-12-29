@@ -12,6 +12,8 @@ import java.nio.ByteOrder;
 import java.util.Arrays;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.RotatingSectionStorage;
+import net.minecraft.client.renderer.Octree;
+import net.minecraft.client.renderer.SectionOcclusionGraph;
 import net.minecraft.client.renderer.ViewArea;
 import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
 import net.minecraft.client.renderer.chunk.SectionMesh;
@@ -19,6 +21,7 @@ import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSection
 import net.minecraft.client.renderer.state.GameRenderState;
 import net.minecraft.client.renderer.state.OptionsRenderState;
 import net.minecraft.core.SectionPos;
+import net.minecraft.server.level.ChunkTrackingView;
 import net.minecraft.util.Util;
 
 /**
@@ -56,6 +59,12 @@ public final class Mc264SeamMask implements AutoCloseable {
     private ViewArea lastViewArea;
     private long lastMeshEpoch = -1L;
     private long lastFadeInMs = -1L;
+    private int lastLowBit = -1;
+    private int lastHighBit = -2;
+    private int lastViewDist = -1;
+    private Octree lastGraphOctree;
+    private int graphCamSecY;
+    private boolean hasGraphCamSecY;
     private boolean hasFadingSections;
     private long gpuUploadedEpoch = -1L;
     private long cpuPublishedEpoch = -1L;
@@ -144,11 +153,30 @@ public final class Mc264SeamMask implements AutoCloseable {
         }
 
         int ccx = camSec.x();
+        int ccy = camSec.y();
         int ccz = camSec.z();
-        int rad = Math.max(0, Math.min(LodBridgeCodec.MRS2_MAX_RADIUS, viewArea.getViewDistance()));
+        int viewDist = Math.max(0, viewArea.getViewDistance());
+        int rad = Math.min(LodBridgeCodec.MRS2_MAX_RADIUS, viewDist);
         int totalSections = Math.max(0, viewArea.sectionCount());
         int secCnt = Math.min(LodBridgeCodec.MRS2_MAX_SECTIONS, totalSections);
-        int minSy = computeWindowMinSectionY(viewArea.minSectionY(), totalSections, camSec.y());
+        int minSy = computeWindowMinSectionY(viewArea.minSectionY(), totalSections, ccy);
+        int lowBit = computeDrawnLowBit(ccy, viewDist, minSy, secCnt);
+        int highBit = computeDrawnHighBit(ccy, viewDist, minSy, secCnt);
+        // SectionOcclusionGraph rebuilds asynchronously on Util.backgroundExecutor(). While the
+        // published Octree has not swapped after a fast climb/fall, intersect with the previous
+        // graph's vertical reach so newly entered sections are not masked before vanilla draws them.
+        SectionOcclusionGraph sog = mc.levelRenderer.sectionOcclusionGraph();
+        if (sog != null) {
+            Octree oct = sog.getOctree();
+            if (viewArea != lastViewArea || !hasGraphCamSecY || oct != lastGraphOctree) {
+                lastGraphOctree = oct;
+                graphCamSecY = ccy;
+                hasGraphCamSecY = true;
+            } else if (graphCamSecY != ccy) {
+                lowBit = Math.max(lowBit, computeDrawnLowBit(graphCamSecY, viewDist, minSy, secCnt));
+                highBit = Math.min(highBit, computeDrawnHighBit(graphCamSecY, viewDist, minSy, secCnt));
+            }
+        }
         long fadeInMs = 0L;
         if (mc.gameRenderer != null) {
             GameRenderState grs = mc.gameRenderer.gameRenderState();
@@ -162,6 +190,7 @@ public final class Mc264SeamMask implements AutoCloseable {
         boolean needScan = metaChanged
             || meshEpoch != lastMeshEpoch
             || fadeInMs != lastFadeInMs
+            || isRangeChanged(lowBit, highBit, viewDist)
             || hasFadingSections;
 
         if (needScan) {
@@ -173,30 +202,38 @@ public final class Mc264SeamMask implements AutoCloseable {
             }
             long nowMs = fadeInMs > 0L ? Util.getMillis() : 0L;
             boolean anyFading = false;
-            for (int dz = -rad; dz <= rad; dz++) {
-                int cz = ccz + dz;
-                int rowBase = (dz + HALF) * GRID;
-                for (int dx = -rad; dx <= rad; dx++) {
-                    int cx = ccx + dx;
-                    long colMask = 0L;
-                    for (int b = 0; b < secCnt; b++) {
-                        RenderSection sec = storage.getValue(cx, minSy + b, cz);
-                        if (sec == null) {
+            if (lowBit <= highBit) {
+                for (int dz = -rad; dz <= rad; dz++) {
+                    int cz = ccz + dz;
+                    int rowBase = (dz + HALF) * GRID;
+                    for (int dx = -rad; dx <= rad; dx++) {
+                        int cx = ccx + dx;
+                        if (!isColumnInViewDistance(ccx, ccz, viewDist, cx, cz)) {
                             continue;
                         }
-                        SectionMesh mesh = sec.sectionMesh.get();
-                        if (mesh == null || mesh == CompiledSectionMesh.UNCOMPILED) {
-                            continue;
+                        long colMask = 0L;
+                        for (int b = lowBit; b <= highBit; b++) {
+                            RenderSection sec = storage.getValue(cx, minSy + b, cz);
+                            if (sec == null) {
+                                continue;
+                            }
+                            SectionMesh mesh = sec.sectionMesh.get();
+                            if (mesh == null || mesh == CompiledSectionMesh.UNCOMPILED) {
+                                continue;
+                            }
+                            if (fadeInMs > 0L && sec.getVisibility(nowMs, fadeInMs) < 1.0f) {
+                                anyFading = true;
+                                continue;
+                            }
+                            colMask |= (1L << b);
                         }
-                        if (fadeInMs > 0L && sec.getVisibility(nowMs, fadeInMs) < 1.0f) {
-                            anyFading = true;
-                            continue;
-                        }
-                        colMask |= (1L << b);
+                        scanScratch[rowBase + dx + HALF] = colMask;
                     }
-                    scanScratch[rowBase + dx + HALF] = colMask;
                 }
             }
+            lastLowBit = lowBit;
+            lastHighBit = highBit;
+            lastViewDist = viewDist;
             commitWindow(viewArea, activeDim, ccx, ccz, minSy, secCnt, rad, meshEpoch, fadeInMs, anyFading, metaChanged);
         }
 
@@ -298,6 +335,7 @@ public final class Mc264SeamMask implements AutoCloseable {
         radius = 0;
         lastViewArea = null;
         lastMeshEpoch = -1L;
+        resetRangeTracking();
         hasFadingSections = false;
         gpuUploadedEpoch = -1L;
         cpuPublishedEpoch = -1L;
@@ -329,6 +367,7 @@ public final class Mc264SeamMask implements AutoCloseable {
         lastViewArea = null;
         lastMeshEpoch = -1L;
         lastFadeInMs = -1L;
+        resetRangeTracking();
         hasFadingSections = false;
         gpuUploadedEpoch = -1L;
         cpuPublishedEpoch = -1L;
@@ -362,6 +401,7 @@ public final class Mc264SeamMask implements AutoCloseable {
         active = false;
         lastViewArea = null;
         lastMeshEpoch = -1L;
+        resetRangeTracking();
         hasFadingSections = false;
         cpuPublishedEpoch = -1L;
     }
@@ -383,6 +423,68 @@ public final class Mc264SeamMask implements AutoCloseable {
             return viewMinSecY;
         }
         return (int) Math.min(desired, maxMinSy);
+    }
+
+    private void resetRangeTracking() {
+        lastLowBit = -1;
+        lastHighBit = -2;
+        lastViewDist = -1;
+        lastGraphOctree = null;
+        graphCamSecY = 0;
+        hasGraphCamSecY = false;
+    }
+
+    /**
+     * Returns {@code true} when chunk column {@code (cx, cz)} is within vanilla's horizontal
+     * {@link SectionOcclusionGraph} view-distance cylinder centered at {@code (centerCx, centerCz)}.
+     */
+    static boolean isColumnInViewDistance(int centerCx, int centerCz, int viewDistance, int cx, int cz) {
+        return viewDistance > 0 && ChunkTrackingView.isInViewDistance(centerCx, centerCz, viewDistance, cx, cz);
+    }
+
+    /**
+     * Returns the lowest bit index in {@code [0, sectionCount]} that vanilla's
+     * {@link SectionOcclusionGraph} is guaranteed to reach vertically from {@code camSecY}.
+     * {@code SectionOcclusionGraph.getRelativeFrom} drops sections with
+     * {@code |camSecY - secY| > viewDistance}; one outermost section layer is left unmasked
+     * to absorb async graph-rebuild lag while crossing a section boundary.
+     */
+    static int computeDrawnLowBit(int camSecY, int viewDistance, int windowMinSecY, int sectionCount) {
+        if (sectionCount <= 0 || viewDistance <= 0) {
+            return Math.max(0, sectionCount);
+        }
+        long span = (long) viewDistance - 1L;
+        long low = (long) camSecY - span - (long) windowMinSecY;
+        if (low <= 0L) {
+            return 0;
+        }
+        return low >= sectionCount ? sectionCount : (int) low;
+    }
+
+    /**
+     * Returns the highest bit index in {@code [-1, sectionCount - 1]} reachable vertically from
+     * {@code camSecY}, matching {@link #computeDrawnLowBit}.
+     */
+    static int computeDrawnHighBit(int camSecY, int viewDistance, int windowMinSecY, int sectionCount) {
+        if (sectionCount <= 0 || viewDistance <= 0) {
+            return -1;
+        }
+        long span = (long) viewDistance - 1L;
+        long high = (long) camSecY + span - (long) windowMinSecY;
+        if (high < 0L) {
+            return -1;
+        }
+        return high >= sectionCount ? sectionCount - 1 : (int) high;
+    }
+
+    boolean isRangeChanged(int lowBit, int highBit, int viewDist) {
+        return lowBit != lastLowBit || highBit != lastHighBit || viewDist != lastViewDist;
+    }
+
+    void recordRangeForTest(int lowBit, int highBit, int viewDist) {
+        lastLowBit = lowBit;
+        lastHighBit = highBit;
+        lastViewDist = viewDist;
     }
 
     boolean isMetaChanged(ViewArea viewArea, int activeDim, int ccx, int ccz, int minSy, int secCnt, int rad) {
