@@ -1887,3 +1887,66 @@ test "issue_2998_order_biome_patches_dag_csr_heap_parity_and_edges" {
     edges.push((n, 1u32))
     assert order_biome_patches_dag(patches.view_of(), edges.view_of()) is .None
 }
+
+test "issue_2999_decorate_trees_absent_biome_filter_is_bit_identical" {
+    let base_cfg: GenConfig = preset_overworld_demo(719u64)
+    base_cfg.ores.clear()
+    base_cfg.trees.clear()
+    base_cfg.structures.clear()
+    let plains_rule: TreeRule = TreeRule {
+        log_state: STATE_OAK_LOG, leaf_state: STATE_OAK_LEAVES,
+        min_h: 4u8, max_h: 7u8, count_per_chunk: 8u8,
+        biome_filter: BIOME_PLAINS.to_i32(), salt: 8300u64,
+    }
+    base_cfg.trees.push(plains_rule)
+
+    let many_cfg: GenConfig = preset_overworld_demo(719u64)
+    many_cfg.ores.clear()
+    many_cfg.trees.clear()
+    many_cfg.structures.clear()
+    many_cfg.trees.push(plains_rule)
+    for i in 1u32..65u32 {
+        many_cfg.trees.push(TreeRule {
+            log_state: STATE_OAK_LOG, leaf_state: STATE_OAK_LEAVES,
+            min_h: 4u8, max_h: 7u8, count_per_chunk: 8u8,
+            biome_filter: i.to_i32() + 1i32, salt: 8300u64 + i.to_u64(),
+        })
+    }
+    // Also include a biome_filter > 65535 and an aliasing biome ID (1 + 1024 = 1025) to confirm exact check stays intact.
+    many_cfg.trees.push(TreeRule {
+        log_state: STATE_OAK_LOG, leaf_state: STATE_OAK_LEAVES,
+        min_h: 4u8, max_h: 7u8, count_per_chunk: 8u8,
+        biome_filter: 1025i32, salt: 9901u64,
+    })
+    many_cfg.trees.push(TreeRule {
+        log_state: STATE_OAK_LOG, leaf_state: STATE_OAK_LEAVES,
+        min_h: 4u8, max_h: 7u8, count_per_chunk: 8u8,
+        biome_filter: 70000i32, salt: 9902u64,
+    })
+
+    let w_a: ChunkWork = ChunkWork.new(-64i16, 160u16)
+    let w_b: ChunkWork = ChunkWork.new(-64i16, 160u16)
+    for cx in -2i32..2i32 {
+        w_a.reset(cx, -4i32, 719u64)
+        w_b.reset(cx, -4i32, 719u64)
+        for i in 0u64..w_a.biomes.len() {
+            w_a.biomes[i] = BIOME_PLAINS
+            w_b.biomes[i] = BIOME_PLAINS
+        }
+        for x in 0i32..16i32 {
+            for z in 0i32..16i32 {
+                w_a.set(x, 64i32, z, STATE_GRASS)
+                w_b.set(x, 64i32, z, STATE_GRASS)
+            }
+        }
+        stage_decorate(mut w_a, base_cfg)
+        stage_decorate(mut w_b, many_cfg)
+        assert w_a.overflow.len() == w_b.overflow.len()
+        for i in 0u64..w_a.voxels.len() {
+            assert w_a.voxels[i] == w_b.voxels[i]
+        }
+        for i in 0u64..w_a.overflow.len() {
+            assert w_a.overflow[i] == w_b.overflow[i]
+        }
+    }
+}

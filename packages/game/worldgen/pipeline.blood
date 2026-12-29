@@ -1367,14 +1367,66 @@ priv fn decorate_ores(mut work: ChunkWork, cfg: GenConfig) {
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn build_chunk_biome_bits(work: ChunkWork) -> [u64; 16] {
+    let bits: [u64; 16] = [0u64; 16]
+    let expected: u64 = QUARTS_PER_LAYER * quart_layers_for(work.height)
+    if work.biomes.len() < expected || work.biomes.len() == 0u64 {
+        // Out-of-bounds biome_at_block / get_biome_quart falls back to 0.
+        bits[0u64] = 1u64
+    }
+    let bi: u64 = 0u64
+    let bn: u64 = work.biomes.len()
+    while bi < bn {
+        let slot: u64 = (work.biomes[bi] & 1023u16).to_u64()
+        bits[slot >> 6u64] = bits[slot >> 6u64] | (1u64 << (slot & 63u64))
+        bi += 1u64
+    }
+    bits
+}
+
+@budget(max_heap_allocs: 0)
+priv fn biome_bits_may_contain(bits: [u64; 16], biome_id: i32) -> bool {
+    if biome_id < 0i32 {
+        return true
+    }
+    if biome_id > 65535i32 {
+        return false
+    }
+    let slot: u64 = biome_id.to_u64() & 1023u64
+    (bits[slot >> 6u64] & (1u64 << (slot & 63u64))) != 0u64
+}
+
 priv fn decorate_trees(mut work: ChunkWork, cfg: GenConfig) {
     let max_y: i32 = work.min_y.to_i32() + work.height.to_i32() - 1i32
     let has_water: bool = cfg.water_state != cfg.air_state
     let sea_y: i32 = cfg.sea_level.to_i32()
+    // Build a zero-alloc conservative 1024-bit biome presence filter once per chunk when
+    // enough tree rules exist, skipping absent-biome rules before RNG forks or column scans.
+    let have_biome_bits: bool = false
+    let biome_bits: [u64; 16] = [0u64; 16]
+    if cfg.trees.len() >= 4u64 {
+        let si: u64 = 0u64
+        while si < cfg.trees.len() {
+            if cfg.trees[si].count_per_chunk > 0u8 && cfg.trees[si].biome_filter >= 0i32 {
+                biome_bits = build_chunk_biome_bits(work)
+                have_biome_bits = true
+                break
+            }
+            si += 1u64
+        }
+    }
     let ti: u64 = 0u64
     while ti < cfg.trees.len() {
         let rule: TreeRule = cfg.trees[ti]
-        if rule.count_per_chunk > 0u8 {
+        let biome_possible: bool = if rule.biome_filter > 65535i32 {
+            false
+        } else if have_biome_bits {
+            biome_bits_may_contain(biome_bits, rule.biome_filter)
+        } else {
+            true
+        }
+        if rule.count_per_chunk > 0u8 && biome_possible {
             let min_h: i32 = if rule.min_h < 2u8 { 2i32 } else { rule.min_h.to_i32() }
             let max_h: i32 = if rule.max_h.to_i32() < min_h { min_h } else { rule.max_h.to_i32() }
             let rng: noise.Xoroshiro128pp = fork_feature_rng(
