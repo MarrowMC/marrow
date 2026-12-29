@@ -82,29 +82,99 @@ pub struct MirroredAround {
     priv stamp: u64
 }
 
+priv const SENSE_INDEX_EMPTY: u32 = 0xFFFF_FFFFu32
+
 /// The surroundings and news of up to `MAX_PLAYERS` players.
 pub struct SenseLog {
     priv heads: Vec<MirroredAround>
     /// `NEWS_KEPT` for each head, oldest first.
     priv news: Vec<MirroredNews>
+    /// Lazily allocated power-of-two open-addressed `entity_id -> heads` index (load <= 0.5).
+    priv index: Vec<u32>
     priv clock: u64
 }
 
 /// Creates an empty `SenseLog`, which allocates nothing before the first player.
 pub fn SenseLog.new() -> SenseLog {
-    SenseLog { heads: Vec.new<MirroredAround>(), news: Vec.new<MirroredNews>(), clock: 0u64 }
+    SenseLog {
+        heads: Vec.new<MirroredAround>(),
+        news: Vec.new<MirroredNews>(),
+        index: Vec.new<u32>(),
+        clock: 0u64,
+    }
 }
 
+@budget(max_heap_allocs: 0)
 priv fn sense_find(log: SenseLog, entity_id: u64) -> Option<u64> {
-    if entity_id == 0u64 {
+    let cap: u64 = log.index.len()
+    if entity_id == 0u64 || cap == 0u64 {
         return .None
     }
-    for i in 0u64..log.heads.len() {
-        if log.heads[i].entity_id == entity_id {
-            return .Some(i)
+    let mask: u64 = cap - 1u64
+    let idx: u64 = wm_hash_u64(entity_id) & mask
+    let probes: u64 = 0u64
+    while probes < cap {
+        let s: u32 = log.index[idx]
+        if s == SENSE_INDEX_EMPTY {
+            return .None
         }
+        let su: u64 = s.to_u64()
+        if log.heads[su].entity_id == entity_id {
+            return .Some(su)
+        }
+        idx = (idx + 1u64) & mask
+        probes += 1u64
     }
     .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sense_index_insert(mut log: SenseLog, entity_id: u64, slot: u64) {
+    let mask: u64 = log.index.len() - 1u64
+    let idx: u64 = wm_hash_u64(entity_id) & mask
+    while log.index[idx] != SENSE_INDEX_EMPTY {
+        idx = (idx + 1u64) & mask
+    }
+    log.index[idx] = slot.to_u32()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sense_index_remove(mut log: SenseLog, entity_id: u64) {
+    let cap: u64 = log.index.len()
+    if entity_id == 0u64 || cap == 0u64 {
+        return
+    }
+    let mask: u64 = cap - 1u64
+    let idx: u64 = wm_hash_u64(entity_id) & mask
+    let probes: u64 = 0u64
+    let found: bool = false
+    while probes < cap {
+        let s: u32 = log.index[idx]
+        if s == SENSE_INDEX_EMPTY {
+            return
+        }
+        if log.heads[s.to_u64()].entity_id == entity_id {
+            found = true
+            break
+        }
+        idx = (idx + 1u64) & mask
+        probes += 1u64
+    }
+    if !found {
+        return
+    }
+    let cur: u64 = idx
+    let next: u64 = (cur + 1u64) & mask
+    while log.index[next] != SENSE_INDEX_EMPTY {
+        let s: u32 = log.index[next]
+        let home: u64 = wm_hash_u64(log.heads[s.to_u64()].entity_id) & mask
+        if wm_cyclic_dist(cur, home, cap, mask) < wm_cyclic_dist(next, home, cap, mask) {
+            log.index[cur] = s
+            cur = next
+        }
+        next = (next + 1u64) & mask
+    }
+    log.index[cur] = SENSE_INDEX_EMPTY
 }
 
 priv fn sense_around_of(entity_id: u64) -> MirroredAround {
@@ -116,18 +186,25 @@ priv fn sense_slot(mut log: SenseLog, entity_id: u64) -> u64 {
     if sense_find(log, entity_id) is .Some(i) {
         return i
     }
+    if log.index.len() == 0u64 {
+        let icap: u64 = wm_next_pow2(MAX_PLAYERS * 2u64, 16u64, MAX_PLAYERS * 4u64)
+        log.index = Vec.filled<u32>(icap, SENSE_INDEX_EMPTY)
+    }
     for i in 0u64..log.heads.len() {
         if log.heads[i].entity_id == 0u64 {
             log.heads[i] = sense_around_of(entity_id)
+            sense_index_insert(mut log, entity_id, i)
             return i
         }
     }
     if log.heads.len() < MAX_PLAYERS {
+        let slot: u64 = log.heads.len()
         log.heads.push(sense_around_of(entity_id))
         for _i in 0u64..NEWS_KEPT {
             log.news.push(mirrored_news_empty())
         }
-        return log.heads.len() - 1u64
+        sense_index_insert(mut log, entity_id, slot)
+        return slot
     }
     let oldest: u64 = 0u64
     for i in 1u64..log.heads.len() {
@@ -135,7 +212,12 @@ priv fn sense_slot(mut log: SenseLog, entity_id: u64) -> u64 {
             oldest = i
         }
     }
+    let old_eid: u64 = log.heads[oldest].entity_id
+    if old_eid != 0u64 {
+        sense_index_remove(mut log, old_eid)
+    }
     log.heads[oldest] = sense_around_of(entity_id)
+    sense_index_insert(mut log, entity_id, oldest)
     oldest
 }
 
@@ -244,6 +326,9 @@ pub fn sense_news(log: SenseLog, entity_id: u64, mut out: [MirroredNews]) -> u32
 pub fn sense_clear(mut log: SenseLog) {
     for i in 0u64..log.heads.len() {
         log.heads[i] = sense_around_of(0u64)
+    }
+    for i in 0u64..log.index.len() {
+        log.index[i] = SENSE_INDEX_EMPTY
     }
 }
 
@@ -370,4 +455,53 @@ test "bad sense batches change nothing" {
         | ENTITY_FLAG_SWIMMING | ENTITY_FLAG_INVISIBLE | ENTITY_FLAG_GLOWING | ENTITY_FLAG_ON_FIRE | ENTITY_FLAG_DEAD
     let added_mask: u32 = ENTITY_FLAG_HOSTILE | ENTITY_FLAG_TAMED | ENTITY_FLAG_HURT
     assert legacy_mask == 0xFFu32 && (legacy_mask & added_mask) == 0u32 && added_mask == 0x700u32
+}
+
+test "issue_2967_sense_index_eviction_reset_clear_and_chronology" {
+    let log: SenseLog = SenseLog.new()
+    let around: MirroredNews = sense_test_news(0u32, 0u32, SNS1_KIND_AROUND)
+    around.amount = 0.25f32
+    for i in 1u64..(MAX_PLAYERS + 1u64) {
+        let b: Vec<u8> = sense_test_batch([(i, around, 1.0f32)])
+        assert decode_sense_batch(mut log, b.view_of()) == .Some(1u32)
+    }
+    let touch1: Vec<u8> = sense_test_batch([(1u64, around, 2.0f32)])
+    assert decode_sense_batch(mut log, touch1.view_of()) == .Some(1u32)
+
+    for k in 0u64..64u64 {
+        let nid: u64 = 10_000u64 + k
+        let b: Vec<u8> = sense_test_batch([(nid, around, 3.0f32)])
+        assert decode_sense_batch(mut log, b.view_of()) == .Some(1u32)
+    }
+    assert sense_around(log, 1u64) is .Some(_)
+    for i in 2u64..66u64 {
+        assert sense_around(log, i) is .None
+    }
+    for i in 66u64..(MAX_PLAYERS + 1u64) {
+        assert sense_around(log, i) is .Some(_)
+    }
+    for k in 0u64..64u64 {
+        assert sense_around(log, 10_000u64 + k) is .Some(_)
+    }
+
+    let target: u64 = 10_063u64
+    let rst: Vec<u8> = sense_test_batch([(target, sense_test_news(0u32, 0u32, SNS1_KIND_RESET), 0.0f32)])
+    assert decode_sense_batch(mut log, rst.view_of()) == .Some(1u32)
+    assert sense_around(log, target) is .None
+    for n in 1u32..5u32 {
+        let nb: Vec<u8> = sense_test_batch([(target, sense_test_news(n, n, 0u8), 0.0f32)])
+        assert decode_sense_batch(mut log, nb.view_of()) == .Some(1u32)
+    }
+    let out: [MirroredNews; 4] = [mirrored_news_empty(); 4]
+    assert sense_news(log, target, mut out) == 4u32
+    assert out[0u64].number == 1u32 && out[3u64].number == 4u32
+
+    sense_clear(mut log)
+    assert sense_around(log, 1u64) is .None
+    assert sense_news(log, target, mut out) == 0u32
+    let re: Vec<u8> = sense_test_batch([(2u64, around, 4.0f32), (target, around, 5.0f32)])
+    assert decode_sense_batch(mut log, re.view_of()) == .Some(2u32)
+    let .Some(a2) = sense_around(log, 2u64) else { assert false; return }
+    let .Some(at) = sense_around(log, target) else { assert false; return }
+    assert a2.guard == 4.0f32 && at.guard == 5.0f32
 }
