@@ -2907,6 +2907,50 @@ priv fn fuse_loc_add_lang_file(mut m: FuseLocaleMerger, locale: str, is_json: bo
     fuse_loc_add_mloc1(mut m, locale, blob.view_of())
 }
 
+priv fn fuse_loc_reserve_slot(mut m: FuseLocaleMerger) -> u64 {
+    let slot: u64 = m.chunks.len()
+    m.chunks.push(FuseLocChunk {
+        locale_idx: std.u32.MAX
+        mloc1: Vec.new<u8>()
+    })
+    slot
+}
+
+priv fn fuse_loc_fill_lang_json(mut m: FuseLocaleMerger, slot: u64, locale: str, raw: [u8]) {
+    if slot >= m.chunks.len() {
+        return
+    }
+    let body: [u8] = if raw.len() >= 3u64 && raw[0u64] == 0xEFu8 && raw[1u64] == 0xBBu8 && raw[2u64] == 0xBFu8 {
+        raw[3u64..raw.len()]
+    } else {
+        raw
+    }
+    let .Some(src) = fuse_try_utf8_str(body) else {
+        return
+    }
+    let blob: Vec<u8> = text.parse_mc_lang_json(src).finish()
+    if !text.verify_mloc(blob.view_of()) || text.locale_count(blob.view_of()) == 0u32 {
+        return
+    }
+    if fuse_loc_intern(mut m, locale) is .Some(idx) {
+        m.chunks[slot] = FuseLocChunk {
+            locale_idx: idx
+            mloc1: move blob
+        }
+    }
+}
+
+priv fn fuse_loc_has_chunks(m: FuseLocaleMerger) -> bool {
+    let i: u64 = 0u64
+    while i < m.chunks.len() {
+        if m.chunks[i].mloc1.len() > 0u64 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
 priv fn fuse_loc_stream_mloc1_first_wins(raw: [u8], mut b: text.LocaleBuilder, mut seen: Map<str, bool>) {
     if raw.len() < text.LOCALE_HEADER_BYTES {
         return
@@ -3102,6 +3146,7 @@ priv struct StagedTagVfs {
 priv struct StagedLangVfs {
     pub path: str
     pub sources: Vec<Vec<u8>>
+    pub loc_slots: Vec<u64>
 }
 
 /// Buffered sources for one canonical `assets/<ns>/atlases/<path>.json` VFS path,
@@ -3996,18 +4041,25 @@ priv fn fuse_stage_buffer_tag(mut st: FuseAssetStage, ns_path: str, data: [u8]) 
 priv fn fuse_stage_buffer_lang(mut st: FuseAssetStage, ns_path: str, data: [u8]) -> bool {
     let h: u64 = std.hash.xxh64(ns_path, 0u64)
     let copy: Vec<u8> = fuse_clone_slice(data)
+    let loc_slot: u64 = match datapack.parse_lang_path(ns_path) {
+        .Some((_, is_json)) => if is_json { fuse_loc_reserve_slot(mut st.loc) } else { std.u64.MAX },
+        .None => std.u64.MAX,
+    }
     match st.staged_lang_index.lookup(h) {
         .Some(idx) => {
             st.staged_langs[idx].sources.push(move copy)
+            st.staged_langs[idx].loc_slots.push(loc_slot)
             false
         },
         .None => {
             let idx: u64 = st.staged_langs.len()
             let srcs: Vec<Vec<u8>> = [move copy]
+            let slots: Vec<u64> = [loc_slot]
             st.staged_lang_index.insert(h, idx)
             st.staged_langs.push(StagedLangVfs {
                 path: ns_path.clone()
                 sources: move srcs
+                loc_slots: move slots
             })
             true
         },
@@ -4638,8 +4690,15 @@ priv fn fuse_stage_flush_langs(mut st: FuseAssetStage, mut cb: pack.ClotBuilder,
     while bi < buckets.len() {
         if buckets.get_view(bi) is .Some(b) {
             let src_n: u64 = b.sources.len()
+            let loc_opt: Option<str> = match datapack.parse_lang_path(b.path) {
+                .Some((lc, is_json)) => if is_json { .Some(lc) } else { .None },
+                .None => .None,
+            }
             if src_n == 1u64 {
                 let _ = fuse_stage_emit_vfs_raw(mut st, mut cb, b.path, b.sources[0u64].view_of())
+                if loc_opt is .Some(lc) && b.loc_slots.len() > 0u64 && b.loc_slots[0u64] != std.u64.MAX {
+                    fuse_loc_fill_lang_json(mut st.loc, b.loc_slots[0u64], lc, b.sources[0u64].view_of())
+                }
             } else if src_n >= 2u64 {
                 let paths: Vec<str> = Vec.with_capacity<str>(src_n)
                 let si: u64 = 0u64
@@ -4649,6 +4708,24 @@ priv fn fuse_stage_flush_langs(mut st: FuseAssetStage, mut cb: pack.ClotBuilder,
                 }
                 let merged: Vec<u8> = importer.merge_lang_json(b.sources.view_of(), paths.view_of(), mut item_warnings)
                 let _ = fuse_stage_emit_vfs_raw(mut st, mut cb, b.path, merged.view_of())
+                if loc_opt is .Some(lc) {
+                    // Reuse `importer.merge_lang_json` per source so sources skipped from the VFS
+                    // merge never enter `SECT_LOCALIZATION`, while keeping each accepted source at
+                    // its original ingestion position relative to other namespaces and `MLOC` blobs.
+                    let srcs_v: [Vec<u8>] = b.sources.view_of()
+                    let paths_v: [str] = paths.view_of()
+                    let li: u64 = 0u64
+                    while li < src_n {
+                        if li < b.loc_slots.len() && b.loc_slots[li] != std.u64.MAX {
+                            let probe_warns: Vec<str> = Vec.new<str>()
+                            let norm: Vec<u8> = importer.merge_lang_json(srcs_v[li..(li + 1u64)], paths_v[li..(li + 1u64)], mut probe_warns)
+                            if probe_warns.len() == 0u64 {
+                                fuse_loc_fill_lang_json(mut st.loc, b.loc_slots[li], lc, norm.view_of())
+                            }
+                        }
+                        li += 1u64
+                    }
+                }
             }
         }
         bi += 1u64
@@ -4905,7 +4982,9 @@ priv fn fuse_stage_datapack_file_owned(mut st: FuseAssetStage, pack_path: str, r
                 }
             }
         } else if datapack.parse_lang_path(pack_path) is .Some((locale_code, is_json)) {
-            fuse_loc_add_lang_file(mut st.loc, locale_code, is_json, raw)
+            if !(is_json && fuse_is_lang_json_pack_path(pack_path)) {
+                fuse_loc_add_lang_file(mut st.loc, locale_code, is_json, raw)
+            }
         }
     }
 }
@@ -6920,7 +6999,7 @@ priv fn fuse_stage_finalize_sections(
     }
 
     // 4. MLOC2 / MLC2 (slot 13).
-    let has_loc_chunks: bool = st.loc.chunks.len() > 0u64
+    let has_loc_chunks: bool = fuse_loc_has_chunks(st.loc)
     if has_loc_chunks || (emit_empty_dp && st.mlc2s.len() == 0u64) || (st.saw_mloc && st.mlc2s.len() == 0u64) {
         let mloc_bytes: Vec<u8> = fuse_loc_finish_mloc2(st.loc)
         let mloc_cnt: u32 = nonzero_u32(datapack.mloc2_locale_count(mloc_bytes.view_of()).to_u32())
@@ -17410,9 +17489,12 @@ test "cli_fuse_merges_colliding_lang_json_first_wins" {
         assert pack.lookup_asset(raw, "assets/enderio/lang/es_es.json") is .Some(es)
             && std.bytes.eq(es, "{\"k.es\":\"Hola\"}")
 
-        // Malformed + non-string-valued sources skipped atomically with warnings.
+        // Malformed + non-string-valued sources skipped atomically with warnings in both VFS and MLOC2.
         assert pack.lookup_asset(raw, "assets/enderio/lang/it_it.json") is .Some(it)
             && std.bytes.eq(it, "{\"ok\":\"yes\"}")
+        assert datapack.mloc2_entry_count(s13, "it_it") == 1u32
+        assert datapack.mloc2_get_exact(s13, "it_it", "ok") is .Some(itv) && std.bytes.eq(itv, "yes")
+        assert datapack.mloc2_get_exact(s13, "it_it", "leak") is .None
         let it_warns: u64 = 0u64
         let wi: u64 = 0u64
         while wi < run.warnings.len() {
@@ -18937,6 +19019,62 @@ test "issue_3073_fuse_json_reports_optional_dep_outcomes" {
         let j4: str = install_capture_take(out_cap)
         assert is_valid_json_text(j4.trim())
         assert j4.contains("\"optional_deps\":[]")
+    }
+}
+
+test "issue_3358_skipped_duplicate_lang_json_omitted_from_mloc2" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3358-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let pair: str = pjoin(base, "pair")
+        let beacon: str = pjoin(pair, "beacon")
+        let harbor: str = pjoin(pair, "harbor")
+        assert fs_write_text(pjoin(beacon, "marrow.blood"), "Mod { id: \"beacon\" version: \"0.1.0\" mc: [\"26.4.1\"] }\n")
+        assert fs_write_text(pjoin(harbor, "marrow.blood"), "Mod { id: \"harbor\" version: \"0.1.0\" mc: [\"26.4.1\"] }\n")
+        assert fs_write_text(pjoin(beacon, "assets/shared/lang/en_us.json"), "{\"shared\":\"bad\",\"orphan\":\"first\",\"amount\":12}\n")
+        assert fs_write_text(pjoin(harbor, "assets/shared/lang/en_us.json"), "{\"shared\":\"good\",\"only\":\"second\"}\n")
+
+        let bad_run: FuseRunResult = fuse_mods_from_dir_with_opts(pair, "", "26.4.1", false, false, fuse_extra_opts_empty())
+        assert bad_run.summary.err.len() == 0u64
+        let img: [u8] = bad_run.summary.image.view_of()
+        assert pack.lookup_asset(img, "assets/shared/lang/en_us.json") is .Some(vfs_json)
+            && std.bytes.eq(vfs_json, "{\"only\":\"second\",\"shared\":\"good\"}")
+        let loc: [u8] = pack.section_slice(img, pack.SECT_LOCALIZATION)
+        assert datapack.verify_mloc2(loc)
+        assert datapack.mloc2_entry_count(loc, "en_us") == 2u32
+        assert datapack.mloc2_get_exact(loc, "en_us", "shared") is .Some(sv) && std.bytes.eq(sv, "good")
+        assert datapack.mloc2_get_exact(loc, "en_us", "only") is .Some(ov) && std.bytes.eq(ov, "second")
+        assert datapack.mloc2_get_exact(loc, "en_us", "orphan") is .None
+
+        // Control: when `amount` is a string, both sources are accepted and first-wins holds in both views.
+        assert fs_write_text(pjoin(beacon, "assets/shared/lang/en_us.json"), "{\"shared\":\"bad\",\"orphan\":\"first\",\"amount\":\"12\"}\n")
+        let ok_run: FuseRunResult = fuse_mods_from_dir_with_opts(pair, "", "26.4.1", false, false, fuse_extra_opts_empty())
+        assert ok_run.summary.err.len() == 0u64
+        let ok_img: [u8] = ok_run.summary.image.view_of()
+        let ok_loc: [u8] = pack.section_slice(ok_img, pack.SECT_LOCALIZATION)
+        assert datapack.verify_mloc2(ok_loc)
+        assert datapack.mloc2_entry_count(ok_loc, "en_us") == 4u32
+        assert datapack.mloc2_get_exact(ok_loc, "en_us", "shared") is .Some(sv2) && std.bytes.eq(sv2, "bad")
+
+        // Precedence: a valid mod-dir lang JSON still beats a later merged .clot's SECT_LOCALIZATION.
+        let lb: text.LocaleBuilder = text.LocaleBuilder.new()
+        lb.add("shared", "from_clot")
+        lb.add("clot_only", "yes")
+        let mloc1: Vec<u8> = text.LocaleBuilder.finish(move lb)
+        let cb: pack.ClotBuilder = pack.ClotBuilder.new()
+        let _ = cb.add_mod("extra", "0.1.0", 2u8, 0u64, 0u64)
+        cb.set_section_bytes(pack.SECT_LOCALIZATION, 1u32, mloc1.view_of())
+        let cp: str = pjoin(base, "extra.clot")
+        assert fs_write_bytes(cp, pack.ClotBuilder.finish(move cb).view_of())
+        let extra: FuseExtraOptions = fuse_extra_opts_empty()
+        extra.merge_clots.push(cp)
+        let prec_run: FuseRunResult = fuse_mods_from_dir_with_opts(pair, "", "26.4.1", false, false, extra)
+        assert prec_run.summary.err.len() == 0u64
+        let ploc: [u8] = pack.section_slice(prec_run.summary.image.view_of(), pack.SECT_LOCALIZATION)
+        assert datapack.mloc2_get_exact(ploc, "en_us", "shared") is .Some(pv) && std.bytes.eq(pv, "bad")
+        assert datapack.mloc2_get_exact(ploc, "en_us", "clot_only") is .Some(cv) && std.bytes.eq(cv, "yes")
     }
 }
 
