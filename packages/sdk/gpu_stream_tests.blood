@@ -851,3 +851,138 @@ test "gpu_stream sim_gpu_write_tex_pixels copies contiguous strips and interior 
         assert st.gpu_stream.tex_write_count == 2u64
     })
 }
+priv struct Gs2913MockState {
+    priv calls: u32
+    priv last_op: u32
+    priv last_len: u64
+    priv last_first_px: u8
+    priv last_last_px: u8
+}
+
+priv layer Gs2913MockInvoker(ms: std.sync.Shared<std.sync.Mutex<Gs2913MockState>>): VtableInvoker {
+    fn on_error(_ctx: VtableCallCtx, _svc_id: u32, _op: u32, _code: i32) {}
+    fn call(_ctx: VtableCallCtx, svc_id: u32, op: u32, in_bytes: [u8], mut out_buf: [u8]) -> i32 {
+        assert svc_id == abi_vtable.SVC_GPU
+        assert op == OP_GPU_TEX_WRITE_RGBA8
+        assert decode_tex_write_rgba8_hdr(in_bytes).is_some()
+        std.sync.Shared.with_mutex<Gs2913MockState, ()>(ms, |mut st: Gs2913MockState| {
+            st.calls += 1u32
+            st.last_op = op
+            st.last_len = in_bytes.len()
+            st.last_first_px = in_bytes[TEX_WRITE_RGBA8_HDR_WIRE_BYTES]
+            st.last_last_px = in_bytes[in_bytes.len() - 1u64]
+        })
+        if out_buf.len() >= 1u64 {
+            out_buf[0u64] = 1u8
+            return 1i32
+        }
+        abi_vtable.SVC_ERR_TOO_SMALL
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gs_2913_write_buf_zero_alloc(tid: u32, x: u32, y: u32, w: u32, h: u32, mut buf: [u8]) -> bool needs { Gpu } {
+    Gpu.texture_write_rgba8_buf(tid, x, y, w, h, mut buf)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gs_2913_encode_into_zero_alloc(mut dst: [u8], tid: u32, x: u32, y: u32, w: u32, h: u32, rgba: [u8]) -> u64 {
+    encode_tex_write_rgba8_req_into(mut dst, tid, x, y, w, h, rgba)
+}
+
+test "gpu_stream texture_write_rgba8_buf caller-owned buffer zero alloc and parity" {
+    assert tex_write_rgba8_req_byte_len(0u64) is .None
+    assert tex_write_rgba8_req_byte_len(3u64) is .None
+    assert tex_write_rgba8_req_byte_len(4u64) == .Some(28u64)
+    assert tex_write_rgba8_req_byte_len(GPU_TEX_MAX_BYTES) == .Some(TEX_WRITE_RGBA8_HDR_WIRE_BYTES + GPU_TEX_MAX_BYTES)
+    assert tex_write_rgba8_req_byte_len(GPU_TEX_MAX_BYTES + 4u64) is .None
+
+    // Rejects short/mismatched buffers and invalid coordinates without mutating buf.
+    let sentinel: [u8; 40] = [0xA5u8; 40]
+    let n: u64 = 0u64
+    while n <= 40u64 {
+        let work: [u8; 40] = sentinel
+        let ok: bool = encode_tex_write_rgba8_hdr_in_place(mut work[0u64..n], 5u32, 1u32, 2u32, 2u32, 2u32)
+        if n == 40u64 {
+            assert ok
+        } else {
+            assert !ok && std.bytes.eq(work, sentinel)
+        }
+        n += 1u64
+    }
+    let bad: [u8; 40] = sentinel
+    assert !encode_tex_write_rgba8_hdr_in_place(mut bad, 0u32, 0u32, 0u32, 2u32, 2u32)
+    assert !encode_tex_write_rgba8_hdr_in_place(mut bad, 5u32, GPU_TEX_MAX_DIM - 1u32, 0u32, 2u32, 2u32)
+    assert std.bytes.eq(bad, sentinel)
+
+    // Byte-for-byte parity with encode_tex_write_rgba8_req for a 64x64 (16 KiB > 1024 B stack cutoff) patch.
+    let px_len: u64 = 64u64 * 64u64 * 4u64
+    let buf: Vec<u8> = Vec.filled<u8>(TEX_WRITE_RGBA8_HDR_WIRE_BYTES + px_len, 0u8)
+    let i: u64 = 0u64
+    while i < px_len {
+        buf[TEX_WRITE_RGBA8_HDR_WIRE_BYTES + i] = ((i * 29u64 + 7u64) & 0xFFu64).to_u8()
+        i += 1u64
+    }
+    let expected: Vec<u8> = encode_tex_write_rgba8_req(9u32, 3u32, 4u32, 64u32, 64u32, buf.view_of()[TEX_WRITE_RGBA8_HDR_WIRE_BYTES..buf.len()])
+    assert encode_tex_write_rgba8_hdr_in_place(mut buf.view_of_mut(), 9u32, 3u32, 4u32, 64u32, 64u32)
+    assert std.bytes.eq(buf.view_of(), expected.view_of())
+
+    let dst: [u8; 40] = [0xCCu8; 40]
+    let px16: [u8; 16] = [0x33u8; 16]
+    assert gs_2913_encode_into_zero_alloc(mut dst[0u64..39u64], 9u32, 0u32, 0u32, 2u32, 2u32, px16) == 0u64
+    assert dst[0u64] == 0xCCu8
+    assert gs_2913_encode_into_zero_alloc(mut dst, 9u32, 0u32, 0u32, 2u32, 2u32, px16) == 40u64
+    assert std.bytes.eq(dst, encode_tex_write_rgba8_req(9u32, 0u32, 0u32, 2u32, 2u32, px16).view_of())
+
+    // BmodGpuLayer.texture_write_rgba8_buf reuses OP_GPU_TEX_WRITE_RGBA8 with 0 heap allocations at 16 KiB.
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_CORE)
+    let ms = std.sync.Shared.new_mutex<Gs2913MockState>(Gs2913MockState {
+        calls: 0u32, last_op: 0u32, last_len: 0u64, last_first_px: 0u8, last_last_px: 0u8,
+    })
+    defer std.sync.Shared.release_mutex<Gs2913MockState>(move ms)
+    provide { VtableInvoker = Gs2913MockInvoker(ms) } {
+        provide { Gpu = BmodGpuLayer(ctx_no) } {
+            let untouched: [u8; 40] = sentinel
+            assert !gs_2913_write_buf_zero_alloc(9u32, 0u32, 0u32, 2u32, 2u32, mut untouched)
+            assert std.bytes.eq(untouched, sentinel)
+        }
+        provide { Gpu = BmodGpuLayer(ctx) } {
+            assert gs_2913_write_buf_zero_alloc(9u32, 3u32, 4u32, 64u32, 64u32, mut buf.view_of_mut())
+            let short_b: [u8; 32] = [0xEEu8; 32]
+            assert !gs_2913_write_buf_zero_alloc(9u32, 0u32, 0u32, 2u32, 2u32, mut short_b)
+            assert short_b[0u64] == 0xEEu8
+        }
+    }
+    std.sync.Shared.with_mutex<Gs2913MockState, ()>(ms, |mut st: Gs2913MockState| {
+        assert st.calls == 1u32
+        assert st.last_op == OP_GPU_TEX_WRITE_RGBA8
+        assert st.last_len == TEX_WRITE_RGBA8_HDR_WIRE_BYTES + px_len
+        assert st.last_first_px == 7u8
+        assert st.last_last_px == (((px_len - 1u64) * 29u64 + 7u64) & 0xFFu64).to_u8()
+    })
+
+    // SimHost.texture_write_rgba8_buf validates/writes header, updates pixels, and enforces side/cap guards.
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+    let sbuf: [u8; 40] = [0x77u8; 40]
+    provide { SimHost(s) } {
+        let tid: u32 = Gpu.texture_upload_rgba8(2u32, 2u32, [0u8; 16], 0u32)
+        assert tid != 0u32
+        assert !Gpu.texture_write_rgba8_buf(tid, 0u32, 0u32, 2u32, 2u32, mut sbuf[0u64..39u64])
+        assert gs_2913_write_buf_zero_alloc(tid, 0u32, 0u32, 2u32, 2u32, mut sbuf)
+        let .Some((dt, dx, dy, dw, dh, dn)) = decode_tex_write_rgba8_hdr(sbuf) else { assert false; return }
+        assert dt == tid && dx == 0u32 && dy == 0u32 && dw == 2u32 && dh == 2u32 && dn == 16u64
+
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert !Gpu.texture_write_rgba8_buf(tid, 0u32, 0u32, 2u32, 2u32, mut sbuf)
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert std.bytes.eq(st.textures[0u64].pixels.view_of(), [0x77u8; 16])
+            assert st.gpu_stream.tex_write_count == 1u64
+            st.host_caps_mask = 0u64
+        })
+        assert !Gpu.texture_write_rgba8_buf(tid, 0u32, 0u32, 2u32, 2u32, mut sbuf)
+    }
+}

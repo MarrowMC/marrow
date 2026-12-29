@@ -4365,6 +4365,13 @@ pub shareable service Gpu {
     /// Returns `false` on zero dimensions, out-of-bounds or overflowing coordinates, mismatched
     /// byte length, unknown or foreign (including shared read-only) handles, or server/cap denial.
     fn texture_write_rgba8(tex_id: u32, x: u32, y: u32, width: u32, height: u32, rgba: [u8]) -> bool
+    /// Zero-copy variant of `texture_write_rgba8` over a caller-owned buffer whose first
+    /// `TEX_WRITE_RGBA8_HDR_WIRE_BYTES` (`24`) bytes are reserved for the request header and whose
+    /// tail `buf[24..]` holds tightly packed RGBA8 pixels (`buf.len() == 24 + width * height * 4`).
+    /// Validates and writes the header in place (leaving `buf` untouched and returning `false` on
+    /// invalid arguments), then submits through the existing
+    /// `OP_GPU_TEX_WRITE_RGBA8` opcode with zero heap allocations.
+    fn texture_write_rgba8_buf(tex_id: u32, x: u32, y: u32, width: u32, height: u32, mut buf: [u8]) -> bool
     /// Creates a zero-initialized, 3-frame host-ringed uniform buffer owned by the calling mod
     /// (`1..=GPU_UBO_MAX_BYTES`, `64 KiB` max; up to `GPU_UBO_MAX_PER_MOD` per mod and
     /// `GPU_UBO_MAX_LIVE` globally) and returns its 1-based handle (`0` on error or denial).

@@ -6044,6 +6044,18 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_gpu_write_tex_pixels(mut st, owner, tex_id, x, y, width, height, rgba)
         })
     }
+    fn texture_write_rgba8_buf(tex_id: u32, x: u32, y: u32, width: u32, height: u32, mut buf: [u8]) -> bool {
+        if !encode_tex_write_rgba8_hdr_in_place(mut buf, tex_id, x, y, width, height) {
+            return false
+        }
+        let rgba: [u8] = buf[TEX_WRITE_RGBA8_HDR_WIRE_BYTES..buf.len()]
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
+            let owner: u32 = st.active_mod_slot.to_u32()
+            sim_gpu_write_tex_pixels(mut st, owner, tex_id, x, y, width, height, rgba)
+        })
+    }
     fn ubo_create(size_bytes: u32) -> u32 {
         if !gpu_ubo_size_ok(size_bytes) {
             return 0u32

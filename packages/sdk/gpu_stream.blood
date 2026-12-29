@@ -287,7 +287,55 @@ pub fn decode_tex_write_rgba8_hdr(src: [u8]) -> Option<(u32, u32, u32, u32, u32,
     .Some((tex_id, x, y, width, height, blen))
 }
 
+/// Returns the exact `OP_GPU_TEX_WRITE_RGBA8` wire buffer length (`24 + pixel_bytes`) when
+/// `pixel_bytes` is a non-zero multiple of `4` within `GPU_TEX_MAX_BYTES`, or `.None` otherwise.
+@budget(max_heap_allocs: 0)
+pub fn tex_write_rgba8_req_byte_len(pixel_bytes: u64) -> Option<u64> {
+    if pixel_bytes == 0u64 || (pixel_bytes % 4u64) != 0u64 || pixel_bytes > GPU_TEX_MAX_BYTES {
+        return .None
+    }
+    .Some(TEX_WRITE_RGBA8_HDR_WIRE_BYTES + pixel_bytes)
+}
+
+/// Validates and writes the 24-byte `Gpu.texture_write_rgba8` request header in place into
+/// `buf[0..TEX_WRITE_RGBA8_HDR_WIRE_BYTES]` ahead of caller-populated RGBA8 pixels in
+/// `buf[TEX_WRITE_RGBA8_HDR_WIRE_BYTES..buf.len()]`, with zero heap allocations and zero pixel copy.
+///
+/// Returns `false` without modifying `buf` when `buf` is shorter than `24` bytes or
+/// `tex_write_rgba8_args_ok(tex_id, x, y, width, height, buf.len() - 24)` is `false`.
+@budget(max_heap_allocs: 0)
+pub fn encode_tex_write_rgba8_hdr_in_place(mut buf: [u8], tex_id: u32, x: u32, y: u32, width: u32, height: u32) -> bool {
+    if buf.len() < TEX_WRITE_RGBA8_HDR_WIRE_BYTES {
+        return false
+    }
+    let blen: u64 = buf.len() - TEX_WRITE_RGBA8_HDR_WIRE_BYTES
+    if !tex_write_rgba8_args_ok(tex_id, x, y, width, height, blen) {
+        return false
+    }
+    encode_tex_write_rgba8_hdr(mut buf, tex_id, x, y, width, height, blen.to_u32())
+}
+
+/// Encodes a validated `Gpu.texture_write_rgba8` request (`24`-byte header + `rgba`) into
+/// caller-owned `dst`, returning the total byte count written (`0` without modifying `dst`
+/// when arguments fail `tex_write_rgba8_args_ok` or `dst` is too small).
+@budget(max_heap_allocs: 0)
+pub fn encode_tex_write_rgba8_req_into(mut dst: [u8], tex_id: u32, x: u32, y: u32, width: u32, height: u32, rgba: [u8]) -> u64 {
+    let blen: u64 = rgba.len()
+    if !tex_write_rgba8_args_ok(tex_id, x, y, width, height, blen) {
+        return 0u64
+    }
+    let total: u64 = TEX_WRITE_RGBA8_HDR_WIRE_BYTES + blen
+    if dst.len() < total {
+        return 0u64
+    }
+    let _ok: bool = encode_tex_write_rgba8_hdr(mut dst, tex_id, x, y, width, height, blen.to_u32())
+    let _w: u64 = copy_bytes_into(rgba, mut dst[TEX_WRITE_RGBA8_HDR_WIRE_BYTES..total])
+    total
+}
+
 /// Encodes a full `Gpu.texture_write_rgba8` request (`24`-byte header + `rgba`).
+/// Prefer `encode_tex_write_rgba8_hdr_in_place` (with `Gpu.texture_write_rgba8_buf`) or
+/// `encode_tex_write_rgba8_req_into` to avoid allocating and zeroing a fresh buffer per patch.
 pub fn encode_tex_write_rgba8_req(tex_id: u32, x: u32, y: u32, width: u32, height: u32, rgba: [u8]) -> Vec<u8> {
     let blen: u64 = rgba.len()
     if blen > 0xFFFF_FFFFu64 {

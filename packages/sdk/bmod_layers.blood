@@ -6796,6 +6796,11 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         let req: Vec<u8> = encode_tex_write_rgba8_req(tex_id, x, y, width, height, rgba)
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_TEX_WRITE_RGBA8, req.view_of())
     }
+    fn texture_write_rgba8_buf(tex_id: u32, x: u32, y: u32, width: u32, height: u32, mut buf: [u8]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
+        if !encode_tex_write_rgba8_hdr_in_place(mut buf, tex_id, x, y, width, height) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_TEX_WRITE_RGBA8, buf)
+    }
     fn ubo_create(size_bytes: u32) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || !gpu_ubo_size_ok(size_bytes) { return 0u32 }
         let req: [u8; 4] = [0u8; 4]
