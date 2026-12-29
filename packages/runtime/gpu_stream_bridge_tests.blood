@@ -1047,3 +1047,39 @@ test "issue_2935_gpu_tex_r8_upload_write_mrhi_stream_info_and_refund" {
         assert rc_sw == abi_vtable.SVC_ERR_DENIED
     }
 }
+test "issue_3685_svc_copy_vec_from_slice_and_tex_upload_independence" {
+    let empty: [u8; 0] = []
+    let ec: Vec<u8> = svc_copy_vec_from_slice(empty)
+    assert ec.is_empty()
+
+    let src: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
+    let i: u64 = 0u64
+    while i < 4096u64 {
+        src[i] = ((i * 53u64 + 19u64) & 0xFFu64).to_u8()
+        i += 1u64
+    }
+    let c1: Vec<u8> = svc_copy_vec_from_slice(src.view_of())
+    let c2: Vec<u8> = svc_copy_vec_from_slice(src.view_of())
+    assert c1.len() == 4096u64 && c2.len() == 4096u64
+    c1[0u64] = 0xFFu8
+    c1[4095u64] = 0x00u8
+    let k: u64 = 0u64
+    while k < 4096u64 {
+        let want: u8 = ((k * 53u64 + 19u64) & 0xFFu64).to_u8()
+        assert src[k] == want && c2[k] == want
+        k += 1u64
+    }
+
+    // RGBA8 (4x4 = 64 B) and R8 (4x4 = 16 B) keep independent sim and pending GPU pixel buffers.
+    let b: HostBridge = HostBridge.new()
+    let rgba_id: u32 = svc_gpu_alloc_custom_tex_rgba8(mut b, 1u32, 4u32, 4u32, 0u32, src.view_of()[0u64..64u64])
+    let r8_id: u32 = svc_gpu_alloc_custom_tex_r8(mut b, 1u32, 4u32, 4u32, 0u32, src.view_of()[100u64..116u64])
+    assert rgba_id != 0u32 && r8_id != 0u32
+    assert b.sim.textures.len() == 2u64 && b.pending_tex_uploads.len() == 2u64
+    b.sim.textures[0u64].pixels[0u64] = 0xAAu8
+    b.sim.textures[1u64].pixels[0u64] = 0xBBu8
+    assert b.pending_tex_uploads[0u64].rgba[0u64] == src[0u64]
+    assert b.pending_tex_uploads[0u64].rgba[63u64] == src[63u64]
+    assert b.pending_tex_uploads[1u64].rgba[0u64] == src[100u64]
+    assert b.pending_tex_uploads[1u64].rgba[15u64] == src[115u64]
+}

@@ -4636,12 +4636,12 @@ priv fn svc_reply_entity_id_slice(out_ptr: u64, out_cap: u32, vals: [ai.EntityId
 }
 
 priv fn svc_copy_vec_from_slice(src: [u8]) -> Vec<u8> {
-    let out: Vec<u8> = Vec.with_capacity<u8>(src.len())
-    let i: u64 = 0u64
-    while i < src.len() {
-        out.push(src[i])
-        i += 1u64
+    let n: u64 = src.len()
+    if n == 0u64 {
+        return Vec.new<u8>()
     }
+    let out: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    let _: u64 = std.slice.copy_bytes(mut out.view_of_mut(), src)
     out
 }
 
