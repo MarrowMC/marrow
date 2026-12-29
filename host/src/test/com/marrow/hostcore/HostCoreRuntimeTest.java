@@ -150,6 +150,7 @@ public final class HostCoreRuntimeTest {
             testIssue1429ItemLostDispatch(tmp);
             testIssue1482ChatMessageDispatch(tmp);
             testIssue3211PushClientEventReusesScratch(tmp);
+            testIssue3212SkipRedundantItemDefSync(tmp);
             System.out.println("[HostCoreRuntimeTest] PASS (" + passed + " checks)");
         } finally {
             deleteRecursive(tmp);
@@ -23788,6 +23789,108 @@ public final class HostCoreRuntimeTest {
         } finally {
             rt.shutdown();
             backend.shutdown();
+        }
+    }
+
+    private static byte[] buildMinimalItemMcnt(String prefix, int start, int count) {
+        int pool = ItemDef88.MCNT_HEADER_AND_DIR_BYTES + count * ItemDef88.STRIDE;
+        String[] ids = new String[count];
+        int size = pool;
+        for (int i = 0; i < count; i++) {
+            ids[i] = prefix + (start + i);
+            size += ids[i].length();
+        }
+        byte[] out = new byte[size];
+        HostCallCodec.putLe32(out, 0, ItemDef88.MCNT_MAGIC);
+        HostCallCodec.putLe32(out, 4, ItemDef88.MCNT_VERSION);
+        HostCallCodec.putLe32(out, 12, ItemDef88.MCNT_TABLE_COUNT);
+        HostCallCodec.putLe64(out, 16, size);
+        HostCallCodec.putLe32(out, 24, pool);
+        HostCallCodec.putLe32(out, 28, size - pool);
+        int[][] empty = {{0, 48}, {4, 56}, {6, 32}, {8, 40}, {9, 40}, {12, 32}, {13, 32}};
+        for (int[] e : empty) {
+            int d = ItemDef88.MCNT_HEADER_BYTES + e[0] * ItemDef88.MCNT_DIR_ENTRY_BYTES;
+            HostCallCodec.putLe32(out, d, ItemDef88.MCNT_HEADER_AND_DIR_BYTES);
+            HostCallCodec.putLe32(out, d + 8, e[1]);
+        }
+        int dir = ItemDef88.MCNT_HEADER_BYTES + ItemDef88.TBL_ITEM * ItemDef88.MCNT_DIR_ENTRY_BYTES;
+        HostCallCodec.putLe32(out, dir, ItemDef88.MCNT_HEADER_AND_DIR_BYTES);
+        HostCallCodec.putLe32(out, dir + 4, count);
+        HostCallCodec.putLe32(out, dir + 8, ItemDef88.STRIDE);
+        int at = pool;
+        for (int i = 0; i < count; i++) {
+            int r = ItemDef88.MCNT_HEADER_AND_DIR_BYTES + i * ItemDef88.STRIDE;
+            byte[] nb = ids[i].getBytes(StandardCharsets.UTF_8);
+            HostCallCodec.putLe64(out, r + ItemDef88.OFF_ID_HASH, Xxh64.hash(ids[i]));
+            HostCallCodec.putLe32(out, r + ItemDef88.OFF_NAME_OFF, at - pool);
+            HostCallCodec.putLe32(out, r + ItemDef88.OFF_NAME_LEN, nb.length);
+            out[r + ItemDef88.OFF_MAX_STACK] = 64;
+            System.arraycopy(nb, 0, out, at, nb.length);
+            at += nb.length;
+        }
+        return out;
+    }
+
+    private static void testIssue3212SkipRedundantItemDefSync(Path tmp) {
+        FfmNativeBackend b1 = new FfmNativeBackend();
+        FfmNativeBackend b2 = new FfmNativeBackend();
+        HostCoreRuntime rt1 = new HostCoreRuntime(b1, tmp, HostAbi.MC_26_4_1, true, false, false);
+        HostCoreRuntime rt2 = new HostCoreRuntime(b2, tmp, HostAbi.MC_26_4_1, true, false, false);
+        try {
+            byte[] m1 = buildMinimalItemMcnt("alpha:i", 0, 16);
+            checkEq(16, rt1.loadContentDefs(m1, 0), "i3212: rt1 loaded 16");
+            int pubs = McntDefs.itemDefsPublishCount();
+            rt1.syncProxyFactories();
+            checkEq(pubs, McntDefs.itemDefsPublishCount(), "i3212: immediate sync is a no-op");
+            check(McntDefs.getItemDef(15) == rt1.itemDefs()[15], "i3212: rt1 item 15 identity");
+
+            // Append while still owner keeps snapshot tracked so sync stays a no-op.
+            byte[] m1b = buildMinimalItemMcnt("alpha:i", 16, 4);
+            checkEq(20, rt1.loadContentDefs(m1b, 16, false), "i3212: rt1 appended 4");
+            pubs = McntDefs.itemDefsPublishCount();
+            rt1.syncProxyFactories();
+            checkEq(pubs, McntDefs.itemDefsPublishCount(), "i3212: sync after owned append is a no-op");
+            check(McntDefs.getItemDef(19) == rt1.itemDefs()[19], "i3212: rt1 item 19 identity");
+
+            // Handoff to a second runtime forces rt1.syncProxyFactories() to republish.
+            byte[] m2 = buildMinimalItemMcnt("beta:i", 0, 3);
+            checkEq(3, rt2.loadContentDefs(m2, 0), "i3212: rt2 loaded 3");
+            check(McntDefs.getItemDef(0) == rt2.itemDefs()[0], "i3212: rt2 owns table");
+            check(McntDefs.getItemDef(19) == null, "i3212: rt1 tail cleared by rt2");
+            pubs = McntDefs.itemDefsPublishCount();
+            rt1.syncProxyFactories();
+            checkEq(pubs + 1, McntDefs.itemDefsPublishCount(), "i3212: rt1 republishes after handoff");
+            check(McntDefs.getItemDef(0) == rt1.itemDefs()[0], "i3212: rt1 restored");
+            check(McntDefs.getItemDef(19) == rt1.itemDefs()[19], "i3212: rt1 tail restored");
+
+            // External clearItemDefs() or registerItemDef() invalidates the tracked snapshot.
+            McntDefs.clearItemDefs();
+            pubs = McntDefs.itemDefsPublishCount();
+            rt1.syncProxyFactories();
+            checkEq(pubs + 1, McntDefs.itemDefsPublishCount(), "i3212: republishes after external clear");
+            McntDefs.registerItemDef(rt2.itemDefs()[0]);
+            pubs = McntDefs.itemDefsPublishCount();
+            rt1.syncProxyFactories();
+            checkEq(pubs + 1, McntDefs.itemDefsPublishCount(), "i3212: republishes after external register");
+            check(McntDefs.getItemDef(0) == rt1.itemDefs()[0], "i3212: rt1 item 0 restored after external register");
+
+            // Empty pack and failed-parse replacement clear cleanly and skip redundant sync.
+            rt1.clearContentDefs();
+            check(McntDefs.getItemDef(0) == null, "i3212: cleared");
+            pubs = McntDefs.itemDefsPublishCount();
+            rt1.syncProxyFactories();
+            checkEq(pubs, McntDefs.itemDefsPublishCount(), "i3212: empty sync is a no-op");
+
+            byte[] bad = Arrays.copyOf(m1, m1.length);
+            HostCallCodec.putLe32(bad, ItemDef88.MCNT_HEADER_BYTES + ItemDef88.TBL_ITEM * ItemDef88.MCNT_DIR_ENTRY_BYTES + 4, 999999);
+            rt1.loadContentDefs(bad, 0);
+            checkEq(0, rt1.itemDefs().length, "i3212: failed parse clears items");
+            check(McntDefs.getItemDef(0) == null, "i3212: global table empty after failed parse");
+        } finally {
+            rt1.shutdown();
+            rt2.shutdown();
+            b1.shutdown();
+            b2.shutdown();
         }
     }
 

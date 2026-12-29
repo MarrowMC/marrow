@@ -2200,6 +2200,13 @@ public final class McntDefs {
     );
 
     private static final ConcurrentHashMap<Integer, ItemDef88> ITEM_DEFS = new ConcurrentHashMap<>();
+    private static final Object ITEM_DEFS_LOCK = new Object();
+    /**
+     * Exact immutable {@code ItemDef88[]} snapshot currently mirrored in {@link #ITEM_DEFS}, or
+     * {@code null} after an external {@link #clearItemDefs()} / {@link #registerItemDef(ItemDef88)}.
+     */
+    private static volatile ItemDef88[] publishedItemDefsSnapshot;
+    private static volatile int itemDefsPublishCount;
 
     private McntDefs() {}
 
@@ -2215,12 +2222,69 @@ public final class McntDefs {
         return v;
     }
 
-    public static void clearItemDefs() { ITEM_DEFS.clear(); }
-    public static void registerItemDef(ItemDef88 def) {
-        if (def != null) {
-            ITEM_DEFS.put(def.defId, def);
+    public static void clearItemDefs() {
+        synchronized (ITEM_DEFS_LOCK) {
+            publishedItemDefsSnapshot = null;
+            ITEM_DEFS.clear();
         }
     }
+    public static void registerItemDef(ItemDef88 def) {
+        if (def != null) {
+            synchronized (ITEM_DEFS_LOCK) {
+                publishedItemDefsSnapshot = null;
+                ITEM_DEFS.put(def.defId, def);
+            }
+        }
+    }
+    /**
+     * Replaces {@link #ITEM_DEFS} with the immutable {@code defs} snapshot unless that exact array
+     * instance is already published with no intervening clear or registration.
+     */
+    static void publishItemDefs(ItemDef88[] defs) {
+        if (defs != null && publishedItemDefsSnapshot == defs) {
+            return;
+        }
+        synchronized (ITEM_DEFS_LOCK) {
+            if (defs != null && publishedItemDefsSnapshot == defs) {
+                return;
+            }
+            publishedItemDefsSnapshot = null;
+            ITEM_DEFS.clear();
+            if (defs != null) {
+                for (int i = 0; i < defs.length; i++) {
+                    ItemDef88 d = defs[i];
+                    if (d != null) {
+                        ITEM_DEFS.put(d.defId, d);
+                    }
+                }
+                publishedItemDefsSnapshot = defs;
+            }
+            itemDefsPublishCount++;
+        }
+    }
+    /**
+     * Registers {@code added} into {@link #ITEM_DEFS}, advancing the tracked snapshot from
+     * {@code prevSnapshot} to {@code nextSnapshot} only if {@code prevSnapshot} was still the
+     * active published snapshot (otherwise leaving it {@code null} so the next sync republishes).
+     */
+    static void appendItemDefs(ItemDef88[] prevSnapshot, ItemDef88[] added, ItemDef88[] nextSnapshot) {
+        synchronized (ITEM_DEFS_LOCK) {
+            boolean owned = prevSnapshot != null && publishedItemDefsSnapshot == prevSnapshot;
+            publishedItemDefsSnapshot = null;
+            if (added != null) {
+                for (int i = 0; i < added.length; i++) {
+                    ItemDef88 d = added[i];
+                    if (d != null) {
+                        ITEM_DEFS.put(d.defId, d);
+                    }
+                }
+            }
+            if (owned) {
+                publishedItemDefsSnapshot = nextSnapshot;
+            }
+        }
+    }
+    static int itemDefsPublishCount() { return itemDefsPublishCount; }
     public static ItemDef88 getItemDef(int defId) { return ITEM_DEFS.get(defId); }
 
     public static int oppositeFace(int face) {

@@ -7139,7 +7139,7 @@ public final class HostCoreRuntime {
         this.shapeReader = Msh2ShapeReader.empty();
         this.contentLoaded = false;
         this.hasContentDefs = false;
-        McntDefs.clearItemDefs();
+        McntDefs.publishItemDefs(this.itemDefs);
     }
 
     /**
@@ -7275,10 +7275,11 @@ public final class HostCoreRuntime {
 
     private synchronized void installItemDefs(ItemDef88[] defs, boolean clearExisting) {
         if (clearExisting) {
-            McntDefs.clearItemDefs();
             if (defs == null || defs.length == 0) {
-                this.itemDefs = new ItemDef88[0];
+                ItemDef88[] empty = new ItemDef88[0];
+                this.itemDefs = empty;
                 this.itemDefsByHash = Collections.emptyMap();
+                McntDefs.publishItemDefs(empty);
                 return;
             }
             ItemDef88[] copy = defs.clone();
@@ -7287,11 +7288,11 @@ public final class HostCoreRuntime {
                 ItemDef88 d = copy[i];
                 if (d != null) {
                     map.put(Long.valueOf(d.idHash), d);
-                    McntDefs.registerItemDef(d);
                 }
             }
             this.itemDefs = copy;
             this.itemDefsByHash = Collections.unmodifiableMap(map);
+            McntDefs.publishItemDefs(copy);
             return;
         }
         if (defs == null || defs.length == 0) {
@@ -7308,11 +7309,11 @@ public final class HostCoreRuntime {
                 if (!map.containsKey(key)) {
                     map.put(key, d);
                 }
-                McntDefs.registerItemDef(d);
             }
         }
         this.itemDefs = combined;
         this.itemDefsByHash = Collections.unmodifiableMap(map);
+        McntDefs.appendItemDefs(prev, defs, combined);
     }
 
     /** Parses and installs an {@code MSH2} block-shape table. */
@@ -7333,14 +7334,7 @@ public final class HostCoreRuntime {
 
     /** Publishes this runtime's shape reader, port store, and item definitions into {@link ProxyBlockFactory} and {@link ProxyItemFactory}. */
     public synchronized void syncProxyFactories() {
-        ItemDef88[] defs = itemDefs;
-        McntDefs.clearItemDefs();
-        for (int i = 0; i < defs.length; i++) {
-            ItemDef88 d = defs[i];
-            if (d != null) {
-                McntDefs.registerItemDef(d);
-            }
-        }
+        McntDefs.publishItemDefs(this.itemDefs);
     }
 
     /**
