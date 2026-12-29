@@ -820,6 +820,57 @@ test "issue_2344_vfx_vertex_writer_zero_alloc_and_simhost_roundtrip" {
     assert ok
 }
 
+test "issue_2469_decal_draw_rejects_unsupported_materials_without_consuming_capacity" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let dec: [u8; 64] = [0u8; 64]
+    let spv: [u8; 20] = gv_spv()
+    let desc: [u8; 16] = encode_material_desc(4u8, 1u8, 5u8, false, true, false, 1u8, 0u32)
+    let custom_id: u32 = 0u32
+    provide { SimHost(s) } {
+        custom_id = Gpu.material_create(desc, spv, spv)
+        assert custom_id >= GPU_MAT_FIRST_USER
+
+        // Unsupported handles are rejected before queueing or incrementing draw_count.
+        assert !Gpu.decal_draw(0u32, dec)
+        assert !Gpu.decal_draw(98765u32, dec)
+        assert !Gpu.decal_draw(GPU_MAT_VFX_ALPHA, dec)
+        assert !Gpu.decal_draw(GPU_MAT_VFX_ADDITIVE, dec)
+        assert !Gpu.decal_draw(GPU_MAT_VFX_XRAY, dec)
+        assert !Gpu.decal_draw(GPU_MAT_V32_OPAQUE, dec)
+        assert !Gpu.decal_draw(custom_id, dec)
+        assert !Gpu.decal_draw(GPU_MAT_DECAL_ALPHA, [])
+        assert !Gpu.decal_draw(GPU_MAT_DECAL_ALPHA, dec[0u64..63u64])
+
+        // Built-in decal pipeline succeeds.
+        assert Gpu.decal_draw(GPU_MAT_DECAL_ALPHA, dec)
+        assert !Gpu.decal_draw(98765u32, dec)
+    }
+    assert sim_draw_count(s) == 1u64
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.vfx.decals_64b.len() == GPU_DECAL_BYTES
+    })
+
+    // Remaining capacity (GPU_MAX_FRAME_DECALS - 1) is still fully available.
+    let rest: Vec<u8> = Vec.filled<u8>((GPU_MAX_FRAME_DECALS - 1u64) * GPU_DECAL_BYTES, 0u8)
+    provide { SimHost(s) } {
+        assert Gpu.decal_draw(GPU_MAT_DECAL_ALPHA, rest.view_of())
+        assert !Gpu.decal_draw(GPU_MAT_DECAL_ALPHA, dec)
+    }
+    assert sim_draw_count(s) == 2u64
+
+    // Recording-disabled path enforces the exact same material check.
+    sim_advance_frame(s)
+    sim_record_draws(s, false)
+    provide { SimHost(s) } {
+        assert !Gpu.decal_draw(98765u32, dec)
+        assert !Gpu.decal_draw(custom_id, dec)
+        assert !Gpu.decal_draw(GPU_MAT_VFX_ALPHA, dec)
+        assert Gpu.decal_draw(GPU_MAT_DECAL_ALPHA, dec)
+    }
+    assert sim_draw_count(s) == 1u64
+}
+
 priv fn gv_2402_ref_encode_mesh_draw(mesh_id: u32, instances: [MeshInstance]) -> Vec<u8> {
     let w: prim.ByteWriter = prim.ByteWriter.with_capacity(8u64 + instances.len() * wire.MESH_INSTANCE_BYTES)
     w.push_u32_le(mesh_id)

@@ -773,7 +773,26 @@ pub fn SimGpuVfxState.push_vfx(mut s: SimGpuVfxState, mat_id: u32, tex_id: u32, 
     true
 }
 
-/// Validates and queues packed 64-byte `std140` `DecalDesc` records.
+/// Returns `true` when `mat_id` is supported by `Gpu.decal_draw`.
+///
+/// On `26.4.1` `MRHI`, decals coalesce into one depth-biased alpha-blended pass backed by
+/// `GPU_MAT_DECAL_ALPHA` (`rhi.MRHI_HANDLE_PIPE_DECAL_ALPHA`) and the built-in white texture.
+/// All other handles (including `0`, `GPU_MAT_VFX_*`, `GPU_MAT_V32_OPAQUE`, custom
+/// `Gpu.material_create` handles, and unregistered IDs) are rejected.
+@budget(max_heap_allocs: 0)
+pub fn gpu_decal_material_is_valid(mat_id: u32) -> bool {
+    mat_id == GPU_MAT_DECAL_ALPHA
+}
+
+/// Validates `mat_id` and queues packed 64-byte `std140` `DecalDesc` records.
+/// Returns `false` without consuming frame decal capacity when `mat_id` is unsupported
+/// (see `gpu_decal_material_is_valid`) or `decals_64b` is empty, misaligned, or over budget.
+pub fn SimGpuVfxState.push_decals_for_material(mut s: SimGpuVfxState, mat_id: u32, decals_64b: [u8]) -> bool {
+    if !gpu_decal_material_is_valid(mat_id) { return false }
+    SimGpuVfxState.push_decals(mut s, decals_64b)
+}
+
+/// Validates and queues packed 64-byte `std140` `DecalDesc` records for `GPU_MAT_DECAL_ALPHA`.
 pub fn SimGpuVfxState.push_decals(mut s: SimGpuVfxState, decals_64b: [u8]) -> bool {
     if gv_decals_add_count(s, decals_64b) is .None { return false }
     let i: u64 = 0u64

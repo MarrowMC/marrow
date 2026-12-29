@@ -4133,9 +4133,15 @@ pub shareable service Gpu {
     /// immediately during the hook while beams and particles fold at frame flush, filling all 256
     /// slots leaves no room for `line_draw`/`beam_draw` calls in the same frame.
     fn vfx_draw(_material_id: u32, _tex_id: u32, _verts_24b: [u8], _indices: [u32]) -> bool
-    /// Queues packed 64-byte `std140` camera-relative `DecalDesc` records.
+    /// Queues packed 64-byte `std140` camera-relative `DecalDesc` records (up to `GPU_MAX_FRAME_DECALS` = 128 per frame).
     /// `particle.DecalDesc.pack_std140` writes `center` verbatim and the runtime does not subtract
     /// the camera, so subtract `Gpu.camera_pose()` in `f64` before converting to `f32`.
+    /// Only `GPU_MAT_DECAL_ALPHA` is supported on `26.4.1` `MRHI` (coalesced into one depth-biased
+    /// alpha-blended draw with the built-in white texture). Returns `false` without queueing or
+    /// consuming frame capacity for any other material handle (including `0`, `GPU_MAT_VFX_*`,
+    /// `GPU_MAT_V32_OPAQUE`, custom `material_create` handles, or unregistered IDs), or when
+    /// `decals_64b` is empty, not a multiple of 64 bytes, or over the frame cap. Use `Gpu.vfx_draw`
+    /// for custom materials or textures.
     fn decal_draw(_material_id: u32, _decals_64b: [u8]) -> bool
     /// Queues packed 32-byte `std140` camera-relative `DynamicLight` records (up to 16 per frame).
     /// They light only the meshes of `mesh_draw_instanced`; `light_draw` lights the vanilla world.

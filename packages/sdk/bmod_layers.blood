@@ -5740,7 +5740,7 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_VFX_DRAW, req.view_of())
     }
     fn decal_draw(material_id: u32, decals_64b: [u8]) -> bool {
-        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || !gpu_decal_material_is_valid(material_id) { return false }
         let total: u64 = 4u64 + decals_64b.len()
         let req: Vec<u8> = Vec.filled<u8>(total, 0u8)
         wire.put_u32_le(mut req, 0u64, material_id)

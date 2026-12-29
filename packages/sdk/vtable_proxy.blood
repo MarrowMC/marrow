@@ -5010,10 +5010,11 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             ok
         })
     }
-    fn decal_draw(_material_id: u32, decals_64b: [u8]) -> bool {
+    fn decal_draw(material_id: u32, decals_64b: [u8]) -> bool {
+        if !gpu_decal_material_is_valid(material_id) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             let ok: bool = if st.record_draws {
-                SimGpuVfxState.push_decals(mut st.vfx, decals_64b)
+                SimGpuVfxState.push_decals_for_material(mut st.vfx, material_id, decals_64b)
             } else {
                 gv_accept_decals_unrecorded(mut st.vfx, decals_64b)
             }
