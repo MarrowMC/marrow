@@ -368,3 +368,100 @@ test "issue_2795_sim_appearance_and_player_skin_reject_server_domain" {
         assert pixels[0u64] == 12u8 && pixels[PLAYER_SKIN_BYTES - 1u64] == 255u8
     }
 }
+
+priv layer Ba3645EchoInvoker(short_cap: u32, fail_mode: u32): VtableInvoker {
+    fn on_error(ctx: VtableCallCtx, _svc: u32, _op: u32, _code: i32) {
+        assert (ctx.granted_caps & abi_vtable.SVC_BIT_WORLD_READ) == 0u64
+    }
+    fn call(_ctx: VtableCallCtx, svc: u32, op: u32, req: [u8], mut dst: [u8]) -> i32 {
+        assert svc == abi_vtable.SVC_WORLD_READ
+        let cnt: u64 = wire.get_u32_le(req, 0u64).to_u64()
+        assert req.len() == 4u64 + cnt * 4u64
+        if fail_mode == 1u32 {
+            return 3i32
+        }
+        let emit: u64 = if short_cap > 0u32 && short_cap.to_u64() < cnt { short_cap.to_u64() } else { cnt }
+        if op == OP_WR_BLOCK_APPEARANCE {
+            assert cnt <= 512u64 && dst.len() == 4u64 + cnt * BLOCK_APPEARANCE_WIRE_BYTES
+            wire.put_u32_le(mut dst, 0u64, emit.to_u32())
+            for i in 0u64..emit {
+                let sid: u32 = wire.get_u32_le(req, 4u64 + i * 4u64)
+                let a: BlockAppearance = block_appearance_empty()
+                a.face_rgba[0u64] = sid
+                a.render_kind = RENDER_SOLID
+                let off: u64 = 4u64 + i * BLOCK_APPEARANCE_WIRE_BYTES
+                assert encode_block_appearance(mut dst[off..off + BLOCK_APPEARANCE_WIRE_BYTES], a)
+                if fail_mode == 2u32 && i == 0u64 {
+                    dst[off + 54u64] = 99u8
+                }
+            }
+            return (4u64 + emit * BLOCK_APPEARANCE_WIRE_BYTES).to_i32()
+        }
+        assert op == OP_WR_BIOME_TINTS
+        assert cnt <= 1024u64 && dst.len() == 4u64 + cnt * BIOME_TINT_WIRE_BYTES
+        wire.put_u32_le(mut dst, 0u64, emit.to_u32())
+        for i in 0u64..emit {
+            let bid: u32 = wire.get_u32_le(req, 4u64 + i * 4u64)
+            let t: BiomeTint = biome_tint_empty()
+            t.biome_id = bid
+            let off: u64 = 4u64 + i * BIOME_TINT_WIRE_BYTES
+            assert encode_biome_tint(mut dst[off..off + BIOME_TINT_WIRE_BYTES], t)
+        }
+        (4u64 + emit * BIOME_TINT_WIRE_BYTES).to_i32()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ba3645_run_blocks(ctx: VtableCallCtx, ids: [u32], mut out: [BlockAppearance], short_cap: u32, fail_mode: u32) -> u32 {
+    provide { VtableInvoker = Ba3645EchoInvoker(short_cap, fail_mode) } {
+        provide { WorldRead = BmodWorldReadLayer(ctx) } {
+            WorldRead.block_appearance(ids, mut out)
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ba3645_run_biomes(ctx: VtableCallCtx, ids: [u32], mut out: [BiomeTint], short_cap: u32, fail_mode: u32) -> u32 {
+    provide { VtableInvoker = Ba3645EchoInvoker(short_cap, fail_mode) } {
+        provide { WorldRead = BmodWorldReadLayer(ctx) } {
+            WorldRead.biome_tints(ids, mut out)
+        }
+    }
+}
+
+test "issue_3645_bmod_appearance_and_biome_tints_bulk_zero_alloc" {
+    let ids: Vec<u32> = Vec.filled<u32>(4096u64, 0u32)
+    for i in 0u64..4096u64 {
+        ids[i] = (i + 1u64).to_u32()
+    }
+    let ao: Vec<BlockAppearance> = Vec.filled<BlockAppearance>(4096u64, block_appearance_empty())
+    let bo: Vec<BiomeTint> = Vec.filled<BiomeTint>(4096u64, biome_tint_empty())
+    let ctx: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0x1000u64, host_ctx: 0u64, mod_slot: 1u32,
+        granted_caps: abi_vtable.SVC_BIT_WORLD_READ,
+    }
+    let sizes: [u64; 12] = [8u64, 9u64, 16u64, 17u64, 64u64, 65u64, 128u64, 129u64, 256u64, 512u64, 1024u64, 4096u64]
+    let id_v: [u32] = ids.view_of()
+    let ao_v: [BlockAppearance] = ao.view_of_mut()
+    let bo_v: [BiomeTint] = bo.view_of_mut()
+    let a0: u64 = std.perf.heap_allocs()
+    let b0: u64 = std.perf.heap_bytes()
+    for n in sizes {
+        assert ba3645_run_blocks(ctx, id_v[0u64..n], mut ao_v[0u64..n], 0u32, 0u32).to_u64() == n
+        assert ao_v[0u64].face_rgba[0u64] == 1u32 && ao_v[n - 1u64].face_rgba[0u64] == n.to_u32()
+        assert ba3645_run_biomes(ctx, id_v[0u64..n], mut bo_v[0u64..n], 0u32, 0u32).to_u64() == n
+        assert bo_v[0u64].biome_id == 1u32 && bo_v[n - 1u64].biome_id == n.to_u32()
+    }
+    // Short replies stop cleanly; truncated/malformed replies and denied caps fail closed.
+    assert ba3645_run_blocks(ctx, id_v[0u64..600u64], mut ao_v[0u64..600u64], 5u32, 0u32) == 5u32
+    assert ba3645_run_biomes(ctx, id_v[0u64..1200u64], mut bo_v[0u64..1200u64], 7u32, 0u32) == 7u32
+    assert ba3645_run_blocks(ctx, id_v[0u64..70u64], mut ao_v[0u64..70u64], 0u32, 1u32) == 0u32
+    assert ba3645_run_blocks(ctx, id_v[0u64..70u64], mut ao_v[0u64..70u64], 0u32, 2u32) == 0u32
+    assert ba3645_run_biomes(ctx, id_v[0u64..200u64], mut bo_v[0u64..200u64], 0u32, 1u32) == 0u32
+    let denied: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0x1000u64, host_ctx: 0u64, mod_slot: 2u32, granted_caps: 0u64,
+    }
+    assert ba3645_run_blocks(denied, id_v[0u64..70u64], mut ao_v[0u64..70u64], 0u32, 0u32) == 0u32
+    assert ba3645_run_biomes(denied, id_v[0u64..200u64], mut bo_v[0u64..200u64], 0u32, 0u32) == 0u32
+    assert std.perf.heap_allocs() == a0 && std.perf.heap_bytes() == b0
+}
