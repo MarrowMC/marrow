@@ -240,6 +240,7 @@ public final class PublishedSlotTable {
         int activeCount;
         int occupiedCount;
         int containerSize;
+        int dirtyFaces;
         final int[][] faceSlots = new int[FACE_COUNT][];
 
         PosEntry(long ownerKey, int blockDefId, int initialSlot) {
@@ -265,39 +266,43 @@ public final class PublishedSlotTable {
             slots = Arrays.copyOf(slots, next);
         }
 
-        void rebuildLayout() {
-            int maxIdx = -1;
-            int[] counts = new int[FACE_COUNT];
-            for (int i = 0; i < slots.length; i++) {
-                SlotEntry s = slots[i];
-                if (s == null) {
-                    continue;
-                }
-                maxIdx = i;
-                int mask = s.insertMask | s.extractMask;
-                for (int f = 0; f < FACE_COUNT; f++) {
-                    if ((mask & (1 << f)) != 0) {
-                        counts[f]++;
+        void shrinkContainerSizeAfterRemoval(int removedSlot) {
+            if (removedSlot + 1 != containerSize) {
+                return;
+            }
+            int maxIdx = removedSlot - 1;
+            while (maxIdx >= 0 && slots[maxIdx] == null) {
+                maxIdx--;
+            }
+            containerSize = maxIdx + 1;
+        }
+
+        int[] faceSlotsFor(int face) {
+            int bit = 1 << face;
+            if ((dirtyFaces & bit) != 0) {
+                int count = 0;
+                for (int i = 0; i < containerSize; i++) {
+                    SlotEntry s = slots[i];
+                    if (s != null && ((s.insertMask | s.extractMask) & bit) != 0) {
+                        count++;
                     }
                 }
-            }
-            this.containerSize = maxIdx + 1;
-            int[] cursors = new int[FACE_COUNT];
-            for (int f = 0; f < FACE_COUNT; f++) {
-                faceSlots[f] = counts[f] == 0 ? EMPTY_SLOTS : new int[counts[f]];
-            }
-            for (int i = 0; i <= maxIdx; i++) {
-                SlotEntry s = slots[i];
-                if (s == null) {
-                    continue;
-                }
-                int mask = s.insertMask | s.extractMask;
-                for (int f = 0; f < FACE_COUNT; f++) {
-                    if ((mask & (1 << f)) != 0) {
-                        faceSlots[f][cursors[f]++] = i;
+                if (count == 0) {
+                    faceSlots[face] = EMPTY_SLOTS;
+                } else {
+                    int[] arr = new int[count];
+                    int cursor = 0;
+                    for (int i = 0; i < containerSize; i++) {
+                        SlotEntry s = slots[i];
+                        if (s != null && ((s.insertMask | s.extractMask) & bit) != 0) {
+                            arr[cursor++] = i;
+                        }
                     }
+                    faceSlots[face] = arr;
                 }
+                dirtyFaces &= ~bit;
             }
+            return faceSlots[face];
         }
     }
 
@@ -435,9 +440,13 @@ public final class PublishedSlotTable {
             return PublishResult.ofStatus(STATUS_NOT_OWNER);
         }
         SlotEntry cur = entry != null ? entry.get(spec.slot) : null;
-        OwnerSlotKey osk = new OwnerSlotKey(ownerKey, dim, x, y, z, spec.slot);
-        Integer pendObj = pendingByOwnerSlot.get(osk);
-        int pending = pendObj != null ? pendObj.intValue() : 0;
+        OwnerSlotKey osk = null;
+        int pending = 0;
+        if (!pendingByOwnerSlot.isEmpty()) {
+            osk = new OwnerSlotKey(ownerKey, dim, x, y, z, spec.slot);
+            Integer pendObj = pendingByOwnerSlot.get(osk);
+            pending = pendObj != null ? pendObj.intValue() : 0;
+        }
         if (pending > 0) {
             if (cur != null) {
                 return new PublishResult(
@@ -455,7 +464,8 @@ public final class PublishedSlotTable {
                     STATUS_STALE_SEQ, cur.seq, cur.epoch, cur.itemHash, cur.metaId, cur.count, 0
                 );
             }
-            boolean masksChanged = cur.insertMask != spec.insertMask || cur.extractMask != spec.extractMask;
+            int oldFaceMask = cur.insertMask | cur.extractMask;
+            int newFaceMask = spec.insertMask | spec.extractMask;
             if ((cur.count > 0) != (spec.count > 0)) {
                 entry.occupiedCount += spec.count > 0 ? 1 : -1;
             }
@@ -469,9 +479,7 @@ public final class PublishedSlotTable {
             cur.flags = spec.flags;
             cur.filterItemHash = spec.filterItemHash;
             cur.filterMetaId = spec.filterMetaId;
-            if (masksChanged) {
-                entry.rebuildLayout();
-            }
+            entry.dirtyFaces |= (oldFaceMask ^ newFaceMask);
             return new PublishResult(STATUS_OK, cur.seq, cur.epoch, cur.itemHash, cur.metaId, cur.count, 0);
         }
         if (spec.expectedSeq != 0L) {
@@ -507,8 +515,11 @@ public final class PublishedSlotTable {
         if (created.count > 0) {
             entry.occupiedCount++;
         }
+        if (spec.slot + 1 > entry.containerSize) {
+            entry.containerSize = spec.slot + 1;
+        }
+        entry.dirtyFaces |= (spec.insertMask | spec.extractMask);
         totalSlots++;
-        entry.rebuildLayout();
         return new PublishResult(
             STATUS_OK, created.seq, created.epoch, created.itemHash, created.metaId, created.count, 0
         );
@@ -544,7 +555,8 @@ public final class PublishedSlotTable {
         if (entry.activeCount <= 0) {
             removePosLocked(pk, entry);
         } else {
-            entry.rebuildLayout();
+            entry.dirtyFaces |= (cur.insertMask | cur.extractMask);
+            entry.shrinkContainerSizeAfterRemoval(slot);
         }
         return true;
     }
@@ -679,7 +691,7 @@ public final class PublishedSlotTable {
         if (e == null) {
             return EMPTY_SLOTS;
         }
-        int[] arr = e.faceSlots[face];
+        int[] arr = e.faceSlotsFor(face);
         return arr.length == 0 ? EMPTY_SLOTS : arr.clone();
     }
 

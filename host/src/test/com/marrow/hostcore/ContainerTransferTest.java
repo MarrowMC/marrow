@@ -76,6 +76,7 @@ public final class ContainerTransferTest {
         testApplyDelta();
         testPublishedSlotTableValidationAndCodec();
         testPublishedSlotSparseIsEmptyTracking();
+        testPublishedSlotLazyFaceLayout();
         testPublishedSlotRandomizedConservation();
 
         System.out.println("[ContainerTransferTest] PASS (" + checks + " checks)");
@@ -171,6 +172,58 @@ public final class ContainerTransferTest {
         long out2 = ContainerTransfer.applyDelta(ext, all, -99L, false);
         check(out2 == -10L && ext.counts[3] == 0 && ext.totalOfTemplate() == 16 && ext.changedCalls == 4, "partial extract");
     }
+    private static void testPublishedSlotLazyFaceLayout() {
+        PublishedSlotTable t = new PublishedSlotTable();
+        long owner = 0x88L;
+        // Publish out-of-order sparse slots and verify containerSize mid-batch before any face read.
+        PublishedSlotTable.PublishResult r50 = t.publishSlot(owner, 0, 2, 64, 2, 1,
+            new PublishedSlotTable.SlotSpec(50, 1 << 1, 0, 0, 0, 64, 0L, 0, 0L, 0, 0L));
+        check(r50.ok() && t.containerSize(0, 2, 64, 2) == 51, "containerSize 51 after slot 50");
+        PublishedSlotTable.PublishResult r5 = t.publishSlot(owner, 0, 2, 64, 2, 1,
+            new PublishedSlotTable.SlotSpec(5, 1 << 1, 1 << 0, 0, 0, 64, 0L, 0, 0L, 0, 0L));
+        check(r5.ok() && t.containerSize(0, 2, 64, 2) == 51, "containerSize stays 51 after slot 5");
+
+        // Mid-batch read on UP returns sorted [5, 50]; DOWN returns [5]; NORTH stays empty.
+        int[] up = t.slotsForFace(0, 2, 64, 2, 1);
+        check(up.length == 2 && up[0] == 5 && up[1] == 50, "mid-batch UP sorted [5, 50]");
+        int[] down = t.slotsForFace(0, 2, 64, 2, 0);
+        check(down.length == 1 && down[0] == 5, "mid-batch DOWN [5]");
+        check(t.slotsForFace(0, 2, 64, 2, 2).length == 0, "mid-batch NORTH empty");
+
+        // Continue batch: add slot 12 and slot 100.
+        check(t.publishSlot(owner, 0, 2, 64, 2, 1,
+            new PublishedSlotTable.SlotSpec(12, 0, 1 << 1, 0, 0, 64, 0L, 0, 0L, 0, 0L)).ok(), "publish 12");
+        check(t.publishSlot(owner, 0, 2, 64, 2, 1,
+            new PublishedSlotTable.SlotSpec(100, 1 << 2, 0, 0, 0, 64, 0L, 0, 0L, 0, 0L)).ok(), "publish 100");
+        check(t.containerSize(0, 2, 64, 2) == 101, "containerSize 101 after slot 100");
+
+        // CAS mask change on slot 50: move from UP (1) to NORTH (2); stale CAS and wrong owner rejected.
+        check(t.publishSlot(owner + 1, 0, 2, 64, 2, 1,
+            new PublishedSlotTable.SlotSpec(50, 1 << 2, 0, 0, 0, 64, 0L, 0, 0L, 0, r50.seq())).status()
+            == PublishedSlotTable.STATUS_NOT_OWNER, "wrong owner rejected");
+        check(t.publishSlot(owner, 0, 2, 64, 2, 1,
+            new PublishedSlotTable.SlotSpec(50, 1 << 2, 0, 0, 0, 64, 0L, 0, 0L, 0, r50.seq() + 99)).status()
+            == PublishedSlotTable.STATUS_STALE_SEQ, "stale CAS rejected");
+        r50 = t.publishSlot(owner, 0, 2, 64, 2, 1,
+            new PublishedSlotTable.SlotSpec(50, 1 << 2, 0, 0, 0, 64, 0L, 0, 0L, 0, r50.seq()));
+        check(r50.ok(), "CAS mask update on slot 50");
+
+        up = t.slotsForFace(0, 2, 64, 2, 1);
+        check(up.length == 2 && up[0] == 5 && up[1] == 12, "UP updated to [5, 12]");
+        int[] north = t.slotsForFace(0, 2, 64, 2, 2);
+        check(north.length == 2 && north[0] == 50 && north[1] == 100, "NORTH updated to [50, 100]");
+
+        // Unpublish highest slot 100 shrinks containerSize to 51; unpublish lower slot 12 keeps 51.
+        check(t.unpublish(owner, 0, 2, 64, 2, 100), "unpublish 100");
+        check(t.containerSize(0, 2, 64, 2) == 51, "containerSize shrinks to 51");
+        check(t.unpublish(owner, 0, 2, 64, 2, 12), "unpublish 12");
+        check(t.containerSize(0, 2, 64, 2) == 51, "containerSize stays 51 after removing 12");
+        north = t.slotsForFace(0, 2, 64, 2, 2);
+        check(north.length == 1 && north[0] == 50, "NORTH is [50]");
+        up = t.slotsForFace(0, 2, 64, 2, 1);
+        check(up.length == 1 && up[0] == 5, "UP is [5]");
+    }
+
     private static void testPublishedSlotSparseIsEmptyTracking() {
         PublishedSlotTable t = new PublishedSlotTable();
         long owner = 0x77L;
