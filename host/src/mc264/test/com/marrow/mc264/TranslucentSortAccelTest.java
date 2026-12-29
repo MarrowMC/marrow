@@ -556,6 +556,49 @@ public final class TranslucentSortAccelTest {
         testSizesAndDistributions();
         testSpecialFloatsAndFactories();
         testNativeMemoryPaths();
+        testOrderedSkipsHistogramAllocation();
         System.out.println("[TranslucentSortAccelTest] PASS (" + checks + " checks)");
+    }
+
+    private static void testOrderedSkipsHistogramAllocation() {
+        boolean prev = RenderpearlTerrainAccel.terrainRebuildEnabled;
+        RenderpearlTerrainAccel.terrainRebuildEnabled = true;
+        try {
+            java.lang.reflect.Field sf = TranslucentSortAccel.class.getDeclaredField("TL_SCRATCH");
+            sf.setAccessible(true);
+            ThreadLocal<?> tl = (ThreadLocal<?>) sf.get(null);
+            java.lang.reflect.Field hf = tl.get().getClass().getDeclaredField("hist8");
+            hf.setAccessible(true);
+
+            int n = 257;
+            CompactVectorArray ordered = new CompactVectorArray(n);
+            CompactVectorArray reversed = new CompactVectorArray(n);
+            for (int i = 0; i < n; i++) {
+                ordered.set(i, (float) (n - i), 0f, 0f);
+                reversed.set(i, (float) (i + 1), 0f, 0f);
+            }
+            ByteBuffer buf = ByteBuffer.allocate(n * 12).order(ByteOrder.nativeOrder());
+
+            tl.remove();
+            check(TranslucentSortAccel.tryWriteSortedIndexBuffer(
+                ordered, IndexType.SHORT, buf, VertexSorting.DISTANCE_TO_ORIGIN), "ordered 257 handled");
+            check(hf.get(tl.get()) == null, "ordered 257 skips hist8 allocation/fill");
+
+            buf.clear();
+            tl.remove();
+            check(TranslucentSortAccel.tryWriteSortedIndexBuffer(
+                reversed, IndexType.SHORT, buf, VertexSorting.DISTANCE_TO_ORIGIN), "reversed 257 handled");
+            check(hf.get(tl.get()) == null, "strictly reversed 257 skips hist8 allocation/fill");
+
+            buf.clear();
+            tl.remove();
+            check(TranslucentSortAccel.tryWriteSortedIndexBuffer(
+                randomMesh(n, 3240L), IndexType.SHORT, buf, VertexSorting.DISTANCE_TO_ORIGIN), "unsorted 257 handled");
+            check(hf.get(tl.get()) != null, "unsorted 257 allocates hist8");
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        } finally {
+            RenderpearlTerrainAccel.terrainRebuildEnabled = prev;
+        }
     }
 }

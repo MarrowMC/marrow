@@ -652,16 +652,11 @@ public final class TranslucentSortAccel {
                 return;
             }
             long[] src = s.acquirePairA(n);
+            long state = fillOrthoZUnsignedPairs(centroids, coords, n, src);
             if (n < RADIX11_THRESHOLD) {
-                int[] h = s.acquireHist8();
-                Arrays.fill(h, 0);
-                long state = fillOrthoZUnsignedPairsHist8(centroids, coords, n, src, h);
-                finishRadix8ToBuilder(s, state, n, src, h, buffer, isInt, bytesPerQuad);
+                finishRadix8ToBuilder(s, state, n, src, buffer, isInt, bytesPerQuad);
             } else {
-                int[] h = s.acquireHist11();
-                Arrays.fill(h, 0);
-                long state = fillOrthoZUnsignedPairsHist11(centroids, coords, n, src, h);
-                finishRadix11ToBuilder(s, state, n, src, h, buffer, isInt, bytesPerQuad);
+                finishRadix11ToBuilder(s, state, n, src, buffer, isInt, bytesPerQuad);
             }
         } finally {
             s.inUse = false;
@@ -706,16 +701,11 @@ public final class TranslucentSortAccel {
                 return;
             }
             long[] src = s.acquirePairA(n);
+            long state = fillFunctionUnsignedPairs(centroids, coords, n, v, fn, src);
             if (n < RADIX11_THRESHOLD) {
-                int[] h = s.acquireHist8();
-                Arrays.fill(h, 0);
-                long state = fillFunctionUnsignedPairsHist8(centroids, coords, n, v, fn, src, h);
-                finishRadix8ToBuilder(s, state, n, src, h, buffer, isInt, bytesPerQuad);
+                finishRadix8ToBuilder(s, state, n, src, buffer, isInt, bytesPerQuad);
             } else {
-                int[] h = s.acquireHist11();
-                Arrays.fill(h, 0);
-                long state = fillFunctionUnsignedPairsHist11(centroids, coords, n, v, fn, src, h);
-                finishRadix11ToBuilder(s, state, n, src, h, buffer, isInt, bytesPerQuad);
+                finishRadix11ToBuilder(s, state, n, src, buffer, isInt, bytesPerQuad);
             }
         } finally {
             s.inUse = false;
@@ -774,37 +764,20 @@ public final class TranslucentSortAccel {
                 return;
             }
             long[] src = s.acquirePairA(n);
-            if (n < RADIX11_THRESHOLD) {
-                int[] h = s.acquireHist8();
-                Arrays.fill(h, 0);
-                long state = fillDistanceUnsignedPairsHist8(centroids, coords, n, ox, oy, oz, src, h);
-                long[] sorted = finishRadix8Pairs(s, state, n, src, h);
-                if (sorted == null) {
-                    recordAlreadySorted();
-                    if (decodeOrderState(state) == ORDER_STRICTLY_REVERSE) {
-                        emitReverseIdentityByteBuffer(n, buf, startPos, isInt);
-                    } else {
-                        emitIdentityByteBuffer(n, buf, startPos, isInt);
-                    }
-                    return;
+            long state = fillDistanceUnsignedPairs(centroids, coords, n, ox, oy, oz, src);
+            long[] sorted = n < RADIX11_THRESHOLD
+                ? finishRadix8Pairs(s, state, n, src)
+                : finishRadix11Pairs(s, state, n, src);
+            if (sorted == null) {
+                recordAlreadySorted();
+                if (decodeOrderState(state) == ORDER_STRICTLY_REVERSE) {
+                    emitReverseIdentityByteBuffer(n, buf, startPos, isInt);
+                } else {
+                    emitIdentityByteBuffer(n, buf, startPos, isInt);
                 }
-                emitPairsByteBuffer(sorted, n, buf, startPos, isInt);
-            } else {
-                int[] h = s.acquireHist11();
-                Arrays.fill(h, 0);
-                long state = fillDistanceUnsignedPairsHist11(centroids, coords, n, ox, oy, oz, src, h);
-                long[] sorted = finishRadix11Pairs(s, state, n, src, h);
-                if (sorted == null) {
-                    recordAlreadySorted();
-                    if (decodeOrderState(state) == ORDER_STRICTLY_REVERSE) {
-                        emitReverseIdentityByteBuffer(n, buf, startPos, isInt);
-                    } else {
-                        emitIdentityByteBuffer(n, buf, startPos, isInt);
-                    }
-                    return;
-                }
-                emitPairsByteBuffer(sorted, n, buf, startPos, isInt);
+                return;
             }
+            emitPairsByteBuffer(sorted, n, buf, startPos, isInt);
         } finally {
             s.inUse = false;
         }
@@ -848,37 +821,20 @@ public final class TranslucentSortAccel {
                 return;
             }
             long[] src = s.acquirePairA(n);
-            if (n < RADIX11_THRESHOLD) {
-                int[] h = s.acquireHist8();
-                Arrays.fill(h, 0);
-                long state = fillOrthoZUnsignedPairsHist8(centroids, coords, n, src, h);
-                long[] sorted = finishRadix8Pairs(s, state, n, src, h);
-                if (sorted == null) {
-                    recordAlreadySorted();
-                    if (decodeOrderState(state) == ORDER_STRICTLY_REVERSE) {
-                        emitReverseIdentityByteBuffer(n, buf, startPos, isInt);
-                    } else {
-                        emitIdentityByteBuffer(n, buf, startPos, isInt);
-                    }
-                    return;
+            long state = fillOrthoZUnsignedPairs(centroids, coords, n, src);
+            long[] sorted = n < RADIX11_THRESHOLD
+                ? finishRadix8Pairs(s, state, n, src)
+                : finishRadix11Pairs(s, state, n, src);
+            if (sorted == null) {
+                recordAlreadySorted();
+                if (decodeOrderState(state) == ORDER_STRICTLY_REVERSE) {
+                    emitReverseIdentityByteBuffer(n, buf, startPos, isInt);
+                } else {
+                    emitIdentityByteBuffer(n, buf, startPos, isInt);
                 }
-                emitPairsByteBuffer(sorted, n, buf, startPos, isInt);
-            } else {
-                int[] h = s.acquireHist11();
-                Arrays.fill(h, 0);
-                long state = fillOrthoZUnsignedPairsHist11(centroids, coords, n, src, h);
-                long[] sorted = finishRadix11Pairs(s, state, n, src, h);
-                if (sorted == null) {
-                    recordAlreadySorted();
-                    if (decodeOrderState(state) == ORDER_STRICTLY_REVERSE) {
-                        emitReverseIdentityByteBuffer(n, buf, startPos, isInt);
-                    } else {
-                        emitIdentityByteBuffer(n, buf, startPos, isInt);
-                    }
-                    return;
-                }
-                emitPairsByteBuffer(sorted, n, buf, startPos, isInt);
+                return;
             }
+            emitPairsByteBuffer(sorted, n, buf, startPos, isInt);
         } finally {
             s.inUse = false;
         }
@@ -919,37 +875,20 @@ public final class TranslucentSortAccel {
                 return;
             }
             long[] src = s.acquirePairA(n);
-            if (n < RADIX11_THRESHOLD) {
-                int[] h = s.acquireHist8();
-                Arrays.fill(h, 0);
-                long state = fillFunctionUnsignedPairsHist8(centroids, coords, n, v, fn, src, h);
-                long[] sorted = finishRadix8Pairs(s, state, n, src, h);
-                if (sorted == null) {
-                    recordAlreadySorted();
-                    if (decodeOrderState(state) == ORDER_STRICTLY_REVERSE) {
-                        emitReverseIdentityByteBuffer(n, buf, startPos, isInt);
-                    } else {
-                        emitIdentityByteBuffer(n, buf, startPos, isInt);
-                    }
-                    return;
+            long state = fillFunctionUnsignedPairs(centroids, coords, n, v, fn, src);
+            long[] sorted = n < RADIX11_THRESHOLD
+                ? finishRadix8Pairs(s, state, n, src)
+                : finishRadix11Pairs(s, state, n, src);
+            if (sorted == null) {
+                recordAlreadySorted();
+                if (decodeOrderState(state) == ORDER_STRICTLY_REVERSE) {
+                    emitReverseIdentityByteBuffer(n, buf, startPos, isInt);
+                } else {
+                    emitIdentityByteBuffer(n, buf, startPos, isInt);
                 }
-                emitPairsByteBuffer(sorted, n, buf, startPos, isInt);
-            } else {
-                int[] h = s.acquireHist11();
-                Arrays.fill(h, 0);
-                long state = fillFunctionUnsignedPairsHist11(centroids, coords, n, v, fn, src, h);
-                long[] sorted = finishRadix11Pairs(s, state, n, src, h);
-                if (sorted == null) {
-                    recordAlreadySorted();
-                    if (decodeOrderState(state) == ORDER_STRICTLY_REVERSE) {
-                        emitReverseIdentityByteBuffer(n, buf, startPos, isInt);
-                    } else {
-                        emitIdentityByteBuffer(n, buf, startPos, isInt);
-                    }
-                    return;
-                }
-                emitPairsByteBuffer(sorted, n, buf, startPos, isInt);
+                return;
             }
+            emitPairsByteBuffer(sorted, n, buf, startPos, isInt);
         } finally {
             s.inUse = false;
         }
@@ -996,19 +935,10 @@ public final class TranslucentSortAccel {
                 return extractIndices(pairs, out, n);
             }
             long[] src = s.acquirePairA(n);
-            long state;
-            long[] sorted;
-            if (n < RADIX11_THRESHOLD) {
-                int[] h = s.acquireHist8();
-                Arrays.fill(h, 0);
-                state = fillDistanceUnsignedPairsHist8(centroids, coords, n, ox, oy, oz, src, h);
-                sorted = finishRadix8Pairs(s, state, n, src, h);
-            } else {
-                int[] h = s.acquireHist11();
-                Arrays.fill(h, 0);
-                state = fillDistanceUnsignedPairsHist11(centroids, coords, n, ox, oy, oz, src, h);
-                sorted = finishRadix11Pairs(s, state, n, src, h);
-            }
+            long state = fillDistanceUnsignedPairs(centroids, coords, n, ox, oy, oz, src);
+            long[] sorted = n < RADIX11_THRESHOLD
+                ? finishRadix8Pairs(s, state, n, src)
+                : finishRadix11Pairs(s, state, n, src);
             if (sorted == null) {
                 return decodeOrderState(state) == ORDER_STRICTLY_REVERSE
                     ? fillReverseArray(out, n)
@@ -1050,19 +980,10 @@ public final class TranslucentSortAccel {
                 return extractIndices(pairs, out, n);
             }
             long[] src = s.acquirePairA(n);
-            long state;
-            long[] sorted;
-            if (n < RADIX11_THRESHOLD) {
-                int[] h = s.acquireHist8();
-                Arrays.fill(h, 0);
-                state = fillFunctionUnsignedPairsHist8(centroids, coords, n, v, fn, src, h);
-                sorted = finishRadix8Pairs(s, state, n, src, h);
-            } else {
-                int[] h = s.acquireHist11();
-                Arrays.fill(h, 0);
-                state = fillFunctionUnsignedPairsHist11(centroids, coords, n, v, fn, src, h);
-                sorted = finishRadix11Pairs(s, state, n, src, h);
-            }
+            long state = fillFunctionUnsignedPairs(centroids, coords, n, v, fn, src);
+            long[] sorted = n < RADIX11_THRESHOLD
+                ? finishRadix8Pairs(s, state, n, src)
+                : finishRadix11Pairs(s, state, n, src);
             if (sorted == null) {
                 return decodeOrderState(state) == ORDER_STRICTLY_REVERSE
                     ? fillReverseArray(out, n)
@@ -1183,15 +1104,14 @@ public final class TranslucentSortAccel {
         return asc ? ORDER_ASCENDING : (strictDesc ? ORDER_STRICTLY_REVERSE : ORDER_UNSORTED);
     }
 
-    private static long fillDistanceUnsignedPairsHist8(
+    private static long fillDistanceUnsignedPairs(
         CompactVectorArray centroids,
         float[] coords,
         int n,
         float ox,
         float oy,
         float oz,
-        long[] src,
-        int[] h
+        long[] src
     ) {
         boolean asc = true;
         boolean strictDesc = true;
@@ -1211,10 +1131,6 @@ public final class TranslucentSortAccel {
                 }
                 prevK = k;
                 src[i] = (((long) k) << 32) | (long) i;
-                h[k & 0xFF]++;
-                h[256 + ((k >>> 8) & 0xFF)]++;
-                h[512 + ((k >>> 16) & 0xFF)]++;
-                h[768 + (k >>> 24)]++;
             }
         } else {
             for (int i = 0; i < n; i++) {
@@ -1230,77 +1146,17 @@ public final class TranslucentSortAccel {
                 }
                 prevK = k;
                 src[i] = (((long) k) << 32) | (long) i;
-                h[k & 0xFF]++;
-                h[256 + ((k >>> 8) & 0xFF)]++;
-                h[512 + ((k >>> 16) & 0xFF)]++;
-                h[768 + (k >>> 24)]++;
             }
         }
         int orderState = asc ? ORDER_ASCENDING : (strictDesc ? ORDER_STRICTLY_REVERSE : ORDER_UNSORTED);
         return packRadixState(orderState, diff);
     }
 
-    private static long fillDistanceUnsignedPairsHist11(
+    private static long fillOrthoZUnsignedPairs(
         CompactVectorArray centroids,
         float[] coords,
         int n,
-        float ox,
-        float oy,
-        float oz,
-        long[] src,
-        int[] h
-    ) {
-        boolean asc = true;
-        boolean strictDesc = true;
-        int firstK = 0;
-        int prevK = 0;
-        int diff = 0;
-        if (coords != null) {
-            for (int i = 0, o = 0; i < n; i++, o += 3) {
-                int k = unsignedDescKey(distanceSquaredExact(ox, oy, oz, coords[o], coords[o + 1], coords[o + 2]));
-                if (i == 0) {
-                    firstK = k;
-                } else {
-                    int cmp = Integer.compareUnsigned(prevK, k);
-                    if (cmp > 0) asc = false;
-                    if (cmp <= 0) strictDesc = false;
-                    diff |= (k ^ firstK);
-                }
-                prevK = k;
-                src[i] = (((long) k) << 32) | (long) i;
-                h[k & 0x7FF]++;
-                h[2048 + ((k >>> 11) & 0x7FF)]++;
-                h[4096 + (k >>> 22)]++;
-            }
-        } else {
-            for (int i = 0; i < n; i++) {
-                int k = unsignedDescKey(distanceSquaredExact(
-                    ox, oy, oz, centroids.getX(i), centroids.getY(i), centroids.getZ(i)));
-                if (i == 0) {
-                    firstK = k;
-                } else {
-                    int cmp = Integer.compareUnsigned(prevK, k);
-                    if (cmp > 0) asc = false;
-                    if (cmp <= 0) strictDesc = false;
-                    diff |= (k ^ firstK);
-                }
-                prevK = k;
-                src[i] = (((long) k) << 32) | (long) i;
-                h[k & 0x7FF]++;
-                h[2048 + ((k >>> 11) & 0x7FF)]++;
-                h[4096 + (k >>> 22)]++;
-            }
-        }
-        int orderState = asc ? ORDER_ASCENDING : (strictDesc ? ORDER_STRICTLY_REVERSE : ORDER_UNSORTED);
-        return packRadixState(orderState, diff);
-    }
-
-    private static long fillOrthoZUnsignedPairsHist8(
-        CompactVectorArray centroids,
-        float[] coords,
-        int n,
-        long[] src,
-        int[] h
+        long[] src
     ) {
         boolean asc = true;
         boolean strictDesc = true;
@@ -1319,55 +1175,18 @@ public final class TranslucentSortAccel {
             }
             prevK = k;
             src[i] = (((long) k) << 32) | (long) i;
-            h[k & 0xFF]++;
-            h[256 + ((k >>> 8) & 0xFF)]++;
-            h[512 + ((k >>> 16) & 0xFF)]++;
-            h[768 + (k >>> 24)]++;
         }
         int orderState = asc ? ORDER_ASCENDING : (strictDesc ? ORDER_STRICTLY_REVERSE : ORDER_UNSORTED);
         return packRadixState(orderState, diff);
     }
 
-    private static long fillOrthoZUnsignedPairsHist11(
-        CompactVectorArray centroids,
-        float[] coords,
-        int n,
-        long[] src,
-        int[] h
-    ) {
-        boolean asc = true;
-        boolean strictDesc = true;
-        int firstK = 0;
-        int prevK = 0;
-        int diff = 0;
-        for (int i = 0; i < n; i++) {
-            int k = unsignedDescKey(-(coords != null ? coords[i * 3 + 2] : centroids.getZ(i)));
-            if (i == 0) {
-                firstK = k;
-            } else {
-                int cmp = Integer.compareUnsigned(prevK, k);
-                if (cmp > 0) asc = false;
-                if (cmp <= 0) strictDesc = false;
-                diff |= (k ^ firstK);
-            }
-            prevK = k;
-            src[i] = (((long) k) << 32) | (long) i;
-            h[k & 0x7FF]++;
-            h[2048 + ((k >>> 11) & 0x7FF)]++;
-            h[4096 + (k >>> 22)]++;
-        }
-        int orderState = asc ? ORDER_ASCENDING : (strictDesc ? ORDER_STRICTLY_REVERSE : ORDER_UNSORTED);
-        return packRadixState(orderState, diff);
-    }
-
-    private static long fillFunctionUnsignedPairsHist8(
+    private static long fillFunctionUnsignedPairs(
         CompactVectorArray centroids,
         float[] coords,
         int n,
         Vector3f v,
         VertexSorting.DistanceFunction fn,
-        long[] src,
-        int[] h
+        long[] src
     ) {
         boolean asc = true;
         boolean strictDesc = true;
@@ -1386,47 +1205,46 @@ public final class TranslucentSortAccel {
             }
             prevK = k;
             src[i] = (((long) k) << 32) | (long) i;
-            h[k & 0xFF]++;
-            h[256 + ((k >>> 8) & 0xFF)]++;
-            h[512 + ((k >>> 16) & 0xFF)]++;
-            h[768 + (k >>> 24)]++;
         }
         int orderState = asc ? ORDER_ASCENDING : (strictDesc ? ORDER_STRICTLY_REVERSE : ORDER_UNSORTED);
         return packRadixState(orderState, diff);
     }
 
-    private static long fillFunctionUnsignedPairsHist11(
-        CompactVectorArray centroids,
-        float[] coords,
-        int n,
-        Vector3f v,
-        VertexSorting.DistanceFunction fn,
-        long[] src,
-        int[] h
-    ) {
-        boolean asc = true;
-        boolean strictDesc = true;
-        int firstK = 0;
-        int prevK = 0;
-        int diff = 0;
+    private static int[] buildHist8(SortScratch s, long[] src, int n, int diff) {
+        int[] h = s.acquireHist8();
+        boolean p0 = (diff & 0xFF) != 0;
+        boolean p1 = (diff & 0xFF00) != 0;
+        boolean p2 = (diff & 0xFF_0000) != 0;
+        boolean p3 = (diff >>> 24) != 0;
+        if (p0) Arrays.fill(h, 0, 256, 0);
+        if (p1) Arrays.fill(h, 256, 512, 0);
+        if (p2) Arrays.fill(h, 512, 768, 0);
+        if (p3) Arrays.fill(h, 768, 1024, 0);
         for (int i = 0; i < n; i++) {
-            int k = unsignedDescKey(evalFunction(centroids, coords, i, v, fn));
-            if (i == 0) {
-                firstK = k;
-            } else {
-                int cmp = Integer.compareUnsigned(prevK, k);
-                if (cmp > 0) asc = false;
-                if (cmp <= 0) strictDesc = false;
-                diff |= (k ^ firstK);
-            }
-            prevK = k;
-            src[i] = (((long) k) << 32) | (long) i;
-            h[k & 0x7FF]++;
-            h[2048 + ((k >>> 11) & 0x7FF)]++;
-            h[4096 + (k >>> 22)]++;
+            int k = (int) (src[i] >>> 32);
+            if (p0) h[k & 0xFF]++;
+            if (p1) h[256 + ((k >>> 8) & 0xFF)]++;
+            if (p2) h[512 + ((k >>> 16) & 0xFF)]++;
+            if (p3) h[768 + (k >>> 24)]++;
         }
-        int orderState = asc ? ORDER_ASCENDING : (strictDesc ? ORDER_STRICTLY_REVERSE : ORDER_UNSORTED);
-        return packRadixState(orderState, diff);
+        return h;
+    }
+
+    private static int[] buildHist11(SortScratch s, long[] src, int n, int diff) {
+        int[] h = s.acquireHist11();
+        boolean p0 = (diff & 0x7FF) != 0;
+        boolean p1 = ((diff >>> 11) & 0x7FF) != 0;
+        boolean p2 = (diff >>> 22) != 0;
+        if (p0) Arrays.fill(h, 0, 2048, 0);
+        if (p1) Arrays.fill(h, 2048, 4096, 0);
+        if (p2) Arrays.fill(h, 4096, 5120, 0);
+        for (int i = 0; i < n; i++) {
+            int k = (int) (src[i] >>> 32);
+            if (p0) h[k & 0x7FF]++;
+            if (p1) h[2048 + ((k >>> 11) & 0x7FF)]++;
+            if (p2) h[4096 + (k >>> 22)]++;
+        }
+        return h;
     }
 
     private static float evalFunction(
@@ -1547,10 +1365,8 @@ public final class TranslucentSortAccel {
         int bytesPerQuad
     ) {
         long[] src = s.acquirePairA(n);
-        int[] h = s.acquireHist8();
-        Arrays.fill(h, 0);
-        long state = fillDistanceUnsignedPairsHist8(centroids, coords, n, ox, oy, oz, src, h);
-        finishRadix8ToBuilder(s, state, n, src, h, buffer, isInt, bytesPerQuad);
+        long state = fillDistanceUnsignedPairs(centroids, coords, n, ox, oy, oz, src);
+        finishRadix8ToBuilder(s, state, n, src, buffer, isInt, bytesPerQuad);
     }
 
     private static void sortByDistanceRadix11ToBuilder(
@@ -1566,10 +1382,8 @@ public final class TranslucentSortAccel {
         int bytesPerQuad
     ) {
         long[] src = s.acquirePairA(n);
-        int[] h = s.acquireHist11();
-        Arrays.fill(h, 0);
-        long state = fillDistanceUnsignedPairsHist11(centroids, coords, n, ox, oy, oz, src, h);
-        finishRadix11ToBuilder(s, state, n, src, h, buffer, isInt, bytesPerQuad);
+        long state = fillDistanceUnsignedPairs(centroids, coords, n, ox, oy, oz, src);
+        finishRadix11ToBuilder(s, state, n, src, buffer, isInt, bytesPerQuad);
     }
 
     private static void finishRadix8ToBuilder(
@@ -1577,7 +1391,6 @@ public final class TranslucentSortAccel {
         long state,
         int n,
         long[] src,
-        int[] h,
         ByteBufferBuilder buffer,
         boolean isInt,
         int bytesPerQuad
@@ -1599,6 +1412,7 @@ public final class TranslucentSortAccel {
             STAT_RADIX_SORTS.incrementAndGet();
         }
         int diff = (int) state;
+        int[] h = buildHist8(s, src, n, diff);
         int lastPass = 3;
         while (lastPass > 0 && ((diff >>> (lastPass << 3)) & 0xFF) == 0) {
             lastPass--;
@@ -1635,7 +1449,6 @@ public final class TranslucentSortAccel {
         long state,
         int n,
         long[] src,
-        int[] h,
         ByteBufferBuilder buffer,
         boolean isInt,
         int bytesPerQuad
@@ -1657,6 +1470,7 @@ public final class TranslucentSortAccel {
             STAT_RADIX_SORTS.incrementAndGet();
         }
         int diff = (int) state;
+        int[] h = buildHist11(s, src, n, diff);
         int lastPass = ((diff >>> 22) != 0) ? 2 : (((diff >>> 11) & 0x7FF) != 0 ? 1 : 0);
         long[] dst = null;
         if (lastPass > 0 && (diff & 0x7FF) != 0) {
@@ -1688,7 +1502,7 @@ public final class TranslucentSortAccel {
         scatterFinalPassDirect(src, n, h, base, kShift, mask, ptr, isInt);
     }
 
-    private static long[] finishRadix8Pairs(SortScratch s, long state, int n, long[] src, int[] h) {
+    private static long[] finishRadix8Pairs(SortScratch s, long state, int n, long[] src) {
         int orderState = decodeOrderState(state);
         if (orderState != ORDER_UNSORTED) {
             return null;
@@ -1696,8 +1510,9 @@ public final class TranslucentSortAccel {
         if (RenderpearlTerrainAccel.STATS_ENABLED) {
             STAT_RADIX_SORTS.incrementAndGet();
         }
-        long[] dst = s.acquirePairB(n);
         int diff = (int) state;
+        int[] h = buildHist8(s, src, n, diff);
+        long[] dst = s.acquirePairB(n);
         for (int p = 0; p < 4; p++) {
             int shift = p << 3;
             if (((diff >>> shift) & 0xFF) == 0) {
@@ -1715,7 +1530,7 @@ public final class TranslucentSortAccel {
         return src;
     }
 
-    private static long[] finishRadix11Pairs(SortScratch s, long state, int n, long[] src, int[] h) {
+    private static long[] finishRadix11Pairs(SortScratch s, long state, int n, long[] src) {
         int orderState = decodeOrderState(state);
         if (orderState != ORDER_UNSORTED) {
             return null;
@@ -1723,8 +1538,9 @@ public final class TranslucentSortAccel {
         if (RenderpearlTerrainAccel.STATS_ENABLED) {
             STAT_RADIX_SORTS.incrementAndGet();
         }
-        long[] dst = s.acquirePairB(n);
         int diff = (int) state;
+        int[] h = buildHist11(s, src, n, diff);
+        long[] dst = s.acquirePairB(n);
         if ((diff & 0x7FF) != 0) {
             prefixSum(h, 0, 2048);
             for (int i = 0; i < n; i++) {
