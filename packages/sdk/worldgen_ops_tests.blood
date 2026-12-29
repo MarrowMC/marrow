@@ -1896,3 +1896,47 @@ test "issue_2572_sim_chunk_structure_refs_sorts_unsigned_and_dedups_before_cap" 
         assert out2 == [0u64, high, std.u64.MAX, 99u64]
     }
 }
+test "issue_2577_sim_sample_gen_columns_indexed_priority_replace_and_scale" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    // Populate 2,048 unrelated columns + wildcard and exact overrides in both insertion orders.
+    let i: i32 = 0i32
+    while i < 2048i32 {
+        sim_set_gen_column(s, 0i32, 255u8, 1000i32 + (i % 64i32), 1000i32 + (i / 64i32),
+            GenColumnSample { height: 50i32 + (i % 32i32), sea_level: 63i32, biome_hash: (i + 1i32).to_u64() })
+        i += 1i32
+    }
+    // Wildcard then exact (exact wins); exact then wildcard (exact still wins); replace updates in place.
+    sim_set_gen_column(s, 0i32, 255u8, -5i32, 7i32, GenColumnSample { height: 80i32, sea_level: 63i32, biome_hash: 10u64 })
+    sim_set_gen_column(s, 0i32, HEIGHTMAP_OCEAN_FLOOR_WG, -5i32, 7i32, GenColumnSample { height: 90i32, sea_level: 63i32, biome_hash: 20u64 })
+    sim_set_gen_column(s, 0i32, HEIGHTMAP_OCEAN_FLOOR_WG, -5i32, 7i32, GenColumnSample { height: 95i32, sea_level: 62i32, biome_hash: 21u64 })
+    sim_set_gen_column(s, 0i32, HEIGHTMAP_OCEAN_FLOOR_WG, 3i32, -9i32, GenColumnSample { height: 110i32, sea_level: 63i32, biome_hash: 30u64 })
+    sim_set_gen_column(s, 0i32, 255u8, 3i32, -9i32, GenColumnSample { height: 40i32, sea_level: 63i32, biome_hash: 31u64 })
+    // Different dimension at same (x, z) does not collide.
+    sim_set_gen_column(s, -1i32, 255u8, -5i32, 7i32, GenColumnSample { height: 33i32, sea_level: 32i32, biome_hash: 99u64 })
+
+    let coords: [i32; 8] = [-5i32, 7i32, 3i32, -9i32, 1000i32, 1000i32, 9999i32, 9999i32]
+    let out: [GenColumnSample; 4] = [gen_column_sample_empty(); 4]
+    provide { SimHost(s) } {
+        assert WorldRead.sample_gen_columns(0i32, HEIGHTMAP_OCEAN_FLOOR_WG, 0u8, coords, mut out) == 4u32
+        assert out[0u64].height == 95i32 && out[0u64].sea_level == 62i32 && out[0u64].biome_hash == 21u64
+        assert out[1u64].height == 110i32 && out[1u64].biome_hash == 30u64
+        assert out[2u64].height == 50i32 && out[2u64].biome_hash == 1u64
+        assert out[3u64].height == 64i32 && out[3u64].biome_hash == 0u64
+
+        // Different heightmap kind falls back to the wildcard entry.
+        assert WorldRead.sample_gen_columns(0i32, HEIGHTMAP_WORLD_SURFACE_WG, 0u8, coords, mut out) == 4u32
+        assert out[0u64].height == 80i32 && out[0u64].biome_hash == 10u64
+        assert out[1u64].height == 40i32 && out[1u64].biome_hash == 31u64
+
+        // Nether query hits only dim -1.
+        assert WorldRead.sample_gen_columns(-1i32, HEIGHTMAP_OCEAN_FLOOR_WG, 0u8, coords[0u64..2u64], mut out[0u64..1u64]) == 1u32
+        assert out[0u64].height == 33i32 && out[0u64].biome_hash == 99u64
+    }
+    // Replacement did not append a duplicate entry.
+    let total: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.worldgen.columns.len()
+    })
+    assert total == 2053u64
+}

@@ -1209,6 +1209,10 @@ pub struct SimWorldGenState {
     pub default_sample: GenColumnSample
     /// Explicit per-column sample overrides.
     pub columns: Vec<SimGenColumnEntry>
+    /// Open-addressing hash table over `columns` (`0` = empty, `idx + 1` = dense index), keyed by `(dim, kind, x, z)`.
+    priv column_slots: Vec<u64>
+    /// Value of `columns.len()` when `column_slots` was last updated.
+    priv column_indexed_len: u64
     /// Explicit per-chunk structure reference lists.
     pub struct_refs: Vec<SimChunkStructRefs>
     /// Explicit structure start entries for `WorldRead.structures_at`.
@@ -1256,6 +1260,8 @@ pub fn sim_worldgen_state_new() -> SimWorldGenState {
     SimWorldGenState {
         default_sample: GenColumnSample { height: 64i32, sea_level: 63i32, biome_hash: 0u64 },
         columns: Vec.new<SimGenColumnEntry>(),
+        column_slots: Vec.new<u64>(),
+        column_indexed_len: 0u64,
         struct_refs: Vec.new<SimChunkStructRefs>(),
         structure_starts: Vec.new<SimStructureStart>(),
         spawners: Vec.new<SimSpawnerEntry>(),
@@ -1279,6 +1285,67 @@ pub fn sim_worldgen_state_new() -> SimWorldGenState {
     }
 }
 
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+priv fn sim_gen_col_hash(dim: i32, kind: u8, x: i32, z: i32) -> u64 {
+    let h: u64 = (x.to_u32().to_u64() * 0x9E37_79B9_7F4A_7C15u64)
+        ^ (z.to_u32().to_u64() * 0xBF58_476D_1CE4_E5B9u64)
+        ^ (dim.to_u32().to_u64() * 0x94D0_49BB_1331_11EBu64)
+        ^ (kind.to_u64() * 0x517C_C1B7_2722_0A95u64)
+    h = (h ^ (h >> 30u64)) * 0xBF58_476D_1CE4_E5B9u64
+    h = (h ^ (h >> 27u64)) * 0x94D0_49BB_1331_11EBu64
+    h ^ (h >> 31u64)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_gen_col_find_indexed(wg: SimWorldGenState, dim: i32, kind: u8, x: i32, z: i32) -> Option<u64> {
+    let cap: u64 = wg.column_slots.len()
+    if cap == 0u64 { return .None }
+    let mask: u64 = cap - 1u64
+    let pos: u64 = sim_gen_col_hash(dim, kind, x, z) & mask
+    let step: u64 = 0u64
+    while step < cap {
+        let slot: u64 = wg.column_slots[pos]
+        if slot == 0u64 { return .None }
+        let idx: u64 = slot - 1u64
+        if idx < wg.columns.len() {
+            let e: SimGenColumnEntry = wg.columns[idx]
+            if e.dim == dim && e.kind == kind && e.x == x && e.z == z {
+                return .Some(idx)
+            }
+        }
+        pos = (pos + 1u64) & mask
+        step += 1u64
+    }
+    .None
+}
+
+priv fn sim_gen_col_rebuild_index(mut wg: SimWorldGenState, min_entries: u64) {
+    let need: u64 = if min_entries < 8u64 { 16u64 } else { min_entries * 2u64 }
+    let cap: u64 = 16u64
+    while cap < need {
+        cap *= 2u64
+    }
+    let slots: Vec<u64> = Vec.filled<u64>(cap, 0u64)
+    let mask: u64 = cap - 1u64
+    let i: u64 = 0u64
+    while i < wg.columns.len() {
+        let e: SimGenColumnEntry = wg.columns[i]
+        let pos: u64 = sim_gen_col_hash(e.dim, e.kind, e.x, e.z) & mask
+        while slots[pos] != 0u64 {
+            let prev: SimGenColumnEntry = wg.columns[slots[pos] - 1u64]
+            if prev.dim == e.dim && prev.kind == e.kind && prev.x == e.x && prev.z == e.z {
+                break
+            }
+            pos = (pos + 1u64) & mask
+        }
+        slots[pos] = i + 1u64
+        i += 1u64
+    }
+    wg.column_slots = move slots
+    wg.column_indexed_len = wg.columns.len()
+}
+
 /// Configures a `SimHost` column sample for `(dim, kind, x, z)` (`kind = 255` matches any heightmap kind).
 pub fn sim_set_gen_column(
     s: std.sync.Shared<std.sync.Mutex<SimState>>,
@@ -1289,16 +1356,27 @@ pub fn sim_set_gen_column(
     sample: GenColumnSample,
 ) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
-        let i: u64 = 0u64
-        while i < st.worldgen.columns.len() {
-            let e: SimGenColumnEntry = st.worldgen.columns[i]
-            if e.dim == dim && e.kind == kind && e.x == x && e.z == z {
-                st.worldgen.columns[i].sample = sample
-                return ()
-            }
-            i += 1u64
+        if st.worldgen.column_indexed_len != st.worldgen.columns.len() {
+            let cur_len: u64 = st.worldgen.columns.len()
+            sim_gen_col_rebuild_index(mut st.worldgen, cur_len + 1u64)
         }
+        if sim_gen_col_find_indexed(st.worldgen, dim, kind, x, z) is .Some(idx) {
+            st.worldgen.columns[idx].sample = sample
+            return ()
+        }
+        let next_len: u64 = st.worldgen.columns.len() + 1u64
+        if next_len * 2u64 > st.worldgen.column_slots.len() {
+            sim_gen_col_rebuild_index(mut st.worldgen, next_len)
+        }
+        let idx: u64 = st.worldgen.columns.len()
         st.worldgen.columns.push(SimGenColumnEntry { dim, kind, x, z, sample })
+        let mask: u64 = st.worldgen.column_slots.len() - 1u64
+        let pos: u64 = sim_gen_col_hash(dim, kind, x, z) & mask
+        while st.worldgen.column_slots[pos] != 0u64 {
+            pos = (pos + 1u64) & mask
+        }
+        st.worldgen.column_slots[pos] = idx + 1u64
+        st.worldgen.column_indexed_len = next_len
     })
 }
 
@@ -1367,6 +1445,7 @@ pub fn sim_set_chunk_structure_refs(
 }
 
 /// Locked `SimWorldGenState` implementation of `WorldRead.sample_gen_columns`.
+@budget(max_heap_allocs: 0)
 pub fn sim_sample_gen_columns_locked(
     wg: SimWorldGenState,
     dim: i32,
@@ -1388,20 +1467,28 @@ pub fn sim_sample_gen_columns_locked(
         let x: i32 = coords_xz[i * 2u64]
         let z: i32 = coords_xz[i * 2u64 + 1u64]
         let s: GenColumnSample = wg.default_sample
-        let found_exact: bool = false
-        let j: u64 = 0u64
-        while j < wg.columns.len() {
-            let e: SimGenColumnEntry = wg.columns[j]
-            if e.dim == dim && e.x == x && e.z == z {
-                if e.kind == heightmap_kind {
-                    s = e.sample
-                    found_exact = true
-                    break
-                } else if e.kind == 255u8 && !found_exact {
-                    s = e.sample
-                }
+        if wg.column_indexed_len == wg.columns.len() && wg.column_slots.len() > 0u64 {
+            if sim_gen_col_find_indexed(wg, dim, heightmap_kind, x, z) is .Some(ei) {
+                s = wg.columns[ei].sample
+            } else if sim_gen_col_find_indexed(wg, dim, 255u8, x, z) is .Some(wi) {
+                s = wg.columns[wi].sample
             }
-            j += 1u64
+        } else {
+            let found_exact: bool = false
+            let j: u64 = 0u64
+            while j < wg.columns.len() {
+                let e: SimGenColumnEntry = wg.columns[j]
+                if e.dim == dim && e.x == x && e.z == z {
+                    if e.kind == heightmap_kind {
+                        s = e.sample
+                        found_exact = true
+                        break
+                    } else if e.kind == 255u8 && !found_exact {
+                        s = e.sample
+                    }
+                }
+                j += 1u64
+            }
         }
         let h: i32 = if skip_h { s.sea_level } else if occ { s.height - 1i32 } else { s.height }
         let bh: u64 = if skip_b { 0u64 } else { s.biome_hash }
