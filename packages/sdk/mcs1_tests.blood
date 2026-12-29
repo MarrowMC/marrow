@@ -1548,3 +1548,42 @@ test "issue_3321_sim_mcs1_snapshot_respects_skyless_dimension" {
         assert nsec.sky_light_at(buf3, 0u32, 0u32, 0u32) == 0u8
     }
 }
+
+test "issue_3323_sim_chunk_non_air_index_tracks_edits_and_direct_insert_fallback" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    sim_set_chunk_loaded(s, 0i32, -2i32, 3i32, true)
+    let flags: u32 = CHUNK_SNAPSHOT_NO_BIOMES | CHUNK_SNAPSHOT_NO_LIGHT
+    let ref_buf: [u8; 1024] = [0u8; 1024]
+    let out_buf: [u8; 1024] = [0u8; 1024]
+    provide { SimHost(s) } {
+        let n_ref: i64 = WorldRead.chunk_snapshot(0i32, 0i32, 0i32, flags, mut ref_buf)
+        assert n_ref > 0i64 && n_ref <= 1024i64
+        WorldWrite.set_block(0i32, -17i32, 64i32, 49i32, 5u32)
+        WorldWrite.set_block(0i32, -18i32, 64i32, 49i32, 6u32)
+        let n_after: i64 = WorldRead.chunk_snapshot(0i32, 0i32, 0i32, flags, mut out_buf)
+        assert n_after == n_ref && std.bytes.eq(ref_buf, out_buf)
+        WorldWrite.set_block(0i32, -17i32, 64i32, 49i32, 0u32)
+        WorldWrite.set_block(0i32, -18i32, 64i32, 49i32, 0u32)
+    }
+    let idx_ok: bool = std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let .Some(di) = find_dim_idx(st, 0i32) else { return false }
+        let ok: bool = st.dims[di].col_index_valid
+            && st.dims[di].chunk_non_air.lookup(pack_chunk_pos(0i32, 0i32)) is .None
+            && st.dims[di].chunk_non_air.lookup(pack_chunk_pos(-2i32, 3i32)) is .None
+        // Direct blocks.insert bypassing set_block_locked_ex must still be visible via len mismatch fallback.
+        st.dims[di].blocks.insert(pack_block_pos(3i32, 64i32, 4i32), 19u32)
+        ok
+    })
+    assert idx_ok
+    provide { SimHost(s) } {
+        let big: Vec<u8> = Vec.filled<u8>(8192u64, 0u8)
+        let n_dir: i64 = WorldRead.chunk_snapshot(0i32, 0i32, 0i32, flags, mut big.view_of_mut())
+        assert n_dir > 0i64 && n_dir <= 8192i64
+        let slice: [u8] = big.view_of()[0u64..n_dir.to_u64()]
+        let .Ok(r) = Mcs1Reader.open(slice) else { assert false; return }
+        let .Some(sec) = r.find_section(slice, 4i16) else { assert false; return }
+        assert sec.state_at(slice, 3u32, 0u32, 4u32) == .Some(19u32)
+    }
+}

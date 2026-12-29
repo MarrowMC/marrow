@@ -857,6 +857,7 @@ pub struct DimWorld {
     priv pending_admin_weather: Option<(f32, f32)>
     priv pending_admin_time: Option<i64>
     priv col_non_air: Map<u64, u32>
+    priv chunk_non_air: Map<u64, u32>
     priv col_index_blocks_len: u64
     priv col_index_valid: bool
 }
@@ -880,6 +881,7 @@ pub fn DimWorld.new(dim: i32) -> DimWorld {
         pending_admin_weather: .None
         pending_admin_time: .None
         col_non_air: Map.new<u64, u32>()
+        chunk_non_air: Map.new<u64, u32>()
         col_index_blocks_len: 0u64
         col_index_valid: true
     }
@@ -4342,15 +4344,24 @@ priv fn set_block_locked_ex(
     st.dims[idx].blocks.insert(key, state_id)
     if st.dims[idx].col_index_valid {
         let col_key: u64 = key >> 12u64
+        let ck: u64 = pack_chunk_pos(x >> 4i32, z >> 4i32)
         if prev == 0u32 && state_id != 0u32 {
             let cur: u32 = st.dims[idx].col_non_air.lookup(col_key) ?? 0u32
             st.dims[idx].col_non_air.insert(col_key, cur + 1u32)
+            let ccur: u32 = st.dims[idx].chunk_non_air.lookup(ck) ?? 0u32
+            st.dims[idx].chunk_non_air.insert(ck, ccur + 1u32)
         } else if prev != 0u32 && state_id == 0u32 {
             let cur: u32 = st.dims[idx].col_non_air.lookup(col_key) ?? 0u32
             if cur <= 1u32 {
                 let _ = st.dims[idx].col_non_air.remove(col_key)
             } else {
                 st.dims[idx].col_non_air.insert(col_key, cur - 1u32)
+            }
+            let ccur: u32 = st.dims[idx].chunk_non_air.lookup(ck) ?? 0u32
+            if ccur <= 1u32 {
+                let _ = st.dims[idx].chunk_non_air.remove(ck)
+            } else {
+                st.dims[idx].chunk_non_air.insert(ck, ccur - 1u32)
             }
         }
         st.dims[idx].col_index_blocks_len = st.dims[idx].blocks.len()

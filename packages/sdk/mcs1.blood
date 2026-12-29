@@ -1507,26 +1507,31 @@ priv fn sim_encode_loaded_chunk_mcs1(
 
     let dim_idx: u64 = dim_idx_opt ?? 0u64
     if dim_idx_opt.is_some() {
-        let bkeys = st.dims[dim_idx].blocks.keys_view()
-        let bi: u64 = 0u64
-        while bi < bkeys.len() {
-            let k: u64 = bkeys[bi]
-            let (x, y, z): (i32, i32, i32) = sim_unpack_block_pos(k)
-            if (x >> 4i32) == cx && (z >> 4i32) == cz {
-                let v: u32 = st.dims[dim_idx].blocks.lookup(k) ?? 0u32
-                if v != 0u32 {
-                    any_blk_in_col = true
-                    let col_i: u64 = (((z & 15i32) << 4i32) | (x & 15i32)).to_u64()
-                    if y > top_y[col_i] {
-                        top_y[col_i] = y
-                    }
-                    let sy: i32 = y >> 4i32
-                    if sy >= min_sy && sy <= max_sy {
-                        has_blk[(sy - min_sy).to_u64()] = 1u8
+        let chunk_known_empty: bool = st.dims[dim_idx].col_index_valid
+            && st.dims[dim_idx].col_index_blocks_len == st.dims[dim_idx].blocks.len()
+            && (st.dims[dim_idx].chunk_non_air.lookup(pack_chunk_pos(cx, cz)) ?? 0u32) == 0u32
+        if !chunk_known_empty {
+            let bkeys = st.dims[dim_idx].blocks.keys_view()
+            let bi: u64 = 0u64
+            while bi < bkeys.len() {
+                let k: u64 = bkeys[bi]
+                let (x, y, z): (i32, i32, i32) = sim_unpack_block_pos(k)
+                if (x >> 4i32) == cx && (z >> 4i32) == cz {
+                    let v: u32 = st.dims[dim_idx].blocks.lookup(k) ?? 0u32
+                    if v != 0u32 {
+                        any_blk_in_col = true
+                        let col_i: u64 = (((z & 15i32) << 4i32) | (x & 15i32)).to_u64()
+                        if y > top_y[col_i] {
+                            top_y[col_i] = y
+                        }
+                        let sy: i32 = y >> 4i32
+                        if sy >= min_sy && sy <= max_sy {
+                            has_blk[(sy - min_sy).to_u64()] = 1u8
+                        }
                     }
                 }
+                bi += 1u64
             }
-            bi += 1u64
         }
         if !no_light {
             let lkeys = st.dims[dim_idx].lights.keys_view()
