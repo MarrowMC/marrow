@@ -1315,3 +1315,47 @@ test "portal_find_closest_reflected_anchors_exact_tie_and_ulp_step" {
         assert c.find_closest(7u16, -1i32, x_step, 64.0f64, 0.1f64, 128i32) == .Some(b)
     }
 }
+
+test "portal_find_closest_exact_inclusive_radius_no_inward_rounding" {
+    let pos_x: PortalRecord = mk_rec(1u32, 7u16, -1i32, .X, 128i32, 64i32, 0i32)
+    let neg_x: PortalRecord = mk_rec(2u32, 7u16, -1i32, .X, -128i32, 70i32, 0i32)
+    let tiny: f64 = std.f64.from_bits(1u64)
+
+    let c: PortalCache = PortalCache.new()
+    assert c.insert(pos_x)
+    assert c.find_closest(7u16, -1i32, 0.0f64, 64.0f64, 0.0f64, 128i32) == .Some(pos_x)
+    assert c.find_closest(7u16, -1i32, -0.0f64, 64.0f64, 0.0f64, 128i32) == .Some(pos_x)
+    assert c.find_closest(7u16, -1i32, -1.0e-14f64, 64.0f64, 0.0f64, 128i32).is_none()
+    assert c.find_closest(7u16, -1i32, -tiny, 64.0f64, 0.0f64, 128i32).is_none()
+    assert c.find_closest(7u16, -1i32, tiny, 64.0f64, 0.0f64, 128i32) == .Some(pos_x)
+
+    // With an eligible opposite-edge portal, -1e-14 and -tiny must pick neg_x on both linear and grid paths.
+    assert c.insert(neg_x)
+    assert c.find_closest(7u16, -1i32, -1.0e-14f64, 64.0f64, 0.0f64, 128i32) == .Some(neg_x)
+    assert c.find_closest(7u16, -1i32, -tiny, 64.0f64, 0.0f64, 128i32) == .Some(neg_x)
+    assert c.find_closest(7u16, -1i32, 1.0e-14f64, 64.0f64, 0.0f64, 128i32) == .Some(pos_x)
+
+    // Symmetric check on Z axis and i32::MAX / i32::MIN endpoints.
+    let pos_z: PortalRecord = mk_rec(3u32, 8u16, -1i32, .Z, 0i32, 64i32, 128i32)
+    assert c.insert(pos_z)
+    assert c.find_closest(8u16, -1i32, 0.0f64, 64.0f64, 0.0f64, 128i32) == .Some(pos_z)
+    assert c.find_closest(8u16, -1i32, 0.0f64, 64.0f64, -1.0e-14f64, 128i32).is_none()
+
+    let imax: i32 = 2147483647i32
+    let edge: PortalRecord = mk_rec(4u32, 9u16, -1i32, .X, imax, 64i32, 0i32)
+    assert c.insert(edge)
+    assert c.find_closest(9u16, -1i32, 0.0f64, 64.0f64, 0.0f64, imax) == .Some(edge)
+    assert c.find_closest(9u16, -1i32, -tiny, 64.0f64, 0.0f64, imax).is_none()
+    let hi_exact: f64 = 4294967294.0f64
+    let hi_over: f64 = std.f64.from_bits(std.f64.to_bits(hi_exact) + 1u64)
+    assert c.find_closest(9u16, -1i32, hi_exact, 64.0f64, 0.0f64, imax) == .Some(edge)
+    assert c.find_closest(9u16, -1i32, hi_over, 64.0f64, 0.0f64, imax).is_none()
+
+    let k: u32 = 10u32
+    while k < 620u32 {
+        assert c.insert(mk_rec(k, 7u16, k.to_i32(), .X, 0i32, 64i32, 0i32))
+        k += 1u32
+    }
+    assert c.find_closest(7u16, -1i32, -1.0e-14f64, 64.0f64, 0.0f64, 128i32) == .Some(neg_x)
+    assert c.find_closest(8u16, -1i32, 0.0f64, 64.0f64, -1.0e-14f64, 128i32).is_none()
+}
