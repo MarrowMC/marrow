@@ -44,6 +44,7 @@ public final class Mc264BlockSceneTest {
             testSortQuadsBackToFront3148();
             testBoundsFaceCounts3151();
             testGeometryRevisionTintOnly3162();
+            testIncrementalPosedDelta3163();
         } finally {
             Mc264BlockScene.reset();
         }
@@ -2329,6 +2330,138 @@ public final class Mc264BlockSceneTest {
             check(!srv.hasAirCarry(), "i2276: server never tracks airborne carry");
         } finally {
             srv.reset();
+        }
+    }
+
+    private static void testIncrementalPosedDelta3163() {
+        Mc264BlockScene.reset();
+        try {
+            int slot = 3, sid = 3163;
+            int total = 512;
+            int[][] init = new int[total][5];
+            for (int i = 0; i < total; i++) {
+                init[i][0] = i & 7;
+                init[i][1] = (i >>> 3) & 7;
+                init[i][2] = (i >>> 6) & 7;
+                init[i][3] = 1;
+                init[i][4] = 0xFFFFFFFF;
+            }
+            check(upsertBlocks(slot, sid, 0, init), "i3163: init 512");
+
+            // Initial sync is always a full copy.
+            Mc264BlockScene.PosedSyncDelta d0 = Mc264BlockScene.pollPosedDelta(slot, sid, -1L, false);
+            check(d0 != null && d0.changed() && d0.allDirty() && !d0.incremental() && d0.count() == total,
+                "i3163: initial full sync");
+            java.util.HashMap<Long, Long> mirror = new java.util.HashMap<>();
+            for (int i = 0; i < d0.count(); i++) {
+                mirror.put(Mc264BlockScene.packLocalPos(d0.xs()[i], d0.ys()[i], d0.zs()[i]),
+                    (((long) d0.stateIds()[i]) << 32) | (d0.tints()[i] & 0xFFFFFFFFL));
+            }
+
+            // Interior 1-block RGB edit -> incremental delta of count 1 and 1 dirty section.
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 1, 1, 1, 1, 0x112233FF },
+            }), "i3163: interior patch");
+            Mc264BlockScene.PosedSyncDelta d1 = Mc264BlockScene.pollPosedDelta(slot, sid, d0.revision(), false);
+            check(d1.changed() && !d1.allDirty() && d1.incremental() && d1.count() == 1
+                && d1.xs().length == 1 && d1.dirtySections().length == 1, "i3163: interior sparse delta");
+            check(d1.xs()[0] == 1 && d1.ys()[0] == 1 && d1.zs()[0] == 1
+                && d1.stateIds()[0] == 1 && d1.tints()[0] == 0x112233FF, "i3163: interior edit payload");
+            // Old snapshot d0 is isolated from the patch.
+            check(d0.tints()[1 + 8 + 64] == 0xFFFFFFFF, "i3163: d0 isolated");
+            mirror.put(Mc264BlockScene.packLocalPos(1, 1, 1), (1L << 32) | 0x112233FFL);
+
+            // Boundary edit at (1,0,0) -> 3 dirty sections, still count 1.
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 1, 0, 0, 2, 0xAABBCCFF },
+            }), "i3163: boundary patch");
+            Mc264BlockScene.PosedSyncDelta d2 = Mc264BlockScene.pollPosedDelta(slot, sid, d1.revision(), false);
+            check(d2.incremental() && !d2.allDirty() && d2.count() == 1 && d2.dirtySections().length == 3,
+                "i3163: boundary 3 dirty sections");
+            mirror.put(Mc264BlockScene.packLocalPos(1, 0, 0), (2L << 32) | 0xAABBCCFFL);
+
+            // Coalescing multiple edits to the same block + deletion + negative-coord insert before poll.
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 2, 2, 2, 3, 0x010203FF },
+                { 3, 3, 3, 0, 0 },
+            }), "i3163: edit+delete");
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 2, 2, 2, 4, 0x040506FF },
+                { -5, -1, 17, 9, 0xFFFFFFFF },
+            }), "i3163: overwrite+neg insert");
+            Mc264BlockScene.PosedSyncDelta d3 = Mc264BlockScene.pollPosedDelta(slot, sid, d2.revision(), false);
+            check(d3.incremental() && d3.count() == 3, "i3163: coalesced to 3 edits");
+            for (int i = 0; i < d3.count(); i++) {
+                long pk = Mc264BlockScene.packLocalPos(d3.xs()[i], d3.ys()[i], d3.zs()[i]);
+                if (d3.stateIds()[i] == 0) mirror.remove(pk);
+                else mirror.put(pk, (((long) d3.stateIds()[i]) << 32) | (d3.tints()[i] & 0xFFFFFFFFL));
+            }
+            // d1 remains isolated.
+            check(d1.tints()[0] == 0x112233FF, "i3163: d1 isolated");
+
+            // Exact parity against a forced full snapshot.
+            Mc264BlockScene.PosedSyncDelta full = Mc264BlockScene.pollPosedDelta(slot, sid, d3.revision(), true);
+            check(full.changed() && full.allDirty() && !full.incremental() && full.count() == mirror.size(),
+                "i3163: forceFull returns full copy");
+            boolean parity = true;
+            for (int i = 0; i < full.count(); i++) {
+                long pk = Mc264BlockScene.packLocalPos(full.xs()[i], full.ys()[i], full.zs()[i]);
+                Long want = mirror.get(pk);
+                long got = (((long) full.stateIds()[i]) << 32) | (full.tints()[i] & 0xFFFFFFFFL);
+                if (want == null || want.longValue() != got) { parity = false; break; }
+            }
+            check(parity, "i3163: reconstructed mirror matches full snapshot");
+
+            // Stale lastRevision falls back to full copy.
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 1, 1, 1, 5, 0xFFFFFFFF },
+            }), "i3163: patch for stale rev");
+            Mc264BlockScene.PosedSyncDelta stale = Mc264BlockScene.pollPosedDelta(slot, sid, d0.revision(), false);
+            check(stale.changed() && !stale.incremental() && stale.count() == mirror.size(), "i3163: stale rev full copy");
+
+            // drainDirtySections invalidates pending sparse delta.
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 1, 1, 1, 6, 0xFFFFFFFF },
+            }), "i3163: patch before drain");
+            Mc264BlockScene.drainDirtySections(slot, sid);
+            Mc264BlockScene.PosedSyncDelta afterDrain = Mc264BlockScene.pollPosedDelta(slot, sid, stale.revision(), false);
+            check(afterDrain.changed() && !afterDrain.incremental() && afterDrain.count() == mirror.size(),
+                "i3163: drainDirtySections forces full copy");
+
+            // BLOCK_SCENE_HOME and SCENE_APPEND invalidate pending sparse delta.
+            byte[] homeReq = new byte[ClientVfxCodec.BLOCK_SCENE_HOME_SYNC_BYTES];
+            byte[] out1 = new byte[1];
+            HostCallCodec.putLe32(homeReq, 0, slot);
+            HostCallCodec.putLe32(homeReq, 4, sid);
+            HostCallCodec.putLe32(homeReq, 8, 16);
+            check(Mc264BlockScene.handleSyncCallUncheckedThread(
+                ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME, homeReq, homeReq.length, out1, 1) == 1 && out1[0] == 1,
+                "i3163: set home");
+            Mc264BlockScene.PosedSyncDelta afterHome = Mc264BlockScene.pollPosedDelta(slot, sid, afterDrain.revision(), false);
+            check(afterHome.allDirty() && !afterHome.incremental(), "i3163: home forces full copy");
+
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_APPEND, new int[][] {
+                { 10, 10, 10, 7, 0xFFFFFFFF },
+            }), "i3163: append");
+            Mc264BlockScene.PosedSyncDelta afterAppend = Mc264BlockScene.pollPosedDelta(slot, sid, afterHome.revision(), false);
+            check(afterAppend.allDirty() && !afterAppend.incremental() && afterAppend.count() == mirror.size() + 1,
+                "i3163: append forces full copy");
+
+            // Overflowing the pending-edit cap (max(256, count/4) == 256) falls back to full copy.
+            int[][] big = new int[260][5];
+            for (int i = 0; i < 260; i++) {
+                big[i][0] = i & 7;
+                big[i][1] = (i >>> 3) & 7;
+                big[i][2] = (i >>> 6) & 7;
+                big[i][3] = 8;
+                big[i][4] = 0xFFFFFFFF;
+            }
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, big), "i3163: big patch");
+            Mc264BlockScene.PosedSyncDelta afterBig = Mc264BlockScene.pollPosedDelta(slot, sid, afterAppend.revision(), false);
+            check(afterBig.changed() && !afterBig.incremental() && afterBig.count() == mirror.size() + 2,
+                "i3163: overflow falls back to full copy");
+        } finally {
+            Mc264BlockScene.reset();
         }
     }
 

@@ -30,6 +30,8 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import it.unimi.dsi.fastutil.longs.Long2IntLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2IntMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2LongMap;
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
@@ -237,6 +239,10 @@ final class Mc264BlockScene {
         long geometryRevision;
         boolean allSectionsDirty = true;
         final LongOpenHashSet dirtySections = new LongOpenHashSet();
+        /** Revision at the last {@link #pollPosedDelta}, or {@code -1} when a full copy is required. */
+        long pendingDeltaBaseRevision = -1L;
+        /** Coalesced {@code posKey -> (stateId << 32) | tint} edits since {@link #pendingDeltaBaseRevision}. */
+        Long2LongOpenHashMap pendingBlockEdits;
         boolean hasHome;
         int homeX;
         int homeY;
@@ -269,6 +275,7 @@ final class Mc264BlockScene {
             this.beIndexBuilt = false;
             this.dirtySections.clear();
             this.allSectionsDirty = true;
+            invalidatePendingDelta();
             this.revision++;
             this.geometryRevision = nextGeometryRevision++;
             recomputeBounds();
@@ -299,6 +306,7 @@ final class Mc264BlockScene {
             this.beIndexBuilt = false;
             this.dirtySections.clear();
             this.allSectionsDirty = true;
+            invalidatePendingDelta();
             this.revision++;
             if (addCount > 0) this.geometryRevision = nextGeometryRevision++;
             enqueueGpuClose();
@@ -364,6 +372,25 @@ final class Mc264BlockScene {
             if (y + 1 > maxY) { maxY = y + 1; maxYCount = 1; } else if (y + 1 == maxY) { maxYCount++; }
             if (z < minZ) { minZ = z; minZCount = 1; } else if (z == minZ) { minZCount++; }
             if (z + 1 > maxZ) { maxZ = z + 1; maxZCount = 1; } else if (z + 1 == maxZ) { maxZCount++; }
+        }
+
+        void invalidatePendingDelta() {
+            this.pendingDeltaBaseRevision = -1L;
+            if (this.pendingBlockEdits != null) {
+                this.pendingBlockEdits.clear();
+            }
+        }
+
+        void recordPendingEdit(long posKey, int stateId, int tint) {
+            if (allSectionsDirty || pendingDeltaBaseRevision < 0L) return;
+            int cap = Math.max(256, count >> 2);
+            if (pendingBlockEdits == null) {
+                pendingBlockEdits = new Long2LongOpenHashMap(16);
+            } else if (pendingBlockEdits.size() >= cap && !pendingBlockEdits.containsKey(posKey)) {
+                invalidatePendingDelta();
+                return;
+            }
+            pendingBlockEdits.put(posKey, (((long) stateId) << 32) | (tint & 0xFFFFFFFFL));
         }
 
         /** Marks the containing 16x16x16 section and any 6-neighbor section when on a 0/15 boundary. */
@@ -846,6 +873,7 @@ final class Mc264BlockScene {
                 sc.homeZ = hz;
                 sc.dirtySections.clear();
                 sc.allSectionsDirty = true;
+                sc.invalidatePendingDelta();
                 sc.revision++;
             }
             return replyBool(out, outCap, true);
@@ -1054,6 +1082,7 @@ final class Mc264BlockScene {
             sc.beIndexBuilt = false;
             sc.recomputeBounds();
             sc.enqueueGpuClose();
+            sc.invalidatePendingDelta();
             sc.dirty = true;
             sc.revision++;
             sc.geometryRevision = nextGeometryRevision++;
@@ -1109,6 +1138,7 @@ final class Mc264BlockScene {
                 changed = true;
                 geomChanged = true;
                 sc.markSectionDirtyForBlock(x, y, z);
+                sc.recordPendingEdit(posKey, 0, 0);
             } else if (idx >= 0) {
                 if (sc.stateIds[idx] == newState && sc.tints[idx] == newTint) continue;
                 boolean wasVis = sc.stateIds[idx] != 0 && (sc.tints[idx] & 0xFF) != 0;
@@ -1126,6 +1156,7 @@ final class Mc264BlockScene {
                 reconcileSceneBeAtLocked(sc, posKey, x, y, z, newState);
                 changed = true;
                 sc.markSectionDirtyForBlock(x, y, z);
+                sc.recordPendingEdit(posKey, newState, newTint);
             } else {
                 sc.ensureCapacity(sc.count + 1);
                 int dst = sc.count;
@@ -1143,6 +1174,7 @@ final class Mc264BlockScene {
                 changed = true;
                 geomChanged = true;
                 sc.markSectionDirtyForBlock(x, y, z);
+                sc.recordPendingEdit(posKey, newState, newTint);
             }
         }
         if (changed) {
@@ -1422,6 +1454,7 @@ final class Mc264BlockScene {
             long[] out = sc.dirtySections.toLongArray();
             sc.dirtySections.clear();
             sc.allSectionsDirty = false;
+            sc.invalidatePendingDelta();
             return out;
         }
     }
@@ -1460,12 +1493,13 @@ final class Mc264BlockScene {
         boolean hasHome, int homeX, int homeY, int homeZ,
         boolean hasBounds, int minX, int minY, int minZ, int maxX, int maxY, int maxZ,
         boolean allDirty,
-        long[] dirtySections
+        long[] dirtySections,
+        boolean incremental
     ) {}
 
     private static final PosedSyncDelta UNCHANGED_DELTA = new PosedSyncDelta(
         false, 0L, 0, 0, null, null, null, null, null,
-        false, 0, 0, 0, false, 0, 0, 0, 0, 0, 0, false, null);
+        false, 0, 0, 0, false, 0, 0, 0, 0, 0, 0, false, null, false);
 
     /** Read-only snapshot of a scene's blocks for {@link Mc264ClientBlockCollider} (never drains {@code dirtySections}). */
     record ColliderSnapshot(
@@ -1520,16 +1554,55 @@ final class Mc264BlockScene {
             }
             boolean allDirty = forceFull || sc.allSectionsDirty;
             long[] dirty = allDirty ? new long[0] : sc.dirtySections.toLongArray();
+            boolean incremental = !allDirty && lastRevision >= 0L && sc.pendingDeltaBaseRevision == lastRevision;
             sc.dirtySections.clear();
             sc.allSectionsDirty = false;
-            int n = sc.count;
+            int n;
+            short[] outXs;
+            short[] outYs;
+            short[] outZs;
+            int[] outStates;
+            int[] outTints;
+            if (incremental) {
+                Long2LongOpenHashMap edits = sc.pendingBlockEdits;
+                n = edits == null ? 0 : edits.size();
+                outXs = new short[n];
+                outYs = new short[n];
+                outZs = new short[n];
+                outStates = new int[n];
+                outTints = new int[n];
+                if (n > 0) {
+                    int i = 0;
+                    ObjectIterator<Long2LongMap.Entry> it = edits.long2LongEntrySet().fastIterator();
+                    while (it.hasNext()) {
+                        Long2LongMap.Entry e = it.next();
+                        long pk = e.getLongKey();
+                        long val = e.getLongValue();
+                        outXs[i] = (short) (pk >>> 32);
+                        outYs[i] = (short) (pk >>> 16);
+                        outZs[i] = (short) pk;
+                        outStates[i] = (int) (val >>> 32);
+                        outTints[i] = (int) val;
+                        i++;
+                    }
+                    edits.clear();
+                }
+            } else {
+                if (sc.pendingBlockEdits != null) sc.pendingBlockEdits.clear();
+                n = sc.count;
+                outXs = Arrays.copyOf(sc.xs, n);
+                outYs = Arrays.copyOf(sc.ys, n);
+                outZs = Arrays.copyOf(sc.zs, n);
+                outStates = Arrays.copyOf(sc.stateIds, n);
+                outTints = Arrays.copyOf(sc.tints, n);
+            }
+            sc.pendingDeltaBaseRevision = sc.revision;
             return new PosedSyncDelta(
                 true, sc.revision, sc.flags, n,
-                Arrays.copyOf(sc.xs, n), Arrays.copyOf(sc.ys, n), Arrays.copyOf(sc.zs, n),
-                Arrays.copyOf(sc.stateIds, n), Arrays.copyOf(sc.tints, n),
+                outXs, outYs, outZs, outStates, outTints,
                 sc.hasHome, sc.homeX, sc.homeY, sc.homeZ,
                 sc.hasBounds, sc.minX, sc.minY, sc.minZ, sc.maxX, sc.maxY, sc.maxZ,
-                allDirty, dirty
+                allDirty, dirty, incremental
             );
         }
     }

@@ -1074,7 +1074,8 @@ public final class Mc264PosedBlockScene {
             || st.bakedAo != ao
             || st.bakedCutoutLeaves != cutoutLeaves;
 
-        Mc264BlockScene.PosedSyncDelta delta = Mc264BlockScene.pollPosedDelta(slot, sceneId, st.syncedRevision, envChanged);
+        Mc264BlockScene.PosedSyncDelta delta = Mc264BlockScene.pollPosedDelta(
+            slot, sceneId, st.syncedRevision, envChanged || st.snapshot == null);
         if (delta == null) {
             removeSceneStateLocked(key);
             return false;
@@ -1086,7 +1087,7 @@ public final class Mc264PosedBlockScene {
                 || st.bakedHomeZ != delta.homeZ();
             boolean fullRebuild = envChanged || homeChanged || delta.allDirty() || st.snapshot == null;
             SceneSnapshot prevSnap = st.snapshot;
-            SceneSnapshot nextSnap = SceneSnapshot.build(delta);
+            SceneSnapshot nextSnap = SceneSnapshot.build(delta, prevSnap);
             st.snapshot = nextSnap;
             st.syncedRevision = delta.revision();
             st.bakedModelSet = modelSet;
@@ -1382,7 +1383,214 @@ public final class Mc264PosedBlockScene {
             this.hasBounds = hasBounds;
         }
 
-        static SceneSnapshot build(Mc264BlockScene.PosedSyncDelta d) {
+        private static BlockState resolveState(int sid, int tint, boolean noFluid) {
+            if (sid <= 0 || (tint & 0xFF) == 0) return null;
+            BlockState st = Block.stateById(sid);
+            if (st == null || st.isAir()) return null;
+            if (noFluid && !st.getFluidState().isEmpty()) {
+                if (st.getRenderShape() == RenderShape.INVISIBLE) return null;
+                if (st.hasProperty(BlockStateProperties.WATERLOGGED)) {
+                    st = st.setValue(BlockStateProperties.WATERLOGGED, Boolean.FALSE);
+                }
+            }
+            return st;
+        }
+
+        private static boolean isWaterState(BlockState st, boolean noFluid) {
+            return (!noFluid && st.getFluidState().getType() instanceof WaterFluid)
+                || st.getBlock() == Blocks.WATER_CAULDRON;
+        }
+
+        static SceneSnapshot build(Mc264BlockScene.PosedSyncDelta d, SceneSnapshot prev) {
+            if (!d.incremental()) {
+                return buildFull(d);
+            }
+            if (prev == null) {
+                throw new IllegalStateException("incremental posed delta requires a previous SceneSnapshot");
+            }
+            return buildIncremental(d, prev);
+        }
+
+        private static SceneSnapshot buildIncremental(Mc264BlockScene.PosedSyncDelta d, SceneSnapshot prev) {
+            int n = d.count();
+            boolean noFluid = (d.flags() & ClientVfxCodec.SCENE_NO_FLUID) != 0;
+            boolean biomeTint = (d.flags() & ClientVfxCodec.SCENE_BIOME_TINT) != 0;
+            Long2ObjectOpenHashMap<BlockState> map = null;
+            LongOpenHashSet occ = null;
+            LongOpenHashSet waterSecs = null;
+            LongOpenHashSet colorSecs = null;
+            LongOpenHashSet recheckSecs = null;
+            LongOpenHashSet editedEmissives = null;
+
+            for (int i = 0; i < n; i++) {
+                int x = d.xs()[i];
+                int y = d.ys()[i];
+                int z = d.zs()[i];
+                long pk = Mc264BlockScene.packLocalPos(x, y, z);
+                BlockState newSt = resolveState(d.stateIds()[i], d.tints()[i], noFluid);
+                BlockState oldSt = (map != null ? map : prev.blocks).get(pk);
+                if (newSt == oldSt) continue;
+                if (map == null) {
+                    map = prev.blocks.clone();
+                    occ = prev.occupiedSections.clone();
+                    waterSecs = prev.waterSections.clone();
+                    colorSecs = prev.colorShadowSections.clone();
+                }
+                if (newSt != null) {
+                    map.put(pk, newSt);
+                } else {
+                    map.remove(pk);
+                }
+                long sk = Mc264BlockScene.packSectionKey(x >> 4, y >> 4, z >> 4);
+                boolean newWater = newSt != null && isWaterState(newSt, noFluid);
+                boolean newColor = newSt != null && isColorShadowCasterBlock(newSt.getBlock());
+                if (newSt != null) {
+                    occ.add(sk);
+                    if (newWater) waterSecs.add(sk);
+                    if (newColor) colorSecs.add(sk);
+                }
+                if (oldSt != null) {
+                    boolean lostOcc = newSt == null;
+                    boolean lostWater = !newWater && isWaterState(oldSt, noFluid);
+                    boolean lostColor = !newColor && isColorShadowCasterBlock(oldSt.getBlock());
+                    if (lostOcc || lostWater || lostColor) {
+                        if (recheckSecs == null) recheckSecs = new LongOpenHashSet();
+                        recheckSecs.add(sk);
+                    }
+                }
+                int oldEm = oldSt != null ? oldSt.getLightEmission() : 0;
+                int newEm = newSt != null ? newSt.getLightEmission() : 0;
+                if (oldEm != newEm) {
+                    if (editedEmissives == null) editedEmissives = new LongOpenHashSet();
+                    editedEmissives.add(pk);
+                }
+            }
+
+            if (map == null) {
+                // Visual-only delta (e.g. RGB tint change) left all resolved BlockStates identical.
+                return new SceneSnapshot(
+                    prev.blocks, prev.occupiedSections, prev.waterSections, prev.colorShadowSections,
+                    prev.emissiveKeys, prev.emissiveLevels, prev.emissiveHash, noFluid, biomeTint,
+                    d.hasHome(), d.homeX(), d.homeY(), d.homeZ(),
+                    d.minX(), d.minY(), d.minZ(), d.maxX(), d.maxY(), d.maxZ(), d.hasBounds()
+                );
+            }
+
+            if (recheckSecs != null) {
+                var sit = recheckSecs.iterator();
+                while (sit.hasNext()) {
+                    long sk = sit.nextLong();
+                    recomputeSectionFlags(map, sk, noFluid, occ, waterSecs, colorSecs);
+                }
+            }
+
+            long[] eKeys;
+            byte[] eLvls;
+            long eHash;
+            if (editedEmissives == null) {
+                eKeys = prev.emissiveKeys;
+                eLvls = prev.emissiveLevels;
+                eHash = prev.emissiveHash;
+            } else {
+                int maxCap = prev.emissiveKeys.length + editedEmissives.size();
+                eKeys = new long[maxCap];
+                eLvls = new byte[maxCap];
+                int eCount = 0;
+                eHash = 0x9E3779B97F4A7C15L;
+                for (int i = 0; i < prev.emissiveKeys.length; i++) {
+                    long pk = prev.emissiveKeys[i];
+                    if (editedEmissives.contains(pk)) continue;
+                    byte lvl = prev.emissiveLevels[i];
+                    eKeys[eCount] = pk;
+                    eLvls[eCount] = lvl;
+                    eCount++;
+                    int em = lvl & 0xFF;
+                    eHash ^= Long.rotateLeft(pk * 0xBF58476D1CE4E5B9L, em) + em;
+                }
+                var eit = editedEmissives.iterator();
+                while (eit.hasNext()) {
+                    long pk = eit.nextLong();
+                    BlockState st = map.get(pk);
+                    int em = st != null ? st.getLightEmission() : 0;
+                    if (em > 0) {
+                        int clamped = Math.min(15, em);
+                        eKeys[eCount] = pk;
+                        eLvls[eCount] = (byte) clamped;
+                        eCount++;
+                        eHash ^= Long.rotateLeft(pk * 0xBF58476D1CE4E5B9L, clamped) + clamped;
+                    }
+                }
+                if (eCount < eKeys.length) {
+                    eKeys = Arrays.copyOf(eKeys, eCount);
+                    eLvls = Arrays.copyOf(eLvls, eCount);
+                }
+            }
+
+            return new SceneSnapshot(
+                map, occ, waterSecs, colorSecs, eKeys, eLvls, eHash, noFluid, biomeTint,
+                d.hasHome(), d.homeX(), d.homeY(), d.homeZ(),
+                d.minX(), d.minY(), d.minZ(), d.maxX(), d.maxY(), d.maxZ(), d.hasBounds()
+            );
+        }
+
+        private static void recomputeSectionFlags(
+            Long2ObjectOpenHashMap<BlockState> map, long sk, boolean noFluid,
+            LongOpenHashSet occ, LongOpenHashSet waterSecs, LongOpenHashSet colorSecs
+        ) {
+            boolean needWater = waterSecs.contains(sk);
+            boolean needColor = colorSecs.contains(sk);
+            boolean hasOcc = false;
+            boolean hasWater = false;
+            boolean hasColor = false;
+            int sx = Mc264BlockScene.unpackSectionX(sk);
+            int sy = Mc264BlockScene.unpackSectionY(sk);
+            int sz = Mc264BlockScene.unpackSectionZ(sk);
+            if (map.size() < 4096) {
+                ObjectIterator<Long2ObjectMap.Entry<BlockState>> it = map.long2ObjectEntrySet().fastIterator();
+                while (it.hasNext()) {
+                    Long2ObjectMap.Entry<BlockState> e = it.next();
+                    long pk = e.getLongKey();
+                    if ((((short) (pk >>> 32)) >> 4) != sx
+                        || (((short) (pk >>> 16)) >> 4) != sy
+                        || (((short) pk) >> 4) != sz) {
+                        continue;
+                    }
+                    BlockState st = e.getValue();
+                    hasOcc = true;
+                    if (needWater && !hasWater && isWaterState(st, noFluid)) hasWater = true;
+                    if (needColor && !hasColor && isColorShadowCasterBlock(st.getBlock())) hasColor = true;
+                    if ((!needWater || hasWater) && (!needColor || hasColor)) break;
+                }
+            } else {
+                int bx = sx << 4;
+                int by = sy << 4;
+                int bz = sz << 4;
+                outer:
+                for (int dy = 0; dy < 16; dy++) {
+                    int y = by + dy;
+                    if (y < Short.MIN_VALUE || y > Short.MAX_VALUE) continue;
+                    for (int dz = 0; dz < 16; dz++) {
+                        int z = bz + dz;
+                        if (z < Short.MIN_VALUE || z > Short.MAX_VALUE) continue;
+                        for (int dx = 0; dx < 16; dx++) {
+                            int x = bx + dx;
+                            if (x < Short.MIN_VALUE || x > Short.MAX_VALUE) continue;
+                            BlockState st = map.get(Mc264BlockScene.packLocalPos(x, y, z));
+                            if (st == null) continue;
+                            hasOcc = true;
+                            if (needWater && !hasWater && isWaterState(st, noFluid)) hasWater = true;
+                            if (needColor && !hasColor && isColorShadowCasterBlock(st.getBlock())) hasColor = true;
+                            if ((!needWater || hasWater) && (!needColor || hasColor)) break outer;
+                        }
+                    }
+                }
+            }
+            if (!hasOcc) occ.remove(sk);
+            if (needWater && !hasWater) waterSecs.remove(sk);
+            if (needColor && !hasColor) colorSecs.remove(sk);
+        }
+
+        private static SceneSnapshot buildFull(Mc264BlockScene.PosedSyncDelta d) {
             int n = d.count();
             boolean noFluid = (d.flags() & ClientVfxCodec.SCENE_NO_FLUID) != 0;
             boolean biomeTint = (d.flags() & ClientVfxCodec.SCENE_BIOME_TINT) != 0;
@@ -1391,23 +1599,15 @@ public final class Mc264PosedBlockScene {
             LongOpenHashSet waterSecs = new LongOpenHashSet();
             LongOpenHashSet colorSecs = new LongOpenHashSet();
             for (int i = 0; i < n; i++) {
-                int sid = d.stateIds()[i];
-                if (sid <= 0 || (d.tints()[i] & 0xFF) == 0) continue;
-                BlockState st = Block.stateById(sid);
-                if (st == null || st.isAir()) continue;
-                if (noFluid && !st.getFluidState().isEmpty()) {
-                    if (st.getRenderShape() == RenderShape.INVISIBLE) continue;
-                    if (st.hasProperty(BlockStateProperties.WATERLOGGED)) {
-                        st = st.setValue(BlockStateProperties.WATERLOGGED, Boolean.FALSE);
-                    }
-                }
+                BlockState st = resolveState(d.stateIds()[i], d.tints()[i], noFluid);
+                if (st == null) continue;
                 int x = d.xs()[i];
                 int y = d.ys()[i];
                 int z = d.zs()[i];
                 long sk = Mc264BlockScene.packSectionKey(x >> 4, y >> 4, z >> 4);
                 map.put(Mc264BlockScene.packLocalPos(x, y, z), st);
                 occ.add(sk);
-                if ((!noFluid && st.getFluidState().getType() instanceof WaterFluid) || st.getBlock() == Blocks.WATER_CAULDRON) {
+                if (isWaterState(st, noFluid)) {
                     waterSecs.add(sk);
                 }
                 if (isColorShadowCasterBlock(st.getBlock())) {
@@ -1429,10 +1629,11 @@ public final class Mc264PosedBlockScene {
                         eLvls = Arrays.copyOf(eLvls, nc);
                     }
                     long pk = e.getLongKey();
+                    int clamped = Math.min(15, em);
                     eKeys[eCount] = pk;
-                    eLvls[eCount] = (byte) Math.min(15, em);
+                    eLvls[eCount] = (byte) clamped;
                     eCount++;
-                    eHash ^= Long.rotateLeft(pk * 0xBF58476D1CE4E5B9L, em) + em;
+                    eHash ^= Long.rotateLeft(pk * 0xBF58476D1CE4E5B9L, clamped) + clamped;
                 }
             }
             if (eCount < eKeys.length) {
