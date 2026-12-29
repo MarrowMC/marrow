@@ -11494,7 +11494,7 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
                 }
             },
             .Err { error } => {
-                cli_err_out(as_json, error)
+                cli_err_out_with_diag(as_json, error, "preflight", "preflight", "manifest_preflight")
                 return 1u8
             },
         }
@@ -11540,7 +11540,13 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
     let timeout_diag: Option<FuseTimeoutDiag> = move run.timeout
     if res.err.len() > 0u64 {
         if as_json {
-            out_line(fuse_format_error_json(res.err, timeout_diag))
+            let fdiags: Vec<CliDiag> = Vec.new<CliDiag>()
+            if timeout_diag is .Some(td) {
+                cli_diag_push_dedup(mut fdiags, cli_diag_make(td.stage, "marrow", "error", "timeout", res.err, "", 0u64, 0u64))
+            } else {
+                cli_diag_parse_text(res.err, "fuse", "marrow", "", 1u8, true, mut fdiags)
+            }
+            out_line(cli_diag_inject_json_object(fuse_format_error_json(res.err, timeout_diag), fdiags))
         } else {
             err_line("error: ${res.err}")
         }
@@ -11570,7 +11576,14 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
     let total_ms: f64 = total_us / 1000.0f64
 
     if as_json {
-        out_line(format_fuse_json_full(out_clot, lock_path, dispatch_path, res, c_tag_count, c_tags_only, total_us, total_ms, upstream_summary, warnings, timings, largest_inputs))
+        let fdiags: Vec<CliDiag> = Vec.new<CliDiag>()
+        let fwi: u64 = 0u64
+        while fwi < warnings.len() {
+            cli_diag_push_dedup(mut fdiags, cli_diag_make("fuse", "marrow", "warning", "", warnings[fwi], "", 0u64, 0u64))
+            fwi += 1u64
+        }
+        let fjs: str = format_fuse_json_full(out_clot, lock_path, dispatch_path, res, c_tag_count, c_tags_only, total_us, total_ms, upstream_summary, warnings, timings, largest_inputs)
+        out_line(cli_diag_inject_json_object(fjs, fdiags))
     } else {
         let short_b3: str = if res.blake3_hex.len() >= 16u64 { res.blake3_hex[0u64..16u64].clone() } else { res.blake3_hex.clone() }
         let metrics: ClotSectionMetrics = inspect_clot_metrics(res.image.view_of())

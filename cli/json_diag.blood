@@ -1,0 +1,944 @@
+namespace cli
+
+// ---------------------------------------------------------------------------
+// Common additive JSON diagnostics array for check, test, build, and fuse (#2377)
+// ---------------------------------------------------------------------------
+
+priv const CLI_DIAG_MAX_BYTES: u64 = 65536u64
+priv const CLI_DIAG_MAX_ITEMS: u64 = 128u64
+priv const CLI_DIAG_MAX_MSG_BYTES: u64 = 16384u64
+
+priv struct CliDiag {
+    priv stage: str
+    priv source: str
+    priv severity: str
+    priv code: str
+    priv message: str
+    priv file: str
+    priv line: u64
+    priv col: u64
+}
+
+priv fn cli_diag_make(
+    stage: str,
+    source: str,
+    severity: str,
+    code: str,
+    message: str,
+    file: str,
+    line: u64,
+    col: u64,
+) -> CliDiag {
+    CliDiag {
+        stage: stage.clone()
+        source: source.clone()
+        severity: severity.clone()
+        code: code.clone()
+        message: diag.scrub_secrets(message.trim())
+        file: cli_diag_norm_file(file)
+        line: line
+        col: col
+    }
+}
+
+priv fn cli_diag_norm_file(raw: str) -> str {
+    let t: str = raw.trim().clone()
+    if t.len() == 0u64 {
+        return ""
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(t.len())
+    let i: u64 = 0u64
+    while i < t.len() {
+        let c: u8 = t.byte(i)
+        if c == '\\' {
+            b.push_byte('/')
+        } else {
+            b.push_byte(c)
+        }
+        i += 1u64
+    }
+    let s: str = bytes_to_str_lossy(b)
+    while s.starts_with("./") {
+        s = s[2u64..s.len()].clone()
+    }
+    s
+}
+
+priv fn cli_diag_trunc_utf8(s: str, max_bytes: u64) -> (str, bool) {
+    if s.len() <= max_bytes {
+        return (s.clone(), false)
+    }
+    let cut: u64 = max_bytes
+    while cut > 0u64 && (s.byte(cut) & 0xC0u8) == 0x80u8 {
+        cut -= 1u64
+    }
+    (s[0u64..cut].clone(), true)
+}
+
+priv fn cli_diag_is_digits(s: str) -> bool {
+    if s.len() == 0u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c < '0' || c > '9' {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn cli_diag_parse_u64(s: str) -> Option<u64> {
+    if !cli_diag_is_digits(s) || s.len() > 18u64 {
+        return .None
+    }
+    let v: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.len() {
+        v = v * 10u64 + (s.byte(i) - '0').to_u64()
+        i += 1u64
+    }
+    if v == 0u64 { .None } else { .Some(v) }
+}
+
+priv fn cli_diag_rfind_byte(s: str, ch: u8) -> Option<u64> {
+    let i: u64 = s.len()
+    while i > 0u64 {
+        i -= 1u64
+        if s.byte(i) == ch {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn cli_diag_find_byte(s: str, ch: u8) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == ch {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn cli_diag_find_sub(hay: str, needle: str) -> Option<u64> {
+    let hn: u64 = hay.len()
+    let nn: u64 = needle.len()
+    if nn == 0u64 { return .Some(0u64) }
+    if hn < nn { return .None }
+    let n0: u8 = needle.byte(0u64)
+    let lim: u64 = hn - nn
+    let i: u64 = 0u64
+    while i <= lim {
+        if hay.byte(i) == n0 {
+            let ok: bool = true
+            let j: u64 = 1u64
+            while j < nn {
+                if hay.byte(i + j) != needle.byte(j) { ok = false; break }
+                j += 1u64
+            }
+            if ok { return .Some(i) }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn cli_diag_rfind_sub(hay: str, needle: str) -> Option<u64> {
+    let hn: u64 = hay.len()
+    let nn: u64 = needle.len()
+    if nn == 0u64 { return .Some(hn) }
+    if hn < nn { return .None }
+    let n0: u8 = needle.byte(0u64)
+    let i: u64 = hn - nn + 1u64
+    while i > 0u64 {
+        i -= 1u64
+        if hay.byte(i) == n0 {
+            let ok: bool = true
+            let j: u64 = 1u64
+            while j < nn {
+                if hay.byte(i + j) != needle.byte(j) { ok = false; break }
+                j += 1u64
+            }
+            if ok { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// Parses `<file>:<line>:<col>` or `<file>:<line>` from the right so Windows drive letters
+/// like `C:\...` stay part of `<file>`.
+priv fn cli_diag_parse_span(raw: str) -> Option<(str, u64, u64)> {
+    let s: str = raw.trim().clone()
+    let .Some(c2) = cli_diag_rfind_byte(s, ':') else { return .None }
+    if c2 == 0u64 || c2 + 1u64 >= s.len() { return .None }
+    let .Some(n2) = cli_diag_parse_u64(s[(c2 + 1u64)..s.len()]) else { return .None }
+    let left: str = s[0u64..c2].clone()
+    if cli_diag_rfind_byte(left, ':') is .Some(c1) {
+        if c1 > 0u64 && c1 + 1u64 < left.len() {
+            if cli_diag_parse_u64(left[(c1 + 1u64)..left.len()]) is .Some(n1) {
+                let fp: str = left[0u64..c1].trim().clone()
+                if fp.len() > 0u64 {
+                    return .Some((move fp, n1, n2))
+                }
+            }
+        }
+    }
+    let fp2: str = left.trim().clone()
+    if fp2.len() == 0u64 { return .None }
+    .Some((move fp2, n2, 0u64))
+}
+
+priv fn cli_diag_is_ident_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+}
+
+priv fn cli_diag_clone(d: CliDiag) -> CliDiag {
+    CliDiag {
+        stage: d.stage.clone()
+        source: d.source.clone()
+        severity: d.severity.clone()
+        code: d.code.clone()
+        message: d.message.clone()
+        file: d.file.clone()
+        line: d.line
+        col: d.col
+    }
+}
+
+priv fn cli_diag_push_dedup(mut out: Vec<CliDiag>, d: CliDiag) {
+    let i: u64 = 0u64
+    while i < out.len() {
+        if out[i].severity == d.severity && out[i].code == d.code && out[i].message == d.message {
+            if out[i].file == d.file && out[i].line == d.line && out[i].col == d.col {
+                return
+            }
+            // Upgrade a span-less duplicate (e.g. `blood test` `incomplete reach:`) when a
+            // matching entry carries the real `file:line:col` span.
+            if out[i].file.len() == 0u64 && d.file.len() > 0u64 {
+                out[i] = cli_diag_clone(d)
+                return
+            }
+            if out[i].file.len() > 0u64 && d.file.len() == 0u64 {
+                return
+            }
+        }
+        i += 1u64
+    }
+    out.push(cli_diag_clone(d))
+}
+
+/// Strips a leading `<label> failed (exit <N>): ` wrapper if present, returning `(rest, exit_opt)`.
+priv fn cli_diag_strip_failed_wrapper(line: str) -> (str, Option<u64>) {
+    if cli_diag_find_sub(line, " failed (exit ") is .Some(pos) {
+        let after: u64 = pos + 14u64
+        if after < line.len() {
+            let tail: str = line[after..line.len()].clone()
+            if cli_diag_find_sub(tail, "): ") is .Some(rp) {
+                let code_s: str = tail[0u64..rp].clone()
+                if cli_diag_is_digits(code_s) {
+                    let rest: str = tail[(rp + 3u64)..tail.len()].trim().clone()
+                    return (move rest, cli_diag_parse_u64(code_s))
+                }
+            }
+        }
+    }
+    (line.clone(), .None)
+}
+
+/// Parses a Blood `query-v2` `[<phase>] rejected <code>...` line.
+priv fn cli_diag_parse_rejected_line(raw: str) -> Option<(str, str, str, u64, u64)> {
+    let s: str = raw.trim().clone()
+    if s.starts_with("incomplete reach: ") {
+        s = s[18u64..s.len()].trim().clone()
+    }
+    if s.len() < 12u64 || s.byte(0u64) != '[' {
+        return .None
+    }
+    let .Some(rb) = cli_diag_find_byte(s, ']') else { return .None }
+    if rb <= 1u64 || rb > 24u64 { return .None }
+    let after_tag: str = s[(rb + 1u64)..s.len()].trim().clone()
+    if !after_tag.starts_with("rejected ") {
+        return .None
+    }
+    let rest: str = after_tag[9u64..after_tag.len()].trim().clone()
+    let ci: u64 = 0u64
+    while ci < rest.len() && cli_diag_is_ident_byte(rest.byte(ci)) {
+        ci += 1u64
+    }
+    if ci == 0u64 { return .None }
+    let code: str = rest[0u64..ci].clone()
+    let body: str = rest[ci..rest.len()].trim().clone()
+    if body.starts_with(":") {
+        body = body[1u64..body.len()].trim().clone()
+    } else if body.starts_with("at expression ") {
+        if cli_diag_find_byte(body, ':') is .Some(cp) {
+            body = body[(cp + 1u64)..body.len()].trim().clone()
+        }
+    }
+    let file: str = ""
+    let line: u64 = 0u64
+    let col: u64 = 0u64
+    // Strip optional trailing ` at <file>:<line>:<col>[ (expr <N>)]`.
+    let scan: str = body.clone()
+    if scan.ends_with(")") {
+        if cli_diag_rfind_sub(scan, " (expr ") is .Some(ep) {
+            scan = scan[0u64..ep].trim().clone()
+        }
+    }
+    if cli_diag_rfind_sub(scan, " at ") is .Some(ap) {
+        let cand: str = scan[(ap + 4u64)..scan.len()].trim().clone()
+        if cli_diag_parse_span(cand) is .Some((fp, ln, cl)) {
+            file = move fp
+            line = ln
+            col = cl
+            body = scan[0u64..ap].trim().clone()
+        }
+    }
+    if body.len() == 0u64 {
+        body = rest
+    }
+    .Some((move code, move body, move file, line, col))
+}
+
+/// Parses `error[<code>]: <msg>`, `error: <msg>`, `warning[<code>]: <msg>`, or `warning: <msg>`.
+priv fn cli_diag_parse_sev_line(s: str) -> Option<(str, str, str)> {
+    let sev: str = ""
+    let off: u64 = 0u64
+    if s.starts_with("error") {
+        sev = "error"
+        off = 5u64
+    } else if s.starts_with("warning") {
+        sev = "warning"
+        off = 7u64
+    } else {
+        return .None
+    }
+    if off >= s.len() { return .None }
+    let code: str = ""
+    if s.byte(off) == '[' {
+        let tail: str = s[(off + 1u64)..s.len()].clone()
+        let .Some(rb) = cli_diag_find_byte(tail, ']') else { return .None }
+        code = tail[0u64..rb].trim().clone()
+        off = off + 1u64 + rb + 1u64
+    }
+    if off >= s.len() || s.byte(off) != ':' {
+        return .None
+    }
+    let msg: str = s[(off + 1u64)..s.len()].trim().clone()
+    if msg.len() == 0u64 { return .None }
+    .Some((move sev, move code, move msg))
+}
+
+/// Parses `<path.blood>:<line>[:<col>]: <msg>` (used by Marrow manifest/preflight diagnostics).
+priv fn cli_diag_parse_file_colon_line(s: str) -> Option<(str, u64, u64, str)> {
+    let .Some(bp) = cli_diag_find_sub(s, ".blood:") else { return .None }
+    let after_ext: u64 = bp + 7u64
+    if after_ext >= s.len() { return .None }
+    if s.byte(after_ext) == ' ' {
+        let fp0: str = s[0u64..(bp + 6u64)].trim().clone()
+        let msg0: str = s[(after_ext + 1u64)..s.len()].trim().clone()
+        if fp0.ends_with("marrow.blood") && msg0.len() > 0u64 && !fp0.contains(" ") {
+            return .Some((move fp0, 0u64, 0u64, move msg0))
+        }
+        return .None
+    }
+    let p: u64 = after_ext
+    while p < s.len() && s.byte(p) >= '0' && s.byte(p) <= '9' {
+        p += 1u64
+    }
+    if p == after_ext || p >= s.len() || s.byte(p) != ':' { return .None }
+    let .Some(ln) = cli_diag_parse_u64(s[after_ext..p]) else { return .None }
+    let col: u64 = 0u64
+    let msg_start: u64 = p + 1u64
+    if msg_start < s.len() && s.byte(msg_start) >= '0' && s.byte(msg_start) <= '9' {
+        let q: u64 = msg_start
+        while q < s.len() && s.byte(q) >= '0' && s.byte(q) <= '9' {
+            q += 1u64
+        }
+        if q < s.len() && s.byte(q) == ':' {
+            if cli_diag_parse_u64(s[msg_start..q]) is .Some(cv) {
+                col = cv
+                msg_start = q + 1u64
+            }
+        }
+    }
+    let fp: str = s[0u64..(bp + 6u64)].trim().clone()
+    let msg: str = s[msg_start..s.len()].trim().clone()
+    if fp.len() == 0u64 || msg.len() == 0u64 { return .None }
+    .Some((move fp, ln, col, move msg))
+}
+
+priv fn cli_diag_is_refused_summary(msg: str) -> bool {
+    if !msg.ends_with(" definition(s) refused") {
+        return false
+    }
+    let head: str = msg[0u64..(msg.len() - 22u64)].trim().clone()
+    cli_diag_is_digits(head)
+}
+
+priv fn cli_diag_peek_arrow_span(lines: Vec<str>, idx: u64) -> Option<(str, u64, u64)> {
+    if idx + 1u64 >= lines.len() { return .None }
+    let nxt: str = lines[idx + 1u64].trim().clone()
+    if nxt.starts_with("--> ") {
+        return cli_diag_parse_span(nxt[4u64..nxt.len()])
+    }
+    .None
+}
+
+/// Parses compiler/preflight/Marrow text (already remapped via `rewrite_staged_diag_text`)
+/// into normalized `CliDiag` entries, appending with deduplication into `out`.
+priv fn cli_diag_parse_text(
+    text: str,
+    default_stage: str,
+    default_source: str,
+    default_code: str,
+    exit_code: u8,
+    fallback_on_empty: bool,
+    mut out: Vec<CliDiag>,
+) {
+    let trimmed_all: str = text.trim().clone()
+    if trimmed_all.len() == 0u64 {
+        return
+    }
+    if exit_code == 127u8 || trimmed_all.starts_with("failed to launch ") {
+        cli_diag_push_dedup(mut out, cli_diag_make("launch", "marrow", "error", "compiler_launch_failed", trimmed_all, "", 0u64, 0u64))
+        return
+    }
+    let lines: Vec<str> = doc_split_lines(trimmed_all)
+    let matched_any: bool = false
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let raw_t: str = lines[i].trim().clone()
+        if raw_t.len() == 0u64 {
+            i += 1u64
+            continue
+        }
+        let (unwrapped, wrap_exit) = cli_diag_strip_failed_wrapper(raw_t)
+        if wrap_exit is .Some(127u64) || unwrapped.starts_with("failed to launch ") {
+            cli_diag_push_dedup(mut out, cli_diag_make("launch", "marrow", "error", "compiler_launch_failed", unwrapped, "", 0u64, 0u64))
+            matched_any = true
+            i += 1u64
+            continue
+        }
+        if cli_diag_parse_rejected_line(unwrapped) is .Some((code, msg, fp, ln, cl)) {
+            let f2: str = fp
+            let l2: u64 = ln
+            let c2: u64 = cl
+            if cli_diag_peek_arrow_span(lines, i) is .Some((af, al, ac)) {
+                f2 = move af
+                l2 = al
+                c2 = ac
+                i += 1u64
+            }
+            cli_diag_push_dedup(mut out, cli_diag_make(default_stage, "blood", "error", code, msg, f2, l2, c2))
+            matched_any = true
+            i += 1u64
+            continue
+        }
+        if unwrapped.starts_with("blood failure: ") {
+            let f2: str = ""
+            let l2: u64 = 0u64
+            let c2: u64 = 0u64
+            if unwrapped.ends_with(")") {
+                if cli_diag_rfind_byte(unwrapped, '(') is .Some(lp) {
+                    let inside: str = unwrapped[(lp + 1u64)..(unwrapped.len() - 1u64)].clone()
+                    if cli_diag_parse_span(inside) is .Some((af, al, ac)) {
+                        f2 = move af
+                        l2 = al
+                        c2 = ac
+                    }
+                }
+            }
+            let code: str = if unwrapped.contains("assert failed") { "assert_failed" } else { "runtime_failure" }
+            let full_msg: str = unwrapped
+            if i + 1u64 < lines.len() {
+                let nxt: str = lines[i + 1u64].trim().clone()
+                if nxt.len() > 0u64 && !nxt.starts_with("blood failure: ") && !nxt.starts_with("error:") {
+                    full_msg = "${full_msg}: ${nxt}"
+                    i += 1u64
+                }
+            }
+            cli_diag_push_dedup(mut out, cli_diag_make(default_stage, "blood", "error", code, full_msg, f2, l2, c2))
+            matched_any = true
+            i += 1u64
+            continue
+        }
+        if cli_diag_parse_sev_line(unwrapped) is .Some((sev, code, msg)) {
+            if sev == "error" && cli_diag_is_refused_summary(msg) && matched_any {
+                i += 1u64
+                continue
+            }
+            let f2: str = ""
+            let l2: u64 = 0u64
+            let c2: u64 = 0u64
+            if cli_diag_peek_arrow_span(lines, i) is .Some((af, al, ac)) {
+                f2 = move af
+                l2 = al
+                c2 = ac
+                i += 1u64
+            }
+            let src_tag: str = if f2.len() > 0u64 || code.len() > 0u64 { "blood" } else { default_source }
+            let c_use: str = if code.len() > 0u64 { code } else { default_code }
+            cli_diag_push_dedup(mut out, cli_diag_make(default_stage, src_tag, sev, c_use, msg, f2, l2, c2))
+            matched_any = true
+            i += 1u64
+            continue
+        }
+        if cli_diag_parse_file_colon_line(unwrapped) is .Some((fp, ln, cl, msg)) {
+            let is_manifest: bool = fp.ends_with("marrow.blood")
+            let st_tag: str = if is_manifest { "preflight" } else { default_stage }
+            let sr_tag: str = if is_manifest { "preflight" } else { default_source }
+            let cd_tag: str = if is_manifest && default_code.len() == 0u64 { "manifest_preflight" } else { default_code }
+            cli_diag_push_dedup(mut out, cli_diag_make(st_tag, sr_tag, "error", cd_tag, msg, fp, ln, cl))
+            matched_any = true
+            i += 1u64
+            continue
+        }
+        i += 1u64
+    }
+    if !matched_any && fallback_on_empty {
+        let (unw, wex) = cli_diag_strip_failed_wrapper(trimmed_all)
+        if wex is .Some(127u64) || unw.starts_with("failed to launch ") {
+            cli_diag_push_dedup(mut out, cli_diag_make("launch", "marrow", "error", "compiler_launch_failed", unw, "", 0u64, 0u64))
+        } else {
+            cli_diag_push_dedup(mut out, cli_diag_make(default_stage, default_source, "error", default_code, trimmed_all, "", 0u64, 0u64))
+        }
+    }
+}
+
+priv fn cli_diag_push_one_json(mut b: std.bytes.Bytes, d: CliDiag) -> bool {
+    let (msg, msg_trunc) = cli_diag_trunc_utf8(d.message, CLI_DIAG_MAX_MSG_BYTES)
+    b.push_str("{\"stage\":")
+    json_push_str(mut b, d.stage)
+    b.push_str(",\"source\":")
+    json_push_str(mut b, d.source)
+    b.push_str(",\"severity\":")
+    json_push_str(mut b, d.severity)
+    b.push_str(",\"code\":")
+    if d.code.len() > 0u64 {
+        json_push_str(mut b, d.code)
+    } else {
+        b.push_str("null")
+    }
+    b.push_str(",\"message\":")
+    json_push_str(mut b, msg)
+    b.push_str(",\"file\":")
+    if d.file.len() > 0u64 {
+        json_push_str(mut b, d.file)
+    } else {
+        b.push_str("null")
+    }
+    b.push_str(",\"line\":")
+    if d.line > 0u64 {
+        b.push_u64(d.line)
+    } else {
+        b.push_str("null")
+    }
+    b.push_str(",\"col\":")
+    if d.col > 0u64 {
+        b.push_u64(d.col)
+    } else {
+        b.push_str("null")
+    }
+    b.push_byte('}')
+    msg_trunc
+}
+
+/// Appends `"diagnostics":[...],"diagnostics_truncated":<bool>` (without leading comma).
+priv fn cli_diag_push_fields(mut jb: std.bytes.Bytes, diags: Vec<CliDiag>) {
+    jb.push_str("\"diagnostics\":[")
+    let used: u64 = 0u64
+    let emitted: u64 = 0u64
+    let truncated: bool = false
+    let i: u64 = 0u64
+    while i < diags.len() {
+        if emitted >= CLI_DIAG_MAX_ITEMS {
+            truncated = true
+            break
+        }
+        let item_b: std.bytes.Bytes = std.bytes.Bytes.new()
+        let mt: bool = cli_diag_push_one_json(mut item_b, diags[i])
+        let add_len: u64 = item_b.len() + (if emitted > 0u64 { 1u64 } else { 0u64 })
+        if emitted > 0u64 && used + add_len > CLI_DIAG_MAX_BYTES {
+            truncated = true
+            break
+        }
+        if emitted > 0u64 {
+            jb.push_byte(',')
+        }
+        jb.push_bytes(item_b.view_of())
+        used += add_len
+        emitted += 1u64
+        if mt {
+            truncated = true
+        }
+        i += 1u64
+    }
+    jb.push_str("],\"diagnostics_truncated\":")
+    jb.push_str(if truncated { "true" } else { "false" })
+}
+
+/// Removes a top-level `"diagnostics"` property from a JSON object string (used when
+/// normalizing `blood check --json`'s string-array `diagnostics` field so there is no
+/// duplicate key).
+priv fn cli_diag_strip_top_level_diagnostics(obj: str) -> str {
+    let raw: [u8] = obj
+    let n: u64 = raw.len()
+    if n < 2u64 || raw[0u64] != '{' || raw[n - 1u64] != '}' {
+        return obj.clone()
+    }
+    let i: u64 = 1u64
+    let depth: u64 = 1u64
+    while i < n {
+        let c: u8 = raw[i]
+        if c == '"' {
+            let ks: u64 = i
+            let j: u64 = i + 1u64
+            while j < n {
+                if raw[j] == '\\' { j += 2u64 }
+                else if raw[j] == '"' { break }
+                else { j += 1u64 }
+            }
+            if j >= n { return obj.clone() }
+            let ke: u64 = j + 1u64
+            if depth == 1u64 && obj[ks..ke] == "\"diagnostics\"" {
+                let p: u64 = ke
+                while p < n && (raw[p] == ' ' || raw[p] == '\t' || raw[p] == '\r' || raw[p] == '\n') { p += 1u64 }
+                if p < n && raw[p] == ':' {
+                    p += 1u64
+                    while p < n && (raw[p] == ' ' || raw[p] == '\t' || raw[p] == '\r' || raw[p] == '\n') { p += 1u64 }
+                    // Skip the JSON value.
+                    let vd: u64 = 0u64
+                    let ve: u64 = p
+                    while ve < n {
+                        let vc: u8 = raw[ve]
+                        if vc == '"' {
+                            ve += 1u64
+                            while ve < n {
+                                if raw[ve] == '\\' { ve += 2u64 }
+                                else if raw[ve] == '"' { ve += 1u64; break }
+                                else { ve += 1u64 }
+                            }
+                            if vd == 0u64 { break }
+                            continue
+                        } else if vc == '{' || vc == '[' {
+                            vd += 1u64
+                        } else if vc == '}' || vc == ']' {
+                            if vd == 0u64 { break }
+                            vd -= 1u64
+                            if vd == 0u64 { ve += 1u64; break }
+                        } else if vc == ',' && vd == 0u64 {
+                            break
+                        }
+                        ve += 1u64
+                    }
+                    let rs: u64 = ks
+                    let re: u64 = ve
+                    while re < n && (raw[re] == ' ' || raw[re] == '\t' || raw[re] == '\r' || raw[re] == '\n') { re += 1u64 }
+                    if re < n && raw[re] == ',' {
+                        re += 1u64
+                    } else {
+                        while rs > 1u64 && (raw[rs - 1u64] == ' ' || raw[rs - 1u64] == '\t' || raw[rs - 1u64] == '\r' || raw[rs - 1u64] == '\n') { rs -= 1u64 }
+                        if rs > 1u64 && raw[rs - 1u64] == ',' { rs -= 1u64 }
+                    }
+                    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+                    out.push_bytes(raw[0u64..rs])
+                    out.push_bytes(raw[re..n])
+                    return bytes_to_str_lossy(out)
+                }
+            }
+            i = ke
+            continue
+        } else if c == '{' || c == '[' {
+            depth += 1u64
+        } else if c == '}' || c == ']' {
+            if depth > 0u64 { depth -= 1u64 }
+        }
+        i += 1u64
+    }
+    obj.clone()
+}
+
+/// Injects `diagnostics` and `diagnostics_truncated` into a single JSON object string,
+/// preserving all existing fields and returning a single-line JSON object.
+priv fn cli_diag_inject_json_object(json_text: str, diags: Vec<CliDiag>) -> str {
+    let t: str = json_text.trim().clone()
+    if t.len() < 2u64 || t.byte(0u64) != '{' || t.byte(t.len() - 1u64) != '}' {
+        return json_text.clone()
+    }
+    let clean: str = if t.contains("\"diagnostics\"") {
+        cli_diag_strip_top_level_diagnostics(t)
+    } else {
+        t
+    }
+    let inner: str = clean[1u64..(clean.len() - 1u64)].trim().clone()
+    let jb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(clean.len() + 64u64 + diags.len() * 160u64)
+    jb.push_str(clean[0u64..(clean.len() - 1u64)])
+    if inner.len() > 0u64 {
+        jb.push_byte(',')
+    }
+    cli_diag_push_fields(mut jb, diags)
+    jb.push_byte('}')
+    bytes_to_str_lossy(jb)
+}
+
+/// Like `cli_err_out`, and in `--json` mode also includes a normalized `diagnostics` array.
+priv fn cli_err_out_with_diag(as_json: bool, msg: str, stage: str, source: str, code: str) needs { std.sys.Stdio } {
+    if as_json {
+        let diags: Vec<CliDiag> = Vec.new<CliDiag>()
+        cli_diag_parse_text(msg, stage, source, code, 1u8, true, mut diags)
+        let jb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(msg.len() + 128u64)
+        jb.push_str("{\"ok\":false,\"error\":")
+        json_push_str(mut jb, msg)
+        jb.push_byte(',')
+        cli_diag_push_fields(mut jb, diags)
+        jb.push_byte('}')
+        out_line(bytes_to_str_lossy(jb))
+    } else {
+        err_line("error: ${msg}")
+    }
+}
+
+priv fn cli_diag_json_str_field(cur: std.json.Cursor, key: str) -> str {
+    try {
+        cur.field(key)?.as_str()?
+    } catch {
+        std.json.Bad { .. } => "",
+    }
+}
+
+/// Extracts normalized `CliDiag` entries from a `blood test --json` (or `blood check --json`)
+/// stdout document (already path-rewritten via `#2363`).
+priv fn cli_diag_from_blood_test_json(json_text: str, stderr_text: str, exit_code: u8) -> Vec<CliDiag> {
+    let out: Vec<CliDiag> = Vec.new<CliDiag>()
+    let t: str = json_text.trim().clone()
+    let raw: [u8] = t
+    let root: std.json.Cursor = std.json.Cursor.new(raw)
+
+    // 1. `refusals[].why` (compile/selection refusals in `blood test --json`).
+    let refs_opt: Option<std.json.Cursor> = try { .Some(root.field("refusals")?) } catch { std.json.Bad { .. } => .None }
+    if refs_opt is .Some(refs) {
+        let ri: u64 = 0u64
+        while ri < 4096u64 {
+            let el_opt: Option<std.json.Cursor> = try { .Some(refs.index(ri)?) } catch { std.json.Bad { .. } => .None }
+            let .Some(el) = el_opt else { break }
+            let why: str = cli_diag_json_str_field(el, "why")
+            if why.len() > 0u64 {
+                cli_diag_parse_text(why, "test", "blood", "test_refused", exit_code, true, mut out)
+            }
+            ri += 1u64
+        }
+    }
+
+    // 2. `choices[].refusal` and failed `choices[].observation.detail`.
+    let ch_opt: Option<std.json.Cursor> = try { .Some(root.field("choices")?) } catch { std.json.Bad { .. } => .None }
+    if ch_opt is .Some(chs) {
+        let ci: u64 = 0u64
+        while ci < 4096u64 {
+            let el_opt: Option<std.json.Cursor> = try { .Some(chs.index(ci)?) } catch { std.json.Bad { .. } => .None }
+            let .Some(el) = el_opt else { break }
+            let ref_s: str = cli_diag_json_str_field(el, "refusal")
+            if ref_s.len() > 0u64 {
+                cli_diag_parse_text(ref_s, "test", "blood", "test_refused", exit_code, true, mut out)
+            }
+            let obs_opt: Option<std.json.Cursor> = try { .Some(el.field("observation")?) } catch { std.json.Bad { .. } => .None }
+            if obs_opt is .Some(obs) {
+                let stop: str = cli_diag_json_str_field(obs, "stop")
+                if stop.len() > 0u64 && stop != "Complete" && stop != "Skipped" {
+                    let detail: str = cli_diag_json_str_field(obs, "detail")
+                    let cpath: str = cli_diag_json_str_field(el, "path")
+                    let cname: str = cli_diag_json_str_field(el, "name")
+                    let before: u64 = out.len()
+                    if detail.len() > 0u64 {
+                        cli_diag_parse_text(detail, "test", "blood", "test_failed", exit_code, true, mut out)
+                    } else {
+                        let m: str = if cname.len() > 0u64 { "test ${cname} stopped: ${stop}" } else { "test stopped: ${stop}" }
+                        cli_diag_push_dedup(mut out, cli_diag_make("test", "blood", "error", "test_failed", m, cpath, 0u64, 0u64))
+                    }
+                    if cpath.len() > 0u64 {
+                        let k: u64 = before
+                        while k < out.len() {
+                            if out[k].file.len() == 0u64 {
+                                out[k].file = cli_diag_norm_file(cpath)
+                            }
+                            k += 1u64
+                        }
+                    }
+                }
+            }
+            ci += 1u64
+        }
+    }
+
+    // 3. `diagnostics[]` string array (from `blood check --json` in zero-test packages).
+    let bd_opt: Option<std.json.Cursor> = try { .Some(root.field("diagnostics")?) } catch { std.json.Bad { .. } => .None }
+    if bd_opt is .Some(bds) {
+        let di: u64 = 0u64
+        while di < 4096u64 {
+            let s_opt: Option<str> = try { .Some(bds.index(di)?.as_str()?) } catch { std.json.Bad { .. } => .None }
+            let .Some(ds) = s_opt else { break }
+            cli_diag_parse_text(ds, "check", "blood", "", exit_code, true, mut out)
+            di += 1u64
+        }
+    }
+
+    // 4. Top-level `message` on `blood` error envelope (e.g. `empty_selection`) or stderr fallback.
+    if out.len() == 0u64 && exit_code != 0u8 {
+        let msg: str = cli_diag_json_str_field(root, "message")
+        let err_code: str = cli_diag_json_str_field(root, "error")
+        if msg.len() > 0u64 {
+            cli_diag_parse_text(msg, "test", "blood", err_code, exit_code, true, mut out)
+        } else if stderr_text.trim().len() > 0u64 {
+            cli_diag_parse_text(stderr_text, "test", "blood", "", exit_code, true, mut out)
+        }
+    }
+    out
+}
+
+/// Emits a captured `marrow test` result; in JSON mode injects normalized `diagnostics`
+/// (or synthesizes a single JSON error document if `blood` failed to launch / produced no stdout).
+priv fn test_emit_captured_with_diags(rw: CmdResult, wants_json: bool) needs { std.sys.Stdio } {
+    if !wants_json {
+        test_emit_captured(rw)
+        return
+    }
+    let t: str = rw.stdout.trim().clone()
+    if t.len() >= 2u64 && t.byte(0u64) == '{' && t.byte(t.len() - 1u64) == '}' && is_valid_json_text(t) {
+        let diags: Vec<CliDiag> = cli_diag_from_blood_test_json(t, rw.stderr, rw.code)
+        let injected: str = cli_diag_inject_json_object(t, diags)
+        let out_res: CmdResult = CmdResult {
+            code: rw.code
+            stdout: "${injected}\n"
+            stderr: rw.stderr.clone()
+        }
+        test_emit_captured(out_res)
+        return
+    }
+    if t.len() == 0u64 && rw.code != 0u8 {
+        let diags: Vec<CliDiag> = Vec.new<CliDiag>()
+        let err_msg: str = if rw.stderr.trim().len() > 0u64 {
+            rw.stderr.trim().clone()
+        } else {
+            "blood test exited with code ${rw.code}"
+        }
+        cli_diag_parse_text(err_msg, "test", "blood", "", rw.code, true, mut diags)
+        let jb: std.bytes.Bytes = std.bytes.Bytes.new()
+        jb.push_str("{\"ok\":false,\"exit_code\":")
+        jb.push_u64(rw.code.to_u64())
+        jb.push_str(",\"error\":")
+        json_push_str(mut jb, err_msg)
+        jb.push_byte(',')
+        cli_diag_push_fields(mut jb, diags)
+        jb.push_byte('}')
+        out_line(bytes_to_str_lossy(jb))
+        return
+    }
+    test_emit_captured(rw)
+}
+
+priv fn cli_diag_collect_check_static(
+    strict_enabled: bool,
+    violations: Vec<WiringViolation>,
+    sandbox_enabled: bool,
+    sb_violations: Vec<SandboxViolation>,
+    asset_report: AssetRefReport,
+    warnings: Vec<str>,
+    mut out: Vec<CliDiag>,
+) {
+    if strict_enabled {
+        let i: u64 = 0u64
+        while i < violations.len() {
+            cli_diag_push_dedup(mut out, cli_diag_make("wiring", "marrow", "error", violations[i].rule, violations[i].message, violations[i].path, violations[i].line, 0u64))
+            i += 1u64
+        }
+    }
+    if sandbox_enabled {
+        let i: u64 = 0u64
+        while i < sb_violations.len() {
+            cli_diag_push_dedup(mut out, cli_diag_make("sandbox", "marrow", "error", sb_violations[i].rule, sb_violations[i].message, sb_violations[i].path, sb_violations[i].line, 0u64))
+            i += 1u64
+        }
+    }
+    let ai: u64 = 0u64
+    while ai < asset_report.items.len() {
+        if asset_report.items[ai].is_error {
+            cli_diag_push_dedup(mut out, cli_diag_make("assets", "marrow", "error", "asset_ref", asset_report.items[ai].message, asset_report.items[ai].path, 0u64, 0u64))
+        }
+        ai += 1u64
+    }
+    let wi: u64 = 0u64
+    while wi < warnings.len() {
+        cli_diag_push_dedup(mut out, cli_diag_make("check", "marrow", "warning", "", warnings[wi], "", 0u64, 0u64))
+        wi += 1u64
+    }
+}
+
+test "json_diag_parses_blood_rejected_assert_launch_preflight_and_truncation" {
+    // 1. Blood 0.0.26 query-v2 type_mismatch (with wrapper and trailing summary line skipped).
+    let raw_build: str = "blood build failed (exit 1): [check] rejected type_mismatch: expected `u32`, found `bool` (tide_run.bad) at tide-run\\lib.blood:2:24 (expr 0)\n --> tide-run\\lib.blood:2:24\n  |\n2 | priv fn bad() -> u32 { false }\nerror: 1 definition(s) refused\n"
+    let d1: Vec<CliDiag> = Vec.new<CliDiag>()
+    cli_diag_parse_text(raw_build, "build", "marrow", "", 1u8, true, mut d1)
+    assert d1.len() == 1u64
+    assert d1[0u64].stage == "build"
+    assert d1[0u64].source == "blood"
+    assert d1[0u64].severity == "error"
+    assert d1[0u64].code == "type_mismatch"
+    assert d1[0u64].message == "expected `u32`, found `bool` (tide_run.bad)"
+    assert d1[0u64].file == "tide-run/lib.blood"
+    assert d1[0u64].line == 2u64
+    assert d1[0u64].col == 24u64
+
+    // 2. Windows drive letter in span.
+    let .Some((wf, wl, wc)) = cli_diag_parse_span("D:\\work\\tide-run\\lib.blood:14:9") else { assert false; return }
+    assert wf == "D:\\work\\tide-run\\lib.blood" && wl == 14u64 && wc == 9u64
+
+    // 3. `blood test --json` deduplicates `incomplete reach:` against the spanned refusal.
+    let tj: str = "{\"ok\":false,\"choices\":[],\"refusals\":[{\"name\":\"probe.bad\",\"why\":\"incomplete reach: [check] rejected type_mismatch at expression 0: expected `u32`, found `bool` (probe.bad)\"},{\"name\":\"probe.t1\",\"why\":\"[check] rejected type_mismatch: expected `u32`, found `bool` (probe.bad) at lib.blood:2:24 (expr 0)\\n --> lib.blood:2:24\\n  |\\n2 | priv fn bad() -> u32 { false }\"}],\"exit_code\":2}"
+    let d2: Vec<CliDiag> = cli_diag_from_blood_test_json(tj, "", 2u8)
+    assert d2.len() == 1u64
+    assert d2[0u64].code == "type_mismatch" && d2[0u64].file == "lib.blood" && d2[0u64].line == 2u64 && d2[0u64].col == 24u64
+    let inj: str = cli_diag_inject_json_object(tj, d2)
+    assert is_valid_json_text(inj)
+    assert inj.contains("\"refusals\":[") && inj.contains("\"diagnostics\":[{") && inj.contains("\"diagnostics_truncated\":false}")
+
+    // 4. `blood test --json` assertion failure.
+    let aj: str = "{\"ok\":false,\"choices\":[{\"name\":\"probe.boom\",\"path\":\"tests.blood\",\"refusal\":\"\",\"observation\":{\"stop\":\"Failed\",\"detail\":\"blood failure: assert failed in probe:probe.boom (tests.blood:7)\\n1 != 2\\n\"}}],\"refusals\":[],\"exit_code\":1}"
+    let d3: Vec<CliDiag> = cli_diag_from_blood_test_json(aj, "", 1u8)
+    assert d3.len() == 1u64
+    assert d3[0u64].code == "assert_failed" && d3[0u64].file == "tests.blood" && d3[0u64].line == 7u64 && d3[0u64].col == 0u64
+    assert d3[0u64].message.contains("1 != 2")
+
+    // 5. `blood check --json` string-array `diagnostics` replaced without duplicate key.
+    let cj: str = "{\"ok\":false,\"diagnostics\":[\"[check] rejected type_mismatch: expected `u32`, found `bool` (p.bad) at lib.blood:3:5 (expr 0)\"],\"defs\":1}"
+    let d4: Vec<CliDiag> = cli_diag_from_blood_test_json(cj, "", 1u8)
+    let cinj: str = cli_diag_inject_json_object(cj, d4)
+    assert is_valid_json_text(cinj)
+    assert cinj.contains("\"defs\":1,\"diagnostics\":[{\"stage\":\"check\"")
+    assert !cinj.contains("\"diagnostics\":[\"[check]")
+
+    // 6. Compiler launch failure is distinct from a compile error.
+    let d5: Vec<CliDiag> = Vec.new<CliDiag>()
+    cli_diag_parse_text("failed to launch no-such-blood", "check", "blood", "", 127u8, true, mut d5)
+    assert d5.len() == 1u64 && d5[0u64].stage == "launch" && d5[0u64].source == "marrow" && d5[0u64].code == "compiler_launch_failed"
+
+    // 7. Preflight `marrow.blood:4: ...` extracts file and line.
+    let d6: Vec<CliDiag> = Vec.new<CliDiag>()
+    cli_diag_parse_text("tide-run/marrow.blood:4: mod id 'a_b' must match [a-z][a-z0-9-]{1,62}", "build", "marrow", "", 1u8, true, mut d6)
+    assert d6.len() == 1u64 && d6[0u64].stage == "preflight" && d6[0u64].source == "preflight" && d6[0u64].code == "manifest_preflight"
+    assert d6[0u64].file == "tide-run/marrow.blood" && d6[0u64].line == 4u64 && d6[0u64].col == 0u64
+
+    // 8. Truncation cap sets `diagnostics_truncated: true`.
+    let many: Vec<CliDiag> = Vec.new<CliDiag>()
+    let k: u64 = 0u64
+    while k < CLI_DIAG_MAX_ITEMS + 5u64 {
+        many.push(cli_diag_make("check", "marrow", "warning", "", "w${k}", "", 0u64, 0u64))
+        k += 1u64
+    }
+    let mj: str = cli_diag_inject_json_object("{\"ok\":true}", many)
+    assert is_valid_json_text(mj) && mj.ends_with("\"diagnostics_truncated\":true}")
+}

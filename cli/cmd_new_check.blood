@@ -2137,10 +2137,11 @@ priv fn check_emit_stderr_text(s: str) needs { std.sys.Stdio } {
 /// human-readable status line go to stderr so stdout carries only the single JSON report.
 priv fn check_names(blood: str, load_root: str, salt: u64, as_json: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
     let empty: Vec<StagedPathRule> = Vec.new<StagedPathRule>()
-    check_names_with_rules(blood, load_root, salt, as_json, empty.view_of())
+    let diags: Vec<CliDiag> = Vec.new<CliDiag>()
+    check_names_with_rules(blood, load_root, salt, as_json, empty.view_of(), mut diags)
 }
 
-priv fn check_names_with_rules(blood: str, load_root: str, salt: u64, as_json: bool, path_rules: [StagedPathRule]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
+priv fn check_names_with_rules(blood: str, load_root: str, salt: u64, as_json: bool, path_rules: [StagedPathRule], mut diags: Vec<CliDiag>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
     let db: str = temp_stage_dir("names", salt)
     fs_remove_tree_quiet(db)
     defer { fs_remove_tree_quiet(db) }
@@ -2152,6 +2153,9 @@ priv fn check_names_with_rules(blood: str, load_root: str, salt: u64, as_json: b
             check_emit_stderr_text(rw.stderr)
             if rw.code == 0u8 {
                 err_line("names ok: every file parses and every name resolves (types, ownership, and effects need 'marrow check --blood')")
+            } else {
+                let combined: str = if rw.stderr.trim().len() > 0u64 && rw.stdout.trim().len() > 0u64 { "${rw.stdout}\n${rw.stderr}" } else if rw.stderr.trim().len() > 0u64 { rw.stderr.clone() } else { rw.stdout.clone() }
+                cli_diag_parse_text(combined, "names", "blood", "", rw.code, true, mut diags)
             }
         } else {
             test_emit_captured(rw)
@@ -2179,6 +2183,7 @@ priv fn check_run_compiler(
     clean_db: bool,
     sandbox: bool,
     as_json: bool,
+    mut diags: Vec<CliDiag>,
 ) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
     let raw_blood: str = find_blood_exe()
     let blood: str = if fs_exists(raw_blood) { resolve_abs_exec_path(raw_blood) } else { raw_blood }
@@ -2307,7 +2312,7 @@ priv fn check_run_compiler(
         }
     }
     if names_only {
-        return check_names_with_rules(blood, load_root, salt, as_json, path_rules.view_of())
+        return check_names_with_rules(blood, load_root, salt, as_json, path_rules.view_of(), mut diags)
     }
     let bargs: Vec<str> = Vec.new<str>()
     bargs.push("--no-color")
@@ -2325,14 +2330,24 @@ priv fn check_run_compiler(
                 if as_json { check_emit_stderr_text(rw_out) } else { out_str(rw_out) }
             } else {
                 err_line(rw_out.trim())
+                if as_json {
+                    cli_diag_parse_text(rw_out, "check", "blood", "", tres.code, !tres.timed_out, mut diags)
+                }
             }
         }
         if tres.timed_out {
-            err_line("error: blood check timed out after ${SANDBOX_BUILD_TIMEOUT_MS / 1000u64} s (sandbox limit)")
+            let tmsg: str = "blood check timed out after ${SANDBOX_BUILD_TIMEOUT_MS / 1000u64} s (sandbox limit)"
+            err_line("error: ${tmsg}")
+            if as_json {
+                cli_diag_push_dedup(mut diags, cli_diag_make("check", "marrow", "error", "timeout", tmsg, "", 0u64, 0u64))
+            }
         }
         if tres.code == 0u8 {
             if blood_store_detect_workspace_mismatch(tres.output) is .Some(msg) {
                 err_line("error: blood check refused: ${msg}")
+                if as_json {
+                    cli_diag_push_dedup(mut diags, cli_diag_make("check", "marrow", "error", "workspace_mismatch", "blood check refused: ${msg}", "", 0u64, 0u64))
+                }
                 return 1u8
             }
         }
@@ -2344,16 +2359,26 @@ priv fn check_run_compiler(
         if as_json {
             check_emit_stderr_text(rw.stdout)
             check_emit_stderr_text(rw.stderr)
+            if rw.code != 0u8 {
+                let combined: str = if rw.stderr.trim().len() > 0u64 && rw.stdout.trim().len() > 0u64 { "${rw.stdout}\n${rw.stderr}" } else if rw.stderr.trim().len() > 0u64 { rw.stderr.clone() } else { rw.stdout.clone() }
+                cli_diag_parse_text(combined, "check", "blood", "", rw.code, true, mut diags)
+            }
         } else {
             test_emit_captured(rw)
         }
         if check_need_stage && res.code == 0u8 {
             if blood_store_detect_workspace_mismatch(res.stderr) is .Some(msg) {
                 err_line("error: blood check refused: ${msg}")
+                if as_json {
+                    cli_diag_push_dedup(mut diags, cli_diag_make("check", "marrow", "error", "workspace_mismatch", "blood check refused: ${msg}", "", 0u64, 0u64))
+                }
                 return 1u8
             }
             if blood_store_detect_workspace_mismatch(res.stdout) is .Some(msg) {
                 err_line("error: blood check refused: ${msg}")
+                if as_json {
+                    cli_diag_push_dedup(mut diags, cli_diag_make("check", "marrow", "error", "workspace_mismatch", "blood check refused: ${msg}", "", 0u64, 0u64))
+                }
                 return 1u8
             }
         }
@@ -2674,6 +2699,10 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
                         jb.push_u64(edges.len())
                         jb.push_str(",\"cycles\":0,\"upward_deps\":0,\"error\":")
                         json_push_str(mut jb, error)
+                        let pdiags: Vec<CliDiag> = Vec.new<CliDiag>()
+                        cli_diag_parse_text(error, "preflight", "preflight", "manifest_preflight", 1u8, true, mut pdiags)
+                        jb.push_byte(',')
+                        cli_diag_push_fields(mut jb, pdiags)
                         jb.push_byte('}')
                         out_line(bytes_to_str_lossy(jb))
                     } else {
@@ -2696,6 +2725,14 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
             jb.push_u64(edges.len())
             jb.push_str(",\"cycles\":0,\"upward_deps\":0,\"error\":")
             json_push_str(mut jb, msg)
+            let ddiags: Vec<CliDiag> = Vec.new<CliDiag>()
+            let dei: u64 = 0u64
+            while dei < data_errors.len() {
+                cli_diag_push_dedup(mut ddiags, cli_diag_make("data", "marrow", "error", "data_validation", data_errors[dei], "", 0u64, 0u64))
+                dei += 1u64
+            }
+            jb.push_byte(',')
+            cli_diag_push_fields(mut jb, ddiags)
             jb.push_byte('}')
             out_line(bytes_to_str_lossy(jb))
         } else {
@@ -2794,9 +2831,14 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
         }
     }
 
+    let check_diags: Vec<CliDiag> = Vec.new<CliDiag>()
+    if as_json {
+        cli_diag_collect_check_static(strict_wiring, violations, sandbox, sb_violations, asset_report, warnings, mut check_diags)
+    }
     if (strict_wiring && violations.len() > 0u64) || (sandbox && sb_violations.len() > 0u64) || asset_report.error_count > 0u64 {
         if as_json {
-            out_line(format_check_json_with_assets(names.len(), edges.len(), strict_wiring, violations, sandbox, sb_violations, warnings, asset_report))
+            let js: str = format_check_json_with_assets(names.len(), edges.len(), strict_wiring, violations, sandbox, sb_violations, warnings, asset_report)
+            out_line(cli_diag_inject_json_object(js, check_diags))
         }
         return 1u8
     }
@@ -2805,7 +2847,7 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
     let blood_ok: Option<bool> = .None
     let names_ok: Option<bool> = .None
     if run_blood || names_only {
-        rc = check_run_compiler(root, standalone_pkg, names_only, db_arg, clean_db, sandbox, as_json)
+        rc = check_run_compiler(root, standalone_pkg, names_only, db_arg, clean_db, sandbox, as_json, mut check_diags)
         if names_only {
             names_ok = .Some(rc == 0u8)
         } else {
@@ -2813,7 +2855,8 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
         }
     }
     if as_json {
-        out_line(format_check_json_with_compiler(names.len(), edges.len(), strict_wiring, violations, sandbox, sb_violations, warnings, asset_report, blood_ok, names_ok))
+        let js: str = format_check_json_with_compiler(names.len(), edges.len(), strict_wiring, violations, sandbox, sb_violations, warnings, asset_report, blood_ok, names_ok)
+        out_line(cli_diag_inject_json_object(js, check_diags))
     }
     rc
 }
@@ -3266,7 +3309,7 @@ priv fn test_emit_check_failure(
 ) -> u8 needs { std.sys.Process, std.sys.Stdio } {
     if wants_json {
         let jres: CmdResult = test_run_blood_check(abs_blood, db_path, slot_arg, run_cwd, targets, true)
-        test_emit_captured(rewrite_staged_cmd_result(jres, path_rules, true))
+        test_emit_captured_with_diags(rewrite_staged_cmd_result(jres, path_rules, true), true)
         if jres.code != 0u8 { jres.code } else { cres.code }
     } else {
         test_emit_captured(rewrite_staged_cmd_result(cres, path_rules, false))
@@ -3360,7 +3403,7 @@ priv fn test_emit_no_tests(pkg_name: str, wants_json: bool) needs { std.sys.Stdi
         json_push_str(mut jb, pkg_name)
         jb.push_str(",\"message\":")
         json_push_str(mut jb, msg)
-        jb.push_str(",\"listed\":0,\"picked\":0,\"executed\":0,\"cached\":0,\"passed\":0,\"failed\":0,\"skipped\":0,\"refused\":0,\"omitted\":0,\"choices\":[],\"exclusions\":[],\"refusals\":[],\"exit_code\":0}")
+        jb.push_str(",\"listed\":0,\"picked\":0,\"executed\":0,\"cached\":0,\"passed\":0,\"failed\":0,\"skipped\":0,\"refused\":0,\"omitted\":0,\"choices\":[],\"exclusions\":[],\"refusals\":[],\"exit_code\":0,\"diagnostics\":[],\"diagnostics_truncated\":false}")
         out_line(bytes_to_str_lossy(jb))
     } else {
         out_line(msg)
@@ -3506,7 +3549,7 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     match check_mod_dir_manifest_hooks(target_dir) {
         .Ok { .. } => (),
         .Err { error } => {
-            cli_err_out(want_json, error)
+            cli_err_out_with_diag(want_json, error, "preflight", "preflight", "manifest_preflight")
             return 1u8
         },
     }
@@ -3683,7 +3726,7 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             test_emit_no_tests(pkg_name, wants_json)
             return 0u8
         }
-        test_emit_captured(rewrite_staged_cmd_result(res, path_rules.view_of(), wants_json))
+        test_emit_captured_with_diags(rewrite_staged_cmd_result(res, path_rules.view_of(), wants_json), wants_json)
         if res.code == 0u8 {
             if blood_store_detect_workspace_mismatch(res.stderr) is .Some(msg) {
                 cli_err_out(wants_json && res.stdout.len() == 0u64, "blood test refused: ${msg}")
@@ -3696,9 +3739,9 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         }
         return res.code
     }
-    if need_stage {
+    if need_stage || wants_json {
         let res: CmdResult = run_cmd_capture(abs_blood, bargs, run_cwd)
-        test_emit_captured(rewrite_staged_cmd_result(res, path_rules.view_of(), wants_json))
+        test_emit_captured_with_diags(rewrite_staged_cmd_result(res, path_rules.view_of(), wants_json), wants_json)
         if res.code == 0u8 {
             if blood_store_detect_workspace_mismatch(res.stderr) is .Some(msg) {
                 cli_err_out(wants_json && res.stdout.len() == 0u64, "blood test refused: ${msg}")
@@ -3890,6 +3933,12 @@ priv fn cmd_build(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
         json_push_f64(mut jb, dt_ms, 2u8)
         jb.push_str(",\"stderr\":")
         json_push_str(mut jb, failure)
+        let bdiags: Vec<CliDiag> = Vec.new<CliDiag>()
+        if failure.len() > 0u64 {
+            cli_diag_parse_text(failure, "build", "marrow", "", code, true, mut bdiags)
+        }
+        jb.push_byte(',')
+        cli_diag_push_fields(mut jb, bdiags)
         jb.push_str("}")
         out_line(bytes_to_str_lossy(jb))
     } else if code == 0u8 {
