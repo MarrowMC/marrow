@@ -1684,8 +1684,8 @@ public final class RenderpearlTerrainAccel {
                 applyCullHook(st, hook);
             }
             int opaqueCount = st.opaqueCount;
-            if (!DISABLE_FTB_SORT && opaqueCount > 1 && st.curOpaqueUnsorted) {
-                sortOpaqueKeys(st.opaqueSortKeys, opaqueCount);
+            if (!DISABLE_FTB_SORT && opaqueCount > 1 && st.curOpaqueDescents > 0) {
+                sortOpaqueKeys(st.opaqueSortKeys, opaqueCount, st.curOpaqueDescents);
             }
             if (st.curUseSwOcc && st.curCandCount > 0) {
                 runSwOcclusion(st, hook);
@@ -1870,7 +1870,7 @@ public final class RenderpearlTerrainAccel {
                 float distSq = Math.max(0.0f, cx * cx + cy * cy + cz * cz);
                 key |= ((long) Float.floatToRawIntBits(distSq) << 32);
                 if (st.opaqueCount > 0 && key < st.curPrevOpaqueKey) {
-                    st.curOpaqueUnsorted = true;
+                    st.curOpaqueDescents++;
                 }
                 st.curPrevOpaqueKey = key;
             }
@@ -2678,12 +2678,27 @@ public final class RenderpearlTerrainAccel {
     }
 
     /**
-     * Sorts front-to-back opaque section keys. Uses insertion sort for small or nearly-sorted
-     * arrays (with a bounded shift budget) and falls back to {@link Arrays#sort} otherwise.
+     * Sorts front-to-back opaque section keys without a pre-counted descent hint. Uses insertion
+     * sort for small or nearly-sorted arrays (with a progressive shift budget) and falls back to
+     * {@link Arrays#sort} otherwise.
      */
-    private static void sortOpaqueKeys(long[] arr, int len) {
+    static void sortOpaqueKeys(long[] arr, int len) {
+        sortOpaqueKeys(arr, len, 0);
+    }
+
+    /**
+     * Sorts front-to-back opaque section keys using the adjacent descent count recorded during
+     * candidate collection. Skips the insertion-sort pass immediately when {@code len > 64} and
+     * more than {@code len / 8} adjacent pairs descend, preserving natural runs for
+     * {@link Arrays#sort} and avoiding wasted shifts under the dispatcher lock.
+     */
+    static void sortOpaqueKeys(long[] arr, int len, int descents) {
         if (len <= 48) {
             insertionSortKeys(arr, len, Integer.MAX_VALUE);
+            return;
+        }
+        if (len > 64 && descents > (len >>> 3)) {
+            Arrays.sort(arr, 0, len);
             return;
         }
         if (!insertionSortKeys(arr, len, len << 2)) {
@@ -2691,7 +2706,8 @@ public final class RenderpearlTerrainAccel {
         }
     }
 
-    private static boolean insertionSortKeys(long[] arr, int len, int maxShifts) {
+    static boolean insertionSortKeys(long[] arr, int len, int maxShifts) {
+        boolean bounded = maxShifts < Integer.MAX_VALUE;
         int shifts = 0;
         for (int i = 1; i < len; i++) {
             long v = arr[i];
@@ -2705,7 +2721,7 @@ public final class RenderpearlTerrainAccel {
                 shifts++;
             } while (j >= 0 && arr[j] > v);
             arr[j + 1] = v;
-            if (shifts > maxShifts) {
+            if (bounded && (shifts > maxShifts || shifts > 64 + (i << 2))) {
                 return false;
             }
         }
@@ -7962,7 +7978,8 @@ public final class RenderpearlTerrainAccel {
         long curVisEpoch, curMeshEpoch, curDirtyEpoch, curOccInvEpoch, curOccNs;
         boolean curReuseOcc, curSwOccSkipped, curOccStale, curForceFreshOcc, curTranslating, curUsedChunkBelow;
         boolean curAnyFading, curAnyUncompiled, curHasKeepMask, curUsedBelowExtend, curHadFadingOccluder;
-        boolean curOpaqueUnsorted, curEyeAtOrigin, curPadFrustum, curNearFarCulled;
+        boolean curEyeAtOrigin, curPadFrustum, curNearFarCulled;
+        int curOpaqueDescents;
         long curPrevOpaqueKey;
         int curCandCount, curTransCount, curMaxIndices, curTotalGroups;
         int curVisited, curNonEmpty, curFrustumCulled, curFogCulled, curOccCulled, curOccBoxes;
@@ -8115,7 +8132,7 @@ public final class RenderpearlTerrainAccel {
             curForceFreshOcc = forceFreshOcc;
             forceFreshOcc = false;
             animCount = 0;
-            curOpaqueUnsorted = false;
+            curOpaqueDescents = 0;
             curNearFarCulled = false;
             curValidMin[0] = Double.NEGATIVE_INFINITY;
             curValidMin[1] = Double.NEGATIVE_INFINITY;

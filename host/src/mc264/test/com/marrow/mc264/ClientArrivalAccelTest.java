@@ -611,12 +611,84 @@ public final class ClientArrivalAccelTest {
         }
     }
 
+    private static void testOpaqueKeySortDisorder() {
+        // #3522: Exact order/tie parity against Arrays.sort across small, nearly-sorted, ring,
+        // row-major grid, reversed, and swapped-half layouts for both 2-arg and 3-arg entrypoints.
+        for (int n : new int[] { 0, 1, 2, 48, 49, 64, 65, 256, 1024 }) {
+            for (int shape = 0; shape < 5; shape++) {
+                long[] src = new long[n];
+                if (shape == 2) {
+                    int side = Math.max(1, (int) Math.ceil(Math.sqrt(n)));
+                    for (int i = 0; i < n; i++) {
+                        float dx = ((i % side) - side / 2) * 16.0f;
+                        float dz = -(i / side) * 16.0f;
+                        src[i] = ((long) Float.floatToRawIntBits(dx * dx + dz * dz) << 32) | i;
+                    }
+                } else {
+                    int i = 0;
+                    for (int r = 0; i < n; r++) {
+                        for (int x = -r; x <= r && i < n; x++) {
+                            float dx = x * 16.0f;
+                            float dz = (Math.abs(x) - r) * 16.0f;
+                            src[i] = ((long) Float.floatToRawIntBits(dx * dx + dz * dz) << 32) | i;
+                            i++;
+                        }
+                    }
+                    if (shape == 0 && n >= 2) {
+                        Arrays.sort(src);
+                        long tmp = src[0]; src[0] = src[1]; src[1] = tmp;
+                        for (int k = 0; k < n; k++) src[k] = (src[k] & ~0xFFFFFFFFL) | k;
+                    } else if (shape == 3) {
+                        Arrays.sort(src);
+                        for (int l = 0, r = n - 1; l < r; l++, r--) {
+                            long tmp = src[l]; src[l] = src[r]; src[r] = tmp;
+                        }
+                        for (int k = 0; k < n; k++) src[k] = (src[k] & ~0xFFFFFFFFL) | k;
+                    } else if (shape == 4 && n >= 4) {
+                        Arrays.sort(src);
+                        int half = n >>> 1;
+                        long[] rot = new long[n];
+                        System.arraycopy(src, half, rot, 0, n - half);
+                        System.arraycopy(src, 0, rot, n - half, half);
+                        for (int k = 0; k < n; k++) src[k] = (rot[k] & ~0xFFFFFFFFL) | k;
+                    }
+                }
+                int desc = 0;
+                for (int i = 1; i < n; i++) {
+                    if (src[i] < src[i - 1]) desc++;
+                }
+                long[] ref = src.clone();
+                Arrays.sort(ref);
+                long[] a2 = src.clone();
+                RenderpearlTerrainAccel.sortOpaqueKeys(a2, n);
+                check(Arrays.equals(a2, ref), "sortOpaqueKeys(2) parity shape=" + shape + " n=" + n);
+                long[] a3 = src.clone();
+                RenderpearlTerrainAccel.sortOpaqueKeys(a3, n, desc);
+                check(Arrays.equals(a3, ref), "sortOpaqueKeys(3) parity shape=" + shape + " n=" + n);
+            }
+        }
+        // Progressive prefix budget aborts reversed 1,024-key input well before the full 4,096 budget,
+        // leaving the tail untouched, while a single inversion completes in insertion sort.
+        long[] rev = new long[1024];
+        for (int i = 0; i < 1024; i++) rev[i] = ((long) (1024 - i) << 32) | i;
+        long tailSentinel = rev[32];
+        check(!RenderpearlTerrainAccel.insertionSortKeys(rev, 1024, 1024 << 2),
+            "reversed 1024 aborts bounded insertion sort");
+        check(rev[32] == tailSentinel, "reversed 1024 aborts before touching index 32");
+        long[] oneInv = new long[1024];
+        for (int i = 0; i < 1024; i++) oneInv[i] = ((long) i << 32) | i;
+        long t = oneInv[500]; oneInv[500] = oneInv[501]; oneInv[501] = t;
+        check(RenderpearlTerrainAccel.insertionSortKeys(oneInv, 1024, 1024 << 2),
+            "single-inversion 1024 stays on insertion sort");
+    }
+
     /** Test suite entrypoint invoked by {@code build-core.sh} and {@code build-core.ps1}. */
     public static void main(String[] args) {
         testLightPollBudget();
         testVisibilityParity();
         testTaskQueueScoring();
         testQueueGateAndEmptyPoll();
+        testOpaqueKeySortDisorder();
         System.out.println("[ClientArrivalAccelTest] OK (" + checks + " checks)");
     }
 }
