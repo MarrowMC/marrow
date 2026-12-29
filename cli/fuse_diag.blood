@@ -1897,6 +1897,8 @@ priv struct FuseTimeoutDiag {
     pub hint: str
     /// Stage timings recorded up to and including the timed-out stage.
     pub timings: FuseTimings
+    /// Optional indicator of whether a retry reuses the staged workspace directory.
+    pub stage_reused_on_retry: Option<bool> = .None
 }
 
 /// Context describing the active sandboxed build stage and cache/DB state for timeout reporting.
@@ -1971,6 +1973,10 @@ priv fn fuse_format_timeout_error(label: str, diag: FuseTimeoutDiag, detail: str
     if diag.stage == "export_content" {
         b.push_str(", compile_blood=${fmt_f64_2(fuse_ns_to_ms(diag.timings.compile_blood_ns))} ms")
     }
+    if diag.stage_reused_on_retry is .Some(sr) {
+        b.push_str(", stage_reused_on_retry=")
+        b.push_str(if sr { "true" } else { "false" })
+    }
     b.push_str("]; hint: ")
     b.push_str(diag.hint)
     if detail.len() > 0u64 {
@@ -1982,33 +1988,59 @@ priv fn fuse_format_timeout_error(label: str, diag: FuseTimeoutDiag, detail: str
 
 /// Formats a `marrow fuse --json` failure document, attaching structured `timeout` and
 /// `timings_ms` fields when a sandboxed stage timed out.
+/// Appends `"timeout":{...},"timings_ms":{...}` (without a leading comma) to `jb`.
+priv fn fuse_json_push_timeout_fields(mut jb: std.bytes.Bytes, d: FuseTimeoutDiag) {
+    jb.push_str("\"timeout\":{\"stage\":")
+    json_push_str(mut jb, d.stage)
+    jb.push_str(",\"profile\":")
+    json_push_str(mut jb, d.profile)
+    jb.push_str(",\"elapsed_ms\":")
+    jb.push_u64(d.elapsed_ms)
+    jb.push_str(",\"budget_ms\":")
+    jb.push_u64(d.budget_ms)
+    jb.push_str(",\"db_status\":")
+    json_push_str(mut jb, d.db_status)
+    jb.push_str(",\"db_explicit\":")
+    jb.push_str(if d.db_explicit { "true" } else { "false" })
+    if d.db_explicit && d.db_path.len() > 0u64 {
+        jb.push_str(",\"db_path\":")
+        json_push_str(mut jb, d.db_path)
+    }
+    jb.push_str(",\"cache_status\":")
+    json_push_str(mut jb, d.cache_status)
+    if d.stage_reused_on_retry is .Some(sr) {
+        jb.push_str(",\"stage_reused_on_retry\":")
+        jb.push_str(if sr { "true" } else { "false" })
+    }
+    jb.push_str(",\"hint\":")
+    json_push_str(mut jb, d.hint)
+    jb.push_str("},\"timings_ms\":")
+    fuse_json_push_timings(mut jb, d.timings)
+}
+
+/// Injects structured `timeout` and `timings_ms` fields before the closing `}` of `json_text`
+/// when `timeout_opt` is `.Some`; returns `json_text` unchanged otherwise.
+priv fn fuse_inject_timeout_json(json_text: str, timeout_opt: Option<FuseTimeoutDiag>) -> str {
+    let .Some(d) = timeout_opt else { return json_text.clone() }
+    let t: str = json_text.trim().clone()
+    if t.len() < 2u64 || t.byte(0u64) != '{' || t.byte(t.len() - 1u64) != '}' {
+        return json_text.clone()
+    }
+    let jb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(t.len() + 384u64)
+    jb.push_str(t[0u64..(t.len() - 1u64)])
+    jb.push_byte(',')
+    fuse_json_push_timeout_fields(mut jb, d)
+    jb.push_byte('}')
+    bytes_to_str_lossy(jb)
+}
+
 priv fn fuse_format_error_json(err: str, timeout_opt: Option<FuseTimeoutDiag>) -> str {
     let jb: std.bytes.Bytes = std.bytes.Bytes.new()
     jb.push_str("{\"ok\":false,\"error\":")
     json_push_str(mut jb, err)
     if timeout_opt is .Some(d) {
-        jb.push_str(",\"timeout\":{\"stage\":")
-        json_push_str(mut jb, d.stage)
-        jb.push_str(",\"profile\":")
-        json_push_str(mut jb, d.profile)
-        jb.push_str(",\"elapsed_ms\":")
-        jb.push_u64(d.elapsed_ms)
-        jb.push_str(",\"budget_ms\":")
-        jb.push_u64(d.budget_ms)
-        jb.push_str(",\"db_status\":")
-        json_push_str(mut jb, d.db_status)
-        jb.push_str(",\"db_explicit\":")
-        jb.push_str(if d.db_explicit { "true" } else { "false" })
-        if d.db_explicit && d.db_path.len() > 0u64 {
-            jb.push_str(",\"db_path\":")
-            json_push_str(mut jb, d.db_path)
-        }
-        jb.push_str(",\"cache_status\":")
-        json_push_str(mut jb, d.cache_status)
-        jb.push_str(",\"hint\":")
-        json_push_str(mut jb, d.hint)
-        jb.push_str("},\"timings_ms\":")
-        fuse_json_push_timings(mut jb, d.timings)
+        jb.push_byte(',')
+        fuse_json_push_timeout_fields(mut jb, d)
     }
     jb.push_byte('}')
     bytes_to_str_lossy(jb)

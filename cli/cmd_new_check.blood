@@ -2177,6 +2177,45 @@ priv fn check_names_with_rules(blood: str, load_root: str, salt: u64, as_json: b
     rc
 }
 
+/// Builds the shared `FuseTimeoutDiag` and human-readable message for a timed-out
+/// sandboxed `marrow check --blood` invocation (#3288). Returns `.None` when `!tres.timed_out`.
+priv fn check_build_timeout_diag(
+    tres: TimedCmdResult,
+    elapsed_ns: u64,
+    budget_ms: u64,
+    db_status: str,
+    db_explicit: bool,
+    db_arg: str,
+    stage_reused_on_retry: bool,
+    validate_ns: u64,
+    stage_ns: u64,
+) -> Option<(FuseTimeoutDiag, str)> {
+    if !tres.timed_out {
+        return .None
+    }
+    let timings: FuseTimings = fuse_timings_zero()
+    timings.discover_solve_ns = validate_ns
+    timings.stage_workspace_ns = stage_ns
+    timings.compile_blood_ns = elapsed_ns
+    timings.total_ns = validate_ns + stage_ns + elapsed_ns
+    let shown_db: str = if db_explicit { db_arg.clone() } else { "" }
+    let td: FuseTimeoutDiag = FuseTimeoutDiag {
+        stage: "blood_check"
+        profile: "check"
+        elapsed_ms: elapsed_ns / 1_000_000u64
+        budget_ms: budget_ms
+        db_status: db_status.clone()
+        db_explicit: db_explicit
+        db_path: shown_db.clone()
+        cache_status: "disabled"
+        hint: fuse_timeout_retry_hint("blood_check", "check", db_explicit, shown_db)
+        timings: timings
+        stage_reused_on_retry: .Some(stage_reused_on_retry)
+    }
+    let msg: str = fuse_format_timeout_error("blood check", td, "")
+    .Some((move td, move msg))
+}
+
 /// Runs the `--blood` or `--names` compiler pass for `cmd_check`. When `as_json` is `true`, all
 /// compiler output and diagnostics are routed to stderr so `cmd_check` can emit one JSON document
 /// on stdout after inspecting the returned exit status.
@@ -2189,7 +2228,9 @@ priv fn check_run_compiler(
     sandbox: bool,
     exclude_tests: bool,
     as_json: bool,
+    validate_ns: u64,
     mut diags: Vec<CliDiag>,
+    mut timeout_out: Option<FuseTimeoutDiag>,
 ) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
     let raw_blood: str = find_blood_exe()
     let blood: str = if fs_exists(raw_blood) { resolve_abs_exec_path(raw_blood) } else { raw_blood }
@@ -2226,6 +2267,8 @@ priv fn check_run_compiler(
     if store_sdk_root.len() == 0u64 && is_sdk_root(root) {
         store_sdk_root = resolve_abs_path(root)
     }
+    let db_explicit: bool = db_arg.len() > 0u64
+    let explicit_had_entries: bool = if db_explicit { fuse_db_dir_has_entries(db_arg) } else { false }
     let lease: BloodStoreLease = if names_only {
         blood_store_noop_lease()
     } else {
@@ -2248,6 +2291,8 @@ priv fn check_run_compiler(
     }
     let db: str = lease.db_path.clone()
     let db_is_temp: bool = lease.kind is .Temp
+    let db_had_entries: bool = if db_explicit { explicit_had_entries } else { fuse_db_dir_has_entries(db) }
+    let db_status: str = fuse_classify_db_status(db_is_temp, clean_db, db_had_entries)
     defer { blood_store_release(move lease) }
     let stage_cleanup: str = ""
     defer {
@@ -2256,9 +2301,12 @@ priv fn check_run_compiler(
         }
     }
     let path_rules: Vec<StagedPathRule> = Vec.new<StagedPathRule>()
+    let stage_reused_on_retry: bool = false
+    let t_stage0: u64 = std.sys.Clock.now()
     if check_need_stage {
         let sdk_root: str = check_sdk_root
         let reuse_stage: bool = !names_only && db.len() > 0u64 && !db_is_temp && !sandbox
+        stage_reused_on_retry = reuse_stage
         let stage_dir: str = if !names_only && db.len() > 0u64 {
             let prep: Result<str, str> = if reuse_stage {
                 blood_store_prepare_reusable_stage_dir(db, clean_db)
@@ -2323,6 +2371,7 @@ priv fn check_run_compiler(
             run_target = staged.mods[0u64].pkg_name.clone()
         }
     }
+    let stage_ns: u64 = if check_need_stage { fuse_elapsed_ns(t_stage0, std.sys.Clock.now()) } else { 0u64 }
     if names_only {
         return check_names_with_rules(blood, load_root, salt, as_json, path_rules.view_of(), mut diags)
     }
@@ -2335,7 +2384,9 @@ priv fn check_run_compiler(
     }
     if sandbox {
         let env: Vec<str> = sandbox_blood_env()
+        let t_run0: u64 = std.sys.Clock.now()
         let tres: TimedCmdResult = run_cmd_capture_env_timeout(blood, bargs, run_cwd, .Some(move env), SANDBOX_BUILD_TIMEOUT_MS)
+        let run_ns: u64 = fuse_elapsed_ns(t_run0, std.sys.Clock.now())
         if tres.output.len() > 0u64 {
             let rw_out: str = rewrite_staged_diag_text(tres.output, path_rules.view_of())
             if tres.code == 0u8 {
@@ -2347,12 +2398,12 @@ priv fn check_run_compiler(
                 }
             }
         }
-        if tres.timed_out {
-            let tmsg: str = "blood check timed out after ${SANDBOX_BUILD_TIMEOUT_MS / 1000u64} s (sandbox limit)"
+        if check_build_timeout_diag(tres, run_ns, SANDBOX_BUILD_TIMEOUT_MS, db_status, db_explicit, db_arg, stage_reused_on_retry, validate_ns, stage_ns) is .Some((td, tmsg)) {
             err_line("error: ${tmsg}")
             if as_json {
-                cli_diag_push_dedup(mut diags, cli_diag_make("check", "marrow", "error", "timeout", tmsg, "", 0u64, 0u64))
+                cli_diag_push_dedup(mut diags, cli_diag_make("blood_check", "marrow", "error", "timeout", tmsg, "", 0u64, 0u64))
             }
+            timeout_out = .Some(move td)
         }
         if tres.code == 0u8 {
             if blood_store_detect_workspace_mismatch(tres.output) is .Some(msg) {
@@ -2400,6 +2451,7 @@ priv fn check_run_compiler(
 }
 
 priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
+    let t_check0: u64 = std.sys.Clock.now()
     let root: str = "."
     let run_blood: bool = false
     let names_only: bool = false
@@ -2922,8 +2974,10 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
     let rc: u8 = 0u8
     let blood_ok: Option<bool> = .None
     let names_ok: Option<bool> = .None
+    let timeout_diag: Option<FuseTimeoutDiag> = .None
     if run_blood || names_only {
-        rc = check_run_compiler(root, standalone_pkg, names_only, db_arg, clean_db, sandbox, exclude_tests, as_json, mut check_diags)
+        let validate_ns: u64 = fuse_elapsed_ns(t_check0, std.sys.Clock.now())
+        rc = check_run_compiler(root, standalone_pkg, names_only, db_arg, clean_db, sandbox, exclude_tests, as_json, validate_ns, mut check_diags, mut timeout_diag)
         if names_only {
             names_ok = .Some(rc == 0u8)
         } else {
@@ -2932,7 +2986,8 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
     }
     if as_json {
         let js: str = format_check_json_with_compiler(names.len(), edges.len(), strict_wiring, violations, sandbox, sb_violations, warnings, asset_report, blood_ok, names_ok)
-        out_line(cli_diag_inject_json_object(cli_inject_assets_zips_json(js, assets_zip_metas), check_diags))
+        let js_t: str = fuse_inject_timeout_json(cli_inject_assets_zips_json(js, assets_zip_metas), timeout_diag)
+        out_line(cli_diag_inject_json_object(js_t, check_diags))
     }
     rc
 }

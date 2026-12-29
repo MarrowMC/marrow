@@ -1359,3 +1359,47 @@ test "sandbox_exclude_tests_allows_test_caps_and_test_blocks_only" {
     scan_sandbox_blood_source_opts(unclosed, "tests.blood", true, mut v_unc)
     assert v_unc.len() >= 1u64 && v_unc[0u64].rule == "unterminated_literal"
 }
+
+test "issue_3288_check_blood_sandbox_timeout_diagnostics" {
+    // Non-timed-out result produces no timeout diagnostic and leaves JSON unchanged.
+    let ok_res: TimedCmdResult = TimedCmdResult { code: 0u8, output: "", timed_out: false, truncated: false }
+    assert check_build_timeout_diag(ok_res, 500_000_000u64, SANDBOX_BUILD_TIMEOUT_MS, "warm", true, "mod-db", false, 10_000_000u64, 20_000_000u64) is .None
+    assert fuse_inject_timeout_json("{\"ok\":true}", .None) == "{\"ok\":true}"
+
+    // Timed-out cold explicit --db preserves legacy prefix and emits matching human + JSON fields.
+    let to_res: TimedCmdResult = TimedCmdResult { code: 124u8, output: "", timed_out: true, truncated: false }
+    let .Some((td_cold, msg_cold)) = check_build_timeout_diag(
+        to_res, 60_125_000_000u64, SANDBOX_BUILD_TIMEOUT_MS, "cold", true, "mod-db", false, 15_000_000u64, 250_000_000u64,
+    ) else { assert false; return }
+    assert msg_cold.starts_with("blood check timed out after 60 s (sandbox limit)")
+    assert msg_cold.contains("stage=blood_check")
+    assert msg_cold.contains("elapsed=60125 ms")
+    assert msg_cold.contains("budget=60000 ms")
+    assert msg_cold.contains("db=cold (--db mod-db)")
+    assert msg_cold.contains("stage_reused_on_retry=false")
+    assert msg_cold.contains("reusing --db mod-db")
+
+    let j_cold: str = fuse_inject_timeout_json("{\"ok\":false,\"blood_ok\":false}", .Some(td_cold))
+    assert is_valid_json_text(j_cold)
+    assert j_cold.contains("\"timeout\":{\"stage\":\"blood_check\",\"profile\":\"check\",\"elapsed_ms\":60125,\"budget_ms\":60000,\"db_status\":\"cold\",\"db_explicit\":true,\"db_path\":\"mod-db\"")
+    assert j_cold.contains("\"stage_reused_on_retry\":false")
+    assert j_cold.contains("\"timings_ms\":{")
+
+    // Timed-out ephemeral implicit DB omits db_path completely (no private/machine temp path).
+    let .Some((td_eph, msg_eph)) = check_build_timeout_diag(
+        to_res, 60_001_000_000u64, SANDBOX_BUILD_TIMEOUT_MS, "ephemeral", false, "internal-temp-secret", false, 5_000_000u64, 100_000_000u64,
+    ) else { assert false; return }
+    assert msg_eph.contains("db=ephemeral") && !msg_eph.contains("internal-temp-secret")
+    let j_eph: str = fuse_inject_timeout_json("{\"ok\":false,\"blood_ok\":false}", .Some(td_eph))
+    assert is_valid_json_text(j_eph)
+    assert j_eph.contains("\"db_status\":\"ephemeral\",\"db_explicit\":false")
+    assert !j_eph.contains("db_path") && !j_eph.contains("internal-temp-secret")
+
+    // Timed-out warm explicit DB reports warm and stage_reused_on_retry=true when reused.
+    let .Some((td_warm, msg_warm)) = check_build_timeout_diag(
+        to_res, 60_010_000_000u64, SANDBOX_BUILD_TIMEOUT_MS, "warm", true, "mod-db", true, 1_000_000u64, 2_000_000u64,
+    ) else { assert false; return }
+    assert msg_warm.contains("db=warm") && msg_warm.contains("stage_reused_on_retry=true")
+    let j_warm: str = fuse_inject_timeout_json("{\"ok\":false}", .Some(td_warm))
+    assert is_valid_json_text(j_warm) && j_warm.contains("\"db_status\":\"warm\"") && j_warm.contains("\"stage_reused_on_retry\":true")
+}
