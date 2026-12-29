@@ -2792,10 +2792,23 @@ public final class Mc264HooksTest {
         check(new PendingBakeQueue.BakeReq(5, 50L).equals(q.poll()), "slot 5 remains second after remove");
         check(q.isEmpty(), "queue empty after draining remaining slots");
 
+        // remove() on head, tail, and sole element, followed by re-enqueue at tail.
+        check(q.enqueue(10, 100L) && q.enqueue(11, 110L) && q.enqueue(12, 120L), "enqueue for head/tail remove");
+        check(q.remove(10) && q.remove(12) && q.size() == 1, "remove head and tail");
+        check(q.enqueue(10, 101L) && q.size() == 2, "re-enqueue removed head");
+        check(new PendingBakeQueue.BakeReq(11, 110L).equals(q.poll()), "middle slot 11 promoted to head");
+        check(new PendingBakeQueue.BakeReq(10, 101L).equals(q.poll()), "re-enqueued slot 10 at tail");
+        check(q.enqueue(7, 70L) && q.remove(7) && q.isEmpty() && q.poll() == null, "remove sole element");
+        check(q.enqueue(7, 71L) && new PendingBakeQueue.BakeReq(7, 71L).equals(q.poll()), "re-enqueue after sole remove");
+
         // clear() resets entries and volatile size.
         check(q.enqueue(1, 7L) && q.enqueue(4095, 8L), "enqueue before clear");
         q.clear();
         check(q.isEmpty() && q.size() == 0 && q.poll() == null, "clear empties queue");
+        check(q.enqueue(4095, 9L) && q.enqueue(1, 10L)
+            && new PendingBakeQueue.BakeReq(4095, 9L).equals(q.poll())
+            && new PendingBakeQueue.BakeReq(1, 10L).equals(q.poll())
+            && q.isEmpty(), "re-enqueue after clear preserves fresh FIFO order");
 
         // Concurrent producer/consumer preserves cap and terminates cleanly with no corrupt entries.
         PendingBakeQueue cq = new PendingBakeQueue(64);
