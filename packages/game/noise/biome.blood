@@ -16,9 +16,14 @@ pub fn quantize_climate(v: f64) -> i32 {
     (c * CLIMATE_SCALE).to_i32()
 }
 
+@budget(max_heap_allocs: 0)
 priv fn sat_square_i64(d: i64) -> i64 {
+    if d == std.i64.MIN {
+        return std.i64.MAX
+    }
     let ad: i64 = if d < 0i64 { -d } else { d }
-    if ad >= SQRT_I64_MAX {
+    // SQRT_I64_MAX (3_037_000_499)^2 == 9_223_372_030_926_249_001 <= std.i64.MAX.
+    if ad > SQRT_I64_MAX {
         std.i64.MAX
     } else {
         ad * ad

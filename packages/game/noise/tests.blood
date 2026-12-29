@@ -1629,3 +1629,50 @@ test "issue_3002_checked_jigsaw_alignment_rejects_incompatible_faces" {
     assert align_jigsaw_checked(parent, 6u8, child, FACE_UP) is .None
     assert align_jigsaw_in_box_checked(parent, FACE_DOWN, child, 7u8, 3i16, 11i16) is .None
 }
+
+test "issue_3062_climate_distance_exact_at_sqrt_i64_max" {
+    let z: ClimateSpan = ClimateSpan.point(0i32)
+    let p: ClimatePoint = ClimatePoint {
+        temp: -1518500249i32, humid: 0i32, cont: 0i32,
+        erosion: 0i32, depth: 0i32, weird: 0i32, offset: 0i32,
+    }
+    let exact_sq: i64 = 9223372030926249001i64
+    let far: ClimateRange = ClimateRange {
+        temp: ClimateSpan.point(1518500251i32),
+        humid: z, cont: z, erosion: z, depth: z, weird: z, offset: 0i32,
+    }
+    let edge: ClimateRange = ClimateRange {
+        temp: ClimateSpan.point(1518500250i32),
+        humid: z, cont: z, erosion: z, depth: z, weird: z, offset: 0i32,
+    }
+    let nearer: ClimateRange = ClimateRange {
+        temp: ClimateSpan.point(1518500249i32),
+        humid: z, cont: z, erosion: z, depth: z, weird: z, offset: 0i32,
+    }
+    assert far.temp.distance(p.temp) == 3037000500i64
+    assert far.squared_distance(p) == std.i64.MAX
+    assert edge.temp.distance(p.temp) == 3037000499i64
+    assert edge.squared_distance(p) == exact_sq
+    assert nearer.squared_distance(p) == 3037000498i64 * 3037000498i64
+
+    // Both signs via ClimatePoint.squared_distance, plus multi-axis sum saturation.
+    let q_edge: ClimatePoint = ClimatePoint { temp: 1518500250i32, ..p }
+    let q_far: ClimatePoint = ClimatePoint { temp: 1518500251i32, ..p }
+    assert p.squared_distance(q_edge) == exact_sq
+    assert q_edge.squared_distance(p) == exact_sq
+    assert p.squared_distance(q_far) == std.i64.MAX
+    assert q_far.squared_distance(p) == std.i64.MAX
+    let q_sum_ov: ClimatePoint = ClimatePoint { temp: 1518500250i32, humid: 100000i32, ..p }
+    assert p.squared_distance(q_sum_ov) == std.i64.MAX
+
+    // BiomeIndex.find picks the nearer exact-square target over an earlier saturated target,
+    // and keeps first-match tie-breaking on equal distances.
+    let idx: BiomeIndex = BiomeIndex.new(0u16)
+    idx.add(far, 1u16)
+    idx.add(edge, 2u16)
+    assert idx.find(p) == 2u16
+    idx.add(edge, 4u16)
+    assert idx.find(p) == 2u16
+    idx.add(nearer, 3u16)
+    assert idx.find(p) == 3u16
+}
