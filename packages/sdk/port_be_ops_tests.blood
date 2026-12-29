@@ -1599,6 +1599,51 @@ test "issue_1986_container_unpack_loot_simhost" {
     }
 }
 
+test "issue_2529_simhost_face_none_rejects_sided_storage_port" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    let item: resource.ResourceKey = resource.key_new(.Item, 5u32, 0u32)
+    let item_mask: u8 = resource.kind_mask_bit(.Item)
+
+    // Top-only (FACE_UP = 1, mask = 1 << 1 = 2) sided port and an all-faces (0x3F) unsided port.
+    sim_add_storage_port(s, 0i32, 1i32, 64i32, 1i32, 1u8 << prim.FACE_UP, item_mask, 1u64, 64i64)
+    sim_add_storage_port(s, 0i32, 2i32, 64i32, 1i32, 0x3Fu8, item_mask, 1u64, 64i64)
+
+    provide { SimHost(s) } {
+        let pi_up: PortInfo = WorldRead.port_info(0i32, 1i32, 64i32, 1i32, prim.FACE_UP) ?? port_info_empty()
+        assert pi_up.sided && pi_up.slot_count == 1u16
+        let pi_none: PortInfo = WorldRead.port_info(0i32, 1i32, 64i32, 1i32, prim.FACE_NONE) ?? port_info_empty()
+        assert pi_none.sided && pi_none.slot_count == 1u16
+
+        // Insert through FACE_UP succeeds; FACE_DOWN and FACE_NONE reject reads and transfers.
+        assert WorldWrite.storage_transfer(0i32, 1i32, 64i32, 1i32, prim.FACE_UP, item, 10i64, false).moved == 10i64
+        assert WorldWrite.storage_transfer(0i32, 1i32, 64i32, 1i32, prim.FACE_DOWN, item, -4i64, false).moved == 0i64
+        assert stack_handle_is_empty(WorldRead.port_slot_get(0i32, 1i32, 64i32, 1i32, prim.FACE_NONE, 0u16))
+        let sim_ex: TransferResult = WorldWrite.storage_transfer(0i32, 1i32, 64i32, 1i32, prim.FACE_NONE, item, -4i64, true)
+        assert sim_ex.moved == 0i64 && sim_ex.remaining == -4i64
+        let ex: TransferResult = WorldWrite.storage_transfer(0i32, 1i32, 64i32, 1i32, prim.FACE_NONE, item, -4i64, false)
+        assert ex.moved == 0i64 && ex.remaining == -4i64
+        let ins: TransferResult = WorldWrite.storage_transfer(0i32, 1i32, 64i32, 1i32, prim.FACE_NONE, item, 3i64, false)
+        assert ins.moved == 0i64 && ins.remaining == 3i64
+        assert WorldRead.port_slot_get(0i32, 1i32, 64i32, 1i32, prim.FACE_UP, 0u16).amount == 10i64
+
+        // Container-level inspection still sees the sided storage port.
+        let lt: [u8; 8] = [0u8; 8]
+        let ci: ContainerInfo = WorldRead.container_info(0i32, 1i32, 64i32, 1i32, 0u32, mut lt) ?? container_info_empty()
+        assert ci.slot_count == 1u32 && (ci.flags & CONTAINER_FLAG_IS_SIDED) != 0u32
+        assert WorldRead.container_slot_get(0i32, 1i32, 64i32, 1i32, 0u16).amount == 10i64
+
+        // Unsided (0x3F) port still accepts FACE_NONE reads and transfers.
+        let pi_u: PortInfo = WorldRead.port_info(0i32, 2i32, 64i32, 1i32, prim.FACE_NONE) ?? port_info_empty()
+        assert !pi_u.sided && pi_u.slot_count == 1u16
+        assert WorldWrite.storage_transfer(0i32, 2i32, 64i32, 1i32, prim.FACE_NONE, item, 8i64, false).moved == 8i64
+        assert WorldRead.port_slot_get(0i32, 2i32, 64i32, 1i32, prim.FACE_NONE, 0u16).amount == 8i64
+        assert WorldWrite.storage_transfer(0i32, 2i32, 64i32, 1i32, prim.FACE_NONE, item, -3i64, false).moved == -3i64
+        assert WorldRead.port_slot_get(0i32, 2i32, 64i32, 1i32, prim.FACE_NONE, 0u16).amount == 5i64
+    }
+}
+
 test "issue_2441_sim_container_slot_name_clears_on_slot_reuse" {
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
     defer sim_close(move s)

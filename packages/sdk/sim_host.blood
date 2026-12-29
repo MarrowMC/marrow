@@ -4545,13 +4545,29 @@ priv fn find_port_idx(st: SimState, dim: i32, x: i32, y: i32, z: i32, face: u8) 
         let p_z: i32 = st.storage_ports[i].z
         let mask: u8 = st.storage_ports[i].face_mask
         let face_ok: bool = if face == prim.FACE_NONE {
-            mask != 0u8
+            mask == 0x3Fu8
         } else if face < 6u8 {
             (mask & (1u8 << face)) != 0u8
         } else {
             false
         }
         if p_dim == dim && p_x == x && p_y == y && p_z == z && face_ok {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn find_any_port_idx(st: SimState, dim: i32, x: i32, y: i32, z: i32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < st.storage_ports.len() {
+        if st.storage_ports[i].dim == dim
+            && st.storage_ports[i].x == x
+            && st.storage_ports[i].y == y
+            && st.storage_ports[i].z == z
+            && st.storage_ports[i].face_mask != 0u8
+        {
             return .Some(i)
         }
         i += 1u64

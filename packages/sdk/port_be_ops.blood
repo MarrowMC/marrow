@@ -2239,7 +2239,12 @@ pub fn sim_port_info_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32, face
             generation: st.port_be.containers[idx].generation,
         })
     }
-    let .Some(pidx) = find_port_idx(st, dim, x, y, z, face) else { return .None }
+    let port_opt: Option<u64> = if face == prim.FACE_NONE {
+        find_any_port_idx(st, dim, x, y, z)
+    } else {
+        find_port_idx(st, dim, x, y, z, face)
+    }
+    let .Some(pidx) = port_opt else { return .None }
     let n: u64 = resource.Inventory.slot_count(st.storage_ports[pidx].inv)
     .Some(PortInfo {
         slot_count: if n > 65535u64 { 65535u16 } else { n.to_u16() },
@@ -2331,7 +2336,7 @@ pub fn sim_container_info_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32,
             loot_table_len: lt_len.to_u32(),
         })
     }
-    let .Some(pidx) = find_port_idx(st, dim, x, y, z, prim.FACE_NONE) else { return .None }
+    let .Some(pidx) = find_any_port_idx(st, dim, x, y, z) else { return .None }
     let n: u64 = resource.Inventory.slot_count(st.storage_ports[pidx].inv)
     let fl: u32 = CONTAINER_FLAG_CAN_OPEN | (if st.storage_ports[pidx].face_mask != 0x3Fu8 { CONTAINER_FLAG_IS_SIDED } else { 0u32 })
     if spbe_container_in_use_locked(st, dim, x, y, z, false, x, y, z) {
@@ -2410,7 +2415,7 @@ pub fn sim_container_slot_get_locked(st: SimState, dim: i32, x: i32, y: i32, z: 
         if si >= st.port_be.containers[idx].slots.len() { return stack_handle_empty() }
         return st.port_be.containers[idx].slots[si].stack
     }
-    let .Some(pidx) = find_port_idx(st, dim, x, y, z, prim.FACE_NONE) else { return stack_handle_empty() }
+    let .Some(pidx) = find_any_port_idx(st, dim, x, y, z) else { return stack_handle_empty() }
     let si: u64 = slot.to_u64()
     if si >= resource.Inventory.slot_count(st.storage_ports[pidx].inv) { return stack_handle_empty() }
     let rs: resource.ResourceStack = resource.Inventory.get(st.storage_ports[pidx].inv, si)
