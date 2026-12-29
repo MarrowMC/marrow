@@ -672,3 +672,41 @@ test "loader_refresh_hooks_single_pass_matches_summaries" {
     assert e - s == 2u64
     assert ldr.hook_sub_slots[s] == 1u16 && ldr.hook_sub_slots[s + 1u64] == 30u16
 }
+
+test "rt_rebuild_active_dyn_slots_reuses_fresh_loader_subscribers" {
+    let core: RuntimeCore = RuntimeCore.new()
+    core.loader.slots[2u64].active = true
+    core.loader.slots[2u64].enabled = true
+    core.loader.slots[2u64].hooks_mask = wire.HOOK_SERVER_TICK
+    core.loader.slots[10u64].active = true
+    core.loader.slots[10u64].enabled = true
+    core.loader.slots[10u64].hooks_mask = wire.HOOK_SERVER_TICK
+
+    let g0: u64 = core.loader.hook_subs_gen
+    let step: u64 = 0u64
+    while step < 8u64 {
+        core.loader.slots[10u64].hooks_mask = if (step % 2u64) == 0u64 {
+            wire.HOOK_SERVER_TICK | wire.HOOK_XP_ORB
+        } else {
+            wire.HOOK_SERVER_TICK
+        }
+        loader_refresh_hooks(mut core.loader)
+        rt_ensure_active_dyn_slots(mut core)
+        assert core.active_dyn_slots_subs_gen == core.loader.hook_subs_gen
+        assert core.active_dyn_slots.len() == 2u64
+        assert core.active_dyn_slots[0u64] == 2u32 && core.active_dyn_slots[1u64] == 10u32
+        step += 1u64
+    }
+    // Each refresh + sync advances hook_subs_gen once (8 total, not 16).
+    assert core.loader.hook_subs_gen == g0 + 8u64
+
+    // Direct slot mutation without loader_refresh_hooks still forces a CSR rebuild.
+    core.loader.slots[4u64].active = true
+    core.loader.slots[4u64].enabled = true
+    core.loader.slots[4u64].hooks_mask = wire.HOOK_CHUNK_NOISE
+    rt_rebuild_active_dyn_slots(mut core)
+    assert core.loader.hook_subs_gen == g0 + 9u64
+    let cn_idx: u64 = std.u64.trailing_zeros(wire.HOOK_CHUNK_NOISE)
+    let (cs, ce): (u64, u64) = loader_hook_subscribers_range(core.loader, cn_idx)
+    assert ce - cs == 1u64 && core.loader.hook_sub_slots[cs] == 4u16
+}

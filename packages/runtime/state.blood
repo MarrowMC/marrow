@@ -11882,6 +11882,7 @@ pub fn rt_rebuild_active_dyn_slots(mut core: RuntimeCore) {
     core.active_dyn_slot_pos.clear()
     let n: u64 = core.loader.slots.len()
     core.active_dyn_slot_pos.reserve(n)
+    let seen_hooks_mask: u64 = 0u64
     let i: u64 = 0u64
     while i < n {
         if core.loader.slots[i].active
@@ -11892,12 +11893,19 @@ pub fn rt_rebuild_active_dyn_slots(mut core: RuntimeCore) {
             core.active_dyn_slots.push(i.to_u32())
             core.active_dyn_labels.push("")
             core.active_dyn_slot_pos.push(pos)
+            seen_hooks_mask = seen_hooks_mask | core.loader.slots[i].hooks_mask
         } else {
             core.active_dyn_slot_pos.push(0xFFFFu16)
         }
         i += 1u64
     }
-    loader_rebuild_hook_subscribers(mut core.loader)
+    if core.loader.hook_subs_gen != core.active_dyn_slots_subs_gen
+        && seen_hooks_mask == core.loader.active_hooks_mask
+    {
+        loader_ensure_hook_subscribers(mut core.loader)
+    } else {
+        loader_rebuild_hook_subscribers(mut core.loader)
+    }
     core.active_dyn_slots_mask = core.loader.active_hooks_mask
     core.active_dyn_slots_ext_mask = core.loader.active_ext_hooks_mask
     core.active_dyn_slots_quarantined = core.loader.quarantined_count
