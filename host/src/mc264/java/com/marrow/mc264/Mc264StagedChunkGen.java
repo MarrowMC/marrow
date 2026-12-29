@@ -618,6 +618,7 @@ public final class Mc264StagedChunkGen {
         int[] secYs = new int[count];
         int[] secIdxs = new int[count];
         int[] secFlagsArr = new int[count];
+        int[] encodings = new int[count];
         int[] idxOffs = new int[count];
         BlockState[] uniformStates = new BlockState[count];
         BlockState[][] palettes = new BlockState[count][];
@@ -633,22 +634,14 @@ public final class Mc264StagedChunkGen {
                 || palLen > WorldGenCodec.CHUNK_SECTION_MAX_PALETTE) {
                 return -1;
             }
-            boolean uniform = (rawFlags & WorldGenCodec.SEC_BATCH_FLAG_UNIFORM) != 0;
-            if (uniform && palLen != 1) return -1;
+            int enc = rawFlags & WorldGenCodec.SEC_BATCH_ENCODING_MASK;
+            boolean uniform = enc == WorldGenCodec.SEC_BATCH_FLAG_UNIFORM;
             int palOff = off + WorldGenCodec.CHUNK_SECTION_BATCH_REC_HDR_BYTES;
             int palBytes = palLen * 4;
-            int idxBytes = uniform ? 0 : WorldGenCodec.WRITE_CHUNK_SECTION_INDICES_BYTES;
-            if (inLen - palOff < palBytes + idxBytes) return -1;
+            if (inLen - palOff < palBytes) return -1;
             int idxOff = palOff + palBytes;
-            if (!uniform) {
-                for (int i = 0; i < WorldGenCodec.CHUNK_SECTION_VOL; i++) {
-                    int at = idxOff + (i << 1);
-                    int idx = (in[at] & 0xFF) | ((in[at + 1] & 0xFF) << 8);
-                    if (idx != WorldGenCodec.CHUNK_SECTION_UNCHANGED && idx >= palLen) {
-                        return -1;
-                    }
-                }
-            }
+            int idxBytes = WorldGenCodec.validateChunkSectionBatchIndices(in, inLen, idxOff, enc, palLen);
+            if (idxBytes < 0) return -1;
             int secIdx = chunk.getSectionIndexFromSectionY(secY);
             if (secIdx < 0 || secIdx >= sections.length || sections[secIdx] == null) {
                 domainReject = true;
@@ -687,6 +680,7 @@ public final class Mc264StagedChunkGen {
             secYs[s] = secY;
             secIdxs[s] = secIdx;
             secFlagsArr[s] = sf;
+            encodings[s] = enc;
             idxOffs[s] = uniform ? -1 : idxOff;
             off = idxOff + idxBytes;
         }
@@ -706,8 +700,13 @@ public final class Mc264StagedChunkGen {
             int secIdx = secIdxs[s];
             int secY = secYs[s];
             boolean changed;
-            if (idxOffs[s] < 0) {
+            int enc = encodings[s];
+            if (enc == WorldGenCodec.SEC_BATCH_FLAG_UNIFORM) {
                 changed = applyUniformSection(lvl, chunk, sections, secIdx, cx, secY, cz, uniformStates[s], notifyClients);
+            } else if (enc == WorldGenCodec.SEC_BATCH_FLAG_INDICES_U8) {
+                changed = applyPalettedU8Section(lvl, chunk, sections[secIdx], cx, secY, cz, palettes[s], in, idxOffs[s], notifyClients);
+            } else if (enc == WorldGenCodec.SEC_BATCH_FLAG_SPARSE) {
+                changed = applySparseSection(lvl, chunk, sections[secIdx], cx, secY, cz, palettes[s], in, idxOffs[s], notifyClients);
             } else {
                 changed = applyPalettedSection(lvl, chunk, sections[secIdx], cx, secY, cz, palettes[s], in, idxOffs[s], notifyClients);
             }
@@ -824,6 +823,87 @@ public final class Mc264StagedChunkGen {
             int at = idxBase + (i << 1);
             int idx = (in[at] & 0xFF) | ((in[at + 1] & 0xFF) << 8);
             if (idx == WorldGenCodec.CHUNK_SECTION_UNCHANGED) continue;
+            BlockState next = palette[idx];
+            int lx = i & 15;
+            int lz = (i >>> 4) & 15;
+            int ly = i >>> 8;
+            BlockState prev = section.setBlockState(lx, ly, lz, next, false);
+            if (prev == next) continue;
+            changedAny = true;
+            if (prev.hasBlockEntity() || next.hasBlockEntity()) {
+                updateBlockEntity(chunk, new BlockPos(baseX + lx, baseY + ly, baseZ + lz), prev, next);
+            }
+            if (notifyClients) {
+                if (mpos == null) mpos = new BlockPos.MutableBlockPos();
+                mpos.set(baseX + lx, baseY + ly, baseZ + lz);
+                lvl.getChunkSource().blockChanged(mpos);
+            }
+        }
+        return changedAny;
+    }
+
+    private static boolean applyPalettedU8Section(
+        ServerLevel lvl,
+        ChunkAccess chunk,
+        LevelChunkSection section,
+        int cx,
+        int secY,
+        int cz,
+        BlockState[] palette,
+        byte[] in,
+        int idxBase,
+        boolean notifyClients
+    ) {
+        int baseX = cx << 4;
+        int baseY = secY << 4;
+        int baseZ = cz << 4;
+        boolean changedAny = false;
+        BlockPos.MutableBlockPos mpos = null;
+        for (int i = 0; i < WorldGenCodec.CHUNK_SECTION_VOL; i++) {
+            int idx = in[idxBase + i] & 0xFF;
+            if (idx == WorldGenCodec.CHUNK_SECTION_UNCHANGED_U8) continue;
+            BlockState next = palette[idx];
+            int lx = i & 15;
+            int lz = (i >>> 4) & 15;
+            int ly = i >>> 8;
+            BlockState prev = section.setBlockState(lx, ly, lz, next, false);
+            if (prev == next) continue;
+            changedAny = true;
+            if (prev.hasBlockEntity() || next.hasBlockEntity()) {
+                updateBlockEntity(chunk, new BlockPos(baseX + lx, baseY + ly, baseZ + lz), prev, next);
+            }
+            if (notifyClients) {
+                if (mpos == null) mpos = new BlockPos.MutableBlockPos();
+                mpos.set(baseX + lx, baseY + ly, baseZ + lz);
+                lvl.getChunkSource().blockChanged(mpos);
+            }
+        }
+        return changedAny;
+    }
+
+    private static boolean applySparseSection(
+        ServerLevel lvl,
+        ChunkAccess chunk,
+        LevelChunkSection section,
+        int cx,
+        int secY,
+        int cz,
+        BlockState[] palette,
+        byte[] in,
+        int idxBase,
+        boolean notifyClients
+    ) {
+        int editCount = (in[idxBase] & 0xFF) | ((in[idxBase + 1] & 0xFF) << 8);
+        if (editCount == 0) return false;
+        int baseX = cx << 4;
+        int baseY = secY << 4;
+        int baseZ = cz << 4;
+        boolean changedAny = false;
+        BlockPos.MutableBlockPos mpos = null;
+        for (int e = 0; e < editCount; e++) {
+            int at = idxBase + 2 + (e << 2);
+            int i = (in[at] & 0xFF) | ((in[at + 1] & 0xFF) << 8);
+            int idx = (in[at + 2] & 0xFF) | ((in[at + 3] & 0xFF) << 8);
             BlockState next = palette[idx];
             int lx = i & 15;
             int lz = (i >>> 4) & 15;

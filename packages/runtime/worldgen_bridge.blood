@@ -290,7 +290,7 @@ priv fn rt_mirror_apply_section_bytes(
     cx: i32,
     cz: i32,
     sec_y: i32,
-    uniform: bool,
+    encoding: u32,
     pal_off: u64,
     idx_off: u64,
 ) {
@@ -304,7 +304,7 @@ priv fn rt_mirror_apply_section_bytes(
     let bx: i32 = cx * 16i32
     let by: i32 = sec_y * 16i32
     let bz: i32 = cz * 16i32
-    if uniform {
+    if encoding == marrow.SEC_BATCH_FLAG_UNIFORM {
         world_mirror.ensure_spare_pages(mut b.world_mirror.chunks, 1u64)
         let sid: u32 = rt_mirror_resolve_sid(b, wire.get_u32_le(buf, pal_off))
         let i: u64 = 0u64
@@ -318,6 +318,45 @@ priv fn rt_mirror_apply_section_bytes(
         return
     }
     let prepared: bool = false
+    if encoding == marrow.SEC_BATCH_FLAG_SPARSE {
+        let edit_cnt: u64 = wire.get_u16_le(buf, idx_off).to_u64()
+        let e: u64 = 0u64
+        while e < edit_cnt {
+            if !prepared {
+                world_mirror.ensure_spare_pages(mut b.world_mirror.chunks, 1u64)
+                prepared = true
+            }
+            let eo: u64 = idx_off + 2u64 + e * 4u64
+            let i: u64 = wire.get_u16_le(buf, eo).to_u64()
+            let idx: u64 = wire.get_u16_le(buf, eo + 2u64).to_u64()
+            let sid: u32 = rt_mirror_resolve_sid(b, wire.get_u32_le(buf, pal_off + idx * 4u64))
+            let lx: i32 = (i & 15u64).to_i32()
+            let lz: i32 = ((i >> 4u64) & 15u64).to_i32()
+            let ly: i32 = (i >> 8u64).to_i32()
+            let _ok: bool = world_mirror.set_block(mut b.world_mirror.chunks, dim, bx + lx, by + ly, bz + lz, sid)
+            e += 1u64
+        }
+        return
+    }
+    if encoding == marrow.SEC_BATCH_FLAG_INDICES_U8 {
+        let i: u64 = 0u64
+        while i < marrow.CHUNK_SECTION_VOL {
+            let idx8: u8 = buf[idx_off + i]
+            if idx8 != marrow.CHUNK_SECTION_UNCHANGED_U8 {
+                if !prepared {
+                    world_mirror.ensure_spare_pages(mut b.world_mirror.chunks, 1u64)
+                    prepared = true
+                }
+                let sid: u32 = rt_mirror_resolve_sid(b, wire.get_u32_le(buf, pal_off + idx8.to_u64() * 4u64))
+                let lx: i32 = (i & 15u64).to_i32()
+                let lz: i32 = ((i >> 4u64) & 15u64).to_i32()
+                let ly: i32 = (i >> 8u64).to_i32()
+                let _ok: bool = world_mirror.set_block(mut b.world_mirror.chunks, dim, bx + lx, by + ly, bz + lz, sid)
+            }
+            i += 1u64
+        }
+        return
+    }
     let i: u64 = 0u64
     while i < marrow.CHUNK_SECTION_VOL {
         let idx: u16 = wire.get_u16_le(buf, idx_off + i * 2u64)
@@ -346,10 +385,14 @@ priv fn rt_mirror_apply_write_chunk_section_req(
     sec_y: i32,
     plen: u64,
 ) {
-    let uniform: bool = plen == 1u64 && req.len() == marrow.WRITE_CHUNK_SECTION_UNIFORM_BYTES
+    let enc: u32 = if plen == 1u64 && req.len() == marrow.WRITE_CHUNK_SECTION_UNIFORM_BYTES {
+        marrow.SEC_BATCH_FLAG_UNIFORM
+    } else {
+        0u32
+    }
     let pal_off: u64 = marrow.WRITE_CHUNK_SECTION_HDR_BYTES
     let idx_off: u64 = pal_off + plen * 4u64
-    rt_mirror_apply_section_bytes(mut b, req, dim, cx, cz, sec_y, uniform, pal_off, idx_off)
+    rt_mirror_apply_section_bytes(mut b, req, dim, cx, cz, sec_y, enc, pal_off, idx_off)
 }
 
 priv fn rt_mirror_apply_write_chunk_sections_batch_payload(
@@ -366,7 +409,7 @@ priv fn rt_mirror_apply_write_chunk_sections_batch_payload(
     let n: u64 = count.to_u64()
     while s < n {
         let .Some(rec) = marrow.decode_chunk_section_batch_record(payload, off) else { return }
-        rt_mirror_apply_section_bytes(mut b, payload, dim, cx, cz, rec.sec_y, rec.uniform, rec.palette_off, rec.indices_off)
+        rt_mirror_apply_section_bytes(mut b, payload, dim, cx, cz, rec.sec_y, rec.encoding, rec.palette_off, rec.indices_off)
         off = rec.next_off
         s += 1u64
     }

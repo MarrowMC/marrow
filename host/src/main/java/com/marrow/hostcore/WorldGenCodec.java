@@ -292,10 +292,23 @@ public final class WorldGenCodec {
     public static final int SEC_FLAGS_MASK = SEC_FLAG_SYNC_POI | SEC_FLAG_PRIME_HEIGHTMAPS_NOW;
 
     // --- write_chunk_sections_batch ---
+    /** Sentinel {@code u8} palette index meaning "leave unchanged" in {@link #SEC_BATCH_FLAG_INDICES_U8} records. */
+    public static final int CHUNK_SECTION_UNCHANGED_U8 = 0xFF;
+    /** Maximum {@code palette_len} accepted by {@link #SEC_BATCH_FLAG_INDICES_U8}. */
+    public static final int CHUNK_SECTION_U8_MAX_PALETTE = 255;
+    /** Byte length of the dense {@code u8} index array in {@link #SEC_BATCH_FLAG_INDICES_U8} records. */
+    public static final int WRITE_CHUNK_SECTION_U8_INDICES_BYTES = CHUNK_SECTION_VOL;
     /** Per-record wire flag marking a compact 12-byte uniform section ({@code palette_len == 1}, no index bytes). */
     public static final int SEC_BATCH_FLAG_UNIFORM = 1 << 2;
+    /** Per-record wire flag marking dense {@code u8} indices ({@code palette_len <= 255}, {@code 0xFF} unchanged). */
+    public static final int SEC_BATCH_FLAG_INDICES_U8 = 1 << 3;
+    /** Per-record wire flag marking sparse sorted {@code (local_idx: u16, pal_idx: u16)} pairs after {@code edit_count: u16}. */
+    public static final int SEC_BATCH_FLAG_SPARSE = 1 << 4;
+    /** Bitmask of mutually exclusive per-record encoding bits ({@code 0} selects dense {@code u16}). */
+    public static final int SEC_BATCH_ENCODING_MASK =
+        SEC_BATCH_FLAG_UNIFORM | SEC_BATCH_FLAG_INDICES_U8 | SEC_BATCH_FLAG_SPARSE;
     /** Bitmask of all valid per-record {@code sec_flags} bits in {@link #SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH}. */
-    public static final int SEC_BATCH_REC_FLAGS_MASK = SEC_FLAGS_MASK | SEC_BATCH_FLAG_UNIFORM;
+    public static final int SEC_BATCH_REC_FLAGS_MASK = SEC_FLAGS_MASK | SEC_BATCH_ENCODING_MASK;
     /** Prefix byte length ({@code dim, cx, cz: i32, chunk_flags: u32}). */
     public static final int WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES = 16;
     /** Payload header byte length ({@code section_count: u16, reserved: u16}). */
@@ -340,8 +353,7 @@ public final class WorldGenCodec {
             if ((rawFlags & ~SEC_BATCH_REC_FLAGS_MASK) != 0 || palLen > CHUNK_SECTION_MAX_PALETTE) {
                 return -1;
             }
-            boolean uniform = (rawFlags & SEC_BATCH_FLAG_UNIFORM) != 0;
-            if (uniform && palLen != 1) return -1;
+            int enc = rawFlags & SEC_BATCH_ENCODING_MASK;
             if (seenY != null) {
                 for (int j = 0; j < s; j++) {
                     if (seenY[j] == secY) return -1;
@@ -350,19 +362,61 @@ public final class WorldGenCodec {
             }
             int palOff = off + CHUNK_SECTION_BATCH_REC_HDR_BYTES;
             int palBytes = palLen * 4;
-            int idxBytes = uniform ? 0 : WRITE_CHUNK_SECTION_INDICES_BYTES;
-            if (inLen - palOff < palBytes + idxBytes) return -1;
+            if (inLen - palOff < palBytes) return -1;
             int idxOff = palOff + palBytes;
-            if (!uniform) {
-                for (int i = 0; i < CHUNK_SECTION_VOL; i++) {
-                    int at = idxOff + (i << 1);
-                    int idx = (in[at] & 0xFF) | ((in[at + 1] & 0xFF) << 8);
-                    if (idx != CHUNK_SECTION_UNCHANGED && idx >= palLen) return -1;
-                }
-            }
+            int idxBytes = validateChunkSectionBatchIndices(in, inLen, idxOff, enc, palLen);
+            if (idxBytes < 0) return -1;
             off = idxOff + idxBytes;
         }
         return off == inLen ? count : -1;
+    }
+
+    /**
+     * Validates the encoding flag, palette bound, byte length, and index entries of one
+     * {@link #SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH} record starting at {@code idxOff}.
+     *
+     * @return index payload byte length ({@code >= 0}) when valid, or {@code -1} when malformed.
+     */
+    public static int validateChunkSectionBatchIndices(byte[] in, int inLen, int idxOff, int enc, int palLen) {
+        if (enc == SEC_BATCH_FLAG_UNIFORM) {
+            return palLen == 1 ? 0 : -1;
+        }
+        if (enc == SEC_BATCH_FLAG_INDICES_U8) {
+            if (palLen > CHUNK_SECTION_U8_MAX_PALETTE || inLen - idxOff < WRITE_CHUNK_SECTION_U8_INDICES_BYTES) {
+                return -1;
+            }
+            for (int i = 0; i < CHUNK_SECTION_VOL; i++) {
+                int idx = in[idxOff + i] & 0xFF;
+                if (idx != CHUNK_SECTION_UNCHANGED_U8 && idx >= palLen) return -1;
+            }
+            return WRITE_CHUNK_SECTION_U8_INDICES_BYTES;
+        }
+        if (enc == SEC_BATCH_FLAG_SPARSE) {
+            if (inLen - idxOff < 2) return -1;
+            int editCount = (in[idxOff] & 0xFF) | ((in[idxOff + 1] & 0xFF) << 8);
+            if (editCount > CHUNK_SECTION_VOL) return -1;
+            int idxBytes = 2 + (editCount << 2);
+            if (inLen - idxOff < idxBytes) return -1;
+            int prev = -1;
+            for (int i = 0; i < editCount; i++) {
+                int at = idxOff + 2 + (i << 2);
+                int localIdx = (in[at] & 0xFF) | ((in[at + 1] & 0xFF) << 8);
+                int palIdx = (in[at + 2] & 0xFF) | ((in[at + 3] & 0xFF) << 8);
+                if (localIdx <= prev || localIdx >= CHUNK_SECTION_VOL || palIdx >= palLen) return -1;
+                prev = localIdx;
+            }
+            return idxBytes;
+        }
+        if (enc == 0) {
+            if (inLen - idxOff < WRITE_CHUNK_SECTION_INDICES_BYTES) return -1;
+            for (int i = 0; i < CHUNK_SECTION_VOL; i++) {
+                int at = idxOff + (i << 1);
+                int idx = (in[at] & 0xFF) | ((in[at + 1] & 0xFF) << 8);
+                if (idx != CHUNK_SECTION_UNCHANGED && idx >= palLen) return -1;
+            }
+            return WRITE_CHUNK_SECTION_INDICES_BYTES;
+        }
+        return -1;
     }
 
     // --- sample_gen_columns ---

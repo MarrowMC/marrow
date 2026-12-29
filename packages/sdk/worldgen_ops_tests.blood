@@ -2389,3 +2389,115 @@ test "issue_3402_sim_biome_index_first_match_invalidation_and_direct_mutation" {
         assert !WorldWrite.set_biome(0i32, 0i32, 64i32, 0i32, h_b)
     }
 }
+
+test "issue_3427_compact_section_batch_u8_sparse_uniform_and_rejections" {
+    let b: ChunkSectionBatch = ChunkSectionBatch.with_capacity(CHUNK_SECTION_BATCH_MAX_PAYLOAD_BYTES)
+    let pal192: [u32; 192] = [0u32; 192]
+    let p: u64 = 0u64
+    while p < 192u64 {
+        pal192[p] = (p + 1u64).to_u32()
+        p += 1u64
+    }
+    let ix: [u16; 4096] = [0u16; 4096]
+    let i: u64 = 0u64
+    while i < CHUNK_SECTION_VOL {
+        ix[i] = (i % 192u64).to_u16()
+        i += 1u64
+    }
+
+    // 24 dense 192-material sections shrink from 215,252 B to 116,948 B (incl. 16 B prefix).
+    let sy: i32 = -4i32
+    while sy < 20i32 {
+        assert ChunkSectionBatch.push_compact_section(mut b, sy, pal192, ix, 0u32)
+        sy += 1i32
+    }
+    assert ChunkSectionBatch.byte_len(b) + WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES == 116_948u64
+    assert validate_chunk_section_batch_framing(ChunkSectionBatch.bytes(b)) == .Some(24u32)
+    assert validate_chunk_section_batch_payload(ChunkSectionBatch.bytes(b)) == .Some(24u32)
+    let .Some(r_u8) = decode_chunk_section_batch_record(ChunkSectionBatch.bytes(b), CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES) else { assert false; return }
+    assert r_u8.encoding == SEC_BATCH_FLAG_INDICES_U8 && !r_u8.uniform
+
+    // More than 116 dense 192-material sections now fit in 1 MiB (200 sections = 974,420 B).
+    ChunkSectionBatch.clear(mut b)
+    sy = -100i32
+    while sy < 100i32 {
+        assert ChunkSectionBatch.push_compact_section(mut b, sy, pal192, ix, 0u32)
+        sy += 1i32
+    }
+    assert ChunkSectionBatch.len(b) == 200u32
+
+    // 24 sparse sections (1 material, 64 edits each) shrink from 196,916 B to 6,500 B.
+    ChunkSectionBatch.clear(mut b)
+    let sp_ix: [u16; 4096] = [CHUNK_SECTION_UNCHANGED; 4096]
+    i = 0u64
+    while i < CHUNK_SECTION_VOL {
+        if (i % 64u64) == 0u64 { sp_ix[i] = 0u16 }
+        i += 1u64
+    }
+    sy = -4i32
+    while sy < 20i32 {
+        assert ChunkSectionBatch.push_compact_section(mut b, sy, [191u32], sp_ix, 0u32)
+        sy += 1i32
+    }
+    assert ChunkSectionBatch.byte_len(b) + WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES == 6_500u64
+    assert validate_chunk_section_batch_payload(ChunkSectionBatch.bytes(b)) == .Some(24u32)
+    let .Some(r_sp) = decode_chunk_section_batch_record(ChunkSectionBatch.bytes(b), CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES) else { assert false; return }
+    assert r_sp.encoding == SEC_BATCH_FLAG_SPARSE
+
+    // All-same dense indices fold to a 12-byte uniform record; palette > 255 uses dense u16 when dense.
+    ChunkSectionBatch.clear(mut b)
+    let same_ix: [u16; 4096] = [1u16; 4096]
+    assert ChunkSectionBatch.push_compact_section(mut b, 0i32, [10u32, 20u32], same_ix, 0u32)
+    assert ChunkSectionBatch.byte_len(b) == 4u64 + CHUNK_SECTION_BATCH_UNIFORM_REC_BYTES
+    let pal256: [u32; 256] = [7u32; 256]
+    let before_u16: u64 = ChunkSectionBatch.byte_len(b)
+    assert ChunkSectionBatch.push_compact_section(mut b, 1i32, pal256, ix, 0u32)
+    assert ChunkSectionBatch.byte_len(b) - before_u16 == 8u64 + 256u64 * 4u64 + WRITE_CHUNK_SECTION_INDICES_BYTES
+
+    // Caller flags cannot pass internal encoding bits; push_section stays fixed u16.
+    assert !ChunkSectionBatch.push_compact_section(mut b, 2i32, [10u32], sp_ix, SEC_BATCH_FLAG_SPARSE)
+    assert !ChunkSectionBatch.push_compact_section(mut b, 2i32, [10u32], sp_ix, SEC_BATCH_FLAG_INDICES_U8)
+
+    // SimHost applies mixed u8 (with unchanged) and sparse records accurately.
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    ChunkSectionBatch.clear(mut b)
+    let u8_ix: [u16; 4096] = ix
+    u8_ix[1u64] = CHUNK_SECTION_UNCHANGED
+    assert ChunkSectionBatch.push_compact_section(mut b, 0i32, pal192, u8_ix, 0u32)
+    assert ChunkSectionBatch.push_compact_section(mut b, 1i32, [777u32], sp_ix, 0u32)
+    provide { SimHost(s) } {
+        WorldWrite.set_block(0i32, 1i32, 0i32, 0i32, 999u32)
+        WorldWrite.set_block(0i32, 1i32, 16i32, 0i32, 888u32)
+        assert WorldWrite.write_chunk_sections_batch(0i32, 0i32, 0i32, 0u32, ChunkSectionBatch.bytes(b))
+        assert WorldRead.get_block(0i32, 0i32, 0i32, 0i32) == 1u32
+        assert WorldRead.get_block(0i32, 1i32, 0i32, 0i32) == 999u32
+        assert WorldRead.get_block(0i32, 2i32, 0i32, 0i32) == 3u32
+        assert WorldRead.get_block(0i32, 0i32, 16i32, 0i32) == 777u32
+        assert WorldRead.get_block(0i32, 1i32, 16i32, 0i32) == 888u32
+        assert WorldRead.get_block(0i32, 0i32, 16i32, 4i32) == 777u32
+    }
+
+    // Malformed wire rejections: combined flags, duplicate/unsorted/OOB sparse, OOB u8.
+    let bad_sp: [u8; 26] = [0u8; 26]
+    wire.put_u16_le(mut bad_sp, 0u64, 1u16)
+    wire.put_u16_le(mut bad_sp, 8u64, SEC_BATCH_FLAG_SPARSE.to_u16())
+    wire.put_u16_le(mut bad_sp, 10u64, 1u16)
+    wire.put_u16_le(mut bad_sp, 16u64, 2u16)
+    wire.put_u16_le(mut bad_sp, 18u64, 5u16)
+    wire.put_u16_le(mut bad_sp, 22u64, 9u16)
+    assert validate_chunk_section_batch_payload(bad_sp) == .Some(1u32)
+    wire.put_u16_le(mut bad_sp, 22u64, 5u16)
+    assert validate_chunk_section_batch_payload(bad_sp) is .None
+    wire.put_u16_le(mut bad_sp, 22u64, 2u16)
+    assert validate_chunk_section_batch_payload(bad_sp) is .None
+    wire.put_u16_le(mut bad_sp, 22u64, 4096u16)
+    assert validate_chunk_section_batch_payload(bad_sp) is .None
+    wire.put_u16_le(mut bad_sp, 22u64, 9u16)
+    wire.put_u16_le(mut bad_sp, 24u64, 1u16)
+    assert validate_chunk_section_batch_payload(bad_sp) is .None
+    wire.put_u16_le(mut bad_sp, 24u64, 0u16)
+    wire.put_u16_le(mut bad_sp, 8u64, (SEC_BATCH_FLAG_SPARSE | SEC_BATCH_FLAG_INDICES_U8).to_u16())
+    assert validate_chunk_section_batch_framing(bad_sp) is .None
+}

@@ -4468,6 +4468,62 @@ public final class Mc264PillarTPr2Test {
             null, null, WorldGenCodec.SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH, mixed, mixed.length, out, 1) < 0,
             "i2231: handleSyncCall rejects malformed batch");
 
+        // #3427: compact INDICES_U8 and SPARSE batch records + strict rejections.
+        byte[] u8Batch = new byte[20 + 8 + 8 + 4096];
+        u8Batch[16] = 1;
+        u8Batch[24] = (byte) WorldGenCodec.SEC_BATCH_FLAG_INDICES_U8;
+        u8Batch[26] = 2; // palette_len = 2
+        java.util.Arrays.fill(u8Batch, 36, 36 + 4096, (byte) 0xFF);
+        u8Batch[36] = 1;
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(u8Batch, u8Batch.length) == 1,
+            "i3427: dense u8 batch valid");
+        u8Batch[37] = 2; // out of range
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(u8Batch, u8Batch.length) < 0,
+            "i3427: dense u8 OOB index rejected");
+        u8Batch[37] = 0;
+        u8Batch[24] = (byte) (WorldGenCodec.SEC_BATCH_FLAG_INDICES_U8 | WorldGenCodec.SEC_BATCH_FLAG_SPARSE);
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(u8Batch, u8Batch.length) < 0,
+            "i3427: combined encoding flags rejected");
+        byte[] u8TooBigPal = new byte[20 + 8 + 256 * 4 + 4096];
+        u8TooBigPal[16] = 1;
+        u8TooBigPal[24] = (byte) WorldGenCodec.SEC_BATCH_FLAG_INDICES_U8;
+        u8TooBigPal[27] = 1; // palette_len = 256
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(u8TooBigPal, u8TooBigPal.length) < 0,
+            "i3427: dense u8 palette_len 256 rejected");
+
+        byte[] spBatch = new byte[20 + 8 + 4 + 2 + 2 * 4];
+        spBatch[16] = 1;
+        spBatch[24] = (byte) WorldGenCodec.SEC_BATCH_FLAG_SPARSE;
+        spBatch[26] = 1; // palette_len = 1
+        spBatch[32] = 2; // edit_count = 2
+        spBatch[34] = 5; // local_idx = 5, pal_idx = 0
+        spBatch[38] = 9; // local_idx = 9, pal_idx = 0
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(spBatch, spBatch.length) == 1,
+            "i3427: sparse batch valid");
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(spBatch, spBatch.length - 1) < 0,
+            "i3427: truncated sparse batch rejected");
+        spBatch[38] = 5; // duplicate local_idx
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(spBatch, spBatch.length) < 0,
+            "i3427: duplicate sparse local_idx rejected");
+        spBatch[38] = 3; // unsorted local_idx
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(spBatch, spBatch.length) < 0,
+            "i3427: unsorted sparse local_idx rejected");
+        spBatch[38] = 0; spBatch[39] = 0x10; // local_idx = 4096
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(spBatch, spBatch.length) < 0,
+            "i3427: OOB sparse local_idx rejected");
+        spBatch[38] = 9; spBatch[39] = 0;
+        spBatch[40] = 1; // pal_idx = 1 >= 1
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(spBatch, spBatch.length) < 0,
+            "i3427: OOB sparse pal_idx rejected");
+        spBatch[40] = (byte) 0xFF; spBatch[41] = (byte) 0xFF; // sentinel disallowed in sparse
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(spBatch, spBatch.length) < 0,
+            "i3427: sentinel sparse pal_idx rejected");
+        byte[] spEmpty = new byte[20 + 8 + 2];
+        spEmpty[16] = 1;
+        spEmpty[24] = (byte) WorldGenCodec.SEC_BATCH_FLAG_SPARSE;
+        check(WorldGenCodec.validateChunkSectionsBatchRequest(spEmpty, spEmpty.length) == 1,
+            "i3427: empty sparse batch valid");
+
         // 3. Bytecode invariants on syncWriteChunkSectionsBatch and applyUniformSection.
         ClassModel scg = readClassModel("com/marrow/mc264/Mc264StagedChunkGen.class");
         boolean foundBatch = false;
