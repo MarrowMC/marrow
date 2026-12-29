@@ -398,8 +398,17 @@ pub fn sim_clear_all_open_menus(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     })
 }
 
-/// Registers `mod_id` at `mod_slot` in `SimState.mod_ids` so `WorldWrite.open_screen` records
-/// `xxh64(mod_id, 0)` as `PlayerOpenMenu.owner_mod_hash` in multi-mod `SimHost` tests.
+/// Registers `mod_id` at `mod_slot` in `SimState.mod_ids` for multi-mod `SimHost` tests.
+///
+/// `WorldWrite.open_screen` records `xxh64(mod_id, 0)` as `PlayerOpenMenu.owner_mod_hash`, and
+/// `Save` isolates world-save blobs, `<mod_id>.`-prefixed config keys (aliasing `k` and
+/// `<mod_id>.k` once), and per-owner dirty/flush tracking when `mod_id` is non-empty. Unnamed
+/// slots keep using the shared `SimState.save_blobs` and unscoped `SimState.config` keys.
+///
+/// Once a `(mod_slot, mod_id)` pair owns a save-blob bucket (via `Save.save_blob` or
+/// `Save.mark_dirty`), remapping that slot to a different `mod_id` or reusing that `mod_id` on
+/// another slot causes `Save.save_blob` to return `false`, `Save.load_blob` to return `-1`, and
+/// `Save.mark_dirty` to be ignored without overwriting or losing the existing bucket.
 pub fn sim_set_mod_slot_id(
     s: std.sync.Shared<std.sync.Mutex<SimState>>,
     mod_slot: u16,

@@ -154,3 +154,112 @@ test "sdk_cfg_read_reads_scoped_keys_via_core_without_save" {
     }
     assert empty_id.get_bool(sc, "enabled") == .Some(true)
 }
+
+test "issue_2429_named_mod_slots_isolate_save_blobs_and_config" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_mod_slot_id(s, 1u16, "first")
+    sim_set_mod_slot_id(s, 2u16, "second")
+
+    provide { SimHost(s) } {
+        // Unnamed default slot 0 stays on the shared default namespace.
+        assert Save.save_blob(12u64, [9u8, 9u8])
+        Save.cfg_set("speed", "default")
+        assert Save.cfg_flush()
+
+        // Slot 1 ("first") writes blob 12 and config "speed"; "first.speed" aliases once.
+        sim_set_active_mod_slot(s, 1u16)
+        let out: [u8; 4] = [0u8; 4]
+        assert Save.load_blob(12u64, mut out) == -1i64
+        assert Save.save_blob(12u64, [1u8, 2u8])
+        assert sim_mod_save_dirty(s, "first") && !sim_mod_save_dirty(s, "second")
+        Save.cfg_set("speed", "slow")
+        assert Save.cfg_get("speed", "unset") == "slow"
+        assert Save.cfg_get("first.speed", "unset") == "slow"
+        assert Save.cfg_get("first.first.speed", "unset") == "unset"
+        assert Core.cfg_get_str("first.speed", "unset") == "slow"
+        Save.cfg_set("first.speed", "steady")
+        assert Save.cfg_get("speed", "unset") == "steady"
+
+        // Slot 2 ("second") cannot see or overwrite slot 1's blob or config.
+        sim_set_active_mod_slot(s, 2u16)
+        assert Save.load_blob(12u64, mut out) == -1i64
+        assert Save.cfg_get("speed", "unset") == "unset"
+        assert Save.cfg_get("first.speed", "unset") == "unset"
+        assert !sim_mod_config_dirty(s, "second")
+        // Ephemeral "__" keys (bare or prefixed) do not mark slot 2 dirty.
+        Save.cfg_set("__tmp", "1")
+        Save.cfg_set("second.__tmp2", "2")
+        assert !sim_mod_config_dirty(s, "second")
+        // Clean flush on slot 2 succeeds without flushing slot 1, even with config_flush_fail armed.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.config_flush_fail = true
+        })
+        assert Save.cfg_flush()
+        assert sim_mod_config_dirty(s, "first") && sim_mod_config_flush_count(s, "second") == 0u32
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.config_flush_fail = false
+        })
+
+        // Slot 2 writes its own blob 12 and config "speed", then flushes only itself.
+        assert Save.save_blob(12u64, [7u8])
+        Save.cfg_set("speed", "fast")
+        assert sim_mod_config_dirty(s, "first") && sim_mod_config_dirty(s, "second")
+        assert Save.cfg_flush()
+        assert sim_mod_config_dirty(s, "first") && !sim_mod_config_dirty(s, "second")
+        assert sim_mod_config_flush_count(s, "first") == 0u32 && sim_mod_config_flush_count(s, "second") == 1u32
+
+        // Failed replacement in slot 2 preserves slot 2's and slot 1's blobs.
+        sim_set_faults(s, SimFaultConfig.fail_always(SIM_FAULT_SAVE_BLOB))
+        assert !Save.save_blob(12u64, [99u8, 98u8])
+        sim_clear_faults(s)
+        assert Save.load_blob(12u64, mut out) == 1i64 && out[0u64] == 7u8
+
+        // Slot 1 still has its own blob and config; failed flush keeps it dirty until retry.
+        sim_set_active_mod_slot(s, 1u16)
+        assert Save.load_blob(12u64, mut out) == 2i64 && out[0u64] == 1u8 && out[1u64] == 2u8
+        assert Save.cfg_get("speed", "unset") == "steady"
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.config_flush_fail = true
+        })
+        assert !Save.cfg_flush()
+        assert sim_mod_config_dirty(s, "first")
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.config_flush_fail = false
+        })
+        assert Save.cfg_flush()
+        assert !sim_mod_config_dirty(s, "first") && sim_mod_config_flush_count(s, "first") == 1u32
+
+        // Remapping an occupied slot or duplicating an owned mod_id fails closed without data loss.
+        sim_set_mod_slot_id(s, 1u16, "intruder")
+        assert Save.load_blob(12u64, mut out) == -1i64
+        assert !Save.save_blob(12u64, [55u8])
+        Save.mark_dirty()
+        assert !sim_mod_save_dirty(s, "intruder")
+
+        sim_set_mod_slot_id(s, 3u16, "first")
+        sim_set_active_mod_slot(s, 3u16)
+        assert Save.load_blob(12u64, mut out) == -1i64
+        assert !Save.save_blob(12u64, [66u8])
+
+        // Restoring slot 1 -> "first" recovers the untouched original blob.
+        sim_set_mod_slot_id(s, 1u16, "first")
+        sim_set_active_mod_slot(s, 1u16)
+        assert Save.load_blob(12u64, mut out) == 2i64 && out[0u64] == 1u8 && out[1u64] == 2u8
+
+        // Reserved "marrow" mod_id cannot write config keys.
+        sim_set_mod_slot_id(s, 4u16, "marrow")
+        sim_set_active_mod_slot(s, 4u16)
+        Save.cfg_set("internal", "bad")
+        assert Core.cfg_get_str("marrow.internal", "unset") == "unset"
+
+        // Unnamed slot 0 data remained untouched.
+        sim_set_active_mod_slot(s, 0u16)
+        assert Save.load_blob(12u64, mut out) == 2i64 && out[0u64] == 9u8 && out[1u64] == 9u8
+        assert Save.cfg_get("speed", "unset") == "default"
+    }
+    let overall_dirty: bool = std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        st.config_dirty
+    })
+    assert !overall_dirty
+}

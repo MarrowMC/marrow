@@ -13898,58 +13898,34 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn save_blob(key: u64, data: [u8]) -> bool {
         let copied: Vec<u8> = copy_slice_to_vec(data)
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            if sim_consume_fault_locked(mut st, SIM_FAULT_SAVE_BLOB) {
-                return false
-            }
-            st.save_blobs.insert(key, move copied)
-            st.save_dirty = true
-            true
+            sim_save_blob_locked(mut st, key, move copied)
         })
     }
     fn load_blob(key: u64, mut out: [u8]) -> i64 {
         let cap: u64 = out.len()
         let staged: SimBytesBuf = std.sync.Shared.with_mutex<SimState, SimBytesBuf>(s, |mut st: SimState| -> SimBytesBuf {
-            if st.save_blobs.get_view(key) is .Some(data) {
-                sim_stage_bytes(data.view_of(), cap)
-            } else {
-                SimBytesBuf.Missing
-            }
+            sim_load_blob_locked(st, key, cap)
         })
         sim_finish_bytes_i64(move staged, mut out)
     }
     fn mark_dirty() {
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
-            st.save_dirty = true
+            sim_mark_dirty_locked(mut st)
         })
     }
     fn cfg_get(key: str, fallback: str) -> str {
         std.sync.Shared.with_mutex<SimState, str>(s, |mut st: SimState| -> str {
-            st.config.lookup(key) ?? fallback.clone()
+            sim_cfg_get_locked(st, key, fallback)
         })
     }
     fn cfg_set(key: str, val: str) {
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
-            let changed: bool = match st.config.get_view(key) {
-                .Some(cur) => cur != val,
-                .None => true,
-            }
-            st.config.insert(key.clone(), val.clone())
-            if changed && !key.starts_with("__") {
-                st.config_dirty = true
-            }
+            sim_cfg_set_locked(mut st, key, val)
         })
     }
     fn cfg_flush() -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            if !st.config_dirty {
-                return true
-            }
-            if st.config_flush_fail {
-                return false
-            }
-            st.config_dirty = false
-            st.config_flush_count = std.u32.saturating_add(st.config_flush_count, 1u32)
-            true
+            sim_cfg_flush_locked(mut st)
         })
     }
 
@@ -17104,7 +17080,231 @@ pub fn sim_set_theme_tokens(s: std.sync.Shared<std.sync.Mutex<SimState>>, tokens
     })
 }
 
-/// Sets `SimState.active_mod_slot` used for `WorldWrite.port_register`, `port_unregister`, `port_sync_state`, and `Core.state_handle_*`.
+priv fn sim_active_mod_id_locked(st: SimState) -> str {
+    let idx: u64 = st.active_mod_slot.to_u64()
+    if idx < st.mod_ids.len() && st.mod_ids[idx].len() > 0u64 {
+        st.mod_ids[idx].clone()
+    } else {
+        ""
+    }
+}
+
+priv fn sim_cfg_key_has_mod_prefix(mod_id: str, key: str) -> bool {
+    let mod_raw: [u8] = mod_id
+    let key_raw: [u8] = key
+    if mod_raw.len() == 0u64 || key_raw.len() <= mod_raw.len() || key_raw[mod_raw.len()] != '.' {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < mod_raw.len() {
+        if key_raw[i] != mod_raw[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn sim_is_shared_ephemeral_ui_cfg_key(key: str) -> bool {
+    key == "jei.open_category"
+        || key == "jei.show_recipes"
+        || key == "jei.show_uses"
+        || key == "jei.search"
+}
+
+priv fn sim_scoped_cfg_key(mod_id: str, key: str) -> str {
+    if mod_id.len() == 0u64 || sim_is_shared_ephemeral_ui_cfg_key(key) || sim_cfg_key_has_mod_prefix(mod_id, key) {
+        return key.clone()
+    }
+    "${mod_id}.${key}"
+}
+
+priv fn sim_cfg_unprefixed_is_ephemeral(mod_id: str, key: str) -> bool {
+    let key_raw: [u8] = key
+    let off: u64 = if sim_cfg_key_has_mod_prefix(mod_id, key) { mod_id.len() + 1u64 } else { 0u64 }
+    key_raw.len() >= off + 2u64 && key_raw[off] == '_' && key_raw[off + 1u64] == '_'
+}
+
+// Returns `(conflict, existing_idx)` matching `rt_save_blob_put_store`: rejects a slot
+// already bound to a different `mod_id` and a `mod_id` already bound to a different slot.
+priv fn sim_find_save_bucket_locked(st: SimState, slot: u16, mod_id: str) -> (bool, Option<u64>) {
+    let found: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < st.mod_save_buckets.len() {
+        let same_slot: bool = st.mod_save_buckets[i].slot == slot
+        let same_mod: bool = st.mod_save_buckets[i].mod_id == mod_id
+        if same_slot && same_mod {
+            found = .Some(i)
+        } else if same_slot || same_mod {
+            return (true, .None)
+        }
+        i += 1u64
+    }
+    (false, found)
+}
+
+priv fn sim_save_blob_locked(mut st: SimState, key: u64, move copied: Vec<u8>) -> bool {
+    if sim_consume_fault_locked(mut st, SIM_FAULT_SAVE_BLOB) {
+        return false
+    }
+    let mod_id: str = sim_active_mod_id_locked(st)
+    if mod_id.len() == 0u64 {
+        st.save_blobs.insert(key, move copied)
+        st.save_dirty = true
+        return true
+    }
+    let slot: u16 = st.active_mod_slot
+    let (conflict, found): (bool, Option<u64>) = sim_find_save_bucket_locked(st, slot, mod_id)
+    if conflict {
+        return false
+    }
+    if found is .Some(i) {
+        st.mod_save_buckets[i].blobs.insert(key, move copied)
+        st.mod_save_buckets[i].dirty = true
+    } else {
+        let blobs: Map<u64, Vec<u8>> = Map.new<u64, Vec<u8>>()
+        blobs.insert(key, move copied)
+        st.mod_save_buckets.push(SimModSaveBucket { slot, mod_id, blobs: move blobs, dirty: true })
+    }
+    st.save_dirty = true
+    true
+}
+
+priv fn sim_load_blob_locked(st: SimState, key: u64, cap: u64) -> SimBytesBuf {
+    let mod_id: str = sim_active_mod_id_locked(st)
+    if mod_id.len() == 0u64 {
+        return if st.save_blobs.get_view(key) is .Some(data) {
+            sim_stage_bytes(data.view_of(), cap)
+        } else {
+            SimBytesBuf.Missing
+        }
+    }
+    let (conflict, found): (bool, Option<u64>) = sim_find_save_bucket_locked(st, st.active_mod_slot, mod_id)
+    if conflict {
+        return SimBytesBuf.Missing
+    }
+    if found is .Some(i) {
+        if st.mod_save_buckets[i].blobs.get_view(key) is .Some(data) {
+            return sim_stage_bytes(data.view_of(), cap)
+        }
+    }
+    SimBytesBuf.Missing
+}
+
+priv fn sim_mark_dirty_locked(mut st: SimState) {
+    let mod_id: str = sim_active_mod_id_locked(st)
+    if mod_id.len() == 0u64 {
+        st.save_dirty = true
+        return
+    }
+    let slot: u16 = st.active_mod_slot
+    let (conflict, found): (bool, Option<u64>) = sim_find_save_bucket_locked(st, slot, mod_id)
+    if conflict {
+        return
+    }
+    if found is .Some(i) {
+        st.mod_save_buckets[i].dirty = true
+    } else {
+        st.mod_save_buckets.push(SimModSaveBucket {
+            slot,
+            mod_id,
+            blobs: Map.new<u64, Vec<u8>>(),
+            dirty: true,
+        })
+    }
+    st.save_dirty = true
+}
+
+priv fn sim_cfg_get_locked(st: SimState, key: str, fallback: str) -> str {
+    let mod_id: str = sim_active_mod_id_locked(st)
+    if mod_id.len() == 0u64 {
+        return st.config.lookup(key) ?? fallback.clone()
+    }
+    let scoped: str = sim_scoped_cfg_key(mod_id, key)
+    st.config.lookup(scoped) ?? fallback.clone()
+}
+
+priv fn sim_cfg_set_locked(mut st: SimState, key: str, val: str) {
+    let mod_id: str = sim_active_mod_id_locked(st)
+    if mod_id == "marrow" {
+        return
+    }
+    let scoped: str = sim_scoped_cfg_key(mod_id, key)
+    let changed: bool = match st.config.get_view(scoped) {
+        .Some(cur) => cur != val,
+        .None => true,
+    }
+    let is_shared_ui: bool = mod_id.len() > 0u64 && sim_is_shared_ephemeral_ui_cfg_key(scoped)
+    let is_ephemeral: bool = is_shared_ui || sim_cfg_unprefixed_is_ephemeral(mod_id, key)
+    st.config.insert(move scoped, val.clone())
+    if changed && !is_ephemeral {
+        if mod_id.len() == 0u64 {
+            st.unscoped_config_dirty = true
+        } else {
+            st.mod_config_dirty.insert(mod_id)
+        }
+        st.config_dirty = true
+    }
+}
+
+priv fn sim_cfg_flush_locked(mut st: SimState) -> bool {
+    let mod_id: str = sim_active_mod_id_locked(st)
+    if mod_id.len() == 0u64 {
+        let is_dirty: bool = st.unscoped_config_dirty || (st.mod_config_dirty.len() == 0u64 && st.config_dirty)
+        if !is_dirty {
+            return true
+        }
+        if st.config_flush_fail {
+            return false
+        }
+        st.unscoped_config_dirty = false
+        st.config_dirty = st.mod_config_dirty.len() > 0u64
+        st.config_flush_count = std.u32.saturating_add(st.config_flush_count, 1u32)
+        return true
+    }
+    if !st.mod_config_dirty.contains(mod_id) {
+        return true
+    }
+    if st.config_flush_fail {
+        return false
+    }
+    let _removed: bool = st.mod_config_dirty.remove(mod_id)
+    let prev: u32 = st.mod_config_flush_counts.lookup(mod_id) ?? 0u32
+    st.mod_config_flush_counts.insert(mod_id, std.u32.saturating_add(prev, 1u32))
+    st.config_flush_count = std.u32.saturating_add(st.config_flush_count, 1u32)
+    st.config_dirty = st.unscoped_config_dirty || st.mod_config_dirty.len() > 0u64
+    true
+}
+
+/// Returns whether the named `mod_id`'s `SimHost` save-blob bucket is currently marked dirty.
+pub fn sim_mod_save_dirty(s: std.sync.Shared<std.sync.Mutex<SimState>>, mod_id: str) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let i: u64 = 0u64
+        while i < st.mod_save_buckets.len() {
+            if st.mod_save_buckets[i].mod_id == mod_id {
+                return st.mod_save_buckets[i].dirty
+            }
+            i += 1u64
+        }
+        false
+    })
+}
+
+/// Returns whether the named `mod_id` has unsaved non-`__`-prefixed `Save.cfg_set` changes in `SimHost`.
+pub fn sim_mod_config_dirty(s: std.sync.Shared<std.sync.Mutex<SimState>>, mod_id: str) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        st.mod_config_dirty.contains(mod_id)
+    })
+}
+
+/// Returns the number of `Save.cfg_flush` calls that flushed dirty entries for the named `mod_id` in `SimHost`.
+pub fn sim_mod_config_flush_count(s: std.sync.Shared<std.sync.Mutex<SimState>>, mod_id: str) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        st.mod_config_flush_counts.lookup(mod_id) ?? 0u32
+    })
+}
+
+/// Sets `SimState.active_mod_slot` used for `WorldWrite.port_register`, `port_unregister`, `port_sync_state`, `Core.state_handle_*`, `Files`, and (when named via `sim_set_mod_slot_id`) `Save` blob and config scoping.
 pub fn sim_set_active_mod_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, mod_slot: u16) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.active_mod_slot = mod_slot

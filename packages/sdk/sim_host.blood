@@ -1677,6 +1677,19 @@ pub struct ParticleEvent {
     pub rgba: u32
 }
 
+/// Per-mod-slot world-save blob bucket backing `Save.save_blob`, `Save.load_blob`, and
+/// `Save.mark_dirty` for slots named via `sim_set_mod_slot_id` in `SimHost`.
+pub struct SimModSaveBucket {
+    /// Mod slot bound to this bucket when it was first written or marked dirty.
+    pub slot: u16
+    /// Owning `mod_id` bound to `slot`.
+    pub mod_id: str
+    /// Persisted opaque world-save blobs keyed by `u64`.
+    pub blobs: Map<u64, Vec<u8>>
+    /// Whether this owner has been written or marked dirty.
+    pub dirty: bool
+}
+
 /// Complete mutable state backing a deterministic in-memory `SimHost` session across all 5 services.
 pub struct SimState {
     // --- Host ---
@@ -1830,6 +1843,12 @@ pub struct SimState {
     pub config_flush_count: u32
     /// When `true`, `Save.cfg_flush` returns `false` on dirty `config` and keeps `config_dirty` set.
     pub config_flush_fail: bool
+    /// Whether an unnamed mod slot has unsaved non-`__`-prefixed `Save.cfg_set` changes.
+    pub unscoped_config_dirty: bool
+    /// Named `mod_id` values with unsaved non-`__`-prefixed `Save.cfg_set` changes.
+    pub mod_config_dirty: Set<str>
+    /// Per-`mod_id` count of `Save.cfg_flush` calls that flushed dirty entries for that owner.
+    pub mod_config_flush_counts: Map<str, u32>
     /// Simulated read-only pack asset store keyed by `xxh64` path hash.
     pub assets: Map<u64, Vec<u8>>
     /// Simulated loaded mod slot metadata entries.
@@ -2030,8 +2049,10 @@ pub struct SimState {
     pub dropped_items: Vec<DroppedItem>
     /// Recorded screen open/close events.
     pub screens: Vec<ScreenEvent>
-    /// Persisted opaque world-save blobs keyed by `u64`.
+    /// Persisted opaque world-save blobs keyed by `u64` (used by unnamed mod slots).
     pub save_blobs: Map<u64, Vec<u8>>
+    /// Per-owner world-save blob buckets for mod slots named via `sim_set_mod_slot_id`.
+    pub mod_save_buckets: Vec<SimModSaveBucket>
     /// Recorded sound events emitted via `World.play_sound`.
     pub sounds: Vec<SoundEvent>
     /// Recorded particle events emitted via `World.spawn_particle`.
@@ -2926,6 +2947,9 @@ pub fn SimState.new() -> SimState {
         config_dirty: false
         config_flush_count: 0u32
         config_flush_fail: false
+        unscoped_config_dirty: false
+        mod_config_dirty: Set.new<str>()
+        mod_config_flush_counts: Map.new<str, u32>()
         assets: Map.new<u64, Vec<u8>>()
         mods: Vec.new<ModInfo>()
         mod_ids: Vec.new<str>()
@@ -3027,6 +3051,7 @@ pub fn SimState.new() -> SimState {
         dropped_items: Vec.new<DroppedItem>()
         screens: Vec.new<ScreenEvent>()
         save_blobs: Map.new<u64, Vec<u8>>()
+        mod_save_buckets: Vec.new<SimModSaveBucket>()
         sounds: Vec.new<SoundEvent>()
         particles: Vec.new<ParticleEvent>()
 
