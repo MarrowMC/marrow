@@ -20544,6 +20544,95 @@ public final class HostCoreRuntimeTest {
             check(seen.probes < 24_576L * 3L, "i3610: probes linear, got " + seen.probes);
             System.out.println("[i3610] summary: 32x3x256 probes=" + seen.probes + " (vs 3133440 linear)");
         }
+
+        // #3627: clientRecipes, keybinds, blockAppearance, and biomeTints regions use closeable FFM
+        // arenas and release superseded/rejected/cleared snapshots deterministically.
+        {
+            FfmNativeBackend ffm = new FfmNativeBackend();
+            ArrayList<OffHeapRegion> created = new ArrayList<>();
+            int[] nextRc = new int[] { 0 };
+            boolean[] openDuringSetCfg = new boolean[] { true };
+            NativeBackend proxy = (NativeBackend) java.lang.reflect.Proxy.newProxyInstance(
+                HostCoreRuntimeTest.class.getClassLoader(),
+                new Class<?>[] { NativeBackend.class },
+                (_, m, a) -> {
+                    String name = m.getName();
+                    if ("isBound".equals(name)) return Boolean.TRUE;
+                    if ("setConfig".equals(name)) {
+                        String val = (String) a[2];
+                        if (!val.isEmpty() && !created.isEmpty() && created.get(created.size() - 1).isClosed()) {
+                            openDuringSetCfg[0] = false;
+                        }
+                        int rc = nextRc[0];
+                        nextRc[0] = 0;
+                        return Integer.valueOf(rc);
+                    }
+                    Object res = m.invoke(ffm, a);
+                    if (name.startsWith("allocAligned")) {
+                        created.add((OffHeapRegion) res);
+                    }
+                    return res;
+                }
+            );
+            HostCoreRuntime crt = new HostCoreRuntime(
+                proxy, java.nio.file.Path.of("."), HostAbi.MC_26_4_1, true, false, false);
+            created.clear();
+            crt.hostFrame().putInt(
+                HostCoreRuntime.HF_ACTIVE_CAPS_MASK,
+                (int) (HostAbi.CAP_HUD | HostAbi.CAP_INPUT | HostAbi.CAP_WORLD_READ));
+            crt.syncHooksMask();
+
+            ArrayList<RecipeBookCodec.RecipeEntry> recs = new ArrayList<>();
+            for (int rev = 1; rev <= 6; rev++) {
+                recs.add(new RecipeBookCodec.RecipeEntry(
+                    rev, RecipeBookCodec.KIND_SHAPELESS, 0, 0, 1000L + rev, 1, 0L,
+                    new long[][] { new long[] { 11L, 12L } }));
+                check(crt.publishClientRecipesRegion(RecipeBookCodec.encode(recs)), "i3627: mrb1 " + rev);
+                byte[] mkb = KeybindCodec.encodeMkb1(rev, List.of(
+                    new KeybindCodec.KeybindEntry(Xxh64.hash("key.marrow.t"), 0L, Xxh64.hash("cat.m"),
+                        0, 0, 0, 65 + rev, 65, 0, 0, 0, 0, McntDefs.KEYCTX_UNIVERSAL,
+                        "key.marrow.t", "T", "cat.m", "M", "key.keyboard.a", "a", "key.keyboard.a", "a")),
+                    List.of());
+                check(crt.publishKeybindsRegion(mkb), "i3627: mkb1 " + rev);
+                byte[] mbt = BlockAppearanceCodec.encodeMbt1(rev, List.of(
+                    new BlockAppearanceCodec.BiomeTintEntry(0, 0x11FF00 + rev, 0x991100, 0x119911, 0x996622, 0x1122FF)));
+                check(crt.publishBiomeTintsRegion(mbt), "i3627: mbt1 " + rev);
+                var st = new BlockAppearanceCodec.StateAppearance();
+                st.renderKind = BlockAppearanceCodec.RENDER_SOLID;
+                st.shapeKind = BlockAppearanceCodec.SHAPE_FULL_CUBE;
+                Arrays.fill(st.faceRgba, 0x337711FF + rev * 256);
+                byte[] mba = BlockAppearanceCodec.encodeMba1(rev, List.of(st), Map.of());
+                check(crt.publishBlockAppearanceRegion(mba), "i3627: mba1 " + rev);
+
+                int live = 0;
+                for (OffHeapRegion r : created) {
+                    check(r instanceof AutoCloseable, "i3627: closeable region");
+                    if (!r.isClosed()) live++;
+                }
+                checkEq(4, live, "i3627: exactly 4 live regions at rev " + rev);
+            }
+            check(openDuringSetCfg[0], "i3627: candidate open during setConfig");
+
+            // Rejected replacement closes candidate and keeps prior region live.
+            OffHeapRegion prevRec = crt.clientRecipesRegionForTest();
+            nextRc[0] = -2;
+            check(!crt.publishClientRecipesRegion(RecipeBookCodec.encode(recs)), "i3627: reject mrb1");
+            check(crt.clientRecipesRegionForTest() == prevRec && !prevRec.isClosed(), "i3627: prev mrb1 live");
+            check(created.get(created.size() - 1).isClosed(), "i3627: rejected mrb1 closed");
+
+            OffHeapRegion prevKb = crt.keybindsRegionForTest();
+            check(prevKb != null && !prevKb.isClosed(), "i3627: prev mkb1 live");
+
+            crt.clearClientRecipesRegion();
+            crt.clearKeybindsRegion();
+            crt.clearBiomeTintsRegion();
+            crt.clearBlockAppearanceRegion();
+            check(!crt.hasClientRecipesRegion() && !crt.hasKeybindsRegion()
+                && !crt.hasBiomeTintsRegion() && !crt.hasBlockAppearanceRegion(), "i3627: all cleared");
+            for (OffHeapRegion r : created) {
+                check(r.isClosed(), "i3627: all closed after clear");
+            }
+        }
         check(VersionPolicy.checkClotCompat("prev-840.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x5341F88D34A36249L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1417: prior 840-op SDK_SCHEMA_HASH stays compatible");

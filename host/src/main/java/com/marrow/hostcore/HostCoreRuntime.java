@@ -1866,10 +1866,13 @@ public final class HostCoreRuntime {
         ThreadLocal.withInitial(java.util.ArrayDeque::new);
     private final ThreadLocal<int[]> deferredPostDispatchGuard = ThreadLocal.withInitial(() -> new int[1]);
     private final ThreadLocal<int[]> playerUseBlockDepth = ThreadLocal.withInitial(() -> new int[1]);
-    private final RetainedRegion blockAppearanceRegion = new RetainedRegion(CFG_BLOCK_APPEARANCE_REGION, "BLOCK_APPEARANCE");
-    private final RetainedRegion biomeTintsRegion = new RetainedRegion(CFG_BIOME_TINTS_REGION, "BIOME_TINTS");
+    // rt_apply_block_appearance_region, rt_apply_biome_tints_region, and
+    // rt_apply_client_recipes_region copy synchronously into owned native Vec<u8> buffers inside
+    // setConfig and never retain the raw address, so superseded/cleared regions close immediately.
+    private final RetainedRegion blockAppearanceRegion = new RetainedRegion(CFG_BLOCK_APPEARANCE_REGION, "BLOCK_APPEARANCE", true);
+    private final RetainedRegion biomeTintsRegion = new RetainedRegion(CFG_BIOME_TINTS_REGION, "BIOME_TINTS", true);
     private final RetainedRegion toolTableRegion = new RetainedRegion(CFG_TOOL_TABLE_REGION, "TOOL_TABLE");
-    private final RetainedRegion clientRecipesRegion = new RetainedRegion(CFG_CLIENT_RECIPES_REGION, "CLIENT_RECIPES");
+    private final RetainedRegion clientRecipesRegion = new RetainedRegion(CFG_CLIENT_RECIPES_REGION, "CLIENT_RECIPES", true);
     private final RetainedRegion clientCommandRegion = new RetainedRegion(CFG_CLIENT_COMMAND_REGION, "CLIENT_COMMAND");
     private final ThreadLocal<int[]> clientCommandGuard = ThreadLocal.withInitial(() -> new int[1]);
     private final RetainedRegion screenMouseRegion = new RetainedRegion(CFG_SCREEN_MOUSE_REGION, "SCREEN_MOUSE");
@@ -1917,7 +1920,8 @@ public final class HostCoreRuntime {
     private final RetainedRegion hostSpritesRegion = new RetainedRegion(CFG_HOST_SPRITES_REGION, "HOST_SPRITES", true);
     private final Object spriteRequireLock = new Object();
     private OffHeapRegion spriteRequireScratch;
-    private final RetainedRegion keybindsRegion = new RetainedRegion(CFG_KEYBINDS_REGION, "KEYBINDS");
+    // rt_apply_keybinds_region copies synchronously into an owned Vec<u8> inside setConfig.
+    private final RetainedRegion keybindsRegion = new RetainedRegion(CFG_KEYBINDS_REGION, "KEYBINDS", true);
     private final RetainedRegion renderedSectionsRegion = new RetainedRegion(CFG_RENDERED_SECTIONS_REGION, "RENDERED_SECTIONS");
     private final ComponentInternBridge.DeltaSink componentDeltaSink =
         new ComponentInternBridge.DeltaSink() {
@@ -25137,6 +25141,10 @@ public final class HostCoreRuntime {
 
     OffHeapRegion clientRecipesRegionForTest() {
         return clientRecipesRegion.current();
+    }
+
+    OffHeapRegion keybindsRegionForTest() {
+        return keybindsRegion.current();
     }
 
     OffHeapRegion blockFactsRegionForTest() {
