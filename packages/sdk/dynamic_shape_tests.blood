@@ -140,3 +140,41 @@ test "issue_2643_sim_block_removal_clears_dynamic_shape_channels" {
         })
     }
 }
+
+test "issue_3352_sim_block_shape_index_swap_remove_and_sweep_zero_alloc" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    sim_set_chunk_loaded(s, 0i32, 100i32, 0i32, true)
+    let _ = sim_add_player(s, 7u32, 0i32, Vec3d { x: 2.5f64, y: 64.0f64, z: 2.5f64 })
+    let full: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    sim_register_block_state(s, 41u32, "demo:gate", true, 0u32, 1.0f32, full)
+    sim_set_mod_block_state(s, 3u32, 41u32)
+    let thin: content.QuarterBox = content.QuarterBox { min_x: 0i16, min_y: 0i16, min_z: 0i16, max_x: 64i16, max_y: 64i16, max_z: 8i16 }
+    let gate: u32 = mod_block_state(3u32)
+    provide { SimHost(s) } {
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        // Insert distant shape first, then local gate second, then remove distant shape to force swap_remove re-indexing.
+        WorldWrite.set_block(0i32, 1600i32, 64i32, 0i32, gate)
+        assert WorldWrite.set_block_shape(0i32, 1600i32, 64i32, 0i32, BLOCK_SHAPE_CH_COLLISION, [thin], 0u64)
+        WorldWrite.set_block(0i32, 4i32, 64i32, 2i32, gate)
+        assert WorldWrite.set_block_shape(0i32, 4i32, 64i32, 2i32, BLOCK_SHAPE_CH_COLLISION, [thin], 0u64)
+        WorldWrite.set_block(0i32, 1600i32, 64i32, 0i32, 0u32)
+
+        // Local gate at (4, 64, 2) must still be found at its swapped index (0) so the player walks past the thin leaf.
+        let before: u64 = std.perf.heap_allocs()
+        let .Some(sw) = WorldRead.sweep_player(7u32, Vec3d { x: 4.0f64, y: 0.0f64, z: 0.0f64 }) else { assert false; return }
+        assert std.perf.heap_allocs() == before
+        assert sw.dx == 4.0f64 && sw.flags == 0u32
+
+        // Clearing the local gate restores full-block collision.
+        let empty: [content.QuarterBox; 0] = []
+        assert WorldWrite.set_block_shape(0i32, 4i32, 64i32, 2i32, 0u8, empty, 0u64)
+        let .Some(blocked) = WorldRead.sweep_player(7u32, Vec3d { x: 4.0f64, y: 0.0f64, z: 0.0f64 }) else { assert false; return }
+        assert std.f64.abs(blocked.dx - 1.2f64) < 0.000001f64
+    }
+    let idx_ok: bool = std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        st.block_policy.shape_index_valid && st.block_policy.shapes.is_empty() && st.block_policy.shape_index_len == 0u64
+    })
+    assert idx_ok
+}
