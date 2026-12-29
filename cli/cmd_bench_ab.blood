@@ -5068,6 +5068,10 @@ pub fn bench_ab_build_launch_plan(opts: BenchAbPlanOptions) -> Result<BenchAbLau
     jvm_args.push("-Dbench.probe.rd=${opts.render_distance}")
     jvm_args.push("-Dbench.probe.settleMs=${BENCH_AB_DEFAULT_SETTLE_MS}")
     jvm_args.push("-Dbench.probe.waitChunks=true")
+    if arm.mc_version == BenchAbMcVersion.V26_4_1 {
+        jvm_args.push("-Dbench.probe.minChunks=auto")
+        jvm_args.push("-Dbench.probe.requireChunksSettled=true")
+    }
     jvm_args.push("-Dbench.probe.warmup=${opts.warmup_frames}")
     jvm_args.push("-Dbench.probe.frames=${opts.measured_frames}")
     jvm_args.push("-Dbench.probe.durationMs=${opts.duration_ms}")
@@ -9963,6 +9967,82 @@ priv fn bab_verify_effective_options_264(
     .Ok(())
 }
 
+/// Extracts the last `trial failed: <reason>` message printed by `BenchProbeAgent`
+/// when it exits without writing `trial.json` (for example on `waitChunks` timeout).
+priv fn bab_extract_probe_failure_reason(stderr_txt: str, stdout_txt: str) -> Option<str> {
+    let found: Option<str> = bab_find_last_probe_failure(stderr_txt)
+    if found is .Some(_) { return found }
+    bab_find_last_probe_failure(stdout_txt)
+}
+
+priv fn bab_find_last_probe_failure(txt: str) -> Option<str> {
+    let needle: str = "trial failed: "
+    let pos: u64 = 0u64
+    let n: u64 = txt.len()
+    let found: Option<str> = .None
+    while pos < n {
+        let end: u64 = pos
+        while end < n && txt.byte(end) != '\n' { end += 1u64 }
+        let lend: u64 = if end > pos && txt.byte(end - 1u64) == '\r' { end - 1u64 } else { end }
+        let line: str = txt[pos..lend]
+        pos = if end < n { end + 1u64 } else { end }
+        let idx_opt: Option<u64> = try {
+            .Some(line.find(needle)?)
+        } catch {
+            std.NotFound { .. } => .None,
+        }
+        match idx_opt {
+            .Some(idx) => {
+                let msg: str = line[(idx + needle.len())..line.len()].clone()
+                if msg.len() > 0u64 { found = .Some(move msg) }
+            },
+            .None => (),
+        }
+    }
+    found
+}
+
+/// Verifies that a completed fixed-camera Minecraft `26.4.1` trial settled before
+/// sampling (`chunks_settled != false`) and did not keep loading or doubling
+/// rendered terrain between `beginSampling()` and `finish()` (#3973).
+/// Allows `0 -> 0` for intentionally empty/void worlds and up to `max(2, 5%)`
+/// `rendered_sections` jitter when `start_rendered_sections > 0` (for example a
+/// single random-tick section boundary flip), while requiring `loaded_chunks` to
+/// stay unchanged on a fixed camera.
+priv fn bab_verify_chunk_stability_264(probe_txt: str) -> Result<(), str> {
+    let raw: [u8] = probe_txt
+    let pc: std.json.Cursor = std.json.Cursor.new(raw)
+    if bab_cur_opt_bool(pc, "chunks_settled") == .Some(false) {
+        return .Err("Chunks did not settle before sampling (chunks_settled=false)")
+    }
+    match (bab_cur_opt_u64(pc, "start_loaded_chunks"), bab_cur_opt_u64(pc, "loaded_chunks")) {
+        (.Some(s_lc), .Some(e_lc)) => {
+            if s_lc != e_lc {
+                return .Err("Unstable 26.4.1 terrain during fixed-camera sample: loaded_chunks changed from ${s_lc} to ${e_lc}")
+            }
+        },
+        _ => (),
+    }
+    match (bab_cur_opt_u64(pc, "start_rendered_sections"), bab_cur_opt_u64(pc, "rendered_sections")) {
+        (.Some(s_rs), .Some(e_rs)) => {
+            if s_rs == 0u64 {
+                if e_rs != 0u64 {
+                    return .Err("Unstable 26.4.1 terrain during fixed-camera sample: rendered_sections changed from 0 to ${e_rs}")
+                }
+            } else {
+                let diff: u64 = if e_rs >= s_rs { e_rs - s_rs } else { s_rs - e_rs }
+                let pct5: u64 = s_rs / 20u64
+                let tol: u64 = if pct5 > 2u64 { pct5 } else { 2u64 }
+                if diff > tol {
+                    return .Err("Unstable 26.4.1 terrain during fixed-camera sample: rendered_sections changed from ${s_rs} to ${e_rs} (tolerance ${tol})")
+                }
+            }
+        },
+        _ => (),
+    }
+    .Ok(())
+}
+
 priv fn bab_run_probe_session(
     move child: std.sys.PipeChild,
     plan: BenchAbLaunchPlan,
@@ -10002,7 +10082,13 @@ priv fn bab_run_probe_session(
         return out
     }
     if !fs_exists(trial_json_path) {
-        out.err = .Some("bench-probe.jar exited with code ${rc} without writing trial.json")
+        let err_txt: str = match fs_read_text(pjoin(plan.game_dir, "stderr.log")) { .Some(t) => move t, .None => "" }
+        let out_txt: str = match fs_read_text(stdout_log) { .Some(t) => move t, .None => "" }
+        let detail: str = match bab_extract_probe_failure_reason(err_txt, out_txt) {
+            .Some(r) => " (${r})",
+            .None => "",
+        }
+        out.err = .Some("bench-probe.jar exited with code ${rc} without writing trial.json${detail}")
         return out
     }
     let probe_txt: str = match fs_read_text(trial_json_path) {
@@ -10016,6 +10102,12 @@ priv fn bab_run_probe_session(
     if plan.mc_version == BenchAbMcVersion.V26_4_1 && out.err is .None {
         let post_opts: Option<str> = fs_read_text(pjoin(plan.game_dir, "options.txt"))
         match bab_verify_effective_options_264(probe_txt, post_opts, plan.render_distance, plan.simulation_distance, plan.allow_clouds) {
+            .Ok(()) => (),
+            .Err(e) => { out.err = .Some(move e) },
+        }
+    }
+    if plan.mc_version == BenchAbMcVersion.V26_4_1 && out.err is .None {
+        match bab_verify_chunk_stability_264(probe_txt) {
             .Ok(()) => (),
             .Err(e) => { out.err = .Some(move e) },
         }

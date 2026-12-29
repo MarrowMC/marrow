@@ -7246,3 +7246,47 @@ test "issue_3968_bench_ab_duration_ms_and_resume_contract" {
     assert bab_trial_stats_valid(BenchAbDriver.Marrow, true, "640x360", 300u64, false, false, .Some("640x360"), .Some(true), .None, .None, 300u64)
     assert bab_trial_stats_valid(BenchAbDriver.Marrow, true, "640x360", 300u64, false, false, .Some("640x360"), .Some(true), .None, .None, 500u64)
 }
+
+test "issue_3973_bench_ab_mc264_chunk_readiness_and_stability" {
+    // 1. 26.4.1 arms (L and M) enable minChunks=auto and requireChunksSettled=true; older arms stay unchanged.
+    let cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> = std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer std.sync.Shared.release_mutex(move cap)
+    provide { BabCaptureStdio(cap), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, sys.SysC } {
+        let arms: [BenchAbArm; 2] = [BenchAbArm.L, BenchAbArm.M]
+        let ai: u64 = 0u64
+        while ai < 2u64 {
+            let po: BenchAbPlanOptions = bab_test_default_plan_opts(BenchAbMachine.Local, arms[ai])
+            po.clot_path = .Some("dist/vessel.clot")
+            po.render_distance = 5u32
+            po.simulation_distance = 5u32
+            let .Ok(pl) = bench_ab_build_launch_plan(po) else { assert false; return }
+            assert str_vec_contains(pl.jvm_args, "-Dbench.probe.waitChunks=true")
+            assert str_vec_contains(pl.jvm_args, "-Dbench.probe.minChunks=auto")
+            assert str_vec_contains(pl.jvm_args, "-Dbench.probe.requireChunksSettled=true")
+            ai += 1u64
+        }
+        let po_a: BenchAbPlanOptions = bab_test_default_plan_opts(BenchAbMachine.Adais, BenchAbArm.A)
+        let .Ok(pa) = bench_ab_build_launch_plan(po_a) else { assert false; return }
+        assert str_vec_contains(pa.jvm_args, "-Dbench.probe.waitChunks=true")
+        assert !str_vec_contains(pa.jvm_args, "-Dbench.probe.minChunks=auto")
+        assert !str_vec_contains(pa.jvm_args, "-Dbench.probe.requireChunksSettled=true")
+    }
+
+    // 2. Chunk stability verification: settled, minor jitter, void world, and legacy probe pass.
+    assert bab_verify_chunk_stability_264("{\"chunks_settled\":true,\"start_loaded_chunks\":190,\"loaded_chunks\":190,\"start_rendered_sections\":192,\"rendered_sections\":192}") is .Ok(())
+    assert bab_verify_chunk_stability_264("{\"chunks_settled\":true,\"start_loaded_chunks\":637,\"loaded_chunks\":637,\"start_rendered_sections\":350,\"rendered_sections\":351}") is .Ok(())
+    assert bab_verify_chunk_stability_264("{\"chunks_settled\":true,\"start_loaded_chunks\":110,\"loaded_chunks\":110,\"start_rendered_sections\":0,\"rendered_sections\":0}") is .Ok(())
+    assert bab_verify_chunk_stability_264("{\"chunks_settled\":true,\"loaded_chunks\":190,\"rendered_sections\":192}") is .Ok(())
+
+    // 3. Unsettled or drifting trials fail closed (including exact #3973 L trial: 137/93 -> 196/189).
+    assert bab_verify_chunk_stability_264("{\"chunks_settled\":false,\"start_loaded_chunks\":190,\"loaded_chunks\":190}") is .Err(_)
+    assert bab_verify_chunk_stability_264("{\"chunks_settled\":true,\"start_loaded_chunks\":137,\"loaded_chunks\":196,\"start_rendered_sections\":93,\"rendered_sections\":189}") is .Err(_)
+    assert bab_verify_chunk_stability_264("{\"chunks_settled\":true,\"start_loaded_chunks\":196,\"loaded_chunks\":196,\"start_rendered_sections\":93,\"rendered_sections\":189}") is .Err(_)
+    assert bab_verify_chunk_stability_264("{\"chunks_settled\":true,\"start_loaded_chunks\":110,\"loaded_chunks\":110,\"start_rendered_sections\":0,\"rendered_sections\":1}") is .Err(_)
+
+    // 4. Probe failure reason extraction surfaces waitChunks timeout when trial.json is absent.
+    let err_log: str = "[BenchProbe] WARN: trial failed: waitChunks timed out after 45000.0 ms (loaded_chunks=75, rendered_sections=0, min_chunks=109)\r\n"
+    assert bab_extract_probe_failure_reason(err_log, "") == .Some("waitChunks timed out after 45000.0 ms (loaded_chunks=75, rendered_sections=0, min_chunks=109)")
+    assert bab_extract_probe_failure_reason("", err_log) == .Some("waitChunks timed out after 45000.0 ms (loaded_chunks=75, rendered_sections=0, min_chunks=109)")
+    assert bab_extract_probe_failure_reason("unrelated\n", "") is .None
+}

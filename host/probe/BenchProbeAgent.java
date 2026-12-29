@@ -1089,12 +1089,12 @@ public final class BenchProbeAgent {
 
         private static int kind, warmLeft, warmCfg, minFrames, reqW, reqH, reqRd, glW, glH, startGlW, startGlH, finalEndGlW, finalEndGlH, delay, settleNeed, settleCur, boot, mcState, mcInspectRetries, glInfoState;
         private static long warnMask;
-        private static int minChunks, loadedChunks, renderedSections, lastQuietLoadedChunks, effRenderDistance, effSimulationDistance;
+        private static int minChunks, loadedChunks, renderedSections, lastQuietLoadedChunks, lastQuietRenderedSections, settledLoadedChunks, settledRenderedSections, startLoadedChunks, startRenderedSections, effRenderDistance, effSimulationDistance;
         private static int t0Kind, serverOverrideAttempts, flightLastCx, flightLastCz, chunksCrossed, irisSwapPhase;
         private static long startNs, splashNs, firstFrameNs, worldJoinNs, sampleStartNs, sampleStartEpochMs, sampleEndEpochMs, lastWin, reqTime;
         private static long rssSteady, rssPeak, privateSteady, footprintPeak, heapUsed, heapTotal, commitVm;
         private static long settleMsCfg, settleDelayNs, settleDeadlineNs, warmMsCfg, warmDurationNs, warmDeadlineNs;
-        private static long durationMsCfg, sampleDurationNs, sampleDeadlineNs, chunkWaitTimeoutNs, chunkWaitStartNs, chunkWaitDeadlineNs, chunkQuietSinceNs, chunkNextPollNs;
+        private static long durationMsCfg, sampleDurationNs, sampleDeadlineNs, chunkWaitTimeoutNs, chunkWaitElapsedNs, chunkWaitStartNs, chunkWaitDeadlineNs, chunkQuietSinceNs, chunkNextPollNs;
         private static long firstPresentNs, preSamplePrevNs, preSampleMaxNs, preSampleFrames, preSampleGt16, preSampleGt33, preSampleGt100;
         private static long serverOverrideNextNs, serverOverrideDeadlineNs, flightNextServerSyncNs, irisSwapStartNs;
         private static double coldMs, joinMs, chunkWaitMs, firstFrameMs, samplingStartMs;
@@ -1109,7 +1109,7 @@ public final class BenchProbeAgent {
         private static volatile boolean earlyDisplaySeen, renderpearlSeen, serverOverridesPending, serverOverridesInFlight, serverOverridesTimedOut, serverCmdsRan;
         private static volatile int cmdsExecuted;
         private static boolean splashDone, finished, inFinish, inIrisReload, sampleFinalized, postOverrideStarted, quit, waitWorld, strictSize, recordT0, saveWorld, reqSpectator, verifyPngWritten, hideHud, hideHand, hudApplied, hudHidden, handHidden, settlePending;
-        private static boolean waitChunks, requireChunksSettled, chunkWaitPending, chunkHookProbed, chunksSettled;
+        private static boolean waitChunks, requireChunksSettled, minChunksAuto, chunkWaitPending, chunkHookProbed, chunksSettled, warmupDone;
         private static boolean chunkSourceProbed, renderedSecProbed, renderedSecOnExtractor, ffmUnavailable;
         private static volatile boolean overridesApplied, cameraApplied, timeApplied, rdApplied, weatherApplied;
         private static boolean freezeCamera, motionActive;
@@ -1164,12 +1164,14 @@ public final class BenchProbeAgent {
             irisSwapPack = (rawSwap != null && !rawSwap.trim().isEmpty()) ? rawSwap.trim() : null;
             waitChunks = Boolean.parseBoolean(System.getProperty("bench.probe.waitChunks", "false"));
             requireChunksSettled = Boolean.parseBoolean(System.getProperty("bench.probe.requireChunksSettled", "false"));
-            minChunks = parseMinChunks(System.getProperty("bench.probe.minChunks"), reqRd);
+            String rawMinChunks = System.getProperty("bench.probe.minChunks");
+            minChunksAuto = rawMinChunks != null && "auto".equalsIgnoreCase(rawMinChunks.trim()) && reqRd > 0;
+            minChunks = parseMinChunks(rawMinChunks, reqRd);
             chunkWaitTimeoutNs = pLong("waitChunksTimeoutMs", 45_000L, 0L, MAX_SETTLE_MS) * 1_000_000L;
-            chunkWaitStartNs = chunkWaitDeadlineNs = chunkQuietSinceNs = chunkNextPollNs = 0L;
+            chunkWaitElapsedNs = chunkWaitStartNs = chunkWaitDeadlineNs = chunkQuietSinceNs = chunkNextPollNs = 0L;
             chunkWaitMs = 0.0;
-            loadedChunks = renderedSections = lastQuietLoadedChunks = -1;
-            chunkWaitPending = chunkHookProbed = chunksSettled = chunkSourceProbed = renderedSecProbed = renderedSecOnExtractor = false;
+            loadedChunks = renderedSections = lastQuietLoadedChunks = lastQuietRenderedSections = settledLoadedChunks = settledRenderedSections = startLoadedChunks = startRenderedSections = -1;
+            chunkWaitPending = chunkHookProbed = chunksSettled = warmupDone = chunkSourceProbed = renderedSecProbed = renderedSecOnExtractor = false;
             panDegPerSec = parsePanDegPerSec(System.getProperty("bench.probe.panDegPerSec"));
             flyVel = parseFlyVel(System.getProperty("bench.probe.flyVel"));
             freezeCamera = Boolean.parseBoolean(System.getProperty("bench.probe.freezeCamera", "false"));
@@ -1751,23 +1753,75 @@ public final class BenchProbeAgent {
                 if (chunkWaitPending) {
                     if (!pollChunkWait(now)) return;
                     chunkWaitPending = false;
-                    beginWarmup(now);
+                    if (warmupDone) beginSampling();
+                    else beginWarmup(now);
                     return;
                 }
                 if (warmLeft > 0) warmLeft--;
-                if (warmLeft <= 0 && (warmDeadlineNs == 0L || now - warmDeadlineNs >= 0L)) beginSampling();
+                if (warmLeft <= 0 && (warmDeadlineNs == 0L || now - warmDeadlineNs >= 0L)) {
+                    warmupDone = true;
+                    if (needsChunkResettle()) {
+                        chunksSettled = false;
+                        beginChunkWait(now);
+                        return;
+                    }
+                    beginSampling();
+                }
             }
+        }
+        private static boolean isFixedCamera() {
+            return reqFlight == null && panDegPerSec == 0.0 && flyVel == null;
+        }
+        /** Returns minChunks, capped to mc.options.getEffectiveRenderDistance() when minChunks=auto and the server caps view distance. */
+        private static int effectiveMinChunks() {
+            if (!minChunksAuto || mcState != 1 || mInst == null) return minChunks;
+            String name = mcName;
+            if (name == null || "fgo".equals(name) || "bao".equals(name) || "net.minecraft.class_310".equals(name)) return minChunks;
+            try {
+                Object mc = mInst.invoke(null);
+                if (mc == null) return minChunks;
+                Object opts = resolveOptions(mc, name);
+                if (opts == null) return minChunks;
+                Method m = optMethod(opts.getClass(), "getEffectiveRenderDistance");
+                if (m == null || m.getReturnType() != int.class) return minChunks;
+                int effRd = ((Number) m.invoke(opts)).intValue();
+                if (effRd >= MIN_RENDER_DIST && effRd < reqRd) {
+                    return circularChunkCount(Math.min(effRd, AUTO_MIN_CHUNKS_MAX_RD), 1);
+                }
+            } catch (Throwable ignored) {
+                // Keep configured minChunks when the optional getter is unavailable.
+            }
+            return minChunks;
+        }
+        /** Re-checks fixed-camera chunk/section stability when warmup finishes to catch a second delivery burst (#3973). */
+        private static boolean needsChunkResettle() {
+            if (!waitChunks || !chunksSettled || !isFixedCamera()) return false;
+            int st = checkChunksRendered();
+            int lc = queryLoadedChunks();
+            int rs = queryRenderedSections();
+            if (lc >= 0) loadedChunks = lc;
+            if (rs >= 0) renderedSections = rs;
+            int effMin = effectiveMinChunks();
+            if (st == 0 || lc == -2) return true;
+            if (effMin > 0 && lc >= 0 && lc < effMin) return true;
+            if (lc >= 0 && settledLoadedChunks >= 0 && lc != settledLoadedChunks) return true;
+            return rs >= 0 && settledRenderedSections >= 0 && rs != settledRenderedSections;
         }
         private static void beginWarmup(long now) {
             warmDeadlineNs = warmDurationNs > 0L ? (now + warmDurationNs) : 0L;
-            if (warmLeft <= 0 && warmDurationNs <= 0L) beginSampling();
+            if (warmLeft <= 0 && warmDurationNs <= 0L) {
+                warmupDone = true;
+                beginSampling();
+            }
         }
         private static void beginChunkWait(long now) {
+            long rem = Math.max(0L, chunkWaitTimeoutNs - chunkWaitElapsedNs);
             chunkWaitStartNs = now;
-            chunkWaitDeadlineNs = now + chunkWaitTimeoutNs;
+            chunkWaitDeadlineNs = now + rem;
             chunkQuietSinceNs = 0L;
             chunkNextPollNs = now;
             lastQuietLoadedChunks = -1;
+            lastQuietRenderedSections = -1;
             chunkWaitPending = true;
         }
         private static boolean pollChunkWait(long now) {
@@ -1775,11 +1829,15 @@ public final class BenchProbeAgent {
             chunkNextPollNs = now + CHUNK_POLL_NS;
             int st = checkChunksRendered();
             int lc = queryLoadedChunks();
+            int rs = queryRenderedSections();
             if (lc >= 0) loadedChunks = lc;
-            if (st < 0 || (minChunks > 0 && lc == -1)) {
+            if (rs >= 0) renderedSections = rs;
+            int effMin = effectiveMinChunks();
+            if (st < 0 || (effMin > 0 && lc == -1)) {
                 chunksSettled = false;
-                chunkWaitMs = (now - chunkWaitStartNs) * 1e-6;
-                String why = st < 0 ? "hasRenderedAllSections unavailable" : "getLoadedChunksCount unavailable for minChunks=" + minChunks;
+                chunkWaitElapsedNs += Math.max(0L, now - chunkWaitStartNs);
+                chunkWaitMs = chunkWaitElapsedNs * 1e-6;
+                String why = st < 0 ? "hasRenderedAllSections unavailable" : "getLoadedChunksCount unavailable for minChunks=" + effMin;
                 System.out.println("[BenchProbe] chunks_settled=unavailable");
                 System.out.flush();
                 if (requireChunksSettled) {
@@ -1788,35 +1846,44 @@ public final class BenchProbeAgent {
                 }
                 return true;
             }
-            boolean ready = st == 1 && lc != -2 && (minChunks <= 0 || lc >= minChunks);
+            boolean ready = st == 1 && lc != -2 && (effMin <= 0 || lc >= effMin);
             if (ready) {
-                if (chunkQuietSinceNs == 0L || (lc >= 0 && lc != lastQuietLoadedChunks)) {
+                boolean changed = chunkQuietSinceNs == 0L
+                    || (lc >= 0 && lc != lastQuietLoadedChunks)
+                    || (rs >= 0 && rs != lastQuietRenderedSections);
+                if (changed) {
                     chunkQuietSinceNs = now;
                     lastQuietLoadedChunks = lc;
+                    lastQuietRenderedSections = rs;
                 }
                 if (now - chunkQuietSinceNs >= CHUNK_QUIET_NS) {
                     chunksSettled = true;
-                    chunkWaitMs = (now - chunkWaitStartNs) * 1e-6;
+                    chunkWaitElapsedNs += Math.max(0L, now - chunkWaitStartNs);
+                    chunkWaitMs = chunkWaitElapsedNs * 1e-6;
                     sampleChunkStats();
+                    settledLoadedChunks = loadedChunks;
+                    settledRenderedSections = renderedSections;
                     System.out.println("[BenchProbe] chunks_settled=true wait_ms=" + fmt(chunkWaitMs, 1)
                         + " loaded_chunks=" + (loadedChunks >= 0 ? Integer.toString(loadedChunks) : "null")
                         + " rendered_sections=" + (renderedSections >= 0 ? Integer.toString(renderedSections) : "null")
-                        + (minChunks > 0 ? " min_chunks=" + minChunks : ""));
+                        + (effMin > 0 ? " min_chunks=" + effMin : ""));
                     System.out.flush();
                     return true;
                 }
             } else {
                 chunkQuietSinceNs = 0L;
                 lastQuietLoadedChunks = -1;
+                lastQuietRenderedSections = -1;
             }
             if (now - chunkWaitDeadlineNs >= 0L) {
                 chunksSettled = false;
-                chunkWaitMs = (now - chunkWaitStartNs) * 1e-6;
+                chunkWaitElapsedNs += Math.max(0L, now - chunkWaitStartNs);
+                chunkWaitMs = chunkWaitElapsedNs * 1e-6;
                 sampleChunkStats();
                 String detail = "waitChunks timed out after " + fmt(chunkWaitMs, 1) + " ms"
                     + " (loaded_chunks=" + (loadedChunks >= 0 ? Integer.toString(loadedChunks) : "null")
                     + ", rendered_sections=" + (renderedSections >= 0 ? Integer.toString(renderedSections) : "null")
-                    + ", min_chunks=" + minChunks + ")";
+                    + ", min_chunks=" + effMin + ")";
                 if (requireChunksSettled) {
                     failTrial(detail);
                     return false;
@@ -2017,6 +2084,11 @@ public final class BenchProbeAgent {
             startGlH = glH;
             querySurfaceAndThrottle();
             captureEffectiveOptions();
+            if (mcState == 1) {
+                sampleChunkStats();
+                startLoadedChunks = loadedChunks;
+                startRenderedSections = renderedSections;
+            }
             sampleMem();
             if (reqFlight != null) {
                 motionActive = false;
@@ -4152,6 +4224,8 @@ public final class BenchProbeAgent {
                     .append(",\"chunks_crossed\":").append(reqFlight != null ? Integer.toString(chunksCrossed) : "null")
                     .append(",\"private_mb_steady\":").append(mb(privateSteady))
                     .append(",\"footprint_mb_peak\":").append(mb(footprintPeak))
+                    .append(",\"start_loaded_chunks\":").append(startLoadedChunks >= 0 ? Integer.toString(startLoadedChunks) : "null")
+                    .append(",\"start_rendered_sections\":").append(startRenderedSections >= 0 ? Integer.toString(startRenderedSections) : "null")
                     .append(",\"loaded_chunks\":").append(loadedChunks >= 0 ? Integer.toString(loadedChunks) : "null")
                     .append(",\"rendered_sections\":").append(renderedSections >= 0 ? Integer.toString(renderedSections) : "null")
                     .append(",\"spikes_gt_16_7ms\":").append(sp16)

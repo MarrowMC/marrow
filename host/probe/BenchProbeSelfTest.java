@@ -68,6 +68,7 @@ public final class BenchProbeSelfTest {
             testReviewFixesSpectatorGatingAndFlight(tmp);
             testIssue3967EffectiveOptionsAtSamplingStart(tmp);
             testIssue3968DurationAndMinFrames(tmp);
+            testIssue3973ChunkStabilityAndResettle(tmp);
             System.out.println("[BenchProbeSelfTest] ALL " + passed + " CHECKS PASSED");
         } finally {
             try (var s = Files.walk(tmp)) {
@@ -4950,6 +4951,164 @@ public final class BenchProbeSelfTest {
             check(BenchProbeAgent.Hook.state == 5, "i3968 time-only: finishes at deadline with 1 frame");
             System.out.println("[BenchProbeSelfTest] OK issue 3968 durationMs and minFrames");
         } finally {
+            clearProbeProps();
+        }
+    }
+    public static final class FakeCappedOpts264 {
+        public int effRd;
+        public FakeCappedOpts264(int effRd) { this.effRd = effRd; }
+        public int getEffectiveRenderDistance() { return effRd; }
+    }
+    public static final class FakeMcCappedChunks {
+        public static FakeMcCappedChunks INST;
+        public FakeChunkLevel level = new FakeChunkLevel();
+        public Object screen, overlay, player = new Object();
+        public FakeLevelRenderer levelRenderer = new FakeLevelRenderer();
+        public FakeCappedOpts264 options;
+        public static FakeMcCappedChunks getInstance() { return INST; }
+    }
+    private static void testIssue3973ChunkStabilityAndResettle(Path tmp) throws Exception {
+        clearProbeProps();
+        try {
+            check(BenchProbeAgent.Hook.parseMinChunks("auto", 5) == 109, "i3973: minChunks auto rd=5 -> 109");
+
+            var fQuiet = BenchProbeAgent.Hook.class.getDeclaredField("chunkQuietSinceNs"); fQuiet.setAccessible(true);
+            var fNext = BenchProbeAgent.Hook.class.getDeclaredField("chunkNextPollNs"); fNext.setAccessible(true);
+            var fPending = BenchProbeAgent.Hook.class.getDeclaredField("chunkWaitPending"); fPending.setAccessible(true);
+            FakeSurface surf = new FakeSurface(640, 360);
+
+            // 1. rendered_sections change resets quiet window; second burst during warmup triggers re-settle.
+            FakeMcChunks mc = new FakeMcChunks();
+            FakeLevelRenderer lr = (FakeLevelRenderer) mc.levelRenderer;
+            lr.allRendered = true;
+            mc.level.cs.loaded = 75; // below minChunks=auto (109) for rd=5
+            lr.rendered = 0;
+            FakeMcChunks.INST = mc;
+            Path outBurst = tmp.resolve("i3973-burst.json");
+            System.setProperty("bench.probe.world", "w");
+            System.setProperty("bench.probe.rd", "5");
+            System.setProperty("bench.probe.settle", "1");
+            System.setProperty("bench.probe.settleMs", "0");
+            System.setProperty("bench.probe.warmup", "2");
+            System.setProperty("bench.probe.frames", "1");
+            System.setProperty("bench.probe.waitChunks", "true");
+            System.setProperty("bench.probe.requireChunksSettled", "true");
+            System.setProperty("bench.probe.minChunks", "auto");
+            System.setProperty("bench.probe.waitChunksTimeoutMs", "30000");
+            System.setProperty("bench.probe.out", outBurst.toString());
+            System.setProperty("bench.probe.quit", "false");
+            BenchProbeAgent.Hook.init();
+            BenchProbeAgent.Hook.setMc(FakeMcChunks.class.getName(), FakeMcChunks.class.getClassLoader());
+            captureStderr(() -> BenchProbeAgent.Hook.onRenderpearl(surf)); // enters state=1, begins chunk wait
+            fNext.setLong(null, 0L);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            check(fPending.getBoolean(null) && fQuiet.getLong(null) == 0L, "i3973: 75/0 below auto minChunks=109 does not start quiet window");
+
+            // Burst 1 hits 110/40, then rendered jumps 40->60 while loaded stays 110 -> resets quiet window.
+            mc.level.cs.loaded = 110;
+            lr.rendered = 40;
+            fNext.setLong(null, 0L);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            check(fQuiet.getLong(null) != 0L, "i3973: 110/40 starts quiet window");
+            fQuiet.setLong(null, System.nanoTime() - 2_000_000_000L);
+            lr.rendered = 60;
+            fNext.setLong(null, 0L);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            check(fPending.getBoolean(null), "i3973: rendered_sections 40->60 resets quiet window");
+
+            // Pause finishes at 110/60 -> settles and starts warmup (2 frames).
+            fQuiet.setLong(null, System.nanoTime() - 2_000_000_000L);
+            fNext.setLong(null, 0L);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            check(!fPending.getBoolean(null) && BenchProbeAgent.Hook.state == 1, "i3973: enters warmup after burst 1");
+
+            // Burst 2 arrives during warmup: 137/93 -> end of warmup must re-enter chunk wait, not sampling.
+            BenchProbeAgent.Hook.onRenderpearl(surf); // warmup 1/2
+            mc.level.cs.loaded = 137;
+            lr.rendered = 93;
+            BenchProbeAgent.Hook.onRenderpearl(surf); // warmup 2/2 -> triggers resettle
+            check(fPending.getBoolean(null) && BenchProbeAgent.Hook.state == 1, "i3973: warmup end re-enters chunk wait on burst 2");
+
+            // Burst 2 completes at 196/189 and stays quiet -> enters sampling and records matching start/end counts.
+            mc.level.cs.loaded = 196;
+            lr.rendered = 189;
+            fNext.setLong(null, 0L);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            fQuiet.setLong(null, System.nanoTime() - 2_000_000_000L);
+            fNext.setLong(null, 0L);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            check(BenchProbeAgent.Hook.state == 6, "i3973: enters sampling after burst 2 settles");
+            BenchProbeAgent.Hook.onRenderpearl(surf); // 1 frame -> finish
+            String jb = Files.readString(outBurst);
+            check(jb.contains("\"chunks_settled\":true")
+                && jb.contains("\"start_loaded_chunks\":196")
+                && jb.contains("\"start_rendered_sections\":189")
+                && jb.contains("\"loaded_chunks\":196")
+                && jb.contains("\"rendered_sections\":189"), "i3973 burst json: " + jb);
+
+            // 2. Intentionally empty/void world (loaded=110 >= 109, rendered=0 stable) settles cleanly.
+            Path outVoid = tmp.resolve("i3973-void.json");
+            mc.level.cs.loaded = 110;
+            lr.rendered = 0;
+            System.setProperty("bench.probe.warmup", "0");
+            System.setProperty("bench.probe.out", outVoid.toString());
+            BenchProbeAgent.Hook.init();
+            BenchProbeAgent.Hook.setMc(FakeMcChunks.class.getName(), FakeMcChunks.class.getClassLoader());
+            captureStderr(() -> BenchProbeAgent.Hook.onRenderpearl(surf));
+            fNext.setLong(null, 0L);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            fQuiet.setLong(null, System.nanoTime() - 2_000_000_000L);
+            fNext.setLong(null, 0L);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            check(BenchProbeAgent.Hook.state == 6, "i3973: void world with stable 0 rendered_sections settles");
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            String jv = Files.readString(outVoid);
+            check(jv.contains("\"start_rendered_sections\":0") && jv.contains("\"rendered_sections\":0"), "i3973 void json: " + jv);
+
+            // 3. Drift during sampling records distinct start_* and end counts.
+            Path outDrift = tmp.resolve("i3973-drift.json");
+            mc.level.cs.loaded = 137;
+            lr.rendered = 93;
+            System.setProperty("bench.probe.waitChunks", "false");
+            System.setProperty("bench.probe.out", outDrift.toString());
+            BenchProbeAgent.Hook.init();
+            BenchProbeAgent.Hook.setMc(FakeMcChunks.class.getName(), FakeMcChunks.class.getClassLoader());
+            captureStderr(() -> BenchProbeAgent.Hook.onRenderpearl(surf)); // enters sampling at 137/93
+            mc.level.cs.loaded = 196;
+            lr.rendered = 189;
+            BenchProbeAgent.Hook.onRenderpearl(surf); // finishes at 196/189
+            String jd = Files.readString(outDrift);
+            check(jd.contains("\"start_loaded_chunks\":137") && jd.contains("\"start_rendered_sections\":93")
+                && jd.contains("\"loaded_chunks\":196") && jd.contains("\"rendered_sections\":189"), "i3973 drift json: " + jd);
+
+            // 4. Server view-distance cap: rd=12 (533) capped to effective 5 (109) settles at 120 chunks.
+            FakeMcCappedChunks mcc = new FakeMcCappedChunks();
+            mcc.options = new FakeCappedOpts264(5);
+            mcc.levelRenderer.allRendered = true;
+            mcc.levelRenderer.rendered = 50;
+            mcc.level.cs.loaded = 120;
+            FakeMcCappedChunks.INST = mcc;
+            Path outCap = tmp.resolve("i3973-cap.json");
+            System.setProperty("bench.probe.rd", "12");
+            System.setProperty("bench.probe.waitChunks", "true");
+            System.setProperty("bench.probe.minChunks", "auto");
+            System.setProperty("bench.probe.out", outCap.toString());
+            BenchProbeAgent.Hook.init();
+            BenchProbeAgent.Hook.setMc(FakeMcCappedChunks.class.getName(), FakeMcCappedChunks.class.getClassLoader());
+            captureStderr(() -> BenchProbeAgent.Hook.onRenderpearl(surf));
+            fNext.setLong(null, 0L);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            fQuiet.setLong(null, System.nanoTime() - 2_000_000_000L);
+            fNext.setLong(null, 0L);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            check(BenchProbeAgent.Hook.state == 6, "i3973: server-capped rd=5 settles at 120 < 533");
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            check(Files.readString(outCap).contains("\"chunks_settled\":true"), "i3973 cap json settled");
+            System.out.println("[BenchProbeSelfTest] OK issue 3973 chunk stability and resettle");
+        } finally {
+            FakeMcChunks.INST = null;
+            FakeMcCappedChunks.INST = null;
+            BenchProbeAgent.Hook.setMc(null, null);
             clearProbeProps();
         }
     }
