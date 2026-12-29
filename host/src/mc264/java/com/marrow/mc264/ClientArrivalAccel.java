@@ -823,9 +823,15 @@ public final class ClientArrivalAccel {
         Object lastTask;
 
         int slotCount;
+        /** Intrusive free-slot list head threaded through {@link #slotListIdx} for freed slots. */
+        int freeHead = -1;
+        int freeCount;
+        /** Monotonic insertion sequence preserving FIFO tie-breaking across reused slots. */
+        long nextSeq;
         SectionRenderDispatcher.RenderSection.SectionTask[] slotTask =
             new SectionRenderDispatcher.RenderSection.SectionTask[0];
         double[] slotScore = new double[0];
+        long[] slotSeq = new long[0];
         byte[] slotInFrustum = new byte[0];
         int[] slotListIdx = new int[0];
         int[] listToSlot = new int[0];
@@ -844,6 +850,9 @@ public final class ClientArrivalAccel {
             lastTask = null;
             trackedSize = 0;
             slotCount = 0;
+            freeHead = -1;
+            freeCount = 0;
+            nextSeq = 0L;
             initSize = 0;
             recSize = 0;
             heapified = false;
@@ -867,6 +876,7 @@ public final class ClientArrivalAccel {
             cap = Math.min(cap, MAX_CACHED_QUEUE_TASKS);
             slotTask = Arrays.copyOf(slotTask, cap);
             slotScore = Arrays.copyOf(slotScore, cap);
+            slotSeq = Arrays.copyOf(slotSeq, cap);
             slotInFrustum = Arrays.copyOf(slotInFrustum, cap);
             slotListIdx = Arrays.copyOf(slotListIdx, cap);
             listToSlot = Arrays.copyOf(listToSlot, cap);
@@ -880,7 +890,7 @@ public final class ClientArrivalAccel {
             if (sa != sb) {
                 return sa < sb;
             }
-            return slotA < slotB;
+            return slotSeq[slotA] < slotSeq[slotB];
         }
 
         private void pushHeap(boolean recompile, int slot) {
@@ -943,14 +953,23 @@ public final class ClientArrivalAccel {
             PriorityView v,
             boolean pushToHeap
         ) {
-            ensureSlotCap(slotCount + (to - from));
+            int extra = Math.max(0, (to - from) - freeCount);
+            ensureSlotCap(Math.max(to, slotCount + extra));
             Object[] raw = tasks instanceof ObjectArrayList<?> oal ? oal.elements() : null;
             for (int i = from; i < to; i++) {
                 SectionRenderDispatcher.RenderSection.SectionTask task = raw != null
                     ? (SectionRenderDispatcher.RenderSection.SectionTask) raw[i]
                     : tasks.get(i);
-                int slot = slotCount++;
+                int slot;
+                if (freeHead >= 0) {
+                    slot = freeHead;
+                    freeHead = slotListIdx[slot];
+                    freeCount--;
+                } else {
+                    slot = slotCount++;
+                }
                 slotTask[slot] = task;
+                slotSeq[slot] = nextSeq++;
                 slotListIdx[slot] = i;
                 listToSlot[i] = slot;
                 boolean rec = task.isRecompile();
@@ -1027,6 +1046,7 @@ public final class ClientArrivalAccel {
                 boolean inFrustum = v == null || isSectionInSideFrustum(ox, oy, oz, v, FRUSTUM_BOX_MARGIN);
                 double sc = scoreSection(ox, oy, oz, camX, camY, camZ, v, inFrustum);
                 slotTask[i] = task;
+                slotSeq[i] = i;
                 slotListIdx[i] = i;
                 listToSlot[i] = i;
                 slotScore[i] = sc;
@@ -1049,6 +1069,7 @@ public final class ClientArrivalAccel {
                 i++;
             }
             slotCount = size;
+            nextSeq = size;
             trackedSize = size;
             if (cancelled > 0) {
                 STAT_Q_CANCELLED_DROPPED.addAndGet(cancelled);
@@ -1107,6 +1128,9 @@ public final class ClientArrivalAccel {
                 listToSlot[idx] = movedSlot;
                 slotListIdx[movedSlot] = idx;
             }
+            slotListIdx[slot] = freeHead;
+            freeHead = slot;
+            freeCount++;
             tasks.remove(last);
             trackedSize = last;
             return chosen;
@@ -1201,7 +1225,7 @@ public final class ClientArrivalAccel {
             }
             if (size > trackedSize) {
                 int added = size - trackedSize;
-                if (slotCount + added > MAX_CACHED_QUEUE_TASKS) {
+                if (slotCount - freeCount + added > MAX_CACHED_QUEUE_TASKS) {
                     return rebuildFlatAndPoll(
                         queueAccess, tasks, size, camX, camY, camZ, v, ep, pollsOnView + 1);
                 }
@@ -1265,6 +1289,12 @@ public final class ClientArrivalAccel {
     static int queueCacheTrackedSizeForTest() {
         synchronized (Q_CACHE) {
             return Q_CACHE.trackedSize;
+        }
+    }
+
+    static int queueCacheSlotCapacityForTest() {
+        synchronized (Q_CACHE) {
+            return Q_CACHE.slotTask.length;
         }
     }
 

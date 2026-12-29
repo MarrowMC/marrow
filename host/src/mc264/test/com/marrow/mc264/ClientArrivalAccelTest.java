@@ -770,6 +770,59 @@ public final class ClientArrivalAccelTest {
             check(ClientArrivalAccel.pollPrioritizedWithView(qa, list, new Vec3(0.0, 64.0, 0.0), v0) == null
                 && qa.quota == 2 && list.isEmpty(),
                 "all-cancelled flat rebuild returns null and resets quota");
+
+            // 6. #3600: Steady 32-task queue with 8,192 replacements reuses freed slots without
+            // growing past 32 and performs only 1 full scan (32 + 8,191 origin reads).
+            ClientArrivalAccel.onLevelReset();
+            int capBefore = ClientArrivalAccel.queueCacheSlotCapacityForTest();
+            for (int i = 0; i < 32; i++) {
+                list.add(new StubTask((i & 7) * 16, 64, -16 - (i >>> 3) * 16, false));
+            }
+            reads[0] = 0;
+            int fullScans = 0;
+            for (int j = 0; j < 8192; j++) {
+                int before = reads[0];
+                var polled = ClientArrivalAccel.pollPrioritizedWithView(qa, list, new Vec3(0.0, 64.0, 0.0), v0);
+                if (polled == null) throw new AssertionError("steady poll null");
+                if (reads[0] - before == 32) fullScans++;
+                list.add(new StubTask(((j + 32) & 7) * 16, 64, -16 - (((j + 32) >>> 3) & 7) * 16, false));
+            }
+            check(ClientArrivalAccel.queueCacheSlotCapacityForTest() == Math.max(32, capBefore)
+                && fullScans == 1 && reads[0] == 32 + 8191,
+                "steady 32-task queue stays at cap 32 with 1 full scan (cap="
+                    + ClientArrivalAccel.queueCacheSlotCapacityForTest() + ", full=" + fullScans + ", reads=" + reads[0] + ")");
+            list.clear();
+            ClientArrivalAccel.onLevelReset();
+
+            // 7. #3600: FIFO tie-breaking is preserved when a newer equal-score task reuses a lower freed slot.
+            StubTask tie0 = new StubTask(0, 64, -16, false);
+            StubTask tie1 = new StubTask(0, 64, -16, false);
+            StubTask tie2 = new StubTask(0, 64, -16, false);
+            list.add(tie0);
+            list.add(tie1);
+            check(ClientArrivalAccel.pollPrioritizedWithView(qa, list, new Vec3(0.0, 64.0, 0.0), v0) == tie0,
+                "tie-break pops tie0 first (frees slot 0)");
+            list.add(tie2); // reuses slot 0, must still order after tie1 (slot 1)
+            check(ClientArrivalAccel.pollPrioritizedWithView(qa, list, new Vec3(0.0, 64.0, 0.0), v0) == tie1,
+                "tie-break pops older tie1 before newer tie2 reusing slot 0");
+            check(ClientArrivalAccel.pollPrioritizedWithView(qa, list, new Vec3(0.0, 64.0, 0.0), v0) == tie2,
+                "tie-break pops tie2 last");
+
+            // 8. #3600: Refilling at MAX_CACHED_QUEUE_TASKS (4,096) scores only 1 new task per poll.
+            ClientArrivalAccel.onLevelReset();
+            int maxCap = ClientArrivalAccel.MAX_CACHED_QUEUE_TASKS;
+            for (int i = 0; i < maxCap; i++) {
+                list.add(new StubTask((i & 15) * 16, 64, -16 - (i >>> 4) * 16, false));
+            }
+            reads[0] = 0;
+            for (int j = 0; j < 32; j++) {
+                var polled = ClientArrivalAccel.pollPrioritizedWithView(qa, list, new Vec3(0.0, 64.0, 0.0), v0);
+                if (polled == null) throw new AssertionError("4096 refill null");
+                list.add(new StubTask(j * 16, 80, -16, false));
+            }
+            check(reads[0] == maxCap + 31,
+                "4096 refill scores 1 new task per replacement, got " + reads[0]);
+            list.clear();
             ClientArrivalAccel.onLevelReset();
         } finally {
             RenderpearlTerrainAccel.terrainRebuildEnabled = prevRebuild;
