@@ -440,15 +440,16 @@ test "pack reports exact asset errors, leaves no partial marrow, and check and f
         fs_remove_quiet(oldfn_fp)
 
         // 4. Failure inside validate_assets_archive_detailed (DEFLATE ratio) also writes no .marrow
-        //    and preserves any previously written .marrow file.
-        let zeros_fp: str = pjoin_os(src, "assets/demo/data/zeros.bin")
+        //    and preserves any previously written .marrow file. Use a non-binary text asset because
+        //    allowed sparse binary data entries fall back to ZIP Stored (#3523).
+        let zeros_fp: str = pjoin_os(src, "assets/demo/zeros.txt")
         let zeros: Vec<u8> = Vec.filled<u8>(65536u64, 0u8)
         assert fs_write_bytes(zeros_fp, zeros.view_of())
         let ratio_out: str = pjoin_os(root, "ratio-out")
         match pack_mod_layers(src, ratio_out) {
             .Ok { .. } => assert false,
             .Err { error } => {
-                assert error.contains("assets/demo/data/zeros.bin")
+                assert error.contains("assets/demo/zeros.txt")
                 assert error.contains("compression ratio")
                 assert error.contains("50:1")
             },

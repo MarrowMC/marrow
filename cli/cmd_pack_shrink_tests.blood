@@ -567,3 +567,180 @@ test "issue_2763_pack_json_surfaces_shrink_and_cache_stats" {
         assert install_capture_take(err_cap).len() == 0u64
     }
 }
+
+test "issue_3523_pack_stores_sparse_binary_data_over_ratio_cap" {
+    // 1. Scoped strictly to allowed binary data asset paths.
+    assert pack_is_binary_data_asset("assets/glide/data/air.bin")
+    assert pack_is_binary_data_asset("assets/glide/data/sub/lut.dat")
+    assert pack_is_binary_data_asset("data/glide/marrow_worldgen/heights.bin")
+    assert pack_is_binary_data_asset("data/glide/structure/hut.nbt")
+    assert pack_is_binary_data_asset("resourcepacks/hard/data/glide/structure/hut.nbt")
+    assert !pack_is_binary_data_asset("assets/glide/stray.bin")
+    assert !pack_is_binary_data_asset("assets/glide/data/table.csv")
+    assert !pack_is_binary_data_asset("assets/glide/data/table.tsv")
+    assert !pack_is_binary_data_asset("assets/glide/data/notes.txt")
+    assert !pack_is_binary_data_asset("assets/glide/data/info.json")
+    assert !pack_is_binary_data_asset("assets/glide/data/.bin")
+    assert !pack_is_binary_data_asset("assets/BadNs/data/air.bin")
+    assert !pack_is_binary_data_asset("data/glide/other/heights.bin")
+    assert !pack_is_binary_data_asset("content.mcnt")
+    assert !pack_is_binary_data_asset("lib.blood")
+
+    // 2. Final validator still rejects a hand-built DEFLATE sparse binary data entry.
+    let sparse_64k: Vec<u8> = Vec.filled<u8>(65_536u64, 0u8)
+    let w_bomb: zip.ZipWriter = zip.ZipWriter.new()
+    w_bomb.add_file("assets/glide/data/air.bin", sparse_64k.view_of(), true)?
+    let z_bomb: Vec<u8> = w_bomb.finish()
+    match manifest.validate_assets_archive_detailed(z_bomb.view_of()) {
+        .Ok { .. } => assert false,
+        .Err { error } => {
+            assert error.path == "assets/glide/data/air.bin"
+            assert error.reason.contains("compression ratio exceeds 50:1")
+        },
+    }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+    } {
+        let root: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-pack-3523") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert root.len() > 0u64
+        defer { fs_remove_tree_quiet(root) }
+
+        // 3. Mixed assets layer: 4 MiB sparse .bin, 64 KiB sparse .dat and worldgen .bin,
+        //    16 KiB sparse .nbt, 16 KiB moderately compressible .bin, 4 KiB floor .bin,
+        //    and a normally compressible JSON file.
+        let src: str = pjoin_os(root, "glide")
+        assert fs_write_text(pjoin_os(src, "marrow.blood"), "Mod { id: \"glide\", version: \"0.1.0\", mc: [\"26.4.1\"] }\n")
+        assert fs_write_text(pjoin_os(src, "package.blood"), "Package { name: \"glide\", caps: [] }\n")
+        assert fs_write_text(pjoin_os(src, "lib.blood"), "namespace glide\n")
+
+        let air_len: u64 = 4u64 * 1024u64 * 1024u64
+        let air: Vec<u8> = Vec.filled<u8>(air_len, 0u8)
+        let hdr: [u8; 8] = [0x41u8, 0x49u8, 0x52u8, 0x31u8, 0x0Cu8, 0x00u8, 0x06u8, 0x00u8]
+        let hi: u64 = 0u64
+        while hi < 8u64 {
+            air[hi] = hdr[hi]
+            hi += 1u64
+        }
+        let air_rel: str = "assets/glide/data/air.bin"
+        assert fs_write_bytes(pjoin_os(src, air_rel), air.view_of())
+
+        let lut: Vec<u8> = Vec.filled<u8>(65_536u64, 0u8)
+        lut[0u64] = 0x4Cu8
+        lut[65_535u64] = 0x54u8
+        let lut_rel: str = "assets/glide/data/lut.dat"
+        assert fs_write_bytes(pjoin_os(src, lut_rel), lut.view_of())
+
+        let wg: Vec<u8> = Vec.filled<u8>(65_536u64, 0u8)
+        wg[0u64] = 0x01u8
+        let wg_rel: str = "data/glide/marrow_worldgen/heights.bin"
+        assert fs_write_bytes(pjoin_os(src, wg_rel), wg.view_of())
+
+        let nbt: Vec<u8> = Vec.filled<u8>(16_384u64, 0u8)
+        nbt[0u64] = 0x0Au8
+        let nbt_rel: str = "data/glide/structure/hut.nbt"
+        assert fs_write_bytes(pjoin_os(src, nbt_rel), nbt.view_of())
+
+        // Half pseudo-random, half zero: compresses cleanly (~2:1), well within 25:1.
+        let normal: Vec<u8> = Vec.filled<u8>(16_384u64, 0u8)
+        let seed: u64 = 0x1234_5678u64
+        let ni: u64 = 0u64
+        while ni < 8_192u64 {
+            seed = (seed * 1_664_525u64 + 1_013_904_223u64) & 0xFFFF_FFFFu64
+            normal[ni] = ((seed >> 24u64) & 0xFFu64).to_u8()
+            ni += 1u64
+        }
+        let normal_def: Vec<u8> = std.compress.deflate.deflate(normal.view_of())
+        assert normal_def.len() < normal.len()
+        assert pack_deflate_ratio_ok(normal_def.len(), normal.len())
+        let normal_rel: str = "assets/glide/data/normal.bin"
+        assert fs_write_bytes(pjoin_os(src, normal_rel), normal.view_of())
+
+        // At the 4 KiB floor: stays DEFLATE.
+        let tiny: Vec<u8> = Vec.filled<u8>(manifest.ARCHIVE_RATIO_FLOOR_BYTES, 0u8)
+        tiny[0u64] = 0x7Fu8
+        let tiny_rel: str = "assets/glide/data/tiny.bin"
+        assert fs_write_bytes(pjoin_os(src, tiny_rel), tiny.view_of())
+
+        let lang_raw: str = "{\n  \"item.glide.map\": \"Glide Map\",\n  \"item.glide.pin\": \"Glide Pin\"\n}\n"
+        let lang_min: str = "{\"item.glide.map\":\"Glide Map\",\"item.glide.pin\":\"Glide Pin\"}"
+        let lang_rel: str = "assets/glide/lang/en_us.json"
+        assert fs_write_text(pjoin_os(src, lang_rel), lang_raw)
+
+        // Pack in both shrink modes (and repeat shrink=true to confirm determinism).
+        let mode: u64 = 0u64
+        while mode < 2u64 {
+            let do_shrink: bool = mode == 0u64
+            let tag: str = if do_shrink { "shrink" } else { "noshrink" }
+            let st1: PackShrinkStats = PackShrinkStats.empty()
+            let .Ok(l1) = pack_mod_layers_inner(src, pjoin_os(root, "${tag}_1"), PackOptions { shrink: do_shrink, cache_home: "" }, mut st1) else {
+                assert false; return
+            }
+            let st2: PackShrinkStats = PackShrinkStats.empty()
+            let .Ok(l2) = pack_mod_layers_inner(src, pjoin_os(root, "${tag}_2"), PackOptions { shrink: do_shrink, cache_home: "" }, mut st2) else {
+                assert false; return
+            }
+            if do_shrink {
+                assert st1.files_checked == 1u64 && st1.files_shrunk == 1u64
+            } else {
+                assert st1.files_checked == 0u64 && st1.files_shrunk == 0u64
+            }
+            let z1: Vec<u8> = fs_read_bytes(l1[1u64].path) ?? Vec.new<u8>()
+            let z2: Vec<u8> = fs_read_bytes(l2[1u64].path) ?? Vec.new<u8>()
+            assert std.bytes.eq(z1.view_of(), z2.view_of())
+            assert manifest.validate_assets_archive_detailed(z1.view_of()) is .Ok { .. }
+
+            let arch: zip.ZipArchive = zip.open_zip(z1.view_of(), manifest.MAX_ASSETS_ARCHIVE_ENTRIES, manifest.MAX_ASSETS_ARCHIVE_BYTES)?
+            assert arch.entries.len() == 7u64
+
+            let .Some(i_air) = zip.find_entry(z1.view_of(), arch, air_rel) else { assert false; return }
+            let .Some(i_lut) = zip.find_entry(z1.view_of(), arch, lut_rel) else { assert false; return }
+            let .Some(i_wg) = zip.find_entry(z1.view_of(), arch, wg_rel) else { assert false; return }
+            let .Some(i_nbt) = zip.find_entry(z1.view_of(), arch, nbt_rel) else { assert false; return }
+            let .Some(i_norm) = zip.find_entry(z1.view_of(), arch, normal_rel) else { assert false; return }
+            let .Some(i_tiny) = zip.find_entry(z1.view_of(), arch, tiny_rel) else { assert false; return }
+            let .Some(i_lang) = zip.find_entry(z1.view_of(), arch, lang_rel) else { assert false; return }
+
+            assert arch.entries[i_air].method == 0u16 && arch.entries[i_air].comp_size == air_len
+            assert arch.entries[i_lut].method == 0u16 && arch.entries[i_lut].comp_size == lut.len()
+            assert arch.entries[i_wg].method == 0u16 && arch.entries[i_wg].comp_size == wg.len()
+            assert arch.entries[i_nbt].method == 0u16 && arch.entries[i_nbt].comp_size == nbt.len()
+            assert arch.entries[i_norm].method == 8u16 && arch.entries[i_norm].comp_size == normal_def.len()
+            assert arch.entries[i_tiny].method == 8u16
+            assert arch.entries[i_lang].method == 8u16
+
+            let r_air: Vec<u8> = zip.read_entry(z1.view_of(), arch.entries[i_air], manifest.MAX_ASSETS_ENTRY_BYTES, manifest.MAX_ARCHIVE_RATIO)?
+            let r_lut: Vec<u8> = zip.read_entry(z1.view_of(), arch.entries[i_lut], manifest.MAX_ASSETS_ENTRY_BYTES, manifest.MAX_ARCHIVE_RATIO)?
+            let r_wg: Vec<u8> = zip.read_entry(z1.view_of(), arch.entries[i_wg], manifest.MAX_ASSETS_ENTRY_BYTES, manifest.MAX_ARCHIVE_RATIO)?
+            let r_nbt: Vec<u8> = zip.read_entry(z1.view_of(), arch.entries[i_nbt], manifest.MAX_ASSETS_ENTRY_BYTES, manifest.MAX_ARCHIVE_RATIO)?
+            let r_norm: Vec<u8> = zip.read_entry(z1.view_of(), arch.entries[i_norm], manifest.MAX_ASSETS_ENTRY_BYTES, manifest.MAX_ARCHIVE_RATIO)?
+            let r_tiny: Vec<u8> = zip.read_entry(z1.view_of(), arch.entries[i_tiny], manifest.MAX_ASSETS_ENTRY_BYTES, 1000u32)?
+            let r_lang: Vec<u8> = zip.read_entry(z1.view_of(), arch.entries[i_lang], manifest.MAX_ASSETS_ENTRY_BYTES, manifest.MAX_ARCHIVE_RATIO)?
+            assert std.bytes.eq(r_air.view_of(), air.view_of())
+            assert std.bytes.eq(r_lut.view_of(), lut.view_of())
+            assert std.bytes.eq(r_wg.view_of(), wg.view_of())
+            assert std.bytes.eq(r_nbt.view_of(), nbt.view_of())
+            assert std.bytes.eq(r_norm.view_of(), normal.view_of())
+            assert std.bytes.eq(r_tiny.view_of(), tiny.view_of())
+            let expect_lang: str = if do_shrink { lang_min } else { lang_raw }
+            assert std.bytes.eq(r_lang.view_of(), expect_lang)
+
+            mode += 1u64
+        }
+
+        // 4. Generated/stackable data path (allow_shrink = false) also falls back to Stored.
+        let w_gen: zip.ZipWriter = zip.ZipWriter.new()
+        let gen_ctx: PackShrinkCtx = pack_shrink_ctx_new(PackOptions.default())
+        assert pack_add_zip_asset_entry(mut w_gen, mut gen_ctx, wg_rel, wg.view_of(), true, false) is .Ok { .. }
+        let z_gen: Vec<u8> = w_gen.finish()
+        assert manifest.validate_assets_archive_detailed(z_gen.view_of()) is .Ok { .. }
+        let arch_gen: zip.ZipArchive = zip.open_zip(z_gen.view_of(), 8u32, manifest.MAX_ASSETS_ARCHIVE_BYTES)?
+        assert arch_gen.entries.len() == 1u64 && arch_gen.entries[0u64].method == 0u16
+    }
+}

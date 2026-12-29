@@ -569,17 +569,31 @@ priv fn pack_shrink_asset_bytes(mut ctx: PackShrinkCtx, rel: str, raw: [u8]) -> 
 }
 
 @budget(max_heap_allocs: 0)
-priv fn pack_png_deflate_ratio_ok(comp_len: u64, uncomp_len: u64) -> bool {
+priv fn pack_deflate_ratio_ok(comp_len: u64, uncomp_len: u64) -> bool {
     if uncomp_len <= manifest.ARCHIVE_RATIO_FLOOR_BYTES {
         return true
     }
     if comp_len == 0u64 {
         return false
     }
-    // Enforce the stricter whole-archive 25:1 cap so a selected DEFLATE PNG candidate
+    // Enforce the stricter whole-archive 25:1 cap so a selected DEFLATE candidate
     // can never trip either the per-entry or whole-archive expansion-ratio check.
     let ratio: u64 = manifest.MAX_ARCHIVE_RATIO.to_u64()
     !(comp_len <= std.u64.MAX / ratio && uncomp_len > comp_len * ratio)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pack_is_binary_data_asset(rel: str) -> bool {
+    if !is_pack_asset_file(rel) {
+        return false
+    }
+    if !prim.has_ext_ci(rel, ".bin")
+        && !prim.has_ext_ci(rel, ".dat")
+        && !prim.has_ext_ci(rel, ".nbt")
+    {
+        return false
+    }
+    manifest.is_allowed_asset_entry_path(rel)
 }
 
 /// Adds one asset or code-layer entry to `w`.
@@ -590,6 +604,12 @@ priv fn pack_png_deflate_ratio_ok(comp_len: u64, uncomp_len: u64) -> bool {
 /// candidates, breaking ties in favor of Stored over DEFLATE and smaller uncompressed
 /// bytes (`optimized` over `source`), and reusing the winning DEFLATE buffer without
 /// compressing twice.
+///
+/// For allowed binary data asset entries (`.bin`/`.dat` under `assets/<ns>/data/`, `.bin`
+/// under `data/<ns>/marrow_worldgen/`, and `.nbt` under `data/<ns>/structure/`) above
+/// `manifest.ARCHIVE_RATIO_FLOOR_BYTES`, falls back to ZIP `Stored` in both shrink and
+/// `--no-shrink` modes when `DEFLATE` would exceed `manifest.MAX_ARCHIVE_RATIO` (25:1),
+/// reusing the `DEFLATE` buffer otherwise without altering `ctx.stats`.
 priv fn pack_add_zip_asset_entry(
     mut w: zip.ZipWriter,
     mut ctx: PackShrinkCtx,
@@ -622,7 +642,7 @@ priv fn pack_add_zip_asset_entry(
 
         if has_opt && opt_bytes.len() > 0u64 {
             let od: Vec<u8> = std.compress.deflate.deflate(opt_bytes.view_of())
-            if od.len() < best_cost && pack_png_deflate_ratio_ok(od.len(), opt_bytes.len()) {
+            if od.len() < best_cost && pack_deflate_ratio_ok(od.len(), opt_bytes.len()) {
                 best_kind = 2u8
                 best_cost = od.len()
                 best_deflated = move od
@@ -630,7 +650,7 @@ priv fn pack_add_zip_asset_entry(
         }
         if raw.len() > 0u64 {
             let sd: Vec<u8> = std.compress.deflate.deflate(raw)
-            if sd.len() < best_cost && pack_png_deflate_ratio_ok(sd.len(), raw.len()) {
+            if sd.len() < best_cost && pack_deflate_ratio_ok(sd.len(), raw.len()) {
                 best_kind = 3u8
                 best_cost = sd.len()
                 best_deflated = move sd
@@ -660,6 +680,25 @@ priv fn pack_add_zip_asset_entry(
             _ => false,
         }
         if !write_ok {
+            return .Err("failed to add '${rel}' to archive")
+        }
+        return .Ok(())
+    }
+
+    if compress && raw.len() > manifest.ARCHIVE_RATIO_FLOOR_BYTES && pack_is_binary_data_asset(rel) {
+        let deflated: Vec<u8> = std.compress.deflate.deflate(raw)
+        let use_deflate: bool = pack_deflate_ratio_ok(deflated.len(), raw.len())
+        let bin_ok: bool = try {
+            if use_deflate {
+                w.add_file_deflated(rel, raw, move deflated)?
+            } else {
+                w.add_file(rel, raw, false)?
+            }
+            true
+        } catch {
+            _ => false,
+        }
+        if !bin_ok {
             return .Err("failed to add '${rel}' to archive")
         }
         return .Ok(())
