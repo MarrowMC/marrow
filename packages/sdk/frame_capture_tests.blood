@@ -230,3 +230,45 @@ test "issue_2591_sim_capture_enforces_max_dims_and_center_square" {
         assert decode_capture_header(small) == .Some((1u32, 1u32)) && small[8u64] == 200u8
     }
 }
+
+test "issue_2614_sim_capture_retains_stage_and_crop_rect" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    provide { SimHost(sim) } {
+        sim_set_active_mod_slot(sim, 1u16)
+        let a: u64 = Gpu.capture_world_request_rect(
+            CAPTURE_STAGE_POST_GUI, 21u32, 7u32, 40u32, 30u32, 48u32, 48u32, CAPTURE_FLAG_RECT_GUI_SPACE,
+        )
+        let b: u64 = Gpu.capture_world_request(
+            CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 48u32, 48u32, 0u32,
+        )
+        sim_set_active_mod_slot(sim, 2u16)
+        let c: u64 = Gpu.capture_world_request_rect(
+            CAPTURE_STAGE_POST_GUI, 0u32, 0u32, 0u32, 0u32, 16u32, 16u32, 0u32,
+        )
+        assert a != 0u64 && b != 0u64 && c != 0u64
+
+        let s1: Vec<SimCaptureRequestInfo> = sim_capture_requests_for_slot(sim, 1u32)
+        assert s1.len() == 2u64
+        assert s1[0u64].req_id == a && s1[0u64].stage == CAPTURE_STAGE_POST_GUI
+        assert s1[0u64].crop_mode == CAPTURE_CROP_RECT
+        assert s1[0u64].rect_x == 21u32 && s1[0u64].rect_y == 7u32 && s1[0u64].rect_w == 40u32 && s1[0u64].rect_h == 30u32
+        assert s1[0u64].flags == CAPTURE_FLAG_RECT_GUI_SPACE && !s1[0u64].ready
+
+        assert s1[1u64].req_id == b && s1[1u64].stage == CAPTURE_STAGE_WORLD_POST
+        assert s1[1u64].crop_mode == CAPTURE_CROP_FULL
+        assert s1[1u64].rect_x == 0u32 && s1[1u64].rect_y == 0u32 && s1[1u64].rect_w == 0u32 && s1[1u64].rect_h == 0u32
+        assert s1[1u64].flags == 0u32 && !s1[1u64].ready
+
+        let s2: Vec<SimCaptureRequestInfo> = sim_capture_requests_for_slot(sim, 2u32)
+        assert s2.len() == 1u64 && s2[0u64].req_id == c && s2[0u64].crop_mode == CAPTURE_CROP_RECT
+
+        // Explicit pixel injection stays deterministic for rect requests.
+        assert sim_enqueue_capture_rgba8(sim, 1u32, 1u32, [77u8, 0u8, 0u8, 255u8])
+        let s1_after: Vec<SimCaptureRequestInfo> = sim_capture_requests_for_slot(sim, 1u32)
+        assert s1_after[0u64].ready && !s1_after[1u64].ready
+        sim_set_active_mod_slot(sim, 1u16)
+        let px: [u8; 12] = [0u8; 12]
+        assert Gpu.capture_world_poll(a, mut px) == 12i64 && px[8u64] == 77u8
+    }
+}

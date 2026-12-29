@@ -393,8 +393,18 @@ pub struct SimCaptureEntry {
     pub req_id: u64
     /// Owning mod slot.
     pub owner_slot: u32
+    /// Requested `CAPTURE_STAGE_*` stage.
+    pub stage: u32 = CAPTURE_STAGE_WORLD_POST
     /// Requested `CAPTURE_CROP_*` mode.
     pub crop_mode: u32
+    /// Explicit crop-rect top-left X (`0` when not `CAPTURE_CROP_RECT`).
+    pub rect_x: u32 = 0u32
+    /// Explicit crop-rect top-left Y (`0` when not `CAPTURE_CROP_RECT`).
+    pub rect_y: u32 = 0u32
+    /// Explicit crop-rect width (`0` for full framebuffer or non-rect modes).
+    pub rect_w: u32 = 0u32
+    /// Explicit crop-rect height (`0` for full framebuffer or non-rect modes).
+    pub rect_h: u32 = 0u32
     /// Requested maximum width.
     pub max_w: u32
     /// Requested maximum height.
@@ -403,6 +413,35 @@ pub struct SimCaptureEntry {
     pub flags: u32
     /// Completed `8 + w * h * 4` payload when ready, or `.None` while pending.
     pub payload: Option<Vec<u8>>
+}
+
+/// Copyable metadata snapshot of one queued or ready-unconsumed `SimHost` capture request.
+@derive(Copy, Eq)
+pub struct SimCaptureRequestInfo {
+    /// Unique non-zero request ID.
+    pub req_id: u64
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Requested `CAPTURE_STAGE_*` stage.
+    pub stage: u32
+    /// Requested `CAPTURE_CROP_*` mode.
+    pub crop_mode: u32
+    /// Explicit crop-rect top-left X.
+    pub rect_x: u32
+    /// Explicit crop-rect top-left Y.
+    pub rect_y: u32
+    /// Explicit crop-rect width.
+    pub rect_w: u32
+    /// Explicit crop-rect height.
+    pub rect_h: u32
+    /// Requested maximum output width.
+    pub max_w: u32
+    /// Requested maximum output height.
+    pub max_h: u32
+    /// Requested `CAPTURE_FLAG_*` mask.
+    pub flags: u32
+    /// `true` when a completed payload is waiting to be polled.
+    pub ready: bool
 }
 
 /// One simulated `Ui.draw_gpu_tex` call recorded by `SimHost`.
@@ -597,19 +636,19 @@ pub fn sim_enqueue_capture_rgba8(
     })
 }
 
-/// Applies `Gpu.capture_world_request` into `fc` for `slot`.
-pub fn sim_capture_world_request_locked(
+priv fn fc_enqueue_request_locked(
     mut fc: SimFrameCaptureState,
     slot: u32,
     stage: u32,
     crop_mode: u32,
+    rect_x: u32,
+    rect_y: u32,
+    rect_w: u32,
+    rect_h: u32,
     max_w: u32,
     max_h: u32,
     flags: u32,
 ) -> u64 {
-    if !capture_world_req_valid(stage, crop_mode, max_w, max_h, flags) {
-        return 0u64
-    }
     if fc.captures.len() >= CAPTURE_MAX_IN_FLIGHT_TOTAL.to_u64() {
         return 0u64
     }
@@ -644,7 +683,12 @@ pub fn sim_capture_world_request_locked(
     fc.captures.push(SimCaptureEntry {
         req_id: id,
         owner_slot: slot,
+        stage,
         crop_mode,
+        rect_x,
+        rect_y,
+        rect_w,
+        rect_h,
         max_w,
         max_h,
         flags,
@@ -653,7 +697,24 @@ pub fn sim_capture_world_request_locked(
     id
 }
 
-/// Applies `Gpu.capture_world_request_rect` into `fc` for `slot`.
+/// Applies `Gpu.capture_world_request` into `fc` for `slot`.
+pub fn sim_capture_world_request_locked(
+    mut fc: SimFrameCaptureState,
+    slot: u32,
+    stage: u32,
+    crop_mode: u32,
+    max_w: u32,
+    max_h: u32,
+    flags: u32,
+) -> u64 {
+    if !capture_world_req_valid(stage, crop_mode, max_w, max_h, flags) {
+        return 0u64
+    }
+    fc_enqueue_request_locked(mut fc, slot, stage, crop_mode, 0u32, 0u32, 0u32, 0u32, max_w, max_h, flags)
+}
+
+/// Applies `Gpu.capture_world_request_rect` into `fc` for `slot`, preserving `stage`,
+/// `CAPTURE_CROP_RECT`, and `(x, y, w, h)` on the queued `SimCaptureEntry`.
 pub fn sim_capture_world_request_rect_locked(
     mut fc: SimFrameCaptureState, slot: u32,
     stage: u32, x: u32, y: u32, w: u32, h: u32, max_w: u32, max_h: u32, flags: u32,
@@ -661,7 +722,43 @@ pub fn sim_capture_world_request_rect_locked(
     if !capture_world_rect_req_valid(stage, x, y, w, h, max_w, max_h, flags) {
         return 0u64
     }
-    sim_capture_world_request_locked(mut fc, slot, stage, CAPTURE_CROP_FULL, max_w, max_h, flags)
+    fc_enqueue_request_locked(mut fc, slot, stage, CAPTURE_CROP_RECT, x, y, w, h, max_w, max_h, flags)
+}
+
+/// Returns a FIFO-ordered snapshot of active capture requests owned by `slot` from a locked state.
+pub fn sim_capture_requests_for_slot_locked(fc: SimFrameCaptureState, slot: u32) -> Vec<SimCaptureRequestInfo> {
+    let out: Vec<SimCaptureRequestInfo> = Vec.new<SimCaptureRequestInfo>()
+    let i: u64 = 0u64
+    while i < fc.captures.len() {
+        if fc.captures[i].owner_slot == slot {
+            out.push(SimCaptureRequestInfo {
+                req_id: fc.captures[i].req_id,
+                owner_slot: fc.captures[i].owner_slot,
+                stage: fc.captures[i].stage,
+                crop_mode: fc.captures[i].crop_mode,
+                rect_x: fc.captures[i].rect_x,
+                rect_y: fc.captures[i].rect_y,
+                rect_w: fc.captures[i].rect_w,
+                rect_h: fc.captures[i].rect_h,
+                max_w: fc.captures[i].max_w,
+                max_h: fc.captures[i].max_h,
+                flags: fc.captures[i].flags,
+                ready: fc.captures[i].payload is .Some(_),
+            })
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Returns a FIFO-ordered snapshot of active capture requests owned by `slot` in `SimHost`.
+pub fn sim_capture_requests_for_slot(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    slot: u32,
+) -> Vec<SimCaptureRequestInfo> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimCaptureRequestInfo>>(s, |mut st: SimState| -> Vec<SimCaptureRequestInfo> {
+        sim_capture_requests_for_slot_locked(st.frame_capture, slot)
+    })
 }
 
 priv fn fc_remove_capture_ordered(mut captures: Vec<SimCaptureEntry>, idx: u64) {
