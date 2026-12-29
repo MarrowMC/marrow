@@ -806,6 +806,33 @@ pub fn sim_push_data_resource(
     })
 }
 
+/// Removes the entire simulated resource stack for `(domain, id)` on `SimHost` without changing
+/// `data_revision`, other resources, service replies, or cache entries.
+/// Returns `false` when `(domain, id)` is invalid or absent.
+pub fn sim_clear_data_resource(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    domain: u8,
+    id: str,
+) -> bool {
+    if !data_read_args_valid(domain, id) {
+        return false
+    }
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let i: u64 = 0u64
+        while i < st.service_bus.resources.len() {
+            if st.service_bus.resources[i].domain == domain && st.service_bus.resources[i].id == id {
+                let _: Option<SimDataResource> = try {
+                    .Some(st.service_bus.resources.swap_remove(i)?)
+                } catch {
+                    std.NotFound { .. } => .None,
+                }
+                return true
+            }
+            i += 1u64
+        }
+        false
+    })
+}
 /// Executes `Core.service_call` against a locked `SimState`.
 pub fn sim_service_call_locked(mut st: SimState, svc_hash: u64, op: u16, req: [u8], mut out: [u8]) -> i64 {
     if svc_hash == 0u64 || req.len() > SERVICE_MAX_IO_BYTES {

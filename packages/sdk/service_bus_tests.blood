@@ -308,3 +308,48 @@ test "service_bus_issue_2752_reply_matched_by_request_bytes" {
         assert st.service_bus.calls.len() == 8u64
     })
 }
+
+test "service_bus_issue_2754_clear_data_resource_removes_single_stack" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let clip: str = "demo:anim/flight.json"
+    let other: str = "demo:anim/idle.json"
+    let svc: u64 = service_hash("demo.keep")
+    sim_register_service_reply(s, svc, 1u16, "ok")
+    sim_push_data_resource(s, DATA_DOMAIN_CLIENT, clip, "base")
+    sim_push_data_resource(s, DATA_DOMAIN_CLIENT, clip, "event")
+    sim_push_data_resource(s, DATA_DOMAIN_CLIENT, other, "idle")
+    sim_push_data_resource(s, DATA_DOMAIN_SERVER, clip, "srv")
+    sim_set_data_revision(s, 11u64)
+
+    // Invalid and missing pairs return false without altering state.
+    assert !sim_clear_data_resource(s, 2u8, clip)
+    assert !sim_clear_data_resource(s, DATA_DOMAIN_CLIENT, "no_colon")
+    assert !sim_clear_data_resource(s, DATA_DOMAIN_CLIENT, "demo:anim/missing.json")
+
+    // Removing the client stack succeeds once and keeps revision, server stack, other stack, and replies intact.
+    assert sim_clear_data_resource(s, DATA_DOMAIN_CLIENT, clip)
+    assert !sim_clear_data_resource(s, DATA_DOMAIN_CLIENT, clip)
+    provide { SimHost(s) } {
+        let out: [u8; 64] = [0u8; 64]
+        assert Data.data_revision() == 11u64
+        assert Data.read_data_resource(DATA_DOMAIN_CLIENT, clip, 0u32, mut out) == DATA_RES_ERR_NOT_FOUND
+        assert Data.read_data_resource(DATA_DOMAIN_SERVER, clip, 0u32, mut out) == 3i64
+        assert std.bytes.eq(out[0u64..3u64], "srv")
+        assert Data.read_data_resource(DATA_DOMAIN_CLIENT, other, 0u32, mut out) == 4i64
+        assert std.bytes.eq(out[0u64..4u64], "idle")
+        assert Core.service_call(svc, 1u16, [], mut out) == 2i64
+
+        // Re-pushing only the base layer and bumping revision yields depth 1.
+        sim_push_data_resource(s, DATA_DOMAIN_CLIENT, clip, "base")
+        sim_set_data_revision(s, 12u64)
+        assert Data.data_revision() == 12u64
+        assert Data.read_data_resource(DATA_DOMAIN_CLIENT, clip, 0u32, mut out) == 4i64
+        assert std.bytes.eq(out[0u64..4u64], "base")
+        assert Data.read_data_resource(DATA_DOMAIN_CLIENT, clip, 1u32, mut out) == DATA_RES_ERR_NOT_FOUND
+        let want: str = "demo:anim/flight.json\t1\ndemo:anim/idle.json\t1\n"
+        let ln: i64 = Data.list_data_resources(DATA_DOMAIN_CLIENT, "anim", ".json", mut out)
+        assert ln == want.len().to_i64()
+        assert std.bytes.eq(out[0u64..want.len()], want)
+    }
+}
