@@ -56,12 +56,10 @@ public final class Mc264GenCellReservations {
             this.union = ownedMask;
         }
 
-        void recomputeUnion() {
-            Arrays.fill(union, 0L);
-            for (long[] m : bySlot.values()) {
-                for (int w = 0; w < WORDS; w++) {
-                    union[w] |= m[w];
-                }
+        /** Clears the departing owner's bits; safe because distinct owners' masks are strictly disjoint. */
+        void subtractFromUnion(long[] removed) {
+            for (int w = 0; w < WORDS; w++) {
+                union[w] &= ~removed[w];
             }
         }
     }
@@ -326,13 +324,16 @@ public final class Mc264GenCellReservations {
                             droppedSecs++;
                             SLOT_SECTIONS.decrementAndGet(slot);
                         }
-                    } else if (se.bySlot.remove(slot) != null) {
-                        SLOT_SECTIONS.decrementAndGet(slot);
-                        if (se.bySlot.isEmpty()) {
-                            it.remove();
-                            droppedSecs++;
-                        } else {
-                            se.recomputeUnion();
+                    } else {
+                        long[] removed = se.bySlot.remove(slot);
+                        if (removed != null) {
+                            SLOT_SECTIONS.decrementAndGet(slot);
+                            if (se.bySlot.isEmpty()) {
+                                it.remove();
+                                droppedSecs++;
+                            } else {
+                                se.subtractFromUnion(removed);
+                            }
                         }
                     }
                 }

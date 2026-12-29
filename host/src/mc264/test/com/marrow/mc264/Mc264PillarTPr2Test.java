@@ -4647,6 +4647,37 @@ public final class Mc264PillarTPr2Test {
                 && Mc264GenCellReservations.trackedSectionCount() == 0
                 && Mc264GenCellReservations.trackedChunkCount() == 0, "i3095: concurrent clearSlot drained cleanly");
 
+            // #3096: randomized parity of subtractive union clearing against full recomputed union.
+            Mc264GenCellReservations.reset();
+            java.util.SplittableRandom rng = new java.util.SplittableRandom(0x3096L);
+            long[][] ref = new long[16][64];
+            long[] expectedUnion = new long[64];
+            for (int step = 0; step < 200; step++) {
+                int sl = rng.nextInt(16);
+                if (rng.nextInt(3) == 0) {
+                    Mc264GenCellReservations.clearSlot(sl);
+                    java.util.Arrays.fill(ref[sl], 0L);
+                } else {
+                    long[] cand = new long[64];
+                    int w = rng.nextInt(4);
+                    cand[w] = 1L << rng.nextInt(16);
+                    boolean conflict = false;
+                    for (int o = 0; o < 16; o++) {
+                        if (o != sl && (ref[o][w] & cand[w]) != 0L) { conflict = true; break; }
+                    }
+                    boolean ok = Mc264GenCellReservations.reserveUnchecked(sl, 0, 50, 50, 2, cand);
+                    check(ok == !conflict, "i3096: step " + step + " reserve parity");
+                    if (ok) ref[sl][w] |= cand[w];
+                }
+                java.util.Arrays.fill(expectedUnion, 0L);
+                for (int o = 0; o < 16; o++) {
+                    for (int w = 0; w < 64; w++) expectedUnion[w] |= ref[o][w];
+                }
+                Mc264GenCellReservations.readUnchecked(0, 50, 50, 2, got);
+                check(java.util.Arrays.equals(got, expectedUnion), "i3096: step " + step + " union parity");
+            }
+            Mc264GenCellReservations.reset();
+
             // Multi-threaded determinism across forward & reversed chunk orders and worker counts 1, 2, 4, 8.
             int numChunks = 64;
             for (int workers : new int[] { 1, 2, 4, 8 }) {
