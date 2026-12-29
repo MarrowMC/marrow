@@ -595,16 +595,32 @@ priv fn empty_port_index_slot() -> PortIndexSlot {
     }
 }
 
+/// Number of power-of-two free-span size classes covering `1..=MAX_SLOTS_PER_PORT` (`1..=1024`).
+priv const PORT_FREE_CLASSES: u64 = 11u64
+
 @derive(Copy, Eq)
 priv struct FreeSlotSpan {
     /// Start offset in `PortMirrorArena.slots`.
     pub offset: u32
     /// Length of the free span in slot descriptors.
     pub len: u16
+    /// Next node index in the same size-class list (or `free_idle`), or `WM_NONE_U32`.
+    pub next: u32
 }
 
 priv fn empty_free_span() -> FreeSlotSpan {
-    FreeSlotSpan { offset: 0u32, len: 0u16 }
+    FreeSlotSpan { offset: 0u32, len: 0u16, next: WM_NONE_U32 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn port_free_class(len: u16) -> u64 {
+    let v: u16 = len
+    let c: u64 = 0u64
+    while v > 1u16 && c + 1u64 < PORT_FREE_CLASSES {
+        v = v >> 1u16
+        c += 1u64
+    }
+    c
 }
 
 /// Flat descriptor arena of exposed block-entity transfer ports keyed by `(dim, x, y, z, side)`.
@@ -624,10 +640,16 @@ pub struct PortMirrorArena {
     priv slots_used: u64
     /// Sum of freed slot entries awaiting reuse or compaction.
     priv dead_slots: u64
-    /// Free spans recycled by `remove_port` or port replacement (`0..free_span_len`).
+    /// Node pool of free spans recycled by `remove_port` or port replacement (`0..free_span_len`).
     priv free_spans: Vec<FreeSlotSpan>
-    /// Active count of entries in `free_spans`.
+    /// Bump watermark of initialized nodes in `free_spans`.
     priv free_span_len: u64
+    /// Head of recycled node indices inside `free_spans[0..free_span_len]`, or `WM_NONE_U32`.
+    priv free_idle: u32
+    /// Intrusive singly-linked list heads per power-of-two size class (`floor(log2(len))`).
+    priv free_heads: [u32; 11]
+    /// Upper bound on span length currently stored in each size class (`0` when empty).
+    priv free_class_max: [u16; 11]
     /// Open-addressed `(dim, x, y, z, side) -> dense_idx` table (power-of-two length).
     priv index: Vec<PortIndexSlot>
     /// Bitmask `index.len() - 1`.
@@ -656,6 +678,9 @@ pub fn PortMirrorArena.with_capacity(port_cap: u64, slot_cap: u64) -> PortMirror
         dead_slots: 0u64,
         free_spans: Vec.filled<FreeSlotSpan>(pc, empty_free_span()),
         free_span_len: 0u64,
+        free_idle: WM_NONE_U32,
+        free_heads: [WM_NONE_U32; 11],
+        free_class_max: [0u16; 11],
         index: Vec.filled<PortIndexSlot>(ic, empty_port_index_slot()),
         index_mask: ic - 1u64,
         next_gen: 0u32,
@@ -789,26 +814,33 @@ pub fn clone_ports(arena: PortMirrorArena) -> PortMirrorArena {
         slots[si] = arena.slots[si]
         si += 1u64
     }
-    let free_spans: Vec<FreeSlotSpan> = Vec.filled<FreeSlotSpan>(pc, empty_free_span())
-    let keep_free: u64 = if arena.free_span_len < pc { arena.free_span_len } else { pc }
-    let fi: u64 = 0u64
-    while fi < keep_free {
-        free_spans[fi] = arena.free_spans[fi]
-        fi += 1u64
-    }
-    PortMirrorArena {
+    let out: PortMirrorArena = PortMirrorArena {
         ports: move ports,
         span_caps: move span_caps,
         count: arena.count,
         slots: move slots,
         slots_used: arena.slots_used,
         dead_slots: arena.dead_slots,
-        free_spans: move free_spans,
-        free_span_len: keep_free,
+        free_spans: Vec.filled<FreeSlotSpan>(pc, empty_free_span()),
+        free_span_len: 0u64,
+        free_idle: WM_NONE_U32,
+        free_heads: [WM_NONE_U32; 11],
+        free_class_max: [0u16; 11],
         index: move index,
         index_mask: mask,
         next_gen: arena.next_gen,
     }
+    let fc: u64 = 0u64
+    while fc < PORT_FREE_CLASSES && out.free_span_len < pc {
+        let cur: u32 = arena.free_heads[fc]
+        while cur != WM_NONE_U32 && out.free_span_len < pc {
+            let sp: FreeSlotSpan = arena.free_spans[cur.to_u64()]
+            port_link_free_span(mut out, sp.offset, sp.len)
+            cur = sp.next
+        }
+        fc += 1u64
+    }
+    out
 }
 
 /// Replaces `dst` with an independent deep copy of `src`, leaving `src` intact
@@ -878,16 +910,43 @@ priv fn port_remove_index_at(mut arena: PortMirrorArena, hole: u64) {
     arena.index[cur] = empty_port_index_slot()
 }
 
+@budget(max_heap_allocs: 0)
+priv fn port_reset_free_spans(mut arena: PortMirrorArena) {
+    arena.free_span_len = 0u64
+    arena.free_idle = WM_NONE_U32
+    arena.free_heads = [WM_NONE_U32; 11]
+    arena.free_class_max = [0u16; 11]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn port_link_free_span(mut arena: PortMirrorArena, offset: u32, len: u16) {
+    let ni: u32 = if arena.free_idle != WM_NONE_U32 {
+        let h: u32 = arena.free_idle
+        arena.free_idle = arena.free_spans[h.to_u64()].next
+        h
+    } else if arena.free_span_len < arena.free_spans.len() {
+        let h: u32 = arena.free_span_len.to_u32()
+        arena.free_span_len += 1u64
+        h
+    } else {
+        // If `free_spans` is already full, `dead_slots` still tracks the span so compaction reclaims it.
+        return
+    }
+    let c: u64 = port_free_class(len)
+    arena.free_spans[ni.to_u64()] = FreeSlotSpan { offset: offset, len: len, next: arena.free_heads[c] }
+    arena.free_heads[c] = ni
+    if len > arena.free_class_max[c] {
+        arena.free_class_max[c] = len
+    }
+}
+
+@budget(max_heap_allocs: 0)
 priv fn port_push_free_span(mut arena: PortMirrorArena, offset: u32, len: u16) {
     if len == 0u16 {
         return
     }
     arena.dead_slots += len.to_u64()
-    if arena.free_span_len < arena.free_spans.len() {
-        arena.free_spans[arena.free_span_len] = FreeSlotSpan { offset: offset, len: len }
-        arena.free_span_len += 1u64
-    }
-    // If `free_spans` is already full, `dead_slots` still tracks the span so compaction reclaims it.
+    port_link_free_span(mut arena, offset, len)
 }
 
 priv fn port_compact_slots(mut arena: PortMirrorArena) {
@@ -922,7 +981,7 @@ priv fn port_compact_slots(mut arena: PortMirrorArena) {
     arena.slots = move next
     arena.slots_used = cursor
     arena.dead_slots = 0u64
-    arena.free_span_len = 0u64
+    port_reset_free_spans(mut arena)
 }
 
 priv fn port_alloc_span(mut arena: PortMirrorArena, need: u16) -> Option<(u32, u16)> {
@@ -930,23 +989,60 @@ priv fn port_alloc_span(mut arena: PortMirrorArena, need: u16) -> Option<(u32, u
         return .Some((0u32, 0u16))
     }
     let need_u: u64 = need.to_u64()
-    // First-fit reuse from recycled spans.
-    let fi: u64 = 0u64
-    while fi < arena.free_span_len {
-        let sp: FreeSlotSpan = arena.free_spans[fi]
-        if sp.len >= need {
-            let off: u32 = sp.offset
-            let rem: u16 = sp.len - need
-            arena.dead_slots -= need_u
-            if rem > 0u16 {
-                arena.free_spans[fi] = FreeSlotSpan { offset: off + need.to_u32(), len: rem }
-            } else {
-                arena.free_span_len -= 1u64
-                arena.free_spans[fi] = arena.free_spans[arena.free_span_len]
+    // Segregated-fit reuse: check the matching size class (guarded by its upper bound),
+    // then pop the head of the first non-empty larger class (guaranteed len >= 2^c > need).
+    let c0: u64 = port_free_class(need)
+    if arena.free_class_max[c0] >= need {
+        let prev: u32 = WM_NONE_U32
+        let cur: u32 = arena.free_heads[c0]
+        let seen_max: u16 = 0u16
+        while cur != WM_NONE_U32 {
+            let sp: FreeSlotSpan = arena.free_spans[cur.to_u64()]
+            if sp.len >= need {
+                if prev == WM_NONE_U32 {
+                    arena.free_heads[c0] = sp.next
+                } else {
+                    arena.free_spans[prev.to_u64()].next = sp.next
+                }
+                if arena.free_heads[c0] == WM_NONE_U32 {
+                    arena.free_class_max[c0] = 0u16
+                }
+                arena.free_spans[cur.to_u64()].next = arena.free_idle
+                arena.free_idle = cur
+                arena.dead_slots -= need_u
+                let rem: u16 = sp.len - need
+                if rem > 0u16 {
+                    port_link_free_span(mut arena, sp.offset + need.to_u32(), rem)
+                }
+                return .Some((sp.offset, need))
             }
-            return .Some((off, need))
+            if sp.len > seen_max {
+                seen_max = sp.len
+            }
+            prev = cur
+            cur = sp.next
         }
-        fi += 1u64
+        arena.free_class_max[c0] = seen_max
+    }
+    let c: u64 = c0 + 1u64
+    while c < PORT_FREE_CLASSES {
+        let cur: u32 = arena.free_heads[c]
+        if cur != WM_NONE_U32 {
+            let sp: FreeSlotSpan = arena.free_spans[cur.to_u64()]
+            arena.free_heads[c] = sp.next
+            if sp.next == WM_NONE_U32 {
+                arena.free_class_max[c] = 0u16
+            }
+            arena.free_spans[cur.to_u64()].next = arena.free_idle
+            arena.free_idle = cur
+            arena.dead_slots -= need_u
+            let rem: u16 = sp.len - need
+            if rem > 0u16 {
+                port_link_free_span(mut arena, sp.offset + need.to_u32(), rem)
+            }
+            return .Some((sp.offset, need))
+        }
+        c += 1u64
     }
     if arena.dead_slots * 2u64 > arena.slots_used && arena.slots_used > 256u64 {
         port_compact_slots(mut arena)
@@ -1227,7 +1323,7 @@ pub fn clear_ports_all(mut arena: PortMirrorArena) {
     arena.count = 0u64
     arena.slots_used = 0u64
     arena.dead_slots = 0u64
-    arena.free_span_len = 0u64
+    port_reset_free_spans(mut arena)
 }
 
 /// Returns the `PortDesc` header for `(dim, x, y, z, side)`, or `.None` if absent.
@@ -1463,4 +1559,60 @@ priv fn port_check_invariants(arena: PortMirrorArena) -> bool {
         i += 1u64
     }
     seen == arena.count
+}
+priv fn port_test_mk_item(idx: u16, amt: i64) -> PortSlotDesc {
+    port_slot_item(idx, 3u8, 1u64, amt, 64i64, 0u32)
+}
+
+test "issue_2964_port_segregated_free_spans_reuse_split_and_compact" {
+    let a: PortMirrorArena = PortMirrorArena.with_capacity(64u64, 512u64)
+    // Seed 16 live 1-slot ports, 16 recycled 1-slot ports, and one recycled 5-slot port.
+    for i in 0u64..16u64 {
+        assert set_port(mut a, 0i32, i.to_i32(), 0i32, 0i32, 0u8, 1u32, [port_test_mk_item(0u16, i.to_i64() + 1i64)])
+    }
+    for i in 0u64..16u64 {
+        assert set_port(mut a, 0i32, i.to_i32(), 1i32, 0i32, 0u8, 1u32, [port_test_mk_item(0u16, 10i64)])
+    }
+    assert set_port(mut a, 0i32, 99i32, 1i32, 0i32, 0u8, 1u32, [port_test_mk_item(0u16, 1i64), port_test_mk_item(1u16, 2i64), port_test_mk_item(2u16, 3i64), port_test_mk_item(3u16, 4i64), port_test_mk_item(4u16, 5i64)])
+    for i in 0u64..16u64 {
+        assert remove_port(mut a, 0i32, i.to_i32(), 1i32, 0i32, 0u8)
+    }
+    assert remove_port(mut a, 0i32, 99i32, 1i32, 0i32, 0u8)
+    let used_before: u64 = a.slots_used
+
+    // A 3-slot port splits the 5-slot span (leaving a 2-slot remainder) without bumping slots_used.
+    assert set_port(mut a, 0i32, 0i32, 2i32, 0i32, 0u8, 1u32, [port_test_mk_item(0u16, 31i64), port_test_mk_item(1u16, 32i64), port_test_mk_item(2u16, 33i64)])
+    assert a.slots_used == used_before
+    // A 2-slot port reuses the 2-slot remainder without bumping slots_used.
+    assert set_port(mut a, 0i32, 1i32, 2i32, 0i32, 0u8, 1u32, [port_test_mk_item(0u16, 21i64), port_test_mk_item(1u16, 22i64)])
+    assert a.slots_used == used_before
+    // Another 2-slot port cannot fit in the 16 1-slot holes and bumps slots_used by 2.
+    assert set_port(mut a, 0i32, 2i32, 2i32, 0i32, 0u8, 1u32, [port_test_mk_item(0u16, 41i64), port_test_mk_item(1u16, 42i64)])
+    assert a.slots_used == used_before + 2u64
+    // A 1-slot port still reuses one of the 1-slot holes.
+    assert set_port(mut a, 0i32, 3i32, 2i32, 0i32, 0u8, 1u32, [port_test_mk_item(0u16, 55i64)])
+    assert a.slots_used == used_before + 2u64
+
+    // Clone preserves contents and free-span invariants.
+    let c: PortMirrorArena = clone_ports(a)
+    assert port_check_invariants(a) && port_check_invariants(c)
+    let .Some(s3) = get_port_slot(c, 0i32, 0i32, 2i32, 0i32, 0u8, 2u16) else { assert false; return }
+    assert s3.amount == 33i64
+    let .Some(s2) = get_port_slot(c, 0i32, 1i32, 2i32, 0i32, 0u8, 1u16) else { assert false; return }
+    assert s2.amount == 22i64
+
+    // Half-dead compaction boundary (> 256 slots_used and dead_slots * 2 > slots_used).
+    let b: PortMirrorArena = PortMirrorArena.with_capacity(512u64, 1024u64)
+    for i in 0u64..150u64 {
+        assert set_port(mut b, 0i32, i.to_i32(), 0i32, 0i32, 0u8, 1u32, [port_test_mk_item(0u16, 7i64)])
+    }
+    for i in 0u64..160u64 {
+        assert set_port(mut b, 0i32, i.to_i32(), 1i32, 0i32, 0u8, 1u32, [port_test_mk_item(0u16, 9i64)])
+    }
+    for i in 0u64..160u64 {
+        assert remove_port(mut b, 0i32, i.to_i32(), 1i32, 0i32, 0u8)
+    }
+    // 160 dead out of 310 used -> inserting a 2-slot port compacts down to 150 + 2 = 152.
+    assert set_port(mut b, 0i32, 0i32, 2i32, 0i32, 0u8, 1u32, [port_test_mk_item(0u16, 11i64), port_test_mk_item(1u16, 12i64)])
+    assert b.dead_slots == 0u64 && b.slots_used == 152u64 && port_check_invariants(b)
 }
