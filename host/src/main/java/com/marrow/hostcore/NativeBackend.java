@@ -126,6 +126,17 @@ public interface NativeBackend {
     }
 
     /**
+     * Encodes {@code raw} as lowercase ASCII hexadecimal and passes it to {@code marrow_set_config}
+     * under {@code key}, avoiding intermediate {@link String} and UTF-8 heap copies on backends
+     * that stage directly into off-heap memory. Defaults to {@link java.util.HexFormat} plus
+     * {@link #setConfig(long, String, String)} for compatibility with existing test doubles.
+     */
+    default int setConfigLowerHex(long flags, String key, byte[] raw) {
+        String hex = (raw == null || raw.length == 0) ? "" : java.util.HexFormat.of().formatHex(raw);
+        return setConfig(flags, key, hex);
+    }
+
+    /**
      * Installs (or clears when {@code null}) the synchronous host-query upcall handler and
      * returns its {@code Arena.global()} native stub address ({@code 0L} when cleared or unsupported).
      */

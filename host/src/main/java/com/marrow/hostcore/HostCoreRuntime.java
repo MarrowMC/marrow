@@ -583,7 +583,6 @@ public final class HostCoreRuntime {
     private static final String MOJANG_LEGACY_RESOURCE_LOCATION = "net/minecraft/util/ResourceLocation";
     private static final String MOJANG_IRESOURCE_MANAGER = "net/minecraft/client/resources/IResourceManager";
     private static final String MOJANG_IRESOURCE = "net/minecraft/client/resources/IResource";
-    private static final char[] HEX_LOWER = "0123456789abcdef".toCharArray();
 
     /** Maximum number of {@code .clot} sections in the fixed 256-byte directory. */
     public static final int CLOT_MAX_SECTIONS = 16;
@@ -5640,13 +5639,24 @@ public final class HostCoreRuntime {
     }
 
     private static String toLowerHex(byte[] bytes) {
-        byte[] out = new byte[bytes.length * 2];
-        for (int i = 0; i < bytes.length; i++) {
-            int v = bytes[i] & 0xFF;
-            out[i * 2] = (byte) HEX_LOWER[v >>> 4];
-            out[i * 2 + 1] = (byte) HEX_LOWER[v & 0x0F];
+        return bytes.length == 0 ? "" : java.util.HexFormat.of().formatHex(bytes);
+    }
+
+    private int setConfigLowerHex(long flags, String key, byte[] raw) {
+        Objects.requireNonNull(key, "key");
+        if (!backend.isBound()) {
+            return -1;
         }
-        return new String(out, StandardCharsets.ISO_8859_1);
+        int rc = backend.setConfigLowerHex(flags, key, raw);
+        if (rc < 0) {
+            diagRing.warn("CONFIG_REJECTED", "setConfig rejected key='" + key + "' rc=" + rc);
+        } else if (initialized && !shutdownDone && hostFrame != null) {
+            syncHooksMask();
+            if (!dedicatedServer && hasGatedBlockAnimParticles && gatedBlockAnimParticleKeys.contains(key)) {
+                refreshBlockAnimParticleConfig();
+            }
+        }
+        return rc;
     }
 
     private static void rethrowIfVmError(Throwable t) {
@@ -23783,7 +23793,7 @@ public final class HostCoreRuntime {
         if (!backend.isBound()) {
             return false;
         }
-        return setConfig(0L, CFG_VANILLA_TAGS_MTAG_HEX, toLowerHex(mtag)) == 0;
+        return setConfigLowerHex(0L, CFG_VANILLA_TAGS_MTAG_HEX, mtag) == 0;
     }
 
     /**
@@ -23818,7 +23828,7 @@ public final class HostCoreRuntime {
             if (hasPublishedVcat && lastVcatEntryCount == count && lastVcatHash == digest) {
                 return true;
             }
-            if (setConfig(0L, CFG_VANILLA_CATALOG_VCAT_HEX, toLowerHex(vcat)) != 0) {
+            if (setConfigLowerHex(0L, CFG_VANILLA_CATALOG_VCAT_HEX, vcat) != 0) {
                 return false;
             }
             hasPublishedVcat = true;
@@ -23874,7 +23884,7 @@ public final class HostCoreRuntime {
         if (!backend.isBound() || isInNativeDispatch() || isInHostCall()) {
             return Mrc2PublishResult.RETRY;
         }
-        int rc = setConfig(0L, CFG_VANILLA_RECIPES_MRC2_HEX, toLowerHex(mrc2));
+        int rc = setConfigLowerHex(0L, CFG_VANILLA_RECIPES_MRC2_HEX, mrc2);
         if (rc == 0) {
             return Mrc2PublishResult.PUBLISHED;
         }

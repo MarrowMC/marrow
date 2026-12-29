@@ -15314,6 +15314,70 @@ public final class HostCoreRuntimeTest {
         check(Arrays.equals(innerBin, innerSeen.get()), "FFM reentrant inner bytes preserved");
         ffm.shutdown();
         checkEq(-1, ffm.setConfigBytes("k", rawBin), "FFM setConfigBytes after shutdown returns -1");
+        checkEq(-1, ffm.setConfigLowerHex(0L, "k", rawBin), "i3612: FFM setConfigLowerHex after shutdown returns -1");
+
+        // #3612: FfmNativeBackend.setConfigLowerHex exact lowercase hex (NULs, all 256 byte values,
+        // empty/null, scratch, >8 KiB spill, non-ASCII key) and VCAT/MRC2/MTAG publish equivalence.
+        {
+            FfmBytesRecorder hrec = new FfmBytesRecorder();
+            java.lang.invoke.MethodHandle mhHex = lk.findVirtual(
+                FfmBytesRecorder.class, "setCfg",
+                java.lang.invoke.MethodType.methodType(int.class, long.class, long.class, long.class, long.class, long.class)
+            ).bindTo(hrec);
+            FfmNativeBackend hffm = FfmNativeBackend.forTest(
+                lk.findStatic(FfmBytesRecorder.class, "abi", java.lang.invoke.MethodType.methodType(int.class)),
+                lk.findStatic(FfmBytesRecorder.class, "shutdown", java.lang.invoke.MethodType.methodType(void.class)),
+                lk.findStatic(FfmBytesRecorder.class, "dispatch", java.lang.invoke.MethodType.methodType(int.class, long.class, long.class)),
+                lk.findStatic(FfmBytesRecorder.class, "poll", java.lang.invoke.MethodType.methodType(int.class, long.class)),
+                lk.findStatic(FfmBytesRecorder.class, "mmap", java.lang.invoke.MethodType.methodType(long.class, long.class, long.class, long.class)),
+                mhHex,
+                lk.findStatic(FfmBytesRecorder.class, "query", java.lang.invoke.MethodType.methodType(long.class, long.class, long.class, long.class, long.class)),
+                mhHex,
+                lk.findStatic(FfmBytesRecorder.class, "lastTrap", java.lang.invoke.MethodType.methodType(int.class))
+            );
+            checkEq(-1, hffm.setConfigLowerHex(0L, null, rawBin), "i3612: null key");
+            checkEq(-1, hffm.setConfigLowerHex(0L, "", rawBin), "i3612: empty key");
+            checkEq(0, hffm.setConfigLowerHex(0L, "k", null), "i3612: null val");
+            checkEq(0, hrec.lastVal.length, "i3612: null val -> empty");
+            checkEq(0, hffm.setConfigLowerHex(0L, "k", new byte[0]), "i3612: empty val");
+            checkEq(0, hrec.lastVal.length, "i3612: empty val -> empty");
+
+            byte[] all256 = new byte[256];
+            for (int i = 0; i < 256; i++) all256[i] = (byte) i;
+            checkEq(0, hffm.setConfigLowerHex(0L, "ui.test_hex", all256), "i3612: scratch 256B");
+            checkEq(java.util.HexFormat.of().formatHex(all256),
+                new String(hrec.lastVal, StandardCharsets.US_ASCII), "i3612: all 256 byte values exact lowercase hex");
+
+            byte[] spill = new byte[10_000]; // 20,000 hex bytes > 8 KiB scratch
+            for (int i = 0; i < spill.length; i++) spill[i] = (byte) (i * 37);
+            checkEq(0, hffm.setConfigLowerHex(0L, "ui.spill_hex", spill), "i3612: spill 10KB");
+            checkEq(java.util.HexFormat.of().formatHex(spill),
+                new String(hrec.lastVal, StandardCharsets.US_ASCII), "i3612: spill exact lowercase hex");
+
+            checkEq(0, hffm.setConfigLowerHex(0L, "k.\u00E9", rawBin), "i3612: non-ASCII key");
+            checkEq(java.util.HexFormat.of().formatHex(rawBin),
+                new String(hrec.lastVal, StandardCharsets.US_ASCII), "i3612: non-ASCII key hex exact");
+
+            // End-to-end VCAT dedup + MRC2 publish through HostCoreRuntime -> FfmNativeBackend.
+            HostCoreRuntime hrt = new HostCoreRuntime(
+                hffm, java.nio.file.Path.of("."), HostAbi.MC_26_4_1, true, false, false);
+            byte[] vcat = HostCoreRuntime.encodeVcatV1(List.of(
+                new HostCoreRuntime.VcatEntry(HostCoreRuntime.VCAT_KIND_ITEM, 64, 0,
+                    "marrow:item_0", "Item 0", "minecraft:building_blocks")));
+            int before = hrec.calls.get();
+            check(hrt.publishVanillaCatalogVcat(vcat), "i3612: vcat publish");
+            checkEq(before + 1, hrec.calls.get(), "i3612: vcat called setCfg once");
+            checkEq(java.util.HexFormat.of().formatHex(vcat),
+                new String(hrec.lastVal, StandardCharsets.US_ASCII), "i3612: vcat hex exact");
+            check(hrt.publishVanillaCatalogVcat(vcat), "i3612: vcat dup publish");
+            checkEq(before + 1, hrec.calls.get(), "i3612: vcat dup skipped");
+            byte[] mrc2 = new byte[128];
+            mrc2[0] = 0x00; mrc2[1] = 0x4D; mrc2[127] = (byte) 0xAF;
+            checkEq(HostCoreRuntime.Mrc2PublishResult.PUBLISHED,
+                hrt.publishVanillaRecipesMrc2Status(mrc2), "i3612: mrc2 publish");
+            checkEq(java.util.HexFormat.of().formatHex(mrc2),
+                new String(hrec.lastVal, StandardCharsets.US_ASCII), "i3612: mrc2 hex exact");
+        }
 
         // 3. QUERY_* 22..31 constants.
         checkEq(22L, HostCoreRuntime.QUERY_CDYLIB_BUDGET, "QUERY_CDYLIB_BUDGET");

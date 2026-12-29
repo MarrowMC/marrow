@@ -1053,6 +1053,75 @@ final class FfmNativeBackend implements NativeBackend {
         }
     }
 
+    private static final ValueLayout.OfShort SHORT_LE_UNALIGNED =
+        ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
+    private static final short[] HEX_PAIRS_LE = buildHexPairsLe();
+
+    private static short[] buildHexPairsLe() {
+        final byte[] digits = "0123456789abcdef".getBytes(StandardCharsets.US_ASCII);
+        short[] table = new short[256];
+        for (int v = 0; v < 256; v++) {
+            table[v] = (short) ((digits[v >>> 4] & 0xFF) | ((digits[v & 0x0F] & 0xFF) << 8));
+        }
+        return table;
+    }
+
+    private static void writeLowerHex(byte[] raw, MemorySegment dst, long dstOff) {
+        short[] table = HEX_PAIRS_LE;
+        for (int i = 0, n = raw.length; i < n; i++) {
+            dst.set(SHORT_LE_UNALIGNED, dstOff + ((long) i << 1), table[raw[i] & 0xFF]);
+        }
+    }
+
+    @Override
+    public int setConfigLowerHex(long flags, String key, byte[] raw) {
+        Handles h = this.handles;
+        if (h == null || key == null || key.isEmpty()) {
+            return -1;
+        }
+        byte[] src = (raw == null || raw.length == 0) ? EMPTY_BYTES : raw;
+        long hexLen = (long) src.length << 1;
+        try {
+            if ((long) key.length() + hexLen <= SCRATCH_BYTES) {
+                Scratch buf = SCRATCH.get();
+                if (!buf.inUse) {
+                    buf.inUse = true;
+                    MemorySegment seg = buf.seg;
+                    try {
+                        int len1 = tryWriteAscii(key, seg, 0L);
+                        if (len1 >= 0) {
+                            long base = seg.address();
+                            long p1 = len1 == 0 ? 0L : base;
+                            long p2 = hexLen == 0L ? 0L : base + len1;
+                            if (hexLen > 0L) {
+                                writeLowerHex(src, seg, len1);
+                            }
+                            return (int) h.setCfg.invokeExact(flags, p1, (long) len1, p2, hexLen);
+                        }
+                    } finally {
+                        buf.inUse = false;
+                        Reference.reachabilityFence(seg);
+                    }
+                }
+            }
+            byte[] b1 = key.getBytes(StandardCharsets.UTF_8);
+            try (Arena tmp = Arena.ofConfined()) {
+                MemorySegment m1 = b1.length == 0 ? MemorySegment.NULL : tmp.allocateFrom(JAVA_BYTE, b1);
+                MemorySegment m2;
+                if (hexLen == 0L) {
+                    m2 = MemorySegment.NULL;
+                } else {
+                    m2 = tmp.allocate(hexLen, 1L);
+                    writeLowerHex(src, m2, 0L);
+                }
+                return (int) h.setCfg.invokeExact(flags, m1.address(), (long) b1.length, m2.address(), hexLen);
+            }
+        } catch (Throwable t) {
+            handleError("setConfigLowerHex", t);
+            return -1;
+        }
+    }
+
     private static int invokeTwoUtf8(String op, MethodHandle fn, long first, String s1, String s2) {
         int n1 = s1.length();
         int n2 = (s2 == null) ? 0 : s2.length();
