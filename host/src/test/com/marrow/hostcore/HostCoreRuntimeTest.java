@@ -149,6 +149,7 @@ public final class HostCoreRuntimeTest {
             testIssue1420BlockBreakCommittedDispatch(tmp);
             testIssue1429ItemLostDispatch(tmp);
             testIssue1482ChatMessageDispatch(tmp);
+            testIssue3211PushClientEventReusesScratch(tmp);
             System.out.println("[HostCoreRuntimeTest] PASS (" + passed + " checks)");
         } finally {
             deleteRecursive(tmp);
@@ -23704,6 +23705,86 @@ public final class HostCoreRuntimeTest {
         PublishedSlotTable.putLe32(slotBuf, 0, CommandSuggestions.MAX_MOD_SLOTS);
         checkEq(-1, cs.handleSyncCall(false, false, null, CommandSuggestions.SYNC_OP_CMD_SUGGEST_CLEAR_SLOT, slotBuf, 4, null, 0), "i1074: clear_slot oob");
         checkEq(0, cs.handleSyncCall(false, false, null, CommandSuggestions.SYNC_OP_CMD_SUGGEST_CLEAR_ALL, null, 0, null, 0), "i1074: clear_all ok");
+    }
+
+    private static void testIssue3211PushClientEventReusesScratch(Path tmp) throws Exception {
+        FfmNativeBackend backend = new FfmNativeBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(backend, tmp, HostAbi.MC_26_4_1, true, false, false);
+        try {
+            DualSpscRing ring = rt.rings().clientEvent;
+            byte[] got = new byte[(int) HostAbi.EVENT_RECORD_BYTES];
+            byte[] expected = new byte[(int) HostAbi.EVENT_RECORD_BYTES];
+
+            // Wraparound, FIFO ordering, and exact wire bytes across multiple ring laps.
+            for (int i = 0; i < 6000; i++) {
+                int kind = HostAbi.EV_ACTION_STATE;
+                int mods = i & 0xFF;
+                int a = i;
+                int b = Float.floatToRawIntBits(i * 0.25f);
+                int c = -i;
+                check(rt.pushClientEvent(kind, mods, a, b, c), "i3211: push " + i);
+                HostCoreRuntime.encodeEventRecord(expected, 0, kind, mods, a, b, c);
+                checkEq(16, ring.tryPop(got), "i3211: pop len " + i);
+                check(Arrays.equals(expected, got), "i3211: exact wire bytes " + i);
+            }
+            check(ring.isEmpty(), "i3211: ring empty after wraparound");
+
+            // Concurrent producers must not corrupt shared clientEventScratch.
+            int perThread = 200;
+            Thread t1 = new Thread(() -> {
+                for (int i = 0; i < perThread; i++) {
+                    if (!rt.pushClientEvent(HostAbi.EV_ACTION_STATE, 1, i, i ^ 0x55AA, 1)) {
+                        throw new AssertionError("t1 push failed");
+                    }
+                }
+            });
+            Thread t2 = new Thread(() -> {
+                for (int i = 0; i < perThread; i++) {
+                    if (!rt.pushClientEvent(HostAbi.EV_ACTION_STATE, 2, i, i ^ 0x33CC, 2)) {
+                        throw new AssertionError("t2 push failed");
+                    }
+                }
+            });
+            t1.start();
+            t2.start();
+            t1.join();
+            t2.join();
+            int seen1 = 0;
+            int seen2 = 0;
+            for (int i = 0; i < perThread * 2; i++) {
+                checkEq(16, ring.tryPop(got), "i3211: concurrent pop len");
+                int a = HostCallCodec.getLe32(got, 4);
+                int b = HostCallCodec.getLe32(got, 8);
+                int tag = HostCallCodec.getLe32(got, 12);
+                if (tag == 1) {
+                    checkEq(seen1, a, "i3211: t1 order");
+                    checkEq(a ^ 0x55AA, b, "i3211: t1 intact");
+                    seen1++;
+                } else {
+                    checkEq(2, tag, "i3211: valid tag");
+                    checkEq(seen2, a, "i3211: t2 order");
+                    checkEq(a ^ 0x33CC, b, "i3211: t2 intact");
+                    seen2++;
+                }
+            }
+            checkEq(perThread, seen1, "i3211: all t1 seen");
+            checkEq(perThread, seen2, "i3211: all t2 seen");
+
+            // Full-ring path returns false and records CLIENT_EVENT_RING_FULL.
+            int diagBefore = rt.diagnostics().size();
+            int pushed = 0;
+            while (pushed < 200_000 && rt.pushClientEvent(HostAbi.EV_ACTION_STATE, 0, pushed, 0, 0)) {
+                pushed++;
+            }
+            check(pushed > 0 && pushed < 200_000, "i3211: ring eventually filled");
+            check(rt.diagnostics().size() > diagBefore, "i3211: full-ring diagnostic emitted");
+            while (ring.tryPop(got) > 0) {
+                // drain
+            }
+        } finally {
+            rt.shutdown();
+            backend.shutdown();
+        }
     }
 
     private static void deleteRecursive(Path root) throws IOException {

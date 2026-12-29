@@ -2513,6 +2513,7 @@ public final class HostCoreRuntime {
     private final Object serverEventPushLock = new Object();
     private final Object clientEventPushLock = new Object();
     private final byte[] serverEventScratch = new byte[(int) HostAbi.EVENT_RECORD_BYTES];
+    private final byte[] clientEventScratch = new byte[(int) HostAbi.EVENT_RECORD_BYTES];
     private final Object diagDrainLock = new Object();
     private final byte[] diagScratch = new byte[4096];
 
@@ -14333,15 +14334,36 @@ public final class HostCoreRuntime {
         return end;
     }
 
-    /** Pushes a 16-byte client-domain event record into {@code rings.clientEvent} (client thread only). */
+    /**
+     * Thread-safely encodes and pushes one 16-byte client-domain event record into
+     * {@code rings.clientEvent}, serializing concurrent producers and guarding
+     * {@link #clientEventScratch} (lock order: {@code ringRebindLock -> clientEventPushLock}).
+     */
     public boolean pushClientEvent(int kind, int mods, int a, int b, int c) {
-        byte[] rec = new byte[(int) HostAbi.EVENT_RECORD_BYTES];
-        encodeEventRecord(rec, 0, kind, mods, a, b, c);
-        if (!tryPushEventRing(true, rec, 0, rec.length)) {
+        boolean pushed;
+        if (!offHeapAddressesReady && !offHeapRebindFailed) {
+            synchronized (ringRebindLock) {
+                pushed = pushClientEventLocked(kind, mods, a, b, c);
+            }
+        } else {
+            pushed = pushClientEventLocked(kind, mods, a, b, c);
+        }
+        if (!pushed) {
             diagRing.warn("CLIENT_EVENT_RING_FULL", "Dropped client event kind=" + kind);
             return false;
         }
         return true;
+    }
+
+    private boolean pushClientEventLocked(int kind, int mods, int a, int b, int c) {
+        synchronized (clientEventPushLock) {
+            DualSpscRing.DualDomainRings cur = this.rings;
+            if (cur == null || cur.clientEvent == null) {
+                return false;
+            }
+            encodeEventRecord(clientEventScratch, 0, kind, mods, a, b, c);
+            return cur.clientEvent.tryPush(clientEventScratch, 0, clientEventScratch.length);
+        }
     }
 
     /** Pushes a pre-encoded 16-byte client-domain event record (for example from {@link InputDpiNormalizer}). */
