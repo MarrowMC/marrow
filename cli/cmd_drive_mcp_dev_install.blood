@@ -6006,7 +6006,7 @@ priv fn mcp_handle_protocol_with_dialect(line: str, mut dialect: McpDialect) -> 
         let neg: McpDialect = mcp_negotiate_dialect(req.params_json)
         dialect = neg
         let ver: str = mcp_dialect_version(neg)
-        let res: str = "{\"protocolVersion\":\"${ver}\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"marrow\",\"version\":\"${CLI_VERSION}\"}}"
+        let res: str = "{\"protocolVersion\":\"${ver}\",\"capabilities\":{\"tools\":{},\"resources\":{}},\"serverInfo\":{\"name\":\"marrow\",\"version\":\"${CLI_VERSION}\"}}"
         return .Some(.Some(http.format_rpc_result(req.id, res)))
     }
     if req.method == "ping" {
@@ -6015,7 +6015,7 @@ priv fn mcp_handle_protocol_with_dialect(line: str, mut dialect: McpDialect) -> 
     if req.method == "tools/list" {
         return .Some(.Some(http.format_rpc_result(req.id, mcp_tools_list_json_for(dialect))))
     }
-    if req.method == "tools/call" {
+    if req.method == "tools/call" || mcp_is_resource_method(req.method) {
         return .None
     }
     .Some(.Some(http.format_rpc_error(req.id, http.RPC_ERR_METHOD_NOT_FOUND, "Method not found: ${req.method}", "")))
@@ -6475,10 +6475,11 @@ priv fn mcp_dispatch_line_with_dialect(line: str, game_dir: str, mut dialect: Mc
     }
 }
 
-priv const MCP_USAGE: str = "usage: marrow mcp [--game-dir <dir>]"
+priv const MCP_USAGE: str = "usage: marrow mcp [--game-dir <dir>] [--sdk <dir>]"
 
 priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.SysC } {
     let game_dir: str = default_game_dir()
+    let sdk_dir: str = ""
     let i: u64 = 1u64
     while i < args.len() {
         let a: str = args[i].clone()
@@ -6492,6 +6493,15 @@ priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
             }
             i += 1u64
             game_dir = args[i].clone()
+        } else if a == "--sdk" {
+            if i + 1u64 >= args.len() {
+                err_line("error: missing value for --sdk")
+                return 2u8
+            }
+            i += 1u64
+            sdk_dir = args[i].clone()
+        } else if a.starts_with("--sdk=") {
+            sdk_dir = a[6u64..a.len()].clone()
         } else {
             err_line("error: unknown argument: ${a}")
             return 2u8
@@ -6500,6 +6510,7 @@ priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
     }
 
     let dialect: McpDialect = .V2024_11_05
+    let res_cache: McpResourceCache = mcp_resource_cache_new(sdk_dir)
     let pending: std.bytes.Bytes = std.bytes.Bytes.new()
     let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
     loop {
@@ -6510,7 +6521,7 @@ priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
                 .Some(pos) => {
                     let line: str = std.text.from_utf8_lossy(pending.view_of()[0u64..pos])
                     pending.consume(pos + 1u64)
-                    match mcp_dispatch_line_with_dialect(line, game_dir, mut dialect) {
+                    match mcp_dispatch_line_with_state(line, game_dir, mut dialect, mut res_cache) {
                         .Some(resp) => out_line(resp),
                         .None => (),
                     }
@@ -6527,7 +6538,7 @@ priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         if got == 0u64 {
             if pending.len() > 0u64 {
                 let tail: str = bytes_to_str_lossy(pending)
-                match mcp_dispatch_line_with_dialect(tail, game_dir, mut dialect) {
+                match mcp_dispatch_line_with_state(tail, game_dir, mut dialect, mut res_cache) {
                     .Some(resp) => out_line(resp),
                     .None => (),
                 }

@@ -129,3 +129,5 @@ Run `marrow mcp` over stdio JSON-RPC 2.0 (8 tools) so coding agents can inspect 
   }
 }
 ```
+
+`marrow mcp` also advertises read-only, offline SDK resources (`capabilities.resources: {}`, optional `--sdk <dir>` or `MARROW_SDK`, never reading `control.json` or requiring a running game). `resources/list` returns bounded 32-entry pages with `nextCursor` over `marrow://sdk/identity`, `marrow://sdk/packages`, `marrow://sdk/services`, `marrow://sdk/hooks`, `marrow://sdk/hook/<Name>`, `marrow://sdk/service/<ns>.<Service>`, and `marrow://sdk/service/<ns>.<Service>.<method>` (escaping `#` as `%23` for raw identifiers such as `r%23region`). `resources/templates/list` and `resources/read` also accept `marrow://sdk/symbol/<ns>.<Name>` and hook aliases (`.DotName`, `HOOK_*`/`EXT_HOOK_*`, serial callback, or parallel worker callback), reporting SDK-relative `file` paths only and returning `-32002` when a resource or SDK is missing or `-32602` for invalid URIs or cursors.

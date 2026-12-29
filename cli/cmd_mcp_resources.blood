@@ -1,0 +1,1175 @@
+namespace cli
+
+// Read-only, offline MCP resource backend for `marrow mcp` (#2374).
+//
+// Exposes the resolved Marrow SDK and the compiled-in hook catalog over
+// `resources/list`, `resources/templates/list`, and `resources/read` without
+// taking `game_dir`, touching `control.json`, opening sockets, or exposing
+// arbitrary filesystem paths.
+
+priv const MCP_ERR_RESOURCE_NOT_FOUND: i32 = -32002i32
+priv const MCP_RES_PAGE_SIZE: u64 = 32u64
+priv const MCP_RES_MAX_URI_BYTES: u64 = 512u64
+priv const MCP_RES_PREFIX: str = "marrow://sdk/"
+priv const MCP_RES_SDK_MISSING_MSG: str = "Marrow SDK not found; pass --sdk <dir>, set MARROW_SDK, or run 'marrow sdk install'"
+
+priv const MCP_RES_KIND_IDENTITY: u8 = 1u8
+priv const MCP_RES_KIND_PACKAGES: u8 = 2u8
+priv const MCP_RES_KIND_SERVICES: u8 = 3u8
+priv const MCP_RES_KIND_HOOKS: u8 = 4u8
+priv const MCP_RES_KIND_HOOK: u8 = 5u8
+priv const MCP_RES_KIND_SERVICE: u8 = 6u8
+priv const MCP_RES_KIND_METHOD: u8 = 7u8
+
+priv struct McpResMeta {
+    pub uri: str
+    pub name: str
+    pub description: str
+    pub kind: u8
+    pub idx_a: u64
+    pub idx_b: u64
+}
+
+priv struct McpResParam {
+    pub name: str
+    pub type_name: str
+    pub is_mut: bool
+    pub is_move: bool
+}
+
+priv struct McpResourceIndex {
+    pub abi_version: u16
+    pub abi_schema_hash: str
+    pub sdk_version: str
+    pub target_mc: str
+    pub bmod_abi: u32
+    pub sdk_schema_hash: str
+    pub sdk_service_count: u64
+    pub sdk_opcode_count: u64
+    pub sdk_op_counts: Vec<u32>
+    pub service_decl_count: u64
+    pub method_count: u64
+    pub packages: Vec<DocPackage>
+    pub items: Vec<DocItem>
+    pub service_item_idxs: Vec<u64>
+    pub hooks: Vec<HookDocEntry>
+    pub entries: Vec<McpResMeta>
+    pub uri_map: Map<str, u64>
+    pub sym_map: Map<str, u64>
+}
+
+priv struct McpResourceCache {
+    pub explicit_sdk: str
+    pub loaded: bool
+    pub load_failed: bool
+    pub index: Option<McpResourceIndex>
+}
+
+priv fn mcp_resource_cache_new(explicit_sdk: str) -> McpResourceCache {
+    McpResourceCache {
+        explicit_sdk: explicit_sdk.clone()
+        loaded: false
+        load_failed: false
+        index: .None
+    }
+}
+
+priv fn mcp_is_resource_method(method: str) -> bool {
+    method == "resources/list" || method == "resources/templates/list" || method == "resources/read"
+}
+
+/// Escapes `#` as `%23` so Blood raw identifiers (such as `r#region`) do not
+/// start an RFC 3986 URI fragment.
+priv fn mr_encode_ident(raw: str) -> str {
+    if !raw.contains("#") {
+        return raw.clone()
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len() + 4u64)
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let c: u8 = raw.byte(i)
+        if c == '#' {
+            b.push_str("%23")
+        } else {
+            b.push_byte(c)
+        }
+        i += 1u64
+    }
+    bytes_to_str_lossy(b)
+}
+
+/// Validates and decodes a single resource identifier segment (no slashes,
+/// backslashes, `..`, NUL, control bytes, query/fragment, or percent-encoding
+/// other than exact `r%23` for Blood raw identifiers).
+priv fn mr_decode_ident_seg(seg: str, allow_leading_dot: bool) -> Option<str> {
+    let n: u64 = seg.len()
+    if n == 0u64 || n > 256u64 || seg.contains("..") {
+        return .None
+    }
+    if seg.byte(0u64) == '.' && (!allow_leading_dot || n == 1u64) {
+        return .None
+    }
+    if seg.byte(n - 1u64) == '.' {
+        return .None
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = seg.byte(i)
+        if c == '%' {
+            // Allow only exact `r%23` followed by an ASCII identifier char.
+            let prev_r: bool = i > 0u64 && seg.byte(i - 1u64) == 'r'
+                && (i == 1u64 || seg.byte(i - 2u64) == '.')
+            if !prev_r || i + 3u64 >= n || seg.byte(i + 1u64) != '2' || seg.byte(i + 2u64) != '3' {
+                return .None
+            }
+            let nxt: u8 = seg.byte(i + 3u64)
+            let nxt_ok: bool = (nxt >= 'a' && nxt <= 'z') || (nxt >= 'A' && nxt <= 'Z') || nxt == '_'
+            if !nxt_ok {
+                return .None
+            }
+            out.push_byte('#')
+            i += 3u64
+            continue
+        }
+        let ok: bool = (c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9')
+            || c == '_'
+            || c == '.'
+            || c == '-'
+        if !ok {
+            return .None
+        }
+        out.push_byte(c)
+        i += 1u64
+    }
+    .Some(bytes_to_str_lossy(out))
+}
+
+priv enum McpParsedUri {
+    Identity,
+    Packages,
+    Services,
+    Hooks,
+    Hook { query: str },
+    Service { qual: str },
+    Symbol { qual: str },
+    UnknownFamily,
+}
+
+/// Strictly validates a `marrow://sdk/...` URI. Returns `.Err(msg)` (`-32602`)
+/// for malformed/traversal/non-canonical URIs, or `.Ok(.UnknownFamily)` (`-32002`)
+/// for a syntactically clean single-segment URI under `marrow://sdk/`.
+priv fn mr_parse_uri(uri: str) -> Result<McpParsedUri, str> {
+    let n: u64 = uri.len()
+    if n == 0u64 || n > MCP_RES_MAX_URI_BYTES {
+        return .Err("Invalid params.uri: empty or too long")
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = uri.byte(i)
+        if c <= 0x20u8 || c >= 0x7Fu8 || c == '\\' || c == '?' || c == '#' {
+            return .Err("Invalid params.uri: forbidden character")
+        }
+        i += 1u64
+    }
+    if uri.contains("..") {
+        return .Err("Invalid params.uri: path traversal is not allowed")
+    }
+    if !uri.starts_with(MCP_RES_PREFIX) {
+        return .Err("Invalid params.uri: expected marrow://sdk/ scheme")
+    }
+    let rest: str = uri[MCP_RES_PREFIX.len()..n].clone()
+    if rest.len() == 0u64 || rest.ends_with("/") {
+        return .Err("Invalid params.uri: invalid resource path")
+    }
+    if rest == "identity" { return .Ok(.Identity) }
+    if rest == "packages" { return .Ok(.Packages) }
+    if rest == "services" { return .Ok(.Services) }
+    if rest == "hooks" { return .Ok(.Hooks) }
+    if rest.starts_with("hook/") {
+        let seg: str = rest[5u64..rest.len()].clone()
+        let .Some(q) = mr_decode_ident_seg(seg, true) else {
+            return .Err("Invalid params.uri: invalid hook identifier")
+        }
+        return .Ok(.Hook { query: move q })
+    }
+    if rest.starts_with("service/") {
+        let seg: str = rest[8u64..rest.len()].clone()
+        let .Some(q) = mr_decode_ident_seg(seg, false) else {
+            return .Err("Invalid params.uri: invalid service identifier")
+        }
+        return .Ok(.Service { qual: move q })
+    }
+    if rest.starts_with("symbol/") {
+        let seg: str = rest[7u64..rest.len()].clone()
+        let .Some(q) = mr_decode_ident_seg(seg, false) else {
+            return .Err("Invalid params.uri: invalid symbol identifier")
+        }
+        return .Ok(.Symbol { qual: move q })
+    }
+    if rest.contains("/") || rest.contains("%") {
+        return .Err("Invalid params.uri: invalid resource path")
+    }
+    .Ok(.UnknownFamily)
+}
+
+/// Ensures a reported file or package directory path is strictly SDK-relative
+/// (never leaking an absolute host path).
+priv fn mr_sanitize_rel_path(raw: str, sdk_root_norm: str) -> str {
+    let p: str = doc_normalize_path(raw)
+    if sdk_root_norm.len() > 0u64 && p.starts_with(sdk_root_norm) {
+        let off: u64 = sdk_root_norm.len()
+        let start: u64 = if off < p.len() && p.byte(off) == '/' { off + 1u64 } else { off }
+        let stripped: str = p[start..p.len()].clone()
+        if stripped.len() > 0u64 && !stripped.starts_with("/") && !stripped.contains(":") {
+            return stripped
+        }
+    }
+    if p.starts_with("/") || (p.len() >= 2u64 && p.byte(1u64) == ':') {
+        return pbase(p)
+    }
+    p
+}
+
+priv fn mr_first_line(s: str, max_bytes: u64) -> str {
+    let n: u64 = s.len()
+    let end: u64 = 0u64
+    while end < n && end < max_bytes {
+        let c: u8 = s.byte(end)
+        if c == '\n' || c == '\r' {
+            break
+        }
+        end += 1u64
+    }
+    // Avoid splitting a multi-byte UTF-8 sequence when truncating.
+    while end > 0u64 && end < n && (s.byte(end) & 0xC0u8) == 0x80u8 {
+        end -= 1u64
+    }
+    s[0u64..end].trim()
+}
+
+priv fn mr_is_sdk_member(member: str) -> bool {
+    if member.starts_with("packages/runtime") {
+        return false
+    }
+    member.starts_with("packages/") || member.starts_with("kits/")
+}
+
+priv fn mr_push_entry(
+    mut entries: Vec<McpResMeta>,
+    mut uri_map: Map<str, u64>,
+    uri: str,
+    name: str,
+    description: str,
+    kind: u8,
+    idx_a: u64,
+    idx_b: u64,
+) {
+    if uri_map.lookup(uri) is .Some(_) {
+        return
+    }
+    let idx: u64 = entries.len()
+    uri_map.insert(uri.clone(), idx)
+    entries.push(McpResMeta {
+        uri: uri.clone()
+        name: name.clone()
+        description: description.clone()
+        kind: kind
+        idx_a: idx_a
+        idx_b: idx_b
+    })
+}
+
+priv fn mr_build_index(sdk_root: str) -> McpResourceIndex needs { std.sys.Fs } {
+    let root_norm: str = doc_normalize_path(sdk_root)
+    let targets: Vec<DocTarget> = Vec.new<DocTarget>()
+    let pkg_dirs: Map<str, str> = Map.new<str, str>()
+    let used_ws: bool = false
+    if fs_read_text(pjoin(sdk_root, "workspace.blood")) is .Some(ws_src) {
+        let all_members: Vec<str> = doc_parse_workspace_members(ws_src)
+        let sdk_members: Vec<str> = Vec.new<str>()
+        let mi: u64 = 0u64
+        while mi < all_members.len() {
+            if mr_is_sdk_member(all_members[mi]) {
+                sdk_members.push(all_members[mi].clone())
+            }
+            mi += 1u64
+        }
+        if sdk_members.len() > 0u64 {
+            let no_q: Vec<DocSymQuery> = Vec.new<DocSymQuery>()
+            doc_collect_workspace_targets(sdk_root, sdk_members, "", no_q, mut targets, mut pkg_dirs)
+            used_ws = true
+        }
+    }
+    if !used_ws {
+        let pkgs_root: str = pjoin(sdk_root, "packages")
+        let scan_root: str = if fs_is_dir(pkgs_root) { pkgs_root } else { sdk_root.clone() }
+        let rel_prefix: str = if fs_is_dir(pjoin(sdk_root, "packages")) { "packages" } else { "" }
+        let rels: Vec<str> = Vec.new<str>()
+        collect_doc_files_rec(scan_root, "", mut rels)
+        rels.sort()
+        let ri: u64 = 0u64
+        while ri < rels.len() {
+            if !doc_should_skip_file(rels[ri]) {
+                let rep: str = if rel_prefix.len() > 0u64 { "${rel_prefix}/${rels[ri]}" } else { rels[ri].clone() }
+                let rep_norm: str = doc_normalize_path(rep)
+                if !rep_norm.starts_with("packages/runtime/") {
+                    targets.push(DocTarget {
+                        disk_path: pjoin(scan_root, rels[ri])
+                        report_path: move rep_norm
+                        pkg_name: ""
+                        pkg_dir: ""
+                    })
+                }
+            }
+            ri += 1u64
+        }
+    }
+
+    let pkg_name_cache: Map<str, str> = Map.new<str, str>()
+    let pkg_dir_cache: Map<str, str> = Map.new<str, str>()
+    let items: Vec<DocItem> = Vec.new<DocItem>()
+    let service_item_idxs: Vec<u64> = Vec.new<u64>()
+    let sym_map: Map<str, u64> = Map.new<str, u64>()
+    let ti: u64 = 0u64
+    while ti < targets.len() {
+        let fp: str = targets[ti].disk_path.clone()
+        if fs_read_text(fp) is .Some(src) {
+            let pkg_hint: str = targets[ti].pkg_name.clone()
+            if pkg_hint.len() == 0u64 {
+                let (rn, rd) = doc_resolve_package(fp, mut pkg_name_cache, mut pkg_dir_cache)
+                pkg_hint = rn
+                if pkg_hint.len() > 0u64 && rd.len() > 0u64 && pkg_dirs.lookup(pkg_hint) is .None {
+                    pkg_dirs.insert(pkg_hint.clone(), mr_sanitize_rel_path(rd, root_norm))
+                }
+            }
+            let report: str = mr_sanitize_rel_path(targets[ti].report_path, root_norm)
+            let file_items: Vec<DocItem> = extract_blood_docs(src, pkg_hint, report)
+            let fi: u64 = 0u64
+            while fi < file_items.len() {
+                let it: DocItem = doc_clone_item(file_items[fi])
+                it.file = mr_sanitize_rel_path(it.file, root_norm)
+                let idx: u64 = items.len()
+                let ns: str = if it.namespace_name.len() > 0u64 { it.namespace_name.clone() } else { it.package.clone() }
+                let q_ns: str = "${ns}.${it.name}"
+                if sym_map.lookup(q_ns) is .None {
+                    sym_map.insert(q_ns, idx)
+                }
+                if it.package.len() > 0u64 && it.package != ns {
+                    let q_pkg: str = "${it.package}.${it.name}"
+                    if sym_map.lookup(q_pkg) is .None {
+                        sym_map.insert(q_pkg, idx)
+                    }
+                }
+                if it.kind == "service" {
+                    service_item_idxs.push(idx)
+                }
+                items.push(move it)
+                fi += 1u64
+            }
+        }
+        ti += 1u64
+    }
+
+    let packages: Vec<DocPackage> = doc_build_packages(items, pkg_dirs)
+    let pi: u64 = 0u64
+    while pi < packages.len() {
+        packages[pi].dir = mr_sanitize_rel_path(packages[pi].dir, root_norm)
+        pi += 1u64
+    }
+
+    let abi_schema: wire.AbiSchema = wire.canonical_abi_schema()
+    let abi_ver: u16 = abi_schema.abi_version
+    let abi_hash: str = wire.format_abi_hash_hex(wire.compute_abi_schema_hash(abi_schema))
+    let sdk_schema: wire.SdkSchema = wire.canonical_sdk_schema()
+    let sdk_hash: str = wire.format_abi_hash_hex(wire.sdk_schema_hash(sdk_schema))
+    let sdk_svc_count: u64 = sdk_schema.services.len()
+    let sdk_op_count: u64 = sdk_schema.ops.len()
+    let op_counts: Vec<u32> = Vec.with_capacity<u32>(sdk_svc_count)
+    let sci: u64 = 0u64
+    while sci < sdk_svc_count {
+        op_counts.push(sdk_schema.services[sci].op_count)
+        sci += 1u64
+    }
+
+    let hooks: Vec<HookDocEntry> = docs_build_hook_catalog()
+    let entries: Vec<McpResMeta> = Vec.new<McpResMeta>()
+    let uri_map: Map<str, u64> = Map.new<str, u64>()
+
+    mr_push_entry(mut entries, mut uri_map, "marrow://sdk/identity", "SDK identity",
+        "Pinned Marrow SDK version, target Minecraft version, ABI/SDK schema hashes, and resource counts.",
+        MCP_RES_KIND_IDENTITY, 0u64, 0u64)
+    mr_push_entry(mut entries, mut uri_map, "marrow://sdk/packages", "SDK packages",
+        "Indexed Marrow SDK and kit packages with SDK-relative directories, tiers, and item counts.",
+        MCP_RES_KIND_PACKAGES, 0u64, 0u64)
+    mr_push_entry(mut entries, mut uri_map, "marrow://sdk/services", "SDK services",
+        "Index of all public service declarations and their resource URIs.",
+        MCP_RES_KIND_SERVICES, 0u64, 0u64)
+    mr_push_entry(mut entries, mut uri_map, "marrow://sdk/hooks", "Hook catalog",
+        "All canonical and extended hooks with signatures, host status, required caps, and service grants.",
+        MCP_RES_KIND_HOOKS, 0u64, 0u64)
+
+    let hi: u64 = 0u64
+    while hi < hooks.len() {
+        let huri: str = "marrow://sdk/hook/${hooks[hi].name}"
+        let hdesc: str = "${hooks[hi].kind} ${hooks[hi].domain} hook (${hooks[hi].host_status}): ${hooks[hi].signature}"
+        mr_push_entry(mut entries, mut uri_map, huri, hooks[hi].dot_name, hdesc, MCP_RES_KIND_HOOK, hi, 0u64)
+        hi += 1u64
+    }
+
+    let method_count: u64 = 0u64
+    let si: u64 = 0u64
+    while si < service_item_idxs.len() {
+        let iidx: u64 = service_item_idxs[si]
+        let ns: str = if items[iidx].namespace_name.len() > 0u64 { items[iidx].namespace_name.clone() } else { items[iidx].package.clone() }
+        let sname: str = items[iidx].name.clone()
+        let squal: str = "${ns}.${sname}"
+        let suri: str = "marrow://sdk/service/${mr_encode_ident(squal)}"
+        let sdesc: str = mr_first_line(items[iidx].doc, 160u64)
+        let sdesc_eff: str = if sdesc.len() > 0u64 { sdesc } else { "Service ${squal}" }
+        mr_push_entry(mut entries, mut uri_map, suri, squal, sdesc_eff, MCP_RES_KIND_SERVICE, iidx, 0u64)
+        let mi: u64 = 0u64
+        while mi < items[iidx].methods.len() {
+            let mname: str = items[iidx].methods[mi].name.clone()
+            let mqual: str = "${squal}.${mname}"
+            let muri: str = "marrow://sdk/service/${mr_encode_ident(mqual)}"
+            let mdesc: str = mr_first_line(items[iidx].methods[mi].doc, 160u64)
+            let mdesc_eff: str = if mdesc.len() > 0u64 { mdesc } else { items[iidx].methods[mi].signature.clone() }
+            if uri_map.lookup(muri) is .None {
+                method_count += 1u64
+            }
+            mr_push_entry(mut entries, mut uri_map, muri, mqual, mdesc_eff, MCP_RES_KIND_METHOD, iidx, mi)
+            mi += 1u64
+        }
+        si += 1u64
+    }
+
+    let svc_decl_count: u64 = service_item_idxs.len()
+    McpResourceIndex {
+        abi_version: abi_ver
+        abi_schema_hash: move abi_hash
+        sdk_version: wire.MARROW_VERSION.clone()
+        target_mc: dh_format_mc_code(wire.HOST_STATUS_MC_VERSION)
+        bmod_abi: abi_vtable.ABI_VTABLE_VERSION
+        sdk_schema_hash: move sdk_hash
+        sdk_service_count: sdk_svc_count
+        sdk_opcode_count: sdk_op_count
+        sdk_op_counts: move op_counts
+        service_decl_count: svc_decl_count
+        method_count: method_count
+        packages: move packages
+        items: move items
+        service_item_idxs: move service_item_idxs
+        hooks: move hooks
+        entries: move entries
+        uri_map: move uri_map
+        sym_map: move sym_map
+    }
+}
+
+priv fn mr_ensure_loaded(mut cache: McpResourceCache) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if cache.loaded {
+        return !cache.load_failed
+    }
+    cache.loaded = true
+    match resolve_sdk_root(cache.explicit_sdk, ".") {
+        .Ok { value: sdk_root } => {
+            cache.index = .Some(mr_build_index(sdk_root))
+            cache.load_failed = false
+            true
+        },
+        .Err { .. } => {
+            cache.load_failed = true
+            false
+        },
+    }
+}
+
+priv fn mr_parse_method_sig(sig: str) -> (Vec<McpResParam>, str) {
+    let params: Vec<McpResParam> = Vec.new<McpResParam>()
+    let n: u64 = sig.len()
+    let open_idx: u64 = 0u64
+    while open_idx < n && sig.byte(open_idx) != '(' {
+        open_idx += 1u64
+    }
+    if open_idx >= n {
+        return (move params, "()")
+    }
+    let depth: u32 = 0u32
+    let close_idx: u64 = open_idx
+    while close_idx < n {
+        let c: u8 = sig.byte(close_idx)
+        if c == '(' {
+            depth += 1u32
+        } else if c == ')' {
+            depth -= 1u32
+            if depth == 0u32 { break }
+        }
+        close_idx += 1u64
+    }
+    if close_idx >= n {
+        return (move params, "()")
+    }
+    let seg_start: u64 = open_idx + 1u64
+    let p_depth: u32 = 0u32
+    let i: u64 = seg_start
+    while i <= close_idx {
+        let c: u8 = if i < close_idx { sig.byte(i) } else { ',' }
+        if c == '(' || c == '[' || c == '<' || c == '{' {
+            p_depth += 1u32
+        } else if (c == ')' || c == ']' || c == '>' || c == '}') && p_depth > 0u32 {
+            // Skip `->` inside fn-type parameters.
+            if !(c == '>' && i > 0u64 && sig.byte(i - 1u64) == '-') {
+                p_depth -= 1u32
+            }
+        } else if c == ',' && p_depth == 0u32 {
+            let raw_p: str = sig[seg_start..i].trim()
+            if raw_p.len() > 0u64 {
+                let is_mut: bool = false
+                let is_move: bool = false
+                let rest: str = raw_p
+                if rest.starts_with("mut ") {
+                    is_mut = true
+                    rest = rest[4u64..rest.len()].trim()
+                } else if rest.starts_with("move ") {
+                    is_move = true
+                    rest = rest[5u64..rest.len()].trim()
+                }
+                let colon: u64 = 0u64
+                while colon < rest.len() && rest.byte(colon) != ':' {
+                    colon += 1u64
+                }
+                if colon < rest.len() {
+                    let pname: str = rest[0u64..colon].trim()
+                    let pty: str = rest[(colon + 1u64)..rest.len()].trim()
+                    params.push(McpResParam { name: move pname, type_name: move pty, is_mut: is_mut, is_move: is_move })
+                } else {
+                    params.push(McpResParam { name: move rest, type_name: "", is_mut: is_mut, is_move: is_move })
+                }
+            }
+            seg_start = i + 1u64
+        }
+        i += 1u64
+    }
+    let tail: str = sig[(close_idx + 1u64)..n].trim()
+    if !tail.starts_with("->") {
+        return (move params, "()")
+    }
+    let r: str = tail[2u64..tail.len()].trim()
+    let cut: u64 = r.len()
+    let ri: u64 = 0u64
+    let r_depth: u32 = 0u32
+    while ri < r.len() {
+        let c: u8 = r.byte(ri)
+        if c == '(' || c == '[' || c == '<' || c == '{' {
+            r_depth += 1u32
+        } else if (c == ')' || c == ']' || c == '>' || c == '}') && r_depth > 0u32 {
+            if !(c == '>' && ri > 0u64 && r.byte(ri - 1u64) == '-') {
+                r_depth -= 1u32
+            }
+        } else if r_depth == 0u32 && (c == ' ' || c == '\t') {
+            let sub: str = r[(ri + 1u64)..r.len()].trim()
+            if sub.starts_with("needs ") || sub.starts_with("needs{")
+                || sub.starts_with("fails ") || sub.starts_with("fails{")
+                || sub.starts_with("where ")
+            {
+                cut = ri
+                break
+            }
+        }
+        ri += 1u64
+    }
+    let ret_ty: str = r[0u64..cut].trim()
+    (move params, if ret_ty.len() > 0u64 { ret_ty } else { "()" })
+}
+
+priv fn mr_render_identity(idx: McpResourceIndex) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str("{\"sdk_version\":")
+    json_push_str(mut b, idx.sdk_version)
+    b.push_str(",\"target_mc\":")
+    json_push_str(mut b, idx.target_mc)
+    b.push_str(",\"abi_version\":")
+    b.push_u64(idx.abi_version.to_u64())
+    b.push_str(",\"abi_schema_hash\":")
+    json_push_str(mut b, idx.abi_schema_hash)
+    b.push_str(",\"bmod_abi\":")
+    b.push_u64(idx.bmod_abi.to_u64())
+    b.push_str(",\"sdk_schema_hash\":")
+    json_push_str(mut b, idx.sdk_schema_hash)
+    b.push_str(",\"sdk_service_count\":")
+    b.push_u64(idx.sdk_service_count)
+    b.push_str(",\"sdk_opcode_count\":")
+    b.push_u64(idx.sdk_opcode_count)
+    b.push_str(",\"sdk_op_counts\":[")
+    let i: u64 = 0u64
+    while i < idx.sdk_op_counts.len() {
+        if i > 0u64 { b.push_byte(',') }
+        b.push_u64(idx.sdk_op_counts[i].to_u64())
+        i += 1u64
+    }
+    b.push_str("],\"package_count\":")
+    b.push_u64(idx.packages.len())
+    b.push_str(",\"service_decl_count\":")
+    b.push_u64(idx.service_decl_count)
+    b.push_str(",\"method_count\":")
+    b.push_u64(idx.method_count)
+    b.push_str(",\"symbol_count\":")
+    b.push_u64(idx.items.len())
+    b.push_str(",\"canonical_hook_count\":")
+    b.push_u64(manifest.HOOK_COUNT.to_u64())
+    b.push_str(",\"extended_hook_count\":")
+    b.push_u64(manifest.EXT_HOOK_COUNT.to_u64())
+    b.push_str(",\"hook_count\":")
+    b.push_u64(idx.hooks.len())
+    b.push_str(",\"listed_resource_count\":")
+    b.push_u64(idx.entries.len())
+    b.push_byte('}')
+    bytes_to_str_lossy(b)
+}
+
+priv fn mr_render_packages(idx: McpResourceIndex) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str("{\"sdk_schema_hash\":")
+    json_push_str(mut b, idx.sdk_schema_hash)
+    b.push_str(",\"count\":")
+    b.push_u64(idx.packages.len())
+    b.push_str(",\"packages\":[")
+    let i: u64 = 0u64
+    while i < idx.packages.len() {
+        if i > 0u64 { b.push_byte(',') }
+        b.push_str("{\"pkg\":")
+        json_push_str(mut b, idx.packages[i].pkg)
+        b.push_str(",\"dir\":")
+        json_push_str(mut b, idx.packages[i].dir)
+        b.push_str(",\"tier\":")
+        b.push_u64(idx.packages[i].tier.to_u64())
+        b.push_str(",\"summary\":")
+        json_push_str(mut b, idx.packages[i].summary)
+        b.push_str(",\"count\":")
+        b.push_u64(idx.packages[i].count)
+        b.push_byte('}')
+        i += 1u64
+    }
+    b.push_str("]}")
+    bytes_to_str_lossy(b)
+}
+
+priv fn mr_render_services(idx: McpResourceIndex) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str("{\"sdk_schema_hash\":")
+    json_push_str(mut b, idx.sdk_schema_hash)
+    b.push_str(",\"count\":")
+    b.push_u64(idx.service_item_idxs.len())
+    b.push_str(",\"services\":[")
+    let i: u64 = 0u64
+    while i < idx.service_item_idxs.len() {
+        if i > 0u64 { b.push_byte(',') }
+        let iidx: u64 = idx.service_item_idxs[i]
+        let ns: str = if idx.items[iidx].namespace_name.len() > 0u64 { idx.items[iidx].namespace_name.clone() } else { idx.items[iidx].package.clone() }
+        let qual: str = "${ns}.${idx.items[iidx].name}"
+        let uri: str = "marrow://sdk/service/${mr_encode_ident(qual)}"
+        b.push_str("{\"qualified_name\":")
+        json_push_str(mut b, qual)
+        b.push_str(",\"pkg\":")
+        json_push_str(mut b, idx.items[iidx].package)
+        b.push_str(",\"namespace\":")
+        json_push_str(mut b, ns)
+        b.push_str(",\"name\":")
+        json_push_str(mut b, idx.items[iidx].name)
+        b.push_str(",\"uri\":")
+        json_push_str(mut b, uri)
+        b.push_str(",\"method_count\":")
+        b.push_u64(idx.items[iidx].methods.len())
+        b.push_str(",\"file\":")
+        json_push_str(mut b, idx.items[iidx].file)
+        b.push_str(",\"line\":")
+        b.push_u64(idx.items[iidx].line.to_u64())
+        b.push_byte('}')
+        i += 1u64
+    }
+    b.push_str("]}")
+    bytes_to_str_lossy(b)
+}
+
+priv fn mr_render_service(idx: McpResourceIndex, iidx: u64, uri: str) -> str {
+    let ns: str = if idx.items[iidx].namespace_name.len() > 0u64 { idx.items[iidx].namespace_name.clone() } else { idx.items[iidx].package.clone() }
+    let qual: str = "${ns}.${idx.items[iidx].name}"
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str("{\"sdk_schema_hash\":")
+    json_push_str(mut b, idx.sdk_schema_hash)
+    b.push_str(",\"uri\":")
+    json_push_str(mut b, uri)
+    b.push_str(",\"qualified_name\":")
+    json_push_str(mut b, qual)
+    b.push_str(",\"method_uris\":[")
+    let mi: u64 = 0u64
+    while mi < idx.items[iidx].methods.len() {
+        if mi > 0u64 { b.push_byte(',') }
+        let mqual: str = "${qual}.${idx.items[iidx].methods[mi].name}"
+        json_push_str(mut b, "marrow://sdk/service/${mr_encode_ident(mqual)}")
+        mi += 1u64
+    }
+    b.push_str("],\"item\":")
+    doc_push_item_json(mut b, idx.items[iidx], false)
+    b.push_byte('}')
+    bytes_to_str_lossy(b)
+}
+
+priv fn mr_render_method(idx: McpResourceIndex, iidx: u64, midx: u64, uri: str) -> str {
+    let ns: str = if idx.items[iidx].namespace_name.len() > 0u64 { idx.items[iidx].namespace_name.clone() } else { idx.items[iidx].package.clone() }
+    let squal: str = "${ns}.${idx.items[iidx].name}"
+    let m: DocMethod = idx.items[iidx].methods[midx]
+    let mqual: str = "${squal}.${m.name}"
+    let (params, ret_ty) = mr_parse_method_sig(m.signature)
+    let ex: std.bytes.Bytes = std.bytes.Bytes.new()
+    ex.push_str(mqual)
+    ex.push_byte('(')
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str("{\"sdk_schema_hash\":")
+    json_push_str(mut b, idx.sdk_schema_hash)
+    b.push_str(",\"uri\":")
+    json_push_str(mut b, uri)
+    b.push_str(",\"qualified_name\":")
+    json_push_str(mut b, mqual)
+    b.push_str(",\"service\":")
+    json_push_str(mut b, squal)
+    b.push_str(",\"pkg\":")
+    json_push_str(mut b, idx.items[iidx].package)
+    b.push_str(",\"namespace\":")
+    json_push_str(mut b, ns)
+    b.push_str(",\"name\":")
+    json_push_str(mut b, m.name)
+    b.push_str(",\"signature\":")
+    json_push_str(mut b, m.signature)
+    b.push_str(",\"params\":[")
+    let pi: u64 = 0u64
+    while pi < params.len() {
+        if pi > 0u64 {
+            b.push_byte(',')
+            ex.push_str(", ")
+        }
+        if params[pi].is_mut {
+            ex.push_str("mut ")
+        } else if params[pi].is_move {
+            ex.push_str("move ")
+        }
+        ex.push_str(params[pi].name)
+        b.push_str("{\"name\":")
+        json_push_str(mut b, params[pi].name)
+        b.push_str(",\"type\":")
+        json_push_str(mut b, params[pi].type_name)
+        b.push_str(",\"mut\":")
+        b.push_str(if params[pi].is_mut { "true" } else { "false" })
+        b.push_str(",\"move\":")
+        b.push_str(if params[pi].is_move { "true" } else { "false" })
+        b.push_byte('}')
+        pi += 1u64
+    }
+    ex.push_byte(')')
+    b.push_str("],\"return_type\":")
+    json_push_str(mut b, ret_ty)
+    b.push_str(",\"example_call\":")
+    json_push_str(mut b, bytes_to_str_lossy(ex))
+    b.push_str(",\"doc\":")
+    json_push_str(mut b, m.doc)
+    b.push_str(",\"needs\":")
+    doc_push_str_array(mut b, m.needs)
+    b.push_str(",\"fails\":")
+    doc_push_str_array(mut b, m.fails)
+    b.push_str(",\"file\":")
+    json_push_str(mut b, idx.items[iidx].file)
+    b.push_str(",\"line\":")
+    b.push_u64(m.line.to_u64())
+    b.push_byte('}')
+    bytes_to_str_lossy(b)
+}
+
+priv fn mr_render_symbol(idx: McpResourceIndex, iidx: u64, qual: str, uri: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str("{\"sdk_schema_hash\":")
+    json_push_str(mut b, idx.sdk_schema_hash)
+    b.push_str(",\"uri\":")
+    json_push_str(mut b, uri)
+    b.push_str(",\"qualified_name\":")
+    json_push_str(mut b, qual)
+    b.push_str(",\"item\":")
+    doc_push_item_json(mut b, idx.items[iidx], false)
+    b.push_byte('}')
+    bytes_to_str_lossy(b)
+}
+
+priv fn mr_parse_cursor(params_json: str, total: u64) -> Result<u64, str> {
+    if params_json.trim().len() == 0u64 {
+        return .Ok(0u64)
+    }
+    let pb: [u8] = params_json
+    let pc: std.json.Cursor = std.json.Cursor.new(pb)
+    let is_obj: bool = try { pc.kind()? is .Object } catch { std.json.Bad { .. } => false }
+    if !is_obj {
+        return .Err("Invalid params: expected JSON object")
+    }
+    let cur_opt: Option<std.json.Cursor> = try {
+        pc.get_field("cursor")?
+    } catch {
+        std.json.Bad { .. } => return .Err("Invalid params.cursor"),
+    }
+    let .Some(cc) = cur_opt else {
+        return .Ok(0u64)
+    }
+    let cs: str = try { cc.as_str()? } catch { std.json.Bad { .. } => return .Err("Invalid params.cursor: expected string") }
+    if !cs.starts_with("p:") || cs.len() < 3u64 || cs.len() > 16u64 {
+        return .Err("Invalid params.cursor")
+    }
+    let digits: str = cs[2u64..cs.len()].clone()
+    if digits.len() > 1u64 && digits.byte(0u64) == '0' {
+        return .Err("Invalid params.cursor")
+    }
+    let val: u64 = 0u64
+    let i: u64 = 0u64
+    while i < digits.len() {
+        let c: u8 = digits.byte(i)
+        if c < '0' || c > '9' {
+            return .Err("Invalid params.cursor")
+        }
+        val = val * 10u64 + (c - '0').to_u64()
+        i += 1u64
+    }
+    if val > total || (val == total && total > 0u64) {
+        return .Err("Invalid params.cursor: out of range")
+    }
+    .Ok(val)
+}
+
+priv fn mr_templates_list_json() -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str("{\"resourceTemplates\":[")
+    b.push_str("{\"uriTemplate\":\"marrow://sdk/hook/{name}\",\"name\":\"Hook contract\",\"description\":\"Read one canonical or extended hook by name, .DotName, HOOK_*/EXT_HOOK_* constant, serial callback, or parallel worker callback.\",\"mimeType\":\"application/json\"},")
+    b.push_str("{\"uriTemplate\":\"marrow://sdk/service/{service}\",\"name\":\"SDK service\",\"description\":\"Read one public service declaration (for example marrow.WorldRead) with method URIs and docs.\",\"mimeType\":\"application/json\"},")
+    b.push_str("{\"uriTemplate\":\"marrow://sdk/service/{service}.{method}\",\"name\":\"SDK service method\",\"description\":\"Read one service method (for example marrow.WorldRead.component_export; escape # as %23 for raw identifiers such as r%23region) with structured params, mutability, return type, and example call.\",\"mimeType\":\"application/json\"},")
+    b.push_str("{\"uriTemplate\":\"marrow://sdk/symbol/{symbol}\",\"name\":\"SDK symbol\",\"description\":\"Read any indexed public struct, enum, fn, const, service, or layer by namespace-qualified name (for example marrow.TerrainWorkerContext).\",\"mimeType\":\"application/json\"}")
+    b.push_str("]}")
+    bytes_to_str_lossy(b)
+}
+
+priv fn mr_not_found_err(id: http.RpcId, uri: str) -> str {
+    let d: std.bytes.Bytes = std.bytes.Bytes.new()
+    d.push_str("{\"uri\":")
+    json_push_str(mut d, uri)
+    d.push_byte('}')
+    http.format_rpc_error(id, MCP_ERR_RESOURCE_NOT_FOUND, "Resource not found", bytes_to_str_lossy(d))
+}
+
+priv fn mr_wrap_read_result(uri: str, text: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len() + uri.len() + 96u64)
+    b.push_str("{\"contents\":[{\"uri\":")
+    json_push_str(mut b, uri)
+    b.push_str(",\"mimeType\":\"application/json\",\"text\":")
+    json_push_str(mut b, text)
+    b.push_str("}]}")
+    bytes_to_str_lossy(b)
+}
+
+priv fn mcp_handle_resource_request(
+    req: http.RpcRequest,
+    mut cache: McpResourceCache,
+) -> str needs { std.sys.Fs, std.sys.Env } {
+    if req.method == "resources/templates/list" {
+        if req.params_json.trim().len() > 0u64 {
+            let pb: [u8] = req.params_json
+            let pc: std.json.Cursor = std.json.Cursor.new(pb)
+            let is_obj: bool = try { pc.kind()? is .Object } catch { std.json.Bad { .. } => false }
+            if !is_obj {
+                return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Invalid params: expected JSON object", "")
+            }
+            let has_cur: bool = try { pc.get_field("cursor")? is .Some(_) } catch { std.json.Bad { .. } => true }
+            if has_cur {
+                return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Invalid params.cursor", "")
+            }
+        }
+        return http.format_rpc_result(req.id, mr_templates_list_json())
+    }
+
+    if req.method == "resources/list" {
+        if !mr_ensure_loaded(mut cache) {
+            return http.format_rpc_error(req.id, MCP_ERR_RESOURCE_NOT_FOUND, MCP_RES_SDK_MISSING_MSG, "")
+        }
+        let .Some(idx) = cache.index else {
+            return http.format_rpc_error(req.id, MCP_ERR_RESOURCE_NOT_FOUND, MCP_RES_SDK_MISSING_MSG, "")
+        }
+        let total: u64 = idx.entries.len()
+        let start: u64 = match mr_parse_cursor(req.params_json, total) {
+            .Ok { value } => value,
+            .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
+        }
+        let end: u64 = if total - start > MCP_RES_PAGE_SIZE { start + MCP_RES_PAGE_SIZE } else { total }
+        let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity((end - start) * 192u64 + 64u64)
+        b.push_str("{\"resources\":[")
+        let i: u64 = start
+        while i < end {
+            if i > start { b.push_byte(',') }
+            b.push_str("{\"uri\":")
+            json_push_str(mut b, idx.entries[i].uri)
+            b.push_str(",\"name\":")
+            json_push_str(mut b, idx.entries[i].name)
+            b.push_str(",\"description\":")
+            json_push_str(mut b, idx.entries[i].description)
+            b.push_str(",\"mimeType\":\"application/json\"}")
+            i += 1u64
+        }
+        b.push_byte(']')
+        if end < total {
+            b.push_str(",\"nextCursor\":\"p:${end}\"")
+        }
+        b.push_byte('}')
+        return http.format_rpc_result(req.id, bytes_to_str_lossy(b))
+    }
+
+    // resources/read
+    if req.params_json.trim().len() == 0u64 {
+        return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Missing params.uri", "")
+    }
+    let pb: [u8] = req.params_json
+    let pc: std.json.Cursor = std.json.Cursor.new(pb)
+    let is_obj: bool = try { pc.kind()? is .Object } catch { std.json.Bad { .. } => false }
+    if !is_obj {
+        return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Invalid params: expected JSON object", "")
+    }
+    let uri: str = try {
+        pc.field("uri")?.as_str()?
+    } catch {
+        std.json.Bad { .. } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Missing or invalid params.uri", ""),
+    }
+    let parsed: McpParsedUri = match mr_parse_uri(uri) {
+        .Ok { value } => move value,
+        .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
+    }
+    if parsed is .UnknownFamily {
+        return mr_not_found_err(req.id, uri)
+    }
+    if !mr_ensure_loaded(mut cache) {
+        return http.format_rpc_error(req.id, MCP_ERR_RESOURCE_NOT_FOUND, MCP_RES_SDK_MISSING_MSG, "")
+    }
+    let .Some(idx) = cache.index else {
+        return http.format_rpc_error(req.id, MCP_ERR_RESOURCE_NOT_FOUND, MCP_RES_SDK_MISSING_MSG, "")
+    }
+    match parsed {
+        .Identity => http.format_rpc_result(req.id, mr_wrap_read_result(uri, mr_render_identity(idx))),
+        .Packages => http.format_rpc_result(req.id, mr_wrap_read_result(uri, mr_render_packages(idx))),
+        .Services => http.format_rpc_result(req.id, mr_wrap_read_result(uri, mr_render_services(idx))),
+        .Hooks => http.format_rpc_result(req.id, mr_wrap_read_result(uri, docs_format_hook_list_json(idx.hooks))),
+        .Hook { query } => match docs_lookup_hook(idx.hooks, query) {
+            .Some((hidx, matched_as)) => http.format_rpc_result(req.id, mr_wrap_read_result(uri, docs_format_hook_json(idx.hooks[hidx], query, matched_as))),
+            .None => mr_not_found_err(req.id, uri),
+        },
+        .Service { qual } => {
+            let canon_uri: str = "marrow://sdk/service/${mr_encode_ident(qual)}"
+            match idx.uri_map.lookup(canon_uri) {
+                .Some(eidx) => {
+                    let k: u8 = idx.entries[eidx].kind
+                    if k == MCP_RES_KIND_SERVICE {
+                        http.format_rpc_result(req.id, mr_wrap_read_result(uri, mr_render_service(idx, idx.entries[eidx].idx_a, canon_uri)))
+                    } else if k == MCP_RES_KIND_METHOD {
+                        http.format_rpc_result(req.id, mr_wrap_read_result(uri, mr_render_method(idx, idx.entries[eidx].idx_a, idx.entries[eidx].idx_b, canon_uri)))
+                    } else {
+                        mr_not_found_err(req.id, uri)
+                    }
+                },
+                .None => mr_not_found_err(req.id, uri),
+            }
+        },
+        .Symbol { qual } => match idx.sym_map.lookup(qual) {
+            .Some(iidx) => http.format_rpc_result(req.id, mr_wrap_read_result(uri, mr_render_symbol(idx, iidx, qual, uri))),
+            .None => mr_not_found_err(req.id, uri),
+        },
+        .UnknownFamily => mr_not_found_err(req.id, uri),
+    }
+}
+
+priv fn mcp_dispatch_line_with_state(
+    line: str,
+    game_dir: str,
+    mut dialect: McpDialect,
+    mut cache: McpResourceCache,
+) -> Option<str> needs { std.sys.Fs, std.sys.Env, sys.SysC } {
+    match mcp_handle_protocol_with_dialect(line, mut dialect) {
+        .Some(reply) => move reply,
+        .None => {
+            let bytes: [u8] = line.trim()
+            match http.parse_rpc_request(bytes) {
+                .Ok { value: req } => {
+                    if mcp_is_resource_method(req.method) {
+                        .Some(mcp_handle_resource_request(req, mut cache))
+                    } else {
+                        .Some(mcp_handle_tool_call_for(line, game_dir, dialect))
+                    }
+                },
+                .Err { error } => .Some(http.format_rpc_error(http.RpcId.Null, error, mcp_rpc_err_msg(error), "")),
+            }
+        },
+    }
+}
+
+priv fn mcp_dispatch_line_with_cache(
+    line: str,
+    game_dir: str,
+    mut cache: McpResourceCache,
+) -> Option<str> needs { std.sys.Fs, std.sys.Env, sys.SysC } {
+    let dialect: McpDialect = .V2024_11_05
+    mcp_dispatch_line_with_state(line, game_dir, mut dialect, mut cache)
+}
+
+test "cli_issue_2374_mcp_sdk_resources_offline_and_validation" {
+    // 1. initialize advertises resources: {} across all 4 MCP protocol versions.
+    for pv in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
+        let req: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"${pv}\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}"
+        match mcp_handle_protocol(req) {
+            .Some(.Some(resp)) => {
+                assert_valid_json_str(resp)
+                assert resp.contains("\"tools\":{}") && resp.contains("\"resources\":{}")
+            },
+            _ => assert false,
+        }
+    }
+
+    // 2. Strict URI validation rejects traversal, encoding tricks, bad schemes, slashes, and fragments.
+    for bad in [
+        "",
+        "file:///etc/passwd",
+        "https://example.com/x",
+        "marrow://other/identity",
+        "marrow://sdk/",
+        "marrow://sdk/identity/",
+        "marrow://sdk/identity/extra",
+        "marrow://sdk/service/..",
+        "marrow://sdk/service/a..b",
+        "marrow://sdk/service/%2e%2e",
+        "marrow://sdk/service/a%2fb",
+        "marrow://sdk/service/a\\b",
+        "marrow://sdk/service/a/b",
+        "marrow://sdk/service/marrow.Ui.r#region",
+        "marrow://sdk/service/marrow.Ui.x%23region",
+        "marrow://sdk/service/marrow.Ui.r%2523region",
+        "marrow://sdk/service/marrow.Ui?x=1",
+        "marrow://sdk/symbol/.Hidden",
+        "marrow://sdk/hook/.",
+        "marrow://sdk/hook/a/b",
+    ] {
+        assert mr_parse_uri(bad) is .Err
+    }
+    assert mr_parse_uri("marrow://sdk/service/marrow.Ui.r%23region") is .Ok
+    assert mr_parse_uri("marrow://sdk/hook/.ChunkNoiseBiomes") is .Ok
+    assert mr_parse_uri("marrow://sdk/unknown") is .Ok
+
+    // 3. Method signature parser handles mut, move, generics, raw idents, and return types.
+    let (ps, rt) = mr_parse_method_sig("fn export(id: u32, mut out: [u8], move tag: Vec<u8>) -> Option<u32> needs { marrow.Core }")
+    assert ps.len() == 3u64 && rt == "Option<u32>"
+    assert ps[0u64].name == "id" && !ps[0u64].is_mut && !ps[0u64].is_move
+    assert ps[1u64].name == "out" && ps[1u64].type_name == "[u8]" && ps[1u64].is_mut
+    assert ps[2u64].name == "tag" && ps[2u64].is_move
+
+    // 4. Synthetic minimal SDK: offline list pagination, templates, reads, raw ident, missing SDK, no control.json.
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, sys.SysC } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-2374-${sys.SysC.msys_pid()}-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let empty_gd: str = pjoin(base, "empty_game")
+        let fake_sdk: str = pjoin(base, "sdk")
+        let sdk_pkg: str = pjoin(fake_sdk, "packages/sdk")
+        assert fs_mkdir_all(empty_gd)
+        let prim_pkg: str = pjoin(fake_sdk, "packages/core/prim")
+        assert fs_mkdir_all(sdk_pkg)
+        assert fs_mkdir_all(prim_pkg)
+        assert fs_write_text(pjoin(prim_pkg, "package.blood"), "Package {\n    name: \"prim\"\n    caps: []\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(sdk_pkg, "package.blood"), "Package {\n    name: \"marrow\"\n    caps: []\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(sdk_pkg, "lib.blood"),
+            "namespace marrow\n\n/// Demo rectangle.\npub struct Rect {\n    /// Width.\n    pub w: i32\n}\n\n/// Demo UI service.\npub service Ui {\n    /// Declares a region.\n    fn r#region(id: str, mut out: [u8]) -> bool\n}\n")
+
+        let cache: McpResourceCache = mcp_resource_cache_new(fake_sdk)
+        // templates/list (no SDK load needed) + invalid cursor rejection.
+        let .Some(tl) = mcp_dispatch_line_with_cache("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/templates/list\"}", empty_gd, mut cache) else { assert false; return }
+        assert_valid_json_str(tl)
+        assert tl.contains("marrow://sdk/hook/{name}") && tl.contains("marrow://sdk/symbol/{symbol}")
+        assert !cache.loaded
+        let .Some(tl_bad) = mcp_dispatch_line_with_cache("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/templates/list\",\"params\":{\"cursor\":\"p:1\"}}", empty_gd, mut cache) else { assert false; return }
+        assert tl_bad.contains("-32602")
+
+        // Paginate through all resources (4 static + 102 hooks + 1 service + 1 method = 108 entries).
+        let seen: Map<str, bool> = Map.new<str, bool>()
+        let cursor: str = ""
+        let pages: u64 = 0u64
+        loop {
+            let lreq: str = if cursor.len() == 0u64 {
+                "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"resources/list\"}"
+            } else {
+                "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"resources/list\",\"params\":{\"cursor\":\"${cursor}\"}}"
+            }
+            let .Some(lresp) = mcp_dispatch_line_with_cache(lreq, empty_gd, mut cache) else { assert false; return }
+            assert_valid_json_str(lresp)
+            let lb: [u8] = lresp
+            let .Ok { value: ld } = car_parse_json_doc(lb) else { assert false; return }
+            let .Some(res_obj) = ld.root().get("result") else { assert false; return }
+            let .Some(arr) = res_obj.get("resources") else { assert false; return }
+            assert arr.len() <= MCP_RES_PAGE_SIZE
+            let i: u64 = 0u64
+            while i < arr.len() {
+                let .Some(el) = arr.at(i) else { assert false; return }
+                let .Some(un) = el.get("uri") else { assert false; return }
+                let u: str = un.as_str() ?? ""
+                assert u.len() > 0u64 && seen.lookup(u) is .None
+                seen.insert(u.clone(), true)
+                i += 1u64
+            }
+            pages += 1u64
+            if res_obj.get("nextCursor") is .Some(nc) {
+                cursor = (nc.as_str() ?? "").clone()
+                assert cursor.len() > 0u64
+            } else {
+                break
+            }
+        }
+        assert seen.len() == 108u64 && pages == 4u64
+
+        // Invalid cursors -> -32602.
+        for bc in ["", "0", "p:", "p:01", "p:abc", "p:108", "p:99999"] {
+            let .Some(br) = mcp_dispatch_line_with_cache("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"resources/list\",\"params\":{\"cursor\":\"${bc}\"}}", empty_gd, mut cache) else { assert false; return }
+            assert br.contains("-32602")
+        }
+
+        // Read identity, service, raw-ident method, symbol, and hook (by worker callback).
+        let base_norm: str = doc_normalize_path(base)
+        for u in [
+            "marrow://sdk/identity",
+            "marrow://sdk/packages",
+            "marrow://sdk/services",
+            "marrow://sdk/service/marrow.Ui",
+            "marrow://sdk/service/marrow.Ui.r%23region",
+            "marrow://sdk/symbol/marrow.Rect",
+            "marrow://sdk/hook/on_chunk_noise_biomes_worker",
+        ] {
+            let .Some(rr) = mcp_dispatch_line_with_cache("{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"resources/read\",\"params\":{\"uri\":\"${u}\"}}", empty_gd, mut cache) else { assert false; return }
+            assert_valid_json_str(rr)
+            assert rr.contains("\"contents\":[") && !rr.contains(base_norm)
+            if u == "marrow://sdk/service/marrow.Ui.r%23region" {
+                assert rr.contains("packages/sdk/lib.blood") && rr.contains("mut out") && rr.contains("r#region")
+            }
+        }
+
+        // Unknown valid URI -> -32002; traversal URI -> -32602.
+        let .Some(nf) = mcp_dispatch_line_with_cache("{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"resources/read\",\"params\":{\"uri\":\"marrow://sdk/service/marrow.Nope\"}}", empty_gd, mut cache) else { assert false; return }
+        assert nf.contains("-32002")
+        let .Some(tr) = mcp_dispatch_line_with_cache("{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"resources/read\",\"params\":{\"uri\":\"marrow://sdk/service/%2e%2e\"}}", empty_gd, mut cache) else { assert false; return }
+        assert tr.contains("-32602")
+
+        // Missing SDK -> clean -32002 without leaking the bad local path.
+        let bad_sdk: str = pjoin(base, "no_such_sdk")
+        let miss_cache: McpResourceCache = mcp_resource_cache_new(bad_sdk)
+        let .Some(mr) = mcp_dispatch_line_with_cache("{\"jsonrpc\":\"2.0\",\"id\":30,\"method\":\"resources/list\"}", empty_gd, mut miss_cache) else { assert false; return }
+        assert_valid_json_str(mr)
+        assert mr.contains("-32002") && mr.contains("Marrow SDK not found") && !mr.contains(base_norm)
+        assert !fs_exists(pjoin(empty_gd, ".marrow/control.json"))
+    }
+}
