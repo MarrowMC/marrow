@@ -1229,6 +1229,8 @@ pub struct SimWorldGenState {
     pub gen_cell_sections: Vec<SimGenCellSection>
     /// Count of distinct `(dim, cx, cz)` chunks currently represented in `gen_cell_sections`.
     pub gen_cell_chunk_count: u64
+    /// Staged quart biomes during `CHUNK_STAGE_NOISE_BIOMES` (`0` = unwritten, `raw_id + 1` = written).
+    priv noise_biomes_quarts: Vec<u64>
 }
 
 /// Creates an empty `SimWorldGenState` (default `sea_level = 63`, `height = 64`).
@@ -1254,6 +1256,7 @@ pub fn sim_worldgen_state_new() -> SimWorldGenState {
         gen_stage: sim_gen_stage_ctx_none(),
         gen_cell_sections: Vec.new<SimGenCellSection>(),
         gen_cell_chunk_count: 0u64,
+        noise_biomes_quarts: Vec.new<u64>(),
     }
 }
 
@@ -2143,7 +2146,60 @@ pub fn encode_dim_worldgen_json_req(mut dst: [u8], dim: i32, kind: u8, offset: u
     true
 }
 
+priv const SIM_NOISE_BIOMES_MAX_SECTIONS: i64 = 256i64
+
+@budget(max_heap_allocs: 0)
+priv fn sim_gen_stage_allows_biome_write(ctx: SimGenStageCtx, dim: i32, cx: i32, cz: i32) -> bool {
+    if ctx.active && ctx.stage == CHUNK_STAGE_NOISE_BIOMES {
+        return ctx.dim == dim && ctx.cx == cx && ctx.cz == cz
+    }
+    sim_gen_stage_allows_block_write(ctx, dim, cx, cz)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_active_biome_section_range(st: SimState, dim: i32) -> (i32, i32) {
+    let ctx: SimGenStageCtx = st.worldgen.gen_stage
+    if ctx.active {
+        (ctx.min_sec_y, ctx.max_sec_y)
+    } else {
+        sim_dim_section_range(st, dim)
+    }
+}
+
+priv fn sim_apply_quart_biome_locked(
+    mut st: SimState,
+    didx: u64,
+    bx0: i32,
+    by0: i32,
+    bz0: i32,
+    q: u64,
+    rid: u32,
+) {
+    let qx: i32 = (q & 3u64).to_i32() * 4i32
+    let qz: i32 = ((q >> 2u64) & 3u64).to_i32() * 4i32
+    let qy: i32 = (q >> 4u64).to_i32() * 4i32
+    let dy: i32 = 0i32
+    while dy < 4i32 {
+        let dz: i32 = 0i32
+        while dz < 4i32 {
+            let dx: i32 = 0i32
+            while dx < 4i32 {
+                let pk: u64 = pack_block_pos(bx0 + qx + dx, by0 + qy + dy, bz0 + qz + dz)
+                st.dims[didx].biomes.insert(pk, rid)
+                dx += 1i32
+            }
+            dz += 1i32
+        }
+        dy += 1i32
+    }
+}
+
 /// Locked `SimState` implementation of `WorldWrite.write_chunk_biomes` (expands each `4x4x4` quart into `26.4.1` per-block biomes).
+///
+/// While `CHUNK_STAGE_NOISE_BIOMES` is active via `sim_set_gen_stage`, writes are staged in a
+/// temporary per-quart buffer and only committed to the simulated world biome map when
+/// `sim_finish_gen_stage` or `sim_clear_gen_stage` runs with `event_cancelled == true` and every
+/// quart in `min_sec_y..=max_sec_y` filled (matching `Mc264StagedChunkGen.NoiseBiomes.commit`).
 pub fn sim_write_chunk_biomes_locked(
     mut st: SimState,
     dim: i32,
@@ -2155,7 +2211,9 @@ pub fn sim_write_chunk_biomes_locked(
 ) -> bool {
     let plen: u64 = palette.len()
     if plen > CHUNK_BIOME_MAX_PALETTE || indices.len() != CHUNK_BIOME_QUART_VOL { return false }
-    let (min_sy, max_sy): (i32, i32) = sim_dim_section_range(st, dim)
+    let stage_ctx: SimGenStageCtx = st.worldgen.gen_stage
+    if !sim_gen_stage_allows_biome_write(stage_ctx, dim, cx, cz) { return false }
+    let (min_sy, max_sy): (i32, i32) = sim_active_biome_section_range(st, dim)
     if sec_y < min_sy || sec_y > max_sy { return false }
     let raw_ids: [u32; 64] = [0u32; 64]
     let p: u64 = 0u64
@@ -2171,6 +2229,25 @@ pub fn sim_write_chunk_biomes_locked(
         if idx != CHUNK_BIOME_UNCHANGED && idx.to_u64() >= plen { return false }
         i += 1u64
     }
+    if stage_ctx.active && stage_ctx.stage == CHUNK_STAGE_NOISE_BIOMES {
+        let sec_count: i64 = stage_ctx.max_sec_y.to_i64() - stage_ctx.min_sec_y.to_i64() + 1i64
+        if sec_count <= 0i64 || sec_count > SIM_NOISE_BIOMES_MAX_SECTIONS { return false }
+        let expected: u64 = sec_count.to_u64() * CHUNK_BIOME_QUART_VOL
+        if st.worldgen.noise_biomes_quarts.len() != expected {
+            st.worldgen.noise_biomes_quarts = Vec.filled<u64>(expected, 0u64)
+        }
+        let base: u64 = (sec_y.to_i64() - stage_ctx.min_sec_y.to_i64()).to_u64() * CHUNK_BIOME_QUART_VOL
+        i = 0u64
+        while i < CHUNK_BIOME_QUART_VOL {
+            let idx: u8 = indices[i]
+            if idx != CHUNK_BIOME_UNCHANGED {
+                st.worldgen.noise_biomes_quarts[base + i] = raw_ids[idx.to_u64()].to_u64() + 1u64
+            }
+            i += 1u64
+        }
+        st.worldgen.biome_sections_written += 1u64
+        return true
+    }
     let didx: u64 = ensure_dim_idx(mut st, dim)
     let bx0: i32 = cx * 16i32
     let by0: i32 = sec_y * 16i32
@@ -2179,24 +2256,7 @@ pub fn sim_write_chunk_biomes_locked(
     while i < CHUNK_BIOME_QUART_VOL {
         let idx: u8 = indices[i]
         if idx != CHUNK_BIOME_UNCHANGED {
-            let rid: u32 = raw_ids[idx.to_u64()]
-            let qx: i32 = (i & 3u64).to_i32() * 4i32
-            let qz: i32 = ((i >> 2u64) & 3u64).to_i32() * 4i32
-            let qy: i32 = (i >> 4u64).to_i32() * 4i32
-            let dy: i32 = 0i32
-            while dy < 4i32 {
-                let dz: i32 = 0i32
-                while dz < 4i32 {
-                    let dx: i32 = 0i32
-                    while dx < 4i32 {
-                        let pk: u64 = pack_block_pos(bx0 + qx + dx, by0 + qy + dy, bz0 + qz + dz)
-                        st.dims[didx].biomes.insert(pk, rid)
-                        dx += 1i32
-                    }
-                    dz += 1i32
-                }
-                dy += 1i32
-            }
+            sim_apply_quart_biome_locked(mut st, didx, bx0, by0, bz0, i, raw_ids[idx.to_u64()])
         }
         i += 1u64
     }
@@ -2933,7 +2993,59 @@ pub fn sim_gen_cells_clear_slot_locked(mut wg: SimWorldGenState, slot: u32) {
     }
 }
 
+/// Ends the active simulated chunk-generation stage on a locked `SimState`.
+///
+/// For `CHUNK_STAGE_NOISE_BIOMES`, commits the staged quart-biome buffer into the simulated world
+/// biome map and returns `true` only when `st.event_cancelled` is `true` and every quart across
+/// `min_sec_y..=max_sec_y` (`1..=256` sections) has been written. Otherwise discards any staged
+/// quarts without modifying the world biome map and returns `false`.
+pub fn sim_finish_gen_stage_locked(mut st: SimState) -> bool {
+    let ctx: SimGenStageCtx = st.worldgen.gen_stage
+    let quarts: Vec<u64> = std.mem.replace<Vec<u64>>(
+        mut st.worldgen.noise_biomes_quarts,
+        Vec.new<u64>(),
+    )
+    st.worldgen.gen_stage = sim_gen_stage_ctx_none()
+    if !ctx.active || ctx.stage != CHUNK_STAGE_NOISE_BIOMES || !st.event_cancelled {
+        return false
+    }
+    let sec_count: i64 = ctx.max_sec_y.to_i64() - ctx.min_sec_y.to_i64() + 1i64
+    if sec_count <= 0i64 || sec_count > SIM_NOISE_BIOMES_MAX_SECTIONS {
+        return false
+    }
+    let n_secs: u64 = sec_count.to_u64()
+    let expected: u64 = n_secs * CHUNK_BIOME_QUART_VOL
+    if quarts.len() != expected {
+        return false
+    }
+    let k: u64 = 0u64
+    while k < expected {
+        if quarts[k] == 0u64 { return false }
+        k += 1u64
+    }
+    let didx: u64 = ensure_dim_idx(mut st, ctx.dim)
+    let bx0: i32 = ctx.cx * 16i32
+    let bz0: i32 = ctx.cz * 16i32
+    let si: u64 = 0u64
+    while si < n_secs {
+        let sec_y: i32 = (ctx.min_sec_y.to_i64() + si.to_i64()).to_i32()
+        let by0: i32 = sec_y * 16i32
+        let base: u64 = si * CHUNK_BIOME_QUART_VOL
+        let q: u64 = 0u64
+        while q < CHUNK_BIOME_QUART_VOL {
+            let rid: u32 = (quarts[base + q] - 1u64).to_u32()
+            sim_apply_quart_biome_locked(mut st, didx, bx0, by0, bz0, q, rid)
+            q += 1u64
+        }
+        si += 1u64
+    }
+    true
+}
+
 /// Sets the active simulated chunk-generation stage context in `SimHost`.
+///
+/// Discards any uncommitted `CHUNK_STAGE_NOISE_BIOMES` buffer from a previous unfinished stage.
+/// Call `sim_set_event_cancelled(s, false)` beforehand when resetting cancellation between hooks.
 pub fn sim_set_gen_stage(
     s: std.sync.Shared<std.sync.Mutex<SimState>>,
     dim: i32,
@@ -2945,6 +3057,7 @@ pub fn sim_set_gen_stage(
     decorate_radius: i32,
 ) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.worldgen.noise_biomes_quarts = Vec.new<u64>()
         st.worldgen.gen_stage = SimGenStageCtx {
             active: true, stage: stage, dim: dim, cx: cx, cz: cz,
             min_sec_y: min_sec_y, max_sec_y: max_sec_y, decorate_radius: decorate_radius,
@@ -2952,10 +3065,23 @@ pub fn sim_set_gen_stage(
     })
 }
 
-/// Clears the active simulated chunk-generation stage context in `SimHost`.
+/// Ends the active simulated chunk-generation stage in `SimHost`, returning `true` when a
+/// `CHUNK_STAGE_NOISE_BIOMES` field was cancelled and completely filled and therefore committed.
+pub fn sim_finish_gen_stage(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        sim_finish_gen_stage_locked(mut st)
+    })
+}
+
+/// Ends and clears the active simulated chunk-generation stage context in `SimHost`.
+///
+/// For `CHUNK_STAGE_NOISE_BIOMES`, commits staged quarts only when `event_cancelled` is `true` and
+/// every quart in `min_sec_y..=max_sec_y` is filled; otherwise discards them. Use
+/// `sim_finish_gen_stage` when you also want the boolean commit result, or
+/// `sim_reset_generation_cells` to abort without committing.
 pub fn sim_clear_gen_stage(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
-        st.worldgen.gen_stage = sim_gen_stage_ctx_none()
+        let _ = sim_finish_gen_stage_locked(mut st)
     })
 }
 
@@ -2978,6 +3104,7 @@ pub fn sim_reset_generation_cells(s: std.sync.Shared<std.sync.Mutex<SimState>>) 
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.worldgen.gen_cell_sections.clear()
         st.worldgen.gen_cell_chunk_count = 0u64
+        st.worldgen.noise_biomes_quarts = Vec.new<u64>()
         st.worldgen.gen_stage = sim_gen_stage_ctx_none()
     })
 }
@@ -3292,7 +3419,13 @@ pub fn ChunkBiomeBatch.push_section(mut b: ChunkBiomeBatch, sec_y: i32, palette:
 /// before mutating any simulated biome cell in `st`.
 pub fn sim_write_chunk_biomes_batch_locked(mut st: SimState, dim: i32, cx: i32, cz: i32, payload: [u8]) -> bool {
     let .Some(count) = validate_chunk_biome_batch_payload(payload) else { return false }
-    let (min_sy, max_sy): (i32, i32) = sim_dim_section_range(st, dim)
+    let stage_ctx: SimGenStageCtx = st.worldgen.gen_stage
+    if !sim_gen_stage_allows_biome_write(stage_ctx, dim, cx, cz) { return false }
+    if stage_ctx.active && stage_ctx.stage == CHUNK_STAGE_NOISE_BIOMES {
+        let sec_count: i64 = stage_ctx.max_sec_y.to_i64() - stage_ctx.min_sec_y.to_i64() + 1i64
+        if sec_count <= 0i64 || sec_count > SIM_NOISE_BIOMES_MAX_SECTIONS { return false }
+    }
+    let (min_sy, max_sy): (i32, i32) = sim_active_biome_section_range(st, dim)
     let n: u64 = count.to_u64()
     // Pass 1: validate every section height and biome registry entry before mutating state.
     let off: u64 = CHUNK_BIOME_BATCH_PAYLOAD_HDR_BYTES

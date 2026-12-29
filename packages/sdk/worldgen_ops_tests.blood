@@ -1480,3 +1480,110 @@ test "issue_2336_sim_terrain_worker_stage_scope_and_section_range" {
         assert WorldRead.get_block(0i32, 80i32, 0i32, 0i32) == 11u32
     }
 }
+test "issue_2337_sim_noise_biomes_staging_commit_and_discard" {
+    let reg_biome: u64 = std.hash.xxh64("minecraft:worldgen/biome", 0u64)
+    let h_void: u64 = std.hash.xxh64("minecraft:the_void", 0u64)
+    let h_desert: u64 = std.hash.xxh64("minecraft:desert", 0u64)
+
+    // 1. Complete field without cancel, and incomplete field with cancel: both discard on stage end.
+    for cancel in [false, true] {
+        let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+        defer sim_close(move s)
+        sim_set_registry_ids(s, reg_biome, ["minecraft:plains", "minecraft:the_void", "minecraft:desert"])
+        sim_set_gen_stage(s, 0i32, 0i32, 0i32, CHUNK_STAGE_NOISE_BIOMES, -4i32, 19i32, 0i32)
+        provide { SimHost(s) } {
+            let b: ChunkBiomeBatch = ChunkBiomeBatch.new()
+            let stop: i32 = if cancel { -3i32 } else { 20i32 }
+            let y: i32 = -4i32
+            while y < stop {
+                assert ChunkBiomeBatch.push_uniform(mut b, y, h_void)
+                y += 1i32
+            }
+            provide { SimTerrainWorker } {
+                assert TerrainWorker.submit_chunk_biome_batch(0i32, 0i32, 0i32, mut b)
+                // Off-center and wrong-dim biome writes are rejected during NOISE_BIOMES.
+                assert !TerrainWorker.submit_chunk_biome_batch(0i32, 1i32, 0i32, mut b)
+                assert !TerrainWorker.submit_chunk_biome_batch(-1i32, 0i32, 0i32, mut b)
+                if cancel { TerrainWorker.cancel_event() }
+            }
+            // Prior biome map is untouched while staged and after stage end.
+            assert WorldRead.biome_at(0i32, 0i32, -64i32, 0i32) == 0u32
+            assert sim_event_cancelled(s) == cancel
+            sim_clear_gen_stage(s)
+            assert WorldRead.biome_at(0i32, 0i32, -64i32, 0i32) == 0u32
+            assert WorldRead.biome_at(0i32, 0i32, 319i32, 0i32) == 0u32
+        }
+    }
+
+    // 2. Single missing quart via CHUNK_BIOME_UNCHANGED discards even when cancelled.
+    {
+        let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+        defer sim_close(move s)
+        sim_set_registry_ids(s, reg_biome, ["minecraft:plains", "minecraft:the_void", "minecraft:desert"])
+        sim_set_gen_stage(s, 0i32, 0i32, 0i32, CHUNK_STAGE_NOISE_BIOMES, 0i32, 1i32, 0i32)
+        provide { SimHost(s) } {
+            let pal: [u64; 1] = [h_void]
+            let full: [u8; 64] = [0u8; 64]
+            let gap: [u8; 64] = [0u8; 64]
+            gap[63u64] = CHUNK_BIOME_UNCHANGED
+            provide { SimTerrainWorker } {
+                assert TerrainWorker.write_chunk_biomes(0i32, 0i32, 0i32, 0i32, pal, full)
+                assert TerrainWorker.write_chunk_biomes(0i32, 0i32, 0i32, 1i32, pal, gap)
+                // Out-of-range section Y is rejected.
+                assert !TerrainWorker.write_chunk_biomes(0i32, 0i32, 0i32, 2i32, pal, full)
+                TerrainWorker.cancel_event()
+            }
+            assert !sim_finish_gen_stage(s)
+            assert WorldRead.biome_at(0i32, 0i32, 0i32, 0i32) == 0u32
+            assert WorldRead.biome_at(0i32, 15i32, 31i32, 15i32) == 0u32
+        }
+    }
+
+    // 3. Multiple batches + CHUNK_BIOME_UNCHANGED patch completing every quart + cancel commits atomically.
+    {
+        let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+        defer sim_close(move s)
+        sim_set_registry_ids(s, reg_biome, ["minecraft:plains", "minecraft:the_void", "minecraft:desert"])
+        sim_set_gen_stage(s, 0i32, 0i32, 0i32, CHUNK_STAGE_NOISE_BIOMES, -1i32, 1i32, 0i32)
+        provide { SimHost(s) } {
+            let b1: ChunkBiomeBatch = ChunkBiomeBatch.new()
+            assert ChunkBiomeBatch.push_uniform(mut b1, -1i32, h_void)
+            assert ChunkBiomeBatch.push_uniform(mut b1, 0i32, h_void)
+            let b_bad: ChunkBiomeBatch = ChunkBiomeBatch.new()
+            assert ChunkBiomeBatch.push_uniform(mut b_bad, 1i32, h_desert)
+            assert ChunkBiomeBatch.push_uniform(mut b_bad, 2i32, h_desert)
+            let pal_v: [u64; 1] = [h_void]
+            let pal_d: [u64; 1] = [h_desert]
+            let gap: [u8; 64] = [0u8; 64]
+            gap[63u64] = CHUNK_BIOME_UNCHANGED
+            let patch: [u8; 64] = [CHUNK_BIOME_UNCHANGED; 64]
+            patch[63u64] = 0u8
+            provide { SimTerrainWorker } {
+                assert TerrainWorker.submit_chunk_biome_batch(0i32, 0i32, 0i32, mut b1)
+                // Mixed out-of-range batch fails before staging section 1.
+                assert !TerrainWorker.submit_chunk_biome_batch(0i32, 0i32, 0i32, mut b_bad)
+                assert TerrainWorker.write_chunk_biomes(0i32, 0i32, 0i32, 1i32, pal_v, gap)
+                assert TerrainWorker.write_chunk_biomes(0i32, 0i32, 0i32, 1i32, pal_d, patch)
+                TerrainWorker.cancel_event()
+            }
+            // Still uncommitted until stage ends.
+            assert WorldRead.biome_at(0i32, 0i32, -16i32, 0i32) == 0u32
+            assert sim_finish_gen_stage(s)
+            assert WorldRead.biome_at(0i32, 0i32, -16i32, 0i32) == 1u32
+            assert WorldRead.biome_at(0i32, 0i32, 16i32, 0i32) == 1u32
+            assert WorldRead.biome_at(0i32, 15i32, 31i32, 15i32) == 2u32
+
+            // 4. Reset/abort and replacing stage discard a complete+cancelled staged buffer.
+            sim_set_event_cancelled(s, false)
+            sim_set_gen_stage(s, 0i32, 1i32, 0i32, CHUNK_STAGE_NOISE_BIOMES, 0i32, 0i32, 0i32)
+            let b_one: ChunkBiomeBatch = ChunkBiomeBatch.new()
+            assert ChunkBiomeBatch.push_uniform(mut b_one, 0i32, h_desert)
+            provide { SimTerrainWorker } {
+                assert TerrainWorker.submit_chunk_biome_batch(0i32, 1i32, 0i32, mut b_one)
+                TerrainWorker.cancel_event()
+            }
+            sim_reset_generation_cells(s)
+            assert WorldRead.biome_at(0i32, 16i32, 0i32, 0i32) == 0u32
+        }
+    }
+}
