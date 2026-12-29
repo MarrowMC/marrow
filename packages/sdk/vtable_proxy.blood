@@ -6373,6 +6373,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 return stack_handle_empty()
             }
             if spbe_find_container(st.port_be, dim, x, y, z) is .Some(cidx) {
+                if !sim_is_chunk_loaded_locked(st, dim, x >> 4i32, z >> 4i32) {
+                    return stack_handle_empty()
+                }
                 let fl: u32 = st.port_be.containers[cidx].flags
                 if (fl & CONTAINER_FLAG_HAS_LOOT_TABLE) != 0u32 {
                     return stack_handle_empty()

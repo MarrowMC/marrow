@@ -48,6 +48,7 @@ test "port_be_ops_codecs_roundtrip_and_truncation" {
 
 test "port_be_ops_sim_host_container_transfer_redstone_and_port_io" {
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
     let iron: u64 = std.hash.xxh64("minecraft:iron_ingot", 0u64)
     let sword: u64 = std.hash.xxh64("minecraft:diamond_sword", 0u64)
 
@@ -1582,6 +1583,7 @@ test "sim_redstone_signal_mbsp_table_rotation_and_override" {
 test "issue_1986_container_unpack_loot_simhost" {
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
     defer std.sync.Shared.release_mutex<SimState>(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
     let iron: StackHandle = StackHandle { key: resource.key_from_bits(prim.id_hash_full("minecraft:iron_ingot")), amount: 4i64, aux_val: 0u64 }
     let _eid = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
     sim_set_container(s, 0i32, 1i32, 64i32, 1i32, 27u32, CONTAINER_FLAG_CAN_OPEN, "minecraft:chests/simple_dungeon")
@@ -1649,6 +1651,7 @@ test "issue_2529_simhost_face_none_rejects_sided_storage_port" {
 test "issue_2441_sim_container_slot_name_clears_on_slot_reuse" {
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
     defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
     let diamond_h: u64 = std.hash.xxh64("minecraft:diamond", 0u64)
     let gravel_h: u64 = std.hash.xxh64("minecraft:gravel", 0u64)
     let diamond: StackHandle = StackHandle {
@@ -1835,5 +1838,55 @@ test "issue_2504_sim_comparator_evicted_on_chunk_unload" {
     assert sim_comparator_get(s, 0i32, 1i32, 64i32, 1i32) == 0u8
     provide { SimHost(s) } {
         assert WorldRead.comparator_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_NONE) == 0u8
+    }
+}
+
+test "issue_2505_sim_container_ops_reject_unloaded_chunk" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let iron: u64 = std.hash.xxh64("minecraft:iron_ingot", 0u64)
+
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    sim_set_container(s, 0i32, 1i32, 64i32, 1i32, 27u32, CONTAINER_FLAG_CAN_OPEN, "minecraft:chests/simple_dungeon")
+    sim_set_container(s, 0i32, 2i32, 64i32, 1i32, 27u32, CONTAINER_FLAG_CAN_OPEN, "")
+    sim_set_container_slot(s, 0i32, 2i32, 64i32, 1i32, 0u16, StackHandle { key: resource.key_from_bits(iron), amount: 4i64, aux_val: 0u64 }, "Iron Ingot", 64i64, true, true)
+
+    // Double chest spanning chunk (0, 0) and unloaded chunk (1, 0).
+    sim_set_container(s, 0i32, 15i32, 64i32, 1i32, 54u32, CONTAINER_FLAG_CAN_OPEN, "minecraft:chests/simple_dungeon")
+    sim_set_container_canon(s, 0i32, 15i32, 64i32, 1i32, 15i32, 64i32, 1i32)
+    sim_set_container(s, 0i32, 16i32, 64i32, 1i32, 54u32, CONTAINER_FLAG_CAN_OPEN, "minecraft:chests/simple_dungeon")
+    sim_set_container_canon(s, 0i32, 16i32, 64i32, 1i32, 15i32, 64i32, 1i32)
+
+    // Unload chunk (0, 0): unpack, port_info, port_slot_count, port_slot_get, and transfers all fail closed.
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, false)
+    provide { SimHost(s) } {
+        assert !WorldRead.is_loaded(0i32, 0i32, 0i32)
+        assert !WorldWrite.container_unpack_loot(0i32, 1i32, 64i32, 1i32, 0u32)
+        assert WorldRead.port_info(0i32, 1i32, 64i32, 1i32, prim.FACE_UP) is .None
+        assert WorldRead.port_info(0i32, 2i32, 64i32, 1i32, prim.FACE_UP) is .None
+        assert WorldRead.port_slot_count(0i32, 2i32, 64i32, 1i32, prim.FACE_UP) == 0u32
+        assert stack_handle_is_empty(WorldRead.port_slot_get(0i32, 2i32, 64i32, 1i32, prim.FACE_UP, 0u16))
+        assert WorldWrite.storage_transfer_ex(0i32, 1i32, 64i32, 1i32, prim.FACE_UP, 3u16, iron, 0u32, 8i64, 0u16, false).moved == 0i64
+        assert WorldWrite.storage_transfer_ex(0i32, 2i32, 64i32, 1i32, prim.FACE_UP, 3u16, iron, 0u32, 8i64, 0u16, false).moved == 0i64
+        assert WorldWrite.storage_transfer_ex(0i32, 2i32, 64i32, 1i32, prim.FACE_UP, 0u16, iron, 0u32, -2i64, 0u16, true).moved == 0i64
+    }
+
+    // Reload chunk (0, 0): nothing mutated while unloaded; operations succeed again.
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    provide { SimHost(s) } {
+        assert WorldRead.port_info(0i32, 1i32, 64i32, 1i32, prim.FACE_UP) is .None
+        assert WorldRead.container_slot_get(0i32, 2i32, 64i32, 1i32, 0u16).amount == 4i64
+        assert WorldRead.container_slot_get(0i32, 2i32, 64i32, 1i32, 3u16).amount == 0i64
+        assert WorldWrite.container_unpack_loot(0i32, 1i32, 64i32, 1i32, 0u32)
+        assert WorldWrite.storage_transfer_ex(0i32, 1i32, 64i32, 1i32, prim.FACE_UP, 3u16, iron, 0u32, 8i64, 0u16, false).moved == 8i64
+
+        // Unpacking the loaded half of a boundary-spanning double chest leaves the unloaded half unopened.
+        assert WorldWrite.container_unpack_loot(0i32, 15i32, 64i32, 1i32, 0u32)
+        assert WorldRead.port_info(0i32, 15i32, 64i32, 1i32, prim.FACE_NONE) is .Some(_)
+    }
+    sim_set_chunk_loaded(s, 0i32, 1i32, 0i32, true)
+    provide { SimHost(s) } {
+        assert WorldRead.port_info(0i32, 16i32, 64i32, 1i32, prim.FACE_NONE) is .None
+        assert WorldWrite.container_unpack_loot(0i32, 16i32, 64i32, 1i32, 0u32)
     }
 }

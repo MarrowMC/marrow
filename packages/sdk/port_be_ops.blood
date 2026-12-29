@@ -2223,6 +2223,7 @@ pub fn sim_take_port_io_reply(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> O
 /// Locked `SimHost` implementation of `WorldRead.port_info`.
 pub fn sim_port_info_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32, face: u8) -> Option<PortInfo> {
     if !port_be_valid_face(face) { return .None }
+    if !sim_is_chunk_loaded_locked(st, dim, x >> 4i32, z >> 4i32) { return .None }
     if spbe_find_container(st.port_be, dim, x, y, z) is .Some(idx) {
         if (st.port_be.containers[idx].flags & CONTAINER_FLAG_HAS_LOOT_TABLE) != 0u32 {
             return .None
@@ -2396,6 +2397,7 @@ pub fn sim_container_unpack_loot_locked(mut st: SimState, dim: i32, x: i32, y: i
         let .Some(pi) = find_player_idx(st, player_id) else { return false }
         if !sim_player_inv_eligible_locked(st, pi) { return false }
     }
+    if !sim_is_chunk_loaded_locked(st, dim, x >> 4i32, z >> 4i32) { return false }
     let .Some(idx) = spbe_find_container(st.port_be, dim, x, y, z) else { return false }
     let fl: u32 = st.port_be.containers[idx].flags
     let is_double: bool = (fl & CONTAINER_FLAG_IS_DOUBLE) != 0u32
@@ -2420,6 +2422,7 @@ pub fn sim_container_unpack_loot_locked(mut st: SimState, dim: i32, x: i32, y: i
                     && st.port_be.containers[i].canon_x == canon_x
                     && st.port_be.containers[i].canon_y == canon_y
                     && st.port_be.containers[i].canon_z == canon_z
+                    && sim_is_chunk_loaded_locked(st, dim, st.port_be.containers[i].x >> 4i32, st.port_be.containers[i].z >> 4i32)
                 {
                     st.port_be.containers[i].flags = cfl & (~CONTAINER_FLAG_HAS_LOOT_TABLE)
                     st.port_be.containers[i].loot_table = ""
@@ -2923,6 +2926,7 @@ pub fn sim_storage_transfer_ex_locked(
     if signed_delta == 0i64 || item_hash == 0u64 || meta_id == META_ID_INVALID || !port_be_valid_face(face) {
         return fail
     }
+    if !sim_is_chunk_loaded_locked(st, dim, x >> 4i32, z >> 4i32) { return fail }
     let .Some(idx) = spbe_find_container(st.port_be, dim, x, y, z) else { return fail }
     if (st.port_be.containers[idx].flags & CONTAINER_FLAG_HAS_LOOT_TABLE) != 0u32 { return fail }
     let n: u64 = st.port_be.containers[idx].slots.len()
