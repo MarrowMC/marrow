@@ -400,6 +400,21 @@ pub fn sim_animal_set_in_love_locked(mut ea: SimExplosionAnimalState, entity: ai
     false
 }
 
+// Matches the Minecraft 26.4.1 `AgeableMob` subclasses whose `canBeABaby()` returns `false`.
+@budget(max_heap_allocs: 0)
+priv fn sim_entity_cannot_be_baby_locked(st: SimState, world_idx: u32) -> bool {
+    let key: u64 = def_hash_key(content.TBL_ENTITY.to_u8(), st.entities.def_id[world_idx.to_u64()])
+    let .Some(h) = st.canonical_hashes.lookup(key) else {
+        return false
+    }
+    h == std.hash.xxh64("minecraft:frog", 0u64)
+        || h == std.hash.xxh64("minecraft:parrot", 0u64)
+        || h == std.hash.xxh64("minecraft:camel_husk", 0u64)
+        || h == std.hash.xxh64("minecraft:zombie_nautilus", 0u64)
+        || h == std.hash.xxh64("minecraft:slime", 0u64)
+        || h == std.hash.xxh64("minecraft:magma_cube", 0u64)
+}
+
 /// Locked `SimHost` implementation of `WorldWrite.entity_set_age`.
 /// Resolves `entity` via `sim_resolve_entity_locked`, rejects null, player, dead, unknown, and
 /// non-ageable entities, and updates `EntityDetails.age` and `ED_FLAG_BABY`, `ENTITY_FLAG_BABY`
@@ -440,6 +455,13 @@ pub fn sim_entity_set_age_locked(mut st: SimState, entity: ai.EntityId, age: i32
     }
     if !is_ageable { return false }
     let baby: bool = age < 0i32
+    if baby {
+        if world_idx is .Some(wi) {
+            if sim_entity_cannot_be_baby_locked(st, wi) {
+                return false
+            }
+        }
+    }
     if has_details {
         cur_details.age = age
         cur_details.flags = if baby {

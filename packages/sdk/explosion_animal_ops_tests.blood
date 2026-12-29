@@ -1143,3 +1143,66 @@ test "issue_2481_entity_panic_drops_cross_dimension_attacker" {
         assert e4.attacker_bits == 0u64 && e4.ticks == 15i32
     }
 }
+
+test "issue_2483_entity_set_age_rejects_negative_for_non_baby_species" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    let pos: Vec3d = Vec3d { x: 1.0f64, y: 63.0f64, z: 1.0f64 }
+    let slime_ball: u64 = std.hash.xxh64("minecraft:slime_ball", 0u64)
+
+    let frog: ai.EntityId = sim_add_entity(sim, "minecraft:frog", 0i32, pos, 0.25f32, 0.5f32, 10.0f32)
+    sim_set_animal_breedable(sim, frog, slime_ball, true)
+
+    let parrot: ai.EntityId = sim_add_entity(sim, "minecraft:parrot", 0i32, pos, 0.25f32, 0.9f32, 6.0f32)
+    let pd: EntityDetails = entity_details_empty()
+    pd.flags = ED_FLAG_LIVING | ED_FLAG_MOB | ED_FLAG_AGEABLE | ED_FLAG_IS_ANIMAL
+    pd.health = 6.0f32
+    pd.max_health = 6.0f32
+    pd.age = 0i32
+    sim_set_entity_details(sim, parrot, .Some(pd))
+
+    let non_baby_ids: [str; 4] = [
+        "minecraft:camel_husk",
+        "minecraft:zombie_nautilus",
+        "minecraft:slime",
+        "minecraft:magma_cube",
+    ]
+    let cow: ai.EntityId = sim_add_entity(sim, "minecraft:cow", 0i32, pos, 0.45f32, 1.4f32, 10.0f32)
+    sim_set_entity_flags(sim, cow, ENTITY_FLAG_LIVING | ENTITY_FLAG_MOB | ENTITY_FLAG_AGEABLE)
+
+    provide { SimHost(sim) } {
+        // Breedable frog rejects negative age without setting ENTITY_FLAG_BABY or clearing readiness.
+        assert WorldRead.animal_can_breed_with(frog, slime_ball, 0u32)
+        assert !WorldWrite.entity_set_age(frog, -6000i32)
+        let .Some(fi) = WorldRead.entity_get(frog) else { assert false; return }
+        assert (fi.flags & ENTITY_FLAG_BABY) == 0u32
+        assert WorldRead.animal_can_breed_with(frog, slime_ball, 0u32)
+
+        // Non-negative ages (breeding cooldown and reset to 0) still succeed on frog and parrot.
+        assert WorldWrite.entity_set_age(frog, 6000i32)
+        assert !WorldRead.animal_can_breed_with(frog, slime_ball, 0u32)
+        assert WorldWrite.entity_set_age(frog, 0i32)
+        assert WorldRead.animal_can_breed_with(frog, slime_ball, 0u32)
+
+        assert WorldWrite.entity_set_age(parrot, 6000i32)
+        assert !WorldWrite.entity_set_age(parrot, -1i32)
+        let .Some(pd_after) = WorldRead.entity_details(parrot) else { assert false; return }
+        assert pd_after.age == 6000i32 && (pd_after.flags & ED_FLAG_BABY) == 0u32
+
+        let k: u64 = 0u64
+        while k < non_baby_ids.len() {
+            let e: ai.EntityId = sim_add_entity(sim, non_baby_ids[k], 0i32, pos, 0.5f32, 1.0f32, 10.0f32)
+            sim_set_entity_flags(sim, e, ENTITY_FLAG_LIVING | ENTITY_FLAG_MOB | ENTITY_FLAG_AGEABLE)
+            assert !WorldWrite.entity_set_age(e, -1200i32)
+            let .Some(ei) = WorldRead.entity_get(e) else { assert false; return }
+            assert (ei.flags & ENTITY_FLAG_BABY) == 0u32
+            assert WorldWrite.entity_set_age(e, 0i32)
+            k += 1u64
+        }
+
+        // Species with canBeABaby() == true still accept negative age.
+        assert WorldWrite.entity_set_age(cow, -6000i32)
+        let .Some(ci) = WorldRead.entity_get(cow) else { assert false; return }
+        assert (ci.flags & ENTITY_FLAG_BABY) != 0u32
+    }
+}
