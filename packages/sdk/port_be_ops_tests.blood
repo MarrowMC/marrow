@@ -1598,3 +1598,53 @@ test "issue_1986_container_unpack_loot_simhost" {
         assert WorldWrite.container_unpack_loot(0i32, 2i32, 64i32, 1i32, 0u32)
     }
 }
+
+test "issue_2441_sim_container_slot_name_clears_on_slot_reuse" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let diamond_h: u64 = std.hash.xxh64("minecraft:diamond", 0u64)
+    let gravel_h: u64 = std.hash.xxh64("minecraft:gravel", 0u64)
+    let diamond: StackHandle = StackHandle {
+        key: resource.key_from_bits(diamond_h),
+        amount: 2i64,
+        aux_val: 0u64,
+    }
+    sim_set_container(s, 0i32, 1i32, 64i32, 0i32, 2u32, 0u32, "")
+    sim_set_container_slot(s, 0i32, 1i32, 64i32, 0i32, 0u16, diamond, "Diamond", 64i64, true, true)
+    // Seeding an empty slot with a label must not leak that label onto a later deposit.
+    sim_set_container_slot(s, 0i32, 1i32, 64i32, 0i32, 1u16, stack_handle_empty(), "Stale", 64i64, true, true)
+
+    provide { SimHost(s) } {
+        let buf: [u8; 16] = [0xAAu8; 16]
+        // Simulated full extraction keeps the existing hover name.
+        assert WorldWrite.storage_transfer_ex(0i32, 1i32, 64i32, 0i32, 1u8, 0u16, diamond_h, 0u32, -2i64, 0u16, true).moved == -2i64
+        assert WorldRead.container_slot_name(0i32, 1i32, 64i32, 0i32, 0u16, mut buf) == 7i64
+        assert std.bytes.eq(buf[0u64..7u64], "Diamond")
+
+        // Partial extraction and matching merge preserve the hover name.
+        assert WorldWrite.storage_transfer_ex(0i32, 1i32, 64i32, 0i32, 1u8, 0u16, diamond_h, 0u32, -1i64, 0u16, false).moved == -1i64
+        buf = [0xAAu8; 16]
+        assert WorldRead.container_slot_name(0i32, 1i32, 64i32, 0i32, 0u16, mut buf) == 7i64
+        assert std.bytes.eq(buf[0u64..7u64], "Diamond")
+        assert WorldWrite.storage_transfer_ex(0i32, 1i32, 64i32, 0i32, 1u8, 0u16, diamond_h, 0u32, 1i64, 0u16, false).moved == 1i64
+        buf = [0xAAu8; 16]
+        assert WorldRead.container_slot_name(0i32, 1i32, 64i32, 0i32, 0u16, mut buf) == 7i64
+        assert std.bytes.eq(buf[0u64..7u64], "Diamond")
+
+        // Full extraction empties the slot and discards the old hover name.
+        assert WorldWrite.storage_transfer_ex(0i32, 1i32, 64i32, 0i32, 1u8, 0u16, diamond_h, 0u32, -2i64, 0u16, false).moved == -2i64
+        assert WorldRead.container_slot_name(0i32, 1i32, 64i32, 0i32, 0u16, mut buf) == -1i64
+
+        // Reusing slot 0 for gravel must not return "Diamond".
+        assert WorldWrite.storage_transfer_ex(0i32, 1i32, 64i32, 0i32, 1u8, 0u16, gravel_h, 0u32, 1i64, 0u16, false).moved == 1i64
+        assert WorldRead.container_slot_get(0i32, 1i32, 64i32, 0i32, 0u16).key.bits == gravel_h
+        buf = [0xAAu8; 16]
+        assert WorldRead.container_slot_name(0i32, 1i32, 64i32, 0i32, 0u16, mut buf) == 0i64
+        assert buf[0u64] == 0xAAu8
+
+        // Filling the previously empty slot 1 must not return "Stale".
+        assert WorldWrite.storage_transfer_ex(0i32, 1i32, 64i32, 0i32, 1u8, 1u16, gravel_h, 0u32, 1i64, 0u16, false).moved == 1i64
+        assert WorldRead.container_slot_name(0i32, 1i32, 64i32, 0i32, 1u16, mut buf) == 0i64
+        assert buf[0u64] == 0xAAu8
+    }
+}

@@ -1533,7 +1533,7 @@ pub fn sim_set_container_slot(
     can_insert: bool,
     can_extract: bool,
 ) {
-    let nm: str = hover_name.clone()
+    let nm: str = if stack_handle_is_empty(stack) { "" } else { hover_name.clone() }
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         if spbe_find_container(st.port_be, dim, x, y, z) is .Some(idx) {
             let si: u64 = slot.to_u64()
@@ -2932,6 +2932,7 @@ pub fn sim_storage_transfer_ex_locked(
                         amount: take,
                         aux_val: meta_id.to_u64(),
                     }
+                    st.port_be.containers[idx].slots[j].hover_name = ""
                 }
                 moved += take
             }
@@ -2959,6 +2960,7 @@ pub fn sim_storage_transfer_ex_locked(
                     let next_amt: i64 = cur.amount - take
                     if next_amt <= 0i64 {
                         st.port_be.containers[idx].slots[i].stack = stack_handle_empty()
+                        st.port_be.containers[idx].slots[i].hover_name = ""
                     } else {
                         st.port_be.containers[idx].slots[i].stack.amount = next_amt
                     }
