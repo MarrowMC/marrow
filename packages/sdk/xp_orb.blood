@@ -332,7 +332,7 @@ pub fn sim_entity_data_get_locked(st: SimState, entity: ai.EntityId, mod_id: str
         return -2i64
     }
     let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
-    if ai.EntityId.is_null(resolved) {
+    if sim_entity_is_stale_locked(st, resolved) {
         return -2i64
     }
     let i: u64 = 0u64
@@ -358,7 +358,7 @@ pub fn sim_entity_data_set_locked(mut st: SimState, entity: ai.EntityId, mod_id:
         return false
     }
     let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
-    if ai.EntityId.is_null(resolved) {
+    if sim_entity_is_stale_locked(st, resolved) {
         return false
     }
     let i: u64 = 0u64
@@ -385,6 +385,22 @@ pub fn sim_entity_data_set_locked(mut st: SimState, entity: ai.EntityId, mod_id:
         })
     }
     true
+}
+
+// Removes all simulated mod-scoped `entity_data` rows stored for `entity_bits` across every mod ID.
+priv fn sim_entity_data_remove_locked(mut st: SimState, entity_bits: u64) {
+    let i: u64 = 0u64
+    while i < st.xp.entity_data.len() {
+        if st.xp.entity_data[i].entity_bits == entity_bits {
+            let last: u64 = st.xp.entity_data.len() - 1u64
+            let popped: Option<SimEntityDataEntry> = try { .Some(st.xp.entity_data.pop()?) } catch { std.NotFound { .. } => .None }
+            if popped is .Some(tail) && i < last {
+                st.xp.entity_data[i] = move tail
+            }
+        } else {
+            i += 1u64
+        }
+    }
 }
 
 /// Applies simulated `WorldWrite.player_take_entity` on a locked `SimState`.
