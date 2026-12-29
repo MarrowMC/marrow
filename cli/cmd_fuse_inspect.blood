@@ -1406,6 +1406,101 @@ priv fn fuse_resolve_sdk_manifest_deps(
     .Ok(())
 }
 
+// Filters out SDK-incompatible candidate releases per mod ID before running
+// `manifest.solve_pack_v2_with_external_deps`, then remaps `solved.order` back into the original
+// `mods` / `mod_dirs` indices (preserving `initial_mod_count` alignment).
+//
+// Malformed `sdk:` syntax fails immediately. If any mod ID has zero SDK-compatible candidates,
+// returns that mod's `MOD_SDK_MISMATCH` error directly. If resolution fails after excluding an
+// incompatible candidate, appends the relevant `MOD_SDK_MISMATCH` diagnostic so callers still see
+// why the excluded release was unavailable.
+priv fn fuse_solve_with_sdk_compat(
+    mods: Vec<manifest.ModManifest>,
+    mc_ver: str,
+    allowed_caps: u64,
+    allow_external_deps: bool,
+    sdk_version: str,
+) -> Result<manifest.ResolvedPackV2, str> {
+    let compat_orig: Vec<u32> = Vec.with_capacity<u32>(mods.len())
+    let compat_ids: Set<str> = Set.new<str>()
+    let rejected: Vec<(str, str)> = Vec.new<(str, str)>()
+    let i: u64 = 0u64
+    while i < mods.len() {
+        match manifest.check_sdk_compat([manifest.clone_manifest(mods[i])], sdk_version) {
+            .Ok { .. } => {
+                compat_orig.push(i.to_u32())
+                let _ins: bool = compat_ids.insert(mods[i].id.clone())
+            },
+            .Err { error } => {
+                if error.contains("has invalid sdk requirement") || error.starts_with("invalid Marrow SDK version") {
+                    return .Err(move error)
+                }
+                rejected.push((mods[i].id.clone(), move error))
+            },
+        }
+        i += 1u64
+    }
+    if rejected.len() == 0u64 {
+        let mc: str = if mc_ver.len() > 0u64 {
+            mc_ver.clone()
+        } else {
+            match require_common_mc_versions(mods) {
+                .Ok { value } => value[0u64].clone(),
+                .Err { error } => return .Err(move error),
+            }
+        }
+        return match manifest.solve_pack_v2_with_external_deps(mods, mc, allowed_caps, allow_external_deps) {
+            .Ok { value } => .Ok(move value),
+            .Err { error } => .Err("pack solve failed: ${manifest.format_solve_error(error)}"),
+        }
+    }
+    let ri: u64 = 0u64
+    while ri < rejected.len() {
+        if !compat_ids.contains(rejected[ri].0) {
+            return .Err(rejected[ri].1.clone())
+        }
+        ri += 1u64
+    }
+    let compat_mods: Vec<manifest.ModManifest> = Vec.with_capacity<manifest.ModManifest>(compat_orig.len())
+    let ci: u64 = 0u64
+    while ci < compat_orig.len() {
+        compat_mods.push(manifest.clone_manifest(mods[compat_orig[ci].to_u64()]))
+        ci += 1u64
+    }
+    let mc: str = if mc_ver.len() > 0u64 {
+        mc_ver.clone()
+    } else {
+        match require_common_mc_versions(compat_mods) {
+            .Ok { value } => value[0u64].clone(),
+            .Err { error } => return .Err(move error),
+        }
+    }
+    match manifest.solve_pack_v2_with_external_deps(compat_mods, mc, allowed_caps, allow_external_deps) {
+        .Ok { value } => {
+            let solved: manifest.ResolvedPackV2 = move value
+            let oi: u64 = 0u64
+            while oi < solved.order.len() {
+                solved.order[oi] = compat_orig[solved.order[oi].to_u64()]
+                oi += 1u64
+            }
+            .Ok(move solved)
+        },
+        .Err { error } => {
+            let detail: str = manifest.format_solve_error(error)
+            let note: str = rejected[0u64].1.clone()
+            let j: u64 = 0u64
+            while j < rejected.len() {
+                if detail.contains(rejected[j].0) {
+                    note = rejected[j].1.clone()
+                    break
+                }
+                j += 1u64
+            }
+            .Err("pack solve failed: ${detail} (excluded SDK-incompatible candidate: ${note})")
+        },
+    }
+}
+
 /// Returns the Minecraft versions all of `mods` support, newest first, or says what each one supports.
 priv fn require_common_mc_versions(mods: Vec<manifest.ModManifest>) -> Result<Vec<str>, str> {
     let versions: Vec<str> = manifest.common_mc_versions(mods)
@@ -1548,15 +1643,11 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
         .Err { error } => return empty_fuse_run_err(error),
     }
 
-    match manifest.check_sdk_compat(mods, wire.MARROW_VERSION) {
-        .Ok { .. } => (),
-        .Err { error } => return empty_fuse_run_err(error),
-    }
     let t_solve0: u64 = std.sys.Clock.now()
     let allowed_caps: u64 = if allow_host_caps { manifest.CAP_HOST_MASK } else { 0u64 }
-    let solved: manifest.ResolvedPackV2 = match manifest.solve_pack_v2_with_external_deps(mods, mc_ver, allowed_caps, extra.allow_external_deps) {
+    let solved: manifest.ResolvedPackV2 = match fuse_solve_with_sdk_compat(mods, mc_ver, allowed_caps, extra.allow_external_deps, wire.MARROW_VERSION) {
         .Ok { value } => move value,
-        .Err { error } => return empty_fuse_run_err("pack solve failed: ${manifest.format_solve_error(error)}"),
+        .Err { error } => return empty_fuse_run_err(error),
     }
     let cfg_chk_i: u64 = 0u64
     while cfg_chk_i < solved.order.len() {
@@ -10454,15 +10545,11 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
         .Err { error } => return .Err(move error),
     }
 
-    match manifest.check_sdk_compat(mods, wire.MARROW_VERSION) {
-        .Ok { .. } => (),
-        .Err { error } => return .Err(move error),
-    }
     let t_solve0: u64 = std.sys.Clock.now()
     let allowed_caps: u64 = if allow_host_caps { manifest.CAP_HOST_MASK } else { 0u64 }
-    let solved: manifest.ResolvedPackV2 = match manifest.solve_pack_v2_with_external_deps(mods, mc_ver, allowed_caps, extra.allow_external_deps) {
+    let solved: manifest.ResolvedPackV2 = match fuse_solve_with_sdk_compat(mods, mc_ver, allowed_caps, extra.allow_external_deps, wire.MARROW_VERSION) {
         .Ok { value } => move value,
-        .Err { error } => return .Err("pack solve failed: ${manifest.format_solve_error(error)}"),
+        .Err { error } => return .Err(move error),
     }
     let solve_ns: u64 = std.sys.Clock.now() - t_solve0
 
@@ -10842,23 +10929,12 @@ priv fn compile_mods_to_bmod_with_diag(
             .Err { error } => return .Err(move error),
         }
     }
-    match manifest.check_sdk_compat(mods, wire.MARROW_VERSION) {
-        .Ok { .. } => (),
+    let allowed_caps: u64 = if allow_host_caps { manifest.CAP_HOST_MASK } else { 0u64 }
+    let solved: manifest.ResolvedPackV2 = match fuse_solve_with_sdk_compat(mods, mc_ver, allowed_caps, allow_external_deps, wire.MARROW_VERSION) {
+        .Ok { value } => move value,
         .Err { error } => return .Err(move error),
     }
-    let allowed_caps: u64 = if allow_host_caps { manifest.CAP_HOST_MASK } else { 0u64 }
-    let mc: str = if mc_ver.len() > 0u64 {
-        mc_ver.clone()
-    } else {
-        match require_common_mc_versions(mods) {
-            .Ok { value } => value[0u64].clone(),
-            .Err { error } => return .Err(move error),
-        }
-    }
-    let solved: manifest.ResolvedPackV2 = match manifest.solve_pack_v2_with_external_deps(mods, mc, allowed_caps, allow_external_deps) {
-        .Ok { value } => move value,
-        .Err { error } => return .Err("pack solve failed: ${manifest.format_solve_error(error)}"),
-    }
+    let mc: str = solved.mc_code.clone()
     let pack_id: str = fused_pack_id(mods, solved.order.view_of())
     match validate_fused_bmod_header(pack_id, solved.union_hooks_mask, solved.union_caps_mask) {
         .Ok { .. } => (),
@@ -18520,5 +18596,50 @@ test "cli_issue_2621_fuse_warns_skipped_marrow_archives" {
         assert cmd_fuse(["fuse", "--help"]) == 0u8
         let hh: str = install_capture_take(out_cap)
         assert hh.contains(".marrow")
+    }
+}
+
+test "issue_3009_fuse_ignores_unused_sdk_incompatible_candidate" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3009-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer fs_remove_tree_quiet(base)
+
+        let mods_dir: str = pjoin(base, "mods")
+        let app_dir: str = pjoin(mods_dir, "app")
+        let lib1_dir: str = pjoin(mods_dir, "lib1")
+        let lib2_dir: str = pjoin(mods_dir, "lib2")
+        assert fs_mkdir_all(app_dir) && fs_mkdir_all(lib1_dir) && fs_mkdir_all(lib2_dir)
+        assert fs_write_text(pjoin(app_dir, "marrow.blood"), "Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] deps: [Dep { id: \"lib\" req: \"=1.0.0\" }] }\n")
+        assert fs_write_text(pjoin(lib1_dir, "marrow.blood"), "Mod { id: \"lib\" version: \"1.0.0\" mc: [\"26.4.1\"] }\n")
+        assert fs_write_text(pjoin(lib2_dir, "marrow.blood"), "Mod { id: \"lib\" version: \"2.0.0\" mc: [\"26.4.1\"] sdk: \"^99.0.0\" }\n")
+
+        // Pinned compatible lib 1.0.0 succeeds despite unused lib 2.0.0 needing a newer SDK.
+        let ok_res: FusedPackSummary = fuse_mods_from_dir(mods_dir, false)
+        assert ok_res.err.len() == 0u64
+        assert ok_res.mod_count == 2u64
+        assert ok_res.lock_text.contains("\"1.0.0\"") && !ok_res.lock_text.contains("\"2.0.0\"")
+
+        // Unpinned consumer also selects the compatible lib 1.0.0 instead of failing on lib 2.0.0.
+        assert fs_write_text(pjoin(app_dir, "marrow.blood"), "Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] deps: [Dep { id: \"lib\" req: \"*\" }] }\n")
+        let ok_unpinned: FusedPackSummary = fuse_mods_from_dir(mods_dir, false)
+        assert ok_unpinned.err.len() == 0u64 && ok_unpinned.mod_count == 2u64
+
+        // Pinning the incompatible 2.0.0 fails and retains the MOD_SDK_MISMATCH diagnostic.
+        assert fs_write_text(pjoin(app_dir, "marrow.blood"), "Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] deps: [Dep { id: \"lib\" req: \"=2.0.0\" }] }\n")
+        let bad_pin: FusedPackSummary = fuse_mods_from_dir(mods_dir, false)
+        assert bad_pin.err.contains("MOD_SDK_MISMATCH") && bad_pin.err.contains("^99.0.0")
+
+        // Malformed sdk syntax on any candidate still fails immediately.
+        assert fs_write_text(pjoin(lib2_dir, "marrow.blood"), "Mod { id: \"lib\" version: \"2.0.0\" mc: [\"26.4.1\"] sdk: \"not-semver\" }\n")
+        assert fs_write_text(pjoin(app_dir, "marrow.blood"), "Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] deps: [Dep { id: \"lib\" req: \"=1.0.0\" }] }\n")
+        let bad_syn: FusedPackSummary = fuse_mods_from_dir(mods_dir, false)
+        assert bad_syn.err.contains("MOD_SDK_MISMATCH") && bad_syn.err.contains("invalid sdk requirement")
+
+        // When no candidate for a mod ID is SDK-compatible, report MOD_SDK_MISMATCH directly.
+        fs_remove_tree_quiet(lib1_dir)
+        assert fs_write_text(pjoin(lib2_dir, "marrow.blood"), "Mod { id: \"lib\" version: \"2.0.0\" mc: [\"26.4.1\"] sdk: \"^99.0.0\" }\n")
+        let no_compat: FusedPackSummary = fuse_mods_from_dir(mods_dir, false)
+        assert no_compat.err.starts_with("MOD_SDK_MISMATCH:")
     }
 }
