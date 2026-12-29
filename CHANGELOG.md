@@ -2,6 +2,65 @@
 
 What changed in Marrow, newest first.
 
+## 2026-12-29 v0.3.25
+
+### Highlights
+
+- **`Ui.item_ex` Vanilla Icon Regression Fixed**: Vanilla items and blocks with a matching PNG in `textures/item/` or `textures/block/` (such as `arrow`, `diamond`, `iron_sword`, `stone`, and `oak_log`) render again with `Ui.item_ex`. The host now advertises `mrhi.host` before the lazy `12 MiB` `MRHI` shared arena is allocated. ([#3946](https://github.com/MarrowMC/marrow/pull/3946))
+- **Airborne Entities Stay Visible with Entity Culling**: Entities flying or falling through open-sky all-air or unloaded sections no longer disappear when `entity_cull` is active. ([#3921](https://github.com/MarrowMC/marrow/pull/3921))
+- **`SimHost` Enchantment SNBT Parity**: `SimHost` now encodes `minecraft:enchantments` and `minecraft:stored_enchantments` SNBT compounds with up to `256` integer entries (including `{}`) as canonical `MCP1` payloads, matching live Minecraft `26.4.1`. ([#3920](https://github.com/MarrowMC/marrow/pull/3920))
+- **HUD Cache Replay for Stationary Text**: `HudCacheBridge.canReplay` now accepts Minecraft `26.4.1`'s live `UiLightmap` view, so stationary HUD text such as XP levels, scoreboards, and recipe notifications can replay from cache instead of re-running `GuiRenderer.prepare` every frame. ([#3928](https://github.com/MarrowMC/marrow/pull/3928))
+- **Streaming `marrow inspect` and Native Platform Checks**: `marrow inspect` now streams BLAKE3-256 verification and reads only summary metadata instead of copying the full `.clot` image, and both `marrow inspect` and `marrow fuse` report `native_platforms` and `native_bytes` alongside repeatable `marrow inspect --require-platform <windows|macos|linux>`. ([#3915](https://github.com/MarrowMC/marrow/pull/3915), [#3917](https://github.com/MarrowMC/marrow/pull/3917))
+
+### Core & Runtime
+
+#### Improvements
+
+- Skip copying unchanged `24 KiB` `.clot` mount tables (`clot_addrs`, `clot_lens`, `clot_gens`) during bridge sync when `clot_mount_rev` matches. Thanks [@G9Pedro](https://github.com/G9Pedro). ([#3942](https://github.com/MarrowMC/marrow/pull/3942), [#3955](https://github.com/MarrowMC/marrow/pull/3955))
+
+#### Bug fixes
+
+- Advertise `mrhi.host` before lazy `MRHI` shared arena allocation so `Ui.item_ex` renders vanilla items and blocks that have a same-name PNG in `textures/item/` or `textures/block/` (fixing a `v0.3.24` regression). Thanks [@matheuslanduci](https://github.com/matheuslanduci) for [#3943](https://github.com/MarrowMC/marrow/issues/3943). ([#3946](https://github.com/MarrowMC/marrow/pull/3946))
+
+### SDK
+
+#### Bug fixes
+
+- Encode all-integer `minecraft:enchantments` and `minecraft:stored_enchantments` SNBT compounds (up to `256` entries, including `{}`) as canonical `MCP1` payloads in `SimHost` instead of the `0xFFFF_FFFF` NBT wrapper, matching `Mc264StackSerializer`. ([#3920](https://github.com/MarrowMC/marrow/pull/3920))
+
+### Host
+
+#### Improvements
+
+- Skip the recent-anchor deduplication scan in chunk ingest when matching the cached slot ([#3926](https://github.com/MarrowMC/marrow/pull/3926)), reuse identical crosshair hit snapshots on stationary ticks ([#3931](https://github.com/MarrowMC/marrow/pull/3931)), and skip idle `MKS1` key mapping scans via mutation hooks ([#3935](https://github.com/MarrowMC/marrow/pull/3935)). Thanks [@G9Pedro](https://github.com/G9Pedro).
+
+### Renderer
+
+#### Improvements
+
+- **HUD cache replay**: Accept the live `UiLightmap` `GpuTextureView` in `HudCacheBridge.canReplay` ([#3928](https://github.com/MarrowMC/marrow/pull/3928)) and reuse bounded `HudCacheBridge` draw capture slots ([#3924](https://github.com/MarrowMC/marrow/pull/3924)). Thanks [@G9Pedro](https://github.com/G9Pedro).
+- **Terrain, block entities, and culling**: Bound entity DDA cache admission and prune expired entries ([#3914](https://github.com/MarrowMC/marrow/pull/3914)), keep cached indirect commands and the draw map on fade-only hits ([#3933](https://github.com/MarrowMC/marrow/pull/3933)), skip `collectAnimatedSprites` when no candidate sprite is animated ([#3936](https://github.com/MarrowMC/marrow/pull/3936)), bump `BE_MESH_EPOCH` only on empty/non-empty block-entity transitions ([#3940](https://github.com/MarrowMC/marrow/pull/3940)), and scan only changed dirty section nodes when the visible set is fixed ([#3941](https://github.com/MarrowMC/marrow/pull/3941)). Thanks [@G9Pedro](https://github.com/G9Pedro).
+
+#### Bug fixes
+
+- Stop section-culling entities in all-air or unloaded sections in `EntityCullBridge.filterEntityVisible`, since vanilla `26.4.1` omits empty sections from `LevelRenderer.visibleSections()`. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#3918](https://github.com/MarrowMC/marrow/issues/3918). ([#3921](https://github.com/MarrowMC/marrow/pull/3921))
+
+### CLI & Installers
+
+#### Improvements
+
+- Report additive `native_platforms` and `native_bytes` in `marrow inspect` and `marrow fuse` (text and `--json`, keeping `bwin_bytes` compatible) and add repeatable `marrow inspect --require-platform <windows|macos|linux>`. Thanks [@G9Pedro](https://github.com/G9Pedro). ([#3915](https://github.com/MarrowMC/marrow/pull/3915))
+- Stream BLAKE3-256 verification (reusable `256 KiB` buffer) and read only summary metadata slices in `marrow inspect` instead of copying the full `.clot` image, exposing `pack.verify_header_with_len`. Thanks [@G9Pedro](https://github.com/G9Pedro). ([#3917](https://github.com/MarrowMC/marrow/pull/3917))
+- Skip republishing byte-identical `marrow fuse` outputs ([#3916](https://github.com/MarrowMC/marrow/pull/3916)) and reuse the verified assets ZIP in `marrow pack` on source-only edits ([#3919](https://github.com/MarrowMC/marrow/pull/3919)). Thanks [@G9Pedro](https://github.com/G9Pedro).
+
+### Site & Docs
+
+#### Improvements
+
+- Document `marrow inspect --require-platform` and native platform reporting in `quickstart.md` and `first-mod.md` ([#3915](https://github.com/MarrowMC/marrow/pull/3915)), and bump `README.md`, `quickstart.md`, and `gen_registry.ts` `SEED_RUNTIME` to `v0.3.25` (Blood `0.0.26`, `host: "26.4.1+1"`, `1,026` SDK v3 opcodes, `SDK_SCHEMA_HASH = 0xE67F81E5CAD711B6`, `ABI_SCHEMA_HASH = 0x115DB6A9205AF6A3` unchanged; all historical release pins preserved).
+
+**Full Changelog**: https://github.com/MarrowMC/marrow/compare/v0.3.24...v0.3.25
+
 ## 2026-12-29 v0.3.24
 
 ### Highlights
