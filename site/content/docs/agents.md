@@ -46,7 +46,8 @@ Under the hood, `marrow/bot` queues structured jobs onto a `BotController` and e
 | POST /act (JSON) | Covers additional verbs: `dig`, `attack`, `fill_blocks`, `click_slot`, `teleport`, `give`, `spawn_entity`, `save_world`, `reload_world`, `set_time`, `set_weather`, and more. On Minecraft `26.4.1`, `teleport` waits until the server executes it and the client confirms it (optional `wait: false` and `timeout_ms`, default `5000`; returns `408` on timeout, `409` on server rejection, or `503` on ring drop or server stop), and in-world `click` presses wait for `client_loaded` and `!teleport_pending` (returning `408` on timeout or `409` if a screen opens or the client leaves the world; interactive screens and button releases are never gated). On `cmd`, passing optional `"wait": true` (with optional `"timeout_ms"`, default `5000`, clamped to `1..=30000`) requires a leading `/`, parks the request without blocking the server thread, captures command feedback quietly (no chat or operator broadcast, capped at `64` lines and `16384` UTF-8 bytes with `"truncated": true` when capped), and returns `{"ok":true,"success":true,"result":1,"output":["Test passed"]}` (or `"success": false` with the error message on failure or parse error, and HTTP `408` `{"ok":false,"error":"timeout"}` on timeout). Omitting `"wait"` or setting it to `false` leaves `cmd` unchanged (`{"ok":true}` once queued). |
 | sequence / GET /act/sequence | Queues one bounded, relative-client-tick input sequence via `POST /act` `{"type":"sequence","actions":[{"tick":0,...}]}` (1 to `64` steps, non-decreasing integer `tick` in `0..=200`, ties ordered as submitted, starting on the next `HOOK_CLIENT_TICK`). Allowed step types: `key`, coordinate `click` (`x`+`y`, no widget `id`), `mouse_move`, `scroll`, and `look`. Validated atomically before queueing (`400` on invalid, unsorted, nested, oversized, out-of-range, or disallowed steps; `409` if a sequence is already active or on a dedicated server). `tap` steps schedule their release at `tick + hold` (default `1`, must stay `<= 200`) without stalling other same-tick inputs; `hold_ticks` is rejected on non-`tap` steps. `POST /wait {"idle":true}` waits until the sequence finishes. Cancel with `POST /act` `{"type":"stop","seq_id":<id>}` (or bare `{"type":"stop"}`); cancellation, focus loss (after the window was observed focused), loading screen, world change, or disconnect releases only synthetic keys and mouse buttons held by that sequence. `GET /act/sequence` returns `active`, `seq_id`, `status` (`idle\|queued\|running\|done\|cancelled`), `elapsed_ticks`, `duration_ticks`, `cancel_reason`, `planned`, `observed`, `late`, and `cancelled`. |
 | GET /events | Reads structured bot events (job done, chat, damage, stuck) via loopback HTTP. |
-| POST /record/start\|stop | Recording session control (`GET /record/status`). On Minecraft `26.4.1`, `POST /record/start` fails closed with HTTP `501` (`unsupported_codec` for `mp4`/`webm`/`png`, `recording_unavailable` for `mvid` until Renderpearl readback lands); use `marrow record` instead. |
+| POST /record/start\|stop | Recording session control (`GET /record/status`). On Minecraft `26.4.1`, `POST /record/start` fails closed with HTTP `501` (`unsupported_codec` for `mp4`/`webm`/`png`, `recording_unavailable` for `mvid` until Renderpearl readback lands); use `marrow record` or [raw RGBA8 capture](#raw-capture) instead. |
+| GET/POST /capture/raw/* | Opt-in bounded uncompressed `MRF1` `RGBA8` frame readback (`v0.3.24+`): `GET /capture/raw/status`, `POST /capture/raw/start`, `GET /capture/raw/frame`, and `POST /capture/raw/stop`. For a single standalone raw frame without a session, call `GET /screenshot?format=rgba8`. See [Raw RGBA8 frame capture](#raw-capture). |
 | GET /trace/export | Exports a Perfetto-compatible timing trace after `POST /trace/start` and `POST /trace/stop`. |
 | GET /trace/player | Opt-in, bounded, server-authoritative movement and resolved-damage trace for landing and death diagnosis (does not change `GET /state`). Arm with `POST /trace/player/arm` (optional `{"player":"Bob"}`, defaults to the primary non-driver player), stop recording while keeping the window with `POST /trace/player/stop`, and disarm/clear with `POST /trace/player/clear`. Retains the last `80` ticks (`seq`, `tick`, `x`, `y`, `z`, `vx`, `vy`, `vz`, `on_ground`, `in_water`, `fall_distance`, `health`, `alive`, `fall_reset`, `soft_landing`) and last `64` resolved damage events (`seq`, `tick`, `damage_type`, `amount`, `health_before`, `health_after`), freezing the window on death until rearmed or cleared. Supports `since=<seq>` (inclusive, default `0`) and `consume=1` (or `true`, disarms and clears after returning), returning `armed`, `frozen_on_death`, `next_seq`, `truncated`, `ticks`, and `damage` with no player name, UUID, IP, NBT, or chat. |
 
@@ -89,6 +90,79 @@ curl -sN "http://127.0.0.1:$PORT/dev-events?stream=1&mod=synapse&tag=1&since=1" 
 - `pace: "fixed_step"` locks simulation time to the recording framerate (for example 60 fps = 1 frame per step) so two runs with the same `--seed` produce frame-identical video even on different machines.
 - **Minecraft `26.4.1` status:** The live runtime has no in-process `ffmpeg` or image-sequence encoder, and legacy OpenGL PBO readback was retired before Renderpearl `.mvid` readback landed. `POST /record/start` therefore fails closed with HTTP `501` (`unsupported_codec` for `mp4`, `webm`, `png`, or omitted `codec`; `recording_unavailable` for `mvid`), HTTP `409` (`dedicated_server`) on dedicated servers, and HTTP `400` (`bad_record` with a `message`) when `out_path` is not a safe relative path under `.marrow/captures/`.
 - Use `marrow record --scenario script.json --out clip.webm` to record live `26.4.1` gameplay clips today (it captures `GET /screenshot` PNG frames and encodes VP9 WebM with `ffmpeg`). `.mvid` is Marrow's built-in pure-Blood RLE RGBA8 container; convert existing PNG, MP4, or `.mvid` outputs to WebP or VP9 WebM with `marrow encode-web`.
+- For external encoders that want full-FOV frames without PNG compression or decompression overhead, use the timestamped [raw RGBA8 frame capture (`MRF1`)](#raw-capture) endpoints added in `v0.3.24`.
+
+## Raw RGBA8 frame capture (MRF1) {#raw-capture}
+
+Starting in `v0.3.24`, the authenticated loopback control server exposes opt-in, bounded, uncompressed `RGBA8` readback in the `MRF1` v1 binary format (`Content-Type: application/x-marrow-raw-frame`). Every route below sits behind the same Bearer token and loopback `Host`/`Origin` firewall (`401`/`403`) as `GET /screenshot`. Default `GET /screenshot` PNG responses are unchanged.
+
+### Discovery and standalone vs. session reads
+
+- **Discover support on older builds:** Call `GET /capture/raw/status` first. Builds before `v0.3.24` (including `v0.3.23`) return HTTP `404` (`not_found`). On `v0.3.24+`, it returns HTTP `200` with `active`, `gen`, `format` (`"mrf1-rgba8"`), `origin` (`"top-left"`), `stage`, `width`, `height`, `max_fps`, `max_frames`, `max_duration_ms`, `max_bytes`, `outstanding_bytes`, `in_flight_frames`, `delivered_frames`, `dropped_frames`, and `close_reason` (`null` while active, `"not_started"` before the first session). Status refreshes closure conditions before replying without requesting pixels or modifying rate or drop counters.
+- **One global active session:** The agent holds a single global raw-capture session. Calling `POST /capture/raw/start` while another session is open increments `gen` and replaces it; any in-flight frame from the older generation finishes with HTTP `409` (`capture_closed`). Check `GET /capture/raw/status` before starting if multiple tools share one client.
+- **Single frame vs. session:** `GET /screenshot?format=rgba8` (with optional `stage=final|world|ui` and `region=x,y,w,h`) fetches one standalone `MRF1` frame without starting, replacing, or counting against a `/capture/raw/*` session. It is bounded to `32 MiB` of pixels (`33,554,432` bytes) plus the `64`-byte header per frame and `64 MiB` (`67,108,864` bytes) of total outstanding raw requests. Any `format` other than `png` (default) or `rgba8` returns HTTP `400` (`bad_format`). Use `/capture/raw/*` when you want rate, frame-count, duration, and byte-budget enforcement plus automatic closure on resize, disconnect, or world change.
+
+### Session lifecycle and responses
+
+1. **Start (`POST /capture/raw/start`):** Send `{}` or any subset of:
+   - `stage`: `"final"` (default), `"world"`, or `"ui"`.
+   - `max_fps`: integer `1..=120` (default `30`).
+   - `max_frames`: integer `0..=100000` (default `0`, unlimited until stop or duration).
+   - `max_duration_ms`: integer `0..=600000` (default `0`, unlimited until stop or frame limit).
+   - `max_bytes`: integer `4096..=67108864` (default `33554432`, `32 MiB` outstanding across parked raw requests).
+
+   A single frame cannot exceed `33,554,496` bytes (`32 MiB` pixels + `64` header bytes, enough for `3840x2160` `RGBA8`) or `max_bytes`; larger framebuffers fail with HTTP `413` (`screenshot_too_large`). Missing framebuffer or disabled host readback returns HTTP `503` (`gpu_unavailable`).
+
+2. **Pull frames (`GET /capture/raw/frame`):** Pull serially (or with bounded pipelining) and handle each status explicitly:
+   - `200 OK`: Body is one `MRF1` frame (`64`-byte header + pixels). Metadata is also mirrored in `X-Marrow-Format` (`mrf1-rgba8`), `X-Marrow-Origin` (`top-left`), `X-Marrow-Width`, `X-Marrow-Height`, `X-Marrow-Stride`, `X-Marrow-Frame`, `X-Marrow-Capture-Ns`, `X-Marrow-Clock` (`jvm_nano_time`), `X-Marrow-Stage`, and `X-Marrow-Dropped`.
+   - `429` (`rate_limited`): Requested sooner than `1 / max_fps`. Sleep `retry_after_ms` and retry; does not touch the GPU.
+   - `409` (`frame_limit_pending`): `delivered_frames + in_flight_frames >= max_frames`. Wait for the in-flight frame to finish; if it fails, times out, or is shed, its reservation is released automatically.
+   - `503` (`raw_capture_backpressure`): Four screenshot slots are parked, `outstanding_bytes` would exceed `max_bytes`, or the host's off-thread writer queue is full. Raw frames are shed immediately without waiting on the render thread, and `dropped_frames` increments.
+   - `409` (`capture_closed`): Session is no longer active. `reason` is one of `not_started`, `stopped`, `disconnected`, `world_changed`, `resized`, `duration_limit`, or `frame_limit`. A resize detected mid-readback returns `409` (`screenshot_resized`) and closes the session as `resized`.
+   - `503` (`gpu_unavailable`, `screenshot_timeout`, or `bad_raw_frame`): Readback failed or timed out.
+
+3. **Stop on cleanup (`POST /capture/raw/stop`):** Always send `POST /capture/raw/stop` (empty or `{}` body) when your recorder exits. It refreshes closure conditions first, so an already expired or resized session keeps its real `close_reason` instead of being overwritten with `"stopped"`.
+
+```sh title=Terminal
+# POSIX shell; read PORT and TOKEN from <gameDir>/.marrow/control.json
+curl -sf -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/capture/raw/status"
+curl -sf -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"stage":"final","max_fps":24,"max_frames":360,"max_duration_ms":15000,"max_bytes":33554432}' \
+  "http://127.0.0.1:$PORT/capture/raw/start"
+curl -sf -H "Authorization: Bearer $TOKEN" -o frame.mrf1 "http://127.0.0.1:$PORT/capture/raw/frame"
+curl -sf -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{}' "http://127.0.0.1:$PORT/capture/raw/stop"
+```
+
+### MRF1 v1 binary layout (64-byte little-endian header)
+
+Defined in `packages/agent/agent/raw_capture.blood` and written by `RenderpearlWorldBridge.encodeMrf1Rgba8BottomUp`. All multi-byte integers are little-endian.
+
+| Offset | Size | Type | Field | Meaning |
+| --- | --- | --- | --- | --- |
+| `0` | `4` | `u32` | `magic` | `0x3146524D` (ASCII `"MRF1"`). |
+| `4` | `2` | `u16` | `version` | Format version (`1`). |
+| `6` | `2` | `u16` | `header_bytes` | Header size in bytes (`64`). |
+| `8` | `1` | `u8` | `pixel_format` | `1` = `RGBA8_UNORM` (4 bytes per pixel, alpha forced to `0xFF`). |
+| `9` | `1` | `u8` | `origin` | `0` = top-left (row `0` is the top row, matching PNG). |
+| `10` | `1` | `u8` | `stage` | `0` = `final`, `1` = `world`, `2` = `ui`. |
+| `11` | `1` | `u8` | `flags` | Reserved (`0`). |
+| `12` | `4` | `u32` | `width` | Frame width in pixels. |
+| `16` | `4` | `u32` | `height` | Frame height in pixels. |
+| `20` | `4` | `u32` | `row_stride` | Bytes per row (`width * 4`). |
+| `24` | `8` | `u32[2]` | `reserved` | Reserved (`0`). |
+| `32` | `8` | `u64` | `frame_id` | Source `HF_FRAME_INDEX` (monotonic per `HostCoreRuntime` session; resets on runtime init). |
+| `40` | `8` | `i64` | `capture_ns` | **Signed** host monotonic timestamp from JVM `System.nanoTime()` (`jvm_nano_time`). May be negative; only subtract two values from the same JVM process. |
+| `48` | `8` | `u64` | `dropped_frames` | Cumulative shed/backpressure drop count for the active session (host plus agent; `0` for standalone `GET /screenshot?format=rgba8`). |
+| `56` | `8` | `u64` | `payload_bytes` | Exact pixel byte count following the header (`row_stride * height`). |
+| `64` | `payload_bytes` | `u8[]` | `pixels` | Uncompressed top-down opaque `RGBA8` pixels (no PNG filter byte per row). |
+
+### Delimiting pixels and preserving timing for ffmpeg
+
+- **Strip and validate the header before piping:** Never pipe a raw HTTP response body directly to `ffmpeg -f rawvideo -pix_fmt rgba`. A `1x1` `MRF1` body is `68` bytes (`64` header bytes plus `4` pixel bytes), so feeding all `68` bytes as pixels produces `17` corrupt frames instead of `1`. Check `magic == 0x3146524D`, `version == 1`, `header_bytes == 64`, `pixel_format == 1`, `origin == 0`, `row_stride == width * 4`, and `body_len == 64 + payload_bytes`, then write only bytes `64 .. 64 + payload_bytes` to the encoder pipe.
+- **Record timestamps outside `rawvideo`:** An `ffmpeg` `rawvideo` pipe carries pixels only and discards `frame_id` and `capture_ns`. Compute each frame's relative capture time as `rel_ns = capture_ns - first_capture_ns` (using signed 64-bit subtraction) and choose one of two strategies:
+  - **Constant framerate (CFR):** Advance a target timeline by `1 / fps`, repeat the previous validated pixel buffer when a presentation was missed (visible via `frame_id` gaps or `dropped_frames`), and pass `-framerate <fps>` to `ffmpeg`.
+  - **Variable framerate (VFR) or exact audit:** Write a sidecar record per delivered frame (for example JSONL with `frame_id`, `capture_ns`, `rel_ns`, and `dropped_frames`, plus a `timecode format v2` file with `rel_ns / 1_000_000.0` in milliseconds) and mux the encoded stream with those timestamps, or keep the sidecar beside the video to align frames with `GET /bench?detail=true` and `GET /trace/client`.
 
 ## Script a capture and diff two frames {#example}
 
