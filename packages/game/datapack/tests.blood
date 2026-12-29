@@ -2588,3 +2588,59 @@ test "issue_2408_mrcp2_indexes_custom_brewing_and_smithing_inputs" {
     assert sl1.slot_index == 1u8 && sl1.flags == 0u8
     assert sl2.slot_index == 2u8 && sl2.flags == SLOT_FLAG_OPTIONAL
 }
+
+test "issue_2410_mrcp2_scopes_tag_expansion_by_slot_registry" {
+    let warns: Vec<str> = Vec.new<str>()
+    let tc: TagCompiler = TagCompiler.new()
+    assert tc.add_json(.Item, "demo:shared", "{\"values\":[\"minecraft:amethyst_shard\"]}", mut warns)
+    assert tc.add_json(.Fluid, "demo:shared", "{\"values\":[\"minecraft:lava\"]}", mut warns)
+    let tags: Vec<u8> = tc.finish(mut warns)
+    assert warns.len() == 0u64
+    let mods: [u64; 1] = [id_hash("demo")]
+
+    // 1. Vanilla shapeless, shaped, smelting, smithing, and Marrow custom brewing/smithing expand .Item only.
+    let rc_item: RecipeCompiler = RecipeCompiler.new(wire.MC_26_4_1)
+    assert rc_item.add_json("demo:shapeless", "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[\"#demo:shared\"],\"result\":{\"id\":\"minecraft:emerald\"}}", mods[0u64..1u64], tags.view_of(), mut warns)
+    assert rc_item.add_json("demo:shaped", "{\"type\":\"minecraft:crafting_shaped\",\"pattern\":[\"S\"],\"key\":{\"S\":\"#demo:shared\"},\"result\":{\"id\":\"minecraft:diamond\"}}", mods[0u64..1u64], tags.view_of(), mut warns)
+    assert rc_item.add_json("demo:smelt", "{\"type\":\"minecraft:smelting\",\"ingredient\":\"#demo:shared\",\"result\":{\"id\":\"minecraft:glass\"}}", mods[0u64..1u64], tags.view_of(), mut warns)
+    assert rc_item.add_json("demo:transmute", "{\"type\":\"minecraft:crafting_transmute\",\"input\":\"#demo:shared\",\"material\":\"minecraft:stick\",\"result\":{\"id\":\"minecraft:gold_ingot\"}}", mods[0u64..1u64], tags.view_of(), mut warns)
+    assert rc_item.add_json("demo:brew", "{\"type\":\"marrow:custom_brewing\",\"id\":\"demo:brew\",\"input\":\"minecraft:potion\",\"reagent\":\"#demo:shared\",\"output\":{\"id\":\"minecraft:splash_potion\"}}", mods[0u64..1u64], tags.view_of(), mut warns)
+    assert rc_item.add_json("demo:smith", "{\"type\":\"marrow:custom_smithing\",\"id\":\"demo:smith\",\"base\":\"#demo:shared\",\"result\":{\"id\":\"minecraft:iron_sword\"}}", mods[0u64..1u64], tags.view_of(), mut warns)
+    assert warns.len() == 0u64
+    let bi: Vec<u8> = rc_item.finish_with_tags(tags.view_of())
+    assert verify_mrcp2(bi.view_of())
+    assert mrcp2_recipes_for_input_count(bi.view_of(), id_hash("minecraft:amethyst_shard")) == 6u32
+    assert mrcp2_recipes_for_input_count(bi.view_of(), id_hash("minecraft:lava")) == 0u32
+
+    // 2. Custom machine `fluid_input` expands .Fluid only; `item_input` expands .Item only;
+    //    internal slot-domain bits never leak into serialized MRCP2 slot flags.
+    let rc_fl: RecipeCompiler = RecipeCompiler.new(wire.MC_26_4_1)
+    assert rc_fl.add_json("demo:washer", "{\"type\":\"demo:washer\",\"fluid_input\":{\"tag\":\"demo:shared\",\"amount\":250},\"output\":{\"id\":\"minecraft:obsidian\"}}", mods[0u64..1u64], tags.view_of(), mut warns)
+    let bf: Vec<u8> = rc_fl.finish_with_tags(tags.view_of())
+    assert verify_mrcp2(bf.view_of())
+    assert mrcp2_recipes_for_input_count(bf.view_of(), id_hash("minecraft:lava")) == 1u32
+    assert mrcp2_recipes_for_input_count(bf.view_of(), id_hash("minecraft:amethyst_shard")) == 0u32
+    let .Some(wi) = mrcp2_find_recipe(bf.view_of(), id_hash("demo:washer")) else { assert false; return }
+    let .Some(wrec) = mrcp2_recipe_at(bf.view_of(), wi) else { assert false; return }
+    let .Some(wsl) = mrcp2_slot_at(bf.view_of(), wrec.in_off) else { assert false; return }
+    assert wsl.flags == 0u8
+
+    let rc_ii: RecipeCompiler = RecipeCompiler.new(wire.MC_26_4_1)
+    assert rc_ii.add_json("demo:crusher", "{\"type\":\"demo:crusher\",\"item_input\":{\"tag\":\"demo:shared\"},\"output\":{\"id\":\"minecraft:sand\"}}", mods[0u64..1u64], tags.view_of(), mut warns)
+    let bii: Vec<u8> = rc_ii.finish_with_tags(tags.view_of())
+    assert verify_mrcp2(bii.view_of())
+    assert mrcp2_recipes_for_input_count(bii.view_of(), id_hash("minecraft:amethyst_shard")) == 1u32
+    assert mrcp2_recipes_for_input_count(bii.view_of(), id_hash("minecraft:lava")) == 0u32
+
+    // 3. Generic custom machine `input` retains both .Item and .Fluid expansion, with clean wire flags.
+    let rc_gen: RecipeCompiler = RecipeCompiler.new(wire.MC_26_4_1)
+    assert rc_gen.add_json("demo:mixer", "{\"type\":\"demo:mixer\",\"input\":{\"tag\":\"demo:shared\"},\"output\":{\"id\":\"minecraft:clay\"}}", mods[0u64..1u64], tags.view_of(), mut warns)
+    let bg: Vec<u8> = rc_gen.finish_with_tags(tags.view_of())
+    assert verify_mrcp2(bg.view_of())
+    assert mrcp2_recipes_for_input_count(bg.view_of(), id_hash("minecraft:amethyst_shard")) == 1u32
+    assert mrcp2_recipes_for_input_count(bg.view_of(), id_hash("minecraft:lava")) == 1u32
+    let .Some(mi) = mrcp2_find_recipe(bg.view_of(), id_hash("demo:mixer")) else { assert false; return }
+    let .Some(mrec) = mrcp2_recipe_at(bg.view_of(), mi) else { assert false; return }
+    let .Some(msl) = mrcp2_slot_at(bg.view_of(), mrec.in_off) else { assert false; return }
+    assert msl.flags == 0u8
+}

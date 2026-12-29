@@ -62,6 +62,11 @@ pub const ATOM_FLAG_HAS_EXTRA: u8 = 1u8 << 1u8
 /// `RecipeIngredientSlot.flags` bit set when the slot is optional (for example smithing template).
 pub const SLOT_FLAG_OPTIONAL: u8 = 1u8 << 0u8
 
+// Compiler-internal `RecipeIngredientSlot.flags` bits cleared before writing `MRCP` v2.
+priv const RC_SLOT_INT_FLUID_TAG: u8 = 1u8 << 6u8
+priv const RC_SLOT_INT_ANY_TAG: u8 = 1u8 << 7u8
+priv const RC_SLOT_INT_MASK: u8 = RC_SLOT_INT_FLUID_TAG | RC_SLOT_INT_ANY_TAG
+
 priv const RC_ATOM_ITEM: u8 = 0u8
 priv const RC_ATOM_TAG: u8 = 1u8
 priv const RC_ATOM_FLUID: u8 = 2u8
@@ -1782,6 +1787,25 @@ priv fn rc_default_cook_ticks(k: RecipeKind) -> u32 {
     }
 }
 
+priv fn rc_is_item_only_custom_type(ty_norm: [u8]) -> bool {
+    std.bytes.starts_with(ty_norm, "minecraft:")
+        || std.bytes.eq(ty_norm, "marrow:custom_crafting")
+        || std.bytes.eq(ty_norm, "marrow:custom_brewing")
+        || std.bytes.eq(ty_norm, "marrow:custom_smithing")
+        || std.bytes.eq(ty_norm, "marrow:tag_smelting")
+        || std.bytes.eq(ty_norm, "marrow:tag_blasting")
+}
+
+priv fn rc_custom_input_tag_flag(ty_norm: [u8], k: [u8]) -> u8 {
+    if rc_is_item_only_custom_type(ty_norm) || std.bytes.eq(k, "item_input") {
+        0u8
+    } else if std.bytes.eq(k, "fluid_input") {
+        RC_SLOT_INT_FLUID_TAG
+    } else {
+        RC_SLOT_INT_ANY_TAG
+    }
+}
+
 priv fn rc_is_custom_input_key(k: [u8]) -> bool {
     std.bytes.eq(k, "ingredient")
         || std.bytes.eq(k, "ingredients")
@@ -2792,6 +2816,7 @@ pub fn RecipeCompiler.add_json(
                     .Some(f) => {
                         let k: str = try { f.key_str()? } catch { std.json.Bad { .. } => continue }
                         if rc_is_custom_input_key(k) {
+                            let tflag: u8 = rc_custom_input_tag_flag(ty_norm, k)
                             let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => continue }
                             if vk is .Array && (std.bytes.eq(k, "ingredients") || std.bytes.eq(k, "inputs")) {
                                 let ait: std.json.Cursor = f.value
@@ -2801,7 +2826,7 @@ pub fn RecipeCompiler.add_json(
                                         .None => break,
                                         .Some(el) => {
                                             if sidx < 255u8 {
-                                                let res: (bool, bool) = rc_push_slot(mut c.slots, mut c.atoms, el, sidx, 0u8, mut ing_depth_exceeded)
+                                                let res: (bool, bool) = rc_push_slot(mut c.slots, mut c.atoms, el, sidx, tflag, mut ing_depth_exceeded)
                                                 if ing_depth_exceeded { break }
                                                 if res.1 { has_custom_ing = true }
                                                 if res.0 { sidx += 1u8 }
@@ -2814,7 +2839,7 @@ pub fn RecipeCompiler.add_json(
                                 }
                                 if ing_depth_exceeded || input_limit_exceeded { break }
                             } else if sidx < 255u8 {
-                                let res: (bool, bool) = rc_push_slot(mut c.slots, mut c.atoms, f.value, sidx, 0u8, mut ing_depth_exceeded)
+                                let res: (bool, bool) = rc_push_slot(mut c.slots, mut c.atoms, f.value, sidx, tflag, mut ing_depth_exceeded)
                                 if ing_depth_exceeded { break }
                                 if res.1 { has_custom_ing = true }
                                 if res.0 { sidx += 1u8 }
@@ -3054,6 +3079,9 @@ pub fn RecipeCompiler.finish_with_tags(move c: RecipeCompiler, mtag: [u8]) -> Ve
             let se: u64 = si + r.in_len.to_u64()
             while si < se {
                 let sl: RecipeIngredientSlot = c.slots[si]
+                let expand_item: bool = (sl.flags & RC_SLOT_INT_FLUID_TAG) == 0u8
+                let expand_fluid: bool = (sl.flags & RC_SLOT_INT_MASK) != 0u8
+                sl.flags = sl.flags & (~RC_SLOT_INT_MASK)
                 let new_ao: u32 = out_atoms.len().to_u32()
                 let ai: u64 = sl.atom_off.to_u64()
                 let ae: u64 = ai + sl.atom_len.to_u64()
@@ -3062,26 +3090,30 @@ pub fn RecipeCompiler.finish_with_tags(move c: RecipeCompiler, mtag: [u8]) -> Ve
                     out_atoms.push(at)
                     in_pairs.push(DpPair6432 { k: at.id_hash, v: ridx })
                     if at.kind == RC_ATOM_TAG && has_mtag {
-                        let im_n: u32 = tag_member_count(mtag, .Item, at.id_hash)
-                        if im_n > 0u32 {
-                            hflags = hflags | MRCP2_FLAG_TAG_EXPANDED
-                            let mi: u32 = 0u32
-                            while mi < im_n {
-                                if tag_member_at(mtag, .Item, at.id_hash, mi) is .Some(mh) {
-                                    in_pairs.push(DpPair6432 { k: mh, v: ridx })
+                        if expand_item {
+                            let im_n: u32 = tag_member_count(mtag, .Item, at.id_hash)
+                            if im_n > 0u32 {
+                                hflags = hflags | MRCP2_FLAG_TAG_EXPANDED
+                                let mi: u32 = 0u32
+                                while mi < im_n {
+                                    if tag_member_at(mtag, .Item, at.id_hash, mi) is .Some(mh) {
+                                        in_pairs.push(DpPair6432 { k: mh, v: ridx })
+                                    }
+                                    mi += 1u32
                                 }
-                                mi += 1u32
                             }
                         }
-                        let fm_n: u32 = tag_member_count(mtag, .Fluid, at.id_hash)
-                        if fm_n > 0u32 {
-                            hflags = hflags | MRCP2_FLAG_TAG_EXPANDED
-                            let fi: u32 = 0u32
-                            while fi < fm_n {
-                                if tag_member_at(mtag, .Fluid, at.id_hash, fi) is .Some(mh) {
-                                    in_pairs.push(DpPair6432 { k: mh, v: ridx })
+                        if expand_fluid {
+                            let fm_n: u32 = tag_member_count(mtag, .Fluid, at.id_hash)
+                            if fm_n > 0u32 {
+                                hflags = hflags | MRCP2_FLAG_TAG_EXPANDED
+                                let fi: u32 = 0u32
+                                while fi < fm_n {
+                                    if tag_member_at(mtag, .Fluid, at.id_hash, fi) is .Some(mh) {
+                                        in_pairs.push(DpPair6432 { k: mh, v: ridx })
+                                    }
+                                    fi += 1u32
                                 }
-                                fi += 1u32
                             }
                         }
                     }
