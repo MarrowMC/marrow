@@ -1115,6 +1115,7 @@ priv fn reset_all_bridge_slot_states() needs { RtC } {
     rt_cache_drop_all_slots()
     RtC.mrt_job_state_invalidate_all()
     RtC.mrt_tw_drain_and_reset_state()
+    let _snaps_rst: u32 = rt_tw_release_snap_buffers()
     rt_state_handles_reset_all(mut b_sl7[0u64])
     rt_svc_errors_reset_all(mut b_sl7[0u64])
     rt_slot_mod_ids_reset_all(mut b_sl7[0u64])

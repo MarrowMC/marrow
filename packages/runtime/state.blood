@@ -769,6 +769,12 @@ pub shareable extern service RtC {
     fn mrt_tw_drain_and_bump_world() = "mrt_tw_drain_and_bump_world"
     /// Drains all active terrain workers, bumps `world_epoch`, and clears both plans and scratch tables.
     fn mrt_tw_drain_and_reset_state() = "mrt_tw_drain_and_reset_state"
+    /// Exclusively borrows the runtime-owned batch snapshot buffer handle for `worker_slot` (`0..=32`).
+    fn mrt_tw_snap_take(worker_slot: u32, mut out_handle: u64, mut out_epoch: u64) -> i32 = "mrt_tw_snap_take"
+    /// Releases `worker_slot`'s batch snapshot buffer lease; returns `1` when retained, `0` when the caller must drop `handle`.
+    fn mrt_tw_snap_put(worker_slot: u32, epoch: u64, handle: u64) -> i32 = "mrt_tw_snap_put"
+    /// Bumps the snapshot-buffer epoch and extracts/clears all unleased runtime snapshot buffer handles into `out_bytes` (`>= 264 B`).
+    fn mrt_tw_snap_drain_all(mut out_bytes: [u8]) -> u32 = "mrt_tw_snap_drain_all"
     /// Disables parallel terrain dispatch, drains all active workers, and resets all state.
     fn mrt_tw_shutdown() = "mrt_tw_shutdown"
     /// Pushes a terrain-worker trap record without acquiring `g_mrt_lock`.

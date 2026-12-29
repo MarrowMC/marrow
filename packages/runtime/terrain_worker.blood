@@ -19,6 +19,12 @@ priv const RT_TW_SUB_BYTES: u64 = 16u64
 priv const RT_TW_TRAP_HDR_BYTES: u64 = 16u64
 /// Maximum terrain-worker trap entries drained per tick.
 priv const RT_TW_TRAP_DRAIN_LIMIT: u32 = 32u32
+/// Initial retained capacity (`16 KiB`) for a worker slot's reusable batch snapshot buffer.
+pub const RT_TW_SNAP_MIN_RETAIN_BYTES: u64 = 16_384u64
+/// Maximum retained capacity (`256 KiB`) for a worker slot's reusable batch snapshot buffer.
+/// Covers full 24-section Overworld paletted terrain batches and all biome batches (`<= 149,520 B`);
+/// larger spikes up to `1 MiB` use a one-shot buffer that is freed immediately on return.
+pub const RT_TW_SNAP_MAX_RETAIN_BYTES: u64 = 262_144u64
 
 /// Returns `true` when `op` is one of the 5 `Core` terrain-plan / terrain-scratch opcodes.
 @budget(max_heap_allocs: 0)
@@ -538,15 +544,13 @@ pub fn rt_tw_dispatch_worker_svc(
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         // Single copy from `in_ptr` (stack buffer up to 4 KiB covers up to 256 uniform sections with zero heap alloc;
-        // larger paletted batches do one allocation per chunk instead of one per section, preserving no-TOCTOU).
+        // larger batches up to 256 KiB reuse a bounded per-worker-slot snapshot buffer, preserving no-TOCTOU).
         if il <= 4096u64 {
             let sreq: [u8; 4096] = [0u8; 4096]
             sys.SysC.msys_mem_copy(in_ptr, mut sreq[0u64..il])
             return rt_tw_dispatch_batch_slice(sreq[0u64..il], tls_dim, tls_cx, tls_cz, sync_fn, out_ptr, out_cap)
         }
-        let raw: Vec<u8> = Vec.filled<u8>(il, 0u8)
-        sys.SysC.msys_mem_copy(in_ptr, mut raw.view_of_mut())
-        return rt_tw_dispatch_batch_slice(raw.view_of(), tls_dim, tls_cx, tls_cz, sync_fn, out_ptr, out_cap)
+        return rt_tw_dispatch_batch_with_snap(tls_ws, false, in_ptr, il, tls_dim, tls_cx, tls_cz, sync_fn, out_ptr, out_cap)
     }
 
     if svc_id == abi_vtable.SVC_WORLD_WRITE && op == marrow.OP_WW_WRITE_CHUNK_BIOMES_BATCH {
@@ -560,17 +564,138 @@ pub fn rt_tw_dispatch_worker_svc(
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         // Single copy from `in_ptr` (4,128 B stack buffer covers all 256 uniform 16-byte biome records
-        // = 4,112 B with zero heap alloc; larger paletted batches allocate once per chunk, no TOCTOU).
+        // = 4,112 B with zero heap alloc; larger batches reuse the per-worker-slot snapshot buffer, no TOCTOU).
         if il <= 4128u64 {
             let sreq: [u8; 4128] = [0u8; 4128]
             sys.SysC.msys_mem_copy(in_ptr, mut sreq[0u64..il])
             return rt_tw_dispatch_biome_batch_slice(sreq[0u64..il], tls_dim, tls_cx, tls_cz, sync_fn, out_ptr, out_cap)
         }
-        let raw: Vec<u8> = Vec.filled<u8>(il, 0u8)
-        sys.SysC.msys_mem_copy(in_ptr, mut raw.view_of_mut())
-        return rt_tw_dispatch_biome_batch_slice(raw.view_of(), tls_dim, tls_cx, tls_cz, sync_fn, out_ptr, out_cap)
+        return rt_tw_dispatch_batch_with_snap(tls_ws, true, in_ptr, il, tls_dim, tls_cx, tls_cz, sync_fn, out_ptr, out_cap)
     }
     abi_vtable.SVC_ERR_DENIED
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rt_tw_snap_grow_len(cur: u64, need: u64) -> u64 {
+    if need >= RT_TW_SNAP_MAX_RETAIN_BYTES {
+        return RT_TW_SNAP_MAX_RETAIN_BYTES
+    }
+    let base: u64 = if cur < RT_TW_SNAP_MIN_RETAIN_BYTES {
+        RT_TW_SNAP_MIN_RETAIN_BYTES
+    } else if cur >= RT_TW_SNAP_MAX_RETAIN_BYTES / 2u64 {
+        RT_TW_SNAP_MAX_RETAIN_BYTES
+    } else {
+        cur * 2u64
+    }
+    let chosen: u64 = if need > base { need } else { base }
+    if chosen > RT_TW_SNAP_MAX_RETAIN_BYTES { RT_TW_SNAP_MAX_RETAIN_BYTES } else { chosen }
+}
+
+/// Drops all unleased runtime-owned per-worker-slot batch snapshot buffers and bumps the snapshot
+/// epoch so any in-flight holder drops its own buffer on release. Returns the number of boxes freed.
+pub fn rt_tw_release_snap_buffers() -> u32 needs { RtC } {
+    let raw: [u8; 264] = [0u8; 264]
+    let cnt: u32 = RtC.mrt_tw_snap_drain_all(mut raw)
+    let lim: u64 = if cnt.to_u64() <= marrow.TERRAIN_WORKER_SCRATCH_SLOTS { cnt.to_u64() } else { marrow.TERRAIN_WORKER_SCRATCH_SLOTS }
+    let dropped: u32 = 0u32
+    let i: u64 = 0u64
+    while i < lim {
+        let h: u64 = wire.get_u64_le(raw, i * 8u64)
+        i += 1u64
+        if h != 0u64 && std.hot.try_box_drop<Vec<u8>>(h) {
+            dropped += 1u32
+        }
+    }
+    dropped
+}
+
+priv fn rt_tw_snap_release(worker_slot: u32, epoch: u64, box_h: u64, move buf: Vec<u8>) needs { RtC } {
+    if buf.len() == 0u64 || buf.len() > RT_TW_SNAP_MAX_RETAIN_BYTES {
+        // Never retain an empty or oversized spike buffer.
+        if box_h != 0u64 {
+            let _: Option<Vec<u8>> = std.hot.try_box_put<Vec<u8>>(box_h, Vec.new<u8>())
+            let _: bool = std.hot.try_box_drop<Vec<u8>>(box_h)
+        }
+        let _ = RtC.mrt_tw_snap_put(worker_slot, epoch, 0u64)
+        return
+    }
+    if box_h != 0u64 {
+        let left: Option<Vec<u8>> = std.hot.try_box_put<Vec<u8>>(box_h, move buf)
+        if left is .Some(_) {
+            let _ = RtC.mrt_tw_snap_put(worker_slot, epoch, 0u64)
+            return
+        }
+        if RtC.mrt_tw_snap_put(worker_slot, epoch, box_h) == 0i32 {
+            let _: bool = std.hot.try_box_drop<Vec<u8>>(box_h)
+        }
+        return
+    }
+    match std.hot.try_box_new_shared<Vec<u8>>(move buf) {
+        .Ok(nh) => {
+            if RtC.mrt_tw_snap_put(worker_slot, epoch, nh) == 0i32 {
+                let _: bool = std.hot.try_box_drop<Vec<u8>>(nh)
+            }
+        },
+        .Err(_back) => {
+            let _ = RtC.mrt_tw_snap_put(worker_slot, epoch, 0u64)
+        },
+    }
+}
+
+priv fn rt_tw_dispatch_batch_with_snap(
+    worker_slot: u32,
+    is_biome: bool,
+    in_ptr: u64,
+    il: u64,
+    tls_dim: i32,
+    tls_cx: i32,
+    tls_cz: i32,
+    sync_fn: u64,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC, RtC } {
+    // Oversized spikes (> 256 KiB) use a one-shot buffer so retained worker memory stays bounded.
+    let h: u64 = 0u64
+    let ep: u64 = 0u64
+    let leased: bool = il <= RT_TW_SNAP_MAX_RETAIN_BYTES
+        && RtC.mrt_tw_snap_take(worker_slot, mut h, mut ep) != 0i32
+    if !leased {
+        let raw: Vec<u8> = Vec.filled<u8>(il, 0u8)
+        sys.SysC.msys_mem_copy(in_ptr, mut raw.view_of_mut())
+        let rv: [u8] = raw.view_of()
+        return if is_biome {
+            rt_tw_dispatch_biome_batch_slice(rv, tls_dim, tls_cx, tls_cz, sync_fn, out_ptr, out_cap)
+        } else {
+            rt_tw_dispatch_batch_slice(rv, tls_dim, tls_cx, tls_cz, sync_fn, out_ptr, out_cap)
+        }
+    }
+    let active_h: u64 = 0u64
+    let buf: Vec<u8> = if h != 0u64 {
+        match std.hot.try_box_claim<Vec<u8>>(h) {
+            .Claimed { value } => {
+                active_h = h
+                move value
+            },
+            _ => Vec.new<u8>(),
+        }
+    } else {
+        Vec.new<u8>()
+    }
+    if buf.len() < il {
+        let target: u64 = rt_tw_snap_grow_len(buf.len(), il)
+        buf = Vec.filled<u8>(target, 0u8)
+    }
+    {
+        let dst: [u8] = buf.view_of_mut()
+        sys.SysC.msys_mem_copy(in_ptr, mut dst[0u64..il])
+    }
+    let rc: i32 = if is_biome {
+        rt_tw_dispatch_biome_batch_slice(buf.view_of()[0u64..il], tls_dim, tls_cx, tls_cz, sync_fn, out_ptr, out_cap)
+    } else {
+        rt_tw_dispatch_batch_slice(buf.view_of()[0u64..il], tls_dim, tls_cx, tls_cz, sync_fn, out_ptr, out_cap)
+    }
+    rt_tw_snap_release(worker_slot, ep, active_h, move buf)
+    rc
 }
 
 priv fn rt_tw_dispatch_batch_slice(

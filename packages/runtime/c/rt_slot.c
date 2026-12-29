@@ -1255,6 +1255,11 @@ static uint64_t g_mrt_tw_descs[MRT_TW_MAX_WORKERS][MRT_TW_DESC_BYTES / 8u];
 static uint64_t g_mrt_tw_serial_desc[MRT_TW_DESC_BYTES / 8u];
 static MrtTwPlan g_mrt_tw_plans[MRT_TW_MAX_PLANS];
 static MrtTwScratchMod g_mrt_tw_scratch[MRT_TW_MAX_SCRATCH_MODS];
+/* Runtime-owned per-worker-slot std.hot<Vec<u8>> snapshot buffer handles (#2353).
+ * Never exposed to mods; indexed by worker_slot (0..31 parallel, 32 serial). */
+static uint64_t g_mrt_tw_snap_handles[MRT_TW_SCRATCH_SLOTS];
+static uint64_t g_mrt_tw_snap_held_mask = 0u;
+static uint64_t g_mrt_tw_snap_epoch = 1u;
 static MrtTwTrap g_mrt_tw_traps[MRT_TW_TRAP_CAP];
 static uint32_t g_mrt_tw_trap_head = 0u;
 static uint32_t g_mrt_tw_trap_count = 0u;
@@ -1999,6 +2004,10 @@ void mrt_tw_shutdown(void) {
     memset(g_mrt_tw_subs, 0, sizeof(g_mrt_tw_subs));
     memset(g_mrt_tw_plans, 0, sizeof(g_mrt_tw_plans));
     memset(g_mrt_tw_scratch, 0, sizeof(g_mrt_tw_scratch));
+    memset(g_mrt_tw_snap_handles, 0, sizeof(g_mrt_tw_snap_handles));
+    g_mrt_tw_snap_held_mask = 0u;
+    g_mrt_tw_snap_epoch++;
+    if (g_mrt_tw_snap_epoch == 0u) g_mrt_tw_snap_epoch = 1u;
     g_mrt_tw_trap_head = 0u;
     g_mrt_tw_trap_count = 0u;
     mrt_store_u32_rel(&g_mrt_tw_trap_count_atomic, 0u);
@@ -2010,6 +2019,82 @@ void mrt_tw_shutdown(void) {
     mrt_store_u32_rel(&g_mrt_tw_draining, g_mrt_tw_drain_depth);
     mrt_tw_wake_all();
     mrt_tw_unlock();
+}
+
+/* Exclusively borrows the runtime-owned batch snapshot buffer handle for `worker_slot` (0..=32).
+ * Returns 1 and transfers ownership of `*out_handle` (0 when cold) and `*out_epoch` to the caller.
+ * Returns 0 on invalid slot, cross-worker mismatch, active global drain, or reentrant call so the
+ * caller falls back to a one-shot ephemeral buffer without disturbing an outer snapshot. */
+int32_t mrt_tw_snap_take(uint32_t worker_slot, uint64_t *out_handle, uint64_t *out_epoch) {
+    if (out_handle) *out_handle = 0u;
+    if (out_epoch) *out_epoch = 0u;
+    if (out_handle == NULL || out_epoch == NULL || worker_slot >= MRT_TW_SCRATCH_SLOTS) {
+        return 0;
+    }
+    if (g_mrt_tw_tls.active != 0 && g_mrt_tw_tls.worker_slot != worker_slot) {
+        return 0;
+    }
+    if (mrt_load_u32_acq(&g_mrt_tw_draining) != 0u) {
+        return 0;
+    }
+    uint64_t bit = 1ULL << worker_slot;
+    mrt_tw_lock();
+    if (g_mrt_tw_drain_depth != 0u || (g_mrt_tw_snap_held_mask & bit) != 0u) {
+        mrt_tw_unlock();
+        return 0;
+    }
+    g_mrt_tw_snap_held_mask |= bit;
+    *out_handle = g_mrt_tw_snap_handles[worker_slot];
+    g_mrt_tw_snap_handles[worker_slot] = 0u;
+    *out_epoch = g_mrt_tw_snap_epoch;
+    mrt_tw_unlock();
+    return 1;
+}
+
+/* Releases `worker_slot`'s snapshot-buffer lease and stores `handle` when `epoch` is still current
+ * and no global drain is active. Returns 1 if retained, or 0 if the caller must drop `handle`. */
+int32_t mrt_tw_snap_put(uint32_t worker_slot, uint64_t epoch, uint64_t handle) {
+    if (worker_slot >= MRT_TW_SCRATCH_SLOTS) {
+        return 0;
+    }
+    if (g_mrt_tw_tls.active != 0 && g_mrt_tw_tls.worker_slot != worker_slot) {
+        return 0;
+    }
+    uint64_t bit = 1ULL << worker_slot;
+    int32_t ok = 0;
+    mrt_tw_lock();
+    if ((g_mrt_tw_snap_held_mask & bit) != 0u) {
+        g_mrt_tw_snap_held_mask &= ~bit;
+        if (handle != 0u && epoch == g_mrt_tw_snap_epoch && g_mrt_tw_drain_depth == 0u) {
+            g_mrt_tw_snap_handles[worker_slot] = handle;
+            ok = 1;
+        }
+    }
+    mrt_tw_unlock();
+    return ok;
+}
+
+/* Bumps `g_mrt_tw_snap_epoch` and atomically extracts/clears every unleased non-zero runtime
+ * snapshot buffer handle into `out_bytes` (packed 8-byte LE u64, requires >= 264 B).
+ * Any currently-leased buffer will see the bumped epoch on `mrt_tw_snap_put` and drop itself. */
+uint32_t mrt_tw_snap_drain_all(uint8_t *out_bytes, size_t out_cap) {
+    if (out_bytes == NULL || out_cap < (size_t)MRT_TW_SCRATCH_SLOTS * 8u) {
+        return 0u;
+    }
+    uint32_t count = 0u;
+    mrt_tw_lock();
+    g_mrt_tw_snap_epoch++;
+    if (g_mrt_tw_snap_epoch == 0u) g_mrt_tw_snap_epoch = 1u;
+    for (uint32_t ws = 0u; ws < MRT_TW_SCRATCH_SLOTS; ws++) {
+        uint64_t h = g_mrt_tw_snap_handles[ws];
+        if (h != 0u) {
+            g_mrt_tw_snap_handles[ws] = 0u;
+            memcpy(out_bytes + (size_t)count * 8u, &h, 8u);
+            count++;
+        }
+    }
+    mrt_tw_unlock();
+    return count;
 }
 
 void mrt_tw_push_trap(uint32_t mod_slot, uint32_t dyn_gen, uint32_t stage, const uint8_t *msg, size_t msg_len) {

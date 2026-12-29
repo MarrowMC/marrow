@@ -11927,6 +11927,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     // handles and slot generations intact so on_shutdown can call terrain_scratch_drop_all.
     RtC.mrt_tw_quiesce_all()
     if RtC.mrt_slot_get(SLOT_CORE) == 0u64 {
+        let _snaps: u32 = rt_tw_release_snap_buffers()
         RtC.mrt_tw_shutdown()
         wsave_async_shutdown()
         return
@@ -12003,6 +12004,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     wsave_async_shutdown()
     worker_pool_shutdown()
     loader_shutdown_all(mut core_sl59[0u64].loader)
+    let _snaps: u32 = rt_tw_release_snap_buffers()
     RtC.mrt_tw_shutdown()
     close_all_mmaps()
 
@@ -16125,6 +16127,7 @@ priv fn apply_config_inner(
             let _reaped_wd: u32 = wsave_async_drain_and_reap(mut core)
             let _jw: u32 = job_pool_on_world_change()
             RtC.mrt_tw_drain_and_bump_world()
+            let _snaps_wd: u32 = rt_tw_release_snap_buffers()
         }
         core.world_dir = val.clone()
         if core.initialized

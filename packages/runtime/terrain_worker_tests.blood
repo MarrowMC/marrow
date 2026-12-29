@@ -783,3 +783,267 @@ test "issue_2343_rt_tw_scratch_drain_waits_for_active_worker" {
         }
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn twt_dispatch_batch_warm_zero_alloc(
+    mod_slot: u32,
+    op: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+) -> i32 needs { sys.SysC, RtC } {
+    rt_tw_dispatch_worker_svc(abi_vtable.SVC_WORLD_WRITE, mod_slot, op, in_ptr, in_len, out_ptr, 1u32)
+}
+
+priv fn twt_build_section_batch_req(dim: i32, cx: i32, cz: i32, sections: i32) -> Vec<u8> {
+    let batch: marrow.ChunkSectionBatch = marrow.ChunkSectionBatch.new()
+    let pal: [u32; 8] = [0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32]
+    let idxs: [u16; 4096] = [0u16; 4096]
+    let i: u64 = 0u64
+    while i < 4096u64 {
+        idxs[i] = (i & 7u64).to_u16()
+        i += 1u64
+    }
+    let y: i32 = 0i32
+    while y < sections {
+        assert marrow.ChunkSectionBatch.push_section(mut batch, y - 4i32, pal, idxs, 0u32)
+        y += 1i32
+    }
+    let payload: [u8] = marrow.ChunkSectionBatch.bytes(batch)
+    let out: Vec<u8> = Vec.with_capacity_u8(16u64 + payload.len())
+    let hdr: [u8; 16] = [0u8; 16]
+    wire.put_i32_le(mut hdr, 0u64, dim)
+    wire.put_i32_le(mut hdr, 4u64, cx)
+    wire.put_i32_le(mut hdr, 8u64, cz)
+    wire.put_u32_le(mut hdr, 12u64, 0u32)
+    out.push_bytes(hdr)
+    out.push_bytes(payload)
+    out
+}
+
+priv fn twt_build_biome_batch_req(dim: i32, cx: i32, cz: i32, sections: i32) -> Vec<u8> {
+    let batch: marrow.ChunkBiomeBatch = marrow.ChunkBiomeBatch.new()
+    let pal: [u64; 16] = [0u64; 16]
+    let p: u64 = 0u64
+    while p < 16u64 {
+        pal[p] = 0x1000u64 + p
+        p += 1u64
+    }
+    let idxs: [u8; 64] = [0u8; 64]
+    let i: u64 = 0u64
+    while i < 64u64 {
+        idxs[i] = (i & 15u64).to_u8()
+        i += 1u64
+    }
+    let y: i32 = 0i32
+    while y < sections {
+        assert marrow.ChunkBiomeBatch.push_section(mut batch, y - 4i32, pal, idxs)
+        y += 1i32
+    }
+    let payload: [u8] = marrow.ChunkBiomeBatch.bytes(batch)
+    let out: Vec<u8> = Vec.with_capacity_u8(12u64 + payload.len())
+    let hdr: [u8; 12] = [0u8; 12]
+    wire.put_i32_le(mut hdr, 0u64, dim)
+    wire.put_i32_le(mut hdr, 4u64, cx)
+    wire.put_i32_le(mut hdr, 8u64, cz)
+    out.push_bytes(hdr)
+    out.push_bytes(payload)
+    out
+}
+
+test "issue_2353_rt_tw_batch_snapshot_reuse_zero_alloc_and_bounds" {
+    assert rt_tw_snap_grow_len(0u64, 5000u64) == RT_TW_SNAP_MIN_RETAIN_BYTES
+    assert rt_tw_snap_grow_len(16_384u64, 20_000u64) == 32_768u64
+    assert rt_tw_snap_grow_len(16_384u64, 50_000u64) == 50_000u64
+    assert rt_tw_snap_grow_len(200_000u64, 210_000u64) == RT_TW_SNAP_MAX_RETAIN_BYTES
+    assert rt_tw_snap_grow_len(0u64, RT_TW_SNAP_MAX_RETAIN_BYTES) == RT_TW_SNAP_MAX_RETAIN_BYTES
+
+    provide { sys.SysC, RtC } {
+        let _ = rt_tw_release_snap_buffers()
+        RtC.mrt_tw_shutdown()
+        defer {
+            let _ = rt_tw_release_snap_buffers()
+            RtC.mrt_tw_shutdown()
+        }
+
+        let slot: u32 = 11u32
+        let sub: [u8; 16] = [0u8; 16]
+        wire.put_u32_le(mut sub, 0u64, slot)
+        wire.put_u32_le(mut sub, 4u64, 0u32)
+        wire.put_u32_le(mut sub, 8u64, 1u32)
+        wire.put_u32_le(mut sub, 12u64, 0u32)
+        RtC.mrt_tw_set_stage_subs(0u32, 1i32, sub, 1u32)
+        RtC.mrt_slot_caps_set(slot, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_PARALLEL_TERRAIN)
+        RtC.mrt_tw_set_slot_meta(slot, 1u32, manifest.SVC_MASK_TERRAIN_WORKER)
+        defer RtC.mrt_slot_caps_set(slot, 0u64, 0u32)
+
+        let req2: Vec<u8> = twt_build_section_batch_req(0i32, 3i32, -4i32, 2i32)
+        let req6: Vec<u8> = twt_build_section_batch_req(0i32, 3i32, -4i32, 6i32)
+        let req_spike: Vec<u8> = twt_build_section_batch_req(0i32, 3i32, -4i32, 33i32)
+        let breq: Vec<u8> = twt_build_biome_batch_req(0i32, 3i32, -4i32, 32i32)
+        assert req2.len() > 4096u64 && req6.len() > req2.len() && req6.len() < RT_TW_SNAP_MAX_RETAIN_BYTES
+        assert req_spike.len() > RT_TW_SNAP_MAX_RETAIN_BYTES
+        assert breq.len() > 4128u64 && breq.len() < req6.len()
+
+        let p_in: u64 = RtC.mrt_alloc_zero(req_spike.len() + 16u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(8u64)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+
+        let subs_out: [u8; 1024] = [0u8; 1024]
+        let ws: u32 = 0u32
+        let ep: u64 = 0u64
+        assert RtC.mrt_tw_enter(3u32, 0i32, 3i32, -4i32, 1u64, 1u64, mut subs_out, mut ws, mut ep) == 1i32
+        RtC.mrt_tw_set_sub_ctx(slot, 1u32)
+
+        // Cross-worker snapshot borrow is refused.
+        let oh: u64 = 0u64
+        let oep: u64 = 0u64
+        assert RtC.mrt_tw_snap_take(ws + 1u32, mut oh, mut oep) == 0i32
+
+        // 1. Cold warm-up on 6-section paletted batch (~49.5 KiB), then zero-alloc warm repeats.
+        sys.SysC.msys_mem_write(p_in, req6.view_of())
+        assert rt_tw_dispatch_worker_svc(abi_vtable.SVC_WORLD_WRITE, slot, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, req6.len().to_u32(), p_out, 1u32) == 1i32
+        let k: u32 = 0u32
+        while k < 16u32 {
+            assert twt_dispatch_batch_warm_zero_alloc(slot, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, req6.len().to_u32(), p_out) == 1i32
+            k += 1u32
+        }
+
+        // 2. Smaller 2-section batch reuses the same buffer with exact active prefix (0 allocs).
+        sys.SysC.msys_mem_write(p_in, req2.view_of())
+        assert twt_dispatch_batch_warm_zero_alloc(slot, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, req2.len().to_u32(), p_out) == 1i32
+
+        // 3. Biome batch > 4,128 B shares the same per-worker snapshot buffer (0 allocs).
+        sys.SysC.msys_mem_write(p_in, breq.view_of())
+        assert twt_dispatch_batch_warm_zero_alloc(slot, marrow.OP_WW_WRITE_CHUNK_BIOMES_BATCH, p_in, breq.len().to_u32(), p_out) == 1i32
+
+        // 4. Bad-payload rejections (trailing byte, truncated, off-center, bad flags) still release the buffer.
+        sys.SysC.msys_mem_write(p_in, req2.view_of())
+        assert twt_dispatch_batch_warm_zero_alloc(slot, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, (req2.len() + 1u64).to_u32(), p_out) == abi_vtable.SVC_ERR_BAD_ARG
+        assert twt_dispatch_batch_warm_zero_alloc(slot, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, (req2.len() - 1u64).to_u32(), p_out) == abi_vtable.SVC_ERR_BAD_ARG
+        let bad_flags: [u8; 4] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
+        sys.SysC.msys_mem_write(p_in + 12u64, bad_flags)
+        assert twt_dispatch_batch_warm_zero_alloc(slot, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, req2.len().to_u32(), p_out) == abi_vtable.SVC_ERR_BAD_ARG
+        let bad_cx: [u8; 4] = [0u8; 4]
+        wire.put_i32_le(mut bad_cx, 0u64, 99i32)
+        sys.SysC.msys_mem_write(p_in + 4u64, bad_cx)
+        assert twt_dispatch_batch_warm_zero_alloc(slot, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, req2.len().to_u32(), p_out) == abi_vtable.SVC_ERR_DENIED
+
+        // 5. Reentrancy guard: while slot snapshot is held, inner dispatch succeeds via ephemeral fallback.
+        let held_h: u64 = 0u64
+        let held_ep: u64 = 0u64
+        assert RtC.mrt_tw_snap_take(ws, mut held_h, mut held_ep) == 1i32 && held_h != 0u64
+        assert RtC.mrt_tw_snap_take(ws, mut oh, mut oep) == 0i32
+        sys.SysC.msys_mem_write(p_in, req2.view_of())
+        assert rt_tw_dispatch_worker_svc(abi_vtable.SVC_WORLD_WRITE, slot, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, req2.len().to_u32(), p_out, 1u32) == 1i32
+        assert RtC.mrt_tw_snap_put(ws, held_ep, held_h) == 1i32
+
+        // 6. Spike > 256 KiB succeeds via one-shot buffer and does NOT grow retained buffer past cap.
+        sys.SysC.msys_mem_write(p_in, req_spike.view_of())
+        assert rt_tw_dispatch_worker_svc(abi_vtable.SVC_WORLD_WRITE, slot, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, req_spike.len().to_u32(), p_out, 1u32) == 1i32
+        assert RtC.mrt_tw_snap_take(ws, mut held_h, mut held_ep) == 1i32 && held_h != 0u64
+        let .Claimed { value: retained } = std.hot.try_box_claim<Vec<u8>>(held_h) else { assert false; return }
+        assert retained.len() == req6.len() && retained.len() <= RT_TW_SNAP_MAX_RETAIN_BYTES
+        // Direct oversized release shrinks/drops the box instead of retaining it.
+        let _: Vec<u8> = move retained
+        rt_tw_snap_release(ws, held_ep, held_h, Vec.filled<u8>(RT_TW_SNAP_MAX_RETAIN_BYTES + 1u64, 0u8))
+        assert !std.hot.try_box_drop<Vec<u8>>(held_h)
+        assert RtC.mrt_tw_snap_take(ws, mut oh, mut oep) == 1i32 && oh == 0u64
+        assert RtC.mrt_tw_snap_put(ws, oep, 0u64) == 0i32
+
+        // 7. Re-warm, then verify stale-epoch release drops in-flight box and shutdown release drops parked box.
+        sys.SysC.msys_mem_write(p_in, req2.view_of())
+        assert rt_tw_dispatch_worker_svc(abi_vtable.SVC_WORLD_WRITE, slot, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, req2.len().to_u32(), p_out, 1u32) == 1i32
+        assert RtC.mrt_tw_snap_take(ws, mut held_h, mut held_ep) == 1i32 && held_h != 0u64
+        let .Claimed { value: inflight } = std.hot.try_box_claim<Vec<u8>>(held_h) else { assert false; return }
+        assert rt_tw_release_snap_buffers() == 0u32
+        rt_tw_snap_release(ws, held_ep, held_h, move inflight)
+        assert !std.hot.try_box_drop<Vec<u8>>(held_h)
+
+        assert rt_tw_dispatch_worker_svc(abi_vtable.SVC_WORLD_WRITE, slot, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, p_in, req2.len().to_u32(), p_out, 1u32) == 1i32
+        assert RtC.mrt_tw_snap_take(ws, mut held_h, mut held_ep) == 1i32 && held_h != 0u64
+        assert RtC.mrt_tw_snap_put(ws, held_ep, held_h) == 1i32
+        RtC.mrt_tw_leave(ws, subs_out, 1u32)
+
+        assert rt_tw_release_snap_buffers() == 1u32
+        assert !std.hot.try_box_drop<Vec<u8>>(held_h)
+        assert rt_tw_release_snap_buffers() == 0u32
+    }
+}
+
+test "issue_2353_rt_tw_batch_snapshot_concurrent_workers" {
+    provide { std.tasks.PoolTasks } {
+        if std.tasks.Tasks.width() < 2u64 {
+            return
+        }
+        let slot: u32 = 12u32
+        provide { RtC } {
+            let _ = rt_tw_release_snap_buffers()
+            RtC.mrt_tw_shutdown()
+            let sub: [u8; 16] = [0u8; 16]
+            wire.put_u32_le(mut sub, 0u64, slot)
+            wire.put_u32_le(mut sub, 4u64, 0u32)
+            wire.put_u32_le(mut sub, 8u64, 1u32)
+            wire.put_u32_le(mut sub, 12u64, 0u32)
+            RtC.mrt_tw_set_stage_subs(0u32, 1i32, sub, 1u32)
+            RtC.mrt_slot_caps_set(slot, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_PARALLEL_TERRAIN)
+            RtC.mrt_tw_set_slot_meta(slot, 1u32, manifest.SVC_MASK_TERRAIN_WORKER)
+        }
+        let bar: std.sync.Shared<std.sync.Barrier> = std.sync.Shared.new<std.sync.Barrier>(std.sync.Barrier.new(2u64))
+        let b1: std.sync.Shared<std.sync.Barrier> = std.sync.Shared.share<std.sync.Barrier>(bar)
+        let b2: std.sync.Shared<std.sync.Barrier> = std.sync.Shared.share<std.sync.Barrier>(bar)
+        let (ws1, ws2): (u32, u32) = scope {
+            let t1 = fork {
+                provide { sys.SysC, RtC } {
+                    let req: Vec<u8> = twt_build_section_batch_req(0i32, 1i32, 0i32, 2i32)
+                    let pi: u64 = RtC.mrt_alloc_zero(req.len())
+                    let po: u64 = RtC.mrt_alloc_zero(8u64)
+                    defer RtC.mrt_free(pi)
+                    defer RtC.mrt_free(po)
+                    sys.SysC.msys_mem_write(pi, req.view_of())
+                    let s: [u8; 1024] = [0u8; 1024]
+                    let ws: u32 = 99u32
+                    let ep: u64 = 0u64
+                    assert RtC.mrt_tw_enter(3u32, 0i32, 1i32, 0i32, 1u64, 1u64, mut s, mut ws, mut ep) == 1i32
+                    RtC.mrt_tw_set_sub_ctx(slot, 1u32)
+                    let _ = std.sync.Shared.with<std.sync.Barrier, bool>(b1, |b: std.sync.Barrier| -> bool { std.sync.Barrier.wait(b) })
+                    assert rt_tw_dispatch_worker_svc(abi_vtable.SVC_WORLD_WRITE, slot, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, pi, req.len().to_u32(), po, 1u32) == 1i32
+                    assert twt_dispatch_batch_warm_zero_alloc(slot, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, pi, req.len().to_u32(), po) == 1i32
+                    RtC.mrt_tw_leave(ws, s, 1u32)
+                    ws
+                }
+            }
+            let t2 = fork {
+                provide { sys.SysC, RtC } {
+                    let req: Vec<u8> = twt_build_section_batch_req(0i32, 2i32, 0i32, 2i32)
+                    let pi: u64 = RtC.mrt_alloc_zero(req.len())
+                    let po: u64 = RtC.mrt_alloc_zero(8u64)
+                    defer RtC.mrt_free(pi)
+                    defer RtC.mrt_free(po)
+                    sys.SysC.msys_mem_write(pi, req.view_of())
+                    let s: [u8; 1024] = [0u8; 1024]
+                    let ws: u32 = 99u32
+                    let ep: u64 = 0u64
+                    assert RtC.mrt_tw_enter(3u32, 0i32, 2i32, 0i32, 1u64, 1u64, mut s, mut ws, mut ep) == 1i32
+                    RtC.mrt_tw_set_sub_ctx(slot, 1u32)
+                    let _ = std.sync.Shared.with<std.sync.Barrier, bool>(b2, |b: std.sync.Barrier| -> bool { std.sync.Barrier.wait(b) })
+                    assert rt_tw_dispatch_worker_svc(abi_vtable.SVC_WORLD_WRITE, slot, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, pi, req.len().to_u32(), po, 1u32) == 1i32
+                    assert twt_dispatch_batch_warm_zero_alloc(slot, marrow.OP_WW_WRITE_CHUNK_SECTIONS_BATCH, pi, req.len().to_u32(), po) == 1i32
+                    RtC.mrt_tw_leave(ws, s, 1u32)
+                    ws
+                }
+            }
+            (std.tasks.Task.join_ok(move t1), std.tasks.Task.join_ok(move t2))
+        }
+        std.sync.Shared.release<std.sync.Barrier>(move b1)
+        std.sync.Shared.release<std.sync.Barrier>(move b2)
+        std.sync.Shared.release<std.sync.Barrier>(move bar)
+        assert ws1 != ws2
+        provide { RtC } {
+            assert rt_tw_release_snap_buffers() == 2u32
+            RtC.mrt_slot_caps_set(slot, 0u64, 0u32)
+            RtC.mrt_tw_shutdown()
+        }
+    }
+}
