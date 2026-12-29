@@ -2346,6 +2346,34 @@ test "issue_2653_settle_focus_order_syncs_node_focused_on_shift_tab_and_wrap" {
     }
 }
 
+test "issue_3555_glyph_run_no_node_skips_qualify_id_alloc" {
+    let ctx: UiContext = UiContext.new()
+    let ids: Vec<str> = Vec.with_capacity<str>(64u64)
+    for i in 0u64..64u64 {
+        ids.push("gate.${i}")
+    }
+    let flags: u8 = marrow.GLYPH_FLAG_SHADOW | marrow.GLYPH_FLAG_NO_NODE
+    begin_frame_logical(mut ctx, 2560i32, 1440i32, 3.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+    set_owner_mod(mut ctx, "rescue")
+    for i in 0u64..64u64 {
+        glyph_run(mut ctx, ids[i], "A", i.to_f32() * 10.0f32, 10.0f32, 0u8, 1.0f32, 0xFFFF_FFFFu32, flags)
+    }
+    assert ctx.nodes.len() == 0u64
+
+    begin_frame_logical(mut ctx, 2560i32, 1440i32, 3.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+    set_owner_mod(mut ctx, "rescue")
+    let before: u64 = std.perf.heap_allocs()
+    for i in 0u64..64u64 {
+        glyph_run(mut ctx, ids[i], "A", i.to_f32() * 10.0f32, 10.0f32, 0u8, 1.0f32, 0xFFFF_FFFFu32, flags)
+    }
+    let after: u64 = std.perf.heap_allocs()
+    assert after == before
+    assert ctx.nodes.len() == 0u64
+
+    glyph_run(mut ctx, "keep", "B", 0.0f32, 30.0f32, 0u8, 1.0f32, 0xFFFF_FFFFu32, marrow.GLYPH_FLAG_SHADOW)
+    assert ctx.nodes.len() == 1u64 && ctx.nodes[0u64].id == "mod:rescue/keep"
+}
+
 test "issue_2958_multiline_glyph_run_and_text_bounds_height_and_clip" {
     let ctx: UiContext = UiContext.new()
     begin_frame(mut ctx, 320i32, 200i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)

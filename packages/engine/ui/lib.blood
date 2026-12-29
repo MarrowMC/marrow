@@ -7030,8 +7030,8 @@ pub fn glyph_run(
     flags: u8,
 ) {
     let sc: f32 = if scale > 0.0f32 && std.f32.is_finite(scale) { scale } else { 1.0f32 }
-    let full_id: str = qualify_id(ctx.owner_mod, id)
     let no_node: bool = (flags & marrow.GLYPH_FLAG_NO_NODE) != 0u8
+    let full_id: str = if no_node { "" } else { qualify_id(ctx.owner_mod, id) }
     if !std.f32.is_finite(x) || !std.f32.is_finite(y) {
         if !no_node {
             record_node(mut ctx, full_id, marrow.UiRole.Text, content, sc, false, false, marrow.Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 })
