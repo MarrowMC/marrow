@@ -996,6 +996,8 @@ priv struct StageModParsed {
     pub parsed: ParsedPkg
     /// Resolved Blood package name (or sanitized directory basename).
     pub pkg_name: str
+    /// Owning mod ID from `marrow.blood` (or `pkg_name` when absent).
+    pub owner_id: str
     /// Original workspace-relative member path when inside `sdk_root` (or `""`).
     pub src_member_rel: str
     /// Packages inside the mod directory that it depends on by path.
@@ -1187,15 +1189,142 @@ priv fn stage_check_inner_pkg_file(
 }
 
 /// Collects and validates packages under `mdir` referenced via `path_deps`.
+priv struct StagePkgOwner {
+    pub is_sdk: bool
+    pub owner_id: str
+    pub pkg_name: str
+    pub rel_manifest: str
+    pub source_path: str
+}
+
+priv struct StagePkgCollision {
+    pub name_lo: str
+    pub existing_name: str
+    pub first: StagePkgOwner
+    pub others: Vec<(str, StagePkgOwner)>
+}
+
+priv fn stage_clone_pkg_owner(o: StagePkgOwner) -> StagePkgOwner {
+    StagePkgOwner {
+        is_sdk: o.is_sdk
+        owner_id: o.owner_id.clone()
+        pkg_name: o.pkg_name.clone()
+        rel_manifest: o.rel_manifest.clone()
+        source_path: o.source_path.clone()
+    }
+}
+
+priv fn stage_mod_owner_id(mdir: str, fallback_pkg_name: str) -> str needs { std.sys.Fs } {
+    if fs_read_text(pjoin(mdir, "marrow.blood")) is .Some(src) {
+        if tree_parse_manifest_opt(src) is .Some(m) {
+            if m.id.len() > 0u64 {
+                return m.id.clone()
+            }
+        }
+    }
+    fallback_pkg_name.clone()
+}
+
+priv fn stage_record_pkg_owner(
+    name_lo: str,
+    move owner: StagePkgOwner,
+    mut owner_idx: Map<str, u64>,
+    mut owners: Vec<StagePkgOwner>,
+) {
+    if owner_idx.lookup(name_lo) is .None {
+        let idx: u64 = owners.len()
+        owner_idx.insert(name_lo.clone(), idx)
+        owners.push(move owner)
+    }
+}
+
+priv fn stage_record_pkg_collision(
+    name_lo: str,
+    existing_name: str,
+    kind_label: str,
+    move other: StagePkgOwner,
+    owner_idx: Map<str, u64>,
+    owners: Vec<StagePkgOwner>,
+    mut collisions: Vec<StagePkgCollision>,
+) {
+    let i: u64 = 0u64
+    while i < collisions.len() {
+        if collisions[i].name_lo == name_lo {
+            collisions[i].others.push((kind_label.clone(), move other))
+            return
+        }
+        i += 1u64
+    }
+    let first: StagePkgOwner = match owner_idx.lookup(name_lo) {
+        .Some(idx) => stage_clone_pkg_owner(owners[idx]),
+        .None => StagePkgOwner {
+            is_sdk: false
+            owner_id: existing_name.clone()
+            pkg_name: existing_name.clone()
+            rel_manifest: "package.blood"
+            source_path: ""
+        },
+    }
+    collisions.push(StagePkgCollision {
+        name_lo: name_lo.clone()
+        existing_name: existing_name.clone()
+        first: move first
+        others: [(kind_label.clone(), move other)]
+    })
+}
+
+priv fn stage_format_owner_tag(o: StagePkgOwner) -> str {
+    if o.is_sdk {
+        "SDK '${o.owner_id}'"
+    } else {
+        "mod '${o.owner_id}'"
+    }
+}
+
+priv fn stage_format_owner_full(o: StagePkgOwner) -> str {
+    let tag: str = stage_format_owner_tag(o)
+    if o.source_path.len() > 0u64 {
+        "${tag}, ${o.rel_manifest}, ${o.source_path}"
+    } else {
+        "${tag}, ${o.rel_manifest}"
+    }
+}
+
+priv fn stage_format_pkg_collisions(collisions: [StagePkgCollision]) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < collisions.len() {
+        if i > 0u64 {
+            b.push_byte('\n')
+        }
+        let c: StagePkgCollision = collisions[i]
+        let kind0: str = c.others[0u64].0
+        let o0: StagePkgOwner = c.others[0u64].1
+        b.push_str("${o0.source_path}: ${kind0} package name '${o0.pkg_name}' (${stage_format_owner_tag(o0)}, ${o0.rel_manifest}) collides with staged package '${c.existing_name}' (${stage_format_owner_full(c.first)})")
+        let j: u64 = 1u64
+        while j < c.others.len() {
+            let oj: StagePkgOwner = c.others[j].1
+            b.push_str("; also claimed by '${oj.pkg_name}' (${stage_format_owner_full(oj)})")
+            j += 1u64
+        }
+        i += 1u64
+    }
+    bytes_to_str_lossy(b)
+}
+
 priv fn stage_collect_inner_pkgs(
     mdir: str,
     abs_mdir: str,
+    owner_id: str,
     at: str,
     path_deps: Vec<str>,
     mut inner: Vec<StageInnerPkg>,
     mut staged_names: Map<str, bool>,
     mut staged_names_lower: Map<str, str>,
     mut inner_names_lower: Map<str, str>,
+    mut owner_idx: Map<str, u64>,
+    mut owners: Vec<StagePkgOwner>,
+    mut collisions: Vec<StagePkgCollision>,
 ) -> Result<(), str> needs { std.sys.Fs } {
     let owner_pkg: str = pjoin(pjoin(mdir, at), "package.blood")
     for path in path_deps {
@@ -1243,15 +1372,36 @@ priv fn stage_collect_inner_pkgs(
         if is_sdk_or_internal_pkg_name(parsed.name) {
             return .Err("${file}: inner package name '${parsed.name}' collides with a Marrow SDK package")
         }
-        if staged_names.lookup(parsed.name) is .Some(_) {
-            return .Err("${file}: inner package name '${parsed.name}' collides with staged package '${parsed.name}'")
+        let rel_manifest: str = "${rel}/package.blood"
+        let conflict_name: Option<str> = if staged_names.lookup(parsed.name) is .Some(_) {
+            .Some(parsed.name.clone())
+        } else if staged_names_lower.lookup(name_lo) is .Some(existing) {
+            .Some(existing.clone())
+        } else {
+            .None
         }
-        if staged_names_lower.lookup(name_lo) is .Some(existing) {
-            return .Err("${file}: inner package name '${parsed.name}' collides with staged package '${existing}'")
+        if conflict_name is .Some(existing) {
+            let other: StagePkgOwner = StagePkgOwner {
+                is_sdk: false
+                owner_id: owner_id.clone()
+                pkg_name: parsed.name.clone()
+                rel_manifest: move rel_manifest
+                source_path: file.clone()
+            }
+            stage_record_pkg_collision(name_lo, existing, "inner", move other, owner_idx, owners, mut collisions)
+        } else {
+            let own: StagePkgOwner = StagePkgOwner {
+                is_sdk: false
+                owner_id: owner_id.clone()
+                pkg_name: parsed.name.clone()
+                rel_manifest: move rel_manifest
+                source_path: file.clone()
+            }
+            stage_record_pkg_owner(name_lo, move own, mut owner_idx, mut owners)
+            staged_names.insert(parsed.name.clone(), true)
+            staged_names_lower.insert(name_lo.clone(), parsed.name.clone())
+            inner_names_lower.insert(move name_lo, file)
         }
-        staged_names.insert(parsed.name.clone(), true)
-        staged_names_lower.insert(name_lo.clone(), parsed.name.clone())
-        inner_names_lower.insert(move name_lo, file)
         let child_paths: Vec<str> = move parsed.path_deps
         inner.push(StageInnerPkg {
             rel: rel.clone()
@@ -1260,12 +1410,16 @@ priv fn stage_collect_inner_pkgs(
         match stage_collect_inner_pkgs(
             mdir,
             abs_mdir,
+            owner_id,
             rel,
             child_paths,
             mut inner,
             mut staged_names,
             mut staged_names_lower,
             mut inner_names_lower,
+            mut owner_idx,
+            mut owners,
+            mut collisions,
         ) {
             .Ok(()) => {},
             .Err(e) => return .Err(move e),
@@ -1573,6 +1727,9 @@ priv fn stage_sdk_and_mods_workspace_sync(
     let staged_names_lower: Map<str, str> = Map.new<str, str>()
     let root_names_lower: Map<str, str> = Map.new<str, str>()
     let inner_names_lower: Map<str, str> = Map.new<str, str>()
+    let owner_idx: Map<str, u64> = Map.new<str, u64>()
+    let owners: Vec<StagePkgOwner> = Vec.new<StagePkgOwner>()
+    let collisions: Vec<StagePkgCollision> = Vec.new<StagePkgCollision>()
     let staged_rels: Map<str, bool> = Map.new<str, bool>()
     let seed_deps: Vec<str> = Vec.new<str>()
 
@@ -1592,6 +1749,14 @@ priv fn stage_sdk_and_mods_workspace_sync(
             staged_names.insert(sdk_parsed.name.clone(), true)
             let sdk_lo: str = prim.ascii_to_lower(sdk_parsed.name)
             if staged_names_lower.lookup(sdk_lo) is .None {
+                let sdk_own: StagePkgOwner = StagePkgOwner {
+                    is_sdk: true
+                    owner_id: "marrow"
+                    pkg_name: sdk_parsed.name.clone()
+                    rel_manifest: "${rel}/package.blood"
+                    source_path: pjoin(src_pkg_dir, "package.blood")
+                }
+                stage_record_pkg_owner(sdk_lo, move sdk_own, mut owner_idx, mut owners)
                 staged_names_lower.insert(move sdk_lo, sdk_parsed.name.clone())
             }
         }
@@ -1673,15 +1838,36 @@ priv fn stage_sdk_and_mods_workspace_sync(
                 return .Err("${pkg_path}: mod package name '${pkg_name}' collides with SDK workspace package '${ws_nm}' (${ws_rel})")
             }
         }
-        if staged_names.lookup(pkg_name) is .Some(_) {
-            return .Err("${pkg_path}: mod package name '${pkg_name}' collides with staged package '${pkg_name}'")
+        let owner_id: str = stage_mod_owner_id(mdir, pkg_name)
+        let root_conflict: Option<str> = if staged_names.lookup(pkg_name) is .Some(_) {
+            .Some(pkg_name.clone())
+        } else if staged_names_lower.lookup(pkg_lo) is .Some(existing) {
+            .Some(existing.clone())
+        } else {
+            .None
         }
-        if staged_names_lower.lookup(pkg_lo) is .Some(existing) {
-            return .Err("${pkg_path}: mod package name '${pkg_name}' collides with staged package '${existing}'")
+        if root_conflict is .Some(existing) {
+            let other: StagePkgOwner = StagePkgOwner {
+                is_sdk: false
+                owner_id: owner_id.clone()
+                pkg_name: pkg_name.clone()
+                rel_manifest: "package.blood"
+                source_path: pkg_path.clone()
+            }
+            stage_record_pkg_collision(pkg_lo, existing, "mod", move other, owner_idx, owners, mut collisions)
+        } else {
+            let own: StagePkgOwner = StagePkgOwner {
+                is_sdk: false
+                owner_id: owner_id.clone()
+                pkg_name: pkg_name.clone()
+                rel_manifest: "package.blood"
+                source_path: pkg_path.clone()
+            }
+            stage_record_pkg_owner(pkg_lo, move own, mut owner_idx, mut owners)
+            staged_names.insert(pkg_name.clone(), true)
+            staged_names_lower.insert(pkg_lo.clone(), pkg_name.clone())
+            root_names_lower.insert(move pkg_lo, pkg_path.clone())
         }
-        staged_names.insert(pkg_name.clone(), true)
-        staged_names_lower.insert(pkg_lo.clone(), pkg_name.clone())
-        root_names_lower.insert(move pkg_lo, pkg_path.clone())
         if src_member_rel.len() > 0u64 {
             staged_rels.insert(src_member_rel.clone(), true)
         }
@@ -1695,6 +1881,7 @@ priv fn stage_sdk_and_mods_workspace_sync(
             pkg_src: move pkg_src
             parsed: move parsed
             pkg_name: move pkg_name
+            owner_id: move owner_id
             src_member_rel: move src_member_rel
             inner: Vec.new<StageInnerPkg>()
         })
@@ -1705,6 +1892,7 @@ priv fn stage_sdk_and_mods_workspace_sync(
     while imi < parsed_mods.len() {
         if parsed_mods[imi].parsed.path_deps.len() > 0u64 {
             let mdir: str = parsed_mods[imi].dir.clone()
+            let owner_id: str = parsed_mods[imi].owner_id.clone()
             let src_mrel: str = parsed_mods[imi].src_member_rel.clone()
             let root_paths: Vec<str> = parsed_mods[imi].parsed.path_deps.clone()
             let abs_mdir: str = parity_resolve_clean_path(mdir)
@@ -1712,12 +1900,16 @@ priv fn stage_sdk_and_mods_workspace_sync(
             match stage_collect_inner_pkgs(
                 mdir,
                 abs_mdir,
+                owner_id,
                 "",
                 root_paths,
                 mut inner,
                 mut staged_names,
                 mut staged_names_lower,
                 mut inner_names_lower,
+                mut owner_idx,
+                mut owners,
+                mut collisions,
             ) {
                 .Ok(()) => {},
                 .Err(e) => return .Err(move e),
@@ -1737,6 +1929,10 @@ priv fn stage_sdk_and_mods_workspace_sync(
             parsed_mods[imi].inner = move inner
         }
         imi += 1u64
+    }
+
+    if collisions.len() > 0u64 {
+        return .Err(stage_format_pkg_collisions(collisions.view_of()))
     }
 
     let members: Vec<str> = Vec.new<str>()
@@ -1776,11 +1972,20 @@ priv fn stage_sdk_and_mods_workspace_sync(
                     let ep: ParsedPkg = parse_package_blood(epsrc)
                     if ep.name.len() > 0u64 {
                         let ep_lo: str = prim.ascii_to_lower(ep.name)
+                        let ep_pkg_path: str = pjoin(src_pkg_dir, "package.blood")
                         if root_names_lower.lookup(ep_lo) is .Some(root_file) {
-                            return .Err("${root_file}: mod package name collides with staged package '${ep.name}'")
+                            let who: str = match owner_idx.lookup(ep_lo) {
+                                .Some(oidx) => " (${stage_format_owner_tag(owners[oidx])}, ${owners[oidx].rel_manifest})",
+                                .None => "",
+                            }
+                            return .Err("${root_file}: mod package name${who} collides with staged package '${ep.name}' (SDK 'marrow', ${erel}/package.blood, ${ep_pkg_path})")
                         }
                         if inner_names_lower.lookup(ep_lo) is .Some(inner_file) {
-                            return .Err("${inner_file}: inner package name collides with staged package '${ep.name}'")
+                            let who: str = match owner_idx.lookup(ep_lo) {
+                                .Some(oidx) => " (${stage_format_owner_tag(owners[oidx])}, ${owners[oidx].rel_manifest})",
+                                .None => "",
+                            }
+                            return .Err("${inner_file}: inner package name${who} collides with staged package '${ep.name}' (SDK 'marrow', ${erel}/package.blood, ${ep_pkg_path})")
                         }
                     }
                     extra_pkg_src = move epsrc
@@ -4389,4 +4594,73 @@ test "issue_2339_rewrite_staged_diag_paths_plain_json_multimod_and_windows" {
         std.json.Bad { .. } => false,
     }
     assert ok_j
+}
+
+test "issue_3701_stage_reports_all_vendored_pkg_collisions_with_both_owners_and_paths" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3701-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let sdk: str = pjoin(base, "sdk")
+        let rels: Vec<str> = sdk_stage_rel_dirs()
+        let ri: u64 = 0u64
+        while ri < rels.len() {
+            assert fs_write_text(pjoin(pjoin(sdk, rels[ri]), "package.blood"), "Package { name: \"sdk_${ri}\" caps: [] }\n")
+            ri += 1u64
+        }
+
+        // Two mods with distinct marrow.blood IDs (different from dir/pkg names on jetty to verify manifest ID lookup)
+        // that both vendor nested `signal` -> `pulse`, plus a third mod also claiming `signal`.
+        let beacon: str = pjoin(base, "beacon")
+        let jetty: str = pjoin(base, "jetty_dir")
+        let pier: str = pjoin(base, "pier")
+
+        assert fs_write_text(pjoin(beacon, "marrow.blood"), "Mod { id: \"beacon\", version: \"0.1.0\", mc: [\"26.4.1\"] }\n")
+        assert fs_write_text(pjoin(beacon, "package.blood"), "Package { name: \"beacon\", caps: [], deps: [Dep { name: \"signal\", source: .Path { path: \"vendor/signal\" }, caps: [] }] }\n")
+        assert fs_write_text(pjoin(beacon, "vendor/signal/package.blood"), "Package { name: \"signal\", caps: [], deps: [Dep { name: \"pulse\", source: .Path { path: \"pulse\" }, caps: [] }] }\n")
+        assert fs_write_text(pjoin(beacon, "vendor/signal/pulse/package.blood"), "Package { name: \"pulse\", caps: [], deps: [] }\n")
+
+        assert fs_write_text(pjoin(jetty, "marrow.blood"), "Mod { id: \"jetty\", version: \"0.1.0\", mc: [\"26.4.1\"] }\n")
+        assert fs_write_text(pjoin(jetty, "package.blood"), "Package { name: \"jetty_pkg\", caps: [], deps: [Dep { name: \"signal\", source: .Path { path: \"vendor/signal\" }, caps: [] }] }\n")
+        assert fs_write_text(pjoin(jetty, "vendor/signal/package.blood"), "Package { name: \"signal\", caps: [], deps: [Dep { name: \"pulse\", source: .Path { path: \"pulse\" }, caps: [] }] }\n")
+        assert fs_write_text(pjoin(jetty, "vendor/signal/pulse/package.blood"), "Package { name: \"pulse\", caps: [], deps: [] }\n")
+
+        // Each mod stages cleanly alone.
+        assert stage_sdk_and_mods_workspace_for_fuse(pjoin(base, "st_a"), sdk, [beacon.clone()]) is .Ok { .. }
+        assert stage_sdk_and_mods_workspace_for_fuse(pjoin(base, "st_b"), sdk, [jetty.clone()]) is .Ok { .. }
+
+        // Combined staging reports BOTH `signal` and nested `pulse` in one error, naming both owners and both paths.
+        match stage_sdk_and_mods_workspace_for_fuse(pjoin(base, "st_pair"), sdk, [beacon.clone(), jetty.clone()]) {
+            .Ok { .. } => assert false,
+            .Err { error } => {
+                assert error.contains("collides with staged package 'signal'")
+                assert error.contains("collides with staged package 'pulse'")
+                assert error.contains("mod 'beacon'") && error.contains("mod 'jetty'")
+                assert error.contains("vendor/signal/package.blood")
+                assert error.contains("vendor/signal/pulse/package.blood")
+                assert error.contains(pjoin(beacon, "vendor/signal/package.blood"))
+                assert error.contains(pjoin(jetty, "vendor/signal/package.blood"))
+                assert error.contains(pjoin(beacon, "vendor/signal/pulse/package.blood"))
+                assert error.contains(pjoin(jetty, "vendor/signal/pulse/package.blood"))
+            },
+        }
+
+        // A third claimant on `signal` is grouped into the same diagnostic line.
+        assert fs_write_text(pjoin(pier, "marrow.blood"), "Mod { id: \"pier\", version: \"0.1.0\", mc: [\"26.4.1\"] }\n")
+        assert fs_write_text(pjoin(pier, "package.blood"), "Package { name: \"pier\", caps: [], deps: [Dep { name: \"signal\", source: .Path { path: \"lib/sig\" }, caps: [] }] }\n")
+        assert fs_write_text(pjoin(pier, "lib/sig/package.blood"), "Package { name: \"signal\", caps: [], deps: [] }\n")
+        match stage_sdk_and_mods_workspace_for_fuse(pjoin(base, "st_trio"), sdk, [beacon.clone(), jetty.clone(), pier]) {
+            .Ok { .. } => assert false,
+            .Err { error } => {
+                assert error.contains("also claimed by 'signal' (mod 'pier', lib/sig/package.blood")
+            },
+        }
+
+        // Renaming jetty's two vendored packages lets combined staging succeed without changing paths.
+        assert fs_write_text(pjoin(jetty, "package.blood"), "Package { name: \"jetty_pkg\", caps: [], deps: [Dep { name: \"lowsignal\", source: .Path { path: \"vendor/signal\" }, caps: [] }] }\n")
+        assert fs_write_text(pjoin(jetty, "vendor/signal/package.blood"), "Package { name: \"lowsignal\", caps: [], deps: [Dep { name: \"lowpulse\", source: .Path { path: \"pulse\" }, caps: [] }] }\n")
+        assert fs_write_text(pjoin(jetty, "vendor/signal/pulse/package.blood"), "Package { name: \"lowpulse\", caps: [], deps: [] }\n")
+        assert stage_sdk_and_mods_workspace_for_fuse(pjoin(base, "st_ok"), sdk, [beacon, jetty]) is .Ok { .. }
+    }
 }
