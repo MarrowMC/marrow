@@ -1481,10 +1481,10 @@ pub fn sim_gpu_terrain_bindings(s: std.sync.Shared<std.sync.Mutex<SimState>>, ow
     })
 }
 
-/// Frees all UBOs, shared GPU resources, terrain bindings, queued post passes, and queued
-/// `Gpu.light_draw` lights owned by `owner_slot` on `SimHost` (mirroring runtime mod
-/// unload/reload/quarantine cleanup, clearing `LIGHT_JOIN` after removed lights).
-/// Returns the number of freed UBOs.
+/// Frees all UBOs, owned textures (refunding mip-inclusive `custom_tex_bytes`), shared GPU
+/// resources, terrain bindings, queued post passes, and queued `Gpu.light_draw` lights owned by
+/// `owner_slot` on `SimHost` (mirroring runtime mod unload/reload/quarantine cleanup, clearing
+/// `LIGHT_JOIN` after removed lights). Returns the number of freed UBOs.
 pub fn sim_gpu_clear_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, owner_slot: u32) -> u32 {
     std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
         let _tb: Option<u64> = SimGpuStreamState.clear_terrain_bindings_for_owner(mut st.gpu_stream, owner_slot)
@@ -1495,6 +1495,41 @@ pub fn sim_gpu_clear_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, owner_sl
             SimGpuVfxState.drop_post_passes_for_resource(mut st.vfx, GPU_BIND_UBO, freed[i])
             let _d: u32 = SimGpuStreamState.drop_terrain_bindings_for_resource(mut st.gpu_stream, GPU_BIND_UBO, freed[i], mut sink)
             i += 1u64
+        }
+        if st.gpu_stream.tex_owners.len() > 0u64 {
+            let owned_tex: Vec<u32> = Vec.new<u32>()
+            for tid in st.gpu_stream.tex_owners.keys_view() {
+                if st.gpu_stream.tex_owners.lookup(tid) == .Some(owner_slot) {
+                    owned_tex.push(tid)
+                }
+            }
+            let ti: u64 = 0u64
+            while ti < owned_tex.len() {
+                let tid: u32 = owned_tex[ti]
+                let rem_bytes: u64 = 0u64
+                if find_tex_idx(st, tid) is .Some(idx) {
+                    rem_bytes = tex_rgba8_total_bytes(
+                        st.textures[idx].width,
+                        st.textures[idx].height,
+                        st.textures[idx].flags,
+                    ) ?? 0u64
+                    let _old: Option<SimTexture> = try {
+                        .Some(st.textures.swap_remove(idx)?)
+                    } catch {
+                        std.NotFound { .. } => .None,
+                    }
+                }
+                if st.custom_tex_ids.remove(tid) {
+                    st.custom_tex_bytes = std.u64.saturating_sub(st.custom_tex_bytes, rem_bytes)
+                }
+                let _own: Option<u32> = st.gpu_stream.tex_owners.remove(tid)
+                let _us: u32 = SimGpuStreamState.unshare_handle(mut st.gpu_stream, GPU_BIND_TEXTURE, tid)
+                SimGpuVfxState.drop_post_passes_for_resource(mut st.vfx, GPU_BIND_TEXTURE, tid)
+                let _dt: u32 = SimGpuStreamState.drop_terrain_bindings_for_resource(mut st.gpu_stream, GPU_BIND_TEXTURE, tid, mut sink)
+                let _ht: u32 = sim_held_item_texture_on_tex_destroyed_locked(mut st.wearables, tid)
+                sim_detach_all_for_texture(mut st, tid)
+                ti += 1u64
+            }
         }
         let _p: u32 = sim_gpu_prune_all_invalid_terrain_bindings(mut st, mut sink)
         SimGpuVfxState.drop_post_passes_for_owner(mut st.vfx, owner_slot)
