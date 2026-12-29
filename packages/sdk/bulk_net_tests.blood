@@ -385,3 +385,111 @@ test "issue_369_bmod_net_layer_bulk_wire_and_zero_alloc" {
     }
     assert std.sync.Shared.with_mutex<Bn369MockState, u32>(ms, |mut st: Bn369MockState| -> u32 { st.denied }) == 10u32
 }
+
+
+@budget(max_heap_allocs: 0)
+priv fn bn_complete_all_zero_alloc(s: std.sync.Shared<std.sync.Mutex<SimState>>, ids: [u64]) -> bool {
+    let i: u64 = 0u64
+    while i < ids.len() {
+        if !sim_bulk_complete_tx(s, ids[i], BULK_STATUS_OK) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bn_cancel_all_zero_alloc(s: std.sync.Shared<std.sync.Mutex<SimState>>, ids: [u64]) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let i: u64 = 0u64
+        while i < ids.len() {
+            if !sim_bulk_cancel_locked(mut st.bulk_net, ids[i]) {
+                return false
+            }
+            i += 1u64
+        }
+        true
+    })
+}
+
+test "issue_2682_sim_bulk_tx_head_cursor_compaction_and_zero_alloc" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let n: u32 = 1024u32
+    let ids: Vec<u64> = Vec.with_capacity<u64>(n.to_u64())
+    let card: [u8; 192] = [5u8; 192]
+    provide { SimHost(s) } {
+        let i: u32 = 0u32
+        while i < n {
+            sim_bulk_set_peer_channel(s, i + 1u32, 17u32, true)
+            let id: u64 = Net.bulk_send_player(i + 1u32, 17u32, 1u8, 0u32, card)
+            assert id != 0u64
+            ids.push(id)
+            i += 1u32
+        }
+        // Pre-reserve only the output events Vec so @budget(max_heap_allocs: 0) proves
+        // completing all 1,024 transfers (including in-place compaction) allocates 0 bytes in tx_queue.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.bulk_net.events = Vec.with_capacity<BulkEvent>(n.to_u64())
+        })
+        assert bn_complete_all_zero_alloc(s, ids.view_of())
+        assert sim_bulk_queued_tx_count(s) == 0u64
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.bulk_net.tx_queue.is_empty() && st.bulk_net.tx_head == 0u64
+        })
+        let evs: Vec<BulkEvent> = Vec.filled<BulkEvent>(n.to_u64(), bulk_event_empty())
+        assert Net.bulk_poll(mut evs.view_of_mut()) == n
+        let k: u64 = 0u64
+        while k < n.to_u64() {
+            let ev: BulkEvent = evs[k]
+            assert ev.id == ids[k] && ev.peer_id == k.to_u32() + 1u32
+            assert ev.kind == BULK_EVENT_TX_DONE && ev.status == BULK_STATUS_OK && ev.len == 192u32 && ev.channel == 17u32
+            k += 1u64
+        }
+
+        // 2. Single-ID cancel path is also zero-alloc with pre-reserved events.
+        let cids: Vec<u64> = Vec.with_capacity<u64>(128u64)
+        let ci: u32 = 0u32
+        while ci < 128u32 {
+            let id: u64 = Net.bulk_send_player(ci + 1u32, 17u32, 1u8, 0u32, card)
+            assert id != 0u64
+            cids.push(id)
+            ci += 1u32
+        }
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.bulk_net.events = Vec.with_capacity<BulkEvent>(128u64)
+        })
+        assert bn_cancel_all_zero_alloc(s, cids.view_of())
+        assert sim_bulk_queued_tx_count(s) == 0u64
+
+        // 3. Out-of-order completion, link_stats, dim-change in-place compaction, and direct tx_queue.clear() safety.
+        let a: u64 = Net.bulk_send_player(1u32, 17u32, 0u8, BULK_FLAG_CANCEL_ON_DIM, "aaa")
+        let b: u64 = Net.bulk_send_player(1u32, 17u32, 0u8, 0u32, "bb")
+        let c: u64 = Net.bulk_send_player(1u32, 17u32, 0u8, BULK_FLAG_CANCEL_ON_DIM, "cccc")
+        assert sim_bulk_complete_tx(s, a, BULK_STATUS_OK)
+        assert !sim_bulk_complete_tx(s, a, BULK_STATUS_OK)
+        assert sim_bulk_queued_tx_count(s) == 2u64
+        let ls: NetLinkStats = Net.link_stats(1u32)
+        assert ls.queued_bytes == 6u64 && ls.active_streams == 2u32
+        assert sim_bulk_change_peer_dim(s, 1u32, -1i32) == 1u32
+        assert sim_bulk_queued_tx_count(s) == 1u64
+        assert !sim_bulk_complete_tx(s, c, BULK_STATUS_OK)
+        assert sim_bulk_complete_tx(s, b, BULK_STATUS_OK)
+        assert sim_bulk_queued_tx_count(s) == 0u64
+
+        // Direct tx_queue.clear() while tx_head > 0 stays safe.
+        let d1: u64 = Net.bulk_send_player(1u32, 17u32, 0u8, 0u32, "x")
+        let _d2: u64 = Net.bulk_send_player(1u32, 17u32, 0u8, 0u32, "y")
+        assert sim_bulk_complete_tx(s, d1, BULK_STATUS_OK)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.bulk_net.tx_head == 1u64
+            st.bulk_net.tx_queue.clear()
+        })
+        assert sim_bulk_queued_tx_count(s) == 0u64
+        let d3: u64 = Net.bulk_send_player(1u32, 17u32, 0u8, 0u32, "z")
+        assert sim_bulk_queued_tx_count(s) == 1u64
+        assert sim_bulk_complete_tx(s, d3, BULK_STATUS_OK)
+        assert sim_bulk_queued_tx_count(s) == 0u64
+    }
+}

@@ -453,6 +453,8 @@ pub struct SimBulkNetState {
     pub denied_rects: Vec<BulkDeniedRect>
     /// Queued outbound transfers.
     pub tx_queue: Vec<SimBulkTx>
+    /// Head cursor of the first live entry in `tx_queue` (compacted in place).
+    priv tx_head: u64
     /// Completed inbound payloads awaiting `Net.bulk_take`.
     pub rx_blobs: Vec<SimBulkRx>
     /// Pending FIFO `BulkEvent` notifications.
@@ -472,6 +474,7 @@ pub fn SimBulkNetState.new() -> SimBulkNetState {
         denied_dims: Vec.new<i32>(),
         denied_rects: Vec.new<BulkDeniedRect>(),
         tx_queue: Vec.new<SimBulkTx>(),
+        tx_head: 0u64,
         rx_blobs: Vec.new<SimBulkRx>(),
         events: Vec.new<BulkEvent>(),
     }
@@ -542,6 +545,7 @@ priv fn sim_bulk_send_locked(
     if !sim_bulk_peer_has_locked(bn, peer_id, channel) {
         return 0u64
     }
+    bn.tx_head = sim_bulk_tx_head_of(bn)
     let id: u64 = bn.next_tx_id
     bn.next_tx_id += 1u64
     bn.tx_queue.push(SimBulkTx {
@@ -555,10 +559,70 @@ priv fn sim_bulk_send_locked(
     id
 }
 
-priv fn sim_bulk_cancel_locked(mut bn: SimBulkNetState, id: u64) -> bool {
-    let any: bool = false
+priv const SIM_BULK_TX_COMPACT_MIN: u64 = 64u64
+
+@budget(max_heap_allocs: 0)
+priv fn sim_bulk_tx_empty() -> SimBulkTx {
+    SimBulkTx { id: 0u64, peer_id: 0u32, channel: 0u32, priority: 0u8, flags: 0u32, data: Vec.new<u8>() }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_bulk_tx_head_of(bn: SimBulkNetState) -> u64 {
+    if bn.tx_head <= bn.tx_queue.len() { bn.tx_head } else { 0u64 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_bulk_tx_compact_locked(mut bn: SimBulkNetState) {
+    let cur_len: u64 = bn.tx_queue.len()
+    if bn.tx_head >= cur_len {
+        bn.tx_queue.clear()
+        bn.tx_head = 0u64
+    } else if bn.tx_head >= SIM_BULK_TX_COMPACT_MIN && bn.tx_head * 2u64 >= cur_len {
+        let h: u64 = bn.tx_head
+        let rem: u64 = cur_len - h
+        let k: u64 = 0u64
+        while k < rem {
+            let mv: SimBulkTx = std.mem.replace<SimBulkTx>(mut bn.tx_queue[h + k], sim_bulk_tx_empty())
+            bn.tx_queue[k] = move mv
+            k += 1u64
+        }
+        while bn.tx_queue.len() > rem {
+            let _ = bn.tx_queue.pop() ?? sim_bulk_tx_empty()
+        }
+        bn.tx_head = 0u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_bulk_tx_take_by_id_locked(mut bn: SimBulkNetState, id: u64) -> Option<SimBulkTx> {
     if id == 0u64 {
-        let i: u64 = 0u64
+        return .None
+    }
+    let head: u64 = sim_bulk_tx_head_of(bn)
+    bn.tx_head = head
+    let n: u64 = bn.tx_queue.len()
+    let i: u64 = head
+    while i < n {
+        if bn.tx_queue[i].id == id {
+            let hit: Option<SimBulkTx> = if i == head {
+                let item: SimBulkTx = std.mem.replace<SimBulkTx>(mut bn.tx_queue[head], sim_bulk_tx_empty())
+                bn.tx_head = head + 1u64
+                .Some(move item)
+            } else {
+                try { .Some(bn.tx_queue.remove(i)?) } catch { std.NotFound { .. } => .None }
+            }
+            sim_bulk_tx_compact_locked(mut bn)
+            return hit
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn sim_bulk_cancel_locked(mut bn: SimBulkNetState, id: u64) -> bool {
+    if id == 0u64 {
+        let any: bool = false
+        let i: u64 = sim_bulk_tx_head_of(bn)
         while i < bn.tx_queue.len() {
             bn.events.push(BulkEvent {
                 id: bn.tx_queue[i].id,
@@ -573,18 +637,11 @@ priv fn sim_bulk_cancel_locked(mut bn: SimBulkNetState, id: u64) -> bool {
             i += 1u64
         }
         bn.tx_queue.clear()
+        bn.tx_head = 0u64
         return any
     }
-    let kept: Vec<SimBulkTx> = Vec.with_capacity<SimBulkTx>(bn.tx_queue.len())
-    let old: Vec<SimBulkTx> = std.mem.replace<Vec<SimBulkTx>>(mut bn.tx_queue, Vec.new<SimBulkTx>())
-    let n: u64 = old.len()
-    let i: u64 = 0u64
-    while i < n {
-        let item: SimBulkTx = std.mem.replace<SimBulkTx>(
-            mut old[i],
-            SimBulkTx { id: 0u64, peer_id: 0u32, channel: 0u32, priority: 0u8, flags: 0u32, data: Vec.new<u8>() },
-        )
-        if item.id == id && !any {
+    match sim_bulk_tx_take_by_id_locked(mut bn, id) {
+        .Some(item) => {
             bn.events.push(BulkEvent {
                 id: item.id,
                 peer_id: item.peer_id,
@@ -594,14 +651,10 @@ priv fn sim_bulk_cancel_locked(mut bn: SimBulkNetState, id: u64) -> bool {
                 reserved: 0u16,
                 len: item.data.len().to_u32(),
             })
-            any = true
-        } else {
-            kept.push(move item)
-        }
-        i += 1u64
+            true
+        },
+        .None => false,
     }
-    bn.tx_queue = move kept
-    any
 }
 
 priv fn sim_bulk_poll_locked(mut bn: SimBulkNetState, max_n: u64) -> Vec<BulkEvent> {
@@ -657,7 +710,7 @@ priv fn sim_bulk_take_locked(mut bn: SimBulkNetState, id: u64, out_len: u64) -> 
 priv fn sim_bulk_link_stats_locked(bn: SimBulkNetState, peer_id: u32) -> NetLinkStats {
     let queued: u64 = 0u64
     let active: u32 = 0u32
-    let i: u64 = 0u64
+    let i: u64 = sim_bulk_tx_head_of(bn)
     while i < bn.tx_queue.len() {
         if bn.tx_queue[i].peer_id == peer_id {
             queued += bn.tx_queue[i].data.len()
@@ -874,16 +927,8 @@ pub fn sim_bulk_complete_tx(
     status: u8,
 ) -> bool {
     std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-        let found: bool = false
-        let old: Vec<SimBulkTx> = std.mem.replace<Vec<SimBulkTx>>(mut st.bulk_net.tx_queue, Vec.new<SimBulkTx>())
-        let kept: Vec<SimBulkTx> = Vec.with_capacity<SimBulkTx>(old.len())
-        let i: u64 = 0u64
-        while i < old.len() {
-            let item: SimBulkTx = std.mem.replace<SimBulkTx>(
-                mut old[i],
-                SimBulkTx { id: 0u64, peer_id: 0u32, channel: 0u32, priority: 0u8, flags: 0u32, data: Vec.new<u8>() },
-            )
-            if item.id == id && !found {
+        match sim_bulk_tx_take_by_id_locked(mut st.bulk_net, id) {
+            .Some(item) => {
                 st.bulk_net.events.push(BulkEvent {
                     id: item.id,
                     peer_id: item.peer_id,
@@ -893,14 +938,10 @@ pub fn sim_bulk_complete_tx(
                     reserved: 0u16,
                     len: item.data.len().to_u32(),
                 })
-                found = true
-            } else {
-                kept.push(move item)
-            }
-            i += 1u64
+                true
+            },
+            .None => false,
         }
-        st.bulk_net.tx_queue = move kept
-        found
     })
 }
 
@@ -920,14 +961,11 @@ pub fn sim_bulk_change_peer_dim(
             pi += 1u64
         }
         let cancelled: u32 = 0u32
-        let old: Vec<SimBulkTx> = std.mem.replace<Vec<SimBulkTx>>(mut st.bulk_net.tx_queue, Vec.new<SimBulkTx>())
-        let kept: Vec<SimBulkTx> = Vec.with_capacity<SimBulkTx>(old.len())
-        let i: u64 = 0u64
-        while i < old.len() {
-            let item: SimBulkTx = std.mem.replace<SimBulkTx>(
-                mut old[i],
-                SimBulkTx { id: 0u64, peer_id: 0u32, channel: 0u32, priority: 0u8, flags: 0u32, data: Vec.new<u8>() },
-            )
+        let n: u64 = st.bulk_net.tx_queue.len()
+        let i: u64 = sim_bulk_tx_head_of(st.bulk_net)
+        let write: u64 = 0u64
+        while i < n {
+            let item: SimBulkTx = std.mem.replace<SimBulkTx>(mut st.bulk_net.tx_queue[i], sim_bulk_tx_empty())
             if item.peer_id == peer_id && (item.flags & BULK_FLAG_CANCEL_ON_DIM) != 0u32 {
                 st.bulk_net.events.push(BulkEvent {
                     id: item.id,
@@ -940,11 +978,15 @@ pub fn sim_bulk_change_peer_dim(
                 })
                 cancelled += 1u32
             } else {
-                kept.push(move item)
+                st.bulk_net.tx_queue[write] = move item
+                write += 1u64
             }
             i += 1u64
         }
-        st.bulk_net.tx_queue = move kept
+        while st.bulk_net.tx_queue.len() > write {
+            let _ = st.bulk_net.tx_queue.pop() ?? sim_bulk_tx_empty()
+        }
+        st.bulk_net.tx_head = 0u64
         cancelled
     })
 }
@@ -952,7 +994,7 @@ pub fn sim_bulk_change_peer_dim(
 /// Returns the number of queued simulated outbound bulk transfers in `SimHost`.
 pub fn sim_bulk_queued_tx_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
     std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
-        st.bulk_net.tx_queue.len()
+        st.bulk_net.tx_queue.len() - sim_bulk_tx_head_of(st.bulk_net)
     })
 }
 
