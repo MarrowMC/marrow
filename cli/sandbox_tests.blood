@@ -1279,3 +1279,43 @@ test "issue_2224_sandbox_fuse_timeout_diagnostics_and_db_status" {
         assert is_valid_json_text(fuse_format_error_json(error, .Some(gd)))
     }
 }
+
+test "sandbox_allows_multiline_double_quoted_string_and_keeps_line_tracking" {
+    // 1. Valid multiline double-quoted string (including CRLF and blank line) passes.
+    let ok_src: str = "namespace litmus\npub fn on_init() {\n    let s: str = \"line1\nline2\r\n\nline4\"\n    let _ = s.len()\n}\n"
+    let v_ok: Vec<SandboxViolation> = Vec.new<SandboxViolation>()
+    let p1: u64 = 0u64
+    let l1: u64 = 1u64
+    assert sb_scan_code(ok_src, mut p1, mut l1, false, 0u32, "lib.blood", mut v_ok)
+    assert v_ok.len() == 0u64
+
+    // 2. Disallowed token after closing quote is still caught at the accurate line number.
+    let after_src: str = "namespace litmus\npub fn on_init() {\n    let s: str = \"line1\nline2\"\n    let _ = std.sys.Fs.exists(s)\n}\n"
+    let v_after: Vec<SandboxViolation> = Vec.new<SandboxViolation>()
+    let p2: u64 = 0u64
+    let l2: u64 = 1u64
+    let _ = sb_scan_code(after_src, mut p2, mut l2, false, 0u32, "lib.blood", mut v_after)
+    assert v_after.len() >= 1u64
+    assert v_after[0u64].line == 5u64
+    assert v_after[0u64].rule != "unterminated_literal"
+
+    // 3. Disallowed token inside ${...} interpolation on a later line is still caught.
+    let interp_src: str = "namespace litmus\npub fn on_init() {\n    let s: str = \"line1\n$${std.sys.Env.var(\"X\")}\"\n    let _ = s.len()\n}\n"
+    let v_interp: Vec<SandboxViolation> = Vec.new<SandboxViolation>()
+    let p3: u64 = 0u64
+    let l3: u64 = 1u64
+    let _ = sb_scan_code(interp_src, mut p3, mut l3, false, 0u32, "lib.blood", mut v_interp)
+    assert v_interp.len() >= 1u64
+    assert v_interp[0u64].line == 4u64
+    assert v_interp[0u64].rule != "unterminated_literal"
+
+    // 4. Genuinely unclosed double-quoted string reaching EOF is still rejected at start_line.
+    let bad_src: str = "namespace litmus\npub fn on_init() {\n    let s: str = \"line1\nline2\n"
+    let v_bad: Vec<SandboxViolation> = Vec.new<SandboxViolation>()
+    let p4: u64 = 0u64
+    let l4: u64 = 1u64
+    assert !sb_scan_code(bad_src, mut p4, mut l4, false, 0u32, "lib.blood", mut v_bad)
+    assert v_bad.len() == 1u64
+    assert v_bad[0u64].rule == "unterminated_literal"
+    assert v_bad[0u64].line == 3u64
+}

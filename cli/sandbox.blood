@@ -957,10 +957,6 @@ priv fn sb_scan_interp_string(
             pos += 1u64
             return true
         } else if c == '\n' {
-            if !multiline {
-                sb_push(mut out, "unterminated_literal", path, start_line, "unterminated string literal")
-                return false
-            }
             line += 1u64
             pos += 1u64
         } else {
