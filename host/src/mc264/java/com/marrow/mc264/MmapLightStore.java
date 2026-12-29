@@ -100,6 +100,7 @@ final class MmapLightStore implements AutoCloseable {
     private Page tail;
     private int position;
     private volatile boolean failed;
+    private boolean flushed;
     private boolean closed;
 
     MmapLightStore(MmapColdArena arena, boolean server) {
@@ -137,6 +138,7 @@ final class MmapLightStore implements AutoCloseable {
             page.data = mapped;
             if (LightAccelState.STATS) LightAccelState.mappedBytes.add(size);
         });
+        flushed = true;
     }
 
     @Override public synchronized void close() {
@@ -144,7 +146,7 @@ final class MmapLightStore implements AutoCloseable {
         closed = true;
         // Published slices retain the partial tail. Reserve one queue slot for the close barrier.
         tail = null;
-        if (writer.getTaskCount() != 0) writer.execute(() -> arena.sealLight(server, generation));
+        if (flushed) writer.execute(() -> arena.sealLight(server, generation));
         writer.shutdown();
     }
 }
