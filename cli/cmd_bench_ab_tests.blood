@@ -6648,6 +6648,61 @@ test "bench_ab_resume_records_and_checks_bridge_digest" {
     }
 }
 
+test "issue_3953_bench_ab_dry_run_json_single_and_multi_cell" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> = std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer std.sync.Shared.release_mutex(move out_cap)
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> = std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer std.sync.Shared.release_mutex(move err_cap)
+
+    provide { BabCaptureBothStdio(out_cap, err_cap), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, sys.SysC } {
+        // 1. Single-cell stays a single valid JSON object.
+        assert cmd_bench_ab(["--dry-run", "--arm", "L", "--machine", "adais", "--res", "640x360", "--windowed", "--json"]) == 0i32
+        let one: str = bab_test_take(out_cap)
+        let _ = bab_test_take(err_cap)
+        assert is_valid_json_text(one)
+        let c1: std.json.Cursor = std.json.Cursor.new(one)
+        let k1: bool = try { c1.kind()? is .Object } catch { std.json.Bad { .. } => false }
+        assert k1
+
+        // 2. Multi-arm x multi-res (2 x 2 = 4 cells) produces one valid JSON array in arm/res order.
+        assert cmd_bench_ab(["--dry-run", "--arms", "L,M", "--machine", "adais", "--res", "640x360,960x540", "--windowed", "--rd", "6", "--runs", "2", "--frames", "600", "--warmup", "120", "--heap-mb", "2048", "--json"]) == 0i32
+        let four: str = bab_test_take(out_cap)
+        let _ = bab_test_take(err_cap)
+        assert is_valid_json_text(four)
+        let it: std.json.Cursor = std.json.Cursor.new(four)
+        let is_arr: bool = try { it.kind()? is .Array } catch { std.json.Bad { .. } => false }
+        assert is_arr
+        let want_arms: [str; 4] = ["L", "L", "M", "M"]
+        let want_w: [u64; 4] = [640u64, 960u64, 640u64, 960u64]
+        let want_h: [u64; 4] = [360u64, 540u64, 360u64, 540u64]
+        let count: u64 = 0u64
+        loop {
+            let eo: Option<std.json.Cursor> = try { it.next_elem()? } catch { std.json.Bad { .. } => { assert false; return } }
+            let .Some(el) = eo else { break }
+            assert count < 4u64
+            let arm_s: str = try { el.field("arm")?.as_str()? } catch { std.json.Bad { .. } => { assert false; return } }
+            let w_v: u64 = try { el.field("width")?.as_u64()? } catch { std.json.Bad { .. } => { assert false; return } }
+            let h_v: u64 = try { el.field("height")?.as_u64()? } catch { std.json.Bad { .. } => { assert false; return } }
+            let has_warn: bool = try { el.field("warnings")?.kind()? is .Array } catch { std.json.Bad { .. } => false }
+            assert arm_s == want_arms[count]
+            assert w_v == want_w[count] && h_v == want_h[count]
+            assert has_warn
+            count += 1u64
+        }
+        assert count == 4u64
+
+        // 3. Multi-arm single-res and single-arm multi-res are also valid 2-element JSON arrays.
+        assert cmd_bench_ab(["--dry-run", "--arms", "L,M", "--machine", "adais", "--res", "640x360", "--windowed", "--json"]) == 0i32
+        let two_a: str = bab_test_take(out_cap)
+        let _ = bab_test_take(err_cap)
+        assert is_valid_json_text(two_a) && two_a.trim().starts_with("[")
+
+        assert cmd_bench_ab(["--dry-run", "--arm", "L", "--machine", "adais", "--res", "640x360,960x540", "--windowed", "--json"]) == 0i32
+        let two_r: str = bab_test_take(out_cap)
+        let _ = bab_test_take(err_cap)
+        assert is_valid_json_text(two_r) && two_r.trim().starts_with("[")
+    }
+}
 test "bench_ab_mc264_arms_l_and_m_dry_run_and_receipt_validation" {
     assert bench_ab_parse_arm("L") == .Ok(BenchAbArm.L)
     assert bench_ab_parse_arm("m") == .Ok(BenchAbArm.M)

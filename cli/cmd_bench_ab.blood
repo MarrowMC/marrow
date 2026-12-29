@@ -13020,6 +13020,27 @@ priv fn bab_format_dry_run_java_label(slot: BenchAbJavaSlot, java_override: Opti
     "Java slot ${slot_name}"
 }
 
+/// Formats one or more dry-run plan JSON objects as a single valid JSON document.
+/// Single-cell plans stay a bare JSON object for backwards compatibility; multi-cell
+/// plans are emitted as a JSON array in arm/resolution order (#3953).
+priv fn bab_format_dry_run_plans_json(plans: [str]) -> str {
+    if plans.len() == 1u64 {
+        return plans[0u64].clone()
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte('[')
+    let i: u64 = 0u64
+    while i < plans.len() {
+        if i > 0u64 { out.push_byte(',') }
+        out.push_byte('\n')
+        out.push_str(plans[i])
+        i += 1u64
+    }
+    if plans.len() > 0u64 { out.push_byte('\n') }
+    out.push_byte(']')
+    bytes_to_str_lossy(out)
+}
+
 priv fn bab_print_dry_run(p: BenchAbLaunchPlan, java_override: Option<str>, runs: u32, as_json: bool) needs { std.sys.Stdio } {
     if as_json {
         out_line(bab_format_plan_json(p))
@@ -13304,6 +13325,7 @@ pub fn cmd_bench_ab(args: [str]) -> i32 needs {
                 ni += 1u64
             }
         }
+        let json_plans: Vec<str> = Vec.new<str>()
         let ai: u64 = 0u64
         while ai < arms.len() {
             let ov: Option<BenchAbRuntimeOverride> = bab_find_override(paired.overrides, arms[ai])
@@ -13364,10 +13386,17 @@ pub fn cmd_bench_ab(args: [str]) -> i32 needs {
                         pni += 1u64
                     }
                 }
-                bab_print_dry_run(plan, opts.java_exe, opts.runs, opts.as_json)
+                if opts.as_json {
+                    json_plans.push(bab_format_plan_json(plan))
+                } else {
+                    bab_print_dry_run(plan, opts.java_exe, opts.runs, false)
+                }
                 ri += 1u64
             }
             ai += 1u64
+        }
+        if opts.as_json {
+            out_line(bab_format_dry_run_plans_json(json_plans.view_of()))
         }
         return 0i32
     }
