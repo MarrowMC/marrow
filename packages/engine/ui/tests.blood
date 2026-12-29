@@ -2314,3 +2314,34 @@ test "slot_ex QuickCraft drag splitting, single-click deferral, double-click, an
     begin_frame_logical(mut ctx, 320i32, 200i32, 1.0f32, 18.0f32, 28.0f32, false, false, 0.0f32)
     assert slot_ex(mut ctx, "s0", marrow.item_view_empty(), r0, 0u8).action == marrow.SlotAction.None
 }
+
+test "issue_2653_settle_focus_order_syncs_node_focused_on_shift_tab_and_wrap" {
+    let ctx: UiContext = UiContext.new()
+    let ra: marrow.Rect = marrow.rect(10.0f32, 10.0f32, 80.0f32, 20.0f32)
+    let rb: marrow.Rect = marrow.rect(10.0f32, 40.0f32, 80.0f32, 20.0f32)
+
+    // Frame 0: Tab -> first; Frame 1: Tab -> second; Frame 2: Shift+Tab -> first (earlier node);
+    // Frame 3: Tab -> second; Frame 4: Tab -> wraps to first (earlier node).
+    let step: u64 = 0u64
+    while step < 5u64 {
+        begin_frame(mut ctx, 320i32, 200i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+        push_key_input(mut ctx, input.KEY_TAB)
+        set_shift_down(mut ctx, step == 2u64)
+        let _a: bool = button(mut ctx, "first", "First", ra)
+        let _b: bool = button(mut ctx, "second", "Second", rb)
+        settle_focus_order(mut ctx)
+        let json: str = encode_tree_json(ctx)
+        if step == 0u64 || step == 2u64 || step == 4u64 {
+            assert ctx.focused_id == "first"
+            assert ctx.nodes[0u64].focused && !ctx.nodes[1u64].focused
+            assert json.contains("\"focused_id\":\"first\"")
+            assert json.contains("\"focused\":true")
+        } else {
+            assert ctx.focused_id == "second"
+            assert !ctx.nodes[0u64].focused && ctx.nodes[1u64].focused
+            assert json.contains("\"focused_id\":\"second\"")
+            assert json.contains("\"focused\":true")
+        }
+        step += 1u64
+    }
+}

@@ -4049,6 +4049,19 @@ priv fn focus_pick_survivor(ctx: UiContext, gone_id: str, backwards: bool) -> st
 /// (or advances on an unconsumed `Tab`) focus when a tracked focused widget was not
 /// drawn this frame. Called automatically at the start of `begin_frame`.
 pub fn settle_focus_order(mut ctx: UiContext) {
+    settle_focus_order_inner(mut ctx)
+    let has_focus: bool = ctx.focused_id.len() > 0u64
+    let i: u64 = 0u64
+    while i < ctx.nodes.len() {
+        let want: bool = has_focus && ctx.nodes[i].id == ctx.focused_id
+        if ctx.nodes[i].focused != want {
+            ctx.nodes[i].focused = want
+        }
+        i += 1u64
+    }
+}
+
+priv fn settle_focus_order_inner(mut ctx: UiContext) {
     if ctx.tab_wrap_back_target {
         ctx.tab_wrap_back_target = false
         if !focus_order_contains(ctx.focus_order.view_of(), ctx.focused_id) {
