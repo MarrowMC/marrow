@@ -181,3 +181,36 @@ test "service_bus_issue_2737_topic_limit_is_per_slot_and_total" {
         assert Core.service_subscribe(9999u64, true)
     }
 }
+
+test "service_bus_issue_2739_emit_skips_publishing_slot" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let topic: u64 = service_hash("demo.ready")
+    sim_add_topic_reply(s, topic, 3u32, 1u16, "A")
+    sim_add_topic_reply(s, topic, 5u32, 1u16, "B")
+    provide { SimHost(s) } {
+        // Third-party slot 7 receives both 9-byte frames.
+        sim_set_active_mod_slot(s, 7u16)
+        let both: [u8; 18] = [0u8; 18]
+        assert Core.service_emit(topic, 1u16, "go", mut both) == 18i64
+
+        // Publishing slot 3 skips its own canned reply and receives only slot 5 (9 bytes).
+        sim_set_active_mod_slot(s, 3u16)
+        let tiny: [u8; 4] = [0u8; 4]
+        assert Core.service_emit(topic, 1u16, "go", mut tiny) == SERVICE_ERR_TOO_SMALL
+        assert service_needed_len(tiny) == 9u32
+        let one: [u8; 9] = [0u8; 9]
+        assert Core.service_emit(topic, 1u16, "go", mut one) == 9i64
+        let cur: u64 = 0u64
+        assert decode_service_emit_next(one, mut cur) == .Some((5u32, 8u64, 9u64))
+        assert one[8u64] == 'B'
+        assert decode_service_emit_next(one, mut cur) is .None
+
+        // Publishing slot 5 receives only slot 3 (9 bytes).
+        sim_set_active_mod_slot(s, 5u16)
+        assert Core.service_emit(topic, 1u16, "go", mut one) == 9i64
+        let cur2: u64 = 0u64
+        assert decode_service_emit_next(one, mut cur2) == .Some((3u32, 8u64, 9u64))
+        assert one[8u64] == 'A'
+    }
+}

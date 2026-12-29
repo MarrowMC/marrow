@@ -853,11 +853,13 @@ pub fn sim_service_emit_locked(mut st: SimState, topic_hash: u64, op: u16, paylo
         op: op
         req: sbs_clone_bytes(payload)
     })
+    let caller_slot: u32 = st.active_mod_slot.to_u32()
     let total: u64 = 0u64
     let overflow: bool = false
     let i: u64 = 0u64
     while i < st.service_bus.topic_replies.len() {
         let tr_match: bool = st.service_bus.topic_replies[i].topic_hash == topic_hash
+            && st.service_bus.topic_replies[i].subscriber_slot != caller_slot
             && (st.service_bus.topic_replies[i].wildcard_op || st.service_bus.topic_replies[i].op == op)
         if tr_match {
             let rlen: u64 = st.service_bus.topic_replies[i].bytes.len()
