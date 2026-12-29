@@ -810,7 +810,9 @@ pub fn sim_cancel_jobs_by_flags(s: std.sync.Shared<std.sync.Mutex<SimState>>, fl
 
 /// Simulates a world change or unload on `SimHost`: cancels `JOB_FLAG_CANCEL_ON_WORLD` and
 /// `JOB_FLAG_CANCEL_ON_DIM` jobs and clears all persistent `on_job` state handles (invalidating
-/// any in-flight lease). Returns the number of cancelled jobs.
+/// any in-flight lease). Because `std.hot` drops require the concrete box type, idle non-zero
+/// handles are moved into `SimState.job_state_retired` for reclamation via
+/// `sim_drop_retired_job_states` or `sim_drain_job_state_handles`. Returns the number of cancelled jobs.
 pub fn sim_jobs_on_world_change(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u32 {
     let n: u32 = sim_cancel_jobs_by_flags(s, JOB_FLAG_CANCEL_ON_WORLD | JOB_FLAG_CANCEL_ON_DIM)
     sim_reset_all_job_states(s)

@@ -900,6 +900,62 @@ test "job_state_world_change_rejects_stale_overlapping_lease" {
     }
 }
 
+test "job_state_world_change_retires_idle_handles_for_typed_drop" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    provide { SimHost(sim) } {
+        // Idle box evicted on world change is retained in job_state_retired and freed via typed drop.
+        let .Some(old) = job_state_init<u64>(77u64) else { assert false; return }
+        let h: u64 = old.handle
+        job_state_release<u64>(move old)
+        let _ = sim_jobs_on_world_change(sim)
+        assert job_state_try_claim<u64>() is .Missing
+        assert sim_drop_retired_job_states<u64>(sim) == 1u32
+        assert std.hot.try_box_into_inner<u64>(h) is .None
+        assert sim_drop_retired_job_states<u64>(sim) == 0u32
+        assert sim_drain_job_state_handles(sim).is_empty()
+
+        // Multi-slot, multi-type eviction preserves unmatched types until dropped with their own T.
+        sim_set_active_mod_slot(sim, 1u16)
+        let .Some(b1) = job_state_init<StateTestBox>(StateTestBox { count: 3u32, label_id: 9u64 }) else { assert false; return }
+        let h1: u64 = b1.handle
+        job_state_release<StateTestBox>(move b1)
+
+        sim_set_active_mod_slot(sim, 2u16)
+        let .Some(b2) = job_state_init<StateTestOther>(StateTestOther { flag: true }) else { assert false; return }
+        let h2: u64 = b2.handle
+        job_state_release<StateTestOther>(move b2)
+
+        let _ = sim_jobs_on_world_change(sim)
+        assert sim_drop_retired_job_states<StateTestBox>(sim) == 1u32
+        assert std.hot.try_box_claim<StateTestBox>(h1) is .Invalid
+        assert sim_drop_retired_job_states<StateTestOther>(sim) == 1u32
+        assert std.hot.try_box_claim<StateTestOther>(h2) is .Invalid
+        assert sim_drain_job_state_handles(sim).is_empty()
+
+        // Held (in-flight) lease is not retired on world change; job_state_release frees it once.
+        sim_set_active_mod_slot(sim, 0u16)
+        let .Some(live) = job_state_init<u64>(88u64) else { assert false; return }
+        job_state_release<u64>(move live)
+        let .Some(held) = job_state_claim<u64>(|| 0u64) else { assert false; return }
+        let held_h: u64 = held.handle
+        let _ = sim_jobs_on_world_change(sim)
+        assert sim_drain_job_state_handles(sim).is_empty()
+        job_state_release<u64>(move held)
+        assert std.hot.try_box_claim<u64>(held_h) is .Invalid
+
+        // Single-slot reset also retires an idle handle for explicit draining.
+        let .Some(single) = job_state_init<u64>(99u64) else { assert false; return }
+        let single_h: u64 = single.handle
+        job_state_release<u64>(move single)
+        sim_reset_job_state(sim, 0u16)
+        let drained: Vec<u64> = sim_drain_job_state_handles(sim)
+        assert drained.len() == 1u64 && drained[0u64] == single_h
+        assert std.hot.try_box_into_inner<u64>(drained[0u64]) == .Some(99u64)
+        assert sim_drain_job_state_handles(sim).is_empty()
+    }
+}
+
 /// Typed block-interaction, placement, break, or neighbor-change event snapshot.
 @derive(Copy, Eq)
 pub struct BlockEvent {

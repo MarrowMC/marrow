@@ -17345,8 +17345,21 @@ pub fn sim_set_active_mod_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, mod
     })
 }
 
+priv fn sim_retire_job_state_slot_locked(mut st: SimState, k: u64) {
+    let was_held: bool = st.job_state_held.remove(k) ?? false
+    let _: Option<u64> = st.job_state_lease_ids.remove(k)
+    if st.job_state_handles.remove(k) is .Some(h) {
+        // Only retire idle handles; an in-flight lease owner drops its own box on rejected release.
+        if !was_held && h != 0u64 {
+            st.job_state_retired.push(h)
+        }
+    }
+}
+
 /// Resets all in-memory state handles (shared, client, server, and job) for `mod_slot` back to `0`
-/// (simulating mod unload or reset).
+/// (simulating mod unload or reset). Any idle non-zero `on_job` state handle is moved into
+/// `SimState.job_state_retired` for typed cleanup via `sim_drop_retired_job_states` or
+/// `sim_drain_job_state_handles`.
 pub fn sim_reset_state_handle(s: std.sync.Shared<std.sync.Mutex<SimState>>, mod_slot: u16) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         let k: u64 = mod_slot.to_u64()
@@ -17354,9 +17367,7 @@ pub fn sim_reset_state_handle(s: std.sync.Shared<std.sync.Mutex<SimState>>, mod_
         let _: Option<u64> = st.client_state_handles.remove(k)
         let _: Option<u64> = st.server_state_handles.remove(k)
         let _: Option<u8> = st.state_mismatch_warned.remove(k)
-        let _: Option<u64> = st.job_state_handles.remove(k)
-        let _: Option<bool> = st.job_state_held.remove(k)
-        let _: Option<u64> = st.job_state_lease_ids.remove(k)
+        sim_retire_job_state_slot_locked(mut st, k)
     })
 }
 
@@ -17369,22 +17380,88 @@ pub fn sim_set_active_state_domain(s: std.sync.Shared<std.sync.Mutex<SimState>>,
 }
 
 /// Clears the persistent `on_job` state handle and any active lease for `mod_slot` on `SimHost`.
+/// If the slot held an idle non-zero handle, it is moved into `SimState.job_state_retired` for
+/// typed cleanup via `sim_drop_retired_job_states` or `sim_drain_job_state_handles`.
 pub fn sim_reset_job_state(s: std.sync.Shared<std.sync.Mutex<SimState>>, mod_slot: u16) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
-        let k: u64 = mod_slot.to_u64()
-        let _: Option<u64> = st.job_state_handles.remove(k)
-        let _: Option<bool> = st.job_state_held.remove(k)
-        let _: Option<u64> = st.job_state_lease_ids.remove(k)
+        sim_retire_job_state_slot_locked(mut st, mod_slot.to_u64())
     })
 }
 
 /// Clears all persistent `on_job` state handles and active leases across every slot on `SimHost`.
+/// Idle non-zero handles are moved into `SimState.job_state_retired` (in-flight leased handles are
+/// left to their owning `job_state_release` call) for typed cleanup via
+/// `sim_drop_retired_job_states` or `sim_drain_job_state_handles`.
 pub fn sim_reset_all_job_states(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let keys: Vec<u64> = st.job_state_handles.keys()
+        let i: u64 = 0u64
+        while i < keys.len() {
+            let k: u64 = keys[i]
+            let was_held: bool = st.job_state_held.lookup(k) ?? false
+            if !was_held {
+                let h: u64 = st.job_state_handles.lookup(k) ?? 0u64
+                if h != 0u64 {
+                    st.job_state_retired.push(h)
+                }
+            }
+            i += 1u64
+        }
         st.job_state_handles.clear()
         st.job_state_held.clear()
         st.job_state_lease_ids.clear()
     })
+}
+
+/// Removes and returns all idle non-zero `on_job` state handles retired by prior `SimHost` resets
+/// or `sim_jobs_on_world_change` calls so callers can reclaim them with `std.hot.try_box_drop` or
+/// `std.hot.try_box_into_inner`.
+pub fn sim_drain_job_state_handles(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<u64> {
+    std.sync.Shared.with_mutex<SimState, Vec<u64>>(s, |mut st: SimState| -> Vec<u64> {
+        std.mem.take<Vec<u64>>(mut st.job_state_retired)
+    })
+}
+
+/// Drops every retired idle `on_job` `std.hot` box matching type `T` on `SimHost` and returns the
+/// number of boxes freed. Handles belonging to other types (or currently busy) remain in
+/// `SimState.job_state_retired` so multi-mod tests can call this once per state type.
+pub fn sim_drop_retired_job_states<T: std.Storable>(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u32 {
+    let pending: Vec<u64> = sim_drain_job_state_handles(s)
+    if pending.is_empty() {
+        return 0u32
+    }
+    let kept: Vec<u64> = []
+    let dropped: u32 = 0u32
+    let i: u64 = 0u64
+    while i < pending.len() {
+        let h: u64 = pending[i]
+        i += 1u64
+        if h == 0u64 {
+            continue
+        }
+        match std.hot.try_box_claim<T>(h) {
+            .Claimed { value } => {
+                let _: Option<T> = std.hot.try_box_put<T>(h, move value)
+                if std.hot.try_box_drop<T>(h) {
+                    dropped += 1u32
+                } else {
+                    kept.push(h)
+                }
+            },
+            .Busy => kept.push(h),
+            .Invalid => kept.push(h),
+        }
+    }
+    if !kept.is_empty() {
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            let j: u64 = 0u64
+            while j < kept.len() {
+                st.job_state_retired.push(kept[j])
+                j += 1u64
+            }
+        })
+    }
+    dropped
 }
 
 /// Sets `SimState.monotonic_ns` returned by `Core.monotonic_ns` on `SimHost`.
