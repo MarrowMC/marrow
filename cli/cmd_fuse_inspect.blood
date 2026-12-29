@@ -11766,6 +11766,163 @@ priv fn format_inspect_json(
     format_inspect_json_with_content(path, raw, digest_ok, mmap_us, verify_us, metrics, false)
 }
 
+priv const INSPECT_DEFAULT_ASSETS_LIMIT: u64 = 128u64
+priv const INSPECT_MAX_ASSETS_LIMIT: u64 = 4096u64
+priv const INSPECT_MAX_ASSET_VFS_ENTRIES: u64 = 262_144u64
+priv const INSPECT_USAGE: str = "usage: marrow inspect <file.clot|file.mcnt|file.marrow> [--content] [--members] [--assets [--prefix <p>] [--limit <N>] [--offset <N>]] [--json]"
+
+priv struct InspectAssetRef {
+    pub path: str
+    pub index: u32
+    pub entry: pack.AssetEntryView
+}
+
+priv struct InspectAssetPageItem {
+    pub index: u32
+    pub path: str
+    pub bytes: u32
+    pub flags: u32
+    pub blake3: str
+    pub selected: bool
+}
+
+priv struct InspectAssetPage {
+    pub total: u64
+    pub matching: u64
+    pub offset: u64
+    pub limit: u64
+    pub next_offset: Option<u64>
+    pub prefix: str
+    pub entries: Vec<InspectAssetPageItem>
+}
+
+priv fn inspect_asset_ref_cmp(a: InspectAssetRef, b: InspectAssetRef) -> Ordering {
+    if a.path < b.path {
+        .Less
+    } else if a.path > b.path {
+        .Greater
+    } else if a.index < b.index {
+        .Less
+    } else if a.index > b.index {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+priv fn inspect_clot_asset_vfs(raw: [u8], prefix: str, offset: u64, limit: u64) -> Result<InspectAssetPage, str> {
+    let total: u64 = pack.section_elem_count(raw, pack.SECT_ASSET_VFS).to_u64()
+    let sec: [u8] = pack.section_slice(raw, pack.SECT_ASSET_VFS)
+    if total > INSPECT_MAX_ASSET_VFS_ENTRIES {
+        return .Err("SECT_ASSET_VFS contains ${total} entries (limit ${INSPECT_MAX_ASSET_VFS_ENTRIES})")
+    }
+    if total * FUSE_ASSET_STRIDE_BYTES != sec.len() {
+        return .Err("malformed SECT_ASSET_VFS stride (${total} entries, ${sec.len()} bytes)")
+    }
+    let pfx_raw: [u8] = prefix
+    let matched: Vec<InspectAssetRef> = Vec.new<InspectAssetRef>()
+    let i: u64 = 0u64
+    while i < total {
+        let idx: u32 = i.to_u32()
+        let .Some(ev) = pack.asset_entry(raw, idx) else {
+            return .Err("SECT_ASSET_VFS entry ${i} is out of DATA_ARENA bounds")
+        }
+        let .Some(p_bytes) = pack.asset_path_slice(raw, ev) else {
+            return .Err("SECT_ASSET_VFS entry ${i} path is out of DATA_ARENA bounds")
+        }
+        if !std.bytes.is_valid_utf8(p_bytes) {
+            return .Err("SECT_ASSET_VFS entry ${i} path is not valid UTF-8")
+        }
+        if p_bytes.len() >= pfx_raw.len() && std.bytes.eq(p_bytes[0u64..pfx_raw.len()], pfx_raw) {
+            let .Ok { value: p_str } = (try std.text.from_utf8_slice(p_bytes)) else {
+                return .Err("SECT_ASSET_VFS entry ${i} path is not valid UTF-8")
+            }
+            matched.push(InspectAssetRef { path: move p_str, index: idx, entry: ev })
+        }
+        i += 1u64
+    }
+    matched.sort_by(inspect_asset_ref_cmp)
+    let matching: u64 = matched.len()
+    let entries: Vec<InspectAssetPageItem> = Vec.new<InspectAssetPageItem>()
+    let next_offset: Option<u64> = .None
+    if offset < matching {
+        let rem: u64 = matching - offset
+        let take: u64 = if limit < rem { limit } else { rem }
+        let end: u64 = offset + take
+        let pi: u64 = offset
+        while pi < end {
+            let r: InspectAssetRef = matched[pi]
+            let .Some(d_bytes) = pack.asset_data_slice(raw, r.entry) else {
+                return .Err("SECT_ASSET_VFS entry ${r.index} payload is out of DATA_ARENA bounds")
+            }
+            let b3: str = fmt_hex_bytes(std.hash.blake3(d_bytes))
+            let selected: bool = pack.lookup_asset_index(raw, r.path) == .Some(r.index)
+            entries.push(InspectAssetPageItem {
+                index: r.index
+                path: r.path.clone()
+                bytes: r.entry.data_len
+                flags: r.entry.flags
+                blake3: move b3
+                selected: selected
+            })
+            pi += 1u64
+        }
+        if end < matching {
+            next_offset = .Some(end)
+        }
+    }
+    .Ok(InspectAssetPage {
+        total: total
+        matching: matching
+        offset: offset
+        limit: limit
+        next_offset: next_offset
+        prefix: prefix.clone()
+        entries: move entries
+    })
+}
+
+priv fn format_inspect_asset_vfs_json(page: InspectAssetPage) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str("{\"total\":")
+    b.push_u64(page.total)
+    b.push_str(",\"matching\":")
+    b.push_u64(page.matching)
+    b.push_str(",\"offset\":")
+    b.push_u64(page.offset)
+    b.push_str(",\"limit\":")
+    b.push_u64(page.limit)
+    b.push_str(",\"next_offset\":")
+    match page.next_offset {
+        .Some(no) => b.push_u64(no),
+        .None => b.push_str("null"),
+    }
+    b.push_str(",\"prefix\":")
+    json_push_str(mut b, page.prefix)
+    b.push_str(",\"entries\":[")
+    let i: u64 = 0u64
+    while i < page.entries.len() {
+        if i > 0u64 { b.push_byte(',') }
+        let e: InspectAssetPageItem = page.entries[i]
+        b.push_str("{\"index\":")
+        b.push_u64(e.index.to_u64())
+        b.push_str(",\"path\":")
+        json_push_str(mut b, e.path)
+        b.push_str(",\"bytes\":")
+        b.push_u64(e.bytes.to_u64())
+        b.push_str(",\"flags\":")
+        b.push_u64(e.flags.to_u64())
+        b.push_str(",\"blake3\":")
+        json_push_str(mut b, e.blake3)
+        b.push_str(",\"selected\":")
+        b.push_str(if e.selected { "true" } else { "false" })
+        b.push_byte('}')
+        i += 1u64
+    }
+    b.push_str("]}")
+    bytes_to_str_lossy(b)
+}
+
 priv fn format_inspect_json_with_content(
     path: str,
     raw: [u8],
@@ -11774,6 +11931,19 @@ priv fn format_inspect_json_with_content(
     verify_us: f64,
     metrics: ClotSectionMetrics,
     include_content: bool,
+) -> str {
+    format_inspect_json_with_opts(path, raw, digest_ok, mmap_us, verify_us, metrics, include_content, "")
+}
+
+priv fn format_inspect_json_with_opts(
+    path: str,
+    raw: [u8],
+    digest_ok: bool,
+    mmap_us: f64,
+    verify_us: f64,
+    metrics: ClotSectionMetrics,
+    include_content: bool,
+    asset_vfs_json: str,
 ) -> str {
     let total: u64 = pack.total_bytes(raw)
     let mcount: u32 = pack.mod_count(raw)
@@ -11937,6 +12107,10 @@ priv fn format_inspect_json_with_content(
             jb.push_str("null")
         }
     }
+    if asset_vfs_json.len() > 0u64 {
+        jb.push_str(",\"asset_vfs\":")
+        jb.push_str(asset_vfs_json)
+    }
     jb.push_byte('}')
     bytes_to_str_lossy(jb)
 }
@@ -11962,13 +12136,13 @@ priv fn format_mmap_open_err(path: str, code: i64, exists: bool) -> str {
 priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, sys.SysC } {
     let want_json: bool = has_flag(args, "--json")
     if args.len() < 2u64 {
-        cli_err_out(want_json, "usage: marrow inspect <file.clot|file.mcnt|file.marrow> [--content] [--members] [--json]")
+        cli_err_out(want_json, INSPECT_USAGE)
         return 2u8
     }
     let hi: u64 = 1u64
     while hi < args.len() {
         if args[hi] == "-h" || args[hi] == "--help" {
-            out_line("usage: marrow inspect <file.clot|file.mcnt|file.marrow> [--content] [--members] [--json]")
+            out_line(INSPECT_USAGE)
             return 0u8
         }
         hi += 1u64
@@ -11977,6 +12151,11 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
     let as_json: bool = want_json
     let show_content: bool = false
     let show_members: bool = false
+    let show_assets: bool = false
+    let has_asset_filter: bool = false
+    let asset_prefix: str = ""
+    let asset_limit: u64 = INSPECT_DEFAULT_ASSETS_LIMIT
+    let asset_offset: u64 = 0u64
     let i: u64 = 1u64
     while i < args.len() {
         let a: str = args[i].clone()
@@ -11986,6 +12165,53 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
             show_content = true
         } else if a == "--members" {
             show_members = true
+        } else if a == "--assets" {
+            show_assets = true
+        } else if a == "--prefix" {
+            if i + 1u64 >= args.len() {
+                cli_err_out(want_json, "--prefix requires a value")
+                return 2u8
+            }
+            i += 1u64
+            let v: str = args[i].clone()
+            if fuse_has_control_chars(v) {
+                cli_err_out(want_json, "--prefix must not contain control characters")
+                return 2u8
+            }
+            asset_prefix = move v
+            has_asset_filter = true
+        } else if a == "--limit" {
+            if i + 1u64 >= args.len() {
+                cli_err_out(want_json, "--limit requires a value")
+                return 2u8
+            }
+            i += 1u64
+            match parse_u64_dec_opt(args[i]) {
+                .Some(v) if v >= 1u64 && v <= INSPECT_MAX_ASSETS_LIMIT => {
+                    asset_limit = v
+                    has_asset_filter = true
+                },
+                _ => {
+                    cli_err_out(want_json, "invalid --limit '${args[i]}' (expected integer in 1..=${INSPECT_MAX_ASSETS_LIMIT})")
+                    return 2u8
+                },
+            }
+        } else if a == "--offset" {
+            if i + 1u64 >= args.len() {
+                cli_err_out(want_json, "--offset requires a value")
+                return 2u8
+            }
+            i += 1u64
+            match parse_u64_dec_opt(args[i]) {
+                .Some(v) => {
+                    asset_offset = v
+                    has_asset_filter = true
+                },
+                .None => {
+                    cli_err_out(want_json, "invalid --offset '${args[i]}' (expected unsigned integer)")
+                    return 2u8
+                },
+            }
         } else if a.len() > 0u64 && a.byte(0u64) == '-' {
             cli_err_out(want_json, "unknown option '${a}' (run `marrow inspect --help`)")
             return 2u8
@@ -12000,6 +12226,10 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
         }
         i += 1u64
     }
+    if has_asset_filter && !show_assets {
+        cli_err_out(want_json, "--prefix, --limit, and --offset require --assets")
+        return 2u8
+    }
     if path.len() == 0u64 {
         cli_err_out(want_json, "missing <file.clot|file.mcnt|file.marrow>")
         return 2u8
@@ -12010,9 +12240,17 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
             cli_err_out(want_json, "--members is only supported for .marrow archives")
             return 2u8
         }
+        if show_assets {
+            cli_err_out(want_json, "--assets is only supported for .clot images")
+            return 2u8
+        }
         return cmd_inspect_mcnt(path, as_json)
     }
     if prim.has_ext_ci(path_raw, ".marrow") {
+        if show_assets {
+            cli_err_out(want_json, "--assets is only supported for .clot images")
+            return 2u8
+        }
         return cmd_inspect_marrow(path, as_json, show_members)
     }
     if show_members {
@@ -12073,8 +12311,24 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
     let verify_us: f64 = verify_ns.to_f64() / 1000.0f64
     let metrics: ClotSectionMetrics = inspect_clot_metrics(raw)
 
+    let asset_page_opt: Option<InspectAssetPage> = if show_assets {
+        match inspect_clot_asset_vfs(raw, asset_prefix, asset_offset, asset_limit) {
+            .Ok { value } => .Some(move value),
+            .Err { error } => {
+                cli_err_out(want_json, "invalid .clot asset VFS: ${error}")
+                return 1u8
+            },
+        }
+    } else {
+        .None
+    }
+
     if as_json {
-        out_line(format_inspect_json_with_content(path, raw, digest_ok, mmap_us, verify_us, metrics, show_content))
+        let av_json: str = match asset_page_opt {
+            .Some(page) => format_inspect_asset_vfs_json(page),
+            .None => "",
+        }
+        out_line(format_inspect_json_with_opts(path, raw, digest_ok, mmap_us, verify_us, metrics, show_content, av_json))
     } else {
         out_line(inspect_status_line(path, digest_ok, digest_err))
         out_line("  mc:      ${inspect_mc_version(raw) ?? "not recorded (no symbol table)"}")
@@ -12134,6 +12388,20 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
                 }
             } else {
                 out_line("content: none")
+            }
+        }
+        if asset_page_opt is .Some(page) {
+            let next_s: str = match page.next_offset {
+                .Some(no) => "${no}",
+                .None => "none",
+            }
+            out_line("asset_vfs: total=${page.total} matching=${page.matching} offset=${page.offset} limit=${page.limit} next_offset=${next_s} prefix=\"${page.prefix}\"")
+            let ai: u64 = 0u64
+            while ai < page.entries.len() {
+                let e: InspectAssetPageItem = page.entries[ai]
+                let sel_s: str = if e.selected { "true" } else { "false" }
+                out_line("  - ${e.path} (${e.bytes} B, flags=${e.flags}, blake3=${e.blake3}, index=${e.index}, selected=${sel_s})")
+                ai += 1u64
             }
         }
     }

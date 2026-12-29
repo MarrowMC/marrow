@@ -217,7 +217,7 @@ priv fn cli_build_command_catalog() -> Vec<CatCmd> {
         forwards_args: "",
         positionals: [cp("file", true, false)],
         subcommands: [],
-        flags: [cfb("--content"), cfb("--members"), cf_json(), cf_help()],
+        flags: [cfb("--content"), cfb("--members"), cfb("--assets"), cfx("--prefix", "", [], true, "string", [], false, ["--assets"], []), cfx("--limit", "", [], true, "integer", [], false, ["--assets"], []), cfx("--offset", "", [], true, "integer", [], false, ["--assets"], []), cf_json(), cf_help()],
         source_files: ["cli/cmd_fuse_inspect.blood"],
     })
     out.push(CatCmd {

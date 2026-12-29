@@ -1227,3 +1227,117 @@ test "cmd_inspect_marrow_members_single_pack_ordering_and_safety" {
         assert many_j.contains("1025 marrow.blood manifests (limit 1024)")
     }
 }
+
+test "cmd_inspect_clot_assets_pagination_rename_and_duplicates" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-inspect-assets-2432-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        assert fs_mkdir_all(base)
+
+        // Flag validation errors.
+        assert cmd_inspect(["inspect", "a.marrow", "--assets", "--json"]) == 2u8
+        assert install_capture_take(out_cap).contains("--assets is only supported for .clot images")
+        assert cmd_inspect(["inspect", "a.mcnt", "--assets"]) == 2u8
+        assert install_capture_take(err_cap).contains("--assets is only supported for .clot images")
+        assert cmd_inspect(["inspect", "a.clot", "--prefix", "assets/", "--json"]) == 2u8
+        assert install_capture_take(out_cap).contains("require --assets")
+        assert cmd_inspect(["inspect", "a.clot", "--assets", "--limit", "0", "--json"]) == 2u8
+        assert install_capture_take(out_cap).contains("invalid --limit")
+        assert cmd_inspect(["inspect", "a.clot", "--assets", "--limit", "4097", "--json"]) == 2u8
+        assert install_capture_take(out_cap).contains("invalid --limit")
+        assert cmd_inspect(["inspect", "a.clot", "--assets", "--offset", "nope", "--json"]) == 2u8
+        assert install_capture_take(out_cap).contains("invalid --offset")
+
+        // 1. Rename fixture: sprite bytes unchanged, path moves iris.png -> iris-b.png, mcmeta stays.
+        let sprite: [u8] = "SPRITE-BYTES-2432"
+        let sprite_b3: str = fmt_hex_bytes(std.hash.blake3(sprite))
+        let meta: [u8] = "{\"animation\":{\"frametime\":2}}"
+
+        let cb1: pack.ClotBuilder = pack.ClotBuilder.new()
+        cb1.add_asset("assets/studio-lab/textures/item/iris.png", sprite)
+        cb1.add_asset("assets/studio-lab/textures/item/iris.png.mcmeta", meta)
+        cb1.add_asset("assets/studio-lab/lang/en_us.json", "{}")
+        let p1: str = pjoin(base, "before.clot")
+        assert fs_write_bytes(p1, pack.ClotBuilder.finish(move cb1).view_of())
+
+        let cb2: pack.ClotBuilder = pack.ClotBuilder.new()
+        cb2.add_asset("assets/studio-lab/textures/item/iris-b.png", sprite)
+        cb2.add_asset("assets/studio-lab/textures/item/iris.png.mcmeta", meta)
+        cb2.add_asset("assets/studio-lab/lang/en_us.json", "{}")
+        let p2: str = pjoin(base, "after.clot")
+        assert fs_write_bytes(p2, pack.ClotBuilder.finish(move cb2).view_of())
+
+        // Default inspect keeps output small (no asset_vfs, integer assets preserved).
+        assert cmd_inspect(["inspect", p1.clone(), "--json"]) == 0u8
+        let def_j: str = install_capture_take(out_cap)
+        assert_valid_json_str(def_j)
+        assert def_j.contains("\"assets\":3") && !def_j.contains("\"asset_vfs\":")
+
+        assert cmd_inspect(["inspect", p1.clone(), "--assets", "--prefix", "assets/studio-lab/textures/", "--limit", "128", "--json"]) == 0u8
+        let j1: str = install_capture_take(out_cap)
+        assert_valid_json_str(j1)
+        assert j1.contains("\"assets\":3")
+        assert j1.contains("\"total\":3,\"matching\":2,\"offset\":0,\"limit\":128,\"next_offset\":null")
+        assert j1.contains("\"path\":\"assets/studio-lab/textures/item/iris.png\",\"bytes\":17,\"flags\":0,\"blake3\":\"${sprite_b3}\",\"selected\":true")
+        assert j1.contains("iris.png.mcmeta") && !j1.contains("en_us.json")
+
+        assert cmd_inspect(["inspect", p2.clone(), "--assets", "--prefix", "assets/studio-lab/textures/", "--json"]) == 0u8
+        let j2: str = install_capture_take(out_cap)
+        assert_valid_json_str(j2)
+        assert j2.contains("\"path\":\"assets/studio-lab/textures/item/iris-b.png\",\"bytes\":17,\"flags\":0,\"blake3\":\"${sprite_b3}\",\"selected\":true")
+        assert j2.contains("iris.png.mcmeta") && !j2.contains("\"iris.png\"")
+
+        // 2. Pagination with --limit and --offset (stable sorted path order).
+        assert cmd_inspect(["inspect", p1.clone(), "--assets", "--limit", "2", "--offset", "0", "--json"]) == 0u8
+        let pg0: str = install_capture_take(out_cap)
+        assert_valid_json_str(pg0)
+        assert pg0.contains("\"total\":3,\"matching\":3,\"offset\":0,\"limit\":2,\"next_offset\":2")
+        assert pg0.contains("en_us.json") && pg0.contains("iris.png\"") && !pg0.contains("iris.png.mcmeta")
+
+        assert cmd_inspect(["inspect", p1.clone(), "--assets", "--limit", "2", "--offset", "2", "--json"]) == 0u8
+        let pg1: str = install_capture_take(out_cap)
+        assert_valid_json_str(pg1)
+        assert pg1.contains("\"total\":3,\"matching\":3,\"offset\":2,\"limit\":2,\"next_offset\":null")
+        assert pg1.contains("iris.png.mcmeta")
+
+        assert cmd_inspect(["inspect", p1.clone(), "--assets", "--limit", "2", "--offset", "99", "--json"]) == 0u8
+        let pg_end: str = install_capture_take(out_cap)
+        assert_valid_json_str(pg_end)
+        assert pg_end.contains("\"next_offset\":null,\"prefix\":\"\",\"entries\":[]")
+
+        // Plain text output.
+        assert cmd_inspect(["inspect", p1.clone(), "--assets", "--prefix", "assets/studio-lab/textures/"]) == 0u8
+        let txt: str = install_capture_take(out_cap)
+        assert txt.contains("asset_vfs: total=3 matching=2 offset=0 limit=128 next_offset=none")
+        assert txt.contains("assets/studio-lab/textures/item/iris.png (17 B, flags=0, blake3=${sprite_b3}")
+
+        // 3. Repeated path marks only the lookup_asset-selected first row as selected:true.
+        let cb_dup: pack.ClotBuilder = pack.ClotBuilder.new()
+        cb_dup.add_asset("assets/demo/dup.txt", "first")
+        cb_dup.add_asset("assets/demo/dup.txt", "second")
+        let p_dup: str = pjoin(base, "dup.clot")
+        assert fs_write_bytes(p_dup, pack.ClotBuilder.finish(move cb_dup).view_of())
+        let b3_first: str = fmt_hex_bytes(std.hash.blake3("first"))
+        let b3_second: str = fmt_hex_bytes(std.hash.blake3("second"))
+        assert cmd_inspect(["inspect", p_dup, "--assets", "--json"]) == 0u8
+        let dj: str = install_capture_take(out_cap)
+        assert_valid_json_str(dj)
+        assert dj.contains("\"blake3\":\"${b3_first}\",\"selected\":true")
+        assert dj.contains("\"blake3\":\"${b3_second}\",\"selected\":false")
+        assert install_capture_take(err_cap).len() == 0u64
+    }
+}

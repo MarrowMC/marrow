@@ -133,6 +133,23 @@ pub struct ModEntryView {
     pub hooks_mask: u64
 }
 
+/// Decoded metadata for one indexed asset entry in `SECT_ASSET_VFS`.
+@derive(Copy, Eq)
+pub struct AssetEntryView {
+    /// Stored `xxh64(ns_path, 0)` lookup hash.
+    pub path_hash: u64
+    /// Byte offset of the asset path inside `SECT_DATA_ARENA`.
+    pub path_off: u32
+    /// Byte length of the asset path inside `SECT_DATA_ARENA`.
+    pub path_len: u32
+    /// Byte offset of the asset payload inside `SECT_DATA_ARENA`.
+    pub data_off: u64
+    /// Byte length of the asset payload inside `SECT_DATA_ARENA`.
+    pub data_len: u32
+    /// Per-entry `SECT_ASSET_VFS` flags word.
+    pub flags: u32
+}
+
 /// Decoded metadata for a pre-patched JVM class entry in `SECT_CLASS_PATCHES`.
 @derive(Copy, Eq)
 pub struct ClassPatchView {
@@ -1455,6 +1472,88 @@ pub fn asset_count(raw: [u8]) -> u32 {
         return 0u32
     }
     n
+}
+
+/// Returns the bounds-checked `AssetEntryView` at `SECT_ASSET_VFS` row `idx`, or `.None`
+/// when `idx` is out of range, the section stride is invalid, or its path or payload
+/// extends past `SECT_DATA_ARENA`.
+@budget(max_heap_allocs: 0)
+pub fn asset_entry(raw: [u8], idx: u32) -> Option<AssetEntryView> {
+    let n = section_elem_count(raw, SECT_ASSET_VFS).to_u64()
+    let i = idx.to_u64()
+    if i >= n {
+        return .None
+    }
+    let sec = section_slice(raw, SECT_ASSET_VFS)
+    if n * ASSET_STRIDE_BYTES != sec.len() {
+        return .None
+    }
+    let arena = section_slice(raw, SECT_DATA_ARENA)
+    let path_hash = std.bytes.load_u64_le(sec, i * 8u64)
+    let path_off = std.bytes.load_u32_le(sec, 8u64 * n + i * 4u64)
+    let path_len = std.bytes.load_u32_le(sec, 12u64 * n + i * 4u64)
+    let data_off = std.bytes.load_u64_le(sec, 16u64 * n + i * 8u64)
+    let data_len = std.bytes.load_u32_le(sec, 24u64 * n + i * 4u64)
+    let flags = std.bytes.load_u32_le(sec, 28u64 * n + i * 4u64)
+    let po = path_off.to_u64()
+    let pl = path_len.to_u64()
+    let dl = data_len.to_u64()
+    if po > arena.len() || pl > arena.len() - po || data_off > arena.len() || dl > arena.len() - data_off {
+        return .None
+    }
+    .Some(AssetEntryView {
+        path_hash: path_hash
+        path_off: path_off
+        path_len: path_len
+        data_off: data_off
+        data_len: data_len
+        flags: flags
+    })
+}
+
+/// Returns the raw path bytes inside `SECT_DATA_ARENA` for `entry`, or `.None` if out of bounds.
+@budget(max_heap_allocs: 0)
+pub fn asset_path_slice(raw: [u8], entry: AssetEntryView) -> Option<[u8]> from { raw } {
+    arena_slice_opt(raw, entry.path_off.to_u64(), entry.path_len.to_u64())
+}
+
+/// Returns the raw payload bytes inside `SECT_DATA_ARENA` for `entry`, or `.None` if out of bounds.
+@budget(max_heap_allocs: 0)
+pub fn asset_data_slice(raw: [u8], entry: AssetEntryView) -> Option<[u8]> from { raw } {
+    arena_slice_opt(raw, entry.data_off, entry.data_len.to_u64())
+}
+
+/// Returns the `SECT_ASSET_VFS` row index selected by `lookup_asset(raw, ns_path)`,
+/// or `.None` when absent or when the matching row's payload is out of bounds.
+@budget(max_heap_allocs: 0)
+pub fn lookup_asset_index(raw: [u8], ns_path: str) -> Option<u32> {
+    let n = section_elem_count(raw, SECT_ASSET_VFS).to_u64()
+    if n == 0u64 {
+        return .None
+    }
+    let sec = section_slice(raw, SECT_ASSET_VFS)
+    if n * ASSET_STRIDE_BYTES != sec.len() {
+        return .None
+    }
+    let arena = section_slice(raw, SECT_DATA_ARENA)
+    let target = std.hash.xxh64(ns_path, 0u64)
+    let pos = lower_bound_u64_hashes(sec, n, target)
+    while pos < n && std.bytes.load_u64_le(sec, pos * 8u64) == target {
+        let path_off = std.bytes.load_u32_le(sec, 8u64 * n + pos * 4u64).to_u64()
+        let path_len = std.bytes.load_u32_le(sec, 12u64 * n + pos * 4u64).to_u64()
+        if path_off <= arena.len() && path_len <= arena.len() - path_off {
+            if std.bytes.eq(arena[path_off..path_off + path_len], ns_path) {
+                let data_off = std.bytes.load_u64_le(sec, 16u64 * n + pos * 8u64)
+                let data_len = std.bytes.load_u32_le(sec, 24u64 * n + pos * 4u64).to_u64()
+                if data_off <= arena.len() && data_len <= arena.len() - data_off {
+                    return .Some(pos.to_u32())
+                }
+                return .None
+            }
+        }
+        pos += 1u64
+    }
+    .None
 }
 
 /// Looks up an asset by its `xxh64(ns_path, 0)` hash using `O(log N)` binary search.
@@ -3524,4 +3623,23 @@ test "clot builder rejects mismatched rgba8 texture lengths" {
     // Texture arena offset boundary check.
     assert validate_tex_rgba8(U32_MAX_U64, 1u32, 1u32, 4u64) == .Ok(4294967295u32)
     assert validate_tex_rgba8(4294967296u64, 1u32, 1u32, 4u64) == .Err(.LimitExceeded)
+}
+
+test "asset_entry and lookup_asset_index enumerate SECT_ASSET_VFS and pick first duplicate" {
+    let b = ClotBuilder.new()
+    b.add_asset("assets/demo/dup.txt", "first")
+    b.add_asset("assets/demo/dup.txt", "second")
+    b.add_asset("assets/demo/solo.txt", "only")
+    let .Ok(img) = b.finish_checked() else { assert false; return }
+    let raw = img.view_of()
+    assert asset_count(raw) == 3u32
+    assert asset_entry(raw, 3u32) is .None
+    let .Some(sel_dup) = lookup_asset_index(raw, "assets/demo/dup.txt") else { assert false; return }
+    let .Some(sel_ev) = asset_entry(raw, sel_dup) else { assert false; return }
+    let .Some(sel_data) = asset_data_slice(raw, sel_ev) else { assert false; return }
+    assert std.bytes.eq(sel_data, "first")
+    let .Some(sel_path) = asset_path_slice(raw, sel_ev) else { assert false; return }
+    assert std.bytes.eq(sel_path, "assets/demo/dup.txt")
+    assert sel_ev.flags == 0u32
+    assert lookup_asset_index(raw, "assets/demo/missing.txt") is .None
 }
