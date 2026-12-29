@@ -1838,6 +1838,66 @@ pub fn sim_player_clear_fire_locked(mut st: SimState, player_id: u32) -> bool {
     true
 }
 
+@budget(max_heap_allocs: 0)
+priv fn sim_encode_damage_mcp1(damage: u32) -> [u8; 48] {
+    let kb: [u8] = "minecraft:damage"
+    let out: [u8; 48] = [0u8; 48]
+    wire.put_u32_le(mut out, 0u64, SIM_MCP1_MAGIC)
+    wire.put_u16_le(mut out, 4u64, 1u16)
+    wire.put_u16_le(mut out, 6u64, 0u16)
+    wire.put_u32_le(mut out, 8u64, 1u32)
+    wire.put_u64_le(mut out, 12u64, std.hash.xxh64(kb, 0u64))
+    wire.put_u16_le(mut out, 20u64, 16u16)
+    out[22u64] = 0u8
+    out[23u64] = 0u8
+    wire.put_u32_le(mut out, 24u64, 4u32)
+    let i: u64 = 0u64
+    while i < 16u64 {
+        out[28u64 + i] = kb[i]
+        i += 1u64
+    }
+    wire.put_u32_le(mut out, 44u64, damage)
+    out
+}
+
+priv fn sim_refresh_damaged_meta_locked(mut st: SimState, base_meta: u32, next_dmg: u32) -> u32 {
+    if base_meta == META_ID_INVALID {
+        return META_ID_INVALID
+    }
+    let overlay: [u8; 48] = sim_encode_damage_mcp1(next_dmg)
+    if base_meta == META_ID_EMPTY {
+        return sim_intern_canonical_locked(mut st, overlay, COMPONENT_MAX_PATCH_BYTES)
+    }
+    if st.interned_components.contains(base_meta) {
+        let merged: u32 = sim_component_merge_locked(mut st, base_meta, overlay)
+        if merged != META_ID_INVALID {
+            return merged
+        }
+    }
+    // Opaque fixture meta_id (or base without an interned MCP1 patch): allocate a distinct
+    // meta_id carrying `minecraft:damage` while preserving any sibling SNBT or container entry.
+    let owned_snbt: Option<str> = match st.world_ops.interned_snbt.get_view(base_meta) {
+        .Some(sv) => .Some(sv.to_owned()),
+        .None => .None,
+    }
+    let cloned_cont: Option<SimItemContainer> = sim_clone_item_container_locked(st, base_meta)
+    let id: u32 = sim_alloc_meta_id(mut st)
+    if id == base_meta {
+        id = sim_alloc_meta_id(mut st)
+    }
+    if id == META_ID_INVALID {
+        return META_ID_INVALID
+    }
+    st.interned_components.insert(id, copy_slice_to_vec(overlay))
+    if owned_snbt is .Some(sv) {
+        st.world_ops.interned_snbt.insert(id, move sv)
+    }
+    if cloned_cont is .Some(cc) {
+        st.item_comp.containers.insert(id, move cc)
+    }
+    id
+}
+
 /// Applies simulated `WorldWrite.damage_player_item` on a locked `SimState`.
 pub fn sim_damage_player_item_locked(
     mut st: SimState,
@@ -1902,6 +1962,15 @@ pub fn sim_damage_player_item_locked(
         let updated: SimItemDetails = move old
         updated.details.damage = next_dmg
         st.player_item_details.insert(key, move updated)
+    }
+    let cur_sh: StackHandle = st.players[pi].inv[su]
+    let next_meta: u32 = sim_refresh_damaged_meta_locked(mut st, sim_stack_meta_id(cur_sh), next_dmg)
+    if next_meta != META_ID_INVALID {
+        st.players[pi].inv[su] = StackHandle {
+            key: cur_sh.key,
+            amount: cur_sh.amount,
+            aux_val: (cur_sh.aux_val & 0xFFFF_FFFF_0000_0000u64) | next_meta.to_u64(),
+        }
     }
     let res: ItemDamageResult = ItemDamageResult {
         applied: true,

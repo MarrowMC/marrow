@@ -1259,3 +1259,55 @@ test "issue_2430_sim_disconnect_player_lifecycle_and_rejoin" {
         assert !WorldWrite.player_save(42u32)
     }
 }
+
+test "issue_2473_damage_player_item_refreshes_stack_meta_id" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let _p: ai.EntityId = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let pick_h: u64 = std.hash.xxh64("minecraft:iron_pickaxe", 0u64)
+    let h_dmg: u64 = std.hash.xxh64("minecraft:damage", 0u64)
+    let h_dye: u64 = std.hash.xxh64("minecraft:dyed_color", 0u64)
+
+    provide { SimHost(s) } {
+        // Plain pickaxe damaged by 10 gets a non-zero meta_id and is rejected for a pristine (meta 0) transfer.
+        assert WorldWrite.player_inventory_transfer(7u32, 0u16, pick_h, 0u32, 1i64, 0u16, false).moved == 1i64
+        let pick: SimItemDetails = sim_item_details_new(1u32, 0u32, 250u32, 0u64, 0u32, "Pick", "", [], [], "", "", [])
+        sim_set_player_item_details(s, 7u32, 0u16, move pick)
+        let hit1: ItemDamageResult = WorldWrite.damage_player_item(7u32, 0u16, 10u32)
+        assert hit1.applied && !hit1.broke && hit1.remaining == 240u32
+        let .Some(d1) = WorldRead.player_item_details(7u32, 0u16) else { assert false; return }
+        assert d1.damage == 10u32
+        let m10: u32 = WorldRead.player_slot_get(7u32, 0u16).aux_val.to_u32()
+        assert m10 != 0u32 && m10 != META_ID_INVALID
+        let vbuf: [u8; 8] = [0u8; 8]
+        assert WorldRead.component_read(m10, h_dmg, mut vbuf) == 4i64 && wire.get_i32_le(vbuf, 0u64) == 10i32
+
+        assert WorldWrite.player_inventory_transfer(7u32, 0u16, pick_h, 0u32, -1i64, 0u16, true).moved == 0i64
+        assert WorldWrite.player_inventory_transfer(7u32, 0u16, pick_h, 0u32, -1i64, 0u16, false).moved == 0i64
+        assert WorldRead.player_slot_get(7u32, 0u16).amount == 1i64
+
+        // Further wear updates meta_id again; old m10 no longer matches, new m15 does.
+        let hit2: ItemDamageResult = WorldWrite.damage_player_item(7u32, 0u16, 5u32)
+        assert hit2.applied && !hit2.broke && hit2.remaining == 235u32
+        let m15: u32 = WorldRead.player_slot_get(7u32, 0u16).aux_val.to_u32()
+        assert m15 != 0u32 && m15 != m10 && m15 != META_ID_INVALID
+        assert WorldRead.component_read(m15, h_dmg, mut vbuf) == 4i64 && wire.get_i32_le(vbuf, 0u64) == 15i32
+        assert WorldWrite.player_inventory_transfer(7u32, 0u16, pick_h, m10, -1i64, 0u16, false).moved == 0i64
+        assert WorldWrite.player_inventory_transfer(7u32, 0u16, pick_h, m15, -1i64, 0u16, false).moved == -1i64
+
+        // Sibling components on an already-patched tool are preserved across wear.
+        let base_m: u32 = WorldWrite.component_intern_snbt(0u32, SNBT_ITEM_COMPONENTS, "{\"minecraft:dyed_color\":1234}")
+        assert base_m != 0u32 && base_m != META_ID_INVALID
+        assert WorldWrite.player_inventory_transfer(7u32, 1u16, pick_h, base_m, 1i64, 0u16, false).moved == 1i64
+        let pick2: SimItemDetails = sim_item_details_new(1u32, 0u32, 250u32, 0u64, 0u32, "Dyed", "", [], [], "", "", [])
+        sim_set_player_item_details(s, 7u32, 1u16, move pick2)
+        let hit3: ItemDamageResult = WorldWrite.damage_player_item(7u32, 1u16, 4u32)
+        assert hit3.applied && !hit3.broke && hit3.remaining == 246u32
+        let worn_m: u32 = WorldRead.player_slot_get(7u32, 1u16).aux_val.to_u32()
+        assert worn_m != base_m && worn_m != 0u32 && worn_m != META_ID_INVALID
+        assert WorldRead.component_read(worn_m, h_dmg, mut vbuf) == 4i64 && wire.get_i32_le(vbuf, 0u64) == 4i32
+        assert WorldRead.component_read(worn_m, h_dye, mut vbuf) == 4i64 && wire.get_i32_le(vbuf, 0u64) == 1234i32
+        assert WorldWrite.player_inventory_transfer(7u32, 1u16, pick_h, base_m, -1i64, 0u16, false).moved == 0i64
+        assert WorldWrite.player_inventory_transfer(7u32, 1u16, pick_h, worn_m, -1i64, 0u16, false).moved == -1i64
+    }
+}
