@@ -1014,8 +1014,11 @@ pub shareable service Core {
     /// Cancels job `id` owned by the calling mod, or cancels and clears all jobs (including
     /// unclaimed payloads) for the calling mod when `id == 0`. Returns `true` if any job matched.
     fn job_cancel(id: u64) -> bool
-    /// Pops up to `out.len()` completed job metadata records into `out` and returns the count.
-    /// Non-empty output payloads (`out_len > 0`) stay retained until `job_take` or cancel/cleanup.
+    /// Pops up to `min(out.len(), JOB_POLL_MAX_BATCH)` completed job metadata records into `out`
+    /// and returns the count. A short poll when `out.len() > JOB_POLL_MAX_BATCH` can reflect the
+    /// batch cap rather than a drained queue; poll again until fewer than `JOB_POLL_MAX_BATCH`
+    /// records are returned. Non-empty output payloads (`out_len > 0`) stay retained until
+    /// `job_take` or cancel/cleanup.
     fn job_poll(mut out: [JobDone]) -> u32
     /// Copies and frees the completed output payload for `id` into `out`. Returns the byte
     /// length copied (`>= 0`), `-1` if missing, or `-4` if `out` is too small (without freeing).

@@ -3128,7 +3128,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         })
     }
     fn job_poll(mut out: [JobDone]) -> u32 {
-        let cap: u64 = out.len()
+        let cap: u64 = if out.len() > JOB_POLL_MAX_BATCH { JOB_POLL_MAX_BATCH } else { out.len() }
         if cap == 0u64 {
             return 0u32
         }

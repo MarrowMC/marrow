@@ -678,3 +678,61 @@ test "sdk_jobs_simhost_poll_compacts_large_interleaved_backlog" {
         assert Core.job_stats().mod_bytes == 0u64
     }
 }
+
+priv layer JtFullPollInvoker: VtableInvoker {
+    fn call(_ctx: VtableCallCtx, svc_id: u32, op: u32, in_bytes: [u8], mut out_buf: [u8]) -> i32 {
+        if svc_id != abi_vtable.SVC_CORE || op != OP_CORE_JOB_POLL {
+            return abi_vtable.SVC_ERR_UNKNOWN_OP
+        }
+        let want: u32 = wire.get_u32_le(in_bytes, 0u64)
+        wire.put_u32_le(mut out_buf, 0u64, want)
+        let i: u64 = 0u64
+        while i < want.to_u64() {
+            let rec: JobDone = job_done_empty()
+            rec.id = i + 1u64
+            rec.kind = i.to_u32()
+            let off: u64 = 4u64 + i * JOB_DONE_WIRE_BYTES
+            let _ = encode_job_done(mut out_buf[off..(off + JOB_DONE_WIRE_BYTES)], rec)
+            i += 1u64
+        }
+        (4u64 + want.to_u64() * JOB_DONE_WIRE_BYTES).to_i32()
+    }
+}
+
+test "sdk_jobs_simhost_poll_matches_max_batch_limit" {
+    let total: u64 = JOB_POLL_MAX_BATCH + 1u64
+    let bmod_out: Vec<JobDone> = Vec.filled<JobDone>(total, job_done_empty())
+    let ctx: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0x1000u64
+        host_ctx: 0u64
+        mod_slot: 0u32
+        granted_caps: abi_vtable.SVC_BIT_CORE
+    }
+    provide { VtableInvoker = JtFullPollInvoker } {
+        provide { Core = BmodCoreLayer(ctx) } {
+            assert Core.job_poll(mut bmod_out.view_of_mut()) == JOB_POLL_MAX_BATCH.to_u32()
+            assert bmod_out[JOB_POLL_MAX_BATCH].id == 0u64
+        }
+    }
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let sim_out: Vec<JobDone> = Vec.filled<JobDone>(total, job_done_empty())
+    provide { SimHost(s) } {
+        let i: u64 = 0u64
+        while i < total {
+            let id: u64 = Core.job_submit(i.to_u32(), 0u8, 0u32, "")
+            assert id != 0u64 && sim_complete_job(s, id, JOB_STATUS_OK, "", 1u32)
+            i += 1u64
+        }
+        assert Core.job_poll(mut sim_out.view_of_mut()) == JOB_POLL_MAX_BATCH.to_u32()
+        assert sim_out[0u64].kind == 0u32
+        assert sim_out[JOB_POLL_MAX_BATCH - 1u64].kind == (JOB_POLL_MAX_BATCH - 1u64).to_u32()
+        assert sim_out[JOB_POLL_MAX_BATCH].id == 0u64
+        assert Core.job_stats().mod_done == 1u32
+
+        assert Core.job_poll(mut sim_out.view_of_mut()) == 1u32
+        assert sim_out[0u64].kind == JOB_POLL_MAX_BATCH.to_u32()
+        assert Core.job_stats().mod_done == 0u32
+    }
+}
