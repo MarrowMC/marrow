@@ -791,7 +791,7 @@ public final class GuiRenderStateSpatialAccel {
 
             if (this.bucketActive) {
                 insertIntoBuckets(idx4, mask);
-            } else if (this.count == BUCKET_THRESHOLD) {
+            } else if (this.count >= BUCKET_THRESHOLD && Long.bitCount(this.tileMask) > 1) {
                 promoteToBuckets(idx);
             }
         }

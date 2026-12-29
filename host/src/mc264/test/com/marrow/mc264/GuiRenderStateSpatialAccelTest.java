@@ -321,21 +321,40 @@ public final class GuiRenderStateSpatialAccelTest {
             long m = idx.computeTileMask(l, t, l + 10, t + 6);
             layer.addBounds(idx, l, t, l + 10, t + 6, m);
         }
-        check(layer.bucketActive, "crowded edge layer promoted at 128");
+        // #3839: While every rectangle stays in one tile, bucket promotion is deferred because
+        // shouldUseBuckets would skip the bucket chain for every query anyway.
+        check(!layer.bucketActive && layer.bucketSize == 0,
+            "single-tile crowded edge layer defers bucket promotion at 128");
         long edgeMask = idx.computeTileMask(630, 24, 631, 25);
-        check(!layer.shouldUseBuckets(layer.tileMask & edgeMask, layer.count),
-            "crowded edge tile prefers chunk bounds over 128-entry bucket chain");
         check(!layer.intersects(edgeMask, 630, 24, 631, 25), "crowded edge miss returns false");
         // Touching edge (right == 458, next starts at 459) does not overlap; interior does.
         long touchMask = idx.computeTileMask(458, 0, 459, 6);
         check(!layer.intersects(touchMask, 458, 0, 459, 6), "crowded edge touching gap returns false");
         long hitMask = idx.computeTileMask(457, 0, 458, 1);
         check(layer.intersects(hitMask, 457, 0, 458, 1), "crowded edge overlap returns true");
-        // Add one rect in a sparse tile (0, 200) and verify it still selects buckets.
+        // Add one rect in a sparse tile (0, 200): late promotion indexes all 129 rects, while the
+        // crowded edge tile still prefers chunk bounds and the sparse tile uses buckets.
         long sparseMask = idx.computeTileMask(0, 200, 10, 210);
         layer.addBounds(idx, 0, 200, 10, 210, sparseMask);
+        check(layer.bucketActive && layer.bucketSize == 129,
+            "second tile triggers late bucket promotion for all 129 rects");
+        check(!layer.shouldUseBuckets(layer.tileMask & edgeMask, layer.count),
+            "crowded edge tile prefers chunk bounds over 128-entry bucket chain");
         check(layer.shouldUseBuckets(layer.tileMask & sparseMask, layer.count),
             "sparse tile continues to use bucket lookup");
+        // Fresh NodeLayer with 256 rects in one interior tile allocates none of the 5 bucket arrays.
+        GuiRenderStateSpatialAccel.NodeLayer freshSingle = new GuiRenderStateSpatialAccel.NodeLayer();
+        for (int i = 0; i < 256; i++) {
+            int l = (i & 15) * 4;
+            int t = (i >>> 4) * 4;
+            freshSingle.addBounds(idx, l, t, l + 3, t + 3, idx.computeTileMask(l, t, l + 3, t + 3));
+        }
+        check(!freshSingle.bucketActive && freshSingle.tileHead == null && freshSingle.bucketRectIdx == null
+            && freshSingle.largeRects == null && freshSingle.bucketSize == 0,
+            "fresh 256-rect single-tile layer allocates no bucket arrays");
+        check(freshSingle.intersects(idx.computeTileMask(1, 1, 2, 2), 1, 1, 2, 2)
+            && !freshSingle.intersects(idx.computeTileMask(3, 0, 4, 3), 3, 0, 4, 3),
+            "fresh 256-rect single-tile layer preserves exact overlap parity");
         check(layer.intersects(sparseMask, 2, 202, 4, 204), "sparse tile hit returns true");
         layer.clear();
         int sumCounts = 0;
