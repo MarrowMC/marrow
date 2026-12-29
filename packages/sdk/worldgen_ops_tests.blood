@@ -1828,3 +1828,49 @@ test "issue_2570_sim_world_spawn_normalizes_yaw_and_pitch" {
     assert std.f32.from_bits(wire.get_u32_le(req, 16u64)) == 450.0f32
     assert std.f32.from_bits(wire.get_u32_le(req, 20u64)) == 91.0f32
 }
+test "issue_2571_sim_initial_world_spawn_staged_until_hook_returns" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let init_ev: WorldSpawnEvent = WorldSpawnEvent {
+        kind: WORLD_SPAWN_INITIAL, flags: 0u8, dim: 0i32,
+        x: 8i32, y: 64i32, z: 8i32, seed: 0x554E_4452_544F_5701u64,
+    }
+    // 1. Starting with no committed spawn: pending INITIAL override stays invisible until context clears.
+    sim_set_event_context(s, world_spawn_event_context(init_ev))
+    provide { SimHost(s) } {
+        assert WorldRead.world_spawn() is .None
+        assert WorldWrite.set_world_spawn(0i32, 0i32, 96i32, 0i32, 405.0f32, 95.0f32)
+        assert WorldRead.world_spawn() is .None
+        sim_set_event_context(s, event_context_empty())
+        let .Some(after) = WorldRead.world_spawn() else { assert false; return }
+        assert after.x == 0i32 && after.y == 96i32 && after.z == 0i32
+        assert after.yaw == 45.0f32 && after.pitch == 90.0f32
+
+        // 2. Starting with a prior spawn: INITIAL sees the prior spawn until sim_finish_world_spawn commits.
+        sim_set_event_context(s, world_spawn_event_context(init_ev))
+        assert WorldWrite.set_world_spawn(0i32, 12i32, 70i32, -4i32, 180.0f32, 0.0f32)
+        let .Some(during) = WorldRead.world_spawn() else { assert false; return }
+        assert during.x == 0i32 && during.y == 96i32
+        let .Some(committed) = sim_finish_world_spawn(s) else { assert false; return }
+        assert committed.x == 12i32 && committed.y == 70i32 && committed.z == -4i32 && committed.yaw == -180.0f32
+        let .Some(now) = WorldRead.world_spawn() else { assert false; return }
+        assert now.x == 12i32 && now.y == 70i32 && now.yaw == -180.0f32
+
+        // 3. INITIAL with no set_world_spawn leaves prior spawn intact and returns .None.
+        sim_set_event_context(s, world_spawn_event_context(init_ev))
+        assert sim_finish_world_spawn(s) is .None
+        let .Some(kept) = WorldRead.world_spawn() else { assert false; return }
+        assert kept.x == 12i32
+
+        // 4. FIND returns its override from sim_finish_world_spawn without modifying global world_spawn.
+        let find_ev: WorldSpawnEvent = WorldSpawnEvent {
+            kind: WORLD_SPAWN_FIND, flags: 0u8, dim: 0i32, x: 12i32, y: 70i32, z: -4i32, seed: 1u64,
+        }
+        sim_set_event_context(s, world_spawn_event_context(find_ev))
+        assert WorldWrite.set_world_spawn(0i32, 20i32, 72i32, 30i32, 0.0f32, 0.0f32)
+        let .Some(found) = sim_finish_world_spawn(s) else { assert false; return }
+        assert found.x == 20i32 && found.y == 72i32 && found.z == 30i32
+        let .Some(still) = WorldRead.world_spawn() else { assert false; return }
+        assert still.x == 12i32
+    }
+}

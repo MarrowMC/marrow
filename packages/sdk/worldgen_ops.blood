@@ -1217,6 +1217,8 @@ pub struct SimWorldGenState {
     pub spawners: Vec<SimSpawnerEntry>
     /// Most recent `set_world_spawn` call (outside or inside `.WorldSpawn`).
     pub world_spawn: Option<SimWorldSpawn>
+    /// Pending `set_world_spawn` call staged while `on_world_spawn` (`WORLD_SPAWN_INITIAL`) is active (committed when the hook ends).
+    pub initial_spawn_override: Option<SimWorldSpawn>
     /// Most recent `set_world_spawn` call made while `on_world_spawn` (`WORLD_SPAWN_FIND`) was active.
     pub find_spawn_override: Option<SimWorldSpawn>
     /// Sections written with `SEC_FLAG_SYNC_POI`.
@@ -1258,6 +1260,7 @@ pub fn sim_worldgen_state_new() -> SimWorldGenState {
         structure_starts: Vec.new<SimStructureStart>(),
         spawners: Vec.new<SimSpawnerEntry>(),
         world_spawn: .None,
+        initial_spawn_override: .None,
         find_spawn_override: .None,
         poi_synced: Vec.new<SimSectionKey>(),
         sections_written: 0u64,
@@ -1815,11 +1818,16 @@ pub fn sim_set_world_spawn_locked(
         st.worldgen.find_spawn_override = .Some(sp)
         return true
     }
-    st.worldgen.world_spawn = .Some(SimWorldSpawn {
+    let norm: SimWorldSpawn = SimWorldSpawn {
         dim: sp.dim, x: sp.x, y: sp.y, z: sp.z,
         yaw: ws_wrap_yaw_f32(sp.yaw),
         pitch: ws_clamp_pitch_f32(sp.pitch),
-    })
+    }
+    if st.current_event.hook_id == ws_hook && (st.current_event.flags & 0xFFu32) == WORLD_SPAWN_INITIAL.to_u32() {
+        st.worldgen.initial_spawn_override = .Some(norm)
+        return true
+    }
+    st.worldgen.world_spawn = .Some(norm)
     true
 }
 
@@ -1842,10 +1850,90 @@ pub fn sim_world_spawn_locked(st: SimState) -> Option<WorldSpawn> {
     })
 }
 
-/// Clears the simulated global world spawn on a locked `SimState`.
+@budget(max_heap_allocs: 0)
+priv fn sim_is_world_spawn_event(ev: EventContext, kind: u8) -> bool {
+    let ws_hook: u16 = wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_WORLD_SPAWN.to_u16()
+    ev.hook_id == ws_hook && (ev.flags & 0xFFu32) == kind.to_u32()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_world_spawn_to_public(sp: SimWorldSpawn) -> WorldSpawn {
+    WorldSpawn {
+        dim: sp.dim,
+        x: sp.x,
+        y: sp.y,
+        z: sp.z,
+        yaw: ws_fold_neg_zero_f32(sp.yaw),
+        pitch: ws_fold_neg_zero_f32(sp.pitch),
+    }
+}
+
+/// Called by `sim_set_event_context` when transitioning from `st.current_event` to `next_ev`.
+/// Commits a staged `WORLD_SPAWN_INITIAL` override when leaving `WORLD_SPAWN_INITIAL`, and clears
+/// any stale pending override when entering a fresh `WORLD_SPAWN_INITIAL` or `WORLD_SPAWN_FIND` hook.
+@budget(max_heap_allocs: 0)
+priv fn sim_on_event_context_change_world_spawn_locked(mut st: SimState, next_ev: EventContext) {
+    let was_init: bool = sim_is_world_spawn_event(st.current_event, WORLD_SPAWN_INITIAL)
+    let now_init: bool = sim_is_world_spawn_event(next_ev, WORLD_SPAWN_INITIAL)
+    if was_init && !now_init {
+        if st.worldgen.initial_spawn_override is .Some(sp) {
+            st.worldgen.world_spawn = .Some(sp)
+        }
+        st.worldgen.initial_spawn_override = .None
+    } else if now_init {
+        st.worldgen.initial_spawn_override = .None
+    }
+    if sim_is_world_spawn_event(next_ev, WORLD_SPAWN_FIND) {
+        st.worldgen.find_spawn_override = .None
+    }
+}
+
+/// Ends an active simulated `.WorldSpawn` hook on a locked `SimState` and clears `current_event`.
+///
+/// For `WORLD_SPAWN_INITIAL`, commits any staged `initial_spawn_override` into the global
+/// `world_spawn` (matching `Mc264WorldSpawn.onSetInitialSpawn`) and returns it. For
+/// `WORLD_SPAWN_FIND`, takes and returns any staged `find_spawn_override` without modifying the
+/// global `world_spawn`. Returns `.None` when no `.WorldSpawn` hook is active or no override was set.
+@budget(max_heap_allocs: 0)
+pub fn sim_finish_world_spawn_locked(mut st: SimState) -> Option<WorldSpawn> {
+    if sim_is_world_spawn_event(st.current_event, WORLD_SPAWN_INITIAL) {
+        let pending: Option<SimWorldSpawn> = st.worldgen.initial_spawn_override
+        st.worldgen.initial_spawn_override = .None
+        st.current_event = event_context_empty()
+        st.block_ops.event_hit = .None
+        if pending is .Some(sp) {
+            st.worldgen.world_spawn = .Some(sp)
+            return .Some(sim_world_spawn_to_public(sp))
+        }
+        return .None
+    }
+    if sim_is_world_spawn_event(st.current_event, WORLD_SPAWN_FIND) {
+        let pending: Option<SimWorldSpawn> = st.worldgen.find_spawn_override
+        st.worldgen.find_spawn_override = .None
+        st.current_event = event_context_empty()
+        st.block_ops.event_hit = .None
+        if pending is .Some(sp) {
+            return .Some(sim_world_spawn_to_public(sp))
+        }
+        return .None
+    }
+    .None
+}
+
+/// Ends an active simulated `.WorldSpawn` hook on `s`, committing a staged `WORLD_SPAWN_INITIAL`
+/// override (or returning a `WORLD_SPAWN_FIND` override without mutating global `world_spawn`).
+pub fn sim_finish_world_spawn(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Option<WorldSpawn> {
+    std.sync.Shared.with_mutex<SimState, Option<WorldSpawn>>(s, |mut st: SimState| -> Option<WorldSpawn> {
+        sim_finish_world_spawn_locked(mut st)
+    })
+}
+
+/// Clears the simulated global world spawn and any pending `.WorldSpawn` overrides on a locked `SimState`.
 @budget(max_heap_allocs: 0)
 pub fn sim_clear_world_spawn_locked(mut st: SimState) {
     st.worldgen.world_spawn = .None
+    st.worldgen.initial_spawn_override = .None
+    st.worldgen.find_spawn_override = .None
 }
 
 /// Sets the simulated global world spawn on `s`, folding `-0.0` to `+0.0`.
