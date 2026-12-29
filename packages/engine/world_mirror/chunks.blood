@@ -2167,7 +2167,41 @@ pub fn evict_farthest_for(
     if cm.count == 0u64 || anchors.len() == 0u64 {
         return .None
     }
-    let inc_score: EvictScore = wm_section_evict_score(incoming.dim, incoming.sx, incoming.sy, incoming.sz, anchors)
+    // Deduplicate identical anchor section keys on the stack so crowds sharing a section
+    // are scored once per resident section while keeping zero heap allocations.
+    let dedup: [SectionKey; 256] = [SectionKey { dim: 0i32, sx: 0i32, sy: 0i32, sz: 0i32 }; 256]
+    let uniq_len: u64 = 0u64
+    let use_dedup: bool = false
+    if anchors.len() > 1u64 {
+        let ht: [u16; 512] = [0xFFFFu16; 512]
+        let overflow: bool = false
+        let ai: u64 = 0u64
+        while ai < anchors.len() {
+            let a: SectionKey = anchors[ai]
+            let h: u64 = wm_hash4(a.dim, a.sx, a.sy, a.sz) & 511u64
+            let found: bool = false
+            while ht[h] != 0xFFFFu16 {
+                if dedup[ht[h].to_u64()] == a {
+                    found = true
+                    break
+                }
+                h = (h + 1u64) & 511u64
+            }
+            if !found {
+                if uniq_len >= 256u64 {
+                    overflow = true
+                    break
+                }
+                dedup[uniq_len] = a
+                ht[h] = uniq_len.to_u16()
+                uniq_len += 1u64
+            }
+            ai += 1u64
+        }
+        use_dedup = !overflow && uniq_len < anchors.len()
+    }
+    let eff_anchors: [SectionKey] = if use_dedup { dedup[0u64..uniq_len] } else { anchors }
+    let inc_score: EvictScore = wm_section_evict_score(incoming.dim, incoming.sx, incoming.sy, incoming.sz, eff_anchors)
     if inc_score.no_player_dim {
         return .None
     }
@@ -2182,7 +2216,7 @@ pub fn evict_farthest_for(
         let e: SectionIndexSlot = cm.table[i]
         if e.occupied != 0u8 {
             seen += 1u64
-            let sc: EvictScore = wm_section_evict_score(e.dim, e.sx, e.sy, e.sz, anchors)
+            let sc: EvictScore = wm_section_evict_score(e.dim, e.sx, e.sy, e.sz, eff_anchors)
             let gen: u32 = cm.generation[e.pool_slot.to_u64()]
             if !has_best
                 || wm_evict_score_farther(sc, best_score)

@@ -167,3 +167,47 @@ test "issue_2120_load_section_and_paletted_refcounts_and_recycle" {
     assert load_section(mut cm, 0i32, 0i32, 0i32, 0i32, s16.view_of(), empty_u8, empty_u8, empty_u32, empty_u64)
     assert chunk_check_invariants(cm)
 }
+test "issue_2966_evict_farthest_for_dedups_anchors_preserving_order" {
+    let cm_dup: ChunkMirror = ChunkMirror.with_max_sections(16u64)
+    let cm_uniq: ChunkMirror = ChunkMirror.with_max_sections(16u64)
+    // Load sections in two dimensions, including exact-distance ties where generation breaks ties.
+    let coords: [(i32, i32, i32, i32); 6] = [
+        (DIM_OVERWORLD, 10i32, 4i32, 0i32),
+        (DIM_OVERWORLD, -10i32, 4i32, 0i32),
+        (DIM_OVERWORLD, 5i32, 9i32, 0i32),
+        (DIM_OVERWORLD, 5i32, 4i32, 0i32),
+        (DIM_NETHER, 3i32, 2i32, 0i32),
+        (DIM_END, 0i32, 4i32, 0i32),
+    ]
+    for c in coords {
+        assert load_section_empty(mut cm_dup, c.0, c.1, c.2, c.3, 15u8)
+        assert load_section_empty(mut cm_uniq, c.0, c.1, c.2, c.3, 15u8)
+    }
+    let a_ow: SectionKey = SectionKey { dim: DIM_OVERWORLD, sx: 0i32, sy: 4i32, sz: 0i32 }
+    let a_ne: SectionKey = SectionKey { dim: DIM_NETHER, sx: 0i32, sy: 2i32, sz: 0i32 }
+    let uniq: [SectionKey; 2] = [a_ow, a_ne]
+    let dup: Vec<SectionKey> = Vec.with_capacity<SectionKey>(128u64)
+    for i in 0u64..128u64 {
+        dup.push(if i % 3u64 == 0u64 { a_ne } else { a_ow })
+    }
+    let inc: SectionKey = SectionKey { dim: DIM_OVERWORLD, sx: 0i32, sy: 4i32, sz: 0i32 }
+    for _step in 0u64..6u64 {
+        let vd: Option<SectionKey> = evict_farthest_for(mut cm_dup, inc, dup.view_of())
+        let vu: Option<SectionKey> = evict_farthest_for(mut cm_uniq, inc, uniq)
+        assert vd == vu
+    }
+    assert evict_farthest_for(mut cm_dup, inc, dup.view_of()) is .None
+
+    // More than 256 distinct anchors falls back to the full slice without dropping any anchor.
+    let cm_many: ChunkMirror = ChunkMirror.with_max_sections(4u64)
+    assert load_section_empty(mut cm_many, DIM_OVERWORLD, 300i32, 0i32, 0i32, 15u8)
+    assert load_section_empty(mut cm_many, DIM_OVERWORLD, 1000i32, 0i32, 0i32, 15u8)
+    let many: Vec<SectionKey> = Vec.with_capacity<SectionKey>(301u64)
+    for i in 0u64..300u64 {
+        many.push(SectionKey { dim: DIM_OVERWORLD, sx: i.to_i32(), sy: 0i32, sz: 0i32 })
+    }
+    // The 301st anchor protects x=1000, so x=300 (dist 1 from x=299) must be evicted instead of x=1000.
+    many.push(SectionKey { dim: DIM_OVERWORLD, sx: 1000i32, sy: 0i32, sz: 0i32 })
+    let v_many: Option<SectionKey> = evict_farthest_for(mut cm_many, SectionKey { dim: DIM_OVERWORLD, sx: 0i32, sy: 0i32, sz: 0i32 }, many.view_of())
+    assert v_many == .Some(SectionKey { dim: DIM_OVERWORLD, sx: 300i32, sy: 0i32, sz: 0i32 })
+}
