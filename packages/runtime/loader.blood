@@ -7110,9 +7110,14 @@ priv fn svc_dispatch_gpu(
                 let _dropped: Option<u32> = b_sl48[0u64].gpu_gl_textures.remove(tex_id)
                 let _dropped_flags: Option<u32> = b_sl48[0u64].mrhi_tex_flags.remove(tex_id)
             }
-            if ok && b_sl48[0u64].sim.custom_tex_ids.contains(tex_id) {
-                b_sl48[0u64].sim.custom_tex_bytes = std.u64.saturating_sub(b_sl48[0u64].sim.custom_tex_bytes, rem_bytes)
-                svc_gpu_cleanup_custom_tex(mut b_sl48[0u64], tex_id)
+            if ok {
+                if b_sl48[0u64].sim.custom_tex_ids.contains(tex_id) {
+                    b_sl48[0u64].sim.custom_tex_bytes = std.u64.saturating_sub(b_sl48[0u64].sim.custom_tex_bytes, rem_bytes)
+                    svc_gpu_cleanup_custom_tex(mut b_sl48[0u64], tex_id)
+                } else {
+                    rt_gpu_stream_on_tex_destroyed(mut b_sl48[0u64], tex_id)
+                }
+                rt_client_media_flush_canvas_tex_destroys(mut b_sl48[0u64])
             }
             ok
         } else {

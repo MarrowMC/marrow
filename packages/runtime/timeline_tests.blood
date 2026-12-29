@@ -2820,7 +2820,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_COMMAND_ARG_ENTITIES,
             SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 284] = [
+        let mut_ops: [u32; 285] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -3051,6 +3051,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_SET_MUSIC_DELAY,
             SYNC_OP_MUSIC_HOLD,
             SYNC_OP_SET_DEATH_SCREEN,
+            SYNC_OP_CANVAS_TEX_DESTROYED,
             SYNC_OP_KEEP_BREAK_PROGRESS,
             SYNC_OP_BLOCK_SCENE_COLLIDE,
             SYNC_OP_LECTERN_SET,

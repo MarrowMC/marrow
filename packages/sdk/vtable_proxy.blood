@@ -4752,6 +4752,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 let tb_sink: [(u32, u64); 0] = []
                 let _tb: u32 = SimGpuStreamState.drop_terrain_bindings_for_resource(mut st.gpu_stream, GPU_BIND_TEXTURE, tex_id, mut tb_sink)
                 let _ht: u32 = sim_held_item_texture_on_tex_destroyed_locked(mut st.wearables, tex_id)
+                let _cv: u32 = sim_media_extras_on_tex_destroyed_locked(mut st.media_extras, tex_id)
                 sim_detach_all_for_texture(mut st, tex_id)
             }
             ok

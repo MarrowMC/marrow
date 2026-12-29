@@ -3937,6 +3937,8 @@ public final class HostCoreRuntimeTest {
                 "i1763: dedicated server denies SET_DEATH_SCREEN");
             checkEq(-1, h.onHostSyncCall(ClientMediaCodec.SYNC_OP_CLIENT_VOICE_STATE, new byte[12], 12, new byte[1], 1),
                 "i1812: dedicated server denies CLIENT_VOICE_STATE");
+            checkEq(-1, h.onHostSyncCall(ClientMediaCodec.SYNC_OP_CANVAS_TEX_DESTROYED, new byte[] { 1, 0, 0, 0 }, 4, new byte[1], 1),
+                "i2933: dedicated server denies CANVAS_TEX_DESTROYED");
             checkEq(-1, h.onHostSyncCall(ClientVfxCodec.SYNC_OP_SET_HOTBAR_SELECTION_OFFSET, new byte[8], 8, new byte[1], 1),
                 "i1682: dedicated server denies SET_HOTBAR_SELECTION_OFFSET");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_CHAT_HISTORY_GET, new byte[4], 4, new byte[16], 16),
@@ -19140,7 +19142,9 @@ public final class HostCoreRuntimeTest {
         check(ClientMediaCodec.isClientSyncOp(624) && !ClientMediaCodec.isCommonSyncOp(624), "i1763: client-only 624");
         checkEq(625, ClientMediaCodec.SYNC_OP_CLIENT_VOICE_STATE, "i1812: SYNC_OP_CLIENT_VOICE_STATE == 625");
         check(ClientMediaCodec.isClientSyncOp(625) && !ClientMediaCodec.isCommonSyncOp(625), "i1812: client-only 625");
-        check(!ClientMediaCodec.isClientSyncOp(626) && !ClientMediaCodec.isCommonSyncOp(626), "i1812: 626 unassigned");
+        checkEq(626, ClientMediaCodec.SYNC_OP_CANVAS_TEX_DESTROYED, "i2933: SYNC_OP_CANVAS_TEX_DESTROYED == 626");
+        check(ClientMediaCodec.isClientSyncOp(626) && !ClientMediaCodec.isCommonSyncOp(626), "i2933: client-only 626");
+        check(!ClientMediaCodec.isClientSyncOp(627) && !ClientMediaCodec.isCommonSyncOp(627), "i2933: 627 unassigned");
         checkEq(0x40, ClientMediaCodec.SOUND_PAUSE, "i1812: SOUND_PAUSE == 1<<6");
         checkEq(0x80, ClientMediaCodec.SOUND_RESUME, "i1812: SOUND_RESUME == 1<<7");
         check(ClientMediaCodec.isValidClientVoiceFlags(ClientMediaCodec.SOUND_PAUSE), "i1812: SOUND_PAUSE valid");

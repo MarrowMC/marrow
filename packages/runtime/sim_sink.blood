@@ -1741,6 +1741,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_SET_MUSIC_DELAY
         || op == SYNC_OP_MUSIC_HOLD
         || op == SYNC_OP_SET_DEATH_SCREEN
+        || op == SYNC_OP_CANVAS_TEX_DESTROYED
         || op == SYNC_OP_KEEP_BREAK_PROGRESS
         || op == SYNC_OP_BLOCK_SCENE_COLLIDE
         || op == SYNC_OP_LECTERN_SET

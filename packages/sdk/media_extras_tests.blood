@@ -136,3 +136,125 @@ test "media_extras_sim_host_roundtrip_and_slot_isolation" {
         assert st.media_extras.potion_colors.len() == 0u64
     })
 }
+
+test "issue_2933_tex_destroy_retires_canvas_bindings_and_clears_backing_frame" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let px_a: [u8; 4] = [10u8, 20u8, 30u8, 255u8]
+    let px_b: [u8; 4] = [40u8, 50u8, 60u8, 255u8]
+    let px_c: [u8; 4] = [70u8, 80u8, 90u8, 255u8]
+    let px_d: [u8; 4] = [100u8, 110u8, 120u8, 255u8]
+
+    // 1. Filling the 64-entry per-slot cap and destroying the shared primary texture frees capacity immediately.
+    sim_set_active_mod_slot(s, 3u16)
+    let keep_a: u32 = 0u32
+    let keep_b: u32 = 0u32
+    let shared_primary: u32 = 0u32
+    let shared_backing: u32 = 0u32
+    provide { SimHost(s) } {
+        let old: u32 = Gpu.texture_upload_rgba8(1u32, 1u32, px_a, 0u32)
+        let fresh: u32 = Gpu.texture_upload_rgba8(1u32, 1u32, px_b, 0u32)
+        assert old != 0u32 && fresh != 0u32
+        let m: u32 = 0u32
+        while m < ITEM_FRAME_CANVAS_MAX_PER_SLOT {
+            assert Gpu.set_item_frame_canvas(0x101u64, m, old, 0u32, 0u32)
+            m += 1u32
+        }
+        assert !Gpu.set_item_frame_canvas(0x101u64, 64u32, fresh, 0u32, 0u32)
+        assert Gpu.tex_destroy(old)
+        assert !Gpu.set_item_frame_canvas(0x101u64, 0u32, old, 0u32, 0u32)
+        assert Gpu.set_item_frame_canvas(0x101u64, 64u32, fresh, 0u32, 0u32)
+        assert Gpu.set_item_frame_canvas(0u64, 0u32, 0u32, 0u32, 0u32)
+
+        keep_a = fresh
+        keep_b = Gpu.texture_upload_rgba8(1u32, 1u32, px_c, 0u32)
+        shared_primary = Gpu.texture_upload_rgba8(1u32, 1u32, px_a, 0u32)
+        shared_backing = Gpu.texture_upload_rgba8(1u32, 1u32, px_d, 0u32)
+        assert keep_b != 0u32 && shared_primary != 0u32 && shared_backing != 0u32
+        assert Gpu.resource_share(gpu_resource_key("t2933:primary"), GPU_BIND_TEXTURE, shared_primary)
+        assert Gpu.resource_share(gpu_resource_key("t2933:backing"), GPU_BIND_TEXTURE, shared_backing)
+
+        // Owner slot 3 bindings in known order.
+        assert Gpu.set_held_canvas(HELD_CANVAS_HAND_MAIN, keep_a, shared_backing, HELD_CANVAS_MODE_ONE_HANDED, 1.0f32, 1u8)
+        assert Gpu.set_held_canvas(HELD_CANVAS_HAND_OFF, shared_primary, shared_primary, HELD_CANVAS_MODE_ONE_HANDED, 1.25f32, 2u8)
+        assert Gpu.set_item_frame_canvas(0x200u64, 1u32, keep_a, shared_backing, ITEM_FRAME_CANVAS_FLAG_INSET)
+        assert Gpu.set_item_frame_canvas(0x200u64, 2u32, shared_primary, shared_backing, 0u32)
+        assert Gpu.set_item_frame_canvas(0x200u64, 3u32, keep_b, 0u32, ITEM_FRAME_CANVAS_FLAG_LINEAR)
+    }
+
+    // 2. Read-only consumer slot 4 binds shared primary and backing textures.
+    sim_set_active_mod_slot(s, 4u16)
+    let consumer_own: u32 = 0u32
+    provide { SimHost(s) } {
+        consumer_own = Gpu.texture_upload_rgba8(1u32, 1u32, px_b, 0u32)
+        assert consumer_own != 0u32
+        assert Gpu.set_held_canvas(HELD_CANVAS_HAND_MAIN, shared_primary, shared_backing, HELD_CANVAS_MODE_TWO_HANDED, 1.5f32, 1u8)
+        assert Gpu.set_held_canvas(HELD_CANVAS_HAND_OFF, consumer_own, shared_backing, HELD_CANVAS_MODE_ONE_HANDED, 1.0f32, 1u8)
+        assert Gpu.set_item_frame_canvas(0x300u64, 10u32, shared_primary, 0u32, 0u32)
+        assert Gpu.set_item_frame_canvas(0x300u64, 11u32, consumer_own, shared_backing, 0u32)
+
+        // Failed destroys (non-owner, zero, unknown) leave every binding intact.
+        assert !Gpu.tex_destroy(shared_primary)
+        assert !Gpu.tex_destroy(shared_backing)
+        assert !Gpu.tex_destroy(0u32)
+        assert !Gpu.tex_destroy(999999u32)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_media_extras_on_tex_destroyed_locked(mut st.media_extras, 0u32) == 0u32
+        assert st.media_extras.held_canvases.len() == 4u64
+        assert st.media_extras.frame_canvases.len() == 5u64
+        assert st.media_extras.held_canvases[0u64].frame_tex_id == shared_backing
+        assert st.media_extras.frame_canvases[0u64].frame_tex_id == shared_backing
+    })
+
+    // 3. Destroying only the backing frame clears frame_tex_id to 0 without removing or reordering entries.
+    sim_set_active_mod_slot(s, 3u16)
+    provide { SimHost(s) } {
+        assert Gpu.tex_destroy(shared_backing)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.media_extras.held_canvases.len() == 4u64
+        assert st.media_extras.held_canvases[0u64].tex_id == keep_a && st.media_extras.held_canvases[0u64].frame_tex_id == 0u32
+        assert st.media_extras.held_canvases[1u64].tex_id == shared_primary && st.media_extras.held_canvases[1u64].frame_tex_id == shared_primary
+        assert st.media_extras.held_canvases[2u64].tex_id == shared_primary && st.media_extras.held_canvases[2u64].frame_tex_id == 0u32
+        assert st.media_extras.held_canvases[3u64].tex_id == consumer_own && st.media_extras.held_canvases[3u64].frame_tex_id == 0u32
+
+        assert st.media_extras.frame_canvases.len() == 5u64
+        assert st.media_extras.frame_canvases[0u64].meta_id == 1u32 && st.media_extras.frame_canvases[0u64].frame_tex_id == 0u32
+        assert st.media_extras.frame_canvases[1u64].meta_id == 2u32 && st.media_extras.frame_canvases[1u64].frame_tex_id == 0u32
+        assert st.media_extras.frame_canvases[2u64].meta_id == 3u32 && st.media_extras.frame_canvases[2u64].tex_id == keep_b
+        assert st.media_extras.frame_canvases[3u64].meta_id == 10u32 && st.media_extras.frame_canvases[3u64].tex_id == shared_primary
+        assert st.media_extras.frame_canvases[4u64].meta_id == 11u32 && st.media_extras.frame_canvases[4u64].frame_tex_id == 0u32
+    })
+
+    // 4. Destroying the primary texture removes owner and consumer bindings and preserves order of survivors.
+    provide { SimHost(s) } {
+        assert Gpu.tex_destroy(shared_primary)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.media_extras.held_canvases.len() == 2u64
+        assert st.media_extras.held_canvases[0u64].owner_slot == 3u32 && st.media_extras.held_canvases[0u64].tex_id == keep_a
+        assert st.media_extras.held_canvases[1u64].owner_slot == 4u32 && st.media_extras.held_canvases[1u64].tex_id == consumer_own
+
+        assert st.media_extras.frame_canvases.len() == 3u64
+        assert st.media_extras.frame_canvases[0u64].owner_slot == 3u32 && st.media_extras.frame_canvases[0u64].meta_id == 1u32
+        assert st.media_extras.frame_canvases[1u64].owner_slot == 3u32 && st.media_extras.frame_canvases[1u64].meta_id == 3u32
+        assert st.media_extras.frame_canvases[2u64].owner_slot == 4u32 && st.media_extras.frame_canvases[2u64].meta_id == 11u32
+    })
+
+    // 5. Slot unload via sim_gpu_clear_slot retires consumer bindings referencing the unloaded slot's textures.
+    provide { SimHost(s) } {
+        assert Gpu.resource_share(gpu_resource_key("t2933:keep_a"), GPU_BIND_TEXTURE, keep_a)
+    }
+    sim_set_active_mod_slot(s, 4u16)
+    provide { SimHost(s) } {
+        assert Gpu.set_item_frame_canvas(0x300u64, 12u32, keep_a, 0u32, 0u32)
+    }
+    assert sim_gpu_clear_slot(s, 3u32) == 0u32
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.media_extras.held_canvases.len() == 1u64
+        assert st.media_extras.held_canvases[0u64].owner_slot == 4u32 && st.media_extras.held_canvases[0u64].tex_id == consumer_own
+        assert st.media_extras.frame_canvases.len() == 1u64
+        assert st.media_extras.frame_canvases[0u64].owner_slot == 4u32 && st.media_extras.frame_canvases[0u64].meta_id == 11u32
+    })
+}

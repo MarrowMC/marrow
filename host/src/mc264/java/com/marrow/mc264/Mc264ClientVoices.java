@@ -514,6 +514,8 @@ public final class Mc264ClientVoices {
                 Mc264DeathScreen.handleSyncSetDeathScreen(in, inLen, out, outCap);
             case ClientMediaCodec.SYNC_OP_CLIENT_VOICE_STATE ->
                 syncClientVoiceState(ad.clientInstance(), in, inLen, out, outCap);
+            case ClientMediaCodec.SYNC_OP_CANVAS_TEX_DESTROYED ->
+                Mc264HeldCanvas.handleSyncCanvasTexDestroyed(in, inLen, out, outCap);
             default -> -1;
         };
     }

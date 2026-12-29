@@ -11,6 +11,7 @@ import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -276,6 +277,82 @@ public final class Mc264HeldCanvas {
             return null;
         }
         return effectiveFrames.get(new FrameKey(itemHash, metaId));
+    }
+
+    /** Handles {@link ClientMediaCodec#SYNC_OP_CANVAS_TEX_DESTROYED}. */
+    static int handleSyncCanvasTexDestroyed(byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ClientMediaCodec.CANVAS_TEX_DESTROYED_REQ_BYTES || out == null || outCap < 1) {
+            return -1;
+        }
+        int texId = PlayerOpsCodec.le32(in, 0);
+        if (texId <= 0 || texId > HostQueryCodec.GPU_STREAM_MAX_HANDLE) {
+            return -1;
+        }
+        onTextureDestroyed(texId);
+        out[0] = 1;
+        return 1;
+    }
+
+    /**
+     * Thread-safely retires every held-canvas and item-frame binding whose primary {@code texId}
+     * was destroyed across all mod slots (including read-only consumers), and clears matching
+     * optional {@code frameTexId} backing handles to {@code 0} while preserving insertion order.
+     */
+    static void onTextureDestroyed(int texId) {
+        if (texId <= 0 || texId > HostQueryCodec.GPU_STREAM_MAX_HANDLE) {
+            return;
+        }
+        if (activeMain == null && activeOff == null && !hasAnyFrameBindings) {
+            return;
+        }
+        synchronized (LOCK) {
+            boolean heldChanged = pruneHeldMapLocked(MAIN_HAND_BY_SLOT, texId);
+            heldChanged |= pruneHeldMapLocked(OFF_HAND_BY_SLOT, texId);
+            if (heldChanged) {
+                recomputeHeldLocked();
+            }
+            boolean framesChanged = false;
+            Iterator<Map.Entry<Integer, LinkedHashMap<FrameKey, FrameBinding>>> sit =
+                FRAMES_BY_SLOT.entrySet().iterator();
+            while (sit.hasNext()) {
+                LinkedHashMap<FrameKey, FrameBinding> slotMap = sit.next().getValue();
+                Iterator<Map.Entry<FrameKey, FrameBinding>> fit = slotMap.entrySet().iterator();
+                while (fit.hasNext()) {
+                    Map.Entry<FrameKey, FrameBinding> fe = fit.next();
+                    FrameBinding b = fe.getValue();
+                    if (b.texId() == texId) {
+                        fit.remove();
+                        framesChanged = true;
+                    } else if (b.frameTexId() == texId) {
+                        fe.setValue(new FrameBinding(b.ownerSlot(), b.texId(), 0, b.flags()));
+                        framesChanged = true;
+                    }
+                }
+                if (slotMap.isEmpty()) {
+                    sit.remove();
+                }
+            }
+            if (framesChanged) {
+                recomputeFramesLocked();
+            }
+        }
+    }
+
+    private static boolean pruneHeldMapLocked(LinkedHashMap<Integer, HeldBinding> map, int texId) {
+        boolean changed = false;
+        Iterator<Map.Entry<Integer, HeldBinding>> it = map.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<Integer, HeldBinding> e = it.next();
+            HeldBinding b = e.getValue();
+            if (b.texId() == texId) {
+                it.remove();
+                changed = true;
+            } else if (b.frameTexId() == texId) {
+                e.setValue(new HeldBinding(b.ownerSlot(), b.texId(), 0, b.mode(), b.scale(), b.stackCount()));
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     /** Thread-safely clears all held-canvas and item-frame bindings owned by {@code modSlot}. */

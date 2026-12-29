@@ -58,6 +58,8 @@ pub const SYNC_OP_MUSIC_DISC_PLAYING: u32 = 623u32
 pub const SYNC_OP_SET_DEATH_SCREEN: u32 = 624u32
 /// Host sync opcode: read one mod slot's `Ui.play_client_sound_voice` playback state (read-only, client-only).
 pub const SYNC_OP_CLIENT_VOICE_STATE: u32 = 625u32
+/// Host sync opcode: retire held and item-frame canvas bindings referencing a destroyed `tex_id` (mutating, client-only).
+pub const SYNC_OP_CANVAS_TEX_DESTROYED: u32 = 626u32
 /// Host sync opcode: read a vanilla lectern's placed book, `meta_id`, page, page count, and signal.
 pub const SYNC_OP_LECTERN_GET: u32 = 650u32
 /// Host sync opcode: set page, take book, place from hand, or update book `meta_id` on a vanilla lectern.
@@ -73,13 +75,15 @@ priv const CM_TAB_SYNC_HDR_BYTES: u64 = 36u64
 priv const CM_MAX_NS_BYTES: u64 = 1024u64
 priv const CM_VOICE_SYNC_REQ_BYTES: u64 = 56u64
 
-/// Compact 1024-bit slot-ownership tracking for automatic creative-tab and client-voice cleanup.
+/// Compact 1024-bit slot-ownership tracking for automatic creative-tab, client-voice, and canvas cleanup.
 @derive(Copy, Eq)
 pub struct ClientMediaBridgeState {
-    /// 1024-bit mask of mod slots that registered a creative-tab override or client voice.
+    /// 1024-bit mask of mod slots that registered a creative-tab override, client voice, or canvas.
     pub active_slots: [u64; 16]
     /// 1024-bit mask of mod slots awaiting `SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT`.
     pub pending_clear_slots: [u64; 16]
+    /// 1024-bit mask of mod slots that registered a held or item-frame canvas binding.
+    pub canvas_slots: [u64; 16]
 }
 
 /// Returns an empty `ClientMediaBridgeState`.
@@ -88,6 +92,7 @@ pub fn client_media_bridge_state_new() -> ClientMediaBridgeState {
     ClientMediaBridgeState {
         active_slots: [0u64; 16],
         pending_clear_slots: [0u64; 16],
+        canvas_slots: [0u64; 16],
     }
 }
 
@@ -101,6 +106,60 @@ priv fn cm_mark_slot_active(mut st: ClientMediaBridgeState, slot: u32) {
     st.active_slots[w] = st.active_slots[w] | bit
 }
 
+@budget(max_heap_allocs: 0)
+priv fn cm_mark_canvas_slot_active(mut st: ClientMediaBridgeState, slot: u32) {
+    if slot >= MAX_MOD_SLOTS || slot >= CM_MAX_SLOTS {
+        return
+    }
+    let w: u64 = (slot / 64u32).to_u64()
+    let bit: u64 = 1u64 << (slot % 64u32).to_u64()
+    st.active_slots[w] = st.active_slots[w] | bit
+    st.canvas_slots[w] = st.canvas_slots[w] | bit
+}
+
+/// Queues a destroyed `tex_id` for `SYNC_OP_CANVAS_TEX_DESTROYED` when a live host has at least
+/// one mod slot with a held or item-frame canvas binding. Safe to call without `sys.SysC`.
+pub fn rt_client_media_queue_canvas_tex_destroyed(mut b: HostBridge, tex_id: u32) {
+    if tex_id == 0u32 || tex_id > marrow.GPU_STREAM_MAX_HANDLE {
+        return
+    }
+    if b.host_sync_call_fn == 0u64 || !rt_slot_mask_any(b.client_media.canvas_slots) {
+        return
+    }
+    let i: u64 = 0u64
+    while i < b.gpu_stream.pending_canvas_tex_destroys.len() {
+        if b.gpu_stream.pending_canvas_tex_destroys[i] == tex_id {
+            return
+        }
+        i += 1u64
+    }
+    b.gpu_stream.pending_canvas_tex_destroys.push(tex_id)
+}
+
+/// Flushes queued `SYNC_OP_CANVAS_TEX_DESTROYED` notifications to the live host (thread-safe).
+@budget(max_heap_allocs: 0)
+pub fn rt_client_media_flush_canvas_tex_destroys(mut b: HostBridge) needs { sys.SysC } {
+    if b.gpu_stream.pending_canvas_tex_destroys.len() == 0u64 {
+        return
+    }
+    if (b.host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+        b.gpu_stream.pending_canvas_tex_destroys.clear()
+        return
+    }
+    if b.host_sync_call_fn == 0u64 || b.sim_cmd_mode != SIM_CMD_LIVE {
+        return
+    }
+    let req: [u8; 4] = [0u8; 4]
+    let out: [u8; 1] = [0u8; 1]
+    let i: u64 = 0u64
+    while i < b.gpu_stream.pending_canvas_tex_destroys.len() {
+        wire.put_u32_le(mut req, 0u64, b.gpu_stream.pending_canvas_tex_destroys[i])
+        let _rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_CANVAS_TEX_DESTROYED, req, mut out)
+        i += 1u64
+    }
+    b.gpu_stream.pending_canvas_tex_destroys.clear()
+}
+
 /// Schedules host-side cleanup of `slot`'s creative-tab overrides and active client voices on
 /// disable, quarantine, reload, or unload. Safe to call without `sys.SysC`.
 pub fn rt_client_media_clear_slot(mut b: HostBridge, slot: u32) {
@@ -109,6 +168,7 @@ pub fn rt_client_media_clear_slot(mut b: HostBridge, slot: u32) {
     }
     let w: u64 = (slot / 64u32).to_u64()
     let bit: u64 = 1u64 << (slot % 64u32).to_u64()
+    b.client_media.canvas_slots[w] = b.client_media.canvas_slots[w] & (~bit)
     if (b.client_media.active_slots[w] & bit) != 0u64 {
         b.client_media.active_slots[w] = b.client_media.active_slots[w] & (~bit)
         b.client_media.pending_clear_slots[w] = b.client_media.pending_clear_slots[w] | bit
@@ -150,6 +210,7 @@ pub fn rt_client_media_flush_pending(mut b: HostBridge) needs { sys.SysC } {
         }
         w += 1u64
     }
+    rt_client_media_flush_canvas_tex_destroys(mut b)
 }
 
 priv fn cm_append_ns(mut dst: [u8; 1024], mut used: u64, ns: str) {
@@ -1798,6 +1859,7 @@ pub fn svc_dispatch_gpu_client_media(
         } else if b_sl[0u64].host_sync_call_fn == 0u64 {
             false
         } else {
+            rt_client_media_flush_pending(mut b_sl[0u64])
             let req: [u8; 20] = [0u8; 20]
             wire.put_u32_le(mut req, 0u64, mod_slot)
             let i: u64 = 0u64
@@ -1807,7 +1869,7 @@ pub fn svc_dispatch_gpu_client_media(
             rc == 1i32 && out[0u64] == 1u8
         }
         if ok && mode != marrow.HELD_CANVAS_MODE_OFF {
-            cm_mark_slot_active(mut b_sl[0u64].client_media, mod_slot)
+            cm_mark_canvas_slot_active(mut b_sl[0u64].client_media, mod_slot)
         }
         svc_reply_bool(out_ptr, out_cap, ok)
     } else if op == marrow.OP_GPU_SET_ITEM_FRAME_CANVAS {
@@ -1828,6 +1890,7 @@ pub fn svc_dispatch_gpu_client_media(
         } else if b_sl[0u64].host_sync_call_fn == 0u64 {
             false
         } else {
+            rt_client_media_flush_pending(mut b_sl[0u64])
             let req: [u8; 28] = [0u8; 28]
             wire.put_u32_le(mut req, 0u64, mod_slot)
             let i: u64 = 0u64
@@ -1837,7 +1900,7 @@ pub fn svc_dispatch_gpu_client_media(
             rc == 1i32 && out[0u64] == 1u8
         }
         if ok && tex_id != 0u32 {
-            cm_mark_slot_active(mut b_sl[0u64].client_media, mod_slot)
+            cm_mark_canvas_slot_active(mut b_sl[0u64].client_media, mod_slot)
         }
         svc_reply_bool(out_ptr, out_cap, ok)
     } else {

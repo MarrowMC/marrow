@@ -131,7 +131,8 @@ public final class Mc264PillarNPr3Test {
         check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(622), "622 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(623), "623 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(626), "626 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_CANVAS_TEX_DESTROYED), "626 client");
+        check(!ClientMediaCodec.isClientSyncOp(627), "627 unassigned");
         check(!ClientMediaCodec.isClientSyncOp(650), "650 not client");
         check(ClientMediaCodec.isCommonSyncOp(ClientMediaCodec.SYNC_OP_LECTERN_GET), "650 common");
         check(ClientMediaCodec.isCommonSyncOp(ClientMediaCodec.SYNC_OP_LECTERN_SET), "651 common");
@@ -407,6 +408,63 @@ public final class Mc264PillarNPr3Test {
             checkEq(63, Mc264HeldCanvas.slotFrameBindingCount(1), "63 remain");
             check(Mc264HeldCanvas.setItemFrameCanvas(1, 0L, 0, 0, 0, 0), "clear all slot 1");
             checkEq(0, Mc264HeldCanvas.effectiveFrameBindingCount(), "0 remain");
+
+            // #2933: destroying a primary texture retires held and item-frame bindings across all slots,
+            // freeing per-slot capacity; destroying only a backing frame clears frameTexId to 0 in place
+            // without changing last-writer-wins order.
+            for (int i = 0; i < 64; i++) {
+                check(Mc264HeldCanvas.setItemFrameCanvas(3, 0x200L, i, 500, 0, 0), "i2933 fill " + i);
+            }
+            check(!Mc264HeldCanvas.setItemFrameCanvas(3, 0x200L, 64, 501, 0, 0), "i2933 65th rejected before destroy");
+            byte[] badOut = new byte[1];
+            checkEq(-1, Mc264HeldCanvas.handleSyncCanvasTexDestroyed(null, 4, badOut, 1), "i2933 null in");
+            checkEq(-1, Mc264HeldCanvas.handleSyncCanvasTexDestroyed(new byte[3], 3, badOut, 1), "i2933 short in");
+            checkEq(-1, Mc264HeldCanvas.handleSyncCanvasTexDestroyed(new byte[4], 4, badOut, 0), "i2933 short out");
+            checkEq(-1, Mc264HeldCanvas.handleSyncCanvasTexDestroyed(new byte[4], 4, badOut, 1), "i2933 zero tex rejected");
+            byte[] overMax = new byte[] { (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, 0x10 };
+            checkEq(-1, Mc264HeldCanvas.handleSyncCanvasTexDestroyed(overMax, 4, badOut, 1), "i2933 over-max tex rejected");
+            checkEq(64, Mc264HeldCanvas.slotFrameBindingCount(3), "i2933 invalid sync leaves bindings intact");
+
+            byte[] del500 = new byte[] { (byte) (500 & 0xFF), (byte) ((500 >>> 8) & 0xFF), 0, 0 };
+            checkEq(1, Mc264HeldCanvas.handleSyncCanvasTexDestroyed(del500, 4, badOut, 1), "i2933 sync destroy 500");
+            checkEq(1, badOut[0] & 0xFF, "i2933 sync destroy reply 1");
+            checkEq(0, Mc264HeldCanvas.slotFrameBindingCount(3), "i2933 all 64 retired");
+            checkEq(0, Mc264HeldCanvas.effectiveFrameBindingCount(), "i2933 effective 0");
+            check(Mc264HeldCanvas.setItemFrameCanvas(3, 0x200L, 64, 501, 0, 0), "i2933 65th succeeds after destroy");
+
+            // Backing-frame clear preserves insertion order (slot 1 written before slot 2; slot 2 still wins).
+            Mc264HeldCanvas.reset();
+            check(Mc264HeldCanvas.setHeldCanvas(1, 0, 10, 99, 1, 1.0f, 1), "i2933 held s1");
+            check(Mc264HeldCanvas.setHeldCanvas(2, 0, 20, 0, 2, 1.25f, 2), "i2933 held s2");
+            check(Mc264HeldCanvas.setHeldCanvas(1, 1, 30, 30, 1, 1.0f, 1), "i2933 held off s1 self-backing");
+            check(Mc264HeldCanvas.setHeldCanvas(2, 1, 40, 99, 1, 1.0f, 1), "i2933 held off s2");
+            check(Mc264HeldCanvas.setItemFrameCanvas(1, 0x300L, 0, 10, 99, ClientMediaCodec.ITEM_FRAME_CANVAS_FLAG_INSET), "i2933 frame s1");
+            check(Mc264HeldCanvas.setItemFrameCanvas(2, 0x300L, 0, 20, 0, 0), "i2933 frame s2");
+            check(Mc264HeldCanvas.setItemFrameCanvas(2, 0x300L, 1, 30, 99, 0), "i2933 frame s2 shared");
+            check(Mc264HeldCanvas.setItemFrameCanvas(3, 0x300L, 2, 30, 30, 0), "i2933 frame s3 consumer");
+
+            Mc264HeldCanvas.onTextureDestroyed(99);
+            checkEq(20, Mc264HeldCanvas.activeHeld(0).texId(), "i2933 held s2 still wins after s1 backing cleared");
+            checkEq(0, Mc264HeldCanvas.activeHeld(1).frameTexId(), "i2933 held off s2 backing cleared");
+            checkEq(20, Mc264HeldCanvas.lookupFrameBinding(0x300L, 0).texId(), "i2933 frame s2 still wins after s1 backing cleared");
+            checkEq(0, Mc264HeldCanvas.lookupFrameBinding(0x300L, 1).frameTexId(), "i2933 frame s2 shared backing cleared");
+
+            // Destroy primary 20 -> slot 1 restored with backing already cleared to 0.
+            Mc264HeldCanvas.onTextureDestroyed(20);
+            checkEq(10, Mc264HeldCanvas.activeHeld(0).texId(), "i2933 held s1 restored");
+            checkEq(0, Mc264HeldCanvas.activeHeld(0).frameTexId(), "i2933 held s1 backing is 0");
+            checkEq(10, Mc264HeldCanvas.lookupFrameBinding(0x300L, 0).texId(), "i2933 frame s1 restored");
+            checkEq(0, Mc264HeldCanvas.lookupFrameBinding(0x300L, 0).frameTexId(), "i2933 frame s1 backing is 0");
+            check(Mc264HeldCanvas.lookupFrameBinding(0x300L, 0).inset(), "i2933 frame s1 flags preserved");
+
+            // Destroy shared primary 30 -> retires across slot 1 (off-hand), slot 2, and slot 3.
+            Mc264HeldCanvas.onTextureDestroyed(30);
+            check(Mc264HeldCanvas.lookupFrameBinding(0x300L, 1) == null, "i2933 frame s2 shared retired");
+            check(Mc264HeldCanvas.lookupFrameBinding(0x300L, 2) == null, "i2933 frame s3 consumer retired");
+            checkEq(0, Mc264HeldCanvas.slotFrameBindingCount(2), "i2933 slot 2 empty");
+            checkEq(0, Mc264HeldCanvas.slotFrameBindingCount(3), "i2933 slot 3 empty");
+            Mc264HeldCanvas.onTextureDestroyed(40);
+            check(Mc264HeldCanvas.activeHeld(1) == null, "i2933 held off s1 self-backing was also retired");
         } finally {
             Mc264HeldCanvas.reset();
         }

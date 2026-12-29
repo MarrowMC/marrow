@@ -184,6 +184,10 @@ public final class ClientMediaCodec {
     public static final int SYNC_OP_CLIENT_VOICE_STATE = 625;
     /** Fixed request byte length of {@link #SYNC_OP_CLIENT_VOICE_STATE} ({@code mod_slot: u32 LE, voice_id: u64 LE}). */
     public static final int CLIENT_VOICE_STATE_REQ_BYTES = 12;
+    /** Retire held and item-frame canvas bindings referencing a destroyed {@code tex_id} (4 B -> 1 B bool, mutating). */
+    public static final int SYNC_OP_CANVAS_TEX_DESTROYED = 626;
+    /** Fixed request byte length of {@link #SYNC_OP_CANVAS_TEX_DESTROYED} ({@code tex_id: u32 LE}). */
+    public static final int CANVAS_TEX_DESTROYED_REQ_BYTES = 4;
     /** {@code Ui.client_voice_state}: never started, unknown, ended, stopped, off-thread, or unloaded engine. */
     public static final int VOICE_NONE = 0;
     /** {@code Ui.client_voice_state}: queued or asynchronously loading before the channel begins playing. */
@@ -533,7 +537,7 @@ public final class ClientMediaCodec {
 
     /** Returns {@code true} when {@code op} is a client-only {@link ClientMediaCodec} sync op. */
     public static boolean isClientSyncOp(int op) {
-        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_CLIENT_VOICE_STATE;
+        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_CANVAS_TEX_DESTROYED;
     }
 
     /** Returns {@code true} when an {@code ItemMark} record satisfies all field, flag, and bound invariants. */

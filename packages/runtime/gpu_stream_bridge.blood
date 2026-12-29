@@ -41,6 +41,8 @@ pub struct GpuStreamBridgeState {
     pub pending_terrain_syncs: Vec<(u32, u64)>,
     /// When `true`, emits a single `MRHI_TERRAIN_BIND_FLAG_CLEAR_ALL` packet on the next flush.
     pub pending_terrain_clear_all: bool,
+    /// Deduplicated destroyed `tex_id` handles awaiting `SYNC_OP_CANVAS_TEX_DESTROYED`.
+    pub pending_canvas_tex_destroys: Vec<u32>,
 }
 
 /// Creates an empty `GpuStreamBridgeState`.
@@ -53,6 +55,7 @@ pub fn rt_gpu_stream_state_new() -> GpuStreamBridgeState {
         ready_ubos: Set.new<u32>(),
         pending_terrain_syncs: Vec.new<(u32, u64)>(),
         pending_terrain_clear_all: false,
+        pending_canvas_tex_destroys: Vec.new<u32>(),
     }
 }
 
@@ -221,6 +224,8 @@ pub fn rt_gpu_stream_on_tex_destroyed(mut b: HostBridge, tex_id: u32) {
     rt_gpu_stream_drop_tex_writes(mut b.gpu_stream, tex_id)
     marrow.SimGpuVfxState.drop_post_passes_for_resource(mut b.sim.vfx, marrow.GPU_BIND_TEXTURE, tex_id)
     let _ht: u32 = marrow.sim_held_item_texture_on_tex_destroyed_locked(mut b.sim.wearables, tex_id)
+    let _cv: u32 = marrow.sim_media_extras_on_tex_destroyed_locked(mut b.sim.media_extras, tex_id)
+    rt_client_media_queue_canvas_tex_destroyed(mut b, tex_id)
     if b.sim.gpu_stream.terrain_bindings.len() > 0u64 {
         let aff: [(u32, u64); 32] = [(0u32, 0u64); 32]
         let n: u32 = marrow.SimGpuStreamState.drop_terrain_bindings_for_resource(mut b.sim.gpu_stream, marrow.GPU_BIND_TEXTURE, tex_id, mut aff)
@@ -361,6 +366,7 @@ pub fn rt_gpu_stream_clear_all(mut b: HostBridge, emit_host_deletes: bool) {
         }
     } else {
         b.gpu_stream.pending_ubo_deletes.clear()
+        b.gpu_stream.pending_canvas_tex_destroys.clear()
         b.sim.vfx.pending_post_pipeline_deletes.clear()
         b.sim.mesh_owners.clear()
         b.gpu_stream.pending_terrain_clear_all = false

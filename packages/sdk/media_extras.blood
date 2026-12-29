@@ -932,6 +932,53 @@ pub fn sim_set_potion_color_override_locked(
     true
 }
 
+/// Retires held and item-frame canvas bindings whose primary `tex_id` was destroyed across all
+/// mod slots (including read-only consumers), and clears matching optional `frame_tex_id`
+/// backing handles to `0`, preserving the relative order of surviving entries.
+/// Returns the number of removed or updated bindings.
+@budget(max_heap_allocs: 0)
+pub fn sim_media_extras_on_tex_destroyed_locked(mut me: SimMediaExtrasState, tex_id: u32) -> u32 {
+    if tex_id == 0u32 {
+        return 0u32
+    }
+    let changed: u32 = 0u32
+    let hw: u64 = 0u64
+    let hi: u64 = 0u64
+    while hi < me.held_canvases.len() {
+        let e: SimHeldCanvas = me.held_canvases[hi]
+        if e.tex_id == tex_id {
+            changed += 1u32
+        } else {
+            if e.frame_tex_id == tex_id {
+                e.frame_tex_id = 0u32
+                changed += 1u32
+            }
+            me.held_canvases[hw] = e
+            hw += 1u64
+        }
+        hi += 1u64
+    }
+    me.held_canvases.truncate(hw)
+    let fw: u64 = 0u64
+    let fi: u64 = 0u64
+    while fi < me.frame_canvases.len() {
+        let e: SimItemFrameCanvas = me.frame_canvases[fi]
+        if e.tex_id == tex_id {
+            changed += 1u32
+        } else {
+            if e.frame_tex_id == tex_id {
+                e.frame_tex_id = 0u32
+                changed += 1u32
+            }
+            me.frame_canvases[fw] = e
+            fw += 1u64
+        }
+        fi += 1u64
+    }
+    me.frame_canvases.truncate(fw)
+    changed
+}
+
 /// Clears all per-slot client bindings (held canvases, item-frame canvases, potion colors) owned by `slot`.
 pub fn sim_media_extras_clear_slot_locked(mut me: SimMediaExtrasState, slot: u32) {
     let hc: Vec<SimHeldCanvas> = Vec.new<SimHeldCanvas>()

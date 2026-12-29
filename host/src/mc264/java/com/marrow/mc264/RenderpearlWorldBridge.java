@@ -958,7 +958,9 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         if (prevV != null || prevT != null) {
             pruneTerrainBindingsForHandle(TerrainShaderHooks.BIND_TEXTURE, handle);
             if ((handle & 0xFFFF_FFFF_F000_0000L) == com.marrow.hostcore.HostQueryCodec.MRHI_NS_TEXTURE) {
-                Mc264HeldItemTint.onTextureDestroyed((int) (handle & com.marrow.hostcore.HostQueryCodec.GPU_STREAM_MAX_HANDLE));
+                int texId = (int) (handle & com.marrow.hostcore.HostQueryCodec.GPU_STREAM_MAX_HANDLE);
+                Mc264HeldItemTint.onTextureDestroyed(texId);
+                Mc264HeldCanvas.onTextureDestroyed(texId);
             }
             return true;
         }

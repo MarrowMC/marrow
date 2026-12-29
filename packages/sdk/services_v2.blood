@@ -4896,7 +4896,8 @@ pub shareable service Gpu {
     /// `0` (off), `1` (one-handed), or `2` (two-handed on main hand when offhand is empty).
     /// `frame_tex_id` is an optional paper-frame backing (`0` = none), `scale` is in `[0.25, 4.0]`,
     /// and `stack_count` (`1..=3`) renders subtle peeking backing cards. Requires `tex_id` (and
-    /// non-zero `frame_tex_id`) ownership or `Gpu.resource_share` access. Auto-cleared on disable,
+    /// non-zero `frame_tex_id`) ownership or `Gpu.resource_share` access. Auto-cleared when
+    /// `tex_id` is destroyed (destroying `frame_tex_id` alone clears it to `0`), and on disable,
     /// quarantine, unload, world swap, disconnect, and shutdown. Client-only.
     fn set_held_canvas(hand: u8, tex_id: u32, frame_tex_id: u32, mode: u8, scale: f32, stack_count: u8) -> bool
     /// Binds or clears (`tex_id == 0`) a dynamic `Gpu` texture canvas rendered inside vanilla
@@ -4904,8 +4905,8 @@ pub shareable service Gpu {
     /// Pass `item_hash == 0 && tex_id == 0` to clear all bindings owned by this mod slot. `flags`
     /// accepts `ITEM_FRAME_CANVAS_FLAG_INSET` (`10/16` inside the regular wooden frame; default is
     /// full-block map style) and `ITEM_FRAME_CANVAS_FLAG_LINEAR`. Capped at `64` entries per mod
-    /// slot; auto-cleared on disable, quarantine, unload, world swap, disconnect, and shutdown.
-    /// Client-only.
+    /// slot; auto-cleared when `tex_id` is destroyed (destroying `frame_tex_id` alone clears it to
+    /// `0`), and on disable, quarantine, unload, world swap, disconnect, and shutdown. Client-only.
     fn set_item_frame_canvas(item_hash: u64, meta_id: u32, tex_id: u32, frame_tex_id: u32, flags: u32) -> bool
     /// Queues up to `WORLD_ENTITY_MAX_PER_FRAME` (`256`) in-world 3D miniature entity renders for the
     /// current frame using cached preview entities cleared on level change or disconnect. Returns the

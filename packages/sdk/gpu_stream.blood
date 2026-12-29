@@ -1577,6 +1577,7 @@ pub fn sim_gpu_clear_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, owner_sl
                 SimGpuVfxState.drop_post_passes_for_resource(mut st.vfx, GPU_BIND_TEXTURE, tid)
                 let _dt: u32 = SimGpuStreamState.drop_terrain_bindings_for_resource(mut st.gpu_stream, GPU_BIND_TEXTURE, tid, mut sink)
                 let _ht: u32 = sim_held_item_texture_on_tex_destroyed_locked(mut st.wearables, tid)
+                let _cv: u32 = sim_media_extras_on_tex_destroyed_locked(mut st.media_extras, tid)
                 sim_detach_all_for_texture(mut st, tid)
                 ti += 1u64
             }
