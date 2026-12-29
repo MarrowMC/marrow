@@ -45,11 +45,13 @@ priv fn rec_sample_look(srv: AgentServer, frame: wire.HostFrame) -> (RecLookSour
     (.None, 0.0f32, 0.0f32)
 }
 
+priv const INPUT_REC_MOD_MASK: u16 = 0x0Fu16
+
 @derive(Copy)
 priv enum RecActionKind {
-    Key(u32, bool),
-    Button(u8, bool, f32, f32),
-    Scroll(f32, f32),
+    Key(u32, bool, u8),
+    Button(u8, bool, f32, f32, u8),
+    Scroll(f32, f32, u8),
     MouseDelta(f32, f32),
     Look(f32, f32),
 }
@@ -264,15 +266,20 @@ pub fn record_gameplay_input_event(
     let st: InputRecExt = std.mem.replace<InputRecExt>(mut srv.rec_input_ext[0u64], input_rec_ext_new())
     st.needs_seed = false
     let keep_active: bool = true
+    let mods: u8 = (ev.mods & INPUT_REC_MOD_MASK).to_u8()
+    let has_extra_mods: bool = (ev.mods & (~INPUT_REC_MOD_MASK)) != 0u16
     if ev.kind == wire.EV_KEY {
         let act_code: u32 = wire.unpack_input_event_action(ev.b)
         if act_code == 0u32 || act_code == 1u32 {
             if ev.a < 0i32 || !is_supported_glfw_key_code(ev.a.to_u32()) {
                 st.unsupported_count = std.u32.saturating_add(st.unsupported_count, 1u32)
             } else {
+                if has_extra_mods {
+                    st.unsupported_count = std.u32.saturating_add(st.unsupported_count, 1u32)
+                }
                 let code: u32 = ev.a.to_u32()
                 let is_down: bool = act_code == 1u32
-                if rec_push_action(mut st, .Key(code, is_down)) {
+                if rec_push_action(mut st, .Key(code, is_down, mods)) {
                     if is_down {
                         rec_key_add(mut st.cur_held_keys, code)
                     } else {
@@ -291,9 +298,12 @@ pub fn record_gameplay_input_event(
             } else {
                 let btn: u8 = ev.a.to_u8()
                 let is_down: bool = act_code == 1u32
+                if has_extra_mods {
+                    st.unsupported_count = std.u32.saturating_add(st.unsupported_count, 1u32)
+                }
                 let mx: f32 = rec_clamp_coord(mouse_x)
                 let my: f32 = rec_clamp_coord(mouse_y)
-                if rec_push_action(mut st, .Button(btn, is_down, mx, my)) {
+                if rec_push_action(mut st, .Button(btn, is_down, mx, my, mods)) {
                     let bit: u32 = 1u32 << btn.to_u32()
                     if is_down {
                         st.cur_held_buttons = st.cur_held_buttons | bit
@@ -323,7 +333,10 @@ pub fn record_gameplay_input_event(
         if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) {
             st.unsupported_count = std.u32.saturating_add(st.unsupported_count, 1u32)
         } else if dx != 0.0f32 || dy != 0.0f32 {
-            if !rec_push_action(mut st, .Scroll(dx, dy)) {
+            if has_extra_mods {
+                st.unsupported_count = std.u32.saturating_add(st.unsupported_count, 1u32)
+            }
+            if !rec_push_action(mut st, .Scroll(dx, dy, mods)) {
                 keep_active = false
             }
         }
@@ -505,6 +518,31 @@ priv fn handle_input_record_start(mut srv: AgentServer, frame: wire.HostFrame) -
     build_json_response(200u16, finish_utf8(out))
 }
 
+priv fn push_rec_mods_json(mut out: std.bytes.Bytes, mods: u8) {
+    if mods == 0u8 { return }
+    out.push_str(",\"mods\":[")
+    let first: bool = true
+    if (mods & MOD_SHIFT) != 0u8 {
+        out.push_str("\"shift\"")
+        first = false
+    }
+    if (mods & MOD_CTRL) != 0u8 {
+        if !first { out.push_byte(',') }
+        out.push_str("\"ctrl\"")
+        first = false
+    }
+    if (mods & MOD_ALT) != 0u8 {
+        if !first { out.push_byte(',') }
+        out.push_str("\"alt\"")
+        first = false
+    }
+    if (mods & MOD_SUPER) != 0u8 {
+        if !first { out.push_byte(',') }
+        out.push_str("\"super\"")
+    }
+    out.push_byte(']')
+}
+
 priv fn push_held_state_json(mut out: std.bytes.Bytes, keys: [u32], buttons_mask: u32) {
     out.push_str("{\"keys\":[")
     let i: u64 = 0u64
@@ -568,25 +606,30 @@ priv fn handle_input_record_status(srv: AgentServer) -> std.bytes.Bytes {
         out.push_str("{\"tick\":")
         push_dec_u64(mut out, a.tick.to_u64())
         match a.kind {
-            .Key(code, is_down) => {
+            .Key(code, is_down, mods) => {
                 out.push_str(",\"type\":\"key\",\"code\":")
                 push_dec_u64(mut out, code.to_u64())
-                out.push_str(if is_down { ",\"action\":\"down\"}" } else { ",\"action\":\"up\"}" })
+                out.push_str(if is_down { ",\"action\":\"down\"" } else { ",\"action\":\"up\"" })
+                push_rec_mods_json(mut out, mods)
+                out.push_byte('}')
             },
-            .Button(btn, is_down, mx, my) => {
+            .Button(btn, is_down, mx, my, mods) => {
                 out.push_str(",\"type\":\"click\",\"x\":")
                 push_fixed_f32(mut out, mx)
                 out.push_str(",\"y\":")
                 push_fixed_f32(mut out, my)
                 out.push_str(",\"button\":")
                 push_dec_u64(mut out, btn.to_u64())
-                out.push_str(if is_down { ",\"action\":\"down\"}" } else { ",\"action\":\"up\"}" })
+                out.push_str(if is_down { ",\"action\":\"down\"" } else { ",\"action\":\"up\"" })
+                push_rec_mods_json(mut out, mods)
+                out.push_byte('}')
             },
-            .Scroll(dx, dy) => {
+            .Scroll(dx, dy, mods) => {
                 out.push_str(",\"type\":\"scroll\",\"dx\":")
                 push_fixed_f32(mut out, dx)
                 out.push_str(",\"dy\":")
                 push_fixed_f32(mut out, dy)
+                push_rec_mods_json(mut out, mods)
                 out.push_byte('}')
             },
             .MouseDelta(dx, dy) => {

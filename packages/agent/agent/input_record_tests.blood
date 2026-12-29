@@ -148,3 +148,46 @@ test "issue_3833_input_record_prefers_player_pose_over_detached_camera" {
     let (_, bs) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/stop", 0u64, "")
     assert bs.contains("\"actions\":[]")
 }
+
+test "issue_3834_input_record_preserves_modifiers_on_key_button_and_scroll" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 41274u32)
+    srv.ready = true
+    srv.host_synth_input = true
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    for mask in 0u16..16u16 {
+        assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/start", 0u64, "").0 == 200u16
+        record_gameplay_input_event(mut srv, wire.EventRecord { kind: wire.EV_KEY, mods: mask, a: 87i32, b: 1i32, c: 0u32 }, false, false, 10.0f32, 20.0f32)
+        record_gameplay_input_event(mut srv, wire.EventRecord { kind: wire.EV_KEY, mods: mask, a: 87i32, b: 0i32, c: 0u32 }, false, false, 10.0f32, 20.0f32)
+        record_gameplay_input_event(mut srv, wire.EventRecord { kind: wire.EV_MOUSE_BTN, mods: mask, a: 0i32, b: 1i32, c: 0u32 }, false, false, 10.0f32, 20.0f32)
+        record_gameplay_input_event(mut srv, wire.EventRecord { kind: wire.EV_MOUSE_BTN, mods: mask, a: 0i32, b: 0i32, c: 0u32 }, false, false, 10.0f32, 20.0f32)
+        record_gameplay_input_event(mut srv, wire.EventRecord { kind: wire.EV_SCROLL, mods: mask, a: 0i32, b: 1i32, c: 0u32 }, false, false, 10.0f32, 20.0f32)
+        let (_, b) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/stop", 0u64, "")
+        assert b.contains("\"unsupported_count\":0")
+        if mask == 0u16 { assert !b.contains("\"mods\"") } else { assert b.contains("\"mods\"") }
+        let seq: str = try {
+            std.text.from_utf8_lossy(std.json.Cursor.new(b).field("sequence")?.raw()?)
+        } catch {
+            std.json.Bad { .. } => "",
+        }
+        assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, seq).0 == 200u16
+        step_input_sequence(mut srv, frame)
+        let out: Vec<PendingInput> = take_pending_input(mut srv)
+        assert out.len() == 5u64
+        let m8: u8 = mask.to_u8()
+        assert out[0u64] == .Key { code: 87u32, action: KEY_ACTION_DOWN, mods: m8, hold_ticks: 0u32 }
+        assert out[1u64] == .Key { code: 87u32, action: KEY_ACTION_UP, mods: m8, hold_ticks: 0u32 }
+        let want_mf: u32 = (m8.to_u32()) << wire.SYNTH_MOUSE_MODS_SHIFT
+        for i in 2u64..5u64 {
+            let .Mouse { flags, .. } = out[i] else { assert false; return }
+            assert (flags & wire.SYNTH_MOUSE_MODS_MASK) == want_mf
+        }
+    }
+
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/start", 0u64, "").0 == 200u16
+    record_gameplay_input_event(mut srv, wire.EventRecord { kind: wire.EV_KEY, mods: 0x13u16, a: 87i32, b: 1i32, c: 0u32 }, false, false, 0.0f32, 0.0f32)
+    let (_, bh) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/stop", 0u64, "")
+    assert bh.contains("\"unsupported_count\":1") && bh.contains("\"mods\":[\"shift\",\"ctrl\"]")
+}
