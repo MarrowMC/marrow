@@ -27,9 +27,9 @@ Keep the shrine loader, palette map, and loot table in `ember/shrine.blood`. Sto
 
 | Format | Decoder | Encoder |
 |---|---|---|
-| Sponge .schem (v2/v3) | `schematic.decode_sponge` | `schematic.encode_sponge_v2` |
+| Sponge .schem (v2/v3) | `schematic.decode_sponge` | `schematic.encode_sponge_v2`, `schematic.encode_sponge_v3` |
 | Vanilla structure .nbt | `schematic.decode_structure_nbt` | `schematic.encode_structure_nbt` |
-| Litematica .litematic | `schematic.decode_litematic` | Read-only |
+| Litematica .litematic | `schematic.decode_litematic` | `schematic.encode_litematic` |
 
 ## 2. Load, rotate, and anchor the shrine {#define}
 
@@ -56,12 +56,23 @@ pub const LOOT_EMBER_INGOT: u32 = 201u32
 /// Item ID for emberite ore in the shrine loot table.
 pub const LOOT_EMBERITE_ORE: u32 = 202u32
 
-priv fn map_shrine_state(name: str) -> u32 {
-    if name == schematic.AIR_STATE { return worldgen.STATE_AIR }
-    if name == "minecraft:stone_bricks" { return worldgen.STATE_STONE }
-    if name == "minecraft:lantern" { return SHRINE_LANTERN_ID }
-    if name == "minecraft:chest" { return STATE_CHEST }
-    worldgen.STATE_ISLE_STONE
+/// Strips optional bracketed blockstate properties (`name[k=v,...]` -> `name`).
+priv fn block_base_id(state: str) -> str {
+    match (try state.find("[")) {
+        .Ok(open) => state[0u64..open].clone(),
+        .Err(_) => state.clone(),
+    }
+}
+
+/// Maps one canonical blockstate string by its base resource ID, returning `.Err(state)`
+/// when a state is unmapped so typos and missing entries never turn into stone.
+priv fn map_shrine_state(state: str) -> Result<u32, str> {
+    let id: str = block_base_id(state)
+    if id == schematic.AIR_STATE { return .Ok(worldgen.STATE_AIR) }
+    if id == "minecraft:stone_bricks" { return .Ok(worldgen.STATE_STONE) }
+    if id == "minecraft:lantern" { return .Ok(SHRINE_LANTERN_ID) }
+    if id == "minecraft:chest" { return .Ok(STATE_CHEST) }
+    .Err(state.clone())
 }
 
 /// Decodes a .schem or .nbt buffer and rotates it by SHRINE_ROT_STEPS.
@@ -70,24 +81,31 @@ pub fn load_shrine(raw: [u8]) -> schematic.Schematic fails { schematic.SchemErro
     schematic.Schematic.rotate_y(base, SHRINE_ROT_STEPS)
 }
 
-/// Maps every schematic palette entry to a runtime u32 block state ID.
-pub fn map_shrine_palette(palette: [str]) -> Vec<u32> {
+/// Maps every schematic palette entry to a runtime u32 block state ID,
+/// returning the first unmapped original state string on error.
+pub fn map_shrine_palette(palette: [str]) -> Result<Vec<u32>, str> {
     let out: Vec<u32> = Vec.with_capacity<u32>(palette.len())
     let i: u64 = 0u64
     while i < palette.len() {
-        out.push(map_shrine_state(palette[i]))
+        match map_shrine_state(palette[i]) {
+            .Ok(id) => out.push(id),
+            .Err(unknown) => return .Err(move unknown),
+        }
         i += 1u64
     }
-    out
+    .Ok(move out)
 }
 
 /// Attaches the Ember Shrine placement rule to a worldgen GenConfig.
 pub fn attach_shrine(
     mut cfg: worldgen.GenConfig,
     raw: [u8],
-) fails { schematic.SchemError } {
+) -> Result<(), str> fails { schematic.SchemError } {
     let schem: schematic.Schematic = load_shrine(raw)?
-    let pmap: Vec<u32> = map_shrine_palette(schem.palette.view_of())
+    let pmap: Vec<u32> = match map_shrine_palette(schem.palette.view_of()) {
+        .Ok(ids) => move ids,
+        .Err(unknown) => return .Err(move unknown),
+    }
     cfg.structures.push(worldgen.StructurePlacement {
         schem: move schem
         palette_map: move pmap
@@ -99,6 +117,7 @@ pub fn attach_shrine(
         skip_air: true
         salt: 0xE3B3_0001u64
     })
+    .Ok(())
 }
 
 /// Records the shrine chest block-entity stamp at (wx, wy, wz).
@@ -182,8 +201,8 @@ namespace ember
 priv fn make_sample_shrine() -> schematic.Schematic fails { schematic.SchemError } {
     let s: schematic.Schematic = schematic.Schematic.new(5u16, 4u16, 3u16)?
     let brick: u16 = schematic.Schematic.intern_state(mut s, "minecraft:stone_bricks")?
-    let lantern: u16 = schematic.Schematic.intern_state(mut s, "minecraft:lantern")?
-    let chest: u16 = schematic.Schematic.intern_state(mut s, "minecraft:chest")?
+    let lantern: u16 = schematic.Schematic.intern_state(mut s, "minecraft:lantern[hanging=false,waterlogged=false]")?
+    let chest: u16 = schematic.Schematic.intern_state(mut s, "minecraft:chest[facing=north,type=single,waterlogged=false]")?
     schematic.Schematic.set(mut s, 0u16, 0u16, 0u16, brick)
     schematic.Schematic.set(mut s, 0u16, 3u16, 0u16, lantern)
     schematic.Schematic.set(mut s, 2u16, 0u16, 1u16, chest)
@@ -207,11 +226,15 @@ test "shrine rotates cleanly and rolls deterministic chest loot" {
     assert schematic.Schematic.non_air_count(rot) == 3u64
 
     let work: worldgen.ChunkWork = worldgen.ChunkWork.new(0i16, 128u16)
-    let pmap: Vec<u32> = map_shrine_palette(rot.palette.view_of())
+    let .Ok(pmap) = map_shrine_palette(rot.palette.view_of()) else { assert false; return }
+    assert map_shrine_palette(["minecraft:stone_brick_typo[axis=y]"]) == .Err("minecraft:stone_brick_typo[axis=y]")
     let placed: u64 = worldgen.stamp_schematic(
         mut work, rot, pmap.view_of(), 14i32, 64i32, 6i32, true, worldgen.STATE_AIR,
     )
     assert placed == 3u64
+    assert work.get(14i32, 64i32, 6i32) == worldgen.STATE_STONE
+    assert work.get(14i32, 67i32, 6i32) == SHRINE_LANTERN_ID
+    assert work.get(13i32, 64i32, 8i32) == STATE_CHEST
 
     let table: content.LootTable = shrine_loot_table()
     let ids: [u32; 8] = [0u32; 8]
