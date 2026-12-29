@@ -966,6 +966,59 @@ test "issue_1537_sim_player_break_block_later" {
     assert sim_drain_player_break_blocks(s) == 0u32
 }
 
+test "issue_2515_sim_player_break_block_later_rejects_unbreakable_in_survival" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let pid: u32 = 7u32
+    let _ = sim_add_player(s, pid, 0i32, Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    let v: PlayerVitals = player_vitals_empty()
+    v.health = 20.0f32
+    v.game_mode = GAME_MODE_SURVIVAL
+    sim_set_player_vitals(s, pid, .Some(v))
+    let bedrock_id: u32 = 13u32
+    let stone_id: u32 = 17u32
+    let instant_id: u32 = 18u32
+    sim_set_block_properties(s, bedrock_id, BlockProperties {
+        destroy_time: -1.0f32, explosion_resistance: 3600000.0f32,
+        jump_factor: 1.0f32, speed_factor: 1.0f32, ignite_odds: 0i32, burn_odds: 0i32,
+    })
+    sim_set_block_properties(s, instant_id, BlockProperties {
+        destroy_time: 0.0f32, explosion_resistance: 0.0f32,
+        jump_factor: 1.0f32, speed_factor: 1.0f32, ignite_odds: 0i32, burn_odds: 0i32,
+    })
+    provide { SimHost(s) } {
+        let _ = WorldWrite.set_block(0i32, 2i32, 64i32, 0i32, bedrock_id)
+        let _ = WorldWrite.set_block(0i32, 3i32, 64i32, 0i32, stone_id)
+        let _ = WorldWrite.set_block(0i32, 4i32, 64i32, 0i32, instant_id)
+        // Unbreakable rejected at enqueue; breakable accepted then swapped before drain.
+        assert !WorldWrite.player_break_block_later(pid, 0i32, 2i32, 64i32, 0i32)
+        assert WorldWrite.player_break_block_later(pid, 0i32, 3i32, 64i32, 0i32)
+        assert WorldWrite.player_break_block_later(pid, 0i32, 4i32, 64i32, 0i32)
+        let _ = WorldWrite.set_block(0i32, 3i32, 64i32, 0i32, bedrock_id)
+    }
+    assert sim_drain_player_break_blocks(s) == 1u32
+    let hits: Vec<SimPlayerBreakBlock> = sim_player_broken_blocks(s)
+    assert hits.len() == 1u64 && hits[0u64].state_id == instant_id
+    provide { SimHost(s) } {
+        assert WorldRead.get_block(0i32, 2i32, 64i32, 0i32) == bedrock_id
+        assert WorldRead.get_block(0i32, 3i32, 64i32, 0i32) == bedrock_id
+        assert WorldRead.get_block(0i32, 4i32, 64i32, 0i32) == 0u32
+    }
+
+    // Creative mode still breaks unbreakable states (hasInfiniteMaterials).
+    let vc: PlayerVitals = v
+    vc.game_mode = GAME_MODE_CREATIVE
+    sim_set_player_vitals(s, pid, .Some(vc))
+    provide { SimHost(s) } {
+        assert WorldWrite.player_break_block_later(pid, 0i32, 2i32, 64i32, 0i32)
+    }
+    assert sim_drain_player_break_blocks(s) == 1u32
+    provide { SimHost(s) } {
+        assert WorldRead.get_block(0i32, 2i32, 64i32, 0i32) == 0u32
+    }
+}
+
 @budget(max_heap_allocs: 0)
 priv fn i1564_codec_zero_alloc_probe() -> bool {
     let buf: [u8; 30] = [0u8; 30]

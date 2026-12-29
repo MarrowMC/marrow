@@ -2849,8 +2849,20 @@ priv fn spo_can_break_block(st: SimState, player_id: u32, dim: i32, x: i32, y: i
     {
         return false
     }
-    // Intentionally no reach check so tree tops and veins work; reject air.
-    get_block_locked(st, dim, x, y, z) != 0u32
+    // Intentionally no reach check so tree tops and veins work; reject air and
+    // unbreakable states (destroy_time < 0) outside creative mode.
+    let state_id: u32 = get_block_locked(st, dim, x, y, z)
+    if state_id == 0u32 {
+        return false
+    }
+    if game_mode != GAME_MODE_CREATIVE {
+        if sim_block_properties_locked(st, state_id) is .Some(props) {
+            if props.destroy_time < 0.0f32 {
+                return false
+            }
+        }
+    }
+    true
 }
 
 /// Applies simulated `WorldWrite.player_break_block_later` on a locked `SimState`.
