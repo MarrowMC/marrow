@@ -138,12 +138,30 @@ priv fn mcp_project_append_tools_json(base_list_json: str, proj: McpProjectState
     if !head.ends_with("[") {
         b.push_byte(',')
     }
-    b.push_str("{\"name\":\"project_check\",\"description\":\"Run offline marrow check against the startup-pinned --project directory and return a bounded receipt URI (marrow://project/receipt/rev-N). Accepts no paths, commands, or env overrides.\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"strict_wiring\":{\"type\":\"boolean\",\"default\":true},\"sandbox\":{\"type\":\"boolean\",\"default\":true},\"blood\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Also run blood type-check (refused in --read-only mode).\"}}}}")
+    b.push_str("{\"name\":\"project_check\",\"description\":\"Run offline marrow check against the startup-pinned --project directory and return a bounded receipt URI (marrow://project/receipt/rev-N). Accepts no paths, commands, or env overrides.\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"strict_wiring\":{\"type\":\"boolean\",\"default\":true},\"sandbox\":{\"type\":\"boolean\",\"default\":true},\"blood\":")
+    if proj.read_only {
+        b.push_str("{\"type\":\"boolean\",\"const\":false,\"enum\":[false],\"default\":false,\"description\":\"Disabled in this --read-only session (must be false).\"}")
+    } else {
+        b.push_str("{\"type\":\"boolean\",\"default\":false,\"description\":\"Also run blood type-check.\"}")
+    }
+    b.push_str("}}}")
     b.push_byte(',')
     b.push_str("{\"name\":\"project_search\",\"description\":\"Bounded, read-only cross-package symbol search over the startup-pinned --project and/or resolved Marrow SDK (no caller-selected paths). Returns total hits, stable ordering, etag-bound next_cursor (invalidated on edits), symbol IDs, and marrow://sdk/* URIs for SDK hits.\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"query\"],\"properties\":{\"query\":{\"type\":\"string\",\"minLength\":1},\"scope\":{\"type\":\"string\",\"enum\":[\"all\",\"project\",\"sdk\"],\"default\":\"all\"},\"pkg\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\",\"enum\":[\"fn\",\"struct\",\"enum\",\"const\",\"service\",\"layer\",\"method\"]},\"exact\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Case-sensitive exact name match.\"},\"text\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Case-insensitive all-words search over names, signatures, and docs.\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":100,\"default\":16},\"cursor\":{\"type\":\"string\"}}}}")
     if !proj.read_only {
         b.push_byte(',')
-        b.push_str("{\"name\":\"project_package\",\"description\":\"Run pinned offline project stages (check, test, pack, fuse, inspect) into an isolated revision folder under --project-out and return artifact BLAKE3-256 digests, sizes, diff vs previous revision, and a receipt URI. 'test' requires startup --allow-project-test; pack and fuse never execute mod code.\",\"annotations\":{\"readOnlyHint\":false},\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"stages\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"enum\":[\"check\",\"test\",\"pack\",\"fuse\",\"inspect\"]},\"minItems\":1,\"maxItems\":5,\"description\":\"Ordered stages (default: [\\\"check\\\",\\\"pack\\\",\\\"fuse\\\",\\\"inspect\\\"]).\"},\"strict_wiring\":{\"type\":\"boolean\",\"default\":true},\"sandbox\":{\"type\":\"boolean\",\"default\":true},\"no_shrink\":{\"type\":\"boolean\",\"default\":false}}}}")
+        b.push_str("{\"name\":\"project_package\",\"description\":\"Run pinned offline project stages into an isolated revision folder under --project-out and return artifact BLAKE3-256 digests, sizes, diff vs previous revision, and a receipt URI. ")
+        if proj.allow_test {
+            b.push_str("'test' is enabled for this session; pack and fuse never execute mod code.")
+        } else {
+            b.push_str("'test' is disabled for this session (requires startup --allow-project-test); pack and fuse never execute mod code.")
+        }
+        b.push_str("\",\"annotations\":{\"readOnlyHint\":false},\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"stages\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"enum\":")
+        if proj.allow_test {
+            b.push_str("[\"check\",\"test\",\"pack\",\"fuse\",\"inspect\"]},\"minItems\":1,\"maxItems\":5")
+        } else {
+            b.push_str("[\"check\",\"pack\",\"fuse\",\"inspect\"]},\"minItems\":1,\"maxItems\":4")
+        }
+        b.push_str(",\"uniqueItems\":true,\"default\":[\"check\",\"pack\",\"fuse\",\"inspect\"],\"if\":{\"contains\":{\"const\":\"inspect\"}},\"then\":{\"contains\":{\"enum\":[\"pack\",\"fuse\"]}},\"description\":\"Ordered unique stages. 'inspect' requires an earlier 'pack' or 'fuse' stage in the same call.\"},\"strict_wiring\":{\"type\":\"boolean\",\"default\":true},\"sandbox\":{\"type\":\"boolean\",\"default\":true},\"no_shrink\":{\"type\":\"boolean\",\"default\":false}}}}")
     }
     b.push_str("]}")
     bytes_to_str_lossy(b)
@@ -1013,5 +1031,45 @@ test "cli_issue_2956_mcp_tools_project_profile" {
             assert cmd_mcp(["mcp", "--tools", "bogus"]) == 2u8
             assert install_capture_take(err_cap).contains("invalid --tools")
         }
+    }
+}
+
+test "cli_issue_3033_mcp_project_schema_reflects_startup_state" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, sys.SysC } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-3033-${sys.SysC.msys_pid()}-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        let mod_dir: str = pjoin(base, "reef")
+        let out_dir: str = pjoin(base, "out")
+        assert fs_mkdir_all(mod_dir)
+        assert fs_write_text(pjoin(mod_dir, "marrow.blood"), "Mod { id: \"reef\", name: \"Reef\", version: \"0.1.0\", sdk: \"^0.3.23\", side: .Both, mc: [\"26.4.1\"], caps: [], hooks: [], deps: [] }\n")
+
+        // 1. Default writable (read_only=false, allow_test=false): omits "test", maxItems=4, uniqueItems=true, default array, inspect if/then.
+        let .Ok { value: p_def } = mcp_project_init(mod_dir, out_dir, "", false, false) else { assert false; return }
+        let j_def: str = mcp_project_append_tools_json("{\"tools\":[]}", p_def)
+        assert is_valid_json_text(j_def)
+        assert j_def.contains("\"enum\":[\"check\",\"pack\",\"fuse\",\"inspect\"]")
+        assert j_def.contains("\"maxItems\":4")
+        assert j_def.contains("\"uniqueItems\":true")
+        assert j_def.contains("\"default\":[\"check\",\"pack\",\"fuse\",\"inspect\"]")
+        assert j_def.contains("\"if\":{\"contains\":{\"const\":\"inspect\"}},\"then\":{\"contains\":{\"enum\":[\"pack\",\"fuse\"]}}")
+        assert j_def.contains("requires an earlier 'pack' or 'fuse'")
+        assert !j_def.contains("\"const\":false")
+
+        // 2. Test-enabled (read_only=false, allow_test=true): includes "test", maxItems=5, uniqueItems=true.
+        let .Ok { value: p_tst } = mcp_project_init(mod_dir, out_dir, "", true, false) else { assert false; return }
+        let j_tst: str = mcp_project_append_tools_json("{\"tools\":[]}", p_tst)
+        assert is_valid_json_text(j_tst)
+        assert j_tst.contains("\"enum\":[\"check\",\"test\",\"pack\",\"fuse\",\"inspect\"]")
+        assert j_tst.contains("\"maxItems\":5")
+        assert j_tst.contains("\"uniqueItems\":true")
+        assert j_tst.contains("'test' is enabled for this session")
+
+        // 3. Read-only (read_only=true, allow_test=false): omits project_package, restricts project_check.blood to false.
+        let .Ok { value: p_ro } = mcp_project_init(mod_dir, out_dir, "", false, true) else { assert false; return }
+        let j_ro: str = mcp_project_append_tools_json("{\"tools\":[]}", p_ro)
+        assert is_valid_json_text(j_ro)
+        assert !j_ro.contains("\"project_package\"")
+        assert j_ro.contains("\"blood\":{\"type\":\"boolean\",\"const\":false,\"enum\":[false],\"default\":false")
     }
 }
