@@ -15476,6 +15476,18 @@ public final class Mc264HooksTest {
                 "(Lcom/mojang/blaze3d/platform/InputConstants$Key;)V");
             check(setInv.contains(Mc264Hooks.KEYBINDS + ".onKeyMappingSetKey"),
                 "patched 26.4.1 KeyMapping.setKey calls onKeyMappingSetKey");
+            Set<String> setDownInv = methodInvokes(patched, "setDown", "(Z)V");
+            check(setDownInv.contains(Mc264Hooks.DETACHED_CAM + ".shouldVetoKeySetDown"),
+                "patched 26.4.1 KeyMapping.setDown keeps shouldVetoKeySetDown");
+            check(setDownInv.contains(Mc264Hooks.KEYBINDS + ".onKeyMappingStateChanged"),
+                "patched 26.4.1 KeyMapping.setDown calls onKeyMappingStateChanged");
+            Set<String> clickInv = methodInvokes(patched, "click",
+                "(Lcom/mojang/blaze3d/platform/InputConstants$Key;)V");
+            check(clickInv.contains(Mc264Hooks.KEYBINDS + ".onKeyMappingStateChanged"),
+                "patched 26.4.1 KeyMapping.click calls onKeyMappingStateChanged");
+            Set<String> relInv = methodInvokes(patched, "release", "()V");
+            check(relInv.contains(Mc264Hooks.KEYBINDS + ".onKeyMappingStateChanged"),
+                "patched 26.4.1 KeyMapping.release calls onKeyMappingStateChanged");
         } else if (Mc264Hooks.CLS_KEY_MAPPING_CATEGORY.equals(internal)) {
             Set<String> clInv = methodInvokes(patched, "<clinit>", "()V");
             check(clInv.contains(Mc264Hooks.KEYBINDS + ".onCategoryClinit"),

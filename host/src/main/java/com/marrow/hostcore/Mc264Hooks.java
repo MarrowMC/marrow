@@ -6440,7 +6440,13 @@ public final class Mc264Hooks {
                 Arg.THIS),
             Hook.headVeto("setDown", "(Z)V",
                 DETACHED_CAM, "shouldVetoKeySetDown", "(Lnet/minecraft/client/KeyMapping;)Z",
-                Arg.THIS)
+                Arg.THIS),
+            Hook.tail("setDown", "(Z)V",
+                KEYBINDS, "onKeyMappingStateChanged", "()V"),
+            Hook.tail("click", "(Lcom/mojang/blaze3d/platform/InputConstants$Key;)V",
+                KEYBINDS, "onKeyMappingStateChanged", "()V"),
+            Hook.tail("release", "()V",
+                KEYBINDS, "onKeyMappingStateChanged", "()V")
         )),
         Map.entry(CLS_TOGGLE_KEY_MAPPING, List.of(
             Hook.headVeto("setDown", "(Z)V",

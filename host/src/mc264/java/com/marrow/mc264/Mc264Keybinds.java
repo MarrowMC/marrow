@@ -77,6 +77,16 @@ public final class Mc264Keybinds {
     private static byte[] curPressedBits = new byte[0];
     private static byte[] mks1Scratch = new byte[0];
     private static boolean hasSentStateForRev;
+    // Set by KeyMapping.{setDown,click,release} tail hooks (and catalog/reset/activation paths) so
+    // idle client ticks skip scanning snapMappings when neither KeyMapping state nor context changed.
+    private static volatile boolean liveStateDirty = true;
+    private static boolean snapHasGuiModBindings;
+    private static boolean snapHasUniversalModBindings;
+    private static boolean snapHasModMaskBindings;
+    private static boolean snapHasCustomKeyMapping;
+    private static boolean lastSyncedScreenOpen;
+    private static boolean lastSyncedInGame;
+    private static int lastSyncedMods;
     private static final byte[] MKA1_SCRATCH = new byte[KeybindCodec.MKA1_RECORD_BYTES];
     private static boolean applyingMutation;
 
@@ -134,6 +144,7 @@ public final class Mc264Keybinds {
         synchronized (LOCK) {
             KEY_ORDER.put(km, Integer.valueOf(order));
             catalogDirty = true;
+            liveStateDirty = true;
         }
     }
 
@@ -145,7 +156,19 @@ public final class Mc264Keybinds {
         synchronized (LOCK) {
             if (!applyingMutation) {
                 catalogDirty = true;
+                liveStateDirty = true;
             }
+        }
+    }
+
+    /**
+     * Tail hook on {@code KeyMapping.setDown(boolean)}, {@code KeyMapping.click(InputConstants.Key)},
+     * and {@code KeyMapping.release()}. Marks the {@code MKS1} live-state mirror dirty without
+     * acquiring {@link #LOCK} or issuing redundant volatile stores while already dirty.
+     */
+    public static void onKeyMappingStateChanged() {
+        if (!liveStateDirty) {
+            liveStateDirty = true;
         }
     }
 
@@ -189,18 +212,21 @@ public final class Mc264Keybinds {
     public static void onOptionsLoadTail(Options options) {
         synchronized (LOCK) {
             catalogDirty = true;
+            liveStateDirty = true;
         }
     }
 
     /** Marks the mirrored catalog dirty (for example after a resource/language reload). */
     static void markDirty() {
         catalogDirty = true;
+        liveStateDirty = true;
     }
 
     /** Resets per-runtime publish markers across adapter reset or shutdown (keeps JVM-lifetime class captures). */
     static void reset() {
         synchronized (LOCK) {
             catalogDirty = true;
+            liveStateDirty = true;
             lastRegisteredRuntime = null;
             lastRegisteredDefRev = -1L;
             lastRegisteredOptionsArray = null;
@@ -209,6 +235,13 @@ public final class Mc264Keybinds {
             lastPublished = false;
             lastTruncatedTotal = 0;
             hasSentStateForRev = false;
+            snapHasGuiModBindings = false;
+            snapHasUniversalModBindings = false;
+            snapHasModMaskBindings = false;
+            snapHasCustomKeyMapping = false;
+            lastSyncedScreenOpen = false;
+            lastSyncedInGame = false;
+            lastSyncedMods = 0;
             snapMappings = new KeyMapping[0];
             snapModBindings = new ModBinding[0];
             snapKeys = new InputConstants.Key[0];
@@ -263,6 +296,7 @@ public final class Mc264Keybinds {
                     rt.clearKeybindsRegion();
                     lastPublished = false;
                     hasSentStateForRev = false;
+                    liveStateDirty = true;
                 }
             }
             return;
@@ -278,6 +312,10 @@ public final class Mc264Keybinds {
             }
             if (mirrorActive && lastPublished && revision != 0L) {
                 syncLiveStateLocked(mc, rt, marrowScreenOpen, heldGlfwMouseButtons);
+            } else if (!mirrorActive) {
+                // Ensure an initial MKS1 snapshot is sent if CAP_INPUT/CAP_INPUT_WRITE activates later.
+                hasSentStateForRev = false;
+                liveStateDirty = true;
             }
         }
     }
@@ -839,6 +877,7 @@ public final class Mc264Keybinds {
         snapMappings = n == sorted.length ? sorted : Arrays.copyOf(sorted, n);
         snapModBindings = mbs;
         snapKeys = keys;
+        recomputeSnapshotFlagsLocked();
         int bitBytes = (n + 7) / 8;
         lastDownBits = new byte[bitBytes];
         curDownBits = new byte[bitBytes];
@@ -848,6 +887,43 @@ public final class Mc264Keybinds {
             mks1Scratch = new byte[mksLen];
         }
         hasSentStateForRev = false;
+        liveStateDirty = true;
+    }
+
+    private static void recomputeSnapshotFlagsLocked() {
+        boolean hasGui = false;
+        boolean hasUniversal = false;
+        boolean hasModMask = false;
+        boolean hasCustom = false;
+        int n = snapMappings.length;
+        for (int i = 0; i < n; i++) {
+            KeyMapping km = snapMappings[i];
+            if (km != null) {
+                Class<?> cls = km.getClass();
+                if (cls != KeyMapping.class && cls != ToggleKeyMapping.class && cls != MarrowKeyMapping.class) {
+                    hasCustom = true;
+                }
+            }
+            ModBinding mb = snapModBindings[i];
+            if (mb == null) {
+                continue;
+            }
+            if (mb.modMask != 0) {
+                hasModMask = true;
+            }
+            InputConstants.Key key = snapKeys[i];
+            if (key != null && !key.equals(InputConstants.UNKNOWN)) {
+                if (mb.context == McntDefs.KEYCTX_GUI) {
+                    hasGui = true;
+                } else if (mb.context != McntDefs.KEYCTX_INGAME) {
+                    hasUniversal = true;
+                }
+            }
+        }
+        snapHasGuiModBindings = hasGui;
+        snapHasUniversalModBindings = hasUniversal;
+        snapHasModMaskBindings = hasModMask;
+        snapHasCustomKeyMapping = hasCustom;
     }
 
     private static List<KeybindCodec.KnownKeyEntry> buildKnownKeys() {
@@ -880,16 +956,81 @@ public final class Mc264Keybinds {
         return out;
     }
 
+    /**
+     * Pure gate deciding whether {@link #syncLiveStateLocked} must visit {@code snapMappings} on
+     * this tick. Returns {@code false} only when an initial snapshot for the current catalog
+     * revision was already published, no {@code KeyMapping} mutation hook fired, no bound mod
+     * binding requires direct physical-key polling in the current context, no unknown
+     * {@code KeyMapping} subclass is present, and context/modifier inputs are unchanged.
+     */
+    static boolean shouldScanLiveState(
+        boolean sentForRev,
+        boolean dirty,
+        boolean hasGuiModBindings,
+        boolean hasUniversalModBindings,
+        boolean hasModMaskBindings,
+        boolean hasCustomKeyMapping,
+        boolean screenOpen,
+        boolean prevScreenOpen,
+        boolean inGame,
+        boolean prevInGame,
+        int curMods,
+        int prevMods
+    ) {
+        if (!sentForRev || dirty || hasCustomKeyMapping) {
+            return true;
+        }
+        if (screenOpen != prevScreenOpen || inGame != prevInGame) {
+            return true;
+        }
+        if ((screenOpen && hasGuiModBindings) || (!inGame && hasUniversalModBindings)) {
+            return true;
+        }
+        return hasModMaskBindings && curMods != prevMods;
+    }
+
     private static void syncLiveStateLocked(Minecraft mc, HostCoreRuntime rt, boolean marrowScreenOpen, int heldGlfwMouseButtons) {
-        int n = snapMappings.length;
-        if (n == 0) {
+        if (snapMappings.length == 0) {
             return;
         }
-        Arrays.fill(curDownBits, (byte) 0);
-        Arrays.fill(curPressedBits, (byte) 0);
         boolean screenOpen = marrowScreenOpen || (mc.gui != null && mc.gui.screen() != null);
         boolean inGame = mc.level != null && !screenOpen;
-        int curMods = rt.inputNormalizer().getKeyModsMask() & McntDefs.KEYMOD_MASK;
+        int curMods = snapHasModMaskBindings
+            ? (rt.inputNormalizer().getKeyModsMask() & McntDefs.KEYMOD_MASK)
+            : 0;
+        syncLiveStateLocked(rt, screenOpen, inGame, curMods, heldGlfwMouseButtons);
+    }
+
+    static int syncLiveStateLocked(
+        HostCoreRuntime rt,
+        boolean screenOpen,
+        boolean inGame,
+        int curMods,
+        int heldGlfwMouseButtons
+    ) {
+        int n = snapMappings.length;
+        if (n == 0) {
+            return 0;
+        }
+        if (!shouldScanLiveState(
+                hasSentStateForRev,
+                liveStateDirty,
+                snapHasGuiModBindings,
+                snapHasUniversalModBindings,
+                snapHasModMaskBindings,
+                snapHasCustomKeyMapping,
+                screenOpen,
+                lastSyncedScreenOpen,
+                inGame,
+                lastSyncedInGame,
+                curMods,
+                lastSyncedMods)) {
+            return 0;
+        }
+        // Clear before scanning so any concurrent KeyMapping mutation triggers a re-scan next tick.
+        liveStateDirty = false;
+        Arrays.fill(curDownBits, (byte) 0);
+        Arrays.fill(curPressedBits, (byte) 0);
         boolean anyPressed = false;
         for (int i = 0; i < n; i++) {
             KeyMapping km = snapMappings[i];
@@ -936,12 +1077,74 @@ public final class Mc264Keybinds {
             }
         }
         if (hasSentStateForRev && !anyPressed && Arrays.equals(curDownBits, lastDownBits)) {
-            return;
+            lastSyncedScreenOpen = screenOpen;
+            lastSyncedInGame = inGame;
+            lastSyncedMods = curMods;
+            return n;
         }
         int len = KeybindCodec.encodeMks1(revision, n, curDownBits, curPressedBits, mks1Scratch);
         if (len > 0 && rt.publishKeybindState(mks1Scratch, 0, len)) {
             System.arraycopy(curDownBits, 0, lastDownBits, 0, curDownBits.length);
             hasSentStateForRev = true;
+            lastSyncedScreenOpen = screenOpen;
+            lastSyncedInGame = inGame;
+            lastSyncedMods = curMods;
+        } else {
+            // Retry on the next tick if the MKS1 ring could not accept this snapshot.
+            liveStateDirty = true;
+        }
+        return n;
+    }
+
+    static boolean isLiveStateDirtyForTest() {
+        return liveStateDirty;
+    }
+
+    static int syncLiveStateForTest(
+        HostCoreRuntime rt,
+        boolean screenOpen,
+        boolean inGame,
+        int curMods,
+        int heldGlfwMouseButtons
+    ) {
+        synchronized (LOCK) {
+            return syncLiveStateLocked(rt, screenOpen, inGame, curMods, heldGlfwMouseButtons);
+        }
+    }
+
+    static void installSnapshotForTest(
+        long rev,
+        KeyMapping[] mappings,
+        InputConstants.Key[] keys,
+        int[] modContexts,
+        int[] modMasks
+    ) {
+        synchronized (LOCK) {
+            int n = mappings.length;
+            ModBinding[] mbs = new ModBinding[n];
+            for (int i = 0; i < n; i++) {
+                if (modContexts != null && modContexts[i] >= 0) {
+                    int mask = modMasks != null ? modMasks[i] : 0;
+                    McntDefs.KeybindDef def = new McntDefs.KeybindDef(
+                        i, "test:k" + i, i + 1L, "key.category.test", 65,
+                        mask, modContexts[i], KeybindCodec.KEY_TYPE_KEYBOARD);
+                    mbs[i] = new ModBinding(def, mappings[i].getName(), mappings[i]);
+                }
+            }
+            revision = rev;
+            lastPublished = true;
+            catalogDirty = false;
+            snapMappings = mappings;
+            snapModBindings = mbs;
+            snapKeys = keys;
+            recomputeSnapshotFlagsLocked();
+            int bitBytes = (n + 7) / 8;
+            lastDownBits = new byte[bitBytes];
+            curDownBits = new byte[bitBytes];
+            curPressedBits = new byte[bitBytes];
+            mks1Scratch = new byte[KeybindCodec.MKS1_HEADER_BYTES + bitBytes * 2];
+            hasSentStateForRev = false;
+            liveStateDirty = true;
         }
     }
 
