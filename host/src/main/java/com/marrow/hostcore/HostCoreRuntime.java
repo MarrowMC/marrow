@@ -4160,6 +4160,7 @@ public final class HostCoreRuntime {
         if (shouldEmitNativeStatus(backend, emitNativeStatusForTest)) {
             diagRing.emitLogLine(false, formatNativeStatusLine(
                 true, ProcessHandle.current().pid(), backend.backendName(), mcVersion, mountedClotCount, bootUs, null));
+            emitAccelStatusIfChanged();
         }
         publishDiagnostics();
         Object initClient = this.lastClientInstance;
@@ -4170,6 +4171,54 @@ public final class HostCoreRuntime {
             streamMinecraftFontsFromContext(initClient, true);
         }
         return true;
+    }
+
+    /** Canonical structured stdout marker prefix emitted for effective accelerator attribution (#3981). */
+    static final String ACCEL_STATUS_PREFIX = "[Marrow] accel_status: ";
+    private boolean accelStatusEmitted;
+    private long lastAccelRawHooks;
+    private long lastAccelEffPerfHooks;
+    private int lastAccelEffHostAccels;
+    private boolean lastAccelVesselDisabled;
+
+    /** Formats a single-line, control-free, process-scoped effective accelerator status marker. */
+    static String formatAccelStatusLine(
+        long pid,
+        long rawHooks,
+        long effPerfHooks,
+        int effHostAccels,
+        boolean vesselDisabled
+    ) {
+        return ACCEL_STATUS_PREFIX
+            + "pid=" + pid
+            + " raw_hooks=0x" + Long.toHexString(rawHooks)
+            + " eff_perf_hooks=0x" + Long.toHexString(effPerfHooks)
+            + " eff_host_accels=0x" + Integer.toHexString(effHostAccels)
+            + " vessel_disabled=" + vesselDisabled;
+    }
+
+    private void emitAccelStatusIfChanged() {
+        if (!initialized || !shouldEmitNativeStatus(backend, emitNativeStatusForTest)) {
+            return;
+        }
+        long raw = this.activeHooksMask;
+        long effPerf = effectiveAccelHooksMask(raw) & PerfAccelConfig.PERF_HOOKS_MASK;
+        int effHost = effectiveHostAccelsMask();
+        boolean disabled = PerfAccelConfig.isVesselMasterOrParityDisabled();
+        if (accelStatusEmitted
+                && raw == lastAccelRawHooks
+                && effPerf == lastAccelEffPerfHooks
+                && effHost == lastAccelEffHostAccels
+                && disabled == lastAccelVesselDisabled) {
+            return;
+        }
+        accelStatusEmitted = true;
+        lastAccelRawHooks = raw;
+        lastAccelEffPerfHooks = effPerf;
+        lastAccelEffHostAccels = effHost;
+        lastAccelVesselDisabled = disabled;
+        diagRing.emitLogLine(false, formatAccelStatusLine(
+            ProcessHandle.current().pid(), raw, effPerf, effHost, disabled));
     }
 
     /** Canonical structured stdout marker prefix emitted by {@link #init} for native-runtime verification (#3965). */
@@ -4368,6 +4417,9 @@ public final class HostCoreRuntime {
             validatedMaxMirrorSections = applyChunkMirrorMaxSectionsProperty(rawMaxMirrorSections);
         }
         PerfAccelConfig.applyProperties(props);
+        if (accelStatusEmitted) {
+            emitAccelStatusIfChanged();
+        }
         if (!backend.isBound()) {
             return 0;
         }
@@ -5037,6 +5089,9 @@ public final class HostCoreRuntime {
             this.shadedTerrainEnabled = parseSwitch(value, this.shadedTerrainEnabled);
         } else {
             PerfAccelConfig.applyConfig(key, value);
+            if (accelStatusEmitted) {
+                emitAccelStatusIfChanged();
+            }
         }
     }
 
@@ -15971,10 +16026,14 @@ public final class HostCoreRuntime {
             }
         }
         this.activeExtHooksMask = extMask;
-        if (this.activeHooksMask != mask) {
+        boolean hooksChanged = this.activeHooksMask != mask;
+        if (hooksChanged) {
             Mc264RenderAccelHooks.bumpClotPathsGeneration();
         }
         this.activeHooksMask = mask;
+        if (hooksChanged && accelStatusEmitted) {
+            emitAccelStatusIfChanged();
+        }
         this.activeCapsMask = caps;
         if (!isHudMirrorActive()) {
             this.hudCaptureMouse = false;

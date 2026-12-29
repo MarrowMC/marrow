@@ -154,6 +154,7 @@ public final class HostCoreRuntimeTest {
             testIssue3212SkipRedundantItemDefSync(tmp);
             testIssue3214BatchedMcntItemAppend(tmp);
             testIssue3965NativeStatusMarker(tmp);
+            testIssue3981AccelStatusMarker(tmp);
             System.out.println("[HostCoreRuntimeTest] PASS (" + passed + " checks)");
         } finally {
             deleteRecursive(tmp);
@@ -25468,6 +25469,52 @@ public final class HostCoreRuntimeTest {
         check(!unbText.contains("active=true"), "i3965: unbound init never emits active=true");
         check(unbText.contains("[Marrow] native_status: active=false pid=" + pid) && unbText.contains("reason=unbound"),
             "i3965: unbound init emits active=false: " + unbText);
+    }
+
+    private static void testIssue3981AccelStatusMarker(Path tmp) {
+        long pid = ProcessHandle.current().pid();
+        String fmt = HostCoreRuntime.formatAccelStatusLine(pid, 0x1f400600030fL, 0x1f0000000000L, 3, false);
+        checkEq("[Marrow] accel_status: pid=" + pid + " raw_hooks=0x1f400600030f eff_perf_hooks=0x1f0000000000 eff_host_accels=0x3 vessel_disabled=false",
+            fmt, "i3981: accel_status format");
+
+        java.io.PrintStream prevOut = System.out;
+        String prevVessel = System.getProperty("marrow.vessel.enabled");
+        try {
+            // 1. Active perf hooks emitted once on init; toggling vessel.enabled=false via forwardSystemProperties emits updated line.
+            System.clearProperty("marrow.vessel.enabled");
+            PerfAccelConfig.resetFromSystemProperties();
+            MockBackend b = new MockBackend();
+            b.hooksMask = PerfAccelConfig.PERF_HOOKS_MASK | 0x30fL;
+            HostCoreRuntime rt = new HostCoreRuntime(b, tmp.resolve("i3981-rt"), HostAbi.MC_26_4_1, false, false, false);
+            rt.setEmitNativeStatusForTest(true);
+            ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+            try {
+                System.setOut(new java.io.PrintStream(outBuf, true, StandardCharsets.UTF_8));
+                check(rt.init(0L), "i3981: init ok");
+                check(rt.init(0L), "i3981: repeat init ok");
+                java.util.Properties off = new java.util.Properties();
+                off.setProperty("marrow.vessel.enabled", "false");
+                rt.forwardSystemProperties(off);
+                // Calling again with same state must not duplicate the line.
+                rt.forwardSystemProperties(off);
+            } finally {
+                System.setOut(prevOut);
+                rt.shutdown();
+                b.shutdown();
+            }
+            String txt = outBuf.toString(StandardCharsets.UTF_8).replace("\r\n", "\n");
+            checkEq(2, countOccurrences(txt, HostCoreRuntime.ACCEL_STATUS_PREFIX), "i3981: emitted on init and on change only: " + txt);
+            check(txt.contains("eff_perf_hooks=0x" + Long.toHexString(PerfAccelConfig.PERF_HOOKS_MASK) + " eff_host_accels=0x0 vessel_disabled=false"),
+                "i3981: active line present: " + txt);
+            check(txt.contains("eff_perf_hooks=0x0 eff_host_accels=0x0 vessel_disabled=true"),
+                "i3981: disabled line present: " + txt);
+            check(txt.indexOf(HostCoreRuntime.NATIVE_STATUS_PREFIX) < txt.indexOf(HostCoreRuntime.ACCEL_STATUS_PREFIX),
+                "i3981: native_status emitted before accel_status");
+        } finally {
+            if (prevVessel == null) System.clearProperty("marrow.vessel.enabled");
+            else System.setProperty("marrow.vessel.enabled", prevVessel);
+            PerfAccelConfig.resetFromSystemProperties();
+        }
     }
 
     private static void deleteRecursive(Path root) throws IOException {

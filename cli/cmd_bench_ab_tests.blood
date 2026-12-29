@@ -7433,3 +7433,109 @@ test "issue_3979_bench_ab_trial_tail_and_hitch_counts" {
     assert validate_bench_receipt(bab_replace_str(j_new, "\"spikes_gt_100ms\": 161", "\"spikes_gt_100ms\": \"1\"")).len() > 0u64
     assert validate_bench_receipt(bab_replace_str(j_new, "\"spikes_gt_16_7ms\": 300", "\"spikes_gt_16_7ms\": 301")).len() > 0u64
 }
+
+test "issue_3981_bench_ab_arm_m_vessel_attribution_and_resume" {
+    let pid: u64 = 7777u64
+    // 1. Parse canonical accel_status (raw and Log4j-wrapped), reject wrong PID and mod-log spoofing, detect mid-sample flip.
+    let log_on: str = "[12:00:01] [Render thread/INFO]: [STDOUT]: [Marrow] accel_status: pid=7777 raw_hooks=0x1f400600030f eff_perf_hooks=0x1f0000000000 eff_host_accels=0x3 vessel_disabled=false\r\n[12:00:05] [Render thread/INFO]: [STDOUT]: [BenchProbe] sampling_start\r\n[12:00:15] [Render thread/INFO]: [STDOUT]: [BenchProbe] done frames=300 res=640x360\r\n"
+    let .Some(st_on) = bab_parse_accel_status_log(log_on, pid) else { assert false; return }
+    assert !st_on.vessel_disabled && !st_on.changed_during_sample
+    assert st_on.eff_perf_hooks == "0x1f0000000000" && st_on.eff_host_accels == "0x3"
+    assert bab_parse_accel_status_log(log_on, 9999u64) is .None
+    assert bab_parse_accel_status_log("[Marrow/evil INFO] [Marrow] accel_status: pid=7777 raw_hooks=0x1 eff_perf_hooks=0x1 eff_host_accels=0x1 vessel_disabled=false\n", pid) is .None
+    assert bab_parse_accel_status_log("[12:00:01] [INFO]: [STDOUT]: [Marrow/evil INFO] [STDOUT]: [Marrow] accel_status: pid=7777 raw_hooks=0x1 eff_perf_hooks=0x1 eff_host_accels=0x1 vessel_disabled=false\n", pid) is .None
+
+    let log_flip: str = "[Marrow] accel_status: pid=7777 raw_hooks=0x1f400600030f eff_perf_hooks=0x1f0000000000 eff_host_accels=0x3 vessel_disabled=false\n[BenchProbe] sampling_start\n[Marrow] accel_status: pid=7777 raw_hooks=0x1f400600030f eff_perf_hooks=0x0 eff_host_accels=0x0 vessel_disabled=true\n[BenchProbe] done frames=300 res=640x360\n"
+    let .Some(st_flip) = bab_parse_accel_status_log(log_flip, pid) else { assert false; return }
+    assert st_flip.changed_during_sample && st_flip.vessel_disabled
+
+    // 2. Attribution labels for all 3 #3981 cases + partial-hook Vessel + non-Vessel perf pack + unverified.
+    let f_on: Vec<str> = ["marrow.perf.enabled=true", "observed.vessel_disabled=false", "observed.raw_hooks=0x1f400600030f", "observed.eff_perf_hooks=0x1f0000000000", "observed.eff_host_accels=0x3"]
+    let f_off: Vec<str> = ["marrow.perf.enabled=true", "observed.vessel_disabled=true", "observed.raw_hooks=0x1f400600030f", "observed.eff_perf_hooks=0x0", "observed.eff_host_accels=0x0"]
+    let f_zero: Vec<str> = ["marrow.perf.enabled=true", "observed.vessel_disabled=false", "observed.raw_hooks=0x6000393", "observed.eff_perf_hooks=0x0", "observed.eff_host_accels=0x0"]
+    let f_one: Vec<str> = ["marrow.perf.enabled=true", "observed.vessel_disabled=false", "observed.raw_hooks=0x10000000000", "observed.eff_perf_hooks=0x10000000000", "observed.eff_host_accels=0x0"]
+    let f_none: Vec<str> = ["marrow.perf.enabled=true"]
+    assert bab_arm_m_effective_label("Marrow + Vessel", ["vessel", "perf-terrain"], f_on.clone()) == "Marrow + Vessel"
+    assert bab_arm_m_effective_label("Marrow + Vessel", ["vessel", "perf-terrain"], f_one.clone()) == "Marrow + Vessel"
+    assert bab_arm_m_effective_label("Marrow + Vessel", ["vessel", "perf-terrain"], f_off.clone()) == "Marrow + Vessel (disabled)"
+    assert bab_arm_m_effective_label("Marrow + Vessel", ["vessel", "perf-terrain"], f_zero.clone()) == "Marrow + Vessel (no active accel hooks)"
+    assert bab_arm_m_effective_label("Marrow + Vessel", ["vessel", "perf-terrain"], f_none.clone()) == "Marrow + Vessel (unverified)"
+    assert bab_arm_m_effective_label("Marrow + Vessel", ["optic"], f_zero.clone()) == "Marrow + optic (no active accel hooks)"
+    assert bab_arm_m_effective_label("Marrow + Vessel", ["custom-perf"], f_one) == "Marrow + custom-perf"
+    assert bab_arm_m_effective_label("Marrow + Vessel", ["mod-a", "mod-b"], f_zero) == "Marrow + custom pack (2 mods) (no active accel hooks)"
+    assert bab_arm_m_effective_label("Marrow + Vessel", Vec.new<str>(), f_none) == "Marrow + Vessel"
+
+    // 3. Build, serialize (no internal key leakage), validate, and resume-preserve disabled Vessel & refuse mixing with enabled Vessel.
+    let clot_hex: str = "1111111111111111111111111111111111111111111111111111111111111111"
+    let bridge_hex: str = "2222222222222222222222222222222222222222222222222222222222222222"
+    let csv_off: str = "observed.vessel_disabled=true,observed.raw_hooks=0x1f400600030f,observed.eff_perf_hooks=0x0,observed.eff_host_accels=0x0"
+    let csv_on: str = bab_format_observed_accel_csv(st_on)
+    let mods_off: Vec<BenchAbEnvEntry> = [
+        BenchAbEnvEntry { key: BENCH_AB_CLOT_DIGEST_KEY, value: clot_hex.clone() },
+        BenchAbEnvEntry { key: BENCH_AB_BRIDGE_DIGEST_KEY, value: bridge_hex.clone() },
+        BenchAbEnvEntry { key: BENCH_AB_CLOT_MODS_KEY, value: "perf-terrain,vessel" },
+        BenchAbEnvEntry { key: BENCH_AB_ACCEL_STATUS_KEY, value: csv_off.clone() },
+    ]
+    let mods_on: Vec<BenchAbEnvEntry> = [
+        BenchAbEnvEntry { key: BENCH_AB_CLOT_DIGEST_KEY, value: clot_hex.clone() },
+        BenchAbEnvEntry { key: BENCH_AB_BRIDGE_DIGEST_KEY, value: bridge_hex.clone() },
+        BenchAbEnvEntry { key: BENCH_AB_CLOT_MODS_KEY, value: "perf-terrain,vessel" },
+        BenchAbEnvEntry { key: BENCH_AB_ACCEL_STATUS_KEY, value: csv_on },
+    ]
+    // Mixing disabled and enabled Vessel in the same cell is rejected.
+    assert bab_merge_cell_mods_sha256_with_bridge(
+        BenchAbArm.M, .Some(clot_hex.clone()), .Some(bridge_hex.clone()),
+        mods_off.clone(), true, true, mods_on,
+    ) is .Err(_)
+    // Matching disabled trials merge cleanly.
+    assert bab_merge_cell_mods_sha256_with_bridge(
+        BenchAbArm.M, .Some(clot_hex.clone()), .Some(bridge_hex.clone()),
+        mods_off.clone(), true, true, mods_off.clone(),
+    ) is .Ok(_)
+
+    let .Ok(sched) = bench_ab_build_schedule([BenchAbArm.M], ["1920x1080"], 1u32, .None) else { assert false; return }
+    let rec: BenchAbReceipt = bab_test_make_marrow_arm_receipt(BenchAbArm.M, false, mods_off.clone(), 1u32, 1u64)
+    let cells: Vec<BabCellBucket> = Vec.new<BabCellBucket>()
+    let _ = bab_find_or_add_cell(mut cells, sched[0u64])
+    bab_upsert_cell_trial(mut cells, 0u64, rec.arms[0u64].trials[0u64].clone())
+    cells[0u64].mods_sha256 = mods_off
+    let (entries, done) = bab_build_arm_entries(cells, BenchAbMachine.Adais, 1u32, 4096u32, false)
+    assert done
+    assert entries[0u64].label == "Marrow + Vessel (disabled)"
+    assert entries[0u64].short_label == "Marrow + Vessel (disabled)"
+    assert entries[0u64].active_accel_flags.contains("observed.vessel_disabled=true")
+    assert entries[0u64].active_accel_flags.contains("observed.eff_perf_hooks=0x0")
+    rec.arms = move entries
+    rec.completed_trials = .Some(1u64)
+    rec.expected_trials = .Some(1u64)
+    let j_off: str = bench_ab_format_receipt_json(rec)
+    assert !j_off.contains(BENCH_AB_ACCEL_STATUS_KEY)
+    assert !j_off.contains(BENCH_AB_CLOT_MODS_KEY)
+    assert validate_bench_receipt(j_off).len() == 0u64
+
+    // Resume preserves observed.* tokens and disabled label.
+    let exp: BenchAbResumeExpect = BenchAbResumeExpect {
+        machine: BenchAbMachine.Adais, arms: [BenchAbArm.M], resolutions: ["1920x1080"],
+        runs: 1u32, display_scale: 1u32, render_distance: 12u32, allow_clouds: false,
+        hide_hud: false, hide_hand: false, arm_b_clot_sha256: .Some(clot_hex.clone()),
+    }
+    let .Ok(rst) = bab_load_resume_checkpoint_with_protocol(j_off, exp, 120u32, 300u32, 4096u32, true, .Some(clot_hex), sched.view_of()) else {
+        assert false; return
+    }
+    assert bab_env_get(rst.cells[0u64].mods_sha256, BENCH_AB_ACCEL_STATUS_KEY) == .Some(csv_off)
+    let cells2: Vec<BabCellBucket> = Vec.new<BabCellBucket>()
+    let _ = bab_find_or_add_cell(mut cells2, sched[0u64])
+    bab_upsert_cell_trial(mut cells2, 0u64, rst.cells[0u64].trials[0u64].clone())
+    cells2[0u64].mods_sha256 = rst.cells[0u64].mods_sha256.clone()
+    let (entries2, _) = bab_build_arm_entries(cells2, BenchAbMachine.Adais, 1u32, 4096u32, false)
+    assert entries2[0u64].label == "Marrow + Vessel (disabled)"
+    assert entries2[0u64].active_accel_flags.contains("observed.vessel_disabled=true")
+
+    // 4. validate_bench_receipt rejects mislabeled complete Arm M claiming "Marrow + Vessel" when disabled, zero-hook, or missing "vessel".
+    let j_mislabeled_off: str = bab_replace_str(j_off, "\"Marrow + Vessel (disabled)\"", "\"Marrow + Vessel\"")
+    assert validate_bench_receipt(j_mislabeled_off).len() > 0u64
+    let j_mislabeled_zero: str = bab_replace_str(j_mislabeled_off, "observed.vessel_disabled=true", "observed.vessel_disabled=false")
+    assert validate_bench_receipt(j_mislabeled_zero).len() > 0u64
+    let j_mislabeled_optic: str = bab_replace_str(j_mislabeled_zero, "\"vessel\"", "\"optic\"")
+    assert validate_bench_receipt(j_mislabeled_optic).len() > 0u64
+}

@@ -7587,8 +7587,12 @@ pub fn validate_bench_receipt(raw_json: str) -> Vec<str> {
             match lm_opt {
                 .None => errors.push("${prefix}.loaded_mod_ids must be an array of strings for complete 26.4.1 arms."),
                 .Some(lms) => {
-                    if pa == BenchAbArm.M && lms.len() == 0u64 {
-                        errors.push("${prefix}.loaded_mod_ids must be non-empty for complete Arm M (Vessel).")
+                    if pa == BenchAbArm.M {
+                        if lms.len() == 0u64 {
+                            errors.push("${prefix}.loaded_mod_ids must be non-empty for complete Arm M (Vessel).")
+                        } else if (bab_cur_opt_str(a, "label") ?? "") == "Marrow + Vessel" && !lms.contains("vessel") {
+                            errors.push("${prefix}.label cannot be \"Marrow + Vessel\" when loaded_mod_ids does not include \"vessel\".")
+                        }
                     }
                 },
             }
@@ -7601,8 +7605,19 @@ pub fn validate_bench_receipt(raw_json: str) -> Vec<str> {
             match af_opt {
                 .None => errors.push("${prefix}.active_accel_flags must be an array of strings for complete 26.4.1 arms."),
                 .Some(afs) => {
-                    if pa == BenchAbArm.M && !afs.contains("marrow.perf.enabled=true") {
-                        errors.push("${prefix}.active_accel_flags must include \"marrow.perf.enabled=true\" for complete Arm M (Vessel).")
+                    if pa == BenchAbArm.M {
+                        if !afs.contains("marrow.perf.enabled=true") {
+                            errors.push("${prefix}.active_accel_flags must include \"marrow.perf.enabled=true\" for complete Arm M (Vessel).")
+                        }
+                        let lbl: str = bab_cur_opt_str(a, "label") ?? ""
+                        if lbl == "Marrow + Vessel" {
+                            let (has_obs, vd, any_act): (bool, bool, bool) = bab_inspect_observed_accel_flags(afs)
+                            if vd {
+                                errors.push("${prefix}.label cannot be \"Marrow + Vessel\" when observed.vessel_disabled=true.")
+                            } else if has_obs && !any_act {
+                                errors.push("${prefix}.label cannot be \"Marrow + Vessel\" when observed effective perf hooks and host accels are both 0.")
+                            }
+                        }
                     }
                 },
             }
@@ -9269,6 +9284,7 @@ priv struct BabRunSessionOut {
     pub rss_peak_mb: Option<f64>
     pub draw_calls: Option<f64>
     pub native_active: Option<bool>
+    pub observed_accel_csv: Option<str>
     pub gl_vendor: Option<str>
     pub gl_renderer: Option<str>
     pub gl_version: Option<str>
@@ -9290,6 +9306,7 @@ priv fn bab_empty_session_out() -> BabRunSessionOut {
         rss_peak_mb: .None
         draw_calls: .None
         native_active: .None
+        observed_accel_csv: .None
         gl_vendor: .None
         gl_renderer: .None
         gl_version: .None
@@ -9928,6 +9945,223 @@ priv fn bab_run_marrow_session(
     out
 }
 
+priv const BENCH_AB_ACCEL_STATUS_PREFIX: str = "[Marrow] accel_status: "
+priv const BENCH_AB_ACCEL_STATUS_KEY: str = "marrow.runtime.accel"
+
+priv struct BabAccelStatus {
+    pub raw_hooks: str
+    pub eff_perf_hooks: str
+    pub eff_host_accels: str
+    pub vessel_disabled: bool
+    pub changed_during_sample: bool
+}
+
+priv fn bab_hex_mask_nonzero(tok: str) -> bool {
+    let start: u64 = if tok.starts_with("0x") || tok.starts_with("0X") { 2u64 } else { 0u64 }
+    let i: u64 = start
+    while i < tok.len() {
+        let ch: u8 = tok.byte(i)
+        if ch != '0' {
+            let is_hex: bool = (ch >= '1' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')
+            if is_hex { return true }
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn bab_is_valid_hex_mask(tok: str) -> bool {
+    if !tok.starts_with("0x") || tok.len() < 3u64 || tok.len() > 18u64 {
+        return false
+    }
+    let i: u64 = 2u64
+    while i < tok.len() {
+        let ch: u8 = tok.byte(i)
+        let ok: bool = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')
+        if !ok { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn bab_format_observed_accel_csv(st: BabAccelStatus) -> str {
+    let vd: str = if st.vessel_disabled { "true" } else { "false" }
+    "observed.vessel_disabled=${vd},observed.raw_hooks=${st.raw_hooks},observed.eff_perf_hooks=${st.eff_perf_hooks},observed.eff_host_accels=${st.eff_host_accels}"
+}
+
+priv fn bab_extract_observed_accel_csv(flags: Vec<str>) -> str {
+    let obs: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < flags.len() {
+        if flags[i].starts_with("observed.") {
+            obs.push(flags[i].clone())
+        }
+        i += 1u64
+    }
+    bab_join_csv_compact(obs)
+}
+
+/// Returns `(has_obs, vessel_disabled, any_accel_active)` decoded from `observed.*`
+/// entries inside `active_accel_flags`.
+priv fn bab_inspect_observed_accel_flags(flags: Vec<str>) -> (bool, bool, bool) {
+    let saw_vd: bool = false
+    let vd: bool = false
+    let saw_perf: bool = false
+    let perf_nz: bool = false
+    let saw_host: bool = false
+    let host_nz: bool = false
+    let i: u64 = 0u64
+    while i < flags.len() {
+        let f: str = flags[i]
+        if f == "observed.vessel_disabled=true" {
+            saw_vd = true; vd = true
+        } else if f == "observed.vessel_disabled=false" {
+            saw_vd = true; vd = false
+        } else if f.starts_with("observed.eff_perf_hooks=") {
+            saw_perf = true
+            perf_nz = bab_hex_mask_nonzero(f[24u64..f.len()])
+        } else if f.starts_with("observed.eff_host_accels=") {
+            saw_host = true
+            host_nz = bab_hex_mask_nonzero(f[25u64..f.len()])
+        }
+        i += 1u64
+    }
+    (saw_vd && saw_perf && saw_host, vd, perf_nz || host_nz)
+}
+
+/// Computes the honest attribution label for a `26.4.1` Arm `M` cell from its
+/// loaded `.clot` mod IDs and observed runtime accelerator flags (#3981).
+/// Keeps pending (empty `loaded_ids`) cells at `spec_label`, clearly tags
+/// disabled Vessel controls, non-Vessel packs, zero-hook packs, and unverified
+/// runs (older host JARs without `accel_status`).
+priv fn bab_arm_m_effective_label(spec_label: str, loaded_ids: Vec<str>, accel_flags: Vec<str>) -> str {
+    if loaded_ids.len() == 0u64 {
+        return spec_label.clone()
+    }
+    let has_vessel: bool = loaded_ids.contains("vessel")
+    let (has_obs, vessel_disabled, any_active): (bool, bool, bool) = bab_inspect_observed_accel_flags(accel_flags)
+    if has_vessel {
+        if !has_obs {
+            return "Marrow + Vessel (unverified)"
+        }
+        if vessel_disabled {
+            return "Marrow + Vessel (disabled)"
+        }
+        if !any_active {
+            return "Marrow + Vessel (no active accel hooks)"
+        }
+        return "Marrow + Vessel"
+    }
+    let base: str = if loaded_ids.len() == 1u64 {
+        "Marrow + ${loaded_ids[0u64]}"
+    } else {
+        "Marrow + custom pack (${loaded_ids.len()} mods)"
+    }
+    if !has_obs {
+        "${base} (unverified)"
+    } else if !any_active {
+        "${base} (no active accel hooks)"
+    } else {
+        base
+    }
+}
+
+/// Parses canonical, non-mod-log `[Marrow] accel_status:` lines emitted by
+/// `HostCoreRuntime` for `expected_pid`, flagging any state change that occurs
+/// between `[BenchProbe] sampling_start` and `[BenchProbe] done ` (#3981).
+priv fn bab_parse_accel_status_log(stdout_txt: str, expected_pid: u64) -> Option<BabAccelStatus> {
+    if expected_pid == 0u64 {
+        return .None
+    }
+    let latest: Option<BabAccelStatus> = .None
+    let in_sample: bool = false
+    let changed_in_sample: bool = false
+    let pos: u64 = 0u64
+    let n: u64 = stdout_txt.len()
+    while pos < n {
+        let end: u64 = pos
+        while end < n && stdout_txt.byte(end) != '\n' { end += 1u64 }
+        let lend: u64 = if end > pos && stdout_txt.byte(end - 1u64) == '\r' { end - 1u64 } else { end }
+        let line: str = stdout_txt[pos..lend]
+        pos = if end < n { end + 1u64 } else { end }
+        if line.starts_with("[Marrow/") {
+            continue
+        }
+        let payload: str = try {
+            let idx: u64 = line.find("[STDOUT]: ")?
+            line[(idx + 10u64)..line.len()]
+        } catch {
+            std.NotFound { .. } => line,
+        }
+        if payload == "[BenchProbe] sampling_start" {
+            in_sample = true
+            continue
+        }
+        if payload.starts_with("[BenchProbe] done ") {
+            in_sample = false
+            continue
+        }
+        if !payload.starts_with(BENCH_AB_ACCEL_STATUS_PREFIX) {
+            continue
+        }
+        let rest: str = payload[BENCH_AB_ACCEL_STATUS_PREFIX.len()..payload.len()]
+        let pid_val: u64 = 0u64
+        let raw_h: str = ""
+        let perf_h: str = ""
+        let host_h: str = ""
+        let vd_opt: Option<bool> = .None
+        let toks: Vec<str> = bab_split_byte(rest, ' ')
+        let ti: u64 = 0u64
+        while ti < toks.len() {
+            let tok: str = toks[ti]
+            if tok.starts_with("pid=") {
+                pid_val = parse_u64_dec_opt(tok[4u64..tok.len()]) ?? 0u64
+            } else if tok.starts_with("raw_hooks=") {
+                raw_h = tok[10u64..tok.len()].clone()
+            } else if tok.starts_with("eff_perf_hooks=") {
+                perf_h = tok[15u64..tok.len()].clone()
+            } else if tok.starts_with("eff_host_accels=") {
+                host_h = tok[16u64..tok.len()].clone()
+            } else if tok == "vessel_disabled=true" {
+                vd_opt = .Some(true)
+            } else if tok == "vessel_disabled=false" {
+                vd_opt = .Some(false)
+            }
+            ti += 1u64
+        }
+        if pid_val != expected_pid
+            || !bab_is_valid_hex_mask(raw_h)
+            || !bab_is_valid_hex_mask(perf_h)
+            || !bab_is_valid_hex_mask(host_h)
+        {
+            continue
+        }
+        let .Some(vd) = vd_opt else { continue }
+        if in_sample {
+            match latest {
+                .Some(prev) => {
+                    if prev.raw_hooks != raw_h
+                        || prev.eff_perf_hooks != perf_h
+                        || prev.eff_host_accels != host_h
+                        || prev.vessel_disabled != vd
+                    {
+                        changed_in_sample = true
+                    }
+                },
+                .None => { changed_in_sample = true },
+            }
+        }
+        latest = .Some(BabAccelStatus {
+            raw_hooks: move raw_h
+            eff_perf_hooks: move perf_h
+            eff_host_accels: move host_h
+            vessel_disabled: vd
+            changed_during_sample: changed_in_sample
+        })
+    }
+    latest
+}
+
 priv const BENCH_AB_NATIVE_STATUS_PREFIX: str = "[Marrow] native_status: "
 
 /// Returns `true` only when `stdout_txt` contains a canonical, non-mod-log
@@ -10289,6 +10523,16 @@ priv fn bab_run_probe_session(
         out.native_active = .Some(active)
         if !active && out.err is .None {
             out.err = .Some("Marrow native runtime did not report active initialization in stdout log")
+        } else if active {
+            match bab_parse_accel_status_log(log_txt, cpid) {
+                .Some(ast) => {
+                    if ast.changed_during_sample && out.err is .None {
+                        out.err = .Some("Marrow effective accelerator state changed during the measured sample")
+                    }
+                    out.observed_accel_csv = .Some(bab_format_observed_accel_csv(ast))
+                },
+                .None => (),
+            }
         }
     }
     out
@@ -10920,6 +11164,12 @@ priv fn bab_run_single_trial_pinned(
                 tr.world_join_ms = sout.world_join_ms
                 tr.draw_calls_per_frame = sout.draw_calls
                 tr.native_active = sout.native_active
+                if bab_is_mc264_arm(arm.id) {
+                    match sout.observed_accel_csv {
+                        .Some(acsv) => mods_sha256.push(BenchAbEnvEntry { key: BENCH_AB_ACCEL_STATUS_KEY, value: move acsv }),
+                        .None => (),
+                    }
+                }
                 match sout.err {
                     .Some(e) => { fail_err = .Some(move e) },
                     .None => {
@@ -11545,6 +11795,15 @@ priv fn bab_merge_cell_mods_sha256_with_bridge(
         if !bab_clot_state_eq(prev_bridge, next_bridge) {
             return .Err("Arm ${an} ${BENCH_AB_BRIDGE_DIGEST_KEY} state changed between trials: prior cell recorded \"${bab_clot_state_label(prev_bridge)}\", got \"${bab_clot_state_label(next_bridge)}\"; refusing to relabel prior trials.")
         }
+        if bab_is_mc264_arm(arm) {
+            let prev_acc: Option<str> = bab_env_get(existing, BENCH_AB_ACCEL_STATUS_KEY)
+            let next_acc: Option<str> = bab_env_get(incoming, BENCH_AB_ACCEL_STATUS_KEY)
+            if prev_acc != next_acc {
+                let ps: str = match prev_acc { .Some(s) => s, .None => "<unverified>" }
+                let ns: str = match next_acc { .Some(s) => s, .None => "<unverified>" }
+                return .Err("Arm ${an} observed runtime accel state changed between trials: prior cell recorded \"${ps}\", got \"${ns}\"; refusing to mix trials.")
+            }
+        }
     }
     .Ok(move merged)
 }
@@ -12141,6 +12400,13 @@ pub fn bench_ab_load_resume_checkpoint(
                     value: bab_join_csv_compact(cell_loaded_ids.clone())
                 })
             }
+            let obs_csv: str = bab_extract_observed_accel_csv(cell_accel_flags.clone())
+            if obs_csv.len() > 0u64 && bab_env_get(cell_mods, BENCH_AB_ACCEL_STATUS_KEY) is .None {
+                cell_mods.push(BenchAbEnvEntry {
+                    key: BENCH_AB_ACCEL_STATUS_KEY
+                    value: move obs_csv
+                })
+            }
             retained_ok_total += ok_trials.len()
         }
         retained_cells.push(BenchAbArmEntry {
@@ -12334,12 +12600,18 @@ priv fn bab_build_arm_entries(
         }
         let mods_copy: Vec<BenchAbEnvEntry> = Vec.with_capacity<BenchAbEnvEntry>(cell.mods_sha256.len())
         let loaded_ids: Vec<str> = Vec.new<str>()
+        let obs_flags: Vec<str> = Vec.new<str>()
         let mi: u64 = 0u64
         while mi < cell.mods_sha256.len() {
             if cell.mods_sha256[mi].key == BENCH_AB_CLOT_MODS_KEY {
                 let csv: str = cell.mods_sha256[mi].value.clone()
                 if csv.len() > 0u64 {
                     loaded_ids = bab_split_byte(csv, ',')
+                }
+            } else if cell.mods_sha256[mi].key == BENCH_AB_ACCEL_STATUS_KEY {
+                let acsv: str = cell.mods_sha256[mi].value.clone()
+                if acsv.len() > 0u64 {
+                    obs_flags = bab_split_byte(acsv, ',')
                 }
             } else {
                 mods_copy.push(BenchAbEnvEntry {
@@ -12350,11 +12622,28 @@ priv fn bab_build_arm_entries(
             mi += 1u64
         }
         let accel_flags: Vec<str> = if bab_is_mc264_arm(spec.id) { bab_arm_accel_flags(spec) } else { Vec.new<str>() }
+        let oi: u64 = 0u64
+        while oi < obs_flags.len() {
+            if !accel_flags.contains(obs_flags[oi]) {
+                accel_flags.push(obs_flags[oi].clone())
+            }
+            oi += 1u64
+        }
+        let eff_label: str = if spec.id == BenchAbArm.M {
+            bab_arm_m_effective_label(spec.label, loaded_ids.clone(), accel_flags.clone())
+        } else {
+            spec.label.clone()
+        }
+        let eff_short: str = if spec.id == BenchAbArm.M {
+            eff_label.clone()
+        } else {
+            spec.short_label.clone()
+        }
         arm_entries.push(BenchAbArmEntry {
             arm: spec.id
             machine: machine
-            label: spec.label
-            short_label: spec.short_label
+            label: move eff_label
+            short_label: move eff_short
             mc_version: bench_ab_mc_version_name(spec.mc_version)
             loader: spec.loader
             world: spec.world
