@@ -5121,3 +5121,44 @@ test "issue_3385_logs_report_oldest_seq_and_since_before_retention" {
     assert encode_logs_json(srv, 523u64, "landing", true)
         == "{\"next_seq\":523,\"oldest_seq\":11,\"since_before_retention\":false,\"entries\":[]}"
 }
+
+test "issue_3548_state_pos_round_trips_across_integer_boundaries" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40270u32)
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    let lo: f64 = 3999999.999969482421875f64
+    let hi: f64 = 4000000.000030517578125f64
+    let prev_body: str = ""
+    for x in [lo, hi] {
+        let z: f64 = 0.0f64 - x
+        wire.put_f64_le(mut frame.bytes, wire.HF_CAM_POS, x)
+        wire.put_f64_le(mut frame.bytes, wire.HF_CAM_POS + 8u64, 80.0f64)
+        wire.put_f64_le(mut frame.bytes, wire.HF_CAM_POS + 16u64, z)
+        let (code, body) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 1u64, "")
+        assert code == 200u16
+        let c: std.json.Cursor = std.json.Cursor.new(body)
+        let rx: f64 = try { c.field("pos")?.index(0u64)?.as_f64()? } catch { std.json.Bad { .. } => std.f64.NAN }
+        let ry: f64 = try { c.field("pos")?.index(1u64)?.as_f64()? } catch { std.json.Bad { .. } => std.f64.NAN }
+        let rz: f64 = try { c.field("pos")?.index(2u64)?.as_f64()? } catch { std.json.Bad { .. } => std.f64.NAN }
+        assert rx == x && ry == 80.0f64 && rz == z
+        assert std.f64.floor(rx).to_i64() == std.f64.floor(x).to_i64()
+        assert std.f64.floor(rz).to_i64() == std.f64.floor(z).to_i64()
+        if prev_body.len() == 0u64 {
+            prev_body = body.clone()
+        } else {
+            assert body != prev_body
+        }
+        let (wc, _wb) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/wait", 2u64, "{\"state_eq\":{\"pos.0\":4000000},\"timeout_ms\":0}")
+        assert wc == 408u16
+    }
+
+    wire.put_f64_le(mut frame.bytes, wire.HF_CAM_POS, 4000000.0f64)
+    wire.put_f64_le(mut frame.bytes, wire.HF_CAM_POS + 8u64, -0.0f64)
+    wire.put_f64_le(mut frame.bytes, wire.HF_CAM_POS + 16u64, 1.0f64 / 0.0f64)
+    let (ec, eb) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 3u64, "")
+    assert ec == 200u16 && eb.contains("\"pos\":[4000000,0,0]")
+    let (okc, _okb) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/wait", 4u64, "{\"state_eq\":{\"pos.0\":4000000},\"timeout_ms\":0}")
+    assert okc == 200u16
+}

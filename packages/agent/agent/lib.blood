@@ -1170,6 +1170,24 @@ priv fn push_fixed_f64(mut out: std.bytes.Bytes, val: f64) {
     }
 }
 
+/// Writes a finite `f64` as its shortest round-trip JSON number (stripping a redundant
+/// trailing `.0` for exact integers), or `0` for non-finite values and signed zero.
+priv fn push_exact_f64(mut out: std.bytes.Bytes, val: f64) {
+    if !std.f64.is_finite(val) || val == 0.0f64 {
+        out.push_byte('0')
+        return
+    }
+    let s: str = ""
+    std.text.push_f64_shortest(mut s, val)
+    let raw: [u8] = s
+    let n: u64 = raw.len()
+    if n >= 3u64 && raw[n - 2u64] == '.' && raw[n - 1u64] == '0' {
+        out.push_bytes(raw[0u64..n - 2u64])
+    } else {
+        out.push_bytes(raw)
+    }
+}
+
 priv fn push_fixed_f32(mut out: std.bytes.Bytes, val: f32) {
     if !std.f32.is_finite(val) {
         out.push_byte('0')
@@ -5370,11 +5388,11 @@ priv fn encode_state_json_with_server(
     out.push_byte(',')
     push_dec_i64(mut out, fb_h.to_i64())
     out.push_str("],\"pos\":[")
-    push_fixed_f64(mut out, cx)
+    push_exact_f64(mut out, cx)
     out.push_byte(',')
-    push_fixed_f64(mut out, cy)
+    push_exact_f64(mut out, cy)
     out.push_byte(',')
-    push_fixed_f64(mut out, cz)
+    push_exact_f64(mut out, cz)
     out.push_str("],\"angles\":[")
     push_fixed_f32(mut out, yaw)
     out.push_byte(',')
@@ -6092,13 +6110,13 @@ priv fn state_field_equals(srv: AgentServer, frame: wire.HostFrame, field: str, 
     } else if field == "viewport.1" {
         push_dec_i64(mut buf, wire.get_i32_le(frame.bytes, wire.HF_FB_HEIGHT).to_i64())
     } else if field == "pos.0" {
-        push_fixed_f64(mut buf, wire.get_f64_le(frame.bytes, wire.HF_CAM_POS))
+        push_exact_f64(mut buf, wire.get_f64_le(frame.bytes, wire.HF_CAM_POS))
         is_float = true
     } else if field == "pos.1" {
-        push_fixed_f64(mut buf, wire.get_f64_le(frame.bytes, wire.HF_CAM_POS + 8u64))
+        push_exact_f64(mut buf, wire.get_f64_le(frame.bytes, wire.HF_CAM_POS + 8u64))
         is_float = true
     } else if field == "pos.2" {
-        push_fixed_f64(mut buf, wire.get_f64_le(frame.bytes, wire.HF_CAM_POS + 16u64))
+        push_exact_f64(mut buf, wire.get_f64_le(frame.bytes, wire.HF_CAM_POS + 16u64))
         is_float = true
     } else if field == "angles.0" {
         push_fixed_f32(mut buf, wire.get_f32_le(frame.bytes, wire.HF_CAM_YAW))
