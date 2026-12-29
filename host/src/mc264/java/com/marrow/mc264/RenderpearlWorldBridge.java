@@ -1416,7 +1416,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             Mc264TooltipBridge.flushPostGuiShowItem(mc);
         }
         if (!pendingUiScreenshots.isEmpty() && runtime != null && runtime.gameDir() != null) {
-            serviceScreenshots(pendingUiScreenshots, device, rt.getColorTextureView().texture(), rt.width, rt.height, runtime);
+            serviceScreenshots(pendingUiScreenshots, SHOT_STAGE_UI, device, rt.getColorTextureView().texture(), rt.width, rt.height, runtime);
         }
         if (hasPendingFinalPost) {
             cmds += flushFinalPostQueue(device, color, depth, rt.width, rt.height, rfs, runtime, mc.level != null);
@@ -1431,7 +1431,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                 && heldStepColorW == rt.width && heldStepColorH == rt.height)
                 ? heldStepColorTex
                 : mainTex;
-            serviceScreenshots(pendingScreenshots, device, shotTex, rt.width, rt.height, runtime);
+            serviceScreenshots(pendingScreenshots, SHOT_STAGE_FINAL, device, shotTex, rt.width, rt.height, runtime);
         }
         return cmds;
     }
@@ -1545,7 +1545,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             failScreenshots(pendingWorldScreenshots, runtime.gameDir());
             return;
         }
-        serviceScreenshots(pendingWorldScreenshots, device, rt.getColorTextureView().texture(), rt.width, rt.height, runtime);
+        serviceScreenshots(pendingWorldScreenshots, SHOT_STAGE_WORLD, device, rt.getColorTextureView().texture(), rt.width, rt.height, runtime);
     }
 
     ConcurrentLinkedQueue<ScreenshotReq> screenshotQueue(int stage) {
@@ -1567,6 +1567,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         while ((req = queue.poll()) != null) {
             try {
                 java.nio.file.Files.createDirectories(dir);
+                java.nio.file.Files.deleteIfExists(dir.resolve("shot_" + req.seq() + ".meta"));
                 writeShotAtomic(dir, req.seq(), new byte[0]);
             } catch (Throwable ignored) {
                 // Runtime deadline will return screenshot_timeout if the sentinel cannot be written.
@@ -1574,8 +1575,23 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         }
     }
 
+    static String shotStageName(int stage) {
+        return switch (stage) {
+            case SHOT_STAGE_WORLD -> "world";
+            case SHOT_STAGE_UI -> "ui";
+            default -> "final";
+        };
+    }
+
     static int writeScreenshotQueue(
         ConcurrentLinkedQueue<ScreenshotReq> queue, ByteBuffer src, int w, int h, java.nio.file.Path dir
+    ) throws java.io.IOException {
+        return writeScreenshotQueue(queue, src, w, h, dir, false, 0L, 0L, null);
+    }
+
+    static int writeScreenshotQueue(
+        ConcurrentLinkedQueue<ScreenshotReq> queue, ByteBuffer src, int w, int h, java.nio.file.Path dir,
+        boolean hasStamp, long frameIdx, long captureNs, String stageName
     ) throws java.io.IOException {
         int count = 0;
         ScreenshotReq req;
@@ -1583,6 +1599,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             if (req.explicitRegion()
                 && (req.rx() < 0 || req.ry() < 0 || req.rw() <= 0 || req.rh() <= 0
                     || req.rx() > w - req.rw() || req.ry() > h - req.rh())) {
+                java.nio.file.Files.deleteIfExists(dir.resolve("shot_" + req.seq() + ".meta"));
                 java.nio.file.Files.writeString(
                     dir.resolve("shot_" + req.seq() + ".err"),
                     "screenshot_resized",
@@ -1595,15 +1612,33 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             int rw = Math.max(1, Math.min(w - rx, req.rw()));
             int rh = Math.max(1, Math.min(h - ry, req.rh()));
             byte[] png = encodePngRgba8BottomUp(src, w, h, rx, ry, rw, rh);
+            if (hasStamp && stageName != null) {
+                writeShotMetaAtomic(dir, req.seq(), frameIdx, captureNs, stageName);
+            } else {
+                java.nio.file.Files.deleteIfExists(dir.resolve("shot_" + req.seq() + ".meta"));
+            }
             writeShotAtomic(dir, req.seq(), png);
             count++;
         }
         return count;
     }
 
+    private static void writeShotMetaAtomic(
+        java.nio.file.Path dir, long seq, long frameIdx, long captureNs, String stageName
+    ) throws java.io.IOException {
+        String meta = "{\"seq\":" + seq
+            + ",\"frame\":" + Long.toUnsignedString(frameIdx)
+            + ",\"capture_ns\":" + captureNs
+            + ",\"clock\":\"jvm_nano_time\",\"stage\":\"" + stageName + "\"}";
+        writeFileAtomic(dir.resolve("shot_" + seq + ".meta.tmp"), dir.resolve("shot_" + seq + ".meta"),
+            meta.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
     private static void writeShotAtomic(java.nio.file.Path dir, long seq, byte[] bytes) throws java.io.IOException {
-        java.nio.file.Path tmp = dir.resolve("shot_" + seq + ".tmp");
-        java.nio.file.Path dst = dir.resolve("shot_" + seq + ".png");
+        writeFileAtomic(dir.resolve("shot_" + seq + ".tmp"), dir.resolve("shot_" + seq + ".png"), bytes);
+    }
+
+    private static void writeFileAtomic(java.nio.file.Path tmp, java.nio.file.Path dst, byte[] bytes) throws java.io.IOException {
         java.nio.file.Files.write(tmp, bytes);
         try {
             java.nio.file.Files.move(tmp, dst,
@@ -1615,13 +1650,19 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     }
 
     record ScreenshotEncodeJob(
-        long seq, int rw, int rh, byte[] rawScanlines, java.nio.file.Path dir, HostCoreRuntime runtime
-    ) {}
+        long seq, int rw, int rh, byte[] rawScanlines, java.nio.file.Path dir, HostCoreRuntime runtime,
+        boolean hasStamp, long frameIdx, long captureNs, String stageName
+    ) {
+        ScreenshotEncodeJob(long seq, int rw, int rh, byte[] rawScanlines, java.nio.file.Path dir, HostCoreRuntime runtime) {
+            this(seq, rw, rh, rawScanlines, dir, runtime, false, 0L, 0L, null);
+        }
+    }
 
     private static void writeShotFailSentinel(java.nio.file.Path dir, long seq) {
         if (dir == null) return;
         try {
             java.nio.file.Files.createDirectories(dir);
+            java.nio.file.Files.deleteIfExists(dir.resolve("shot_" + seq + ".meta"));
             writeShotAtomic(dir, seq, new byte[0]);
         } catch (Throwable ignored) {
             // Runtime deadline will return screenshot_timeout if the sentinel cannot be written.
@@ -1641,15 +1682,48 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         java.nio.file.Path dir,
         HostCoreRuntime runtime
     ) {
+        return captureScreenshotJobs(queue, src, w, h, dir, runtime, false, 0L, 0L, null);
+    }
+
+    static java.util.List<ScreenshotEncodeJob> captureScreenshotJobs(
+        ConcurrentLinkedQueue<ScreenshotReq> queue,
+        ByteBuffer src,
+        int w,
+        int h,
+        java.nio.file.Path dir,
+        HostCoreRuntime runtime,
+        boolean hasStamp,
+        long frameIdx,
+        long captureNs,
+        String stageName
+    ) {
         java.util.ArrayList<ScreenshotEncodeJob> jobs = new java.util.ArrayList<>(2);
         ScreenshotReq req;
         while ((req = queue.poll()) != null) {
+            if (req.explicitRegion()
+                && (req.rx() < 0 || req.ry() < 0 || req.rw() <= 0 || req.rh() <= 0
+                    || req.rx() > w - req.rw() || req.ry() > h - req.rh())) {
+                if (dir != null) {
+                    try {
+                        java.nio.file.Files.createDirectories(dir);
+                        java.nio.file.Files.deleteIfExists(dir.resolve("shot_" + req.seq() + ".meta"));
+                        java.nio.file.Files.writeString(
+                            dir.resolve("shot_" + req.seq() + ".err"),
+                            "screenshot_resized",
+                            java.nio.charset.StandardCharsets.UTF_8);
+                        writeShotAtomic(dir, req.seq(), new byte[0]);
+                    } catch (Throwable ignored) {
+                        // Runtime deadline will return screenshot_timeout if the sentinel cannot be written.
+                    }
+                }
+                continue;
+            }
             int rx = Math.max(0, Math.min(w - 1, req.rx()));
             int ry = Math.max(0, Math.min(h - 1, req.ry()));
             int rw = Math.max(1, Math.min(w - rx, req.rw()));
             int rh = Math.max(1, Math.min(h - ry, req.rh()));
             byte[] raw = copyPngScanlinesBottomUp(src, w, h, rx, ry, rw, rh);
-            jobs.add(new ScreenshotEncodeJob(req.seq(), rw, rh, raw, dir, runtime));
+            jobs.add(new ScreenshotEncodeJob(req.seq(), rw, rh, raw, dir, runtime, hasStamp, frameIdx, captureNs, stageName));
         }
         return jobs;
     }
@@ -1731,6 +1805,11 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             try {
                 byte[] png = encodePngRgba8FromScanlines(job.rawScanlines(), job.rw(), job.rh());
                 java.nio.file.Files.createDirectories(job.dir());
+                if (job.hasStamp() && job.stageName() != null) {
+                    writeShotMetaAtomic(job.dir(), job.seq(), job.frameIdx(), job.captureNs(), job.stageName());
+                } else {
+                    java.nio.file.Files.deleteIfExists(job.dir().resolve("shot_" + job.seq() + ".meta"));
+                }
                 writeShotAtomic(job.dir(), job.seq(), png);
             } catch (Throwable t) {
                 if (job.runtime() != null) {
@@ -1788,7 +1867,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     }
 
     private void serviceScreenshots(
-        ConcurrentLinkedQueue<ScreenshotReq> queue,
+        ConcurrentLinkedQueue<ScreenshotReq> queue, int stage,
         GpuDevice device, GpuTexture colorTex, int w, int h, HostCoreRuntime runtime
     ) {
         if (w <= 0 || h <= 0 || colorTex.getFormat() != GpuFormat.RGBA8_UNORM) {
@@ -1798,6 +1877,11 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         long totalBytes = (long) w * (long) h * 4L;
         if (totalBytes > 64L * 1024L * 1024L) { failScreenshots(queue, runtime.gameDir()); return; }
         java.util.List<ScreenshotEncodeJob> jobs = null;
+        com.marrow.hostcore.OffHeapRegion hf = runtime.hostFrame();
+        boolean hasStamp = hf != null && hf.address() != 0L;
+        long frameIdx = hasStamp ? hf.getLong(com.marrow.hostcore.HostAbi.HF_FRAME_INDEX) : 0L;
+        long captureNs = System.nanoTime();
+        String stageName = shotStageName(stage);
         GpuBuffer rb = device.createBuffer(() -> "marrow_shot_rb", GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, totalBytes);
         try {
             CommandEncoder enc = device.createCommandEncoder();
@@ -1810,7 +1894,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             if (!ok) { failScreenshots(queue, runtime.gameDir()); return; }
             java.nio.file.Path dir = runtime.gameDir().resolve(".marrow");
             try (var mv = rb.slice().map(true, false)) {
-                jobs = captureScreenshotJobs(queue, mv.data(), w, h, dir, runtime);
+                jobs = captureScreenshotJobs(queue, mv.data(), w, h, dir, runtime, hasStamp, frameIdx, captureNs, stageName);
             }
         } catch (Throwable t) {
             runtime.diagnostics().warn("MRHI_SHOT_FAIL", "Renderpearl screenshot readback failed: " + t.getMessage());

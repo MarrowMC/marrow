@@ -699,6 +699,30 @@ test "issue_3181_rendered_sections_query_auth_and_encoding" {
     assert j_y.contains("\"section_y_in_range\":false") && j_y.contains("\"state\":\"outside_y\"") && j_y.contains("\"section_ready\":null")
 }
 
+test "issue_3283_screenshot_source_frame_meta_and_headers" {
+    let body: [u8] = "png-bytes"
+    // Without metadata, response is byte-identical to build_http_response.
+    let plain: std.bytes.Bytes = build_screenshot_png_response(body, .None)
+    let orig: std.bytes.Bytes = build_http_response(200u16, "image/png", body)
+    assert std.bytes.eq(plain.view_of(), orig.view_of())
+
+    // Valid sidecar matches seq; mismatched seq/clock/stage are rejected.
+    let meta_json: [u8] = "{\"seq\":7,\"frame\":105,\"capture_ns\":40000000,\"clock\":\"jvm_nano_time\",\"stage\":\"world\"}"
+    let .Some(m) = parse_screenshot_meta_json(meta_json, 7u32) else { assert false; return }
+    assert m.frame == 105u64 && m.capture_ns == 40000000i64 && m.stage == SHOT_STAGE_WORLD
+    assert parse_screenshot_meta_json(meta_json, 8u32) is .None
+    assert parse_screenshot_meta_json("{\"seq\":7,\"frame\":1,\"capture_ns\":2,\"clock\":\"wall\",\"stage\":\"final\"}", 7u32) is .None
+    assert parse_screenshot_meta_json("{\"seq\":7,\"frame\":1,\"capture_ns\":2,\"clock\":\"jvm_nano_time\",\"stage\":\"bogus\"}", 7u32) is .None
+
+    let stamped: std.bytes.Bytes = build_screenshot_png_response(body, .Some(m))
+    let (code, hdr, b_out) = split_resp(stamped.view_of())
+    assert code == 200u16 && b_out == "png-bytes"
+    assert hdr.contains("X-Marrow-Frame: 105")
+    assert hdr.contains("X-Marrow-Capture-Ns: 40000000")
+    assert hdr.contains("X-Marrow-Clock: jvm_nano_time")
+    assert hdr.contains("X-Marrow-Stage: world")
+}
+
 test "player trace routes enforce auth, cursor, truncation, consume, and keep /state unchanged (pure)" {
     let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40106u32)
     let frame: wire.HostFrame = make_frame()

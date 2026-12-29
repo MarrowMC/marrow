@@ -5905,6 +5905,24 @@ public final class RenderpearlWorldBridgeTest {
             check(java.nio.file.Files.size(dir.resolve("shot_8.png")) == 0L
                 && "screenshot_resized".equals(java.nio.file.Files.readString(dir.resolve("shot_8.err"))),
                 "i3335: screenshot_resized sentinel written");
+            // Issue #3283: two same-stage crops drained from one readback share frame/capture_ns/stage; next frame differs.
+            bridge.enqueueResourceCommand(resCaptureShot(9, 0, 0, 1, 1, RenderpearlWorldBridge.SHOT_STAGE_FINAL));
+            bridge.enqueueResourceCommand(resCaptureShot(10, 0, 0, 1, 1, RenderpearlWorldBridge.SHOT_STAGE_FINAL));
+            check(RenderpearlWorldBridge.writeScreenshotQueue(
+                bridge.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_FINAL), finalPx, 1, 1, dir,
+                true, 500L, 123456789L, "final") == 2, "i3283: wrote 2 stamped shots");
+            String m9 = java.nio.file.Files.readString(dir.resolve("shot_9.meta"));
+            String m10 = java.nio.file.Files.readString(dir.resolve("shot_10.meta"));
+            check(m9.contains("\"seq\":9") && m9.contains("\"frame\":500") && m9.contains("\"capture_ns\":123456789")
+                && m9.contains("\"clock\":\"jvm_nano_time\"") && m9.contains("\"stage\":\"final\""), "i3283: shot 9 meta");
+            check(m10.contains("\"seq\":10") && m10.contains("\"frame\":500") && m10.contains("\"capture_ns\":123456789"),
+                "i3283: shot 10 shares frame and capture_ns");
+            bridge.enqueueResourceCommand(resCaptureShot(11, 0, 0, 1, 1, RenderpearlWorldBridge.SHOT_STAGE_FINAL));
+            check(RenderpearlWorldBridge.writeScreenshotQueue(
+                bridge.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_FINAL), finalPx, 1, 1, dir,
+                true, 501L, 140000000L, "final") == 1, "i3283: wrote next frame shot");
+            String m11 = java.nio.file.Files.readString(dir.resolve("shot_11.meta"));
+            check(m11.contains("\"frame\":501") && !m11.contains("\"frame\":500"), "i3283: distinct frame id");
             check(java.nio.file.Files.exists(dir.resolve("shot_7.png"))
                 && java.nio.file.Files.size(dir.resolve("shot_7.png")) == 0L,
                 "i2056: fail writes 0-byte sentinel");

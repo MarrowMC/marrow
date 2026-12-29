@@ -6744,10 +6744,103 @@ priv fn try_park_host_screenshot(
     .None
 }
 
+/// Clock domain name emitted in `X-Marrow-Clock` for host-stamped screenshots (`System.nanoTime()`).
+pub const SHOT_CLOCK_JVM_NANO_TIME: str = "jvm_nano_time"
+
+/// Source-frame metadata stamped by the host when a `GET /screenshot` stage texture is sampled.
+/// `frame` is `HF_FRAME_INDEX` (monotonic per `HostCoreRuntime` session, reset on runtime init).
+/// `capture_ns` uses `System.nanoTime()` (monotonic within the JVM process; may be negative).
+@derive(Copy, Eq)
+pub struct ScreenshotMeta {
+    /// Source `HF_FRAME_INDEX` when the stage texture was copied.
+    pub frame: u64
+    /// Host monotonic `System.nanoTime()` captured when the stage texture was sampled.
+    pub capture_ns: i64
+    /// Sampled capture stage (`SHOT_STAGE_FINAL`, `SHOT_STAGE_WORLD`, or `SHOT_STAGE_UI`).
+    pub stage: u8
+}
+
+/// Returns the canonical stage name (`"final"`, `"world"`, or `"ui"`) for a `SHOT_STAGE_*` code.
+@budget(max_heap_allocs: 0)
+pub fn shot_stage_name(stage: u8) -> str {
+    if stage == SHOT_STAGE_WORLD {
+        "world"
+    } else if stage == SHOT_STAGE_UI {
+        "ui"
+    } else {
+        "final"
+    }
+}
+
+/// Parses and validates a `.marrow/shot_<seq>.meta` JSON sidecar, requiring `seq == expected_seq`
+/// so a stale or reused sidecar cannot transfer a stamp to another request.
+pub fn parse_screenshot_meta_json(raw: [u8], expected_seq: u32) -> Option<ScreenshotMeta> {
+    let trimmed: [u8] = trim_json_ws_slice(raw)
+    if trimmed.len() == 0u64 || trimmed.len() > 256u64 || !json_object_is_complete(trimmed) {
+        return .None
+    }
+    try {
+        let c: std.json.Cursor = std.json.Cursor.new(trimmed)
+        let seq: u64 = c.field("seq")?.as_u64()?
+        if seq != expected_seq.to_u64() {
+            return .None
+        }
+        let frame: u64 = c.field("frame")?.as_u64()?
+        let capture_ns: i64 = c.field("capture_ns")?.as_i64()?
+        let clock: str = c.field("clock")?.as_str()?
+        if clock != SHOT_CLOCK_JVM_NANO_TIME {
+            return .None
+        }
+        let st_s: str = c.field("stage")?.as_str()?
+        let st: u8 = if st_s == "final" {
+            SHOT_STAGE_FINAL
+        } else if st_s == "world" {
+            SHOT_STAGE_WORLD
+        } else if st_s == "ui" {
+            SHOT_STAGE_UI
+        } else {
+            return .None
+        }
+        .Some(ScreenshotMeta { frame: frame, capture_ns: capture_ns, stage: st })
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+/// Builds a `200 OK image/png` HTTP/1.1 response, adding `X-Marrow-Frame`, `X-Marrow-Capture-Ns`,
+/// `X-Marrow-Clock`, and `X-Marrow-Stage` headers when `meta` is `.Some` while keeping the PNG
+/// body unchanged.
+pub fn build_screenshot_png_response(png: [u8], meta: Option<ScreenshotMeta>) -> std.bytes.Bytes {
+    let .Some(m) = meta else {
+        return build_http_response(200u16, "image/png", png)
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(288u64 + png.len())
+    out.push_str("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ")
+    push_dec_u64(mut out, png.len())
+    out.push_str("\r\nX-Marrow-Frame: ")
+    push_dec_u64(mut out, m.frame)
+    out.push_str("\r\nX-Marrow-Capture-Ns: ")
+    push_dec_i64(mut out, m.capture_ns)
+    out.push_str("\r\nX-Marrow-Clock: ")
+    out.push_str(SHOT_CLOCK_JVM_NANO_TIME)
+    out.push_str("\r\nX-Marrow-Stage: ")
+    out.push_str(shot_stage_name(m.stage))
+    out.push_str("\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+    if png.len() > 0u64 {
+        out.push_bytes(png)
+    }
+    out
+}
+
+/// Sends a `200 OK image/png` response with optional source-frame headers to a parked IPC client.
+pub fn reply_screenshot_png_with_meta(client_id: i32, png: [u8], meta: Option<ScreenshotMeta>) needs { sys.SysC } {
+    let resp: std.bytes.Bytes = build_screenshot_png_response(png, meta)
+    let _sent: i32 = sys.SysC.msys_ipc_send_resp(client_id, resp.view_of())
+}
+
 /// Sends a `200 OK image/png` response to a parked `GET /screenshot` IPC client.
 pub fn reply_screenshot_png(client_id: i32, png: [u8]) needs { sys.SysC } {
-    let resp: std.bytes.Bytes = build_http_response(200u16, "image/png", png)
-    let _sent: i32 = sys.SysC.msys_ipc_send_resp(client_id, resp.view_of())
+    reply_screenshot_png_with_meta(client_id, png, .None)
 }
 
 /// Sends a `503` JSON error response to a parked `GET /screenshot` IPC client.

@@ -1832,12 +1832,22 @@ priv fn cmd_drive(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
         },
     }
 
-    let resp: HttpResp = match http_local_request(ci.port, ci.token, plan.method, plan.path, plan.body, plan.max_resp, plan.timeout_ms) {
-        .Ok { value } => move value,
-        .Err { error } => {
-            cli_err_out(want_json, error)
-            return 1u8
-        },
+    let (resp, shot_meta): (HttpResp, ShotHttpMeta) = if plan.is_shot {
+        match http_local_request_with_shot_meta(ci.port, ci.token, plan.path, plan.max_resp, plan.timeout_ms) {
+            .Ok { value } => move value,
+            .Err { error } => {
+                cli_err_out(want_json, error)
+                return 1u8
+            },
+        }
+    } else {
+        match http_local_request(ci.port, ci.token, plan.method, plan.path, plan.body, plan.max_resp, plan.timeout_ms) {
+            .Ok { value } => (move value, shot_http_meta_empty()),
+            .Err { error } => {
+                cli_err_out(want_json, error)
+                return 1u8
+            },
+        }
     }
 
     if resp.status < 200u32 || resp.status >= 300u32 {
@@ -1864,6 +1874,7 @@ priv fn cmd_drive(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
                 json_push_str(mut jb, out_png)
                 jb.push_str(",\"bytes\":")
                 jb.push_u64(resp.body.len())
+                push_shot_meta_json_fields(mut jb, shot_meta)
                 jb.push_byte('}')
                 out_line(bytes_to_str_lossy(jb))
             } else {
@@ -1873,6 +1884,7 @@ priv fn cmd_drive(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
             let jb: std.bytes.Bytes = std.bytes.Bytes.new()
             jb.push_str("{\"ok\":true,\"mimeType\":\"image/png\",\"bytes\":")
             jb.push_u64(resp.body.len())
+            push_shot_meta_json_fields(mut jb, shot_meta)
             jb.push_str(",\"data\":")
             json_push_str(mut jb, base64_encode(resp.body.view_of()))
             jb.push_byte('}')
@@ -6359,7 +6371,7 @@ priv fn mcp_tools_list_json_with_opts(dialect: McpDialect, read_only: bool) -> s
     }
     if !read_only || mcp_tool_is_read_only("mc_screenshot") {
         mcp_push_tool_sep(mut b, mut first)
-        b.push_str("{\"name\":\"mc_screenshot\",\"description\":\"Capture a PNG framebuffer screenshot without stealing focus (GET /screenshot).\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"stage\":{\"type\":\"string\",\"enum\":[\"final\",\"world\",\"ui\"],\"description\":\"Capture stage: final (default, after GUI and Gpu.post_pass_final), world (after world and Gpu.post_pass, before hand/GUI/post_pass_final; 503 if no world loaded), or ui (post-GUI on mainRenderTarget before Gpu.post_pass_final)\"},\"region\":{\"type\":\"string\",\"description\":\"Optional x,y,w,h crop region\"}}}}")
+        b.push_str("{\"name\":\"mc_screenshot\",\"description\":\"Capture a PNG framebuffer screenshot without stealing focus (GET /screenshot).\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"stage\":{\"type\":\"string\",\"enum\":[\"final\",\"world\",\"ui\"],\"description\":\"Capture stage: final (default, after GUI and Gpu.post_pass_final), world (after world and Gpu.post_pass, before hand/GUI/post_pass_final; 503 if no world loaded), or ui (post-GUI on mainRenderTarget before Gpu.post_pass_final)\"},\"region\":{\"type\":\"string\",\"description\":\"Optional x,y,w,h crop region\"},\"include_meta\":{\"type\":\"boolean\",\"default\":false,\"description\":\"When true and supplied by the host, append a JSON text block with source frame (HF_FRAME_INDEX), capture_ns, clock (jvm_nano_time), and stage.\"}}}}")
     }
     b.push_str("]}")
     bytes_to_str_lossy(b)
@@ -6487,13 +6499,47 @@ priv fn mcp_tool_json_result(raw_body: [u8], structured: bool) -> str {
     bytes_to_str_lossy(b)
 }
 
-priv fn mcp_tool_image_result(png_bytes: [u8]) -> str {
+priv fn push_shot_meta_json_fields(mut jb: std.bytes.Bytes, meta: ShotHttpMeta) {
+    if !meta.has_meta {
+        return
+    }
+    jb.push_str(",\"frame\":")
+    jb.push_u64(meta.frame)
+    jb.push_str(",\"capture_ns\":")
+    jb.push_i64(meta.capture_ns)
+    jb.push_str(",\"clock\":")
+    json_push_str(mut jb, meta.clock)
+    jb.push_str(",\"stage\":")
+    json_push_str(mut jb, meta.stage)
+}
+
+priv fn mcp_tool_image_result_with_meta(png_bytes: [u8], meta: ShotHttpMeta, include_meta: bool) -> str {
     let b64: str = base64_encode(png_bytes)
-    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b64.len() + 80u64)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b64.len() + 256u64)
     b.push_str("{\"content\":[{\"type\":\"image\",\"data\":\"")
     b.push_str(b64)
-    b.push_str("\",\"mimeType\":\"image/png\"}],\"isError\":false}")
+    b.push_str("\",\"mimeType\":\"image/png\"}")
+    if include_meta && meta.has_meta {
+        let mb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+        mb.push_str("{\"frame\":")
+        mb.push_u64(meta.frame)
+        mb.push_str(",\"capture_ns\":")
+        mb.push_i64(meta.capture_ns)
+        mb.push_str(",\"clock\":")
+        json_push_str(mut mb, meta.clock)
+        mb.push_str(",\"stage\":")
+        json_push_str(mut mb, meta.stage)
+        mb.push_byte('}')
+        b.push_str(",{\"type\":\"text\",\"text\":")
+        json_push_str(mut b, bytes_to_str_lossy(mb))
+        b.push_byte('}')
+    }
+    b.push_str("],\"isError\":false}")
     bytes_to_str_lossy(b)
+}
+
+priv fn mcp_tool_image_result(png_bytes: [u8]) -> str {
+    mcp_tool_image_result_with_meta(png_bytes, shot_http_meta_empty(), false)
 }
 
 priv fn mcp_handle_protocol_with_dialect(line: str, mut dialect: McpDialect) -> Option<Option<str>> {
@@ -6871,6 +6917,7 @@ priv struct McpHttpReq {
     pub max_resp: u64
     pub timeout_ms: u32
     pub is_img: bool
+    pub include_shot_meta: bool
     pub events_opts: Option<DevEventsOpts>
     pub redacted_get: bool
 }
@@ -6882,6 +6929,7 @@ priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, 
     let max_resp: u64 = 1048576u64
     let timeout_ms: u32 = 5000u32
     let is_img: bool = false
+    let include_shot_meta: bool = false
     let events_opts: Option<DevEventsOpts> = .None
     let redacted_get: bool = false
 
@@ -6949,6 +6997,12 @@ priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, 
         is_img = true
         max_resp = CLI_SCREENSHOT_MAX_RESP_BYTES
         timeout_ms = 10000u32
+        let sc_b: [u8] = args_raw
+        let sc_c: std.json.Cursor = std.json.Cursor.new(sc_b)
+        include_shot_meta = match (try { sc_c.get_field("include_meta")? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.include_meta: malformed JSON") }) {
+            .None => false,
+            .Some(mc) => try { mc.as_bool()? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.include_meta: expected boolean") },
+        }
         path = match mcp_build_screenshot_path(args_raw) {
             .Ok { value } => move value,
             .Err { error } => return .Err(move error),
@@ -6963,6 +7017,7 @@ priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, 
         max_resp: max_resp
         timeout_ms: timeout_ms
         is_img: is_img
+        include_shot_meta: include_shot_meta
         events_opts: events_opts
         redacted_get: redacted_get
     })
@@ -7134,16 +7189,28 @@ priv fn mcp_handle_tool_call_with_opts(line: str, game_dir: str, dialect: McpDia
         .Err { error } => return http.format_rpc_result(req.id, mcp_tool_text_result(error, true, false)),
     }
 
+    if is_img {
+        let want_meta: bool = hreq.include_shot_meta
+        return match http_local_request_with_shot_meta(ci.port, ci.token, path, max_resp, timeout_ms) {
+            .Ok { value: (resp, sm) } => {
+                if resp.status < 200u32 || resp.status >= 300u32 {
+                    let err_txt: str = slice_to_str_lossy(resp.body.view_of())
+                    http.format_rpc_result(req.id, mcp_tool_text_result("HTTP ${resp.status}: ${err_txt}", true, true))
+                } else {
+                    match validate_screenshot_png_dims(resp.body.view_of(), extract_screenshot_expected_dims(path)) {
+                        .Ok(()) => http.format_rpc_result(req.id, mcp_tool_image_result_with_meta(resp.body.view_of(), sm, want_meta)),
+                        .Err(dim_err) => http.format_rpc_result(req.id, mcp_tool_text_result(dim_err, true, false)),
+                    }
+                }
+            },
+            .Err { error } => http.format_rpc_result(req.id, mcp_tool_text_result(error, true, false)),
+        }
+    }
     match http_local_request(ci.port, ci.token, method, path, body, max_resp, timeout_ms) {
         .Ok { value: resp } => {
             if resp.status < 200u32 || resp.status >= 300u32 {
                 let err_txt: str = slice_to_str_lossy(resp.body.view_of())
                 http.format_rpc_result(req.id, mcp_tool_text_result("HTTP ${resp.status}: ${err_txt}", true, true))
-            } else if is_img {
-                match validate_screenshot_png_dims(resp.body.view_of(), extract_screenshot_expected_dims(path)) {
-                    .Ok(()) => http.format_rpc_result(req.id, mcp_tool_image_result(resp.body.view_of())),
-                    .Err(dim_err) => http.format_rpc_result(req.id, mcp_tool_text_result(dim_err, true, false)),
-                }
             } else {
                 http.format_rpc_result(req.id, mcp_tool_json_result(resp.body.view_of(), structured))
             }

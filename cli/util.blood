@@ -3196,6 +3196,125 @@ priv fn http_local_request_strict(
     parse_strict_http_response(rbuf.view_of()[0u64..got_u])
 }
 
+priv struct ShotHttpMeta {
+    pub has_meta: bool
+    pub frame: u64
+    pub capture_ns: i64
+    pub clock: str
+    pub stage: str
+}
+
+priv fn shot_http_meta_empty() -> ShotHttpMeta {
+    ShotHttpMeta { has_meta: false, frame: 0u64, capture_ns: 0i64, clock: "", stage: "" }
+}
+
+priv fn cli_extract_shot_meta_headers(raw: [u8]) -> ShotHttpMeta {
+    let .Some((hdr_end, _bs)) = cli_http_find_crlf_end(raw) else {
+        return shot_http_meta_empty()
+    }
+    let head: [u8] = raw[0u64..hdr_end]
+    let n: u64 = head.len()
+    let pos: u64 = 0u64
+    let line_idx: u64 = 0u64
+    let frame_opt: Option<u64> = .None
+    let cap_opt: Option<i64> = .None
+    let clock: str = ""
+    let stage: str = ""
+    while pos <= n {
+        let end: u64 = pos
+        while end < n && head[end] != 13u8 && head[end] != 10u8 {
+            end += 1u64
+        }
+        let line: [u8] = head[pos..end]
+        if end + 1u64 < n && head[end] == 13u8 && head[end + 1u64] == 10u8 {
+            pos = end + 2u64
+        } else {
+            pos = n + 1u64
+        }
+        if line_idx > 0u64 {
+            let colon: u64 = 0u64
+            while colon < line.len() && line[colon] != ':' {
+                colon += 1u64
+            }
+            if colon > 0u64 && colon < line.len() {
+                let nm: [u8] = line[0u64..colon]
+                let val: [u8] = cli_http_trim_ows(line[(colon + 1u64)..line.len()])
+                if cli_ascii_eq_ci_bytes(nm, "x-marrow-frame") {
+                    frame_opt = cli_http_parse_dec_u64(val)
+                } else if cli_ascii_eq_ci_bytes(nm, "x-marrow-capture-ns") {
+                    let vs: str = slice_to_str_lossy(val)
+                    cap_opt = try { .Some(std.num.parse_i64(vs)?) } catch { _ => .None }
+                } else if cli_ascii_eq_ci_bytes(nm, "x-marrow-clock") {
+                    clock = slice_to_str_lossy(val)
+                } else if cli_ascii_eq_ci_bytes(nm, "x-marrow-stage") {
+                    stage = slice_to_str_lossy(val)
+                }
+            }
+        }
+        line_idx += 1u64
+    }
+    match (frame_opt, cap_opt) {
+        (.Some(fr), .Some(cn)) if clock.len() > 0u64 && stage.len() > 0u64 => {
+            ShotHttpMeta { has_meta: true, frame: fr, capture_ns: cn, clock: move clock, stage: move stage }
+        },
+        _ => shot_http_meta_empty(),
+    }
+}
+
+priv fn http_local_request_with_shot_meta(
+    port: u32,
+    token: str,
+    path: str,
+    max_resp: u64,
+    timeout_ms: u32,
+) -> Result<(HttpResp, ShotHttpMeta), str> needs { sys.SysC } {
+    let spec: LocalHttpRequest = LocalHttpRequest {
+        port: port,
+        token: token.clone(),
+        method: "GET",
+        path: path.clone(),
+        body: "",
+    }
+    let req: Vec<u8> = match build_strict_http_local_request(spec) {
+        .Ok { value } => move value,
+        .Err { error } => return .Err(move error),
+    }
+    let cap: u64 = if max_resp < 4096u64 { 4096u64 } else { max_resp }
+    let rbuf: std.bytes.Bytes = std.bytes.Bytes.zeroed(cap)
+    let dst: [u8] = rbuf.slice_mut(0u64, cap)
+    let got: i32 = sys.SysC.msys_http_get_local(port, req.view_of(), mut dst, timeout_ms)
+    if got < 0i32 {
+        if got == -2i32 {
+            return .Err("cannot connect to 127.0.0.1:${port} (is Minecraft running with --agent?)")
+        } else if got == -3i32 {
+            return .Err("failed to send HTTP request to 127.0.0.1:${port}")
+        } else if got == -4i32 {
+            return .Err("timed out waiting for response from 127.0.0.1:${port}")
+        } else if got == -5i32 {
+            return .Err(cli_format_http_err_minus5(rbuf.view_of(), cap, port))
+        }
+        return .Err("local HTTP error ${got}")
+    }
+    let got_u: u64 = got.to_u64()
+    if got_u > cap {
+        return .Err("malformed HTTP response length")
+    }
+    let slice: [u8] = rbuf.view_of()[0u64..got_u]
+    let meta: ShotHttpMeta = cli_extract_shot_meta_headers(slice)
+    match parse_strict_http_response(slice) {
+        .Ok { value } => .Ok((move value, move meta)),
+        .Err { error } => .Err(move error),
+    }
+}
+
+test "cli_issue_3283_extract_shot_meta_headers" {
+    let raw: [u8] = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 3\r\nX-Marrow-Frame: 42\r\nX-Marrow-Capture-Ns: 987654321\r\nX-Marrow-Clock: jvm_nano_time\r\nX-Marrow-Stage: ui\r\n\r\nabc"
+    let m: ShotHttpMeta = cli_extract_shot_meta_headers(raw)
+    assert m.has_meta && m.frame == 42u64 && m.capture_ns == 987654321i64 && m.clock == "jvm_nano_time" && m.stage == "ui"
+    let plain: [u8] = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 3\r\n\r\nabc"
+    assert !cli_extract_shot_meta_headers(plain).has_meta
+}
+
 test "cli_issue_3331_screenshot_http_budget_and_oversize_error" {
     // Shared screenshot budget covers the full 32 MiB runtime PNG body plus 16 KiB header headroom.
     assert CLI_SCREENSHOT_MAX_BODY_BYTES == 33_554_432u64
