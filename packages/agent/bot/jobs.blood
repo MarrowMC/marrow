@@ -290,6 +290,7 @@ priv struct BotJob {
     pub wp_len: u32
     pub hotbar_slot: i8
     pub aimed: bool
+    pub look_angles: bool
 }
 
 priv fn idle_job() -> BotJob {
@@ -323,6 +324,7 @@ priv fn idle_job() -> BotJob {
         wp_len: 0u32
         hotbar_slot: HOTBAR_UNCHANGED
         aimed: false
+        look_angles: false
     }
 }
 
@@ -763,6 +765,7 @@ priv fn clone_job(j: BotJob) -> BotJob {
         wp_len: j.wp_len
         hotbar_slot: j.hotbar_slot
         aimed: j.aimed
+        look_angles: j.look_angles
     }
 }
 
@@ -946,6 +949,29 @@ pub fn enqueue_look(
     job.tx = tx
     job.ty = ty
     job.tz = tz
+    job.max_deg = max_deg
+    job.timeout_ticks = timeout_ticks
+    push_job(mut b, job)
+}
+
+/// Enqueues a gaze-rotation job targeting fixed heading angles `(yaw, pitch)` in degrees.
+///
+/// Unlike `enqueue_look`, the target heading does not depend on actor position and will not drift
+/// as the actor translates. `max_deg` limits yaw and pitch turn speed in degrees per tick
+/// (`<= 0.0` snaps in one tick). `timeout_ticks` caps execution ticks (`0` uses `max_job_ticks`
+/// or `DEFAULT_MAX_JOB_TICKS`). Returns the assigned 1-based `job_id`, or `0` if the queue is full.
+pub fn enqueue_look_angles(
+    mut b: BotController,
+    yaw: f32,
+    pitch: f32,
+    max_deg: f32,
+    timeout_ticks: u32,
+) -> u32 {
+    let job: BotJob = idle_job()
+    job.kind = .Look
+    job.look_angles = true
+    job.u = yaw
+    job.v = pitch
     job.max_deg = max_deg
     job.timeout_ticks = timeout_ticks
     push_job(mut b, job)
@@ -1487,24 +1513,32 @@ priv fn step_active_once(
         return VirtualInput.zero()
     }
     if kind == .Look {
-        if !vec3_finite(b.active.tx, b.active.ty, b.active.tz) {
-            b.active.elapsed_ticks = saturating_inc_u32(b.active.elapsed_ticks)
-            finish_active(mut b, .Failed, "invalid_target", tick)
-            return VirtualInput.zero()
+        let (tyaw, tpitch): (f32, f32) = if b.active.look_angles {
+            if !std.f32.is_finite(b.active.u) || !std.f32.is_finite(b.active.v) {
+                b.active.elapsed_ticks = saturating_inc_u32(b.active.elapsed_ticks)
+                finish_active(mut b, .Failed, "invalid_target", tick)
+                return VirtualInput.zero()
+            }
+            (b.active.u, b.active.v)
+        } else {
+            if !vec3_finite(b.active.tx, b.active.ty, b.active.tz) {
+                b.active.elapsed_ticks = saturating_inc_u32(b.active.elapsed_ticks)
+                finish_active(mut b, .Failed, "invalid_target", tick)
+                return VirtualInput.zero()
+            }
+            let (raw_tyaw, raw_tpitch): (f32, f32) = aim_angles(
+                pose.x,
+                pose.eye_y,
+                pose.z,
+                b.active.tx,
+                b.active.ty,
+                b.active.tz,
+            )
+            let same_xz: bool = b.active.tx == pose.x && b.active.tz == pose.z
+            let coincident: bool = same_xz && b.active.ty == pose.eye_y
+            // Preserve current yaw for purely vertical targets and both angles when eye == target.
+            (if same_xz { pose.yaw } else { raw_tyaw }, if coincident { pose.pitch } else { raw_tpitch })
         }
-        let (raw_tyaw, raw_tpitch): (f32, f32) = aim_angles(
-            pose.x,
-            pose.eye_y,
-            pose.z,
-            b.active.tx,
-            b.active.ty,
-            b.active.tz,
-        )
-        let same_xz: bool = b.active.tx == pose.x && b.active.tz == pose.z
-        let coincident: bool = same_xz && b.active.ty == pose.eye_y
-        // Preserve current yaw for purely vertical targets and both angles when eye == target.
-        let tyaw: f32 = if same_xz { pose.yaw } else { raw_tyaw }
-        let tpitch: f32 = if coincident { pose.pitch } else { raw_tpitch }
         let rate: f32 = if b.active.max_deg > 0.0f32 && std.f32.is_finite(b.active.max_deg) {
             b.active.max_deg
         } else {

@@ -23,7 +23,6 @@ priv const DEFAULT_USE_TIMEOUT_TICKS: u32 = 100u32
 priv const DEFAULT_DIG_EXPECTED_TICKS: u32 = 20u32
 priv const DEFAULT_LOOK_TIMEOUT_TICKS: u32 = 40u32
 priv const DEFAULT_GOTO_RADIUS: f32 = 1.25f32
-priv const LOOK_RAY_DIST: f64 = 16.0f64
 
 /// Queued world-mutation, inventory, chat, or admin action drained by `runtime`
 /// via `take_pending_world_actions`.
@@ -531,23 +530,12 @@ priv fn dispatch_look_act(
     let .Some(pitch_f32) = f64_to_finite_f32(pitch) else {
         fail bad_json(c.offset())
     }
-    let dir: math.V3 = bot.look_direction(yaw_f32, pitch_f32)
-    let cx: f64 = if std.f64.is_finite(own.x) { own.x } else { 0.0f64 }
-    let cy: f64 = if std.f64.is_finite(own.eye_y) { own.eye_y } else { 0.0f64 }
-    let cz: f64 = if std.f64.is_finite(own.z) { own.z } else { 0.0f64 }
-    let tx: f64 = cx + dir.x.to_f64() * LOOK_RAY_DIST
-    let ty: f64 = cy + dir.y.to_f64() * LOOK_RAY_DIST
-    let tz: f64 = cz + dir.z.to_f64() * LOOK_RAY_DIST
-    if !std.f64.is_finite(tx) || !std.f64.is_finite(ty) || !std.f64.is_finite(tz) {
-        fail bad_json(c.offset())
-    }
     let max_deg: f32 = finite_f32_or(c, "max_deg", 0.0f64)?
     if max_deg < 0.0f32 { fail bad_json(c.offset()) }
-    let jid: u32 = bot.enqueue_look(
+    let jid: u32 = bot.enqueue_look_angles(
         mut srv.bot_ctrl,
-        tx,
-        ty,
-        tz,
+        yaw_f32,
+        pitch_f32,
         max_deg,
         timeout,
     )

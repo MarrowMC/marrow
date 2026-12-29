@@ -408,3 +408,57 @@ test "issue_3403_input_sequence_cancel_releases_standalone_repeat_key" {
     assert cancel_input_sequence(mut srv, "stop", true)
     assert srv.pending_keys.len() == 1u64 && srv.pending_keys[0u64] == (87u32, KEY_ACTION_UP)
 }
+
+test "issue_3832_angle_look_does_not_drift_during_translation" {
+    for moving in [false, true] {
+        let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 41270u32)
+        srv.ready = true
+        srv.host_synth_input = true
+        let frame: wire.HostFrame = make_frame()
+        let ui_ctx: ui.UiContext = ui.UiContext.new()
+        let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+        assert set_client_state_json(mut srv, "{\"player\":{\"pos\":[2000000,64,0],\"eye_height\":1.62,\"yaw\":0,\"pitch\":0}}")
+        let seq: str = "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"look\",\"yaw\":90,\"pitch\":0,\"max_deg\":5,\"timeout_ticks\":80}]}"
+        assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, seq).0 == 200u16
+        step_input_sequence(mut srv, frame)
+        let .Some(p) = client_player_pose(srv) else { assert false; return }
+        let steps: u64 = 0u64
+        while !bot.is_idle(srv.bot_ctrl) && steps < 80u64 {
+            if moving {
+                p.z = if steps < 16u64 { steps.to_f64() } else { 16.0f64 }
+            }
+            let vi: bot.VirtualInput = bot.step_tick(mut srv.bot_ctrl, p, false, steps)
+            assert vi.set_angles
+            p.yaw = vi.yaw
+            p.pitch = vi.pitch
+            steps += 1u64
+        }
+        assert steps == 18u64 && std.f32.abs(p.yaw - 90.0f32) < 0.01f32
+    }
+
+    for dx in [0i32, 1i32, 16i32, 256i32] {
+        for is_point in [false, true] {
+            let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 41271u32)
+            srv.ready = true
+            let frame: wire.HostFrame = make_frame()
+            let ui_ctx: ui.UiContext = ui.UiContext.new()
+            let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+            assert set_client_state_json(mut srv, "{\"player\":{\"pos\":[2000000,64,0],\"eye_height\":1.62,\"yaw\":0,\"pitch\":0}}")
+            let req: str = if is_point {
+                "{\"type\":\"look\",\"at\":[2000000,65.62,16],\"max_deg\":360}"
+            } else {
+                "{\"type\":\"look\",\"yaw\":0,\"pitch\":0}"
+            }
+            assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, req).0 == 200u16
+            let .Some(p) = client_player_pose(srv) else { assert false; return }
+            p.x += dx.to_f64()
+            let vi: bot.VirtualInput = bot.step_tick(mut srv.bot_ctrl, p, false, 1u64)
+            assert vi.set_angles
+            if is_point {
+                if dx == 16i32 { assert std.f32.abs(vi.yaw - 45.0f32) < 0.01f32 }
+            } else {
+                assert std.f32.abs(vi.yaw) < 0.001f32 && std.f32.abs(vi.pitch) < 0.001f32
+            }
+        }
+    }
+}

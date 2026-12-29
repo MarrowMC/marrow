@@ -518,17 +518,7 @@ priv fn seq_emit_look(mut srv: AgentServer, frame: wire.HostFrame, target: SeqLo
             if !std.f32.is_finite(yaw) || !std.f32.is_finite(pitch) {
                 return 0u32
             }
-            let dir: math.V3 = bot.look_direction(yaw, pitch)
-            let cx: f64 = if std.f64.is_finite(own.x) { own.x } else { 0.0f64 }
-            let cy: f64 = if std.f64.is_finite(own.eye_y) { own.eye_y } else { 0.0f64 }
-            let cz: f64 = if std.f64.is_finite(own.z) { own.z } else { 0.0f64 }
-            let tx: f64 = cx + dir.x.to_f64() * LOOK_RAY_DIST
-            let ty: f64 = cy + dir.y.to_f64() * LOOK_RAY_DIST
-            let tz: f64 = cz + dir.z.to_f64() * LOOK_RAY_DIST
-            if !std.f64.is_finite(tx) || !std.f64.is_finite(ty) || !std.f64.is_finite(tz) {
-                return 0u32
-            }
-            bot.enqueue_look(mut srv.bot_ctrl, tx, ty, tz, max_deg, timeout)
+            bot.enqueue_look_angles(mut srv.bot_ctrl, yaw, pitch, max_deg, timeout)
         },
     }
 }
