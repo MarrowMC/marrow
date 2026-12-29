@@ -6797,3 +6797,24 @@ test "issue_2508_sim_measure_text_newlines_cr_bold_space_and_rich" {
         assert Ui.measure_text("\u{00A7}l12\n34", 0u8, 1.0f32, GLYPH_FLAG_RICH) == 14.0f32
     }
 }
+
+test "issue_2654_sim_close_last_local_screen_clears_editor_focus" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let r: Rect = rect(8.0f32, 8.0f32, 100.0f32, 20.0f32)
+    provide { SimHost(s) } {
+        assert Ui.open_local_screen(10u16)
+        Ui.set_focus(prim.id_hash_full("title"))
+        assert Ui.text_edit("title", "", "First", 16u32, r, 0u8).focused
+        assert Ui.close_local_screen()
+        assert !Ui.gui_screen_open()
+        assert sim_ui_focused_id(s) == 0u64
+        sim_advance_frame(s)
+        assert sim_ui_focused_id(s) == 0u64
+        assert Ui.open_local_screen(20u16)
+        assert !Ui.text_edit("title", "", "Second", 16u32, r, 0u8).focused
+        sim_advance_frame(s)
+        sim_push_char(s, 'x')
+        assert Ui.text_edit("title", "", "Second", 16u32, r, 0u8).value == ""
+    }
+}

@@ -9781,6 +9781,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.gui_screen_open = restore_parent
             st.gui_screen_id = 0u32
             st.cursor_grabbed = !restore_parent
+            st.focused_id = ""
+            st.ui_focused_id = 0u64
             let keep_menu: bool = restore_parent && st.menu_info.is_some()
             if !keep_menu {
                 st.menu_info = .None
