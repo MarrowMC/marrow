@@ -837,6 +837,12 @@ priv fn finish_active(mut b: BotController, state: JobState, reason: str, tick: 
     finish_job_record(mut b, job, state, reason, tick)
 }
 
+/// Returns `true` when `job_id` is currently active or waiting in `b`'s FIFO queue.
+@budget(max_heap_allocs: 0)
+pub fn is_job_live(b: BotController, job_id: u32) -> bool {
+    job_id != 0u32 && is_job_id_live(b, job_id)
+}
+
 priv fn is_job_id_live(b: BotController, id: u32) -> bool {
     if b.has_active && b.active.job_id == id {
         return true

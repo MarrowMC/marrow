@@ -2778,6 +2778,10 @@ priv fn e2e_act_validate_sequence(c: std.json.Cursor, bctx: str) -> Result<(), s
         let rv: u64 = try { bc.as_u64()? } catch { std.json.Bad { .. } => return .Err("${bctx}.expected_bindings_revision: expected integer >= 1") }
         if rv == 0u64 { return .Err("${bctx}.expected_bindings_revision: must be >= 1") }
     }
+    if e2e_act_opt_cur(c, "strict_look", bctx)? is .Some(sl) {
+        let ok: bool = try { let _ = sl.as_bool()?; true } catch { std.json.Bad { .. } => false }
+        if !ok { return .Err("${bctx}.strict_look: expected boolean") }
+    }
     let arr: std.json.Cursor = try {
         c.field("actions")?
     } catch {

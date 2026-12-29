@@ -2251,6 +2251,7 @@ priv fn step_bot_controller_with_mirror(
         pose.eye_y = own.eye_y
     }
     let vi: bot.VirtualInput = bot.step_tick(mut core.agent.bot_ctrl, pose, block_broken, tick)
+    agent.observe_input_sequence_bot_tick(mut core.agent, tick)
     if bot.active_dig_target(core.agent.bot_ctrl) is .None {
         let finished_id: u32 = core.bot_dig_watch.job_id
         if finished_id != 0u32 {

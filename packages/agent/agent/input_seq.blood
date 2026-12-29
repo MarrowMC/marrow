@@ -69,6 +69,16 @@ priv struct SeqAutoRelease {
     pub kind: SeqAutoReleaseKind
 }
 
+priv struct SeqLookInfo {
+    pub step_index: u32
+    pub job_id: u32
+    pub dispatch_tick: u32
+    pub start_tick: Option<u64>
+    pub end_tick: Option<u64>
+    pub terminal_state: Option<bot.JobState>
+    pub terminal_reason: str
+}
+
 /// Lazily allocated (0 or 1 item on `AgentServer`) state for the active or most recent input sequence.
 priv struct InputSeqExt {
     priv next_id: u64
@@ -87,6 +97,8 @@ priv struct InputSeqExt {
     priv held_buttons: Vec<SeqHeldButton>
     priv auto_releases: Vec<SeqAutoRelease>
     priv look_job_ids: Vec<u32>
+    priv look_jobs: Vec<SeqLookInfo>
+    priv strict_look: bool
     priv saw_focused: bool
     priv saw_player: bool
     priv require_world_ready: bool
@@ -111,6 +123,8 @@ priv fn input_seq_ext_new() -> InputSeqExt {
         held_buttons: Vec.new<SeqHeldButton>(),
         auto_releases: Vec.new<SeqAutoRelease>(),
         look_job_ids: Vec.new<u32>(),
+        look_jobs: Vec.new<SeqLookInfo>(),
+        strict_look: false,
         saw_focused: false,
         saw_player: false,
         require_world_ready: false,
@@ -367,6 +381,27 @@ priv fn dispatch_sequence_act(
     if steps.is_empty() {
         return seq_bad_action("sequence 'actions' must not be empty")
     }
+    let strict_look: bool = try {
+        match c.opt_field("strict_look")? {
+            .None => false,
+            .Some(sl) => sl.as_bool()?,
+        }
+    } catch {
+        std.json.Bad { .. } => return seq_bad_action("sequence 'strict_look' must be a boolean"),
+    }
+    if strict_look {
+        let saw_look_tick: Option<u32> = .None
+        let li: u64 = 0u64
+        while li < steps.len() {
+            if steps[li].kind is .Look(_) {
+                if saw_look_tick == .Some(steps[li].tick) {
+                    return seq_bad_action("strict_look disallows multiple look steps on the same tick")
+                }
+                saw_look_tick = .Some(steps[li].tick)
+            }
+            li += 1u64
+        }
+    }
     let require_world_ready: bool = try {
         match c.opt_field("require_world_ready")? {
             .None => false,
@@ -464,6 +499,8 @@ priv fn dispatch_sequence_act(
     srv.seq_ext[0u64].held_buttons.clear()
     srv.seq_ext[0u64].auto_releases.clear()
     srv.seq_ext[0u64].look_job_ids.clear()
+    srv.seq_ext[0u64].look_jobs.clear()
+    srv.seq_ext[0u64].strict_look = strict_look
     srv.seq_ext[0u64].saw_focused = saw_focused
     srv.seq_ext[0u64].saw_player = saw_player
     srv.seq_ext[0u64].require_world_ready = require_world_ready
@@ -645,7 +682,25 @@ pub fn step_input_sequence(mut srv: AgentServer, frame: wire.HostFrame) {
         }
     }
 
-    // 2. Emit all due user steps in exact submission order.
+    // 2. In strict_look mode, reject a conflicted look before emitting any user input for this tick.
+    if st.strict_look {
+        let due_looks: u32 = 0u32
+        let si: u64 = st.next_step
+        while si < st.steps.len() && st.steps[si].tick <= t {
+            if st.steps[si].kind is .Look(_) {
+                due_looks += 1u32
+            }
+            si += 1u64
+        }
+        if due_looks > 1u32 || (due_looks == 1u32 && !bot.is_idle(srv.bot_ctrl)) {
+            st.elapsed_ticks = std.u32.saturating_add(t, 1u32)
+            srv.seq_ext[0u64] = move st
+            let _ = cancel_input_sequence(mut srv, "look_conflict", true)
+            return
+        }
+    }
+
+    // 3. Emit all due user steps in exact submission order.
     while st.next_step < st.steps.len() && st.steps[st.next_step].tick <= t {
         let idx: u64 = st.next_step
         let step: SeqStep = st.steps[idx]
@@ -712,6 +767,17 @@ pub fn step_input_sequence(mut srv: AgentServer, frame: wire.HostFrame) {
                 }
                 if st.look_job_ids.len() < INPUT_SEQ_MAX_STEPS {
                     st.look_job_ids.push(jid)
+                }
+                if st.look_jobs.len() < INPUT_SEQ_MAX_STEPS {
+                    st.look_jobs.push(SeqLookInfo {
+                        step_index: idx.to_u32(),
+                        job_id: jid,
+                        dispatch_tick: t,
+                        start_tick: .None,
+                        end_tick: .None,
+                        terminal_state: .None,
+                        terminal_reason: "",
+                    })
                 }
             },
         }
@@ -815,6 +881,36 @@ priv fn observe_input_sequence_client_state(mut srv: AgentServer, raw: [u8]) {
     }
 }
 
+/// Records first controller execution tick and terminal outcome for any `look` jobs owned by the
+/// active or most recent input sequence. Call immediately after `bot.step_tick` with the same `tick`.
+///
+/// Zero-cost branch when no sequence `look` jobs are tracked.
+pub fn observe_input_sequence_bot_tick(mut srv: AgentServer, tick: u64) {
+    if srv.seq_ext.is_empty() || srv.seq_ext[0u64].look_jobs.is_empty() {
+        return
+    }
+    let active_id: u32 = bot.active_job_id(srv.bot_ctrl)
+    let n: u64 = srv.seq_ext[0u64].look_jobs.len()
+    let i: u64 = 0u64
+    while i < n {
+        if srv.seq_ext[0u64].look_jobs[i].terminal_state is .None {
+            let jid: u32 = srv.seq_ext[0u64].look_jobs[i].job_id
+            if srv.seq_ext[0u64].look_jobs[i].start_tick is .None && active_id == jid {
+                srv.seq_ext[0u64].look_jobs[i].start_tick = .Some(tick)
+            }
+            if bot.job_result(srv.bot_ctrl, jid) is .Some(res) {
+                if srv.seq_ext[0u64].look_jobs[i].start_tick is .None && res.elapsed_ticks > 0u32 {
+                    srv.seq_ext[0u64].look_jobs[i].start_tick = .Some(tick)
+                }
+                srv.seq_ext[0u64].look_jobs[i].end_tick = .Some(tick)
+                srv.seq_ext[0u64].look_jobs[i].terminal_state = .Some(res.state)
+                srv.seq_ext[0u64].look_jobs[i].terminal_reason = res.reason.clone()
+            }
+        }
+        i += 1u64
+    }
+}
+
 /// Encodes the compact status and planned/observed offsets for `GET /act/sequence`.
 priv fn handle_input_sequence_status(srv: AgentServer) -> std.bytes.Bytes {
     if srv.seq_ext.is_empty() {
@@ -867,6 +963,54 @@ priv fn handle_input_sequence_status(srv: AgentServer) -> std.bytes.Bytes {
         push_dec_u64(mut out, st.expected_bindings_revision)
         out.push_str(",\"current_bindings_revision\":")
         push_dec_u64(mut out, srv.bindings_revision)
+    }
+    if !st.look_jobs.is_empty() {
+        out.push_str(",\"look_jobs\":[")
+        let active_id: u32 = bot.active_job_id(srv.bot_ctrl)
+        let li: u64 = 0u64
+        while li < st.look_jobs.len() {
+            if li > 0u64 { out.push_byte(',') }
+            let lj: SeqLookInfo = st.look_jobs[li]
+            let (state_name, reason_opt): (str, Option<str>) = match lj.terminal_state {
+                .Some(ts) => (bot.job_state_name(ts), .Some(lj.terminal_reason.clone())),
+                .None => match bot.job_result(srv.bot_ctrl, lj.job_id) {
+                    .Some(res) => (bot.job_state_name(res.state), .Some(res.reason.clone())),
+                    .None => if active_id == lj.job_id {
+                        ("running", .None)
+                    } else if bot.is_job_live(srv.bot_ctrl, lj.job_id) {
+                        ("queued", .None)
+                    } else {
+                        ("unknown", .None)
+                    },
+                },
+            }
+            out.push_str("{\"step_index\":")
+            push_dec_u64(mut out, lj.step_index.to_u64())
+            out.push_str(",\"job_id\":")
+            push_dec_u64(mut out, lj.job_id.to_u64())
+            out.push_str(",\"dispatch_tick\":")
+            push_dec_u64(mut out, lj.dispatch_tick.to_u64())
+            out.push_str(",\"start_tick\":")
+            match lj.start_tick {
+                .Some(v) => push_dec_u64(mut out, v),
+                .None => out.push_str("null"),
+            }
+            out.push_str(",\"end_tick\":")
+            match lj.end_tick {
+                .Some(v) => push_dec_u64(mut out, v),
+                .None => out.push_str("null"),
+            }
+            out.push_str(",\"state\":\"")
+            out.push_str(state_name)
+            out.push_str("\",\"reason\":")
+            match reason_opt {
+                .Some(rs) => push_json_str(mut out, rs, 64u64),
+                .None => out.push_str("null"),
+            }
+            out.push_str(",\"host_applied\":null}")
+            li += 1u64
+        }
+        out.push_byte(']')
     }
     out.push_byte('}')
     build_json_response(200u16, finish_utf8(out))
