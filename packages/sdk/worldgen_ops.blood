@@ -3817,6 +3817,15 @@ pub fn sim_transition_world_locked(mut st: SimState, next_identity: WorldIdentit
     st.worldgen = sim_worldgen_state_new()
     st.block_policy.structure_exclusions.clear()
     st.block_policy.structure_starts_locked_dims.clear()
+    st.block_policy.chunk_tickets.clear()
+    st.block_policy.ticking_chunk_tickets.clear()
+    st.block_policy.pending_ticket_chunks.clear()
+    st.loaded_chunks_epoch = std.u64.saturating_add(st.loaded_chunks_epoch, 1u64)
+    st.loaded_chunks_cache_valid = false
+    sim_clear_heightmaps_locked(mut st.client_vfx)
+    st.lod.atmo.sections_meta = rendered_sections_meta_empty()
+    st.lod.atmo.sections.clear()
+    st.lod.atmo.sections_queried = false
     st.dim_names.clear()
     st.world_info.clear()
     st.dims.clear()

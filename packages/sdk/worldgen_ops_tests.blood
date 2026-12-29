@@ -1940,6 +1940,79 @@ test "issue_2577_sim_sample_gen_columns_indexed_priority_replace_and_scale" {
     })
     assert total == 2053u64
 }
+test "issue_3133_sim_transition_world_clears_tickets_heightmaps_and_rendered_sections" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let id: WorldIdentity = world_identity_empty()
+    id.source = WORLD_SOURCE_LOCAL
+    id.confidence = WORLD_CONFIDENCE_AUTHORITATIVE
+    id.world_id[0u64] = 32u8
+    id.world_id[6u64] = 64u8
+    id.world_id[8u64] = 128u8
+    id.world_epoch = 1u64
+    id.dim_epoch = 1u64
+    id.dim_key_hash = std.hash.xxh64("minecraft:overworld", 0u64)
+    sim_transition_world(s, id)
+
+    let meta: RenderedSectionsMeta = RenderedSectionsMeta {
+        epoch: 7u64,
+        dim: 0i32,
+        center_cx: 64i32,
+        center_cz: 0i32,
+        min_section_y: -4i16,
+        section_count: 24u16,
+        radius: 4u16,
+        written: 0u16,
+    }
+    let mask: [u64; 1] = [0u64; 1]
+
+    provide { SimHost(s) } {
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        sim_set_chunk_loaded(s, 0i32, 40i32, 0i32, true)
+        assert WorldWrite.chunk_ticket(0i32, 64i32, 0i32, 0u8, 80u32)
+        assert WorldWrite.chunk_ticket_ticking(0i32, 65i32, 0i32, 0u8, 80u32)
+        sim_set_chunk_ticket_deferred(s, true)
+        assert WorldWrite.chunk_ticket(0i32, 66i32, 0i32, 0u8, 80u32)
+        assert sim_pending_chunk_ticket_columns(s) == 1u64
+        sim_set_heightmap_y(s, 0i32, HEIGHTMAP_WORLD_SURFACE, 1024i32, 0i32, 96i32)
+        sim_set_heightmap_y_in_domain(s, 0i32, HEIGHTMAP_WORLD_SURFACE, 1024i32, 0i32, STATE_DOMAIN_CLIENT, .Some(88i32))
+        sim_set_rendered_sections(s, meta, [SimRenderedColumn { cx: 64i32, cz: 0i32, mask: 512u64 }])
+
+        // Same-world dimension transition preserves world-scoped tickets and heightmaps.
+        sim_transition_dimension(s, -1i32, std.hash.xxh64("minecraft:the_nether", 0u64), 0u64)
+        assert sim_chunk_ticket_count(s) == 2u64
+        assert sim_ticking_chunk_ticket_count(s) == 1u64
+        assert WorldRead.heightmap_y(0i32, HEIGHTMAP_WORLD_SURFACE, 1024i32, 0i32) == .Some(96i32)
+
+        // New-world transition clears tickets (including pending), heightmaps, and rendered sections.
+        id.world_id[0u64] = 33u8
+        id.world_epoch = 2u64
+        id.dim_epoch = 2u64
+        sim_transition_world(s, id)
+        assert WorldRead.world_identity().world_epoch == 2u64
+        assert !WorldRead.is_loaded(0i32, 40i32, 0i32)
+        assert !WorldRead.is_loaded(0i32, 64i32, 0i32)
+        assert !WorldRead.is_loaded(0i32, 65i32, 0i32)
+        assert sim_chunk_ticket_count(s) == 0u64
+        assert sim_ticking_chunk_ticket_count(s) == 0u64
+        assert sim_pending_chunk_ticket_columns(s) == 0u64
+        assert WorldRead.heightmap_y(0i32, HEIGHTMAP_WORLD_SURFACE, 1024i32, 0i32) is .None
+
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldRead.heightmap_y(0i32, HEIGHTMAP_WORLD_SURFACE, 1024i32, 0i32) is .None
+        let got: RenderedSectionsMeta = Gpu.rendered_sections(64i32, 0i32, 1u32, 1u32, mut mask)
+        assert got.epoch == 0u64 && mask[0u64] == 0u64
+
+        // Disconnect (empty identity) also clears newly seeded world-scoped state.
+        sim_set_heightmap_y(s, 0i32, HEIGHTMAP_WORLD_SURFACE, 1024i32, 0i32, 70i32)
+        sim_set_rendered_sections(s, meta, [SimRenderedColumn { cx: 64i32, cz: 0i32, mask: 512u64 }])
+        sim_transition_world(s, world_identity_empty())
+        assert WorldRead.heightmap_y(0i32, HEIGHTMAP_WORLD_SURFACE, 1024i32, 0i32) is .None
+        let got2: RenderedSectionsMeta = Gpu.rendered_sections(64i32, 0i32, 1u32, 1u32, mut mask)
+        assert got2.epoch == 0u64 && mask[0u64] == 0u64
+    }
+}
+
 test "issue_2578_sim_transition_world_and_dimension_lifetimes" {
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
     defer sim_close(move s)
