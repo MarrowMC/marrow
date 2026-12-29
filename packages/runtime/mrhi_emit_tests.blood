@@ -6463,3 +6463,72 @@ test "issue_3750_gui_sprite_preload_filters_before_sort_and_zero_alloc_on_non_gu
         assert nuls == 4u64
     }
 }
+test "issue_3840_atlas_cache_ensure_aliases_filters_non_png_zero_alloc_and_preserves_precedence" {
+    provide { sys.SysC, RtC } {
+        // 1. Pack with 64 non-PNG assets (including uppercase .PNG and .png.mcmeta): 0 heap allocations.
+        let cb_none: pack.ClotBuilder = pack.ClotBuilder.new()
+        let k: u64 = 0u64
+        while k < 62u64 {
+            cb_none.add_asset("assets/demo/models/item/m_$k.json", [1u8, 2u8])
+            k += 1u64
+        }
+        cb_none.add_asset("assets/demo/textures/item/UPPER.PNG", [1u8, 2u8])
+        cb_none.add_asset("assets/demo/textures/fluid/water_still.png.mcmeta", [1u8, 2u8])
+        let nb: Vec<u8> = cb_none.finish()
+        let na: u64 = test_alloc_copy(nb.view_of())
+        defer RtC.mrt_free(na)
+        let addrs0: [u64; 1] = [na]
+        let lens0: [u64; 1] = [nb.len()]
+        let c0: SlotAtlasCache = slot_atlas_cache_new()
+        let a0: u64 = std.perf.heap_allocs()
+        atlas_cache_ensure_aliases(mut c0, addrs0, lens0)
+        let a1: u64 = std.perf.heap_allocs()
+        assert c0.alias_ready && c0.alias_to_vfs.len() == 0u64 && c0.first_frame_vfs.len() == 0u64
+        assert a1 == a0
+
+        // 2. Two slots: duplicates, colliding short alias (lexicographically first "assets/..." wins over "demo:..."),
+        //    animated fluid first-frame entry, and a > 256-byte PNG path exercising the heap fallback.
+        let long_b: std.bytes.Bytes = std.bytes.Bytes.new()
+        long_b.push_str("assets/demo/textures/item/")
+        let li: u64 = 0u64
+        while li < 240u64 { long_b.push_byte('a'); li += 1u64 }
+        long_b.push_str(".png")
+        let long_p: str = bytes_to_str(long_b.view_of())
+        assert long_p.len() > 256u64
+
+        let cb0: pack.ClotBuilder = pack.ClotBuilder.new()
+        // Put "demo:..." in slot 0 and "assets/demo/..." in slot 1 to verify sorted first-wins precedence.
+        cb0.add_asset("demo:textures/fluid/oil_still.png", [0u8; 4])
+        cb0.add_asset("assets/demo/models/block/skip.json", [0u8; 4])
+        cb0.add_asset(long_p, [0u8; 4])
+        let b0: Vec<u8> = cb0.finish()
+        let p0: u64 = test_alloc_copy(b0.view_of())
+        defer RtC.mrt_free(p0)
+
+        let cb1: pack.ClotBuilder = pack.ClotBuilder.new()
+        cb1.add_asset("assets/demo/textures/fluid/oil_still.png", [0u8; 4])
+        cb1.add_asset("demo:textures/fluid/oil_still.png", [0u8; 4]) // duplicate
+        let b1: Vec<u8> = cb1.finish()
+        let p1: u64 = test_alloc_copy(b1.view_of())
+        defer RtC.mrt_free(p1)
+
+        let addrs: [u64; 2] = [p0, p1]
+        let lens: [u64; 2] = [b0.len(), b1.len()]
+        let c1: SlotAtlasCache = slot_atlas_cache_new()
+        atlas_cache_ensure_aliases(mut c1, addrs, lens)
+        let k_assets: u64 = std.hash.xxh64("assets/demo/textures/fluid/oil_still.png", 0u64)
+        let k_colon: u64 = std.hash.xxh64("demo:textures/fluid/oil_still.png", 0u64)
+        let k_short: u64 = std.hash.xxh64("demo:fluid/oil_still", 0u64)
+        assert c1.alias_to_vfs.lookup(k_short) == .Some(k_assets)
+        assert c1.alias_to_vfs.lookup(k_colon) == .Some(k_assets)
+        assert c1.alias_to_vfs.lookup(k_assets) == .Some(k_colon)
+        assert c1.first_frame_vfs.contains(k_assets) && c1.first_frame_vfs.contains(k_colon)
+        let .Some(long_alt) = vfs_sprite_alias_hash(long_p) else { assert false; return }
+        assert c1.alias_to_vfs.lookup(long_alt) == .Some(std.hash.xxh64(long_p, 0u64))
+
+        // Warm call is a no-op with 0 heap allocations.
+        let w0: u64 = std.perf.heap_allocs()
+        atlas_cache_ensure_aliases(mut c1, addrs, lens)
+        assert std.perf.heap_allocs() == w0
+    }
+}
