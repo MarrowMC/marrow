@@ -3232,3 +3232,70 @@ test "issue_2814_sim_step_weather_and_auto_step" {
         assert !t4.raining && !t4.thundering && t4.rain_ticks == 0u32
     }
 }
+
+test "issue_2816_sim_share_server_weather_across_loaded_dims" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let dims: [i32; 4] = [0i32, 2i32, 3i32, 4i32]
+    let d: i32 = 2i32
+    while d <= 5i32 {
+        sim_set_dimension_flags(s, d, DIM_FLAG_LOADED | DIM_FLAG_HAS_SKY_LIGHT)
+        sim_set_world_info(s, d, world_info_empty())
+        d += 1i32
+    }
+    sim_set_world_info(s, 0i32, world_info_empty())
+
+    // Weatherless and unknown/unloaded members fail atomically with no partial group change.
+    assert sim_share_server_weather(s, dims)
+    assert !sim_share_server_weather(s, [0i32, -1i32])
+    assert !sim_share_server_weather(s, [0i32, 1i32])
+    assert !sim_share_server_weather(s, [0i32, 99i32])
+
+    sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+    provide { SimHost(s) } {
+        // Non-member dim 5 stays independent.
+        assert WorldWrite.set_world_weather(5i32, WEATHER_RAIN, 500u32)
+
+        let hop: u32 = 0u32
+        while hop < 16u32 {
+            let target: i32 = dims[(hop % 4u32).to_u64()]
+            let kind: u8 = if hop % 2u32 == 0u32 { WEATHER_THUNDER } else { WEATHER_CLEAR }
+            assert WorldWrite.set_world_weather(target, kind, hop + 1u32)
+            hop += 1u32
+        }
+        // Final write was WEATHER_CLEAR for 16 ticks: every shared member sees it.
+        let i: u64 = 0u64
+        while i < 4u64 {
+            let .Some(t) = WorldRead.weather_timers(dims[i]) else { assert false; return }
+            assert !t.raining && !t.thundering && t.clear_ticks == 16u32
+            i += 1u64
+        }
+        let .Some(t5) = WorldRead.weather_timers(5i32) else { assert false; return }
+        assert t5.raining && t5.rain_ticks == 500u32
+
+        // Auto-step advances the shared group only once per server tick (not once per member).
+        sim_set_weather_auto_step(s, true)
+        sim_advance_tick(s)
+        let j: u64 = 0u64
+        while j < 4u64 {
+            let .Some(t) = WorldRead.weather_timers(dims[j]) else { assert false; return }
+            assert t.clear_ticks == 15u32
+            j += 1u64
+        }
+
+        // Unloaded member reads .None while unloaded, then observes the shared write after reload.
+        sim_set_dimension_flags(s, 3i32, 0u32)
+        assert WorldWrite.set_world_weather(2i32, WEATHER_THUNDER, 40u32)
+        assert WorldRead.weather_timers(3i32) is .None
+        sim_set_dimension_flags(s, 3i32, DIM_FLAG_LOADED | DIM_FLAG_HAS_SKY_LIGHT)
+        let .Some(t3) = WorldRead.weather_timers(3i32) else { assert false; return }
+        assert t3.thundering && t3.thunder_ticks == 40u32
+
+        // Empty slice clears the group and restores independent per-dimension writes.
+        let empty: [i32; 0] = []
+        assert sim_share_server_weather(s, empty)
+        assert WorldWrite.set_world_weather(2i32, WEATHER_CLEAR, 9u32)
+        let .Some(t4) = WorldRead.weather_timers(4i32) else { assert false; return }
+        assert t4.thundering && t4.thunder_ticks == 40u32
+    }
+}

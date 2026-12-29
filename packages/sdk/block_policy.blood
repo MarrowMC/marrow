@@ -334,6 +334,8 @@ pub struct SimBlockPolicyState {
     pub weather_timers: Vec<SimWeatherTimers>
     /// When `true`, `sim_advance_tick` decrements loaded `weather_timers` snapshots by one tick.
     pub weather_auto_step: bool
+    /// Opt-in group of weather-capable dimension IDs sharing one simulated server `WeatherData` state.
+    pub shared_weather_dims: Vec<i32>
     /// Simulated `WorldRead.server_tick_state` snapshot (defaults to running normally at `20.0` TPS).
     pub server_tick_state: Option<ServerTickState>
     /// Simulated `WorldRead.command_arg_entities` bindings.
@@ -717,6 +719,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         dragon_killed_before: .None,
         weather_timers: Vec.new<SimWeatherTimers>(),
         weather_auto_step: false,
+        shared_weather_dims: Vec.new<i32>(),
         server_tick_state: .Some(server_tick_state_default()),
         command_arg_entities: Vec.new<SimCommandArgEntities>(),
         map_scans: Vec.new<SimMapScan>(),
@@ -5725,8 +5728,34 @@ pub fn sim_set_weather_locked(mut st: SimState, dim: i32, kind: u8, duration_tic
     } else {
         WeatherTimers { clear_ticks: 0u32, rain_ticks: eff_u, thunder_ticks: eff_u, raining: true, thundering: true }
     }
-    sim_apply_weather_timers_locked(mut st, dim, wt)
+    sim_apply_weather_timers_group_locked(mut st, dim, wt)
     true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_is_shared_weather_dim(st: SimBlockPolicyState, dim: i32) -> bool {
+    let i: u64 = 0u64
+    while i < st.shared_weather_dims.len() {
+        if st.shared_weather_dims[i] == dim {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn sim_apply_weather_timers_group_locked(mut st: SimState, dim: i32, wt: WeatherTimers) {
+    if !sim_is_shared_weather_dim(st.block_policy, dim) {
+        sim_apply_weather_timers_locked(mut st, dim, wt)
+        return
+    }
+    let n: u64 = st.block_policy.shared_weather_dims.len()
+    let i: u64 = 0u64
+    while i < n {
+        let md: i32 = st.block_policy.shared_weather_dims[i]
+        sim_apply_weather_timers_locked(mut st, md, wt)
+        i += 1u64
+    }
 }
 
 @budget(max_heap_allocs: 0)
@@ -5787,7 +5816,7 @@ priv fn sim_step_weather_locked(mut st: SimState, dim: i32, ticks: u32) -> bool 
         return true
     }
     let next: WeatherTimers = sim_weather_timers_stepped(wt, ticks)
-    sim_apply_weather_timers_locked(mut st, dim, next)
+    sim_apply_weather_timers_group_locked(mut st, dim, next)
     true
 }
 
@@ -5795,11 +5824,18 @@ priv fn sim_step_all_weather_locked(mut st: SimState, ticks: u32) {
     if !st.block_policy.weather_auto_step || ticks == 0u32 {
         return
     }
+    let stepped_shared: bool = false
     let n: u64 = st.block_policy.weather_timers.len()
     let i: u64 = 0u64
     while i < n {
         let d: i32 = st.block_policy.weather_timers[i].dim
-        let _ = sim_step_weather_locked(mut st, d, ticks)
+        if sim_is_shared_weather_dim(st.block_policy, d) {
+            if !stepped_shared && sim_step_weather_locked(mut st, d, ticks) {
+                stepped_shared = true
+            }
+        } else {
+            let _ = sim_step_weather_locked(mut st, d, ticks)
+        }
         i += 1u64
     }
 }
@@ -5824,6 +5860,52 @@ pub fn sim_step_weather(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, 
 pub fn sim_set_weather_auto_step(s: std.sync.Shared<std.sync.Mutex<SimState>>, enabled: bool) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.block_policy.weather_auto_step = enabled
+    })
+}
+
+/// Registers an opt-in group of loaded, weather-capable dimension IDs that share one simulated
+/// server `WeatherData` state across `WorldWrite.set_world_weather` and `sim_step_weather` (pass an
+/// empty slice to clear the group and restore independent per-dimension fixtures).
+///
+/// Rejects vanilla weatherless IDs (`-1` Nether, `1` End) and unknown or unloaded dimensions
+/// (where `sim_dimension_flags_locked` lacks `DIM_FLAG_LOADED`) without partial changes, returning
+/// `false`. Duplicate IDs are deduplicated in order. Render-only `Gpu.set_sky_override` stays
+/// independent, and explicitly unloaded members still return `.None` from `WorldRead.weather_timers`
+/// until reloaded.
+pub fn sim_share_server_weather(s: std.sync.Shared<std.sync.Mutex<SimState>>, dims: [i32]) -> bool {
+    let owned: Vec<i32> = Vec.with_capacity<i32>(dims.len())
+    let i: u64 = 0u64
+    while i < dims.len() {
+        let d: i32 = dims[i]
+        let dup: bool = false
+        let j: u64 = 0u64
+        while j < owned.len() {
+            if owned[j] == d {
+                dup = true
+                break
+            }
+            j += 1u64
+        }
+        if !dup {
+            owned.push(d)
+        }
+        i += 1u64
+    }
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        if owned.is_empty() {
+            st.block_policy.shared_weather_dims.clear()
+            return true
+        }
+        let k: u64 = 0u64
+        while k < owned.len() {
+            let d: i32 = owned[k]
+            if d == -1i32 || d == 1i32 || (sim_dimension_flags_locked(st, d) & DIM_FLAG_LOADED) == 0u32 {
+                return false
+            }
+            k += 1u64
+        }
+        st.block_policy.shared_weather_dims = move owned
+        true
     })
 }
 
