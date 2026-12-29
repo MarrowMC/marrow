@@ -280,6 +280,8 @@ pub struct SimEntityCombatState {
     pub game_events: Vec<SimGameEventEmit>
     /// Active per-entity custom relative AABBs.
     pub entity_aabbs: Vec<SimEntityAabb>
+    // Resolved entity ID -> index in `entity_aabbs` for O(1) lookup, update, and swap-remove.
+    priv entity_aabb_index: Map<u64, u64>
     /// Active per-entity pick-result items.
     pub entity_pick_items: Vec<SimEntityPickItem>
     /// Active/recorded `entity_effect_ex` entries keyed by `(entity_id, effect_hash)`.
@@ -351,6 +353,7 @@ pub fn SimEntityCombatState.new() -> SimEntityCombatState {
         loot_tables: Vec.new<SimContainerLootTable>()
         game_events: Vec.new<SimGameEventEmit>()
         entity_aabbs: Vec.new<SimEntityAabb>()
+        entity_aabb_index: Map.new<u64, u64>()
         entity_pick_items: Vec.new<SimEntityPickItem>()
         entity_effects_ex: Vec.new<SimEntityEffectEx>()
         combat_extra: .None
@@ -698,43 +701,37 @@ pub fn sim_entity_set_aabb_locked(
         max_y: clamp_entity_aabb_coord(max_y)
         max_z: clamp_entity_aabb_coord(max_z)
     }
-    let i: u64 = 0u64
-    while i < st.entity_combat.entity_aabbs.len() {
-        if st.entity_combat.entity_aabbs[i].entity_id == eid {
-            if clear {
-                let last: u64 = st.entity_combat.entity_aabbs.len() - 1u64
-                if i != last {
-                    st.entity_combat.entity_aabbs[i] = st.entity_combat.entity_aabbs[last]
-                }
-                let _: Option<SimEntityAabb> = try { .Some(st.entity_combat.entity_aabbs.pop()?) } catch { std.NotFound { .. } => .None }
-            } else {
-                st.entity_combat.entity_aabbs[i] = rec
-            }
+    if clear {
+        sim_entity_aabb_remove_locked(mut st, eid)
+        return true
+    }
+    if st.entity_combat.entity_aabb_index.lookup(eid) is .Some(i) {
+        if i < st.entity_combat.entity_aabbs.len() {
+            st.entity_combat.entity_aabbs[i] = rec
             return true
         }
-        i += 1u64
     }
-    if !clear {
-        st.entity_combat.entity_aabbs.push(rec)
-    }
+    let idx: u64 = st.entity_combat.entity_aabbs.len()
+    st.entity_combat.entity_aabbs.push(rec)
+    st.entity_combat.entity_aabb_index.insert(eid, idx)
     true
 }
 
 /// Removes any simulated `WorldWrite.entity_set_aabb` override stored for resolved `entity_id`.
 @budget(max_heap_allocs: 0)
 pub fn sim_entity_aabb_remove_locked(mut st: SimState, entity_id: u64) {
-    let i: u64 = 0u64
-    while i < st.entity_combat.entity_aabbs.len() {
-        if st.entity_combat.entity_aabbs[i].entity_id == entity_id {
-            let last: u64 = st.entity_combat.entity_aabbs.len() - 1u64
-            if i != last {
-                st.entity_combat.entity_aabbs[i] = st.entity_combat.entity_aabbs[last]
-            }
-            let _: Option<SimEntityAabb> = try { .Some(st.entity_combat.entity_aabbs.pop()?) } catch { std.NotFound { .. } => .None }
-            return
-        }
-        i += 1u64
+    let .Some(i) = st.entity_combat.entity_aabb_index.remove(entity_id) else {
+        return
     }
+    let n: u64 = st.entity_combat.entity_aabbs.len()
+    if i >= n { return }
+    let last: u64 = n - 1u64
+    if i != last {
+        let moved: SimEntityAabb = st.entity_combat.entity_aabbs[last]
+        st.entity_combat.entity_aabbs[i] = moved
+        st.entity_combat.entity_aabb_index.insert(moved.entity_id, i)
+    }
+    let _: Option<SimEntityAabb> = try { .Some(st.entity_combat.entity_aabbs.pop()?) } catch { std.NotFound { .. } => .None }
 }
 
 /// Returns the effective world-space `(bb_min, bb_max)` for live `st.entities` slot `slot_idx`
@@ -748,16 +745,16 @@ pub fn sim_entity_world_aabb_locked(st: SimState, slot_idx: u64, entity_id: u64)
     let pz: f64 = st.entities.pz[slot_idx]
     let n: u64 = st.entity_combat.entity_aabbs.len()
     if n > 0u64 {
-        let k: u64 = 0u64
-        while k < n {
-            let ov: SimEntityAabb = st.entity_combat.entity_aabbs[k]
-            if ov.entity_id == entity_id {
-                return (
-                    Vec3d { x: px + ov.min_x, y: py + ov.min_y, z: pz + ov.min_z },
-                    Vec3d { x: px + ov.max_x, y: py + ov.max_y, z: pz + ov.max_z },
-                )
+        if st.entity_combat.entity_aabb_index.lookup(entity_id) is .Some(k) {
+            if k < n {
+                let ov: SimEntityAabb = st.entity_combat.entity_aabbs[k]
+                if ov.entity_id == entity_id {
+                    return (
+                        Vec3d { x: px + ov.min_x, y: py + ov.min_y, z: pz + ov.min_z },
+                        Vec3d { x: px + ov.max_x, y: py + ov.max_y, z: pz + ov.max_z },
+                    )
+                }
             }
-            k += 1u64
         }
     }
     let hw: f64 = st.entities.half_w[slot_idx].to_f64()

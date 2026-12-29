@@ -419,6 +419,68 @@ test "issue_2185_sim_entity_set_aabb_updates_get_and_queries" {
     assert cleaned
 }
 
+test "issue_2495_sim_entity_aabb_index_swap_remove_and_count_query" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let n: u64 = 64u64
+    let ids: Vec<ai.EntityId> = Vec.with_capacity<ai.EntityId>(n)
+
+    provide { SimHost(s) } {
+        let i: u64 = 0u64
+        while i < n {
+            let p: Vec3d = Vec3d { x: i.to_f64() * 10.0f64, y: 64.0f64, z: 0.0f64 }
+            let id: ai.EntityId = WorldWrite.spawn_entity(0u32, 0i32, p, 0.5f32, 1.0f32, 10.0f32)
+            assert WorldWrite.entity_set_aabb(id.bits, 1.0f64, 0.0f64, -0.5f64, 2.0f64, 1.0f64, 0.5f64)
+            ids.push(id)
+            i += 1u64
+        }
+
+        // Clearing an absent entity is a no-op; clearing first/middle/last triggers swap-remove remapping.
+        let absent: ai.EntityId = ai.EntityId { bits: (9u64 << 32u64) | 9999u64 }
+        assert WorldWrite.entity_set_aabb(absent.bits, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+        assert WorldWrite.entity_set_aabb(ids[0u64].bits, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+        assert WorldWrite.entity_set_aabb(ids[31u64].bits, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+        assert WorldWrite.entity_despawn(ids[10u64])
+
+        // Update the last entity (which was swapped into index 0 when ids[0] was cleared).
+        assert WorldWrite.entity_set_aabb(ids[63u64].bits, 2.0f64, 0.0f64, -0.5f64, 3.0f64, 1.5f64, 0.5f64)
+
+        let empty_ids: [ai.EntityId; 0] = []
+        let empty_infos: [EntityInfo; 0] = []
+        // ids[0] is back to its default box [-0.5, 0.5].
+        assert WorldRead.entity_query_infos(0i32, Vec3d { x: -0.2f64, y: 64.2f64, z: -0.1f64 }, Vec3d { x: 0.2f64, y: 64.5f64, z: 0.1f64 }, 0u64, mut empty_ids, mut empty_infos) == 1u32
+        assert WorldRead.entity_query_infos(0i32, Vec3d { x: 1.2f64, y: 64.2f64, z: -0.1f64 }, Vec3d { x: 1.8f64, y: 64.5f64, z: 0.1f64 }, 0u64, mut empty_ids, mut empty_infos) == 0u32
+        // ids[63] reflects its updated box [632.0, 633.0].
+        let .Some(i63) = WorldRead.entity_get(ids[63u64]) else { assert false; return }
+        assert i63.bb_min.x == 632.0f64 && i63.bb_max.x == 633.0f64 && i63.bb_max.y == 65.5f64
+        assert WorldRead.entity_query_infos(0i32, Vec3d { x: 632.2f64, y: 64.2f64, z: -0.1f64 }, Vec3d { x: 632.8f64, y: 64.5f64, z: 0.1f64 }, 0u64, mut empty_ids, mut empty_infos) == 1u32
+        // ids[62] (swapped into index 31) and ids[61] (swapped into index 10) still keep [x+1, x+2].
+        let .Some(i62) = WorldRead.entity_get(ids[62u64]) else { assert false; return }
+        assert i62.bb_min.x == 621.0f64 && i62.bb_max.x == 622.0f64
+        let .Some(i61) = WorldRead.entity_get(ids[61u64]) else { assert false; return }
+        assert i61.bb_min.x == 611.0f64 && i61.bb_max.x == 612.0f64
+
+        // Reusing the despawned slot starts with its default box (no stale override).
+        let reused: ai.EntityId = WorldWrite.spawn_entity(0u32, 0i32, Vec3d { x: 100.0f64, y: 64.0f64, z: 0.0f64 }, 0.5f32, 1.0f32, 10.0f32)
+        let .Some(ir) = WorldRead.entity_get(reused) else { assert false; return }
+        assert ir.bb_min.x == 99.5f64 && ir.bb_max.x == 100.5f64
+
+        // Clear all remaining overrides and confirm both vec and index drain to zero.
+        let k: u64 = 0u64
+        while k < n {
+            if k != 10u64 {
+                assert WorldWrite.entity_set_aabb(ids[k].bits, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+            }
+            k += 1u64
+        }
+    }
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.entity_combat.entity_aabbs.len() == 0u64
+        assert st.entity_combat.entity_aabb_index.len() == 0u64
+    })
+}
+
 test "pillar_m_pr3_projectiles_explode_combat_and_effects" {
     assert EFFECT_BREATH_OF_THE_NAUTILUS == 40u16 && EFFECT_FREEZING == 41u16
     assert ED_FLAG_IS_PASSENGER == (1u32 << 13u32)
