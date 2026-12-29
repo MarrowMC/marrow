@@ -1644,7 +1644,7 @@ test "sdk_v2_gpu_tex_upload_bind_delete_terrain_and_default_compat" {
     let i3: [u32; 3] = [0u32, 1u32, 2u32]
     let (mid, tid): (u32, u32) = provide { SimHost(s) } {
         let m: u32 = Gpu.mesh_upload_v32(0xE11Bu64, v32, i3, 0u32)
-        let t: u32 = Gpu.texture_upload_rgba8(8u32, 1u32, pal, TEX_FLAG_LINEAR | 0xFF00u32)
+        let t: u32 = Gpu.texture_upload_rgba8(8u32, 1u32, pal, TEX_FLAG_LINEAR | 0xFE00u32)
         assert m != 0u32 && t != 0u32
         assert !Gpu.mesh_set_texture(0u32, t)
         assert !Gpu.mesh_set_texture(999u32, t)

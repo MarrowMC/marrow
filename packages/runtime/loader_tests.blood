@@ -7676,7 +7676,7 @@ test "gpu_v2_custom_tex_and_terrain_dispatch_roundtrip_caps_and_zero_alloc" {
         let (mid, tid): (u32, u32) = provide { LiveMrtInvoker(seen) } {
             provide { marrow.Gpu = marrow.BmodGpuLayer(vctx) } {
                 let m: u32 = marrow.Gpu.mesh_upload_v32(0x4242u64, v32, i3, 0u32)
-                let t: u32 = marrow.Gpu.texture_upload_rgba8(8u32, 1u32, pal, marrow.TEX_FLAG_REPEAT | 0xF00u32)
+                let t: u32 = marrow.Gpu.texture_upload_rgba8(8u32, 1u32, pal, marrow.TEX_FLAG_REPEAT | 0xF000u32)
                 assert m == 1u32 && t == 1u32
                 assert !marrow.Gpu.mesh_set_texture(0u32, t)
                 assert !marrow.Gpu.mesh_set_texture(99u32, t)

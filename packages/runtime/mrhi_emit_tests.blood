@@ -1230,10 +1230,10 @@ test "mrhi texture sampler flags persist across frames, update on re-upload, and
         let v24: [u8; 72] = [0u8; 72]
         let inst: [marrow.MeshInstance; 1] = [mrhi_test_unit_instance()]
         let flag_combos: [u32; 4] = [
-            marrow.TEX_FLAG_NEAREST | 0xF00u32,
-            marrow.TEX_FLAG_LINEAR | 0xF00u32,
-            marrow.TEX_FLAG_REPEAT | 0xF00u32,
-            marrow.TEX_FLAG_LINEAR | marrow.TEX_FLAG_REPEAT | 0xF00u32,
+            marrow.TEX_FLAG_NEAREST | 0xF000u32,
+            marrow.TEX_FLAG_LINEAR | 0xF000u32,
+            marrow.TEX_FLAG_REPEAT | 0xF000u32,
+            marrow.TEX_FLAG_LINEAR | marrow.TEX_FLAG_REPEAT | 0xF000u32,
         ]
         let expected_samps: [u64; 4] = [
             rhi.MRHI_HANDLE_SAMPLER_NEAREST,
