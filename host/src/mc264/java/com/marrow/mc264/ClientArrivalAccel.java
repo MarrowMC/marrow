@@ -181,6 +181,9 @@ public final class ClientArrivalAccel {
     public static void onLevelReset() {
         cameraPriorityView = null;
         levelEpoch++;
+        synchronized (Q_CACHE) {
+            Q_CACHE.reset();
+        }
     }
 
     /** Returns a compact summary fragment appended to {@link RenderpearlTerrainAccel#statsSummary()}. */
@@ -710,6 +713,317 @@ public final class ClientArrivalAccel {
         return pollPrioritizedWithView(queueAccess, tasks, cameraPos, cameraPriorityView);
     }
 
+    /** Maximum pending section tasks indexed by {@link #Q_CACHE} before falling back to a direct scan. */
+    static final int MAX_CACHED_QUEUE_TASKS = 4096;
+    private static final QueueScoreCache Q_CACHE = new QueueScoreCache();
+
+    private static final class QueueScoreCache {
+        List<?> list;
+        PriorityView view;
+        long camXBits;
+        long camYBits;
+        long camZBits;
+        int epoch;
+        int trackedSize;
+        Object firstTask;
+        Object lastTask;
+
+        int slotCount;
+        SectionRenderDispatcher.RenderSection.SectionTask[] slotTask =
+            new SectionRenderDispatcher.RenderSection.SectionTask[0];
+        double[] slotScore = new double[0];
+        byte[] slotInFrustum = new byte[0];
+        int[] slotListIdx = new int[0];
+        int[] listToSlot = new int[0];
+        int[] initHeap = new int[0];
+        int initSize;
+        int[] recHeap = new int[0];
+        int recSize;
+
+        void reset() {
+            if (slotCount > 0) {
+                Arrays.fill(slotTask, 0, slotCount, null);
+            }
+            list = null;
+            view = null;
+            firstTask = null;
+            lastTask = null;
+            trackedSize = 0;
+            slotCount = 0;
+            initSize = 0;
+            recSize = 0;
+        }
+
+        private void ensureSlotCap(int need) {
+            if (need <= slotTask.length) {
+                return;
+            }
+            int cap = Math.max(32, slotTask.length << 1);
+            while (cap < need) {
+                cap <<= 1;
+            }
+            cap = Math.min(cap, MAX_CACHED_QUEUE_TASKS);
+            slotTask = Arrays.copyOf(slotTask, cap);
+            slotScore = Arrays.copyOf(slotScore, cap);
+            slotInFrustum = Arrays.copyOf(slotInFrustum, cap);
+            slotListIdx = Arrays.copyOf(slotListIdx, cap);
+            listToSlot = Arrays.copyOf(listToSlot, cap);
+            initHeap = Arrays.copyOf(initHeap, cap);
+            recHeap = Arrays.copyOf(recHeap, cap);
+        }
+
+        private boolean less(int slotA, int slotB) {
+            double sa = slotScore[slotA];
+            double sb = slotScore[slotB];
+            if (sa != sb) {
+                return sa < sb;
+            }
+            return slotA < slotB;
+        }
+
+        private void pushHeap(boolean recompile, int slot) {
+            int[] heap = recompile ? recHeap : initHeap;
+            int k = recompile ? recSize++ : initSize++;
+            while (k > 0) {
+                int p = (k - 1) >>> 1;
+                int ps = heap[p];
+                if (!less(slot, ps)) {
+                    break;
+                }
+                heap[k] = ps;
+                k = p;
+            }
+            heap[k] = slot;
+        }
+
+        private int popHeap(boolean recompile) {
+            int[] heap = recompile ? recHeap : initHeap;
+            int n = recompile ? --recSize : --initSize;
+            int top = heap[0];
+            if (n > 0) {
+                int x = heap[n];
+                int k = 0;
+                int half = n >>> 1;
+                while (k < half) {
+                    int c = (k << 1) + 1;
+                    int cs = heap[c];
+                    int r = c + 1;
+                    if (r < n && less(heap[r], cs)) {
+                        c = r;
+                        cs = heap[r];
+                    }
+                    if (!less(cs, x)) {
+                        break;
+                    }
+                    heap[k] = cs;
+                    k = c;
+                }
+                heap[k] = x;
+            }
+            return top;
+        }
+
+        private void addRange(
+            List<SectionRenderDispatcher.RenderSection.SectionTask> tasks,
+            int from,
+            int to,
+            double camX,
+            double camY,
+            double camZ,
+            PriorityView v
+        ) {
+            ensureSlotCap(slotCount + (to - from));
+            Object[] raw = tasks instanceof ObjectArrayList<?> oal ? oal.elements() : null;
+            for (int i = from; i < to; i++) {
+                SectionRenderDispatcher.RenderSection.SectionTask task = raw != null
+                    ? (SectionRenderDispatcher.RenderSection.SectionTask) raw[i]
+                    : tasks.get(i);
+                int slot = slotCount++;
+                slotTask[slot] = task;
+                slotListIdx[slot] = i;
+                listToSlot[i] = slot;
+                if (task instanceof TaskStateAccess tsa && tsa.marrow$isCancelled()) {
+                    slotScore[slot] = Double.NEGATIVE_INFINITY;
+                    slotInFrustum[slot] = 0;
+                    pushHeap(task.isRecompile(), slot);
+                    continue;
+                }
+                BlockPos origin = task.getRenderOrigin();
+                int ox = origin.getX();
+                int oy = origin.getY();
+                int oz = origin.getZ();
+                boolean inFrustum = v == null || isSectionInSideFrustum(ox, oy, oz, v, FRUSTUM_BOX_MARGIN);
+                slotScore[slot] = scoreSection(ox, oy, oz, camX, camY, camZ, v, inFrustum);
+                slotInFrustum[slot] = inFrustum ? (byte) 1 : (byte) 0;
+                pushHeap(task.isRecompile(), slot);
+            }
+            trackedSize = to;
+        }
+
+        private void rebuild(
+            List<SectionRenderDispatcher.RenderSection.SectionTask> tasks,
+            int size,
+            double camX,
+            double camY,
+            double camZ,
+            PriorityView v,
+            int ep
+        ) {
+            reset();
+            list = tasks;
+            view = v;
+            camXBits = Double.doubleToRawLongBits(camX);
+            camYBits = Double.doubleToRawLongBits(camY);
+            camZBits = Double.doubleToRawLongBits(camZ);
+            epoch = ep;
+            addRange(tasks, 0, size, camX, camY, camZ, v);
+            refreshSentinels(tasks);
+        }
+
+        private void refreshSentinels(List<SectionRenderDispatcher.RenderSection.SectionTask> tasks) {
+            if (trackedSize <= 0) {
+                reset();
+            } else {
+                firstTask = tasks.get(0);
+                lastTask = tasks.get(trackedSize - 1);
+            }
+        }
+
+        private SectionRenderDispatcher.RenderSection.SectionTask removeSlot(
+            List<SectionRenderDispatcher.RenderSection.SectionTask> tasks,
+            int slot
+        ) {
+            int idx = slotListIdx[slot];
+            int last = trackedSize - 1;
+            SectionRenderDispatcher.RenderSection.SectionTask chosen = slotTask[slot];
+            slotTask[slot] = null;
+            if (idx != last) {
+                SectionRenderDispatcher.RenderSection.SectionTask moved = tasks.get(last);
+                tasks.set(idx, moved);
+                int movedSlot = listToSlot[last];
+                listToSlot[idx] = movedSlot;
+                slotListIdx[movedSlot] = idx;
+            }
+            tasks.remove(last);
+            trackedSize = last;
+            return chosen;
+        }
+
+        /**
+         * Returns the top live slot, {@code -1} when the heap is empty, or {@code -2} if an
+         * unexpected external in-place mutation of {@code tasks} was detected.
+         */
+        private int peekLive(
+            List<SectionRenderDispatcher.RenderSection.SectionTask> tasks,
+            boolean recompile,
+            int[] cancelledOut
+        ) {
+            int[] heap = recompile ? recHeap : initHeap;
+            while ((recompile ? recSize : initSize) > 0) {
+                int slot = heap[0];
+                int idx = slotListIdx[slot];
+                SectionRenderDispatcher.RenderSection.SectionTask task = slotTask[slot];
+                if (idx < 0 || idx >= trackedSize || tasks.get(idx) != task) {
+                    return -2;
+                }
+                if (task instanceof TaskStateAccess tsa && tsa.marrow$isCancelled()) {
+                    popHeap(recompile);
+                    removeSlot(tasks, slot);
+                    cancelledOut[0]++;
+                    continue;
+                }
+                return slot;
+            }
+            return -1;
+        }
+
+        private static boolean sameView(PriorityView a, PriorityView b) {
+            if (a == b) {
+                return true;
+            }
+            if (a == null || b == null) {
+                return false;
+            }
+            return Double.doubleToRawLongBits(a.camX) == Double.doubleToRawLongBits(b.camX)
+                && Double.doubleToRawLongBits(a.camY) == Double.doubleToRawLongBits(b.camY)
+                && Double.doubleToRawLongBits(a.camZ) == Double.doubleToRawLongBits(b.camZ)
+                && Float.floatToRawIntBits(a.lookX) == Float.floatToRawIntBits(b.lookX)
+                && Float.floatToRawIntBits(a.lookY) == Float.floatToRawIntBits(b.lookY)
+                && Float.floatToRawIntBits(a.lookZ) == Float.floatToRawIntBits(b.lookZ)
+                && Arrays.equals(a.sidePlanes16, b.sidePlanes16);
+        }
+
+        final int[] cancelledScratch = new int[1];
+
+        SectionRenderDispatcher.RenderSection.SectionTask poll(
+            TaskQueueAccess queueAccess,
+            List<SectionRenderDispatcher.RenderSection.SectionTask> tasks,
+            int size,
+            double camX,
+            double camY,
+            double camZ,
+            PriorityView v
+        ) {
+            int ep = levelEpoch;
+            long cx = Double.doubleToRawLongBits(camX);
+            long cy = Double.doubleToRawLongBits(camY);
+            long cz = Double.doubleToRawLongBits(camZ);
+            boolean hit = list == tasks && epoch == ep
+                && camXBits == cx && camYBits == cy && camZBits == cz
+                && trackedSize > 0 && size >= trackedSize
+                && tasks.get(0) == firstTask && tasks.get(trackedSize - 1) == lastTask
+                && sameView(view, v);
+            if (!hit) {
+                rebuild(tasks, size, camX, camY, camZ, v, ep);
+            } else if (size > trackedSize) {
+                int added = size - trackedSize;
+                if (slotCount + added > MAX_CACHED_QUEUE_TASKS) {
+                    rebuild(tasks, size, camX, camY, camZ, v, ep);
+                } else {
+                    addRange(tasks, trackedSize, size, camX, camY, camZ, v);
+                }
+            }
+
+            cancelledScratch[0] = 0;
+            int initSlot = peekLive(tasks, false, cancelledScratch);
+            int recSlot = initSlot == -2 ? -2 : peekLive(tasks, true, cancelledScratch);
+            if (initSlot == -2 || recSlot == -2) {
+                rebuild(tasks, tasks.size(), camX, camY, camZ, v, ep);
+                initSlot = peekLive(tasks, false, cancelledScratch);
+                recSlot = peekLive(tasks, true, cancelledScratch);
+            }
+            if (cancelledScratch[0] > 0) {
+                STAT_Q_CANCELLED_DROPPED.addAndGet(cancelledScratch[0]);
+            }
+
+            boolean hasRec = recSlot >= 0;
+            boolean hasInit = initSlot >= 0;
+            int quota = queueAccess.marrow$getRecompileQuota();
+            int chosenSlot;
+            boolean pickRec = hasRec && (!hasInit || (quota > 0 && slotScore[recSlot] < slotScore[initSlot]));
+            if (pickRec) {
+                queueAccess.marrow$setRecompileQuota(quota - 1);
+                chosenSlot = popHeap(true);
+            } else {
+                queueAccess.marrow$setRecompileQuota(MAX_RECOMPILE_QUOTA);
+                chosenSlot = hasInit ? popHeap(false) : -1;
+            }
+            if (chosenSlot < 0) {
+                reset();
+                return null;
+            }
+            boolean inFrustum = slotInFrustum[chosenSlot] != 0;
+            SectionRenderDispatcher.RenderSection.SectionTask chosen = removeSlot(tasks, chosenSlot);
+            refreshSentinels(tasks);
+            if (inFrustum) {
+                STAT_Q_IN_FRUSTUM.incrementAndGet();
+            } else {
+                STAT_Q_OUT_FRUSTUM.incrementAndGet();
+            }
+            return chosen;
+        }
+    }
+
     static SectionRenderDispatcher.RenderSection.SectionTask pollPrioritizedWithView(
         TaskQueueAccess queueAccess,
         List<SectionRenderDispatcher.RenderSection.SectionTask> tasks,
@@ -719,13 +1033,34 @@ public final class ClientArrivalAccel {
         STAT_Q_POLLS.incrementAndGet();
         int size = tasks.size();
         if (size == 0) {
+            synchronized (Q_CACHE) {
+                if (Q_CACHE.list == tasks) {
+                    Q_CACHE.reset();
+                }
+            }
             queueAccess.marrow$setRecompileQuota(MAX_RECOMPILE_QUOTA);
             return null;
         }
         double camX = cameraPos.x;
         double camY = cameraPos.y;
         double camZ = cameraPos.z;
+        if (size <= MAX_CACHED_QUEUE_TASKS) {
+            synchronized (Q_CACHE) {
+                return Q_CACHE.poll(queueAccess, tasks, size, camX, camY, camZ, view);
+            }
+        }
+        return pollPrioritizedDirect(queueAccess, tasks, size, camX, camY, camZ, view);
+    }
 
+    private static SectionRenderDispatcher.RenderSection.SectionTask pollPrioritizedDirect(
+        TaskQueueAccess queueAccess,
+        List<SectionRenderDispatcher.RenderSection.SectionTask> tasks,
+        int size,
+        double camX,
+        double camY,
+        double camZ,
+        PriorityView view
+    ) {
         int bestInitialIdx = -1;
         int bestRecompileIdx = -1;
         double bestInitialScore = Double.MAX_VALUE;
