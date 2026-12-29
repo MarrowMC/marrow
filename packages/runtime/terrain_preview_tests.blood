@@ -1108,3 +1108,45 @@ test "terrain_preview_issue_3043_sort_providers_reversed_ties_and_prefix" {
     tp_recompute_hash_from(mut tp2, 4u64)
     assert tp2.config_hash == rttp_full_hash_ref(tp2)
 }
+
+test "terrain_preview_issue_3637_pump_single_pass_ready_and_expired" {
+    provide { sys.SysC } {
+        let b: HostBridge = HostBridge.new()
+        let wq: WorldQueryState = rt_world_query_state_new()
+        let cur_re: u64 = wq.preview.reset_epoch
+        let cur_we: u64 = wq.preview.last_world_epoch
+
+        // Interleave ready (1, 3, 6), expired reset_epoch (2), expired world_epoch (4), and
+        // stale-provider ready-after-skip (5) pipelines.
+        for i in 1u64..=6u64 {
+            let p: TpPending = tp_pending_empty()
+            p.id = i
+            p.mod_slot = 1u32
+            p.done.id = i
+            p.done.kind = marrow.WQ_KIND_TERRAIN_SAMPLE
+            p.reset_epoch = if i == 2u64 { cur_re + 99u64 } else { cur_re }
+            p.world_epoch = if i == 4u64 { cur_we + 99u64 } else { cur_we }
+            p.replace_dim = true
+            p.partial = true
+            p.providers.push(0u32)
+            p.provider_gens.push(1u64)
+            p.next_idx = if i == 5u64 { 0u64 } else { 1u64 }
+            wq.preview.pending.push(move p)
+        }
+        b.world_query = .Some(std.Box.new<WorldQueryState>(move wq))
+
+        assert rt_tp_pump(mut b, 0u64) == 4u32
+        let bx = wq_ensure_box(mut b)
+        let sl = std.Box.view_of_mut<WorldQueryState>(mut bx)
+        assert sl[0u64].preview.pending.is_empty()
+        assert sl[0u64].done.len() == 4u64
+        assert sl[0u64].done[0u64].meta.id == 1u64
+        assert sl[0u64].done[1u64].meta.id == 3u64
+        assert sl[0u64].done[2u64].meta.id == 5u64
+        assert sl[0u64].done[3u64].meta.id == 6u64
+        b.world_query = .Some(move bx)
+
+        // Second pump on empty queue publishes 0.
+        assert rt_tp_pump(mut b, 0u64) == 0u32
+    }
+}

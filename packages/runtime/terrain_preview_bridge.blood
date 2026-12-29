@@ -1201,21 +1201,28 @@ pub fn rt_tp_pump_in(
         ci += 1u64
     }
 
-    // 3. Submit next provider step or finalize completed pipelines.
+    // 3. Submit next provider step or finalize completed pipelines (single-pass stable compaction).
     let published: u32 = 0u32
+    let pn: u64 = st.preview.pending.len()
+    let w: u64 = 0u64
     let i: u64 = 0u64
-    while i < st.preview.pending.len() {
+    while i < pn {
         if st.preview.pending[i].reset_epoch != st.preview.reset_epoch
             || st.preview.pending[i].world_epoch != st.preview.last_world_epoch
         {
-            if tp_remove_pending_ordered(mut st.preview.pending, i) is .Some(dead) {
-                if dead.active_job_id != 0u64 && jh != 0u64 {
-                    let _c: i32 = sys.SysC.msys_jp_cancel_internal(jh, dead.active_provider_slot, dead.active_job_id)
-                }
+            let dead: TpPending = std.mem.replace<TpPending>(mut st.preview.pending[i], tp_pending_empty())
+            if dead.active_job_id != 0u64 && jh != 0u64 {
+                let _c: i32 = sys.SysC.msys_jp_cancel_internal(jh, dead.active_provider_slot, dead.active_job_id)
             }
+            i += 1u64
             continue
         }
         if st.preview.pending[i].active_job_id != 0u64 {
+            if w != i {
+                let keep: TpPending = std.mem.replace<TpPending>(mut st.preview.pending[i], tp_pending_empty())
+                st.preview.pending[w] = move keep
+            }
+            w += 1u64
             i += 1u64
             continue
         }
@@ -1292,13 +1299,20 @@ pub fn rt_tp_pump_in(
         if st.preview.pending[i].active_job_id == 0u64
             && st.preview.pending[i].next_idx >= st.preview.pending[i].providers.len()
         {
-            if tp_remove_pending_ordered(mut st.preview.pending, i) is .Some(fin) {
-                tp_finalize_pending(mut st, move fin)
-                published += 1u32
-            }
+            let fin: TpPending = std.mem.replace<TpPending>(mut st.preview.pending[i], tp_pending_empty())
+            tp_finalize_pending(mut st, move fin)
+            published += 1u32
         } else {
-            i += 1u64
+            if w != i {
+                let keep: TpPending = std.mem.replace<TpPending>(mut st.preview.pending[i], tp_pending_empty())
+                st.preview.pending[w] = move keep
+            }
+            w += 1u64
         }
+        i += 1u64
+    }
+    if w < pn {
+        st.preview.pending.truncate(w)
     }
     published
 }
