@@ -9,6 +9,7 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicIntegerArray;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
@@ -74,6 +75,8 @@ public final class Mc264GenCellReservations {
         new ConcurrentHashMap<>();
     private static final AtomicInteger TOTAL_CHUNKS = new AtomicInteger();
     private static final AtomicInteger TOTAL_SECTIONS = new AtomicInteger();
+    /** Per-slot count of currently owned (chunk, section) entries for O(1) empty {@link #clearSlot} exits. */
+    private static final AtomicIntegerArray SLOT_SECTIONS = new AtomicIntegerArray(MAX_MOD_SLOTS);
     private static volatile boolean hasAny;
 
     private Mc264GenCellReservations() {}
@@ -91,6 +94,11 @@ public final class Mc264GenCellReservations {
     /** Returns the number of currently tracked sections across all chunks. */
     static int trackedSectionCount() {
         return TOTAL_SECTIONS.get();
+    }
+
+    /** Returns the number of currently tracked sections owned by {@code slot}. */
+    static int trackedSlotSectionCount(int slot) {
+        return (slot < 0 || slot >= MAX_MOD_SLOTS) ? 0 : SLOT_SECTIONS.get(slot);
     }
 
     /** Returns {@code true} when {@code (dim, cx, cz, secY)} is currently stored in single-owner mode. */
@@ -169,6 +177,7 @@ public final class Mc264GenCellReservations {
                     }
                     se = new SectionEntry(slot, mask.clone());
                     ce.sections.put(secY, se);
+                    SLOT_SECTIONS.incrementAndGet(slot);
                     hasAny = true;
                     return true;
                 }
@@ -197,6 +206,7 @@ public final class Mc264GenCellReservations {
                     se.bySlot = map;
                     se.union = merged;
                     se.soleSlot = -1;
+                    SLOT_SECTIONS.incrementAndGet(slot);
                     hasAny = true;
                     return true;
                 }
@@ -211,6 +221,7 @@ public final class Mc264GenCellReservations {
                 if (own == null) {
                     own = mask.clone();
                     se.bySlot.put(slot, own);
+                    SLOT_SECTIONS.incrementAndGet(slot);
                     for (int w = 0; w < WORDS; w++) {
                         se.union[w] |= own[w];
                     }
@@ -269,6 +280,15 @@ public final class Mc264GenCellReservations {
             }
             ce.released = true;
             droppedSecs = ce.sections.size();
+            for (SectionEntry se : ce.sections.values()) {
+                if (se.bySlot == null) {
+                    SLOT_SECTIONS.decrementAndGet(se.soleSlot);
+                } else {
+                    for (Integer owner : se.bySlot.keySet()) {
+                        SLOT_SECTIONS.decrementAndGet(owner);
+                    }
+                }
+            }
             ce.sections.clear();
             removedChunk = CHUNKS.remove(key, ce);
         }
@@ -282,10 +302,13 @@ public final class Mc264GenCellReservations {
 
     /** Removes all reservations owned by {@code slot} (mod slot unload/quarantine). */
     public static void clearSlot(int slot) {
-        if (slot < 0 || slot >= MAX_MOD_SLOTS || !hasAny) {
+        if (slot < 0 || slot >= MAX_MOD_SLOTS || !hasAny || SLOT_SECTIONS.get(slot) == 0) {
             return;
         }
         for (Map.Entry<ChunkIngestQueue.ColumnKey, ChunkEntry> e : CHUNKS.entrySet()) {
+            if (SLOT_SECTIONS.get(slot) == 0) {
+                break;
+            }
             ChunkIngestQueue.ColumnKey key = e.getKey();
             ChunkEntry ce = e.getValue();
             int droppedSecs = 0;
@@ -301,8 +324,10 @@ public final class Mc264GenCellReservations {
                         if (se.soleSlot == slot) {
                             it.remove();
                             droppedSecs++;
+                            SLOT_SECTIONS.decrementAndGet(slot);
                         }
                     } else if (se.bySlot.remove(slot) != null) {
+                        SLOT_SECTIONS.decrementAndGet(slot);
                         if (se.bySlot.isEmpty()) {
                             it.remove();
                             droppedSecs++;
@@ -341,6 +366,11 @@ public final class Mc264GenCellReservations {
         CHUNKS.clear();
         TOTAL_CHUNKS.set(0);
         TOTAL_SECTIONS.set(0);
+        for (int i = 0; i < MAX_MOD_SLOTS; i++) {
+            if (SLOT_SECTIONS.get(i) != 0) {
+                SLOT_SECTIONS.set(i, 0);
+            }
+        }
     }
 
     /** Returns {@code true} when {@code stage} is a pre-decoration terrain stage allowing writes. */

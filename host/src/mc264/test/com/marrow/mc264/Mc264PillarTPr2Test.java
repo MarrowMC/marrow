@@ -4609,6 +4609,44 @@ public final class Mc264PillarTPr2Test {
             check(!Mc264GenCellReservations.isSingleOwner(0, 7, 8, 1), "i3094: promoted to multi-owner");
             Mc264GenCellReservations.releaseChunk(0, 7, 8);
 
+            // #3095: per-slot section counts, unrelated clearSlot skip, slot reuse, and concurrent claim+clear.
+            Mc264GenCellReservations.reset();
+            long[] s0m = new long[64];
+            s0m[0] = 1L;
+            long[] s1m = new long[64];
+            s1m[0] = 2L;
+            check(Mc264GenCellReservations.reserveUnchecked(0, 0, 10, 10, 0, s0m), "i3095: s0 claim");
+            check(Mc264GenCellReservations.reserveUnchecked(0, 0, 10, 10, 0, s0m), "i3095: s0 merge");
+            check(!Mc264GenCellReservations.reserveUnchecked(1, 0, 10, 10, 0, s0m), "i3095: s1 overlap");
+            check(Mc264GenCellReservations.trackedSlotSectionCount(0) == 1
+                && Mc264GenCellReservations.trackedSlotSectionCount(1) == 0, "i3095: counts after merge/reject");
+            Mc264GenCellReservations.clearSlot(1);
+            check(Mc264GenCellReservations.trackedSectionCount() == 1
+                && Mc264GenCellReservations.trackedSlotSectionCount(0) == 1, "i3095: empty slot clear no-op");
+            check(Mc264GenCellReservations.reserveUnchecked(1, 0, 10, 10, 0, s1m), "i3095: s1 disjoint");
+            check(Mc264GenCellReservations.trackedSlotSectionCount(1) == 1, "i3095: s1 count=1");
+            Mc264GenCellReservations.releaseChunk(0, 10, 10);
+            check(Mc264GenCellReservations.trackedSlotSectionCount(0) == 0
+                && Mc264GenCellReservations.trackedSlotSectionCount(1) == 0, "i3095: releaseChunk decrements all");
+            // Reuse slot 1 after release and test concurrent reserve/clearSlot consistency.
+            check(Mc264GenCellReservations.reserveUnchecked(1, 0, 11, 11, 0, s1m), "i3095: s1 reuse");
+            Mc264GenCellReservations.clearSlot(1);
+            check(Mc264GenCellReservations.trackedSlotSectionCount(1) == 0
+                && Mc264GenCellReservations.trackedSectionCount() == 0, "i3095: s1 cleared");
+            java.util.concurrent.ExecutorService rpool = java.util.concurrent.Executors.newFixedThreadPool(4);
+            java.util.List<java.util.concurrent.Future<?>> rfuts = new java.util.ArrayList<>();
+            for (int t = 0; t < 32; t++) {
+                final int cx = t;
+                rfuts.add(rpool.submit(() -> Mc264GenCellReservations.reserveUnchecked(5, 0, cx, 0, 0, s0m)));
+                rfuts.add(rpool.submit(() -> { Mc264GenCellReservations.clearSlot(5); return null; }));
+            }
+            for (java.util.concurrent.Future<?> f : rfuts) f.get();
+            rpool.shutdownNow();
+            Mc264GenCellReservations.clearSlot(5);
+            check(Mc264GenCellReservations.trackedSlotSectionCount(5) == 0
+                && Mc264GenCellReservations.trackedSectionCount() == 0
+                && Mc264GenCellReservations.trackedChunkCount() == 0, "i3095: concurrent clearSlot drained cleanly");
+
             // Multi-threaded determinism across forward & reversed chunk orders and worker counts 1, 2, 4, 8.
             int numChunks = 64;
             for (int workers : new int[] { 1, 2, 4, 8 }) {
