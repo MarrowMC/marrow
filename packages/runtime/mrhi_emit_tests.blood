@@ -6845,3 +6845,161 @@ test "issue_3847_atlas_parse_sprite_entry_single_pass_parity" {
     b513.push_str("\",\"x\":0,\"y\":0,\"w\":1,\"h\":1}")
     assert atlas_parse_sprite_entry(std.json.Cursor.new(b513.view_of())) is .None
 }
+
+test "issue_3943_mrhi_host_ready_skips_jar_icon_preload_before_lazy_arena" {
+    assert rt_is_host_only_cfg_key(CFG_MRHI_HOST)
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv } {
+        assert !rt_cfg_would_change(CFG_MRHI_HOST, "1")
+        let dir: str = test_temp_subdir("i3943")
+        let mk: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(dir)
+        assert mk is .Ok { .. }
+        let jar_path: str = path_join(dir, "i3943-client.jar")
+        let icon_px: Vec<u8> = Vec.filled<u8>(16u64 * 16u64 * 4u64, 255u8)
+        let icon_png: Vec<u8> = image.encode_png_rgba8_compressed(16u32, 16u32, icon_px.view_of(), false)
+        let zw: zip.ZipWriter = zip.ZipWriter.new()
+        let z0: Result<(), zip.ZipError> = try zw.add_file("assets/minecraft/textures/item/diamond.png", icon_png.view_of(), true)
+        let z1: Result<(), zip.ZipError> = try zw.add_file("assets/minecraft/textures/item/arrow.png", icon_png.view_of(), true)
+        let z2: Result<(), zip.ZipError> = try zw.add_file("assets/minecraft/textures/block/stone.png", icon_png.view_of(), true)
+        assert (z0 is .Ok { .. }) && (z1 is .Ok { .. }) && (z2 is .Ok { .. })
+        let jar_bytes: Vec<u8> = zw.finish()
+        let wr: Result<(), std.sys.IoError> = try std.sys.Fs.write_atomic(jar_path, jar_bytes.view_of())
+        assert wr is .Ok { .. }
+
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let cc: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(65536u64))
+        let slab: u64 = 256u64 * 1024u64
+        let total: u64 = rhi.MRHI_ARENA_HEADER_BYTES + slab * 3u64
+        let arena: u64 = RtC.mrt_alloc_zero(total)
+        assert f_addr != 0u64 && cc != 0u64 && arena != 0u64
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(arena)
+        dual_ring_init(cc, 65536u64)
+
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS)
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer rt_shutdown()
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = RtC.mrt_slot_get(SLOT_BRIDGE)
+        let uh: u64 = RtC.mrt_slot_get(SLOT_UI)
+
+        // Reject invalid values and keep mrhi.host out of b.config.
+        assert test_set_cfg(0u64, CFG_MRHI_HOST, "yes") == -2i32
+        assert test_set_cfg(0u64, "ui.mc_jar_path", jar_path) == 0i32
+        assert test_set_cfg(0u64, CFG_MRHI_HOST, "1") == 0i32
+        {
+            let b0: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert b0.mrhi_host_ready
+            assert b0.mrhi_arena_addr == 0u64
+            assert b0.config.lookup(CFG_MRHI_HOST).is_none()
+            b0.mrhi_ui_icon_next_slot = 7u32
+            rt_slot_put<HostBridge>(bh, move b0)
+        }
+
+        // First HOOK_HUD_2D before lazy arena allocation must NOT preload client.jar item/block PNGs.
+        let _fl0: u32 = rt_dispatch(f_addr, wire.HOOK_HUD_2D)
+        let k_diamond: u64 = content.id_hash_full("minecraft:diamond")
+        let k_arrow: u64 = content.id_hash_full("minecraft:arrow")
+        let k_stone: u64 = content.id_hash_full("minecraft:stone")
+        let k_tnt: u64 = content.id_hash_full("minecraft:tnt")
+        {
+            let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            assert !c0.ui_icons_dirty
+            rt_slot_put<RuntimeCore>(ch, move c0)
+        }
+        {
+            let b1: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert b1.mrhi_arena_addr == 0u64
+            assert b1.mrhi_ui_icon_next_slot == 0u32
+            rt_slot_put<HostBridge>(bh, move b1)
+        }
+        {
+            let ctx0: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+            assert ctx0.icon_slots.lookup(k_diamond) is .None
+            assert ctx0.icon_slots.lookup(k_arrow) is .None
+            assert ctx0.icon_slots.lookup(k_stone) is .None
+            assert ui.lookup_item_icon_uv_layer(ctx0, k_diamond) is .None
+            // Drawing both same-name-PNG items and non-same-name items queues all 4 as missing_icons.
+            let ids: [str; 4] = ["minecraft:diamond", "minecraft:arrow", "minecraft:stone", "minecraft:tnt"]
+            let idx: u64 = 0u64
+            while idx < 4u64 {
+                let iv: marrow.ItemView = marrow.item_view_empty()
+                iv.id = ids[idx].clone()
+                iv.count = 1u32
+                ui.item_ex(
+                    mut ctx0, "", iv,
+                    marrow.rect(10.0f32 + idx.to_f32() * 20.0f32, 10.0f32, 16.0f32, 16.0f32),
+                    0xFFFFFFFFu32,
+                    marrow.UI_ITEM_FLAG_EXACT_SIZE | marrow.UI_ITEM_FLAG_NO_DECORATIONS,
+                )
+                idx += 1u64
+            }
+            assert ctx0.missing_icons.len() == 4u64
+            rt_slot_put<ui.UiContext>(uh, move ctx0)
+        }
+
+        // Once the lazy arena is attached, mrhi_emit_missing_ui_icons emits RES_BAKE_ITEM_ICON for all 4.
+        assert rt_set_mrhi_arena(bh, arena, total)
+        {
+            let b2: HostBridge = rt_slot_take<HostBridge>(bh)
+            let ctx1: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+            b2.ring_routes.is_dual = true
+            b2.ring_routes.client_cmd = cc
+            mrhi_emit_missing_ui_icons(mut b2, mut ctx1)
+            assert ui.lookup_item_icon_uv_layer(ctx1, k_diamond) is .Some(_)
+            assert ui.lookup_item_icon_uv_layer(ctx1, k_arrow) is .Some(_)
+            assert ui.lookup_item_icon_uv_layer(ctx1, k_stone) is .Some(_)
+            assert ui.lookup_item_icon_uv_layer(ctx1, k_tnt) is .Some(_)
+            // Pack swap preserves mrhi_host_ready alongside mrhi_arena_*.
+            rt_mrhi_reset_for_pack_swap(mut b2, mut ctx1)
+            assert b2.mrhi_host_ready
+            rt_slot_put<ui.UiContext>(uh, move ctx1)
+            rt_slot_put<HostBridge>(bh, move b2)
+        }
+        let bakes: u32 = 0u32
+        let pkt: [u8; 64] = [0u8; 64]
+        while dual_ring_cmd_pop(cc, mut pkt) is .Some((op, _fl, len)) {
+            if op == wire.CMD_MRHI_RESOURCE && len == 24u32
+                && wire.get_u32_le(pkt, 0u64) == MRHI_RES_BAKE_ITEM_ICON
+                && wire.get_u32_le(pkt, 4u64) == rhi.MRHI_HANDLE_TEX_UI_ITEM
+            {
+                bakes += 1u32
+            }
+        }
+        assert bakes == 4u32
+
+        // Late mrhi.host=1 after a non-MRHI preload clears stale CPU-preloaded icon slots on next HUD frame.
+        assert rt_set_mrhi_arena(bh, 0u64, 0u64)
+        assert test_set_cfg(0u64, CFG_MRHI_HOST, "0") == 0i32
+        assert test_set_cfg(0u64, "ui.mc_jar_path", jar_path) == 0i32
+        let _fl1: u32 = rt_dispatch(f_addr, wire.HOOK_HUD_2D)
+        {
+            let ctx2: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+            assert ctx2.icon_slots.lookup(k_diamond) is .Some(_)
+            rt_slot_put<ui.UiContext>(uh, move ctx2)
+        }
+        assert test_set_cfg(0u64, CFG_MRHI_HOST, "1") == 0i32
+        let _fl2: u32 = rt_dispatch(f_addr, wire.HOOK_HUD_2D)
+        {
+            let ctx3: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+            assert ctx3.icon_slots.lookup(k_diamond) is .None
+            rt_slot_put<ui.UiContext>(uh, move ctx3)
+        }
+
+        // Clear mc_jar_path and verify rt_shutdown resets mrhi_host_ready.
+        {
+            let c1: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            c1.mc_jar_path = ""
+            rt_slot_put<RuntimeCore>(ch, move c1)
+        }
+        rt_shutdown()
+        {
+            let b3: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert !b3.mrhi_host_ready
+            rt_slot_put<HostBridge>(bh, move b3)
+        }
+    }
+}

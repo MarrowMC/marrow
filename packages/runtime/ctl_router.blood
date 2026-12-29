@@ -107,6 +107,7 @@ pub fn rt_is_host_only_cfg_key(key: str) -> bool {
         || key == CFG_AGENT_CMD_RESULT
         || key == CFG_AGENT_DRIVER_PLAYER_RESULT
         || key == CFG_AGENT_JAVA_BLOCK_ENTITIES
+        || key == CFG_MRHI_HOST
 }
 
 /// Returns `true` when the raw ABI key slice starts with `"marrow.ctl."`.

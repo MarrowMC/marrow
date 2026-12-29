@@ -109,6 +109,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     private static final VarHandle ARENA_LONG_VH = ValueLayout.JAVA_LONG.withOrder(ByteOrder.LITTLE_ENDIAN).varHandle();
     /** Native config key registering the 3-frame shared-memory {@code MRHI} arena. */
     public static final String CFG_MRHI_ARENA_REGION = "mrhi.arena_region";
+    /** Native host-only config key advertising a live Renderpearl {@code MRHI} host before lazy arena allocation. */
+    public static final String CFG_MRHI_HOST = "mrhi.host";
     /** Matches {@code rhi.MRHI_HANDLE_PIPE_UI48}. */
     public static final long HANDLE_PIPE_UI48 = 0x4000_0001L;
     /** Matches {@code rhi.MRHI_HANDLE_TEX_UI_FONT}. */

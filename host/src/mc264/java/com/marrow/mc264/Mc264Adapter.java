@@ -9700,6 +9700,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.runtime.init(0L);
             if (ad.runtime.isInitialized()) {
                 ad.worldBridge.setItemIconResolver(ad::resolveItemStackForUiIcon);
+                ad.runtime.setConfig(RenderpearlWorldBridge.CFG_MRHI_HOST, "1");
                 ad.runtime.setConfig("render.accel.host", "1");
                 ad.syncPerfAccelHooks();
             }

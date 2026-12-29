@@ -1249,6 +1249,8 @@ pub struct HostBridge {
     pub mrhi_ui_preview_frame: u64
     /// Reusable scratch buffer for `MRHI` v1 frame/UI stream encoding (lazily allocated once; 1 MiB with arena, 60 KiB inline).
     pub mrhi_scratch: Vec<u8>
+    /// `true` once a live Renderpearl `MRHI` host advertises `mrhi.host=1`, even before `mrhi_arena_addr` is lazily allocated.
+    pub mrhi_host_ready: bool
     /// Base address of the host-owned 3-frame shared-memory `MRHI` arena (`0` when unset/offline).
     pub mrhi_arena_addr: u64
     /// Byte size of each of the 3 rotating slabs inside `mrhi_arena_addr` (8-byte aligned).
@@ -2555,6 +2557,7 @@ pub fn HostBridge.new() -> HostBridge {
         mrhi_ui_preview_split_layer: 0u8,
         mrhi_ui_preview_frame: 0u64,
         mrhi_scratch: Vec.new<u8>(),
+        mrhi_host_ready: false,
         mrhi_arena_addr: 0u64,
         mrhi_arena_slab_bytes: 0u64,
         mrhi_arena_slot: 0u32,

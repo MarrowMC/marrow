@@ -772,12 +772,25 @@ priv fn mrhi_pick_arena_rows(mut b: HostBridge, slab_res: u64, hdr_bytes: u64, r
     if rem_rows > max_rows { max_rows } else { rem_rows }
 }
 
-/// Resets the `MRHI` item-icon free-slot bump cursor and returns `true` when a live `MRHI` shared arena is attached.
+/// Records whether a live Renderpearl `MRHI` host is attached (before lazy shared-arena allocation).
+/// Returns `true` when `mrhi_host_ready` transitioned from `false` to `true`.
+pub fn rt_set_mrhi_host_ready(bh: u64, ready: bool) -> bool {
+    if bh == 0u64 { return false }
+    let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+    let newly_ready: bool = !sl[0u64].mrhi_host_ready && ready
+    sl[0u64].mrhi_host_ready = ready
+    rt_box_put<HostBridge>(bh, move bx)
+    newly_ready
+}
+
+/// Resets the `MRHI` item-icon free-slot bump cursor and returns `true` when a live `MRHI` host
+/// is attached (either via `mrhi.host=1` before lazy arena allocation or an active shared arena).
 pub fn rt_mrhi_reset_ui_icon_slots_if_live(bh: u64) -> bool {
     if bh == 0u64 { return false }
     let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
     let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
-    let live: bool = sl[0u64].mrhi_arena_addr != 0u64
+    let live: bool = sl[0u64].mrhi_arena_addr != 0u64 || sl[0u64].mrhi_host_ready
     if live {
         sl[0u64].mrhi_ui_icon_next_slot = 0u32
     }
@@ -4376,6 +4389,14 @@ pub fn rt_flush_mrhi_vfx(bh: u64, fbw: i32, fbh: i32) needs { sys.SysC } {
     mrhi_stage_and_drain_resources(mut b_sl3[0u64])
 
     // 2. Fold beams and particles into the single coalesced 24 B VFX stream.
+    // Ensure the lazy shared arena before sizing the fold budget when beams or particles are queued.
+    if b_sl3[0u64].mrhi_arena_addr == 0u64
+        && (b_sl3[0u64].sim.beam_draws.len() > 0u64
+            || b_sl3[0u64].sim.volumetric_beams.len() > 0u64
+            || b_sl3[0u64].sim.particle_draws.len() > 0u64)
+    {
+        let _ = rt_ensure_mrhi_arena_locked(mut b_sl3[0u64])
+    }
     let want_cap: u64 = if b_sl3[0u64].mrhi_arena_addr != 0u64 { MRHI_ARENA_EMIT_BUF_BYTES } else { MRHI_EMIT_BUF_BYTES }
     mrhi_fold_beams_and_particles(mut b_sl3[0u64], fbh, want_cap)
 

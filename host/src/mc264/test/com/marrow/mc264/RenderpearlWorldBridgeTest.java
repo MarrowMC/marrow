@@ -239,6 +239,7 @@ public final class RenderpearlWorldBridgeTest {
             bridge.setCameraOffset(new RenderpearlWorldBridge.CameraOffset(
                 true, false, 5f, -2f, 1f, 1.1f, 0.2f, 0f, 0f));
 
+            check("mrhi.host".equals(RenderpearlWorldBridge.CFG_MRHI_HOST), "i3943: CFG_MRHI_HOST key matches runtime");
             check(!bridge.isSharedArenaAllocated(), "i3517: shared arena lazy before first use");
             long[] reg1 = bridge.ensureSharedArenaRegion();
             check(bridge.isSharedArenaAllocated() && reg1[0] != 0L
