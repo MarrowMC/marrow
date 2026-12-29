@@ -1182,14 +1182,24 @@ pub fn sim_entity_set_target_locked(
     if ebits == 0u64 || (target.bits != 0u64 && tbits == 0u64) || (tbits != 0u64 && tbits == ebits) {
         return false
     }
-    if ai.EntityWorld.index_of(st.entities, resolved_entity) is .Some(ei) {
-        if tbits != 0u64 {
-            if ai.EntityWorld.index_of(st.entities, resolved_target) is .Some(ti) {
-                if st.entities.dim[ei.to_u64()] != st.entities.dim[ti.to_u64()] {
-                    return false
-                }
+    if sim_entity_is_stale_locked(st, resolved_entity) {
+        return false
+    }
+    let e_idx: Option<u32> = ai.EntityWorld.index_of(st.entities, resolved_entity)
+    if tbits != 0u64 {
+        if ai.EntityWorld.index_of(st.entities, resolved_target) is .Some(ti) {
+            let tu: u64 = ti.to_u64()
+            if st.entities.alive[tu] == 0u8 || st.entities.hp[tu] <= 0.0f32 {
+                return false
             }
+            if e_idx is .Some(ei) && st.entities.dim[ei.to_u64()] != st.entities.dim[tu] {
+                return false
+            }
+        } else if sim_entity_is_stale_locked(st, resolved_target) {
+            return false
         }
+    }
+    if e_idx.is_some() {
         // Keep entity_extras (read by WorldRead.entity_target) in sync; explicit calls bypass
         // ignore rules, matching Mc264EntityControl.syncEntitySetTarget.
         sim_store_entity_target_locked(mut st, ebits, target)

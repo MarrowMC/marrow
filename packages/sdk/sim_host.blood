@@ -5014,6 +5014,25 @@ priv fn sim_flush_pending_entities_locked(mut st: SimState) {
     }
 }
 
+// Returns `true` when `resolved` is null, or is not a live `st.entities` slot and either
+// `st.live_entities` is enabled or `resolved` is a non-`LIVE_ENTITY_GEN` handle referencing an
+// existing `st.entities` slot (despawned, recycled, or pending spawn).
+@budget(max_heap_allocs: 0)
+priv fn sim_entity_is_stale_locked(st: SimState, resolved: ai.EntityId) -> bool {
+    if ai.EntityId.is_null(resolved) {
+        return true
+    }
+    if ai.EntityWorld.index_of(st.entities, resolved).is_some() {
+        return false
+    }
+    if st.live_entities {
+        return true
+    }
+    let g: u32 = ai.EntityId.gen(resolved)
+    let idx: u64 = ai.EntityId.index(resolved).to_u64()
+    g != LIVE_ENTITY_GEN && idx < st.entities.gen.len()
+}
+
 // Returns `true` when `resolved` is a valid target for `WorldWrite.entity_attr_modifier_set`.
 // Always rejects null, pending-spawn, despawned, and completely unknown handles. Under
 // `st.live_entities`, requires a live `st.entities` slot (including `SimPlayer` backing entities).
@@ -7461,10 +7480,28 @@ pub fn sim_set_entity_target(
 @budget(max_heap_allocs: 0)
 pub fn sim_entity_target_locked(st: SimState, entity: ai.EntityId) -> ai.EntityId {
     let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
-    if resolved.bits == 0u64 || ai.EntityWorld.index_of(st.entities, resolved) is .None {
+    if resolved.bits == 0u64 {
+        return ai.ENTITY_NULL
+    }
+    let .Some(ei) = ai.EntityWorld.index_of(st.entities, resolved) else {
         return ai.ENTITY_NULL
     }
     let .Some(ex) = st.entity_extras.get_view(resolved.bits) else {
+        return ai.ENTITY_NULL
+    }
+    if ex.target.bits == 0u64 {
+        return ai.ENTITY_NULL
+    }
+    let rt: ai.EntityId = sim_resolve_entity_locked(st, ex.target)
+    if rt.bits == 0u64 || rt.bits == resolved.bits {
+        return ai.ENTITY_NULL
+    }
+    if ai.EntityWorld.index_of(st.entities, rt) is .Some(ti) {
+        let tu: u64 = ti.to_u64()
+        if st.entities.alive[tu] == 0u8 || st.entities.hp[tu] <= 0.0f32 || st.entities.dim[ei.to_u64()] != st.entities.dim[tu] {
+            return ai.ENTITY_NULL
+        }
+    } else if sim_entity_is_stale_locked(st, rt) {
         return ai.ENTITY_NULL
     }
     ex.target

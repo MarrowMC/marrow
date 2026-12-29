@@ -1084,3 +1084,56 @@ test "issue_2280_entity_animate_codec_and_simhost" {
         assert sim_last_entity_animation(s) == .Some((zombie.bits, 255u32))
     }
 }
+
+test "issue_2409_simhost_entity_target_rejects_despawned_target" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    let pos: Vec3d = Vec3d { x: 4.0f64, y: 60.0f64, z: 2.0f64 }
+    let hunter: ai.EntityId = sim_add_entity(s, "minecraft:axolotl", 0i32, pos, 0.375f32, 0.42f32, 14.0f32)
+    let prey: ai.EntityId = sim_add_entity(s, "minecraft:cod", 0i32, pos, 0.25f32, 0.3f32, 3.0f32)
+
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_set_target(hunter, prey, ai.ENTITY_NULL, 0u32)
+        assert WorldRead.entity_target(hunter) == prey
+        assert WorldWrite.entity_despawn(prey)
+        assert WorldRead.entity_get(prey) is .None
+        assert WorldRead.entity_target(hunter) == ai.ENTITY_NULL
+    }
+    assert ec1081_target_zero_alloc(s, hunter, ai.ENTITY_NULL)
+
+    // Reuse the despawned slot with a new generation and verify the stale handle stays rejected.
+    let replacement: ai.EntityId = sim_add_entity(s, "minecraft:salmon", 0i32, pos, 0.35f32, 0.4f32, 3.0f32)
+    assert replacement != prey && ai.EntityId.index(replacement) == ai.EntityId.index(prey)
+    provide { SimHost(s) } {
+        assert WorldRead.entity_target(hunter) == ai.ENTITY_NULL
+        assert WorldWrite.entity_set_target(hunter, replacement, ai.ENTITY_NULL, 0u32)
+        assert WorldRead.entity_target(hunter) == replacement
+        assert !WorldWrite.entity_set_target(hunter, prey, replacement, 40u32)
+        assert WorldRead.entity_target(hunter) == replacement
+        assert !WorldWrite.entity_set_target(prey, replacement, ai.ENTITY_NULL, 0u32)
+    }
+    assert std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        st.world_ops.entity_ctrl.targets.lookup(hunter.bits) == .Some(replacement.bits)
+            && !st.world_ops.entity_ctrl.targets.contains(prey.bits)
+            && st.world_ops.entity_ctrl.target_ignores.len() == 0u64
+    })
+
+    // Zero-HP tracked target is no longer returned and cannot be assigned.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if ai.EntityWorld.index_of(st.entities, replacement) is .Some(ri) {
+            st.entities.hp[ri.to_u64()] = 0.0f32
+        }
+    })
+    assert ec1081_target_zero_alloc(s, hunter, ai.ENTITY_NULL)
+    provide { SimHost(s) } {
+        assert !WorldWrite.entity_set_target(hunter, replacement, ai.ENTITY_NULL, 0u32)
+    }
+
+    // In live_entities mode, unspawned live-shaped handles are also rejected.
+    sim_set_live_entities(s, true)
+    let ghost: ai.EntityId = ai.EntityId.from_parts(999u32, LIVE_ENTITY_GEN)
+    provide { SimHost(s) } {
+        assert !WorldWrite.entity_set_target(hunter, ghost, ai.ENTITY_NULL, 0u32)
+    }
+}
