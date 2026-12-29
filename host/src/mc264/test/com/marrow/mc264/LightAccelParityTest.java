@@ -1998,7 +1998,37 @@ public final class LightAccelParityTest {
                 check(cnt[0] == 256 && cnt[1] == 0 && cnt[2] == 1 && hcow.get(hsk) == litLayer
                     && hChanged.isEmpty() && hAff.isEmpty() && hsc.incT == 512 && hsc.decT == 512,
                     "lit 16x16 skips all neighbor height reads (reads=" + cnt[0] + " adj=" + cnt[1] + " chunks=" + cnt[2] + ")");
+                // #3958: draining tagged removals for still-valid level-15 sky sources queues 0 return increases.
+                int decSteps = LightAccelRuntime.skyPropagateDecrease(hsc, sMap, hcow, hChanged, hAff, 0);
+                check(decSteps == 256 && hsc.incT == 512,
+                    "i3958: general path skips level-15 returns (steps=" + decSteps + " incT=" + hsc.incT + ")");
                 hsc.incH = hsc.incT; hsc.decH = hsc.decT; hsc.clearCaches();
+
+                // #3958: interior writable byte[] path skips level-15 returns, still clears darker neighbor (10),
+                // and untagged REMOVE_SKY_SOURCE_ENTRY still queues 5 return increases from level-15 neighbors.
+                byte[] fullBytes = new byte[2048];
+                java.util.Arrays.fill(fullBytes, (byte) 0xFF);
+                DataLayer rawLit = new DataLayer(fullBytes);
+                rawLit.set(5, 4, 4, 10);
+                hcow.put(hsk, rawLit);
+                hNodes.add(BlockPos.asLong(4, 4, 4));
+                LightAccelRuntime.skyCheckNodes(hsc, g12[4], sMap, hcow, hChanged, hAff, hCols, hTop, 0, hNodes);
+                int incBefore = hsc.incT;
+                LightAccelRuntime.skyPropagateDecrease(hsc, sMap, hcow, hChanged, hAff, 0);
+                check(hcow.get(hsk).get(5, 4, 4) == 0 && hcow.get(hsk).get(4, 4, 4) == 15,
+                    "i3958: darker neighbor cleared while level-15 source stays 15");
+                // The cleared (5,4,4) neighbor (fromLevel=10, skip WEST) has 5 level-15 neighbors that return into it,
+                // while (4,4,4) itself added 0 returns from its 4 level-15 neighbors.
+                check((hsc.incT - incBefore) == 10,
+                    "i3958: only cleared neighbor queues 5 returns, got " + ((hsc.incT - incBefore) / 2));
+                hChanged.clear(); hAff.clear(); hsc.incH = hsc.incT; hsc.decH = hsc.decT; hsc.clearCaches();
+
+                hcow.put(hsk, new DataLayer(15));
+                hsc.pushDec(BlockPos.asLong(4, 4, 4),
+                    LightEngine.QueueEntry.decreaseSkipOneDirection(15, net.minecraft.core.Direction.UP));
+                LightAccelRuntime.skyPropagateDecrease(hsc, sMap, hcow, hChanged, hAff, 0);
+                check(hsc.incT == 10, "i3958: untagged removal still queues 5 returns, got " + (hsc.incT / 2));
+                hChanged.clear(); hAff.clear(); hsc.incH = hsc.incT; hsc.decH = hsc.decT; hsc.clearCaches();
 
                 // 1-block-tall dark opening strictly at ay == lowestY (0) on a corner: still 0 neighbor reads.
                 DataLayer oneDark = new DataLayer(15);

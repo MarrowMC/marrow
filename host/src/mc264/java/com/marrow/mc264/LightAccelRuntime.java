@@ -101,6 +101,9 @@ public final class LightAccelRuntime {
         static final long PULL_LIGHT_IN_ENTRY = LightEngine.QueueEntry.decreaseAllDirections(1);
         static final long REMOVE_TOP_SKY_SOURCE_ENTRY = LightEngine.QueueEntry.decreaseAllDirections(15);
         static final long REMOVE_SKY_SOURCE_ENTRY = LightEngine.QueueEntry.decreaseSkipOneDirection(15, Direction.UP);
+        /** Internal-only {@code sc.decQ} tag (vanilla {@code QueueEntry} uses bits 0..11): source remains 15. */
+        static final long FLAG_SKIP_FULL_SKY_RETURN = 1L << 63;
+        static final long REMOVE_SKY_SOURCE_KEEP_15_ENTRY = REMOVE_SKY_SOURCE_ENTRY | FLAG_SKIP_FULL_SKY_RETURN;
         static final long ADD_SKY_SOURCE_ENTRY = LightEngine.QueueEntry.increaseSkipOneDirection(15, false, Direction.UP);
         static final long[] DEC_SKIP_MASK = new long[6];
         static final long[] INC_ONLY_MASK = new long[6];
@@ -2489,6 +2492,7 @@ public final class LightAccelRuntime {
         int pLi = (ply << 8) | (plz << 4) | plx;
         boolean noMark = (plx >= 2 && plx <= 13 && ply >= 2 && ply <= 13 && plz >= 2 && plz <= 13
             && (sc.secAffMask[ps] & (1 << 13)) != 0);
+        boolean skipFullReturn = entry < 0L && thr == 14;
         for (int d = 0; d < 6; d++) {
             if ((entry & (1L << (d + 4))) == 0L) continue;
             int nLi = pLi + DLI[d];
@@ -2496,16 +2500,17 @@ public final class LightAccelRuntime {
             int oldByte = pBytes[bi];
             int nOld = ((nLi & 1) == 0 ? oldByte : (oldByte >>> 4)) & 15;
             if (nOld == 0) continue;
-            int nx = px + DX[d], ny = py + DY[d], nz = pz + DZ[d];
-            long nPos = BlockPos.asLong(nx, ny, nz);
             if (nOld <= thr) {
+                int nx = px + DX[d], ny = py + DY[d], nz = pz + DZ[d];
+                long nPos = BlockPos.asLong(nx, ny, nz);
                 pBytes[bi] = (byte) ((nLi & 1) == 0 ? (oldByte & 0xF0) : (oldByte & 0x0F));
                 if (!noMark) {
                     sc.markAffected(affected, ps, pk, nx, ny, nz);
                 }
                 sc.pushDec(nPos, decSkip[d] | nOld);
-            } else {
-                sc.pushInc(nPos, incOnly[d] | nOld);
+            } else if (!skipFullReturn) {
+                int nx = px + DX[d], ny = py + DY[d], nz = pz + DZ[d];
+                sc.pushInc(BlockPos.asLong(nx, ny, nz), incOnly[d] | nOld);
             }
         }
     }
@@ -3394,15 +3399,19 @@ public final class LightAccelRuntime {
             int s = sc.fetchSec(updMap, cow, sx, sy, sz);
             DataLayer dl = sc.secDl[s];
             if (dl == null) continue;
+            int old = sc.secEmpty[s]
+                ? 0
+                : (sc.secBytes[s] != null
+                    ? getNibble(sc.secBytes[s], x & 15, y & 15, z & 15)
+                    : dl.get(x & 15, y & 15, z & 15));
             if (y >= lowestY) {
-                sc.pushDec(pos, BfsConstants.REMOVE_SKY_SOURCE_ENTRY);
+                // Still-valid level-15 sky source cannot be lowered by thr <= 14, so skip
+                // 1-direction returns from level-15 neighbors (maxNbr = 14 <= 15).
+                sc.pushDec(pos, old == 15
+                    ? BfsConstants.REMOVE_SKY_SOURCE_KEEP_15_ENTRY
+                    : BfsConstants.REMOVE_SKY_SOURCE_ENTRY);
                 sc.pushInc(pos, BfsConstants.ADD_SKY_SOURCE_ENTRY);
             } else {
-                int old = sc.secEmpty[s]
-                    ? 0
-                    : (sc.secBytes[s] != null
-                        ? getNibble(sc.secBytes[s], x & 15, y & 15, z & 15)
-                        : dl.get(x & 15, y & 15, z & 15));
                 if (old > 0) {
                     long sk = sc.secKey[s];
                     byte[] wb = sc.ensureWritable(updMap, cow, changed, s, sk);
@@ -3527,7 +3536,7 @@ public final class LightAccelRuntime {
                 getLowestSkyY(sc, chunkSrc, x, z + 1, Integer.MIN_VALUE)));
     }
 
-    private static int skyPropagateDecrease(
+    static int skyPropagateDecrease(
         EngineScratch sc, DataLayerStorageMap<?> updMap, CowBuckets cow,
         LongSet changed, LongSet affected, int curLowestSecY
     ) {
@@ -3558,6 +3567,7 @@ public final class LightAccelRuntime {
                 continue;
             }
 
+            boolean skipFullReturn = entry < 0L && thr == 14;
             for (int d = 0; d < 6; d++) {
                 if ((entry & (1L << (d + 4))) == 0L) continue;
                 int nx = px + DX[d], ny = py + DY[d], nz = pz + DZ[d];
@@ -3579,8 +3589,8 @@ public final class LightAccelRuntime {
                     ? getNibble(nBytes, nx & 15, ny & 15, nz & 15)
                     : nDl.get(nx & 15, ny & 15, nz & 15);
                 if (nOld == 0) continue;
-                long nPos = BlockPos.asLong(nx, ny, nz);
                 if (nOld <= thr) {
+                    long nPos = BlockPos.asLong(nx, ny, nz);
                     byte[] wb = (nBytes != null) ? nBytes : sc.ensureWritable(updMap, cow, changed, ns, nk);
                     if (sameSec) { pBytes = wb; pEmpty = false; }
                     setNibble(wb, nx & 15, ny & 15, nz & 15, 0);
@@ -3596,8 +3606,8 @@ public final class LightAccelRuntime {
                             pEmpty = sc.secEmpty[ps];
                         }
                     }
-                } else {
-                    sc.pushInc(nPos, incOnly[d] | nOld);
+                } else if (!skipFullReturn) {
+                    sc.pushInc(BlockPos.asLong(nx, ny, nz), incOnly[d] | nOld);
                 }
             }
             steps++;
