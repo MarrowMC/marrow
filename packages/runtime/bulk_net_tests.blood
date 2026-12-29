@@ -571,3 +571,43 @@ test "issue_3080_bulk_net_player_pos_index_updates_disconnect_and_reset" {
     bn_close_all_in(mut st, false)
     assert st.player_pos.is_empty() && st.player_pos_idx.is_empty()
 }
+
+priv fn bnt_put_link(mut st: BulkNetState, side: u8, peer_id: u32, tag: u32) -> marrow.NetLinkStats {
+    let raw: [u8; 44] = [0u8; 44]
+    bn_put_hdr(mut raw, MBN1_RX_LINK_STATS, side)
+    wire.put_u32_le(mut raw, 8u64, peer_id)
+    wire.put_u32_le(mut raw, 12u64, tag)
+    assert rt_bulk_net_apply_rx_record(mut st, raw)
+    marrow.decode_net_link_stats(raw[12u64..44u64]) ?? marrow.net_link_stats_empty()
+}
+
+test "issue_3081_bulk_net_link_stats_index_sides_disconnect_and_reset" {
+    let st: BulkNetState = rt_bulk_net_state_new()
+    let s10: marrow.NetLinkStats = bnt_put_link(mut st, MBN1_SIDE_SERVER, 10u32, 111u32)
+    let _s2: marrow.NetLinkStats = bnt_put_link(mut st, MBN1_SIDE_SERVER, 2u32, 222u32)
+    let s99: marrow.NetLinkStats = bnt_put_link(mut st, MBN1_SIDE_SERVER, 99u32, 333u32)
+    let c0: marrow.NetLinkStats = bnt_put_link(mut st, MBN1_SIDE_CLIENT, 0u32, 444u32)
+
+    assert bn_side_link_stats(st.server, 10u32) == s10
+    assert bn_side_link_stats(st.server, 99u32) == s99
+    assert bn_side_link_stats(st.server, 0u32) == marrow.net_link_stats_empty()
+    assert bn_side_link_stats(st.client, 0u32) == c0
+    assert bn_side_link_stats(st.client, 10u32) == marrow.net_link_stats_empty()
+
+    // Overwrite in place without growing.
+    let s2_new: marrow.NetLinkStats = bnt_put_link(mut st, MBN1_SIDE_SERVER, 2u32, 555u32)
+    assert st.server.links.len() == 3u64 && st.server.links_idx.len() == 3u64
+    assert bn_side_link_stats(st.server, 2u32) == s2_new
+
+    // Disconnect peer 10 (swap-removes peer 99 into slot 0).
+    bn_side_remove_peer(mut st.server, 10u32)
+    assert bn_side_link_stats(st.server, 10u32) == marrow.net_link_stats_empty()
+    assert bn_side_link_stats(st.server, 99u32) == s99
+    assert bn_side_link_stats(st.server, 2u32) == s2_new
+    assert st.server.links.len() == 2u64 && st.server.links_idx.len() == 2u64
+
+    // Reset server side without touching client side.
+    bn_side_reset_world(mut st.server)
+    assert st.server.links.is_empty() && st.server.links_idx.is_empty()
+    assert bn_side_link_stats(st.client, 0u32) == c0
+}
