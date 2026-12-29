@@ -3137,3 +3137,44 @@ test "issue_2805_sim_weather_gates_client_domain_and_world_write_cap" {
         assert !after.raining && !after.thundering && after.clear_ticks == 600u32
     }
 }
+
+test "issue_2817_sim_apply_admin_world_changes" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_world_info(s, 0i32, world_info_empty())
+
+    provide { SimHost(s) } {
+        // WorldWrite.set_world_weather does not create a pending Admin change.
+        assert WorldWrite.set_world_weather(0i32, WEATHER_THUNDER, 80u32)
+        assert !sim_apply_admin_world_changes(s, 0i32)
+
+        // Unseeded dimension returns false without creating a snapshot or consuming pending writes.
+        Admin.set_time(7i32, 6_000i64)
+        assert !sim_apply_admin_world_changes(s, 7i32)
+        assert WorldRead.world_info(7i32) is .None
+        sim_set_world_info(s, 7i32, WorldInfo { game_time: 50i64, day_time: 10i64, rain: 0.5f32, ..world_info_empty() })
+        assert sim_apply_admin_world_changes(s, 7i32)
+        let .Some(w7) = WorldRead.world_info(7i32) else { assert false; return }
+        assert w7.game_time == 50i64 && w7.day_time == 6_000i64 && w7.rain == 0.5f32
+
+        // Apply both weather and time on dim 0; consume once; advance day_time from the new value.
+        Admin.set_weather(0i32, 0.25f32, 0.0f32)
+        Admin.set_time(0i32, 18_000i64)
+        assert sim_apply_admin_world_changes(s, 0i32)
+        assert !sim_apply_admin_world_changes(s, 0i32)
+        sim_advance_tick(s)
+        let .Some(w0) = WorldRead.world_info(0i32) else { assert false; return }
+        assert w0.rain == 0.25f32 && w0.thunder == 0.0f32
+        assert w0.day_time == 18_001i64 && w0.game_time == 1i64
+
+        // Time-only change (negative clamped to 0) leaves weather untouched; weather-only leaves time untouched.
+        Admin.set_time(0i32, -50i64)
+        assert sim_apply_admin_world_changes(s, 0i32)
+        let .Some(wt) = WorldRead.world_info(0i32) else { assert false; return }
+        assert wt.day_time == 0i64 && wt.game_time == 1i64 && wt.rain == 0.25f32
+        Admin.set_weather(0i32, 2.0f32, -1.0f32)
+        assert sim_apply_admin_world_changes(s, 0i32)
+        let .Some(ww) = WorldRead.world_info(0i32) else { assert false; return }
+        assert ww.rain == 1.0f32 && ww.thunder == 0.0f32 && ww.day_time == 0i64
+    }
+}

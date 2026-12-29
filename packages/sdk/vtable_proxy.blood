@@ -4174,6 +4174,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.dims[idx].has_weather_override = true
             st.dims[idx].rain = r
             st.dims[idx].thunder = t
+            st.dims[idx].pending_admin_weather = .Some((r, t))
         })
     }
     fn set_time(dim: i32, ticks: i64) {
@@ -4181,6 +4182,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             let idx: u64 = ensure_dim_idx(mut st, dim)
             st.dims[idx].has_time_override = true
             st.dims[idx].time_ticks = ticks
+            st.dims[idx].pending_admin_time = .Some(ticks)
         })
     }
     fn broadcast(msg: str) {
@@ -16682,6 +16684,45 @@ pub fn sim_set_world_info(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32
 pub fn sim_clear_world_info(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.world_info.clear()
+    })
+}
+
+/// Applies and consumes pending `Admin.set_weather` and `Admin.set_time` writes for `dim` onto its
+/// seeded `WorldInfo` snapshot.
+///
+/// Updates only fields that have a pending `Admin` write: weather writes copy the recorded clamped
+/// `[0.0, 1.0]` `(rain, thunder)` magnitudes, and time writes set `day_time` to `max(0, ticks)`
+/// while leaving `game_time` intact (so later `sim_advance_tick` calls advance `day_time` from the
+/// new value). Returns `false` without creating a snapshot or consuming pending writes when `dim`
+/// has no seeded `WorldInfo`, or when no `Admin` change is pending for `dim`.
+pub fn sim_apply_admin_world_changes(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let wi_idx: Option<u64> = .None
+        let i: u64 = 0u64
+        while i < st.world_info.len() {
+            if st.world_info[i].dim == dim {
+                wi_idx = .Some(i)
+                break
+            }
+            i += 1u64
+        }
+        let .Some(wi) = wi_idx else { return false }
+        let .Some(di) = find_dim_idx(st, dim) else { return false }
+        let pw: Option<(f32, f32)> = st.dims[di].pending_admin_weather
+        let pt: Option<i64> = st.dims[di].pending_admin_time
+        if pw is .None && pt is .None {
+            return false
+        }
+        if pw is .Some((r, t)) {
+            st.world_info[wi].info.rain = world_info_clamp_weather(r)
+            st.world_info[wi].info.thunder = world_info_clamp_weather(t)
+            st.dims[di].pending_admin_weather = .None
+        }
+        if pt is .Some(ticks) {
+            st.world_info[wi].info.day_time = if ticks < 0i64 { 0i64 } else { ticks }
+            st.dims[di].pending_admin_time = .None
+        }
+        true
     })
 }
 

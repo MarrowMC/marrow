@@ -854,6 +854,8 @@ pub struct DimWorld {
     pub has_time_override: bool
     /// Per-dimension world time in ticks.
     pub time_ticks: i64
+    priv pending_admin_weather: Option<(f32, f32)>
+    priv pending_admin_time: Option<i64>
 }
 
 /// Creates a fresh empty `DimWorld` for dimension `dim`.
@@ -872,6 +874,8 @@ pub fn DimWorld.new(dim: i32) -> DimWorld {
         thunder: 0.0f32
         has_time_override: false
         time_ticks: 0i64
+        pending_admin_weather: .None
+        pending_admin_time: .None
     }
 }
 
