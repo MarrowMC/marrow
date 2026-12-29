@@ -125,6 +125,10 @@ priv struct SolverState {
     pub chosen: Vec<i32>
     /// Count of active required incoming edges per package.
     pub has_req_count: Vec<u32>
+    /// Count of active required incoming edges from non-root packages (for O(1) cycle skip).
+    pub in_pkg_req_count: Vec<u32>
+    /// Active outgoing required target package indices per caller package (LIFO with `active_reqs`).
+    pub out_reqs: Vec<Vec<u32>>
     /// Stack of currently active required dependency edges.
     pub active_reqs: Vec<ActiveEdge>
     /// Stack of currently active `breaks` incompatibility edges.
@@ -303,6 +307,13 @@ priv fn resolve_internal(roots: Vec<DepEdge>, catalog: Vec<PkgRelease>, max_step
 
     let chosen: Vec<i32> = Vec.filled<i32>(num_pkgs, -1i32)
     let has_req_count: Vec<u32> = Vec.filled<u32>(num_pkgs, 0u32)
+    let in_pkg_req_count: Vec<u32> = Vec.filled<u32>(num_pkgs, 0u32)
+    let out_reqs: Vec<Vec<u32>> = Vec.with_capacity<Vec<u32>>(num_pkgs)
+    let oi_init: u64 = 0u64
+    while oi_init < num_pkgs {
+        out_reqs.push(Vec.new<u32>())
+        oi_init += 1u64
+    }
     let st: SolverState = SolverState {
         pkg_names: move pkg_names
         candidates: move candidates
@@ -310,6 +321,8 @@ priv fn resolve_internal(roots: Vec<DepEdge>, catalog: Vec<PkgRelease>, max_step
         cat_targets: move cat_targets
         chosen: move chosen
         has_req_count: move has_req_count
+        in_pkg_req_count: move in_pkg_req_count
+        out_reqs: move out_reqs
         active_reqs: []
         active_breaks: []
         steps: 0u32
@@ -497,6 +510,10 @@ priv fn sort_active_edges_slice(mut edges: Vec<ActiveEdge>, start: u64, end: u64
 priv fn push_active_req(mut st: SolverState, edge: ActiveEdge) {
     let t: u64 = edge.target_pkg.to_u64()
     st.has_req_count[t] = st.has_req_count[t] + 1u32
+    if edge.caller_pkg >= 0i32 {
+        st.in_pkg_req_count[t] = st.in_pkg_req_count[t] + 1u32
+        st.out_reqs[edge.caller_pkg.to_u64()].push(edge.target_pkg)
+    }
     st.active_reqs.push(edge)
 }
 
@@ -509,6 +526,14 @@ priv fn pop_active_reqs_to(mut st: SolverState, saved_len: u64) {
         }
         let t: u64 = popped.target_pkg.to_u64()
         st.has_req_count[t] = st.has_req_count[t] - 1u32
+        if popped.caller_pkg >= 0i32 {
+            st.in_pkg_req_count[t] = st.in_pkg_req_count[t] - 1u32
+            let _o: u32 = try {
+                st.out_reqs[popped.caller_pkg.to_u64()].pop()?
+            } catch {
+                std.NotFound { .. } => 0u32,
+            }
+        }
     }
 }
 
@@ -978,6 +1003,10 @@ priv fn try_activate_optional(mut st: SolverState, roots: Vec<DepEdge>, catalog:
 }
 
 priv fn find_cycle_from(st: SolverState, start: u32, catalog: Vec<PkgRelease>) -> Option<str> {
+    let su: u64 = start.to_u64()
+    if st.in_pkg_req_count[su] == 0u32 || st.out_reqs[su].len() == 0u64 {
+        return .None
+    }
     let n: u64 = st.pkg_names.len()
     // 0 = unvisited, 1 = visiting/visited (searching for a directed path back to `start`).
     let visited: Vec<u8> = Vec.filled<u8>(n, 0u8)
@@ -1005,28 +1034,25 @@ priv fn find_cycle_from(st: SolverState, start: u32, catalog: Vec<PkgRelease>) -
 }
 
 priv fn dfs_reach_target(st: SolverState, cur: u32, goal: u32, mut visited: Vec<u8>, mut path: Vec<u32>) -> bool {
-    let cur_i32: i32 = cur.to_i32()
+    let adj: Vec<u32> = st.out_reqs[cur.to_u64()]
     let i: u64 = 0u64
-    while i < st.active_reqs.len() {
-        let ae: ActiveEdge = st.active_reqs[i]
-        if ae.caller_pkg == cur_i32 {
-            let nxt: u32 = ae.target_pkg
-            let nxt_u64: u64 = nxt.to_u64()
-            if nxt == goal {
-                path.push(goal)
+    while i < adj.len() {
+        let nxt: u32 = adj[i]
+        let nxt_u64: u64 = nxt.to_u64()
+        if nxt == goal {
+            path.push(goal)
+            return true
+        }
+        if st.chosen[nxt_u64] >= 0i32 && visited[nxt_u64] == 0u8 {
+            visited[nxt_u64] = 1u8
+            path.push(nxt)
+            if dfs_reach_target(st, nxt, goal, mut visited, mut path) {
                 return true
             }
-            if st.chosen[nxt_u64] >= 0i32 && visited[nxt_u64] == 0u8 {
-                visited[nxt_u64] = 1u8
-                path.push(nxt)
-                if dfs_reach_target(st, nxt, goal, mut visited, mut path) {
-                    return true
-                }
-                let _p: u32 = try {
-                    path.pop()?
-                } catch {
-                    std.NotFound { .. } => 0u32,
-                }
+            let _p: u32 = try {
+                path.pop()?
+            } catch {
+                std.NotFound { .. } => 0u32,
             }
         }
         i += 1u64

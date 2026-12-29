@@ -1016,3 +1016,43 @@ test "issue_3058_excluded_cyclic_release_does_not_mask_missing_dep" {
     let r_ok: ResolveResult = resolve(roots, cat1, DEFAULT_MAX_STEPS)
     assert r_ok.ok && find_selected(r_ok, "lib") == .Some("1.0.0")
 }
+
+test "issue_3072_indexed_cycle_check_handles_both_chain_directions_and_long_cycle" {
+    let n: u64 = 128u64
+    for dep_prev in [false, true] {
+        let cat: Vec<PkgRelease> = Vec.with_capacity<PkgRelease>(n)
+        let roots: Vec<DepEdge> = Vec.with_capacity<DepEdge>(n)
+        for i in 0u64..n {
+            let cur: u64 = 1000u64 + i
+            let nm: str = "m${cur}"
+            let deps: Vec<DepEdge> = if dep_prev && i > 0u64 {
+                [req_dep("m${cur - 1u64}", "*")?]
+            } else if !dep_prev && i + 1u64 < n {
+                [req_dep("m${cur + 1u64}", "*")?]
+            } else {
+                []
+            }
+            cat.push(PkgRelease { name: nm.clone(), version: parse_version("1.0.0")?, kind: PkgKind.Mod, caps_mask: 0u64, deps: move deps, blake3_hex: "" })
+            roots.push(req_dep(nm, "*")?)
+        }
+        let res: ResolveResult = resolve(roots, cat, DEFAULT_MAX_STEPS)
+        assert res.ok && res.selected.len() == n
+        for j in 0u64..n {
+            let want: u64 = if dep_prev { 1000u64 + j } else { 1000u64 + n - 1u64 - j }
+            assert res.selected[j].name == "m${want}"
+        }
+    }
+
+    // Closing a 32-node reversed chain back to its tail is still caught as SemverError.Cycle.
+    let cn: u64 = 32u64
+    let ccat: Vec<PkgRelease> = Vec.with_capacity<PkgRelease>(cn)
+    let croots: Vec<DepEdge> = Vec.with_capacity<DepEdge>(cn)
+    for i in 0u64..cn {
+        let cur: u64 = 1000u64 + i
+        let target: u64 = if i == 0u64 { 1000u64 + cn - 1u64 } else { cur - 1u64 }
+        let nm: str = "c${cur}"
+        ccat.push(PkgRelease { name: nm.clone(), version: parse_version("1.0.0")?, kind: PkgKind.Mod, caps_mask: 0u64, deps: [req_dep("c${target}", "*")?], blake3_hex: "" })
+        croots.push(req_dep(nm, "*")?)
+    }
+    assert strict_err(croots, ccat, DEFAULT_MAX_STEPS) == .Some(SemverError.Cycle)
+}
