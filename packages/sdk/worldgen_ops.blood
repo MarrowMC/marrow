@@ -575,6 +575,23 @@ pub fn decode_chunk_section_batch_record(payload: [u8], off: u64) -> Option<Chun
     })
 }
 
+@budget(max_heap_allocs: 0)
+priv fn csb_seen_has_y(seen: [i32], min_y: i32, max_y: i32, sec_y: i32) -> bool {
+    let n: u64 = seen.len()
+    if n == 0u64 || sec_y > max_y || sec_y < min_y {
+        return false
+    }
+    if sec_y == min_y || sec_y == max_y {
+        return true
+    }
+    let j: u64 = 0u64
+    while j < n {
+        if seen[j] == sec_y { return true }
+        j += 1u64
+    }
+    false
+}
+
 /// Validates only the `O(section_count)` framing of a `write_chunk_sections_batch` payload
 /// (header, `reserved == 0`, record flags, `palette_len`, unique `sec_y`, and exact byte length)
 /// without scanning the `4,096` `u16` indices of each paletted section.
@@ -585,15 +602,22 @@ pub fn decode_chunk_section_batch_record(payload: [u8], off: u64) -> Option<Chun
 pub fn validate_chunk_section_batch_framing(payload: [u8]) -> Option<u32> {
     let .Some(count) = decode_chunk_section_batch_header(payload) else { return .None }
     let seen: [i32; 256] = [0i32; 256]
+    let min_y: i32 = 0i32
+    let max_y: i32 = 0i32
     let off: u64 = CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES
     let s: u64 = 0u64
     let n: u64 = count.to_u64()
     while s < n {
         let .Some(rec) = decode_chunk_section_batch_record(payload, off) else { return .None }
-        let j: u64 = 0u64
-        while j < s {
-            if seen[j] == rec.sec_y { return .None }
-            j += 1u64
+        if s == 0u64 {
+            min_y = rec.sec_y
+            max_y = rec.sec_y
+        } else if rec.sec_y > max_y {
+            max_y = rec.sec_y
+        } else if rec.sec_y < min_y {
+            min_y = rec.sec_y
+        } else if csb_seen_has_y(seen[0u64..s], min_y, max_y, rec.sec_y) {
+            return .None
         }
         seen[s] = rec.sec_y
         off = rec.next_off
@@ -609,15 +633,22 @@ pub fn validate_chunk_section_batch_framing(payload: [u8]) -> Option<u32> {
 pub fn validate_chunk_section_batch_payload(payload: [u8]) -> Option<u32> {
     let .Some(count) = decode_chunk_section_batch_header(payload) else { return .None }
     let seen: [i32; 256] = [0i32; 256]
+    let min_y: i32 = 0i32
+    let max_y: i32 = 0i32
     let off: u64 = CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES
     let s: u64 = 0u64
     let n: u64 = count.to_u64()
     while s < n {
         let .Some(rec) = decode_chunk_section_batch_record(payload, off) else { return .None }
-        let j: u64 = 0u64
-        while j < s {
-            if seen[j] == rec.sec_y { return .None }
-            j += 1u64
+        if s == 0u64 {
+            min_y = rec.sec_y
+            max_y = rec.sec_y
+        } else if rec.sec_y > max_y {
+            max_y = rec.sec_y
+        } else if rec.sec_y < min_y {
+            min_y = rec.sec_y
+        } else if csb_seen_has_y(seen[0u64..s], min_y, max_y, rec.sec_y) {
+            return .None
         }
         seen[s] = rec.sec_y
         if !rec.uniform {
@@ -671,6 +702,8 @@ pub struct ChunkSectionBatch {
     // Layout: [0..16) inline wire prefix (dim, cx, cz, chunk_flags), [16..20) payload header, [20..) records.
     priv buf: Vec<u8>
     priv count: u16
+    priv min_y: i32
+    priv max_y: i32
     priv seen_y: [i32; 256]
 }
 
@@ -786,6 +819,8 @@ pub fn ChunkSectionBatch.with_capacity(cap_bytes: u64) -> ChunkSectionBatch {
     ChunkSectionBatch {
         buf: buf,
         count: 0u16,
+        min_y: 0i32,
+        max_y: 0i32,
         seen_y: [0i32; 256],
     }
 }
@@ -848,11 +883,7 @@ pub fn ChunkSectionBatch.push_uniform(mut b: ChunkSectionBatch, sec_y: i32, stat
     if b.buf.len() > CHUNK_SECTION_BATCH_MAX_REQ_BYTES - CHUNK_SECTION_BATCH_UNIFORM_REC_BYTES {
         return false
     }
-    let j: u64 = 0u64
-    while j < n {
-        if b.seen_y[j] == sec_y { return false }
-        j += 1u64
-    }
+    if csb_seen_has_y(b.seen_y[0u64..n], b.min_y, b.max_y, sec_y) { return false }
     let base: u64 = b.buf.len()
     b.buf.resize_u8(base + CHUNK_SECTION_BATCH_UNIFORM_REC_BYTES, 0u8)
     let dst: [u8] = b.buf.view_of_mut()
@@ -862,6 +893,14 @@ pub fn ChunkSectionBatch.push_uniform(mut b: ChunkSectionBatch, sec_y: i32, stat
         (sec_flags | SEC_BATCH_FLAG_UNIFORM).to_u16(),
         state_id,
     )
+    if n == 0u64 {
+        b.min_y = sec_y
+        b.max_y = sec_y
+    } else if sec_y > b.max_y {
+        b.max_y = sec_y
+    } else if sec_y < b.min_y {
+        b.min_y = sec_y
+    }
     b.seen_y[n] = sec_y
     b.count += 1u16
     b.buf[WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES] = (b.count & 0xFFu16).to_u8()
@@ -889,16 +928,20 @@ pub fn ChunkSectionBatch.push_section(
     if n >= CHUNK_SECTION_BATCH_MAX_SECTIONS { return false }
     let rec_bytes: u64 = CHUNK_SECTION_BATCH_REC_HDR_BYTES + plen * 4u64 + WRITE_CHUNK_SECTION_INDICES_BYTES
     if b.buf.len() > CHUNK_SECTION_BATCH_MAX_REQ_BYTES - rec_bytes { return false }
-    let j: u64 = 0u64
-    while j < n {
-        if b.seen_y[j] == sec_y { return false }
-        j += 1u64
-    }
+    if csb_seen_has_y(b.seen_y[0u64..n], b.min_y, b.max_y, sec_y) { return false }
     if !csb_validate_indices_u16(indices, plen) { return false }
     let base: u64 = b.buf.len()
     b.buf.resize_u8(base + rec_bytes, 0u8)
     let dst: [u8] = b.buf.view_of_mut()
     csb_write_paletted_record(mut dst[base..(base + rec_bytes)], sec_y, sec_flags.to_u16(), palette, indices)
+    if n == 0u64 {
+        b.min_y = sec_y
+        b.max_y = sec_y
+    } else if sec_y > b.max_y {
+        b.max_y = sec_y
+    } else if sec_y < b.min_y {
+        b.min_y = sec_y
+    }
     b.seen_y[n] = sec_y
     b.count += 1u16
     b.buf[WRITE_CHUNK_SECTIONS_BATCH_PREFIX_BYTES] = (b.count & 0xFFu16).to_u8()
@@ -3545,15 +3588,22 @@ pub fn decode_chunk_biome_batch_record(payload: [u8], off: u64) -> Option<ChunkB
 pub fn validate_chunk_biome_batch_framing(payload: [u8]) -> Option<u32> {
     let .Some(count) = decode_chunk_biome_batch_header(payload) else { return .None }
     let seen: [i32; 256] = [0i32; 256]
+    let min_y: i32 = 0i32
+    let max_y: i32 = 0i32
     let off: u64 = CHUNK_BIOME_BATCH_PAYLOAD_HDR_BYTES
     let s: u64 = 0u64
     let n: u64 = count.to_u64()
     while s < n {
         let .Some(rec) = decode_chunk_biome_batch_record(payload, off) else { return .None }
-        let j: u64 = 0u64
-        while j < s {
-            if seen[j] == rec.sec_y { return .None }
-            j += 1u64
+        if s == 0u64 {
+            min_y = rec.sec_y
+            max_y = rec.sec_y
+        } else if rec.sec_y > max_y {
+            max_y = rec.sec_y
+        } else if rec.sec_y < min_y {
+            min_y = rec.sec_y
+        } else if csb_seen_has_y(seen[0u64..s], min_y, max_y, rec.sec_y) {
+            return .None
         }
         seen[s] = rec.sec_y
         off = rec.next_off
@@ -3569,15 +3619,22 @@ pub fn validate_chunk_biome_batch_framing(payload: [u8]) -> Option<u32> {
 pub fn validate_chunk_biome_batch_payload(payload: [u8]) -> Option<u32> {
     let .Some(count) = decode_chunk_biome_batch_header(payload) else { return .None }
     let seen: [i32; 256] = [0i32; 256]
+    let min_y: i32 = 0i32
+    let max_y: i32 = 0i32
     let off: u64 = CHUNK_BIOME_BATCH_PAYLOAD_HDR_BYTES
     let s: u64 = 0u64
     let n: u64 = count.to_u64()
     while s < n {
         let .Some(rec) = decode_chunk_biome_batch_record(payload, off) else { return .None }
-        let j: u64 = 0u64
-        while j < s {
-            if seen[j] == rec.sec_y { return .None }
-            j += 1u64
+        if s == 0u64 {
+            min_y = rec.sec_y
+            max_y = rec.sec_y
+        } else if rec.sec_y > max_y {
+            max_y = rec.sec_y
+        } else if rec.sec_y < min_y {
+            min_y = rec.sec_y
+        } else if csb_seen_has_y(seen[0u64..s], min_y, max_y, rec.sec_y) {
+            return .None
         }
         seen[s] = rec.sec_y
         let p: u64 = rec.palette_off
@@ -3630,6 +3687,8 @@ pub struct ChunkBiomeBatch {
     // Layout: [0..12) inline wire prefix (dim, cx, cz), [12..16) payload header, [16..) records.
     priv buf: Vec<u8>
     priv count: u16
+    priv min_y: i32
+    priv max_y: i32
     priv seen_y: [i32; 256]
 }
 
@@ -3652,6 +3711,8 @@ pub fn ChunkBiomeBatch.with_capacity(cap_bytes: u64) -> ChunkBiomeBatch {
     ChunkBiomeBatch {
         buf: buf,
         count: 0u16,
+        min_y: 0i32,
+        max_y: 0i32,
         seen_y: [0i32; 256],
     }
 }
@@ -3728,11 +3789,7 @@ pub fn ChunkBiomeBatch.push_section(mut b: ChunkBiomeBatch, sec_y: i32, palette:
     if b.buf.len() > CHUNK_BIOME_BATCH_MAX_REQ_BYTES - rec_bytes {
         return false
     }
-    let j: u64 = 0u64
-    while j < n {
-        if b.seen_y[j] == sec_y { return false }
-        j += 1u64
-    }
+    if csb_seen_has_y(b.seen_y[0u64..n], b.min_y, b.max_y, sec_y) { return false }
     let p: u64 = 0u64
     while p < plen {
         if palette[p] == 0u64 { return false }
@@ -3743,6 +3800,14 @@ pub fn ChunkBiomeBatch.push_section(mut b: ChunkBiomeBatch, sec_y: i32, palette:
     b.buf.resize_u8(base + rec_bytes, 0u8)
     let dst: [u8] = b.buf.view_of_mut()
     cbb_write_record(mut dst[base..(base + rec_bytes)], sec_y, uniform, palette, indices)
+    if n == 0u64 {
+        b.min_y = sec_y
+        b.max_y = sec_y
+    } else if sec_y > b.max_y {
+        b.max_y = sec_y
+    } else if sec_y < b.min_y {
+        b.min_y = sec_y
+    }
     b.seen_y[n] = sec_y
     b.count += 1u16
     b.buf[WRITE_CHUNK_BIOMES_BATCH_PREFIX_BYTES] = (b.count & 0xFFu16).to_u8()

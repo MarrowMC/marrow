@@ -2078,3 +2078,53 @@ test "issue_2578_sim_transition_world_and_dimension_lifetimes" {
         sim_clear_gen_stage(s)
     }
 }
+test "issue_3410_section_and_biome_batch_ordered_and_unordered_uniqueness" {
+    let sb: ChunkSectionBatch = ChunkSectionBatch.with_capacity(4096u64)
+    let bb: ChunkBiomeBatch = ChunkBiomeBatch.with_capacity(4096u64)
+    let bh: u64 = std.hash.xxh64("minecraft:plains", 0u64)
+
+    // Strictly ascending with an interior gap, then interior unique, below-min, and duplicates.
+    assert ChunkSectionBatch.push_uniform(mut sb, -4i32, 1u32, 0u32)
+    assert ChunkSectionBatch.push_uniform(mut sb, 0i32, 2u32, 0u32)
+    assert ChunkSectionBatch.push_uniform(mut sb, 10i32, 3u32, 0u32)
+    assert !ChunkSectionBatch.push_uniform(mut sb, -4i32, 4u32, 0u32)
+    assert !ChunkSectionBatch.push_uniform(mut sb, 10i32, 4u32, 0u32)
+    assert !ChunkSectionBatch.push_uniform(mut sb, 0i32, 4u32, 0u32)
+    assert ChunkSectionBatch.push_uniform(mut sb, 5i32, 4u32, 0u32)
+    assert ChunkSectionBatch.push_uniform(mut sb, -128i32, 5u32, 0u32)
+    assert !ChunkSectionBatch.push_uniform(mut sb, 5i32, 6u32, 0u32)
+    assert validate_chunk_section_batch_framing(ChunkSectionBatch.bytes(sb)) == .Some(5u32)
+    assert validate_chunk_section_batch_payload(ChunkSectionBatch.bytes(sb)) == .Some(5u32)
+
+    // Patch final record to duplicate min (-4), interior (0), and max (10).
+    let sc: Vec<u8> = Vec.with_capacity_u8(ChunkSectionBatch.byte_len(sb))
+    sc.push_bytes(ChunkSectionBatch.bytes(sb))
+    let slast: u64 = sc.len() - CHUNK_SECTION_BATCH_UNIFORM_REC_BYTES
+    for dup in [-4i32, 0i32, 10i32] {
+        wire.put_i32_le(mut sc.view_of_mut(), slast, dup)
+        assert validate_chunk_section_batch_framing(sc.view_of()) is .None
+        assert validate_chunk_section_batch_payload(sc.view_of()) is .None
+    }
+
+    // Strictly descending biome batch + interior unique + duplicate rejection + clear reuse.
+    assert ChunkBiomeBatch.push_uniform(mut bb, 10i32, bh)
+    assert ChunkBiomeBatch.push_uniform(mut bb, 0i32, bh)
+    assert ChunkBiomeBatch.push_uniform(mut bb, -4i32, bh)
+    assert ChunkBiomeBatch.push_uniform(mut bb, 3i32, bh)
+    assert !ChunkBiomeBatch.push_uniform(mut bb, 3i32, bh)
+    assert !ChunkBiomeBatch.push_uniform(mut bb, 10i32, bh)
+    assert !ChunkBiomeBatch.push_uniform(mut bb, -4i32, bh)
+    assert validate_chunk_biome_batch_framing(ChunkBiomeBatch.bytes(bb)) == .Some(4u32)
+    assert validate_chunk_biome_batch_payload(ChunkBiomeBatch.bytes(bb)) == .Some(4u32)
+    let bc: Vec<u8> = Vec.with_capacity_u8(ChunkBiomeBatch.byte_len(bb))
+    bc.push_bytes(ChunkBiomeBatch.bytes(bb))
+    let blast: u64 = bc.len() - CHUNK_BIOME_BATCH_UNIFORM_REC_BYTES
+    wire.put_i32_le(mut bc.view_of_mut(), blast, 0i32)
+    assert validate_chunk_biome_batch_framing(bc.view_of()) is .None
+    assert validate_chunk_biome_batch_payload(bc.view_of()) is .None
+
+    ChunkSectionBatch.clear(mut sb)
+    assert ChunkSectionBatch.push_uniform(mut sb, 0i32, 1u32, 0u32)
+    ChunkBiomeBatch.clear(mut bb)
+    assert ChunkBiomeBatch.push_uniform(mut bb, 0i32, bh)
+}
