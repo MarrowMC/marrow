@@ -330,7 +330,7 @@ pub fn record_gameplay_input_event(
         } else {
             ev.b.to_f32()
         }
-        if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) {
+        if !is_valid_mouse_delta_f64(dx.to_f64()) || !is_valid_mouse_delta_f64(dy.to_f64()) {
             st.unsupported_count = std.u32.saturating_add(st.unsupported_count, 1u32)
         } else if dx != 0.0f32 || dy != 0.0f32 {
             if has_extra_mods {
@@ -355,7 +355,7 @@ pub fn record_gameplay_mouse_delta(mut srv: AgentServer, dx: f32, dy: f32) {
         let _ = stop_input_recording(mut srv, "gui_open")
         return
     }
-    if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) {
+    if !is_valid_mouse_delta_f64(dx.to_f64()) || !is_valid_mouse_delta_f64(dy.to_f64()) {
         srv.rec_input_ext[0u64].unsupported_count = std.u32.saturating_add(srv.rec_input_ext[0u64].unsupported_count, 1u32)
         return
     }

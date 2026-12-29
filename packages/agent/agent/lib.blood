@@ -4467,9 +4467,14 @@ priv fn parse_mouse_coord(c: std.json.Cursor, field: str) -> Option<f32> {
     if val == 0.0f32 { .Some(0.0f32) } else { .Some(val) }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn is_valid_mouse_delta_f64(raw: f64) -> bool {
+    std.f64.is_finite(raw) && raw >= -MAX_MOUSE_COORD && raw <= MAX_MOUSE_COORD
+}
+
 priv fn parse_mouse_delta_cursor(dc: std.json.Cursor) -> Option<f32> {
     let raw: f64 = try { dc.as_f64()? } catch { std.json.Bad { .. } => return .None }
-    if !std.f64.is_finite(raw) || raw < -MAX_MOUSE_COORD || raw > MAX_MOUSE_COORD {
+    if !is_valid_mouse_delta_f64(raw) {
         return .None
     }
     let .Some(val) = f64_to_finite_f32(raw) else {
