@@ -178,7 +178,7 @@ marrow fuse --compile coords -o pack.clot --mc 26.4.1
 marrow inspect pack.clot --json
 ```
 
-- **`pack.clot`:** Inspecting with `--json` lists `mc`, `marrow_version`, `bmod_abi`, `sdk_schema_hash`, `required_pack_hash`, `sections` (including `ASSET_VFS`), and `bin_tables` containing `MMET` (v1 version and compatibility metadata) plus the compiled native library (`BWIN` on Windows, `BMAC` on macOS, `BLNX` on Linux, and the `BMOD` alias).
+- **`pack.clot`:** Inspecting with `--json` lists `mc`, `marrow_version`, `bmod_abi`, `sdk_schema_hash`, `required_pack_hash`, `sections` (including `ASSET_VFS`), and `bin_tables` containing `MMET` (v1 version and compatibility metadata) plus the compiled native library (`BWIN` on Windows, `BMAC` on macOS, `BLNX` on Linux, and the `BMOD` alias), along with explicit `native_platforms` and `native_bytes` (legacy `bwin_bytes` falls back to `BMOD` when `BWIN` is absent; pass `--require-platform <windows|macos|linux>` to require a target in scripts).
 - **`marrow.lock` (v2):** Written beside `pack.clot` (override with `--lock`). Contains `format_version: 2`, `union_hooks_mask`, `union_caps_mask`, and each `LockedMod` entry's 64-character lowercase `blake3_hex` digest, `caps_mask`, `hooks_mask`, and `deps`.
 - **`generated_dispatch.blood`:** Written beside `pack.clot` (override with `--dispatch`). Wraps each 0-arg hook call inside its capability-scoped `provide { ... }` block. `marrow fuse --compile` defaults to `--release` (pass `--dev` for faster unoptimized builds), auto-harvests `MCNT`, and supports `--assets-from` and `--merge-clot`; omit `--compile` to pack manifests and `assets/` only.
 

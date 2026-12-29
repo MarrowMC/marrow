@@ -423,8 +423,18 @@ pub struct ClotSectionMetrics {
     pub mloc2: u64
     /// Total content definitions across all 16 tables in `MCNT` (slot 10 or `SECT_BIN_TABLES` `MCNT` subtable).
     pub mcnt: u64
-    /// Byte length of the `BWIN` subtable in `SECT_BIN_TABLES`, or `BMOD` when `BWIN` is absent.
+    /// Legacy compatibility field: byte length of `BWIN` in `SECT_BIN_TABLES`, falling back to the
+    /// shared `BMOD` alias when `BWIN` is absent (so Linux/macOS-only packs can report non-zero).
+    /// Prefer `native_windows_bytes`, `native_macos_bytes`, and `native_linux_bytes`.
     pub bwin_bytes: u64
+    /// Byte length of the Windows `BWIN` subtable in `SECT_BIN_TABLES` (`0` when absent).
+    pub native_windows_bytes: u64 = 0u64
+    /// Byte length of the macOS `BMAC` subtable in `SECT_BIN_TABLES` (`0` when absent).
+    pub native_macos_bytes: u64 = 0u64
+    /// Byte length of the Linux `BLNX` subtable in `SECT_BIN_TABLES` (`0` when absent).
+    pub native_linux_bytes: u64 = 0u64
+    /// Byte length of the shared/legacy `BMOD` alias subtable in `SECT_BIN_TABLES` (`0` when absent).
+    pub native_bmod_bytes: u64 = 0u64
 }
 
 priv fn empty_clot_metrics() -> ClotSectionMetrics {
@@ -436,7 +446,93 @@ priv fn empty_clot_metrics() -> ClotSectionMetrics {
         mloc2: 0u64
         mcnt: 0u64
         bwin_bytes: 0u64
+        native_windows_bytes: 0u64
+        native_macos_bytes: 0u64
+        native_linux_bytes: 0u64
+        native_bmod_bytes: 0u64
     }
+}
+
+/// Returns the ordered list of native platforms present in `m`:
+/// `"windows"` (`BWIN`), `"macos"` (`BMAC`), `"linux"` (`BLNX`), or
+/// `["unknown"]` for a legacy `BMOD`-only artifact with no platform-tagged subtable.
+/// `BMOD` is treated as a shared alias and never adds `"unknown"` alongside a tagged table.
+priv fn clot_native_platforms(m: ClotSectionMetrics) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    if m.native_windows_bytes > 0u64 { out.push("windows") }
+    if m.native_macos_bytes > 0u64 { out.push("macos") }
+    if m.native_linux_bytes > 0u64 { out.push("linux") }
+    if out.len() == 0u64 && m.native_bmod_bytes > 0u64 {
+        out.push("unknown")
+    }
+    out
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clot_has_native_platform(m: ClotSectionMetrics, plat: str) -> bool {
+    if plat == "windows" { m.native_windows_bytes > 0u64 }
+    else if plat == "macos" { m.native_macos_bytes > 0u64 }
+    else if plat == "linux" { m.native_linux_bytes > 0u64 }
+    else { false }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_valid_native_platform_name(plat: str) -> bool {
+    plat == "windows" || plat == "macos" || plat == "linux"
+}
+
+priv fn push_native_platforms_json(mut jb: std.bytes.Bytes, m: ClotSectionMetrics) {
+    let plats: Vec<str> = clot_native_platforms(m)
+    jb.push_str(",\"native_platforms\":[")
+    let i: u64 = 0u64
+    while i < plats.len() {
+        if i > 0u64 { jb.push_byte(',') }
+        json_push_str(mut jb, plats[i])
+        i += 1u64
+    }
+    jb.push_str("],\"native_bytes\":{\"windows\":")
+    jb.push_u64(m.native_windows_bytes)
+    jb.push_str(",\"macos\":")
+    jb.push_u64(m.native_macos_bytes)
+    jb.push_str(",\"linux\":")
+    jb.push_u64(m.native_linux_bytes)
+    jb.push_str(",\"bmod_alias\":")
+    jb.push_u64(m.native_bmod_bytes)
+    jb.push_byte('}')
+}
+
+priv fn format_native_platforms_text(m: ClotSectionMetrics) -> str {
+    let parts: Vec<str> = Vec.new<str>()
+    if m.native_windows_bytes > 0u64 { parts.push("windows (${m.native_windows_bytes} B)") }
+    if m.native_macos_bytes > 0u64 { parts.push("macos (${m.native_macos_bytes} B)") }
+    if m.native_linux_bytes > 0u64 { parts.push("linux (${m.native_linux_bytes} B)") }
+    if parts.len() == 0u64 {
+        if m.native_bmod_bytes > 0u64 {
+            return "unknown (legacy BMOD-only, ${m.native_bmod_bytes} B)"
+        }
+        return "none"
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < parts.len() {
+        if i > 0u64 { out.push_str(", ") }
+        out.push_str(parts[i])
+        i += 1u64
+    }
+    bytes_to_str_lossy(out)
+}
+
+priv fn check_required_native_platforms(path: str, m: ClotSectionMetrics, reqs: [str]) -> Option<str> {
+    let i: u64 = 0u64
+    while i < reqs.len() {
+        let want: str = reqs[i]
+        if !clot_has_native_platform(m, want) {
+            let present: str = format_native_platforms_text(m)
+            return .Some("missing required native platform '${want}' in ${path} (present: ${present})")
+        }
+        i += 1u64
+    }
+    .None
 }
 
 priv fn fuse_mcnt_view_total_records(mv: content.ContentPackView) -> u64 {
@@ -537,12 +633,13 @@ pub fn inspect_clot_metrics(raw: [u8]) -> ClotSectionMetrics {
         0u64
     }
 
+    let native_win: u64 = match lookup_bin_subtable(s5, FOURCC_BWIN) { .Some((_, len)) => len, .None => 0u64 }
+    let native_mac: u64 = match lookup_bin_subtable(s5, FOURCC_BMAC) { .Some((_, len)) => len, .None => 0u64 }
+    let native_lnx: u64 = match lookup_bin_subtable(s5, FOURCC_BLNX) { .Some((_, len)) => len, .None => 0u64 }
+    let native_bmod: u64 = match lookup_bin_subtable(s5, FOURCC_BMOD) { .Some((_, len)) => len, .None => 0u64 }
     let bwin_bytes: u64 = match lookup_bin_subtable(s5, FOURCC_BWIN) {
         .Some((_, len)) => len,
-        .None => match lookup_bin_subtable(s5, FOURCC_BMOD) {
-            .Some((_, len)) => len,
-            .None => 0u64,
-        },
+        .None => native_bmod,
     }
 
     ClotSectionMetrics {
@@ -553,6 +650,10 @@ pub fn inspect_clot_metrics(raw: [u8]) -> ClotSectionMetrics {
         mloc2: mloc2
         mcnt: mcnt
         bwin_bytes: bwin_bytes
+        native_windows_bytes: native_win
+        native_macos_bytes: native_mac
+        native_linux_bytes: native_lnx
+        native_bmod_bytes: native_bmod
     }
 }
 
@@ -12071,6 +12172,7 @@ priv fn format_fuse_json_full(
     jb.push_u64(metrics.mcnt)
     jb.push_str(",\"bwin_bytes\":")
     jb.push_u64(metrics.bwin_bytes)
+    push_native_platforms_json(mut jb, metrics)
     jb.push_str(",\"bytes\":")
     jb.push_u64(res.clot_bytes)
     jb.push_str(",\"blake3\":")
@@ -12791,6 +12893,8 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
             || metrics.mmdl > 0u64
             || metrics.mloc2 > 0u64
             || metrics.bwin_bytes > 0u64
+            || metrics.native_macos_bytes > 0u64
+            || metrics.native_linux_bytes > 0u64
         if c_tags_only {
             out_line("fused ${res.mod_count} mod (${C_TAGS_MOD_ID}), ${res.asset_count} assets (${c_tag_count} c:* tags, pack.mcmeta) -> ${out_clot} (${res.clot_bytes} B, blake3 ${short_b3}..)")
             out_line("  time:     ${fmt_f64_3(total_ms)} ms (${fmt_f64_2(total_us)} us)")
@@ -12822,6 +12926,7 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
             }
             if has_section_counts {
                 out_line("  sections: mcnt=${metrics.mcnt} mtag=${metrics.mtag} mrcp2=${metrics.mrcp2} mmdl=${metrics.mmdl} mloc2=${metrics.mloc2} bwin_bytes=${metrics.bwin_bytes}")
+                out_line("  native:   ${format_native_platforms_text(metrics)}")
             }
             if upstream_summary.merged_clot_count > 0u64 {
                 out_line("  merged:   ${upstream_summary.merged_clot_count} .clot image(s)")
@@ -12966,7 +13071,7 @@ priv fn format_inspect_json(
 priv const INSPECT_DEFAULT_ASSETS_LIMIT: u64 = 128u64
 priv const INSPECT_MAX_ASSETS_LIMIT: u64 = 4096u64
 priv const INSPECT_MAX_ASSET_VFS_ENTRIES: u64 = 262_144u64
-priv const INSPECT_USAGE: str = "usage: marrow inspect <file.clot|file.mcnt|file.marrow|marrow.blood> [--content] [--members] [--assets [--prefix <p>] [--limit <N>] [--offset <N>]] [--bindings [--against <path>]... [--key <k>]... [--baseline 26.4.1|none] [--bindings-file <path>]] [--json]"
+priv const INSPECT_USAGE: str = "usage: marrow inspect <file.clot|file.mcnt|file.marrow|marrow.blood> [--content] [--members] [--assets [--prefix <p>] [--limit <N>] [--offset <N>]] [--require-platform <windows|macos|linux>]... [--bindings [--against <path>]... [--key <k>]... [--baseline 26.4.1|none] [--bindings-file <path>]] [--json]"
 
 priv struct InspectAssetRef {
     pub path: str
@@ -13198,6 +13303,7 @@ priv fn format_inspect_json_with_opts(
     jb.push_u64(metrics.mcnt)
     jb.push_str(",\"bwin_bytes\":")
     jb.push_u64(metrics.bwin_bytes)
+    push_native_platforms_json(mut jb, metrics)
     jb.push_str(",\"sections\":[")
     let s: u64 = 0u64
     while s < pack.MAX_SECTIONS {
@@ -13359,6 +13465,7 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
     let bind_against: Vec<str> = Vec.new<str>()
     let bind_baseline: str = "26.4.1"
     let bind_file: str = ""
+    let require_platforms: Vec<str> = Vec.new<str>()
     let i: u64 = 1u64
     while i < args.len() {
         let a: str = args[i].clone()
@@ -13370,6 +13477,18 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
             show_members = true
         } else if a == "--assets" {
             show_assets = true
+        } else if a == "--require-platform" {
+            if i + 1u64 >= args.len() {
+                cli_err_out(want_json, "--require-platform requires a value (windows, macos, or linux)")
+                return 2u8
+            }
+            i += 1u64
+            let pv: str = args[i].clone()
+            if !is_valid_native_platform_name(pv) {
+                cli_err_out(want_json, "invalid --require-platform '${pv}' (expected windows, macos, or linux)")
+                return 2u8
+            }
+            require_platforms.push(move pv)
         } else if a == "--bindings" {
             show_bindings = true
         } else if a == "--key" {
@@ -13479,8 +13598,8 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
         cli_err_out(want_json, "--key, --against, --baseline, and --bindings-file require --bindings")
         return 2u8
     }
-    if show_bindings && (show_content || show_members || show_assets) {
-        cli_err_out(want_json, "--bindings cannot be combined with --content, --members, or --assets")
+    if show_bindings && (show_content || show_members || show_assets || require_platforms.len() > 0u64) {
+        cli_err_out(want_json, "--bindings cannot be combined with --content, --members, --assets, or --require-platform")
         return 2u8
     }
     if path.len() == 0u64 {
@@ -13500,11 +13619,19 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
             cli_err_out(want_json, "--assets is only supported for .clot images")
             return 2u8
         }
+        if require_platforms.len() > 0u64 {
+            cli_err_out(want_json, "--require-platform is only supported for .clot images")
+            return 2u8
+        }
         return cmd_inspect_mcnt(path, as_json)
     }
     if prim.has_ext_ci(path_raw, ".marrow") {
         if show_assets {
             cli_err_out(want_json, "--assets is only supported for .clot images")
+            return 2u8
+        }
+        if require_platforms.len() > 0u64 {
+            cli_err_out(want_json, "--require-platform is only supported for .clot images")
             return 2u8
         }
         return cmd_inspect_marrow(path, as_json, show_members)
@@ -13566,6 +13693,12 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
     let mmap_us: f64 = mmap_ns.to_f64() / 1000.0f64
     let verify_us: f64 = verify_ns.to_f64() / 1000.0f64
     let metrics: ClotSectionMetrics = inspect_clot_metrics(raw)
+    if digest_ok && require_platforms.len() > 0u64 {
+        if check_required_native_platforms(path, metrics, require_platforms.view_of()) is .Some(msg) {
+            cli_err_out(as_json, msg)
+            return 1u8
+        }
+    }
 
     let asset_page_opt: Option<InspectAssetPage> = if show_assets {
         match inspect_clot_asset_vfs(raw, asset_prefix, asset_offset, asset_limit) {
@@ -13593,6 +13726,7 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
         }
         out_line("  mmap_us: ${fmt_f64_2(mmap_us)}  verify_us: ${fmt_f64_2(verify_us)}  bytes: ${total}  mods: ${mcount}")
         out_line("  counts:  assets=${metrics.assets}  mcnt=${metrics.mcnt}  mtag=${metrics.mtag}  mrcp2=${metrics.mrcp2}  mmdl=${metrics.mmdl}  mloc2=${metrics.mloc2}  bwin_bytes=${metrics.bwin_bytes}")
+        out_line("  native:  ${format_native_platforms_text(metrics)}")
         out_line("  blake3:  ${b3_hex}")
         out_line("sections:")
         let s: u64 = 0u64
@@ -20376,5 +20510,117 @@ test "issue_3698_fuse_preserves_prior_outputs_on_failed_sidecar_write" {
         assert fs_read_text(lock_p) is .Some(nl) && nl.contains("jetty")
         assert fs_read_text(disp_p) is .Some(nd) && nd.contains("jetty")
         assert fs_list_sorted_names(out_dir).len() == 3u64
+    }
+}
+
+priv fn i3910_make_clot(tags: [u32], sizes: [u64], alias_fourcc: u32, alias_idx: i64) -> Vec<u8> {
+    let cb: pack.ClotBuilder = pack.ClotBuilder.new()
+    let _mi: u32 = cb.add_mod("tripmeter", "0.1.0", 2u8, 0u64, 0u64)
+    if tags.len() > 0u64 {
+        let payloads: Vec<Vec<u8>> = Vec.with_capacity<Vec<u8>>(tags.len())
+        let i: u64 = 0u64
+        while i < tags.len() {
+            payloads.push(Vec.filled<u8>(sizes[i], 0x42u8))
+            i += 1u64
+        }
+        let bt: Vec<u8> = encode_bin_tables_dir(tags, payloads, alias_fourcc, alias_idx)
+        cb.set_bin_tables(bt.view_of())
+    }
+    cb.finish()
+}
+
+test "issue_3910_inspect_native_platforms_and_require_platform" {
+    // 1. Linux-only with BMOD alias: bwin_bytes keeps legacy fallback, native_platforms is ["linux"].
+    let c_lnx: Vec<u8> = i3910_make_clot([FOURCC_BLNX], [128u64], FOURCC_BMOD, 0i64)
+    let m_lnx: ClotSectionMetrics = inspect_clot_metrics(c_lnx.view_of())
+    assert m_lnx.bwin_bytes == 128u64
+    assert m_lnx.native_windows_bytes == 0u64
+    assert m_lnx.native_macos_bytes == 0u64
+    assert m_lnx.native_linux_bytes == 128u64
+    assert m_lnx.native_bmod_bytes == 128u64
+    let j_lnx: str = format_inspect_json("linux.clot", c_lnx.view_of(), true, 1.0f64, 1.0f64, m_lnx)
+    assert is_valid_json_text(j_lnx)
+    assert j_lnx.contains("\"bwin_bytes\":128")
+    assert j_lnx.contains("\"native_platforms\":[\"linux\"]")
+    assert j_lnx.contains("\"native_bytes\":{\"windows\":0,\"macos\":0,\"linux\":128,\"bmod_alias\":128}")
+    assert format_native_platforms_text(m_lnx) == "linux (128 B)"
+
+    // 2. Windows-only with BMOD alias.
+    let c_win: Vec<u8> = i3910_make_clot([FOURCC_BWIN], [256u64], FOURCC_BMOD, 0i64)
+    let m_win: ClotSectionMetrics = inspect_clot_metrics(c_win.view_of())
+    assert m_win.native_windows_bytes == 256u64 && m_win.bwin_bytes == 256u64
+    assert clot_native_platforms(m_win) == ["windows"]
+
+    // 3. macOS-only without BMOD alias.
+    let c_mac: Vec<u8> = i3910_make_clot([FOURCC_BMAC], [64u64], 0u32, -1i64)
+    let m_mac: ClotSectionMetrics = inspect_clot_metrics(c_mac.view_of())
+    assert m_mac.native_macos_bytes == 64u64 && m_mac.bwin_bytes == 0u64
+    assert clot_native_platforms(m_mac) == ["macos"]
+
+    // 4. Multi-platform (Windows + macOS + Linux + BMOD alias).
+    let c_all: Vec<u8> = i3910_make_clot([FOURCC_BWIN, FOURCC_BMAC, FOURCC_BLNX], [10u64, 20u64, 30u64], FOURCC_BMOD, 2i64)
+    let m_all: ClotSectionMetrics = inspect_clot_metrics(c_all.view_of())
+    assert clot_native_platforms(m_all) == ["windows", "macos", "linux"]
+    assert m_all.bwin_bytes == 10u64 && m_all.native_bmod_bytes == 30u64
+
+    // 5. Legacy BMOD-only artifact reports ["unknown"] and fails every --require-platform target.
+    let c_leg: Vec<u8> = i3910_make_clot([FOURCC_BMOD], [96u64], 0u32, -1i64)
+    let m_leg: ClotSectionMetrics = inspect_clot_metrics(c_leg.view_of())
+    assert m_leg.bwin_bytes == 96u64
+    assert clot_native_platforms(m_leg) == ["unknown"]
+    assert format_native_platforms_text(m_leg) == "unknown (legacy BMOD-only, 96 B)"
+
+    // 6. Data-only artifact (no native subtables).
+    let c_none: Vec<u8> = i3910_make_clot([], [], 0u32, -1i64)
+    let m_none: ClotSectionMetrics = inspect_clot_metrics(c_none.view_of())
+    assert clot_native_platforms(m_none).len() == 0u64
+    assert format_native_platforms_text(m_none) == "none"
+
+    // 7. End-to-end cmd_inspect --require-platform (text, JSON, repeatable, legacy, invalid flags).
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, sys.SysC, InstallCaptureStdio(out_cap, err_cap) } {
+        let dir: str = pjoin(std.sys.temp_dir(), "marrow-i3910-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(dir)
+        defer { fs_remove_tree_quiet(dir) }
+        assert fs_mkdir_all(dir)
+        let p_lnx: str = pjoin(dir, "linux.clot")
+        let p_all: str = pjoin(dir, "all.clot")
+        let p_leg: str = pjoin(dir, "legacy.clot")
+        assert fs_write_bytes(p_lnx, c_lnx.view_of())
+        assert fs_write_bytes(p_all, c_all.view_of())
+        assert fs_write_bytes(p_leg, c_leg.view_of())
+
+        assert cmd_inspect(["inspect", p_lnx.clone(), "--require-platform", "linux", "--json"]) == 0u8
+        let ok_js: str = install_capture_take(out_cap)
+        assert is_valid_json_text(ok_js) && ok_js.contains("\"native_platforms\":[\"linux\"]")
+
+        assert cmd_inspect(["inspect", p_lnx.clone(), "--require-platform", "windows", "--json"]) == 1u8
+        let bad_js: str = install_capture_take(out_cap)
+        assert is_valid_json_text(bad_js) && bad_js.contains("\"ok\":false") && bad_js.contains("missing required native platform 'windows'") && bad_js.contains("linux (128 B)")
+
+        assert cmd_inspect(["inspect", p_lnx.clone(), "--require-platform", "linux"]) == 0u8
+        let ok_txt: str = install_capture_take(out_cap)
+        assert ok_txt.contains("native:  linux (128 B)")
+
+        assert cmd_inspect(["inspect", p_all.clone(), "--require-platform", "windows", "--require-platform", "macos", "--require-platform", "linux", "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+
+        assert cmd_inspect(["inspect", p_leg.clone(), "--require-platform", "windows", "--json"]) == 1u8
+        let leg_js: str = install_capture_take(out_cap)
+        assert leg_js.contains("legacy BMOD-only")
+
+        // Invalid platform name, missing value, and --bindings conflict exit 2.
+        assert cmd_inspect(["inspect", p_lnx.clone(), "--require-platform", "freebsd", "--json"]) == 2u8
+        let _ = install_capture_take(out_cap)
+        assert cmd_inspect(["inspect", p_lnx.clone(), "--require-platform", "--json"]) == 2u8
+        let _ = install_capture_take(out_cap)
+        assert cmd_inspect(["inspect", p_lnx.clone(), "--bindings", "--require-platform", "linux", "--json"]) == 2u8
+        let _ = install_capture_take(out_cap)
     }
 }
