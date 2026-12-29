@@ -606,8 +606,10 @@ public final class Mc264BiomeClimate {
         if (outCap < outBytes) {
             return -1;
         }
-        Heightmap.Types type = heightmapTypeForKind(kind);
-        if (type == null) {
+        // Validate kind as an integer before touching Heightmap.Types so empty batches and
+        // null/off-thread levels do not eagerly trigger Heightmap.<clinit> (LogUtils).
+        if (kind < ClientVfxCodec.HEIGHTMAP_WORLD_SURFACE
+            || kind > ClientVfxCodec.HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES) {
             return -1;
         }
         if (count == 0) {
@@ -619,6 +621,7 @@ public final class Mc264BiomeClimate {
             java.util.Arrays.fill(out, 0, outBytes, (byte) 0);
             return outBytes;
         }
+        Heightmap.Types type = heightmapTypeForKind(kind);
         boolean client = isClient[0];
         LevelChunk activeTarget = (!client && ad != null) ? ad.activeChunkGenTarget() : null;
         boolean flushedActiveTarget = false;
