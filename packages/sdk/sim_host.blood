@@ -2361,6 +2361,7 @@ pub struct SimState {
     pub rider_inputs: Vec<SimRiderInputEntry>
     /// Simulated entity poses written by `WorldWrite.entity_set_pose`.
     pub entity_poses: Vec<SimEntityPose>
+    priv entity_pose_index: Map<u64, u64>
     /// Simulated client-only `Audio` and `Mic` state for `SimHost`.
     pub audio: SimAudioState
     /// Simulated client-only displayed HUD text state (messages, boss bars, sidebar) for `SimHost`.
@@ -3227,6 +3228,7 @@ pub fn SimState.new() -> SimState {
         ride_links: Vec.new<SimRideLink>()
         rider_inputs: Vec.new<SimRiderInputEntry>()
         entity_poses: Vec.new<SimEntityPose>()
+        entity_pose_index: Map.new<u64, u64>()
         audio: SimAudioState.new()
         hud: SimHudState.new()
         block_changes: SimBlockChangeRing.new()
@@ -8368,16 +8370,25 @@ pub fn sim_entity_set_pose_locked(
         return false
     }
     let rec: SimEntityPose = SimEntityPose { entity: resolved, x: x, y: y, z: z, yaw: yaw, pitch: pitch }
-    let i: u64 = 0u64
-    while i < st.entity_poses.len() {
-        if st.entity_poses[i].entity.bits == resolved.bits {
-            st.entity_poses[i] = rec
-            return true
-        }
-        i += 1u64
+    if sim_find_entity_pose_idx_locked(st, resolved.bits) is .Some(idx) {
+        st.entity_poses[idx] = rec
+        return true
     }
+    let idx: u64 = st.entity_poses.len()
     st.entity_poses.push(rec)
+    st.entity_pose_index.insert(resolved.bits, idx)
     true
+}
+
+// Returns the index of `bits` in `st.entity_poses` in O(1) when the index entry still matches.
+@budget(max_heap_allocs: 0)
+priv fn sim_find_entity_pose_idx_locked(st: SimState, bits: u64) -> Option<u64> {
+    if st.entity_pose_index.lookup(bits) is .Some(idx) {
+        if idx < st.entity_poses.len() && st.entity_poses[idx].entity.bits == bits {
+            return .Some(idx)
+        }
+    }
+    .None
 }
 
 // Teleports a simulated player and keeps its live backing entity in sync with `Mc264Adapter`
@@ -8566,13 +8577,9 @@ pub fn sim_entity_pose(s: std.sync.Shared<std.sync.Mutex<SimState>>, entity: ai.
         if resolved.bits == 0u64 {
             return .None
         }
-        let i: u64 = 0u64
-        while i < st.entity_poses.len() {
-            let p: SimEntityPose = st.entity_poses[i]
-            if p.entity.bits == resolved.bits {
-                return .Some((Vec3d { x: p.x, y: p.y, z: p.z }, p.yaw, p.pitch))
-            }
-            i += 1u64
+        if sim_find_entity_pose_idx_locked(st, resolved.bits) is .Some(idx) {
+            let p: SimEntityPose = st.entity_poses[idx]
+            return .Some((Vec3d { x: p.x, y: p.y, z: p.z }, p.yaw, p.pitch))
         }
         .None
     })

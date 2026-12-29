@@ -1751,15 +1751,10 @@ priv fn sim_carrier_write_pos(mut st: SimState, entity: ai.EntityId, pos: Vec3d,
         } else {
             let _vok: bool = ai.EntityWorld.set_vel(mut st.entities, entity, 0.0f32, 0.0f32, 0.0f32)
         }
-        let k: u64 = 0u64
-        while k < st.entity_poses.len() {
-            if st.entity_poses[k].entity.bits == entity.bits {
-                st.entity_poses[k].x = pos.x
-                st.entity_poses[k].y = pos.y
-                st.entity_poses[k].z = pos.z
-                break
-            }
-            k += 1u64
+        if sim_find_entity_pose_idx_locked(st, entity.bits) is .Some(k) {
+            st.entity_poses[k].x = pos.x
+            st.entity_poses[k].y = pos.y
+            st.entity_poses[k].z = pos.z
         }
     }
     let pi: u64 = 0u64

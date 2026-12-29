@@ -994,3 +994,47 @@ test "issue_2456_simhost_live_entities_accepts_pose_and_velocity_on_pending_spaw
         assert info.vel.x == 0.25f64 && info.vel.y == -0.5f64 && info.vel.z == 0.75f64
     }
 }
+
+test "issue_2466_simhost_entity_pose_index_preserves_history_and_zero_alloc" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    let origin: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let first_old: ai.EntityId = ai.ENTITY_NULL
+    provide { SimHost(s) } {
+        for i in 0u64..64u64 {
+            let id: ai.EntityId = sim_add_entity(s, "minecraft:cod", 0i32, origin, 0.25f32, 0.3f32, 3.0f32)
+            assert WorldWrite.entity_set_pose(id, i.to_f64(), 64.0f64, -1.0f64, 15.0f32, 2.0f32)
+            if i == 0u64 { first_old = id }
+            assert WorldWrite.entity_despawn(id)
+        }
+        let live: ai.EntityId = sim_add_entity(s, "minecraft:cod", 0i32, origin, 0.25f32, 0.3f32, 3.0f32)
+        assert WorldWrite.entity_set_pose(live, 10.0f64, 65.0f64, 20.0f64, 90.0f32, -5.0f32)
+
+        // Repeated pose updates for an already-indexed handle allocate zero heap bytes and do not grow entity_poses.
+        let len_before: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 { st.entity_poses.len() })
+        let a0: u64 = std.perf.heap_allocs()
+        for t in 1u64..16u64 {
+            assert WorldWrite.entity_set_pose(live, 10.0f64 + t.to_f64(), 65.0f64, 20.0f64, -90.0f32, 3.0f32)
+        }
+        assert std.perf.heap_allocs() == a0
+        let len_after: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 { st.entity_poses.len() })
+        assert len_after == len_before
+
+        let .Some((lp, ly, lpi)) = sim_entity_pose(s, live) else { assert false; return }
+        assert lp.x == 25.0f64 && lp.y == 65.0f64 && lp.z == 20.0f64 && ly == -90.0f32 && lpi == 3.0f32
+
+        // Last-pose readback for a despawned generation remains preserved.
+        let .Some((op, oy, opi)) = sim_entity_pose(s, first_old) else { assert false; return }
+        assert op.x == 0.0f64 && op.y == 64.0f64 && op.z == -1.0f64 && oy == 15.0f32 && opi == 2.0f32
+
+        // Clearing st.entity_poses directly stays safe and re-indexes cleanly.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.entity_poses.clear()
+        })
+        assert sim_entity_pose(s, live) is .None
+        assert WorldWrite.entity_set_pose(live, 3.0f64, 66.0f64, 4.0f64, 0.0f32, 0.0f32)
+        let .Some((rp, _, _)) = sim_entity_pose(s, live) else { assert false; return }
+        assert rp.x == 3.0f64 && rp.y == 66.0f64 && rp.z == 4.0f64
+    }
+}
