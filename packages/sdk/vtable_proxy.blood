@@ -3578,6 +3578,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn key_just_pressed(key: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if st.ct_input_active {
+                return key_bit_get(st.ct_latched_pressed, key)
+            }
             key_bit_get(st.keys_pressed, key)
                 || key_bit_get(st.keys_tapped, key)
                 || (key_bit_get(st.keys_down, key) && !key_bit_get(st.prev_keys_down, key))
@@ -3585,6 +3588,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn key_just_released(key: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if st.ct_input_active {
+                return key_bit_get(st.ct_latched_released, key)
+            }
             key_bit_get(st.keys_released, key)
                 || (!key_bit_get(st.keys_down, key) && (key_bit_get(st.prev_keys_down, key) || key_bit_get(st.keys_tapped, key)))
         })
@@ -3648,6 +3654,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn keybind_just_pressed(id_hash: u64) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT) == 0u64 || id_hash == 0u64 {
+                return false
+            }
+            if st.ct_input_active {
+                if st.keybinds.ct_latched_just_pressed.contains(id_hash) {
+                    return true
+                }
+                if sim_keybind_find_index(st.keybinds.entries.view_of(), id_hash) is .Some(idx) {
+                    let e_id: u64 = st.keybinds.entries[idx].info.id_hash
+                    let d_id: u64 = st.keybinds.entries[idx].def_id_hash
+                    return st.keybinds.ct_latched_just_pressed.contains(e_id) || (d_id != 0u64 && st.keybinds.ct_latched_just_pressed.contains(d_id))
+                }
                 return false
             }
             if st.keybinds.just_pressed.contains(id_hash) {

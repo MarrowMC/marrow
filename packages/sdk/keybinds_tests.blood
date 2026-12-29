@@ -483,3 +483,89 @@ test "issue_1272_sim_host_keybind_just_pressed_clears_on_advance_frame" {
         assert Input.keybind_down(h_zoom_def) && !Input.keybind_just_pressed(h_zoom_def)
     }
 }
+
+test "issue_2594_sim_client_tick_input_edges_independent_of_frames" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let h_zoom_name: u64 = prim.id_hash_full("key.demo.zoom")
+    let h_zoom_def: u64 = prim.id_hash_full("demo:zoom")
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let kbs: Vec<SimKeybindEntry> = Vec.new<SimKeybindEntry>()
+        kbs.push(SimKeybindEntry {
+            info: KeybindInfo {
+                id_hash: h_zoom_name, category_hash: prim.id_hash_full("key.category.demo"),
+                flags: KEYBIND_FLAG_MOD, category_order: 0u32, order: 0i32,
+                key_code: 6i32, default_key_code: 6i32, mod_mask: 0u16, default_mod_mask: 0u16,
+                key_type: KEY_TYPE_KEYBOARD, default_key_type: KEY_TYPE_KEYBOARD, context: KEYBIND_CTX_INGAME,
+            }
+            def_id_hash: h_zoom_def
+            name_key: "key.demo.zoom", display_name: "Zoom",
+            category_key: "key.category.demo", category_label: "Demo",
+            key_name: "key.keyboard.c", key_label: "C",
+            default_key_name: "key.keyboard.c", default_key_label: "C",
+        })
+        sim_set_keybinds(mut st, move kbs)
+    })
+
+    provide { SimHost(s) } {
+        // 1. Same-frame quick tap + keybind alias tap survive 12 render frames until the next ClientTick.
+        sim_tap_key(s, 6u32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            sim_tap_keybind(mut st, h_zoom_def)
+        })
+        assert Input.key_just_pressed(6u32) && Input.key_just_released(6u32)
+        assert Input.keybind_just_pressed(h_zoom_name)
+        for _f in 0u32..12u32 { sim_advance_frame(s) }
+        assert !Input.key_just_pressed(6u32) && !Input.key_just_released(6u32)
+        assert !Input.keybind_just_pressed(h_zoom_name)
+
+        sim_begin_client_tick(s)
+        assert Input.key_just_pressed(6u32) && Input.key_just_released(6u32)
+        assert Input.key_just_pressed(6u32) && Input.key_just_released(6u32)
+        assert Input.keybind_just_pressed(h_zoom_def) && Input.keybind_just_pressed(h_zoom_name)
+        sim_end_client_tick(s)
+
+        // 2. Consecutive ClientTick with no intervening render frame sees neither edge.
+        sim_begin_client_tick(s)
+        assert !Input.key_just_pressed(6u32) && !Input.key_just_released(6u32)
+        assert !Input.keybind_just_pressed(h_zoom_def) && !Input.keybind_just_pressed(h_zoom_name)
+        sim_end_client_tick(s)
+
+        // 3. Held key across several ticks: press only on tick 1, release only on the release tick.
+        sim_set_key(s, 10u32, true)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            sim_set_keybind(mut st, h_zoom_name, true)
+        })
+        sim_begin_client_tick(s)
+        assert Input.key_just_pressed(10u32) && !Input.key_just_released(10u32)
+        assert Input.keybind_just_pressed(h_zoom_def)
+        sim_end_client_tick(s)
+        // Frame-only view on the same frame is still preserved after sim_end_client_tick.
+        assert Input.key_just_pressed(10u32) && Input.keybind_just_pressed(h_zoom_name)
+
+        sim_advance_frame(s)
+        sim_set_key(s, 10u32, true)
+        sim_begin_client_tick(s)
+        assert Input.key_down(10u32) && !Input.key_just_pressed(10u32) && !Input.key_just_released(10u32)
+        assert !Input.keybind_just_pressed(h_zoom_def)
+        sim_end_client_tick(s)
+
+        sim_set_key(s, 10u32, false)
+        sim_advance_frame(s)
+        sim_begin_client_tick(s)
+        assert !Input.key_just_pressed(10u32) && Input.key_just_released(10u32)
+        sim_end_client_tick(s)
+
+        // 4. Press on frame 1 and release on frame 3 inside one tick -> both edges visible in that tick.
+        sim_set_key(s, 12u32, true)
+        sim_advance_frame(s)
+        sim_advance_frame(s)
+        sim_set_key(s, 12u32, false)
+        sim_advance_frame(s)
+        sim_begin_client_tick(s)
+        assert Input.key_just_pressed(12u32) && Input.key_just_released(12u32)
+        sim_begin_client_tick(s)
+        assert !Input.key_just_pressed(12u32) && !Input.key_just_released(12u32)
+        sim_end_client_tick(s)
+    }
+}

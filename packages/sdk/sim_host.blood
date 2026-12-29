@@ -1784,6 +1784,11 @@ pub struct SimState {
     pub keys_released: [u64; 8]
     /// 512-bit bitmap of keys held during the previous frame (updated by `sim_advance_frame`).
     pub prev_keys_down: [u64; 8]
+    priv ct_input_active: bool
+    priv ct_pending_pressed: [u64; 8]
+    priv ct_pending_released: [u64; 8]
+    priv ct_latched_pressed: [u64; 8]
+    priv ct_latched_released: [u64; 8]
     /// Bitmask of physical player logical actions held down (`ACTION_*`).
     pub raw_actions: u32
     /// OR-composed bitmask of logical actions held down via `InputWrite.action_set_held`.
@@ -2971,6 +2976,11 @@ pub fn SimState.new() -> SimState {
         keys_pressed: [0u64; 8]
         keys_released: [0u64; 8]
         prev_keys_down: [0u64; 8]
+        ct_input_active: false
+        ct_pending_pressed: [0u64; 8]
+        ct_pending_released: [0u64; 8]
+        ct_latched_pressed: [0u64; 8]
+        ct_latched_released: [0u64; 8]
         raw_actions: 0u32
         mod_held_actions: 0u32
         mod_held_actions_slots: Vec.new<(u32, u32)>()
@@ -5056,8 +5066,10 @@ pub fn sim_set_key(s: std.sync.Shared<std.sync.Mutex<SimState>>, code: u32, down
         let was_down: bool = key_bit_get(st.keys_down, code)
         if down && !was_down {
             st.keys_pressed = key_bit_set(mut st.keys_pressed, code, true)
+            st.ct_pending_pressed = key_bit_set(mut st.ct_pending_pressed, code, true)
         } else if !down && was_down {
             st.keys_released = key_bit_set(mut st.keys_released, code, true)
+            st.ct_pending_released = key_bit_set(mut st.ct_pending_released, code, true)
         }
         st.keys_down = key_bit_set(mut st.keys_down, code, down)
     })
@@ -5125,6 +5137,40 @@ pub fn sim_set_dropped_beam_calls(s: std.sync.Shared<std.sync.Mutex<SimState>>, 
 pub fn sim_tap_key(s: std.sync.Shared<std.sync.Mutex<SimState>>, code: u32) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.keys_tapped = key_bit_set(mut st.keys_tapped, code, true)
+        st.ct_pending_pressed = key_bit_set(mut st.ct_pending_pressed, code, true)
+        st.ct_pending_released = key_bit_set(mut st.ct_pending_released, code, true)
+    })
+}
+
+/// Latches all key and keybind press/release edges accumulated since the previous simulated
+/// `.ClientTick` (across any number of `sim_advance_frame` calls) and switches `SimHost`'s
+/// `Input.key_just_pressed`, `Input.key_just_released`, and `Input.keybind_just_pressed` to read
+/// that snapshot until `sim_end_client_tick` (or the next `sim_begin_client_tick`).
+///
+/// Repeated reads within the same tick agree. Does not alter render-frame edge state, so existing
+/// frame-only callers are unaffected.
+pub fn sim_begin_client_tick(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.ct_latched_pressed = st.ct_pending_pressed
+        st.ct_latched_released = st.ct_pending_released
+        st.ct_pending_pressed = [0u64; 8]
+        st.ct_pending_released = [0u64; 8]
+        st.keybinds.ct_latched_just_pressed = std.mem.replace<Set<u64>>(
+            mut st.keybinds.ct_pending_just_pressed,
+            Set.new<u64>(),
+        )
+        st.ct_input_active = true
+    })
+}
+
+/// Ends the active simulated `.ClientTick` input snapshot started by `sim_begin_client_tick`,
+/// clearing the latched tick edges and restoring render-frame edge reads.
+pub fn sim_end_client_tick(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.ct_latched_pressed = [0u64; 8]
+        st.ct_latched_released = [0u64; 8]
+        st.keybinds.ct_latched_just_pressed = Set.new<u64>()
+        st.ct_input_active = false
     })
 }
 
