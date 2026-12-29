@@ -805,6 +805,71 @@ priv fn root_req_for(cand_indices: [u32], versions: Vec<semver.Version>, any_req
     exact_versions_req(cand_indices, versions)
 }
 
+// Returns `true` when any required, non-`breaks` dependency edge in `catalog` targets `pkg_id`
+// and explicitly matches prerelease version `v` (via SemVer's prerelease opt-in rule).
+priv fn prerelease_opted_in(catalog: [semver.PkgRelease], pkg_id: str, v: semver.Version) -> bool {
+    let ri: u64 = 0u64
+    while ri < catalog.len() {
+        let ei: u64 = 0u64
+        while ei < catalog[ri].deps.len() {
+            let e: semver.DepEdge = catalog[ri].deps[ei]
+            if !e.optional && !e.breaks && e.pkg_name == pkg_id && semver.matches(e.req, v) {
+                return true
+            }
+            ei += 1u64
+        }
+        ri += 1u64
+    }
+    false
+}
+
+// Widens a stable-only synthetic root `*` requirement to also permit prerelease candidates of
+// `pkg_id` that at least one required consumer edge explicitly matches. Returns `.None` when no
+// prerelease candidate is opted in (or when the package already had no stable candidate).
+priv fn widen_root_req_for_prerelease(
+    pkg_id: str,
+    cand_indices: [u32],
+    versions: Vec<semver.Version>,
+    catalog: [semver.PkgRelease],
+    any_req: semver.VersionReq,
+) -> Option<semver.VersionReq> {
+    let has_stable: bool = false
+    let opted: Vec<u32> = []
+    for mi in cand_indices {
+        let v: semver.Version = versions[mi.to_u64()]
+        if !semver.is_prerelease(v) {
+            has_stable = true
+        } else if prerelease_opted_in(catalog, pkg_id, v) {
+            opted.push(mi)
+        }
+    }
+    if !has_stable || opted.len() == 0u64 {
+        return .None
+    }
+    let widened: semver.VersionReq = semver.clone_req(any_req)
+    let extra: semver.VersionReq = exact_versions_req(opted.view_of(), versions)
+    let si: u64 = 0u64
+    while si < extra.sets.len() {
+        let cs: semver.ComparatorSet = extra.sets[si]
+        let cmps: Vec<semver.Comparator> = Vec.with_capacity<semver.Comparator>(cs.comparators.len())
+        let ci: u64 = 0u64
+        while ci < cs.comparators.len() {
+            let c: semver.Comparator = cs.comparators[ci]
+            cmps.push(semver.Comparator {
+                op: c.op
+                major: c.major
+                minor: c.minor
+                patch: c.patch
+                pre: c.pre.clone()
+            })
+            ci += 1u64
+        }
+        widened.sets.push(semver.ComparatorSet { comparators: move cmps })
+        si += 1u64
+    }
+    .Some(move widened)
+}
+
 priv fn format_missing_alias_provider(dep_id: str, alias: str) -> str {
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
     b.push_str("selected release of '")
@@ -1416,6 +1481,31 @@ pub fn solve_pack_v2_with_external_deps(
     }
 
     let res: semver.ResolveResult = semver.resolve(roots, catalog, semver.DEFAULT_MAX_STEPS)
+    if !res.ok && !res.explanation.contains("step limit") {
+        // Stable releases remain preferred on the first pass. If the synthetic root `*` blocked a
+        // prerelease that a required consumer edge explicitly opted into, retry allowing only
+        // those opted-in prerelease candidates (each consumer's own constraint still applies).
+        let widened_any: bool = false
+        let wi: u64 = 0u64
+        while wi < all_ids.len() {
+            if pkg_to_slot.lookup(all_ids[wi]) is .Some(pslot) {
+                if widen_root_req_for_prerelease(
+                    all_ids[wi],
+                    pkg_cands[pslot.to_u64()].view_of(),
+                    versions,
+                    catalog.view_of(),
+                    any_req,
+                ) is .Some(wreq) {
+                    roots[wi].req = move wreq
+                    widened_any = true
+                }
+            }
+            wi += 1u64
+        }
+        if widened_any {
+            res = semver.resolve(roots, catalog, semver.DEFAULT_MAX_STEPS)
+        }
+    }
     if !res.ok {
         if ambig_infos.len() > 0u64 && !res.explanation.contains("step limit") {
             let ambig_count: u64 = ambig_infos.len()

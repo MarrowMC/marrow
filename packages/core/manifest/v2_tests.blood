@@ -1045,7 +1045,7 @@ test "solve_pack_v2 filters virtual provides aliases per candidate release" {
     }
 
     // Prerelease providing release is narrowed to an exact prerelease comparator (never locking
-    // 1.0.0 without the alias); root "*" still gates prereleases out with VersionConflict.
+    // 1.0.0 without the alias); consumer's explicit >=1.0.0-rc.1 opt-in resolves to 1.0.0-rc.1.
     let pre_alias: Vec<ModManifest> = [
         mk_v2("consumer", "1.0.0", ["1.21.1"], 0u64, 0u64, [dep("energy-api", ">=1.0.0-rc.1")]),
         mk_v2_ext("energy", "1.0.0-rc.1", PkgKind.Library, ["1.21.1"], 0u64, 0u64, [], ["energy-api"], [], []),
@@ -1069,9 +1069,19 @@ test "solve_pack_v2 filters virtual provides aliases per candidate release" {
     assert !semver.matches(pre_narrow.req, semver.parse_version("1.0.0-rc.2")?)
     assert !semver.matches(pre_narrow.req, semver.parse_version("1.0.0")?)
     match solve_pack_v2(pre_alias, "1.21.1", 0u64) {
-        .Ok { .. } => assert false,
-        .Err { error } => assert error is SolveError.VersionConflict { .. },
+        .Ok { value } => {
+            assert value.entries.len() == 2u64
+            assert value.entries[0u64].id == "energy" && value.entries[0u64].version == "1.0.0-rc.1"
+        },
+        .Err { .. } => assert false,
     }
+    // Without a prerelease opt-in, 1.0.0-rc.1 stays gated out with VersionConflict.
+    let pre_alias_no_opt: Vec<ModManifest> = [
+        mk_v2("consumer", "1.0.0", ["1.21.1"], 0u64, 0u64, [dep("energy-api", ">=1.0.0")]),
+        mk_v2_ext("energy", "1.0.0-rc.1", PkgKind.Library, ["1.21.1"], 0u64, 0u64, [], ["energy-api"], [], []),
+        mk_v2_ext("energy", "1.0.0", PkgKind.Library, ["1.21.1"], 0u64, 0u64, [], [], [], []),
+    ]
+    assert solve_pack_v2(pre_alias_no_opt, "1.21.1", 0u64) is .Err(SolveError.VersionConflict { .. })
 
     // optional_deps on alias skips activation when selected 2.0.0 dropped the alias,
     // and activates (ordering provider first) when 1.0.0 is selected.
@@ -1841,4 +1851,54 @@ test "issue_3019_validate_dep_reqs_and_archive_reject_malformed_sdk_range" {
 
     let ok_zip: Vec<u8> = build_zip_with_extra(future_src, "lib.blood", "namespace app\n", false)?
     assert validate_marrow_archive_detailed(ok_zip.view_of()) is .Ok { .. }
+}
+
+test "issue_3010_exact_prerelease_dep_resolves_alongside_nonmatching_stable" {
+    // Exact beta pin resolves even when an older nonmatching stable release is present.
+    assert solve_prerelease_pack([
+        mk_v2("app", "1.0.0", ["26.4.1"], 0u64, 0u64, [dep("lib", "=2.0.0-beta.1")]),
+        mk_v2("lib", "2.0.0-beta.1", ["26.4.1"], 0u64, 0u64, []),
+        mk_v2("lib", "1.0.0", ["26.4.1"], 0u64, 0u64, []),
+    ]) == "lib 2.0.0-beta.1, app 1.0.0"
+
+    // Unrelated package without a prerelease opt-in still prefers its stable release.
+    let mixed: Vec<ModManifest> = [
+        mk_v2("app", "1.0.0", ["26.4.1"], 0u64, 0u64, [dep("lib", "=2.0.0-beta.1")]),
+        mk_v2("lib", "2.0.0-beta.1", ["26.4.1"], 0u64, 0u64, []),
+        mk_v2("lib", "1.0.0", ["26.4.1"], 0u64, 0u64, []),
+        mk_v2("other", "3.0.0-beta.1", ["26.4.1"], 0u64, 0u64, []),
+        mk_v2("other", "2.0.0", ["26.4.1"], 0u64, 0u64, []),
+    ]
+    let .Ok { value: mv } = solve_pack_v2(mixed, "26.4.1", 0u64) else { assert false; return }
+    let saw_lib: bool = false
+    let saw_other: bool = false
+    for e in mv.entries {
+        if e.id == "lib" { assert e.version == "2.0.0-beta.1"; saw_lib = true }
+        if e.id == "other" { assert e.version == "2.0.0"; saw_other = true }
+    }
+    assert saw_lib && saw_other
+
+    // Without an explicit prerelease opt-in, ^2.0.0 still rejects 2.0.0-beta.1.
+    let no_opt: Vec<ModManifest> = [
+        mk_v2("app", "1.0.0", ["26.4.1"], 0u64, 0u64, [dep("lib", "^2.0.0")]),
+        mk_v2("lib", "2.0.0-beta.1", ["26.4.1"], 0u64, 0u64, []),
+        mk_v2("lib", "1.0.0", ["26.4.1"], 0u64, 0u64, []),
+    ]
+    assert solve_pack_v2(no_opt, "26.4.1", 0u64) is .Err(SolveError.VersionConflict { .. })
+
+    // A second consumer requiring stable `*` still conflicts with the exact beta pin.
+    let conflict: Vec<ModManifest> = [
+        mk_v2("app", "1.0.0", ["26.4.1"], 0u64, 0u64, [dep("lib", "=2.0.0-beta.1")]),
+        mk_v2("peer", "1.0.0", ["26.4.1"], 0u64, 0u64, [dep("lib", "*")]),
+        mk_v2("lib", "2.0.0-beta.1", ["26.4.1"], 0u64, 0u64, []),
+        mk_v2("lib", "1.0.0", ["26.4.1"], 0u64, 0u64, []),
+    ]
+    assert solve_pack_v2(conflict, "26.4.1", 0u64) is .Err(SolveError.VersionConflict { .. })
+
+    // When a stable release satisfies the constraint, stable is still preferred on pass 1.
+    assert solve_prerelease_pack([
+        mk_v2("app", "1.0.0", ["26.4.1"], 0u64, 0u64, [dep("lib", ">=1.0.0-rc.1")]),
+        mk_v2("lib", "1.0.0-rc.1", ["26.4.1"], 0u64, 0u64, []),
+        mk_v2("lib", "1.0.0", ["26.4.1"], 0u64, 0u64, []),
+    ]) == "lib 1.0.0, app 1.0.0"
 }
