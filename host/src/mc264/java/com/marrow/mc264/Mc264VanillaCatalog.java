@@ -319,6 +319,7 @@ final class Mc264VanillaCatalog {
 
         ContextMap ctx = SlotDisplayContext.fromLevel(overworld);
         FeatureFlagSet features = overworld.enabledFeatures();
+        AtomCache atomCache = new AtomCache();
         List<ExportedRecipe> out = new ArrayList<>(all.size());
         for (RecipeHolder<?> holder : all) {
             if (holder == null || holder.id() == null || holder.value() == null) continue;
@@ -335,7 +336,7 @@ final class Mc264VanillaCatalog {
             RecipeDisplay disp = displays.getFirst();
             if (disp == null || !disp.isEnabled(features)) continue;
 
-            ExportedRecipe exp = convertDisplay(Xxh64.hash(rid.toString()), rec, disp, ctx);
+            ExportedRecipe exp = convertDisplay(Xxh64.hash(rid.toString()), rec, disp, ctx, atomCache);
             if (exp != null) {
                 out.add(exp);
             }
@@ -346,7 +347,9 @@ final class Mc264VanillaCatalog {
         return HostCoreRuntime.encodeCompactMrcp2(mcCode, out, HostCoreRuntime.MAX_VANILLA_RECIPES_MRC2_BYTES);
     }
 
-    private static ExportedRecipe convertDisplay(long ridHash, Recipe<?> rec, RecipeDisplay disp, ContextMap ctx) {
+    private static ExportedRecipe convertDisplay(
+        long ridHash, Recipe<?> rec, RecipeDisplay disp, ContextMap ctx, AtomCache atomCache
+    ) {
         ItemStack result;
         try {
             result = disp.result().resolveForFirstStack(ctx);
@@ -368,7 +371,7 @@ final class Mc264VanillaCatalog {
             int[] pat = new int[cells];
             boolean any = false;
             for (int i = 0; i < cells; i++) {
-                long[] atoms = resolveAtoms(ings.get(i), ctx);
+                long[] atoms = resolveAtoms(ings.get(i), ctx, atomCache);
                 slots[i] = atoms;
                 if (atoms.length > 0) {
                     pat[i] = i;
@@ -385,7 +388,7 @@ final class Mc264VanillaCatalog {
             if (ings.isEmpty() || ings.size() > 9) return null;
             long[][] slots = new long[ings.size()][];
             for (int i = 0; i < ings.size(); i++) {
-                long[] atoms = resolveAtoms(ings.get(i), ctx);
+                long[] atoms = resolveAtoms(ings.get(i), ctx, atomCache);
                 if (atoms.length == 0) return null;
                 slots[i] = atoms;
             }
@@ -400,28 +403,106 @@ final class Mc264VanillaCatalog {
             else if (rt == RecipeType.SMOKING) { kind = 4; typeHash = TYPE_SMOKING; }
             else if (rt == RecipeType.CAMPFIRE_COOKING) { kind = 5; typeHash = TYPE_CAMPFIRE; }
             else { return null; }
-            long[] in = resolveAtoms(d.ingredient(), ctx);
+            long[] in = resolveAtoms(d.ingredient(), ctx, atomCache);
             if (in.length == 0) return null;
             return new ExportedRecipe(ridHash, typeHash, kind, 0, 0, Math.max(0, d.duration()), Math.max(0f, d.experience()), new long[][] { in }, null, outHash, outCount);
         }
         if (disp instanceof StonecutterRecipeDisplay d) {
-            long[] in = resolveAtoms(d.input(), ctx);
+            long[] in = resolveAtoms(d.input(), ctx, atomCache);
             if (in.length == 0) return null;
             return new ExportedRecipe(ridHash, TYPE_STONECUTTING, 6, 0, 0, 0, 0f, new long[][] { in }, null, outHash, outCount);
         }
         if (disp instanceof SmithingRecipeDisplay d
             && (rec instanceof SmithingTransformRecipe || rec instanceof MarrowCustomSmithingRecipe)) {
-            long[] tpl = resolveAtoms(d.template(), ctx);
-            long[] base = resolveAtoms(d.base(), ctx);
-            long[] add = resolveAtoms(d.addition(), ctx);
+            long[] tpl = resolveAtoms(d.template(), ctx, atomCache);
+            long[] base = resolveAtoms(d.base(), ctx, atomCache);
+            long[] add = resolveAtoms(d.addition(), ctx, atomCache);
             if (base.length == 0) return null;
             return new ExportedRecipe(ridHash, TYPE_SMITHING_TRANSFORM, 7, 0, 0, 0, 0f, new long[][] { tpl, base, add }, null, outHash, outCount);
         }
         return null;
     }
 
-    private static long[] resolveAtoms(SlotDisplay sd, ContextMap ctx) {
-        if (sd == null) return EMPTY_LONGS;
+    /**
+     * Build-local, lazily allocated cache of read-only singleton {@code long[1]} item-hash arrays
+     * for {@link #buildMrc2}. Discarded at the end of each build so reloads never see stale items.
+     */
+    static final class AtomCache {
+        private IdentityHashMap<Item, long[]> singletons;
+
+        boolean isAllocated() {
+            return singletons != null;
+        }
+
+        long[] singleton(Item item) {
+            if (item == null || item == Items.AIR) {
+                return EMPTY_LONGS;
+            }
+            IdentityHashMap<Item, long[]> map = this.singletons;
+            if (map != null) {
+                long[] hit = map.get(item);
+                if (hit != null) {
+                    return hit;
+                }
+            }
+            long[] res = computeSingletonAtom(item);
+            if (map == null) {
+                map = new IdentityHashMap<>();
+                this.singletons = map;
+            }
+            map.put(item, res);
+            return res;
+        }
+    }
+
+    private static long[] computeSingletonAtom(Item item) {
+        if (item == null || item == Items.AIR) {
+            return EMPTY_LONGS;
+        }
+        Identifier id = BuiltInRegistries.ITEM.getKey(item);
+        if (id == null) {
+            return EMPTY_LONGS;
+        }
+        long h = Xxh64.hash(id.toString());
+        return h == 0L ? EMPTY_LONGS : new long[] { h };
+    }
+
+    private static long[] singletonAtom(Item item, AtomCache cache) {
+        return cache != null ? cache.singleton(item) : computeSingletonAtom(item);
+    }
+
+    static long[] resolveAtoms(SlotDisplay sd, ContextMap ctx) {
+        return resolveAtoms(sd, ctx, null);
+    }
+
+    static long[] resolveAtoms(SlotDisplay sd, ContextMap ctx, AtomCache cache) {
+        if (sd == null || sd instanceof SlotDisplay.Empty) return EMPTY_LONGS;
+        if (sd instanceof SlotDisplay.TagSlotDisplay tsd) {
+            try {
+                net.minecraft.core.HolderSet<Item> hs = tsd.tag();
+                if (hs != null && hs.isBound()) {
+                    int sz = hs.size();
+                    if (sz == 0) return EMPTY_LONGS;
+                    if (sz == 1) {
+                        net.minecraft.core.Holder<Item> h = hs.get(0);
+                        if (h != null && h.isBound()) {
+                            return singletonAtom(h.value(), cache);
+                        }
+                    }
+                }
+            } catch (RuntimeException ignored) {
+                // Fall through to the general resolveForStacks path.
+            }
+        } else if (sd instanceof SlotDisplay.ItemSlotDisplay isd) {
+            try {
+                net.minecraft.core.Holder<Item> h = isd.item();
+                if (h != null && h.isBound()) {
+                    return singletonAtom(h.value(), cache);
+                }
+            } catch (RuntimeException ignored) {
+                // Fall through to the general resolveForStacks path.
+            }
+        }
         List<ItemStack> stacks;
         try {
             stacks = sd.resolveForStacks(ctx);
@@ -429,6 +510,10 @@ final class Mc264VanillaCatalog {
             return EMPTY_LONGS;
         }
         if (stacks == null || stacks.isEmpty()) return EMPTY_LONGS;
+        if (stacks.size() == 1) {
+            ItemStack only = stacks.get(0);
+            return (only == null || only.isEmpty()) ? EMPTY_LONGS : singletonAtom(only.getItem(), cache);
+        }
         LinkedHashSet<Long> set = new LinkedHashSet<>(Math.min(stacks.size() * 2, MAX_ATOMS_PER_SLOT * 2));
         for (ItemStack st : stacks) {
             if (st == null || st.isEmpty()) continue;
