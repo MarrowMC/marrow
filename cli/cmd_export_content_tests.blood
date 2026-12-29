@@ -952,3 +952,80 @@ test "cli_mbtc_tool_changes_validate_and_fuse" {
     let peers_with_opt: [manifest.ModManifest; 3] = [wd_man2, os_man, sb_man2]
     assert fuse_check_mbtc_targets([wd_ok, os_bad, sb_raw], peers_with_opt, [0u32, 1u32, 2u32]) is .Err { .. }
 }
+
+test "cmd_inspect rejects unknown options, extra paths, and missing path" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.Clock.Live,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        // Help flags succeed in plain text.
+        assert cmd_inspect(["inspect", "--help"]) == 0u8
+        assert install_capture_take(out_cap).contains("usage: marrow inspect")
+        assert install_capture_take(err_cap).len() == 0u64
+        assert cmd_inspect(["inspect", "-h"]) == 0u8
+        assert install_capture_take(out_cap).contains("usage: marrow inspect")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        // Missing path in plain and JSON modes.
+        assert cmd_inspect(["inspect"]) == 2u8
+        assert install_capture_take(out_cap).len() == 0u64
+        assert install_capture_take(err_cap).contains("usage: marrow inspect")
+
+        assert cmd_inspect(["inspect", "--json"]) == 2u8
+        let miss_j: str = install_capture_take(out_cap)
+        assert_valid_json_str(miss_j)
+        assert miss_j.starts_with("{\"ok\":false,\"error\":") && miss_j.contains("missing")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        // Unknown option before --json emits JSON on stdout and exits 2 (across .clot, .marrow, .mcnt).
+        assert cmd_inspect(["inspect", "tide.clot", "--contentx", "--json"]) == 2u8
+        let unk_j: str = install_capture_take(out_cap)
+        assert_valid_json_str(unk_j)
+        assert unk_j.starts_with("{\"ok\":false,\"error\":") && unk_j.contains("--contentx")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_inspect(["inspect", "--json", "pack.marrow", "--bogus"]) == 2u8
+        let unk_m: str = install_capture_take(out_cap)
+        assert_valid_json_str(unk_m)
+        assert unk_m.starts_with("{\"ok\":false,\"error\":") && unk_m.contains("--bogus")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_inspect(["inspect", "content.mcnt", "-x", "--json"]) == 2u8
+        let unk_c: str = install_capture_take(out_cap)
+        assert_valid_json_str(unk_c)
+        assert unk_c.contains("-x")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        // Unknown option in plain mode writes to stderr only.
+        assert cmd_inspect(["inspect", "tide.clot", "--contentx"]) == 2u8
+        assert install_capture_take(out_cap).len() == 0u64
+        assert install_capture_take(err_cap).contains("unknown option '--contentx'")
+
+        // Extra positional path rejected in JSON (with trailing --json) and plain modes.
+        assert cmd_inspect(["inspect", "tide.clot", "missing.clot", "--json"]) == 2u8
+        let ext_j: str = install_capture_take(out_cap)
+        assert_valid_json_str(ext_j)
+        assert ext_j.starts_with("{\"ok\":false,\"error\":") && ext_j.contains("missing.clot")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_inspect(["inspect", "tide.clot", "missing.clot"]) == 2u8
+        assert install_capture_take(out_cap).len() == 0u64
+        assert install_capture_take(err_cap).contains("missing.clot")
+
+        // Empty positional path rejected in JSON mode.
+        assert cmd_inspect(["inspect", "", "--json"]) == 2u8
+        let emp_j: str = install_capture_take(out_cap)
+        assert_valid_json_str(emp_j)
+        assert emp_j.starts_with("{\"ok\":false,\"error\":") && emp_j.contains("empty path")
+        assert install_capture_take(err_cap).len() == 0u64
+    }
+}

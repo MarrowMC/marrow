@@ -11927,8 +11927,17 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
             as_json = true
         } else if a == "--content" {
             show_content = true
-        } else if a.len() > 0u64 && a.byte(0u64) != '-' && path.len() == 0u64 {
+        } else if a.len() > 0u64 && a.byte(0u64) == '-' {
+            cli_err_out(want_json, "unknown option '${a}' (run `marrow inspect --help`)")
+            return 2u8
+        } else if a.len() == 0u64 {
+            cli_err_out(want_json, "unexpected empty path argument (run `marrow inspect --help`)")
+            return 2u8
+        } else if path.len() == 0u64 {
             path = a
+        } else {
+            cli_err_out(want_json, "unexpected extra argument '${a}' (expected a single file path)")
+            return 2u8
         }
         i += 1u64
     }
