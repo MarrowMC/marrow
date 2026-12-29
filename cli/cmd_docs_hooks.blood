@@ -229,10 +229,14 @@ priv fn docs_build_hook_catalog() -> Vec<HookDocEntry> {
         let cname: str = dh_ext_const_name_from_fn(cb)
         let params: str = manifest.ext_hook_param_sig(ebit)
         let pcount: u32 = if params.len() == 0u64 { 0u32 } else { 1u32 }
-        let is_mr: bool = emask == manifest.EXT_HOOK_MONSTER_PREVENTS_REST
-        let ret_ty: str = if is_mr { "bool" } else { "()" }
-        let sig: str = if is_mr { "pub fn ${cb}(${params}) -> bool" } else { "pub fn ${cb}(${params})" }
-        let ex: str = if is_mr { "pub fn ${cb}(${params}) -> bool { ev.prevents }" } else { "pub fn ${cb}(${params}) {}" }
+        let req_ret: str = manifest.ext_hook_return_type(ebit)
+        let ret_ty: str = if req_ret.len() > 0u64 { req_ret.clone() } else { "()" }
+        let sig: str = if req_ret.len() > 0u64 { "pub fn ${cb}(${params}) -> ${req_ret}" } else { "pub fn ${cb}(${params})" }
+        let ex: str = if emask == manifest.EXT_HOOK_MONSTER_PREVENTS_REST {
+            "pub fn ${cb}(${params}) -> bool { ev.prevents }"
+        } else {
+            "pub fn ${cb}(${params}) {}"
+        }
         let domain: str = mpf_hook_side_label(
             (emask & manifest.EXT_HOOK_SERVER_MASK) != 0u64,
             (emask & manifest.EXT_HOOK_CLIENT_MASK) != 0u64,
@@ -258,7 +262,7 @@ priv fn docs_build_hook_catalog() -> Vec<HookDocEntry> {
             params: move params
             param_count: pcount
             return_type: move ret_ty
-            return_ignored: !is_mr
+            return_ignored: req_ret.len() == 0u64
             signature: move sig
             example: move ex
             domain: move domain

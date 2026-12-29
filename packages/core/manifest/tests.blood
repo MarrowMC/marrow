@@ -5391,3 +5391,43 @@ test "issue_1996_parallel_terrain_manifest_and_codegen" {
     assert fused.contains("fastgen.on_chunk_surface_worker(tw_ctx)")
     assert !fused.contains("fastgen.on_chunk_carve_worker(tw_ctx)")
 }
+
+test "issue_2334_ext_hook_param_and_return_type_matches_codegen" {
+    let all_caps_str: str = format_caps(CAP_ENGINE_MASK)
+    let typed_count: u32 = 0u32
+    let zero_count: u32 = 0u32
+    let ret_count: u32 = 0u32
+    let ebit: u32 = 0u32
+    while ebit < EXT_HOOK_COUNT {
+        let hname: str = ext_hook_name(ebit)
+        let fname: str = ext_hook_fn_name(ebit)
+        let psig: str = ext_hook_param_sig(ebit)
+        let rsig: str = ext_hook_return_type(ebit)
+        let msrc: str = "Mod { id: \"probe\", version: \"0.1.0\", side: .Both, mc: [\"26.4.1\"], caps: ${all_caps_str}, hooks: [.${hname}], deps: [] }\n"
+        let em: ModManifest = match (try parse_manifest(msrc)) {
+            .Ok { value } => move value,
+            .Err { .. } => { assert false; return },
+        }
+        let shim: str = emit_fused_bmod_shim("fused_pack", "fused_pack", [move em], [0u32], ["probe"])
+        if psig.len() > 0u64 {
+            typed_count += 1u32
+            assert shim.contains("probe.${fname}(ev)") || shim.contains("probe.${fname}(cur_ev)")
+        } else {
+            zero_count += 1u32
+            assert shim.contains("probe.${fname}()")
+        }
+        if rsig.len() > 0u64 {
+            ret_count += 1u32
+            assert rsig == "bool" && ebit == 29u32
+            assert !shim.contains("let _ = probe.${fname}(")
+            assert shim.contains("cur_prevents = provide {")
+        } else {
+            assert shim.contains("let _ = probe.${fname}(")
+        }
+        ebit += 1u32
+    }
+    assert typed_count == 38u32
+    assert zero_count == 7u32
+    assert ret_count == 1u32
+    assert ext_hook_return_type(EXT_HOOK_COUNT) == ""
+}

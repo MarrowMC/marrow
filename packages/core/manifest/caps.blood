@@ -682,6 +682,15 @@ pub fn ext_hook_param_sig(bit: u32) -> str {
     }
 }
 
+/// Returns the required return type for extended hook `bit`, or `""` when the generated
+/// dispatcher discards the return value via `let _ = ...` (conventionally `()`).
+pub fn ext_hook_return_type(bit: u32) -> str {
+    match bit {
+        29u32 => "bool",
+        _ => "",
+    }
+}
+
 /// Returns the required capability bitmask (`CAP_*`) for extended hook `bit` (`0..EXT_HOOK_COUNT`).
 pub fn ext_hook_required_caps(bit: u32) -> u64 {
     match bit {

@@ -15,6 +15,10 @@ pub struct HookFnSig {
     pub arity_zero: bool
     /// Number of top-level parameters in the parameter list.
     pub param_count: u32 = 0u32
+    /// Normalized parameter type strings in source order (prefixed with `mut ` or `move ` when present).
+    pub param_types: Vec<str>
+    /// Normalized return type string after `->`, or `""` when omitted.
+    pub return_type: str = ""
     /// Dotted service names declared inside `needs { ... }` in source order.
     pub needs_svcs: Vec<str>
     /// Byte offset of the opening `{` of the function body in BOM-stripped source (`0` when unknown).
@@ -209,19 +213,120 @@ priv fn mpf_parse_needs_block(src: str, mut pos: u64, mut out: Vec<str>) -> bool
     false
 }
 
-priv fn mpf_count_params(src: str, open_pos: u64) -> u32 {
+priv fn mpf_is_ident_cont(c: u8) -> bool {
+    fuse_cex_is_ident_start(c) || (c >= '0' && c <= '9')
+}
+
+priv fn mpf_normalize_type_span(src: str, start: u64, end: u64) -> str {
+    let lim: u64 = if end < src.len() { end } else { src.len() }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let pos: u64 = start
+    let prev_ident: bool = false
+    let saw_gap: bool = false
+    while pos < lim {
+        let before: u64 = pos
+        pkg_skip_trivia(src, mut pos)
+        if pos > before {
+            saw_gap = true
+        }
+        if pos >= lim {
+            break
+        }
+        let c: u8 = src.byte(pos)
+        let cur_ident: bool = mpf_is_ident_cont(c)
+        if saw_gap && prev_ident && cur_ident {
+            out.push_byte(' ')
+        }
+        out.push_byte(c)
+        prev_ident = cur_ident
+        saw_gap = false
+        pos += 1u64
+    }
+    bytes_to_str_lossy(out)
+}
+
+priv fn mpf_extract_param_type(src: str, start: u64, end: u64) -> str {
+    let lim: u64 = if end < src.len() { end } else { src.len() }
+    let pos: u64 = start
+    pkg_skip_trivia(src, mut pos)
+    if pos >= lim {
+        return ""
+    }
+    let mode_prefix: str = ""
+    if fuse_cex_is_ident_start(src.byte(pos)) {
+        let saved: u64 = pos
+        let first: str = pkg_read_ident(src, mut pos)
+        if first == "mut" || first == "move" {
+            let after_kw: u64 = pos
+            pkg_skip_trivia(src, mut after_kw)
+            if after_kw < lim && src.byte(after_kw) != ':' {
+                mode_prefix = if first == "mut" { "mut " } else { "move " }
+            } else {
+                pos = saved
+            }
+        } else {
+            pos = saved
+        }
+    }
+    let depth: u32 = 0u32
+    let colon_pos: Option<u64> = .None
+    let ty_end: u64 = lim
+    while pos < lim {
+        pkg_skip_trivia(src, mut pos)
+        if pos >= lim {
+            break
+        }
+        if fuse_cex_skip_literal(src, mut pos) {
+            continue
+        }
+        let c: u8 = src.byte(pos)
+        if c == ':' && depth == 0u32 && colon_pos is .None {
+            colon_pos = .Some(pos)
+            pos += 1u64
+        } else if c == '=' && depth == 0u32 && colon_pos is .Some(_) {
+            ty_end = pos
+            break
+        } else if c == '-' && pos + 1u64 < lim && src.byte(pos + 1u64) == '>' {
+            pos += 2u64
+        } else if c == '(' || c == '[' || c == '<' || c == '{' {
+            depth += 1u32
+            pos += 1u64
+        } else if c == ')' || c == ']' || c == '>' || c == '}' {
+            if depth > 0u32 { depth -= 1u32 }
+            pos += 1u64
+        } else {
+            pos += 1u64
+        }
+    }
+    match colon_pos {
+        .None => "",
+        .Some(cp) => {
+            let ty: str = mpf_normalize_type_span(src, cp + 1u64, ty_end)
+            if ty.len() == 0u64 {
+                ""
+            } else if mode_prefix.len() > 0u64 {
+                "${mode_prefix}${ty}"
+            } else {
+                ty
+            }
+        },
+    }
+}
+
+priv fn mpf_parse_param_types(src: str, open_pos: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
     let n: u64 = src.len()
     if open_pos >= n || src.byte(open_pos) != '(' {
-        return 0u32
+        return out
     }
     let pos: u64 = open_pos + 1u64
+    let seg_start: u64 = pos
     let depth: u32 = 0u32
-    let count: u32 = 0u32
     let saw_tok: bool = false
     while pos < n {
         pkg_skip_trivia(src, mut pos)
         if pos >= n {
-            return count
+            return out
         }
         if fuse_cex_skip_literal(src, mut pos) {
             saw_tok = true
@@ -229,15 +334,18 @@ priv fn mpf_count_params(src: str, open_pos: u64) -> u32 {
         }
         let c: u8 = src.byte(pos)
         if c == ')' && depth == 0u32 {
-            if saw_tok { count += 1u32 }
-            return count
+            if saw_tok {
+                out.push(mpf_extract_param_type(src, seg_start, pos))
+            }
+            return out
         }
         if c == ',' && depth == 0u32 {
             if saw_tok {
-                count += 1u32
+                out.push(mpf_extract_param_type(src, seg_start, pos))
                 saw_tok = false
             }
             pos += 1u64
+            seg_start = pos
         } else if c == '(' || c == '[' || c == '<' || c == '{' {
             saw_tok = true
             depth += 1u32
@@ -253,7 +361,42 @@ priv fn mpf_count_params(src: str, open_pos: u64) -> u32 {
             pos += 1u64
         }
     }
-    count
+    out
+}
+
+priv fn mpf_type_matches(actual: str, expected: str) -> bool {
+    if actual == expected {
+        return true
+    }
+    if expected == "Vec<u8>" && actual == "std.Vec<u8>" {
+        return true
+    }
+    false
+}
+
+priv fn mpf_check_callback_types(
+    file_ref: str,
+    line: u64,
+    fname: str,
+    sig: HookFnSig,
+    expected_params: [str],
+    expected_ret: str,
+    expected_sig: str,
+) -> Result<(), str> {
+    let i: u64 = 0u64
+    while i < expected_params.len() {
+        let actual: str = if i < sig.param_types.len() { sig.param_types[i] } else { "" }
+        if !mpf_type_matches(actual, expected_params[i]) {
+            let shown: str = if actual.len() == 0u64 { "<missing type>" } else { actual.clone() }
+            return .Err("${file_ref}:${line}: '${fname}' parameter ${i + 1u64} has type '${shown}', expected '${expected_params[i]}' (expected signature: pub fn ${expected_sig})")
+        }
+        i += 1u64
+    }
+    if expected_ret.len() > 0u64 && !mpf_type_matches(sig.return_type, expected_ret) {
+        let shown_ret: str = if sig.return_type.len() == 0u64 { "()" } else { sig.return_type.clone() }
+        return .Err("${file_ref}:${line}: '${fname}' returns '${shown_ret}', expected '${expected_ret}' (expected signature: pub fn ${expected_sig})")
+    }
+    .Ok(())
 }
 
 priv fn mpf_parse_pub_fn(src: str, after_pub: u64, rel_path: str, line: u64) -> Option<HookFnSig> {
@@ -278,16 +421,20 @@ priv fn mpf_parse_pub_fn(src: str, after_pub: u64, rel_path: str, line: u64) -> 
     let inside: u64 = cur + 1u64
     pkg_skip_trivia(src, mut inside)
     let arity_zero: bool = inside < n && src.byte(inside) == ')'
-    let param_count: u32 = if arity_zero { 0u32 } else { mpf_count_params(src, cur) }
+    let param_types: Vec<str> = if arity_zero { Vec.new<str>() } else { mpf_parse_param_types(src, cur) }
+    let param_count: u32 = param_types.len().to_u32()
     if !mpf_skip_balanced(src, mut cur, '(', ')') {
         return .None
     }
     pkg_skip_trivia(src, mut cur)
+    let return_type: str = ""
     if cur + 1u64 < n && src.byte(cur) == '-' && src.byte(cur + 1u64) == '>' {
         cur += 2u64
+        let ret_start: u64 = cur
         if !mpf_skip_until_clause(src, mut cur, true) {
             return .None
         }
+        return_type = mpf_normalize_type_span(src, ret_start, cur)
     }
     let needs_svcs: Vec<str> = Vec.new<str>()
     while cur < n {
@@ -303,6 +450,8 @@ priv fn mpf_parse_pub_fn(src: str, after_pub: u64, rel_path: str, line: u64) -> 
                 fn_name: move fname
                 arity_zero: arity_zero
                 param_count: param_count
+                param_types: move param_types
+                return_type: move return_type
                 needs_svcs: move needs_svcs
                 body_start: cur
             })
@@ -918,6 +1067,7 @@ pub fn verify_mod_hook_capabilities(mod_dir: str, m: manifest.ModManifest) -> Re
                         if sigs[sidx].param_count != 1u32 {
                             return .Err("${file_ref}:${line}: '${tw_fname}' must take 1 argument: (ctx: marrow.TerrainWorkerContext)")
                         }
+                        mpf_check_callback_types(file_ref, line, tw_fname, sigs[sidx], ["marrow.TerrainWorkerContext"], "", "${tw_fname}(ctx: marrow.TerrainWorkerContext)")?
                         let ni: u64 = 0u64
                         while ni < sigs[sidx].needs_svcs.len() {
                             let svc: str = sigs[sidx].needs_svcs[ni]
@@ -969,6 +1119,8 @@ pub fn verify_mod_hook_capabilities(mod_dir: str, m: manifest.ModManifest) -> Re
             let hname: str = manifest.ext_hook_name(ebit)
             let fname: str = manifest.ext_hook_fn_name(ebit)
             let psig: str = manifest.ext_hook_param_sig(ebit)
+            let rsig: str = manifest.ext_hook_return_type(ebit)
+            let full_sig: str = if rsig.len() > 0u64 { "${fname}(${psig}) -> ${rsig}" } else { "${fname}(${psig})" }
             let want_params: u32 = if psig.len() == 0u64 { 0u32 } else { 1u32 }
             let allowed_side: u64 = manifest.ext_hook_allowed_svc_mask(emask)
             let dispatched: u64 = manifest.caps_to_svc_mask_for_ext_hook(clean_caps, emask)
@@ -978,8 +1130,8 @@ pub fn verify_mod_hook_capabilities(mod_dir: str, m: manifest.ModManifest) -> Re
             )
             match mpf_find_hook_sig(sigs, fname) {
                 .None => {
-                    let hint: str = mpf_missing_fn_hint(mod_dir, fname, "${fname}(${psig})")
-                    return .Err("${manifest_path}: mod '${m.id}' subscribes to '.${hname}' but defines no 'pub fn ${fname}(${psig})' in ${mod_dir}${hint}")
+                    let hint: str = mpf_missing_fn_hint(mod_dir, fname, full_sig)
+                    return .Err("${manifest_path}: mod '${m.id}' subscribes to '.${hname}' but defines no 'pub fn ${full_sig}' in ${mod_dir}${hint}")
                 },
                 .Some(sidx) => {
                     let file_ref: str = mpf_display_path(mod_dir, sigs[sidx].rel_path)
@@ -988,7 +1140,14 @@ pub fn verify_mod_hook_capabilities(mod_dir: str, m: manifest.ModManifest) -> Re
                         if want_params == 0u32 {
                             return .Err("${file_ref}:${line}: '${fname}' must take 0 arguments: ()")
                         }
-                        return .Err("${file_ref}:${line}: '${fname}' must take 1 argument: (${psig})")
+                        let ret_suffix: str = if rsig.len() > 0u64 { " -> ${rsig}" } else { "" }
+                        return .Err("${file_ref}:${line}: '${fname}' must take 1 argument: (${psig})${ret_suffix}")
+                    }
+                    if want_params == 1u32 {
+                        let want_ty: str = mpf_extract_param_type(psig, 0u64, psig.len())
+                        mpf_check_callback_types(file_ref, line, fname, sigs[sidx], [want_ty], rsig, full_sig)?
+                    } else if rsig.len() > 0u64 {
+                        mpf_check_callback_types(file_ref, line, fname, sigs[sidx], [], rsig, full_sig)?
                     }
                     match mpf_check_hook_needs(file_ref, line, fname, hname, side_label, sigs[sidx].needs_svcs, allowed_side, dispatched, m.id, manifest_path) {
                         .Ok { .. } => (),
@@ -1016,6 +1175,7 @@ pub fn verify_mod_hook_capabilities(mod_dir: str, m: manifest.ModManifest) -> Re
                 if sigs[sidx].param_count != 1u32 {
                     return .Err("${file_ref}:${line}: 'on_audio_tick' must take 1 argument: (dt_ms: u32)")
                 }
+                mpf_check_callback_types(file_ref, line, "on_audio_tick", sigs[sidx], ["u32"], "", "on_audio_tick(dt_ms: u32)")?
                 let ni: u64 = 0u64
                 while ni < sigs[sidx].needs_svcs.len() {
                     let svc: str = sigs[sidx].needs_svcs[ni]
@@ -1053,6 +1213,7 @@ pub fn verify_mod_hook_capabilities(mod_dir: str, m: manifest.ModManifest) -> Re
                 if sigs[sidx].param_count != 2u32 {
                     return .Err("${file_ref}:${line}: 'on_job' must take 2 arguments: (kind: u32, input: [u8]) -> Vec<u8>")
                 }
+                mpf_check_callback_types(file_ref, line, "on_job", sigs[sidx], ["u32", "[u8]"], "Vec<u8>", "on_job(kind: u32, input: [u8]) -> Vec<u8>")?
                 let allowed_job: u64 = manifest.job_allowed_svc_mask()
                 let ni: u64 = 0u64
                 while ni < sigs[sidx].needs_svcs.len() {
@@ -1095,6 +1256,7 @@ pub fn verify_mod_hook_capabilities(mod_dir: str, m: manifest.ModManifest) -> Re
                 if sigs[sidx].param_count != 3u32 {
                     return .Err("${file_ref}:${line}: 'on_terrain_preview' must take 3 arguments: (req: marrow.TerrainPreviewReq, cfg: [u8], base: [u8]) -> Vec<u8>")
                 }
+                mpf_check_callback_types(file_ref, line, "on_terrain_preview", sigs[sidx], ["marrow.TerrainPreviewReq", "[u8]", "[u8]"], "Vec<u8>", "on_terrain_preview(req: marrow.TerrainPreviewReq, cfg: [u8], base: [u8]) -> Vec<u8>")?
                 let ni: u64 = 0u64
                 while ni < sigs[sidx].needs_svcs.len() {
                     let svc: str = sigs[sidx].needs_svcs[ni]
@@ -1118,6 +1280,7 @@ pub fn verify_mod_hook_capabilities(mod_dir: str, m: manifest.ModManifest) -> Re
                 if sigs[sidx].param_count != 5u32 {
                     return .Err("${file_ref}:${line}: 'on_service_call' must take 5 arguments: (caller_slot: u32, caller_caps: u64, service_hash: u64, op: u16, req: [u8]) -> Vec<u8>")
                 }
+                mpf_check_callback_types(file_ref, line, "on_service_call", sigs[sidx], ["u32", "u64", "u64", "u16", "[u8]"], "Vec<u8>", "on_service_call(caller_slot: u32, caller_caps: u64, service_hash: u64, op: u16, req: [u8]) -> Vec<u8>")?
                 let ni: u64 = 0u64
                 while ni < sigs[sidx].needs_svcs.len() {
                     let svc: str = sigs[sidx].needs_svcs[ni]
@@ -3209,5 +3372,165 @@ test "issue_2238_mod_preflight_client_hook_server_only_ops" {
         mpf_write_case(d_fp, ".WorldRead", ".ClientTick",
             "namespace demo\npriv fn shared_helper(is_srv: bool) needs { marrow.WorldRead } {\n    if is_srv { let _ = marrow.WorldRead.terrain_preview_info(0i32) }\n}\npub fn on_client_tick() needs { marrow.WorldRead } {\n    // marrow.WorldRead.terrain_preview_info(0i32)\n    let _s: str = \"WorldRead.terrain_preview_info(0i32)\"\n    let _r: str = r\"marrow.WorldRead.terrain_preview_info(0i32)\"\n    let _ = foo_WorldRead.terrain_preview_info(0i32)\n    let _ = WorldRead.terrain_preview_info_extra(0i32)\n    let _ = other.WorldRead.terrain_preview_info(0i32)\n    let _ = other.marrow.WorldRead.terrain_preview_info(0i32)\n    let _ = WorldRead.terrain_preview_info\n    shared_helper(false)\n}\ntest \"inline_test_ignored\" {\n    let _ = marrow.WorldRead.terrain_preview_info(0i32)\n}\n")
         assert check_mod_dir_manifest_hooks(d_fp) is .Ok { .. }
+    }
+}
+
+test "issue_2334_preflight_validates_typed_hook_signatures" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, sys.SysC } {
+        let base: str = temp_stage_dir("mpf-2334", std.sys.Clock.now())
+        fs_remove_tree_quiet(base)
+        let cleanup: str = base.clone()
+        defer fs_remove_tree_quiet(cleanup)
+
+        let all_caps_raw: str = manifest.format_caps(manifest.CAP_ENGINE_MASK)
+        // Strip surrounding '[' and ']' for mpf_write_case.
+        let all_caps: str = all_caps_raw[1u64..all_caps_raw.len() - 1u64].clone()
+
+        // 1. Exhaustively verify all 38 typed extended hooks accept the exact signature
+        //    and reject wrong param type (u32), 0-arg, 2-arg, mut passing mode, and unqualified type.
+        let typed_seen: u32 = 0u32
+        let ebit: u32 = 0u32
+        while ebit < manifest.EXT_HOOK_COUNT {
+            let psig: str = manifest.ext_hook_param_sig(ebit)
+            if psig.len() > 0u64 {
+                typed_seen += 1u32
+                let hname: str = manifest.ext_hook_name(ebit)
+                let fname: str = manifest.ext_hook_fn_name(ebit)
+                let rsig: str = manifest.ext_hook_return_type(ebit)
+                let want_ty: str = mpf_extract_param_type(psig, 0u64, psig.len())
+                let ret_part: str = if rsig.len() > 0u64 { " -> ${rsig}" } else { "" }
+                let body: str = if rsig == "bool" { " { false }" } else { " {}" }
+
+                let d_ok: str = pjoin(base, "ok-${ebit}")
+                mpf_write_case(d_ok, all_caps, ".${hname}", "namespace demo\npub fn ${fname}(_ev: ${want_ty})${ret_part}${body}\n")
+                assert check_mod_dir_manifest_hooks(d_ok) is .Ok { .. }
+
+                let d_bad: str = pjoin(base, "bad-${ebit}")
+                mpf_write_case(d_bad, all_caps, ".${hname}", "namespace demo\npub fn ${fname}(ev: u32)${ret_part}${body}\n")
+                match check_mod_dir_manifest_hooks(d_bad) {
+                    .Ok { .. } => assert false,
+                    .Err { error } => {
+                        assert error.contains("lib.blood:2:")
+                        assert error.contains("'${fname}'")
+                        assert error.contains("'u32'")
+                        assert error.contains("'${want_ty}'")
+                        assert !error.contains("fused_pack")
+                    },
+                }
+
+                let d_a0: str = pjoin(base, "a0-${ebit}")
+                mpf_write_case(d_a0, all_caps, ".${hname}", "namespace demo\npub fn ${fname}()${ret_part}${body}\n")
+                assert check_mod_dir_manifest_hooks(d_a0) is .Err { .. }
+
+                let d_a2: str = pjoin(base, "a2-${ebit}")
+                mpf_write_case(d_a2, all_caps, ".${hname}", "namespace demo\npub fn ${fname}(_ev: ${want_ty}, _x: u32)${ret_part}${body}\n")
+                assert check_mod_dir_manifest_hooks(d_a2) is .Err { .. }
+            }
+            ebit += 1u32
+        }
+        assert typed_seen == 38u32
+
+        // 2. Formatting (multiline, comments, trailing comma), mut/move mode, unqualified type, and discarded return.
+        let d_fmt: str = pjoin(base, "pd-fmt")
+        mpf_write_case(d_fmt, ".WorldRead", ".PlayerDeath", "namespace demo\npub fn on_player_death(\n    // comment\n    _ev : marrow . PlayerDeathEvent ,\n) -> bool { true }\n")
+        assert check_mod_dir_manifest_hooks(d_fmt) is .Ok { .. }
+
+        let d_mut: str = pjoin(base, "pd-mut")
+        mpf_write_case(d_mut, ".WorldRead", ".PlayerDeath", "namespace demo\npub fn on_player_death(mut ev: marrow.PlayerDeathEvent) {}\n")
+        match check_mod_dir_manifest_hooks(d_mut) {
+            .Ok { .. } => assert false,
+            .Err { error } => assert error.contains("'mut marrow.PlayerDeathEvent'") && error.contains("'marrow.PlayerDeathEvent'"),
+        }
+
+        let d_unq: str = pjoin(base, "pd-unq")
+        mpf_write_case(d_unq, ".WorldRead", ".PlayerDeath", "namespace demo\npub fn on_player_death(ev: PlayerDeathEvent) {}\n")
+        match check_mod_dir_manifest_hooks(d_unq) {
+            .Ok { .. } => assert false,
+            .Err { error } => assert error.contains("'PlayerDeathEvent'") && error.contains("'marrow.PlayerDeathEvent'"),
+        }
+
+        // 3. .MonsterPreventsRest requires -> bool (rejects omitted unit, explicit (), and u32).
+        let d_mr_unit: str = pjoin(base, "mr-unit")
+        mpf_write_case(d_mr_unit, ".WorldWrite", ".MonsterPreventsRest", "namespace demo\npub fn on_monster_prevents_rest(ev: marrow.MonsterRestEvent) { let _ = ev }\n")
+        match check_mod_dir_manifest_hooks(d_mr_unit) {
+            .Ok { .. } => assert false,
+            .Err { error } => {
+                assert error.contains("lib.blood:2:")
+                assert error.contains("'on_monster_prevents_rest'")
+                assert error.contains("returns '()', expected 'bool'")
+                assert error.contains("pub fn on_monster_prevents_rest(ev: marrow.MonsterRestEvent) -> bool")
+            },
+        }
+        let d_mr_u32: str = pjoin(base, "mr-u32")
+        mpf_write_case(d_mr_u32, ".WorldWrite", ".MonsterPreventsRest", "namespace demo\npub fn on_monster_prevents_rest(_ev: marrow.MonsterRestEvent) -> u32 { 0u32 }\n")
+        match check_mod_dir_manifest_hooks(d_mr_u32) {
+            .Ok { .. } => assert false,
+            .Err { error } => assert error.contains("returns 'u32', expected 'bool'"),
+        }
+        let d_mr_miss: str = pjoin(base, "mr-miss")
+        mpf_write_case(d_mr_miss, ".WorldWrite", ".MonsterPreventsRest", "namespace demo\n")
+        match check_mod_dir_manifest_hooks(d_mr_miss) {
+            .Ok { .. } => assert false,
+            .Err { error } => assert error.contains("pub fn on_monster_prevents_rest(ev: marrow.MonsterRestEvent) -> bool"),
+        }
+
+        // 4. parallel_terrain worker, .AudioTick, on_job, on_terrain_preview, and on_service_call.
+        let d_tw: str = pjoin(base, "tw-bad")
+        assert fs_mkdir_all(d_tw)
+        assert fs_write_text(pjoin(d_tw, "package.blood"), "Package { name: \"tw\", caps: [], unloaded: [\"marrow.blood\"], deps: [] }\n")
+        assert fs_write_text(pjoin(d_tw, "marrow.blood"), "Mod { id: \"tw\", version: \"0.1.0\", side: .Server, caps: [.Gen, .WorldWrite], hooks: [.ChunkNoise], parallel_terrain: true }\n")
+        assert fs_write_text(pjoin(d_tw, "lib.blood"), "namespace tw\npub fn on_chunk_noise_worker(_ctx: u32) {}\n")
+        match check_mod_dir_manifest_hooks(d_tw) {
+            .Ok { .. } => assert false,
+            .Err { error } => assert error.contains("'on_chunk_noise_worker'") && error.contains("'marrow.TerrainWorkerContext'"),
+        }
+
+        let d_at: str = pjoin(base, "at-bad")
+        mpf_write_case(d_at, ".Audio", ".AudioTick", "namespace demo\npub fn on_audio_tick(_dt: u64) {}\n")
+        assert check_mod_dir_manifest_hooks(d_at) is .Err { .. }
+
+        let d_jb: str = pjoin(base, "jb-bad")
+        mpf_write_case(d_jb, "", "", "namespace demo\npub fn on_job(_k: u32, _in: [u8]) -> u32 { 0u32 }\n")
+        assert fs_write_text(pjoin(d_jb, "marrow.blood"), "Mod { id: \"demo\", version: \"0.1.0\", has_jobs: true }\n")
+        assert check_mod_dir_manifest_hooks(d_jb) is .Err { .. }
+        assert fs_write_text(pjoin(d_jb, "lib.blood"), "namespace demo\npub fn on_job(_k: u32, _in: [u8]) -> std.Vec<u8> { [] }\n")
+        assert check_mod_dir_manifest_hooks(d_jb) is .Ok { .. }
+
+        let d_tp: str = pjoin(base, "tp-bad")
+        mpf_write_case(d_tp, ".Gen", "", "namespace demo\npub fn on_terrain_preview(_r: u32, _c: [u8], _b: [u8]) -> Vec<u8> { [] }\n")
+        assert fs_write_text(pjoin(d_tp, "marrow.blood"), "Mod { id: \"demo\", version: \"0.1.0\", caps: [.Gen], terrain_preview: true }\n")
+        assert check_mod_dir_manifest_hooks(d_tp) is .Err { .. }
+
+        let d_sv: str = pjoin(base, "sv-bad")
+        mpf_write_case(d_sv, "", "", "namespace demo\npub fn on_service_call(_s: u32, _c: u64, _h: u64, _op: u32, _req: [u8]) -> Vec<u8> { [] }\n")
+        assert fs_write_text(pjoin(d_sv, "marrow.blood"), "Mod { id: \"demo\", version: \"0.1.0\", has_services: true }\n")
+        assert check_mod_dir_manifest_hooks(d_sv) is .Err { .. }
+        assert fs_write_text(pjoin(d_sv, "lib.blood"), "namespace demo\npub fn on_service_call(_s: u32, _c: u64, _h: u64, _op: u16, _req: [u8]) -> Vec<u8> { [] }\n")
+        assert check_mod_dir_manifest_hooks(d_sv) is .Ok { .. }
+
+        // 5. Exact #2334 `coral` repro through `cmd_check --strict-wiring --blood --json`.
+        let coral: str = pjoin(base, "coral")
+        let db_dir: str = pjoin(base, "cache")
+        assert fs_mkdir_all(coral)
+        assert fs_write_text(pjoin(coral, "package.blood"), "Package { name: \"coral\", caps: [], unloaded: [\"marrow.blood\"], deps: [Dep { name: \"marrow\", caps: [] }] }\n")
+        assert fs_write_text(pjoin(coral, "marrow.blood"), "Mod { id: \"coral\", name: \"Coral\", version: \"0.1.0\", sdk: \"^0.3.23\", side: .Both, mc: [\"26.4.1\"], caps: [.WorldRead], hooks: [.PlayerDeath], deps: [] }\n")
+        assert fs_write_text(pjoin(coral, "lib.blood"), "namespace coral\n\npub fn on_player_death(ev: u32) needs { marrow.Core } { let _ = ev }\n")
+
+        let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+            std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+        defer std.sync.Shared.release_mutex(move out_cap)
+        let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+            std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+        defer std.sync.Shared.release_mutex(move err_cap)
+        provide { InstallCaptureStdio(out_cap, err_cap) } {
+            assert cmd_check(["check", coral.clone(), "--strict-wiring", "--blood", "--db", db_dir.clone(), "--json"]) == 1u8
+            let j: str = install_capture_take(out_cap).trim().clone()
+            assert !j.contains("\n") && is_valid_json_text(j)
+            assert j.contains("\"ok\":false")
+            assert j.contains("lib.blood:3:")
+            assert j.contains("on_player_death")
+            assert j.contains("marrow.PlayerDeathEvent")
+            assert !j.contains("fused_pack")
+        }
     }
 }
