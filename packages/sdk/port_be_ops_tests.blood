@@ -1723,3 +1723,39 @@ test "issue_2497_sim_redstone_set_clears_and_replaces_sided_output" {
         assert WorldRead.redstone_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_NONE) == (15u8, 15u8)
     }
 }
+
+test "issue_2502_sim_port_slot_get_reads_container_fixtures" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    let iron: u64 = std.hash.xxh64("minecraft:iron_ingot", 0u64)
+
+    sim_set_container(s, 0i32, 1i32, 64i32, 1i32, 27u32, CONTAINER_FLAG_CAN_OPEN, "")
+    sim_set_container(s, 0i32, 2i32, 64i32, 1i32, 3u32, CONTAINER_FLAG_CAN_OPEN | CONTAINER_FLAG_IS_SIDED, "")
+    sim_set_container(s, 0i32, 3i32, 64i32, 1i32, 27u32, CONTAINER_FLAG_CAN_OPEN, "minecraft:chests/simple_dungeon")
+    sim_set_container_slot(s, 0i32, 3i32, 64i32, 1i32, 0u16, StackHandle { key: resource.key_from_bits(iron), amount: 5i64, aux_val: 0u64 }, "Iron Ingot", 64i64, true, true)
+
+    provide { SimHost(s) } {
+        assert WorldWrite.storage_transfer_ex(0i32, 1i32, 64i32, 1i32, prim.FACE_UP, 3u16, iron, 7u32, 8i64, 0u16, false).moved == 8i64
+        assert WorldWrite.storage_transfer_ex(0i32, 2i32, 64i32, 1i32, prim.FACE_UP, 0u16, iron, 0u32, 4i64, 0u16, false).moved == 4i64
+    }
+    sim_advance_frame(s)
+    provide { SimHost(s) } {
+        let want: StackHandle = StackHandle { key: resource.key_from_bits(iron), amount: 8i64, aux_val: 7u64 }
+        assert WorldRead.port_slot_count(0i32, 1i32, 64i32, 1i32, prim.FACE_UP) == 27u32
+        assert WorldRead.container_slot_get(0i32, 1i32, 64i32, 1i32, 3u16) == want
+        assert WorldRead.port_slot_get(0i32, 1i32, 64i32, 1i32, prim.FACE_UP, 3u16) == want
+        assert WorldRead.port_slot_get(0i32, 1i32, 64i32, 1i32, prim.FACE_NONE, 3u16) == want
+        assert stack_handle_is_empty(WorldRead.port_slot_get(0i32, 1i32, 64i32, 1i32, 99u8, 3u16))
+        assert stack_handle_is_empty(WorldRead.port_slot_get(0i32, 1i32, 64i32, 1i32, prim.FACE_UP, 27u16))
+
+        // Sided container requires a real face 0..=5; FACE_NONE reads empty.
+        assert WorldRead.port_slot_get(0i32, 2i32, 64i32, 1i32, prim.FACE_UP, 0u16).amount == 4i64
+        assert stack_handle_is_empty(WorldRead.port_slot_get(0i32, 2i32, 64i32, 1i32, prim.FACE_NONE, 0u16))
+
+        // Unopened loot container stays opaque until unpacked.
+        assert stack_handle_is_empty(WorldRead.port_slot_get(0i32, 3i32, 64i32, 1i32, prim.FACE_UP, 0u16))
+        assert WorldWrite.container_unpack_loot(0i32, 3i32, 64i32, 1i32, 0u32)
+        assert WorldRead.port_slot_get(0i32, 3i32, 64i32, 1i32, prim.FACE_UP, 0u16).amount == 5i64
+    }
+}

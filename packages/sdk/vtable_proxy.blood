@@ -6341,6 +6341,23 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn port_slot_get(dim: i32, x: i32, y: i32, z: i32, face: u8, slot: u16) -> StackHandle {
         std.sync.Shared.with_mutex<SimState, StackHandle>(s, |mut st: SimState| -> StackHandle {
+            if !port_be_valid_face(face) {
+                return stack_handle_empty()
+            }
+            if spbe_find_container(st.port_be, dim, x, y, z) is .Some(cidx) {
+                let fl: u32 = st.port_be.containers[cidx].flags
+                if (fl & CONTAINER_FLAG_HAS_LOOT_TABLE) != 0u32 {
+                    return stack_handle_empty()
+                }
+                if (fl & CONTAINER_FLAG_IS_SIDED) != 0u32 && face == prim.FACE_NONE {
+                    return stack_handle_empty()
+                }
+                let si: u64 = slot.to_u64()
+                if si >= st.port_be.containers[cidx].slots.len() {
+                    return stack_handle_empty()
+                }
+                return st.port_be.containers[cidx].slots[si].stack
+            }
             let .Some(idx) = find_port_idx(st, dim, x, y, z, face) else {
                 return stack_handle_empty()
             }
