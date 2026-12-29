@@ -11360,6 +11360,11 @@ priv fn e2e_register_block_probes(
         .Err(msg) => .Err("POST /probe failed: ${msg}"),
         .Ok((resp, _ct)) => {
             if resp.status != 200u32 {
+                let raw_err: str = slice_to_str_lossy(resp.body.view_of()).trim()
+                if raw_err.len() > 0u64 {
+                    let clipped: str = if raw_err.len() > 256u64 { raw_err[0u64..raw_err.floor_char_boundary(256u64)].clone() } else { raw_err }
+                    return .Err("POST /probe returned HTTP ${resp.status}: ${clipped}")
+                }
                 return .Err("POST /probe returned HTTP ${resp.status}")
             }
             let j: u64 = 0u64

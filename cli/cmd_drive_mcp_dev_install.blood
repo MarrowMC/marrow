@@ -135,7 +135,7 @@ priv fn is_valid_json_number(s: str) -> bool {
     i == n
 }
 
-priv const DRIVE_USAGE: str = "usage: marrow drive <state|tree|act|wait|shot|bench|logs|events|bindings|client-trace|sections|cmd|chat|local-msg|look|goto|place|interact> [args...] [--game-dir <dir>] [--json]"
+priv const DRIVE_USAGE: str = "usage: marrow drive <state|tree|act|wait|shot|bench|logs|events|bindings|client-trace|sections|probe|cmd|chat|local-msg|look|goto|place|interact> [args...] [--game-dir <dir>] [--json]"
 
 priv fn drive_verb_usage(verb: str) -> Option<str> {
     if verb == "state" {
@@ -160,6 +160,8 @@ priv fn drive_verb_usage(verb: str) -> Option<str> {
         .Some("usage: marrow drive client-trace [read|arm|stop|clear] [--since <seq>] [--game-dir <dir>] [--json]")
     } else if verb == "sections" {
         .Some("usage: marrow drive sections <cx> <cz> [<sx> <sz>] [--dim <id>] [--section-y <y>] [--game-dir <dir>] [--json]")
+    } else if verb == "probe" {
+        .Some("usage: marrow drive probe [status | add <blocks-json> | replace <blocks-json> | release <blocks-json> | clear] [--expected-gen <n>] [--game-dir <dir>] [--json]")
     } else if verb == "cmd" {
         .Some("usage: marrow drive cmd <slash-cmd> [--no-wait] [--timeout-ms <ms>] [--game-dir <dir>] [--json]")
     } else if verb == "chat" {
@@ -560,7 +562,7 @@ pub fn is_valid_drive_verb(verb: str) -> bool {
         || verb == "bench"
         || verb == "logs"
         || verb == "events"
-        || verb == "bindings" || verb == "client-trace" || verb == "sections"
+        || verb == "bindings" || verb == "client-trace" || verb == "sections" || verb == "probe"
         || verb == "cmd"
         || verb == "chat"
         || verb == "local-msg"
@@ -1237,6 +1239,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
     let max_bytes_opt: Option<str> = .None
     let dim_opt: Option<str> = .None
     let section_y_opt: Option<str> = .None
+    let expected_gen_opt: Option<str> = .None
     let key_filters: Vec<str> = Vec.new<str>()
     let timeout_ms: u32 = 5000u32
     let timeout_set: bool = false
@@ -1265,6 +1268,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
             || a == "--max-bytes"
             || a == "--dim"
             || a == "--section-y"
+            || a == "--expected-gen"
             || a == "--key"
         {
             if i + 1u64 >= args.len() {
@@ -1345,6 +1349,9 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
             } else if a == "--section-y" {
                 if section_y_opt is .Some { return .Err("duplicate --section-y flag") }
                 section_y_opt = .Some(move v)
+            } else if a == "--expected-gen" {
+                if expected_gen_opt is .Some { return .Err("duplicate --expected-gen flag") }
+                expected_gen_opt = .Some(move v)
             } else if a == "--key" {
                 key_filters.push(move v)
             } else {
@@ -1425,6 +1432,9 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
     if section_y_opt is .Some && sub != "sections" {
         return .Err("--section-y is only valid with 'marrow drive sections'")
     }
+    if expected_gen_opt is .Some && sub != "probe" {
+        return .Err("--expected-gen is only valid with 'marrow drive probe'")
+    }
 
     let method: str = "GET"
     let path: str = "/state"
@@ -1482,6 +1492,41 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
         path = match build_bench_query_path(frames_u, since_u, until_u, bench_detail) {
             .Ok { value } => move value,
             .Err { error } => return .Err(move error),
+        }
+    } else if sub == "probe" {
+        let eg_u: Option<u64> = match expected_gen_opt {
+            .None => .None,
+            .Some(gs) => match parse_strict_u64_dec(gs) {
+                .Some(gv) => .Some(gv),
+                .None => return .Err("invalid --expected-gen value '${gs}' (expected non-negative integer)"),
+            },
+        }
+        let op: str = if pos.len() == 0u64 { "status" } else { pos[0u64].clone() }
+        if op == "status" {
+            if pos.len() > 1u64 {
+                return .Err("unexpected argument '${pos[1u64]}' for 'marrow drive probe status'")
+            }
+            if eg_u is .Some(_) {
+                return .Err("--expected-gen is not valid with 'marrow drive probe status'")
+            }
+            method = "GET"
+            path = "/probe"
+        } else if op == "clear" {
+            if pos.len() > 1u64 {
+                return .Err("unexpected argument '${pos[1u64]}' for 'marrow drive probe clear'")
+            }
+            method = "POST"
+            path = "/probe"
+            body = build_probe_post_body("clear", "[]", eg_u)?
+        } else if op == "add" || op == "replace" || op == "release" {
+            if pos.len() != 2u64 {
+                return .Err("usage: marrow drive probe ${op} <blocks-json-array> [--expected-gen <n>] [--game-dir <dir>] [--json]")
+            }
+            method = "POST"
+            path = "/probe"
+            body = build_probe_post_body(op, pos[1u64], eg_u)?
+        } else {
+            return .Err("unknown probe action '${op}' (expected status, add, replace, release, or clear)")
         }
     } else if sub == "sections" {
         if pos.len() != 2u64 && pos.len() != 4u64 {
@@ -6180,6 +6225,86 @@ priv fn mcp_push_rendered_sections_output_schema(mut b: std.bytes.Bytes) {
     b.push_str("},\"required\":[\"available\",\"status\",\"frame\",\"epoch\",\"dim_match\",\"ready_count\",\"covered_count\",\"total_count\",\"columns\"],\"additionalProperties\":true}")
 }
 
+priv fn build_probe_post_body(action: str, blocks_raw: str, expected_gen: Option<u64>) -> Result<str, str> {
+    let bb: [u8] = blocks_raw
+    let trimmed: [u8] = trim_ascii_json_ws(bb)
+    let bc: std.json.Cursor = std.json.Cursor.new(trimmed)
+    let is_arr: bool = try {
+        bc.kind()? == .Array && bc.raw()?.len() == trimmed.len()
+    } catch { std.json.Bad { .. } => false }
+    if !is_arr {
+        return .Err("blocks must be a single valid JSON array (for example '[[0,64,0]]')")
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64 + trimmed.len())
+    out.push_byte('{')
+    let has_f: bool = false
+    if action == "replace" || action == "clear" {
+        out.push_str("\"replace\":true")
+        has_f = true
+    } else if action == "release" {
+        out.push_str("\"remove\":true")
+        has_f = true
+    }
+    if expected_gen is .Some(eg) {
+        if has_f { out.push_byte(',') }
+        out.push_str("\"expected_gen\":")
+        out.push_u64(eg)
+        has_f = true
+    }
+    if has_f { out.push_byte(',') }
+    out.push_str("\"blocks\":")
+    out.push_bytes(trimmed)
+    out.push_byte('}')
+    .Ok(bytes_to_str_lossy(out))
+}
+
+priv fn mcp_build_probe_request(args_raw: str) -> Result<(str, str, str), str> {
+    let args_bytes: [u8] = args_raw
+    let ac: std.json.Cursor = std.json.Cursor.new(args_bytes)
+    let action: str = match (try { ac.get_field("action")? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.action: malformed JSON") }) {
+        .None => "status",
+        .Some(fc) => try { fc.as_str()? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.action: expected string") },
+    }
+    let eg: Option<u64> = mcp_get_opt_u64_arg(ac, "expected_gen")?
+    if action == "status" {
+        return .Ok(("GET", "/probe", ""))
+    }
+    if action == "clear" {
+        let body: str = match build_probe_post_body("clear", "[]", eg) {
+            .Ok { value } => move value,
+            .Err { error } => return .Err("Invalid params.arguments: ${error}"),
+        }
+        return .Ok(("POST", "/probe", move body))
+    }
+    if action == "add" || action == "replace" || action == "release" {
+        let .Some(bc) = (try { ac.get_field("blocks")? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.blocks: malformed JSON") }) else {
+            return .Err("Invalid params.arguments.blocks: required JSON array for action '${action}'")
+        }
+        let raw_b: [u8] = try { bc.raw()? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.blocks: expected JSON array") }
+        let body: str = match build_probe_post_body(action, slice_to_str_lossy(raw_b), eg) {
+            .Ok { value } => move value,
+            .Err { error } => return .Err("Invalid params.arguments.blocks: ${error}"),
+        }
+        return .Ok(("POST", "/probe", move body))
+    }
+    .Err("Invalid params.arguments.action: expected status, add, replace, release, or clear")
+}
+
+priv fn mcp_push_probe_output_schema(mut b: std.bytes.Bytes) {
+    b.push_str(",\"outputSchema\":{\"type\":\"object\",\"description\":\"${MCP_UNTRUSTED_SCHEMA_DESC}\",\"properties\":{")
+    b.push_str("\"ok\":{\"type\":\"boolean\"},")
+    b.push_str("\"count\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"added\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"removed\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"remaining\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"max\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"gen\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"sampled_gen\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"pending\":{\"type\":\"boolean\"},")
+    b.push_str("\"sampled_tick\":{\"type\":[\"integer\",\"null\"]}")
+    b.push_str("},\"required\":[\"ok\",\"count\",\"remaining\",\"max\",\"gen\",\"pending\"],\"additionalProperties\":true}")
+}
+
 priv fn mcp_push_client_trace_output_schema(mut b: std.bytes.Bytes) {
     b.push_str(",\"outputSchema\":{\"type\":\"object\",\"description\":\"${MCP_UNTRUSTED_SCHEMA_DESC}\",\"properties\":{")
     b.push_str("\"ok\":{\"type\":\"boolean\"},")
@@ -6428,6 +6553,12 @@ priv fn mcp_tools_list_json_with_opts(dialect: McpDialect, read_only: bool) -> s
         mcp_push_tool_sep(mut b, mut first)
         b.push_str("{\"name\":\"mc_rendered_sections\",\"description\":\"Read a bounded (up to 16x16) compiled and faded-in client chunk-section mask rectangle from the latest MRS2 snapshot (GET /rendered-sections). Never loads chunks or blocks the render thread. Encodes full u64 column masks losslessly as 0x-prefixed 16-digit hex strings in mask_hex and distinguishes compiled, pending, outside, outside_y, and unavailable (including dim_mismatch).\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"required\":[\"cx\",\"cz\"],\"properties\":{\"cx\":{\"type\":\"integer\",\"description\":\"Origin chunk X coordinate.\"},\"cz\":{\"type\":\"integer\",\"description\":\"Origin chunk Z coordinate.\"},\"sx\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16,\"default\":1,\"description\":\"Width in chunk columns (1..16).\"},\"sz\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16,\"default\":1,\"description\":\"Depth in chunk columns (1..16).\"},\"dim\":{\"type\":\"integer\",\"description\":\"Optional expected dimension ID (returns status=dim_mismatch when the snapshot is from another dimension).\"},\"section_y\":{\"type\":\"integer\",\"description\":\"Optional target section Y coordinate to evaluate section_ready.\"}}}")
         if with_out { mcp_push_rendered_sections_output_schema(mut b) }
+        b.push_byte('}')
+    }
+    if !read_only || mcp_tool_is_read_only("mc_probe") {
+        mcp_push_tool_sep(mut b, mut first)
+        b.push_str("{\"name\":\"mc_probe\",\"description\":\"Inspect, add, selectively release, replace, or clear bounded live block-state probe registrations (GET/POST /probe, max 256 distinct (dim, x, y, z) positions). Default add is non-destructive; release removes only the listed positions without clearing other observers; pass expected_gen to guard against concurrent changes (HTTP 409 probe_gen_mismatch). Read-only observers can read existing probe snapshots and readiness via mc_state.\",\"annotations\":{\"readOnlyHint\":false},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"status\",\"add\",\"replace\",\"release\",\"clear\"],\"default\":\"status\",\"description\":\"Probe action (default status).\"},\"blocks\":{\"type\":\"array\",\"maxItems\":256,\"description\":\"Array of [x,y,z] tuples or {dim,pos:[x,y,z]} objects (required for add, replace, and release).\"},\"expected_gen\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Optional optimistic-concurrency guard matching the current probe generation.\"}}}")
+        if with_out { mcp_push_probe_output_schema(mut b) }
         b.push_byte('}')
     }
     if !read_only || mcp_tool_is_read_only("mc_client_trace") {
@@ -7050,6 +7181,15 @@ priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, 
     } else if tname == "mc_rendered_sections" {
         path = match mcp_build_rendered_sections_path(args_raw) {
             .Ok { value } => move value,
+            .Err { error } => return .Err(move error),
+        }
+    } else if tname == "mc_probe" {
+        match mcp_build_probe_request(args_raw) {
+            .Ok { value: (pm, pp, pb) } => {
+                method = move pm
+                path = move pp
+                body = move pb
+            },
             .Err { error } => return .Err(move error),
         }
     } else if tname == "mc_client_trace" {
@@ -9588,7 +9728,7 @@ test "cli_issue_2311_mcp_act_and_wait_schemas_and_forwarding" {
     let raw_b: [u8] = raw
     let .Ok { value: doc } = car_parse_json_doc(raw_b) else { assert false; return }
     let .Some(tools_arr) = doc.root().get("tools") else { assert false; return }
-    assert tools_arr.is_array() && tools_arr.len() == 11u64
+    assert tools_arr.is_array() && tools_arr.len() == 12u64
 
     // 1. mc_act advertises every core (16) and bot/world/driver (30) action type in type.enum.
     let .Some(act_tool) = mcp_test_find_tool(tools_arr, "mc_act") else { assert false; return }
@@ -10906,6 +11046,39 @@ test "cli_issue_3335_screenshot_explicit_crop_dim_validation" {
     assert validate_screenshot_png_dims("not a png", .Some((40u32, 50u32))) is .Err
 }
 
+test "cli_issue_3570_drive_probe_and_mc_probe" {
+    match parse_drive_args(["drive", "probe"], ".") {
+        .Ok { value } => assert value.method == "GET" && value.path == "/probe",
+        .Err { .. } => assert false,
+    }
+    match parse_drive_args(["drive", "probe", "add", "[[0,64,0]]"], ".") {
+        .Ok { value } => assert value.method == "POST" && value.path == "/probe" && value.body == "{\"blocks\":[[0,64,0]]}",
+        .Err { .. } => assert false,
+    }
+    match parse_drive_args(["drive", "probe", "release", "[[0,64,0]]", "--expected-gen", "3"], ".") {
+        .Ok { value } => assert value.body == "{\"remove\":true,\"expected_gen\":3,\"blocks\":[[0,64,0]]}",
+        .Err { .. } => assert false,
+    }
+    match parse_drive_args(["drive", "probe", "replace", "[[1,64,2]]", "--expected-gen", "4"], ".") {
+        .Ok { value } => assert value.body == "{\"replace\":true,\"expected_gen\":4,\"blocks\":[[1,64,2]]}",
+        .Err { .. } => assert false,
+    }
+    match parse_drive_args(["drive", "probe", "clear"], ".") {
+        .Ok { value } => assert value.body == "{\"replace\":true,\"blocks\":[]}",
+        .Err { .. } => assert false,
+    }
+    assert parse_drive_args(["drive", "probe", "add", "{}"], ".") is .Err
+    assert parse_drive_args(["drive", "probe", "status", "--expected-gen", "1"], ".") is .Err
+    assert parse_drive_args(["drive", "state", "--expected-gen", "1"], ".") is .Err
+    assert !mcp_tool_is_read_only("mc_probe")
+    match mcp_build_tool_request("mc_probe", "{\"action\":\"release\",\"blocks\":[[0,64,0]],\"expected_gen\":2}") {
+        .Ok { value } => assert value.method == "POST" && value.path == "/probe" && value.body == "{\"remove\":true,\"expected_gen\":2,\"blocks\":[[0,64,0]]}",
+        .Err { .. } => assert false,
+    }
+    assert mcp_build_tool_request("mc_probe", "{\"action\":\"add\"}") is .Err
+    assert mcp_build_tool_request("mc_probe", "{\"action\":\"nope\"}") is .Err
+}
+
 test "cli_issue_2349_mcp_protocol_negotiation_and_structured_content" {
     // 1. Version negotiation across 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25, future, and missing/invalid.
     assert mcp_negotiate_dialect("") == .V2024_11_05
@@ -10957,8 +11130,8 @@ test "cli_issue_2349_mcp_protocol_negotiation_and_structured_content" {
         let list_b: [u8] = list_raw
         let .Ok { value: doc } = car_parse_json_doc(list_b) else { assert false; return }
         let .Some(tools_arr) = doc.root().get("tools") else { assert false; return }
-        assert tools_arr.len() == 11u64
-        for tn in ["mc_state", "mc_tree", "mc_act", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_bindings", "mc_rendered_sections", "mc_client_trace"] {
+        assert tools_arr.len() == 12u64
+        for tn in ["mc_state", "mc_tree", "mc_act", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_bindings", "mc_rendered_sections", "mc_probe", "mc_client_trace"] {
             let .Some(t) = mcp_test_find_tool(tools_arr, tn) else { assert false; return }
             let .Some(os) = t.get("outputSchema") else { assert false; return }
             assert os.is_object()
@@ -11066,7 +11239,7 @@ test "cli_issue_2375_mcp_read_only_observer_mode" {
         let def_b: [u8] = def_raw
         let .Ok { value: def_doc } = car_parse_json_doc(def_b) else { assert false; return }
         let .Some(def_arr) = def_doc.root().get("tools") else { assert false; return }
-        assert def_arr.len() == 11u64
+        assert def_arr.len() == 12u64
         for tn in ro_names {
             let .Some(t) = mcp_test_find_tool(def_arr, tn) else { assert false; return }
             let .Some(ann) = t.get("annotations") else { assert false; return }

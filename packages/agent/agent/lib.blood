@@ -7392,6 +7392,7 @@ priv fn dispatch_http_core(
         return .Reply(handle_config_post(mut srv, body))
     }
     if eq_str_bytes("/probe", path) {
+        if is_get { return .Reply(handle_probe_get(srv)) }
         if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
         return .Reply(handle_probe_post(mut srv, body))
     }

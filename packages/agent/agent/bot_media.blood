@@ -1593,6 +1593,32 @@ priv fn probe_list_contains(items: [ProbeBlockPos], target: ProbeBlockPos) -> bo
     false
 }
 
+priv fn handle_probe_get(srv: AgentServer) -> std.bytes.Bytes {
+    let total: u64 = srv.probe_blocks.len()
+    let rem: u64 = if total <= MAX_PROBE_BLOCKS { MAX_PROBE_BLOCKS - total } else { 0u64 }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(144u64)
+    out.push_str("{\"ok\":true,\"count\":")
+    push_dec_u64(mut out, total)
+    out.push_str(",\"max\":")
+    push_dec_u64(mut out, MAX_PROBE_BLOCKS)
+    out.push_str(",\"remaining\":")
+    push_dec_u64(mut out, rem)
+    out.push_str(",\"gen\":")
+    push_dec_u64(mut out, srv.probe_gen)
+    out.push_str(",\"sampled_gen\":")
+    push_dec_u64(mut out, srv.probe_sampled_gen)
+    out.push_str(",\"pending\":")
+    out.push_str(if srv.probe_pending { "true" } else { "false" })
+    out.push_str(",\"sampled_tick\":")
+    if srv.probe_has_sampled_tick {
+        push_dec_i64(mut out, srv.probe_sampled_tick)
+    } else {
+        out.push_str("null")
+    }
+    out.push_byte('}')
+    build_json_response(200u16, finish_utf8(out))
+}
+
 priv fn handle_probe_post(mut srv: AgentServer, body: [u8]) -> std.bytes.Bytes {
     if !json_object_is_complete(body) {
         return build_json_response(400u16, "{\"error\":\"bad_probe\"}")
@@ -1602,6 +1628,25 @@ priv fn handle_probe_post(mut srv: AgentServer, body: [u8]) -> std.bytes.Bytes {
         match c.opt_field("replace")? {
             .None => false,
             .Some(rc) => rc.as_bool()?,
+        }
+    } catch {
+        std.json.Bad { .. } => return build_json_response(400u16, "{\"error\":\"bad_probe\"}"),
+    }
+    let remove: bool = try {
+        match c.opt_field("remove")? {
+            .None => false,
+            .Some(rc) => rc.as_bool()?,
+        }
+    } catch {
+        std.json.Bad { .. } => return build_json_response(400u16, "{\"error\":\"bad_probe\"}"),
+    }
+    if replace && remove {
+        return build_json_response(400u16, "{\"error\":\"bad_probe\",\"message\":\"replace and remove cannot both be true\"}")
+    }
+    let expected_gen: Option<u64> = try {
+        match c.opt_field("expected_gen")? {
+            .None => .None,
+            .Some(gc) => .Some(gc.as_u64()?),
         }
     } catch {
         std.json.Bad { .. } => return build_json_response(400u16, "{\"error\":\"bad_probe\"}"),
@@ -1619,37 +1664,77 @@ priv fn handle_probe_post(mut srv: AgentServer, body: [u8]) -> std.bytes.Bytes {
     if bk != .Array {
         return build_json_response(400u16, "{\"error\":\"bad_probe\"}")
     }
-    let staged: Vec<ProbeBlockPos> = Vec.new<ProbeBlockPos>()
-    if !replace {
-        let ei: u64 = 0u64
-        while ei < srv.probe_blocks.len() {
-            staged.push(srv.probe_blocks[ei])
-            ei += 1u64
+    if expected_gen is .Some(eg) {
+        if eg != srv.probe_gen {
+            return build_json_response(409u16, "{\"error\":\"probe_gen_mismatch\",\"expected_gen\":${eg},\"gen\":${srv.probe_gen}}")
         }
     }
-    let it: std.json.Cursor = blocks_cur
-    let raw_count: u64 = 0u64
+    let staged: Vec<ProbeBlockPos> = Vec.new<ProbeBlockPos>()
     let added: u64 = 0u64
-    while true {
-        let eo: Option<std.json.Cursor> = try {
-            it.next_elem()?
-        } catch {
-            std.json.Bad { .. } => return build_json_response(400u16, "{\"error\":\"bad_probe\"}"),
-        }
-        let .Some(el) = eo else { break }
-        raw_count += 1u64
-        if raw_count > MAX_PROBE_BLOCKS {
-            return build_json_response(400u16, "{\"error\":\"too_many_probes\",\"max\":256}")
-        }
-        let .Some(pos) = parse_probe_entry(el) else {
-            return build_json_response(400u16, "{\"error\":\"bad_probe\"}")
-        }
-        if !probe_list_contains(staged.view_of(), pos) {
-            if staged.len() >= MAX_PROBE_BLOCKS {
+    let removed: u64 = 0u64
+    if remove {
+        let to_drop: Vec<ProbeBlockPos> = Vec.new<ProbeBlockPos>()
+        let it: std.json.Cursor = blocks_cur
+        let raw_count: u64 = 0u64
+        while true {
+            let eo: Option<std.json.Cursor> = try {
+                it.next_elem()?
+            } catch {
+                std.json.Bad { .. } => return build_json_response(400u16, "{\"error\":\"bad_probe\"}"),
+            }
+            let .Some(el) = eo else { break }
+            raw_count += 1u64
+            if raw_count > MAX_PROBE_BLOCKS {
                 return build_json_response(400u16, "{\"error\":\"too_many_probes\",\"max\":256}")
             }
-            staged.push(pos)
-            added += 1u64
+            let .Some(pos) = parse_probe_entry(el) else {
+                return build_json_response(400u16, "{\"error\":\"bad_probe\"}")
+            }
+            if !probe_list_contains(to_drop.view_of(), pos) {
+                to_drop.push(pos)
+            }
+        }
+        let ei: u64 = 0u64
+        while ei < srv.probe_blocks.len() {
+            let cur: ProbeBlockPos = srv.probe_blocks[ei]
+            if probe_list_contains(to_drop.view_of(), cur) {
+                removed += 1u64
+            } else {
+                staged.push(cur)
+            }
+            ei += 1u64
+        }
+    } else {
+        if !replace {
+            let ei: u64 = 0u64
+            while ei < srv.probe_blocks.len() {
+                staged.push(srv.probe_blocks[ei])
+                ei += 1u64
+            }
+        }
+        let it: std.json.Cursor = blocks_cur
+        let raw_count: u64 = 0u64
+        while true {
+            let eo: Option<std.json.Cursor> = try {
+                it.next_elem()?
+            } catch {
+                std.json.Bad { .. } => return build_json_response(400u16, "{\"error\":\"bad_probe\"}"),
+            }
+            let .Some(el) = eo else { break }
+            raw_count += 1u64
+            if raw_count > MAX_PROBE_BLOCKS {
+                return build_json_response(400u16, "{\"error\":\"too_many_probes\",\"max\":256}")
+            }
+            let .Some(pos) = parse_probe_entry(el) else {
+                return build_json_response(400u16, "{\"error\":\"bad_probe\"}")
+            }
+            if !probe_list_contains(staged.view_of(), pos) {
+                if staged.len() >= MAX_PROBE_BLOCKS {
+                    return build_json_response(400u16, "{\"error\":\"too_many_probes\",\"max\":256}")
+                }
+                staged.push(pos)
+                added += 1u64
+            }
         }
     }
     let total: u64 = staged.len()
@@ -1667,11 +1752,20 @@ priv fn handle_probe_post(mut srv: AgentServer, body: [u8]) -> std.bytes.Bytes {
             srv.probe_pending = true
         }
     }
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64)
+    let rem: u64 = if total <= MAX_PROBE_BLOCKS { MAX_PROBE_BLOCKS - total } else { 0u64 }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(144u64)
     out.push_str("{\"ok\":true,\"count\":")
     push_dec_u64(mut out, total)
     out.push_str(",\"added\":")
     push_dec_u64(mut out, added)
+    if remove {
+        out.push_str(",\"removed\":")
+        push_dec_u64(mut out, removed)
+    }
+    out.push_str(",\"remaining\":")
+    push_dec_u64(mut out, rem)
+    out.push_str(",\"max\":")
+    push_dec_u64(mut out, MAX_PROBE_BLOCKS)
     out.push_str(",\"gen\":")
     push_dec_u64(mut out, srv.probe_gen)
     out.push_str(",\"pending\":")
