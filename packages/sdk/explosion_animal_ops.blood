@@ -741,7 +741,16 @@ pub fn sim_entity_panic_locked(
         0u64
     } else {
         let ra: ai.EntityId = sim_resolve_entity_locked(st, attacker)
-        if ra.bits != 0u64 && ra.bits != resolved.bits && sim_panic_is_live_living(st, ra) {
+        let same_dim: bool = if world_idx is .Some(wi) {
+            if ai.EntityWorld.index_of(st.entities, ra) is .Some(ai_idx) {
+                st.entities.dim[wi.to_u64()] == st.entities.dim[ai_idx.to_u64()]
+            } else {
+                true
+            }
+        } else {
+            true
+        }
+        if ra.bits != 0u64 && ra.bits != resolved.bits && same_dim && sim_panic_is_live_living(st, ra) {
             ra.bits
         } else {
             0u64

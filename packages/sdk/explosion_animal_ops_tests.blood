@@ -1107,3 +1107,39 @@ test "issue_2479_entity_despawn_releases_panic_slot" {
         assert st.expl_animal.panic_overrides.len() == 0u64
     })
 }
+
+test "issue_2481_entity_panic_drops_cross_dimension_attacker" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    let pos: Vec3d = Vec3d { x: 1.0f64, y: 64.0f64, z: 2.0f64 }
+    let sheep: ai.EntityId = sim_add_entity(sim, "minecraft:sheep", 0i32, pos, 0.45f32, 1.3f32, 8.0f32)
+    let remote_wolf: ai.EntityId = sim_add_entity(sim, "minecraft:wolf", -1i32, pos, 0.3f32, 0.85f32, 8.0f32)
+    let local_wolf: ai.EntityId = sim_add_entity(sim, "minecraft:wolf", 0i32, pos, 0.3f32, 0.85f32, 8.0f32)
+    let _remote_p_back: ai.EntityId = sim_add_player(sim, 19u32, 1i32, pos)
+    let remote_p: ai.EntityId = player_entity(19u32)
+
+    sim_set_entity_flags(sim, sheep, ENTITY_FLAG_MOB | ENTITY_FLAG_AGEABLE)
+    sim_set_entity_flags(sim, remote_wolf, ENTITY_FLAG_LIVING | ENTITY_FLAG_MOB)
+    sim_set_entity_flags(sim, local_wolf, ENTITY_FLAG_LIVING | ENTITY_FLAG_MOB)
+
+    provide { SimHost(sim) } {
+        // Remote attacker still triggers panic, but stays unattributed (attacker_bits == 0).
+        assert WorldWrite.entity_panic(sheep, remote_wolf, 20i32)
+        let .Some(e1) = sim_entity_panic_entry(sim, sheep) else { assert false; return }
+        assert e1.attacker_bits == 0u64 && e1.ticks == 20i32
+
+        // Same-dimension attacker is attributed.
+        assert WorldWrite.entity_panic(sheep, local_wolf, 30i32)
+        let .Some(e2) = sim_entity_panic_entry(sim, sheep) else { assert false; return }
+        assert e2.attacker_bits == local_wolf.bits && e2.ticks == 30i32
+
+        // Refreshing with a cross-dimension mob or player clears prior attribution.
+        assert WorldWrite.entity_panic(sheep, remote_wolf, 25i32)
+        let .Some(e3) = sim_entity_panic_entry(sim, sheep) else { assert false; return }
+        assert e3.attacker_bits == 0u64 && e3.ticks == 25i32
+
+        assert WorldWrite.entity_panic(sheep, remote_p, 15i32)
+        let .Some(e4) = sim_entity_panic_entry(sim, sheep) else { assert false; return }
+        assert e4.attacker_bits == 0u64 && e4.ticks == 15i32
+    }
+}
