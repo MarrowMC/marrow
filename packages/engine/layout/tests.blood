@@ -798,6 +798,62 @@ test "a heavily damped spring creeps and never overshoots" {
     assert s.pos > 0.0f32 && s.pos < 0.1f32
 }
 
+@budget(max_heap_allocs: 0)
+priv fn i2424_spring_step_no_alloc(mut s: Spring, dt: f32) {
+    spring_step(mut s, dt)
+}
+
+test "issue_2424_heavily_damped_spring_preserves_full_frame_dt_and_edge_regimes" {
+    // 500 ms single call matches two 250 ms calls on k = 4096, c = 4096 (no dropped half-frame).
+    let one: Spring = spring_new(0.0f32, 4096.0f32, 4096.0f32)
+    one.target = 1.0f32
+    let split: Spring = one
+    let half: Spring = one
+    i2424_spring_step_no_alloc(mut one, 0.5f32)
+    i2424_spring_step_no_alloc(mut half, 0.25f32)
+    i2424_spring_step_no_alloc(mut split, 0.25f32)
+    i2424_spring_step_no_alloc(mut split, 0.25f32)
+    assert half.pos > 0.220f32 && half.pos < 0.222f32
+    assert one.pos > 0.392f32 && one.pos < 0.395f32
+    assert approx(one.pos, split.pos, 1.0e-5f32)
+    assert approx(one.vel, split.vel, 1.0e-5f32)
+
+    // Extreme overdamping (gamma >> sqrt(k)) stays accurate via Vieta's formula and never explodes.
+    let ext: Spring = spring_new(0.0f32, 1.0e6f32, 1.0e6f32)
+    ext.target = 1.0f32
+    let ext_split: Spring = ext
+    i2424_spring_step_no_alloc(mut ext, 1.0f32)
+    i2424_spring_step_no_alloc(mut ext_split, 0.5f32)
+    i2424_spring_step_no_alloc(mut ext_split, 0.5f32)
+    // 1 - 1/e ~= 0.63212
+    assert approx(ext.pos, 0.63212f32, 1.0e-4f32)
+    assert approx(ext.pos, ext_split.pos, 1.0e-5f32)
+
+    // Degenerate k == 0 (free drift and pure viscous damping) and c == 0 (undamped oscillation).
+    let drift: Spring = spring_new(2.0f32, 0.0f32, 0.0f32)
+    drift.vel = 4.0f32
+    i2424_spring_step_no_alloc(mut drift, 0.5f32)
+    assert approx(drift.pos, 4.0f32, 1.0e-6f32) && approx(drift.vel, 4.0f32, 1.0e-6f32)
+
+    let visc: Spring = spring_new(0.0f32, 0.0f32, 2.0f32)
+    visc.vel = 2.0f32
+    i2424_spring_step_no_alloc(mut visc, 0.5f32)
+    assert approx(visc.pos, 0.63212056f32, 1.0e-5f32)
+    assert approx(visc.vel, 0.7357589f32, 1.0e-5f32)
+
+    let undamped: Spring = spring_new(0.0f32, 100.0f32, 0.0f32)
+    undamped.target = 1.0f32
+    i2424_spring_step_no_alloc(mut undamped, 0.31415927f32) // pi / 10 -> half period -> pos = 2
+    assert approx(undamped.pos, 2.0f32, 1.0e-4f32) && approx(undamped.vel, 0.0f32, 1.0e-3f32)
+
+    // Huge finite damping stays finite without NaN from 0 * Inf.
+    let huge_c: Spring = spring_new(0.0f32, 1.0f32, 1.0e38f32)
+    huge_c.target = 1.0f32
+    i2424_spring_step_no_alloc(mut huge_c, 0.5f32)
+    assert std.f32.is_finite(huge_c.pos) && std.f32.is_finite(huge_c.vel)
+    assert approx(huge_c.pos, 0.0f32, 1.0e-6f32)
+}
+
 test "a spring crossing its target at speed has not settled" {
     let s: Spring = spring_new(5.0f32, 100.0f32, 20.0f32)
     assert spring_settled(s, 0.01f32)

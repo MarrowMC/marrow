@@ -1,13 +1,7 @@
 namespace layout
 
-/// Maximum simulated duration per `spring_step` call to keep huge lag spikes bounded in O(1).
+/// Maximum simulated duration per `spring_step` call to keep huge lag spikes bounded.
 priv const SPRING_MAX_DT: f32 = 10.0f32
-
-/// Maximum sub-step interval (1/120 s) so spikes with `dt > 0.05` never explode the integrator.
-priv const SPRING_BASE_SUBSTEP: f32 = 0.008333334f32
-
-/// Hard upper bound on sub-steps executed per `spring_step` call.
-priv const SPRING_MAX_STEPS: u32 = 2048u32
 
 /// Single-axis damped harmonic spring for tactile UI animations.
 @derive(Copy)
@@ -36,8 +30,11 @@ pub fn spring_new(initial: f32, stiffness: f32, damping: f32) -> Spring {
     }
 }
 
-/// Advances `s` by `dt` seconds using semi-implicit Euler integration with adaptive sub-stepping.
-/// Automatically subdivides `dt > 0.05` lag spikes and very stiff springs to prevent instability.
+/// Advances `s` by `dt` seconds (clamped to `10.0` s) using the exact closed-form `f64`
+/// solution of `x'' + c * x' + k * x = 0` in `O(1)` time with zero heap allocations.
+/// Unconditionally stable and frame-rate independent across underdamped, critically damped,
+/// heavily overdamped, and degenerate (`k == 0` or `c == 0`) springs.
+@budget(max_heap_allocs: 0)
 pub fn spring_step(mut s: Spring, dt: f32) {
     if !(dt > 0.0f32) {
         return
@@ -48,28 +45,62 @@ pub fn spring_step(mut s: Spring, dt: f32) {
         s.vel = 0.0f32
         return
     }
-    let k: f32 = nonneg_f32(finite_or_f32(s.stiffness, 0.0f32))
-    let c: f32 = nonneg_f32(finite_or_f32(s.damping, 0.0f32))
-    let max_h: f32 = SPRING_BASE_SUBSTEP
-    if k > 0.0f32 {
-        max_h = min_f32(max_h, 0.5f32 / std.f32.sqrt(k))
-    }
-    if c > 0.0f32 {
-        max_h = min_f32(max_h, 0.5f32 / c)
-    }
-    max_h = max_f32(max_h, 1.0e-5f32)
+    let k: f64 = nonneg_f32(finite_or_f32(s.stiffness, 0.0f32)).to_f64()
+    let c: f64 = nonneg_f32(finite_or_f32(s.damping, 0.0f32)).to_f64()
+    let t: f64 = (if std.f32.is_finite(dt) { min_f32(dt, SPRING_MAX_DT) } else { SPRING_MAX_DT }).to_f64()
+    let tgt: f64 = target.to_f64()
+    let x0: f64 = s.pos.to_f64() - tgt
+    let v0: f64 = s.vel.to_f64()
 
-    let rem: f32 = if std.f32.is_finite(dt) { min_f32(dt, SPRING_MAX_DT) } else { SPRING_MAX_DT }
-    let steps: u32 = 0u32
-    while rem > 0.0f32 && steps < SPRING_MAX_STEPS {
-        let h: f32 = if rem > max_h { max_h } else { rem }
-        let accel: f32 = -k * (s.pos - target) - c * s.vel
-        s.vel = s.vel + accel * h
-        s.pos = s.pos + s.vel * h
-        rem -= h
-        steps += 1u32
+    let (x1, v1): (f64, f64) = if k == 0.0f64 {
+        if c == 0.0f64 {
+            (x0 + v0 * t, v0)
+        } else {
+            let ct: f64 = c * t
+            let e: f64 = std.f64.exp(-ct)
+            let integral: f64 = if ct < 1.0e-5f64 {
+                t * (1.0f64 - 0.5f64 * ct)
+            } else {
+                (1.0f64 - e) / c
+            }
+            (x0 + v0 * integral, v0 * e)
+        }
+    } else {
+        let w: f64 = std.f64.sqrt(k)
+        let gamma: f64 = 0.5f64 * c
+        let z: f64 = gamma / w
+        if z < 1.0f64 - 1.0e-6f64 {
+            let wd: f64 = w * std.f64.sqrt(1.0f64 - z * z)
+            let e: f64 = std.f64.exp(-gamma * t)
+            let co: f64 = std.f64.cos(wd * t)
+            let sn: f64 = std.f64.sin(wd * t)
+            let b: f64 = (v0 + gamma * x0) / wd
+            (e * (x0 * co + b * sn), e * (v0 * co - (x0 * wd + gamma * b) * sn))
+        } else if z <= 1.0f64 + 1.0e-6f64 {
+            let e: f64 = std.f64.exp(-w * t)
+            let b: f64 = v0 + w * x0
+            (e * (x0 + b * t), e * (v0 - w * b * t))
+        } else {
+            // Vieta's formula (r1 = k / r2) avoids catastrophic cancellation when gamma >> sqrt(k).
+            let disc: f64 = std.f64.sqrt(gamma * gamma - k)
+            let r2: f64 = -(gamma + disc)
+            let r1: f64 = k / r2
+            let c2: f64 = (v0 - r1 * x0) / (r2 - r1)
+            let c1: f64 = x0 - c2
+            let e1: f64 = std.f64.exp(r1 * t)
+            let e2: f64 = std.f64.exp(r2 * t)
+            let r1_e1: f64 = if e1 == 0.0f64 { 0.0f64 } else { r1 * e1 }
+            let r2_e2: f64 = if e2 == 0.0f64 { 0.0f64 } else { r2 * e2 }
+            (c1 * e1 + c2 * e2, c1 * r1_e1 + c2 * r2_e2)
+        }
     }
-    if !std.f32.is_finite(s.pos) || !std.f32.is_finite(s.vel) {
+
+    let np: f32 = (tgt + x1).to_f32()
+    let nv: f32 = v1.to_f32()
+    if std.f32.is_finite(np) && std.f32.is_finite(nv) {
+        s.pos = if np == 0.0f32 { 0.0f32 } else { np }
+        s.vel = if nv == 0.0f32 { 0.0f32 } else { nv }
+    } else {
         s.pos = target
         s.vel = 0.0f32
     }
