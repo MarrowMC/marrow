@@ -1737,6 +1737,7 @@ priv fn stage_sdk_and_mods_workspace_sync(
     // path deps so a user mod can never shadow a core SDK package.
     let sdk_rels: Vec<str> = sdk_stage_rel_dirs()
     let sdk_pkg_srcs: Vec<str> = Vec.with_capacity<str>(sdk_rels.len())
+    let sdk_pkg_name_by_rel: Map<str, str> = Map.new<str, str>()
     let si: u64 = 0u64
     while si < sdk_rels.len() {
         let rel: str = doc_normalize_path(sdk_rels[si])
@@ -1745,6 +1746,7 @@ priv fn stage_sdk_and_mods_workspace_sync(
             return .Err("missing SDK package '${rel}' under '${sdk_root}'")
         }
         let sdk_parsed: ParsedPkg = parse_package_blood(sdk_pkg_src)
+        sdk_pkg_name_by_rel.insert(rel.clone(), sdk_parsed.name.clone())
         if sdk_parsed.name.len() > 0u64 {
             staged_names.insert(sdk_parsed.name.clone(), true)
             let sdk_lo: str = prim.ascii_to_lower(sdk_parsed.name)
@@ -1786,14 +1788,18 @@ priv fn stage_sdk_and_mods_workspace_sync(
                 && !mrel.starts_with("examples/")
                 && !mrel.starts_with("mods/")
             {
-                if fs_read_text(pjoin(pjoin(sdk_root, mrel), "package.blood")) is .Some(wpsrc) {
-                    let wp: ParsedPkg = parse_package_blood(wpsrc)
-                    if wp.name.len() > 0u64 {
-                        let wlo: str = prim.ascii_to_lower(wp.name)
-                        if ws_member_rel_by_lower.lookup(wlo) is .None {
-                            ws_member_rel_by_lower.insert(wlo.clone(), mrel.clone())
-                            ws_member_name_by_lower.insert(move wlo, wp.name.clone())
-                        }
+                let wp_name: str = match sdk_pkg_name_by_rel.lookup(mrel) {
+                    .Some(cached_name) => cached_name.clone(),
+                    .None => match fs_read_text(pjoin(pjoin(sdk_root, mrel), "package.blood")) {
+                        .Some(wpsrc) => parse_package_blood(wpsrc).name,
+                        .None => "",
+                    },
+                }
+                if wp_name.len() > 0u64 {
+                    let wlo: str = prim.ascii_to_lower(wp_name)
+                    if ws_member_rel_by_lower.lookup(wlo) is .None {
+                        ws_member_rel_by_lower.insert(wlo.clone(), mrel.clone())
+                        ws_member_name_by_lower.insert(move wlo, move wp_name)
                     }
                 }
             }
