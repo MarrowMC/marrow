@@ -12284,8 +12284,69 @@ priv fn fuse_promote_staged_outputs(
     .Ok(())
 }
 
-/// Validates, stages, and promotes all `marrow fuse` outputs (sidecars first, `.clot` last)
-/// so a failed lock or dispatch write leaves any prior `.clot` and sidecars intact.
+priv const FUSE_COMPARE_CHUNK_BYTES: u64 = 262_144u64
+
+/// Returns `true` when `path` is an existing regular (non-symlink) file whose exact contents
+/// equal `expected`, reading in bounded `FUSE_COMPARE_CHUNK_BYTES` slices without loading the
+/// whole file into memory.
+priv fn fuse_file_matches_bytes(path: str, expected: [u8]) -> bool needs { std.sys.Fs } {
+    if path.is_empty() {
+        return false
+    }
+    let opened: Result<std.os.Fd, ()> = try {
+        .Ok(std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlockNoFollow)?)
+    } catch {
+        std.sys.IoError { .. } => .Err(()),
+    }
+    let .Ok(fd) = move opened else {
+        return false
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let st_res: Result<std.sys.Stat, ()> = try {
+        .Ok(std.sys.Fs.stat_fd(fd)?)
+    } catch {
+        std.sys.IoError { .. } => .Err(()),
+    }
+    let .Ok(info) = st_res else {
+        return false
+    }
+    let total: u64 = expected.len()
+    if info.kind != std.sys.FileKind.File || info.len != total {
+        return false
+    }
+    if total == 0u64 {
+        return true
+    }
+    let cap: u64 = if total < FUSE_COMPARE_CHUNK_BYTES { total } else { FUSE_COMPARE_CHUNK_BYTES }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cap)
+    let off: u64 = 0u64
+    while off < total {
+        let rem: u64 = total - off
+        let want: u64 = if rem < FUSE_COMPARE_CHUNK_BYTES { rem } else { FUSE_COMPARE_CHUNK_BYTES }
+        buf.clear()
+        let rd: Result<u64, ()> = try {
+            .Ok(std.sys.Fs.read_at(fd, off, want, mut buf)?)
+        } catch {
+            std.sys.IoError { .. } => .Err(()),
+        }
+        let .Ok(n) = rd else {
+            return false
+        }
+        if n == 0u64 || n > want || buf.len() != n {
+            return false
+        }
+        if !std.bytes.eq(buf.view_of(), expected[off..(off + n)]) {
+            return false
+        }
+        off += n
+    }
+    true
+}
+
+/// Validates, stages, and promotes all changed `marrow fuse` outputs (sidecars first, `.clot` last)
+/// so a failed lock or dispatch write leaves any prior `.clot` and sidecars intact. Existing regular
+/// files that are already byte-identical are left untouched to preserve file identity and avoid
+/// rewriting unchanged images.
 priv fn fuse_publish_outputs(
     out_clot: str,
     image: [u8],
@@ -12299,15 +12360,22 @@ priv fn fuse_publish_outputs(
     let paths: Vec<str> = Vec.with_capacity<str>(3u64)
     let kinds: Vec<u8> = Vec.with_capacity<u8>(3u64)
     if !c_tags_only {
-        paths.push(lock_path.clone())
-        kinds.push(0u8)
-        if dispatch_path.len() > 0u64 {
+        if !fuse_file_matches_bytes(lock_path, lock_bytes) {
+            paths.push(lock_path.clone())
+            kinds.push(0u8)
+        }
+        if dispatch_path.len() > 0u64 && !fuse_file_matches_bytes(dispatch_path, dispatch_bytes) {
             paths.push(dispatch_path.clone())
             kinds.push(1u8)
         }
     }
-    paths.push(out_clot.clone())
-    kinds.push(2u8)
+    if !fuse_file_matches_bytes(out_clot, image) {
+        paths.push(out_clot.clone())
+        kinds.push(2u8)
+    }
+    if paths.is_empty() {
+        return .Ok(())
+    }
 
     let nonce: u64 = std.sys.Clock.now() ^ std.hash.xxh64(out_clot, prim.CANONICAL_SEED)
     let stage_paths: Vec<str> = Vec.with_capacity<str>(paths.len())

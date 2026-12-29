@@ -1,0 +1,117 @@
+namespace cli
+
+priv fn i3912_file_id(path: str) -> Option<(u64, u64, u64)> needs { std.sys.Fs } {
+    try {
+        let st: std.sys.Stat = std.sys.Fs.lstat(path)?
+        .Some((st.dev, st.inode, st.inode_hi))
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+test "issue_3912_fuse_skips_republishing_identical_clot_and_repairs_sidecars" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3912-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        // 1. Direct bounded-chunk comparison checks across multiple 256 KiB chunks.
+        let sample_len: u64 = 600_000u64
+        let sample: Vec<u8> = Vec.with_capacity<u8>(sample_len)
+        let k: u64 = 0u64
+        while k < sample_len {
+            sample.push(((k * 31u64 + 7u64) & 255u64).to_u8())
+            k += 1u64
+        }
+        let cmp_p: str = pjoin(base, "cmp.bin")
+        let cmp_dir: str = pjoin(base, "cmp-dir")
+        let empty_p: str = pjoin(base, "empty.bin")
+        let empty_v: Vec<u8> = Vec.new<u8>()
+        assert fs_mkdir_all(cmp_dir)
+        assert !fuse_file_matches_bytes(cmp_p, sample.view_of())
+        assert !fuse_file_matches_bytes(cmp_dir, empty_v.view_of())
+        assert fs_write_bytes(empty_p, empty_v.view_of())
+        assert fuse_file_matches_bytes(empty_p, empty_v.view_of())
+        assert fs_write_bytes(cmp_p, sample.view_of())
+        assert fuse_file_matches_bytes(cmp_p, sample.view_of())
+        assert !fuse_file_matches_bytes(cmp_p, sample.view_of()[0u64..(sample_len - 1u64)])
+
+        // Single-byte mismatch at start, exact chunk boundary (256 KiB), and final byte.
+        for pos in [0u64, FUSE_COMPARE_CHUNK_BYTES, sample_len - 1u64] {
+            let orig: u8 = sample[pos]
+            sample[pos] = orig ^ 1u8
+            assert !fuse_file_matches_bytes(cmp_p, sample.view_of())
+            sample[pos] = orig
+        }
+
+        // 2. Plain fuse with a 600 KiB asset: unchanged re-run preserves .clot file identity.
+        let mod_dir: str = pjoin(base, "mods/beacon")
+        let asset_p: str = pjoin(mod_dir, "assets/beacon/data/blob.bin")
+        assert fs_write_text(pjoin(mod_dir, "marrow.blood"), "Mod { id: \"beacon\", version: \"0.1.0\", mc: [\"26.4.1\"], hooks: [.ClientTick] }\n")
+        assert fs_write_bytes(asset_p, sample.view_of())
+
+        let out_dir: str = pjoin(base, "out")
+        let clot_p: str = pjoin(out_dir, "pack.clot")
+        let lock_p: str = pjoin(out_dir, "marrow.lock")
+        let disp_p: str = pjoin(out_dir, "generated_dispatch.blood")
+        let mods_root: str = pjoin(base, "mods")
+
+        assert cmd_fuse(["fuse", mods_root.clone(), "-o", clot_p.clone(), "--mc", "26.4.1", "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        let _ = install_capture_take(err_cap)
+        let .Some(id1) = i3912_file_id(clot_p) else { assert false; return }
+        let .Some(clot1) = fs_read_bytes(clot_p) else { assert false; return }
+        let .Some(lock1) = fs_read_bytes(lock_p) else { assert false; return }
+        let .Some(disp1) = fs_read_bytes(disp_p) else { assert false; return }
+
+        assert cmd_fuse(["fuse", mods_root.clone(), "-o", clot_p.clone(), "--mc", "26.4.1", "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        let _ = install_capture_take(err_cap)
+        let .Some(id2) = i3912_file_id(clot_p) else { assert false; return }
+        assert id2 == id1
+        assert fs_list_sorted_names(out_dir).len() == 3u64
+
+        // 3. Missing lock and stale dispatch are repaired independently while .clot keeps its identity.
+        fs_remove_quiet(lock_p)
+        assert fs_write_text(disp_p, "// stale\n")
+        assert cmd_fuse(["fuse", mods_root.clone(), "-o", clot_p.clone(), "--mc", "26.4.1", "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        let _ = install_capture_take(err_cap)
+        let .Some(id3) = i3912_file_id(clot_p) else { assert false; return }
+        assert id3 == id1
+        let .Some(lock3) = fs_read_bytes(lock_p) else { assert false; return }
+        let .Some(disp3) = fs_read_bytes(disp_p) else { assert false; return }
+        assert std.bytes.eq(lock3.view_of(), lock1.view_of())
+        assert std.bytes.eq(disp3.view_of(), disp1.view_of())
+        assert fs_list_sorted_names(out_dir).len() == 3u64
+
+        // 4. Target validation still fails closed when --lock is a directory even with identical .clot.
+        assert cmd_fuse(["fuse", mods_root.clone(), "-o", clot_p.clone(), "--lock", cmp_dir.clone(), "--mc", "26.4.1", "--json"]) == 1u8
+        let _ = install_capture_take(out_cap)
+        let _ = install_capture_take(err_cap)
+
+        // 5. Equal-length 1-byte edit at the end of the asset republishes .clot with updated bytes.
+        sample[sample_len - 1u64] = sample[sample_len - 1u64] ^ 0xFFu8
+        assert fs_write_bytes(asset_p, sample.view_of())
+        assert cmd_fuse(["fuse", mods_root.clone(), "-o", clot_p.clone(), "--mc", "26.4.1", "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        let _ = install_capture_take(err_cap)
+        let .Some(clot4) = fs_read_bytes(clot_p) else { assert false; return }
+        assert clot4.len() == clot1.len()
+        assert !std.bytes.eq(clot4.view_of(), clot1.view_of())
+        assert fs_list_sorted_names(out_dir).len() == 3u64
+    }
+}
