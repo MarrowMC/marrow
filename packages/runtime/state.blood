@@ -1042,6 +1042,8 @@ pub struct HostBridge {
     pub clot_lens: Vec<u64>
     /// Active `msys_mmap_gen` generations across slots `0..1023` (`0` when unmounted or synthetic).
     pub clot_gens: Vec<u64>
+    /// `RuntimeCore.clot_mount_rev` mirrored with `clot_{addrs,lens,gens}` (`0` = unsynced / direct mutation).
+    pub clot_mount_rev: u64
     /// Active output flags accumulated during the current hook (`wire.OUT_*`).
     pub out_flags: u32
     /// `true` when `Gpu.set_fov` was called during the current hook.
@@ -2454,6 +2456,7 @@ pub fn HostBridge.new() -> HostBridge {
         clot_addrs: rt_clot_vec_new(),
         clot_lens: rt_clot_vec_new(),
         clot_gens: rt_clot_vec_new(),
+        clot_mount_rev: 0u64,
         out_flags: 0u32,
         fov_dirty: false,
         out_fov_scale: 1.0f32,

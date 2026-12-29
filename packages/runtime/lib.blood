@@ -1694,6 +1694,7 @@ priv fn sync_bridge_for_bmod_init(core: RuntimeCore) needs { sys.SysC, RtC } {
     rt_copy_u64_vec(mut b_sl6[0u64].clot_addrs, core.clot_addrs)
     rt_copy_u64_vec(mut b_sl6[0u64].clot_lens, core.clot_lens)
     rt_copy_u64_vec(mut b_sl6[0u64].clot_gens, core.clot_gens)
+    b_sl6[0u64].clot_mount_rev = core.clot_mount_rev
     let diag_addr: u64 = if core.diag_ring_addr != 0u64 {
         core.diag_ring_addr
     } else {
@@ -2675,6 +2676,7 @@ priv fn rt_resolve_block_hash(
     rt_copy_u64_vec(mut b_sl9[0u64].clot_addrs, clot_addrs)
     rt_copy_u64_vec(mut b_sl9[0u64].clot_lens, clot_lens)
     rt_copy_u64_vec(mut b_sl9[0u64].clot_gens, clot_gens)
+    b_sl9[0u64].clot_mount_rev = 0u64
     sync_bridge_content_pack(mut b_sl9[0u64])
     let idx: u64 = raw_def_id.to_u64()
     if idx < b_sl9[0u64].block_hash_by_def_id.len() {
@@ -4772,6 +4774,7 @@ priv fn sync_bridge_from_core(
     rt_copy_u64_vec(mut b_sl21[0u64].clot_addrs, core.clot_addrs)
     rt_copy_u64_vec(mut b_sl21[0u64].clot_lens, core.clot_lens)
     rt_copy_u64_vec(mut b_sl21[0u64].clot_gens, core.clot_gens)
+    b_sl21[0u64].clot_mount_rev = core.clot_mount_rev
     let keep_primary_fa: u64 = if is_server && (core.host_flags & wire.HOST_FLAG_SERVER) == 0u32 {
         core.frame_addr
     } else {
@@ -9360,6 +9363,7 @@ priv fn set_clot_slot_with_gen(
         b_sl50[0u64].clot_addrs[idx] = addr
         b_sl50[0u64].clot_lens[idx] = len
         b_sl50[0u64].clot_gens[idx] = gen
+        b_sl50[0u64].clot_mount_rev = core.clot_mount_rev
         b_sl50[0u64].mod_cfg.mcfg_synced_rev = 0u64
         if slot == 0u32 {
             b_sl50[0u64].clot_addr = addr
@@ -12524,6 +12528,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     rt_fill_u64_vec(mut core_sl59[0u64].clot_addrs, 0u64)
     rt_fill_u64_vec(mut core_sl59[0u64].clot_lens, 0u64)
     rt_fill_u64_vec(mut core_sl59[0u64].clot_gens, 0u64)
+    core_sl59[0u64].clot_mount_rev = if core_sl59[0u64].clot_mount_rev == std.u64.MAX { 1u64 } else { core_sl59[0u64].clot_mount_rev + 1u64 }
     core_sl59[0u64].active_hooks_mask = 0u64
     core_sl59[0u64].active_caps_mask = 0u64
     write_ext_hooks_mask_raw(core_sl59[0u64].ext_hooks_mask_addr, 0u64)
@@ -12639,6 +12644,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     rt_fill_u64_vec(mut b_sl62[0u64].clot_addrs, 0u64)
     rt_fill_u64_vec(mut b_sl62[0u64].clot_lens, 0u64)
     rt_fill_u64_vec(mut b_sl62[0u64].clot_gens, 0u64)
+    b_sl62[0u64].clot_mount_rev = 0u64
     b_sl62[0u64].cached_clot_addr = 0u64
     b_sl62[0u64].cached_clot_len = 0u64
     rt_fill_u64_vec(mut b_sl62[0u64].cached_clot_addrs, 0u64)

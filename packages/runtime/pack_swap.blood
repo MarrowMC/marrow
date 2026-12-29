@@ -2136,6 +2136,7 @@ priv fn ps_zero_all_clot_slots(mut core: RuntimeCore) needs { sys.SysC, RtC } {
     rt_fill_u64_vec(mut core.clot_addrs, 0u64)
     rt_fill_u64_vec(mut core.clot_lens, 0u64)
     rt_fill_u64_vec(mut core.clot_gens, 0u64)
+    core.clot_mount_rev = if core.clot_mount_rev == std.u64.MAX { 1u64 } else { core.clot_mount_rev + 1u64 }
     core.clot_path = ""
     let pi: u64 = 0u64
     while pi < core.clot_paths.len() {
@@ -2151,6 +2152,7 @@ priv fn ps_zero_all_clot_slots(mut core: RuntimeCore) needs { sys.SysC, RtC } {
         rt_fill_u64_vec(mut b_sl[0u64].clot_addrs, 0u64)
         rt_fill_u64_vec(mut b_sl[0u64].clot_lens, 0u64)
         rt_fill_u64_vec(mut b_sl[0u64].clot_gens, 0u64)
+        b_sl[0u64].clot_mount_rev = core.clot_mount_rev
         b_sl[0u64].cached_clot_addr = 0u64
         b_sl[0u64].cached_clot_len = 0u64
         rt_fill_u64_vec(mut b_sl[0u64].cached_clot_addrs, 0u64)
@@ -3358,6 +3360,7 @@ priv fn ps_set_clot_slot_raw(mut core: RuntimeCore, slot: u32, addr: u64, len: u
         b_sl[0u64].clot_addrs[idx] = addr
         b_sl[0u64].clot_lens[idx] = len
         b_sl[0u64].clot_gens[idx] = gen
+        b_sl[0u64].clot_mount_rev = core.clot_mount_rev
         b_sl[0u64].mod_cfg.mcfg_synced_rev = 0u64
         if slot == 0u32 {
             b_sl[0u64].clot_addr = addr

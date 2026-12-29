@@ -596,6 +596,12 @@ priv struct RtGlAux {
     pub sprite_atlas_addrs: Vec<u64>
     pub sprite_atlas_lens: Vec<u64>
     pub sprite_atlas_gens: Vec<u64>
+    /// Last `HostBridge.clot_mount_rev` synced into `sprite_atlas_{addrs,lens,gens}` (`0` = unsynced).
+    pub sprite_atlas_rev: u64
+    /// `true` when `sprite_atlas_rev` holds a valid non-zero synced mount revision.
+    pub sprite_atlas_rev_ready: bool
+    /// `true` when at least one slot in `sprite_atlas_{addrs,lens,gens}` is mounted or has a non-zero gen.
+    pub sprite_atlas_has_slot: bool
 }
 
 priv fn rt_gl_aux_empty_labels() -> Vec<str> {
@@ -607,6 +613,8 @@ priv fn rt_gl_aux_empty_labels() -> Vec<str> {
     }
     out
 }
+
+priv fn rt_gl_aux_new() -> RtGlAux { RtGlAux.new() }
 
 priv fn RtGlAux.new() -> RtGlAux {
     RtGlAux {
@@ -716,6 +724,9 @@ priv fn RtGlAux.new() -> RtGlAux {
         sprite_atlas_addrs: rt_clot_vec_new(),
         sprite_atlas_lens: rt_clot_vec_new(),
         sprite_atlas_gens: rt_clot_vec_new(),
+        sprite_atlas_rev: 0u64,
+        sprite_atlas_rev_ready: false,
+        sprite_atlas_has_slot: false,
     }
 }
 
@@ -965,6 +976,22 @@ priv fn rt_gl_aux_reset_cpu(mut aux: RtGlAux) {
     rt_fill_u64_vec(mut aux.sprite_atlas_addrs, 0u64)
     rt_fill_u64_vec(mut aux.sprite_atlas_lens, 0u64)
     rt_fill_u64_vec(mut aux.sprite_atlas_gens, 0u64)
+    aux.sprite_atlas_rev = 0u64
+    aux.sprite_atlas_rev_ready = false
+    aux.sprite_atlas_has_slot = false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rt_clot_slots_has_any(addrs: [u64], lens: [u64], gens: [u64]) -> bool {
+    let slot_n: u64 = rt_clot_slice_len3(addrs, lens, gens)
+    let si: u64 = 0u64
+    while si < slot_n {
+        if (addrs[si] != 0u64 && lens[si] != 0u64) || gens[si] != 0u64 {
+            return true
+        }
+        si += 1u64
+    }
+    false
 }
 
 priv fn rt_gl_aux_sync_sprite_atlas_cache(
@@ -1036,6 +1063,9 @@ priv fn rt_gl_aux_invalidate_icons() needs { RtC } {
     rt_fill_u64_vec(mut aux_sl2[0u64].sprite_atlas_addrs, 0u64)
     rt_fill_u64_vec(mut aux_sl2[0u64].sprite_atlas_lens, 0u64)
     rt_fill_u64_vec(mut aux_sl2[0u64].sprite_atlas_gens, 0u64)
+    aux_sl2[0u64].sprite_atlas_rev = 0u64
+    aux_sl2[0u64].sprite_atlas_rev_ready = false
+    aux_sl2[0u64].sprite_atlas_has_slot = false
 }
 
 priv fn rt_gl_aux_invalidate_hud_fbo() needs { RtC } {
