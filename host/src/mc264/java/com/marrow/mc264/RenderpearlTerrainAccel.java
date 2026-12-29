@@ -1821,6 +1821,7 @@ public final class RenderpearlTerrainAccel {
         st.curAnyFading |= fading;
         int ci = st.curCandCount++;
         st.candMeta[ci] = meta;
+        st.curAnyAnimated |= meta.animatedSprites != null;
         st.candSec[ci] = fading ? sec : null;
         st.candOx[ci] = ox;
         st.candOy[ci] = oy;
@@ -2176,7 +2177,10 @@ public final class RenderpearlTerrainAccel {
         return sec != null && !sec.hasOnlyAir() && !sec.maybeHas(NOT_STRICTLY_OPAQUE);
     }
 
-    private static void collectAnimatedSprites(DrawState st) {
+    static void collectAnimatedSprites(DrawState st) {
+        if (!st.curAnyAnimated) {
+            return;
+        }
         int candCount = st.curCandCount;
         boolean hasMask = st.curHasKeepMask;
         byte[] keep = st.hookKeep;
@@ -5995,7 +5999,7 @@ public final class RenderpearlTerrainAccel {
         }
     }
 
-    private static final class MeshMeta {
+    static final class MeshMeta {
         int layerMask;
         LayerMeta solid;
         LayerMeta cutout;
@@ -8190,6 +8194,7 @@ public final class RenderpearlTerrainAccel {
         SpriteContents[] animList = new SpriteContents[32];
         int[] animListIds = new int[32];
         int animCount;
+        boolean curAnyAnimated;
         int[] prevAnimIds = new int[32];
         int prevAnimCount;
 
@@ -8293,6 +8298,7 @@ public final class RenderpearlTerrainAccel {
             curForceFreshOcc = forceFreshOcc;
             forceFreshOcc = false;
             animCount = 0;
+            curAnyAnimated = false;
             curOpaqueDescents = 0;
             curNearFarCulled = false;
             curValidMin[0] = Double.NEGATIVE_INFINITY;

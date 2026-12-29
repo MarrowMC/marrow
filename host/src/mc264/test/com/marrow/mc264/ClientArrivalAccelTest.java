@@ -1245,5 +1245,28 @@ public final class ClientArrivalAccelTest {
         dsFade.close();
         check(dsFade.fadeInfoRing.ring == null && dsFade.drawDataRing.ring == null,
             "i3930: DrawState.close leaves rings null");
+
+        // #3934: collectAnimatedSprites skips traversing candMeta when curAnyAnimated is false
+        // (verified with null candMeta entries and unchanged animStamp), still respects the keep
+        // mask when true, and beginRebuild resets curAnyAnimated to false.
+        var dsAnim = new RenderpearlTerrainAccel.DrawState();
+        dsAnim.beginRebuild();
+        dsAnim.curCandCount = 64;
+        int stampBefore = dsAnim.animStamp;
+        RenderpearlTerrainAccel.collectAnimatedSprites(dsAnim);
+        check(dsAnim.animCount == 0 && dsAnim.animStamp == stampBefore,
+            "i3934: collectAnimatedSprites skips candidate scan when curAnyAnimated is false");
+        dsAnim.curAnyAnimated = true;
+        dsAnim.curCandCount = 2;
+        dsAnim.candMeta[0] = new RenderpearlTerrainAccel.MeshMeta();
+        dsAnim.candMeta[1] = null; // masked out by hookKeep[1] == 0
+        dsAnim.curHasKeepMask = true;
+        dsAnim.hookKeep = new byte[] { 1, 0 };
+        RenderpearlTerrainAccel.collectAnimatedSprites(dsAnim);
+        check(dsAnim.animCount == 0 && dsAnim.animStamp != stampBefore,
+            "i3934: collectAnimatedSprites runs and respects keep mask when curAnyAnimated is true");
+        dsAnim.beginRebuild();
+        check(!dsAnim.curAnyAnimated && dsAnim.animCount == 0,
+            "i3934: beginRebuild resets curAnyAnimated");
     }
 }
