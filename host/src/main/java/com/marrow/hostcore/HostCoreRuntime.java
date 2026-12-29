@@ -25664,11 +25664,29 @@ public final class HostCoreRuntime {
         return !isValidMtagV1(raw);
     }
 
+    /** Default hard upper bound (64 MiB) for {@link #encodeCompactMrcp2(int, List)}. */
+    public static final int MAX_COMPACT_MRCP2_BYTES = 64 * 1024 * 1024;
+
     /**
      * Encodes {@code recipes} into the compact 64-byte-header {@code MRC2} v2 format matching
-     * {@code packages/game/datapack/recipes.blood} and {@link MrcpJeiIndex}.
+     * {@code packages/game/datapack/recipes.blood} and {@link MrcpJeiIndex}, capped at
+     * {@link #MAX_COMPACT_MRCP2_BYTES}. Returns an empty {@code byte[0]} when the encoded graph
+     * exceeds the limit.
      */
     public static byte[] encodeCompactMrcp2(int mcCode, List<ExportedRecipe> recipes) {
+        return encodeCompactMrcp2(mcCode, recipes, MAX_COMPACT_MRCP2_BYTES);
+    }
+
+    /**
+     * Encodes {@code recipes} into the compact 64-byte-header {@code MRC2} v2 format, stopping
+     * early and returning an empty {@code byte[0]} (without allocating the output array) as soon as
+     * the exact running deduplicated byte size exceeds {@code min(maxBytes, MAX_COMPACT_MRCP2_BYTES)}.
+     */
+    public static byte[] encodeCompactMrcp2(int mcCode, List<ExportedRecipe> recipes, int maxBytes) {
+        int budget = Math.min(maxBytes, MAX_COMPACT_MRCP2_BYTES);
+        if (budget < MRCP2_COMPACT_MIN) {
+            return new byte[0];
+        }
         List<ExportedRecipe> sorted = new ArrayList<ExportedRecipe>();
         if (recipes != null) {
             for (int i = 0; i < recipes.size(); i++) {
@@ -25705,6 +25723,15 @@ public final class HostCoreRuntime {
         }
 
         int rn = deduped.size();
+        // Exact monotonic byte count of the deduplicated graph (header + records + outputs +
+        // the two trailing CSR offset sentinels, then incremented as unique atoms, slots, CSR
+        // keys/edges, and shaped patterns are added).
+        long runningBytes = (long) MRCP2_COMPACT_HDR
+            + (long) rn * (MRCP2_COMPACT_REC_STRIDE + MRCP2_COMPACT_OUT_STRIDE)
+            + 8L;
+        if (runningBytes > budget) {
+            return new byte[0];
+        }
         int[] recInOff = new int[rn];
         int[] recInLen = new int[rn];
         int[] recOutOff = new int[rn];
@@ -25744,14 +25771,25 @@ public final class HostCoreRuntime {
                         }
                     }
                     if (!dup) {
+                        runningBytes += MRCP2_COMPACT_ATOM_STRIDE;
+                        if (runningBytes > budget) {
+                            return new byte[0];
+                        }
                         flatAtoms.add(Long.valueOf(ah));
-                        addCsrEdge(inCsr, ah, ri);
+                        runningBytes += addCsrEdge(inCsr, ah, ri);
+                        if (runningBytes > budget) {
+                            return new byte[0];
+                        }
                         aLen++;
                     }
                 }
                 if (aLen == 0) {
                     remap[si] = MRCP2_NO_PATTERN;
                     continue;
+                }
+                runningBytes += MRCP2_COMPACT_SLOT_STRIDE;
+                if (runningBytes > budget) {
+                    return new byte[0];
                 }
                 remap[si] = localCount++;
                 flatSlots.add(new long[] { aOff, aLen });
@@ -25760,8 +25798,15 @@ public final class HostCoreRuntime {
             recInOff[ri] = inOff;
             recInLen[ri] = localCount;
             recOutOff[ri] = ri;
-            addCsrEdge(outCsr, r.outputItemHash, ri);
+            runningBytes += addCsrEdge(outCsr, r.outputItemHash, ri);
+            if (runningBytes > budget) {
+                return new byte[0];
+            }
             if (r.kind == 0) {
+                runningBytes += MRCP2_COMPACT_SHAPED_STRIDE;
+                if (runningBytes > budget) {
+                    return new byte[0];
+                }
                 int[] pat = new int[11];
                 pat[0] = r.width;
                 pat[1] = r.height;
@@ -25802,7 +25847,7 @@ public final class HostCoreRuntime {
             + (long) ikn * 8L
             + (long) (ikn + 1) * 4L
             + (long) ien * 4L;
-        if (payloadOffL > 64L * 1024L * 1024L) {
+        if (payloadOffL > budget) {
             return new byte[0];
         }
         int total = (int) payloadOffL;
@@ -25879,16 +25924,21 @@ public final class HostCoreRuntime {
         return out;
     }
 
-    private static void addCsrEdge(Map<Long, List<Integer>> csr, long key, int recIdx) {
+    /** Adds {@code (key, recIdx)} if absent and returns the serialized CSR byte delta (0, 4, or 16). */
+    private static int addCsrEdge(Map<Long, List<Integer>> csr, long key, int recIdx) {
         Long k = Long.valueOf(key);
         List<Integer> list = csr.get(k);
         if (list == null) {
             list = new ArrayList<Integer>(2);
             csr.put(k, list);
             list.add(Integer.valueOf(recIdx));
-        } else if (list.get(list.size() - 1).intValue() != recIdx) {
-            list.add(Integer.valueOf(recIdx));
+            return 16; // 8 B key + 4 B offset + 4 B edge
         }
+        if (list.get(list.size() - 1).intValue() != recIdx) {
+            list.add(Integer.valueOf(recIdx));
+            return 4; // 4 B edge
+        }
+        return 0;
     }
 
     private static List<Long> sortedUnsignedKeys(Map<Long, List<Integer>> csr) {

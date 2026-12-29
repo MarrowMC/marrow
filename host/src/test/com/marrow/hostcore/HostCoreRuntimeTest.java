@@ -20356,6 +20356,57 @@ public final class HostCoreRuntimeTest {
         check(HostCallCodec.decodeRecipeFilterPatterns(over1025, 0, 4) == null, "i1377: count 1025 rejected");
         checkEq(72, HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of()).length,
             "i1377: empty compact MRC2 is 72 B (valid MRCP2_COMPACT_MIN)");
+
+        // #3609: encodeCompactMrcp2 respects explicit byte budget, exact boundary, and deduplication.
+        {
+            checkEq(0, HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of(), -1).length, "i3609: neg cap");
+            checkEq(0, HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of(), 71).length, "i3609: 71 B cap");
+            checkEq(72, HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of(), 72).length, "i3609: 72 B cap");
+
+            long typeH = Xxh64.hash("minecraft:crafting_shapeless");
+            long shapedH = Xxh64.hash("minecraft:crafting_shaped");
+            HostCoreRuntime.ExportedRecipe r1 = new HostCoreRuntime.ExportedRecipe(
+                10L, typeH, 1, 0, 0, 0, 0f,
+                new long[][] { new long[] { 101L, 102L }, new long[] { 103L } },
+                null, 201L, 1);
+            HostCoreRuntime.ExportedRecipe r2 = new HostCoreRuntime.ExportedRecipe(
+                20L, shapedH, 0, 2, 1, 0, 0f,
+                new long[][] { new long[] { 101L }, new long[] { 104L } },
+                new int[] { 0, 1 }, 202L, 2);
+            byte[] full = HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of(r1, r2));
+            check(Arrays.equals(full, HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of(r1, r2), full.length)),
+                "i3609: exact budget matches full encoding");
+            checkEq(0, HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of(r1, r2), full.length - 1).length,
+                "i3609: budget - 1 returns empty sentinel");
+
+            // Duplicate recipe IDs and duplicate slot alternatives that shrink back under exact budget.
+            long[] dupOpts = new long[64];
+            for (int i = 0; i < 64; i++) dupOpts[i] = (i & 1) == 0 ? 101L : 102L;
+            HostCoreRuntime.ExportedRecipe r1Dup = new HostCoreRuntime.ExportedRecipe(
+                10L, typeH, 1, 0, 0, 0, 0f,
+                new long[][] { dupOpts, new long[] { 0L, 103L, 103L, 103L } },
+                null, 201L, 1);
+            List<HostCoreRuntime.ExportedRecipe> withDups = List.of(r1Dup, r1, r1, r2, r2, r2);
+            byte[] deduped = HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, withDups, full.length);
+            check(Arrays.equals(full, deduped), "i3609: deduplicated graph fits exact budget byte-for-byte");
+
+            // 16 MiB publication cap stops early while 2-arg 64 MiB default still encodes.
+            long[] opts64 = new long[64];
+            for (int i = 0; i < 64; i++) opts64[i] = 10_000L + i;
+            long[][] in8 = new long[8][];
+            Arrays.fill(in8, opts64);
+            ArrayList<HostCoreRuntime.ExportedRecipe> big = new ArrayList<>(2048);
+            for (int i = 0; i < 2048; i++) {
+                big.add(new HostCoreRuntime.ExportedRecipe(
+                    100_000L + i, typeH, 1, 0, 0, 0, 0f, in8, null, 500_000L + i, 1));
+            }
+            byte[] capped = HostCoreRuntime.encodeCompactMrcp2(
+                HostAbi.MC_26_4_1, big, HostCoreRuntime.MAX_VANILLA_RECIPES_MRC2_BYTES);
+            checkEq(0, capped.length, "i3609: >16 MiB graph returns empty sentinel under publish cap");
+            byte[] uncapped = HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, big);
+            check(uncapped.length > HostCoreRuntime.MAX_VANILLA_RECIPES_MRC2_BYTES,
+                "i3609: 2-arg default keeps 64 MiB budget");
+        }
         check(VersionPolicy.checkClotCompat("prev-840.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x5341F88D34A36249L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1417: prior 840-op SDK_SCHEMA_HASH stays compatible");

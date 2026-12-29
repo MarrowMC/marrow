@@ -343,7 +343,7 @@ final class Mc264VanillaCatalog {
         if (out.isEmpty()) {
             return Mc264RecipeFilter.hasAny() ? HostCoreRuntime.encodeCompactMrcp2(mcCode, List.of()) : null;
         }
-        return HostCoreRuntime.encodeCompactMrcp2(mcCode, out);
+        return HostCoreRuntime.encodeCompactMrcp2(mcCode, out, HostCoreRuntime.MAX_VANILLA_RECIPES_MRC2_BYTES);
     }
 
     private static ExportedRecipe convertDisplay(long ridHash, Recipe<?> rec, RecipeDisplay disp, ContextMap ctx) {
