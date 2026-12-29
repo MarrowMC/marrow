@@ -3029,3 +3029,38 @@ test "issue_2553_sim_entity_can_take_effect_rejects_non_living_type" {
         assert WorldRead.entity_can_take_effect(cart, poison, 0u8)
     }
 }
+
+test "issue_2801_sim_weather_rejects_explicitly_unloaded_dimension" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let d: i32 = 42i32
+    sim_set_dimension_flags(s, d, DIM_FLAG_LOADED | DIM_FLAG_HAS_SKY_LIGHT)
+
+    provide { SimHost(s) } {
+        assert WorldWrite.set_world_weather(d, WEATHER_RAIN, 80u32)
+        assert WorldRead.weather_timers(d) == .Some(WeatherTimers {
+            clear_ticks: 0u32,
+            rain_ticks: 80u32,
+            thunder_ticks: 80u32,
+            raining: true,
+            thundering: false,
+        })
+
+        // Explicit unload hides weather_timers and rejects writes without mutating stored timers.
+        sim_set_dimension_flags(s, d, 0u32)
+        assert WorldRead.dimension_flags(d) == 0u32
+        assert WorldRead.weather_timers(d) is .None
+        assert !WorldWrite.set_world_weather(d, WEATHER_THUNDER, 7u32)
+        assert WorldRead.weather_timers(d) is .None
+
+        // Reloading reveals the untouched 80-tick rain timer.
+        sim_set_dimension_flags(s, d, DIM_FLAG_LOADED | DIM_FLAG_HAS_SKY_LIGHT)
+        let .Some(after) = WorldRead.weather_timers(d) else { assert false; return }
+        assert after.raining && !after.thundering && after.rain_ticks == 80u32
+
+        // Explicit unload of dimension 0 is also honored; unconfigured dim stays allowed.
+        sim_set_dimension_flags(s, 0i32, 0u32)
+        assert !WorldWrite.set_world_weather(0i32, WEATHER_CLEAR, 100u32)
+        assert WorldRead.weather_timers(0i32) is .None
+    }
+}

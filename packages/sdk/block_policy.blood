@@ -5268,15 +5268,31 @@ pub fn sim_set_dimension_flags(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim
     })
 }
 
+@budget(max_heap_allocs: 0)
+priv fn sim_explicit_dim_flags_locked(st: SimBlockPolicyState, dim: i32) -> Option<u32> {
+    let i: u64 = 0u64
+    while i < st.dim_flags.len() {
+        if st.dim_flags[i].dim == dim {
+            return .Some(st.dim_flags[i].flags)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_dim_explicitly_unloaded_locked(st: SimBlockPolicyState, dim: i32) -> bool {
+    if sim_explicit_dim_flags_locked(st, dim) is .Some(flags) {
+        return (flags & DIM_FLAG_LOADED) == 0u32
+    }
+    false
+}
+
 /// Reads `WorldRead.dimension_flags` for `dim` from an already-locked `SimState`.
 @budget(max_heap_allocs: 0)
 pub fn sim_dimension_flags_locked(st: SimState, dim: i32) -> u32 {
-    let i: u64 = 0u64
-    while i < st.block_policy.dim_flags.len() {
-        if st.block_policy.dim_flags[i].dim == dim {
-            return st.block_policy.dim_flags[i].flags
-        }
-        i += 1u64
+    if sim_explicit_dim_flags_locked(st.block_policy, dim) is .Some(flags) {
+        return flags
     }
     if dim == 0i32 {
         DIM_FLAG_LOADED | DIM_FLAG_HAS_SKY_LIGHT
@@ -5691,7 +5707,11 @@ pub fn decode_set_weather_req(src: [u8]) -> Option<(i32, u8, u32)> {
 /// updating `dims`, `world_info`, and `world_telemetry` entries for `dim`.
 /// Rejects vanilla weatherless dimensions (`-1` Nether, `1` End) and invalid arguments.
 pub fn sim_set_weather_locked(mut st: SimState, dim: i32, kind: u8, duration_ticks: u32) -> bool {
-    if !set_weather_args_valid(kind, duration_ticks) || dim == -1i32 || dim == 1i32 {
+    if !set_weather_args_valid(kind, duration_ticks)
+        || dim == -1i32
+        || dim == 1i32
+        || sim_dim_explicitly_unloaded_locked(st.block_policy, dim)
+    {
         return false
     }
     let r: f32 = if kind == WEATHER_CLEAR { 0.0f32 } else { 1.0f32 }
@@ -5830,7 +5850,7 @@ pub fn sim_set_weather_timers_locked(mut st: SimBlockPolicyState, dim: i32, valu
 /// Always returns `.None` for vanilla weatherless dimensions (`-1` Nether, `1` End).
 @budget(max_heap_allocs: 0)
 pub fn sim_weather_timers_locked(st: SimBlockPolicyState, dim: i32) -> Option<WeatherTimers> {
-    if dim == -1i32 || dim == 1i32 { return .None }
+    if dim == -1i32 || dim == 1i32 || sim_dim_explicitly_unloaded_locked(st, dim) { return .None }
     let i: u64 = 0u64
     while i < st.weather_timers.len() {
         if st.weather_timers[i].dim == dim {
