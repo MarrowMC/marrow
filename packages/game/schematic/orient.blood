@@ -1,0 +1,381 @@
+namespace schematic
+
+// Opt-in orientation-aware transforms for directional vanilla block states and
+// entity yaw (`Rotation[0]`), keeping `Schematic.rotate_y` and `Schematic.mirror_x`
+// geometry-only and unchanged.
+
+/// Policy for block states or entity `Rotation` tags whose directional mapping is
+/// unknown or unsupported by `Schematic.transform_oriented`.
+@derive(Copy, Eq)
+pub enum UnknownOrientPolicy {
+    /// Leave unrecognized properties, custom-namespace states, and malformed `Rotation` tags unchanged.
+    Preserve
+    /// Fail with `.Err(reason)` naming the unsupported state, property, or entity tag.
+    Strict
+}
+
+/// Horizontal rigid/reflection transform applied as `rotate_y(steps_90)` first,
+/// followed by `mirror_x()` when `mirror_x` is `true`.
+@derive(Copy, Eq)
+pub struct OrientTransform {
+    /// Clockwise quarter-turns around `+Y` (viewed from above), normalized modulo `4`.
+    pub steps_90: i32
+    /// When `true`, mirror across the X axis (`east` <-> `west`) after rotating.
+    pub mirror_x: bool
+}
+
+priv fn norm_quarter_turns(steps_90: i32) -> u32 {
+    let rem: i32 = steps_90 % 4i32
+    (if rem < 0i32 { rem + 4i32 } else { rem }).to_u32()
+}
+
+/// Transforms a vanilla `facing` value (`north`, `east`, `south`, `west`, `up`, `down`)
+/// by `tf` (clockwise Y rotation, then optional X mirror), returning `.None` for unknown values.
+pub fn transform_facing(facing: str, tf: OrientTransform) -> Option<str> {
+    if facing == "up" || facing == "down" {
+        return .Some(clone_str(facing))
+    }
+    let idx: u32 = if facing == "north" {
+        0u32
+    } else if facing == "east" {
+        1u32
+    } else if facing == "south" {
+        2u32
+    } else if facing == "west" {
+        3u32
+    } else {
+        return .None
+    }
+    let k: u32 = norm_quarter_turns(tf.steps_90)
+    let r: u32 = (idx + k) & 3u32
+    if tf.mirror_x {
+        if r == 1u32 {
+            r = 3u32
+        } else if r == 3u32 {
+            r = 1u32
+        }
+    }
+    if r == 0u32 {
+        .Some("north")
+    } else if r == 1u32 {
+        .Some("east")
+    } else if r == 2u32 {
+        .Some("south")
+    } else {
+        .Some("west")
+    }
+}
+
+/// Transforms a vanilla `axis` value (`x`, `y`, `z`) by `tf`, returning `.None` for unknown values.
+pub fn transform_axis(axis: str, tf: OrientTransform) -> Option<str> {
+    if axis == "y" {
+        return .Some("y")
+    }
+    let k: u32 = norm_quarter_turns(tf.steps_90)
+    let swap: bool = k == 1u32 || k == 3u32
+    if axis == "x" {
+        .Some(if swap { "z" } else { "x" })
+    } else if axis == "z" {
+        .Some(if swap { "x" } else { "z" })
+    } else {
+        .None
+    }
+}
+
+/// Transforms a 16-step vanilla `rotation` property (`0..=15`, used by standing signs,
+/// banners, and skulls; `0` = south, clockwise) by `tf`, returning `.None` when `rot > 15`.
+@budget(max_heap_allocs: 0)
+pub fn transform_rotation_16(rot: u32, tf: OrientTransform) -> Option<u32> {
+    if rot > 15u32 {
+        return .None
+    }
+    let k: u32 = norm_quarter_turns(tf.steps_90)
+    let r: u32 = (rot + k * 4u32) & 15u32
+    if tf.mirror_x {
+        r = (16u32 - r) & 15u32
+    }
+    .Some(r)
+}
+
+/// Transforms a Minecraft entity yaw in degrees (`0` = south, `90` = west, `180` = north,
+/// `-90` = east) by `tf` and wraps the result into `[-180.0, 180.0)`.
+@budget(max_heap_allocs: 0)
+pub fn transform_yaw(yaw: f32, tf: OrientTransform) -> f32 {
+    if !(yaw >= -1.0e12f32 && yaw <= 1.0e12f32) {
+        return yaw
+    }
+    let k: u32 = norm_quarter_turns(tf.steps_90)
+    let y: f64 = yaw.to_f64() + k.to_f64() * 90.0f64
+    if tf.mirror_x {
+        y = -y
+    }
+    let q: i64 = (y / 360.0f64).to_i64()
+    y = y - q.to_f64() * 360.0f64
+    while y >= 180.0f64 {
+        y = y - 360.0f64
+    }
+    while y < -180.0f64 {
+        y = y + 360.0f64
+    }
+    if y == 0.0f64 {
+        y = 0.0f64
+    }
+    y.to_f32()
+}
+
+priv fn is_unsupported_vanilla_dir_prop(key: str, val: str, tf: OrientTransform) -> bool {
+    if key == "north" || key == "south" || key == "east" || key == "west" || key == "orientation" {
+        return true
+    }
+    if key == "shape" {
+        // Straight stairs stay straight, while corner stairs and rail shapes depend on orientation.
+        return val != "straight"
+    }
+    if tf.mirror_x && (key == "hinge" || (key == "type" && (val == "left" || val == "right"))) {
+        return true
+    }
+    false
+}
+
+priv fn parse_rot16_str(s: str) -> Option<u32> {
+    if s.len() == 0u64 || s.len() > 2u64 {
+        return .None
+    }
+    let v: u32 = 0u32
+    let i: u64 = 0u64
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c < '0' || c > '9' {
+            return .None
+        }
+        v = v * 10u32 + (c - '0').to_u32()
+        i += 1u64
+    }
+    if s.len() == 2u64 && s.byte(0u64) == '0' {
+        return .None
+    }
+    if v <= 15u32 { .Some(v) } else { .None }
+}
+
+priv fn transform_block_state_default(
+    state_str: str,
+    tf: OrientTransform,
+    policy: UnknownOrientPolicy,
+) -> Result<str, str> {
+    let raw: [u8] = state_str
+    let .Some(open_idx) = find_byte(raw, '[', 0u64) else {
+        return .Ok(clone_str(state_str))
+    }
+    if open_idx == 0u64 || raw.len() < open_idx + 2u64 || raw[raw.len() - 1u64] != ']' {
+        if policy == UnknownOrientPolicy.Strict {
+            return .Err("malformed blockstate '${state_str}'")
+        }
+        return .Ok(clone_str(state_str))
+    }
+    let name: str = state_str[0u64..open_idx].clone()
+    let is_vanilla: bool = name.starts_with("minecraft:")
+    if !is_vanilla {
+        if policy == UnknownOrientPolicy.Strict {
+            return .Err("unsupported custom blockstate '${state_str}' (supply a mapper to transform_oriented_with)")
+        }
+        return .Ok(clone_str(state_str))
+    }
+    let inner_start: u64 = open_idx + 1u64
+    let inner_end: u64 = raw.len() - 1u64
+    if inner_start >= inner_end {
+        return .Ok(clone_str(state_str))
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len() + 8u64)
+    out.push_str(name)
+    out.push_byte('[')
+    let cur: u64 = inner_start
+    let first: bool = true
+    while cur < inner_end {
+        let seg_end: u64 = match find_byte(raw, ',', cur) {
+            .Some(ci) => if ci < inner_end { ci } else { inner_end },
+            .None => inner_end,
+        }
+        let .Some(eq) = find_byte(raw, '=', cur) else {
+            if policy == UnknownOrientPolicy.Strict {
+                return .Err("malformed property in blockstate '${state_str}'")
+            }
+            return .Ok(clone_str(state_str))
+        }
+        if eq <= cur || eq >= seg_end {
+            if policy == UnknownOrientPolicy.Strict {
+                return .Err("malformed property in blockstate '${state_str}'")
+            }
+            return .Ok(clone_str(state_str))
+        }
+        let key: str = state_str[cur..eq].clone()
+        let val: str = state_str[(eq + 1u64)..seg_end].clone()
+        let new_val: str = val.clone()
+        if key == "facing" {
+            match transform_facing(val, tf) {
+                .Some(nv) => { new_val = move nv },
+                .None => {
+                    if policy == UnknownOrientPolicy.Strict {
+                        return .Err("unsupported facing='${val}' in '${state_str}'")
+                    }
+                },
+            }
+        } else if key == "axis" {
+            match transform_axis(val, tf) {
+                .Some(nv) => { new_val = move nv },
+                .None => {
+                    if policy == UnknownOrientPolicy.Strict {
+                        return .Err("unsupported axis='${val}' in '${state_str}'")
+                    }
+                },
+            }
+        } else if key == "rotation" {
+            match parse_rot16_str(val) {
+                .Some(rv) => {
+                    if transform_rotation_16(rv, tf) is .Some(nr) {
+                        new_val = "${nr}"
+                    }
+                },
+                .None => {
+                    if policy == UnknownOrientPolicy.Strict {
+                        return .Err("unsupported rotation='${val}' in '${state_str}'")
+                    }
+                },
+            }
+        } else if policy == UnknownOrientPolicy.Strict && is_unsupported_vanilla_dir_prop(key, val, tf) {
+            return .Err("unsupported directional property '${key}=${val}' in '${state_str}'")
+        }
+        if !first {
+            out.push_byte(',')
+        }
+        first = false
+        out.push_str(key)
+        out.push_byte('=')
+        out.push_str(new_val)
+        if seg_end >= inner_end {
+            break
+        }
+        cur = seg_end + 1u64
+    }
+    out.push_byte(']')
+    .Ok(std.text.from_utf8_lossy(out.view_of()))
+}
+
+priv fn transform_entity_nbt_yaw(
+    raw: [u8],
+    ent_id: str,
+    tf: OrientTransform,
+    policy: UnknownOrientPolicy,
+) -> Result<Vec<u8>, str> {
+    if raw.len() == 0u64 {
+        return .Ok(Vec.new<u8>())
+    }
+    let .Ok(doc) = (try nbt.decode_nbt(raw, DEFAULT_MAX_DEPTH, DEFAULT_MAX_NODES)) else {
+        if policy == UnknownOrientPolicy.Strict {
+            return .Err("invalid entity NBT for '${ent_id}'")
+        }
+        return .Ok(clone_u8_slice(raw))
+    }
+    let .Some(rot_node) = doc.get_field(doc.root, "Rotation") else {
+        return .Ok(clone_u8_slice(raw))
+    }
+    if doc.tag_of(rot_node) != nbt.TAG_LIST || doc.list_len(rot_node) != 2u32 {
+        if policy == UnknownOrientPolicy.Strict {
+            return .Err("unsupported entity Rotation tag for '${ent_id}' (expected 2-float list)")
+        }
+        return .Ok(clone_u8_slice(raw))
+    }
+    let .Some(yn) = doc.list_at(rot_node, 0u32) else {
+        return .Ok(clone_u8_slice(raw))
+    }
+    let .Some(pn) = doc.list_at(rot_node, 1u32) else {
+        return .Ok(clone_u8_slice(raw))
+    }
+    let .Some(yaw) = doc.as_f32(yn) else {
+        if policy == UnknownOrientPolicy.Strict {
+            return .Err("unsupported entity Rotation[0] tag for '${ent_id}' (expected float)")
+        }
+        return .Ok(clone_u8_slice(raw))
+    }
+    let .Some(pitch) = doc.as_f32(pn) else {
+        if policy == UnknownOrientPolicy.Strict {
+            return .Err("unsupported entity Rotation[1] tag for '${ent_id}' (expected float)")
+        }
+        return .Ok(clone_u8_slice(raw))
+    }
+    let new_yaw: f32 = transform_yaw(yaw, tf)
+    let new_rot: u32 = doc.new_list(nbt.TAG_FLOAT)
+    let _: bool = doc.list_push(new_rot, doc.new_float(new_yaw))
+    let _: bool = doc.list_push(new_rot, doc.new_float(pitch))
+    let _: bool = doc.put_child(doc.root, "Rotation", new_rot)
+    .Ok(nbt.encode_nbt(doc))
+}
+
+priv fn no_custom_orient_mapper(_state: str, _tf: OrientTransform) -> Option<str> {
+    .None
+}
+
+/// Applies `rotate_y(steps_90)` followed by optional `mirror_x()`, remapping each
+/// shared palette entry once (vanilla `facing`, `axis`, and 16-step `rotation`),
+/// rebuilding `palette_cache`, and updating entity `Rotation[0]` yaw while preserving pitch.
+pub fn Schematic.transform_oriented(
+    s: Schematic,
+    steps_90: i32,
+    mirror_x: bool,
+    policy: UnknownOrientPolicy,
+) -> Result<Schematic, str> {
+    Schematic.transform_oriented_with(s, steps_90, mirror_x, policy, no_custom_orient_mapper)
+}
+
+/// Same as `Schematic.transform_oriented`, consulting `mapper(state, tf)` first for each
+/// palette entry so callers can provide custom mappings for modded or specialized blocks.
+/// Returning `.None` falls back to the built-in vanilla rules and `policy`.
+pub fn Schematic.transform_oriented_with(
+    s: Schematic,
+    steps_90: i32,
+    mirror_x: bool,
+    policy: UnknownOrientPolicy,
+    mapper: (str, OrientTransform) -> Option<str>,
+) -> Result<Schematic, str> {
+    let tf: OrientTransform = OrientTransform { steps_90: steps_90, mirror_x: mirror_x }
+    let k: u32 = norm_quarter_turns(steps_90)
+    let out: Schematic = Schematic.rotate_y(s, steps_90)
+    if mirror_x {
+        out = Schematic.mirror_x(out)
+    }
+    if k == 0u32 && !mirror_x {
+        return .Ok(move out)
+    }
+    let pi: u64 = 0u64
+    while pi < out.palette.len() {
+        let cur: str = out.palette[pi].clone()
+        let mapped: str = match mapper(cur, tf) {
+            .Some(custom) => move custom,
+            .None => match transform_block_state_default(cur, tf, policy) {
+                .Ok(v) => move v,
+                .Err(e) => return .Err(move e),
+            },
+        }
+        out.palette[pi] = move mapped
+        pi += 1u64
+    }
+    if out.palette.len() >= PALETTE_INDEX_THRESHOLD {
+        rebuild_palette_index(mut out)
+    } else {
+        out.palette_cache = PaletteCache.new()
+    }
+    let ei: u64 = 0u64
+    while ei < out.entities.len() {
+        let next_nbt: Vec<u8> = match transform_entity_nbt_yaw(
+            out.entities[ei].nbt_bytes.view_of(),
+            out.entities[ei].id,
+            tf,
+            policy,
+        ) {
+            .Ok(v) => move v,
+            .Err(e) => return .Err(move e),
+        }
+        out.entities[ei].nbt_bytes = move next_nbt
+        ei += 1u64
+    }
+    .Ok(move out)
+}

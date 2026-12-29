@@ -2440,3 +2440,54 @@ test "issue_2915_sponge_v3_biome_layers_roundtrip_transform_and_errors" {
     let bad = nbt.parse_snbt("{Schematic:{Version:3,DataVersion:3953,Width:2s,Height:1s,Length:1s,Biomes:{Palette:{'minecraft:beach':0},Data:[B;0b,1b]}}}")?
     assert (try decode_sponge_layers_doc(bad, 2u64)) is .Err(SchemError.BadPalette)
 }
+
+priv fn test_custom_dock_mapper(state: str, tf: OrientTransform) -> Option<str> {
+    if state == "yard:cleat[dir=north]" {
+        if transform_facing("north", tf) is .Some(nf) {
+            return .Some("yard:cleat[dir=${nf}]")
+        }
+    }
+    .None
+}
+
+test "issue_2917_transform_oriented_blocks_yaw_strict_and_custom_mapper" {
+    let s = Schematic.new(5u16, 3u16, 8u16)?
+    let chest = s.intern_state("minecraft:chest[facing=north,type=single,waterlogged=false]")?
+    let log = s.intern_state("minecraft:oak_log[axis=x]")?
+    let sign = s.intern_state("minecraft:oak_sign[rotation=0,waterlogged=false]")?
+    s.set(1u16, 1u16, 2u16, chest)
+    s.set(0u16, 0u16, 0u16, log)
+    s.set(2u16, 0u16, 0u16, sign)
+    let crew = nbt.parse_snbt("{Rotation:[90.0f,15.5f],NoGravity:1b}")?
+    s.add_entity(SavedEntity { x: 1.25f64, y: 1.0f64, z: 2.75f64, id: "minecraft:armor_stand", nbt_bytes: nbt.encode_nbt(crew) })
+
+    // Rotate 90 CW then mirror X: north -> east -> west; axis x -> z; rot 0 -> 4 -> 12; yaw 90 -> 180 -> -180.
+    let .Ok(t) = s.transform_oriented(1i32, true, UnknownOrientPolicy.Strict) else { assert false; return }
+    assert t.state_at(2u16, 1u16, 1u16) == "minecraft:chest[facing=west,type=single,waterlogged=false]"
+    assert t.palette[log.to_u64()] == "minecraft:oak_log[axis=z]"
+    assert t.palette[sign.to_u64()] == "minecraft:oak_sign[rotation=12,waterlogged=false]"
+    let edoc = nbt.decode_nbt(t.entities[0u64].nbt_bytes.view_of(), 64u32, 1024u32)?
+    let rnode = edoc.get_field(edoc.root, "Rotation") ?? nbt.NO_NODE
+    assert edoc.as_f32(edoc.list_at(rnode, 0u32) ?? nbt.NO_NODE) == .Some(-180.0f32)
+    assert edoc.as_f32(edoc.list_at(rnode, 1u32) ?? nbt.NO_NODE) == .Some(15.5f32)
+    assert edoc.as_i64(edoc.get_field(edoc.root, "NoGravity") ?? nbt.NO_NODE) == .Some(1i64)
+
+    // Existing rotate_y / mirror_x stay geometry-only.
+    let g = s.rotate_y(1i32).mirror_x()
+    assert g.palette[chest.to_u64()] == "minecraft:chest[facing=north,type=single,waterlogged=false]"
+
+    // Strict rejects unsupported vanilla directional property and unmapped custom state;
+    // Preserve leaves them intact; custom mapper handles custom state.
+    let sc = Schematic.new(2u16, 1u16, 1u16)?
+    let _ = sc.intern_state("yard:cleat[dir=north]")?
+    assert sc.transform_oriented(1i32, true, UnknownOrientPolicy.Strict) is .Err(_)
+    let .Ok(sp) = sc.transform_oriented(1i32, true, UnknownOrientPolicy.Preserve) else { assert false; return }
+    assert sp.palette[1u64] == "yard:cleat[dir=north]"
+    let .Ok(sm) = sc.transform_oriented_with(1i32, true, UnknownOrientPolicy.Strict, test_custom_dock_mapper) else { assert false; return }
+    assert sm.palette[1u64] == "yard:cleat[dir=west]"
+
+    let sd = Schematic.new(1u16, 1u16, 1u16)?
+    let _ = sd.intern_state("minecraft:chest[facing=north,type=left]")?
+    assert sd.transform_oriented(0i32, true, UnknownOrientPolicy.Strict) is .Err(_)
+    assert sd.transform_oriented(1i32, false, UnknownOrientPolicy.Strict) is .Ok(_)
+}
