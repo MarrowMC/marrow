@@ -456,8 +456,108 @@ pub fn SimFrameCaptureState.new() -> SimFrameCaptureState {
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn fc_compute_output_dims(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    if src_w <= max_w && src_h <= max_h {
+        return (src_w, src_h)
+    }
+    let sx: f64 = max_w.to_f64() / src_w.to_f64()
+    let sy: f64 = max_h.to_f64() / src_h.to_f64()
+    let scale: f64 = if sx < sy { sx } else { sy }
+    let rw_raw: u32 = std.f64.floor(src_w.to_f64() * scale + 0.5f64).to_u32()
+    let rh_raw: u32 = std.f64.floor(src_h.to_f64() * scale + 0.5f64).to_u32()
+    let out_w: u32 = std.num.clamp<u32>(rw_raw, 1u32, max_w)
+    let out_h: u32 = std.num.clamp<u32>(rh_raw, 1u32, max_h)
+    (out_w, out_h)
+}
+
+// Applies `CAPTURE_CROP_CENTER_SQUARE` and aspect-preserving integer box-filter
+// downsampling to `<= max_w x max_h` on a top-down `8 + w*h*4` RGBA8 payload,
+// matching `Mc264FrameReadback.computeCropRect` / `computeOutputDims` / `convertBottomUpRgba8`.
+priv fn fc_fit_payload_rgba8(raw: [u8], crop_mode: u32, max_w: u32, max_h: u32) -> Vec<u8> {
+    let .Some((fb_w, fb_h)) = decode_capture_header(raw) else {
+        return copy_slice_to_vec(raw)
+    }
+    let (rx, ry, cw, ch): (u32, u32, u32, u32) = if crop_mode == CAPTURE_CROP_CENTER_SQUARE {
+        let side: u32 = if fb_w < fb_h { fb_w } else { fb_h }
+        ((fb_w - side) / 2u32, (fb_h - side) / 2u32, side, side)
+    } else {
+        (0u32, 0u32, fb_w, fb_h)
+    }
+    let (out_w, out_h): (u32, u32) = fc_compute_output_dims(cw, ch, max_w, max_h)
+    let out_bytes: u64 = CAPTURE_HDR_BYTES + out_w.to_u64() * out_h.to_u64() * 4u64
+    let out: Vec<u8> = Vec.filled<u8>(out_bytes, 0u8)
+    let ov: [u8] = out.view_of_mut()
+    wire.put_u32_le(mut ov, 0u64, out_w)
+    wire.put_u32_le(mut ov, 4u64, out_h)
+    let src_stride: u64 = fb_w.to_u64() * 4u64
+    if out_w == cw && out_h == ch {
+        let row_bytes: u64 = cw.to_u64() * 4u64
+        let y: u64 = 0u64
+        while y < out_h.to_u64() {
+            let so: u64 = CAPTURE_HDR_BYTES + (ry.to_u64() + y) * src_stride + rx.to_u64() * 4u64
+            let doff: u64 = CAPTURE_HDR_BYTES + y * row_bytes
+            let k: u64 = 0u64
+            while k < row_bytes {
+                ov[doff + k] = raw[so + k]
+                k += 1u64
+            }
+            y += 1u64
+        }
+        return out
+    }
+    let cw64: u64 = cw.to_u64()
+    let ch64: u64 = ch.to_u64()
+    let ow64: u64 = out_w.to_u64()
+    let oh64: u64 = out_h.to_u64()
+    let dst_off: u64 = CAPTURE_HDR_BYTES
+    let dy: u64 = 0u64
+    while dy < oh64 {
+        let sy0: u64 = (dy * ch64) / oh64
+        let sy1_raw: u64 = ((dy + 1u64) * ch64) / oh64
+        let sy1: u64 = if sy1_raw > sy0 { sy1_raw } else { sy0 + 1u64 }
+        let dx: u64 = 0u64
+        while dx < ow64 {
+            let sx0: u64 = (dx * cw64) / ow64
+            let sx1_raw: u64 = ((dx + 1u64) * cw64) / ow64
+            let sx1: u64 = if sx1_raw > sx0 { sx1_raw } else { sx0 + 1u64 }
+            let r: u64 = 0u64
+            let g: u64 = 0u64
+            let b: u64 = 0u64
+            let a: u64 = 0u64
+            let cnt: u64 = 0u64
+            let sy: u64 = sy0
+            while sy < sy1 {
+                let row_off: u64 = CAPTURE_HDR_BYTES + (ry.to_u64() + sy) * src_stride
+                let sx: u64 = sx0
+                while sx < sx1 {
+                    let p: u64 = row_off + (rx.to_u64() + sx) * 4u64
+                    r += raw[p].to_u64()
+                    g += raw[p + 1u64].to_u64()
+                    b += raw[p + 2u64].to_u64()
+                    a += raw[p + 3u64].to_u64()
+                    cnt += 1u64
+                    sx += 1u64
+                }
+                sy += 1u64
+            }
+            let half: u64 = cnt >> 1u64
+            ov[dst_off] = ((r + half) / cnt).to_u8()
+            ov[dst_off + 1u64] = ((g + half) / cnt).to_u8()
+            ov[dst_off + 2u64] = ((b + half) / cnt).to_u8()
+            ov[dst_off + 3u64] = ((a + half) / cnt).to_u8()
+            dst_off += 4u64
+            dx += 1u64
+        }
+        dy += 1u64
+    }
+    out
+}
+
 /// Enqueues a deterministic top-down RGBA8 frame (`width * height * 4` bytes) for the next
 /// `Gpu.capture_world_request` (or completes the oldest pending request immediately) in `SimHost`.
+/// Applies the target request's `CAPTURE_CROP_CENTER_SQUARE` crop and aspect-preserving integer
+/// box-filter downsample to `<= max_w x max_h` (matching `Mc264FrameReadback`).
 pub fn sim_enqueue_capture_rgba8(
     s: std.sync.Shared<std.sync.Mutex<SimState>>,
     width: u32,
@@ -484,7 +584,10 @@ pub fn sim_enqueue_capture_rgba8(
         let ci: u64 = 0u64
         while ci < st.frame_capture.captures.len() {
             if st.frame_capture.captures[ci].payload is .None {
-                st.frame_capture.captures[ci].payload = .Some(move buf)
+                let cm: u32 = st.frame_capture.captures[ci].crop_mode
+                let mw: u32 = st.frame_capture.captures[ci].max_w
+                let mh: u32 = st.frame_capture.captures[ci].max_h
+                st.frame_capture.captures[ci].payload = .Some(fc_fit_payload_rgba8(buf.view_of(), cm, mw, mh))
                 return true
             }
             ci += 1u64
@@ -534,7 +637,7 @@ pub fn sim_capture_world_request_locked(
             ri += 1u64
         }
         fc.injected_payloads = move rest
-        .Some(move first)
+        .Some(fc_fit_payload_rgba8(first.view_of(), crop_mode, max_w, max_h))
     } else {
         .None
     }

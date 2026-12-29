@@ -182,3 +182,51 @@ test "issue_2580_sim_advance_frame_clears_ui_mesh_and_gpu_tex_draws" {
         assert st.frame_capture.gpu_tex_draws.len() == 0u64
     })
 }
+
+test "issue_2591_sim_capture_enforces_max_dims_and_center_square" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    let empty: [u8; 0] = []
+    provide { SimHost(sim) } {
+        // 1. Pending 1x1 request receiving a 128x64 frame downsamples to 1x1 (12 bytes).
+        let a: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 1u32, 1u32, 0u32)
+        assert a != 0u64
+        let pixels: Vec<u8> = Vec.filled<u8>(128u64 * 64u64 * 4u64, 170u8)
+        assert sim_enqueue_capture_rgba8(sim, 128u32, 64u32, pixels.view_of())
+        assert Gpu.capture_world_poll(a, mut empty) == 12i64
+        let small: [u8; 12] = [0u8; 12]
+        assert Gpu.capture_world_poll(a, mut small) == 12i64
+        assert decode_capture_header(small) == .Some((1u32, 1u32))
+        assert small[8u64] == 170u8 && small[11u64] == 170u8
+
+        // 2. Pre-queued 128x64 frame with FULL and max 32x32 preserves 2:1 aspect -> 32x16.
+        assert sim_enqueue_capture_rgba8(sim, 128u32, 64u32, pixels.view_of())
+        let b: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 32u32, 32u32, 0u32)
+        let need_b: u64 = 8u64 + 32u64 * 16u64 * 4u64
+        assert Gpu.capture_world_poll(b, mut empty) == need_b.to_i64()
+        let buf_b: Vec<u8> = Vec.filled<u8>(need_b, 0u8)
+        assert Gpu.capture_world_poll(b, mut buf_b.view_of_mut()) == need_b.to_i64()
+        assert decode_capture_header(buf_b.view_of()) == .Some((32u32, 16u32))
+
+        // 3. CENTER_SQUARE on a 4x2 frame (outer cols red=10, center 2x2 cols red=200) -> 2x2 of red=200,
+        //    and pre-queued with max 1x1 -> 1x1 of red=200 (ignoring outer border).
+        let img4x2: Vec<u8> = Vec.filled<u8>(4u64 * 2u64 * 4u64, 255u8)
+        for y in 0u64..2u64 {
+            for x in 0u64..4u64 {
+                let p: u64 = (y * 4u64 + x) * 4u64
+                img4x2[p] = if x == 1u64 || x == 2u64 { 200u8 } else { 10u8 }
+            }
+        }
+        let c: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_CENTER_SQUARE, 8u32, 8u32, 0u32)
+        assert sim_enqueue_capture_rgba8(sim, 4u32, 2u32, img4x2.view_of())
+        let buf_c: [u8; 24] = [0u8; 24]
+        assert Gpu.capture_world_poll(c, mut buf_c) == 24i64
+        assert decode_capture_header(buf_c) == .Some((2u32, 2u32))
+        assert buf_c[8u64] == 200u8 && buf_c[12u64] == 200u8 && buf_c[16u64] == 200u8 && buf_c[20u64] == 200u8
+
+        assert sim_enqueue_capture_rgba8(sim, 4u32, 2u32, img4x2.view_of())
+        let d: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_CENTER_SQUARE, 1u32, 1u32, 0u32)
+        assert Gpu.capture_world_poll(d, mut small) == 12i64
+        assert decode_capture_header(small) == .Some((1u32, 1u32)) && small[8u64] == 200u8
+    }
+}
