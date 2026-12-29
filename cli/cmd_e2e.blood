@@ -407,6 +407,7 @@ priv struct E2eSavedShot {
 priv struct E2eRunState {
     pub last_state_json: str
     pub last_tree_json: str
+    pub tree_index: E2eTreeIndex
     pub last_shot_png: Vec<u8>
     pub last_shot_content_type: str
     pub last_shot_503: u64
@@ -534,6 +535,7 @@ priv fn e2e_new_run_state(game_dir: str) -> E2eRunState {
     E2eRunState {
         last_state_json: "",
         last_tree_json: "",
+        tree_index: E2eTreeIndex.empty(),
         last_shot_png: Vec.new<u8>(),
         last_shot_content_type: "",
         last_shot_503: 0u64,
@@ -9287,6 +9289,202 @@ pub struct E2eTreeMatcher {
     pub nonzero_bounds: bool
 }
 
+priv const E2E_TREE_IDX_NONE: u32 = 0xFFFF_FFFFu32
+
+priv struct E2eTreeNodeSummary {
+    priv id: str
+    priv role: str
+    priv label: str
+    priv bw: f64
+    priv bh: f64
+    priv next_same_id: u32
+}
+
+/// Validated, single-pass index of a cached `/tree` JSON snapshot for repeated `tree_has` checks.
+///
+/// Exact-ID lookups walk only nodes with that ID in original emission order (preserving duplicate
+/// semantics and mismatch diagnostics) without re-validating or re-parsing the JSON payload.
+pub struct E2eTreeIndex {
+    priv ready: bool
+    priv err: str
+    priv nodes: Vec<E2eTreeNodeSummary>
+    priv id_head: Map<str, u32>
+    priv id_tail: Map<str, u32>
+}
+
+/// Creates an unpopulated `E2eTreeIndex` with zero heap allocations.
+pub fn E2eTreeIndex.empty() -> E2eTreeIndex {
+    E2eTreeIndex {
+        ready: false,
+        err: "",
+        nodes: Vec.new<E2eTreeNodeSummary>(),
+        id_head: Map.new<str, u32>(),
+        id_tail: Map.new<str, u32>(),
+    }
+}
+
+priv fn e2e_tree_map_get(m: Map<str, u32>, key: str) -> Option<u32> {
+    try {
+        .Some(m.get(key)?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+}
+
+/// Validates and indexes a raw `/tree` JSON response in one pass for `eval_e2e_tree_has_indexed`.
+pub fn build_e2e_tree_index(tree_json: str) -> E2eTreeIndex {
+    let out: E2eTreeIndex = E2eTreeIndex.empty()
+    out.ready = true
+    if tree_json.len() == 0u64 {
+        out.err = "no /tree response captured"
+        return out
+    }
+    if !e2e_is_valid_json_object(tree_json) {
+        out.err = "/tree response is not a valid JSON object"
+        return out
+    }
+    let root: std.json.Cursor = std.json.Cursor.new(tree_json)
+    let no: Option<std.json.Cursor> = try {
+        root.opt_field("nodes")?
+    } catch {
+        std.json.Bad { .. } => {
+            out.err = "malformed JSON reading /tree.nodes"
+            return out
+        },
+    }
+    let .Some(nodes_cur) = no else {
+        out.err = "/tree response missing 'nodes' array"
+        return out
+    }
+    let nk: std.json.Kind = try {
+        nodes_cur.kind()?
+    } catch {
+        std.json.Bad { .. } => {
+            out.err = "malformed /tree.nodes"
+            return out
+        },
+    }
+    if nk != .Array {
+        out.err = "/tree.nodes is not an array"
+        return out
+    }
+    let it: std.json.Cursor = nodes_cur
+    while true {
+        let eo: Option<std.json.Cursor> = try {
+            it.next_elem()?
+        } catch {
+            std.json.Bad { .. } => {
+                out.err = "malformed node in /tree.nodes"
+                return out
+            },
+        }
+        let .Some(nc) = eo else { break }
+        let is_obj: bool = try { nc.kind()? == .Object } catch { std.json.Bad { .. } => false }
+        if !is_obj { continue }
+        let cid: str = match e2e_opt_str_field(nc, "id", "/tree.node") {
+            .Ok(.Some(s)) => s.clone(),
+            .Ok(.None) => "",
+            .Err(msg) => { out.err = msg.clone(); return out },
+        }
+        let crole: str = match e2e_opt_str_field(nc, "role", "/tree.node") {
+            .Ok(.Some(s)) => s.clone(),
+            .Ok(.None) => "",
+            .Err(msg) => { out.err = msg.clone(); return out },
+        }
+        let clabel: str = match e2e_opt_str_field(nc, "label", "/tree.node") {
+            .Ok(.Some(s)) => s.clone(),
+            .Ok(.None) => "",
+            .Err(msg) => { out.err = msg.clone(); return out },
+        }
+        let bw: f64 = 0.0f64
+        let bh: f64 = 0.0f64
+        let bo: Option<std.json.Cursor> = try { nc.opt_field("bounds")? } catch { std.json.Bad { .. } => .None }
+        if bo is .Some(bc) {
+            bw = try { bc.f64_or("w", 0.0f64)? } catch { std.json.Bad { .. } => 0.0f64 }
+            bh = try { bc.f64_or("h", 0.0f64)? } catch { std.json.Bad { .. } => 0.0f64 }
+        }
+        let pos: u32 = out.nodes.len().to_u32()
+        if cid.len() > 0u64 && pos != E2E_TREE_IDX_NONE {
+            if e2e_tree_map_get(out.id_tail, cid) is .Some(prev) {
+                out.nodes[prev.to_u64()].next_same_id = pos
+                let _ = out.id_tail.insert(cid.clone(), pos)
+            } else {
+                let _ = out.id_head.insert(cid.clone(), pos)
+                let _ = out.id_tail.insert(cid.clone(), pos)
+            }
+        }
+        out.nodes.push(E2eTreeNodeSummary {
+            id: move cid,
+            role: move crole,
+            label: move clabel,
+            bw,
+            bh,
+            next_same_id: E2E_TREE_IDX_NONE,
+        })
+    }
+    out
+}
+
+priv fn e2e_tree_summary_matches(
+    nd: E2eTreeNodeSummary,
+    want: E2eTreeMatcher,
+    mut last_mismatch: str,
+) -> bool {
+    if want.label.len() > 0u64 && nd.label != want.label {
+        if want.id.len() > 0u64 {
+            last_mismatch = "label expected ${json_quote(want.label)}, got ${json_quote(nd.label)}"
+        }
+        return false
+    }
+    if want.role.len() > 0u64 && !prim.ascii_eq_ignore_case(nd.role, want.role) {
+        last_mismatch = "role expected '${want.role}', got '${nd.role}'"
+        return false
+    }
+    if want.nonzero_bounds && (!(nd.bw > 0.0f64) || !(nd.bh > 0.0f64)) {
+        last_mismatch = "bounds not positive (w=${fmt_f64_2(nd.bw)}, h=${fmt_f64_2(nd.bh)})"
+        return false
+    }
+    true
+}
+
+/// Evaluates a `tree_has` assertion against a pre-built `E2eTreeIndex` in O(1) for unique exact IDs.
+pub fn eval_e2e_tree_has_indexed(idx: E2eTreeIndex, want: E2eTreeMatcher) -> Result<str, str> {
+    if idx.err.len() > 0u64 && idx.nodes.len() == 0u64 {
+        return .Err(idx.err.clone())
+    }
+    let id_seen: bool = false
+    let last_mismatch: str = ""
+    if want.id.len() > 0u64 {
+        let cur: u32 = e2e_tree_map_get(idx.id_head, want.id) ?? E2E_TREE_IDX_NONE
+        while cur != E2E_TREE_IDX_NONE {
+            let nd: E2eTreeNodeSummary = idx.nodes[cur.to_u64()]
+            id_seen = true
+            if e2e_tree_summary_matches(nd, want, mut last_mismatch) {
+                return .Ok("matched node id='${nd.id}' role='${nd.role}'")
+            }
+            cur = nd.next_same_id
+        }
+    } else {
+        let i: u64 = 0u64
+        while i < idx.nodes.len() {
+            let nd: E2eTreeNodeSummary = idx.nodes[i]
+            if e2e_tree_summary_matches(nd, want, mut last_mismatch) {
+                return .Ok("matched node id='${nd.id}' role='${nd.role}'")
+            }
+            i += 1u64
+        }
+    }
+    if idx.err.len() > 0u64 {
+        return .Err(idx.err.clone())
+    }
+    let wanted: str = if want.id.len() > 0u64 { "id='${want.id}'" } else { "label=${json_quote(want.label)}" }
+    if id_seen && last_mismatch.len() > 0u64 {
+        .Err("node ${wanted} failed check: ${last_mismatch}")
+    } else {
+        .Err("node ${wanted} not found in /tree")
+    }
+}
+
 /// Evaluates a `tree_has` (or `tree_node`) assertion against a raw `/tree` JSON string.
 pub fn eval_e2e_tree_has(tree_json: str, want: E2eTreeMatcher) -> Result<str, str> {
     let node_id: str = want.id.clone()
@@ -11535,6 +11733,7 @@ priv fn e2e_ensure_tree(
                 return .Err("auto-fetch GET /tree returned invalid JSON")
             }
             st.last_tree_json = move body
+            st.tree_index = E2eTreeIndex.empty()
             st.tree_dirty = false
             .Ok(())
         },
@@ -11568,6 +11767,7 @@ priv fn e2e_fetch_tree_fresh(
                 return .Err("auto-fetch GET /tree returned invalid JSON")
             }
             st.last_tree_json = move body
+            st.tree_index = E2eTreeIndex.empty()
             st.tree_dirty = false
             .Ok(())
         },
@@ -11966,6 +12166,7 @@ priv fn e2e_exec_one_step_with_http(
                         } else {
                             let nbytes: u64 = body.len()
                             st.last_tree_json = move body
+            st.tree_index = E2eTreeIndex.empty()
                             st.tree_dirty = false
                             ok = true
                             detail = "200 ok (${nbytes} B)"
@@ -12193,20 +12394,25 @@ priv fn e2e_exec_one_step_with_http(
         .TreeHas => {
             match e2e_ensure_tree_http(ctrl, timeout_ms, true, mut st) {
                 .Err(msg) => { detail = msg.clone() },
-                .Ok(_) => match eval_e2e_tree_has(
-                    st.last_tree_json,
-                    E2eTreeMatcher {
-                        id: step.node_id.clone(),
-                        role: step.node_role.clone(),
-                        label: step.node_label.clone(),
-                        nonzero_bounds: step.nonzero_bounds,
-                    },
-                ) {
+                .Ok(_) => {
+                    if !st.tree_index.ready {
+                        st.tree_index = build_e2e_tree_index(st.last_tree_json)
+                    }
+                    match eval_e2e_tree_has_indexed(
+                        st.tree_index,
+                        E2eTreeMatcher {
+                            id: step.node_id.clone(),
+                            role: step.node_role.clone(),
+                            label: step.node_label.clone(),
+                            nonzero_bounds: step.nonzero_bounds,
+                        },
+                    ) {
                     .Ok(msg) => {
                         ok = true
                         detail = msg.clone()
                     },
                     .Err(msg) => { detail = msg.clone() },
+                    }
                 },
             }
         },
@@ -14425,6 +14631,7 @@ test "cli_e2e_post_quit_guard_uses_cached_and_skips_http" {
         st.last_state_json = "{\"frame\":42}"
         st.last_logs_json = "{\"entries\":[]}"
         st.last_tree_json = "{\"nodes\":[]}"
+    st.tree_index = E2eTreeIndex.empty()
         st.last_events_json = "{\"events\":[]}"
         st.last_bench_json = "{\"ok\":true}"
         assert e2e_ensure_state(ctrl, 50u32, true, mut st) is .Ok
@@ -14979,6 +15186,37 @@ test "cli_e2e_playtest_args_and_strict_input" {
             assert e2e_validate_strict_input_doc(good, sc) is .Ok
         },
         .Err(_) => assert false,
+    }
+}
+
+test "cli_issue_3571_e2e_tree_index_parity_duplicates_and_errors" {
+    let dup_tree: str = "{\"nodes\":[{\"id\":\"mod:r/dup\",\"role\":\"text\",\"label\":\"first\",\"bounds\":{\"x\":0,\"y\":0,\"w\":0,\"h\":0}},{\"id\":\"mod:r/dup\",\"role\":\"button\",\"label\":\"second\",\"bounds\":{\"x\":1,\"y\":2,\"w\":10,\"h\":8}},{\"id\":null,\"id_overflow\":true,\"role\":\"text\",\"label\":\"anon\",\"bounds\":{\"x\":0,\"y\":0,\"w\":5,\"h\":5}}]}"
+    let idx: E2eTreeIndex = build_e2e_tree_index(dup_tree)
+    let cases: [E2eTreeMatcher; 6] = [
+        E2eTreeMatcher { id: "mod:r/dup", role: "", label: "", nonzero_bounds: false },
+        E2eTreeMatcher { id: "mod:r/dup", role: "", label: "", nonzero_bounds: true },
+        E2eTreeMatcher { id: "mod:r/dup", role: "Button", label: "second", nonzero_bounds: true },
+        E2eTreeMatcher { id: "mod:r/dup", role: "slider", label: "", nonzero_bounds: false },
+        E2eTreeMatcher { id: "mod:r/missing", role: "", label: "", nonzero_bounds: false },
+        E2eTreeMatcher { id: "", role: "text", label: "anon", nonzero_bounds: true },
+    ]
+    for w in cases {
+        let a: Result<str, str> = eval_e2e_tree_has(dup_tree, w)
+        let b: Result<str, str> = eval_e2e_tree_has_indexed(idx, w)
+        match (a, b) {
+            (.Ok(sa), .Ok(sb)) => assert sa == sb,
+            (.Err(ea), .Err(eb)) => assert ea == eb,
+            _ => assert false,
+        }
+    }
+    // Empty, invalid JSON, and missing nodes preserve exact errors.
+    let w0: E2eTreeMatcher = E2eTreeMatcher { id: "x", role: "", label: "", nonzero_bounds: false }
+    for bad in ["", "{", "{}", "{\"nodes\":123}"] {
+        let bi: E2eTreeIndex = build_e2e_tree_index(bad)
+        match (eval_e2e_tree_has(bad, w0), eval_e2e_tree_has_indexed(bi, w0)) {
+            (.Err(ea), .Err(eb)) => assert ea == eb,
+            _ => assert false,
+        }
     }
 }
 
