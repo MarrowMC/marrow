@@ -1604,7 +1604,12 @@ public final class Mc264DebugScreen {
             if (vals.length == 0) {
                 return replyBool(out, outCap, false);
             }
-            mc.options.particles().set(vals[Math.clamp(val, 0, vals.length - 1)]);
+            net.minecraft.server.level.ParticleStatus next = vals[Math.clamp(val, 0, vals.length - 1)];
+            boolean changed = mc.options.particles().get() != next;
+            mc.options.particles().set(next);
+            if (shouldBroadcastClientOption(optId, changed)) {
+                Mc264ClientOptions.broadcastIfConnected(mc);
+            }
             return replyBool(out, outCap, true);
         }
         OptionInstance<Integer> opt = resolveIntOption(mc, optId);
@@ -1622,8 +1627,22 @@ public final class Mc264DebugScreen {
             hi = range.maxInclusive();
         }
         int clamped = Math.clamp(val, lo, hi);
+        Integer prev = opt.get();
+        boolean changed = prev == null || prev.intValue() != clamped;
         opt.set(Integer.valueOf(clamped));
+        if (shouldBroadcastClientOption(optId, changed)) {
+            Mc264ClientOptions.broadcastIfConnected(mc);
+        }
         return replyBool(out, outCap, true);
+    }
+
+    /**
+     * Returns {@code true} when a changed {@code Ui.client_option_int_set} option is carried in
+     * Minecraft 26.4.1's {@code ClientInformation} packet and must be broadcast to the server.
+     */
+    static boolean shouldBroadcastClientOption(int optId, boolean changed) {
+        return changed && (optId == DebugScreenCodec.OPT_RENDER_DISTANCE
+            || optId == DebugScreenCodec.OPT_PARTICLES);
     }
 
     // ---- Mod-owned DebugScreenEntry & capturing displayer ----

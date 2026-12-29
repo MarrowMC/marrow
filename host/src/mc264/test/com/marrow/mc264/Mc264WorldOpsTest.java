@@ -440,6 +440,8 @@ public final class Mc264WorldOpsTest {
             java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
             boolean getCallsHide = false;
             boolean setCallsWritable = false;
+            int setBroadcastCalls = 0;
+            int setShouldBroadcastCalls = 0;
             boolean setCallsHide = false;
             boolean resolveCallsHide = false;
             for (java.lang.classfile.MethodModel mm : cm.methods()) {
@@ -469,6 +471,16 @@ public final class Mc264WorldOpsTest {
                                 && desc.equals("(I)Z")) {
                                 setCallsWritable = true;
                             }
+                            if (owner.equals("com/marrow/mc264/Mc264DebugScreen")
+                                && name.equals("shouldBroadcastClientOption")
+                                && desc.equals("(IZ)Z")) {
+                                setShouldBroadcastCalls++;
+                            }
+                            if (owner.equals("com/marrow/mc264/Mc264ClientOptions")
+                                && name.equals("broadcastIfConnected")
+                                && desc.equals("(Lnet/minecraft/client/Minecraft;)V")) {
+                                setBroadcastCalls++;
+                            }
                         } else if (mn.equals("resolveIntOption") && name.equals("hideLightningFlash")) {
                             resolveCallsHide = true;
                         }
@@ -477,6 +489,16 @@ public final class Mc264WorldOpsTest {
             }
             check(getCallsHide, "handleOptionGet invokes Options.hideLightningFlash()");
             check(setCallsWritable, "handleOptionSet checks DebugScreenCodec.isWritableClientOption");
+            checkEq(2, setShouldBroadcastCalls, "handleOptionSet gates both particle and int broadcasts");
+            checkEq(2, setBroadcastCalls, "handleOptionSet calls Mc264ClientOptions.broadcastIfConnected");
+            check(Mc264DebugScreen.shouldBroadcastClientOption(com.marrow.hostcore.DebugScreenCodec.OPT_RENDER_DISTANCE, true), "render distance broadcasts on change");
+            check(Mc264DebugScreen.shouldBroadcastClientOption(com.marrow.hostcore.DebugScreenCodec.OPT_PARTICLES, true), "particles broadcasts on change");
+            check(!Mc264DebugScreen.shouldBroadcastClientOption(com.marrow.hostcore.DebugScreenCodec.OPT_RENDER_DISTANCE, false), "render distance skips unchanged");
+            check(!Mc264DebugScreen.shouldBroadcastClientOption(com.marrow.hostcore.DebugScreenCodec.OPT_PARTICLES, false), "particles skips unchanged");
+            for (int nonBroadcast : new int[] { -1, 0, com.marrow.hostcore.DebugScreenCodec.OPT_SIMULATION_DISTANCE, com.marrow.hostcore.DebugScreenCodec.OPT_BIOME_BLEND_RADIUS, com.marrow.hostcore.DebugScreenCodec.OPT_HIDE_LIGHTNING_FLASHES, com.marrow.hostcore.DebugScreenCodec.OPT_WEATHER_RADIUS }) {
+                check(!Mc264DebugScreen.shouldBroadcastClientOption(nonBroadcast, true), "opt " + nonBroadcast + " does not broadcast");
+            }
+            Mc264ClientOptions.broadcastIfConnected(null);
             check(!setCallsHide, "handleOptionSet never invokes hideLightningFlash");
             check(!resolveCallsHide, "resolveIntOption never invokes hideLightningFlash");
 

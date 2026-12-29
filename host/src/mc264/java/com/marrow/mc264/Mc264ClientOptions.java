@@ -327,8 +327,9 @@ final class Mc264ClientOptions {
         };
     }
 
-    private static void broadcastIfConnected(Minecraft mc) {
-        if (mc.player != null && mc.player.connection != null) {
+    /** Sends updated {@code ClientInformation} to the server when connected, matching vanilla options screens. */
+    static void broadcastIfConnected(Minecraft mc) {
+        if (mc != null && mc.options != null && mc.player != null && mc.player.connection != null) {
             mc.options.broadcastOptions();
         }
     }
