@@ -966,6 +966,68 @@ public final class GuiRenderStateSpatialAccelTest {
         System.out.println("[GuiRenderStateSpatialAccelTest:agent-run] PASS (" + checks + " checks) " + summary);
     }
 
+    private static void testHudCacheDrawSlotReuse() {
+        // #3923: HudCacheBridge reuses bounded CachedDraw slots across captures, preserves
+        // existing slot instances on growth (capped at MAX_CACHED_DRAWS), overwrites all fields,
+        // and clears every object reference on interrupted captures, onInvalidate, and onClose.
+        var tex = (com.mojang.renderpearl.api.textures.GpuTextureView) java.lang.reflect.Proxy.newProxyInstance(
+            GuiRenderStateSpatialAccelTest.class.getClassLoader(),
+            new Class<?>[] { com.mojang.renderpearl.api.textures.GpuTextureView.class },
+            (p, m, a) -> { throw new AssertionError(); });
+        var smp = (com.mojang.renderpearl.api.textures.GpuSampler) java.lang.reflect.Proxy.newProxyInstance(
+            GuiRenderStateSpatialAccelTest.class.getClassLoader(),
+            new Class<?>[] { com.mojang.renderpearl.api.textures.GpuSampler.class },
+            (p, m, a) -> { throw new AssertionError(); });
+        var topo = com.mojang.renderpearl.api.pipeline.PrimitiveTopology.QUADS;
+
+        HudCacheBridge.clearCachedDraws();
+        HudCacheBridge.ensureDrawCapacity(5);
+        HudCacheBridge.CachedDraw[] first = new HudCacheBridge.CachedDraw[5];
+        for (int i = 0; i < 5; i++) {
+            var s = HudCacheBridge.acquireDrawSlot(i);
+            s.set(null, tex, smp, tex, smp, tex, smp, true, i, i + 1, 10, 20, i * 4, i * 6, 6, topo);
+            first[i] = s;
+        }
+        check(HudCacheBridge.populatedDrawCount == 5, "i3923: populatedDrawCount tracks uncommitted prefix");
+
+        // Interrupted capture (no commitSnapshot): clearCachedDraws nulls all refs, keeps slots.
+        HudCacheBridge.clearCachedDraws();
+        check(HudCacheBridge.populatedDrawCount == 0, "i3923: clearCachedDraws resets populatedDrawCount");
+        for (int i = 0; i < 5; i++) {
+            var s = first[i];
+            check(HudCacheBridge.cachedDraws[i] == s
+                && s.pipeline == null && s.tex0 == null && s.smp0 == null
+                && s.tex1 == null && s.smp1 == null && s.tex2 == null && s.smp2 == null
+                && s.topology == null && !s.hasScissor,
+                "i3923: interrupted capture clears all refs while retaining slot " + i);
+        }
+
+        // Second capture reuses identical instances and overwrites scissor/geometry fields.
+        var reused = HudCacheBridge.acquireDrawSlot(0);
+        reused.set(null, tex, null, null, null, null, null, false, 0, 0, 0, 0, 12, 18, 24, topo);
+        check(reused == first[0] && reused.tex0 == tex && reused.smp0 == null
+            && !reused.hasScissor && reused.baseVertex == 12 && reused.firstIndex == 18 && reused.indexCount == 24,
+            "i3923: reused slot overwrites all fields cleanly");
+
+        // Growth preserves existing slots via Arrays.copyOf and caps at MAX_CACHED_DRAWS.
+        HudCacheBridge.ensureDrawCapacity(40);
+        check(HudCacheBridge.cachedDraws.length >= 40 && HudCacheBridge.cachedDraws[0] == first[0]
+            && HudCacheBridge.cachedDraws[4] == first[4],
+            "i3923: ensureDrawCapacity preserves existing slot instances");
+        HudCacheBridge.ensureDrawCapacity(HudCacheBridge.MAX_CACHED_DRAWS);
+        check(HudCacheBridge.cachedDraws.length == HudCacheBridge.MAX_CACHED_DRAWS,
+            "i3923: ensureDrawCapacity caps at MAX_CACHED_DRAWS");
+
+        // onInvalidate and onClose clear populated refs.
+        HudCacheBridge.onInvalidate(null);
+        check(reused.tex0 == null && reused.topology == null && HudCacheBridge.populatedDrawCount == 0,
+            "i3923: onInvalidate clears populated slot refs");
+        HudCacheBridge.acquireDrawSlot(0).set(null, tex, smp, null, null, null, null, true, 1, 2, 3, 4, 0, 0, 6, topo);
+        HudCacheBridge.onClose(null);
+        check(reused.tex0 == null && reused.smp0 == null && reused.topology == null && !reused.hasScissor,
+            "i3923: onClose clears populated slot refs");
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length > 0 && "agent-run".equals(args[0])) {
             runTransformedParity();
@@ -974,6 +1036,7 @@ public final class GuiRenderStateSpatialAccelTest {
         testTileMaskMathematicalSoundness();
         testGatingAndAblation();
         testNodeLayerChunkAndBucketModes();
+        testHudCacheDrawSlotReuse();
 
         // Launch child JVM with minimal -javaagent applying Mc264Hooks + Mc264SceneHooks.
         Path agentJar = Files.createTempFile("marrow-gui-spatial-test-", ".jar");

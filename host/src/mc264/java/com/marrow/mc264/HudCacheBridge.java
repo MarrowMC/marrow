@@ -78,7 +78,7 @@ public final class HudCacheBridge {
 
     private static final int MAX_TOKENS = 16384;
     private static final int MAX_REFS = 4096;
-    private static final int MAX_CACHED_DRAWS = 512;
+    static final int MAX_CACHED_DRAWS = 512;
 
     private static final int TAG_STRATUM = 0x10;
     private static final int TAG_NODE = 0x11;
@@ -120,24 +120,77 @@ public final class HudCacheBridge {
     private static final VarHandle VH_POOL_USED;
     private static final boolean HANDLES_OK;
 
-    private record CachedDraw(
-        RenderPipeline pipeline,
-        GpuTextureView tex0,
-        GpuSampler smp0,
-        GpuTextureView tex1,
-        GpuSampler smp1,
-        GpuTextureView tex2,
-        GpuSampler smp2,
-        boolean hasScissor,
-        int scissorX,
-        int scissorY,
-        int scissorW,
-        int scissorH,
-        int baseVertex,
-        int firstIndex,
-        int indexCount,
-        PrimitiveTopology topology
-    ) {}
+    /**
+     * Reusable render-thread-owned draw capture slot. Allocated lazily on first use (capped at
+     * {@link #MAX_CACHED_DRAWS}); all 8 object references are cleared via {@link #clearRefs()} on
+     * every capture start, early exit, invalidation, and close.
+     */
+    static final class CachedDraw {
+        RenderPipeline pipeline;
+        GpuTextureView tex0;
+        GpuSampler smp0;
+        GpuTextureView tex1;
+        GpuSampler smp1;
+        GpuTextureView tex2;
+        GpuSampler smp2;
+        boolean hasScissor;
+        int scissorX;
+        int scissorY;
+        int scissorW;
+        int scissorH;
+        int baseVertex;
+        int firstIndex;
+        int indexCount;
+        PrimitiveTopology topology;
+
+        void set(
+            RenderPipeline pipeline,
+            GpuTextureView tex0,
+            GpuSampler smp0,
+            GpuTextureView tex1,
+            GpuSampler smp1,
+            GpuTextureView tex2,
+            GpuSampler smp2,
+            boolean hasScissor,
+            int scissorX,
+            int scissorY,
+            int scissorW,
+            int scissorH,
+            int baseVertex,
+            int firstIndex,
+            int indexCount,
+            PrimitiveTopology topology
+        ) {
+            this.pipeline = pipeline;
+            this.tex0 = tex0;
+            this.smp0 = smp0;
+            this.tex1 = tex1;
+            this.smp1 = smp1;
+            this.tex2 = tex2;
+            this.smp2 = smp2;
+            this.hasScissor = hasScissor;
+            this.scissorX = scissorX;
+            this.scissorY = scissorY;
+            this.scissorW = scissorW;
+            this.scissorH = scissorH;
+            this.baseVertex = baseVertex;
+            this.firstIndex = firstIndex;
+            this.indexCount = indexCount;
+            this.topology = topology;
+        }
+
+        void clearRefs() {
+            this.pipeline = null;
+            this.tex0 = null;
+            this.smp0 = null;
+            this.tex1 = null;
+            this.smp1 = null;
+            this.tex2 = null;
+            this.smp2 = null;
+            this.topology = null;
+            this.hasScissor = false;
+        }
+    }
 
     // Exact-equality snapshot buffers (render thread only; swapped on capture, zero-alloc in steady state).
     private static int[] prevTokens = new int[1024];
@@ -181,8 +234,10 @@ public final class HudCacheBridge {
     private static boolean cachedHasItems;
     private static GpuBuffer cachedVb;
     private static GpuBufferSlice cachedVbSlice;
-    private static CachedDraw[] cachedDraws = new CachedDraw[32];
+    static CachedDraw[] cachedDraws = new CachedDraw[32];
     private static int cachedDrawCount;
+    /** High-water count of populated slots since the last {@link #clearCachedDraws()}, including interrupted captures. */
+    static int populatedDrawCount;
 
     // Pending capture state between onRenderHead and onBeforeEndDraw.
     private static boolean pendingCapture;
@@ -519,9 +574,7 @@ public final class HudCacheBridge {
                 return;
             }
 
-            if (cachedDraws.length < drawCount) {
-                cachedDraws = new CachedDraw[Math.max(drawCount, cachedDraws.length * 2)];
-            }
+            ensureDrawCapacity(drawCount);
             int outCount = 0;
             for (int i = 0; i < drawCount; i++) {
                 Object d = draws.get(i);
@@ -558,7 +611,7 @@ public final class HudCacheBridge {
                 }
                 RenderPipeline pipe = (RenderPipeline) VH_DRAW_PIPE.get(d);
                 TextureSetup ts = (TextureSetup) VH_DRAW_TEX.get(d);
-                cachedDraws[outCount++] = new CachedDraw(
+                acquireDrawSlot(outCount++).set(
                     pipe,
                     ts.texure0(), ts.sampler0(),
                     ts.texure1(), ts.sampler1(),
@@ -1083,11 +1136,35 @@ public final class HudCacheBridge {
         prevTokenLen = 0;
     }
 
-    private static void clearCachedDraws() {
-        if (cachedDrawCount > 0) {
-            Arrays.fill(cachedDraws, 0, cachedDrawCount, null);
-            cachedDrawCount = 0;
+    static void ensureDrawCapacity(int drawCount) {
+        if (cachedDraws.length < drawCount) {
+            int newCap = Math.min(MAX_CACHED_DRAWS, Math.max(drawCount, cachedDraws.length * 2));
+            cachedDraws = Arrays.copyOf(cachedDraws, newCap);
         }
+    }
+
+    static CachedDraw acquireDrawSlot(int idx) {
+        CachedDraw slot = cachedDraws[idx];
+        if (slot == null) {
+            slot = new CachedDraw();
+            cachedDraws[idx] = slot;
+        }
+        if (idx >= populatedDrawCount) {
+            populatedDrawCount = idx + 1;
+        }
+        return slot;
+    }
+
+    static void clearCachedDraws() {
+        int n = Math.max(cachedDrawCount, populatedDrawCount);
+        for (int i = 0; i < n; i++) {
+            CachedDraw d = cachedDraws[i];
+            if (d != null) {
+                d.clearRefs();
+            }
+        }
+        cachedDrawCount = 0;
+        populatedDrawCount = 0;
     }
 
     private static boolean removeIdentity(List<GpuBuffer> list, GpuBuffer target) {
