@@ -180,6 +180,7 @@ pub struct BulkNetSideState {
     pub links: Vec<BulkLinkEntry>
     /// Active outbound transfers awaiting `TxDone` or `bulk_cancel`.
     pub active_tx: Vec<BulkActiveTx>
+    priv active_tx_idx: Map<u64, u64>
     /// FIFO pending `BulkEvent` queue across mods on this side (ring-ordered from `events_head` when full).
     pub events: Vec<BulkQueuedEvent>
     priv events_head: u64
@@ -229,6 +230,7 @@ priv fn bn_side_new() -> BulkNetSideState {
         peer_subs: Vec.new<BulkPeerSubEntry>(),
         links: Vec.new<BulkLinkEntry>(),
         active_tx: Vec.new<BulkActiveTx>(),
+        active_tx_idx: Map.new<u64, u64>(),
         events: Vec.new<BulkQueuedEvent>(),
         events_head: 0u64,
         rx_blobs: Vec.new<BulkRxBlob>(),
@@ -537,20 +539,46 @@ priv fn bn_side_push_event(mut ss: BulkNetSideState, mod_hash: u64, ev: marrow.B
     ss.events.push(item)
 }
 
-priv fn bn_side_remove_active_tx(mut ss: BulkNetSideState, mod_hash: u64, id: u64) -> bool {
+priv fn bn_side_rebuild_active_tx_idx(mut ss: BulkNetSideState) {
+    ss.active_tx_idx.clear()
     let i: u64 = 0u64
     while i < ss.active_tx.len() {
-        if ss.active_tx[i].id == id && ss.active_tx[i].mod_hash == mod_hash {
-            let last: u64 = ss.active_tx.len() - 1u64
-            if i != last {
-                ss.active_tx[i] = ss.active_tx[last]
-            }
-            let _d: BulkActiveTx = ss.active_tx.pop() ?? BulkActiveTx { id: 0u64, mod_hash: 0u64, peer_id: 0u32, channel: 0u32 }
-            return true
-        }
+        ss.active_tx_idx.insert(ss.active_tx[i].id, i)
         i += 1u64
     }
-    false
+}
+
+priv fn bn_side_push_active_tx(mut ss: BulkNetSideState, entry: BulkActiveTx) {
+    if ss.active_tx_idx.len() != ss.active_tx.len() {
+        bn_side_rebuild_active_tx_idx(mut ss)
+    }
+    let slot: u64 = ss.active_tx.len()
+    ss.active_tx.push(entry)
+    ss.active_tx_idx.insert(entry.id, slot)
+}
+
+priv fn bn_side_remove_active_tx(mut ss: BulkNetSideState, mod_hash: u64, id: u64) -> bool {
+    if ss.active_tx.is_empty() {
+        return false
+    }
+    if ss.active_tx_idx.len() != ss.active_tx.len() {
+        bn_side_rebuild_active_tx_idx(mut ss)
+    }
+    let .Some(i) = ss.active_tx_idx.lookup(id) else {
+        return false
+    }
+    if i >= ss.active_tx.len() || ss.active_tx[i].id != id || ss.active_tx[i].mod_hash != mod_hash {
+        return false
+    }
+    let _ = ss.active_tx_idx.remove(id)
+    let last: u64 = ss.active_tx.len() - 1u64
+    if i != last {
+        let moved: BulkActiveTx = ss.active_tx[last]
+        ss.active_tx[i] = moved
+        ss.active_tx_idx.insert(moved.id, i)
+    }
+    let _d: BulkActiveTx = ss.active_tx.pop() ?? BulkActiveTx { id: 0u64, mod_hash: 0u64, peer_id: 0u32, channel: 0u32 }
+    true
 }
 
 priv fn bn_side_remove_all_active_tx_for_mod(mut ss: BulkNetSideState, mod_hash: u64) -> bool {
@@ -559,11 +587,14 @@ priv fn bn_side_remove_all_active_tx_for_mod(mut ss: BulkNetSideState, mod_hash:
     let r: u64 = 0u64
     let n: u64 = ss.active_tx.len()
     while r < n {
-        if ss.active_tx[r].mod_hash == mod_hash {
+        let cur: BulkActiveTx = ss.active_tx[r]
+        if cur.mod_hash == mod_hash {
+            let _ = ss.active_tx_idx.remove(cur.id)
             any = true
         } else {
             if w != r {
-                ss.active_tx[w] = ss.active_tx[r]
+                ss.active_tx[w] = cur
+                ss.active_tx_idx.insert(cur.id, w)
             }
             w += 1u64
         }
@@ -632,6 +663,7 @@ priv fn bn_side_reset_world(mut ss: BulkNetSideState) {
     ss.peer_subs.clear()
     ss.links.clear()
     ss.active_tx.clear()
+    ss.active_tx_idx.clear()
     ss.events.clear()
     ss.events_head = 0u64
     ss.rx_blobs.clear()
@@ -670,11 +702,15 @@ priv fn bn_side_remove_peer(mut ss: BulkNetSideState, peer_id: u32) {
     let tr: u64 = 0u64
     let tn: u64 = ss.active_tx.len()
     while tr < tn {
-        if ss.active_tx[tr].peer_id != peer_id {
+        let cur: BulkActiveTx = ss.active_tx[tr]
+        if cur.peer_id != peer_id {
             if tw != tr {
-                ss.active_tx[tw] = ss.active_tx[tr]
+                ss.active_tx[tw] = cur
+                ss.active_tx_idx.insert(cur.id, tw)
             }
             tw += 1u64
+        } else {
+            let _ = ss.active_tx_idx.remove(cur.id)
         }
         tr += 1u64
     }
@@ -1354,9 +1390,9 @@ priv fn bn_send_in(
         channel,
     }
     if is_srv {
-        st.server.active_tx.push(entry)
+        bn_side_push_active_tx(mut st.server, entry)
     } else {
-        st.client.active_tx.push(entry)
+        bn_side_push_active_tx(mut st.client, entry)
     }
     id
 }
