@@ -113,6 +113,39 @@ public final class WorldgenAccelRuntime {
         }
     }
 
+    private static final int FIDDLE_RING_PLANES = 8; // >= SLICE_SIZE (6); retains 2 overlapping Y planes across sections
+    private static final int FIDDLE_RING_MASK = FIDDLE_RING_PLANES - 1;
+    private static final int FIDDLE_RING_SLOTS = FIDDLE_RING_PLANES * SLICE_CELLS;
+
+    /**
+     * Primitive-only 8-Y-plane ring cache of biome corner fiddle offsets {@code (fx, fy, fz)} for
+     * {@link CompactChunkBiomeResolver#fillUpscaledBiomes}. Retains zero object references and is
+     * never accessed on uniform sections.
+     */
+    private static final ThreadLocal<BiomeFiddleScratch> BIOME_FIDDLE_SCRATCH =
+        ThreadLocal.withInitial(BiomeFiddleScratch::new);
+
+    private static final class BiomeFiddleScratch {
+        final double[] offsets = new double[FIDDLE_RING_SLOTS * 3];
+        final int[] tagLy = new int[FIDDLE_RING_SLOTS];
+        long seed;
+        int minQuartX;
+        int minQuartY;
+        int minQuartZ;
+        boolean valid;
+
+        void bind(long s, int mqx, int mqy, int mqz) {
+            if (!valid || seed != s || minQuartX != mqx || minQuartY != mqy || minQuartZ != mqz) {
+                Arrays.fill(tagLy, -1);
+                seed = s;
+                minQuartX = mqx;
+                minQuartY = mqy;
+                minQuartZ = mqz;
+                valid = true;
+            }
+        }
+    }
+
     /** Primitive-only scratch buffers for {@link #tryPrimeHeightmaps}; retains zero object references. */
     private static final ThreadLocal<HeightmapScratch> HEIGHTMAP_SCRATCH =
         ThreadLocal.withInitial(HeightmapScratch::new);
@@ -547,6 +580,7 @@ public final class WorldgenAccelRuntime {
             boolean aligned = minBlockX == QuartPos.toBlock(minQuartX + 1)
                 && minBlockZ == QuartPos.toBlock(minQuartZ + 1)
                 && (minBlockY & 3) == 0;
+            BiomeFiddleScratch fiddleCache = null;
             for (int cx = 0; cx < 5; cx++) {
                 int x0 = getInterpolationCellStart(cx);
                 int x1 = getInterpolationCellEnd(cx);
@@ -561,8 +595,12 @@ public final class WorldgenAccelRuntime {
                             container.fillUnchecked(
                                 x0, y0, z0, x1, y1, z1, getNoiseBiome(cx, cyAbs, cz));
                         } else if (aligned) {
+                            if (fiddleCache == null) {
+                                fiddleCache = BIOME_FIDDLE_SCRATCH.get();
+                                fiddleCache.bind(seed, minQuartX, minQuartY, minQuartZ);
+                            }
                             fillCellAligned(
-                                container, cx, cyAbs, cz,
+                                container, fiddleCache, cx, cyAbs, cz,
                                 minBlockX, minBlockY, minBlockZ,
                                 x0, y0, z0, x1, y1, z1);
                         } else {
@@ -604,6 +642,7 @@ public final class WorldgenAccelRuntime {
 
         private void fillCellAligned(
             PalettedContainer<Holder<Biome>> container,
+            BiomeFiddleScratch fiddleCache,
             int cx,
             int cy,
             int cz,
@@ -630,13 +669,21 @@ public final class WorldgenAccelRuntime {
                 int ly = (c & 2) == 0 ? cy : cy + 1;
                 int lz = (c & 1) == 0 ? cz : cz + 1;
                 ch[c] = getNoiseBiome(lx, ly, lz);
-                long s = prepareFiddleSeed(seed, minQuartX + lx, minQuartY + ly, minQuartZ + lz);
+                int slot = ((ly & FIDDLE_RING_MASK) * SLICE_CELLS) + lx * SLICE_SIZE + lz;
+                int coff = slot * 3;
+                if (fiddleCache.tagLy[slot] != ly) {
+                    long s = prepareFiddleSeed(seed, minQuartX + lx, minQuartY + ly, minQuartZ + lz);
+                    fiddleCache.offsets[coff] = getFiddle(s);
+                    s = LinearCongruentialGenerator.next(s, seed);
+                    fiddleCache.offsets[coff + 1] = getFiddle(s);
+                    s = LinearCongruentialGenerator.next(s, seed);
+                    fiddleCache.offsets[coff + 2] = getFiddle(s);
+                    fiddleCache.tagLy[slot] = ly;
+                }
                 int off = c * 3;
-                cf[off] = getFiddle(s);
-                s = LinearCongruentialGenerator.next(s, seed);
-                cf[off + 1] = getFiddle(s);
-                s = LinearCongruentialGenerator.next(s, seed);
-                cf[off + 2] = getFiddle(s);
+                cf[off] = fiddleCache.offsets[coff];
+                cf[off + 1] = fiddleCache.offsets[coff + 1];
+                cf[off + 2] = fiddleCache.offsets[coff + 2];
             }
             for (int lx = x0; lx <= x1; lx++) {
                 double fx = ((minBlockX + lx - 2) & 3) / 4.0;

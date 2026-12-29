@@ -2033,6 +2033,42 @@ public final class Mc264WorldgenAdditionsTest {
                 check(snapDirSplit.hasAliasedHolders() && snapDirSplit.countPossibleBiomesInSection(15) == 1,
                     "split Holder.direct alias across promotion counts as 1");
 
+                // 4d. #3158: corner fiddle ring cache parity across negative coords, seed changes,
+                //     planar & alternating patterns, and reverse section-fill order.
+                var negPos = new net.minecraft.world.level.ChunkPos(-7, -13);
+                net.minecraft.world.level.biome.NoiseBiomeResolver checkerRes =
+                    (qx, qy, qz) -> holders.get((qx + qy + qz) & 1);
+                net.minecraft.world.level.biome.NoiseBiomeResolver planarRes =
+                    (qx, qy, qz) -> holders.get(qx >= negPos.getMinBlockX() / 4 + 2 ? 1 : 0);
+                for (long testSeed : new long[] { seed, -9876543210123L }) {
+                    for (var nr : List.of(checkerRes, planarRes)) {
+                        var nv = new net.minecraft.world.level.chunk.ProtoChunk(
+                            negPos, net.minecraft.world.level.chunk.UpgradeData.EMPTY, h8, factory, null);
+                        var nc = new net.minecraft.world.level.chunk.ProtoChunk(
+                            negPos, net.minecraft.world.level.chunk.UpgradeData.EMPTY, h8, factory, null);
+                        var vRes = new net.minecraft.world.level.biome.CachedChunkBiomeResolver(nv, nr, testSeed);
+                        var cRes = WorldgenAccelRuntime.createCompactBiomeResolver(nc, nr, testSeed);
+                        nv.fillBiomes(vRes);
+                        nc.fillBiomes(cRes);
+                        for (int s = 0; s < 8; s++) {
+                            assertPackedEqual(
+                                nv.getSection(s).getBiomes().pack(biomeStrat),
+                                nc.getSection(s).getBiomes().pack(biomeStrat),
+                                "fiddle ring negPos seed=" + testSeed + " sec=" + s);
+                        }
+                        // Reverse section order forces ring-slot eviction and re-fill.
+                        for (int s = 7; s >= 0; s--) {
+                            int minY = nc.getSectionYFromSectionIndex(s) * 16;
+                            var rev = cRes.fillSection(
+                                nc.getSection(s).getBiomes(), negPos.getMinBlockX(), minY, negPos.getMinBlockZ());
+                            assertPackedEqual(
+                                nv.getSection(s).getBiomes().pack(biomeStrat),
+                                rev.pack(biomeStrat),
+                                "fiddle ring reverse seed=" + testSeed + " sec=" + s);
+                        }
+                    }
+                }
+
                 // 5. Multi-threaded determinism across 4 threads.
                 long[] refWords = mixV.getSection(3).getBiomes().pack(biomeStrat).storage().orElseThrow().toArray();
                 List<Thread> threads = new ArrayList<>();
