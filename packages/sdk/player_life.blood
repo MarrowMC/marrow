@@ -417,6 +417,10 @@ pub fn sim_player_respawn(
             from_dim = st.players[i].dim
             st.players[i].dim = dim
             st.players[i].pos = pos
+            let eid: ai.EntityId = st.players[i].entity_id
+            let pyaw: f32 = st.players[i].yaw
+            let ppitch: f32 = st.players[i].pitch
+            sim_move_player_entity_locked(mut st, player_id, eid, dim, pos, pyaw, ppitch)
             if !alive {
                 let cap: f32 = if st.players[i].max_hp > 0.0f32 { st.players[i].max_hp } else { 20.0f32 }
                 st.players[i].hp = cap

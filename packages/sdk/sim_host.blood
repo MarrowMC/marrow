@@ -7687,8 +7687,21 @@ priv fn sim_player_teleport_locked(
     st.players[i].pos = pos
     st.players[i].yaw = yaw
     st.players[i].pitch = pitch
+    sim_move_player_entity_locked(mut st, player_id, st.players[i].entity_id, dim, pos, yaw, pitch)
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_move_player_entity_locked(
+    mut st: SimState,
+    player_id: u32,
+    eid: ai.EntityId,
+    dim: i32,
+    pos: Vec3d,
+    yaw: f32,
+    pitch: f32,
+) {
     let _prev_fall: Option<f32> = st.ei.fall_distances.remove(player_id)
-    let eid: ai.EntityId = st.players[i].entity_id
     let _dismount_back: bool = sim_entity_dismount_locked(mut st, eid)
     if player_id != LOCAL_PLAYER_ID {
         let _dismount_live: bool = sim_entity_dismount_locked(mut st, player_entity(player_id))
@@ -7703,7 +7716,6 @@ priv fn sim_player_teleport_locked(
             let _stopped: bool = ai.EntityWorld.set_vel(mut st.entities, eid, 0.0f32, 0.0f32, 0.0f32)
         }
     }
-    true
 }
 
 /// Records `WorldWrite.player_set_move` arguments on `player_id` inside an already-locked

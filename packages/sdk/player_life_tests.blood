@@ -218,3 +218,54 @@ test "SimHost sim_player_death and sim_player_respawn model death, keepInventory
     }
     std.sync.Shared.release_mutex<SimState>(move sim)
 }
+
+
+test "issue_2397_sim_player_respawn_moves_backing_entity_and_spatial_index" {
+    for alive in [false, true] {
+        let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+        defer sim_close(move s)
+        let a: Vec3d = Vec3d { x: 0.5f64, y: 96.0f64, z: 0.5f64 }
+        let b: Vec3d = Vec3d { x: 1024.5f64, y: 121.0f64, z: -15.5f64 }
+        let old_dim: i32 = if alive { 1i32 } else { -1i32 }
+        let p: ai.EntityId = sim_add_player(s, 42u32, old_dim, a)
+        let live: ai.EntityId = player_entity(42u32)
+        let nil: ai.EntityId = player_entity(0u32)
+        if !alive {
+            let _ = sim_player_death(s, 42u32, damage_type_hash("minecraft:fall"), nil, nil, false, false, false)
+        }
+        let ev: PlayerRespawnEvent = sim_player_respawn(s, 42u32, 0i32, b, alive, false)
+        provide { SimHost(s) } {
+            assert ev.from_dim == old_dim && ev.dim == 0i32 && ev.pos.x == b.x
+            assert Core.event_context().dim == 0i32
+            assert WorldRead.player_dim(42u32) == 0i32 && WorldRead.player_pos(42u32).x == b.x
+            for id in [p, live] {
+                let .Some(e) = WorldRead.entity_get(id) else { assert false; return }
+                assert e.dim == 0i32 && e.pos.x == b.x && e.pos.y == b.y && e.pos.z == b.z
+            }
+            let ids: [ai.EntityId; 2] = [nil; 2]
+            let old_lo: Vec3d = Vec3d { x: -2.0f64, y: 94.0f64, z: -2.0f64 }
+            let old_hi: Vec3d = Vec3d { x: 2.0f64, y: 99.0f64, z: 2.0f64 }
+            assert WorldRead.entity_query_box(old_dim, old_lo, old_hi, mut ids) == 0u32
+            let dst_lo: Vec3d = Vec3d { x: 1022.0f64, y: 119.0f64, z: -17.0f64 }
+            let dst_hi: Vec3d = Vec3d { x: 1026.0f64, y: 124.0f64, z: -14.0f64 }
+            assert WorldRead.entity_query_box(0i32, dst_lo, dst_hi, mut ids) == 1u32 && ids[0u64] == live
+        }
+    }
+
+    // Missing or reused backing entity slot must not crash or move an unrelated entity.
+    let s2: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s2)
+    let a2: Vec3d = Vec3d { x: 1.0f64, y: 64.0f64, z: 1.0f64 }
+    let b2: Vec3d = Vec3d { x: 50.0f64, y: 80.0f64, z: -50.0f64 }
+    let p2: ai.EntityId = sim_add_player(s2, 7u32, -1i32, a2)
+    std.sync.Shared.with_mutex<SimState, ()>(s2, |mut st: SimState| {
+        let _ = ai.EntityWorld.despawn(mut st.entities, p2)
+    })
+    let other: ai.EntityId = sim_add_entity(s2, "minecraft:zombie", -1i32, a2, 0.3f32, 1.95f32, 20.0f32)
+    let _ = sim_player_respawn(s2, 7u32, 0i32, b2, false, false)
+    provide { SimHost(s2) } {
+        assert WorldRead.player_dim(7u32) == 0i32 && WorldRead.player_pos(7u32).x == b2.x
+        let .Some(oe) = WorldRead.entity_get(other) else { assert false; return }
+        assert oe.dim == -1i32 && oe.pos.x == a2.x && oe.pos.y == a2.y && oe.pos.z == a2.z
+    }
+}
