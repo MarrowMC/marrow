@@ -7623,6 +7623,12 @@ public final class RenderpearlTerrainAccel {
         static final int PAL_FLAG_OCC_MODEL = 32;
 
         // 4 KiB L1-resident center palette IDs indexed by (y << 8) | (z << 4) | x.
+        private static final VarHandle VH_LONG_LE =
+            MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
+        private static final long SWAR_ONES = 0x0101_0101_0101_0101L;
+        private static final long SWAR_LO7 = 0x7F7F_7F7F_7F7F_7F7FL;
+        private static final long SWAR_HI1 = 0x8080_8080_8080_8080L;
+
         final byte[] centerIds = new byte[4096];
         final BlockState[] palTable = new BlockState[256];
         final byte[] palFlags = new byte[256];
@@ -7770,19 +7776,53 @@ public final class RenderpearlTerrainAccel {
             } else {
                 unpackBitsGeneral(raw, bits, valuesPerLong, this.centerIds);
             }
-            if (pSize < (1 << bits)) {
-                byte[] ids = this.centerIds;
-                for (int i = 0; i < 4096; i++) {
-                    if ((ids[i] & 0xFF) >= pSize) {
-                        Arrays.fill(pt, 0, pSize, null);
-                        Arrays.fill(pfl, 0, pSize, null);
-                        return -1;
-                    }
-                }
+            if (pSize < (1 << bits) && !allPaletteIdsBelow(this.centerIds, pSize)) {
+                Arrays.fill(pt, 0, pSize, null);
+                Arrays.fill(pfl, 0, pSize, null);
+                return -1;
             }
             this.palSize = pSize;
             this.centerMode = MODE_PALETTE;
             return 1;
+        }
+
+        /**
+         * Returns {@code true} iff every unsigned byte in {@code ids[0..4096)} is strictly less
+         * than {@code pSize}, checking 8 byte lanes per iteration without cross-lane carries.
+         */
+        static boolean allPaletteIdsBelow(byte[] ids, int pSize) {
+            if (pSize <= 0) {
+                return false;
+            }
+            if (pSize >= 256) {
+                return true;
+            }
+            long bad = 0L;
+            if ((pSize & (pSize - 1)) == 0) {
+                // Power-of-two palette size (1, 2, 4, 8, 16, 32, 64, 128): reject any bit >= pSize.
+                long badMask = (0xFFL & ~(pSize - 1L)) * SWAR_ONES;
+                for (int i = 0; i < 4096; i += 8) {
+                    bad |= (long) VH_LONG_LE.get(ids, i);
+                }
+                return (bad & badMask) == 0L;
+            }
+            if (pSize < 128) {
+                // k = 128 - pSize in [1, 127]; (b & 0x7F) + k in [1, 254] (no carry past bit 7).
+                long bias = (128L - pSize) * SWAR_ONES;
+                for (int i = 0; i < 4096; i += 8) {
+                    long w = (long) VH_LONG_LE.get(ids, i);
+                    bad |= w | ((w & SWAR_LO7) + bias);
+                }
+                return (bad & SWAR_HI1) == 0L;
+            }
+            // 129 <= pSize <= 255: invalid iff bit 7 is set and (b & 0x7F) >= pSize - 128.
+            // k = 256 - pSize in [1, 127]; (b & 0x7F) + k in [1, 254] (no carry past bit 7).
+            long bias = (256L - pSize) * SWAR_ONES;
+            for (int i = 0; i < 4096; i += 8) {
+                long w = (long) VH_LONG_LE.get(ids, i);
+                bad |= w & ((w & SWAR_LO7) + bias);
+            }
+            return (bad & SWAR_HI1) == 0L;
         }
 
         static void unpackBits4(long[] raw, byte[] dst) {

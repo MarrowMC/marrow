@@ -133,6 +133,38 @@ public final class SectionCompilerFastTest {
                     "bits=" + bits + " idx=" + i + " expected=" + expected[i] + " got=" + got);
             }
         }
+        // #3742: exhaustive single-lane SWAR check for allPaletteIdsBelow across pSize 1..255,
+        // byte value 0..255, and all 8 lanes (with adjacent lanes at pSize - 1 to catch carries),
+        // plus boundary indices 0, 7, 8, 2048, 4095 and pSize <= 0 / >= 256.
+        byte[] buf = new byte[4096];
+        check(!RenderpearlTerrainAccel.RegionBlockCache.allPaletteIdsBelow(buf, 0), "i3742: pSize=0 rejected");
+        Arrays.fill(buf, (byte) 0xFF);
+        check(RenderpearlTerrainAccel.RegionBlockCache.allPaletteIdsBelow(buf, 256), "i3742: pSize=256 accepted");
+        int[] probePositions = { 0, 7, 8, 2048, 4095 };
+        for (int pSize = 1; pSize <= 255; pSize++) {
+            byte maxOk = (byte) (pSize - 1);
+            Arrays.fill(buf, maxOk);
+            check(RenderpearlTerrainAccel.RegionBlockCache.allPaletteIdsBelow(buf, pSize),
+                "i3742: all maxOk pSize=" + pSize);
+            for (int lane = 0; lane < 8; lane++) {
+                int idx = 16 + lane;
+                for (int v = 0; v <= 255; v++) {
+                    buf[idx] = (byte) v;
+                    boolean want = v < pSize;
+                    boolean got = RenderpearlTerrainAccel.RegionBlockCache.allPaletteIdsBelow(buf, pSize);
+                    if (got != want) {
+                        check(false, "i3742: pSize=" + pSize + " lane=" + lane + " v=" + v + " got=" + got);
+                    }
+                }
+                buf[idx] = maxOk;
+            }
+            for (int pos : probePositions) {
+                buf[pos] = (byte) pSize;
+                check(!RenderpearlTerrainAccel.RegionBlockCache.allPaletteIdsBelow(buf, pSize),
+                    "i3742: reject pSize=" + pSize + " at pos=" + pos);
+                buf[pos] = maxOk;
+            }
+        }
     }
 
     private static BakedQuad makeDummyQuad() {
