@@ -69,6 +69,14 @@ pub const TEX_FLAG_REPEAT_U: u32 = 1u32 << 3u32
 /// `Gpu.texture_upload_rgba8` and `Gpu.texture_from_sprite` flag bit selecting repeating texture wrap on the V (vertical) axis.
 /// Leaves U clamped to edge unless `TEX_FLAG_REPEAT_U` or `TEX_FLAG_REPEAT` is also set.
 pub const TEX_FLAG_REPEAT_V: u32 = 1u32 << 4u32
+/// Bit shift of the 4-bit maximum mipmap level count field inside `TEX_FLAG_*` (bits `5..=8`).
+/// `0` selects the full chain; `1..=TEX_MIP_LIMIT_MAX` caps allocated levels including level 0
+/// (requires `TEX_FLAG_MIPMAPS`). Use `tex_with_mip_limit` to encode safely.
+pub const TEX_FLAG_MIP_LIMIT_SHIFT: u32 = 5u32
+/// Bitmask of the 4-bit maximum mipmap level count field inside `TEX_FLAG_*` (`0xF << 5`).
+pub const TEX_FLAG_MIP_LIMIT_MASK: u32 = 0xFu32 << 5u32
+/// Highest valid explicit mipmap level cap accepted in `TEX_FLAG_MIP_LIMIT_MASK` (`13`, matching `4096x4096`).
+pub const TEX_MIP_LIMIT_MAX: u32 = 13u32
 
 /// `WorldWrite.player_set_move` flag persistently enabling creative-style flight capability (`Abilities.mayfly`).
 /// Without `MOVE_UPDATE_FLIGHT`, omitting this bit leaves `mayfly` unchanged; pair with `MOVE_UPDATE_FLIGHT` to clear it.

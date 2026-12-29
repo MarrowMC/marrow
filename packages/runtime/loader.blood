@@ -7910,7 +7910,7 @@ priv fn svc_gpu_alloc_custom_tex_rgba8(
     norm_flags: u32,
     raw: [u8],
 ) -> u32 {
-    if !marrow.tex_upload_rgba8_dims_ok(width, height, raw.len()) {
+    if !marrow.tex_upload_rgba8_dims_ok(width, height, raw.len()) || !marrow.tex_flags_valid(norm_flags) {
         return 0u32
     }
     let .Some(acct_bytes) = marrow.tex_rgba8_total_bytes(width, height, norm_flags) else {

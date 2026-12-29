@@ -724,7 +724,7 @@ pub fn rt_svc_dispatch_gpu_tex_from_sprite(
         if rt_host_bridge_is_server_side(b_sl[0u64]) {
             denied = true
         } else if sprite_key != 0u64
-            && (flags & (~marrow.GPU_TEX_FLAG_MASK)) == 0u32
+            && marrow.tex_flags_valid(flags)
             && b_sl[0u64].sim.custom_tex_ids.len() < marrow.GPU_TEX_MAX_LIVE.to_u64()
             && b_sl[0u64].sim.next_tex_id != 0u32
         {

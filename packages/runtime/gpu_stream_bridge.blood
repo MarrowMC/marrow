@@ -602,7 +602,7 @@ pub fn rt_flush_pending_terrain_bindings(mut b: HostBridge) -> u64 needs { sys.S
                     let sb: marrow.GpuBinding = entry.slots[si]
                     let off: u64 = 16u64 + si * 8u64
                     if sb.kind == marrow.GPU_BIND_TEXTURE {
-                        let tf: u32 = (b.mrhi_tex_flags.lookup(sb.handle) ?? 0u32) & marrow.GPU_TEX_FLAG_MASK
+                        let tf: u32 = (b.mrhi_tex_flags.lookup(sb.handle) ?? 0u32) & (marrow.GPU_TEX_FLAG_MASK & (~marrow.TEX_FLAG_MIP_LIMIT_MASK))
                         let th: u32 = rhi.MRHI_NS_TEXTURE | (sb.handle & marrow.GPU_STREAM_MAX_HANDLE)
                         pkt[off] = marrow.GPU_BIND_TEXTURE
                         pkt[off + 1u64] = tf.to_u8()

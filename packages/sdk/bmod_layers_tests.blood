@@ -473,7 +473,7 @@ priv fn mock_dispatch(
         0x0657u32 => { let _ = encode_u32_resp(mut out, 37u32); mock_finish(lm, 4u64) },
         0x0658u32 => {
             let .Some((sk, fl)) = decode_tex_from_sprite_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
-            let id: u32 = if sk != 0u64 && sk != 0xDEAD_BEEFu64 && (fl & (~GPU_TEX_FLAG_MASK)) == 0u32 { 202u32 } else { 0u32 }
+            let id: u32 = if sk != 0u64 && sk != 0xDEAD_BEEFu64 && tex_flags_valid(fl) { 202u32 } else { 0u32 }
             let _ = encode_u32_resp(mut out, id)
             mock_finish(lm, 4u64)
         },
@@ -7972,7 +7972,7 @@ test "issue_1050_bmod_texture_from_sprite_wire_and_gates" {
     }
     provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
         provide { marrow.Gpu = BmodGpuLayer(ctx) } {
-            for fl in [TEX_FLAG_NEAREST, TEX_FLAG_LINEAR, TEX_FLAG_REPEAT, TEX_FLAG_LINEAR | TEX_FLAG_REPEAT, TEX_FLAG_MIPMAPS, TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS, TEX_FLAG_REPEAT_U, TEX_FLAG_REPEAT_V, TEX_FLAG_LINEAR | TEX_FLAG_REPEAT_U | TEX_FLAG_MIPMAPS, TEX_FLAG_REPEAT_U | TEX_FLAG_REPEAT_V, GPU_TEX_FLAG_MASK] {
+            for fl in [TEX_FLAG_NEAREST, TEX_FLAG_LINEAR, TEX_FLAG_REPEAT, TEX_FLAG_LINEAR | TEX_FLAG_REPEAT, TEX_FLAG_MIPMAPS, TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS, TEX_FLAG_REPEAT_U, TEX_FLAG_REPEAT_V, TEX_FLAG_LINEAR | TEX_FLAG_REPEAT_U | TEX_FLAG_MIPMAPS, TEX_FLAG_REPEAT_U | TEX_FLAG_REPEAT_V, GPU_TEX_FLAG_MASK & (~TEX_FLAG_MIP_LIMIT_MASK), TEX_FLAG_MIPMAPS | (6u32 << TEX_FLAG_MIP_LIMIT_SHIFT)] {
                 assert Gpu.texture_from_sprite(k_heart, fl) == 202u32
                 let req: Vec<u8> = mock_last_req(s)
                 assert req.len() == 12u64
@@ -7985,6 +7985,8 @@ test "issue_1050_bmod_texture_from_sprite_wire_and_gates" {
             let before: u64 = mock_call_count(s)
             assert Gpu.texture_from_sprite(0u64, TEX_FLAG_NEAREST) == 0u32
             assert Gpu.texture_from_sprite(k_heart, 1u32 << 5u32) == 0u32
+            assert Gpu.texture_from_sprite(k_heart, 1u32 << 9u32) == 0u32
+            assert Gpu.texture_from_sprite(k_heart, TEX_FLAG_MIPMAPS | (14u32 << TEX_FLAG_MIP_LIMIT_SHIFT)) == 0u32
             assert Gpu.texture_from_sprite(k_heart, TEX_FLAG_LINEAR | 0x8000_0000u32) == 0u32
             assert Gpu.texture_from_sprite(k_heart, 0xFFFF_FFFFu32) == 0u32
             assert mock_call_count(s) == before

@@ -329,9 +329,15 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     public static final int TEX_FLAG_REPEAT_U = 8;
     /** Matches {@code marrow.TEX_FLAG_REPEAT_V}. */
     public static final int TEX_FLAG_REPEAT_V = 16;
-    /** Matches {@code marrow.GPU_TEX_FLAG_MASK} ({@code LINEAR | REPEAT | MIPMAPS | REPEAT_U | REPEAT_V}). */
+    /** Matches {@code marrow.TEX_FLAG_MIP_LIMIT_SHIFT} (bits {@code 5..8}). */
+    public static final int TEX_FLAG_MIP_LIMIT_SHIFT = 5;
+    /** Matches {@code marrow.TEX_FLAG_MIP_LIMIT_MASK} ({@code 0xF << 5}). */
+    public static final int TEX_FLAG_MIP_LIMIT_MASK = 0xF << TEX_FLAG_MIP_LIMIT_SHIFT;
+    /** Matches {@code marrow.TEX_MIP_LIMIT_MAX} ({@code 13}, for {@code 4096x4096}). */
+    public static final int TEX_MIP_LIMIT_MAX = 13;
+    /** Matches {@code marrow.GPU_TEX_FLAG_MASK} ({@code LINEAR | REPEAT | MIPMAPS | REPEAT_U | REPEAT_V | MIP_LIMIT_MASK}). */
     public static final int TEX_FLAG_MASK =
-        TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS | TEX_FLAG_REPEAT_U | TEX_FLAG_REPEAT_V;
+        TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS | TEX_FLAG_REPEAT_U | TEX_FLAG_REPEAT_V | TEX_FLAG_MIP_LIMIT_MASK;
     /** Matches {@code marrow.GPU_TEX_R8_FLAG_MASK} (non-mipmapped: {@code LINEAR | REPEAT | REPEAT_U | REPEAT_V}). */
     public static final int TEX_R8_FLAG_MASK =
         TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_REPEAT_U | TEX_FLAG_REPEAT_V;
@@ -348,7 +354,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     private static final int TERRAIN_TEX_FLAG_REPEAT = TEX_FLAG_REPEAT;
     private static final int TERRAIN_TEX_FLAG_REPEAT_U = TEX_FLAG_REPEAT_U;
     private static final int TERRAIN_TEX_FLAG_REPEAT_V = TEX_FLAG_REPEAT_V;
-    private static final int TERRAIN_TEX_FLAG_MASK = TEX_FLAG_MASK;
+    private static final int TERRAIN_TEX_FLAG_MASK =
+        TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS | TEX_FLAG_REPEAT_U | TEX_FLAG_REPEAT_V;
     private static final java.util.function.Supplier<String> DBG_USER_MIPGEN = () -> "marrow:mipgen";
     /** {@code CMD_MRHI_RESOURCE} sub-op: 512-byte {@code BSV2} Bloodstream v2 shader state packet. */
     public static final int RES_BLOODSTREAM_STATE = com.marrow.hostcore.BloodstreamStatePacket.SUBOP;
@@ -1020,10 +1027,26 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         return (handle & 0xFFFF_FFFF_F000_0000L) == NS_TEXTURE;
     }
 
+    /** Matches {@code marrow.tex_flags_valid}: checks {@link #TEX_FLAG_MASK} and the 4-bit mip-limit field. */
+    public static boolean isValidTexFlags(int flags) {
+        if ((flags & ~TEX_FLAG_MASK) != 0) return false;
+        int lim = (flags & TEX_FLAG_MIP_LIMIT_MASK) >>> TEX_FLAG_MIP_LIMIT_SHIFT;
+        return lim == 0 || ((flags & TEX_FLAG_MIPMAPS) != 0 && lim <= TEX_MIP_LIMIT_MAX);
+    }
+
     /** Returns {@code 1 + (31 - Integer.numberOfLeadingZeros(Math.max(w, h)))} for positive dimensions. */
     public static int computeMipLevels(int w, int h) {
         if (w <= 0 || h <= 0) return 0;
         return 1 + (31 - Integer.numberOfLeadingZeros(Math.max(w, h)));
+    }
+
+    /** Returns allocated RGBA8 mipmap levels for {@code (w, h, flags)}, applying any {@link #TEX_FLAG_MIP_LIMIT_MASK} cap. */
+    public static int computeMipLevels(int w, int h, int flags) {
+        if (w <= 0 || h <= 0 || !isValidTexFlags(flags)) return 0;
+        if ((flags & TEX_FLAG_MIPMAPS) == 0) return 1;
+        int full = computeMipLevels(w, h);
+        int lim = (flags & TEX_FLAG_MIP_LIMIT_MASK) >>> TEX_FLAG_MIP_LIMIT_SHIFT;
+        return (lim > 0 && lim < full) ? lim : full;
     }
 
     /**
@@ -2409,8 +2432,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                     if (devInfo != null && devInfo.limits() != null && devInfo.limits().maxTextureSize() > 0) {
                         maxDim = Math.min(maxDim, devInfo.limits().maxTextureSize());
                     }
-                    if (w <= 0 || h <= 0 || w > maxDim || h > maxDim || (flags & ~TEX_FLAG_MASK) != 0) continue;
-                    int mipLevels = (flags & TEX_FLAG_MIPMAPS) != 0 ? computeMipLevels(w, h) : 1;
+                    if (w <= 0 || h <= 0 || w > maxDim || h > maxDim || !isValidTexFlags(flags)) continue;
+                    int mipLevels = computeMipLevels(w, h, flags);
                     if (isUserTextureHandle(handle)) {
                         long addBytes = rgba8TextureBytes(w, h, mipLevels);
                         GpuTexture prev = textures.get(handle);

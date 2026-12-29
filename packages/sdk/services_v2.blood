@@ -3993,8 +3993,9 @@ pub const GPU_TEX_MAX_BYTES: u64 = 64u64 * 1024u64 * 1024u64
 pub const GPU_TEX_MAX_LIVE: u32 = 256u32
 /// Maximum total RGBA8 bytes (including full mipmap chains when `TEX_FLAG_MIPMAPS` is set) across all live custom textures (`512 MiB`).
 pub const GPU_TEX_MAX_TOTAL_BYTES: u64 = 512u64 * 1024u64 * 1024u64
-/// Canonical `TEX_FLAG_*` bitmask retained by `Gpu.texture_upload_rgba8` and accepted by `Gpu.texture_from_sprite` (`LINEAR | REPEAT | MIPMAPS | REPEAT_U | REPEAT_V`).
-pub const GPU_TEX_FLAG_MASK: u32 = TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS | TEX_FLAG_REPEAT_U | TEX_FLAG_REPEAT_V
+/// Canonical `TEX_FLAG_*` bitmask retained by `Gpu.texture_upload_rgba8` and accepted by `Gpu.texture_from_sprite` (`LINEAR | REPEAT | MIPMAPS | REPEAT_U | REPEAT_V | MIP_LIMIT_MASK`).
+/// Validate the encoded mip-limit field with `tex_flags_valid`.
+pub const GPU_TEX_FLAG_MASK: u32 = TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS | TEX_FLAG_REPEAT_U | TEX_FLAG_REPEAT_V | TEX_FLAG_MIP_LIMIT_MASK
 /// Maximum byte length of a single `Gpu.texture_upload_r8` or `Gpu.texture_write_r8` payload (`4096 * 4096 * 1`, `16 MiB`).
 pub const GPU_TEX_R8_MAX_BYTES: u64 = 16u64 * 1024u64 * 1024u64
 /// Canonical `TEX_FLAG_*` bitmask accepted by `Gpu.texture_upload_r8` (non-mipmapped: `LINEAR | REPEAT | REPEAT_U | REPEAT_V`).
@@ -4097,10 +4098,14 @@ pub shareable service Gpu {
     /// `rgba.len() == width * height * 4`, up to `GPU_TEX_MAX_LIVE` live textures and
     /// `GPU_TEX_MAX_TOTAL_BYTES` total bytes including mipmaps) and returns
     /// its 1-based handle (`0` on invalid dimensions, overflow, cap exhaustion, or denial).
-    /// Sampling flags are masked to `GPU_TEX_FLAG_MASK`. When `TEX_FLAG_MIPMAPS` is set, the host
-    /// allocates the full mip chain (`1 + floor(log2(max(width, height)))` levels, about `4/3`
-    /// the memory of level 0) and rebuilds it once after the last row arrives and once per
-    /// resource drain after `Gpu.texture_write_rgba8`.
+    /// Sampling flags are masked to `GPU_TEX_FLAG_MASK` and validated with `tex_flags_valid`
+    /// (a non-zero mip limit without `TEX_FLAG_MIPMAPS` or above `TEX_MIP_LIMIT_MAX` returns `0`).
+    /// When `TEX_FLAG_MIPMAPS` is set, the host allocates the full mip chain
+    /// (`1 + floor(log2(max(width, height)))` levels) or up to the cap set via `tex_with_mip_limit`
+    /// (including level 0, clamped to the actual chain), and rebuilds it once after the last row
+    /// arrives and once per resource drain after `Gpu.texture_write_rgba8`. To keep neighboring
+    /// atlas tiles from merging during downsampling, align independent tiles to `2^(levels - 1)`
+    /// texels; `TEX_FLAG_LINEAR` within-level filtering can still require tile gutters.
     fn texture_upload_rgba8(_width: u32, _height: u32, _rgba: [u8], _flags: u32) -> u32
     /// Uploads a tightly packed single-channel `R8_UNORM` 2D texture (`1..=GPU_TEX_MAX_DIM` per axis,
     /// `pixels.len() == width * height`, 1 byte/texel, `TEX_FMT_R8`) and returns its 1-based handle

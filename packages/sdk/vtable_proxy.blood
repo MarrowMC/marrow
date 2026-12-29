@@ -295,12 +295,49 @@ pub fn sim_custom_tex_fits_budget(live_bytes: u64, add_bytes: u64) -> bool {
     add_bytes <= GPU_TEX_MAX_TOTAL_BYTES && live_bytes <= GPU_TEX_MAX_TOTAL_BYTES - add_bytes
 }
 
+/// Extracts the 4-bit maximum mipmap level count encoded in `flags` (`0` means full chain).
+@budget(max_heap_allocs: 0)
+pub fn tex_mip_limit(flags: u32) -> u32 {
+    (flags & TEX_FLAG_MIP_LIMIT_MASK) >> TEX_FLAG_MIP_LIMIT_SHIFT
+}
+
+/// Returns `true` when `flags` contains only `GPU_TEX_FLAG_MASK` bits and its mip-limit field is
+/// either `0` (full chain) or `1..=TEX_MIP_LIMIT_MAX` with `TEX_FLAG_MIPMAPS` set.
+@budget(max_heap_allocs: 0)
+pub fn tex_flags_valid(flags: u32) -> bool {
+    if (flags & (~GPU_TEX_FLAG_MASK)) != 0u32 {
+        return false
+    }
+    let lim: u32 = tex_mip_limit(flags)
+    lim == 0u32 || ((flags & TEX_FLAG_MIPMAPS) != 0u32 && lim <= TEX_MIP_LIMIT_MAX)
+}
+
+/// Encodes an explicit mipmap level cap (`1..=TEX_MIP_LIMIT_MAX`, counting level 0) into `flags`.
+/// Returns `.None` when `TEX_FLAG_MIPMAPS` is clear, `levels` is outside `1..=TEX_MIP_LIMIT_MAX`,
+/// or `flags` contains bits outside `GPU_TEX_FLAG_MASK`.
+///
+/// Caps larger than the texture's full chain clamp to the actual chain length. Independent atlas
+/// tiles must align to `2^(levels - 1)` texel boundaries so 2x2 downsampling does not merge
+/// neighbors; `TEX_FLAG_LINEAR` within-level filtering can still require gutters.
+@budget(max_heap_allocs: 0)
+pub fn tex_with_mip_limit(flags: u32, levels: u32) -> Option<u32> {
+    if (flags & (~GPU_TEX_FLAG_MASK)) != 0u32
+        || (flags & TEX_FLAG_MIPMAPS) == 0u32
+        || levels == 0u32
+        || levels > TEX_MIP_LIMIT_MAX
+    {
+        return .None
+    }
+    .Some((flags & (~TEX_FLAG_MIP_LIMIT_MASK)) | (levels << TEX_FLAG_MIP_LIMIT_SHIFT))
+}
+
 /// Returns the mipmap level count allocated for a `(width, height)` RGBA8 texture with `flags`
-/// (`0` when either axis is `0`, `1` when `TEX_FLAG_MIPMAPS` is clear or for `1x1`, otherwise
-/// `1 + floor(log2(max(width, height)))`).
+/// (`0` when either axis is `0` or the mip-limit field is invalid, `1` when `TEX_FLAG_MIPMAPS`
+/// is clear or for `1x1`, otherwise `1 + floor(log2(max(width, height)))` clamped to any non-zero
+/// `tex_mip_limit(flags)`).
 @budget(max_heap_allocs: 0)
 pub fn tex_rgba8_mip_levels(width: u32, height: u32, flags: u32) -> u32 {
-    if width == 0u32 || height == 0u32 {
+    if width == 0u32 || height == 0u32 || !tex_flags_valid(flags & GPU_TEX_FLAG_MASK) {
         return 0u32
     }
     if (flags & TEX_FLAG_MIPMAPS) == 0u32 {
@@ -312,13 +349,18 @@ pub fn tex_rgba8_mip_levels(width: u32, height: u32, flags: u32) -> u32 {
         m = m >> 1u32
         levels += 1u32
     }
-    levels
+    let lim: u32 = tex_mip_limit(flags)
+    if lim > 0u32 && lim < levels { lim } else { levels }
 }
 
-/// Returns the exact RGBA8 byte footprint across all mip levels for `(width, height, flags)` when
-/// both dimensions lie in `1..=GPU_TEX_MAX_DIM`, or `.None` on invalid dimensions or overflow.
+/// Returns the exact RGBA8 byte footprint across all allocated mip levels for `(width, height, flags)`
+/// when both dimensions lie in `1..=GPU_TEX_MAX_DIM` and the mip-limit field is valid, or `.None`
+/// on invalid dimensions, invalid mip limit, or overflow.
 @budget(max_heap_allocs: 0)
 pub fn tex_rgba8_total_bytes(width: u32, height: u32, flags: u32) -> Option<u64> {
+    if !tex_flags_valid(flags & GPU_TEX_FLAG_MASK) {
+        return .None
+    }
     let .Some(base) = tex_upload_rgba8_byte_len(width, height) else {
         return .None
     }
@@ -4992,6 +5034,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return 0u32
         }
         let norm_flags: u32 = flags & GPU_TEX_FLAG_MASK
+        if !tex_flags_valid(norm_flags) {
+            return 0u32
+        }
         let .Some(acct_bytes) = tex_rgba8_total_bytes(width, height, norm_flags) else {
             return 0u32
         }
@@ -5079,7 +5124,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         })
     }
     fn texture_from_sprite(sprite_key: u64, flags: u32) -> u32 {
-        if sprite_key == 0u64 || (flags & (~GPU_TEX_FLAG_MASK)) != 0u32 {
+        if sprite_key == 0u64 || !tex_flags_valid(flags) {
             return 0u32
         }
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {

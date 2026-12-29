@@ -5728,7 +5728,7 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) {
             return 0u32
         }
-        if sprite_key == 0u64 || (flags & (~GPU_TEX_FLAG_MASK)) != 0u32 {
+        if sprite_key == 0u64 || !tex_flags_valid(flags) {
             return 0u32
         }
         let req: [u8; 12] = [0u8; 12]
@@ -5741,7 +5741,7 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) {
             return 0u32
         }
-        if !tex_upload_rgba8_dims_ok(width, height, rgba.len()) {
+        if !tex_upload_rgba8_dims_ok(width, height, rgba.len()) || !tex_flags_valid(flags & GPU_TEX_FLAG_MASK) {
             return 0u32
         }
         let blen: u64 = rgba.len()

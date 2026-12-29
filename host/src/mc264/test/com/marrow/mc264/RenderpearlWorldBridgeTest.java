@@ -5656,7 +5656,9 @@ public final class RenderpearlWorldBridgeTest {
             // 1. Unknown flag bit (1 << 5) and invalid packet lengths (18, 24) are rejected fail-closed.
             int hBad = (int) (RenderpearlWorldBridge.NS_TEXTURE | 100L);
             bridge.enqueueResourceCommand(resCreateTex(hBad, 8, 8, 1 << 5));
-            bridge.enqueueResourceCommand(resCreateTex(hBad, 8, 8, RenderpearlWorldBridge.TEX_FLAG_MIPMAPS | 0x20));
+            bridge.enqueueResourceCommand(resCreateTex(hBad, 8, 8, RenderpearlWorldBridge.TEX_FLAG_MIPMAPS | (1 << 9)));
+            bridge.enqueueResourceCommand(resCreateTex(hBad, 8, 8, RenderpearlWorldBridge.TEX_FLAG_MIPMAPS | (14 << 5)));
+            bridge.enqueueResourceCommand(resCreateTex(hBad, 8, 8, RenderpearlWorldBridge.TEX_FLAG_MIPMAPS | (15 << 5)));
             bridge.enqueueResourceCommand(ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
                 .putInt(RenderpearlWorldBridge.RES_CREATE_TEXTURE_RGBA8).putInt(hBad).putInt(8).putInt(8).putInt(4).putInt(0).array());
             bridge.enqueueResourceCommand(ByteBuffer.allocate(18).order(ByteOrder.LITTLE_ENDIAN)
@@ -5741,6 +5743,59 @@ public final class RenderpearlWorldBridgeTest {
             bridge.enqueueResourceCommand(resTerrainBindings(0, 0x1907L, new int[] {1, 0, 0, 0}, new int[] {7, 0, 0, 0}, new int[] {h16, 0, 0, 0}));
             bridge.flushPendingResources(dev, color, null, null);
             check(bridge.terrainBindingModCount() == 1, "i1907: terrain binding accepts TEX_FLAG_MIPMAPS");
+
+
+            // #3859: 4-bit mip-level cap (bits 5..8, 1..=13 with TEX_FLAG_MIPMAPS).
+            check(RenderpearlWorldBridge.isValidTexFlags(RenderpearlWorldBridge.TEX_FLAG_MIPMAPS | (6 << 5)),
+                "i3859: cap 6 valid");
+            check(RenderpearlWorldBridge.isValidTexFlags(RenderpearlWorldBridge.TEX_FLAG_MIPMAPS | (13 << 5)),
+                "i3859: cap 13 valid");
+            check(!RenderpearlWorldBridge.isValidTexFlags(6 << 5), "i3859: cap without MIPMAPS invalid");
+            check(!RenderpearlWorldBridge.isValidTexFlags(RenderpearlWorldBridge.TEX_FLAG_MIPMAPS | (14 << 5)),
+                "i3859: cap 14 invalid");
+            check(!RenderpearlWorldBridge.isValidTexFlags(RenderpearlWorldBridge.TEX_FLAG_MIPMAPS | (15 << 5)),
+                "i3859: cap 15 invalid");
+            check(!RenderpearlWorldBridge.isValidTexFlags(1 << 9), "i3859: bit 9 invalid");
+            check(RenderpearlWorldBridge.computeMipLevels(64, 32, RenderpearlWorldBridge.TEX_FLAG_MIPMAPS | (6 << 5)) == 6,
+                "i3859: 64x32 cap 6 -> 6");
+            check(RenderpearlWorldBridge.computeMipLevels(64, 32, RenderpearlWorldBridge.TEX_FLAG_MIPMAPS | (13 << 5)) == 7,
+                "i3859: 64x32 cap 13 clamped -> 7");
+            check(RenderpearlWorldBridge.computeMipLevels(64, 32, RenderpearlWorldBridge.TEX_FLAG_MIPMAPS | (1 << 5)) == 1,
+                "i3859: 64x32 cap 1 -> 1");
+            {
+                long b0 = bridge.liveUserTextureBytes();
+                int hCap6 = (int) (RenderpearlWorldBridge.NS_TEXTURE | 3859L);
+                mipPasses[0] = 0;
+                bridge.enqueueResourceCommand(resCreateTex(hCap6, 64, 32,
+                    RenderpearlWorldBridge.TEX_FLAG_MIPMAPS | (6 << RenderpearlWorldBridge.TEX_FLAG_MIP_LIMIT_SHIFT)));
+                bridge.enqueueResourceCommand(resWriteTexRows(hCap6, 0, 32, 64));
+                bridge.flushPendingResources(dev, color, null, null);
+                check(bridge.textureView(hCap6) != null && bridge.textureView(hCap6).mipLevels() == 6,
+                    "i3859: 64x32 view has 6 mip levels");
+                check(bridge.liveUserTextureBytes() - b0 == 10_920L, "i3859: 64x32 cap 6 charged 10920 B");
+                check(mipPasses[0] == 5, "i3859: initial mipgen runs 5 passes (levels 1..5)");
+
+                // Partial row update regenerates only the 5 capped mip levels.
+                mipPasses[0] = 0;
+                bridge.enqueueResourceCommand(resWriteTexRows(hCap6, 0, 1, 64));
+                bridge.flushPendingResources(dev, color, null, null);
+                check(mipPasses[0] == 5, "i3859: partial write regenerates 5 passes");
+
+                // Cap 1 allocates 1 level (8192 B), plain usage, and 0 mip passes.
+                long b1 = bridge.liveUserTextureBytes();
+                int hCap1 = (int) (RenderpearlWorldBridge.NS_TEXTURE | 3860L);
+                mipPasses[0] = 0;
+                bridge.enqueueResourceCommand(resCreateTex(hCap1, 64, 32,
+                    RenderpearlWorldBridge.TEX_FLAG_MIPMAPS | (1 << RenderpearlWorldBridge.TEX_FLAG_MIP_LIMIT_SHIFT)));
+                bridge.enqueueResourceCommand(resWriteTexRows(hCap1, 0, 32, 64));
+                bridge.flushPendingResources(dev, color, null, null);
+                check(bridge.textureView(hCap1) != null && bridge.textureView(hCap1).mipLevels() == 1,
+                    "i3859: cap 1 has 1 mip level");
+                check((bridge.textureView(hCap1).texture().usage() & GpuTexture.USAGE_RENDER_ATTACHMENT) == 0,
+                    "i3859: cap 1 uses plain non-attachment usage");
+                check(bridge.liveUserTextureBytes() - b1 == 8_192L && mipPasses[0] == 0,
+                    "i3859: cap 1 charged 8192 B and 0 mip passes");
+            }
 
             // 8. resetUserResources clears liveUserTextureBytes and dirty mip state.
             bridge.resetUserResources();
@@ -6509,7 +6564,7 @@ public final class RenderpearlWorldBridgeTest {
 
     private static void testIssue2935R8TextureCreateWriteAndBudget() {
         check(RenderpearlWorldBridge.RES_CREATE_TEXTURE_R8 == 16, "i2935: RES_CREATE_TEXTURE_R8 == 16");
-        check(RenderpearlWorldBridge.TEX_R8_FLAG_MASK == (RenderpearlWorldBridge.TEX_FLAG_MASK & ~RenderpearlWorldBridge.TEX_FLAG_MIPMAPS),
+        check(RenderpearlWorldBridge.TEX_R8_FLAG_MASK == (RenderpearlWorldBridge.TEX_FLAG_MASK & ~(RenderpearlWorldBridge.TEX_FLAG_MIPMAPS | RenderpearlWorldBridge.TEX_FLAG_MIP_LIMIT_MASK)),
             "i2935: TEX_R8_FLAG_MASK excludes MIPMAPS");
         List<RecordingBuffer> created = new ArrayList<>();
         int[] submits = {0};
@@ -6565,7 +6620,7 @@ public final class RenderpearlWorldBridgeTest {
     private static void testIssue2932PerAxisRepeatSamplers() {
         check(RenderpearlWorldBridge.TEX_FLAG_REPEAT_U == 8, "i2932: TEX_FLAG_REPEAT_U == 8");
         check(RenderpearlWorldBridge.TEX_FLAG_REPEAT_V == 16, "i2932: TEX_FLAG_REPEAT_V == 16");
-        check(RenderpearlWorldBridge.TEX_FLAG_MASK == 31, "i2932: TEX_FLAG_MASK == 31");
+        check(RenderpearlWorldBridge.TEX_FLAG_MASK == 0x1FF, "i2932: TEX_FLAG_MASK == 0x1FF");
         check(RenderpearlWorldBridge.HANDLE_SAMPLER_NEAREST_REPEAT_U == 0x4000_0014L, "i2932: NEAREST_REPEAT_U handle");
         check(RenderpearlWorldBridge.HANDLE_SAMPLER_LINEAR_REPEAT_U == 0x4000_0015L, "i2932: LINEAR_REPEAT_U handle");
         check(RenderpearlWorldBridge.HANDLE_SAMPLER_NEAREST_REPEAT_V == 0x4000_0016L, "i2932: NEAREST_REPEAT_V handle");
@@ -6623,7 +6678,7 @@ public final class RenderpearlWorldBridgeTest {
                 RenderpearlWorldBridge.TEX_FLAG_LINEAR | RenderpearlWorldBridge.TEX_FLAG_REPEAT_U | RenderpearlWorldBridge.TEX_FLAG_MIPMAPS));
             bridge.enqueueResourceCommand(resCreateTex(hV, 4, 2,
                 RenderpearlWorldBridge.TEX_FLAG_REPEAT_V | RenderpearlWorldBridge.TEX_FLAG_MIPMAPS));
-            bridge.enqueueResourceCommand(resCreateTex(hAll, 4, 2, RenderpearlWorldBridge.TEX_FLAG_MASK));
+            bridge.enqueueResourceCommand(resCreateTex(hAll, 4, 2, RenderpearlWorldBridge.TEX_FLAG_MASK & ~RenderpearlWorldBridge.TEX_FLAG_MIP_LIMIT_MASK));
             bridge.enqueueResourceCommand(resCreateTex(hBad, 4, 2, 1 << 5));
             bridge.flushPendingResources(dev, color, null, null);
             check(bridge.textureView(hU) != null && bridge.textureView(hV) != null && bridge.textureView(hAll) != null,

@@ -6572,7 +6572,7 @@ test "issue_1829_sim_component_export_intern_round_trip_1mib" {
 
 test "issue_1907_tex_flag_mipmaps_and_byte_accounting" {
     assert TEX_FLAG_MIPMAPS == 4u32
-    assert GPU_TEX_FLAG_MASK == 31u32
+    assert GPU_TEX_FLAG_MASK == 511u32
     assert tex_rgba8_mip_levels(0u32, 4u32, TEX_FLAG_MIPMAPS) == 0u32
     assert tex_rgba8_mip_levels(4u32, 0u32, TEX_FLAG_MIPMAPS) == 0u32
     assert tex_rgba8_mip_levels(1u32, 1u32, TEX_FLAG_MIPMAPS) == 1u32
@@ -6597,11 +6597,11 @@ test "issue_1907_tex_flag_mipmaps_and_byte_accounting" {
     let k_sp: u64 = 0x1907_0001u64
     assert sim_set_host_sprite(s, k_sp, 2u32, 2u32, px)
     provide { SimHost(s) } {
-        let t_up: u32 = Gpu.texture_upload_rgba8(2u32, 2u32, px, TEX_FLAG_LINEAR | TEX_FLAG_MIPMAPS | (1u32 << 5u32))
+        let t_up: u32 = Gpu.texture_upload_rgba8(2u32, 2u32, px, TEX_FLAG_LINEAR | TEX_FLAG_MIPMAPS | (1u32 << 9u32))
         assert t_up != 0u32
         let t_sp: u32 = Gpu.texture_from_sprite(k_sp, TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS)
         assert t_sp != 0u32
-        assert Gpu.texture_from_sprite(k_sp, TEX_FLAG_MIPMAPS | (1u32 << 5u32)) == 0u32
+        assert Gpu.texture_from_sprite(k_sp, TEX_FLAG_MIPMAPS | (1u32 << 9u32)) == 0u32
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
             let .Some(i0) = find_tex_idx(st, t_up) else { assert false; return }
             let .Some(i1) = find_tex_idx(st, t_sp) else { assert false; return }
@@ -6614,7 +6614,7 @@ test "issue_1907_tex_flag_mipmaps_and_byte_accounting" {
 test "issue_2932_tex_flag_repeat_u_v_and_ui_uv_guard" {
     assert TEX_FLAG_REPEAT_U == 8u32
     assert TEX_FLAG_REPEAT_V == 16u32
-    assert GPU_TEX_FLAG_MASK == 31u32
+    assert GPU_TEX_FLAG_MASK == 511u32
     assert UI_GPU_TEX_FLAG_MASK == UI_GPU_TEX_FLAG_LINEAR
 
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
@@ -6632,11 +6632,11 @@ test "issue_2932_tex_flag_repeat_u_v_and_ui_uv_guard" {
         assert tex_rgba8_mip_levels(4u32, 2u32, fl) == (if mip { 3u32 } else { 1u32 })
         assert tex_rgba8_total_bytes(4u32, 2u32, fl) == .Some(want_bytes)
         provide { SimHost(s) } {
-            let t_up: u32 = Gpu.texture_upload_rgba8(4u32, 2u32, px, fl | (1u32 << 5u32) | 0x8000_0000u32)
+            let t_up: u32 = Gpu.texture_upload_rgba8(4u32, 2u32, px, fl | (1u32 << 9u32) | 0x8000_0000u32)
             assert t_up != 0u32
             let t_sp: u32 = Gpu.texture_from_sprite(k_sp, fl)
             assert t_sp != 0u32
-            assert Gpu.texture_from_sprite(k_sp, fl | (1u32 << 5u32)) == 0u32
+            assert Gpu.texture_from_sprite(k_sp, fl | (1u32 << 9u32)) == 0u32
             // Ui.draw_gpu_tex keeps normalized [0, 1] UV validation and UI_GPU_TEX_FLAG_MASK unchanged.
             assert Ui.draw_gpu_tex(t_up, dst, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0xFFFF_FFFFu32, 0u32)
             assert !Ui.draw_gpu_tex(t_up, dst, -0.01f32, 0.0f32, 1.0f32, 1.0f32, 0xFFFF_FFFFu32, 0u32)
@@ -6944,5 +6944,76 @@ test "issue_2655_sim_scroll_offsets_isolated_per_mod_owner" {
         assert Ui.scroll_offset("items", r, 360.0f32, 60.0f32, 20.0f32) == 0.0f32
         sim_set_active_mod_slot(s, 0u16)
         assert Ui.scroll_offset("items", r, 360.0f32, 60.0f32, 20.0f32) == 50.0f32
+    }
+}
+
+
+test "issue_3859_tex_mip_limit_flags_and_simhost_accounting" {
+    assert TEX_FLAG_MIP_LIMIT_SHIFT == 5u32
+    assert TEX_FLAG_MIP_LIMIT_MASK == 0x1E0u32
+    assert TEX_MIP_LIMIT_MAX == 13u32
+    assert GPU_TEX_FLAG_MASK == 0x1FFu32
+
+    // Helper validation: accepts 1..=13 only with TEX_FLAG_MIPMAPS and no unknown bits.
+    assert tex_with_mip_limit(TEX_FLAG_NEAREST, 6u32) is .None
+    assert tex_with_mip_limit(TEX_FLAG_LINEAR, 1u32) is .None
+    assert tex_with_mip_limit(TEX_FLAG_MIPMAPS, 0u32) is .None
+    assert tex_with_mip_limit(TEX_FLAG_MIPMAPS, 14u32) is .None
+    assert tex_with_mip_limit(TEX_FLAG_MIPMAPS, 15u32) is .None
+    assert tex_with_mip_limit(TEX_FLAG_MIPMAPS | (1u32 << 9u32), 4u32) is .None
+
+    let .Some(fl6) = tex_with_mip_limit(TEX_FLAG_LINEAR | TEX_FLAG_MIPMAPS, 6u32) else { assert false; return }
+    assert tex_mip_limit(fl6) == 6u32 && tex_flags_valid(fl6)
+    // Replacing an existing limit overwrites the 4-bit field cleanly.
+    let .Some(fl1) = tex_with_mip_limit(fl6, 1u32) else { assert false; return }
+    assert tex_mip_limit(fl1) == 1u32 && (fl1 & TEX_FLAG_LINEAR) != 0u32 && tex_flags_valid(fl1)
+    let .Some(fl13) = tex_with_mip_limit(TEX_FLAG_MIPMAPS, 13u32) else { assert false; return }
+    assert tex_mip_limit(fl13) == 13u32 && tex_flags_valid(fl13)
+
+    assert !tex_flags_valid(1u32 << 5u32)
+    assert !tex_flags_valid(TEX_FLAG_MIPMAPS | (14u32 << 5u32))
+    assert !tex_flags_valid(TEX_FLAG_MIPMAPS | (15u32 << 5u32))
+    assert !tex_flags_valid(TEX_FLAG_MIPMAPS | (1u32 << 9u32))
+
+    // 64x32: no mips = 1 (8192 B), cap 1 = 1 (8192 B), cap 6 = 6 (10920 B, stops at 2x1),
+    // full / cap 13 = 7 (10924 B, includes 1x1).
+    assert tex_rgba8_mip_levels(64u32, 32u32, TEX_FLAG_NEAREST) == 1u32
+    assert tex_rgba8_total_bytes(64u32, 32u32, TEX_FLAG_NEAREST) == .Some(8192u64)
+    assert tex_rgba8_mip_levels(64u32, 32u32, fl1) == 1u32
+    assert tex_rgba8_total_bytes(64u32, 32u32, fl1) == .Some(8192u64)
+    assert tex_rgba8_mip_levels(64u32, 32u32, fl6) == 6u32
+    assert tex_rgba8_total_bytes(64u32, 32u32, fl6) == .Some(10920u64)
+    assert tex_rgba8_mip_levels(64u32, 32u32, TEX_FLAG_MIPMAPS) == 7u32
+    assert tex_rgba8_total_bytes(64u32, 32u32, TEX_FLAG_MIPMAPS) == .Some(10924u64)
+    assert tex_rgba8_mip_levels(64u32, 32u32, fl13) == 7u32
+    assert tex_rgba8_total_bytes(64u32, 32u32, fl13) == .Some(10924u64)
+    assert tex_rgba8_mip_levels(64u32, 32u32, 6u32 << 5u32) == 0u32
+    assert tex_rgba8_total_bytes(64u32, 32u32, 6u32 << 5u32) is .None
+    assert tex_rgba8_total_bytes(64u32, 32u32, TEX_FLAG_MIPMAPS | (14u32 << 5u32)) is .None
+
+    // SimHost upload, accounting, rejection, and destroy.
+    let pixels: Vec<u8> = Vec.filled<u8>(64u64 * 32u64 * 4u64, 0xFFu8)
+    let s = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        assert Gpu.texture_upload_rgba8(64u32, 32u32, pixels.view_of(), 6u32 << 5u32) == 0u32
+        assert Gpu.texture_upload_rgba8(64u32, 32u32, pixels.view_of(), TEX_FLAG_MIPMAPS | (14u32 << 5u32)) == 0u32
+        let id6: u32 = Gpu.texture_upload_rgba8(64u32, 32u32, pixels.view_of(), fl6)
+        assert id6 != 0u32
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+            assert st.custom_tex_bytes == 10920u64
+        })
+        assert Gpu.tex_destroy(id6)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+            assert st.custom_tex_bytes == 0u64
+        })
+        let id_full: u32 = Gpu.texture_upload_rgba8(64u32, 32u32, pixels.view_of(), TEX_FLAG_MIPMAPS)
+        assert id_full != 0u32
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+            assert st.custom_tex_bytes == 10924u64
+        })
+        assert Gpu.tex_destroy(id_full)
+        // R8 rejects mip limit field too.
+        assert Gpu.texture_upload_r8(4u32, 4u32, [1u8; 16], fl6) == 0u32
     }
 }

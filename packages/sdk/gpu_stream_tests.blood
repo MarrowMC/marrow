@@ -1104,7 +1104,7 @@ test "gpu_stream texture_upload_r8 and texture_write_r8 layout quota mismatch an
     assert OP_GPU_TEX_UPLOAD_R8 == 0x067Fu32
     assert OP_GPU_TEX_WRITE_R8 == 0x0680u32
     assert GPU_TEX_R8_MAX_BYTES == 16u64 * 1024u64 * 1024u64
-    assert GPU_TEX_R8_FLAG_MASK == (GPU_TEX_FLAG_MASK & (~TEX_FLAG_MIPMAPS))
+    assert GPU_TEX_R8_FLAG_MASK == (GPU_TEX_FLAG_MASK & (~(TEX_FLAG_MIPMAPS | TEX_FLAG_MIP_LIMIT_MASK)))
     assert tex_accounted_total_bytes(TEX_FMT_R8, 8u32, 4u32, 0u32) == .Some(32u64)
     assert tex_accounted_total_bytes(TEX_FMT_RGBA8, 8u32, 4u32, 0u32) == .Some(128u64)
     assert tex_accounted_total_bytes(TEX_FMT_RGBA16F, 8u32, 4u32, 0u32) is .None

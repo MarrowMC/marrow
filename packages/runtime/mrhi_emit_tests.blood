@@ -4589,7 +4589,7 @@ test "issue_1907_mrhi_tex_mipmaps_create_packet_and_flags" {
             let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
             let a: u32 = svc_gpu_alloc_custom_tex_rgba8(mut sl[0u64], 1u32, 2u32, 2u32, marrow.TEX_FLAG_LINEAR, px)
-            let fl: u32 = (marrow.TEX_FLAG_LINEAR | marrow.TEX_FLAG_REPEAT | marrow.TEX_FLAG_MIPMAPS | (1u32 << 5u32)) & marrow.GPU_TEX_FLAG_MASK
+            let fl: u32 = (marrow.TEX_FLAG_LINEAR | marrow.TEX_FLAG_REPEAT | marrow.TEX_FLAG_MIPMAPS | (1u32 << 9u32)) & marrow.GPU_TEX_FLAG_MASK
             let b: u32 = svc_gpu_alloc_custom_tex_rgba8(mut sl[0u64], 1u32, 2u32, 2u32, fl, px)
             mrhi_stage_and_drain_resources(mut sl[0u64])
             assert sl[0u64].mrhi_tex_flags.lookup(a) == .Some(marrow.TEX_FLAG_LINEAR)
