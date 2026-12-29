@@ -6217,7 +6217,11 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                     return (packed & 0xFu8, (packed >> 4u8) & 0xFu8)
                 }
             }
-            let sky: u8 = if sees_sky_locked(st, dim, x, y, z) { 15u8 } else { 0u8 }
+            let has_sky: bool = match sim_explicit_dim_flags_locked(st.block_policy, dim) {
+                .Some(fl) => (fl & DIM_FLAG_HAS_SKY_LIGHT) != 0u32,
+                .None => dim != -1i32 && dim != 1i32,
+            }
+            let sky: u8 = if has_sky && sees_sky_locked(st, dim, x, y, z) { 15u8 } else { 0u8 }
             (0u8, sky)
         })
     }

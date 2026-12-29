@@ -3064,3 +3064,34 @@ test "issue_2801_sim_weather_rejects_explicitly_unloaded_dimension" {
         assert WorldRead.weather_timers(0i32) is .None
     }
 }
+
+test "issue_2802_sim_light_at_honors_dimension_skylight_flag" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let d: i32 = 42i32
+    sim_set_chunk_loaded(s, d, 0i32, 0i32, true)
+    sim_set_dimension_flags(s, d, DIM_FLAG_LOADED | DIM_FLAG_HAS_SKY_LIGHT)
+
+    provide { SimHost(s) } {
+        assert WorldRead.light_at(d, 0i32, 64i32, 0i32) == (0u8, 15u8)
+        WorldWrite.set_block(d, 1i32, 65i32, 0i32, 1u32)
+        assert WorldRead.light_at(d, 1i32, 64i32, 0i32) == (0u8, 0u8)
+
+        // Removing DIM_FLAG_HAS_SKY_LIGHT suppresses synthesized sky light while keeping sees_sky independent.
+        sim_set_dimension_flags(s, d, DIM_FLAG_LOADED)
+        assert WorldRead.light_at(d, 0i32, 64i32, 0i32) == (0u8, 0u8)
+        assert WorldRead.sees_sky(d, 0i32, 64i32, 0i32)
+
+        // Explicitly seeded light entries remain respected.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            let idx: u64 = ensure_dim_idx(mut st, d)
+            st.dims[idx].lights.insert(pack_block_pos(2i32, 64i32, 0i32), 0x49u8)
+        })
+        assert WorldRead.light_at(d, 2i32, 64i32, 0i32) == (9u8, 4u8)
+
+        // Unconfigured Overworld has sky light; Nether and End do not.
+        assert WorldRead.light_at(0i32, 0i32, 64i32, 0i32) == (0u8, 15u8)
+        assert WorldRead.light_at(-1i32, 0i32, 64i32, 0i32) == (0u8, 0u8)
+        assert WorldRead.light_at(1i32, 0i32, 64i32, 0i32) == (0u8, 0u8)
+    }
+}
