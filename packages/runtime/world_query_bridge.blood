@@ -191,6 +191,8 @@ pub struct WorldQueryState {
     pub unclaimed: Vec<WqDoneEntry>
     /// Per-mod retained payload bytes across `done` and `unclaimed`.
     pub mod_bytes: Vec<WqModBytes>
+    /// Per-mod count of completed entries across `done` and `unclaimed` for `O(1)` admission checks.
+    pub mod_done_counts: Map<u32, u32>
     /// Server-side terrain-preview provider registry and staged `#365` composition pipelines.
     pub preview: TerrainPreviewState
 }
@@ -214,6 +216,7 @@ pub fn rt_world_query_state_new() -> WorldQueryState {
         done: Vec.new<WqDoneEntry>()
         unclaimed: Vec.new<WqDoneEntry>()
         mod_bytes: Vec.new<WqModBytes>()
+        mod_done_counts: Map.new<u32, u32>()
         preview: rt_terrain_preview_state_new()
     }
 }
@@ -311,23 +314,28 @@ priv fn wq_mod_in_flight_count(st: WorldQueryState, mod_slot: u32) -> u32 {
     c + tp_pending_count_for_mod(st.preview, mod_slot)
 }
 
+@budget(max_heap_allocs: 0)
 priv fn wq_mod_done_count(st: WorldQueryState, mod_slot: u32) -> u32 {
-    let c: u32 = 0u32
-    let i: u64 = 0u64
-    while i < st.done.len() {
-        if st.done[i].mod_slot == mod_slot {
-            c += 1u32
-        }
-        i += 1u64
+    st.mod_done_counts.lookup(mod_slot) ?? 0u32
+}
+
+priv fn wq_mod_done_inc(mut st: WorldQueryState, mod_slot: u32) {
+    let cur: u32 = st.mod_done_counts.lookup(mod_slot) ?? 0u32
+    let next: u32 = if cur == std.u32.MAX { std.u32.MAX } else { cur + 1u32 }
+    let _ = st.mod_done_counts.insert(mod_slot, next)
+}
+
+priv fn wq_mod_done_dec(mut st: WorldQueryState, mod_slot: u32) {
+    let cur: u32 = st.mod_done_counts.lookup(mod_slot) ?? 0u32
+    if cur <= 1u32 {
+        let _ = st.mod_done_counts.remove(mod_slot)
+    } else {
+        let _ = st.mod_done_counts.insert(mod_slot, cur - 1u32)
     }
-    let j: u64 = 0u64
-    while j < st.unclaimed.len() {
-        if st.unclaimed[j].mod_slot == mod_slot {
-            c += 1u32
-        }
-        j += 1u64
-    }
-    c
+}
+
+priv fn wq_mod_done_clear(mut st: WorldQueryState, mod_slot: u32) {
+    let _ = st.mod_done_counts.remove(mod_slot)
 }
 
 priv fn wq_queue_cancel(mut st: WorldQueryState, mod_slot: u32, id: u64) {
@@ -744,6 +752,7 @@ priv fn wq_clear_slot_in(mut st: WorldQueryState, mod_slot: u32, notify_host: bo
         any = true
     }
     wq_mod_bytes_clear(mut st, mod_slot)
+    wq_mod_done_clear(mut st, mod_slot)
     if notify_host && any_sent {
         wq_queue_cancel(mut st, mod_slot, 0u64)
     }
@@ -782,6 +791,7 @@ priv fn wq_cancel_in(mut st: WorldQueryState, mod_slot: u32, id: u64) -> bool {
                 }
                 payload: Vec.new<u8>()
             })
+            wq_mod_done_inc(mut st, mod_slot)
             return true
         }
         i += 1u64
@@ -801,6 +811,7 @@ priv fn wq_cancel_in(mut st: WorldQueryState, mod_slot: u32, id: u64) -> bool {
             }
             payload: Vec.new<u8>()
         })
+        wq_mod_done_inc(mut st, mod_slot)
         return true
     }
     let di: u64 = 0u64
@@ -808,6 +819,7 @@ priv fn wq_cancel_in(mut st: WorldQueryState, mod_slot: u32, id: u64) -> bool {
         if st.done[di].meta.id == id && st.done[di].mod_slot == mod_slot {
             if wq_remove_done_ordered(mut st.done, di) is .Some(d) {
                 wq_mod_bytes_sub(mut st, mod_slot, d.payload.len())
+                wq_mod_done_dec(mut st, mod_slot)
                 return true
             }
         }
@@ -818,6 +830,7 @@ priv fn wq_cancel_in(mut st: WorldQueryState, mod_slot: u32, id: u64) -> bool {
         if st.unclaimed[ui].meta.id == id && st.unclaimed[ui].mod_slot == mod_slot {
             if wq_remove_unclaimed_swap(mut st.unclaimed, ui) is .Some(d) {
                 wq_mod_bytes_sub(mut st, mod_slot, d.payload.len())
+                wq_mod_done_dec(mut st, mod_slot)
                 return true
             }
         }
@@ -865,6 +878,7 @@ priv fn wq_publish_completed(
         meta: meta
         payload: move keep
     })
+    wq_mod_done_inc(mut st, mod_slot)
 }
 
 /// Internal `#365` hook point for completed `WQ_KIND_TERRAIN_SAMPLE` (`kind == 4`) responses.
@@ -889,6 +903,7 @@ priv fn wq_clear_all_local(mut st: WorldQueryState) {
     st.done.clear()
     st.unclaimed.clear()
     st.mod_bytes.clear()
+    st.mod_done_counts.clear()
     tp_drop_all_pending(mut st.preview)
 }
 
@@ -1098,6 +1113,7 @@ priv fn wq_poll_slice_in(mut st: WorldQueryState, mod_slot: u32, mut out: [marro
                 st.unclaimed.push(move d)
             } else {
                 wq_mod_bytes_sub(mut st, mod_slot, d.payload.len())
+                wq_mod_done_dec(mut st, mod_slot)
             }
         } else {
             if w != r {
@@ -1135,6 +1151,7 @@ priv fn wq_take_slice_in(mut st: WorldQueryState, mod_slot: u32, id: u64, mut ou
                 k += 1u64
             }
             wq_mod_bytes_sub(mut st, mod_slot, need)
+            wq_mod_done_dec(mut st, mod_slot)
             return need.to_i64()
         }
         i += 1u64
@@ -1237,6 +1254,7 @@ priv fn wq_take_into(
             }
             let _d: Option<WqDoneEntry> = wq_remove_unclaimed_swap(mut st.unclaimed, i)
             wq_mod_bytes_sub(mut st, mod_slot, need)
+            wq_mod_done_dec(mut st, mod_slot)
             return rc
         }
         i += 1u64
