@@ -452,6 +452,27 @@ public final class ChunkIngestQueueTest {
         check(q.pendingSectionCount() == 0 && !q.hasPendingColumnSections(0, 0, 0), "3892: reload cancelled cleanly");
     }
 
+    private static void testDuplicateAndCrossDimAnchors(OffHeapRegion ring) {
+        ChunkIngestBridge.resetRing(ring);
+        ChunkIngestQueue q = new ChunkIngestQueue(64, 16, 2);
+        // Resident: dim 0 at (0, 0). Deferred: dim 1 at (0, 0) and dim 0 at (50, 0).
+        check(q.enqueueColumnLoad(0, 0, 0, 0, 1), "3893: load d0 (0,0)");
+        check(q.drainFlagged(ring, 16, 16, List.of(), null, uniformWriter()) == 2, "3893: emit d0 (0,0)");
+        check(q.enqueueColumnLoad(1, 0, 0, 0, 1), "3893: load d1 (0,0)");
+        check(q.drainFlagged(ring, 16, 16, List.of(), null, uniformWriter()) == 0 && q.deferredColumnCount() == 1,
+            "3893: d1 (0,0) deferred");
+        // Repeated + interleaved anchors at dim 0 (0,0) and dim 0 (1,0) must not evict d0 (0,0) for d1 (0,0).
+        var a0 = new ChunkIngestQueue.Anchor(0, 0, 0);
+        var a1 = new ChunkIngestQueue.Anchor(0, 1, 0);
+        check(q.drainFlagged(ring, 16, 16, List.of(a0, a0, a1, a0, a1), null, uniformWriter()) == 0,
+            "3893: dup d0 anchors keep d0 (0,0)");
+        // Same (cx, cz) in dim 1 must NOT be collapsed into dim 0 (0,0): d1 (0,0) is dist 0 vs d0 (0,0) dist 100^2.
+        var a0Far = new ChunkIngestQueue.Anchor(0, 100, 0);
+        var d1Zero = new ChunkIngestQueue.Anchor(1, 0, 0);
+        int w = q.drainFlagged(ring, 16, 16, List.of(a0Far, d1Zero, a0Far, d1Zero), null, uniformWriter());
+        check(w == 3 && q.evictedColumns() == 1, "3893: cross-dim anchor preserved w=" + w);
+    }
+
     public static void main(String[] args) {
         HostSuite.expectHostErrors();
         OffHeapRegion ring = ChunkIngestBridge.allocateRing(new FfmNativeBackend());
@@ -462,6 +483,7 @@ public final class ChunkIngestQueueTest {
         testDrainBoundsNonWrittenSections(ring);
         testIdleFullMirrorNoProgressCache(ring);
         testBatchedPendingCountOnPartialOverflow(ring);
+        testDuplicateAndCrossDimAnchors(ring);
         System.out.println("ChunkIngestQueueTest: OK");
     }
 }

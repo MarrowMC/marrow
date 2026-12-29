@@ -189,9 +189,11 @@ public final class ChunkIngestQueue {
     private int noProgressPendingUnloads;
     private boolean noProgressForcedNull;
     private Object noProgressForcedKey;
+    private static final int ANCHOR_DEDUP_WINDOW = 64;
     private int[] noProgressAnchorDim = EMPTY_INTS;
     private int[] noProgressAnchorX = EMPTY_INTS;
     private int[] noProgressAnchorZ = EMPTY_INTS;
+    private int noProgressAnchorLen;
 
     /** Creates a queue with default bounds. */
     public ChunkIngestQueue() {
@@ -461,8 +463,21 @@ public final class ChunkIngestQueue {
         return forced != null && forced.isForced(col.dim(), col.cx(), col.cz());
     }
 
-    private static long columnDistanceSq(ColumnKey col, int[] anchorDim, int[] anchorX, int[] anchorZ) {
-        int n = anchorDim.length;
+    private static boolean containsRecentAnchor(
+        int[] anchorDim, int[] anchorX, int[] anchorZ, int len, int dim, int cx, int cz
+    ) {
+        int stop = len > ANCHOR_DEDUP_WINDOW ? len - ANCHOR_DEDUP_WINDOW : 0;
+        for (int j = len - 1; j >= stop; j--) {
+            if (anchorDim[j] == dim && anchorX[j] == cx && anchorZ[j] == cz) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static long columnDistanceSq(
+        ColumnKey col, int[] anchorDim, int[] anchorX, int[] anchorZ, int n
+    ) {
         if (n == 0) {
             return Long.MAX_VALUE;
         }
@@ -492,12 +507,11 @@ public final class ChunkIngestQueue {
     }
 
     private static long columnDistanceSqIfGreater(
-        ColumnKey col, int[] anchorDim, int[] anchorX, int[] anchorZ, long minExclusive
+        ColumnKey col, int[] anchorDim, int[] anchorX, int[] anchorZ, int n, long minExclusive
     ) {
         if (minExclusive == Long.MAX_VALUE) {
             return -1L;
         }
-        int n = anchorDim.length;
         if (n == 0) {
             return Long.MAX_VALUE;
         }
@@ -632,10 +646,11 @@ public final class ChunkIngestQueue {
         noProgressAnchorDim = EMPTY_INTS;
         noProgressAnchorX = EMPTY_INTS;
         noProgressAnchorZ = EMPTY_INTS;
+        noProgressAnchorLen = 0;
     }
 
     private void recordNoProgressLocked(
-        int[] anchorDim, int[] anchorX, int[] anchorZ, boolean forcedNull, Object forcedKey
+        int[] anchorDim, int[] anchorX, int[] anchorZ, int anchorLen, boolean forcedNull, Object forcedKey
     ) {
         noProgressValid = true;
         noProgressGen = reconcileStateGen;
@@ -645,6 +660,7 @@ public final class ChunkIngestQueue {
         noProgressAnchorDim = anchorDim;
         noProgressAnchorX = anchorX;
         noProgressAnchorZ = anchorZ;
+        noProgressAnchorLen = anchorLen;
     }
 
     private void queueColumnSectionsLocked(ColumnKey col, long range) {
@@ -700,6 +716,7 @@ public final class ChunkIngestQueue {
             int[] anchorDim,
             int[] anchorX,
             int[] anchorZ,
+            int anchorLen,
             ForcedColumnPredicate forcedPred,
             long curEpoch
         ) {
@@ -719,7 +736,7 @@ public final class ChunkIngestQueue {
             for (ColumnKey cand : emitted.keySet()) {
                 boolean cf = isForcedColumn(forcedPred, cand);
                 if (size < want) {
-                    long d = columnDistanceSq(cand, anchorDim, anchorX, anchorZ);
+                    long d = columnDistanceSq(cand, anchorDim, anchorX, anchorZ, anchorLen);
                     int idx = size++;
                     cols[idx] = cand;
                     forced[idx] = cf;
@@ -734,13 +751,13 @@ public final class ChunkIngestQueue {
                     }
                     long d;
                     if (cf == forced[0]) {
-                        d = columnDistanceSqIfGreater(cand, anchorDim, anchorX, anchorZ, dist[0]);
+                        d = columnDistanceSqIfGreater(cand, anchorDim, anchorX, anchorZ, anchorLen, dist[0]);
                         if (d < 0L) {
                             ord++;
                             continue;
                         }
                     } else {
-                        d = columnDistanceSq(cand, anchorDim, anchorX, anchorZ);
+                        d = columnDistanceSq(cand, anchorDim, anchorX, anchorZ, anchorLen);
                     }
                     cols[0] = cand;
                     forced[0] = cf;
@@ -815,11 +832,12 @@ public final class ChunkIngestQueue {
             int[] anchorDim,
             int[] anchorX,
             int[] anchorZ,
+            int anchorLen,
             ForcedColumnPredicate forcedPred,
             long curEpoch
         ) {
             if (cols == null || epoch != curEpoch) {
-                build(emitted, INITIAL_CAP, anchorDim, anchorX, anchorZ, forcedPred, curEpoch);
+                build(emitted, INITIAL_CAP, anchorDim, anchorX, anchorZ, anchorLen, forcedPred, curEpoch);
             }
             while (true) {
                 while (cursor < size && !emitted.containsKey(cols[cursor])) {
@@ -849,7 +867,7 @@ public final class ChunkIngestQueue {
                     boolean cf = forced[i];
                     long cd = dist[i];
                     boolean eligible = incomingForced
-                        ? (!cf || (anchorDim.length > 0 && cd > incomingDist))
+                        ? (!cf || (anchorLen > 0 && cd > incomingDist))
                         : (!cf && cd > incomingDist);
                     if (!eligible) {
                         return null;
@@ -870,7 +888,7 @@ public final class ChunkIngestQueue {
                 }
                 long nextCap = Math.max((long) cap * 2L, (long) cap + neededSecs);
                 int target = (int) Math.min((long) emitted.size(), nextCap);
-                build(emitted, target, anchorDim, anchorX, anchorZ, forcedPred, curEpoch);
+                build(emitted, target, anchorDim, anchorX, anchorZ, anchorLen, forcedPred, curEpoch);
             }
         }
 
@@ -1030,6 +1048,7 @@ public final class ChunkIngestQueue {
         int[] anchorDim,
         int[] anchorX,
         int[] anchorZ,
+        int anchorLen,
         ForcedColumnPredicate forced,
         int maxSections
     ) {
@@ -1046,9 +1065,10 @@ public final class ChunkIngestQueue {
             && noProgressGen == reconcileStateGen
             && pendingUnloads.size() >= noProgressPendingUnloads
             && (forced == null ? noProgressForcedNull : (!noProgressForcedNull && forcedKey.equals(noProgressForcedKey)))
-            && Arrays.equals(anchorDim, noProgressAnchorDim)
-            && Arrays.equals(anchorX, noProgressAnchorX)
-            && Arrays.equals(anchorZ, noProgressAnchorZ)) {
+            && anchorLen == noProgressAnchorLen
+            && Arrays.equals(anchorDim, 0, anchorLen, noProgressAnchorDim, 0, anchorLen)
+            && Arrays.equals(anchorX, 0, anchorLen, noProgressAnchorX, 0, anchorLen)
+            && Arrays.equals(anchorZ, 0, anchorLen, noProgressAnchorZ, 0, anchorLen)) {
             return null;
         }
         final long startGen = reconcileStateGen;
@@ -1065,7 +1085,7 @@ public final class ChunkIngestQueue {
         }
         final long priorInFlight = inFlightNewSecs;
         int admittedSecs = 0;
-        if (anchorDim.length == 0 && forced == null) {
+        if (anchorLen == 0 && forced == null) {
             while (!deferredColumns.isEmpty() && admittedSecs < maxSections) {
                 ColumnKey best = deferredColumns.getFirst();
                 Long range = loadedColumns.get(best);
@@ -1091,7 +1111,7 @@ public final class ChunkIngestQueue {
                 }
             }
             if (admittedSecs == 0 && cacheable && reconcileStateGen == startGen && !deferredColumns.isEmpty()) {
-                recordNoProgressLocked(anchorDim, anchorX, anchorZ, true, null);
+                recordNoProgressLocked(anchorDim, anchorX, anchorZ, anchorLen, true, null);
             }
             return null;
         }
@@ -1114,13 +1134,13 @@ public final class ChunkIngestQueue {
                 order++;
                 continue;
             }
-            long d = anchorDim.length == 0 ? Long.MAX_VALUE : columnDistanceSq(cand, anchorDim, anchorX, anchorZ);
+            long d = anchorLen == 0 ? Long.MAX_VALUE : columnDistanceSq(cand, anchorDim, anchorX, anchorZ, anchorLen);
             if (!full || !DeferredCandidateHeap.isWorse(
                 candForced, d, order, heap.forced[0], heap.dist[0], heap.order[0]
             )) {
                 heap.offer(cand, candForced, d, order, dSecs, maxSections);
                 if (heap.totalSecs >= maxSections && heap.forced[0]
-                    && (anchorDim.length == 0 || heap.dist[0] == 0L)) {
+                    && (anchorLen == 0 || heap.dist[0] == 0L)) {
                     break;
                 }
             }
@@ -1159,7 +1179,7 @@ public final class ChunkIngestQueue {
                 queueColumnSectionsLocked(best, range);
                 inFlightNewSecs += dSecs;
                 admittedSecs += dSecs;
-            } else if (priorInFlight == 0L && (bestForced || (anchorDim.length > 0 && bestDist < Long.MAX_VALUE))) {
+            } else if (priorInFlight == 0L && (bestForced || (anchorLen > 0 && bestDist < Long.MAX_VALUE))) {
                 long needLong = projected - maxMirrorSections;
                 if (needLong > Integer.MAX_VALUE) {
                     break;
@@ -1172,7 +1192,7 @@ public final class ChunkIngestQueue {
                 }
                 List<ColumnKey> victims = victimCache.select(
                     emittedColumns, (int) needLong, bestForced, bestDist,
-                    anchorDim, anchorX, anchorZ, forced, this.epoch
+                    anchorDim, anchorX, anchorZ, anchorLen, forced, this.epoch
                 );
                 if (victims == null || (long) pendingUnloads.size() + victims.size() > maxPendingUnloads) {
                     break;
@@ -1212,7 +1232,7 @@ public final class ChunkIngestQueue {
             }
         }
         if (admittedSecs == 0 && cacheable && reconcileStateGen == startGen && !deferredColumns.isEmpty()) {
-            recordNoProgressLocked(anchorDim, anchorX, anchorZ, forced == null, forcedKey);
+            recordNoProgressLocked(anchorDim, anchorX, anchorZ, anchorLen, forced == null, forcedKey);
         }
         return victimCache;
     }
@@ -2094,11 +2114,19 @@ public final class ChunkIngestQueue {
         int[] anchorDim = anchorCount == 0 ? EMPTY_INTS : new int[anchorCount];
         int[] anchorX = anchorCount == 0 ? EMPTY_INTS : new int[anchorCount];
         int[] anchorZ = anchorCount == 0 ? EMPTY_INTS : new int[anchorCount];
+        int anchorLen = 0;
         for (int i = 0; i < anchorCount; i++) {
             Anchor a = anchors.get(i);
-            anchorDim[i] = a.dim();
-            anchorX[i] = a.cx();
-            anchorZ[i] = a.cz();
+            int d = a.dim();
+            int x = a.cx();
+            int z = a.cz();
+            if (anchorLen > 0 && containsRecentAnchor(anchorDim, anchorX, anchorZ, anchorLen, d, x, z)) {
+                continue;
+            }
+            anchorDim[anchorLen] = d;
+            anchorX[anchorLen] = x;
+            anchorZ[anchorLen] = z;
+            anchorLen++;
         }
         synchronized (drainLock) {
             synchronized (this) {
@@ -2108,7 +2136,7 @@ public final class ChunkIngestQueue {
             if (maxSections > 0) {
                 synchronized (this) {
                     if (!deferredColumns.isEmpty()) {
-                        victimCache = reconcileDeferredLocked(anchorDim, anchorX, anchorZ, forced, maxSections);
+                        victimCache = reconcileDeferredLocked(anchorDim, anchorX, anchorZ, anchorLen, forced, maxSections);
                     }
                 }
             }
@@ -2182,11 +2210,11 @@ public final class ChunkIngestQueue {
                             continue;
                         }
                         colForced = isForcedColumn(forced, col);
-                        if (colSecs > maxMirrorSections || (!colForced && anchorDim.length == 0)) {
+                        if (colSecs > maxMirrorSections || (!colForced && anchorLen == 0)) {
                             nonWrittenSections += 1L + deferColumnLocked(col, range);
                             continue;
                         }
-                        incDist = columnDistanceSq(col, anchorDim, anchorX, anchorZ);
+                        incDist = columnDistanceSq(col, anchorDim, anchorX, anchorZ, anchorLen);
                         haveColRank = true;
                         if ((!colForced && incDist == Long.MAX_VALUE)
                             || (!colForced && hasRejectedNonForced && incDist >= rejectedNonForcedDist && colSecs >= rejectedNonForcedSecs)
@@ -2201,7 +2229,7 @@ public final class ChunkIngestQueue {
                             }
                             victims = victimCache.select(
                                 emittedColumns, need, colForced, incDist,
-                                anchorDim, anchorX, anchorZ, forced, this.epoch
+                                anchorDim, anchorX, anchorZ, anchorLen, forced, this.epoch
                             );
                         }
                         if (victims == null) {
@@ -2282,7 +2310,7 @@ public final class ChunkIngestQueue {
                             if (prev == null && victimCache != null) {
                                 if (!haveColRank) {
                                     colForced = isForcedColumn(forced, col);
-                                    incDist = columnDistanceSq(col, anchorDim, anchorX, anchorZ);
+                                    incDist = columnDistanceSq(col, anchorDim, anchorX, anchorZ, anchorLen);
                                 }
                                 victimCache.onEmitted(col, colForced, incDist, this.epoch);
                             }
@@ -2302,7 +2330,7 @@ public final class ChunkIngestQueue {
                             } else if (prev == null && victimCache != null) {
                                 if (!haveColRank) {
                                     colForced = isForcedColumn(forced, col);
-                                    incDist = columnDistanceSq(col, anchorDim, anchorX, anchorZ);
+                                    incDist = columnDistanceSq(col, anchorDim, anchorX, anchorZ, anchorLen);
                                 }
                                 victimCache.onEmitted(col, colForced, incDist, this.epoch);
                             }
