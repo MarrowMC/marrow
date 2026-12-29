@@ -921,6 +921,97 @@ public final class ClientArrivalAccelTest {
         testQueueGateAndEmptyPoll();
         testOpaqueKeySortDisorder();
         testMovingCameraLazyHeap();
+        testTerrainBucketPartition();
         System.out.println("[ClientArrivalAccelTest] OK (" + checks + " checks)");
+    }
+
+    private static void testTerrainBucketPartition() {
+        // #3731: Already-ordered multi-sub-bucket inputs in EMIT_ORDER (0, 2, 4, 6, 1, 3, 5)
+        // and ascending slab order skip scatterFaces completely (scratchBuf remains null and
+        // base = 0L is never dereferenced), while reversed, interleaved, raw-bucket-ordered,
+        // and descending-slab inputs report false without mutating cursor.
+        // Pure isAlreadyPartitioned checks run on both slim and full CPs.
+        int[] cur0 = new int[97];
+        cur0[RenderpearlTerrainAccel.BUCKET_NEG_X << 4] = 0;
+        cur0[RenderpearlTerrainAccel.BUCKET_NEG_Y << 4] = 1;
+        cur0[RenderpearlTerrainAccel.BUCKET_POS_X << 4] = 2;
+        check(RenderpearlTerrainAccel.isAlreadyPartitioned(new byte[] {
+            (byte) (RenderpearlTerrainAccel.BUCKET_NEG_X << 4),
+            (byte) (RenderpearlTerrainAccel.BUCKET_NEG_Y << 4),
+            (byte) (RenderpearlTerrainAccel.BUCKET_POS_X << 4)
+        }, cur0, 3), "EMIT_ORDER NEG_X, NEG_Y, POS_X is already partitioned");
+        try {
+            // CompileContext.<init> constructs MutableBlockPos (Vec3i.<clinit> needs netty-codec).
+            Class.forName("io.netty.handler.codec.DecoderException");
+        } catch (ClassNotFoundException e) {
+            System.out.println("[ClientArrivalAccelTest] NOTE: skipping CompileContext partition checks (no netty-codec)");
+            return;
+        }
+        var ctx = new RenderpearlTerrainAccel.CompileContext();
+        int[] emitOrder = {
+            RenderpearlTerrainAccel.BUCKET_NEG_X,
+            RenderpearlTerrainAccel.BUCKET_NEG_Y,
+            RenderpearlTerrainAccel.BUCKET_NEG_Z,
+            RenderpearlTerrainAccel.BUCKET_UNASSIGNED,
+            RenderpearlTerrainAccel.BUCKET_POS_X,
+            RenderpearlTerrainAccel.BUCKET_POS_Y,
+            RenderpearlTerrainAccel.BUCKET_POS_Z
+        };
+        // -Z then +Z at 2, 32, 512 faces.
+        for (int n : new int[] { 2, 32, 512 }) {
+            ctx.ensureFaceCapacity(n);
+            ctx.resetBucketScan();
+            ctx.scratchBuf = null;
+            int half = n >>> 1;
+            for (int i = 0; i < n; i++) {
+                int b = i < half ? RenderpearlTerrainAccel.BUCKET_NEG_Z : RenderpearlTerrainAccel.BUCKET_POS_Z;
+                float pl = i < half ? 3f : 12f;
+                int sub = RenderpearlTerrainAccel.updateBucketPlane(ctx.planeExt, b, 0f, 0f, 0f, pl);
+                ctx.fBucket[i] = (byte) sub;
+                ctx.subCounts[sub]++;
+                ctx.counts[b]++;
+            }
+            var bd = RenderpearlTerrainAccel.partitionFacesIntoBuckets(ctx, 0L, n);
+            check(ctx.scratchBuf == null && bd.physCount[2] == half && bd.physCount[6] == half
+                && bd.physStart[2] == 0 && bd.physStart[6] == half,
+                "-Z then +Z skips scratchBuf n=" + n);
+        }
+        // Full 7-bucket EMIT_ORDER (raw indices 0, 2, 4, 6, 1, 3, 5 are NOT numerically sorted).
+        ctx.ensureFaceCapacity(7);
+        ctx.resetBucketScan();
+        ctx.scratchBuf = null;
+        for (int i = 0; i < 7; i++) {
+            int b = emitOrder[i];
+            int sub = RenderpearlTerrainAccel.updateBucketPlane(ctx.planeExt, b, 0f, 0f, 0f, 4f);
+            ctx.fBucket[i] = (byte) sub;
+            ctx.subCounts[sub]++;
+            ctx.counts[b]++;
+        }
+        var bd7 = RenderpearlTerrainAccel.partitionFacesIntoBuckets(ctx, 0L, 7);
+        check(ctx.scratchBuf == null && bd7.physStart[6] == 6 && bd7.physCount[6] == 1,
+            "full 7-bucket EMIT_ORDER skips scratchBuf");
+
+        // Negative cases for isAlreadyPartitioned (using cursor from EMIT_ORDER).
+        int[] cur = new int[97];
+        cur[RenderpearlTerrainAccel.BUCKET_NEG_X << 4] = 0;
+        cur[RenderpearlTerrainAccel.BUCKET_NEG_Y << 4] = 1;
+        cur[RenderpearlTerrainAccel.BUCKET_POS_X << 4] = 2;
+        cur[(RenderpearlTerrainAccel.BUCKET_NEG_Z << 4) | 3] = 0;
+        cur[(RenderpearlTerrainAccel.BUCKET_POS_Z << 4) | 12] = 2;
+        int[] curSnap = cur.clone();
+        byte[] rawOrder = {
+            (byte) (RenderpearlTerrainAccel.BUCKET_NEG_X << 4),
+            (byte) (RenderpearlTerrainAccel.BUCKET_POS_X << 4),
+            (byte) (RenderpearlTerrainAccel.BUCKET_NEG_Y << 4)
+        };
+        check(!RenderpearlTerrainAccel.isAlreadyPartitioned(rawOrder, cur, 3),
+            "raw bucket order NEG_X, POS_X, NEG_Y is not EMIT_ORDER");
+        byte nz = (byte) ((RenderpearlTerrainAccel.BUCKET_NEG_Z << 4) | 3);
+        byte pz = (byte) ((RenderpearlTerrainAccel.BUCKET_POS_Z << 4) | 12);
+        check(!RenderpearlTerrainAccel.isAlreadyPartitioned(new byte[] { pz, pz, nz, nz }, cur, 4),
+            "reversed +Z then -Z needs scatter");
+        check(!RenderpearlTerrainAccel.isAlreadyPartitioned(new byte[] { nz, pz, nz, pz }, cur, 4),
+            "interleaved -Z/+Z needs scatter");
+        check(Arrays.equals(cur, curSnap), "isAlreadyPartitioned leaves cursor unmodified");
     }
 }

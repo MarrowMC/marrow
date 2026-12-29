@@ -5689,7 +5689,7 @@ public final class RenderpearlTerrainAccel {
         ctx.storeBounds(sMinX, sMinY, sMinZ, sMaxX, sMaxY, sMaxZ);
     }
 
-    private static int updateBucketPlane(float[] ext, int b, float ox, float oy, float oz, float qp) {
+    static int updateBucketPlane(float[] ext, int b, float ox, float oy, float oz, float qp) {
         float plane;
         switch (b) {
             case BUCKET_NEG_X -> { plane = ox + qp; ext[0] = Math.max(ext[0], plane); }
@@ -5709,7 +5709,7 @@ public final class RenderpearlTerrainAccel {
         return (b << 4) | s;
     }
 
-    private static BucketData partitionFacesIntoBuckets(CompileContext ctx, long base, int faceCount) {
+    static BucketData partitionFacesIntoBuckets(CompileContext ctx, long base, int faceCount) {
         int[] counts = ctx.counts;
         int[] subCounts = ctx.subCounts;
         int[] cursor = ctx.cursor;
@@ -5742,7 +5742,7 @@ public final class RenderpearlTerrainAccel {
             }
             physCount[p] = offset - bStart;
         }
-        if (nonEmptySubs > 1) {
+        if (nonEmptySubs > 1 && !isAlreadyPartitioned(ctx.fBucket, cursor, faceCount)) {
             scatterFaces(ctx, base, faceCount);
         }
         float[] ext = ctx.planeExt;
@@ -5751,6 +5751,25 @@ public final class RenderpearlTerrainAccel {
             counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], counts[6],
             ext[0], ext[1], ext[2], ext[3], ext[4], ext[5]
         );
+    }
+
+    /**
+     * Returns {@code true} when {@code fBucket[0..faceCount-1]} is already in exact stable
+     * {@link #EMIT_ORDER} (and ascending slab) order. Because every non-empty sub-bucket receives
+     * a strictly increasing starting offset in {@code cursor}, non-decreasing
+     * {@code cursor[fBucket[f]]} is necessary and sufficient for {@link #scatterFaces} to be the
+     * identity permutation. Read-only; leaves {@code cursor} untouched on {@code false}.
+     */
+    static boolean isAlreadyPartitioned(byte[] fBucket, int[] cursor, int faceCount) {
+        int prevStart = 0;
+        for (int f = 0; f < faceCount; f++) {
+            int start = cursor[fBucket[f]];
+            if (start < prevStart) {
+                return false;
+            }
+            prevStart = start;
+        }
+        return true;
     }
 
     private static void scatterFaces(CompileContext ctx, long base, int faceCount) {
@@ -5916,7 +5935,7 @@ public final class RenderpearlTerrainAccel {
         final UberTagHolder[] indexTags = new UberTagHolder[LAYER_COUNT];
     }
 
-    private static final class BucketData {
+    static final class BucketData {
         final int[] physStart;
         final int[] physCount;
         final char[] slabStarts;
