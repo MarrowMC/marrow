@@ -195,24 +195,71 @@ priv fn tp_provider_less(a: TpProvider, b: TpProvider) -> bool {
     a.mod_slot < b.mod_slot
 }
 
+@derive(Copy, Eq)
+priv struct TpSortKey {
+    pub topo_rank: u32
+    pub mod_slot: u32
+    pub idx: u64
+}
+
 priv fn tp_sort_providers(mut tp: TerrainPreviewState) {
     let n: u64 = tp.providers.len()
     if n <= 1u64 {
         return
     }
-    let i: u64 = 1u64
-    while i < n {
-        let j: u64 = i
-        while j > 0u64 && tp_provider_less(tp.providers[j], tp.providers[j - 1u64]) {
-            let tmp_a: TpProvider = std.mem.replace<TpProvider>(mut tp.providers[j], tp_provider_empty())
-            let tmp_b: TpProvider = std.mem.replace<TpProvider>(mut tp.providers[j - 1u64], move tmp_a)
-            tp.providers[j] = move tmp_b
-            if j - 1u64 < tp.hash_valid_prefix {
-                tp.hash_valid_prefix = j - 1u64
-            }
-            j -= 1u64
+    // Zero-allocation fast path when providers are already ordered (also keeps hash_valid_prefix intact).
+    let sorted: bool = true
+    let si: u64 = 1u64
+    while si < n {
+        if tp_provider_less(tp.providers[si], tp.providers[si - 1u64]) {
+            sorted = false
+            break
         }
+        si += 1u64
+    }
+    if sorted {
+        return
+    }
+    // Sort compact (topo_rank, mod_slot, idx) permutation keys in O(N log N), then move each provider once.
+    let keys: Vec<TpSortKey> = Vec.with_capacity<TpSortKey>(n)
+    let i: u64 = 0u64
+    while i < n {
+        keys.push(TpSortKey {
+            topo_rank: tp.providers[i].topo_rank
+            mod_slot: tp.providers[i].mod_slot
+            idx: i
+        })
         i += 1u64
+    }
+    let kv = keys.view_of_mut()
+    std.slice.sort_by(mut kv, |a: TpSortKey, b: TpSortKey| -> Ordering {
+        if a.topo_rank != b.topo_rank {
+            if a.topo_rank < b.topo_rank { Ordering.Less } else { Ordering.Greater }
+        } else if a.mod_slot != b.mod_slot {
+            if a.mod_slot < b.mod_slot { Ordering.Less } else { Ordering.Greater }
+        } else if a.idx < b.idx {
+            Ordering.Less
+        } else if a.idx > b.idx {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    })
+    let first_moved: u64 = n
+    let out: Vec<TpProvider> = Vec.with_capacity<TpProvider>(n)
+    let k: u64 = 0u64
+    while k < n {
+        let src_idx: u64 = keys[k].idx
+        if src_idx != k && k < first_moved {
+            first_moved = k
+        }
+        let p: TpProvider = std.mem.replace<TpProvider>(mut tp.providers[src_idx], tp_provider_empty())
+        out.push(move p)
+        k += 1u64
+    }
+    tp.providers = move out
+    if first_moved < tp.hash_valid_prefix {
+        tp.hash_valid_prefix = first_moved
     }
 }
 

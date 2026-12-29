@@ -1057,3 +1057,51 @@ test "terrain_preview_issue_3042_cached_active_count_and_replaced_dims" {
     assert rttp_info_zero_alloc(tp, 99i32).flags == marrow.PREVIEW_INFO_FLAG_REPLACES_DIM
     assert rttp_info_zero_alloc(tp, 99i32).provider_count == 1u32
 }
+
+test "terrain_preview_issue_3043_sort_providers_reversed_ties_and_prefix" {
+    let tp: TerrainPreviewState = rt_terrain_preview_state_new()
+    // 512 reversed providers with distinct configs and mixed active flags.
+    for i in 0u32..512u32 {
+        let p: TpProvider = tp_provider_empty()
+        p.mod_slot = i
+        p.mod_id = "m_${i}"
+        p.topo_rank = 511u32 - i
+        p.active = (i & 3u32) != 0u32
+        p.cfg = [(i & 0xFFu32).to_u8(), (i >> 8u32).to_u8()]
+        tp.providers.push(move p)
+    }
+    tp_recompute_hash(mut tp)
+    tp_sort_providers(mut tp)
+    assert tp.hash_valid_prefix == 0u64
+    for i in 0u64..512u64 {
+        let want_slot: u32 = 511u32 - i.to_u32()
+        assert tp.providers[i].topo_rank == i.to_u32()
+        assert tp.providers[i].mod_slot == want_slot
+        assert tp.providers[i].cfg[0u64] == (want_slot & 0xFFu32).to_u8()
+    }
+    tp_recompute_hash_from(mut tp, 511u64)
+    assert tp.config_hash == rttp_full_hash_ref(tp)
+
+    // Already-sorted fast path preserves hash_valid_prefix.
+    tp_sort_providers(mut tp)
+    assert tp.hash_valid_prefix == 512u64
+
+    // Rank ties break by ascending mod_slot; unchanged leading prefix stays valid.
+    let tp2: TerrainPreviewState = rt_terrain_preview_state_new()
+    for pair in [(0u32, 10u32), (1u32, 20u32), (5u32, 30u32), (2u32, 30u32), (4u32, 30u32)] {
+        let p: TpProvider = tp_provider_empty()
+        p.mod_slot = pair.0
+        p.topo_rank = pair.1
+        p.active = true
+        p.mod_id = "t_${pair.0}"
+        tp2.providers.push(move p)
+    }
+    tp_recompute_hash(mut tp2)
+    tp_sort_providers(mut tp2)
+    assert tp2.hash_valid_prefix == 2u64
+    assert tp2.providers[2u64].mod_slot == 2u32
+    assert tp2.providers[3u64].mod_slot == 4u32
+    assert tp2.providers[4u64].mod_slot == 5u32
+    tp_recompute_hash_from(mut tp2, 4u64)
+    assert tp2.config_hash == rttp_full_hash_ref(tp2)
+}
