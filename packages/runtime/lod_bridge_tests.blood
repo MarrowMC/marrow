@@ -625,3 +625,56 @@ test "issue_360_mgm1_ops_2_3_mrs2_seqlock_subrect_and_server_denial" {
         assert wire.get_u32_le(sub_rec, 12u64) == 0u32
     }
 }
+
+
+test "issue_3376_lod_clear_is_per_slot_and_zero_alloc" {
+    provide { sys.SysC, RtC } {
+        let cmd_cap: u64 = 2097152u64
+        let cmd_len: u64 = dual_ring_total_bytes(cmd_cap)
+        let cmd: u64 = RtC.mrt_alloc_zero(cmd_len)
+        defer RtC.mrt_free(cmd)
+        assert dual_ring_init(cmd, cmd_cap)
+        let b: HostBridge = HostBridge.new()
+        let desc_str: str = "${cmd}:${cmd_len}"
+        b.config.insert(CFG_LOD_CMD_RING.clone(), desc_str.clone())
+        rt_lod_refresh_cfg_key(mut b, CFG_LOD_CMD_RING, desc_str)
+
+        let quad: [u8; 64] = [0u8; 64]
+        let pop: [u8; 256] = [0u8; 256]
+        let foreign: u64 = 4096u64
+        let i: u64 = 0u64
+        while i < foreign {
+            assert rt_lod_upsert(mut b, 1u32, lt359_desc(i, 0u8), quad) == marrow.LOD_OK
+            if (i & 255u64) == 255u64 {
+                while dual_ring_peek_len(cmd) > 0i64 {
+                    assert dual_ring_pop(cmd, mut pop) > 0i64
+                }
+            }
+            i += 1u64
+        }
+        assert b.lod.total_regions == 4096u32 && b.lod.total_used_bytes == foreign * 64u64
+
+        // Warm up slot 2's per-slot map once, then verify repeated upsert + clear allocates 0 times.
+        assert rt_lod_upsert(mut b, 2u32, lt359_desc(0u64, 0u8), quad) == marrow.LOD_OK
+        assert rt_lod_clear(mut b, 2u32)
+        assert b.lod.total_regions == 4096u32 && b.lod.total_used_bytes == foreign * 64u64
+
+        let a0: u64 = std.perf.heap_allocs()
+        let c: u64 = 0u64
+        while c < 64u64 {
+            assert rt_lod_upsert(mut b, 2u32, lt359_desc(c, 0u8), quad) == marrow.LOD_OK
+            assert rt_lod_clear(mut b, 2u32)
+            c += 1u64
+        }
+        let a1: u64 = std.perf.heap_allocs()
+        assert a1 == a0
+        assert b.lod.total_regions == 4096u32 && b.lod.total_used_bytes == foreign * 64u64
+        assert b.lod.slot_region_count[1u64] == 4096u32 && b.lod.slot_region_count[2u64] == 0u32
+        assert b.lod.slot_used_bytes[2u64] == 0u64
+        assert rt_lod_set_visible(mut b, 1u32, 0u64, true, 1.0f32)
+        assert !rt_lod_set_visible(mut b, 2u32, 0u64, true, 1.0f32)
+
+        assert rt_lod_clear(mut b, 1u32)
+        assert b.lod.total_regions == 0u32 && b.lod.total_used_bytes == 0u64
+    }
+}

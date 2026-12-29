@@ -105,8 +105,8 @@ pub struct LodRegionKey {
 ///
 /// Kept small (no large inline arrays; `Vec`s allocate lazily on first `lod_upsert`) for `BLD-042`.
 pub struct LodBridgeState {
-    /// Live `(mod_slot, id) -> vert_bytes` table (capped at `marrow.LOD_MAX_REGIONS`).
-    pub regions: Map<LodRegionKey, u32>
+    /// Per-slot live `id -> vert_bytes` tables (empty until first `lod_upsert`, then length `MAX_MOD_SLOTS`).
+    pub slot_regions: Vec<Map<u64, u32>>
     /// Per-slot live vertex bytes (empty until first `lod_upsert`, then length `MAX_MOD_SLOTS`).
     pub slot_used_bytes: Vec<u64>
     /// Per-slot live region counts (empty until first `lod_upsert`, then length `MAX_MOD_SLOTS`).
@@ -185,7 +185,7 @@ pub fn rt_lod_state_new() -> LodBridgeState {
     mem.lod_budget_bytes = marrow.LOD_DEFAULT_FALLBACK_BUDGET_BYTES
     mem.upload_budget_per_frame = marrow.LOD_DEFAULT_UPLOAD_BUDGET_BYTES
     LodBridgeState {
-        regions: Map.new<LodRegionKey, u32>(),
+        slot_regions: Vec.new<Map<u64, u32>>(),
         slot_used_bytes: Vec.new<u64>(),
         slot_region_count: Vec.new<u32>(),
         total_used_bytes: 0u64,
@@ -236,6 +236,12 @@ priv fn lod_ensure_slot_vecs(mut st: LodBridgeState) {
             st.slot_region_count.push(0u32)
         }
     }
+    if st.slot_regions.len() < n {
+        st.slot_regions.reserve(n - st.slot_regions.len())
+        while st.slot_regions.len() < n {
+            st.slot_regions.push(Map.new<u64, u32>())
+        }
+    }
 }
 
 @budget(max_heap_allocs: 0)
@@ -263,7 +269,6 @@ priv fn lod_effective_budget(st: LodBridgeState) -> u64 {
 }
 
 priv fn lod_drop_local_all(mut st: LodBridgeState) {
-    st.regions.clear()
     let i: u64 = 0u64
     while i < st.slot_used_bytes.len() {
         st.slot_used_bytes[i] = 0u64
@@ -271,6 +276,9 @@ priv fn lod_drop_local_all(mut st: LodBridgeState) {
     }
     let j: u64 = 0u64
     while j < st.slot_region_count.len() {
+        if st.slot_region_count[j] > 0u32 && j < st.slot_regions.len() {
+            st.slot_regions[j].clear()
+        }
         st.slot_region_count[j] = 0u32
         j += 1u64
     }
@@ -278,6 +286,7 @@ priv fn lod_drop_local_all(mut st: LodBridgeState) {
     st.total_regions = 0u32
 }
 
+@budget(max_heap_allocs: 0)
 priv fn lod_drop_local_slot(mut st: LodBridgeState, slot: u32) -> u32 {
     if slot >= MAX_MOD_SLOTS {
         return 0u32
@@ -286,28 +295,13 @@ priv fn lod_drop_local_slot(mut st: LodBridgeState, slot: u32) -> u32 {
     if si >= st.slot_region_count.len() || st.slot_region_count[si] == 0u32 {
         return 0u32
     }
-    let to_drop: Vec<LodRegionKey> = Vec.with_capacity<LodRegionKey>(st.slot_region_count[si].to_u64())
-    let keys: [LodRegionKey] = st.regions.keys_view()
-    let i: u64 = 0u64
-    while i < keys.len() {
-        if keys[i].mod_slot == slot {
-            to_drop.push(keys[i])
-        }
-        i += 1u64
+    let removed: u32 = st.slot_region_count[si]
+    let used: u64 = if si < st.slot_used_bytes.len() { st.slot_used_bytes[si] } else { 0u64 }
+    if si < st.slot_regions.len() {
+        st.slot_regions[si].clear()
     }
-    let removed: u32 = 0u32
-    let k: u64 = 0u64
-    while k < to_drop.len() {
-        if st.regions.remove(to_drop[k]) is .Some(vb) {
-            let vbu: u64 = vb.to_u64()
-            st.total_used_bytes = if st.total_used_bytes >= vbu { st.total_used_bytes - vbu } else { 0u64 }
-            if st.total_regions > 0u32 {
-                st.total_regions -= 1u32
-            }
-            removed += 1u32
-        }
-        k += 1u64
-    }
+    st.total_used_bytes = if st.total_used_bytes >= used { st.total_used_bytes - used } else { 0u64 }
+    st.total_regions = if st.total_regions >= removed { st.total_regions - removed } else { 0u32 }
     if si < st.slot_used_bytes.len() {
         st.slot_used_bytes[si] = 0u64
     }
@@ -874,10 +868,14 @@ priv fn lod_upsert_precheck(
     if lod_has_pending_clears(b.lod) {
         return (marrow.LOD_BUSY, 0u64, false, 0u64)
     }
-    let key: LodRegionKey = LodRegionKey { mod_slot: mod_slot, id: desc.id }
-    let (exists, old_bytes): (bool, u64) = match b.lod.regions.lookup(key) {
-        .Some(prev) => (true, prev.to_u64()),
-        .None => (false, 0u64),
+    let si: u64 = mod_slot.to_u64()
+    let (exists, old_bytes): (bool, u64) = if si < b.lod.slot_regions.len() {
+        match b.lod.slot_regions[si].lookup(desc.id) {
+            .Some(prev) => (true, prev.to_u64()),
+            .None => (false, 0u64),
+        }
+    } else {
+        (false, 0u64)
     }
     if !exists && b.lod.total_regions >= marrow.LOD_MAX_REGIONS {
         return (marrow.LOD_OVER_BUDGET, 0u64, false, 0u64)
@@ -907,9 +905,8 @@ priv fn lod_upsert_commit(
     exists: bool,
 ) {
     lod_ensure_slot_vecs(mut st)
-    let key: LodRegionKey = LodRegionKey { mod_slot: mod_slot, id: id }
-    st.regions.insert(key, vert_bytes.to_u32())
     let si: u64 = mod_slot.to_u64()
+    st.slot_regions[si].insert(id, vert_bytes.to_u32())
     let prev_slot: u64 = st.slot_used_bytes[si]
     let base_slot: u64 = if prev_slot >= old_bytes { prev_slot - old_bytes } else { 0u64 }
     st.slot_used_bytes[si] = base_slot + vert_bytes
@@ -986,8 +983,8 @@ pub fn rt_lod_remove(mut b: HostBridge, mod_slot: u32, id: u64) -> bool needs { 
     if lod_has_pending_clears(b.lod) {
         return false
     }
-    let key: LodRegionKey = LodRegionKey { mod_slot: mod_slot, id: id }
-    if b.lod.regions.lookup(key).is_none() {
+    let si: u64 = mod_slot.to_u64()
+    if si >= b.lod.slot_regions.len() || b.lod.slot_regions[si].lookup(id).is_none() {
         return false
     }
     let rec: [u8; 24] = [0u8; 24]
@@ -996,9 +993,8 @@ pub fn rt_lod_remove(mut b: HostBridge, mod_slot: u32, id: u64) -> bool needs { 
     if !lod_ring_try_push_slice(b.lod_cmd_ring_addr, b.lod_cmd_ring_len, rec, empty, 0u64) {
         return false
     }
-    if b.lod.regions.remove(key) is .Some(vb) {
+    if b.lod.slot_regions[si].remove(id) is .Some(vb) {
         let vbu: u64 = vb.to_u64()
-        let si: u64 = mod_slot.to_u64()
         if si < b.lod.slot_used_bytes.len() {
             let ps: u64 = b.lod.slot_used_bytes[si]
             b.lod.slot_used_bytes[si] = if ps >= vbu { ps - vbu } else { 0u64 }
@@ -1034,8 +1030,8 @@ pub fn rt_lod_set_visible(
     if lod_has_pending_clears(b.lod) {
         return false
     }
-    let key: LodRegionKey = LodRegionKey { mod_slot: mod_slot, id: id }
-    if b.lod.regions.lookup(key).is_none() {
+    let si: u64 = mod_slot.to_u64()
+    if si >= b.lod.slot_regions.len() || b.lod.slot_regions[si].lookup(id).is_none() {
         return false
     }
     let cf: f32 = std.num.clamp(fade, 0.0f32, 1.0f32)
