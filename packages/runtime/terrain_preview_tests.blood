@@ -232,7 +232,8 @@ pub fn bmod_entry(op: u64, a0: u64, a1: u64) -> i64 {
             return 0i64
         }
         if mode == 5u8 {
-            // Valid empty-section MCS1 (detail == 1) with generation = 77.
+            // Valid empty-section MCS1 (detail == 1 or 2) with generation = 77.
+            let is_feat: bool = hdr[28u64] == 2u8
             let mcs: [u8; 32] = [0u8; 32]
             put_u32(mut mcs, 0u64, 0x3153_434Du32)
             put_u16(mut mcs, 4u64, 1u16)
@@ -244,8 +245,8 @@ pub fn bmod_entry(op: u64, a0: u64, a1: u64) -> i64 {
             }
             put_u16(mut mcs, 20u64, 0xFFFCu16) // min_section_y = -4
             put_u16(mut mcs, 22u64, 0u16)
-            mcs[24u64] = 4u8
-            mcs[25u64] = 2u8
+            mcs[24u64] = if is_feat { 6u8 } else { 4u8 }
+            mcs[25u64] = if is_feat { 4u8 } else { 2u8 }
             put_u16(mut mcs, 26u64, 0u16)
             put_u32(mut mcs, 28u64, 77u32)
             return emit_out(a0, alloc_fn, mcs)
@@ -813,6 +814,7 @@ test "issue_365_runtime_terrain_preview_pipeline_gating_and_isolation" {
         let out32f: [u8; 32] = [0u8; 32]
         assert rttp_take(slot_req, q6f, mut out32f) == 32i64
         assert wire.get_u32_le(out32f, 28u64) == 77u32
+        assert out32f[25u64] == wire.MCS1_ACCURACY_FEATURES
         assert (wire.get_u16_le(out32f, 6u64) & wire.MCS1_FLAG_HAS_MOD_PREVIEW) != 0u16
 
         // 10. REPLACE_DIM: sends MWQ1_TERRAIN_FLAG_SKIP_VANILLA for dim -1 only; synthesizes from empty base;

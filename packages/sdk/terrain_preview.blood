@@ -392,7 +392,9 @@ pub fn terrain_preview_hash_finish(h: u64, provider_count: u32) -> u64 {
 /// matching `dim`, `origin_x`, `origin_z`, `step`, `count_x`, and `count_z`.
 /// For `TERRAIN_DETAIL_TERRAIN` (`1`) and `TERRAIN_DETAIL_FEATURES` (`2`), requires a valid `MCS1` v1 payload (`Mcs1Reader.open`,
 /// `<= MCS1_MAX_SNAPSHOT_BYTES` and `<= TERRAIN_PREVIEW_MAX_OUT_BYTES`) matching `dim`,
-/// `cx == origin_x`, and `cz == origin_z`, without `UNLOADING`, `UPGRADED_DFU`, or `FROM_LOADED`.
+/// `cx == origin_x`, `cz == origin_z`, and the requested detail's accuracy
+/// (`MCS1_ACCURACY_TERRAIN_NO_FEATURES` for `detail = 1`, `MCS1_ACCURACY_FEATURES` for `detail = 2`),
+/// without `UNLOADING`, `UPGRADED_DFU`, or `FROM_LOADED`.
 @budget(max_heap_allocs: 0)
 pub fn terrain_preview_validate_output(req: TerrainPreviewReq, buf: [u8]) -> bool {
     if buf.is_empty() || buf.len() > TERRAIN_PREVIEW_MAX_OUT_BYTES {
@@ -423,6 +425,14 @@ pub fn terrain_preview_validate_output(req: TerrainPreviewReq, buf: [u8]) -> boo
             return false
         }
         if (r.header.flags & TP_MCS1_FORBIDDEN_FLAGS) != 0u16 {
+            return false
+        }
+        let expected_accuracy: u8 = if req.detail == TERRAIN_DETAIL_FEATURES {
+            MCS1_ACCURACY_FEATURES
+        } else {
+            MCS1_ACCURACY_TERRAIN_NO_FEATURES
+        }
+        if r.header.accuracy != expected_accuracy {
             return false
         }
         return r.header.dim == req.dim

@@ -264,3 +264,38 @@ test "issue_2726_sim_host_rejects_preview_and_world_queries_in_client_domain" {
         assert WorldRead.world_query_cancel(q_pending)
     }
 }
+
+test "issue_2729_terrain_preview_validate_output_enforces_mcs1_accuracy" {
+    let req: TerrainPreviewReq = terrain_preview_req_empty()
+    req.dim = 0i32
+    req.origin_x = 3i32
+    req.origin_z = -4i32
+    req.step = 1u8
+    req.count_x = 16u8
+    req.count_z = 16u8
+    req.sea_level = 63i16
+    req.min_y = -64i16
+
+    let buf: [u8; 32] = [0u8; 32]
+    let details: [u8; 2] = [TERRAIN_DETAIL_TERRAIN, TERRAIN_DETAIL_FEATURES]
+    let di: u64 = 0u64
+    while di < 2u64 {
+        let detail: u8 = details[di]
+        req.detail = detail
+        let want: u8 = if detail == TERRAIN_DETAIL_FEATURES {
+            MCS1_ACCURACY_FEATURES
+        } else {
+            MCS1_ACCURACY_TERRAIN_NO_FEATURES
+        }
+        let acc: u8 = 0u8
+        while acc <= MCS1_ACCURACY_FEATURES {
+            assert wire.mcs1_write_header(mut buf, MCS1_FLAG_PREVIEW_ONLY, 0i32, 3i32, -4i32, -4i16, 0u16, 6u8, acc, 0u32)
+            assert terrain_preview_validate_output(req, buf) == (acc == want)
+            acc += 1u8
+        }
+        // Out-of-range accuracy byte is also rejected.
+        buf[25u64] = MCS1_ACCURACY_FEATURES + 1u8
+        assert !terrain_preview_validate_output(req, buf)
+        di += 1u64
+    }
+}
