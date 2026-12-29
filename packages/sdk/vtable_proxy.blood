@@ -12045,14 +12045,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn redstone_set(dim: i32, x: i32, y: i32, z: i32, power: u8) {
         let p: u8 = if power > 15u8 { 15u8 } else { power }
+        let omni: [u8; 6] = [p; 6]
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
-            let di: u64 = ensure_dim_idx(mut st, dim)
-            let key: u64 = pack_block_pos(x, y, z)
-            if p == 0u8 {
-                let _ = st.dims[di].redstone.remove(key)
-            } else {
-                st.dims[di].redstone.insert(key, p)
-            }
+            sim_redstone_set_sided_locked(mut st, dim, x, y, z, omni, omni)
         })
     }
     fn entity_mount(rider: ai.EntityId, vehicle: ai.EntityId, seat: u32) -> bool {

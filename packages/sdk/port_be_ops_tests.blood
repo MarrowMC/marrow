@@ -1648,3 +1648,33 @@ test "issue_2441_sim_container_slot_name_clears_on_slot_reuse" {
         assert buf[0u64] == 0xAAu8
     }
 }
+
+test "issue_2497_sim_redstone_set_clears_and_replaces_sided_output" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+
+    provide { SimHost(s) } {
+        redstone_set_ex(0i32, 1i32, 64i32, 1i32, 14u8, 9u8, 1u8 << prim.FACE_UP, 1u8 << prim.FACE_UP)
+        assert WorldRead.redstone_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_UP) == (14u8, 9u8)
+        assert WorldRead.redstone_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_NORTH) == (0u8, 0u8)
+
+        // Scalar 0 clears both weak and strong sided output on all faces.
+        WorldWrite.redstone_set(0i32, 1i32, 64i32, 1i32, 0u8)
+    }
+    sim_advance_frame(s)
+    provide { SimHost(s) } {
+        assert WorldRead.redstone_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_UP) == (0u8, 0u8)
+        assert WorldRead.redstone_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_NONE) == (0u8, 0u8)
+
+        // Scalar non-zero replaces an active sided pulse on every face (clamped to 15).
+        redstone_set_ex(0i32, 1i32, 64i32, 1i32, 14u8, 9u8, 1u8 << prim.FACE_UP, 1u8 << prim.FACE_UP)
+        WorldWrite.redstone_set(0i32, 1i32, 64i32, 1i32, 3u8)
+        assert WorldRead.redstone_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_UP) == (3u8, 3u8)
+        assert WorldRead.redstone_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_NORTH) == (3u8, 3u8)
+        assert WorldRead.redstone_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_NONE) == (3u8, 3u8)
+
+        WorldWrite.redstone_set(0i32, 1i32, 64i32, 1i32, 42u8)
+        assert WorldRead.redstone_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_NONE) == (15u8, 15u8)
+    }
+}
