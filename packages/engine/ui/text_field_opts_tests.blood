@@ -1077,3 +1077,42 @@ test "issue_3292_text_field_history_rollover_moves_without_cloning" {
     assert ctx.text_fields.entries[0u64].history_index == -1i64
     assert ctx.text_fields.entries[0u64].history_draft == ""
 }
+
+test "issue_3293_text_field_pool_129_no_thrash_focus_and_screen_switch" {
+    // 1. 129 fixed IDs cycled 4 times retain 127 of 129 entries per pass (508/516), not 0.
+    let st: UiTextFieldState = UiTextFieldState.new()
+    for i in 0u64..129u64 {
+        UiTextFieldState.set_text(mut st, "f_${i}", "x", 64u32)
+    }
+    assert UiTextFieldState.len(st) == MAX_TEXT_FIELDS
+    let retained: u64 = 0u64
+    for _p in 0u64..4u64 {
+        for i in 0u64..129u64 {
+            let j: u64 = tf_ensure_entry_mode(mut st, "f_${i}", 64u32, 256u32, true)
+            if st.entries[j].controller.buf.len() > 0u64 {
+                retained += 1u64
+            }
+        }
+    }
+    assert retained == 508u64
+    assert UiTextFieldState.len(st) == MAX_TEXT_FIELDS
+
+    // 2. Focused slot is protected from eviction even across a sustained miss burst.
+    let f_idx: u64 = tf_ensure_entry_mode(mut st, "f_1", 64u32, 256u32, true)
+    st.focused_slot = f_idx
+    for i in 0u64..200u64 {
+        let _ = tf_ensure_entry_mode(mut st, "burst_${i}", 64u32, 256u32, true)
+    }
+    assert UiTextFieldState.get_text(st, "f_1") == "x"
+
+    // 3. Leaving a screen: a new small screen's fields become resident once the miss streak expires.
+    st.focused_slot = MAX_TEXT_FIELDS
+    for _frame in 0u64..10u64 {
+        for i in 0u64..4u64 {
+            let _ = tf_ensure_entry_mode(mut st, "new_${i}", 64u32, 256u32, true)
+        }
+    }
+    for i in 0u64..4u64 {
+        assert tf_map_get(st.index, "new_${i}") is .Some(_)
+    }
+}

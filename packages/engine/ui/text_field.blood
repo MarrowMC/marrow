@@ -91,9 +91,18 @@ pub struct TextFieldEntry {
     priv wrap_eol: bool
     priv dragging: bool
     priv pending_reveal: bool
+    priv hits: u32
 }
 
-/// Bounded LRU pool of `input.TextEditController` instances keyed by qualified widget ID.
+/// Consecutive overflow misses without a pool hit before falling back to LRU eviction
+/// so switching to a brand-new screen still replaces stale entries.
+priv const TEXT_FIELD_PROBATION_MISS_LIMIT: u64 = 16u64
+
+/// Bounded scan-resistant LRU pool of `input.TextEditController` instances keyed by qualified widget ID.
+///
+/// When full (`MAX_TEXT_FIELDS`), overflow misses reuse the most recently admitted unhit probation
+/// slot in O(1) while existing entries are still being hit, preventing a 129-field draw loop from
+/// evicting every field on every pass. The currently focused field is protected from eviction.
 pub struct UiTextFieldState {
     /// Dense storage of active text-field entries (`len <= MAX_TEXT_FIELDS`).
     pub entries: Vec<TextFieldEntry>
@@ -105,6 +114,9 @@ pub struct UiTextFieldState {
     pub pending_clipboard_write: Option<str>
     /// Monotonic counter incremented on every pooled field access.
     pub tick: u64
+    priv probation_slot: u64
+    priv focused_slot: u64
+    priv miss_streak: u64
 }
 
 /// Per-frame interaction and state summary returned by `draw_text_field`.
@@ -143,6 +155,9 @@ pub fn UiTextFieldState.new() -> UiTextFieldState {
         clipboard: ""
         pending_clipboard_write: .None
         tick: 0u64
+        probation_slot: MAX_TEXT_FIELDS
+        focused_slot: MAX_TEXT_FIELDS
+        miss_streak: 0u64
     }
 }
 
@@ -196,6 +211,16 @@ pub fn UiTextFieldState.remove(mut st: UiTextFieldState, full_id: str) -> bool {
     } catch {
         std.NotFound { .. } => .None,
     }
+    if st.probation_slot == idx {
+        st.probation_slot = MAX_TEXT_FIELDS
+    } else if st.probation_slot == last_idx && idx < last_idx {
+        st.probation_slot = idx
+    }
+    if st.focused_slot == idx {
+        st.focused_slot = MAX_TEXT_FIELDS
+    } else if st.focused_slot == last_idx && idx < last_idx {
+        st.focused_slot = idx
+    }
     if popped is .Some(last_entry) {
         if idx < last_idx && idx < st.entries.len() {
             let moved_id: str = last_entry.id.clone()
@@ -211,6 +236,9 @@ pub fn UiTextFieldState.clear(mut st: UiTextFieldState) {
     st.entries.clear()
     st.index.clear()
     st.pending_clipboard_write = .None
+    st.probation_slot = MAX_TEXT_FIELDS
+    st.focused_slot = MAX_TEXT_FIELDS
+    st.miss_streak = 0u64
 }
 
 priv fn tf_max_bytes_for_chars(max_chars: u32) -> u32 {
@@ -291,6 +319,13 @@ priv fn tf_ensure_entry_mode(
     if tf_map_get(st.index, full_id) is .Some(existing) {
         if existing < st.entries.len() {
             st.entries[existing].last_used_tick = now
+            if st.entries[existing].hits < std.u32.MAX {
+                st.entries[existing].hits += 1u32
+            }
+            st.miss_streak = 0u64
+            if st.probation_slot == existing {
+                st.probation_slot = MAX_TEXT_FIELDS
+            }
             let reset_ml: bool = tf_sync_limits(mut st.entries[existing].controller, max_chars, max_bytes, single_line)
             if reset_ml || single_line {
                 if single_line {
@@ -324,6 +359,7 @@ priv fn tf_ensure_entry_mode(
         wrap_eol: false
         dragging: false
         pending_reveal: false
+        hits: 0u32
     }
     if st.entries.len() < MAX_TEXT_FIELDS {
         let idx: u64 = st.entries.len()
@@ -332,15 +368,32 @@ priv fn tf_ensure_entry_mode(
         return idx
     }
     let evict: u64 = 0u64
-    let oldest: u64 = st.entries[0u64].last_used_tick
-    let i: u64 = 1u64
-    while i < st.entries.len() {
-        if st.entries[i].last_used_tick < oldest {
-            oldest = st.entries[i].last_used_tick
-            evict = i
+    let n: u64 = st.entries.len()
+    let reuse_probation: bool = st.probation_slot < n
+        && st.probation_slot != st.focused_slot
+        && st.entries[st.probation_slot].hits == 0u32
+        && st.miss_streak < TEXT_FIELD_PROBATION_MISS_LIMIT
+    if reuse_probation {
+        evict = st.probation_slot
+    } else {
+        let have_victim: bool = false
+        let oldest: u64 = std.u64.MAX
+        let i: u64 = 0u64
+        while i < n {
+            if n <= 1u64 || i != st.focused_slot {
+                if !have_victim || st.entries[i].last_used_tick < oldest {
+                    oldest = st.entries[i].last_used_tick
+                    evict = i
+                    have_victim = true
+                }
+            }
+            i += 1u64
         }
-        i += 1u64
     }
+    if st.miss_streak < std.u64.MAX {
+        st.miss_streak += 1u64
+    }
+    st.probation_slot = evict
     let old_id: str = st.entries[evict].id.clone()
     let _ = st.index.remove(old_id)
     st.entries[evict] = move entry
@@ -2333,7 +2386,11 @@ priv fn draw_text_field_impl(
     let focused: bool = has_id && ctx.focused_id == full_id && !tabbed_out
     if focused {
         ctx.focus_tracked_hash = prim.id_hash_full(full_id)
-    } else if ctx.text_fields.entries[idx].dragging {
+        ctx.text_fields.focused_slot = idx
+    } else if ctx.text_fields.focused_slot == idx {
+        ctx.text_fields.focused_slot = MAX_TEXT_FIELDS
+    }
+    if !focused && ctx.text_fields.entries[idx].dragging {
         ctx.text_fields.entries[idx].dragging = false
         if ctx.active_id == full_id {
             ctx.active_id = ""
