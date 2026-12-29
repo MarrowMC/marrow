@@ -189,6 +189,8 @@ pub struct WorldQueryState {
     pub done: Vec<WqDoneEntry>
     /// Polled `WQ_STATUS_OK` queries with non-empty payloads awaiting `world_query_take`.
     pub unclaimed: Vec<WqDoneEntry>
+    /// Live `meta.id` to `unclaimed` slot index map for `O(1)` `world_query_take` and cancel.
+    pub unclaimed_index: Map<u64, u64>
     /// Per-mod retained payload bytes across `done` and `unclaimed`.
     pub mod_bytes: Vec<WqModBytes>
     /// Per-mod count of completed entries across `done` and `unclaimed` for `O(1)` admission checks.
@@ -215,6 +217,7 @@ pub fn rt_world_query_state_new() -> WorldQueryState {
         in_flight: Vec.new<WqInFlight>()
         done: Vec.new<WqDoneEntry>()
         unclaimed: Vec.new<WqDoneEntry>()
+        unclaimed_index: Map.new<u64, u64>()
         mod_bytes: Vec.new<WqModBytes>()
         mod_done_counts: Map.new<u32, u32>()
         preview: rt_terrain_preview_state_new()
@@ -680,19 +683,45 @@ priv fn wq_remove_done_ordered(mut v: Vec<WqDoneEntry>, idx: u64) -> Option<WqDo
     .Some(move taken)
 }
 
-priv fn wq_remove_unclaimed_swap(mut v: Vec<WqDoneEntry>, idx: u64) -> Option<WqDoneEntry> {
-    if idx >= v.len() {
+priv fn wq_unclaimed_push(mut st: WorldQueryState, move d: WqDoneEntry) {
+    let id: u64 = d.meta.id
+    let idx: u64 = st.unclaimed.len()
+    st.unclaimed.push(move d)
+    let _ = st.unclaimed_index.insert(id, idx)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn wq_unclaimed_find(st: WorldQueryState, mod_slot: u32, id: u64) -> Option<u64> {
+    if id == 0u64 {
         return .None
     }
-    let last: u64 = v.len() - 1u64
+    if st.unclaimed_index.lookup(id) is .Some(idx) {
+        if idx < st.unclaimed.len()
+            && st.unclaimed[idx].meta.id == id
+            && st.unclaimed[idx].mod_slot == mod_slot
+        {
+            return .Some(idx)
+        }
+    }
+    .None
+}
+
+priv fn wq_unclaimed_remove_at(mut st: WorldQueryState, idx: u64) -> Option<WqDoneEntry> {
+    if idx >= st.unclaimed.len() {
+        return .None
+    }
+    let last: u64 = st.unclaimed.len() - 1u64
     let dummy: WqDoneEntry = WqDoneEntry { mod_slot: 0u32, meta: marrow.world_query_done_empty(), payload: Vec.new<u8>() }
-    let taken: WqDoneEntry = std.mem.replace<WqDoneEntry>(mut v[idx], move dummy)
+    let taken: WqDoneEntry = std.mem.replace<WqDoneEntry>(mut st.unclaimed[idx], move dummy)
+    let _ = st.unclaimed_index.remove(taken.meta.id)
     if idx != last {
         let hole: WqDoneEntry = WqDoneEntry { mod_slot: 0u32, meta: marrow.world_query_done_empty(), payload: Vec.new<u8>() }
-        let tail: WqDoneEntry = std.mem.replace<WqDoneEntry>(mut v[last], move hole)
-        v[idx] = move tail
+        let tail: WqDoneEntry = std.mem.replace<WqDoneEntry>(mut st.unclaimed[last], move hole)
+        let moved_id: u64 = tail.meta.id
+        st.unclaimed[idx] = move tail
+        let _ = st.unclaimed_index.insert(moved_id, idx)
     }
-    let _p: WqDoneEntry = v.pop() ?? WqDoneEntry { mod_slot: 0u32, meta: marrow.world_query_done_empty(), payload: Vec.new<u8>() }
+    let _p: WqDoneEntry = st.unclaimed.pop() ?? WqDoneEntry { mod_slot: 0u32, meta: marrow.world_query_done_empty(), payload: Vec.new<u8>() }
     .Some(move taken)
 }
 
@@ -742,7 +771,7 @@ priv fn wq_clear_slot_in(mut st: WorldQueryState, mod_slot: u32, notify_host: bo
     while ui < st.unclaimed.len() {
         if st.unclaimed[ui].mod_slot == mod_slot {
             any = true
-            let _d: Option<WqDoneEntry> = wq_remove_unclaimed_swap(mut st.unclaimed, ui)
+            let _d: Option<WqDoneEntry> = wq_unclaimed_remove_at(mut st, ui)
         } else {
             ui += 1u64
         }
@@ -825,16 +854,12 @@ priv fn wq_cancel_in(mut st: WorldQueryState, mod_slot: u32, id: u64) -> bool {
         }
         di += 1u64
     }
-    let ui: u64 = 0u64
-    while ui < st.unclaimed.len() {
-        if st.unclaimed[ui].meta.id == id && st.unclaimed[ui].mod_slot == mod_slot {
-            if wq_remove_unclaimed_swap(mut st.unclaimed, ui) is .Some(d) {
-                wq_mod_bytes_sub(mut st, mod_slot, d.payload.len())
-                wq_mod_done_dec(mut st, mod_slot)
-                return true
-            }
+    if wq_unclaimed_find(st, mod_slot, id) is .Some(ui) {
+        if wq_unclaimed_remove_at(mut st, ui) is .Some(d) {
+            wq_mod_bytes_sub(mut st, mod_slot, d.payload.len())
+            wq_mod_done_dec(mut st, mod_slot)
+            return true
         }
-        ui += 1u64
     }
     false
 }
@@ -902,6 +927,7 @@ priv fn wq_clear_all_local(mut st: WorldQueryState) {
     st.in_flight.clear()
     st.done.clear()
     st.unclaimed.clear()
+    st.unclaimed_index.clear()
     st.mod_bytes.clear()
     st.mod_done_counts.clear()
     tp_drop_all_pending(mut st.preview)
@@ -1110,7 +1136,7 @@ priv fn wq_poll_slice_in(mut st: WorldQueryState, mod_slot: u32, mut out: [marro
             out[written] = d.meta
             written += 1u64
             if d.meta.status == marrow.WQ_STATUS_OK && d.payload.len() > 0u64 {
-                st.unclaimed.push(move d)
+                wq_unclaimed_push(mut st, move d)
             } else {
                 wq_mod_bytes_sub(mut st, mod_slot, d.payload.len())
                 wq_mod_done_dec(mut st, mod_slot)
@@ -1135,26 +1161,22 @@ priv fn wq_take_slice_in(mut st: WorldQueryState, mod_slot: u32, id: u64, mut ou
     if id == 0u64 {
         return marrow.WQ_TAKE_ERR_MISSING
     }
-    let i: u64 = 0u64
-    while i < st.unclaimed.len() {
-        if st.unclaimed[i].meta.id == id && st.unclaimed[i].mod_slot == mod_slot {
-            let need: u64 = st.unclaimed[i].payload.len()
-            if out.len() < need {
-                return marrow.WQ_TAKE_ERR_TOO_SMALL
-            }
-            let .Some(d) = wq_remove_unclaimed_swap(mut st.unclaimed, i) else {
-                return marrow.WQ_TAKE_ERR_MISSING
-            }
-            let k: u64 = 0u64
-            while k < need {
-                out[k] = d.payload[k]
-                k += 1u64
-            }
-            wq_mod_bytes_sub(mut st, mod_slot, need)
-            wq_mod_done_dec(mut st, mod_slot)
-            return need.to_i64()
+    if wq_unclaimed_find(st, mod_slot, id) is .Some(i) {
+        let need: u64 = st.unclaimed[i].payload.len()
+        if out.len() < need {
+            return marrow.WQ_TAKE_ERR_TOO_SMALL
         }
-        i += 1u64
+        let .Some(d) = wq_unclaimed_remove_at(mut st, i) else {
+            return marrow.WQ_TAKE_ERR_MISSING
+        }
+        let k: u64 = 0u64
+        while k < need {
+            out[k] = d.payload[k]
+            k += 1u64
+        }
+        wq_mod_bytes_sub(mut st, mod_slot, need)
+        wq_mod_done_dec(mut st, mod_slot)
+        return need.to_i64()
     }
     marrow.WQ_TAKE_ERR_MISSING
 }
@@ -1238,26 +1260,22 @@ priv fn wq_take_into(
     if id == 0u64 {
         return wq_reply_take_status(out_ptr, out_cap, marrow.WQ_TAKE_ERR_MISSING, 0u32)
     }
-    let i: u64 = 0u64
-    while i < st.unclaimed.len() {
-        if st.unclaimed[i].meta.id == id && st.unclaimed[i].mod_slot == mod_slot {
-            let need: u64 = st.unclaimed[i].payload.len()
-            let out_avail: u64 = out_cap.to_u64() - 12u64
-            if need > max_bytes || need > out_avail {
-                return wq_reply_take_status(out_ptr, out_cap, marrow.WQ_TAKE_ERR_TOO_SMALL, need.to_u32())
-            }
-            let hdr: [u8; 12] = [0u8; 12]
-            let _ok: bool = marrow.encode_wq_take_resp_hdr(mut hdr, need.to_i64(), need.to_u32())
-            let rc: i32 = svc_reply_hdr_payload(out_ptr, out_cap, hdr, st.unclaimed[i].payload.view_of())
-            if rc < 0i32 {
-                return rc
-            }
-            let _d: Option<WqDoneEntry> = wq_remove_unclaimed_swap(mut st.unclaimed, i)
-            wq_mod_bytes_sub(mut st, mod_slot, need)
-            wq_mod_done_dec(mut st, mod_slot)
+    if wq_unclaimed_find(st, mod_slot, id) is .Some(i) {
+        let need: u64 = st.unclaimed[i].payload.len()
+        let out_avail: u64 = out_cap.to_u64() - 12u64
+        if need > max_bytes || need > out_avail {
+            return wq_reply_take_status(out_ptr, out_cap, marrow.WQ_TAKE_ERR_TOO_SMALL, need.to_u32())
+        }
+        let hdr: [u8; 12] = [0u8; 12]
+        let _ok: bool = marrow.encode_wq_take_resp_hdr(mut hdr, need.to_i64(), need.to_u32())
+        let rc: i32 = svc_reply_hdr_payload(out_ptr, out_cap, hdr, st.unclaimed[i].payload.view_of())
+        if rc < 0i32 {
             return rc
         }
-        i += 1u64
+        let _d: Option<WqDoneEntry> = wq_unclaimed_remove_at(mut st, i)
+        wq_mod_bytes_sub(mut st, mod_slot, need)
+        wq_mod_done_dec(mut st, mod_slot)
+        return rc
     }
     wq_reply_take_status(out_ptr, out_cap, marrow.WQ_TAKE_ERR_MISSING, 0u32)
 }
