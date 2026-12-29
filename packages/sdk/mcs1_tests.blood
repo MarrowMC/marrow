@@ -846,6 +846,46 @@ test "issue_2391_sim_chunk_tickets_reject_unknown_dimension" {
     }
 }
 
+test "issue_2414_sim_chunk_gen_index_monotonic_and_dim_isolated" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_reserve_event_journals(s, std.u64.MAX, std.u64.MAX)
+    sim_set_chunk_loaded(s, 0i32, -1i32, 0i32, true)
+    // Load and unload a strip of chunks, then load (0, 0) in both dim 0 and dim -1.
+    sim_set_chunks_loaded(s, 0i32, 1i32, 0i32, 256i32, 0i32, true)
+    sim_set_chunks_loaded(s, 0i32, 1i32, 0i32, 256i32, 0i32, false)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    sim_set_chunk_loaded(s, -1i32, 0i32, 0i32, true)
+    provide { SimHost(s) } {
+        let c0: [ChunkCoord; 2] = [chunk_coord_empty(); 2]
+        let cn: [ChunkCoord; 1] = [chunk_coord_empty(); 1]
+        assert WorldRead.loaded_chunks(0i32, 0u32, mut c0) == 2u32
+        assert WorldRead.loaded_chunks(-1i32, 0u32, mut cn) == 1u32
+        let g0_a: u32 = c0[1u64].generation
+        let gn_a: u32 = cn[0u64].generation
+        assert g0_a != gn_a
+
+        // Editing dim 0 (0, 0) advances only dim 0's generation, with zero heap allocs once warmed.
+        WorldWrite.set_block(0i32, 0i32, 64i32, 0i32, 1u32)
+        let a0: u64 = std.perf.heap_allocs()
+        for i in 0u32..64u32 {
+            WorldWrite.set_block(0i32, 0i32, 64i32, 0i32, 2u32 + (i & 1u32))
+        }
+        assert std.perf.heap_allocs() == a0
+        assert WorldRead.loaded_chunks(0i32, 0u32, mut c0) == 2u32
+        assert WorldRead.loaded_chunks(-1i32, 0u32, mut cn) == 1u32
+        let g0_b: u32 = c0[1u64].generation
+        assert g0_b > g0_a
+        assert cn[0u64].generation == gn_a
+
+        // Reloading (0, 0) keeps generation strictly monotonic.
+        sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, false)
+        sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+        assert WorldRead.loaded_chunks(0i32, 0u32, mut c0) == 2u32
+        assert c0[1u64].generation > g0_b
+    }
+}
+
 test "issue_2099_sim_reserve_event_journals_zero_alloc_block_writes" {
     let s = sim_new()
 

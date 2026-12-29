@@ -842,6 +842,8 @@ pub struct DimWorld {
     pub forced_chunks: Set<u64>
     /// Set of explicitly loaded chunk keys (`pack_chunk_pos(cx, cz)`) queried by `WorldRead.is_loaded`.
     pub loaded_chunks: Set<u64>
+    /// O(1) index from `pack_chunk_pos(cx, cz)` to its slot in `SimState.chunk_gens`.
+    priv chunk_gen_index: Map<u64, u64>
     /// True when `rain` and `thunder` override `SimState`'s global defaults for this dimension.
     pub has_weather_override: bool
     /// Per-dimension rain intensity in `[0.0, 1.0]`.
@@ -864,6 +866,7 @@ pub fn DimWorld.new(dim: i32) -> DimWorld {
         lights: Map.new<u64, u8>()
         forced_chunks: Set.new<u64>()
         loaded_chunks: Set.new<u64>()
+        chunk_gen_index: Map.new<u64, u64>()
         has_weather_override: false
         rain: 0.0f32
         thunder: 0.0f32

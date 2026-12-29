@@ -1113,12 +1113,12 @@ priv fn sim_dim_section_range(st: SimState, dim: i32) -> (i32, i32) {
 
 @budget(max_heap_allocs: 0)
 priv fn sim_chunk_gen_get(st: SimState, dim: i32, key: u64) -> u32 {
-    let i: u64 = 0u64
-    while i < st.chunk_gens.len() {
-        if st.chunk_gens[i].dim == dim && st.chunk_gens[i].key == key {
-            return st.chunk_gens[i].generation
+    if find_dim_idx(st, dim) is .Some(didx) {
+        if st.dims[didx].chunk_gen_index.lookup(key) is .Some(gi) {
+            if gi < st.chunk_gens.len() && st.chunk_gens[gi].dim == dim && st.chunk_gens[gi].key == key {
+                return st.chunk_gens[gi].generation
+            }
         }
-        i += 1u64
     }
     1u32
 }
@@ -1128,15 +1128,16 @@ priv fn sim_chunk_gen_bump(mut st: SimState, dim: i32, key: u64) -> u32 {
     let next: u32 = st.chunk_next_gen + 1u32
     let g: u32 = if next == 0u32 { 1u32 } else { next }
     st.chunk_next_gen = g
-    let i: u64 = 0u64
-    while i < st.chunk_gens.len() {
-        if st.chunk_gens[i].dim == dim && st.chunk_gens[i].key == key {
-            st.chunk_gens[i].generation = g
+    let didx: u64 = ensure_dim_idx(mut st, dim)
+    if st.dims[didx].chunk_gen_index.lookup(key) is .Some(gi) {
+        if gi < st.chunk_gens.len() && st.chunk_gens[gi].dim == dim && st.chunk_gens[gi].key == key {
+            st.chunk_gens[gi].generation = g
             return g
         }
-        i += 1u64
     }
+    let idx: u64 = st.chunk_gens.len()
     st.chunk_gens.push(SimChunkGenEntry { dim: dim, key: key, generation: g })
+    st.dims[didx].chunk_gen_index.insert(key, idx)
     g
 }
 
