@@ -3372,6 +3372,7 @@ priv fn cs_spawn_and_run_session(
         version: plan.mc_version.clone()
         game_dir: gd.clone()
         prism_root: ""
+        marrow_games_root: ""
         audio_mode: if audio_wav.len() > 0u64 { LAUNCH_PLAN_AUDIO_WAVE } else { LAUNCH_PLAN_AUDIO_NULL }
         out_wav: audio_wav.clone()
         write_options: false

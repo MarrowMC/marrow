@@ -56,7 +56,7 @@ priv fn print_usage() needs { std.sys.Stdio } {
     b.push_str("  sdk <install|path> [--full] [--dest <d>] [--from <d>]  install or locate the Marrow SDK\n")
     b.push_str("  docs [--root <d>] [--symbol <s>] [--verify]   extract /// API docs or verify doc snippets\n")
     b.push_str("  arena-init --version <V> --game-dir <d>       create deterministic arena world (superflat|default|deep_flat)\n")
-    b.push_str("  launch-plan --version <V> --game-dir <d>      resolve PrismLauncher/LWJGL/audio launch plan\n")
+    b.push_str("  launch-plan --version <V> --game-dir <d>      resolve Prism/Marrow Launcher/LWJGL/audio launch plan\n")
     b.push_str("  capture-docs [--slug <s>] [--out <d>] [--list] capture docs DemoStage media and encode web\n")
     b.push_str("  capture-site [--all|--only <ids>|--list]      capture and encode site media plan assets\n")
     b.push_str("  encode-web <in> -o <out.webp|out.webm>        encode PNG/MP4/MVID with Pareto WebP/VP9 flags\n")

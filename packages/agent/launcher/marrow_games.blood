@@ -1,0 +1,668 @@
+namespace launcher
+
+// Pure-Blood, read-only resolver for Marrow Launcher's shared `games` cache
+// (`caps: []`, no filesystem or environment I/O).
+//
+// On-disk layout under `<games-root>` (matching `MarrowMC/launcher`):
+// - `versions/<id>/<id>.json`: cached Mojang version manifest JSON.
+// - `versions/<id>/<id>.jar`: vanilla Minecraft client JAR.
+// - `libraries/<rel>`: library and native JARs from `downloads.artifact.path`
+//   and `downloads.classifiers.<key>.path`.
+// - `assets/indexes/<assetIndex.id>.json`: Mojang asset index JSON.
+// - `assets/objects/<hh>/<hash>`: cached asset objects (read by Minecraft).
+// - `java/<component>-<version>/`: optional cached Java runtimes.
+//
+// Never references or inspects account databases, tokens, credentials, or
+// player profiles.
+
+/// Launch cache source identifier for PrismLauncher data roots.
+pub const LAUNCH_SOURCE_PRISM: str = "prism"
+
+/// Launch cache source identifier for Marrow Launcher `games` cache roots.
+pub const LAUNCH_SOURCE_MARROW_GAMES: str = "marrow_games"
+
+/// Default Windows OS release used when evaluating Mojang `os.version` rules.
+priv const MARROW_GAMES_WINDOWS_RELEASE: str = "10.0.19045"
+
+/// Maximum Java feature release accepted from `javaVersion.majorVersion`.
+priv const MARROW_GAMES_MAX_JAVA_MAJOR: u64 = 255u64
+
+/// Validated, platform-filtered launch metadata from a Marrow Launcher `games` cache.
+pub struct MarrowGamesPlan {
+    /// Validated Minecraft version identifier from `id` (for example `"26.4.1"`).
+    pub mc_version: str,
+    /// Validated fully qualified vanilla main class from `mainClass`.
+    pub main_class: str,
+    /// Validated Mojang asset index identifier from `assetIndex.id`.
+    pub asset_index: str,
+    /// Safe forward-slash path to the asset index relative to `<games-root>`.
+    pub asset_index_rel: str,
+    /// Safe forward-slash path to the client JAR relative to `<games-root>`.
+    pub client_jar_rel: str,
+    /// Inferred LWJGL version from selected `org/lwjgl/lwjgl/<ver>/` paths (empty if absent).
+    pub lwjgl_version: str,
+    /// Validated `javaVersion.component` name (empty if omitted).
+    pub java_component: str,
+    /// Declared `javaVersion.majorVersion` (`0` if omitted).
+    pub java_major: u32,
+    /// Deduplicated library JAR paths relative to `<games-root>/libraries/`.
+    pub classpath_rel: Vec<str>,
+    /// Deduplicated native JAR paths relative to `<games-root>/libraries/`.
+    pub native_jars_rel: Vec<str>,
+}
+
+priv struct MgAllowedLib {
+    pub name: str,
+    pub plain_name: str,
+    pub classifier: str,
+    pub artifact_path: str,
+    pub native_classifier_path: str,
+}
+
+/// Returns `true` when `id` is a safe single path segment for a version, asset index, or Java component.
+///
+/// Rejects empty values, `.` and `..`, slashes, backslashes, colons, drive letters, semicolons,
+/// whitespace, NUL and control bytes, Windows-invalid characters, trailing dots, and Windows
+/// reserved device names.
+pub fn is_valid_marrow_games_id(id: str) -> bool {
+    is_safe_maven_part(id)
+}
+
+/// Returns the safe relative path `versions/<version>/<version>.json`, or `""` when `version` is unsafe.
+pub fn marrow_games_version_json_rel(version: str) -> str {
+    if !is_valid_marrow_games_id(version) {
+        return ""
+    }
+    "versions/${version}/${version}.json"
+}
+
+/// Returns the safe relative path `versions/<version>/<version>.jar`, or `""` when `version` is unsafe.
+pub fn marrow_games_client_jar_rel(version: str) -> str {
+    if !is_valid_marrow_games_id(version) {
+        return ""
+    }
+    "versions/${version}/${version}.jar"
+}
+
+/// Returns the safe relative path `assets/indexes/<asset_index_id>.json`, or `""` when unsafe.
+pub fn marrow_games_asset_index_rel(asset_index_id: str) -> str {
+    if !is_valid_marrow_games_id(asset_index_id) {
+        return ""
+    }
+    "assets/indexes/${asset_index_id}.json"
+}
+
+/// Builds the default Mojang `RuleContext` for a Marrow Launcher `games` cache on `(os, arch)`.
+pub fn marrow_games_rule_context(os: OsKind, arch: ArchKind) -> RuleContext {
+    let rel: str = if os is .Windows { MARROW_GAMES_WINDOWS_RELEASE } else { "" }
+    RuleContext.new(os, arch, rel)
+}
+
+/// Validates that a cached Mojang asset index JSON document is a root object with an `objects` object.
+pub fn validate_marrow_games_asset_index(json: str) fails { LauncherError } {
+    let root: std.json.Cursor = validate_json_root_object(json)?
+    let it: std.json.Cursor = root
+    let has_objects: bool = false
+    loop {
+        let f_opt: Option<std.json.Field> = j_next_field(mut it)?
+        match f_opt {
+            .None => break,
+            .Some(f) => {
+                if f.key_eq("objects") {
+                    let ok: std.json.Kind = j_kind(f.value)?
+                    if !(ok is .Object) {
+                        fail .InvalidType
+                    }
+                    has_objects = true
+                }
+            },
+        }
+    }
+    if !has_objects {
+        fail .MissingField
+    }
+}
+
+priv fn mg_split_coord(name: str) -> (str, str) {
+    let raw: [u8] = name
+    let n: u64 = raw.len()
+    let at_pos: u64 = n
+    let i: u64 = 0u64
+    while i < n {
+        if raw[i] == '@' {
+            at_pos = i
+            break
+        }
+        i += 1u64
+    }
+    let clean: [u8] = raw[0u64..at_pos]
+    let colons: u64 = 0u64
+    let c2: u64 = clean.len()
+    i = 0u64
+    while i < clean.len() {
+        if clean[i] == ':' {
+            if colons == 2u64 {
+                c2 = i
+                break
+            }
+            colons += 1u64
+        }
+        i += 1u64
+    }
+    if colons == 2u64 && c2 < clean.len() {
+        (
+            std.text.from_utf8_lossy(clean[0u64..c2]),
+            std.text.from_utf8_lossy(clean[c2 + 1u64..clean.len()]),
+        )
+    } else {
+        (std.text.from_utf8_lossy(clean), "")
+    }
+}
+
+priv fn mg_contains_ascii_ci(hay: [u8], needle: [u8]) -> bool {
+    let hn: u64 = hay.len()
+    let nn: u64 = needle.len()
+    if nn == 0u64 || hn < nn {
+        return false
+    }
+    let i: u64 = 0u64
+    let limit: u64 = hn - nn
+    while i <= limit {
+        if prim.ascii_eq_ignore_case(hay[i..i + nn], needle) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn mg_ends_with_ascii_ci(hay: [u8], suffix: [u8]) -> bool {
+    let hn: u64 = hay.len()
+    let sn: u64 = suffix.len()
+    if hn < sn {
+        return false
+    }
+    prim.ascii_eq_ignore_case(hay[hn - sn..hn], suffix)
+}
+
+/// Returns `true` when a Maven classifier targets `arch` (including non-`natives-`
+/// classifiers such as `linux-aarch_64` and `osx-x86_64`).
+priv fn mg_classifier_matches_arch(classifier: str, arch: ArchKind) -> bool {
+    let raw: [u8] = classifier
+    let is_arm: bool = mg_contains_ascii_ci(raw, "arm64") || mg_contains_ascii_ci(raw, "aarch")
+    let is_x86_32: bool = mg_ends_with_ascii_ci(raw, "-x86") || mg_ends_with_ascii_ci(raw, "_x86")
+    match arch {
+        .X64 => !is_arm && !is_x86_32,
+        .Arm64 => is_arm,
+    }
+}
+
+priv fn mg_parse_required_artifact_path(c: std.json.Cursor) -> str fails { LauncherError } {
+    let k: std.json.Kind = j_kind(c)?
+    if !(k is .Object) {
+        fail .InvalidType
+    }
+    let has_path: bool = false
+    let path: str = ""
+    let it: std.json.Cursor = c
+    loop {
+        let f_opt: Option<std.json.Field> = j_next_field(mut it)?
+        match f_opt {
+            .None => break,
+            .Some(f) => {
+                if f.key_eq("path") {
+                    has_path = true
+                    path = j_str(f.value)?
+                }
+            },
+        }
+    }
+    if !has_path || path.len() == 0u64 {
+        fail .MissingField
+    }
+    validate_rel_artifact_path(path)?
+    path
+}
+
+/// Strictly validates every `downloads.artifact.path` and `downloads.classifiers.*.path`
+/// entry in a Mojang library object, returning `(artifact_path, matched_classifier_path)`.
+priv fn mg_parse_downloads_strict(c: std.json.Cursor, want_classifier: str) -> (str, str) fails { LauncherError } {
+    let k: std.json.Kind = j_kind(c)?
+    if !(k is .Object) {
+        fail .InvalidType
+    }
+    let artifact_path: str = ""
+    let classifier_path: str = ""
+    let it: std.json.Cursor = c
+    loop {
+        let f_opt: Option<std.json.Field> = j_next_field(mut it)?
+        match f_opt {
+            .None => break,
+            .Some(f) => {
+                if f.key_eq("artifact") {
+                    artifact_path = mg_parse_required_artifact_path(f.value)?
+                } else if f.key_eq("classifiers") {
+                    let ck: std.json.Kind = j_kind(f.value)?
+                    if !(ck is .Object) {
+                        fail .InvalidType
+                    }
+                    let cit: std.json.Cursor = f.value
+                    loop {
+                        let cf_opt: Option<std.json.Field> = j_next_field(mut cit)?
+                        match cf_opt {
+                            .None => break,
+                            .Some(cf) => {
+                                let p: str = mg_parse_required_artifact_path(cf.value)?
+                                if want_classifier.len() > 0u64 && cf.key_eq(want_classifier) {
+                                    classifier_path = move p
+                                }
+                            },
+                        }
+                    }
+                }
+            },
+        }
+    }
+    (move artifact_path, move classifier_path)
+}
+
+priv fn mg_validate_natives_object(c: std.json.Cursor) fails { LauncherError } {
+    let k: std.json.Kind = j_kind(c)?
+    if !(k is .Object) {
+        fail .InvalidType
+    }
+    let it: std.json.Cursor = c
+    loop {
+        let f_opt: Option<std.json.Field> = j_next_field(mut it)?
+        match f_opt {
+            .None => break,
+            .Some(f) => {
+                let _v: str = j_str(f.value)?
+            },
+        }
+    }
+}
+
+priv fn mg_validate_root_downloads(c: std.json.Cursor) fails { LauncherError } {
+    let k: std.json.Kind = j_kind(c)?
+    if !(k is .Object) {
+        fail .InvalidType
+    }
+    let has_client: bool = false
+    let it: std.json.Cursor = c
+    loop {
+        let f_opt: Option<std.json.Field> = j_next_field(mut it)?
+        match f_opt {
+            .None => break,
+            .Some(f) => {
+                if f.key_eq("client") {
+                    let ck: std.json.Kind = j_kind(f.value)?
+                    if !(ck is .Object) {
+                        fail .InvalidType
+                    }
+                    let cit: std.json.Cursor = f.value
+                    loop {
+                        let cf_opt: Option<std.json.Field> = j_next_field(mut cit)?
+                        match cf_opt {
+                            .None => break,
+                            .Some(cf) => {
+                                if cf.key_eq("path") {
+                                    let cp: str = j_str(cf.value)?
+                                    validate_rel_artifact_path(cp)?
+                                }
+                            },
+                        }
+                    }
+                    has_client = true
+                }
+            },
+        }
+    }
+    if !has_client {
+        fail .MissingField
+    }
+}
+
+priv fn mg_parse_java_version(c: std.json.Cursor) -> (str, u32) fails { LauncherError } {
+    let k: std.json.Kind = j_kind(c)?
+    if !(k is .Object) {
+        fail .InvalidType
+    }
+    let component: str = ""
+    let major: u32 = 0u32
+    let it: std.json.Cursor = c
+    loop {
+        let f_opt: Option<std.json.Field> = j_next_field(mut it)?
+        match f_opt {
+            .None => break,
+            .Some(f) => {
+                if f.key_eq("component") {
+                    let comp: str = j_str(f.value)?
+                    if !is_valid_marrow_games_id(comp) {
+                        fail .InvalidCoordinate
+                    }
+                    component = move comp
+                } else if f.key_eq("majorVersion") {
+                    let mk: std.json.Kind = j_kind(f.value)?
+                    if !(mk is .Number) {
+                        fail .InvalidType
+                    }
+                    let mv: u64 = try { f.value.as_u64()? } catch { std.json.Bad { .. } => fail .InvalidType }
+                    if mv == 0u64 || mv > MARROW_GAMES_MAX_JAVA_MAJOR {
+                        fail .InvalidType
+                    }
+                    major = mv.to_u32()
+                }
+            },
+        }
+    }
+    (move component, major)
+}
+
+priv fn mg_parse_libraries(
+    c: std.json.Cursor,
+    ctx: RuleContext,
+    mut classpath_rel: Vec<str>,
+    mut native_jars_rel: Vec<str>,
+) fails { LauncherError } {
+    let k: std.json.Kind = j_kind(c)?
+    if !(k is .Array) {
+        fail .InvalidType
+    }
+    let os: OsKind = ctx.os
+    let arch: ArchKind = ctx.arch
+    let allowed_libs: Vec<MgAllowedLib> = Vec.new<MgAllowedLib>()
+    let it: std.json.Cursor = c
+    let count: u64 = 0u64
+    loop {
+        let e_opt: Option<std.json.Cursor> = j_next_elem(mut it)?
+        match e_opt {
+            .None => break,
+            .Some(lc) => {
+                count += 1u64
+                if count > MAX_LIBRARIES {
+                    fail .InvalidJson
+                }
+                let lk: std.json.Kind = j_kind(lc)?
+                if !(lk is .Object) {
+                    fail .InvalidType
+                }
+
+                let name: str = ""
+                let allowed: bool = true
+                let nat_cls: str = ""
+                let has_downloads: bool = false
+                let fit1: std.json.Cursor = lc
+                loop {
+                    let f_opt: Option<std.json.Field> = j_next_field(mut fit1)?
+                    match f_opt {
+                        .None => break,
+                        .Some(f) => {
+                            if f.key_eq("name") {
+                                name = j_str(f.value)?
+                            } else if f.key_eq("rules") {
+                                allowed = eval_rules_array_with_context(f.value, ctx, false)?
+                            } else if f.key_eq("natives") {
+                                mg_validate_natives_object(f.value)?
+                                nat_cls = parse_natives_classifier(f.value, os, arch)?
+                            } else if f.key_eq("downloads") {
+                                has_downloads = true
+                            }
+                        },
+                    }
+                }
+
+                if name.len() == 0u64 || !has_downloads {
+                    fail .MissingField
+                }
+                let derived: str = maven_to_rel_path(name)
+                if derived.len() == 0u64 {
+                    fail .InvalidCoordinate
+                }
+                validate_rel_artifact_path(derived)?
+
+                // Validate every artifact and classifier path even on disallowed libraries (fail closed).
+                let artifact_path: str = ""
+                let cls_path: str = ""
+                let fit2: std.json.Cursor = lc
+                loop {
+                    let f_opt: Option<std.json.Field> = j_next_field(mut fit2)?
+                    match f_opt {
+                        .None => break,
+                        .Some(f) => {
+                            if f.key_eq("downloads") {
+                                let (ap, cp) = mg_parse_downloads_strict(f.value, nat_cls)?
+                                artifact_path = move ap
+                                cls_path = move cp
+                            }
+                        },
+                    }
+                }
+
+                if !allowed {
+                    continue
+                }
+                let (plain, cls) = mg_split_coord(name)
+                allowed_libs.push(MgAllowedLib {
+                    name: move name,
+                    plain_name: move plain,
+                    classifier: move cls,
+                    artifact_path: move artifact_path,
+                    native_classifier_path: move cls_path,
+                })
+            },
+        }
+    }
+
+    // Track `group:artifact:version` coordinates that provide a classifier for `arch`
+    // so incompatible sibling classifiers (such as `linux-x86_64` vs `linux-aarch_64`) are dropped.
+    let ours: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < allowed_libs.len() {
+        let lib: MgAllowedLib = allowed_libs[i]
+        if lib.classifier.len() > 0u64 && mg_classifier_matches_arch(lib.classifier, arch) {
+            push_unique_str(mut ours, lib.plain_name)
+        }
+        i += 1u64
+    }
+
+    i = 0u64
+    while i < allowed_libs.len() {
+        let lib: MgAllowedLib = allowed_libs[i]
+        if lib.artifact_path.len() > 0u64 {
+            let skip_sibling: bool = lib.classifier.len() > 0u64
+                && !mg_classifier_matches_arch(lib.classifier, arch)
+                && vec_contains_str(ours.view_of(), lib.plain_name)
+            if !skip_sibling {
+                let cm_rel: NativeMatch = classify_native_bytes(lib.artifact_path, os, arch)
+                let cm_name: NativeMatch = classify_native_bytes(lib.name, os, arch)
+                let is_wrong: bool = (cm_rel is .WrongTarget) || (cm_name is .WrongTarget)
+                let is_match: bool = !is_wrong && ((cm_rel is .MatchTarget) || (cm_name is .MatchTarget))
+                if !is_wrong {
+                    push_unique_str(mut classpath_rel, lib.artifact_path)
+                    if is_match {
+                        push_unique_str(mut native_jars_rel, lib.artifact_path)
+                    }
+                }
+            }
+        }
+        if lib.native_classifier_path.len() > 0u64 {
+            let cm_cls: NativeMatch = classify_native_bytes(lib.native_classifier_path, os, arch)
+            if !(cm_cls is .WrongTarget) {
+                push_unique_str(mut classpath_rel, lib.native_classifier_path)
+                push_unique_str(mut native_jars_rel, lib.native_classifier_path)
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Parses and strictly validates a cached Mojang version JSON from a Marrow Launcher `games` root.
+///
+/// Uses full Mojang rule evaluation (`os.name`, `os.arch`, `os.version`, `features`) against
+/// `marrow_games_rule_context(os, arch)`. When `expected_version` is non-empty, fails with
+/// `InvalidCoordinate` if the manifest `id` does not match it.
+pub fn parse_marrow_games_version(
+    json: str,
+    expected_version: str,
+    os: OsKind,
+    arch: ArchKind,
+) -> MarrowGamesPlan fails { LauncherError } {
+    parse_marrow_games_version_with_context(json, expected_version, marrow_games_rule_context(os, arch))?
+}
+
+/// Parses and strictly validates a cached Mojang version JSON against an explicit `RuleContext`.
+///
+/// Fails closed on malformed JSON, trailing tokens, missing required fields (`id`, `mainClass`,
+/// `assetIndex.id`, `downloads.client`, `libraries`), invalid rule actions, version mismatch,
+/// or any unsafe/traversal path in `id`, `assetIndex.id`, `javaVersion.component`,
+/// `downloads.client.path`, `downloads.artifact.path`, or `downloads.classifiers.*.path`.
+pub fn parse_marrow_games_version_with_context(
+    json: str,
+    expected_version: str,
+    ctx: RuleContext,
+) -> MarrowGamesPlan fails { LauncherError } {
+    let root: std.json.Cursor = validate_json_root_object(json)?
+    let id: str = ""
+    let main_class: str = ""
+    let asset_index: str = ""
+    let has_downloads: bool = false
+    let has_libraries: bool = false
+    let java_component: str = ""
+    let java_major: u32 = 0u32
+    let classpath_rel: Vec<str> = Vec.new<str>()
+    let native_jars_rel: Vec<str> = Vec.new<str>()
+
+    let it: std.json.Cursor = root
+    loop {
+        let f_opt: Option<std.json.Field> = j_next_field(mut it)?
+        match f_opt {
+            .None => break,
+            .Some(f) => {
+                if f.key_eq("id") {
+                    id = j_str(f.value)?
+                } else if f.key_eq("mainClass") {
+                    main_class = j_str(f.value)?
+                } else if f.key_eq("assetIndex") {
+                    let ak: std.json.Kind = j_kind(f.value)?
+                    if !(ak is .Object) {
+                        fail .InvalidType
+                    }
+                    let ait: std.json.Cursor = f.value
+                    loop {
+                        let af_opt: Option<std.json.Field> = j_next_field(mut ait)?
+                        match af_opt {
+                            .None => break,
+                            .Some(af) => {
+                                if af.key_eq("id") {
+                                    asset_index = j_str(af.value)?
+                                }
+                            },
+                        }
+                    }
+                } else if f.key_eq("downloads") {
+                    mg_validate_root_downloads(f.value)?
+                    has_downloads = true
+                } else if f.key_eq("javaVersion") {
+                    let (comp, maj) = mg_parse_java_version(f.value)?
+                    java_component = move comp
+                    java_major = maj
+                } else if f.key_eq("libraries") {
+                    has_libraries = true
+                    mg_parse_libraries(f.value, ctx, mut classpath_rel, mut native_jars_rel)?
+                }
+            },
+        }
+    }
+
+    if id.len() == 0u64 || main_class.len() == 0u64 || asset_index.len() == 0u64 || !has_downloads || !has_libraries {
+        fail .MissingField
+    }
+    if !is_valid_marrow_games_id(id) || !is_valid_marrow_games_id(asset_index) || !is_safe_main_class(main_class) {
+        fail .InvalidCoordinate
+    }
+    if expected_version.len() > 0u64 && !bytes_eq(id, expected_version) {
+        fail .InvalidCoordinate
+    }
+
+    let client_jar_rel: str = marrow_games_client_jar_rel(id)
+    let asset_index_rel: str = marrow_games_asset_index_rel(asset_index)
+    let lwjgl_version: str = infer_lwjgl_version_from_paths(classpath_rel.view_of())
+    MarrowGamesPlan {
+        mc_version: move id,
+        main_class: move main_class,
+        asset_index: move asset_index,
+        asset_index_rel: move asset_index_rel,
+        client_jar_rel: move client_jar_rel,
+        lwjgl_version: move lwjgl_version,
+        java_component: move java_component,
+        java_major: java_major,
+        classpath_rel: move classpath_rel,
+        native_jars_rel: move native_jars_rel,
+    }
+}
+
+priv fn mg_push_java_dir_bins(mut out: Vec<str>, games_root: str, entry: str, os: OsKind, sep: u8) {
+    if os is .Windows {
+        push_unique_str(mut out, join_path_str(games_root, "java/${entry}/bin/java.exe", sep))
+        push_unique_str(mut out, join_path_str(games_root, "java/${entry}/bin/javaw.exe", sep))
+    } else if os is .Macos {
+        push_unique_str(mut out, join_path_str(games_root, "java/${entry}/jre.bundle/Contents/Home/bin/java", sep))
+        push_unique_str(mut out, join_path_str(games_root, "java/${entry}/Contents/Home/bin/java", sep))
+        push_unique_str(mut out, join_path_str(games_root, "java/${entry}/bin/java", sep))
+    } else {
+        push_unique_str(mut out, join_path_str(games_root, "java/${entry}/bin/java", sep))
+    }
+}
+
+/// Returns ordered, deduplicated Java executable candidates for a Marrow Launcher `games` root.
+///
+/// Order: `explicit_java`, safe subdirectory names in `java_dir_entries` matching `java_component`
+/// (exact or `<component>-*`), remaining safe `java_dir_entries`, and `<java_home>/bin/java[.exe]`.
+/// Performs no filesystem I/O and ignores any unsafe entry name.
+pub fn marrow_games_java_candidates(
+    games_root: str,
+    java_component: str,
+    java_dir_entries: [str],
+    os: OsKind,
+    java_home: str,
+    explicit_java: str,
+) -> Vec<str> {
+    let sep: u8 = if os is .Windows { '\\' } else { '/' }
+    let out: Vec<str> = Vec.with_capacity<str>(8u64)
+    if explicit_java.len() > 0u64 {
+        push_unique_str(mut out, explicit_java)
+    }
+    if games_root.len() > 0u64 {
+        let comp: str = if java_component.len() > 0u64 && is_valid_marrow_games_id(java_component) {
+            java_component.clone()
+        } else {
+            "java-runtime-epsilon"
+        }
+        let prefix: str = "${comp}-"
+        let i: u64 = 0u64
+        while i < java_dir_entries.len() {
+            let entry: str = java_dir_entries[i].clone()
+            if is_valid_marrow_games_id(entry) && (bytes_eq(entry, comp) || entry.starts_with(prefix)) {
+                mg_push_java_dir_bins(mut out, games_root, entry, os, sep)
+            }
+            i += 1u64
+        }
+        i = 0u64
+        while i < java_dir_entries.len() {
+            let entry: str = java_dir_entries[i].clone()
+            if is_valid_marrow_games_id(entry) && !bytes_eq(entry, comp) && !entry.starts_with(prefix) {
+                mg_push_java_dir_bins(mut out, games_root, entry, os, sep)
+            }
+            i += 1u64
+        }
+        if java_dir_entries.len() == 0u64 {
+            mg_push_java_dir_bins(mut out, games_root, comp, os, sep)
+        }
+    }
+    if java_home.len() > 0u64 {
+        let jrel: str = if os is .Windows { "bin/java.exe" } else { "bin/java" }
+        push_unique_str(mut out, join_path_str(java_home, jrel, sep))
+    }
+    out
+}

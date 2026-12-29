@@ -15,6 +15,9 @@ namespace launcher
 // - `prism.blood`: PrismLauncher path discovery, Java 8 and Java 25 runtime
 //   candidate discovery, and Java 24+/25 LWJGL 3.4.1 substitution helpers
 //   (`prism_default_root`, `prism_java8_candidates`, `substitute_lwjgl_meta`).
+// - `marrow_games.blood`: read-only Marrow Launcher `games` cache resolver
+//   (`parse_marrow_games_version`, `validate_marrow_games_asset_index`,
+//   `marrow_games_java_candidates`).
 // - `options.blood`: silent `ALSOFT_DRIVERS` (`null` / `wave`) env helpers and
 //   deterministic `options.txt` rendering backed by `bcfg.OptionsDoc`
 //   (`render_options_txt`, `render_options_txt_1_7_10`).

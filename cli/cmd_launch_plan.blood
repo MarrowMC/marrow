@@ -1,7 +1,7 @@
 namespace cli
 
 // Subcommand:
-//   marrow launch-plan --version <26.4.1> --game-dir <dir> [--prism-root <dir>] [--audio null|wave] [--out-wav <path>] [--write-options] [--json]
+//   marrow launch-plan --version <26.4.1> --game-dir <dir> [--prism-root <dir> | --marrow-games <dir>] [--audio null|wave] [--out-wav <path>] [--write-options] [--json]
 
 /// Target Java feature release for modern Marrow standalone launches (Java 25 LTS).
 pub const LAUNCH_PLAN_JAVA_MAJOR: u32 = 25u32
@@ -20,6 +20,8 @@ pub struct LaunchPlanOptions {
     pub game_dir: str
     /// Explicit PrismLauncher data root override (empty when omitted).
     pub prism_root: str
+    /// Explicit read-only Marrow Launcher `games` cache root (empty when omitted; mutually exclusive with `prism_root`).
+    pub marrow_games_root: str
     /// OpenAL Soft audio routing mode (`"null"` or `"wave"`).
     pub audio_mode: str
     /// Destination WAV file path when `audio_mode` is `"wave"` (empty otherwise).
@@ -38,10 +40,30 @@ pub struct LaunchPlanReport {
     pub ok: bool
     /// Target vanilla Minecraft version (`"1.7.10"`, `"1.21.1"`, `"26.1.2"`, or `"26.4.1"`).
     pub version: str
-    /// Resolved PrismLauncher data root directory (empty when unset).
+    /// Launch cache source (`"prism"` or `"marrow_games"`).
+    pub source: str
+    /// True when all required cached artifacts checked for this source exist on disk.
+    pub ready: bool
+    /// Resolved PrismLauncher data root directory (empty when unset or using `marrow_games`).
     pub prism_root: str
-    /// Path to `meta/net.minecraft/<version>.json` under `prism_root` (empty when unset).
+    /// Resolved read-only Marrow Launcher `games` cache root (empty when using `prism`).
+    pub marrow_games_root: str
+    /// Path to the version manifest JSON under the selected cache root (empty when unset).
     pub meta_path: str
+    /// Resolved Mojang asset index identifier (empty when not parsed).
+    pub asset_index: str
+    /// Path to `assets/indexes/<id>.json` when using `marrow_games` (empty otherwise).
+    pub asset_index_path: str
+    /// Path to `versions/<version>/<version>.jar` when using `marrow_games` (empty otherwise).
+    pub client_jar_path: str
+    /// Number of existing resolved classpath JARs (populated for `marrow_games`).
+    pub classpath_count: u64
+    /// Number of existing resolved native JARs (populated for `marrow_games`).
+    pub native_jar_count: u64
+    /// Missing classpath, native, or client JAR paths on disk.
+    pub missing_jars: Vec<str>
+    /// Missing cache-relative entries (manifest, client JAR, libraries, or asset index).
+    pub missing_entries: Vec<str>
     /// Resolved LWJGL 2 or LWJGL 3 version after applying Java substitution rules.
     pub lwjgl_version: str
     /// Path to `meta/<lwjgl_uid>/<lwjgl_version>.json` (`org.lwjgl` for 2.x, `org.lwjgl3` for 3.x) under `prism_root` (empty when unset).
@@ -210,6 +232,8 @@ pub fn parse_launch_plan_args(args: Vec<str>) -> Result<LaunchPlanOptions, str> 
     let game_dir: str = ""
     let prism_root: str = ""
     let has_prism_root: bool = false
+    let marrow_games_root: str = ""
+    let has_marrow_games: bool = false
     let audio_mode: str = LAUNCH_PLAN_AUDIO_NULL
     let out_wav: str = ""
     let has_out_wav: bool = false
@@ -224,6 +248,7 @@ pub fn parse_launch_plan_args(args: Vec<str>) -> Result<LaunchPlanOptions, str> 
                 version: "",
                 game_dir: "",
                 prism_root: "",
+                marrow_games_root: "",
                 audio_mode: LAUNCH_PLAN_AUDIO_NULL,
                 out_wav: "",
                 write_options: false,
@@ -253,6 +278,13 @@ pub fn parse_launch_plan_args(args: Vec<str>) -> Result<LaunchPlanOptions, str> 
             i += 1u64
             prism_root = args[i].clone()
             has_prism_root = true
+        } else if a == "--marrow-games" {
+            if i + 1u64 >= args.len() {
+                return .Err("missing value for --marrow-games")
+            }
+            i += 1u64
+            marrow_games_root = args[i].clone()
+            has_marrow_games = true
         } else if a == "--audio" {
             if i + 1u64 >= args.len() {
                 return .Err("missing value for --audio (expected null or wave)")
@@ -284,8 +316,14 @@ pub fn parse_launch_plan_args(args: Vec<str>) -> Result<LaunchPlanOptions, str> 
     if !is_safe_launch_path(game_dir) {
         return .Err("unsafe --game-dir '${game_dir}'")
     }
+    if has_prism_root && has_marrow_games {
+        return .Err("cannot specify both --prism-root and --marrow-games")
+    }
     if has_prism_root && !is_safe_launch_path(prism_root) {
         return .Err("unsafe --prism-root '${prism_root}'")
+    }
+    if has_marrow_games && !is_safe_launch_path(marrow_games_root) {
+        return .Err("unsafe --marrow-games '${marrow_games_root}'")
     }
     if audio_mode != LAUNCH_PLAN_AUDIO_NULL && audio_mode != LAUNCH_PLAN_AUDIO_WAVE {
         return .Err("invalid --audio '${audio_mode}' (expected null or wave)")
@@ -305,6 +343,7 @@ pub fn parse_launch_plan_args(args: Vec<str>) -> Result<LaunchPlanOptions, str> 
         version: move version,
         game_dir: move game_dir,
         prism_root: move prism_root,
+        marrow_games_root: move marrow_games_root,
         audio_mode: move audio_mode,
         out_wav: move out_wav,
         write_options: write_options,
@@ -383,8 +422,18 @@ pub fn resolve_launch_plan_for_os(
     .Ok(LaunchPlanReport {
         ok: true,
         version: opts.version.clone(),
+        source: launcher.LAUNCH_SOURCE_PRISM,
+        ready: true,
         prism_root: move prism_root,
+        marrow_games_root: "",
         meta_path: move meta_path,
+        asset_index: "",
+        asset_index_path: "",
+        client_jar_path: "",
+        classpath_count: 0u64,
+        native_jar_count: 0u64,
+        missing_jars: Vec.new<str>(),
+        missing_entries: Vec.new<str>(),
         lwjgl_version: move lwjgl_version,
         lwjgl_meta_path: move lwjgl_meta_path,
         java_candidates: move java_candidates,
@@ -404,10 +453,32 @@ pub fn format_launch_plan_json(report: LaunchPlanReport) -> str {
     jb.push_str(if report.ok { "true" } else { "false" })
     jb.push_str(",\"version\":")
     json_push_str(mut jb, report.version)
+    jb.push_str(",\"source\":")
+    json_push_str(mut jb, report.source)
+    jb.push_str(",\"ready\":")
+    jb.push_str(if report.ready { "true" } else { "false" })
     jb.push_str(",\"prism_root\":")
     json_push_str(mut jb, report.prism_root)
+    jb.push_str(",\"marrow_games_root\":")
+    json_push_str(mut jb, report.marrow_games_root)
     jb.push_str(",\"meta_path\":")
     json_push_str(mut jb, report.meta_path)
+    jb.push_str(",\"asset_index\":")
+    json_push_str(mut jb, report.asset_index)
+    jb.push_str(",\"asset_index_path\":")
+    json_push_str(mut jb, report.asset_index_path)
+    jb.push_str(",\"client_jar_path\":")
+    json_push_str(mut jb, report.client_jar_path)
+    jb.push_str(",\"classpath_count\":")
+    jb.push_u64(report.classpath_count)
+    jb.push_str(",\"native_jar_count\":")
+    jb.push_u64(report.native_jar_count)
+    jb.push_str(",\"missing_jar_count\":")
+    jb.push_u64(report.missing_jars.len())
+    jb.push_str(",\"missing_jars\":")
+    jb.push_str(eb_str_arr_encode(report.missing_jars))
+    jb.push_str(",\"missing_entries\":")
+    jb.push_str(eb_str_arr_encode(report.missing_entries))
     jb.push_str(",\"lwjgl_version\":")
     json_push_str(mut jb, report.lwjgl_version)
     jb.push_str(",\"lwjgl_meta_path\":")
@@ -447,10 +518,19 @@ pub fn format_launch_plan_text(report: LaunchPlanReport) -> str {
     let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
     b.push_str("marrow launch-plan (")
     b.push_str(report.version)
-    b.push_str(")\n  game_dir:        ")
+    b.push_str(")\n  source:          ")
+    b.push_str(report.source)
+    b.push_str("\n  ready:           ")
+    b.push_str(if report.ready { "true" } else { "false" })
+    b.push_str("\n  game_dir:        ")
     b.push_str(report.game_dir)
-    b.push_str("\n  prism_root:      ")
-    b.push_str(if report.prism_root.len() > 0u64 { report.prism_root } else { "(unset)" })
+    if report.source == launcher.LAUNCH_SOURCE_MARROW_GAMES {
+        b.push_str("\n  marrow_games:    ")
+        b.push_str(report.marrow_games_root)
+    } else {
+        b.push_str("\n  prism_root:      ")
+        b.push_str(if report.prism_root.len() > 0u64 { report.prism_root } else { "(unset)" })
+    }
     b.push_str("\n  meta_path:       ")
     b.push_str(if report.meta_path.len() > 0u64 { report.meta_path } else { "(none)" })
     b.push_str("\n  lwjgl_version:   ")
@@ -490,11 +570,210 @@ priv fn lp_print_usage() needs { std.sys.Stdio } {
     out_line("  --version <26.4.1>  target vanilla Minecraft version (required)")
     out_line("  --game-dir <dir>           target Minecraft game directory (required)")
     out_line("  --prism-root <dir>         override default PrismLauncher data root")
+    out_line("  --marrow-games <dir>       use read-only Marrow Launcher games cache root (excludes --prism-root)")
     out_line("  --audio <null|wave>        OpenAL Soft routing mode (default: null)")
     out_line("  --out-wav <path>           destination .wav path (required with --audio wave)")
     out_line("  --write-options            write silent <game-dir>/options.txt")
     out_line("  --json                     emit compact deterministic JSON output")
     out_line("  -h, --help                 show this help message")
+}
+
+/// Resolved, read-only snapshot of a Marrow Launcher `games` cache shared by `launch-plan` and `mc-driver`.
+priv struct MarrowGamesResolved {
+    pub games_root: str
+    pub meta_path: str
+    pub meta_found: bool
+    pub assets_dir: str
+    pub asset_index: str
+    pub asset_index_path: str
+    pub client_jar_path: str
+    pub main_class: str
+    pub lwjgl_version: str
+    pub java_component: str
+    pub java_dir_entries: Vec<str>
+    pub classpath: Vec<str>
+    pub native_jars: Vec<str>
+    pub missing_jars: Vec<str>
+    pub missing_entries: Vec<str>
+    pub warnings: Vec<str>
+}
+
+priv fn lp_norm_cmp_path(p: str, os: launcher.OsKind) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(p.len())
+    let i: u64 = 0u64
+    while i < p.len() {
+        let c: u8 = p.byte(i)
+        if c == '\\' {
+            out.push_byte('/')
+        } else if (os is .Windows) && c >= 'A' && c <= 'Z' {
+            out.push_byte(c + 32u8)
+        } else {
+            out.push_byte(c)
+        }
+        i += 1u64
+    }
+    let s: str = bytes_to_str_lossy(out)
+    let n: u64 = s.len()
+    while n > 1u64 && s.byte(n - 1u64) == '/' {
+        n -= 1u64
+    }
+    s[0u64..n].clone()
+}
+
+/// Returns `true` when `child` equals `root` or lies inside `root`.
+priv fn lp_path_is_within(child: str, root: str, os: launcher.OsKind) -> bool {
+    let nc: str = lp_norm_cmp_path(child, os)
+    let nr: str = lp_norm_cmp_path(root, os)
+    if nr.len() == 0u64 || nc.len() < nr.len() {
+        return false
+    }
+    if nc == nr {
+        return true
+    }
+    nc.starts_with("${nr}/")
+}
+
+/// Resolves a Marrow Launcher `games` cache strictly read-only.
+///
+/// Only accesses `versions/<version>/<version>.json`, `versions/<version>/<version>.jar`,
+/// `libraries/<validated-rel>`, `assets/indexes/<validated-id>.json`, and subdirectory names
+/// of `java/`. Never lists `<games-root>` itself and never touches accounts, tokens, or profiles.
+priv fn lp_resolve_marrow_games_cache(
+    games_root_raw: str,
+    version: str,
+    os: launcher.OsKind,
+    arch: launcher.ArchKind,
+) -> Result<MarrowGamesResolved, str> needs { std.sys.Fs } {
+    let games_root: str = if fs_exists(games_root_raw) {
+        resolve_abs_path(games_root_raw)
+    } else {
+        games_root_raw.clone()
+    }
+    let meta_rel: str = launcher.marrow_games_version_json_rel(version)
+    if meta_rel.len() == 0u64 {
+        return .Err("unsafe Minecraft version '${version}'")
+    }
+    let meta_path: str = lp_join_os(games_root, meta_rel, os)
+    let libs_dir: str = lp_join_os(games_root, "libraries", os)
+    let assets_dir: str = lp_join_os(games_root, "assets", os)
+    let java_dir: str = lp_join_os(games_root, "java", os)
+    let java_dir_entries: Vec<str> = if fs_is_dir(java_dir) {
+        fs_list_subdirs_sorted(java_dir)
+    } else {
+        Vec.new<str>()
+    }
+
+    let classpath: Vec<str> = Vec.new<str>()
+    let native_jars: Vec<str> = Vec.new<str>()
+    let missing_jars: Vec<str> = Vec.new<str>()
+    let missing_entries: Vec<str> = Vec.new<str>()
+    let warnings: Vec<str> = Vec.new<str>()
+    let seen_low: Vec<str> = Vec.new<str>()
+
+    if !bab_fs_is_file(meta_path) {
+        missing_entries.push(meta_rel)
+        warnings.push("Marrow Launcher version manifest missing: ${meta_path}")
+        return .Ok(MarrowGamesResolved {
+            games_root: move games_root
+            meta_path: move meta_path
+            meta_found: false
+            assets_dir: move assets_dir
+            asset_index: ""
+            asset_index_path: ""
+            client_jar_path: ""
+            main_class: "net.minecraft.client.main.Main"
+            lwjgl_version: ""
+            java_component: ""
+            java_dir_entries: move java_dir_entries
+            classpath: move classpath
+            native_jars: move native_jars
+            missing_jars: move missing_jars
+            missing_entries: move missing_entries
+            warnings: move warnings
+        })
+    }
+
+    let meta_json: str = match fs_read_text(meta_path) {
+        .Some(txt) => move txt,
+        .None => return .Err("failed to read '${meta_path}'"),
+    }
+    let parsed: launcher.MarrowGamesPlan = try {
+        launcher.parse_marrow_games_version(meta_json, version, os, arch)?
+    } catch {
+        e => return .Err("invalid Marrow Launcher version manifest '${meta_path}': ${format_launcher_err(e)}"),
+    }
+
+    let ni: u64 = 0u64
+    while ni < parsed.native_jars_rel.len() {
+        let rel: str = parsed.native_jars_rel[ni].clone()
+        let full_n: str = lp_join_os(libs_dir, rel, os)
+        let before: u64 = missing_jars.len()
+        md_push_jar_checked(full_n, true, mut seen_low, mut classpath, mut native_jars, mut missing_jars)
+        if missing_jars.len() > before {
+            missing_entries.push("libraries/${rel}")
+        }
+        ni += 1u64
+    }
+    let ci: u64 = 0u64
+    while ci < parsed.classpath_rel.len() {
+        let rel: str = parsed.classpath_rel[ci].clone()
+        let is_nat: bool = str_vec_contains(parsed.native_jars_rel, rel)
+        let full_c: str = lp_join_os(libs_dir, rel, os)
+        let before: u64 = missing_jars.len()
+        md_push_jar_checked(full_c, is_nat, mut seen_low, mut classpath, mut native_jars, mut missing_jars)
+        if missing_jars.len() > before {
+            missing_entries.push("libraries/${rel}")
+        }
+        ci += 1u64
+    }
+
+    let client_jar_path: str = lp_join_os(games_root, parsed.client_jar_rel, os)
+    let before_client: u64 = missing_jars.len()
+    md_push_jar_checked(client_jar_path, false, mut seen_low, mut classpath, mut native_jars, mut missing_jars)
+    if missing_jars.len() > before_client {
+        missing_entries.push(parsed.client_jar_rel.clone())
+        warnings.push("Marrow Launcher client JAR missing: ${parsed.client_jar_rel}")
+    }
+
+    let asset_index_path: str = lp_join_os(games_root, parsed.asset_index_rel, os)
+    if !bab_fs_is_file(asset_index_path) {
+        missing_entries.push(parsed.asset_index_rel.clone())
+        warnings.push("Marrow Launcher asset index missing: ${parsed.asset_index_rel}")
+    } else {
+        let idx_json: str = match fs_read_text(asset_index_path) {
+            .Some(txt) => move txt,
+            .None => return .Err("failed to read '${asset_index_path}'"),
+        }
+        let idx_res: Result<(), str> = try {
+            launcher.validate_marrow_games_asset_index(idx_json)?
+            .Ok(())
+        } catch {
+            e => .Err("invalid asset index '${asset_index_path}': ${format_launcher_err(e)}"),
+        }
+        match idx_res {
+            .Ok(()) => (),
+            .Err(msg) => return .Err(move msg),
+        }
+    }
+
+    .Ok(MarrowGamesResolved {
+        games_root: move games_root
+        meta_path: move meta_path
+        meta_found: true
+        assets_dir: move assets_dir
+        asset_index: move parsed.asset_index
+        asset_index_path: move asset_index_path
+        client_jar_path: move client_jar_path
+        main_class: move parsed.main_class
+        lwjgl_version: move parsed.lwjgl_version
+        java_component: move parsed.java_component
+        java_dir_entries: move java_dir_entries
+        classpath: move classpath
+        native_jars: move native_jars
+        missing_jars: move missing_jars
+        missing_entries: move missing_entries
+        warnings: move warnings
+    })
 }
 
 priv fn cmd_launch_plan(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
@@ -527,48 +806,114 @@ priv fn cmd_launch_plan(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs,
         xdg_data_home: move xdg_data_home,
     }
 
-    let probe_root: str = if opts.prism_root.len() > 0u64 {
-        opts.prism_root.clone()
-    } else {
-        launcher.prism_default_root(os, prism_env)
-    }
-    let meta_rel: str = launcher.prism_meta_rel_path("net.minecraft", opts.version)
-    let suggested_lwjgl: str = ""
-    if probe_root.len() > 0u64 && meta_rel.len() > 0u64 {
-        let probe_meta: str = lp_join_os(probe_root, meta_rel, os)
-        if fs_exists(probe_meta) {
-            let meta_json: str = match fs_read_text(probe_meta) {
-                .Some(txt) => move txt,
-                .None => {
-                    cli_err_out(opts.as_json, "failed to read '${probe_meta}'")
-                    return 1u8
-                },
-            }
-            let parsed: launcher.LaunchPlan = try {
-                launcher.parse_minecraft_meta(meta_json, os, host_cpu().launcher_arch())?
-            } catch {
-                e => {
-                    cli_err_out(opts.as_json, "invalid metadata in '${probe_meta}': ${format_launcher_err(e)}")
-                    return 1u8
-                },
-            }
-            suggested_lwjgl = move parsed.lwjgl_version
-        }
-    }
-
-    let report: LaunchPlanReport = match resolve_launch_plan_for_os(
-        opts,
-        os,
-        prism_env,
-        java_home,
-        suggested_lwjgl,
-        false,
-    ) {
-        .Ok { value } => move value,
-        .Err { error } => {
-            cli_err_out(opts.as_json, error)
+    let report: LaunchPlanReport = if opts.marrow_games_root.len() > 0u64 {
+        let abs_gd: str = resolve_abs_path(opts.game_dir)
+        let abs_mg: str = resolve_abs_path(opts.marrow_games_root)
+        if lp_path_is_within(abs_gd, abs_mg, os) {
+            cli_err_out(opts.as_json, "--game-dir must be outside read-only --marrow-games root")
             return 2u8
-        },
+        }
+        let mg: MarrowGamesResolved = match lp_resolve_marrow_games_cache(
+            opts.marrow_games_root,
+            opts.version,
+            os,
+            host_cpu().launcher_arch(),
+        ) {
+            .Ok(v) => move v,
+            .Err(msg) => {
+                cli_err_out(opts.as_json, msg)
+                return 1u8
+            },
+        }
+        let mode: launcher.AudioMode = lp_audio_mode(opts.audio_mode, opts.out_wav)
+        let env: Vec<launcher.EnvVar> = try {
+            launcher.audio_env_vars(mode)?
+        } catch {
+            e => {
+                cli_err_out(opts.as_json, "failed to configure audio environment: ${format_launcher_err(e)}")
+                return 2u8
+            },
+        }
+        let java_candidates: Vec<str> = launcher.marrow_games_java_candidates(
+            mg.games_root,
+            mg.java_component,
+            mg.java_dir_entries.view_of(),
+            os,
+            java_home,
+            "",
+        )
+        let lwjgl_ver: str = if mg.lwjgl_version.len() > 0u64 {
+            mg.lwjgl_version.clone()
+        } else {
+            default_suggested_lwjgl(opts.version)
+        }
+        let ready: bool = mg.meta_found && mg.missing_entries.len() == 0u64 && mg.missing_jars.len() == 0u64
+        LaunchPlanReport {
+            ok: true,
+            version: opts.version.clone(),
+            source: launcher.LAUNCH_SOURCE_MARROW_GAMES,
+            ready: ready,
+            prism_root: "",
+            marrow_games_root: move mg.games_root,
+            meta_path: move mg.meta_path,
+            asset_index: move mg.asset_index,
+            asset_index_path: move mg.asset_index_path,
+            client_jar_path: move mg.client_jar_path,
+            classpath_count: mg.classpath.len(),
+            native_jar_count: mg.native_jars.len(),
+            missing_jars: move mg.missing_jars,
+            missing_entries: move mg.missing_entries,
+            lwjgl_version: move lwjgl_ver,
+            lwjgl_meta_path: "",
+            java_candidates: move java_candidates,
+            audio_mode: opts.audio_mode.clone(),
+            env: move env,
+            options_written: false,
+            game_dir: opts.game_dir.clone(),
+        }
+    } else {
+        let probe_root: str = if opts.prism_root.len() > 0u64 {
+            opts.prism_root.clone()
+        } else {
+            launcher.prism_default_root(os, prism_env)
+        }
+        let meta_rel: str = launcher.prism_meta_rel_path("net.minecraft", opts.version)
+        let suggested_lwjgl: str = ""
+        if probe_root.len() > 0u64 && meta_rel.len() > 0u64 {
+            let probe_meta: str = lp_join_os(probe_root, meta_rel, os)
+            if fs_exists(probe_meta) {
+                let meta_json: str = match fs_read_text(probe_meta) {
+                    .Some(txt) => move txt,
+                    .None => {
+                        cli_err_out(opts.as_json, "failed to read '${probe_meta}'")
+                        return 1u8
+                    },
+                }
+                let parsed: launcher.LaunchPlan = try {
+                    launcher.parse_minecraft_meta(meta_json, os, host_cpu().launcher_arch())?
+                } catch {
+                    e => {
+                        cli_err_out(opts.as_json, "invalid metadata in '${probe_meta}': ${format_launcher_err(e)}")
+                        return 1u8
+                    },
+                }
+                suggested_lwjgl = move parsed.lwjgl_version
+            }
+        }
+        match resolve_launch_plan_for_os(
+            opts,
+            os,
+            prism_env,
+            java_home,
+            suggested_lwjgl,
+            false,
+        ) {
+            .Ok { value } => move value,
+            .Err { error } => {
+                cli_err_out(opts.as_json, error)
+                return 2u8
+            },
+        }
     }
 
     if opts.write_options {

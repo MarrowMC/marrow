@@ -3374,3 +3374,194 @@ test "cli_mc_driver_required_step_fail_fast_and_reload_skip" {
         assert st_m2.aborted_at is .None && pm2 == 0u64 && fm2.len() == 2u64 && sm2 == 0u64
     }
 }
+
+test "cli_issue_2317_marrow_games_cache_and_isolation" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-2317-${std.sys.Clock.now()}")
+        let base_cleanup: str = base.clone()
+        defer { fs_remove_tree_quiet(base_cleanup) }
+
+        let games: str = pjoin(base, "games")
+        let gd: str = pjoin(base, "isolated-gd")
+        let rt: str = pjoin(base, "rt")
+        let _ = fs_mkdir_all(pjoin(games, "versions/26.4.1"))
+        let _ = fs_mkdir_all(pjoin(games, "assets/indexes"))
+        let _ = fs_mkdir_all(pjoin(games, "libraries/com/example/core/1.0"))
+        let _ = fs_mkdir_all(pjoin(games, "libraries/org/lwjgl/lwjgl/3.4.3-mojang"))
+        let _ = fs_mkdir_all(pjoin(games, "java/java-runtime-epsilon-25.0.5/bin"))
+        let _ = fs_mkdir_all(pjoin(games, "profiles/default"))
+        let _ = fs_mkdir_all(rt)
+
+        // Sentinel account/credential files that must never be read, copied, or echoed.
+        let canary: str = "CANARY_SECRET_TOKEN_2317_DO_NOT_LEAK"
+        let _ = fs_write_text(pjoin(games, "accounts.db"), canary)
+        let _ = fs_write_text(pjoin(games, "accounts.json"), "{\"token\":\"${canary}\"}")
+        let _ = fs_write_text(pjoin(games, "profiles/default/secret.txt"), canary)
+
+        let os: launcher.OsKind = host_os()
+        let arch: launcher.ArchKind = host_cpu().launcher_arch()
+        let host_cls: str = match os {
+            .Windows => if arch is .Arm64 { "natives-windows-arm64" } else { "natives-windows" },
+            .Macos => if arch is .Arm64 { "natives-macos-arm64" } else { "natives-macos" },
+            .Linux => if arch is .Arm64 { "natives-linux-arm64" } else { "natives-linux" },
+        }
+        let other_cls: str = match os {
+            .Windows => if arch is .Arm64 { "natives-windows" } else { "natives-windows-arm64" },
+            .Macos => if arch is .Arm64 { "natives-macos" } else { "natives-macos-arm64" },
+            .Linux => if arch is .Arm64 { "natives-linux" } else { "natives-linux-arm64" },
+        }
+        let os_rule: str = match os {
+            .Windows => "windows",
+            .Macos => "osx",
+            .Linux => "linux",
+        }
+        let host_nat_rel: str = "org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-${host_cls}.jar"
+        let other_nat_rel: str = "org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-${other_cls}.jar"
+        let core_rel: str = "com/example/core/1.0/core-1.0.jar"
+        let lw_rel: str = "org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang.jar"
+
+        let manifest: str = std.text.join([
+            "{",
+            "\"id\":\"26.4.1\",",
+            "\"type\":\"release\",",
+            "\"mainClass\":\"net.minecraft.client.main.Main\",",
+            "\"assetIndex\":{\"id\":\"36\"},",
+            "\"downloads\":{\"client\":{}},",
+            "\"javaVersion\":{\"component\":\"java-runtime-epsilon\",\"majorVersion\":25},",
+            "\"libraries\":[",
+            "{\"name\":\"com.example:core:1.0\",\"downloads\":{\"artifact\":{\"path\":\"${core_rel}\"}}},",
+            "{\"name\":\"org.lwjgl:lwjgl:3.4.3-mojang\",\"downloads\":{\"artifact\":{\"path\":\"${lw_rel}\"}}},",
+            "{\"name\":\"org.lwjgl:lwjgl:3.4.3-mojang:${host_cls}\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"${os_rule}\"}}],\"downloads\":{\"artifact\":{\"path\":\"${host_nat_rel}\"}}},",
+            "{\"name\":\"org.lwjgl:lwjgl:3.4.3-mojang:${other_cls}\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"${os_rule}\"}}],\"downloads\":{\"artifact\":{\"path\":\"${other_nat_rel}\"}}}",
+            "]}",
+        ], "")
+        let _ = fs_write_text(pjoin(games, "versions/26.4.1/26.4.1.json"), manifest)
+        let _ = fs_write_text(pjoin(games, "versions/26.4.1/26.4.1.jar"), "PK")
+        let _ = fs_write_text(pjoin(games, "assets/indexes/36.json"), "{\"objects\":{}}")
+        let _ = fs_write_text(pjoin(games, "libraries/${core_rel}"), "PK")
+        let _ = fs_write_text(pjoin(games, "libraries/${lw_rel}"), "PK")
+        let _ = fs_write_text(pjoin(games, "libraries/${host_nat_rel}"), "PK")
+        // Intentionally omit `other_nat_rel` on disk to prove it is never selected!
+
+        let java_bin: str = if is_win() { "java.exe" } else { "java" }
+        let fake_java: str = pjoin(games, "java/java-runtime-epsilon-25.0.5/bin/${java_bin}")
+        let _ = fs_write_text(fake_java, "")
+        let fake_agent: str = pjoin(rt, "marrow-agent-core.jar")
+        let fake_bridge: str = pjoin(rt, "marrow-bridge-core.jar")
+        let fake_dll: str = pjoin(rt, if is_win() { "marrow.dll" } else { "libmarrow.so" })
+        let _ = fs_write_text(fake_agent, "PK")
+        let _ = fs_write_text(fake_bridge, "PK")
+        let _ = fs_write_text(fake_dll, "MZ")
+
+        // 1. Conflict: --prism + --marrow-games (mc-driver) and --prism-root + --marrow-games (launch-plan) -> exit 2 + JSON error
+        assert cmd_mc_driver(["mc-driver", "--prism", games.clone(), "--marrow-games", games.clone(), "--json"]) == 2i32
+        let ce1: str = install_capture_take(out_cap)
+        assert is_valid_json_text(ce1.trim()) && ce1.contains("cannot specify both --prism and --marrow-games")
+        let _ = install_capture_take(err_cap)
+
+        assert cmd_launch_plan(["launch-plan", "--version", "26.4.1", "--game-dir", gd.clone(), "--prism-root", games.clone(), "--marrow-games", games.clone(), "--json"]) == 2u8
+        let ce2: str = install_capture_take(out_cap)
+        assert is_valid_json_text(ce2.trim()) && ce2.contains("\"ok\":false") && ce2.contains("cannot specify both --prism-root and --marrow-games")
+        let _ = install_capture_take(err_cap)
+
+        // 2. --game-dir inside --marrow-games is rejected (keeps cache strictly read-only)
+        assert cmd_launch_plan(["launch-plan", "--version", "26.4.1", "--game-dir", pjoin(games, "gd"), "--marrow-games", games.clone(), "--write-options", "--json"]) == 2u8
+        let ce3: str = install_capture_take(out_cap)
+        assert is_valid_json_text(ce3.trim()) && ce3.contains("outside read-only --marrow-games")
+        assert !fs_exists(pjoin(games, "gd"))
+
+        // 3. Valid launch-plan --marrow-games --write-options --json
+        assert cmd_launch_plan(["launch-plan", "--version", "26.4.1", "--game-dir", gd.clone(), "--marrow-games", games.clone(), "--write-options", "--json"]) == 0u8
+        let lp_js: str = install_capture_take(out_cap)
+        assert is_valid_json_text(lp_js.trim())
+        assert lp_js.contains("\"source\":\"marrow_games\"")
+        assert lp_js.contains("\"ready\":true")
+        assert lp_js.contains("\"classpath_count\":4")
+        assert lp_js.contains("\"native_jar_count\":1")
+        assert lp_js.contains("\"missing_jar_count\":0")
+        assert lp_js.contains("\"missing_entries\":[]")
+        assert lp_js.contains("\"lwjgl_version\":\"3.4.3-mojang\"")
+        assert !lp_js.contains(canary)
+        assert fs_exists(pjoin(gd, "options.txt"))
+        assert !fs_exists(pjoin(games, "options.txt"))
+        assert !fs_exists(pjoin(gd, "accounts.db"))
+        assert !fs_exists(pjoin(gd, "accounts.json"))
+
+        // 4. Valid mc-driver --marrow-games --dry-run --json (chooses only host native classifier)
+        assert cmd_mc_driver([
+            "mc-driver", "--mc", "26.4.1", "--marrow-games", games.clone(),
+            "--agent-jar", fake_agent.clone(), "--dll", fake_dll.clone(), "--java", fake_java.clone(),
+            "--dry-run", "--json",
+        ]) == 0i32
+        let md_js: str = install_capture_take(out_cap)
+        assert is_valid_json_text(md_js.trim())
+        assert md_js.contains("ready=true, source=marrow_games, cp=4, native_jars=1, missing_jars=0, missing_entries=0")
+        assert md_js.contains("\"source\":\"marrow_games\"")
+        assert md_js.contains("\"missing_jars\":[]")
+        assert md_js.contains("\"missing_entries\":[]")
+        assert !md_js.contains(other_cls)
+        assert !md_js.contains(canary)
+
+        // 5. Missing library names exact cache entry, sets ready=false, and fails live launch BEFORE starting Java
+        let _ = try { std.sys.Fs.remove(pjoin(games, "libraries/${core_rel}"))? } catch { std.sys.IoError { .. } => () }
+        assert cmd_mc_driver([
+            "mc-driver", "--mc", "26.4.1", "--marrow-games", games.clone(),
+            "--agent-jar", fake_agent.clone(), "--dll", fake_dll.clone(), "--java", fake_java.clone(),
+            "--dry-run", "--json",
+        ]) == 0i32
+        let miss_dry: str = install_capture_take(out_cap)
+        assert miss_dry.contains("ready=false")
+        assert miss_dry.contains("libraries/${core_rel}")
+        assert miss_dry.contains("\"missing_jar_count\":1")
+
+        // Live launch with non-executable empty fake_java fails cleanly on missing cache entry (never invokes Java).
+        assert cmd_mc_driver([
+            "mc-driver", "--mc", "26.4.1", "--marrow-games", games.clone(),
+            "--agent-jar", fake_agent.clone(), "--dll", fake_dll.clone(), "--java", fake_java.clone(),
+            "--json",
+        ]) == 1i32
+        let miss_live: str = install_capture_take(out_cap)
+        assert miss_live.contains("missing 1 cache entries (libraries/${core_rel})")
+
+        // Restore core lib; test missing client JAR and missing asset index
+        let _ = fs_write_text(pjoin(games, "libraries/${core_rel}"), "PK")
+        let _ = try { std.sys.Fs.remove(pjoin(games, "versions/26.4.1/26.4.1.jar"))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.remove(pjoin(games, "assets/indexes/36.json"))? } catch { std.sys.IoError { .. } => () }
+        assert cmd_launch_plan(["launch-plan", "--version", "26.4.1", "--game-dir", gd.clone(), "--marrow-games", games.clone(), "--json"]) == 0u8
+        let miss_ca: str = install_capture_take(out_cap)
+        assert miss_ca.contains("\"ready\":false")
+        assert miss_ca.contains("versions/26.4.1/26.4.1.jar")
+        assert miss_ca.contains("assets/indexes/36.json")
+
+        // 6. Path-traversal manifest fails closed on both launch-plan and mc-driver
+        let evil: str = "{\"id\":\"26.4.1\",\"mainClass\":\"net.minecraft.client.main.Main\",\"assetIndex\":{\"id\":\"36\"},\"downloads\":{\"client\":{}},\"libraries\":[{\"name\":\"a:b:1\",\"downloads\":{\"artifact\":{\"path\":\"../accounts.db\"}}}]}"
+        let _ = fs_write_text(pjoin(games, "versions/26.4.1/26.4.1.json"), evil)
+        assert cmd_launch_plan(["launch-plan", "--version", "26.4.1", "--game-dir", gd.clone(), "--marrow-games", games.clone(), "--json"]) == 1u8
+        let ev1: str = install_capture_take(out_cap)
+        assert is_valid_json_text(ev1.trim()) && ev1.contains("\"ok\":false") && !ev1.contains(canary)
+
+        assert cmd_mc_driver(["mc-driver", "--mc", "26.4.1", "--marrow-games", games.clone(), "--dry-run", "--json"]) == 2i32
+        let ev2: str = install_capture_take(out_cap)
+        assert is_valid_json_text(ev2.trim()) && ev2.contains("invalid Marrow Launcher version manifest") && !ev2.contains(canary)
+
+        // 7. --help mentions --marrow-games
+        assert cmd_launch_plan(["launch-plan", "--help"]) == 0u8
+        assert install_capture_take(out_cap).contains("--marrow-games")
+        assert cmd_mc_driver(["mc-driver", "--help"]) == 0i32
+        assert install_capture_take(out_cap).contains("--marrow-games")
+    }
+}

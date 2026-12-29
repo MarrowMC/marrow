@@ -1,0 +1,169 @@
+namespace launcher
+
+priv fn mg_sample_26_4_1_json() -> str {
+    std.text.join([
+        "{",
+        "\"id\":\"26.4.1\",",
+        "\"type\":\"release\",",
+        "\"mainClass\":\"net.minecraft.client.main.Main\",",
+        "\"assetIndex\":{\"id\":\"36\",\"sha1\":\"0123456789abcdef0123456789abcdef01234567\",\"size\":128},",
+        "\"downloads\":{\"client\":{\"sha1\":\"0123456789abcdef0123456789abcdef01234567\",\"size\":1024}},",
+        "\"javaVersion\":{\"component\":\"java-runtime-epsilon\",\"majorVersion\":25},",
+        "\"libraries\":[",
+        "{\"name\":\"com.google.guava:guava:33.3.1-jre\",\"downloads\":{\"artifact\":{\"path\":\"com/google/guava/guava/33.3.1-jre/guava-33.3.1-jre.jar\"}}},",
+        "{\"name\":\"org.lwjgl:lwjgl:3.4.3-mojang\",\"downloads\":{\"artifact\":{\"path\":\"org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang.jar\"}}},",
+        "{\"name\":\"org.lwjgl:lwjgl:3.4.3-mojang:natives-windows\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"windows\"}}],\"downloads\":{\"artifact\":{\"path\":\"org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-natives-windows.jar\"}}},",
+        "{\"name\":\"org.lwjgl:lwjgl:3.4.3-mojang:natives-windows-arm64\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"windows\"}}],\"downloads\":{\"artifact\":{\"path\":\"org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-natives-windows-arm64.jar\"}}},",
+        "{\"name\":\"org.lwjgl:lwjgl:3.4.3-mojang:natives-windows-x86\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"windows\"}}],\"downloads\":{\"artifact\":{\"path\":\"org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-natives-windows-x86.jar\"}}},",
+        "{\"name\":\"org.lwjgl:lwjgl:3.4.3-mojang:natives-macos\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"osx\"}}],\"downloads\":{\"artifact\":{\"path\":\"org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-natives-macos.jar\"}}},",
+        "{\"name\":\"org.lwjgl:lwjgl:3.4.3-mojang:natives-macos-arm64\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"osx\"}}],\"downloads\":{\"artifact\":{\"path\":\"org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-natives-macos-arm64.jar\"}}},",
+        "{\"name\":\"org.lwjgl:lwjgl:3.4.3-mojang:natives-linux\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"linux\"}}],\"downloads\":{\"artifact\":{\"path\":\"org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-natives-linux.jar\"}}},",
+        "{\"name\":\"org.lwjgl:lwjgl:3.4.3-mojang:natives-linux-arm64\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"linux\"}}],\"downloads\":{\"artifact\":{\"path\":\"org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-natives-linux-arm64.jar\"}}},",
+        "{\"name\":\"io.netty:netty-transport-native-epoll:4.2.0:linux-x86_64\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"linux\"}}],\"downloads\":{\"artifact\":{\"path\":\"io/netty/netty-transport-native-epoll/4.2.0/netty-transport-native-epoll-4.2.0-linux-x86_64.jar\"}}},",
+        "{\"name\":\"io.netty:netty-transport-native-epoll:4.2.0:linux-aarch_64\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"linux\"}}],\"downloads\":{\"artifact\":{\"path\":\"io/netty/netty-transport-native-epoll/4.2.0/netty-transport-native-epoll-4.2.0-linux-aarch_64.jar\"}}},",
+        "{\"name\":\"ca.weblite:java-objc-bridge:1.1\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"osx\"}}],\"downloads\":{\"artifact\":{\"path\":\"ca/weblite/java-objc-bridge/1.1/java-objc-bridge-1.1.jar\"}}},",
+        "{\"name\":\"com.example:non-osx:1.0\",\"rules\":[{\"action\":\"allow\"},{\"action\":\"disallow\",\"os\":{\"name\":\"osx\"}}],\"downloads\":{\"artifact\":{\"path\":\"com/example/non-osx/1.0/non-osx-1.0.jar\"}}},",
+        "{\"name\":\"com.example:arm-only:1.0\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"linux\",\"arch\":\"arm64\"}}],\"downloads\":{\"artifact\":{\"path\":\"com/example/arm-only/1.0/arm-only-1.0.jar\"}}},",
+        "{\"name\":\"com.example:x64-only:1.0\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"windows\",\"arch\":\"x86_64\"}}],\"downloads\":{\"artifact\":{\"path\":\"com/example/x64-only/1.0/x64-only-1.0.jar\"}}}",
+        "]}",
+    ], "")
+}
+
+test "marrow_games_valid_26_4_1_and_platform_rules" {
+    let js: str = mg_sample_26_4_1_json()
+
+    // Windows x86_64
+    let win: MarrowGamesPlan = parse_marrow_games_version(js, "26.4.1", .Windows, .X64)?
+    assert win.mc_version == "26.4.1"
+    assert win.main_class == "net.minecraft.client.main.Main"
+    assert win.asset_index == "36"
+    assert win.asset_index_rel == "assets/indexes/36.json"
+    assert win.client_jar_rel == "versions/26.4.1/26.4.1.jar"
+    assert win.lwjgl_version == "3.4.3-mojang"
+    assert win.java_component == "java-runtime-epsilon"
+    assert win.java_major == 25u32
+    assert win.native_jars_rel.len() == 1u64
+    assert win.native_jars_rel[0u64] == "org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-natives-windows.jar"
+    assert vec_contains_str(win.classpath_rel.view_of(), "com/example/non-osx/1.0/non-osx-1.0.jar")
+    assert vec_contains_str(win.classpath_rel.view_of(), "com/example/x64-only/1.0/x64-only-1.0.jar")
+    assert !vec_contains_str(win.classpath_rel.view_of(), "ca/weblite/java-objc-bridge/1.1/java-objc-bridge-1.1.jar")
+    assert !vec_contains_str(win.classpath_rel.view_of(), "com/example/arm-only/1.0/arm-only-1.0.jar")
+    assert !vec_contains_str(win.classpath_rel.view_of(), "org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-natives-windows-arm64.jar")
+    assert !vec_contains_str(win.classpath_rel.view_of(), "org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-natives-windows-x86.jar")
+
+    // macOS arm64: base os.name="osx" matches arm64, and only natives-macos-arm64 is chosen.
+    let mac_arm: MarrowGamesPlan = parse_marrow_games_version(js, "26.4.1", .Macos, .Arm64)?
+    assert mac_arm.native_jars_rel.len() == 1u64
+    assert mac_arm.native_jars_rel[0u64] == "org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-natives-macos-arm64.jar"
+    assert !vec_contains_str(mac_arm.classpath_rel.view_of(), "org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-natives-macos.jar")
+    assert vec_contains_str(mac_arm.classpath_rel.view_of(), "ca/weblite/java-objc-bridge/1.1/java-objc-bridge-1.1.jar")
+    assert !vec_contains_str(mac_arm.classpath_rel.view_of(), "com/example/non-osx/1.0/non-osx-1.0.jar")
+
+    // macOS x86_64: only natives-macos is chosen.
+    let mac_x64: MarrowGamesPlan = parse_marrow_games_version(js, "26.4.1", .Macos, .X64)?
+    assert mac_x64.native_jars_rel.len() == 1u64
+    assert mac_x64.native_jars_rel[0u64] == "org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-natives-macos.jar"
+    assert !vec_contains_str(mac_x64.classpath_rel.view_of(), "org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-natives-macos-arm64.jar")
+
+    // Linux x86_64: natives-linux + netty linux-x86_64 (no aarch_64, no arm-only).
+    let lin_x64: MarrowGamesPlan = parse_marrow_games_version(js, "26.4.1", .Linux, .X64)?
+    assert lin_x64.native_jars_rel.len() == 1u64
+    assert lin_x64.native_jars_rel[0u64] == "org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-natives-linux.jar"
+    assert vec_contains_str(lin_x64.classpath_rel.view_of(), "io/netty/netty-transport-native-epoll/4.2.0/netty-transport-native-epoll-4.2.0-linux-x86_64.jar")
+    assert !vec_contains_str(lin_x64.classpath_rel.view_of(), "io/netty/netty-transport-native-epoll/4.2.0/netty-transport-native-epoll-4.2.0-linux-aarch_64.jar")
+    assert !vec_contains_str(lin_x64.classpath_rel.view_of(), "com/example/arm-only/1.0/arm-only-1.0.jar")
+
+    // Linux arm64: natives-linux-arm64 + netty linux-aarch_64 + arm-only.
+    let lin_arm: MarrowGamesPlan = parse_marrow_games_version(js, "26.4.1", .Linux, .Arm64)?
+    assert lin_arm.native_jars_rel.len() == 1u64
+    assert lin_arm.native_jars_rel[0u64] == "org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang-natives-linux-arm64.jar"
+    assert vec_contains_str(lin_arm.classpath_rel.view_of(), "io/netty/netty-transport-native-epoll/4.2.0/netty-transport-native-epoll-4.2.0-linux-aarch_64.jar")
+    assert !vec_contains_str(lin_arm.classpath_rel.view_of(), "io/netty/netty-transport-native-epoll/4.2.0/netty-transport-native-epoll-4.2.0-linux-x86_64.jar")
+    assert vec_contains_str(lin_arm.classpath_rel.view_of(), "com/example/arm-only/1.0/arm-only-1.0.jar")
+}
+
+test "marrow_games_legacy_classifiers_and_arch_placeholder" {
+    let js: str = std.text.join([
+        "{",
+        "\"id\":\"26.4.1\",",
+        "\"mainClass\":\"net.minecraft.client.main.Main\",",
+        "\"assetIndex\":{\"id\":\"36\"},",
+        "\"downloads\":{\"client\":{}},",
+        "\"libraries\":[{",
+        "\"name\":\"com.example:nat:1.0\",",
+        "\"natives\":{\"windows\":\"natives-windows-$${arch}\",\"linux\":\"natives-linux\"},",
+        "\"downloads\":{\"classifiers\":{",
+        "\"natives-windows-64\":{\"path\":\"com/example/nat/1.0/nat-1.0-natives-windows-64.jar\"},",
+        "\"natives-linux\":{\"path\":\"com/example/nat/1.0/nat-1.0-natives-linux.jar\"}",
+        "}}}]}",
+    ], "")
+    let win: MarrowGamesPlan = parse_marrow_games_version(js, "26.4.1", .Windows, .X64)?
+    assert win.native_jars_rel.len() == 1u64
+    assert win.native_jars_rel[0u64] == "com/example/nat/1.0/nat-1.0-natives-windows-64.jar"
+    assert win.classpath_rel.len() == 1u64
+}
+
+test "marrow_games_rejects_traversal_and_malformed_manifests" {
+    let bad_paths: [str; 10] = [
+        "../escape.jar",
+        "a/../../escape.jar",
+        "/abs/path.jar",
+        "a\\\\b.jar",
+        "C:/evil.jar",
+        "a:b/c.jar",
+        "a/b.jar\\u0000",
+        "a/b/",
+        "a/./b.jar",
+        "a/b;c.jar",
+    ]
+    for bp in bad_paths {
+        // Allowed artifact path
+        let j1: str = "{\"id\":\"26.4.1\",\"mainClass\":\"net.minecraft.client.main.Main\",\"assetIndex\":{\"id\":\"36\"},\"downloads\":{\"client\":{}},\"libraries\":[{\"name\":\"a:b:1\",\"downloads\":{\"artifact\":{\"path\":\"${bp}\"}}}]}";
+        assert (try parse_marrow_games_version(j1, "26.4.1", .Linux, .X64)) is .Err
+        // Disallowed artifact path must still fail closed
+        let j2: str = "{\"id\":\"26.4.1\",\"mainClass\":\"net.minecraft.client.main.Main\",\"assetIndex\":{\"id\":\"36\"},\"downloads\":{\"client\":{}},\"libraries\":[{\"name\":\"a:b:1\",\"rules\":[{\"action\":\"disallow\"}],\"downloads\":{\"artifact\":{\"path\":\"${bp}\"}}}]}";
+        assert (try parse_marrow_games_version(j2, "26.4.1", .Linux, .X64)) is .Err
+        // Non-host classifier path must still fail closed
+        let j3: str = "{\"id\":\"26.4.1\",\"mainClass\":\"net.minecraft.client.main.Main\",\"assetIndex\":{\"id\":\"36\"},\"downloads\":{\"client\":{}},\"libraries\":[{\"name\":\"a:b:1\",\"downloads\":{\"classifiers\":{\"natives-osx\":{\"path\":\"${bp}\"}}}}]}";
+        assert (try parse_marrow_games_version(j3, "26.4.1", .Linux, .X64)) is .Err
+    }
+
+    let bad_ids: [str; 7] = ["", ".", "..", "../36", "36/evil", "36\\\\evil", "C:36"]
+    for bi in bad_ids {
+        let ja: str = "{\"id\":\"26.4.1\",\"mainClass\":\"net.minecraft.client.main.Main\",\"assetIndex\":{\"id\":\"${bi}\"},\"downloads\":{\"client\":{}},\"libraries\":[]}"
+        assert (try parse_marrow_games_version(ja, "26.4.1", .Linux, .X64)) is .Err
+        assert marrow_games_asset_index_rel(bi).len() == 0u64
+        assert marrow_games_version_json_rel(bi).len() == 0u64
+        assert marrow_games_client_jar_rel(bi).len() == 0u64
+    }
+
+    // Version mismatch, missing downloads.client, missing libraries, invalid rule action, trailing token
+    let base_ok: str = "{\"id\":\"26.4.1\",\"mainClass\":\"net.minecraft.client.main.Main\",\"assetIndex\":{\"id\":\"36\"},\"downloads\":{\"client\":{}},\"libraries\":[]}"
+    assert (try parse_marrow_games_version(base_ok, "26.1.2", .Linux, .X64)) is .Err
+    assert (try parse_marrow_games_version("${base_ok} {}", "26.4.1", .Linux, .X64)) is .Err
+    assert (try parse_marrow_games_version("{\"id\":\"26.4.1\",\"mainClass\":\"net.minecraft.client.main.Main\",\"assetIndex\":{\"id\":\"36\"},\"downloads\":{},\"libraries\":[]}", "26.4.1", .Linux, .X64)) is .Err
+    assert (try parse_marrow_games_version("{\"id\":\"26.4.1\",\"mainClass\":\"net.minecraft.client.main.Main\",\"assetIndex\":{\"id\":\"36\"},\"downloads\":{\"client\":{}}}", "26.4.1", .Linux, .X64)) is .Err
+    assert (try parse_marrow_games_version("{\"id\":\"26.4.1\",\"mainClass\":\"net.minecraft.client.main.Main\",\"assetIndex\":{\"id\":\"36\"},\"downloads\":{\"client\":{}},\"libraries\":[{\"name\":\"a:b:1\",\"rules\":[{\"action\":\"maybe\"}],\"downloads\":{\"artifact\":{\"path\":\"a/b/1/b-1.jar\"}}}]}", "26.4.1", .Linux, .X64)) is .Err
+    assert (try parse_marrow_games_version("{\"id\":\"26.4.1\",\"mainClass\":\"net.minecraft.client.main.Main\",\"assetIndex\":{\"id\":\"36\"},\"downloads\":{\"client\":{}},\"javaVersion\":{\"component\":\"../jdk\",\"majorVersion\":25},\"libraries\":[]}", "26.4.1", .Linux, .X64)) is .Err
+
+    // Asset index validation
+    assert (try validate_marrow_games_asset_index("{\"objects\":{}}")) is .Ok
+    assert (try validate_marrow_games_asset_index("{}")) is .Err
+    assert (try validate_marrow_games_asset_index("{\"objects\":[]}")) is .Err
+    assert (try validate_marrow_games_asset_index("{\"objects\":{}} trailing")) is .Err
+}
+
+test "marrow_games_java_candidates_ordering_and_safety" {
+    let entries: [str; 4] = ["../evil", "temurin-25", "java-runtime-epsilon-25.0.5", "bad/dir"]
+    let mac: Vec<str> = marrow_games_java_candidates("/games", "java-runtime-epsilon", entries, .Macos, "/opt/jdk25", "")
+    assert mac.len() >= 4u64
+    assert mac[0u64] == "/games/java/java-runtime-epsilon-25.0.5/jre.bundle/Contents/Home/bin/java"
+    assert mac[mac.len() - 1u64] == "/opt/jdk25/bin/java"
+    for c in mac {
+        assert !c.contains("evil") && !c.contains("bad/dir")
+    }
+    let win: Vec<str> = marrow_games_java_candidates("C:\\games", "java-runtime-epsilon", ["java-runtime-epsilon-25.0.1"], .Windows, "", "C:\\custom\\javaw.exe")
+    assert win[0u64] == "C:\\custom\\javaw.exe"
+    assert win[1u64] == "C:\\games\\java\\java-runtime-epsilon-25.0.1\\bin\\java.exe"
+    assert win[2u64] == "C:\\games\\java\\java-runtime-epsilon-25.0.1\\bin\\javaw.exe"
+}
