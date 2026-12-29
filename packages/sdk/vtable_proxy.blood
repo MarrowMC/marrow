@@ -5967,6 +5967,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return 0u32
         }
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return 0u32 }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return 0u32 }
             let owner: u32 = st.active_mod_slot.to_u32()
             let (id, _aligned): (u32, u32) = SimGpuStreamState.create_ubo(mut st.gpu_stream, owner, size_bytes, true)
             id
@@ -5977,6 +5979,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return false
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
             let owner: u32 = st.active_mod_slot.to_u32()
             SimGpuStreamState.write_ubo(mut st.gpu_stream, owner, ubo_id, offset, data)
         })
@@ -5986,6 +5990,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return false
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
             let owner: u32 = st.active_mod_slot.to_u32()
             let ok: bool = SimGpuStreamState.destroy_ubo(mut st.gpu_stream, owner, ubo_id)
             if ok {
@@ -5998,6 +6004,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn post_pass_ex(priority: i32, blend: u8, reads_depth: bool, frag_spv: [u8], push_bytes: [u8], bindings: [GpuBinding]) -> u32 {
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return 0u32 }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return 0u32 }
             let owner: u32 = st.active_mod_slot.to_u32()
             let (id, _is_new, _layout): (u32, bool, u8) = sim_gpu_push_post_pass_ex(
                 mut st, owner, priority, blend, reads_depth, frag_spv, push_bytes, bindings,

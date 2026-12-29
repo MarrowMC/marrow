@@ -616,3 +616,62 @@ test "issue_1819_post_pass_final_sim_host_and_depth_rejection" {
         assert Gpu.post_pass_final(0i32, 0u8, spv, [], []) == 0u32
     }
 }
+
+test "issue_2446_sim_ubo_and_post_pass_ex_deny_server_and_no_gpu" {
+    let spv: [u8; 20] = [
+        3u8, 2u8, 35u8, 7u8, 0u8, 0u8, 1u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8,
+    ]
+    let s = sim_new()
+    defer sim_close(move s)
+
+    let live_ubo: u32 = provide { SimHost(s) } {
+        let h: u32 = Gpu.ubo_create(32u32)
+        assert h != 0u32
+        assert Gpu.ubo_write(h, 0u32, [1u8, 2u8, 3u8, 4u8])
+        assert Gpu.post_pass_ex(0i32, 0u8, false, spv, [], [gpu_bind_ubo(3u8, h)]) != 0u32
+        h
+    }
+    let passes_before: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.vfx.post_passes.len()
+    })
+    let ubos_before: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.gpu_stream.ubos.len()
+    })
+
+    // 1. Server domain denies all four methods without mutating state.
+    sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+    provide { SimHost(s) } {
+        assert Gpu.ubo_create(32u32) == 0u32
+        assert !Gpu.ubo_write(live_ubo, 0u32, [9u8])
+        assert Gpu.post_pass_ex(0i32, 0u8, false, spv, [], [gpu_bind_ubo(3u8, live_ubo)]) == 0u32
+        assert !Gpu.ubo_destroy(live_ubo)
+    }
+
+    // 2. Missing SVC_BIT_GPU on client domain denies all four methods without mutating state.
+    let saved_caps: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.active_state_domain = STATE_DOMAIN_CLIENT
+        let prev: u64 = st.host_caps_mask
+        st.host_caps_mask = prev & (~abi_vtable.SVC_BIT_GPU)
+        prev
+    })
+    provide { SimHost(s) } {
+        assert Gpu.ubo_create(32u32) == 0u32
+        assert !Gpu.ubo_write(live_ubo, 0u32, [9u8])
+        assert Gpu.post_pass_ex(0i32, 0u8, false, spv, [], [gpu_bind_ubo(3u8, live_ubo)]) == 0u32
+        assert !Gpu.ubo_destroy(live_ubo)
+    }
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.vfx.post_passes.len() == passes_before
+        assert st.gpu_stream.ubos.len() == ubos_before
+        st.host_caps_mask = saved_caps
+    })
+
+    // 3. Restoring client + SVC_BIT_GPU keeps the original UBO alive and usable.
+    provide { SimHost(s) } {
+        assert Gpu.ubo_write(live_ubo, 4u32, [5u8])
+        assert Gpu.ubo_destroy(live_ubo)
+    }
+}
