@@ -142,6 +142,17 @@ public final class ChunkIngestQueue {
     @FunctionalInterface
     public interface ForcedColumnPredicate {
         boolean isForced(int dim, int cx, int cz);
+
+        /**
+         * Optional immutable equality token describing this predicate's complete coverage state.
+         * When non-null (or when the predicate itself is {@code null}), {@link ChunkIngestQueue}
+         * skips re-scanning an unchanged full mirror after a no-progress idle drain while the token
+         * equals the previous drain's token. Returning {@code null} (the default) treats the
+         * predicate as externally mutable and always re-evaluates it.
+         */
+        default Object cacheKey() {
+            return null;
+        }
     }
 
     private final int maxPendingSections;
@@ -172,6 +183,15 @@ public final class ChunkIngestQueue {
     private long overflowedUnloads;
     private long evictedColumns;
     private long deferredEvents;
+    private long reconcileStateGen;
+    private boolean noProgressValid;
+    private long noProgressGen;
+    private int noProgressPendingUnloads;
+    private boolean noProgressForcedNull;
+    private Object noProgressForcedKey;
+    private int[] noProgressAnchorDim = EMPTY_INTS;
+    private int[] noProgressAnchorX = EMPTY_INTS;
+    private int[] noProgressAnchorZ = EMPTY_INTS;
 
     /** Creates a queue with default bounds. */
     public ChunkIngestQueue() {
@@ -596,8 +616,30 @@ public final class ChunkIngestQueue {
         int cancelled = cancelPendingSectionsLocked(col, range);
         if (deferredColumns.add(col)) {
             deferredEvents++;
+            reconcileStateGen++;
         }
         return cancelled;
+    }
+
+    private void clearNoProgressCacheLocked() {
+        noProgressValid = false;
+        noProgressForcedKey = null;
+        noProgressAnchorDim = EMPTY_INTS;
+        noProgressAnchorX = EMPTY_INTS;
+        noProgressAnchorZ = EMPTY_INTS;
+    }
+
+    private void recordNoProgressLocked(
+        int[] anchorDim, int[] anchorX, int[] anchorZ, boolean forcedNull, Object forcedKey
+    ) {
+        noProgressValid = true;
+        noProgressGen = reconcileStateGen;
+        noProgressPendingUnloads = pendingUnloads.size();
+        noProgressForcedNull = forcedNull;
+        noProgressForcedKey = forcedKey;
+        noProgressAnchorDim = anchorDim;
+        noProgressAnchorX = anchorX;
+        noProgressAnchorZ = anchorZ;
     }
 
     private void queueColumnSectionsLocked(ColumnKey col, long range) {
@@ -991,6 +1033,20 @@ public final class ChunkIngestQueue {
             || pendingPriority.size() >= maxSections) {
             return null;
         }
+        final boolean idlePending = pendingPriority.isEmpty() && pendingLoads.isEmpty();
+        final Object forcedKey = (idlePending && forced != null) ? forced.cacheKey() : null;
+        final boolean cacheable = idlePending && (forced == null || forcedKey != null);
+        if (cacheable
+            && noProgressValid
+            && noProgressGen == reconcileStateGen
+            && pendingUnloads.size() >= noProgressPendingUnloads
+            && (forced == null ? noProgressForcedNull : (!noProgressForcedNull && forcedKey.equals(noProgressForcedKey)))
+            && Arrays.equals(anchorDim, noProgressAnchorDim)
+            && Arrays.equals(anchorX, noProgressAnchorX)
+            && Arrays.equals(anchorZ, noProgressAnchorZ)) {
+            return null;
+        }
+        final long startGen = reconcileStateGen;
         long inFlightNewSecs = 0L;
         if (!pendingPerColumn.isEmpty()) {
             for (ColumnKey ck : pendingPerColumn.keySet()) {
@@ -1010,6 +1066,7 @@ public final class ChunkIngestQueue {
                 Long range = loadedColumns.get(best);
                 if (range == null) {
                     deferredColumns.remove(best);
+                    reconcileStateGen++;
                     continue;
                 }
                 int dSecs = sectionCount(range);
@@ -1020,12 +1077,16 @@ public final class ChunkIngestQueue {
                 long projected = (long) emittedSections + inFlightNewSecs + dSecs;
                 if (projected <= maxMirrorSections) {
                     deferredColumns.remove(best);
+                    reconcileStateGen++;
                     queueColumnSectionsLocked(best, range);
                     inFlightNewSecs += dSecs;
                     admittedSecs += dSecs;
                 } else {
                     break;
                 }
+            }
+            if (admittedSecs == 0 && cacheable && reconcileStateGen == startGen && !deferredColumns.isEmpty()) {
+                recordNoProgressLocked(anchorDim, anchorX, anchorZ, true, null);
             }
             return null;
         }
@@ -1038,6 +1099,7 @@ public final class ChunkIngestQueue {
             Long range = loadedColumns.get(cand);
             if (range == null) {
                 it.remove();
+                reconcileStateGen++;
                 continue;
             }
             int dSecs = sectionCount(range);
@@ -1088,6 +1150,7 @@ public final class ChunkIngestQueue {
             long projected = (long) emittedSections + inFlightNewSecs + dSecs;
             if (projected <= maxMirrorSections) {
                 deferredColumns.remove(best);
+                reconcileStateGen++;
                 queueColumnSectionsLocked(best, range);
                 inFlightNewSecs += dSecs;
                 admittedSecs += dSecs;
@@ -1135,12 +1198,16 @@ public final class ChunkIngestQueue {
                     }
                 }
                 deferredColumns.remove(best);
+                reconcileStateGen++;
                 queueColumnSectionsLocked(best, range);
                 inFlightNewSecs += dSecs;
                 admittedSecs += dSecs;
             } else {
                 break;
             }
+        }
+        if (admittedSecs == 0 && cacheable && reconcileStateGen == startGen && !deferredColumns.isEmpty()) {
+            recordNoProgressLocked(anchorDim, anchorX, anchorZ, forced == null, forcedKey);
         }
         return victimCache;
     }
@@ -1203,6 +1270,7 @@ public final class ChunkIngestQueue {
         boolean sameRange = prevRange != null && prevRange.longValue() == range;
         if (!sameRange) {
             loadedColumns.put(col, range);
+            reconcileStateGen++;
             loadedSections += newSecs - (prevRange != null ? sectionCount(prevRange) : 0);
             if (prevRange != null && !fullBlockLoadColumns.isEmpty()) {
                 fullBlockLoadColumns.remove(col);
@@ -1244,7 +1312,9 @@ public final class ChunkIngestQueue {
             && newSecs <= maxPendingSections && newSecs <= maxMirrorSections) {
             // Keep overflowed new columns in the deferred set so they are re-queued once the burst
             // drains (for example when teleporting at RD 32 before the prior view finishes).
-            deferredColumns.add(col);
+            if (deferredColumns.add(col)) {
+                reconcileStateGen++;
+            }
         }
         return allQueued;
     }
@@ -1355,6 +1425,9 @@ public final class ChunkIngestQueue {
             fullBlockLoadColumns.remove(col);
         }
         boolean wasDeferred = deferredColumns.remove(col);
+        if (range != null || wasDeferred) {
+            reconcileStateGen++;
+        }
         if (range != null) {
             loadedSections -= sectionCount(range);
             Integer pend = pendingPerColumn.get(col);
@@ -1378,6 +1451,7 @@ public final class ChunkIngestQueue {
         Integer prevEmitted = emittedColumns.remove(col);
         if (prevEmitted != null) {
             emittedSections -= prevEmitted;
+            reconcileStateGen++;
             addPendingUnloadLocked(col);
         }
     }
@@ -1532,7 +1606,7 @@ public final class ChunkIngestQueue {
                 }
                 Long range = loadedColumns.remove(col);
                 fullBlockLoadColumns.remove(col);
-                deferredColumns.remove(col);
+                boolean wasDef = deferredColumns.remove(col);
                 transientColumns.remove(col);
                 if (range != null) {
                     loadedSections -= sectionCount(range);
@@ -1541,6 +1615,9 @@ public final class ChunkIngestQueue {
                 Integer prevEmitted = emittedColumns.remove(col);
                 if (prevEmitted != null) {
                     emittedSections -= prevEmitted;
+                }
+                if (range != null || wasDef || prevEmitted != null) {
+                    reconcileStateGen++;
                 }
                 needUnload = anyWritten || prevEmitted != null;
                 if (needUnload) {
@@ -1606,6 +1683,8 @@ public final class ChunkIngestQueue {
         }
         emittedColumns.clear();
         emittedSections = 0;
+        reconcileStateGen++;
+        clearNoProgressCacheLocked();
     }
 
     /**
@@ -1630,6 +1709,8 @@ public final class ChunkIngestQueue {
         emittedSections = 0;
         evictedColumns = 0L;
         deferredEvents = 0L;
+        reconcileStateGen++;
+        clearNoProgressCacheLocked();
     }
 
     /**
@@ -1699,6 +1780,7 @@ public final class ChunkIngestQueue {
                 Long prevRange = loadedColumns.putIfAbsent(col, range);
                 if (prevRange == null) {
                     loadedSections += colSecs;
+                    reconcileStateGen++;
                 }
             }
             for (int sy = minSy; sy <= maxSy; sy++) {
@@ -1729,7 +1811,9 @@ public final class ChunkIngestQueue {
                             int curSecs = sectionCount(curRange);
                             Integer prev = emittedColumns.put(col, curSecs);
                             emittedSections += prev == null ? curSecs : (curSecs - prev);
-                            deferredColumns.remove(col);
+                            if (deferredColumns.remove(col) || prev == null || prev != curSecs) {
+                                reconcileStateGen++;
+                            }
                         } else {
                             addPendingUnloadLocked(col);
                         }
@@ -1899,7 +1983,9 @@ public final class ChunkIngestQueue {
                     int curSecs = sectionCount(curRange);
                     Integer prev = emittedColumns.put(col, curSecs);
                     emittedSections += prev == null ? curSecs : (curSecs - prev);
-                    deferredColumns.remove(col);
+                    if (deferredColumns.remove(col) || prev == null || prev != curSecs) {
+                        reconcileStateGen++;
+                    }
                 } else {
                     addPendingUnloadLocked(col);
                 }
@@ -2151,6 +2237,7 @@ public final class ChunkIngestQueue {
                                 Integer vSecs = emittedColumns.remove(v);
                                 if (vSecs != null) {
                                     emittedSections -= vSecs;
+                                    reconcileStateGen++;
                                     Long vRange = loadedColumns.get(v);
                                     if (vRange != null) {
                                         cancelPendingSectionsLocked(v, vRange);
@@ -2180,7 +2267,9 @@ public final class ChunkIngestQueue {
                             int curSecs = sectionCount(curRange);
                             Integer prev = emittedColumns.put(col, curSecs);
                             emittedSections += prev == null ? curSecs : (curSecs - prev);
-                            deferredColumns.remove(col);
+                            if (deferredColumns.remove(col) || prev == null || prev != curSecs) {
+                                reconcileStateGen++;
+                            }
                             if (prev == null && victimCache != null) {
                                 if (!haveColRank) {
                                     colForced = isForcedColumn(forced, col);
@@ -2192,6 +2281,7 @@ public final class ChunkIngestQueue {
                             int curSecs = sectionCount(trRange);
                             Integer prev = emittedColumns.put(col, curSecs);
                             emittedSections += prev == null ? curSecs : (curSecs - prev);
+                            reconcileStateGen++;
                             if (!pendingPerColumn.containsKey(col)) {
                                 transientColumns.remove(col);
                                 Integer removedEm = emittedColumns.remove(col);
@@ -2225,6 +2315,7 @@ public final class ChunkIngestQueue {
                             Integer removedEm = emittedColumns.remove(col);
                             if (removedEm != null) {
                                 emittedSections -= removedEm;
+                                reconcileStateGen++;
                                 emitTransientUnload = true;
                                 transientUnloadGen = allocGenerationLocked();
                             }
@@ -2316,7 +2407,10 @@ public final class ChunkIngestQueue {
         if (maxMirrorSections <= 0) {
             throw new IllegalArgumentException("maxMirrorSections must be > 0: " + maxMirrorSections);
         }
-        this.maxMirrorSections = maxMirrorSections;
+        if (this.maxMirrorSections != maxMirrorSections) {
+            this.maxMirrorSections = maxMirrorSections;
+            reconcileStateGen++;
+        }
     }
 
     /** Returns the total section count reserved by currently emitted columns. */

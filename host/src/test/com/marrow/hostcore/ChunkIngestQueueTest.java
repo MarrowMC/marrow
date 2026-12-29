@@ -344,6 +344,94 @@ public final class ChunkIngestQueueTest {
         check(aq.drainFlagged(ring, 16, 1, a0, null, writer) == 0, "2977: aq defer");
         check(aq.isIdle() && aq.deferredColumnCount() == 1, "2977: whole 24-section col deferred");
     }
+    private static void testIdleFullMirrorNoProgressCache(OffHeapRegion ring) {
+        ChunkIngestQueue.FlaggedSectionWriter writer = uniformWriter();
+
+        // 1. Keyed predicate: first idle drain scans 256 + 64 = 320; repeated unchanged drains make 0 calls.
+        ChunkIngestBridge.resetRing(ring);
+        ChunkIngestQueue q = ChunkIngestQueue.forMirrorBudget(64 * 24);
+        for (int x = 0; x < 64; x++) {
+            check(q.enqueueColumnLoad(0, x, 0, -4, 19), "2976: init");
+        }
+        check(q.drainFlagged(ring, 4096, 64 * 24, List.of(), null, writer) == 64 * 24, "2976: fill");
+        for (int x = 64; x < 64 + 256; x++) {
+            check(q.enqueueColumnLoad(0, x, 0, -4, 19), "2976: far");
+        }
+        while (!q.isIdle()) {
+            check(q.drainFlagged(ring, 4096, 131_072, List.of(), null, writer) == 0, "2976: defer");
+        }
+        ChunkIngestBridge.resetRing(ring);
+        int[] calls = { 0 };
+        int[] version = { 1 };
+        java.util.HashSet<Integer> forcedX = new java.util.HashSet<>();
+        ChunkIngestQueue.ForcedColumnPredicate keyed = new ChunkIngestQueue.ForcedColumnPredicate() {
+            @Override
+            public boolean isForced(int dim, int cx, int cz) {
+                calls[0]++;
+                return forcedX.contains(cx);
+            }
+            @Override
+            public Object cacheKey() {
+                return Integer.valueOf(version[0]);
+            }
+        };
+        List<ChunkIngestQueue.Anchor> a0 = List.of(new ChunkIngestQueue.Anchor(0, 0, 0));
+        check(q.drainFlagged(ring, 4096, 512, a0, keyed, writer) == 0, "2976: first idle");
+        check(calls[0] == 320, "2976: first idle scanned " + calls[0]);
+        for (int i = 0; i < 5; i++) {
+            calls[0] = 0;
+            check(q.drainFlagged(ring, 4096, 512, a0, keyed, writer) == 0, "2976: cached idle " + i);
+            check(calls[0] == 0, "2976: expected 0 calls on cached idle drain, got " + calls[0]);
+        }
+
+        // 2. Ticket/forced coverage change (new cacheKey) invalidates and admits the newly forced column.
+        forcedX.add(200);
+        version[0] = 2;
+        calls[0] = 0;
+        int wf = q.drainFlagged(ring, 4096, 512, a0, keyed, writer);
+        check(wf == 25 && q.evictedColumns() == 1 && calls[0] > 0, "2976: forced admitted wf=" + wf);
+
+        // 3. Removing the forced ticket (new cacheKey) invalidates after settling and restores x=63.
+        ChunkIngestBridge.resetRing(ring);
+        check(q.drainFlagged(ring, 4096, 512, a0, keyed, writer) == 0, "2976: settle");
+        calls[0] = 0;
+        check(q.drainFlagged(ring, 4096, 512, a0, keyed, writer) == 0 && calls[0] == 0, "2976: cached after settle");
+        forcedX.remove(200);
+        version[0] = 3;
+        int wu = q.drainFlagged(ring, 4096, 512, a0, keyed, writer);
+        check(wu == 25 && q.evictedColumns() == 2, "2976: unforced evicted wu=" + wu);
+
+        // 4. Anchor movement invalidates.
+        ChunkIngestBridge.resetRing(ring);
+        check(q.drainFlagged(ring, 4096, 512, a0, keyed, writer) == 0, "2976: settle 2");
+        List<ChunkIngestQueue.Anchor> aFar = List.of(new ChunkIngestQueue.Anchor(0, 100, 0));
+        int wm = q.drainFlagged(ring, 4096, 24, aFar, keyed, writer);
+        check(wm == 25 && q.evictedColumns() == 3, "2976: anchor move admitted wm=" + wm);
+
+        // 5. Budget increase invalidates (also checks forced == null caching).
+        ChunkIngestBridge.resetRing(ring);
+        ChunkIngestQueue bq = new ChunkIngestQueue(64, 16, 2);
+        check(bq.enqueueColumnLoad(0, 0, 0, 0, 1), "2976: bq 0");
+        check(bq.enqueueColumnLoad(0, 5, 0, 0, 1), "2976: bq 5");
+        check(bq.drainFlagged(ring, 16, 16, a0, null, writer) == 2, "2976: bq fill");
+        check(bq.drainFlagged(ring, 16, 16, a0, null, writer) == 0, "2976: bq idle 1");
+        check(bq.drainFlagged(ring, 16, 16, a0, null, writer) == 0, "2976: bq idle 2");
+        bq.setMaxMirrorSections(4);
+        check(bq.drainFlagged(ring, 16, 16, a0, null, writer) == 2 && bq.deferredColumnCount() == 0,
+            "2976: budget raise admitted deferred");
+
+        // 6. Unkeyed predicate (cacheKey() == null) is never cached across drains.
+        ChunkIngestBridge.resetRing(ring);
+        ChunkIngestQueue uq = new ChunkIngestQueue(64, 16, 2);
+        check(uq.enqueueColumnLoad(0, 0, 0, 0, 1), "2976: uq 0");
+        check(uq.enqueueColumnLoad(0, 5, 0, 0, 1), "2976: uq 5");
+        boolean[] force5 = { false };
+        ChunkIngestQueue.ForcedColumnPredicate unkeyed = (d, cx, cz) -> force5[0] && cx == 5;
+        check(uq.drainFlagged(ring, 16, 16, a0, unkeyed, writer) == 2, "2976: uq fill");
+        check(uq.drainFlagged(ring, 16, 16, a0, unkeyed, writer) == 0, "2976: uq idle");
+        force5[0] = true;
+        check(uq.drainFlagged(ring, 16, 16, a0, unkeyed, writer) == 3, "2976: unkeyed sees mutation");
+    }
     public static void main(String[] args) {
         HostSuite.expectHostErrors();
         OffHeapRegion ring = ChunkIngestBridge.allocateRing(new FfmNativeBackend());
@@ -352,6 +440,7 @@ public final class ChunkIngestQueueTest {
         testDeferredRefillSinglePassAndOrdering(ring);
         testVictimSelectionCachedPerDrain(ring);
         testDrainBoundsNonWrittenSections(ring);
+        testIdleFullMirrorNoProgressCache(ring);
         System.out.println("ChunkIngestQueueTest: OK");
     }
 }

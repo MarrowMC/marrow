@@ -14258,6 +14258,91 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         chunkIngestQueue.drainUnloadsOnly(ring, ChunkIngestQueue.DEFAULT_MAX_UNLOADS_PER_DRAIN);
     }
 
+    private static final class ForcedSetsKey {
+        private final int[] dims;
+        private final long[][] chunks;
+
+        ForcedSetsKey(int[] dims, long[][] chunks) {
+            this.dims = dims;
+            this.chunks = chunks;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (!(o instanceof ForcedSetsKey other)) {
+                return false;
+            }
+            return java.util.Arrays.equals(dims, other.dims)
+                && java.util.Arrays.deepEquals(chunks, other.chunks);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * java.util.Arrays.hashCode(dims) + java.util.Arrays.deepHashCode(chunks);
+        }
+    }
+
+    private static final class ForcedSetsPredicate implements ChunkIngestQueue.ForcedColumnPredicate {
+        private final int[] dims;
+        private final it.unimi.dsi.fastutil.longs.LongSet[] sets;
+
+        ForcedSetsPredicate(int[] dims, it.unimi.dsi.fastutil.longs.LongSet[] sets) {
+            this.dims = dims;
+            this.sets = sets;
+        }
+
+        @Override
+        public boolean isForced(int dim, int cx, int cz) {
+            for (int i = 0; i < dims.length; i++) {
+                if (dims[i] == dim) {
+                    return sets[i].contains(ChunkPos.pack(cx, cz));
+                }
+            }
+            return false;
+        }
+
+        @Override
+        public Object cacheKey() {
+            long[][] snap = new long[sets.length][];
+            for (int i = 0; i < sets.length; i++) {
+                long[] arr = sets[i].toLongArray();
+                java.util.Arrays.sort(arr);
+                snap[i] = arr;
+            }
+            return new ForcedSetsKey(dims, snap);
+        }
+    }
+
+    private record CombinedForcedKey(Object first, Object second) {}
+
+    private static final class CombinedForcedPredicate implements ChunkIngestQueue.ForcedColumnPredicate {
+        private final ChunkIngestQueue.ForcedColumnPredicate first;
+        private final ChunkIngestQueue.ForcedColumnPredicate second;
+
+        CombinedForcedPredicate(
+            ChunkIngestQueue.ForcedColumnPredicate first,
+            ChunkIngestQueue.ForcedColumnPredicate second
+        ) {
+            this.first = first;
+            this.second = second;
+        }
+
+        @Override
+        public boolean isForced(int dim, int cx, int cz) {
+            return first.isForced(dim, cx, cz) || second.isForced(dim, cx, cz);
+        }
+
+        @Override
+        public Object cacheKey() {
+            Object k1 = first.cacheKey();
+            Object k2 = second.cacheKey();
+            return (k1 != null && k2 != null) ? new CombinedForcedKey(k1, k2) : null;
+        }
+    }
+
     static ChunkIngestQueue.ForcedColumnPredicate forcedColumnsFromSets(
         int[] dims,
         it.unimi.dsi.fastutil.longs.LongSet[] sets,
@@ -14266,21 +14351,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (count <= 0) {
             return null;
         }
-        if (count == 1) {
-            int d0 = dims[0];
-            it.unimi.dsi.fastutil.longs.LongSet s0 = sets[0];
-            return (dim, cx, cz) -> dim == d0 && s0.contains(ChunkPos.pack(cx, cz));
-        }
-        int[] dimsCopy = java.util.Arrays.copyOf(dims, count);
-        it.unimi.dsi.fastutil.longs.LongSet[] setsCopy = java.util.Arrays.copyOf(sets, count);
-        return (dim, cx, cz) -> {
-            for (int i = 0; i < dimsCopy.length; i++) {
-                if (dimsCopy[i] == dim) {
-                    return setsCopy[i].contains(ChunkPos.pack(cx, cz));
-                }
-            }
-            return false;
-        };
+        return new ForcedSetsPredicate(
+            java.util.Arrays.copyOf(dims, count),
+            java.util.Arrays.copyOf(sets, count)
+        );
     }
 
     private static ChunkIngestQueue.ForcedColumnPredicate collectForcedColumns(MinecraftServer srv) {
@@ -14314,7 +14388,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (forcedPred == null) {
             return ticketPred;
         }
-        return (dim, cx, cz) -> forcedPred.isForced(dim, cx, cz) || ticketPred.isForced(dim, cx, cz);
+        return new CombinedForcedPredicate(forcedPred, ticketPred);
     }
 
     void syncChunkMirrorBudget() {

@@ -483,7 +483,44 @@ public final class Mc264ChunkTickets {
         if (loadSnap == null && tickSnap == null) {
             return null;
         }
-        return (dim, cx, cz) -> covers(loadSnap, dim, cx, cz) || covers(tickSnap, dim, cx, cz);
+        return new TicketCoveragePredicate(loadSnap, tickSnap);
+    }
+
+    private static final class TicketCoveragePredicate implements ChunkIngestQueue.ForcedColumnPredicate {
+        final int[] loadSnap;
+        final int[] tickSnap;
+
+        TicketCoveragePredicate(int[] loadSnap, int[] tickSnap) {
+            this.loadSnap = loadSnap;
+            this.tickSnap = tickSnap;
+        }
+
+        @Override
+        public boolean isForced(int dim, int cx, int cz) {
+            return covers(loadSnap, dim, cx, cz) || covers(tickSnap, dim, cx, cz);
+        }
+
+        @Override
+        public Object cacheKey() {
+            return this;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (!(o instanceof TicketCoveragePredicate other)) {
+                return false;
+            }
+            return java.util.Arrays.equals(loadSnap, other.loadSnap)
+                && java.util.Arrays.equals(tickSnap, other.tickSnap);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * java.util.Arrays.hashCode(loadSnap) + java.util.Arrays.hashCode(tickSnap);
+        }
     }
 
     private static boolean covers(int[] snap, int dim, int cx, int cz) {
