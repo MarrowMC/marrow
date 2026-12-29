@@ -11918,13 +11918,13 @@ priv fn format_mmap_open_err(path: str, code: i64, exists: bool) -> str {
 priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, sys.SysC } {
     let want_json: bool = has_flag(args, "--json")
     if args.len() < 2u64 {
-        cli_err_out(want_json, "usage: marrow inspect <file.clot|file.mcnt|file.marrow> [--content] [--json]")
+        cli_err_out(want_json, "usage: marrow inspect <file.clot|file.mcnt|file.marrow> [--content] [--members] [--json]")
         return 2u8
     }
     let hi: u64 = 1u64
     while hi < args.len() {
         if args[hi] == "-h" || args[hi] == "--help" {
-            out_line("usage: marrow inspect <file.clot|file.mcnt|file.marrow> [--content] [--json]")
+            out_line("usage: marrow inspect <file.clot|file.mcnt|file.marrow> [--content] [--members] [--json]")
             return 0u8
         }
         hi += 1u64
@@ -11932,6 +11932,7 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
     let path: str = ""
     let as_json: bool = want_json
     let show_content: bool = false
+    let show_members: bool = false
     let i: u64 = 1u64
     while i < args.len() {
         let a: str = args[i].clone()
@@ -11939,6 +11940,8 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
             as_json = true
         } else if a == "--content" {
             show_content = true
+        } else if a == "--members" {
+            show_members = true
         } else if a.len() > 0u64 && a.byte(0u64) == '-' {
             cli_err_out(want_json, "unknown option '${a}' (run `marrow inspect --help`)")
             return 2u8
@@ -11959,10 +11962,18 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
     }
     let path_raw: [u8] = path
     if prim.has_ext_ci(path_raw, ".mcnt") {
+        if show_members {
+            cli_err_out(want_json, "--members is only supported for .marrow archives")
+            return 2u8
+        }
         return cmd_inspect_mcnt(path, as_json)
     }
     if prim.has_ext_ci(path_raw, ".marrow") {
-        return cmd_inspect_marrow(path, as_json)
+        return cmd_inspect_marrow(path, as_json, show_members)
+    }
+    if show_members {
+        cli_err_out(want_json, "--members is only supported for .marrow archives")
+        return 2u8
     }
 
     let t0: u64 = std.sys.Clock.now()

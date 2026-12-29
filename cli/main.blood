@@ -36,7 +36,7 @@ priv fn print_usage() needs { std.sys.Stdio } {
     b.push_str("  build <mod-dir> [--dev|--release] [-o <out>]  build hot-reloadable --cdylib mod (.bmod)\n")
     b.push_str("  fuse <dir> -o <out.clot> [--compile] [--no-vessel-patches] [opts]  pack or compile mod/pack + assets into .clot\n")
     b.push_str("  export-content [mod-dir] [-o <f>] [--check]   export or verify canonical data-only content.mcnt\n")
-    b.push_str("  inspect <file.clot|.mcnt|.marrow> [--content] [--json] verify BLAKE3-256 and inspect pack/content\n")
+    b.push_str("  inspect <file.clot|.mcnt|.marrow> [--content] [--members] [--json] verify BLAKE3-256 and inspect pack/content\n")
     b.push_str("  import <folder|jar> [--id <id>] [-o <dir>]    start a 26.4.1 port from a Fabric/NeoForge mod\n")
     b.push_str("  import-assets <mod-dir> <zip> -o <out.clot>   import what the mod's import.bcfg allows to .clot\n")
     b.push_str("  dev <mod-dir> [--game-dir <d>] [--poll]       watch and hot-reload code and assets\n")

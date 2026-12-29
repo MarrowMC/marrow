@@ -1630,33 +1630,291 @@ priv fn cmd_inspect_mcnt(path: str, as_json: bool) -> u8 needs { std.sys.Stdio, 
     if valid_data_only { 0u8 } else { 1u8 }
 }
 
+/// Maximum number of `marrow.blood` manifests inspected by `marrow inspect --members`.
+priv const INSPECT_MAX_ARCHIVE_MEMBERS: u64 = 1024u64
+
+/// Maximum cumulative uncompressed bytes of `marrow.blood` manifests read by `marrow inspect --members` (`16 MiB`).
+priv const INSPECT_MAX_TOTAL_MANIFEST_BYTES: u64 = 16_777_216u64
+
+priv struct InspectMemberRef {
+    pub path: str
+    pub entry_idx: u64
+}
+
+priv struct InspectMemberError {
+    pub path: str
+    pub error: str
+}
+
+priv fn inspect_member_ref_cmp(a: InspectMemberRef, b: InspectMemberRef) -> Ordering {
+    if a.path < b.path {
+        .Less
+    } else if a.path > b.path {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_marrow_manifest_entry_path(name: [u8]) -> bool {
+    if std.bytes.eq(name, "marrow.blood") {
+        return true
+    }
+    let n: u64 = name.len()
+    n > 13u64 && std.bytes.eq(name[(n - 13u64)..n], "/marrow.blood")
+}
+
+priv fn inspect_cap_names_sorted(mask: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let bit: u32 = 0u32
+    while bit < 64u32 {
+        if (mask & (1u64 << bit.to_u64())) != 0u64 {
+            let label: str = manifest.cap_name(bit)
+            if label.len() > 0u64 {
+                out.push(move label)
+            }
+        }
+        bit += 1u32
+    }
+    out.sort()
+    out
+}
+
+priv fn inspect_hook_names(hooks_mask: u64, ext_hooks_mask: u64, audio_tick: bool) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let bit: u32 = 0u32
+    while bit < manifest.HOOK_COUNT {
+        if (hooks_mask & (1u64 << bit.to_u64())) != 0u64 {
+            let label: str = manifest.hook_name(bit)
+            if label.len() > 0u64 {
+                out.push(move label)
+            }
+        }
+        bit += 1u32
+    }
+    let ebit: u32 = 0u32
+    while ebit < manifest.EXT_HOOK_COUNT {
+        if (ext_hooks_mask & manifest.EXT_HOOK_VALID_MASK & (1u64 << ebit.to_u64())) != 0u64 {
+            let label: str = manifest.ext_hook_name(ebit)
+            if label.len() > 0u64 {
+                out.push(move label)
+            }
+        }
+        ebit += 1u32
+    }
+    if audio_tick {
+        out.push("AudioTick")
+    }
+    out
+}
+
+priv fn read_zip_manifest_entry(raw: [u8], e: zip.ZipEntry, rel: str) -> Result<manifest.ModManifest, str> {
+    if e.uncomp_size > manifest.MAX_MANIFEST_BYTES {
+        return .Err("'${rel}' exceeds ${manifest.MAX_MANIFEST_BYTES} byte manifest limit (${e.uncomp_size} bytes)")
+    }
+    let ratio: u32 = if e.uncomp_size <= manifest.ARCHIVE_RATIO_FLOOR_BYTES {
+        SANDBOX_SMALL_ENTRY_READ_RATIO
+    } else {
+        manifest.MAX_ARCHIVE_RATIO
+    }
+    let .Ok { value: data } = (try zip.read_entry(raw, e, manifest.MAX_MANIFEST_BYTES, ratio)) else {
+        return .Err("could not read '${rel}' from archive (CRC, size, or ratio check)")
+    }
+    let .Ok { value: src } = (try std.text.from_utf8_slice(data.view_of())) else {
+        return .Err("'${rel}' is not valid UTF-8")
+    }
+    match (try manifest.parse_manifest(src)) {
+        .Ok { value: m } => .Ok(move m),
+        .Err { error } => .Err("invalid manifest '${rel}': ${manifest.explain_manifest_error(src, error)}"),
+    }
+}
+
 priv fn read_zip_sub_manifest(raw: [u8], arch: zip.ZipArchive, rel: str) -> Result<manifest.ModManifest, str> {
     let i: u64 = 0u64
     while i < arch.entries.len() {
         let e: zip.ZipEntry = arch.entries[i]
         i += 1u64
         if !e.is_dir && std.bytes.eq(zip.entry_name(raw, e), rel) {
-            let ratio: u32 = if e.uncomp_size <= manifest.ARCHIVE_RATIO_FLOOR_BYTES {
-                SANDBOX_SMALL_ENTRY_READ_RATIO
-            } else {
-                manifest.MAX_ARCHIVE_RATIO
-            }
-            let .Ok { value: data } = (try zip.read_entry(raw, e, manifest.MAX_MANIFEST_BYTES, ratio)) else {
-                return .Err("could not read '${rel}' from archive")
-            }
-            let .Ok { value: src } = (try std.text.from_utf8_slice(data.view_of())) else {
-                return .Err("'${rel}' is not valid UTF-8")
-            }
-            let .Ok { value: m } = (try manifest.parse_manifest(src)) else {
-                return .Err("invalid manifest '${rel}'")
-            }
-            return .Ok(move m)
+            return read_zip_manifest_entry(raw, e, rel)
         }
     }
     .Err("missing '${rel}' in archive")
 }
 
-priv fn cmd_inspect_marrow(path: str, as_json: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+priv fn inspect_marrow_members(
+    raw: [u8],
+    arch: zip.ZipArchive,
+    root_man: manifest.ModManifest,
+    as_json: bool,
+    mut members_json: std.bytes.Bytes,
+    mut member_errs_json: std.bytes.Bytes,
+    mut union_caps_out: Vec<str>,
+) -> bool needs { std.sys.Stdio } {
+    let refs: Vec<InspectMemberRef> = Vec.new<InspectMemberRef>()
+    let errs: Vec<InspectMemberError> = Vec.new<InspectMemberError>()
+    let total_found: u64 = 0u64
+    let i: u64 = 0u64
+    while i < arch.entries.len() {
+        let idx: u64 = i
+        let e: zip.ZipEntry = arch.entries[idx]
+        i += 1u64
+        if e.is_dir {
+            continue
+        }
+        let nraw: [u8] = zip.entry_name(raw, e)
+        if !is_marrow_manifest_entry_path(nraw) {
+            continue
+        }
+        if !zip.is_safe_rel_path(nraw) {
+            errs.push(InspectMemberError {
+                path: std.text.from_utf8_lossy(nraw),
+                error: "unsafe manifest entry path",
+            })
+            continue
+        }
+        let .Ok { value: rel } = (try std.text.from_utf8_slice(nraw)) else {
+            errs.push(InspectMemberError {
+                path: std.text.from_utf8_lossy(nraw),
+                error: "manifest entry path is not valid UTF-8",
+            })
+            continue
+        }
+        total_found += 1u64
+        if refs.len() < INSPECT_MAX_ARCHIVE_MEMBERS {
+            refs.push(InspectMemberRef { path: move rel, entry_idx: idx })
+        }
+    }
+
+    members_json.push_byte('[')
+    let member_ok_count: u64 = 0u64
+    let union_caps_mask: u64 = 0u64
+    let text_lines: Vec<str> = Vec.new<str>()
+
+    if total_found > INSPECT_MAX_ARCHIVE_MEMBERS {
+        errs.push(InspectMemberError {
+            path: "",
+            error: "archive contains ${total_found} marrow.blood manifests (limit ${INSPECT_MAX_ARCHIVE_MEMBERS})",
+        })
+    } else {
+        refs.sort_by(inspect_member_ref_cmp)
+        let total_bytes: u64 = 0u64
+        let prev_path: str = ""
+        let ri: u64 = 0u64
+        while ri < refs.len() {
+            let rel: str = refs[ri].path.clone()
+            let e: zip.ZipEntry = arch.entries[refs[ri].entry_idx]
+            ri += 1u64
+            if ri > 1u64 && rel == prev_path {
+                continue
+            }
+            prev_path = rel.clone()
+
+            let parsed_res: Result<manifest.ModManifest, str> = if e.uncomp_size > manifest.MAX_MANIFEST_BYTES {
+                .Err("'${rel}' exceeds ${manifest.MAX_MANIFEST_BYTES} byte manifest limit (${e.uncomp_size} bytes)")
+            } else if total_bytes > INSPECT_MAX_TOTAL_MANIFEST_BYTES
+                || e.uncomp_size > INSPECT_MAX_TOTAL_MANIFEST_BYTES - total_bytes
+            {
+                .Err("cumulative manifest size exceeds ${INSPECT_MAX_TOTAL_MANIFEST_BYTES} byte limit at '${rel}'")
+            } else {
+                total_bytes += e.uncomp_size
+                if rel == "marrow.blood" {
+                    .Ok(manifest.clone_manifest(root_man))
+                } else {
+                    read_zip_manifest_entry(raw, e, rel)
+                }
+            }
+
+            match parsed_res {
+                .Err { error } => {
+                    if !as_json {
+                        text_lines.push("    ${rel}: FAILED (${error})")
+                    }
+                    errs.push(InspectMemberError { path: move rel, error: move error })
+                },
+                .Ok { value: m } => {
+                    union_caps_mask = union_caps_mask | m.caps_mask
+                    let is_opt: bool = rel.starts_with("optional/")
+                    let caps: Vec<str> = inspect_cap_names_sorted(m.caps_mask)
+                    let hooks: Vec<str> = inspect_hook_names(m.hooks_mask, m.ext_hooks_mask, m.audio_tick)
+                    let kind_s: str = manifest.pkg_kind_name(m.kind)
+                    let side_s: str = manifest.side_name(m.side)
+                    let pt_s: str = if m.parallel_terrain { "true" } else { "false" }
+                    if as_json {
+                        if member_ok_count > 0u64 { members_json.push_byte(',') }
+                        members_json.push_str("{\"path\":")
+                        json_push_str(mut members_json, rel)
+                        members_json.push_str(",\"id\":")
+                        json_push_str(mut members_json, m.id)
+                        members_json.push_str(",\"version\":")
+                        json_push_str(mut members_json, m.version)
+                        members_json.push_str(",\"kind\":")
+                        json_push_str(mut members_json, kind_s)
+                        members_json.push_str(",\"side\":")
+                        json_push_str(mut members_json, side_s)
+                        members_json.push_str(",\"optional\":")
+                        members_json.push_str(if is_opt { "true" } else { "false" })
+                        members_json.push_str(",\"caps\":")
+                        fuse_json_push_str_array(mut members_json, caps)
+                        members_json.push_str(",\"hooks\":")
+                        fuse_json_push_str_array(mut members_json, hooks)
+                        members_json.push_str(",\"parallel_terrain\":")
+                        members_json.push_str(pt_s)
+                        members_json.push_byte('}')
+                    } else {
+                        let opt_tag: str = if is_opt { ", optional" } else { "" }
+                        text_lines.push(
+                            "    ${rel}: ${m.id} ${m.version} (${kind_s}, ${side_s}${opt_tag}) caps=[${fuse_join_csv(caps)}] hooks=[${fuse_join_csv(hooks)}] parallel_terrain=${pt_s}",
+                        )
+                    }
+                    member_ok_count += 1u64
+                },
+            }
+        }
+    }
+    members_json.push_byte(']')
+
+    let sorted_union: Vec<str> = inspect_cap_names_sorted(union_caps_mask)
+    let ui: u64 = 0u64
+    while ui < sorted_union.len() {
+        union_caps_out.push(sorted_union[ui].clone())
+        ui += 1u64
+    }
+
+    member_errs_json.push_byte('[')
+    let ei: u64 = 0u64
+    while ei < errs.len() {
+        if ei > 0u64 { member_errs_json.push_byte(',') }
+        member_errs_json.push_str("{\"path\":")
+        json_push_str(mut member_errs_json, errs[ei].path)
+        member_errs_json.push_str(",\"error\":")
+        json_push_str(mut member_errs_json, errs[ei].error)
+        member_errs_json.push_byte('}')
+        ei += 1u64
+    }
+    member_errs_json.push_byte(']')
+
+    if !as_json {
+        out_line("  members (${member_ok_count}):")
+        let li: u64 = 0u64
+        while li < text_lines.len() {
+            out_line(text_lines[li])
+            li += 1u64
+        }
+        let ti: u64 = 0u64
+        while ti < errs.len() {
+            if errs[ti].path.len() == 0u64 {
+                out_line("    FAILED (${errs[ti].error})")
+            }
+            ti += 1u64
+        }
+        out_line("  union_caps: [${fuse_join_csv(sorted_union)}]")
+    }
+
+    errs.is_empty()
+}
+
+priv fn cmd_inspect_marrow(path: str, as_json: bool, show_members: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     match parity_lstat_res(path) {
         .Err(kind) => {
             if kind == std.sys.IoKind.NotFound {
@@ -1792,6 +2050,19 @@ priv fn cmd_inspect_marrow(path: str, as_json: bool) -> u8 needs { std.sys.Stdio
     }
     mcnt_json.push_byte(']')
 
+    if !as_json && mcnt_seen == 0u64 {
+        out_line("  content.mcnt: none")
+    }
+
+    let members_json: std.bytes.Bytes = std.bytes.Bytes.new()
+    let member_errs_json: std.bytes.Bytes = std.bytes.Bytes.new()
+    let union_caps: Vec<str> = Vec.new<str>()
+    if show_members {
+        if !inspect_marrow_members(raw, arch, man, as_json, mut members_json, mut member_errs_json, mut union_caps) {
+            all_ok = false
+        }
+    }
+
     if as_json {
         jb.push_str("{\"ok\":")
         jb.push_str(if all_ok { "true" } else { "false" })
@@ -1821,10 +2092,16 @@ priv fn cmd_inspect_marrow(path: str, as_json: bool) -> u8 needs { std.sys.Stdio
         fuse_json_push_str_array(mut jb, man.namespaces)
         jb.push_str("},\"content_mcnt\":")
         jb.push_bytes(mcnt_json.view_of())
+        if show_members {
+            jb.push_str(",\"members\":")
+            jb.push_bytes(members_json.view_of())
+            jb.push_str(",\"union_caps\":")
+            fuse_json_push_str_array(mut jb, union_caps)
+            jb.push_str(",\"member_errors\":")
+            jb.push_bytes(member_errs_json.view_of())
+        }
         jb.push_byte('}')
         out_line(bytes_to_str_lossy(jb))
-    } else if mcnt_seen == 0u64 {
-        out_line("  content.mcnt: none")
     }
     if all_ok { 0u8 } else { 1u8 }
 }

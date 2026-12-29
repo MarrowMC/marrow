@@ -1027,5 +1027,203 @@ test "cmd_inspect rejects unknown options, extra paths, and missing path" {
         assert_valid_json_str(emp_j)
         assert emp_j.starts_with("{\"ok\":false,\"error\":") && emp_j.contains("empty path")
         assert install_capture_take(err_cap).len() == 0u64
+
+        // --members is only supported for .marrow archives.
+        assert cmd_inspect(["inspect", "tide.clot", "--members", "--json"]) == 2u8
+        let mc_j: str = install_capture_take(out_cap)
+        assert_valid_json_str(mc_j)
+        assert mc_j.starts_with("{\"ok\":false,\"error\":") && mc_j.contains("--members")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_inspect(["inspect", "content.mcnt", "--members"]) == 2u8
+        assert install_capture_take(out_cap).len() == 0u64
+        assert install_capture_take(err_cap).contains("--members is only supported for .marrow archives")
+    }
+}
+
+test "cmd_inspect_marrow_members_single_pack_ordering_and_safety" {
+    assert is_marrow_manifest_entry_path("marrow.blood")
+    assert is_marrow_manifest_entry_path("mods/c2me/marrow.blood")
+    assert is_marrow_manifest_entry_path("optional/flight_prefetch/marrow.blood")
+    assert is_marrow_manifest_entry_path("a/b/c/marrow.blood")
+    assert !is_marrow_manifest_entry_path("")
+    assert !is_marrow_manifest_entry_path("/marrow.blood")
+    assert !is_marrow_manifest_entry_path("not_marrow.blood")
+    assert !is_marrow_manifest_entry_path("mods/a/not_marrow.blood")
+    assert !is_marrow_manifest_entry_path("mods/a/Marrow.blood")
+
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-inspect-members-2346-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        assert fs_mkdir_all(base)
+
+        // 1. Single-mod archive: default inspect omits member fields; --members lists root with
+        //    sorted dot-free caps and canonical + extended + AudioTick hooks.
+        let single_man: str = "Mod { id: \"solo\", version: \"1.2.3\", mc: [\"26.4.1\"], side: .Both, caps: [.Render, .Audio, .Assets], hooks: [.Init, .PlayerDeath, .AudioTick] }\n"
+        let w_single: zip.ZipWriter = zip.ZipWriter.new()
+        w_single.add_file("marrow.blood", single_man, true)?
+        w_single.add_file("package.blood", "Package { name: \"solo\" }\n", true)?
+        w_single.add_file("lib.blood", "namespace solo\n", true)?
+        let p_single: str = pjoin(base, "solo.marrow")
+        assert fs_write_bytes(p_single, w_single.finish().view_of())
+
+        assert cmd_inspect(["inspect", p_single.clone(), "--json"]) == 0u8
+        let s_def: str = install_capture_take(out_cap)
+        assert_valid_json_str(s_def)
+        assert s_def.contains("\"ok\":true") && s_def.contains("\"content_mcnt\":[]")
+        assert !s_def.contains("\"members\":") && !s_def.contains("\"union_caps\":") && !s_def.contains("\"member_errors\":")
+
+        assert cmd_inspect(["inspect", p_single.clone(), "--members", "--json"]) == 0u8
+        let s_mem: str = install_capture_take(out_cap)
+        assert_valid_json_str(s_mem)
+        assert s_mem.contains("\"ok\":true")
+        assert s_mem.contains("\"manifest\":{\"id\":\"solo\"")
+        assert s_mem.contains("\"content_mcnt\":[]")
+        assert s_mem.contains("\"members\":[{\"path\":\"marrow.blood\",\"id\":\"solo\",\"version\":\"1.2.3\",\"kind\":\"Mod\",\"side\":\"Both\",\"optional\":false,\"caps\":[\"Assets\",\"Audio\",\"Render\"],\"hooks\":[\"Init\",\"PlayerDeath\",\"AudioTick\"],\"parallel_terrain\":false}]")
+        assert s_mem.contains("\"union_caps\":[\"Assets\",\"Audio\",\"Render\"]")
+        assert s_mem.contains("\"member_errors\":[]")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_inspect(["inspect", p_single.clone(), "--members"]) == 0u8
+        let s_txt: str = install_capture_take(out_cap)
+        assert s_txt.contains("  content.mcnt: none\n")
+        assert s_txt.contains("  members (1):\n")
+        assert s_txt.contains("    marrow.blood: solo 1.2.3 (Mod, Both) caps=[Assets, Audio, Render] hooks=[Init, PlayerDeath, AudioTick] parallel_terrain=false\n")
+        assert s_txt.contains("  union_caps: [Assets, Audio, Render]\n")
+
+        // 2. Multi-mod Pack archive with mods/ and optional/, inserted in reverse order.
+        let root_pack: str = "Pack { id: \"suite\", name: \"Suite\", version: \"0.0.2\", mc: [\"26.4.1\"], side: .Both, caps: [], hooks: [], deps: [\"a_gen\", \"z_render\"] }\n"
+        let mod_a: str = "Mod { id: \"a_gen\", version: \"0.0.2\", mc: [\"26.4.1\"], side: .Both, caps: [.Gen], hooks: [.Init, .Shutdown, .ServerTick, .ChunkNoise, .ConfigReload], parallel_terrain: true }\n"
+        let mod_z: str = "Mod { id: \"z_render\", version: \"0.0.2\", mc: [\"26.4.1\"], side: .Client, caps: [.Render, .Input, .Hud, .Assets], hooks: [.Init, .Hud2d] }\n"
+        let mod_opt: str = "Mod { id: \"opt_c\", version: \"0.0.2\", mc: [\"26.4.1\"], side: .Server, caps: [.WorldWrite, .WorldRead], hooks: [.ServerTick] }\n"
+
+        let w_pack1: zip.ZipWriter = zip.ZipWriter.new()
+        w_pack1.add_file("optional/c/marrow.blood", mod_opt, true)?
+        w_pack1.add_file("mods/z_render/marrow.blood", mod_z, true)?
+        w_pack1.add_file("mods/a_gen/not_marrow.blood", "not a manifest\n", true)?
+        w_pack1.add_file("mods/a_gen/marrow.blood", mod_a, true)?
+        w_pack1.add_file("marrow.blood", root_pack, true)?
+        let p_pack1: str = pjoin(base, "pack1.marrow")
+        assert fs_write_bytes(p_pack1, w_pack1.finish().view_of())
+
+        let w_pack2: zip.ZipWriter = zip.ZipWriter.new()
+        w_pack2.add_file("marrow.blood", root_pack, true)?
+        w_pack2.add_file("mods/a_gen/marrow.blood", mod_a, true)?
+        w_pack2.add_file("mods/z_render/marrow.blood", mod_z, true)?
+        w_pack2.add_file("optional/c/marrow.blood", mod_opt, true)?
+        w_pack2.add_file("mods/a_gen/not_marrow.blood", "not a manifest\n", true)?
+        let p_pack2: str = pjoin(base, "pack2.marrow")
+        assert fs_write_bytes(p_pack2, w_pack2.finish().view_of())
+
+        assert cmd_inspect(["inspect", p_pack1.clone(), "--content", "--members", "--json"]) == 0u8
+        let p1_j: str = install_capture_take(out_cap)
+        assert_valid_json_str(p1_j)
+        assert p1_j.contains("\"caps\":\"[]\"")
+        let want_members: str = "\"members\":[{\"path\":\"marrow.blood\",\"id\":\"suite\",\"version\":\"0.0.2\",\"kind\":\"Pack\",\"side\":\"Both\",\"optional\":false,\"caps\":[],\"hooks\":[],\"parallel_terrain\":false},{\"path\":\"mods/a_gen/marrow.blood\",\"id\":\"a_gen\",\"version\":\"0.0.2\",\"kind\":\"Mod\",\"side\":\"Both\",\"optional\":false,\"caps\":[\"Gen\"],\"hooks\":[\"Init\",\"Shutdown\",\"ServerTick\",\"ChunkNoise\",\"ConfigReload\"],\"parallel_terrain\":true},{\"path\":\"mods/z_render/marrow.blood\",\"id\":\"z_render\",\"version\":\"0.0.2\",\"kind\":\"Mod\",\"side\":\"Client\",\"optional\":false,\"caps\":[\"Assets\",\"Hud\",\"Input\",\"Render\"],\"hooks\":[\"Init\",\"Hud2d\"],\"parallel_terrain\":false},{\"path\":\"optional/c/marrow.blood\",\"id\":\"opt_c\",\"version\":\"0.0.2\",\"kind\":\"Mod\",\"side\":\"Server\",\"optional\":true,\"caps\":[\"WorldRead\",\"WorldWrite\"],\"hooks\":[\"ServerTick\"],\"parallel_terrain\":false}],\"union_caps\":[\"Assets\",\"Gen\",\"Hud\",\"Input\",\"Render\",\"WorldRead\",\"WorldWrite\"],\"member_errors\":[]"
+        assert p1_j.contains(want_members)
+
+        assert cmd_inspect(["inspect", p_pack2.clone(), "--members", "--json"]) == 0u8
+        let p2_j: str = install_capture_take(out_cap)
+        assert_valid_json_str(p2_j)
+        assert p2_j.contains(want_members)
+
+        assert cmd_inspect(["inspect", p_pack1.clone(), "--members"]) == 0u8
+        let p1_t: str = install_capture_take(out_cap)
+        assert p1_t.contains("  members (4):\n")
+        assert p1_t.contains("    mods/a_gen/marrow.blood: a_gen 0.0.2 (Mod, Both) caps=[Gen] hooks=[Init, Shutdown, ServerTick, ChunkNoise, ConfigReload] parallel_terrain=true\n")
+        assert p1_t.contains("    optional/c/marrow.blood: opt_c 0.0.2 (Mod, Server, optional) caps=[WorldRead, WorldWrite] hooks=[ServerTick] parallel_terrain=false\n")
+        assert p1_t.contains("  union_caps: [Assets, Gen, Hud, Input, Render, WorldRead, WorldWrite]\n")
+
+        // 3. Malformed and non-UTF-8 nested manifests fail closed (exit 1, ok:false, path reported).
+        let w_bad: zip.ZipWriter = zip.ZipWriter.new()
+        w_bad.add_file("marrow.blood", root_pack, false)?
+        w_bad.add_file("mods/a_gen/marrow.blood", mod_a, false)?
+        w_bad.add_file("mods/bad/marrow.blood", "Mod { id: \"bad\", caps: [.NoSuchCap] }\n", false)?
+        w_bad.add_file("mods/bad_utf8/marrow.blood", [0xFFu8, 0xFEu8, 0x0Au8], false)?
+        let p_bad: str = pjoin(base, "bad.marrow")
+        assert fs_write_bytes(p_bad, w_bad.finish().view_of())
+
+        assert cmd_inspect(["inspect", p_bad.clone(), "--members", "--json"]) == 1u8
+        let bad_j: str = install_capture_take(out_cap)
+        assert_valid_json_str(bad_j)
+        assert bad_j.starts_with("{\"ok\":false,")
+        assert bad_j.contains("\"path\":\"mods/bad/marrow.blood\",\"error\":\"invalid manifest 'mods/bad/marrow.blood':")
+        assert bad_j.contains("\"path\":\"mods/bad_utf8/marrow.blood\",\"error\":\"'mods/bad_utf8/marrow.blood' is not valid UTF-8\"")
+        assert bad_j.contains("\"id\":\"a_gen\"")
+
+        assert cmd_inspect(["inspect", p_bad.clone(), "--members"]) == 1u8
+        let bad_t: str = install_capture_take(out_cap)
+        assert bad_t.contains("    mods/bad/marrow.blood: FAILED (invalid manifest 'mods/bad/marrow.blood':")
+        assert bad_t.contains("    mods/bad_utf8/marrow.blood: FAILED ('mods/bad_utf8/marrow.blood' is not valid UTF-8)")
+
+        // 4. Oversized nested manifest (> MAX_MANIFEST_BYTES) fails closed with path and limit.
+        let w_huge: zip.ZipWriter = zip.ZipWriter.new()
+        w_huge.add_file("marrow.blood", root_pack, false)?
+        let huge_bytes: Vec<u8> = Vec.filled<u8>(manifest.MAX_MANIFEST_BYTES + 1u64, ' ')
+        w_huge.add_file("mods/huge/marrow.blood", huge_bytes.view_of(), false)?
+        let p_huge: str = pjoin(base, "huge.marrow")
+        assert fs_write_bytes(p_huge, w_huge.finish().view_of())
+
+        assert cmd_inspect(["inspect", p_huge.clone(), "--members", "--json"]) == 1u8
+        let huge_j: str = install_capture_take(out_cap)
+        assert_valid_json_str(huge_j)
+        assert huge_j.starts_with("{\"ok\":false,")
+        assert huge_j.contains("mods/huge/marrow.blood") && huge_j.contains("1048576")
+
+        // 5. Path-traversal and symlink entries are rejected by archive validation.
+        let w_trav: zip.ZipWriter = zip.ZipWriter.new()
+        w_trav.add_file("marrow.blood", root_pack, false)?
+        w_trav.add_file("xx/evil/marrow.blood", mod_a, false)?
+        let trav_bytes: Vec<u8> = w_trav.finish()
+        assert sb_test_patch_all(mut trav_bytes, "xx/evil/marrow.blood", "../evil/marrow.blood") >= 2u64
+        let p_trav: str = pjoin(base, "trav.marrow")
+        assert fs_write_bytes(p_trav, trav_bytes.view_of())
+        assert cmd_inspect(["inspect", p_trav.clone(), "--members", "--json"]) == 1u8
+        let trav_j: str = install_capture_take(out_cap)
+        assert_valid_json_str(trav_j)
+        assert trav_j.starts_with("{\"ok\":false,\"error\":")
+
+        let w_sym: zip.ZipWriter = zip.ZipWriter.new()
+        w_sym.add_file("marrow.blood", root_pack, false)?
+        w_sym.add_file("mods/link/marrow.blood", "target", false)?
+        let sym_bytes: Vec<u8> = w_sym.finish()
+        assert sb_test_patch_all(mut sym_bytes, [0x00u8, 0x00u8, 0xA4u8, 0x81u8], [0x00u8, 0x00u8, 0xFFu8, 0xA1u8]) >= 1u64
+        let p_sym: str = pjoin(base, "sym.marrow")
+        assert fs_write_bytes(p_sym, sym_bytes.view_of())
+        assert cmd_inspect(["inspect", p_sym.clone(), "--members", "--json"]) == 1u8
+        let sym_j: str = install_capture_take(out_cap)
+        assert_valid_json_str(sym_j)
+        assert sym_j.starts_with("{\"ok\":false,\"error\":")
+
+        // 6. Member count exceeding INSPECT_MAX_ARCHIVE_MEMBERS fails closed without truncation.
+        let w_many: zip.ZipWriter = zip.ZipWriter.new()
+        w_many.add_file("marrow.blood", root_pack, false)?
+        let mi: u64 = 0u64
+        while mi < INSPECT_MAX_ARCHIVE_MEMBERS {
+            w_many.add_file("mods/m${mi}/marrow.blood", "Mod { id: \"m${mi}\", version: \"0.1.0\" }\n", false)?
+            mi += 1u64
+        }
+        let p_many: str = pjoin(base, "many.marrow")
+        assert fs_write_bytes(p_many, w_many.finish().view_of())
+        assert cmd_inspect(["inspect", p_many.clone(), "--members", "--json"]) == 1u8
+        let many_j: str = install_capture_take(out_cap)
+        assert_valid_json_str(many_j)
+        assert many_j.starts_with("{\"ok\":false,")
+        assert many_j.contains("\"members\":[]")
+        assert many_j.contains("1025 marrow.blood manifests (limit 1024)")
     }
 }
