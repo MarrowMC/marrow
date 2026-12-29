@@ -744,6 +744,7 @@ pub fn rt_mrhi_reset_for_pack_swap(mut b: HostBridge, mut ctx: ui.UiContext) {
     b.mrhi_ui_icon_next_slot = 0u32
     b.mrhi_scratch.clear()
     b.pending_mesh_uploads.clear()
+    rt_pending_mesh_upload_clear_index(mut b)
     b.pending_mesh_unregisters.clear()
     b.gpu_gl_textures.clear()
     b.sim.textures.clear()
@@ -3995,6 +3996,7 @@ priv fn mrhi_stage_and_drain_resources(mut b: HostBridge) needs { sys.SysC } {
 
     if b.pending_mesh_uploads.len() > 0u64 {
         let mesh_ups: Vec<marrow.MeshUploadV32> = std.mem.replace<Vec<marrow.MeshUploadV32>>(mut b.pending_mesh_uploads, Vec.new<marrow.MeshUploadV32>())
+        rt_pending_mesh_upload_clear_index(mut b)
         let live_q: u64 = std.u64.saturating_sub(b.mrhi_uploads.len(), b.mrhi_uploads_head)
         let use_set: bool = mesh_ups.len() >= MRHI_MESH_STAGE_SET_THRESHOLD
             || (mesh_ups.len() > 1u64 && live_q >= MRHI_MESH_STAGE_SET_THRESHOLD * 2u64)

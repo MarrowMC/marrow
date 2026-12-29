@@ -1178,6 +1178,10 @@ pub struct HostBridge {
     pub port_bus: world_mirror.PortBus
     /// Queued raw `Vertex32` mesh uploads staged by `Gpu.mesh_upload_v32` for `gl_live` to drain into `Batch3D`.
     pub pending_mesh_uploads: Vec<marrow.MeshUploadV32>
+    /// Lazy `mesh_id -> index` map for `pending_mesh_uploads` (built on lookup at `>= 32` entries).
+    priv pending_mesh_upload_index: Map<u32, u32>
+    /// Length of `pending_mesh_uploads` reflected by `pending_mesh_upload_index` (`0` when inactive).
+    priv pending_mesh_upload_index_len: u64
     /// Owning mod slot for each entry in `sim.light_draws` (`0xFFFF_FFFF` when pushed directly).
     pub light_draw_owners: Vec<u32>
     /// Owning mod slot for each entry in `sim.mesh_draws` (`MESH_DRAW_OWNER_NONE` when unowned or cleared).
@@ -2506,6 +2510,8 @@ pub fn HostBridge.new() -> HostBridge {
         mod_ids: Vec.new<str>(),
         port_bus: world_mirror.PortBus.with_capacity(4u64),
         pending_mesh_uploads: Vec.new<marrow.MeshUploadV32>(),
+        pending_mesh_upload_index: Map.new<u32, u32>(),
+        pending_mesh_upload_index_len: 0u64,
         light_draw_owners: Vec.new<u32>(),
         mesh_draw_owners: Vec.new<u32>(),
         particle_draw_owners: Vec.new<u32>(),

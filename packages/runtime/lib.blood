@@ -12687,6 +12687,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     b_sl62[0u64].mrhi_particle_fold_drops.clear()
     b_sl62[0u64].sim.bone_uploads.clear()
     b_sl62[0u64].pending_mesh_uploads.clear()
+    rt_pending_mesh_upload_clear_index(mut b_sl62[0u64])
     b_sl62[0u64].pending_mesh_unregisters.clear()
     rt_clear_bridge_gpu_v2_queues(mut b_sl62[0u64])
     rt_pending_ui_focus_clear(mut b_sl62[0u64])

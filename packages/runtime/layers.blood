@@ -1174,6 +1174,64 @@ priv fn rt_pending_mesh_contains(pending: [marrow.MeshUploadV32], use_set: bool,
     false
 }
 
+priv const PENDING_MESH_UPLOAD_INDEX_THRESHOLD: u64 = 32u64
+
+priv fn rt_pending_mesh_upload_clear_index(mut b: HostBridge) {
+    if b.pending_mesh_upload_index_len != 0u64 || !b.pending_mesh_upload_index.is_empty() {
+        b.pending_mesh_upload_index.clear()
+        b.pending_mesh_upload_index_len = 0u64
+    }
+}
+
+priv fn rt_pending_mesh_upload_ensure_index(mut b: HostBridge) {
+    let n: u64 = b.pending_mesh_uploads.len()
+    if b.pending_mesh_upload_index_len == n {
+        return
+    }
+    b.pending_mesh_upload_index.clear()
+    let i: u64 = 0u64
+    while i < n {
+        let _ = b.pending_mesh_upload_index.insert(b.pending_mesh_uploads[i].mesh_id, i.to_u32())
+        i += 1u64
+    }
+    b.pending_mesh_upload_index_len = n
+}
+
+priv fn rt_pending_mesh_upload_find(mut b: HostBridge, mesh_id: u32) -> Option<u64> {
+    let n: u64 = b.pending_mesh_uploads.len()
+    if n == 0u64 {
+        rt_pending_mesh_upload_clear_index(mut b)
+        return .None
+    }
+    if n < PENDING_MESH_UPLOAD_INDEX_THRESHOLD && b.pending_mesh_upload_index_len == 0u64 {
+        let i: u64 = 0u64
+        while i < n {
+            if b.pending_mesh_uploads[i].mesh_id == mesh_id {
+                return .Some(i)
+            }
+            i += 1u64
+        }
+        return .None
+    }
+    rt_pending_mesh_upload_ensure_index(mut b)
+    if b.pending_mesh_upload_index.lookup(mesh_id) is .Some(pu) {
+        let pos: u64 = pu.to_u64()
+        if pos < n && b.pending_mesh_uploads[pos].mesh_id == mesh_id {
+            return .Some(pos)
+        }
+        // External in-place mutation: rebuild once and re-check.
+        b.pending_mesh_upload_index_len = 0u64
+        rt_pending_mesh_upload_ensure_index(mut b)
+        if b.pending_mesh_upload_index.lookup(mesh_id) is .Some(pu2) {
+            let pos2: u64 = pu2.to_u64()
+            if pos2 < n && b.pending_mesh_uploads[pos2].mesh_id == mesh_id {
+                return .Some(pos2)
+            }
+        }
+    }
+    .None
+}
+
 /// Registers or replaces a raw indexed 32-byte `Vertex32` mesh for `asset_hash` on `HostBridge`
 /// and stages its bytes in `b.pending_mesh_uploads` for the GL thread to drain into `Batch3D`.
 /// Returns a 1-based `mesh_id`, or `0` on invalid dimensions or handle exhaustion.
@@ -1206,16 +1264,17 @@ pub fn rt_mesh_upload_v32(
         indices: move indices
     }
     if !is_fresh {
-        let ui: u64 = 0u64
-        while ui < b.pending_mesh_uploads.len() {
-            if b.pending_mesh_uploads[ui].mesh_id == mesh_id {
-                b.pending_mesh_uploads[ui] = move rec
-                return mesh_id
-            }
-            ui += 1u64
+        if rt_pending_mesh_upload_find(mut b, mesh_id) is .Some(ui) {
+            b.pending_mesh_uploads[ui] = move rec
+            return mesh_id
         }
     }
+    let old_n: u64 = b.pending_mesh_uploads.len()
     b.pending_mesh_uploads.push(move rec)
+    if old_n > 0u64 && b.pending_mesh_upload_index_len == old_n {
+        let _ = b.pending_mesh_upload_index.insert(mesh_id, old_n.to_u32())
+        b.pending_mesh_upload_index_len = old_n + 1u64
+    }
     mesh_id
 }
 
@@ -1236,17 +1295,24 @@ pub fn rt_mesh_unregister(mut b: HostBridge, mesh_id: u32) -> bool {
         let _ = b.sim.mesh_hash_index.remove(old_hash)
     }
     let _ = b.sim.mesh_owners.remove(mesh_id)
-    let ui: u64 = 0u64
-    while ui < b.pending_mesh_uploads.len() {
-        if b.pending_mesh_uploads[ui].mesh_id == mesh_id {
-            let _: Option<marrow.MeshUploadV32> = try {
-                .Some(b.pending_mesh_uploads.swap_remove(ui)?)
-            } catch {
-                std.NotFound { .. } => .None,
-            }
-            break
+    if rt_pending_mesh_upload_find(mut b, mesh_id) is .Some(ui) {
+        let indexed: bool = b.pending_mesh_upload_index_len == b.pending_mesh_uploads.len() && b.pending_mesh_upload_index_len > 0u64
+        let _: Option<marrow.MeshUploadV32> = try {
+            .Some(b.pending_mesh_uploads.swap_remove(ui)?)
+        } catch {
+            std.NotFound { .. } => .None,
         }
-        ui += 1u64
+        if indexed {
+            let _ = b.pending_mesh_upload_index.remove(mesh_id)
+            let new_n: u64 = b.pending_mesh_uploads.len()
+            if ui < new_n {
+                let _ = b.pending_mesh_upload_index.insert(b.pending_mesh_uploads[ui].mesh_id, ui.to_u32())
+            }
+            b.pending_mesh_upload_index_len = new_n
+            if new_n == 0u64 {
+                b.pending_mesh_upload_index.clear()
+            }
+        }
     }
     // mesh_hashes is strictly append-only and cleared only alongside pending_mesh_unregisters,
     // so the nonzero -> 0 transition above happens at most once per mesh_id.
@@ -1417,4 +1483,61 @@ test "issue_3790_rt_mesh_unregister_batch_order_and_no_duplicates" {
     assert b.pending_mesh_uploads.is_empty()
     assert b.pending_mesh_unregisters.len() == n + 1u64
     assert b.pending_mesh_unregisters[n] == 4097u32
+}
+
+test "issue_3861_rt_mesh_unregister_indexed_pending_uploads" {
+    let b: HostBridge = HostBridge.new()
+
+    // 1. Register 256 meshes (1..=128 resident, 129..=256 still pending).
+    let i: u64 = 0u64
+    while i < 128u64 {
+        let v: Vec<u8> = Vec.filled<u8>(96u64, 1u8)
+        let ix: Vec<u32> = [0u32, 1u32, 2u32]
+        assert rt_mesh_upload_v32(mut b, 0x20_000u64 + i, move v, move ix, 0u32) == (i + 1u64).to_u32()
+        i += 1u64
+    }
+    // Fresh-only registrations did not eagerly build the index.
+    assert b.pending_mesh_upload_index_len == 0u64
+    b.pending_mesh_uploads.clear()
+
+    let j: u64 = 128u64
+    while j < 256u64 {
+        let v: Vec<u8> = Vec.filled<u8>(96u64, (j & 0xFFu64).to_u8())
+        let ix: Vec<u32> = [0u32, 1u32, 2u32]
+        assert rt_mesh_upload_v32(mut b, 0x20_000u64 + j, move v, move ix, 0u32) == (j + 1u64).to_u32()
+        j += 1u64
+    }
+    assert b.pending_mesh_uploads.len() == 128u64
+
+    // 2. Unregister all 128 unrelated resident meshes: builds index once, leaves all 128 pending intact.
+    let r: u32 = 1u32
+    while r <= 128u32 {
+        assert rt_mesh_unregister(mut b, r)
+        assert !rt_mesh_unregister(mut b, r)
+        r += 1u32
+    }
+    assert b.pending_mesh_uploads.len() == 128u64
+    assert b.pending_mesh_upload_index_len == 128u64
+
+    // 3. Replace a pending mesh (200) while indexed, and append a fresh mesh (257).
+    let rv: Vec<u8> = Vec.filled<u8>(96u64, 0xFEu8)
+    let rix: Vec<u32> = [0u32, 1u32, 2u32, 0u32, 1u32, 2u32]
+    assert rt_mesh_upload_v32(mut b, 0x20_000u64 + 199u64, move rv, move rix, 0u32) == 200u32
+    assert b.pending_mesh_uploads.len() == 128u64
+    let fv: Vec<u8> = Vec.filled<u8>(96u64, 0xABu8)
+    let fix: Vec<u32> = [0u32, 1u32, 2u32]
+    assert rt_mesh_upload_v32(mut b, 0x30_000u64, move fv, move fix, 0u32) == 257u32
+    assert b.pending_mesh_uploads.len() == 129u64 && b.pending_mesh_upload_index_len == 129u64
+
+    // 4. Unregister pending meshes 129..=257 in ascending order (exercises swap_remove index updates).
+    let u: u32 = 129u32
+    while u <= 256u32 {
+        assert rt_mesh_unregister(mut b, u)
+        u += 1u32
+    }
+    assert b.pending_mesh_uploads.len() == 1u64
+    assert b.pending_mesh_uploads[0u64].mesh_id == 257u32
+    assert b.pending_mesh_uploads[0u64].verts_32b[0u64] == 0xABu8
+    assert rt_mesh_unregister(mut b, 257u32)
+    assert b.pending_mesh_uploads.is_empty() && b.pending_mesh_upload_index_len == 0u64
 }
