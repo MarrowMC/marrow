@@ -2644,3 +2644,32 @@ test "issue_2410_mrcp2_scopes_tag_expansion_by_slot_registry" {
     let .Some(msl) = mrcp2_slot_at(bg.view_of(), mrec.in_off) else { assert false; return }
     assert msl.flags == 0u8
 }
+
+test "issue_2422_mtag_preserves_nested_function_tag_paths" {
+    let warns: Vec<str> = Vec.new<str>()
+    let fn_reg: TagRegistryKind = custom_tag_registry_kind("minecraft:function")
+    match parse_tag_path("data/demo/tags/function/round/start.json") {
+        .Some((k, id)) => {
+            assert k == fn_reg
+            assert id == "demo:round/start"
+        },
+        .None => assert false,
+    }
+    match parse_tag_path("data/demo/tags/function/a/b/c.json") {
+        .Some((k, id)) => {
+            assert k == fn_reg
+            assert id == "demo:a/b/c"
+        },
+        .None => assert false,
+    }
+
+    let tc: TagCompiler = TagCompiler.new()
+    assert tc.add_file("data/demo/tags/function/round/start.json", "{\"values\":[\"demo:ring\"]}", mut warns)
+    assert tc.add_file("data/demo/tags/function/start.json", "{\"values\":[\"#demo:round/start\"]}", mut warns)
+    let mtag: Vec<u8> = tc.finish(mut warns)
+    assert warns.len() == 0u64
+    assert verify_mtag(mtag.view_of())
+    assert tag_has(mtag.view_of(), fn_reg, id_hash("demo:round/start"), id_hash("demo:ring"))
+    assert tag_has(mtag.view_of(), fn_reg, id_hash("demo:start"), id_hash("demo:ring"))
+    assert !tag_has(mtag.view_of(), custom_tag_registry_kind("function:round"), id_hash("demo:start"), id_hash("demo:ring"))
+}

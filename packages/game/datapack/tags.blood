@@ -180,6 +180,7 @@ priv fn tg_is_vanilla_1seg_registry(seg: [u8]) -> bool {
         || std.bytes.eq(seg, "enchantment")
         || std.bytes.eq(seg, "enchantment_provider")
         || std.bytes.eq(seg, "frog_variant")
+        || std.bytes.eq(seg, "function")
         || std.bytes.eq(seg, "game_event")
         || std.bytes.eq(seg, "instrument")
         || std.bytes.eq(seg, "jukebox_song")
