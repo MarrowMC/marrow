@@ -315,6 +315,9 @@ priv fn consider_candidate(
 ) -> Rect {
     let c: Rect = clamp_inside(Rect { x: cx, y: cy, w: base.w, h: base.h }, screen)
     let d2: f32 = dist2_rect(c, base)
+    if st.has_clear && !(d2 < st.best_dist2) {
+        return c
+    }
     if !ExclusionSet.intersects_any(exclusions, c) {
         if !st.has_clear || d2 < st.best_dist2 {
             st.has_clear = true

@@ -1734,3 +1734,40 @@ test "issue_2126_genuine_overflow_still_wraps" {
         assert tx.rect_of(cb).y > 0.0f32
     }
 }
+
+test "issue_3296_place_avoiding_distant_obstacles_ties_and_fallback" {
+    let screen: Rect = rect(0.0f32, 0.0f32, 400.0f32, 300.0f32)
+    let pref: Rect = rect(180.0f32, 120.0f32, 50.0f32, 20.0f32)
+    let ex: ExclusionSet = ExclusionSet.new()
+    assert ExclusionSet.push(mut ex, pref)
+    let single: Rect = place_avoiding(screen, pref, ex)
+    assert !ExclusionSet.intersects_any(ex, single)
+    // Add 63 distant obstacles in the top-left corner; chosen placement stays identical.
+    for i in 1u64..64u64 {
+        let rx: f32 = ((i % 8u64) * 10u64).to_f32()
+        let ry: f32 = ((i / 8u64) * 10u64).to_f32()
+        assert ExclusionSet.push(mut ex, rect(rx, ry, 8.0f32, 8.0f32))
+    }
+    let crowded: Rect = place_avoiding(screen, pref, ex)
+    assert crowded.x == single.x && crowded.y == single.y
+
+    // Exact tie order: symmetric blocker gives identical distance above and below; bottom (c2) wins over top (c3).
+    assert single.x == 180.0f32 && single.y == 140.0f32
+
+    // Escape recursion still finds a clear spot when first-ring sides are blocked, and clamps to screen.
+    let small: Rect = rect(0.0f32, 0.0f32, 100.0f32, 60.0f32)
+    let p2: Rect = rect(0.0f32, 0.0f32, 20.0f32, 20.0f32)
+    let ex2: ExclusionSet = ExclusionSet.new()
+    assert ExclusionSet.push(mut ex2, rect(0.0f32, 0.0f32, 20.0f32, 40.0f32))
+    assert ExclusionSet.push(mut ex2, rect(20.0f32, 0.0f32, 20.0f32, 20.0f32))
+    let esc: Rect = place_avoiding(small, p2, ex2)
+    assert !ExclusionSet.intersects_any(ex2, esc)
+    assert esc.x >= 0.0f32 && esc.y >= 0.0f32 && esc.x + esc.w <= 100.0f32 && esc.y + esc.h <= 60.0f32
+
+    // No-clear fallback still chooses minimum overlap.
+    let full: ExclusionSet = ExclusionSet.new()
+    assert ExclusionSet.push(mut full, rect(0.0f32, 0.0f32, 100.0f32, 60.0f32))
+    assert ExclusionSet.push(mut full, rect(0.0f32, 0.0f32, 50.0f32, 60.0f32))
+    let fb: Rect = place_avoiding(small, p2, full)
+    assert fb.x >= 50.0f32
+}
