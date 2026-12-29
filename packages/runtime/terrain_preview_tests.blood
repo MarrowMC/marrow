@@ -1150,3 +1150,47 @@ test "terrain_preview_issue_3637_pump_single_pass_ready_and_expired" {
         assert rt_tp_pump(mut b, 0u64) == 0u32
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn rttp_find_zero_alloc(tp: TerrainPreviewState, slot: u32) -> Option<u64> {
+    tp_find_provider(tp, slot)
+}
+
+test "terrain_preview_issue_3638_lazy_slot_index_tracks_reorder_remove_and_reuse" {
+    let tp: TerrainPreviewState = rt_terrain_preview_state_new()
+    // Zero-provider state keeps the index unallocated.
+    assert tp.provider_slot_index.is_empty()
+    assert rttp_find_zero_alloc(tp, 0u32) is .None
+
+    // Register out of rank order, including a disabled provider and slot 1023.
+    tp_register_provider_in(mut tp, 10u32, "p10", "1", 30u32, true)
+    tp_register_provider_in(mut tp, 2u32, "p2", "1", 10u32, false)
+    tp_register_provider_in(mut tp, 1023u32, "p1023", "1", 20u32, true)
+    assert tp.provider_slot_index.len() == MAX_MOD_SLOTS.to_u64()
+    assert rttp_find_zero_alloc(tp, 2u32) == .Some(0u64)
+    assert rttp_find_zero_alloc(tp, 1023u32) == .Some(1u64)
+    assert rttp_find_zero_alloc(tp, 10u32) == .Some(2u64)
+    assert rttp_find_zero_alloc(tp, 5u32) is .None
+    assert rttp_find_zero_alloc(tp, MAX_MOD_SLOTS) is .None
+
+    // Removing the head shifts 1023 -> 0 and 10 -> 1 and updates the index.
+    tp_on_provider_closed(mut tp, 2u32, true)
+    assert rttp_find_zero_alloc(tp, 2u32) is .None
+    assert rttp_find_zero_alloc(tp, 1023u32) == .Some(0u64)
+    assert rttp_find_zero_alloc(tp, 10u32) == .Some(1u64)
+
+    // Reordering 10 ahead of 1023 and reusing slot 2 updates the index.
+    tp_register_provider_in(mut tp, 10u32, "p10", "1", 5u32, true)
+    tp_register_provider_in(mut tp, 2u32, "p2_new", "2", 15u32, true)
+    assert rttp_find_zero_alloc(tp, 10u32) == .Some(0u64)
+    assert rttp_find_zero_alloc(tp, 2u32) == .Some(1u64)
+    assert rttp_find_zero_alloc(tp, 1023u32) == .Some(2u64)
+
+    // Direct push + tp_recompute_hash also populates the index.
+    let tp2: TerrainPreviewState = rt_terrain_preview_state_new()
+    let p: TpProvider = tp_provider_empty()
+    p.mod_slot = 77u32; p.active = true
+    tp2.providers.push(move p)
+    tp_recompute_hash(mut tp2)
+    assert rttp_find_zero_alloc(tp2, 77u32) == .Some(0u64)
+}

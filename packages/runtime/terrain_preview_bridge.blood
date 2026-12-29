@@ -87,6 +87,8 @@ pub struct TpPending {
 pub struct TerrainPreviewState {
     /// Known provider slots sorted by `(topo_rank ASC, mod_slot ASC)`.
     pub providers: Vec<TpProvider>
+    /// Lazy 1-based `mod_slot -> providers index + 1` table (empty when unused; length `MAX_MOD_SLOTS` when active).
+    pub provider_slot_index: Vec<u16>
     /// Count of active, enabled, non-quarantined `.Gen` mods with `HOOK_CHUNK_GEN` and no `terrain_preview`.
     pub unpreviewed_gen_count: u32
     /// Cached deterministic 64-bit `config_hash` over active providers in `SECT_TOPO_ORDER`.
@@ -117,6 +119,7 @@ pub struct TerrainPreviewState {
 pub fn rt_terrain_preview_state_new() -> TerrainPreviewState {
     TerrainPreviewState {
         providers: Vec.new<TpProvider>()
+        provider_slot_index: Vec.new<u16>()
         unpreviewed_gen_count: 0u32
         config_hash: 0u64
         replaced_dims: Vec.new<i32>()
@@ -177,9 +180,64 @@ priv fn tp_alloc_gen(mut tp: TerrainPreviewState) -> u64 {
     g
 }
 
-priv fn tp_find_provider(tp: TerrainPreviewState, mod_slot: u32) -> Option<u64> {
+priv fn tp_rebuild_slot_index(mut tp: TerrainPreviewState) {
+    if tp.providers.is_empty() {
+        tp.provider_slot_index.clear()
+        return
+    }
+    let cap: u64 = MAX_MOD_SLOTS.to_u64()
+    if tp.provider_slot_index.len() != cap {
+        tp.provider_slot_index = Vec.filled<u16>(cap, 0u16)
+    } else {
+        let z: u64 = 0u64
+        while z < cap {
+            tp.provider_slot_index[z] = 0u16
+            z += 1u64
+        }
+    }
     let i: u64 = 0u64
     while i < tp.providers.len() {
+        let su: u64 = tp.providers[i].mod_slot.to_u64()
+        if su < cap && i < 65534u64 {
+            tp.provider_slot_index[su] = (i + 1u64).to_u16()
+        }
+        i += 1u64
+    }
+}
+
+priv fn tp_slot_index_record_push(mut tp: TerrainPreviewState, mod_slot: u32, idx: u64) {
+    let cap: u64 = MAX_MOD_SLOTS.to_u64()
+    if tp.provider_slot_index.len() != cap {
+        tp_rebuild_slot_index(mut tp)
+        return
+    }
+    let su: u64 = mod_slot.to_u64()
+    if su < cap && idx < 65534u64 {
+        tp.provider_slot_index[su] = (idx + 1u64).to_u16()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn tp_find_provider(tp: TerrainPreviewState, mod_slot: u32) -> Option<u64> {
+    let n: u64 = tp.providers.len()
+    if n == 0u64 {
+        return .None
+    }
+    let cap: u64 = MAX_MOD_SLOTS.to_u64()
+    let su: u64 = mod_slot.to_u64()
+    if su < cap && tp.provider_slot_index.len() == cap {
+        let raw: u16 = tp.provider_slot_index[su]
+        if raw == 0u16 {
+            return .None
+        }
+        let idx: u64 = (raw - 1u16).to_u64()
+        if idx < n && tp.providers[idx].mod_slot == mod_slot {
+            return .Some(idx)
+        }
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < n {
         if tp.providers[i].mod_slot == mod_slot {
             return .Some(i)
         }
@@ -258,6 +316,7 @@ priv fn tp_sort_providers(mut tp: TerrainPreviewState) {
         k += 1u64
     }
     tp.providers = move out
+    tp_rebuild_slot_index(mut tp)
     if first_moved < tp.hash_valid_prefix {
         tp.hash_valid_prefix = first_moved
     }
@@ -304,6 +363,7 @@ priv fn tp_recompute_hash_from(mut tp: TerrainPreviewState, start_idx: u64) {
 
 /// Recomputes `tp.config_hash`, `active_count`, and the cached `replaced_dims` union from all providers.
 priv fn tp_recompute_hash(mut tp: TerrainPreviewState) {
+    tp_rebuild_slot_index(mut tp)
     tp_recompute_hash_from(mut tp, 0u64)
     tp_rebuild_replaced_dims(mut tp)
 }
@@ -540,6 +600,20 @@ priv fn tp_on_provider_closed(mut tp: TerrainPreviewState, provider_slot: u32, c
         let changed: bool = tp.providers[idx].active || clear_cfg
         if clear_cfg {
             tp_remove_provider_at(mut tp.providers, idx)
+            let cap: u64 = MAX_MOD_SLOTS.to_u64()
+            if tp.provider_slot_index.len() == cap {
+                if provider_slot.to_u64() < cap {
+                    tp.provider_slot_index[provider_slot.to_u64()] = 0u16
+                }
+                let ui: u64 = idx
+                while ui < tp.providers.len() {
+                    let su: u64 = tp.providers[ui].mod_slot.to_u64()
+                    if su < cap && ui < 65534u64 {
+                        tp.provider_slot_index[su] = (ui + 1u64).to_u16()
+                    }
+                    ui += 1u64
+                }
+            }
         } else if tp.providers[idx].active {
             tp.providers[idx].active = false
             tp.providers[idx].generation = tp_alloc_gen(mut tp)
@@ -605,6 +679,7 @@ priv fn tp_register_provider_in(
         cfg: Vec.new<u8>()
     })
     let pushed_idx: u64 = tp.providers.len() - 1u64
+    tp_slot_index_record_push(mut tp, mod_slot, pushed_idx)
     tp_sort_providers(mut tp)
     tp_refresh_from(mut tp, pushed_idx)
 }
@@ -627,6 +702,7 @@ pub fn rt_tp_clear_all_providers(mut b: HostBridge) {
     let sl: [WorldQueryState] = std.Box.view_of_mut<WorldQueryState>(mut bx)
     tp_drop_all_pending(mut sl[0u64].preview)
     sl[0u64].preview.providers.clear()
+    sl[0u64].preview.provider_slot_index.clear()
     sl[0u64].preview.hash_valid_prefix = 0u64
     sl[0u64].preview.active_count = 0u32
     sl[0u64].preview.replaced_dims.clear()
@@ -756,6 +832,8 @@ pub fn rt_tp_sync_from_loader(ldr: BmodLoader, mut b: HostBridge) {
                     replace_dims: Vec.new<i32>()
                     cfg: Vec.new<u8>()
                 })
+                let pidx: u64 = sl[0u64].preview.providers.len() - 1u64
+                tp_slot_index_record_push(mut sl[0u64].preview, slot_u, pidx)
             }
         }
         s += 1u64
