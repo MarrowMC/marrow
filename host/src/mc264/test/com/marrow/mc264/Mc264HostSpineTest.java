@@ -130,6 +130,7 @@ public final class Mc264HostSpineTest {
         TerrainSubdivPureChecks.runAll();
         AudioCategoryPureChecks.runAll();
         AgentReadinessPureChecks.runAll();
+        PlayerTracePureChecks.runAll();
         if (!hasRuntimeResources(REQUIRED_NET_RESOURCES)) {
             System.out.println(
                 "[Mc264HostSpineTest] SKIPPED runtime checks (" + passed + " pure checks passed): compile-only MARROW_MC264_CP (set MARROW_MC264_RUNTIME_CP for netty-codec/logging)"
@@ -141,6 +142,112 @@ public final class Mc264HostSpineTest {
             BootstrapRunner.runAll();
         }
         System.out.println("[Mc264HostSpineTest] PASS (" + passed + " checks)");
+    }
+
+    /** Pure regression checks for #2299 opt-in bounded player trace (no Bootstrap/SDL). */
+    private static final class PlayerTracePureChecks {
+        private PlayerTracePureChecks() {}
+
+        static void runAll() {
+            Mc264PlayerTrace.reset();
+            try {
+                // 1. Disarmed fast-path is a strict no-op.
+                check(!Mc264PlayerTrace.isArmed(), "i2299: disarmed by default");
+                Mc264PlayerTrace.noteFallResetForTest();
+                Mc264PlayerTrace.noteSoftLandingForTest();
+                Mc264PlayerTrace.recordTickSample(1, 0, 64, 0, 0, -1, 0, false, false, 5.0, 20.0f, true);
+                Mc264PlayerTrace.recordDamageSample(1, "minecraft:fall", 4.0f, 20.0f, 16.0f);
+                check(Mc264PlayerTrace.tickCount() == 0 && Mc264PlayerTrace.damageCount() == 0, "i2299: disarmed no-op");
+
+                // 2. Wire decoder for QUERY_AGENT_PLAYER_TRACE (36).
+                check(HostCoreRuntime.QUERY_AGENT_PLAYER_TRACE == 36L, "i2299: opcode 36");
+                byte[] armPrimary = new byte[] { 1, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+                var c1 = HostCoreRuntime.decodeAgentPlayerTrace(armPrimary);
+                check(c1 != null && c1.gen() == 1L && c1.op() == HostCoreRuntime.PLAYER_TRACE_OP_ARM
+                    && c1.playerName().isEmpty(), "i2299: decode arm primary");
+                byte[] armBob = new byte[] { 2, 0, 0, 0, 0, 0, 0, 0, 1, 3, 'B', 'o', 'b' };
+                var c2 = HostCoreRuntime.decodeAgentPlayerTrace(armBob);
+                check(c2 != null && c2.gen() == 2L && "Bob".equals(c2.playerName()), "i2299: decode arm named");
+                check(HostCoreRuntime.decodeAgentPlayerTrace(new byte[] { 0, 0, 0, 0, 0, 0, 0, 0, 1, 0 }) == null,
+                    "i2299: reject gen 0");
+                check(HostCoreRuntime.decodeAgentPlayerTrace(new byte[] { 1, 0, 0, 0, 0, 0, 0, 0, 4, 0 }) == null,
+                    "i2299: reject bad op");
+                check(HostCoreRuntime.decodeAgentPlayerTrace(new byte[] { 1, 0, 0, 0, 0, 0, 0, 0, 2, 1, 'a' }) == null,
+                    "i2299: reject stop with name");
+                check(HostCoreRuntime.decodeAgentPlayerTrace(new byte[] { 1, 0, 0, 0, 0, 0, 0, 0, 1, 2, 'a', ' ' }) == null,
+                    "i2299: reject bad char in name");
+
+                // 3. Protected landing (fall_reset + soft_landing latches clear after tick) & fall vs projectile damage.
+                Mc264PlayerTrace.arm(7L, "SecretPlayer99");
+                check(Mc264PlayerTrace.isArmed(), "i2299: armed");
+                Mc264PlayerTrace.noteFallResetForTest();
+                Mc264PlayerTrace.noteSoftLandingForTest();
+                Mc264PlayerTrace.recordTickSample(10, 1.5, 70.0, -2.5, 0.0, -0.5, Double.NaN, true, false, 0.0, 20.0f, true);
+                Mc264PlayerTrace.recordTickSample(11, 1.5, 70.0, -2.5, 0.0, 0.0, 0.0, true, true, Double.POSITIVE_INFINITY, 20.0f, true);
+                Mc264PlayerTrace.recordDamageSample(12, "minecraft:fall", 3.0f, 20.0f, 17.0f);
+                Mc264PlayerTrace.recordDamageSample(13, "minecraft:arrow", 4.0f, 17.0f, 13.0f);
+                Mc264PlayerTrace.recordDamageSample(14, "bad\"type{nbt:1}", 1.0f, 13.0f, 12.0f);
+                String j1 = Mc264PlayerTrace.encodeSnapshotJson();
+                check(j1.contains("\"fall_reset\":true,\"soft_landing\":true"), "i2299: protected landing latched");
+                check(j1.contains("\"fall_reset\":false,\"soft_landing\":false"), "i2299: latches cleared next tick");
+                check(j1.contains("\"damage_type\":\"minecraft:fall\""), "i2299: fall damage recorded");
+                check(j1.contains("\"damage_type\":\"minecraft:arrow\""), "i2299: projectile damage recorded");
+                check(j1.contains("\"damage_type\":\"unknown\""), "i2299: invalid damage type sanitized");
+                check(!j1.contains("NaN") && !j1.contains("Infinity"), "i2299: non-finite floats sanitized");
+                // Privacy: zero identifying data, NBT, or chat.
+                check(!j1.contains("SecretPlayer99") && !j1.contains("secretplayer99")
+                    && !j1.contains("\"name\"") && !j1.contains("\"uuid\"")
+                    && !j1.contains("\"ip\"") && !j1.contains("nbt") && !j1.contains("chat"),
+                    "i2299: no PII/NBT/chat in JSON");
+
+                // 4. Ring overflow (> 80 ticks) updates last_evicted_seq and caps at 80.
+                Mc264PlayerTrace.arm(8L, "");
+                for (int i = 1; i <= 95; i++) {
+                    Mc264PlayerTrace.recordTickSample(100 + i, 0, 200 - i, 0, 0, -1, 0, false, false, i, 20.0f, true);
+                }
+                check(Mc264PlayerTrace.tickCount() == Mc264PlayerTrace.MAX_TICKS, "i2299: capped at 80 ticks");
+                String j2 = Mc264PlayerTrace.encodeSnapshotJson();
+                check(j2.contains("\"next_seq\":96,\"last_evicted_seq\":15"), "i2299: overflow seq & eviction");
+                check(!j2.contains("\"tick\":115,") && j2.contains("\"tick\":116,") && j2.contains("\"tick\":195,"),
+                    "i2299: retains newest 80 ticks");
+
+                // 5. Damage ring overflow (> 64 entries) caps at 64.
+                Mc264PlayerTrace.arm(9L, "");
+                for (int i = 1; i <= 70; i++) {
+                    Mc264PlayerTrace.recordDamageSample(i, "minecraft:arrow", 1.0f, 20.0f, 19.0f);
+                }
+                check(Mc264PlayerTrace.damageCount() == Mc264PlayerTrace.MAX_DAMAGE, "i2299: capped at 64 damage");
+                String j3 = Mc264PlayerTrace.encodeSnapshotJson();
+                check(j3.contains("\"next_seq\":71,\"last_evicted_seq\":6"), "i2299: damage overflow eviction");
+
+                // 6. Death freezes window across post-death ticks and respawn until rearmed/cleared.
+                Mc264PlayerTrace.arm(10L, "");
+                Mc264PlayerTrace.recordTickSample(50, 0, 10, 0, 0, -2, 0, false, false, 30.0, 20.0f, true);
+                Mc264PlayerTrace.recordDamageSample(51, "minecraft:fall", 20.0f, 20.0f, 0.0f);
+                Mc264PlayerTrace.recordTickSample(51, 0, 0, 0, 0, 0, 0, true, false, 30.0, 0.0f, false);
+                check(Mc264PlayerTrace.isFrozenOnDeath(), "i2299: frozen on death");
+                // Simulate 100 post-death and respawn ticks + damage.
+                for (int i = 52; i < 152; i++) {
+                    Mc264PlayerTrace.recordTickSample(i, 0, 64, 0, 0, 0, 0, true, false, 0.0, 20.0f, true);
+                }
+                Mc264PlayerTrace.recordDamageSample(152, "minecraft:arrow", 2.0f, 20.0f, 18.0f);
+                check(Mc264PlayerTrace.tickCount() == 2 && Mc264PlayerTrace.damageCount() == 1,
+                    "i2299: frozen window preserved across respawn");
+                String j4 = Mc264PlayerTrace.encodeSnapshotJson();
+                check(j4.contains("\"frozen_on_death\":true") && !j4.contains("\"tick\":52,"),
+                    "i2299: respawn tick excluded");
+
+                // 7. stop() preserves window; clear() empties; rearm resumes.
+                Mc264PlayerTrace.stop(11L);
+                check(!Mc264PlayerTrace.isArmed() && Mc264PlayerTrace.tickCount() == 2, "i2299: stop keeps window");
+                Mc264PlayerTrace.clear(12L);
+                check(!Mc264PlayerTrace.isArmed() && !Mc264PlayerTrace.isFrozenOnDeath()
+                    && Mc264PlayerTrace.tickCount() == 0 && Mc264PlayerTrace.damageCount() == 0,
+                    "i2299: clear empties window");
+            } finally {
+                Mc264PlayerTrace.reset();
+            }
+        }
     }
 
     /** Pure regression checks for #843 agent join/teleport readiness and click deferral (no Bootstrap/SDL). */

@@ -243,6 +243,9 @@ public final class Mc264EntityCarrier {
         level.getChunkSource().move(sp);
         sp.setOnGround(true);
         sp.resetFallDistance();
+        if (Mc264PlayerTrace.isArmed()) {
+            Mc264PlayerTrace.noteFallReset(sp);
+        }
         listener.resetPosition();
         listener.resetFlyingTicks();
 

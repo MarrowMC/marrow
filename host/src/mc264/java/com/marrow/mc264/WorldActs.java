@@ -663,12 +663,20 @@ final class WorldActs {
             c.softGround = 0;
             c.softOwner = owner;
             player.resetFallDistance();
+            if (Mc264PlayerTrace.isArmed()) {
+                Mc264PlayerTrace.noteFallReset(player);
+                Mc264PlayerTrace.noteSoftLanding(player);
+            }
         }
     }
 
     private static void soften(ServerPlayer player, Caster c) {
         c.softTicks--;
         player.resetFallDistance();
+        if (Mc264PlayerTrace.isArmed()) {
+            Mc264PlayerTrace.noteFallReset(player);
+            Mc264PlayerTrace.noteSoftLanding(player);
+        }
         c.softGround = player.onGround() || player.isInWater() ? c.softGround + 1 : 0;
         if (c.softGround > 6 || c.softTicks <= 0) {
             c.clearSoft();
@@ -870,6 +878,9 @@ final class WorldActs {
             return false;
         }
         if (c.softTicks > 0 && source.is(DamageTypeTags.IS_FALL)) {
+            if (Mc264PlayerTrace.isArmed()) {
+                Mc264PlayerTrace.noteSoftLanding(player);
+            }
             return true;
         }
         if (!Float.isFinite(amount) || amount <= 0.0f || player.isDeadOrDying()
@@ -945,6 +956,9 @@ final class WorldActs {
                     }
                     player.teleportTo(to.x, to.y, to.z);
                     player.resetFallDistance();
+                    if (Mc264PlayerTrace.isArmed()) {
+                        Mc264PlayerTrace.noteFallReset(player);
+                    }
                     tell(player, a.id, BLINKED, No.NONE, 1, 0, (float) s, to);
                     return No.NONE;
                 }

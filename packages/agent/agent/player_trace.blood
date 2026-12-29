@@ -1,0 +1,242 @@
+namespace agent
+
+/// Operation code for `POST /trace/player/arm` in `QUERY_AGENT_PLAYER_TRACE`.
+pub const PLAYER_TRACE_OP_ARM: u8 = 1u8
+/// Operation code for `POST /trace/player/stop` in `QUERY_AGENT_PLAYER_TRACE`.
+pub const PLAYER_TRACE_OP_STOP: u8 = 2u8
+/// Operation code for `POST /trace/player/clear` in `QUERY_AGENT_PLAYER_TRACE`.
+pub const PLAYER_TRACE_OP_CLEAR: u8 = 3u8
+/// Fixed header byte length of one `QUERY_AGENT_PLAYER_TRACE` payload (`gen: u64, op: u8, name_len: u8`).
+pub const PLAYER_TRACE_HDR_BYTES: u64 = 10u64
+
+/// Coalesced pending control command and latest host-published snapshot for `/trace/player*`.
+pub struct PlayerTraceState {
+    priv gen: u64
+    priv armed: bool
+    priv pending_op: u8
+    priv pending_player: str
+    priv snapshot_json: str
+}
+
+/// Returns an empty, disarmed `PlayerTraceState`.
+pub fn player_trace_new() -> PlayerTraceState {
+    PlayerTraceState {
+        gen: 0u64,
+        armed: false,
+        pending_op: 0u8,
+        pending_player: "",
+        snapshot_json: "",
+    }
+}
+
+/// Clears the cached player-trace snapshot and disarms without touching `GET /state`.
+pub fn clear_player_trace(mut srv: AgentServer) {
+    srv.player_trace.armed = false
+    srv.player_trace.pending_op = 0u8
+    srv.player_trace.pending_player = ""
+    srv.player_trace.snapshot_json = ""
+}
+
+/// Returns the wire byte length of the pending `QUERY_AGENT_PLAYER_TRACE` command, or `0` when none is pending.
+@budget(max_heap_allocs: 0)
+pub fn next_player_trace_byte_len(srv: AgentServer) -> u64 {
+    if srv.player_trace.pending_op == 0u8 {
+        return 0u64
+    }
+    PLAYER_TRACE_HDR_BYTES + srv.player_trace.pending_player.len()
+}
+
+/// Claims and encodes the pending `QUERY_AGENT_PLAYER_TRACE` command into `dst`
+/// (`gen: u64 LE, op: u8, name_len: u8, name: ASCII[0..16]`). Returns bytes written, or `0` if empty/too small.
+@budget(max_heap_allocs: 0)
+pub fn take_next_player_trace_bytes(mut srv: AgentServer, mut dst: [u8]) -> u64 {
+    let op: u8 = srv.player_trace.pending_op
+    if op == 0u8 {
+        return 0u64
+    }
+    let name_b: [u8] = srv.player_trace.pending_player
+    let need: u64 = PLAYER_TRACE_HDR_BYTES + name_b.len()
+    if dst.len() < need || name_b.len() > MAX_DRIVER_PLAYER_NAME_BYTES {
+        return 0u64
+    }
+    wire.put_u64_le(mut dst, 0u64, srv.player_trace.gen)
+    dst[8u64] = op
+    dst[9u64] = name_b.len().to_u8()
+    let i: u64 = 0u64
+    while i < name_b.len() {
+        dst[PLAYER_TRACE_HDR_BYTES + i] = name_b[i]
+        i += 1u64
+    }
+    srv.player_trace.pending_op = 0u8
+    srv.player_trace.pending_player = ""
+    need
+}
+
+/// Stores the latest host-published player-trace JSON snapshot (`agent.player_trace_json`).
+/// Empty/whitespace clears the cached snapshot. Stale snapshots whose `gen` does not match the
+/// active `PlayerTraceState.gen` are accepted as no-ops so a pre-rearm tick cannot overwrite a
+/// freshly armed or cleared trace. Returns `false` on oversized or malformed JSON.
+pub fn set_player_trace_json(mut srv: AgentServer, json_obj: str) -> bool {
+    let raw: [u8] = trim_json_ws_slice(json_obj)
+    if raw.len() == 0u64 {
+        srv.player_trace.snapshot_json = ""
+        return true
+    }
+    if raw.len() > MAX_EXTRA_STATE_BYTES || !json_object_is_complete(raw) {
+        return false
+    }
+    let c: std.json.Cursor = std.json.Cursor.new(raw)
+    let snap_gen: Option<u64> = try {
+        let gf: std.json.Cursor = c.field("gen")?
+        .Some(gf.as_u64()?)
+    } catch { std.json.Bad { .. } => .None }
+    let .Some(g) = snap_gen else {
+        return false
+    }
+    if g != srv.player_trace.gen {
+        return true
+    }
+    srv.player_trace.snapshot_json = copy_slice_to_str(raw)
+    true
+}
+
+priv fn player_trace_ack(armed: bool, gen: u64) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(48u64)
+    out.push_str("{\"ok\":true,\"armed\":")
+    out.push_str(if armed { "true" } else { "false" })
+    out.push_str(",\"gen\":")
+    push_dec_u64(mut out, gen)
+    out.push_byte('}')
+    build_json_response(200u16, finish_utf8(out))
+}
+
+priv fn handle_player_trace_arm(mut srv: AgentServer, body: [u8]) -> std.bytes.Bytes {
+    let player: str = ""
+    if !body_is_blank(body) {
+        if !json_object_is_complete(body) {
+            return build_json_response(400u16, "{\"error\":\"bad_trace\"}")
+        }
+        let c: std.json.Cursor = std.json.Cursor.new(body)
+        let pf_opt: Option<std.json.Cursor> = try { c.opt_field("player")? } catch {
+            std.json.Bad { .. } => return build_json_response(400u16, "{\"error\":\"bad_trace\"}")
+        }
+        if pf_opt is .Some(pf) {
+            let pk: std.json.Kind = try { pf.kind()? } catch { std.json.Bad { .. } => .Null }
+            if pk != .Null {
+                let s: str = try { pf.as_str()? } catch {
+                    std.json.Bad { .. } => return build_json_response(400u16, "{\"error\":\"invalid_name\"}")
+                }
+                if s.len() > 0u64 && !is_valid_driver_player_name(s) {
+                    return build_json_response(400u16, "{\"error\":\"invalid_name\",\"message\":\"player name must be 1..16 ASCII characters matching [A-Za-z0-9_]\"}")
+                }
+                player = move s
+            }
+        }
+    }
+    srv.player_trace.gen += 1u64
+    srv.player_trace.armed = true
+    srv.player_trace.pending_op = PLAYER_TRACE_OP_ARM
+    srv.player_trace.pending_player = move player
+    srv.player_trace.snapshot_json = ""
+    player_trace_ack(true, srv.player_trace.gen)
+}
+
+priv fn handle_player_trace_stop(mut srv: AgentServer, body: [u8]) -> std.bytes.Bytes {
+    if !body_is_blank(body) && !json_object_is_complete(body) {
+        return build_json_response(400u16, "{\"error\":\"bad_trace\"}")
+    }
+    srv.player_trace.gen += 1u64
+    srv.player_trace.armed = false
+    srv.player_trace.pending_op = PLAYER_TRACE_OP_STOP
+    srv.player_trace.pending_player = ""
+    player_trace_ack(false, srv.player_trace.gen)
+}
+
+priv fn handle_player_trace_clear(mut srv: AgentServer, body: [u8]) -> std.bytes.Bytes {
+    if !body_is_blank(body) && !json_object_is_complete(body) {
+        return build_json_response(400u16, "{\"error\":\"bad_trace\"}")
+    }
+    queue_player_trace_clear(mut srv)
+    player_trace_ack(false, srv.player_trace.gen)
+}
+
+priv fn queue_player_trace_clear(mut srv: AgentServer) {
+    srv.player_trace.gen += 1u64
+    srv.player_trace.armed = false
+    srv.player_trace.pending_op = PLAYER_TRACE_OP_CLEAR
+    srv.player_trace.pending_player = ""
+    srv.player_trace.snapshot_json = ""
+}
+
+priv fn append_filtered_seq_array(mut out: std.bytes.Bytes, root: std.json.Cursor, field_name: str, since: u64) {
+    out.push_byte('[')
+    let arr_opt: Option<std.json.Cursor> = try { root.opt_field(field_name)? } catch { std.json.Bad { .. } => .None }
+    if arr_opt is .Some(arr) {
+        let ak: std.json.Kind = try { arr.kind()? } catch { std.json.Bad { .. } => .Null }
+        if ak == .Array {
+            let it: std.json.Cursor = arr
+            let first: bool = true
+            while true {
+                let eo: Option<std.json.Cursor> = try { it.next_elem()? } catch { std.json.Bad { .. } => break }
+                let .Some(el) = eo else { break }
+                let seq_opt: Option<u64> = try {
+                    let sf: std.json.Cursor = el.field("seq")?
+                    .Some(sf.as_u64()?)
+                } catch { std.json.Bad { .. } => .None }
+                let .Some(seq) = seq_opt else { continue }
+                if seq >= since {
+                    let er: [u8] = try { el.raw()? } catch { std.json.Bad { .. } => continue }
+                    if !first {
+                        out.push_byte(',')
+                    }
+                    out.push_bytes(er)
+                    first = false
+                }
+            }
+        }
+    }
+    out.push_byte(']')
+}
+
+priv fn handle_player_trace_get(mut srv: AgentServer, query: [u8]) -> std.bytes.Bytes {
+    let .Some(since) = parse_query_u64_default(query, "since", 0u64) else {
+        return build_json_response(400u16, "{\"error\":\"bad_query\"}")
+    }
+    let .Some(consume) = parse_query_bool(query, "consume") else {
+        return build_json_response(400u16, "{\"error\":\"bad_query\"}")
+    }
+    let armed: bool = srv.player_trace.armed
+    let frozen: bool = false
+    let next_seq: u64 = 1u64
+    let last_evicted: u64 = 0u64
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64 + srv.player_trace.snapshot_json.len())
+    if srv.player_trace.snapshot_json.len() == 0u64 {
+        out.push_str("{\"armed\":")
+        out.push_str(if armed { "true" } else { "false" })
+        out.push_str(",\"frozen_on_death\":false,\"next_seq\":1,\"truncated\":false,\"ticks\":[],\"damage\":[]}")
+    } else {
+        let raw: [u8] = srv.player_trace.snapshot_json
+        let c: std.json.Cursor = std.json.Cursor.new(raw)
+        frozen = try { c.field("frozen_on_death")?.as_bool()? } catch { std.json.Bad { .. } => false }
+        next_seq = try { c.field("next_seq")?.as_u64()? } catch { std.json.Bad { .. } => 1u64 }
+        last_evicted = try { c.field("last_evicted_seq")?.as_u64()? } catch { std.json.Bad { .. } => 0u64 }
+        let truncated: bool = last_evicted > 0u64 && since <= last_evicted
+        out.push_str("{\"armed\":")
+        out.push_str(if armed { "true" } else { "false" })
+        out.push_str(",\"frozen_on_death\":")
+        out.push_str(if frozen { "true" } else { "false" })
+        out.push_str(",\"next_seq\":")
+        push_dec_u64(mut out, next_seq)
+        out.push_str(",\"truncated\":")
+        out.push_str(if truncated { "true" } else { "false" })
+        out.push_str(",\"ticks\":")
+        append_filtered_seq_array(mut out, c, "ticks", since)
+        out.push_str(",\"damage\":")
+        append_filtered_seq_array(mut out, c, "damage", since)
+        out.push_byte('}')
+    }
+    if consume {
+        queue_player_trace_clear(mut srv)
+    }
+    build_json_response(200u16, finish_utf8(out))
+}

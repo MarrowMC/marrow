@@ -1981,6 +1981,19 @@ public final class HostCoreRuntime {
     /** Decoded {@code player_join} or {@code player_leave} request claimed from {@link #QUERY_AGENT_DRIVER_PLAYER}. */
     public record DriverPlayerRequest(long seq, int op, String name) {}
 
+    /** Additive {@code marrow_query} opcode claiming the latest {@code /trace/player/*} control command ({@code runtime.QUERY_AGENT_PLAYER_TRACE}). */
+    public static final long QUERY_AGENT_PLAYER_TRACE = 36L;
+    /** Maximum byte length of one {@link #QUERY_AGENT_PLAYER_TRACE} payload ({@code gen: u64, op: u8, name_len: u8, name[0..16]}). */
+    public static final int MAX_AGENT_PLAYER_TRACE_BYTES = 26;
+    /** {@link #QUERY_AGENT_PLAYER_TRACE} operation code for {@code POST /trace/player/arm}. */
+    public static final int PLAYER_TRACE_OP_ARM = 1;
+    /** {@link #QUERY_AGENT_PLAYER_TRACE} operation code for {@code POST /trace/player/stop}. */
+    public static final int PLAYER_TRACE_OP_STOP = 2;
+    /** {@link #QUERY_AGENT_PLAYER_TRACE} operation code for {@code POST /trace/player/clear}. */
+    public static final int PLAYER_TRACE_OP_CLEAR = 3;
+    /** Decoded {@code /trace/player/*} control command claimed from {@link #QUERY_AGENT_PLAYER_TRACE}. */
+    public record PlayerTraceControl(long gen, int op, String playerName) {}
+
     /** Host-only control-key prefix dispatched via {@code marrow_set_config}. */
     public static final String CTL_PREFIX = "marrow.ctl.";
     /** Immutable startup dev-mode control key ({@code "dev=0|1;auto_confirm=0|1"}). */
@@ -2324,6 +2337,8 @@ public final class HostCoreRuntime {
     public static final String CFG_AGENT_CMD_RESULT = "agent.cmd_result";
     /** Config key delivering one completed driver stand-in player JSON result to the native agent. */
     public static final String CFG_AGENT_DRIVER_PLAYER_RESULT = "agent.driver_player_result";
+    /** Config key publishing the bounded opt-in player trace snapshot JSON for {@code GET /trace/player}. */
+    public static final String CFG_AGENT_PLAYER_TRACE_JSON = "agent.player_trace_json";
     private static final class QueuedAgentCmdResult {
         final String json;
         int attempts;
@@ -2339,6 +2354,7 @@ public final class HostCoreRuntime {
     private volatile String lastPublishedWorldProbeJson;
     private volatile String lastPublishedClientStateJson;
     private volatile String lastPublishedServerStateJson;
+    private volatile String lastPublishedPlayerTraceJson;
     private volatile DigStateSample lastPublishedDigState;
     private final byte[] digTargetScratch = new byte[AGENT_DIG_TARGET_BYTES];
 
@@ -8348,6 +8364,7 @@ public final class HostCoreRuntime {
         lastPublishedWorldProbeJson = null;
         lastPublishedClientStateJson = null;
         lastPublishedServerStateJson = null;
+        lastPublishedPlayerTraceJson = null;
         lastPublishedDigState = null;
         lastBlockBreakSuppressVanillaDrops.set(false);
         resetPlayerDestroyScopesOnTick();
@@ -8475,6 +8492,7 @@ public final class HostCoreRuntime {
         this.lastPublishedWorldProbeJson = null;
         this.lastPublishedClientStateJson = null;
         this.lastPublishedServerStateJson = null;
+        this.lastPublishedPlayerTraceJson = null;
         this.lastPublishedDigState = null;
         this.blockEntityLutListener = null;
         this.blockEntityLutBytesScratch = null;
@@ -15764,6 +15782,68 @@ public final class HostCoreRuntime {
             return null;
         }
         return decodeAgentDriverPlayer(raw);
+    }
+
+    /**
+     * Decodes a packed {@link #QUERY_AGENT_PLAYER_TRACE} payload
+     * ({@code gen: u64 LE, op: u8, name_len: u8, name: ASCII[0..16]}), or returns {@code null} on
+     * malformed or invalid input.
+     */
+    public static PlayerTraceControl decodeAgentPlayerTrace(byte[] raw) {
+        if (raw == null || raw.length < 10 || raw.length > MAX_AGENT_PLAYER_TRACE_BYTES) {
+            return null;
+        }
+        long gen = 0L;
+        for (int i = 0; i < 8; i++) {
+            gen |= (raw[i] & 0xFFL) << (i * 8);
+        }
+        int op = raw[8] & 0xFF;
+        int nameLen = raw[9] & 0xFF;
+        if (gen == 0L || op < PLAYER_TRACE_OP_ARM || op > PLAYER_TRACE_OP_CLEAR
+            || nameLen > 16 || raw.length != 10 + nameLen) {
+            return null;
+        }
+        if (op != PLAYER_TRACE_OP_ARM && nameLen != 0) {
+            return null;
+        }
+        for (int i = 0; i < nameLen; i++) {
+            int c = raw[10 + i] & 0xFF;
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9') || c == '_';
+            if (!ok) {
+                return null;
+            }
+        }
+        String name = nameLen == 0 ? "" : new String(raw, 10, nameLen, StandardCharsets.US_ASCII);
+        return new PlayerTraceControl(gen, op, name);
+    }
+
+    /**
+     * Claims the latest pending {@link #QUERY_AGENT_PLAYER_TRACE} ({@code 36}) control command, or
+     * returns {@code null} when the agent is disabled, empty, or unavailable.
+     */
+    public PlayerTraceControl pollAgentPlayerTrace() {
+        if (!agentEnabled) {
+            return null;
+        }
+        byte[] raw = pollBoundedClaimQuery(QUERY_AGENT_PLAYER_TRACE, MAX_AGENT_PLAYER_TRACE_BYTES);
+        return raw != null ? decodeAgentPlayerTrace(raw) : null;
+    }
+
+    /** Publishes the bounded opt-in player trace snapshot JSON for {@code GET /trace/player}. */
+    public boolean publishPlayerTraceJson(String json) {
+        if (!agentEnabled || !backend.isBound()) {
+            return false;
+        }
+        String safe = json != null ? json : "";
+        if (safe.equals(lastPublishedPlayerTraceJson)) {
+            return true;
+        }
+        if (setConfig(CFG_AGENT_PLAYER_TRACE_JSON, safe) == 0) {
+            lastPublishedPlayerTraceJson = safe;
+            return true;
+        }
+        return false;
     }
 
     /**

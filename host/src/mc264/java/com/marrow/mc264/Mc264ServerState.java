@@ -126,7 +126,7 @@ final class Mc264ServerState {
     }
 
     /** Selects the primary player, preferring the first non-driver player so stand-ins never displace the local player. */
-    private static ServerPlayer selectPrimaryPlayer(List<ServerPlayer> players, ServerPlayer exclude) {
+    static ServerPlayer selectPrimaryPlayer(List<ServerPlayer> players, ServerPlayer exclude) {
         ServerPlayer fallback = null;
         for (int i = 0; i < players.size(); i++) {
             ServerPlayer p = players.get(i);

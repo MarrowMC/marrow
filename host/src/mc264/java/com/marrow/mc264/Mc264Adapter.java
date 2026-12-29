@@ -1517,6 +1517,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         commandResults.closeAndClear();
         runtime.commandSuggestions().clearAll();
         packSync.onServerStop();
+        Mc264PlayerTrace.reset();
         if (packSyncClient != null) {
             packSyncClient.close();
         }
@@ -2812,6 +2813,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             if ((moveFlags & MOVE_NO_FALL_DAMAGE) != 0) {
                 player.resetFallDistance();
+                if (Mc264PlayerTrace.isArmed() && player instanceof ServerPlayer sp) {
+                    Mc264PlayerTrace.noteFallReset(sp);
+                }
             }
             if ((moveFlags & MOVE_RESET_FLY_TICKS) != 0
                 && player instanceof ServerPlayer sp && sp.connection != null) {
@@ -4040,6 +4044,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 boolean ok = sp.teleportTo(dst, x, y, z, java.util.Set.of(), yaw, pitch, false);
                 if (ok) {
                     sp.resetFallDistance();
+                    if (Mc264PlayerTrace.isArmed()) {
+                        Mc264PlayerTrace.noteFallReset(sp);
+                    }
                     if (runtime.isEntityMirrorActive()) {
                         streamJoinedPlayer(sp);
                     }
@@ -12736,6 +12743,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.serverStopped = false;
         Mc264DriverPlayers.reset();
         Mc264ServerState.reset();
+        Mc264PlayerTrace.reset();
         ad.transientAliases.clear(true);
         ad.transientAliasFullWarned = false;
         ad.acts.stop(srv);
@@ -15824,6 +15832,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 Mc264DriverPlayers.onServerTick(srv, ad.runtime);
                 ad.runtime.flushPendingAgentCmdResults();
                 Mc264ServerState.publish(srv, ad.runtime, ad::lookupItemStackMeta);
+                Mc264PlayerTrace.onServerTick(srv, ad.runtime);
                 ad.runtime.flushPendingAgentDriverPlayerResults();
             }
         }
@@ -15947,8 +15956,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 Mc264DriverPlayers.reset();
             }
             Mc264ServerState.reset();
+            Mc264PlayerTrace.reset();
             if (ad.runtime.isAgentEnabled() && ad.runtime.isInitialized()) {
                 ad.runtime.publishServerStateJson("");
+                ad.runtime.publishPlayerTraceJson("");
             }
             ad.publishedContainers.flushAll();
             if (flushSave) {
@@ -18620,6 +18631,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264Adapter ad = active;
         if (ad == null || player == null) {
             return;
+        }
+        if (Mc264PlayerTrace.isArmed()) {
+            Mc264PlayerTrace.onPlayerDeath(player);
         }
         if (ad.runtime.isDedicatedServer()) {
             ad.runtime.ensureServerInitialized();

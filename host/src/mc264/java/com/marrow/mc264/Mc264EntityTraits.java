@@ -704,6 +704,9 @@ public final class Mc264EntityTraits {
         Vec3 after = entity.getDeltaMovement();
         entity.setDeltaMovement(after.x * 0.9d, after.y * 0.85d, after.z * 0.9d);
         entity.resetFallDistance();
+        if (Mc264PlayerTrace.isArmed() && entity instanceof ServerPlayer sp) {
+            Mc264PlayerTrace.noteFallReset(sp);
+        }
         entity.calculateEntityAnimation(false);
         return true;
     }
@@ -1053,7 +1056,11 @@ public final class Mc264EntityTraits {
             return false;
         }
         MergedScalars sc = scalarsOf(entity);
-        return sc != null && sc.bouncy() > 0.0f;
+        boolean cancel = sc != null && sc.bouncy() > 0.0f;
+        if (cancel && Mc264PlayerTrace.isArmed() && entity instanceof ServerPlayer sp) {
+            Mc264PlayerTrace.noteSoftLanding(sp);
+        }
+        return cancel;
     }
 
     /** Replaces {@code CombatRules.getDamageAfterMagicAbsorb(FF)F} in {@code LivingEntity.getDamageAfterMagicAbsorb}. */
@@ -1420,6 +1427,9 @@ public final class Mc264EntityTraits {
     ) {
         if (victim == null || level == null || !Float.isFinite(postMitigation) || postMitigation <= 0.0f) {
             return;
+        }
+        if (Mc264PlayerTrace.isArmed() && victim instanceof ServerPlayer vsp) {
+            Mc264PlayerTrace.onActuallyHurt(vsp, level, source, postMitigation);
         }
         Mc264Adapter ad = Mc264Adapter.activeAdapter();
         if (ad == null) return;

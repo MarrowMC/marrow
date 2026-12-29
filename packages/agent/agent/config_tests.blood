@@ -518,3 +518,84 @@ test "POST /probe validates coords, deduplicates, enforces auth/cap, and exports
     clear_probe_blocks(mut srv)
     assert probe_blocks_len(srv) == 0u64
 }
+
+test "player trace routes enforce auth, cursor, truncation, consume, and keep /state unchanged (pure)" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40106u32)
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // 1. Auth (401/403) and method (405) checks across all four routes.
+    for path in ["/trace/player", "/trace/player/arm", "/trace/player/stop", "/trace/player/clear"] {
+        let m: str = if path == "/trace/player" { "GET" } else { "POST" }
+        let no_auth: Vec<u8> = make_req_custom_auth(m, path, "127.0.0.1:40106", false, "", "", "")
+        assert send_pure_full(mut srv, mut frame, mut ui_ctx, gpu_ctx, no_auth.view_of()).0 == 401u16
+        let bad_tok: Vec<u8> = make_req(m, path, srv.port, "deadbeef", "", "")
+        assert send_pure_full(mut srv, mut frame, mut ui_ctx, gpu_ctx, bad_tok.view_of()).0 == 401u16
+        let bad_org: Vec<u8> = make_req(m, path, srv.port, TEST_TOKEN, "Origin: https://evil.test\r\n", "")
+        assert send_pure_full(mut srv, mut frame, mut ui_ctx, gpu_ctx, bad_org.view_of()).0 == 403u16
+        let bad_sfs: Vec<u8> = make_req(m, path, srv.port, TEST_TOKEN, "Sec-Fetch-Site: cross-site\r\n", "")
+        assert send_pure_full(mut srv, mut frame, mut ui_ctx, gpu_ctx, bad_sfs.view_of()).0 == 403u16
+        let wrong_m: str = if m == "GET" { "POST" } else { "GET" }
+        assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, wrong_m, path, 0u64, "").0 == 405u16
+    }
+
+    // 2. Capture baseline /state and empty /trace/player.
+    let (st_before_c, st_before) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 0u64, "")
+    assert st_before_c == 200u16
+    let (e_c, e_b) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/trace/player", 0u64, "")
+    assert e_c == 200u16
+    assert e_b == "{\"armed\":false,\"frozen_on_death\":false,\"next_seq\":1,\"truncated\":false,\"ticks\":[],\"damage\":[]}"
+    assert next_player_trace_byte_len(srv) == 0u64
+
+    // 3. Validation errors (400).
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/trace/player/arm", 0u64, "{bad").0 == 400u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/trace/player/arm", 0u64, "{\"player\":\"bad name!\"}").0 == 400u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/trace/player/stop", 0u64, "{} junk").0 == 400u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/trace/player?since=abc", 0u64, "").0 == 400u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/trace/player?consume=maybe", 0u64, "").0 == 400u16
+
+    // 4. Arm named player -> claim wire payload -> stale gen ignored -> matching gen stored.
+    let (a_c, a_b) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/trace/player/arm", 0u64, "{\"player\":\"Bob\"}")
+    assert a_c == 200u16 && a_b == "{\"ok\":true,\"armed\":true,\"gen\":1}"
+    assert next_player_trace_byte_len(srv) == 13u64
+    let buf: [u8; 32] = [0u8; 32]
+    assert take_next_player_trace_bytes(mut srv, mut buf) == 13u64
+    assert wire.get_u64_le(buf, 0u64) == 1u64 && buf[8u64] == PLAYER_TRACE_OP_ARM && buf[9u64] == 3u8
+    assert buf[10u64] == 'B' && buf[11u64] == 'o' && buf[12u64] == 'b'
+    assert next_player_trace_byte_len(srv) == 0u64
+
+    // Stale gen=0 ignored; invalid JSON rejected.
+    assert !set_player_trace_json(mut srv, "{bad")
+    assert set_player_trace_json(mut srv, "{\"gen\":0,\"armed\":true,\"frozen_on_death\":true,\"next_seq\":99,\"last_evicted_seq\":0,\"ticks\":[],\"damage\":[]}")
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/trace/player", 0u64, "").1
+        == "{\"armed\":true,\"frozen_on_death\":false,\"next_seq\":1,\"truncated\":false,\"ticks\":[],\"damage\":[]}"
+
+    // Matching gen=1 with last_evicted_seq=5, ticks seq 6 and 8, damage seq 7.
+    let snap: str = "{\"gen\":1,\"armed\":true,\"frozen_on_death\":true,\"next_seq\":9,\"last_evicted_seq\":5,\"ticks\":[{\"seq\":6,\"tick\":10,\"health\":20.0,\"alive\":true},{\"seq\":8,\"tick\":11,\"health\":0.0,\"alive\":false}],\"damage\":[{\"seq\":7,\"tick\":11,\"damage_type\":\"minecraft:fall\",\"amount\":20.0,\"health_before\":20.0,\"health_after\":0.0}]}"
+    assert set_player_trace_json(mut srv, snap)
+
+    // /state stays byte-for-byte unchanged!
+    let (st_after_c, st_after) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 0u64, "")
+    assert st_after_c == 200u16 && st_after == st_before
+
+    // since=0 and since=5 -> truncated=true; since=6 -> truncated=false; since=7 filters out tick 6.
+    let (g0_c, g0_b) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/trace/player?since=0", 0u64, "")
+    assert g0_c == 200u16 && contains_ascii(g0_b, "\"truncated\":true") && contains_ascii(g0_b, "\"frozen_on_death\":true") && !contains_ascii(g0_b, "Bob")
+    let (_, g5_b) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/trace/player?since=5", 0u64, "")
+    assert contains_ascii(g5_b, "\"truncated\":true")
+    let (_, g6_b) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/trace/player?since=6", 0u64, "")
+    assert contains_ascii(g6_b, "\"truncated\":false") && contains_ascii(g6_b, "\"seq\":6")
+    let (_, g7_b) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/trace/player?since=7", 0u64, "")
+    assert contains_ascii(g7_b, "\"truncated\":false") && !contains_ascii(g7_b, "\"seq\":6") && contains_ascii(g7_b, "\"seq\":7") && contains_ascii(g7_b, "\"seq\":8")
+
+    // 5. stop keeps snapshot readable with armed=false; consume=true returns it once and queues CLEAR.
+    let (sp_c, sp_b) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/trace/player/stop", 0u64, "")
+    assert sp_c == 200u16 && sp_b == "{\"ok\":true,\"armed\":false,\"gen\":2}"
+    let (gc_c, gc_b) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/trace/player?since=8&consume=true", 0u64, "")
+    assert gc_c == 200u16 && contains_ascii(gc_b, "\"armed\":false") && contains_ascii(gc_b, "\"seq\":8") && !contains_ascii(gc_b, "\"seq\":7")
+    assert take_next_player_trace_bytes(mut srv, mut buf) == 10u64
+    assert wire.get_u64_le(buf, 0u64) == 3u64 && buf[8u64] == PLAYER_TRACE_OP_CLEAR
+    let (_, ga_b) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/trace/player", 0u64, "")
+    assert ga_b == "{\"armed\":false,\"frozen_on_death\":false,\"next_seq\":1,\"truncated\":false,\"ticks\":[],\"damage\":[]}"
+}
