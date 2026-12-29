@@ -451,11 +451,17 @@ priv fn eval_segment(
             lerp_finite_f32(k1.y, k2.y, u, fallback),
             lerp_finite_f32(k1.z, k2.z, u, fallback),
         ),
-        .CatmullRom => (
-            catmull_rom(k0.x, k1.x, k2.x, k3.x, u, fallback),
-            catmull_rom(k0.y, k1.y, k2.y, k3.y, u, fallback),
-            catmull_rom(k0.z, k1.z, k2.z, k3.z, u, fallback),
-        ),
+        .CatmullRom => {
+            // Clamp coincident neighbors (such as Bedrock pre/post split keys) to the segment
+            // endpoint so tangents never leak across a hard cut (#2463).
+            let c0: Keyframe = if k0.time_s == k1.time_s { k1 } else { k0 }
+            let c3: Keyframe = if k3.time_s == k2.time_s { k2 } else { k3 }
+            (
+                catmull_rom(c0.x, k1.x, k2.x, c3.x, u, fallback),
+                catmull_rom(c0.y, k1.y, k2.y, c3.y, u, fallback),
+                catmull_rom(c0.z, k1.z, k2.z, c3.z, u, fallback),
+            )
+        },
     }
 }
 

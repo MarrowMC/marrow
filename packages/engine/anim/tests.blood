@@ -1729,3 +1729,73 @@ test "issue_2423_anim_player_one_hour_60hz_has_no_cumulative_drift" {
     AnimPlayer.advance(mut p, 0.25f32)
     assert p.cur_time == 10.5f32 && std.f64.is_finite(p.cur_time_rem)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i2463_sample_no_alloc(s: Skeleton, c: AnimClip, t: f32, mut out: Pose) {
+    sample_clip(s, c, t, mut out)
+}
+
+test "issue_2463_catmull_rom_does_not_leak_across_pre_post_cut" {
+    let doc: str = "{\"animations\":{\"pop\":{\"bones\":{\"leaf\":{\"scale\":{\"0\":{\"post\":1,\"lerp_mode\":\"catmullrom\"},\"1\":{\"pre\":1,\"post\":17,\"lerp_mode\":\"catmullrom\"},\"2\":17}}}}}}"
+    let .Ok(clips) = try parse_bedrock_animations(doc) else { assert false; return }
+    let bones: Vec<BoneDef> = Vec.new<BoneDef>()
+    bones.push(BoneDef {
+        name_hash: hash_name("leaf"), parent: -1i16,
+        pivot_x: 0.0f32, pivot_y: 0.0f32, pivot_z: 0.0f32,
+        bind_rot: quat_identity(), bind_scale: (1.0f32, 1.0f32, 1.0f32),
+    })
+    let s: Skeleton = Skeleton { bones: move bones }
+    let p: Pose = pose_bind(s)
+
+    // Sorted path (parsed Bedrock clip): incoming stays 1, exact cut and outgoing stay 17.
+    i2463_sample_no_alloc(s, clips[0u64], 0.5f32, mut p)
+    assert p.scale[0u64][0u64] == 1.0f32
+    i2463_sample_no_alloc(s, clips[0u64], 0.75f32, mut p)
+    assert p.scale[0u64][0u64] == 1.0f32
+    i2463_sample_no_alloc(s, clips[0u64], 1.0f32, mut p)
+    assert p.scale[0u64][0u64] == 17.0f32
+    i2463_sample_no_alloc(s, clips[0u64], 1.5f32, mut p)
+    assert p.scale[0u64][0u64] == 17.0f32
+
+    // Unsorted path (with a trailing NaN-timestamp key and out-of-order t=2) matches identically.
+    let nan: f32 = 0.0f32 / 0.0f32
+    let u_kfs: Vec<Keyframe> = [
+        Keyframe { time_s: 2.0f32, x: 17.0f32, y: 17.0f32, z: 17.0f32, interp: .Linear },
+        Keyframe { time_s: 0.0f32, x: 1.0f32, y: 1.0f32, z: 1.0f32, interp: .CatmullRom },
+        Keyframe { time_s: 1.0f32, x: 1.0f32, y: 1.0f32, z: 1.0f32, interp: .CatmullRom },
+        Keyframe { time_s: 1.0f32, x: 17.0f32, y: 17.0f32, z: 17.0f32, interp: .CatmullRom },
+        Keyframe { time_s: nan, x: 999.0f32, y: 999.0f32, z: 999.0f32, interp: .CatmullRom },
+    ]
+    let u_clip: AnimClip = AnimClip {
+        name_hash: 1u64,
+        length_s: 2.0f32,
+        loop_mode: .Hold,
+        tracks: [Track { bone_hash: hash_name("leaf"), kind: .Scale, kf_off: 0u32, kf_len: 5u32 }],
+        keyframes: move u_kfs,
+    }
+    i2463_sample_no_alloc(s, u_clip, 0.5f32, mut p)
+    assert p.scale[0u64][0u64] == 1.0f32
+    i2463_sample_no_alloc(s, u_clip, 0.75f32, mut p)
+    assert p.scale[0u64][0u64] == 1.0f32
+    i2463_sample_no_alloc(s, u_clip, 1.0f32, mut p)
+    assert p.scale[0u64][0u64] == 17.0f32
+    i2463_sample_no_alloc(s, u_clip, 1.5f32, mut p)
+    assert p.scale[0u64][0u64] == 17.0f32
+
+    // Distinct timestamps still preserve standard Catmull-Rom tangent influence.
+    let smooth_kfs: Vec<Keyframe> = [
+        Keyframe { time_s: 0.0f32, x: 0.0f32, y: 0.0f32, z: 0.0f32, interp: .CatmullRom },
+        Keyframe { time_s: 1.0f32, x: 1.0f32, y: 1.0f32, z: 1.0f32, interp: .CatmullRom },
+        Keyframe { time_s: 2.0f32, x: 1.0f32, y: 1.0f32, z: 1.0f32, interp: .CatmullRom },
+        Keyframe { time_s: 3.0f32, x: 0.0f32, y: 0.0f32, z: 0.0f32, interp: .CatmullRom },
+    ]
+    let smooth_clip: AnimClip = AnimClip {
+        name_hash: 2u64,
+        length_s: 3.0f32,
+        loop_mode: .Hold,
+        tracks: [Track { bone_hash: hash_name("leaf"), kind: .Scale, kf_off: 0u32, kf_len: 4u32 }],
+        keyframes: move smooth_kfs,
+    }
+    i2463_sample_no_alloc(s, smooth_clip, 1.5f32, mut p)
+    assert approx(p.scale[0u64][0u64], 1.125f32, 1.0e-6f32)
+}
