@@ -379,3 +379,41 @@ test "issue_2616_sim_capture_expires_pending_and_ready_on_host_boundary" {
         assert sim_capture_requests_for_slot(sim, 1u32).len() == 1u64
     }
 }
+
+test "frame_capture SimHost rejects Ui.draw_gpu_tex and Ui.draw_mesh in server domain" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+    sim_record_draws(s, true)
+    let dst: Rect = Rect { x: 2.0f32, y: 4.0f32, w: 16.0f32, h: 16.0f32 }
+    let vp: [f32; 16] = [0.0f32; 16]
+    vp[0u64] = 1.0f32
+    vp[5u64] = 1.0f32
+    vp[10u64] = 1.0f32
+    vp[15u64] = 1.0f32
+
+    provide { SimHost(s) } {
+        let mid: u32 = Gpu.mesh_upload_v32(88u64, [0u8; 96], [0u32, 1u32, 2u32], 0u32)
+        let tid: u32 = Gpu.texture_upload_rgba8(1u32, 1u32, [0xFFu8; 4], 0u32)
+        assert mid != 0u32 && tid != 0u32
+
+        assert Ui.draw_gpu_tex(tid, dst, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0xFFFF_FFFFu32, 0u32)
+        assert Ui.draw_mesh(dst, mid, tid, vp, 0xFFFF_FFFFu32)
+
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert !Ui.draw_gpu_tex(tid, dst, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0xFFFF_FFFFu32, 0u32)
+        assert !Ui.draw_mesh(dst, mid, tid, vp, 0xFFFF_FFFFu32)
+
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.frame_capture.gpu_tex_draws.len() == 1u64
+            assert st.frame_capture.ui_mesh_draws.len() == 1u64
+            assert st.frame_capture.ui_mesh_draws_this_frame == 1u64
+            assert st.draw_count == 2u64
+        })
+
+        // Returning to client domain allows both previews again.
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert Ui.draw_gpu_tex(tid, dst, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0xFFFF_FFFFu32, 0u32)
+        assert Ui.draw_mesh(dst, mid, tid, vp, 0xFFFF_FFFFu32)
+    }
+}

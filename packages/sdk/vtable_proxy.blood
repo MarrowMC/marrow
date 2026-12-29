@@ -11702,6 +11702,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             if !sim_gpu_can_bind(st, slot, GPU_BIND_TEXTURE, tex_id) { return false }
             st.draw_count += 1u64
@@ -11724,6 +11725,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
             if st.hud_phase_ctx.is_some() { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             if !sim_gpu_can_draw_mesh(st, slot, mesh_id) { return false }
