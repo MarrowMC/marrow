@@ -2127,33 +2127,13 @@ pub fn sim_clear_world_spawn(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     })
 }
 
-/// Resolves `biome_hash` (`xxh64("ns:path", 0)`) to its 0-based line index in `st.registry_ids`
-/// for `minecraft:worldgen/biome`, returning `.None` when absent or unknown (no fallback).
+/// Resolves `biome_hash` (`xxh64("ns:path", 0)`) to its first 0-based line index in the cached
+/// `minecraft:worldgen/biome` index (callers must first invoke `sim_ensure_biome_id_index_locked`),
+/// returning `.None` when absent or unknown (no fallback).
 @budget(max_heap_allocs: 0)
 priv fn sim_lookup_biome_id_locked(st: SimState, biome_hash: u64) -> Option<u32> {
-    if biome_hash == 0u64 { return .None }
-    let reg_hash: u64 = std.hash.xxh64("minecraft:worldgen/biome", 0u64)
-    let .Some(data) = st.registry_ids.get_view(reg_hash) else { return .None }
-    let raw: [u8] = data.view_of()
-    let n: u64 = raw.len()
-    let start: u64 = 0u64
-    let i: u64 = 0u64
-    let line_idx: u32 = 0u32
-    while i <= n {
-        let at_end: bool = i == n
-        if at_end || raw[i] == '\n' {
-            if i > start && std.hash.xxh64(raw[start..i], 0u64) == biome_hash {
-                return .Some(line_idx)
-            }
-            if !at_end {
-                if line_idx == std.u32.MAX { return .None }
-                line_idx += 1u32
-                start = i + 1u64
-            }
-        }
-        i += 1u64
-    }
-    .None
+    if biome_hash == 0u64 || !st.biome_id_index_valid { return .None }
+    st.biome_id_index.lookup(biome_hash)
 }
 
 /// Locked `SimState` implementation of `WorldWrite.set_biome` (per-block `26.4.1` semantics).
@@ -2177,6 +2157,7 @@ pub fn sim_set_biome_locked(
     if !sim_is_chunk_loaded_locked(st, dim, cx, cz) {
         return false
     }
+    sim_ensure_biome_id_index_locked(mut st)
     let .Some(raw_id) = sim_lookup_biome_id_locked(st, biome_hash) else { return false }
     let idx: u64 = ensure_dim_idx(mut st, dim)
     let ck: u64 = pack_chunk_pos(cx, cz)
@@ -2527,6 +2508,21 @@ priv fn sim_apply_quart_biome_locked(
 /// `sim_finish_gen_stage` or `sim_clear_gen_stage` runs with `event_cancelled == true` and every
 /// quart in `min_sec_y..=max_sec_y` filled (matching `Mc264StagedChunkGen.NoiseBiomes.commit`).
 pub fn sim_write_chunk_biomes_locked(
+    mut st: SimState,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    sec_y: i32,
+    palette: [u64],
+    indices: [u8],
+) -> bool {
+    if palette.len() > 0u64 {
+        sim_ensure_biome_id_index_locked(mut st)
+    }
+    sim_write_chunk_biomes_indexed_locked(mut st, dim, cx, cz, sec_y, palette, indices)
+}
+
+priv fn sim_write_chunk_biomes_indexed_locked(
     mut st: SimState,
     dim: i32,
     cx: i32,
@@ -3844,6 +3840,9 @@ pub fn sim_write_chunk_biomes_batch_locked(mut st: SimState, dim: i32, cx: i32, 
     }
     let (min_sy, max_sy): (i32, i32) = sim_active_biome_section_range(st, dim)
     let n: u64 = count.to_u64()
+    if n > 0u64 {
+        sim_ensure_biome_id_index_locked(mut st)
+    }
     // Pass 1: validate every section height and biome registry entry before mutating state.
     let off: u64 = CHUNK_BIOME_BATCH_PAYLOAD_HDR_BYTES
     let s: u64 = 0u64
@@ -3872,7 +3871,7 @@ pub fn sim_write_chunk_biomes_batch_locked(mut st: SimState, dim: i32, cx: i32, 
             p += 1u64
         }
         let idxs: [u8] = if rec.uniform { zeros[0u64..64u64] } else { payload[rec.indices_off..rec.next_off] }
-        if !sim_write_chunk_biomes_locked(mut st, dim, cx, cz, rec.sec_y, pal[0u64..rec.palette_len], idxs) {
+        if !sim_write_chunk_biomes_indexed_locked(mut st, dim, cx, cz, rec.sec_y, pal[0u64..rec.palette_len], idxs) {
             return false
         }
         off2 = rec.next_off

@@ -2240,6 +2240,10 @@ pub struct SimState {
     /// Simulated registry ID listings (`xxh64("ns:path", 0)` -> UTF-8 `"ns:path\n"` bytes)
     /// returned by `Data.registry_ids`.
     pub registry_ids: Map<u64, Vec<u8>>
+    priv biome_id_index: Map<u64, u32>
+    priv biome_id_index_valid: bool
+    priv biome_id_index_len: u64
+    priv biome_id_index_digest: u64
     /// Active command text returned by `Core.command_text` (defaults to `""`).
     pub current_command_text: str
     /// Set to `true` when `Core.cancel_event` is called during the active simulated hook.
@@ -3217,6 +3221,10 @@ pub fn SimState.new() -> SimState {
         partial_tick: 0.0f32
         clot_sections: Map.new<u8, Vec<u8>>()
         registry_ids: Map.new<u64, Vec<u8>>()
+        biome_id_index: Map.new<u64, u32>()
+        biome_id_index_valid: false
+        biome_id_index_len: 0u64
+        biome_id_index_digest: 0u64
         current_command_text: ""
         event_cancelled: false
         vanilla_drops_suppressed: false
@@ -7709,6 +7717,83 @@ pub fn sim_set_clot_section(s: std.sync.Shared<std.sync.Mutex<SimState>>, sectio
     })
 }
 
+@inline
+@budget(max_heap_allocs: 0)
+priv fn sim_biome_registry_hash() -> u64 {
+    std.hash.xxh64("minecraft:worldgen/biome", 0u64)
+}
+
+priv fn sim_build_biome_id_index(raw: [u8]) -> Map<u64, u32> {
+    let idx: Map<u64, u32> = Map.new<u64, u32>()
+    let n: u64 = raw.len()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    let line_idx: u32 = 0u32
+    while i <= n {
+        let at_end: bool = i == n
+        if at_end || raw[i] == '\n' {
+            if i > start {
+                let h: u64 = std.hash.xxh64(raw[start..i], 0u64)
+                if h != 0u64 && idx.lookup(h) is .None {
+                    idx.insert(h, line_idx)
+                }
+            }
+            if !at_end {
+                if line_idx == std.u32.MAX { return idx }
+                line_idx += 1u32
+                start = i + 1u64
+            }
+        }
+        i += 1u64
+    }
+    idx
+}
+
+priv fn sim_clear_biome_id_index_locked(mut st: SimState) {
+    st.biome_id_index.clear()
+    st.biome_id_index_valid = false
+    st.biome_id_index_len = 0u64
+    st.biome_id_index_digest = 0u64
+}
+
+/// Ensures `st.biome_id_index` matches the current `minecraft:worldgen/biome` entry in
+/// `st.registry_ids`, including after direct mutations to the public `registry_ids` map.
+/// Allocates zero heap memory when the index is already current or the registry is absent.
+priv fn sim_ensure_biome_id_index_locked(mut st: SimState) {
+    let reg_hash: u64 = sim_biome_registry_hash()
+    let present: bool = false
+    let cur_len: u64 = 0u64
+    let cur_digest: u64 = 0u64
+    if st.registry_ids.get_view(reg_hash) is .Some(data) {
+        let raw: [u8] = data.view_of()
+        present = true
+        cur_len = raw.len()
+        cur_digest = std.hash.xxh64(raw, 0u64)
+    }
+    if !present {
+        if st.biome_id_index_valid {
+            sim_clear_biome_id_index_locked(mut st)
+        }
+        return
+    }
+    if st.biome_id_index_valid && st.biome_id_index_len == cur_len && st.biome_id_index_digest == cur_digest {
+        return
+    }
+    let rebuilt: Option<Map<u64, u32>> = if st.registry_ids.get_view(reg_hash) is .Some(data2) {
+        .Some(sim_build_biome_id_index(data2.view_of()))
+    } else {
+        .None
+    }
+    if rebuilt is .Some(map) {
+        st.biome_id_index = move map
+        st.biome_id_index_valid = true
+        st.biome_id_index_len = cur_len
+        st.biome_id_index_digest = cur_digest
+    } else {
+        sim_clear_biome_id_index_locked(mut st)
+    }
+}
+
 /// Replaces the simulated identifier list for `registry_hash` (`xxh64("ns:path", 0)`) queried by
 /// `Data.registry_ids`, encoding each entry in `ids` as `"<id>\n"` in order.
 /// Passing an empty slice registers an empty registry (`Data.registry_ids` returns `0`).
@@ -7726,18 +7811,40 @@ pub fn sim_set_registry_ids(s: std.sync.Shared<std.sync.Mutex<SimState>>, regist
         buf.push_byte('\n')
         j += 1u64
     }
-    let holder: Option<Vec<u8>> = .Some(std.bytes.Bytes.into_vec(move buf))
+    let vec: Vec<u8> = std.bytes.Bytes.into_vec(move buf)
+    let is_biome: bool = registry_hash == sim_biome_registry_hash()
+    let b_len: u64 = if is_biome { vec.len() } else { 0u64 }
+    let b_digest: u64 = if is_biome { std.hash.xxh64(vec.view_of(), 0u64) } else { 0u64 }
+    let idx_holder: Option<Map<u64, u32>> = if is_biome {
+        .Some(sim_build_biome_id_index(vec.view_of()))
+    } else {
+        .None
+    }
+    let holder: Option<Vec<u8>> = .Some(move vec)
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         if std.mem.take(mut holder) is .Some(bytes) {
             st.registry_ids.insert(registry_hash, move bytes)
+        }
+        if is_biome {
+            if std.mem.take(mut idx_holder) is .Some(map) {
+                st.biome_id_index = move map
+                st.biome_id_index_valid = true
+                st.biome_id_index_len = b_len
+                st.biome_id_index_digest = b_digest
+            }
         }
     })
 }
 
 /// Removes a single simulated registry listing for `registry_hash`, returning `true` if present.
 pub fn sim_remove_registry_ids(s: std.sync.Shared<std.sync.Mutex<SimState>>, registry_hash: u64) -> bool {
+    let is_biome: bool = registry_hash == sim_biome_registry_hash()
     std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-        st.registry_ids.remove(registry_hash).is_some()
+        let removed: bool = st.registry_ids.remove(registry_hash).is_some()
+        if is_biome {
+            sim_clear_biome_id_index_locked(mut st)
+        }
+        removed
     })
 }
 
@@ -7745,6 +7852,7 @@ pub fn sim_remove_registry_ids(s: std.sync.Shared<std.sync.Mutex<SimState>>, reg
 pub fn sim_clear_registry_ids(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.registry_ids = Map.new<u64, Vec<u8>>()
+        sim_clear_biome_id_index_locked(mut st)
     })
 }
 

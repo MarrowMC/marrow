@@ -2229,3 +2229,78 @@ test "issue_3416_sim_gen_cells_chunk_counts_incremental_on_clear_and_release" {
         st.worldgen.gen_cell_chunk_count == 0u64 && st.worldgen.gen_cell_chunk_counts.is_empty()
     })
 }
+
+test "issue_3402_sim_biome_index_first_match_invalidation_and_direct_mutation" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let reg_h: u64 = std.hash.xxh64("minecraft:worldgen/biome", 0u64)
+    let h_a: u64 = std.hash.xxh64("test:alpha", 0u64)
+    let h_b: u64 = std.hash.xxh64("test:beta", 0u64)
+    let h_c: u64 = std.hash.xxh64("test:gamma", 0u64)
+    let h_missing: u64 = std.hash.xxh64("test:missing", 0u64)
+
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    // Duplicate entry keeps the first line index (0); empty line still advances line_idx (beta = 2, gamma = 4).
+    sim_set_registry_ids(s, reg_h, ["test:alpha", "", "test:beta", "test:alpha", "test:gamma"])
+
+    provide { SimHost(s) } {
+        assert WorldWrite.set_biome(0i32, 0i32, 64i32, 0i32, h_a)
+        assert WorldRead.biome_at(0i32, 0i32, 64i32, 0i32) == 0u32
+        assert WorldWrite.set_biome(0i32, 4i32, 64i32, 0i32, h_b)
+        assert WorldRead.biome_at(0i32, 4i32, 64i32, 0i32) == 2u32
+        assert WorldWrite.set_biome(0i32, 8i32, 64i32, 0i32, h_c)
+        assert WorldRead.biome_at(0i32, 8i32, 64i32, 0i32) == 4u32
+        assert !WorldWrite.set_biome(0i32, 12i32, 64i32, 0i32, h_missing)
+
+        // Whole-batch validation rejects an unknown biome in a later section without mutating earlier sections.
+        let bad: ChunkBiomeBatch = ChunkBiomeBatch.with_capacity(256u64)
+        assert bad.push_uniform(0i32, h_c)
+        assert bad.push_uniform(1i32, h_missing)
+        assert !WorldWrite.write_chunk_biomes_batch(0i32, 0i32, 0i32, ChunkBiomeBatch.bytes(bad))
+        assert WorldRead.biome_at(0i32, 0i32, 0i32, 0i32) == 0u32
+
+        // Replacing the registry refreshes indices; zero heap allocs on warmed NOISE_BIOMES batch submission.
+        sim_set_registry_ids(s, reg_h, ["test:gamma", "test:alpha"])
+        assert !WorldWrite.set_biome(0i32, 0i32, 64i32, 0i32, h_b)
+        assert WorldWrite.set_biome(0i32, 0i32, 64i32, 0i32, h_a)
+        assert WorldRead.biome_at(0i32, 0i32, 64i32, 0i32) == 1u32
+
+        sim_set_gen_stage(s, 0i32, 0i32, 0i32, CHUNK_STAGE_NOISE_BIOMES, 0i32, 1i32, 0i32)
+        let ok_batch: ChunkBiomeBatch = ChunkBiomeBatch.with_capacity(256u64)
+        assert ok_batch.push_uniform(0i32, h_c)
+        assert ok_batch.push_uniform(1i32, h_a)
+        provide { TerrainWorker = SimTerrainWorker } {
+            assert TerrainWorker.submit_chunk_biome_batch(0i32, 0i32, 0i32, mut ok_batch)
+            let a0: u64 = std.perf.heap_allocs()
+            assert TerrainWorker.submit_chunk_biome_batch(0i32, 0i32, 0i32, mut ok_batch)
+            assert std.perf.heap_allocs() == a0
+            TerrainWorker.cancel_event()
+        }
+        sim_clear_gen_stage(s)
+        assert WorldRead.biome_at(0i32, 0i32, 0i32, 0i32) == 0u32
+        assert WorldRead.biome_at(0i32, 0i32, 16i32, 0i32) == 1u32
+
+        // Direct same-length overwrite of pub st.registry_ids is detected via digest and rebuilt.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.registry_ids.insert(reg_h, std.bytes.of_str("test:alpha\ntest:gamma\n"))
+        })
+        assert WorldWrite.set_biome(0i32, 0i32, 64i32, 0i32, h_c)
+        assert WorldRead.biome_at(0i32, 0i32, 64i32, 0i32) == 1u32
+
+        // Direct clear() of pub st.registry_ids invalidates the cached index.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.registry_ids.clear()
+        })
+        assert !WorldWrite.set_biome(0i32, 0i32, 64i32, 0i32, h_a)
+
+        // sim_remove_registry_ids and sim_clear_registry_ids invalidate the cached index.
+        sim_set_registry_ids(s, reg_h, ["test:beta"])
+        assert WorldWrite.set_biome(0i32, 0i32, 64i32, 0i32, h_b)
+        assert sim_remove_registry_ids(s, reg_h)
+        assert !WorldWrite.set_biome(0i32, 0i32, 64i32, 0i32, h_b)
+
+        sim_set_registry_ids(s, reg_h, ["test:beta"])
+        sim_clear_registry_ids(s)
+        assert !WorldWrite.set_biome(0i32, 0i32, 64i32, 0i32, h_b)
+    }
+}
