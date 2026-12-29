@@ -11909,6 +11909,38 @@ public final class HostCoreRuntimeTest {
             try {
                 check(rt.init(1L), "i362: init dedicated=" + dedicated);
                 check(!rt.isBlockAppearanceActive(), "i362: inactive without CAP_WORLD_READ");
+                // #3516: static snapshot consumer gates stay off for empty and UI/render-only packs.
+                check(!rt.isBlockFactsActive() && !rt.isBlockExtraActive() && !rt.isRegistryIdsActive(),
+                    "i3516: all three snapshots inactive when activeCapsMask=0");
+                long uiRenderMask = HostAbi.CAP_RENDER | HostAbi.CAP_INPUT | HostAbi.CAP_HUD; // 25 (e.g. Vessel)
+                rt.hostFrame().putInt(HostCoreRuntime.HF_ACTIVE_CAPS_MASK, (int) uiRenderMask);
+                rt.syncHooksMask();
+                check(!rt.isBlockFactsActive() && !rt.isBlockExtraActive() && !rt.isRegistryIdsActive(),
+                    "i3516: all three snapshots inactive for RENDER|INPUT|HUD (25)");
+                rt.hostFrame().putInt(HostCoreRuntime.HF_ACTIVE_CAPS_MASK, (int) (HostAbi.CAP_ASSETS));
+                rt.syncHooksMask();
+                check(!rt.isBlockFactsActive() && !rt.isBlockExtraActive() && rt.isRegistryIdsActive(),
+                    "i3516: CAP_ASSETS enables MRG1 only");
+                rt.hostFrame().putInt(HostCoreRuntime.HF_ACTIVE_CAPS_MASK, (int) (HostAbi.CAP_MACHINE));
+                rt.syncHooksMask();
+                check(!rt.isBlockFactsActive() && !rt.isBlockExtraActive() && rt.isRegistryIdsActive(),
+                    "i3516: CAP_MACHINE enables MRG1 only");
+                rt.hostFrame().putInt(HostCoreRuntime.HF_ACTIVE_CAPS_MASK, (int) (HostAbi.CAP_WORLD_WRITE));
+                rt.syncHooksMask();
+                check(rt.isBlockFactsActive() && !rt.isBlockExtraActive() && !rt.isRegistryIdsActive(),
+                    "i3516: CAP_WORLD_WRITE enables MBF1 only");
+                rt.hostFrame().putInt(HostCoreRuntime.HF_ACTIVE_CAPS_MASK, (int) (HostAbi.CAP_GEN));
+                rt.syncHooksMask();
+                check(rt.isBlockFactsActive() && !rt.isBlockExtraActive() && rt.isRegistryIdsActive(),
+                    "i3516: CAP_GEN enables MBF1 and MRG1");
+                rt.hostFrame().putInt(HostCoreRuntime.HF_ACTIVE_CAPS_MASK, (int) (HostAbi.CAP_WORLD_READ));
+                rt.syncHooksMask();
+                check(rt.isBlockFactsActive() && rt.isBlockExtraActive() && rt.isRegistryIdsActive(),
+                    "i3516: CAP_WORLD_READ enables MBF1, MBX1, and MRG1");
+                rt.hostFrame().putInt(HostCoreRuntime.HF_ACTIVE_CAPS_MASK, 0);
+                rt.syncHooksMask();
+                check(!rt.isBlockFactsActive() && !rt.isBlockExtraActive() && !rt.isRegistryIdsActive(),
+                    "i3516: all three snapshots turn back off after unload");
                 check(!rt.publishBlockAppearanceRegion(mba1), "i362: MBA1 blocked without CAP_WORLD_READ");
                 check(!rt.publishBiomeTintsRegion(mbt1), "i362: MBT1 blocked without CAP_WORLD_READ");
 

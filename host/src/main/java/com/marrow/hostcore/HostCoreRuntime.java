@@ -19052,6 +19052,32 @@ public final class HostCoreRuntime {
         return !isDedicatedServer() && isWorldReadActive();
     }
 
+    /** Capability bits whose active mods can consume the {@code MBF1} block-facts snapshot ({@code WorldRead}, {@code WorldWrite}, or {@code Gen}). */
+    public static final long BLOCK_FACTS_CAPS_MASK =
+        HostAbi.CAP_WORLD_READ | HostAbi.CAP_WORLD_WRITE | HostAbi.CAP_GEN;
+
+    /** Capability bits whose active mods can consume the {@code MBX1} extended block-metadata snapshot ({@code WorldRead}). */
+    public static final long BLOCK_EXTRA_CAPS_MASK = HostAbi.CAP_WORLD_READ;
+
+    /** Capability bits that grant {@code marrow.Data} ({@code Data.registry_ids}, {@code MRG1}), matching {@code manifest/caps.blood}. */
+    public static final long REGISTRY_IDS_CAPS_MASK =
+        HostAbi.CAP_WORLD_READ | HostAbi.CAP_ASSETS | HostAbi.CAP_GEN | HostAbi.CAP_MACHINE;
+
+    /** Returns {@code true} when any enabled, non-quarantined mod can consume the {@code MBF1} block-facts snapshot. */
+    public boolean isBlockFactsActive() {
+        return (activeCapsMask & BLOCK_FACTS_CAPS_MASK) != 0L;
+    }
+
+    /** Returns {@code true} when any enabled, non-quarantined mod can consume the {@code MBX1} block-extras snapshot. */
+    public boolean isBlockExtraActive() {
+        return (activeCapsMask & BLOCK_EXTRA_CAPS_MASK) != 0L;
+    }
+
+    /** Returns {@code true} when any enabled, non-quarantined mod can consume the {@code MRG1} registry-ID snapshot. */
+    public boolean isRegistryIdsActive() {
+        return (activeCapsMask & REGISTRY_IDS_CAPS_MASK) != 0L;
+    }
+
     /**
      * Returns {@code true} when any enabled, non-quarantined mod holds {@link HostAbi#CAP_WORLD_READ}
      * or {@link HostAbi#CAP_WORLD_WRITE}, so vanilla container ports must be mirrored.

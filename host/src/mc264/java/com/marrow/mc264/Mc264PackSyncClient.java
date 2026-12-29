@@ -1653,6 +1653,7 @@ public final class Mc264PackSyncClient {
         runtime.publishSessionState(false, true);
         runtime.publishHostServiceCapsMask(HostCoreRuntime.SVC_CLIENT_REMOTE_MASK);
         runtime.syncHooksMask();
+        adapter.republishStaticRegistryMetadata();
 
         s.remoteCommitted = true;
         this.activeRemoteHasServerModIds = true;
@@ -2202,6 +2203,7 @@ public final class Mc264PackSyncClient {
         runtime.publishSessionState(false, false);
         runtime.publishHostServiceCapsMask(HostCoreRuntime.computeHostServiceCapsMask(false, true));
         runtime.syncHooksMask();
+        adapter.republishStaticRegistryMetadata();
 
         if (triggerReload && mc != null && mc.isRunning()) {
             long mySwapGen = swapGen.incrementAndGet();

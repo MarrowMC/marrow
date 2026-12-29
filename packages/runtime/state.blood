@@ -12190,6 +12190,18 @@ pub fn compute_active_caps(
                 if (gc & abi_vtable.SVC_BIT_INPUT_WRITE) != 0u64 {
                     caps = caps | wire.ABI_CAP_INPUT_WRITE
                 }
+                if (gc & abi_vtable.SVC_BIT_ASSETS) != 0u64 {
+                    caps = caps | wire.ABI_CAP_ASSETS
+                }
+                if core.loader.slots[idx].has_cap_gen {
+                    caps = caps | wire.ABI_CAP_GEN
+                }
+                if (gc & abi_vtable.SVC_BIT_DATA) != 0u64
+                    && (gc & (abi_vtable.SVC_BIT_WORLD_READ | abi_vtable.SVC_BIT_ASSETS)) == 0u64
+                    && !core.loader.slots[idx].has_cap_gen
+                {
+                    caps = caps | wire.ABI_CAP_MACHINE
+                }
             }
         } else if loader_slot_parent(core.loader, i).is_none()
             && core.agent.mod_enabled[idx]
@@ -12226,6 +12238,15 @@ pub fn compute_active_caps(
             }
             if (mc & manifest.CAP_INPUT_WRITE) != 0u64 {
                 caps = caps | wire.ABI_CAP_INPUT_WRITE
+            }
+            if (mc & manifest.CAP_ASSETS) != 0u64 {
+                caps = caps | wire.ABI_CAP_ASSETS
+            }
+            if (mc & manifest.CAP_GEN) != 0u64 {
+                caps = caps | wire.ABI_CAP_GEN
+            }
+            if (mc & manifest.CAP_MACHINE) != 0u64 {
+                caps = caps | wire.ABI_CAP_MACHINE
             }
         }
         i += 1u32

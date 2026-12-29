@@ -15435,7 +15435,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     }
 
     private void publishStaticRegistryIdsIfNeeded() {
-        if (!runtime.isInitialized()) {
+        if (!runtime.isInitialized() || !runtime.isRegistryIdsActive()) {
             return;
         }
         if (BuiltInRegistries.ITEM.size() <= 0 || BuiltInRegistries.BLOCK.size() <= 0) {
@@ -15448,7 +15448,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             return;
         }
         synchronized (registryIdsPublishLock) {
-            if (!runtime.isInitialized()) {
+            if (!runtime.isInitialized() || !runtime.isRegistryIdsActive()) {
                 return;
             }
             epoch = runtime.packEpoch();
@@ -15557,6 +15557,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (!runtime.isInitialized()) {
             return;
         }
+        boolean wantFacts = runtime.isBlockFactsActive();
+        boolean wantExtra = runtime.isBlockExtraActive();
+        if (!wantFacts && !wantExtra) {
+            return;
+        }
         int stateCount = Block.BLOCK_STATE_REGISTRY.size();
         if (stateCount <= 0) {
             return;
@@ -15564,52 +15569,61 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         int modCount = registeredBlocksByDefId.size();
         long epoch = runtime.packEpoch();
         // Vanilla 26.4.1 has 3 fluids (EMPTY, WATER, LAVA); only re-check fluid tags when extra fluids exist.
-        boolean needFluidTags = BuiltInRegistries.FLUID.size() > 3
+        boolean needFluidTags = wantFacts && BuiltInRegistries.FLUID.size() > 3
             && areFluidTagsBound();
-        boolean needExtra = epoch != publishedBlockExtraEpoch
+        boolean needFacts = wantFacts && (epoch != publishedBlockFactsEpoch
+            || stateCount != publishedBlockFactsStates
+            || modCount != publishedBlockFactsMods
+            || (needFluidTags && !publishedBlockFactsFluidTags));
+        boolean needExtra = wantExtra && (epoch != publishedBlockExtraEpoch
             || stateCount != publishedBlockExtraStates
-            || (!publishedBlockExtraComponentsBound && Mc264BlockOps.areItemComponentsBound());
-        if (epoch == publishedBlockFactsEpoch
-            && stateCount == publishedBlockFactsStates
-            && modCount == publishedBlockFactsMods
-            && (!needFluidTags || publishedBlockFactsFluidTags)
-            && !needExtra) {
+            || (!publishedBlockExtraComponentsBound && Mc264BlockOps.areItemComponentsBound()));
+        if (!needFacts && !needExtra) {
             return;
         }
         synchronized (blockFactsPublishLock) {
             if (!runtime.isInitialized()) {
                 return;
             }
+            wantFacts = runtime.isBlockFactsActive();
+            wantExtra = runtime.isBlockExtraActive();
+            if (!wantFacts && !wantExtra) {
+                return;
+            }
             epoch = runtime.packEpoch();
             stateCount = Block.BLOCK_STATE_REGISTRY.size();
             modCount = registeredBlocksByDefId.size();
-            boolean fluidTagsBound = areFluidTagsBound();
-            boolean needRefresh = epoch != publishedBlockFactsEpoch
-                || stateCount != publishedBlockFactsStates
-                || modCount != publishedBlockFactsMods
-                || (BuiltInRegistries.FLUID.size() > 3 && fluidTagsBound && !publishedBlockFactsFluidTags);
-            if (needRefresh) {
-                byte[] mbf1 = Mc264BlockFacts.buildMbf1(registeredBlocksByDefId, fluidTagsBound);
-                if (mbf1 != null && runtime.publishBlockFactsRegion(mbf1)) {
-                    publishedBlockFactsStates = stateCount;
-                    publishedBlockFactsMods = modCount;
-                    publishedBlockFactsFluidTags = fluidTagsBound;
-                    publishedBlockFactsEpoch = epoch;
-                    runtime.diagnostics().info(
-                        "BLOCK_FACTS_OK",
-                        "Published MBF1=" + mbf1.length + " B (states=" + stateCount + ", modBlocks=" + modCount + ")"
-                    );
+            if (wantFacts) {
+                boolean fluidTagsBound = areFluidTagsBound();
+                boolean needRefresh = epoch != publishedBlockFactsEpoch
+                    || stateCount != publishedBlockFactsStates
+                    || modCount != publishedBlockFactsMods
+                    || (BuiltInRegistries.FLUID.size() > 3 && fluidTagsBound && !publishedBlockFactsFluidTags);
+                if (needRefresh) {
+                    byte[] mbf1 = Mc264BlockFacts.buildMbf1(registeredBlocksByDefId, fluidTagsBound);
+                    if (mbf1 != null && runtime.publishBlockFactsRegion(mbf1)) {
+                        publishedBlockFactsStates = stateCount;
+                        publishedBlockFactsMods = modCount;
+                        publishedBlockFactsFluidTags = fluidTagsBound;
+                        publishedBlockFactsEpoch = epoch;
+                        runtime.diagnostics().info(
+                            "BLOCK_FACTS_OK",
+                            "Published MBF1=" + mbf1.length + " B (states=" + stateCount + ", modBlocks=" + modCount + ")"
+                        );
+                    }
                 }
             }
-            boolean compBound = Mc264BlockOps.areItemComponentsBound();
-            if (epoch != publishedBlockExtraEpoch || stateCount != publishedBlockExtraStates || (compBound && !publishedBlockExtraComponentsBound)) {
-                MinecraftServer srv = this.server;
-                RegistryAccess ra = srv != null ? srv.registryAccess() : null;
-                byte[] mbx1 = Mc264BlockOps.buildMbx1(ra, compBound);
-                if (mbx1 != null && runtime.publishBlockExtraRegion(mbx1)) {
-                    publishedBlockExtraStates = stateCount;
-                    publishedBlockExtraComponentsBound = compBound;
-                    publishedBlockExtraEpoch = epoch;
+            if (wantExtra) {
+                boolean compBound = Mc264BlockOps.areItemComponentsBound();
+                if (epoch != publishedBlockExtraEpoch || stateCount != publishedBlockExtraStates || (compBound && !publishedBlockExtraComponentsBound)) {
+                    MinecraftServer srv = this.server;
+                    RegistryAccess ra = srv != null ? srv.registryAccess() : null;
+                    byte[] mbx1 = Mc264BlockOps.buildMbx1(ra, compBound);
+                    if (mbx1 != null && runtime.publishBlockExtraRegion(mbx1)) {
+                        publishedBlockExtraStates = stateCount;
+                        publishedBlockExtraComponentsBound = compBound;
+                        publishedBlockExtraEpoch = epoch;
+                    }
                 }
             }
         }

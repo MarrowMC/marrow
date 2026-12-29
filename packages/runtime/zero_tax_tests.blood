@@ -966,3 +966,47 @@ test "bmod_loader_new_starts_empty_and_grows_lazily" {
     assert ldr.parent_slot.len() == MAX_MOD_SLOTS.to_u64()
     assert ldr.per_slot_dispatch.len() == MAX_MOD_SLOTS.to_u64()
 }
+
+test "issue_3516_compute_active_caps_forwards_assets_gen_and_machine" {
+    let core: RuntimeCore = RuntimeCore.new()
+    loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
+    let none: Vec<ModMeta> = Vec.new<ModMeta>()
+
+    // UI/render-only mod (RENDER | INPUT | HUD = 25) does not activate any snapshot consumer bit.
+    core.loader.slots[0u64].active = true
+    core.loader.slots[0u64].enabled = true
+    core.loader.slots[0u64].granted_caps = abi_vtable.SVC_BIT_GPU | abi_vtable.SVC_BIT_INPUT | abi_vtable.SVC_BIT_UI
+    let snap_mask: u64 = wire.ABI_CAP_WORLD_READ | wire.ABI_CAP_WORLD_WRITE | wire.ABI_CAP_ASSETS | wire.ABI_CAP_GEN | wire.ABI_CAP_MACHINE
+    assert (compute_active_caps(core, none) & snap_mask) == 0u64
+
+    // .Assets grants SVC_BIT_ASSETS | SVC_BIT_DATA -> ABI_CAP_ASSETS only.
+    core.loader.slots[0u64].granted_caps = abi_vtable.SVC_BIT_ASSETS | abi_vtable.SVC_BIT_DATA
+    assert compute_active_caps(core, none) == wire.ABI_CAP_ASSETS
+
+    // .Gen grants SVC_BIT_DATA + has_cap_gen -> ABI_CAP_GEN only.
+    core.loader.slots[0u64].granted_caps = abi_vtable.SVC_BIT_DATA
+    core.loader.slots[0u64].has_cap_gen = true
+    assert compute_active_caps(core, none) == wire.ABI_CAP_GEN
+
+    // .Machine grants SVC_BIT_DATA without WORLD_READ/ASSETS/GEN -> ABI_CAP_MACHINE.
+    core.loader.slots[0u64].has_cap_gen = false
+    assert compute_active_caps(core, none) == wire.ABI_CAP_MACHINE
+
+    // Quarantine and disable clear the bit.
+    core.loader.slots[0u64].quarantined = true
+    assert compute_active_caps(core, none) == 0u64
+    core.loader.slots[0u64].quarantined = false
+    core.loader.slots[0u64].enabled = false
+    assert compute_active_caps(core, none) == 0u64
+    core.loader.slots[0u64].active = false
+
+    // Manifest-only mods forward CAP_ASSETS, CAP_GEN, and CAP_MACHINE.
+    let metas: Vec<ModMeta> = [
+        ModMeta { slot: 0u32, id: "root", caps_mask: 0u64, hooks_mask: 0u64, traps: 0u32, enabled: true, quarantined: false, last_us: 0u32 },
+        ModMeta { slot: 1u32, id: "m", caps_mask: manifest.CAP_ASSETS | manifest.CAP_GEN | manifest.CAP_MACHINE, hooks_mask: 0u64, traps: 0u32, enabled: true, quarantined: false, last_us: 0u32 },
+    ]
+    core.agent.mod_enabled[1u64] = true
+    assert compute_active_caps(core, metas) == (wire.ABI_CAP_ASSETS | wire.ABI_CAP_GEN | wire.ABI_CAP_MACHINE)
+    core.agent.mod_enabled[1u64] = false
+    assert compute_active_caps(core, metas) == 0u64
+}

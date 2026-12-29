@@ -422,9 +422,7 @@ public final class Mc264PackLoadHost {
                 runtime.bumpPackEpoch();
             }
             runtime.syncHooksMask();
-            if (addedAny) {
-                adapter.republishStaticRegistryMetadata();
-            }
+            adapter.republishStaticRegistryMetadata();
 
             boolean oldUnknown = oldWasMounted && oldPath == null;
             boolean needClientReload = mountedProbe.hasAssets() || fileProbe.hasAssets() || oldProbe.hasAssets()
@@ -526,6 +524,10 @@ public final class Mc264PackLoadHost {
             List<String> retained = diffRetained(prevIds, newIds);
             runtime.bumpPackEpoch();
             runtime.syncHooksMask();
+            Mc264Adapter ad = Mc264Adapter.activeAdapter();
+            if (ad != null) {
+                ad.republishStaticRegistryMetadata();
+            }
 
             boolean oldUnknown = oldWasMounted && oldPath == null;
             boolean needClientReload = newProbe.hasAssets() || oldProbe.hasAssets() || oldUnknown;
