@@ -1318,6 +1318,200 @@ priv fn car_ingest_marrow_file(
     }
 }
 
+/// Summary of one validated `--assets-zip` archive consumed by `marrow check` or `marrow fuse` (#2575).
+priv struct AssetsZipMeta {
+    priv path: str
+    priv blake3: str
+    priv entries: u64
+}
+
+/// In-memory contents of one strictly validated Marrow assets ZIP layer (#2575).
+priv struct LoadedAssetsZip {
+    priv meta: AssetsZipMeta
+    priv entries: Vec<(str, Vec<u8>)>
+}
+
+/// Validates and loads an explicitly selected Marrow assets ZIP offline using
+/// `manifest.validate_assets_archive_detailed` and strict packed/unpacked/entry/ratio/symlink/
+/// traversal bounds. Entries are returned sorted by normalized pack path.
+priv fn cli_load_validated_assets_zip(path: str) -> Result<LoadedAssetsZip, str> needs { std.sys.Fs } {
+    if path.len() == 0u64 || fuse_has_control_chars(path) {
+        return .Err("invalid --assets-zip path")
+    }
+    match parity_lstat_res(path) {
+        .Err(kind) => {
+            if kind == std.sys.IoKind.NotFound {
+                return .Err("--assets-zip file not found: ${path}")
+            }
+            return .Err("cannot inspect --assets-zip '${path}'")
+        },
+        .Ok(st) => {
+            if st.kind == std.sys.FileKind.Symlink {
+                return .Err("refusing symlink --assets-zip '${path}'")
+            }
+            if st.kind != std.sys.FileKind.File {
+                return .Err("--assets-zip '${path}' is not a regular file")
+            }
+            if st.len > manifest.MAX_ASSETS_ARCHIVE_PACKED_BYTES {
+                return .Err("--assets-zip '${path}' exceeds ${manifest.MAX_ASSETS_ARCHIVE_PACKED_BYTES} byte packed limit (${st.len} bytes)")
+            }
+        },
+    }
+    let .Some(raw_vec) = fs_read_bytes(path) else {
+        return .Err("could not read --assets-zip '${path}'")
+    }
+    if raw_vec.len() > manifest.MAX_ASSETS_ARCHIVE_PACKED_BYTES {
+        return .Err("--assets-zip '${path}' exceeds ${manifest.MAX_ASSETS_ARCHIVE_PACKED_BYTES} byte packed limit (${raw_vec.len()} bytes)")
+    }
+    let raw: [u8] = raw_vec.view_of()
+    if manifest.validate_assets_archive_detailed(raw) is .Err { error } {
+        return .Err("--assets-zip '${path}' failed strict archive validation: ${manifest.format_archive_error(error)}")
+    }
+    let b3: str = fmt_hex_bytes(std.hash.blake3(raw))
+    let .Ok { value: arch } = (try zip.open_zip(raw, manifest.MAX_ASSETS_ARCHIVE_ENTRIES, manifest.MAX_ASSETS_ARCHIVE_BYTES)) else {
+        return .Err("failed to reopen validated --assets-zip '${path}'")
+    }
+    let out: Vec<(str, Vec<u8>)> = Vec.new<(str, Vec<u8>)>()
+    let total_uncomp: u64 = 0u64
+    let i: u64 = 0u64
+    while i < arch.entries.len() {
+        let e: zip.ZipEntry = arch.entries[i]
+        i += 1u64
+        if e.is_dir {
+            continue
+        }
+        if e.is_symlink {
+            return .Err("--assets-zip '${path}' contains a symlink entry")
+        }
+        let nraw: [u8] = zip.entry_name(raw, e)
+        if !zip.is_safe_rel_path(nraw) {
+            return .Err("--assets-zip '${path}' contains an unsafe entry path")
+        }
+        let .Ok { value: rel } = (try std.text.from_utf8_slice(nraw)) else {
+            return .Err("--assets-zip '${path}' contains a non-UTF-8 entry path")
+        }
+        if e.uncomp_size > manifest.MAX_ASSETS_ENTRY_BYTES
+            || total_uncomp > manifest.MAX_ASSETS_ARCHIVE_BYTES
+            || e.uncomp_size > manifest.MAX_ASSETS_ARCHIVE_BYTES - total_uncomp
+        {
+            return .Err("--assets-zip '${path}' exceeds unpacked size limit")
+        }
+        let ratio: u32 = if e.uncomp_size <= manifest.ARCHIVE_RATIO_FLOOR_BYTES {
+            SANDBOX_SMALL_ENTRY_READ_RATIO
+        } else {
+            manifest.MAX_ARCHIVE_RATIO
+        }
+        let .Ok { value: data } = (try zip.read_entry(raw, e, manifest.MAX_ASSETS_ENTRY_BYTES, ratio)) else {
+            return .Err("failed to read entry '${rel}' from --assets-zip '${path}'")
+        }
+        total_uncomp += data.len()
+        if total_uncomp > manifest.MAX_ASSETS_ARCHIVE_BYTES {
+            return .Err("--assets-zip '${path}' exceeds unpacked size limit")
+        }
+        out.push((move rel, move data))
+    }
+    // Sort by entry path for deterministic first-wins ingestion.
+    let j: u64 = 1u64
+    while j < out.len() {
+        let pos: u64 = j
+        while pos > 0u64 && out[pos].0 < out[pos - 1u64].0 {
+            let tmp_e: (str, Vec<u8>) = std.mem.replace(mut out[pos], ("", Vec.new<u8>()))
+            let prev_e: (str, Vec<u8>) = std.mem.replace(mut out[pos - 1u64], move tmp_e)
+            out[pos] = move prev_e
+            pos -= 1u64
+        }
+        j += 1u64
+    }
+    let cnt: u64 = out.len()
+    .Ok(LoadedAssetsZip {
+        meta: AssetsZipMeta {
+            path: doc_normalize_path(path)
+            blake3: move b3
+            entries: cnt
+        }
+        entries: move out
+    })
+}
+
+/// Injects `"assets_zips":[{"path":...,"blake3":...,"entries":N}]` before the closing `}`
+/// when `metas` is non-empty; returns `json_text` unchanged otherwise.
+priv fn cli_inject_assets_zips_json(json_text: str, metas: Vec<AssetsZipMeta>) -> str {
+    if metas.len() == 0u64 {
+        return json_text.clone()
+    }
+    let t: str = json_text.trim().clone()
+    if t.len() < 2u64 || t.byte(0u64) != '{' || t.byte(t.len() - 1u64) != '}' {
+        return json_text.clone()
+    }
+    let jb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(t.len() + metas.len() * 128u64 + 32u64)
+    jb.push_str(t[0u64..(t.len() - 1u64)])
+    jb.push_str(",\"assets_zips\":[")
+    let i: u64 = 0u64
+    while i < metas.len() {
+        if i > 0u64 { jb.push_byte(',') }
+        jb.push_str("{\"path\":")
+        json_push_str(mut jb, metas[i].path)
+        jb.push_str(",\"blake3\":")
+        json_push_str(mut jb, metas[i].blake3)
+        jb.push_str(",\"entries\":")
+        jb.push_u64(metas[i].entries)
+        jb.push_byte('}')
+        i += 1u64
+    }
+    jb.push_str("]}")
+    bytes_to_str_lossy(jb)
+}
+
+/// Ingests a validated `LoadedAssetsZip` into `CarCtx` in memory using first-wins overlay
+/// precedence (matching `fuse_stage_ingest_assets_zip`).
+priv fn car_ingest_assets_zip(mut ctx: CarCtx, loaded: LoadedAssetsZip) {
+    let i: u64 = 0u64
+    while i < loaded.entries.len() {
+        let p_str: str = loaded.entries[i].0.clone()
+        let d_bytes: [u8] = loaded.entries[i].1.view_of()
+        i += 1u64
+        if !(p_str.starts_with("assets/") || p_str.starts_with("data/")) {
+            continue
+        }
+        if p_str.starts_with("assets/") {
+            ctx.has_assets_tree = true
+            if car_split_pack_ns(p_str, "assets/") is .Some((cns, crest)) {
+                if crest.starts_with("blockstates/") {
+                    if car_strip_json_suffix(crest[12u64..crest.len()].clone()) is .Some(cid) {
+                        ctx.asset_blocks.insert("${cns}:${cid}", true)
+                    }
+                } else if crest.starts_with("items/") {
+                    if car_strip_json_suffix(crest[6u64..crest.len()].clone()) is .Some(cid) {
+                        ctx.asset_items.insert("${cns}:${cid}", true)
+                    }
+                } else if crest.starts_with("models/item/") {
+                    if car_strip_json_suffix(crest[12u64..crest.len()].clone()) is .Some(cid) {
+                        ctx.asset_items.insert("${cns}:${cid}", true)
+                    }
+                }
+            }
+        }
+        ctx.vfs_files.insert(p_str.clone(), true)
+        if car_is_mergeable_asset_path(p_str) {
+            car_record_merged_entry(mut ctx, p_str, CarMergedEntry {
+                is_source: false
+                disk_path: ""
+                clot_bytes: fuse_clone_slice(d_bytes)
+            })
+        }
+        let want_cache: bool = car_should_cache_clot_json(p_str)
+            || (ctx.check_animations && car_is_bedrock_anim_path(p_str))
+            || (ctx.check_textures && p_str.starts_with("assets/") && (p_str.ends_with(".png") || p_str.ends_with(".png.mcmeta")))
+        if want_cache && !ctx.disk_files.contains(p_str) && !ctx.clot_json.contains(p_str) && !ctx.clot_png_files.contains(p_str) {
+            ctx.clot_json.insert(p_str.clone(), fuse_clone_slice(d_bytes))
+        }
+        if ctx.check_animations && car_is_bedrock_anim_path(p_str) && !ctx.source_set.contains(p_str) {
+            ctx.source_set.insert(p_str.clone(), true)
+            ctx.source_files.push(p_str.clone())
+        }
+    }
+}
+
 priv fn car_ingest_assets_dir(mut ctx: CarCtx, mut report: AssetRefReport, dir: str) needs { std.sys.Fs } {
     // Match fuse_stage_ingest_assets_dir: ingest sorted .clot archives before loose assets/ and data/.
     let entries: Vec<std.sys.DirEntry> = fs_list_sorted_entries(dir)
@@ -2946,6 +3140,23 @@ priv fn car_validate_referenced_pngs(mut ctx: CarCtx, mut report: AssetRefReport
                         }
                     }
                 },
+            }
+        } else if ctx.clot_json.get_cloned(vfs_path) is .Some(mem_png) {
+            if mem_png.len() > CAR_MAX_PNG_FILE_BYTES {
+                status = 1u8
+                reason = "PNG exceeds ${CAR_MAX_PNG_FILE_BYTES} byte limit (${mem_png.len()} bytes)"
+            } else if total_file_bytes > CAR_MAX_PNG_TOTAL_FILE_BYTES
+                || mem_png.len() > CAR_MAX_PNG_TOTAL_FILE_BYTES - total_file_bytes
+            {
+                status = 3u8
+                reason = "cumulative PNG byte limit (${CAR_MAX_PNG_TOTAL_FILE_BYTES}) exceeded"
+            } else {
+                total_file_bytes += mem_png.len()
+                let res: (u8, str, u32, u32) = car_validate_png_bytes(mem_png.view_of(), mut total_pixels)
+                status = res.0
+                reason = move res.1
+                img_w = res.2
+                img_h = res.3
             }
         } else if ctx.clot_png_files.get_cloned(vfs_path) is .Some(clot_path) {
             if clot_path != cached_clot_path {
@@ -5550,6 +5761,20 @@ pub fn check_mod_dir_asset_refs_full(
     check_animations: bool,
     mut report: AssetRefReport,
 ) needs { std.sys.Fs } {
+    let empty_zips: Vec<LoadedAssetsZip> = Vec.new<LoadedAssetsZip>()
+    check_mod_dir_asset_refs_with_zips(mod_dir, pkg_name, path_prefix, assets_dirs, empty_zips, check_textures, check_animations, mut report)
+}
+
+priv fn check_mod_dir_asset_refs_with_zips(
+    mod_dir: str,
+    pkg_name: str,
+    path_prefix: str,
+    assets_dirs: Vec<str>,
+    assets_zips: Vec<LoadedAssetsZip>,
+    check_textures: bool,
+    check_animations: bool,
+    mut report: AssetRefReport,
+) needs { std.sys.Fs } {
     let mod_id: str = resolve_mod_id_from_dir(mod_dir)
     let ctx: CarCtx = car_ctx_new(mod_dir, mod_id, pkg_name, path_prefix)
     ctx.check_textures = check_textures
@@ -5567,7 +5792,7 @@ pub fn check_mod_dir_asset_refs_full(
     let has_mod_assets: bool = fs_is_dir(mod_assets)
     let has_mod_data: bool = fs_is_dir(mod_data)
     let has_mod_mcnt: bool = fs_exists(mod_mcnt) && !fs_is_dir(mod_mcnt)
-    if !has_mod_assets && !has_mod_data && !has_mod_mcnt && assets_dirs.len() == 0u64 {
+    if !has_mod_assets && !has_mod_data && !has_mod_mcnt && assets_dirs.len() == 0u64 && assets_zips.len() == 0u64 {
         return
     }
 
@@ -5583,6 +5808,11 @@ pub fn check_mod_dir_asset_refs_full(
     while di < assets_dirs.len() {
         car_ingest_assets_dir(mut ctx, mut report, assets_dirs[di])
         di += 1u64
+    }
+    let zi: u64 = 0u64
+    while zi < assets_zips.len() {
+        car_ingest_assets_zip(mut ctx, assets_zips[zi])
+        zi += 1u64
     }
 
     if !ctx.has_assets_tree && !ctx.has_mcnt {

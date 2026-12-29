@@ -2111,7 +2111,7 @@ priv fn check_load_from_workspace(
     1i32
 }
 
-priv const CHECK_USAGE: str = "usage: marrow check [root] [--blood | --names] [--db <dir>] [--clean] [--strict-wiring] [--check-textures] [--check-animations] [--assets-dir <dir>]... [--sandbox] [--allow-input-write] [--allow-files] [--exclude-tests] [--json]"
+priv const CHECK_USAGE: str = "usage: marrow check [root] [--blood | --names] [--db <dir>] [--clean] [--strict-wiring] [--check-textures] [--check-animations] [--assets-dir <dir>]... [--assets-zip <file.zip>]... [--sandbox] [--allow-input-write] [--allow-files] [--exclude-tests] [--json]"
 
 /// Arguments for a `blood` run that parses every file and resolves every name, and stops there.
 priv fn check_names_args(db: str) -> Vec<str> {
@@ -2408,6 +2408,7 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
     let allow_files: bool = false
     let exclude_tests: bool = false
     let assets_dirs: Vec<str> = Vec.new<str>()
+    let assets_zip_paths: Vec<str> = Vec.new<str>()
     let as_json: bool = has_flag(args, "--json")
     let i: u64 = 1u64
     while i < args.len() {
@@ -2465,6 +2466,21 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
                 return 2u8
             }
             assets_dirs.push(move v)
+        } else if a == "--assets-zip" {
+            match fuse_take_flag_val(args, mut i, "--assets-zip") {
+                .Ok { value } => assets_zip_paths.push(move value),
+                .Err { error } => {
+                    cli_err_out(as_json, error)
+                    return 2u8
+                },
+            }
+        } else if a.starts_with("--assets-zip=") {
+            let v: str = a[13u64..a.len()].clone()
+            if v.len() == 0u64 || fuse_has_control_chars(v) {
+                cli_err_out(as_json, "--assets-zip received an invalid path")
+                return 2u8
+            }
+            assets_zip_paths.push(move v)
         } else if a == "--json" {
             as_json = true
         } else if a.len() > 0u64 && a.byte(0u64) != '-' {
@@ -2516,6 +2532,22 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
         }
         adi += 1u64
     }
+    let loaded_assets_zips: Vec<LoadedAssetsZip> = Vec.with_capacity<LoadedAssetsZip>(assets_zip_paths.len())
+    let assets_zip_metas: Vec<AssetsZipMeta> = Vec.with_capacity<AssetsZipMeta>(assets_zip_paths.len())
+    let azi: u64 = 0u64
+    while azi < assets_zip_paths.len() {
+        match cli_load_validated_assets_zip(assets_zip_paths[azi]) {
+            .Ok { value: lz } => {
+                assets_zip_metas.push(AssetsZipMeta { path: lz.meta.path.clone(), blake3: lz.meta.blake3.clone(), entries: lz.meta.entries })
+                loaded_assets_zips.push(move lz)
+            },
+            .Err { error } => {
+                cli_err_out_with_diag(as_json, error, "assets", "marrow", "invalid_assets_zip")
+                return 1u8
+            },
+        }
+        azi += 1u64
+    }
 
     let sb_opts: SandboxOptions = SandboxOptions { allow_input_write: allow_input_write, allow_files: allow_files, exclude_tests: exclude_tests }
     let sb_checked_root: bool = false
@@ -2534,8 +2566,8 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
                     return emit_sandbox_violations_and_exit(as_json, sv)
                 }
                 if st.kind == std.sys.FileKind.File && is_arch_ext {
-                    if run_blood || strict_wiring || check_textures || check_animations || assets_dirs.len() > 0u64 {
-                        cli_err_out(as_json, "--blood, --strict-wiring, --check-textures, --check-animations, and --assets-dir cannot be used on an archive file")
+                    if run_blood || strict_wiring || check_textures || check_animations || assets_dirs.len() > 0u64 || assets_zip_paths.len() > 0u64 {
+                        cli_err_out(as_json, "--blood, --strict-wiring, --check-textures, --check-animations, --assets-dir, and --assets-zip cannot be used on an archive file")
                         return 2u8
                     }
                     let av: Vec<SandboxViolation> = check_archive_file_sandbox(root, sb_opts)
@@ -2719,7 +2751,7 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
                     if is_mod[mi] {
                         let before_items: u64 = asset_report.items.len()
                         let pfx: str = if standalone_pkg { "" } else { pkg_dirs[mi].clone() }
-                        check_mod_dir_asset_refs_full(pkg_dirs[mi], names[mi], pfx, assets_dirs, check_textures, check_animations, mut asset_report)
+                        check_mod_dir_asset_refs_with_zips(pkg_dirs[mi], names[mi], pfx, assets_dirs, loaded_assets_zips, check_textures, check_animations, mut asset_report)
                         let ari: u64 = before_items
                         while ari < asset_report.items.len() {
                             if !asset_report.items[ari].is_error {
@@ -2877,7 +2909,7 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
     if (strict_wiring && violations.len() > 0u64) || (sandbox && sb_violations.len() > 0u64) || asset_report.error_count > 0u64 {
         if as_json {
             let js: str = format_check_json_with_assets(names.len(), edges.len(), strict_wiring, violations, sandbox, sb_violations, warnings, asset_report)
-            out_line(cli_diag_inject_json_object(js, check_diags))
+            out_line(cli_diag_inject_json_object(cli_inject_assets_zips_json(js, assets_zip_metas), check_diags))
         }
         return 1u8
     }
@@ -2895,7 +2927,7 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
     }
     if as_json {
         let js: str = format_check_json_with_compiler(names.len(), edges.len(), strict_wiring, violations, sandbox, sb_violations, warnings, asset_report, blood_ok, names_ok)
-        out_line(cli_diag_inject_json_object(js, check_diags))
+        out_line(cli_diag_inject_json_object(cli_inject_assets_zips_json(js, assets_zip_metas), check_diags))
     }
     rc
 }

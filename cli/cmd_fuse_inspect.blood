@@ -561,6 +561,8 @@ priv struct FuseExtraOptions {
     pub merge_clots: Vec<str>
     /// Repeatable `--assets-dir <dir>` inputs (merges `*.clot` plus optional `assets/` and `data/`).
     pub assets_dirs: Vec<str>
+    /// Repeatable `--assets-zip <file.zip>` native Marrow asset archive layers (strictly validated offline).
+    pub assets_zips: Vec<str> = []
     /// Repeatable `--assets-from` / `--include-upstream <dir>` inputs holding upstream JAR/ZIP archives.
     pub upstream_dirs: Vec<str>
     /// Auto-exported content `.clot` files ingested after explicit and upstream inputs.
@@ -740,6 +742,7 @@ priv fn fuse_run_tool_cmd_timed(
 priv fn fuse_extra_opts_is_empty(extra: FuseExtraOptions) -> bool {
     extra.merge_clots.len() == 0u64
         && extra.assets_dirs.len() == 0u64
+        && extra.assets_zips.len() == 0u64
         && extra.upstream_dirs.len() == 0u64
         && extra.auto_clots.len() == 0u64
 }
@@ -777,6 +780,17 @@ priv fn validate_fuse_extra_opts(extra: FuseExtraOptions) -> Result<(), str> nee
         }
         if !fs_is_dir(d) {
             return .Err("--assets-dir directory not found: ${d}")
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < extra.assets_zips.len() {
+        let zp: str = extra.assets_zips[i]
+        if zp.len() == 0u64 || fuse_has_control_chars(zp) {
+            return .Err("invalid --assets-zip path")
+        }
+        if !fs_exists(zp) || fs_is_dir(zp) {
+            return .Err("--assets-zip file not found: ${zp}")
         }
         i += 1u64
     }
@@ -5698,6 +5712,30 @@ priv fn fuse_stage_ingest_extra_tree(
     .Ok(())
 }
 
+priv fn fuse_stage_ingest_assets_zip(
+    mut st: FuseAssetStage,
+    mut cb: pack.ClotBuilder,
+    zip_path: str,
+) -> Result<(), str> needs { std.sys.Fs } {
+    let loaded: LoadedAssetsZip = match cli_load_validated_assets_zip(zip_path) {
+        .Ok { value } => move value,
+        .Err { error } => return .Err(move error),
+    }
+    let i: u64 = 0u64
+    while i < loaded.entries.len() {
+        let pack_path: str = loaded.entries[i].0.clone()
+        let data: [u8] = loaded.entries[i].1.view_of()
+        if pack_path.starts_with("assets/") || pack_path.starts_with("data/") {
+            let _ = fuse_stage_add_vfs(mut st, mut cb, pack_path, data)
+            fuse_stage_datapack_file(mut st, pack_path, data)
+        } else if pack_path == "pack.mcmeta" {
+            let _ = fuse_stage_add_vfs(mut st, mut cb, "pack.mcmeta", data)
+        }
+        i += 1u64
+    }
+    .Ok(())
+}
+
 priv fn fuse_stage_ingest_assets_dir(
     mut st: FuseAssetStage,
     mut cb: pack.ClotBuilder,
@@ -5829,6 +5867,7 @@ priv fn fuse_any_mod_policy_wants_c_tags(
 ) -> bool needs { std.sys.Fs } {
     let has_data_source: bool = extra.upstream_dirs.len() > 0u64
         || extra.assets_dirs.len() > 0u64
+        || extra.assets_zips.len() > 0u64
         || extra.merge_clots.len() > 0u64
     if !has_data_source {
         let di: u64 = 0u64
@@ -6135,6 +6174,14 @@ priv fn fuse_stage_ingest_extra(
     i = 0u64
     while i < extra.assets_dirs.len() {
         match fuse_stage_ingest_assets_dir(mut st, mut cb, extra.assets_dirs[i], excluded_keys) {
+            .Ok { .. } => (),
+            .Err { error } => return .Err(move error),
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < extra.assets_zips.len() {
+        match fuse_stage_ingest_assets_zip(mut st, mut cb, extra.assets_zips[i]) {
             .Ok { .. } => (),
             .Err { error } => return .Err(move error),
         }
@@ -10934,6 +10981,7 @@ priv fn fuse_compile_mods_dir_with_outputs_and_db_tasks(
     let merged_extra: FuseExtraOptions = FuseExtraOptions {
         merge_clots: extra.merge_clots.clone()
         assets_dirs: extra.assets_dirs.clone()
+        assets_zips: extra.assets_zips.clone()
         upstream_dirs: extra.upstream_dirs.clone()
         auto_clots: move merged_auto
         auto_clot_mods: move merged_auto_mods
@@ -11224,7 +11272,7 @@ priv fn fuse_take_flag_val(args: Vec<str>, mut i: u64, flag: str) -> Result<str,
     .Ok(move v)
 }
 
-priv const FUSE_HELP_USAGE: str = "usage: marrow fuse [--compile] <mod-or-mods-dir> -o <out.clot> [--mc 26.4.1] [--sdk <dir>] [--db <dir>] [--clean] [--merge-clot <path>]... [--assets-dir <dir>]... [--assets-from <dir>|--include-upstream <dir>]... [--no-export-content] [--no-vessel-patches] [--lock <marrow.lock>] [--dispatch <generated_dispatch.blood>] [--release|--dev] [--opt=0|2] [--sandbox] [--allow-input-write] [--allow-files] [--exclude-tests] [--allow-host-caps] [--allow-external-deps] [--include-c-tags] [--timings] [--json]"
+priv const FUSE_HELP_USAGE: str = "usage: marrow fuse [--compile] <mod-or-mods-dir> -o <out.clot> [--mc 26.4.1] [--sdk <dir>] [--db <dir>] [--clean] [--merge-clot <path>]... [--assets-dir <dir>]... [--assets-zip <file.zip>]... [--assets-from <dir>|--include-upstream <dir>]... [--no-export-content] [--no-vessel-patches] [--lock <marrow.lock>] [--dispatch <generated_dispatch.blood>] [--release|--dev] [--opt=0|2] [--sandbox] [--allow-input-write] [--allow-files] [--exclude-tests] [--allow-host-caps] [--allow-external-deps] [--include-c-tags] [--timings] [--json]"
 
 priv fn cmd_fuse(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
     provide { std.tasks.Tasks.Deterministic } {
@@ -11326,6 +11374,21 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
                 return 2u8
             }
             extra.assets_dirs.push(move v)
+        } else if a == "--assets-zip" {
+            match fuse_take_flag_val(args, mut i, "--assets-zip") {
+                .Ok { value } => extra.assets_zips.push(move value),
+                .Err { error } => {
+                    cli_err_out(as_json, error)
+                    return 2u8
+                },
+            }
+        } else if a.starts_with("--assets-zip=") {
+            let v: str = a[13u64..a.len()].clone()
+            if v.len() == 0u64 || fuse_has_control_chars(v) {
+                cli_err_out(as_json, "--assets-zip received an invalid path")
+                return 2u8
+            }
+            extra.assets_zips.push(move v)
         } else if a == "--assets-from" {
             match fuse_take_flag_val(args, mut i, "--assets-from") {
                 .Ok { value } => extra.upstream_dirs.push(move value),
@@ -11612,8 +11675,16 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
             cli_diag_push_dedup(mut fdiags, cli_diag_make("fuse", "marrow", "warning", "", warnings[fwi], "", 0u64, 0u64))
             fwi += 1u64
         }
+        let f_az_metas: Vec<AssetsZipMeta> = Vec.new<AssetsZipMeta>()
+        let fzi: u64 = 0u64
+        while fzi < extra.assets_zips.len() {
+            if cli_load_validated_assets_zip(extra.assets_zips[fzi]) is .Ok { value: lz } {
+                f_az_metas.push(move lz.meta)
+            }
+            fzi += 1u64
+        }
         let fjs: str = format_fuse_json_full(out_clot, lock_path, dispatch_path, res, c_tag_count, c_tags_only, total_us, total_ms, upstream_summary, warnings, timings, largest_inputs)
-        out_line(cli_diag_inject_json_object(fjs, fdiags))
+        out_line(cli_diag_inject_json_object(cli_inject_assets_zips_json(fjs, f_az_metas), fdiags))
     } else {
         let short_b3: str = if res.blake3_hex.len() >= 16u64 { res.blake3_hex[0u64..16u64].clone() } else { res.blake3_hex.clone() }
         let metrics: ClotSectionMetrics = inspect_clot_metrics(res.image.view_of())

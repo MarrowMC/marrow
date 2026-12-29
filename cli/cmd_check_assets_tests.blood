@@ -2304,3 +2304,105 @@ test "check_animations_validates_bedrock_clip_opt_in" {
         assert install_capture_take(err_cap).len() == 0u64
     }
 }
+
+test "check_and_fuse_consume_explicit_assets_zip_offline" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i2575-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        let mod_dir: str = pjoin(base, "other")
+        let tex_dir: str = pjoin(mod_dir, "assets/other/textures/item")
+        let mdl_dir: str = pjoin(mod_dir, "assets/other/models/item")
+        let itm_dir: str = pjoin(mod_dir, "assets/other/items")
+        assert fs_mkdir_all(tex_dir) && fs_mkdir_all(mdl_dir) && fs_mkdir_all(itm_dir)
+        assert fs_write_text(pjoin(mod_dir, "marrow.blood"), "Mod {\n    id: \"other\"\n    name: \"Other\"\n    version: \"0.1.0\"\n    sdk: \"^0.3.23\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(mod_dir, "package.blood"), "Package {\n    name: \"other\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(mod_dir, "lib.blood"), "namespace other\n")
+        assert fs_write_text(pjoin(itm_dir, "gem.json"), "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"other:item/gem\"}}\n")
+        assert fs_write_text(pjoin(mdl_dir, "gem.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"other:item/gem\"}}\n")
+
+        // Distinct 4x4 RGBA sprite.
+        let orig_px: Vec<u8> = Vec.filled<u8>(64u64, 0u8)
+        let pi: u64 = 0u64
+        while pi < 64u64 {
+            orig_px[pi] = ((pi * 37u64 + 11u64) & 0xFFu64).to_u8()
+            pi += 1u64
+        }
+        let png_bytes: Vec<u8> = image.encode_png_rgba8(4u32, 4u32, orig_px.view_of(), false)
+        let png_path: str = pjoin(tex_dir, "gem.png")
+        assert fs_write_bytes(png_path, png_bytes.view_of())
+
+        // Pack into .marrow + assets .zip.
+        let pack_out: str = pjoin(base, "other-pack")
+        assert cmd_pack(["pack", mod_dir.clone(), "--no-export-content", "-o", pack_out.clone(), "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        let zip_path: str = ""
+        let pents: Vec<std.sys.DirEntry> = fs_list_sorted_entries(pack_out)
+        let ei: u64 = 0u64
+        while ei < pents.len() {
+            if pents[ei].name.ends_with(".zip") {
+                zip_path = pjoin(pack_out, pents[ei].name)
+            }
+            ei += 1u64
+        }
+        assert zip_path.len() > 0u64
+        let .Some(zraw) = fs_read_bytes(zip_path) else { assert false; return }
+        let want_b3: str = fmt_hex_bytes(std.hash.blake3(zraw.view_of()))
+
+        // Remove only the PNG from the mod source tree.
+        fs_remove_quiet(png_path)
+
+        // 1. Without overlay -> missing_texture.
+        assert cmd_check(["check", mod_dir.clone(), "--json"]) == 1u8
+        assert install_capture_take(out_cap).contains("missing_texture")
+
+        // 2. Ordinary --assets-dir with the pack output directory does NOT implicitly pick ZIPs.
+        assert cmd_check(["check", mod_dir.clone(), "--assets-dir", pack_out.clone(), "--json"]) == 1u8
+        assert install_capture_take(out_cap).contains("missing_texture")
+
+        // 3. Explicit --assets-zip resolves the missing texture, passes --check-textures, and reports blake3.
+        assert cmd_check(["check", mod_dir.clone(), "--assets-zip", zip_path.clone(), "--check-textures", "--json"]) == 0u8
+        let cj: str = install_capture_take(out_cap)
+        assert is_valid_json_text(cj.trim()) && cj.contains("\"ok\":true") && cj.contains("\"assets_zips\":[") && cj.contains(want_b3)
+
+        // 4. Explicit --assets-zip in fuse reproduces the exact decoded RGBA pixels in the .clot VFS.
+        let clot_out: str = pjoin(base, "out.clot")
+        assert cmd_fuse(["fuse", mod_dir.clone(), "--no-export-content", "--assets-zip", zip_path.clone(), "-o", clot_out.clone(), "--json"]) == 0u8
+        let fj: str = install_capture_take(out_cap)
+        assert is_valid_json_text(fj.trim()) && fj.contains("\"ok\":true") && fj.contains("\"assets_zips\":[") && fj.contains(want_b3)
+        let .Some(craw) = fs_read_bytes(clot_out) else { assert false; return }
+        let .Some(fused_png) = pack.lookup_asset(craw.view_of(), "assets/other/textures/item/gem.png") else { assert false; return }
+        let .Ok { value: dec } = (try image.decode_png_rgba8(fused_png)) else { assert false; return }
+        assert dec.width == 4u32 && dec.height == 4u32 && dec.pixels == orig_px
+
+        // 5. Path-traversal ZIP and missing ZIP are rejected fail-closed with valid JSON.
+        let wt_z: zip.ZipWriter = zip.ZipWriter.new()
+        let _ = try wt_z.add_file("xx/evil.png", png_bytes.view_of(), false)
+        let tb: Vec<u8> = wt_z.finish()
+        assert sb_test_patch_all(mut tb, "xx/evil.png", "../evil.png") >= 2u64
+        let trav_zip: str = pjoin(base, "trav.zip")
+        assert fs_write_bytes(trav_zip, tb.view_of())
+        assert cmd_check(["check", mod_dir.clone(), "--assets-zip", trav_zip.clone(), "--json"]) == 1u8
+        let tj: str = install_capture_take(out_cap)
+        assert is_valid_json_text(tj.trim()) && tj.contains("\"ok\":false")
+        assert cmd_fuse(["fuse", mod_dir.clone(), "--no-export-content", "--assets-zip", trav_zip, "-o", pjoin(base, "bad.clot"), "--json"]) == 1u8
+        let ftj: str = install_capture_take(out_cap)
+        assert is_valid_json_text(ftj.trim()) && ftj.contains("\"ok\":false")
+        assert cmd_check(["check", mod_dir.clone(), "--assets-zip", pjoin(base, "missing.zip"), "--json"]) == 1u8
+        assert is_valid_json_text(install_capture_take(out_cap).trim())
+        let _ = install_capture_take(err_cap)
+    }
+}
