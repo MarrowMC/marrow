@@ -1754,12 +1754,39 @@ public final class LightAccelRuntime {
         }
 
         private LightChunk getChunkMiss(LightChunkGetter src, int cx, int cz, int s, long k) {
-            if (chkKey[s] == Long.MIN_VALUE) {
-                chkUsed[chkUsedCount++] = (short) s;
+            // Keep the primary 16x16 slot untouched on conflict by probing three symmetric XOR
+            // buddies (offset by 8/4/12 in both X and Z) inside the existing 256-slot table.
+            int dst = s;
+            if (chkKey[s] != Long.MIN_VALUE) {
+                int s2 = s ^ 0x88;
+                long k2 = chkKey[s2];
+                if (k2 == k) {
+                    return chkVal[s2];
+                }
+                int s3 = s ^ 0x44;
+                long k3 = chkKey[s3];
+                if (k3 == k) {
+                    return chkVal[s3];
+                }
+                int s4 = s ^ 0xCC;
+                long k4 = chkKey[s4];
+                if (k4 == k) {
+                    return chkVal[s4];
+                }
+                if (k2 == Long.MIN_VALUE) {
+                    dst = s2;
+                } else if (k3 == Long.MIN_VALUE) {
+                    dst = s3;
+                } else if (k4 == Long.MIN_VALUE) {
+                    dst = s4;
+                }
+            }
+            if (chkKey[dst] == Long.MIN_VALUE) {
+                chkUsed[chkUsedCount++] = (short) dst;
             }
             LightChunk c = src.getChunkForLighting(cx, cz);
-            chkKey[s] = k;
-            chkVal[s] = c;
+            chkKey[dst] = k;
+            chkVal[dst] = c;
             return c;
         }
 

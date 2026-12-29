@@ -1918,6 +1918,50 @@ public final class LightAccelParityTest {
                 }
             }
 
+            // #3262: EngineScratch.getChunk keeps elongated strips (up to 64x3 and 3x32) and
+            // unaligned 16x16 squares resident with zero repeat misses, caches nulls, and resets
+            // buddy slots cleanly in clearCaches().
+            {
+                final int[] calls = { 0 };
+                net.minecraft.world.level.chunk.LightChunkGetter getter =
+                    new net.minecraft.world.level.chunk.LightChunkGetter() {
+                        @Override public net.minecraft.world.level.chunk.LightChunk getChunkForLighting(int x, int z) {
+                            calls[0]++;
+                            return null;
+                        }
+                        @Override public net.minecraft.world.level.BlockGetter getLevel() { throw new AssertionError(); }
+                    };
+                LightAccelRuntime.EngineScratch csc = new LightAccelRuntime.EngineScratch();
+                for (int z = -1; z <= 1; z++) {
+                    for (int x = -32; x < 32; x++) {
+                        check(csc.getChunk(getter, x, z) == null, "64x3 cold null");
+                    }
+                }
+                check(calls[0] == 192, "64x3 cold calls == 192");
+                calls[0] = 0;
+                for (int z = -1; z <= 1; z++) {
+                    for (int x = -32; x < 32; x++) {
+                        check(csc.getChunk(getter, x, z) == null, "64x3 warm null");
+                    }
+                }
+                check(calls[0] == 0, "64x3 repeat calls == 0");
+                csc.clearCaches();
+                check(csc.chkUsedCount == 0, "clearCaches resets chkUsedCount");
+                for (int z = -5; z < 11; z++) {
+                    for (int x = -5; x < 11; x++) {
+                        csc.getChunk(getter, x, z);
+                    }
+                }
+                check(calls[0] == 256, "unaligned 16x16 cold calls == 256 after clearCaches");
+                calls[0] = 0;
+                for (int z = -5; z < 11; z++) {
+                    for (int x = -5; x < 11; x++) {
+                        csc.getChunk(getter, x, z);
+                    }
+                }
+                check(calls[0] == 0, "unaligned 16x16 repeat calls == 0");
+            }
+
             boolean threaded = BootstrapRunner.run();
             System.out.println("[LightAccelParityTest] PASS (" + checks
                 + " checks, bootstrap=true, agentThreaded=" + threaded + ")");
