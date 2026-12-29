@@ -972,8 +972,8 @@ public final class ClientArrivalAccelTest {
                 ctx.counts[b]++;
             }
             var bd = RenderpearlTerrainAccel.partitionFacesIntoBuckets(ctx, 0L, n);
-            check(ctx.scratchBuf == null && bd.physCount[2] == half && bd.physCount[6] == half
-                && bd.physStart[2] == 0 && bd.physStart[6] == half,
+            check(ctx.scratchBuf == null && bd.physCount(2) == half && bd.physCount(6) == half
+                && bd.physStart(2) == 0 && bd.physStart(6) == half && bd.unassignedCount() == 0,
                 "-Z then +Z skips scratchBuf n=" + n);
         }
         // Full 7-bucket EMIT_ORDER (raw indices 0, 2, 4, 6, 1, 3, 5 are NOT numerically sorted).
@@ -988,7 +988,8 @@ public final class ClientArrivalAccelTest {
             ctx.counts[b]++;
         }
         var bd7 = RenderpearlTerrainAccel.partitionFacesIntoBuckets(ctx, 0L, 7);
-        check(ctx.scratchBuf == null && bd7.physStart[6] == 6 && bd7.physCount[6] == 1,
+        check(ctx.scratchBuf == null && bd7.physStart(6) == 6 && bd7.physCount(6) == 1
+            && bd7.unassignedCount() == 1 && bd7.physEnd(6) == 7,
             "full 7-bucket EMIT_ORDER skips scratchBuf");
 
         // Negative cases for isAlreadyPartitioned (using cursor from EMIT_ORDER).

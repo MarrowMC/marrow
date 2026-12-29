@@ -2272,7 +2272,7 @@ public final class RenderpearlTerrainAccel {
             emitUnbucketedLayer(st, ci, ord, lm, false);
             return true;
         }
-        st.curQuadsUnassigned += bd.c6;
+        st.curQuadsUnassigned += bd.unassignedCount();
         int ox = st.candOx[ci], oy = st.candOy[ci], oz = st.candOz[ci];
         int visMask = computeBucketVisMask(st, bd, ox, oy, oz);
         if (visMask == 0) {
@@ -2304,7 +2304,7 @@ public final class RenderpearlTerrainAccel {
         mask |= testPosAxis(st, 1, st.curCamY, oy + bd.minPosY - eps, 1 << BUCKET_POS_Y);
         mask |= testNegAxis(st, 2, st.curCamZ, oz + bd.maxNegZ + eps, 1 << BUCKET_NEG_Z);
         mask |= testPosAxis(st, 2, st.curCamZ, oz + bd.minPosZ - eps, 1 << BUCKET_POS_Z);
-        mask |= ((-bd.c6) >>> 31) << BUCKET_UNASSIGNED;
+        mask |= ((-bd.unassignedCount()) >>> 31) << BUCKET_UNASSIGNED;
         return mask;
     }
 
@@ -2341,20 +2341,16 @@ public final class RenderpearlTerrainAccel {
         int runStart = -1;
         int runEnd = -1;
         int layerDrawn = 0;
-        int[] pStart = bd.physStart;
-        int[] pCount = bd.physCount;
         char[] slabs = bd.slabStarts;
+        int nextStart = 0;
         for (int p = 0; p < BUCKET_COUNT; p++) {
+            int bs = nextStart;
+            int be = bd.physEnd(p);
+            nextStart = be;
             int b = EMIT_ORDER[p];
-            if ((visMask & (1 << b)) == 0) {
+            if (bs == be || (visMask & (1 << b)) == 0) {
                 continue;
             }
-            int bc = pCount[p];
-            if (bc == 0) {
-                continue;
-            }
-            int bs = pStart[p];
-            int be = bs + bc;
             if (slabs != null && b < 6) {
                 long span = trimBucketSlabs(st, slabs, b, bs, be, ox, oy, oz);
                 bs = (int) span;
@@ -5713,40 +5709,44 @@ public final class RenderpearlTerrainAccel {
         int[] counts = ctx.counts;
         int[] subCounts = ctx.subCounts;
         int[] cursor = ctx.cursor;
-        int[] physStart = new int[BUCKET_COUNT];
-        int[] physCount = new int[BUCKET_COUNT];
         boolean useSlabs = !DISABLE_BUCKET_SLABS && faceCount <= 0xFFFF && counts[BUCKET_UNASSIGNED] < faceCount;
         boolean anyMultiSlab = false;
         int offset = 0;
         int nonEmptySubs = 0;
+        int e0 = 0, e1 = 0, e2 = 0, e3 = 0, e4 = 0, e5 = 0, e6 = 0;
         for (int p = 0; p < BUCKET_COUNT; p++) {
             int b = EMIT_ORDER[p];
-            physStart[p] = offset;
             if (b == BUCKET_UNASSIGNED) {
                 int c = subCounts[SUB_BUCKET_UNASSIGNED];
                 cursor[SUB_BUCKET_UNASSIGNED] = offset;
-                physCount[p] = c;
                 if (c > 0) nonEmptySubs++;
                 offset += c;
-                continue;
-            }
-            int bStart = offset;
-            int sb = b << 4;
-            int dirSubs = 0;
-            for (int s = 0; s < SLABS_PER_BUCKET; s++) {
-                int sub = sb | s;
-                cursor[sub] = offset;
-                int c = subCounts[sub];
-                if (c > 0) {
-                    nonEmptySubs++;
-                    dirSubs++;
+            } else {
+                int sb = b << 4;
+                int dirSubs = 0;
+                for (int s = 0; s < SLABS_PER_BUCKET; s++) {
+                    int sub = sb | s;
+                    cursor[sub] = offset;
+                    int c = subCounts[sub];
+                    if (c > 0) {
+                        nonEmptySubs++;
+                        dirSubs++;
+                    }
+                    offset += c;
                 }
-                offset += c;
+                if (dirSubs > 1) {
+                    anyMultiSlab = true;
+                }
             }
-            if (dirSubs > 1) {
-                anyMultiSlab = true;
+            switch (p) {
+                case 0 -> e0 = offset;
+                case 1 -> e1 = offset;
+                case 2 -> e2 = offset;
+                case 3 -> e3 = offset;
+                case 4 -> e4 = offset;
+                case 5 -> e5 = offset;
+                default -> e6 = offset;
             }
-            physCount[p] = offset - bStart;
         }
         // Only allocate the 96-entry slab table when at least one directional bucket spans
         // multiple slabs; single-slab directions are already decided by computeBucketVisMask.
@@ -5762,8 +5762,7 @@ public final class RenderpearlTerrainAccel {
         }
         float[] ext = ctx.planeExt;
         return new BucketData(
-            physStart, physCount, slabs,
-            counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], counts[6],
+            e0, e1, e2, e3, e4, e5, e6, slabs,
             ext[0], ext[1], ext[2], ext[3], ext[4], ext[5]
         );
     }
@@ -5950,34 +5949,59 @@ public final class RenderpearlTerrainAccel {
         final UberTagHolder[] indexTags = new UberTagHolder[LAYER_COUNT];
     }
 
+    /**
+     * Compact per-layer bucket metadata storing the 7 contiguous exclusive physical end offsets
+     * in {@link #EMIT_ORDER} inline (start of slot 0 is always 0), eliminating the two separate
+     * {@code int[7]} start/count arrays and duplicate logical count fields.
+     */
     static final class BucketData {
-        final int[] physStart;
-        final int[] physCount;
+        final int e0, e1, e2, e3, e4, e5, e6;
         final char[] slabStarts;
-        final int c0, c1, c2, c3, c4, c5, c6;
         final float maxNegX, minPosX, maxNegY, minPosY, maxNegZ, minPosZ;
 
         BucketData(
-            int[] physStart, int[] physCount, char[] slabStarts,
-            int c0, int c1, int c2, int c3, int c4, int c5, int c6,
+            int e0, int e1, int e2, int e3, int e4, int e5, int e6, char[] slabStarts,
             float maxNegX, float minPosX, float maxNegY, float minPosY, float maxNegZ, float minPosZ
         ) {
-            this.physStart = physStart;
-            this.physCount = physCount;
+            this.e0 = e0;
+            this.e1 = e1;
+            this.e2 = e2;
+            this.e3 = e3;
+            this.e4 = e4;
+            this.e5 = e5;
+            this.e6 = e6;
             this.slabStarts = slabStarts;
-            this.c0 = c0;
-            this.c1 = c1;
-            this.c2 = c2;
-            this.c3 = c3;
-            this.c4 = c4;
-            this.c5 = c5;
-            this.c6 = c6;
             this.maxNegX = maxNegX;
             this.minPosX = minPosX;
             this.maxNegY = maxNegY;
             this.minPosY = minPosY;
             this.maxNegZ = maxNegZ;
             this.minPosZ = minPosZ;
+        }
+
+        int physStart(int p) {
+            return p == 0 ? 0 : physEnd(p - 1);
+        }
+
+        int physEnd(int p) {
+            return switch (p) {
+                case 0 -> e0;
+                case 1 -> e1;
+                case 2 -> e2;
+                case 3 -> e3;
+                case 4 -> e4;
+                case 5 -> e5;
+                default -> e6;
+            };
+        }
+
+        int physCount(int p) {
+            return physEnd(p) - physStart(p);
+        }
+
+        /** {@link #EMIT_ORDER}{@code [3]} is {@link #BUCKET_UNASSIGNED}. */
+        int unassignedCount() {
+            return e3 - e2;
         }
     }
 
