@@ -3296,3 +3296,39 @@ test "issue_1866_sim_entity_owner_uuid_and_codec" {
         assert st.ei.owner_uuids.lookup(pet.bits) is .None
     })
 }
+
+test "issue_2480_entity_set_anger_rejects_cross_dimension_target" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let pos: Vec3d = Vec3d { x: 4.0f64, y: 64.0f64, z: -2.0f64 }
+    let wolf: ai.EntityId = sim_add_entity(s, "minecraft:wolf", 0i32, pos, 0.3f32, 0.85f32, 8.0f32)
+    let remote_sheep: ai.EntityId = sim_add_entity(s, "minecraft:sheep", -1i32, pos, 0.45f32, 1.3f32, 8.0f32)
+    let local_sheep: ai.EntityId = sim_add_entity(s, "minecraft:sheep", 0i32, pos, 0.45f32, 1.3f32, 8.0f32)
+    let _remote_p_back: ai.EntityId = sim_add_player(s, 12u32, 1i32, pos)
+    let remote_p: ai.EntityId = player_entity(12u32)
+
+    sim_set_entity_anger(s, wolf, .Some(anger_info_empty()))
+    sim_set_entity_flags(s, remote_sheep, ENTITY_FLAG_LIVING | ENTITY_FLAG_MOB)
+    sim_set_entity_flags(s, local_sheep, ENTITY_FLAG_LIVING | ENTITY_FLAG_MOB)
+
+    provide { SimHost(s) } {
+        // Cross-dimension targets are rejected and leave anger and attack target unset.
+        assert !WorldWrite.entity_set_anger(wolf, remote_sheep, 100i32)
+        assert !WorldWrite.entity_set_anger(wolf, remote_p, 100i32)
+        assert WorldRead.entity_anger(wolf) == .Some(anger_info_empty())
+        assert WorldRead.entity_target(wolf) == ai.ENTITY_NULL
+
+        // Same-dimension target succeeds, and a later cross-dimension call does not overwrite it.
+        assert WorldWrite.entity_set_anger(wolf, local_sheep, 120i32)
+        assert WorldRead.entity_anger(wolf) == .Some(AngerInfo { is_angry: true, remaining_ticks: 120i32, target: local_sheep })
+        assert WorldRead.entity_target(wolf) == local_sheep
+        assert !WorldWrite.entity_set_anger(wolf, remote_sheep, 50i32)
+        assert WorldRead.entity_anger(wolf) == .Some(AngerInfo { is_angry: true, remaining_ticks: 120i32, target: local_sheep })
+        assert WorldRead.entity_target(wolf) == local_sheep
+
+        // Clearing anger (ticks <= 0) still succeeds before target dimension checks.
+        assert WorldWrite.entity_set_anger(wolf, remote_sheep, 0i32)
+        assert WorldRead.entity_anger(wolf) == .Some(anger_info_empty())
+        assert WorldRead.entity_target(wolf) == ai.ENTITY_NULL
+    }
+}

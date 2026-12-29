@@ -4102,6 +4102,13 @@ pub fn sim_entity_set_anger_locked(mut st: SimState, entity: ai.EntityId, target
     if rt.bits == resolved.bits || sim_ei_is_dead(st, rt) {
         return false
     }
+    if ai.EntityWorld.index_of(st.entities, resolved) is .Some(ei) {
+        if ai.EntityWorld.index_of(st.entities, rt) is .Some(ti) {
+            if st.entities.dim[ei.to_u64()] != st.entities.dim[ti.to_u64()] {
+                return false
+            }
+        }
+    }
     if st.ei.details.lookup(rt.bits) is .Some(td) {
         if (td.flags & ED_FLAG_LIVING) == 0u32 {
             return false
