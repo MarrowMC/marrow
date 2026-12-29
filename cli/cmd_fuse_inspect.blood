@@ -3111,6 +3111,13 @@ priv struct StagedAtlasVfs {
     pub sources: Vec<Vec<u8>>
 }
 
+/// Buffered sources for one canonical `assets/<ns>/sounds.json` VFS path (#3350).
+priv struct StagedSoundsVfs {
+    pub path: str
+    pub sources: Vec<Vec<u8>>
+    pub labels: Vec<str>
+}
+
 priv struct FuseAssetStage {
     /// Total unique asset entries written to `SECT_ASSET_VFS`.
     pub asset_count: u64
@@ -3240,6 +3247,12 @@ priv struct FuseAssetStage {
     pub staged_atlases: Vec<StagedAtlasVfs>
     /// Maps `xxh64(pack_path, 0)` to its bucket index in `staged_atlases`.
     pub staged_atlas_index: Map<u64, u64>
+    /// Buffered `assets/<ns>/sounds.json` entries merged deterministically at finalize time (#3350).
+    pub staged_sounds: Vec<StagedSoundsVfs>
+    /// Maps `xxh64(pack_path, 0)` to its bucket index in `staged_sounds`.
+    pub staged_sound_index: Map<u64, u64>
+    /// Label of the currently ingested mod/archive source (for conflict diagnostics).
+    pub current_vfs_source: str
     /// `true` once any staged `data/` entry defines `data/c/tags/` or references a `c:*` tag.
     pub saw_c_tag_ref: bool
     /// `true` when built-in conventional `c:*` tags must be seeded into `MTAG` and `SECT_ASSET_VFS`.
@@ -3345,6 +3358,9 @@ priv fn fuse_stage_new(seed_c_tags: bool) -> FuseAssetStage {
         staged_lang_index: Map.new<u64, u64>()
         staged_atlases: Vec.new<StagedAtlasVfs>()
         staged_atlas_index: Map.new<u64, u64>()
+        staged_sounds: Vec.new<StagedSoundsVfs>()
+        staged_sound_index: Map.new<u64, u64>()
+        current_vfs_source: ""
         saw_c_tag_ref: false
         emit_c_tags: seed_c_tags
         staged_tag_checks: Vec.new<StagedTagCheck>()
@@ -4405,6 +4421,9 @@ priv fn fuse_stage_add_vfs(mut st: FuseAssetStage, mut cb: pack.ClotBuilder, ns_
     if fuse_is_atlas_json_pack_path(canon) {
         return fuse_stage_buffer_atlas(mut st, canon, data)
     }
+    if fuse_is_sounds_json_pack_path(canon) {
+        return fuse_stage_buffer_sounds(mut st, canon, data)
+    }
     let stackable: bool = fuse_is_stackable_data_path(canon)
     if stackable {
         // `marrow pack` ships what a builder generates, so a build that also runs the builder sees
@@ -4657,6 +4676,169 @@ priv fn fuse_stage_flush_atlases(mut st: FuseAssetStage, mut cb: pack.ClotBuilde
                     si += 1u64
                 }
                 let merged: Vec<u8> = importer.merge_atlas_json(b.sources.view_of(), paths.view_of(), mut item_warnings)
+                let _ = fuse_stage_emit_vfs_raw(mut st, mut cb, b.path, merged.view_of())
+            }
+        }
+        bi += 1u64
+    }
+}
+
+/// Returns `true` for canonical `assets/<ns>/sounds.json` VFS paths (single non-empty `<ns>` segment).
+priv fn fuse_is_sounds_json_pack_path(ns_path: str) -> bool {
+    if !ns_path.starts_with("assets/") || !ns_path.ends_with("/sounds.json") {
+        return false
+    }
+    if ns_path.len() <= 19u64 {
+        return false
+    }
+    let ns: str = ns_path[7u64..(ns_path.len() - 12u64)]
+    if ns.len() == 0u64 || ns == "." || ns == ".." {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < ns.len() {
+        let c: u8 = ns.byte(i)
+        if c == '/' || c == '\\' {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn fuse_stage_buffer_sounds(mut st: FuseAssetStage, ns_path: str, data: [u8]) -> bool {
+    let h: u64 = std.hash.xxh64(ns_path, 0u64)
+    let copy: Vec<u8> = fuse_clone_slice(data)
+    match st.staged_sound_index.lookup(h) {
+        .Some(idx) => {
+            let lbl: str = if st.current_vfs_source.len() > 0u64 {
+                st.current_vfs_source.clone()
+            } else {
+                "source #${st.staged_sounds[idx].sources.len() + 1u64}"
+            }
+            st.staged_sounds[idx].sources.push(move copy)
+            st.staged_sounds[idx].labels.push(move lbl)
+            false
+        },
+        .None => {
+            let idx: u64 = st.staged_sounds.len()
+            let lbl: str = if st.current_vfs_source.len() > 0u64 {
+                st.current_vfs_source.clone()
+            } else {
+                "source #1"
+            }
+            let srcs: Vec<Vec<u8>> = [move copy]
+            let lbls: Vec<str> = [move lbl]
+            st.staged_sound_index.insert(h, idx)
+            st.staged_sounds.push(StagedSoundsVfs {
+                path: ns_path.clone()
+                sources: move srcs
+                labels: move lbls
+            })
+            true
+        },
+    }
+}
+
+/// Merges two or more `assets/<ns>/sounds.json` objects deterministically (#3350).
+/// Disjoint event keys are combined in sorted key order; contested event keys keep the
+/// first source (current precedence) and emit a warning naming the event and both sources.
+priv fn fuse_merge_sounds_json(
+    path: str,
+    sources: [Vec<u8>],
+    labels: [str],
+    mut warnings: Vec<str>,
+) -> Vec<u8> {
+    let keys: Vec<str> = Vec.new<str>()
+    let vals: Map<str, Vec<u8>> = Map.new<str, Vec<u8>>()
+    let owners: Map<str, str> = Map.new<str, str>()
+    let any_valid: bool = false
+    let si: u64 = 0u64
+    while si < sources.len() {
+        let raw: [u8] = sources[si].view_of()
+        let lbl: str = if si < labels.len() && labels[si].len() > 0u64 {
+            labels[si].clone()
+        } else {
+            "source #${si + 1u64}"
+        }
+        let it: std.json.Cursor = std.json.Cursor.new(raw)
+        let is_obj: bool = try { it.kind()? is .Object } catch { std.json.Bad { .. } => false }
+        if !is_obj {
+            warnings.push("${path}: skipping invalid sounds.json from '${lbl}' (expected a JSON object)")
+            si += 1u64
+            continue
+        }
+        let parsed_ok: bool = true
+        let local_keys: Vec<str> = Vec.new<str>()
+        let local_vals: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
+        loop {
+            let fo: Option<std.json.Field> = try { it.next_field()? } catch { std.json.Bad { .. } => { parsed_ok = false; break } }
+            let .Some(f) = fo else { break }
+            let k: str = try { std.bytes.to_str(f.key_raw)? } catch { std.Malformed { .. } => { parsed_ok = false; break } }
+            let vr_opt: Option<Vec<u8>> = try { .Some(fuse_clone_slice(f.value.raw()?)) } catch { std.json.Bad { .. } => .None }
+            let .Some(vr) = vr_opt else { parsed_ok = false; break }
+            local_keys.push(move k)
+            local_vals.push(move vr)
+        }
+        if !parsed_ok {
+            warnings.push("${path}: skipping malformed sounds.json from '${lbl}'")
+            si += 1u64
+            continue
+        }
+        any_valid = true
+        let ki: u64 = 0u64
+        while ki < local_keys.len() {
+            let k: str = local_keys[ki].clone()
+            let v: Vec<u8> = std.mem.replace(mut local_vals[ki], Vec.new<u8>())
+            match owners.lookup(k) {
+                .Some(first_lbl) => {
+                    warnings.push("${path}: duplicate sound event '${k}' kept from '${first_lbl}', ignored from '${lbl}'")
+                },
+                .None => {
+                    owners.insert(k.clone(), lbl.clone())
+                    vals.insert(k.clone(), move v)
+                    keys.push(move k)
+                },
+            }
+            ki += 1u64
+        }
+        si += 1u64
+    }
+    if !any_valid {
+        return if sources.len() > 0u64 { fuse_clone_slice(sources[0u64].view_of()) } else { Vec.new<u8>() }
+    }
+    keys.sort()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte('{')
+    let oi: u64 = 0u64
+    while oi < keys.len() {
+        if oi > 0u64 { out.push_byte(',') }
+        json_push_str(mut out, keys[oi])
+        out.push_byte(':')
+        if vals.get_view(keys[oi]) is .Some(vb) {
+            out.push_bytes(vb.view_of())
+        }
+        oi += 1u64
+    }
+    out.push_byte('}')
+    fuse_clone_slice(out.view_of())
+}
+
+/// Emits each unique buffered `assets/<ns>/sounds.json` path once into `SECT_ASSET_VFS`
+/// (byte-identical for single-source files, merged deterministically with first-wins
+/// precedence and conflict warnings when two or more sources collide, #3350).
+priv fn fuse_stage_flush_sounds(mut st: FuseAssetStage, mut cb: pack.ClotBuilder, mut item_warnings: Vec<str>) {
+    let buckets: Vec<StagedSoundsVfs> = std.mem.replace(mut st.staged_sounds, Vec.new<StagedSoundsVfs>())
+    st.staged_sound_index.clear()
+
+    let bi: u64 = 0u64
+    while bi < buckets.len() {
+        if buckets.get_view(bi) is .Some(b) {
+            let src_n: u64 = b.sources.len()
+            if src_n == 1u64 {
+                let _ = fuse_stage_emit_vfs_raw(mut st, mut cb, b.path, b.sources[0u64].view_of())
+            } else if src_n >= 2u64 {
+                let merged: Vec<u8> = fuse_merge_sounds_json(b.path, b.sources.view_of(), b.labels.view_of(), mut item_warnings)
                 let _ = fuse_stage_emit_vfs_raw(mut st, mut cb, b.path, merged.view_of())
             }
         }
@@ -5764,7 +5946,9 @@ priv fn fuse_stage_ingest_mod_dirs_with_workers(
                     hash_count += 1u64
                 }
                 let pack_path: str = make_asset_ns_path(plans[mslot].mod_id, rel)
+                st.current_vfs_source = plans[mslot].mod_id.clone()
                 let _ = fuse_stage_add_vfs(mut st, mut cb, pack_path, raw)
+                st.current_vfs_source = ""
                 fuse_stage_datapack_file(mut st, pack_path, raw)
             } else if kind == FUSE_ITEM_DATA {
                 let .Some(data) = got else {
@@ -5906,7 +6090,9 @@ priv fn fuse_stage_ingest_extra_tree(
             match got {
                 .Some(data) => {
                     let pack_path: str = pjoin(prefix, kept_rels[idx])
+                    st.current_vfs_source = doc_normalize_path(root_dir)
                     let _ = fuse_stage_add_vfs(mut st, mut cb, pack_path, data.view_of())
+                    st.current_vfs_source = ""
                     fuse_stage_datapack_file(mut st, pack_path, data.view_of())
                 },
                 .None => return .Err("cannot read ${err_label} ${full_paths[idx]}"),
@@ -5932,7 +6118,9 @@ priv fn fuse_stage_ingest_assets_zip(
         let pack_path: str = loaded.entries[i].0.clone()
         let data: [u8] = loaded.entries[i].1.view_of()
         if pack_path.starts_with("assets/") || pack_path.starts_with("data/") {
+            st.current_vfs_source = loaded.meta.path.clone()
             let _ = fuse_stage_add_vfs(mut st, mut cb, pack_path, data)
+            st.current_vfs_source = ""
             fuse_stage_datapack_file(mut st, pack_path, data)
         } else if pack_path == "pack.mcmeta" {
             let _ = fuse_stage_add_vfs(mut st, mut cb, "pack.mcmeta", data)
@@ -6632,6 +6820,7 @@ priv fn fuse_stage_finalize_sections(
     fuse_stage_flush_tags(mut st, mut cb, mut item_warnings)
     fuse_stage_flush_langs(mut st, mut cb, mut item_warnings)
     fuse_stage_flush_atlases(mut st, mut cb, mut item_warnings)
+    fuse_stage_flush_sounds(mut st, mut cb, mut item_warnings)
     match fuse_run_staged_data_checks(st.staged_recipe_checks, st.staged_tag_checks, mc_code, mcnt_bytes.view_of(), st.seen_assets, mut item_warnings) {
         .Ok { .. } => (),
         .Err { error } => return .Err(move error),
@@ -17234,9 +17423,10 @@ test "cli_fuse_merges_colliding_lang_json_first_wins" {
         }
         assert it_warns == 2u64
 
-        // Non-lang JSON, nested lang JSON, and deprecated.json stay first-wins.
+        // sounds.json merges disjoint events (#3350); nested lang JSON and deprecated.json stay first-wins.
         assert pack.lookup_asset(raw, "assets/enderio/sounds.json") is .Some(snd)
-            && std.bytes.eq(snd, sounds1)
+            && std.text.from_utf8_lossy(snd).contains("\"s.a\"")
+            && std.text.from_utf8_lossy(snd).contains("\"s.b\"")
         assert pack.lookup_asset(raw, "assets/enderio/lang/sub/en_us.json") is .Some(nst)
             && std.bytes.eq(nst, nested1)
         assert pack.lookup_asset(raw, "assets/enderio/lang/deprecated.json") is .Some(dep)
@@ -18442,9 +18632,10 @@ test "cli_fuse_merges_colliding_atlas_json_959" {
         assert paint_w == 2u64
         assert repl_w == 1u64
 
-        // Non-atlas JSON stays first-wins unchanged.
+        // sounds.json merges disjoint events across modules sharing a namespace (#3350).
         assert pack.lookup_asset(raw, "assets/minecraft/sounds.json") is .Some(snd)
-            && std.bytes.eq(snd, sounds_alpha)
+            && std.text.from_utf8_lossy(snd).contains("\"s.alpha\"")
+            && std.text.from_utf8_lossy(snd).contains("\"s.beta\"")
 
         // Re-fusing the produced .clot via --merge-clot with another atlas stays associative and deduped.
         let fused_path: str = pjoin(base, "fused.clot")
@@ -18746,5 +18937,64 @@ test "issue_3073_fuse_json_reports_optional_dep_outcomes" {
         let j4: str = install_capture_take(out_cap)
         assert is_valid_json_text(j4.trim())
         assert j4.contains("\"optional_deps\":[]")
+    }
+}
+
+test "cli_fuse_merges_colliding_sounds_json_3350" {
+    assert fuse_is_sounds_json_pack_path("assets/shared/sounds.json")
+    assert fuse_is_sounds_json_pack_path("assets/minecraft/sounds.json")
+    assert !fuse_is_sounds_json_pack_path("assets//sounds.json")
+    assert !fuse_is_sounds_json_pack_path("assets/./sounds.json")
+    assert !fuse_is_sounds_json_pack_path("assets/../sounds.json")
+    assert !fuse_is_sounds_json_pack_path("assets/shared/sub/sounds.json")
+    assert !fuse_is_sounds_json_pack_path("data/shared/sounds.json")
+    assert !fuse_is_sounds_json_pack_path("marrow_packs/a/b/assets/shared/sounds.json")
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3350-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        let fleet: str = pjoin(base, "fleet")
+        let b1: str = pjoin(fleet, "buoy01")
+        let b2: str = pjoin(fleet, "buoy02")
+        assert fs_mkdir_all(pjoin(b1, "assets/shared")) && fs_mkdir_all(pjoin(b1, "assets/solo"))
+        assert fs_mkdir_all(pjoin(b2, "assets/shared"))
+        assert fs_write_text(pjoin(b1, "marrow.blood"), "Mod { id: \"buoy01\", name: \"B1\", version: \"0.1.0\", side: .Both, mc: [\"26.4.1\"], caps: [], hooks: [], deps: [] }\n")
+        assert fs_write_text(pjoin(b2, "marrow.blood"), "Mod { id: \"buoy02\", name: \"B2\", version: \"0.1.0\", side: .Both, mc: [\"26.4.1\"], caps: [], hooks: [], deps: [] }\n")
+        let solo_raw: str = "{\n  \"only\": { \"sounds\": [ \"minecraft:block/stone/break1\" ] }\n}\n"
+        assert fs_write_text(pjoin(b1, "assets/solo/sounds.json"), solo_raw)
+        assert fs_write_text(pjoin(b1, "assets/shared/sounds.json"), "{\"buoy01\":{\"sounds\":[\"minecraft:block/stone/break1\"]},\"common\":{\"sounds\":[\"minecraft:block/stone/break1\"]}}")
+        assert fs_write_text(pjoin(b2, "assets/shared/sounds.json"), "{\"buoy02\":{\"sounds\":[\"minecraft:block/stone/break2\"]},\"common\":{\"sounds\":[\"minecraft:block/stone/break2\"]}}")
+
+        let r1: FuseRunResult = fuse_mods_from_dir_opts(fleet, false, false)
+        assert r1.summary.err.len() == 0u64
+        let raw1: [u8] = r1.summary.image.view_of()
+
+        // Single-source sounds.json stays byte-identical.
+        let .Some(solo_got) = pack.lookup_asset(raw1, "assets/solo/sounds.json") else { assert false; return }
+        assert std.bytes.eq(solo_got, solo_raw)
+
+        // Shared sounds.json merges disjoint events and keeps first-wins on contested `common`.
+        let .Some(sh_got) = pack.lookup_asset(raw1, "assets/shared/sounds.json") else { assert false; return }
+        let sh_str: str = std.text.from_utf8_lossy(sh_got)
+        assert is_valid_json_text(sh_str)
+        assert sh_str == "{\"buoy01\":{\"sounds\":[\"minecraft:block/stone/break1\"]},\"buoy02\":{\"sounds\":[\"minecraft:block/stone/break2\"]},\"common\":{\"sounds\":[\"minecraft:block/stone/break1\"]}}"
+
+        // Conflict warning names the contested event and both sources.
+        let saw_warn: bool = false
+        let wi: u64 = 0u64
+        while wi < r1.warnings.len() {
+            let w: str = r1.warnings[wi]
+            if w.contains("assets/shared/sounds.json") && w.contains("'common'") && w.contains("buoy01") && w.contains("buoy02") {
+                saw_warn = true
+            }
+            wi += 1u64
+        }
+        assert saw_warn
+
+        // Repeated build is byte-identical.
+        let r2: FuseRunResult = fuse_mods_from_dir_opts(fleet, false, false)
+        assert r2.summary.err.len() == 0u64
+        assert std.bytes.eq(raw1, r2.summary.image.view_of())
     }
 }
