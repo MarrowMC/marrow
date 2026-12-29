@@ -1365,6 +1365,7 @@ priv fn rt_gl_aux_restore_bridge_3d(
     br_sl18[0u64].pending_tex_uploads = move tex_uploads
     br_sl18[0u64].gpu_stream.tex_info_cache_valid = false
     br_sl18[0u64].pending_mesh_tex_binds = move tex_binds
+    rt_clear_pending_mesh_tex_bind_index(mut br_sl18[0u64])
     br_sl18[0u64].pending_mesh_uploads = move uploads
     rt_pending_mesh_upload_clear_index(mut br_sl18[0u64])
     br_sl18[0u64].pending_mesh_unregisters = move unregs

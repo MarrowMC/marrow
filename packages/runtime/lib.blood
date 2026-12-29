@@ -324,6 +324,7 @@ priv fn rt_clear_bridge_custom_textures(mut b: HostBridge) {
             bi += 1u64
         }
     }
+    rt_clear_sim_mesh_tex_index(mut b)
     b.sim.custom_tex_ids.clear()
     if b.sim.next_tex_id == 0u32 && b.sim.textures.len() == 0u64 && b.gpu_gl_textures.len() == 0u64 {
         b.sim.next_tex_id = 1u32
@@ -341,6 +342,7 @@ priv fn rt_clear_bridge_terrain_state(mut b: HostBridge) {
 priv fn rt_clear_bridge_gpu_v2_queues(mut b: HostBridge) {
     b.pending_tex_uploads.clear()
     b.pending_mesh_tex_binds.clear()
+    rt_clear_pending_mesh_tex_bind_index(mut b)
     b.pending_tex_deletes.clear()
     b.mrhi_mesh_indices.clear()
     b.mrhi_mesh_flags.clear()

@@ -807,6 +807,7 @@ pub fn rt_mrhi_reset_for_pack_swap(mut b: HostBridge, mut ctx: ui.UiContext) {
     b.sim.mesh_hash_index.clear()
     b.sim.mesh_uploads.clear()
     b.sim.mesh_textures.clear()
+    rt_clear_sim_mesh_tex_index(mut b)
     b.sim.mesh_draws.clear()
     b.mesh_draw_owners.clear()
     b.sim.beam_draws.clear()
@@ -4126,6 +4127,7 @@ priv fn mrhi_stage_and_drain_resources(mut b: HostBridge) needs { sys.SysC } {
         }
     }
     b.pending_mesh_tex_binds.clear()
+    rt_clear_pending_mesh_tex_bind_index(mut b)
     mrhi_drain_uploads(mut b)
     if b.gpu_stream.pending_terrain_clear_all || b.gpu_stream.pending_terrain_syncs.len() > 0u64 {
         if mrhi_has_client_ring(b) {

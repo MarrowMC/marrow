@@ -1202,6 +1202,14 @@ pub struct HostBridge {
     pub pending_tex_uploads: Vec<marrow.TexUploadRgba8>
     /// Queued mesh-to-texture binding updates staged by `Gpu.mesh_set_texture` (`tex_id == 0` detaches back to the default atlas).
     pub pending_mesh_tex_binds: Vec<marrow.MeshTexBind>
+    /// Lazy `mesh_id -> index` map for `pending_mesh_tex_binds` (built at `>= 32` entries).
+    priv pending_mesh_tex_bind_index: Map<u32, u32>
+    /// Length of `pending_mesh_tex_binds` reflected by `pending_mesh_tex_bind_index` (`0` when inactive).
+    priv pending_mesh_tex_bind_index_len: u64
+    /// Lazy `mesh_id -> index` map for `sim.mesh_textures` (built at `>= 32` entries).
+    priv sim_mesh_tex_index: Map<u32, u32>
+    /// Length of `sim.mesh_textures` reflected by `sim_mesh_tex_index` (`0` when inactive).
+    priv sim_mesh_tex_index_len: u64
     /// Queued 1-based custom texture handles removed by `Gpu.texture_delete` for the GL thread to free on `Batch3D`.
     pub pending_tex_deletes: Vec<u32>
     /// Index count per uploaded `Vertex32` mesh handle on the `MRHI` (`Renderpearl`) path.
@@ -2522,6 +2530,10 @@ pub fn HostBridge.new() -> HostBridge {
         pending_mesh_unregisters: Vec.new<u32>(),
         pending_tex_uploads: Vec.new<marrow.TexUploadRgba8>(),
         pending_mesh_tex_binds: Vec.new<marrow.MeshTexBind>(),
+        pending_mesh_tex_bind_index: Map.new<u32, u32>(),
+        pending_mesh_tex_bind_index_len: 0u64,
+        sim_mesh_tex_index: Map.new<u32, u32>(),
+        sim_mesh_tex_index_len: 0u64,
         pending_tex_deletes: Vec.new<u32>(),
         mrhi_mesh_indices: Map.new<u32, u32>(),
         mrhi_mesh_flags: Map.new<u32, u32>(),

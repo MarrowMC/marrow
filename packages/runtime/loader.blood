@@ -7573,7 +7573,7 @@ priv fn svc_dispatch_gpu(
         let ok: bool = if svc_gpu_mesh_is_live(b_sl54[0u64].sim, mesh_id)
             && (tex_id == 0u32 || (b_sl54[0u64].sim.custom_tex_ids.contains(tex_id) && rt_find_tex_idx(b_sl54[0u64].sim, tex_id).is_some()))
         {
-            svc_gpu_set_sim_mesh_tex(mut b_sl54[0u64].sim, mesh_id, tex_id)
+            svc_gpu_set_sim_mesh_tex(mut b_sl54[0u64], mesh_id, tex_id)
             svc_gpu_queue_mesh_tex_bind(mut b_sl54[0u64], mesh_id, tex_id)
             true
         } else {
@@ -7803,54 +7803,127 @@ priv fn svc_gpu_mesh_is_live(sim: marrow.SimState, mesh_id: u32) -> bool {
     idx < sim.mesh_hashes.len() && sim.mesh_hashes[idx] != 0u64
 }
 
-priv fn svc_gpu_set_sim_mesh_tex(mut sim: marrow.SimState, mesh_id: u32, tex_id: u32) {
+priv const MESH_TEX_BIND_INDEX_THRESHOLD: u64 = 32u64
+
+priv fn rt_clear_sim_mesh_tex_index(mut b: HostBridge) {
+    if b.sim_mesh_tex_index_len != 0u64 || !b.sim_mesh_tex_index.is_empty() {
+        b.sim_mesh_tex_index.clear()
+        b.sim_mesh_tex_index_len = 0u64
+    }
+}
+
+priv fn rt_clear_pending_mesh_tex_bind_index(mut b: HostBridge) {
+    if b.pending_mesh_tex_bind_index_len != 0u64 || !b.pending_mesh_tex_bind_index.is_empty() {
+        b.pending_mesh_tex_bind_index.clear()
+        b.pending_mesh_tex_bind_index_len = 0u64
+    }
+}
+
+priv fn svc_mesh_tex_rebuild_index(list: [marrow.MeshTexBind], mut index: Map<u32, u32>, mut index_len: u64) {
+    index.clear()
     let i: u64 = 0u64
-    while i < sim.mesh_textures.len() {
-        if sim.mesh_textures[i].mesh_id == mesh_id {
-            if tex_id == 0u32 {
-                let _: Option<marrow.MeshTexBind> = try {
-                    .Some(sim.mesh_textures.swap_remove(i)?)
-                } catch {
-                    std.NotFound { .. } => .None,
+    while i < list.len() {
+        let _ = index.insert(list[i].mesh_id, i.to_u32())
+        i += 1u64
+    }
+    index_len = list.len()
+}
+
+priv fn svc_mesh_tex_list_set(
+    mut list: Vec<marrow.MeshTexBind>,
+    mut index: Map<u32, u32>,
+    mut index_len: u64,
+    mesh_id: u32,
+    tex_id: u32,
+    remove_on_zero: bool,
+) {
+    let n: u64 = list.len()
+    if n == 0u64 && index_len != 0u64 {
+        index.clear()
+        index_len = 0u64
+    }
+    if n < MESH_TEX_BIND_INDEX_THRESHOLD && index_len == 0u64 {
+        let i: u64 = 0u64
+        while i < n {
+            if list[i].mesh_id == mesh_id {
+                if remove_on_zero && tex_id == 0u32 {
+                    let _: Option<marrow.MeshTexBind> = try {
+                        .Some(list.swap_remove(i)?)
+                    } catch {
+                        std.NotFound { .. } => .None,
+                    }
+                } else {
+                    list[i].tex_id = tex_id
                 }
-            } else {
-                sim.mesh_textures[i].tex_id = tex_id
+                return
             }
-            return
+            i += 1u64
         }
-        i += 1u64
-    }
-    if tex_id != 0u32 {
-        sim.mesh_textures.push(marrow.MeshTexBind { mesh_id: mesh_id, tex_id: tex_id })
-    }
-}
-
-priv fn svc_gpu_queue_mesh_tex_bind(mut b: HostBridge, mesh_id: u32, tex_id: u32) {
-    let i: u64 = 0u64
-    while i < b.pending_mesh_tex_binds.len() {
-        if b.pending_mesh_tex_binds[i].mesh_id == mesh_id {
-            b.pending_mesh_tex_binds[i].tex_id = tex_id
-            return
+        if !remove_on_zero || tex_id != 0u32 {
+            list.push(marrow.MeshTexBind { mesh_id: mesh_id, tex_id: tex_id })
         }
-        i += 1u64
+        return
     }
-    b.pending_mesh_tex_binds.push(marrow.MeshTexBind { mesh_id: mesh_id, tex_id: tex_id })
-}
-
-priv fn svc_gpu_detach_mesh_tex(mut b: HostBridge, mesh_id: u32) {
-    svc_gpu_set_sim_mesh_tex(mut b.sim, mesh_id, 0u32)
-    let i: u64 = 0u64
-    while i < b.pending_mesh_tex_binds.len() {
-        if b.pending_mesh_tex_binds[i].mesh_id == mesh_id {
+    if index_len != n {
+        svc_mesh_tex_rebuild_index(list.view_of(), mut index, mut index_len)
+    }
+    let hit: Option<u64> = match index.lookup(mesh_id) {
+        .Some(pu) => {
+            let pos: u64 = pu.to_u64()
+            if pos < n && list[pos].mesh_id == mesh_id {
+                .Some(pos)
+            } else {
+                svc_mesh_tex_rebuild_index(list.view_of(), mut index, mut index_len)
+                match index.lookup(mesh_id) {
+                    .Some(pu2) => {
+                        let pos2: u64 = pu2.to_u64()
+                        if pos2 < n && list[pos2].mesh_id == mesh_id { .Some(pos2) } else { .None }
+                    },
+                    .None => .None,
+                }
+            }
+        },
+        .None => .None,
+    }
+    if hit is .Some(pos) {
+        if remove_on_zero && tex_id == 0u32 {
             let _: Option<marrow.MeshTexBind> = try {
-                .Some(b.pending_mesh_tex_binds.swap_remove(i)?)
+                .Some(list.swap_remove(pos)?)
             } catch {
                 std.NotFound { .. } => .None,
             }
-            return
+            let _ = index.remove(mesh_id)
+            let new_n: u64 = list.len()
+            if pos < new_n {
+                let _ = index.insert(list[pos].mesh_id, pos.to_u32())
+            }
+            index_len = new_n
+            if new_n == 0u64 {
+                index.clear()
+            }
+        } else {
+            list[pos].tex_id = tex_id
         }
-        i += 1u64
+        return
     }
+    if !remove_on_zero || tex_id != 0u32 {
+        list.push(marrow.MeshTexBind { mesh_id: mesh_id, tex_id: tex_id })
+        let _ = index.insert(mesh_id, n.to_u32())
+        index_len = n + 1u64
+    }
+}
+
+priv fn svc_gpu_set_sim_mesh_tex(mut b: HostBridge, mesh_id: u32, tex_id: u32) {
+    svc_mesh_tex_list_set(mut b.sim.mesh_textures, mut b.sim_mesh_tex_index, mut b.sim_mesh_tex_index_len, mesh_id, tex_id, true)
+}
+
+priv fn svc_gpu_queue_mesh_tex_bind(mut b: HostBridge, mesh_id: u32, tex_id: u32) {
+    svc_mesh_tex_list_set(mut b.pending_mesh_tex_binds, mut b.pending_mesh_tex_bind_index, mut b.pending_mesh_tex_bind_index_len, mesh_id, tex_id, false)
+}
+
+priv fn svc_gpu_detach_mesh_tex(mut b: HostBridge, mesh_id: u32) {
+    svc_gpu_set_sim_mesh_tex(mut b, mesh_id, 0u32)
+    svc_mesh_tex_list_set(mut b.pending_mesh_tex_binds, mut b.pending_mesh_tex_bind_index, mut b.pending_mesh_tex_bind_index_len, mesh_id, 0u32, true)
 }
 
 priv fn svc_gpu_alloc_custom_tex_r8(
@@ -7968,6 +8041,7 @@ priv fn svc_gpu_cleanup_custom_tex(mut b: HostBridge, tex_id: u32) {
         ui += 1u64
     }
     let si: u64 = 0u64
+    let removed_sim_bind: bool = false
     while si < b.sim.mesh_textures.len() {
         if b.sim.mesh_textures[si].tex_id == tex_id {
             let _: Option<marrow.MeshTexBind> = try {
@@ -7975,9 +8049,13 @@ priv fn svc_gpu_cleanup_custom_tex(mut b: HostBridge, tex_id: u32) {
             } catch {
                 std.NotFound { .. } => .None,
             }
+            removed_sim_bind = true
         } else {
             si += 1u64
         }
+    }
+    if removed_sim_bind {
+        rt_clear_sim_mesh_tex_index(mut b)
     }
     let bi: u64 = 0u64
     while bi < b.pending_mesh_tex_binds.len() {

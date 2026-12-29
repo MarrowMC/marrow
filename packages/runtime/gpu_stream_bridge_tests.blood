@@ -1362,3 +1362,69 @@ test "issue_3690_tex_stream_info_cache_sparse_partial_and_invalidation" {
         })
     }
 }
+
+test "issue_3863_mesh_tex_bind_lists_indexed_bind_rebind_detach_and_reset" {
+    provide { sys.SysC, RtC } {
+        let b: HostBridge = HostBridge.new()
+
+        // 1. Small list & repeated bind of (1, 1) stays unindexed.
+        let rb: u32 = 0u32
+        while rb < 64u32 {
+            svc_gpu_set_sim_mesh_tex(mut b, 1u32, 1u32)
+            svc_gpu_queue_mesh_tex_bind(mut b, 1u32, 1u32)
+            rb += 1u32
+        }
+        assert b.sim.mesh_textures.len() == 1u64 && b.sim_mesh_tex_index_len == 0u64
+        assert b.pending_mesh_tex_binds.len() == 1u64 && b.pending_mesh_tex_bind_index_len == 0u64
+
+        // 2. Bind 256 distinct meshes (1..=256) -> both lists lazily index at 32+.
+        let m: u32 = 1u32
+        while m <= 256u32 {
+            svc_gpu_set_sim_mesh_tex(mut b, m, 1000u32 + m)
+            svc_gpu_queue_mesh_tex_bind(mut b, m, 1000u32 + m)
+            m += 1u32
+        }
+        assert b.sim.mesh_textures.len() == 256u64 && b.sim_mesh_tex_index_len == 256u64
+        assert b.pending_mesh_tex_binds.len() == 256u64 && b.pending_mesh_tex_bind_index_len == 256u64
+
+        // 3. Rebind mesh 100 to a new texture, and queue a deferred zero (unbind) for mesh 200 (last-write-wins).
+        svc_gpu_set_sim_mesh_tex(mut b, 100u32, 9999u32)
+        svc_gpu_queue_mesh_tex_bind(mut b, 100u32, 9999u32)
+        svc_gpu_set_sim_mesh_tex(mut b, 200u32, 0u32) // removed from sim.mesh_textures
+        svc_gpu_queue_mesh_tex_bind(mut b, 200u32, 0u32) // kept with tex_id == 0 in pending_mesh_tex_binds
+        assert b.sim.mesh_textures.len() == 255u64 && b.sim_mesh_tex_index_len == 255u64
+        assert b.pending_mesh_tex_binds.len() == 256u64 && b.pending_mesh_tex_bind_index_len == 256u64
+        let p200: u64 = (b.pending_mesh_tex_bind_index.lookup(200u32) ?? 999u32).to_u64()
+        assert p200 < 256u64 && b.pending_mesh_tex_binds[p200].tex_id == 0u32
+
+        // 4. Destroying texture 1050 removes mesh 50 from sim.mesh_textures, invalidates sim index,
+        //    and zeroes mesh 50 in pending_mesh_tex_binds in place.
+        svc_gpu_cleanup_custom_tex(mut b, 1050u32)
+        assert b.sim.mesh_textures.len() == 254u64 && b.sim_mesh_tex_index_len == 0u64
+        let p50: u64 = (b.pending_mesh_tex_bind_index.lookup(50u32) ?? 999u32).to_u64()
+        assert p50 < 256u64 && b.pending_mesh_tex_binds[p50].tex_id == 0u32
+
+        // 5. Detach all 1..=256 in ascending order -> both lists empty and indices cleared.
+        let d: u32 = 1u32
+        while d <= 256u32 {
+            svc_gpu_detach_mesh_tex(mut b, d)
+            d += 1u32
+        }
+        assert b.sim.mesh_textures.is_empty() && b.sim_mesh_tex_index_len == 0u64
+        assert b.pending_mesh_tex_binds.is_empty() && b.pending_mesh_tex_bind_index_len == 0u64
+
+        // 6. Re-populate 64 entries and verify drain/reset clears pending_mesh_tex_bind_index and sim_mesh_tex_index.
+        let k: u32 = 1u32
+        while k <= 64u32 {
+            svc_gpu_set_sim_mesh_tex(mut b, k, 500u32)
+            svc_gpu_queue_mesh_tex_bind(mut b, k, 500u32)
+            k += 1u32
+        }
+        assert b.sim_mesh_tex_index_len == 64u64 && b.pending_mesh_tex_bind_index_len == 64u64
+        mrhi_stage_and_drain_resources(mut b)
+        assert b.pending_mesh_tex_binds.is_empty() && b.pending_mesh_tex_bind_index_len == 0u64
+        let _ = b.sim.custom_tex_ids.insert(500u32)
+        rt_clear_bridge_gpu_v2_queues(mut b)
+        assert b.sim.mesh_textures.is_empty() && b.sim_mesh_tex_index_len == 0u64
+    }
+}
