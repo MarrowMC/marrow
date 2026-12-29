@@ -28,7 +28,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * UTF-8, {@code <= 1 MiB}). Rejects traversal,
  * backslashes, absolute paths, colons/NTFS alternate data streams, NUL/control bytes, trailing
  * dots/spaces, Windows reserved device names, non-allowlisted extensions (only {@code .png},
- * {@code .json}, {@code .txt}, {@code .csv}), {@code .png} files missing the 8-byte PNG signature,
+ * {@code .json}, {@code .txt}, {@code .csv}, {@code .mexp}), {@code .png} files missing the 8-byte
+ * PNG signature, {@code .mexp} files missing a valid 16-byte {@code MEXP} v1 header,
  * and symlinks, junctions, or Windows reparse points on {@code exports}, {@code <mod_id>}, any
  * intermediate directory, or an existing target leaf.
  *
@@ -73,9 +74,16 @@ public final class ModExportWriter {
     public static final int ERR_NOT_DIR = -6;
     /** Result code: the target leaf exists and is not a regular file. */
     public static final int ERR_NOT_FILE = -7;
-    /** Result code: extension is not in the {@code .png/.json/.txt/.csv} allowlist. */
+    /** Fixed header byte length of a {@code .mexp} v1 binary export container. */
+    public static final int MEXP_HEADER_BYTES = 16;
+    /** Supported format version of a {@code .mexp} binary export container. */
+    public static final int MEXP_VERSION = 1;
+    /** Maximum payload byte length inside a single {@code .mexp} export ({@code MAX_FILE_BYTES - 16}). */
+    public static final int MEXP_MAX_PAYLOAD_BYTES = MAX_FILE_BYTES - MEXP_HEADER_BYTES;
+
+    /** Result code: extension is not in the {@code .png/.json/.txt/.csv/.mexp} allowlist. */
     public static final int ERR_BAD_EXT = -8;
-    /** Result code: {@code .png} payload does not begin with the 8-byte PNG signature. */
+    /** Result code: {@code .png} or {@code .mexp} payload does not begin with its 8-byte signature. */
     public static final int ERR_BAD_MAGIC = -9;
     /** Result code: per-mod total byte or file-count quota exceeded. */
     public static final int ERR_QUOTA = -10;
@@ -83,12 +91,17 @@ public final class ModExportWriter {
     public static final int ERR_RATE_LIMIT = -11;
     /** Result code: {@code Files.write_config_json} payload is not valid UTF-8. */
     public static final int ERR_BAD_UTF8 = -12;
+    /** Result code: {@code .mexp} header is truncated, has an unsupported version or non-zero flags, or has a length mismatch. */
+    public static final int ERR_BAD_HEADER = -13;
 
     private static final int FILE_ATTRIBUTE_REPARSE_POINT = 0x0400;
     private static final long RATE_WINDOW_NS = 1_000_000_000L;
     private static final int MAX_DIR_DEPTH = 32;
     private static final byte[] PNG_MAGIC = new byte[] {
         (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A
+    };
+    private static final byte[] MEXP_MAGIC = new byte[] {
+        (byte) 0x89, 0x4D, 0x45, 0x58, 0x50, 0x0D, 0x0A, 0x1A
     };
 
     private static final Object LOCK = new Object();
@@ -158,8 +171,8 @@ public final class ModExportWriter {
 
     /**
      * Validates a slash-separated relative export path and its extension.
-     * When {@code allowPng} is {@code false} (server side), only {@code .json}, {@code .txt}, and
-     * {@code .csv} are accepted and {@code .png} returns {@link #ERR_BAD_EXT}.
+     * When {@code allowPng} is {@code false} (server side), only {@code .json}, {@code .txt},
+     * {@code .csv}, and {@code .mexp} are accepted and {@code .png} returns {@link #ERR_BAD_EXT}.
      */
     public static int validateExportRelPath(String relPath, boolean allowPng) {
         String leaf = validateRelPathSegments(relPath);
@@ -240,7 +253,11 @@ public final class ModExportWriter {
             return false;
         }
         String ext = leaf.substring(dot).toLowerCase(Locale.ROOT);
-        return (allowPng && ".png".equals(ext)) || ".json".equals(ext) || ".txt".equals(ext) || ".csv".equals(ext);
+        return (allowPng && ".png".equals(ext))
+            || ".json".equals(ext)
+            || ".txt".equals(ext)
+            || ".csv".equals(ext)
+            || ".mexp".equals(ext);
     }
 
     /** Returns {@code true} when {@code leaf} has a non-empty stem and a {@code .json} extension. */
@@ -313,6 +330,50 @@ public final class ModExportWriter {
             }
         }
         return true;
+    }
+
+    /** Returns {@code true} when {@code data[off..off+len)} starts with the 8-byte {@code .mexp} signature. */
+    public static boolean hasMexpMagic(byte[] data, int off, int len) {
+        if (data == null || len < MEXP_MAGIC.length || off < 0 || off > data.length - len) {
+            return false;
+        }
+        for (int i = 0; i < MEXP_MAGIC.length; i++) {
+            if (data[off + i] != MEXP_MAGIC[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Validates a complete {@code .mexp} v1 binary export container in {@code data[off..off+len)}:
+     * {@code [magic:8 = 89 4D 45 58 50 0D 0A 1A][version:u16 LE = 1][flags:u16 LE = 0][payload_len:u32 LE][payload]}.
+     * Returns {@link #OK}, {@link #ERR_BAD_PATH}, {@link #ERR_TOO_LARGE}, {@link #ERR_BAD_MAGIC},
+     * or {@link #ERR_BAD_HEADER}.
+     */
+    public static int validateMexp(byte[] data, int off, int len) {
+        if (data == null || off < 0 || len < 0 || off > data.length - len) {
+            return ERR_BAD_PATH;
+        }
+        if (len > MAX_FILE_BYTES) {
+            return ERR_TOO_LARGE;
+        }
+        if (!hasMexpMagic(data, off, len)) {
+            return ERR_BAD_MAGIC;
+        }
+        if (len < MEXP_HEADER_BYTES) {
+            return ERR_BAD_HEADER;
+        }
+        int version = (data[off + 8] & 0xFF) | ((data[off + 9] & 0xFF) << 8);
+        int flags = (data[off + 10] & 0xFF) | ((data[off + 11] & 0xFF) << 8);
+        if (version != MEXP_VERSION || flags != 0) {
+            return ERR_BAD_HEADER;
+        }
+        long payloadLen = Integer.toUnsignedLong(Xxh64.le32(data, off + 12));
+        if (payloadLen != (long) (len - MEXP_HEADER_BYTES)) {
+            return ERR_BAD_HEADER;
+        }
+        return OK;
     }
 
     /**
@@ -495,8 +556,15 @@ public final class ModExportWriter {
         if (len > MAX_FILE_BYTES) {
             return ERR_TOO_LARGE;
         }
-        if (relPath.toLowerCase(Locale.ROOT).endsWith(".png") && !hasPngMagic(data, off, len)) {
+        String lowerPath = relPath.toLowerCase(Locale.ROOT);
+        if (lowerPath.endsWith(".png") && !hasPngMagic(data, off, len)) {
             return ERR_BAD_MAGIC;
+        }
+        if (lowerPath.endsWith(".mexp")) {
+            int mexpRc = validateMexp(data, off, len);
+            if (mexpRc != OK) {
+                return mexpRc;
+            }
         }
         return writeScopedWithLimits(
             gameDir, EXPORTS_DIR_NAME, modId, relPath, data, off, len,

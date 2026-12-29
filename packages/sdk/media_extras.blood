@@ -33,9 +33,16 @@ pub const FILES_EXPORT_ERR_IO: i32 = -5i32
 pub const FILES_EXPORT_ERR_NOT_DIR: i32 = -6i32
 /// `Files.write_export` error: target leaf exists and is not a regular file.
 pub const FILES_EXPORT_ERR_NOT_FILE: i32 = -7i32
-/// `Files.write_export` error: extension is not in `.png`, `.json`, `.txt`, `.csv`.
+/// Fixed header byte length of a `.mexp` v1 binary export container (16 bytes).
+pub const FILES_EXPORT_MEXP_HEADER_BYTES: u64 = 16u64
+/// Supported format version of a `.mexp` binary export container (`1`).
+pub const FILES_EXPORT_MEXP_VERSION: u16 = 1u16
+/// Maximum payload byte length inside a single `.mexp` export (`FILES_MAX_EXPORT_BYTES - 16`, `4,194,288` bytes).
+pub const FILES_EXPORT_MEXP_MAX_PAYLOAD_BYTES: u64 = FILES_MAX_EXPORT_BYTES - FILES_EXPORT_MEXP_HEADER_BYTES
+
+/// `Files.write_export` error: extension is not in `.png`, `.json`, `.txt`, `.csv`, `.mexp`.
 pub const FILES_EXPORT_ERR_BAD_EXT: i32 = -8i32
-/// `Files.write_export` error: `.png` payload lacks the 8-byte PNG signature.
+/// `Files.write_export` error: `.png` lacks the 8-byte PNG signature, or `.mexp` lacks the 8-byte `MEXP` signature.
 pub const FILES_EXPORT_ERR_BAD_MAGIC: i32 = -9i32
 /// `Files.write_export` error: per-mod total byte (`256 MiB`) or file-count (`4,096`) quota exceeded.
 pub const FILES_EXPORT_ERR_QUOTA: i32 = -10i32
@@ -43,6 +50,8 @@ pub const FILES_EXPORT_ERR_QUOTA: i32 = -10i32
 pub const FILES_EXPORT_ERR_RATE_LIMIT: i32 = -11i32
 /// `Files.write_config_json` error: payload is not strictly valid RFC 3629 UTF-8.
 pub const FILES_EXPORT_ERR_BAD_UTF8: i32 = -12i32
+/// `Files.write_export` error: `.mexp` header is truncated, has an unsupported version or non-zero reserved flags, or has a `payload_len` mismatch.
+pub const FILES_EXPORT_ERR_BAD_HEADER: i32 = -13i32
 
 @budget(max_heap_allocs: 0)
 priv fn me_ends_with_ascii_ci(raw: [u8], suffix: str) -> bool {
@@ -103,10 +112,93 @@ priv fn me_export_leaf_start(raw: [u8]) -> Option<u64> {
     .Some(leaf_start)
 }
 
+/// Returns `true` when `bytes` begins with the 8-byte `.mexp` signature (`89 4D 45 58 50 0D 0A 1A`, `\x89MEXP\r\n\x1a`).
+@budget(max_heap_allocs: 0)
+pub fn files_has_mexp_magic(bytes: [u8]) -> bool {
+    bytes.len() >= 8u64
+        && bytes[0u64] == 0x89u8
+        && bytes[1u64] == 0x4Du8
+        && bytes[2u64] == 0x45u8
+        && bytes[3u64] == 0x58u8
+        && bytes[4u64] == 0x50u8
+        && bytes[5u64] == 0x0Du8
+        && bytes[6u64] == 0x0Au8
+        && bytes[7u64] == 0x1Au8
+}
+
+/// Validates a complete `.mexp` v1 binary export container:
+/// `[magic:8 = 89 4D 45 58 50 0D 0A 1A][version:u16 LE = 1][flags:u16 LE = 0][payload_len:u32 LE][payload]`.
+///
+/// Returns `FILES_EXPORT_OK`, `FILES_EXPORT_ERR_TOO_LARGE` (`> 4 MiB`),
+/// `FILES_EXPORT_ERR_BAD_MAGIC` (missing/wrong 8-byte signature), or
+/// `FILES_EXPORT_ERR_BAD_HEADER` (truncated header, unsupported version, non-zero flags,
+/// or `payload_len != bytes.len() - 16`).
+@budget(max_heap_allocs: 0)
+pub fn files_validate_mexp(bytes: [u8]) -> i32 {
+    if bytes.len() > FILES_MAX_EXPORT_BYTES {
+        return FILES_EXPORT_ERR_TOO_LARGE
+    }
+    if !files_has_mexp_magic(bytes) {
+        return FILES_EXPORT_ERR_BAD_MAGIC
+    }
+    if bytes.len() < FILES_EXPORT_MEXP_HEADER_BYTES {
+        return FILES_EXPORT_ERR_BAD_HEADER
+    }
+    let version: u16 = wire.get_u16_le(bytes, 8u64)
+    let flags: u16 = wire.get_u16_le(bytes, 10u64)
+    let payload_len: u64 = wire.get_u32_le(bytes, 12u64).to_u64()
+    if version != FILES_EXPORT_MEXP_VERSION || flags != 0u16 {
+        return FILES_EXPORT_ERR_BAD_HEADER
+    }
+    if payload_len != bytes.len() - FILES_EXPORT_MEXP_HEADER_BYTES {
+        return FILES_EXPORT_ERR_BAD_HEADER
+    }
+    FILES_EXPORT_OK
+}
+
+/// Writes a 16-byte `.mexp` v1 header for `payload_len` bytes into `out[0..16]`.
+/// Returns `false` when `out.len() < 16` or `payload_len > FILES_EXPORT_MEXP_MAX_PAYLOAD_BYTES`.
+@budget(max_heap_allocs: 0)
+pub fn files_encode_mexp_header(mut out: [u8], payload_len: u64) -> bool {
+    if out.len() < FILES_EXPORT_MEXP_HEADER_BYTES || payload_len > FILES_EXPORT_MEXP_MAX_PAYLOAD_BYTES {
+        return false
+    }
+    out[0u64] = 0x89u8
+    out[1u64] = 0x4Du8
+    out[2u64] = 0x45u8
+    out[3u64] = 0x58u8
+    out[4u64] = 0x50u8
+    out[5u64] = 0x0Du8
+    out[6u64] = 0x0Au8
+    out[7u64] = 0x1Au8
+    wire.put_u16_le(mut out, 8u64, FILES_EXPORT_MEXP_VERSION)
+    wire.put_u16_le(mut out, 10u64, 0u16)
+    wire.put_u32_le(mut out, 12u64, payload_len.to_u32())
+    true
+}
+
+/// Frames `payload` inside a `.mexp` v1 binary export container (`16 + payload.len()` bytes).
+/// Returns `.None` when `payload.len() > FILES_EXPORT_MEXP_MAX_PAYLOAD_BYTES`.
+pub fn files_encode_mexp(payload: [u8]) -> Option<Vec<u8>> {
+    if payload.len() > FILES_EXPORT_MEXP_MAX_PAYLOAD_BYTES {
+        return .None
+    }
+    let hdr: [u8; 16] = [0u8; 16]
+    if !files_encode_mexp_header(mut hdr, payload.len()) {
+        return .None
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(FILES_EXPORT_MEXP_HEADER_BYTES + payload.len())
+    b.push_bytes(hdr)
+    if payload.len() > 0u64 {
+        b.push_bytes(payload)
+    }
+    .Some(b.into_vec())
+}
+
 @budget(max_heap_allocs: 0)
 priv fn me_has_export_ext(leaf: [u8]) -> bool {
     (leaf.len() > 4u64 && (me_ends_with_ascii_ci(leaf, ".png") || me_ends_with_ascii_ci(leaf, ".txt") || me_ends_with_ascii_ci(leaf, ".csv")))
-        || (leaf.len() > 5u64 && me_ends_with_ascii_ci(leaf, ".json"))
+        || (leaf.len() > 5u64 && (me_ends_with_ascii_ci(leaf, ".json") || me_ends_with_ascii_ci(leaf, ".mexp")))
 }
 
 /// Returns `true` when `dir` is a safe relative directory path for `Files.list_exports`
@@ -122,7 +214,7 @@ pub fn files_is_valid_export_dir(dir: str) -> bool {
 }
 
 /// Validates a `Files.write_export` or `Files.read_export` relative path and allowlisted
-/// extension (`.png`, `.json`, `.txt`, `.csv`).
+/// extension (`.png`, `.json`, `.txt`, `.csv`, `.mexp`).
 /// Returns `FILES_EXPORT_OK`, `FILES_EXPORT_ERR_BAD_PATH`, or `FILES_EXPORT_ERR_BAD_EXT`.
 @budget(max_heap_allocs: 0)
 pub fn files_validate_export_path(rel_path: str) -> i32 {
@@ -139,25 +231,15 @@ pub fn files_validate_export_path(rel_path: str) -> i32 {
     FILES_EXPORT_OK
 }
 
-/// Validates `Files.write_export` path, size (`<= 4 MiB`), and PNG magic bytes (for `.png`).
+/// Validates `Files.write_export` path, size (`<= 4 MiB`), PNG magic (for `.png`), and `.mexp` v1 container header (for `.mexp`).
 @budget(max_heap_allocs: 0)
 pub fn files_validate_export(rel_path: str, bytes: [u8]) -> i32 {
-    let prc: i32 = files_validate_export_path(rel_path)
-    if prc != FILES_EXPORT_OK {
-        return prc
-    }
-    if bytes.len() > FILES_MAX_EXPORT_BYTES {
-        return FILES_EXPORT_ERR_TOO_LARGE
-    }
-    let raw: [u8] = rel_path
-    if me_ends_with_ascii_ci(raw, ".png") && !files_has_png_magic(bytes) {
-        return FILES_EXPORT_ERR_BAD_MAGIC
-    }
-    FILES_EXPORT_OK
+    files_validate_export_for_side(rel_path, bytes, true)
 }
 
 /// Validates `Files.write_export` for the calling side; when `allow_png` is `false` (server hooks
 /// and dedicated servers), `.png` paths fail closed with `FILES_EXPORT_ERR_BAD_EXT`.
+/// `.json`, `.txt`, `.csv`, and `.mexp` are allowed on both client and server.
 @budget(max_heap_allocs: 0)
 pub fn files_validate_export_for_side(rel_path: str, bytes: [u8], allow_png: bool) -> i32 {
     let prc: i32 = files_validate_export_path(rel_path)
@@ -173,6 +255,9 @@ pub fn files_validate_export_for_side(rel_path: str, bytes: [u8], allow_png: boo
     }
     if me_ends_with_ascii_ci(raw, ".png") && !files_has_png_magic(bytes) {
         return FILES_EXPORT_ERR_BAD_MAGIC
+    }
+    if me_ends_with_ascii_ci(raw, ".mexp") {
+        return files_validate_mexp(bytes)
     }
     FILES_EXPORT_OK
 }

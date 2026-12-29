@@ -210,8 +210,12 @@ static int msys_has_export_ext(const uint8_t *leaf, size_t n) {
             return 1;
         }
     }
-    if (n > 5u && msys_eq_ci(leaf + (n - 5u), 5u, ".json", 5u)) {
-        return 1;
+    if (n > 5u) {
+        const uint8_t *e5 = leaf + (n - 5u);
+        if (msys_eq_ci(e5, 5u, ".json", 5u)
+            || msys_eq_ci(e5, 5u, ".mexp", 5u)) {
+            return 1;
+        }
     }
     return 0;
 }

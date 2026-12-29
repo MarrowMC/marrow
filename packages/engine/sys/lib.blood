@@ -310,7 +310,7 @@ pub shareable extern service SysC {
         mut stamp_out: u64,
     ) -> i64 = "msys_files_read"
 
-    /// Lists direct allowlisted regular files (`.png`, `.json`, `.txt`, `.csv`) and
+    /// Lists direct allowlisted regular files (`.png`, `.json`, `.txt`, `.csv`, `.mexp`) and
     /// subdirectories of `<game_dir>/exports/<mod_id>/<rel_dir>` (`rel_dir == ""` selects
     /// `<game_dir>/exports/<mod_id>`), sorted by UTF-8 byte order as
     /// `<kind>\t<size>\t<mtime_ms>\t<name>\n` (`f` or `d`). Refuses symlinks, junctions,
@@ -331,7 +331,7 @@ pub shareable extern service SysC {
         mut stamp_out: u64,
     ) -> i64 = "msys_files_list_exports"
 
-    /// Reads an allowlisted regular file (`.png`, `.json`, `.txt`, `.csv`, non-empty stem)
+    /// Reads an allowlisted regular file (`.png`, `.json`, `.txt`, `.csv`, `.mexp`, non-empty stem)
     /// at `<game_dir>/exports/<mod_id>/<rel_path>` without following symlinks, junctions,
     /// or reparse points on `exports`, `<mod_id>`, or any intermediate or leaf component.
     /// Enforces depth `<= 32`, rejects `<>:"|?*\`, refuses files larger than `max_bytes`

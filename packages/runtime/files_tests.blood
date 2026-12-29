@@ -421,6 +421,33 @@ test "svc_files export list/read enforces caps, remote policy, side, isolation, 
                 assert marrow.Files.read_export("big.txt", mut got.view_of_mut()) == marrow.FILES_MAX_EXPORT_BYTES.to_i64()
                 assert std.bytes.eq(got.view_of(), four_mib.view_of())
 
+                // > 64 KiB .mexp real-disk list_exports + probe-then-read + chunked read_export (#3560).
+                std.sys.Fs.make_dir_all("${gdir}/exports/alpha/v1")?
+                let mp_len: u64 = 100_000u64
+                let mp: Vec<u8> = Vec.filled<u8>(mp_len, 0u8)
+                let mi: u64 = 0u64
+                while mi < mp_len {
+                    mp[mi] = if (mi % 4u64) == 0u64 { 0x00u8 } else if (mi % 4u64) == 1u64 { 0xFFu8 } else { ((mi & 0x7Fu64) | 0x80u64).to_u8() }
+                    mi += 1u64
+                }
+                let .Some(mframe) = marrow.files_encode_mexp(mp.view_of()) else { assert false; return }
+                let mtotal: u64 = mframe.len()
+                std.sys.Fs.write("${gdir}/exports/alpha/v1/seg.mexp", mframe.clone())?
+                std.sys.Fs.write("${gdir}/exports/alpha/v1/raw.bin", std.bytes.of_str("nope"))?
+                let vn: i64 = marrow.Files.list_exports("v1", mut sbuf)
+                assert vn > 0i64 && vn <= 128i64
+                let vtxt: str = try { std.text.from_utf8_slice(sbuf[0u64..vn.to_u64()])? } catch { std.Malformed { .. } => "" }
+                assert vtxt.starts_with("f\t${mtotal}\t") && vtxt.ends_with("\tseg.mexp\n") && !vtxt.contains("raw.bin")
+                assert marrow.Files.read_export("v1/raw.bin", mut empty) == marrow.FILES_ERR_BAD_EXT
+                assert marrow.Files.read_export("v1/seg.mexp", mut empty) == mtotal.to_i64()
+                let msmall: [u8; 32] = [0u8; 32]
+                assert marrow.Files.read_export("v1/seg.mexp", mut msmall) == mtotal.to_i64()
+                assert std.bytes.eq(msmall, mframe.view_of()[0u64..32u64])
+                let mgot: Vec<u8> = Vec.filled<u8>(mtotal, 0u8)
+                assert marrow.Files.read_export("v1/seg.mexp", mut mgot.view_of_mut()) == mtotal.to_i64()
+                assert marrow.files_validate_mexp(mgot.view_of()) == marrow.FILES_EXPORT_OK
+                assert std.bytes.eq(mgot.view_of(), mframe.view_of())
+
                 // 1,024 entries (> 64 KiB formatted listing) succeed across chunks; 1,025th fails.
                 let fi: u32 = 0u32
                 while fi < marrow.FILES_MAX_LIST_ENTRIES {

@@ -586,3 +586,137 @@ test "BmodFilesLayer chunks 4 MiB read_export and validates paths before trampol
         }
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn ft_mexp_validate_zero_alloc(path: str, bytes: [u8], allow_png: bool) -> i32 {
+    files_validate_export_for_side(path, bytes, allow_png)
+}
+
+test "issue_3560_mexp_binary_export_validation_and_simhost_round_trip" {
+    assert FILES_EXPORT_MEXP_HEADER_BYTES == 16u64
+    assert FILES_EXPORT_MEXP_VERSION == 1u16
+    assert FILES_EXPORT_MEXP_MAX_PAYLOAD_BYTES == FILES_MAX_EXPORT_BYTES - 16u64
+    assert FILES_EXPORT_ERR_BAD_HEADER == -13i32
+
+    // Empty payload container (16 bytes) and header encoder bounds.
+    let short_hdr: [u8; 15] = [0u8; 15]
+    assert !files_encode_mexp_header(mut short_hdr, 0u64)
+    let hdr0: [u8; 16] = [0u8; 16]
+    assert !files_encode_mexp_header(mut hdr0, FILES_EXPORT_MEXP_MAX_PAYLOAD_BYTES + 1u64)
+    assert files_encode_mexp_header(mut hdr0, 0u64)
+    assert files_has_mexp_magic(hdr0)
+    assert files_validate_mexp(hdr0) == FILES_EXPORT_OK
+    assert ft_mexp_validate_zero_alloc("v1/empty.mexp", hdr0, false) == FILES_EXPORT_OK
+    assert ft_mexp_validate_zero_alloc("v1/EMPTY.MEXP", hdr0, true) == FILES_EXPORT_OK
+    assert files_validate_config_json("v1/empty.mexp", hdr0) == FILES_EXPORT_ERR_BAD_EXT
+
+    // Disallowed extensions and empty stem remain rejected on both sides.
+    let denied_exts: [str; 16] = [
+        "v1/sample.bin", "v1/sample.dat", "a.exe", "a.dll", "a.so", "a.dylib",
+        "a.jar", "a.class", "a.wasm", "a.sh", "a.bat", "a.ps1",
+        "a.html", "a.svg", "a.js", ".mexp",
+    ]
+    let di: u64 = 0u64
+    while di < denied_exts.len() {
+        assert files_validate_export_for_side(denied_exts[di], hdr0, false) == FILES_EXPORT_ERR_BAD_EXT
+        assert files_validate_export_for_side(denied_exts[di], hdr0, true) == FILES_EXPORT_ERR_BAD_EXT
+        di += 1u64
+    }
+
+    // Bad magic / polyglot prefixes.
+    let empty: [u8; 0] = []
+    assert files_validate_mexp(empty) == FILES_EXPORT_ERR_BAD_MAGIC
+    assert files_validate_mexp(hdr0[0u64..7u64]) == FILES_EXPORT_ERR_BAD_MAGIC
+    assert files_validate_mexp(b"MZ\x90\x00\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00") == FILES_EXPORT_ERR_BAD_MAGIC
+    assert files_validate_mexp(b"\x7FELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00") == FILES_EXPORT_ERR_BAD_MAGIC
+    assert files_validate_mexp(b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00") == FILES_EXPORT_ERR_BAD_MAGIC
+    assert files_validate_mexp("<svg xmlns='x'></svg>") == FILES_EXPORT_ERR_BAD_MAGIC
+    assert files_validate_mexp("<!DOCTYPE html><html>") == FILES_EXPORT_ERR_BAD_MAGIC
+    assert files_validate_mexp("#!/bin/sh\necho hi\n") == FILES_EXPORT_ERR_BAD_MAGIC
+
+    // Truncated header, bad version, non-zero reserved flags, and payload_len mismatches.
+    assert files_validate_mexp(hdr0[0u64..8u64]) == FILES_EXPORT_ERR_BAD_HEADER
+    assert files_validate_mexp(hdr0[0u64..15u64]) == FILES_EXPORT_ERR_BAD_HEADER
+    let bad: [u8; 20] = [0u8; 20]
+    assert files_encode_mexp_header(mut bad, 4u64)
+    assert files_validate_mexp(bad) == FILES_EXPORT_OK
+    wire.put_u16_le(mut bad, 8u64, 0u16)
+    assert files_validate_mexp(bad) == FILES_EXPORT_ERR_BAD_HEADER
+    wire.put_u16_le(mut bad, 8u64, 2u16)
+    assert files_validate_mexp(bad) == FILES_EXPORT_ERR_BAD_HEADER
+    wire.put_u16_le(mut bad, 8u64, 1u16)
+    wire.put_u16_le(mut bad, 10u64, 1u16)
+    assert files_validate_mexp(bad) == FILES_EXPORT_ERR_BAD_HEADER
+    wire.put_u16_le(mut bad, 10u64, 0x8000u16)
+    assert files_validate_mexp(bad) == FILES_EXPORT_ERR_BAD_HEADER
+    wire.put_u16_le(mut bad, 10u64, 0u16)
+    wire.put_u32_le(mut bad, 12u64, 3u32)
+    assert files_validate_mexp(bad) == FILES_EXPORT_ERR_BAD_HEADER
+    wire.put_u32_le(mut bad, 12u64, 5u32)
+    assert files_validate_mexp(bad) == FILES_EXPORT_ERR_BAD_HEADER
+    wire.put_u32_le(mut bad, 12u64, 0xFFFF_FFFFu32)
+    assert files_validate_mexp(bad) == FILES_EXPORT_ERR_BAD_HEADER
+
+    // Exact 4 MiB container boundary (4 MiB - 16 payload OK; +1 rejected).
+    let max_frame: Vec<u8> = Vec.filled<u8>(FILES_MAX_EXPORT_BYTES, 0u8)
+    assert files_encode_mexp_header(mut max_frame.view_of_mut(), FILES_EXPORT_MEXP_MAX_PAYLOAD_BYTES)
+    assert files_validate_export_for_side("v1/max.mexp", max_frame.view_of(), false) == FILES_EXPORT_OK
+    let over_frame: Vec<u8> = Vec.filled<u8>(FILES_MAX_EXPORT_BYTES + 1u64, 0u8)
+    assert files_validate_mexp(over_frame.view_of()) == FILES_EXPORT_ERR_TOO_LARGE
+    assert files_validate_export_for_side("v1/over.mexp", over_frame.view_of(), false) == FILES_EXPORT_ERR_TOO_LARGE
+    assert files_encode_mexp(max_frame.view_of()) is .None
+
+    // SimHost round-trip > 64 KiB with zero bytes and high-bit bytes, plus probe-then-read.
+    let plen: u64 = 100_000u64
+    let payload: Vec<u8> = Vec.filled<u8>(plen, 0u8)
+    let pi: u64 = 0u64
+    while pi < plen {
+        let m: u64 = pi % 6u64
+        payload[pi] = if m == 0u64 {
+            0x00u8
+        } else if m == 1u64 {
+            0xFFu8
+        } else if m == 2u64 {
+            0x80u8
+        } else if m == 3u64 {
+            0x7Fu8
+        } else if m == 4u64 {
+            0xFEu8
+        } else {
+            (pi & 0xFFu64).to_u8()
+        }
+        pi += 1u64
+    }
+    let .Some(frame) = files_encode_mexp(payload.view_of()) else { assert false; return }
+    let total: u64 = frame.len()
+    assert total == plen + FILES_EXPORT_MEXP_HEADER_BYTES
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        assert Files.write_export("v1/seg_000.mexp", frame.view_of()) == FILES_EXPORT_OK
+        // Invalid overwrites fail with named errors and preserve the prior valid checkpoint.
+        assert Files.write_export("v1/seg_000.mexp", "not-mexp") == FILES_EXPORT_ERR_BAD_MAGIC
+        assert Files.write_export("v1/seg_000.mexp", bad) == FILES_EXPORT_ERR_BAD_HEADER
+
+        let lbuf: [u8; 128] = [0u8; 128]
+        let ln: i64 = Files.list_exports("v1", mut lbuf)
+        let want_line: str = "f\t${total}\t0\tseg_000.mexp\n"
+        assert ln == want_line.len().to_i64()
+        assert std.bytes.eq(lbuf[0u64..ln.to_u64()], want_line)
+
+        // Probe with empty buffer, then smaller buffer, then exact buffer.
+        assert Files.read_export("v1/seg_000.mexp", mut empty) == total.to_i64()
+        let small: [u8; 32] = [0u8; 32]
+        assert Files.read_export("v1/seg_000.mexp", mut small) == total.to_i64()
+        assert std.bytes.eq(small, frame.view_of()[0u64..32u64])
+        let got: Vec<u8> = Vec.filled<u8>(total, 0u8)
+        assert Files.read_export("v1/seg_000.mexp", mut got.view_of_mut()) == total.to_i64()
+        assert files_validate_mexp(got.view_of()) == FILES_EXPORT_OK
+        assert std.bytes.eq(got.view_of()[FILES_EXPORT_MEXP_HEADER_BYTES..total], payload.view_of())
+
+        // Valid overwrite replaces prior checkpoint.
+        assert Files.write_export("v1/seg_000.mexp", hdr0) == FILES_EXPORT_OK
+        assert Files.read_export("v1/seg_000.mexp", mut empty) == 16i64
+    }
+}

@@ -216,7 +216,7 @@ public final class Mc264PillarNPr3Test {
                 ModExportWriter.writeExport(tmp, "con", "a.json", json, 0, json.length), "reject reserved mod_id");
 
             // Disallowed extensions & missing stem.
-            for (String badExt : new String[] { "evil.jar", "evil.exe", "evil.dll", "evil.bat", "evil.ps1", "evil.html", ".png", "noext" }) {
+            for (String badExt : new String[] { "evil.jar", "evil.exe", "evil.dll", "evil.bat", "evil.ps1", "evil.html", "evil.svg", "raw.bin", "raw.dat", ".png", ".mexp", "noext" }) {
                 checkEq(ModExportWriter.ERR_BAD_EXT,
                     ModExportWriter.writeExport(tmp, "exposure", badExt, VALID_PNG, 0, VALID_PNG.length),
                     "reject bad ext: " + badExt);
@@ -252,6 +252,62 @@ public final class Mc264PillarNPr3Test {
             check(Files.exists(tmp.resolve("exports/exposure/hq.json")), "dedi wrote hq.json");
             checkEq(4L, ModExportWriter.handleHostQuery(tmp, false, req.array(), out), "client returns 4B");
             checkEq(ModExportWriter.OK, PlayerOpsCodec.le32(out, 0), "client ok");
+
+            // .mexp v1 binary export container (> 64 KiB, NUL + high-bit bytes, client & dedicated server, #3560).
+            checkEq(16, ModExportWriter.MEXP_HEADER_BYTES, "MEXP_HEADER_BYTES");
+            checkEq(1, ModExportWriter.MEXP_VERSION, "MEXP_VERSION");
+            checkEq(-13, ModExportWriter.ERR_BAD_HEADER, "ERR_BAD_HEADER");
+            int mexpPayloadLen = 100_000;
+            byte[] mexp = new byte[ModExportWriter.MEXP_HEADER_BYTES + mexpPayloadLen];
+            ByteBuffer mhdr = ByteBuffer.wrap(mexp).order(ByteOrder.LITTLE_ENDIAN);
+            mhdr.put(new byte[] { (byte) 0x89, 0x4D, 0x45, 0x58, 0x50, 0x0D, 0x0A, 0x1A });
+            mhdr.putShort((short) 1).putShort((short) 0).putInt(mexpPayloadLen);
+            for (int i = 0; i < mexpPayloadLen; i++) {
+                mexp[16 + i] = (i % 3 == 0) ? 0 : (i % 3 == 1) ? (byte) 0xFF : (byte) (0x80 | (i & 0x7F));
+            }
+            byte[] mexpPath = "v1/seg.mexp".getBytes(StandardCharsets.UTF_8);
+            ByteBuffer mexpReq = ByteBuffer.allocate(12 + mBytes.length + mexpPath.length + mexp.length).order(ByteOrder.LITTLE_ENDIAN);
+            mexpReq.putInt(mBytes.length).putInt(mexpPath.length).putInt(mexp.length);
+            mexpReq.put(mBytes).put(mexpPath).put(mexp);
+            checkEq(4L, ModExportWriter.handleHostQuery(tmp, true, mexpReq.array(), out), "dedi mexp returns 4B");
+            checkEq(ModExportWriter.OK, PlayerOpsCodec.le32(out, 0), "dedi mexp ok");
+            Path mexpFile = tmp.resolve("exports/exposure/v1/seg.mexp");
+            check(java.util.Arrays.equals(mexp, Files.readAllBytes(mexpFile)), "dedi mexp bytes exact");
+            checkEq(4L, ModExportWriter.handleHostQuery(tmp, false, mexpReq.array(), out), "client mexp returns 4B");
+            checkEq(ModExportWriter.OK, PlayerOpsCodec.le32(out, 0), "client mexp ok");
+            checkEq(ModExportWriter.ERR_BAD_EXT,
+                ModExportWriter.writeConfigJson(tmp, "exposure", "v1/seg.mexp", mexp, 0, mexp.length),
+                "config rejects mexp");
+
+            // Invalid .mexp overwrites return named errors and preserve the prior valid checkpoint.
+            byte[] badMexp = mexp.clone();
+            badMexp[0] = 'M';
+            checkEq(ModExportWriter.ERR_BAD_MAGIC,
+                ModExportWriter.writeExport(tmp, "exposure", "v1/seg.mexp", badMexp, 0, badMexp.length, false),
+                "mexp bad magic");
+            checkEq(ModExportWriter.ERR_BAD_HEADER,
+                ModExportWriter.writeExport(tmp, "exposure", "v1/seg.mexp", mexp, 0, 15, false),
+                "mexp truncated header");
+            badMexp = mexp.clone();
+            badMexp[8] = 2;
+            checkEq(ModExportWriter.ERR_BAD_HEADER,
+                ModExportWriter.writeExport(tmp, "exposure", "v1/seg.mexp", badMexp, 0, badMexp.length, false),
+                "mexp bad version");
+            badMexp = mexp.clone();
+            badMexp[10] = 1;
+            checkEq(ModExportWriter.ERR_BAD_HEADER,
+                ModExportWriter.writeExport(tmp, "exposure", "v1/seg.mexp", badMexp, 0, badMexp.length, false),
+                "mexp nonzero flags");
+            badMexp = mexp.clone();
+            ByteBuffer.wrap(badMexp).order(ByteOrder.LITTLE_ENDIAN).putInt(12, mexpPayloadLen - 1);
+            checkEq(ModExportWriter.ERR_BAD_HEADER,
+                ModExportWriter.writeExport(tmp, "exposure", "v1/seg.mexp", badMexp, 0, badMexp.length, false),
+                "mexp len short");
+            ByteBuffer.wrap(badMexp).order(ByteOrder.LITTLE_ENDIAN).putInt(12, 0xFFFF_FFFF);
+            checkEq(ModExportWriter.ERR_BAD_HEADER,
+                ModExportWriter.writeExport(tmp, "exposure", "v1/seg.mexp", badMexp, 0, badMexp.length, false),
+                "mexp len u32 max");
+            check(java.util.Arrays.equals(mexp, Files.readAllBytes(mexpFile)), "prior mexp checkpoint preserved");
 
             // Quota & rate limit (deterministic clock).
             ModExportWriter.resetRateLimits();

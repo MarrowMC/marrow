@@ -281,7 +281,9 @@ test "msys_files_exports lists and reads strictly inside exports/<mod_id> with a
         std.sys.Fs.write("${gdir}/exports/alpha/.marrow-tmp-1.part", std.bytes.of_str("tmp"))?
         std.sys.Fs.write("${gdir}/exports/alpha/prog.nc", std.bytes.of_str("G0"))?
         std.sys.Fs.write("${gdir}/exports/alpha/run.exe", std.bytes.of_str("MZ"))?
+        std.sys.Fs.write("${gdir}/exports/alpha/raw.bin", std.bytes.of_str("bin"))?
         std.sys.Fs.write("${gdir}/exports/alpha/.png", std.bytes.of_str("dot"))?
+        std.sys.Fs.write("${gdir}/exports/alpha/.mexp", std.bytes.of_str("dot"))?
         std.sys.Fs.write("${gdir}/exports/beta/secret.txt", std.bytes.of_str("beta-secret"))?
 
         // Empty directory returns 0; missing mod folder returns -1 without creating it.
@@ -343,12 +345,24 @@ test "msys_files_exports lists and reads strictly inside exports/<mod_id> with a
         assert SysC.msys_files_read_export(gdir, "alpha", "A.TXT/c.txt", 1024u64, 0u64, mut empty, mut stamp) == -6i64
         assert SysC.msys_files_list_exports(gdir, "filemod", "", 1024u32, 0u64, mut empty, mut stamp) == -6i64
         assert SysC.msys_files_read_export(gdir, "alpha", "dir.txt", 1024u64, 0u64, mut empty, mut stamp) == -7i64
-        let bad_exts: [str; 5] = ["prog.nc", "run.exe", ".marrow-tmp-1.part", ".png", "notes"]
+        let bad_exts: [str; 7] = ["prog.nc", "run.exe", "raw.bin", ".marrow-tmp-1.part", ".png", ".mexp", "notes"]
         let ei: u64 = 0u64
         while ei < bad_exts.len() {
             assert SysC.msys_files_read_export(gdir, "alpha", bad_exts[ei], 1024u64, 0u64, mut empty, mut stamp) == -8i64
             ei += 1u64
         }
+
+        // .mexp (case-insensitive, non-empty stem) is listed and readable with NUL/high-bit bytes.
+        std.sys.Fs.make_dir_all("${gdir}/exports/alpha/ckpt")?
+        let mexp_bytes: Vec<u8> = Vec.filled<u8>(20u64, 0u8)
+        mexp_bytes[0u64] = 0x89u8; mexp_bytes[16u64] = 0x00u8; mexp_bytes[17u64] = 0x80u8; mexp_bytes[19u64] = 0xFFu8
+        std.sys.Fs.write("${gdir}/exports/alpha/ckpt/seg.MEXP", mexp_bytes.clone())?
+        let clbuf: [u8; 128] = [0u8; 128]
+        let cln: i64 = SysC.msys_files_list_exports(gdir, "alpha", "ckpt", 1024u32, 0u64, mut clbuf, mut stamp)
+        assert cln > 0i64 && frt_str_of(clbuf[0u64..cln.to_u64()]).ends_with("\tseg.MEXP\n")
+        let crbuf: [u8; 20] = [0u8; 20]
+        assert SysC.msys_files_read_export(gdir, "alpha", "ckpt/seg.MEXP", 1024u64, 0u64, mut crbuf, mut stamp) == 20i64
+        assert std.bytes.eq(crbuf, mexp_bytes.view_of())
 
         // Bad mod IDs, traversal, forbidden chars, reserved names, trailing dot/space, control bytes, depth.
         let bad_ids: [str; 6] = ["", "marrow", "-bad", "../beta", "Alpha", "con"]

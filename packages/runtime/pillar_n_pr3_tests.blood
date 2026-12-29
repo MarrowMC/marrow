@@ -113,6 +113,30 @@ test "pillar_n_pr3_dispatch_caps_side_and_slot_cleanup" {
         assert svc_dispatch_with_handles(abi_vtable.SVC_FILES, abi_vtable.SVC_BIT_FILES, fl, 0u64, 2u32, marrow.OP_FILES_WRITE_EXPORT, in_addr, 21u32, out_addr, 4u32, 0u64, bh) == 4i32
         sys.SysC.msys_mem_copy(out_addr, mut r4)
         assert wire.get_i32_le(r4, 0u64) == marrow.FILES_EXPORT_ERR_BAD_EXT
+        // Server hooks accept valid .mexp and reject bad magic, bad header, raw .bin, and .mexp config writes (#3560).
+        let mexp_req: [u8; 34] = [0u8; 34]
+        wire.put_u32_le(mut mexp_req, 0u64, 6u32)
+        wire.put_u32_le(mut mexp_req, 4u64, 20u32)
+        mexp_req[8u64] = 's'; mexp_req[9u64] = '.'; mexp_req[10u64] = 'm'; mexp_req[11u64] = 'e'; mexp_req[12u64] = 'x'; mexp_req[13u64] = 'p'
+        assert marrow.files_encode_mexp_header(mut mexp_req[14u64..30u64], 4u64)
+        mexp_req[30u64] = 0x00u8; mexp_req[31u64] = 0x80u8; mexp_req[32u64] = 0xFEu8; mexp_req[33u64] = 0xFFu8
+        sys.SysC.msys_mem_write(in_addr, mexp_req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_FILES, abi_vtable.SVC_BIT_FILES, fl, 0u64, 2u32, marrow.OP_FILES_WRITE_EXPORT, in_addr, 34u32, out_addr, 4u32, 0u64, bh) == 4i32
+        sys.SysC.msys_mem_copy(out_addr, mut r4)
+        assert wire.get_i32_le(r4, 0u64) == marrow.FILES_EXPORT_OK
+        assert svc_dispatch_with_handles(abi_vtable.SVC_FILES, abi_vtable.SVC_BIT_FILES, fl, 0u64, 2u32, marrow.OP_FILES_WRITE_CONFIG, in_addr, 34u32, out_addr, 4u32, 0u64, bh) == 4i32
+        sys.SysC.msys_mem_copy(out_addr, mut r4)
+        assert wire.get_i32_le(r4, 0u64) == marrow.FILES_EXPORT_ERR_BAD_EXT
+        wire.put_u32_le(mut mexp_req, 26u64, 3u32)
+        sys.SysC.msys_mem_write(in_addr, mexp_req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_FILES, abi_vtable.SVC_BIT_FILES, fl, 0u64, 2u32, marrow.OP_FILES_WRITE_EXPORT, in_addr, 34u32, out_addr, 4u32, 0u64, bh) == 4i32
+        sys.SysC.msys_mem_copy(out_addr, mut r4)
+        assert wire.get_i32_le(r4, 0u64) == marrow.FILES_EXPORT_ERR_BAD_HEADER
+        mexp_req[14u64] = 0x00u8
+        sys.SysC.msys_mem_write(in_addr, mexp_req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_FILES, abi_vtable.SVC_BIT_FILES, fl, 0u64, 2u32, marrow.OP_FILES_WRITE_EXPORT, in_addr, 34u32, out_addr, 4u32, 0u64, bh) == 4i32
+        sys.SysC.msys_mem_copy(out_addr, mut r4)
+        assert wire.get_i32_le(r4, 0u64) == marrow.FILES_EXPORT_ERR_BAD_MAGIC
         let cfg_req: [u8; 16] = [0u8; 16]
         wire.put_u32_le(mut cfg_req, 0u64, 6u32)
         wire.put_u32_le(mut cfg_req, 4u64, 2u32)

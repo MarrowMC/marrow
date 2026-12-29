@@ -11295,7 +11295,7 @@ pub const FILES_ERR_IO: i64 = -5i64
 pub const FILES_ERR_NOT_DIR: i64 = -6i64
 /// `marrow.Files` error: `Files.read` / `Files.read_export` target is not a regular file (for example a directory or device).
 pub const FILES_ERR_NOT_FILE: i64 = -7i64
-/// `marrow.Files` error: `Files.read_export` extension is not in `.png`, `.json`, `.txt`, `.csv` (matches `FILES_EXPORT_ERR_BAD_EXT`).
+/// `marrow.Files` error: `Files.read_export` extension is not in `.png`, `.json`, `.txt`, `.csv`, `.mexp` (matches `FILES_EXPORT_ERR_BAD_EXT`).
 pub const FILES_ERR_BAD_EXT: i64 = -8i64
 
 @budget(max_heap_allocs: 0)
@@ -11422,12 +11422,14 @@ pub shareable service Files {
     /// `mods/`, `saves/`, or outside `<gameDir>`). Rejects traversal, backslashes, absolute paths,
     /// colons/ADS, control bytes, Windows reserved names, and symlinks/junctions/reparse points on
     /// any ancestor or leaf. Allows only `.png` (must start with the 8-byte PNG signature), `.json`,
-    /// `.txt`, and `.csv`. Enforces `4 MiB`/file, `256 MiB` and `4,096` files per mod, and `16`
-    /// writes/s. Available on client and server hooks; on server hooks and dedicated servers,
-    /// `.png` is rejected with `FILES_EXPORT_ERR_BAD_EXT` (only `.json`, `.txt`, and `.csv` are
-    /// allowed). Returns `FILES_EXPORT_OK` (`0`) or a negative `FILES_EXPORT_ERR_*` code.
+    /// `.txt`, `.csv`, and `.mexp` (must carry a valid 16-byte `MEXP` v1 header; see
+    /// `files_encode_mexp` and `files_validate_mexp`). Enforces `4 MiB`/file, `256 MiB` and `4,096`
+    /// files per mod, and `16` writes/s. Available on client and server hooks; on server hooks and
+    /// dedicated servers, `.png` is rejected with `FILES_EXPORT_ERR_BAD_EXT` (`.json`, `.txt`,
+    /// `.csv`, and `.mexp` are allowed). Returns `FILES_EXPORT_OK` (`0`) or a negative
+    /// `FILES_EXPORT_ERR_*` code.
     fn write_export(rel_path: str, bytes: [u8]) -> i32
-    /// Lists direct allowlisted regular files (`.png`, `.json`, `.txt`, `.csv`) and subdirectories
+    /// Lists direct allowlisted regular files (`.png`, `.json`, `.txt`, `.csv`, `.mexp`) and subdirectories
     /// in `dir` (`""` is `<gameDir>/exports/<mod_id>/`), sorted deterministically by UTF-8 byte
     /// order of `name` using the same `<kind>\t<size>\t<mtime_ms>\t<name>\n` format as `list`.
     /// Never creates missing directories, refuses symlinks/junctions/reparse points on `exports/`,
@@ -11438,7 +11440,7 @@ pub shareable service Files {
     /// empty), `FILES_ERR_NOT_FOUND` (`-1`) if missing, `FILES_ERR_TOO_LARGE` (`-3`) if there are
     /// more than `FILES_MAX_LIST_ENTRIES` (`1,024`) entries, or another negative `FILES_ERR_*` code.
     fn list_exports(dir: str, mut out: [u8]) -> i64
-    /// Reads an allowlisted regular file (`.png`, `.json`, `.txt`, `.csv`, non-empty stem) at
+    /// Reads an allowlisted regular file (`.png`, `.json`, `.txt`, `.csv`, `.mexp`, non-empty stem) at
     /// relative `path` under `<gameDir>/exports/<mod_id>/`. Enforces the same path, depth (`<= 32`),
     /// extension, and symlink/junction/reparse-point rules as `write_export` (including refusing
     /// links on `exports/` itself). Copies up to `out.len()` bytes and returns the total file byte
