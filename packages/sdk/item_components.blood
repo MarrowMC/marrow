@@ -1149,15 +1149,16 @@ priv fn sim_nbt_push_name(mut out: std.bytes.Bytes, tag: u8, name: str) {
 // Encodes `slots` as a canonical unnamed-root NBT `TAG_LIST` of `TAG_COMPOUND`
 // (matching `Mc264StackSerializer`'s `NbtIo.writeAnyTag` framing and sorted ASCII
 // field order so `sim_mcp1_payloads_valid` accepts it). `SimHost` has no reverse
-// `item_hash -> "ns:path"` registry, so each entry records `item_hash` and `meta_id`
-// directly alongside `slot`, `count`, and non-zero `damage`/`flags`/`max_damage`.
-priv fn sim_encode_container_nbt(slots: [ContainerSlot]) -> Vec<u8> {
+// `item_hash -> "ns:path"` registry, so each entry records `item_hash`, `meta_id`,
+// and (when known) the child's canonical `MCP1` patch as `meta_mcp1` so exporting
+// and re-interning into a fresh `SimHost` restores nested children without dangling IDs.
+priv fn sim_encode_container_nbt_locked(st: SimState, slots: [ContainerSlot], depth: u32) -> Option<Vec<u8>> {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(6u64 + slots.len() * 64u64)
     out.push_byte(SIM_NBT_LIST)
     if slots.is_empty() {
         out.push_byte(SIM_NBT_END)
         out.push_u32_be(0u32)
-        return std.bytes.Bytes.into_vec(move out)
+        return .Some(std.bytes.Bytes.into_vec(move out))
     }
     out.push_byte(SIM_NBT_COMPOUND)
     out.push_u32_be(slots.len().to_u32())
@@ -1183,18 +1184,46 @@ priv fn sim_encode_container_nbt(slots: [ContainerSlot]) -> Vec<u8> {
         if cs.meta_id != 0u32 {
             sim_nbt_push_name(mut out, SIM_NBT_INT, "meta_id")
             out.push_u32_be(cs.meta_id)
+            if st.interned_components.get_view(cs.meta_id) is .Some(child_blob) {
+                let cb: [u8] = child_blob.view_of()
+                if cb.len() > COMPONENT_MAX_PATCH_BYTES || out.len() + cb.len() > COMPONENT_MAX_PATCH_BYTES {
+                    return .None
+                }
+                sim_nbt_push_name(mut out, SIM_NBT_BYTE_ARRAY, "meta_mcp1")
+                out.push_u32_be(cb.len().to_u32())
+                out.push_bytes(cb)
+            } else if depth + 1u32 < ITEM_MAX_CONTAINER_DEPTH {
+                if st.item_comp.containers.get_view(cs.meta_id) is .Some(ccv) {
+                    if (ccv.info.flags & CONTAINER_INFO_HAS_CONTAINER) != 0u32 && !ccv.slots.is_empty() {
+                        let .Some(synth) = sim_encode_container_mcp1_depth_locked(st, ccv.slots.view_of(), depth + 1u32) else {
+                            return .None
+                        }
+                        if out.len() + synth.len() > COMPONENT_MAX_PATCH_BYTES {
+                            return .None
+                        }
+                        sim_nbt_push_name(mut out, SIM_NBT_BYTE_ARRAY, "meta_mcp1")
+                        out.push_u32_be(synth.len().to_u32())
+                        out.push_bytes(synth.view_of())
+                    }
+                }
+            }
         }
         sim_nbt_push_name(mut out, SIM_NBT_INT, "slot")
         out.push_u32_be(cs.slot.to_u32())
         out.push_byte(SIM_NBT_END)
+        if out.len() > COMPONENT_MAX_PATCH_BYTES {
+            return .None
+        }
         i += 1u64
     }
-    std.bytes.Bytes.into_vec(move out)
+    .Some(std.bytes.Bytes.into_vec(move out))
 }
 
-priv fn sim_encode_container_mcp1(slots: [ContainerSlot]) -> Option<Vec<u8>> {
+priv fn sim_encode_container_mcp1_depth_locked(st: SimState, slots: [ContainerSlot], depth: u32) -> Option<Vec<u8>> {
     let kb: [u8] = SIM_KEY_CONTAINER
-    let payload: Vec<u8> = sim_encode_container_nbt(slots)
+    let .Some(payload) = sim_encode_container_nbt_locked(st, slots, depth) else {
+        return .None
+    }
     let total: u64 = SIM_MCP1_HDR + SIM_MCP1_EHDR + kb.len() + payload.len()
     if total > COMPONENT_MAX_PATCH_BYTES {
         return .None
@@ -1214,7 +1243,11 @@ priv fn sim_encode_container_mcp1(slots: [ContainerSlot]) -> Option<Vec<u8>> {
     .Some(std.bytes.Bytes.into_vec(move out))
 }
 
-priv fn sim_decode_container_nbt(raw: [u8]) -> Option<SimItemContainer> {
+priv fn sim_encode_container_mcp1_locked(st: SimState, slots: [ContainerSlot]) -> Option<Vec<u8>> {
+    sim_encode_container_mcp1_depth_locked(st, slots, 0u32)
+}
+
+priv fn sim_decode_container_nbt(raw: [u8]) -> Option<(SimItemContainer, Vec<Option<(u64, u64)>>)> {
     if raw.len() < 6u64 || raw[0u64] != SIM_NBT_LIST {
         return .None
     }
@@ -1226,10 +1259,12 @@ priv fn sim_decode_container_nbt(raw: [u8]) -> Option<SimItemContainer> {
     }
     let pos: u64 = 6u64
     let slots: Vec<ContainerSlot> = Vec.with_capacity<ContainerSlot>(n)
+    let spans: Vec<Option<(u64, u64)>> = Vec.with_capacity<Option<(u64, u64)>>(n)
     let max_slot: u32 = 0u32
     let i: u64 = 0u64
     while i < n {
         let cs: ContainerSlot = container_slot_empty()
+        let child_span: Option<(u64, u64)> = .None
         let seen_mask: u8 = 0u8
         let done: bool = false
         while !done {
@@ -1272,6 +1307,15 @@ priv fn sim_decode_container_nbt(raw: [u8]) -> Option<SimItemContainer> {
                     cs.meta_id = v
                     seen_mask = seen_mask | 32u8
                     pos += 4u64
+                } else if tag == SIM_NBT_BYTE_ARRAY && std.bytes.eq(fname, "meta_mcp1") && (seen_mask & 128u8) == 0u8 {
+                    let .Some(blen_u32) = prim.read_u32_be(raw, pos) else { return .None }
+                    if blen_u32 > SIM_NBT_MAX_I32_U32 { return .None }
+                    let blen: u64 = blen_u32.to_u64()
+                    pos += 4u64
+                    if blen > raw.len() - pos || blen > COMPONENT_MAX_PATCH_BYTES { return .None }
+                    child_span = .Some((pos, pos + blen))
+                    seen_mask = seen_mask | 128u8
+                    pos += blen
                 } else if tag == SIM_NBT_INT && std.bytes.eq(fname, "slot") && (seen_mask & 64u8) == 0u8 {
                     let .Some(v) = prim.read_u32_be(raw, pos) else { return .None }
                     if v >= ITEM_MAX_CONTAINER_SLOTS { return .None }
@@ -1288,6 +1332,7 @@ priv fn sim_decode_container_nbt(raw: [u8]) -> Option<SimItemContainer> {
             || cs.item_hash == 0u64
             || cs.count == 0u32
             || cs.meta_id == META_ID_INVALID
+            || (cs.meta_id == META_ID_EMPTY && child_span.is_some())
         {
             return .None
         }
@@ -1295,6 +1340,7 @@ priv fn sim_decode_container_nbt(raw: [u8]) -> Option<SimItemContainer> {
             max_slot = cs.slot.to_u32()
         }
         slots.push(cs)
+        spans.push(child_span)
         i += 1u64
     }
     if pos != raw.len() {
@@ -1304,42 +1350,74 @@ priv fn sim_decode_container_nbt(raw: [u8]) -> Option<SimItemContainer> {
     let si: u64 = 1u64
     while si < slots.len() {
         let key: ContainerSlot = slots[si]
+        let key_span: Option<(u64, u64)> = spans[si]
         let j: u64 = si
         while j > 0u64 && slots[j - 1u64].slot > key.slot {
             slots[j] = slots[j - 1u64]
+            spans[j] = spans[j - 1u64]
             j -= 1u64
         }
         if j > 0u64 && slots[j - 1u64].slot == key.slot {
             return .None
         }
         slots[j] = key
+        spans[j] = key_span
         si += 1u64
     }
     let info: ItemContainerInfo = item_container_info_empty()
     info.flags = CONTAINER_INFO_HAS_CONTAINER
     info.slot_count = max_slot + 1u32
     info.non_empty_count = slots.len().to_u32()
-    .Some(SimItemContainer {
+    .Some((SimItemContainer {
         info: info,
         slots: move slots,
         loot_table: "",
-    })
+    }, move spans))
 }
 
-/// Populates `st.item_comp.containers[meta_id]` when `payload` is a canonical `MCP1` patch
-/// carrying a `SimHost`-encoded `minecraft:container` entry. Leaves `containers` unchanged for
-/// non-canonical blobs, removed tombstones, or live-host registry-encoded container NBT.
-pub fn sim_sync_container_from_mcp1_locked(mut st: SimState, meta_id: u32, payload: [u8]) {
-    if meta_id == META_ID_EMPTY || meta_id == META_ID_INVALID {
+priv fn sim_sync_container_from_mcp1_depth_locked(mut st: SimState, meta_id: u32, payload: [u8], depth: u32) {
+    if meta_id == META_ID_EMPTY || meta_id == META_ID_INVALID || depth >= ITEM_MAX_CONTAINER_DEPTH {
         return
     }
     let kh: u64 = std.hash.xxh64(SIM_KEY_CONTAINER, 0u64)
     let .Some((vo, vl)) = sim_mcp1_find_entry(payload, kh) else {
         return
     }
-    if sim_decode_container_nbt(payload[vo..vo + vl]) is .Some(cont) {
-        st.item_comp.containers.insert(meta_id, move cont)
+    let raw: [u8] = payload[vo..vo + vl]
+    let .Some((cont, spans)) = sim_decode_container_nbt(raw) else {
+        return
     }
+    let i: u64 = 0u64
+    while i < cont.slots.len() {
+        if spans[i] is .Some((cs_off, ce_off)) {
+            let cb: [u8] = raw[cs_off..ce_off]
+            let orig_id: u32 = cont.slots[i].meta_id
+            let matches_existing: bool = match st.interned_components.get_view(orig_id) {
+                .Some(existing) => std.bytes.eq(existing.view_of(), cb),
+                .None => false,
+            }
+            if matches_existing {
+                if !st.item_comp.containers.contains(orig_id) {
+                    sim_sync_container_from_mcp1_depth_locked(mut st, orig_id, cb, depth + 1u32)
+                }
+            } else {
+                let new_id: u32 = sim_intern_canonical_depth_locked(mut st, cb, COMPONENT_MAX_PATCH_BYTES, depth + 1u32)
+                if new_id != META_ID_INVALID {
+                    cont.slots[i].meta_id = new_id
+                }
+            }
+        }
+        i += 1u64
+    }
+    st.item_comp.containers.insert(meta_id, move cont)
+}
+
+/// Populates `st.item_comp.containers[meta_id]` when `payload` is a canonical `MCP1` patch
+/// carrying a `SimHost`-encoded `minecraft:container` entry, recursively re-interning any embedded
+/// child `MCP1` patches (up to `ITEM_MAX_CONTAINER_DEPTH`). Leaves `containers` unchanged for
+/// non-canonical blobs, removed tombstones, or live-host registry-encoded container NBT.
+pub fn sim_sync_container_from_mcp1_locked(mut st: SimState, meta_id: u32, payload: [u8]) {
+    sim_sync_container_from_mcp1_depth_locked(mut st, meta_id, payload, 0u32)
 }
 
 priv fn sim_copy_component_read_from_raw(raw: [u8], component_hash: u64, mut out: [u8]) -> i64 {
@@ -1687,7 +1765,7 @@ priv fn sim_component_read_locked(st: SimState, meta_id: u32, component_hash: u6
     // `interned_components` entry yet; synthesize the `minecraft:container` patch on read.
     if st.item_comp.containers.get_view(meta_id) is .Some(cv) {
         if (cv.info.flags & CONTAINER_INFO_HAS_CONTAINER) != 0u32 && !cv.slots.is_empty() {
-            let .Some(synth) = sim_encode_container_mcp1(cv.slots.view_of()) else {
+            let .Some(synth) = sim_encode_container_mcp1_locked(st, cv.slots.view_of()) else {
                 return COMPONENT_READ_ERR_OVERSIZED
             }
             return sim_copy_component_read_from_raw(synth.view_of(), component_hash, mut out)
@@ -1731,7 +1809,7 @@ priv fn sim_mcp1_has_key(raw: [u8], key: str) -> bool {
     false
 }
 
-priv fn sim_intern_canonical_locked(mut st: SimState, mcp1: [u8], max_bytes: u64) -> u32 {
+priv fn sim_intern_canonical_depth_locked(mut st: SimState, mcp1: [u8], max_bytes: u64, depth: u32) -> u32 {
     if !sim_mcp1_is_valid(mcp1, max_bytes) {
         return META_ID_INVALID
     }
@@ -1762,8 +1840,12 @@ priv fn sim_intern_canonical_locked(mut st: SimState, mcp1: [u8], max_bytes: u64
         return META_ID_INVALID
     }
     st.interned_components.insert(id, copy_slice_to_vec(mcp1))
-    sim_sync_container_from_mcp1_locked(mut st, id, mcp1)
+    sim_sync_container_from_mcp1_depth_locked(mut st, id, mcp1, depth)
     id
+}
+
+priv fn sim_intern_canonical_locked(mut st: SimState, mcp1: [u8], max_bytes: u64) -> u32 {
+    sim_intern_canonical_depth_locked(mut st, mcp1, max_bytes, 0u32)
 }
 
 priv fn sim_component_merge_locked(mut st: SimState, base_meta_id: u32, overlay: [u8]) -> u32 {
@@ -1909,7 +1991,7 @@ priv fn sim_player_slot_container_extract_locked(
                     .None => .None,
                 }
             } else {
-                match sim_encode_container_mcp1(next_slots.view_of()) {
+                match sim_encode_container_mcp1_locked(st, next_slots.view_of()) {
                     .Some(ov) => sim_mcp1_merge(base_b.view_of(), ov.view_of()),
                     .None => .None,
                 }

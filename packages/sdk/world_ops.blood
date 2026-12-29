@@ -2758,7 +2758,7 @@ pub fn sim_component_set_container_locked(mut st: SimState, base_meta_id: u32, s
         sorted[j] = key
         si += 1u64
     }
-    let .Some(overlay) = sim_encode_container_mcp1(sorted.view_of()) else {
+    let .Some(overlay) = sim_encode_container_mcp1_locked(st, sorted.view_of()) else {
         return META_ID_INVALID
     }
     let merged_opt: Option<Vec<u8>> = match base_mcp1 {

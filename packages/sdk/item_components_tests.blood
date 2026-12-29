@@ -606,3 +606,70 @@ test "issue_2472_component_set_container_enforces_max_depth" {
         assert WorldWrite.component_set_container(0u32, outer4) == META_ID_INVALID
     }
 }
+
+test "issue_2471_nested_container_export_and_fresh_intern_round_trip" {
+    let diamond_h: u64 = std.hash.xxh64("minecraft:diamond", 0u64)
+    let chest_h: u64 = std.hash.xxh64("minecraft:chest", 0u64)
+    let gold_h: u64 = std.hash.xxh64("minecraft:gold_ingot", 0u64)
+    let buf: [u8; 4096] = [0u8; 4096]
+    let n: i64 = 0i64
+    let orig_inner: u32 = 0u32
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    provide { SimHost(s) } {
+        let a: ContainerSlot = container_slot_empty()
+        a.item_hash = diamond_h
+        a.count = 3u32
+        let inner: u32 = WorldWrite.component_set_container(0u32, [a])
+        assert inner != 0u32 && inner != META_ID_INVALID
+        orig_inner = inner
+
+        let b: ContainerSlot = container_slot_empty()
+        b.item_hash = chest_h
+        b.count = 1u32
+        b.meta_id = inner
+        let mid: u32 = WorldWrite.component_set_container(0u32, [b])
+        assert mid != 0u32 && mid != META_ID_INVALID
+
+        let c: ContainerSlot = container_slot_empty()
+        c.item_hash = chest_h
+        c.count = 1u32
+        c.meta_id = mid
+        let outer: u32 = WorldWrite.component_set_container(0u32, [c])
+        assert outer != 0u32 && outer != META_ID_INVALID
+
+        n = WorldRead.component_export(outer, mut buf)
+        assert n > 12i64 && n <= 4096i64
+    }
+    sim_close(move s)
+
+    // Fresh SimHost with a pre-existing unrelated container occupying the old inner ID.
+    let t: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move t)
+    provide { SimHost(t) } {
+        let g: ContainerSlot = container_slot_empty()
+        g.item_hash = gold_h
+        g.count = 9u32
+        let decoy: u32 = WorldWrite.component_set_container(0u32, [g])
+        assert decoy == orig_inner
+
+        assert WorldWrite.component_intern(0x8000_0001u32, buf[0u64..n.to_u64()])
+        let slots: [ContainerSlot; 1] = [container_slot_empty(); 1]
+        assert WorldRead.item_container_slots(0x8000_0001u32, 0u32, mut slots) == 1u32
+        let r_mid: u32 = slots[0u64].meta_id
+        assert r_mid != 0u32 && r_mid != META_ID_INVALID
+
+        assert WorldRead.item_container_slots(r_mid, 0u32, mut slots) == 1u32
+        let r_inner: u32 = slots[0u64].meta_id
+        assert r_inner != 0u32 && r_inner != META_ID_INVALID && r_inner != decoy
+
+        let child_buf: [u8; 4096] = [0u8; 4096]
+        assert WorldRead.component_export(r_inner, mut child_buf) > 12i64
+        assert WorldRead.item_container_slots(r_inner, 0u32, mut slots) == 1u32
+        assert slots[0u64].item_hash == diamond_h && slots[0u64].count == 3u32
+
+        // Pre-existing colliding container in `t` was not overwritten.
+        assert WorldRead.item_container_slots(decoy, 0u32, mut slots) == 1u32
+        assert slots[0u64].item_hash == gold_h && slots[0u64].count == 9u32
+    }
+}
