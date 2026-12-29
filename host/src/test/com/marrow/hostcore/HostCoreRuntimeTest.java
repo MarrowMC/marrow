@@ -3181,6 +3181,35 @@ public final class HostCoreRuntimeTest {
         check(RegistryIdsCodec.encodeLines(java.util.List.of(hugeId), 16_384, 4) == null,
             "i306: oversized id rejected");
 
+        // #3340: LineBuffer ASCII fast path and non-ASCII UTF-8 parity, boundaries, and atomic rejection.
+        {
+            String maxAscii = "a".repeat(RegistryIdsCodec.MAX_ID_UTF8_BYTES);
+            String overAscii = "a".repeat(RegistryIdsCodec.MAX_ID_UTF8_BYTES + 1);
+            String maxUtf8 = "\u00E9".repeat(RegistryIdsCodec.MAX_ID_UTF8_BYTES / 2); // 512 chars, 1024 B
+            String overUtf8 = "\u00E9".repeat(RegistryIdsCodec.MAX_ID_UTF8_BYTES / 2 + 1); // 513 chars, 1026 B
+            String mixed = "m:caf\u00E9_\u5C0F\u9EA6_\uD83D\uDD25";
+            int exactCap = (maxAscii.length() + 1) + (RegistryIdsCodec.MAX_ID_UTF8_BYTES + 1)
+                + (mixed.getBytes(StandardCharsets.UTF_8).length + 1);
+            RegistryIdsCodec.LineBuffer lb = new RegistryIdsCodec.LineBuffer(0, exactCap, 4);
+            check(lb.append(maxAscii), "i3340: exact 1024-byte ASCII accepted");
+            check(lb.append(maxUtf8), "i3340: exact 1024-byte 2B UTF-8 accepted");
+            byte[] snap = lb.toByteArray();
+            int snapSize = lb.size();
+            int snapCount = lb.entryCount();
+            check(!lb.append(overAscii), "i3340: 1025-byte ASCII rejected");
+            check(!lb.append(overUtf8), "i3340: 1026-byte UTF-8 (513 chars) rejected");
+            check(!lb.append("a:b\0c"), "i3340: NUL rejected");
+            check(!lb.append("a:b\rc"), "i3340: CR rejected");
+            check(!lb.append("a:b\nc"), "i3340: LF rejected");
+            check(!lb.append(mixed + "z"), "i3340: over maxBytes rejected");
+            check(lb.size() == snapSize && lb.entryCount() == snapCount
+                && Arrays.equals(snap, lb.toByteArray()), "i3340: state unchanged after rejections");
+            check(lb.append(mixed), "i3340: mixed UTF-8 fits exact maxBytes");
+            check(!lb.append("x"), "i3340: full buffer rejects extra ASCII");
+            byte[] want = (maxAscii + "\n" + maxUtf8 + "\n" + mixed + "\n").getBytes(StandardCharsets.UTF_8);
+            check(Arrays.equals(want, lb.toByteArray()), "i3340: byte-for-byte UTF-8 equivalence");
+        }
+
         // 2. MRG1 encoding: unsigned u64 sort, binary-search lookup, empty registry, duplicate rejection.
         long hHigh = -2L; // 0xFFFF_FFFF_FFFF_FFFE (unsigned largest)
         long hLow = 5L;

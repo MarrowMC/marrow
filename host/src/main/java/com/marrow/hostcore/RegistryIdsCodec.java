@@ -128,11 +128,31 @@ public final class RegistryIdsCodec {
             if (charLen > MAX_ID_UTF8_BYTES) {
                 return false;
             }
+            boolean ascii = true;
             for (int i = 0; i < charLen; i++) {
                 char c = id.charAt(i);
                 if (c == '\0' || c == '\r' || c == '\n') {
                     return false;
                 }
+                if (c >= 0x80) {
+                    ascii = false;
+                }
+            }
+            if (ascii) {
+                int add = charLen + 1;
+                if (add > maxBytes - len) {
+                    return false;
+                }
+                int needed = len + add;
+                ensureCapacity(needed);
+                int dst = len;
+                for (int i = 0; i < charLen; i++) {
+                    buf[dst + i] = (byte) id.charAt(i);
+                }
+                buf[dst + charLen] = (byte) '\n';
+                len = needed;
+                entries++;
+                return true;
             }
             byte[] utf8 = id.getBytes(StandardCharsets.UTF_8);
             if (utf8.length > MAX_ID_UTF8_BYTES) {
@@ -143,22 +163,27 @@ public final class RegistryIdsCodec {
                 return false;
             }
             int needed = len + add;
-            if (needed > buf.length) {
-                int grown = buf.length == 0 ? Math.min(256, maxBytes) : buf.length;
-                while (grown < needed) {
-                    if (grown > maxBytes / 2) {
-                        grown = maxBytes;
-                    } else {
-                        grown *= 2;
-                    }
-                }
-                buf = Arrays.copyOf(buf, grown);
-            }
+            ensureCapacity(needed);
             System.arraycopy(utf8, 0, buf, len, utf8.length);
             buf[len + utf8.length] = (byte) '\n';
             len = needed;
             entries++;
             return true;
+        }
+
+        private void ensureCapacity(int needed) {
+            if (needed <= buf.length) {
+                return;
+            }
+            int grown = buf.length == 0 ? Math.min(256, maxBytes) : buf.length;
+            while (grown < needed) {
+                if (grown > maxBytes / 2) {
+                    grown = maxBytes;
+                } else {
+                    grown *= 2;
+                }
+            }
+            buf = Arrays.copyOf(buf, grown);
         }
 
         /** Returns the number of bytes written so far. */
