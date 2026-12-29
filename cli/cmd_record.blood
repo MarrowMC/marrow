@@ -2926,6 +2926,10 @@ pub fn cmd_record(args: [str]) -> i32 needs {
             return 2i32
         },
     }
+    if planned_frames == 0u64 {
+        rec_emit_error(opts.as_json, "${opts.scenario_path}: scenario plans 0 captured frames; nothing to encode")
+        return 2i32
+    }
     let has_audio: bool = opts.audio_path.len() > 0u64
 
     if opts.dry_run {
@@ -3954,4 +3958,50 @@ test "issue_2541_record_dry_run_omits_frozen" {
     assert !rec_test_report_json(false, 2u64, 0u64).contains("\"frozen\"")
     assert rec_test_report_json(false, 2u64, 1u64).contains("\"frozen\":true")
     assert !rec_test_report_json(false, 2u64, 2u64).contains("\"frozen\"")
+}
+
+test "issue_2542_record_rejects_zero_frame_plans" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-record-2542-unit-tmp")
+        fs_remove_tree_quiet(base)
+        defer fs_remove_tree_quiet(base)
+        assert fs_mkdir_all(base)
+
+        let sleep_p: str = pjoin(base, "sleep.json")
+        let nocap_p: str = pjoin(base, "nocap.json")
+        let mix_p: str = pjoin(base, "mix.json")
+        let out_p: str = pjoin(base, "clip.webm")
+        let missing_ctl: str = pjoin(base, "missing_ctl.json")
+        assert fs_write_text(sleep_p, "{\"steps\":[{\"type\":\"sleep\",\"ms\":1}]}")
+        assert fs_write_text(nocap_p, "{\"steps\":[{\"type\":\"look\",\"keyframes\":[{\"yaw\":0},{\"yaw\":2},{\"yaw\":4}],\"capture\":false,\"frames\":10}]}")
+        assert fs_write_text(mix_p, "{\"steps\":[{\"type\":\"look\",\"keyframes\":[{\"yaw\":0},{\"yaw\":2},{\"yaw\":4}],\"capture\":false,\"frames\":10},{\"type\":\"capture\",\"frames\":1}]}")
+
+        let cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> = std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+        defer { std.sync.Shared.release_mutex(move cap) }
+        provide { E2eCaptureStdio(cap) } {
+            assert cmd_record(["record", "--scenario", sleep_p.clone(), "--validate", "--json"]) == 2i32
+            let o1: str = e2e_test_take(cap)
+            assert o1.contains("\"ok\":false") && o1.contains("0 captured frames")
+
+            assert cmd_record(["record", "--scenario", nocap_p, "--validate", "--json"]) == 2i32
+            let o2: str = e2e_test_take(cap)
+            assert o2.contains("\"ok\":false") && o2.contains("0 captured frames")
+
+            // Live path also rejects before opening control.json (exit 2, not exit 1).
+            assert cmd_record(["record", "--scenario", sleep_p, "--out", out_p, "--control", missing_ctl, "--json"]) == 2i32
+            let o3: str = e2e_test_take(cap)
+            assert o3.contains("\"ok\":false") && o3.contains("0 captured frames")
+
+            // capture:false move followed by a real capture still passes with 1 planned frame.
+            assert cmd_record(["record", "--scenario", mix_p, "--validate", "--json"]) == 0i32
+            let o4: str = e2e_test_take(cap)
+            assert o4.contains("\"ok\":true") && o4.contains("\"frames\":1")
+        }
+    }
 }
