@@ -1214,5 +1214,36 @@ public final class ClientArrivalAccelTest {
             dsCmd.resetGroups();
         }
         check(dsCmd.groups[2][0].cmds.length == 1024 * 5, "8 small resets keep 1024-cmd buffer after backoff");
+
+        // #3930: fadeInfoRing stays unallocated on zero-fade/empty uploads, writeSectionInfo writes
+        // strictly infoCount * 24 bytes (leaving trailing bytes untouched) identically for direct
+        // and heap ByteBuffers, and DrawState.close() closes cleanly without allocating a ring.
+        var dsFade = new RenderpearlTerrainAccel.DrawState();
+        check(dsFade.fadeInfoRing.ring == null && dsFade.uploadFadeInfo(0) == null
+            && dsFade.fadeInfoRing.ring == null,
+            "i3930: zero-byte fade upload leaves fadeInfoRing unallocated");
+        dsFade.pushSectionInfo(16, -64, 32, 0.25f, 100, 200);
+        dsFade.pushSectionInfo(-16, 80, 48, 0.75f, 300, 400);
+        int infoBytes = 2 * 24;
+        var direct = java.nio.ByteBuffer.allocateDirect(infoBytes + 16).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        var heap = java.nio.ByteBuffer.allocate(infoBytes + 16).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < infoBytes + 16; i++) {
+            direct.put(i, (byte) 0x5A);
+            heap.put(i, (byte) 0x5A);
+        }
+        dsFade.writeSectionInfo(direct, infoBytes);
+        dsFade.writeSectionInfo(heap, infoBytes);
+        byte[] dBytes = new byte[infoBytes + 16];
+        byte[] hBytes = new byte[infoBytes + 16];
+        direct.get(0, dBytes);
+        heap.get(0, hBytes);
+        check(Arrays.equals(dBytes, hBytes), "i3930: direct and heap writeSectionInfo match byte-for-byte");
+        check(direct.getInt(0) == 16 && Float.intBitsToFloat(direct.getInt(12)) == 0.25f
+            && direct.getInt(24) == -16 && Float.intBitsToFloat(direct.getInt(36)) == 0.75f
+            && dBytes[infoBytes] == (byte) 0x5A && dBytes[infoBytes + 15] == (byte) 0x5A,
+            "i3930: writeSectionInfo writes exact section info and leaves trailing region untouched");
+        dsFade.close();
+        check(dsFade.fadeInfoRing.ring == null && dsFade.drawDataRing.ring == null,
+            "i3930: DrawState.close leaves rings null");
     }
 }

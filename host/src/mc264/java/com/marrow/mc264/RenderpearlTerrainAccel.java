@@ -1523,9 +1523,9 @@ public final class RenderpearlTerrainAccel {
 
     /**
      * Fade-only fast path: updates only the 4-byte {@code ChunkVisibility} float of still-fading
-     * sections in {@code st.infoInts} and re-uploads the cached {@code ChunkSectionInfo} and
-     * identical {@code IndexedDraw} arrays into the next {@code drawDataRing} slot, skipping
-     * section culling, sorting, and draw-command construction.
+     * sections in {@code st.infoInts} and uploads only {@code ChunkSectionInfo} into the separate
+     * fenced {@code fadeInfoRing}, keeping the cached {@code IndexedDraw} commands in
+     * {@code drawDataRing} and {@code st.cachedDrawMap} untouched without copying or remapping.
      */
     private static ChunkSectionsToRender updateFadeOnly(
         DrawState st,
@@ -1547,13 +1547,9 @@ public final class RenderpearlTerrainAccel {
         }
         if (changed) {
             int infoBytes = st.cachedInfoBytes;
-            int totalCmds = st.cachedTotalCmds;
-            GpuBuffer drawDataBuf = st.uploadDrawData(infoBytes, st.cachedIndirectBaseOffset, totalCmds);
-            st.cachedSectionInfoSlice = (drawDataBuf != null && infoBytes > 0)
-                ? drawDataBuf.slice(0L, infoBytes) : null;
-            if (totalCmds > 0 && drawDataBuf != null && st.cachedDrawMap != null) {
-                st.cachedDrawMap = remapDrawMap(st.cachedDrawMap, drawDataBuf);
-            }
+            GpuBuffer infoBuf = st.uploadFadeInfo(infoBytes);
+            st.cachedSectionInfoSlice = (infoBuf != null && infoBytes > 0)
+                ? infoBuf.slice(0L, infoBytes) : null;
         }
         GpuBufferSlice uboSlice = uboSame ? st.cachedUboSlice : resolveTerrainUbo(st, uboMat, texW, texH);
         st.cachedResult = new ChunkSectionsToRender.DrawIndirect(
@@ -1594,37 +1590,6 @@ public final class RenderpearlTerrainAccel {
             st.cachedOccStale = true;
         }
         return changed;
-    }
-
-    private static EnumMap<ChunkSectionLayer, List<ChunkSectionsToRender.GpuMultiDrawIndexedIndirect>> remapDrawMap(
-        EnumMap<ChunkSectionLayer, List<ChunkSectionsToRender.GpuMultiDrawIndexedIndirect>> prevMap,
-        GpuBuffer drawDataBuf
-    ) {
-        EnumMap<ChunkSectionLayer, List<ChunkSectionsToRender.GpuMultiDrawIndexedIndirect>> nextMap =
-            new EnumMap<>(ChunkSectionLayer.class);
-        for (int ord = 0; ord < LAYER_COUNT; ord++) {
-            ChunkSectionLayer layer = LAYERS[ord];
-            List<ChunkSectionsToRender.GpuMultiDrawIndexedIndirect> prevList = prevMap.get(layer);
-            if (prevList == null || prevList.isEmpty()) {
-                nextMap.put(layer, List.of());
-                continue;
-            }
-            int n = prevList.size();
-            List<ChunkSectionsToRender.GpuMultiDrawIndexedIndirect> nextList = new ArrayList<>(n);
-            for (int g = 0; g < n; g++) {
-                ChunkSectionsToRender.GpuMultiDrawIndexedIndirect prev = prevList.get(g);
-                GpuBufferSlice oldInd = prev.indirectCommandBuffer();
-                nextList.add(new ChunkSectionsToRender.GpuMultiDrawIndexedIndirect(
-                    prev.vertexBuffer(),
-                    prev.indexBuffer(),
-                    prev.indexType(),
-                    drawDataBuf.slice(oldInd.offset(), oldInd.length()),
-                    prev.drawCount()
-                ));
-            }
-            nextMap.put(layer, nextList);
-        }
-        return nextMap;
     }
 
     /**
@@ -2482,7 +2447,6 @@ public final class RenderpearlTerrainAccel {
             RenderSystem.getSequentialBuffer(PrimitiveTopology.QUADS).requestIndexCount(st.curMaxIndices);
         }
         st.cachedInfoBytes = infoBytes;
-        st.cachedIndirectBaseOffset = indirectBaseOffset;
         st.cachedTotalCmds = totalCmds;
         st.curTotalGroups = totalGroups;
         st.cachedDrawMap = drawMap;
@@ -8072,11 +8036,11 @@ public final class RenderpearlTerrainAccel {
 
     private record RetiredRing(MappableRingBuffer ring, GpuFence fence) {}
 
-    private static final class FencedRing {
+    static final class FencedRing {
         private final Supplier<String> label;
         private final int usage;
         private final int minBytes;
-        private MappableRingBuffer ring;
+        MappableRingBuffer ring;
         private boolean usedCurrent;
 
         FencedRing(String label, int usage, int minBytes) {
@@ -8127,6 +8091,16 @@ public final class RenderpearlTerrainAccel {
             "Marrow Terrain DrawData",
             GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_INDIRECT_PARAMETERS | GpuBuffer.USAGE_MAP_WRITE,
             131_072);
+        /**
+         * Separate lazily-allocated fenced ring for fade-only {@code ChunkSectionInfo} updates
+         * (bound solely via {@code RenderPass.setVertexBuffer(0, ...)}). Rotating this ring leaves
+         * {@link #drawDataRing}'s cached indirect commands and {@link #cachedDrawMap} intact until
+         * the next full rebuild fences/rotates {@link #drawDataRing}.
+         */
+        final FencedRing fadeInfoRing = new FencedRing(
+            "Marrow Terrain FadeInfo",
+            GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_MAP_WRITE,
+            2048);
         final FencedRing terrainUboRing = new FencedRing(
             "Marrow Terrain UBO", GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_MAP_WRITE, 256);
         final List<RetiredRing> retired = new ArrayList<>(4);
@@ -8175,7 +8149,6 @@ public final class RenderpearlTerrainAccel {
         int[] fadeInfoIdx = new int[64];
         int fadeCount;
         int cachedInfoBytes;
-        int cachedIndirectBaseOffset;
         int cachedTotalCmds;
         int[] candOx = new int[1024];
         int[] candOy = new int[1024];
@@ -8618,6 +8591,33 @@ public final class RenderpearlTerrainAccel {
             return idx;
         }
 
+        /** Uploads only {@code infoInts[0 .. infoCount * 6)} into {@link #fadeInfoRing}. */
+        GpuBuffer uploadFadeInfo(int infoBytes) {
+            if (infoBytes <= 0) {
+                return null;
+            }
+            GpuBuffer buf = fadeInfoRing.acquireForWrite(infoBytes, retired);
+            try (GpuBufferSlice.MappedView mv = buf.map(0L, infoBytes, false, true)) {
+                writeSectionInfo(mv.data(), infoBytes);
+            }
+            return buf;
+        }
+
+        void writeSectionInfo(ByteBuffer data, int infoBytes) {
+            if (infoBytes <= 0) {
+                return;
+            }
+            if (data.isDirect()) {
+                copyDrawDataDirect(data, infoBytes, 0, 0);
+            } else {
+                data.order(ByteOrder.LITTLE_ENDIAN);
+                int infoIntsLen = infoCount * 6;
+                for (int i = 0; i < infoIntsLen; i++) {
+                    data.putInt(i << 2, infoInts[i]);
+                }
+            }
+        }
+
         GpuBuffer uploadDrawData(int infoBytes, int indirectBaseOffset, int totalCmds) {
             int cmdBytes = totalCmds * INDIRECT_CMD_BYTES;
             int totalBytes = cmdBytes > 0 ? (indirectBaseOffset + cmdBytes) : infoBytes;
@@ -8794,7 +8794,6 @@ public final class RenderpearlTerrainAccel {
             cachedResult = null;
             cachedCullHook = null;
             cachedInfoBytes = 0;
-            cachedIndirectBaseOffset = 0;
             cachedTotalCmds = 0;
             clearFading();
             resetGroups();
@@ -8813,6 +8812,7 @@ public final class RenderpearlTerrainAccel {
             }
             retired.clear();
             drawDataRing.close();
+            fadeInfoRing.close();
             terrainUboRing.close();
         }
     }
