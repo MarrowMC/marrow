@@ -804,6 +804,9 @@ pub struct InstanceBatch {
     priv keys: Vec<u64>,
     /// True while pushed `mesh_id` values remain monotonically non-decreasing.
     priv sorted: bool,
+    /// True while all records since `clear` were pushed in non-decreasing `mesh_id`
+    /// order directly into `bytes` (avoiding staging and the copy in `group`).
+    priv direct: bool,
     /// `mesh_id` of the most recently pushed instance.
     priv last_mesh_id: u32,
 }
@@ -817,6 +820,7 @@ pub fn InstanceBatch.new() -> InstanceBatch {
         staging: Vec.new<u8>(),
         keys: Vec.new<u64>(),
         sorted: true,
+        direct: true,
         last_mesh_id: 0u32,
     }
 }
@@ -836,6 +840,7 @@ pub fn InstanceBatch.with_capacity(inst_cap: u64) -> InstanceBatch {
         staging: Vec.with_capacity<u8>(byte_cap),
         keys: Vec.with_capacity<u64>(inst_cap),
         sorted: true,
+        direct: true,
         last_mesh_id: 0u32,
     }
 }
@@ -848,6 +853,7 @@ pub fn InstanceBatch.clear(mut batch: InstanceBatch) {
     batch.keys.clear()
     batch.count = 0u32
     batch.sorted = true
+    batch.direct = true
     batch.last_mesh_id = 0u32
 }
 
@@ -874,6 +880,12 @@ priv fn mesh_instance_is_finite(inst: MeshInstance) -> bool {
         && std.f32.is_finite(inst.scale_yz[1])
 }
 
+priv fn push_mesh_instance_le(mut buf: Vec<u8>, inst: MeshInstance) {
+    let rec: [u8; 64] = [0u8; 64]
+    write_mesh_instance_rel_le(mut rec, 0u64, inst)
+    buf.push_bytes(rec)
+}
+
 /// Appends one camera-relative `MeshInstance` tagged with `mesh_id`.
 /// Ignores instances with non-finite transform fields or when the batch is full (`u32.MAX`)
 /// or internally desynchronized. Call `group` before uploading `batch.bytes` and iterating `batch.groups`.
@@ -882,15 +894,39 @@ pub fn InstanceBatch.push_rel(mut batch: InstanceBatch, mesh_id: u32, inst: Mesh
         return
     }
     let idx: u64 = batch.count.to_u64()
-    if batch.keys.len() != idx || batch.staging.len() != idx * MESH_INSTANCE_BYTES {
+    let want_bytes: u64 = idx * MESH_INSTANCE_BYTES
+    if batch.keys.len() != idx {
         return
     }
-    if idx > 0u64 && mesh_id < batch.last_mesh_id {
+    if batch.direct {
+        if batch.bytes.len() != want_bytes {
+            return
+        }
+        if idx == 0u64 || mesh_id >= batch.last_mesh_id {
+            push_mesh_instance_le(mut batch.bytes, inst)
+            batch.last_mesh_id = mesh_id
+            batch.keys.push((mesh_id.to_u64() << 32u64) | idx)
+            batch.count += 1u32
+            return
+        }
+        // First out-of-order key: move `bytes` into `staging` in O(1) without copying
+        // or losing either buffer's reserved capacity.
+        let direct_buf: Vec<u8> = std.mem.replace<Vec<u8>>(mut batch.bytes, Vec.new<u8>())
+        let spare_buf: Vec<u8> = std.mem.replace<Vec<u8>>(mut batch.staging, move direct_buf)
+        batch.bytes = move spare_buf
+        batch.bytes.clear()
+        batch.direct = false
         batch.sorted = false
+    } else {
+        if batch.staging.len() != want_bytes {
+            return
+        }
+        if idx > 0u64 && mesh_id < batch.last_mesh_id {
+            batch.sorted = false
+        }
     }
     batch.last_mesh_id = mesh_id
-    let off: u64 = extend_zeros(mut batch.staging, MESH_INSTANCE_BYTES)
-    write_mesh_instance_rel_le(mut batch.staging.view_of_mut(), off, inst)
+    push_mesh_instance_le(mut batch.staging, inst)
     batch.keys.push((mesh_id.to_u64() << 32u64) | idx)
     batch.count += 1u32
 }
@@ -962,40 +998,15 @@ priv fn heapsort_u64(mut a: [u64], len: u64) {
     }
 }
 
-/// Groups all queued instances by `mesh_id` (stably preserving insertion order within
-/// each mesh), packs them into `batch.bytes`, and populates `batch.groups`.
-/// Returns the number of contiguous draw groups. Performs zero heap allocations when
-/// capacity was pre-reserved via `with_capacity`.
-pub fn InstanceBatch.group(mut batch: InstanceBatch) -> u32 {
-    batch.bytes.clear()
-    batch.groups.clear()
-    let staged: u64 = batch.staging.len() / MESH_INSTANCE_BYTES
-    let n: u64 = std.num.min<u64>(batch.count.to_u64(), std.num.min<u64>(batch.keys.len(), staged))
-    if n == 0u64 {
-        return 0u32
-    }
-    if !batch.sorted {
-        heapsort_u64(mut batch.keys.view_of_mut(), n)
-        batch.sorted = true
-        batch.last_mesh_id = (batch.keys[n - 1u64] >> 32u64).to_u32()
-    }
-    let src: [u8] = batch.staging.view_of()
-    let cur_mesh: u32 = (batch.keys[0] >> 32u64).to_u32()
+priv fn build_mesh_draw_groups(keys: [u64], n: u64, mut out: Vec<MeshDrawGroup>) {
+    let cur_mesh: u32 = (keys[0u64] >> 32u64).to_u32()
     let cur_off: u64 = 0u64
-    let cur_count: u32 = 0u32
-    let i: u64 = 0u64
+    let cur_count: u32 = 1u32
+    let i: u64 = 1u64
     while i < n {
-        let key: u64 = batch.keys[i]
-        let mid: u32 = (key >> 32u64).to_u32()
-        let src_idx: u64 = key & 0xFFFF_FFFFu64
-        let src_off: u64 = src_idx * MESH_INSTANCE_BYTES
-        let b: u64 = 0u64
-        while b < MESH_INSTANCE_BYTES {
-            batch.bytes.push(src[src_off + b])
-            b += 1u64
-        }
+        let mid: u32 = (keys[i] >> 32u64).to_u32()
         if mid != cur_mesh {
-            batch.groups.push(MeshDrawGroup {
+            out.push(MeshDrawGroup {
                 mesh_id: cur_mesh,
                 byte_offset: cur_off,
                 instance_count: cur_count,
@@ -1008,11 +1019,53 @@ pub fn InstanceBatch.group(mut batch: InstanceBatch) -> u32 {
         }
         i += 1u64
     }
-    batch.groups.push(MeshDrawGroup {
+    out.push(MeshDrawGroup {
         mesh_id: cur_mesh,
         byte_offset: cur_off,
         instance_count: cur_count,
     })
+}
+
+/// Groups all queued instances by `mesh_id` (stably preserving insertion order within
+/// each mesh), packs them into `batch.bytes`, and populates `batch.groups`.
+/// Returns the number of contiguous draw groups. Performs zero heap allocations when
+/// capacity was pre-reserved via `with_capacity`.
+pub fn InstanceBatch.group(mut batch: InstanceBatch) -> u32 {
+    batch.groups.clear()
+    if batch.direct {
+        let avail: u64 = batch.bytes.len() / MESH_INSTANCE_BYTES
+        let n: u64 = std.num.min<u64>(batch.count.to_u64(), std.num.min<u64>(batch.keys.len(), avail))
+        if n == 0u64 {
+            batch.bytes.clear()
+            return 0u32
+        }
+        let want_bytes: u64 = n * MESH_INSTANCE_BYTES
+        if batch.bytes.len() != want_bytes {
+            batch.bytes.truncate(want_bytes)
+        }
+        build_mesh_draw_groups(batch.keys.view_of(), n, mut batch.groups)
+        return batch.groups.len().to_u32()
+    }
+    batch.bytes.clear()
+    let staged: u64 = batch.staging.len() / MESH_INSTANCE_BYTES
+    let n: u64 = std.num.min<u64>(batch.count.to_u64(), std.num.min<u64>(batch.keys.len(), staged))
+    if n == 0u64 {
+        return 0u32
+    }
+    if !batch.sorted {
+        heapsort_u64(mut batch.keys.view_of_mut(), n)
+        batch.sorted = true
+        batch.last_mesh_id = (batch.keys[n - 1u64] >> 32u64).to_u32()
+    }
+    let src: [u8] = batch.staging.view_of()
+    let i: u64 = 0u64
+    while i < n {
+        let src_idx: u64 = batch.keys[i] & 0xFFFF_FFFFu64
+        let src_off: u64 = src_idx * MESH_INSTANCE_BYTES
+        batch.bytes.push_bytes(src[src_off..(src_off + MESH_INSTANCE_BYTES)])
+        i += 1u64
+    }
+    build_mesh_draw_groups(batch.keys.view_of(), n, mut batch.groups)
     batch.groups.len().to_u32()
 }
 

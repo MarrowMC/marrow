@@ -1244,3 +1244,62 @@ priv fn b3t_2736_check_skinned_nonuniform_no_alloc() {
 test "issue_2736_skinned_cull_handles_rotated_bone_with_nonuniform_scale" {
     b3t_2736_check_skinned_nonuniform_no_alloc()
 }
+
+@budget(max_heap_allocs: 0)
+priv fn b3t_2741_exercise_no_alloc(mut batch: InstanceBatch, mut ref_bytes: [u8]) {
+    // 1. Pre-sorted stream (direct path): exact bytes, exact groups, idempotent group().
+    batch.clear()
+    let ids: [u32; 6] = [2u32, 2u32, 5u32, 9u32, 9u32, 9u32]
+    for i in 0u64..6u64 {
+        let inst: MeshInstance = MeshInstance.identity()
+        inst.rgba_le = 100u32 + i.to_u32()
+        batch.push_rel(ids[i], inst)
+        write_mesh_instance_rel_le(mut ref_bytes, i * MESH_INSTANCE_BYTES, inst)
+    }
+    assert batch.group() == 3u32
+    assert batch.bytes.len() == 6u64 * MESH_INSTANCE_BYTES
+    assert std.bytes.eq(batch.bytes.view_of(), ref_bytes[0u64..(6u64 * MESH_INSTANCE_BYTES)])
+    assert batch.groups[0u64] == MeshDrawGroup { mesh_id: 2u32, byte_offset: 0u64, instance_count: 2u32 }
+    assert batch.groups[1u64] == MeshDrawGroup { mesh_id: 5u32, byte_offset: 128u64, instance_count: 1u32 }
+    assert batch.groups[2u64] == MeshDrawGroup { mesh_id: 9u32, byte_offset: 192u64, instance_count: 3u32 }
+    // Calling group() again is idempotent.
+    assert batch.group() == 3u32
+    assert std.bytes.eq(batch.bytes.view_of(), ref_bytes[0u64..(6u64 * MESH_INSTANCE_BYTES)])
+
+    // 2. Sorted append after group(), then out-of-order append (O(1) direct -> staging swap, zero allocs).
+    let i6: MeshInstance = MeshInstance.identity()
+    i6.rgba_le = 106u32
+    batch.push_rel(9u32, i6)
+    let i7: MeshInstance = MeshInstance.identity()
+    i7.rgba_le = 107u32
+    batch.push_rel(2u32, i7)
+    assert batch.group() == 3u32
+    assert batch.bytes.len() == 8u64 * MESH_INSTANCE_BYTES
+    assert batch.groups[0u64] == MeshDrawGroup { mesh_id: 2u32, byte_offset: 0u64, instance_count: 3u32 }
+    assert batch.groups[1u64] == MeshDrawGroup { mesh_id: 5u32, byte_offset: 192u64, instance_count: 1u32 }
+    assert batch.groups[2u64] == MeshDrawGroup { mesh_id: 9u32, byte_offset: 256u64, instance_count: 4u32 }
+    // Insertion stability within mesh_id 2: 100, 101, 107.
+    let .Some(r0) = read_mesh_instance_le(batch.bytes.view_of(), 0u64) else { assert false; return }
+    let .Some(r1) = read_mesh_instance_le(batch.bytes.view_of(), 64u64) else { assert false; return }
+    let .Some(r2) = read_mesh_instance_le(batch.bytes.view_of(), 128u64) else { assert false; return }
+    assert r0.rgba_le == 100u32 && r1.rgba_le == 101u32 && r2.rgba_le == 107u32
+
+    // 3. clear() restores the direct path and keeps both buffers' reserved capacity.
+    batch.clear()
+    for i in 0u64..8u64 {
+        let inst: MeshInstance = MeshInstance.identity()
+        inst.rgba_le = 200u32 + i.to_u32()
+        batch.push_rel((i / 2u64).to_u32() + 1u32, inst)
+    }
+    assert batch.group() == 4u32 && batch.bytes.len() == 8u64 * MESH_INSTANCE_BYTES
+
+    // 4. Desynced smaller count truncates cleanly without trapping.
+    batch.count = 3u32
+    assert batch.group() == 2u32 && batch.bytes.len() == 3u64 * MESH_INSTANCE_BYTES
+}
+
+test "issue_2741_instance_batch_sorted_fastpath_and_disorder_transition" {
+    let batch: InstanceBatch = InstanceBatch.with_capacity(8u64)
+    let ref_bytes: [u8; 512] = [0u8; 512]
+    b3t_2741_exercise_no_alloc(mut batch, mut ref_bytes)
+}
