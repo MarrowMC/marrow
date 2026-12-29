@@ -2068,17 +2068,36 @@ priv fn draw_rich_text_wrapped(
     let start_x: f32 = snap_text_px(ctx, x, scale)
     let start_y: f32 = snap_text_px(ctx, y, scale)
     let ri: u64 = 0u64
+    let span_cursor: u64 = 0u64
+    let prev_row_start: u64 = 0u64
     while ri < rows.len() {
         let row: RichWrapRow = rows[ri]
+        if row.start < prev_row_start {
+            span_cursor = 0u64
+        }
+        prev_row_start = row.start
+        // Advance past spans ending at or before this row; keep spans crossing row boundaries.
+        while span_cursor < parsed.spans.len() {
+            let cs: text.TextSpan = parsed.spans[span_cursor]
+            let cs_hi_raw: u64 = cs.start.to_u64() + cs.len.to_u64()
+            let cs_hi: u64 = if cs_hi_raw <= n { cs_hi_raw } else { n }
+            if cs_hi > row.start {
+                break
+            }
+            span_cursor += 1u64
+        }
         let pen_x: f32 = start_x
         let pen_y: f32 = start_y + ri.to_f32() * line_h
-        let si: u64 = 0u64
+        let si: u64 = span_cursor
         while si < parsed.spans.len() {
             let span: text.TextSpan = parsed.spans[si]
             let sp_lo: u64 = span.start.to_u64()
+            if sp_lo >= row.end {
+                break
+            }
             let sp_hi_raw: u64 = sp_lo + span.len.to_u64()
             let sp_hi: u64 = if sp_hi_raw <= n { sp_hi_raw } else { n }
-            if sp_hi > row.start && sp_lo < row.end {
+            if sp_hi > row.start {
                 let seg_lo: u64 = if sp_lo > row.start { sp_lo } else { row.start }
                 let seg_hi: u64 = if sp_hi < row.end { sp_hi } else { row.end }
                 pen_x = draw_rich_text_span_slice(

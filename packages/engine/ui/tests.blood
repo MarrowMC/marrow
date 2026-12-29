@@ -2372,3 +2372,35 @@ test "issue_2958_multiline_glyph_run_and_text_bounds_height_and_clip" {
     pop_clip(mut ctx)
     assert ctx.nodes[5u64].bounds.h == 16.0f32 && !ctx.nodes[5u64].visible
 }
+
+test "issue_2987_draw_rich_text_alternating_and_crossing_spans" {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let rows: u64 = 512u64
+    let i: u64 = 0u64
+    while i < rows {
+        if i > 0u64 { buf.push_byte(10u8) }
+        if (i & 1u64) == 0u64 {
+            buf.push_str("\u{00A7}a7")
+        } else {
+            buf.push_str("\u{00A7}b8")
+        }
+        i += 1u64
+    }
+    let label: str = finish_utf8(buf)
+    let ctx: UiContext = UiContext.new()
+    begin_frame(mut ctx, 320i32, 200i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+    draw_rich_text(mut ctx, label, 0.0f32, 0.0f32, 1.0f32, 0xFFFF_FFFFu32, false)
+    assemble_layers(mut ctx)
+    assert ctx.inst_count.to_u64() == rows
+
+    // A single span crossing multiple rows still draws every row's glyphs in order.
+    begin_frame(mut ctx, 320i32, 200i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+    draw_rich_text(mut ctx, "\u{00A7}cA\nB\n\u{00A7}eC\nD", 0.0f32, 0.0f32, 1.0f32, 0xFFFF_FFFFu32, false)
+    assemble_layers(mut ctx)
+    assert ctx.inst_count == 4u32
+    let raw: [u8] = ctx.inst_bytes.view_of()
+    assert wire.get_f32_le(raw, 0u64 * UI_INSTANCE_BYTES + 4u64) == 0.0f32
+    assert wire.get_f32_le(raw, 1u64 * UI_INSTANCE_BYTES + 4u64) == FONT_LINE_H
+    assert wire.get_f32_le(raw, 2u64 * UI_INSTANCE_BYTES + 4u64) == FONT_LINE_H * 2.0f32
+    assert wire.get_f32_le(raw, 3u64 * UI_INSTANCE_BYTES + 4u64) == FONT_LINE_H * 3.0f32
+}
