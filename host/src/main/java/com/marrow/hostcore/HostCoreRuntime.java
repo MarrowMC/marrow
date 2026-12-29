@@ -26441,6 +26441,50 @@ public final class HostCoreRuntime {
         return encodeMtagV1Named(blockTags, itemTags, fluidTags, entityTypeTags, biomeTags, tagNames, null);
     }
 
+    private static long[] ensureMtagMemberCapacity(long[] buf, int used, int extra) {
+        if (extra <= buf.length - used) {
+            return buf;
+        }
+        int needed = Math.addExact(used, extra);
+        int grown = buf.length + (buf.length >>> 1) + 8;
+        int nextCap = grown < needed ? needed : grown;
+        return Arrays.copyOf(buf, nextCap);
+    }
+
+    /**
+     * Appends non-zero values from {@code raw} into {@code dst[start..]} sorted in unsigned
+     * 64-bit order and deduplicated, returning the count kept without mutating {@code raw}.
+     */
+    private static int appendSortedUniqueUnsigned(long[] dst, int start, long[] raw) {
+        int end = start;
+        for (int j = 0; j < raw.length; j++) {
+            long v = raw[j];
+            if (v != 0L) {
+                dst[end++] = v ^ Long.MIN_VALUE;
+            }
+        }
+        int n = end - start;
+        if (n == 0) {
+            return 0;
+        }
+        if (n == 1) {
+            dst[start] ^= Long.MIN_VALUE;
+            return 1;
+        }
+        Arrays.sort(dst, start, end);
+        int write = start;
+        long prev = dst[start];
+        dst[write++] = prev ^ Long.MIN_VALUE;
+        for (int j = start + 1; j < end; j++) {
+            long cur = dst[j];
+            if (cur != prev) {
+                prev = cur;
+                dst[write++] = cur ^ Long.MIN_VALUE;
+            }
+        }
+        return write - start;
+    }
+
     /**
      * Encodes all 5 standard tag registry kinds plus optional {@code MTAG_FLAG_CUSTOM} registries
      * and optional {@link #MTAG_FLAG_NAMES} UTF-8 tag-name trailer.
@@ -26459,7 +26503,30 @@ public final class HostCoreRuntime {
         List<Long> allTagKeys = new ArrayList<Long>();
         List<Integer> allMemOffs = new ArrayList<Integer>();
         List<Integer> allMemLens = new ArrayList<Integer>();
-        List<Long> allMembers = new ArrayList<Long>();
+        long rawCount = 0L;
+        for (int k = 0; k < 5; k++) {
+            Map<Long, long[]> map = kinds.get(k);
+            if (map != null && !map.isEmpty()) {
+                for (long[] a : map.values()) {
+                    if (a != null) {
+                        rawCount += a.length;
+                    }
+                }
+            }
+        }
+        if (customRegistries != null && !customRegistries.isEmpty()) {
+            for (Map<Long, long[]> rmap : customRegistries.values()) {
+                if (rmap != null && !rmap.isEmpty()) {
+                    for (long[] a : rmap.values()) {
+                        if (a != null) {
+                            rawCount += a.length;
+                        }
+                    }
+                }
+            }
+        }
+        long[] allMembers = new long[(int) Math.min(65_536L, rawCount)];
+        int memN = 0;
         Comparator<Long> unsignedCmp = Long::compareUnsigned;
         for (int k = 0; k < 5; k++) {
             kindOffs[k] = allTagKeys.size();
@@ -26477,28 +26544,15 @@ public final class HostCoreRuntime {
             for (int i = 0; i < tagKeys.size(); i++) {
                 Long tk = tagKeys.get(i);
                 allTagKeys.add(tk);
-                allMemOffs.add(Integer.valueOf(allMembers.size()));
+                allMemOffs.add(Integer.valueOf(memN));
                 long[] raw = map.get(tk);
                 if (raw == null || raw.length == 0) {
                     allMemLens.add(Integer.valueOf(0));
                     continue;
                 }
-                Long[] boxed = new Long[raw.length];
-                int n = 0;
-                for (int j = 0; j < raw.length; j++) {
-                    if (raw[j] != 0L) {
-                        boxed[n++] = Long.valueOf(raw[j]);
-                    }
-                }
-                Arrays.sort(boxed, 0, n, unsignedCmp);
-                int kept = 0;
-                for (int j = 0; j < n; j++) {
-                    if (kept > 0 && allMembers.get(allMembers.size() - 1).longValue() == boxed[j].longValue()) {
-                        continue;
-                    }
-                    allMembers.add(boxed[j]);
-                    kept++;
-                }
+                allMembers = ensureMtagMemberCapacity(allMembers, memN, raw.length);
+                int kept = appendSortedUniqueUnsigned(allMembers, memN, raw);
+                memN += kept;
                 allMemLens.add(Integer.valueOf(kept));
             }
         }
@@ -26527,28 +26581,15 @@ public final class HostCoreRuntime {
                 for (int i = 0; i < cKeys.size(); i++) {
                     Long ck = cKeys.get(i);
                     allTagKeys.add(ck);
-                    allMemOffs.add(Integer.valueOf(allMembers.size()));
+                    allMemOffs.add(Integer.valueOf(memN));
                     long[] raw = flatCustom.get(ck);
                     if (raw == null || raw.length == 0) {
                         allMemLens.add(Integer.valueOf(0));
                         continue;
                     }
-                    Long[] boxed = new Long[raw.length];
-                    int n = 0;
-                    for (int j = 0; j < raw.length; j++) {
-                        if (raw[j] != 0L) {
-                            boxed[n++] = Long.valueOf(raw[j]);
-                        }
-                    }
-                    Arrays.sort(boxed, 0, n, unsignedCmp);
-                    int kept = 0;
-                    for (int j = 0; j < n; j++) {
-                        if (kept > 0 && allMembers.get(allMembers.size() - 1).longValue() == boxed[j].longValue()) {
-                            continue;
-                        }
-                        allMembers.add(boxed[j]);
-                        kept++;
-                    }
+                    allMembers = ensureMtagMemberCapacity(allMembers, memN, raw.length);
+                    int kept = appendSortedUniqueUnsigned(allMembers, memN, raw);
+                    memN += kept;
                     allMemLens.add(Integer.valueOf(kept));
                 }
                 mtagFlags |= MTAG_V1_FLAG_CUSTOM;
@@ -26556,7 +26597,6 @@ public final class HostCoreRuntime {
             }
         }
         int tagN = allTagKeys.size();
-        int memN = allMembers.size();
         byte[][] nameBytes = null;
         int namePoolLen = 0;
         boolean hasNames = false;
@@ -26590,7 +26630,7 @@ public final class HostCoreRuntime {
             Xxh64.putLe32(out, p, allMemLens.get(i).intValue()); p += 4;
         }
         for (int i = 0; i < memN; i++) {
-            putLe64(out, p, allMembers.get(i).longValue()); p += 8;
+            putLe64(out, p, allMembers[i]); p += 8;
         }
         if (hasNames) {
             int curOff = 0;

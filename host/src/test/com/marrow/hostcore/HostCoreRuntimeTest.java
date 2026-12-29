@@ -7005,6 +7005,38 @@ public final class HostCoreRuntimeTest {
             checkEq((1 << 2) | HostCoreRuntime.MTAG_FLAG_NAMES, HostCallCodec.getLe32(customNamedMtag, 40),
                 "MTAG_FLAG_CUSTOM | MTAG_FLAG_NAMES set");
             check(srvRt.publishVanillaTagsMtag(customNamedMtag), "publishVanillaTagsMtag accepts custom named MTAG");
+            // #3819: primitive unsigned sort/dedup handles boundaries, zeros, overlaps, immutability, and >65,536 growth.
+            {
+                long[] edge = new long[] { 0L, -1L, 1L, Long.MIN_VALUE, Long.MAX_VALUE, Long.MIN_VALUE, -1L, 1L, 0L };
+                long[] edgeCopy = edge.clone();
+                long[] zeros = new long[] { 0L, 0L };
+                byte[] em = HostCoreRuntime.encodeMtagV1Named(
+                    Map.of(Long.valueOf(1L), edge, Long.valueOf(2L), zeros, Long.valueOf(3L), new long[0]),
+                    null, null, null, null,
+                    Map.of(Long.valueOf(1L), "demo:edge"),
+                    Map.of(Long.valueOf(10L), Map.of(Long.valueOf(7L), edge))
+                );
+                check(Arrays.equals(edge, edgeCopy), "i3819: caller array untouched");
+                check(HostCoreRuntime.isValidMtagV1(em), "i3819: edge MTAG valid");
+                var eb = java.nio.ByteBuffer.wrap(em).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                checkEq(4, eb.getInt(8), "i3819: 4 tags");
+                checkEq(8, eb.getInt(12), "i3819: 8 total deduped members (4 + 0 + 0 + 4)");
+                int edgeMemBase = 48 + 4 * 16;
+                long[] want = new long[] { 1L, Long.MAX_VALUE, Long.MIN_VALUE, -1L };
+                for (int i = 0; i < 4; i++) {
+                    checkEq(want[i], eb.getLong(edgeMemBase + i * 8), "i3819: builtin unsigned order " + i);
+                    checkEq(want[i], eb.getLong(edgeMemBase + (4 + i) * 8), "i3819: custom unsigned order " + i);
+                }
+                long[] bigA = new long[40_000];
+                long[] bigB = new long[30_000];
+                for (int i = 0; i < bigA.length; i++) bigA[i] = (bigA.length - i);
+                for (int i = 0; i < bigB.length; i++) bigB[i] = -(i + 1L);
+                byte[] bm = HostCoreRuntime.encodeMtagV1Named(
+                    Map.of(Long.valueOf(1L), bigA), null, null, null, null, null,
+                    Map.of(Long.valueOf(2L), Map.of(Long.valueOf(3L), bigB)));
+                check(HostCoreRuntime.isValidMtagV1(bm), "i3819: >65536 MTAG valid");
+                checkEq(70_000, HostCallCodec.getLe32(bm, 12), "i3819: 70000 members preserved");
+            }
 
             // 4. Recipes are those of one world: stopping the local server empties the setting.
             byte[] mrc2 = new byte[72];
