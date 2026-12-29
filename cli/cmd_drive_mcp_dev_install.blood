@@ -6705,6 +6705,7 @@ priv fn mcp_push_act_tool_json(mut b: std.bytes.Bytes, with_out: bool) {
     b.push_str("\"require_world_ready\":{\"type\":\"boolean\",\"default\":false,\"description\":\"For sequence: require a ready in-world client (no loading/GUI screen, pending teleport, or queued synthetic input) at admission and before tick 0.\"},")
     b.push_str("\"expected_bindings_revision\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"For sequence: require the active client keybind catalog revision to match at admission and before every dispatch tick.\"},")
     b.push_str("\"strict_look\":{\"type\":\"boolean\",\"default\":false,\"description\":\"For sequence: disallow multiple look steps on the same tick and cancel with look_conflict before emitting any tick input if the bot controller is busy.\"},")
+    b.push_str("\"finish_policy\":{\"type\":\"string\",\"enum\":[\"legacy\",\"scoped\",\"balanced\"],\"default\":\"legacy\",\"description\":\"For sequence: scoped retains ownership of held controls and live look jobs after dispatch completes for stop(seq_id)/focus-loss cleanup; balanced also rejects unbalanced key/button edges at admission.\"},")
     b.push_str("\"seq_id\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Optional input sequence id for stop (mutually exclusive with job_id).\"}")
     b.push_str("},\"required\":[\"type\"]}")
     if with_out { mcp_push_act_output_schema(mut b) }

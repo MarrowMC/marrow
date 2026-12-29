@@ -2782,6 +2782,10 @@ priv fn e2e_act_validate_sequence(c: std.json.Cursor, bctx: str) -> Result<(), s
         let ok: bool = try { let _ = sl.as_bool()?; true } catch { std.json.Bad { .. } => false }
         if !ok { return .Err("${bctx}.strict_look: expected boolean") }
     }
+    if e2e_act_opt_cur(c, "finish_policy", bctx)? is .Some(fc) {
+        let fs: str = try { fc.as_str()? } catch { std.json.Bad { .. } => return .Err("${bctx}.finish_policy: expected legacy, scoped, or balanced") }
+        if fs != "legacy" && fs != "scoped" && fs != "balanced" { return .Err("${bctx}.finish_policy: expected legacy, scoped, or balanced") }
+    }
     let arr: std.json.Cursor = try {
         c.field("actions")?
     } catch {

@@ -22,6 +22,65 @@ priv enum InputSeqStatus {
     Cancelled,
 }
 
+@derive(Copy, Eq)
+priv enum SeqFinishPolicy {
+    Legacy,
+    Scoped,
+    Balanced,
+}
+
+priv fn seq_finish_policy_name(p: SeqFinishPolicy) -> str {
+    match p {
+        .Legacy => "legacy",
+        .Scoped => "scoped",
+        .Balanced => "balanced",
+    }
+}
+
+priv fn seq_steps_are_balanced(steps: [SeqStep]) -> bool {
+    let held_keys: Vec<SeqHeldKey> = Vec.new<SeqHeldKey>()
+    let held_btns: u32 = 0u32
+    let i: u64 = 0u64
+    while i < steps.len() {
+        match steps[i].kind {
+            .Key(code, act_code, mods, _) => {
+                if act_code == KEY_ACTION_DOWN || act_code == KEY_ACTION_REPEAT {
+                    seq_track_key_down(mut held_keys, code, mods)
+                } else {
+                    seq_track_key_up(mut held_keys, code)
+                }
+            },
+            .ClickPos(_, _, btn, act_code, _, _) => {
+                let bit: u32 = 1u32 << (btn.to_u32() & 31u32)
+                if act_code == KEY_ACTION_DOWN {
+                    held_btns = held_btns | bit
+                } else {
+                    held_btns = held_btns & (~bit)
+                }
+            },
+            _ => (),
+        }
+        i += 1u64
+    }
+    held_keys.is_empty() && held_btns == 0u32
+}
+
+priv fn seq_prune_dead_look_jobs(ctrl: bot.BotController, mut ids: Vec<u32>) {
+    let i: u64 = 0u64
+    while i < ids.len() {
+        if !bot.is_job_live(ctrl, ids[i]) {
+            try { let _ = ids.swap_remove(i)? } catch { std.NotFound { .. } => () }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn seq_has_retained(srv: AgentServer) -> bool {
+    !srv.seq_ext.is_empty() && srv.seq_ext[0u64].scoped_retained
+}
+
 @derive(Copy)
 priv enum SeqLookTarget {
     Point(f64, f64, f64, f32, u32),
@@ -99,6 +158,8 @@ priv struct InputSeqExt {
     priv look_job_ids: Vec<u32>
     priv look_jobs: Vec<SeqLookInfo>
     priv strict_look: bool
+    priv finish_policy: SeqFinishPolicy
+    priv scoped_retained: bool
     priv saw_focused: bool
     priv saw_player: bool
     priv require_world_ready: bool
@@ -125,6 +186,8 @@ priv fn input_seq_ext_new() -> InputSeqExt {
         look_job_ids: Vec.new<u32>(),
         look_jobs: Vec.new<SeqLookInfo>(),
         strict_look: false,
+        finish_policy: .Legacy,
+        scoped_retained: false,
         saw_focused: false,
         saw_player: false,
         require_world_ready: false,
@@ -381,6 +444,23 @@ priv fn dispatch_sequence_act(
     if steps.is_empty() {
         return seq_bad_action("sequence 'actions' must not be empty")
     }
+    let finish_policy: SeqFinishPolicy = try {
+        match c.opt_field("finish_policy")? {
+            .None => .Legacy,
+            .Some(fc) => {
+                let fs: str = fc.as_str()?
+                if fs == "legacy" { .Legacy }
+                else if fs == "scoped" { .Scoped }
+                else if fs == "balanced" { .Balanced }
+                else { return seq_bad_action("sequence 'finish_policy' must be 'legacy', 'scoped', or 'balanced'") }
+            },
+        }
+    } catch {
+        std.json.Bad { .. } => return seq_bad_action("sequence 'finish_policy' must be 'legacy', 'scoped', or 'balanced'"),
+    }
+    if finish_policy == .Balanced && !seq_steps_are_balanced(steps.view_of()) {
+        return seq_bad_action("finish_policy 'balanced' requires every held key and mouse button to be released before sequence end")
+    }
     let strict_look: bool = try {
         match c.opt_field("strict_look")? {
             .None => false,
@@ -459,6 +539,22 @@ priv fn dispatch_sequence_act(
         return build_json_response(409u16, finish_utf8(out))
     }
 
+    if !srv.seq_active && seq_has_retained(srv) {
+        let rst: InputSeqExt = std.mem.replace<InputSeqExt>(mut srv.seq_ext[0u64], input_seq_ext_new())
+        seq_prune_dead_look_jobs(srv.bot_ctrl, mut rst.look_job_ids)
+        let still: bool = !rst.held_keys.is_empty() || !rst.held_buttons.is_empty() || !rst.look_job_ids.is_empty()
+        let rid: u64 = rst.seq_id
+        rst.scoped_retained = still
+        srv.seq_ext[0u64] = move rst
+        if still {
+            let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(160u64)
+            out.push_str("{\"error\":\"sequence_retained\",\"seq_id\":")
+            push_dec_u64(mut out, rid)
+            out.push_str(",\"message\":\"previous scoped sequence still owns held controls or active turns; stop it with seq_id first\"}")
+            return build_json_response(409u16, finish_utf8(out))
+        }
+    }
+
     if srv.seq_ext.is_empty() {
         srv.seq_ext.push(input_seq_ext_new())
     }
@@ -501,6 +597,8 @@ priv fn dispatch_sequence_act(
     srv.seq_ext[0u64].look_job_ids.clear()
     srv.seq_ext[0u64].look_jobs.clear()
     srv.seq_ext[0u64].strict_look = strict_look
+    srv.seq_ext[0u64].finish_policy = finish_policy
+    srv.seq_ext[0u64].scoped_retained = false
     srv.seq_ext[0u64].saw_focused = saw_focused
     srv.seq_ext[0u64].saw_player = saw_player
     srv.seq_ext[0u64].require_world_ready = require_world_ready
@@ -792,9 +890,15 @@ pub fn step_input_sequence(mut srv: AgentServer, frame: wire.HostFrame) {
     if st.next_step >= st.steps.len() && st.auto_releases.is_empty() {
         st.status = .Done
         st.steps.clear()
-        st.held_keys.clear()
-        st.held_buttons.clear()
-        st.look_job_ids.clear()
+        if st.finish_policy == .Legacy {
+            st.held_keys.clear()
+            st.held_buttons.clear()
+            st.look_job_ids.clear()
+            st.scoped_retained = false
+        } else {
+            seq_prune_dead_look_jobs(srv.bot_ctrl, mut st.look_job_ids)
+            st.scoped_retained = !st.held_keys.is_empty() || !st.held_buttons.is_empty() || !st.look_job_ids.is_empty()
+        }
         srv.seq_active = false
     }
     srv.seq_ext[0u64] = move st
@@ -804,14 +908,29 @@ pub fn step_input_sequence(mut srv: AgentServer, frame: wire.HostFrame) {
 /// events strictly for keys and mouse buttons still held by that sequence.
 /// Returns `true` when an active sequence was cancelled.
 pub fn cancel_input_sequence(mut srv: AgentServer, reason: str, emit_releases: bool) -> bool {
-    if !srv.seq_active || srv.seq_ext.is_empty() {
+    if srv.seq_ext.is_empty() {
+        return false
+    }
+    let was_active: bool = srv.seq_active
+    if !was_active && !srv.seq_ext[0u64].scoped_retained {
         return false
     }
     let st: InputSeqExt = std.mem.replace<InputSeqExt>(mut srv.seq_ext[0u64], input_seq_ext_new())
+    if !was_active {
+        seq_prune_dead_look_jobs(srv.bot_ctrl, mut st.look_job_ids)
+        if st.held_keys.is_empty() && st.held_buttons.is_empty() && st.look_job_ids.is_empty() {
+            st.scoped_retained = false
+            srv.seq_ext[0u64] = move st
+            return false
+        }
+    }
     srv.seq_active = false
-    let rem: u64 = if st.steps.len() > st.next_step { st.steps.len() - st.next_step } else { 0u64 }
-    st.cancelled_count = rem.to_u32()
-    st.status = .Cancelled
+    st.scoped_retained = false
+    if was_active {
+        let rem: u64 = if st.steps.len() > st.next_step { st.steps.len() - st.next_step } else { 0u64 }
+        st.cancelled_count = rem.to_u32()
+        st.status = .Cancelled
+    }
     st.cancel_reason = reason.clone()
     if emit_releases {
         let ki: u64 = 0u64
@@ -841,17 +960,20 @@ pub fn cancel_input_sequence(mut srv: AgentServer, reason: str, emit_releases: b
 }
 
 priv fn cancel_input_sequence_by_id(mut srv: AgentServer, seq_id: u64) -> bool {
-    if !srv.seq_active || srv.seq_ext.is_empty() || srv.seq_ext[0u64].seq_id != seq_id {
+    if srv.seq_ext.is_empty() || (!srv.seq_active && !srv.seq_ext[0u64].scoped_retained) {
+        return false
+    }
+    if srv.seq_ext[0u64].seq_id != seq_id {
         return false
     }
     cancel_input_sequence(mut srv, "cancelled", true)
 }
 
-/// Observes a fresh client telemetry snapshot and cancels any active input sequence
-/// on focus loss (only after the window was observed focused, so headless unfocused
+/// Observes a fresh client telemetry snapshot and cancels any active (or scoped-retained) input
+/// sequence on focus loss (only after the window was observed focused, so headless unfocused
 /// runs are unaffected), loading screen entry, or player disappearance.
 priv fn observe_input_sequence_client_state(mut srv: AgentServer, raw: [u8]) {
-    if !srv.seq_active || srv.seq_ext.is_empty() {
+    if srv.seq_ext.is_empty() || (!srv.seq_active && !srv.seq_ext[0u64].scoped_retained) {
         return
     }
     if srv.client_loading_screen {
@@ -963,6 +1085,37 @@ priv fn handle_input_sequence_status(srv: AgentServer) -> std.bytes.Bytes {
         push_dec_u64(mut out, st.expected_bindings_revision)
         out.push_str(",\"current_bindings_revision\":")
         push_dec_u64(mut out, srv.bindings_revision)
+    }
+    if st.finish_policy != .Legacy {
+        out.push_str(",\"finish_policy\":\"")
+        out.push_str(seq_finish_policy_name(st.finish_policy))
+        out.push_str("\",\"outstanding\":{\"keys\":[")
+        let ki: u64 = 0u64
+        while ki < st.held_keys.len() {
+            if ki > 0u64 { out.push_byte(',') }
+            push_dec_u64(mut out, st.held_keys[ki].code.to_u64())
+            ki += 1u64
+        }
+        out.push_str("],\"buttons\":[")
+        let bi: u64 = 0u64
+        while bi < st.held_buttons.len() {
+            if bi > 0u64 { out.push_byte(',') }
+            push_dec_u64(mut out, st.held_buttons[bi].button.to_u64())
+            bi += 1u64
+        }
+        out.push_str("],\"look_job_ids\":[")
+        let first_lj: bool = true
+        let lji: u64 = 0u64
+        while lji < st.look_job_ids.len() {
+            let jid: u32 = st.look_job_ids[lji]
+            if bot.is_job_live(srv.bot_ctrl, jid) {
+                if !first_lj { out.push_byte(',') }
+                push_dec_u64(mut out, jid.to_u64())
+                first_lj = false
+            }
+            lji += 1u64
+        }
+        out.push_str("]}")
     }
     if !st.look_jobs.is_empty() {
         out.push_str(",\"look_jobs\":[")
