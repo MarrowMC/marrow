@@ -440,6 +440,17 @@ pub fn decode_litematic_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails
     s.data_version = data_version
     let pal_index: Map<str, u16> = new_palette_index(16u64)
     let budget: u64 = DEFAULT_MAX_NODES.to_u64()
+    let wu: u64 = width.to_u64()
+    let lu: u64 = length.to_u64()
+    let wi: i32 = width.to_i32()
+    let hi: i32 = height.to_i32()
+    let li: i32 = length.to_i32()
+    // Track the active block-entity slot per linear voxel coordinate so a later
+    // overlapping non-air voxel evicts any earlier sub-volume's payload (#2884).
+    let be_by_cell: Map<u64, u64> = Map.new<u64, u64>()
+    let be_alive: Vec<bool> = Vec.new<bool>()
+    let any_be_evicted: bool = false
+    let area_te_buf: Vec<SavedBlockEntity> = Vec.new<SavedBlockEntity>()
 
     // Pass 2: decode each sub-volume's palette and tightly bit-packed block states.
     let ai: u64 = 0u64
@@ -491,13 +502,17 @@ pub fn decode_litematic_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails
                         fail SchemError.BadPalette
                     }
                     if local_is_air[raw_id] == 0u8 {
-                        Schematic.set(
-                            mut s,
-                            (base_x + lx).to_u16(),
-                            (base_y + ly).to_u16(),
-                            (base_z + lz).to_u16(),
-                            local_to_global[raw_id],
-                        )
+                        let gx: u64 = base_x + lx
+                        let gy: u64 = base_y + ly
+                        let gz: u64 = base_z + lz
+                        let lin: u64 = (gy * lu + gz) * wu + gx
+                        s.blocks[lin] = local_to_global[raw_id]
+                        if !be_by_cell.is_empty() {
+                            if be_by_cell.remove(lin) is .Some(old_slot) {
+                                be_alive[old_slot] = false
+                                any_be_evicted = true
+                            }
+                        }
                     }
                     idx += 1u64
                     lx += 1u64
@@ -510,7 +525,48 @@ pub fn decode_litematic_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails
         let shift_y: i64 = subvol.min_y - origin_y
         let shift_z: i64 = subvol.min_z - origin_z
         if doc.get_field(subvol.node, "TileEntities") is .Some(te_list) {
-            append_litematic_tile_entities(doc, te_list, shift_x, shift_y, shift_z, mut s.block_entities, mut budget)?
+            area_te_buf.clear()
+            append_litematic_tile_entities(doc, te_list, shift_x, shift_y, shift_z, mut area_te_buf, mut budget)?
+            let ti: u64 = 0u64
+            while ti < area_te_buf.len() {
+                let te: SavedBlockEntity = SavedBlockEntity {
+                    x: area_te_buf[ti].x,
+                    y: area_te_buf[ti].y,
+                    z: area_te_buf[ti].z,
+                    id: std.mem.replace<str>(mut area_te_buf[ti].id, ""),
+                    nbt_bytes: std.mem.replace<Vec<u8>>(mut area_te_buf[ti].nbt_bytes, Vec.new<u8>()),
+                }
+                ti += 1u64
+                if te.x >= 0i32 && te.x < wi && te.y >= 0i32 && te.y < hi && te.z >= 0i32 && te.z < li {
+                    let gx: u64 = te.x.to_u64()
+                    let gy: u64 = te.y.to_u64()
+                    let gz: u64 = te.z.to_u64()
+                    let lin: u64 = (gy * lu + gz) * wu + gx
+                    // If this sub-volume has air at (gx, gy, gz) while an earlier sub-volume
+                    // owns a non-air voxel there, do not attach this sub-volume's payload to it.
+                    let in_sub: bool = gx >= base_x && gx < base_x + subvol.abs_x
+                        && gy >= base_y && gy < base_y + subvol.abs_y
+                        && gz >= base_z && gz < base_z + subvol.abs_z
+                    if in_sub && ai > 0u64 {
+                        let lidx: u64 = ((gy - base_y) * subvol.abs_z + (gz - base_z)) * subvol.abs_x + (gx - base_x)
+                        let lraw: u64 = unpack_litematic_bits(longs, bits, lidx).to_u64()
+                        if local_is_air[lraw] != 0u8 && !is_air_str(s.palette[s.blocks[lin].to_u64()]) {
+                            continue
+                        }
+                    }
+                    if be_by_cell.lookup(lin) is .Some(prev_slot) {
+                        be_alive[prev_slot] = false
+                        any_be_evicted = true
+                    }
+                    let new_slot: u64 = s.block_entities.len()
+                    be_by_cell.insert(lin, new_slot)
+                    be_alive.push(true)
+                    s.block_entities.push(move te)
+                } else {
+                    be_alive.push(true)
+                    s.block_entities.push(move te)
+                }
+            }
         }
         if doc.get_field(subvol.node, "Entities") is .Some(ent_list) {
             append_litematic_entities(
@@ -524,6 +580,23 @@ pub fn decode_litematic_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails
             )?
         }
         ai += 1u64
+    }
+    if any_be_evicted {
+        let kept: Vec<SavedBlockEntity> = Vec.with_capacity<SavedBlockEntity>(s.block_entities.len())
+        let ki: u64 = 0u64
+        while ki < s.block_entities.len() {
+            if be_alive[ki] {
+                kept.push(SavedBlockEntity {
+                    x: s.block_entities[ki].x,
+                    y: s.block_entities[ki].y,
+                    z: s.block_entities[ki].z,
+                    id: std.mem.replace<str>(mut s.block_entities[ki].id, ""),
+                    nbt_bytes: std.mem.replace<Vec<u8>>(mut s.block_entities[ki].nbt_bytes, Vec.new<u8>()),
+                })
+            }
+            ki += 1u64
+        }
+        s.block_entities = move kept
     }
     s
 }

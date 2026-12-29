@@ -2205,3 +2205,26 @@ test "issue_2118_schematic_diff_count_and_intern_state_indexed" {
     assert Schematic.diff_count(no_air, da) == naive_diff_count(no_air, da)
     assert Schematic.diff_count(da, no_air) == naive_diff_count(da, no_air)
 }
+test "issue_2884_litematic_overlap_resolves_block_and_tile_entity_together" {
+    // 1. Later stone overwrites earlier chest and evicts its block entity.
+    let d1 = nbt.parse_snbt("{Version:6,SubVersion:1,MinecraftDataVersion:3953,Metadata:{EnclosingSize:{x:1,y:1,z:1}},Regions:{Hold:{Position:{x:0,y:0,z:0},Size:{x:1,y:1,z:1},BlockStatePalette:[{Name:'minecraft:air'},{Name:'minecraft:chest'}],BlockStates:[L;1L],TileEntities:[{id:'minecraft:chest',x:0,y:0,z:0,Items:[]}]},Deck:{Position:{x:0,y:0,z:0},Size:{x:1,y:1,z:1},BlockStatePalette:[{Name:'minecraft:air'},{Name:'minecraft:stone'}],BlockStates:[L;1L],TileEntities:[]}}}")?
+    let s1 = decode_litematic_doc(d1, 1u64)?
+    assert s1.state_at(0u16, 0u16, 0u16) == "minecraft:stone"
+    assert s1.block_entities.len() == 0u64
+    let saved1 = encode_structure_nbt(s1)
+    let t1 = decode_structure_nbt(saved1.view_of(), 1u64)?
+    assert t1.state_at(0u16, 0u16, 0u16) == "minecraft:stone"
+    assert t1.block_entities.len() == 0u64
+
+    // 2. Later furnace replaces earlier chest and keeps only the furnace payload.
+    let d2 = nbt.parse_snbt("{Version:6,SubVersion:1,MinecraftDataVersion:3953,Metadata:{EnclosingSize:{x:1,y:1,z:1}},Regions:{Hold:{Position:{x:0,y:0,z:0},Size:{x:1,y:1,z:1},BlockStatePalette:[{Name:'minecraft:air'},{Name:'minecraft:chest'}],BlockStates:[L;1L],TileEntities:[{id:'minecraft:chest',x:0,y:0,z:0}]},Deck:{Position:{x:0,y:0,z:0},Size:{x:1,y:1,z:1},BlockStatePalette:[{Name:'minecraft:air'},{Name:'minecraft:furnace'}],BlockStates:[L;1L],TileEntities:[{id:'minecraft:furnace',x:0,y:0,z:0}]}}}")?
+    let s2 = decode_litematic_doc(d2, 1u64)?
+    assert s2.state_at(0u16, 0u16, 0u16) == "minecraft:furnace"
+    assert s2.block_entities.len() == 1u64 && s2.block_entities[0u64].id == "minecraft:furnace"
+
+    // 3. Later air leaves earlier chest and its payload intact, and ignores a stray TE on air.
+    let d3 = nbt.parse_snbt("{Version:6,SubVersion:1,MinecraftDataVersion:3953,Metadata:{EnclosingSize:{x:1,y:1,z:1}},Regions:{Hold:{Position:{x:0,y:0,z:0},Size:{x:1,y:1,z:1},BlockStatePalette:[{Name:'minecraft:air'},{Name:'minecraft:chest'}],BlockStates:[L;1L],TileEntities:[{id:'minecraft:chest',x:0,y:0,z:0}]},Deck:{Position:{x:0,y:0,z:0},Size:{x:1,y:1,z:1},BlockStatePalette:[{Name:'minecraft:air'}],BlockStates:[L;0L],TileEntities:[{id:'minecraft:barrel',x:0,y:0,z:0}]}}}")?
+    let s3 = decode_litematic_doc(d3, 1u64)?
+    assert s3.state_at(0u16, 0u16, 0u16) == "minecraft:chest"
+    assert s3.block_entities.len() == 1u64 && s3.block_entities[0u64].id == "minecraft:chest"
+}
