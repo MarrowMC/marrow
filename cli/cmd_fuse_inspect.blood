@@ -12100,6 +12100,209 @@ priv fn fuse_take_flag_val(args: Vec<str>, mut i: u64, flag: str) -> Result<str,
     .Ok(move v)
 }
 
+priv fn fuse_rename_ok(src: str, dst: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.rename(src, dst)?
+        true
+    } catch {
+        _ => false,
+    }
+}
+
+priv fn fuse_validate_output_target(path: str) -> Result<(), str> needs { std.sys.Fs } {
+    if path.len() == 0u64 {
+        return .Ok(())
+    }
+    let last: u8 = path.byte(path.len() - 1u64)
+    if last == '/' || last == '\\' || fs_is_dir(path) {
+        return .Err("failed to write ${path}: destination is a directory")
+    }
+    let prev: str = path.clone()
+    let cur: str = pparent(path)
+    while cur.len() > 0u64 && cur != "." && cur != prev {
+        if fs_exists(cur) && !fs_is_dir(cur) {
+            return .Err("failed to write ${path}: parent path '${cur}' is not a directory")
+        }
+        prev = cur.clone()
+        cur = pparent(cur)
+    }
+    .Ok(())
+}
+
+priv fn fuse_validate_output_targets(
+    out_clot: str,
+    lock_path: str,
+    dispatch_path: str,
+    c_tags_only: bool,
+) -> Result<(), str> needs { std.sys.Fs } {
+    fuse_validate_output_target(out_clot)?
+    if !c_tags_only {
+        fuse_validate_output_target(lock_path)?
+        if dispatch_path.len() > 0u64 {
+            fuse_validate_output_target(dispatch_path)?
+        }
+    }
+    .Ok(())
+}
+
+priv fn fuse_pick_sibling_tmp(target: str, tag: str, nonce: u64, slot: u64) -> Option<str> needs { std.sys.Fs } {
+    let parent: str = pparent(target)
+    let base: str = pbase(target)
+    let attempt: u64 = 0u64
+    while attempt < 64u64 {
+        let name: str = ".${base}.marrow-${tag}-${nonce}-${slot}-${attempt}.tmp"
+        let cand: str = if parent.len() > 0u64 { pjoin_os(parent, name) } else { name }
+        if !fs_exists(cand) {
+            return .Some(move cand)
+        }
+        attempt += 1u64
+    }
+    .None
+}
+
+priv fn fuse_cleanup_paths_quiet(paths: [str]) needs { std.sys.Fs } {
+    let i: u64 = 0u64
+    while i < paths.len() {
+        if paths[i].len() > 0u64 {
+            fs_remove_quiet(paths[i])
+        }
+        i += 1u64
+    }
+}
+
+priv fn fuse_rollback_promoted(
+    paths: [str],
+    backups: [str],
+    promoted_count: u64,
+    stage_paths: [str],
+    failed_path: str,
+    reason: str,
+) -> str needs { std.sys.Fs } {
+    let failed_rb: Vec<str> = Vec.new<str>()
+    let j: u64 = promoted_count
+    while j > 0u64 {
+        j -= 1u64
+        let dst: str = paths[j]
+        let bak: str = backups[j]
+        if bak.len() > 0u64 {
+            if !fuse_rename_ok(bak, dst) {
+                failed_rb.push(dst.clone())
+            }
+        } else {
+            fs_remove_quiet(dst)
+        }
+    }
+    fuse_cleanup_paths_quiet(stage_paths)
+    let msg: str = if reason.len() > 0u64 {
+        "failed to write ${failed_path}: ${reason}"
+    } else {
+        "failed to write ${failed_path}"
+    }
+    if failed_rb.len() > 0u64 {
+        "${msg}; rollback failed for: ${fuse_join_csv(failed_rb)}"
+    } else {
+        msg
+    }
+}
+
+/// Promotes already-staged sibling temp files into `paths` in order, backing up prior files
+/// for every entry before the last so a failed promotion restores all earlier outputs.
+/// The final entry (normally `out_clot`) is renamed directly into place with no missing-file window.
+priv fn fuse_promote_staged_outputs(
+    paths: [str],
+    stage_paths: [str],
+    nonce: u64,
+) -> Result<(), str> needs { std.sys.Fs } {
+    let n: u64 = paths.len()
+    let backups: Vec<str> = Vec.filled<str>(n, "")
+    let i: u64 = 0u64
+    while i < n {
+        let dst: str = paths[i]
+        let sp: str = stage_paths[i]
+        if fs_is_dir(dst) {
+            return .Err(fuse_rollback_promoted(paths, backups.view_of(), i, stage_paths, dst, "destination is a directory"))
+        }
+        let is_last: bool = i + 1u64 == n
+        if !is_last && fs_exists(dst) {
+            let .Some(bak) = fuse_pick_sibling_tmp(dst, "bak", nonce, i) else {
+                return .Err(fuse_rollback_promoted(paths, backups.view_of(), i, stage_paths, dst, "could not reserve backup path"))
+            }
+            if !fuse_rename_ok(dst, bak) {
+                return .Err(fuse_rollback_promoted(paths, backups.view_of(), i, stage_paths, dst, ""))
+            }
+            backups[i] = bak.clone()
+            if !fuse_rename_ok(sp, dst) {
+                let _ = fuse_rename_ok(bak, dst)
+                return .Err(fuse_rollback_promoted(paths, backups.view_of(), i, stage_paths, dst, ""))
+            }
+        } else {
+            if !fuse_rename_ok(sp, dst) {
+                return .Err(fuse_rollback_promoted(paths, backups.view_of(), i, stage_paths, dst, ""))
+            }
+        }
+        i += 1u64
+    }
+    fuse_cleanup_paths_quiet(backups.view_of())
+    .Ok(())
+}
+
+/// Validates, stages, and promotes all `marrow fuse` outputs (sidecars first, `.clot` last)
+/// so a failed lock or dispatch write leaves any prior `.clot` and sidecars intact.
+priv fn fuse_publish_outputs(
+    out_clot: str,
+    image: [u8],
+    lock_path: str,
+    lock_bytes: [u8],
+    dispatch_path: str,
+    dispatch_bytes: [u8],
+    c_tags_only: bool,
+) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    fuse_validate_output_targets(out_clot, lock_path, dispatch_path, c_tags_only)?
+    let paths: Vec<str> = Vec.with_capacity<str>(3u64)
+    let kinds: Vec<u8> = Vec.with_capacity<u8>(3u64)
+    if !c_tags_only {
+        paths.push(lock_path.clone())
+        kinds.push(0u8)
+        if dispatch_path.len() > 0u64 {
+            paths.push(dispatch_path.clone())
+            kinds.push(1u8)
+        }
+    }
+    paths.push(out_clot.clone())
+    kinds.push(2u8)
+
+    let nonce: u64 = std.sys.Clock.now() ^ std.hash.xxh64(out_clot, prim.CANONICAL_SEED)
+    let stage_paths: Vec<str> = Vec.with_capacity<str>(paths.len())
+    let i: u64 = 0u64
+    while i < paths.len() {
+        let dst: str = paths[i]
+        let parent: str = pparent(dst)
+        if parent.len() > 0u64 && !fs_mkdir_all(parent) {
+            fuse_cleanup_paths_quiet(stage_paths.view_of())
+            return .Err("failed to write ${dst}")
+        }
+        let .Some(sp) = fuse_pick_sibling_tmp(dst, "stage", nonce, i) else {
+            fuse_cleanup_paths_quiet(stage_paths.view_of())
+            return .Err("failed to write ${dst}: could not reserve staging path")
+        }
+        let ok: bool = if kinds[i] == 0u8 {
+            fs_write_bytes(sp, lock_bytes)
+        } else if kinds[i] == 1u8 {
+            fs_write_bytes(sp, dispatch_bytes)
+        } else {
+            fs_write_bytes(sp, image)
+        }
+        if !ok {
+            fs_remove_quiet(sp)
+            fuse_cleanup_paths_quiet(stage_paths.view_of())
+            return .Err("failed to write ${dst}")
+        }
+        stage_paths.push(move sp)
+        i += 1u64
+    }
+    fuse_promote_staged_outputs(paths.view_of(), stage_paths.view_of(), nonce)
+}
+
 priv const FUSE_HELP_USAGE: str = "usage: marrow fuse [--compile] <mod-or-mods-dir> -o <out.clot> [--mc 26.4.1] [--sdk <dir>] [--db <dir>] [--clean] [--merge-clot <path>]... [--assets-dir <dir>]... [--assets-zip <file.zip>]... [--assets-from <dir>|--include-upstream <dir>]... [--no-export-content] [--no-vessel-patches] [--lock <marrow.lock>] [--dispatch <generated_dispatch.blood>] [--release|--dev] [--opt=0|2] [--sandbox] [--allow-input-write] [--allow-files] [--exclude-tests] [--allow-host-caps] [--allow-external-deps] [--check-sides] [--include-c-tags] [--timings] [--json]"
 
 priv fn cmd_fuse(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
@@ -12383,6 +12586,13 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
             },
         }
     }
+    match fuse_validate_output_targets(out_clot, lock_path, dispatch_path, c_tags_only) {
+        .Ok { .. } => (),
+        .Err { error } => {
+            cli_err_out(as_json, error)
+            return 1u8
+        },
+    }
 
     let mc_ver: str = ""
     let other_mc: Vec<str> = Vec.new<str>()
@@ -12483,19 +12693,14 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
         return 1u8
     }
     let t_write0: u64 = std.sys.Clock.now()
-    if !fs_write_bytes(out_clot, res.image.view_of()) {
-        cli_err_out(as_json, "failed to write ${out_clot}")
-        return 1u8
-    }
-    if !c_tags_only {
-        if !fs_write_text(lock_path, res.lock_text) {
-            cli_err_out(as_json, "failed to write ${lock_path}")
+    let lock_raw: [u8] = res.lock_text
+    let disp_raw: [u8] = res.dispatch_text
+    match fuse_publish_outputs(out_clot, res.image.view_of(), lock_path, lock_raw, dispatch_path, disp_raw, c_tags_only) {
+        .Ok { .. } => (),
+        .Err { error } => {
+            cli_err_out(as_json, error)
             return 1u8
-        }
-        if dispatch_path.len() > 0u64 && !fs_write_text(dispatch_path, res.dispatch_text) {
-            cli_err_out(as_json, "failed to write ${dispatch_path}")
-            return 1u8
-        }
+        },
     }
     let write_ns: u64 = fuse_elapsed_ns(t_write0, std.sys.Clock.now())
     timings.pack_write_ns += write_ns
@@ -19976,5 +20181,103 @@ test "issue_3650_merge_clot_warns_when_compiled_mod_omitted_from_dispatch" {
         ex_same.merge_clots.push(same_path)
         let r_same: FuseRunResult = fuse_mods_from_dir_with_opts(beacon_dir, "", "26.4.1", false, false, ex_same)
         assert r_same.summary.err.len() == 0u64 && r_same.warnings.len() == 0u64
+    }
+}
+
+test "issue_3698_fuse_preserves_prior_outputs_on_failed_sidecar_write" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3698-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let mods: str = pjoin(base, "mods")
+        assert fs_write_text(pjoin(mods, "beacon/marrow.blood"), "Mod { id: \"beacon\", version: \"0.1.0\", mc: [\"26.4.1\"], hooks: [.ClientTick] }\n")
+
+        let out_dir: str = pjoin(base, "release")
+        let clot_p: str = pjoin(out_dir, "pack.clot")
+        let lock_p: str = pjoin(out_dir, "marrow.lock")
+        let disp_p: str = pjoin(out_dir, "generated_dispatch.blood")
+        let sidecar_dir: str = pjoin(base, "sidecar-dir")
+        let blocker_file: str = pjoin(base, "blocker")
+        assert fs_mkdir_all(sidecar_dir)
+        assert fs_write_text(blocker_file, "not a dir")
+
+        // 1. Baseline 1-mod release.
+        assert cmd_fuse(["fuse", mods.clone(), "-o", clot_p.clone(), "--mc", "26.4.1", "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        let _ = install_capture_take(err_cap)
+        let .Some(good_clot) = fs_read_bytes(clot_p) else { assert false; return }
+        let .Some(good_lock) = fs_read_bytes(lock_p) else { assert false; return }
+        let .Some(good_disp) = fs_read_bytes(disp_p) else { assert false; return }
+        assert pack.mod_count(good_clot.view_of()) == 1u32
+
+        // Add a second mod so any leaked write would produce a 2-mod pack.
+        assert fs_write_text(pjoin(mods, "jetty/marrow.blood"), "Mod { id: \"jetty\", version: \"0.1.0\", mc: [\"26.4.1\"], hooks: [.Init, .ClientTick] }\n")
+
+        // 2. Bad --lock (directory), bad --dispatch (directory), bad --dispatch (file ancestor), bad -o (directory).
+        let bad_cases: [Vec<str>; 4] = [
+            ["fuse", mods.clone(), "-o", clot_p.clone(), "--lock", sidecar_dir.clone(), "--mc", "26.4.1", "--json"],
+            ["fuse", mods.clone(), "-o", clot_p.clone(), "--dispatch", sidecar_dir.clone(), "--mc", "26.4.1", "--json"],
+            ["fuse", mods.clone(), "-o", clot_p.clone(), "--dispatch", pjoin(blocker_file, "d.blood"), "--mc", "26.4.1", "--json"],
+            ["fuse", mods.clone(), "-o", sidecar_dir.clone(), "--lock", lock_p.clone(), "--dispatch", disp_p.clone(), "--mc", "26.4.1", "--json"],
+        ]
+        let ci: u64 = 0u64
+        while ci < 4u64 {
+            assert cmd_fuse(bad_cases[ci].clone()) == 1u8
+            let j: str = install_capture_take(out_cap)
+            assert is_valid_json_text(j.trim()) && j.contains("\"ok\":false") && j.contains("failed to write")
+            let _ = install_capture_take(err_cap)
+            let .Some(c_now) = fs_read_bytes(clot_p) else { assert false; return }
+            let .Some(l_now) = fs_read_bytes(lock_p) else { assert false; return }
+            let .Some(d_now) = fs_read_bytes(disp_p) else { assert false; return }
+            assert std.bytes.eq(c_now.view_of(), good_clot.view_of())
+            assert std.bytes.eq(l_now.view_of(), good_lock.view_of())
+            assert std.bytes.eq(d_now.view_of(), good_disp.view_of())
+            assert fs_list_sorted_names(out_dir).len() == 3u64
+            ci += 1u64
+        }
+
+        // 3. Promotion-time rollback: if the final target becomes a directory after staging,
+        //    previously existing sidecars are restored and newly created sidecars are removed.
+        let rb_dir: str = pjoin(base, "rb")
+        let rb_lock: str = pjoin(rb_dir, "marrow.lock")
+        let rb_new: str = pjoin(rb_dir, "new_dispatch.blood")
+        let rb_clot_dir: str = pjoin(rb_dir, "pack.clot")
+        assert fs_write_text(rb_lock, "old-lock")
+        assert fs_mkdir_all(rb_clot_dir)
+        let st0: str = pjoin(rb_dir, ".s0.tmp")
+        let st1: str = pjoin(rb_dir, ".s1.tmp")
+        let st2: str = pjoin(rb_dir, ".s2.tmp")
+        assert fs_write_text(st0, "new-lock")
+        assert fs_write_text(st1, "new-disp")
+        assert fs_write_text(st2, "new-clot")
+        let rb_paths: [str; 3] = [rb_lock.clone(), rb_new.clone(), rb_clot_dir.clone()]
+        let rb_stages: [str; 3] = [st0, st1, st2]
+        assert fuse_promote_staged_outputs(rb_paths, rb_stages, 42u64) is .Err { .. }
+        assert fs_read_text(rb_lock) is .Some(rl) && rl == "old-lock"
+        assert !fs_exists(rb_new)
+        assert fs_list_sorted_names(rb_dir).len() == 2u64
+
+        // 4. Valid 2-mod fuse updates all three files cleanly and leaves no temp/backup files.
+        assert cmd_fuse(["fuse", mods.clone(), "-o", clot_p.clone(), "--mc", "26.4.1", "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        let _ = install_capture_take(err_cap)
+        let .Some(new_clot) = fs_read_bytes(clot_p) else { assert false; return }
+        assert pack.mod_count(new_clot.view_of()) == 2u32
+        assert fs_read_text(lock_p) is .Some(nl) && nl.contains("jetty")
+        assert fs_read_text(disp_p) is .Some(nd) && nd.contains("jetty")
+        assert fs_list_sorted_names(out_dir).len() == 3u64
     }
 }
