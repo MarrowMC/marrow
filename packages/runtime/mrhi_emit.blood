@@ -557,14 +557,20 @@ priv fn mrhi_cancel_uploads(mut b: HostBridge, handle: u32) -> (bool, bool) {
     (true, had_live)
 }
 
+priv const MRHI_MESH_STAGE_SET_THRESHOLD: u64 = 16u64
+
+priv fn mrhi_append_buf_unchecked(mut b: HostBridge, handle: u32, usage: u32, move data: Vec<u8>, mesh_id: u32, mesh_ic: u32, replaces_live: bool) {
+    b.mrhi_uploads.push(MrhiPendingUpload {
+        kind: 0u8, handle: handle, aux0: usage, aux1: 0u32,
+        created: false, replaces_live: replaces_live, cursor: 0u64,
+        mesh_id: mesh_id, mesh_ic: mesh_ic, data: move data,
+    })
+}
+
 priv fn mrhi_queue_buf(mut b: HostBridge, handle: u32, usage: u32, move data: Vec<u8>, mesh_id: u32, mesh_ic: u32, replaces_live: bool) {
     if data.len() == 0u64 || data.len() > 64u64 * 1024u64 * 1024u64 { return }
     let (_prev_pend, prev_live): (bool, bool) = mrhi_cancel_uploads(mut b, handle)
-    b.mrhi_uploads.push(MrhiPendingUpload {
-        kind: 0u8, handle: handle, aux0: usage, aux1: 0u32,
-        created: false, replaces_live: replaces_live || prev_live, cursor: 0u64,
-        mesh_id: mesh_id, mesh_ic: mesh_ic, data: move data,
-    })
+    mrhi_append_buf_unchecked(mut b, handle, usage, move data, mesh_id, mesh_ic, replaces_live || prev_live)
 }
 
 priv fn mrhi_queue_tex(mut b: HostBridge, handle: u32, width: u32, height: u32, move rgba: Vec<u8>) -> bool {
@@ -3824,6 +3830,16 @@ priv fn mrhi_stage_and_drain_resources(mut b: HostBridge) needs { sys.SysC } {
 
     if b.pending_mesh_uploads.len() > 0u64 {
         let mesh_ups: Vec<marrow.MeshUploadV32> = std.mem.replace<Vec<marrow.MeshUploadV32>>(mut b.pending_mesh_uploads, Vec.new<marrow.MeshUploadV32>())
+        let use_set: bool = mesh_ups.len() >= MRHI_MESH_STAGE_SET_THRESHOLD
+            || (mesh_ups.len() > 1u64 && b.mrhi_uploads.len() >= MRHI_MESH_STAGE_SET_THRESHOLD * 2u64)
+        let queued_handles: Set<u32> = Set.new<u32>()
+        if use_set {
+            let qi: u64 = 0u64
+            while qi < b.mrhi_uploads.len() {
+                let _ = queued_handles.insert(b.mrhi_uploads[qi].handle)
+                qi += 1u64
+            }
+        }
         let mu: u64 = 0u64
         let max_buf: u64 = 64u64 * 1024u64 * 1024u64
         while mu < mesh_ups.len() {
@@ -3839,13 +3855,25 @@ priv fn mrhi_stage_and_drain_resources(mut b: HostBridge) needs { sys.SysC } {
                 let _ = b.mrhi_mesh_flags.insert(mid, mflags)
                 let vh: u32 = rhi.MRHI_NS_MESH_VBO | (mid & 0x0FFF_FFFFu32)
                 let ih: u32 = rhi.MRHI_NS_MESH_IBO | (mid & 0x0FFF_FFFFu32)
-                let (v_pend, v_live): (bool, bool) = mrhi_cancel_uploads(mut b, vh)
-                let (i_pend, i_live): (bool, bool) = mrhi_cancel_uploads(mut b, ih)
+                let (v_pend, v_live): (bool, bool) = if !use_set || queued_handles.contains(vh) {
+                    mrhi_cancel_uploads(mut b, vh)
+                } else {
+                    (false, false)
+                }
+                let (i_pend, i_live): (bool, bool) = if !use_set || queued_handles.contains(ih) {
+                    mrhi_cancel_uploads(mut b, ih)
+                } else {
+                    (false, false)
+                }
                 // If a prior IBO was still queued after its VBO finished, the prior VBO is live on the host.
                 let v_replaces: bool = was_ready || v_live || (i_pend && !v_pend)
                 let i_replaces: bool = was_ready || i_live
-                mrhi_queue_buf(mut b, vh, rhi.BUF_USAGE_VERTEX, move vb, 0u32, 0u32, v_replaces)
-                mrhi_queue_buf(mut b, ih, rhi.BUF_USAGE_INDEX, move ib, mid, ic.to_u32(), i_replaces)
+                mrhi_append_buf_unchecked(mut b, vh, rhi.BUF_USAGE_VERTEX, move vb, 0u32, 0u32, v_replaces)
+                mrhi_append_buf_unchecked(mut b, ih, rhi.BUF_USAGE_INDEX, move ib, mid, ic.to_u32(), i_replaces)
+                if use_set {
+                    let _ = queued_handles.insert(vh)
+                    let _ = queued_handles.insert(ih)
+                }
             }
             mu += 1u64
         }

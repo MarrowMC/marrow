@@ -5953,3 +5953,93 @@ test "issue_2469_rt_decal_draw_validates_material_id" {
         rt_box_put<HostBridge>(bh, move bx)
     }
 }
+
+priv fn mrhi_t_mk_mesh_up(mid: u32, ic: u64, fill: u8) -> marrow.MeshUploadV32 {
+    let verts: Vec<u8> = Vec.filled<u8>(96u64, fill)
+    let idxs: Vec<u32> = Vec.filled<u32>(ic, 0u32)
+    let i: u64 = 0u64
+    while i < ic {
+        idxs[i] = (i % 3u64).to_u32()
+        i += 1u64
+    }
+    marrow.MeshUploadV32 {
+        mesh_id: mid,
+        asset_hash: mid.to_u64() + 1000u64,
+        flags: 0u32,
+        verts_32b: move verts,
+        indices: move idxs,
+    }
+}
+
+test "issue_3623_mrhi_mesh_staging_fresh_replace_and_partial_pair" {
+    provide { sys.SysC, RtC } {
+        let b: HostBridge = HostBridge.new()
+        // No client ring bound yet -> mrhi_stage_and_drain_resources stages without draining.
+
+        // 1. Tiny burst (2 fresh meshes, below set threshold).
+        b.pending_mesh_uploads.push(mrhi_t_mk_mesh_up(1u32, 3u64, 0x11u8))
+        b.pending_mesh_uploads.push(mrhi_t_mk_mesh_up(2u32, 6u64, 0x22u8))
+        mrhi_stage_and_drain_resources(mut b)
+        assert b.mrhi_uploads.len() == 4u64
+        assert b.mrhi_uploads[0u64].handle == (rhi.MRHI_NS_MESH_VBO | 1u32) && !b.mrhi_uploads[0u64].replaces_live
+        assert b.mrhi_uploads[1u64].handle == (rhi.MRHI_NS_MESH_IBO | 1u32) && b.mrhi_uploads[1u64].mesh_ic == 3u32
+        assert b.mrhi_uploads[2u64].handle == (rhi.MRHI_NS_MESH_VBO | 2u32)
+        assert b.mrhi_uploads[3u64].handle == (rhi.MRHI_NS_MESH_IBO | 2u32) && b.mrhi_uploads[3u64].mesh_ic == 6u32
+        assert b.mrhi_mesh_indices.lookup(1u32) is .None
+
+        // 2. Large burst (>= 16): interleaved texture upload, partially drained pair (only IBO of mesh 500 queued),
+        //    already-ready mesh 501, 64 fresh meshes (10..73), and same-ID replacement of mesh 10 inside the batch.
+        b.mrhi_uploads.clear()
+        let tex_h: u32 = rhi.MRHI_NS_TEXTURE | 99u32
+        b.mrhi_uploads.push(MrhiPendingUpload {
+            kind: 1u8, handle: tex_h, aux0: 1u32, aux1: 1u32,
+            created: false, replaces_live: false, cursor: 0u64,
+            mesh_id: 0u32, mesh_ic: 0u32, data: Vec.filled<u8>(4u64, 0xFFu8),
+        })
+        // Partially drained mesh 500: VBO already drained, IBO still queued (created=false).
+        b.mrhi_uploads.push(MrhiPendingUpload {
+            kind: 0u8, handle: rhi.MRHI_NS_MESH_IBO | 500u32, aux0: rhi.BUF_USAGE_INDEX, aux1: 0u32,
+            created: false, replaces_live: false, cursor: 0u64,
+            mesh_id: 500u32, mesh_ic: 3u32, data: Vec.filled<u8>(12u64, 0u8),
+        })
+        let _ = b.mrhi_mesh_indices.insert(501u32, 3u32)
+
+        let m: u32 = 10u32
+        while m < 74u32 {
+            b.pending_mesh_uploads.push(mrhi_t_mk_mesh_up(m, 3u64, (m & 0xFFu32).to_u8()))
+            m += 1u32
+        }
+        // Replace mesh 10 within the same batch (new ic = 9), plus 500 (partial pair) and 501 (was_ready).
+        b.pending_mesh_uploads.push(mrhi_t_mk_mesh_up(10u32, 9u64, 0xAAu8))
+        b.pending_mesh_uploads.push(mrhi_t_mk_mesh_up(500u32, 6u64, 0xBBu8))
+        b.pending_mesh_uploads.push(mrhi_t_mk_mesh_up(501u32, 12u64, 0xCCu8))
+
+        mrhi_stage_and_drain_resources(mut b)
+        // 1 texture + (64 distinct 10..73 + 500 + 501) * 2 = 1 + 132 = 133 entries.
+        assert b.mrhi_uploads.len() == 133u64
+        assert b.mrhi_uploads[0u64].handle == tex_h
+        // Mesh 501 was_ready was removed until its new IBO finishes draining.
+        assert b.mrhi_mesh_indices.lookup(501u32) is .None
+
+        // Tail 6 entries are replaced mesh 10, 500, 501 (VBO, IBO each).
+        let n: u64 = b.mrhi_uploads.len()
+        assert b.mrhi_uploads[n - 6u64].handle == (rhi.MRHI_NS_MESH_VBO | 10u32)
+        assert b.mrhi_uploads[n - 6u64].data[0u64] == 0xAAu8 && !b.mrhi_uploads[n - 6u64].replaces_live
+        assert b.mrhi_uploads[n - 5u64].handle == (rhi.MRHI_NS_MESH_IBO | 10u32) && b.mrhi_uploads[n - 5u64].mesh_ic == 9u32
+        assert b.mrhi_uploads[n - 4u64].handle == (rhi.MRHI_NS_MESH_VBO | 500u32) && b.mrhi_uploads[n - 4u64].replaces_live
+        assert b.mrhi_uploads[n - 3u64].handle == (rhi.MRHI_NS_MESH_IBO | 500u32) && !b.mrhi_uploads[n - 3u64].replaces_live
+        assert b.mrhi_uploads[n - 2u64].handle == (rhi.MRHI_NS_MESH_VBO | 501u32) && b.mrhi_uploads[n - 2u64].replaces_live
+        assert b.mrhi_uploads[n - 1u64].handle == (rhi.MRHI_NS_MESH_IBO | 501u32) && b.mrhi_uploads[n - 1u64].replaces_live
+
+        // 3. Attach a ring and drain -> mesh index counts publish on completion.
+        let cc: u64 = lt_alloc_ring(131_072u64)
+        defer RtC.mrt_free(cc)
+        b.ring_routes.is_dual = true
+        b.ring_routes.client_cmd = cc
+        mrhi_drain_uploads(mut b)
+        assert b.mrhi_uploads.is_empty()
+        assert (b.mrhi_mesh_indices.lookup(10u32) ?? 0u32) == 9u32
+        assert (b.mrhi_mesh_indices.lookup(500u32) ?? 0u32) == 6u32
+        assert (b.mrhi_mesh_indices.lookup(501u32) ?? 0u32) == 12u32
+    }
+}
