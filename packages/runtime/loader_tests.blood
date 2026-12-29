@@ -19068,3 +19068,31 @@ test "issue_478_max_mod_slots_1024_load_dispatch_csr_and_errors" {
         assert ldr.slots[10u64].topo_rank == 10u32 * MAX_MOD_SLOTS + 1u32
     }
 }
+
+test "issue_3317_rt_mirror_is_loaded_and_sees_sky_above_overworld_ceiling" {
+    let wm: world_mirror.WorldMirror = world_mirror.WorldMirror.with_section_capacity(40u64)
+    assert !rt_mirror_is_chunk_loaded(wm, wire.MC_26_4_1, 2i32, 0i32, 0i32)
+    assert rt_mirror_sees_sky(wm, wire.MC_26_4_1, 2i32, 0i32, 490i32, 0i32)
+
+    // Custom dimension covering Y in [320, 576) (sections 20..36), entirely above Overworld ceiling.
+    for sy in 20i32..36i32 {
+        assert world_mirror.load_section_empty(mut wm.chunks, 2i32, 0i32, sy, 0i32, 15u8)
+    }
+    assert world_mirror.column_max_section_y(wm.chunks, 2i32, 0i32, 0i32) == .Some(35i32)
+    assert world_mirror.set_block(mut wm.chunks, 2i32, 0i32, 500i32, 0i32, 1u32)
+    assert rt_mirror_get_block(wm, 2i32, 0i32, 500i32, 0i32) == 1u32
+    assert rt_mirror_is_chunk_loaded(wm, wire.MC_26_4_1, 2i32, 0i32, 0i32)
+    assert !rt_mirror_sees_sky(wm, wire.MC_26_4_1, 2i32, 0i32, 490i32, 0i32)
+    assert rt_mirror_sees_sky(wm, wire.MC_26_4_1, 2i32, 0i32, 500i32, 0i32)
+    assert rt_mirror_sees_sky(wm, wire.MC_26_4_1, 2i32, 1i32, 490i32, 0i32)
+
+    // Adding a low section still sees the roof at Y = 500 from Y = 100.
+    assert world_mirror.load_section_empty(mut wm.chunks, 2i32, 0i32, 0i32, 0i32, 15u8)
+    assert !rt_mirror_sees_sky(wm, wire.MC_26_4_1, 2i32, 0i32, 100i32, 0i32)
+
+    // Negative section Y below -4 and negative chunk coords also work.
+    assert world_mirror.load_section_empty(mut wm.chunks, 3i32, -2i32, -10i32, -1i32, 15u8)
+    assert rt_mirror_is_chunk_loaded(wm, wire.MC_26_4_1, 3i32, -2i32, -1i32)
+    assert world_mirror.set_block(mut wm.chunks, 3i32, -17i32, -150i32, -1i32, 1u32)
+    assert !rt_mirror_sees_sky(wm, wire.MC_26_4_1, 3i32, -17i32, -155i32, -1i32)
+}

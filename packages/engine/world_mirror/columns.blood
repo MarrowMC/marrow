@@ -505,6 +505,31 @@ pub fn column_generation(cm: ChunkMirror, dim: i32, cx: i32, cz: i32) -> u32 {
     }
 }
 
+/// Returns the highest loaded section Y coordinate in column `(dim, cx, cz)`, or `.None` when unloaded.
+@budget(max_heap_allocs: 0)
+pub fn column_max_section_y(cm: ChunkMirror, dim: i32, cx: i32, cz: i32) -> Option<i32> {
+    let ei: u32 = col_find_entry_idx(cm, dim, cx, cz)
+    if ei == WM_NONE_U32 {
+        return .None
+    }
+    let e: ColumnEntry = cm.col_entries[ei.to_u64()]
+    if e.count == 0u32 || e.head_slot == WM_NONE_U32 {
+        return .None
+    }
+    let max_sy: i32 = cm.slot_sy[e.head_slot.to_u64()]
+    let cur: u32 = cm.slot_col_next[e.head_slot.to_u64()]
+    let steps: u32 = 1u32
+    while cur != WM_NONE_U32 && steps < e.count {
+        let sy: i32 = cm.slot_sy[cur.to_u64()]
+        if sy > max_sy {
+            max_sy = sy
+        }
+        cur = cm.slot_col_next[cur.to_u64()]
+        steps += 1u32
+    }
+    .Some(max_sy)
+}
+
 /// Returns the summary of loaded column `(dim, cx, cz)`, or `.None` when unloaded.
 @budget(max_heap_allocs: 0)
 pub fn column_summary(cm: ChunkMirror, dim: i32, cx: i32, cz: i32) -> Option<ColumnSummary> {

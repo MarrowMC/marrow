@@ -471,25 +471,16 @@ pub fn rt_mirror_get_block(wm: world_mirror.WorldMirror, dim: i32, x: i32, y: i3
 }
 
 /// Returns `true` when at least one `16x16x16` section in chunk column `(dim, cx, cz)`
-/// is loaded in `wm` (`0..=15` on pre-1.18, `-4..=19` on 1.18+).
+/// is loaded in `wm` at any section Y (O(1) via the column index).
 @budget(max_heap_allocs: 0)
 pub fn rt_mirror_is_chunk_loaded(
     wm: world_mirror.WorldMirror,
-    mc_version: u32,
+    _mc_version: u32,
     dim: i32,
     cx: i32,
     cz: i32,
 ) -> bool {
-    let min_sy: i32 = if mc_version != 0u32 && mc_version < WORLD_MC_1_18_0 { 0i32 } else { -4i32 }
-    let max_sy: i32 = if mc_version != 0u32 && mc_version < WORLD_MC_1_18_0 { 15i32 } else { 19i32 }
-    let sy: i32 = min_sy
-    while sy <= max_sy {
-        if world_mirror.is_section_loaded(wm.chunks, dim, cx, sy, cz) {
-            return true
-        }
-        sy += 1i32
-    }
-    false
+    world_mirror.is_column_loaded(wm.chunks, dim, cx, cz)
 }
 
 /// Casts an exact 3D DDA voxel ray directly against `wm`.
@@ -532,9 +523,19 @@ pub fn rt_mirror_light_at(wm: world_mirror.WorldMirror, dim: i32, x: i32, y: i32
     (bl, sl)
 }
 
-/// Returns `true` when `(dim, x, y, z)` has no opaque voxel above it in `wm`.
-pub fn rt_mirror_sees_sky(wm: world_mirror.WorldMirror, mc_version: u32, dim: i32, x: i32, y: i32, z: i32) -> bool {
-    let max_y: i32 = world_max_y_for_mc(mc_version)
+/// Returns `true` when `(dim, x, y, z)` has no opaque voxel above it in any resident section of `wm`.
+pub fn rt_mirror_sees_sky(wm: world_mirror.WorldMirror, _mc_version: u32, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let .Some(max_sy) = world_mirror.column_max_section_y(wm.chunks, dim, x >> 4i32, z >> 4i32) else {
+        return true
+    }
+    let top_y64: i64 = max_sy.to_i64() * 16i64 + 15i64
+    let max_y: i32 = if top_y64 > std.i32.MAX.to_i64() {
+        std.i32.MAX
+    } else if top_y64 < std.i32.MIN.to_i64() {
+        std.i32.MIN
+    } else {
+        top_y64.to_i32()
+    }
     world_mirror.sees_sky(wm.chunks, dim, x, y, z, max_y)
 }
 
