@@ -166,6 +166,8 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_ENTITY_PREVIEW_INTERN = 458;
     /** Queue batched in-world 3D entity draws with per-instance preview handles ({@code Gpu.world_entity_draw_ex}). */
     public static final int SYNC_OP_WORLD_ENTITY_DRAW_EX = 459;
+    /** Batch-query up to {@link #HEIGHTMAP_Y_BATCH_MAX} loaded-chunk heightmap Y values ({@code WorldRead.heightmap_y_batch}, common). */
+    public static final int SYNC_OP_HEIGHTMAP_Y_BATCH = 460;
     /** Fixed byte size of a {@link #SYNC_OP_SET_LIGHTMAP_NIGHT_VISION} request ({@code slot: u32, intensity: f32, rgb: u32}). */
     public static final int SET_LIGHTMAP_NIGHT_VISION_SYNC_BYTES = 12;
     /** Sentinel {@code intensity} clearing a slot's lightmap night-vision override (any finite {@code < 0} clears). */
@@ -491,7 +493,8 @@ public final class ClientVfxCodec {
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */
     public static boolean isCommonSyncOp(int op) {
         return (op >= SYNC_OP_HEIGHTMAP_Y && op <= SYNC_OP_ITEM_ATTRIBUTE_MODIFIER)
-            || op == SYNC_OP_ENTITY_AGE_TICKS;
+            || op == SYNC_OP_ENTITY_AGE_TICKS
+            || op == SYNC_OP_HEIGHTMAP_Y_BATCH;
     }
 
     // ---- Gpu.spawn_client_particle flags (bits 0..2 match ServerEventCodec.PARTICLE_FLAG_*) ----
@@ -599,6 +602,12 @@ public final class ClientVfxCodec {
     public static final int HEIGHTMAP_OCEAN_FLOOR = 1;
     public static final int HEIGHTMAP_MOTION_BLOCKING = 2;
     public static final int HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES = 3;
+    /** Maximum {@code (x, z)} columns per {@link #SYNC_OP_HEIGHTMAP_Y_BATCH} call. */
+    public static final int HEIGHTMAP_Y_BATCH_MAX = 256;
+    /** Request header byte length for {@link #SYNC_OP_HEIGHTMAP_Y_BATCH} ({@code dim: i32, kind: u8, pad: u8[3], count: u32}). */
+    public static final int HEIGHTMAP_Y_BATCH_HDR_BYTES = 12;
+    /** Per-column response byte length for {@link #SYNC_OP_HEIGHTMAP_Y_BATCH} ({@code present: u8, y: i32}). */
+    public static final int HEIGHTMAP_Y_BATCH_RESP_ENTRY_BYTES = 5;
 
     // ---- WorldRead.biome_climate_at ----
 

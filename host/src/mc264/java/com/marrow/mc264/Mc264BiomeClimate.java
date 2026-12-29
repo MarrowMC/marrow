@@ -392,6 +392,7 @@ public final class Mc264BiomeClimate {
     ) {
         return switch (op) {
             case ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y -> syncHeightmapY(srv, ad, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH -> syncHeightmapYBatch(srv, ad, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_BIOME_CLIMATE_AT -> syncBiomeClimateAt(srv, ad, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_ENTITY_VISUAL_META -> syncEntityVisualMeta(srv, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_ITEM_ATTRIBUTE_MODIFIER -> syncItemAttributeModifier(ad, in, inLen, out, outCap);
@@ -534,13 +535,7 @@ public final class Mc264BiomeClimate {
             PlayerOpsCodec.putLe32(out, 1, 0);
             return 5;
         }
-        Heightmap.Types type = switch (kind) {
-            case ClientVfxCodec.HEIGHTMAP_WORLD_SURFACE -> Heightmap.Types.WORLD_SURFACE;
-            case ClientVfxCodec.HEIGHTMAP_OCEAN_FLOOR -> Heightmap.Types.OCEAN_FLOOR;
-            case ClientVfxCodec.HEIGHTMAP_MOTION_BLOCKING -> Heightmap.Types.MOTION_BLOCKING;
-            case ClientVfxCodec.HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES -> Heightmap.Types.MOTION_BLOCKING_NO_LEAVES;
-            default -> null;
-        };
+        Heightmap.Types type = heightmapTypeForKind(kind);
         if (type == null) {
             out[0] = 0;
             PlayerOpsCodec.putLe32(out, 1, 0);
@@ -568,6 +563,124 @@ public final class Mc264BiomeClimate {
         out[0] = 1;
         PlayerOpsCodec.putLe32(out, 1, y);
         return 5;
+    }
+
+    private static Heightmap.Types heightmapTypeForKind(int kind) {
+        return switch (kind) {
+            case ClientVfxCodec.HEIGHTMAP_WORLD_SURFACE -> Heightmap.Types.WORLD_SURFACE;
+            case ClientVfxCodec.HEIGHTMAP_OCEAN_FLOOR -> Heightmap.Types.OCEAN_FLOOR;
+            case ClientVfxCodec.HEIGHTMAP_MOTION_BLOCKING -> Heightmap.Types.MOTION_BLOCKING;
+            case ClientVfxCodec.HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES -> Heightmap.Types.MOTION_BLOCKING_NO_LEAVES;
+            default -> null;
+        };
+    }
+
+    /**
+     * Batched {@code WorldRead.heightmap_y_batch} ({@link ClientVfxCodec#SYNC_OP_HEIGHTMAP_Y_BATCH}).
+     * Request: {@code dim: i32, kind: u8, pad: u8[3], count: u32, (x: i32, z: i32)[count]}.
+     * Response: {@code (present: u8, y: i32)[count]} in input order, preserving duplicates and the
+     * full signed {@code i32} range. Resolves each touched {@code (cx, cz)} chunk at most once per
+     * batch without triggering chunk loads, and writes nothing when rejecting malformed input.
+     */
+    private static int syncHeightmapYBatch(
+        MinecraftServer srv, Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap
+    ) {
+        if (in == null || inLen < ClientVfxCodec.HEIGHTMAP_Y_BATCH_HDR_BYTES || in.length < inLen
+            || out == null || outCap < 0 || out.length < outCap) {
+            return -1;
+        }
+        int dim = PlayerOpsCodec.le32(in, 0);
+        int kind = in[4] & 0xFF;
+        if (in[5] != 0 || in[6] != 0 || in[7] != 0) {
+            return -1;
+        }
+        int count = PlayerOpsCodec.le32(in, 8);
+        if (count < 0 || count > ClientVfxCodec.HEIGHTMAP_Y_BATCH_MAX) {
+            return -1;
+        }
+        int expectedIn = ClientVfxCodec.HEIGHTMAP_Y_BATCH_HDR_BYTES + count * 8;
+        if (inLen != expectedIn) {
+            return -1;
+        }
+        int outBytes = count * ClientVfxCodec.HEIGHTMAP_Y_BATCH_RESP_ENTRY_BYTES;
+        if (outCap < outBytes) {
+            return -1;
+        }
+        Heightmap.Types type = heightmapTypeForKind(kind);
+        if (type == null) {
+            return -1;
+        }
+        if (count == 0) {
+            return 0;
+        }
+        boolean[] isClient = new boolean[1];
+        Level lvl = resolveLevelForCaller(srv, ad, dim, isClient);
+        if (lvl == null) {
+            java.util.Arrays.fill(out, 0, outBytes, (byte) 0);
+            return outBytes;
+        }
+        boolean client = isClient[0];
+        LevelChunk activeTarget = (!client && ad != null) ? ad.activeChunkGenTarget() : null;
+        boolean flushedActiveTarget = false;
+
+        boolean hasLast = false;
+        int lastCx = 0;
+        int lastCz = 0;
+        LevelChunk lastChunk = null;
+        it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<LevelChunk> seen = null;
+
+        for (int i = 0; i < count; i++) {
+            int ioff = ClientVfxCodec.HEIGHTMAP_Y_BATCH_HDR_BYTES + (i << 3);
+            int x = PlayerOpsCodec.le32(in, ioff);
+            int z = PlayerOpsCodec.le32(in, ioff + 4);
+            int cx = x >> 4;
+            int cz = z >> 4;
+            LevelChunk chunk;
+            if (hasLast && cx == lastCx && cz == lastCz) {
+                chunk = lastChunk;
+            } else {
+                long key = ChunkPos.pack(cx, cz);
+                if (seen != null && seen.containsKey(key)) {
+                    chunk = seen.get(key);
+                } else {
+                    if (hasLast && seen == null) {
+                        seen = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>(Math.min(count, 16));
+                        seen.put(ChunkPos.pack(lastCx, lastCz), lastChunk);
+                    }
+                    chunk = resolveLoadedChunkForRead(ad, lvl, client, cx, cz);
+                    if (seen != null) {
+                        seen.put(key, chunk);
+                    }
+                }
+                hasLast = true;
+                lastCx = cx;
+                lastCz = cz;
+                lastChunk = chunk;
+            }
+            int ooff = i * ClientVfxCodec.HEIGHTMAP_Y_BATCH_RESP_ENTRY_BYTES;
+            if (chunk == null) {
+                out[ooff] = 0;
+                PlayerOpsCodec.putLe32(out, ooff + 1, 0);
+                continue;
+            }
+            boolean isActiveTarget = activeTarget != null && chunk == activeTarget;
+            boolean needFlush = isActiveTarget && !flushedActiveTarget;
+            final int y;
+            try {
+                y = readChunkHeight(lvl, chunk, needFlush, type, x, z);
+            } catch (IllegalStateException unboundTags) {
+                out[ooff] = 0;
+                PlayerOpsCodec.putLe32(out, ooff + 1, 0);
+                continue;
+            }
+            if (needFlush && x >= -Level.MAX_LEVEL_SIZE && z >= -Level.MAX_LEVEL_SIZE
+                && x < Level.MAX_LEVEL_SIZE && z < Level.MAX_LEVEL_SIZE) {
+                flushedActiveTarget = true;
+            }
+            out[ooff] = 1;
+            PlayerOpsCodec.putLe32(out, ooff + 1, y);
+        }
+        return outBytes;
     }
 
     private static int syncBiomeClimateAt(

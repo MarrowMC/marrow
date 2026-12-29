@@ -942,3 +942,64 @@ test "issue_2431_simhost_spawn_client_particle_caps_per_tick" {
     }
     assert sim_spawned_client_particles(s2).len() == 424u64
 }
+
+test "issue_3349_sim_heightmap_y_batch" {
+    assert HEIGHTMAP_Y_BATCH_MAX == 256u32
+    assert OP_WR_HEIGHTMAP_Y_BATCH == 0x07FCu32
+    let s = sim_new()
+    defer sim_close(move s)
+    let kind: u8 = HEIGHTMAP_WORLD_SURFACE
+    let min_i32: i32 = -2147483647i32 - 1i32
+
+    provide { SimHost(s) } {
+        sim_set_heightmap_y(s, 0i32, kind, -33i32, -1i32, 64i32)
+        sim_set_heightmap_y(s, 0i32, kind, -40i32, -8i32, -64i32)
+        sim_set_heightmap_y(s, 0i32, kind, 1024i32, 0i32, min_i32)
+        sim_set_heightmap_y_in_domain(s, 0i32, kind, 1024i32, 0i32, STATE_DOMAIN_CLIENT, .None)
+        sim_set_heightmap_y_in_domain(s, 0i32, kind, -33i32, -1i32, STATE_DOMAIN_CLIENT, .Some(50i32))
+
+        // Rejections must return 0 and leave `out` completely untouched.
+        let sentinel: [Option<i32>; 4] = [.Some(777i32), .Some(778i32), .Some(779i32), .Some(780i32)]
+        let ok_coords: [i32; 4] = [-33i32, -1i32, 10i32, 20i32]
+        assert WorldRead.heightmap_y_batch(0i32, 4u8, ok_coords, mut sentinel) == 0u32
+        assert WorldRead.heightmap_y_batch(0i32, 255u8, ok_coords, mut sentinel) == 0u32
+        let odd: [i32; 3] = [1i32, 2i32, 3i32]
+        assert WorldRead.heightmap_y_batch(0i32, kind, odd, mut sentinel) == 0u32
+        let short_out: [Option<i32>; 1] = [.Some(999i32)]
+        assert WorldRead.heightmap_y_batch(0i32, kind, ok_coords, mut short_out) == 0u32
+        assert short_out[0u64] == .Some(999i32)
+        let empty: [i32; 0] = []
+        assert WorldRead.heightmap_y_batch(0i32, kind, empty, mut sentinel) == 0u32
+        assert sentinel[0u64] == .Some(777i32) && sentinel[1u64] == .Some(778i32)
+        assert sentinel[2u64] == .Some(779i32) && sentinel[3u64] == .Some(780i32)
+
+        // Oversized (257 pairs) rejected with zero writes; exact 256 pairs accepted.
+        let big: [i32; 514] = [0i32; 514]
+        let big_out: [Option<i32>; 257] = [.Some(321i32); 257]
+        assert WorldRead.heightmap_y_batch(0i32, kind, big, mut big_out) == 0u32
+        assert big_out[0u64] == .Some(321i32) && big_out[256u64] == .Some(321i32)
+        assert WorldRead.heightmap_y_batch(0i32, kind, big[0u64..512u64], mut big_out) == 256u32
+        assert big_out[0u64] is .None && big_out[255u64] is .None && big_out[256u64] == .Some(321i32)
+
+        // Order, duplicates, signed coords, min i32, missing entries, and per-domain overrides.
+        let coords: [i32; 10] = [-33i32, -1i32, 99i32, 99i32, -40i32, -8i32, 1024i32, 0i32, -33i32, -1i32]
+        let out: [Option<i32>; 6] = [.Some(555i32); 6]
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert WorldRead.heightmap_y_batch(0i32, kind, coords, mut out) == 5u32
+        assert out[0u64] == .Some(64i32)
+        assert out[1u64] is .None
+        assert out[2u64] == .Some(-64i32)
+        assert out[3u64] == .Some(min_i32)
+        assert out[4u64] == .Some(64i32)
+        assert out[5u64] == .Some(555i32)
+
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldRead.heightmap_y_batch(0i32, kind, coords, mut out) == 5u32
+        assert out[0u64] == .Some(50i32)
+        assert out[1u64] is .None
+        assert out[2u64] == .Some(-64i32)
+        assert out[3u64] is .None
+        assert out[4u64] == .Some(50i32)
+        assert out[5u64] == .Some(555i32)
+    }
+}

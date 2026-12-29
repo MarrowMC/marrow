@@ -1478,6 +1478,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_CLIENT_EXPLOSIONS
         || op == SYNC_OP_ANIMATED_BLOCKS
         || op == SYNC_OP_HEIGHTMAP_Y
+        || op == SYNC_OP_HEIGHTMAP_Y_BATCH
         || op == SYNC_OP_BIOME_CLIMATE_AT
         || op == SYNC_OP_ENTITY_VISUAL_META
         || op == SYNC_OP_ITEM_ATTRIBUTE_MODIFIER

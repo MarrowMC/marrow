@@ -6549,6 +6549,17 @@ pub shareable service WorldRead {
     /// `data/minecraft/tags/block/blocks_motion_no_leaves.json` (or an included tag) to be counted;
     /// existing saved chunks keep old heightmaps until a block update rescans the column.
     fn heightmap_y(dim: i32, kind: u8, x: i32, z: i32) -> Option<i32>
+    /// Queries up to `HEIGHTMAP_Y_BATCH_MAX` (`256`) loaded-chunk `Heightmap.Types` Y coordinates
+    /// in a single host call for `(dim, kind)`, preserving input order and duplicate `(x, z)` pairs.
+    /// `coords_xz` holds packed signed `[x0, z0, x1, z1, ...]` block coordinates. Each entry written
+    /// into `out[0..count]` matches `heightmap_y(dim, kind, x, z)` (including `.None` for unloaded
+    /// or non-`FULL` chunks, unknown `dim`, or unbound client tags, client-only `OCEAN_FLOOR` column
+    /// scans, and the active promoting chunk during `.ChunkGen`, with zero chunk loads).
+    ///
+    /// Returns the number of entries written (including `.None`). Rejects an invalid `kind`, odd
+    /// `coords_xz.len()`, more than `HEIGHTMAP_Y_BATCH_MAX` pairs, or `out.len() < count` by
+    /// returning `0` with zero writes to `out`.
+    fn heightmap_y_batch(dim: i32, kind: u8, coords_xz: [i32], mut out: [Option<i32>]) -> u32
     /// Returns biome precipitation, temperature, `sea_level`, zoomed `biome_hash`, and tint colors at
     /// `(dim, x, y, z)` (blended via `BiomeColors.getAverage*Color` on client hooks, unblended on server),
     /// or `.None` when the chunk is unloaded.

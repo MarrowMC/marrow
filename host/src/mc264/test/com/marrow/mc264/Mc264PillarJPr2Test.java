@@ -747,6 +747,19 @@ public final class Mc264PillarJPr2Test {
         check(readsLevel, "onClientBlockPlaced reads the placed state back from the level");
     }
 
+    private static byte[] heightmapBatchReq(int dim, int kind, int... coordsXz) {
+        int count = coordsXz.length / 2;
+        byte[] buf = new byte[ClientVfxCodec.HEIGHTMAP_Y_BATCH_HDR_BYTES + count * 8];
+        PlayerOpsCodec.putLe32(buf, 0, dim);
+        buf[4] = (byte) kind;
+        PlayerOpsCodec.putLe32(buf, 8, count);
+        for (int i = 0; i < count; i++) {
+            PlayerOpsCodec.putLe32(buf, 12 + i * 8, coordsXz[i * 2]);
+            PlayerOpsCodec.putLe32(buf, 16 + i * 8, coordsXz[i * 2 + 1]);
+        }
+        return buf;
+    }
+
     private static byte[] heightmapReq(int dim, int x, int z, int kind) {
         byte[] in = new byte[16];
         PlayerOpsCodec.putLe32(in, 0, dim);
@@ -805,6 +818,63 @@ public final class Mc264PillarJPr2Test {
             checkEq(5, Mc264BiomeClimate.handleSyncCall(null, null, ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y, bad, 16, hmOut, 5),
                 "i923: heightmap bad kind " + badKind + " rc");
             checkEq(0, hmOut[0], "i923: heightmap bad kind " + badKind + " returns None");
+        }
+
+        // #3349: SYNC_OP_HEIGHTMAP_Y_BATCH validation rejects malformed/oversized/short buffers with zero writes.
+        {
+            byte[] bOut = new byte[10];
+            java.util.Arrays.fill(bOut, (byte) 0x5A);
+            byte[] bIn = heightmapBatchReq(0, ClientVfxCodec.HEIGHTMAP_WORLD_SURFACE, 0, 0, 1, 1);
+            checkEq(-1, Mc264BiomeClimate.handleSyncCall(null, null, ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH, null, bIn.length, bOut, 10),
+                "i3349: batch null in");
+            checkEq(-1, Mc264BiomeClimate.handleSyncCall(null, null, ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH, bIn, 11, bOut, 10),
+                "i3349: batch short hdr");
+            checkEq(-1, Mc264BiomeClimate.handleSyncCall(null, null, ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH, bIn, bIn.length - 4, bOut, 10),
+                "i3349: batch length mismatch");
+            checkEq(-1, Mc264BiomeClimate.handleSyncCall(null, null, ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH, new byte[8], 12, bOut, 10),
+                "i3349: batch short in array");
+            checkEq(-1, Mc264BiomeClimate.handleSyncCall(null, null, ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH, bIn, bIn.length, null, 10),
+                "i3349: batch null out");
+            checkEq(-1, Mc264BiomeClimate.handleSyncCall(null, null, ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH, bIn, bIn.length, bOut, 9),
+                "i3349: batch short outCap");
+            checkEq(-1, Mc264BiomeClimate.handleSyncCall(null, null, ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH, bIn, bIn.length, new byte[4], 10),
+                "i3349: batch short out array");
+            for (int padIdx = 5; padIdx <= 7; padIdx++) {
+                byte[] badPad = bIn.clone();
+                badPad[padIdx] = 1;
+                checkEq(-1, Mc264BiomeClimate.handleSyncCall(null, null, ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH, badPad, badPad.length, bOut, 10),
+                    "i3349: batch pad " + padIdx);
+            }
+            for (int badKind : new int[] {
+                WorldGenCodec.HEIGHTMAP_WORLD_SURFACE_WG,
+                WorldGenCodec.HEIGHTMAP_OCEAN_FLOOR_WG,
+                99,
+                255
+            }) {
+                byte[] badK = heightmapBatchReq(0, badKind, 0, 0);
+                checkEq(-1, Mc264BiomeClimate.handleSyncCall(null, null, ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH, badK, badK.length, bOut, 10),
+                    "i3349: batch bad kind " + badKind);
+            }
+            byte[] over = new byte[12 + 257 * 8];
+            PlayerOpsCodec.putLe32(over, 8, 257);
+            checkEq(-1, Mc264BiomeClimate.handleSyncCall(null, null, ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH, over, over.length, new byte[257 * 5], 257 * 5),
+                "i3349: batch > 256 rejected");
+            byte[] neg = new byte[12];
+            PlayerOpsCodec.putLe32(neg, 8, -1);
+            checkEq(-1, Mc264BiomeClimate.handleSyncCall(null, null, ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH, neg, 12, bOut, 10),
+                "i3349: batch negative count rejected");
+            for (int i = 0; i < bOut.length; i++) {
+                checkEq(0x5A, bOut[i] & 0xFF, "i3349: rejected batch wrote nothing at " + i);
+            }
+            byte[] empty = heightmapBatchReq(0, ClientVfxCodec.HEIGHTMAP_WORLD_SURFACE);
+            checkEq(0, Mc264BiomeClimate.handleSyncCall(null, null, ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH, empty, empty.length, bOut, 10),
+                "i3349: empty batch returns 0");
+            checkEq(0x5A, bOut[0] & 0xFF, "i3349: empty batch zero writes");
+            checkEq(10, Mc264BiomeClimate.handleSyncCall(null, null, ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH, bIn, bIn.length, bOut, 10),
+                "i3349: null level returns 10 bytes");
+            for (int i = 0; i < 10; i++) {
+                checkEq(0, bOut[i] & 0xFF, "i3349: null level zeroed at " + i);
+            }
         }
 
         byte[] bcOut = new byte[1 + ClientVfxCodec.BIOME_CLIMATE_BYTES];
@@ -1225,8 +1295,11 @@ public final class Mc264PillarJPr2Test {
                 super(null, null, null, null, null, null, 0, 0, false, null);
             }
 
+            int getChunkNowCalls;
+
             @Override
             public net.minecraft.world.level.chunk.LevelChunk getChunkNow(int cx, int cz) {
+                getChunkNowCalls++;
                 return loaded.get(net.minecraft.world.level.ChunkPos.pack(cx, cz));
             }
 
@@ -1627,6 +1700,50 @@ public final class Mc264PillarJPr2Test {
                 assertHeightmapNone(server, adapter, 0, 80, 80,
                     ClientVfxCodec.HEIGHTMAP_WORLD_SURFACE, "i923: empty active target -> None");
                 targetField.set(adapter, promoting);
+                // #3349: Batched heightmap query preserves order, duplicates, signed coords, minY,
+                // active gen target, loaded/unloaded/empty chunks, MAX_LEVEL_SIZE, and resolves each
+                // touched non-target chunk via getChunkNow at most once.
+                {
+                    int beforeLookups = owCache.getChunkNowCalls;
+                    byte[] bReq = heightmapBatchReq(
+                        0, ClientVfxCodec.HEIGHTMAP_WORLD_SURFACE,
+                        -33, -1,    // 0: active target (-3,-1) -> 64
+                        -32, -1,    // 1: loaded neighbor (-2,-1) -> 92
+                        -40, -8,    // 2: active target (-3,-1) empty col -> -64
+                        999, 999,   // 3: unloaded (62,62) -> None
+                        -32, -1,    // 4: duplicate loaded neighbor (-2,-1) -> 92 (cached)
+                        999, 999,   // 5: duplicate unloaded (62,62) -> None (cached)
+                        80, 80,     // 6: empty chunk (5,5) -> None
+                        edgeX, 0,   // 7: +MAX_LEVEL_SIZE -> 64
+                        -48, -16,   // 8: active target (-3,-1) -> 71
+                        80, 81      // 9: same empty chunk (5,5) -> None (cached)
+                    );
+                    byte[] bOut = new byte[10 * 5];
+                    int bRc = Mc264BiomeClimate.handleSyncCall(
+                        server, adapter, ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH, bReq, bReq.length, bOut, bOut.length);
+                    checkEq(50, bRc, "i3349: server batch rc");
+                    checkEq(4, owCache.getChunkNowCalls - beforeLookups, "i3349: each touched chunk resolved once");
+                    int[] expPresent = { 1, 1, 1, 0, 1, 0, 0, 1, 1, 0 };
+                    int[] expY = { 64, 92, -64, 0, 92, 0, 0, 64, 71, 0 };
+                    for (int i = 0; i < 10; i++) {
+                        checkEq(expPresent[i], bOut[i * 5] & 0xFF, "i3349: server batch present[" + i + "]");
+                        checkEq(expY[i], PlayerOpsCodec.le32(bOut, i * 5 + 1), "i3349: server batch y[" + i + "]");
+                    }
+                    int[] coords256 = new int[512];
+                    for (int i = 0; i < 256; i++) {
+                        coords256[i * 2] = -32;
+                        coords256[i * 2 + 1] = -1;
+                    }
+                    byte[] req256 = heightmapBatchReq(0, ClientVfxCodec.HEIGHTMAP_WORLD_SURFACE, coords256);
+                    byte[] out256 = new byte[256 * 5];
+                    int before256 = owCache.getChunkNowCalls;
+                    checkEq(256 * 5, Mc264BiomeClimate.handleSyncCall(
+                        server, adapter, ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH, req256, req256.length, out256, out256.length),
+                        "i3349: 256-col batch rc");
+                    checkEq(1, owCache.getChunkNowCalls - before256, "i3349: 256-col single chunk resolved once");
+                    checkEq(1, out256[255 * 5] & 0xFF, "i3349: 256-col last present");
+                    checkEq(92, PlayerOpsCodec.le32(out256, 255 * 5 + 1), "i3349: 256-col last y");
+                }
 
                 // 6. syncBiomeClimateAt on activeChunkGenTarget (no Level.getBiome / isRainingAt / getHeight).
                 byte[] bcOut = new byte[1 + ClientVfxCodec.BIOME_CLIMATE_BYTES];
@@ -1878,6 +1995,18 @@ public final class Mc264PillarJPr2Test {
                             ClientVfxCodec.HEIGHTMAP_OCEAN_FLOOR, -41, "i2034: edited (0,0) returns -41");
                         assertHeightmapSome(server, adapter, 1, 1, 0,
                             ClientVfxCodec.HEIGHTMAP_OCEAN_FLOOR, -60, "i2034: unedited adjacent (1,0) still -60");
+                        {
+                            byte[] cReq = heightmapBatchReq(1, ClientVfxCodec.HEIGHTMAP_OCEAN_FLOOR, 0, 0, 1, 0, 500, 500);
+                            byte[] cOut = new byte[15];
+                            checkEq(15, Mc264BiomeClimate.handleSyncCall(
+                                server, adapter, ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH, cReq, cReq.length, cOut, 15),
+                                "i3349: client OCEAN_FLOOR batch rc");
+                            checkEq(1, cOut[0] & 0xFF, "i3349: client (0,0) present");
+                            checkEq(-41, PlayerOpsCodec.le32(cOut, 1), "i3349: client (0,0) -41");
+                            checkEq(1, cOut[5] & 0xFF, "i3349: client (1,0) present");
+                            checkEq(-60, PlayerOpsCodec.le32(cOut, 6), "i3349: client (1,0) -60");
+                            checkEq(0, cOut[10] & 0xFF, "i3349: client (500,500) absent");
+                        }
 
                         // Server-side remains unchanged (reads stored OCEAN_FLOOR heightmap directly).
                         threadField.set(server, Thread.currentThread());

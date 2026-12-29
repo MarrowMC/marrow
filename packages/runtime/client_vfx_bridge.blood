@@ -32,6 +32,8 @@ pub const SYNC_OP_SET_PARTICLE_TINT_RULE: u32 = 408u32
 pub const SYNC_OP_SET_CLIENT_PARTICLE_WIND: u32 = 409u32
 /// Host sync opcode: query a loaded chunk's `Heightmap.Types` Y coordinate.
 pub const SYNC_OP_HEIGHTMAP_Y: u32 = 410u32
+/// Host sync opcode: batch-query up to 256 loaded-chunk `Heightmap.Types` Y coordinates (#3349).
+pub const SYNC_OP_HEIGHTMAP_Y_BATCH: u32 = 460u32
 /// Host sync opcode: query biome climate and (on client) blended `BiomeColors`.
 pub const SYNC_OP_BIOME_CLIMATE_AT: u32 = 411u32
 /// Host sync opcode: query entity variant hash, cube-mob size, and extra `ENTITY_FLAG_*` bits.
@@ -320,6 +322,7 @@ pub fn rt_is_wr_client_vfx_op(op: u32) -> bool {
         || op == marrow.OP_WR_CLIENT_SOUND_EVENTS
         || op == marrow.OP_WR_ENTITY_AGE_TICKS
         || op == marrow.OP_WR_CLIENT_DAMAGE_SOURCE_POS
+        || op == marrow.OP_WR_HEIGHTMAP_Y_BATCH
 }
 
 /// Runtime implementation of `WorldRead.heightmap_y`.
@@ -342,6 +345,71 @@ pub fn rtw_heightmap_y(b: HostBridge, dim: i32, kind: u8, x: i32, z: i32) -> Opt
         return .None
     }
     marrow.sim_heightmap_y_locked(b.sim, dim, kind, x, z)
+}
+
+/// Runtime implementation of `WorldRead.heightmap_y_batch` (#3349).
+pub fn rtw_heightmap_y_batch(
+    b: HostBridge,
+    dim: i32,
+    kind: u8,
+    coords_xz: [i32],
+    mut out: [Option<i32>],
+) -> u32 needs { sys.SysC } {
+    if kind > marrow.HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES || (coords_xz.len() & 1u64) != 0u64 {
+        return 0u32
+    }
+    let count: u64 = coords_xz.len() / 2u64
+    if count == 0u64 || count > marrow.HEIGHTMAP_Y_BATCH_MAX.to_u64() || out.len() < count {
+        return 0u32
+    }
+    if rt_bridge_uses_live_world(b) {
+        if b.host_sync_call_fn == 0u64 {
+            let zi: u64 = 0u64
+            while zi < count {
+                out[zi] = .None
+                zi += 1u64
+            }
+            return count.to_u32()
+        }
+        let req: [u8; 2060] = [0u8; 2060]
+        wire.put_i32_le(mut req, 0u64, dim)
+        req[4u64] = kind
+        wire.put_u32_le(mut req, 8u64, count.to_u32())
+        let i: u64 = 0u64
+        while i < count {
+            let off: u64 = 12u64 + i * 8u64
+            wire.put_i32_le(mut req, off, coords_xz[i * 2u64])
+            wire.put_i32_le(mut req, off + 4u64, coords_xz[i * 2u64 + 1u64])
+            i += 1u64
+        }
+        let req_len: u64 = 12u64 + count * 8u64
+        let resp_len: u64 = count * 5u64
+        let resp: [u8; 1280] = [0u8; 1280]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_HEIGHTMAP_Y_BATCH, req[0u64..req_len], mut resp)
+        if rc != resp_len.to_i32() { return 0u32 }
+        let vi: u64 = 0u64
+        while vi < count {
+            if resp[vi * 5u64] > 1u8 { return 0u32 }
+            vi += 1u64
+        }
+        let oi: u64 = 0u64
+        while oi < count {
+            let off: u64 = oi * 5u64
+            if resp[off] == 1u8 {
+                out[oi] = .Some(wire.get_i32_le(resp, off + 1u64))
+            } else {
+                out[oi] = .None
+            }
+            oi += 1u64
+        }
+        return count.to_u32()
+    }
+    let si: u64 = 0u64
+    while si < count {
+        out[si] = marrow.sim_heightmap_y_locked(b.sim, dim, kind, coords_xz[si * 2u64], coords_xz[si * 2u64 + 1u64])
+        si += 1u64
+    }
+    count.to_u32()
 }
 
 /// Runtime implementation of `WorldRead.biome_climate_at`.
@@ -1719,6 +1787,51 @@ priv fn rt_dispatch_wr_client_vfx(
             wire.put_i32_le(mut resp, 1u64, y)
         }
         return svc_reply_bytes(out_ptr, out_cap, resp)
+    } else if op == marrow.OP_WR_HEIGHTMAP_Y_BATCH {
+        if in_bytes.len() < 12u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let dim: i32 = wire.get_i32_le(in_bytes, 0u64)
+        let kind: u8 = in_bytes[4u64]
+        if in_bytes[5u64] != 0u8 || in_bytes[6u64] != 0u8 || in_bytes[7u64] != 0u8 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let count_u32: u32 = wire.get_u32_le(in_bytes, 8u64)
+        if kind > marrow.HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES || count_u32 > marrow.HEIGHTMAP_Y_BATCH_MAX {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let count: u64 = count_u32.to_u64()
+        let expected_in: u64 = 12u64 + count * 8u64
+        if in_bytes.len() != expected_in { return abi_vtable.SVC_ERR_BAD_ARG }
+        let expected_out: u64 = count * 5u64
+        if out_cap.to_u64() < expected_out { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if count == 0u64 { return 0i32 }
+        let resp: [u8; 1280] = [0u8; 1280]
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let ok: bool = true
+        if rt_bridge_uses_live_world(b_sl[0u64]) {
+            if b_sl[0u64].host_sync_call_fn != 0u64 {
+                let rc: i32 = rt_host_sync_call_read(b_sl[0u64], SYNC_OP_HEIGHTMAP_Y_BATCH, in_bytes, mut resp)
+                if rc != expected_out.to_i32() {
+                    ok = false
+                }
+            }
+        } else {
+            let i: u64 = 0u64
+            while i < count {
+                let ioff: u64 = 12u64 + i * 8u64
+                let x: i32 = wire.get_i32_le(in_bytes, ioff)
+                let z: i32 = wire.get_i32_le(in_bytes, ioff + 4u64)
+                if marrow.sim_heightmap_y_locked(b_sl[0u64].sim, dim, kind, x, z) is .Some(y) {
+                    let ooff: u64 = i * 5u64
+                    resp[ooff] = 1u8
+                    wire.put_i32_le(mut resp, ooff + 1u64, y)
+                }
+                i += 1u64
+            }
+        }
+        rt_box_put<HostBridge>(bh, move b_bx)
+        if !ok { return abi_vtable.SVC_ERR_BAD_ARG }
+        return svc_reply_bytes(out_ptr, out_cap, resp[0u64..expected_out])
     } else if op == marrow.OP_WR_BIOME_CLIMATE_AT {
         if in_bytes.len() != 16u64 { return abi_vtable.SVC_ERR_BAD_ARG }
         if out_cap < 41u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -2036,6 +2149,7 @@ test "client_vfx_bridge slot cleanup bitmask and sync op predicates" {
     assert rt_is_gpu_client_vfx_op(marrow.OP_GPU_PARTICLES_DRAW_TEXTURED)
     assert !rt_is_gpu_client_vfx_op(marrow.OP_GPU_RESOURCE_LOOKUP)
     assert rt_is_wr_client_vfx_op(marrow.OP_WR_HEIGHTMAP_Y)
+    assert rt_is_wr_client_vfx_op(marrow.OP_WR_HEIGHTMAP_Y_BATCH)
     assert rt_is_wr_client_vfx_op(marrow.OP_WR_CLIENT_BLOCK_EVENTS)
     assert rt_is_wr_client_vfx_op(marrow.OP_WR_CLIENT_ENTITY_EVENTS)
     assert rt_is_wr_client_vfx_op(marrow.OP_WR_CLIENT_SOUND_EVENTS)
@@ -2155,4 +2269,73 @@ pub fn rt_dispatch_gpu_blocks_hidden_raw(
         b_sl[0u64].client_vfx.active_blocks_hidden[w] = b_sl[0u64].client_vfx.active_blocks_hidden[w] | bit
     }
     svc_reply_u32(out_ptr, out_cap, wire.get_u32_le(out, 0u64))
+}
+
+test "issue_3349_rt_heightmap_y_batch_dispatch" {
+    assert SYNC_OP_HEIGHTMAP_Y_BATCH == 460u32
+    assert rt_host_sync_op_is_read_only(SYNC_OP_HEIGHTMAP_Y_BATCH)
+    assert !rt_host_sync_op_is_mutating(SYNC_OP_HEIGHTMAP_Y_BATCH)
+    assert rt_is_wr_client_vfx_op(marrow.OP_WR_HEIGHTMAP_Y_BATCH)
+    provide { sys.SysC, RtC } {
+        let p_in: u64 = RtC.mrt_alloc_zero(64u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(64u64)
+        assert p_in != 0u64 && p_out != 0u64
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+
+        let bh: u64 = rt_slot_new<HostBridge>(HostBridge.new())
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let req: [u8; 28] = [0u8; 28]
+        wire.put_i32_le(mut req, 0u64, 0i32)
+        req[4u64] = marrow.HEIGHTMAP_WORLD_SURFACE
+        wire.put_u32_le(mut req, 8u64, 2u32)
+        wire.put_i32_le(mut req, 12u64, -17i32)
+        wire.put_i32_le(mut req, 16u64, -1i32)
+        wire.put_i32_le(mut req, 20u64, 5i32)
+        wire.put_i32_le(mut req, 24u64, 6i32)
+        sys.SysC.msys_mem_write(p_in, req)
+
+        let op: u32 = marrow.OP_WR_HEIGHTMAP_Y_BATCH
+        // Denied without .WorldRead capability.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, 0u64, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, op, p_in, 28u32, p_out, 10u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        // Validation errors.
+        assert rt_dispatch_wr_client_vfx(bh, op, req[0u64..11u64], p_out, 10u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert rt_dispatch_wr_client_vfx(bh, op, req[0u64..20u64], p_out, 10u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert rt_dispatch_wr_client_vfx(bh, op, req, p_out, 9u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        req[5u64] = 1u8
+        assert rt_dispatch_wr_client_vfx(bh, op, req, p_out, 10u32) == abi_vtable.SVC_ERR_BAD_ARG
+        req[5u64] = 0u8
+        req[4u64] = 4u8
+        assert rt_dispatch_wr_client_vfx(bh, op, req, p_out, 10u32) == abi_vtable.SVC_ERR_BAD_ARG
+        req[4u64] = marrow.HEIGHTMAP_WORLD_SURFACE
+
+        // Oversized count (257) rejected.
+        let over: [u8; 12] = [0u8; 12]
+        wire.put_u32_le(mut over, 8u64, 257u32)
+        assert rt_dispatch_wr_client_vfx(bh, op, over, p_out, 64u32) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Empty count (0) succeeds with 0 bytes.
+        let empty: [u8; 12] = [0u8; 12]
+        assert rt_dispatch_wr_client_vfx(bh, op, empty, p_out, 0u32) == 0i32
+
+        // Valid 2-column dispatch returns 10 bytes (both absent in empty SimState).
+        let fill: [u8; 10] = [0xAAu8; 10]
+        sys.SysC.msys_mem_write(p_out, fill)
+        assert rt_dispatch_wr_client_vfx(bh, op, req, p_out, 10u32) == 10i32
+        let got: [u8; 10] = [0xFFu8; 10]
+        sys.SysC.msys_mem_copy(p_out, mut got)
+        assert got[0u64] == 0u8 && wire.get_i32_le(got, 1u64) == 0i32
+        assert got[5u64] == 0u8 && wire.get_i32_le(got, 6u64) == 0i32
+
+        // rtw_heightmap_y_batch rejects bad args with zero writes and writes .None for empty SimState.
+        let b: HostBridge = HostBridge.new()
+        let coords: [i32; 4] = [-17i32, -1i32, 5i32, 6i32]
+        let out: [Option<i32>; 2] = [.Some(9i32), .Some(10i32)]
+        assert rtw_heightmap_y_batch(b, 0i32, 4u8, coords, mut out) == 0u32
+        assert rtw_heightmap_y_batch(b, 0i32, 0u8, coords[0u64..3u64], mut out) == 0u32
+        assert out[0u64] == .Some(9i32) && out[1u64] == .Some(10i32)
+        assert rtw_heightmap_y_batch(b, 0i32, 0u8, coords, mut out) == 2u32
+        assert out[0u64] is .None && out[1u64] is .None
+    }
 }

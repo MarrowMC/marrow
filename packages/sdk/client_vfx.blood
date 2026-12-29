@@ -237,6 +237,8 @@ pub const HEIGHTMAP_OCEAN_FLOOR: u8 = 1u8
 pub const HEIGHTMAP_MOTION_BLOCKING: u8 = 2u8
 /// `WorldRead.heightmap_y` kind matching `Heightmap.Types.MOTION_BLOCKING_NO_LEAVES`.
 pub const HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES: u8 = 3u8
+/// Maximum number of `(x, z)` columns accepted by a single `WorldRead.heightmap_y_batch` call.
+pub const HEIGHTMAP_Y_BATCH_MAX: u32 = 256u32
 
 /// `BiomeClimate.precipitation` value matching `Biome.Precipitation.NONE`.
 pub const PRECIP_NONE: u8 = 0u8

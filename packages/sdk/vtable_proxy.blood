@@ -8366,6 +8366,33 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_heightmap_y_locked(st, dim, kind, x, z)
         })
     }
+    fn heightmap_y_batch(dim: i32, kind: u8, coords_xz: [i32], mut out: [Option<i32>]) -> u32 {
+        if kind > HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES || (coords_xz.len() & 1u64) != 0u64 {
+            return 0u32
+        }
+        let count: u64 = coords_xz.len() / 2u64
+        if count == 0u64 || count > HEIGHTMAP_Y_BATCH_MAX.to_u64() || out.len() < count {
+            return 0u32
+        }
+        let tmp: [Option<i32>; 256] = std.sync.Shared.with_mutex<SimState, [Option<i32>; 256]>(
+            s, |mut st: SimState| -> [Option<i32>; 256] {
+                let buf: [Option<i32>; 256] = [.None; 256]
+                let i: u64 = 0u64
+                while i < count {
+                    let x: i32 = coords_xz[i * 2u64]
+                    let z: i32 = coords_xz[i * 2u64 + 1u64]
+                    buf[i] = sim_heightmap_y_locked(st, dim, kind, x, z)
+                    i += 1u64
+                }
+                buf
+            })
+        let oi: u64 = 0u64
+        while oi < count {
+            out[oi] = tmp[oi]
+            oi += 1u64
+        }
+        count.to_u32()
+    }
     fn biome_climate_at(dim: i32, x: i32, y: i32, z: i32) -> Option<BiomeClimate> {
         std.sync.Shared.with_mutex<SimState, Option<BiomeClimate>>(s, |mut st: SimState| -> Option<BiomeClimate> {
             sim_biome_climate_at_locked(st, dim, x, y, z)
