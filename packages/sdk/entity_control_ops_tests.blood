@@ -1137,3 +1137,63 @@ test "issue_2409_simhost_entity_target_rejects_despawned_target" {
         assert !WorldWrite.entity_set_target(hunter, ghost, ai.ENTITY_NULL, 0u32)
     }
 }
+
+test "issue_2433_simhost_clear_slot_preserves_and_restores_no_ai_baseline" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    let pos: Vec3d = Vec3d { x: 7.0f64, y: 54.0f64, z: -3.0f64 }
+    let dest: Vec3d = Vec3d { x: 40.0f64, y: 55.0f64, z: 20.0f64 }
+    let frozen: ai.EntityId = sim_add_entity(s, "minecraft:salmon", 0i32, pos, 0.35f32, 0.4f32, 3.0f32)
+    sim_set_entity_flags(s, frozen, ENTITY_FLAG_MOB)
+    sim_set_entity_no_ai(s, frozen, true)
+
+    // 1. Clearing a slot that only owns ENT_CTRL_SILENT leaves pre-existing NoAI intact.
+    provide { SimHost(s) } {
+        assert !WorldWrite.entity_move_to(frozen, dest, 1.0f32)
+        assert WorldWrite.entity_set_flags(frozen, ENT_CTRL_SILENT, 0u32)
+        assert !WorldWrite.entity_move_to(frozen, dest, 1.0f32)
+    }
+    let c0: u32 = std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        sim_entity_control_clear_slot_locked(mut st, 0u32)
+    })
+    assert c0 == 1u32
+    provide { SimHost(s) } {
+        assert !WorldWrite.entity_move_to(frozen, dest, 1.0f32)
+    }
+
+    // 2. Claiming and unloading ENT_CTRL_NO_AI on an initially NoAI mob restores the NoAI baseline.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_entity_set_flags_locked(mut st, 1u32, frozen, ENT_CTRL_NO_AI, 0u32)
+        assert sim_entity_control_clear_slot_locked(mut st, 1u32) == 1u32
+        assert st.ei.no_ai.contains(frozen.bits)
+        assert !st.world_ops.entity_ctrl.no_ai_baseline.contains(frozen.bits)
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.entity_move_to(frozen, dest, 1.0f32)
+    }
+
+    // 3. Explicit clear of ENT_CTRL_NO_AI turns NoAI off and drops the baseline.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_entity_set_flags_locked(mut st, 1u32, frozen, ENT_CTRL_NO_AI, 0u32)
+        assert sim_entity_set_flags_locked(mut st, 1u32, frozen, 0u32, ENT_CTRL_NO_AI)
+        assert !st.ei.no_ai.contains(frozen.bits)
+        assert !st.world_ops.entity_ctrl.no_ai_baseline.contains(frozen.bits)
+    })
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_move_to(frozen, dest, 1.0f32)
+    }
+
+    // 4. Multi-slot ENT_CTRL_NO_AI on an initially active mob stays NoAI until the last slot clears.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_entity_set_flags_locked(mut st, 1u32, frozen, ENT_CTRL_NO_AI, 0u32)
+        assert sim_entity_set_flags_locked(mut st, 2u32, frozen, ENT_CTRL_NO_AI, 0u32)
+        assert sim_entity_control_clear_slot_locked(mut st, 1u32) == 1u32
+        assert st.ei.no_ai.contains(frozen.bits)
+        assert sim_entity_control_clear_slot_locked(mut st, 2u32) == 1u32
+        assert !st.ei.no_ai.contains(frozen.bits)
+    })
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_move_to(frozen, dest, 1.0f32)
+    }
+}

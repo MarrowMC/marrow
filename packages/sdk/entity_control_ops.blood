@@ -538,6 +538,7 @@ pub struct SimEntityControlState {
     pub flags: Vec<SimEntityCtrlFlags>
     /// Entity IDs whose `ENTITY_FLAG_INVISIBLE` was already set when `ENT_CTRL_INVISIBLE` was first claimed.
     pub invisible_baseline: Set<u64>
+    priv no_ai_baseline: Set<u64>
     /// Most recent explicit `Mob` target per `mob.bits` (`0` = cleared).
     pub targets: Map<u64, u64>
     /// Active timed `setTarget` ignore rules.
@@ -567,6 +568,7 @@ pub fn SimEntityControlState.new() -> SimEntityControlState {
         be_extra_ticks: Vec.new<SimBeExtraTick>(),
         flags: Vec.new<SimEntityCtrlFlags>(),
         invisible_baseline: Set.new<u64>(),
+        no_ai_baseline: Set.new<u64>(),
         targets: Map.new<u64, u64>(),
         target_ignores: Vec.new<SimEntityTargetIgnore>(),
         air_supply: Map.new<u64, i32>(),
@@ -1119,6 +1121,13 @@ pub fn sim_entity_set_flags_locked(
     let bits: u64 = sim_resolve_entity_locked(st, entity).bits
     if bits == 0u64 { return false }
     let prev_merged: u32 = sim_ec_merged_flags(st.world_ops.entity_ctrl, bits)
+    if (set_mask & ENT_CTRL_NO_AI) != 0u32 && (prev_merged & ENT_CTRL_NO_AI) == 0u32 {
+        if st.ei.no_ai.contains(bits) {
+            let _ = st.world_ops.entity_ctrl.no_ai_baseline.insert(bits)
+        } else {
+            let _ = st.world_ops.entity_ctrl.no_ai_baseline.remove(bits)
+        }
+    }
     if (set_mask & ENT_CTRL_INVISIBLE) != 0u32 && (prev_merged & ENT_CTRL_INVISIBLE) == 0u32 {
         if sim_ec_is_invisible(st, bits) {
             let _ = st.world_ops.entity_ctrl.invisible_baseline.insert(bits)
@@ -1151,6 +1160,7 @@ pub fn sim_entity_set_flags_locked(
     if (merged & ENT_CTRL_NO_AI) != 0u32 {
         let _ = st.ei.no_ai.insert(bits)
     } else if (clear_mask & ENT_CTRL_NO_AI) != 0u32 {
+        let _ = st.world_ops.entity_ctrl.no_ai_baseline.remove(bits)
         let _ = st.ei.no_ai.remove(bits)
     }
     if (set_mask & ENT_CTRL_INVISIBLE) != 0u32 {
@@ -1510,8 +1520,13 @@ pub fn sim_entity_control_clear_slot_locked(mut st: SimState, slot: u32) -> u32 
             let old_mask: u32 = st.world_ops.entity_ctrl.flags[i].mask
             let _ = st.world_ops.entity_ctrl.flags.swap_remove(i) ?? SimEntityCtrlFlags { owner_slot: 0u32, entity_id: 0u64, mask: 0u32 }
             let merged: u32 = sim_ec_merged_flags(st.world_ops.entity_ctrl, eid)
-            if (merged & ENT_CTRL_NO_AI) == 0u32 {
-                let _ = st.ei.no_ai.remove(eid)
+            if (old_mask & ENT_CTRL_NO_AI) != 0u32 && (merged & ENT_CTRL_NO_AI) == 0u32 {
+                let restore_no_ai: bool = st.world_ops.entity_ctrl.no_ai_baseline.remove(eid)
+                if restore_no_ai {
+                    let _ = st.ei.no_ai.insert(eid)
+                } else {
+                    let _ = st.ei.no_ai.remove(eid)
+                }
             }
             if (old_mask & ENT_CTRL_INVISIBLE) != 0u32 && (merged & ENT_CTRL_INVISIBLE) == 0u32 {
                 let restore: bool = st.world_ops.entity_ctrl.invisible_baseline.remove(eid)
