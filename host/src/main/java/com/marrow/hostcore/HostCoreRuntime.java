@@ -3073,8 +3073,11 @@ public final class HostCoreRuntime {
         this.serverCmdRingCap = serverCmdRingCap;
         this.diagRingCap = diagRingCap;
         this.hostFrame = backend.allocAligned(HostAbi.HOST_FRAME_BYTES, HostAbi.ALIGNMENT);
+        long initialServerCmdCap = (!dedicatedServer && serverCmdRingCap > cmdRingCap)
+            ? cmdRingCap
+            : serverCmdRingCap;
         this.rings = DualSpscRing.DualDomainRings.allocate(
-            backend, eventRingCap, cmdRingCap, serverCmdRingCap, diagRingCap
+            backend, eventRingCap, cmdRingCap, initialServerCmdCap, diagRingCap
         );
         this.queryBuf = backend.allocAligned(4096L, HostAbi.ALIGNMENT);
         this.offHeapAddressesReady =
@@ -3469,7 +3472,7 @@ public final class HostCoreRuntime {
         DualSpscRing.DualDomainRings curRings = this.rings;
         if (hasZeroRingAddress(curRings)) {
             DualSpscRing.DualDomainRings freshRings = DualSpscRing.DualDomainRings.allocate(
-                backend, eventRingCap, cmdRingCap, serverCmdRingCap, diagRingCap
+                backend, eventRingCap, cmdRingCap, curRings.serverCmd.capacity(), diagRingCap
             );
             if (!hasZeroRingAddress(freshRings)) {
                 synchronized (ringRebindLock) {
@@ -7699,6 +7702,47 @@ public final class HostCoreRuntime {
         return onServerTick(null);
     }
 
+    /**
+     * Promotes a client runtime's bootstrap {@code serverCmd} ring (allocated at {@code cmdRingCap},
+     * 64 KiB by default) to the full {@code serverCmdRingCap} (8 MiB by default) before a local
+     * integrated server dispatches hooks, migrating any queued records in strict FIFO order and
+     * publishing the new address to {@link HostAbi#HF_SERVER_CMD_RING_ADDR}. The previous ring
+     * stays mapped in the backend arena for native lifetime safety. No-op on dedicated servers,
+     * after promotion, after shutdown, or while inside a native dispatch / command drain.
+     */
+    public void ensureFullServerCmdRing() {
+        if (shutdownDone || dedicatedServer || serverCmdDrainDepth > 0 || isInNativeDispatch()) {
+            return;
+        }
+        DualSpscRing.DualDomainRings cur = this.rings;
+        if (cur == null || cur.serverCmd.capacity() >= this.serverCmdRingCap) {
+            return;
+        }
+        synchronized (ringRebindLock) {
+            if (shutdownDone || serverCmdDrainDepth > 0) {
+                return;
+            }
+            DualSpscRing.DualDomainRings oldRings = this.rings;
+            if (oldRings == null || oldRings.serverCmd.capacity() >= this.serverCmdRingCap) {
+                return;
+            }
+            DualSpscRing freshServerCmd = DualSpscRing.allocate(backend, this.serverCmdRingCap);
+            if (freshServerCmd == null
+                || (oldRings.serverCmd.address() != 0L && freshServerCmd.address() == 0L)) {
+                return;
+            }
+            migrateRingRecords(oldRings.serverCmd, freshServerCmd);
+            DualSpscRing.DualDomainRings next = new DualSpscRing.DualDomainRings(
+                oldRings.clientEvent, oldRings.serverEvent, oldRings.clientCmd, freshServerCmd, oldRings.diag
+            );
+            this.rings = next;
+            OffHeapRegion frame = this.hostFrame;
+            if (frame != null) {
+                frame.storeLongRelease(HostAbi.HF_SERVER_CMD_RING_ADDR, freshServerCmd.address());
+            }
+        }
+    }
+
     /** Runs one fixed-rate server tick on the server thread. */
     public int onServerTick(Object server) {
         if (skipIfInNativeDispatch("HOOK_SERVER_TICK", HostAbi.HOOK_SERVER_TICK | HostAbi.HOOK_ENTITY_TICK)) {
@@ -7707,6 +7751,7 @@ public final class HostCoreRuntime {
         if (dedicatedServer && !initialized) {
             ensureServerInitialized();
         }
+        ensureFullServerCmdRing();
         clearPendingWorldLoadChunkIngest();
         resetPlayerDestroyScopesOnTick();
         this.localServerActive = true;
@@ -8205,6 +8250,7 @@ public final class HostCoreRuntime {
      * {@code loadLevel} remain intact.
      */
     public void onBeforeWorldLoad() {
+        ensureFullServerCmdRing();
         discardPendingChunkIngestRecords(true);
         clearPortMirrorRing();
         clearRedstoneMirror();

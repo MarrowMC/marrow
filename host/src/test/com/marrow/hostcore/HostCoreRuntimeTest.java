@@ -3381,6 +3381,51 @@ public final class HostCoreRuntimeTest {
             check(rt.init(0L), "i476: dedicated init");
             check(!rt.hasActiveExtHooks(), "i476: no ext hooks initially");
             check(!rt.beginEntityEventHit(), "i476: beginEntityEventHit false when unsubscribed");
+            // #3329: client runtime starts with 64 KiB bootstrap serverCmd ring and promotes to 8 MiB
+            // on local server start (preserving FIFO records and updating HF_SERVER_CMD_RING_ADDR);
+            // dedicated server starts at full 8 MiB immediately.
+            {
+                HostCoreRuntime cli = new HostCoreRuntime(
+                    new FfmNativeBackend(), tmp.resolve("i3329-cli"), HostAbi.MC_26_4_1, true, false, false);
+                HostCoreRuntime srv = new HostCoreRuntime(
+                    new FfmNativeBackend(), tmp.resolve("i3329-srv"), HostAbi.MC_26_4_1, true, false, true);
+                try {
+                    checkEq(DualSpscRing.DualDomainRings.DEFAULT_CMD_CAP, cli.rings().serverCmd.capacity(),
+                        "i3329: client bootstrap serverCmd is 64 KiB");
+                    check(cli.rings().serverCmd.address() != 0L, "i3329: client bootstrap addr non-zero");
+                    checkEq(cli.rings().serverCmd.address(),
+                        cli.hostFrame().getLong(HostAbi.HF_SERVER_CMD_RING_ADDR),
+                        "i3329: bootstrap addr bound in HostFrame");
+                    checkEq(DualSpscRing.DualDomainRings.DEFAULT_SERVER_CMD_CAP, srv.rings().serverCmd.capacity(),
+                        "i3329: dedicated server starts at 8 MiB");
+                    byte[] r1 = encodeApplyDamageCmd(11, 1.0f, 0L, 0L);
+                    byte[] r2 = encodeApplyDamageCmd(22, 1.0f, 0L, 0L);
+                    check(cli.rings().serverCmd.tryPush(r1, 0, r1.length), "i3329: push r1 pre-promote");
+                    check(cli.rings().serverCmd.tryPush(r2, 0, r2.length), "i3329: push r2 pre-promote");
+                    long oldAddr = cli.rings().serverCmd.address();
+                    cli.onBeforeWorldLoad();
+                    checkEq(DualSpscRing.DualDomainRings.DEFAULT_SERVER_CMD_CAP, cli.rings().serverCmd.capacity(),
+                        "i3329: promoted to 8 MiB on onBeforeWorldLoad");
+                    long newAddr = cli.rings().serverCmd.address();
+                    check(newAddr != 0L && newAddr != oldAddr, "i3329: new non-zero ring addr");
+                    checkEq(newAddr, cli.hostFrame().getLong(HostAbi.HF_SERVER_CMD_RING_ADDR),
+                        "i3329: HostFrame updated to promoted addr");
+                    // Idempotent second call keeps same address.
+                    cli.ensureFullServerCmdRing();
+                    checkEq(newAddr, cli.rings().serverCmd.address(), "i3329: promotion idempotent");
+                    // FIFO preserved and large (4 MiB) command now fits.
+                    byte[] pop = new byte[r1.length];
+                    checkEq(r1.length, cli.rings().serverCmd.tryPop(pop), "i3329: pop r1");
+                    check(Arrays.equals(r1, pop), "i3329: FIFO r1");
+                    checkEq(r2.length, cli.rings().serverCmd.tryPop(pop), "i3329: pop r2");
+                    check(Arrays.equals(r2, pop), "i3329: FIFO r2");
+                    byte[] big = new byte[4 * 1024 * 1024];
+                    check(cli.rings().serverCmd.tryPush(big, 0, big.length), "i3329: 4 MiB fill_box-sized record fits");
+                } finally {
+                    cli.shutdown();
+                    srv.shutdown();
+                }
+            }
             // #3332: beginBlockTickingChunks defers drainServerCommands / drainServerCommandsForActor
             // even with no ext hooks active, supports nesting, skips drain on aborted (false) exit,
             // and drains in FIFO order on normal outermost exit.
