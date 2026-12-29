@@ -96,7 +96,71 @@ public final class HostAssetsCodec {
         return new String(out);
     }
 
-    private record LocaleEntry(long hash, String key, byte[] valueUtf8) {
+    private record LocaleEntry(long hash, String key, String value) {
+    }
+
+    /**
+     * Returns the exact byte length produced by {@code s.getBytes(StandardCharsets.UTF_8)},
+     * including 1-byte {@code '?'} replacement for unpaired surrogates, without allocating.
+     */
+    private static long utf8Length(String s) {
+        int n = s.length();
+        long len = 0L;
+        for (int i = 0; i < n; i++) {
+            char c = s.charAt(i);
+            if (c < 0x80) {
+                len += 1L;
+            } else if (c < 0x800) {
+                len += 2L;
+            } else if (Character.isHighSurrogate(c)) {
+                if (i + 1 < n && Character.isLowSurrogate(s.charAt(i + 1))) {
+                    len += 4L;
+                    i++;
+                } else {
+                    len += 1L; // '?' replacement matching StandardCharsets.UTF_8
+                }
+            } else if (Character.isLowSurrogate(c)) {
+                len += 1L; // '?' replacement matching StandardCharsets.UTF_8
+            } else {
+                len += 3L;
+            }
+        }
+        return len;
+    }
+
+    /**
+     * Encodes {@code s} into {@code dst} starting at {@code off} identically to
+     * {@code s.getBytes(StandardCharsets.UTF_8)} and returns the number of bytes written.
+     */
+    private static int writeUtf8(String s, byte[] dst, int off) {
+        int n = s.length();
+        int p = off;
+        for (int i = 0; i < n; i++) {
+            char c = s.charAt(i);
+            if (c < 0x80) {
+                dst[p++] = (byte) c;
+            } else if (c < 0x800) {
+                dst[p++] = (byte) (0xC0 | (c >>> 6));
+                dst[p++] = (byte) (0x80 | (c & 0x3F));
+            } else if (Character.isHighSurrogate(c)) {
+                if (i + 1 < n && Character.isLowSurrogate(s.charAt(i + 1))) {
+                    int cp = Character.toCodePoint(c, s.charAt(++i));
+                    dst[p++] = (byte) (0xF0 | (cp >>> 18));
+                    dst[p++] = (byte) (0x80 | ((cp >>> 12) & 0x3F));
+                    dst[p++] = (byte) (0x80 | ((cp >>> 6) & 0x3F));
+                    dst[p++] = (byte) (0x80 | (cp & 0x3F));
+                } else {
+                    dst[p++] = (byte) '?';
+                }
+            } else if (Character.isLowSurrogate(c)) {
+                dst[p++] = (byte) '?';
+            } else {
+                dst[p++] = (byte) (0xE0 | (c >>> 12));
+                dst[p++] = (byte) (0x80 | ((c >>> 6) & 0x3F));
+                dst[p++] = (byte) (0x80 | (c & 0x3F));
+            }
+        }
+        return p - off;
     }
 
     /**
@@ -133,7 +197,7 @@ public final class HostAssetsCodec {
                 if (k == null || v == null) {
                     continue;
                 }
-                list.add(new LocaleEntry(Xxh64.hash(k), k, v.getBytes(StandardCharsets.UTF_8)));
+                list.add(new LocaleEntry(Xxh64.hash(k), k, v));
             }
         }
         list.sort((a, b) -> {
@@ -141,7 +205,9 @@ public final class HostAssetsCodec {
             return c != 0 ? c : a.key.compareTo(b.key);
         });
 
-        // Deduplicate any 64-bit hash collisions deterministically (first lexicographic key wins).
+        // Deduplicate any 64-bit hash collisions deterministically (first lexicographic key wins)
+        // and check the exact UTF-8 byte budget before allocating or encoding any value bytes.
+        long fixedBytes = (long) MLC2_HEADER_BYTES + (long) MLC2_DIR_BYTES;
         int unique = 0;
         long poolBytes = 0L;
         for (int i = 0; i < list.size(); i++) {
@@ -150,12 +216,13 @@ public final class HostAssetsCodec {
                 continue;
             }
             list.set(unique++, cur);
-            poolBytes += cur.valueUtf8.length;
+            poolBytes += utf8Length(cur.value);
+            long running = fixedBytes + (long) unique * MLC2_ENTRY_BYTES + poolBytes;
+            if (running > maxBytes || running > Integer.MAX_VALUE) {
+                return null;
+            }
         }
-        long total = (long) MLC2_HEADER_BYTES
-            + (long) MLC2_DIR_BYTES
-            + (long) unique * MLC2_ENTRY_BYTES
-            + poolBytes;
+        long total = fixedBytes + (long) unique * MLC2_ENTRY_BYTES + poolBytes;
         if (total > maxBytes || total > Integer.MAX_VALUE) {
             return null;
         }
@@ -184,9 +251,9 @@ public final class HostAssetsCodec {
             LocaleEntry cur = list.get(i);
             bb.putLong(cur.hash);
             bb.putInt(cursor);
-            bb.putInt(cur.valueUtf8.length);
-            System.arraycopy(cur.valueUtf8, 0, out, poolOff + cursor, cur.valueUtf8.length);
-            cursor += cur.valueUtf8.length;
+            int vlen = writeUtf8(cur.value, out, poolOff + cursor);
+            bb.putInt(vlen);
+            cursor += vlen;
         }
         return out;
     }

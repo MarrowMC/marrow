@@ -21,10 +21,75 @@ public final class HostAssetsCodecTest {
     public static void main(String[] args) {
         testLocaleTagNormalization();
         testMlc2EncodingAndValidation();
+        testMlc2DirectUtf8AndCapBoundaries();
         testMsprAliasesAndBundle();
         testRequiredSpritePathValidation();
         testSpriteRequireScratchGrowthAndRelease();
         System.out.println("HostAssetsCodecTest: OK (" + checks + " checks)");
+    }
+
+    private static void testMlc2DirectUtf8AndCapBoundaries() {
+        // Verify Xxh64 ASCII fast path matches byte[] hashing across all tail/stripe boundaries.
+        StringBuilder sb = new StringBuilder();
+        for (int len = 0; len <= 80; len++) {
+            String s = sb.toString();
+            byte[] b = s.getBytes(StandardCharsets.UTF_8);
+            check(Xxh64.hash(s, 0L) == Xxh64.hash(b, 0L), "xxh64 ascii seed0 len=" + len);
+            check(Xxh64.hash(s, 0x1234_5678_9ABC_DEF0L) == Xxh64.hash(b, 0x1234_5678_9ABC_DEF0L),
+                "xxh64 ascii seeded len=" + len);
+            sb.append((char) (0x20 + (len % 95)));
+        }
+        String nonAsciiKey = "k.caf\u00E9.\u5C0F\u9EA6.\uD83D\uDD25";
+        check(Xxh64.hash(nonAsciiKey) == Xxh64.hash(nonAsciiKey.getBytes(StandardCharsets.UTF_8), 0L),
+            "xxh64 non-ascii matches UTF-8 bytes");
+
+        // ASCII, 2-byte, 3-byte, 4-byte supplementary, unpaired surrogates, empty, repeated, and nulls.
+        Map<String, String> map = new LinkedHashMap<>();
+        map.put("k.empty", "");
+        map.put("k.ascii", "Hello, Marrow!");
+        map.put("k.repeat1", "Shared value");
+        map.put("k.repeat2", "Shared value");
+        map.put("k.two", "caf\u00E9 \u00DF \u07FF");
+        map.put("k.three", "\u0800 \u5C0F\u9EA6 \uFFFF");
+        map.put("k.four", "\uD83D\uDD25\uD83C\uDF0D");
+        map.put("k.lone_hi", "a\uD800b");
+        map.put("k.lone_hi_end", "a\uD800");
+        map.put("k.lone_lo", "a\uDC00b");
+        map.put(nonAsciiKey, "ok");
+        map.put("k.null_val", null);
+        map.put(null, "null_key");
+
+        byte[] encoded = HostAssetsCodec.encodeMlc2SingleLocale("en_us", map);
+        check(encoded != null && HostAssetsCodec.hasValidMlc2Header(encoded, HostAssetsCodec.MLC2_MAX_BYTES),
+            "mlc2 mixed utf8 valid");
+
+        // Exact cap accepted; cap - 1 rejected.
+        byte[] exact = HostAssetsCodec.encodeMlc2SingleLocale("en_us", map, encoded.length);
+        check(exact != null && java.util.Arrays.equals(encoded, exact), "mlc2 exact cap matches");
+        check(HostAssetsCodec.encodeMlc2SingleLocale("en_us", map, encoded.length - 1) == null,
+            "mlc2 cap - 1 returns null");
+
+        // Verify every entry's raw UTF-8 bytes match String.getBytes(UTF_8) identically.
+        ByteBuffer bb = ByteBuffer.wrap(encoded).order(ByteOrder.LITTLE_ENDIAN);
+        int count = bb.getInt(16);
+        check(count == 11, "mlc2 skips null key and null value");
+        int entriesOff = HostAssetsCodec.MLC2_HEADER_BYTES + HostAssetsCodec.MLC2_DIR_BYTES;
+        int poolOff = entriesOff + count * HostAssetsCodec.MLC2_ENTRY_BYTES;
+        Map<Long, byte[]> expectedByHash = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : map.entrySet()) {
+            if (e.getKey() != null && e.getValue() != null) {
+                expectedByHash.put(Xxh64.hash(e.getKey()), e.getValue().getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        for (int i = 0; i < count; i++) {
+            int eo = entriesOff + i * HostAssetsCodec.MLC2_ENTRY_BYTES;
+            long h = bb.getLong(eo);
+            int vOff = bb.getInt(eo + 8);
+            int vLen = bb.getInt(eo + 12);
+            byte[] got = java.util.Arrays.copyOfRange(encoded, poolOff + vOff, poolOff + vOff + vLen);
+            byte[] want = expectedByHash.get(h);
+            check(want != null && java.util.Arrays.equals(want, got), "mlc2 utf8 exact for entry " + i);
+        }
     }
 
     private static void testLocaleTagNormalization() {

@@ -24,8 +24,72 @@ public final class Xxh64 {
     /** Computes XXH64 of a UTF-8 string with the given seed. */
     public static long hash(String s, long seed) {
         Objects.requireNonNull(s, "s");
-        byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
-        return hash(bytes, 0, bytes.length, seed);
+        int len = s.length();
+        for (int i = 0; i < len; i++) {
+            if (s.charAt(i) >= 0x80) {
+                byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
+                return hash(bytes, 0, bytes.length, seed);
+            }
+        }
+        return hashAscii(s, len, seed);
+    }
+
+    private static long hashAscii(String s, int len, long seed) {
+        int i = 0;
+        long h;
+        if (len >= 32) {
+            long v1 = seed + P1 + P2;
+            long v2 = seed + P2;
+            long v3 = seed;
+            long v4 = seed - P1;
+            int lim = len - 32;
+            do {
+                v1 = round(v1, le64Ascii(s, i));
+                i += 8;
+                v2 = round(v2, le64Ascii(s, i));
+                i += 8;
+                v3 = round(v3, le64Ascii(s, i));
+                i += 8;
+                v4 = round(v4, le64Ascii(s, i));
+                i += 8;
+            } while (i <= lim);
+            h = Long.rotateLeft(v1, 1)
+                + Long.rotateLeft(v2, 7)
+                + Long.rotateLeft(v3, 12)
+                + Long.rotateLeft(v4, 18);
+            h = mergeRound(h, v1);
+            h = mergeRound(h, v2);
+            h = mergeRound(h, v3);
+            h = mergeRound(h, v4);
+        } else {
+            h = seed + P5;
+        }
+        h += len & 0xFFFFFFFFL;
+        while (i + 8 <= len) {
+            h = Long.rotateLeft(h ^ round(0L, le64Ascii(s, i)), 27) * P1 + P4;
+            i += 8;
+        }
+        while (i + 4 <= len) {
+            h = Long.rotateLeft(h ^ ((le32Ascii(s, i) & 0xFFFFFFFFL) * P1), 23) * P2 + P3;
+            i += 4;
+        }
+        while (i < len) {
+            h = Long.rotateLeft(h ^ ((s.charAt(i++) & 0xFFL) * P5), 11) * P1;
+        }
+        h = (h ^ (h >>> 33)) * P2;
+        h = (h ^ (h >>> 29)) * P3;
+        return h ^ (h >>> 32);
+    }
+
+    private static int le32Ascii(String s, int i) {
+        return (s.charAt(i) & 0xFF)
+            | ((s.charAt(i + 1) & 0xFF) << 8)
+            | ((s.charAt(i + 2) & 0xFF) << 16)
+            | ((s.charAt(i + 3) & 0xFF) << 24);
+    }
+
+    private static long le64Ascii(String s, int i) {
+        return (le32Ascii(s, i) & 0xFFFFFFFFL) | ((le32Ascii(s, i + 4) & 0xFFFFFFFFL) << 32);
     }
 
     /** Computes XXH64 of the entire byte array with the given seed. */
