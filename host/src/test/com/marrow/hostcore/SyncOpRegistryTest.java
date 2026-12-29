@@ -537,6 +537,7 @@ public final class SyncOpRegistryTest {
         check(HostQueryCodec.OP_EFFECT_INFO == 58, "HostQueryCodec.OP_EFFECT_INFO == 58");
         check(HostQueryCodec.OP_SCOREBOARD_PAGE == 59, "HostQueryCodec.OP_SCOREBOARD_PAGE == 59");
         check(HostQueryCodec.OP_ENSURE_SIDEBAND_RING == 60, "HostQueryCodec.OP_ENSURE_SIDEBAND_RING == 60");
+        check(HostQueryCodec.OP_UNIHEX_GLYPH == 61, "HostQueryCodec.OP_UNIHEX_GLYPH == 61");
         checkUniqueIntPrefix(PlayerOpsCodec.class, "SUB_");
         checkUniqueIntPrefix(DebugScreenCodec.class, "OPT_");
 

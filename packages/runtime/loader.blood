@@ -6851,6 +6851,7 @@ priv fn svc_dispatch_ui_bytes_aux(
         let .Some(_pad) = r.read_u16_le() else { return abi_vtable.SVC_ERR_BAD_ARG }
         let .Some(scale) = r.read_f32_le() else { return abi_vtable.SVC_ERR_BAD_ARG }
         if r.remaining() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        rt_ensure_unicode_glyphs(mut ctx, content)
         let w: f32 = ui.measure_text_styled_ctx(ctx, content, svc_safe_ui_scale(scale), flags)
         svc_reply_f32(out_ptr, out_cap, w)
     } else if op == marrow.OP_UI_LINE_HEIGHT {
@@ -6879,6 +6880,7 @@ priv fn svc_dispatch_ui_bytes_aux(
         let .Some(font_page) = r.read_u8() else { return abi_vtable.SVC_ERR_BAD_ARG }
         let .Some(flags) = r.read_u8() else { return abi_vtable.SVC_ERR_BAD_ARG }
         if r.remaining() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        rt_ensure_unicode_glyphs(mut ctx, content)
         ui.glyph_run(mut ctx, id, content, x, y, font_page, scale, rgba, flags)
         abi_vtable.SVC_ERR_OK
     } else if op == marrow.OP_UI_ITEM {
@@ -6980,6 +6982,8 @@ priv fn svc_dispatch_ui_bytes_aux(
         let multiline: bool = (opts & marrow.EDIT_FLAG_MULTILINE) != 0u8
         let max_chars: u32 = if max_bytes == 0u32 { 1024u32 } else { max_bytes }
         let byte_cap: u32 = if max_bytes == 0u32 { 4096u32 } else { max_bytes }
+        rt_ensure_unicode_glyphs(mut ctx, val)
+        rt_ensure_unicode_glyphs(mut ctx, placeholder)
         ui.text_field_configure(mut ctx, id, max_chars, byte_cap, multiline)
         let res: marrow.InputResult = if read_only {
             let clipped: str = svc_trunc_utf8(val, max_bytes)
@@ -7345,6 +7349,7 @@ priv fn svc_dispatch_ui_bytes_aux(
         let .Some((_id, text)) = marrow.decode_str_pair_req(in_bytes) else {
             return abi_vtable.SVC_ERR_BAD_ARG
         }
+        rt_ensure_unicode_glyphs(mut ctx, text)
         ui.begin_tooltip(mut ctx)
         let raw: [u8] = text
         let start: u64 = 0u64

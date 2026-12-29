@@ -25,6 +25,8 @@ pub const HQ_CLIENT_MESSAGE_KEY: u32 = 55u32
 pub const HQ_SET_TAB_PING_TEXT: u32 = 56u32
 /// `HostQueryCodec.OP_SCOREBOARD_PAGE = 59`.
 pub const HQ_SCOREBOARD_PAGE: u32 = 59u32
+/// `HostQueryCodec.OP_UNIHEX_GLYPH = 61`.
+pub const HQ_UNIHEX_GLYPH: u32 = 61u32
 
 /// Dispatches `OP_UI_CLIENT_TEXT` and `OP_UI_SCOREBOARD` directly from `svc_dispatch_with_handles_aux_raw`.
 priv fn rt_dispatch_ui_client_text(
@@ -602,4 +604,147 @@ priv fn rt_dispatch_ui_client_message_key(
     }
     wire.put_i32_le(mut resp, 0u64, total.to_i32())
     svc_reply_bytes(out_ptr, out_cap, resp[0u64..(hdr + copied)])
+}
+
+priv const UNIHEX_REPLY_HDR_BYTES: u64 = 4u64
+priv const UNIHEX_MIN_LINE_BYTES: u64 = 37u64
+priv const UNIHEX_MAX_LINE_BYTES: u64 = 135u64
+priv const UNIHEX_FLAG_HAS_OVERRIDE: u8 = 1u8
+
+/// Returns the byte offset of the first non-ASCII byte in `raw`, or `raw.len()` when ASCII-only.
+@budget(max_heap_allocs: 0)
+priv fn rt_first_non_ascii(raw: [u8]) -> u64 {
+    let i: u64 = 0u64
+    let n: u64 = raw.len()
+    while i < n {
+        if raw[i] >= 0x80u8 {
+            return i
+        }
+        i += 1u64
+    }
+    n
+}
+
+/// Returns `true` when `text` contains at least one non-ASCII Unicode scalar missing from
+/// `ctx.font_bridge` and not yet recorded in its `unihex` negative cache.
+@budget(max_heap_allocs: 0)
+priv fn rt_needs_unihex_query(ctx: ui.UiContext, text: str) -> bool {
+    if !ctx.use_unicode_atlas {
+        return false
+    }
+    let raw: [u8] = text
+    let i: u64 = rt_first_non_ascii(raw)
+    while i < raw.len() {
+        if raw[i] < 0x80u8 {
+            i += 1u64
+            continue
+        }
+        let (cp, step): (u32, u64) = try {
+            let d: std.text.Decoded = std.bytes.decode_utf8_at(raw, i)?
+            let dc: u32 = d.c
+            let dl: u64 = if d.len > 0u64 { d.len } else { 1u64 }
+            (dc, dl)
+        } catch {
+            std.Malformed { .. } => (0xFFFDu32, 1u64),
+        }
+        i += step
+        if cp < 0x80u32 || cp == 0xFFFDu32 {
+            continue
+        }
+        if ui.lookup_glyph_uv(ctx.font_bridge, cp) is .Some(_) {
+            continue
+        }
+        if !ui.is_unihex_miss(ctx.font_bridge, cp) {
+            return true
+        }
+    }
+    false
+}
+
+/// Applies one `OP_UNIHEX_GLYPH` host-query reply (`rc` bytes in `resp`) for `cp`.
+/// `rc == 0` marks `cp` absent in the negative cache; `rc < 0` is treated as transient
+/// (host not ready or wrong thread) and leaves the negative cache untouched.
+priv fn rt_apply_unihex_reply(mut ctx: ui.UiContext, cp: u32, rc: i64, resp: [u8]) -> bool {
+    if rc == 0i64 {
+        ui.record_unihex_miss(mut ctx.font_bridge, cp)
+        return false
+    }
+    if rc < 0i64 {
+        return false
+    }
+    let rlen: u64 = rc.to_u64()
+    if rlen < UNIHEX_REPLY_HDR_BYTES || rlen > resp.len() {
+        ui.record_unihex_miss(mut ctx.font_bridge, cp)
+        return false
+    }
+    let flags: u8 = resp[0u64]
+    let ov_left: u8 = resp[1u64]
+    let ov_right: u8 = resp[2u64]
+    let line_len: u64 = resp[3u64].to_u64()
+    if flags > UNIHEX_FLAG_HAS_OVERRIDE
+        || line_len < UNIHEX_MIN_LINE_BYTES
+        || line_len > UNIHEX_MAX_LINE_BYTES
+        || UNIHEX_REPLY_HDR_BYTES + line_len != rlen
+    {
+        ui.record_unihex_miss(mut ctx.font_bridge, cp)
+        return false
+    }
+    let has_ov: bool = (flags & UNIHEX_FLAG_HAS_OVERRIDE) != 0u8
+    if !has_ov && (ov_left != 0u8 || ov_right != 0u8) {
+        ui.record_unihex_miss(mut ctx.font_bridge, cp)
+        return false
+    }
+    if ui.load_unihex_line(mut ctx.font_bridge, cp, resp[UNIHEX_REPLY_HDR_BYTES..rlen], has_ov, ov_left, ov_right) {
+        return true
+    }
+    ui.record_unihex_miss(mut ctx.font_bridge, cp)
+    false
+}
+
+/// Lazily fetches and packs missing non-ASCII glyphs in `text` from the host's vanilla
+/// `unifont` (`unihex`) providers via `HQ_UNIHEX_GLYPH`. Does zero work on ASCII-only
+/// strings and zero host queries when all non-ASCII scalars are already packed (for
+/// example Latin-1/German or Cyrillic glyphs from `ascii.png` / `accented.png` /
+/// `nonlatin_european.png`).
+priv fn rt_ensure_unicode_glyphs(mut ctx: ui.UiContext, text: str) needs { sys.SysC } {
+    if !ctx.use_unicode_atlas {
+        return
+    }
+    let raw: [u8] = text
+    let i: u64 = rt_first_non_ascii(raw)
+    if i >= raw.len() {
+        return
+    }
+    if sys.SysC.msys_host_query_get_fn() == 0u64 {
+        return
+    }
+    while i < raw.len() {
+        if raw[i] < 0x80u8 {
+            i += 1u64
+            continue
+        }
+        let (cp, step): (u32, u64) = try {
+            let d: std.text.Decoded = std.bytes.decode_utf8_at(raw, i)?
+            let dc: u32 = d.c
+            let dl: u64 = if d.len > 0u64 { d.len } else { 1u64 }
+            (dc, dl)
+        } catch {
+            std.Malformed { .. } => (0xFFFDu32, 1u64),
+        }
+        i += step
+        if cp < 0x80u32 || cp == 0xFFFDu32 {
+            continue
+        }
+        if ui.lookup_glyph_uv(ctx.font_bridge, cp) is .Some(_) {
+            continue
+        }
+        if ui.is_unihex_miss(ctx.font_bridge, cp) {
+            continue
+        }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, cp)
+        let resp: [u8; 160] = [0u8; 160]
+        let rc: i64 = sys.SysC.msys_host_query_call(HQ_UNIHEX_GLYPH, req, mut resp)
+        let _ = rt_apply_unihex_reply(mut ctx, cp, rc, resp)
+    }
 }

@@ -909,3 +909,93 @@ test "issue_3031_drain_dirty_unicode_font_pages_bulk_copy_exact" {
     let all: Vec<(u32, Vec<u8>)> = drain_dirty_unicode_font_pages(mut ctx, true)
     assert all.len() == 2u64
 }
+
+test "synapse_8_load_unihex_line_wide_narrow_overrides_mixed_width_and_miss_cache" {
+    let ctx: UiContext = UiContext.new()
+    ctx.use_unicode_atlas = true
+    let tofu: GlyphUv = ensure_tofu_fallback(mut ctx.font_bridge)?
+
+    // Synthetic 16x16 wide glyphs (U+6771, U+4EAC, U+3042, U+30A2, U+AC00) and 8x16 narrow (U+00E9).
+    let l_6771: str = "6771:0180018001800180018001800180018001800180018001800180018001800180"
+    let l_4eac: str = "4EAC:8001800180018001800180018001800180018001800180018001800180018001"
+    let l_3042: str = "3042:3C423C423C423C423C423C423C423C423C423C423C423C423C423C423C423C42"
+    let l_30a2: str = "30A2:7E047E047E047E047E047E047E047E047E047E047E047E047E047E047E047E04"
+    let l_ac00: str = "AC00:5555555555555555555555555555555555555555555555555555555555555555"
+    let l_00e9: str = "00E9:3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C"
+
+    // Fail-closed validation: mismatched cp, surrogate, >U+10FFFF, inverted/OOB override, malformed line.
+    assert !load_unihex_line(mut ctx.font_bridge, 0x4EACu32, l_6771, true, 0u8, 15u8)
+    assert !load_unihex_line(mut ctx.font_bridge, 0xD800u32, l_6771, false, 0u8, 0u8)
+    assert !load_unihex_line(mut ctx.font_bridge, 0x110000u32, l_6771, false, 0u8, 0u8)
+    assert !load_unihex_line(mut ctx.font_bridge, 0x6771u32, l_6771, true, 10u8, 5u8)
+    assert !load_unihex_line(mut ctx.font_bridge, 0x6771u32, l_6771, true, 0u8, 32u8)
+    assert !load_unihex_line(mut ctx.font_bridge, 0x6771u32, "6771:ZZZZ", false, 0u8, 0u8)
+
+    // Load wide CJK + kana with 0..15 override -> w=16, h=16, logical height=8, advance=(16/2)+1=9.
+    assert load_unihex_line(mut ctx.font_bridge, 0x6771u32, l_6771, true, 0u8, 15u8)
+    assert !load_unihex_line(mut ctx.font_bridge, 0x6771u32, l_6771, true, 0u8, 15u8)
+    assert load_unihex_line(mut ctx.font_bridge, 0x4EACu32, l_4eac, true, 0u8, 15u8)
+    assert load_unihex_line(mut ctx.font_bridge, 0x3042u32, l_3042, true, 0u8, 15u8)
+    assert load_unihex_line(mut ctx.font_bridge, 0x30A2u32, l_30a2, true, 0u8, 15u8)
+    // Hangul-style 1..15 override -> span=15, advance=(15/2)+1=8.
+    assert load_unihex_line(mut ctx.font_bridge, 0xAC00u32, l_ac00, true, 1u8, 15u8)
+    // Narrow 8x16 with ink in cols 2..5 (0x3C = 0b00111100), no override -> span=4, advance=(4/2)+1=3.
+    assert load_unihex_line(mut ctx.font_bridge, 0x00E9u32, l_00e9, false, 0u8, 0u8)
+
+    let .Some(g_to) = lookup_glyph_uv_or_tofu(ctx.font_bridge, 0x6771u32) else { assert false; return }
+    let .Some(g_kyo) = lookup_glyph_uv_or_tofu(ctx.font_bridge, 0x4EACu32) else { assert false; return }
+    let .Some(g_ha) = lookup_glyph_uv_or_tofu(ctx.font_bridge, 0xAC00u32) else { assert false; return }
+    let .Some(g_e) = lookup_glyph_uv_or_tofu(ctx.font_bridge, 0x00E9u32) else { assert false; return }
+    assert g_to.found && g_to.w == 16u16 && g_to.h == 16u16 && g_to.height == 8u16 && g_to.advance == 9u16
+    assert g_kyo.found && g_kyo.w == 16u16 && g_kyo.h == 16u16 && g_kyo.height == 8u16 && g_kyo.advance == 9u16
+    assert g_to.u0 != tofu.u0 || g_to.v0 != tofu.v0
+    assert g_kyo.u0 != tofu.u0 || g_kyo.v0 != tofu.v0
+    assert g_ha.found && g_ha.w == 15u16 && g_ha.h == 16u16 && g_ha.height == 8u16 && g_ha.advance == 8u16
+    assert g_e.found && g_e.w == 4u16 && g_e.h == 16u16 && g_e.height == 8u16 && g_e.advance == 3u16
+    assert font_dirty_mask(ctx.font_bridge) != 0u32
+
+    // Mixed-width string "Übergröße 東京 mixed width" measures with 9px for each CJK glyph.
+    assert measure_utf8(ctx.font_bridge, "\u{6771}\u{4EAC}", false) == 18i32
+    assert measure_utf8(ctx.font_bridge, "\u{3042}\u{30A2}", false) == 18i32
+    let w_mixed: f32 = measure_text_ctx(ctx, "\u{00DC}bergr\u{00F6}\u{00DF}e \u{6771}\u{4EAC} mixed width", 1.0f32)
+    let w_no_cjk: f32 = measure_text_ctx(ctx, "\u{00DC}bergr\u{00F6}\u{00DF}e  mixed width", 1.0f32)
+    assert uf_approx(w_mixed - w_no_cjk, 18.0f32, 0.001f32)
+
+    // Rendering emits two 8x8 logical-pixel quads (not tofu) for "東京".
+    begin_frame(mut ctx, 320i32, 200i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+    glyph_run(mut ctx, "tokyo", "\u{6771}\u{4EAC}", 10.0f32, 20.0f32, 0u8, 1.0f32, 0xFFFFFFFFu32, 0u8)
+    assert ctx.inst_count == 2u32
+    assemble_layers_48(mut ctx)
+    let raw48: [u8] = ctx.inst_bytes_48.view_of()
+    assert uf_approx(wire.get_f32_le(raw48, 0u64), 10.0f32, 0.001f32)
+    assert uf_approx(wire.get_f32_le(raw48, 8u64), 8.0f32, 0.001f32)
+    assert uf_approx(wire.get_f32_le(raw48, 12u64), 8.0f32, 0.001f32)
+    assert uf_approx(wire.get_f32_le(raw48, 48u64), 19.0f32, 0.001f32)
+    assert wire.get_u16_le(raw48, 16u64) == g_to.u0
+    assert wire.get_u16_le(raw48, 48u64 + 16u64) == g_kyo.u0
+
+    // Negative miss cache stays sorted, deduplicates, and clears on clear_resolved_atlas / load_default_json.
+    assert !is_unihex_miss(ctx.font_bridge, 0x9999u32)
+    record_unihex_miss(mut ctx.font_bridge, 0x9999u32)
+    record_unihex_miss(mut ctx.font_bridge, 0x5000u32)
+    record_unihex_miss(mut ctx.font_bridge, 0x9999u32)
+    assert is_unihex_miss(ctx.font_bridge, 0x5000u32)
+    assert is_unihex_miss(ctx.font_bridge, 0x9999u32)
+    assert !is_unihex_miss(ctx.font_bridge, 0x7000u32)
+    clear_resolved_atlas(mut ctx.font_bridge)
+    assert !is_unihex_miss(ctx.font_bridge, 0x5000u32)
+    assert !is_unihex_miss(ctx.font_bridge, 0x9999u32)
+}
+
+test "synapse_8_unifont_json_parses_ranges_and_jp_filter_order" {
+    let unifont_json: str = r#"{"providers":[{"type":"unihex","hex_file":"minecraft:font/unifont_jp.zip","size_overrides":[{"__ranges":["CJK"],"from":"\u3200","to":"\u9FFF","left":0,"right":15}],"filter":{"jp":true}},{"type":"unihex","hex_file":"minecraft:font/unifont.zip","size_overrides":[{"from":"\u3200","to":"\u9FFF","left":0,"right":15}]}]}"#
+    let root_json: str = r#"{"providers":[{"type":"reference","id":"minecraft:include/unifont"}]}"#
+    let b_def: UiFontBridge = UiFontBridge.new()
+    register_font_json(mut b_def, "minecraft:include/unifont", unifont_json)?
+    assert load_default_json(mut b_def, root_json)? == 1u32
+
+    let b_jp: UiFontBridge = UiFontBridge.new()
+    b_jp.system.opts.jp = true
+    register_font_json(mut b_jp, "minecraft:include/unifont", unifont_json)?
+    assert load_default_json(mut b_jp, root_json)? == 2u32
+}

@@ -210,6 +210,18 @@ public final class HostQueryCodec {
     public static final int SIDEBAND_KIND_MRHI_ARENA = 5;
     /** {@link #OP_ENSURE_SIDEBAND_RING} kind: {@code MRS1} redstone action ring (watches and writes). */
     public static final int SIDEBAND_KIND_REDSTONE_ACTION = 6;
+    /** Client: lazily look up one non-ASCII glyph in vanilla {@code font/include/unifont.json} {@code unihex} zips. */
+    public static final int OP_UNIHEX_GLYPH = 61;
+    /** Request byte size for {@link #OP_UNIHEX_GLYPH}: {@code codepoint: u32} LE. */
+    public static final int UNIHEX_GLYPH_REQ_BYTES = 4;
+    /** Reply header byte size for {@link #OP_UNIHEX_GLYPH}: {@code flags: u8, ov_left: u8, ov_right: u8, line_len: u8}. */
+    public static final int UNIHEX_GLYPH_REPLY_HDR_BYTES = 4;
+    /** Maximum ASCII {@code .hex} line length returned by {@link #OP_UNIHEX_GLYPH} ({@code 6 + 1 + 128}). */
+    public static final int UNIHEX_GLYPH_MAX_LINE_BYTES = 135;
+    /** Maximum reply byte size for {@link #OP_UNIHEX_GLYPH} ({@code 4 + 135}). */
+    public static final int UNIHEX_GLYPH_MAX_REPLY_BYTES = UNIHEX_GLYPH_REPLY_HDR_BYTES + UNIHEX_GLYPH_MAX_LINE_BYTES;
+    /** {@link #OP_UNIHEX_GLYPH} reply flag bit 0: {@code ov_left..=ov_right} carries a matching {@code size_overrides} entry. */
+    public static final int UNIHEX_FLAG_HAS_OVERRIDE = 1;
 
     /** Fixed request header byte size for {@link #OP_SET_TAB_PING_TEXT}: {@code owner_slot: u32, uuid_hi: u64, uuid_lo: u64, rgba: u32, flags: u32}. */
     public static final int SET_TAB_PING_TEXT_REQ_HDR_BYTES = 28;

@@ -41,6 +41,10 @@ pub struct GlyphUv {
     pub found: bool
 }
 
+/// Maximum number of known-absent codepoints cached on `UiFontBridge` to avoid
+/// repeating on-demand `unihex` host queries every frame.
+pub const UNIHEX_MISS_CACHE_MAX: u64 = 4096u64
+
 /// Bridges `font.FontSystem` into `ui`, tracking dirty `512x512` `GL_TEXTURE_2D_ARRAY`
 /// layers (up to `32` layers in `dirty_mask`) for deferred GPU upload.
 pub struct UiFontBridge {
@@ -50,6 +54,8 @@ pub struct UiFontBridge {
     pub dirty_mask: u32
     /// Root font definition ID resolved by `load_default_json` (`"minecraft:default"`).
     pub root_id: str
+    /// Sorted, deduplicated codepoints confirmed absent from on-demand `unihex` providers.
+    priv unihex_misses: Vec<u32>
 }
 
 /// Creates an empty `UiFontBridge` with default font options and zero allocated atlas pages.
@@ -58,6 +64,7 @@ pub fn UiFontBridge.new() -> UiFontBridge {
         system: font.new_font_system()
         dirty_mask: 0u32
         root_id: FONT_BRIDGE_DEFAULT_ID.clone()
+        unihex_misses: Vec.new<u32>()
     }
 }
 
@@ -102,6 +109,7 @@ pub fn register_font_json(mut bridge: UiFontBridge, id: str, json_bytes: [u8]) f
 /// `bridge.root_id` intact. Does not touch any legacy `UiContext` `ascii.png` atlas.
 pub fn clear_resolved_atlas(mut bridge: UiFontBridge) {
     bridge.system.providers.clear()
+    bridge.unihex_misses.clear()
     font.clear_font_atlas(mut bridge.system.atlas)
     sync_atlas_dirty_mask(mut bridge)
 }
@@ -160,6 +168,7 @@ priv fn load_default_json_impl(mut bridge: UiFontBridge, json_bytes: [u8], skip_
             staged_atlas.dirty_mask |= bridge.system.atlas.dirty_mask
             bridge.system.atlas = move staged_atlas
             bridge.system.providers = move resolved
+            bridge.unihex_misses.clear()
             let root_norm: str = font.normalize_font_id(bridge.root_id)
             remove_font_defs_before(mut bridge, root_norm, prev_len)
             sync_atlas_dirty_mask(mut bridge)
@@ -323,6 +332,109 @@ pub fn load_unihex_provider_at(
     }
     sync_atlas_dirty_mask(mut bridge)
     added
+}
+
+/// Returns `true` when `cp` was already recorded as absent from on-demand `unihex` providers.
+@budget(max_heap_allocs: 0)
+pub fn is_unihex_miss(bridge: UiFontBridge, cp: u32) -> bool {
+    let lo: u64 = 0u64
+    let hi: u64 = bridge.unihex_misses.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let v: u32 = bridge.unihex_misses[mid]
+        if v == cp {
+            return true
+        }
+        if v < cp {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    false
+}
+
+/// Records `cp` as absent from on-demand `unihex` providers, up to `UNIHEX_MISS_CACHE_MAX`.
+pub fn record_unihex_miss(mut bridge: UiFontBridge, cp: u32) {
+    let n: u64 = bridge.unihex_misses.len()
+    let lo: u64 = 0u64
+    let hi: u64 = n
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let v: u32 = bridge.unihex_misses[mid]
+        if v == cp {
+            return
+        }
+        if v < cp {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    if n >= UNIHEX_MISS_CACHE_MAX {
+        return
+    }
+    bridge.unihex_misses.push(cp)
+    let k: u64 = n
+    while k > lo {
+        bridge.unihex_misses[k] = bridge.unihex_misses[k - 1u64]
+        k -= 1u64
+    }
+    bridge.unihex_misses[lo] = cp
+}
+
+/// Clears the bounded on-demand `unihex` negative-lookup cache on `bridge`.
+pub fn clear_unihex_misses(mut bridge: UiFontBridge) {
+    bridge.unihex_misses.clear()
+}
+
+/// Parses and packs a single GNU Unifont `.hex` line for `expected_cp` into `bridge`,
+/// applying an optional inclusive `(ov_left, ov_right)` column `size_override` (`0..=31`).
+///
+/// Fails closed and returns `false` when `expected_cp` is not a valid Unicode scalar,
+/// the override bounds are invalid, `line` is malformed or belongs to a different
+/// codepoint, `expected_cp` is already packed, or the atlas cannot fit the glyph.
+pub fn load_unihex_line(
+    mut bridge: UiFontBridge,
+    expected_cp: u32,
+    line: [u8],
+    has_override: bool,
+    ov_left: u8,
+    ov_right: u8,
+) -> bool {
+    if expected_cp > 0x10FFFFu32 || (expected_cp >= 0xD800u32 && expected_cp <= 0xDFFFu32) {
+        return false
+    }
+    if has_override && (ov_left > ov_right || ov_right > 31u8) {
+        return false
+    }
+    let .Some(parsed) = font.parse_unihex_line(line) else {
+        return false
+    }
+    if parsed.codepoint != expected_cp {
+        return false
+    }
+    let res = if has_override {
+        let ov: [font.UnihexSizeOverride; 1] = [font.UnihexSizeOverride {
+            from: expected_cp,
+            to: expected_cp,
+            left: ov_left,
+            right: ov_right,
+        }]
+        try { font.ingest_unihex_line(mut bridge.system.atlas, line, ov)? }
+    } else {
+        let empty: [font.UnihexSizeOverride; 0] = []
+        try { font.ingest_unihex_line(mut bridge.system.atlas, line, empty)? }
+    }
+    match res {
+        .Ok(added) => {
+            if added {
+                sync_atlas_dirty_mask(mut bridge)
+            }
+            added
+        },
+        .Err(_) => false,
+    }
 }
 
 /// Ensures the hollow `U+FFFD` tofu fallback glyph is packed into `bridge` and returns

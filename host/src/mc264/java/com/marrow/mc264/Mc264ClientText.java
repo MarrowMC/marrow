@@ -145,6 +145,7 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
     private Predicate<GuiMessage> baseFilter;
     private List<Component> sidebar = List.of();
     private final Mc264PlayerSkins skins;
+    private final Mc264UnihexFont unihex = new Mc264UnihexFont();
     /** Per-slot inclusive scalar-value ranges as {@code (ownerSlot, first, last)} triples. */
     private int[] sidebarHidden = new int[SIDEBAR_HIDDEN_RANGES_MAX * 3];
     private int[] sidebarHiddenNext = new int[SIDEBAR_HIDDEN_RANGES_MAX * 3];
@@ -280,9 +281,10 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
         clearScoreCache();
     }
 
-    /** Drops cached skin pixels after a resource reload because texture contents may have changed. */
+    /** Drops cached skin pixels and lazy {@code unihex} font tables after a resource reload. */
     void onResourcesReloaded() {
         skins.clear();
+        unihex.invalidate();
     }
 
     /** Releases cached skin state and any live GPU readback targets when on the render thread. */
@@ -872,6 +874,22 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
             int last = Mc264ServerMenu.le32(in, 8);
             out[0] = (byte) (hideSidebarChars(ownerSlot, first, last) ? 1 : 0);
             return 1L;
+        }
+        if (op == HostQueryCodec.OP_UNIHEX_GLYPH) {
+            if (in == null || out == null
+                || in.length != HostQueryCodec.UNIHEX_GLYPH_REQ_BYTES
+                || out.length < HostQueryCodec.UNIHEX_GLYPH_MAX_REPLY_BYTES
+                || (adapter != null && adapter.hostRuntime().isDedicatedServer())) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || !mc.isSameThread() || mc.getResourceManager() == null) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            int cp = Mc264ServerMenu.le32(in, 0);
+            boolean jp = mc.options != null && Boolean.TRUE.equals(mc.options.japaneseGlyphVariants().get());
+            boolean uniform = mc.options != null && Boolean.TRUE.equals(mc.options.forceUnicodeFont().get());
+            return unihex.lookup(mc.getResourceManager(), cp, jp, uniform, out);
         }
         if (op == HostQueryCodec.OP_DELTA_TRACKER) {
             if (in == null || out == null
