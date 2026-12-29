@@ -459,6 +459,49 @@ public final class ClientArrivalAccelTest {
             verifyVisParity("sealed_open_rand_" + c, shape);
         }
 
+        // #3815: packOpaqueBits4 matches per-nibble unpacking across palette sizes 2..16 (including
+        // solid palette 0 and all-zero words) and returns -1 for any out-of-range nibble in any lane.
+        {
+            java.util.Random pRng = new java.util.Random(3815L);
+            long[] raw = new long[256];
+            long[] gotBits = new long[64];
+            long[] expBits = new long[64];
+            int[] lut = new int[256];
+            boolean[] solid = new boolean[16];
+            for (int palSize = 2; palSize <= 16; palSize++) {
+                for (int trial = 0; trial < 4; trial++) {
+                    for (int p = 0; p < palSize; p++) {
+                        solid[p] = (trial == 0 && p == 0) || pRng.nextBoolean();
+                    }
+                    Arrays.fill(raw, 0L);
+                    Arrays.fill(expBits, 0L);
+                    int expCount = 0;
+                    for (int i = 0; i < 4096; i++) {
+                        // Leave one quarter of words all-zero to exercise the w == 0L shortcut.
+                        int id = ((i >>> 4) & 3) == 0 ? 0 : pRng.nextInt(palSize);
+                        raw[i >>> 4] |= ((long) id) << ((i & 15) << 2);
+                        if (solid[id]) {
+                            expBits[i >>> 6] |= 1L << (i & 63);
+                            expCount++;
+                        }
+                    }
+                    int gotCount = ClientArrivalAccel.packOpaqueBits4(raw, solid, palSize, lut, gotBits);
+                    check(gotCount == expCount && Arrays.equals(gotBits, expBits),
+                        "packOpaqueBits4 parity pal=" + palSize + " trial=" + trial);
+                }
+                if (palSize < 16) {
+                    Arrays.fill(raw, 0L);
+                    for (int pos : new int[] { 0, 1, 7, 14, 15, 16, 63, 64, 4094, 4095 }) {
+                        int wi = pos >>> 4, sh = (pos & 15) << 2;
+                        raw[wi] = ((long) palSize) << sh;
+                        check(ClientArrivalAccel.packOpaqueBits4(raw, solid, palSize, lut, gotBits) == -1,
+                            "packOpaqueBits4 rejects invalid id pal=" + palSize + " pos=" + pos);
+                        raw[wi] = 0L;
+                    }
+                }
+            }
+        }
+
         // 4. Single horizontal solid slab at y=8 (separates UP from DOWN, all sides still connected via air)
         boolean[] slabY = new boolean[4096];
         for (int z = 0; z < 16; z++) {

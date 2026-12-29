@@ -20,6 +20,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.util.BitStorage;
+import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -489,6 +490,18 @@ public final class ClientArrivalAccel {
                         if (allSolid) {
                             return 0L;
                         }
+                        if (paletteSize <= 16 && storage.getClass() == SimpleBitStorage.class
+                            && storage.getBits() == 4 && storage.getSize() == 4096) {
+                            long[] raw = ((SimpleBitStorage) storage).getRaw();
+                            if (raw.length == 256) {
+                                int packedCount = packOpaqueBits4(
+                                    raw, scratch.solidByPalette, paletteSize, scratch.unpackedIds, scratch.opaqueBits);
+                                if (packedCount >= 0) {
+                                    return computeVisibilityBitsFromOpaque(
+                                        scratch.opaqueBits, packedCount, scratch.queue);
+                                }
+                            }
+                        }
                         storage.unpack(scratch.unpackedIds);
                         long[] opaque = scratch.opaqueBits;
                         Arrays.fill(opaque, 0L);
@@ -545,6 +558,57 @@ public final class ClientArrivalAccel {
             }
         }
         return computeVisibilityBitsFromOpaque(opaque, solidCount, scratch.queue);
+    }
+
+    /**
+     * Builds the 64-word {@code opaqueOut} bitset directly from a 4-bit, 4,096-entry
+     * {@link SimpleBitStorage} backing array (256 {@code long}s, 16 nibbles per word) using the
+     * first 256 entries of {@code lut256} (reusing {@code VisScratch.unpackedIds}, zero extra
+     * storage). Returns the opaque cell count, or {@code -1} if any nibble is {@code >= paletteSize}
+     * (torn/growing snapshot) so the caller falls through to the checked unpack path.
+     */
+    static int packOpaqueBits4(
+        long[] raw, boolean[] solidByPalette, int paletteSize, int[] lut256, long[] opaqueOut
+    ) {
+        if (paletteSize < 16) {
+            // -1 keeps bit 31 set for every shift 0, 2, ..., 14, flagging any out-of-range nibble.
+            Arrays.fill(lut256, 0, 256, -1);
+        }
+        for (int hi = 0; hi < paletteSize; hi++) {
+            int hiBit = solidByPalette[hi] ? 2 : 0;
+            int row = hi << 4;
+            for (int lo = 0; lo < paletteSize; lo++) {
+                lut256[row | lo] = hiBit | (solidByPalette[lo] ? 1 : 0);
+            }
+        }
+        int zeroWordBits = solidByPalette[0] ? 0xFFFF : 0;
+        int solidCount = 0;
+        int invalid = 0;
+        for (int o = 0; o < 64; o++) {
+            int base = o << 2;
+            long bits = 0L;
+            for (int p = 0; p < 4; p++) {
+                long w = raw[base + p];
+                int cells;
+                if (w == 0L) {
+                    cells = zeroWordBits;
+                } else {
+                    cells = lut256[(int) w & 0xFF]
+                        | (lut256[(int) (w >>> 8) & 0xFF] << 2)
+                        | (lut256[(int) (w >>> 16) & 0xFF] << 4)
+                        | (lut256[(int) (w >>> 24) & 0xFF] << 6)
+                        | (lut256[(int) (w >>> 32) & 0xFF] << 8)
+                        | (lut256[(int) (w >>> 40) & 0xFF] << 10)
+                        | (lut256[(int) (w >>> 48) & 0xFF] << 12)
+                        | (lut256[(int) (w >>> 56) & 0xFF] << 14);
+                    invalid |= cells;
+                }
+                bits |= ((long) cells) << (p << 4);
+            }
+            opaqueOut[o] = bits;
+            solidCount += Long.bitCount(bits);
+        }
+        return invalid < 0 ? -1 : solidCount;
     }
 
     private static boolean isSolidFallback(Palette<BlockState> palette, int pid) {
