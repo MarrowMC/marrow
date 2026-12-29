@@ -865,13 +865,18 @@ pub fn sim_player_ender_chest_transfer_locked(
     let end_s: u64 = if slot == STORAGE_SLOT_ANY { ENDER_CHEST_SLOTS.to_u64() } else { slot.to_u64() + 1u64 }
     let moved: i64 = 0i64
     if signed_delta > 0i64 {
+        let max_stack: u32 = sim_item_max_stack_lookup_locked(st, pidx, player_id, STORAGE_SLOT_ANY, item_hash, meta_id) ?? 64u32
+        if max_stack == 0u32 {
+            return fail
+        }
+        let cap_i64: i64 = max_stack.to_i64()
         let want: i64 = signed_delta
-        // Pass 1: merge into matching stacks (max 64 in SimHost).
+        // Pass 1: merge into matching stacks up to the known item stack limit.
         let k: u64 = start_s
         while k < end_s && want > 0i64 {
             let cs: ContainerSlot = st.player_ops.ender_chests[ei].slots[k]
-            if cs.count > 0u32 && cs.item_hash == item_hash && cs.meta_id == meta_id && cs.count < 64u32 {
-                let room: i64 = (64u32 - cs.count).to_i64()
+            if cs.count > 0u32 && cs.item_hash == item_hash && cs.meta_id == meta_id && cs.count < max_stack {
+                let room: i64 = (max_stack - cs.count).to_i64()
                 let put: i64 = if want < room { want } else { room }
                 if !simulate {
                     st.player_ops.ender_chests[ei].slots[k].count = cs.count + put.to_u32()
@@ -886,7 +891,7 @@ pub fn sim_player_ender_chest_transfer_locked(
         while k < end_s && want > 0i64 {
             let cs: ContainerSlot = st.player_ops.ender_chests[ei].slots[k]
             if cs.count == 0u32 || cs.item_hash == 0u64 {
-                let put: i64 = if want < 64i64 { want } else { 64i64 }
+                let put: i64 = if want < cap_i64 { want } else { cap_i64 }
                 if !simulate {
                     let ns: ContainerSlot = container_slot_empty()
                     ns.slot = k.to_u16()
@@ -933,7 +938,7 @@ pub fn sim_player_ender_chest_transfer_locked(
     TransferResult { moved, remaining: signed_delta - moved, simulated: simulate }
 }
 
-/// Sets (or clears when `max_stack == 0`) a simulated `max_stack` override for `(item_hash, meta_id)` used by `player_inventory_transfer` and `player_give` in `SimHost`.
+/// Sets (or clears when `max_stack == 0`) a simulated `max_stack` override for `(item_hash, meta_id)` used by `player_inventory_transfer`, `player_ender_chest_transfer`, and `player_give` in `SimHost`.
 pub fn sim_set_item_max_stack(
     s: std.sync.Shared<std.sync.Mutex<SimState>>,
     item_hash: u64,
@@ -1010,19 +1015,19 @@ priv fn sim_player_inv_clamp_max_stack(raw: u32) -> u32 {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn sim_player_inv_max_stack_locked(
+priv fn sim_item_max_stack_lookup_locked(
     st: SimState,
     idx: u64,
     player_id: u32,
     target_slot: u16,
     item_hash: u64,
     meta_id: u32,
-) -> u32 {
+) -> Option<u32> {
     let i: u64 = 0u64
     while i < st.automation.item_max_stacks.len() {
         let (ih, mid, ms): (u64, u32, u32) = st.automation.item_max_stacks[i]
         if ih == item_hash && mid == meta_id && ms > 0u32 {
-            return sim_player_inv_clamp_max_stack(ms)
+            return .Some(sim_player_inv_clamp_max_stack(ms))
         }
         i += 1u64
     }
@@ -1032,7 +1037,7 @@ priv fn sim_player_inv_max_stack_locked(
             && st.item_comp.details_for[j].meta_id == meta_id
             && st.item_comp.details_for[j].details.details.max_stack > 0u32
         {
-            return sim_player_inv_clamp_max_stack(st.item_comp.details_for[j].details.details.max_stack)
+            return .Some(sim_player_inv_clamp_max_stack(st.item_comp.details_for[j].details.details.max_stack))
         }
         j += 1u64
     }
@@ -1042,14 +1047,14 @@ priv fn sim_player_inv_max_stack_locked(
         aux_val: meta_id.to_u64(),
     }
     if sim_known_max_stack_locked(st, idx, player_id, target_slot, probe) is .Some(ms) {
-        return sim_player_inv_clamp_max_stack(ms)
+        return .Some(sim_player_inv_clamp_max_stack(ms))
     }
     if meta_id != 0u32 {
         let k: u64 = 0u64
         while k < st.automation.item_max_stacks.len() {
             let (ih, mid, ms): (u64, u32, u32) = st.automation.item_max_stacks[k]
             if ih == item_hash && mid == 0u32 && ms > 0u32 {
-                return sim_player_inv_clamp_max_stack(ms)
+                return .Some(sim_player_inv_clamp_max_stack(ms))
             }
             k += 1u64
         }
@@ -1059,10 +1064,25 @@ priv fn sim_player_inv_max_stack_locked(
                 && st.item_comp.details_for[m].meta_id == 0u32
                 && st.item_comp.details_for[m].details.details.max_stack > 0u32
             {
-                return sim_player_inv_clamp_max_stack(st.item_comp.details_for[m].details.details.max_stack)
+                return .Some(sim_player_inv_clamp_max_stack(st.item_comp.details_for[m].details.details.max_stack))
             }
             m += 1u64
         }
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_player_inv_max_stack_locked(
+    st: SimState,
+    idx: u64,
+    player_id: u32,
+    target_slot: u16,
+    item_hash: u64,
+    meta_id: u32,
+) -> u32 {
+    if sim_item_max_stack_lookup_locked(st, idx, player_id, target_slot, item_hash, meta_id) is .Some(ms) {
+        return ms
     }
     let lim: i64 = st.players[idx].inv_slot_limit
     if lim <= 0i64 {

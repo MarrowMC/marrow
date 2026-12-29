@@ -665,3 +665,46 @@ test "issue_2417_ender_chest_transfer_rejects_ineligible_players" {
         assert WorldRead.player_ender_chest_revision(7u32) == 3u64
     }
 }
+
+test "issue_2419_ender_chest_transfer_honors_item_max_stack" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let _p: ai.EntityId = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let pearl_h: u64 = std.hash.xxh64("minecraft:ender_pearl", 0u64)
+    let sword_h: u64 = std.hash.xxh64("minecraft:iron_sword", 0u64)
+    let empty_ec: [ContainerSlot; 0] = []
+    assert sim_set_player_ender_chest(s, 7u32, empty_ec) == 1u64
+    sim_set_item_max_stack(s, pearl_h, 0u32, 16u32)
+    sim_set_item_max_stack(s, pearl_h, 9u32, 99u32)
+    sim_set_item_max_stack(s, sword_h, 0u32, 1u32)
+
+    provide { SimHost(s) } {
+        // Single-slot preview and commit stop at 16, leaving 24 remaining.
+        assert WorldWrite.player_inventory_transfer(7u32, 0u16, pearl_h, 0u32, 40i64, 0u16, true).moved == 16i64
+        let prev: TransferResult = WorldWrite.player_ender_chest_transfer(7u32, 0u16, pearl_h, 0u32, 40i64, 0u16, true)
+        assert prev.moved == 16i64 && prev.remaining == 24i64 && prev.simulated
+        let com: TransferResult = WorldWrite.player_ender_chest_transfer(7u32, 0u16, pearl_h, 0u32, 40i64, 0u16, false)
+        assert com.moved == 16i64 && com.remaining == 24i64
+        // Merge into an already-full 16-stack moves 0.
+        assert WorldWrite.player_ender_chest_transfer(7u32, 0u16, pearl_h, 0u32, 5i64, 0u16, false).moved == 0i64
+        let slots: [ContainerSlot; 4] = [container_slot_empty(); 4]
+        assert WorldRead.player_ender_chest_slots(7u32, mut slots) == 27u32
+        assert slots[0u64].count == 16u32 && slots[1u64].count == 0u32
+
+        // Reset chest and verify STORAGE_SLOT_ANY splits 40 pearls as 16, 16, 8, then merges 10 -> 16, 16, 16, 2.
+        assert sim_set_player_ender_chest(s, 7u32, empty_ec) == 3u64
+        let any_ins: TransferResult = WorldWrite.player_ender_chest_transfer(7u32, STORAGE_SLOT_ANY, pearl_h, 0u32, 40i64, 0u16, false)
+        assert any_ins.moved == 40i64 && any_ins.remaining == 0i64
+        assert WorldRead.player_ender_chest_slots(7u32, mut slots) == 27u32
+        assert slots[0u64].count == 16u32 && slots[1u64].count == 16u32 && slots[2u64].count == 8u32 && slots[3u64].count == 0u32
+        assert WorldWrite.player_ender_chest_transfer(7u32, STORAGE_SLOT_ANY, pearl_h, 0u32, 10i64, 0u16, false).moved == 10i64
+        assert WorldRead.player_ender_chest_slots(7u32, mut slots) == 27u32
+        assert slots[2u64].count == 16u32 && slots[3u64].count == 2u32
+
+        // Meta-specific override (99) and fallback to meta 0 (16), plus unstackable (1).
+        assert WorldWrite.player_ender_chest_transfer(7u32, 4u16, pearl_h, 9u32, 120i64, 0u16, false).moved == 99i64
+        assert WorldWrite.player_ender_chest_transfer(7u32, 5u16, pearl_h, 5u32, 30i64, 0u16, false).moved == 16i64
+        assert WorldWrite.player_ender_chest_transfer(7u32, 6u16, sword_h, 0u32, 3i64, 0u16, false).moved == 1i64
+        assert WorldWrite.player_ender_chest_transfer(7u32, 6u16, sword_h, 0u32, 1i64, 0u16, false).moved == 0i64
+    }
+}
