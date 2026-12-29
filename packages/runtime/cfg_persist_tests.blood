@@ -1483,3 +1483,111 @@ test "mod_cfg_issue_3770_encode_map_matches_bcfg_set_and_roundtrips" {
         si += 1u64
     }
 }
+test "mod_cfg_issue_3807_reuses_mcfg_across_stable_slot_probes" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Random.Live } {
+        rt_shutdown()
+        defer rt_shutdown()
+
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(f_addr)
+        let sflags: u32 = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, sflags)
+        assert rt_init(f_addr, 0u64) == 0i32
+
+        let mmet: Vec<u8> = pst_default_mmet()
+        let m0: Vec<u8> = manifest.encode_mcfg_v1([manifest.McfgModEntry { mod_id: "mod_a", keys: ["hud"] }])
+        let m1: Vec<u8> = manifest.encode_mcfg_v1([manifest.McfgModEntry { mod_id: "mod_b", keys: ["zoom"] }])
+        let m1_new: Vec<u8> = manifest.encode_mcfg_v1([manifest.McfgModEntry { mod_id: "mod_b", keys: ["fov"] }])
+        let m2: Vec<u8> = manifest.encode_mcfg_v1([manifest.McfgModEntry { mod_id: "mod_c", keys: ["mute"] }])
+        let empty: [u8; 0] = []
+
+        let e0: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "mod_a", caps_mask: 0u64, hooks_mask: 0u64 }]
+        let e1: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "mod_b", caps_mask: 0u64, hooks_mask: 0u64 }]
+        let e2: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "mod_c", caps_mask: 0u64, hooks_mask: 0u64 }]
+        let e3: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "mod_d", caps_mask: 0u64, hooks_mask: 0u64 }]
+
+        let c0: Vec<u8> = pst_build_clot_with_mcfg(e0, 2u8, mmet.view_of(), 0u32, "", m0.view_of())
+        let c1: Vec<u8> = pst_build_clot_with_mcfg(e1, 2u8, mmet.view_of(), 0u32, "", m1.view_of())
+        let c1_new: Vec<u8> = pst_build_clot_with_mcfg(e1, 2u8, mmet.view_of(), 0u32, "", m1_new.view_of())
+        let c2: Vec<u8> = pst_build_clot_with_mcfg(e2, 2u8, mmet.view_of(), 0u32, "", m2.view_of())
+        let c3: Vec<u8> = pst_build_clot_with_mcfg(e3, 2u8, mmet.view_of(), 0u32, "", empty)
+
+        let a0: u64 = test_alloc_copy(c0.view_of()); defer RtC.mrt_free(a0)
+        let a1: u64 = test_alloc_copy(c1.view_of()); defer RtC.mrt_free(a1)
+        let a1n: u64 = test_alloc_copy(c1_new.view_of()); defer RtC.mrt_free(a1n)
+        let a2: u64 = test_alloc_copy(c2.view_of()); defer RtC.mrt_free(a2)
+        let a3: u64 = test_alloc_copy(c3.view_of()); defer RtC.mrt_free(a3)
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        let core: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        set_clot_slot(mut core, 0u32, a0, c0.len())
+        set_clot_slot(mut core, 1u32, a1, c1.len())
+        set_clot_slot(mut core, 2u32, a2, c2.len())
+        set_clot_slot(mut core, 3u32, a3, c3.len())
+
+        let base_syncs: u64 = {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            let n: u64 = sl[0u64].mod_cfg.mcfg_sync_count
+            rt_box_put<HostBridge>(bh, move bx)
+            n
+        }
+
+        // 4 successive candidate slot probes (including data-only slot 3 with no MCFG/bmod) sync MCFG once.
+        let s: u32 = 0u32
+        while s < 4u32 {
+            let _ = find_free_clot_bmod_base_slot_from(core, s, BUILTIN_MOD_COUNT)
+            s += 1u32
+        }
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert sl[0u64].mod_cfg.mcfg_sync_count == base_syncs + 1u64
+            assert sl[0u64].mod_cfg.client_cfg_keys.contains_str("mod_a.hud")
+            assert sl[0u64].mod_cfg.client_cfg_keys.contains_str("mod_b.zoom")
+            assert sl[0u64].mod_cfg.client_cfg_keys.contains_str("mod_c.mute")
+            // Seed a server_overlay key matching a declared client key; cached probe still prunes it.
+            sl[0u64].mod_cfg.server_overlay.insert("mod_a.hud", "spoof")
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        let _ = find_free_clot_bmod_base_slot_from(core, 0u32, BUILTIN_MOD_COUNT)
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert sl[0u64].mod_cfg.mcfg_sync_count == base_syncs + 1u64
+            assert !sl[0u64].mod_cfg.server_overlay.contains_str("mod_a.hud")
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+
+        // Same-slot replacement invalidates and re-syncs once.
+        set_clot_slot(mut core, 1u32, a1n, c1_new.len())
+        let _ = find_free_clot_bmod_base_slot_from(core, 1u32, BUILTIN_MOD_COUNT)
+        let _ = find_free_clot_bmod_base_slot_from(core, 2u32, BUILTIN_MOD_COUNT)
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert sl[0u64].mod_cfg.mcfg_sync_count == base_syncs + 2u64
+            assert !sl[0u64].mod_cfg.client_cfg_keys.contains_str("mod_b.zoom")
+            assert sl[0u64].mod_cfg.client_cfg_keys.contains_str("mod_b.fov")
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+
+        // Unmount via ps_set_clot_slot_raw (pack swap path) also invalidates and removes mod_c.
+        ps_set_clot_slot_raw(mut core, 2u32, 0u64, 0u64, 0u64, "")
+        let _ = find_free_clot_bmod_base_slot_from(core, 0u32, BUILTIN_MOD_COUNT)
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert sl[0u64].mod_cfg.mcfg_sync_count == base_syncs + 3u64
+            assert !sl[0u64].mod_cfg.client_cfg_keys.contains_str("mod_c.mute")
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+
+        // Clear synthetic slots before returning core so rt_shutdown never touches freed buffers.
+        set_clot_slot(mut core, 0u32, 0u64, 0u64)
+        set_clot_slot(mut core, 1u32, 0u64, 0u64)
+        set_clot_slot(mut core, 3u32, 0u64, 0u64)
+        rt_slot_put<RuntimeCore>(ch, move core)
+    }
+}

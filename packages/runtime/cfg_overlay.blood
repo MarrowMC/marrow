@@ -434,7 +434,19 @@ pub fn rt_sync_clot_mcfg(core: RuntimeCore, mut b: HostBridge) needs { sys.SysC 
     }
     b.mod_cfg.client_cfg_keys = move next_keys
     b.mod_cfg.client_cfg_mods = move next_mods
+    b.mod_cfg.mcfg_synced_rev = core.clot_mount_rev
+    b.mod_cfg.mcfg_sync_count = std.u64.saturating_add(b.mod_cfg.mcfg_sync_count, 1u64)
     rt_cfg_prune_client_keys_from_overlay(mut b.mod_cfg)
+}
+
+/// Calls `rt_sync_clot_mcfg` only when `core.clot_mount_rev` has changed since the last sync.
+/// Always prunes declared `client_config` keys from `b.mod_cfg.server_overlay`.
+priv fn rt_sync_clot_mcfg_if_changed(core: RuntimeCore, mut b: HostBridge) needs { sys.SysC } {
+    if core.clot_mount_rev != 0u64 && b.mod_cfg.mcfg_synced_rev == core.clot_mount_rev {
+        rt_cfg_prune_client_keys_from_overlay(mut b.mod_cfg)
+        return
+    }
+    rt_sync_clot_mcfg(core, mut b)
 }
 
 /// Reads `key` using `server_overlay` -> `b.config` -> `fallback` precedence.
@@ -556,6 +568,7 @@ pub fn rt_mod_cfg_reset_for_pack_swap(mut b: HostBridge) {
     b.mod_cfg.local_mod_ids.clear()
     b.mod_cfg.client_cfg_keys.clear()
     b.mod_cfg.client_cfg_mods.clear()
+    b.mod_cfg.mcfg_synced_rev = 0u64
     b.mod_cfg.remote_session = false
     b.mod_cfg.remote_cfg_dir = ""
     b.mod_cfg.any_dirty = false

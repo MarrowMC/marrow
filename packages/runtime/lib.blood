@@ -2176,7 +2176,7 @@ priv fn find_free_clot_bmod_base_slot_from(
         let b_sl7: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx7)
         if !core.pack_swap_staging {
             rt_sync_clot_mcat(core, mut b_sl7[0u64])
-            rt_sync_clot_mcfg(core, mut b_sl7[0u64])
+            rt_sync_clot_mcfg_if_changed(core, mut b_sl7[0u64])
             rt_sync_clot_mcmd(core, mut b_sl7[0u64])
         }
         let f: Option<u32> = loader_find_free_slot_run_from(core.loader, b_sl7[0u64], run_len, start_hint)
@@ -9344,6 +9344,7 @@ priv fn set_clot_slot_with_gen(
     core.clot_addrs[idx] = addr
     core.clot_lens[idx] = len
     core.clot_gens[idx] = gen
+    core.clot_mount_rev = if core.clot_mount_rev == std.u64.MAX { 1u64 } else { core.clot_mount_rev + 1u64 }
     if slot == 0u32 {
         core.clot_slot = 0u32
         core.clot_addr = addr
@@ -9357,6 +9358,7 @@ priv fn set_clot_slot_with_gen(
         b_sl50[0u64].clot_addrs[idx] = addr
         b_sl50[0u64].clot_lens[idx] = len
         b_sl50[0u64].clot_gens[idx] = gen
+        b_sl50[0u64].mod_cfg.mcfg_synced_rev = 0u64
         if slot == 0u32 {
             b_sl50[0u64].clot_addr = addr
             b_sl50[0u64].clot_len = len
@@ -12136,6 +12138,7 @@ priv fn rt_init_with_loader_dyn(frame_addr: u64, gl_loader: u64) -> i32 needs {
         b_init_sl[0u64].sim.chunk_gens.clear()
         b_init_sl[0u64].sim.chunk_next_gen = 0u32
         b_init_sl[0u64].sim.evicting_chunks.clear()
+        b_init_sl[0u64].mod_cfg.mcfg_synced_rev = 0u64
         rt_box_put<HostBridge>(init_bh, move b_init_bx)
     }
     sync_bridge_for_bmod_init(core_sl56[0u64])

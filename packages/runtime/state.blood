@@ -1930,6 +1930,8 @@ pub struct RuntimeCore {
     pub clot_lens: Vec<u64>
     /// Active `msys_mmap_gen` generations across slots `0..1023` (`0` when unmounted or synthetic).
     pub clot_gens: Vec<u64>
+    /// Monotonic revision bumped whenever any `.clot` slot is mounted, replaced, or unmounted (`>= 1`).
+    priv clot_mount_rev: u64
     /// Elapsed `.clot` mount + verify time in microseconds.
     pub clot_mmap_us: u64
     /// Elapsed `marrow_init` time in microseconds (`>= 1` after init).
@@ -4138,6 +4140,7 @@ pub fn RuntimeCore.new() -> RuntimeCore {
         clot_addrs: rt_clot_vec_new(),
         clot_lens: rt_clot_vec_new(),
         clot_gens: rt_clot_vec_new(),
+        clot_mount_rev: 1u64,
         clot_mmap_us: 0u64,
         boot_us: 0u64,
         mc_version: wire.MC_26_4_1,
@@ -11235,6 +11238,10 @@ pub struct ModCfgStore {
     pub host_gen_dirty: bool
     /// Lazily populated `mod_id -> buckets` index once `buckets.len() > MOD_CFG_INDEX_THRESHOLD`.
     priv bucket_index: Map<str, u64>
+    /// `RuntimeCore.clot_mount_rev` last published by `rt_sync_clot_mcfg` (`0` = unsynced).
+    priv mcfg_synced_rev: u64
+    /// Number of full `rt_sync_clot_mcfg` merges executed on this store.
+    priv mcfg_sync_count: u64
 }
 
 /// Creates an empty `ModCfgStore`.
@@ -11253,6 +11260,8 @@ pub fn ModCfgStore.new() -> ModCfgStore {
         remote_cfg_dir: "",
         host_gen_dirty: false,
         bucket_index: Map.new<str, u64>(),
+        mcfg_synced_rev: 0u64,
+        mcfg_sync_count: 0u64,
     }
 }
 
@@ -12232,6 +12241,7 @@ pub fn mod_cfg_reset_session(mut b: HostBridge) {
     b.mod_cfg.local_mod_ids.clear()
     b.mod_cfg.client_cfg_keys.clear()
     b.mod_cfg.client_cfg_mods.clear()
+    b.mod_cfg.mcfg_synced_rev = 0u64
     b.mod_cfg.remote_session = false
     b.mod_cfg.remote_cfg_dir = ""
     b.mod_cfg.any_dirty = false
