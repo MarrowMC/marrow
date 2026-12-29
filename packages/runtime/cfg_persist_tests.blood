@@ -1212,3 +1212,70 @@ test "marrow.ctl.cfg.get_bool parses bcfg booleans, respects overlay/client_conf
         assert sp_call_c_set_config(0u64, "marrow.ctl.cfg.get_bool", "quartzelv.other") == CTL_CFG_BOOL_FALSE
     }
 }
+
+priv fn cpt_make_split_session(game_dir: str, remote_dir: str) -> HostBridge {
+    let b: HostBridge = HostBridge.new()
+    b.game_dir = game_dir.clone()
+    b.mod_cfg.remote_session = true
+    b.mod_cfg.remote_cfg_dir = remote_dir.clone()
+    let _s: bool = b.mod_cfg.server_mod_ids.insert("skyhold")
+    let _l: bool = b.mod_cfg.local_mod_ids.insert("skyhold")
+    let _c: bool = b.mod_cfg.client_cfg_mods.insert("skyhold")
+    b.mod_cfg.client_cfg_keys.insert("skyhold.hud", true)
+    b.mod_cfg.client_cfg_keys.insert("skyhold.zoom", true)
+    b
+}
+
+test "mod_cfg_issue_3531_split_scopes_do_not_evict_remote_entries" {
+    provide { sys.SysC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let dir: str = test_temp_subdir("rt-cfg-3531")
+        lt_rm_tree_quiet(dir)
+        defer lt_rm_tree_quiet(dir)
+        let local_cfg: str = path_join(dir, "config")
+        let rcfg: str = path_join(dir, "remote")
+        std.sys.Fs.make_dir_all(local_cfg)?
+        std.sys.Fs.make_dir_all(rcfg)?
+        let local_file: str = path_join(local_cfg, "skyhold.bcfg")
+        let remote_file: str = path_join(rcfg, "skyhold.bcfg")
+
+        let count: u64 = 1022u64
+        while count <= 1024u64 {
+            std.sys.Fs.write_atomic(local_file, "hud = green\nzoom = 2\n")?
+            let entries: Map<str, str> = Map.new<str, str>()
+            let i: u64 = 0u64
+            while i < count {
+                entries.insert("region$i", "old")
+                i += 1u64
+            }
+            std.sys.Fs.write_atomic(remote_file, mod_cfg_encode_map("skyhold", entries))?
+
+            let b: HostBridge = cpt_make_split_session(dir, rcfg)
+            let loaded: u32 = load_mod_bcfg(dir, "skyhold", mut b)
+            assert loaded == (count + 2u64).to_u32()
+            assert rt_cfg_lookup_with_overlay(b, "skyhold.hud", "-") == "green"
+            assert mod_cfg_record_set(mut b.mod_cfg, "skyhold", "region0", "new")
+            if count == 1024u64 {
+                // 1,025th remote entry is rejected, while existing remote & client entries stay intact.
+                assert !mod_cfg_record_set(mut b.mod_cfg, "skyhold", "region_overflow", "x")
+            }
+            let saved: ModCfgFlushOutcome = mod_cfg_flush_bucket(dir, mut b.mod_cfg, 0u64, false, true)
+            assert saved.ok && saved.written == 1u32
+            let .Some(doc) = mod_cfg_read_doc(remote_file) else { assert false; return }
+            assert doc.entries.len() == count
+            assert doc.get("region0") == .Some("new")
+            let last_idx: u64 = count - 1u64
+            assert doc.get("region$last_idx") == .Some("old")
+            assert doc.get("hud") is .None
+            count += 1u64
+        }
+
+        // Unloaded bucket adding a 1,025th remote key fails closed and leaves the 1,024-entry file intact.
+        let before_raw: Vec<u8> = std.sys.Fs.read(remote_file)?
+        let bu: HostBridge = cpt_make_split_session(dir, rcfg)
+        assert mod_cfg_record_set(mut bu.mod_cfg, "skyhold", "region_extra", "new")
+        let fail_out: ModCfgFlushOutcome = mod_cfg_flush_bucket(dir, mut bu.mod_cfg, 0u64, false, true)
+        assert !fail_out.ok && fail_out.written == 0u32
+        let after_raw: Vec<u8> = std.sys.Fs.read(remote_file)?
+        assert std.bytes.eq(before_raw.view_of(), after_raw.view_of())
+    }
+}

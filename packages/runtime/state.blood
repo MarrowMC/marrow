@@ -11083,6 +11083,8 @@ pub struct ModCfgBucket {
     pub loaded: bool
     /// Monotonic nanosecond timestamp of the last explicit `Save.cfg_flush` I/O attempt (`0` if never).
     pub last_flush_ns: u64
+    /// `true` when a split-remote `.bcfg` on disk exceeded `MOD_CFG_MAX_ENTRIES_PER_MOD` on load.
+    priv remote_truncated: bool
 }
 
 /// Per-mod persistent configuration store backing `Save.cfg_set` and `Save.cfg_get`.
@@ -11247,6 +11249,7 @@ priv fn mod_cfg_find_or_add_bucket(mut store: ModCfgStore, mod_id: str) -> Optio
         remote_dirty: false,
         loaded: false,
         last_flush_ns: 0u64,
+        remote_truncated: false,
     })
     .Some(idx)
 }
@@ -11305,14 +11308,18 @@ pub fn mod_cfg_record_set(mut store: ModCfgStore, mod_id: str, subkey: str, val:
     let .Some(idx) = mod_cfg_find_or_add_bucket(mut store, mod_id) else {
         return false
     }
+    let is_client: bool = rt_cfg_is_declared_client_subkey(store, mod_id, subkey)
     if store.buckets[idx].entries.get_view(subkey) is .Some(cur) {
         if cur == val {
             return true
         }
     } else if store.buckets[idx].entries.len() >= MOD_CFG_MAX_ENTRIES_PER_MOD {
-        return false
+        if !rt_cfg_is_split_remote_mod(store, mod_id)
+            || mod_cfg_bucket_scope_count(store, idx, mod_id, is_client) >= MOD_CFG_MAX_ENTRIES_PER_MOD
+        {
+            return false
+        }
     }
-    let is_client: bool = rt_cfg_is_declared_client_subkey(store, mod_id, subkey)
     store.buckets[idx].entries.insert(subkey.clone(), val.clone())
     if is_client {
         store.buckets[idx].client_dirty = true
@@ -11387,6 +11394,19 @@ priv fn mod_cfg_read_doc_for_merge(path: str) -> ModCfgReadStatus needs { std.sy
     .Ok(bcfg.parse(txt))
 }
 
+priv fn mod_cfg_bucket_scope_count(store: ModCfgStore, idx: u64, mod_id: str, want_client: bool) -> u64 {
+    let keys: [str] = store.buckets[idx].entries.keys_view()
+    let count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < keys.len() {
+        if rt_cfg_is_declared_client_subkey(store, mod_id, keys[i]) == want_client {
+            count += 1u64
+        }
+        i += 1u64
+    }
+    count
+}
+
 priv fn mod_cfg_apply_doc_entries(
     mut b: HostBridge,
     idx: u64,
@@ -11395,6 +11415,11 @@ priv fn mod_cfg_apply_doc_entries(
     filter_mode: u8,
 ) -> u32 {
     let applied: u32 = 0u32
+    let scope_count: u64 = if filter_mode == MOD_CFG_FILTER_ALL {
+        b.mod_cfg.buckets[idx].entries.len()
+    } else {
+        mod_cfg_bucket_scope_count(b.mod_cfg, idx, mod_id, filter_mode == MOD_CFG_FILTER_CLIENT_ONLY)
+    }
     let i: u64 = 0u64
     while i < doc.entries.len() {
         let k: str = doc.entries[i].key.clone()
@@ -11408,16 +11433,19 @@ priv fn mod_cfg_apply_doc_entries(
             if filter_mode == MOD_CFG_FILTER_CLIENT_ONLY { is_cli } else { !is_cli }
         }
         if scope_ok && !skip_ephem && is_valid_mod_cfg_key(k) && is_valid_mod_cfg_val(v) {
-            if !b.mod_cfg.buckets[idx].entries.contains(k)
-                && b.mod_cfg.buckets[idx].entries.len() < MOD_CFG_MAX_ENTRIES_PER_MOD
-            {
+            if !b.mod_cfg.buckets[idx].entries.contains(k) {
                 let scoped: str = "${mod_id}.${k}"
                 if !rt_is_shared_ephemeral_ui_cfg_key(scoped) && !rt_is_shared_ephemeral_ui_cfg_key(k) {
-                    if !b.mod_cfg.host_overrides.contains(scoped) {
-                        b.config.insert(move scoped, v.clone())
+                    if scope_count < MOD_CFG_MAX_ENTRIES_PER_MOD {
+                        if !b.mod_cfg.host_overrides.contains(scoped) {
+                            b.config.insert(move scoped, v.clone())
+                        }
+                        b.mod_cfg.buckets[idx].entries.insert(move k, move v)
+                        scope_count += 1u64
+                        applied += 1u32
+                    } else if filter_mode == MOD_CFG_FILTER_NON_CLIENT_ONLY {
+                        b.mod_cfg.buckets[idx].remote_truncated = true
                     }
-                    b.mod_cfg.buckets[idx].entries.insert(move k, move v)
-                    applied += 1u32
                 }
             }
         }
@@ -11701,7 +11729,11 @@ priv fn mod_cfg_flush_split_remote_bucket(
         let remote_dir: str = store.remote_cfg_dir.clone()
         let remote_path: str = path_join(remote_dir, "${mod_id}.bcfg")
         let rmap: Map<str, str> = Map.new<str, str>()
-        if !store.buckets[idx].loaded {
+        let remote_overflow: bool = store.buckets[idx].remote_truncated
+        if remote_overflow {
+            ok = false
+        }
+        if !remote_overflow && !store.buckets[idx].loaded {
             if mod_cfg_read_doc(remote_path) is .Some(prev_doc) {
                 let pi: u64 = 0u64
                 while pi < prev_doc.entries.len() {
@@ -11714,33 +11746,42 @@ priv fn mod_cfg_flush_split_remote_bucket(
                         && !rt_is_shared_ephemeral_ui_cfg_key(scoped)
                         && is_valid_mod_cfg_key(pk)
                         && is_valid_mod_cfg_val(pv)
-                        && rmap.len() < MOD_CFG_MAX_ENTRIES_PER_MOD
                     {
-                        rmap.insert(move pk, move pv)
+                        if rmap.contains(pk) || rmap.len() < MOD_CFG_MAX_ENTRIES_PER_MOD {
+                            rmap.insert(move pk, move pv)
+                        } else {
+                            ok = false
+                            remote_overflow = true
+                        }
                     }
                     pi += 1u64
                 }
             }
         }
-        let keys: [str] = store.buckets[idx].entries.keys_view()
-        let vals: [str] = store.buckets[idx].entries.values_view()
-        let ki: u64 = 0u64
-        while ki < keys.len() {
-            if !rt_cfg_is_declared_client_subkey(store, mod_id, keys[ki]) {
-                if rmap.contains(keys[ki]) || rmap.len() < MOD_CFG_MAX_ENTRIES_PER_MOD {
-                    rmap.insert(keys[ki].clone(), vals[ki].clone())
-                } else {
-                    ok = false
+        if !remote_overflow {
+            let keys: [str] = store.buckets[idx].entries.keys_view()
+            let vals: [str] = store.buckets[idx].entries.values_view()
+            let ki: u64 = 0u64
+            while ki < keys.len() {
+                if !rt_cfg_is_declared_client_subkey(store, mod_id, keys[ki]) {
+                    if rmap.contains(keys[ki]) || rmap.len() < MOD_CFG_MAX_ENTRIES_PER_MOD {
+                        rmap.insert(keys[ki].clone(), vals[ki].clone())
+                    } else {
+                        ok = false
+                        remote_overflow = true
+                    }
                 }
+                ki += 1u64
             }
-            ki += 1u64
         }
-        let remote_exists: bool = if rmap.len() == 0u64 {
+        let remote_exists: bool = if remote_overflow {
+            false
+        } else if rmap.len() == 0u64 {
             try { std.sys.Fs.exists(remote_path)? } catch { std.sys.IoError { .. } => false }
         } else {
             true
         }
-        if rmap.len() > 0u64 || remote_exists {
+        if !remote_overflow && (rmap.len() > 0u64 || remote_exists) {
             let encoded: str = mod_cfg_encode_map(mod_id, rmap)
             let (did_write, retry): (bool, bool) = mod_cfg_write_encoded(remote_dir, remote_path, encoded)
             if did_write {
