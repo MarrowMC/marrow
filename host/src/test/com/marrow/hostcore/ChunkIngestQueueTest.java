@@ -136,11 +136,87 @@ public final class ChunkIngestQueueTest {
         check(oq.pendingSectionCount() == 2 && oq.overflowedSections() == 2, "2978: 2 queued, 2 overflowed");
         check(!oq.enqueueColumnLoad(0, 4, 4, 0, 3), "2978: repeat still reports overflow");
     }
+    private static void testDeferredRefillSinglePassAndOrdering(OffHeapRegion ring) {
+        ChunkIngestQueue.FlaggedSectionWriter writer = uniformWriter();
+
+        // 1. Refilling 22 slots out of 4,096 deferred columns inspects each deferred column at most once.
+        ChunkIngestBridge.resetRing(ring);
+        ChunkIngestQueue q = ChunkIngestQueue.forMirrorBudget(64 * 24);
+        for (int x = 0; x < 64; x++) {
+            check(q.enqueueColumnLoad(0, x, 0, -4, 19), "2974: init");
+        }
+        check(q.drainFlagged(ring, 4096, 64 * 24, List.of(), null, writer) == 64 * 24, "2974: fill");
+        for (int x = 64; x < 64 + 4096; x++) {
+            check(q.enqueueColumnLoad(0, x, 0, -4, 19), "2974: defer load");
+        }
+        while (!q.isIdle()) {
+            check(q.drainFlagged(ring, 4096, 131_072, List.of(), null, writer) == 0, "2974: defer");
+        }
+        ChunkIngestBridge.resetRing(ring);
+        for (int x = 0; x < 22; x++) {
+            q.enqueueColumnUnload(0, x, 0);
+        }
+        int[] calls = { 0 };
+        ChunkIngestQueue.ForcedColumnPredicate countPred = (d, cx, cz) -> {
+            calls[0]++;
+            return false;
+        };
+        java.util.ArrayList<Integer> admittedOrder = new java.util.ArrayList<>();
+        int rec = q.drainFlagged(ring, 4096, 512, List.of(new ChunkIngestQueue.Anchor(0, 0, 0)), countPred,
+            (r, d, sx, sy, sz, gen, pe, extra) -> {
+                if (sy == -4) {
+                    admittedOrder.add(sx);
+                }
+                return writer.write(r, d, sx, sy, sz, gen, pe, extra);
+            });
+        check(rec == 534 && q.evictedColumns() == 0 && q.pendingSectionCount() == 16, "2974: rec=" + rec);
+        check(calls[0] == 4096, "2974: expected 4096 forced checks, got " + calls[0]);
+        check(admittedOrder.size() == 22, "2974: 22 columns admitted");
+        for (int i = 0; i < 22; i++) {
+            check(admittedOrder.get(i) == 64 + i, "2974: nearest order at " + i + " got " + admittedOrder.get(i));
+        }
+
+        // 2. Forced precedence, stable insertion-order ties, mixed heights, and unload-before-load.
+        ChunkIngestBridge.resetRing(ring);
+        ChunkIngestQueue mq = new ChunkIngestQueue(256, 64, 6);
+        check(mq.enqueueColumnLoad(0, 0, 0, 0, 5), "2974: fill 6");
+        check(mq.drainFlagged(ring, 64, 6, List.of(), null, writer) == 6, "2974: drain 6");
+        // Enqueue 4 deferred columns: tie at dist^2=100 (x=10 then x=-10), far forced (x=500, h=2), closer (x=2, h=1).
+        check(mq.enqueueColumnLoad(0, 10, 0, 0, 1), "2974: tie A");
+        check(mq.enqueueColumnLoad(0, -10, 0, 0, 1), "2974: tie B");
+        check(mq.enqueueColumnLoad(0, 500, 0, 0, 1), "2974: forced");
+        check(mq.enqueueColumnLoad(0, 2, 0, 0, 0), "2974: close h=1");
+        check(mq.drainFlagged(ring, 64, 64, List.of(), null, writer) == 0, "2974: defer all 4");
+        ChunkIngestBridge.resetRing(ring);
+        mq.enqueueColumnUnload(0, 0, 0);
+        java.util.ArrayList<Integer> order = new java.util.ArrayList<>();
+        boolean[] unloadFirst = { true };
+        int[] endFlags = { 0 };
+        int mw = mq.drainFlagged(ring, 64, 5, List.of(new ChunkIngestQueue.Anchor(0, 0, 0)),
+            (d, cx, cz) -> cx == 500,
+            (r, d, sx, sy, sz, gen, pe, extra) -> {
+                if (mq.pendingUnloadCount() != 0) {
+                    unloadFirst[0] = false;
+                }
+                if (sy == 0) {
+                    order.add(sx);
+                }
+                if ((extra & ChunkIngestBridge.FLAG_COLUMN_END) != 0) {
+                    endFlags[0]++;
+                }
+                return writer.write(r, d, sx, sy, sz, gen, pe, extra);
+            });
+        // 1 unload + 2 (x=500) + 1 (x=2) + 2 (x=10) = 6 records; x=-10 stays deferred (budget 6, only 1 left).
+        check(mw == 6 && unloadFirst[0] && endFlags[0] == 3, "2974: mw=" + mw + " ends=" + endFlags[0]);
+        check(order.equals(List.of(500, 2, 10)), "2974: order=" + order);
+        check(mq.deferredColumnCount() == 1, "2974: tie B stays deferred");
+    }
     public static void main(String[] args) {
         HostSuite.expectHostErrors();
         OffHeapRegion ring = ChunkIngestBridge.allocateRing(new FfmNativeBackend());
         testUnloadSkipsAndStopsEarlyOnPendingCount(ring);
         testDuplicateColumnLoadFastPath(ring);
+        testDeferredRefillSinglePassAndOrdering(ring);
         System.out.println("ChunkIngestQueueTest: OK");
     }
 }

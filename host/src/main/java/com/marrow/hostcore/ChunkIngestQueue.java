@@ -1,8 +1,10 @@
 package com.marrow.hostcore;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -679,6 +681,119 @@ public final class ChunkIngestQueue {
         return victims;
     }
 
+    /**
+     * Bounded worst-at-root binary heap used by {@link #reconcileDeferredLocked} to pick the
+     * highest-priority deferred columns covering {@code maxSections} in a single pass.
+     */
+    private static final class DeferredCandidateHeap {
+        ColumnKey[] cols;
+        long[] dist;
+        int[] order;
+        int[] secs;
+        boolean[] forced;
+        int size;
+        long totalSecs;
+
+        DeferredCandidateHeap(int initialCap) {
+            int cap = Math.max(1, initialCap);
+            this.cols = new ColumnKey[cap];
+            this.dist = new long[cap];
+            this.order = new int[cap];
+            this.secs = new int[cap];
+            this.forced = new boolean[cap];
+        }
+
+        /** Returns {@code true} when candidate A ranks strictly worse (later) than candidate B. */
+        static boolean isWorse(boolean fA, long dA, int oA, boolean fB, long dB, int oB) {
+            if (fA != fB) {
+                return !fA;
+            }
+            if (dA != dB) {
+                return dA > dB;
+            }
+            return oA > oB;
+        }
+
+        void offer(ColumnKey col, boolean f, long d, int o, int s, int maxSections) {
+            if (size == cols.length) {
+                int next = cols.length * 2;
+                cols = Arrays.copyOf(cols, next);
+                dist = Arrays.copyOf(dist, next);
+                order = Arrays.copyOf(order, next);
+                secs = Arrays.copyOf(secs, next);
+                forced = Arrays.copyOf(forced, next);
+            }
+            int idx = size++;
+            cols[idx] = col;
+            forced[idx] = f;
+            dist[idx] = d;
+            order[idx] = o;
+            secs[idx] = s;
+            totalSecs += s;
+            siftUp(idx);
+            while (size > 0 && totalSecs - secs[0] >= maxSections) {
+                totalSecs -= secs[0];
+                int last = --size;
+                if (last > 0) {
+                    cols[0] = cols[last];
+                    forced[0] = forced[last];
+                    dist[0] = dist[last];
+                    order[0] = order[last];
+                    secs[0] = secs[last];
+                    cols[last] = null;
+                    siftDown(0, size);
+                } else {
+                    cols[0] = null;
+                }
+            }
+        }
+
+        void sortBestFirst() {
+            for (int end = size - 1; end > 0; end--) {
+                swap(0, end);
+                siftDown(0, end);
+            }
+        }
+
+        private void siftUp(int idx) {
+            while (idx > 0) {
+                int parent = (idx - 1) >>> 1;
+                if (!isWorse(forced[idx], dist[idx], order[idx], forced[parent], dist[parent], order[parent])) {
+                    break;
+                }
+                swap(idx, parent);
+                idx = parent;
+            }
+        }
+
+        private void siftDown(int idx, int limit) {
+            while (true) {
+                int left = (idx << 1) + 1;
+                if (left >= limit) {
+                    break;
+                }
+                int right = left + 1;
+                int worst = left;
+                if (right < limit
+                    && isWorse(forced[right], dist[right], order[right], forced[left], dist[left], order[left])) {
+                    worst = right;
+                }
+                if (!isWorse(forced[worst], dist[worst], order[worst], forced[idx], dist[idx], order[idx])) {
+                    break;
+                }
+                swap(idx, worst);
+                idx = worst;
+            }
+        }
+
+        private void swap(int a, int b) {
+            ColumnKey tc = cols[a]; cols[a] = cols[b]; cols[b] = tc;
+            long td = dist[a]; dist[a] = dist[b]; dist[b] = td;
+            int to = order[a]; order[a] = order[b]; order[b] = to;
+            int ts = secs[a]; secs[a] = secs[b]; secs[b] = ts;
+            boolean tf = forced[a]; forced[a] = forced[b]; forced[b] = tf;
+        }
+    }
     private void reconcileDeferredLocked(
         int[] anchorDim,
         int[] anchorX,
@@ -691,66 +806,87 @@ public final class ChunkIngestQueue {
             || pendingPriority.size() >= maxSections) {
             return;
         }
-        HashSet<ColumnKey> seenNew = new HashSet<>();
         long inFlightNewSecs = 0L;
-        for (SectionKey sk : pendingPriority) {
-            ColumnKey ck = new ColumnKey(sk.dim(), sk.sx(), sk.sz());
-            if (!emittedColumns.containsKey(ck) && seenNew.add(ck)) {
-                Long r = loadedColumns.get(ck);
-                if (r != null) {
-                    inFlightNewSecs += sectionCount(r);
-                }
-            }
-        }
-        for (SectionKey sk : pendingLoads) {
-            ColumnKey ck = new ColumnKey(sk.dim(), sk.sx(), sk.sz());
-            if (!emittedColumns.containsKey(ck) && seenNew.add(ck)) {
-                Long r = loadedColumns.get(ck);
-                if (r != null) {
-                    inFlightNewSecs += sectionCount(r);
+        if (!pendingPerColumn.isEmpty()) {
+            for (ColumnKey ck : pendingPerColumn.keySet()) {
+                if (!emittedColumns.containsKey(ck)) {
+                    Long r = loadedColumns.get(ck);
+                    if (r != null) {
+                        inFlightNewSecs += sectionCount(r);
+                    }
                 }
             }
         }
         final long priorInFlight = inFlightNewSecs;
         int admittedSecs = 0;
-        while (!deferredColumns.isEmpty() && admittedSecs < maxSections) {
-            ColumnKey best = null;
-            boolean bestForced = false;
-            long bestDist = Long.MAX_VALUE;
-            if (anchorDim.length == 0 && forced == null) {
-                best = deferredColumns.getFirst();
-            } else {
-                for (ColumnKey cand : deferredColumns) {
-                    boolean candForced = isForcedColumn(forced, cand);
-                    if (bestForced && !candForced) {
-                        continue;
-                    }
-                    if (candForced && !bestForced) {
-                        best = cand;
-                        bestForced = true;
-                        bestDist = columnDistanceSq(cand, anchorDim, anchorX, anchorZ);
-                        if (anchorDim.length == 0 || bestDist == 0L) {
-                            break;
-                        }
-                        continue;
-                    }
-                    if (anchorDim.length == 0) {
-                        if (best == null) {
-                            best = cand;
-                        }
-                        continue;
-                    }
-                    long d = columnDistanceSq(cand, anchorDim, anchorX, anchorZ);
-                    if (best == null || d < bestDist) {
-                        best = cand;
-                        bestDist = d;
-                        if (bestForced && bestDist == 0L) {
-                            break;
-                        }
-                    }
+        if (anchorDim.length == 0 && forced == null) {
+            while (!deferredColumns.isEmpty() && admittedSecs < maxSections) {
+                ColumnKey best = deferredColumns.getFirst();
+                Long range = loadedColumns.get(best);
+                if (range == null) {
+                    deferredColumns.remove(best);
+                    continue;
+                }
+                int dSecs = sectionCount(range);
+                if (dSecs > maxMirrorSections
+                    || (long) pendingPriority.size() + pendingLoads.size() + dSecs > maxPendingSections) {
+                    break;
+                }
+                long projected = (long) emittedSections + inFlightNewSecs + dSecs;
+                if (projected <= maxMirrorSections) {
+                    deferredColumns.remove(best);
+                    queueColumnSectionsLocked(best, range);
+                    inFlightNewSecs += dSecs;
+                    admittedSecs += dSecs;
+                } else {
+                    break;
                 }
             }
-            if (best == null) {
+            return;
+        }
+        int initCap = Math.min(deferredColumns.size(), Math.min(maxSections, 32));
+        DeferredCandidateHeap heap = new DeferredCandidateHeap(initCap);
+        int order = 0;
+        Iterator<ColumnKey> it = deferredColumns.iterator();
+        while (it.hasNext()) {
+            ColumnKey cand = it.next();
+            Long range = loadedColumns.get(cand);
+            if (range == null) {
+                it.remove();
+                continue;
+            }
+            int dSecs = sectionCount(range);
+            boolean candForced = isForcedColumn(forced, cand);
+            boolean full = heap.totalSecs >= maxSections;
+            if (full && heap.forced[0] && !candForced) {
+                order++;
+                continue;
+            }
+            long d = anchorDim.length == 0 ? Long.MAX_VALUE : columnDistanceSq(cand, anchorDim, anchorX, anchorZ);
+            if (!full || !DeferredCandidateHeap.isWorse(
+                candForced, d, order, heap.forced[0], heap.dist[0], heap.order[0]
+            )) {
+                heap.offer(cand, candForced, d, order, dSecs, maxSections);
+                if (heap.totalSecs >= maxSections && heap.forced[0]
+                    && (anchorDim.length == 0 || heap.dist[0] == 0L)) {
+                    break;
+                }
+            }
+            order++;
+        }
+        if (heap.size == 0) {
+            return;
+        }
+        heap.sortBestFirst();
+        boolean hasEvicted = false;
+        boolean bestEvictedForced = false;
+        long bestEvictedDist = Long.MAX_VALUE;
+        for (int i = 0; i < heap.size && admittedSecs < maxSections; i++) {
+            ColumnKey best = heap.cols[i];
+            boolean bestForced = heap.forced[i];
+            long bestDist = heap.dist[i];
+            if (hasEvicted && ((bestEvictedForced && !bestForced)
+                || (bestEvictedForced == bestForced && bestEvictedDist < bestDist))) {
                 break;
             }
             Long range = loadedColumns.get(best);
@@ -758,7 +894,7 @@ public final class ChunkIngestQueue {
                 deferredColumns.remove(best);
                 continue;
             }
-            int dSecs = sectionCount(range);
+            int dSecs = heap.secs[i];
             if (dSecs > maxMirrorSections
                 || (long) pendingPriority.size() + pendingLoads.size() + dSecs > maxPendingSections) {
                 break;
@@ -788,6 +924,16 @@ public final class ChunkIngestQueue {
                         if (vRange != null) {
                             cancelPendingSectionsLocked(v, vRange);
                             deferredColumns.add(v);
+                            boolean vf = isForcedColumn(forced, v);
+                            long vd = anchorDim.length == 0
+                                ? Long.MAX_VALUE
+                                : columnDistanceSq(v, anchorDim, anchorX, anchorZ);
+                            if (!hasEvicted || (vf && !bestEvictedForced)
+                                || (vf == bestEvictedForced && vd < bestEvictedDist)) {
+                                hasEvicted = true;
+                                bestEvictedForced = vf;
+                                bestEvictedDist = vd;
+                            }
                         }
                         pendingUnloads.add(v);
                         evictedColumns++;
