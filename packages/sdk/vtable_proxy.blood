@@ -6213,10 +6213,24 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn biome_at(dim: i32, x: i32, y: i32, z: i32) -> u32 {
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            if !sim_is_chunk_loaded_locked(st, dim, x >> 4i32, z >> 4i32) {
+                return 0u32
+            }
+            let (min_sy, max_sy): (i32, i32) = sim_dim_section_range(st, dim)
+            let sy: i32 = y >> 4i32
+            if sy < min_sy || sy > max_sy {
+                return 0u32
+            }
+            let qx: i32 = x & (~3i32)
+            let qy: i32 = y & (~3i32)
+            let qz: i32 = z & (~3i32)
+            if !sim_block_pos_packable(qx, qy, qz) {
+                return 0u32
+            }
             let .Some(idx) = find_dim_idx(st, dim) else {
                 return 0u32
             }
-            st.dims[idx].biomes.lookup(pack_block_pos(x, y, z)) ?? 0u32
+            st.dims[idx].biomes.lookup(pack_block_pos(qx, qy, qz)) ?? 0u32
         })
     }
     fn redstone_get(dim: i32, x: i32, y: i32, z: i32) -> u8 {

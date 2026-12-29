@@ -324,7 +324,8 @@ test "sdk_v2_ui_kit_primitives_and_gpu_world" {
         st.drag_slots.push(0u32)
         st.drag_slots.push(4u32)
         st.players[0u64].armor = 10.0f32
-        st.dims[0u64].biomes.insert(pack_block_pos(2i32, 64i32, 0i32), 5u32)
+        let _ = st.dims[0u64].loaded_chunks.insert(pack_chunk_pos(0i32, 0i32))
+        st.dims[0u64].biomes.insert(pack_block_pos(0i32, 64i32, 0i32), 5u32)
         st.dims[0u64].redstone.insert(pack_block_pos(2i32, 64i32, 0i32), 11u8)
         st.dims[0u64].lights.insert(pack_block_pos(2i32, 64i32, 0i32), 0xE7u8)
     })

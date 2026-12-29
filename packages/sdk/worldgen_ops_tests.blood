@@ -260,9 +260,10 @@ test "worldgen_ops_set_biome_simhost_parity" {
         assert !WorldWrite.set_biome(-1i32, 0i32, -1i32, 0i32, desert_h)
         assert !WorldWrite.set_biome(-1i32, 0i32, 256i32, 0i32, desert_h)
 
-        // Per-block 26.4.1 write leaves neighboring blocks in the same 4x4x4 cell untouched.
+        // Per-block 26.4.1 write updates the exact cell (observed via biome_climate_at) while
+        // WorldRead.biome_at samples the 4x4x4 quart origin (4, 64, 4).
         assert WorldWrite.set_biome(0i32, 5i32, 64i32, 5i32, desert_h)
-        assert WorldRead.biome_at(0i32, 5i32, 64i32, 5i32) == 2u32
+        assert WorldRead.biome_at(0i32, 5i32, 64i32, 5i32) == 0u32
         assert WorldRead.biome_at(0i32, 4i32, 64i32, 4i32) == 0u32
         assert WorldRead.biome_at(0i32, 6i32, 64i32, 5i32) == 0u32
         let .Some(got_c) = WorldRead.biome_climate_at(0i32, 5i32, 64i32, 5i32) else {
@@ -273,11 +274,8 @@ test "worldgen_ops_set_biome_simhost_parity" {
 
         // Negative chunk coords and build-height boundaries succeed.
         assert WorldWrite.set_biome(0i32, -33i32, -64i32, -1i32, forest_h)
-        assert WorldRead.biome_at(0i32, -33i32, -64i32, -1i32) == 1u32
         assert WorldWrite.set_biome(0i32, -33i32, 319i32, -1i32, desert_h)
-        assert WorldRead.biome_at(0i32, -33i32, 319i32, -1i32) == 2u32
         assert WorldWrite.set_biome(-1i32, 0i32, 255i32, 0i32, forest_h)
-        assert WorldRead.biome_at(-1i32, 0i32, 255i32, 0i32) == 1u32
         // Overwriting back to entry 0 (plains) succeeds.
         assert WorldWrite.set_biome(-1i32, 0i32, 255i32, 0i32, plains_h)
         assert WorldRead.biome_at(-1i32, 0i32, 255i32, 0i32) == 0u32
@@ -731,6 +729,7 @@ test "issue_1695_chunk_biomes_and_dim_worldgen_codec_and_sim_host" {
     let sh: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
     defer std.sync.Shared.release_mutex<SimState>(move sh)
     sim_set_registry_ids(sh, std.hash.xxh64("minecraft:worldgen/biome", 0u64), ["minecraft:plains", "minecraft:desert"])
+    sim_set_chunk_loaded(sh, 0i32, 0i32, 0i32, true)
     sim_set_dimension_worldgen_info(sh, 0i32, info)
     let sample_json: str = "{\"sea_level\":63,\"noise\":{\"min_y\":-64,\"height\":384}}"
     assert sim_set_dimension_worldgen_json(sh, 0i32, DIM_WG_JSON_NOISE_SETTINGS, sample_json)
@@ -933,6 +932,7 @@ test "issue_2243_chunk_biome_batch_and_sim" {
     let sh: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
     defer sim_close(move sh)
     sim_set_registry_ids(sh, std.hash.xxh64("minecraft:worldgen/biome", 0u64), ["minecraft:plains", "minecraft:desert"])
+    sim_set_chunk_loaded(sh, 0i32, 0i32, 0i32, true)
 
     provide { SimHost(sh) } {
         let batch: ChunkBiomeBatch = ChunkBiomeBatch.with_capacity(4096u64)
@@ -1397,6 +1397,7 @@ test "issue_2253_zero_alloc_batch_submit_and_framing" {
             assert TerrainWorker.submit_chunk_section_batch(0i32, 0i32, 0i32, 0u32, mut s1)
             assert TerrainWorker.submit_chunk_biome_batch(0i32, 0i32, 0i32, mut b1)
         }
+        sim_set_chunk_loaded(sh, 0i32, 0i32, 0i32, true)
         assert WorldRead.get_block(0i32, 0i32, 0i32, 0i32) == 7u32
         assert WorldRead.biome_at(0i32, 0i32, 0i32, 0i32) == 1u32
     }
@@ -1569,6 +1570,7 @@ test "issue_2337_sim_noise_biomes_staging_commit_and_discard" {
             // Still uncommitted until stage ends.
             assert WorldRead.biome_at(0i32, 0i32, -16i32, 0i32) == 0u32
             assert sim_finish_gen_stage(s)
+            sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
             assert WorldRead.biome_at(0i32, 0i32, -16i32, 0i32) == 1u32
             assert WorldRead.biome_at(0i32, 0i32, 16i32, 0i32) == 1u32
             assert WorldRead.biome_at(0i32, 15i32, 31i32, 15i32) == 2u32
@@ -1654,6 +1656,51 @@ test "issue_2384_sim_section_writes_do_not_emit_block_changes" {
             assert after_n >= 1u32 && after_n <= 2u32
             assert (evs[0u64].kind_mask & CHUNK_EVENT_BLOCKS) != 0u16
         }
+    }
+}
+
+test "issue_2388_sim_biome_at_matches_mcs1_quart_and_unloaded_zero" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let reg: u64 = std.hash.xxh64("minecraft:worldgen/biome", 0u64)
+    let forest: u64 = std.hash.xxh64("minecraft:forest", 0u64)
+    let desert: u64 = std.hash.xxh64("minecraft:desert", 0u64)
+    sim_set_registry_ids(s, reg, ["minecraft:plains", "minecraft:forest", "minecraft:desert"])
+    sim_set_chunk_loaded(s, 0i32, -1i32, 0i32, true)
+    sim_set_biome_climate(s, 0i32, -3i32, 65i32, 5i32, biome_climate_empty())
+    provide { SimHost(s) } {
+        assert WorldWrite.set_biome(0i32, -4i32, 64i32, 4i32, forest)
+        assert WorldWrite.set_biome(0i32, -3i32, 65i32, 5i32, desert)
+        // Per-block climate read still observes the interior desert edit.
+        let .Some(c) = WorldRead.biome_climate_at(0i32, -3i32, 65i32, 5i32) else { assert false; return }
+        assert c.biome_hash == desert
+        // All 64 positions in the 4x4x4 quart (-4..-1, 64..67, 4..7) return the origin's biome (1 = forest).
+        for dy in 0i32..4i32 {
+            for dz in 0i32..4i32 {
+                for dx in 0i32..4i32 {
+                    assert WorldRead.biome_at(0i32, -4i32 + dx, 64i32 + dy, 4i32 + dz) == 1u32
+                }
+            }
+        }
+        // Matches MCS1 snapshot section 4.
+        let empty: [u8; 0] = []
+        let n: i64 = WorldRead.chunk_snapshot(0i32, -1i32, 0i32, CHUNK_SNAPSHOT_NO_LIGHT, mut empty)
+        assert n > 0i64
+        let raw: Vec<u8> = Vec.filled<u8>(n.to_u64(), 0u8)
+        assert WorldRead.chunk_snapshot(0i32, -1i32, 0i32, CHUNK_SNAPSHOT_NO_LIGHT, mut raw.view_of_mut()) == n
+        let .Ok(rdr) = Mcs1Reader.open(raw.view_of()) else { assert false; return }
+        let .Some(sec) = rdr.find_section(raw.view_of(), 4i16) else { assert false; return }
+        for j in 0u32..4u32 {
+            assert sec.biome_at(raw.view_of(), 12u32 + j, j, 4u32 + j) == .Some(1u32)
+        }
+        // Out-of-height Y returns 0 without aliasing.
+        assert WorldRead.biome_at(0i32, -4i32, 4160i32, 4i32) == 0u32
+        // Explicit unload returns 0; a ticket-held column remains readable.
+        sim_set_chunk_loaded(s, 0i32, -1i32, 0i32, false)
+        assert !WorldRead.is_loaded(0i32, -1i32, 0i32)
+        assert WorldRead.biome_at(0i32, -4i32, 64i32, 4i32) == 0u32
+        assert WorldWrite.chunk_ticket(0i32, -1i32, 0i32, 0u8, 3u32)
+        assert WorldRead.biome_at(0i32, -2i32, 66i32, 6i32) == 1u32
     }
 }
 
