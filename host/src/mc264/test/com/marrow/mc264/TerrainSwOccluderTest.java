@@ -1732,6 +1732,53 @@ public final class TerrainSwOccluderTest {
         }
     }
 
+    private static void testIssue3938BeMeshEpochTransitions() {
+        // #3938: onSectionMeshChanged(oldMesh, newMesh) bumps BE_MESH_EPOCH strictly on
+        // empty <-> non-empty transitions, skipping empty -> empty and non-empty -> non-empty.
+        ClassLoader cl = TerrainSwOccluderTest.class.getClassLoader();
+        java.util.List<Object> oneBe = java.util.Collections.singletonList(null);
+        java.util.function.Function<java.util.List<?>, net.minecraft.client.renderer.chunk.SectionMesh> mkMesh = list ->
+            (net.minecraft.client.renderer.chunk.SectionMesh) java.lang.reflect.Proxy.newProxyInstance(
+                cl, new Class<?>[] { net.minecraft.client.renderer.chunk.SectionMesh.class },
+                (p, m, a) -> "getRenderableBlockEntities".equals(m.getName()) ? list : null);
+        var emptyA = mkMesh.apply(java.util.List.of());
+        var emptyB = mkMesh.apply(java.util.List.of());
+        var beA = mkMesh.apply(oneBe);
+        var beB = mkMesh.apply(java.util.Arrays.asList(null, null));
+
+        boolean prev = EntityCullBridge.enabled;
+        try {
+            EntityCullBridge.enabled = true;
+            long e0 = EntityCullBridge.beMeshEpochForTest();
+            EntityCullBridge.onSectionMeshChanged(emptyA, emptyB);
+            EntityCullBridge.onSectionMeshChanged(null, emptyA);
+            check(EntityCullBridge.beMeshEpochForTest() == e0, "i3938: empty -> empty does not bump epoch");
+
+            EntityCullBridge.onSectionMeshChanged(emptyA, beA);
+            long e1 = EntityCullBridge.beMeshEpochForTest();
+            check(e1 == e0 + 1L, "i3938: empty -> non-empty bumps epoch");
+
+            // 40 consecutive remeshes keeping >= 1 renderable BE (e.g. block edits beside a chest,
+            // adding a second BE, or replacing a BE): 0 epoch bumps / 0 visible-section rescans.
+            for (int i = 0; i < 40; i++) {
+                EntityCullBridge.onSectionMeshChanged((i & 1) == 0 ? beA : beB, (i & 1) == 0 ? beB : beA);
+            }
+            check(EntityCullBridge.beMeshEpochForTest() == e1, "i3938: non-empty -> non-empty does not bump epoch");
+
+            // Removing the last BE bumps epoch so the lingering section leaves visibleSectionsWithBe.
+            EntityCullBridge.onSectionMeshChanged(beA, emptyA);
+            long e2 = EntityCullBridge.beMeshEpochForTest();
+            check(e2 == e1 + 1L, "i3938: non-empty -> empty bumps epoch");
+
+            // Inactive bridge is a no-op.
+            EntityCullBridge.enabled = false;
+            EntityCullBridge.onSectionMeshChanged(emptyA, beA);
+            check(EntityCullBridge.beMeshEpochForTest() == e2, "i3938: inactive bridge does not bump epoch");
+        } finally {
+            EntityCullBridge.enabled = prev;
+        }
+    }
+
     public static void main(String[] args) {
         testInvalidMatricesAndEdgeCases();
         testRandomBoxFuzz();
@@ -1740,6 +1787,7 @@ public final class TerrainSwOccluderTest {
         testIssue360AtmosphereAndSeamMask();
         testIssue2059EntityDdaContract();
         testIssue3918AirborneEmptySectionCull();
+        testIssue3938BeMeshEpochTransitions();
         for (String a : args) {
             if ("--bench".equals(a)) {
                 runMicrobench();

@@ -454,16 +454,33 @@ public final class EntityCullBridge {
     }
 
     /**
-     * Hooked at {@code RenderSection.setSectionMesh} tail (may run on worker or render thread).
-     * Invalidates the compact block-entity section list whenever a mesh with renderable BEs lands.
+     * Compatibility overload forwarding to {@link #onSectionMeshChanged(SectionMesh, SectionMesh)}
+     * with a {@code null} previous mesh.
      */
     public static void onSectionMeshChanged(SectionMesh newMesh) {
+        onSectionMeshChanged(null, newMesh);
+    }
+
+    /**
+     * Hooked before {@code areturn} of {@code RenderSection.setSectionMesh} (may run on worker or
+     * render thread), receiving the exact {@code oldMesh} returned by
+     * {@code sectionMesh.getAndSet(newMesh)} and {@code newMesh}. Because block-entity extraction
+     * reads each tracked section's current mesh live, only empty/non-empty transitions change
+     * membership in {@link #visibleSectionsWithBe} and need to bump {@link #BE_MESH_EPOCH}.
+     */
+    public static void onSectionMeshChanged(SectionMesh oldMesh, SectionMesh newMesh) {
         if (!isActive()) {
             return;
         }
-        if (newMesh != null && !newMesh.getRenderableBlockEntities().isEmpty()) {
+        boolean oldHasBe = oldMesh != null && !oldMesh.getRenderableBlockEntities().isEmpty();
+        boolean newHasBe = newMesh != null && !newMesh.getRenderableBlockEntities().isEmpty();
+        if (oldHasBe != newHasBe) {
             BE_MESH_EPOCH.incrementAndGet();
         }
+    }
+
+    static long beMeshEpochForTest() {
+        return BE_MESH_EPOCH.get();
     }
 
     /**

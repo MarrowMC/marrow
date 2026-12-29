@@ -234,16 +234,6 @@ public final class Mc264SceneHooks {
     );
 
     private static final Map<String, List<Hook>> SIMPLE_HOOKS = Map.ofEntries(
-        Map.entry(CLS_RENDER_SECTION, List.of(
-            Hook.tail(
-                "setSectionMesh",
-                "(Lnet/minecraft/client/renderer/chunk/SectionMesh;)Lnet/minecraft/client/renderer/chunk/SectionMesh;",
-                BRIDGE_ENTITY_CULL,
-                "onSectionMeshChanged",
-                "(Lnet/minecraft/client/renderer/chunk/SectionMesh;)V",
-                new Arg.Local(TypeKind.REFERENCE, 1)
-            )
-        )),
         Map.entry(CLS_MODEL_PART_CUBE, List.of(
             Hook.headVeto(
                 "compile",
@@ -461,6 +451,7 @@ public final class Mc264SceneHooks {
         }
         ClassHierarchyResolver eff = resolver != null ? resolver : ClassFileHooker.resolverFor(null);
         return switch (internalName) {
+            case CLS_RENDER_SECTION -> patchRenderSection(classBytes, eff);
             case CLS_MODEL_PART -> patchModelPart(classBytes, eff);
             case CLS_LEVEL_EXTRACTOR -> patchLevelExtractor(classBytes, eff);
             case CLS_ENTITY_RENDERER -> patchEntityRenderer(classBytes, eff);
@@ -471,6 +462,44 @@ public final class Mc264SceneHooks {
             case CLS_GUI_RENDER_STATE_NODE -> patchGuiRenderStateNode(classBytes, eff);
             default -> null;
         };
+    }
+
+    private static byte[] patchRenderSection(byte[] classBytes, ClassHierarchyResolver resolver) {
+        ClassFile cf = ClassFile.of(
+            ClassFile.StackMapsOption.GENERATE_STACK_MAPS,
+            ClassFile.ClassHierarchyResolverOption.of(resolver)
+        );
+        ClassModel model = cf.parse(classBytes);
+        String setMeshDesc =
+            "(Lnet/minecraft/client/renderer/chunk/SectionMesh;)Lnet/minecraft/client/renderer/chunk/SectionMesh;";
+        ClassDesc cdBridge = ClassDesc.ofInternalName(BRIDGE_ENTITY_CULL);
+        MethodTypeDesc hookDesc = MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/client/renderer/chunk/SectionMesh;"
+                + "Lnet/minecraft/client/renderer/chunk/SectionMesh;)V"
+        );
+        boolean[] matched = new boolean[1];
+        byte[] out = cf.transformClass(model, (cb, ce) -> {
+            if (ce instanceof MethodModel mm && mm.code().isPresent()
+                && "setSectionMesh".equals(mm.methodName().stringValue())
+                && setMeshDesc.equals(mm.methodType().stringValue())) {
+                matched[0] = true;
+                cb.transformMethod(mm, MethodTransform.transformingCode((code, el) -> {
+                    if (el instanceof ReturnInstruction ri && ri.opcode() == Opcode.ARETURN) {
+                        // Top of stack is oldMesh returned by sectionMesh.getAndSet(newMesh).
+                        code.dup();
+                        code.aload(1);
+                        code.invokestatic(cdBridge, "onSectionMeshChanged", hookDesc);
+                    }
+                    code.with(el);
+                }));
+                return;
+            }
+            cb.with(ce);
+        });
+        if (!matched[0]) {
+            throw new IllegalStateException("Missing hook target " + CLS_RENDER_SECTION + ".setSectionMesh");
+        }
+        return out;
     }
 
     private static final List<Hook> MODEL_PART_HOOKS = List.of(
