@@ -596,6 +596,12 @@ pub struct SimLodRegion {
     pub verts: Vec<u8>
 }
 
+/// Per-owner O(1) region-ID index and vertex byte total for `SimLodState`.
+priv struct SimLodOwnerIndex {
+    pub by_id: Map<u64, u64>
+    pub used_bytes: u64
+}
+
 /// In-memory LOD region and GPU memory state used by `SimHost`.
 pub struct SimLodState {
     /// Live LOD regions across all simulated mod slots.
@@ -608,6 +614,12 @@ pub struct SimLodState {
     pub force_busy: bool
     /// Simulated far-plane, atmosphere, fog, cloud-range, and compiled-section seam-mask state.
     pub atmo: SimAtmosphereState
+    /// Maps `owner_slot` to its entry in `owner_tables`.
+    priv owner_slots: Map<u32, u64>
+    /// Per-owner `id -> regions index` maps and cached `used_bytes` totals.
+    priv owner_tables: Vec<SimLodOwnerIndex>
+    /// Last `regions.len()` synchronized with `owner_tables` (detects direct `pub regions` edits).
+    priv indexed_len: u64
 }
 
 /// Creates a default `SimLodState` with the `512 MiB` fallback budget and `16 MiB` upload budget.
@@ -621,10 +633,61 @@ pub fn sim_lod_state_new() -> SimLodState {
         mem_info: info,
         force_busy: false,
         atmo: sim_atmo_state_new(),
+        owner_slots: Map.new<u32, u64>(),
+        owner_tables: Vec.new<SimLodOwnerIndex>(),
+        indexed_len: 0u64,
     }
 }
 
+priv fn sim_lod_ensure_owner(mut st: SimLodState, owner_slot: u32) -> u64 {
+    if st.owner_slots.lookup(owner_slot) is .Some(oi) {
+        return oi
+    }
+    let oi: u64 = st.owner_tables.len()
+    st.owner_tables.push(SimLodOwnerIndex {
+        by_id: Map.new<u64, u64>(),
+        used_bytes: 0u64,
+    })
+    let _ = st.owner_slots.insert(owner_slot, oi)
+    oi
+}
+
+priv fn sim_lod_ensure_index(mut st: SimLodState) {
+    if st.indexed_len == st.regions.len() {
+        return
+    }
+    let ti: u64 = 0u64
+    while ti < st.owner_tables.len() {
+        st.owner_tables[ti].by_id.clear()
+        st.owner_tables[ti].used_bytes = 0u64
+        ti += 1u64
+    }
+    let i: u64 = 0u64
+    while i < st.regions.len() {
+        let owner: u32 = st.regions[i].owner_slot
+        let id: u64 = st.regions[i].desc.id
+        let vb: u64 = st.regions[i].verts.len()
+        let oi: u64 = sim_lod_ensure_owner(mut st, owner)
+        let _ = st.owner_tables[oi].by_id.insert(id, i)
+        st.owner_tables[oi].used_bytes += vb
+        i += 1u64
+    }
+    st.indexed_len = st.regions.len()
+}
+
+@budget(max_heap_allocs: 0)
 priv fn sim_lod_find(st: SimLodState, owner_slot: u32, id: u64) -> Option<u64> {
+    if st.indexed_len == st.regions.len() {
+        let .Some(oi) = st.owner_slots.lookup(owner_slot) else {
+            return .None
+        }
+        let .Some(idx) = st.owner_tables[oi].by_id.lookup(id) else {
+            return .None
+        }
+        if idx < st.regions.len() && st.regions[idx].owner_slot == owner_slot && st.regions[idx].desc.id == id {
+            return .Some(idx)
+        }
+    }
     let i: u64 = 0u64
     while i < st.regions.len() {
         if st.regions[i].owner_slot == owner_slot && st.regions[i].desc.id == id {
@@ -644,6 +707,7 @@ pub fn sim_lod_upsert(mut st: SimLodState, owner_slot: u32, desc: LodRegionDesc,
     if st.force_busy {
         return LOD_BUSY
     }
+    sim_lod_ensure_index(mut st)
     let existing: Option<u64> = sim_lod_find(st, owner_slot, desc.id)
     let old_bytes: u64 = match existing {
         .Some(idx) => st.regions[idx].verts.len(),
@@ -659,22 +723,44 @@ pub fn sim_lod_upsert(mut st: SimLodState, owner_slot: u32, desc: LodRegionDesc,
     if vb > budget || base_used > budget - vb {
         return LOD_OVER_BUDGET
     }
-    let copied: Vec<u8> = Vec.filled<u8>(vb, 0u8)
-    let _n: u64 = copy_bytes_into(verts_16b, mut copied[0u64..vb])
     let vis: bool = (desc.flags & LOD_FLAG_HIDDEN) == 0u8
-    let rec: SimLodRegion = SimLodRegion {
-        owner_slot: owner_slot,
-        desc: desc,
-        visible: vis,
-        fade: 1.0f32,
-        verts: move copied,
-    }
+    let oi: u64 = sim_lod_ensure_owner(mut st, owner_slot)
     match existing {
         .Some(idx) => {
-            st.regions[idx] = move rec
+            if old_bytes == vb {
+                let _n: u64 = copy_bytes_into(verts_16b, mut st.regions[idx].verts[0u64..vb])
+                st.regions[idx].desc = desc
+                st.regions[idx].visible = vis
+                st.regions[idx].fade = 1.0f32
+            } else {
+                let copied: Vec<u8> = Vec.filled<u8>(vb, 0u8)
+                let _n: u64 = copy_bytes_into(verts_16b, mut copied[0u64..vb])
+                st.regions[idx] = SimLodRegion {
+                    owner_slot: owner_slot,
+                    desc: desc,
+                    visible: vis,
+                    fade: 1.0f32,
+                    verts: move copied,
+                }
+            }
+            let prev_o: u64 = st.owner_tables[oi].used_bytes
+            let base_o: u64 = if prev_o >= old_bytes { prev_o - old_bytes } else { 0u64 }
+            st.owner_tables[oi].used_bytes = base_o + vb
         },
         .None => {
-            st.regions.push(move rec)
+            let copied: Vec<u8> = Vec.filled<u8>(vb, 0u8)
+            let _n: u64 = copy_bytes_into(verts_16b, mut copied[0u64..vb])
+            let idx: u64 = st.regions.len()
+            st.regions.push(SimLodRegion {
+                owner_slot: owner_slot,
+                desc: desc,
+                visible: vis,
+                fade: 1.0f32,
+                verts: move copied,
+            })
+            let _ = st.owner_tables[oi].by_id.insert(desc.id, idx)
+            st.owner_tables[oi].used_bytes += vb
+            st.indexed_len = st.regions.len()
         },
     }
     st.used_bytes = base_used + vb
@@ -683,21 +769,36 @@ pub fn sim_lod_upsert(mut st: SimLodState, owner_slot: u32, desc: LodRegionDesc,
 
 /// Removes one LOD region owned by `owner_slot` from `SimLodState`.
 pub fn sim_lod_remove(mut st: SimLodState, owner_slot: u32, id: u64) -> bool {
+    sim_lod_ensure_index(mut st)
     let .Some(idx) = sim_lod_find(st, owner_slot, id) else {
         return false
     }
     let vb: u64 = st.regions[idx].verts.len()
+    if st.owner_slots.lookup(owner_slot) is .Some(oi) {
+        let _ = st.owner_tables[oi].by_id.remove(id)
+        let prev_o: u64 = st.owner_tables[oi].used_bytes
+        st.owner_tables[oi].used_bytes = if prev_o >= vb { prev_o - vb } else { 0u64 }
+    }
     let last: u64 = st.regions.len() - 1u64
     if idx != last {
         let _: Option<SimLodRegion> = try { .Some(st.regions.swap_remove(idx)?) } catch { NotFound { .. } => .None }
+        if idx < st.regions.len() {
+            let mo: u32 = st.regions[idx].owner_slot
+            let mid: u64 = st.regions[idx].desc.id
+            if st.owner_slots.lookup(mo) is .Some(moi) {
+                let _ = st.owner_tables[moi].by_id.insert(mid, idx)
+            }
+        }
     } else {
         let _: Option<SimLodRegion> = try { .Some(st.regions.pop()?) } catch { NotFound { .. } => .None }
     }
     st.used_bytes = if st.used_bytes >= vb { st.used_bytes - vb } else { 0u64 }
+    st.indexed_len = st.regions.len()
     true
 }
 
 /// Updates visibility and fade (`0.0..=1.0`) for one LOD region owned by `owner_slot`.
+@budget(max_heap_allocs: 0)
 pub fn sim_lod_set_visible(mut st: SimLodState, owner_slot: u32, id: u64, visible: bool, fade: f32) -> bool {
     if !std.f32.is_finite(fade) {
         return false
@@ -718,27 +819,63 @@ pub fn sim_lod_set_visible(mut st: SimLodState, owner_slot: u32, id: u64, visibl
 
 /// Removes all LOD regions owned by `owner_slot` from `SimLodState`.
 pub fn sim_lod_clear(mut st: SimLodState, owner_slot: u32) -> bool {
+    sim_lod_ensure_index(mut st)
+    let .Some(oi) = st.owner_slots.lookup(owner_slot) else {
+        return true
+    }
+    let own_cnt: u64 = st.owner_tables[oi].by_id.len()
+    if own_cnt == 0u64 {
+        st.owner_tables[oi].used_bytes = 0u64
+        return true
+    }
+    if own_cnt == st.regions.len() {
+        st.regions.clear()
+        st.used_bytes = 0u64
+        st.owner_tables[oi].by_id.clear()
+        st.owner_tables[oi].used_bytes = 0u64
+        st.indexed_len = 0u64
+        return true
+    }
     let i: u64 = st.regions.len()
     while i > 0u64 {
         i -= 1u64
         if st.regions[i].owner_slot == owner_slot {
             let vb: u64 = st.regions[i].verts.len()
             let _: Option<SimLodRegion> = try { .Some(st.regions.swap_remove(i)?) } catch { NotFound { .. } => .None }
+            if i < st.regions.len() {
+                let mo: u32 = st.regions[i].owner_slot
+                let mid: u64 = st.regions[i].desc.id
+                if st.owner_slots.lookup(mo) is .Some(moi) {
+                    let _ = st.owner_tables[moi].by_id.insert(mid, i)
+                }
+            }
             st.used_bytes = if st.used_bytes >= vb { st.used_bytes - vb } else { 0u64 }
         }
     }
+    st.owner_tables[oi].by_id.clear()
+    st.owner_tables[oi].used_bytes = 0u64
+    st.indexed_len = st.regions.len()
     true
 }
 
 /// Computes `GpuMemoryInfo` for `owner_slot` from `SimLodState`.
+@budget(max_heap_allocs: 0)
 pub fn sim_lod_memory_info(st: SimLodState, owner_slot: u32) -> GpuMemoryInfo {
-    let mod_bytes: u64 = 0u64
-    let i: u64 = 0u64
-    while i < st.regions.len() {
-        if st.regions[i].owner_slot == owner_slot {
-            mod_bytes += st.regions[i].verts.len()
+    let mod_bytes: u64 = if st.indexed_len == st.regions.len() {
+        match st.owner_slots.lookup(owner_slot) {
+            .Some(oi) => st.owner_tables[oi].used_bytes,
+            .None => 0u64,
         }
-        i += 1u64
+    } else {
+        let sum: u64 = 0u64
+        let i: u64 = 0u64
+        while i < st.regions.len() {
+            if st.regions[i].owner_slot == owner_slot {
+                sum += st.regions[i].verts.len()
+            }
+            i += 1u64
+        }
+        sum
     }
     let out: GpuMemoryInfo = st.mem_info
     out.lod_used_bytes = st.used_bytes

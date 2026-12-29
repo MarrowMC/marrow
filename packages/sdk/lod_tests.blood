@@ -339,3 +339,87 @@ test "BmodGpuLayer lod_upsert returns LOD_DENIED (not LOD_OK) on denial and rout
         }
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn lod_2774_vis_and_mem_zero_alloc(mut st: SimLodState, owner: u32, id: u64, vis: bool, fade: f32) -> u64 {
+    if !sim_lod_set_visible(mut st, owner, id, vis, fade) {
+        return 0u64
+    }
+    sim_lod_memory_info(st, owner).mod_used_bytes
+}
+
+@budget(max_heap_allocs: 0)
+priv fn lod_2774_replace_same_size_zero_alloc(mut st: SimLodState, owner: u32, desc: LodRegionDesc, verts: [u8]) -> u32 {
+    sim_lod_upsert(mut st, owner, desc, verts)
+}
+
+test "issue_2774_sim_lod_indexed_lookup_multi_owner_swap_remove_and_capacity" {
+    let st: SimLodState = sim_lod_state_new()
+    let q: [u8; 64] = [0u8; 64]
+    let q2: [u8; 128] = [0xABu8; 128]
+
+    // Multi-owner isolation with colliding region IDs, swap-remove relocation, and partial clear.
+    let i: u64 = 0u64
+    while i < 64u64 {
+        assert sim_lod_upsert(mut st, 1u32, lod_test_desc(i, LOD_FMT_QUAD_V16), q) == LOD_OK
+        assert sim_lod_upsert(mut st, 2u32, lod_test_desc(i, LOD_FMT_QUAD_V16), q2) == LOD_OK
+        i += 1u64
+    }
+    assert st.regions.len() == 128u64
+    assert sim_lod_memory_info(st, 1u32).mod_used_bytes == 64u64 * 64u64
+    assert sim_lod_memory_info(st, 2u32).mod_used_bytes == 64u64 * 128u64
+    assert sim_lod_memory_info(st, 99u32).mod_used_bytes == 0u64
+    assert st.used_bytes == 64u64 * 192u64
+
+    // Remove first entry of owner 1 (triggers swap_remove from tail); owner 2's ID 0 and moved entry stay indexed.
+    assert sim_lod_remove(mut st, 1u32, 0u64)
+    assert !sim_lod_remove(mut st, 1u32, 0u64)
+    assert !sim_lod_set_visible(mut st, 1u32, 0u64, false, 0.5f32)
+    assert sim_lod_set_visible(mut st, 2u32, 0u64, false, 0.25f32)
+    assert sim_lod_set_visible(mut st, 2u32, 63u64, false, 0.75f32)
+    assert sim_lod_memory_info(st, 1u32).mod_used_bytes == 63u64 * 64u64
+
+    // Grow-replace updates both owner_bytes and total used_bytes.
+    assert sim_lod_upsert(mut st, 1u32, lod_test_desc(10u64, LOD_FMT_QUAD_V16), q2) == LOD_OK
+    assert sim_lod_memory_info(st, 1u32).mod_used_bytes == 62u64 * 64u64 + 128u64
+
+    // Clear owner 1 only; all 64 regions of owner 2 remain indexed and accurate.
+    assert sim_lod_clear(mut st, 1u32)
+    assert st.regions.len() == 64u64
+    assert sim_lod_memory_info(st, 1u32).mod_used_bytes == 0u64
+    assert sim_lod_memory_info(st, 2u32).mod_used_bytes == 64u64 * 128u64
+    assert st.used_bytes == 64u64 * 128u64
+    let j: u64 = 0u64
+    while j < 64u64 {
+        assert sim_lod_set_visible(mut st, 2u32, j, true, 1.0f32)
+        j += 1u64
+    }
+    assert sim_lod_clear(mut st, 2u32)
+    assert st.regions.is_empty() && st.used_bytes == 0u64
+
+    // Full 65,536-region capacity + zero-alloc visibility/memory/same-size replace + 65,537th LOD_OVER_BUDGET.
+    let cap: u64 = LOD_MAX_REGIONS.to_u64()
+    let k: u64 = 0u64
+    while k < cap {
+        assert sim_lod_upsert(mut st, 1u32, lod_test_desc(k, LOD_FMT_QUAD_V16), q) == LOD_OK
+        k += 1u64
+    }
+    assert sim_lod_upsert(mut st, 1u32, lod_test_desc(cap, LOD_FMT_QUAD_V16), q) == LOD_OVER_BUDGET
+    assert lod_2774_vis_and_mem_zero_alloc(mut st, 1u32, cap - 1u64, false, 0.5f32) == cap * 64u64
+    assert !st.regions[cap - 1u64].visible && st.regions[cap - 1u64].fade == 0.5f32
+    q[0u64] = 0xFFu8
+    assert lod_2774_replace_same_size_zero_alloc(mut st, 1u32, lod_test_desc(cap - 1u64, LOD_FMT_QUAD_V16), q) == LOD_OK
+    assert st.regions[cap - 1u64].verts[0u64] == 0xFFu8
+    assert sim_lod_clear(mut st, 1u32)
+    assert st.regions.is_empty() && st.used_bytes == 0u64
+    assert sim_lod_memory_info(st, 1u32).mod_used_bytes == 0u64
+
+    // Direct st.regions.clear() stays safe on subsequent queries and upserts.
+    assert sim_lod_upsert(mut st, 3u32, lod_test_desc(9u64, LOD_FMT_QUAD_V16), q) == LOD_OK
+    st.regions.clear()
+    st.used_bytes = 0u64
+    assert sim_lod_memory_info(st, 3u32).mod_used_bytes == 0u64
+    assert !sim_lod_set_visible(mut st, 3u32, 9u64, true, 1.0f32)
+    assert sim_lod_upsert(mut st, 3u32, lod_test_desc(9u64, LOD_FMT_QUAD_V16), q) == LOD_OK
+    assert sim_lod_memory_info(st, 3u32).mod_used_bytes == 64u64
+}
