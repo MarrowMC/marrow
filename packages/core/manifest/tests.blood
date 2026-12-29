@@ -5393,6 +5393,40 @@ test "issue_1996_parallel_terrain_manifest_and_codegen" {
     assert !fused.contains("fastgen.on_chunk_carve_worker(tw_ctx)")
 }
 
+test "issue_3504_emit_fused_dispatch_v2_routes_parallel_terrain_workers" {
+    let worker: ModManifest = parse_manifest(
+        "Mod { id: \"ridge\", version: \"0.1.0\", side: .Server, mc: [\"26.4.1\"], caps: [.Gen, .WorldRead, .WorldWrite, .Net], hooks: [.ServerTick, .ChunkNoise, .ChunkSurface, .ChunkCarve, .ChunkNoiseBiomes], parallel_terrain: true }",
+    )?
+    let serial: ModManifest = parse_manifest(
+        "Mod { id: \"valley\", version: \"0.1.0\", side: .Server, mc: [\"26.4.1\"], caps: [.Gen, .WorldWrite], hooks: [.ChunkNoise, .ChunkNoiseBiomes] }",
+    )?
+    let disp: str = emit_fused_dispatch_v2([worker, serial])
+
+    // Parallel terrain mod calls all four *_worker(tw_ctx) handlers under BmodTerrainWorkerLayer, never 0-arg serial hooks.
+    assert disp.contains("let _ = ridge.on_chunk_noise_worker(tw_ctx)")
+    assert disp.contains("let _ = ridge.on_chunk_surface_worker(tw_ctx)")
+    assert disp.contains("let _ = ridge.on_chunk_carve_worker(tw_ctx)")
+    assert disp.contains("let _ = ridge.on_chunk_noise_biomes_worker(tw_ctx)")
+    assert !disp.contains("ridge.on_chunk_noise()")
+    assert !disp.contains("ridge.on_chunk_surface()")
+    assert !disp.contains("ridge.on_chunk_carve()")
+    assert !disp.contains("ridge.on_chunk_noise_biomes()")
+    assert disp.contains("marrow.terrain_worker_context_serial(3u8, tw_ev, 0u64, 0u64)")
+    assert disp.contains("marrow.terrain_worker_context_serial(4u8, tw_ev, 0u64, 0u64)")
+    assert disp.contains("marrow.terrain_worker_context_serial(5u8, tw_ev, 0u64, 0u64)")
+    assert disp.contains("marrow.terrain_worker_context_serial(6u8, tw_ev, 0u64, 0u64)")
+    assert disp.contains("provide { marrow.TerrainWorker = marrow.BmodTerrainWorkerLayer(ctx) }")
+
+    // Non-terrain hook on the parallel_terrain mod stays 0-arg.
+    assert disp.contains("let _ = ridge.on_server_tick()")
+
+    // Serial sibling mod subscribed to the same stages still calls its 0-arg hooks.
+    assert disp.contains("let _ = valley.on_chunk_noise()")
+    assert disp.contains("let _ = valley.on_chunk_noise_biomes()")
+    assert !disp.contains("valley.on_chunk_noise_worker")
+    assert !disp.contains("valley.on_chunk_noise_biomes_worker")
+}
+
 test "issue_2334_ext_hook_param_and_return_type_matches_codegen" {
     let all_caps_str: str = format_caps(CAP_ENGINE_MASK)
     let typed_count: u32 = 0u32

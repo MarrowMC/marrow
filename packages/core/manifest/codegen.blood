@@ -640,19 +640,25 @@ pub fn emit_fused_dispatch_v2_with_namespaces(
                     b.push_str("            } else {\n")
                     b.push_str("                let ctx: marrow.VtableCallCtx = marrow.VtableCallCtx { vtable_addr: 1u64, host_ctx: frame_addr, mod_slot: ")
                     push_dec_u64(mut b, s)
-                    let hook_svc: u64 = svc_arr[s] & hook_allowed_svc_mask(hmask)
+                    let tw_fn: str = if mods[mod_idx].parallel_terrain { terrain_worker_fn_name(bit) } else { "" }
+                    let base_hook_svc: u64 = svc_arr[s] & hook_allowed_svc_mask(hmask)
+                    let hook_svc: u64 = if tw_fn.len() > 0u64 { base_hook_svc & SVC_MASK_TERRAIN_WORKER } else { base_hook_svc }
                     b.push_str("u32, granted_caps: ")
                     push_hex_u64(mut b, hook_svc)
                     b.push_str("u64 }\n")
-                    b.push_str("                provide { ")
-                    push_provide_list_inner(mut b, hook_svc, true)
-                    b.push_str(" } {\n")
-                    b.push_str("                    let _ = ")
-                    b.push_str(slot_ns[s])
-                    b.push_byte('.')
-                    b.push_str(hook_fn_name(bit))
-                    b.push_str("()\n")
-                    b.push_str("                }\n")
+                    if tw_fn.len() > 0u64 {
+                        push_serial_terrain_worker_call(mut b, slot_ns[s], bit, tw_fn)
+                    } else {
+                        b.push_str("                provide { ")
+                        push_provide_list_inner(mut b, hook_svc, true)
+                        b.push_str(" } {\n")
+                        b.push_str("                    let _ = ")
+                        b.push_str(slot_ns[s])
+                        b.push_byte('.')
+                        b.push_str(hook_fn_name(bit))
+                        b.push_str("()\n")
+                        b.push_str("                }\n")
+                    }
                     b.push_str("            }\n")
                 }
                 s += 1u64
@@ -665,6 +671,15 @@ pub fn emit_fused_dispatch_v2_with_namespaces(
     b.push_str("    }\n")
     b.push_str("    out_flags\n}\n")
     .Ok(finish_utf8(b))
+}
+
+priv fn push_serial_terrain_worker_call(mut b: std.bytes.Bytes, ns: str, bit: u32, tw_fn: str) {
+    let tw_stage: u32 = if bit == 56u32 { 6u32 } else { bit - 25u32 }
+    b.push_str("                let tw_ev: marrow.EventContext = provide { marrow.Core = marrow.BmodCoreLayer(ctx) } { marrow.Core.event_context() }\n")
+    b.push_str("                let tw_ctx: marrow.TerrainWorkerContext = marrow.terrain_worker_context_serial(${tw_stage}u8, tw_ev, 0u64, 0u64)\n")
+    b.push_str("                provide { marrow.TerrainWorker = marrow.BmodTerrainWorkerLayer(ctx) } {\n")
+    b.push_str("                    let _ = ${ns}.${tw_fn}(tw_ctx)\n")
+    b.push_str("                }\n")
 }
 
 priv fn count_set_hooks(hooks_mask: u64) -> u64 {
@@ -2817,12 +2832,7 @@ pub fn emit_fused_bmod_shim_with_exports(
                         b.push_str("u32)\n")
                         let tw_fn: str = if mods[midx].parallel_terrain { terrain_worker_fn_name(bit) } else { "" }
                         if tw_fn.len() > 0u64 {
-                            let tw_stage: u32 = if bit == 56u32 { 6u32 } else { bit - 25u32 }
-                            b.push_str("                let tw_ev: marrow.EventContext = provide { marrow.Core = marrow.BmodCoreLayer(ctx) } { marrow.Core.event_context() }\n")
-                            b.push_str("                let tw_ctx: marrow.TerrainWorkerContext = marrow.terrain_worker_context_serial(${tw_stage}u8, tw_ev, 0u64, 0u64)\n")
-                            b.push_str("                provide { marrow.TerrainWorker = marrow.BmodTerrainWorkerLayer(ctx) } {\n")
-                            b.push_str("                    let _ = ${slot_ns[s]}.${tw_fn}(tw_ctx)\n")
-                            b.push_str("                }\n")
+                            push_serial_terrain_worker_call(mut b, slot_ns[s], bit, tw_fn)
                         } else {
                             b.push_str("                provide { ")
                             push_bmod_provide_list_for_svc(mut b, m_svc)
