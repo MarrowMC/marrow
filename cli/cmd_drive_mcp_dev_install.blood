@@ -135,7 +135,7 @@ priv fn is_valid_json_number(s: str) -> bool {
     i == n
 }
 
-priv const DRIVE_USAGE: str = "usage: marrow drive <state|tree|act|wait|shot|bench|logs|events|bindings|client-trace|sections|probe|cmd|chat|local-msg|look|goto|place|interact> [args...] [--game-dir <dir>] [--json]"
+priv const DRIVE_USAGE: str = "usage: marrow drive <state|tree|act|wait|shot|bench|logs|events|bindings|client-trace|sections|probe|block-box|cmd|chat|local-msg|look|goto|place|interact> [args...] [--game-dir <dir>] [--json]"
 
 priv fn drive_verb_usage(verb: str) -> Option<str> {
     if verb == "state" {
@@ -162,6 +162,8 @@ priv fn drive_verb_usage(verb: str) -> Option<str> {
         .Some("usage: marrow drive sections <cx> <cz> [<sx> <sz>] [--dim <id>] [--section-y <y>] [--game-dir <dir>] [--json]")
     } else if verb == "probe" {
         .Some("usage: marrow drive probe [status | add <blocks-json> | replace <blocks-json> | release <blocks-json> | clear] [--expected-gen <n>] [--game-dir <dir>] [--json]")
+    } else if verb == "block-box" {
+        .Some("usage: marrow drive block-box <x> <y> <z> <sx> <sy> <sz> [--dim <id>] [--expected-epoch <n>] [--game-dir <dir>] [--json]")
     } else if verb == "cmd" {
         .Some("usage: marrow drive cmd <slash-cmd> [--no-wait] [--timeout-ms <ms>] [--game-dir <dir>] [--json]")
     } else if verb == "chat" {
@@ -562,7 +564,7 @@ pub fn is_valid_drive_verb(verb: str) -> bool {
         || verb == "bench"
         || verb == "logs"
         || verb == "events"
-        || verb == "bindings" || verb == "client-trace" || verb == "sections" || verb == "probe"
+        || verb == "bindings" || verb == "client-trace" || verb == "sections" || verb == "probe" || verb == "block-box"
         || verb == "cmd"
         || verb == "chat"
         || verb == "local-msg"
@@ -1265,6 +1267,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
     let dim_opt: Option<str> = .None
     let section_y_opt: Option<str> = .None
     let expected_gen_opt: Option<str> = .None
+    let expected_epoch_opt: Option<str> = .None
     let key_filters: Vec<str> = Vec.new<str>()
     let timeout_ms: u32 = 5000u32
     let timeout_set: bool = false
@@ -1294,6 +1297,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
             || a == "--dim"
             || a == "--section-y"
             || a == "--expected-gen"
+            || a == "--expected-epoch"
             || a == "--key"
         {
             if i + 1u64 >= args.len() {
@@ -1377,6 +1381,9 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
             } else if a == "--expected-gen" {
                 if expected_gen_opt is .Some { return .Err("duplicate --expected-gen flag") }
                 expected_gen_opt = .Some(move v)
+            } else if a == "--expected-epoch" {
+                if expected_epoch_opt is .Some { return .Err("duplicate --expected-epoch flag") }
+                expected_epoch_opt = .Some(move v)
             } else if a == "--key" {
                 key_filters.push(move v)
             } else {
@@ -1456,14 +1463,17 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
     if max_bytes_opt is .Some && sub != "events" {
         return .Err("--max-bytes is only valid with 'marrow drive events'")
     }
-    if dim_opt is .Some && sub != "sections" {
-        return .Err("--dim is only valid with 'marrow drive sections'")
+    if dim_opt is .Some && sub != "sections" && sub != "block-box" {
+        return .Err("--dim is only valid with 'marrow drive sections' or 'marrow drive block-box'")
     }
     if section_y_opt is .Some && sub != "sections" {
         return .Err("--section-y is only valid with 'marrow drive sections'")
     }
     if expected_gen_opt is .Some && sub != "probe" {
         return .Err("--expected-gen is only valid with 'marrow drive probe'")
+    }
+    if expected_epoch_opt is .Some && sub != "block-box" {
+        return .Err("--expected-epoch is only valid with 'marrow drive block-box'")
     }
 
     let method: str = "GET"
@@ -1523,6 +1533,35 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
             .Ok { value } => move value,
             .Err { error } => return .Err(move error),
         }
+    } else if sub == "block-box" {
+        if pos.len() != 6u64 {
+            return .Err("usage: marrow drive block-box <x> <y> <z> <sx> <sy> <sz> [--dim <id>] [--expected-epoch <n>] [--game-dir <dir>] [--json]")
+        }
+        let .Some(bx) = parse_strict_i32_dec(pos[0u64]) else { return .Err("invalid x '${pos[0u64]}' (expected i32 integer)") }
+        let .Some(by) = parse_strict_i32_dec(pos[1u64]) else { return .Err("invalid y '${pos[1u64]}' (expected i32 integer)") }
+        let .Some(bz) = parse_strict_i32_dec(pos[2u64]) else { return .Err("invalid z '${pos[2u64]}' (expected i32 integer)") }
+        let .Some(bsx) = parse_strict_u64_dec(pos[3u64]) else { return .Err("invalid sx '${pos[3u64]}' (expected 1..=32)") }
+        let .Some(bsy) = parse_strict_u64_dec(pos[4u64]) else { return .Err("invalid sy '${pos[4u64]}' (expected 1..=32)") }
+        let .Some(bsz) = parse_strict_u64_dec(pos[5u64]) else { return .Err("invalid sz '${pos[5u64]}' (expected 1..=32)") }
+        let dim_v: Option<i32> = match dim_opt {
+            .None => .None,
+            .Some(ds) => match parse_strict_i32_dec(ds) {
+                .Some(d) => .Some(d),
+                .None => return .Err("invalid --dim value '${ds}' (expected i32 integer)"),
+            },
+        }
+        let ep_v: Option<u64> = match expected_epoch_opt {
+            .None => .None,
+            .Some(es) => match parse_strict_u64_dec(es) {
+                .Some(e) => .Some(e),
+                .None => return .Err("invalid --expected-epoch value '${es}' (expected non-negative integer)"),
+            },
+        }
+        path = match build_block_box_path(bx, by, bz, bsx, bsy, bsz, dim_v, ep_v) {
+            .Ok { value } => move value,
+            .Err { error } => return .Err(move error),
+        }
+        timeout_ms = if timeout_ms < 10000u32 { 10000u32 } else { timeout_ms }
     } else if sub == "probe" {
         let eg_u: Option<u64> = match expected_gen_opt {
             .None => .None,
@@ -6320,6 +6359,92 @@ priv fn mcp_build_probe_request(args_raw: str) -> Result<(str, str, str), str> {
     .Err("Invalid params.arguments.action: expected status, add, replace, release, or clear")
 }
 
+priv fn build_block_box_path(
+    x: i32, y: i32, z: i32,
+    sx: u64, sy: u64, sz: u64,
+    dim: Option<i32>,
+    expected_epoch: Option<u64>,
+) -> Result<str, str> {
+    if sx == 0u64 || sx > 32u64 || sy == 0u64 || sy > 32u64 || sz == 0u64 || sz > 32u64 {
+        return .Err("sx, sy, and sz must each be in 1..=32")
+    }
+    let vol: u64 = sx * sy * sz
+    if vol > 4096u64 {
+        return .Err("volume ${vol} exceeds limit of 4096 cells")
+    }
+    let x0: i64 = x.to_i64()
+    let y0: i64 = y.to_i64()
+    let z0: i64 = z.to_i64()
+    if x0 < -30_000_000i64 || x0 + sx.to_i64() - 1i64 > 30_000_000i64
+        || z0 < -30_000_000i64 || z0 + sz.to_i64() - 1i64 > 30_000_000i64
+        || y0 < -2048i64 || y0 + sy.to_i64() - 1i64 > 2047i64
+    {
+        return .Err("box extends outside supported block coordinate range")
+    }
+    let pb: std.bytes.Bytes = std.bytes.Bytes.new()
+    pb.push_str("/block-box?x=")
+    pb.push_i64(x0)
+    pb.push_str("&y=")
+    pb.push_i64(y0)
+    pb.push_str("&z=")
+    pb.push_i64(z0)
+    pb.push_str("&sx=")
+    pb.push_u64(sx)
+    pb.push_str("&sy=")
+    pb.push_u64(sy)
+    pb.push_str("&sz=")
+    pb.push_u64(sz)
+    if dim is .Some(d) {
+        pb.push_str("&dim=")
+        pb.push_i64(d.to_i64())
+    }
+    if expected_epoch is .Some(e) {
+        pb.push_str("&expected_epoch=")
+        pb.push_u64(e)
+    }
+    let out: str = bytes_to_str_lossy(pb)
+    if !is_valid_http_target(out) {
+        return .Err("block-box query target is invalid")
+    }
+    .Ok(move out)
+}
+
+priv fn mcp_build_block_box_path(args_raw: str) -> Result<str, str> {
+    let args_bytes: [u8] = args_raw
+    let ac: std.json.Cursor = std.json.Cursor.new(args_bytes)
+    let .Some(x) = mcp_get_opt_i32_arg(ac, "x")? else { return .Err("Invalid params.arguments.x: required i32 integer") }
+    let .Some(y) = mcp_get_opt_i32_arg(ac, "y")? else { return .Err("Invalid params.arguments.y: required i32 integer") }
+    let .Some(z) = mcp_get_opt_i32_arg(ac, "z")? else { return .Err("Invalid params.arguments.z: required i32 integer") }
+    let .Some(sx) = mcp_get_opt_u64_arg(ac, "sx")? else { return .Err("Invalid params.arguments.sx: required integer in 1..=32") }
+    let .Some(sy) = mcp_get_opt_u64_arg(ac, "sy")? else { return .Err("Invalid params.arguments.sy: required integer in 1..=32") }
+    let .Some(sz) = mcp_get_opt_u64_arg(ac, "sz")? else { return .Err("Invalid params.arguments.sz: required integer in 1..=32") }
+    let dim: Option<i32> = mcp_get_opt_i32_arg(ac, "dim")?
+    let ep: Option<u64> = mcp_get_opt_u64_arg(ac, "expected_epoch")?
+    match build_block_box_path(x, y, z, sx, sy, sz, dim, ep) {
+        .Ok { value } => .Ok(move value),
+        .Err { error } => .Err("Invalid params.arguments: ${error}"),
+    }
+}
+
+priv fn mcp_push_block_box_output_schema(mut b: std.bytes.Bytes) {
+    b.push_str(",\"outputSchema\":{\"type\":\"object\",\"description\":\"${MCP_UNTRUSTED_SCHEMA_DESC}\",\"properties\":{")
+    b.push_str("\"ok\":{\"type\":\"boolean\"},")
+    b.push_str("\"side\":{\"type\":\"string\"},")
+    b.push_str("\"epoch\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"tick\":{\"type\":\"integer\"},")
+    b.push_str("\"dim\":{\"type\":\"integer\"},")
+    b.push_str("\"origin\":{\"type\":\"array\"},")
+    b.push_str("\"size\":{\"type\":\"array\"},")
+    b.push_str("\"order\":{\"type\":\"string\"},")
+    b.push_str("\"unavailable_index\":{\"type\":\"integer\"},")
+    b.push_str("\"total_count\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"loaded_count\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"unavailable_count\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"palette\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":true}},")
+    b.push_str("\"indices\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"}}")
+    b.push_str("},\"required\":[\"ok\",\"side\",\"epoch\",\"tick\",\"dim\",\"origin\",\"size\",\"order\",\"unavailable_index\",\"total_count\",\"loaded_count\",\"unavailable_count\",\"palette\",\"indices\"],\"additionalProperties\":true}")
+}
+
 priv fn mcp_push_probe_output_schema(mut b: std.bytes.Bytes) {
     b.push_str(",\"outputSchema\":{\"type\":\"object\",\"description\":\"${MCP_UNTRUSTED_SCHEMA_DESC}\",\"properties\":{")
     b.push_str("\"ok\":{\"type\":\"boolean\"},")
@@ -6520,6 +6645,7 @@ priv fn mcp_tool_is_read_only(name: str) -> bool {
         || name == "mc_events"
         || name == "mc_bindings"
         || name == "mc_rendered_sections"
+        || name == "mc_block_box"
         || name == "mc_screenshot"
 }
 
@@ -6583,6 +6709,12 @@ priv fn mcp_tools_list_json_with_opts(dialect: McpDialect, read_only: bool) -> s
         mcp_push_tool_sep(mut b, mut first)
         b.push_str("{\"name\":\"mc_rendered_sections\",\"description\":\"Read a bounded (up to 16x16) compiled and faded-in client chunk-section mask rectangle from the latest MRS2 snapshot (GET /rendered-sections). Never loads chunks or blocks the render thread. Encodes full u64 column masks losslessly as 0x-prefixed 16-digit hex strings in mask_hex and distinguishes compiled, pending, outside, outside_y, and unavailable (including dim_mismatch).\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"required\":[\"cx\",\"cz\"],\"properties\":{\"cx\":{\"type\":\"integer\",\"description\":\"Origin chunk X coordinate.\"},\"cz\":{\"type\":\"integer\",\"description\":\"Origin chunk Z coordinate.\"},\"sx\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16,\"default\":1,\"description\":\"Width in chunk columns (1..16).\"},\"sz\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16,\"default\":1,\"description\":\"Depth in chunk columns (1..16).\"},\"dim\":{\"type\":\"integer\",\"description\":\"Optional expected dimension ID (returns status=dim_mismatch when the snapshot is from another dimension).\"},\"section_y\":{\"type\":\"integer\",\"description\":\"Optional target section Y coordinate to evaluate section_ready.\"}}}")
         if with_out { mcp_push_rendered_sections_output_schema(mut b) }
+        b.push_byte('}')
+    }
+    if !read_only || mcp_tool_is_read_only("mc_block_box") {
+        mcp_push_tool_sep(mut b, mut first)
+        b.push_str("{\"name\":\"mc_block_box\",\"description\":\"Read a bounded one-shot block-state volume (max 32 per axis, 4096 cells, 256 KiB JSON) from a single world tick sample (GET /block-box). Never loads chunks, reads NBT, mutates state, or alters POST /probe registrations. Returns side (server or client), epoch, tick, order ('x_z_y', matching WorldRead.get_blocks: ((dy*sz)+dz)*sx+dx), palette of canonical block IDs with properties, and indices (-1 for unloaded chunks or out-of-build-height cells, distinct from minecraft:air).\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"required\":[\"x\",\"y\",\"z\",\"sx\",\"sy\",\"sz\"],\"properties\":{\"x\":{\"type\":\"integer\",\"description\":\"Origin block X coordinate.\"},\"y\":{\"type\":\"integer\",\"description\":\"Origin block Y coordinate.\"},\"z\":{\"type\":\"integer\",\"description\":\"Origin block Z coordinate.\"},\"sx\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":32,\"description\":\"Extent along X (1..32).\"},\"sy\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":32,\"description\":\"Extent along Y (1..32).\"},\"sz\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":32,\"description\":\"Extent along Z (1..32).\"},\"dim\":{\"type\":\"integer\",\"default\":0,\"description\":\"Optional dimension ID (default 0).\"},\"expected_epoch\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Optional expected world epoch (returns HTTP 409 stale_epoch on mismatch).\"}}}")
+        if with_out { mcp_push_block_box_output_schema(mut b) }
         b.push_byte('}')
     }
     if !read_only || mcp_tool_is_read_only("mc_probe") {
@@ -7210,6 +7342,12 @@ priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, 
         redacted_get = true
     } else if tname == "mc_rendered_sections" {
         path = match mcp_build_rendered_sections_path(args_raw) {
+            .Ok { value } => move value,
+            .Err { error } => return .Err(move error),
+        }
+    } else if tname == "mc_block_box" {
+        timeout_ms = 10000u32
+        path = match mcp_build_block_box_path(args_raw) {
             .Ok { value } => move value,
             .Err { error } => return .Err(move error),
         }
@@ -9762,7 +9900,7 @@ test "cli_issue_2311_mcp_act_and_wait_schemas_and_forwarding" {
     let raw_b: [u8] = raw
     let .Ok { value: doc } = car_parse_json_doc(raw_b) else { assert false; return }
     let .Some(tools_arr) = doc.root().get("tools") else { assert false; return }
-    assert tools_arr.is_array() && tools_arr.len() == 12u64
+    assert tools_arr.is_array() && tools_arr.len() == 13u64
 
     // 1. mc_act advertises every core (16) and bot/world/driver (30) action type in type.enum.
     let .Some(act_tool) = mcp_test_find_tool(tools_arr, "mc_act") else { assert false; return }
@@ -10623,7 +10761,7 @@ test "drive_events_and_mcp_mc_events_args_schema_and_offline" {
     } catch {
         std.json.Bad { .. } => 0u64,
     }
-    assert tool_count == 11u64
+    assert tool_count == 13u64
 
     // MCP argument parsing.
     match mcp_build_events_request("{}") {
@@ -11113,6 +11251,22 @@ test "cli_issue_3570_drive_probe_and_mc_probe" {
     assert mcp_build_tool_request("mc_probe", "{\"action\":\"nope\"}") is .Err
 }
 
+test "cli_issue_3743_drive_block_box_and_mc_block_box" {
+    match parse_drive_args(["drive", "block-box", "0", "64", "-10", "15", "6", "15", "--dim", "-1", "--expected-epoch", "4"], ".") {
+        .Ok { value } => assert value.method == "GET" && value.path == "/block-box?x=0&y=64&z=-10&sx=15&sy=6&sz=15&dim=-1&expected_epoch=4" && value.timeout_ms >= 10000u32,
+        .Err { .. } => assert false,
+    }
+    assert parse_drive_args(["drive", "block-box", "0", "64", "0", "32", "32", "5"], ".") is .Err
+    assert parse_drive_args(["drive", "block-box", "0", "64", "0", "33", "1", "1"], ".") is .Err
+    assert parse_drive_args(["drive", "state", "--expected-epoch", "1"], ".") is .Err
+    assert mcp_tool_is_read_only("mc_block_box")
+    match mcp_build_tool_request("mc_block_box", "{\"x\":0,\"y\":64,\"z\":0,\"sx\":15,\"sy\":6,\"sz\":15,\"expected_epoch\":2}") {
+        .Ok { value } => assert value.method == "GET" && value.path == "/block-box?x=0&y=64&z=0&sx=15&sy=6&sz=15&expected_epoch=2",
+        .Err { .. } => assert false,
+    }
+    assert mcp_build_tool_request("mc_block_box", "{\"x\":0,\"y\":64,\"z\":0,\"sx\":16,\"sy\":16,\"sz\":17}") is .Err
+}
+
 test "cli_issue_2349_mcp_protocol_negotiation_and_structured_content" {
     // 1. Version negotiation across 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25, future, and missing/invalid.
     assert mcp_negotiate_dialect("") == .V2024_11_05
@@ -11164,8 +11318,8 @@ test "cli_issue_2349_mcp_protocol_negotiation_and_structured_content" {
         let list_b: [u8] = list_raw
         let .Ok { value: doc } = car_parse_json_doc(list_b) else { assert false; return }
         let .Some(tools_arr) = doc.root().get("tools") else { assert false; return }
-        assert tools_arr.len() == 12u64
-        for tn in ["mc_state", "mc_tree", "mc_act", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_bindings", "mc_rendered_sections", "mc_probe", "mc_client_trace"] {
+        assert tools_arr.len() == 13u64
+        for tn in ["mc_state", "mc_tree", "mc_act", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_bindings", "mc_rendered_sections", "mc_block_box", "mc_probe", "mc_client_trace"] {
             let .Some(t) = mcp_test_find_tool(tools_arr, tn) else { assert false; return }
             let .Some(os) = t.get("outputSchema") else { assert false; return }
             assert os.is_object()
@@ -11257,7 +11411,7 @@ test "cli_issue_2349_mcp_protocol_negotiation_and_structured_content" {
 
 test "cli_issue_2375_mcp_read_only_observer_mode" {
     // 1. Single explicit opt-in policy: 8 observation tools allowed, mc_act and unknown/future tools refused.
-    let ro_names: [str; 9] = ["mc_state", "mc_tree", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_bindings", "mc_rendered_sections", "mc_screenshot"]
+    let ro_names: [str; 10] = ["mc_state", "mc_tree", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_bindings", "mc_rendered_sections", "mc_block_box", "mc_screenshot"]
     for tn in ro_names {
         assert mcp_tool_is_read_only(tn)
     }
@@ -11273,7 +11427,7 @@ test "cli_issue_2375_mcp_read_only_observer_mode" {
         let def_b: [u8] = def_raw
         let .Ok { value: def_doc } = car_parse_json_doc(def_b) else { assert false; return }
         let .Some(def_arr) = def_doc.root().get("tools") else { assert false; return }
-        assert def_arr.len() == 12u64
+        assert def_arr.len() == 13u64
         for tn in ro_names {
             let .Some(t) = mcp_test_find_tool(def_arr, tn) else { assert false; return }
             let .Some(ann) = t.get("annotations") else { assert false; return }
@@ -11290,7 +11444,7 @@ test "cli_issue_2375_mcp_read_only_observer_mode" {
         let ro_b: [u8] = ro_raw
         let .Ok { value: ro_doc } = car_parse_json_doc(ro_b) else { assert false; return }
         let .Some(ro_arr) = ro_doc.root().get("tools") else { assert false; return }
-        assert ro_arr.len() == 9u64
+        assert ro_arr.len() == 10u64
         assert mcp_test_find_tool(ro_arr, "mc_act").is_none()
         for tn in ro_names {
             let .Some(t) = mcp_test_find_tool(ro_arr, tn) else { assert false; return }

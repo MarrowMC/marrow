@@ -2033,6 +2033,26 @@ public final class HostCoreRuntime {
     /** Decoded {@code /trace/client/*} control command claimed from {@link #QUERY_AGENT_CLIENT_TRACE}. */
     public record ClientTraceControl(long gen, int op) {}
 
+    /** Additive {@code marrow_query} opcode claiming the next parked {@code GET /block-box} request ({@code runtime.QUERY_AGENT_BLOCK_BOX}). */
+    public static final long QUERY_AGENT_BLOCK_BOX = 39L;
+    /** Exact byte length of one {@link #QUERY_AGENT_BLOCK_BOX} payload. */
+    public static final int AGENT_BLOCK_BOX_REQ_BYTES = 48;
+    /** Maximum extent per axis accepted by {@code GET /block-box}. */
+    public static final int MAX_AGENT_BLOCK_BOX_AXIS = 32;
+    /** Maximum total cell volume ({@code sx * sy * sz}) accepted by {@code GET /block-box}. */
+    public static final int MAX_AGENT_BLOCK_BOX_VOLUME = 4096;
+    /** Maximum encoded JSON body bytes for one {@code GET /block-box} reply (256 KiB). */
+    public static final int MAX_AGENT_BLOCK_BOX_RESP_BYTES = 262_144;
+    /** Maximum concurrently parked {@code GET /block-box} requests drained per tick. */
+    public static final int MAX_AGENT_BLOCK_BOX_PENDING = 4;
+    /** Flag bit in {@link #QUERY_AGENT_BLOCK_BOX} marking an explicit {@code expected_epoch}. */
+    public static final int AGENT_BLOCK_BOX_FLAG_HAS_EPOCH = 1;
+    /** Decoded {@code GET /block-box} request claimed from {@link #QUERY_AGENT_BLOCK_BOX}. */
+    public record BlockBoxRequest(
+        long seq, int dim, int x, int y, int z, int sx, int sy, int sz,
+        boolean hasExpectedEpoch, long expectedEpoch
+    ) {}
+
     /** Host-only control-key prefix dispatched via {@code marrow_set_config}. */
     public static final String CTL_PREFIX = "marrow.ctl.";
     /** Immutable startup dev-mode control key ({@code "dev=0|1;auto_confirm=0|1"}). */
@@ -2380,6 +2400,8 @@ public final class HostCoreRuntime {
     public static final String CFG_AGENT_PLAYER_TRACE_JSON = "agent.player_trace_json";
     /** Config key publishing the bounded opt-in client transition trace snapshot JSON for {@code GET /trace/client}. */
     public static final String CFG_AGENT_CLIENT_TRACE_JSON = "agent.client_trace_json";
+    /** Config key delivering a completed one-shot {@code GET /block-box} JSON envelope. */
+    public static final String CFG_AGENT_BLOCK_BOX_RESULT = "agent.block_box_result";
     /** Config key publishing the live Java {@code BlockEntity} count and scope for {@code GET /bench}. */
     public static final String CFG_AGENT_JAVA_BLOCK_ENTITIES = "agent.java_block_entities";
     /** Scope tag for {@link #publishJavaBlockEntities}: server ticking chunks across all loaded dimensions. */
@@ -16463,6 +16485,117 @@ public final class HostCoreRuntime {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Decodes a packed 48-byte little-endian {@link #QUERY_AGENT_BLOCK_BOX} request, validating
+     * axis caps, total volume, and coordinate bounds. Returns {@code null} when malformed.
+     */
+    public static BlockBoxRequest decodeAgentBlockBox(byte[] raw) {
+        if (raw == null || raw.length != AGENT_BLOCK_BOX_REQ_BYTES) {
+            return null;
+        }
+        long seq = (readLe32(raw, 0) & 0xFFFF_FFFFL) | ((readLe32(raw, 4) & 0xFFFF_FFFFL) << 32);
+        int dim = readLe32(raw, 8);
+        int x = readLe32(raw, 12);
+        int y = readLe32(raw, 16);
+        int z = readLe32(raw, 20);
+        int sx = readLe32(raw, 24);
+        int sy = readLe32(raw, 28);
+        int sz = readLe32(raw, 32);
+        int flags = readLe32(raw, 36);
+        long expectedEpoch = (readLe32(raw, 40) & 0xFFFF_FFFFL) | ((readLe32(raw, 44) & 0xFFFF_FFFFL) << 32);
+        if (seq == 0L || (flags & ~AGENT_BLOCK_BOX_FLAG_HAS_EPOCH) != 0) {
+            return null;
+        }
+        if (sx <= 0 || sx > MAX_AGENT_BLOCK_BOX_AXIS
+            || sy <= 0 || sy > MAX_AGENT_BLOCK_BOX_AXIS
+            || sz <= 0 || sz > MAX_AGENT_BLOCK_BOX_AXIS) {
+            return null;
+        }
+        if (sx * sy * sz > MAX_AGENT_BLOCK_BOX_VOLUME) {
+            return null;
+        }
+        long x1 = (long) x + sx - 1L;
+        long y1 = (long) y + sy - 1L;
+        long z1 = (long) z + sz - 1L;
+        if (!isValidProbeCoord(x, y, z)
+            || x1 > PROBE_MAX_HORIZ || y1 > PROBE_MAX_Y || z1 > PROBE_MAX_HORIZ) {
+            return null;
+        }
+        return new BlockBoxRequest(seq, dim, x, y, z, sx, sy, sz,
+            (flags & AGENT_BLOCK_BOX_FLAG_HAS_EPOCH) != 0, expectedEpoch);
+    }
+
+    /** Claims the next parked {@link #QUERY_AGENT_BLOCK_BOX} ({@code 39}) request, or {@code null}. */
+    public BlockBoxRequest pollAgentBlockBox() {
+        if (!agentEnabled) {
+            return null;
+        }
+        byte[] raw = pollBoundedClaimQuery(QUERY_AGENT_BLOCK_BOX, AGENT_BLOCK_BOX_REQ_BYTES);
+        return raw != null ? decodeAgentBlockBox(raw) : null;
+    }
+
+    /** Wraps a {@code GET /block-box} error body into an {@link #CFG_AGENT_BLOCK_BOX_RESULT} envelope. */
+    public static String encodeBlockBoxEnvelope(long seq, int status, String bodyJson) {
+        return "{\"seq\":" + Long.toUnsignedString(seq) + ",\"status\":" + status + ",\"body\":" + bodyJson + "}";
+    }
+
+    /**
+     * Encodes a single-sample {@code GET /block-box} result envelope, returning an HTTP {@code 413}
+     * {@code block_box_too_large} envelope if the UTF-8 body exceeds {@link #MAX_AGENT_BLOCK_BOX_RESP_BYTES}.
+     */
+    public static String encodeBlockBoxSampleEnvelope(
+        BlockBoxRequest req, String side, long epoch, long tick,
+        java.util.List<String> paletteJsonEntries, int[] indices, int loadedCount, int unavailableCount
+    ) {
+        StringBuilder body = new StringBuilder(256 + paletteJsonEntries.size() * 64 + indices.length * 3);
+        body.append("{\"ok\":true,\"side\":");
+        appendJsonString(body, side);
+        body.append(",\"epoch\":").append(Long.toUnsignedString(epoch));
+        body.append(",\"tick\":").append(tick);
+        body.append(",\"dim\":").append(req.dim());
+        body.append(",\"origin\":[").append(req.x()).append(',').append(req.y()).append(',').append(req.z()).append(']');
+        body.append(",\"size\":[").append(req.sx()).append(',').append(req.sy()).append(',').append(req.sz()).append(']');
+        body.append(",\"order\":\"x_z_y\",\"unavailable_index\":-1");
+        body.append(",\"total_count\":").append(indices.length);
+        body.append(",\"loaded_count\":").append(loadedCount);
+        body.append(",\"unavailable_count\":").append(unavailableCount);
+        body.append(",\"palette\":[");
+        for (int i = 0; i < paletteJsonEntries.size(); i++) {
+            if (i > 0) {
+                body.append(',');
+            }
+            body.append(paletteJsonEntries.get(i));
+            if (body.length() > MAX_AGENT_BLOCK_BOX_RESP_BYTES) {
+                return encodeBlockBoxEnvelope(req.seq(), 413,
+                    "{\"error\":\"block_box_too_large\",\"max_bytes\":" + MAX_AGENT_BLOCK_BOX_RESP_BYTES
+                        + ",\"message\":\"encoded block box exceeds 256 KiB budget; request a smaller volume\"}");
+            }
+        }
+        body.append("],\"indices\":[");
+        for (int i = 0; i < indices.length; i++) {
+            if (i > 0) {
+                body.append(',');
+            }
+            body.append(indices[i]);
+        }
+        body.append("]}");
+        String bodyStr = body.toString();
+        if (bodyStr.getBytes(StandardCharsets.UTF_8).length > MAX_AGENT_BLOCK_BOX_RESP_BYTES) {
+            return encodeBlockBoxEnvelope(req.seq(), 413,
+                "{\"error\":\"block_box_too_large\",\"max_bytes\":" + MAX_AGENT_BLOCK_BOX_RESP_BYTES
+                    + ",\"message\":\"encoded block box exceeds 256 KiB budget; request a smaller volume\"}");
+        }
+        return encodeBlockBoxEnvelope(req.seq(), 200, bodyStr);
+    }
+
+    /** Delivers one completed {@code GET /block-box} envelope via {@link #CFG_AGENT_BLOCK_BOX_RESULT}. */
+    public boolean publishBlockBoxResultJson(String envelopeJson) {
+        if (!agentEnabled || !backend.isBound() || envelopeJson == null || envelopeJson.isEmpty()) {
+            return false;
+        }
+        return setConfig(CFG_AGENT_BLOCK_BOX_RESULT, envelopeJson) == 0;
     }
 
     /**

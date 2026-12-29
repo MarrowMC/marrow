@@ -7729,6 +7729,31 @@ public final class HostCoreRuntimeTest {
             check(new HostCoreRuntime.ProbeBlockPos(-1, -128, 70, 256).equals(b2.blocks().get(1)), "v2 probe[1]");
             onBackend.agentProbeBlocksV2Response = null;
 
+            // 3c. QUERY_AGENT_BLOCK_BOX (39) decoder and bounded envelope encoder (#3743).
+            checkEq(39L, HostCoreRuntime.QUERY_AGENT_BLOCK_BOX, "QUERY_AGENT_BLOCK_BOX opcode");
+            check(HostCoreRuntime.decodeAgentBlockBox(null) == null, "i3743: null rejected");
+            check(HostCoreRuntime.decodeAgentBlockBox(new byte[47]) == null, "i3743: short rejected");
+            java.nio.ByteBuffer bbw = java.nio.ByteBuffer.allocate(48).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            bbw.putLong(0, 12L).putInt(8, -1).putInt(12, 10).putInt(16, 64).putInt(20, -20)
+                .putInt(24, 15).putInt(28, 6).putInt(32, 15).putInt(36, 1).putLong(40, 3L);
+            HostCoreRuntime.BlockBoxRequest bbr = HostCoreRuntime.decodeAgentBlockBox(bbw.array());
+            check(bbr != null && bbr.seq() == 12L && bbr.dim() == -1 && bbr.sx() == 15 && bbr.sy() == 6 && bbr.sz() == 15
+                && bbr.hasExpectedEpoch() && bbr.expectedEpoch() == 3L, "i3743: decode 15x6x15");
+            bbw.putInt(24, 32).putInt(28, 32).putInt(32, 5);
+            check(HostCoreRuntime.decodeAgentBlockBox(bbw.array()) == null, "i3743: volume > 4096 rejected");
+            String okEnv = HostCoreRuntime.encodeBlockBoxSampleEnvelope(
+                bbr, "server", 3L, 99L,
+                List.of("{\"block\":\"minecraft:air\"}", "{\"block\":\"minecraft:stone\"}"),
+                new int[] { 0, 1, -1 }, 2, 1);
+            check(okEnv.contains("\"status\":200") && okEnv.contains("\"order\":\"x_z_y\"")
+                && okEnv.contains("\"unavailable_index\":-1") && okEnv.contains("\"indices\":[0,1,-1]"),
+                "i3743: sample envelope");
+            String huge = "{\"block\":\"" + "a".repeat(HostCoreRuntime.MAX_AGENT_BLOCK_BOX_RESP_BYTES) + "\"}";
+            String bigEnv = HostCoreRuntime.encodeBlockBoxSampleEnvelope(
+                bbr, "server", 3L, 99L, List.of(huge), new int[] { 0 }, 1, 0);
+            check(bigEnv.contains("\"status\":413") && bigEnv.contains("\"block_box_too_large\""),
+                "i3743: oversized envelope returns 413");
+
             // 4. publishWorldProbeJson deduplicates, handles rejection, and resets on stop/disconnect.
             String snap = "{\"blocks\":[{\"dim\":0,\"pos\":[0,-60,3],\"block\":\"minecraft:stone\"}]}";
             check(onRt.publishWorldProbeJson(snap), "first publish succeeds");

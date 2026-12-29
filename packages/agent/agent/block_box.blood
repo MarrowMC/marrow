@@ -1,0 +1,295 @@
+namespace agent
+
+/// Maximum extent along any single axis accepted by `GET /block-box`.
+pub const MAX_BLOCK_BOX_AXIS: u32 = 32u32
+/// Maximum total cell count (`sx * sy * sz`) accepted by `GET /block-box`.
+pub const MAX_BLOCK_BOX_VOLUME: u64 = 4096u64
+/// Maximum encoded JSON response body bytes for `GET /block-box` (256 KiB).
+pub const MAX_BLOCK_BOX_RESP_BYTES: u64 = 262_144u64
+/// Maximum envelope bytes accepted from `agent.block_box_result` (body + small wrapper).
+pub const MAX_BLOCK_BOX_ENVELOPE_BYTES: u64 = MAX_BLOCK_BOX_RESP_BYTES + 256u64
+/// Maximum number of concurrently parked `GET /block-box` requests.
+pub const MAX_PENDING_BLOCK_BOX: u64 = 4u64
+/// Fixed little-endian wire byte length of one `QUERY_AGENT_BLOCK_BOX` request.
+pub const BLOCK_BOX_REQ_WIRE_BYTES: u64 = 48u64
+/// Flag bit in `QUERY_AGENT_BLOCK_BOX` indicating `expected_epoch` is set.
+pub const BLOCK_BOX_FLAG_HAS_EPOCH: u32 = 1u32
+/// Default timeout for a parked `GET /block-box` request (5 seconds).
+priv const BLOCK_BOX_TIMEOUT_NS: u64 = 5_000_000_000u64
+
+/// One-shot read-only `GET /block-box` request parked for single-tick host sampling.
+@derive(Copy)
+pub struct PendingBlockBox {
+    /// Native IPC client slot ID awaiting the JSON response.
+    pub client_id: i32
+    /// Monotonic non-zero request sequence number.
+    pub seq: u64
+    /// Target dimension ID (default `0`).
+    pub dim: i32
+    /// Origin block X coordinate.
+    pub x: i32
+    /// Origin block Y coordinate.
+    pub y: i32
+    /// Origin block Z coordinate.
+    pub z: i32
+    /// Extent along X (`1..=32`).
+    pub sx: u32
+    /// Extent along Y (`1..=32`).
+    pub sy: u32
+    /// Extent along Z (`1..=32`).
+    pub sz: u32
+    /// `true` when the caller passed `expected_epoch`.
+    pub has_expected_epoch: bool
+    /// Expected world epoch when `has_expected_epoch` is `true`.
+    pub expected_epoch: u64
+    /// `true` once claimed by the host via `QUERY_AGENT_BLOCK_BOX`.
+    pub claimed: bool
+    /// Monotonic expiry deadline in nanoseconds.
+    pub deadline_ns: u64
+}
+
+priv fn bb_req_axis(query: [u8], key: str) -> Result<u32, str> {
+    let kb: [u8] = key
+    let cnt: u64 = count_query_param_bytes(query, kb)
+    if cnt == 0u64 {
+        return .Err("missing required integer parameter '${key}'")
+    }
+    if cnt > 1u64 {
+        return .Err("duplicate parameter '${key}'")
+    }
+    let .Some(raw) = find_query_param_bytes(query, kb) else {
+        return .Err("missing required integer parameter '${key}'")
+    }
+    let .Some(v) = parse_u64_ascii(raw) else {
+        return .Err("invalid parameter '${key}' (expected 1..=${MAX_BLOCK_BOX_AXIS})")
+    }
+    if v == 0u64 || v > MAX_BLOCK_BOX_AXIS.to_u64() {
+        return .Err("parameter '${key}' must be in 1..=${MAX_BLOCK_BOX_AXIS}")
+    }
+    .Ok(v.to_u32())
+}
+
+priv fn bb_opt_u64(query: [u8], key: str) -> Result<Option<u64>, str> {
+    let kb: [u8] = key
+    let cnt: u64 = count_query_param_bytes(query, kb)
+    if cnt == 0u64 {
+        return .Ok(.None)
+    }
+    if cnt > 1u64 {
+        return .Err("duplicate parameter '${key}'")
+    }
+    let .Some(raw) = find_query_param_bytes(query, kb) else {
+        return .Ok(.None)
+    }
+    let .Some(v) = parse_u64_ascii(raw) else {
+        return .Err("invalid u64 parameter '${key}'")
+    }
+    .Ok(.Some(v))
+}
+
+/// Parses and validates a `GET /block-box` query string, checking axis caps, total volume,
+/// and overflow-safe coordinate bounds.
+pub fn parse_block_box_query(client_id: i32, seq: u64, deadline_ns: u64, query: [u8]) -> Result<PendingBlockBox, str> {
+    let x: i32 = rs_req_i32(query, "x")?
+    let y: i32 = rs_req_i32(query, "y")?
+    let z: i32 = rs_req_i32(query, "z")?
+    let sx: u32 = bb_req_axis(query, "sx")?
+    let sy: u32 = bb_req_axis(query, "sy")?
+    let sz: u32 = bb_req_axis(query, "sz")?
+    let vol: u64 = sx.to_u64() * sy.to_u64() * sz.to_u64()
+    if vol > MAX_BLOCK_BOX_VOLUME {
+        return .Err("volume ${vol} exceeds limit of ${MAX_BLOCK_BOX_VOLUME} cells")
+    }
+    let x0: i64 = x.to_i64()
+    let y0: i64 = y.to_i64()
+    let z0: i64 = z.to_i64()
+    let x1: i64 = x0 + sx.to_i64() - 1i64
+    let y1: i64 = y0 + sy.to_i64() - 1i64
+    let z1: i64 = z0 + sz.to_i64() - 1i64
+    let max_h: i64 = PROBE_MAX_HORIZ
+    let min_y: i64 = PROBE_MIN_Y
+    let max_y: i64 = PROBE_MAX_Y
+    if x0 < -max_h || x1 > max_h || z0 < -max_h || z1 > max_h || y0 < min_y || y1 > max_y {
+        return .Err("box extends outside supported block coordinate range")
+    }
+    let dim: i32 = rs_opt_i32(query, "dim")? ?? 0i32
+    let ep_opt: Option<u64> = bb_opt_u64(query, "expected_epoch")?
+    let (has_ep, ep): (bool, u64) = match ep_opt {
+        .Some(v) => (true, v),
+        .None => (false, 0u64),
+    }
+    .Ok(PendingBlockBox {
+        client_id: client_id,
+        seq: seq,
+        dim: dim,
+        x: x,
+        y: y,
+        z: z,
+        sx: sx,
+        sy: sy,
+        sz: sz,
+        has_expected_epoch: has_ep,
+        expected_epoch: ep,
+        claimed: false,
+        deadline_ns: deadline_ns,
+    })
+}
+
+/// Returns `BLOCK_BOX_REQ_WIRE_BYTES` (`48`) when an unclaimed `GET /block-box` request is
+/// queued, or `0` otherwise.
+@budget(max_heap_allocs: 0)
+pub fn next_block_box_byte_len(srv: AgentServer) -> u64 {
+    let i: u64 = 0u64
+    while i < srv.pending_block_boxes.len() {
+        if !srv.pending_block_boxes[i].claimed {
+            return BLOCK_BOX_REQ_WIRE_BYTES
+        }
+        i += 1u64
+    }
+    0u64
+}
+
+/// Claims and encodes the oldest unclaimed `GET /block-box` request into `dst` (`48` bytes LE).
+/// Returns `48` on success, or `0` when none is waiting or `dst` is too small.
+@budget(max_heap_allocs: 0)
+pub fn take_next_block_box_bytes(mut srv: AgentServer, mut dst: [u8]) -> u64 {
+    if dst.len() < BLOCK_BOX_REQ_WIRE_BYTES {
+        return 0u64
+    }
+    let i: u64 = 0u64
+    while i < srv.pending_block_boxes.len() {
+        if !srv.pending_block_boxes[i].claimed {
+            let r: PendingBlockBox = srv.pending_block_boxes[i]
+            srv.pending_block_boxes[i].claimed = true
+            wire.put_u64_le(mut dst, 0u64, r.seq)
+            wire.put_i32_le(mut dst, 8u64, r.dim)
+            wire.put_i32_le(mut dst, 12u64, r.x)
+            wire.put_i32_le(mut dst, 16u64, r.y)
+            wire.put_i32_le(mut dst, 20u64, r.z)
+            wire.put_u32_le(mut dst, 24u64, r.sx)
+            wire.put_u32_le(mut dst, 28u64, r.sy)
+            wire.put_u32_le(mut dst, 32u64, r.sz)
+            wire.put_u32_le(mut dst, 36u64, if r.has_expected_epoch { BLOCK_BOX_FLAG_HAS_EPOCH } else { 0u32 })
+            wire.put_u64_le(mut dst, 40u64, r.expected_epoch)
+            return BLOCK_BOX_REQ_WIRE_BYTES
+        }
+        i += 1u64
+    }
+    0u64
+}
+
+/// Resolves a host-reported `agent.block_box_result` envelope (`{"seq":u64,"status":u16,"body":{...}}`)
+/// against `pending_block_boxes`, returning `(client_id, http_response)` when matched.
+pub fn resolve_block_box_result(mut srv: AgentServer, result_json: str) -> Result<Option<(i32, std.bytes.Bytes)>, ()> {
+    let raw: [u8] = trim_json_ws_slice(result_json)
+    if raw.len() == 0u64 || raw.len() > MAX_BLOCK_BOX_ENVELOPE_BYTES || !json_object_is_complete(raw) {
+        return .Err(())
+    }
+    let parsed: Option<(u64, u16, str)> = try {
+        let c: std.json.Cursor = std.json.Cursor.new(raw)
+        let seq: u64 = c.field("seq")?.as_u64()?
+        let st_u: u64 = c.field("status")?.as_u64()?
+        if st_u != 200u64 && st_u != 400u64 && st_u != 409u64 && st_u != 413u64 && st_u != 503u64 {
+            return .Err(())
+        }
+        let bc: std.json.Cursor = c.field("body")?
+        if bc.kind()? != .Object {
+            return .Err(())
+        }
+        let br: [u8] = bc.raw()?
+        if br.len() > MAX_BLOCK_BOX_RESP_BYTES {
+            return .Err(())
+        }
+        .Some((seq, st_u.to_u16(), copy_slice_to_str(br)))
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let .Some((seq, status, body_str)) = parsed else {
+        return .Err(())
+    }
+    let i: u64 = 0u64
+    while i < srv.pending_block_boxes.len() {
+        if srv.pending_block_boxes[i].seq == seq {
+            let cid: i32 = srv.pending_block_boxes[i].client_id
+            try { let _ = srv.pending_block_boxes.swap_remove(i)? } catch { _ => () }
+            return .Ok(.Some((cid, build_json_response(status, body_str))))
+        }
+        i += 1u64
+    }
+    .Ok(.None)
+}
+
+/// Applies a host-reported `agent.block_box_result` envelope and sends the HTTP response to the
+/// parked IPC client when still waiting. Returns `false` only on malformed or oversized input.
+pub fn complete_block_box_result(mut srv: AgentServer, result_json: str) -> bool needs { sys.SysC } {
+    match resolve_block_box_result(mut srv, result_json) {
+        .Ok(.Some((cid, resp))) => {
+            let _sent: i32 = sys.SysC.msys_ipc_send_resp(cid, resp.view_of())
+            true
+        },
+        .Ok(.None) => true,
+        .Err(()) => false,
+    }
+}
+
+/// Removes parked `GET /block-box` requests whose deadline has passed and returns `(client_id, resp)`.
+pub fn take_expired_block_boxes(mut srv: AgentServer, now_ns: u64) -> Vec<(i32, std.bytes.Bytes)> {
+    let expired: Vec<(i32, std.bytes.Bytes)> = Vec.new<(i32, std.bytes.Bytes)>()
+    if srv.pending_block_boxes.is_empty() {
+        return expired
+    }
+    let kept: Vec<PendingBlockBox> = Vec.new<PendingBlockBox>()
+    let i: u64 = 0u64
+    while i < srv.pending_block_boxes.len() {
+        let r: PendingBlockBox = srv.pending_block_boxes[i]
+        if now_ns >= r.deadline_ns {
+            expired.push((r.client_id, build_json_response(408u16, "{\"error\":\"block_box_timeout\"}")))
+        } else {
+            kept.push(r)
+        }
+        i += 1u64
+    }
+    if !expired.is_empty() {
+        srv.pending_block_boxes = move kept
+    }
+    expired
+}
+
+/// Expires parked `GET /block-box` requests past `now_ns` and sends HTTP `408` responses.
+pub fn expire_block_boxes(mut srv: AgentServer, now_ns: u64) needs { sys.SysC } {
+    let expired: Vec<(i32, std.bytes.Bytes)> = take_expired_block_boxes(mut srv, now_ns)
+    let i: u64 = 0u64
+    while i < expired.len() {
+        let _sent: i32 = sys.SysC.msys_ipc_send_resp(expired[i].0, expired[i].1.view_of())
+        i += 1u64
+    }
+}
+
+priv fn handle_block_box_get(
+    mut srv: AgentServer,
+    client_id: i32,
+    now_ns: u64,
+    query: [u8],
+) -> DispatchOutcome {
+    let seq: u64 = if srv.next_block_box_seq == 0u64 { 1u64 } else { srv.next_block_box_seq }
+    let deadline: u64 = std.u64.saturating_add(now_ns, BLOCK_BOX_TIMEOUT_NS)
+    let req: PendingBlockBox = match parse_block_box_query(client_id, seq, deadline, query) {
+        .Ok(v) => v,
+        .Err(msg) => {
+            let eb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64 + msg.len())
+            eb.push_str("{\"error\":\"bad_query\",\"message\":")
+            push_json_str(mut eb, msg, 256u64)
+            eb.push_byte('}')
+            return .Reply(build_json_response(400u16, finish_utf8(eb)))
+        },
+    }
+    if !srv.block_box_enabled {
+        return .Reply(build_json_response(409u16, "{\"error\":\"world_unavailable\",\"message\":\"block box sampling is unavailable\"}"))
+    }
+    if srv.pending_block_boxes.len() >= MAX_PENDING_BLOCK_BOX {
+        return .Reply(build_json_response(503u16, "{\"error\":\"block_box_busy\"}"))
+    }
+    srv.next_block_box_seq = if seq == std.u64.MAX { 1u64 } else { seq + 1u64 }
+    srv.pending_block_boxes.push(req)
+    .Parked
+}

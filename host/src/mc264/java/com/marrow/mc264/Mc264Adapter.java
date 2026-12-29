@@ -9770,10 +9770,17 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.lossyNet.onClientTickAfter(ad.currentClientConnection());
         if (ad.runtime.isInitialized()
             && ad.server == null
-            && mc.level != null
             && !mc.isLocalServer()
             && !mc.hasSingleplayerServer()) {
-            ad.syncClientWorldProbes(asLevel(mc.level));
+            if (mc.level != null) {
+                Level cl = asLevel(mc.level);
+                ad.syncClientWorldProbes(cl);
+                if (ad.runtime.isAgentEnabled()) {
+                    ad.serviceClientBlockBoxes(cl);
+                }
+            } else if (ad.runtime.isAgentEnabled()) {
+                ad.serviceClientBlockBoxes(null);
+            }
         }
         if (mc.player != null && frame != null && frame.address() != 0L
             && ((out | ad.runtime.lastOutFlags()) & HostAbi.OUT_MOVEMENT_OVERRIDE) != 0) {
@@ -11635,6 +11642,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (hadClientSession) {
             ad.audio.onWorldClosed();
         }
+        ad.blockBoxEpoch++;
         ad.runtime.clearWorldFramePose();
         if (ad.packSyncClient != null) {
             ad.packSyncClient.onClientDisconnect(mc);
@@ -13234,6 +13242,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     private boolean hadPublishedWorldProbe;
     private long lastWorldProbeGen = -1L;
+    private volatile long blockBoxEpoch = 1L;
     private String lastWorldProbeBlocksJson;
 
     private static <T extends Comparable<T>> void appendBlockProperty(StringBuilder sb, BlockState st, Property<T> prop) {
@@ -15540,6 +15549,120 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         publishVersionedWorldProbe(batch.gen(), clientLevel.getGameTime(), sb.toString());
     }
 
+    private static String formatBlockBoxPaletteEntry(BlockState st) {
+        Identifier key = BuiltInRegistries.BLOCK.getKey(st.getBlock());
+        StringBuilder sb = new StringBuilder(64);
+        sb.append("{\"block\":");
+        HostCoreRuntime.appendJsonString(sb, key != null ? key.toString() : "minecraft:air");
+        java.util.Collection<Property<?>> props = st.getProperties();
+        if (!props.isEmpty()) {
+            sb.append(",\"props\":{");
+            boolean first = true;
+            for (Property<?> prop : props) {
+                if (!first) {
+                    sb.append(',');
+                }
+                first = false;
+                appendBlockProperty(sb, st, prop);
+            }
+            sb.append('}');
+        }
+        sb.append('}');
+        return sb.toString();
+    }
+
+    private void sampleAndPublishBlockBox(HostCoreRuntime.BlockBoxRequest req, Level lvl, String side, long tick) {
+        long epoch = this.blockBoxEpoch;
+        if (req.hasExpectedEpoch() && req.expectedEpoch() != epoch) {
+            runtime.publishBlockBoxResultJson(HostCoreRuntime.encodeBlockBoxEnvelope(
+                req.seq(), 409,
+                "{\"error\":\"stale_epoch\",\"expected_epoch\":" + Long.toUnsignedString(req.expectedEpoch())
+                    + ",\"epoch\":" + Long.toUnsignedString(epoch) + "}"));
+            return;
+        }
+        if (lvl == null) {
+            runtime.publishBlockBoxResultJson(HostCoreRuntime.encodeBlockBoxEnvelope(
+                req.seq(), 409,
+                "{\"error\":\"world_unavailable\",\"dim\":" + req.dim()
+                    + ",\"side\":\"" + side + "\",\"epoch\":" + Long.toUnsignedString(epoch) + "}"));
+            return;
+        }
+        int sx = req.sx();
+        int sy = req.sy();
+        int sz = req.sz();
+        int minCx = req.x() >> 4;
+        int maxCx = (req.x() + sx - 1) >> 4;
+        int minCz = req.z() >> 4;
+        int maxCz = (req.z() + sz - 1) >> 4;
+        int cSpanX = maxCx - minCx + 1;
+        int cSpanZ = maxCz - minCz + 1;
+        boolean[] chunkLoaded = new boolean[cSpanX * cSpanZ];
+        for (int cz = minCz; cz <= maxCz; cz++) {
+            for (int cx = minCx; cx <= maxCx; cx++) {
+                chunkLoaded[(cz - minCz) * cSpanX + (cx - minCx)] = lvl.hasChunk(cx, cz);
+            }
+        }
+        int[] indices = new int[sx * sy * sz];
+        java.util.IdentityHashMap<BlockState, Integer> paletteMap = new java.util.IdentityHashMap<>();
+        java.util.ArrayList<String> palette = new java.util.ArrayList<>();
+        BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+        int loaded = 0;
+        int unavailable = 0;
+        int idx = 0;
+        // Match WorldRead.get_blocks order: X fastest, then Z, then Y.
+        for (int dy = 0; dy < sy; dy++) {
+            int wy = req.y() + dy;
+            boolean outY = lvl.isOutsideBuildHeight(wy);
+            for (int dz = 0; dz < sz; dz++) {
+                int wz = req.z() + dz;
+                int czOff = ((wz >> 4) - minCz) * cSpanX;
+                for (int dx = 0; dx < sx; dx++) {
+                    int wx = req.x() + dx;
+                    if (outY || !chunkLoaded[czOff + ((wx >> 4) - minCx)]) {
+                        indices[idx++] = -1;
+                        unavailable++;
+                    } else {
+                        mpos.set(wx, wy, wz);
+                        BlockState st = lvl.getBlockState(mpos);
+                        Integer pi = paletteMap.get(st);
+                        if (pi == null) {
+                            pi = Integer.valueOf(palette.size());
+                            paletteMap.put(st, pi);
+                            palette.add(formatBlockBoxPaletteEntry(st));
+                        }
+                        indices[idx++] = pi.intValue();
+                        loaded++;
+                    }
+                }
+            }
+        }
+        runtime.publishBlockBoxResultJson(HostCoreRuntime.encodeBlockBoxSampleEnvelope(
+            req, side, epoch, tick, palette, indices, loaded, unavailable));
+    }
+
+    private void serviceServerBlockBoxes(long tick) {
+        for (int i = 0; i < HostCoreRuntime.MAX_AGENT_BLOCK_BOX_PENDING; i++) {
+            HostCoreRuntime.BlockBoxRequest req = runtime.pollAgentBlockBox();
+            if (req == null) {
+                return;
+            }
+            sampleAndPublishBlockBox(req, levelForDim(req.dim()), "server", tick);
+        }
+    }
+
+    private void serviceClientBlockBoxes(Level clientLevel) {
+        int curDim = clientLevel != null ? dimensionId(clientLevel) : 0;
+        long tick = clientLevel != null ? clientLevel.getGameTime() : 0L;
+        for (int i = 0; i < HostCoreRuntime.MAX_AGENT_BLOCK_BOX_PENDING; i++) {
+            HostCoreRuntime.BlockBoxRequest req = runtime.pollAgentBlockBox();
+            if (req == null) {
+                return;
+            }
+            Level match = (clientLevel != null && req.dim() == curDim) ? clientLevel : null;
+            sampleAndPublishBlockBox(req, match, "client", tick);
+        }
+    }
+
     private void syncAgentDigTarget(Level clientLevel) {
         HostCoreRuntime.DigTarget target = runtime.pollAgentDigTarget();
         if (target == null) {
@@ -16453,6 +16576,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             ad.syncServerWorldProbes(srv.getTickCount());
             if (ad.runtime.isAgentEnabled()) {
+                ad.serviceServerBlockBoxes(srv.getTickCount());
                 Mc264DriverPlayers.onServerTick(srv, ad.runtime);
                 ad.runtime.flushPendingAgentCmdResults();
                 Mc264ServerState.publish(srv, ad.runtime, ad::lookupItemStackMeta);
@@ -16648,6 +16772,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.warnedNonMarrowComparatorSet = false;
             ad.hadPublishedWorldProbe = false;
             ad.lastWorldProbeGen = -1L;
+            ad.blockBoxEpoch++;
             ad.lastWorldProbeBlocksJson = null;
             ad.lastTagsServer = null;
             ad.lastToolsServer = null;
