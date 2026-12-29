@@ -481,10 +481,18 @@ pub fn sim_update_entity_attachment_transforms_locked(
     }
     let i: u64 = 0u64
     let found_idx: Option<u64> = .None
+    let base_off: u64 = 0u64
+    let total_len: u64 = 0u64
     while i < w.attachments_by_slot.len() {
-        if w.attachments_by_slot[i].mod_slot == mod_slot && w.attachments_by_slot[i].entity_bits == entity_bits {
-            found_idx = .Some(i)
-            break
+        if w.attachments_by_slot[i].entity_bits == entity_bits {
+            let sl: u32 = w.attachments_by_slot[i].mod_slot
+            let n: u64 = w.attachments_by_slot[i].items.len()
+            total_len += n
+            if sl < mod_slot {
+                base_off += n
+            } else if sl == mod_slot {
+                found_idx = .Some(i)
+            }
         }
         i += 1u64
     }
@@ -520,6 +528,18 @@ pub fn sim_update_entity_attachment_transforms_locked(
         w.attachments_by_slot[fi].items[idx].sy = u.sy
         w.attachments_by_slot[fi].items[idx].sz = u.sz
         ai_i += 1u64
+    }
+    if w.attachments.remove(entity_bits) is .Some(merged) {
+        if merged.len() == total_len && base_off + cur_len <= merged.len() {
+            let mi: u64 = 0u64
+            while mi < updates.len() {
+                let idx: u64 = updates[mi].index.to_u64()
+                merged[base_off + idx] = w.attachments_by_slot[fi].items[idx]
+                mi += 1u64
+            }
+            w.attachments.insert(entity_bits, move merged)
+            return true
+        }
     }
     sim_rebuild_entity_attachments_locked(mut w, entity_bits)
     true

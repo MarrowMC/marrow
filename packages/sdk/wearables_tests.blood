@@ -706,6 +706,59 @@ test "issue_2791_sim_attachment_transforms_reject_server_domain_and_missing_gpu_
     }
 }
 
+test "issue_2797_sim_attachment_transform_update_patches_merged_without_alloc" {
+    for count in [1u64, 32u64] {
+        let w: SimWearablesState = sim_wearables_state_new()
+        let wings: [EntityAttachment; 32] = [entity_attachment_default(); 32]
+        for j in 0u64..32u64 {
+            wings[j].kind = ATTACH_KIND_WINGS
+            wings[j].item_hash = j + 1u64
+        }
+        let u: EntityAttachmentTransform = entity_attachment_transform_default((count - 1u64).to_u32())
+        for e in 1u64..257u64 {
+            sim_set_entity_attachments_locked(mut w, 1u32, e, wings[0u64..count])
+            assert sim_update_entity_attachment_transforms_locked(mut w, 1u32, e, [u])
+        }
+        let start: u64 = std.perf.heap_allocs()
+        for f in 0u64..16u64 {
+            u.rx = f.to_f32()
+            for e in 1u64..257u64 {
+                assert sim_update_entity_attachment_transforms_locked(mut w, 1u32, e, [u])
+                assert w.attachments_by_slot[e - 1u64].items[count - 1u64].rx == u.rx
+            }
+        }
+        let cost: u64 = std.perf.heap_allocs() - start
+        assert cost == 0u64
+        let .Some(m) = w.attachments.get_view(1u64) else { assert false; return }
+        assert m.len() == count && m[count - 1u64].rx == 15.0f32
+    }
+
+    // Multi-slot entity: updating slot 2 patches only slot 2's slice in the merged list.
+    let wm: SimWearablesState = sim_wearables_state_new()
+    let a: EntityAttachment = entity_attachment_default()
+    a.item_hash = 10u64
+    let b0: EntityAttachment = entity_attachment_default()
+    b0.item_hash = 20u64
+    let b1: EntityAttachment = entity_attachment_default()
+    b1.item_hash = 21u64
+    let c: EntityAttachment = entity_attachment_default()
+    c.item_hash = 30u64
+    // Insert out of slot order to verify ascending mod_slot offset calculation.
+    sim_set_entity_attachments_locked(mut wm, 3u32, 77u64, [c])
+    sim_set_entity_attachments_locked(mut wm, 1u32, 77u64, [a])
+    sim_set_entity_attachments_locked(mut wm, 2u32, 77u64, [b0, b1])
+    let ub: EntityAttachmentTransform = entity_attachment_transform_default(1u32)
+    ub.tz = 2.5f32
+    ub.ry = 90.0f32
+    assert sim_update_entity_attachment_transforms_locked(mut wm, 2u32, 77u64, [ub])
+    let .Some(mm) = wm.attachments.get_view(77u64) else { assert false; return }
+    assert mm.len() == 4u64
+    assert mm[0u64].item_hash == 10u64 && mm[0u64].tz == 0.0f32
+    assert mm[1u64].item_hash == 20u64 && mm[1u64].tz == 0.0f32
+    assert mm[2u64].item_hash == 21u64 && mm[2u64].tz == 2.5f32 && mm[2u64].ry == 90.0f32
+    assert mm[3u64].item_hash == 30u64 && mm[3u64].tz == 0.0f32
+}
+
 test "issue_2175_entity_attachments_update_transforms_codec_and_simhost" {
     assert OP_GPU_ENTITY_ATTACHMENTS_UPDATE_TRANSFORMS == 0x067Cu32
     assert ENTITY_ATTACHMENT_TRANSFORM_BYTES == 40u64
