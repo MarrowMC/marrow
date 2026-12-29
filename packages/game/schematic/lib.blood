@@ -85,6 +85,9 @@ pub struct SavedEntity {
     pub id: str
     /// Encoded named-root NBT compound bytes for the remaining entity payload fields.
     pub nbt_bytes: Vec<u8>
+    /// Optional explicit integer block anchor (for example vanilla structure `blockPos`
+    /// on paintings and item frames). When `.None`, writers derive it from `floor(x, y, z)`.
+    pub block_pos: Option<(i32, i32, i32)> = .None
 }
 
 /// Lazy lookup cache maintained automatically by `Schematic.intern_state`.
@@ -823,12 +826,25 @@ priv fn rotate_entities_y(src: Vec<SavedEntity>, k: u32, w: u16, l: u16) -> Vec<
             nx = ez
             nz = wf - ex
         }
+        let nbp: Option<(i32, i32, i32)> = match src[i].block_pos {
+            .None => .None,
+            .Some(bp) => {
+                let bx: i64 = bp.0.to_i64()
+                let bz: i64 = bp.2.to_i64()
+                let wm1: i64 = if w > 0u16 { w.to_i64() - 1i64 } else { 0i64 }
+                let lm1: i64 = if l > 0u16 { l.to_i64() - 1i64 } else { 0i64 }
+                let nbx: i64 = if k == 1u32 { lm1 - bz } else if k == 2u32 { wm1 - bx } else if k == 3u32 { bz } else { bx }
+                let nbz: i64 = if k == 1u32 { bx } else if k == 2u32 { lm1 - bz } else if k == 3u32 { wm1 - bx } else { bz }
+                .Some((clamp_i32(nbx), bp.1, clamp_i32(nbz)))
+            },
+        }
         out.push(SavedEntity {
             x: nx,
             y: src[i].y,
             z: nz,
             id: clone_str(src[i].id),
             nbt_bytes: clone_u8_slice(src[i].nbt_bytes.view_of()),
+            block_pos: nbp,
         })
         i += 1u64
     }
@@ -862,12 +878,20 @@ priv fn mirror_entities_x(src: Vec<SavedEntity>, w: u16) -> Vec<SavedEntity> {
     let out: Vec<SavedEntity> = Vec.with_capacity<SavedEntity>(src.len())
     let i: u64 = 0u64
     while i < src.len() {
+        let nbp: Option<(i32, i32, i32)> = match src[i].block_pos {
+            .None => .None,
+            .Some(bp) => {
+                let wm1: i64 = if w > 0u16 { w.to_i64() - 1i64 } else { 0i64 }
+                .Some((clamp_i32(wm1 - bp.0.to_i64()), bp.1, bp.2))
+            },
+        }
         out.push(SavedEntity {
             x: wf - src[i].x,
             y: src[i].y,
             z: src[i].z,
             id: clone_str(src[i].id),
             nbt_bytes: clone_u8_slice(src[i].nbt_bytes.view_of()),
+            block_pos: nbp,
         })
         i += 1u64
     }

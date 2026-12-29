@@ -314,6 +314,20 @@ pub fn decode_structure_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails
             let .Some(epos) = read_double_triple_list(doc, epos_node) else {
                 fail SchemError.BadBlockData
             }
+            let block_pos: Option<(i32, i32, i32)> = if doc.get_field(enode, "blockPos") is .Some(bp_node) {
+                let .Some(bp) = read_int_triple_list(doc, bp_node) else {
+                    fail SchemError.BadBlockData
+                }
+                if bp.0 < I32_MIN_I64 || bp.0 > I32_MAX_I64
+                    || bp.1 < I32_MIN_I64 || bp.1 > I32_MAX_I64
+                    || bp.2 < I32_MIN_I64 || bp.2 > I32_MAX_I64
+                {
+                    fail SchemError.BadBlockData
+                }
+                .Some((bp.0.to_i32(), bp.1.to_i32(), bp.2.to_i32()))
+            } else {
+                .None
+            }
             let id_str: str = ""
             let payload: Vec<u8> = if doc.get_field(enode, "nbt") is .Some(enbt_node) {
                 if doc.tag_of(enbt_node) != nbt.TAG_COMPOUND {
@@ -330,6 +344,7 @@ pub fn decode_structure_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails
                 z: epos.2,
                 id: move id_str,
                 nbt_bytes: move payload,
+                block_pos: block_pos,
             })
             ecur = ech.next
         }
@@ -482,9 +497,13 @@ pub fn encode_structure_nbt(s: Schematic) -> Vec<u8> {
         let ez: f64 = s.entities[ei].z
         write_double_triple_list(mut doc, ecomp, "pos", ex, ey, ez)
         let bplist: u32 = doc.new_list(nbt.TAG_INT)
-        let bpx: u32 = doc.new_int(floor_to_i32(ex))
-        let bpy: u32 = doc.new_int(floor_to_i32(ey))
-        let bpz: u32 = doc.new_int(floor_to_i32(ez))
+        let bp: (i32, i32, i32) = match s.entities[ei].block_pos {
+            .Some(v) => v,
+            .None => (floor_to_i32(ex), floor_to_i32(ey), floor_to_i32(ez)),
+        }
+        let bpx: u32 = doc.new_int(bp.0)
+        let bpy: u32 = doc.new_int(bp.1)
+        let bpz: u32 = doc.new_int(bp.2)
         let _: bool = doc.list_push(bplist, bpx)
         let _: bool = doc.list_push(bplist, bpy)
         let _: bool = doc.list_push(bplist, bpz)
