@@ -1124,12 +1124,9 @@ pub fn rt_mesh_register_from_clot(mut b: HostBridge, asset_hash: u64) -> u32 nee
     if asset_hash == 0u64 {
         return 0u32
     }
-    let i: u64 = 0u64
-    while i < b.sim.mesh_hashes.len() {
-        if b.sim.mesh_hashes[i] == asset_hash {
-            return (i + 1u64).to_u32()
-        }
-        i += 1u64
+    let existing: u32 = marrow.sim_mesh_lookup_by_hash(b.sim, asset_hash)
+    if existing != 0u32 {
+        return existing
     }
     let .Some(quad_bytes) = clot_slots_copy_mmdl_quads(b.clot_addrs, b.clot_lens, b.clot_gens, asset_hash) else {
         rt_warn_mesh_not_found(mut b, asset_hash, "no baked MMDL v1 mesh in mounted .clot slots")
@@ -1159,21 +1156,14 @@ pub fn rt_mesh_upload_v32(
     if !marrow.mesh_upload_v32_dims_ok(asset_hash, verts_32b.len(), indices.len()) {
         return 0u32
     }
-    let mesh_id: u32 = 0u32
-    let i: u64 = 0u64
-    while i < b.sim.mesh_hashes.len() {
-        if b.sim.mesh_hashes[i] == asset_hash {
-            mesh_id = (i + 1u64).to_u32()
-            break
-        }
-        i += 1u64
-    }
+    let mesh_id: u32 = marrow.sim_mesh_lookup_by_hash(b.sim, asset_hash)
     if mesh_id == 0u32 {
         if b.sim.mesh_hashes.len() >= 0xFFFF_FFFEu64 {
             return 0u32
         }
         b.sim.mesh_hashes.push(asset_hash)
         mesh_id = b.sim.mesh_hashes.len().to_u32()
+        let _ = b.sim.mesh_hash_index.insert(asset_hash, mesh_id)
     }
     let rec: marrow.MeshUploadV32 = marrow.MeshUploadV32 {
         mesh_id
@@ -1205,7 +1195,11 @@ pub fn rt_mesh_unregister(mut b: HostBridge, mesh_id: u32) -> bool {
     if idx >= b.sim.mesh_hashes.len() || b.sim.mesh_hashes[idx] == 0u64 {
         return false
     }
+    let old_hash: u64 = b.sim.mesh_hashes[idx]
     b.sim.mesh_hashes[idx] = 0u64
+    if b.sim.mesh_hash_index.lookup(old_hash) == .Some(mesh_id) {
+        let _ = b.sim.mesh_hash_index.remove(old_hash)
+    }
     let _ = b.sim.mesh_owners.remove(mesh_id)
     let ui: u64 = 0u64
     while ui < b.pending_mesh_uploads.len() {
@@ -1234,6 +1228,46 @@ pub fn rt_mesh_unregister(mut b: HostBridge, mesh_id: u32) -> bool {
     true
 }
 
+
+test "issue_2605_rt_mesh_hash_index_tracks_live_and_rejects_stale" {
+    let b: HostBridge = HostBridge.new()
+    let v0: Vec<u8> = Vec.filled<u8>(96u64, 0u8)
+    let i0: Vec<u32> = [0u32, 1u32, 2u32]
+    let first: u32 = rt_mesh_upload_v32(mut b, 0x101u64, move v0, move i0, 0u32)
+    assert first == 1u32
+
+    let prev: u32 = 0u32
+    let k: u64 = 0u64
+    while k < 128u64 {
+        let vt: Vec<u8> = Vec.filled<u8>(96u64, 1u8)
+        let it: Vec<u32> = [0u32, 1u32, 2u32]
+        let tmp: u32 = rt_mesh_upload_v32(mut b, 0x303u64, move vt, move it, 0u32)
+        assert tmp > prev
+        assert rt_mesh_unregister(mut b, tmp)
+        assert !rt_mesh_unregister(mut b, tmp)
+        prev = tmp
+        k += 1u64
+    }
+
+    let vl: Vec<u8> = Vec.filled<u8>(96u64, 2u8)
+    let il: Vec<u32> = [0u32, 1u32, 2u32]
+    let last: u32 = rt_mesh_upload_v32(mut b, 0x202u64, move vl, move il, 0u32)
+    assert last > prev
+
+    let vr: Vec<u8> = Vec.filled<u8>(96u64, 3u8)
+    let ir: Vec<u32> = [0u32, 1u32, 2u32]
+    assert rt_mesh_upload_v32(mut b, 0x202u64, move vr, move ir, 0u32) == last
+    assert b.sim.mesh_hashes.len() == 130u64
+    assert b.sim.mesh_hash_index.len() == 2u64
+    assert marrow.sim_mesh_lookup_by_hash(b.sim, 0x101u64) == first
+    assert marrow.sim_mesh_lookup_by_hash(b.sim, 0x202u64) == last
+    assert marrow.sim_mesh_lookup_by_hash(b.sim, 0x303u64) == 0u32
+
+    let ctx: ui.UiContext = ui.UiContext.new()
+    rt_mrhi_reset_for_pack_swap(mut b, mut ctx)
+    assert b.sim.mesh_hashes.len() == 0u64
+    assert b.sim.mesh_hash_index.len() == 0u64
+}
 test "runtime_gpu_set_fov_signals_camera_override_and_reset_to_unit" {
     let h: u64 = match rt_slot_try_new<HostBridge>(HostBridge.new()) {
         .Ok(val) => val,

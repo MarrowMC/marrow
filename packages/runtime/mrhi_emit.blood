@@ -677,6 +677,7 @@ pub fn rt_mrhi_reset_for_pack_swap(mut b: HostBridge, mut ctx: ui.UiContext) {
     b.sim.textures.clear()
     b.sim.next_tex_id = 1u32
     b.sim.mesh_hashes.clear()
+    b.sim.mesh_hash_index.clear()
     b.sim.mesh_uploads.clear()
     b.sim.mesh_textures.clear()
     b.sim.mesh_draws.clear()

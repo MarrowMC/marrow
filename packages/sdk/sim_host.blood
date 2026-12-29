@@ -1969,6 +1969,8 @@ pub struct SimState {
     pub textures: Vec<SimTexture>
     /// Registered mesh handles keyed by `asset_hash`.
     pub mesh_hashes: Vec<u64>
+    /// Live `asset_hash` to 1-based `mesh_id` index avoiding linear scans over unregistered tombstones.
+    pub mesh_hash_index: Map<u64, u32>
     /// Owning mod slot for each live `Gpu.mesh_upload_v32` handle (checked by `Ui.draw_mesh`).
     pub mesh_owners: Map<u32, u32>
     /// Recorded instanced mesh draw batches (cleared by `sim_advance_frame`).
@@ -3026,6 +3028,7 @@ pub fn SimState.new() -> SimState {
         next_tex_id: 1u32
         textures: Vec.new<SimTexture>()
         mesh_hashes: Vec.new<u64>()
+        mesh_hash_index: Map.new<u64, u32>()
         mesh_owners: Map.new<u32, u32>()
         mesh_draws: Vec.new<MeshDrawCall>()
         dropped_instances: Map.new<u32, u32>()
@@ -4707,6 +4710,22 @@ priv fn sim_mesh_is_live(st: SimState, mesh_id: u32) -> bool {
     }
     let idx: u64 = (mesh_id - 1u32).to_u64()
     idx < st.mesh_hashes.len() && st.mesh_hashes[idx] != 0u64
+}
+
+/// Returns the live 1-based `mesh_id` for `asset_hash` in `O(1)` time, or `0` when absent or unregistered.
+pub fn sim_mesh_lookup_by_hash(st: SimState, asset_hash: u64) -> u32 {
+    if asset_hash == 0u64 {
+        return 0u32
+    }
+    if st.mesh_hash_index.lookup(asset_hash) is .Some(mid) {
+        if mid > 0u32 {
+            let idx: u64 = (mid - 1u32).to_u64()
+            if idx < st.mesh_hashes.len() && st.mesh_hashes[idx] == asset_hash {
+                return mid
+            }
+        }
+    }
+    0u32
 }
 
 /// Returns `true` when `mesh_id` is a live uploaded `Vertex32` mesh owned by `caller_slot`.

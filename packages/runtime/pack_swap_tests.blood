@@ -609,6 +609,7 @@ test "pack_swap_full_baseline_a_b_baseline_and_preservation" {
                 mrhi_queue_tex_create(mut b_sl[0u64], rhi.MRHI_HANDLE_TEX_UI_SPRITE, 16u32, 16u32)
                 assert b_sl[0u64].mrhi_uploads.len() == 1u64
                 b_sl[0u64].sim.mesh_hashes.push(0x1234u64)
+                let _ = b_sl[0u64].sim.mesh_hash_index.insert(0x1234u64, 1u32)
                 b_sl[0u64].port_telem_enabled = true
                 rtw_save_cfg_set(mut b_sl[0u64], "optic", "zoom", "2")
                 rt_box_put<HostBridge>(bh, move b_bx)
@@ -644,6 +645,7 @@ test "pack_swap_full_baseline_a_b_baseline_and_preservation" {
                 assert b_sl[0u64].mrhi_mesh_indices.len() == 0u64
                 assert b_sl[0u64].mrhi_uploads.len() == 0u64
                 assert b_sl[0u64].sim.mesh_hashes.len() == 0u64
+                assert b_sl[0u64].sim.mesh_hash_index.len() == 0u64
                 assert !b_sl[0u64].port_telem_enabled
                 assert b_sl[0u64].mrhi_arena_addr == 0xDEAD_0000u64
                 assert b_sl[0u64].mrhi_arena_slab_bytes == 262144u64

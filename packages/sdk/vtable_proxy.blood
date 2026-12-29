@@ -4614,15 +4614,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if asset_hash == 0u64 {
                 return 0u32
             }
-            let i: u64 = 0u64
-            while i < st.mesh_hashes.len() {
-                if st.mesh_hashes[i] == asset_hash {
-                    return (i + 1u64).to_u32()
-                }
-                i += 1u64
+            let existing: u32 = sim_mesh_lookup_by_hash(st, asset_hash)
+            if existing != 0u32 {
+                return existing
             }
             st.mesh_hashes.push(asset_hash)
-            st.mesh_hashes.len().to_u32()
+            let mid: u32 = st.mesh_hashes.len().to_u32()
+            let _ = st.mesh_hash_index.insert(asset_hash, mid)
+            mid
         })
     }
     fn mesh_draw_instanced(mesh_id: u32, instances: [MeshInstance]) {
@@ -4767,21 +4766,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             k += 1u64
         }
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
-            let mesh_id: u32 = 0u32
-            let i: u64 = 0u64
-            while i < st.mesh_hashes.len() {
-                if st.mesh_hashes[i] == asset_hash {
-                    mesh_id = (i + 1u64).to_u32()
-                    break
-                }
-                i += 1u64
-            }
+            let mesh_id: u32 = sim_mesh_lookup_by_hash(st, asset_hash)
             if mesh_id == 0u32 {
                 if st.mesh_hashes.len() >= 0xFFFF_FFFEu64 {
                     return 0u32
                 }
                 st.mesh_hashes.push(asset_hash)
                 mesh_id = st.mesh_hashes.len().to_u32()
+                let _ = st.mesh_hash_index.insert(asset_hash, mesh_id)
             }
             let _ = st.mesh_owners.insert(mesh_id, st.active_mod_slot.to_u32())
             let rec: MeshUploadV32 = MeshUploadV32 {
@@ -4812,7 +4804,11 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if idx >= st.mesh_hashes.len() || st.mesh_hashes[idx] == 0u64 {
                 return false
             }
+            let old_hash: u64 = st.mesh_hashes[idx]
             st.mesh_hashes[idx] = 0u64
+            if st.mesh_hash_index.lookup(old_hash) == .Some(mesh_id) {
+                let _ = st.mesh_hash_index.remove(old_hash)
+            }
             let _ = st.mesh_owners.remove(mesh_id)
             let ui: u64 = 0u64
             while ui < st.mesh_uploads.len() {

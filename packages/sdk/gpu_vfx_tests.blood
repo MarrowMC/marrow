@@ -1092,3 +1092,60 @@ test "issue_2416_simhost_unrecorded_enforces_per_frame_vfx_decal_light_limits" {
         assert !Gpu.vfx_draw(GPU_MAT_VFX_ALPHA, 0u32, tri_v, tri_i)
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn check_mesh_lookup_zero_alloc(st: SimState, h: u64) -> u32 {
+    sim_mesh_lookup_by_hash(st, h)
+}
+
+test "issue_2605_sim_mesh_hash_index_tracks_live_and_rejects_stale" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let verts: [u8; 96] = [0u8; 96]
+    let idxs: [u32; 3] = [0u32, 1u32, 2u32]
+    provide { SimHost(s) } {
+        let first: u32 = Gpu.mesh_upload_v32(0x101u64, verts, idxs, 0u32)
+        assert first == 1u32
+        let reg_id: u32 = Gpu.mesh_register(0x404u64)
+        assert reg_id == 2u32
+        assert Gpu.mesh_register(0x404u64) == reg_id
+
+        // Churn 256 temporary handles reusing the same asset_hash; every stale handle stays rejected.
+        let prev: u32 = 0u32
+        let i: u64 = 0u64
+        while i < 256u64 {
+            let tmp: u32 = Gpu.mesh_upload_v32(0x303u64, verts, idxs, 0u32)
+            assert tmp > prev
+            assert Gpu.mesh_unregister(tmp)
+            assert !Gpu.mesh_unregister(tmp)
+            prev = tmp
+            i += 1u64
+        }
+
+        let last: u32 = Gpu.mesh_upload_v32(0x202u64, verts, idxs, 0u32)
+        assert last > prev
+        // Replacing live meshes keeps their original handles.
+        verts[0u64] = 7u8
+        assert Gpu.mesh_upload_v32(0x101u64, verts, idxs, 1u32) == first
+        assert Gpu.mesh_upload_v32(0x202u64, verts, idxs, 2u32) == last
+        // Unregistering a mesh_register handle removes it from the live index; re-register allocates a new handle.
+        assert Gpu.mesh_unregister(reg_id)
+        assert !Gpu.mesh_unregister(reg_id)
+        let reg_id2: u32 = Gpu.mesh_register(0x404u64)
+        assert reg_id2 > last
+
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.mesh_hashes.len() == 260u64
+            assert st.mesh_hash_index.len() == 3u64
+            assert st.mesh_uploads.len() == 2u64
+            assert check_mesh_lookup_zero_alloc(st, 0x101u64) == first
+            assert check_mesh_lookup_zero_alloc(st, 0x202u64) == last
+            assert check_mesh_lookup_zero_alloc(st, 0x404u64) == reg_id2
+            assert check_mesh_lookup_zero_alloc(st, 0x303u64) == 0u32
+            assert check_mesh_lookup_zero_alloc(st, 0u64) == 0u32
+            // Direct tombstone mutation of mesh_hashes cannot return a stale handle from the index.
+            st.mesh_hashes[(last - 1u32).to_u64()] = 0u64
+            assert check_mesh_lookup_zero_alloc(st, 0x202u64) == 0u32
+        })
+    }
+}
