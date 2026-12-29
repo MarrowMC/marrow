@@ -1056,3 +1056,44 @@ test "issue_2398_sim_player_and_entity_health_stay_in_sync" {
         assert entity_health(live) == .Some(20.0f32) && entity_health(p) == .Some(20.0f32)
     }
 }
+
+
+test "issue_2401_sim_player_set_respawn_enforces_build_height_and_mapped_dim" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_world_info(s, 0i32, WorldInfo { min_y: -64i32, height: 384i32, ..world_info_empty() })
+    assert sim_set_dimension_name(s, 0i32, "minecraft:overworld")
+    sim_set_world_info(s, 7i32, WorldInfo { min_y: 0i32, height: 128i32, ..world_info_empty() })
+    let _ = sim_add_player(s, 42u32, 0i32, Vec3d { x: 0.5f64, y: 96.0f64, z: 0.5f64 })
+    let start: PlayerRespawn = PlayerRespawn { dim: 0i32, x: 10i32, y: 96i32, z: -20i32, yaw: 90.0f32, pitch: -2.0f32, forced: true }
+    provide { SimHost(s) } {
+        assert WorldWrite.player_set_respawn(42u32, .Some(start))
+        // Out-of-bounds X/Z, non-finite yaw, Y outside [-64, 319], and unmapped dim 99 all preserve `start`.
+        let bads: [PlayerRespawn; 7] = [
+            PlayerRespawn { x: 30_000_000i32, ..start },
+            PlayerRespawn { x: -30_000_001i32, ..start },
+            PlayerRespawn { yaw: std.f32.INFINITY, ..start },
+            PlayerRespawn { y: -65i32, ..start },
+            PlayerRespawn { y: 320i32, ..start },
+            PlayerRespawn { dim: 99i32, ..start },
+            PlayerRespawn { dim: 7i32, y: 128i32, ..start },
+        ]
+        for bad in bads {
+            assert !WorldWrite.player_set_respawn(42u32, .Some(bad))
+            assert WorldRead.player_respawn(42u32) == .Some(start)
+        }
+        // Inclusive edges (without loading any chunk) and mapped custom dim 7 succeed.
+        let lo: PlayerRespawn = PlayerRespawn { y: -64i32, ..start }
+        let hi: PlayerRespawn = PlayerRespawn { y: 319i32, ..start }
+        let c7: PlayerRespawn = PlayerRespawn { dim: 7i32, y: 127i32, ..start }
+        assert WorldWrite.player_set_respawn(42u32, .Some(lo)) && WorldRead.player_respawn(42u32) == .Some(lo)
+        assert WorldWrite.player_set_respawn(42u32, .Some(hi)) && WorldRead.player_respawn(42u32) == .Some(hi)
+        assert WorldWrite.player_set_respawn(42u32, .Some(c7)) && WorldRead.player_respawn(42u32) == .Some(c7)
+        // Default Nether bounds [0, 255].
+        assert !WorldWrite.player_set_respawn(42u32, .Some(PlayerRespawn { dim: -1i32, y: -1i32, ..start }))
+        assert !WorldWrite.player_set_respawn(42u32, .Some(PlayerRespawn { dim: -1i32, y: 256i32, ..start }))
+        assert WorldRead.player_respawn(42u32) == .Some(c7)
+        assert WorldWrite.player_set_respawn(42u32, .None)
+        assert WorldRead.player_respawn(42u32) is .None
+    }
+}

@@ -3066,10 +3066,13 @@ pub fn sim_player_set_respawn_locked(
             if !std.f32.is_finite(r.yaw) || !std.f32.is_finite(r.pitch) {
                 return false
             }
-            if r.x < -30_000_000i32 || r.x >= 30_000_000i32
-                || r.z < -30_000_000i32 || r.z >= 30_000_000i32
-                || r.y < -2032i32 || r.y > 2031i32
-            {
+            if !is_valid_set_biome_xz(r.x, r.z) {
+                return false
+            }
+            let .Some((min_y, max_y)) = sim_world_spawn_y_bounds_locked(st, r.dim) else {
+                return false
+            }
+            if r.y < min_y || r.y > max_y {
                 return false
             }
             let ei: u64 = spo_ensure_ext(mut st, player_id)
