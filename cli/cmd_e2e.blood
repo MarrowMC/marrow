@@ -1873,48 +1873,1467 @@ pub fn parse_e2e_args(args: [str]) -> Result<E2eOptions, str> {
 // Scenario & step parsing (`std.json.Cursor`)
 // ---------------------------------------------------------------------------
 
+// Bounds mirrored from packages/agent/agent/{lib,bot_media,input_seq}.blood.
+// Both `agent` and `cli` are Tier 5 in the workspace DAG (Tier(dep) < Tier(pkg)),
+// so `cli` cannot depend on `agent` directly.
+priv const E2E_ACT_MAX_ID_BYTES: u64 = 512u64
+priv const E2E_ACT_MAX_TEXT_BYTES: u64 = 4096u64
+priv const E2E_ACT_MAX_PATH_BYTES: u64 = 4096u64
+priv const E2E_ACT_MAX_SLOT_STR_BYTES: u64 = 255u64
+priv const E2E_ACT_MAX_MOUSE_COORD: f64 = 16384.0f64
+priv const E2E_ACT_MAX_MOUSE_BUTTON: u64 = 7u64
+priv const E2E_ACT_MAX_HOLD_TICKS: u64 = 1000000u64
+priv const E2E_ACT_MAX_CLOCK_STEPS: u64 = 1000000u64
+priv const E2E_ACT_MAX_DRAG_STEP_TICKS: u64 = 1000u64
+priv const E2E_ACT_MAX_DRAG_POINTS: u64 = 64u64
+priv const E2E_ACT_MAX_MODS: u64 = 16u64
+priv const E2E_ACT_MAX_SLOTS: u64 = 1024u64
+priv const E2E_ACT_MAX_WEATHER_TICKS: u64 = 4294967276u64
+priv const E2E_ACT_MAX_FILL_VOXELS: i64 = 65536i64
+priv const E2E_ACT_MAX_WAYPOINTS: u64 = 4096u64
+priv const E2E_ACT_MAX_SEQ_STEPS: u64 = 64u64
+priv const E2E_ACT_MAX_SEQ_TICK: u64 = 200u64
+priv const E2E_ACT_I32_MIN: i64 = -2147483648i64
+priv const E2E_ACT_I32_MAX: i64 = 2147483647i64
+priv const E2E_ACT_U32_MAX: u64 = 4294967295u64
+priv const E2E_ACT_U16_MAX: u64 = 65535u64
+
+priv fn e2e_act_has_ctrl_byte(s: str) -> bool {
+    let raw: [u8] = s
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let b: u8 = raw[i]
+        if b < 32u8 || b == 127u8 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn e2e_act_has_ctrl_or_space(s: str) -> bool {
+    let raw: [u8] = s
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let b: u8 = raw[i]
+        if b <= 32u8 || b == 127u8 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn e2e_act_has_nul_byte(s: str) -> bool {
+    let raw: [u8] = s
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] == 0u8 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn e2e_act_has_dotdot_segment(raw: [u8]) -> bool {
+    let n: u64 = raw.len()
+    let seg_start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= n {
+        let at_sep: bool = i == n || raw[i] == '/' || raw[i] == '\\'
+        if at_sep {
+            if i - seg_start == 2u64 && raw[seg_start] == '.' && raw[seg_start + 1u64] == '.' {
+                return true
+            }
+            seg_start = i + 1u64
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn e2e_act_eq_str_bytes(s: str, b: [u8]) -> bool {
+    let sb: [u8] = s
+    if sb.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < sb.len() {
+        if sb[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn e2e_act_eq_str_bytes_ci(s: str, b: [u8]) -> bool {
+    let sb: [u8] = s
+    if sb.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < sb.len() {
+        if prim.ascii_lower_byte(sb[i]) != prim.ascii_lower_byte(b[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn e2e_act_is_extra_win_reserved(seg: [u8]) -> bool {
+    let end: u64 = seg.len()
+    let stem_end: u64 = 0u64
+    while stem_end < end && seg[stem_end] != '.' {
+        stem_end += 1u64
+    }
+    while stem_end > 0u64 && seg[stem_end - 1u64] == ' ' {
+        stem_end -= 1u64
+    }
+    let stem: [u8] = seg[0u64..stem_end]
+    e2e_act_eq_str_bytes_ci("conin$", stem)
+        || e2e_act_eq_str_bytes_ci("conout$", stem)
+        || e2e_act_eq_str_bytes_ci("clock$", stem)
+}
+
+priv fn e2e_act_is_safe_dev_rel_path(path: str) -> bool {
+    let raw: [u8] = path
+    let n: u64 = raw.len()
+    if n == 0u64 || n > E2E_ACT_MAX_PATH_BYTES {
+        return false
+    }
+    let first: u8 = raw[0u64]
+    let last: u8 = raw[n - 1u64]
+    if first == '-' || first == '/' || first == '\\' || last == '/' || last == '\\' {
+        return false
+    }
+    let has_backslash: bool = false
+    let last_seg_start: u64 = 0u64
+    let seg_start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= n {
+        let at_sep: bool = i == n || raw[i] == '/' || raw[i] == '\\'
+        if !at_sep {
+            let ch: u8 = raw[i]
+            if ch == '<' || ch == '>' || ch == '"' || ch == '|' || ch == '?' || ch == '*' {
+                return false
+            }
+        } else {
+            if i < n && raw[i] == '\\' {
+                has_backslash = true
+            }
+            let seg_len: u64 = i - seg_start
+            if seg_len == 0u64 {
+                return false
+            }
+            let seg: [u8] = raw[seg_start..i]
+            let tail: u8 = seg[seg_len - 1u64]
+            if tail == ' ' || tail == '.' || e2e_act_is_extra_win_reserved(seg) {
+                return false
+            }
+            last_seg_start = seg_start
+            seg_start = i + 1u64
+        }
+        i += 1u64
+    }
+    if has_backslash {
+        let norm: str = prim.normalize_rel_slashes(path)
+        let norm_raw: [u8] = norm
+        if !prim.is_safe_rel_path(norm_raw) {
+            return false
+        }
+    } else if !prim.is_safe_rel_path(raw) {
+        return false
+    }
+    let leaf: [u8] = raw[last_seg_start..n]
+    let dll: [u8] = ".dll"
+    let dylib: [u8] = ".dylib"
+    let so: [u8] = ".so"
+    prim.has_ext_ci(leaf, dll) || prim.has_ext_ci(leaf, dylib) || prim.has_ext_ci(leaf, so)
+}
+
+priv fn e2e_act_is_valid_key_name(name: str) -> bool {
+    let b: [u8] = name
+    if b.len() == 1u64 {
+        let c: u8 = prim.ascii_lower_byte(b[0u64])
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ' '
+    }
+    let norm: [u8; 32] = [0u8; 32]
+    let nlen: u64 = 0u64
+    let i: u64 = 0u64
+    while i < b.len() {
+        let ch: u8 = b[i]
+        if ch != '_' && ch != '-' {
+            if nlen >= 32u64 {
+                return false
+            }
+            norm[nlen] = prim.ascii_lower_byte(ch)
+            nlen += 1u64
+        }
+        i += 1u64
+    }
+    if nlen < 2u64 {
+        return false
+    }
+    let nb: [u8] = norm[0u64..nlen]
+    if nlen == 4u64 && e2e_act_eq_str_bytes("key", nb[0u64..3u64]) {
+        let c: u8 = nb[3u64]
+        if c >= 'a' && c <= 'z' {
+            return true
+        }
+    }
+    if nlen == 6u64 && e2e_act_eq_str_bytes("digit", nb[0u64..5u64]) {
+        let c: u8 = nb[5u64]
+        if c >= '0' && c <= '9' {
+            return true
+        }
+    }
+    if nlen <= 3u64 && nb[0u64] == 'f' {
+        let ok_digits: bool = true
+        let fn_num: u64 = 0u64
+        let fi: u64 = 1u64
+        while fi < nlen {
+            let d: u8 = nb[fi]
+            if d < '0' || d > '9' {
+                ok_digits = false
+                break
+            }
+            fn_num = fn_num * 10u64 + (d - '0').to_u64()
+            fi += 1u64
+        }
+        if ok_digits && fn_num >= 1u64 && fn_num <= 12u64 {
+            return true
+        }
+    }
+    e2e_act_eq_str_bytes("space", nb)
+        || e2e_act_eq_str_bytes("escape", nb) || e2e_act_eq_str_bytes("esc", nb)
+        || e2e_act_eq_str_bytes("enter", nb) || e2e_act_eq_str_bytes("return", nb)
+        || e2e_act_eq_str_bytes("tab", nb)
+        || e2e_act_eq_str_bytes("backspace", nb)
+        || e2e_act_eq_str_bytes("insert", nb)
+        || e2e_act_eq_str_bytes("delete", nb)
+        || e2e_act_eq_str_bytes("arrowright", nb) || e2e_act_eq_str_bytes("right", nb)
+        || e2e_act_eq_str_bytes("arrowleft", nb) || e2e_act_eq_str_bytes("left", nb)
+        || e2e_act_eq_str_bytes("arrowdown", nb) || e2e_act_eq_str_bytes("down", nb)
+        || e2e_act_eq_str_bytes("arrowup", nb) || e2e_act_eq_str_bytes("up", nb)
+        || e2e_act_eq_str_bytes("pageup", nb)
+        || e2e_act_eq_str_bytes("pagedown", nb)
+        || e2e_act_eq_str_bytes("home", nb)
+        || e2e_act_eq_str_bytes("end", nb)
+        || e2e_act_eq_str_bytes("capslock", nb)
+        || e2e_act_eq_str_bytes("shiftleft", nb) || e2e_act_eq_str_bytes("leftshift", nb) || e2e_act_eq_str_bytes("shift", nb)
+        || e2e_act_eq_str_bytes("controlleft", nb) || e2e_act_eq_str_bytes("leftcontrol", nb) || e2e_act_eq_str_bytes("ctrlleft", nb) || e2e_act_eq_str_bytes("leftctrl", nb) || e2e_act_eq_str_bytes("ctrl", nb) || e2e_act_eq_str_bytes("control", nb)
+        || e2e_act_eq_str_bytes("altleft", nb) || e2e_act_eq_str_bytes("leftalt", nb) || e2e_act_eq_str_bytes("alt", nb)
+        || e2e_act_eq_str_bytes("superleft", nb) || e2e_act_eq_str_bytes("leftsuper", nb) || e2e_act_eq_str_bytes("metaleft", nb) || e2e_act_eq_str_bytes("leftmeta", nb) || e2e_act_eq_str_bytes("super", nb)
+        || e2e_act_eq_str_bytes("shiftright", nb) || e2e_act_eq_str_bytes("rightshift", nb)
+        || e2e_act_eq_str_bytes("controlright", nb) || e2e_act_eq_str_bytes("rightcontrol", nb) || e2e_act_eq_str_bytes("ctrlright", nb) || e2e_act_eq_str_bytes("rightctrl", nb)
+        || e2e_act_eq_str_bytes("altright", nb) || e2e_act_eq_str_bytes("rightalt", nb)
+        || e2e_act_eq_str_bytes("superright", nb) || e2e_act_eq_str_bytes("rightsuper", nb) || e2e_act_eq_str_bytes("metaright", nb) || e2e_act_eq_str_bytes("rightmeta", nb)
+        || e2e_act_eq_str_bytes("minus", nb)
+        || e2e_act_eq_str_bytes("equal", nb)
+        || e2e_act_eq_str_bytes("bracketleft", nb)
+        || e2e_act_eq_str_bytes("bracketright", nb)
+        || e2e_act_eq_str_bytes("backslash", nb)
+        || e2e_act_eq_str_bytes("semicolon", nb)
+        || e2e_act_eq_str_bytes("quote", nb)
+        || e2e_act_eq_str_bytes("backquote", nb)
+        || e2e_act_eq_str_bytes("comma", nb)
+        || e2e_act_eq_str_bytes("period", nb)
+        || e2e_act_eq_str_bytes("slash", nb)
+}
+
+priv fn e2e_act_f64_to_f32(v: f64) -> Option<f32> {
+    if !std.f64.is_finite(v) {
+        return .None
+    }
+    let f: f32 = v.to_f32()
+    if !std.f32.is_finite(f) {
+        return .None
+    }
+    .Some(f)
+}
+
+priv fn e2e_act_opt_cur(c: std.json.Cursor, key: str, bctx: str) -> Result<Option<std.json.Cursor>, str> {
+    try {
+        .Ok(c.opt_field(key)?)
+    } catch {
+        std.json.Bad { .. } => .Err("${bctx}.${key}: malformed JSON"),
+    }
+}
+
+priv fn e2e_act_opt_bool(c: std.json.Cursor, key: str, bctx: str) -> Result<Option<bool>, str> {
+    let .Some(fc) = e2e_act_opt_cur(c, key, bctx)? else { return .Ok(.None) }
+    try {
+        .Ok(.Some(fc.as_bool()?))
+    } catch {
+        std.json.Bad { .. } => .Err("${bctx}.${key}: expected boolean"),
+    }
+}
+
+priv fn e2e_act_opt_u64(c: std.json.Cursor, key: str, bctx: str) -> Result<Option<u64>, str> {
+    let .Some(fc) = e2e_act_opt_cur(c, key, bctx)? else { return .Ok(.None) }
+    try {
+        .Ok(.Some(fc.as_u64()?))
+    } catch {
+        std.json.Bad { .. } => .Err("${bctx}.${key}: expected non-negative integer"),
+    }
+}
+
+priv fn e2e_act_req_u64(c: std.json.Cursor, key: str, bctx: str) -> Result<u64, str> {
+    let fc: std.json.Cursor = try {
+        c.field(key)?
+    } catch {
+        std.json.Bad { .. } => return .Err("${bctx}.${key}: missing required non-negative integer"),
+    }
+    try {
+        .Ok(fc.as_u64()?)
+    } catch {
+        std.json.Bad { .. } => .Err("${bctx}.${key}: expected non-negative integer"),
+    }
+}
+
+priv fn e2e_act_opt_u64_max(c: std.json.Cursor, key: str, max_val: u64, bctx: str) -> Result<Option<u64>, str> {
+    let .Some(v) = e2e_act_opt_u64(c, key, bctx)? else { return .Ok(.None) }
+    if v > max_val {
+        return .Err("${bctx}.${key}: must be in 0..=${max_val}")
+    }
+    .Ok(.Some(v))
+}
+
+priv fn e2e_act_opt_i64(c: std.json.Cursor, key: str, bctx: str) -> Result<Option<i64>, str> {
+    let .Some(fc) = e2e_act_opt_cur(c, key, bctx)? else { return .Ok(.None) }
+    try {
+        .Ok(.Some(fc.as_i64()?))
+    } catch {
+        std.json.Bad { .. } => .Err("${bctx}.${key}: expected integer"),
+    }
+}
+
+priv fn e2e_act_opt_i32(c: std.json.Cursor, key: str, bctx: str) -> Result<Option<i32>, str> {
+    let .Some(v) = e2e_act_opt_i64(c, key, bctx)? else { return .Ok(.None) }
+    if v < E2E_ACT_I32_MIN || v > E2E_ACT_I32_MAX {
+        return .Err("${bctx}.${key}: must fit in 32-bit signed integer")
+    }
+    .Ok(.Some(v.to_i32()))
+}
+
+priv fn e2e_act_req_i32(c: std.json.Cursor, key: str, bctx: str) -> Result<i32, str> {
+    let fc: std.json.Cursor = try {
+        c.field(key)?
+    } catch {
+        std.json.Bad { .. } => return .Err("${bctx}.${key}: missing required integer"),
+    }
+    let v: i64 = try {
+        fc.as_i64()?
+    } catch {
+        std.json.Bad { .. } => return .Err("${bctx}.${key}: expected integer"),
+    }
+    if v < E2E_ACT_I32_MIN || v > E2E_ACT_I32_MAX {
+        return .Err("${bctx}.${key}: must fit in 32-bit signed integer")
+    }
+    .Ok(v.to_i32())
+}
+
+priv fn e2e_act_opt_str(c: std.json.Cursor, key: str, bctx: str) -> Result<Option<str>, str> {
+    let .Some(fc) = e2e_act_opt_cur(c, key, bctx)? else { return .Ok(.None) }
+    try {
+        .Ok(.Some(fc.as_str()?))
+    } catch {
+        std.json.Bad { .. } => .Err("${bctx}.${key}: expected string"),
+    }
+}
+
+priv fn e2e_act_req_str(c: std.json.Cursor, key: str, bctx: str) -> Result<str, str> {
+    let fc: std.json.Cursor = try {
+        c.field(key)?
+    } catch {
+        std.json.Bad { .. } => return .Err("${bctx}.${key}: missing required string"),
+    }
+    try {
+        .Ok(fc.as_str()?)
+    } catch {
+        std.json.Bad { .. } => .Err("${bctx}.${key}: expected string"),
+    }
+}
+
+priv fn e2e_act_req_id_str(c: std.json.Cursor, key: str, bctx: str) -> Result<str, str> {
+    let s: str = e2e_act_req_str(c, key, bctx)?
+    if s.len() == 0u64 || s.len() > E2E_ACT_MAX_ID_BYTES {
+        return .Err("${bctx}.${key}: must be 1..=${E2E_ACT_MAX_ID_BYTES} bytes")
+    }
+    .Ok(move s)
+}
+
+priv fn e2e_act_req_nonempty_str_pair(c: std.json.Cursor, primary: str, alias: str, bctx: str) -> Result<(str, str), str> {
+    let (s, used): (str, str) = match e2e_act_opt_str(c, primary, bctx)? {
+        .Some(v) => (move v, primary.clone()),
+        .None => {
+            let fc: std.json.Cursor = try {
+                c.field(alias)?
+            } catch {
+                std.json.Bad { .. } => return .Err("${bctx}.${primary}: missing required string '${primary}' (or '${alias}')"),
+            }
+            let v: str = try {
+                fc.as_str()?
+            } catch {
+                std.json.Bad { .. } => return .Err("${bctx}.${alias}: expected string"),
+            }
+            (move v, alias.clone())
+        },
+    }
+    if s.len() == 0u64 {
+        return .Err("${bctx}.${used}: must be non-empty")
+    }
+    .Ok((move s, move used))
+}
+
+priv fn e2e_act_req_f64(c: std.json.Cursor, key: str, bctx: str) -> Result<f64, str> {
+    let fc: std.json.Cursor = try {
+        c.field(key)?
+    } catch {
+        std.json.Bad { .. } => return .Err("${bctx}.${key}: missing required finite number"),
+    }
+    let v: f64 = try {
+        fc.as_f64()?
+    } catch {
+        std.json.Bad { .. } => return .Err("${bctx}.${key}: expected finite number"),
+    }
+    if !std.f64.is_finite(v) {
+        return .Err("${bctx}.${key}: must be finite")
+    }
+    .Ok(v)
+}
+
+priv fn e2e_act_opt_f32(c: std.json.Cursor, key: str, bctx: str) -> Result<Option<f32>, str> {
+    let .Some(fc) = e2e_act_opt_cur(c, key, bctx)? else { return .Ok(.None) }
+    let v: f64 = try {
+        fc.as_f64()?
+    } catch {
+        std.json.Bad { .. } => return .Err("${bctx}.${key}: expected finite number"),
+    }
+    let .Some(f) = e2e_act_f64_to_f32(v) else {
+        return .Err("${bctx}.${key}: must be a finite 32-bit float")
+    }
+    .Ok(.Some(f))
+}
+
+priv fn e2e_act_req_f32(c: std.json.Cursor, key: str, bctx: str) -> Result<f32, str> {
+    let v: f64 = e2e_act_req_f64(c, key, bctx)?
+    let .Some(f) = e2e_act_f64_to_f32(v) else {
+        return .Err("${bctx}.${key}: must be a finite 32-bit float")
+    }
+    .Ok(f)
+}
+
+priv fn e2e_act_req_mouse_coord(c: std.json.Cursor, key: str, bctx: str) -> Result<(), str> {
+    let raw: f64 = e2e_act_req_f64(c, key, bctx)?
+    if raw < 0.0f64 || raw > E2E_ACT_MAX_MOUSE_COORD || e2e_act_f64_to_f32(raw) is .None {
+        return .Err("${bctx}.${key}: must be a finite number in 0..=${E2E_ACT_MAX_MOUSE_COORD}")
+    }
+    .Ok(())
+}
+
+priv fn e2e_act_check_mouse_delta_cur(dc: std.json.Cursor, label: str) -> Result<f32, str> {
+    let raw: f64 = try {
+        dc.as_f64()?
+    } catch {
+        std.json.Bad { .. } => return .Err("${label}: expected finite number"),
+    }
+    if !std.f64.is_finite(raw) || raw < -E2E_ACT_MAX_MOUSE_COORD || raw > E2E_ACT_MAX_MOUSE_COORD {
+        return .Err("${label}: must be a finite number in -${E2E_ACT_MAX_MOUSE_COORD}..=${E2E_ACT_MAX_MOUSE_COORD}")
+    }
+    let .Some(val) = e2e_act_f64_to_f32(raw) else {
+        return .Err("${label}: must be a finite 32-bit float")
+    }
+    .Ok(if val == 0.0f32 { 0.0f32 } else { val })
+}
+
+priv fn e2e_act_check_mouse_space(c: std.json.Cursor, bctx: str) -> Result<(), str> {
+    let .Some(s) = e2e_act_opt_str(c, "space", bctx)? else { return .Ok(()) }
+    if s != "fb" && s != "gui" {
+        return .Err("${bctx}.space: expected 'fb' or 'gui'")
+    }
+    .Ok(())
+}
+
+priv fn e2e_act_check_mods(c: std.json.Cursor, bctx: str) -> Result<(), str> {
+    let .Some(mc) = e2e_act_opt_cur(c, "mods", bctx)? else { return .Ok(()) }
+    let is_arr: bool = try { mc.kind()? == .Array } catch { std.json.Bad { .. } => false }
+    if !is_arr {
+        return .Err("${bctx}.mods: expected array of modifier names")
+    }
+    let i: u64 = 0u64
+    while i < E2E_ACT_MAX_MODS {
+        let elem_opt: Option<std.json.Cursor> = try {
+            .Some(mc.index(i)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        let .Some(ec) = elem_opt else {
+            return .Ok(())
+        }
+        let name: str = try {
+            ec.as_str()?
+        } catch {
+            std.json.Bad { .. } => return .Err("${bctx}.mods[${i}]: expected string"),
+        }
+        if name != "shift" && name != "ctrl" && name != "alt" && name != "super" {
+            return .Err("${bctx}.mods[${i}]: unknown modifier '${name}' (expected shift, ctrl, alt, or super)")
+        }
+        i += 1u64
+    }
+    let has_more: bool = try { let _ = mc.index(E2E_ACT_MAX_MODS)?; true } catch { std.json.Bad { .. } => false }
+    if has_more {
+        return .Err("${bctx}.mods: exceeds max ${E2E_ACT_MAX_MODS} entries")
+    }
+    .Ok(())
+}
+
+priv fn e2e_act_check_mouse_button(c: std.json.Cursor, bctx: str) -> Result<(), str> {
+    let .Some(bc) = e2e_act_opt_cur(c, "button", bctx)? else { return .Ok(()) }
+    let str_opt: Option<str> = try { .Some(bc.as_str()?) } catch { std.json.Bad { .. } => .None }
+    if str_opt is .Some(bname) {
+        if bname == "left" || bname == "right" || bname == "middle" {
+            return .Ok(())
+        }
+        return .Err("${bctx}.button: unknown button '${bname}' (expected left, right, middle, or 0..=${E2E_ACT_MAX_MOUSE_BUTTON})")
+    }
+    let bv: u64 = try {
+        bc.as_u64()?
+    } catch {
+        std.json.Bad { .. } => return .Err("${bctx}.button: expected left, right, middle, or integer in 0..=${E2E_ACT_MAX_MOUSE_BUTTON}"),
+    }
+    if bv > E2E_ACT_MAX_MOUSE_BUTTON {
+        return .Err("${bctx}.button: must be in 0..=${E2E_ACT_MAX_MOUSE_BUTTON}")
+    }
+    .Ok(())
+}
+
+// Returns `true` when the press action resolves to a tap (including omitted default).
+priv fn e2e_act_check_press_action(c: std.json.Cursor, allow_key_extras: bool, bctx: str) -> Result<bool, str> {
+    let .Some(aname) = e2e_act_opt_str(c, "action", bctx)? else { return .Ok(true) }
+    if aname == "tap" || (allow_key_extras && aname == "press") {
+        return .Ok(true)
+    }
+    if aname == "down" || aname == "up" || (allow_key_extras && aname == "repeat") {
+        return .Ok(false)
+    }
+    if allow_key_extras {
+        .Err("${bctx}.action: unknown key action '${aname}' (expected tap, press, down, up, or repeat)")
+    } else {
+        .Err("${bctx}.action: unknown click action '${aname}' (expected tap, down, or up)")
+    }
+}
+
+priv fn e2e_act_check_vec3_i32(arr: std.json.Cursor, label: str) -> Result<(i32, i32, i32), str> {
+    let is_arr: bool = try { arr.kind()? == .Array } catch { std.json.Bad { .. } => false }
+    if !is_arr {
+        return .Err("${label}: expected 3-element integer array")
+    }
+    let vals: [i32; 3] = [0i32; 3]
+    let i: u64 = 0u64
+    while i < 3u64 {
+        let ec: std.json.Cursor = try {
+            arr.index(i)?
+        } catch {
+            std.json.Bad { .. } => return .Err("${label}: expected 3-element integer array"),
+        }
+        let v: i64 = try {
+            ec.as_i64()?
+        } catch {
+            std.json.Bad { .. } => return .Err("${label}[${i}]: expected integer"),
+        }
+        if v < E2E_ACT_I32_MIN || v > E2E_ACT_I32_MAX {
+            return .Err("${label}[${i}]: must fit in 32-bit signed integer")
+        }
+        vals[i] = v.to_i32()
+        i += 1u64
+    }
+    let extra: bool = try { let _ = arr.index(3u64)?; true } catch { std.json.Bad { .. } => false }
+    if extra {
+        return .Err("${label}: expected exactly 3 elements")
+    }
+    .Ok((vals[0u64], vals[1u64], vals[2u64]))
+}
+
+priv fn e2e_act_check_vec3_f64(arr: std.json.Cursor, label: str) -> Result<(), str> {
+    let is_arr: bool = try { arr.kind()? == .Array } catch { std.json.Bad { .. } => false }
+    if !is_arr {
+        return .Err("${label}: expected 3-element number array")
+    }
+    let i: u64 = 0u64
+    while i < 3u64 {
+        let ec: std.json.Cursor = try {
+            arr.index(i)?
+        } catch {
+            std.json.Bad { .. } => return .Err("${label}: expected 3-element number array"),
+        }
+        let v: f64 = try {
+            ec.as_f64()?
+        } catch {
+            std.json.Bad { .. } => return .Err("${label}[${i}]: expected finite number"),
+        }
+        if !std.f64.is_finite(v) {
+            return .Err("${label}[${i}]: must be finite")
+        }
+        i += 1u64
+    }
+    let extra: bool = try { let _ = arr.index(3u64)?; true } catch { std.json.Bad { .. } => false }
+    if extra {
+        return .Err("${label}: expected exactly 3 elements")
+    }
+    .Ok(())
+}
+
+priv fn e2e_act_check_pos_i32(c: std.json.Cursor, bctx: str) -> Result<(), str> {
+    if e2e_act_opt_cur(c, "pos", bctx)? is .Some(pc) {
+        let _ = e2e_act_check_vec3_i32(pc, "${bctx}.pos")?
+        return .Ok(())
+    }
+    let _ = e2e_act_req_i32(c, "x", bctx)?
+    let _ = e2e_act_req_i32(c, "y", bctx)?
+    let _ = e2e_act_req_i32(c, "z", bctx)?
+    .Ok(())
+}
+
+priv fn e2e_act_check_pos_f64(c: std.json.Cursor, bctx: str) -> Result<(), str> {
+    if e2e_act_opt_cur(c, "pos", bctx)? is .Some(pc) {
+        return e2e_act_check_vec3_f64(pc, "${bctx}.pos")
+    }
+    let _ = e2e_act_req_f64(c, "x", bctx)?
+    let _ = e2e_act_req_f64(c, "y", bctx)?
+    let _ = e2e_act_req_f64(c, "z", bctx)?
+    .Ok(())
+}
+
+priv fn e2e_act_check_face(c: std.json.Cursor, bctx: str) -> Result<(), str> {
+    let .Some(fc) = e2e_act_opt_cur(c, "face", bctx)? else { return .Ok(()) }
+    let k: std.json.Kind = try {
+        fc.kind()?
+    } catch {
+        std.json.Bad { .. } => return .Err("${bctx}.face: malformed JSON"),
+    }
+    match k {
+        .Str => {
+            let name: str = try { fc.as_str()? } catch { std.json.Bad { .. } => return .Err("${bctx}.face: expected string") }
+            if name == "down" || name == "up" || name == "north" || name == "south" || name == "west" || name == "east" {
+                .Ok(())
+            } else {
+                .Err("${bctx}.face: unknown face '${name}' (expected down, up, north, south, west, east, or 0..=5)")
+            }
+        },
+        .Number => {
+            let v: u64 = try { fc.as_u64()? } catch { std.json.Bad { .. } => return .Err("${bctx}.face: expected integer in 0..=5") }
+            if v > 5u64 {
+                .Err("${bctx}.face: must be in 0..=5")
+            } else {
+                .Ok(())
+            }
+        },
+        _ => .Err("${bctx}.face: expected face name or integer in 0..=5"),
+    }
+}
+
+priv fn e2e_act_check_hit_uv(c: std.json.Cursor, bctx: str) -> Result<(), str> {
+    if e2e_act_opt_cur(c, "hit_uv", bctx)? is .Some(uvc) {
+        let is_arr: bool = try { uvc.kind()? == .Array } catch { std.json.Bad { .. } => false }
+        if !is_arr {
+            return .Err("${bctx}.hit_uv: expected 2-element number array")
+        }
+        let i: u64 = 0u64
+        while i < 2u64 {
+            let ec: std.json.Cursor = try {
+                uvc.index(i)?
+            } catch {
+                std.json.Bad { .. } => return .Err("${bctx}.hit_uv: expected 2-element number array"),
+            }
+            let v: f64 = try {
+                ec.as_f64()?
+            } catch {
+                std.json.Bad { .. } => return .Err("${bctx}.hit_uv[${i}]: expected finite number"),
+            }
+            if e2e_act_f64_to_f32(v) is .None {
+                return .Err("${bctx}.hit_uv[${i}]: must be a finite 32-bit float")
+            }
+            i += 1u64
+        }
+        let extra: bool = try { let _ = uvc.index(2u64)?; true } catch { std.json.Bad { .. } => false }
+        if extra {
+            return .Err("${bctx}.hit_uv: expected exactly 2 elements")
+        }
+        return .Ok(())
+    }
+    let _ = e2e_act_opt_f32(c, "u", bctx)?
+    let _ = e2e_act_opt_f32(c, "v", bctx)?
+    .Ok(())
+}
+
+priv fn e2e_act_check_timeout_ticks(c: std.json.Cursor, bctx: str) -> Result<(), str> {
+    if e2e_act_opt_u64_max(c, "timeout_ticks", E2E_ACT_MAX_HOLD_TICKS, bctx)? is .Some(_) {
+        return .Ok(())
+    }
+    let _ = e2e_act_opt_u64_max(c, "timeout_ms", MAX_E2E_TIMEOUT_MS, bctx)?
+    .Ok(())
+}
+
+priv fn e2e_act_check_hold_ticks_pair(c: std.json.Cursor, bctx: str) -> Result<(), str> {
+    if e2e_act_opt_u64_max(c, "hold_ticks", E2E_ACT_MAX_HOLD_TICKS, bctx)? is .Some(_) {
+        return .Ok(())
+    }
+    let _ = e2e_act_opt_u64_max(c, "ticks", E2E_ACT_MAX_HOLD_TICKS, bctx)?
+    .Ok(())
+}
+
+// Returns `(is_tap, hold_ticks)` for `key` (reused by `sequence`).
+priv fn e2e_act_validate_key(c: std.json.Cursor, bctx: str) -> Result<(bool, u64), str> {
+    match e2e_act_opt_cur(c, "code", bctx)? {
+        .Some(cc) => {
+            let cv: u64 = try {
+                cc.as_u64()?
+            } catch {
+                std.json.Bad { .. } => return .Err("${bctx}.code: expected integer in 1..=65535"),
+            }
+            if cv == 0u64 || cv >= 65536u64 {
+                return .Err("${bctx}.code: must be in 1..=65535")
+            }
+        },
+        .None => {
+            let kname: str = e2e_act_req_str(c, "key", bctx)?
+            if !e2e_act_is_valid_key_name(kname) {
+                return .Err("${bctx}.key: unknown key '${kname}'")
+            }
+        },
+    }
+    let is_tap: bool = e2e_act_check_press_action(c, true, bctx)?
+    e2e_act_check_mods(c, bctx)?
+    let hold: u64 = e2e_act_opt_u64_max(c, "hold_ticks", E2E_ACT_MAX_HOLD_TICKS, bctx)? ?? 0u64
+    .Ok((is_tap, hold))
+}
+
+// Returns `(is_tap, hold_ticks)` for coordinate `click` (reused by `sequence`).
+priv fn e2e_act_validate_click_pos(c: std.json.Cursor, check_timeout: bool, bctx: str) -> Result<(bool, u64), str> {
+    e2e_act_req_mouse_coord(c, "x", bctx)?
+    e2e_act_req_mouse_coord(c, "y", bctx)?
+    e2e_act_check_mouse_button(c, bctx)?
+    let is_tap: bool = e2e_act_check_press_action(c, false, bctx)?
+    e2e_act_check_mouse_space(c, bctx)?
+    e2e_act_check_mods(c, bctx)?
+    let hold: u64 = e2e_act_opt_u64_max(c, "hold_ticks", E2E_ACT_MAX_HOLD_TICKS, bctx)? ?? 0u64
+    if check_timeout {
+        let _ = e2e_act_opt_u64(c, "timeout_ms", bctx)?
+    }
+    .Ok((is_tap, hold))
+}
+
+priv fn e2e_act_validate_mouse_move(c: std.json.Cursor, bctx: str) -> Result<(), str> {
+    e2e_act_check_mouse_space(c, bctx)?
+    let rel_explicit: Option<bool> = e2e_act_opt_bool(c, "relative", bctx)?
+    let x_opt: Option<std.json.Cursor> = e2e_act_opt_cur(c, "x", bctx)?
+    let y_opt: Option<std.json.Cursor> = e2e_act_opt_cur(c, "y", bctx)?
+    let dx_opt: Option<std.json.Cursor> = e2e_act_opt_cur(c, "dx", bctx)?
+    let dy_opt: Option<std.json.Cursor> = e2e_act_opt_cur(c, "dy", bctx)?
+    let has_xy: bool = x_opt is .Some || y_opt is .Some
+    let has_dxy: bool = dx_opt is .Some || dy_opt is .Some
+    let is_rel: bool = rel_explicit ?? (!has_xy && has_dxy)
+    if is_rel {
+        if !has_dxy {
+            return .Err("${bctx}.dx: relative mouse_move requires 'dx' or 'dy'")
+        }
+        if dx_opt is .Some(dc) {
+            let _ = e2e_act_check_mouse_delta_cur(dc, "${bctx}.dx")?
+        }
+        if dy_opt is .Some(dc) {
+            let _ = e2e_act_check_mouse_delta_cur(dc, "${bctx}.dy")?
+        }
+        return .Ok(())
+    }
+    e2e_act_req_mouse_coord(c, "x", bctx)?
+    e2e_act_req_mouse_coord(c, "y", bctx)?
+    .Ok(())
+}
+
+priv fn e2e_act_validate_scroll(c: std.json.Cursor, bctx: str) -> Result<(), str> {
+    e2e_act_check_mouse_space(c, bctx)?
+    e2e_act_check_mods(c, bctx)?
+    let dy_cur: std.json.Cursor = try {
+        c.field("dy")?
+    } catch {
+        std.json.Bad { .. } => return .Err("${bctx}.dy: missing required finite number"),
+    }
+    let _ = e2e_act_check_mouse_delta_cur(dy_cur, "${bctx}.dy")?
+    if e2e_act_opt_cur(c, "dx", bctx)? is .Some(dc) {
+        let _ = e2e_act_check_mouse_delta_cur(dc, "${bctx}.dx")?
+    }
+    let x_opt: Option<std.json.Cursor> = e2e_act_opt_cur(c, "x", bctx)?
+    let y_opt: Option<std.json.Cursor> = e2e_act_opt_cur(c, "y", bctx)?
+    if x_opt is .Some || y_opt is .Some {
+        e2e_act_req_mouse_coord(c, "x", bctx)?
+        e2e_act_req_mouse_coord(c, "y", bctx)?
+    }
+    .Ok(())
+}
+
+priv fn e2e_act_validate_drag(c: std.json.Cursor, bctx: str) -> Result<(), str> {
+    e2e_act_check_mouse_button(c, bctx)?
+    e2e_act_check_mouse_space(c, bctx)?
+    e2e_act_check_mods(c, bctx)?
+    let _ = e2e_act_opt_u64_max(c, "step_ticks", E2E_ACT_MAX_DRAG_STEP_TICKS, bctx)?
+    let pts_cur: std.json.Cursor = try {
+        c.field("points")?
+    } catch {
+        std.json.Bad { .. } => return .Err("${bctx}.points: missing required array of 2..=${E2E_ACT_MAX_DRAG_POINTS} points"),
+    }
+    let is_arr: bool = try { pts_cur.kind()? == .Array } catch { std.json.Bad { .. } => false }
+    if !is_arr {
+        return .Err("${bctx}.points: expected array of 2..=${E2E_ACT_MAX_DRAG_POINTS} points")
+    }
+    let i: u64 = 0u64
+    while i <= E2E_ACT_MAX_DRAG_POINTS {
+        let elem_opt: Option<std.json.Cursor> = try {
+            .Some(pts_cur.index(i)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        let .Some(ec) = elem_opt else { break }
+        if i >= E2E_ACT_MAX_DRAG_POINTS {
+            return .Err("${bctx}.points: exceeds max ${E2E_ACT_MAX_DRAG_POINTS} points")
+        }
+        let pctx: str = "${bctx}.points[${i}]"
+        let ek_arr: bool = try { ec.kind()? == .Array } catch { std.json.Bad { .. } => false }
+        if ek_arr {
+            let xc: std.json.Cursor = try { ec.index(0u64)? } catch { std.json.Bad { .. } => return .Err("${pctx}: expected [x, y] pair") }
+            let yc: std.json.Cursor = try { ec.index(1u64)? } catch { std.json.Bad { .. } => return .Err("${pctx}: expected [x, y] pair") }
+            let extra: bool = try { let _ = ec.index(2u64)?; true } catch { std.json.Bad { .. } => false }
+            if extra {
+                return .Err("${pctx}: expected exactly 2 coordinates")
+            }
+            let xv: f32 = e2e_act_check_mouse_delta_cur(xc, "${pctx}[0]")?
+            let yv: f32 = e2e_act_check_mouse_delta_cur(yc, "${pctx}[1]")?
+            if xv < 0.0f32 {
+                return .Err("${pctx}[0]: must be >= 0")
+            }
+            if yv < 0.0f32 {
+                return .Err("${pctx}[1]: must be >= 0")
+            }
+        } else {
+            e2e_act_req_mouse_coord(ec, "x", pctx)?
+            e2e_act_req_mouse_coord(ec, "y", pctx)?
+        }
+        i += 1u64
+    }
+    if i < 2u64 {
+        return .Err("${bctx}.points: drag requires at least 2 points")
+    }
+    .Ok(())
+}
+
+priv fn e2e_act_validate_look(c: std.json.Cursor, bctx: str) -> Result<(), str> {
+    e2e_act_check_timeout_ticks(c, bctx)?
+    if e2e_act_opt_cur(c, "at", bctx)? is .Some(ac) {
+        e2e_act_check_vec3_f64(ac, "${bctx}.at")?
+    } else if e2e_act_opt_cur(c, "x", bctx)? is .Some(_) {
+        let _ = e2e_act_req_f64(c, "x", bctx)?
+        let _ = e2e_act_req_f64(c, "y", bctx)?
+        let _ = e2e_act_req_f64(c, "z", bctx)?
+    } else {
+        let yaw: Option<f32> = e2e_act_opt_f32(c, "yaw", bctx)?
+        let pitch: Option<f32> = e2e_act_opt_f32(c, "pitch", bctx)?
+        if yaw is .None && pitch is .None {
+            return .Err("${bctx}: look requires 'at', 'x'+'y'+'z', 'yaw', or 'pitch'")
+        }
+    }
+    if e2e_act_opt_f32(c, "max_deg", bctx)? is .Some(md) {
+        if md < 0.0f32 {
+            return .Err("${bctx}.max_deg: must be >= 0")
+        }
+    }
+    .Ok(())
+}
+
+priv fn e2e_act_validate_sequence(c: std.json.Cursor, bctx: str) -> Result<(), str> {
+    let arr: std.json.Cursor = try {
+        c.field("actions")?
+    } catch {
+        std.json.Bad { .. } => return .Err("${bctx}.actions: missing required array"),
+    }
+    let is_arr: bool = try { arr.kind()? == .Array } catch { std.json.Bad { .. } => false }
+    if !is_arr {
+        return .Err("${bctx}.actions: expected array")
+    }
+    let prev_tick: u64 = 0u64
+    let i: u64 = 0u64
+    while true {
+        let elem_opt: Option<std.json.Cursor> = try {
+            .Some(arr.index(i)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        let .Some(sc) = elem_opt else { break }
+        if i >= E2E_ACT_MAX_SEQ_STEPS {
+            return .Err("${bctx}.actions: exceeds max ${E2E_ACT_MAX_SEQ_STEPS} actions")
+        }
+        let sctx: str = "${bctx}.actions[${i}]"
+        let is_obj: bool = try { sc.kind()? == .Object } catch { std.json.Bad { .. } => false }
+        if !is_obj {
+            return .Err("${sctx}: expected JSON object")
+        }
+        let tick: u64 = e2e_act_req_u64(sc, "tick", sctx)?
+        if tick > E2E_ACT_MAX_SEQ_TICK {
+            return .Err("${sctx}.tick: must be in 0..=${E2E_ACT_MAX_SEQ_TICK}")
+        }
+        if i > 0u64 && tick < prev_tick {
+            return .Err("${sctx}.tick: tick offsets must be non-decreasing (${tick} < ${prev_tick})")
+        }
+        let skind: str = e2e_act_req_str(sc, "type", sctx)?
+        if skind == "look" {
+            e2e_act_validate_look(sc, sctx)?
+        } else if skind == "key" {
+            let (is_tap, hold_ticks) = e2e_act_validate_key(sc, sctx)?
+            if is_tap {
+                let hold: u64 = if hold_ticks > 0u64 { hold_ticks } else { 1u64 }
+                if tick + hold > E2E_ACT_MAX_SEQ_TICK {
+                    return .Err("${sctx}.hold_ticks: key tap release tick exceeds max ${E2E_ACT_MAX_SEQ_TICK}")
+                }
+            } else if hold_ticks > 0u64 {
+                return .Err("${sctx}.hold_ticks: only allowed on tap inside a sequence")
+            }
+        } else if skind == "click" {
+            if e2e_act_opt_cur(sc, "id", sctx)? is .Some(_) {
+                return .Err("${sctx}.id: sequence click requires x and y coordinates (widget id clicks are disallowed)")
+            }
+            let (is_tap, hold_ticks) = e2e_act_validate_click_pos(sc, false, sctx)?
+            if is_tap {
+                let hold: u64 = if hold_ticks > 0u64 { hold_ticks } else { 1u64 }
+                if tick + hold > E2E_ACT_MAX_SEQ_TICK {
+                    return .Err("${sctx}.hold_ticks: click tap release tick exceeds max ${E2E_ACT_MAX_SEQ_TICK}")
+                }
+            } else if hold_ticks > 0u64 {
+                return .Err("${sctx}.hold_ticks: only allowed on tap inside a sequence")
+            }
+        } else if skind == "mouse_move" {
+            e2e_act_validate_mouse_move(sc, sctx)?
+        } else if skind == "scroll" {
+            e2e_act_validate_scroll(sc, sctx)?
+        } else {
+            return .Err("${sctx}.type: disallowed action type '${skind}' (allowed: key, click, mouse_move, scroll, look)")
+        }
+        prev_tick = tick
+        i += 1u64
+    }
+    if i == 0u64 {
+        return .Err("${bctx}.actions: must not be empty")
+    }
+    .Ok(())
+}
+
+priv fn e2e_act_validate_world(c: std.json.Cursor, act_type: str, bctx: str) -> Result<(), str> {
+    if act_type == "give" {
+        let (item_id, used) = e2e_act_req_nonempty_str_pair(c, "id", "item", bctx)?
+        if item_id.len() > E2E_ACT_MAX_ID_BYTES || e2e_act_has_ctrl_or_space(item_id) {
+            return .Err("${bctx}.${used}: must be 1..=${E2E_ACT_MAX_ID_BYTES} bytes without whitespace or control bytes")
+        }
+        if e2e_act_opt_u64_max(c, "count", E2E_ACT_U32_MAX, bctx)? is .Some(cnt) {
+            if cnt == 0u64 {
+                return .Err("${bctx}.count: must be in 1..=${E2E_ACT_U32_MAX}")
+            }
+        }
+        let _ = e2e_act_opt_u64_max(c, "meta_id", E2E_ACT_U32_MAX, bctx)?
+        let _ = e2e_act_opt_u64(c, "aux_val", bctx)?
+        if e2e_act_opt_str(c, "snbt", bctx)? is .Some(snbt) {
+            if snbt.len() > E2E_ACT_MAX_TEXT_BYTES || e2e_act_has_ctrl_byte(snbt) {
+                return .Err("${bctx}.snbt: must be at most ${E2E_ACT_MAX_TEXT_BYTES} bytes without control bytes")
+            }
+        }
+        return .Ok(())
+    }
+    if act_type == "spawn_entity" {
+        let (entity_id, used) = e2e_act_req_nonempty_str_pair(c, "id", "entity", bctx)?
+        if entity_id.len() > E2E_ACT_MAX_ID_BYTES || e2e_act_has_ctrl_or_space(entity_id) {
+            return .Err("${bctx}.${used}: must be 1..=${E2E_ACT_MAX_ID_BYTES} bytes without whitespace or control bytes")
+        }
+        e2e_act_check_pos_f64(c, bctx)?
+        let _ = e2e_act_opt_f32(c, "yaw", bctx)?
+        let _ = e2e_act_opt_i32(c, "dim", bctx)?
+        let _ = e2e_act_opt_u64_max(c, "meta_id", E2E_ACT_U32_MAX, bctx)?
+        if e2e_act_opt_str(c, "snbt", bctx)? is .Some(snbt) {
+            if snbt.len() > E2E_ACT_MAX_TEXT_BYTES || e2e_act_has_ctrl_byte(snbt) {
+                return .Err("${bctx}.snbt: must be at most ${E2E_ACT_MAX_TEXT_BYTES} bytes without control bytes")
+            }
+        }
+        return .Ok(())
+    }
+    if act_type == "fill_blocks" {
+        let (min_c, min_k): (std.json.Cursor, str) = match e2e_act_opt_cur(c, "min", bctx)? {
+            .Some(v) => (v, "min"),
+            .None => {
+                let v: std.json.Cursor = try { c.field("from")? } catch { std.json.Bad { .. } => return .Err("${bctx}.min: missing required 'min' (or 'from') array") }
+                (v, "from")
+            },
+        }
+        let (max_c, max_k): (std.json.Cursor, str) = match e2e_act_opt_cur(c, "max", bctx)? {
+            .Some(v) => (v, "max"),
+            .None => {
+                let v: std.json.Cursor = try { c.field("to")? } catch { std.json.Bad { .. } => return .Err("${bctx}.max: missing required 'max' (or 'to') array") }
+                (v, "to")
+            },
+        }
+        let (ax, ay, az) = e2e_act_check_vec3_i32(min_c, "${bctx}.${min_k}")?
+        let (bx, by, bz) = e2e_act_check_vec3_i32(max_c, "${bctx}.${max_k}")?
+        let min_x: i64 = if ax <= bx { ax.to_i64() } else { bx.to_i64() }
+        let max_x: i64 = if ax <= bx { bx.to_i64() } else { ax.to_i64() }
+        let min_y: i64 = if ay <= by { ay.to_i64() } else { by.to_i64() }
+        let max_y: i64 = if ay <= by { by.to_i64() } else { ay.to_i64() }
+        let min_z: i64 = if az <= bz { az.to_i64() } else { bz.to_i64() }
+        let max_z: i64 = if az <= bz { bz.to_i64() } else { az.to_i64() }
+        let dx: i64 = max_x - min_x + 1i64
+        let dy: i64 = max_y - min_y + 1i64
+        let dz: i64 = max_z - min_z + 1i64
+        if dx > E2E_ACT_MAX_FILL_VOXELS || dy > E2E_ACT_MAX_FILL_VOXELS || dz > E2E_ACT_MAX_FILL_VOXELS {
+            return .Err("${bctx}.${max_k}: fill_blocks volume exceeds max ${E2E_ACT_MAX_FILL_VOXELS} voxels")
+        }
+        let xy: i64 = dx * dy
+        if xy > E2E_ACT_MAX_FILL_VOXELS || xy * dz > E2E_ACT_MAX_FILL_VOXELS {
+            return .Err("${bctx}.${max_k}: fill_blocks volume exceeds max ${E2E_ACT_MAX_FILL_VOXELS} voxels")
+        }
+        let (block_id, used) = e2e_act_req_nonempty_str_pair(c, "id", "block", bctx)?
+        if block_id.len() > E2E_ACT_MAX_ID_BYTES || e2e_act_has_ctrl_or_space(block_id) {
+            return .Err("${bctx}.${used}: must be 1..=${E2E_ACT_MAX_ID_BYTES} bytes without whitespace or control bytes")
+        }
+        let _ = e2e_act_opt_u64_max(c, "state_meta", E2E_ACT_U16_MAX, bctx)?
+        return .Ok(())
+    }
+    if act_type == "load_schematic" {
+        let path: str = e2e_act_req_str(c, "path", bctx)?
+        let path_raw: [u8] = path
+        if path_raw.len() == 0u64
+            || path_raw.len() > E2E_ACT_MAX_PATH_BYTES
+            || e2e_act_has_ctrl_byte(path)
+            || e2e_act_has_dotdot_segment(path_raw)
+        {
+            return .Err("${bctx}.path: must be 1..=${E2E_ACT_MAX_PATH_BYTES} bytes without control bytes or '..' segments")
+        }
+        e2e_act_check_pos_i32(c, bctx)?
+        let _ = e2e_act_opt_bool(c, "include_air", bctx)?
+        return .Ok(())
+    }
+    if act_type == "load_chunk" || act_type == "unload_chunk" {
+        if e2e_act_opt_i32(c, "cx", bctx)? is .None {
+            let _ = e2e_act_req_i32(c, "x", bctx)?
+        }
+        if e2e_act_opt_i32(c, "cz", bctx)? is .None {
+            let _ = e2e_act_req_i32(c, "z", bctx)?
+        }
+        let _ = e2e_act_opt_i32(c, "dim", bctx)?
+        if act_type == "load_chunk" {
+            let _ = e2e_act_opt_bool(c, "ticket", bctx)?
+        }
+        return .Ok(())
+    }
+    if act_type == "save_world" {
+        let _ = e2e_act_opt_bool(c, "flush", bctx)?
+        return .Ok(())
+    }
+    if act_type == "reload_world" {
+        return .Ok(())
+    }
+    if act_type == "set_time" {
+        if e2e_act_opt_i64(c, "ticks", bctx)? is .None {
+            let fc: std.json.Cursor = try { c.field("time")? } catch { std.json.Bad { .. } => return .Err("${bctx}.ticks: missing required integer 'ticks' (or 'time')") }
+            let _ = try { fc.as_i64()? } catch { std.json.Bad { .. } => return .Err("${bctx}.time: expected integer") }
+        }
+        let _ = e2e_act_opt_bool(c, "lock", bctx)?
+        return .Ok(())
+    }
+    if act_type == "set_weather" {
+        let (wkind, used) = e2e_act_req_nonempty_str_pair(c, "kind", "weather", bctx)?
+        if wkind != "clear" && wkind != "rain" && wkind != "thunder" {
+            return .Err("${bctx}.${used}: expected 'clear', 'rain', or 'thunder'")
+        }
+        let _ = e2e_act_opt_u64_max(c, "ticks", E2E_ACT_MAX_WEATHER_TICKS, bctx)?
+        return .Ok(())
+    }
+    if act_type == "chat" {
+        let (text, used) = e2e_act_req_nonempty_str_pair(c, "text", "message", bctx)?
+        let raw: [u8] = text
+        if raw.len() > E2E_ACT_MAX_TEXT_BYTES || raw[0u64] == '/' || e2e_act_has_ctrl_byte(text) {
+            return .Err("${bctx}.${used}: must be 1..=${E2E_ACT_MAX_TEXT_BYTES} bytes, not start with '/', and contain no control bytes")
+        }
+        return .Ok(())
+    }
+    if act_type == "click_slot" {
+        let _ = e2e_act_opt_u64_max(c, "screen_id", E2E_ACT_U16_MAX, bctx)?
+        let _ = e2e_act_opt_u64_max(c, "rev", E2E_ACT_U32_MAX, bctx)?
+        if e2e_act_opt_str(c, "region", bctx)? is .Some(reg) {
+            if reg.len() > E2E_ACT_MAX_SLOT_STR_BYTES || e2e_act_has_ctrl_byte(reg) {
+                return .Err("${bctx}.region: must be at most ${E2E_ACT_MAX_SLOT_STR_BYTES} bytes without control bytes")
+            }
+        }
+        let (idx_u64, idx_k): (u64, str) = match e2e_act_opt_u64(c, "index", bctx)? {
+            .Some(v) => (v, "index"),
+            .None => (e2e_act_req_u64(c, "slot", bctx)?, "slot"),
+        }
+        if idx_u64 > E2E_ACT_U16_MAX {
+            return .Err("${bctx}.${idx_k}: must be in 0..=${E2E_ACT_U16_MAX}")
+        }
+        let _ = e2e_act_opt_u64_max(c, "button", 255u64, bctx)?
+        let _ = e2e_act_opt_bool(c, "shift", bctx)?
+        if e2e_act_opt_str(c, "action", bctx)? is .Some(act_s) {
+            if act_s.len() == 0u64 || act_s.len() > E2E_ACT_MAX_SLOT_STR_BYTES || e2e_act_has_ctrl_byte(act_s) {
+                return .Err("${bctx}.action: must be 1..=${E2E_ACT_MAX_SLOT_STR_BYTES} bytes without control bytes")
+            }
+        }
+        return .Ok(())
+    }
+    if act_type == "select_hotbar" {
+        let slot_u64: u64 = e2e_act_req_u64(c, "slot", bctx)?
+        if slot_u64 > 8u64 {
+            return .Err("${bctx}.slot: must be in 0..=8")
+        }
+        return .Ok(())
+    }
+    if act_type == "type_text" || act_type == "type" {
+        let (text, used): (str, str) = match e2e_act_opt_str(c, "text", bctx)? {
+            .Some(v) => (move v, "text"),
+            .None => (e2e_act_req_str(c, "value", bctx)?, "value"),
+        }
+        if text.len() > E2E_ACT_MAX_TEXT_BYTES || e2e_act_has_nul_byte(text) {
+            return .Err("${bctx}.${used}: must be at most ${E2E_ACT_MAX_TEXT_BYTES} bytes without NUL bytes")
+        }
+        if e2e_act_opt_str(c, "id", bctx)? is .Some(nid) {
+            if nid.len() > E2E_ACT_MAX_ID_BYTES || e2e_act_has_ctrl_byte(nid) {
+                return .Err("${bctx}.id: must be at most ${E2E_ACT_MAX_ID_BYTES} bytes without control bytes")
+            }
+        }
+        return .Ok(())
+    }
+    if act_type == "set_pack" || act_type == "pack" {
+        let idx: u64 = e2e_act_req_u64(c, "index", bctx)?
+        if idx > E2E_ACT_I32_MAX.to_u64() {
+            return .Err("${bctx}.index: must be in 0..=${E2E_ACT_I32_MAX}")
+        }
+        let _ = e2e_act_opt_bool(c, "instant", bctx)?
+        return .Ok(())
+    }
+    if act_type == "set_knob" || act_type == "knob" {
+        let _ = e2e_act_req_id_str(c, "name", bctx)?
+        let _ = e2e_act_req_f32(c, "value", bctx)?
+        return .Ok(())
+    }
+    .Err("${bctx}.type: unknown /act action type '${act_type}'")
+}
+
+priv fn e2e_act_validate_bot_or_world(c: std.json.Cursor, act_type: str, bctx: str) -> Result<(), str> {
+    if act_type == "teleport" {
+        e2e_act_check_pos_f64(c, bctx)?
+        let _ = e2e_act_opt_i32(c, "dim", bctx)?
+        let _ = e2e_act_opt_f32(c, "yaw", bctx)?
+        let _ = e2e_act_opt_f32(c, "pitch", bctx)?
+        let _ = e2e_act_opt_bool(c, "wait", bctx)?
+        let _ = e2e_act_opt_u64(c, "timeout_ms", bctx)?
+        return .Ok(())
+    }
+    if act_type == "player_join" || act_type == "player_leave" {
+        let pname: str = match e2e_opt_str_field(c, "name", bctx) {
+            .Ok(.Some(t)) => t.clone(),
+            .Ok(.None) => return .Err("${bctx}: ${act_type} action requires string 'name'"),
+            .Err(msg) => return .Err(msg.clone()),
+        }
+        if !e2e_is_valid_player_name(pname) {
+            return .Err("${bctx}.name: must be 1..16 ASCII characters matching [A-Za-z0-9_]")
+        }
+        return .Ok(())
+    }
+    if act_type == "move" {
+        let _ = e2e_act_opt_bool(c, "back", bctx)?
+        let _ = e2e_act_opt_bool(c, "left", bctx)?
+        let _ = e2e_act_opt_bool(c, "right", bctx)?
+        if e2e_act_opt_cur(c, "forward", bctx)? is .Some(fc) {
+            let fk: std.json.Kind = try { fc.kind()? } catch { std.json.Bad { .. } => return .Err("${bctx}.forward: malformed JSON") }
+            match fk {
+                .Bool => {
+                    let _ = try { fc.as_bool()? } catch { std.json.Bad { .. } => return .Err("${bctx}.forward: expected boolean or finite number") }
+                },
+                .Number => {
+                    let fv: f64 = try { fc.as_f64()? } catch { std.json.Bad { .. } => return .Err("${bctx}.forward: expected finite number") }
+                    if !std.f64.is_finite(fv) {
+                        return .Err("${bctx}.forward: must be finite")
+                    }
+                },
+                _ => return .Err("${bctx}.forward: expected boolean or finite number"),
+            }
+        }
+        if e2e_act_opt_cur(c, "strafe", bctx)? is .Some(sc) {
+            let sv: f64 = try { sc.as_f64()? } catch { std.json.Bad { .. } => return .Err("${bctx}.strafe: expected finite number") }
+            if !std.f64.is_finite(sv) {
+                return .Err("${bctx}.strafe: must be finite")
+            }
+        }
+        let _ = e2e_act_opt_bool(c, "jump", bctx)?
+        let _ = e2e_act_opt_bool(c, "sprint", bctx)?
+        let _ = e2e_act_opt_bool(c, "sneak", bctx)?
+        e2e_act_check_hold_ticks_pair(c, bctx)?
+        return .Ok(())
+    }
+    if act_type == "look" {
+        return e2e_act_validate_look(c, bctx)
+    }
+    if act_type == "goto" {
+        if e2e_act_opt_cur(c, "waypoints", bctx)? is .Some(wpc) {
+            let is_arr: bool = try { wpc.kind()? == .Array } catch { std.json.Bad { .. } => false }
+            if !is_arr {
+                return .Err("${bctx}.waypoints: expected array of [x, y, z] points")
+            }
+            let iter: std.json.Cursor = wpc
+            let count: u64 = 0u64
+            while count < E2E_ACT_MAX_WAYPOINTS {
+                let eo: Option<std.json.Cursor> = try { iter.next_elem()? } catch { std.json.Bad { .. } => return .Err("${bctx}.waypoints: malformed array") }
+                let .Some(el) = eo else { break }
+                let _ = e2e_act_check_vec3_i32(el, "${bctx}.waypoints[${count}]")?
+                count += 1u64
+            }
+            if count == E2E_ACT_MAX_WAYPOINTS {
+                let more: Option<std.json.Cursor> = try { iter.next_elem()? } catch { std.json.Bad { .. } => return .Err("${bctx}.waypoints: malformed array") }
+                if more is .Some(_) {
+                    return .Err("${bctx}.waypoints: exceeds max ${E2E_ACT_MAX_WAYPOINTS} waypoints")
+                }
+            }
+            if count == 0u64 {
+                return .Err("${bctx}.waypoints: must not be empty")
+            }
+        } else if e2e_act_opt_cur(c, "to", bctx)? is .Some(tc) {
+            let _ = e2e_act_check_vec3_i32(tc, "${bctx}.to")?
+        } else {
+            let _ = e2e_act_req_i32(c, "x", bctx)?
+            let _ = e2e_act_req_i32(c, "y", bctx)?
+            let _ = e2e_act_req_i32(c, "z", bctx)?
+        }
+        if e2e_act_opt_f32(c, "radius", bctx)? is .Some(r) {
+            if r < 0.0f32 {
+                return .Err("${bctx}.radius: must be >= 0")
+            }
+        }
+        let _ = e2e_act_opt_bool(c, "sprint", bctx)?
+        e2e_act_check_timeout_ticks(c, bctx)?
+        return .Ok(())
+    }
+    if act_type == "sequence" {
+        return e2e_act_validate_sequence(c, bctx)
+    }
+    if act_type == "stop" {
+        let jid_opt: Option<u64> = e2e_act_opt_u64(c, "job_id", bctx)?
+        let sid_opt: Option<u64> = e2e_act_opt_u64(c, "seq_id", bctx)?
+        if jid_opt is .Some(_) && sid_opt is .Some(_) {
+            return .Err("${bctx}.seq_id: stop cannot specify both 'job_id' and 'seq_id'")
+        }
+        if sid_opt is .Some(sid) {
+            if sid == 0u64 {
+                return .Err("${bctx}.seq_id: must be >= 1")
+            }
+        }
+        if jid_opt is .Some(jid) {
+            if jid == 0u64 || jid > E2E_ACT_U32_MAX {
+                return .Err("${bctx}.job_id: must be in 1..=${E2E_ACT_U32_MAX}")
+            }
+        }
+        return .Ok(())
+    }
+    if act_type == "dig" {
+        e2e_act_check_pos_i32(c, bctx)?
+        e2e_act_check_face(c, bctx)?
+        let _ = e2e_act_opt_u64_max(c, "expected_ticks", E2E_ACT_MAX_HOLD_TICKS, bctx)?
+        e2e_act_check_timeout_ticks(c, bctx)?
+        return .Ok(())
+    }
+    if act_type == "place" {
+        e2e_act_check_pos_i32(c, bctx)?
+        e2e_act_check_face(c, bctx)?
+        e2e_act_check_hit_uv(c, bctx)?
+        let _ = e2e_act_opt_bool(c, "sneak", bctx)?
+        let (slot_opt, slot_k): (Option<i64>, str) = match e2e_act_opt_i64(c, "hotbar_slot", bctx)? {
+            .Some(s) => (.Some(s), "hotbar_slot"),
+            .None => (e2e_act_opt_i64(c, "slot", bctx)?, "slot"),
+        }
+        if slot_opt is .Some(s) {
+            if s < -1i64 || s > 8i64 {
+                return .Err("${bctx}.${slot_k}: must be in -1..=8")
+            }
+        }
+        return .Ok(())
+    }
+    if act_type == "interact" {
+        e2e_act_check_pos_i32(c, bctx)?
+        e2e_act_check_face(c, bctx)?
+        e2e_act_check_hit_uv(c, bctx)?
+        let _ = e2e_act_opt_bool(c, "sneak", bctx)?
+        return .Ok(())
+    }
+    if act_type == "use_item" {
+        e2e_act_check_hold_ticks_pair(c, bctx)?
+        e2e_act_check_timeout_ticks(c, bctx)?
+        return .Ok(())
+    }
+    if act_type == "attack" {
+        e2e_act_check_hold_ticks_pair(c, bctx)?
+        if e2e_act_opt_cur(c, "target", bctx)? is .Some(tc) {
+            return e2e_act_check_vec3_f64(tc, "${bctx}.target")
+        }
+        if e2e_act_opt_cur(c, "pos", bctx)? is .Some(pc) {
+            return e2e_act_check_vec3_f64(pc, "${bctx}.pos")
+        }
+        if e2e_act_opt_cur(c, "x", bctx)? is .Some(_) {
+            let _ = e2e_act_req_f64(c, "x", bctx)?
+            let _ = e2e_act_req_f64(c, "y", bctx)?
+            let _ = e2e_act_req_f64(c, "z", bctx)?
+            return .Ok(())
+        }
+        if e2e_act_opt_u64(c, "entity_id", bctx)? is .Some(_) {
+            return .Ok(())
+        }
+        return .Err("${bctx}: attack requires 'target', 'pos', 'x'+'y'+'z', or 'entity_id'")
+    }
+    e2e_act_validate_world(c, act_type, bctx)
+}
+
 priv fn e2e_validate_act_body(bc: std.json.Cursor, ctx: str) -> Result<(str, str), str> {
+    let bctx: str = "${ctx}.body"
     let bk: std.json.Kind = try {
         bc.kind()?
     } catch {
-        std.json.Bad { .. } => return .Err("${ctx}.body: malformed JSON"),
+        std.json.Bad { .. } => return .Err("${bctx}: malformed JSON"),
     }
     if bk != .Object {
-        return .Err("${ctx}.body: expected JSON object")
+        return .Err("${bctx}: expected JSON object")
     }
-    let act_type: str = match e2e_opt_str_field(bc, "type", "${ctx}.body") {
+    let act_type: str = match e2e_opt_str_field(bc, "type", bctx) {
         .Ok(.Some(t)) => t.clone(),
-        .Ok(.None) => return .Err("${ctx}.body: missing required string 'type'"),
+        .Ok(.None) => return .Err("${bctx}: missing required string 'type'"),
         .Err(msg) => return .Err(msg.clone()),
     }
     if act_type.len() == 0u64 {
-        return .Err("${ctx}.body.type: must be non-empty")
+        return .Err("${bctx}.type: must be non-empty")
     }
-    if act_type == "cmd" {
-        let cmd_text: str = match e2e_opt_str_field(bc, "text", "${ctx}.body") {
-            .Ok(.Some(t)) => t.clone(),
-            .Ok(.None) => return .Err("${ctx}.body: cmd action requires string 'text'"),
-            .Err(msg) => return .Err(msg.clone()),
+    if act_type == "key" {
+        let _ = e2e_act_validate_key(bc, bctx)?
+    } else if act_type == "click" {
+        match e2e_act_opt_cur(bc, "id", bctx)? {
+            .Some(ic) => {
+                let id: str = try { ic.as_str()? } catch { std.json.Bad { .. } => return .Err("${bctx}.id: expected string") }
+                if id.len() == 0u64 || id.len() > E2E_ACT_MAX_ID_BYTES {
+                    return .Err("${bctx}.id: must be 1..=${E2E_ACT_MAX_ID_BYTES} bytes")
+                }
+            },
+            .None => {
+                let _ = e2e_act_validate_click_pos(bc, true, bctx)?
+            },
+        }
+    } else if act_type == "mouse_move" {
+        e2e_act_validate_mouse_move(bc, bctx)?
+    } else if act_type == "drag" {
+        e2e_act_validate_drag(bc, bctx)?
+    } else if act_type == "scroll" {
+        e2e_act_validate_scroll(bc, bctx)?
+    } else if act_type == "slider" {
+        let _ = e2e_act_req_id_str(bc, "id", bctx)?
+        let _ = e2e_act_req_f32(bc, "value", bctx)?
+    } else if act_type == "text" {
+        let _ = e2e_act_req_id_str(bc, "id", bctx)?
+        let (val, used): (str, str) = match e2e_act_opt_str(bc, "value", bctx)? {
+            .Some(v) => (move v, "value"),
+            .None => (e2e_act_req_str(bc, "text", bctx)?, "text"),
+        }
+        if val.len() > E2E_ACT_MAX_TEXT_BYTES || e2e_act_has_nul_byte(val) {
+            return .Err("${bctx}.${used}: must be at most ${E2E_ACT_MAX_TEXT_BYTES} bytes without NUL bytes")
+        }
+    } else if act_type == "toggle" {
+        let _ = e2e_act_req_id_str(bc, "id", bctx)?
+        let _ = e2e_act_opt_bool(bc, "checked", bctx)?
+    } else if act_type == "cmd" {
+        let cmd_text: str = match e2e_act_opt_str(bc, "text", bctx)? {
+            .Some(t) => move t,
+            .None => match e2e_act_opt_str(bc, "cmd", bctx)? {
+                .Some(t2) => move t2,
+                .None => return .Err("${bctx}: cmd action requires string 'text'"),
+            },
         }
         match validate_e2e_cmd_text(cmd_text) {
             .Ok(_) => (),
             .Err(msg) => return .Err("${ctx}: ${msg}"),
         }
-    }
-    if act_type == "player_join" || act_type == "player_leave" {
-        let pname: str = match e2e_opt_str_field(bc, "name", "${ctx}.body") {
-            .Ok(.Some(t)) => t.clone(),
-            .Ok(.None) => return .Err("${ctx}.body: ${act_type} action requires string 'name'"),
-            .Err(msg) => return .Err(msg.clone()),
+        let wait: bool = e2e_act_opt_bool(bc, "wait", bctx)? ?? false
+        if wait {
+            let _ = e2e_act_opt_u64(bc, "timeout_ms", bctx)?
+            if !cmd_text.starts_with("/") {
+                return .Err("${bctx}.text: cmd wait requires a slash command starting with '/'")
+            }
         }
-        if !e2e_is_valid_player_name(pname) {
-            return .Err("${ctx}.body.name: must be 1..16 ASCII characters matching [A-Za-z0-9_]")
+    } else if act_type == "local_msg" {
+        let text: str = e2e_act_req_str(bc, "text", bctx)?
+        let raw_t: [u8] = text
+        if raw_t.len() == 0u64 || raw_t.len() > marrow.CLIENT_MSG_MAX_BYTES || !std.bytes.is_valid_utf8(raw_t) {
+            return .Err("${bctx}.text: must be valid UTF-8 of 1..=${marrow.CLIENT_MSG_MAX_BYTES} bytes")
         }
+        let kind_opt: Option<std.json.Cursor> = try {
+            bc.get_field("kind")?
+        } catch {
+            std.json.Bad { .. } => return .Err("${bctx}.kind: malformed JSON"),
+        }
+        if kind_opt is .Some(kc) {
+            let kname: str = try {
+                kc.as_str()?
+            } catch {
+                std.json.Bad { .. } => return .Err("${bctx}.kind: expected 'system', 'debug', or 'actionbar'"),
+            }
+            if kname != "system" && kname != "debug" && kname != "actionbar" {
+                return .Err("${bctx}.kind: unknown local_msg kind '${kname}' (expected system, debug, or actionbar)")
+            }
+        }
+    } else if act_type == "clock" {
+        let mode_opt: Option<str> = e2e_act_opt_str(bc, "mode", bctx)?
+        if mode_opt is .Some(mname) {
+            if mname != "wall" && mname != "step" {
+                return .Err("${bctx}.mode: expected 'wall' or 'step'")
+            }
+        }
+        let steps_opt: Option<u64> = e2e_act_opt_u64_max(bc, "steps", E2E_ACT_MAX_CLOCK_STEPS, bctx)?
+        if mode_opt is .None && steps_opt is .None {
+            return .Err("${bctx}: clock action requires 'mode' or 'steps'")
+        }
+    } else if act_type == "mod_reload" {
+        let slot: u64 = e2e_act_req_u64(bc, "slot", bctx)?
+        if slot >= E2E_ACT_MAX_SLOTS {
+            return .Err("${bctx}.slot: must be in 0..${E2E_ACT_MAX_SLOTS}")
+        }
+        if e2e_act_opt_str(bc, "path", bctx)? is .Some(path) {
+            if path.len() > 0u64 && !e2e_act_is_safe_dev_rel_path(path) {
+                return .Err("${bctx}.path: must be a safe relative .dll, .dylib, or .so path")
+            }
+        }
+    } else if act_type == "mod_toggle" {
+        let slot: u64 = e2e_act_req_u64(bc, "slot", bctx)?
+        if slot >= E2E_ACT_MAX_SLOTS {
+            return .Err("${bctx}.slot: must be in 0..${E2E_ACT_MAX_SLOTS}")
+        }
+        let ec: std.json.Cursor = try {
+            bc.field("enabled")?
+        } catch {
+            std.json.Bad { .. } => return .Err("${bctx}.enabled: missing required boolean"),
+        }
+        let _ = try {
+            ec.as_bool()?
+        } catch {
+            std.json.Bad { .. } => return .Err("${bctx}.enabled: expected boolean"),
+        }
+    } else if act_type == "quit" {
+        ()
+    } else {
+        e2e_act_validate_bot_or_world(bc, act_type, bctx)?
     }
     let raw_slice: [u8] = try {
         bc.raw()?
     } catch {
-        std.json.Bad { .. } => return .Err("${ctx}.body: malformed raw JSON"),
+        std.json.Bad { .. } => return .Err("${bctx}: malformed raw JSON"),
     }
     .Ok((move act_type, slice_to_str_lossy(raw_slice)))
 }
@@ -1949,14 +3368,152 @@ priv fn e2e_validate_config_body(bc: std.json.Cursor, ctx: str) -> Result<(str, 
     .Ok((move key, slice_to_str_lossy(raw_slice)))
 }
 
+priv fn e2e_wait_check_state_eq_scalar(vc: std.json.Cursor, label: str) -> Result<(), str> {
+    let k: std.json.Kind = try {
+        vc.kind()?
+    } catch {
+        std.json.Bad { .. } => return .Err("${label}: malformed JSON value"),
+    }
+    match k {
+        .Str => {
+            let s: str = try { vc.as_str()? } catch { std.json.Bad { .. } => return .Err("${label}: invalid string") }
+            if s.len() > E2E_ACT_MAX_TEXT_BYTES {
+                return .Err("${label}: exceeds max ${E2E_ACT_MAX_TEXT_BYTES} bytes")
+            }
+        },
+        _ => {
+            let raw_v: [u8] = try { vc.raw()? } catch { std.json.Bad { .. } => return .Err("${label}: malformed JSON value") }
+            if raw_v.len() > E2E_ACT_MAX_TEXT_BYTES {
+                return .Err("${label}: exceeds max ${E2E_ACT_MAX_TEXT_BYTES} bytes")
+            }
+        },
+    }
+    .Ok(())
+}
+
+priv fn e2e_wait_check_state_eq(sc: std.json.Cursor, label: str) -> Result<(), str> {
+    let sk: std.json.Kind = try {
+        sc.kind()?
+    } catch {
+        std.json.Bad { .. } => return .Err("${label}: malformed JSON"),
+    }
+    if sk != .Object {
+        return .Err("${label}: expected JSON object")
+    }
+    let field_opt: Option<std.json.Cursor> = e2e_act_opt_cur(sc, "field", label)?
+    let value_opt: Option<std.json.Cursor> = e2e_act_opt_cur(sc, "value", label)?
+    match field_opt {
+        .Some(fc) => {
+            let .Some(vc) = value_opt else {
+                return .Err("${label}.value: state_eq with 'field' requires non-null 'value'")
+            }
+            let fname: str = try { fc.as_str()? } catch { std.json.Bad { .. } => return .Err("${label}.field: expected string") }
+            if fname.len() == 0u64 || fname.len() > E2E_ACT_MAX_ID_BYTES {
+                return .Err("${label}.field: must be 1..=${E2E_ACT_MAX_ID_BYTES} bytes")
+            }
+            return e2e_wait_check_state_eq_scalar(vc, "${label}.value")
+        },
+        .None => {
+            if value_opt is .Some(_) {
+                return .Err("${label}.field: state_eq with 'value' requires 'field'")
+            }
+        },
+    }
+    let it: std.json.Cursor = sc
+    let seen: u64 = 0u64
+    while true {
+        let f_opt: Option<std.json.Field> = try {
+            it.next_field()?
+        } catch {
+            std.json.Bad { .. } => return .Err("${label}: malformed JSON object"),
+        }
+        let .Some(f) = f_opt else { break }
+        if seen > 0u64 {
+            return .Err("${label}: shorthand state_eq must have exactly one key")
+        }
+        let key_raw: [u8] = f.key_raw
+        if key_raw.len() == 0u64 || key_raw.len() > E2E_ACT_MAX_ID_BYTES {
+            return .Err("${label}: key must be 1..=${E2E_ACT_MAX_ID_BYTES} bytes")
+        }
+        let ki: u64 = 0u64
+        while ki < key_raw.len() {
+            let kb: u8 = key_raw[ki]
+            if kb == '\\' || kb < 32u8 || kb == 127u8 {
+                return .Err("${label}: key must not contain escapes or control bytes")
+            }
+            ki += 1u64
+        }
+        let kname: str = try {
+            std.bytes.to_str(key_raw)?
+        } catch {
+            std.Malformed { .. } => return .Err("${label}: key must be valid UTF-8"),
+        }
+        e2e_wait_check_state_eq_scalar(f.value, "${label}.${kname}")?
+        seen = 1u64
+    }
+    if seen != 1u64 {
+        return .Err("${label}: state_eq must not be empty")
+    }
+    .Ok(())
+}
+
+priv fn e2e_validate_wait_predicate(key: str, val: std.json.Cursor, bctx: str) -> Result<(), str> {
+    if key == "frames" || key == "ticks" {
+        let _ = try {
+            val.as_u64()?
+        } catch {
+            std.json.Bad { .. } => return .Err("${bctx}.${key}: expected non-negative integer"),
+        }
+        return .Ok(())
+    }
+    if key == "tree_has" {
+        let nid: str = try {
+            val.as_str()?
+        } catch {
+            std.json.Bad { .. } => return .Err("${bctx}.tree_has: expected string"),
+        }
+        if nid.len() == 0u64 || nid.len() > E2E_ACT_MAX_ID_BYTES {
+            return .Err("${bctx}.tree_has: must be 1..=${E2E_ACT_MAX_ID_BYTES} bytes")
+        }
+        return .Ok(())
+    }
+    if key == "state_eq" {
+        return e2e_wait_check_state_eq(val, "${bctx}.state_eq")
+    }
+    if key == "idle" || key == "splash_done" {
+        let want: bool = try {
+            val.as_bool()?
+        } catch {
+            std.json.Bad { .. } => return .Err("${bctx}.${key}: expected boolean true"),
+        }
+        if !want {
+            return .Err("${bctx}.${key}: must be true")
+        }
+        return .Ok(())
+    }
+    if key == "job_done" {
+        let jid: u64 = try {
+            val.as_u64()?
+        } catch {
+            std.json.Bad { .. } => return .Err("${bctx}.job_done: expected integer in 1..=${E2E_ACT_U32_MAX}"),
+        }
+        if jid == 0u64 || jid > E2E_ACT_U32_MAX {
+            return .Err("${bctx}.job_done: must be in 1..=${E2E_ACT_U32_MAX}")
+        }
+        return .Ok(())
+    }
+    .Err("${bctx}.${key}: unknown /wait predicate (expected frames, ticks, tree_has, state_eq, idle, splash_done, job_done, or timeout_ms)")
+}
+
 priv fn e2e_validate_wait_body(bc: std.json.Cursor, ctx: str) -> Result<(str, u64), str> {
+    let bctx: str = "${ctx}.body"
     let bk: std.json.Kind = try {
         bc.kind()?
     } catch {
-        std.json.Bad { .. } => return .Err("${ctx}.body: malformed JSON"),
+        std.json.Bad { .. } => return .Err("${bctx}: malformed JSON"),
     }
     if bk != .Object {
-        return .Err("${ctx}.body: expected JSON object")
+        return .Err("${bctx}: expected JSON object")
     }
     let has_pred: bool = false
     let body_timeout: u64 = 0u64
@@ -1965,32 +3522,38 @@ priv fn e2e_validate_wait_body(bc: std.json.Cursor, ctx: str) -> Result<(str, u6
         let fo: Option<std.json.Field> = try {
             it.next_field()?
         } catch {
-            std.json.Bad { .. } => return .Err("${ctx}.body: malformed wait object"),
+            std.json.Bad { .. } => return .Err("${bctx}: malformed wait object"),
         }
         let .Some(f) = fo else {
             break
         }
-        if f.key_eq("timeout_ms") {
+        let key: str = try {
+            f.key_str()?
+        } catch {
+            std.json.Bad { .. } => return .Err("${bctx}: invalid wait field key"),
+        }
+        if key == "timeout_ms" {
             let tv: u64 = try {
                 f.value.as_u64()?
             } catch {
-                std.json.Bad { .. } => return .Err("${ctx}.body.timeout_ms: expected positive integer"),
+                std.json.Bad { .. } => return .Err("${bctx}.timeout_ms: expected positive integer"),
             }
             if tv == 0u64 || tv > MAX_E2E_TIMEOUT_MS {
-                return .Err("${ctx}.body.timeout_ms: must be in 1..=${MAX_E2E_TIMEOUT_MS}")
+                return .Err("${bctx}.timeout_ms: must be in 1..=${MAX_E2E_TIMEOUT_MS}")
             }
             body_timeout = tv
         } else {
+            e2e_validate_wait_predicate(key, f.value, bctx)?
             has_pred = true
         }
     }
     if !has_pred {
-        return .Err("${ctx}.body: /wait requires at least one predicate field")
+        return .Err("${bctx}: /wait requires at least one predicate field")
     }
     let raw_slice: [u8] = try {
         bc.raw()?
     } catch {
-        std.json.Bad { .. } => return .Err("${ctx}.body: malformed raw JSON"),
+        std.json.Bad { .. } => return .Err("${bctx}: malformed raw JSON"),
     }
     .Ok((slice_to_str_lossy(raw_slice), body_timeout))
 }
@@ -4392,6 +5955,7 @@ priv fn e2e_build_flat_wait_body(obj: std.json.Cursor, ctx: str) -> Result<(str,
             }
             body_timeout = tv
         } else {
+            e2e_validate_wait_predicate(key, f.value, ctx)?
             has_pred = true
         }
         let raw_v: [u8] = try {
@@ -14559,4 +16123,340 @@ test "issue_1954_e2e_driver_player_steps_and_assertions" {
     assert st.spawned_players.len() == 2u64
     e2e_track_driver_player_act(mut st, "{\"type\":\"player_leave\",\"name\":\"BOB\"}")
     assert st.spawned_players.len() == 1u64 && st.spawned_players[0u64] == "Carol"
+}
+
+priv fn e2e_t2667_wrap_step(path: str, body: str, strict: bool) -> str {
+    let sf: str = if strict { ",\"strict_input\":true" } else { "" }
+    "{\"id\":\"t2667\",\"mc_versions\":[\"26.4.1\"]${sf},\"steps\":[{\"method\":\"POST\",\"path\":\"${path}\",\"body\":${body}}],\"assertions\":[]}"
+}
+
+priv fn e2e_t2667_repeat_a(n: u64) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        b.push_byte('a')
+        i += 1u64
+    }
+    bytes_to_str_lossy(b)
+}
+
+test "cli_issue_2667_e2e_validate_act_and_wait_bodies" {
+    // Valid non-widget-id /act controls pass both normal and --strict-input validation.
+    let ok_acts: Vec<str> = [
+        "{\"type\":\"drag\",\"points\":[[0,0],[1,1]]}",
+        "{\"type\":\"drag\",\"points\":[{\"x\":0,\"y\":0},{\"x\":100,\"y\":200}],\"button\":\"left\",\"space\":\"gui\",\"mods\":[\"shift\"],\"step_ticks\":1000}",
+        "{\"type\":\"key\",\"key\":\"KeyW\",\"action\":\"press\",\"mods\":[\"ctrl\",\"alt\"],\"hold_ticks\":5}",
+        "{\"type\":\"key\",\"key\":\"left_shift\",\"action\":\"repeat\"}",
+        "{\"type\":\"key\",\"key\":\"F12\"}",
+        "{\"type\":\"key\",\"code\":65,\"action\":\"down\"}",
+        "{\"type\":\"click\",\"x\":0,\"y\":16384,\"button\":\"middle\",\"action\":\"tap\",\"space\":\"fb\",\"mods\":[\"super\"],\"hold_ticks\":0,\"timeout_ms\":0}",
+        "{\"type\":\"click\",\"x\":10,\"y\":20,\"button\":7,\"action\":\"up\"}",
+        "{\"type\":\"mouse_move\",\"x\":10,\"y\":20,\"space\":\"gui\"}",
+        "{\"type\":\"mouse_move\",\"dx\":-10,\"dy\":5}",
+        "{\"type\":\"mouse_move\",\"relative\":true,\"dx\":3}",
+        "{\"type\":\"scroll\",\"dy\":-1.5,\"dx\":0.5,\"x\":10,\"y\":20}",
+        "{\"type\":\"pack\",\"index\":0,\"instant\":true}",
+        "{\"type\":\"knob\",\"name\":\"exposure\",\"value\":1.25}",
+        "{\"type\":\"cmd\",\"text\":\"/time set 6000\"}",
+        "{\"type\":\"cmd\",\"cmd\":\"/seed\",\"wait\":true,\"timeout_ms\":5000}",
+        "{\"type\":\"local_msg\",\"text\":\"hello\",\"kind\":\"actionbar\"}",
+        "{\"type\":\"clock\",\"mode\":\"wall\"}",
+        "{\"type\":\"clock\",\"mode\":\"step\",\"steps\":0}",
+        "{\"type\":\"clock\",\"steps\":1000000}",
+        "{\"type\":\"mod_reload\",\"slot\":0,\"path\":\"bmod_demo.dll\"}",
+        "{\"type\":\"mod_reload\",\"slot\":1023,\"path\":\"\"}",
+        "{\"type\":\"mod_toggle\",\"slot\":1,\"enabled\":false}",
+        "{\"type\":\"quit\"}",
+        "{\"type\":\"teleport\",\"pos\":[0.5,64.0,-1.5],\"dim\":0,\"yaw\":90,\"pitch\":0,\"wait\":false,\"timeout_ms\":1000}",
+        "{\"type\":\"player_join\",\"name\":\"Bob_1\"}",
+        "{\"type\":\"player_leave\",\"name\":\"Bob_1\"}",
+        "{\"type\":\"move\",\"forward\":1.0,\"strafe\":-0.5,\"jump\":true,\"ticks\":10}",
+        "{\"type\":\"look\",\"at\":[0,64,2],\"max_deg\":15}",
+        "{\"type\":\"look\",\"yaw\":45}",
+        "{\"type\":\"goto\",\"waypoints\":[[0,64,0],[1,64,1]],\"radius\":1.0,\"sprint\":true}",
+        "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"key\":\"w\",\"action\":\"down\"},{\"tick\":10,\"type\":\"click\",\"x\":10,\"y\":10,\"hold_ticks\":2},{\"tick\":20,\"type\":\"look\",\"pitch\":5}]}",
+        "{\"type\":\"stop\"}",
+        "{\"type\":\"stop\",\"job_id\":1}",
+        "{\"type\":\"stop\",\"seq_id\":2}",
+        "{\"type\":\"dig\",\"pos\":[0,64,0],\"face\":\"up\",\"expected_ticks\":20,\"timeout_ticks\":100}",
+        "{\"type\":\"place\",\"pos\":[0,63,0],\"face\":1,\"hit_uv\":[0.5,0.5],\"sneak\":false,\"hotbar_slot\":-1}",
+        "{\"type\":\"interact\",\"x\":0,\"y\":64,\"z\":0,\"u\":0.25,\"v\":0.75}",
+        "{\"type\":\"use_item\",\"hold_ticks\":10,\"timeout_ms\":600000}",
+        "{\"type\":\"attack\",\"entity_id\":42}",
+        "{\"type\":\"give\",\"item\":\"minecraft:stone\",\"count\":64}",
+        "{\"type\":\"spawn_entity\",\"entity\":\"minecraft:zombie\",\"pos\":[0,64,3]}",
+        "{\"type\":\"fill_blocks\",\"from\":[0,0,0],\"to\":[15,15,15],\"block\":\"minecraft:air\",\"state_meta\":0}",
+        "{\"type\":\"load_schematic\",\"path\":\"base/hut.schem\",\"pos\":[0,64,0],\"include_air\":true}",
+        "{\"type\":\"load_chunk\",\"cx\":0,\"cz\":-1,\"dim\":0,\"ticket\":true}",
+        "{\"type\":\"unload_chunk\",\"x\":0,\"z\":-1}",
+        "{\"type\":\"save_world\",\"flush\":true}",
+        "{\"type\":\"reload_world\"}",
+        "{\"type\":\"set_time\",\"time\":6000,\"lock\":true}",
+        "{\"type\":\"set_weather\",\"weather\":\"thunder\",\"ticks\":4294967276}",
+        "{\"type\":\"chat\",\"message\":\"hello world\"}",
+        "{\"type\":\"click_slot\",\"screen_id\":1,\"rev\":2,\"region\":\"container\",\"slot\":0,\"button\":0,\"shift\":true,\"action\":\"pickup_all\"}",
+        "{\"type\":\"select_hotbar\",\"slot\":8}",
+        "{\"type\":\"type_text\",\"text\":\"iron\"}",
+        "{\"type\":\"type\",\"value\":\"\"}",
+        "{\"type\":\"set_pack\",\"index\":2147483647,\"instant\":false}",
+        "{\"type\":\"set_knob\",\"name\":\"bloom\",\"value\":0.5}",
+    ]
+    let oi: u64 = 0u64
+    while oi < ok_acts.len() {
+        let doc: str = e2e_t2667_wrap_step("/act", ok_acts[oi], false)
+        match parse_e2e_scenario_json(doc) {
+            .Ok(sc) => assert e2e_validate_strict_input_doc(doc, sc) is .Ok,
+            .Err(_) => assert false,
+        }
+        assert parse_e2e_scenario_json(e2e_t2667_wrap_step("/act", ok_acts[oi], true)) is .Ok
+        oi += 1u64
+    }
+
+    // Valid widget-by-id /act controls pass normal validation and are rejected only by strict_input.
+    let ok_widget_acts: Vec<str> = [
+        "{\"type\":\"click\",\"id\":\"mod:demo/btn\"}",
+        "{\"type\":\"slider\",\"id\":\"mod:demo/vol\",\"value\":0.5}",
+        "{\"type\":\"toggle\",\"id\":\"mod:demo/chk\",\"checked\":true}",
+        "{\"type\":\"text\",\"id\":\"mod:demo/in\",\"value\":\"abc\"}",
+        "{\"type\":\"type_text\",\"id\":\"mod:demo/in\",\"text\":\"abc\"}",
+    ]
+    let wi: u64 = 0u64
+    while wi < ok_widget_acts.len() {
+        let doc: str = e2e_t2667_wrap_step("/act", ok_widget_acts[wi], false)
+        match parse_e2e_scenario_json(doc) {
+            .Ok(sc) => assert e2e_validate_strict_input_doc(doc, sc) is .Err,
+            .Err(_) => assert false,
+        }
+        assert parse_e2e_scenario_json(e2e_t2667_wrap_step("/act", ok_widget_acts[wi], true)) is .Err
+        wi += 1u64
+    }
+
+    // Build oversized drag (65 points), mods (17 entries), and local_msg (1025 bytes).
+    let pts65: std.bytes.Bytes = std.bytes.Bytes.new()
+    pts65.push_str("{\"type\":\"drag\",\"points\":[")
+    let pi: u64 = 0u64
+    while pi < 65u64 {
+        if pi > 0u64 { pts65.push_byte(',') }
+        pts65.push_str("[0,0]")
+        pi += 1u64
+    }
+    pts65.push_str("]}")
+    let mods17: std.bytes.Bytes = std.bytes.Bytes.new()
+    mods17.push_str("{\"type\":\"key\",\"key\":\"a\",\"mods\":[")
+    let mi: u64 = 0u64
+    while mi < 17u64 {
+        if mi > 0u64 { mods17.push_byte(',') }
+        mods17.push_str("\"shift\"")
+        mi += 1u64
+    }
+    mods17.push_str("]}")
+    let s512: str = e2e_t2667_repeat_a(512u64)
+    let s513: str = e2e_t2667_repeat_a(513u64)
+    let s1025: str = e2e_t2667_repeat_a(1025u64)
+
+    // Invalid /act bodies: (json_body, expected_offending_key_substring).
+    let bad_acts: Vec<(str, str)> = [
+        ("{\"type\":\"drag\",\"points\":[[0,0]]}", "points"),
+        ("{\"type\":\"drag\"}", "points"),
+        ("{\"type\":\"drag\",\"points\":\"nope\"}", "points"),
+        ("{\"type\":\"drag\",\"points\":[[1,2,3],[4,5]]}", "points[0]"),
+        ("{\"type\":\"drag\",\"points\":[[-1,2],[4,5]]}", "points[0]"),
+        ("{\"type\":\"drag\",\"points\":[[0,0],null]}", "points[1]"),
+        ("{\"type\":\"drag\",\"step_ticks\":1001,\"points\":[[0,0],[1,1]]}", "step_ticks"),
+        (bytes_to_str_lossy(pts65), "points"),
+        ("{\"type\":\"click\",\"x\":10}", "y"),
+        ("{\"type\":\"click\",\"y\":10}", "x"),
+        ("{\"type\":\"click\",\"x\":-1,\"y\":10}", "x"),
+        ("{\"type\":\"click\",\"x\":16385,\"y\":10}", "x"),
+        ("{\"type\":\"click\",\"id\":\"\"}", "id"),
+        ("{\"type\":\"click\",\"x\":10,\"y\":10,\"button\":\"side\"}", "button"),
+        ("{\"type\":\"click\",\"x\":10,\"y\":10,\"button\":8}", "button"),
+        ("{\"type\":\"click\",\"x\":10,\"y\":10,\"action\":\"press\"}", "action"),
+        ("{\"type\":\"click\",\"x\":10,\"y\":10,\"space\":\"screen\"}", "space"),
+        ("{\"type\":\"click\",\"x\":10,\"y\":10,\"mods\":[\"meta\"]}", "mods"),
+        ("{\"type\":\"click\",\"x\":10,\"y\":10,\"mods\":\"shift\"}", "mods"),
+        ("{\"type\":\"click\",\"x\":10,\"y\":10,\"hold_ticks\":1000001}", "hold_ticks"),
+        ("{\"type\":\"click\",\"x\":10,\"y\":10,\"hold_ticks\":-1}", "hold_ticks"),
+        ("{\"type\":\"click\",\"x\":10,\"y\":10,\"timeout_ms\":\"bad\"}", "timeout_ms"),
+        ("{\"type\":\"clock\"}", "clock"),
+        ("{\"type\":\"clock\",\"mode\":\"\"}", "mode"),
+        ("{\"type\":\"clock\",\"mode\":\"fast\"}", "mode"),
+        ("{\"type\":\"clock\",\"steps\":1000001}", "steps"),
+        ("{\"type\":\"clock\",\"steps\":-1}", "steps"),
+        ("{\"type\":\"key\"}", "key"),
+        ("{\"type\":\"key\",\"key\":\"bogus_key\"}", "key"),
+        ("{\"type\":\"key\",\"key\":\"F13\"}", "key"),
+        ("{\"type\":\"key\",\"code\":0}", "code"),
+        ("{\"type\":\"key\",\"code\":65536}", "code"),
+        ("{\"type\":\"key\",\"key\":\"a\",\"action\":\"hold\"}", "action"),
+        (bytes_to_str_lossy(mods17), "mods"),
+        ("{\"type\":\"mouse_move\"}", "x"),
+        ("{\"type\":\"mouse_move\",\"relative\":true}", "dx"),
+        ("{\"type\":\"mouse_move\",\"dx\":20000}", "dx"),
+        ("{\"type\":\"mouse_move\",\"x\":10}", "y"),
+        ("{\"type\":\"scroll\"}", "dy"),
+        ("{\"type\":\"scroll\",\"dy\":1,\"x\":10}", "y"),
+        ("{\"type\":\"scroll\",\"dy\":\"1\"}", "dy"),
+        ("{\"type\":\"slider\",\"id\":\"mod:a/s\"}", "value"),
+        ("{\"type\":\"slider\",\"id\":\"mod:a/s\",\"value\":1e300}", "value"),
+        ("{\"type\":\"slider\",\"id\":\"\",\"value\":0.5}", "id"),
+        ("{\"type\":\"toggle\",\"id\":\"mod:a/t\",\"checked\":\"yes\"}", "checked"),
+        ("{\"type\":\"toggle\"}", "id"),
+        ("{\"type\":\"text\",\"id\":\"mod:a/t\"}", "text"),
+        ("{\"type\":\"text\",\"id\":\"mod:a/t\",\"value\":\"a\\u0000b\"}", "value"),
+        ("{\"type\":\"cmd\",\"text\":\"/seed\",\"wait\":\"yes\"}", "wait"),
+        ("{\"type\":\"cmd\",\"text\":\"/seed\",\"wait\":true,\"timeout_ms\":-5}", "timeout_ms"),
+        ("{\"type\":\"cmd\",\"text\":\"hello\",\"wait\":true}", "text"),
+        ("{\"type\":\"local_msg\",\"text\":\"\"}", "text"),
+        ("{\"type\":\"local_msg\",\"text\":\"${s1025}\"}", "text"),
+        ("{\"type\":\"local_msg\",\"text\":\"hi\",\"kind\":null}", "kind"),
+        ("{\"type\":\"local_msg\",\"text\":\"hi\",\"kind\":\"chat\"}", "kind"),
+        ("{\"type\":\"mod_reload\",\"slot\":1024}", "slot"),
+        ("{\"type\":\"mod_reload\",\"slot\":0,\"path\":\"../evil.dll\"}", "path"),
+        ("{\"type\":\"mod_reload\",\"slot\":0,\"path\":\"demo.txt\"}", "path"),
+        ("{\"type\":\"mod_reload\",\"slot\":0,\"path\":\"conin$.dll\"}", "path"),
+        ("{\"type\":\"mod_toggle\",\"slot\":0}", "enabled"),
+        ("{\"type\":\"set_weather\",\"kind\":\"snow\"}", "kind"),
+        ("{\"type\":\"set_weather\",\"kind\":\"clear\",\"ticks\":4294967277}", "ticks"),
+        ("{\"type\":\"select_hotbar\",\"slot\":9}", "slot"),
+        ("{\"type\":\"select_hotbar\",\"slot\":-1}", "slot"),
+        ("{\"type\":\"chat\",\"text\":\"/op evil\"}", "text"),
+        ("{\"type\":\"chat\",\"text\":\"\"}", "text"),
+        ("{\"type\":\"type_text\"}", "value"),
+        ("{\"type\":\"type_text\",\"text\":\"a\\u0000b\"}", "text"),
+        ("{\"type\":\"type_text\",\"text\":\"ok\",\"id\":\"bad\\nid\"}", "id"),
+        ("{\"type\":\"set_pack\",\"index\":2147483648}", "index"),
+        ("{\"type\":\"set_pack\",\"index\":0,\"instant\":\"true\"}", "instant"),
+        ("{\"type\":\"set_knob\",\"name\":\"\",\"value\":1}", "name"),
+        ("{\"type\":\"set_knob\",\"name\":\"k\",\"value\":\"1\"}", "value"),
+        ("{\"type\":\"give\",\"id\":\"minecraft:stone\",\"count\":0}", "count"),
+        ("{\"type\":\"give\",\"id\":\"bad id\"}", "id"),
+        ("{\"type\":\"fill_blocks\",\"min\":[0,0,0],\"max\":[63,63,63],\"id\":\"minecraft:air\"}", "max"),
+        ("{\"type\":\"load_schematic\",\"path\":\"../a.schem\",\"pos\":[0,0,0]}", "path"),
+        ("{\"type\":\"place\",\"pos\":[0,0,0],\"face\":\"top\"}", "face"),
+        ("{\"type\":\"place\",\"pos\":[0,0,0],\"hotbar_slot\":-2}", "hotbar_slot"),
+        ("{\"type\":\"use_item\",\"timeout_ms\":600001}", "timeout_ms"),
+        ("{\"type\":\"use_item\",\"timeout_ticks\":1000001}", "timeout_ticks"),
+        ("{\"type\":\"stop\",\"job_id\":1,\"seq_id\":1}", "seq_id"),
+        ("{\"type\":\"stop\",\"job_id\":0}", "job_id"),
+        ("{\"type\":\"stop\",\"seq_id\":0}", "seq_id"),
+        ("{\"type\":\"look\"}", "look"),
+        ("{\"type\":\"look\",\"yaw\":0,\"max_deg\":-1}", "max_deg"),
+        ("{\"type\":\"goto\",\"waypoints\":[]}", "waypoints"),
+        ("{\"type\":\"attack\"}", "attack"),
+        ("{\"type\":\"sequence\",\"actions\":[]}", "actions"),
+        ("{\"type\":\"sequence\",\"actions\":[{\"tick\":5,\"type\":\"key\",\"key\":\"a\",\"action\":\"down\"},{\"tick\":4,\"type\":\"key\",\"key\":\"a\",\"action\":\"up\"}]}", "tick"),
+        ("{\"type\":\"sequence\",\"actions\":[{\"tick\":200,\"type\":\"key\",\"key\":\"a\"}]}", "hold_ticks"),
+        ("{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"click\",\"id\":\"mod:a/b\"}]}", "id"),
+        ("{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"quit\"}]}", "type"),
+        ("{\"type\":\"no_such_verb\"}", "type"),
+    ]
+    let bi: u64 = 0u64
+    while bi < bad_acts.len() {
+        let (body, want_key) = bad_acts[bi].clone()
+        match parse_e2e_scenario_json(e2e_t2667_wrap_step("/act", body, false)) {
+            .Ok(_) => assert false,
+            .Err(msg) => {
+                assert msg.contains("steps[0]")
+                assert msg.contains(want_key)
+            },
+        }
+        match parse_e2e_scenario_json(e2e_t2667_wrap_step("/act", body, true)) {
+            .Ok(_) => assert false,
+            .Err(msg) => {
+                assert msg.contains("steps[0]")
+                assert msg.contains(want_key)
+            },
+        }
+        bi += 1u64
+    }
+
+    // Valid /wait controls pass both normal and --strict-input validation.
+    let ok_waits: Vec<str> = [
+        "{\"frames\":0}",
+        "{\"frames\":2,\"timeout_ms\":1}",
+        "{\"ticks\":0}",
+        "{\"ticks\":5,\"timeout_ms\":600000}",
+        "{\"tree_has\":\"${s512}\"}",
+        "{\"state_eq\":{\"field\":\"in_world\",\"value\":true}}",
+        "{\"state_eq\":{\"client_loaded\":true}}",
+        "{\"idle\":true}",
+        "{\"splash_done\":true}",
+        "{\"job_done\":1}",
+        "{\"job_done\":4294967295}",
+    ]
+    let woi: u64 = 0u64
+    while woi < ok_waits.len() {
+        let doc: str = e2e_t2667_wrap_step("/wait", ok_waits[woi], false)
+        match parse_e2e_scenario_json(doc) {
+            .Ok(sc) => assert e2e_validate_strict_input_doc(doc, sc) is .Ok,
+            .Err(_) => assert false,
+        }
+        assert parse_e2e_scenario_json(e2e_t2667_wrap_step("/wait", ok_waits[woi], true)) is .Ok
+        woi += 1u64
+    }
+
+    // Invalid /wait bodies: (json_body, expected_offending_key_substring).
+    let bad_waits: Vec<(str, str)> = [
+        ("{}", "body"),
+        ("{\"timeout_ms\":1000}", "body"),
+        ("{\"frames\":\"2\"}", "frames"),
+        ("{\"frames\":-1}", "frames"),
+        ("{\"frames\":1.5}", "frames"),
+        ("{\"frames\":null}", "frames"),
+        ("{\"ticks\":-1}", "ticks"),
+        ("{\"ticks\":\"3\"}", "ticks"),
+        ("{\"idle\":false}", "idle"),
+        ("{\"idle\":123}", "idle"),
+        ("{\"splash_done\":false}", "splash_done"),
+        ("{\"splash_done\":\"true\"}", "splash_done"),
+        ("{\"job_done\":0}", "job_done"),
+        ("{\"job_done\":4294967296}", "job_done"),
+        ("{\"job_done\":false}", "job_done"),
+        ("{\"state_eq\":\"abc\"}", "state_eq"),
+        ("{\"state_eq\":{}}", "state_eq"),
+        ("{\"state_eq\":{\"a\":1,\"b\":2}}", "state_eq"),
+        ("{\"state_eq\":{\"field\":\"in_world\"}}", "value"),
+        ("{\"state_eq\":{\"value\":true}}", "field"),
+        ("{\"state_eq\":{\"field\":\"in_world\",\"value\":null}}", "value"),
+        ("{\"state_eq\":{\"field\":\"\",\"value\":1}}", "field"),
+        ("{\"state_eq\":{\"a\\nb\":1}}", "state_eq"),
+        ("{\"tree_has\":\"\"}", "tree_has"),
+        ("{\"tree_has\":\"${s513}\"}", "tree_has"),
+        ("{\"tree_has\":42}", "tree_has"),
+        ("{\"unknown_pred\":true}", "unknown_pred"),
+        ("{\"frames\":1,\"timeout_ms\":0}", "timeout_ms"),
+        ("{\"frames\":1,\"timeout_ms\":600001}", "timeout_ms"),
+        ("{\"frames\":1,\"timeout_ms\":\"100\"}", "timeout_ms"),
+        ("{\"frames\":1,\"timeout_ms\":-5}", "timeout_ms"),
+    ]
+    let wbi: u64 = 0u64
+    while wbi < bad_waits.len() {
+        let (body, want_key) = bad_waits[wbi].clone()
+        match parse_e2e_scenario_json(e2e_t2667_wrap_step("/wait", body, false)) {
+            .Ok(_) => assert false,
+            .Err(msg) => {
+                assert msg.contains("steps[0]")
+                assert msg.contains(want_key)
+            },
+        }
+        match parse_e2e_scenario_json(e2e_t2667_wrap_step("/wait", body, true)) {
+            .Ok(_) => assert false,
+            .Err(msg) => {
+                assert msg.contains("steps[0]")
+                assert msg.contains(want_key)
+            },
+        }
+        wbi += 1u64
+    }
+
+    // Flat typed wait shorthand also enforces predicate value validation.
+    let bad_flat_wait: str = "{\"id\":\"fw_bad\",\"mc_versions\":[\"26.4.1\"],\"steps\":[{\"type\":\"wait\",\"frames\":\"2\"}],\"assertions\":[]}"
+    match parse_e2e_scenario_json(bad_flat_wait) {
+        .Ok(_) => assert false,
+        .Err(msg) => {
+            assert msg.contains("steps[0]")
+            assert msg.contains("frames")
+        },
+    }
 }
