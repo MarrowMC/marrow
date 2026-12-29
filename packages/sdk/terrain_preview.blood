@@ -551,6 +551,10 @@ pub struct SimTerrainPreviewState {
     pub unpreviewed_gen_count: u32
     // Self-configured entries for `active_mod_slot > 0`, sorted by ascending `slot`.
     priv slot_providers: Vec<SimTerrainPreviewSlot>
+    // Lazily cached dimension-independent `(config_hash, provider_count)` (invalidated on mutation).
+    priv cached_hash: u64
+    priv cached_count: u32
+    priv hash_valid: bool
 }
 
 /// Creates a default, empty `SimTerrainPreviewState`.
@@ -566,6 +570,9 @@ pub fn sim_terrain_preview_state_new() -> SimTerrainPreviewState {
         providers: Vec.new<SimTerrainPreviewProvider>()
         unpreviewed_gen_count: 0u32
         slot_providers: Vec.new<SimTerrainPreviewSlot>()
+        cached_hash: 0u64
+        cached_count: 0u32
+        hash_valid: true
     }
 }
 
@@ -632,6 +639,7 @@ pub fn sim_terrain_preview_config_in(
     st.self_flags = flags
     st.self_replace_dims = terrain_preview_canonical_dims(replace_dims)
     st.self_cfg = tp_copy_bytes(cfg)
+    st.hash_valid = false
     true
 }
 
@@ -661,15 +669,14 @@ priv fn sim_terrain_preview_config_slot_in(
     st.slot_providers[idx].flags = flags
     st.slot_providers[idx].replace_dims = terrain_preview_canonical_dims(replace_dims)
     st.slot_providers[idx].cfg = tp_copy_bytes(cfg)
+    st.hash_valid = false
     true
 }
 
-/// Computes `WorldRead.terrain_preview_info(dim)` from a locked `SimTerrainPreviewState`.
 @budget(max_heap_allocs: 0)
-pub fn sim_terrain_preview_info_in(st: SimTerrainPreviewState, dim: i32) -> TerrainPreviewInfo {
+priv fn sim_tp_compute_hash(st: SimTerrainPreviewState) -> (u64, u32) {
     let h: u64 = terrain_preview_hash_init()
     let count: u32 = 0u32
-    let info_flags: u32 = 0u32
     if st.enabled && st.self_configured {
         h = terrain_preview_hash_provider(
             h,
@@ -679,11 +686,6 @@ pub fn sim_terrain_preview_info_in(st: SimTerrainPreviewState, dim: i32) -> Terr
             st.self_replace_dims.view_of(),
             st.self_cfg.view_of(),
         )
-        if (st.self_flags & PREVIEW_CFG_FLAG_REPLACE_DIM) != 0u32
-            && tp_dims_contains(st.self_replace_dims.view_of(), dim)
-        {
-            info_flags = info_flags | PREVIEW_INFO_FLAG_REPLACES_DIM
-        }
         count += 1u32
     }
     let si: u64 = 0u64
@@ -697,11 +699,6 @@ pub fn sim_terrain_preview_info_in(st: SimTerrainPreviewState, dim: i32) -> Terr
                 st.slot_providers[si].replace_dims.view_of(),
                 st.slot_providers[si].cfg.view_of(),
             )
-            if (st.slot_providers[si].flags & PREVIEW_CFG_FLAG_REPLACE_DIM) != 0u32
-                && tp_dims_contains(st.slot_providers[si].replace_dims.view_of(), dim)
-            {
-                info_flags = info_flags | PREVIEW_INFO_FLAG_REPLACES_DIM
-            }
             count += 1u32
         }
         si += 1u64
@@ -716,19 +713,72 @@ pub fn sim_terrain_preview_info_in(st: SimTerrainPreviewState, dim: i32) -> Terr
             st.providers[i].replace_dims.view_of(),
             st.providers[i].cfg.view_of(),
         )
-        if (st.providers[i].flags & PREVIEW_CFG_FLAG_REPLACE_DIM) != 0u32
-            && tp_dims_contains(st.providers[i].replace_dims.view_of(), dim)
-        {
-            info_flags = info_flags | PREVIEW_INFO_FLAG_REPLACES_DIM
-        }
         count += 1u32
         i += 1u64
     }
+    (terrain_preview_hash_finish(h, count), count)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_tp_replaces_dim(st: SimTerrainPreviewState, dim: i32) -> bool {
+    if st.enabled && st.self_configured
+        && (st.self_flags & PREVIEW_CFG_FLAG_REPLACE_DIM) != 0u32
+        && tp_dims_contains(st.self_replace_dims.view_of(), dim)
+    {
+        return true
+    }
+    let si: u64 = 0u64
+    while si < st.slot_providers.len() {
+        if st.slot_providers[si].enabled && st.slot_providers[si].configured
+            && (st.slot_providers[si].flags & PREVIEW_CFG_FLAG_REPLACE_DIM) != 0u32
+            && tp_dims_contains(st.slot_providers[si].replace_dims.view_of(), dim)
+        {
+            return true
+        }
+        si += 1u64
+    }
+    let i: u64 = 0u64
+    while i < st.providers.len() {
+        if (st.providers[i].flags & PREVIEW_CFG_FLAG_REPLACE_DIM) != 0u32
+            && tp_dims_contains(st.providers[i].replace_dims.view_of(), dim)
+        {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_terrain_preview_info_cached(mut st: SimTerrainPreviewState, dim: i32) -> TerrainPreviewInfo {
+    if !st.hash_valid {
+        let (h, c): (u64, u32) = sim_tp_compute_hash(st)
+        st.cached_hash = h
+        st.cached_count = c
+        st.hash_valid = true
+    }
     TerrainPreviewInfo {
-        config_hash: terrain_preview_hash_finish(h, count)
+        config_hash: st.cached_hash
+        provider_count: st.cached_count
+        unpreviewed_gen_count: st.unpreviewed_gen_count
+        flags: if sim_tp_replaces_dim(st, dim) { PREVIEW_INFO_FLAG_REPLACES_DIM } else { 0u32 }
+        reserved: 0u32
+    }
+}
+
+/// Computes `WorldRead.terrain_preview_info(dim)` from a locked `SimTerrainPreviewState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_terrain_preview_info_in(st: SimTerrainPreviewState, dim: i32) -> TerrainPreviewInfo {
+    let (h, count): (u64, u32) = if st.hash_valid {
+        (st.cached_hash, st.cached_count)
+    } else {
+        sim_tp_compute_hash(st)
+    }
+    TerrainPreviewInfo {
+        config_hash: h
         provider_count: count
         unpreviewed_gen_count: st.unpreviewed_gen_count
-        flags: info_flags
+        flags: if sim_tp_replaces_dim(st, dim) { PREVIEW_INFO_FLAG_REPLACES_DIM } else { 0u32 }
         reserved: 0u32
     }
 }
@@ -743,6 +793,7 @@ pub fn sim_set_terrain_preview_enabled(s: std.sync.Shared<std.sync.Mutex<SimStat
             let idx: u64 = sim_tp_ensure_slot(mut st.terrain_preview, slot)
             st.terrain_preview.slot_providers[idx].enabled = enabled
         }
+        st.terrain_preview.hash_valid = false
     })
 }
 
@@ -764,6 +815,7 @@ pub fn sim_set_terrain_preview_identity(
             st.terrain_preview.slot_providers[idx].mod_id = id_c.clone()
             st.terrain_preview.slot_providers[idx].version = ver_c.clone()
         }
+        st.terrain_preview.hash_valid = false
     })
 }
 
@@ -801,6 +853,7 @@ pub fn sim_add_terrain_preview_provider(
             replace_dims: terrain_preview_canonical_dims(dims_c.view_of())
             cfg: tp_copy_bytes(cfg_c.view_of())
         })
+        st.terrain_preview.hash_valid = false
     })
     true
 }
@@ -821,6 +874,7 @@ pub fn sim_clear_terrain_preview_cfg(s: std.sync.Shared<std.sync.Mutex<SimState>
             st.terrain_preview.slot_providers[idx].replace_dims.clear()
             st.terrain_preview.slot_providers[idx].cfg.clear()
         }
+        st.terrain_preview.hash_valid = false
     })
 }
 
@@ -840,6 +894,9 @@ pub fn sim_clear_terrain_preview_providers(s: std.sync.Shared<std.sync.Mutex<Sim
             i += 1u64
         }
         st.terrain_preview.providers.clear()
+        st.terrain_preview.cached_hash = 0u64
+        st.terrain_preview.cached_count = 0u32
+        st.terrain_preview.hash_valid = true
     })
 }
 

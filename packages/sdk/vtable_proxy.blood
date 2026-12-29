@@ -8415,7 +8415,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             {
                 return terrain_preview_info_empty()
             }
-            sim_terrain_preview_info_in(st.terrain_preview, dim)
+            sim_terrain_preview_info_cached(mut st.terrain_preview, dim)
         })
     }
     fn component_read(meta_id: u32, component_hash: u64, mut out: [u8]) -> i64 {

@@ -379,3 +379,54 @@ test "issue_2730_sim_host_terrain_preview_per_slot_providers" {
         assert WorldRead.terrain_preview_info(0i32).config_hash == hash_12
     }
 }
+
+test "issue_2743_sim_host_terrain_preview_info_cache_invalidation" {
+    let s = sim_new()
+    defer sim_close(move s)
+
+    provide { SimHost(s) } {
+        sim_set_terrain_preview_identity(s, "alpha", "1.0.0")
+        assert Core.terrain_preview_config(PREVIEW_CFG_FLAG_REPLACE_DIM, [0i32], "cfg-a")
+        let h1: u64 = WorldRead.terrain_preview_info(0i32).config_hash
+        assert h1 != 0u64
+        assert WorldRead.terrain_preview_info(0i32).flags == PREVIEW_INFO_FLAG_REPLACES_DIM
+        assert WorldRead.terrain_preview_info(-1i32).flags == 0u32
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.terrain_preview.hash_valid
+            assert st.terrain_preview.cached_hash == h1
+            assert st.terrain_preview.cached_count == 1u32
+        })
+
+        // Identity change invalidates cache.
+        sim_set_terrain_preview_identity(s, "alpha", "1.0.1")
+        let h2: u64 = WorldRead.terrain_preview_info(0i32).config_hash
+        assert h2 != h1
+
+        // Adding a static provider invalidates cache and preserves per-dim flags.
+        assert sim_add_terrain_preview_provider(s, "beta", "2.0.0", PREVIEW_CFG_FLAG_REPLACE_DIM, [-1i32], "cfg-b")
+        let i3: TerrainPreviewInfo = WorldRead.terrain_preview_info(-1i32)
+        assert i3.provider_count == 2u32 && i3.config_hash != h2 && i3.flags == PREVIEW_INFO_FLAG_REPLACES_DIM
+        assert WorldRead.terrain_preview_info(1i32).flags == 0u32
+
+        // Adding a second slot, disabling it, clearing it, and clearing all each invalidate properly.
+        sim_set_active_mod_slot(s, 3u16)
+        assert Core.terrain_preview_config(0u32, [], "cfg-c")
+        let i4: TerrainPreviewInfo = WorldRead.terrain_preview_info(0i32)
+        assert i4.provider_count == 3u32 && i4.config_hash != i3.config_hash
+        sim_set_terrain_preview_enabled(s, false)
+        assert WorldRead.terrain_preview_info(0i32).config_hash == i3.config_hash
+        sim_set_terrain_preview_enabled(s, true)
+        assert WorldRead.terrain_preview_info(0i32).config_hash == i4.config_hash
+        sim_clear_terrain_preview_cfg(s)
+        assert WorldRead.terrain_preview_info(0i32).config_hash == i3.config_hash
+
+        // Unpreviewed count updates without dropping the cached hash.
+        sim_set_terrain_preview_unpreviewed_count(s, 5u32)
+        let i5: TerrainPreviewInfo = WorldRead.terrain_preview_info(0i32)
+        assert i5.config_hash == i3.config_hash && i5.unpreviewed_gen_count == 5u32
+
+        sim_clear_terrain_preview_providers(s)
+        let i6: TerrainPreviewInfo = WorldRead.terrain_preview_info(0i32)
+        assert i6.config_hash == 0u64 && i6.provider_count == 0u32 && i6.flags == 0u32
+    }
+}
