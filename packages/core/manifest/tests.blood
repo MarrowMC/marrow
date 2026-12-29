@@ -4278,6 +4278,7 @@ test "has_services and EntityTrack parse, round-trip, and wire BMOD_OP_SERVICE_C
     assert fused.contains("else if a0 == 6u64 { (BMOD_SERVICE_LIST_TAG | bmod_slot_service_count(a1)).to_i64() }")
     assert fused.contains("12u64 => provide { BmodC } { bmod_run_service_call(a0, a1) },")
     assert fused.contains("accessories.on_service_call(caller_slot, caller_caps, service_hash, svc_op, req_vec.view_of())")
+    assert fused.contains("let raw: [u8; 104] = [0u8; 104]")
     assert fused.contains("marrow.decode_entity_track_event(raw)")
     assert fused.contains("accessories.on_entity_track(ev)")
     assert fused.contains("pub const BMOD_OP_EXPORT_CONTENT: u64 = 13u64")

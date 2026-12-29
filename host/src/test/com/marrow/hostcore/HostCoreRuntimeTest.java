@@ -4767,6 +4767,79 @@ public final class HostCoreRuntimeTest {
             }
             checkEq(0, preGlCalls[0], "i454: death/respawn never trigger preGlDispatchHook");
 
+            // #3304: dispatchEntityTrack writes MET1 v1 (0..72) + METX v1 exact-f64 tail (72..104)
+            // and restores all 104 mailbox bytes (13 longs).
+            {
+                checkEq(72, HostCoreRuntime.ENTITY_TRACK_BYTES, "i3304: ENTITY_TRACK_BYTES");
+                checkEq(104, HostCoreRuntime.ENTITY_TRACK_EXT_BYTES, "i3304: ENTITY_TRACK_EXT_BYTES");
+                check(HostCoreRuntime.ENTITY_TRACK_EXT_BYTES <= HostAbi.HF_COMBAT_LOOT_MAILBOX_BYTES,
+                    "i3304: fits mailbox");
+                for (int i = 0; i < 13; i++) {
+                    frame.putLong(base + i * 8L, 0xB600_0000_0000_0000L | (i + 1L));
+                }
+                final byte[] seenEt = new byte[HostCoreRuntime.ENTITY_TRACK_EXT_BYTES];
+                Runnable prevOnDispatch = be.onDispatch;
+                be.onDispatch = () -> {
+                    seenHook[0] = be.dispatchedHooks.get(be.dispatchedHooks.size() - 1);
+                    frame.getBytes(base, seenEt, 0, seenEt.length);
+                };
+                try {
+                    long typeHash = Xxh64.hash("minecraft:player");
+                    for (boolean started : new boolean[] { true, false }) {
+                        rt.dispatchEntityTrack(
+                            started, 42, (1L << 32) | 19L, -1, typeHash,
+                            0x1122_3344_5566_7788L, 0x99AA_BBCC_DDEE_FF00L,
+                            -8388608.5, 120.123456789, 28403200.9375,
+                            HostCoreRuntime.ENTITY_TRACK_FLAG_LIVING | HostCoreRuntime.ENTITY_TRACK_FLAG_PLAYER | 0xF0
+                        );
+                        checkEq(HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_ENTITY_TRACK,
+                            seenHook[0], "i3304: dispatch tag+id");
+                        ByteBuffer eb = ByteBuffer.wrap(seenEt).order(ByteOrder.LITTLE_ENDIAN);
+                        checkEq(HostCoreRuntime.ENTITY_TRACK_MAGIC, eb.getInt(0), "i3304: MET1 magic");
+                        checkEq(1, eb.getShort(4) & 0xFFFF, "i3304: MET1 ver");
+                        checkEq(started ? HostCoreRuntime.ENTITY_TRACK_KIND_START : HostCoreRuntime.ENTITY_TRACK_KIND_STOP,
+                            eb.getShort(6) & 0xFFFF, "i3304: kind");
+                        checkEq(HostCoreRuntime.ENTITY_TRACK_FLAG_LIVING | HostCoreRuntime.ENTITY_TRACK_FLAG_PLAYER,
+                            eb.getInt(8), "i3304: flags masked");
+                        checkEq(-1, eb.getInt(12), "i3304: dim");
+                        checkEq(42, eb.getInt(16), "i3304: watcher");
+                        checkEq(0, eb.getInt(20), "i3304: v1 reserved0 zero");
+                        checkEq((1L << 32) | 19L, eb.getLong(24), "i3304: entityBits");
+                        checkEq(typeHash, eb.getLong(32), "i3304: typeHash");
+                        checkEq(0x1122_3344_5566_7788L, eb.getLong(40), "i3304: uuidHi");
+                        checkEq(0x99AA_BBCC_DDEE_FF00L, eb.getLong(48), "i3304: uuidLo");
+                        check(eb.getFloat(56) == (float) -8388608.5, "i3304: v1 f32 x");
+                        check(eb.getFloat(60) == (float) 120.123456789, "i3304: v1 f32 y");
+                        check(eb.getFloat(64) == (float) 28403200.9375, "i3304: v1 f32 z");
+                        checkEq(0, eb.getInt(68), "i3304: v1 reserved2 zero");
+                        checkEq(HostCoreRuntime.ENTITY_TRACK_EXT_MAGIC, eb.getInt(72), "i3304: METX magic");
+                        checkEq('M', seenEt[72] & 0xFF, "i3304: METX[0]");
+                        checkEq('E', seenEt[73] & 0xFF, "i3304: METX[1]");
+                        checkEq('T', seenEt[74] & 0xFF, "i3304: METX[2]");
+                        checkEq('X', seenEt[75] & 0xFF, "i3304: METX[3]");
+                        checkEq(1, eb.getShort(76) & 0xFFFF, "i3304: METX ver");
+                        checkEq(0, eb.getShort(78) & 0xFFFF, "i3304: METX reserved zero");
+                        check(eb.getDouble(80) == -8388608.5, "i3304: exact f64 x");
+                        check(eb.getDouble(88) == 120.123456789, "i3304: exact f64 y");
+                        check(eb.getDouble(96) == 28403200.9375, "i3304: exact f64 z");
+                        checkEq(-524289, ((int) Math.floor(eb.getDouble(80))) >> 4, "i3304: exact src chunk x");
+                        for (int i = 0; i < 13; i++) {
+                            checkEq(0xB600_0000_0000_0000L | (i + 1L), frame.getLong(base + i * 8L),
+                                "i3304: restores mailbox word " + i);
+                        }
+                    }
+                    // Non-finite coords and f32-overflowing finite coords are sanitized cleanly.
+                    rt.dispatchEntityTrack(true, 1, 2L, 0, 0L, 0L, 0L, Double.NaN, 1.0e100, Double.NEGATIVE_INFINITY, 0);
+                    ByteBuffer sb = ByteBuffer.wrap(seenEt).order(ByteOrder.LITTLE_ENDIAN);
+                    check(sb.getFloat(56) == 0.0f && sb.getFloat(60) == 0.0f && sb.getFloat(64) == 0.0f,
+                        "i3304: v1 f32 sanitized");
+                    check(sb.getDouble(80) == 0.0 && sb.getDouble(88) == 1.0e100 && sb.getDouble(96) == 0.0,
+                        "i3304: METX f64 sanitized + huge finite preserved");
+                } finally {
+                    be.onDispatch = prevOnDispatch;
+                }
+            }
+
             // Re-entrant dispatchPlayerDeath inside CMD_EXEC (/kill) drains the death hook's own
             // commands before returning (prior to vanilla dropAllDeathLoot), returns
             // OUT_SUPPRESS_VANILLA_DROPS, keeps serverCmdScratch and the outer actor intact, and

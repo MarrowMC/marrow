@@ -353,3 +353,147 @@ test "service_bus_issue_2754_clear_data_resource_removes_single_stack" {
         assert std.bytes.eq(out[0u64..want.len()], want)
     }
 }
+
+test "issue_3304_entity_track_metx_preserves_exact_f64_and_source_chunk" {
+    assert ENTITY_TRACK_BYTES == 72u64
+    assert ENTITY_TRACK_EXT_BYTES == 104u64
+    let coords: [f64; 12] = [
+        -29999983.5f64,
+        -28403200.9375f64,
+        -16777216.5f64,
+        -16777215.5f64,
+        -8388608.5f64,
+        -8388608.0f64,
+        -8388607.5f64,
+        8388607.5f64,
+        8388608.5f64,
+        16777215.5f64,
+        16777216.5f64,
+        28403200.9375f64,
+    ]
+    let want_cx: [i32; 12] = [
+        -1874999i32,
+        -1775201i32,
+        -1048577i32,
+        -1048576i32,
+        -524289i32,
+        -524288i32,
+        -524288i32,
+        524287i32,
+        524288i32,
+        1048575i32,
+        1048576i32,
+        1775200i32,
+    ]
+    let starts: [bool; 2] = [true, false]
+    let si: u64 = 0u64
+    while si < 2u64 {
+        let ci: u64 = 0u64
+        while ci < 12u64 {
+            let x: f64 = coords[ci]
+            let z: f64 = coords[11u64 - ci]
+            let y: f64 = if si == 0u64 { 120.123456789f64 } else { -63.9999999f64 }
+            let ev: EntityTrackEvent = EntityTrackEvent {
+                started: starts[si]
+                watcher_player_id: 42u32
+                entity: ai.EntityId { bits: 0x0000_0001_0000_0013u64 }
+                dim: 0i32
+                entity_type_hash: std.hash.xxh64("minecraft:player", 0u64)
+                uuid_hi: 1u64
+                uuid_lo: 2u64
+                pos: Vec3d { x: x, y: y, z: z }
+                is_living: true
+                is_player: true
+            }
+            let raw: [u8; 104] = [0u8; 104]
+            assert encode_entity_track_event_ext(mut raw, ev)
+            let .Some(got) = decode_entity_track_event(raw) else {
+                assert false
+                return
+            }
+            assert entity_track_event_eq(ev, got)
+            let ctx: EventContext = entity_track_event_context(got)
+            assert ctx.cx == want_cx[ci]
+            assert ctx.cz == want_cx[11u64 - ci]
+            // Legacy 72-byte MET1 v1 prefix still decodes cleanly for older .bmod binaries.
+            let .Some(v1) = decode_entity_track_event(raw[0u64..72u64]) else {
+                assert false
+                return
+            }
+            assert v1.started == ev.started && v1.entity.bits == ev.entity.bits
+            assert wire.get_u16_le(raw, 4u64) == wire.ENTITY_TRACK_VERSION
+            assert wire.get_u32_le(raw, 20u64) == 0u32 && wire.get_u32_le(raw, 68u64) == 0u32
+            ci += 1u64
+        }
+        si += 1u64
+    }
+
+    let base_ev: EntityTrackEvent = EntityTrackEvent {
+        started: true
+        watcher_player_id: 9u32
+        entity: ai.EntityId { bits: 77u64 }
+        dim: -1i32
+        entity_type_hash: 123u64
+        uuid_hi: 4u64
+        uuid_lo: 5u64
+        pos: Vec3d { x: -8388608.5f64, y: 64.25f64, z: 28403200.9375f64 }
+        is_living: false
+        is_player: false
+    }
+    // encode_entity_track_event_ext requires 104 bytes; encode_entity_track_event accepts 72 (v1) or 104 (v1+METX).
+    let short_buf: [u8; 72] = [0u8; 72]
+    assert !encode_entity_track_event_ext(mut short_buf, base_ev)
+    assert encode_entity_track_event(mut short_buf, base_ev)
+    let bad_v1_res2: [u8; 72] = short_buf
+    wire.put_u32_le(mut bad_v1_res2, 68u64, 1u32)
+    assert decode_entity_track_event(bad_v1_res2) is .None
+
+    // f64 overflowing f32 is rejected in 72-byte v1, preserved in 104-byte METX with finite v1 shadow.
+    let huge_ev: EntityTrackEvent = base_ev
+    huge_ev.pos = Vec3d { x: 1.0e100f64, y: 0.0f64, z: -1.0e100f64 }
+    assert !encode_entity_track_event(mut short_buf, huge_ev)
+    let huge_buf: [u8; 104] = [0u8; 104]
+    assert encode_entity_track_event_ext(mut huge_buf, huge_ev)
+    let .Some(huge_got) = decode_entity_track_event(huge_buf) else { assert false; return }
+    assert huge_got.pos.x == 1.0e100f64 && huge_got.pos.z == -1.0e100f64
+    let .Some(huge_v1) = decode_entity_track_event(huge_buf[0u64..72u64]) else { assert false; return }
+    assert huge_v1.pos.x == 0.0f64 && huge_v1.pos.z == 0.0f64
+
+    // Non-finite inputs rejected on encode.
+    let nan_v: f64 = std.f64.from_bits(0x7FF8_0000_0000_0000u64)
+    let inf_v: f64 = std.f64.from_bits(0x7FF0_0000_0000_0000u64)
+    let bad_ev: EntityTrackEvent = base_ev
+    let ext_buf: [u8; 104] = [0u8; 104]
+    bad_ev.pos = Vec3d { x: nan_v, y: 0.0f64, z: 0.0f64 }
+    assert !encode_entity_track_event_ext(mut ext_buf, bad_ev)
+    bad_ev.pos = Vec3d { x: 0.0f64, y: inf_v, z: 0.0f64 }
+    assert !encode_entity_track_event_ext(mut ext_buf, bad_ev)
+    bad_ev.pos = Vec3d { x: 0.0f64, y: 0.0f64, z: -inf_v }
+    assert !encode_entity_track_event_ext(mut ext_buf, bad_ev)
+
+    // Malformed / truncated / non-finite METX tails fail closed.
+    assert encode_entity_track_event_ext(mut ext_buf, base_ev)
+    assert decode_entity_track_event(ext_buf[0u64..76u64]) is .None
+    assert decode_entity_track_event(ext_buf[0u64..103u64]) is .None
+    let bad_ver: [u8; 104] = ext_buf
+    wire.put_u16_le(mut bad_ver, 76u64, 2u16)
+    assert decode_entity_track_event(bad_ver) is .None
+    let bad_rsv: [u8; 104] = ext_buf
+    wire.put_u16_le(mut bad_rsv, 78u64, 1u16)
+    assert decode_entity_track_event(bad_rsv) is .None
+    let bad_x: [u8; 104] = ext_buf
+    wire.put_u64_le(mut bad_x, 80u64, 0x7FF8_0000_0000_0000u64)
+    assert decode_entity_track_event(bad_x) is .None
+    let bad_y: [u8; 104] = ext_buf
+    wire.put_u64_le(mut bad_y, 88u64, 0x7FF0_0000_0000_0000u64)
+    assert decode_entity_track_event(bad_y) is .None
+    let bad_z: [u8; 104] = ext_buf
+    wire.put_u64_le(mut bad_z, 96u64, 0xFFF0_0000_0000_0000u64)
+    assert decode_entity_track_event(bad_z) is .None
+
+    // Non-METX trailing bytes in a 104-byte mailbox slice decode as plain MET1 v1.
+    let no_tail: [u8; 104] = ext_buf
+    wire.put_u32_le(mut no_tail, 72u64, 0u32)
+    let .Some(plain) = decode_entity_track_event(no_tail) else { assert false; return }
+    assert plain.pos.x == (-8388608.5f64).to_f32().to_f64()
+}

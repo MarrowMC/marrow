@@ -637,6 +637,14 @@ public final class HostCoreRuntime {
     public static final int ENTITY_TRACK_MAGIC = 0x3154454D;
     /** Wire format version for {@code MET1} entity tracking mailbox records. */
     public static final int ENTITY_TRACK_VERSION = 1;
+    /** Fixed byte size of the {@code MET1} v1 entity tracking mailbox prefix. */
+    public static final int ENTITY_TRACK_BYTES = 72;
+    /** Little-endian FourCC magic ({@code "METX"}) for the 32-byte exact-{@code f64} entity tracking tail. */
+    public static final int ENTITY_TRACK_EXT_MAGIC = 0x5854454D;
+    /** Wire format version for the {@code METX} exact-{@code f64} entity tracking tail. */
+    public static final int ENTITY_TRACK_EXT_VERSION = 1;
+    /** Total byte size of {@code MET1} v1 + {@code METX} v1 ({@code 72 + 32 = 104 <= HF_COMBAT_LOOT_MAILBOX_BYTES}). */
+    public static final int ENTITY_TRACK_EXT_BYTES = 104;
     /** {@code MET1} kind: watcher started tracking the entity ({@code ServerEntity.addPairing}). */
     public static final int ENTITY_TRACK_KIND_START = 1;
     /** {@code MET1} kind: watcher stopped tracking the entity ({@code ServerEntity.removePairing}). */
@@ -13439,9 +13447,12 @@ public final class HostCoreRuntime {
         if (skipIfInNativeDispatch("EXT_HOOK_ENTITY_TRACK", EXT_HOOK_ACTIVE_BIT)) {
             return 0;
         }
-        float sx = Double.isFinite(x) ? (float) x : 0.0f;
-        float sy = Double.isFinite(y) ? (float) y : 0.0f;
-        float sz = Double.isFinite(z) ? (float) z : 0.0f;
+        double dx = Double.isFinite(x) ? x : 0.0;
+        double dy = Double.isFinite(y) ? y : 0.0;
+        double dz = Double.isFinite(z) ? z : 0.0;
+        float sx = (float) dx;
+        float sy = (float) dy;
+        float sz = (float) dz;
         if (!Float.isFinite(sx)) sx = 0.0f;
         if (!Float.isFinite(sy)) sy = 0.0f;
         if (!Float.isFinite(sz)) sz = 0.0f;
@@ -13461,6 +13472,10 @@ public final class HostCoreRuntime {
             long s6 = frame.getLong(base + 48L);
             long s7 = frame.getLong(base + 56L);
             long s8 = frame.getLong(base + 64L);
+            long s9 = frame.getLong(base + 72L);
+            long s10 = frame.getLong(base + 80L);
+            long s11 = frame.getLong(base + 88L);
+            long s12 = frame.getLong(base + 96L);
             try {
                 frame.putInt(base, ENTITY_TRACK_MAGIC);
                 frame.putShort(base + 4L, (short) ENTITY_TRACK_VERSION);
@@ -13477,6 +13492,12 @@ public final class HostCoreRuntime {
                 frame.putFloat(base + 60L, sy);
                 frame.putFloat(base + 64L, sz);
                 frame.putInt(base + 68L, 0);
+                frame.putInt(base + 72L, ENTITY_TRACK_EXT_MAGIC);
+                frame.putShort(base + 76L, (short) ENTITY_TRACK_EXT_VERSION);
+                frame.putShort(base + 78L, (short) 0);
+                frame.putDouble(base + 80L, dx);
+                frame.putDouble(base + 88L, dy);
+                frame.putDouble(base + 96L, dz);
                 out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_ENTITY_TRACK));
             } finally {
                 frame.putLong(base, s0);
@@ -13488,6 +13509,10 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 48L, s6);
                 frame.putLong(base + 56L, s7);
                 frame.putLong(base + 64L, s8);
+                frame.putLong(base + 72L, s9);
+                frame.putLong(base + 80L, s10);
+                frame.putLong(base + 88L, s11);
+                frame.putLong(base + 96L, s12);
             }
         }
         return out;

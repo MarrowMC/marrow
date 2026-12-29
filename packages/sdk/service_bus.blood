@@ -343,11 +343,14 @@ pub fn encode_data_read_req(domain: u8, id: str, stack_index: u32, offset: u32, 
 }
 
 // ---------------------------------------------------------------------------
-// Server-side entity tracking event (`MET1`, `EXT_HOOK_ID_ENTITY_TRACK = 3`)
+// Server-side entity tracking event (`MET1` + `METX`, `EXT_HOOK_ID_ENTITY_TRACK = 4`)
 // ---------------------------------------------------------------------------
 
-/// Fixed little-endian byte size of one `MET1` entity tracking payload (`72` bytes).
+/// Fixed little-endian byte size of one `MET1` v1 entity tracking payload (`72` bytes).
 pub const ENTITY_TRACK_BYTES: u64 = wire.ENTITY_TRACK_BYTES
+
+/// Fixed little-endian byte size of one `MET1` v1 + `METX` v1 exact-`f64` entity tracking payload (`104` bytes).
+pub const ENTITY_TRACK_EXT_BYTES: u64 = wire.ENTITY_TRACK_EXT_BYTES
 
 /// Typed server-side event passed to `pub fn on_entity_track(ev: marrow.EntityTrackEvent)`.
 ///
@@ -370,7 +373,9 @@ pub struct EntityTrackEvent {
     pub uuid_hi: u64
     /// Least-significant 64 bits of the tracked entity's UUID.
     pub uuid_lo: u64
-    /// World-space block-level position of the tracked entity (`f32` precision in `MET1`, widened to `Vec3d`).
+    /// World-space position of the tracked entity (exact `f64` precision when the 32-byte `METX` v1
+    /// tail is present in a 104-byte payload; `f32` precision widened to `Vec3d` for legacy 72-byte
+    /// `MET1` v1-only payloads).
     pub pos: Vec3d
     /// `true` when the tracked entity is a `LivingEntity`.
     pub is_living: bool
@@ -395,12 +400,22 @@ pub fn entity_track_event_eq(a: EntityTrackEvent, b: EntityTrackEvent) -> bool {
         && a.is_player == b.is_player
 }
 
-/// Encodes an `EntityTrackEvent` into a 72-byte little-endian `MET1` v1 payload.
+/// Encodes an `EntityTrackEvent` into a 72-byte little-endian `MET1` v1 payload, appending the
+/// 32-byte `METX` v1 exact-`f64` position tail at offsets `72..104` whenever
+/// `dst.len() >= ENTITY_TRACK_EXT_BYTES` (`104`).
 ///
-/// Layout: `magic: u32 (0), ver: u16 (4), kind: u16 (6), flags: u32 (8), dim: i32 (12),
-/// watcher_player_id: u32 (16), reserved: u32 (20), entity_bits: u64 (24),
+/// `MET1` v1 layout (`0..72`): `magic: u32 (0), ver: u16 (4), kind: u16 (6), flags: u32 (8),
+/// dim: i32 (12), watcher_player_id: u32 (16), reserved: u32 (20), entity_bits: u64 (24),
 /// entity_type_hash: u64 (32), uuid_hi: u64 (40), uuid_lo: u64 (48),
 /// x: f32 (56), y: f32 (60), z: f32 (64), reserved2: u32 (68)`.
+///
+/// `METX` v1 tail (`72..104`): `magic: u32 (72), ver: u16 (76), reserved: u16 (78),
+/// x: f64 (80), y: f64 (88), z: f64 (96)`.
+///
+/// Rejects non-finite coordinates, and rejects finite `f64` coordinates that overflow `f32` when
+/// `dst.len() < ENTITY_TRACK_EXT_BYTES`. When the `METX` tail is written, any `f32`-overflowing
+/// shadow coordinate in the 72-byte v1 prefix is written as `0.0f32` so legacy v1 decoders remain
+/// valid while `METX` carries the exact `f64`.
 @budget(max_heap_allocs: 0)
 pub fn encode_entity_track_event(mut dst: [u8], ev: EntityTrackEvent) -> bool {
     if dst.len() < wire.ENTITY_TRACK_BYTES {
@@ -409,6 +424,16 @@ pub fn encode_entity_track_event(mut dst: [u8], ev: EntityTrackEvent) -> bool {
     if !ev.pos.x.is_finite() || !ev.pos.y.is_finite() || !ev.pos.z.is_finite() {
         return false
     }
+    let has_ext: bool = dst.len() >= wire.ENTITY_TRACK_EXT_BYTES
+    let rx: f32 = ev.pos.x.to_f32()
+    let ry: f32 = ev.pos.y.to_f32()
+    let rz: f32 = ev.pos.z.to_f32()
+    if !has_ext && (!rx.is_finite() || !ry.is_finite() || !rz.is_finite()) {
+        return false
+    }
+    let sx: f32 = if rx.is_finite() { rx } else { 0.0f32 }
+    let sy: f32 = if ry.is_finite() { ry } else { 0.0f32 }
+    let sz: f32 = if rz.is_finite() { rz } else { 0.0f32 }
     let kind: u16 = if ev.started { wire.ENTITY_TRACK_KIND_START } else { wire.ENTITY_TRACK_KIND_STOP }
     let flags: u32 = (if ev.is_living { wire.ENTITY_TRACK_FLAG_LIVING } else { 0u32 })
         | (if ev.is_player { wire.ENTITY_TRACK_FLAG_PLAYER } else { 0u32 })
@@ -423,14 +448,37 @@ pub fn encode_entity_track_event(mut dst: [u8], ev: EntityTrackEvent) -> bool {
     wire.put_u64_le(mut dst, 32u64, ev.entity_type_hash)
     wire.put_u64_le(mut dst, 40u64, ev.uuid_hi)
     wire.put_u64_le(mut dst, 48u64, ev.uuid_lo)
-    wire.put_f32_le(mut dst, 56u64, ev.pos.x.to_f32())
-    wire.put_f32_le(mut dst, 60u64, ev.pos.y.to_f32())
-    wire.put_f32_le(mut dst, 64u64, ev.pos.z.to_f32())
+    wire.put_f32_le(mut dst, 56u64, sx)
+    wire.put_f32_le(mut dst, 60u64, sy)
+    wire.put_f32_le(mut dst, 64u64, sz)
     wire.put_u32_le(mut dst, 68u64, 0u32)
+    if has_ext {
+        wire.put_u32_le(mut dst, 72u64, wire.ENTITY_TRACK_EXT_MAGIC)
+        wire.put_u16_le(mut dst, 76u64, wire.ENTITY_TRACK_EXT_VERSION)
+        wire.put_u16_le(mut dst, 78u64, 0u16)
+        wire.put_f64_le(mut dst, 80u64, ev.pos.x)
+        wire.put_f64_le(mut dst, 88u64, ev.pos.y)
+        wire.put_f64_le(mut dst, 96u64, ev.pos.z)
+    }
     true
 }
 
-/// Decodes and validates a 72-byte little-endian `MET1` v1 `EntityTrackEvent`.
+/// Encodes an `EntityTrackEvent` into a 104-byte little-endian `MET1` v1 + `METX` v1 payload,
+/// guaranteeing exact `f64` `pos` (returns `false` when `dst.len() < ENTITY_TRACK_EXT_BYTES`).
+@budget(max_heap_allocs: 0)
+pub fn encode_entity_track_event_ext(mut dst: [u8], ev: EntityTrackEvent) -> bool {
+    if dst.len() < wire.ENTITY_TRACK_EXT_BYTES {
+        return false
+    }
+    encode_entity_track_event(mut dst, ev)
+}
+
+/// Decodes and validates a 72-byte little-endian `MET1` v1 `EntityTrackEvent`, or a 104-byte
+/// `MET1` v1 + `METX` v1 payload when the `METX` magic is present at offset `72`.
+///
+/// Always enforces `MET1` v1 zero-reserved checks at offsets `20` and `68`. When the `METX` magic
+/// is present at offset `72`, rejects truncated tails, unknown versions, non-zero reserved bytes
+/// at offset `78`, and non-finite `f64` coordinates.
 @budget(max_heap_allocs: 0)
 pub fn decode_entity_track_event(src: [u8]) -> Option<EntityTrackEvent> {
     if src.len() < wire.ENTITY_TRACK_BYTES {
@@ -458,6 +506,27 @@ pub fn decode_entity_track_event(src: [u8]) -> Option<EntityTrackEvent> {
     if !x.is_finite() || !y.is_finite() || !z.is_finite() {
         return .None
     }
+    let pos: Vec3d = if src.len() >= wire.ENTITY_TRACK_BYTES + 4u64
+        && wire.get_u32_le(src, wire.ENTITY_TRACK_BYTES) == wire.ENTITY_TRACK_EXT_MAGIC
+    {
+        if src.len() < wire.ENTITY_TRACK_EXT_BYTES {
+            return .None
+        }
+        if wire.get_u16_le(src, 76u64) != wire.ENTITY_TRACK_EXT_VERSION
+            || wire.get_u16_le(src, 78u64) != 0u16
+        {
+            return .None
+        }
+        let ex: f64 = wire.get_f64_le(src, 80u64)
+        let ey: f64 = wire.get_f64_le(src, 88u64)
+        let ez: f64 = wire.get_f64_le(src, 96u64)
+        if !ex.is_finite() || !ey.is_finite() || !ez.is_finite() {
+            return .None
+        }
+        Vec3d { x: ex, y: ey, z: ez }
+    } else {
+        Vec3d { x: x.to_f64(), y: y.to_f64(), z: z.to_f64() }
+    }
     .Some(EntityTrackEvent {
         started: kind == wire.ENTITY_TRACK_KIND_START
         watcher_player_id: wire.get_u32_le(src, 16u64)
@@ -466,7 +535,7 @@ pub fn decode_entity_track_event(src: [u8]) -> Option<EntityTrackEvent> {
         entity_type_hash: wire.get_u64_le(src, 32u64)
         uuid_hi: wire.get_u64_le(src, 40u64)
         uuid_lo: wire.get_u64_le(src, 48u64)
-        pos: Vec3d { x: x.to_f64(), y: y.to_f64(), z: z.to_f64() }
+        pos: pos
         is_living: (flags & wire.ENTITY_TRACK_FLAG_LIVING) != 0u32
         is_player: (flags & wire.ENTITY_TRACK_FLAG_PLAYER) != 0u32
     })

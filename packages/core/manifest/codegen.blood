@@ -1429,7 +1429,7 @@ priv fn push_bmod_ext_hook_fns(
     if (union_ext_hooks & EXT_HOOK_ENTITY_TRACK) != 0u64 {
         b.push_str("    if ext_id == 4u64 {\n")
         b.push_str("        if payload_ptr == 0u64 { return BMOD_ERR_BAD_ARG.to_i64() }\n")
-        b.push_str("        let raw: [u8; 72] = [0u8; 72]\n")
+        b.push_str("        let raw: [u8; 104] = [0u8; 104]\n")
         b.push_str("        BmodC.mbmod_mem_read(payload_ptr, mut raw)\n")
         b.push_str("        let .Some(ev) = marrow.decode_entity_track_event(raw) else {\n")
         b.push_str("            return BMOD_ERR_BAD_ARG.to_i64()\n")

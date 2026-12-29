@@ -8844,7 +8844,8 @@ priv fn rt_dispatch_ext_hook_with_core(
             .None => .None,
         }
     } else if ext_id == wire.EXT_HOOK_ID_ENTITY_TRACK {
-        match marrow.decode_entity_track_event(mbox) {
+        let embox: [u8] = core.frame.bytes[wire.HF_COMBAT_LOOT_MAILBOX..(wire.HF_COMBAT_LOOT_MAILBOX + wire.ENTITY_TRACK_EXT_BYTES)]
+        match marrow.decode_entity_track_event(embox) {
             .Some(ev) => .Some(marrow.entity_track_event_context(ev)),
             .None => .None,
         }

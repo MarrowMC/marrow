@@ -2174,8 +2174,21 @@ pub const ENTITY_TRACK_MAGIC: u32 = 0x3154_454Du32
 /// Wire format version for `MET1` entity tracking mailbox payloads.
 pub const ENTITY_TRACK_VERSION: u16 = 1u16
 
-/// Fixed little-endian byte size of one `MET1` entity tracking payload (`<= HF_COMBAT_LOOT_MAILBOX_BYTES`).
+/// Fixed little-endian byte size of one `MET1` v1 entity tracking payload (`<= HF_COMBAT_LOOT_MAILBOX_BYTES`).
 pub const ENTITY_TRACK_BYTES: u64 = 72u64
+
+/// Little-endian FourCC magic (`"METX"`) for the optional 32-byte exact-`f64` position tail
+/// appended immediately after a 72-byte `MET1` v1 payload inside `HF_COMBAT_LOOT_MAILBOX`.
+pub const ENTITY_TRACK_EXT_MAGIC: u32 = 0x5854_454Du32
+
+/// Wire format version for the `METX` exact-`f64` entity tracking tail.
+pub const ENTITY_TRACK_EXT_VERSION: u16 = 1u16
+
+/// Fixed little-endian byte size of the `METX` exact-`f64` tail (`magic: u32, ver: u16, reserved: u16, x/y/z: f64`).
+pub const ENTITY_TRACK_EXT_TAIL_BYTES: u64 = 32u64
+
+/// Total little-endian byte size of a `MET1` v1 + `METX` v1 entity tracking payload (`72 + 32 = 104 <= HF_COMBAT_LOOT_MAILBOX_BYTES`).
+pub const ENTITY_TRACK_EXT_BYTES: u64 = 104u64
 
 /// `MET1` `kind` discriminant: watcher started tracking the entity (`ServerEntity.addPairing`).
 pub const ENTITY_TRACK_KIND_START: u16 = 1u16
