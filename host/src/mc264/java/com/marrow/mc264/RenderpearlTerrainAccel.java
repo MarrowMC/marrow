@@ -3784,9 +3784,12 @@ public final class RenderpearlTerrainAccel {
                 int czOff = z << 4;
                 boolean zInt = z > 0 && z < 15;
                 for (int y = 0; y < 16; y++) {
+                    int cyzBase = (y << 8) | czOff;
+                    if (RegionBlockCache.isUniformAirRow(cIds, pFlags, cyzBase)) {
+                        continue;
+                    }
                     int wy = originY + y;
                     int yzBase = (y + 2) * 400 + zOff + 2;
-                    int cyzBase = (y << 8) | czOff;
                     boolean yzInt = zInt && y > 0 && y < 15;
                     for (int x = 0; x < 16; x++) {
                         int cIdx = cyzBase | x;
@@ -7977,6 +7980,21 @@ public final class RenderpearlTerrainAccel {
         private static final long SWAR_ONES = 0x0101_0101_0101_0101L;
         private static final long SWAR_LO7 = 0x7F7F_7F7F_7F7F_7F7FL;
         private static final long SWAR_HI1 = 0x8080_8080_8080_8080L;
+
+        /**
+         * Returns {@code true} when all 16 bytes in {@code centerIds[rowBase..rowBase+15]} share
+         * one unsigned palette ID that carries {@link #PAL_FLAG_AIR}.
+         */
+        static boolean isUniformAirRow(byte[] centerIds, byte[] palFlags, int rowBase) {
+            int pid = centerIds[rowBase] & 0xFF;
+            if ((palFlags[pid] & PAL_FLAG_AIR) == 0) {
+                return false;
+            }
+            long want = SWAR_ONES * pid;
+            long lo = (long) VH_LONG_LE.get(centerIds, rowBase);
+            long hi = (long) VH_LONG_LE.get(centerIds, rowBase + 8);
+            return ((lo ^ want) | (hi ^ want)) == 0L;
+        }
 
         final byte[] centerIds = new byte[4096];
         final BlockState[] palTable = new BlockState[256];

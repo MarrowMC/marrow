@@ -1351,6 +1351,30 @@ public final class SectionCompilerFastTest {
             check(rbc.getOrFetch(-28, -62, -13) == water, "palette center read (4,2,3)");
             check(rbc.getOrFetch(-25, -59, -10) == chest, "palette center read (7,5,6)");
 
+            // #3971 (full CP): isUniformAirRow on real unpacked palette (including non-zero CAVE_AIR).
+            check(!RenderpearlTerrainAccel.RegionBlockCache.isUniformAirRow(rbc.centerIds, rbc.palFlags, 0),
+                "i3971: row with stone at (0,0,0) is not uniform air");
+            check(!RenderpearlTerrainAccel.RegionBlockCache.isUniformAirRow(rbc.centerIds, rbc.palFlags, (2 << 8) | (3 << 4)),
+                "i3971: row with water at (4,2,3) is not uniform air");
+            check(!RenderpearlTerrainAccel.RegionBlockCache.isUniformAirRow(rbc.centerIds, rbc.palFlags, (5 << 8) | (6 << 4)),
+                "i3971: row with chest at (7,5,6) is not uniform air");
+            check(RenderpearlTerrainAccel.RegionBlockCache.isUniformAirRow(rbc.centerIds, rbc.palFlags, 16),
+                "i3971: untouched AIR row is uniform air");
+            Palette<BlockState> palCave = LinearPalette.create(4,
+                List.of(stone, Blocks.CAVE_AIR.defaultBlockState(), air));
+            SimpleBitStorage sbsCave = new SimpleBitStorage(4, 4096);
+            for (int x = 0; x < 16; x++) {
+                sbsCave.set(16 + x, 1); // row 1: all CAVE_AIR (non-zero pid 1)
+                sbsCave.set(32 + x, (x & 1) == 0 ? 1 : 2); // row 2: alternating CAVE_AIR and AIR
+            }
+            check(rbc.unpackSimplePalette(palCave, sbsCave) == 1, "i3971: unpackSimplePalette cave air");
+            check(!RenderpearlTerrainAccel.RegionBlockCache.isUniformAirRow(rbc.centerIds, rbc.palFlags, 0),
+                "i3971: all-stone pid 0 row is not uniform air");
+            check(RenderpearlTerrainAccel.RegionBlockCache.isUniformAirRow(rbc.centerIds, rbc.palFlags, 16),
+                "i3971: all-CAVE_AIR pid 1 row is uniform air");
+            check(!RenderpearlTerrainAccel.RegionBlockCache.isUniformAirRow(rbc.centerIds, rbc.palFlags, 32),
+                "i3971: mixed CAVE_AIR/AIR row falls through to scalar check");
+
             // 5. Defensive out-of-range pid >= pSize returns -1 to fall back safely.
             SimpleBitStorage badSbs = new SimpleBitStorage(4, 4096);
             badSbs.set(17, 12); // >= palEntries.size() == 5
@@ -2214,6 +2238,118 @@ public final class SectionCompilerFastTest {
         }
     }
 
+    private static void testIssue3971UniformAirRowSkipPure() {
+        byte[] ids = new byte[4096];
+        byte[] flags = new byte[256];
+        int airFlag = RenderpearlTerrainAccel.RegionBlockCache.PAL_FLAG_AIR;
+        int[] nonAirFlags = {
+            RenderpearlTerrainAccel.RegionBlockCache.PAL_FLAG_SOLID,
+            RenderpearlTerrainAccel.RegionBlockCache.PAL_FLAG_FLUID,
+            RenderpearlTerrainAccel.RegionBlockCache.PAL_FLAG_BE,
+            RenderpearlTerrainAccel.RegionBlockCache.PAL_FLAG_MODEL,
+        };
+
+        // 1. Palette with no air IDs never skips (including all-0 and all-255 rows).
+        Arrays.fill(flags, (byte) RenderpearlTerrainAccel.RegionBlockCache.PAL_FLAG_SOLID);
+        Arrays.fill(ids, 0, 16, (byte) 0);
+        Arrays.fill(ids, 4080, 4096, (byte) 255);
+        check(!RenderpearlTerrainAccel.RegionBlockCache.isUniformAirRow(ids, flags, 0), "i3971: no-air pid 0");
+        check(!RenderpearlTerrainAccel.RegionBlockCache.isUniformAirRow(ids, flags, 4080), "i3971: no-air pid 255");
+
+        // 2. Uniform air rows for unsigned IDs across 0..255 (including 128 and 255 sign boundary),
+        //    at rowBase = 0, 2048, and 4080, with non-air neighbors and single-cell breaks at x=0..15.
+        int[] airIds = { 0, 1, 7, 127, 128, 255 };
+        int[] bases = { 0, 2048, 4080 };
+        for (int aid : airIds) {
+            int solidId = (aid == 2) ? 3 : 2;
+            Arrays.fill(flags, (byte) 0);
+            flags[aid] = (byte) airFlag;
+            flags[solidId] = (byte) nonAirFlags[aid & 3];
+            Arrays.fill(ids, (byte) solidId);
+            for (int base : bases) {
+                Arrays.fill(ids, base, base + 16, (byte) aid);
+                check(RenderpearlTerrainAccel.RegionBlockCache.isUniformAirRow(ids, flags, base),
+                    "i3971: uniform air pid=" + aid + " base=" + base);
+                for (int x = 0; x < 16; x++) {
+                    ids[base + x] = (byte) solidId;
+                    check(!RenderpearlTerrainAccel.RegionBlockCache.isUniformAirRow(ids, flags, base),
+                        "i3971: single non-air pid=" + aid + " base=" + base + " x=" + x);
+                    ids[base + x] = (byte) aid;
+                }
+                Arrays.fill(ids, base, base + 16, (byte) solidId);
+            }
+        }
+
+        // 3. Alternating distinct air IDs return false (handled by scalar air check).
+        Arrays.fill(flags, (byte) 0);
+        flags[0] = (byte) airFlag;
+        flags[255] = (byte) airFlag;
+        for (int x = 0; x < 16; x++) {
+            ids[x] = (byte) ((x & 1) == 0 ? 0 : 255);
+        }
+        check(!RenderpearlTerrainAccel.RegionBlockCache.isUniformAirRow(ids, flags, 0),
+            "i3971: alternating air IDs 0/255 not marked uniform");
+
+        // 4. Ordered Z -> Y -> X non-air dispatch parity across 200 randomized sections.
+        Random rng = new Random(0x3971_2641L);
+        int[] outScalar = new int[4096];
+        int[] outSkip = new int[4096];
+        for (int t = 0; t < 200; t++) {
+            Arrays.fill(flags, (byte) 0);
+            int a0 = rng.nextInt(256);
+            int a1 = rng.nextInt(256);
+            boolean hasAir = (t % 10) != 0;
+            for (int p = 0; p < 256; p++) {
+                flags[p] = (byte) nonAirFlags[p & 3];
+            }
+            if (hasAir) {
+                flags[a0] = (byte) airFlag;
+                flags[a1] = (byte) airFlag;
+            }
+            for (int row = 0; row < 256; row++) {
+                int base = row << 4;
+                int mode = rng.nextInt(5);
+                if (mode == 0) {
+                    Arrays.fill(ids, base, base + 16, (byte) a0);
+                } else if (mode == 1) {
+                    Arrays.fill(ids, base, base + 16, (byte) a1);
+                } else if (mode == 2) {
+                    Arrays.fill(ids, base, base + 16, (byte) a0);
+                    ids[base + rng.nextInt(16)] = (byte) rng.nextInt(256);
+                } else if (mode == 3) {
+                    for (int x = 0; x < 16; x++) ids[base + x] = (byte) (rng.nextBoolean() ? a0 : a1);
+                } else {
+                    for (int x = 0; x < 16; x++) ids[base + x] = (byte) rng.nextInt(256);
+                }
+            }
+            int ns = 0;
+            int nk = 0;
+            for (int z = 0; z < 16; z++) {
+                int czOff = z << 4;
+                for (int y = 0; y < 16; y++) {
+                    int base = (y << 8) | czOff;
+                    for (int x = 0; x < 16; x++) {
+                        int ci = base | x;
+                        int pid = ids[ci] & 0xFF;
+                        int pf = flags[pid] & 0xFF;
+                        if ((pf & airFlag) == 0) outScalar[ns++] = (ci << 16) | (pid << 8) | pf;
+                    }
+                    if (RenderpearlTerrainAccel.RegionBlockCache.isUniformAirRow(ids, flags, base)) {
+                        continue;
+                    }
+                    for (int x = 0; x < 16; x++) {
+                        int ci = base | x;
+                        int pid = ids[ci] & 0xFF;
+                        int pf = flags[pid] & 0xFF;
+                        if ((pf & airFlag) == 0) outSkip[nk++] = (ci << 16) | (pid << 8) | pf;
+                    }
+                }
+            }
+            check(ns == nk && Arrays.equals(outScalar, 0, ns, outSkip, 0, nk),
+                "i3971: ordered dispatch parity mismatch on trial " + t);
+        }
+    }
+
     /** Suite entrypoint invoked by {@code build-core.sh} and {@code build-core.ps1}. */
     public static void main(String[] args) throws Exception {
         testBitUnpacking();
@@ -2221,6 +2357,7 @@ public final class SectionCompilerFastTest {
         testTryCompileSectionFastGatingPure();
         testFluidQuadCachePureAndOverflow();
         testFastVisGraphPure();
+        testIssue3971UniformAirRowSkipPure();
         if (hasRuntimeClasspath()) {
             BootstrapRunner.runAll();
             System.out.println("[SectionCompilerFastTest] PASS (" + checks + " checks, full runtime)");
