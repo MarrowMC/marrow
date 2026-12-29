@@ -13079,6 +13079,36 @@ public final class HostCoreRuntimeTest {
         check(fs.onInboundFrame(6, BulkNetScheduler.encodeHello(0, List.of(new BulkNetScheduler.SubKey(9999L, 0)), 0, 1), ft, false)
             == BulkNetScheduler.InboundResult.REJECTED_LIMIT, "i369: HELLO >4096/peer rejected");
 
+        // #2924: drainTick builds the eligible peer list once per tick, skips idle peers on data rounds,
+        // preserves round-robin order across ticks, and retries blocked peers on the next tick.
+        {
+            BulkNetScheduler s2924 = new BulkNetScheduler(true, BulkNetScheduler.Policy.defaults());
+            byte[] h = BulkNetScheduler.encodeHello(BulkNetScheduler.HELLO_FLAG_RESET,
+                List.of(new BulkNetScheduler.SubKey(modA, 1)), 0, 1);
+            for (int pid = 1; pid <= 64; pid++) {
+                s2924.onMarrowPeerReady(pid, true);
+                check(s2924.onInboundFrame(pid, h, 90_000_000_000L, true) == BulkNetScheduler.InboundResult.ACCEPTED, "i2924: hello " + pid);
+            }
+            for (int i = 1; i <= 128; i++) {
+                checkEq(BulkNetScheduler.STATUS_OK, s2924.enqueueTx(i, modA, 33, 1, 0, 0, new byte[1]), "i2924: enq");
+            }
+            BulkNetScheduler.LinkState mem = new BulkNetScheduler.LinkState(true, true, BulkNetScheduler.MEMORY_LOCAL_TICK_BYTES, true);
+            int[] idleProbes = { 0 };
+            long sent = s2924.drainTick(90_000_000_000L, 10.0, pid -> {
+                if (pid != 33) idleProbes[0]++;
+                return mem;
+            }, (pid, f) -> true);
+            checkEq(128L, sent, "i2924: 128 sent");
+            // Each of the 63 idle peers is probed only in step 1 (prep) and step 3 (link stats), never in step 2 rounds.
+            checkEq(63 * 2, idleProbes[0], "i2924: idle peers probed only twice");
+
+            // Blocked peer is dropped for the rest of the tick and retried on the next tick.
+            checkEq(BulkNetScheduler.STATUS_OK, s2924.enqueueTx(500L, modA, 10, 1, 0, 0, new byte[2]), "i2924: p10");
+            checkEq(BulkNetScheduler.STATUS_OK, s2924.enqueueTx(501L, modA, 20, 1, 0, 0, new byte[2]), "i2924: p20");
+            checkEq(2L, s2924.drainTick(90_050_000_000L, 10.0, pid -> mem, (pid, f) -> pid != 10), "i2924: p20 sent while p10 blocked");
+            checkEq(2L, s2924.drainTick(90_100_000_000L, 10.0, pid -> mem, (pid, f) -> true), "i2924: p10 retried next tick");
+        }
+
         // #2923: O(1) per-peer activeTxIds rejects duplicates across mods and allows reuse after
         // completion, cancel, mod reset, and disconnect.
         {

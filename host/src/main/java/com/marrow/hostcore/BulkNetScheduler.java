@@ -1028,6 +1028,7 @@ public final class BulkNetScheduler {
         long tickBudgetRemaining;
         boolean tickMemoryLocal;
         boolean tickEligible;
+        int tickOrderIdx;
 
         PeerState(int peerId, long txRateBps, long c2sInRateBps) {
             this.peerId = peerId;
@@ -1108,6 +1109,7 @@ public final class BulkNetScheduler {
     private final HashMap<Long, Integer> localSubCountByMod = new HashMap<>();
     private final LinkedHashMap<Integer, PeerState> peers = new LinkedHashMap<>();
     private final ArrayList<Integer> peerOrder = new ArrayList<>();
+    private final ArrayList<PeerState> tickEligiblePeers = new ArrayList<>();
     private int peerRrCursor;
     private long nextEnqueueSeq = 1L;
     private long nextRxId = RX_ID_BASE + 1L;
@@ -1939,20 +1941,29 @@ public final class BulkNetScheduler {
         // 2. Fair round-robin across peers, then mods, then lowest priority (0..255) + FIFO.
         long totalSentPayload = 0L;
         if (!paused && policy.bulkEnabled && !peerOrder.isEmpty()) {
-            boolean progress = true;
-            while (progress) {
-                progress = false;
-                int nPeers = peerOrder.size();
-                if (nPeers == 0) {
-                    break;
+            int nPeers = peerOrder.size();
+            int start = peerRrCursor % nPeers;
+            tickEligiblePeers.clear();
+            for (int step = 0; step < nPeers; step++) {
+                int idx = (start + step) % nPeers;
+                PeerState p = peers.get(peerOrder.get(idx));
+                if (p != null && p.tickEligible && p.activeStreams > 0) {
+                    p.tickOrderIdx = idx;
+                    tickEligiblePeers.add(p);
                 }
-                int start = peerRrCursor % nPeers;
-                for (int step = 0; step < nPeers; step++) {
-                    int idx = (start + step) % nPeers;
-                    PeerState p = peers.get(peerOrder.get(idx));
-                    if (p == null || !p.tickEligible || p.activeStreams == 0) {
-                        continue;
-                    }
+            }
+            try {
+                boolean progress = true;
+                while (progress && !tickEligiblePeers.isEmpty()) {
+                    progress = false;
+                    int write = 0;
+                    int activeCount = tickEligiblePeers.size();
+                    for (int ei = 0; ei < activeCount; ei++) {
+                        PeerState p = tickEligiblePeers.get(ei);
+                        if (!p.tickEligible || p.activeStreams == 0) {
+                            p.tickEligible = false;
+                            continue;
+                        }
                     long maxAllowed;
                     if (p.tickMemoryLocal) {
                         LinkState ls = probe.probe(p.peerId);
@@ -2003,12 +2014,23 @@ public final class BulkNetScheduler {
                         }
                         p.recordSentBytes(sent, nowNanos);
                         totalSentPayload += sent;
-                        peerRrCursor = (idx + 1) % nPeers;
+                        peerRrCursor = (p.tickOrderIdx + 1) % nPeers;
                         progress = true;
+                        if (p.activeStreams > 0 && p.tickBudgetRemaining > 0L) {
+                            tickEligiblePeers.set(write++, p);
+                        } else {
+                            p.tickEligible = false;
+                        }
                     } else {
                         p.tickEligible = false;
                     }
+                    }
+                    while (tickEligiblePeers.size() > write) {
+                        tickEligiblePeers.remove(tickEligiblePeers.size() - 1);
+                    }
                 }
+            } finally {
+                tickEligiblePeers.clear();
             }
         }
 
