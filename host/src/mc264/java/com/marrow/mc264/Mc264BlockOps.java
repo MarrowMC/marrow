@@ -17,6 +17,7 @@ import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.ItemDef88;
 import com.marrow.hostcore.WorldEventGate;
 import com.marrow.hostcore.Xxh64;
+import it.unimi.dsi.fastutil.objects.Reference2LongOpenHashMap;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -978,6 +979,7 @@ public final class Mc264BlockOps {
             return out;
         }
         Map<Long, String> stagedNames = namesOut != null ? new HashMap<>() : null;
+        Reference2LongOpenHashMap<Holder<T>> memberHashes = null;
         try (java.util.stream.Stream<HolderSet.Named<T>> stream = reg.getTags()) {
             java.util.Iterator<HolderSet.Named<T>> it = stream.iterator();
             while (it.hasNext()) {
@@ -991,18 +993,38 @@ public final class Mc264BlockOps {
                     continue;
                 }
                 int sz = named.size();
+                if (sz > 0 && memberHashes == null) {
+                    int initCap = Math.min(Math.max(reg.size(), 4), 256);
+                    if (sz > initCap) {
+                        initCap = Math.min(sz, 4096);
+                    }
+                    memberHashes = new Reference2LongOpenHashMap<>(initCap);
+                }
                 long[] members = new long[sz];
                 int n = 0;
                 for (int i = 0; i < sz; i++) {
                     Holder<T> h = named.get(i);
+                    long cached = memberHashes.getLong(h);
+                    if (cached != 0L) {
+                        members[n++] = cached;
+                        continue;
+                    }
                     Optional<ResourceKey<T>> rk = h.unwrapKey();
+                    long hash;
                     if (rk.isPresent()) {
-                        members[n++] = Xxh64.hash(rk.get().identifier().toString());
+                        hash = Xxh64.hash(rk.get().identifier().toString());
                     } else if (h.isBound()) {
                         Identifier key = reg.getKey(h.value());
-                        if (key != null) {
-                            members[n++] = Xxh64.hash(key.toString());
+                        if (key == null) {
+                            continue;
                         }
+                        hash = Xxh64.hash(key.toString());
+                    } else {
+                        continue;
+                    }
+                    members[n++] = hash;
+                    if (hash != 0L) {
+                        memberHashes.put(h, hash);
                     }
                 }
                 if (n < members.length) {

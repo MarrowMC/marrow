@@ -319,6 +319,30 @@ public final class Mc264PillarHPr1Test {
             "structure tag name does not pollute bare tagHash slot");
         byte[] encoded = HostCoreRuntime.encodeMtagV1Named(null, null, null, null, null, tagNames, custom);
         check(HostCoreRuntime.isValidMtagV1(encoded), "encoded bound structure MTAG passes isValidMtagV1");
+
+        // #3818: repeated holder identities across tags reuse cached hashes and preserve order + custom names.
+        var sharedTag = net.minecraft.tags.TagKey.create(
+            net.minecraft.core.registries.Registries.STRUCTURE, Identifier.parse("demo:shared_struct"));
+        structReg.prepareTagReload(new net.minecraft.tags.TagLoader.LoadResult<>(
+            net.minecraft.core.registries.Registries.STRUCTURE,
+            Map.of(
+                villageTag, List.of(plainsHolder, desertHolder),
+                sharedTag, List.of(desertHolder, plainsHolder, desertHolder),
+                emptyTag, List.of()
+            )
+        )).apply();
+        Map<Long, String> reuseNames = new java.util.HashMap<>();
+        Map<Long, long[]> reused = Mc264BlockOps.collectRegistryTags(structReg, reuseNames, structRegHash);
+        long ph = Xxh64.hash(structReg.getKey(plainsVal).toString());
+        long dh = Xxh64.hash(structReg.getKey(desertVal).toString());
+        long sharedHash = Xxh64.hash("demo:shared_struct");
+        check(reused != null && Arrays.equals(reused.get(Long.valueOf(villageHash)), new long[] { ph, dh }),
+            "i3818: village order preserved");
+        check(Arrays.equals(reused.get(Long.valueOf(sharedHash)), new long[] { dh, ph, dh }),
+            "i3818: shared holder hashes and order preserved");
+        check(reused.get(Long.valueOf(emptyHash)).length == 0, "i3818: empty tag preserved");
+        check("demo:shared_struct".equals(reuseNames.get(Long.valueOf(HostCoreRuntime.mtagCustomTagKey(structRegHash, sharedHash)))),
+            "i3818: custom tag name staged");
     }
 
     private static VirtualPackV2 buildLayeredVpack() {
