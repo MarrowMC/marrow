@@ -527,3 +527,55 @@ test "issue_2658_sim_clear_client_hud_clears_styled_hud_sources_only" {
         assert Ui.client_text(CLIENT_TEXT_SCREEN_TITLE, 0u64, mut out) == rlen
     }
 }
+
+test "issue_2659_sim_client_text_truncates_on_run_and_utf8_boundary" {
+    let s = sim_new()
+    defer sim_close(move s)
+
+    // 3,448 runs * (12 + 6 + 1) = 65,512 B; final run "a\u{00E9}" (3 B) pushes total to 65,533 B.
+    let runs: Vec<u8> = Vec.new<u8>()
+    let i: u64 = 0u64
+    while i < 3448u64 {
+        encode_text_run(mut runs, "x", .Some(i.to_u32()), 0u8, "mod:ui")
+        i += 1u64
+    }
+    assert runs.len() == 65512u64
+    encode_text_run(mut runs, "a\u{00E9}", .Some(0xFF0000u32), 0u8, "mod:ui")
+    assert runs.len() == 65533u64
+    sim_set_client_text(s, CLIENT_TEXT_TAB_TEXT, 0u64, runs.view_of())
+
+    // Dirty buffer ensures trailing gap byte 65,531 is zero-filled.
+    let out: Vec<u8> = Vec.filled<u8>(CLIENT_TEXT_MAX_BYTES, 0xEEu8)
+    provide { SimHost(s) } {
+        assert Ui.client_text(CLIENT_TEXT_TAB_TEXT, 0u64, mut out.view_of_mut()) == 65533u32
+    }
+    let ov: [u8] = out.view_of()
+    let .Some((sp, end)) = decode_text_run_at(ov, 65512u64) else { assert false; return }
+    assert sp.text_len == 1u64 && end == 65531u64 && ov[sp.text_off] == 'a'
+    assert ov[65531u64] == 0u8
+    assert decode_text_run_at(ov, 65531u64) is .None
+
+    // Direct sim_client_text_read matches and also drops a run whose first UTF-8 scalar cannot fit.
+    let runs2: Vec<u8> = Vec.new<u8>()
+    let j: u64 = 0u64
+    while j < 3448u64 {
+        encode_text_run(mut runs2, "x", .Some(1u32), 0u8, "mod:ui")
+        j += 1u64
+    }
+    encode_text_run(mut runs2, "\u{2605}", .Some(0x00FF00u32), 0u8, "mod:ui")
+    assert runs2.len() == 65533u64
+    sim_set_client_text(s, CLIENT_TEXT_TAB_TEXT, 1u64, runs2.view_of())
+    let (got2, out2): (u32, Vec<u8>) = std.sync.Shared.with_mutex<SimState, (u32, Vec<u8>)>(s, |mut st: SimState| -> (u32, Vec<u8>) {
+        let buf: Vec<u8> = Vec.filled<u8>(CLIENT_TEXT_MAX_BYTES, 0xDDu8)
+        let n: u32 = {
+            let dst: [u8] = buf.view_of_mut()
+            sim_client_text_read(st, CLIENT_TEXT_TAB_TEXT, 1u64, mut dst)
+        }
+        (n, move buf)
+    })
+    assert got2 == 65533u32
+    let ov2: [u8] = out2.view_of()
+    assert decode_text_run_at(ov2, 65493u64) is .Some(_)
+    assert decode_text_run_at(ov2, 65512u64) is .None
+    assert ov2[65512u64] == 0u8 && ov2[65531u64] == 0u8
+}

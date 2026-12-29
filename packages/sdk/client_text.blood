@@ -305,6 +305,73 @@ pub fn sim_clear_client_text(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     })
 }
 
+/// Copies up to `cap` (`<= min(out.len(), CLIENT_TEXT_MAX_BYTES)`) bytes of `src` into `out`.
+/// When a styled `CLIENT_TEXT_*` entry exceeds `CLIENT_TEXT_MAX_BYTES`, stops on a complete
+/// `TextRunSpan` record and UTF-8 boundary (trimming the straddling run's `text_len` when at least
+/// one UTF-8 scalar fits) and zero-fills any trailing gap up to `min(src.len(), cap)`, matching
+/// `Mc264ClientText.RunWriter.writeRun` and `bmod_decode_client_text`. Raw scoreboard records
+/// (`source >= CLIENT_TEXT_SOURCE_COUNT`) and entries `<= CLIENT_TEXT_MAX_BYTES` copy verbatim.
+@budget(max_heap_allocs: 0)
+priv fn sim_write_client_text_prefix(src: [u8], source: u8, cap: u64, mut out: [u8]) {
+    let want_copy: u64 = if src.len() < cap { src.len() } else { cap }
+    if want_copy == 0u64 {
+        return
+    }
+    if source >= CLIENT_TEXT_SOURCE_COUNT || src.len() <= CLIENT_TEXT_MAX_BYTES {
+        let _c: u64 = copy_bytes_into(src[0u64..want_copy], mut out)
+        return
+    }
+    let off: u64 = 0u64
+    let written: u64 = 0u64
+    let patch_off: u64 = 0u64
+    let patch_len: u32 = 0u32
+    let has_patch: bool = false
+    while off < src.len() && off < CLIENT_TEXT_MAX_BYTES {
+        let .Some((sp, end)) = decode_text_run_at(src, off) else {
+            // Preserve raw-byte prefix copying for unframed synthetic fixtures that are not TextRunSpan streams.
+            if off == 0u64 {
+                written = want_copy
+            }
+            break
+        }
+        if end <= CLIENT_TEXT_MAX_BYTES {
+            off = end
+            written = end
+            continue
+        }
+        let rem: u64 = CLIENT_TEXT_MAX_BYTES - off
+        let hdr_and_font: u64 = TEXT_RUN_HDR_BYTES + sp.font_len
+        if rem > hdr_and_font {
+            let cut: u64 = utf8_truncate_len(src[sp.text_off..end], rem - hdr_and_font)
+            if cut > 0u64 {
+                written = off + hdr_and_font + cut
+                patch_off = off + 8u64
+                patch_len = cut.to_u32()
+                has_patch = true
+            }
+        }
+        break
+    }
+    let copied: u64 = if written < want_copy { written } else { want_copy }
+    if copied > 0u64 {
+        let _c: u64 = copy_bytes_into(src[0u64..copied], mut out)
+    }
+    if has_patch && patch_off < copied {
+        let lb: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut lb, 0u64, patch_len)
+        let b: u64 = 0u64
+        while b < 4u64 && patch_off + b < copied {
+            out[patch_off + b] = lb[b]
+            b += 1u64
+        }
+    }
+    let z: u64 = copied
+    while z < want_copy {
+        out[z] = 0u8
+        z += 1u64
+    }
+}
+
 /// Copies up to `min(out.len(), CLIENT_TEXT_MAX_BYTES)` simulated run bytes for `(source, index)`
 /// into `out` and returns the full stored byte length (`0` when absent or invalid).
 @budget(max_heap_allocs: 0)
@@ -317,8 +384,7 @@ pub fn sim_client_text_read(st: SimState, source: u8, index: u64, mut out: [u8])
     while i < st.client_texts.len() {
         if st.client_texts[i].source == source && st.client_texts[i].index == index {
             let src: [u8] = st.client_texts[i].runs.view_of()
-            let n: u64 = if src.len() < cap { src.len() } else { cap }
-            let _c: u64 = copy_bytes_into(src[0u64..n], mut out)
+            sim_write_client_text_prefix(src, source, cap, mut out)
             let full: u64 = if src.len() > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu64 } else { src.len() }
             return full.to_u32()
         }
@@ -336,11 +402,10 @@ priv fn sim_client_text_clone_prefix(st: SimState, source: u8, index: u64, cap: 
         if st.client_texts[i].source == source && st.client_texts[i].index == index {
             let src: [u8] = st.client_texts[i].runs.view_of()
             let n: u64 = if src.len() < cap { src.len() } else { cap }
-            let tmp: Vec<u8> = Vec.with_capacity<u8>(n)
-            let j: u64 = 0u64
-            while j < n {
-                tmp.push(src[j])
-                j += 1u64
+            let tmp: Vec<u8> = Vec.filled<u8>(n, 0u8)
+            {
+                let dst: [u8] = tmp.view_of_mut()
+                sim_write_client_text_prefix(src, source, n, mut dst)
             }
             let full: u64 = if src.len() > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu64 } else { src.len() }
             return (full.to_u32(), move tmp)
