@@ -1143,6 +1143,37 @@ pub fn rt_mesh_register_from_clot(mut b: HostBridge, asset_hash: u64) -> u32 nee
     mid
 }
 
+priv const PENDING_MESH_ROUTE_SET_MIN_PENDING: u64 = 64u64
+priv const PENDING_MESH_ROUTE_SET_MIN_DRAWS: u64 = 16u64
+
+priv fn rt_pending_mesh_id_set(pending: [marrow.MeshUploadV32], draw_count: u64) -> (bool, Set<u32>) {
+    let ids: Set<u32> = Set.new<u32>()
+    if pending.len() < PENDING_MESH_ROUTE_SET_MIN_PENDING || draw_count < PENDING_MESH_ROUTE_SET_MIN_DRAWS {
+        return (false, move ids)
+    }
+    let i: u64 = 0u64
+    while i < pending.len() {
+        let _ = ids.insert(pending[i].mesh_id)
+        i += 1u64
+    }
+    (true, move ids)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rt_pending_mesh_contains(pending: [marrow.MeshUploadV32], use_set: bool, ids: Set<u32>, mesh_id: u32) -> bool {
+    if use_set {
+        return ids.contains(mesh_id)
+    }
+    let i: u64 = 0u64
+    while i < pending.len() {
+        if pending[i].mesh_id == mesh_id {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
 /// Registers or replaces a raw indexed 32-byte `Vertex32` mesh for `asset_hash` on `HostBridge`
 /// and stages its bytes in `b.pending_mesh_uploads` for the GL thread to drain into `Batch3D`.
 /// Returns a 1-based `mesh_id`, or `0` on invalid dimensions or handle exhaustion.
@@ -1157,6 +1188,7 @@ pub fn rt_mesh_upload_v32(
         return 0u32
     }
     let mesh_id: u32 = marrow.sim_mesh_lookup_by_hash(b.sim, asset_hash)
+    let is_fresh: bool = false
     if mesh_id == 0u32 {
         if b.sim.mesh_hashes.len() >= 0xFFFF_FFFEu64 {
             return 0u32
@@ -1164,6 +1196,7 @@ pub fn rt_mesh_upload_v32(
         b.sim.mesh_hashes.push(asset_hash)
         mesh_id = b.sim.mesh_hashes.len().to_u32()
         let _ = b.sim.mesh_hash_index.insert(asset_hash, mesh_id)
+        is_fresh = true
     }
     let rec: marrow.MeshUploadV32 = marrow.MeshUploadV32 {
         mesh_id
@@ -1172,13 +1205,15 @@ pub fn rt_mesh_upload_v32(
         verts_32b: move verts_32b
         indices: move indices
     }
-    let ui: u64 = 0u64
-    while ui < b.pending_mesh_uploads.len() {
-        if b.pending_mesh_uploads[ui].mesh_id == mesh_id {
-            b.pending_mesh_uploads[ui] = move rec
-            return mesh_id
+    if !is_fresh {
+        let ui: u64 = 0u64
+        while ui < b.pending_mesh_uploads.len() {
+            if b.pending_mesh_uploads[ui].mesh_id == mesh_id {
+                b.pending_mesh_uploads[ui] = move rec
+                return mesh_id
+            }
+            ui += 1u64
         }
-        ui += 1u64
     }
     b.pending_mesh_uploads.push(move rec)
     mesh_id

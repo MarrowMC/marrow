@@ -6653,6 +6653,10 @@ priv fn flush_bridge_outputs(
         let keep_b3d: Vec<marrow.MeshDrawCall> = Vec.new<marrow.MeshDrawCall>()
         let keep_b3d_owners: Vec<u32> = Vec.new<u32>()
         let to_core: Vec<marrow.MeshDrawCall> = Vec.new<marrow.MeshDrawCall>()
+        let (use_pend_set, pend_set): (bool, Set<u32>) = rt_pending_mesh_id_set(
+            b_sl37[0u64].pending_mesh_uploads.view_of(),
+            raw_mesh_draws.len(),
+        )
         let mi: u64 = 0u64
         while mi < raw_mesh_draws.len() {
             let call: marrow.MeshDrawCall = std.mem.replace<marrow.MeshDrawCall>(
@@ -6663,15 +6667,12 @@ priv fn flush_bridge_outputs(
                 },
             )
             let owner: u32 = if mi < raw_mesh_owners.len() { raw_mesh_owners[mi] } else { MESH_DRAW_OWNER_NONE }
-            let is_pending: bool = false
-            let pi_u: u64 = 0u64
-            while pi_u < b_sl37[0u64].pending_mesh_uploads.len() {
-                if b_sl37[0u64].pending_mesh_uploads[pi_u].mesh_id == call.mesh_id {
-                    is_pending = true
-                    break
-                }
-                pi_u += 1u64
-            }
+            let is_pending: bool = rt_pending_mesh_contains(
+                b_sl37[0u64].pending_mesh_uploads.view_of(),
+                use_pend_set,
+                pend_set,
+                call.mesh_id,
+            )
             if is_pending || rt_gl_aux_has_mapped_mesh(call.mesh_id) {
                 keep_b3d.push(move call)
                 keep_b3d_owners.push(owner)

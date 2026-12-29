@@ -1083,3 +1083,54 @@ test "issue_3685_svc_copy_vec_from_slice_and_tex_upload_independence" {
     assert b.pending_tex_uploads[1u64].rgba[0u64] == src[100u64]
     assert b.pending_tex_uploads[1u64].rgba[15u64] == src[115u64]
 }
+
+test "issue_3686_fresh_v32_mesh_append_replace_and_pending_route_set" {
+    let b: HostBridge = HostBridge.new()
+
+    // 1. Register 128 fresh V32 meshes -> sequential IDs 1..=128, exact order and markers.
+    let i: u64 = 0u64
+    while i < 128u64 {
+        let v: Vec<u8> = Vec.filled<u8>(96u64, (i & 0xFFu64).to_u8())
+        let ix: Vec<u32> = Vec.filled<u32>(3u64, 0u32)
+        ix[1u64] = 1u32; ix[2u64] = 2u32
+        let mid: u32 = rt_mesh_upload_v32(mut b, 10_000u64 + i, move v, move ix, 0u32)
+        assert mid == (i + 1u64).to_u32()
+        i += 1u64
+    }
+    assert b.pending_mesh_uploads.len() == 128u64
+    assert b.pending_mesh_uploads[0u64].mesh_id == 1u32 && b.pending_mesh_uploads[0u64].verts_32b[0u64] == 0u8
+    assert b.pending_mesh_uploads[127u64].mesh_id == 128u32 && b.pending_mesh_uploads[127u64].verts_32b[0u64] == 127u8
+
+    // 2. Replacing an existing asset_hash replaces in place without growing pending_mesh_uploads.
+    let rv: Vec<u8> = Vec.filled<u8>(96u64, 0xEEu8)
+    let rix: Vec<u32> = Vec.filled<u32>(6u64, 0u32)
+    let rmid: u32 = rt_mesh_upload_v32(mut b, 10_000u64 + 127u64, move rv, move rix, 0u32)
+    assert rmid == 128u32
+    assert b.pending_mesh_uploads.len() == 128u64
+    assert b.pending_mesh_uploads[127u64].verts_32b[0u64] == 0xEEu8
+    assert b.pending_mesh_uploads[127u64].indices.len() == 6u64
+
+    // 3. Unregister and re-register allocates a fresh ID (129) without colliding.
+    assert rt_mesh_unregister(mut b, 1u32)
+    assert b.pending_mesh_uploads.len() == 127u64
+    let nv: Vec<u8> = Vec.filled<u8>(96u64, 0xDDu8)
+    let nix: Vec<u32> = Vec.filled<u32>(3u64, 0u32)
+    let nmid: u32 = rt_mesh_upload_v32(mut b, 10_000u64, move nv, move nix, 0u32)
+    assert nmid == 129u32 && b.pending_mesh_uploads.len() == 128u64
+
+    // 4. Draw-routing helper: small draw count stays on linear path; large batch builds Set<u32>.
+    let pv: [marrow.MeshUploadV32] = b.pending_mesh_uploads.view_of()
+    let (use_small, set_small): (bool, Set<u32>) = rt_pending_mesh_id_set(pv, 4u64)
+    assert !use_small
+    assert !rt_pending_mesh_contains(pv, use_small, set_small, 1u32)
+    assert rt_pending_mesh_contains(pv, use_small, set_small, 129u32)
+
+    let (use_big, set_big): (bool, Set<u32>) = rt_pending_mesh_id_set(pv, 256u64)
+    assert use_big
+    let q: u32 = 1u32
+    while q <= 130u32 {
+        let want: bool = q >= 2u32 && q <= 129u32
+        assert rt_pending_mesh_contains(pv, use_big, set_big, q) == want
+        q += 1u32
+    }
+}
