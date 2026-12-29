@@ -267,3 +267,31 @@ test "issue_2455_sim_player_absorb_xp_batch_updates_level_progress_and_score" {
         assert WorldRead.player_score(7u32) == 8i32
     }
 }
+
+
+test "issue_2457_sim_player_add_xp_ex_preserves_dying_player_score" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let _ = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    provide { SimHost(s) } {
+        assert WorldWrite.player_add_xp(7u32, 20i32) == 20i32
+        assert WorldRead.player_score(7u32) == 20i32
+        // Living player still deducts score on negative delta with XP_FLAG_NONE.
+        assert WorldWrite.player_add_xp_ex(7u32, -4i32, XP_FLAG_NONE) == 16i32
+        assert WorldRead.player_score(7u32) == 16i32
+
+        // Dying player (PLAYER_FLAG_DEAD + health 0) preserves death-screen score on negative delta.
+        let v: PlayerVitals = player_vitals_empty()
+        v.health = 0.0f32
+        v.flags = PLAYER_FLAG_DEAD
+        sim_set_player_vitals(s, 7u32, .Some(v))
+        assert WorldWrite.player_add_xp_ex(7u32, -16i32, XP_FLAG_NONE) == 0i32
+        assert WorldRead.player_score(7u32) == 16i32
+
+        // Positive delta with XP_FLAG_NONE still adds score; XP_KEEP_SCORE still skips it.
+        assert WorldWrite.player_add_xp_ex(7u32, 5i32, XP_FLAG_NONE) == 5i32
+        assert WorldRead.player_score(7u32) == 21i32
+        assert WorldWrite.player_add_xp_ex(7u32, 4i32, XP_KEEP_SCORE) == 9i32
+        assert WorldRead.player_score(7u32) == 21i32
+    }
+}

@@ -558,11 +558,18 @@ pub fn sim_player_add_xp_ex_locked(mut st: SimState, player_id: u32, delta_point
         let pid_key: u32 = st.players[i].id
         let cur_score: i64 = (st.xp.player_scores.lookup(pid_key) ?? 0i32).to_i64()
         let applied: i64 = clamped.to_i64() - cur_clamped
-        let min_i32: i64 = -2147483648i64
-        let ns0: i64 = cur_score + applied
-        let next_score: i32 = if ns0 < min_i32 { -2147483648i32 } else if ns0 > SIM_I32_MAX_I64 { SIM_I32_MAX } else { ns0.to_i32() }
-        if next_score.to_i64() != cur_score {
-            st.xp.player_scores.insert(pid_key, next_score)
+        let dead_or_dying: bool = st.players[i].hp <= 0.0f32
+            || match sim_player_vitals_locked(st, player_id) {
+                .Some(v) => v.health <= 0.0f32 || (v.flags & PLAYER_FLAG_DEAD) != 0u32,
+                .None => false,
+            }
+        if !(applied < 0i64 && dead_or_dying) {
+            let min_i32: i64 = -2147483648i64
+            let ns0: i64 = cur_score + applied
+            let next_score: i32 = if ns0 < min_i32 { -2147483648i32 } else if ns0 > SIM_I32_MAX_I64 { SIM_I32_MAX } else { ns0.to_i32() }
+            if next_score.to_i64() != cur_score {
+                st.xp.player_scores.insert(pid_key, next_score)
+            }
         }
     }
     tot
