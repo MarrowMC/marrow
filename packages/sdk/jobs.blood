@@ -353,6 +353,8 @@ pub struct SimQueuedJob {
     pub cancelled: bool
     /// Copied input payload bytes.
     pub input: Vec<u8>
+    /// Owning simulated mod slot (`SimState.active_mod_slot` at submission time).
+    pub mod_slot: u16 = 0u16
 }
 
 /// Completed background job stored inside `SimState.jobs`.
@@ -361,6 +363,17 @@ pub struct SimDoneJob {
     pub meta: JobDone
     /// Retained output payload bytes (empty when `meta.out_len == 0`).
     pub output: Vec<u8>
+    /// Owning simulated mod slot (`SimState.active_mod_slot` at submission time).
+    pub mod_slot: u16 = 0u16
+}
+
+@derive(Copy, Eq)
+priv struct SimJobSlotUsage {
+    pub queued: u64
+    pub running: u64
+    pub done: u64
+    pub unclaimed: u64
+    pub bytes: u64
 }
 
 /// Deterministic in-memory background job state embedded in `SimState`.
@@ -371,7 +384,7 @@ pub struct SimJobState {
     pub workers: u32
     /// Next job identifier assigned by `Core.job_submit`.
     pub next_id: u64
-    /// Active in-flight input plus unclaimed output payload bytes.
+    /// Active in-flight input plus unclaimed output payload bytes across all mod slots.
     pub bytes: u64
     /// Simulated per-mod byte budget (defaults to `JOB_MOD_BUDGET_BYTES`).
     pub budget_bytes: u64
@@ -383,6 +396,8 @@ pub struct SimJobState {
     pub done: Vec<SimDoneJob>
     /// Polled jobs with non-empty output payloads awaiting `Core.job_take`.
     pub unclaimed: Vec<SimDoneJob>
+    /// Per-mod-slot queue counts and charged payload bytes keyed by `mod_slot.to_u64()`.
+    priv slot_usage: Map<u64, SimJobSlotUsage>
 }
 
 /// Creates a fresh default `SimJobState` with `enabled: true` and `workers: 2`.
@@ -397,11 +412,35 @@ pub fn sim_job_state_new() -> SimJobState {
         running: []
         done: []
         unclaimed: []
+        slot_usage: Map.new<u64, SimJobSlotUsage>()
     }
 }
 
+priv fn sim_job_sat_sub(a: u64, b: u64) -> u64 {
+    if a >= b { a - b } else { 0u64 }
+}
+
 priv fn sim_job_sub_bytes(mut js: SimJobState, n: u64) {
-    js.bytes = if js.bytes >= n { js.bytes - n } else { 0u64 }
+    js.bytes = sim_job_sat_sub(js.bytes, n)
+}
+
+priv fn sim_job_usage_get(js: SimJobState, mod_slot: u16) -> SimJobSlotUsage {
+    js.slot_usage.lookup(mod_slot.to_u64()) ?? SimJobSlotUsage {
+        queued: 0u64
+        running: 0u64
+        done: 0u64
+        unclaimed: 0u64
+        bytes: 0u64
+    }
+}
+
+priv fn sim_job_usage_set(mut js: SimJobState, mod_slot: u16, u: SimJobSlotUsage) {
+    let k: u64 = mod_slot.to_u64()
+    if u.queued == 0u64 && u.running == 0u64 && u.done == 0u64 && u.unclaimed == 0u64 && u.bytes == 0u64 {
+        let _: Option<SimJobSlotUsage> = js.slot_usage.remove(k)
+    } else {
+        js.slot_usage.insert(k, u)
+    }
 }
 
 priv fn sim_job_copy_slice(src: [u8]) -> Vec<u8> {
@@ -435,7 +474,7 @@ priv fn sim_job_remove_done_ordered(mut v: Vec<SimDoneJob>, idx: u64) -> Option<
     try { .Some(v.pop()?) } catch { std.NotFound { .. } => .None }
 }
 
-priv fn sim_job_submit_in(mut js: SimJobState, kind: u32, priority: u8, flags: u32, input: [u8]) -> u64 {
+priv fn sim_job_submit_in(mut js: SimJobState, mod_slot: u16, kind: u32, priority: u8, flags: u32, input: [u8]) -> u64 {
     if !js.enabled {
         return 0u64
     }
@@ -446,18 +485,25 @@ priv fn sim_job_submit_in(mut js: SimJobState, kind: u32, priority: u8, flags: u
     if in_len > JOB_MAX_IO_BYTES {
         return 0u64
     }
-    if js.queued.len() >= JOB_MAX_QUEUED_PER_MOD.to_u64() {
+    let u: SimJobSlotUsage = sim_job_usage_get(js, mod_slot)
+    if u.queued >= JOB_MAX_QUEUED_PER_MOD.to_u64() {
         return 0u64
     }
-    if js.done.len() + js.unclaimed.len() >= JOB_MAX_RETAINED_PER_MOD.to_u64() {
+    if u.done + u.unclaimed >= JOB_MAX_RETAINED_PER_MOD.to_u64() {
         return 0u64
     }
-    if in_len > js.budget_bytes || js.bytes > js.budget_bytes - in_len {
+    if in_len > js.budget_bytes || u.bytes > js.budget_bytes - in_len {
+        return 0u64
+    }
+    if in_len > JOB_GLOBAL_BUDGET_BYTES || js.bytes > JOB_GLOBAL_BUDGET_BYTES - in_len {
         return 0u64
     }
     let id: u64 = if js.next_id == 0u64 { 1u64 } else { js.next_id }
     js.next_id = id + 1u64
     js.bytes += in_len
+    u.bytes += in_len
+    u.queued += 1u64
+    sim_job_usage_set(mut js, mod_slot, u)
     js.queued.push(SimQueuedJob {
         id: id
         kind: kind
@@ -465,28 +511,81 @@ priv fn sim_job_submit_in(mut js: SimJobState, kind: u32, priority: u8, flags: u
         flags: flags
         cancelled: false
         input: sim_job_copy_slice(input)
+        mod_slot: mod_slot
     })
     id
 }
 
-priv fn sim_job_cancel_in(mut js: SimJobState, id: u64) -> bool {
+priv fn sim_job_cancel_in(mut js: SimJobState, mod_slot: u16, id: u64) -> bool {
     if id == 0u64 {
-        let any: bool = !js.queued.is_empty()
-            || !js.running.is_empty()
-            || !js.done.is_empty()
-            || !js.unclaimed.is_empty()
-        js.queued.clear()
-        js.running.clear()
-        js.done.clear()
-        js.unclaimed.clear()
-        js.bytes = 0u64
+        let any: bool = false
+        let qi: u64 = 0u64
+        while qi < js.queued.len() {
+            if js.queued[qi].mod_slot == mod_slot {
+                if sim_job_remove_queued(mut js.queued, qi) is .Some(j) {
+                    sim_job_sub_bytes(mut js, j.input.len())
+                    any = true
+                }
+            } else {
+                qi += 1u64
+            }
+        }
+        let ri: u64 = 0u64
+        while ri < js.running.len() {
+            if js.running[ri].mod_slot == mod_slot {
+                if sim_job_remove_queued(mut js.running, ri) is .Some(j) {
+                    sim_job_sub_bytes(mut js, j.input.len())
+                    any = true
+                }
+            } else {
+                ri += 1u64
+            }
+        }
+        let write: u64 = 0u64
+        let di: u64 = 0u64
+        let dlen: u64 = js.done.len()
+        while di < dlen {
+            if js.done[di].mod_slot == mod_slot {
+                let olen: u64 = js.done[di].output.len()
+                sim_job_sub_bytes(mut js, olen)
+                any = true
+            } else {
+                if write != di {
+                    js.done.swap(write, di)
+                }
+                write += 1u64
+            }
+            di += 1u64
+        }
+        if write < dlen {
+            js.done.truncate(write)
+        }
+        let ui: u64 = 0u64
+        while ui < js.unclaimed.len() {
+            if js.unclaimed[ui].mod_slot == mod_slot {
+                let rem: Option<SimDoneJob> = try { .Some(js.unclaimed.swap_remove(ui)?) } catch { std.NotFound { .. } => .None }
+                if rem is .Some(d) {
+                    sim_job_sub_bytes(mut js, d.output.len())
+                    any = true
+                }
+            } else {
+                ui += 1u64
+            }
+        }
+        let _: Option<SimJobSlotUsage> = js.slot_usage.remove(mod_slot.to_u64())
         return any
     }
     let qi: u64 = 0u64
     while qi < js.queued.len() {
-        if js.queued[qi].id == id {
+        if js.queued[qi].id == id && js.queued[qi].mod_slot == mod_slot {
             if sim_job_remove_queued(mut js.queued, qi) is .Some(j) {
-                sim_job_sub_bytes(mut js, j.input.len())
+                let ilen: u64 = j.input.len()
+                sim_job_sub_bytes(mut js, ilen)
+                let u: SimJobSlotUsage = sim_job_usage_get(js, mod_slot)
+                u.queued = sim_job_sat_sub(u.queued, 1u64)
+                u.done += 1u64
+                u.bytes = sim_job_sat_sub(u.bytes, ilen)
+                sim_job_usage_set(mut js, mod_slot, u)
                 js.done.push(SimDoneJob {
                     meta: JobDone {
                         id: j.id
@@ -498,6 +597,7 @@ priv fn sim_job_cancel_in(mut js: SimJobState, id: u64) -> bool {
                         elapsed_us: 0u32
                     }
                     output: []
+                    mod_slot: mod_slot
                 })
                 return true
             }
@@ -506,7 +606,7 @@ priv fn sim_job_cancel_in(mut js: SimJobState, id: u64) -> bool {
     }
     let ri: u64 = 0u64
     while ri < js.running.len() {
-        if js.running[ri].id == id {
+        if js.running[ri].id == id && js.running[ri].mod_slot == mod_slot {
             js.running[ri].cancelled = true
             return true
         }
@@ -514,9 +614,14 @@ priv fn sim_job_cancel_in(mut js: SimJobState, id: u64) -> bool {
     }
     let di: u64 = 0u64
     while di < js.done.len() {
-        if js.done[di].meta.id == id {
+        if js.done[di].meta.id == id && js.done[di].mod_slot == mod_slot {
             if sim_job_remove_done_ordered(mut js.done, di) is .Some(d) {
-                sim_job_sub_bytes(mut js, d.output.len())
+                let olen: u64 = d.output.len()
+                sim_job_sub_bytes(mut js, olen)
+                let u: SimJobSlotUsage = sim_job_usage_get(js, mod_slot)
+                u.done = sim_job_sat_sub(u.done, 1u64)
+                u.bytes = sim_job_sat_sub(u.bytes, olen)
+                sim_job_usage_set(mut js, mod_slot, u)
                 return true
             }
         }
@@ -524,10 +629,15 @@ priv fn sim_job_cancel_in(mut js: SimJobState, id: u64) -> bool {
     }
     let ui: u64 = 0u64
     while ui < js.unclaimed.len() {
-        if js.unclaimed[ui].meta.id == id {
+        if js.unclaimed[ui].meta.id == id && js.unclaimed[ui].mod_slot == mod_slot {
             let rem: Option<SimDoneJob> = try { .Some(js.unclaimed.swap_remove(ui)?) } catch { std.NotFound { .. } => .None }
             if rem is .Some(d) {
-                sim_job_sub_bytes(mut js, d.output.len())
+                let olen: u64 = d.output.len()
+                sim_job_sub_bytes(mut js, olen)
+                let u: SimJobSlotUsage = sim_job_usage_get(js, mod_slot)
+                u.unclaimed = sim_job_sat_sub(u.unclaimed, 1u64)
+                u.bytes = sim_job_sat_sub(u.bytes, olen)
+                sim_job_usage_set(mut js, mod_slot, u)
                 return true
             }
         }
@@ -536,29 +646,42 @@ priv fn sim_job_cancel_in(mut js: SimJobState, id: u64) -> bool {
     false
 }
 
-priv fn sim_job_poll_vec(mut js: SimJobState, cap: u64) -> Vec<JobDone> {
+priv fn sim_job_poll_vec(mut js: SimJobState, mod_slot: u16, cap: u64) -> Vec<JobDone> {
     let popped: Vec<JobDone> = []
-    while popped.len() < cap && !js.done.is_empty() {
-        let .Some(d) = sim_job_remove_done_ordered(mut js.done, 0u64) else {
+    let u: SimJobSlotUsage = sim_job_usage_get(js, mod_slot)
+    let di: u64 = 0u64
+    while popped.len() < cap && di < js.done.len() {
+        if js.done[di].mod_slot != mod_slot {
+            di += 1u64
+            continue
+        }
+        let .Some(d) = sim_job_remove_done_ordered(mut js.done, di) else {
             break
         }
         popped.push(d.meta)
+        u.done = sim_job_sat_sub(u.done, 1u64)
         if d.meta.status == JOB_STATUS_OK && d.output.len() > 0u64 {
+            u.unclaimed += 1u64
             js.unclaimed.push(move d)
         } else {
-            sim_job_sub_bytes(mut js, d.output.len())
+            let olen: u64 = d.output.len()
+            sim_job_sub_bytes(mut js, olen)
+            u.bytes = sim_job_sat_sub(u.bytes, olen)
         }
+    }
+    if !popped.is_empty() {
+        sim_job_usage_set(mut js, mod_slot, u)
     }
     popped
 }
 
-priv fn sim_job_take_vec(mut js: SimJobState, id: u64, out_cap: u64) -> (i64, Vec<u8>) {
+priv fn sim_job_take_vec(mut js: SimJobState, mod_slot: u16, id: u64, out_cap: u64) -> (i64, Vec<u8>) {
     if id == 0u64 {
         return (JOB_TAKE_ERR_MISSING, [])
     }
     let ui: u64 = 0u64
     while ui < js.unclaimed.len() {
-        if js.unclaimed[ui].meta.id == id {
+        if js.unclaimed[ui].meta.id == id && js.unclaimed[ui].mod_slot == mod_slot {
             let plen: u64 = js.unclaimed[ui].output.len()
             if out_cap < plen {
                 return (JOB_TAKE_ERR_TOO_SMALL, [])
@@ -566,6 +689,10 @@ priv fn sim_job_take_vec(mut js: SimJobState, id: u64, out_cap: u64) -> (i64, Ve
             let rem: Option<SimDoneJob> = try { .Some(js.unclaimed.swap_remove(ui)?) } catch { std.NotFound { .. } => .None }
             if rem is .Some(d) {
                 sim_job_sub_bytes(mut js, plen)
+                let u: SimJobSlotUsage = sim_job_usage_get(js, mod_slot)
+                u.unclaimed = sim_job_sat_sub(u.unclaimed, 1u64)
+                u.bytes = sim_job_sat_sub(u.bytes, plen)
+                sim_job_usage_set(mut js, mod_slot, u)
                 return (plen.to_i64(), move d.output)
             }
             return (JOB_TAKE_ERR_MISSING, [])
@@ -574,7 +701,11 @@ priv fn sim_job_take_vec(mut js: SimJobState, id: u64, out_cap: u64) -> (i64, Ve
     }
     let di: u64 = 0u64
     while di < js.done.len() {
-        if js.done[di].meta.id == id && js.done[di].meta.status == JOB_STATUS_OK && js.done[di].output.len() > 0u64 {
+        if js.done[di].meta.id == id
+            && js.done[di].mod_slot == mod_slot
+            && js.done[di].meta.status == JOB_STATUS_OK
+            && js.done[di].output.len() > 0u64
+        {
             let plen: u64 = js.done[di].output.len()
             if out_cap < plen {
                 return (JOB_TAKE_ERR_TOO_SMALL, [])
@@ -582,6 +713,9 @@ priv fn sim_job_take_vec(mut js: SimJobState, id: u64, out_cap: u64) -> (i64, Ve
             let buf: Vec<u8> = std.mem.take<Vec<u8>>(mut js.done[di].output)
             js.done[di].meta.out_len = 0u32
             sim_job_sub_bytes(mut js, plen)
+            let u: SimJobSlotUsage = sim_job_usage_get(js, mod_slot)
+            u.bytes = sim_job_sat_sub(u.bytes, plen)
+            sim_job_usage_set(mut js, mod_slot, u)
             return (plen.to_i64(), move buf)
         }
         di += 1u64
@@ -589,13 +723,14 @@ priv fn sim_job_take_vec(mut js: SimJobState, id: u64, out_cap: u64) -> (i64, Ve
     (JOB_TAKE_ERR_MISSING, [])
 }
 
-priv fn sim_job_stats_in(js: SimJobState) -> JobStats {
+priv fn sim_job_stats_in(js: SimJobState, mod_slot: u16) -> JobStats {
+    let u: SimJobSlotUsage = sim_job_usage_get(js, mod_slot)
     JobStats {
         workers: js.workers
-        mod_queued: js.queued.len().to_u32()
-        mod_running: js.running.len().to_u32()
-        mod_done: js.done.len().to_u32()
-        mod_bytes: js.bytes
+        mod_queued: u.queued.to_u32()
+        mod_running: u.running.to_u32()
+        mod_done: u.done.to_u32()
+        mod_bytes: u.bytes
         mod_budget_bytes: js.budget_bytes
     }
 }
@@ -621,6 +756,17 @@ pub fn sim_set_job_budget_bytes(s: std.sync.Shared<std.sync.Mutex<SimState>>, bu
     })
 }
 
+priv fn sim_job_slot_serial_busy(js: SimJobState, mod_slot: u16) -> bool {
+    let ri: u64 = 0u64
+    while ri < js.running.len() {
+        if js.running[ri].mod_slot == mod_slot && (js.running[ri].flags & JOB_FLAG_SERIAL) != 0u32 {
+            return true
+        }
+        ri += 1u64
+    }
+    false
+}
+
 /// Pops the highest-priority (lowest `priority`, then lowest `id`) queued job into `running`
 /// and returns a copy of it for deterministic execution in a test, or `.None` when empty.
 pub fn sim_pop_queued_job(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Option<SimQueuedJob> {
@@ -628,20 +774,13 @@ pub fn sim_pop_queued_job(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Optio
         if st.jobs.queued.is_empty() {
             return .None
         }
-        let serial_busy: bool = false
-        let ri: u64 = 0u64
-        while ri < st.jobs.running.len() {
-            if (st.jobs.running[ri].flags & JOB_FLAG_SERIAL) != 0u32 {
-                serial_busy = true
-                break
-            }
-            ri += 1u64
-        }
         let has_best: bool = false
         let best: u64 = 0u64
         let i: u64 = 0u64
         while i < st.jobs.queued.len() {
-            if !(serial_busy && (st.jobs.queued[i].flags & JOB_FLAG_SERIAL) != 0u32) {
+            let is_serial: bool = (st.jobs.queued[i].flags & JOB_FLAG_SERIAL) != 0u32
+            let blocked: bool = is_serial && sim_job_slot_serial_busy(st.jobs, st.jobs.queued[i].mod_slot)
+            if !blocked {
                 if !has_best {
                     best = i
                     has_best = true
@@ -661,6 +800,10 @@ pub fn sim_pop_queued_job(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Optio
         let .Some(job) = sim_job_remove_queued(mut st.jobs.queued, best) else {
             return .None
         }
+        let u: SimJobSlotUsage = sim_job_usage_get(st.jobs, job.mod_slot)
+        u.queued = sim_job_sat_sub(u.queued, 1u64)
+        u.running += 1u64
+        sim_job_usage_set(mut st.jobs, job.mod_slot, u)
         let copy: SimQueuedJob = job.clone()
         st.jobs.running.push(move job)
         .Some(move copy)
@@ -678,10 +821,12 @@ pub fn sim_complete_job(
 ) -> bool {
     std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
         let found: Option<SimQueuedJob> = .None
+        let was_running: bool = false
         let ri: u64 = 0u64
         while ri < st.jobs.running.len() {
             if st.jobs.running[ri].id == id {
                 found = sim_job_remove_queued(mut st.jobs.running, ri)
+                was_running = true
                 break
             }
             ri += 1u64
@@ -699,29 +844,46 @@ pub fn sim_complete_job(
         let .Some(job) = move found else {
             return false
         }
+        let owner: u16 = job.mod_slot
+        let ilen: u64 = job.input.len()
+        let u: SimJobSlotUsage = sim_job_usage_get(st.jobs, owner)
+        if was_running {
+            u.running = sim_job_sat_sub(u.running, 1u64)
+        } else {
+            u.queued = sim_job_sat_sub(u.queued, 1u64)
+        }
         let final_status: u8 = status
         let out_vec: Vec<u8> = []
         let olen: u64 = output.len()
         if final_status == JOB_STATUS_TRAPPED {
-            sim_job_sub_bytes(mut st.jobs, job.input.len())
+            sim_job_sub_bytes(mut st.jobs, ilen)
+            u.bytes = sim_job_sat_sub(u.bytes, ilen)
         } else if job.cancelled || final_status == JOB_STATUS_CANCELLED {
-            sim_job_sub_bytes(mut st.jobs, job.input.len())
+            sim_job_sub_bytes(mut st.jobs, ilen)
+            u.bytes = sim_job_sat_sub(u.bytes, ilen)
             final_status = JOB_STATUS_CANCELLED
         } else if final_status == JOB_STATUS_OK {
             if olen > JOB_MAX_IO_BYTES
                 || olen > st.jobs.budget_bytes
-                || st.jobs.bytes > st.jobs.budget_bytes - olen
+                || u.bytes > st.jobs.budget_bytes - olen
+                || olen > JOB_GLOBAL_BUDGET_BYTES
+                || st.jobs.bytes > JOB_GLOBAL_BUDGET_BYTES - olen
             {
-                sim_job_sub_bytes(mut st.jobs, job.input.len())
+                sim_job_sub_bytes(mut st.jobs, ilen)
+                u.bytes = sim_job_sat_sub(u.bytes, ilen)
                 final_status = JOB_STATUS_TOO_LARGE
             } else {
                 st.jobs.bytes += olen
-                sim_job_sub_bytes(mut st.jobs, job.input.len())
+                sim_job_sub_bytes(mut st.jobs, ilen)
+                u.bytes = sim_job_sat_sub(u.bytes + olen, ilen)
                 out_vec = sim_job_copy_slice(output)
             }
         } else {
-            sim_job_sub_bytes(mut st.jobs, job.input.len())
+            sim_job_sub_bytes(mut st.jobs, ilen)
+            u.bytes = sim_job_sat_sub(u.bytes, ilen)
         }
+        u.done += 1u64
+        sim_job_usage_set(mut st.jobs, owner, u)
         let out_len_u32: u32 = out_vec.len().to_u32()
         st.jobs.done.push(SimDoneJob {
             meta: JobDone {
@@ -734,6 +896,7 @@ pub fn sim_complete_job(
                 elapsed_us: elapsed_us
             }
             output: move out_vec
+            mod_slot: owner
         })
         true
     })
@@ -752,7 +915,14 @@ pub fn sim_cancel_jobs_by_flags(s: std.sync.Shared<std.sync.Mutex<SimState>>, fl
         while qi < st.jobs.queued.len() {
             if (st.jobs.queued[qi].flags & mask) != 0u32 {
                 if sim_job_remove_queued(mut st.jobs.queued, qi) is .Some(j) {
-                    sim_job_sub_bytes(mut st.jobs, j.input.len())
+                    let ilen: u64 = j.input.len()
+                    let owner: u16 = j.mod_slot
+                    sim_job_sub_bytes(mut st.jobs, ilen)
+                    let u: SimJobSlotUsage = sim_job_usage_get(st.jobs, owner)
+                    u.queued = sim_job_sat_sub(u.queued, 1u64)
+                    u.done += 1u64
+                    u.bytes = sim_job_sat_sub(u.bytes, ilen)
+                    sim_job_usage_set(mut st.jobs, owner, u)
                     st.jobs.done.push(SimDoneJob {
                         meta: JobDone {
                             id: j.id
@@ -764,6 +934,7 @@ pub fn sim_cancel_jobs_by_flags(s: std.sync.Shared<std.sync.Mutex<SimState>>, fl
                             elapsed_us: 0u32
                         }
                         output: []
+                        mod_slot: owner
                     })
                     count += 1u32
                 }
@@ -784,8 +955,13 @@ pub fn sim_cancel_jobs_by_flags(s: std.sync.Shared<std.sync.Mutex<SimState>>, fl
             if (st.jobs.done[di].meta.flags.to_u32() & mask) != 0u32
                 && st.jobs.done[di].meta.status == JOB_STATUS_OK
             {
+                let owner: u16 = st.jobs.done[di].mod_slot
                 let dropped: Vec<u8> = std.mem.take<Vec<u8>>(mut st.jobs.done[di].output)
-                sim_job_sub_bytes(mut st.jobs, dropped.len())
+                let dlen: u64 = dropped.len()
+                sim_job_sub_bytes(mut st.jobs, dlen)
+                let u: SimJobSlotUsage = sim_job_usage_get(st.jobs, owner)
+                u.bytes = sim_job_sat_sub(u.bytes, dlen)
+                sim_job_usage_set(mut st.jobs, owner, u)
                 st.jobs.done[di].meta.out_len = 0u32
                 st.jobs.done[di].meta.status = JOB_STATUS_CANCELLED
                 count += 1u32
@@ -797,7 +973,13 @@ pub fn sim_cancel_jobs_by_flags(s: std.sync.Shared<std.sync.Mutex<SimState>>, fl
             if (st.jobs.unclaimed[ui].meta.flags.to_u32() & mask) != 0u32 {
                 let rem: Option<SimDoneJob> = try { .Some(st.jobs.unclaimed.swap_remove(ui)?) } catch { std.NotFound { .. } => .None }
                 if rem is .Some(d) {
-                    sim_job_sub_bytes(mut st.jobs, d.output.len())
+                    let olen: u64 = d.output.len()
+                    let owner: u16 = d.mod_slot
+                    sim_job_sub_bytes(mut st.jobs, olen)
+                    let u: SimJobSlotUsage = sim_job_usage_get(st.jobs, owner)
+                    u.unclaimed = sim_job_sat_sub(u.unclaimed, 1u64)
+                    u.bytes = sim_job_sat_sub(u.bytes, olen)
+                    sim_job_usage_set(mut st.jobs, owner, u)
                     count += 1u32
                 }
             } else {

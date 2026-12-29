@@ -475,3 +475,98 @@ test "sdk_job_flag_serial_range_assets_and_bmod_layers_592b" {
         }
     }
 }
+
+test "sdk_jobs_simhost_isolates_active_mod_slots" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    provide { SimHost(s) } {
+        // Slot 3 submits and completes a job; slot 4 cannot see, poll, take, or cancel it.
+        sim_set_active_mod_slot(s, 3u16)
+        let id3: u64 = Core.job_submit(10u32, 0u8, 0u32, "pose")
+        assert id3 != 0u64
+        assert sim_complete_job(s, id3, JOB_STATUS_OK, "frame", 8u32)
+
+        sim_set_active_mod_slot(s, 4u16)
+        let st4: JobStats = Core.job_stats()
+        assert st4.mod_queued == 0u32 && st4.mod_running == 0u32 && st4.mod_done == 0u32 && st4.mod_bytes == 0u64
+        let d: [JobDone; 4] = [job_done_empty(); 4]
+        assert Core.job_poll(mut d) == 0u32
+        let buf: [u8; 16] = [0u8; 16]
+        assert Core.job_take(id3, mut buf) == JOB_TAKE_ERR_MISSING
+        assert !Core.job_cancel(id3)
+        assert !Core.job_cancel(0u64)
+
+        // Slot 3 polls (moving payload into unclaimed); slot 4 still cannot take or cancel it.
+        sim_set_active_mod_slot(s, 3u16)
+        assert Core.job_stats().mod_done == 1u32
+        assert Core.job_poll(mut d) == 1u32 && d[0u64].id == id3
+        sim_set_active_mod_slot(s, 4u16)
+        assert Core.job_take(id3, mut buf) == JOB_TAKE_ERR_MISSING
+        assert !Core.job_cancel(id3)
+        assert !Core.job_cancel(0u64)
+
+        sim_set_active_mod_slot(s, 3u16)
+        assert Core.job_take(id3, mut buf) == 5i64
+        assert std.bytes.eq(buf[0u64..5u64], "frame")
+        assert Core.job_stats().mod_bytes == 0u64
+
+        // Interleaved completions and cancel-all in slot 4 preserve slot 3's FIFO order and queue.
+        let a3: u64 = Core.job_submit(1u32, 0u8, 0u32, "a")
+        sim_set_active_mod_slot(s, 4u16)
+        let a4: u64 = Core.job_submit(2u32, 0u8, 0u32, "bb")
+        sim_set_active_mod_slot(s, 3u16)
+        let b3: u64 = Core.job_submit(3u32, 0u8, 0u32, "ccc")
+        let q3: u64 = Core.job_submit(4u32, 0u8, 0u32, "q3")
+        assert sim_complete_job(s, a3, JOB_STATUS_OK, "r1", 1u32)
+        assert sim_complete_job(s, a4, JOB_STATUS_OK, "r4", 1u32)
+        assert sim_complete_job(s, b3, JOB_STATUS_OK, "r2", 1u32)
+
+        sim_set_active_mod_slot(s, 4u16)
+        let q4: u64 = Core.job_submit(5u32, 0u8, 0u32, "q4")
+        assert q4 != 0u64
+        assert Core.job_stats().mod_done == 1u32 && Core.job_stats().mod_queued == 1u32
+        assert Core.job_cancel(0u64)
+        assert !Core.job_cancel(0u64)
+        assert Core.job_stats().mod_done == 0u32 && Core.job_stats().mod_queued == 0u32 && Core.job_stats().mod_bytes == 0u64
+
+        sim_set_active_mod_slot(s, 3u16)
+        let st3: JobStats = Core.job_stats()
+        assert st3.mod_done == 2u32 && st3.mod_queued == 1u32 && st3.mod_bytes == 6u64
+        assert Core.job_poll(mut d) == 2u32
+        assert d[0u64].id == a3 && d[1u64].id == b3
+        assert Core.job_cancel(q3)
+        assert Core.job_cancel(0u64)
+
+        // JOB_FLAG_SERIAL serializes within one slot without blocking another slot's serial job.
+        sim_set_active_mod_slot(s, 3u16)
+        let s3a: u64 = Core.job_submit(10u32, 0u8, JOB_FLAG_SERIAL, "")
+        let s3b: u64 = Core.job_submit(11u32, 0u8, JOB_FLAG_SERIAL, "")
+        sim_set_active_mod_slot(s, 4u16)
+        let s4a: u64 = Core.job_submit(12u32, 0u8, JOB_FLAG_SERIAL, "")
+        let .Some(p1) = sim_pop_queued_job(s) else { assert false; return }
+        assert p1.id == s3a && p1.mod_slot == 3u16
+        let .Some(p2) = sim_pop_queued_job(s) else { assert false; return }
+        assert p2.id == s4a && p2.mod_slot == 4u16
+        assert sim_pop_queued_job(s) is .None
+        assert sim_complete_job(s, s3a, JOB_STATUS_OK, "", 1u32)
+        let .Some(p3) = sim_pop_queued_job(s) else { assert false; return }
+        assert p3.id == s3b && p3.mod_slot == 3u16
+        assert sim_complete_job(s, s4a, JOB_STATUS_OK, "", 1u32)
+        assert sim_complete_job(s, s3b, JOB_STATUS_OK, "", 1u32)
+        assert Core.job_cancel(0u64)
+        sim_set_active_mod_slot(s, 3u16)
+        assert Core.job_cancel(0u64)
+
+        // Per-mod byte budget is tracked independently per slot.
+        sim_set_job_budget_bytes(s, 4u64)
+        sim_set_active_mod_slot(s, 3u16)
+        assert Core.job_submit(1u32, 0u8, 0u32, "1234") != 0u64
+        assert Core.job_submit(1u32, 0u8, 0u32, "5") == 0u64
+        sim_set_active_mod_slot(s, 4u16)
+        assert Core.job_submit(1u32, 0u8, 0u32, "abcd") != 0u64
+        assert Core.job_cancel(0u64)
+        sim_set_active_mod_slot(s, 3u16)
+        assert Core.job_cancel(0u64)
+    }
+}
