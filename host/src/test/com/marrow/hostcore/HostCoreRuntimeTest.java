@@ -13079,6 +13079,57 @@ public final class HostCoreRuntimeTest {
         check(fs.onInboundFrame(6, BulkNetScheduler.encodeHello(0, List.of(new BulkNetScheduler.SubKey(9999L, 0)), 0, 1), ft, false)
             == BulkNetScheduler.InboundResult.REJECTED_LIMIT, "i369: HELLO >4096/peer rejected");
 
+        // #2961: applyTxRecord(MBN1_TX_SEND) validates before copying payload; rejected 4 MiB send
+        // emits one STATUS_PEER_MISSING with original length, and accepted send owns an isolated copy.
+        {
+            BulkNetScheduler s2961 = new BulkNetScheduler(true, BulkNetScheduler.Policy.defaults());
+            int bigLen = BulkNetScheduler.S2C_MAX_MSG_BYTES;
+            byte[] rec = new byte[40 + bigLen];
+            BulkNetScheduler.putLe32(rec, 0, BulkNetScheduler.MBN1_MAGIC);
+            rec[4] = (byte) BulkNetScheduler.MBN1_VERSION;
+            rec[5] = (byte) BulkNetScheduler.MBN1_TX_SEND;
+            rec[6] = (byte) BulkNetScheduler.SIDE_SERVER;
+            BulkNetScheduler.putLe64(rec, 8, 777L);
+            BulkNetScheduler.putLe64(rec, 16, modA);
+            BulkNetScheduler.putLe32(rec, 24, 999);
+            BulkNetScheduler.putLe32(rec, 28, 1);
+            rec[32] = 0;
+            BulkNetScheduler.putLe32(rec, 36, 0);
+            check(s2961.applyTxRecord(rec), "i2961: apply rejected send");
+            List<byte[]> evs = new ArrayList<>();
+            s2961.flushRx(new BulkNetScheduler.RxSink() {
+                @Override public boolean pushControl(byte[] r) {
+                    if ((r[5] & 0xFF) == BulkNetScheduler.MBN1_RX_EVENT) evs.add(r);
+                    return true;
+                }
+                @Override public boolean pushData(byte[] r) { return true; }
+            });
+            checkEq(1, evs.size(), "i2961: one TxDone");
+            checkEq(777L, BulkNetScheduler.le64(evs.get(0), 16), "i2961: id");
+            checkEq(BulkNetScheduler.STATUS_PEER_MISSING, evs.get(0)[33] & 0xFF, "i2961: PEER_MISSING");
+            checkEq(bigLen, BulkNetScheduler.le32(evs.get(0), 36), "i2961: original len");
+
+            // Accepted send copies payload so mutating caller's record afterwards does not affect queued bytes.
+            s2961.onMarrowPeerReady(1, true);
+            check(s2961.onInboundFrame(1, BulkNetScheduler.encodeHello(
+                BulkNetScheduler.HELLO_FLAG_RESET, List.of(new BulkNetScheduler.SubKey(modA, 1)), 0, 1),
+                110_000_000_000L, true) == BulkNetScheduler.InboundResult.ACCEPTED, "i2961: hello");
+            byte[] small = new byte[44];
+            System.arraycopy(rec, 0, small, 0, 40);
+            BulkNetScheduler.putLe64(small, 8, 778L);
+            BulkNetScheduler.putLe32(small, 24, 1);
+            small[40] = 0x11; small[41] = 0x22; small[42] = 0x33; small[43] = 0x44;
+            check(s2961.applyTxRecord(small), "i2961: apply accepted send");
+            small[40] = (byte) 0xFF;
+            byte[] seen = { 0 };
+            BulkNetScheduler.LinkState mem = new BulkNetScheduler.LinkState(true, true, BulkNetScheduler.MEMORY_LOCAL_TICK_BYTES, true);
+            s2961.drainTick(110_000_000_000L, 10.0, pid -> mem, (pid, f) -> {
+                if ((f[5] & 0xFF) == BulkNetScheduler.MBL1_OP_DATA) seen[0] = f[BulkNetScheduler.MBL1_DATA_HDR_BYTES];
+                return true;
+            });
+            checkEq(0x11, seen[0] & 0xFF, "i2961: payload isolated from caller mutation");
+        }
+
         // #2960: Multi-fragment reassembly writes directly into a 32-byte-prefixed MBN1_RX_DATA buffer
         // (1-byte-over-fragment boundary and 3-fragment nonuniform payload, plus replay rejection).
         {

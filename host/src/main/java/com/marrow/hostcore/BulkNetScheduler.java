@@ -1380,33 +1380,51 @@ public final class BulkNetScheduler {
         int flags,
         byte[] data
     ) {
-        if (id == 0L || modIdHash == 0L || data == null) {
+        if (data == null) {
+            return STATUS_OVER_LIMIT;
+        }
+        return enqueueTxSlice(id, modIdHash, peerId, channel, priority, flags, data, 0, data.length, false);
+    }
+
+    private int enqueueTxSlice(
+        long id,
+        long modIdHash,
+        int peerId,
+        int channel,
+        int priority,
+        int flags,
+        byte[] src,
+        int off,
+        int len,
+        boolean copyOnAccept
+    ) {
+        if (id == 0L || modIdHash == 0L || src == null || off < 0 || len < 0 || off > src.length - len) {
             return STATUS_OVER_LIMIT;
         }
         if ((flags & ~BULK_FLAG_VALID_MASK) != 0) {
-            emitTxDone(modIdHash, id, peerId, channel, STATUS_POLICY_DENIED, data.length);
+            emitTxDone(modIdHash, id, peerId, channel, STATUS_POLICY_DENIED, len);
             return STATUS_POLICY_DENIED;
         }
         if (!policy.bulkEnabled || (serverSide && !policy.isModEnabled(modIdHash))) {
-            emitTxDone(modIdHash, id, peerId, channel, STATUS_POLICY_DENIED, data.length);
+            emitTxDone(modIdHash, id, peerId, channel, STATUS_POLICY_DENIED, len);
             return STATUS_POLICY_DENIED;
         }
         int maxMsg = serverSide ? policy.maxS2cBytes : policy.maxC2sBytes;
-        if (data.length > maxMsg) {
-            emitTxDone(modIdHash, id, peerId, channel, STATUS_OVER_LIMIT, data.length);
+        if (len > maxMsg) {
+            emitTxDone(modIdHash, id, peerId, channel, STATUS_OVER_LIMIT, len);
             return STATUS_OVER_LIMIT;
         }
         if (serverSide && peerId == 0) {
-            emitTxDone(modIdHash, id, peerId, channel, STATUS_PEER_MISSING, data.length);
+            emitTxDone(modIdHash, id, peerId, channel, STATUS_PEER_MISSING, len);
             return STATUS_PEER_MISSING;
         }
         if (!serverSide && peerId != SERVER_PEER_ID) {
-            emitTxDone(modIdHash, id, peerId, channel, STATUS_PEER_MISSING, data.length);
+            emitTxDone(modIdHash, id, peerId, channel, STATUS_PEER_MISSING, len);
             return STATUS_PEER_MISSING;
         }
         PeerState p = peers.get(Integer.valueOf(peerId));
         if (p == null || !p.bulkPeer || !p.remoteSubs.contains(new SubKey(modIdHash, channel))) {
-            emitTxDone(modIdHash, id, peerId, channel, STATUS_PEER_MISSING, data.length);
+            emitTxDone(modIdHash, id, peerId, channel, STATUS_PEER_MISSING, len);
             return STATUS_PEER_MISSING;
         }
         if (!p.lastMemoryLocal) {
@@ -1414,20 +1432,21 @@ public final class BulkNetScheduler {
                 ? Math.min(policy.serverBps, policy.effectiveModPlayerBps(modIdHash))
                 : policy.c2sBps;
             if (eff <= 0L) {
-                emitTxDone(modIdHash, id, peerId, channel, STATUS_POLICY_DENIED, data.length);
+                emitTxDone(modIdHash, id, peerId, channel, STATUS_POLICY_DENIED, len);
                 return STATUS_POLICY_DENIED;
             }
         }
-        if (p.queuedBytes + (long) data.length > playerQueueCapBytes
+        if (p.queuedBytes + (long) len > playerQueueCapBytes
             || p.activeStreams >= MAX_QUEUED_STREAMS_PER_PEER) {
-            emitTxDone(modIdHash, id, peerId, channel, STATUS_OVER_LIMIT, data.length);
+            emitTxDone(modIdHash, id, peerId, channel, STATUS_OVER_LIMIT, len);
             return STATUS_OVER_LIMIT;
         }
         Long idKey = Long.valueOf(id);
         if (p.activeTxIds.contains(idKey)) {
-            emitTxDone(modIdHash, id, peerId, channel, STATUS_OVER_LIMIT, data.length);
+            emitTxDone(modIdHash, id, peerId, channel, STATUS_OVER_LIMIT, len);
             return STATUS_OVER_LIMIT;
         }
+        byte[] owned = copyOnAccept ? Arrays.copyOfRange(src, off, off + len) : src;
         Long modKey = Long.valueOf(modIdHash);
         ModTxQueue q = p.modQueues.get(modKey);
         if (q == null) {
@@ -1435,9 +1454,9 @@ public final class BulkNetScheduler {
             p.modQueues.put(modKey, q);
             p.modOrder.add(modKey);
         }
-        q.addUnstarted(new TxStream(id, modIdHash, peerId, channel, priority, flags, nextEnqueueSeq++, data));
+        q.addUnstarted(new TxStream(id, modIdHash, peerId, channel, priority, flags, nextEnqueueSeq++, owned));
         p.activeTxIds.add(idKey);
-        p.queuedBytes += data.length;
+        p.queuedBytes += len;
         p.activeStreams++;
         return STATUS_OK;
     }
@@ -1560,8 +1579,7 @@ public final class BulkNetScheduler {
                 int channel = le32(rec, 28);
                 int priority = rec[32] & 0xFF;
                 int flags = le32(rec, 36);
-                byte[] payload = Arrays.copyOfRange(rec, 40, rec.length);
-                enqueueTx(id, modHash, peerId, channel, priority, flags, payload);
+                enqueueTxSlice(id, modHash, peerId, channel, priority, flags, rec, 40, rec.length - 40, true);
                 return true;
             }
             case MBN1_TX_CANCEL: {
