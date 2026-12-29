@@ -156,3 +156,73 @@ test "detached_container SimHost per-slot namespace, clear_slot, and 256 cap" {
         assert !sim_detached_container_close_locked(mut st, 3u32, 0u64)
     })
 }
+
+test "issue_2443_sim_detached_container_switch_removes_prior_viewer" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let chest_sid: u32 = 42u32
+    let hopper_sid: u32 = 43u32
+    sim_allow_detached_container_state(s, chest_sid, SIM_DETACHED_KIND_CHEST)
+    sim_allow_detached_container_state(s, hopper_sid, SIM_DETACHED_KIND_HOPPER)
+    let _p1 = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let _p2 = sim_add_player(s, 8u32, 0i32, Vec3d { x: 1.0f64, y: 64.0f64, z: 0.0f64 })
+    let pos: [f64; 3] = [1.0f64, 64.0f64, 0.0f64]
+    let nbt0: [u8; 4] = [0x0Au8, 0x00u8, 0x00u8, 0x00u8]
+    let nbt_dirty: [u8; 6] = [0x0Au8, 0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x00u8]
+    let empty: [u8; 0] = []
+
+    provide { SimHost(s) } {
+        // Switching from clean chest A to chest B drops p1 from A while keeping B open.
+        assert WorldWrite.detached_container_open(7u32, 100u64, 0i32, pos, chest_sid, nbt0)
+        // A rejected open must not drop p1 from A.
+        assert !WorldWrite.detached_container_open(7u32, 101u64, 0i32, pos, chest_sid, empty)
+        assert sim_detached_container_viewer_count(s, 0u32, 100u64) == 1u32
+        // Re-opening the same chest keeps p1 counted once.
+        assert WorldWrite.detached_container_open(7u32, 100u64, 0i32, pos, chest_sid, empty)
+        assert sim_detached_container_viewer_count(s, 0u32, 100u64) == 1u32
+
+        assert WorldWrite.detached_container_open(7u32, 101u64, 0i32, pos, chest_sid, nbt0)
+        assert sim_detached_container_viewer_count(s, 0u32, 100u64) == 0u32
+        assert sim_detached_container_viewer_count(s, 0u32, 101u64) == 1u32
+        let buf: [u8; 16] = [0u8; 16]
+        assert WorldWrite.detached_container_poll(100u64, 0i32, pos, mut buf)
+            == .Some(DetachedContainer { open: false, nbt_len: 0u32 })
+        assert WorldWrite.detached_container_poll(100u64, 0i32, pos, mut buf) is .None
+        assert WorldWrite.detached_container_poll(101u64, 0i32, pos, mut buf)
+            == .Some(DetachedContainer { open: true, nbt_len: 0u32 })
+
+        // Dirty chest retains its snapshot for the final poll after the sole viewer switches away.
+        assert sim_edit_detached_container(s, 0u32, 101u64, nbt_dirty)
+        assert WorldWrite.detached_container_open(7u32, 102u64, 0i32, pos, chest_sid, nbt0)
+        assert sim_detached_container_viewer_count(s, 0u32, 101u64) == 0u32
+        let small: [u8; 2] = [0xEEu8; 2]
+        assert WorldWrite.detached_container_poll(101u64, 0i32, pos, mut small)
+            == .Some(DetachedContainer { open: false, nbt_len: 6u32 })
+        assert small[0u64] == 0xEEu8
+        assert WorldWrite.detached_container_poll(101u64, 0i32, pos, mut buf)
+            == .Some(DetachedContainer { open: false, nbt_len: 6u32 })
+        assert buf[1u64] == 0x11u8 && buf[4u64] == 0x44u8
+        assert WorldWrite.detached_container_poll(101u64, 0i32, pos, mut buf) is .None
+
+        // Other viewers on a shared chest stay active when p1 switches to an existing chest.
+        assert WorldWrite.detached_container_open(8u32, 102u64, 0i32, pos, chest_sid, empty)
+        assert sim_detached_container_viewer_count(s, 0u32, 102u64) == 2u32
+        assert WorldWrite.detached_container_open(7u32, 103u64, 0i32, pos, hopper_sid, nbt0)
+        assert sim_detached_container_viewer_count(s, 0u32, 102u64) == 1u32
+        assert sim_detached_container_viewer_count(s, 0u32, 103u64) == 1u32
+        // Mismatched kind on existing entry 102 fails and leaves p1 viewing 103.
+        assert !WorldWrite.detached_container_open(7u32, 102u64, 0i32, pos, hopper_sid, empty)
+        assert sim_detached_container_viewer_count(s, 0u32, 103u64) == 1u32
+        // Joining existing entry 102 drops p1 from 103.
+        assert WorldWrite.detached_container_open(7u32, 102u64, 0i32, pos, chest_sid, empty)
+        assert sim_detached_container_viewer_count(s, 0u32, 102u64) == 2u32
+        assert sim_detached_container_viewer_count(s, 0u32, 103u64) == 0u32
+    }
+
+    // Switching across different owner_slots also drops the player from the prior slot's entry.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_detached_container_open_locked(mut st, 2u32, 7u32, 102u64, 0i32, pos, chest_sid, nbt0)
+    })
+    assert sim_detached_container_viewer_count(s, 0u32, 102u64) == 1u32
+    assert sim_detached_container_viewer_count(s, 2u32, 102u64) == 1u32
+}

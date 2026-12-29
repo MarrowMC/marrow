@@ -383,6 +383,37 @@ pub fn sim_detached_container_clear_slot_locked(mut dc: SimDetachedContainerStat
     removed
 }
 
+// Removes `player_id` from every detached container entry other than `(keep_slot, keep_id)`,
+// mirroring `Mc264DetachedContainers.pruneInvalidViewers` when a player's `containerMenu` is
+// replaced. Keeps the entries themselves alive so a subsequent `poll` observes `open: false`
+// (and can still read any pending dirty NBT snapshot) before retiring them.
+@budget(max_heap_allocs: 0)
+priv fn dc_remove_viewer_except_locked(
+    mut dc: SimDetachedContainerState,
+    player_id: u32,
+    keep_slot: u32,
+    keep_id: u64,
+) {
+    let ei: u64 = 0u64
+    while ei < dc.entries.len() {
+        if dc.entries[ei].owner_slot != keep_slot || dc.entries[ei].id != keep_id {
+            let vi: u64 = 0u64
+            while vi < dc.entries[ei].viewers.len() {
+                if dc.entries[ei].viewers[vi] == player_id {
+                    let last: u64 = dc.entries[ei].viewers.len() - 1u64
+                    if vi != last {
+                        dc.entries[ei].viewers[vi] = dc.entries[ei].viewers[last]
+                    }
+                    let _: Option<u32> = try { .Some(dc.entries[ei].viewers.pop()?) } catch { std.NotFound { .. } => .None }
+                } else {
+                    vi += 1u64
+                }
+            }
+        }
+        ei += 1u64
+    }
+}
+
 /// Locked `SimState` implementation of `WorldWrite.detached_container_open`.
 pub fn sim_detached_container_open_locked(
     mut st: SimState,
@@ -436,6 +467,7 @@ pub fn sim_detached_container_open_locked(
         if !already {
             st.detached_containers.entries[idx].viewers.push(player_id)
         }
+        dc_remove_viewer_except_locked(mut st.detached_containers, player_id, owner_slot, id)
         return true
     }
     if nbt.is_empty() || st.detached_containers.unrolled_loot_states.contains(state_id) {
@@ -446,6 +478,7 @@ pub fn sim_detached_container_open_locked(
     {
         return false
     }
+    dc_remove_viewer_except_locked(mut st.detached_containers, player_id, owner_slot, id)
     let viewers: Vec<u32> = Vec.with_capacity<u32>(1u64)
     viewers.push(player_id)
     st.detached_containers.entries.push(SimDetachedContainerEntry {
