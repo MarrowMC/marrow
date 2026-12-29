@@ -1829,6 +1829,8 @@ pub struct SimState {
     pub sent: Vec<SentPacket>
     /// Queued inbound packets `(channel, sender_id, payload)` read via `Host.recv`.
     pub inbox: Vec<(u64, u32, Vec<u8>)>
+    /// Head cursor of the first unconsumed entry in `inbox` (compacted in place; reset to `0` when empty).
+    priv inbox_head: u64
     /// Monotonic pop counter bumped whenever a frame is removed from `inbox` (invalidates prior `NetPeekMeta.seq`).
     pub inbox_pop_gen: u64
     /// Next non-zero `PlayerOpenMenu.session_gen` assigned by `SimHost` (`1..=0x7FFF_FFFF`).
@@ -2940,6 +2942,7 @@ pub fn SimState.new() -> SimState {
         commands: Vec.new<str>()
         sent: Vec.new<SentPacket>()
         inbox: Vec.new<(u64, u32, Vec<u8>)>()
+        inbox_head: 0u64
         inbox_pop_gen: 0u64
         next_open_menu_gen: 1u32
         loopback: false
@@ -4662,37 +4665,63 @@ priv fn send_packet_locked(mut st: SimState, target: PacketTarget, channel: u64,
     let copy: Vec<u8> = copy_slice_to_vec(payload)
     st.sent.push(SentPacket { target, channel, sender_id: 0u32, payload: move copy })
     if st.loopback {
+        if st.inbox_head > st.inbox.len() {
+            st.inbox_head = 0u64
+        }
         let echo: Vec<u8> = copy_slice_to_vec(payload)
         st.inbox.push((channel, 0u32, move echo))
     }
     true
 }
 
+priv const SIM_INBOX_COMPACT_MIN: u64 = 64u64
+
+@budget(max_heap_allocs: 0)
+priv fn sim_inbox_head_of(st: SimState) -> u64 {
+    if st.inbox_head <= st.inbox.len() { st.inbox_head } else { 0u64 }
+}
+
 priv fn sim_inbox_remove_at_locked(mut st: SimState, found: u64) -> Option<(u32, Vec<u8>)> {
     let n: u64 = st.inbox.len()
-    if found >= n {
+    let head: u64 = sim_inbox_head_of(st)
+    st.inbox_head = head
+    if found < head || found >= n {
         return .None
     }
-    let old: Vec<(u64, u32, Vec<u8>)> = std.mem.replace(mut st.inbox, Vec.with_capacity<(u64, u32, Vec<u8>)>(n - 1u64))
-    let rev: Vec<(u64, u32, Vec<u8>)> = Vec.with_capacity<(u64, u32, Vec<u8>)>(n)
-    let hit: Option<(u32, Vec<u8>)> = .None
-    let idx: u64 = n
-    while idx > 0u64 {
-        idx -= 1u64
-        let item_opt: Option<(u64, u32, Vec<u8>)> = try { .Some(old.pop()?) } catch { std.NotFound { .. } => .None }
-        if item_opt is .Some(pkt) {
-            if idx == found {
-                hit = .Some((pkt.1, move pkt.2))
-            } else {
-                rev.push(move pkt)
-            }
+    let hit: Option<(u32, Vec<u8>)> = if found == head {
+        let pkt: (u64, u32, Vec<u8>) = std.mem.replace<(u64, u32, Vec<u8>)>(
+            mut st.inbox[head],
+            (0u64, 0u32, Vec.new<u8>()),
+        )
+        st.inbox_head = head + 1u64
+        .Some((pkt.1, move pkt.2))
+    } else {
+        let item_opt: Option<(u64, u32, Vec<u8>)> = try { .Some(st.inbox.remove(found)?) } catch { std.NotFound { .. } => .None }
+        match move item_opt {
+            .Some(pkt) => .Some((pkt.1, move pkt.2)),
+            .None => .None,
         }
     }
-    while rev.len() > 0u64 {
-        let item_opt: Option<(u64, u32, Vec<u8>)> = try { .Some(rev.pop()?) } catch { std.NotFound { .. } => .None }
-        if item_opt is .Some(pkt) {
-            st.inbox.push(move pkt)
+    let cur_len: u64 = st.inbox.len()
+    if st.inbox_head >= cur_len {
+        st.inbox.clear()
+        st.inbox_head = 0u64
+    } else if st.inbox_head >= SIM_INBOX_COMPACT_MIN && st.inbox_head * 2u64 >= cur_len {
+        let h: u64 = st.inbox_head
+        let rem: u64 = cur_len - h
+        let k: u64 = 0u64
+        while k < rem {
+            let mv: (u64, u32, Vec<u8>) = std.mem.replace<(u64, u32, Vec<u8>)>(
+                mut st.inbox[h + k],
+                (0u64, 0u32, Vec.new<u8>()),
+            )
+            st.inbox[k] = move mv
+            k += 1u64
         }
+        while st.inbox.len() > rem {
+            let _ = try { let _d = st.inbox.pop()?; true } catch { std.NotFound { .. } => false }
+        }
+        st.inbox_head = 0u64
     }
     if hit.is_some() {
         st.inbox_pop_gen = if st.inbox_pop_gen == std.u64.MAX { 0u64 } else { st.inbox_pop_gen + 1u64 }
@@ -4703,7 +4732,7 @@ priv fn sim_inbox_remove_at_locked(mut st: SimState, found: u64) -> Option<(u32,
 priv fn sim_recv_locked(mut st: SimState, channel: u64) -> Option<(u32, Vec<u8>)> {
     let n: u64 = st.inbox.len()
     let found: u64 = n
-    let i: u64 = 0u64
+    let i: u64 = sim_inbox_head_of(st)
     while i < n {
         if st.inbox[i].0 == channel {
             found = i
@@ -4916,6 +4945,9 @@ pub fn sim_set_slot_action(s: std.sync.Shared<std.sync.Mutex<SimState>>, id: str
 pub fn sim_push_packet(s: std.sync.Shared<std.sync.Mutex<SimState>>, channel: u64, sender_id: u32, payload: [u8]) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         let copy: Vec<u8> = copy_slice_to_vec(payload)
+        if st.inbox_head > st.inbox.len() {
+            st.inbox_head = 0u64
+        }
         st.inbox.push((channel, sender_id, move copy))
     })
 }

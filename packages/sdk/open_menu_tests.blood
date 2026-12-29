@@ -334,3 +334,101 @@ test "issue_677_bmod_layers_wire_and_zero_alloc" {
         }
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn om_drain_inbox_zero_alloc(channel: u64, count: u32) needs { Net } {
+    let out: [u8; 4] = [0u8; 4]
+    let i: u32 = 0u32
+    while i < count {
+        let .Some((sender, len)) = Net.recv(channel, mut out) else {
+            assert false
+            return
+        }
+        assert sender == i + 1u32 && len == 4u64
+        assert out[0u64] == (i & 0xFFu32).to_u8() && out[3u64] == 0xAAu8
+        i += 1u32
+    }
+    assert Net.recv(channel, mut out) is .None
+}
+
+test "issue_2465_sim_inbox_head_cursor_fifo_compaction_and_zero_alloc" {
+    let s = sim_new()
+    defer sim_close(move s)
+
+    // 1. Drain 1,024 head-aligned packets with zero heap allocations (exercises in-place compaction).
+    let n: u32 = 1024u32
+    let i: u32 = 0u32
+    while i < n {
+        sim_push_packet(s, 71u64, i + 1u32, [(i & 0xFFu32).to_u8(), 2u8, 3u8, 0xAAu8])
+        i += 1u32
+    }
+    provide { SimHost(s) } {
+        om_drain_inbox_zero_alloc(71u64, n)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.inbox.is_empty()
+        assert st.inbox_head == 0u64
+    })
+
+    // 2. Cross-channel FIFO, compaction boundary, and stale peek_at / recv_seq tokens.
+    let j: u32 = 0u32
+    while j < 80u32 {
+        sim_push_packet(s, 10u64, 100u32 + j, [j.to_u8()])
+        j += 1u32
+    }
+    sim_push_packet(s, 20u64, 501u32, [0xB1u8])
+    sim_push_packet(s, 20u64, 502u32, [0xB2u8])
+    sim_push_packet(s, 10u64, 999u32, [0xEEu8])
+
+    provide { SimHost(s) } {
+        let out: [u8; 4] = [0u8; 4]
+        // Peek channel 20 before draining channel 10 past the 64-entry compaction threshold.
+        let .Some(m0) = Net.peek_at(20u64, 0u32, mut out) else { assert false; return }
+        assert m0.sender_id == 501u32 && out[0u64] == 0xB1u8
+
+        let k: u32 = 0u32
+        while k < 70u32 {
+            let .Some((sid, ln)) = Net.recv(10u64, mut out) else { assert false; return }
+            assert sid == 100u32 + k && ln == 1u64 && out[0u64] == k.to_u8()
+            k += 1u32
+        }
+        // Prior peek token is stale after pops and compaction.
+        assert Net.recv_seq(20u64, m0.seq, mut out) is .None
+
+        // Fresh peek_at + out-of-order recv_seq on second channel-20 packet works cleanly.
+        let .Some(m1) = Net.peek_at(20u64, 1u32, mut out) else { assert false; return }
+        assert m1.sender_id == 502u32 && out[0u64] == 0xB2u8
+        let .Some((s2, l2)) = Net.recv_seq(20u64, m1.seq, mut out) else { assert false; return }
+        assert s2 == 502u32 && l2 == 1u64 && out[0u64] == 0xB2u8
+        assert Net.recv_seq(20u64, m1.seq, mut out) is .None
+
+        // Remaining channel-20 and channel-10 frames preserve FIFO order.
+        let .Some((s1, _)) = Net.recv(20u64, mut out) else { assert false; return }
+        assert s1 == 501u32 && out[0u64] == 0xB1u8
+        while k < 80u32 {
+            let .Some((sid, _)) = Net.recv(10u64, mut out) else { assert false; return }
+            assert sid == 100u32 + k
+            k += 1u32
+        }
+        let .Some((slast, _)) = Net.recv(10u64, mut out) else { assert false; return }
+        assert slast == 999u32 && out[0u64] == 0xEEu8
+    }
+
+    // 3. Direct st.inbox.clear() while inbox_head > 0 stays safe on subsequent push/recv.
+    sim_push_packet(s, 30u64, 1u32, [1u8])
+    sim_push_packet(s, 30u64, 2u32, [2u8])
+    provide { SimHost(s) } {
+        let out: [u8; 4] = [0u8; 4]
+        assert Net.recv(30u64, mut out) is .Some(_)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.inbox_head == 1u64
+        st.inbox.clear()
+    })
+    sim_push_packet(s, 30u64, 9u32, [9u8])
+    provide { SimHost(s) } {
+        let out: [u8; 4] = [0u8; 4]
+        let .Some((sid, ln)) = Net.recv(30u64, mut out) else { assert false; return }
+        assert sid == 9u32 && ln == 1u64 && out[0u64] == 9u8
+    }
+}

@@ -436,7 +436,7 @@ pub fn sim_peek_at_locked(st: SimState, channel: u64, index: u32, mut out: [u8])
         return .None
     }
     let seen: u32 = 0u32
-    let i: u64 = 0u64
+    let i: u64 = sim_inbox_head_of(st)
     let n: u64 = st.inbox.len()
     while i < n {
         if st.inbox[i].0 == channel {
@@ -466,7 +466,7 @@ priv fn sim_peek_at_vec_locked(st: SimState, channel: u64, index: u32, max_bytes
         return .None
     }
     let seen: u32 = 0u32
-    let i: u64 = 0u64
+    let i: u64 = sim_inbox_head_of(st)
     let n: u64 = st.inbox.len()
     while i < n {
         if st.inbox[i].0 == channel {
@@ -500,7 +500,8 @@ pub fn sim_recv_seq_locked(mut st: SimState, channel: u64, seq: u64) -> Option<(
         return .None
     }
     let idx: u64 = seq & NET_PEEK_SEQ_OFF_MASK
-    if idx >= st.inbox.len() {
+    let head: u64 = sim_inbox_head_of(st)
+    if idx < head || idx >= st.inbox.len() {
         return .None
     }
     if net_pack_peek_seq(0u8, st.inbox_pop_gen, idx) != seq {
