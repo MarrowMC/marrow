@@ -1310,11 +1310,35 @@ pub fn sim_set_chunk_structure_refs(
     cz: i32,
     hashes: [u64],
 ) {
-    let copy: Vec<u64> = Vec.with_capacity<u64>(hashes.len())
+    // Canonicalize once (unsigned ascending sort + dedup) to match Mc264StagedChunkGen.syncChunkStructureRefs.
+    let sorted: Vec<u64> = Vec.with_capacity<u64>(hashes.len())
     let k: u64 = 0u64
     while k < hashes.len() {
-        copy.push(hashes[k])
+        sorted.push(hashes[k])
         k += 1u64
+    }
+    let gap: u64 = sorted.len() / 2u64
+    while gap > 0u64 {
+        let si: u64 = gap
+        while si < sorted.len() {
+            let v: u64 = sorted[si]
+            let sj: u64 = si
+            while sj >= gap && sorted[sj - gap] > v {
+                sorted[sj] = sorted[sj - gap]
+                sj -= gap
+            }
+            sorted[sj] = v
+            si += 1u64
+        }
+        gap /= 2u64
+    }
+    let copy: Vec<u64> = Vec.with_capacity<u64>(sorted.len())
+    let di: u64 = 0u64
+    while di < sorted.len() {
+        if di == 0u64 || sorted[di] != sorted[di - 1u64] {
+            copy.push(sorted[di])
+        }
+        di += 1u64
     }
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
         let i: u64 = 0u64

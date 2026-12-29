@@ -1874,3 +1874,25 @@ test "issue_2571_sim_initial_world_spawn_staged_until_hook_returns" {
         assert still.x == 12i32
     }
 }
+test "issue_2572_sim_chunk_structure_refs_sorts_unsigned_and_dedups_before_cap" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, -1i32, 3i32, true)
+    let high: u64 = 0x8000_0000_0000_0001u64
+    sim_set_chunk_structure_refs(s, 0i32, -1i32, 3i32, [high, high, 9u64, 4u64, 4u64])
+    provide { SimHost(s) } {
+        let out: [u64; 6] = [17u64; 6]
+        assert WorldRead.chunk_structure_refs(0i32, -1i32, 3i32, mut out) == 3u32
+        assert out == [4u64, 9u64, high, 17u64, 17u64, 17u64]
+
+        let prefix: [u64; 2] = [0u64; 2]
+        assert WorldRead.chunk_structure_refs(0i32, -1i32, 3i32, mut prefix) == 2u32
+        assert prefix == [4u64, 9u64]
+
+        // Replacement also canonicalizes (including 0 and u64::MAX).
+        sim_set_chunk_structure_refs(s, 0i32, -1i32, 3i32, [std.u64.MAX, 0u64, std.u64.MAX, high, 0u64])
+        let out2: [u64; 4] = [99u64; 4]
+        assert WorldRead.chunk_structure_refs(0i32, -1i32, 3i32, mut out2) == 3u32
+        assert out2 == [0u64, high, std.u64.MAX, 99u64]
+    }
+}
