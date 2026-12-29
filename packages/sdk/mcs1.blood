@@ -1850,6 +1850,24 @@ priv fn sim_purge_expired_chunk_tickets_locked(mut st: SimState, now: u64) {
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn sim_is_known_dim_locked(st: SimState, dim: i32) -> bool {
+    if sim_world_spawn_y_bounds_locked(st, dim) is .Some(_) {
+        return true
+    }
+    let i: u64 = 0u64
+    while i < st.dim_names.len() {
+        if st.dim_names[i].dim == dim {
+            return true
+        }
+        if st.dim_names[i].dim > dim {
+            break
+        }
+        i += 1u64
+    }
+    false
+}
+
 priv fn sim_apply_chunk_ticket_with_events_locked(
     mut st: SimState,
     dim: i32,
@@ -1909,6 +1927,9 @@ priv fn sim_apply_chunk_ticket_with_events_locked(
             }
         }
         return ok
+    }
+    if !sim_is_known_dim_locked(st, dim) {
+        return false
     }
     // Stack bitset covers up to radius 16 ((2*16+1)^2 = 1089 <= 1152 bits) with zero heap allocs
     // so renewals and capacity rejections stay strictly @budget(max_heap_allocs: 0).
