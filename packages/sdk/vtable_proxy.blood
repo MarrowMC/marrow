@@ -17888,6 +17888,7 @@ pub fn sim_set_paused(s: std.sync.Shared<std.sync.Mutex<SimState>>, paused: bool
             }
             st.hud_bars = .Some(nb)
         }
+        sim_client_media_set_paused_locked(mut st.client_media, paused)
     })
 }
 

@@ -1580,3 +1580,41 @@ test "issue_2127_sim_sound_voice_8192_indexed_ops_and_zero_alloc_update" {
     )
     assert sim_client_voice_state_locked(cm, 300u32, 5u64) == VOICE_PLAYING
 }
+
+test "issue_2449_sim_set_paused_stops_looping_and_spatial_voices" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let pos: Vec3d = Vec3d { x: -2.0f64, y: 64.0f64, z: 5.0f64 }
+    provide { SimHost(s) } {
+        // 1: 3D loop, 2: 3D one-shot, 3: 2D loop, 4: 2D one-shot (survives pause).
+        assert Ui.play_client_sound_voice(10u64, 1u64, SOUND_SOURCE_BLOCKS, 1.0f32, 1.0f32, SOUND_LOOP, pos)
+        assert Ui.play_client_sound_voice(11u64, 2u64, SOUND_SOURCE_BLOCKS, 1.0f32, 1.0f32, 0u16, pos)
+        assert Ui.play_client_sound_voice(12u64, 3u64, SOUND_SOURCE_UI, 1.0f32, 1.0f32, SOUND_LOOP | SOUND_UI_2D, pos)
+        assert Ui.play_client_sound_voice(13u64, 4u64, SOUND_SOURCE_UI, 1.0f32, 1.0f32, SOUND_UI_2D, pos)
+
+        sim_set_paused(s, true)
+        assert (Gpu.camera_state().flags & CAMERA_FLAG_PAUSED) != 0u32
+        assert Ui.client_voice_state(1u64) == VOICE_NONE
+        assert Ui.client_voice_state(2u64) == VOICE_NONE
+        assert Ui.client_voice_state(3u64) == VOICE_NONE
+        assert Ui.client_voice_state(4u64) == VOICE_PLAYING
+
+        // While paused: reject new 3D and looping voices; allow non-looping 2D UI voice.
+        assert !Ui.play_client_sound_voice(14u64, 5u64, SOUND_SOURCE_BLOCKS, 1.0f32, 1.0f32, 0u16, pos)
+        assert !Ui.play_client_sound_voice(15u64, 6u64, SOUND_SOURCE_UI, 1.0f32, 1.0f32, SOUND_LOOP | SOUND_UI_2D, pos)
+        assert Ui.play_client_sound_voice(16u64, 7u64, SOUND_SOURCE_UI, 1.0f32, 1.0f32, SOUND_UI_2D, pos)
+        assert Ui.client_voice_state(5u64) == VOICE_NONE
+        assert Ui.client_voice_state(6u64) == VOICE_NONE
+        assert Ui.client_voice_state(7u64) == VOICE_PLAYING
+
+        // Unpausing does not resurrect stopped voices, and permits fresh 3D/looping playback.
+        sim_set_paused(s, false)
+        assert (Gpu.camera_state().flags & CAMERA_FLAG_PAUSED) == 0u32
+        assert Ui.client_voice_state(1u64) == VOICE_NONE
+        assert Ui.client_voice_state(2u64) == VOICE_NONE
+        assert Ui.client_voice_state(3u64) == VOICE_NONE
+        assert Ui.client_voice_state(4u64) == VOICE_PLAYING
+        assert Ui.play_client_sound_voice(17u64, 8u64, SOUND_SOURCE_BLOCKS, 1.0f32, 1.0f32, SOUND_LOOP, pos)
+        assert Ui.client_voice_state(8u64) == VOICE_PLAYING
+    }
+}

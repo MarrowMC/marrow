@@ -1022,6 +1022,22 @@ priv fn cm_voice_remove_slot(mut cm: SimClientMediaState, slot: u32) {
     }
 }
 
+/// Synchronizes `cm.paused` and, when pausing, stops all looping and 3D (non-`SOUND_UI_2D`)
+/// client voices through the indexed removal path (matching `Mc264ClientVoices.tickVoices`).
+pub fn sim_client_media_set_paused_locked(mut cm: SimClientMediaState, paused: bool) {
+    cm.paused = paused
+    if !paused { return }
+    cm_voice_sync(mut cm)
+    let i: u64 = 0u64
+    while i < cm.voices.len() {
+        if cm.voices[i].looping || !cm.voices[i].ui_2d {
+            cm_voice_remove_at(mut cm, i)
+        } else {
+            i += 1u64
+        }
+    }
+}
+
 /// Applies `Ui.play_client_sound_voice` into `cm` (and appends to `sounds` log) for `slot`.
 pub fn sim_play_client_sound_voice_locked(
     mut cm: SimClientMediaState,
