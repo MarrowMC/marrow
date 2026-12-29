@@ -111,32 +111,44 @@ priv fn wsave_next_seq(mut blobs: WorldSaveBlobs) -> u64 {
     blobs.next_write_seq
 }
 
+/// High bit packed into `WorldSaveBlobs.owner_index` values when 2+ slots bind the same `mod_id`.
+priv const WSAVE_OWNER_DUP_BIT: u32 = 0x8000_0000u32
+priv const WSAVE_OWNER_SLOT_MASK: u32 = 0x7FFF_FFFFu32
+
 @budget(max_heap_allocs: 0)
-priv fn wsave_scan_find_slot(blobs: WorldSaveBlobs, mod_id: str) -> Option<u32> {
+priv fn wsave_scan_find_slot_packed(blobs: WorldSaveBlobs, mod_id: str) -> Option<u32> {
     let limit: u64 = wsave_slot_limit(blobs)
-    let best: Option<u32> = .None
+    let best: u32 = 0u32
     let best_seq: u64 = 0u64
+    let hits: u32 = 0u32
     let i: u64 = 0u64
     while i < limit {
         if blobs.mod_ids[i] == mod_id {
             let seq: u64 = wsave_get_slot_seq(blobs, i)
-            if best.is_none() || seq > best_seq {
-                best = .Some(i.to_u32())
+            if hits == 0u32 || seq > best_seq {
+                best = i.to_u32()
                 best_seq = seq
             }
+            hits += 1u32
         }
         i += 1u64
     }
-    best
+    if hits == 0u32 {
+        .None
+    } else if hits > 1u32 {
+        .Some(best | WSAVE_OWNER_DUP_BIT)
+    } else {
+        .Some(best)
+    }
 }
 
 priv fn wsave_owner_index_recompute(mut blobs: WorldSaveBlobs, mod_id: str) {
     if mod_id.len() == 0u64 {
         return
     }
-    match wsave_scan_find_slot(blobs, mod_id) {
-        .Some(win) => {
-            blobs.owner_index.insert_str_view(mod_id, win)
+    match wsave_scan_find_slot_packed(blobs, mod_id) {
+        .Some(packed) => {
+            blobs.owner_index.insert_str_view(mod_id, packed)
         },
         .None => {
             let _rm: Option<u32> = blobs.owner_index.remove(mod_id)
@@ -150,16 +162,22 @@ priv fn wsave_owner_index_note(mut blobs: WorldSaveBlobs, idx: u64, seq: u64) {
         return
     }
     let existing: Option<u32> = blobs.owner_index.lookup_str(blobs.mod_ids[idx])
-    if existing is .Some(cur) {
-        let cur_u: u64 = cur.to_u64()
+    if existing is .Some(packed) {
+        let cur_u: u64 = (packed & WSAVE_OWNER_SLOT_MASK).to_u64()
         if cur_u == idx {
             return
         }
         if cur_u < limit && blobs.mod_ids[cur_u] == blobs.mod_ids[idx] {
             let cur_seq: u64 = wsave_get_slot_seq(blobs, cur_u)
-            if seq > cur_seq || (seq == cur_seq && idx < cur_u) {
+            let win: u32 = if seq > cur_seq || (seq == cur_seq && idx < cur_u) {
+                idx.to_u32()
+            } else {
+                cur_u.to_u32()
+            }
+            let next_packed: u32 = win | WSAVE_OWNER_DUP_BIT
+            if next_packed != packed {
                 let key: str = blobs.mod_ids[idx].clone()
-                blobs.owner_index.insert(move key, idx.to_u32())
+                blobs.owner_index.insert(move key, next_packed)
             }
             return
         }
@@ -299,8 +317,14 @@ priv fn wsave_reset_slot(mut blobs: WorldSaveBlobs, idx: u64) {
         blobs.key_write_seqs[idx].clear()
     }
     if old_id.len() > 0u64 {
-        if blobs.owner_index.lookup_str(old_id) is .Some(cur) && cur.to_u64() == idx {
-            wsave_owner_index_recompute(mut blobs, old_id)
+        if blobs.owner_index.lookup_str(old_id) is .Some(packed) {
+            let has_dup: bool = (packed & WSAVE_OWNER_DUP_BIT) != 0u32
+            let cur_u: u64 = (packed & WSAVE_OWNER_SLOT_MASK).to_u64()
+            if has_dup {
+                wsave_owner_index_recompute(mut blobs, old_id)
+            } else if cur_u == idx {
+                let _rm: Option<u32> = blobs.owner_index.remove(old_id)
+            }
         }
     }
 }
@@ -1903,11 +1927,24 @@ priv fn wsave_slot_limit(blobs: WorldSaveBlobs) -> u64 {
     if n < max_n { n } else { max_n }
 }
 
+@budget(max_heap_allocs: 0)
 priv fn rt_save_find_other_slot(blobs: WorldSaveBlobs, mod_id: str, slot: u32) -> Option<u32> {
     if mod_id.len() == 0u64 {
         return .None
     }
+    let .Some(packed) = blobs.owner_index.lookup_str(mod_id) else {
+        return .None
+    }
+    let win: u32 = packed & WSAVE_OWNER_SLOT_MASK
+    let has_dup: bool = (packed & WSAVE_OWNER_DUP_BIT) != 0u32
     let limit: u64 = wsave_slot_limit(blobs)
+    let win_u: u64 = win.to_u64()
+    if win != slot && win_u < limit && blobs.mod_ids[win_u] == mod_id {
+        return .Some(win)
+    }
+    if !has_dup && win == slot && win_u < limit && blobs.mod_ids[win_u] == mod_id {
+        return .None
+    }
     let self_idx: u64 = slot.to_u64()
     let i: u64 = 0u64
     while i < limit {
@@ -1924,12 +1961,16 @@ priv fn rt_save_find_slot(blobs: WorldSaveBlobs, mod_id: str) -> Option<u32> {
     if blobs.access_blocked || mod_id.len() == 0u64 || !save.is_valid_mod_save_id(mod_id) {
         return .None
     }
-    if blobs.owner_index.lookup_str(mod_id) is .Some(slot) {
+    if blobs.owner_index.lookup_str(mod_id) is .Some(packed) {
+        let slot: u32 = packed & WSAVE_OWNER_SLOT_MASK
         let su: u64 = slot.to_u64()
         if su < wsave_slot_limit(blobs) && blobs.mod_ids[su] == mod_id {
             return .Some(slot)
         }
-        return wsave_scan_find_slot(blobs, mod_id)
+        return match wsave_scan_find_slot_packed(blobs, mod_id) {
+            .Some(p) => .Some(p & WSAVE_OWNER_SLOT_MASK),
+            .None => .None,
+        }
     }
     .None
 }

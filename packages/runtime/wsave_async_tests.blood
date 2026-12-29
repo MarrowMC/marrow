@@ -838,3 +838,44 @@ test "wsave_issue_3525_rejects_over_budget_put_and_keeps_commits_working" {
         assert decoded.get_view(0u64) is .Some(v0) && v0.len() == 1u64 && v0[0u64] == 2u8
     }
 }
+@budget(max_heap_allocs: 0)
+priv fn probe_issue_3537_find_other_zero_alloc(blobs: WorldSaveBlobs, mod_id: str, slot: u32) -> Option<u32> {
+    rt_save_find_other_slot(blobs, mod_id, slot)
+}
+
+test "wsave_issue_3537_find_other_slot_indexed_multiplicity" {
+    let blobs: WorldSaveBlobs = WorldSaveBlobs.new()
+    let dirty: save.DirtySaveTracker = save.DirtySaveTracker.new()
+
+    // Two writers at opposite ends of the 1,024-slot range.
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "flight", 1u64, [1u8])
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 1023u32, "survey", 1u64, [2u8])
+    assert probe_issue_3537_find_other_zero_alloc(blobs, "flight", 0u32) is .None
+    assert probe_issue_3537_find_other_zero_alloc(blobs, "flight", 5u32) == .Some(0u32)
+    assert probe_issue_3537_find_other_zero_alloc(blobs, "survey", 1023u32) is .None
+    assert probe_issue_3537_find_other_zero_alloc(blobs, "survey", 0u32) == .Some(1023u32)
+    assert probe_issue_3537_find_other_zero_alloc(blobs, "absent", 0u32) is .None
+    assert (blobs.owner_index.lookup_str("flight") ?? 0u32) == 0u32
+    assert (blobs.owner_index.lookup_str("survey") ?? 0u32) == 1023u32
+
+    // Duplicate owner seeded on a second slot sets WSAVE_OWNER_DUP_BIT and rejects writes on BOTH slots.
+    blobs.mod_ids[500u64] = "flight"
+    wsave_record_slot_seq(mut blobs, 500u64, 10u64)
+    assert ((blobs.owner_index.lookup_str("flight") ?? 0u32) & WSAVE_OWNER_DUP_BIT) != 0u32
+    assert rt_save_find_slot(blobs, "flight") == .Some(500u32)
+    assert probe_issue_3537_find_other_zero_alloc(blobs, "flight", 500u32) == .Some(0u32)
+    assert probe_issue_3537_find_other_zero_alloc(blobs, "flight", 0u32) == .Some(500u32)
+    assert !rt_save_blob_put_store(mut blobs, mut dirty, 500u32, "flight", 2u64, [9u8])
+    assert !rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "flight", 2u64, [9u8])
+
+    // Removing the non-winning duplicate clears WSAVE_OWNER_DUP_BIT and restores writes to slot 500.
+    wsave_reset_slot(mut blobs, 0u64)
+    assert (blobs.owner_index.lookup_str("flight") ?? 0xFFFF_FFFFu32) == 500u32
+    assert probe_issue_3537_find_other_zero_alloc(blobs, "flight", 500u32) is .None
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 500u32, "flight", 2u64, [9u8])
+
+    // Removing the unique owner removes the index entry cleanly.
+    wsave_reset_slot(mut blobs, 500u64)
+    assert blobs.owner_index.lookup_str("flight") is .None
+    assert probe_issue_3537_find_other_zero_alloc(blobs, "flight", 0u32) is .None
+}
