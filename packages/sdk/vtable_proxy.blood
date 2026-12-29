@@ -5977,6 +5977,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn entity_attachments_update_transforms(entity: ai.EntityId, updates: [EntityAttachmentTransform]) -> bool {
         if ai.EntityId.is_null(entity) || updates.is_empty() || updates.len() > MAX_ENTITY_ATTACHMENTS { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
             let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
             if ai.EntityId.is_null(resolved) || ai.EntityWorld.index_of(st.entities, resolved) is .None { return false }
             let slot: u32 = st.active_mod_slot.to_u32()

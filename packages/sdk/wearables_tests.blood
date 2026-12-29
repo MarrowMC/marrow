@@ -669,6 +669,43 @@ test "issue_2789_sim_entity_despawn_purges_attachments_and_rejects_updates" {
     }
 }
 
+test "issue_2791_sim_attachment_transforms_reject_server_domain_and_missing_gpu_cap" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let p: Vec3d = Vec3d { x: 8.0f64, y: 64.0f64, z: 3.0f64 }
+    let e: ai.EntityId = sim_add_entity(s, "minecraft:parrot", 0i32, p, 0.25f32, 0.9f32, 6.0f32)
+    let wing: EntityAttachment = entity_attachment_default()
+    wing.kind = ATTACH_KIND_WINGS
+    wing.item_hash = 123u64
+    let u: EntityAttachmentTransform = entity_attachment_transform_default(0u32)
+    u.ty = 3.0f32
+
+    provide { SimHost(s) } {
+        sim_set_active_mod_slot(s, 1u16)
+        assert Gpu.entity_attachments_set(e, [wing])
+
+        // Server domain is rejected without mutating retained transforms.
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert !Gpu.entity_attachments_update_transforms(e, [u])
+        assert sim_entity_attachments_for_slot(s, 1u32, e)[0u64].ty == 0.0f32
+
+        // Missing SVC_BIT_GPU is rejected in client domain without mutation.
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.host_caps_mask = abi_vtable.SVC_ALL_MASK & (~abi_vtable.SVC_BIT_GPU)
+        })
+        assert !Gpu.entity_attachments_update_transforms(e, [u])
+        assert sim_entity_attachments_for_slot(s, 1u32, e)[0u64].ty == 0.0f32
+
+        // Restoring SVC_BIT_GPU in client domain succeeds.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.host_caps_mask = abi_vtable.SVC_ALL_MASK
+        })
+        assert Gpu.entity_attachments_update_transforms(e, [u])
+        assert sim_entity_attachments_for_slot(s, 1u32, e)[0u64].ty == 3.0f32
+    }
+}
+
 test "issue_2175_entity_attachments_update_transforms_codec_and_simhost" {
     assert OP_GPU_ENTITY_ATTACHMENTS_UPDATE_TRANSFORMS == 0x067Cu32
     assert ENTITY_ATTACHMENT_TRANSFORM_BYTES == 40u64
