@@ -494,6 +494,35 @@ priv fn mid1_validate_set_payload(payload: [u8]) -> Option<MirroredItemDetails> 
     })
 }
 
+/// Rewrites the contiguous `lore_cnt + page_cnt` `u16` length table in a stored `MID1_OP_SET`
+/// payload into cumulative `u16` end offsets within `payload` for O(1) lore and page lookups.
+///
+/// Stored payloads are at most `MID1_MAX_RECORD_BYTES - MID1_HEADER_BYTES` (36,844 bytes), so
+/// every end offset fits in `u16` with zero extra per-slot memory.
+@budget(max_heap_allocs: 0)
+priv fn mid1_prefix_sum_text_table(mut payload: [u8]) {
+    let ench_cnt: u64 = wire.get_u16_le(payload, 24u64).to_u64()
+    let lore_cnt: u64 = wire.get_u16_le(payload, 26u64).to_u64()
+    let page_cnt: u64 = wire.get_u16_le(payload, 28u64).to_u64()
+    let total_segs: u64 = lore_cnt + page_cnt
+    if total_segs == 0u64 {
+        return
+    }
+    let disp_len: u64 = wire.get_u16_le(payload, 30u64).to_u64()
+    let cust_len: u64 = wire.get_u16_le(payload, 32u64).to_u64()
+    let title_len: u64 = wire.get_u16_le(payload, 34u64).to_u64()
+    let auth_len: u64 = wire.get_u16_le(payload, 36u64).to_u64()
+    let table_off: u64 = MID1_SET_FIXED_BYTES + ench_cnt * MID1_ENCHANT_BYTES
+    let cur: u64 = table_off + total_segs * 2u64 + disp_len + cust_len + title_len + auth_len
+    let i: u64 = 0u64
+    while i < total_segs {
+        let at: u64 = table_off + i * 2u64
+        cur += wire.get_u16_le(payload, at).to_u64()
+        wire.put_u16_le(mut payload, at, cur.to_u16())
+        i += 1u64
+    }
+}
+
 priv fn item_details_put_validated(
     mut store: ItemDetailsStore,
     owner_id: u64,
@@ -515,6 +544,7 @@ priv fn item_details_put_validated(
         }
         store.entries[du].payload.clear()
         store.entries[du].payload.push_bytes(payload)
+        mid1_prefix_sum_text_table(mut store.entries[du].payload.view_of_mut())
         store.entries[du].summary = summary
         store.used_bytes = base_used + new_cost
         return true
@@ -528,6 +558,7 @@ priv fn item_details_put_validated(
     item_details_ensure_bucket_cap(mut store)
     let copied: Vec<u8> = Vec.with_capacity<u8>(plen)
     copied.push_bytes(payload)
+    mid1_prefix_sum_text_table(mut copied.view_of_mut())
     let du: u64 = store.entries.len()
     store.entries.push(ItemDetailsEntry {
         owner_id,
@@ -732,14 +763,11 @@ pub fn item_details_get_text(
     } else if kind == ITEM_TEXT_LORE {
         let idx: u64 = index.to_u64()
         if idx >= lore_cnt { return 0u32 }
-        let cur: u64 = text_off + disp_len + cust_len + title_len + auth_len
-        let i: u64 = 0u64
-        while i < idx {
-            cur += wire.get_u16_le(payload, lore_lens_off + i * 2u64).to_u64()
-            i += 1u64
-        }
-        seg_off = cur
-        seg_len = wire.get_u16_le(payload, lore_lens_off + idx * 2u64).to_u64()
+        let base: u64 = text_off + disp_len + cust_len + title_len + auth_len
+        let start: u64 = if idx == 0u64 { base } else { wire.get_u16_le(payload, lore_lens_off + (idx - 1u64) * 2u64).to_u64() }
+        let end: u64 = wire.get_u16_le(payload, lore_lens_off + idx * 2u64).to_u64()
+        seg_off = start
+        seg_len = end - start
     } else if kind == ITEM_TEXT_CUSTOM_DATA {
         if index != 0u32 { return 0u32 }
         seg_len = wire.get_u16_le(payload, 38u64).to_u64()
@@ -751,19 +779,12 @@ pub fn item_details_get_text(
     } else {
         let idx: u64 = index.to_u64()
         if idx >= page_cnt { return 0u32 }
-        let cur: u64 = text_off + disp_len + cust_len + title_len + auth_len
-        let li: u64 = 0u64
-        while li < lore_cnt {
-            cur += wire.get_u16_le(payload, lore_lens_off + li * 2u64).to_u64()
-            li += 1u64
-        }
-        let pi: u64 = 0u64
-        while pi < idx {
-            cur += wire.get_u16_le(payload, page_lens_off + pi * 2u64).to_u64()
-            pi += 1u64
-        }
-        seg_off = cur
-        seg_len = wire.get_u16_le(payload, page_lens_off + idx * 2u64).to_u64()
+        let k_idx: u64 = lore_cnt + idx
+        let base: u64 = text_off + disp_len + cust_len + title_len + auth_len
+        let start: u64 = if k_idx == 0u64 { base } else { wire.get_u16_le(payload, lore_lens_off + (k_idx - 1u64) * 2u64).to_u64() }
+        let end: u64 = wire.get_u16_le(payload, lore_lens_off + k_idx * 2u64).to_u64()
+        seg_off = start
+        seg_len = end - start
     }
     let copy_n: u64 = if seg_len < out.len() { seg_len } else { out.len() }
     let k: u64 = 0u64
@@ -992,4 +1013,67 @@ test "issue_2982_mid1_replace_reuses_buffer_and_tracks_bytes" {
     // Over-budget replacement drops stale slot and resets used_bytes to 0.
     assert !item_details_apply_mid1(mut st, r_huge.view_of(), 2u32, true, true, 1u64)
     assert item_details_len(st) == 0u64 && item_details_used_bytes(st) == 0u64
+}
+
+test "issue_2984_mid1_o1_lore_and_page_offsets" {
+    let lore: Vec<str> = Vec.with_capacity<str>(64u64)
+    for i in 0u64..64u64 {
+        if i % 5u64 == 0u64 {
+            lore.push("")
+        } else {
+            lore.push("L${i}-é")
+        }
+    }
+    let pages: Vec<str> = Vec.with_capacity<str>(100u64)
+    for i in 0u64..100u64 {
+        if i % 7u64 == 0u64 {
+            pages.push("")
+        } else if i == 99u64 {
+            pages.push("END-✓-99")
+        } else {
+            pages.push("P${i}")
+        }
+    }
+    let .Some(rec) = encode_mid1_set(
+        9u64, 3u32, 1u32, 0u32, 0u32, 0u32, 0u64, [],
+        "Disp", "Cust", "Title", "Auth", lore.view_of(), pages.view_of(),
+    ) else {
+        assert false
+        return
+    }
+    let st: ItemDetailsStore = ItemDetailsStore.new(4u64, 65536u64)
+    assert item_details_apply_mid1(mut st, rec.view_of(), 8u32, false, true, 9u64)
+    assert item_details_used_bytes(st) == (rec.len() - MID1_HEADER_BYTES) + ITEM_DETAILS_ENTRY_OVERHEAD
+
+    let buf: [u8; 32] = [0u8; 32]
+    for i in 0u64..64u64 {
+        let want: str = lore[i]
+        let got: u32 = item_details_get_text(st, 9u64, 3u32, ITEM_TEXT_LORE, i.to_u32(), mut buf)
+        assert got.to_u64() == want.len()
+        let wb: [u8] = want
+        assert std.bytes.eq(buf[0u64..want.len()], wb)
+    }
+    for i in 0u64..100u64 {
+        let want: str = pages[i]
+        let got: u32 = item_details_get_text(st, 9u64, 3u32, ITEM_TEXT_BOOK_PAGE, i.to_u32(), mut buf)
+        assert got.to_u64() == want.len()
+        let wb: [u8] = want
+        assert std.bytes.eq(buf[0u64..want.len()], wb)
+    }
+    let short: [u8; 3] = [0u8; 3]
+    let full: u32 = item_details_get_text(st, 9u64, 3u32, ITEM_TEXT_BOOK_PAGE, 99u32, mut short)
+    assert full.to_u64() == "END-✓-99".len()
+    assert short[0u64] == 0x45u8 && short[1u64] == 0x4Eu8 && short[2u64] == 0x44u8
+    assert item_details_get_text(st, 9u64, 3u32, ITEM_TEXT_LORE, 64u32, mut buf) == 0u32
+    assert item_details_get_text(st, 9u64, 3u32, ITEM_TEXT_BOOK_PAGE, 100u32, mut buf) == 0u32
+
+    let .Some(rec2) = encode_mid1_set(9u64, 3u32, 1u32, 0u32, 0u32, 0u32, 0u64, [], "", "", "", "", [], ["", "hi"]) else {
+        assert false
+        return
+    }
+    assert item_details_apply_mid1(mut st, rec2.view_of(), 8u32, false, true, 9u64)
+    assert item_details_get_text(st, 9u64, 3u32, ITEM_TEXT_BOOK_PAGE, 0u32, mut buf) == 0u32
+    assert item_details_get_text(st, 9u64, 3u32, ITEM_TEXT_BOOK_PAGE, 1u32, mut buf) == 2u32
+    assert buf[0u64] == 0x68u8 && buf[1u64] == 0x69u8
+    assert item_details_get_text(st, 9u64, 3u32, ITEM_TEXT_BOOK_PAGE, 2u32, mut buf) == 0u32
 }
