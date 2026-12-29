@@ -360,6 +360,58 @@ public final class GuiRenderStateSpatialAccelTest {
         int sumCounts = 0;
         for (int c : layer.tileCount) sumCounts += c;
         check(sumCounts == 0, "layer.clear zeroes tileCount");
+
+        // #3881: Warm-tier grace window keeps 65..256 layers (with lazy NodeLayer allocation) and
+        // 4,097..16,384-rect bounds across OVERSIZED_GRACE_RESETS quiet resets, trims once cold,
+        // and trims immediately above MAX_WARM_* or when forced (!active).
+        final class StubGuiNode implements GuiNodeAccess {
+            final StubGuiNode parent;
+            long tag;
+            StubGuiNode(StubGuiNode parent) { this.parent = parent; }
+            @Override public Object marrow$parent() { return parent; }
+            @Override public Object marrow$up() { return null; }
+            @Override public long marrow$getSpatialTag() { return tag; }
+            @Override public void marrow$setSpatialTag(long t) { tag = t; }
+            @Override public void marrow$resetForReuse(int maxList) {}
+        }
+        StubGuiNode[] chain = new StubGuiNode[65];
+        for (int i = 0; i < chain.length; i++) chain[i] = new StubGuiNode(i == 0 ? null : chain[i - 1]);
+        GuiRenderStateSpatialAccel.SpatialIndex gIdx = new GuiRenderStateSpatialAccel.SpatialIndex();
+        gIdx.beginStratum(chain[0], 640, 360);
+        for (int i = 1; i < 65; i++) gIdx.onUp(chain[i]);
+        check(gIdx.layers.length == 128 && gIdx.layers[64] != null && gIdx.layers[65] == null,
+            "65-layer growth allocates NodeLayer lazily (slot 65 stays null)");
+        // Reset 0 sees oversizedUsed=true -> sets grace=OVERSIZED_GRACE_RESETS; stays warm.
+        gIdx.beginStratum(chain[0], 640, 360);
+        gIdx.trimAfterReset();
+        check(gIdx.layers.length == 128 && gIdx.nodes[64] == null,
+            "65-layer table stays warm after reset while clearing node references");
+        for (int q = 1; q < GuiRenderStateSpatialAccel.OVERSIZED_GRACE_RESETS; q++) {
+            gIdx.beginStratum(chain[0], 640, 360);
+            gIdx.trimAfterReset();
+            check(gIdx.layers.length == 128, "layers stay warm on quiet reset " + q);
+        }
+        gIdx.beginStratum(chain[0], 640, 360);
+        gIdx.trimAfterReset();
+        check(gIdx.layers.length == GuiRenderStateSpatialAccel.MAX_RETAINED_LAYERS && !gIdx.hasOversized,
+            "layers trim back to 64 after grace window");
+
+        // Breadth: 4,097 rects stay warm across grace; > MAX_WARM_BOUNDS_INTS trims immediately.
+        for (int i = 0; i < 4097; i++) {
+            int x = (i % 80) * 7, y = (i / 80) * 6;
+            gIdx.layers[0].addBounds(gIdx, x, y, x + 5, y + 5, gIdx.computeTileMask(x, y, x + 5, y + 5));
+        }
+        int[] warmBounds = gIdx.layers[0].bounds;
+        check(warmBounds.length == 32768, "4,097 rects grow bounds to 32,768 ints");
+        gIdx.beginStratum(chain[0], 640, 360);
+        gIdx.trimAfterReset();
+        check(gIdx.layers[0].bounds == warmBounds, "4,097-rect bounds retained on next reset");
+        gIdx.layers[0].bounds = new int[GuiRenderStateSpatialAccel.MAX_WARM_BOUNDS_INTS * 2];
+        gIdx.hasOversized = true;
+        gIdx.oversizedUsed = true;
+        gIdx.trimAfterReset();
+        check(gIdx.layers[0].bounds.length == 256 && !gIdx.hasOversized,
+            "bounds above MAX_WARM_BOUNDS_INTS trim immediately");
     }
 
     // ---- Reflection helpers for bit-for-bit GuiRenderState tree comparison ----

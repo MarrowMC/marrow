@@ -50,8 +50,14 @@ public final class GuiRenderStateSpatialAccel {
     private static final int MAX_LAYER_INDEX = (int) LAYER_MASK;
 
     private static final int INITIAL_LAYER_CAP = 8;
-    private static final int MAX_RETAINED_LAYERS = 64;
-    private static final int MAX_RETAINED_BOUNDS_INTS = 16384; // 4096 rects
+    static final int MAX_RETAINED_LAYERS = 64;
+    /** Hard upper bound on {@code SpatialIndex.layers} kept warm across consecutive deep frames. */
+    static final int MAX_WARM_LAYERS = 256;
+    static final int MAX_RETAINED_BOUNDS_INTS = 16384; // 4096 rects
+    /** Hard upper bound on a layer's {@code bounds} length kept warm across dense frames (16,384 rects). */
+    static final int MAX_WARM_BOUNDS_INTS = 65536;
+    /** Consecutive quiet resets before trimming warm-tier oversized spatial arrays back to base caps. */
+    static final int OVERSIZED_GRACE_RESETS = 8;
     private static final int DEFAULT_GUI_SIZE = 512;
 
     /** Dynamic enable switch synced from render-accel hooks; {@code false} on bare Marrow. */
@@ -352,7 +358,7 @@ public final class GuiRenderStateSpatialAccel {
                     idx.unsync();
                 }
                 if (idx.hasOversized) {
-                    idx.trimAfterReset();
+                    idx.trimAfterReset(true);
                 }
             }
             return;
@@ -494,6 +500,8 @@ public final class GuiRenderStateSpatialAccel {
     static final class SpatialIndex {
         boolean synced;
         boolean hasOversized;
+        boolean oversizedUsed;
+        int oversizedGrace;
         long epoch; // monotonic non-zero 40-bit epoch (stored shifted left by 24 in Node tag)
         int layerCount;
         GuiNodeAccess[] nodes = new GuiNodeAccess[INITIAL_LAYER_CAP];
@@ -588,16 +596,52 @@ public final class GuiRenderStateSpatialAccel {
         }
 
         void trimAfterReset() {
+            trimAfterReset(false);
+        }
+
+        void trimAfterReset(boolean force) {
+            boolean used = this.oversizedUsed;
+            this.oversizedUsed = false;
+            boolean trimToBase;
+            if (force) {
+                trimToBase = true;
+                this.oversizedGrace = 0;
+            } else if (used) {
+                trimToBase = false;
+                this.oversizedGrace = OVERSIZED_GRACE_RESETS;
+            } else if (this.oversizedGrace > 1) {
+                trimToBase = false;
+                this.oversizedGrace--;
+            } else {
+                trimToBase = true;
+                this.oversizedGrace = 0;
+            }
+
+            int layerLimit = trimToBase ? MAX_RETAINED_LAYERS : MAX_WARM_LAYERS;
+            int boundsLimit = trimToBase ? MAX_RETAINED_BOUNDS_INTS : MAX_WARM_BOUNDS_INTS;
             int cap = this.layers.length;
-            if (cap > MAX_RETAINED_LAYERS) {
+            if (cap > layerLimit) {
                 this.nodes = Arrays.copyOf(this.nodes, MAX_RETAINED_LAYERS);
                 this.layers = Arrays.copyOf(this.layers, MAX_RETAINED_LAYERS);
                 cap = MAX_RETAINED_LAYERS;
             }
+            boolean stillOversized = cap > MAX_RETAINED_LAYERS;
             for (int i = 0; i < cap; i++) {
-                this.layers[i].trimOversized();
+                NodeLayer layer = this.layers[i];
+                if (layer == null) {
+                    continue;
+                }
+                if (layer.bounds.length > boundsLimit) {
+                    layer.trimOversized();
+                }
+                if (layer.bounds.length > MAX_RETAINED_BOUNDS_INTS) {
+                    stillOversized = true;
+                }
             }
-            this.hasOversized = false;
+            this.hasOversized = stillOversized;
+            if (!stillOversized) {
+                this.oversizedGrace = 0;
+            }
         }
 
         boolean matchesEpoch(long tag) {
@@ -634,17 +678,22 @@ public final class GuiRenderStateSpatialAccel {
             if (idx == this.nodes.length) {
                 int newCap = this.nodes.length << 1;
                 this.nodes = Arrays.copyOf(this.nodes, newCap);
-                NodeLayer[] newLayers = Arrays.copyOf(this.layers, newCap);
-                for (int i = idx; i < newCap; i++) {
-                    newLayers[i] = new NodeLayer();
-                }
-                this.layers = newLayers;
+                this.layers = Arrays.copyOf(this.layers, newCap);
                 if (newCap > MAX_RETAINED_LAYERS) {
                     this.hasOversized = true;
                 }
             }
+            if (idx >= MAX_RETAINED_LAYERS) {
+                this.oversizedUsed = true;
+            }
             this.nodes[idx] = node;
-            this.layers[idx].clear();
+            NodeLayer layer = this.layers[idx];
+            if (layer == null) {
+                layer = new NodeLayer();
+                this.layers[idx] = layer;
+            } else {
+                layer.clear();
+            }
             node.marrow$setSpatialTag((this.epoch << EPOCH_SHIFT) | (idx & LAYER_MASK));
             this.layerCount = idx + 1;
         }
@@ -750,6 +799,9 @@ public final class GuiRenderStateSpatialAccel {
                 if (newLen > MAX_RETAINED_BOUNDS_INTS) {
                     idx.hasOversized = true;
                 }
+            }
+            if (idx4 >= MAX_RETAINED_BOUNDS_INTS) {
+                idx.oversizedUsed = true;
             }
             int[] b = this.bounds;
             b[idx4] = left;
