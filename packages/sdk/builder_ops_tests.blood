@@ -64,6 +64,7 @@ test "builder_ops validators and SimHost round-trips (BG2 + ED)" {
     defer sim_close(move s)
 
     let sample_nbt: [u8; 4] = [0x0Au8, 0x00u8, 0x00u8, 0x00u8]
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
     sim_set_block_entity_nbt(s, 0i32, 1i32, 64i32, 2i32, false, sample_nbt)
     sim_set_block_entity_nbt(s, 0i32, 9i32, 64i32, 9i32, true, sample_nbt)
     sim_set_block_state_transform(s, 100u32, BLOCK_ROT_CW_90, BLOCK_MIRROR_NONE, 101u32)

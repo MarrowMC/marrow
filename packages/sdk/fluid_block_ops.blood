@@ -254,6 +254,7 @@ test "fluid_block_ops_codecs_flags_and_simhost" {
     assert decode_client_block_break_event(buf) is .None
 
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
     provide { SimHost(s) } {
         assert WorldWrite.set_block_flags(0i32, 1i32, 64i32, 2i32, 10u32, SET_BLOCK_UPDATE_CLIENTS | SET_BLOCK_KNOWN_SHAPE)
         assert !WorldWrite.set_block_flags(0i32, 1i32, 64i32, 2i32, 10u32, 0x800u32)

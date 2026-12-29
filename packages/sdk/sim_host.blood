@@ -3278,7 +3278,26 @@ priv fn ensure_dim_idx(mut st: SimState, dim: i32) -> u64 {
     idx
 }
 
+@budget(max_heap_allocs: 0)
+priv fn sim_block_pos_packable(x: i32, y: i32, z: i32) -> bool {
+    x >= -33_554_432i32 && x <= 33_554_431i32
+        && z >= -33_554_432i32 && z <= 33_554_431i32
+        && y >= -2048i32 && y <= 2047i32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_block_pos_in_dim_bounds_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if !sim_block_pos_packable(x, y, z) {
+        return false
+    }
+    let (min_y, max_y): (i32, i32) = sim_dim_y_bounds_or_locked(st, dim, -2048i32, 2047i32)
+    y >= min_y && y <= max_y
+}
+
 priv fn get_block_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32) -> u32 {
+    if !sim_block_pos_in_dim_bounds_locked(st, dim, x, y, z) {
+        return 0u32
+    }
     let .Some(idx) = find_dim_idx(st, dim) else {
         return 0u32
     }
@@ -4127,6 +4146,9 @@ priv fn set_block_locked_ex(
     record_change: bool,
     emit_chunk_event: bool,
 ) -> bool {
+    if !sim_block_pos_in_dim_bounds_locked(st, dim, x, y, z) {
+        return false
+    }
     let idx: u64 = ensure_dim_idx(mut st, dim)
     let key: u64 = pack_block_pos(x, y, z)
     let prev: u32 = st.dims[idx].blocks.lookup(key) ?? 0u32

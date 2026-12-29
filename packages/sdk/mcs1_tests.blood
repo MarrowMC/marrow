@@ -682,6 +682,55 @@ test "issue_2385_sim_fill_box_bumps_generation_and_clears_overrides" {
     }
 }
 
+test "issue_2386_sim_set_block_flags_loaded_and_no_y_alias" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_world_info(s, 0i32, WorldInfo { min_y: -64i32, height: 384i32, ..world_info_empty() })
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    provide { SimHost(s) } {
+        let f: u32 = SET_BLOCK_UPDATE_CLIENTS
+        assert WorldWrite.set_block_flags(0i32, 1i32, 64i32, 1i32, 7u32, f)
+        assert !WorldWrite.set_block_flags(0i32, 1i32, 64i32, 1i32, 8u32, 0x8000_0000u32)
+        assert WorldRead.get_block(0i32, 1i32, 64i32, 1i32) == 7u32
+        let seq_before: u64 = WorldRead.block_change_status().latest_seq
+
+        // Unloaded chunk and out-of-bounds Y/X/Z are rejected without mutating state or journals.
+        assert !WorldRead.is_loaded(0i32, 1i32, 0i32)
+        assert !WorldWrite.set_block_flags(0i32, 17i32, 64i32, 1i32, 9u32, f)
+        assert !WorldWrite.set_block_flags(0i32, 1i32, 4160i32, 1i32, 11u32, f)
+        assert !WorldWrite.set_block_flags(0i32, 1i32, -4032i32, 1i32, 11u32, f)
+        assert !WorldWrite.set_block_flags(0i32, 1i32, 320i32, 1i32, 11u32, f)
+        assert !WorldWrite.set_block_flags(0i32, 1i32, -65i32, 1i32, 11u32, f)
+        assert !WorldWrite.set_block_flags(0i32, 30_000_000i32, 64i32, 1i32, 11u32, f)
+        assert !WorldWrite.set_block_flags(99i32, 1i32, 64i32, 1i32, 11u32, f)
+        assert !WorldRead.is_loaded(0i32, 1i32, 0i32)
+        assert WorldRead.get_block(0i32, 17i32, 64i32, 1i32) == 0u32
+        assert WorldRead.get_block(0i32, 1i32, 64i32, 1i32) == 7u32
+        assert WorldRead.block_change_status().latest_seq == seq_before
+
+        // Forced and ticket-held columns are accepted by set_block_flags.
+        assert WorldWrite.chunk_force(0i32, 2i32, 0i32, true)
+        assert WorldWrite.set_block_flags(0i32, 33i32, 64i32, 1i32, 12u32, f)
+        assert WorldRead.get_block(0i32, 33i32, 64i32, 1i32) == 12u32
+        assert WorldWrite.chunk_ticket(0i32, 3i32, 0i32, 0u8, 5u32)
+        assert WorldWrite.set_block_flags(0i32, 49i32, 64i32, 1i32, 13u32, f)
+        assert WorldRead.get_block(0i32, 49i32, 64i32, 1i32) == 13u32
+
+        // Scalar read, set_block, set_blocks, and fill_box never alias Y = 4160 / -4032 onto Y = 64.
+        assert WorldRead.get_block(0i32, 1i32, 4160i32, 1i32) == 0u32
+        assert WorldRead.get_block(0i32, 1i32, -4032i32, 1i32) == 0u32
+        WorldWrite.set_block(0i32, 1i32, -4032i32, 1i32, 8u32)
+        WorldWrite.set_block(0i32, 1i32, 4160i32, 1i32, 8u32)
+        WorldWrite.set_block(0i32, 1i32, 320i32, 1i32, 8u32)
+        assert WorldWrite.set_blocks(0i32, [1i32, 4160i32, 1i32], [9u32]) == 1u32
+        WorldWrite.fill_box(0i32, 1i32, 4160i32, 1i32, 1i32, 4160i32, 1i32, 11u32)
+        assert WorldRead.get_block(0i32, 1i32, 64i32, 1i32) == 7u32
+        let cells: [u32; 1] = [0u32; 1]
+        assert WorldRead.get_blocks(0i32, 1i32, 4160i32, 1i32, 1u32, 1u32, 1u32, mut cells) == 1u32
+        assert cells[0u64] == BLOCK_UNLOADED
+    }
+}
+
 test "issue_2099_sim_reserve_event_journals_zero_alloc_block_writes" {
     let s = sim_new()
 

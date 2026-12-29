@@ -12544,7 +12544,11 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn set_block_flags(dim: i32, x: i32, y: i32, z: i32, state_id: u32, flags: u32) -> bool {
         if (flags & (~SET_BLOCK_FLAGS_MASK)) != 0u32 { return false }
+        if !is_valid_set_biome_xz(x, z) || !sim_block_pos_packable(x, y, z) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            let .Some((min_y, max_y)) = sim_world_spawn_y_bounds_locked(st, dim) else { return false }
+            if y < min_y || y > max_y { return false }
+            if !sim_is_chunk_loaded_locked(st, dim, x >> 4i32, z >> 4i32) { return false }
             set_block_locked(mut st, dim, x, y, z, state_id)
             st.fluid_block.last_set_block_flags = .Some(flags)
             true
