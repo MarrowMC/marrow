@@ -3357,6 +3357,9 @@ public final class Mc264PillarHPr3Test {
                         "i1354: late-registered mod item resolves lazily");
 
                     // MBX1 snapshot encodes per-state clone_item_hash overrides (including default=poppy -> level=2 fallback 0).
+                    byte[] mbxUnbound = Mc264BlockOps.buildMbx1(null, false);
+                    check(Mc264BlockOps.refreshMbx1CloneItemsInPlace(mbxUnbound.clone(), null) == null,
+                        "i3595: selective MBX1 clone refresh declines when MBCI state clone overrides exist");
                     byte[] mbx = Mc264BlockOps.buildMbx1(null, true);
                     check(mbx != null && com.marrow.hostcore.HostCallCodec.getLe32(mbx, 32)
                             == com.marrow.hostcore.HostCallCodec.MBX1_FLAG_CLONE_OVERRIDES,

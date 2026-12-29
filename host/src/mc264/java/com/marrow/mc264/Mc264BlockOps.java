@@ -1174,6 +1174,89 @@ public final class Mc264BlockOps {
         return created;
     }
 
+    private static long resolveDefaultCloneItemHash(Block b, ProbeLevelReader probe, long fallbackHash) {
+        try {
+            BlockState defState = b.defaultBlockState();
+            ItemStack clone = Mc264CraftBlockOps.resolveStateCloneItem(b, defState);
+            if (clone == null || clone.isEmpty()) {
+                clone = defState.getCloneItemStack(probe, BlockPos.ZERO, false);
+            }
+            if (clone != null && !clone.isEmpty()) {
+                return itemHashOrZero(clone.getItem());
+            }
+        } catch (Throwable ignored) {
+            // Some blocks query a live BlockEntity or chunk; keep block.asItem().
+        }
+        return fallbackHash;
+    }
+
+    /**
+     * Refreshes only each block's 8-byte {@code cloneItemHash} field inside a caller-owned copy of
+     * a previously published unbound {@code MBX1} v1 snapshot after item components bind.
+     *
+     * <p>Returns {@code snapshot} on success, or {@code null} when any prerequisite fails (active
+     * per-state clone overrides, invalid header, mismatched counts or total length, non-zero flags
+     * or clone override count, or a null-block mismatch) so the caller falls back to a full
+     * {@link #buildMbx1(RegistryAccess, boolean)}.
+     */
+    static byte[] refreshMbx1CloneItemsInPlace(byte[] snapshot, RegistryAccess access) {
+        if (Mc264CraftBlockOps.hasAnyStateCloneItems() || !HostCallCodec.hasValidMbx1Header(snapshot)) {
+            return null;
+        }
+        int stateCount = Block.BLOCK_STATE_REGISTRY.size();
+        int blockCount = BuiltInRegistries.BLOCK.size();
+        if (stateCount <= 0 || blockCount <= 0) {
+            return null;
+        }
+        int sc = HostCallCodec.getLe32(snapshot, 8);
+        int bc = HostCallCodec.getLe32(snapshot, 12);
+        int fc = HostCallCodec.getLe32(snapshot, 16);
+        int pc = HostCallCodec.getLe32(snapshot, 20);
+        int ic = HostCallCodec.getLe32(snapshot, 24);
+        int poolLen = HostCallCodec.getLe32(snapshot, 28);
+        int flags = HostCallCodec.getLe32(snapshot, 32);
+        int cc = HostCallCodec.getLe32(snapshot, 36);
+        if (sc != stateCount || bc != blockCount || flags != 0 || cc != 0
+            || fc < 0 || fc > HostCallCodec.MBX1_MAX_FLUIDS || pc < 0 || ic < 0 || poolLen < 0) {
+            return null;
+        }
+        long expectedLen = (long) HostCallCodec.MBX1_HEADER_BYTES
+            + (long) bc * 40L
+            + (long) sc * 8L
+            + (long) fc * 16L
+            + (long) pc * 16L
+            + (long) ic * 16L
+            + (long) poolLen;
+        if (expectedLen != (long) snapshot.length) {
+            return null;
+        }
+        RegistryAccess effAccess = access != null
+            ? access
+            : RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+        ProbeLevelReader probe = new ProbeLevelReader(effAccess);
+        for (int bid = 0; bid < blockCount; bid++) {
+            int p = HostCallCodec.MBX1_HEADER_BYTES + bid * 40;
+            Block b = BuiltInRegistries.BLOCK.byId(bid);
+            if (b == null) {
+                if (HostCallCodec.getLe64(snapshot, p) != 0L) {
+                    return null;
+                }
+                continue;
+            }
+            long blockItemHash = HostCallCodec.getLe64(snapshot, p + 8);
+            long cloneItemHash = resolveDefaultCloneItemHash(b, probe, blockItemHash);
+            if (cloneItemHash != HostCallCodec.getLe64(snapshot, p + 16)) {
+                HostCallCodec.putLe64(snapshot, p + 16, cloneItemHash);
+            }
+        }
+        if (Mc264CraftBlockOps.hasAnyStateCloneItems()
+            || Block.BLOCK_STATE_REGISTRY.size() != stateCount
+            || BuiltInRegistries.BLOCK.size() != blockCount) {
+            return null;
+        }
+        return snapshot;
+    }
+
     static byte[] buildMbx1(RegistryAccess access, boolean componentsBound) {
         int stateCount = Block.BLOCK_STATE_REGISTRY.size();
         int blockCount = BuiltInRegistries.BLOCK.size();
@@ -1199,21 +1282,9 @@ public final class Mc264BlockOps {
             long blockHash = bk != null ? Xxh64.hash(bk.toString()) : 0L;
             Item asItem = b.asItem();
             long blockItemHash = itemHashOrZero(asItem);
-            long cloneItemHash = blockItemHash;
-            if (componentsBound) {
-                try {
-                    BlockState defState = b.defaultBlockState();
-                    ItemStack clone = Mc264CraftBlockOps.resolveStateCloneItem(b, defState);
-                    if (clone == null || clone.isEmpty()) {
-                        clone = defState.getCloneItemStack(probe, BlockPos.ZERO, false);
-                    }
-                    if (clone != null && !clone.isEmpty()) {
-                        cloneItemHash = itemHashOrZero(clone.getItem());
-                    }
-                } catch (Throwable ignored) {
-                    // Some blocks query a live BlockEntity or chunk; keep block.asItem().
-                }
-            }
+            long cloneItemHash = componentsBound
+                ? resolveDefaultCloneItemHash(b, probe, blockItemHash)
+                : blockItemHash;
             int hostSid = HostCallCodec.MBX1_HOST_SELF;
             int metaFlags = 0;
             if (b instanceof InfestedBlock inf) {

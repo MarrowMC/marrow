@@ -6188,6 +6188,7 @@ public final class HostCoreRuntimeTest {
                 new RegistryIdsCodec.RegistryEntry(
                     Xxh64.hash(RegistryIdsCodec.REG_ITEM), "minecraft:stone\n".getBytes(StandardCharsets.UTF_8))
             ));
+            check(rt.copyBlockExtraRegion() == null, "i3595: copyBlockExtraRegion null before publish");
             observe[0] = true;
             for (int round = 1; round <= 4; round++) {
                 expectedPrev[0] = rt.blockFactsRegionForTest();
@@ -6197,8 +6198,15 @@ public final class HostCoreRuntimeTest {
                 expectedPrev[0] = rt.registryIdsStaticRegionForTest();
                 check(rt.publishRegistryIdsStaticRegion(mrg), "i3583: publish MRG1 r=" + round);
                 if (round == 1) {
+                    byte[] snapA = rt.copyBlockExtraRegion();
+                    check(Arrays.equals(mbxA, snapA), "i3595: copyBlockExtraRegion matches published mbxA");
+                    snapA[0] ^= 0x7F;
+                    check(Arrays.equals(mbxA, rt.copyBlockExtraRegion()),
+                        "i3595: mutating returned copy does not affect active MBX1 region");
                     expectedPrev[0] = rt.blockExtraRegionForTest();
                     check(rt.publishBlockExtraRegion(mbxB), "i3583: replace MBX1 after binding");
+                    check(Arrays.equals(mbxB, rt.copyBlockExtraRegion()),
+                        "i3595: copyBlockExtraRegion matches replaced mbxB");
                 }
                 int live = 0;
                 for (OffHeapRegion r : created) {
@@ -6225,8 +6233,16 @@ public final class HostCoreRuntimeTest {
             check(rt.registryIdsStaticRegionForTest() == prevMrg && !prevMrg.isClosed(), "i3583: prior MRG1 kept on throw");
             check(created.get(created.size() - 1).isClosed(), "i3583: thrown MRG1 candidate closed");
 
+            OffHeapRegion prevMbx = rt.blockExtraRegionForTest();
+            expectedPrev[0] = prevMbx;
+            nextRc[0] = -3;
+            check(!rt.publishBlockExtraRegion(mbxA), "i3595: rejected MBX1 returns false");
+            check(Arrays.equals(mbxB, rt.copyBlockExtraRegion()),
+                "i3595: copyBlockExtraRegion preserves prior MBX1 after rejected publish");
+
             observe[0] = false;
             rt.shutdown();
+            check(rt.copyBlockExtraRegion() == null, "i3595: copyBlockExtraRegion null after shutdown");
             for (OffHeapRegion r : created) {
                 check(r.isClosed(), "i3583: every region closed on shutdown");
             }

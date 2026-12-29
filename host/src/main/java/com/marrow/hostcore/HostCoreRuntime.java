@@ -24358,6 +24358,20 @@ public final class HostCoreRuntime {
         return blockExtraRegion.publish(mbx1Bytes, HostCallCodec.MBX1_HEADER_BYTES, HostCallCodec.MBX1_MAX_BYTES);
     }
 
+    /**
+     * Copies the currently published {@code MBX1} snapshot from the active off-heap region while
+     * holding the region lock so concurrent replacement or shutdown cannot close it mid-copy.
+     * Returns {@code null} when no valid snapshot is published, the region is closed, or shutdown
+     * has started.
+     */
+    public byte[] copyBlockExtraRegion() {
+        if (shutdownDone) {
+            return null;
+        }
+        byte[] copy = blockExtraRegion.copyPublished(HostCallCodec.MBX1_HEADER_BYTES, HostCallCodec.MBX1_MAX_BYTES);
+        return HostCallCodec.hasValidMbx1Header(copy) ? copy : null;
+    }
+
     /** Stages a block-local fractional hit coordinate on the calling thread; restore via {@link #popEventHit}. */
     public EventHitSnapshot pushEventHit(float hitX, float hitY, float hitZ, boolean inside) {
         EventHitSnapshot prev = pendingEventHit.get();
@@ -25159,6 +25173,7 @@ public final class HostCoreRuntime {
         private final boolean closeable;
         private OffHeapRegion region;
         private long publishedAddr;
+        private int publishedLen;
         private boolean published;
 
         RetainedRegion(String cfgKey, String tag) {
@@ -25173,6 +25188,24 @@ public final class HostCoreRuntime {
 
         synchronized OffHeapRegion current() {
             return this.region;
+        }
+
+        synchronized byte[] copyPublished(int minBytes, int maxBytes) {
+            if (shutdownDone || !this.published) {
+                return null;
+            }
+            OffHeapRegion cur = this.region;
+            int len = this.publishedLen;
+            if (cur == null || cur.isClosed() || len < minBytes || len > maxBytes || cur.byteSize() < (long) len) {
+                return null;
+            }
+            byte[] copy = new byte[len];
+            try {
+                cur.getBytes(0L, copy, 0, len);
+            } catch (IllegalStateException closed) {
+                return null;
+            }
+            return copy;
         }
 
         synchronized OffHeapRegion ensureZeroed(int exactBytes, boolean publishNow) {
@@ -25190,6 +25223,7 @@ public final class HostCoreRuntime {
                 }
                 this.region = allocated;
                 this.publishedAddr = allocated.address();
+                this.publishedLen = exactBytes;
                 this.published = false;
                 cur = allocated;
             }
@@ -25248,6 +25282,7 @@ public final class HostCoreRuntime {
             }
             this.region = allocated;
             this.publishedAddr = addr;
+            this.publishedLen = len;
             this.published = true;
             if (prev != null && prev != allocated) {
                 retireOffHeapRegion(prev, tag + "_RETIRE_FAIL");
@@ -25300,6 +25335,7 @@ public final class HostCoreRuntime {
             boolean wasPublished = this.published || this.publishedAddr != 0L;
             this.region = null;
             this.publishedAddr = 0L;
+            this.publishedLen = 0;
             this.published = false;
             if (wasPublished && backend != null && backend.isBound()) {
                 try {

@@ -15278,6 +15278,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         publishedBlockExtraEpoch = -1L;
     }
     private volatile int publishedBlockExtraStates = -1;
+    private volatile int publishedBlockExtraBlocks = -1;
+    private volatile int publishedBlockExtraItems = -1;
+    private volatile int publishedBlockExtraFluids = -1;
+    private volatile int publishedBlockExtraMods = -1;
     private volatile boolean publishedBlockExtraComponentsBound;
     private final java.util.Set<Block> attackInteractBlocks = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
 
@@ -15616,12 +15620,36 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             if (wantExtra) {
                 boolean compBound = Mc264BlockOps.areItemComponentsBound();
-                if (epoch != publishedBlockExtraEpoch || stateCount != publishedBlockExtraStates || (compBound && !publishedBlockExtraComponentsBound)) {
+                boolean sameEpochAndStates = epoch == publishedBlockExtraEpoch && stateCount == publishedBlockExtraStates;
+                if (!sameEpochAndStates || (compBound && !publishedBlockExtraComponentsBound)) {
+                    int blockCount = BuiltInRegistries.BLOCK.size();
+                    int itemCount = BuiltInRegistries.ITEM.size();
+                    int fluidCount = BuiltInRegistries.FLUID.size();
                     MinecraftServer srv = this.server;
                     RegistryAccess ra = srv != null ? srv.registryAccess() : null;
-                    byte[] mbx1 = Mc264BlockOps.buildMbx1(ra, compBound);
+                    byte[] mbx1 = null;
+                    if (sameEpochAndStates
+                        && compBound
+                        && !publishedBlockExtraComponentsBound
+                        && blockCount == publishedBlockExtraBlocks
+                        && itemCount == publishedBlockExtraItems
+                        && fluidCount == publishedBlockExtraFluids
+                        && modCount == publishedBlockExtraMods
+                        && !Mc264CraftBlockOps.hasAnyStateCloneItems()) {
+                        byte[] prev = runtime.copyBlockExtraRegion();
+                        if (prev != null) {
+                            mbx1 = Mc264BlockOps.refreshMbx1CloneItemsInPlace(prev, ra);
+                        }
+                    }
+                    if (mbx1 == null) {
+                        mbx1 = Mc264BlockOps.buildMbx1(ra, compBound);
+                    }
                     if (mbx1 != null && runtime.publishBlockExtraRegion(mbx1)) {
                         publishedBlockExtraStates = stateCount;
+                        publishedBlockExtraBlocks = blockCount;
+                        publishedBlockExtraItems = itemCount;
+                        publishedBlockExtraFluids = fluidCount;
+                        publishedBlockExtraMods = modCount;
                         publishedBlockExtraComponentsBound = compBound;
                         publishedBlockExtraEpoch = epoch;
                     }
