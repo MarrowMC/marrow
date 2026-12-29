@@ -308,6 +308,38 @@ public final class LightAccelParityTest {
         ringSc.clearCaches();
         check(ringSc.decQ.length == 0 && ringSc.incQ.length == 0, "oversized ring buffers dropped in clearCaches");
 
+        // #2927: 262,145-pair burst keeps the 1,048,576-long ring warm across consecutive bursts,
+        // preserves FIFO order, drops back to 0 after OVERSIZE_GRACE_PASSES cold passes, and drops
+        // arrays above MAX_WARM_QUEUE_CAP (2,097,152 longs) immediately.
+        LightAccelRuntime.EngineScratch burstSc = new LightAccelRuntime.EngineScratch();
+        for (int i = 0; i < 262_145; i++) {
+            burstSc.pushInc(i, ~((long) i));
+            burstSc.pushDec(i, i + 1L);
+        }
+        long[] warmInc = burstSc.incQ;
+        long[] warmDec = burstSc.decQ;
+        check(warmInc.length == 1_048_576 && warmDec.length == 1_048_576, "burst grew to 1,048,576 longs");
+        check(burstSc.incQ[0] == 0L && burstSc.incQ[262_144 * 2] == 262_144L
+            && burstSc.incQ[262_144 * 2 + 1] == ~262_144L, "burst inc FIFO endpoints preserved");
+        burstSc.clearCaches();
+        check(burstSc.incQ == warmInc && burstSc.decQ == warmDec, "warm 1M ring retained after oversized burst");
+        for (int i = 0; i < 262_145; i++) {
+            burstSc.pushInc(i, i);
+        }
+        check(burstSc.incQ == warmInc, "second consecutive burst reuses warm inc ring");
+        burstSc.clearCaches();
+        for (int cold = 1; cold < LightAccelRuntime.EngineScratch.OVERSIZE_GRACE_PASSES; cold++) {
+            burstSc.pushInc(1L, 2L);
+            burstSc.clearCaches();
+            check(burstSc.incQ == warmInc, "warm inc ring kept during grace pass " + cold);
+        }
+        burstSc.clearCaches();
+        check(burstSc.incQ.length == 0 && burstSc.decQ.length == 0, "warm rings evicted after cold grace window");
+        burstSc.ensureEmptyIncCap(1_048_578);
+        check(burstSc.incQ.length == 2_097_152, "huge burst allocates 2M ring");
+        burstSc.clearCaches();
+        check(burstSc.incQ.length == 0, "ring above MAX_WARM_QUEUE_CAP evicted immediately");
+
         // Regression: after clearing a non-null byChunk map, A -> B -> A must reuse A's bucket (no duplicate).
         LightAccelRuntime.ChunkBucket a1 = st.getOrCreateBucket(1, 2, 101L);
         LightAccelRuntime.ChunkBucket b1 = st.getOrCreateBucket(3, 4, 202L);

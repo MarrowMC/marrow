@@ -1257,6 +1257,10 @@ public final class LightAccelRuntime {
         private static final int OCC_CACHE_MASK = OCC_CACHE_SIZE - 1;
         private static final int INITIAL_QUEUE_CAP = 2048;
         private static final int MAX_RETAINED_QUEUE_CAP = 524_288;
+        /** Upper bound (longs, 8 MiB) kept warm across consecutive oversized bursts before eviction. */
+        private static final int MAX_WARM_QUEUE_CAP = MAX_RETAINED_QUEUE_CAP << 1;
+        /** Consecutive passes at or below {@link #MAX_RETAINED_QUEUE_CAP} before dropping a warm queue. */
+        static final int OVERSIZE_GRACE_PASSES = 4;
         private static final long[] EMPTY_Q = new long[0];
 
         static final byte BLK_LOADED = 1;
@@ -1290,10 +1294,14 @@ public final class LightAccelRuntime {
         int decH;
         int decT;
         int decMask;
+        private boolean decOversizeUsed;
+        private int decOversizeGrace;
         long[] incQ = EMPTY_Q;
         int incH;
         int incT;
         int incMask;
+        private boolean incOversizeUsed;
+        private int incOversizeGrace;
         long lastAffectedSec = Long.MIN_VALUE;
         int lastBx0 = Integer.MIN_VALUE;
         int lastBx1;
@@ -1358,13 +1366,33 @@ public final class LightAccelRuntime {
             incH = 0;
             incT = 0;
             if (decQ.length > MAX_RETAINED_QUEUE_CAP) {
-                decQ = EMPTY_Q;
-                decMask = 0;
+                if (decQ.length <= MAX_WARM_QUEUE_CAP && decOversizeUsed) {
+                    decOversizeGrace = OVERSIZE_GRACE_PASSES;
+                } else if (decQ.length <= MAX_WARM_QUEUE_CAP && decOversizeGrace > 1) {
+                    decOversizeGrace--;
+                } else {
+                    decQ = EMPTY_Q;
+                    decMask = 0;
+                    decOversizeGrace = 0;
+                }
+            } else {
+                decOversizeGrace = 0;
             }
+            decOversizeUsed = false;
             if (incQ.length > MAX_RETAINED_QUEUE_CAP) {
-                incQ = EMPTY_Q;
-                incMask = 0;
+                if (incQ.length <= MAX_WARM_QUEUE_CAP && incOversizeUsed) {
+                    incOversizeGrace = OVERSIZE_GRACE_PASSES;
+                } else if (incQ.length <= MAX_WARM_QUEUE_CAP && incOversizeGrace > 1) {
+                    incOversizeGrace--;
+                } else {
+                    incQ = EMPTY_Q;
+                    incMask = 0;
+                    incOversizeGrace = 0;
+                }
+            } else {
+                incOversizeGrace = 0;
             }
+            incOversizeUsed = false;
         }
 
         static int secSlot(int sx, int sy, int sz) {
@@ -1374,9 +1402,12 @@ public final class LightAccelRuntime {
         void pushDec(long pos, long entry) {
             int t = decT;
             long[] q = decQ;
-            if (t - decH >= q.length) {
+            int live = t - decH;
+            if (live >= q.length) {
                 q = growDec();
                 t = decT;
+            } else if (live >= MAX_RETAINED_QUEUE_CAP) {
+                decOversizeUsed = true;
             }
             int ti = t & decMask;
             q[ti] = pos;
@@ -1410,15 +1441,21 @@ public final class LightAccelRuntime {
             decMask = newLen - 1;
             decH = 0;
             decT = oldLen;
+            if (newLen > MAX_RETAINED_QUEUE_CAP) {
+                decOversizeUsed = true;
+            }
             return nq;
         }
 
         void pushInc(long pos, long entry) {
             int t = incT;
             long[] q = incQ;
-            if (t - incH >= q.length) {
+            int live = t - incH;
+            if (live >= q.length) {
                 q = growInc();
                 t = incT;
+            } else if (live >= MAX_RETAINED_QUEUE_CAP) {
+                incOversizeUsed = true;
             }
             int ti = t & incMask;
             q[ti] = pos;
@@ -1452,21 +1489,31 @@ public final class LightAccelRuntime {
             incMask = newLen - 1;
             incH = 0;
             incT = oldLen;
+            if (newLen > MAX_RETAINED_QUEUE_CAP) {
+                incOversizeUsed = true;
+            }
             return nq;
+        }
+
+        void ensureEmptyIncCap(int vsz) {
+            if (vsz > incQ.length) {
+                if (vsz > (1 << 30)) {
+                    throw new OutOfMemoryError("Light BFS increase queue overflow");
+                }
+                int cap = Math.max(INITIAL_QUEUE_CAP, Integer.highestOneBit(vsz - 1) << 1);
+                incQ = new long[cap];
+                incMask = cap - 1;
+            }
+            if (vsz > MAX_RETAINED_QUEUE_CAP) {
+                incOversizeUsed = true;
+            }
         }
 
         void drainIntoInc(LongArrayFIFOQueue vanInc) {
             int vsz = vanInc.size();
             if (vsz == 0) return;
             if (incH == incT) {
-                if (vsz > incQ.length) {
-                    if (vsz > (1 << 30)) {
-                        throw new OutOfMemoryError("Light BFS increase queue overflow");
-                    }
-                    int cap = Math.max(INITIAL_QUEUE_CAP, Integer.highestOneBit(vsz - 1) << 1);
-                    incQ = new long[cap];
-                    incMask = cap - 1;
-                }
+                ensureEmptyIncCap(vsz);
                 long[] q = incQ;
                 int t = 0;
                 while (!vanInc.isEmpty()) {
@@ -2283,14 +2330,7 @@ public final class LightAccelRuntime {
         int vsz = vanInc.size();
         if (vsz == 0) return;
         if (sc.incH == sc.incT) {
-            if (vsz > sc.incQ.length) {
-                if (vsz > (1 << 30)) {
-                    throw new OutOfMemoryError("Light BFS increase queue overflow");
-                }
-                int cap = Math.max(EngineScratch.INITIAL_QUEUE_CAP, Integer.highestOneBit(vsz - 1) << 1);
-                sc.incQ = new long[cap];
-                sc.incMask = cap - 1;
-            }
+            sc.ensureEmptyIncCap(vsz);
             long[] q = sc.incQ;
             int t = 0;
             while (!vanInc.isEmpty()) {
