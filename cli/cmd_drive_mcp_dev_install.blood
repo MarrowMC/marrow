@@ -5225,6 +5225,93 @@ priv fn mcp_build_logs_path(args_raw: str) -> Result<str, str> {
     }
 }
 
+priv fn mcp_is_valid_screenshot_region(raw: str) -> bool {
+    let s: [u8] = raw
+    let n: u64 = s.len()
+    let pos: u64 = 0u64
+    let count: u64 = 0u64
+    let max_i32: u64 = 2147483647u64
+    while pos <= n && count < 4u64 {
+        let end: u64 = pos
+        while end < n && s[end] != ',' {
+            end += 1u64
+        }
+        if end == pos {
+            return false
+        }
+        let val: u64 = 0u64
+        let i: u64 = pos
+        while i < end {
+            let c: u8 = s[i]
+            if c < '0' || c > '9' {
+                return false
+            }
+            val = val * 10u64 + (c - '0').to_u64()
+            if val > max_i32 {
+                return false
+            }
+            i += 1u64
+        }
+        if count >= 2u64 && val == 0u64 {
+            return false
+        }
+        count += 1u64
+        if end == n {
+            pos = n + 1u64
+            break
+        }
+        pos = end + 1u64
+    }
+    count == 4u64 && pos > n
+}
+
+priv fn mcp_build_screenshot_path(args_raw: str) -> Result<str, str> {
+    let args_bytes: [u8] = args_raw
+    let ac: std.json.Cursor = std.json.Cursor.new(args_bytes)
+    let stage: str = match (try { ac.get_field("stage")? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.stage: malformed JSON") }) {
+        .None => "",
+        .Some(sc) => {
+            let ss: str = try {
+                sc.as_str()?
+            } catch {
+                std.json.Bad { .. } => return .Err("Invalid params.arguments.stage: expected string"),
+            }
+            if ss != "final" && ss != "world" && ss != "ui" {
+                return .Err("Invalid params.arguments.stage: expected 'final', 'world', or 'ui'")
+            }
+            move ss
+        },
+    }
+    let crop_region: str = match (try { ac.get_field("region")? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.region: malformed JSON") }) {
+        .None => "",
+        .Some(rc) => {
+            let rs: str = try {
+                rc.as_str()?
+            } catch {
+                std.json.Bad { .. } => return .Err("Invalid params.arguments.region: expected string"),
+            }
+            if !mcp_is_valid_screenshot_region(rs) {
+                return .Err("Invalid params.arguments.region: expected 'x,y,w,h' with non-negative x,y and positive w,h")
+            }
+            move rs
+        },
+    }
+    let pb: std.bytes.Bytes = std.bytes.Bytes.new()
+    pb.push_str("/screenshot")
+    let has_q: bool = false
+    if stage.len() > 0u64 {
+        pb.push_str("?stage=")
+        pb.push_str(url_encode_query(stage))
+        has_q = true
+    }
+    if crop_region.len() > 0u64 {
+        pb.push_byte(if has_q { '&' } else { '?' })
+        pb.push_str("region=")
+        pb.push_str(url_encode_query(crop_region))
+    }
+    .Ok(bytes_to_str_lossy(pb))
+}
+
 priv struct McpHttpReq {
     pub method: str
     pub path: str
@@ -5235,8 +5322,6 @@ priv struct McpHttpReq {
 }
 
 priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, str> {
-    let args_bytes: [u8] = args_raw
-    let ac: std.json.Cursor = std.json.Cursor.new(args_bytes)
     let method: str = "GET"
     let path: str = ""
     let body: str = ""
@@ -5274,24 +5359,10 @@ priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, 
         is_img = true
         max_resp = 16777216u64
         timeout_ms = 10000u32
-        let stage_opt: Option<str> = try { .Some(ac.field("stage")?.as_str()?) } catch { std.json.Bad { .. } => .None }
-        let crop_opt: Option<str> = try { .Some(ac.field("region")?.as_str()?) } catch { std.json.Bad { .. } => .None }
-        let stage: str = stage_opt ?? ""
-        let crop_region: str = crop_opt ?? ""
-        let pb: std.bytes.Bytes = std.bytes.Bytes.new()
-        pb.push_str("/screenshot")
-        let has_q: bool = false
-        if stage.len() > 0u64 {
-            pb.push_str("?stage=")
-            pb.push_str(url_encode_query(stage))
-            has_q = true
+        path = match mcp_build_screenshot_path(args_raw) {
+            .Ok { value } => move value,
+            .Err { error } => return .Err(move error),
         }
-        if crop_region.len() > 0u64 {
-            pb.push_byte(if has_q { '&' } else { '?' })
-            pb.push_str("region=")
-            pb.push_str(url_encode_query(crop_region))
-        }
-        path = bytes_to_str_lossy(pb)
     } else {
         return .Err("Unknown tool: ${tname}")
     }
@@ -7377,6 +7448,124 @@ test "cli_issue_596_mcp_logs_mod_and_all_filters" {
         )
         assert_valid_json_str(bad_len)
         assert bad_len.contains("-32602")
+    }
+}
+
+test "cli_issue_2320_mcp_screenshot_arg_validation" {
+    // Omitted and valid stage/region combinations.
+    match mcp_build_screenshot_path("{}") {
+        .Ok { value } => assert value == "/screenshot",
+        .Err { .. } => assert false,
+    }
+    match mcp_build_screenshot_path("{\"stage\":\"final\"}") {
+        .Ok { value } => assert value == "/screenshot?stage=final",
+        .Err { .. } => assert false,
+    }
+    match mcp_build_screenshot_path("{\"stage\":\"world\"}") {
+        .Ok { value } => assert value == "/screenshot?stage=world",
+        .Err { .. } => assert false,
+    }
+    match mcp_build_screenshot_path("{\"stage\":\"ui\"}") {
+        .Ok { value } => assert value == "/screenshot?stage=ui",
+        .Err { .. } => assert false,
+    }
+    match mcp_build_screenshot_path("{\"region\":\"0,0,8,8\"}") {
+        .Ok { value } => assert value == "/screenshot?region=0,0,8,8",
+        .Err { .. } => assert false,
+    }
+    match mcp_build_screenshot_path("{\"region\":\"10,20,320,240\",\"stage\":\"final\"}") {
+        .Ok { value } => assert value == "/screenshot?stage=final&region=10,20,320,240",
+        .Err { .. } => assert false,
+    }
+    match mcp_build_screenshot_path("{\"region\":\"2147483647,0,1,1\"}") {
+        .Ok { value } => assert value == "/screenshot?region=2147483647,0,1,1",
+        .Err { .. } => assert false,
+    }
+
+    // Wrong JSON types for region and stage must fail closed (never silently omitted).
+    for bad in [
+        "{\"region\":14,\"stage\":\"final\"}",
+        "{\"region\":true}",
+        "{\"region\":[]}",
+        "{\"region\":[0,0,8,8]}",
+        "{\"region\":{}}",
+        "{\"region\":null}",
+        "{\"region\":\"\"}",
+        "{\"region\":\"0,0,0,8\"}",
+        "{\"region\":\"0,0,8,0\"}",
+        "{\"region\":\"-1,0,8,8\"}",
+        "{\"region\":\"0,0,8\"}",
+        "{\"region\":\"0,0,8,8,1\"}",
+        "{\"region\":\"0,0,8,8,\"}",
+        "{\"region\":\"0, 0, 8, 8\"}",
+        "{\"region\":\"2147483648,0,1,1\"}",
+        "{\"region\":\"0,0,8,8&stage=ui\"}",
+        "{\"stage\":3,\"region\":\"0,0,8,8\"}",
+        "{\"stage\":true}",
+        "{\"stage\":[]}",
+        "{\"stage\":{}}",
+        "{\"stage\":null}",
+        "{\"stage\":\"\"}",
+        "{\"stage\":\"bogus\"}",
+        "{\"stage\":\"final\\r\\nX-Bad: 1\"}",
+    ] {
+        assert mcp_build_screenshot_path(bad) is .Err
+    }
+
+    // mcp_handle_tool_call returns JSON-RPC -32602 before touching control.json.
+    provide { std.sys.SystemFs, sys.SysC } {
+        let missing_dir: str = "nonexistent-marrow-game-dir-2320"
+        let r7: str = mcp_handle_tool_call(
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"mc_screenshot\",\"arguments\":{\"region\":14,\"stage\":\"final\"}}}",
+            missing_dir,
+        )
+        assert_valid_json_str(r7)
+        assert r7.contains("-32602") && r7.contains("params.arguments.region") && !r7.contains("control.json")
+
+        let r8: str = mcp_handle_tool_call(
+            "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"mc_screenshot\",\"arguments\":{\"stage\":3,\"region\":\"0,0,8,8\"}}}",
+            missing_dir,
+        )
+        assert_valid_json_str(r8)
+        assert r8.contains("-32602") && r8.contains("params.arguments.stage") && !r8.contains("control.json")
+
+        let r_arr: str = mcp_handle_tool_call(
+            "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"mc_screenshot\",\"arguments\":{\"region\":[0,0,8,8]}}}",
+            missing_dir,
+        )
+        assert_valid_json_str(r_arr)
+        assert r_arr.contains("-32602") && !r_arr.contains("control.json")
+
+        let r_null: str = mcp_handle_tool_call(
+            "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"mc_screenshot\",\"arguments\":{\"region\":null}}}",
+            missing_dir,
+        )
+        assert_valid_json_str(r_null)
+        assert r_null.contains("-32602") && !r_null.contains("control.json")
+
+        let r_bogus: str = mcp_handle_tool_call(
+            "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"mc_screenshot\",\"arguments\":{\"stage\":\"bogus\"}}}",
+            missing_dir,
+        )
+        assert_valid_json_str(r_bogus)
+        assert r_bogus.contains("-32602") && !r_bogus.contains("control.json")
+
+        for non_obj in ["[]", "null", "14", "\"0,0,8,8\""] {
+            let r_no: str = mcp_handle_tool_call(
+                "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"mc_screenshot\",\"arguments\":${non_obj}}}",
+                missing_dir,
+            )
+            assert_valid_json_str(r_no)
+            assert r_no.contains("-32602") && !r_no.contains("control.json")
+        }
+
+        // Valid call passes argument validation and proceeds to control.json lookup.
+        let r_ok: str = mcp_handle_tool_call(
+            "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"mc_screenshot\",\"arguments\":{\"region\":\"0,0,8,8\",\"stage\":\"final\"}}}",
+            missing_dir,
+        )
+        assert_valid_json_str(r_ok)
+        assert !r_ok.contains("-32602") && r_ok.contains("control.json")
     }
 }
 
