@@ -1234,6 +1234,66 @@ test "check_assets_warns_on_block_states_the_block_does_not_have" {
     }
 }
 
+test "issue_3472_check_assets_biome_required_fields_264" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root: str = pjoin(std.sys.temp_dir(), "marrow-car-3472-tmp")
+        fs_remove_tree_quiet(root)
+        defer fs_remove_tree_quiet(root)
+
+        // Valid minimal control (empty carvers/features, no optional fields) and valid
+        // holderSet string `carvers` + integer `water_color` (ExtraCodecs.STRING_RGB_COLOR).
+        let valid_cases: [(str, str); 2] = [
+            ("ok_min", "{\"has_precipitation\":false,\"temperature\":0.7,\"downfall\":0.5,\"effects\":{\"water_color\":\"#123456\"},\"carvers\":[],\"features\":[]}"),
+            ("ok_alt", "{\"has_precipitation\":true,\"temperature\":0.8,\"downfall\":0.4,\"effects\":{\"water_color\":4159204},\"carvers\":\"#minecraft:overworld_carvers\",\"features\":[[]]}"),
+        ]
+        for vi in 0u64..2u64 {
+            let (name, body) = valid_cases[vi]
+            let d: str = pjoin(root, name)
+            car_test_write_mod_shell(d, "demo", "namespace demo\n")
+            assert fs_write_text(pjoin(d, "data/demo/worldgen/biome/quiet.json"), body)
+            let rep: AssetRefReport = car_test_run(d)
+            assert rep.error_count == 0u64
+            assert rep.warning_count == 0u64
+        }
+
+        // Table-driven single-field omissions (six new required keys + existing `effects`).
+        let missing_cases: [(str, str, str); 7] = [
+            ("no_precip", "has_precipitation", "{\"temperature\":0.7,\"downfall\":0.5,\"effects\":{\"water_color\":\"#123456\"},\"carvers\":[],\"features\":[]}"),
+            ("no_temp", "temperature", "{\"has_precipitation\":false,\"downfall\":0.5,\"effects\":{\"water_color\":\"#123456\"},\"carvers\":[],\"features\":[]}"),
+            ("no_downfall", "downfall", "{\"has_precipitation\":false,\"temperature\":0.7,\"effects\":{\"water_color\":\"#123456\"},\"carvers\":[],\"features\":[]}"),
+            ("no_carvers", "carvers", "{\"has_precipitation\":false,\"temperature\":0.7,\"downfall\":0.5,\"effects\":{\"water_color\":\"#123456\"},\"features\":[]}"),
+            ("no_features", "features", "{\"has_precipitation\":false,\"temperature\":0.7,\"downfall\":0.5,\"effects\":{\"water_color\":\"#123456\"},\"carvers\":[]}"),
+            ("no_water", "effects.water_color", "{\"has_precipitation\":false,\"temperature\":0.7,\"downfall\":0.5,\"effects\":{},\"carvers\":[],\"features\":[]}"),
+            ("no_effects", "effects", "{\"has_precipitation\":false,\"temperature\":0.7,\"downfall\":0.5,\"carvers\":[],\"features\":[]}"),
+        ]
+        for mi in 0u64..7u64 {
+            let (name, field, body) = missing_cases[mi]
+            let d: str = pjoin(root, name)
+            car_test_write_mod_shell(d, "demo", "namespace demo\n")
+            assert fs_write_text(pjoin(d, "data/demo/worldgen/biome/quiet.json"), body)
+            let rep: AssetRefReport = car_test_run(d)
+            assert rep.error_count == 1u64
+            assert rep.warning_count == 0u64
+            assert car_test_has_item(rep, true, "invalid_worldgen", field)
+        }
+
+        // Wrong JSON types for typed required fields also fail with `invalid_worldgen`.
+        let d_types: str = pjoin(root, "bad_types")
+        car_test_write_mod_shell(d_types, "demo", "namespace demo\n")
+        assert fs_write_text(
+            pjoin(d_types, "data/demo/worldgen/biome/bad.json"),
+            "{\"has_precipitation\":\"no\",\"temperature\":\"warm\",\"downfall\":false,\"effects\":[],\"carvers\":[],\"features\":{}}",
+        )
+        let r_types: AssetRefReport = car_test_run(d_types)
+        assert r_types.error_count == 5u64
+        assert car_test_has_item(r_types, true, "invalid_worldgen", "has_precipitation")
+        assert car_test_has_item(r_types, true, "invalid_worldgen", "temperature")
+        assert car_test_has_item(r_types, true, "invalid_worldgen", "downfall")
+        assert car_test_has_item(r_types, true, "invalid_worldgen", "effects")
+        assert car_test_has_item(r_types, true, "invalid_worldgen", "features")
+    }
+}
+
 test "issue_1919_check_assets_worldgen_structure_biome_and_set_264" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let root: str = pjoin(std.sys.temp_dir(), "marrow-car-1919-tmp")
@@ -1246,7 +1306,7 @@ test "issue_1919_check_assets_worldgen_structure_biome_and_set_264" {
         assert fs_write_text(pjoin(c_ok, "data/demo/worldgen/structure/keep.json"),
             "{\"type\":\"minecraft:jigsaw\",\"biomes\":\"#minecraft:is_plains\",\"step\":\"surface_structures\",\"spawn_overrides\":{\"monster\":{\"bounding_box\":\"piece\",\"spawns\":[{\"type\":\"minecraft:blaze\",\"count\":{\"type\":\"minecraft:uniform\",\"min_inclusive\":2,\"max_inclusive\":3},\"weight\":10},{\"type\":\"minecraft:skeleton\",\"count\":4,\"weight\":2}]},\"axolotls\":{\"bounding_box\":\"full\",\"spawns\":[]}}}")
         assert fs_write_text(pjoin(c_ok, "data/demo/worldgen/biome/meadow.json"),
-            "{\"effects\":{},\"attributes\":{\"minecraft:gameplay/natural_mob_spawns\":{\"modifier\":\"overlay\",\"argument\":{\"spawn_costs\":{},\"spawns_by_category\":{\"creature\":[{\"type\":\"minecraft:sheep\",\"count\":4,\"weight\":12}]}}}}}")
+            "{\"has_precipitation\":true,\"temperature\":0.5,\"downfall\":0.8,\"carvers\":[],\"features\":[],\"effects\":{\"water_color\":\"#0e4ecf\"},\"attributes\":{\"minecraft:gameplay/natural_mob_spawns\":{\"modifier\":\"overlay\",\"argument\":{\"spawn_costs\":{},\"spawns_by_category\":{\"creature\":[{\"type\":\"minecraft:sheep\",\"count\":4,\"weight\":12}]}}}}}")
         assert fs_write_text(pjoin(c_ok, "data/demo/worldgen/structure_set/keeps.json"),
             "{\"placement\":{\"type\":\"minecraft:random_spread\",\"salt\":1,\"spacing\":20,\"separation\":8},\"structures\":[{\"structure\":\"demo:keep\",\"weight\":1}]}")
         assert fs_write_text(pjoin(c_ok, "data/demo/advancement/craft_ok.json"),

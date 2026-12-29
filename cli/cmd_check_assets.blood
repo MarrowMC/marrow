@@ -5476,8 +5476,30 @@ priv fn car_check_worldgen_file(
             },
         }
     } else if kind == CAR_WG_BIOME {
-        if !(root.get("effects") is .Some(ef) && ef.is_object()) {
+        // Required `fieldOf` entries of Minecraft 26.4.1 `Biome.DIRECT_CODEC`
+        // (`ClimateSettings`, `BiomeSpecialEffects`, and `BiomeGenerationSettings`).
+        if !(root.get("has_precipitation") is .Some(hp) && hp.is_bool()) {
+            car_wg_err(mut ctx, mut report, pack_path, "has_precipitation", "missing required boolean field 'has_precipitation'")
+        }
+        if !(root.get("temperature") is .Some(tp) && tp.is_number()) {
+            car_wg_err(mut ctx, mut report, pack_path, "temperature", "missing required number field 'temperature'")
+        }
+        if !(root.get("downfall") is .Some(df) && df.is_number()) {
+            car_wg_err(mut ctx, mut report, pack_path, "downfall", "missing required number field 'downfall'")
+        }
+        if root.get("effects") is .Some(ef) && ef.is_object() {
+            if ef.get("water_color").is_none() {
+                car_wg_err(mut ctx, mut report, pack_path, "effects.water_color", "missing required field 'effects.water_color'")
+            }
+        } else {
             car_wg_err(mut ctx, mut report, pack_path, "effects", "missing required object field 'effects'")
+        }
+        // `WorldCarver.LIST_CODEC` is a `RegistryCodecs.holderSet` (array or single ID/tag string).
+        if root.get("carvers").is_none() {
+            car_wg_err(mut ctx, mut report, pack_path, "carvers", "missing required field 'carvers'")
+        }
+        if !(root.get("features") is .Some(ft) && ft.is_array()) {
+            car_wg_err(mut ctx, mut report, pack_path, "features", "missing required array field 'features'")
         }
         if root.get("attributes") is .Some(attrs) {
             if attrs.is_object() {
