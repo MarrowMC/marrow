@@ -994,7 +994,17 @@ priv fn mcp_dispatch_line_with_state(
     mut dialect: McpDialect,
     mut cache: McpResourceCache,
 ) -> Option<str> needs { std.sys.Fs, std.sys.Env, sys.SysC } {
-    match mcp_handle_protocol_with_dialect(line, mut dialect) {
+    mcp_dispatch_line_with_state_opts(line, game_dir, mut dialect, mut cache, false)
+}
+
+priv fn mcp_dispatch_line_with_state_opts(
+    line: str,
+    game_dir: str,
+    mut dialect: McpDialect,
+    mut cache: McpResourceCache,
+    read_only: bool,
+) -> Option<str> needs { std.sys.Fs, std.sys.Env, sys.SysC } {
+    match mcp_handle_protocol_with_opts(line, mut dialect, read_only) {
         .Some(reply) => move reply,
         .None => {
             let bytes: [u8] = line.trim()
@@ -1003,7 +1013,7 @@ priv fn mcp_dispatch_line_with_state(
                     if mcp_is_resource_method(req.method) {
                         .Some(mcp_handle_resource_request(req, mut cache))
                     } else {
-                        .Some(mcp_handle_tool_call_for(line, game_dir, dialect))
+                        .Some(mcp_handle_tool_call_with_opts(line, game_dir, dialect, read_only))
                     }
                 },
                 .Err { error } => .Some(http.format_rpc_error(http.RpcId.Null, error, mcp_rpc_err_msg(error), "")),

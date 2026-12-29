@@ -42,7 +42,7 @@ priv fn print_usage() needs { std.sys.Stdio } {
     b.push_str("  dev <mod-dir> [--game-dir <d>] [--poll]       watch and hot-reload code and assets\n")
     b.push_str("  install --prism <dir|ver> [--mc <ver>] [--build-pack <mods_dir>]  write PrismLauncher patch (optional fuse)\n")
     b.push_str("  drive <verb> [args...]                        control a running --agent instance\n")
-    b.push_str("  mcp [--game-dir <dir>]                        JSON-RPC 2.0 stdio MCP server (8 tools)\n")
+    b.push_str("  mcp [--game-dir <dir>] [--sdk <dir>] [--read-only]  JSON-RPC 2.0 stdio MCP server (8 tools)\n")
     b.push_str("  skill                                         print self-contained SKILL.md for agents\n")
     b.push_str("  bench [--mods 200] [--watch] [--json]         run native fuse/mmap/SoA/trigram/watch bench\n")
     b.push_str("  bench-ab [--run|--dry-run|--list-arms] [--clot-arm-b <p>] [--hide-hud] [--hide-hand] [--ignore-zero-cpu-daemons] [--ignore-idle-process <name>] [opts]  run 3-machine A/B performance parity suite\n")

@@ -5516,7 +5516,7 @@ priv fn cmd_install(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
 }
 
 // ---------------------------------------------------------------------------
-// 11. `marrow mcp [--game-dir <dir>]` (JSON-RPC 2.0 stdio server)
+// 11. `marrow mcp [--game-dir <dir>] [--sdk <dir>] [--read-only]` (JSON-RPC 2.0 stdio server)
 // ---------------------------------------------------------------------------
 
 priv fn mcp_rpc_err_msg(code: i32) -> str {
@@ -5731,7 +5731,7 @@ priv fn mcp_push_events_output_schema(mut b: std.bytes.Bytes) {
     b.push_str("},\"required\":[\"next_seq\",\"dropped\",\"truncated\",\"decode\",\"entries\"],\"additionalProperties\":true}")
 }
 priv fn mcp_push_act_tool_json(mut b: std.bytes.Bytes, with_out: bool) {
-    b.push_str("{\"name\":\"mc_act\",\"description\":\"Send a virtual input, UI, clock/frame-step, command, local_msg, bot, world, or mod_reload action without stealing focus (POST /act). Required fields by type: key (key|code), click (id, or x+y), mouse_move (x+y, or dx/dy), drag (points), scroll (dy), slider (id+value:number), text (id + value:string|text), toggle (id), pack/set_pack (index), knob/set_knob (name+value:number), cmd (text|cmd), local_msg (text), clock (mode and/or steps; e.g. {\\\"type\\\":\\\"clock\\\",\\\"mode\\\":\\\"step\\\",\\\"steps\\\":1}), mod_reload (slot), mod_toggle (slot+enabled), quit (none), teleport (pos|x+y+z), player_join/player_leave (name), move (optional), look (at|x+y+z|yaw|pitch), goto (waypoints|to|x+y+z), sequence (actions), stop (optional job_id|seq_id), dig/place/interact (pos|x+y+z), use_item (optional), attack (target|pos|x+y+z|entity_id), give (id|item), spawn_entity (id|entity + pos|x+y+z), fill_blocks (min|from + max|to + id|block), load_schematic (path + pos|x+y+z), load_chunk/unload_chunk (cx|x + cz|z), save_world/reload_world (none), set_time (ticks|time), set_weather (kind|weather), chat (text|message), click_slot (index|slot), select_hotbar (slot), type_text/type (text|value:string).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{")
+    b.push_str("{\"name\":\"mc_act\",\"description\":\"Send a virtual input, UI, clock/frame-step, command, local_msg, bot, world, or mod_reload action without stealing focus (POST /act). Required fields by type: key (key|code), click (id, or x+y), mouse_move (x+y, or dx/dy), drag (points), scroll (dy), slider (id+value:number), text (id + value:string|text), toggle (id), pack/set_pack (index), knob/set_knob (name+value:number), cmd (text|cmd), local_msg (text), clock (mode and/or steps; e.g. {\\\"type\\\":\\\"clock\\\",\\\"mode\\\":\\\"step\\\",\\\"steps\\\":1}), mod_reload (slot), mod_toggle (slot+enabled), quit (none), teleport (pos|x+y+z), player_join/player_leave (name), move (optional), look (at|x+y+z|yaw|pitch), goto (waypoints|to|x+y+z), sequence (actions), stop (optional job_id|seq_id), dig/place/interact (pos|x+y+z), use_item (optional), attack (target|pos|x+y+z|entity_id), give (id|item), spawn_entity (id|entity + pos|x+y+z), fill_blocks (min|from + max|to + id|block), load_schematic (path + pos|x+y+z), load_chunk/unload_chunk (cx|x + cz|z), save_world/reload_world (none), set_time (ticks|time), set_weather (kind|weather), chat (text|message), click_slot (index|slot), select_hotbar (slot), type_text/type (text|value:string).\",\"annotations\":{\"readOnlyHint\":false},\"inputSchema\":{\"type\":\"object\",\"properties\":{")
     b.push_str("\"type\":{\"type\":\"string\",\"enum\":[\"key\",\"click\",\"mouse_move\",\"drag\",\"scroll\",\"slider\",\"text\",\"toggle\",\"pack\",\"knob\",\"cmd\",\"local_msg\",\"clock\",\"mod_reload\",\"mod_toggle\",\"quit\",\"teleport\",\"player_join\",\"player_leave\",\"move\",\"look\",\"goto\",\"sequence\",\"stop\",\"dig\",\"place\",\"interact\",\"use_item\",\"attack\",\"give\",\"spawn_entity\",\"fill_blocks\",\"load_schematic\",\"load_chunk\",\"unload_chunk\",\"save_world\",\"reload_world\",\"set_time\",\"set_weather\",\"chat\",\"click_slot\",\"select_hotbar\",\"type_text\",\"type\",\"set_pack\",\"set_knob\"],\"description\":\"Action verb.\"},")
     b.push_str("\"id\":{\"type\":\"string\",\"description\":\"UI node id (click, slider, text, toggle, optional type_text/type) or registry id (give, spawn_entity, fill_blocks).\"},")
     b.push_str("\"key\":{\"type\":\"string\",\"description\":\"Key name for key action (alternative to code).\"},")
@@ -5820,11 +5820,11 @@ priv fn mcp_push_act_tool_json(mut b: std.bytes.Bytes, with_out: bool) {
     b.push_str("\"seq_id\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Optional input sequence id for stop (mutually exclusive with job_id).\"}")
     b.push_str("},\"required\":[\"type\"]}")
     if with_out { mcp_push_act_output_schema(mut b) }
-    b.push_str("},")
+    b.push_byte('}')
 }
 
 priv fn mcp_push_wait_tool_json(mut b: std.bytes.Bytes, with_out: bool) {
-    b.push_str("{\"name\":\"mc_wait\",\"description\":\"Wait for rendered frames, server ticks, or a predicate (POST /wait). Provide one predicate: frames, ticks, tree_has, state_eq, idle (true), splash_done (true), or job_done (first matching field wins). Example: {\\\"ticks\\\":20,\\\"timeout_ms\\\":5000}. In clock step mode with steps=0, waiting on frames does not grant step budget and times out with HTTP 408.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{")
+    b.push_str("{\"name\":\"mc_wait\",\"description\":\"Wait for rendered frames, server ticks, or a predicate (POST /wait). Provide one predicate: frames, ticks, tree_has, state_eq, idle (true), splash_done (true), or job_done (first matching field wins). Example: {\\\"ticks\\\":20,\\\"timeout_ms\\\":5000}. In clock step mode with steps=0, waiting on frames does not grant step budget and times out with HTTP 408.\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{")
     b.push_str("\"frames\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Wait until this many rendered frames elapse.\"},")
     b.push_str("\"ticks\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Wait until this many server ticks elapse.\"},")
     b.push_str("\"tree_has\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Wait until the semantic UI tree contains this node id.\"},")
@@ -5835,37 +5835,85 @@ priv fn mcp_push_wait_tool_json(mut b: std.bytes.Bytes, with_out: bool) {
     b.push_str("\"timeout_ms\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Timeout in ms (default 5000, server clamps to 600000).\"}")
     b.push_str("}}")
     if with_out { mcp_push_wait_output_schema(mut b) }
-    b.push_str("},")
+    b.push_byte('}')
 }
 
-priv fn mcp_tools_list_json_for(dialect: McpDialect) -> str {
+// Single explicit opt-in policy shared between `tools/list` and `tools/call`.
+// Newly added tools default to disallowed in `--read-only` observer mode until audited.
+priv fn mcp_tool_is_read_only(name: str) -> bool {
+    name == "mc_state"
+        || name == "mc_tree"
+        || name == "mc_wait"
+        || name == "mc_bench"
+        || name == "mc_logs"
+        || name == "mc_events"
+        || name == "mc_screenshot"
+}
+
+priv fn mcp_push_tool_sep(mut b: std.bytes.Bytes, mut first: bool) {
+    if first {
+        first = false
+    } else {
+        b.push_byte(',')
+    }
+}
+priv fn mcp_tools_list_json_with_opts(dialect: McpDialect, read_only: bool) -> str {
     let with_out: bool = mcp_dialect_supports_structured(dialect)
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let first: bool = true
     b.push_str("{\"tools\":[")
-    b.push_str("{\"name\":\"mc_state\",\"description\":\"Read live game, camera, virtual clock, and loaded mod state (GET /state). Pass view='motion' for a compact pose, readiness, screen, health, and fault-counter projection.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"view\":{\"type\":\"string\",\"enum\":[\"full\",\"motion\"],\"description\":\"Response view: full (default, complete /state snapshot) or motion (compact movement and readiness projection).\"}}}")
-    if with_out { mcp_push_state_output_schema(mut b) }
-    b.push_str("},")
-    b.push_str("{\"name\":\"mc_tree\",\"description\":\"Read the live semantic UI tree emitted by Marrow mods (GET /tree).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}")
-    if with_out { mcp_push_tree_output_schema(mut b) }
-    b.push_str("},")
-    mcp_push_act_tool_json(mut b, with_out)
-    mcp_push_wait_tool_json(mut b, with_out)
-    b.push_str("{\"name\":\"mc_bench\",\"description\":\"Read live frame-time and per-mod telemetry (GET /bench). Optional frames, since (exclusive frame index), and until (inclusive frame index) slice only frame_ns (newest matching samples in ascending order; frames=0 returns frame_ns:[] for a summary-only read). Summary fields (fps, frame_ms, gpu_ms, frame_*_us, server_*_us, and cumulative spike counters) reflect the full profiler ring and session totals, not the selected frame_ns window.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Maximum number of newest frame_ns samples to return from the selected range (0 returns a summary-only response with frame_ns:[]).\"},\"since\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Exclusive lower bound on frame index (keeps frames with id > since).\"},\"until\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Inclusive upper bound on frame index (keeps frames with id <= until).\"}}}")
-    if with_out { mcp_push_bench_output_schema(mut b) }
-    b.push_str("},")
-    b.push_str("{\"name\":\"mc_logs\",\"description\":\"Read host and mod log ring entries (GET /logs). Hides runtime slow_frame entries unless all is true.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"since\":{\"type\":\"integer\",\"minimum\":0},\"mod\":{\"type\":\"string\",\"maxLength\":128,\"description\":\"Optional mod id filter (for example a mod id, runtime, or agent).\"},\"all\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Include runtime slow_frame entries (default false).\"}}}")
-    if with_out { mcp_push_logs_output_schema(mut b) }
-    b.push_str("},")
-    b.push_str("{\"name\":\"mc_events\",\"description\":\"Read bounded, non-streaming Core.dev_emit developer events (GET /dev-events) without exposing control credentials. Returns next_seq, dropped, truncated, decode, and entries (always preserving data_b64).\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"since\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Inclusive starting sequence number.\"},\"mod\":{\"type\":\"string\",\"maxLength\":128,\"description\":\"Optional emitting mod id filter.\"},\"tag\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":4294967295,\"description\":\"Optional u32 event tag filter.\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1024,\"description\":\"Max matching events from oldest (default 64, clamped to 1024). Cannot be combined with tail.\"},\"tail\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1024,\"description\":\"Newest N matching events in ascending seq order (clamped to 1024). Cannot be combined with limit.\"},\"decode\":{\"type\":\"string\",\"enum\":[\"base64\",\"utf8\",\"json\"],\"default\":\"base64\",\"description\":\"Payload decoding mode. base64 keeps data_b64 only; utf8/json also adds data_utf8/data_json or decode_error while keeping data_b64.\"},\"max_bytes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1048576,\"default\":65536,\"description\":\"Max formatted entry bytes returned (default 65536, clamped to 1048576). Sets truncated=true when hit.\"}}}")
-    if with_out { mcp_push_events_output_schema(mut b) }
-    b.push_str("},")
-    b.push_str("{\"name\":\"mc_screenshot\",\"description\":\"Capture a PNG framebuffer screenshot without stealing focus (GET /screenshot).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"stage\":{\"type\":\"string\",\"enum\":[\"final\",\"world\",\"ui\"],\"description\":\"Capture stage: final (default, after GUI and Gpu.post_pass_final), world (after world and Gpu.post_pass, before hand/GUI/post_pass_final; 503 if no world loaded), or ui (post-GUI on mainRenderTarget before Gpu.post_pass_final)\"},\"region\":{\"type\":\"string\",\"description\":\"Optional x,y,w,h crop region\"}}}}")
+    if !read_only || mcp_tool_is_read_only("mc_state") {
+        mcp_push_tool_sep(mut b, mut first)
+        b.push_str("{\"name\":\"mc_state\",\"description\":\"Read live game, camera, virtual clock, and loaded mod state (GET /state). Pass view='motion' for a compact pose, readiness, screen, health, and fault-counter projection.\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"view\":{\"type\":\"string\",\"enum\":[\"full\",\"motion\"],\"description\":\"Response view: full (default, complete /state snapshot) or motion (compact movement and readiness projection).\"}}}")
+        if with_out { mcp_push_state_output_schema(mut b) }
+        b.push_byte('}')
+    }
+    if !read_only || mcp_tool_is_read_only("mc_tree") {
+        mcp_push_tool_sep(mut b, mut first)
+        b.push_str("{\"name\":\"mc_tree\",\"description\":\"Read the live semantic UI tree emitted by Marrow mods (GET /tree).\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{}}")
+        if with_out { mcp_push_tree_output_schema(mut b) }
+        b.push_byte('}')
+    }
+    if !read_only || mcp_tool_is_read_only("mc_act") {
+        mcp_push_tool_sep(mut b, mut first)
+        mcp_push_act_tool_json(mut b, with_out)
+    }
+    if !read_only || mcp_tool_is_read_only("mc_wait") {
+        mcp_push_tool_sep(mut b, mut first)
+        mcp_push_wait_tool_json(mut b, with_out)
+    }
+    if !read_only || mcp_tool_is_read_only("mc_bench") {
+        mcp_push_tool_sep(mut b, mut first)
+        b.push_str("{\"name\":\"mc_bench\",\"description\":\"Read live frame-time and per-mod telemetry (GET /bench). Optional frames, since (exclusive frame index), and until (inclusive frame index) slice only frame_ns (newest matching samples in ascending order; frames=0 returns frame_ns:[] for a summary-only read). Summary fields (fps, frame_ms, gpu_ms, frame_*_us, server_*_us, and cumulative spike counters) reflect the full profiler ring and session totals, not the selected frame_ns window.\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Maximum number of newest frame_ns samples to return from the selected range (0 returns a summary-only response with frame_ns:[]).\"},\"since\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Exclusive lower bound on frame index (keeps frames with id > since).\"},\"until\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Inclusive upper bound on frame index (keeps frames with id <= until).\"}}}")
+        if with_out { mcp_push_bench_output_schema(mut b) }
+        b.push_byte('}')
+    }
+    if !read_only || mcp_tool_is_read_only("mc_logs") {
+        mcp_push_tool_sep(mut b, mut first)
+        b.push_str("{\"name\":\"mc_logs\",\"description\":\"Read host and mod log ring entries (GET /logs). Hides runtime slow_frame entries unless all is true.\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"since\":{\"type\":\"integer\",\"minimum\":0},\"mod\":{\"type\":\"string\",\"maxLength\":128,\"description\":\"Optional mod id filter (for example a mod id, runtime, or agent).\"},\"all\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Include runtime slow_frame entries (default false).\"}}}")
+        if with_out { mcp_push_logs_output_schema(mut b) }
+        b.push_byte('}')
+    }
+    if !read_only || mcp_tool_is_read_only("mc_events") {
+        mcp_push_tool_sep(mut b, mut first)
+        b.push_str("{\"name\":\"mc_events\",\"description\":\"Read bounded, non-streaming Core.dev_emit developer events (GET /dev-events) without exposing control credentials. Returns next_seq, dropped, truncated, decode, and entries (always preserving data_b64).\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"since\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Inclusive starting sequence number.\"},\"mod\":{\"type\":\"string\",\"maxLength\":128,\"description\":\"Optional emitting mod id filter.\"},\"tag\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":4294967295,\"description\":\"Optional u32 event tag filter.\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1024,\"description\":\"Max matching events from oldest (default 64, clamped to 1024). Cannot be combined with tail.\"},\"tail\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1024,\"description\":\"Newest N matching events in ascending seq order (clamped to 1024). Cannot be combined with limit.\"},\"decode\":{\"type\":\"string\",\"enum\":[\"base64\",\"utf8\",\"json\"],\"default\":\"base64\",\"description\":\"Payload decoding mode. base64 keeps data_b64 only; utf8/json also adds data_utf8/data_json or decode_error while keeping data_b64.\"},\"max_bytes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1048576,\"default\":65536,\"description\":\"Max formatted entry bytes returned (default 65536, clamped to 1048576). Sets truncated=true when hit.\"}}}")
+        if with_out { mcp_push_events_output_schema(mut b) }
+        b.push_byte('}')
+    }
+    if !read_only || mcp_tool_is_read_only("mc_screenshot") {
+        mcp_push_tool_sep(mut b, mut first)
+        b.push_str("{\"name\":\"mc_screenshot\",\"description\":\"Capture a PNG framebuffer screenshot without stealing focus (GET /screenshot).\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"stage\":{\"type\":\"string\",\"enum\":[\"final\",\"world\",\"ui\"],\"description\":\"Capture stage: final (default, after GUI and Gpu.post_pass_final), world (after world and Gpu.post_pass, before hand/GUI/post_pass_final; 503 if no world loaded), or ui (post-GUI on mainRenderTarget before Gpu.post_pass_final)\"},\"region\":{\"type\":\"string\",\"description\":\"Optional x,y,w,h crop region\"}}}}")
+    }
     b.push_str("]}")
     bytes_to_str_lossy(b)
 }
 
+priv fn mcp_tools_list_json_for(dialect: McpDialect) -> str {
+    mcp_tools_list_json_with_opts(dialect, false)
+}
+
 priv fn mcp_tools_list_json() -> str {
-    mcp_tools_list_json_for(.V2024_11_05)
+    mcp_tools_list_json_with_opts(.V2024_11_05, false)
 }
 
 priv fn push_escaped_untrusted_text(mut w: std.bytes.Bytes, text: str) {
@@ -5992,6 +6040,10 @@ priv fn mcp_tool_image_result(png_bytes: [u8]) -> str {
 }
 
 priv fn mcp_handle_protocol_with_dialect(line: str, mut dialect: McpDialect) -> Option<Option<str>> {
+    mcp_handle_protocol_with_opts(line, mut dialect, false)
+}
+
+priv fn mcp_handle_protocol_with_opts(line: str, mut dialect: McpDialect, read_only: bool) -> Option<Option<str>> {
     let trimmed: str = line.trim()
     if trimmed.len() == 0u64 {
         return .Some(.None)
@@ -6015,7 +6067,7 @@ priv fn mcp_handle_protocol_with_dialect(line: str, mut dialect: McpDialect) -> 
         return .Some(.Some(http.format_rpc_result(req.id, "{}")))
     }
     if req.method == "tools/list" {
-        return .Some(.Some(http.format_rpc_result(req.id, mcp_tools_list_json_for(dialect))))
+        return .Some(.Some(http.format_rpc_result(req.id, mcp_tools_list_json_with_opts(dialect, read_only))))
     }
     if req.method == "tools/call" || mcp_is_resource_method(req.method) {
         return .None
@@ -6398,6 +6450,10 @@ priv fn mcp_handle_tool_call(line: str, game_dir: str) -> str needs { std.sys.Fs
 }
 
 priv fn mcp_handle_tool_call_for(line: str, game_dir: str, dialect: McpDialect) -> str needs { std.sys.Fs, sys.SysC } {
+    mcp_handle_tool_call_with_opts(line, game_dir, dialect, false)
+}
+
+priv fn mcp_handle_tool_call_with_opts(line: str, game_dir: str, dialect: McpDialect, read_only: bool) -> str needs { std.sys.Fs, sys.SysC } {
     let structured: bool = mcp_dialect_supports_structured(dialect)
     let bytes: [u8] = line.trim()
     let req: http.RpcRequest = match http.parse_rpc_request(bytes) {
@@ -6413,6 +6469,9 @@ priv fn mcp_handle_tool_call_for(line: str, game_dir: str, dialect: McpDialect) 
         params.field("name")?.as_str()?
     } catch {
         std.json.Bad { .. } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Missing params.name", ""),
+    }
+    if read_only && !mcp_tool_is_read_only(tname) {
+        return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Tool '${tname}' is disabled in --read-only mode", "")
     }
     let args_raw: str = try {
         slice_to_str_lossy(params.field("arguments")?.raw()?)
@@ -6470,18 +6529,19 @@ priv fn mcp_handle_tool_call_for(line: str, game_dir: str, dialect: McpDialect) 
     }
 }
 
-priv fn mcp_dispatch_line_with_dialect(line: str, game_dir: str, mut dialect: McpDialect) -> Option<str> needs { std.sys.Fs, sys.SysC } {
-    match mcp_handle_protocol_with_dialect(line, mut dialect) {
+priv fn mcp_dispatch_line_with_opts(line: str, game_dir: str, mut dialect: McpDialect, read_only: bool) -> Option<str> needs { std.sys.Fs, sys.SysC } {
+    match mcp_handle_protocol_with_opts(line, mut dialect, read_only) {
         .Some(reply) => move reply,
-        .None => .Some(mcp_handle_tool_call_for(line, game_dir, dialect)),
+        .None => .Some(mcp_handle_tool_call_with_opts(line, game_dir, dialect, read_only)),
     }
 }
 
-priv const MCP_USAGE: str = "usage: marrow mcp [--game-dir <dir>] [--sdk <dir>]"
+priv const MCP_USAGE: str = "usage: marrow mcp [--game-dir <dir>] [--sdk <dir>] [--read-only]"
 
 priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.SysC } {
     let game_dir: str = default_game_dir()
     let sdk_dir: str = ""
+    let read_only: bool = false
     let i: u64 = 1u64
     while i < args.len() {
         let a: str = args[i].clone()
@@ -6504,6 +6564,8 @@ priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
             sdk_dir = args[i].clone()
         } else if a.starts_with("--sdk=") {
             sdk_dir = a[6u64..a.len()].clone()
+        } else if a == "--read-only" {
+            read_only = true
         } else {
             err_line("error: unknown argument: ${a}")
             return 2u8
@@ -6523,7 +6585,7 @@ priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
                 .Some(pos) => {
                     let line: str = std.text.from_utf8_lossy(pending.view_of()[0u64..pos])
                     pending.consume(pos + 1u64)
-                    match mcp_dispatch_line_with_state(line, game_dir, mut dialect, mut res_cache) {
+                    match mcp_dispatch_line_with_state_opts(line, game_dir, mut dialect, mut res_cache, read_only) {
                         .Some(resp) => out_line(resp),
                         .None => (),
                     }
@@ -6540,7 +6602,7 @@ priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         if got == 0u64 {
             if pending.len() > 0u64 {
                 let tail: str = bytes_to_str_lossy(pending)
-                match mcp_dispatch_line_with_state(tail, game_dir, mut dialect, mut res_cache) {
+                match mcp_dispatch_line_with_state_opts(tail, game_dir, mut dialect, mut res_cache, read_only) {
                     .Some(resp) => out_line(resp),
                     .None => (),
                 }
@@ -10084,5 +10146,127 @@ test "cli_issue_2349_mcp_protocol_negotiation_and_structured_content" {
         )
         assert_valid_json_str(r_inv)
         assert r_inv.contains("-32602") && !r_inv.contains("\"structuredContent\"")
+    }
+}
+
+test "cli_issue_2375_mcp_read_only_observer_mode" {
+    // 1. Single explicit opt-in policy: 7 observation tools allowed, mc_act and unknown/future tools refused.
+    let ro_names: [str; 7] = ["mc_state", "mc_tree", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_screenshot"]
+    for tn in ro_names {
+        assert mcp_tool_is_read_only(tn)
+    }
+    assert !mcp_tool_is_read_only("mc_act")
+    assert !mcp_tool_is_read_only("mc_future_mutator")
+    assert !mcp_tool_is_read_only("")
+
+    // 2. Default tools/list keeps all 8 tools with accurate readOnlyHint annotations;
+    //    --read-only omits mc_act (7 tools) across both legacy and structured dialects.
+    for d in [McpDialect.V2024_11_05, McpDialect.V2025_06_18, McpDialect.V2025_11_25] {
+        let def_raw: str = mcp_tools_list_json_with_opts(d, false)
+        assert_valid_json_str(def_raw)
+        let def_b: [u8] = def_raw
+        let .Ok { value: def_doc } = car_parse_json_doc(def_b) else { assert false; return }
+        let .Some(def_arr) = def_doc.root().get("tools") else { assert false; return }
+        assert def_arr.len() == 8u64
+        for tn in ro_names {
+            let .Some(t) = mcp_test_find_tool(def_arr, tn) else { assert false; return }
+            let .Some(ann) = t.get("annotations") else { assert false; return }
+            let .Some(roh) = ann.get("readOnlyHint") else { assert false; return }
+            assert roh.as_bool() ?? false
+        }
+        let .Some(act_t) = mcp_test_find_tool(def_arr, "mc_act") else { assert false; return }
+        let .Some(act_ann) = act_t.get("annotations") else { assert false; return }
+        let .Some(act_roh) = act_ann.get("readOnlyHint") else { assert false; return }
+        assert !(act_roh.as_bool() ?? true)
+
+        let ro_raw: str = mcp_tools_list_json_with_opts(d, true)
+        assert_valid_json_str(ro_raw)
+        let ro_b: [u8] = ro_raw
+        let .Ok { value: ro_doc } = car_parse_json_doc(ro_b) else { assert false; return }
+        let .Some(ro_arr) = ro_doc.root().get("tools") else { assert false; return }
+        assert ro_arr.len() == 7u64
+        assert mcp_test_find_tool(ro_arr, "mc_act").is_none()
+        for tn in ro_names {
+            let .Some(t) = mcp_test_find_tool(ro_arr, tn) else { assert false; return }
+            if mcp_dialect_supports_structured(d) && tn != "mc_screenshot" {
+                assert t.get("outputSchema").is_some()
+            } else {
+                assert t.get("outputSchema").is_none()
+            }
+        }
+    }
+
+    // 3. Protocol-level tools/list honors read_only=true; tools/call refuses mc_act and unknown tools
+    //    with -32602 BEFORE touching control.json, while allowing read-only tools through to lookup.
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.MemFs,
+        std.sys.SystemEnv,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        assert cmd_mcp(["mcp", "--help"]) == 0u8
+        assert install_capture_take(out_cap).contains("usage: marrow mcp [--game-dir <dir>] [--sdk <dir>] [--read-only]")
+
+        let missing_dir: str = "nonexistent-marrow-game-dir-2375"
+        let d: McpDialect = .V2024_11_05
+        let .Some(list_resp) = mcp_dispatch_line_with_opts(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+            missing_dir,
+            mut d,
+            true,
+        ) else { assert false; return }
+        assert_valid_json_str(list_resp)
+        assert !list_resp.contains("\"mc_act\"") && list_resp.contains("\"mc_state\"") && list_resp.contains("\"mc_wait\"")
+
+        // Direct mc_act call in --read-only mode is rejected before control.json lookup.
+        for bad_tool in ["mc_act", "mc_future_mutator"] {
+            let .Some(r_deny) = mcp_dispatch_line_with_opts(
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"${bad_tool}\",\"arguments\":{\"type\":\"quit\"}}}",
+                missing_dir,
+                mut d,
+                true,
+            ) else { assert false; return }
+            assert_valid_json_str(r_deny)
+            assert r_deny.contains("-32602")
+            assert r_deny.contains("--read-only")
+            assert !r_deny.contains("control.json")
+            assert !r_deny.contains("structuredContent")
+        }
+
+        // Read-only tools proceed past the policy gate to control.json lookup.
+        for ok_tool in ["mc_state", "mc_tree", "mc_wait", "mc_bench", "mc_logs", "mc_screenshot"] {
+            let .Some(r_ok) = mcp_dispatch_line_with_opts(
+                "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"${ok_tool}\",\"arguments\":{}}}",
+                missing_dir,
+                mut d,
+                true,
+            ) else { assert false; return }
+            assert_valid_json_str(r_ok)
+            assert !r_ok.contains("-32602") && r_ok.contains("control.json")
+        }
+        let .Some(r_ev) = mcp_dispatch_line_with_opts(
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"mc_events\",\"arguments\":{}}}",
+            missing_dir,
+            mut d,
+            true,
+        ) else { assert false; return }
+        assert_valid_json_str(r_ev)
+        assert !r_ev.contains("-32602") && r_ev.contains("offline")
+
+        // Default mode (read_only=false) still allows mc_act through to control.json lookup.
+        let .Some(r_ctrl) = mcp_dispatch_line_with_opts(
+            "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"mc_act\",\"arguments\":{\"type\":\"quit\"}}}",
+            missing_dir,
+            mut d,
+            false,
+        ) else { assert false; return }
+        assert_valid_json_str(r_ctrl)
+        assert !r_ctrl.contains("-32602") && r_ctrl.contains("control.json")
     }
 }
