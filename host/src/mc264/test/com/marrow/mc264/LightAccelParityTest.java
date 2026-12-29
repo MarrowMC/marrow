@@ -344,6 +344,47 @@ public final class LightAccelParityTest {
         check(rfc3.keys == hugeRef && rb3.keys == null, "oversized bucket keys handed off and not retained");
         st.returnBucket(rb3);
 
+        // #3260: Two-section edits (including negative Y boundary -1/0) stay in the two inline
+        // slots without allocating extraSecBits; 3..18-section maps are cleared and reused;
+        // > 16 extra sections drop the map on detach.
+        LightAccelRuntime.ThreadedState spanSt = new LightAccelRuntime.ThreadedState();
+        LightAccelRuntime.ChunkBucket sb = spanSt.borrowBucket(0, 0, 10L);
+        for (int i = 0; i < 32; i++) {
+            int y = (i & 1) == 0 ? -1 : 0;
+            int lx = (i >>> 1) & 15;
+            int lk = ((y & 0xFFF) << 8) | lx;
+            int idx = ((y & 15) << 8) | lx;
+            check(sb.add(lk, y >> 4, idx, spanSt), "2-sec add " + i);
+            check(!sb.add(lk, y >> 4, idx, spanSt), "2-sec dup " + i);
+        }
+        check(sb.firstSecBits != null && sb.secondSecBits != null && sb.extraSecBits == null,
+            "2-section edit uses inline slots with null extraSecBits");
+        LightAccelRuntime.FlushedChunk sfc = sb.detachAndRecycleBitsets(spanSt);
+        check(sfc.size == 32 && sb.firstSecBits == null && sb.secondSecBits == null
+            && spanSt.bitsetPoolSize == 2, "2-section detach recycles both inline bitsets");
+        spanSt.returnBucket(sb);
+        // 4 sections allocates extraSecBits once and reuses it (cleared) on the next borrow.
+        LightAccelRuntime.ChunkBucket sb4 = spanSt.borrowBucket(0, 0, 11L);
+        for (int i = 0; i < 20; i++) {
+            int y = (i & 3) * 16;
+            int xz = i & 0xFF;
+            int lk = ((y & 0xFFF) << 8) | xz;
+            check(sb4.add(lk, y >> 4, xz, spanSt), "4-sec add " + i);
+        }
+        Object mapRef = sb4.extraSecBits;
+        check(mapRef != null, "4-section edit populates extraSecBits");
+        sb4.detachAndRecycleBitsets(spanSt);
+        check(sb4.extraSecBits == mapRef && sb4.extraSecBits.isEmpty(), "small extraSecBits cleared and retained");
+        // > MAX_RETAINED_EXTRA_SECS extra sections (2 inline + 17 extra = 19) drops the map.
+        sb4.init(0, 0, 12L);
+        for (int sy = 0; sy < LightAccelRuntime.MAX_RETAINED_EXTRA_SECS + 3; sy++) {
+            int y = sy * 16;
+            int lk = ((y & 0xFFF) << 8);
+            check(sb4.add(lk, sy, 0, spanSt), "19-sec add " + sy);
+        }
+        sb4.detachAndRecycleBitsets(spanSt);
+        check(sb4.extraSecBits == null, "oversized extraSecBits dropped on detach");
+
         // Ring-buffer wraparound growth and MAX_RETAINED_QUEUE_CAP retention eviction (works on compile-only CP).
         LightAccelRuntime.EngineScratch ringSc = new LightAccelRuntime.EngineScratch();
         for (int i = 0; i < 600; i++) {

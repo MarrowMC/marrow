@@ -551,6 +551,8 @@ public final class LightAccelRuntime {
     private static final int MAX_POOLED_BUCKETS = 32;
     /** Maximum reusable scratch {@code keys} length kept on a pooled {@link ChunkBucket} (16 KiB). */
     static final int MAX_RETAINED_BUCKET_KEYS = 4096;
+    /** Maximum {@code extraSecBits} entry count retained (cleared) on a pooled {@link ChunkBucket}. */
+    static final int MAX_RETAINED_EXTRA_SECS = 16;
     private static final int[] EMPTY_KEYS = new int[0];
 
     static final class FlushedChunk {
@@ -576,6 +578,9 @@ public final class LightAccelRuntime {
         /** Lazy per-section 4096-bit dedup table; null while {@code size <= LINEAR_DEDUP_LIMIT}. */
         int firstSecY = Integer.MIN_VALUE;
         long[] firstSecBits;
+        /** Second inline section slot so edits straddling one section boundary avoid allocating a map. */
+        int secondSecY = Integer.MIN_VALUE;
+        long[] secondSecBits;
         int lastSecY = Integer.MIN_VALUE;
         long[] lastSecBits;
         Int2ObjectOpenHashMap<long[]> extraSecBits;
@@ -590,9 +595,13 @@ public final class LightAccelRuntime {
             this.size = 0;
             this.firstSecY = Integer.MIN_VALUE;
             this.firstSecBits = null;
+            this.secondSecY = Integer.MIN_VALUE;
+            this.secondSecBits = null;
             this.lastSecY = Integer.MIN_VALUE;
             this.lastSecBits = null;
-            this.extraSecBits = null;
+            if (this.extraSecBits != null && !this.extraSecBits.isEmpty()) {
+                this.extraSecBits.clear();
+            }
         }
 
         boolean add(int localKey, int sy, int secIdx, ThreadedState pool) {
@@ -651,10 +660,23 @@ public final class LightAccelRuntime {
                 lastSecBits = firstSecBits;
                 return firstSecBits;
             }
+            if (sy == secondSecY) {
+                lastSecY = sy;
+                lastSecBits = secondSecBits;
+                return secondSecBits;
+            }
             if (firstSecBits == null) {
                 long[] b = pool.borrowBitset();
                 firstSecY = sy;
                 firstSecBits = b;
+                lastSecY = sy;
+                lastSecBits = b;
+                return b;
+            }
+            if (secondSecBits == null) {
+                long[] b = pool.borrowBitset();
+                secondSecY = sy;
+                secondSecBits = b;
                 lastSecY = sy;
                 lastSecBits = b;
                 return b;
@@ -697,13 +719,23 @@ public final class LightAccelRuntime {
                 firstSecBits = null;
                 firstSecY = Integer.MIN_VALUE;
             }
+            if (secondSecBits != null) {
+                pool.returnBitset(secondSecBits);
+                secondSecBits = null;
+                secondSecY = Integer.MIN_VALUE;
+            }
             lastSecBits = null;
             lastSecY = Integer.MIN_VALUE;
-            if (extraSecBits != null) {
+            if (extraSecBits != null && !extraSecBits.isEmpty()) {
+                int extraCount = extraSecBits.size();
                 for (long[] b : extraSecBits.values()) {
                     pool.returnBitset(b);
                 }
-                extraSecBits = null;
+                if (extraCount <= MAX_RETAINED_EXTRA_SECS) {
+                    extraSecBits.clear();
+                } else {
+                    extraSecBits = null;
+                }
             }
             return fc;
         }
@@ -713,6 +745,8 @@ public final class LightAccelRuntime {
             size = 0;
             firstSecBits = null;
             firstSecY = Integer.MIN_VALUE;
+            secondSecBits = null;
+            secondSecY = Integer.MIN_VALUE;
             lastSecBits = null;
             lastSecY = Integer.MIN_VALUE;
             extraSecBits = null;
