@@ -40,6 +40,8 @@ pub struct WorldSaveBlobs {
     priv failed_load_dirs: Vec<str>
     /// Winning slot index per bound `mod_id` (highest `slot_write_seqs`, lowest slot on tie).
     priv owner_index: Map<str, u32>
+    /// Monotonic token pairing this store instance with cached async-save baselines (`0` = invalid).
+    priv async_cache_token: u64
 }
 
 /// Constructs an empty `WorldSaveBlobs` store with zero heap allocations.
@@ -59,6 +61,7 @@ pub fn WorldSaveBlobs.new() -> WorldSaveBlobs {
         loaded: false,
         failed_load_dirs: Vec.new<str>(),
         owner_index: Map.new<str, u32>(),
+        async_cache_token: 0u64,
     }
 }
 
@@ -261,8 +264,12 @@ priv fn wsave_reset_slot(mut blobs: WorldSaveBlobs, idx: u64) {
     } else {
         ""
     }
+    let had_bucket: bool = idx < blobs.buckets.len() && blobs.buckets[idx].len() > 0u64
     if idx < blobs.buckets.len() {
         blobs.buckets[idx].clear()
+    }
+    if old_id.len() > 0u64 || had_bucket {
+        blobs.async_cache_token = 0u64
     }
     if idx < blobs.slot_write_seqs.len() {
         blobs.slot_write_seqs[idx] = 0u64
@@ -286,6 +293,7 @@ priv fn wsave_reset_store(mut blobs: WorldSaveBlobs, mut dirty: save.DirtySaveTr
         i += 1u64
     }
     blobs.next_write_seq = 0u64
+    blobs.async_cache_token = 0u64
     blobs.bound_world_dir = ""
     blobs.bound_from_core_cfg = false
     blobs.access_blocked = false
@@ -1373,6 +1381,7 @@ priv fn wsave_flush_dirty_to_dir(
                         let canon: u64 = dup_slots[0u64]
                         core.save_blobs.mod_ids[canon] = mod_id.clone()
                         core.save_blobs.buckets[canon] = move merged
+                        core.save_blobs.async_cache_token = 0u64
                         wsave_record_slot_seq(mut core.save_blobs, canon, max_seq)
                         if canon < core.save_blobs.key_write_seqs.len() {
                             core.save_blobs.key_write_seqs[canon] = move merged_seqs
@@ -1647,6 +1656,7 @@ priv fn wsave_install_loaded_slot(
         ""
     }
     blobs.buckets[idx] = move bucket
+    blobs.async_cache_token = 0u64
     if old_id.len() > 0u64 {
         wsave_owner_index_recompute(mut blobs, old_id)
     }
@@ -2260,5 +2270,6 @@ pub fn rt_save_blobs_restore_snapshot(
     }
     wsave_owner_index_rebuild(mut blobs)
     blobs.next_write_seq = snap.next_write_seq
+    blobs.async_cache_token = 0u64
     blobs.loaded = true
 }

@@ -664,3 +664,120 @@ test "wsave_issue_3174_single_pass_dirty_eligibility" {
     wsave_record_slot_seq(mut blobs, 3u64, WSAVE_SEQ_MAX)
     assert wsave_collect_eligible_dirty_slots(blobs, mut dirty, "world") is .None
 }
+test "wsave_issue_3175_delta_snapshot_copies_only_changed_keys" {
+    // 1. Direct delta capture/apply: 256 x 4 KiB (1 MiB), then 1-key 4 KiB edit, then delete + insert.
+    let blobs: WorldSaveBlobs = WorldSaveBlobs.new()
+    let dirty: save.DirtySaveTracker = save.DirtySaveTracker.new()
+    let raw: Vec<u8> = Vec.filled<u8>(4096u64, 45u8)
+    let k: u64 = 0u64
+    while k < 256u64 {
+        raw[0u64] = (k & 0xFFu64).to_u8()
+        assert rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "deltamod", k, raw.view_of())
+        k += 1u64
+    }
+    let .Some(d1) = wsave_snapshot_bucket_delta(blobs, 0u64, 64_000_000u64, .None) else { assert false; return }
+    assert d1.delta_arena.len() == 256u64 * 4096u64
+    assert d1.reused_count == 0u64
+    let WsaveBucketDelta { base: b1_in, delta_entries: de1, delta_arena: da1, deleted_keys: dk1, reused_count: _ } = move d1
+    let .Some(base1) = wsave_apply_delta_to_base(0u64, move b1_in, de1.view_of(), da1.view_of(), dk1.view_of()) else { assert false; return }
+    assert base1.entries.len() == 256u64 && base1.total_bytes == 256u64 * 4096u64
+
+    // Edit only key 0 (4 KiB): only 4,096 bytes copied on the tick thread.
+    raw[0u64] = 0xEEu8
+    raw[4095u64] = 0x77u8
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "deltamod", 0u64, raw.view_of())
+    let .Some(d2) = wsave_snapshot_bucket_delta(blobs, 0u64, 64_000_000u64, .Some(move base1)) else { assert false; return }
+    assert d2.delta_arena.len() == 4096u64
+    assert d2.delta_entries.len() == 1u64
+    assert d2.reused_count == 255u64
+    assert d2.deleted_keys.len() == 0u64
+    let WsaveBucketDelta { base: b2_in, delta_entries: de2, delta_arena: da2, deleted_keys: dk2, reused_count: _ } = move d2
+    let .Some(base2) = wsave_apply_delta_to_base(0u64, move b2_in, de2.view_of(), da2.view_of(), dk2.view_of()) else { assert false; return }
+    assert base2.entries.len() == 256u64 && base2.total_bytes == 256u64 * 4096u64
+    assert base2.entries.get_view(0u64) is .Some(c0) && c0.data[0u64] == 0xEEu8 && c0.data[4095u64] == 0x77u8
+    assert base2.entries.get_view(200u64) is .Some(c200) && c200.data[0u64] == 200u8
+
+    // Delete key 5 and insert key 300 (16 bytes).
+    let _rm5: Option<Vec<u8>> = blobs.buckets[0u64].remove(5u64)
+    let small: Vec<u8> = Vec.filled<u8>(16u64, 0x33u8)
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "deltamod", 300u64, small.view_of())
+    let .Some(d3) = wsave_snapshot_bucket_delta(blobs, 0u64, 64_000_000u64, .Some(move base2)) else { assert false; return }
+    assert d3.delta_arena.len() == 16u64
+    assert d3.reused_count == 255u64
+    assert d3.deleted_keys.len() == 1u64 && d3.deleted_keys[0u64] == 5u64
+    let WsaveBucketDelta { base: b3_in, delta_entries: de3, delta_arena: da3, deleted_keys: dk3, reused_count: _ } = move d3
+    let .Some(base3) = wsave_apply_delta_to_base(0u64, move b3_in, de3.view_of(), da3.view_of(), dk3.view_of()) else { assert false; return }
+    assert base3.entries.len() == 256u64
+    assert !base3.entries.contains(5u64)
+    assert base3.entries.get_view(300u64) is .Some(c300) && c300.data.len() == 16u64
+    assert base3.total_bytes == 255u64 * 4096u64 + 16u64
+
+    // 2. End-to-end async worker: baseline ping-pong, post-capture mutation isolation, and token invalidation.
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        wsave_async_shutdown()
+        defer wsave_async_shutdown()
+
+        let wdir: str = rt_test_temp_dir("wsave_async_delta_3175")
+        defer lt_rm_tree_quiet(wdir)
+
+        let core: RuntimeCore = RuntimeCore.new()
+        core.world_dir = wdir.clone()
+        core.mod_count = 1u32
+        core.shader_host_enabled = false
+        core.host_flags = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER
+
+        let j: u64 = 0u64
+        while j < 32u64 {
+            let chunk: Vec<u8> = Vec.filled<u8>(4096u64, (j + 1u64).to_u8())
+            assert rt_save_blob_put(mut core, 0u32, "deltamod", j, chunk.view_of())
+            j += 1u64
+        }
+        wire.put_i64_le(mut core.frame.bytes, wire.HF_WORLD_TIME_TICKS, 100i64)
+        assert rt_maybe_autosave_world_blobs_async(mut core, 1_000_000_000u64) == 0u32
+        let _s1: u32 = rt_maybe_autosave_world_blobs_async(mut core, 3_000_000_000u64)
+        assert wsave_async_last_captured_bytes() == 32u64 * 4096u64
+        assert wsave_async_drain_and_reap(mut core) == 1u32
+        assert wsave_async_cached_base_bytes() == 32u64 * 4096u64
+
+        // Edit key 0 -> v2, submit, then immediately overwrite key 0 -> v3 before drain.
+        let v2: Vec<u8> = Vec.filled<u8>(4096u64, 0xA2u8)
+        let v3: Vec<u8> = Vec.filled<u8>(4096u64, 0xB3u8)
+        assert rt_save_blob_put(mut core, 0u32, "deltamod", 0u64, v2.view_of())
+        wire.put_i64_le(mut core.frame.bytes, wire.HF_WORLD_TIME_TICKS, 200i64)
+        assert rt_maybe_autosave_world_blobs_async(mut core, 4_000_000_000u64) == 0u32
+        let _s2: u32 = rt_maybe_autosave_world_blobs_async(mut core, 6_000_000_000u64)
+        assert wsave_async_last_captured_bytes() == 4096u64
+        assert rt_save_blob_put(mut core, 0u32, "deltamod", 0u64, v3.view_of())
+        assert wsave_async_drain_and_reap(mut core) == 1u32
+        // Dirty bit stays set because v3 arrived after v2 was captured.
+        assert save.DirtySaveTracker.is_dirty(core.dirty_saves, 0u64)
+
+        let chk2: RuntimeCore = RuntimeCore.new()
+        assert rt_load_world_blobs(mut chk2, wdir) == 1u32
+        assert chk2.save_blobs.buckets[0u64].len() == 32u64
+        let rbuf: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
+        assert rt_save_blob_get(chk2, 0u32, 0u64, mut rbuf.view_of_mut()) == 4096i64
+        assert std.bytes.eq(rbuf.view_of(), v2.view_of())
+        assert rt_save_blob_get(chk2, 0u32, 31u64, mut rbuf.view_of_mut()) == 4096i64
+        assert rbuf[0u64] == 32u8 && rbuf[4095u64] == 32u8
+
+        // Flush v3: still only 4 KiB captured on the tick thread.
+        wire.put_i64_le(mut core.frame.bytes, wire.HF_WORLD_TIME_TICKS, 300i64)
+        let _s3: u32 = rt_maybe_autosave_world_blobs_async(mut core, 10_000_000_000u64)
+        assert wsave_async_last_captured_bytes() == 4096u64
+        assert wsave_async_drain_and_reap(mut core) == 1u32
+        assert !save.DirtySaveTracker.is_dirty(core.dirty_saves, 0u64)
+
+        let chk3: RuntimeCore = RuntimeCore.new()
+        assert rt_load_world_blobs(mut chk3, wdir) == 1u32
+        assert rt_save_blob_get(chk3, 0u32, 0u64, mut rbuf.view_of_mut()) == 4096i64
+        assert std.bytes.eq(rbuf.view_of(), v3.view_of())
+
+        // Resetting/restoring invalidates async_cache_token and drops cached baseline bytes on reap.
+        let snap: WorldSaveBlobsSnap = rt_save_blobs_clone_snapshot(core.save_blobs)
+        rt_save_blobs_restore_snapshot(mut core.save_blobs, snap, mut core.dirty_saves, true)
+        assert core.save_blobs.async_cache_token == 0u64
+        let _rp: u32 = wsave_async_reap_completed(mut core, 0u64)
+        assert wsave_async_cached_base_bytes() == 0u64
+    }
+}
