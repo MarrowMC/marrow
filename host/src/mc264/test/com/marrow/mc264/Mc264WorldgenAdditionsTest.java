@@ -1951,6 +1951,42 @@ public final class Mc264WorldgenAdditionsTest {
                     -1, -1, -1, 98, uniqResolver, seed);
                 check(uniqSnap.distinctMixedSliceCount() == 98,
                     "non-repeating 98 slices stay distinct");
+                // #3794: outer mixed-slice directory stays null for uniform and vertically layered columns.
+                {
+                    var uniSnap = WorldgenAccelRuntime.CompactChunkBiomeResolver.snapshot(
+                        -1, -1, -1, 98, (qx, qy, qz) -> holders.get(0), seed);
+                    check(!uniSnap.hasMixedSliceArray() && uniSnap.distinctMixedSliceCount() == 0,
+                        "i3794: uniform column skips slices array");
+                    net.minecraft.world.level.biome.NoiseBiomeResolver layRes =
+                        (qx, qy, qz) -> holders.get(((qy + 1) / 4) & 1);
+                    var laySnap = WorldgenAccelRuntime.CompactChunkBiomeResolver.snapshot(
+                        -1, -1, -1, 98, layRes, seed);
+                    check(!laySnap.hasMixedSliceArray() && laySnap.distinctMixedSliceCount() == 0,
+                        "i3794: vertically layered column skips slices array");
+                    var layV = new net.minecraft.world.level.chunk.ProtoChunk(
+                        pos0, net.minecraft.world.level.chunk.UpgradeData.EMPTY, h2, factory, null);
+                    var layC = new net.minecraft.world.level.chunk.ProtoChunk(
+                        pos0, net.minecraft.world.level.chunk.UpgradeData.EMPTY, h2, factory, null);
+                    layV.fillBiomes(new net.minecraft.world.level.biome.CachedChunkBiomeResolver(layV, layRes, seed));
+                    layC.fillBiomes(WorldgenAccelRuntime.createCompactBiomeResolver(layC, layRes, seed));
+                    for (int s = 0; s < 2; s++) {
+                        assertPackedEqual(
+                            layV.getSection(s).getBiomes().pack(biomeStrat),
+                            layC.getSection(s).getBiomes().pack(biomeStrat),
+                            "i3794: layered section " + s);
+                    }
+                    var lastMix = WorldgenAccelRuntime.CompactChunkBiomeResolver.snapshot(
+                        -1, -1, -1, 98, (qx, qy, qz) -> holders.get(qy == 96 ? (qx & 1) : 0), seed);
+                    check(lastMix.hasMixedSliceArray() && lastMix.distinctMixedSliceCount() == 1,
+                        "i3794: last-slice mixed allocates slices array");
+                    int[] calls = new int[1];
+                    var lateNull = WorldgenAccelRuntime.CompactChunkBiomeResolver.snapshot(
+                        -1, -1, -1, 98,
+                        (qx, qy, qz) -> { calls[0]++; return (qy == 96 && qx == 4 && qz == 4) ? null : holders.get(0); },
+                        seed);
+                    check(lateNull.isOverflowed() && !lateNull.hasMixedSliceArray() && calls[0] == 98 * 36,
+                        "i3794: late null promotes cleanly with 1 query per cell");
+                }
                 net.minecraft.world.level.chunk.ProtoChunk altV =
                     new net.minecraft.world.level.chunk.ProtoChunk(
                         pos0, net.minecraft.world.level.chunk.UpgradeData.EMPTY, h2, factory, null);

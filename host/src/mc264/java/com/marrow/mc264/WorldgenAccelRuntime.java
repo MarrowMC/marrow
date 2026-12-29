@@ -281,7 +281,7 @@ public final class WorldgenAccelRuntime {
             int lastId = -1;
 
             short[] sliceUniform = new short[ySize];
-            byte[][] slices = new byte[ySize][];
+            byte[][] slices = null;
             byte[] scratch = new byte[SLICE_CELLS];
             byte[] prevMixed0 = null;
             byte[] prevMixed1 = null;
@@ -394,6 +394,9 @@ public final class WorldgenAccelRuntime {
                         sliceUniform[y] = (short) firstId;
                     } else {
                         sliceUniform[y] = -1;
+                        if (slices == null) {
+                            slices = new byte[ySize][];
+                        }
                         if (prevMixed0 != null && Arrays.equals(scratch, prevMixed0)) {
                             slices[y] = prevMixed0;
                             deduped++;
@@ -463,6 +466,10 @@ public final class WorldgenAccelRuntime {
 
         boolean hasAliasedHolders() {
             return hasAliasedHolders;
+        }
+
+        boolean hasMixedSliceArray() {
+            return slices != null;
         }
 
         int distinctMixedSliceCount() {
