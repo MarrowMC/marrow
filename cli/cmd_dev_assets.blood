@@ -23,6 +23,10 @@ priv struct DevResourceEntry {
     priv src_path: str
     priv len: u64
     priv mtime_ns: u64
+    priv ctime_ns: i64 = 0i64
+    priv inode: u64 = 0u64
+    priv inode_hi: u64 = 0u64
+    priv dev: u64 = 0u64
 }
 
 priv struct DevResourceDiff {
@@ -41,6 +45,10 @@ priv fn dev_clone_resource_entry(e: DevResourceEntry) -> DevResourceEntry {
         src_path: e.src_path.clone(),
         len: e.len,
         mtime_ns: e.mtime_ns,
+        ctime_ns: e.ctime_ns,
+        inode: e.inode,
+        inode_hi: e.inode_hi,
+        dev: e.dev,
     }
 }
 
@@ -273,6 +281,10 @@ priv fn dev_scan_tree_rec(
                             src_path: move full,
                             len: st.len,
                             mtime_ns: st.modified.ns.to_u64(),
+                            ctime_ns: st.changed.ns,
+                            inode: st.inode,
+                            inode_hi: st.inode_hi,
+                            dev: st.dev,
                         })
                     }
                 }
@@ -398,6 +410,10 @@ priv fn dev_diff_resources(prev: Vec<DevResourceEntry>, curr: Vec<DevResourceEnt
             .Equal => {
                 if prev[i].len != curr[j].len
                     || prev[i].mtime_ns != curr[j].mtime_ns
+                    || prev[i].ctime_ns != curr[j].ctime_ns
+                    || prev[i].inode != curr[j].inode
+                    || prev[i].inode_hi != curr[j].inode_hi
+                    || prev[i].dev != curr[j].dev
                     || prev[i].src_path != curr[j].src_path
                 {
                     let rel: str = curr[j].rel.clone()

@@ -1414,3 +1414,79 @@ test "issue_684_dev_data_live_reload_gates_mixed_and_replay" {
         let _ = install_capture_take(err_cap)
     }
 }
+
+test "issue_3530_dev_diff_detects_atomic_replace_with_same_size_and_mtime" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3530-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let mod_dir: str = pjoin(base, "fixture")
+        let target: str = pjoin(mod_dir, "assets/glide/data/air.bin")
+        let repl: str = pjoin(base, "blue.bin")
+        let a_bytes: Vec<u8> = Vec.filled<u8>(4096u64, 0x41u8)
+        let b_bytes: Vec<u8> = Vec.filled<u8>(4096u64, 0x42u8)
+        assert fs_write_bytes(target, a_bytes.view_of())
+        assert fs_write_bytes(repl, b_bytes.view_of())
+
+        let first: Vec<DevResourceEntry> = dev_scan_resources(mod_dir)
+        assert first.len() == 1u64
+        let cloned: Vec<DevResourceEntry> = dev_clone_resource_entries(first)
+        assert dev_resource_diff_is_empty(dev_diff_resources(first, cloned))
+
+        // Atomic rename replacement with identical byte length; also pin mtime_ns equal to `first`
+        // to simulate a reproducible-build replacement that preserved the original mtime.
+        let renamed: bool = try { std.sys.Fs.rename(repl, target)?; true } catch { _ => false }
+        assert renamed
+        let second: Vec<DevResourceEntry> = dev_scan_resources(mod_dir)
+        assert second.len() == 1u64
+        assert second[0u64].len == first[0u64].len
+        let second_same_mtime: Vec<DevResourceEntry> = dev_clone_resource_entries(second)
+        second_same_mtime[0u64].mtime_ns = first[0u64].mtime_ns
+        let d_rep: DevResourceDiff = dev_diff_resources(first, second_same_mtime)
+        assert d_rep.assets_updated.len() == 1u64
+        assert d_rep.assets_updated[0u64].rel == "assets/glide/data/air.bin"
+
+        // Each identity/change-time field individually triggers an update when size and mtime match.
+        let e0: DevResourceEntry = DevResourceEntry {
+            rel: "assets/glide/data/air.bin",
+            src_path: target.clone(),
+            len: 64u64,
+            mtime_ns: 1000u64,
+            ctime_ns: 2000i64,
+            inode: 10u64,
+            inode_hi: 20u64,
+            dev: 30u64,
+        }
+        let e_ct: DevResourceEntry = dev_clone_resource_entry(e0)
+        e_ct.ctime_ns = 2001i64
+        assert dev_diff_resources([dev_clone_resource_entry(e0)], [move e_ct]).assets_updated.len() == 1u64
+
+        let e_ino: DevResourceEntry = dev_clone_resource_entry(e0)
+        e_ino.inode = 11u64
+        assert dev_diff_resources([dev_clone_resource_entry(e0)], [move e_ino]).assets_updated.len() == 1u64
+
+        let e_hi: DevResourceEntry = dev_clone_resource_entry(e0)
+        e_hi.inode_hi = 21u64
+        assert dev_diff_resources([dev_clone_resource_entry(e0)], [move e_hi]).assets_updated.len() == 1u64
+
+        let e_dev: DevResourceEntry = dev_clone_resource_entry(e0)
+        e_dev.dev = 31u64
+        assert dev_diff_resources([dev_clone_resource_entry(e0)], [move e_dev]).assets_updated.len() == 1u64
+
+        // Reloadable data/ files use the same check.
+        let d0: DevResourceEntry = DevResourceEntry {
+            rel: "data/glide/recipe/torch.json",
+            src_path: pjoin(mod_dir, "data/glide/recipe/torch.json"),
+            len: 32u64,
+            mtime_ns: 1000u64,
+            ctime_ns: 2000i64,
+            inode: 10u64,
+            inode_hi: 0u64,
+            dev: 1u64,
+        }
+        let d1: DevResourceEntry = dev_clone_resource_entry(d0)
+        d1.inode = 12u64
+        assert dev_diff_resources([move d0], [move d1]).data_updated.len() == 1u64
+    }
+}
