@@ -792,3 +792,51 @@ test "issue_2060_sim_entity_query_infos_zero_alloc_all_caps" {
         assert ids[100u64].bits == 0u64
     }
 }
+
+test "issue_2412_simhost_entity_mount_rejects_despawned_rider_and_vehicle" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    let pos: Vec3d = Vec3d { x: 8.0f64, y: 63.0f64, z: 3.0f64 }
+    let boat: ai.EntityId = sim_add_entity(s, "minecraft:oak_boat", 0i32, pos, 0.69f32, 0.56f32, 4.0f32)
+    let first: ai.EntityId = sim_add_entity(s, "minecraft:frog", 0i32, pos, 0.25f32, 0.5f32, 10.0f32)
+    let second: ai.EntityId = sim_add_entity(s, "minecraft:frog", 0i32, pos, 0.25f32, 0.5f32, 10.0f32)
+
+    provide { SimHost(s) } {
+        let riders: [ai.EntityId; 2] = [ai.ENTITY_NULL; 2]
+        assert WorldWrite.entity_mount(first, boat, 0u32)
+        assert WorldWrite.entity_despawn(first)
+        assert WorldRead.entity_get(first) is .None
+        assert WorldRead.entity_passengers(boat, mut riders) == 0u32
+
+        // Despawned rider cannot reclaim seat 0 or block a live rider.
+        assert !WorldWrite.entity_mount(first, boat, 0u32)
+        assert WorldRead.entity_passengers(boat, mut riders) == 0u32
+        assert WorldWrite.entity_mount(second, boat, 0u32)
+        assert WorldRead.entity_passengers(boat, mut riders) == 1u32 && riders[0u64] == second
+    }
+
+    // Slot reuse keeps the stale generation rejected while the new handle can mount seat 1.
+    let third: ai.EntityId = sim_add_entity(s, "minecraft:frog", 0i32, pos, 0.25f32, 0.5f32, 10.0f32)
+    assert third != first && ai.EntityId.index(third) == ai.EntityId.index(first)
+    provide { SimHost(s) } {
+        let riders: [ai.EntityId; 2] = [ai.ENTITY_NULL; 2]
+        assert !WorldWrite.entity_mount(first, boat, 1u32)
+        assert WorldWrite.entity_mount(third, boat, 1u32)
+        assert WorldRead.entity_passengers(boat, mut riders) == 2u32
+
+        // Despawned vehicle rejects new mounts.
+        assert WorldWrite.entity_despawn(boat)
+        assert !WorldWrite.entity_mount(second, boat, 0u32)
+        assert WorldRead.entity_passengers(boat, mut riders) == 0u32
+    }
+
+    // In live_entities mode, unspawned live-shaped handles are also rejected.
+    let boat2: ai.EntityId = sim_add_entity(s, "minecraft:oak_boat", 0i32, pos, 0.69f32, 0.56f32, 4.0f32)
+    sim_set_live_entities(s, true)
+    let ghost: ai.EntityId = ai.EntityId.from_parts(999u32, LIVE_ENTITY_GEN)
+    provide { SimHost(s) } {
+        assert !WorldWrite.entity_mount(ghost, boat2, 0u32)
+        assert !WorldWrite.entity_mount(second, ghost, 0u32)
+    }
+}
