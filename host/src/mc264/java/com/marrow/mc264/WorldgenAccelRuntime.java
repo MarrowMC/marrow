@@ -673,9 +673,9 @@ public final class WorldgenAccelRuntime {
 
     /**
      * Fast path for {@code PalettedContainer.pack(Strategy)} handling 0-bit single-value storage,
-     * identity palettes, and same-width ({@code 1..8}-bit) palette remaps directly on packed
-     * {@code long[]} words. Returns {@code null} to fall back cleanly to vanilla on cross-width,
-     * {@code > 8}-bit, custom, or malformed containers.
+     * identity palettes, and {@code 1..8}-bit same-width or cross-width palette remaps directly on
+     * packed {@code long[]} words. Returns {@code null} to fall back cleanly to vanilla on
+     * {@code > 8}-bit, invalid output width, custom, or malformed containers.
      */
     @SuppressWarnings("unchecked")
     public static <T> PalettedContainerRO.PackedData<T> tryPack(
@@ -862,7 +862,17 @@ public final class WorldgenAccelRuntime {
             return new PalettedContainerRO.PackedData<>(entries, Optional.empty(), 0);
         }
         if (outBits != bits) {
-            return recordPackFallback();
+            if (outBits < 1 || outBits > 8 || entries.size() > (1 << outBits)) {
+                return recordPackFallback();
+            }
+            int outValuesPerLong = 64 / outBits;
+            int outWords = (entryCount + outValuesPerLong - 1) / outValuesPerLong;
+            long[] out = new long[outWords];
+            remapCrossWidth(raw, out, oldToNew, bits, mask, valuesPerLong, outBits, outValuesPerLong, lastWordIdx, tailCount);
+            if (WorldgenAccelState.STATS) {
+                WorldgenAccelState.packRemapHits.increment();
+            }
+            return new PalettedContainerRO.PackedData<>(entries, Optional.of(Arrays.stream(out)), outBits);
         }
 
         int usedBitsPerFullWord = valuesPerLong * bits;
@@ -983,6 +993,45 @@ public final class WorldgenAccelRuntime {
                 cur >>>= bits;
             }
             out[lastWordIdx] = packed;
+        }
+    }
+
+    private static void remapCrossWidth(
+        long[] raw,
+        long[] out,
+        int[] oldToNew,
+        int inBits,
+        int inMask,
+        int inValuesPerLong,
+        int outBits,
+        int outValuesPerLong,
+        int lastWordIdx,
+        int tailCount
+    ) {
+        int outWordIdx = 0;
+        int outLane = 0;
+        int outShift = 0;
+        long outWord = 0L;
+        for (int w = 0; w <= lastWordIdx; w++) {
+            long cur = raw[w];
+            int count = (w == lastWordIdx) ? tailCount : inValuesPerLong;
+            for (int lane = 0; lane < count; lane++) {
+                int newId = oldToNew[(int) cur & inMask];
+                cur >>>= inBits;
+                outWord |= ((long) newId) << outShift;
+                outLane++;
+                if (outLane == outValuesPerLong) {
+                    out[outWordIdx++] = outWord;
+                    outWord = 0L;
+                    outLane = 0;
+                    outShift = 0;
+                } else {
+                    outShift += outBits;
+                }
+            }
+        }
+        if (outLane > 0) {
+            out[outWordIdx] = outWord;
         }
     }
 

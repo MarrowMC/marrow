@@ -2138,15 +2138,80 @@ public final class Mc264WorldgenAdditionsTest {
                     WorldgenAccelRuntime.tryPackSnapshot(pal4, sbsAllTwo, 4096, blockBits),
                     "pack 4-bit collapse to 0-bit");
 
-                // 5. Cross-width fallback: 4-bit biome storage with only 3 distinct values -> outBits=2 != 4.
+                // 5. Cross-width remap (#3007): 4 -> 2, 8 -> 7 (256 palette / 128 live), and all
+                //    shrinking transitions inBits 2..8 -> outBits 1..inBits-1 with dirty padding.
                 int[] threeVals = new int[4096];
                 threeVals[0] = 1;
                 threeVals[1] = 2;
                 threeVals[2] = 3;
                 Arrays.fill(threeVals, 3, 4096, 1);
                 var sbsThree = new net.minecraft.util.SimpleBitStorage(4, 4096, threeVals);
-                check(WorldgenAccelRuntime.tryPackSnapshot(pal4, sbsThree, 4096, biomeBits) == null,
-                    "pack cross-width (4 -> 2) falls back to null");
+                var packed4to2 = WorldgenAccelRuntime.tryPackSnapshot(pal4, sbsThree, 4096, biomeBits);
+                check(packed4to2 != null && packed4to2.bitsPerEntry() == 2,
+                    "pack cross-width (4 -> 2) handled directly");
+                assertPackedEqual(
+                    vanillaPackRef(pal4, sbsThree, 4096, biomeBits),
+                    packed4to2,
+                    "pack cross-width (4 -> 2) parity");
+                // Invalid / unsupported outBits still fall back to null.
+                check(WorldgenAccelRuntime.tryPackSnapshot(pal4, sbsThree, 4096, sz -> -1) == null,
+                    "pack negative outBits falls back to null");
+                check(WorldgenAccelRuntime.tryPackSnapshot(pal4, sbsThree, 4096, sz -> 9) == null,
+                    "pack outBits>8 falls back to null");
+                check(WorldgenAccelRuntime.tryPackSnapshot(pal4, sbsThree, 4096, sz -> 1) == null,
+                    "pack outBits too narrow for 3 entries falls back to null");
+
+                List<String> vals256 = new ArrayList<>(256);
+                for (int i = 0; i < 256; i++) {
+                    vals256.add(new String("w" + i));
+                }
+                var pal256 = net.minecraft.world.level.chunk.HashMapPalette.create(8, vals256);
+                int[] d128 = new int[4096];
+                for (int i = 0; i < 4096; i++) {
+                    // Non-identity first-use order from the upper half of the 256-entry palette.
+                    d128[i] = 255 - (i < 128 ? i : ((i * 17) % 128));
+                }
+                var sbs128 = new net.minecraft.util.SimpleBitStorage(8, 4096, d128);
+                var p8to7 = WorldgenAccelRuntime.tryPackSnapshot(pal256, sbs128, 4096, sz -> sz <= 128 ? 7 : 8);
+                check(p8to7 != null && p8to7.bitsPerEntry() == 7, "pack 8 -> 7 (256/128) handled directly");
+                assertPackedEqual(
+                    vanillaPackRef(pal256, sbs128, 4096, sz -> sz <= 128 ? 7 : 8),
+                    p8to7,
+                    "pack 8 -> 7 (256/128) parity");
+                for (int inB = 2; inB <= 8; inB++) {
+                    int pSz = 1 << inB;
+                    var pIn = inB <= 4
+                        ? net.minecraft.world.level.chunk.LinearPalette.create(inB, vals256.subList(0, pSz))
+                        : net.minecraft.world.level.chunk.HashMapPalette.create(inB, vals256.subList(0, pSz));
+                    for (int outB = 1; outB < inB; outB++) {
+                        int live = 1 << outB;
+                        int cnt = 131; // partial tail word for most widths
+                        int[] data = new int[cnt];
+                        for (int i = 0; i < cnt; i++) {
+                            data[i] = (pSz - 1) - (i % live);
+                        }
+                        var sIn = new net.minecraft.util.SimpleBitStorage(inB, cnt, data);
+                        int vpl = 64 / inB;
+                        long[] rw = sIn.getRaw();
+                        if (vpl * inB < 64) {
+                            long dh = -1L << (vpl * inB);
+                            for (int w = 0; w < rw.length - 1; w++) {
+                                rw[w] |= dh;
+                            }
+                        }
+                        int tl = cnt - (rw.length - 1) * vpl;
+                        if (tl * inB < 64) {
+                            rw[rw.length - 1] |= -1L << (tl * inB);
+                        }
+                        final int fb = outB;
+                        var got = WorldgenAccelRuntime.tryPackSnapshot(pIn, sIn, cnt, sz -> fb);
+                        check(got != null, "pack shrink " + inB + "->" + outB + " non-null");
+                        assertPackedEqual(
+                            vanillaPackRef(pIn, sIn, cnt, sz -> fb),
+                            got,
+                            "pack shrink " + inB + "->" + outB + " dirty padding parity");
+                    }
+                }
 
                 // 6. Non-power-of-two widths (3-bit and 5-bit) with dirty padding and trailing-lane bits.
                 for (int bits : new int[] { 3, 5 }) {
