@@ -2322,8 +2322,11 @@ priv fn rt_apply_port_mirror_sync_with_scratch(
         let _rm: bool = world_mirror.remove_port(mut ports, hdr.dim, x, y, z, hdr.face)
         return true
     }
-    while scratch.len() < slot_count {
-        scratch.push(world_mirror.port_slot_empty())
+    if scratch.len() < slot_count {
+        scratch.reserve(slot_count - scratch.len())
+        while scratch.len() < slot_count {
+            scratch.push(world_mirror.port_slot_empty())
+        }
     }
     let sv = scratch.view_of_mut()
     let .Some(hdr) = world_mirror.decode_port_mirror_sync(raw, mut sv[0u64..slot_count]) else {
@@ -2359,12 +2362,34 @@ pub fn rt_drain_port_mirror_ring(
     max_records: u32,
 ) -> u32 needs { sys.SysC } {
     let unused_filter: Option<std.Box<PortFilterCache>> = .None
-    rt_drain_port_mirror_ring_inner(mut ports, mut unused_filter, false, ring_addr, ring_len, max_records)
+    let rx_buf: Vec<u8> = Vec.new<u8>()
+    let slot_scratch: Vec<world_mirror.PortSlotDesc> = Vec.new<world_mirror.PortSlotDesc>()
+    rt_drain_port_mirror_ring_inner(
+        mut ports, mut unused_filter, mut rx_buf, mut slot_scratch,
+        false, ring_addr, ring_len, max_records,
+    )
+}
+
+priv const RT_PORT_MIRROR_RX_RETAIN_MAX: u64 = 16_384u64
+priv const RT_PORT_MIRROR_SLOTS_RETAIN_MAX: u64 = 256u64
+
+priv fn rt_shrink_port_mirror_scratch(
+    mut buf: Vec<u8>,
+    mut scratch: Vec<world_mirror.PortSlotDesc>,
+) {
+    if buf.cap() > RT_PORT_MIRROR_RX_RETAIN_MAX {
+        buf = Vec.new<u8>()
+    }
+    if scratch.cap() > RT_PORT_MIRROR_SLOTS_RETAIN_MAX {
+        scratch = Vec.new<world_mirror.PortSlotDesc>()
+    }
 }
 
 priv fn rt_drain_port_mirror_ring_inner(
     mut ports: world_mirror.PortMirrorArena,
     mut filter_opt: Option<std.Box<PortFilterCache>>,
+    mut buf: Vec<u8>,
+    mut scratch: Vec<world_mirror.PortSlotDesc>,
     apply_filter: bool,
     ring_addr: u64,
     ring_len: u64,
@@ -2388,8 +2413,6 @@ priv fn rt_drain_port_mirror_ring_inner(
     }
     let max_rec: u64 = world_mirror.PORT_MIRROR_SYNC_HEADER_BYTES
         + world_mirror.MAX_SLOTS_PER_PORT * world_mirror.PORT_SLOT_LE_BYTES
-    let buf: Vec<u8> = Vec.new<u8>()
-    let scratch: Vec<world_mirror.PortSlotDesc> = Vec.new<world_mirror.PortSlotDesc>()
     let applied: u32 = 0u32
     let seen: u32 = 0u32
     let cur_len: i64 = first_len
@@ -2418,8 +2441,8 @@ priv fn rt_drain_port_mirror_ring_inner(
             let drop_buf: [u8; 0] = []
             let _d: i64 = dual_ring_pop(ring_addr, mut drop_buf)
         } else {
-            while buf.len() < rec_len {
-                buf.push(0u8)
+            if buf.len() < rec_len {
+                buf = Vec.filled<u8>(rec_len, 0u8)
             }
             let bv = buf.view_of_mut()
             let got: i64 = dual_ring_pop(ring_addr, mut bv[0u64..rec_len])
@@ -2433,6 +2456,7 @@ priv fn rt_drain_port_mirror_ring_inner(
         }
         cur_len = dual_ring_peek_len(ring_addr)
     }
+    rt_shrink_port_mirror_scratch(mut buf, mut scratch)
     applied
 }
 
@@ -2451,7 +2475,10 @@ pub fn rt_sync_port_mirror_from_bridge(mut b: HostBridge) -> u32 needs { sys.Sys
         return 0u32
     }
     let diag_addr: u64 = b.diag_ring_addr
-    rt_sync_port_mirror_into(mut b.world_mirror.ports, mut b.port_filter, addr, len, diag_addr)
+    rt_sync_port_mirror_into(
+        mut b.world_mirror.ports, mut b.port_filter, mut b.port_mirror_rx_buf, mut b.port_mirror_slot_scratch,
+        addr, len, diag_addr,
+    )
 }
 
 /// Drains pending `CFG_PORT_MIRROR_RING` snapshots and `MPF1` filter records into whichever
@@ -2470,9 +2497,15 @@ pub fn rt_sync_port_mirror_for_core(mut core: RuntimeCore, mut b: HostBridge) ->
     }
     let diag_addr: u64 = if b.diag_ring_addr != 0u64 { b.diag_ring_addr } else { core.diag_ring_addr }
     if b.world_borrowed {
-        rt_sync_port_mirror_into(mut b.world_mirror.ports, mut b.port_filter, addr, len, diag_addr)
+        rt_sync_port_mirror_into(
+            mut b.world_mirror.ports, mut b.port_filter, mut b.port_mirror_rx_buf, mut b.port_mirror_slot_scratch,
+            addr, len, diag_addr,
+        )
     } else {
-        rt_sync_port_mirror_into(mut core.world_mirror.ports, mut b.port_filter, addr, len, diag_addr)
+        rt_sync_port_mirror_into(
+            mut core.world_mirror.ports, mut b.port_filter, mut b.port_mirror_rx_buf, mut b.port_mirror_slot_scratch,
+            addr, len, diag_addr,
+        )
     }
 }
 
@@ -2512,6 +2545,10 @@ priv fn rt_refresh_port_mirror_ring_cfg(mut b: HostBridge) -> (u64, u64) {
     }
     if b.port_mirror_ring_addr != prev_addr || b.port_mirror_ring_len != prev_len {
         rt_port_filter_reset_ring(mut b)
+        if b.port_mirror_ring_addr == 0u64 {
+            b.port_mirror_rx_buf = Vec.new<u8>()
+            b.port_mirror_slot_scratch = Vec.new<world_mirror.PortSlotDesc>()
+        }
     }
     (b.port_mirror_ring_addr, b.port_mirror_ring_len)
 }
@@ -2519,6 +2556,8 @@ priv fn rt_refresh_port_mirror_ring_cfg(mut b: HostBridge) -> (u64, u64) {
 priv fn rt_sync_port_mirror_into(
     mut ports: world_mirror.PortMirrorArena,
     mut filter_opt: Option<std.Box<PortFilterCache>>,
+    mut rx_buf: Vec<u8>,
+    mut slot_scratch: Vec<world_mirror.PortSlotDesc>,
     ring_addr: u64,
     ring_len: u64,
     diag_ring_addr: u64,
@@ -2526,6 +2565,8 @@ priv fn rt_sync_port_mirror_into(
     let applied: u32 = rt_drain_port_mirror_ring_inner(
         mut ports,
         mut filter_opt,
+        mut rx_buf,
+        mut slot_scratch,
         true,
         ring_addr,
         ring_len,
@@ -2557,6 +2598,18 @@ pub fn rt_drain_entity_mirror_ring(
     ring_len: u64,
     max_records: u32,
 ) -> u32 needs { sys.SysC } {
+    let rx_buf: Vec<u8> = Vec.new<u8>()
+    rt_drain_entity_mirror_ring_with_scratch(mut wm, mut rx_buf, ring_addr, ring_len, max_records, false)
+}
+
+priv fn rt_drain_entity_mirror_ring_with_scratch(
+    mut wm: world_mirror.WorldMirror,
+    mut rx_buf: Vec<u8>,
+    ring_addr: u64,
+    ring_len: u64,
+    max_records: u32,
+    prealloc_max: bool,
+) -> u32 needs { sys.SysC } {
     if ring_addr == 0u64
         || ring_len < wire.RING_HEADER_BYTES
         || ring_addr > std.u64.MAX - ring_len
@@ -2573,7 +2626,6 @@ pub fn rt_drain_entity_mirror_ring(
     if first_len == DUAL_RING_EMPTY || first_len == DUAL_RING_CORRUPT {
         return 0u32
     }
-    let buf: Vec<u8> = Vec.new<u8>()
     let applied: u32 = 0u32
     let seen: u32 = 0u32
     let cur_len: i64 = first_len
@@ -2586,13 +2638,14 @@ pub fn rt_drain_entity_mirror_ring(
             let drop_buf: [u8; 0] = []
             let _d: i64 = dual_ring_pop(ring_addr, mut drop_buf)
         } else {
-            if buf.len() < rec_len {
-                buf = Vec.filled<u8>(rec_len, 0u8)
+            let target_len: u64 = if prealloc_max { world_mirror.MEM1_MAX_BATCH_BYTES } else { rec_len }
+            if rx_buf.len() < target_len {
+                rx_buf = Vec.filled<u8>(target_len, 0u8)
             }
-            let bv = buf.view_of_mut()
+            let bv = rx_buf.view_of_mut()
             let got: i64 = dual_ring_pop(ring_addr, mut bv[0u64..rec_len])
             if got == cur_len {
-                let frame: [u8] = buf.view_of()[0u64..rec_len]
+                let frame: [u8] = rx_buf.view_of()[0u64..rec_len]
                 if world_mirror.decode_sense_batch(mut wm.senses, frame).is_some() {
                     applied += 1u32
                 } else if world_mirror.decode_entity_extras_batch(mut wm.entities, frame).is_some() {
@@ -2634,7 +2687,6 @@ pub fn rt_sync_entity_mirror_from_bridge(mut b: HostBridge) -> u32 needs { sys.S
                 b.entity_mirror_ring_len = 0u64
                 b.entity_mirror_ring_cfg = ""
             }
-            return 0u32
         },
         .Some(raw_cfg) => {
             if raw_cfg.len() == 0u64 {
@@ -2643,9 +2695,7 @@ pub fn rt_sync_entity_mirror_from_bridge(mut b: HostBridge) -> u32 needs { sys.S
                     b.entity_mirror_ring_len = 0u64
                     b.entity_mirror_ring_cfg = ""
                 }
-                return 0u32
-            }
-            if raw_cfg != b.entity_mirror_ring_cfg {
+            } else if raw_cfg != b.entity_mirror_ring_cfg {
                 b.entity_mirror_ring_cfg = raw_cfg.clone()
                 match rt_parse_ring_desc(raw_cfg) {
                     .Some((addr, len)) => {
@@ -2661,13 +2711,18 @@ pub fn rt_sync_entity_mirror_from_bridge(mut b: HostBridge) -> u32 needs { sys.S
         },
     }
     if b.entity_mirror_ring_addr == 0u64 {
+        if b.entity_mirror_rx_buf.cap() > 0u64 {
+            b.entity_mirror_rx_buf = Vec.new<u8>()
+        }
         return 0u32
     }
-    let applied: u32 = rt_drain_entity_mirror_ring(
+    let applied: u32 = rt_drain_entity_mirror_ring_with_scratch(
         mut b.world_mirror,
+        mut b.entity_mirror_rx_buf,
         b.entity_mirror_ring_addr,
         b.entity_mirror_ring_len,
         RT_ENTITY_MIRROR_DRAIN_MAX,
+        true,
     )
     let diag_addr: u64 = if b.diag_ring_addr != 0u64 {
         b.diag_ring_addr

@@ -1170,3 +1170,189 @@ test "issue_2046_client_world_read_never_sees_partial_2049_entity_snapshot" {
         assert wire.get_u32_le(hdr, 0u64) == 2048u32
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i2300_warm_entity_drain_probe(
+    mut wm: world_mirror.WorldMirror,
+    mut rx_buf: Vec<u8>,
+    ring_addr: u64,
+    ring_len: u64,
+) -> u32 needs { sys.SysC } {
+    rt_drain_entity_mirror_ring_with_scratch(mut wm, mut rx_buf, ring_addr, ring_len, 16u32, true)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn i2300_empty_or_invalid_entity_drain_probe(
+    mut wm: world_mirror.WorldMirror,
+    ring_addr: u64,
+    ring_len: u64,
+) -> u32 needs { sys.SysC } {
+    rt_drain_entity_mirror_ring(mut wm, ring_addr, ring_len, 16u32)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn i2300_warm_port_drain_probe(
+    mut ports: world_mirror.PortMirrorArena,
+    mut filter_opt: Option<std.Box<PortFilterCache>>,
+    mut rx_buf: Vec<u8>,
+    mut slot_scratch: Vec<world_mirror.PortSlotDesc>,
+    ring_addr: u64,
+    ring_len: u64,
+) -> u32 needs { sys.SysC } {
+    rt_drain_port_mirror_ring_inner(mut ports, mut filter_opt, mut rx_buf, mut slot_scratch, false, ring_addr, ring_len, 16u32)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn i2300_warm_pending_events_probe(mut q: Vec<wire.EventRecord>, count: u64) -> u64 {
+    let i: u64 = 0u64
+    while i < count {
+        q.push(wire.EventRecord {
+            kind: wire.EV_BLOCK_BREAK,
+            mods: 0u16,
+            a: i.to_i32(),
+            b: 64i32,
+            c: i.to_u32(),
+        })
+        i += 1u64
+    }
+    let sum: u64 = 0u64
+    let j: u64 = 0u64
+    while j < q.len() {
+        sum += q[j].c.to_u64()
+        j += 1u64
+    }
+    rt_clear_pending_server_events(mut q)
+    sum
+}
+
+test "i2300_warm_entity_mirror_drain_zero_alloc_and_bounds" {
+    provide { sys.SysC, RtC } {
+        let ring_len: u64 = dual_ring_total_bytes(512u64 * 1024u64)
+        let ring_addr: u64 = RtC.mrt_alloc_zero(ring_len)
+        assert ring_addr != 0u64
+        defer RtC.mrt_free(ring_addr)
+        assert dual_ring_init(ring_addr, 512u64 * 1024u64)
+
+        let wm: world_mirror.WorldMirror = world_mirror.WorldMirror.new()
+        let rx_buf: Vec<u8> = Vec.new<u8>()
+        // Empty and invalid-length records allocate nothing on the public wrapper.
+        assert i2300_empty_or_invalid_entity_drain_probe(mut wm, ring_addr, ring_len) == 0u32
+        let tiny: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
+        assert dual_ring_push(ring_addr, tiny)
+        assert i2300_empty_or_invalid_entity_drain_probe(mut wm, ring_addr, ring_len) == 0u32
+
+        // First live drain sizes rx_buf once to MEM1_MAX_BATCH_BYTES and warms mirror storage.
+        let flags: u16 = world_mirror.MEM1_FLAG_BEGIN_TICK_CLEAR | world_mirror.MEM1_FLAG_COMMIT_PLAYERS
+        let batch_big: Vec<u8> = emdr_make_one_batch(400u64, flags)
+        let batch_small: Vec<u8> = emdr_make_one_batch(12u64, flags)
+        assert dual_ring_push(ring_addr, batch_big.view_of())
+        assert rt_drain_entity_mirror_ring_with_scratch(mut wm, mut rx_buf, ring_addr, ring_len, 16u32, true) == 1u32
+        assert rx_buf.len() == world_mirror.MEM1_MAX_BATCH_BYTES
+        assert world_mirror.entity_count(wm.entities) == 400u64
+
+        // Subsequent smaller and full-size drains perform zero heap allocations and leave no stale entities.
+        assert dual_ring_push(ring_addr, batch_small.view_of())
+        assert i2300_warm_entity_drain_probe(mut wm, mut rx_buf, ring_addr, ring_len) == 1u32
+        assert world_mirror.entity_count(wm.entities) == 12u64
+
+        assert dual_ring_push(ring_addr, batch_big.view_of())
+        assert i2300_warm_entity_drain_probe(mut wm, mut rx_buf, ring_addr, ring_len) == 1u32
+        assert world_mirror.entity_count(wm.entities) == 400u64
+        assert rx_buf.len() == world_mirror.MEM1_MAX_BATCH_BYTES
+
+        // Unbound bridge releases its retained entity mirror scratch buffer.
+        let b: HostBridge = HostBridge.new()
+        b.is_headless_sim = false
+        b.world_borrowed = true
+        b.entity_mirror_rx_buf = Vec.filled<u8>(world_mirror.MEM1_MAX_BATCH_BYTES, 0u8)
+        assert rt_sync_entity_mirror_from_bridge(mut b) == 0u32
+        assert b.entity_mirror_rx_buf.cap() == 0u64
+    }
+}
+
+test "i2300_warm_port_mirror_drain_zero_alloc_and_spike_shrink" {
+    provide { sys.SysC, RtC } {
+        let ring_len: u64 = dual_ring_total_bytes(128u64 * 1024u64)
+        let ring_addr: u64 = RtC.mrt_alloc_zero(ring_len)
+        assert ring_addr != 0u64
+        defer RtC.mrt_free(ring_addr)
+        assert dual_ring_init(ring_addr, 128u64 * 1024u64)
+
+        let slots54: Vec<world_mirror.PortSlotDesc> = Vec.filled<world_mirror.PortSlotDesc>(54u64, world_mirror.port_slot_empty())
+        let si: u64 = 0u64
+        while si < 54u64 {
+            let sd: world_mirror.PortSlotDesc = world_mirror.port_slot_empty()
+            sd.slot_index = si.to_u16()
+            sd.kind = world_mirror.PORT_KIND_ITEM
+            sd.access = world_mirror.PORT_DIR_BOTH
+            sd.resource_hash = 100u64 + si
+            sd.amount = (si + 1u64).to_i64()
+            slots54[si] = sd
+            si += 1u64
+        }
+        let rec54_len: u64 = world_mirror.PORT_MIRROR_SYNC_HEADER_BYTES + 54u64 * world_mirror.PORT_SLOT_LE_BYTES
+        let rec54: Vec<u8> = Vec.filled<u8>(rec54_len, 0u8)
+        let r54v = rec54.view_of_mut()
+        assert world_mirror.encode_port_mirror_sync(
+            0i32, world_mirror.FACE_NONE, world_mirror.PORT_KIND_ITEM, 0u64, 1u64, slots54.view_of(), mut r54v,
+        ) == rec54_len
+
+        let wm: world_mirror.WorldMirror = world_mirror.WorldMirror.new()
+        let fopt: Option<std.Box<PortFilterCache>> = .None
+        let rx_buf: Vec<u8> = Vec.new<u8>()
+        let slot_scratch: Vec<world_mirror.PortSlotDesc> = Vec.new<world_mirror.PortSlotDesc>()
+
+        // Warm once, then verify zero heap allocations on subsequent 54-slot chest drain.
+        assert dual_ring_push(ring_addr, rec54.view_of())
+        assert rt_drain_port_mirror_ring_inner(mut wm.ports, mut fopt, mut rx_buf, mut slot_scratch, false, ring_addr, ring_len, 16u32) == 1u32
+        assert rx_buf.len() == rec54_len && slot_scratch.len() == 54u64
+
+        // Re-encode with generation 2 and drain under @budget(max_heap_allocs: 0).
+        let r54v2 = rec54.view_of_mut()
+        assert world_mirror.encode_port_mirror_sync(
+            0i32, world_mirror.FACE_NONE, world_mirror.PORT_KIND_ITEM, 0u64, 2u64, slots54.view_of(), mut r54v2,
+        ) == rec54_len
+        assert dual_ring_push(ring_addr, rec54.view_of())
+        assert i2300_warm_port_drain_probe(mut wm.ports, mut fopt, mut rx_buf, mut slot_scratch, ring_addr, ring_len) == 1u32
+
+        // A 512-slot spike (> 16 KiB and > 256 slots) shrinks both scratch buffers after drain.
+        let slots512: Vec<world_mirror.PortSlotDesc> = Vec.filled<world_mirror.PortSlotDesc>(512u64, world_mirror.port_slot_empty())
+        let rec512_len: u64 = world_mirror.PORT_MIRROR_SYNC_HEADER_BYTES + 512u64 * world_mirror.PORT_SLOT_LE_BYTES
+        let rec512: Vec<u8> = Vec.filled<u8>(rec512_len, 0u8)
+        let r512v = rec512.view_of_mut()
+        assert world_mirror.encode_port_mirror_sync(
+            0i32, world_mirror.FACE_NONE, world_mirror.PORT_KIND_ITEM, 0u64, 3u64, slots512.view_of(), mut r512v,
+        ) == rec512_len
+        assert dual_ring_push(ring_addr, rec512.view_of())
+        assert rt_drain_port_mirror_ring_inner(mut wm.ports, mut fopt, mut rx_buf, mut slot_scratch, false, ring_addr, ring_len, 16u32) == 1u32
+        assert rx_buf.cap() == 0u64
+        assert slot_scratch.cap() == 0u64
+    }
+}
+
+test "i2300_pending_server_events_warm_reuse_and_spike_shrink" {
+    let q: Vec<wire.EventRecord> = Vec.new<wire.EventRecord>()
+    // Warm up to 128 events (<= RT_PENDING_SRV_EVENTS_RETAIN_MAX).
+    let i: u64 = 0u64
+    while i < 128u64 {
+        q.push(wire.EventRecord { kind: wire.EV_BLOCK_BREAK, mods: 0u16, a: 0i32, b: 0i32, c: i.to_u32() })
+        i += 1u64
+    }
+    rt_clear_pending_server_events(mut q)
+    assert q.len() == 0u64 && q.cap() >= 128u64
+
+    // Subsequent 128-event batch performs zero heap allocations and preserves FIFO sum.
+    let sum: u64 = i2300_warm_pending_events_probe(mut q, 128u64)
+    assert sum == (127u64 * 128u64) / 2u64
+    assert q.len() == 0u64
+
+    // A spike past RT_PENDING_SRV_EVENTS_RETAIN_MAX releases the oversized buffer.
+    let k: u64 = 0u64
+    while k < RT_PENDING_SRV_EVENTS_RETAIN_MAX + 64u64 {
+        q.push(wire.EventRecord { kind: wire.EV_BLOCK_BREAK, mods: 0u16, a: 0i32, b: 0i32, c: 1u32 })
+        k += 1u64
+    }
+    assert q.cap() > RT_PENDING_SRV_EVENTS_RETAIN_MAX
+    rt_clear_pending_server_events(mut q)
+    assert q.len() == 0u64 && q.cap() == 0u64
+}

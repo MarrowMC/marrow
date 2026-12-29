@@ -645,7 +645,12 @@ priv fn rt_sync_entity_mirror_for_core(mut core: RuntimeCore) needs { sys.SysC, 
     )
     let _cd: u32 = rt_item_comp_drain_delta_ring(mut b_sl[0u64])
     rt_box_put<HostBridge>(bh, move b_bx)
-    let _em: u32 = rt_drain_entity_mirror_ring(mut core.world_mirror, em_addr, em_len, RT_ENTITY_MIRROR_DRAIN_MAX)
+    if em_addr == 0u64 && core.entity_mirror_rx_buf.cap() > 0u64 {
+        core.entity_mirror_rx_buf = Vec.new<u8>()
+    }
+    let _em: u32 = rt_drain_entity_mirror_ring_with_scratch(
+        mut core.world_mirror, mut core.entity_mirror_rx_buf, em_addr, em_len, RT_ENTITY_MIRROR_DRAIN_MAX, true,
+    )
     let pm_dg: u64 = rt_core_diag_ring_addr(core)
     rt_emit_player_mirror_overflow(mut core.world_mirror.players, pm_dg)
     let _id: u32 = rt_drain_player_item_details_ring(
@@ -12045,7 +12050,8 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     core_sl59[0u64].mod_log_min_level = DIAG_SEV_INFO
     core_sl59[0u64].local_player_entity_id = 0u64
     core_sl59[0u64].inv = RtInvState.new()
-    core_sl59[0u64].pending_server_events.clear()
+    core_sl59[0u64].pending_server_events = Vec.new<wire.EventRecord>()
+    core_sl59[0u64].entity_mirror_rx_buf = Vec.new<u8>()
     core_sl59[0u64].host_svc_caps_mask = abi_vtable.SVC_ALL_MASK
     core_sl59[0u64].host_svc_caps_explicit = false
     core_sl59[0u64].chunk_mirror_max_explicit = false
@@ -12286,6 +12292,9 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     b_sl62[0u64].current_event_hit = .None
     b_sl62[0u64].loot_mailbox_addr = 0u64
     b_sl62[0u64].in_loot_modify = false
+    b_sl62[0u64].entity_mirror_rx_buf = Vec.new<u8>()
+    b_sl62[0u64].port_mirror_rx_buf = Vec.new<u8>()
+    b_sl62[0u64].port_mirror_slot_scratch = Vec.new<world_mirror.PortSlotDesc>()
     rt_pio_reset_on_shutdown(mut b_sl62[0u64].port_io)
     b_sl62[0u64].screen_open = false
     b_sl62[0u64].marrow_screen_open = false
@@ -13109,6 +13118,16 @@ priv struct RtDecodedSrvEvent {
     pub ev_ctx: marrow.EventContext
 }
 
+priv const RT_PENDING_SRV_EVENTS_RETAIN_MAX: u64 = 1_024u64
+
+priv fn rt_clear_pending_server_events(mut q: Vec<wire.EventRecord>) {
+    if q.cap() > RT_PENDING_SRV_EVENTS_RETAIN_MAX {
+        q = Vec.new<wire.EventRecord>()
+    } else {
+        q.clear()
+    }
+}
+
 priv fn rt_dispatch_server_tick_events_boxed(
     ch: u64,
     domain: u32,
@@ -13123,18 +13142,15 @@ priv fn rt_dispatch_server_tick_events_boxed(
             (Vec.new<RtDecodedSrvEvent>(), 0u64, false)
         } else {
             rt_copy_combat_mailbox(mut core_sl[0u64], frame_addr)
-            let srv_events: Vec<wire.EventRecord> = std.mem.replace<Vec<wire.EventRecord>>(
-                mut core_sl[0u64].pending_server_events,
-                Vec.new<wire.EventRecord>(),
-            )
+            let ev_count: u64 = core_sl[0u64].pending_server_events.len()
             let fp: u64 = wire.get_u64_le(core_sl[0u64].frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY)
             // Decode all events against this tick's cached HostFrame before releasing g_mrt_lock
             // so a concurrent client hook refreshing core.frame.bytes cannot skew later events.
-            let out_ev: Vec<RtDecodedSrvEvent> = Vec.with_capacity<RtDecodedSrvEvent>(srv_events.len())
+            let out_ev: Vec<RtDecodedSrvEvent> = Vec.with_capacity<RtDecodedSrvEvent>(ev_count)
             let saw_inv: bool = false
             let di: u64 = 0u64
-            while di < srv_events.len() {
-                let sev: wire.EventRecord = srv_events[di]
+            while di < ev_count {
+                let sev: wire.EventRecord = core_sl[0u64].pending_server_events[di]
                 if sev.kind == wire.EV_INVENTORY_DELTA {
                     saw_inv = true
                 }
@@ -13145,6 +13161,9 @@ priv fn rt_dispatch_server_tick_events_boxed(
                 out_ev.push(RtDecodedSrvEvent { rec: sev, ev_hook: eh, ev_ctx: ec })
                 di += 1u64
             }
+            // Clear before releasing the core box so reentrant callbacks see an empty queue,
+            // retaining warm capacity up to RT_PENDING_SRV_EVENTS_RETAIN_MAX.
+            rt_clear_pending_server_events(mut core_sl[0u64].pending_server_events)
             (move out_ev, fp, saw_inv)
         }
     }

@@ -7127,3 +7127,91 @@ test "issue_2165_reflected_rays_do_not_self_hit_on_exit_faces" {
     assert ray_start_voxel(std.i32.MIN.to_f64(), -1.0f64) == std.i32.MIN
     assert raycast(wm, DIM_OVERWORLD, std.i32.MIN.to_f64(), 4.5f64, 4.5f64, -1.0f64, 0.0f64, 0.0f64, 4.0f64, false) is .None
 }
+
+test "i2300_entity_mirror_single_probe_insert_update_remove_and_rehash" {
+    let em: EntityMirror = EntityMirror.with_capacity(4u64)
+    // Sentinel entity_id == 0 is always rejected.
+    let zero_e: MirroredEntity = mirrored_entity_box(0u64, 1u64, DIM_OVERWORLD, 0.0f64, 64.0f64, 0.0f64, 0.3f64, 1.8f64, 20.0f32)
+    assert !upsert_entity(mut em, zero_e)
+    assert entity_id_probe(em, 0u64) is .Full
+    assert entity_count(em) == 0u64
+
+    // Insert across multiple id_table and spatial bucket rehashes (4 -> 512+).
+    let i: u64 = 1u64
+    while i <= 300u64 {
+        let eid: u64 = (i * 0x9E37_79B9u64) | 1u64
+        let e: MirroredEntity = mirrored_entity_box(
+            eid, 2u64, DIM_OVERWORLD,
+            (i % 32u64).to_f64() * 4.0f64, 64.0f64, (i / 32u64).to_f64() * 4.0f64,
+            0.3f64, 1.8f64, i.to_f32(),
+        )
+        assert upsert_entity(mut em, e)
+        i += 1u64
+    }
+    assert entity_count(em) == 300u64
+
+    // Duplicate-ID update modifies in place without increasing count and bumps generation.
+    let dup_id: u64 = (17u64 * 0x9E37_79B9u64) | 1u64
+    let .Some(before) = get_entity(em, dup_id) else { assert false; return }
+    let moved: MirroredEntity = mirrored_entity_box(
+        dup_id, 2u64, DIM_OVERWORLD, 500.0f64, 80.0f64, -500.0f64, 0.3f64, 1.8f64, 99.0f32,
+    )
+    assert upsert_entity(mut em, moved)
+    assert entity_count(em) == 300u64
+    let .Some(after) = get_entity(em, dup_id) else { assert false; return }
+    assert after.x == 500.0f64 && after.health == 99.0f32 && after.generation != before.generation
+
+    // Backward-shift removals (even indices) followed by fresh re-insertions and lookups.
+    let r: u64 = 2u64
+    while r <= 300u64 {
+        let eid: u64 = (r * 0x9E37_79B9u64) | 1u64
+        assert remove_entity(mut em, eid)
+        assert get_entity(em, eid) is .None
+        r += 2u64
+    }
+    assert entity_count(em) == 150u64
+
+    // Every remaining odd entity is still reachable and matches its probe slot.
+    let o: u64 = 1u64
+    while o <= 299u64 {
+        let eid: u64 = (o * 0x9E37_79B9u64) | 1u64
+        assert get_entity(em, eid) is .Some(_)
+        assert entity_id_probe(em, eid) is .Found(_)
+        o += 2u64
+    }
+
+    // Re-insert removed IDs plus new IDs (including u64::MAX) and verify exact dense/id_table bijection.
+    let re: u64 = 2u64
+    while re <= 300u64 {
+        let eid: u64 = (re * 0x9E37_79B9u64) | 1u64
+        let e: MirroredEntity = mirrored_entity_box(eid, 3u64, DIM_OVERWORLD, 1.0f64, 64.0f64, 2.0f64, 0.3f64, 1.8f64, 10.0f32)
+        assert upsert_entity(mut em, e)
+        re += 2u64
+    }
+    let max_e: MirroredEntity = mirrored_entity_box(std.u64.MAX, 3u64, DIM_OVERWORLD, 9.0f64, 64.0f64, 9.0f64, 0.3f64, 1.8f64, 5.0f32)
+    assert upsert_entity(mut em, max_e)
+    assert entity_count(em) == 301u64
+    let .Some(got_max) = get_entity(em, std.u64.MAX) else { assert false; return }
+    assert got_max.x == 9.0f64
+
+    let occ: u64 = 0u64
+    let ti: u64 = 0u64
+    while ti < em.id_table.len() {
+        let s: EntityIdSlot = em.id_table[ti]
+        if s.occupied != 0u8 {
+            occ += 1u64
+            let du: u64 = s.dense_idx.to_u64()
+            assert du < em.count
+            assert em.entities[du].entity_id == s.entity_id
+        }
+        ti += 1u64
+    }
+    assert occ == em.count
+
+    // Clear and refresh with zero leftover occupied slots.
+    clear_entities_all(mut em)
+    assert entity_count(em) == 0u64
+    assert get_entity(em, std.u64.MAX) is .None
+    assert upsert_entity(mut em, max_e)
+    assert entity_count(em) == 1u64
+}

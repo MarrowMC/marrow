@@ -426,6 +426,36 @@ priv fn compute_span(e: MirroredEntity) -> EntityCellSpan {
     }
 }
 
+@derive(Copy, Eq)
+priv enum EntityIdProbe {
+    Found(u64),
+    Vacant(u64),
+    Full,
+}
+
+@inline
+priv fn entity_id_probe(em: EntityMirror, entity_id: u64) -> EntityIdProbe {
+    let cap: u64 = em.id_table.len()
+    if entity_id == 0u64 || cap == 0u64 {
+        return .Full
+    }
+    let mask: u64 = em.id_mask
+    let idx: u64 = wm_hash_u64(entity_id) & mask
+    let step: u64 = 0u64
+    while step < cap {
+        let slot: EntityIdSlot = em.id_table[idx]
+        if slot.occupied == 0u8 {
+            return .Vacant(idx)
+        }
+        if slot.entity_id == entity_id {
+            return .Found(idx)
+        }
+        idx = (idx + 1u64) & mask
+        step += 1u64
+    }
+    .Full
+}
+
 priv fn entity_id_find(em: EntityMirror, entity_id: u64) -> Option<u64> {
     if entity_id == 0u64 {
         return .None
@@ -647,7 +677,8 @@ pub fn upsert_entity(mut em: EntityMirror, raw_entity: MirroredEntity) -> bool {
     em.next_gen = wm_next_gen(em.next_gen)
     entity.generation = em.next_gen
 
-    if entity_id_find(em, entity.entity_id) is .Some(ti) {
+    let probe: EntityIdProbe = entity_id_probe(em, entity.entity_id)
+    if probe is .Found(ti) {
         let di: u32 = em.id_table[ti].dense_idx
         let du: u64 = di.to_u64()
         let old_span: EntityCellSpan = em.spans[du]
@@ -678,14 +709,23 @@ pub fn upsert_entity(mut em: EntityMirror, raw_entity: MirroredEntity) -> bool {
             k += 1u64
         }
     }
+    let rehashed_ids: bool = false
     if (em.count + 1u64) * 2u64 > em.id_table.len() {
         let new_ic: u64 = wm_next_pow2(em.id_table.len() * 2u64, 8u64, MAX_ENTITIES * 2u64)
         entity_id_rehash(mut em, new_ic)
+        rehashed_ids = true
     }
     if (em.count + 1u64) * 2u64 > em.buckets.len() {
         let new_bc: u64 = wm_next_pow2(em.buckets.len() * 2u64, 16u64, MAX_ENTITIES * 2u64)
         entity_rehash_buckets(mut em, new_bc)
     }
+
+    // Dense array growth and spatial bucket rehashes do not touch id_table, so the initial
+    // vacant slot stays valid (id_table uses backward-shift deletion with no tombstones).
+    if rehashed_ids || probe is .Full {
+        probe = entity_id_probe(em, entity.entity_id)
+    }
+    let .Vacant(idx) = probe else { return false }
 
     let di: u32 = em.count.to_u32()
     let du: u64 = em.count
@@ -693,12 +733,6 @@ pub fn upsert_entity(mut em: EntityMirror, raw_entity: MirroredEntity) -> bool {
     em.spans[du] = new_span
     em.ent_heads[du] = WM_NONE_U32
     em.count += 1u64
-
-    let mask: u64 = em.id_mask
-    let idx: u64 = wm_hash_u64(entity.entity_id) & mask
-    while em.id_table[idx].occupied != 0u8 {
-        idx = (idx + 1u64) & mask
-    }
     em.id_table[idx] = EntityIdSlot {
         entity_id: entity.entity_id,
         dense_idx: di,
