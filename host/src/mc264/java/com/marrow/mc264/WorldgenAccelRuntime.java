@@ -248,7 +248,8 @@ public final class WorldgenAccelRuntime {
             short[] sliceUniform = new short[ySize];
             byte[][] slices = new byte[ySize][];
             byte[] scratch = new byte[SLICE_CELLS];
-            byte[] prevMixed = null;
+            byte[] prevMixed0 = null;
+            byte[] prevMixed1 = null;
             Holder<Biome>[] overflow = null;
             long deduped = 0L;
 
@@ -349,13 +350,19 @@ public final class WorldgenAccelRuntime {
                         sliceUniform[y] = (short) firstId;
                     } else {
                         sliceUniform[y] = -1;
-                        if (prevMixed != null && Arrays.equals(scratch, prevMixed)) {
-                            slices[y] = prevMixed;
+                        if (prevMixed0 != null && Arrays.equals(scratch, prevMixed0)) {
+                            slices[y] = prevMixed0;
+                            deduped++;
+                        } else if (prevMixed1 != null && Arrays.equals(scratch, prevMixed1)) {
+                            slices[y] = prevMixed1;
+                            prevMixed1 = prevMixed0;
+                            prevMixed0 = slices[y];
                             deduped++;
                         } else {
                             byte[] copy = scratch.clone();
                             slices[y] = copy;
-                            prevMixed = copy;
+                            prevMixed1 = prevMixed0;
+                            prevMixed0 = copy;
                         }
                     }
                 }

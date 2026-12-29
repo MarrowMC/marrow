@@ -1931,6 +1931,41 @@ public final class Mc264WorldgenAdditionsTest {
                         "aliased section " + s);
                 }
 
+                // 4b. #3012: alternating two non-uniform 6x6 slices reuse the last two distinct arrays.
+                net.minecraft.world.level.biome.NoiseBiomeResolver altResolver =
+                    (qx, qy, qz) -> holders.get((qx + qz + ((qy + 1) & 1)) & 1);
+                var altSnap = WorldgenAccelRuntime.CompactChunkBiomeResolver.snapshot(
+                    -1, -1, -1, 98, altResolver, seed);
+                check(altSnap.distinctMixedSliceCount() == 2,
+                    "alternating A/B 98 slices deduped to 2 (got " + altSnap.distinctMixedSliceCount() + ")");
+                net.minecraft.world.level.biome.NoiseBiomeResolver grpResolver =
+                    (qx, qy, qz) -> holders.get((qx + qz + ((qy + 1) / 49)) & 1);
+                var grpSnap = WorldgenAccelRuntime.CompactChunkBiomeResolver.snapshot(
+                    -1, -1, -1, 98, grpResolver, seed);
+                check(grpSnap.distinctMixedSliceCount() == 2,
+                    "grouped 49A/49B slices deduped to 2");
+                net.minecraft.world.level.biome.NoiseBiomeResolver uniqResolver =
+                    (qx, qy, qz) -> holders.get(
+                        ((qx + 1) * 6 + (qz + 1) == ((qy + 1) % 36)) ? 1 : (((qy + 1) / 36) & 1) * 2);
+                var uniqSnap = WorldgenAccelRuntime.CompactChunkBiomeResolver.snapshot(
+                    -1, -1, -1, 98, uniqResolver, seed);
+                check(uniqSnap.distinctMixedSliceCount() == 98,
+                    "non-repeating 98 slices stay distinct");
+                net.minecraft.world.level.chunk.ProtoChunk altV =
+                    new net.minecraft.world.level.chunk.ProtoChunk(
+                        pos0, net.minecraft.world.level.chunk.UpgradeData.EMPTY, h2, factory, null);
+                net.minecraft.world.level.chunk.ProtoChunk altC =
+                    new net.minecraft.world.level.chunk.ProtoChunk(
+                        pos0, net.minecraft.world.level.chunk.UpgradeData.EMPTY, h2, factory, null);
+                altV.fillBiomes(new net.minecraft.world.level.biome.CachedChunkBiomeResolver(altV, altResolver, seed));
+                altC.fillBiomes(WorldgenAccelRuntime.createCompactBiomeResolver(altC, altResolver, seed));
+                for (int s = 0; s < 2; s++) {
+                    assertPackedEqual(
+                        altV.getSection(s).getBiomes().pack(biomeStrat),
+                        altC.getSection(s).getBiomes().pack(biomeStrat),
+                        "alternating A/B section " + s);
+                }
+
                 // 5. Multi-threaded determinism across 4 threads.
                 long[] refWords = mixV.getSection(3).getBiomes().pack(biomeStrat).storage().orElseThrow().toArray();
                 List<Thread> threads = new ArrayList<>();
