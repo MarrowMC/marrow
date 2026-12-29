@@ -38,6 +38,8 @@ pub struct WorldSaveBlobs {
     /// The files of the current world have been read, so a key that is not here is not on disk either.
     priv loaded: bool
     priv failed_load_dirs: Vec<str>
+    /// Winning slot index per bound `mod_id` (highest `slot_write_seqs`, lowest slot on tie).
+    priv owner_index: Map<str, u32>
 }
 
 /// Constructs an empty `WorldSaveBlobs` store with zero heap allocations.
@@ -56,6 +58,7 @@ pub fn WorldSaveBlobs.new() -> WorldSaveBlobs {
         access_blocked: false,
         loaded: false,
         failed_load_dirs: Vec.new<str>(),
+        owner_index: Map.new<str, u32>(),
     }
 }
 
@@ -87,9 +90,94 @@ priv fn wsave_next_seq(mut blobs: WorldSaveBlobs) -> u64 {
     blobs.next_write_seq
 }
 
+@budget(max_heap_allocs: 0)
+priv fn wsave_scan_find_slot(blobs: WorldSaveBlobs, mod_id: str) -> Option<u32> {
+    let limit: u64 = wsave_slot_limit(blobs)
+    let best: Option<u32> = .None
+    let best_seq: u64 = 0u64
+    let i: u64 = 0u64
+    while i < limit {
+        if blobs.mod_ids[i] == mod_id {
+            let seq: u64 = wsave_get_slot_seq(blobs, i)
+            if best.is_none() || seq > best_seq {
+                best = .Some(i.to_u32())
+                best_seq = seq
+            }
+        }
+        i += 1u64
+    }
+    best
+}
+
+priv fn wsave_owner_index_recompute(mut blobs: WorldSaveBlobs, mod_id: str) {
+    if mod_id.len() == 0u64 {
+        return
+    }
+    match wsave_scan_find_slot(blobs, mod_id) {
+        .Some(win) => {
+            blobs.owner_index.insert_str_view(mod_id, win)
+        },
+        .None => {
+            let _rm: Option<u32> = blobs.owner_index.remove(mod_id)
+        },
+    }
+}
+
+priv fn wsave_owner_index_note(mut blobs: WorldSaveBlobs, idx: u64, seq: u64) {
+    let limit: u64 = wsave_slot_limit(blobs)
+    if idx >= limit || blobs.mod_ids[idx].len() == 0u64 {
+        return
+    }
+    let existing: Option<u32> = blobs.owner_index.lookup_str(blobs.mod_ids[idx])
+    if existing is .Some(cur) {
+        let cur_u: u64 = cur.to_u64()
+        if cur_u == idx {
+            return
+        }
+        if cur_u < limit && blobs.mod_ids[cur_u] == blobs.mod_ids[idx] {
+            let cur_seq: u64 = wsave_get_slot_seq(blobs, cur_u)
+            if seq > cur_seq || (seq == cur_seq && idx < cur_u) {
+                let key: str = blobs.mod_ids[idx].clone()
+                blobs.owner_index.insert(move key, idx.to_u32())
+            }
+            return
+        }
+        let key: str = blobs.mod_ids[idx].clone()
+        wsave_owner_index_recompute(mut blobs, key)
+        return
+    }
+    let key: str = blobs.mod_ids[idx].clone()
+    blobs.owner_index.insert(move key, idx.to_u32())
+}
+
+priv fn wsave_owner_index_rebuild(mut blobs: WorldSaveBlobs) {
+    blobs.owner_index.clear()
+    let limit: u64 = wsave_slot_limit(blobs)
+    let i: u64 = 0u64
+    while i < limit {
+        if blobs.mod_ids[i].len() > 0u64 {
+            let seq: u64 = wsave_get_slot_seq(blobs, i)
+            wsave_owner_index_note(mut blobs, i, seq)
+        }
+        i += 1u64
+    }
+}
+
 priv fn wsave_record_slot_seq(mut blobs: WorldSaveBlobs, idx: u64, seq: u64) {
-    if idx < blobs.slot_write_seqs.len() {
+    let prev_seq: u64 = if idx < blobs.slot_write_seqs.len() {
+        let p: u64 = blobs.slot_write_seqs[idx]
         blobs.slot_write_seqs[idx] = seq
+        p
+    } else {
+        0u64
+    }
+    if idx < blobs.mod_ids.len() && blobs.mod_ids[idx].len() > 0u64 {
+        if seq < prev_seq {
+            let key: str = blobs.mod_ids[idx].clone()
+            wsave_owner_index_recompute(mut blobs, key)
+        } else {
+            wsave_owner_index_note(mut blobs, idx, seq)
+        }
     }
 }
 
@@ -168,8 +256,10 @@ priv fn wsave_dir_mismatch_for(blobs: WorldSaveBlobs, core_world_dir: str) -> bo
 }
 
 priv fn wsave_reset_slot(mut blobs: WorldSaveBlobs, idx: u64) {
-    if idx < blobs.mod_ids.len() {
-        blobs.mod_ids[idx] = ""
+    let old_id: str = if idx < blobs.mod_ids.len() && blobs.mod_ids[idx].len() > 0u64 {
+        std.mem.replace<str>(mut blobs.mod_ids[idx], "")
+    } else {
+        ""
     }
     if idx < blobs.buckets.len() {
         blobs.buckets[idx].clear()
@@ -180,9 +270,15 @@ priv fn wsave_reset_slot(mut blobs: WorldSaveBlobs, idx: u64) {
     if idx < blobs.key_write_seqs.len() {
         blobs.key_write_seqs[idx].clear()
     }
+    if old_id.len() > 0u64 {
+        if blobs.owner_index.lookup_str(old_id) is .Some(cur) && cur.to_u64() == idx {
+            wsave_owner_index_recompute(mut blobs, old_id)
+        }
+    }
 }
 
 priv fn wsave_reset_store(mut blobs: WorldSaveBlobs, mut dirty: save.DirtySaveTracker) {
+    blobs.owner_index.clear()
     let n: u64 = blobs.mod_ids.len()
     let i: u64 = 0u64
     while i < n {
@@ -565,7 +661,9 @@ pub fn rt_save_blob_put_store(
     }
     let copied: Vec<u8> = std.bytes.Bytes.into_vec(move copied_buf)
     let seq: u64 = wsave_next_seq(mut blobs)
-    blobs.mod_ids[idx] = mod_id.clone()
+    if blobs.mod_ids[idx].len() == 0u64 {
+        blobs.mod_ids[idx] = mod_id.clone()
+    }
     blobs.buckets[idx].insert(key, move copied)
     wsave_record_slot_seq(mut blobs, idx, seq)
     wsave_record_key_seq(mut blobs, idx, key, seq)
@@ -624,7 +722,9 @@ pub fn rt_save_mark_dirty_store(
         return false
     }
     let seq: u64 = wsave_next_seq(mut blobs)
-    blobs.mod_ids[idx] = mod_id.clone()
+    if blobs.mod_ids[idx].len() == 0u64 {
+        blobs.mod_ids[idx] = mod_id.clone()
+    }
     wsave_record_slot_seq(mut blobs, idx, seq)
     save.DirtySaveTracker.mark_dirty(mut dirty, idx)
 }
@@ -1537,8 +1637,18 @@ priv fn wsave_install_loaded_slot(
     if !wsave_ensure_slot(mut blobs, idx) {
         return
     }
-    blobs.mod_ids[idx] = mod_id.clone()
+    let old_id: str = if blobs.mod_ids[idx].len() > 0u64 && blobs.mod_ids[idx] != mod_id {
+        std.mem.replace<str>(mut blobs.mod_ids[idx], mod_id.clone())
+    } else {
+        if blobs.mod_ids[idx].len() == 0u64 {
+            blobs.mod_ids[idx] = mod_id.clone()
+        }
+        ""
+    }
     blobs.buckets[idx] = move bucket
+    if old_id.len() > 0u64 {
+        wsave_owner_index_recompute(mut blobs, old_id)
+    }
     wsave_record_slot_seq(mut blobs, idx, 0u64)
     if idx < blobs.key_write_seqs.len() {
         blobs.key_write_seqs[idx].clear()
@@ -1734,25 +1844,19 @@ priv fn rt_save_find_other_slot(blobs: WorldSaveBlobs, mod_id: str, slot: u32) -
     .None
 }
 
+@budget(max_heap_allocs: 0)
 priv fn rt_save_find_slot(blobs: WorldSaveBlobs, mod_id: str) -> Option<u32> {
     if blobs.access_blocked || mod_id.len() == 0u64 || !save.is_valid_mod_save_id(mod_id) {
         return .None
     }
-    let limit: u64 = wsave_slot_limit(blobs)
-    let best: Option<u32> = .None
-    let best_seq: u64 = 0u64
-    let i: u64 = 0u64
-    while i < limit {
-        if blobs.mod_ids[i] == mod_id {
-            let seq: u64 = wsave_get_slot_seq(blobs, i)
-            if best.is_none() || seq > best_seq {
-                best = .Some(i.to_u32())
-                best_seq = seq
-            }
+    if blobs.owner_index.lookup_str(mod_id) is .Some(slot) {
+        let su: u64 = slot.to_u64()
+        if su < wsave_slot_limit(blobs) && blobs.mod_ids[su] == mod_id {
+            return .Some(slot)
         }
-        i += 1u64
+        return wsave_scan_find_slot(blobs, mod_id)
     }
-    best
+    .None
 }
 
 priv fn rt_save_slot_is_empty(blobs: WorldSaveBlobs, slot: u32) -> bool {
@@ -2101,6 +2205,7 @@ pub fn rt_save_blobs_restore_snapshot(
     mark_dirty: bool,
 ) {
     let limit: u64 = wsave_slot_limit(blobs)
+    blobs.owner_index.clear()
     let s: u64 = 0u64
     while s < limit {
         let had_data: bool = blobs.buckets[s].len() > 0u64
@@ -2121,7 +2226,9 @@ pub fn rt_save_blobs_restore_snapshot(
         let idx: u64 = snap.slots[i].slot.to_u64()
         if wsave_ensure_slot(mut blobs, idx) {
             blobs.mod_ids[idx] = snap.slots[i].mod_id.clone()
-            wsave_record_slot_seq(mut blobs, idx, snap.slots[i].slot_seq)
+            if idx < blobs.slot_write_seqs.len() {
+                blobs.slot_write_seqs[idx] = snap.slots[i].slot_seq
+            }
             let ei: u64 = 0u64
             while ei < snap.slots[i].entries.len() {
                 let k: u64 = snap.slots[i].entries[ei].key
@@ -2137,6 +2244,7 @@ pub fn rt_save_blobs_restore_snapshot(
         }
         i += 1u64
     }
+    wsave_owner_index_rebuild(mut blobs)
     blobs.next_write_seq = snap.next_write_seq
     blobs.loaded = true
 }

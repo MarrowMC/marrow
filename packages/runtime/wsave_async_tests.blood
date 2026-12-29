@@ -519,3 +519,52 @@ test "wsave_issue_3173_load_blob_bulk_copy_edges" {
     blobs.access_blocked = true
     assert probe_issue_3173_get_zero_alloc(blobs, 0u32, 7u64, mut sent) == -1i64
 }
+
+@budget(max_heap_allocs: 0)
+priv fn probe_issue_3165_find_zero_alloc(blobs: WorldSaveBlobs, mod_id: str) -> Option<u32> {
+    rt_save_find_slot(blobs, mod_id)
+}
+
+test "wsave_issue_3165_owner_index_lookup_ties_and_invalidation" {
+    let blobs: WorldSaveBlobs = WorldSaveBlobs.new()
+    let dirty: save.DirtySaveTracker = save.DirtySaveTracker.new()
+
+    // Bind 64 distinct mods plus a sparse high slot 512.
+    let i: u32 = 0u32
+    while i < 64u32 {
+        assert rt_save_blob_put_store(mut blobs, mut dirty, i, "mod_$i", 1u64, b"v")
+        i += 1u32
+    }
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 512u32, "mod_high", 1u64, b"h")
+    assert probe_issue_3165_find_zero_alloc(blobs, "mod_0") == .Some(0u32)
+    assert probe_issue_3165_find_zero_alloc(blobs, "mod_63") == .Some(63u32)
+    assert probe_issue_3165_find_zero_alloc(blobs, "mod_high") == .Some(512u32)
+    assert probe_issue_3165_find_zero_alloc(blobs, "missing_mod") is .None
+    assert probe_issue_3165_find_zero_alloc(blobs, "BAD/ID") is .None
+
+    // Duplicate slots: highest write_seq wins; equal write_seq picks lowest slot index.
+    assert wsave_ensure_slot(mut blobs, 200u64)
+    blobs.mod_ids[100u64] = "dupmod"
+    wsave_record_slot_seq(mut blobs, 100u64, 5u64)
+    blobs.mod_ids[200u64] = "dupmod"
+    wsave_record_slot_seq(mut blobs, 200u64, 5u64)
+    assert probe_issue_3165_find_zero_alloc(blobs, "dupmod") == .Some(100u32)
+
+    wsave_record_slot_seq(mut blobs, 200u64, 9u64)
+    assert probe_issue_3165_find_zero_alloc(blobs, "dupmod") == .Some(200u32)
+
+    // Lowering the winner's seq recomputes back to slot 100.
+    wsave_record_slot_seq(mut blobs, 200u64, 2u64)
+    assert probe_issue_3165_find_zero_alloc(blobs, "dupmod") == .Some(100u32)
+
+    // Resetting the winning slot falls back to the surviving duplicate, then None.
+    wsave_reset_slot(mut blobs, 100u64)
+    assert probe_issue_3165_find_zero_alloc(blobs, "dupmod") == .Some(200u32)
+    wsave_reset_slot(mut blobs, 200u64)
+    assert probe_issue_3165_find_zero_alloc(blobs, "dupmod") is .None
+
+    // Resetting the whole store clears the index.
+    wsave_reset_store(mut blobs, mut dirty)
+    assert probe_issue_3165_find_zero_alloc(blobs, "mod_0") is .None
+    assert probe_issue_3165_find_zero_alloc(blobs, "mod_high") is .None
+}

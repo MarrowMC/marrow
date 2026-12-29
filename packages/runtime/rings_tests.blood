@@ -1620,6 +1620,7 @@ test "msav reload updates existing slot in place and deduplicates dirty duplicat
         let reader: RuntimeCore = RuntimeCore.new()
         assert wsave_ensure_slot(mut reader.save_blobs, 10u64)
         reader.save_blobs.mod_ids[10u64] = "enderio"
+        wsave_owner_index_recompute(mut reader.save_blobs, "enderio")
         assert rt_load_world_blobs(mut reader, wdir) == 1u32
         assert wsave_slot_mod_id_is_empty(reader.save_blobs, 0u64)
         assert reader.save_blobs.mod_ids[10u64] == "enderio"
@@ -1684,6 +1685,7 @@ priv fn rt_test_seed_raw_slot(
     if key_seq > 0u64 {
         core.save_blobs.key_write_seqs[idx].insert(key, key_seq)
     }
+    wsave_owner_index_recompute(mut core.save_blobs, mod_id)
     let _ok: bool = save.DirtySaveTracker.mark_dirty(mut core.dirty_saves, idx)
 }
 
@@ -1928,6 +1930,7 @@ test "msav duplicate dirty slots prefer newest write sequence and guard conflict
         assert wsave_ensure_slot(mut clean_dup.save_blobs, 0u64)
         clean_dup.save_blobs.mod_ids[0u64] = "enderio"
         clean_dup.save_blobs.buckets[0u64].insert(7u64, rt_copy_slice_to_vec("stale-clean"))
+        wsave_owner_index_recompute(mut clean_dup.save_blobs, "enderio")
         rt_test_seed_raw_slot(mut clean_dup, 12u32, "enderio", 7u64, "fresh-dirty", 1u64, 1u64)
         assert rt_save_world_blobs(mut clean_dup, wdir, 500u64) == 1u32
         assert wsave_slot_mod_id_is_empty(clean_dup.save_blobs, 0u64)
@@ -3521,6 +3524,7 @@ test "msav autosave coalesces on frozen world time and backs off on fault" {
         assert rt_save_world_load_blocked(blocked, wdir_b)
         assert wsave_ensure_slot(mut blocked.save_blobs, 0u64)
         blocked.save_blobs.mod_ids[0u64] = "vatmod"
+        wsave_owner_index_recompute(mut blocked.save_blobs, "vatmod")
         let _mk: bool = save.DirtySaveTracker.mark_dirty(mut blocked.dirty_saves, 0u64)
         assert !rt_has_pending_dirty_saves(blocked)
         assert (compute_active_hooks(blocked, empty_mods) & (wire.HOOK_SERVER_TICK | wire.HOOK_CLIENT_TICK)) == 0u64
