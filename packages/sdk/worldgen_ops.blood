@@ -1557,6 +1557,28 @@ priv fn sim_fill_uniform_section_locked(mut st: SimState, dim: i32, cx: i32, sec
     }
 }
 
+/// Matches `Mc264StagedChunkGen.resolveWritableChunk` when a `SimHost` chunk-generation stage is active.
+/// When no stage is active, returns `true` so free-form offline fixture writes continue to work.
+@budget(max_heap_allocs: 0)
+priv fn sim_gen_stage_allows_block_write(ctx: SimGenStageCtx, dim: i32, cx: i32, cz: i32) -> bool {
+    if !ctx.active { return true }
+    if ctx.stage == CHUNK_STAGE_NOISE_BIOMES || ctx.dim != dim { return false }
+    if sim_gen_stage_is_terrain(ctx.stage) || ctx.stage == CHUNK_STAGE_FULL {
+        return cx == ctx.cx && cz == ctx.cz
+    }
+    if sim_gen_stage_is_decorate(ctx.stage) {
+        if cx == ctx.cx && cz == ctx.cz { return true }
+        let r0: i64 = if ctx.decorate_radius < 0i32 { 0i64 } else { ctx.decorate_radius.to_i64() }
+        let r: i64 = if r0 > 1i64 { 1i64 } else { r0 }
+        let dx: i64 = cx.to_i64() - ctx.cx.to_i64()
+        let dz: i64 = cz.to_i64() - ctx.cz.to_i64()
+        let adx: i64 = if dx < 0i64 { -dx } else { dx }
+        let adz: i64 = if dz < 0i64 { -dz } else { dz }
+        return adx <= r && adz <= r
+    }
+    false
+}
+
 /// Locked `SimState` implementation of `WorldWrite.write_chunk_sections`.
 pub fn sim_write_chunk_sections_locked(
     mut st: SimState,
@@ -1571,6 +1593,9 @@ pub fn sim_write_chunk_sections_locked(
     if (flags & (~SEC_FLAGS_MASK)) != 0u32 { return false }
     let need: u64 = write_chunk_section_req_bytes(palette.len(), indices.len())
     if need == 0u64 { return false }
+    let stage_ctx: SimGenStageCtx = st.worldgen.gen_stage
+    if !sim_gen_stage_allows_block_write(stage_ctx, dim, cx, cz) { return false }
+    if stage_ctx.active && (sec_y < stage_ctx.min_sec_y || sec_y > stage_ctx.max_sec_y) { return false }
     if need == WRITE_CHUNK_SECTION_UNIFORM_BYTES {
         sim_fill_uniform_section_locked(mut st, dim, cx, sec_y, cz, palette[0u64])
     } else {
@@ -1620,8 +1645,21 @@ pub fn sim_write_chunk_sections_batch_locked(
 ) -> bool {
     if (chunk_flags & (~SEC_FLAGS_MASK)) != 0u32 { return false }
     let .Some(count) = validate_chunk_section_batch_payload(payload) else { return false }
+    let stage_ctx: SimGenStageCtx = st.worldgen.gen_stage
+    if !sim_gen_stage_allows_block_write(stage_ctx, dim, cx, cz) { return false }
     let n: u64 = count.to_u64()
     if n == 0u64 { return true }
+    if stage_ctx.active {
+        // Preflight every record's section Y before mutating any block or counter.
+        let poff: u64 = CHUNK_SECTION_BATCH_PAYLOAD_HDR_BYTES
+        let ps: u64 = 0u64
+        while ps < n {
+            let .Some(prec) = decode_chunk_section_batch_record(payload, poff) else { return false }
+            if prec.sec_y < stage_ctx.min_sec_y || prec.sec_y > stage_ctx.max_sec_y { return false }
+            poff = prec.next_off
+            ps += 1u64
+        }
+    }
     let bx: i32 = cx * 16i32
     let bz: i32 = cz * 16i32
     let prime_now: bool = (chunk_flags & SEC_FLAG_PRIME_HEIGHTMAPS_NOW) != 0u32

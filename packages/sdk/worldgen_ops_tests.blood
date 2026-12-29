@@ -1401,3 +1401,82 @@ test "issue_2253_zero_alloc_batch_submit_and_framing" {
         assert WorldRead.biome_at(0i32, 0i32, 0i32, 0i32) == 1u32
     }
 }
+
+test "issue_2336_sim_terrain_worker_stage_scope_and_section_range" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_world_info(s, 0i32, WorldInfo { min_y: -64i32, height: 384i32, ..world_info_empty() })
+
+    provide { SimHost(s) } {
+        // Seed a sentinel block so failed writes prove zero mutation.
+        let _ = WorldWrite.set_block(0i32, 0i32, 0i32, 0i32, 3u32)
+        let _ = WorldWrite.set_block(0i32, 16i32, 0i32, 0i32, 4u32)
+
+        // 1. During NOISE on (0, 0, 0) with sec_y in -4..=19, reject neighbor, wrong dim, and out-of-range sec_y.
+        sim_set_gen_stage(s, 0i32, 0i32, 0i32, CHUNK_STAGE_NOISE, -4i32, 19i32, 1i32)
+        let b_ok: ChunkSectionBatch = ChunkSectionBatch.new()
+        assert ChunkSectionBatch.push_uniform(mut b_ok, 0i32, 7u32, 0u32)
+        let b_empty: ChunkSectionBatch = ChunkSectionBatch.new()
+        let b_mixed_hi: ChunkSectionBatch = ChunkSectionBatch.new()
+        assert ChunkSectionBatch.push_uniform(mut b_mixed_hi, 0i32, 7u32, SEC_FLAG_SYNC_POI | SEC_FLAG_PRIME_HEIGHTMAPS_NOW)
+        assert ChunkSectionBatch.push_uniform(mut b_mixed_hi, 20i32, 9u32, 0u32)
+        let b_mixed_lo: ChunkSectionBatch = ChunkSectionBatch.new()
+        assert ChunkSectionBatch.push_uniform(mut b_mixed_lo, 0i32, 7u32, 0u32)
+        assert ChunkSectionBatch.push_uniform(mut b_mixed_lo, -5i32, 9u32, 0u32)
+        let pal: [u32; 1] = [11u32]
+        let empty_idx: [u16; 0] = []
+
+        provide { SimTerrainWorker } {
+            assert !TerrainWorker.submit_chunk_section_batch(0i32, 1i32, 0i32, 0u32, mut b_ok)
+            assert !TerrainWorker.submit_chunk_section_batch(0i32, 0i32, -1i32, 0u32, mut b_ok)
+            assert !TerrainWorker.submit_chunk_section_batch(-1i32, 0i32, 0i32, 0u32, mut b_ok)
+            assert !TerrainWorker.write_chunk_sections_batch(0i32, 1i32, 0i32, 0u32, ChunkSectionBatch.bytes(b_empty))
+            assert !TerrainWorker.write_chunk_sections(0i32, 1i32, 0i32, 0i32, 0u32, pal, empty_idx)
+            assert !TerrainWorker.write_chunk_sections(0i32, 0i32, 0i32, 20i32, 0u32, pal, empty_idx)
+            assert !TerrainWorker.write_chunk_sections(0i32, 0i32, 0i32, -5i32, 0u32, pal, empty_idx)
+            // Mixed batch must fail atomically without writing the valid first record.
+            assert !TerrainWorker.submit_chunk_section_batch(0i32, 0i32, 0i32, 0u32, mut b_mixed_hi)
+            assert !TerrainWorker.submit_chunk_section_batch(0i32, 0i32, 0i32, 0u32, mut b_mixed_lo)
+        }
+        assert WorldRead.get_block(0i32, 0i32, 0i32, 0i32) == 3u32
+        assert WorldRead.get_block(0i32, 16i32, 0i32, 0i32) == 4u32
+        assert WorldRead.get_block(0i32, 0i32, 320i32, 0i32) == 0u32
+        assert WorldRead.get_block(0i32, 0i32, -80i32, 0i32) == 0u32
+        let wrote_after_reject: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+            st.worldgen.sections_written + st.worldgen.heightmaps_primed_now + st.worldgen.poi_synced.len()
+        })
+        assert wrote_after_reject == 0u64
+
+        // 2. During NOISE_BIOMES, reject even center-chunk block writes (batch, empty batch, and single section).
+        sim_set_gen_stage(s, 0i32, 0i32, 0i32, CHUNK_STAGE_NOISE_BIOMES, -4i32, 19i32, 0i32)
+        provide { SimTerrainWorker } {
+            assert !TerrainWorker.submit_chunk_section_batch(0i32, 0i32, 0i32, 0u32, mut b_ok)
+            assert !TerrainWorker.write_chunk_sections_batch(0i32, 0i32, 0i32, 0u32, ChunkSectionBatch.bytes(b_empty))
+            assert !TerrainWorker.write_chunk_sections(0i32, 0i32, 0i32, 0i32, 0u32, pal, empty_idx)
+        }
+        assert WorldRead.get_block(0i32, 0i32, 0i32, 0i32) == 3u32
+
+        // 3. Positive control: valid center-chunk write at boundary sections -4 and 19 during NOISE succeeds.
+        sim_set_gen_stage(s, 0i32, 0i32, 0i32, CHUNK_STAGE_NOISE, -4i32, 19i32, 0i32)
+        let b_edges: ChunkSectionBatch = ChunkSectionBatch.new()
+        assert ChunkSectionBatch.push_uniform(mut b_edges, -4i32, 5u32, 0u32)
+        assert ChunkSectionBatch.push_uniform(mut b_edges, 19i32, 6u32, 0u32)
+        provide { SimTerrainWorker } {
+            assert TerrainWorker.submit_chunk_section_batch(0i32, 0i32, 0i32, 0u32, mut b_edges)
+        }
+        assert WorldRead.get_block(0i32, 0i32, -64i32, 0i32) == 5u32
+        assert WorldRead.get_block(0i32, 0i32, 304i32, 0i32) == 6u32
+
+        // 4. RAW_GEN allows Chebyshev radius <= 1 neighbor (capped at 1) and rejects distance 2.
+        sim_set_gen_stage(s, 0i32, 0i32, 0i32, CHUNK_STAGE_RAW_GEN, -4i32, 19i32, 2i32)
+        assert WorldWrite.write_chunk_sections(0i32, 1i32, 1i32, 0i32, 0u32, pal, empty_idx)
+        assert !WorldWrite.write_chunk_sections(0i32, 2i32, 0i32, 0i32, 0u32, pal, empty_idx)
+        assert WorldRead.get_block(0i32, 16i32, 0i32, 16i32) == 11u32
+        assert WorldRead.get_block(0i32, 32i32, 0i32, 0i32) == 0u32
+
+        // 5. With no active stage, free-form fixture writes remain allowed.
+        sim_clear_gen_stage(s)
+        assert WorldWrite.write_chunk_sections(0i32, 5i32, 0i32, 0i32, 0u32, pal, empty_idx)
+        assert WorldRead.get_block(0i32, 80i32, 0i32, 0i32) == 11u32
+    }
+}
