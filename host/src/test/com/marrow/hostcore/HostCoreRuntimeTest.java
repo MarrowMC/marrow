@@ -5931,6 +5931,65 @@ public final class HostCoreRuntimeTest {
         check(BlockFactsCodec.encodeMbf1(1, List.of(
             new BlockFactsCodec.StateEntry(BlockFactsCodec.BLOCK_KNOWN, 1.0f, 0, huge, "test:huge", true)
         ), Map.of()) == null, "i3518: box pool overflow returns null");
+
+        // #3519: direct UTF-8 encoding matches String.getBytes(UTF_8) for ASCII, 2/3/4-byte,
+        // unpaired surrogates, empty/null names, multibyte default-state prefixes, and max-size bound.
+        String[] sampleNames = {
+            "test:ascii[k=v]",
+            "test:caf\u00E9[v=1]",
+            "test:caf\u00E9[v=2]",
+            "test:\u77F3[a=\uD83C\uDF0D]",
+            "test:bad\uD800[x=\uDC00]",
+            "",
+            null,
+        };
+        List<BlockFactsCodec.StateEntry> utfRows = new ArrayList<>();
+        for (int i = 0; i < sampleNames.length; i++) {
+            utfRows.add(new BlockFactsCodec.StateEntry(
+                BlockFactsCodec.BLOCK_KNOWN, 1.0f, 0, new float[0], sampleNames[i], i != 2));
+        }
+        byte[] utfMbf = BlockFactsCodec.encodeMbf1(1, utfRows, Map.of());
+        check(utfMbf != null, "i3519: multibyte MBF1 encoded");
+        int uStates = sampleNames.length;
+        int uDefaults = Xxh64.le32(utfMbf, 24);
+        int uNameBytes = Xxh64.le32(utfMbf, 32);
+        int uIdxCap = Xxh64.le32(utfMbf, 36);
+        checkEq(4, uDefaults, "i3519: 4 unique default aliases");
+        int uSpansOff = BlockFactsCodec.MBF1_HEADER_BYTES + uStates * 16 + uStates * 4;
+        int uDefsOff = uSpansOff + uStates * 8;
+        int uNamesOff = uDefsOff + uDefaults * 12 + uIdxCap * 4 + uStates * 8;
+        int expectTotal = 0;
+        for (int i = 0; i < uStates; i++) {
+            int no = Xxh64.le32(utfMbf, uSpansOff + i * 8);
+            int nl = Xxh64.le32(utfMbf, uSpansOff + i * 8 + 4);
+            byte[] want = (sampleNames[i] == null || sampleNames[i].isEmpty())
+                ? new byte[0]
+                : sampleNames[i].getBytes(StandardCharsets.UTF_8);
+            checkEq(want.length, nl, "i3519: name byte len i=" + i);
+            check(Arrays.equals(want, 0, want.length, utfMbf, uNamesOff + no, uNamesOff + no + nl),
+                "i3519: exact UTF-8 bytes i=" + i);
+            expectTotal += want.length;
+        }
+        checkEq(expectTotal, uNameBytes, "i3519: total name pool bytes");
+        // Verify multibyte default alias prefix byte length for "test:caf\u00E9" (10 bytes, 9 chars).
+        byte[] cafeBase = "test:caf\u00E9".getBytes(StandardCharsets.UTF_8);
+        int d1Off = Xxh64.le32(utfMbf, uDefsOff + 12);
+        int d1Len = Xxh64.le32(utfMbf, uDefsOff + 16);
+        checkEq(cafeBase.length, d1Len, "i3519: multibyte default prefix byte len");
+        check(Arrays.equals(cafeBase, 0, cafeBase.length, utfMbf, uNamesOff + d1Off, uNamesOff + d1Off + d1Len),
+            "i3519: multibyte default prefix bytes");
+        // Exact MBF1_MAX_BYTES boundary: 1 state, no boxes, no defaults, no modMap, indexCap=4 -> overhead 100 B.
+        int fixedOverhead = BlockFactsCodec.MBF1_HEADER_BYTES + 16 + 4 + 8 + 4 * 4 + 8;
+        String exactName = "a".repeat(BlockFactsCodec.MBF1_MAX_BYTES - fixedOverhead);
+        byte[] exactMbf = BlockFactsCodec.encodeMbf1(1, List.of(
+            new BlockFactsCodec.StateEntry(BlockFactsCodec.BLOCK_KNOWN, 0.0f, 0, new float[0], exactName, false)
+        ), Map.of());
+        check(exactMbf != null && exactMbf.length == BlockFactsCodec.MBF1_MAX_BYTES,
+            "i3519: exact MBF1_MAX_BYTES snapshot accepted");
+        String overName = exactName + "b";
+        check(BlockFactsCodec.encodeMbf1(1, List.of(
+            new BlockFactsCodec.StateEntry(BlockFactsCodec.BLOCK_KNOWN, 0.0f, 0, new float[0], overName, false)
+        ), Map.of()) == null, "i3519: MBF1_MAX_BYTES + 1 snapshot rejected");
     }
 
     private static void testIssue228BlockFactsAndToolTableRegions(Path tmp) throws Exception {

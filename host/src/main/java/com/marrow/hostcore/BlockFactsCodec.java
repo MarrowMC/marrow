@@ -1,6 +1,5 @@
 package com.marrow.hostcore;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -331,6 +330,68 @@ public final class BlockFactsCodec {
         return Float.floatToRawIntBits(v);
     }
 
+    /**
+     * Returns the exact UTF-8 byte length of {@code s[0..end)}, matching
+     * {@code String.getBytes(StandardCharsets.UTF_8)} (unpaired surrogates encode as {@code '?'}, 1 byte).
+     */
+    private static long utf8ByteLength(String s, int end) {
+        long len = 0L;
+        for (int i = 0; i < end; i++) {
+            char c = s.charAt(i);
+            if (c < 0x80) {
+                len++;
+            } else if (c < 0x800) {
+                len += 2L;
+            } else if (Character.isHighSurrogate(c)) {
+                if (i + 1 < end && Character.isLowSurrogate(s.charAt(i + 1))) {
+                    len += 4L;
+                    i++;
+                } else {
+                    len++;
+                }
+            } else if (Character.isLowSurrogate(c)) {
+                len++;
+            } else {
+                len += 3L;
+            }
+        }
+        return len;
+    }
+
+    /**
+     * Writes {@code s} as UTF-8 directly into {@code out} starting at {@code off}, matching
+     * {@code String.getBytes(StandardCharsets.UTF_8)} with zero intermediate allocation.
+     */
+    private static void writeUtf8(String s, byte[] out, int off) {
+        int n = s.length();
+        int p = off;
+        for (int i = 0; i < n; i++) {
+            char c = s.charAt(i);
+            if (c < 0x80) {
+                out[p++] = (byte) c;
+            } else if (c < 0x800) {
+                out[p++] = (byte) (0xC0 | (c >> 6));
+                out[p++] = (byte) (0x80 | (c & 0x3F));
+            } else if (Character.isHighSurrogate(c)) {
+                if (i + 1 < n && Character.isLowSurrogate(s.charAt(i + 1))) {
+                    int cp = Character.toCodePoint(c, s.charAt(++i));
+                    out[p++] = (byte) (0xF0 | (cp >> 18));
+                    out[p++] = (byte) (0x80 | ((cp >> 12) & 0x3F));
+                    out[p++] = (byte) (0x80 | ((cp >> 6) & 0x3F));
+                    out[p++] = (byte) (0x80 | (cp & 0x3F));
+                } else {
+                    out[p++] = (byte) '?';
+                }
+            } else if (Character.isLowSurrogate(c)) {
+                out[p++] = (byte) '?';
+            } else {
+                out[p++] = (byte) (0xE0 | (c >> 12));
+                out[p++] = (byte) (0x80 | ((c >> 6) & 0x3F));
+                out[p++] = (byte) (0x80 | (c & 0x3F));
+            }
+        }
+    }
+
     private static int nextPow2AtLeast(long minVal) {
         long p = 1L;
         while (p < minVal && p <= MBF1_MAX_INDEX_CAP) {
@@ -365,7 +426,6 @@ public final class BlockFactsCodec {
         int[] outBlockId = new int[stateCount];
         int[] nameOff = new int[stateCount];
         int[] nameLen = new int[stateCount];
-        byte[][] nameSlices = new byte[stateCount][];
 
         BoxPool boxPool = new BoxPool();
 
@@ -422,15 +482,15 @@ public final class BlockFactsCodec {
 
             String nm = e.name();
             if (nm != null && !nm.isEmpty()) {
-                byte[] nb = nm.getBytes(StandardCharsets.UTF_8);
-                if (totalNameBytes + nb.length > MBF1_MAX_BYTES) {
+                long nlen = utf8ByteLength(nm, nm.length());
+                if (totalNameBytes + nlen > MBF1_MAX_BYTES) {
                     return null;
                 }
                 int off = (int) totalNameBytes;
+                int byteLen = (int) nlen;
                 nameOff[i] = off;
-                nameLen[i] = nb.length;
-                nameSlices[i] = nb;
-                totalNameBytes += nb.length;
+                nameLen[i] = byteLen;
+                totalNameBytes += nlen;
                 indexedCount++;
 
                 if (e.isDefault()) {
@@ -438,13 +498,7 @@ public final class BlockFactsCodec {
                     if (lb > 0) {
                         String base = nm.substring(0, lb);
                         if (!seenDefaults.containsKey(base)) {
-                            int baseByteLen = -1;
-                            for (int bi = 0; bi < nb.length; bi++) {
-                                if (nb[bi] == (byte) '[') {
-                                    baseByteLen = bi;
-                                    break;
-                                }
-                            }
+                            int baseByteLen = (int) utf8ByteLength(nm, lb);
                             if (baseByteLen > 0) {
                                 seenDefaults.put(base, Integer.valueOf(i));
                                 defaults.add(new int[] { off, baseByteLen, i });
@@ -565,9 +619,8 @@ public final class BlockFactsCodec {
         }
         int namesOff = op;
         for (int i = 0; i < stateCount; i++) {
-            byte[] nb = nameSlices[i];
-            if (nb != null) {
-                System.arraycopy(nb, 0, out, namesOff + nameOff[i], nb.length);
+            if (nameLen[i] > 0) {
+                writeUtf8(states.get(i).name(), out, namesOff + nameOff[i]);
             }
         }
 
