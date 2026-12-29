@@ -1976,3 +1976,157 @@ test "issue_2236_check_assets_advancement_requirements_264" {
         assert e.contains("requirements[0]")
     }
 }
+
+priv fn car_test_make_ihdr_only_png(w: u32, h: u32, bit_depth: u8, color_type: u8, interlace: u8) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    out.push_bytes([0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8])
+    out.push_u32_be(13u32)
+    let body: std.bytes.Bytes = std.bytes.Bytes.with_capacity(17u64)
+    body.push_bytes(b"IHDR")
+    body.push_u32_be(w)
+    body.push_u32_be(h)
+    body.push_byte(bit_depth)
+    body.push_byte(color_type)
+    body.push_byte(0u8)
+    body.push_byte(0u8)
+    body.push_byte(interlace)
+    let crc: u32 = std.hash.crc32(body.view_of())
+    out.push_bytes(body.view_of())
+    out.push_u32_be(crc)
+    out.into_vec()
+}
+
+test "issue_2403_check_textures_decodes_referenced_pngs" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let root: str = pjoin(std.sys.temp_dir(), "marrow-car-2403-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(root)
+        defer { fs_remove_tree_quiet(root) }
+        assert fs_mkdir_all(root)
+
+        let valid_png: Vec<u8> = image.encode_png_rgba8(2u32, 2u32, Vec.filled<u8>(16u64, 0xFFu8).view_of(), false)
+        assert valid_png.len() > 33u64
+
+        // 1. Valid control + unused corrupt PNG (unused art is skipped by the decode pass).
+        let d_ok: str = pjoin(root, "ok")
+        car_test_write_mod_shell(d_ok, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(d_ok, "assets/demo/items/iris.json"), "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"demo:item/iris\"}}")
+        assert fs_write_text(pjoin(d_ok, "assets/demo/models/item/iris.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/iris\"}}")
+        assert fs_write_text(pjoin(d_ok, "assets/demo/lang/en_us.json"), "{\"item.demo.iris\":\"Iris\"}")
+        assert fs_write_bytes(pjoin(d_ok, "assets/demo/textures/item/iris.png"), valid_png.view_of())
+        assert fs_write_text(pjoin(d_ok, "assets/demo/textures/item/unused_bad.png"), "not a png")
+        let r_ok: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs_opts(d_ok, "demo", "", Vec.new<str>(), true, mut r_ok)
+        assert r_ok.error_count == 0u64 && r_ok.warning_count == 0u64
+
+        // 2. Truncated PNG referenced by two models: default check passes; --check-textures reports once.
+        let d_trunc: str = pjoin(root, "trunc")
+        car_test_write_mod_shell(d_trunc, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(d_trunc, "assets/demo/items/a.json"), "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"demo:item/a\"}}")
+        assert fs_write_text(pjoin(d_trunc, "assets/demo/items/b.json"), "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"demo:item/b\"}}")
+        assert fs_write_text(pjoin(d_trunc, "assets/demo/models/item/a.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/iris\"}}")
+        assert fs_write_text(pjoin(d_trunc, "assets/demo/models/item/b.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/iris\"}}")
+        assert fs_write_text(pjoin(d_trunc, "assets/demo/lang/en_us.json"), "{\"item.demo.a\":\"A\",\"item.demo.b\":\"B\"}")
+        assert fs_write_text(pjoin(d_trunc, "assets/demo/textures/item/iris.png"), "nominally PNG\n")
+
+        assert cmd_check(["check", d_trunc.clone(), "--json"]) == 0u8
+        assert install_capture_take(out_cap).contains("\"ok\":true")
+
+        assert cmd_check(["check", d_trunc.clone(), "--check-textures", "--json"]) == 1u8
+        let tj: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert is_valid_json_text(tj.trim())
+        assert tj.contains("\"ok\":false")
+        assert tj.contains("\"rule\":\"invalid_texture\"")
+        assert tj.contains("\"path\":\"assets/demo/models/item/a.json\"")
+        assert tj.contains("\"target\":\"assets/demo/textures/item/iris.png\"")
+        assert tj.contains("PNG too small (14 bytes)")
+        assert tj.contains("\"errors\":1")
+
+        // 3. Bad IHDR CRC, bad IDAT CRC, zero dims, and oversized dims (> 16M pixels).
+        let bad_ihdr_crc: Vec<u8> = valid_png.clone()
+        bad_ihdr_crc[32u64] = bad_ihdr_crc[32u64] ^ 0x01u8
+        let bad_idat_crc: Vec<u8> = valid_png.clone()
+        let idat_len: u64 = std.bytes.load_u32_be(bad_idat_crc.view_of(), 33u64).to_u64()
+        let idat_crc_pos: u64 = 33u64 + 8u64 + idat_len
+        bad_idat_crc[idat_crc_pos] = bad_idat_crc[idat_crc_pos] ^ 0x80u8
+        let zero_png: Vec<u8> = car_test_make_ihdr_only_png(0u32, 16u32, 8u8, 6u8, 0u8)
+        let huge_png: Vec<u8> = car_test_make_ihdr_only_png(5000u32, 5000u32, 8u8, 6u8, 0u8)
+        let unsup_png: Vec<u8> = car_test_make_ihdr_only_png(4u32, 4u32, 8u8, 9u8, 0u8)
+
+        let d_cases: str = pjoin(root, "cases")
+        car_test_write_mod_shell(d_cases, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(d_cases, "assets/demo/models/item/c1.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/c1\"}}")
+        assert fs_write_text(pjoin(d_cases, "assets/demo/models/item/c2.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/c2\"}}")
+        assert fs_write_text(pjoin(d_cases, "assets/demo/models/item/c3.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/c3\"}}")
+        assert fs_write_text(pjoin(d_cases, "assets/demo/models/item/c4.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/c4\"}}")
+        assert fs_write_text(pjoin(d_cases, "assets/demo/models/item/c5.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/c5\"}}")
+        assert fs_write_text(pjoin(d_cases, "assets/demo/lang/en_us.json"), "{\"item.demo.c1\":\"1\",\"item.demo.c2\":\"2\",\"item.demo.c3\":\"3\",\"item.demo.c4\":\"4\",\"item.demo.c5\":\"5\"}")
+        assert fs_write_bytes(pjoin(d_cases, "assets/demo/textures/item/c1.png"), bad_ihdr_crc.view_of())
+        assert fs_write_bytes(pjoin(d_cases, "assets/demo/textures/item/c2.png"), bad_idat_crc.view_of())
+        assert fs_write_bytes(pjoin(d_cases, "assets/demo/textures/item/c3.png"), zero_png.view_of())
+        assert fs_write_bytes(pjoin(d_cases, "assets/demo/textures/item/c4.png"), huge_png.view_of())
+        assert fs_write_bytes(pjoin(d_cases, "assets/demo/textures/item/c5.png"), unsup_png.view_of())
+        let r_cases: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs_opts(d_cases, "demo", "", Vec.new<str>(), true, mut r_cases)
+        assert r_cases.error_count == 4u64
+        assert r_cases.warning_count == 1u64
+        assert car_test_has_item(r_cases, true, "invalid_texture", "assets/demo/textures/item/c1.png")
+        assert car_test_has_item(r_cases, true, "invalid_texture", "assets/demo/textures/item/c2.png")
+        assert car_test_has_item(r_cases, true, "invalid_texture", "assets/demo/textures/item/c3.png")
+        assert car_test_has_item(r_cases, true, "invalid_texture", "assets/demo/textures/item/c4.png")
+        assert car_test_has_item(r_cases, false, "unsupported_texture", "assets/demo/textures/item/c5.png")
+
+        // 4. First-wins --assets-dir overlay precedence (matches marrow fuse).
+        let tex_rel: str = "assets/demo/textures/item/iris.png"
+        let d_base: str = pjoin(root, "ov_base")
+        car_test_write_mod_shell(d_base, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(d_base, "assets/demo/models/item/iris.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/iris\"}}")
+        assert fs_write_text(pjoin(d_base, "assets/demo/lang/en_us.json"), "{\"item.demo.iris\":\"Iris\"}")
+
+        let ov_good: str = pjoin(root, "ov_good")
+        let ov_bad: str = pjoin(root, "ov_bad")
+        assert fs_write_bytes(pjoin(ov_good, tex_rel), valid_png.view_of())
+        assert fs_write_text(pjoin(ov_bad, tex_rel), "broken")
+
+        // Earlier valid --assets-dir supersedes later broken --assets-dir.
+        let r_ov1: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs_opts(d_base, "demo", "", [ov_good.clone(), ov_bad.clone()], true, mut r_ov1)
+        assert r_ov1.error_count == 0u64
+
+        // Valid .clot inside --assets-dir supersedes broken loose file in the same --assets-dir.
+        let ov_mix: str = pjoin(root, "ov_mix")
+        assert fs_mkdir_all(ov_mix)
+        let cb: pack.ClotBuilder = pack.ClotBuilder.new()
+        cb.add_asset(tex_rel, valid_png.view_of())
+        let clot_bytes: Vec<u8> = pack.ClotBuilder.finish(move cb)
+        assert fs_write_bytes(pjoin(ov_mix, "a.clot"), clot_bytes.view_of())
+        assert fs_write_text(pjoin(ov_mix, tex_rel), "broken")
+        let r_ov2: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs_opts(d_base, "demo", "", [ov_mix], true, mut r_ov2)
+        assert r_ov2.error_count == 0u64
+
+        // Valid mod_dir PNG supersedes broken --assets-dir PNG; broken mod_dir PNG is not masked.
+        let r_ov3: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs_opts(d_ok, "demo", "", [ov_bad], true, mut r_ov3)
+        assert r_ov3.error_count == 0u64
+
+        let r_ov4: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs_opts(d_trunc, "demo", "", [ov_good], true, mut r_ov4)
+        assert r_ov4.error_count == 1u64
+        assert car_test_has_item(r_ov4, true, "invalid_texture", tex_rel)
+    }
+}

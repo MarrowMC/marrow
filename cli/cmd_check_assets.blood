@@ -11,6 +11,12 @@ priv const CAR_MAX_ITEM_MODEL_DEPTH: u64 = 2048u64
 priv const CAR_MAX_ITEM_MODEL_JSON_DEPTH: u64 = 4096u64
 priv const CAR_MAX_ITEM_MODEL_NODES: u64 = 262_144u64
 priv const CAR_MAX_SOUND_EVENT_DEPTH: u64 = 32u64
+priv const CAR_MAX_PNG_FILE_BYTES: u64 = 16_777_216u64
+priv const CAR_MAX_PNG_DIM: u32 = 16384u32
+priv const CAR_MAX_PNG_PIXELS: u64 = 16_777_216u64
+priv const CAR_MAX_PNG_TOTAL_PIXELS: u64 = 134_217_728u64
+priv const CAR_MAX_PNG_TOTAL_FILE_BYTES: u64 = 268_435_456u64
+priv const CAR_MAX_PNG_COUNT: u64 = 16_384u64
 
 /// Single diagnostic produced when `marrow check` follows a mod's asset and data references.
 pub struct AssetRefItem {
@@ -201,6 +207,9 @@ priv struct CarCtx {
     pub vfs_files: Map<str, bool>
     pub disk_files: Map<str, str>
     pub clot_json: Map<str, Vec<u8>>
+    pub check_textures: bool
+    pub clot_png_files: Map<str, str>
+    pub tex_ref_source: Map<str, str>
     pub merged_index: Map<str, u64>
     pub merged_sources: Vec<Vec<CarMergedEntry>>
     pub source_files: Vec<str>
@@ -254,6 +263,9 @@ priv fn car_ctx_new(mod_dir: str, mod_id: str, pkg_name: str, path_prefix: str) 
         vfs_files: Map.new<str, bool>()
         disk_files: Map.new<str, str>()
         clot_json: Map.new<str, Vec<u8>>()
+        check_textures: false
+        clot_png_files: Map.new<str, str>()
+        tex_ref_source: Map.new<str, str>()
         merged_index: Map.new<str, u64>()
         merged_sources: Vec.new<Vec<CarMergedEntry>>()
         source_files: Vec.new<str>()
@@ -1123,7 +1135,7 @@ priv fn car_record_disk_tree(
         }
         // Match fuse_stage_emit_vfs_raw first-wins ordering: an earlier .clot entry
         // shadows a later loose file at the same non-mergeable pack path.
-        let shadowed_by_clot: bool = ctx.clot_json.contains(pack_path)
+        let shadowed_by_clot: bool = ctx.clot_json.contains(pack_path) || ctx.clot_png_files.contains(pack_path)
         if !shadowed_by_clot && !ctx.disk_files.contains(pack_path) {
             ctx.disk_files.insert(pack_path.clone(), move full_path)
             if is_mod_dir_data {
@@ -1229,6 +1241,14 @@ priv fn car_ingest_clot_file(
                 if car_should_cache_clot_json(p_str) && !ctx.disk_files.contains(p_str) && !ctx.clot_json.contains(p_str) {
                     ctx.clot_json.insert(p_str.clone(), fuse_clone_slice(d_bytes))
                 }
+                if ctx.check_textures
+                    && p_str.starts_with("assets/")
+                    && p_str.ends_with(".png")
+                    && !ctx.disk_files.contains(p_str)
+                    && !ctx.clot_png_files.contains(p_str)
+                {
+                    ctx.clot_png_files.insert(p_str.clone(), full_path.clone())
+                }
             }
         }
         i += 1u64
@@ -1314,6 +1334,7 @@ priv fn car_try_mark_uncompiled_synth_model(mut ctx: CarCtx, ns: str, path: str)
         let sub: str = path[5u64..path.len()]
         let itp: str = "assets/${ns}/textures/item/${sub}.png"
         if ctx.vfs_files.contains(itp) {
+            car_record_png_ref(mut ctx, itp, "marrow.blood")
             ctx.referenced.insert(move itp, true)
             return true
         }
@@ -1321,6 +1342,7 @@ priv fn car_try_mark_uncompiled_synth_model(mut ctx: CarCtx, ns: str, path: str)
         let sub: str = path[6u64..path.len()]
         let btp: str = "assets/${ns}/textures/block/${sub}.png"
         if ctx.vfs_files.contains(btp) {
+            car_record_png_ref(mut ctx, btp, "marrow.blood")
             ctx.referenced.insert(move btp, true)
             return true
         }
@@ -1991,8 +2013,10 @@ priv fn car_atlas_check_backing_tex(
         if !ctx.vfs_files.contains(vfs_path) {
             return .None
         }
+        car_record_png_ref(mut ctx, vfs_path, pack_path)
         ctx.referenced.insert(move vfs_path, true)
     } else if ctx.vfs_files.contains(vfs_path) {
+        car_record_png_ref(mut ctx, vfs_path, pack_path)
         ctx.referenced.insert(move vfs_path, true)
     }
     .Some((move ns, move path))
@@ -2066,6 +2090,7 @@ priv fn car_atlas_check_palette(
     let id: str = "${ns}:${path}"
     if ns == "minecraft" {
         if ctx.vfs_files.contains(vfs_path) {
+            car_record_png_ref(mut ctx, vfs_path, pack_path)
             ctx.referenced.insert(move vfs_path, true)
         }
         return true
@@ -2073,6 +2098,7 @@ priv fn car_atlas_check_palette(
     if ctx.own_ns.contains(ns) {
         ctx.referenced.insert(vfs_path.clone(), true)
         if ctx.vfs_files.contains(vfs_path) {
+            car_record_png_ref(mut ctx, vfs_path, pack_path)
             return true
         }
         if !is_source {
@@ -2089,6 +2115,7 @@ priv fn car_atlas_check_palette(
         return report.error_count == before_errs
     }
     if ctx.vfs_files.contains(vfs_path) {
+        car_record_png_ref(mut ctx, vfs_path, pack_path)
         ctx.referenced.insert(move vfs_path, true)
     }
     true
@@ -2395,6 +2422,7 @@ priv fn car_check_texture_ref(
     let id: str = "${ns}:${path}"
     if ns == "minecraft" {
         if ctx.vfs_files.contains(vfs_path) {
+            car_record_png_ref(mut ctx, vfs_path, source_path)
             ctx.referenced.insert(move vfs_path, true)
             return
         }
@@ -2417,7 +2445,9 @@ priv fn car_check_texture_ref(
     }
     if ctx.own_ns.contains(ns) {
         ctx.referenced.insert(vfs_path.clone(), true)
-        if !ctx.vfs_files.contains(vfs_path) && !(allow_atlas_sprite && ctx.atlas_sprites.contains(id)) {
+        if ctx.vfs_files.contains(vfs_path) {
+            car_record_png_ref(mut ctx, vfs_path, source_path)
+        } else if !(allow_atlas_sprite && ctx.atlas_sprites.contains(id)) {
             car_report_missing_file(
                 mut ctx,
                 mut report,
@@ -2429,7 +2459,216 @@ priv fn car_check_texture_ref(
             )
         }
     } else if ctx.vfs_files.contains(vfs_path) {
+        car_record_png_ref(mut ctx, vfs_path, source_path)
         ctx.referenced.insert(move vfs_path, true)
+    }
+}
+
+priv fn car_record_png_ref(mut ctx: CarCtx, vfs_path: str, source_path: str) {
+    if !ctx.check_textures || !vfs_path.ends_with(".png") {
+        return
+    }
+    if !ctx.tex_ref_source.contains(vfs_path) {
+        ctx.tex_ref_source.insert(vfs_path.clone(), source_path.clone())
+    }
+}
+
+priv fn car_is_unsupported_png_reason(reason: str) -> bool {
+    reason.starts_with("unsupported ") || reason == "unknown critical chunk"
+}
+
+// Returns `(status, reason)`: 0 = ok, 1 = invalid_texture (error),
+// 2 = unsupported_texture (warning), 3 = budget exceeded (error, stop loop).
+priv fn car_validate_png_bytes(raw: [u8], mut total_pixels: u64) -> (u8, str) {
+    if raw.len() > CAR_MAX_PNG_FILE_BYTES {
+        return (1u8, "PNG exceeds ${CAR_MAX_PNG_FILE_BYTES} byte limit (${raw.len()} bytes)")
+    }
+    if raw.len() >= 33u64
+        && has_png_signature(raw)
+        && std.bytes.load_u32_be(raw, 8u64) == 13u32
+        && raw[12u64] == 'I'
+        && raw[13u64] == 'H'
+        && raw[14u64] == 'D'
+        && raw[15u64] == 'R'
+    {
+        let expected_crc: u32 = std.bytes.load_u32_be(raw, 29u64)
+        let actual_crc: u32 = std.hash.crc32(raw[12u64..29u64])
+        if actual_crc != expected_crc {
+            return (1u8, "bad crc")
+        }
+        let w: u32 = std.bytes.load_u32_be(raw, 16u64)
+        let h: u32 = std.bytes.load_u32_be(raw, 20u64)
+        if w == 0u32 || h == 0u32 {
+            return (1u8, "zero PNG dimensions (${w}x${h})")
+        }
+        if w > CAR_MAX_PNG_DIM || h > CAR_MAX_PNG_DIM {
+            return (1u8, "PNG dimensions ${w}x${h} exceed ${CAR_MAX_PNG_DIM}px limit")
+        }
+        let px: u64 = w.to_u64() * h.to_u64()
+        if px > CAR_MAX_PNG_PIXELS {
+            return (1u8, "PNG pixel count ${px} (${w}x${h}) exceeds ${CAR_MAX_PNG_PIXELS} limit")
+        }
+        if total_pixels > CAR_MAX_PNG_TOTAL_PIXELS || px > CAR_MAX_PNG_TOTAL_PIXELS - total_pixels {
+            return (3u8, "cumulative decoded PNG pixel limit (${CAR_MAX_PNG_TOTAL_PIXELS}) exceeded")
+        }
+        total_pixels += px
+    }
+    match inspect_png_info(raw) {
+        .Err(reason) => (1u8, move reason),
+        .Ok(info) => {
+            if info.status == "ok" {
+                (0u8, "")
+            } else if car_is_unsupported_png_reason(info.status) {
+                (2u8, info.status)
+            } else {
+                (1u8, info.status)
+            }
+        },
+    }
+}
+
+priv fn car_validate_referenced_pngs(ctx: CarCtx, mut report: AssetRefReport) needs { std.sys.Fs } {
+    if ctx.tex_ref_source.len() == 0u64 {
+        return
+    }
+    let paths: Vec<str> = Vec.with_capacity<str>(ctx.tex_ref_source.len())
+    let kv: [str] = ctx.tex_ref_source.keys_view()
+    let ki: u64 = 0u64
+    while ki < kv.len() {
+        paths.push(kv[ki].clone())
+        ki += 1u64
+    }
+    paths.sort()
+
+    let prefix: str = ctx.path_prefix.clone()
+    let total_file_bytes: u64 = 0u64
+    let total_pixels: u64 = 0u64
+    let cached_clot_path: str = ""
+    let cached_clot_bytes: Vec<u8> = Vec.new<u8>()
+
+    let i: u64 = 0u64
+    while i < paths.len() {
+        let vfs_path: str = paths[i].clone()
+        let src_path: str = ctx.tex_ref_source.get_cloned(vfs_path) ?? vfs_path.clone()
+        if i >= CAR_MAX_PNG_COUNT {
+            car_push_item(
+                mut report,
+                prefix,
+                true,
+                "invalid_texture",
+                src_path,
+                vfs_path,
+                "referenced PNG count (${paths.len()}) exceeds ${CAR_MAX_PNG_COUNT} limit; stopping texture decode pass",
+            )
+            return
+        }
+        i += 1u64
+
+        let status: u8 = 0u8
+        let reason: str = ""
+        if ctx.disk_files.get_cloned(vfs_path) is .Some(disk_path) {
+            match parity_lstat_res(disk_path) {
+                .Err(_) => {
+                    status = 1u8
+                    reason = "could not stat texture file"
+                },
+                .Ok(st) => {
+                    if st.kind == std.sys.FileKind.Symlink {
+                        status = 1u8
+                        reason = "refusing symlink texture file"
+                    } else if st.kind != std.sys.FileKind.File {
+                        status = 1u8
+                        reason = "texture path is not a regular file"
+                    } else if st.len > CAR_MAX_PNG_FILE_BYTES {
+                        status = 1u8
+                        reason = "PNG exceeds ${CAR_MAX_PNG_FILE_BYTES} byte limit (${st.len} bytes)"
+                    } else if total_file_bytes > CAR_MAX_PNG_TOTAL_FILE_BYTES
+                        || st.len > CAR_MAX_PNG_TOTAL_FILE_BYTES - total_file_bytes
+                    {
+                        status = 3u8
+                        reason = "cumulative PNG byte limit (${CAR_MAX_PNG_TOTAL_FILE_BYTES}) exceeded"
+                    } else {
+                        total_file_bytes += st.len
+                        match fs_read_bytes(disk_path) {
+                            .None => {
+                                status = 1u8
+                                reason = "could not read texture file"
+                            },
+                            .Some(raw_vec) => {
+                                let res: (u8, str) = car_validate_png_bytes(raw_vec.view_of(), mut total_pixels)
+                                status = res.0
+                                reason = move res.1
+                            },
+                        }
+                    }
+                },
+            }
+        } else if ctx.clot_png_files.get_cloned(vfs_path) is .Some(clot_path) {
+            if clot_path != cached_clot_path {
+                match fs_read_bytes(clot_path) {
+                    .Some(cb) => {
+                        cached_clot_bytes = move cb
+                        cached_clot_path = clot_path
+                    },
+                    .None => {
+                        cached_clot_bytes = Vec.new<u8>()
+                        cached_clot_path = ""
+                    },
+                }
+            }
+            if cached_clot_path.len() == 0u64 {
+                status = 1u8
+                reason = "could not read backing .clot archive"
+            } else {
+                match pack.lookup_asset(cached_clot_bytes.view_of(), vfs_path) {
+                    .None => {
+                        status = 1u8
+                        reason = "texture missing from backing .clot archive"
+                    },
+                    .Some(d_bytes) => {
+                        if d_bytes.len() > CAR_MAX_PNG_FILE_BYTES {
+                            status = 1u8
+                            reason = "PNG exceeds ${CAR_MAX_PNG_FILE_BYTES} byte limit (${d_bytes.len()} bytes)"
+                        } else if total_file_bytes > CAR_MAX_PNG_TOTAL_FILE_BYTES
+                            || d_bytes.len() > CAR_MAX_PNG_TOTAL_FILE_BYTES - total_file_bytes
+                        {
+                            status = 3u8
+                            reason = "cumulative PNG byte limit (${CAR_MAX_PNG_TOTAL_FILE_BYTES}) exceeded"
+                        } else {
+                            total_file_bytes += d_bytes.len()
+                            let res: (u8, str) = car_validate_png_bytes(d_bytes, mut total_pixels)
+                            status = res.0
+                            reason = move res.1
+                        }
+                    },
+                }
+            }
+        }
+
+        if status == 1u8 || status == 3u8 {
+            car_push_item(
+                mut report,
+                prefix,
+                true,
+                "invalid_texture",
+                src_path,
+                vfs_path,
+                "invalid PNG texture '${vfs_path}': ${reason}",
+            )
+            if status == 3u8 {
+                return
+            }
+        } else if status == 2u8 {
+            car_push_item(
+                mut report,
+                prefix,
+                false,
+                "unsupported_texture",
+                src_path,
+                vfs_path,
+                "unsupported PNG texture '${vfs_path}': ${reason}",
+            )
+        }
     }
 }
 
@@ -4130,6 +4369,7 @@ priv fn car_seed_and_check_synthesized_models(
                     let bsp: str = "assets/${ns}/blockstates/${path}.json"
                     if !ctx.vfs_files.contains(bmp) && !ctx.synth_models.contains(bmp) && ctx.vfs_files.contains(btp) {
                         ctx.synth_models.insert(bmp.clone(), true)
+                        car_record_png_ref(mut ctx, btp, "marrow.blood")
                         ctx.referenced.insert(move btp, true)
                     }
                     if !ctx.vfs_files.contains(bsp) && ctx.vfs_files.contains(bmp) {
@@ -4178,6 +4418,7 @@ priv fn car_seed_and_check_synthesized_models(
                         || (ctx.mcnt_blocks.contains(id) && (ctx.vfs_files.contains(bmp) || ctx.synth_models.contains(bmp))))
                 if !ctx.vfs_files.contains(imp) && !ctx.synth_models.contains(imp) && !blk_covered && ctx.vfs_files.contains(itp) {
                     ctx.synth_models.insert(move imp, true)
+                    car_record_png_ref(mut ctx, itp, "marrow.blood")
                     ctx.referenced.insert(move itp, true)
                 }
             }
@@ -4838,8 +5079,23 @@ pub fn check_mod_dir_asset_refs(
     assets_dirs: Vec<str>,
     mut report: AssetRefReport,
 ) needs { std.sys.Fs } {
+    check_mod_dir_asset_refs_opts(mod_dir, pkg_name, path_prefix, assets_dirs, false, mut report)
+}
+
+/// Same as `check_mod_dir_asset_refs`, optionally decoding each unique resolved
+/// referenced PNG texture once (`check_textures: true`) using the bounded `diff-png`
+/// decoder and `marrow fuse` first-wins overlay precedence.
+pub fn check_mod_dir_asset_refs_opts(
+    mod_dir: str,
+    pkg_name: str,
+    path_prefix: str,
+    assets_dirs: Vec<str>,
+    check_textures: bool,
+    mut report: AssetRefReport,
+) needs { std.sys.Fs } {
     let mod_id: str = resolve_mod_id_from_dir(mod_dir)
     let ctx: CarCtx = car_ctx_new(mod_dir, mod_id, pkg_name, path_prefix)
+    ctx.check_textures = check_textures
     car_add_own_ns(mut ctx, ctx.mod_id.clone())
     let mod_id_under: str = ctx.mod_id.replace("-", "_")
     if mod_id_under != ctx.mod_id {
@@ -5147,6 +5403,11 @@ pub fn check_mod_dir_asset_refs(
 
     // 6. `assets/<ns>/lang/en_us.json` names.
     car_check_en_us_lang(ctx, mut report, lang_paths)
+
+    // 6b. Optional bounded PNG decode pass over unique resolved referenced textures (#2403).
+    if ctx.check_textures {
+        car_validate_referenced_pngs(ctx, mut report)
+    }
 
     // 7. Unreferenced own-namespace models, block/item textures, and `.ogg` sounds.
     let ui: u64 = 0u64

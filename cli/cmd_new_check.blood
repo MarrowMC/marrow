@@ -2111,7 +2111,7 @@ priv fn check_load_from_workspace(
     1i32
 }
 
-priv const CHECK_USAGE: str = "usage: marrow check [root] [--blood | --names] [--db <dir>] [--clean] [--strict-wiring] [--assets-dir <dir>]... [--sandbox] [--allow-input-write] [--allow-files] [--json]"
+priv const CHECK_USAGE: str = "usage: marrow check [root] [--blood | --names] [--db <dir>] [--clean] [--strict-wiring] [--check-textures] [--assets-dir <dir>]... [--sandbox] [--allow-input-write] [--allow-files] [--json]"
 
 /// Arguments for a `blood` run that parses every file and resolves every name, and stops there.
 priv fn check_names_args(db: str) -> Vec<str> {
@@ -2394,6 +2394,7 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
     let db_arg: str = ""
     let clean_db: bool = false
     let strict_wiring: bool = false
+    let check_textures: bool = false
     let sandbox: bool = false
     let allow_input_write: bool = false
     let allow_files: bool = false
@@ -2428,6 +2429,8 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
             clean_db = true
         } else if a == "--strict-wiring" {
             strict_wiring = true
+        } else if a == "--check-textures" {
+            check_textures = true
         } else if a == "--sandbox" {
             sandbox = true
         } else if a == "--allow-input-write" {
@@ -2514,8 +2517,8 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
                     return emit_sandbox_violations_and_exit(as_json, sv)
                 }
                 if st.kind == std.sys.FileKind.File && is_arch_ext {
-                    if run_blood || strict_wiring || assets_dirs.len() > 0u64 {
-                        cli_err_out(as_json, "--blood, --strict-wiring, and --assets-dir cannot be used on an archive file")
+                    if run_blood || strict_wiring || check_textures || assets_dirs.len() > 0u64 {
+                        cli_err_out(as_json, "--blood, --strict-wiring, --check-textures, and --assets-dir cannot be used on an archive file")
                         return 2u8
                     }
                     let av: Vec<SandboxViolation> = check_archive_file_sandbox(root, sb_opts)
@@ -2680,7 +2683,7 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
                     if is_mod[mi] {
                         let before_items: u64 = asset_report.items.len()
                         let pfx: str = if standalone_pkg { "" } else { pkg_dirs[mi].clone() }
-                        check_mod_dir_asset_refs(pkg_dirs[mi], names[mi], pfx, assets_dirs, mut asset_report)
+                        check_mod_dir_asset_refs_opts(pkg_dirs[mi], names[mi], pfx, assets_dirs, check_textures, mut asset_report)
                         let ari: u64 = before_items
                         while ari < asset_report.items.len() {
                             if !asset_report.items[ari].is_error {
