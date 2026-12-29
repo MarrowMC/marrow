@@ -759,7 +759,7 @@ test "issue_1943_real_blood_fixed_stage_and_poisoned_db_guard" {
         assert !bst_bytes_contains(b3.view_of(), "BST_THINGOLD_1943")
 
         // 4. Pre-poisoned --db pointing at a different still-existing workspace (like a v0.3.18 leftover):
-        //    fuse_run_tool_cmd fails closed even though `blood` exits 0!
+        //    fuse_run_tool_cmd surfaces the actionable refusal when `blood` exits 2 (or 0 on older builds).
         let other_ws: str = pjoin_os(base, "other-ws")
         assert bst_write_mini_ws(other_ws, "charliemod", "app", "BST_CHARLIE_1943")
         let o4: str = pjoin_os(base, "o4${ext}")

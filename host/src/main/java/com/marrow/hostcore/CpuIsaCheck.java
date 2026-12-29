@@ -26,7 +26,7 @@ import java.util.Set;
  * Pre-load {@code x86-64-v3} CPU ISA check run before {@code SymbolLookup.libraryLookup} maps the
  * native Marrow runtime (avoiding a raw {@code SIGILL} on pre-Haswell / {@code x86-64-v2} hosts).
  *
- * <p>Blood {@code 0.0.25} defaults to {@code x86-64-v3} on {@code x86_64}. This guard is a no-op on
+ * <p>Blood {@code 0.0.26} defaults to {@code x86-64-v3} on {@code x86_64}. This guard is a no-op on
  * non-{@code x86_64} architectures (such as {@code aarch64}) and returns {@link Status#UNKNOWN}
  * (allowing load) whenever host CPU features cannot be determined reliably, so a valid
  * {@code x86-64-v3} CPU is never falsely blocked.

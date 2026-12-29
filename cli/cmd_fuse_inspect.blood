@@ -709,21 +709,17 @@ priv fn fuse_run_tool_cmd_timed(
             }
             return .Err("${label} timed out after ${secs} s (sandbox limit)")
         }
-        if tres.code != 0u8 {
-            return .Err("${label} failed (exit ${tres.code}): ${tres.output.trim()}")
-        }
         if label.starts_with("blood ") {
             if blood_store_detect_workspace_mismatch(tres.output) is .Some(msg) {
                 return .Err("${label} refused: ${msg}")
             }
         }
+        if tres.code != 0u8 {
+            return .Err("${label} failed (exit ${tres.code}): ${tres.output.trim()}")
+        }
         return .Ok(())
     }
     let res: CmdResult = run_cmd_capture(prog, args, cwd)
-    if res.code != 0u8 {
-        let detail: str = if res.stderr.trim().len() > 0u64 { res.stderr.trim() } else { res.stdout.trim() }
-        return .Err("${label} failed (exit ${res.code}): ${detail}")
-    }
     if label.starts_with("blood ") {
         if blood_store_detect_workspace_mismatch(res.stderr) is .Some(msg) {
             return .Err("${label} refused: ${msg}")
@@ -731,6 +727,10 @@ priv fn fuse_run_tool_cmd_timed(
         if blood_store_detect_workspace_mismatch(res.stdout) is .Some(msg) {
             return .Err("${label} refused: ${msg}")
         }
+    }
+    if res.code != 0u8 {
+        let detail: str = if res.stderr.trim().len() > 0u64 { res.stderr.trim() } else { res.stdout.trim() }
+        return .Err("${label} failed (exit ${res.code}): ${detail}")
     }
     .Ok(())
 }

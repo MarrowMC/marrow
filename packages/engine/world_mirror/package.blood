@@ -2,6 +2,7 @@ Package {
     name: "world_mirror"
     caps: []
     deps: [
+        Dep { name: "prim", caps: [] },
         Dep { name: "wire", caps: [] },
         Dep { name: "math", caps: [] },
         Dep { name: "chunk", caps: [] },

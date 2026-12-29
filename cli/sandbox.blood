@@ -3,7 +3,7 @@ namespace cli
 // Strict mod sandbox gate for `marrow check --sandbox` and `marrow fuse --sandbox`.
 //
 // Defense-in-depth static gate (not a substitute for a hardware/Wasm sandbox on
-// pre-alpha Blood 0.0.25):
+// pre-alpha Blood 0.0.26):
 //   1. Strict allowlist parser and clean synthesizer for `package.blood`.
 //   2. Capability policy check on `marrow.blood` (`CAP_REMOTE_DENY_MASK`,
 //      `CAP_WORKBENCH_DEFAULT_MASK`, and opt-in `--allow-input-write` / `--allow-files`).
