@@ -774,11 +774,14 @@ pub fn stage_surface(mut work: ChunkWork, cfg: GenConfig) {
             let surface_y: i32 = min_y
             let saw_surface: bool = false
             let d_down: i32 = 0i32
+            let have_hi_run: bool = false
+            let hi_run_bottom: u64 = 0u64
             let y_off: u64 = h
             while y_off > 0u64 {
                 y_off -= 1u64
                 let idx: u64 = y_off * CHUNK_COLUMNS + col
                 if idx >= vlen {
+                    have_hi_run = false
                     continue
                 }
                 let wy: i32 = min_y + y_off.to_i32()
@@ -795,6 +798,7 @@ pub fn stage_surface(mut work: ChunkWork, cfg: GenConfig) {
                 let cur: u32 = work.voxels[idx]
                 if cur == cfg.air_state || cur == cfg.water_state {
                     d_down = 0i32
+                    have_hi_run = false
                     continue
                 }
                 if !saw_surface {
@@ -802,7 +806,31 @@ pub fn stage_surface(mut work: ChunkWork, cfg: GenConfig) {
                     saw_surface = true
                 }
                 if has_rules {
-                    let db: i32 = if y_off < below_cap { depth_below_buf[y_off].to_i32() } else { 0i32 }
+                    let db: i32 = if y_off < below_cap {
+                        depth_below_buf[y_off].to_i32()
+                    } else {
+                        // Scan once per contiguous solid run above MAX_INLINE_SURFACE_HEIGHT
+                        // (before lower cells are mutated) to stay O(h) with zero heap allocations.
+                        if !have_hi_run || y_off < hi_run_bottom {
+                            let scan: u64 = y_off
+                            while scan > 0u64 {
+                                let prev: u64 = scan - 1u64
+                                let pidx: u64 = prev * CHUNK_COLUMNS + col
+                                let pst: u32 = if pidx < vlen { work.voxels[pidx] } else { cfg.air_state }
+                                if pst == cfg.air_state || pst == cfg.water_state {
+                                    break
+                                }
+                                scan = prev
+                                if scan < below_cap {
+                                    scan = scan - depth_below_buf[scan].to_u64()
+                                    break
+                                }
+                            }
+                            hi_run_bottom = scan
+                            have_hi_run = true
+                        }
+                        (y_off - hi_run_bottom).to_i32()
+                    }
                     let bid: u16 = work.biome_at_block(lx, wy, lz)
                     let scol: noise.SurfaceColumn = noise.SurfaceColumn {
                         y: wy,

@@ -2050,3 +2050,36 @@ test "issue_3001_stage_carve_with_neighbors_guards_all_four_seams" {
     assert w.get(0i32, -5i32, 8i32) == cfg.stone_state
     assert w.get(5i32, -5i32, 5i32) == cfg.air_state
 }
+
+test "issue_3061_stage_surface_depth_below_above_offset_511" {
+    let cfg: GenConfig = preset_floating_isles_demo(42u64)
+    cfg.min_y = -64i16
+    cfg.height = 576u16
+    cfg.surface = noise.SurfaceRuleSet.new()
+    let dye: u32 = cfg.surface.state(77u32)
+    let underside: u32 = cfg.surface.stone_depth(0i32, true, dye)
+    cfg.surface.push_root(underside)
+
+    let w: ChunkWork = ChunkWork.new(cfg.min_y, cfg.height)
+    w.reset(-2i32, 3i32, 42u64)
+    // Three isolated 16-high stone columns: below, straddling, and above offset 511.
+    let offsets: [i32; 3] = [480i32, 504i32, 520i32]
+    for x in 0u64..3u64 {
+        for dy in 0i32..16i32 {
+            w.set(x.to_i32(), -64i32 + offsets[x] + dy, 3i32, cfg.stone_state)
+        }
+    }
+    let allocs_before: u64 = std.perf.heap_allocs()
+    stage_surface(mut w, cfg)
+    assert std.perf.heap_allocs() == allocs_before
+    for x in 0u64..3u64 {
+        for dy in 0i32..16i32 {
+            let st: u32 = w.get(x.to_i32(), -64i32 + offsets[x] + dy, 3i32)
+            if dy == 0i32 {
+                assert st == 77u32
+            } else {
+                assert st == cfg.stone_state
+            }
+        }
+    }
+}
