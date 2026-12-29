@@ -187,7 +187,13 @@ pub fn rt_emit_world_text_outlined(
     } else {
         return 0u32
     }
-    let out_cmds: Vec<u8> = Vec.new<u8>()
+    let avail: u64 = cmd_raw.len() / marrow.WORLD_TEXT_WIRE_BYTES
+    let max_in: u64 = if count < avail { count } else { avail }
+    if max_in == 0u64 {
+        return 0u32
+    }
+    let cap_n: u64 = if max_in < rem.to_u64() { max_in } else { rem.to_u64() }
+    let out_cmds: Vec<u8> = Vec.filled<u8>(cap_n * marrow.WORLD_TEXT_WIRE_BYTES, 0u8)
     let out_pool: Vec<u8> = Vec.new<u8>()
     let out_outlines: Vec<u32> = Vec.new<u32>()
     let seen_slices: Map<u64, u32> = Map.new<u64, u32>()
@@ -199,7 +205,7 @@ pub fn rt_emit_world_text_outlined(
     let any_outline: bool = false
     let accepted: u32 = 0u32
     let i: u64 = 0u64
-    while i < count && accepted < rem {
+    while i < max_in && accepted < rem {
         let idx: u64 = i
         let off: u64 = idx * marrow.WORLD_TEXT_WIRE_BYTES
         i += 1u64
@@ -237,9 +243,7 @@ pub fn rt_emit_world_text_outlined(
             dst_off
         }
         cmd.text_off = new_off
-        let cbase: u64 = out_cmds.len()
-        let k: u64 = 0u64
-        while k < marrow.WORLD_TEXT_WIRE_BYTES { out_cmds.push(0u8); k += 1u64 }
+        let cbase: u64 = accepted.to_u64() * marrow.WORLD_TEXT_WIRE_BYTES
         let _ok: bool = marrow.encode_world_text(mut out_cmds.view_of_mut(), cbase, cmd)
         if has_outlines {
             let ol: u32 = marrow.world_text_normalize_outline(
@@ -255,23 +259,21 @@ pub fn rt_emit_world_text_outlined(
     if accepted == 0u32 {
         return 0u32
     }
+    let cmds_len: u64 = accepted.to_u64() * marrow.WORLD_TEXT_WIRE_BYTES
     let pool_len: u64 = out_pool.len()
     let outline_bytes: u64 = if any_outline { out_outlines.len() * marrow.WORLD_TEXT_OUTLINE_WIRE_BYTES } else { 0u64 }
-    let body: Vec<u8> = Vec.with_capacity<u8>(out_cmds.len() + pool_len + outline_bytes)
-    let ci: u64 = 0u64
-    while ci < out_cmds.len() { body.push(out_cmds[ci]); ci += 1u64 }
-    let pi: u64 = 0u64
-    while pi < pool_len { body.push(out_pool[pi]); pi += 1u64 }
-    if any_outline {
-        let oi: u64 = 0u64
-        while oi < out_outlines.len() {
-            let obase: u64 = body.len()
-            body.push(0u8)
-            body.push(0u8)
-            body.push(0u8)
-            body.push(0u8)
-            wire.put_u32_le(mut body.view_of_mut(), obase, out_outlines[oi])
-            oi += 1u64
+    let body: Vec<u8> = Vec.filled<u8>(cmds_len + pool_len + outline_bytes, 0u8)
+    {
+        let dst: [u8] = body.view_of_mut()
+        let _: u64 = std.slice.copy_bytes(mut dst[0u64..cmds_len], out_cmds.view_of()[0u64..cmds_len])
+        let _: u64 = std.slice.copy_bytes(mut dst[cmds_len..(cmds_len + pool_len)], out_pool.view_of())
+        if any_outline {
+            let ostart: u64 = cmds_len + pool_len
+            let oi: u64 = 0u64
+            while oi < out_outlines.len() {
+                wire.put_u32_le(mut dst, ostart + oi * marrow.WORLD_TEXT_OUTLINE_WIRE_BYTES, out_outlines[oi])
+                oi += 1u64
+            }
         }
     }
     let hdr: [u8; 16] = [0u8; 16]
