@@ -247,8 +247,25 @@ public final class Mc264WorldItemTextTest {
         ebEx.putInt(4, WorldRenderCodec.ENTITY_UI_KEEP_LOOK | WorldRenderCodec.ENTITY_UI_HUD_LAYER);
         UiEntity ueEx = WorldRenderCodec.decodeUiEntity(ebEx);
         check(ueEx != null && ueEx.flags() == 3, "i1818: decodeUiEntity flags");
-        ebEx.putInt(4, 4);
+        ebEx.putInt(4, 8);
         check(WorldRenderCodec.decodeUiEntity(ebEx) == null, "i1818: reject unknown UiEntity flag");
+        // #2282: ENTITY_UI_PREVIEW carries a u32 handle in entityBits and owning slot at [68..72].
+        ByteBuffer ebPrev = ByteBuffer.wrap(eb.array().clone()).order(ByteOrder.LITTLE_ENDIAN);
+        ebPrev.putInt(4, WorldRenderCodec.ENTITY_UI_PREVIEW);
+        ebPrev.putLong(8, 42L);
+        ebPrev.putInt(68, 5);
+        UiEntity uePrev = WorldRenderCodec.decodeUiEntity(ebPrev);
+        check(uePrev != null && uePrev.flags() == 4 && uePrev.entityBits() == 42L && uePrev.slot() == 5, "i2282: decode ENTITY_UI_PREVIEW");
+        ebPrev.putLong(16, 0L);
+        check(WorldRenderCodec.decodeUiEntity(ebPrev) == null, "i2282: reject preview with zero typeHash");
+        ebPrev.putLong(16, 0xCAFEBABEL);
+        ebPrev.putLong(8, (1L << 32) | 42L);
+        check(WorldRenderCodec.decodeUiEntity(ebPrev) == null, "i2282: reject preview handle > u32");
+        ebPrev.putLong(8, 42L);
+        ebPrev.putInt(68, -1);
+        check(WorldRenderCodec.decodeUiEntity(ebPrev) == null, "i2282: reject negative preview slot");
+        ebPrev.putInt(68, com.marrow.hostcore.ClientMediaCodec.MAX_MOD_SLOTS);
+        check(WorldRenderCodec.decodeUiEntity(ebPrev) == null, "i2282: reject OOB preview slot");
         ebEx.putInt(4, WorldRenderCodec.ENTITY_UI_HUD_LAYER);
         try (Mc264WorldItemText witHud = new Mc264WorldItemText(null, null)) {
             check(witHud.applyResourcePacket(ebEx), "i1818: enqueue hud layer");
@@ -261,10 +278,11 @@ public final class Mc264WorldItemTextTest {
         try (Mc264WorldItemText wit = new Mc264WorldItemText(null, null);
              RenderpearlWorldBridge bridge = new RenderpearlWorldBridge()) {
             bridge.setWorldRenderSink(wit::applyResourcePacket);
-            for (int i = 0; i < 20; i++) {
+            check(WorldRenderCodec.MAX_UI_ENTITIES_PER_FRAME == 32, "i2282: MAX_UI_ENTITIES_PER_FRAME == 32");
+            for (int i = 0; i < 40; i++) {
                 bridge.enqueueResourceCommand(eb.array().clone());
             }
-            check(wit.pendingUiEntityCount() == WorldRenderCodec.MAX_UI_ENTITIES_PER_FRAME, "Ui.entity capped at 16/frame");
+            check(wit.pendingUiEntityCount() == WorldRenderCodec.MAX_UI_ENTITIES_PER_FRAME, "Ui.entity capped at 32/frame");
             check(wit.hasPendingUiEntities(), "hasPendingUiEntities");
             byte[] oPktCopy = new byte[oPktLen];
             otb.duplicate().get(oPktCopy);

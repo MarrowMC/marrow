@@ -153,7 +153,7 @@ pub const WORLD_TEXT_FLAG_VALID_MASK: u16 =
     | WORLD_TEXT_FLAG_MIN_LIGHT
 
 /// Maximum `Ui.entity` 3D entity previews rendered per frame across all mods.
-pub const UI_ENTITY_MAX_PER_FRAME: u32 = 16u32
+pub const UI_ENTITY_MAX_PER_FRAME: u32 = 32u32
 /// Maximum explicit `scale` (GUI pixels per block) accepted by `Ui.entity` (`0.0` selects auto-fit).
 pub const UI_ENTITY_MAX_SCALE: f32 = 1024.0f32
 /// Maximum UTF-8 byte length of `Ui.entity`'s `id` string.
@@ -166,8 +166,10 @@ pub const UI_ENTITY_EX_REQ_FIXED_BYTES: u64 = 52u64
 pub const ENTITY_UI_KEEP_LOOK: u32 = 1u32 << 0u32
 /// `Ui.entity_ex` flag bit 1: draw on the HUD layer before vanilla `GuiRenderer.render()` (below chat, F3, toasts, and open screens). Accepted only during `.Hud2d` or `.HudPhase`.
 pub const ENTITY_UI_HUD_LAYER: u32 = 1u32 << 1u32
-/// Bitmask of all valid `Ui.entity_ex` flag bits (`0x03`).
-pub const ENTITY_UI_FLAGS_MASK: u32 = ENTITY_UI_KEEP_LOOK | ENTITY_UI_HUD_LAYER
+/// `Ui.entity_ex` flag bit 2: `entity.bits` is a `u32` handle from `Gpu.entity_preview_intern` owned by the calling mod slot for the same `type_hash` (not a live entity).
+pub const ENTITY_UI_PREVIEW: u32 = 1u32 << 2u32
+/// Bitmask of all valid `Ui.entity_ex` flag bits (`0x07`).
+pub const ENTITY_UI_FLAGS_MASK: u32 = ENTITY_UI_KEEP_LOOK | ENTITY_UI_HUD_LAYER | ENTITY_UI_PREVIEW
 
 /// Maximum `Gpu.player_arm_draw` calls accepted across all mods per frame.
 pub const PLAYER_ARM_MAX_PER_FRAME: u32 = 16u32
@@ -705,10 +707,16 @@ pub fn decode_ui_entity_req(src: [u8]) -> Option<(ai.EntityId, u64, Rect, f32, f
     .Some((ent, th, r, sc, yaw, pitch))
 }
 
-/// Returns `true` when `flags` contains only bits inside `ENTITY_UI_FLAGS_MASK` (`0x03`).
+/// Returns `true` when `flags` contains only bits inside `ENTITY_UI_FLAGS_MASK` (`0x07`).
 @budget(max_heap_allocs: 0)
 pub fn ui_entity_flags_valid(flags: u32) -> bool {
     (flags & (~ENTITY_UI_FLAGS_MASK)) == 0u32
+}
+
+/// Returns `true` when `ENTITY_UI_PREVIEW` is clear, or when `type_hash != 0` and `entity.bits` fits in a `u32` preview handle.
+@budget(max_heap_allocs: 0)
+pub fn ui_entity_preview_valid(entity: ai.EntityId, type_hash: u64, flags: u32) -> bool {
+    (flags & ENTITY_UI_PREVIEW) == 0u32 || (type_hash != 0u64 && (entity.bits >> 32u64) == 0u64)
 }
 
 /// Encodes the 52-byte fixed `OP_UI_ENTITY_EX` request header into `out[0..52]`.

@@ -41,8 +41,10 @@ public final class WorldRenderCodec {
     public static final int ENTITY_UI_KEEP_LOOK = 1 << 0;
     /** {@link #MRHI_RES_UI_ENTITY} flags bit 1 ({@code hdr[4..8]}): render before vanilla {@code GuiRenderer.render()}. */
     public static final int ENTITY_UI_HUD_LAYER = 1 << 1;
-    /** Bitmask of all valid {@link #MRHI_RES_UI_ENTITY} flag bits ({@code 0x03}). */
-    public static final int ENTITY_UI_FLAGS_MASK = ENTITY_UI_KEEP_LOOK | ENTITY_UI_HUD_LAYER;
+    /** {@link #MRHI_RES_UI_ENTITY} flags bit 2 ({@code hdr[4..8]}): {@code entityBits} is a {@code u32} interned preview handle owned by the mod slot at {@code [68..72]}. */
+    public static final int ENTITY_UI_PREVIEW = 1 << 2;
+    /** Bitmask of all valid {@link #MRHI_RES_UI_ENTITY} flag bits ({@code 0x07}). */
+    public static final int ENTITY_UI_FLAGS_MASK = ENTITY_UI_KEEP_LOOK | ENTITY_UI_HUD_LAYER | ENTITY_UI_PREVIEW;
 
     /** {@link #MRHI_RES_WORLD_TEXT} header flag ({@code hdr[12..16]} bit 0): trailing {@code count * 4} B of {@code 0xRRGGBBAA} outline colors. */
     public static final int TEXT_HDR_FLAG_OUTLINES = 1;
@@ -53,7 +55,7 @@ public final class WorldRenderCodec {
     public static final int MAX_WORLD_TEXTS_PER_FRAME = 4096;
     public static final int MAX_WORLD_TEXT_LEN = 512;
     public static final int MAX_WORLD_TEXT_POOL_BYTES = 262_144;
-    public static final int MAX_UI_ENTITIES_PER_FRAME = 16;
+    public static final int MAX_UI_ENTITIES_PER_FRAME = 32;
     public static final int MAX_PLAYER_ARMS_PER_FRAME = 16;
     public static final float MAX_SCALE = 64.0f;
     public static final float MAX_UI_ENTITY_SCALE = 1024.0f;
@@ -126,7 +128,7 @@ public final class WorldRenderCodec {
         float rx, float ry, float rw, float rh,
         float cx, float cy, float cw, float ch,
         float scale, float yawDeg, float pitchDeg,
-        int flags
+        int flags, int slot
     ) {
         public UiEntity(
             long entityBits, long typeHash,
@@ -134,7 +136,17 @@ public final class WorldRenderCodec {
             float cx, float cy, float cw, float ch,
             float scale, float yawDeg, float pitchDeg
         ) {
-            this(entityBits, typeHash, rx, ry, rw, rh, cx, cy, cw, ch, scale, yawDeg, pitchDeg, 0);
+            this(entityBits, typeHash, rx, ry, rw, rh, cx, cy, cw, ch, scale, yawDeg, pitchDeg, 0, 0);
+        }
+
+        public UiEntity(
+            long entityBits, long typeHash,
+            float rx, float ry, float rw, float rh,
+            float cx, float cy, float cw, float ch,
+            float scale, float yawDeg, float pitchDeg,
+            int flags
+        ) {
+            this(entityBits, typeHash, rx, ry, rw, rh, cx, cy, cw, ch, scale, yawDeg, pitchDeg, flags, 0);
         }
     }
 
@@ -319,6 +331,14 @@ public final class WorldRenderCodec {
         long entityBits = bb.getLong(base + 8);
         long typeHash = bb.getLong(base + 16);
         if (entityBits == 0L && typeHash == 0L) return null;
+        int slot = 0;
+        if ((flags & ENTITY_UI_PREVIEW) != 0) {
+            slot = bb.getInt(base + 68);
+            if (typeHash == 0L || (entityBits >>> 32) != 0L
+                || slot < 0 || slot >= ClientMediaCodec.MAX_MOD_SLOTS) {
+                return null;
+            }
+        }
         float rx = bb.getFloat(base + 24);
         float ry = bb.getFloat(base + 28);
         float rw = bb.getFloat(base + 32);
@@ -338,7 +358,7 @@ public final class WorldRenderCodec {
             || !Float.isFinite(yaw) || !Float.isFinite(pitch)) {
             return null;
         }
-        return new UiEntity(entityBits, typeHash, rx, ry, rw, rh, cx, cy, cw, ch, scale, yaw, pitch, flags);
+        return new UiEntity(entityBits, typeHash, rx, ry, rw, rh, cx, cy, cw, ch, scale, yaw, pitch, flags, slot);
     }
 
     /** Decodes a single 48-byte {@link #MRHI_RES_PLAYER_ARM} packet, or returns {@code null} if invalid. */

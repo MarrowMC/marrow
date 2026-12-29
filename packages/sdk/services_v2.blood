@@ -1996,7 +1996,7 @@ pub shareable service Ui {
     /// Denied on `.Server` hooks and dedicated servers with `SVC_ERR_DENIED`.
     fn component_intern_client(mcp1: [u8]) -> u32
     /// Queues a 3D entity model preview inside logical GUI rectangle `r`, clipped to the active
-    /// `Ui.push_clip` rectangle and drawn above `ui48` panels (bounded to `UI_ENTITY_MAX_PER_FRAME` = `16`).
+    /// `Ui.push_clip` rectangle and drawn above `ui48` panels (bounded to `UI_ENTITY_MAX_PER_FRAME` = `32`).
     ///
     /// Renders the live client entity when `entity != ai.ENTITY_NULL` exists in the world (preserving
     /// variants, armor, baby scale, and player skins); otherwise instantiates a cached preview entity
@@ -2014,8 +2014,13 @@ pub shareable service Ui {
     ///   `GuiRenderer.render()` so it sits above the 3D world and below chat, F3, toasts, and
     ///   open screens (and never collides with `InventoryScreen`'s own entity portrait). Accepted
     ///   only during `.Hud2d` or `.HudPhase`; returns `false` from other hooks.
-    /// - Unknown bits outside `ENTITY_UI_FLAGS_MASK` (`0x03`) return `false`. Shares the
-    ///   `UI_ENTITY_MAX_PER_FRAME` (`16`) per-frame budget with `Ui.entity`.
+    /// - `ENTITY_UI_PREVIEW` (`1 << 2`): treats `entity.bits` as a `u32` handle from
+    ///   `Gpu.entity_preview_intern` owned by the calling mod slot for the same `type_hash`
+    ///   (preserving equipment, variants, and NBT without a live world entity). Unknown, stale,
+    ///   other-slot, or mismatched-type handles fall back to the plain preview of `type_hash`.
+    ///   Returns `false` when `type_hash == 0` or `entity.bits` exceeds `u32`.
+    /// - Unknown bits outside `ENTITY_UI_FLAGS_MASK` (`0x07`) return `false`. Shares the
+    ///   `UI_ENTITY_MAX_PER_FRAME` (`32`) per-frame budget with `Ui.entity`.
     fn entity_ex(id: str, entity: ai.EntityId, type_hash: u64, r: Rect, scale: f32, yaw_deg: f32, pitch_deg: f32, flags: u32) -> bool
     /// Renders a retained `BlockState` scene (created by `Gpu.block_scene_upsert` in the same mod slot)
     /// inside `rect` (up to `512x512` GUI pixels, scissored to the active `Ui` clip rect) after `ui48`

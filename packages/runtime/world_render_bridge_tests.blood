@@ -389,7 +389,7 @@ test "issue_1818_rt_ui_entity_ex_flags_and_hud_layer_gate" {
         let op: u32 = marrow.OP_UI_ENTITY_EX
 
         // Unknown flag bit -> returns false.
-        assert marrow.encode_ui_entity_ex_req_fixed(mut req, ent, 0u64, r, 24.0f32, 0.0f32, 0.0f32, 0u32, 4u32)
+        assert marrow.encode_ui_entity_ex_req_fixed(mut req, ent, 0u64, r, 24.0f32, 0.0f32, 0.0f32, 0u32, 8u32)
         sys.SysC.msys_mem_write(p_in, req)
         assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, op, p_in, 52u32, p_out, 1u32, uh, bh) == 1i32
         sys.SysC.msys_mem_copy(p_out, mut ob)
@@ -409,6 +409,34 @@ test "issue_1818_rt_ui_entity_ex_flags_and_hud_layer_gate" {
         assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, op, p_in, 52u32, p_out, 1u32, uh, bh) == 1i32
         sys.SysC.msys_mem_copy(p_out, mut ob)
         assert ob[0u64] == 1u8
+        let pkt: [u8; 128] = [0u8; 128]
+        let .Some((op_h, _, len_h)) = dual_ring_cmd_pop(cc, mut pkt) else { assert false; return }
+        assert op_h == wire.CMD_MRHI_RESOURCE && len_h == 72u32
+        assert wire.get_u32_le(pkt, 4u64) == (marrow.ENTITY_UI_KEEP_LOOK | marrow.ENTITY_UI_HUD_LAYER)
+        assert wire.get_u32_le(pkt, 68u64) == 0u32
+
+        // #2282: ENTITY_UI_PREVIEW validates type_hash, u32 handle, and stamps caller mod_slot at offset 68.
+        assert marrow.encode_ui_entity_ex_req_fixed(mut req, ai.EntityId { bits: 42u64 }, 0u64, r, 24.0f32, 0.0f32, 0.0f32, 0u32, marrow.ENTITY_UI_PREVIEW)
+        sys.SysC.msys_mem_write(p_in, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE, 0u64, 5u32, op, p_in, 52u32, p_out, 1u32, uh, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob)
+        assert ob[0u64] == 0u8
+        assert marrow.encode_ui_entity_ex_req_fixed(mut req, ent, 0xCAFEu64, r, 24.0f32, 0.0f32, 0.0f32, 0u32, marrow.ENTITY_UI_PREVIEW)
+        sys.SysC.msys_mem_write(p_in, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE, 0u64, 5u32, op, p_in, 52u32, p_out, 1u32, uh, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob)
+        assert ob[0u64] == 0u8
+        assert marrow.encode_ui_entity_ex_req_fixed(mut req, ai.EntityId { bits: 42u64 }, 0xCAFEu64, r, 24.0f32, 0.0f32, 0.0f32, 0u32, marrow.ENTITY_UI_PREVIEW)
+        sys.SysC.msys_mem_write(p_in, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE, 0u64, 5u32, op, p_in, 52u32, p_out, 1u32, uh, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob)
+        assert ob[0u64] == 1u8
+        let .Some((op_p, _, len_p)) = dual_ring_cmd_pop(cc, mut pkt) else { assert false; return }
+        assert op_p == wire.CMD_MRHI_RESOURCE && len_p == 72u32
+        assert wire.get_u32_le(pkt, 4u64) == marrow.ENTITY_UI_PREVIEW
+        assert wire.get_u64_le(pkt, 8u64) == 42u64
+        assert wire.get_u64_le(pkt, 16u64) == 0xCAFEu64
+        assert wire.get_u32_le(pkt, 68u64) == 5u32
 
         // Server hook -> SVC_ERR_DENIED.
         let b2: HostBridge = rt_slot_take<HostBridge>(bh)

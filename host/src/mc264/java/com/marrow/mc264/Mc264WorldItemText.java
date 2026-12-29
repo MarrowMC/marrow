@@ -1680,7 +1680,9 @@ public final class Mc264WorldItemText implements AutoCloseable {
             try {
                 boolean isLive = false;
                 Entity ent = null;
-                if (cmd.entityBits() != 0L && liveEntityResolver != null) {
+                if ((cmd.flags() & WorldRenderCodec.ENTITY_UI_PREVIEW) != 0) {
+                    ent = resolveInternedPreview(mc.level, cmd.slot(), cmd.typeHash(), (int) cmd.entityBits());
+                } else if (cmd.entityBits() != 0L && liveEntityResolver != null) {
                     Entity live = liveEntityResolver.apply(cmd.entityBits());
                     if (live != null && !live.isRemoved() && live.level() == mc.level) {
                         ent = live;

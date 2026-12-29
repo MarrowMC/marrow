@@ -4248,7 +4248,7 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_ENTITY, buf[0u64..total])
     }
     fn entity_ex(id: str, entity: ai.EntityId, type_hash: u64, r: Rect, scale: f32, yaw_deg: f32, pitch_deg: f32, flags: u32) -> bool {
-        if !bmod_can_call(ctx, abi_vtable.SVC_UI) || !ui_entity_flags_valid(flags) { return false }
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) || !ui_entity_flags_valid(flags) || !ui_entity_preview_valid(entity, type_hash, flags) { return false }
         let id_b: [u8] = id
         if id_b.len() > UI_ENTITY_MAX_ID_BYTES || !ui_entity_args_valid(entity, type_hash, r, scale, yaw_deg, pitch_deg) {
             return false

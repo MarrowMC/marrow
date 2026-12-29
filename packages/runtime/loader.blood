@@ -9959,7 +9959,7 @@ priv fn svc_dispatch_decoded(
             return rt_svc_dispatch_ui_entity(bh, uh, in_bytes, out_ptr, out_cap)
         }
         if op == marrow.OP_UI_ENTITY_EX {
-            return rt_svc_dispatch_ui_entity_ex(bh, uh, in_bytes, out_ptr, out_cap)
+            return rt_svc_dispatch_ui_entity_ex(bh, uh, mod_slot, in_bytes, out_ptr, out_cap)
         }
         if op == marrow.OP_UI_BLOCK_SCENE {
             return rt_svc_dispatch_ui_block_scene(bh, uh, mod_slot, in_bytes, out_ptr, out_cap)

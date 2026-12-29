@@ -445,7 +445,7 @@ pub fn rt_svc_dispatch_ui_entity(
     if b_sl[0u64].lod.wr_budget.ui_entities >= marrow.UI_ENTITY_MAX_PER_FRAME {
         return svc_reply_bool(out_ptr, out_cap, false)
     }
-    rt_emit_ui_entity_locked(mut b_sl[0u64], ent, type_hash, r, iclip, scale, yaw, pitch, 0u32, cur_layer, out_ptr, out_cap)
+    rt_emit_ui_entity_locked(mut b_sl[0u64], ent, type_hash, r, iclip, scale, yaw, pitch, 0u32, 0u32, cur_layer, out_ptr, out_cap)
 }
 
 /// Dispatches `OP_UI_ENTITY_EX`, validating `ENTITY_UI_FLAGS_MASK` and requiring `.Hud2d` or
@@ -453,6 +453,7 @@ pub fn rt_svc_dispatch_ui_entity(
 pub fn rt_svc_dispatch_ui_entity_ex(
     bh: u64,
     uh: u64,
+    mod_slot: u32,
     in_bytes: [u8],
     out_ptr: u64,
     out_cap: u32,
@@ -472,7 +473,10 @@ pub fn rt_svc_dispatch_ui_entity_ex(
     let .Some((ent, type_hash, r, scale, yaw, pitch, flags)) = marrow.decode_ui_entity_ex_req(in_bytes) else {
         return abi_vtable.SVC_ERR_BAD_ARG
     }
-    if !marrow.ui_entity_flags_valid(flags) {
+    if !marrow.ui_entity_flags_valid(flags) || !marrow.ui_entity_preview_valid(ent, type_hash, flags) {
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    if (flags & marrow.ENTITY_UI_PREVIEW) != 0u32 && mod_slot >= MAX_MOD_SLOTS {
         return svc_reply_bool(out_ptr, out_cap, false)
     }
     let in_hud_phase: bool = b_sl[0u64].hud_phase.current_ctx.is_some()
@@ -510,7 +514,7 @@ pub fn rt_svc_dispatch_ui_entity_ex(
     if b_sl[0u64].lod.wr_budget.ui_entities >= marrow.UI_ENTITY_MAX_PER_FRAME {
         return svc_reply_bool(out_ptr, out_cap, false)
     }
-    rt_emit_ui_entity_locked(mut b_sl[0u64], ent, type_hash, r, iclip, scale, yaw, pitch, flags, cur_layer, out_ptr, out_cap)
+    rt_emit_ui_entity_locked(mut b_sl[0u64], ent, type_hash, r, iclip, scale, yaw, pitch, flags, mod_slot, cur_layer, out_ptr, out_cap)
 }
 
 priv fn rt_emit_ui_entity_locked(
@@ -523,6 +527,7 @@ priv fn rt_emit_ui_entity_locked(
     yaw: f32,
     pitch: f32,
     flags: u32,
+    mod_slot: u32,
     cur_layer: u8,
     out_ptr: u64,
     out_cap: u32,
@@ -530,6 +535,9 @@ priv fn rt_emit_ui_entity_locked(
     let rec: [u8; 72] = [0u8; 72]
     let _enc: bool = rt_mrhi_encode_ui_entity(mut rec, ent, type_hash, r, iclip, scale, yaw, pitch)
     wire.put_u32_le(mut rec, 4u64, flags)
+    if (flags & marrow.ENTITY_UI_PREVIEW) != 0u32 {
+        wire.put_u32_le(mut rec, 68u64, mod_slot)
+    }
     if !mrhi_push_client_cmd(b, wire.CMD_MRHI_RESOURCE, rec) {
         return svc_reply_bool(out_ptr, out_cap, false)
     }
