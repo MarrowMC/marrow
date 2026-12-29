@@ -4870,7 +4870,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return 0u32
         }
         let can_alloc: bool = std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            st.custom_tex_ids.len() < GPU_TEX_MAX_LIVE.to_u64()
+            (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) != 0u64
+                && st.active_state_domain != STATE_DOMAIN_SERVER
+                && st.custom_tex_ids.len() < GPU_TEX_MAX_LIVE.to_u64()
                 && st.next_tex_id != 0u32
                 && sim_custom_tex_fits_budget(st.custom_tex_bytes, acct_bytes)
         })
@@ -4879,7 +4881,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         let pixels: Vec<u8> = copy_slice_to_vec(rgba)
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
-            if st.custom_tex_ids.len() >= GPU_TEX_MAX_LIVE.to_u64()
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_SERVER
+                || st.custom_tex_ids.len() >= GPU_TEX_MAX_LIVE.to_u64()
                 || st.next_tex_id == 0u32
                 || !sim_custom_tex_fits_budget(st.custom_tex_bytes, acct_bytes)
             {
@@ -4909,6 +4913,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 {
+                return 0u32
+            }
+            if st.active_state_domain == STATE_DOMAIN_SERVER {
                 return 0u32
             }
             if st.custom_tex_ids.len() >= GPU_TEX_MAX_LIVE.to_u64() || st.next_tex_id == 0u32 {
@@ -6031,6 +6038,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return false
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
             let owner: u32 = st.active_mod_slot.to_u32()
             sim_gpu_write_tex_pixels(mut st, owner, tex_id, x, y, width, height, rgba)
         })

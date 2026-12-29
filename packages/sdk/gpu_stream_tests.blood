@@ -747,3 +747,53 @@ test "gpu_stream sim_gpu_clear_slot frees owned textures and refunds mip bytes" 
         assert Gpu.texture_upload_rgba8(2u32, 2u32, px, 0u32) != 0u32
     }
 }
+test "gpu_stream SimHost rejects texture upload sprite and write on server or without SVC_BIT_GPU" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+    assert sim_set_host_sprite(s, 404u64, 1u32, 1u32, [0x55u8; 4])
+
+    provide { SimHost(s) } {
+        let tid: u32 = Gpu.texture_upload_rgba8(3u32, 1u32, [0u8; 12], 0u32)
+        assert tid != 0u32
+        assert Gpu.texture_write_rgba8(tid, 0u32, 0u32, 1u32, 1u32, [0x11u8; 4])
+        let sid: u32 = Gpu.texture_from_sprite(404u64, 0u32)
+        assert sid != 0u32
+
+        // Server domain rejects upload, sprite creation, and sub-rect writes without mutating state.
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert Gpu.texture_upload_rgba8(1u32, 1u32, [0x22u8; 4], 0u32) == 0u32
+        assert Gpu.texture_from_sprite(404u64, 0u32) == 0u32
+        assert !Gpu.texture_write_rgba8(tid, 1u32, 0u32, 1u32, 1u32, [0x22u8; 4])
+
+        // Client domain with SVC_BIT_GPU cleared also rejects all three.
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        let saved_caps: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+            let prev: u64 = st.host_caps_mask
+            st.host_caps_mask = prev & (~abi_vtable.SVC_BIT_GPU)
+            prev
+        })
+        assert Gpu.texture_upload_rgba8(1u32, 1u32, [0x33u8; 4], 0u32) == 0u32
+        assert Gpu.texture_from_sprite(404u64, 0u32) == 0u32
+        assert !Gpu.texture_write_rgba8(tid, 2u32, 0u32, 1u32, 1u32, [0x33u8; 4])
+
+        // Only the initial upload (12 B), sprite (4 B), and first write took effect.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.gpu_stream.tex_write_count == 1u64
+            assert st.custom_tex_ids.len() == 2u64
+            assert st.custom_tex_bytes == 16u64
+            assert st.textures[0u64].uploads == 2u32
+            let i: u64 = 0u64
+            while i < 4u64 {
+                assert st.textures[0u64].pixels[i] == 0x11u8
+                assert st.textures[0u64].pixels[4u64 + i] == 0u8
+                assert st.textures[0u64].pixels[8u64 + i] == 0u8
+                i += 1u64
+            }
+            st.host_caps_mask = saved_caps
+        })
+
+        // Restoring SVC_BIT_GPU in the client domain allows writes again.
+        assert Gpu.texture_write_rgba8(tid, 2u32, 0u32, 1u32, 1u32, [0x44u8; 4])
+    }
+}
