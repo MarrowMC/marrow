@@ -464,8 +464,9 @@ pub fn solve_two_bone_ik(
 
 /// In-place, zero-allocation FABRIK chain IK solver (`lengths.len() >= joints.len() - 1`).
 /// Keeps `joints[0]` pinned at the root and returns the final distance from the tip to `target`.
-/// When a reachable chain of 3 or more joints starts collinear with `target - root`, applies a
-/// single deterministic perpendicular nudge to interior joints so inward reaches do not stall.
+/// When a reachable chain of 3 or more joints has all interior joints collinear with
+/// `target - root`, applies a single deterministic perpendicular nudge to interior joints
+/// (preferring the starting tip's off-axis direction) so inward reaches do not stall.
 @budget(max_heap_allocs: 0)
 pub fn solve_fabrik_ik(
     mut joints: [math.V3],
@@ -538,9 +539,11 @@ pub fn solve_fabrik_ik(
         }
         let col_eps: f64 = 1.0e-5f64 * total.to_f64()
         let col_eps_sq: f64 = col_eps * col_eps
+        // Check interior joints only: the first backward pass overwrites joints[n - 1] with tgt,
+        // so an off-axis starting tip alone cannot prevent a collinear fold (#2404).
         let collinear: bool = true
         let ci: u64 = 1u64
-        while ci < n {
+        while ci + 1u64 < n {
             let jx: f64 = joints[ci].x.to_f64() - root.x.to_f64()
             let jy: f64 = joints[ci].y.to_f64() - root.y.to_f64()
             let jz: f64 = joints[ci].z.to_f64() - root.z.to_f64()
@@ -555,7 +558,25 @@ pub fn solve_fabrik_ik(
             ci += 1u64
         }
         if collinear {
-            let (ox, oy, oz): (f64, f64, f64) = m_ortho_unit_f64(ax, ay, az)
+            // Preserve the starting bend plane when the old tip sits off the reach axis.
+            let tx: f64 = joints[n - 1u64].x.to_f64() - root.x.to_f64()
+            let ty: f64 = joints[n - 1u64].y.to_f64() - root.y.to_f64()
+            let tz: f64 = joints[n - 1u64].z.to_f64() - root.z.to_f64()
+            let tproj: f64 = tx * ax + ty * ay + tz * az
+            let tpx: f64 = tx - ax * tproj
+            let tpy: f64 = ty - ay * tproj
+            let tpz: f64 = tz - az * tproj
+            let tp_sq: f64 = tpx * tpx + tpy * tpy + tpz * tpz
+            let (ox, oy, oz): (f64, f64, f64) = if std.f64.is_finite(tp_sq) && tp_sq > col_eps_sq {
+                let tpl: f64 = std.f64.sqrt(tp_sq)
+                if std.f64.is_finite(tpl) && tpl > 0.0f64 {
+                    (tpx / tpl, tpy / tpl, tpz / tpl)
+                } else {
+                    m_ortho_unit_f64(ax, ay, az)
+                }
+            } else {
+                m_ortho_unit_f64(ax, ay, az)
+            }
             let eps: f64 = 1.0e-3f64 * total.to_f64()
             let nudge: math.V3 = math.v3((ox * eps).to_f32(), (oy * eps).to_f32(), (oz * eps).to_f32())
             let ni: u64 = 1u64

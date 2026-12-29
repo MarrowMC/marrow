@@ -189,3 +189,63 @@ test "issue_2141_fabrik_straight_chains_bend_on_inward_reach" {
     assert std.f32.is_finite(ez) && approx(ez, 1.0f32, 1.0e-5f32)
     assert jz[1u64] == jz[0u64] && jz[2u64] == jz[0u64]
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i2404_fabrik_no_alloc(mut j: [math.V3], lens: [f32], tgt: math.V3) -> f32 {
+    solve_fabrik_ik(mut j, lens, tgt, 128u32, 1.0e-4f32)
+}
+
+test "issue_2404_fabrik_bent_tip_with_collinear_interior_reaches_target_in_bend_plane" {
+    let root: math.V3 = math.v3(0.0f32, 0.0f32, 0.0f32)
+    let elbow: math.V3 = math.v3(0.0f32, 1.0f32, 0.0f32)
+    let tip: math.V3 = math.v3(1.0f32, 1.0f32, 0.0f32)
+    let lens: [f32; 2] = [1.0f32, 1.0f32]
+
+    // Target strictly between root and elbow, coincident with elbow, beyond elbow, at root, and opposite.
+    let ys: [f32; 5] = [0.5f32, 1.0f32, 1.5f32, 0.0f32, -0.5f32]
+    for ty in ys {
+        let tgt: math.V3 = math.v3(0.0f32, ty, 0.0f32)
+        let j: [math.V3; 3] = [root, elbow, tip]
+        let err: f32 = i2404_fabrik_no_alloc(mut j, lens, tgt)
+        assert std.f32.is_finite(err) && err <= 1.0e-4f32
+        assert approx(math.v3_len(math.v3_sub(j[1u64], j[0u64])), 1.0f32, 1.0e-5f32)
+        assert approx(math.v3_len(math.v3_sub(j[2u64], j[1u64])), 1.0f32, 1.0e-5f32)
+        // Stays in the starting XY bend plane with elbow nudged toward +X.
+        assert j[1u64].z == 0.0f32 && j[1u64].x > 0.0f32
+        if ty == 0.5f32 {
+            assert approx(j[1u64].x, 0.9682458f32, 1.0e-3f32)
+            assert approx(j[1u64].y, 0.25f32, 1.0e-3f32)
+        }
+    }
+
+    // Z-plane off-axis tip preserves the YZ plane toward -Z.
+    let jz: [math.V3; 3] = [root, elbow, math.v3(0.0f32, 1.0f32, -1.0f32)]
+    let ez: f32 = i2404_fabrik_no_alloc(mut jz, lens, math.v3(0.0f32, 0.5f32, 0.0f32))
+    assert ez <= 1.0e-4f32 && jz[1u64].x == 0.0f32 && jz[1u64].z < -0.96f32
+
+    // 4-joint chain with all interior joints on Y and only the tip off-axis.
+    let j4: [math.V3; 4] = [
+        root,
+        math.v3(0.0f32, 1.0f32, 0.0f32),
+        math.v3(0.0f32, 2.0f32, 0.0f32),
+        math.v3(1.0f32, 2.0f32, 0.0f32),
+    ]
+    let l4: [f32; 3] = [1.0f32, 1.0f32, 1.0f32]
+    let e4: f32 = i2404_fabrik_no_alloc(mut j4, l4, math.v3(0.0f32, 1.2f32, 0.0f32))
+    assert e4 <= 1.0e-4f32
+    let k: u64 = 0u64
+    while k < 3u64 {
+        assert approx(math.v3_len(math.v3_sub(j4[k + 1u64], j4[k])), 1.0f32, 1.0e-5f32)
+        k += 1u64
+    }
+    assert j4[1u64].z == 0.0f32 && j4[2u64].z == 0.0f32
+
+    // Extreme finite and NaN tip remain safe and reach the target.
+    let jbig: [math.V3; 3] = [root, elbow, math.v3(1.0e38f32, 1.0f32, 0.0f32)]
+    let ebig: f32 = i2404_fabrik_no_alloc(mut jbig, lens, math.v3(0.0f32, 0.5f32, 0.0f32))
+    assert std.f32.is_finite(ebig) && ebig <= 1.0e-4f32
+    let nan: f32 = 0.0f32 / 0.0f32
+    let jnan: [math.V3; 3] = [root, elbow, math.v3(nan, 1.0f32, 0.0f32)]
+    let enan: f32 = i2404_fabrik_no_alloc(mut jnan, lens, math.v3(0.0f32, 0.5f32, 0.0f32))
+    assert std.f32.is_finite(enan) && enan <= 1.0e-4f32
+}
