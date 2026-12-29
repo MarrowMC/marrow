@@ -374,6 +374,8 @@ pub struct SimBlockPolicyState {
     pub command_success_log: Vec<SimCommandSuccess>
     /// Active simulated client block-breaking overlays for `WorldRead.breaking_overlays`.
     pub breaking_overlays: Vec<BreakOverlay>
+    /// Pending scheduled block ticks recorded by `WorldWrite.schedule_block_tick`.
+    pub scheduled_block_ticks: Vec<SimScheduledBlockTick>
     /// Locked map images created via `WorldWrite.map_create_image`.
     pub map_images: Vec<SimMapImage>
     /// Next simulated `MapId` allocated by `WorldWrite.map_create_image`.
@@ -816,6 +818,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         command_exec_perm_level: 4u8,
         command_success_log: Vec.new<SimCommandSuccess>(),
         breaking_overlays: Vec.new<BreakOverlay>(),
+        scheduled_block_ticks: Vec.new<SimScheduledBlockTick>(),
         map_images: Vec.new<SimMapImage>(),
         next_map_id: 0i32,
         map_create_frame: 0u64,
@@ -10009,4 +10012,130 @@ pub fn sim_breaking_overlays_locked(st: SimState, mut out: [BreakOverlay]) -> Br
     let total: u32 = if total_u > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu32 } else { total_u.to_u32() }
     let written: u32 = n.to_u32()
     BreakOverlayCount { written, total, truncated: written < total }
+}
+
+// ---------------------------------------------------------------------------
+// WorldWrite.schedule_block_tick (#4022)
+// ---------------------------------------------------------------------------
+
+/// Fixed little-endian request size of `OP_WW_SCHEDULE_BLOCK_TICK` (`20` bytes: `dim, x, y, z: i32`, `delay_ticks: u32`).
+pub const SCHEDULE_BLOCK_TICK_REQ_WIRE_BYTES: u64 = 20u64
+/// Maximum `delay_ticks` accepted by `WorldWrite.schedule_block_tick` (`1_728_000`, 24 hours at 20 TPS).
+pub const SCHEDULE_BLOCK_TICK_MAX_DELAY: u32 = 1_728_000u32
+
+/// Pending scheduled block tick recorded by `WorldWrite.schedule_block_tick` in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimScheduledBlockTick {
+    /// Dimension ID.
+    pub dim: i32
+    /// Block X coordinate.
+    pub x: i32
+    /// Block Y coordinate.
+    pub y: i32
+    /// Block Z coordinate.
+    pub z: i32
+    /// Block state ID present when the tick was scheduled.
+    pub state_id: u32
+    /// Requested delay in server ticks (`1..=SCHEDULE_BLOCK_TICK_MAX_DELAY`).
+    pub delay_ticks: u32
+    /// Absolute simulated tick when the entry becomes due.
+    pub due_tick: u64
+}
+
+/// Encodes an `OP_WW_SCHEDULE_BLOCK_TICK` request (`20` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_schedule_block_tick_req(mut dst: [u8], dim: i32, x: i32, y: i32, z: i32, delay_ticks: u32) -> bool {
+    if dst.len() < SCHEDULE_BLOCK_TICK_REQ_WIRE_BYTES { return false }
+    if delay_ticks == 0u32 || delay_ticks > SCHEDULE_BLOCK_TICK_MAX_DELAY { return false }
+    wire.put_i32_le(mut dst, 0u64, dim)
+    wire.put_i32_le(mut dst, 4u64, x)
+    wire.put_i32_le(mut dst, 8u64, y)
+    wire.put_i32_le(mut dst, 12u64, z)
+    wire.put_u32_le(mut dst, 16u64, delay_ticks)
+    true
+}
+
+/// Decodes an `OP_WW_SCHEDULE_BLOCK_TICK` request `(dim, x, y, z, delay_ticks)` from `src` (`20` bytes).
+@budget(max_heap_allocs: 0)
+pub fn decode_schedule_block_tick_req(src: [u8]) -> Option<(i32, i32, i32, i32, u32)> {
+    if src.len() != SCHEDULE_BLOCK_TICK_REQ_WIRE_BYTES { return .None }
+    .Some((
+        wire.get_i32_le(src, 0u64),
+        wire.get_i32_le(src, 4u64),
+        wire.get_i32_le(src, 8u64),
+        wire.get_i32_le(src, 12u64),
+        wire.get_u32_le(src, 16u64),
+    ))
+}
+
+/// Applies `WorldWrite.schedule_block_tick` against an already-locked `SimState`.
+pub fn sim_schedule_block_tick_locked(
+    mut st: SimState,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    delay_ticks: u32,
+) -> bool {
+    if delay_ticks == 0u32 || delay_ticks > SCHEDULE_BLOCK_TICK_MAX_DELAY { return false }
+    if (sim_dimension_flags_locked(st, dim) & DIM_FLAG_LOADED) == 0u32 { return false }
+    let sid: u32 = get_block_locked(st, dim, x, y, z)
+    if sid == 0u32 || sid == BLOCK_UNLOADED { return false }
+    let i: u64 = 0u64
+    while i < st.block_policy.scheduled_block_ticks.len() {
+        let e: SimScheduledBlockTick = st.block_policy.scheduled_block_ticks[i]
+        if e.dim == dim && e.x == x && e.y == y && e.z == z && e.state_id == sid {
+            return false
+        }
+        i += 1u64
+    }
+    let d: u64 = delay_ticks.to_u64()
+    let due: u64 = if st.frame > std.u64.MAX - d { std.u64.MAX } else { st.frame + d }
+    st.block_policy.scheduled_block_ticks.push(SimScheduledBlockTick {
+        dim, x, y, z, state_id: sid, delay_ticks, due_tick: due,
+    })
+    true
+}
+
+/// Returns a copy of all pending `WorldWrite.schedule_block_tick` entries in `SimHost`.
+pub fn sim_scheduled_block_ticks(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimScheduledBlockTick> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimScheduledBlockTick>>(s, |mut st: SimState| -> Vec<SimScheduledBlockTick> {
+        let out: Vec<SimScheduledBlockTick> = Vec.with_capacity<SimScheduledBlockTick>(st.block_policy.scheduled_block_ticks.len())
+        let i: u64 = 0u64
+        while i < st.block_policy.scheduled_block_ticks.len() {
+            out.push(st.block_policy.scheduled_block_ticks[i])
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Removes all pending `SimScheduledBlockTick` entries with `due_tick <= now_tick` and returns those
+/// whose block state at `(dim, x, y, z)` still matches `state_id` (dropping replaced blocks like vanilla).
+pub fn sim_take_due_block_ticks(s: std.sync.Shared<std.sync.Mutex<SimState>>, now_tick: u64) -> Vec<SimScheduledBlockTick> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimScheduledBlockTick>>(s, |mut st: SimState| -> Vec<SimScheduledBlockTick> {
+        let due: Vec<SimScheduledBlockTick> = Vec.new<SimScheduledBlockTick>()
+        let keep: Vec<SimScheduledBlockTick> = Vec.new<SimScheduledBlockTick>()
+        let i: u64 = 0u64
+        while i < st.block_policy.scheduled_block_ticks.len() {
+            let e: SimScheduledBlockTick = st.block_policy.scheduled_block_ticks[i]
+            if e.due_tick <= now_tick {
+                if get_block_locked(st, e.dim, e.x, e.y, e.z) == e.state_id {
+                    due.push(e)
+                }
+            } else {
+                keep.push(e)
+            }
+            i += 1u64
+        }
+        st.block_policy.scheduled_block_ticks = move keep
+        due
+    })
+}
+
+/// Clears all pending `WorldWrite.schedule_block_tick` entries in `SimHost`.
+pub fn sim_clear_scheduled_block_ticks(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.scheduled_block_ticks.clear()
+    })
 }

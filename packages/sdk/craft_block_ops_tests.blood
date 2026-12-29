@@ -367,7 +367,10 @@ priv fn cb_check_bev_open_changed_zero_alloc() -> bool {
     buf[0u64] = BEV_MOB_DOOR
     let .Some(md) = decode_block_hook_event(buf) else { return false }
     if md.kind != BEV_MOB_DOOR || BEV_MOB_DOOR != 15u8 { return false }
-    buf[0u64] = BEV_MOB_DOOR + 1u8
+    buf[0u64] = BEV_SCHEDULED_TICK
+    let .Some(st_ev) = decode_block_hook_event(buf) else { return false }
+    if st_ev.kind != BEV_SCHEDULED_TICK || BEV_SCHEDULED_TICK != 16u8 { return false }
+    buf[0u64] = BEV_SCHEDULED_TICK + 1u8
     decode_block_hook_event(buf).is_none()
 }
 

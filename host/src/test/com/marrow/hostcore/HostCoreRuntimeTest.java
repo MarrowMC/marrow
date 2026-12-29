@@ -6859,6 +6859,7 @@ public final class HostCoreRuntimeTest {
                 check(br.cancelled() && br.silent() && br.damage() == 2 && br.shrink() == 1, "BEV1 round-trip");
                 checkEq(14, HostCallCodec.BEV_OPEN_CHANGED, "BEV_OPEN_CHANGED == 14");
                 checkEq(15, HostCallCodec.BEV_MOB_DOOR, "BEV_MOB_DOOR == 15");
+                checkEq(16, HostCallCodec.BEV_SCHEDULED_TICK, "BEV_SCHEDULED_TICK == 16");
                 checkEq(0, HostCallCodec.OPEN_CAUSE_REDSTONE, "OPEN_CAUSE_REDSTONE == 0");
                 checkEq(1, HostCallCodec.OPEN_CAUSE_ENTITY, "OPEN_CAUSE_ENTITY == 1");
                 checkEq(2, HostCallCodec.OPEN_CAUSE_EXPLOSION, "OPEN_CAUSE_EXPLOSION == 2");
@@ -23503,6 +23504,10 @@ public final class HostCoreRuntimeTest {
         checkEq(964, ServerPolicyCodec.SYNC_OP_COMMAND_SEND_SUCCESS, "i4004: SYNC_OP_COMMAND_SEND_SUCCESS == 964");
         checkEq(965, ServerPolicyCodec.SYNC_OP_SYNTH_ACT_LATER, "i4013: SYNC_OP_SYNTH_ACT_LATER == 965");
         checkEq(966, ServerPolicyCodec.SYNC_OP_SYNTH_ACT_TAKE, "i4013: SYNC_OP_SYNTH_ACT_TAKE == 966");
+        checkEq(967, ServerPolicyCodec.SYNC_OP_SCHEDULE_BLOCK_TICK, "i4022: SYNC_OP_SCHEDULE_BLOCK_TICK == 967");
+        check(VersionPolicy.checkClotCompat("prev-1034.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x1E4AAC4972966FD2L, 0L, 5141, "0.3.25"),
+            HostAbi.MC_26_4_1, true).ok(), "i4022: prior 1034-op SDK_SCHEMA_HASH stays compatible");
         checkEq(1 << 21, WorldEventGate.EV_FLAG_SYNTHETIC, "i4013: EV_FLAG_SYNTHETIC == 1 << 21");
         check(VersionPolicy.checkClotCompat("prev-1032.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xDF7F229B016B7353L, 0L, 5141, "0.3.25"),

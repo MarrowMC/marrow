@@ -1530,6 +1530,7 @@ public final class HostCallCodec {
     public static final int BEV_START_SLEEP = 13;
     public static final int BEV_OPEN_CHANGED = 14;
     public static final int BEV_MOB_DOOR = 15;
+    public static final int BEV_SCHEDULED_TICK = 16;
     public static final int OPEN_CAUSE_REDSTONE = 0;
     public static final int OPEN_CAUSE_ENTITY = 1;
     public static final int OPEN_CAUSE_EXPLOSION = 2;

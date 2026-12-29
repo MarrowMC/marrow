@@ -1804,6 +1804,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_COMMAND_SEND_SUCCESS
         || op == SYNC_OP_SYNTH_ACT_LATER
         || op == SYNC_OP_SYNTH_ACT_TAKE
+        || op == SYNC_OP_SCHEDULE_BLOCK_TICK
         || op == SYNC_OP_ENCHANTMENT_DENY_PAIR
         || op == SYNC_OP_ENCHANTMENT_DENY
         || op == SYNC_OP_RECIPE_FILTER

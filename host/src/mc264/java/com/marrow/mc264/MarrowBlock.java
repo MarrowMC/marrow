@@ -2368,6 +2368,17 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
     }
 
     @Override
+    protected void tick(BlockState state, ServerLevel level, BlockPos pos, RandomSource random) {
+        if (runtime == null || !runtime.hasActiveBlockEvent()) return;
+        runtime.invokeBlockEvent(
+            HostCallCodec.BEV_SCHEDULED_TICK, 255, 0, 0, 0,
+            Mc264Adapter.dimensionId(level), pos.getX(), pos.getY(), pos.getZ(),
+            pos.getX(), pos.getY(), pos.getZ(),
+            this.defId, Block.getId(state), this.blockHash, 0L, 0L, 0, 0
+        );
+    }
+
+    @Override
     protected void randomTick(BlockState state, ServerLevel level, BlockPos pos, RandomSource random) {
         if (runtime == null || !extras.hasFlag(McntDefs.MBLX_RANDOM_TICKS)) return;
         runtime.invokeBlockEvent(

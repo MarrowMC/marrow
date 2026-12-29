@@ -897,6 +897,12 @@ public final class ServerPolicyCodec {
     public static final int SYNC_OP_SYNTH_ACT_LATER = 965;
     /** {@code WorldWrite.synthetic_player_act_take} (server-only, mutating; {@code 8 B} ticket -> {@code 28..=668 B} result). */
     public static final int SYNC_OP_SYNTH_ACT_TAKE = 966;
+    /** {@code WorldWrite.schedule_block_tick} (server-only, mutating; {@code 20 B} req -> {@code 1 B} bool). */
+    public static final int SYNC_OP_SCHEDULE_BLOCK_TICK = 967;
+    /** Request byte size for {@link #SYNC_OP_SCHEDULE_BLOCK_TICK}. */
+    public static final int SCHEDULE_BLOCK_TICK_REQ_BYTES = 20;
+    /** Maximum delay in server ticks accepted by {@link #SYNC_OP_SCHEDULE_BLOCK_TICK} (24 h at 20 TPS). */
+    public static final int SCHEDULE_BLOCK_TICK_MAX_DELAY = 1_728_000;
 
     /**
      * Returns the worst-case number of {@code ItemEntity} spawns produced by vanilla

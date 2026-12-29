@@ -10217,6 +10217,20 @@ pub shareable service WorldWrite {
     /// `DROP_CONTAINER_MAX_ENTITIES` (`256`) with `accepted == 0` and zero entities spawned.
     /// Test offline with `sim_set_drop_container_refusal` and `sim_container_drops_len`.
     fn drop_container_stack(dim: i32, x: i32, y: i32, z: i32, stack: StackHandle) -> DropResult
+    /// Schedules one chunk-saved vanilla block tick (`ServerLevel.scheduleTick`) for the mod block
+    /// at `(dim, x, y, z)` after `delay_ticks` (`1..=SCHEDULE_BLOCK_TICK_MAX_DELAY`, up to 24 hours
+    /// at 20 TPS). When due while the chunk ticks and the same block is still present, `.BlockEvent`
+    /// fires with `BEV_SCHEDULED_TICK` (`16`).
+    ///
+    /// Supports `MarrowBlock` (including waterlogged, bonemealable, and beacon-beam variants) and
+    /// mod fluid blocks (`MarrowLiquidBlock`). Returns `false` without loading chunks when
+    /// `delay_ticks` is `0` or above `SCHEDULE_BLOCK_TICK_MAX_DELAY`, the dimension or chunk is not
+    /// loaded, the position is outside valid build bounds, the block is vanilla or an
+    /// `add_block_with_base` block (whose vanilla superclass owns `Block.tick`), a tick is already
+    /// scheduled for that position and block (`hasScheduledTick`), or the call runs during chunk
+    /// generation or outside a live server hook. Test offline with `sim_scheduled_block_ticks`,
+    /// `sim_take_due_block_ticks`, and `sim_clear_scheduled_block_ticks`. Server-only.
+    fn schedule_block_tick(dim: i32, x: i32, y: i32, z: i32, delay_ticks: u32) -> bool
     /// Server-only (active `CommandExec` callback only): parses `component_json` (`1..=16384` UTF-8
     /// bytes, same strict component rules as `chat_message_set`: allows `text`/`translatable`/`keybind`
     /// and `hover_event`, rejects `click_event`, `nbt`/`selector`/`score`/`object`, and NUL) and

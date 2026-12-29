@@ -14892,6 +14892,12 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         decode_drop_container_stack_resp(resp[0u64..n])
     }
+    fn schedule_block_tick(dim: i32, x: i32, y: i32, z: i32, delay_ticks: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        let req: [u8; 20] = [0u8; 20]
+        if !encode_schedule_block_tick_req(mut req, dim, x, y, z, delay_ticks) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SCHEDULE_BLOCK_TICK, req)
+    }
     fn command_send_success(component_json: str, broadcast_to_admins: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !command_send_success_json_valid(component_json) {
             return false

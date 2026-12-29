@@ -14395,6 +14395,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_drop_container_stack_locked(mut st, dim, x, y, z, stack)
         })
     }
+    fn schedule_block_tick(dim: i32, x: i32, y: i32, z: i32, delay_ticks: u32) -> bool {
+        if delay_ticks == 0u32 || delay_ticks > SCHEDULE_BLOCK_TICK_MAX_DELAY { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
+                return false
+            }
+            sim_schedule_block_tick_locked(mut st, dim, x, y, z, delay_ticks)
+        })
+    }
     fn command_send_success(component_json: str, broadcast_to_admins: bool) -> bool {
         if !command_send_success_json_valid(component_json) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

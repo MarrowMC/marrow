@@ -407,6 +407,69 @@ public final class Mc264ServerPolicy {
         return writeDropContainerResp(out, ServerPolicyCodec.DROP_OK, amount);
     }
 
+    /** Returns {@code true} when {@code delay} (unsigned 32-bit wire value) is in {@code 1..=SCHEDULE_BLOCK_TICK_MAX_DELAY}. */
+    static boolean isValidScheduleBlockTickDelay(int delay) {
+        return delay >= 1 && delay <= ServerPolicyCodec.SCHEDULE_BLOCK_TICK_MAX_DELAY;
+    }
+
+    /**
+     * Returns {@code true} for mod blocks that emit {@link HostCallCodec#BEV_SCHEDULED_TICK} from
+     * {@code Block.tick}: {@link MarrowBlock} (including its sealed variants) and
+     * {@link Mc264Fluids.MarrowLiquidBlock}. Excludes vanilla blocks and {@code add_block_with_base}
+     * subclasses whose vanilla superclass owns {@code Block.tick}.
+     */
+    static boolean isSchedulableModBlock(net.minecraft.world.level.block.Block block) {
+        return block instanceof MarrowBlock || block instanceof Mc264Fluids.MarrowLiquidBlock;
+    }
+
+    /** Server-only, mutating handler for {@link ServerPolicyCodec#SYNC_OP_SCHEDULE_BLOCK_TICK}. */
+    static int hcScheduleBlockTick(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.SCHEDULE_BLOCK_TICK_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        out[0] = 0;
+        int dim = HostCallCodec.getLe32(in, 0);
+        int x = HostCallCodec.getLe32(in, 4);
+        int y = HostCallCodec.getLe32(in, 8);
+        int z = HostCallCodec.getLe32(in, 12);
+        int delay = HostCallCodec.getLe32(in, 16);
+        if (!isValidScheduleBlockTickDelay(delay)) {
+            return 1;
+        }
+        if (ad == null || ad.isServerStoppingOrStopped() || Mc264StagedChunkGen.isInChunkGen(ad)) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return 1;
+        }
+        ServerLevel lvl = ad.levelForDim(dim);
+        if (lvl == null) {
+            return 1;
+        }
+        net.minecraft.core.BlockPos pos = new net.minecraft.core.BlockPos(x, y, z);
+        if (!lvl.isInValidBounds(pos)) {
+            return 1;
+        }
+        net.minecraft.world.level.chunk.LevelChunk chunk = lvl.getChunkSource().getChunkNow(x >> 4, z >> 4);
+        if (chunk == null) {
+            return 1;
+        }
+        net.minecraft.world.level.block.Block block = chunk.getBlockState(pos).getBlock();
+        if (!isSchedulableModBlock(block)) {
+            return 1;
+        }
+        if (lvl.getBlockTicks().hasScheduledTick(pos, block)) {
+            return 1;
+        }
+        lvl.scheduleTick(pos, block, delay);
+        out[0] = 1;
+        return 1;
+    }
+
     private static final Object MAP_CREATE_LOCK = new Object();
     private static int mapCreateTick = Integer.MIN_VALUE;
     private static int mapCreateCountInTick;
@@ -842,6 +905,8 @@ public final class Mc264ServerPolicy {
                 Mc264FakePlayer.hcSyntheticPlayerActLater(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SYNTH_ACT_TAKE ->
                 Mc264FakePlayer.hcSyntheticPlayerActTake(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SCHEDULE_BLOCK_TICK ->
+                hcScheduleBlockTick(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR ->
                 Mc264EnchantRules.hcEnchantmentDenyPair(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY ->

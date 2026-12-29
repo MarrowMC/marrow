@@ -3974,3 +3974,52 @@ test "issue_4000_breaking_overlays_simhost_and_codec" {
         assert WorldRead.breaking_overlays(mut out4) == .Some(BreakOverlayCount { written: 0u32, total: 0u32, truncated: false })
     }
 }
+
+test "issue_4022_schedule_block_tick_and_bev_scheduled_tick" {
+    assert OP_WW_SCHEDULE_BLOCK_TICK == 0x01080Cu32
+    assert BEV_SCHEDULED_TICK == 16u8
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+
+    let req: [u8; 20] = [0u8; 20]
+    assert !encode_schedule_block_tick_req(mut req, 0i32, 1i32, 64i32, -2i32, 0u32)
+    assert !encode_schedule_block_tick_req(mut req, 0i32, 1i32, 64i32, -2i32, SCHEDULE_BLOCK_TICK_MAX_DELAY + 1u32)
+    assert encode_schedule_block_tick_req(mut req, -1i32, 10i32, 64i32, -20i32, 20u32)
+    let .Some((dd, dx, dy, dz, dly)) = decode_schedule_block_tick_req(req) else { assert false; return }
+    assert dd == -1i32 && dx == 10i32 && dy == 64i32 && dz == -20i32 && dly == 20u32
+    assert decode_schedule_block_tick_req(req[0u64..19u64]).is_none()
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    provide { SimHost(s) } {
+        // Air and unloaded dimension fail closed.
+        assert !WorldWrite.schedule_block_tick(0i32, 2i32, 64i32, 3i32, 10u32)
+        assert !WorldWrite.schedule_block_tick(99i32, 2i32, 64i32, 3i32, 10u32)
+
+        WorldWrite.set_block(0i32, 2i32, 64i32, 3i32, 500u32)
+        WorldWrite.set_block(0i32, 4i32, 64i32, 3i32, 501u32)
+        assert !WorldWrite.schedule_block_tick(0i32, 2i32, 64i32, 3i32, 0u32)
+        assert !WorldWrite.schedule_block_tick(0i32, 2i32, 64i32, 3i32, SCHEDULE_BLOCK_TICK_MAX_DELAY + 1u32)
+        assert WorldWrite.schedule_block_tick(0i32, 2i32, 64i32, 3i32, 10u32)
+        // Duplicate pending tick at same position and state is rejected.
+        assert !WorldWrite.schedule_block_tick(0i32, 2i32, 64i32, 3i32, 5u32)
+        assert WorldWrite.schedule_block_tick(0i32, 4i32, 64i32, 3i32, 10u32)
+        // Replace second block before due tick: vanilla drops it.
+        WorldWrite.set_block(0i32, 4i32, 64i32, 3i32, 502u32)
+
+        // Client domain rejected.
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert !WorldWrite.schedule_block_tick(0i32, 4i32, 64i32, 3i32, 5u32)
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+    }
+    assert sim_scheduled_block_ticks(s).len() == 2u64
+    assert sim_take_due_block_ticks(s, 9u64).len() == 0u64
+    let due: Vec<SimScheduledBlockTick> = sim_take_due_block_ticks(s, 10u64)
+    assert due.len() == 1u64 && due[0u64].x == 2i32 && due[0u64].state_id == 500u32 && due[0u64].delay_ticks == 10u32
+    assert sim_scheduled_block_ticks(s).len() == 0u64
+    provide { SimHost(s) } {
+        // Re-scheduling after the tick fired succeeds.
+        assert WorldWrite.schedule_block_tick(0i32, 2i32, 64i32, 3i32, SCHEDULE_BLOCK_TICK_MAX_DELAY)
+    }
+    sim_clear_scheduled_block_ticks(s)
+    assert sim_scheduled_block_ticks(s).len() == 0u64
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

@@ -733,6 +733,47 @@ public final class Mc264PillarOPr1Test {
             checkEq(0, out1[0], "i4004: null ad -> false");
             check(!Mc264Brigadier.pushExecSource(null) && Mc264Brigadier.currentExecSource() == null, "i4004: null source ignored");
 
+            // #4022: SYNC_OP_SCHEDULE_BLOCK_TICK framing, delay bounds, null adapter, and tick overrides.
+            int opSbt = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_SCHEDULE_BLOCK_TICK;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opSbt, new byte[19], 19, out1, 1), "i4022: short req");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opSbt, new byte[21], 21, out1, 1), "i4022: long req");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, opSbt, new byte[20], 20, out1, 0), "i4022: small out");
+            byte[] sbtReq = new byte[20];
+            HostCallCodec.putLe32(sbtReq, 16, 20);
+            out1[0] = 9;
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, opSbt, sbtReq, 20, out1, 1), "i4022: null ad rc=1");
+            checkEq(0, out1[0], "i4022: null ad -> false");
+            check(!Mc264ServerPolicy.isValidScheduleBlockTickDelay(0), "i4022: delay 0 invalid");
+            check(!Mc264ServerPolicy.isValidScheduleBlockTickDelay(-1), "i4022: delay u32::MAX invalid");
+            check(Mc264ServerPolicy.isValidScheduleBlockTickDelay(1), "i4022: delay 1 valid");
+            check(Mc264ServerPolicy.isValidScheduleBlockTickDelay(com.marrow.hostcore.ServerPolicyCodec.SCHEDULE_BLOCK_TICK_MAX_DELAY),
+                "i4022: max delay valid");
+            check(!Mc264ServerPolicy.isValidScheduleBlockTickDelay(com.marrow.hostcore.ServerPolicyCodec.SCHEDULE_BLOCK_TICK_MAX_DELAY + 1),
+                "i4022: max+1 delay invalid");
+            check(!Mc264ServerPolicy.isSchedulableModBlock(null), "i4022: null block not schedulable");
+            if (hasBootstrapRuntimeDeps()) {
+                try {
+                    var mbTick = MarrowBlock.class.getDeclaredMethod(
+                        "tick",
+                        net.minecraft.world.level.block.state.BlockState.class,
+                        net.minecraft.server.level.ServerLevel.class,
+                        net.minecraft.core.BlockPos.class,
+                        net.minecraft.util.RandomSource.class);
+                    var mlbTick = Mc264Fluids.MarrowLiquidBlock.class.getDeclaredMethod(
+                        "tick",
+                        net.minecraft.world.level.block.state.BlockState.class,
+                        net.minecraft.server.level.ServerLevel.class,
+                        net.minecraft.core.BlockPos.class,
+                        net.minecraft.util.RandomSource.class);
+                    check(mbTick != null && mlbTick != null, "i4022: MarrowBlock and MarrowLiquidBlock override tick");
+                } catch (NoSuchMethodException ex) {
+                    check(false, "i4022: missing tick override: " + ex);
+                }
+            }
+
             // #4000: Mc264ClientText.encodeBreakingOverlays sorting, stage filter, truncation, and probe.
             {
                 var map = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.SortedSet<net.minecraft.server.level.BlockDestructionProgress>>();

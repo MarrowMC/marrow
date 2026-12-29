@@ -140,6 +140,8 @@ pub const SYNC_OP_DIMENSION_IS_DAY: u32 = 962u32
 pub const SYNC_OP_DROP_CONTAINER_STACK: u32 = 963u32
 /// `CFG_HOST_SYNC_CALL` opcode for server-only, mutating `WorldWrite.command_send_success`.
 pub const SYNC_OP_COMMAND_SEND_SUCCESS: u32 = 964u32
+/// `CFG_HOST_SYNC_CALL` opcode for server-only, mutating `WorldWrite.schedule_block_tick`.
+pub const SYNC_OP_SCHEDULE_BLOCK_TICK: u32 = 967u32
 /// Host sync opcode: server-only, read-only `WorldRead.command_arg_entities`.
 pub const SYNC_OP_COMMAND_ARG_ENTITIES: u32 = 944u32
 /// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).
@@ -3029,6 +3031,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_CONTAINER_UNPACK_LOOT
         || op == marrow.OP_WW_DROP_CONTAINER_STACK
         || op == marrow.OP_WW_COMMAND_SEND_SUCCESS
+        || op == marrow.OP_WW_SCHEDULE_BLOCK_TICK
         || op == marrow.OP_WW_PLAYER_SET_WEAR_SCALE
         || op == marrow.OP_WW_SET_BOAT_FRICTION
         || op == marrow.OP_WW_SET_MINECART_MAX_SPEED
@@ -4701,6 +4704,20 @@ pub fn rt_dispatch_ww_block_policy_raw(
         let ok: bool = rtw_waypoint_set(mut b_sl[0u64], mod_slot, pid, key, pos, color, style_h)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
+    if op == marrow.OP_WW_SCHEDULE_BLOCK_TICK {
+        if b_sl[0u64].mod_cfg.remote_session || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook) {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_ptr == 0u64 || il != marrow.SCHEDULE_BLOCK_TICK_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 20] = [0u8; 20]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some((dim, x, y, z, delay_ticks)) = marrow.decode_schedule_block_tick_req(req) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_schedule_block_tick(mut b_sl[0u64], dim, x, y, z, delay_ticks)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
     if op == marrow.OP_WW_COMMAND_SEND_SUCCESS {
         if b_sl[0u64].mod_cfg.remote_session || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook) {
             return abi_vtable.SVC_ERR_DENIED
@@ -5335,4 +5352,25 @@ pub fn rtw_command_send_success(
     let i: u64 = 0u64
     while i < raw.len() { hreq[1u64 + i] = raw[i]; i += 1u64 }
     rt_host_sync_call_mut(b, SYNC_OP_COMMAND_SEND_SUCCESS, hreq.view_of(), mut out) == 1i32 && out[0u64] == 1u8
+}
+
+/// Runtime implementation of server-only, mutating `WorldWrite.schedule_block_tick`.
+pub fn rtw_schedule_block_tick(
+    mut b: HostBridge,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    delay_ticks: u32,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session { return false }
+    let req: [u8; 20] = [0u8; 20]
+    if !marrow.encode_schedule_block_tick_req(mut req, dim, x, y, z, delay_ticks) { return false }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        return marrow.sim_schedule_block_tick_locked(mut b.sim, dim, x, y, z, delay_ticks)
+    }
+    if !rt_host_sync_mut_allowed(b) { return false }
+    let out: [u8; 1] = [0u8; 1]
+    rt_host_sync_call_mut(b, SYNC_OP_SCHEDULE_BLOCK_TICK, req, mut out) == 1i32 && out[0u64] == 1u8
 }

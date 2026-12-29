@@ -467,6 +467,20 @@ public final class Mc264Fluids {
         }
 
         @Override
+        protected void tick(BlockState state, ServerLevel level, BlockPos pos, net.minecraft.util.RandomSource random) {
+            super.tick(state, level, pos, random);
+            if (runtime == null || !runtime.hasActiveBlockEvent()) return;
+            BlockState cur = level.getBlockState(pos);
+            if (!cur.is(this)) return;
+            runtime.invokeBlockEvent(
+                HostCallCodec.BEV_SCHEDULED_TICK, 255, 0, 0, 0,
+                Mc264Adapter.dimensionId(level), pos.getX(), pos.getY(), pos.getZ(),
+                pos.getX(), pos.getY(), pos.getZ(),
+                this.fluidDefId, Block.getId(cur), this.blockHash, 0L, 0L, 0, 0
+            );
+        }
+
+        @Override
         protected void entityInside(
             BlockState state, Level level, BlockPos pos, Entity entity,
             InsideBlockEffectApplier applier, boolean intersects
