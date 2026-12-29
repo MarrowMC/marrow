@@ -6253,3 +6253,93 @@ test "issue_3636_mrhi_drain_head_cursor_compaction_and_retired_exclusion" {
         assert b.mrhi_uploads.is_empty() && b.mrhi_uploads_head == 0u64
     }
 }
+
+test "issue_3736_v32_pass_groups_indexed_tex_binds_order_and_fallbacks" {
+    let ids: Map<u32, u32> = Map.new<u32, u32>()
+    let mflags: Map<u32, u32> = Map.new<u32, u32>()
+    let tflags: Map<u32, u32> = Map.new<u32, u32>()
+    let ready: Set<u32> = Set.new<u32>()
+    let _ = ready.insert(rhi.MRHI_NS_TEXTURE | 1u32)
+    let _ = ready.insert(rhi.MRHI_NS_TEXTURE | 2u32)
+    // tex_id 3 is intentionally NOT ready.
+
+    let k: u32 = 1u32
+    while k <= 256u32 {
+        let _ = ids.insert(k, 6u32)
+        k += 1u32
+    }
+    // 64 translucent draws alternating mesh 1 (tex 1), mesh 2 (tex 2), mesh 3 (unready tex 3 -> skipped),
+    // and mesh 4 (unbound -> MRHI_HANDLE_TEX_WHITE).
+    let draws: Vec<marrow.MeshDrawCall> = Vec.new<marrow.MeshDrawCall>()
+    let inst: marrow.MeshInstance = mrhi_test_unit_instance()
+    inst.meta[2u64] = 112u16 // translucent alpha
+    let di: u32 = 0u32
+    while di < 64u32 {
+        let mid: u32 = 1u32 + (di % 4u32)
+        draws.push(marrow.MeshDrawCall { mesh_id: mid, instances: Vec.filled<marrow.MeshInstance>(1u64, inst) })
+        di += 1u32
+    }
+
+    // Forward bindings (with a leading tex_id=0 and a trailing duplicate for mesh 1: first nonzero wins).
+    let fwd: Vec<marrow.MeshTexBind> = Vec.new<marrow.MeshTexBind>()
+    fwd.push(marrow.MeshTexBind { mesh_id: 1u32, tex_id: 0u32 })
+    fwd.push(marrow.MeshTexBind { mesh_id: 1u32, tex_id: 1u32 })
+    fwd.push(marrow.MeshTexBind { mesh_id: 1u32, tex_id: 2u32 })
+    fwd.push(marrow.MeshTexBind { mesh_id: 2u32, tex_id: 2u32 })
+    fwd.push(marrow.MeshTexBind { mesh_id: 3u32, tex_id: 3u32 })
+    let bi: u32 = 5u32
+    while bi <= 256u32 {
+        fwd.push(marrow.MeshTexBind { mesh_id: bi, tex_id: 1u32 })
+        bi += 1u32
+    }
+
+    // Reversed distractor order (visible meshes 1, 2, 3 placed at the very end).
+    let rev: Vec<marrow.MeshTexBind> = Vec.new<marrow.MeshTexBind>()
+    let ri: u32 = 256u32
+    while ri >= 5u32 {
+        rev.push(marrow.MeshTexBind { mesh_id: ri, tex_id: 1u32 })
+        ri -= 1u32
+    }
+    rev.push(marrow.MeshTexBind { mesh_id: 3u32, tex_id: 3u32 })
+    rev.push(marrow.MeshTexBind { mesh_id: 2u32, tex_id: 2u32 })
+    rev.push(marrow.MeshTexBind { mesh_id: 1u32, tex_id: 0u32 })
+    rev.push(marrow.MeshTexBind { mesh_id: 1u32, tex_id: 1u32 })
+    rev.push(marrow.MeshTexBind { mesh_id: 1u32, tex_id: 2u32 })
+
+    let scratch: MrhiWorldScratch = MrhiWorldScratch.new()
+    // Non-matching passes (0 and 1) do not even build tex_bind_slots.
+    mrhi_v32_build_pass_groups(0u32, draws.view_of(), ids, mflags, rev.view_of(), tflags, ready, mut scratch)
+    assert scratch.groups.is_empty() && scratch.tex_bind_slots.is_empty()
+    mrhi_v32_build_pass_groups(1u32, draws.view_of(), ids, mflags, rev.view_of(), tflags, ready, mut scratch)
+    assert scratch.groups.is_empty() && scratch.tex_bind_slots.is_empty()
+
+    // Pass 2 (translucent): 48 groups (mesh 3 skipped on every 4th draw), exact painter's order.
+    mrhi_v32_build_pass_groups(2u32, draws.view_of(), ids, mflags, fwd.view_of(), tflags, ready, mut scratch)
+    assert scratch.groups.len() == 48u64 && scratch.tex_bind_touched.is_empty()
+    let slots_cap: u64 = scratch.tex_bind_slots.len()
+    assert slots_cap >= 512u64
+
+    let scratch_rev: MrhiWorldScratch = MrhiWorldScratch.new()
+    mrhi_v32_build_pass_groups(2u32, draws.view_of(), ids, mflags, rev.view_of(), tflags, ready, mut scratch_rev)
+    assert scratch_rev.groups.len() == 48u64 && scratch_rev.tex_bind_touched.is_empty()
+
+    let gi: u64 = 0u64
+    while gi < 48u64 {
+        let gf: MrhiV32Group = scratch.groups[gi]
+        let gr: MrhiV32Group = scratch_rev.groups[gi]
+        assert gf.mesh_id == gr.mesh_id && gf.head == gr.head && gf.tex_h == gr.tex_h
+        let rem: u64 = gi % 3u64
+        if rem == 0u64 {
+            assert gf.mesh_id == 1u32 && gf.tex_h == (rhi.MRHI_NS_TEXTURE | 1u32).to_u64()
+        } else if rem == 1u64 {
+            assert gf.mesh_id == 2u32 && gf.tex_h == (rhi.MRHI_NS_TEXTURE | 2u32).to_u64()
+        } else {
+            assert gf.mesh_id == 4u32 && gf.tex_h == rhi.MRHI_HANDLE_TEX_WHITE
+        }
+        gi += 1u64
+    }
+
+    // Reusing scratch with reversed bindings keeps the same slot table size (no stale entries, no regrowth).
+    mrhi_v32_build_pass_groups(2u32, draws.view_of(), ids, mflags, rev.view_of(), tflags, ready, mut scratch)
+    assert scratch.groups.len() == 48u64 && scratch.tex_bind_slots.len() == slots_cap && scratch.tex_bind_touched.is_empty()
+}

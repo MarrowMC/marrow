@@ -1817,6 +1817,8 @@ pub struct MrhiWorldScratch {
     priv call_next: Vec<u32>,
     priv hash_slots: Vec<u32>,
     priv hash_touched: Vec<u32>,
+    priv tex_bind_slots: Vec<u32>,
+    priv tex_bind_touched: Vec<u32>,
     priv decal_verts: Vec<u8>,
     priv ibo_bytes: Vec<u8>,
     priv draw_v_offs: Vec<u64>,
@@ -1834,6 +1836,8 @@ pub fn MrhiWorldScratch.new() -> MrhiWorldScratch {
         call_next: Vec.new<u32>(),
         hash_slots: Vec.new<u32>(),
         hash_touched: Vec.new<u32>(),
+        tex_bind_slots: Vec.new<u32>(),
+        tex_bind_touched: Vec.new<u32>(),
         decal_verts: Vec.new<u8>(),
         ibo_bytes: Vec.new<u8>(),
         draw_v_offs: Vec.new<u64>(),
@@ -2374,6 +2378,89 @@ priv fn mrhi_v32_clear_hash(mut scratch: MrhiWorldScratch) {
     scratch.hash_touched.clear()
 }
 
+priv const MRHI_V32_TEX_HASH_MIN_BINDS: u64 = 16u64
+priv const MRHI_V32_TEX_HASH_MIN_CALLS: u64 = 8u64
+
+@budget(max_heap_allocs: 0)
+priv fn mrhi_v32_clear_tex_hash(mut scratch: MrhiWorldScratch) {
+    let ti: u64 = 0u64
+    while ti < scratch.tex_bind_touched.len() {
+        let sl: u64 = scratch.tex_bind_touched[ti].to_u64()
+        scratch.tex_bind_slots[sl] = 0u32
+        ti += 1u64
+    }
+    scratch.tex_bind_touched.clear()
+}
+
+priv fn mrhi_v32_build_tex_hash(binds: [marrow.MeshTexBind], mut scratch: MrhiWorldScratch) {
+    let b_len: u64 = std.num.min(binds.len(), (std.u32.MAX - 1u32).to_u64())
+    let min_slots: u64 = std.u64.saturating_mul(b_len, 2u64)
+    let want_slots: u64 = 16u64
+    while want_slots < min_slots && want_slots < 0x4000_0000u64 {
+        want_slots = want_slots * 2u64
+    }
+    if scratch.tex_bind_slots.len() < want_slots {
+        scratch.tex_bind_slots = Vec.filled<u32>(want_slots, 0u32)
+        scratch.tex_bind_touched.clear()
+    } else {
+        mrhi_v32_clear_tex_hash(mut scratch)
+    }
+    let tmask: u64 = scratch.tex_bind_slots.len() - 1u64
+    let bi: u64 = 0u64
+    while bi < b_len {
+        if binds[bi].tex_id != 0u32 {
+            let bmid: u32 = binds[bi].mesh_id
+            let slot: u64 = mrhi_hash_mesh_id(bmid) & tmask
+            let dup: bool = false
+            while scratch.tex_bind_slots[slot] != 0u32 {
+                let prev: u64 = (scratch.tex_bind_slots[slot] - 1u32).to_u64()
+                if binds[prev].mesh_id == bmid {
+                    dup = true
+                    break
+                }
+                slot = (slot + 1u64) & tmask
+            }
+            if !dup {
+                scratch.tex_bind_slots[slot] = (bi + 1u64).to_u32()
+                scratch.tex_bind_touched.push(slot.to_u32())
+            }
+        }
+        bi += 1u64
+    }
+}
+
+priv fn mrhi_v32_find_mesh_tex(
+    binds: [marrow.MeshTexBind],
+    mesh_id: u32,
+    ready_textures: Set<u32>,
+    use_tex_hash: bool,
+    mut tex_hash_built: bool,
+    mut scratch: MrhiWorldScratch,
+) -> Option<(u32, u64)> {
+    if !use_tex_hash {
+        return mrhi_find_mesh_tex(binds, mesh_id, ready_textures)
+    }
+    if !tex_hash_built {
+        mrhi_v32_build_tex_hash(binds, mut scratch)
+        tex_hash_built = true
+    }
+    let tmask: u64 = scratch.tex_bind_slots.len() - 1u64
+    let slot: u64 = mrhi_hash_mesh_id(mesh_id) & tmask
+    let raw_t: u32 = 0u32
+    while scratch.tex_bind_slots[slot] != 0u32 {
+        let idx: u64 = (scratch.tex_bind_slots[slot] - 1u32).to_u64()
+        if binds[idx].mesh_id == mesh_id {
+            raw_t = binds[idx].tex_id
+            break
+        }
+        slot = (slot + 1u64) & tmask
+    }
+    match mrhi_resolve_tex_handle(raw_t, ready_textures) {
+        .Some(th) => .Some((raw_t, th)),
+        .None => .None,
+    }
+}
+
 // Builds per-pass `(mesh_id, tex_h)` draw groups as intrusive singly-linked lists over `mesh_draws`.
 // Opaque (0) and cutout (1) merge all calls sharing `(mesh_id, tex_h)` in first-seen order;
 // translucent (2) merges only consecutive calls so caller-submitted painter's order is preserved.
@@ -2407,6 +2494,8 @@ priv fn mrhi_v32_build_pass_groups(
         }
     }
     let mask: u64 = if coalesce_all { scratch.hash_slots.len() - 1u64 } else { 0u64 }
+    let use_tex_hash: bool = mesh_textures.len() >= MRHI_V32_TEX_HASH_MIN_BINDS && call_cap >= MRHI_V32_TEX_HASH_MIN_CALLS
+    let tex_hash_built: bool = false
     let mi: u64 = 0u64
     while mi < call_cap {
         if mesh_draws[mi].instances.len() > 0u64 {
@@ -2431,9 +2520,9 @@ priv fn mrhi_v32_build_pass_groups(
                         scratch.groups[found.to_u64()].tail = mi32
                     }
                 } else if mesh_indices.lookup(mid) is .Some(ic) && ic > 0u32 {
-                    if mrhi_find_mesh_tex(mesh_textures, mid, ready_textures) is .Some((raw_t, th)) {
-                        let mflags: u32 = mesh_flags.lookup(mid) ?? 0u32
-                        if mrhi_call_has_pass(mesh_draws[mi], mflags, pass) {
+                    let mflags: u32 = mesh_flags.lookup(mid) ?? 0u32
+                    if mrhi_call_has_pass(mesh_draws[mi], mflags, pass) {
+                        if mrhi_v32_find_mesh_tex(mesh_textures, mid, ready_textures, use_tex_hash, mut tex_hash_built, mut scratch) is .Some((raw_t, th)) {
                             let gi: u32 = scratch.groups.len().to_u32()
                             let mi32: u32 = mi.to_u32()
                             scratch.groups.push(MrhiV32Group {
@@ -2462,9 +2551,9 @@ priv fn mrhi_v32_build_pass_groups(
                         scratch.groups[glen - 1u64].tail = mi32
                     }
                 } else if mesh_indices.lookup(mid) is .Some(ic) && ic > 0u32 {
-                    if mrhi_find_mesh_tex(mesh_textures, mid, ready_textures) is .Some((raw_t, th)) {
-                        let mflags: u32 = mesh_flags.lookup(mid) ?? 0u32
-                        if mrhi_call_has_pass(mesh_draws[mi], mflags, pass) {
+                    let mflags: u32 = mesh_flags.lookup(mid) ?? 0u32
+                    if mrhi_call_has_pass(mesh_draws[mi], mflags, pass) {
+                        if mrhi_v32_find_mesh_tex(mesh_textures, mid, ready_textures, use_tex_hash, mut tex_hash_built, mut scratch) is .Some((raw_t, th)) {
                             let mi32: u32 = mi.to_u32()
                             scratch.groups.push(MrhiV32Group {
                                 mesh_id: mid,
@@ -2485,6 +2574,9 @@ priv fn mrhi_v32_build_pass_groups(
     }
     if coalesce_all {
         mrhi_v32_clear_hash(mut scratch)
+    }
+    if tex_hash_built {
+        mrhi_v32_clear_tex_hash(mut scratch)
     }
 }
 
