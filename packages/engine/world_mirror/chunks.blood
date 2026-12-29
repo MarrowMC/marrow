@@ -392,6 +392,8 @@ pub struct ChunkMirror {
     priv col_entries: Vec<ColumnEntry>
     /// Indices into `col_entries` by ascending `(dim, cx, cz)` (`0..col_count` active, `len == slot_cap`).
     priv col_order: Vec<u32>
+    /// Circular-buffer start index of the sorted `col_order` sequence (`0..col_order.len()`).
+    priv col_order_head: u64
     /// Number of currently loaded chunk columns.
     priv col_count: u64
     /// Intrusive per-column doubly-linked list previous pool slot (`len == slot_cap`).
@@ -478,6 +480,7 @@ priv fn chunk_mirror_alloc(initial_cap: u64, initial_pages: u64, max_cap: u64) -
         col_table: Vec.filled<u32>(table_cap, WM_NONE_U32),
         col_entries: Vec.filled<ColumnEntry>(initial_cap, empty_column_entry()),
         col_order: Vec.filled<u32>(initial_cap, WM_NONE_U32),
+        col_order_head: 0u64,
         col_count: 0u64,
         slot_col_prev: Vec.filled<u32>(initial_cap, WM_NONE_U32),
         slot_col_next: Vec.filled<u32>(initial_cap, WM_NONE_U32),
@@ -1497,7 +1500,7 @@ priv fn chunk_grow(mut cm: ChunkMirror) -> bool {
     extend_u16(mut cm.non_air_count, add, 0u16)
     extend_u32(mut cm.free_slots, add, 0u32)
     extend_col_entries(mut cm.col_entries, add)
-    extend_u32(mut cm.col_order, add, WM_NONE_U32)
+    col_order_grow(mut cm, add)
     extend_u32(mut cm.slot_col_prev, add, WM_NONE_U32)
     extend_u32(mut cm.slot_col_next, add, WM_NONE_U32)
     extend_i32(mut cm.slot_sy, add, 0i32)

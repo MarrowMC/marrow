@@ -314,3 +314,46 @@ test "issue_674_chunk_mirror_preserves_u32_states_across_tiers_and_mcs1" {
     assert wire.get_u32_le(sv, 40u64) == 65536u32
     assert wire.get_u32_le(sv, 44u64) == 131072u32
 }
+
+
+test "issue_2922_reverse_order_column_load_grow_and_front_unload" {
+    let cm: ChunkMirror = ChunkMirror.new()
+    let n: i32 = 1024i32
+    let x: i32 = n - 1i32
+    while x >= 0i32 {
+        assert load_section_empty(mut cm, 0i32, x, 4i32, 0i32, 15u8)
+        x -= 1i32
+    }
+    assert column_count(cm) == n.to_u64()
+    assert chunk_check_invariants(cm)
+    let page: [ColumnSummary; 16] = [column_summary_empty(); 16]
+    assert loaded_columns(cm, 0i32, 0u32, mut page) == 16u32
+    assert page[0u64].cx == 0i32 && page[15u64].cx == 15i32
+    assert loaded_columns(cm, 0i32, 1020u32, mut page) == 4u32
+    assert page[0u64].cx == 1020i32 && page[3u64].cx == 1023i32
+
+    // Unload in ascending X (front of sorted ring) and verify invariants mid-way and at empty.
+    let u: i32 = 0i32
+    while u < n {
+        assert wm_t_unload_col_zero_alloc(mut cm, 0i32, u, 0i32) is .Some(_)
+        if u == 511i32 {
+            assert chunk_check_invariants(cm)
+            assert loaded_columns(cm, 0i32, 0u32, mut page) == 16u32 && page[0u64].cx == 512i32
+        }
+        u += 1i32
+    }
+    assert column_count(cm) == 0u64 && cm.col_order_head == 0u64
+    assert chunk_check_invariants(cm)
+
+    // Interleaved front/middle/back inserts and clear.
+    assert load_section_empty(mut cm, 0i32, 10i32, 4i32, 0i32, 15u8)
+    assert load_section_empty(mut cm, 0i32, -5i32, 4i32, 0i32, 15u8)
+    assert load_section_empty(mut cm, 0i32, 3i32, 4i32, 0i32, 15u8)
+    assert load_section_empty(mut cm, 0i32, 20i32, 4i32, 0i32, 15u8)
+    assert chunk_check_invariants(cm)
+    assert loaded_columns(cm, 0i32, 0u32, mut page) == 4u32
+    assert page[0u64].cx == -5i32 && page[1u64].cx == 3i32 && page[2u64].cx == 10i32 && page[3u64].cx == 20i32
+    clear_all_chunks(mut cm)
+    assert column_count(cm) == 0u64 && cm.col_order_head == 0u64
+    assert chunk_check_invariants(cm)
+}

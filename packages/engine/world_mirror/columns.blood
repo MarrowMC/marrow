@@ -148,14 +148,101 @@ priv fn col_find_entry_idx(cm: ChunkMirror, dim: i32, cx: i32, cz: i32) -> u32 {
     }
 }
 
-/// Position in `col_order[0..col_count]` of the first column not below `(dim, cx, cz)`.
+@inline(always)
+@budget(max_heap_allocs: 0)
+priv fn col_order_slot(cm: ChunkMirror, k: u64) -> u64 {
+    let cap: u64 = cm.col_order.len()
+    let raw: u64 = cm.col_order_head + k
+    if raw >= cap { raw - cap } else { raw }
+}
+
+@inline(always)
+@budget(max_heap_allocs: 0)
+priv fn col_order_get(cm: ChunkMirror, k: u64) -> u32 {
+    cm.col_order[col_order_slot(cm, k)]
+}
+
+priv fn col_order_grow(mut cm: ChunkMirror, add: u64) {
+    if cm.col_order_head == 0u64 {
+        extend_u32(mut cm.col_order, add, WM_NONE_U32)
+        return
+    }
+    let old_cap: u64 = cm.col_order.len()
+    let next: Vec<u32> = Vec.filled<u32>(old_cap + add, WM_NONE_U32)
+    let k: u64 = 0u64
+    while k < cm.col_count {
+        next[k] = col_order_get(cm, k)
+        k += 1u64
+    }
+    cm.col_order = move next
+    cm.col_order_head = 0u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn col_order_insert(mut cm: ChunkMirror, at: u64, val: u32) {
+    let n: u64 = cm.col_count
+    let cap: u64 = cm.col_order.len()
+    if at <= n - at {
+        let new_head: u64 = if cm.col_order_head == 0u64 { cap - 1u64 } else { cm.col_order_head - 1u64 }
+        let k: u64 = 0u64
+        while k < at {
+            let dst: u64 = if new_head + k >= cap { new_head + k - cap } else { new_head + k }
+            cm.col_order[dst] = col_order_get(cm, k)
+            k += 1u64
+        }
+        let ins: u64 = if new_head + at >= cap { new_head + at - cap } else { new_head + at }
+        cm.col_order[ins] = val
+        cm.col_order_head = new_head
+    } else {
+        let k: u64 = n
+        while k > at {
+            let dst: u64 = col_order_slot(cm, k)
+            cm.col_order[dst] = col_order_get(cm, k - 1u64)
+            k -= 1u64
+        }
+        let ins: u64 = col_order_slot(cm, at)
+        cm.col_order[ins] = val
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn col_order_remove(mut cm: ChunkMirror, oi: u64, last: u64) {
+    let cap: u64 = cm.col_order.len()
+    if oi <= last - oi {
+        let k: u64 = oi
+        while k > 0u64 {
+            let dst: u64 = col_order_slot(cm, k)
+            cm.col_order[dst] = col_order_get(cm, k - 1u64)
+            k -= 1u64
+        }
+        cm.col_order[cm.col_order_head] = WM_NONE_U32
+        cm.col_order_head = if last == 0u64 {
+            0u64
+        } else if cm.col_order_head + 1u64 >= cap {
+            0u64
+        } else {
+            cm.col_order_head + 1u64
+        }
+    } else {
+        let k: u64 = oi
+        while k < last {
+            let dst: u64 = col_order_slot(cm, k)
+            cm.col_order[dst] = col_order_get(cm, k + 1u64)
+            k += 1u64
+        }
+        let tail: u64 = col_order_slot(cm, last)
+        cm.col_order[tail] = WM_NONE_U32
+    }
+}
+
+/// Position in logical `col_order[0..col_count]` of the first column not below `(dim, cx, cz)`.
 @budget(max_heap_allocs: 0)
 priv fn col_order_find(cm: ChunkMirror, dim: i32, cx: i32, cz: i32) -> u64 {
     let lo: u64 = 0u64
     let hi: u64 = cm.col_count
     while lo < hi {
         let mid: u64 = lo + (hi - lo) / 2u64
-        let e: ColumnEntry = cm.col_entries[cm.col_order[mid].to_u64()]
+        let e: ColumnEntry = cm.col_entries[col_order_get(cm, mid).to_u64()]
         if col_key_less(e.dim, e.cx, e.cz, dim, cx, cz) {
             lo = mid + 1u64
         } else {
@@ -180,12 +267,7 @@ priv fn col_link_slot(mut cm: ChunkMirror, dim: i32, cx: i32, sy: i32, cz: i32, 
     if ei == WM_NONE_U32 {
         let new_ei: u64 = cm.col_count
         let at: u64 = col_order_find(cm, dim, cx, cz)
-        let oi: u64 = new_ei
-        while oi > at {
-            cm.col_order[oi] = cm.col_order[oi - 1u64]
-            oi -= 1u64
-        }
-        cm.col_order[at] = new_ei.to_u32()
+        col_order_insert(mut cm, at, new_ei.to_u32())
         cm.col_entries[new_ei] = ColumnEntry {
             dim: dim,
             cx: cx,
@@ -267,17 +349,14 @@ priv fn col_unlink_slot(mut cm: ChunkMirror, dim: i32, cx: i32, cz: i32, slot: u
     if eu != last {
         let moved: ColumnEntry = cm.col_entries[last]
         let moved_oi: u64 = col_order_find(cm, moved.dim, moved.cx, moved.cz)
-        cm.col_order[moved_oi] = ei
+        let moved_slot: u64 = col_order_slot(cm, moved_oi)
+        cm.col_order[moved_slot] = ei
         cm.col_entries[eu] = moved
         if col_find_table_idx(cm, moved.dim, moved.cx, moved.cz) is .Some(mti) {
             cm.col_table[mti] = ei
         }
     }
-    while oi < last {
-        cm.col_order[oi] = cm.col_order[oi + 1u64]
-        oi += 1u64
-    }
-    cm.col_order[last] = WM_NONE_U32
+    col_order_remove(mut cm, oi, last)
     cm.col_entries[last] = empty_column_entry()
     cm.col_count = last
 }
@@ -310,10 +389,12 @@ priv fn col_clear_all(mut cm: ChunkMirror) {
     let ci: u64 = 0u64
     while ci < cm.col_count {
         cm.col_entries[ci] = empty_column_entry()
-        cm.col_order[ci] = WM_NONE_U32
+        let os: u64 = col_order_slot(cm, ci)
+        cm.col_order[os] = WM_NONE_U32
         ci += 1u64
     }
     cm.col_count = 0u64
+    cm.col_order_head = 0u64
     let s: u64 = 0u64
     while s < cm.allocated {
         cm.slot_col_prev[s] = WM_NONE_U32
@@ -327,7 +408,7 @@ priv fn col_check_invariants(cm: ChunkMirror) -> bool {
     if cm.col_table.len() != cm.table.len() || cm.col_entries.len() != cm.slot_cap || cm.col_order.len() != cm.slot_cap {
         return false
     }
-    if cm.col_count > cm.count || cm.col_count > cm.slot_cap {
+    if cm.col_count > cm.count || cm.col_count > cm.slot_cap || (cm.slot_cap > 0u64 && cm.col_order_head >= cm.slot_cap) {
         return false
     }
     let total_secs: u64 = 0u64
@@ -373,12 +454,13 @@ priv fn col_check_invariants(cm: ChunkMirror) -> bool {
     // Strictly ascending keys: every column stands in `col_order` exactly once.
     let oi: u64 = 0u64
     while oi < cm.col_count {
-        if cm.col_order[oi].to_u64() >= cm.col_count {
+        let cur_ei: u32 = col_order_get(cm, oi)
+        if cur_ei.to_u64() >= cm.col_count {
             return false
         }
         if oi > 0u64 {
-            let a: ColumnEntry = cm.col_entries[cm.col_order[oi - 1u64].to_u64()]
-            let b: ColumnEntry = cm.col_entries[cm.col_order[oi].to_u64()]
+            let a: ColumnEntry = cm.col_entries[col_order_get(cm, oi - 1u64).to_u64()]
+            let b: ColumnEntry = cm.col_entries[cur_ei.to_u64()]
             if !col_key_less(a.dim, a.cx, a.cz, b.dim, b.cx, b.cz) {
                 return false
             }
@@ -504,7 +586,7 @@ pub fn loaded_columns(cm: ChunkMirror, dim: i32, offset: u32, mut out: [ColumnSu
     let at: u64 = col_order_find(cm, dim, std.i32.MIN, std.i32.MIN) + offset.to_u64()
     let n: u64 = 0u64
     while n < out.len() && at + n < cm.col_count {
-        let e: ColumnEntry = cm.col_entries[cm.col_order[at + n].to_u64()]
+        let e: ColumnEntry = cm.col_entries[col_order_get(cm, at + n).to_u64()]
         if e.dim != dim {
             break
         }
