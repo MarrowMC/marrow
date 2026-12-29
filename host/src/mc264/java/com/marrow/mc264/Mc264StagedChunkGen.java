@@ -1012,8 +1012,9 @@ public final class Mc264StagedChunkGen {
         int kind = in[4] & 0xFF;
         int flags = in[5] & 0xFF;
         int count = (in[6] & 0xFF) | ((in[7] & 0xFF) << 8);
-        Heightmap.Types hmType = heightmapType(kind);
-        if (hmType == null || (flags & ~WorldGenCodec.GEN_SAMPLE_FLAGS_MASK) != 0
+        // Validate kind as an integer before touching Heightmap.Types so empty batches and
+        // null/off-thread levels do not eagerly trigger Heightmap.<clinit> (LogUtils).
+        if (kind > WorldGenCodec.GEN_HEIGHTMAP_MAX || (flags & ~WorldGenCodec.GEN_SAMPLE_FLAGS_MASK) != 0
             || count > WorldGenCodec.GEN_SAMPLE_MAX_COLUMNS
             || WorldGenCodec.GEN_SAMPLE_REQ_HDR_BYTES + count * 8 != inLen) {
             return -1;
@@ -1023,6 +1024,7 @@ public final class Mc264StagedChunkGen {
         if (out == null || outCap < needOut) return -1;
         ServerLevel lvl = resolveLevel(ad, dim);
         if (lvl == null) return 0;
+        Heightmap.Types hmType = heightmapType(kind);
         ServerChunkCache cs = lvl.getChunkSource();
         ChunkGenerator gen = cs.getGenerator();
         RandomState rs = cs.randomState();
@@ -1091,8 +1093,9 @@ public final class Mc264StagedChunkGen {
         int flags = in[5] & 0xFF;
         int count = (in[6] & 0xFF) | ((in[7] & 0xFF) << 8);
         long maxWorkNs = PlayerOpsCodec.le64(in, 8);
-        Heightmap.Types hmType = heightmapType(kind);
-        if (hmType == null || (flags & ~WorldGenCodec.GEN_SAMPLE_FLAGS_MASK) != 0
+        // Validate kind as an integer before touching Heightmap.Types so empty/zero-budget calls
+        // and null adapters or levels do not eagerly trigger Heightmap.<clinit> (LogUtils).
+        if (kind > WorldGenCodec.GEN_HEIGHTMAP_MAX || (flags & ~WorldGenCodec.GEN_SAMPLE_FLAGS_MASK) != 0
             || count > WorldGenCodec.GEN_SAMPLE_MAX_COLUMNS
             || WorldGenCodec.GEN_SAMPLE_BUDGETED_REQ_HDR_BYTES + count * 8 != inLen) {
             return -1;
@@ -1116,6 +1119,7 @@ public final class Mc264StagedChunkGen {
             WorldGenCodec.writeGenSampleBudgetedHeader(out, 0, WorldGenCodec.GEN_SAMPLE_STATUS_BUDGET_EXHAUSTED, 0L);
             return WorldGenCodec.GEN_SAMPLE_BUDGETED_RESP_HDR_BYTES;
         }
+        Heightmap.Types hmType = heightmapType(kind);
         long startNs = System.nanoTime();
         ServerChunkCache cs = lvl.getChunkSource();
         ChunkGenerator gen = cs.getGenerator();

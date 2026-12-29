@@ -681,7 +681,9 @@ public final class Mc264TooltipBridgeTest {
             runHideSidebarCharsChecks();
             runTabPingTextChecks();
             runScoreboardChecks(ct);
-            runIssue3737SidebarMirrorChecks();
+            if (hasBootstrapRuntimeDeps()) {
+                runIssue3737SidebarMirrorChecks();
+            }
             runClientOptionChecks(ct);
             runPlayerSkinChecks(ct);
             runTooltipHideComponentPureChecks();
