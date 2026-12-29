@@ -962,6 +962,8 @@ pub struct StagedModInfo {
     pub member_rel: str
     /// Full path to the staged mod directory on disk.
     pub staged_dir: str
+    /// Original on-disk mod source directory passed to staging (for diagnostic path remapping).
+    pub source_dir: str
 }
 
 /// Result of `stage_sdk_and_mods_workspace`.
@@ -1819,6 +1821,7 @@ priv fn stage_sdk_and_mods_workspace_impl(
             pkg_name: pm.pkg_name.clone()
             member_rel: move member_rel
             staged_dir: move dst_mod_dir
+            source_dir: pm.dir.clone()
         })
         mi += 1u64
     }
@@ -1857,6 +1860,338 @@ pub fn stage_sdk_and_mods_workspace_for_fuse(
     mod_dirs: Vec<str>,
 ) -> Result<StagedWorkspace, str> needs { std.sys.Fs } {
     stage_sdk_and_mods_workspace_impl(stage_dir, sdk_root, mod_dirs, true, true)
+}
+
+/// One staged-to-source path prefix rewrite rule for Blood compiler diagnostics (#2339).
+/// `prefix` always uses `/` separators and ends with `/`; matching accepts `/` or `\`
+/// at every separator position in the input text.
+priv struct StagedPathRule {
+    /// Canonical staged directory prefix with trailing `/` (for example `mods/tide_run/` or `<abs_stage>/mods/tide_run/`).
+    pub prefix: str
+    /// Replacement source directory using `/` separators (empty when `source_dir` is `"."`, otherwise ends with `/`).
+    pub repl_slash: str
+    /// Replacement source directory using `\` separators (empty when `source_dir` is `"."`, otherwise ends with `\`).
+    pub repl_bslash: str
+    /// True when `prefix` is an absolute path (allows ASCII case-insensitive match on Windows drive letter / path).
+    pub is_abs: bool
+}
+
+priv fn staged_norm_slashes(p: str, sep: u8) -> str {
+    let raw: [u8] = p
+    let n: u64 = raw.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = raw[i]
+        if c == '/' || c == '\\' {
+            out.push_byte(sep)
+        } else {
+            out.push_byte(c)
+        }
+        i += 1u64
+    }
+    bytes_to_str_lossy(out)
+}
+
+priv fn staged_strip_trailing_seps(p: str) -> str {
+    let raw: [u8] = p
+    let end: u64 = raw.len()
+    while end > 0u64 && (raw[end - 1u64] == '/' || raw[end - 1u64] == '\\') {
+        // Keep POSIX root "/" and Windows drive root "C:/" or "C:\".
+        if end == 1u64 {
+            break
+        }
+        if end == 3u64 && raw[1u64] == ':' {
+            break
+        }
+        end -= 1u64
+    }
+    if end == raw.len() { p.clone() } else { p[0u64..end].clone() }
+}
+
+priv fn staged_make_repl(source_dir: str, sep: u8) -> str {
+    let trimmed: str = staged_strip_trailing_seps(source_dir)
+    if trimmed.len() == 0u64 || trimmed == "." {
+        return ""
+    }
+    let norm: str = staged_norm_slashes(trimmed, sep)
+    let last: u8 = norm.byte(norm.len() - 1u64)
+    if last == sep {
+        norm
+    } else {
+        let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(norm.len() + 1u64)
+        b.push_str(norm)
+        b.push_byte(sep)
+        bytes_to_str_lossy(b)
+    }
+}
+
+priv fn staged_push_rule(
+    mut rules: Vec<StagedPathRule>,
+    raw_prefix: str,
+    repl_slash: str,
+    repl_bslash: str,
+    is_abs: bool,
+) {
+    let trimmed: str = staged_strip_trailing_seps(raw_prefix)
+    if trimmed.len() == 0u64 {
+        return
+    }
+    let norm: str = staged_norm_slashes(trimmed, '/')
+    let pref: str = if norm.byte(norm.len() - 1u64) == '/' {
+        norm
+    } else {
+        "${norm}/"
+    }
+    if !is_abs && pref == repl_slash {
+        return
+    }
+    let i: u64 = 0u64
+    while i < rules.len() {
+        if rules[i].prefix == pref && rules[i].is_abs == is_abs {
+            return
+        }
+        i += 1u64
+    }
+    rules.push(StagedPathRule {
+        prefix: move pref
+        repl_slash: repl_slash.clone()
+        repl_bslash: repl_bslash.clone()
+        is_abs: is_abs
+    })
+}
+
+priv fn staged_sort_rules_longest_first(mut rules: Vec<StagedPathRule>) {
+    let n: u64 = rules.len()
+    let i: u64 = 1u64
+    while i < n {
+        let j: u64 = i
+        while j > 0u64 && rules[j].prefix.len() > rules[j - 1u64].prefix.len() {
+            rules.swap(j - 1u64, j)
+            j -= 1u64
+        }
+        i += 1u64
+    }
+}
+
+/// Builds longest-prefix-first staged-to-source diagnostic path rewrite rules for `staged`.
+priv fn build_staged_path_rules(staged: StagedWorkspace) -> Vec<StagedPathRule> needs { std.sys.Fs } {
+    let rules: Vec<StagedPathRule> = Vec.with_capacity<StagedPathRule>(staged.mods.len() * 3u64)
+    let abs_stage: str = resolve_abs_path(staged.stage_dir)
+    let i: u64 = 0u64
+    while i < staged.mods.len() {
+        let m: StagedModInfo = staged.mods[i]
+        let rs: str = staged_make_repl(m.source_dir, '/')
+        let rb: str = staged_make_repl(m.source_dir, '\\')
+        let abs_mod: str = resolve_abs_path(m.staged_dir)
+        staged_push_rule(mut rules, abs_mod, rs, rb, true)
+        staged_push_rule(mut rules, pjoin(abs_stage, m.member_rel), rs, rb, true)
+        staged_push_rule(mut rules, m.staged_dir, rs, rb, true)
+        staged_push_rule(mut rules, m.member_rel, rs, rb, false)
+        i += 1u64
+    }
+    staged_sort_rules_longest_first(mut rules)
+    rules
+}
+
+priv fn staged_is_path_boundary_before(raw: [u8], pos: u64) -> bool {
+    if pos == 0u64 {
+        return true
+    }
+    let c: u8 = raw[pos - 1u64]
+    c == ' ' || c == 9u8 || c == 10u8 || c == 13u8
+        || c == '(' || c == '[' || c == '{'
+        || c == '"' || c == '\'' || c == '`'
+        || c == '<' || c == '=' || c == ',' || c == ';' || c == ':'
+}
+
+priv fn staged_ascii_lower(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32u8 } else { c }
+}
+
+priv fn staged_rule_matches_at(raw: [u8], pos: u64, rule: StagedPathRule) -> bool {
+    let pb: [u8] = rule.prefix
+    let plen: u64 = pb.len()
+    if plen == 0u64 || pos + plen > raw.len() {
+        return false
+    }
+    if !staged_is_path_boundary_before(raw, pos) {
+        return false
+    }
+    let fold_case: bool = rule.is_abs && is_win()
+    let k: u64 = 0u64
+    while k < plen {
+        let pc: u8 = pb[k]
+        let rc: u8 = raw[pos + k]
+        if pc == '/' {
+            if rc != '/' && rc != '\\' {
+                return false
+            }
+        } else if fold_case {
+            if staged_ascii_lower(rc) != staged_ascii_lower(pc) {
+                return false
+            }
+        } else if rc != pc {
+            return false
+        }
+        k += 1u64
+    }
+    true
+}
+
+/// Rewrites staged mod source path prefixes in plain-text Blood diagnostics back to their
+/// real on-disk mod source directories in a single pass (longest-prefix-first).
+/// Leaves generated (`fused_pack/`), SDK (`packages/`), symbol names, and unrelated paths untouched.
+priv fn rewrite_staged_diag_text(text: str, rules: [StagedPathRule]) -> str {
+    if rules.len() == 0u64 || text.len() == 0u64 {
+        return text.clone()
+    }
+    let raw: [u8] = text
+    let n: u64 = raw.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let changed: bool = false
+    let i: u64 = 0u64
+    while i < n {
+        let matched_idx: Option<u64> = .None
+        if staged_is_path_boundary_before(raw, i) {
+            let ri: u64 = 0u64
+            while ri < rules.len() {
+                if staged_rule_matches_at(raw, i, rules[ri]) {
+                    matched_idx = .Some(ri)
+                    break
+                }
+                ri += 1u64
+            }
+        }
+        match matched_idx {
+            .Some(ri) => {
+                if !changed {
+                    out = std.bytes.Bytes.with_capacity(n)
+                    if i > 0u64 {
+                        out.push_bytes(raw[0u64..i])
+                    }
+                    changed = true
+                }
+                let plen: u64 = rules[ri].prefix.len()
+                let tail_sep: u8 = raw[i + plen - 1u64]
+                if tail_sep == '\\' {
+                    out.push_str(rules[ri].repl_bslash)
+                } else {
+                    out.push_str(rules[ri].repl_slash)
+                }
+                i += plen
+            },
+            .None => {
+                if changed {
+                    out.push_byte(raw[i])
+                }
+                i += 1u64
+            },
+        }
+    }
+    if changed { bytes_to_str_lossy(out) } else { text.clone() }
+}
+
+priv fn rewrite_staged_diag_json_strings(raw: [u8], rules: [StagedPathRule]) -> str {
+    let n: u64 = raw.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        if raw[i] == '"' {
+            let j: u64 = i + 1u64
+            let found: bool = false
+            while j < n {
+                let c: u8 = raw[j]
+                if c == '\\' {
+                    j += 2u64
+                } else if c == '"' {
+                    found = true
+                    break
+                } else {
+                    j += 1u64
+                }
+            }
+            if found {
+                let end: u64 = j + 1u64
+                let lit: [u8] = raw[i..end]
+                let dec_opt: Option<str> = try {
+                    .Some(std.json.Cursor.new(lit).as_str()?)
+                } catch {
+                    std.json.Bad { .. } => .None,
+                }
+                match dec_opt {
+                    .Some(dec) => {
+                        let rw: str = rewrite_staged_diag_text(dec, rules)
+                        if rw == dec {
+                            out.push_bytes(lit)
+                        } else {
+                            json_push_str(mut out, rw)
+                        }
+                    },
+                    .None => out.push_bytes(lit),
+                }
+                i = end
+                continue
+            }
+        }
+        out.push_byte(raw[i])
+        i += 1u64
+    }
+    bytes_to_str_lossy(out)
+}
+
+/// Rewrites staged mod source path prefixes inside serialized JSON Blood diagnostics
+/// (such as `blood test --json` `refusals[].why`) by decoding each JSON string literal,
+/// rewriting it as plain text, and re-escaping only modified strings so JSON stays valid
+/// even with Windows `\\` paths or quotes.
+priv fn rewrite_staged_diag_json(json_text: str, rules: [StagedPathRule]) -> str {
+    if rules.len() == 0u64 || json_text.len() == 0u64 {
+        return json_text.clone()
+    }
+    let raw: [u8] = json_text
+    let n: u64 = raw.len()
+    let p: u64 = 0u64
+    while p < n && (raw[p] == ' ' || raw[p] == 9u8 || raw[p] == 10u8 || raw[p] == 13u8) {
+        p += 1u64
+    }
+    if p < n && (raw[p] == '{' || raw[p] == '[') {
+        return rewrite_staged_diag_json_strings(raw, rules)
+    }
+    // Mixed output (for example a plain-text note line followed by a JSON line): handle line by line.
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let pos: u64 = 0u64
+    while pos < n {
+        let nl: u64 = pos
+        while nl < n && raw[nl] != 10u8 {
+            nl += 1u64
+        }
+        let line_end: u64 = if nl < n { nl + 1u64 } else { n }
+        let line: [u8] = raw[pos..line_end]
+        let lp: u64 = 0u64
+        while lp < line.len() && (line[lp] == ' ' || line[lp] == 9u8 || line[lp] == 13u8) {
+            lp += 1u64
+        }
+        if lp < line.len() && (line[lp] == '{' || line[lp] == '[') {
+            out.push_str(rewrite_staged_diag_json_strings(line, rules))
+        } else {
+            out.push_str(rewrite_staged_diag_text(slice_to_str_lossy(line), rules))
+        }
+        pos = line_end
+    }
+    bytes_to_str_lossy(out)
+}
+
+priv fn rewrite_staged_cmd_result(res: CmdResult, rules: [StagedPathRule], stdout_is_json: bool) -> CmdResult {
+    if rules.len() == 0u64 {
+        return CmdResult { code: res.code, stdout: res.stdout.clone(), stderr: res.stderr.clone() }
+    }
+    let so: str = if stdout_is_json {
+        rewrite_staged_diag_json(res.stdout, rules)
+    } else {
+        rewrite_staged_diag_text(res.stdout, rules)
+    }
+    let se: str = rewrite_staged_diag_text(res.stderr, rules)
+    CmdResult { code: res.code, stdout: move so, stderr: move se }
 }
 
 priv fn compute_mod_dir_blake3_hex(mod_dir: str) -> str needs { std.sys.Fs } {
@@ -3709,4 +4044,81 @@ test "util_stage_skips_mod_assets_and_keeps_sources_and_subpackages" {
             .Err { .. } => assert false,
         }
     }
+}
+
+test "issue_2339_rewrite_staged_diag_paths_plain_json_multimod_and_windows" {
+    let rules: Vec<StagedPathRule> = Vec.new<StagedPathRule>()
+    // Single mod staged under mods/tide_run from custom dir "demo" (plus foo vs foo_bar for longest-prefix-first).
+    let r_demo_s: str = staged_make_repl("demo/", '/')
+    let r_demo_b: str = staged_make_repl("demo/", '\\')
+    staged_push_rule(mut rules, "/tmp/marrow-stage-1/mods/tide_run", r_demo_s, r_demo_b, true)
+    staged_push_rule(mut rules, "C:\\Temp\\stage\\mods\\tide_run", r_demo_s, r_demo_b, true)
+    staged_push_rule(mut rules, "mods/tide_run", r_demo_s, r_demo_b, false)
+
+    let r_foo_s: str = staged_make_repl("packs/foo-mod", '/')
+    let r_foo_b: str = staged_make_repl("packs/foo-mod", '\\')
+    let r_fb_s: str = staged_make_repl("packs/foo-bar-mod", '/')
+    let r_fb_b: str = staged_make_repl("packs/foo-bar-mod", '\\')
+    staged_push_rule(mut rules, "mods/foo", r_foo_s, r_foo_b, false)
+    staged_push_rule(mut rules, "mods/foo_bar", r_fb_s, r_fb_b, false)
+    staged_push_rule(mut rules, "/tmp/marrow-stage-1/mods/foo", r_foo_s, r_foo_b, true)
+    staged_push_rule(mut rules, "/tmp/marrow-stage-1/mods/foo_bar", r_fb_s, r_fb_b, true)
+    staged_sort_rules_longest_first(mut rules)
+
+    // Plain-text diagnostic: relative, POSIX abs, Windows abs, mixed slashes, nested file, preserved spans.
+    let diag: str = "[check] rejected type_mismatch: expected `u32`, found `bool` (tide_run.bad) at mods/tide_run/broken.blood:2:24 (expr 0)\n --> mods/tide_run/broken.blood:2:24\n --> /tmp/marrow-stage-1/mods/tide_run/sub/inner.blood:9:3\n --> C:\\Temp\\stage\\mods\\tide_run\\broken.blood:2:24\n --> C:\\Temp\\stage/mods/tide_run/broken.blood:2:24"
+    let got: str = rewrite_staged_diag_text(diag, rules.view_of())
+    assert got.contains("(tide_run.bad) at demo/broken.blood:2:24 (expr 0)")
+    assert got.contains(" --> demo/broken.blood:2:24")
+    assert got.contains(" --> demo/sub/inner.blood:9:3")
+    assert got.contains(" --> demo\\broken.blood:2:24")
+    assert !got.contains("mods/tide_run") && !got.contains("mods\\tide_run")
+
+    // Multi-mod: foo_bar is never rewritten by foo; unrelated, SDK, and generated fused_pack paths stay untouched.
+    let multi: str = "at mods/foo/a.blood:1:1 and mods/foo_bar/b.blood:2:2 and /tmp/marrow-stage-1/mods/foo_bar/c.blood:3:3 and mods/foo_baz/d.blood:4:4 and mymods/foo/e.blood:5:5 and /other/repo/mods/foo/f.blood:6:6 and fused_pack/dispatch.blood:7:7 and packages/sdk/lib.blood:8:8"
+    let mg: str = rewrite_staged_diag_text(multi, rules.view_of())
+    assert mg.contains("at packs/foo-mod/a.blood:1:1")
+    assert mg.contains("and packs/foo-bar-mod/b.blood:2:2")
+    assert mg.contains("and packs/foo-bar-mod/c.blood:3:3")
+    assert mg.contains("and mods/foo_baz/d.blood:4:4")
+    assert mg.contains("and mymods/foo/e.blood:5:5")
+    assert mg.contains("and /other/repo/mods/foo/f.blood:6:6")
+    assert mg.contains("and fused_pack/dispatch.blood:7:7")
+    assert mg.contains("and packages/sdk/lib.blood:8:8")
+
+    // Single-pass: swapping mods/a -> mods/b and mods/b -> mods/a must not double-rewrite.
+    let swap_rules: Vec<StagedPathRule> = Vec.new<StagedPathRule>()
+    staged_push_rule(mut swap_rules, "mods/a", "mods/b/", "mods\\b\\", false)
+    staged_push_rule(mut swap_rules, "mods/b", "mods/a/", "mods\\a\\", false)
+    staged_sort_rules_longest_first(mut swap_rules)
+    assert rewrite_staged_diag_text("mods/a/x.blood mods/b/y.blood", swap_rules.view_of()) == "mods/b/x.blood mods/a/y.blood"
+
+    // Source dir "." strips the staged prefix cleanly to "broken.blood".
+    let dot_rules: Vec<StagedPathRule> = Vec.new<StagedPathRule>()
+    staged_push_rule(mut dot_rules, "mods/tide_run", staged_make_repl(".", '/'), staged_make_repl(".", '\\'), false)
+    assert rewrite_staged_diag_text(" --> mods/tide_run/broken.blood:2:24", dot_rules.view_of()) == " --> broken.blood:2:24"
+
+    // JSON-escaped Windows backslashes in both staged input and real Windows source_dir stay valid JSON.
+    let win_rules: Vec<StagedPathRule> = Vec.new<StagedPathRule>()
+    let ws: str = staged_make_repl("D:\\work\\tide-run", '/')
+    let wb: str = staged_make_repl("D:\\work\\tide-run", '\\')
+    staged_push_rule(mut win_rules, "C:\\Temp\\st\\mods\\tide_run", ws, wb, true)
+    staged_push_rule(mut win_rules, "mods/tide_run", ws, wb, false)
+    staged_sort_rules_longest_first(mut win_rules)
+    let j_in: str = "{\"ok\":false,\"refusals\":[{\"name\":\"tide_run.smoke\",\"why\":\"at C:\\\\Temp\\\\st\\\\mods\\\\tide_run\\\\broken.blood:2:24\\n --> mods/tide_run/broken.blood:2:24\\n --> mods\\\\tide_run\\\\broken.blood:2:24\"}],\"keep\":\"fused_pack/lib.blood\"}\n"
+    let j_out: str = rewrite_staged_diag_json(j_in, win_rules.view_of())
+    assert_valid_json_str(j_out)
+    let jo_b: [u8] = j_out
+    let ok_j: bool = try {
+        let root: std.json.Cursor = std.json.Cursor.new(jo_b)
+        let why: str = root.field("refusals")?.index(0u64)?.field("why")?.as_str()?
+        assert why.contains("at D:\\work\\tide-run\\broken.blood:2:24")
+        assert why.contains(" --> D:/work/tide-run/broken.blood:2:24")
+        assert why.contains(" --> D:\\work\\tide-run\\broken.blood:2:24")
+        assert root.field("keep")?.as_str()? == "fused_pack/lib.blood"
+        true
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    assert ok_j
 }

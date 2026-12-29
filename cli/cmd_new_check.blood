@@ -2136,17 +2136,30 @@ priv fn check_emit_stderr_text(s: str) needs { std.sys.Stdio } {
 /// time: `blood load` leaves out what a store already knows. In `--json` mode, child output and the
 /// human-readable status line go to stderr so stdout carries only the single JSON report.
 priv fn check_names(blood: str, load_root: str, salt: u64, as_json: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let empty: Vec<StagedPathRule> = Vec.new<StagedPathRule>()
+    check_names_with_rules(blood, load_root, salt, as_json, empty.view_of())
+}
+
+priv fn check_names_with_rules(blood: str, load_root: str, salt: u64, as_json: bool, path_rules: [StagedPathRule]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
     let db: str = temp_stage_dir("names", salt)
     fs_remove_tree_quiet(db)
     defer { fs_remove_tree_quiet(db) }
-    if as_json {
+    if as_json || path_rules.len() > 0u64 {
         let res: CmdResult = run_cmd_capture(blood, check_names_args(db), load_root)
-        check_emit_stderr_text(res.stdout)
-        check_emit_stderr_text(res.stderr)
-        if res.code == 0u8 {
-            err_line("names ok: every file parses and every name resolves (types, ownership, and effects need 'marrow check --blood')")
+        let rw: CmdResult = rewrite_staged_cmd_result(res, path_rules, false)
+        if as_json {
+            check_emit_stderr_text(rw.stdout)
+            check_emit_stderr_text(rw.stderr)
+            if rw.code == 0u8 {
+                err_line("names ok: every file parses and every name resolves (types, ownership, and effects need 'marrow check --blood')")
+            }
+        } else {
+            test_emit_captured(rw)
+            if rw.code == 0u8 {
+                out_line("names ok: every file parses and every name resolves (types, ownership, and effects need 'marrow check --blood')")
+            }
         }
-        return res.code
+        return rw.code
     }
     let rc: u8 = run_cmd_inherit(blood, check_names_args(db), load_root)
     if rc == 0u8 {
@@ -2230,6 +2243,7 @@ priv fn check_run_compiler(
             fs_remove_tree_quiet(stage_cleanup)
         }
     }
+    let path_rules: Vec<StagedPathRule> = Vec.new<StagedPathRule>()
     if check_need_stage {
         let sdk_root: str = check_sdk_root
         let stage_dir: str = if !names_only && db.len() > 0u64 {
@@ -2275,6 +2289,7 @@ priv fn check_run_compiler(
                 return 1u8
             }
         }
+        path_rules = build_staged_path_rules(staged)
         run_cwd = resolve_abs_path(staged.mods[0u64].staged_dir)
         load_root = resolve_abs_path(stage_dir)
         if staged.mods[0u64].pkg_name.len() > 0u64 {
@@ -2282,7 +2297,7 @@ priv fn check_run_compiler(
         }
     }
     if names_only {
-        return check_names(blood, load_root, salt, as_json)
+        return check_names_with_rules(blood, load_root, salt, as_json, path_rules.view_of())
     }
     let bargs: Vec<str> = Vec.new<str>()
     bargs.push("--no-color")
@@ -2295,10 +2310,11 @@ priv fn check_run_compiler(
         let env: Vec<str> = sandbox_blood_env()
         let tres: TimedCmdResult = run_cmd_capture_env_timeout(blood, bargs, run_cwd, .Some(move env), SANDBOX_BUILD_TIMEOUT_MS)
         if tres.output.len() > 0u64 {
+            let rw_out: str = rewrite_staged_diag_text(tres.output, path_rules.view_of())
             if tres.code == 0u8 {
-                if as_json { check_emit_stderr_text(tres.output) } else { out_str(tres.output) }
+                if as_json { check_emit_stderr_text(rw_out) } else { out_str(rw_out) }
             } else {
-                err_line(tres.output.trim())
+                err_line(rw_out.trim())
             }
         }
         if tres.timed_out {
@@ -2314,11 +2330,12 @@ priv fn check_run_compiler(
     }
     if check_need_stage || as_json {
         let res: CmdResult = run_cmd_capture(blood, bargs, run_cwd)
+        let rw: CmdResult = rewrite_staged_cmd_result(res, path_rules.view_of(), false)
         if as_json {
-            check_emit_stderr_text(res.stdout)
-            check_emit_stderr_text(res.stderr)
+            check_emit_stderr_text(rw.stdout)
+            check_emit_stderr_text(rw.stderr)
         } else {
-            test_emit_captured(res)
+            test_emit_captured(rw)
         }
         if check_need_stage && res.code == 0u8 {
             if blood_store_detect_workspace_mismatch(res.stderr) is .Some(msg) {
@@ -3235,13 +3252,14 @@ priv fn test_emit_check_failure(
     targets: Vec<str>,
     cres: CmdResult,
     wants_json: bool,
+    path_rules: [StagedPathRule],
 ) -> u8 needs { std.sys.Process, std.sys.Stdio } {
     if wants_json {
         let jres: CmdResult = test_run_blood_check(abs_blood, db_path, slot_arg, run_cwd, targets, true)
-        test_emit_captured(jres)
+        test_emit_captured(rewrite_staged_cmd_result(jres, path_rules, true))
         if jres.code != 0u8 { jres.code } else { cres.code }
     } else {
-        test_emit_captured(cres)
+        test_emit_captured(rewrite_staged_cmd_result(cres, path_rules, false))
         cres.code
     }
 }
@@ -3258,6 +3276,7 @@ priv fn test_check_empty_pkg_sources(
     in_workspace_target: bool,
     files: Vec<str>,
     wants_json: bool,
+    path_rules: [StagedPathRule],
 ) -> u8 needs { std.sys.Process, std.sys.Stdio } {
     if files.len() == 0u64 {
         return 0u8
@@ -3268,7 +3287,7 @@ priv fn test_check_empty_pkg_sources(
         if cres.code == 0u8 {
             return 0u8
         }
-        return test_emit_check_failure(abs_blood, db_path, slot_arg, run_cwd, empty_targets, cres, wants_json)
+        return test_emit_check_failure(abs_blood, db_path, slot_arg, run_cwd, empty_targets, cres, wants_json, path_rules)
     }
     let chunk_size: u64 = 64u64
     let start: u64 = 0u64
@@ -3287,7 +3306,7 @@ priv fn test_check_empty_pkg_sources(
                 break
             }
             let .Some(missing_file) = test_check_no_matching_defs_file(cres) else {
-                return test_emit_check_failure(abs_blood, db_path, slot_arg, run_cwd, pending, cres, wants_json)
+                return test_emit_check_failure(abs_blood, db_path, slot_arg, run_cwd, pending, cres, wants_json, path_rules)
             }
             if pending.len() == 1u64 {
                 break
@@ -3313,7 +3332,7 @@ priv fn test_check_empty_pkg_sources(
                 let one: Vec<str> = [pending[fi].clone()]
                 let ores: CmdResult = test_run_blood_check(abs_blood, db_path, slot_arg, run_cwd, one, false)
                 if ores.code != 0u8 && test_check_no_matching_defs_file(ores) is .None {
-                    return test_emit_check_failure(abs_blood, db_path, slot_arg, run_cwd, one, ores, wants_json)
+                    return test_emit_check_failure(abs_blood, db_path, slot_arg, run_cwd, one, ores, wants_json, path_rules)
                 }
                 fi += 1u64
             }
@@ -3536,6 +3555,7 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         }
     }
 
+    let path_rules: Vec<StagedPathRule> = Vec.new<StagedPathRule>()
     if need_stage {
         let sdk_root: str = test_sdk_root
         let stage_dir: str = if db_path.len() > 0u64 {
@@ -3559,6 +3579,10 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
                 return 1u8
             },
         }
+        if staged.mods.len() > 0u64 {
+            staged.mods[0u64].source_dir = target_dir.clone()
+        }
+        path_rules = build_staged_path_rules(staged)
         run_cwd = resolve_abs_path(staged.mods[0u64].staged_dir)
         if target_is_file {
             run_target = pbase(target)
@@ -3631,6 +3655,7 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
                 run_target.len() > 0u64,
                 src_info.files,
                 wants_json,
+                path_rules.view_of(),
             )
             if check_rc != 0u8 {
                 return check_rc
@@ -3638,7 +3663,7 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             test_emit_no_tests(pkg_name, wants_json)
             return 0u8
         }
-        test_emit_captured(res)
+        test_emit_captured(rewrite_staged_cmd_result(res, path_rules.view_of(), wants_json))
         if res.code == 0u8 {
             if blood_store_detect_workspace_mismatch(res.stderr) is .Some(msg) {
                 cli_err_out(wants_json && res.stdout.len() == 0u64, "blood test refused: ${msg}")
@@ -3653,7 +3678,7 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     }
     if need_stage {
         let res: CmdResult = run_cmd_capture(abs_blood, bargs, run_cwd)
-        test_emit_captured(res)
+        test_emit_captured(rewrite_staged_cmd_result(res, path_rules.view_of(), wants_json))
         if res.code == 0u8 {
             if blood_store_detect_workspace_mismatch(res.stderr) is .Some(msg) {
                 cli_err_out(wants_json && res.stdout.len() == 0u64, "blood test refused: ${msg}")

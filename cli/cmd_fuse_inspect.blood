@@ -9681,6 +9681,7 @@ priv fn emit_and_build_fused_bmod(
         .Ok { value } => move value,
         .Err { error } => return .Err(move error),
     }
+    let path_rules: Vec<StagedPathRule> = build_staged_path_rules(staged)
     if sandbox {
         if staged.mods.len() != stage_mod_dirs.len() {
             return .Err("sandbox staging mismatch: expected ${stage_mod_dirs.len()} staged mod(s), got ${staged.mods.len()}")
@@ -9957,7 +9958,7 @@ priv fn emit_and_build_fused_bmod(
                 .Ok { .. } => (),
                 .Err { error } => {
                     fs_remove_quiet(abs_out)
-                    return .Err(move error)
+                    return .Err(rewrite_staged_diag_text(error, path_rules.view_of()))
                 },
             }
             match fs_read_bytes(abs_out) {

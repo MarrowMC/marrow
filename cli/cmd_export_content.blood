@@ -1049,6 +1049,7 @@ priv fn export_mod_content_mcnt(
         .Ok { value } => move value,
         .Err { error } => return .Err(move error),
     }
+    let path_rules: Vec<StagedPathRule> = build_staged_path_rules(staged)
     if staged.mods.is_empty() {
         return .Err("failed to stage mod '${man.id}' for content export")
     }
@@ -1142,7 +1143,7 @@ priv fn export_mod_content_mcnt(
         .Ok { .. } => (),
         .Err { error } => {
             fs_remove_quiet(abs_exp_bin)
-            return .Err(move error)
+            return .Err(rewrite_staged_diag_text(error, path_rules.view_of()))
         },
     }
 
