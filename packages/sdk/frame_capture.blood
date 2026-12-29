@@ -41,6 +41,8 @@ pub const CAPTURE_MAX_IN_FLIGHT_TOTAL: u32 = 8u32
 pub const CAPTURE_RATE_WINDOW_NS: u64 = 1_000_000_000u64
 /// Maximum accepted capture requests per mod slot within `CAPTURE_RATE_WINDOW_NS` (matches `Mc264FrameReadback`).
 pub const CAPTURE_RATE_LIMIT_PER_SEC: u32 = 16u32
+/// Host lifetime in nanoseconds before a pending or unconsumed ready capture expires (10 seconds, strict `>`).
+pub const CAPTURE_EXPIRE_NS: u64 = 10_000_000_000u64
 /// Fixed wire byte length of an `OP_GPU_CAPTURE_WORLD_REQUEST` request.
 pub const CAPTURE_REQ_WIRE_BYTES: u64 = 20u64
 /// Fixed wire byte length of an `OP_GPU_CAPTURE_WORLD_REQUEST_RECT` request.
@@ -415,6 +417,12 @@ pub struct SimCaptureEntry {
     pub max_h: u32
     /// Requested `CAPTURE_FLAG_*` mask.
     pub flags: u32
+    /// Simulated `time_ns` when the request was enqueued.
+    pub created_ns: u64 = 0u64
+    /// Simulated `time_ns` when the payload became ready (`0` while pending).
+    pub ready_ns: u64 = 0u64
+    /// `true` once retired past `CAPTURE_EXPIRE_NS` (next poll returns `CAPTURE_ERR_EXPIRED` and removes it).
+    pub expired: bool = false
     /// Completed `8 + w * h * 4` payload when ready, or `.None` while pending.
     pub payload: Option<Vec<u8>>
 }
@@ -641,13 +649,16 @@ pub fn sim_enqueue_capture_rgba8(
             bv[CAPTURE_HDR_BYTES + i] = rgba[i]
             i += 1u64
         }
+        let now_ns: u64 = st.time_ns
+        let _ = sim_capture_prune_expired_locked(mut st.frame_capture, now_ns)
         let ci: u64 = 0u64
         while ci < st.frame_capture.captures.len() {
-            if st.frame_capture.captures[ci].payload is .None {
+            if !st.frame_capture.captures[ci].expired && st.frame_capture.captures[ci].payload is .None {
                 let cm: u32 = st.frame_capture.captures[ci].crop_mode
                 let mw: u32 = st.frame_capture.captures[ci].max_w
                 let mh: u32 = st.frame_capture.captures[ci].max_h
                 st.frame_capture.captures[ci].payload = .Some(fc_fit_payload_rgba8(buf.view_of(), cm, mw, mh))
+                st.frame_capture.captures[ci].ready_ns = now_ns
                 return true
             }
             ci += 1u64
@@ -672,13 +683,16 @@ priv fn fc_enqueue_request_locked(
     now_ns: u64,
     use_clock: bool,
 ) -> u64 {
+    if use_clock {
+        let _ = sim_capture_prune_expired_locked(mut fc, now_ns)
+    }
     if fc.captures.len() >= CAPTURE_MAX_IN_FLIGHT_TOTAL.to_u64() {
         return 0u64
     }
     let sc: u32 = 0u32
     let i: u64 = 0u64
     while i < fc.captures.len() {
-        if fc.captures[i].owner_slot == slot {
+        if fc.captures[i].owner_slot == slot && !fc.captures[i].expired {
             sc += 1u32
         }
         i += 1u64
@@ -734,6 +748,9 @@ priv fn fc_enqueue_request_locked(
         max_w,
         max_h,
         flags,
+        created_ns: now_ns,
+        ready_ns: if ready is .Some(_) { now_ns } else { 0u64 },
+        expired: false,
         payload: move ready,
     })
     id
@@ -803,7 +820,7 @@ pub fn sim_capture_requests_for_slot_locked(fc: SimFrameCaptureState, slot: u32)
     let out: Vec<SimCaptureRequestInfo> = Vec.new<SimCaptureRequestInfo>()
     let i: u64 = 0u64
     while i < fc.captures.len() {
-        if fc.captures[i].owner_slot == slot {
+        if fc.captures[i].owner_slot == slot && !fc.captures[i].expired {
             out.push(SimCaptureRequestInfo {
                 req_id: fc.captures[i].req_id,
                 owner_slot: fc.captures[i].owner_slot,
@@ -851,6 +868,47 @@ priv fn fc_remove_capture_ordered(mut captures: Vec<SimCaptureEntry>, idx: u64) 
     let _ = try captures.pop()
 }
 
+/// Retires pending and unconsumed ready captures whose age strictly exceeds `CAPTURE_EXPIRE_NS`
+/// (measured from `ready_ns` when ready, else `created_ns`), matching `Mc264FrameReadback.pruneExpiredLocked`.
+/// The first pass past the boundary clears the payload and marks `expired = true` (releasing per-slot
+/// capacity so the next poll returns `CAPTURE_ERR_EXPIRED`); a later pass removes the tombstone so
+/// subsequent polls return `CAPTURE_ERR_NOT_FOUND`. Returns the count newly marked expired.
+pub fn sim_capture_prune_expired_locked(mut fc: SimFrameCaptureState, now_ns: u64) -> u32 {
+    let newly: u32 = 0u32
+    let i: u64 = 0u64
+    while i < fc.captures.len() {
+        let is_exp: bool = fc.captures[i].expired
+        let ref_ns: u64 = if !is_exp && fc.captures[i].payload is .Some(_) {
+            fc.captures[i].ready_ns
+        } else {
+            fc.captures[i].created_ns
+        }
+        if now_ns > ref_ns && (now_ns - ref_ns) > CAPTURE_EXPIRE_NS {
+            if is_exp {
+                fc_remove_capture_ordered(mut fc.captures, i)
+                continue
+            }
+            fc.captures[i].payload = .None
+            fc.captures[i].expired = true
+            newly += 1u32
+        }
+        i += 1u64
+    }
+    newly
+}
+
+/// Applies `Gpu.capture_world_poll` into `fc` for `slot` after pruning expired entries at `now_ns`.
+pub fn sim_capture_world_poll_at_locked(
+    mut fc: SimFrameCaptureState,
+    slot: u32,
+    req_id: u64,
+    now_ns: u64,
+    mut out_rgba: [u8],
+) -> i64 {
+    let _ = sim_capture_prune_expired_locked(mut fc, now_ns)
+    sim_capture_world_poll_locked(mut fc, slot, req_id, mut out_rgba)
+}
+
 /// Applies `Gpu.capture_world_poll` into `fc` for `slot`.
 pub fn sim_capture_world_poll_locked(
     mut fc: SimFrameCaptureState,
@@ -869,6 +927,10 @@ pub fn sim_capture_world_poll_locked(
     }
     let .Some(idx) = found else {
         return CAPTURE_ERR_NOT_FOUND
+    }
+    if fc.captures[idx].expired {
+        fc_remove_capture_ordered(mut fc.captures, idx)
+        return CAPTURE_ERR_EXPIRED
     }
     let total: u64 = match fc.captures[idx].payload {
         .None => return 0i64,

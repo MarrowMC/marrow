@@ -5427,7 +5427,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return (CAPTURE_ERR_NOT_FOUND, Vec.new<u8>()) }
             let slot: u32 = st.active_mod_slot.to_u32()
             let empty: [u8; 0] = []
-            let probe: i64 = sim_capture_world_poll_locked(mut st.frame_capture, slot, req_id, mut empty)
+            let now_ns: u64 = st.time_ns
+            let probe: i64 = sim_capture_world_poll_at_locked(mut st.frame_capture, slot, req_id, now_ns, mut empty)
             if probe <= 0i64 || cap == 0u64 { return (probe, Vec.new<u8>()) }
             let total: u64 = probe.to_u64()
             if cap < total { return (CAPTURE_ERR_TOO_SMALL, Vec.new<u8>()) }

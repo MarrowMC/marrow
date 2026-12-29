@@ -319,3 +319,63 @@ test "issue_2615_sim_capture_per_owner_rate_limit" {
         assert Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 1u32, 1u32, 0u32) != 0u64
     }
 }
+
+test "issue_2616_sim_capture_expires_pending_and_ready_on_host_boundary" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    let out: [u8; 12] = [0u8; 12]
+    let empty: [u8; 0] = []
+    provide { SimHost(sim) } {
+        // 1. Exact boundary for pending (created_ns) and ready (ready_ns): host uses strict `age > EXPIRE_NS`.
+        sim_set_active_mod_slot(sim, 1u16)
+        std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.time_ns = 1_000u64 })
+        let a: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 16u32, 16u32, 0u32)
+        let b: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 16u32, 16u32, 0u32)
+        assert a != 0u64 && b != 0u64
+
+        // Complete A at t = 1_000 + 4s so A's ready_ns is 4s later than B's created_ns.
+        std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.time_ns = 4_000_001_000u64 })
+        assert sim_enqueue_capture_rgba8(sim, 1u32, 1u32, [11u8, 0u8, 0u8, 255u8])
+
+        // Slot 2 creates C at t = 4s + 1_000 (isolated from slot 1).
+        sim_set_active_mod_slot(sim, 2u16)
+        let c: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 16u32, 16u32, 0u32)
+        assert c != 0u64
+
+        // At exact t = 1_000 + EXPIRE_NS: B is still pending (not expired yet).
+        sim_set_active_mod_slot(sim, 1u16)
+        std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.time_ns = 1_000u64 + CAPTURE_EXPIRE_NS })
+        assert Gpu.capture_world_poll(b, mut empty) == 0i64
+        assert Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 16u32, 16u32, 0u32) == 0u64
+
+        // At t = 1_000 + EXPIRE_NS + 1: B expires -> CAPTURE_ERR_EXPIRED once, then CAPTURE_ERR_NOT_FOUND.
+        // A is still ready (only ~6s since ready_ns).
+        std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.time_ns = 1_000u64 + CAPTURE_EXPIRE_NS + 1u64 })
+        assert Gpu.capture_world_poll(b, mut out) == CAPTURE_ERR_EXPIRED
+        assert Gpu.capture_world_poll(b, mut out) == CAPTURE_ERR_NOT_FOUND
+        assert Gpu.capture_world_poll(a, mut empty) == 12i64
+
+        // At t = 4_000_001_000 + EXPIRE_NS: A is still valid at exact boundary; +1 ns expires A.
+        std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.time_ns = 4_000_001_000u64 + CAPTURE_EXPIRE_NS })
+        assert Gpu.capture_world_poll(a, mut empty) == 12i64
+        std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.time_ns = 4_000_001_000u64 + CAPTURE_EXPIRE_NS + 1u64 })
+        assert Gpu.capture_world_poll(a, mut out) == CAPTURE_ERR_EXPIRED
+        assert Gpu.capture_world_poll(a, mut out) == CAPTURE_ERR_NOT_FOUND
+
+        // 2. Two abandoned captures (one ready, one pending) after 20s+ of sim_advance_frame reclaim slot capacity.
+        let d: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 16u32, 16u32, 0u32)
+        let e: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 16u32, 16u32, 0u32)
+        assert d != 0u64 && e != 0u64
+        assert sim_enqueue_capture_rgba8(sim, 1u32, 1u32, [55u8, 0u8, 0u8, 255u8])
+        for _i in 0u32..1260u32 { sim_advance_frame(sim) }
+        let fresh: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 16u32, 16u32, 0u32)
+        assert fresh != 0u64
+        // Subsequent poll sees expired entries already evicted on the second prune pass (matching host).
+        assert Gpu.capture_world_poll(d, mut out) == CAPTURE_ERR_NOT_FOUND
+        assert Gpu.capture_world_poll(e, mut out) == CAPTURE_ERR_NOT_FOUND
+        // Slot 2's old C was also retired without affecting slot 1's fresh capture.
+        sim_set_active_mod_slot(sim, 2u16)
+        assert Gpu.capture_world_poll(c, mut out) == CAPTURE_ERR_NOT_FOUND
+        assert sim_capture_requests_for_slot(sim, 1u32).len() == 1u64
+    }
+}
