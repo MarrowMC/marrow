@@ -10917,6 +10917,82 @@ priv fn bmod_call_world_query_take(ctx: VtableCallCtx, id: u64, mut out: [u8]) -
     st2
 }
 
+priv fn bmod_chunk_snapshot_once(
+    ctx: VtableCallCtx,
+    mut req: [u8],
+    req_max: u64,
+    mut resp: [u8],
+    mut out: [u8],
+    hard: u64,
+) -> i64 needs { VtableInvoker } {
+    wire.put_u32_le(mut req, 16u64, req_max.to_u32())
+    let need: u64 = CHUNK_SNAPSHOT_RESP_HDR_BYTES + req_max
+    bmod_poison_read_i64_hdr(mut resp[0u64..12u64])
+    let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_CHUNK_SNAPSHOT, req, mut resp[0u64..need]) else {
+        return -1i64
+    }
+    if n >= 8u64 {
+        let raw_total: i64 = wire.get_i64_le(resp, 0u64)
+        if raw_total > hard.to_i64() || raw_total < -1i64 {
+            return -1i64
+        }
+    }
+    bmod_decode_read_i64_slice(resp[0u64..n], mut out, req_max, -1i64, hard)
+}
+
+priv fn bmod_call_chunk_snapshot_16k(
+    ctx: VtableCallCtx,
+    mut req: [u8],
+    want: u64,
+    mut out: [u8],
+    hard: u64,
+) -> i64 needs { VtableInvoker } {
+    let resp: [u8; 16396] = [0u8; 16396]
+    bmod_chunk_snapshot_once(ctx, mut req, want, mut resp, mut out, hard)
+}
+
+priv fn bmod_call_chunk_snapshot_large(
+    ctx: VtableCallCtx,
+    mut req: [u8],
+    max_bytes: u64,
+    mut out: [u8],
+    hard: u64,
+) -> i64 needs { VtableInvoker } {
+    // Probe with a 4 KiB stack buffer first (matching OP_WR_WORLD_QUERY_TAKE) so small,
+    // empty, or unloaded replies never allocate for a large caller window (up to 8 MiB).
+    let stack_cap: u64 = 4096u64
+    let first_max: u64 = if max_bytes < stack_cap { max_bytes } else { stack_cap }
+    let first_need: u64 = CHUNK_SNAPSHOT_RESP_HDR_BYTES + first_max
+    wire.put_u32_le(mut req, 16u64, first_max.to_u32())
+    let resp: [u8; 4108] = [0u8; 4108]
+    bmod_poison_read_i64_hdr(mut resp[0u64..12u64])
+    let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_CHUNK_SNAPSHOT, req, mut resp[0u64..first_need]) else {
+        return -1i64
+    }
+    if n < CHUNK_SNAPSHOT_RESP_HDR_BYTES {
+        return -1i64
+    }
+    let raw_total: i64 = wire.get_i64_le(resp, 0u64)
+    if raw_total > hard.to_i64() || raw_total < -1i64 {
+        return -1i64
+    }
+    if raw_total <= 0i64 || raw_total.to_u64() <= first_max || max_bytes <= first_max {
+        return bmod_decode_read_i64_slice(resp[0u64..n], mut out, first_max, -1i64, hard)
+    }
+    // Validate the initial prefix reply before issuing the exact-sized follow-up read.
+    let copied0: u64 = wire.get_u32_le(resp, 8u64).to_u64()
+    if copied0 != first_max || CHUNK_SNAPSHOT_RESP_HDR_BYTES + copied0 > n {
+        return -1i64
+    }
+    let total_u: u64 = raw_total.to_u64()
+    let want: u64 = if total_u < max_bytes { total_u } else { max_bytes }
+    if want <= 16384u64 {
+        return bmod_call_chunk_snapshot_16k(ctx, mut req, want, mut out, hard)
+    }
+    let big: Vec<u8> = Vec.filled<u8>(CHUNK_SNAPSHOT_RESP_HDR_BYTES + want, 0u8)
+    bmod_chunk_snapshot_once(ctx, mut req, want, mut big.view_of_mut(), mut out, hard)
+}
+
 priv fn bmod_call_chunk_snapshot(
     ctx: VtableCallCtx,
     dim: i32,
@@ -10936,34 +11012,11 @@ priv fn bmod_call_chunk_snapshot(
     wire.put_i32_le(mut req, 4u64, cx)
     wire.put_i32_le(mut req, 8u64, cz)
     wire.put_u32_le(mut req, 12u64, flags)
-    wire.put_u32_le(mut req, 16u64, max_bytes.to_u32())
-    let need: u64 = CHUNK_SNAPSHOT_RESP_HDR_BYTES + max_bytes
     if max_bytes <= 256u64 {
         let resp: [u8; 268] = [0u8; 268]
-        bmod_poison_read_i64_hdr(mut resp[0u64..12u64])
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_CHUNK_SNAPSHOT, req, mut resp[0u64..need]) else {
-            return -1i64
-        }
-        if n >= 8u64 {
-            let raw_total: i64 = wire.get_i64_le(resp, 0u64)
-            if raw_total > hard.to_i64() || raw_total < -1i64 {
-                return -1i64
-            }
-        }
-        return bmod_decode_read_i64_slice(resp[0u64..n], mut out, max_bytes, -1i64, hard)
+        return bmod_chunk_snapshot_once(ctx, mut req, max_bytes, mut resp, mut out, hard)
     }
-    let resp: Vec<u8> = Vec.filled<u8>(need, 0u8)
-    bmod_poison_read_i64_hdr(mut resp.view_of_mut())
-    let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_CHUNK_SNAPSHOT, req, mut resp.view_of_mut()) else {
-        return -1i64
-    }
-    if n >= 8u64 {
-        let raw_total: i64 = wire.get_i64_le(resp.view_of(), 0u64)
-        if raw_total > hard.to_i64() || raw_total < -1i64 {
-            return -1i64
-        }
-    }
-    bmod_decode_read_i64_slice(resp.view_of()[0u64..n], mut out, max_bytes, -1i64, hard)
+    bmod_call_chunk_snapshot_large(ctx, mut req, max_bytes, mut out, hard)
 }
 
 @budget(max_heap_allocs: 0)
