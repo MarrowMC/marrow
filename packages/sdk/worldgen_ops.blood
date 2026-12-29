@@ -1245,6 +1245,8 @@ pub struct SimWorldGenState {
     pub find_next_req_id: u32
     /// When `true`, new `SimHost` `structure_find` jobs remain `PENDING` until `sim_complete_structure_finds`.
     pub find_hold_pending: bool
+    priv find_registry_enabled: bool
+    priv find_registry: Set<u64>
     /// Active simulated chunk-generation stage context for generation-cell reservations.
     pub gen_stage: SimGenStageCtx
     /// Claimed 16x16x16 generation-cell reservation sections (allocated only for non-zero claims).
@@ -1278,6 +1280,8 @@ pub fn sim_worldgen_state_new() -> SimWorldGenState {
         find_jobs: Vec.new<SimStructureFindJob>(),
         find_next_req_id: 1u32,
         find_hold_pending: false,
+        find_registry_enabled: false,
+        find_registry: Set.new<u64>(),
         gen_stage: sim_gen_stage_ctx_none(),
         gen_cell_sections: Vec.new<SimGenCellSection>(),
         gen_cell_chunk_count: 0u64,
@@ -2758,6 +2762,45 @@ pub fn sim_add_structure_find_target(
     })
 }
 
+/// Enables opt-in target-registry filtering for `WorldRead.structure_find` in `SimHost` and
+/// replaces the registered structure and tag `xxh64` hashes (ignoring `0`), independent of
+/// `sim_add_structure_find_target` starts. Pass an empty slice to reject every target; call
+/// `sim_clear_structure_find_registry` to restore the default permissive mode.
+pub fn sim_set_structure_find_registry(s: std.sync.Shared<std.sync.Mutex<SimState>>, target_hashes: [u64]) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.worldgen.find_registry = Set.new<u64>()
+        let i: u64 = 0u64
+        while i < target_hashes.len() {
+            if target_hashes[i] != 0u64 {
+                let _ = st.worldgen.find_registry.insert(target_hashes[i])
+            }
+            i += 1u64
+        }
+        st.worldgen.find_registry_enabled = true
+    })
+}
+
+/// Enables opt-in target-registry filtering for `WorldRead.structure_find` in `SimHost` and
+/// adds one known structure or tag `xxh64` hash (ignoring `0`), independent of
+/// `sim_add_structure_find_target` starts.
+pub fn sim_register_structure_find_target(s: std.sync.Shared<std.sync.Mutex<SimState>>, target_hash: u64) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.worldgen.find_registry_enabled = true
+        if target_hash != 0u64 {
+            let _ = st.worldgen.find_registry.insert(target_hash)
+        }
+    })
+}
+
+/// Clears the opt-in `WorldRead.structure_find` target registry and restores `SimHost`'s default
+/// permissive mode, where any non-zero target hash is accepted.
+pub fn sim_clear_structure_find_registry(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.worldgen.find_registry = Set.new<u64>()
+        st.worldgen.find_registry_enabled = false
+    })
+}
+
 /// Controls whether new `SimHost` `structure_find` requests stay `STRUCTURE_FIND_PENDING` until `sim_complete_structure_finds`.
 pub fn sim_set_structure_find_hold(s: std.sync.Shared<std.sync.Mutex<SimState>>, hold: bool) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
@@ -2824,6 +2867,9 @@ pub fn sim_structure_find_locked(
     skip_known: bool,
 ) -> u32 {
     if target_hash == 0u64 || radius_chunks == 0u32 || radius_chunks > STRUCTURE_FIND_MAX_RADIUS_CHUNKS {
+        return 0u32
+    }
+    if wg.find_registry_enabled && !wg.find_registry.contains(target_hash) {
         return 0u32
     }
     let i: u64 = 0u64

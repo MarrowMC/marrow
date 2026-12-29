@@ -2579,6 +2579,66 @@ test "issue_2947_sim_rejects_client_domain_feature_place_and_structure_find" {
     }
 }
 
+test "issue_2948_sim_structure_find_opt_in_registry" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let real: u64 = std.hash.xxh64("minecraft:desert_pyramid", 0u64)
+    let empty_struct: u64 = std.hash.xxh64("minecraft:igloo", 0u64)
+    let empty_tag: u64 = std.hash.xxh64("#fixture:empty_tag", 0u64)
+    let missing: u64 = std.hash.xxh64("fixture:absent", 0u64)
+    let unreg_with_start: u64 = std.hash.xxh64("fixture:unregistered_start", 0u64)
+    sim_add_structure_find_target(s, 0i32, 240i32, 64i32, 0i32, real, 0u64, false)
+    sim_add_structure_find_target(s, 0i32, 16i32, 64i32, 0i32, unreg_with_start, 0u64, false)
+
+    provide { SimHost(s) } {
+        // Default permissive mode accepts any non-zero hash.
+        let perm: u32 = WorldRead.structure_find(0i32, 0i32, 0i32, missing, 1u32, false)
+        assert perm != 0u32
+        assert WorldRead.structure_find_poll(perm).status == STRUCTURE_FIND_NOT_FOUND
+
+        // Opt-in registry rejects unknown targets (even with a start fixture) before allocating a job.
+        sim_set_structure_find_registry(s, [real, empty_struct, empty_tag, 0u64])
+        let next_before: u32 = std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            st.worldgen.find_next_req_id
+        })
+        assert WorldRead.structure_find(0i32, 0i32, 0i32, missing, 1u32, false) == 0u32
+        assert WorldRead.structure_find(0i32, 0i32, 0i32, unreg_with_start, 8u32, false) == 0u32
+        assert WorldRead.structure_find(0i32, 0i32, 0i32, 0u64, 1u32, false) == 0u32
+        assert std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            st.worldgen.find_next_req_id
+        }) == next_before
+
+        // Known structures out of range and known structures/tags with no starts return NOT_FOUND.
+        let far: u32 = WorldRead.structure_find(0i32, 0i32, 0i32, real, 1u32, false)
+        let r_es: u32 = WorldRead.structure_find(0i32, 0i32, 0i32, empty_struct, 20u32, false)
+        let r_et: u32 = WorldRead.structure_find(0i32, 0i32, 0i32, empty_tag, 20u32, false)
+        let near: u32 = WorldRead.structure_find(0i32, 0i32, 0i32, real, 20u32, false)
+        assert far != 0u32 && r_es != 0u32 && r_et != 0u32 && near != 0u32
+        assert WorldRead.structure_find_poll(far).status == STRUCTURE_FIND_NOT_FOUND
+        assert WorldRead.structure_find_poll(r_es).status == STRUCTURE_FIND_NOT_FOUND
+        assert WorldRead.structure_find_poll(r_et).status == STRUCTURE_FIND_NOT_FOUND
+        assert WorldRead.structure_find_poll(near).status == STRUCTURE_FIND_FOUND
+
+        // Incremental registration adds a single hash (and ignores 0).
+        sim_register_structure_find_target(s, 0u64)
+        sim_register_structure_find_target(s, missing)
+        let now_ok: u32 = WorldRead.structure_find(0i32, 0i32, 0i32, missing, 1u32, false)
+        assert now_ok != 0u32
+        assert WorldRead.structure_find_poll(now_ok).status == STRUCTURE_FIND_NOT_FOUND
+
+        // Empty registry rejects all targets.
+        let none_list: [u64; 0] = []
+        sim_set_structure_find_registry(s, none_list)
+        assert WorldRead.structure_find(0i32, 0i32, 0i32, real, 20u32, false) == 0u32
+
+        // Clearing restores default permissive mode.
+        sim_clear_structure_find_registry(s)
+        let restored: u32 = WorldRead.structure_find(0i32, 0i32, 0i32, unreg_with_start, 8u32, false)
+        assert restored != 0u32
+        assert WorldRead.structure_find_poll(restored).status == STRUCTURE_FIND_FOUND
+    }
+}
+
 test "issue_1968_sim_host_structure_find_and_poll" {
     assert OP_WR_STRUCTURE_FIND == 0x07F0u32
     assert OP_WR_STRUCTURE_FIND_POLL == 0x07F1u32
