@@ -333,6 +333,25 @@ public final class HostCoreRuntimeTest {
         HostCoreRuntime cli = new HostCoreRuntime(new MockBackend(), gd, HostAbi.MC_26_4_1, true, false, false);
         try {
             check(!cli.isKeybindMirrorActive() && !cli.isKeybindWriteActive(), "keybind mirror inactive without caps");
+            // #3719: keybindDefsRevision increments on every replacement (including same-length and
+            // empty resets), while keybindDefs() continues to return a defensive copy.
+            long kbRev0 = cli.keybindDefsRevision();
+            McntDefs.KeybindDef[] kbD1 = {
+                new McntDefs.KeybindDef(1, "ex:a", Xxh64.hash("ex:a"), "ex:cat", 65, 0, 0)
+            };
+            cli.setKeybindDefs(kbD1);
+            long kbRev1 = cli.keybindDefsRevision();
+            check(kbRev1 > kbRev0 && cli.keybindDefsRevision() == kbRev1, "keybindDefsRevision increments and stays stable");
+            McntDefs.KeybindDef[] kbCopy1 = cli.keybindDefs();
+            check(kbCopy1 != kbD1 && kbCopy1.length == 1 && kbCopy1[0].id().equals("ex:a"), "keybindDefs returns defensive copy");
+            McntDefs.KeybindDef[] kbD2 = {
+                new McntDefs.KeybindDef(2, "ex:b", Xxh64.hash("ex:b"), "ex:cat", 66, 0, 0)
+            };
+            cli.setKeybindDefs(kbD2);
+            long kbRev2 = cli.keybindDefsRevision();
+            check(kbRev2 > kbRev1 && cli.keybindDefs()[0].id().equals("ex:b"), "same-length replacement bumps keybindDefsRevision");
+            cli.setKeybindDefs(new McntDefs.KeybindDef[0]);
+            check(cli.keybindDefsRevision() > kbRev2 && cli.keybindDefs().length == 0, "empty reset bumps keybindDefsRevision");
             check(!cli.publishKeybindsRegion(mkb1), "publishKeybindsRegion denied without cap");
             cli.hostFrame().putInt(HostCoreRuntime.HF_ACTIVE_CAPS_MASK, (int) HostAbi.CAP_INPUT);
             cli.syncHooksMask();

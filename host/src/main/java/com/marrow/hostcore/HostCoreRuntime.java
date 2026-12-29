@@ -2641,6 +2641,8 @@ public final class HostCoreRuntime {
     private volatile NativeBackend.HostSyncCallHandler hostSyncCallHandler;
     private volatile McntDefs.CreativeTabDef[] creativeTabDefs = new McntDefs.CreativeTabDef[0];
     private volatile McntDefs.KeybindDef[] keybindDefs = new McntDefs.KeybindDef[0];
+    private final java.util.concurrent.atomic.AtomicLong keybindDefsRevision =
+        new java.util.concurrent.atomic.AtomicLong();
     private volatile Map<Integer, McntDefs.ItemMeta> itemMetaByDefId = Collections.emptyMap();
     private volatile Map<Integer, List<McntDefs.ItemTooltipLine>> itemTooltipsByDefId = Collections.emptyMap();
     private final java.util.Set<Long> seenKeybindHashes = new java.util.LinkedHashSet<>();
@@ -6885,7 +6887,7 @@ public final class HostCoreRuntime {
         this.toolChangeDefs = new McntExtDir.ToolChangeDef[0];
         this.fluidDefs = new McntDefs.FluidDef[0];
             this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
-            this.keybindDefs = new McntDefs.KeybindDef[0];
+            setKeybindDefs(new McntDefs.KeybindDef[0]);
             this.itemMetaByDefId = Collections.emptyMap();
             this.itemTooltipsByDefId = Collections.emptyMap();
             this.seenKeybindHashes.clear();
@@ -7105,11 +7107,11 @@ public final class HostCoreRuntime {
             McntDefs.KeybindDef[] prevKb = this.keybindDefs;
             McntDefs.KeybindDef[] decodedKb = McntDefs.parseKeybinds(mcntRaw, prevKb.length, this.seenKeybindHashes);
             if (prevKb.length == 0) {
-                this.keybindDefs = decodedKb;
+                setKeybindDefs(decodedKb);
             } else if (decodedKb.length > 0) {
                 McntDefs.KeybindDef[] merged = java.util.Arrays.copyOf(prevKb, prevKb.length + decodedKb.length);
                 System.arraycopy(decodedKb, 0, merged, prevKb.length, decodedKb.length);
-                this.keybindDefs = merged;
+                setKeybindDefs(merged);
             }
         } catch (IllegalArgumentException e) {
             diagRing.warn("MCNT_KEYBIND_PARSE_FAIL", "Failed parsing MCNT keybind table: " + e.getMessage());
@@ -7208,7 +7210,7 @@ public final class HostCoreRuntime {
         this.toolChangeDefs = new McntExtDir.ToolChangeDef[0];
         this.fluidDefs = new McntDefs.FluidDef[0];
         this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
-        this.keybindDefs = new McntDefs.KeybindDef[0];
+        setKeybindDefs(new McntDefs.KeybindDef[0]);
         this.itemMetaByDefId = Collections.emptyMap();
         this.itemTooltipsByDefId = Collections.emptyMap();
         this.seenKeybindHashes.clear();
@@ -20964,6 +20966,19 @@ public final class HostCoreRuntime {
     /** Returns a defensive copy of loaded {@code TBL_FLUID} (+ {@code MFLX}) fluid definitions. */
     public McntDefs.FluidDef[] fluidDefs() { return fluidDefs.clone(); }
     public McntDefs.CreativeTabDef[] creativeTabDefs() { return creativeTabDefs.clone(); }
+    /** Replaces {@link #keybindDefs} and increments {@link #keybindDefsRevision} (array published first). */
+    void setKeybindDefs(McntDefs.KeybindDef[] next) {
+        this.keybindDefs = next;
+        this.keybindDefsRevision.incrementAndGet();
+    }
+
+    /**
+     * Returns a monotonic revision incremented whenever {@link #keybindDefs()} is replaced
+     * (including same-length replacements and resets). Callers should read this revision before
+     * calling {@link #keybindDefs()} to avoid cloning on unchanged ticks and frames.
+     */
+    public long keybindDefsRevision() { return keybindDefsRevision.get(); }
+
     /** Returns a copy of decoded {@code MCNT} {@code TBL_KEYBIND} definitions. */
     public McntDefs.KeybindDef[] keybindDefs() { return keybindDefs.clone(); }
     /** Returns optional {@code MITM} metadata for {@code defId}, or {@code null} when absent. */

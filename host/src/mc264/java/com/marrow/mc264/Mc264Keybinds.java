@@ -58,7 +58,10 @@ public final class Mc264Keybinds {
     private static File lastOptionsFile;
 
     private static volatile boolean catalogDirty = true;
-    private static int lastRegisteredDefCount = -1;
+    private static HostCoreRuntime lastRegisteredRuntime;
+    private static long lastRegisteredDefRev = -1L;
+    /** Tracked separately from {@link #lastOptionsArray} so disabled catalog mirroring still caches registration. */
+    private static KeyMapping[] lastRegisteredOptionsArray;
     private static long revision;
     private static Language lastLanguage;
     private static KeyMapping[] lastOptionsArray;
@@ -175,7 +178,8 @@ public final class Mc264Keybinds {
                 loadSavedModMasksLocked(optFile);
             }
             if (rt != null && !rt.isDedicatedServer()) {
-                registerIntoOptionsLocked(options, rt.keybindDefs(), false);
+                long defRev = rt.keybindDefsRevision();
+                registerIntoOptionsLocked(options, rt, defRev, rt.keybindDefs(), false);
             }
         }
     }
@@ -196,7 +200,9 @@ public final class Mc264Keybinds {
     static void reset() {
         synchronized (LOCK) {
             catalogDirty = true;
-            lastRegisteredDefCount = -1;
+            lastRegisteredRuntime = null;
+            lastRegisteredDefRev = -1L;
+            lastRegisteredOptionsArray = null;
             lastLanguage = null;
             lastOptionsArray = null;
             lastPublished = false;
@@ -216,17 +222,22 @@ public final class Mc264Keybinds {
         if (mc == null || mc.options == null || rt == null || rt.isDedicatedServer()) {
             return;
         }
-        McntDefs.KeybindDef[] defs = rt.keybindDefs();
+        long defRev = rt.keybindDefsRevision();
+        KeyMapping[] curMappings = mc.options.keyMappings;
         synchronized (LOCK) {
-            if (defs.length == lastRegisteredDefCount && mc.options.keyMappings == lastOptionsArray) {
+            if (rt == lastRegisteredRuntime && defRev == lastRegisteredDefRev
+                && curMappings == lastRegisteredOptionsArray) {
                 return;
             }
+            // Read revision before cloning so a concurrent replacement is never masked by a stale snapshot.
+            defRev = rt.keybindDefsRevision();
+            McntDefs.KeybindDef[] defs = rt.keybindDefs();
             File optFile = mc.options instanceof OptionsAccess oa ? oa.marrow$optionsFile() : lastOptionsFile;
             if (optFile != null && !savedModMasksLoaded) {
                 lastOptionsFile = optFile;
                 loadSavedModMasksLocked(optFile);
             }
-            if (registerIntoOptionsLocked(mc.options, defs, true)) {
+            if (registerIntoOptionsLocked(mc.options, rt, defRev, defs, true)) {
                 KeyMapping.resetMapping();
                 catalogDirty = true;
             }
@@ -415,9 +426,13 @@ public final class Mc264Keybinds {
         return null;
     }
 
-    private static boolean registerIntoOptionsLocked(Options options, McntDefs.KeybindDef[] defs, boolean reloadFromFile) {
+    private static boolean registerIntoOptionsLocked(
+        Options options, HostCoreRuntime rt, long defRev, McntDefs.KeybindDef[] defs, boolean reloadFromFile
+    ) {
         if (defs == null || defs.length == 0) {
-            lastRegisteredDefCount = 0;
+            lastRegisteredRuntime = rt;
+            lastRegisteredDefRev = defRev;
+            lastRegisteredOptionsArray = options.keyMappings;
             return false;
         }
         if (!(options instanceof OptionsAccess access)) {
@@ -478,8 +493,10 @@ public final class Mc264Keybinds {
                 added.add(mb.mapping);
             }
         }
-        lastRegisteredDefCount = defs.length;
+        lastRegisteredRuntime = rt;
+        lastRegisteredDefRev = defRev;
         if (added.isEmpty()) {
+            lastRegisteredOptionsArray = existing;
             return false;
         }
         KeyMapping[] merged = Arrays.copyOf(existing, existing.length + added.size());
@@ -487,6 +504,7 @@ public final class Mc264Keybinds {
             merged[existing.length + i] = added.get(i);
         }
         access.marrow$setKeyMappings(merged);
+        lastRegisteredOptionsArray = merged;
         if (reloadFromFile) {
             applySavedBindingsForAddedLocked(access.marrow$optionsFile(), added);
         }
