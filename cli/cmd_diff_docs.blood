@@ -3319,7 +3319,7 @@ priv fn doc_print_item_detail(it: DocItem) needs { std.sys.Stdio } {
     }
 }
 
-priv const DOCS_USAGE: str = "usage: marrow docs [--root <dir>] [--symbol <name> ...] [--symbols-from <file>] [--pkg <name>] [--out <file.json>] [--json] [--site-schema] | marrow docs --hook <name> [--json] | marrow docs --list-hooks [--json] | marrow docs --verify [--root <dir>] [--json]"
+priv const DOCS_USAGE: str = "usage: marrow docs [--root <dir>] [--symbol <name> ...] [--symbols-from <file>] [--pkg <name>] [--out <file.json>] [--json] [--site-schema] | marrow docs --search <query> [--root <dir>] [--pkg <name>] [--kind <kind>] [--exact | --text] [--limit <1..100>] [--cursor <tok>] [--json] | marrow docs --hook <name> [--json] | marrow docs --list-hooks [--json] | marrow docs --verify [--root <dir>] [--json]"
 
 priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let root: str = ""
@@ -3336,6 +3336,14 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     let as_json: bool = want_json
     let site_schema: bool = false
     let verify_mode: bool = false
+    let search_query: str = ""
+    let search_set: bool = false
+    let search_kind: str = ""
+    let search_exact: bool = false
+    let search_text: bool = false
+    let search_limit: u64 = DOC_SEARCH_DEFAULT_LIMIT
+    let search_limit_set: bool = false
+    let search_cursor: str = ""
 
     let i: u64 = 1u64
     while i < args.len() {
@@ -3378,12 +3386,34 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         } else if a == "--site-schema" {
             site_schema = true
             as_json = true
+        } else if a == "--search" && i + 1u64 < args.len() {
+            i += 1u64
+            search_query = args[i].clone()
+            search_set = true
+        } else if a == "--kind" && i + 1u64 < args.len() {
+            i += 1u64
+            search_kind = args[i].clone()
+        } else if a == "--exact" {
+            search_exact = true
+        } else if a == "--text" {
+            search_text = true
+        } else if a == "--limit" && i + 1u64 < args.len() {
+            i += 1u64
+            let .Some(lv) = cli_diag_parse_u64(args[i]) else {
+                cli_err_out(want_json, "invalid --limit '${args[i]}' (expected integer in 1..=${DOC_SEARCH_MAX_LIMIT})")
+                return 2u8
+            }
+            search_limit = lv
+            search_limit_set = true
+        } else if a == "--cursor" && i + 1u64 < args.len() {
+            i += 1u64
+            search_cursor = args[i].clone()
         } else if a == "--verify" {
             verify_mode = true
         } else if a == "-h" || a == "--help" {
             out_line(DOCS_USAGE)
             return 0u8
-        } else if a == "--root" || a == "--symbol" || a == "--symbols-from" || a == "--pkg" || a == "--out" || a == "--hook" {
+        } else if a == "--root" || a == "--symbol" || a == "--symbols-from" || a == "--pkg" || a == "--out" || a == "--hook" || a == "--search" || a == "--kind" || a == "--limit" || a == "--cursor" {
             cli_err_out(want_json, "${a} requires a value (${DOCS_USAGE})")
             return 2u8
         } else {
@@ -3391,6 +3421,15 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             return 2u8
         }
         i += 1u64
+    }
+
+    if !search_set && (search_kind.len() > 0u64 || search_exact || search_text || search_limit_set || search_cursor.len() > 0u64) {
+        cli_err_out(want_json, "--kind, --exact, --text, --limit, and --cursor require --search")
+        return 2u8
+    }
+    if search_set && (verify_mode || hook_set || list_hooks || symbols.len() > 0u64 || symbols_from_set || out_file.len() > 0u64 || site_schema) {
+        cli_err_out(want_json, "--search cannot be combined with --symbol, --symbols-from, --out, --site-schema, --hook, --list-hooks, or --verify")
+        return 2u8
     }
 
     if verify_mode {
@@ -3469,6 +3508,43 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
                     root = "packages"
                 },
             }
+        }
+    }
+
+    if search_set {
+        let is_sdk_r: bool = is_sdk_root(root)
+        let sc_lbl: str = if is_sdk_r { "sdk" } else { "project" }
+        let sroots: Vec<(str, str, bool)> = [(root.clone(), sc_lbl.clone(), is_sdk_r)]
+        let sopts: DocSearchOpts = DocSearchOpts {
+            query: move search_query
+            scope: move sc_lbl
+            pkg: pkg_filter
+            kind: move search_kind
+            exact: search_exact
+            text: search_text
+            limit: search_limit
+            cursor: move search_cursor
+        }
+        match doc_search_execute(sroots, sopts) {
+            .Ok { value: (js, page, total, _etag, next_cur) } => {
+                if as_json {
+                    out_line(js)
+                } else {
+                    let hi: u64 = 0u64
+                    while hi < page.len() {
+                        out_line("${page[hi].qualified} (${page[hi].kind}) - ${page[hi].file}:${page[hi].line}")
+                        hi += 1u64
+                    }
+                    if next_cur.len() > 0u64 {
+                        out_line("showing ${page.len()} of ${total} (next cursor: ${next_cur})")
+                    }
+                }
+                return 0u8
+            },
+            .Err { error: (code, msg) } => {
+                cli_err_out(as_json, msg)
+                return code
+            },
         }
     }
 

@@ -122,7 +122,7 @@ priv fn mcp_project_init(
 }
 
 priv fn mcp_is_project_tool(name: str) -> bool {
-    name == "project_check" || name == "project_package"
+    name == "project_check" || name == "project_package" || name == "project_search"
 }
 
 priv fn mcp_project_append_tools_json(base_list_json: str, proj: McpProjectState) -> str {
@@ -139,6 +139,8 @@ priv fn mcp_project_append_tools_json(base_list_json: str, proj: McpProjectState
         b.push_byte(',')
     }
     b.push_str("{\"name\":\"project_check\",\"description\":\"Run offline marrow check against the startup-pinned --project directory and return a bounded receipt URI (marrow://project/receipt/rev-N). Accepts no paths, commands, or env overrides.\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"strict_wiring\":{\"type\":\"boolean\",\"default\":true},\"sandbox\":{\"type\":\"boolean\",\"default\":true},\"blood\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Also run blood type-check (refused in --read-only mode).\"}}}}")
+    b.push_byte(',')
+    b.push_str("{\"name\":\"project_search\",\"description\":\"Bounded, read-only cross-package symbol search over the startup-pinned --project and/or resolved Marrow SDK (no caller-selected paths). Returns total hits, stable ordering, etag-bound next_cursor (invalidated on edits), symbol IDs, and marrow://sdk/* URIs for SDK hits.\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"query\"],\"properties\":{\"query\":{\"type\":\"string\",\"minLength\":1},\"scope\":{\"type\":\"string\",\"enum\":[\"all\",\"project\",\"sdk\"],\"default\":\"all\"},\"pkg\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\",\"enum\":[\"fn\",\"struct\",\"enum\",\"const\",\"service\",\"layer\",\"method\"]},\"exact\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Case-sensitive exact name match.\"},\"text\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Case-insensitive all-words search over names, signatures, and docs.\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":100,\"default\":16},\"cursor\":{\"type\":\"string\"}}}}")
     if !proj.read_only {
         b.push_byte(',')
         b.push_str("{\"name\":\"project_package\",\"description\":\"Run pinned offline project stages (check, test, pack, fuse, inspect) into an isolated revision folder under --project-out and return artifact BLAKE3-256 digests, sizes, diff vs previous revision, and a receipt URI. 'test' requires startup --allow-project-test; pack and fuse never execute mod code.\",\"annotations\":{\"readOnlyHint\":false},\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"stages\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"enum\":[\"check\",\"test\",\"pack\",\"fuse\",\"inspect\"]},\"minItems\":1,\"maxItems\":5,\"description\":\"Ordered stages (default: [\\\"check\\\",\\\"pack\\\",\\\"fuse\\\",\\\"inspect\\\"]).\"},\"strict_wiring\":{\"type\":\"boolean\",\"default\":true},\"sandbox\":{\"type\":\"boolean\",\"default\":true},\"no_shrink\":{\"type\":\"boolean\",\"default\":false}}}}")
@@ -643,6 +645,9 @@ priv fn mcp_handle_project_tool_call(
 ) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
     if !proj.enabled {
         return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Unknown tool: ${tname}", "")
+    }
+    if tname == "project_search" {
+        return mcp_handle_project_search(req, args_raw, proj)
     }
     if tname == "project_check" {
         if mp_reject_unknown_keys(args_raw, ["strict_wiring", "sandbox", "blood"]) is .Err(e) {

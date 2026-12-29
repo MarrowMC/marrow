@@ -1,0 +1,588 @@
+namespace cli
+
+// ---------------------------------------------------------------------------
+// Bounded cross-package symbol search shared by `marrow docs --search` and
+// the read-only MCP `project_search` tool (#2973).
+// ---------------------------------------------------------------------------
+
+priv const DOC_SEARCH_DEFAULT_LIMIT: u64 = 16u64
+priv const DOC_SEARCH_MAX_LIMIT: u64 = 100u64
+
+priv struct DocSearchOpts {
+    priv query: str
+    priv scope: str
+    priv pkg: str
+    priv kind: str
+    priv exact: bool
+    priv text: bool
+    priv limit: u64
+    priv cursor: str
+}
+
+priv struct DocSearchHit {
+    priv rank: u8
+    priv scope: str
+    priv id: str
+    priv pkg: str
+    priv kind: str
+    priv name: str
+    priv qualified: str
+    priv uri: str
+    priv file: str
+    priv line: u32
+}
+
+priv fn doc_search_valid_kind(k: str) -> bool {
+    k == "fn" || k == "struct" || k == "enum" || k == "const" || k == "service" || k == "layer" || k == "method"
+}
+
+priv fn doc_search_split_words(q: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let n: u64 = q.len()
+    let i: u64 = 0u64
+    while i < n {
+        while i < n && (q.byte(i) == ' ' || q.byte(i) == '\t' || q.byte(i) == '\r' || q.byte(i) == '\n') {
+            i += 1u64
+        }
+        let s: u64 = i
+        while i < n && q.byte(i) != ' ' && q.byte(i) != '\t' && q.byte(i) != '\r' && q.byte(i) != '\n' {
+            i += 1u64
+        }
+        if i > s {
+            let tok: str = q[s..i].clone()
+            out.push(prim.ascii_to_lower(tok))
+        }
+    }
+    out
+}
+
+priv fn doc_search_match_rank(
+    name: str,
+    short_q: str,
+    qual: str,
+    pkg_q: str,
+    sig: str,
+    doc: str,
+    q_raw: str,
+    q_lo: str,
+    words: Vec<str>,
+    exact: bool,
+    text_mode: bool,
+) -> Option<u8> {
+    if exact {
+        if name == q_raw || qual == q_raw || pkg_q == q_raw || (short_q.len() > 0u64 && short_q == q_raw) {
+            return .Some(0u8)
+        }
+        return .None
+    }
+    if text_mode {
+        if words.len() == 0u64 { return .None }
+        let ql: str = prim.ascii_to_lower(qual)
+        let sl: str = prim.ascii_to_lower(sig)
+        let dl: str = prim.ascii_to_lower(doc)
+        let all_in_name: bool = true
+        let wi: u64 = 0u64
+        while wi < words.len() {
+            let w: str = words[wi]
+            let in_q: bool = ql.contains(w)
+            if !in_q {
+                all_in_name = false
+                if !sl.contains(w) && !dl.contains(w) {
+                    return .None
+                }
+            }
+            wi += 1u64
+        }
+        return .Some(if all_in_name { 1u8 } else { 3u8 })
+    }
+    if name == q_raw || qual == q_raw || pkg_q == q_raw || (short_q.len() > 0u64 && short_q == q_raw) {
+        return .Some(0u8)
+    }
+    let nl: str = prim.ascii_to_lower(name)
+    let ql: str = prim.ascii_to_lower(qual)
+    if nl == q_lo || ql == q_lo {
+        return .Some(1u8)
+    }
+    if nl.starts_with(q_lo) || ql.starts_with(q_lo) {
+        return .Some(2u8)
+    }
+    if nl.contains(q_lo) || ql.contains(q_lo) {
+        return .Some(3u8)
+    }
+    .None
+}
+
+priv fn doc_search_hit_less(a: DocSearchHit, b: DocSearchHit) -> bool {
+    if a.rank != b.rank { return a.rank < b.rank }
+    if a.qualified != b.qualified { return a.qualified < b.qualified }
+    if a.scope != b.scope { return a.scope < b.scope }
+    if a.kind != b.kind { return a.kind < b.kind }
+    a.id < b.id
+}
+
+priv fn doc_search_collect_root(
+    root: str,
+    scope_label: str,
+    is_sdk: bool,
+    opts: DocSearchOpts,
+    q_lo: str,
+    words: Vec<str>,
+    mut etag_buf: std.bytes.Bytes,
+    mut hits: Vec<DocSearchHit>,
+) -> Result<(), str> needs { std.sys.Fs } {
+    let targets: Vec<DocTarget> = Vec.new<DocTarget>()
+    let pkg_dirs: Map<str, str> = Map.new<str, str>()
+    let no_q: Vec<DocSymQuery> = Vec.new<DocSymQuery>()
+    if fs_is_dir(root) {
+        let ws_file: str = pjoin(root, "workspace.blood")
+        let used_ws: bool = false
+        if fs_read_text(ws_file) is .Some(ws_src) {
+            let all_m: Vec<str> = doc_parse_workspace_members(ws_src)
+            let members: Vec<str> = if is_sdk {
+                let sm: Vec<str> = Vec.new<str>()
+                let mi: u64 = 0u64
+                while mi < all_m.len() {
+                    if mr_is_sdk_member(all_m[mi]) { sm.push(all_m[mi].clone()) }
+                    mi += 1u64
+                }
+                sm
+            } else {
+                all_m
+            }
+            if members.len() > 0u64 {
+                if is_sdk {
+                    doc_collect_workspace_targets(root, members, opts.pkg, no_q, mut targets, mut pkg_dirs)
+                } else {
+                    match doc_collect_workspace_targets_checked(root, members, opts.pkg, no_q, mut targets, mut pkg_dirs) {
+                        .Ok { .. } => (),
+                        .Err { error } => return .Err(move error),
+                    }
+                }
+                used_ws = true
+            }
+        }
+        if !used_ws {
+            let rels: Vec<str> = Vec.new<str>()
+            collect_doc_files_rec(root, "", mut rels)
+            rels.sort()
+            let ri: u64 = 0u64
+            while ri < rels.len() {
+                if !doc_should_skip_file(rels[ri]) {
+                    let full: str = pjoin(root, rels[ri])
+                    targets.push(DocTarget {
+                        disk_path: move full
+                        report_path: doc_normalize_path(rels[ri])
+                        pkg_name: ""
+                        pkg_dir: ""
+                    })
+                }
+                ri += 1u64
+            }
+        }
+    } else {
+        return .Err("docs root not found: ${root}")
+    }
+
+    let pkg_name_cache: Map<str, str> = Map.new<str, str>()
+    let pkg_dir_cache: Map<str, str> = Map.new<str, str>()
+    let ti: u64 = 0u64
+    while ti < targets.len() {
+        let fp: str = targets[ti].disk_path.clone()
+        if fs_read_text(fp) is .Some(src) {
+            let pkg_hint: str = targets[ti].pkg_name.clone()
+            if pkg_hint.len() == 0u64 {
+                let (rn, _rd) = doc_resolve_package(fp, mut pkg_name_cache, mut pkg_dir_cache)
+                pkg_hint = rn
+            }
+            let report: str = targets[ti].report_path.clone()
+            // Hash file path + content digest into the snapshot etag so any edit invalidates cursors.
+            etag_buf.push_str(scope_label)
+            etag_buf.push_byte(':')
+            etag_buf.push_str(report)
+            etag_buf.push_byte(':')
+            etag_buf.push_u64(std.hash.xxh64(src, 0u64))
+            etag_buf.push_byte('\n')
+
+            let pkg_maybe: bool = opts.pkg.len() == 0u64 || pkg_hint.len() == 0u64 || pkg_hint == opts.pkg || src.contains(opts.pkg)
+            if pkg_maybe {
+                let items: Vec<DocItem> = extract_blood_docs(src, pkg_hint, report)
+                let fi: u64 = 0u64
+                while fi < items.len() {
+                    let it: DocItem = items[fi]
+                    let pkg_ok: bool = opts.pkg.len() == 0u64 || it.package == opts.pkg || it.namespace_name == opts.pkg
+                    if pkg_ok {
+                        let qual: str = if it.namespace_name.len() > 0u64 { "${it.namespace_name}.${it.name}" } else { it.name.clone() }
+                        let pkg_q: str = if it.package.len() > 0u64 { "${it.package}.${it.name}" } else { it.name.clone() }
+                        if opts.kind.len() == 0u64 || opts.kind == it.kind {
+                            if doc_search_match_rank(it.name, "", qual, pkg_q, it.signature, it.doc, opts.query, q_lo, words, opts.exact, opts.text) is .Some(rk) {
+                                let uri: str = if is_sdk {
+                                    if it.kind == "service" { "marrow://sdk/service/${mr_encode_ident(qual)}" }
+                                    else { "marrow://sdk/symbol/${mr_encode_ident(qual)}" }
+                                } else {
+                                    ""
+                                }
+                                let iid: str = if it.id.len() > 0u64 { it.id.clone() } else { "${it.package}:${it.kind}:${it.name}" }
+                                hits.push(DocSearchHit {
+                                    rank: rk
+                                    scope: scope_label.clone()
+                                    id: move iid
+                                    pkg: it.package.clone()
+                                    kind: it.kind.clone()
+                                    name: it.name.clone()
+                                    qualified: qual.clone()
+                                    uri: move uri
+                                    file: it.file.clone()
+                                    line: it.line
+                                })
+                            }
+                        }
+                        if it.kind == "service" && (opts.kind.len() == 0u64 || opts.kind == "method") {
+                            let mi: u64 = 0u64
+                            while mi < it.methods.len() {
+                                let m: DocMethod = it.methods[mi]
+                                let sq: str = "${it.name}.${m.name}"
+                                let fq: str = "${it.namespace_name}.${it.name}.${m.name}"
+                                if doc_search_match_rank(m.name, sq, fq, fq, m.signature, m.doc, opts.query, q_lo, words, opts.exact, opts.text) is .Some(rk) {
+                                    let muri: str = if is_sdk { "marrow://sdk/service/${mr_encode_ident(fq)}" } else { "" }
+                                    hits.push(DocSearchHit {
+                                        rank: rk
+                                        scope: scope_label.clone()
+                                        id: "${it.package}:fn:${it.name}.${m.name}"
+                                        pkg: it.package.clone()
+                                        kind: "method"
+                                        name: m.name.clone()
+                                        qualified: move fq
+                                        uri: move muri
+                                        file: it.file.clone()
+                                        line: m.line
+                                    })
+                                }
+                                mi += 1u64
+                            }
+                        }
+                    }
+                    fi += 1u64
+                }
+            }
+        }
+        ti += 1u64
+    }
+    .Ok(())
+}
+
+priv fn doc_search_parse_cursor(cursor: str, expected_etag: str, total: u64) -> Result<u64, str> {
+    if cursor.len() == 0u64 {
+        return .Ok(0u64)
+    }
+    if !cursor.starts_with("v1:") {
+        return .Err("invalid search cursor")
+    }
+    let rest: str = cursor[3u64..cursor.len()]
+    let .Some(cp) = cli_diag_find_byte(rest, ':') else {
+        return .Err("invalid search cursor")
+    }
+    let got_etag: str = rest[0u64..cp].clone()
+    let off_s: str = rest[(cp + 1u64)..rest.len()].clone()
+    if got_etag.len() != 16u64 || !cli_diag_is_digits(off_s) || off_s.len() > 18u64 {
+        return .Err("invalid search cursor")
+    }
+    if got_etag != expected_etag {
+        return .Err("stale search cursor: index changed since cursor was issued; rerun without cursor")
+    }
+    let off: u64 = 0u64
+    let i: u64 = 0u64
+    while i < off_s.len() {
+        off = off * 10u64 + (off_s.byte(i) - '0').to_u64()
+        i += 1u64
+    }
+    if off > total {
+        return .Err("invalid search cursor: offset exceeds total hits")
+    }
+    .Ok(off)
+}
+
+priv fn doc_search_execute(
+    roots: Vec<(str, str, bool)>,
+    opts: DocSearchOpts,
+) -> Result<(str, Vec<DocSearchHit>, u64, str, str), (u8, str)> needs { std.sys.Fs } {
+    if opts.query.trim().len() == 0u64 {
+        return .Err((2u8, "search query must be non-empty"))
+    }
+    if opts.kind.len() > 0u64 && !doc_search_valid_kind(opts.kind) {
+        return .Err((2u8, "invalid kind '${opts.kind}' (expected fn, struct, enum, const, service, layer, or method)"))
+    }
+    if opts.exact && opts.text {
+        return .Err((2u8, "--exact cannot be combined with --text"))
+    }
+    if opts.limit == 0u64 || opts.limit > DOC_SEARCH_MAX_LIMIT {
+        return .Err((2u8, "limit must be in 1..=${DOC_SEARCH_MAX_LIMIT}"))
+    }
+    let q_lo: str = prim.ascii_to_lower(opts.query)
+    let words: Vec<str> = if opts.text { doc_search_split_words(opts.query) } else { Vec.new<str>() }
+    let etag_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let hits: Vec<DocSearchHit> = Vec.new<DocSearchHit>()
+    let ri: u64 = 0u64
+    while ri < roots.len() {
+        let (rpath, rlabel, is_sdk) = (roots[ri].0.clone(), roots[ri].1.clone(), roots[ri].2)
+        if doc_search_collect_root(rpath, rlabel, is_sdk, opts, q_lo, words, mut etag_buf, mut hits) is .Err { error } {
+            return .Err((1u8, move error))
+        }
+        ri += 1u64
+    }
+    // Deterministic sort (shell sort keeps O(N log^2 N) even for thousands of hits).
+    let hn: u64 = hits.len()
+    let gap: u64 = hn / 2u64
+    while gap > 0u64 {
+        let i: u64 = gap
+        while i < hn {
+            let j: u64 = i
+            while j >= gap && doc_search_hit_less(hits[j], hits[j - gap]) {
+                let dummy: DocSearchHit = DocSearchHit { rank: 0u8, scope: "", id: "", pkg: "", kind: "", name: "", qualified: "", uri: "", file: "", line: 0u32 }
+                let a: DocSearchHit = std.mem.replace(mut hits[j], move dummy)
+                let b: DocSearchHit = std.mem.replace(mut hits[j - gap], move a)
+                hits[j] = move b
+                j -= gap
+            }
+            i += 1u64
+        }
+        gap /= 2u64
+    }
+    let etag: str = std.text.fmt_hex_u64(std.hash.xxh64(etag_buf.view_of(), 0u64), 16u64)
+    let start: u64 = match doc_search_parse_cursor(opts.cursor, etag, hn) {
+        .Ok { value } => value,
+        .Err { error } => return .Err((2u8, move error)),
+    }
+    let end: u64 = if hn - start > opts.limit { start + opts.limit } else { hn }
+    let next_cur: str = if end < hn { "v1:${etag}:${end}" } else { "" }
+
+    let page: Vec<DocSearchHit> = Vec.with_capacity<DocSearchHit>(end - start)
+    let pi: u64 = start
+    while pi < end {
+        let h: DocSearchHit = hits[pi]
+        page.push(DocSearchHit {
+            rank: h.rank
+            scope: h.scope.clone()
+            id: h.id.clone()
+            pkg: h.pkg.clone()
+            kind: h.kind.clone()
+            name: h.name.clone()
+            qualified: h.qualified.clone()
+            uri: h.uri.clone()
+            file: h.file.clone()
+            line: h.line
+        })
+        pi += 1u64
+    }
+    let jb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(page.len() * 192u64 + 160u64)
+    jb.push_str("{\"ok\":true,\"scope\":")
+    json_push_str(mut jb, opts.scope)
+    jb.push_str(",\"query\":")
+    json_push_str(mut jb, opts.query)
+    jb.push_str(",\"etag\":")
+    json_push_str(mut jb, etag)
+    jb.push_str(",\"total\":")
+    jb.push_u64(hn)
+    jb.push_str(",\"count\":")
+    jb.push_u64(page.len())
+    jb.push_str(",\"limit\":")
+    jb.push_u64(opts.limit)
+    jb.push_str(",\"next_cursor\":")
+    if next_cur.len() > 0u64 { json_push_str(mut jb, next_cur) } else { jb.push_str("null") }
+    jb.push_str(",\"hits\":[")
+    let k: u64 = 0u64
+    while k < page.len() {
+        if k > 0u64 { jb.push_byte(',') }
+        jb.push_str("{\"scope\":")
+        json_push_str(mut jb, page[k].scope)
+        jb.push_str(",\"id\":")
+        json_push_str(mut jb, page[k].id)
+        jb.push_str(",\"pkg\":")
+        json_push_str(mut jb, page[k].pkg)
+        jb.push_str(",\"kind\":")
+        json_push_str(mut jb, page[k].kind)
+        jb.push_str(",\"name\":")
+        json_push_str(mut jb, page[k].name)
+        jb.push_str(",\"qualified\":")
+        json_push_str(mut jb, page[k].qualified)
+        jb.push_str(",\"uri\":")
+        if page[k].uri.len() > 0u64 { json_push_str(mut jb, page[k].uri) } else { jb.push_str("null") }
+        jb.push_str(",\"file\":")
+        json_push_str(mut jb, page[k].file)
+        jb.push_str(",\"line\":")
+        jb.push_u64(page[k].line.to_u64())
+        jb.push_byte('}')
+        k += 1u64
+    }
+    jb.push_str("]}")
+    .Ok((bytes_to_str_lossy(jb), move page, hn, move etag, move next_cur))
+}
+
+priv fn mp_opt_str(args_raw: str, key: str, def: str) -> Result<str, str> {
+    let ab: [u8] = args_raw
+    let c: std.json.Cursor = std.json.Cursor.new(ab)
+    let fo: Option<std.json.Cursor> = try { c.get_field(key)? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.${key}") }
+    match fo {
+        .None => .Ok(def.clone()),
+        .Some(fc) => {
+            try { .Ok(fc.as_str()?) } catch { std.json.Bad { .. } => .Err("Invalid params.arguments.${key}: expected string") }
+        },
+    }
+}
+
+priv fn mp_opt_u64(args_raw: str, key: str, def: u64) -> Result<u64, str> {
+    let ab: [u8] = args_raw
+    let c: std.json.Cursor = std.json.Cursor.new(ab)
+    let fo: Option<std.json.Cursor> = try { c.get_field(key)? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.${key}") }
+    match fo {
+        .None => .Ok(def),
+        .Some(fc) => {
+            let iv: i64 = try { fc.as_i64()? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.${key}: expected integer") }
+            if iv < 0i64 { return .Err("Invalid params.arguments.${key}: must be non-negative") }
+            .Ok(iv.to_u64())
+        },
+    }
+}
+
+priv fn mcp_handle_project_search(
+    req: http.RpcRequest,
+    args_raw: str,
+    proj: McpProjectState,
+) -> str needs { std.sys.Fs, std.sys.Env } {
+    if mp_reject_unknown_keys(args_raw, ["query", "scope", "pkg", "kind", "exact", "text", "limit", "cursor"]) is .Err(e) {
+        return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, e, "")
+    }
+    let query: str = match mp_opt_str(args_raw, "query", "") {
+        .Ok { value } => move value,
+        .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
+    }
+    let scope: str = match mp_opt_str(args_raw, "scope", "all") {
+        .Ok { value } => move value,
+        .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
+    }
+    if scope != "sdk" && scope != "project" && scope != "all" {
+        return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Invalid params.arguments.scope: expected sdk, project, or all", "")
+    }
+    let pkg: str = match mp_opt_str(args_raw, "pkg", "") {
+        .Ok { value } => move value,
+        .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
+    }
+    let kind: str = match mp_opt_str(args_raw, "kind", "") {
+        .Ok { value } => move value,
+        .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
+    }
+    let exact: bool = match mp_opt_bool(args_raw, "exact", false) {
+        .Ok { value } => value,
+        .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
+    }
+    let text_mode: bool = match mp_opt_bool(args_raw, "text", false) {
+        .Ok { value } => value,
+        .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
+    }
+    let limit: u64 = match mp_opt_u64(args_raw, "limit", DOC_SEARCH_DEFAULT_LIMIT) {
+        .Ok { value } => value,
+        .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
+    }
+    let cursor: str = match mp_opt_str(args_raw, "cursor", "") {
+        .Ok { value } => move value,
+        .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
+    }
+    let roots: Vec<(str, str, bool)> = Vec.new<(str, str, bool)>()
+    if scope == "project" || scope == "all" {
+        roots.push((proj.project_root.clone(), "project", false))
+    }
+    if scope == "sdk" || scope == "all" {
+        match resolve_sdk_root(proj.sdk_dir, proj.project_root) {
+            .Ok { value: sr } => roots.push((move sr, "sdk", true)),
+            .Err { error } => {
+                if scope == "sdk" {
+                    return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, "")
+                }
+            },
+        }
+    }
+    let opts: DocSearchOpts = DocSearchOpts {
+        query: move query
+        scope: move scope
+        pkg: move pkg
+        kind: move kind
+        exact: exact
+        text: text_mode
+        limit: limit
+        cursor: move cursor
+    }
+    match doc_search_execute(roots, opts) {
+        .Ok { value: (js, _page, _total, _etag, _nc) } =>
+            http.format_rpc_result(req.id, mcp_tool_text_result(js, false, false)),
+        .Err { error: (_code, msg) } =>
+            http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, msg, ""),
+    }
+}
+
+test "docs_search_cli_and_mcp_pagination_case_text_and_stale_cursor" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i2973-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        let mod_dir: str = pjoin(base, "reef")
+        assert fs_mkdir_all(mod_dir)
+        assert fs_write_text(pjoin(mod_dir, "package.blood"), "Package { name: \"reef\", caps: [], unloaded: [\"marrow.blood\"], deps: [] }\n")
+        assert fs_write_text(pjoin(mod_dir, "marrow.blood"), "Mod { id: \"reef\", name: \"Reef\", version: \"0.1.0\", sdk: \"^0.3.23\", side: .Both, mc: [\"26.4.1\"], caps: [], hooks: [], deps: [] }\n")
+        let lib_p: str = pjoin(mod_dir, "lib.blood")
+        assert fs_write_text(lib_p, "namespace reef\n/// Generational sparse-set handle.\npub struct Handle { pub raw: u32 }\n/// Sentinel constant.\npub const Handle.INVALID: u32 = 0u32\n/// Sentinel constructor.\npub fn Handle.invalid() -> u32 { 0u32 }\n/// Callback alpha.\npub fn cb_alpha() {}\n/// Callback beta.\npub fn cb_beta() {}\n/// Callback gamma.\npub fn cb_gamma() {}\n")
+
+        // 1. Case-sensitive --exact distinguishes Handle.INVALID vs Handle.invalid.
+        assert cmd_docs(["docs", "--root", mod_dir.clone(), "--search", "Handle.INVALID", "--exact", "--json"]) == 0u8
+        let je1: str = install_capture_take(out_cap)
+        assert is_valid_json_text(je1.trim()) && je1.contains("\"total\":1") && je1.contains("\"kind\":\"const\"")
+        assert cmd_docs(["docs", "--root", mod_dir.clone(), "--search", "Handle.invalid", "--exact", "--json"]) == 0u8
+        let je2: str = install_capture_take(out_cap)
+        assert is_valid_json_text(je2.trim()) && je2.contains("\"total\":1") && je2.contains("\"kind\":\"fn\"")
+
+        // 2. All-words --text search matches doc comments.
+        assert cmd_docs(["docs", "--root", mod_dir.clone(), "--search", "generational sparse-set", "--text", "--json"]) == 0u8
+        let jt: str = install_capture_take(out_cap)
+        assert is_valid_json_text(jt.trim()) && jt.contains("\"total\":1") && jt.contains("\"qualified\":\"reef.Handle\"")
+
+        // 3. Bounded pagination with --limit 2 + --cursor, then stale-cursor invalidation after edit.
+        assert cmd_docs(["docs", "--root", mod_dir.clone(), "--search", "cb_", "--limit", "2", "--json"]) == 0u8
+        let jp1: str = install_capture_take(out_cap)
+        let cur1: str = try { std.json.Cursor.new(jp1.trim()).field("next_cursor")?.as_str()? } catch { std.json.Bad { .. } => "" }
+        assert cur1.starts_with("v1:") && jp1.contains("\"total\":3") && jp1.contains("\"count\":2")
+
+        assert cmd_docs(["docs", "--root", mod_dir.clone(), "--search", "cb_", "--limit", "2", "--cursor", cur1.clone(), "--json"]) == 0u8
+        let jp2: str = install_capture_take(out_cap)
+        assert is_valid_json_text(jp2.trim()) && jp2.contains("\"count\":1") && jp2.contains("\"next_cursor\":null")
+
+        // Edit file -> old cursor is rejected as stale.
+        assert fs_write_text(lib_p, "namespace reef\npub fn cb_alpha() {}\npub fn cb_beta() {}\npub fn cb_gamma() {}\npub fn cb_delta() {}\n")
+        assert cmd_docs(["docs", "--root", mod_dir.clone(), "--search", "cb_", "--limit", "2", "--cursor", cur1, "--json"]) == 2u8
+        let jstale: str = install_capture_take(out_cap)
+        assert is_valid_json_text(jstale.trim()) && jstale.contains("stale search cursor")
+
+        // 4. MCP project_search is read-only, rejects caller-selected paths, and searches pinned project.
+        let .Ok { value: proj } = mcp_project_init(mod_dir, pjoin(base, "out"), "", false, true) else { assert false; return }
+        proj.project_only = true
+        let d: McpDialect = McpDialect.V2025_11_25
+        let rc: McpResourceCache = mcp_resource_cache_new("")
+        let .Some(tl) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", "", mut d, mut rc, true, mut proj) else { assert false; return }
+        assert is_valid_json_text(tl) && tl.contains("\"project_search\"")
+        let .Some(sr) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"project_search\",\"arguments\":{\"query\":\"cb_\",\"scope\":\"project\",\"limit\":2}}}", "", mut d, mut rc, true, mut proj) else { assert false; return }
+        assert is_valid_json_text(sr) && sr.contains("cb_alpha") && sr.contains("next_cursor")
+        let .Some(bp) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"project_search\",\"arguments\":{\"query\":\"cb_\",\"root\":\"..\"}}}", "", mut d, mut rc, true, mut proj) else { assert false; return }
+        assert is_valid_json_text(bp) && bp.contains("-32602") && bp.contains("unknown field 'root'")
+        assert install_capture_take(err_cap).len() == 0u64
+    }
+}
