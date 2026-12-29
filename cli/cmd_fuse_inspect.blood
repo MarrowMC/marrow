@@ -1156,6 +1156,71 @@ priv fn fuse_detect_terrain_worker_warnings(
     out
 }
 
+priv const FUSE_MERGE_CONTENT_ONLY_PREFIX: str = "merged .clot "
+priv const FUSE_MERGE_CONTENT_ONLY_CODE: str = "merge_content_only"
+
+/// Subscribed mod IDs observed inside one explicitly merged compiled `.clot` image.
+priv struct MergedCompiledClot {
+    pub label: str
+    pub subscribed_ids: Vec<str>
+}
+
+priv fn fuse_bin_tables_has_native_bmod(s5: [u8]) -> bool {
+    let tags: [u32; 4] = [FOURCC_BMOD, FOURCC_BWIN, FOURCC_BMAC, FOURCC_BLNX]
+    let i: u64 = 0u64
+    while i < 4u64 {
+        if lookup_bin_subtable(s5, tags[i]) is .Some((_, len)) && len > 0u64 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Emits one grouped non-fatal warning per explicitly merged compiled `.clot` that contains
+/// hook-subscribed mod IDs absent from the solved source set (since `--merge-clot` imports
+/// content/data/sections only and does not link another `.clot`'s mods into dispatch).
+priv fn fuse_detect_merged_content_only_warnings(
+    mods: Vec<manifest.ModManifest>,
+    order: [u32],
+    merged_compiled: [MergedCompiledClot],
+) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    if merged_compiled.len() == 0u64 {
+        return out
+    }
+    let solved_ids: Set<str> = Set.new<str>()
+    let oi: u64 = 0u64
+    while oi < order.len() {
+        let idx: u64 = order[oi].to_u64()
+        if idx < mods.len() {
+            let _ins: bool = solved_ids.insert(mods[idx].id.clone())
+        }
+        oi += 1u64
+    }
+    let ci: u64 = 0u64
+    while ci < merged_compiled.len() {
+        let omitted: Vec<str> = Vec.new<str>()
+        let si: u64 = 0u64
+        while si < merged_compiled[ci].subscribed_ids.len() {
+            let mid: str = merged_compiled[ci].subscribed_ids[si]
+            if !solved_ids.contains(mid) {
+                omitted.push(mid.clone())
+            }
+            si += 1u64
+        }
+        if omitted.len() > 0u64 {
+            if omitted.len() > 1u64 {
+                omitted.sort()
+            }
+            let shown_label: str = diag.scrub_secrets(merged_compiled[ci].label)
+            out.push("${FUSE_MERGE_CONTENT_ONLY_PREFIX}'${shown_label}' imported content only (${FUSE_MERGE_CONTENT_ONLY_CODE}); omitted compiled mod(s) with hook subscriptions from dispatch: [${fuse_join_csv(omitted)}]; fuse the source mod directories together to compile their hooks")
+        }
+        ci += 1u64
+    }
+    out
+}
+
 priv fn fuse_detect_unpackable_asset_warnings(
     mods: Vec<manifest.ModManifest>,
     mod_dirs: Vec<str>,
@@ -2061,6 +2126,7 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
     fuse_append_warnings(mut warnings, fuse_detect_unpackable_mod_id_warnings(mods, mod_dirs, solved.order.view_of()))
     fuse_append_warnings(mut warnings, fuse_detect_unwired_hook_warnings(mods, solved.order.view_of(), mc_code))
     fuse_append_warnings(mut warnings, fuse_detect_terrain_worker_warnings(mods, solved.order.view_of(), fin.merged_terrain_mods.view_of()))
+    fuse_append_warnings(mut warnings, fuse_detect_merged_content_only_warnings(mods, solved.order.view_of(), fin.merged_compiled_clots.view_of()))
     fuse_append_warnings(mut warnings, ingested.pack_warnings)
     fuse_append_warnings(mut warnings, fin.item_warnings)
     let top_blood: Vec<FuseInputSize> = fuse_collect_top_blood_files(mods, mod_dirs, solved.order.view_of(), excluded_keys, FUSE_TOP_INPUTS_LIMIT)
@@ -3502,6 +3568,8 @@ priv struct FuseAssetStage {
     pub extra_loaded_mods: Vec<u64>
     /// Mod IDs and terrain hook bitmasks observed in merged `.clot` mod tables (whose `parallel_terrain` flag is not stored in `.clot`).
     pub merged_terrain_mods: Vec<(str, u64)> = []
+    /// Explicitly merged compiled `.clot` inputs and their hook-subscribed mod IDs.
+    pub merged_compiled_clots: Vec<MergedCompiledClot> = []
     /// Count of external `.clot` images ingested.
     pub merged_clot_count: u64
     /// Summary labels for upstream archives imported via `import.bcfg`.
@@ -3562,6 +3630,8 @@ priv struct FuseStageFinal {
     pub asset_hashes: Vec<u64>
     /// Mod IDs and terrain hook bitmasks observed in merged `.clot` mod tables.
     pub merged_terrain_mods: Vec<(str, u64)> = []
+    /// Explicitly merged compiled `.clot` inputs and their hook-subscribed mod IDs.
+    pub merged_compiled_clots: Vec<MergedCompiledClot> = []
     /// Count of external `.clot` images ingested.
     pub merged_clot_count: u64
     /// Summary labels for imported upstream archives.
@@ -5605,19 +5675,47 @@ priv fn fuse_stage_ingest_clot_bytes_inner(
         }
     }
 
+    let track_compiled: bool = !skip_license && fuse_bin_tables_has_native_bmod(s5)
+    let clot_mehk_ids: Set<str> = Set.new<str>()
+    if track_compiled {
+        if lookup_bin_subtable(s5, FOURCC_MEHK) is .Some((moff, mlen)) {
+            if manifest.decode_mehk_v1(s5[moff..moff + mlen]) is .Ok(htbl) {
+                let hi: u64 = 0u64
+                while hi < htbl.mods.len() {
+                    if htbl.mods[hi].ext_hooks_mask != 0u64 || htbl.mods[hi].audio_tick {
+                        let _ins_h: bool = clot_mehk_ids.insert(htbl.mods[hi].mod_id.clone())
+                    }
+                    hi += 1u64
+                }
+            }
+        }
+    }
+    let compiled_subs: Vec<str> = Vec.new<str>()
+    let compiled_seen: Set<str> = Set.new<str>()
     let mc: u32 = pack.mod_count(raw)
     let mi_mod: u32 = 0u32
     while mi_mod < mc {
         if fuse_try_utf8_str(pack.mod_id_slice(raw, mi_mod)) is .Some(mid) {
             if mid.len() > 0u64 && mid != C_TAGS_MOD_ID {
                 st.extra_loaded_mods.push(datapack.id_hash(prim.ascii_to_lower(mid)))
-                let tmask: u64 = pack.mod_entry(raw, mi_mod).hooks_mask & FUSE_TERRAIN_HOOKS_MASK
+                let hmask: u64 = pack.mod_entry(raw, mi_mod).hooks_mask
+                let tmask: u64 = hmask & FUSE_TERRAIN_HOOKS_MASK
                 if tmask != 0u64 {
                     fuse_record_merged_terrain_mod(mut st.merged_terrain_mods, mid, tmask)
+                }
+                if track_compiled && (hmask != 0u64 || clot_mehk_ids.contains(mid)) && !compiled_seen.contains(mid) {
+                    let _ins_c: bool = compiled_seen.insert(mid.clone())
+                    compiled_subs.push(mid.clone())
                 }
             }
         }
         mi_mod += 1u32
+    }
+    if compiled_subs.len() > 0u64 {
+        st.merged_compiled_clots.push(MergedCompiledClot {
+            label: label.clone()
+            subscribed_ids: move compiled_subs
+        })
     }
     st.merged_clot_count += 1u64
     .Ok(())
@@ -7324,6 +7422,7 @@ priv fn fuse_stage_finalize_sections(
         asset_count: st.asset_count
         asset_hashes: move st.asset_hashes
         merged_terrain_mods: move st.merged_terrain_mods
+        merged_compiled_clots: move st.merged_compiled_clots
         merged_clot_count: st.merged_clot_count
         upstream_imported: move st.upstream_imported
         upstream_skipped: move st.upstream_skipped
@@ -11293,6 +11392,7 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
     fuse_append_warnings(mut warnings, fuse_detect_unpackable_mod_id_warnings(mods, mod_dirs, solved.order.view_of()))
     fuse_append_warnings(mut warnings, fuse_detect_unwired_hook_warnings(mods, solved.order.view_of(), mc_code))
     fuse_append_warnings(mut warnings, fuse_detect_terrain_worker_warnings(mods, solved.order.view_of(), fin.merged_terrain_mods.view_of()))
+    fuse_append_warnings(mut warnings, fuse_detect_merged_content_only_warnings(mods, solved.order.view_of(), fin.merged_compiled_clots.view_of()))
     fuse_append_warnings(mut warnings, ingested.pack_warnings)
     fuse_append_warnings(mut warnings, fin.item_warnings)
     let top_blood: Vec<FuseInputSize> = fuse_collect_top_blood_files(mods, mod_dirs, solved.order.view_of(), excluded_keys, FUSE_TOP_INPUTS_LIMIT)
@@ -12413,6 +12513,8 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
                 FUSE_SKIPPED_ARCHIVE_CODE
             } else if warnings[fwi].starts_with(FUSE_TERRAIN_WARN_PREFIX) && warnings[fwi].contains("build-time prediction:") {
                 FUSE_TERRAIN_WARN_CODE
+            } else if warnings[fwi].starts_with(FUSE_MERGE_CONTENT_ONLY_PREFIX) && warnings[fwi].contains("(${FUSE_MERGE_CONTENT_ONLY_CODE})") {
+                FUSE_MERGE_CONTENT_ONLY_CODE
             } else {
                 ""
             }
@@ -19780,5 +19882,99 @@ test "issue_3608_fuse_warns_on_mixed_or_over_cap_terrain_stages" {
         let w65: Vec<str> = fuse_detect_terrain_worker_warnings(many, ord65.view_of(), no_merged)
         assert w65.len() == 1u64
         assert w65[0u64].contains("ChunkSurface") && w65[0u64].contains("65") && w65[0u64].contains("64-subscriber limit")
+    }
+}
+
+test "issue_3650_merge_clot_warns_when_compiled_mod_omitted_from_dispatch" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3650-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let beacon_dir: str = pjoin(base, "mods/beacon")
+        assert fs_write_text(
+            pjoin(beacon_dir, "marrow.blood"),
+            "Mod { id: \"beacon\", version: \"0.1.0\", side: .Both, mc: [\"26.4.1\"], caps: [], hooks: [.ClientTick] }\n",
+        )
+        let fake_bmod: [u8; 4] = [0x42u8, 0x4Du8, 0x4Fu8, 0x44u8]
+
+        // Build a compiled dep.clot with `jetty` (Init | ClientTick), `pier` (AudioTick-only via MEHK),
+        // `beacon` (already in source set), and `artlib` (no hooks).
+        let mehk_tbl: manifest.MehkTable = manifest.MehkTable {
+            mods: [manifest.MehkModEntry { mod_id: "pier", ext_hooks_mask: 0u64, audio_tick: true }],
+        }
+        let mehk_bytes: Vec<u8> = manifest.encode_mehk_v1(mehk_tbl.mods.view_of())
+        let btags: [u32; 2] = [FOURCC_BWIN, FOURCC_MEHK]
+        let bpay: Vec<Vec<u8>> = [fuse_clone_slice(fake_bmod), move mehk_bytes]
+        let bdir: Vec<u8> = encode_bin_tables_dir(btags, bpay, FOURCC_BMOD, 0i64)
+
+        let cb_dep: pack.ClotBuilder = pack.ClotBuilder.new()
+        let _ = cb_dep.add_mod("beacon", "0.1.0", 2u8, 0u64, wire.HOOK_CLIENT_TICK)
+        let _ = cb_dep.add_mod("jetty", "0.1.0", 2u8, 0u64, wire.HOOK_INIT | wire.HOOK_CLIENT_TICK)
+        let _ = cb_dep.add_mod("pier", "0.1.0", 2u8, 0u64, 0u64)
+        let _ = cb_dep.add_mod("artlib", "0.1.0", 2u8, 0u64, 0u64)
+        cb_dep.add_asset("assets/jetty/lang/en_us.json", "{\"item.jetty.a\":\"A\"}")
+        cb_dep.set_bin_tables(bdir.view_of())
+        let dep_path: str = pjoin(base, "dep.clot")
+        assert fs_write_bytes(dep_path, pack.ClotBuilder.finish(move cb_dep).view_of())
+
+        // 1. Merging compiled dep.clot emits one grouped warning naming dep.clot and [jetty, pier] only.
+        let ex_dep: FuseExtraOptions = fuse_extra_opts_empty()
+        ex_dep.merge_clots.push(dep_path.clone())
+        let r_dep: FuseRunResult = fuse_mods_from_dir_with_opts(beacon_dir, "", "26.4.1", false, false, ex_dep)
+        assert r_dep.summary.err.len() == 0u64
+        assert r_dep.warnings.len() == 1u64
+        let w0: str = r_dep.warnings[0u64]
+        assert w0.contains("dep.clot")
+        assert w0.contains("[jetty, pier]")
+        assert !w0.contains("beacon") && !w0.contains("artlib")
+        assert w0.contains("merge_content_only")
+        assert w0.contains("fuse the source mod directories together")
+
+        // 2. CLI `marrow fuse --json` succeeds and emits diagnostic code `merge_content_only`.
+        let out_clot: str = pjoin(base, "combined.clot")
+        let out_lock: str = pjoin(base, "marrow.lock")
+        let out_disp: str = pjoin(base, "generated_dispatch.blood")
+        assert cmd_fuse(["fuse", beacon_dir.clone(), "--merge-clot", dep_path.clone(), "-o", out_clot, "--lock", out_lock, "--dispatch", out_disp, "--mc", "26.4.1", "--json"]) == 0u8
+        let j: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j.trim()) && j.contains("\"code\":\"merge_content_only\"")
+        let _ = install_capture_take(err_cap)
+
+        // 3. Data-only overlay (no native BMOD/BWIN/BMAC/BLNX subtable) stays quiet.
+        let cb_data: pack.ClotBuilder = pack.ClotBuilder.new()
+        let _ = cb_data.add_mod("jetty", "0.1.0", 2u8, 0u64, wire.HOOK_INIT)
+        cb_data.add_asset("assets/jetty/lang/en_us.json", "{\"item.jetty.a\":\"A\"}")
+        let data_path: str = pjoin(base, "data_only.clot")
+        assert fs_write_bytes(data_path, pack.ClotBuilder.finish(move cb_data).view_of())
+        let ex_data: FuseExtraOptions = fuse_extra_opts_empty()
+        ex_data.merge_clots.push(data_path)
+        let r_data: FuseRunResult = fuse_mods_from_dir_with_opts(beacon_dir, "", "26.4.1", false, false, ex_data)
+        assert r_data.summary.err.len() == 0u64 && r_data.warnings.len() == 0u64
+
+        // 4. Compiled overlay whose subscribed mod ID already belongs to the solved source set stays quiet.
+        let btags_same: [u32; 1] = [FOURCC_BMAC]
+        let bpay_same: Vec<Vec<u8>> = [fuse_clone_slice(fake_bmod)]
+        let bdir_same: Vec<u8> = encode_bin_tables_dir(btags_same, bpay_same, FOURCC_BMOD, 0i64)
+        let cb_same: pack.ClotBuilder = pack.ClotBuilder.new()
+        let _ = cb_same.add_mod("beacon", "0.1.0", 2u8, 0u64, wire.HOOK_CLIENT_TICK)
+        cb_same.set_bin_tables(bdir_same.view_of())
+        let same_path: str = pjoin(base, "same.clot")
+        assert fs_write_bytes(same_path, pack.ClotBuilder.finish(move cb_same).view_of())
+        let ex_same: FuseExtraOptions = fuse_extra_opts_empty()
+        ex_same.merge_clots.push(same_path)
+        let r_same: FuseRunResult = fuse_mods_from_dir_with_opts(beacon_dir, "", "26.4.1", false, false, ex_same)
+        assert r_same.summary.err.len() == 0u64 && r_same.warnings.len() == 0u64
     }
 }
