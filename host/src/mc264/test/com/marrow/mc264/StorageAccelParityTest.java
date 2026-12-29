@@ -163,6 +163,113 @@ public final class StorageAccelParityTest {
             secondThrew = true;
         }
         check(!secondThrew, "OwnedDeflaterOutputStream second close is a no-op");
+
+        // #3456: PooledDeflateOutputStream parity, reuse, level change, nesting, concurrency,
+        // failure discard, use-after-close, pool cap, and releasePooledDeflaters().
+        StorageAccelRuntime.releasePooledDeflaters();
+        check(StorageAccelRuntime.pooledDeflaterCount() == 0, "i3456: pool starts empty");
+        boolean pooledNullThrew = false;
+        try (OutputStream _ = new StorageAccelRuntime.PooledDeflateOutputStream(null, 1)) {
+            check(false, "i3456: expected NPE for null out");
+        } catch (NullPointerException expected) {
+            pooledNullThrew = true;
+        }
+        check(pooledNullThrew && StorageAccelRuntime.pooledDeflaterCount() == 0, "i3456: null out leaves pool empty");
+
+        // Byte-for-byte parity vs OwnedDeflaterOutputStream across levels 1, 4, 9 and write shapes.
+        for (int level : new int[]{1, 4, 9, 1}) {
+            ByteArrayOutputStream ref = new ByteArrayOutputStream();
+            try (OutputStream o = new java.io.BufferedOutputStream(
+                new StorageAccelRuntime.OwnedDeflaterOutputStream(ref, level), 8192)) {
+                o.write(payload[0]);
+                o.write(payload, 1, 100);
+                o.flush();
+                o.write(payload, 101, payload.length - 101);
+            }
+            ByteArrayOutputStream got = new ByteArrayOutputStream();
+            OutputStream p = new StorageAccelRuntime.PooledDeflateOutputStream(got, level);
+            p.write(payload[0]);
+            p.write(payload, 1, 100);
+            p.flush();
+            p.write(payload, 101, payload.length - 101);
+            p.close();
+            p.close(); // idempotent double-close
+            boolean wacThrew = false;
+            try {
+                p.write(1);
+            } catch (IOException expected) {
+                wacThrew = true;
+            }
+            check(wacThrew, "i3456: write after close throws IOException");
+            check(Arrays.equals(ref.toByteArray(), got.toByteArray()), "i3456: exact zlib parity level=" + level);
+            check(StorageAccelRuntime.pooledDeflaterCount() == 1, "i3456: scratch reused across sequential writes");
+        }
+
+        // Nested streams borrow distinct scratches and respect MAX_POOLED_DEFLATERS on release.
+        int nestedCount = StorageAccelRuntime.MAX_POOLED_DEFLATERS + 3;
+        ByteArrayOutputStream[] sinks = new ByteArrayOutputStream[nestedCount];
+        OutputStream[] outs = new OutputStream[nestedCount];
+        for (int i = 0; i < nestedCount; i++) {
+            sinks[i] = new ByteArrayOutputStream();
+            outs[i] = new StorageAccelRuntime.PooledDeflateOutputStream(sinks[i], 1);
+            outs[i].write(payload, 0, 512 + i);
+        }
+        for (int i = nestedCount - 1; i >= 0; i--) {
+            outs[i].close();
+            try (InflaterInputStream in = new InflaterInputStream(new ByteArrayInputStream(sinks[i].toByteArray()))) {
+                check(Arrays.equals(Arrays.copyOf(payload, 512 + i), in.readAllBytes()), "i3456: nested round-trip " + i);
+            }
+        }
+        check(StorageAccelRuntime.pooledDeflaterCount() == StorageAccelRuntime.MAX_POOLED_DEFLATERS,
+            "i3456: pool capped at MAX_POOLED_DEFLATERS");
+
+        // Failed write or close discards the scratch (never returns it to pool) and still closes target.
+        StorageAccelRuntime.releasePooledDeflaters();
+        boolean[] targetClosed = new boolean[1];
+        OutputStream failWrite = new OutputStream() {
+            @Override public void write(int b) throws IOException { throw new IOException("boom"); }
+            @Override public void write(byte[] b, int off, int len) throws IOException { throw new IOException("boom"); }
+            @Override public void close() { targetClosed[0] = true; }
+        };
+        boolean fwThrew = false;
+        try (OutputStream o = new StorageAccelRuntime.PooledDeflateOutputStream(failWrite, 1)) {
+            o.write(payload);
+        } catch (IOException expected) {
+            fwThrew = true;
+        }
+        check(fwThrew && targetClosed[0], "i3456: failed write propagates and closes target");
+        check(StorageAccelRuntime.pooledDeflaterCount() == 0, "i3456: failed scratch discarded, not pooled");
+
+        // Concurrent writers produce valid independent zlib streams.
+        Thread[] threads = new Thread[4];
+        Throwable[] errs = new Throwable[4];
+        for (int ti = 0; ti < threads.length; ti++) {
+            final int id = ti;
+            threads[ti] = new Thread(() -> {
+                try {
+                    for (int k = 0; k < 16; k++) {
+                        ByteArrayOutputStream bs = new ByteArrayOutputStream();
+                        try (OutputStream o = new StorageAccelRuntime.PooledDeflateOutputStream(bs, (id % 2 == 0) ? 1 : 2)) {
+                            o.write(payload, 0, 1024 + id * 37 + k);
+                        }
+                        try (InflaterInputStream in = new InflaterInputStream(new ByteArrayInputStream(bs.toByteArray()))) {
+                            if (!Arrays.equals(Arrays.copyOf(payload, 1024 + id * 37 + k), in.readAllBytes())) {
+                                throw new AssertionError("concurrent mismatch");
+                            }
+                        }
+                    }
+                } catch (Throwable t) {
+                    errs[id] = t;
+                }
+            });
+            threads[ti].start();
+        }
+        for (int ti = 0; ti < threads.length; ti++) {
+            threads[ti].join();
+            check(errs[ti] == null, "i3456: concurrent worker " + ti + " ok");
+        }
+        StorageAccelRuntime.releasePooledDeflaters();
+        check(StorageAccelRuntime.pooledDeflaterCount() == 0, "i3456: releasePooledDeflaters drains pool");
     }
 
     private static RegionStorageInfo testInfo() {

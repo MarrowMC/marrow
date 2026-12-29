@@ -4,7 +4,6 @@ import com.marrow.hostcore.Mc264StorageAccelHooks.RegionFileBridge;
 import com.marrow.hostcore.Mc264StorageAccelHooks.RegionFileStorageBridge;
 import com.marrow.mc264.StorageAccelState.CompressionMode;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
-import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
@@ -68,10 +67,286 @@ public final class StorageAccelRuntime {
     /** Buffered wrapper size matching {@code BufferedOutputStream}'s standard 8 KiB chunking. */
     private static final int STREAM_BUF_SIZE = 8192;
 
+    /** Maximum idle {@link DeflateScratch} instances retained across region writes. */
+    static final int MAX_POOLED_DEFLATERS = 8;
+
+    /** Bounded, zero-node-allocation pool of reusable deflate buffers and native {@link Deflater}s. */
+    private static final DeflateScratch[] DEFLATER_POOL = new DeflateScratch[MAX_POOLED_DEFLATERS];
+    private static int deflaterPoolSize;
+
     /** Global count of open {@link RegionFile} instances currently holding an unflushed deferred header. */
     private static final AtomicInteger PENDING_DIRTY_HEADERS = new AtomicInteger();
 
     private StorageAccelRuntime() {}
+
+    /** Reusable 8 KiB input buffer, 4 KiB output buffer, and native zlib {@link Deflater}. */
+    private static final class DeflateScratch {
+        final byte[] inBuf = new byte[STREAM_BUF_SIZE];
+        final byte[] outBuf = new byte[DEFLATE_OUT_BUF_SIZE];
+        Deflater def;
+        int level;
+
+        DeflateScratch(int level) {
+            this.def = new Deflater(level);
+            this.level = level;
+        }
+
+        void ensureLevel(int wantLevel) {
+            if (this.level != wantLevel) {
+                // Recreate the Deflater on level change so zlib FLEVEL header bits match a fresh
+                // Deflater(wantLevel) byte-for-byte while still reusing both Java byte arrays.
+                this.def.end();
+                this.def = new Deflater(wantLevel);
+                this.level = wantLevel;
+            }
+        }
+    }
+
+    private static DeflateScratch acquireDeflateScratch(int level) {
+        DeflateScratch reused = null;
+        synchronized (DEFLATER_POOL) {
+            int n = deflaterPoolSize;
+            if (n > 0) {
+                int pick = n - 1;
+                for (int i = n - 1; i >= 0; i--) {
+                    if (DEFLATER_POOL[i].level == level) {
+                        pick = i;
+                        break;
+                    }
+                }
+                reused = DEFLATER_POOL[pick];
+                int last = n - 1;
+                DEFLATER_POOL[pick] = DEFLATER_POOL[last];
+                DEFLATER_POOL[last] = null;
+                deflaterPoolSize = last;
+            }
+        }
+        if (reused != null) {
+            reused.ensureLevel(level);
+            return reused;
+        }
+        return new DeflateScratch(level);
+    }
+
+    private static void releaseDeflateScratch(DeflateScratch scratch, boolean discard) {
+        if (scratch == null) {
+            return;
+        }
+        if (discard) {
+            scratch.def.end();
+            return;
+        }
+        try {
+            scratch.def.reset();
+        } catch (RuntimeException ex) {
+            scratch.def.end();
+            return;
+        }
+        boolean pooled = false;
+        synchronized (DEFLATER_POOL) {
+            if (deflaterPoolSize < MAX_POOLED_DEFLATERS) {
+                DEFLATER_POOL[deflaterPoolSize++] = scratch;
+                pooled = true;
+            }
+        }
+        if (!pooled) {
+            scratch.def.end();
+        }
+    }
+
+    /**
+     * Releases all currently idle pooled {@link Deflater} instances and their Java buffers.
+     * In-flight streams are unaffected and will end or re-pool on close.
+     */
+    public static void releasePooledDeflaters() {
+        DeflateScratch[] drained = null;
+        int count;
+        synchronized (DEFLATER_POOL) {
+            count = deflaterPoolSize;
+            if (count > 0) {
+                drained = new DeflateScratch[count];
+                System.arraycopy(DEFLATER_POOL, 0, drained, 0, count);
+                Arrays.fill(DEFLATER_POOL, 0, count, null);
+                deflaterPoolSize = 0;
+            }
+        }
+        if (drained != null) {
+            for (int i = 0; i < count; i++) {
+                drained[i].def.end();
+            }
+        }
+    }
+
+    static int pooledDeflaterCount() {
+        synchronized (DEFLATER_POOL) {
+            return deflaterPoolSize;
+        }
+    }
+
+    /**
+     * Lightweight per-write {@link OutputStream} wrapper borrowing a pooled {@link DeflateScratch}
+     * (8 KiB input buffer, 4 KiB output buffer, and {@link Deflater}). Each invocation gets its own
+     * tiny wrapper so use-after-close and double-close cannot corrupt a later borrower; any write,
+     * flush, finish, or close failure discards the {@link Deflater} via {@link Deflater#end()}.
+     */
+    static final class PooledDeflateOutputStream extends OutputStream {
+        private OutputStream target;
+        private DeflateScratch scratch;
+        private int inPos;
+        private boolean closed;
+        private boolean failed;
+
+        PooledDeflateOutputStream(OutputStream target, int level) {
+            this.target = Objects.requireNonNull(target, "out");
+            this.scratch = acquireDeflateScratch(level);
+        }
+
+        private void ensureOpen() throws IOException {
+            if (closed) {
+                throw new IOException("Stream closed");
+            }
+        }
+
+        private static void deflateChunk(DeflateScratch s, OutputStream out, byte[] b, int off, int len)
+            throws IOException {
+            Deflater def = s.def;
+            byte[] outBuf = s.outBuf;
+            def.setInput(b, off, len);
+            while (!def.needsInput()) {
+                int n = def.deflate(outBuf, 0, outBuf.length);
+                if (n > 0) {
+                    out.write(outBuf, 0, n);
+                }
+            }
+        }
+
+        private void flushInput(DeflateScratch s, OutputStream out) throws IOException {
+            int n = inPos;
+            if (n > 0) {
+                inPos = 0;
+                deflateChunk(s, out, s.inBuf, 0, n);
+            }
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            ensureOpen();
+            DeflateScratch s = this.scratch;
+            try {
+                if (inPos >= s.inBuf.length) {
+                    flushInput(s, this.target);
+                }
+                s.inBuf[inPos++] = (byte) b;
+            } catch (IOException | RuntimeException ex) {
+                failed = true;
+                throw ex;
+            }
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            Objects.checkFromIndexSize(off, len, b.length);
+            ensureOpen();
+            if (len == 0) {
+                return;
+            }
+            DeflateScratch s = this.scratch;
+            OutputStream out = this.target;
+            try {
+                if (len >= s.inBuf.length) {
+                    flushInput(s, out);
+                    deflateChunk(s, out, b, off, len);
+                    return;
+                }
+                if (len > s.inBuf.length - inPos) {
+                    flushInput(s, out);
+                }
+                System.arraycopy(b, off, s.inBuf, inPos, len);
+                inPos += len;
+            } catch (IOException | RuntimeException ex) {
+                failed = true;
+                throw ex;
+            }
+        }
+
+        @Override
+        public void flush() throws IOException {
+            ensureOpen();
+            try {
+                flushInput(this.scratch, this.target);
+                this.target.flush();
+            } catch (IOException | RuntimeException ex) {
+                failed = true;
+                throw ex;
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            DeflateScratch s = this.scratch;
+            OutputStream out = this.target;
+            this.scratch = null;
+            this.target = null;
+            IOException ioErr = null;
+            RuntimeException rtErr = null;
+            try {
+                if (!failed) {
+                    try {
+                        flushInput(s, out);
+                        Deflater def = s.def;
+                        byte[] outBuf = s.outBuf;
+                        def.finish();
+                        while (!def.finished()) {
+                            int n = def.deflate(outBuf, 0, outBuf.length);
+                            if (n > 0) {
+                                out.write(outBuf, 0, n);
+                            }
+                        }
+                    } catch (IOException ex) {
+                        failed = true;
+                        ioErr = ex;
+                    } catch (RuntimeException ex) {
+                        failed = true;
+                        rtErr = ex;
+                    }
+                }
+                try {
+                    out.close();
+                } catch (IOException ex) {
+                    failed = true;
+                    if (ioErr == null && rtErr == null) {
+                        ioErr = ex;
+                    } else if (ioErr != null) {
+                        ioErr.addSuppressed(ex);
+                    } else {
+                        rtErr.addSuppressed(ex);
+                    }
+                } catch (RuntimeException ex) {
+                    failed = true;
+                    if (ioErr == null && rtErr == null) {
+                        rtErr = ex;
+                    } else if (ioErr != null) {
+                        ioErr.addSuppressed(ex);
+                    } else {
+                        rtErr.addSuppressed(ex);
+                    }
+                }
+            } finally {
+                inPos = 0;
+                releaseDeflateScratch(s, failed);
+            }
+            if (ioErr != null) {
+                throw ioErr;
+            }
+            if (rtErr != null) {
+                throw rtErr;
+            }
+        }
+    }
 
     /**
      * {@link DeflaterOutputStream} subclass that owns its custom-level {@link Deflater} and
@@ -254,7 +529,7 @@ public final class StorageAccelRuntime {
         if (StorageAccelState.STATS) {
             StorageAccelState.deflateFastStreams.increment();
         }
-        return new BufferedOutputStream(new OwnedDeflaterOutputStream(out, level), STREAM_BUF_SIZE);
+        return new PooledDeflateOutputStream(out, level);
     }
 
     /**
