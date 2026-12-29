@@ -1872,6 +1872,13 @@ pub shareable service Ui {
     /// Denied on `.Server` hooks and dedicated servers with `SVC_ERR_DENIED`; an unknown
     /// `display_slot` fails with `SVC_ERR_BAD_ARG`.
     fn scoreboard_page(display_slot: u8, first_entry: u32, mut out: [u8]) -> Option<(u32, u32)>
+    /// Client-only: returns the effective JVM `Locale.Category.FORMAT` `DecimalFormatSymbols`
+    /// (`decimal`, `grouping`, `minus`, and `zero_digit` as Unicode scalar values) for localized
+    /// numeric readouts, without exposing any locale identifier or system property.
+    ///
+    /// Returns `.None` outside client context or without `.Hud`. Test offline with
+    /// `sim_set_number_format_symbols` (defaults to US-ASCII `'.'`, `','`, `'-'`, `'0'`).
+    fn number_format_symbols() -> Option<NumberSymbols>
     /// Returns the mirrored `ItemDetails` for `slot` of the local client's currently open
     /// container menu screen, or `.None` when no menu is open or `slot` is empty or out of range.
     fn menu_item_details(slot: u32) -> Option<ItemDetails>

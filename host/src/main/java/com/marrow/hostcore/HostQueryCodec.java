@@ -222,6 +222,35 @@ public final class HostQueryCodec {
     public static final int UNIHEX_GLYPH_MAX_REPLY_BYTES = UNIHEX_GLYPH_REPLY_HDR_BYTES + UNIHEX_GLYPH_MAX_LINE_BYTES;
     /** {@link #OP_UNIHEX_GLYPH} reply flag bit 0: {@code ov_left..=ov_right} carries a matching {@code size_overrides} entry. */
     public static final int UNIHEX_FLAG_HAS_OVERRIDE = 1;
+    /** Client: read effective JVM {@code Locale.Category.FORMAT} {@code DecimalFormatSymbols} (no locale ID exposed). */
+    public static final int OP_NUMBER_FORMAT_SYMBOLS = 62;
+    /** Reply byte size for {@link #OP_NUMBER_FORMAT_SYMBOLS}: {@code decimal, grouping, minus, zero_digit} ({@code 4 x u32} LE). */
+    public static final int NUMBER_FORMAT_SYMBOLS_REPLY_BYTES = 16;
+
+    /**
+     * Encodes {@code DecimalFormatSymbols.getInstance(locale)} (decimal, grouping, minus, zero digit)
+     * as four little-endian {@code u32} Unicode scalar values into {@code out[0..16)}.
+     * Returns {@link #NUMBER_FORMAT_SYMBOLS_REPLY_BYTES} or {@link #ERR_NOT_FOUND} on invalid input/surrogates.
+     */
+    public static long encodeNumberFormatSymbols(java.util.Locale locale, byte[] out) {
+        if (locale == null || out == null || out.length < NUMBER_FORMAT_SYMBOLS_REPLY_BYTES) {
+            return ERR_NOT_FOUND;
+        }
+        java.text.DecimalFormatSymbols dfs = java.text.DecimalFormatSymbols.getInstance(locale);
+        char dec = dfs.getDecimalSeparator();
+        char grp = dfs.getGroupingSeparator();
+        char min = dfs.getMinusSign();
+        char zero = dfs.getZeroDigit();
+        if (Character.isSurrogate(dec) || Character.isSurrogate(grp)
+            || Character.isSurrogate(min) || Character.isSurrogate(zero)) {
+            return ERR_NOT_FOUND;
+        }
+        HostCallCodec.putLe32(out, 0, dec);
+        HostCallCodec.putLe32(out, 4, grp);
+        HostCallCodec.putLe32(out, 8, min);
+        HostCallCodec.putLe32(out, 12, zero);
+        return NUMBER_FORMAT_SYMBOLS_REPLY_BYTES;
+    }
 
     /** Fixed request header byte size for {@link #OP_SET_TAB_PING_TEXT}: {@code owner_slot: u32, uuid_hi: u64, uuid_lo: u64, rgba: u32, flags: u32}. */
     public static final int SET_TAB_PING_TEXT_REQ_HDR_BYTES = 28;

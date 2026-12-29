@@ -27,6 +27,8 @@ pub const HQ_SET_TAB_PING_TEXT: u32 = 56u32
 pub const HQ_SCOREBOARD_PAGE: u32 = 59u32
 /// `HostQueryCodec.OP_UNIHEX_GLYPH = 61`.
 pub const HQ_UNIHEX_GLYPH: u32 = 61u32
+/// `HostQueryCodec.OP_NUMBER_FORMAT_SYMBOLS` (client-only, read-only `Ui.number_format_symbols`).
+pub const HQ_NUMBER_FORMAT_SYMBOLS: u32 = 62u32
 
 /// Dispatches `OP_UI_CLIENT_TEXT` and `OP_UI_SCOREBOARD` directly from `svc_dispatch_with_handles_aux_raw`.
 priv fn rt_dispatch_ui_client_text(
@@ -747,4 +749,35 @@ priv fn rt_ensure_unicode_glyphs(mut ctx: ui.UiContext, text: str) needs { sys.S
         let rc: i64 = sys.SysC.msys_host_query_call(HQ_UNIHEX_GLYPH, req, mut resp)
         let _ = rt_apply_unihex_reply(mut ctx, cp, rc, resp)
     }
+}
+
+/// Dispatches `OP_UI_NUMBER_FORMAT_SYMBOLS` (`HostQueryCodec.OP_NUMBER_FORMAT_SYMBOLS = 62`).
+priv fn rt_dispatch_ui_number_format_symbols(
+    bh: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let (denied, live): (bool, bool) = rt_mex_client_state(bh)
+    if denied { return abi_vtable.SVC_ERR_DENIED }
+    if in_len != 0u32 { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap.to_u64() < marrow.NUMBER_FORMAT_SYMBOLS_WIRE_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let resp: [u8; 16] = [0u8; 16]
+    if live {
+        let empty: [u8; 0] = []
+        let rc: i64 = sys.SysC.msys_host_query_call(HQ_NUMBER_FORMAT_SYMBOLS, empty, mut resp)
+        if rc != marrow.NUMBER_FORMAT_SYMBOLS_WIRE_BYTES.to_i64() || marrow.decode_number_symbols(resp).is_none() {
+            return 0i32
+        }
+        return svc_reply_bytes(out_ptr, out_cap, resp)
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let opt: Option<marrow.NumberSymbols> = b_sl[0u64].sim.block_policy.number_symbols
+    rt_box_put<HostBridge>(bh, move b_bx)
+    let .Some(sym) = opt else { return 0i32 }
+    if !marrow.encode_number_symbols(mut resp, sym) { return 0i32 }
+    svc_reply_bytes(out_ptr, out_cap, resp)
 }

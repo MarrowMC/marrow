@@ -3797,3 +3797,45 @@ test "issue_4001_dimension_is_day_simhost_and_codec" {
         assert WorldRead.dimension_is_day(0i32) is .None
     }
 }
+
+
+test "issue_4005_number_format_symbols_simhost_and_codec" {
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+    assert OP_UI_NUMBER_FORMAT_SYMBOLS == 0x05B6u32
+    let fr: NumberSymbols = NumberSymbols {
+        decimal: 0x2Cu32,
+        grouping: 0x202Fu32,
+        minus: 0x2Du32,
+        zero_digit: 0x30u32,
+    }
+    let buf: [u8; 16] = [0u8; 16]
+    assert encode_number_symbols(mut buf, fr)
+    assert decode_number_symbols(buf) == .Some(fr)
+    assert decode_number_symbols(buf[0u64..15u64]) is .None
+    // Surrogate and out-of-range codepoints rejected.
+    let bad: NumberSymbols = NumberSymbols { decimal: 0xD800u32, grouping: 0x2Cu32, minus: 0x2Du32, zero_digit: 0x30u32 }
+    assert !encode_number_symbols(mut buf, bad)
+    wire.put_u32_le(mut buf, 4u64, 0x11_0000u32)
+    assert decode_number_symbols(buf) is .None
+
+    let s = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert Ui.number_format_symbols() == .Some(number_symbols_default())
+        sim_set_number_format_symbols(s, .Some(fr))
+        assert Ui.number_format_symbols() == .Some(fr)
+        sim_set_number_format_symbols(s, .None)
+        assert Ui.number_format_symbols() is .None
+        sim_set_number_format_symbols(s, .Some(fr))
+
+        // Server domain and missing SVC_BIT_UI return None.
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert Ui.number_format_symbols() is .None
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+            st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+        })
+        assert Ui.number_format_symbols() is .None
+    }
+}

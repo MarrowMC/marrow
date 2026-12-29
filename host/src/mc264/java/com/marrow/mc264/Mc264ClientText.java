@@ -891,6 +891,20 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
             boolean uniform = mc.options != null && Boolean.TRUE.equals(mc.options.forceUnicodeFont().get());
             return unihex.lookup(mc.getResourceManager(), cp, jp, uniform, out);
         }
+        if (op == HostQueryCodec.OP_NUMBER_FORMAT_SYMBOLS) {
+            if (in == null || out == null
+                || in.length != 0
+                || out.length < HostQueryCodec.NUMBER_FORMAT_SYMBOLS_REPLY_BYTES
+                || (adapter != null && adapter.hostRuntime().isDedicatedServer())) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || !mc.isSameThread()) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            return HostQueryCodec.encodeNumberFormatSymbols(
+                java.util.Locale.getDefault(java.util.Locale.Category.FORMAT), out);
+        }
         if (op == HostQueryCodec.OP_DELTA_TRACKER) {
             if (in == null || out == null
                 || in.length != HostQueryCodec.DELTA_TRACKER_REQ_BYTES

@@ -360,6 +360,8 @@ pub struct SimBlockPolicyState {
     pub dim_flags: Vec<SimDimFlags>
     /// Explicit `WorldRead.dimension_is_day` overrides for `SimHost`.
     pub dim_is_day: Vec<SimDimDay>
+    /// Deterministic `Ui.number_format_symbols` fixture for `SimHost`.
+    pub number_symbols: Option<NumberSymbols>
     /// Locked map images created via `WorldWrite.map_create_image`.
     pub map_images: Vec<SimMapImage>
     /// Next simulated `MapId` allocated by `WorldWrite.map_create_image`.
@@ -795,6 +797,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         map_scans_for: Vec.new<SimMapScanFor>(),
         dim_flags: Vec.new<SimDimFlags>(),
         dim_is_day: Vec.new<SimDimDay>(),
+        number_symbols: .Some(number_symbols_default()),
         map_images: Vec.new<SimMapImage>(),
         next_map_id: 0i32,
         map_create_frame: 0u64,
@@ -9529,5 +9532,81 @@ pub fn sim_reset_structure_exclusions(s: std.sync.Shared<std.sync.Mutex<SimState
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.block_policy.structure_exclusions.clear()
         st.block_policy.structure_starts_locked_dims.clear()
+    })
+}
+
+/// Fixed little-endian reply size for `Ui.number_format_symbols` (`16` bytes: 4 x `u32` Unicode scalar values).
+pub const NUMBER_FORMAT_SYMBOLS_WIRE_BYTES: u64 = 16u64
+
+/// Effective JVM `Locale.Category.FORMAT` number-formatting symbols returned by `Ui.number_format_symbols`.
+/// Each field is a Unicode scalar value (`u32`); no locale identifier or system property is exposed.
+@derive(Copy, Eq)
+pub struct NumberSymbols {
+    /// Decimal separator codepoint (for example `'.'` = `0x2E` or `','` = `0x2C`).
+    pub decimal: u32
+    /// Grouping (thousands) separator codepoint (for example `','` = `0x2C`, `'.'` = `0x2E`, or `U+202F`).
+    pub grouping: u32
+    /// Minus sign codepoint (for example `'-'` = `0x2D` or `U+2212`).
+    pub minus: u32
+    /// Zero digit codepoint (for example `'0'` = `0x30`).
+    pub zero_digit: u32
+}
+
+/// Returns the deterministic US-ASCII default `NumberSymbols` (`'.'`, `','`, `'-'`, `'0'`).
+@budget(max_heap_allocs: 0)
+pub fn number_symbols_default() -> NumberSymbols {
+    NumberSymbols { decimal: 0x2Eu32, grouping: 0x2Cu32, minus: 0x2Du32, zero_digit: 0x30u32 }
+}
+
+/// Returns `true` when `cp` is a valid Unicode scalar value (excludes UTF-16 surrogates and `> 0x10FFFF`).
+@budget(max_heap_allocs: 0)
+pub fn number_symbol_codepoint_valid(cp: u32) -> bool {
+    cp <= 0x10_FFFFu32 && !(cp >= 0xD800u32 && cp <= 0xDFFFu32)
+}
+
+/// Encodes `sym` into `dst[0..16]` in little-endian order. Returns `false` on short buffer or invalid codepoint.
+@budget(max_heap_allocs: 0)
+pub fn encode_number_symbols(mut dst: [u8], sym: NumberSymbols) -> bool {
+    if dst.len() < NUMBER_FORMAT_SYMBOLS_WIRE_BYTES
+        || !number_symbol_codepoint_valid(sym.decimal)
+        || !number_symbol_codepoint_valid(sym.grouping)
+        || !number_symbol_codepoint_valid(sym.minus)
+        || !number_symbol_codepoint_valid(sym.zero_digit)
+    {
+        return false
+    }
+    wire.put_u32_le(mut dst, 0u64, sym.decimal)
+    wire.put_u32_le(mut dst, 4u64, sym.grouping)
+    wire.put_u32_le(mut dst, 8u64, sym.minus)
+    wire.put_u32_le(mut dst, 12u64, sym.zero_digit)
+    true
+}
+
+/// Decodes a 16-byte little-endian `NumberSymbols` payload, returning `.None` if invalid.
+@budget(max_heap_allocs: 0)
+pub fn decode_number_symbols(src: [u8]) -> Option<NumberSymbols> {
+    if src.len() != NUMBER_FORMAT_SYMBOLS_WIRE_BYTES {
+        return .None
+    }
+    let sym: NumberSymbols = NumberSymbols {
+        decimal: wire.get_u32_le(src, 0u64),
+        grouping: wire.get_u32_le(src, 4u64),
+        minus: wire.get_u32_le(src, 8u64),
+        zero_digit: wire.get_u32_le(src, 12u64),
+    }
+    if !number_symbol_codepoint_valid(sym.decimal)
+        || !number_symbol_codepoint_valid(sym.grouping)
+        || !number_symbol_codepoint_valid(sym.minus)
+        || !number_symbol_codepoint_valid(sym.zero_digit)
+    {
+        return .None
+    }
+    .Some(sym)
+}
+
+/// Sets the deterministic `Ui.number_format_symbols` fixture on `SimHost` (`.None` simulates unavailable).
+pub fn sim_set_number_format_symbols(s: std.sync.Shared<std.sync.Mutex<SimState>>, sym: Option<NumberSymbols>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.number_symbols = sym
     })
 }

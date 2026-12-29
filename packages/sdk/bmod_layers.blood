@@ -4559,6 +4559,14 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
     fn scoreboard_page(display_slot: u8, first_entry: u32, mut out: [u8]) -> Option<(u32, u32)> {
         bmod_call_scoreboard_page(ctx, display_slot, first_entry, mut out)
     }
+    fn number_format_symbols() -> Option<NumberSymbols> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return .None }
+        let resp: [u8; 16] = [0u8; 16]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_UI, OP_UI_NUMBER_FORMAT_SYMBOLS, "", mut resp) else {
+            return .None
+        }
+        decode_number_symbols(resp[0u64..n])
+    }
     fn set_hud_inset(target: u8, offset_px: i32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
             return false

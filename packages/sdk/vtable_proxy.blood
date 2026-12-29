@@ -11255,6 +11255,16 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn scoreboard_page(display_slot: u8, first_entry: u32, mut out: [u8]) -> Option<(u32, u32)> {
         sim_scoreboard_page_host_read(s, display_slot, first_entry, mut out)
     }
+    fn number_format_symbols() -> Option<NumberSymbols> {
+        std.sync.Shared.with_mutex<SimState, Option<NumberSymbols>>(s, |mut st: SimState| -> Option<NumberSymbols> {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_SERVER
+            {
+                return .None
+            }
+            st.block_policy.number_symbols
+        })
+    }
     fn client_text(source: u8, index: u64, mut out: [u8]) -> u32 {
         if source >= CLIENT_TEXT_SOURCE_COUNT {
             return 0u32

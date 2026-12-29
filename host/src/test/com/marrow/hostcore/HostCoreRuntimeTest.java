@@ -20694,6 +20694,27 @@ public final class HostCoreRuntimeTest {
         checkEq(256, HostCallCodec.MENU_MAX_DATA_SLOTS, "i1383: max data slots == 256");
         checkEq(1028, HostCallCodec.PLAYER_MENU_DATA_MAX_RESP_WIRE_BYTES, "i1383: max resp == 1028");
         checkEq(56, HostQueryCodec.OP_SET_TAB_PING_TEXT, "i1361: OP_SET_TAB_PING_TEXT == 56");
+        {
+            checkEq(62, HostQueryCodec.OP_NUMBER_FORMAT_SYMBOLS, "i4005: OP_NUMBER_FORMAT_SYMBOLS == 62");
+            byte[] ns = new byte[HostQueryCodec.NUMBER_FORMAT_SYMBOLS_REPLY_BYTES];
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, HostQueryCodec.encodeNumberFormatSymbols(java.util.Locale.US, new byte[15]), "i4005: short out");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, HostQueryCodec.encodeNumberFormatSymbols(null, ns), "i4005: null locale");
+            checkEq(16L, HostQueryCodec.encodeNumberFormatSymbols(java.util.Locale.US, ns), "i4005: US");
+            checkEq((int) '.', HostCallCodec.getLe32(ns, 0), "i4005: US dec");
+            checkEq((int) ',', HostCallCodec.getLe32(ns, 4), "i4005: US grp");
+            checkEq((int) '-', HostCallCodec.getLe32(ns, 8), "i4005: US minus");
+            checkEq((int) '0', HostCallCodec.getLe32(ns, 12), "i4005: US zero");
+            checkEq(16L, HostQueryCodec.encodeNumberFormatSymbols(java.util.Locale.GERMANY, ns), "i4005: DE");
+            checkEq((int) ',', HostCallCodec.getLe32(ns, 0), "i4005: DE dec");
+            checkEq((int) '.', HostCallCodec.getLe32(ns, 4), "i4005: DE grp");
+            checkEq(16L, HostQueryCodec.encodeNumberFormatSymbols(java.util.Locale.FRANCE, ns), "i4005: FR");
+            var frDfs = java.text.DecimalFormatSymbols.getInstance(java.util.Locale.FRANCE);
+            checkEq((int) frDfs.getDecimalSeparator(), HostCallCodec.getLe32(ns, 0), "i4005: FR dec");
+            checkEq((int) frDfs.getGroupingSeparator(), HostCallCodec.getLe32(ns, 4), "i4005: FR grp");
+            check(VersionPolicy.checkClotCompat("prev-1027.clot",
+                new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x5B3C5358EF1E3CD5L, 0L, 5141, "0.3.25"),
+                HostAbi.MC_26_4_1, true).ok(), "i4005: prior 1027-op SDK_SCHEMA_HASH stays compatible");
+        }
         checkEq(530, CombatEntityCodec.SYNC_OP_FIREWORK_BURST, "i1357: SYNC_OP_FIREWORK_BURST == 530");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_FIREWORK_BURST), "i1357: 530 in range");
         checkEq(14, HostCallCodec.MBS1_FIREWORK_BURST, "i1357: MBS1_FIREWORK_BURST == 14");
