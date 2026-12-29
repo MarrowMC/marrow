@@ -376,12 +376,16 @@ priv fn tw_drop_plan_box<T: std.Portable + std.Shareable + std.Storable>(h: u64)
     }
 }
 
-/// Publishes an immutable, atomically reference-counted dimension plan `T` from a serialized
-/// server hook (or `on_init` / `on_config_reload`). Keyed by `(mod_slot, mod_gen, world_epoch,
-/// dim, seed, data_revision)`. Any prior same-type plan for `dim` is released once all active
-/// `Shared<T>` readers drop their handle (zero UAF; `std.hot` shared-box handles are generational
-/// and type-tagged). For large plans, call `terrain_plan_clear` before unload or reload so the
-/// underlying `std.hot` box is freed promptly (matching `state_drop` and `job_state_drop`).
+/// Publishes an immutable, atomically reference-counted dimension plan `T` from `on_init`, a
+/// serialized server hook (such as `on_world_load` or `on_server_tick`), or the server pass of
+/// `on_config_reload` (the client pass soft-returns `false` for `.Both` mods; `on_shutdown`,
+/// client hooks, remote sessions, and worker threads are denied). Keyed by `(mod_slot, mod_gen,
+/// world_epoch, dim, seed, data_revision)`. Any prior same-generation, same-type plan for `dim`
+/// (including one retained from a prior `world_epoch`) is released once all active `Shared<T>`
+/// readers drop their handle (zero UAF; `std.hot` shared-box handles are generational and
+/// type-tagged). Call `terrain_plan_clear<T>(dim)` from `on_shutdown` (or before replacing in
+/// `on_world_load` / server-pass `on_config_reload`) to free the underlying `std.hot` box on
+/// unload, hot reload, or exit.
 pub fn terrain_plan_publish<T: std.Portable + std.Shareable + std.Storable>(
     dim: i32,
     seed: u64,
@@ -411,6 +415,19 @@ pub fn terrain_plan_publish<T: std.Portable + std.Shareable + std.Storable>(
 }
 
 /// Unpublishes and releases the calling mod's immutable terrain plan for `dim`.
+///
+/// Permitted from `on_init`, any serialized server hook (such as `on_world_load` or
+/// `on_server_tick`), the server pass of `on_config_reload`, and `on_shutdown` (both integrated
+/// and dedicated servers, including hot reload, pack swap, and mod unload; requires `v0.3.24+`
+/// for integrated-server `on_shutdown`). The client pass of `on_config_reload` and remote-session
+/// `on_shutdown` soft-return `false` for `.Both` mods. Denied on other client hooks, remote
+/// sessions outside `on_shutdown`, and worker threads.
+///
+/// Prior-world plan handles stay tagged with their old `world_epoch` across `world_dir` changes
+/// (hidden from `terrain_plan_acquire` in the new world) so `on_shutdown` or the next
+/// `on_world_load` still drops the `std.hot` box after the server stops. Avoid calling this in
+/// `on_world_save`, which also runs on periodic autosaves while generation may still need the
+/// plan. On quarantine, the runtime clears the handle table without invoking mod code.
 pub fn terrain_plan_clear<T: std.Portable + std.Shareable + std.Storable>(dim: i32) -> bool needs { Core } {
     match Core.terrain_plan_publish_raw(dim, 0u64, 0u64, 0u64) {
         .Some(old_h) => {

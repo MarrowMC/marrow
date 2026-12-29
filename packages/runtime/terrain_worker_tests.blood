@@ -1047,3 +1047,95 @@ test "issue_2353_rt_tw_batch_snapshot_concurrent_workers" {
         }
     }
 }
+
+test "issue_2366_rt_tw_plan_clear_after_world_bump_and_remote_shutdown" {
+    provide { sys.SysC, RtC } {
+        RtC.mrt_tw_shutdown()
+        defer RtC.mrt_tw_shutdown()
+
+        let slot: u32 = 13u32
+        let flags_pt: u32 = BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_PARALLEL_TERRAIN
+        RtC.mrt_slot_caps_set(slot, abi_vtable.SVC_BIT_CORE, flags_pt)
+        RtC.mrt_tw_set_slot_meta(slot, 7u32, manifest.SVC_MASK_TERRAIN_WORKER)
+        defer RtC.mrt_slot_caps_set(slot, 0u64, 0u32)
+
+        let bh: u64 = rt_slot_new<HostBridge>(HostBridge.new())
+        let prev_bh: u64 = RtC.mrt_slot_get(SLOT_BRIDGE)
+        RtC.mrt_slot_set(SLOT_BRIDGE, bh)
+        defer {
+            RtC.mrt_slot_set(SLOT_BRIDGE, prev_bh)
+            let _ = rt_slot_try_drop<HostBridge>(bh)
+        }
+        let p_in: u64 = RtC.mrt_alloc_zero(32u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+
+        // 1. Publish plans for dim 0 and dim -1, then bump world_epoch (simulating onServerStop world_dir="").
+        let old: u64 = 0u64
+        assert RtC.mrt_tw_plan_publish(slot, 7u32, 0i32, 42u64, 1u64, 0xCAFEu64, mut old) == 1i32 && old == 0u64
+        assert RtC.mrt_tw_plan_publish(slot, 7u32, -1i32, 42u64, 1u64, 0xBEEFu64, mut old) == 1i32 && old == 0u64
+        RtC.mrt_tw_drain_and_bump_world()
+        // Hidden from workers in the new world epoch.
+        assert RtC.mrt_tw_plan_get(slot, 7u32, 0i32, 42u64, 1u64) == 0u64
+        assert RtC.mrt_tw_plan_get(slot, 7u32, -1i32, 42u64, 1u64) == 0u64
+
+        // 2. Integrated-server HOOK_SHUTDOWN (is_live=true, is_server_hook=false, is_ded=false):
+        //    terrain_plan_clear (handle == 0) returns the prior-epoch handle so the mod drops it once.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].host_sync_call_fn = 0x1000u64
+            b_sl[0u64].is_server_hook = false
+            b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_SHUTDOWN).to_u16()
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        let req: [u8; 28] = [0u8; 28]
+        wire.put_i32_le(mut req, 0u64, 0i32)
+        sys.SysC.msys_mem_write(p_in, req)
+        assert rt_tw_dispatch_core_serial(bh, abi_vtable.SVC_BIT_CORE, flags_pt, slot, marrow.OP_CORE_TERRAIN_PLAN_PUBLISH, p_in, 28u32, p_out, 9u32) == 9i32
+        let resp: [u8; 9] = [0u8; 9]
+        sys.SysC.msys_mem_copy(p_out, mut resp)
+        assert resp[0u64] == 1u8 && wire.get_u64_le(resp, 1u64) == 0xCAFEu64
+        // Second clear is a no-op (old_handle == 0).
+        assert rt_tw_dispatch_core_serial(bh, abi_vtable.SVC_BIT_CORE, flags_pt, slot, marrow.OP_CORE_TERRAIN_PLAN_PUBLISH, p_in, 28u32, p_out, 9u32) == 9i32
+        sys.SysC.msys_mem_copy(p_out, mut resp)
+        assert resp[0u64] == 1u8 && wire.get_u64_le(resp, 1u64) == 0u64
+
+        // 3. Republishing dim -1 in the new world returns the old same-gen handle and updates epoch.
+        assert RtC.mrt_tw_plan_publish(slot, 7u32, -1i32, 99u64, 2u64, 0xD00Du64, mut old) == 1i32 && old == 0xBEEFu64
+        assert RtC.mrt_tw_plan_get(slot, 7u32, -1i32, 99u64, 2u64) == 0xD00Du64
+        // Wrong dyn_gen never receives old_handle.
+        assert RtC.mrt_tw_plan_publish(slot, 8u32, -1i32, 99u64, 2u64, 0xE00Eu64, mut old) == 1i32 && old == 0u64
+
+        // 4. Remote-session HOOK_SHUTDOWN: handle == 0 soft-returns ok=0; handle != 0 hard-denies.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        wire.put_i32_le(mut req, 0u64, -1i32)
+        wire.put_u64_le(mut req, 20u64, 0u64)
+        sys.SysC.msys_mem_write(p_in, req)
+        assert rt_tw_dispatch_core_serial(bh, abi_vtable.SVC_BIT_CORE, flags_pt, slot, marrow.OP_CORE_TERRAIN_PLAN_PUBLISH, p_in, 28u32, p_out, 9u32) == 9i32
+        sys.SysC.msys_mem_copy(p_out, mut resp)
+        assert resp[0u64] == 0u8 && wire.get_u64_le(resp, 1u64) == 0u64
+        wire.put_u64_le(mut req, 20u64, 0x1234u64)
+        sys.SysC.msys_mem_write(p_in, req)
+        assert rt_tw_dispatch_core_serial(bh, abi_vtable.SVC_BIT_CORE, flags_pt, slot, marrow.OP_CORE_TERRAIN_PLAN_PUBLISH, p_in, 28u32, p_out, 9u32) == abi_vtable.SVC_ERR_DENIED
+
+        // 5. Full reset clears all plans, and stale-epoch entries are evicted when the 256-slot table is full.
+        RtC.mrt_tw_drain_and_reset_state()
+        assert RtC.mrt_tw_plan_publish(slot, 8u32, -1i32, 0u64, 0u64, 0u64, mut old) == 1i32 && old == 0u64
+        let d: i32 = 0i32
+        while d < 256i32 {
+            assert RtC.mrt_tw_plan_publish(slot, 8u32, d, 1u64, 1u64, 0x100u64 + d.to_u64(), mut old) == 1i32
+            d += 1i32
+        }
+        assert RtC.mrt_tw_plan_publish(slot, 8u32, 999i32, 1u64, 1u64, 0x999u64, mut old) == 0i32
+        RtC.mrt_tw_drain_and_bump_world()
+        assert RtC.mrt_tw_plan_publish(slot, 8u32, 999i32, 2u64, 1u64, 0x999u64, mut old) == 1i32 && old == 0u64
+        assert RtC.mrt_tw_plan_get(slot, 8u32, 999i32, 2u64, 1u64) == 0x999u64
+    }
+}

@@ -765,7 +765,7 @@ pub shareable extern service RtC {
     fn mrt_tw_quiesce_all() = "mrt_tw_quiesce_all"
     /// Drains active terrain workers for `slot` and clears its published plans and scratch handles.
     fn mrt_tw_drain_and_invalidate_slot(slot: u32) = "mrt_tw_drain_and_invalidate_slot"
-    /// Drains all active terrain workers, bumps `world_epoch`, and clears all plans (keeping parked scratch tagged with its old epoch for `mrt_tw_scratch_drain`).
+    /// Drains all active terrain workers and bumps `world_epoch`, keeping plans and parked scratch tagged with their old epoch for typed cleanup in `on_shutdown` or `on_world_load`.
     fn mrt_tw_drain_and_bump_world() = "mrt_tw_drain_and_bump_world"
     /// Drains all active terrain workers, bumps `world_epoch`, and clears both plans and scratch tables.
     fn mrt_tw_drain_and_reset_state() = "mrt_tw_drain_and_reset_state"

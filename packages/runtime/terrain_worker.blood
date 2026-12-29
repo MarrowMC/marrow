@@ -775,11 +775,12 @@ priv fn rt_tw_soft_deny_reply(op: u32, out_ptr: u64, out_cap: u32) -> i32 needs 
 }
 
 /// Dispatches `OP_CORE_TERRAIN_PLAN_*` and `OP_CORE_TERRAIN_SCRATCH_*` on the serialized path
-/// (server hooks / `on_init` / server-pass `on_config_reload` for `plan_publish`, plus mixed-pack
-/// serialized fallback for `plan_get`/`scratch_*`).
+/// (server hooks / `on_init` / server-pass `on_config_reload` for `plan_publish`, `on_shutdown`
+/// for `terrain_plan_clear` (`handle == 0`) and `terrain_scratch_drain` on both integrated and
+/// dedicated servers, plus mixed-pack serialized fallback for `plan_get`/`scratch_*`).
 ///
 /// Never takes `SLOT_CORE` (reads `mrt_tw_get_slot_gen` atomically) so it is safe inside
-/// `on_init` and `on_config_reload` where `SLOT_CORE` is already borrowed.
+/// `on_init`, `on_config_reload`, and `on_shutdown` where `SLOT_CORE` is already borrowed.
 pub fn rt_tw_dispatch_core_serial(
     bh: u64,
     granted: u64,
@@ -803,6 +804,7 @@ pub fn rt_tw_dispatch_core_serial(
     }
     let soft_deny: bool = false
     let in_shutdown: bool = false
+    let remote_shutdown: bool = false
     {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
@@ -823,6 +825,10 @@ pub fn rt_tw_dispatch_core_serial(
             if is_shut && op == marrow.OP_CORE_TERRAIN_SCRATCH_DRAIN {
                 // Soft-return 0 when a .Both mod runs on_shutdown while connected to a remote server.
                 soft_deny = true
+            } else if is_shut && op == marrow.OP_CORE_TERRAIN_PLAN_PUBLISH {
+                // Defer to the handle == 0 check below: soft-return false for terrain_plan_clear,
+                // hard-deny new plan publication.
+                remote_shutdown = true
             } else {
                 return abi_vtable.SVC_ERR_DENIED
             }
@@ -850,6 +856,9 @@ pub fn rt_tw_dispatch_core_serial(
         if in_shutdown && handle != 0u64 {
             // Allow terrain_plan_clear (handle == 0) during on_shutdown, never new plan publication.
             return abi_vtable.SVC_ERR_DENIED
+        }
+        if remote_shutdown {
+            return rt_tw_soft_deny_reply(op, out_ptr, out_cap)
         }
         let old_h: u64 = 0u64
         let ok: i32 = RtC.mrt_tw_plan_publish(mod_slot, dgen, dim, seed, drev, handle, mut old_h)

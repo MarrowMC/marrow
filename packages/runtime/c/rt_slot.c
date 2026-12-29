@@ -1607,6 +1607,8 @@ int32_t mrt_tw_plan_publish(
     if (mod_slot >= MRT_MOD_SLOTS) return 0;
     mrt_tw_lock();
     int32_t free_idx = -1;
+    int32_t stale_idx = -1;
+    uint64_t cur_ep = g_mrt_tw_world_epoch;
     for (uint32_t i = 0u; i < MRT_TW_MAX_PLANS; i++) {
         MrtTwPlan *p = &g_mrt_tw_plans[i];
         if (p->used == 0u) {
@@ -1621,7 +1623,7 @@ int32_t mrt_tw_plan_publish(
                 memset(p, 0, sizeof(*p));
             } else {
                 p->dyn_gen = dyn_gen;
-                p->world_epoch = g_mrt_tw_world_epoch;
+                p->world_epoch = cur_ep;
                 p->seed = seed;
                 p->data_rev = data_rev;
                 p->handle = handle;
@@ -1629,14 +1631,20 @@ int32_t mrt_tw_plan_publish(
             mrt_tw_unlock();
             return 1;
         }
+        if (stale_idx < 0 && p->world_epoch != cur_ep) {
+            stale_idx = (int32_t)i;
+        }
     }
     if (handle == 0u) {
         mrt_tw_unlock();
         return 1;
     }
     if (free_idx < 0) {
-        mrt_tw_unlock();
-        return 0;
+        if (stale_idx < 0) {
+            mrt_tw_unlock();
+            return 0;
+        }
+        free_idx = stale_idx;
     }
     MrtTwPlan *dst = &g_mrt_tw_plans[(uint32_t)free_idx];
     dst->used = 1u;
@@ -1940,7 +1948,7 @@ void mrt_tw_drain_and_invalidate_slot(uint32_t slot) {
     mrt_tw_unlock();
 }
 
-static void mrt_tw_drain_and_bump_world_impl(int32_t clear_scratch) {
+static void mrt_tw_drain_and_bump_world_impl(int32_t clear_all) {
     mrt_tw_lock();
     if (g_mrt_tw_drain_depth < UINT32_MAX) {
         g_mrt_tw_drain_depth++;
@@ -1954,8 +1962,8 @@ static void mrt_tw_drain_and_bump_world_impl(int32_t clear_scratch) {
     }
     g_mrt_tw_world_epoch++;
     if (g_mrt_tw_world_epoch == 0u) g_mrt_tw_world_epoch = 1u;
-    memset(g_mrt_tw_plans, 0, sizeof(g_mrt_tw_plans));
-    if (clear_scratch != 0) {
+    if (clear_all != 0) {
+        memset(g_mrt_tw_plans, 0, sizeof(g_mrt_tw_plans));
         memset(g_mrt_tw_scratch, 0, sizeof(g_mrt_tw_scratch));
     }
     if (g_mrt_tw_drain_depth > 0u) {
@@ -1966,10 +1974,11 @@ static void mrt_tw_drain_and_bump_world_impl(int32_t clear_scratch) {
     mrt_tw_unlock();
 }
 
-/* Drains all active workers, bumps `world_epoch`, and clears published plans.
- * Parked scratch entries stay tagged with their old `world_epoch` (hidden from
- * `mrt_tw_scratch_take` in the new epoch) so the owning `(mod_slot, dyn_gen)` can
- * still reclaim them via `mrt_tw_scratch_drain` during `on_shutdown` or `on_world_load`. */
+/* Drains all active workers and bumps `world_epoch`.
+ * Published plans and parked scratch entries stay tagged with their old `world_epoch`
+ * (hidden from `mrt_tw_plan_get` and `mrt_tw_scratch_take` in the new epoch) so the
+ * owning `(mod_slot, dyn_gen)` can still reclaim them via `terrain_plan_clear`,
+ * `terrain_plan_publish`, or `mrt_tw_scratch_drain` during `on_shutdown` or `on_world_load`. */
 void mrt_tw_drain_and_bump_world(void) {
     mrt_tw_drain_and_bump_world_impl(0);
 }
