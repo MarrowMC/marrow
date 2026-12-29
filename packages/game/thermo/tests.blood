@@ -1338,3 +1338,50 @@ test "a heat step carries nothing over from the step before" {
         assert grid.temp_mk[0u64] == 0i64 && grid.temp_mk[1u64] == 1_000i64 && grid.temp_mk[2u64] == 1_000i64
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn t2865_step_no_alloc(mut p: FluidPool, ticks: u32) {
+    FluidPool.step_network(mut p, ticks)
+}
+
+test "issue_2865_fluid_pool_shares_tank_flow_rate_across_pipes_per_tick" {
+    // 1. Six-way fan-out: hub with flow_rate 100 sends at most 100 total in 1 tick.
+    let p: FluidPool = FluidPool.with_capacity(7u64, 6u64)
+    let hub: u32 = FluidPool.add_tank(mut p, DROPLETS_PER_BUCKET, DROPLETS_PER_BUCKET, 1u32, 100i64)
+    for _i in 0u32..6u32 {
+        let sink: u32 = FluidPool.add_tank(mut p, DROPLETS_PER_BUCKET, 0i64, FLUID_EMPTY, 100i64)
+        FluidPool.add_link(mut p, hub, sink, 0i64)
+    }
+    t2865_step_no_alloc(mut p, 1u32)
+    assert FluidPool.total_of(p, 1u32) == DROPLETS_PER_BUCKET
+    assert p.amount[0u64] == DROPLETS_PER_BUCKET - 100i64
+
+    // Next tick replenishes the budget cleanly.
+    t2865_step_no_alloc(mut p, 2u32)
+    assert FluidPool.total_of(p, 1u32) == DROPLETS_PER_BUCKET
+    assert p.amount[0u64] == DROPLETS_PER_BUCKET - 300i64
+
+    // 2. Partial per-link caps split the shared tank budget (40 + 40 + 20 = 100).
+    let ps: FluidPool = FluidPool.with_capacity(5u64, 4u64)
+    let sh: u32 = FluidPool.add_tank(mut ps, DROPLETS_PER_BUCKET, DROPLETS_PER_BUCKET, 1u32, 100i64)
+    for _i in 0u32..4u32 {
+        let sk: u32 = FluidPool.add_tank(mut ps, DROPLETS_PER_BUCKET, 0i64, FLUID_EMPTY, 100i64)
+        FluidPool.add_link(mut ps, sh, sk, 40i64)
+    }
+    t2865_step_no_alloc(mut ps, 1u32)
+    assert FluidPool.total_of(ps, 1u32) == DROPLETS_PER_BUCKET
+    assert ps.amount[0u64] == DROPLETS_PER_BUCKET - 100i64
+    assert ps.amount[1u64] == 40i64 && ps.amount[2u64] == 40i64
+    assert ps.amount[3u64] == 20i64 && ps.amount[4u64] == 0i64
+
+    // 3. Six-way fan-in: sink with flow_rate 100 receives at most 100 total in 1 tick.
+    let pi: FluidPool = FluidPool.with_capacity(7u64, 6u64)
+    let dst: u32 = FluidPool.add_tank(mut pi, DROPLETS_PER_BUCKET, 0i64, FLUID_EMPTY, 100i64)
+    for _i in 0u32..6u32 {
+        let src: u32 = FluidPool.add_tank(mut pi, DROPLETS_PER_BUCKET, DROPLETS_PER_BUCKET, 1u32, 100i64)
+        FluidPool.add_link(mut pi, src, dst, 0i64)
+    }
+    t2865_step_no_alloc(mut pi, 1u32)
+    assert FluidPool.total_of(pi, 1u32) == 6i64 * DROPLETS_PER_BUCKET
+    assert pi.amount[0u64] == 100i64
+}

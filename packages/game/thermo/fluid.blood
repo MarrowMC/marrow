@@ -37,6 +37,7 @@ pub struct FluidPool {
     pub edge_b: Vec<u32>
     /// Per-link transfer cap (`0` defers to the endpoint tanks' `flow_rate`).
     pub edge_rate: Vec<i64>
+    priv rem_flow: Vec<i64>
 }
 
 /// Creates an empty `FluidPool`.
@@ -54,6 +55,7 @@ pub fn FluidPool.with_capacity(cap_tanks: u64, cap_edges: u64) -> FluidPool {
         edge_a: Vec.with_capacity<u32>(cap_edges)
         edge_b: Vec.with_capacity<u32>(cap_edges)
         edge_rate: Vec.with_capacity<i64>(cap_edges)
+        rem_flow: Vec.with_capacity<i64>(cap_tanks)
     }
 }
 
@@ -78,6 +80,7 @@ pub fn FluidPool.add_tank(
     p.amount.push(amt)
     p.fluid_id.push(fid)
     p.flow_rate.push(max_i64(0i64, flow_rate))
+    p.rem_flow.push(0i64)
     idx
 }
 
@@ -187,15 +190,39 @@ pub fn FluidPool.equalize_pair(mut p: FluidPool, a: u32, b: u32, max_rate: i64) 
 }
 
 /// Runs `ticks` passes of pairwise pipe equalization with zero heap allocations.
+///
+/// Each tank's `flow_rate` is a shared per-tick budget across all incident pipe links.
+@budget(max_heap_allocs: 0)
 pub fn FluidPool.step_network(mut p: FluidPool, ticks: u32) {
+    let n: u64 = min_u64(p.capacity.len(), min_u64(p.flow_rate.len(), p.rem_flow.len()))
     let m: u64 = min_u64(p.edge_a.len(), min_u64(p.edge_b.len(), p.edge_rate.len()))
+    if n == 0u64 || m == 0u64 {
+        return
+    }
     let tick: u32 = 0u32
     while tick < ticks {
+        let i: u64 = 0u64
+        while i < n {
+            p.rem_flow[i] = max_i64(0i64, p.flow_rate[i])
+            i += 1u64
+        }
         let e: u64 = 0u64
         while e < m {
-            let er: i64 = p.edge_rate[e]
-            let lim: i64 = if er > 0i64 { er } else { I64_MAX }
-            let _: i64 = FluidPool.equalize_pair(mut p, p.edge_a[e], p.edge_b[e], lim)
+            let a: u32 = p.edge_a[e]
+            let b: u32 = p.edge_b[e]
+            let ia: u64 = a.to_u64()
+            let ib: u64 = b.to_u64()
+            if ia < n && ib < n {
+                let er: i64 = p.edge_rate[e]
+                let edge_lim: i64 = if er > 0i64 { er } else { I64_MAX }
+                let lim: i64 = min_i64(edge_lim, min_i64(p.rem_flow[ia], p.rem_flow[ib]))
+                if lim > 0i64 {
+                    let moved: i64 = FluidPool.equalize_pair(mut p, a, b, lim)
+                    let used: i64 = if moved >= 0i64 { moved } else { -moved }
+                    p.rem_flow[ia] = p.rem_flow[ia] - used
+                    p.rem_flow[ib] = p.rem_flow[ib] - used
+                }
+            }
             e += 1u64
         }
         tick += 1u32
