@@ -249,3 +249,68 @@ test "issue_2404_fabrik_bent_tip_with_collinear_interior_reaches_target_in_bend_
     let enan: f32 = i2404_fabrik_no_alloc(mut jnan, lens, math.v3(0.0f32, 0.5f32, 0.0f32))
     assert std.f32.is_finite(enan) && enan <= 1.0e-4f32
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i2405_blend_masked_no_alloc(a: Pose, b: Pose, alpha: f32, weights: [f32], mut out: Pose) {
+    blend_poses_masked(a, b, alpha, weights, mut out)
+}
+
+test "issue_2405_blend_poses_masked_preserves_endpoints_and_avoids_overflow_nan" {
+    let bones: Vec<BoneDef> = Vec.new<BoneDef>()
+    bones.push(BoneDef {
+        name_hash: 1u64, parent: -1i16,
+        pivot_x: 0.0f32, pivot_y: 0.0f32, pivot_z: 0.0f32,
+        bind_rot: quat_identity(), bind_scale: (1.0f32, 1.0f32, 1.0f32),
+    })
+    bones.push(BoneDef {
+        name_hash: 2u64, parent: 0i16,
+        pivot_x: 0.0f32, pivot_y: 0.0f32, pivot_z: 0.0f32,
+        bind_rot: quat_identity(), bind_scale: (1.0f32, 1.0f32, 1.0f32),
+    })
+    let s: Skeleton = Skeleton { bones: move bones }
+    let a: Pose = pose_bind(s)
+    let b: Pose = pose_bind(s)
+    let out: Pose = pose_bind(s)
+    let ref_out: Pose = pose_bind(s)
+
+    a.pos[0u64] = [16777216.0f32, 2.0e38f32, 7.0f32]
+    b.pos[0u64] = [0.5f32, -2.0e38f32, 9.0f32]
+    a.scale[0u64] = [1024.0f32, 1.0f32, -0.0f32]
+    b.scale[0u64] = [0.00001f32, 1.0f32, 2.0f32]
+    // Second bone omitted from mask slice (defaults to weight 0) with extreme opposite values.
+    a.pos[1u64] = [2.0e38f32, -2.0e38f32, 3.0f32]
+    b.pos[1u64] = [-2.0e38f32, 2.0e38f32, 5.0f32]
+
+    // Full weight matches target and unmasked blend_poses exactly.
+    blend_poses(a, b, 1.0f32, mut ref_out)
+    i2405_blend_masked_no_alloc(a, b, 1.0f32, [1.0f32], mut out)
+    assert out.pos[0u64][0u64] == 0.5f32 && out.pos[0u64][0u64] == ref_out.pos[0u64][0u64]
+    assert out.pos[0u64][1u64] == -2.0e38f32 && out.pos[0u64][2u64] == 9.0f32
+    assert out.scale[0u64][0u64] == 0.00001f32 && out.scale[0u64][0u64] == ref_out.scale[0u64][0u64]
+    assert out.pos[1u64][0u64] == 2.0e38f32 && out.pos[1u64][1u64] == -2.0e38f32
+
+    // Zero mask weight keeps source exactly without f32 subtraction overflow -> NaN, and clears -0.0.
+    i2405_blend_masked_no_alloc(a, b, 1.0f32, [0.0f32], mut out)
+    assert out.pos[0u64][0u64] == 16777216.0f32
+    assert out.pos[0u64][1u64] == 2.0e38f32
+    assert out.pos[0u64][2u64] == 7.0f32
+    assert out.scale[0u64][0u64] == 1024.0f32
+    assert out.scale[0u64][2u64].to_bits() == 0u32
+
+    // Midpoint between 2e38 and -2e38 stays finite (0.0) in f64.
+    i2405_blend_masked_no_alloc(a, b, 0.5f32, [1.0f32], mut out)
+    assert out.pos[0u64][1u64] == 0.0f32 && out.pos[0u64][2u64] == 8.0f32
+
+    // Non-finite inputs and weights never leak NaN.
+    let nan: f32 = 0.0f32 / 0.0f32
+    b.pos[0u64][0u64] = nan
+    b.scale[0u64][0u64] = nan
+    i2405_blend_masked_no_alloc(a, b, 1.0f32, [0.0f32], mut out)
+    assert out.pos[0u64][0u64] == 16777216.0f32 && out.scale[0u64][0u64] == 1024.0f32
+    i2405_blend_masked_no_alloc(a, b, 1.0f32, [1.0f32], mut out)
+    assert out.pos[0u64][0u64] == 0.0f32 && out.scale[0u64][0u64] == 1.0f32
+    i2405_blend_masked_no_alloc(a, b, nan, [1.0f32], mut out)
+    assert out.pos[0u64][0u64] == 16777216.0f32
+    i2405_blend_masked_no_alloc(a, b, 1.0f32, [nan], mut out)
+    assert out.pos[0u64][0u64] == 16777216.0f32
+}

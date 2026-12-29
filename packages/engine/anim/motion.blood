@@ -634,25 +634,37 @@ pub fn locator_world_pos(loc: Locator, world_mats: [Mat3x4]) -> Option<math.V3> 
     .Some(mat3x4_transform_point(world_mats[bi], loc.local_pos))
 }
 
-/// Blends pose `a` toward `b` using `alpha * bone_weights[i]` per bone (for layered upper/lower-body animation).
+/// Blends pose `a` toward `b` using `alpha * bone_weights[i]` per bone (for layered upper/lower-body animation),
+/// using overflow-safe `f64` linear interpolation with exact `0` and `1` endpoints for position/scale
+/// (defaulting non-finite positions to `0.0` and scales to `1.0`, normalizing `-0.0` to `+0.0`) and
+/// shortest-arc `quat_slerp` for rotation.
 @budget(max_heap_allocs: 0)
 pub fn blend_poses_masked(a: Pose, b: Pose, alpha: f32, bone_weights: [f32], mut out: Pose) {
     let n: u64 = min_u64(min_u64(pose_len(a), pose_len(b)), pose_len(out))
-    let a0: f32 = math.clamp01(m_finite(alpha, 0.0f32))
+    let a0: f64 = math.clamp01(m_finite(alpha, 0.0f32)).to_f64()
     let i: u64 = 0u64
     while i < n {
-        let mw: f32 = if i < bone_weights.len() { math.clamp01(m_finite(bone_weights[i], 0.0f32)) } else { 0.0f32 }
-        let w: f32 = a0 * mw
+        let mw: f64 = if i < bone_weights.len() {
+            math.clamp01(m_finite(bone_weights[i], 0.0f32)).to_f64()
+        } else {
+            0.0f64
+        }
+        let u: f64 = a0 * mw
+        let w: f32 = u.to_f32()
+        let pa: [f32; 3] = a.pos[i]
+        let pb: [f32; 3] = b.pos[i]
+        let sa: [f32; 3] = a.scale[i]
+        let sb: [f32; 3] = b.scale[i]
         out.pos[i] = [
-            math.lerp(a.pos[i][0u64], b.pos[i][0u64], w),
-            math.lerp(a.pos[i][1u64], b.pos[i][1u64], w),
-            math.lerp(a.pos[i][2u64], b.pos[i][2u64], w),
+            lerp_finite_f32(pa[0u64], pb[0u64], u, 0.0f32),
+            lerp_finite_f32(pa[1u64], pb[1u64], u, 0.0f32),
+            lerp_finite_f32(pa[2u64], pb[2u64], u, 0.0f32),
         ]
         out.rot[i] = quat_slerp(a.rot[i], b.rot[i], w)
         out.scale[i] = [
-            math.lerp(a.scale[i][0u64], b.scale[i][0u64], w),
-            math.lerp(a.scale[i][1u64], b.scale[i][1u64], w),
-            math.lerp(a.scale[i][2u64], b.scale[i][2u64], w),
+            lerp_finite_f32(sa[0u64], sb[0u64], u, 1.0f32),
+            lerp_finite_f32(sa[1u64], sb[1u64], u, 1.0f32),
+            lerp_finite_f32(sa[2u64], sb[2u64], u, 1.0f32),
         ]
         i += 1u64
     }
