@@ -513,22 +513,272 @@ public final class Mc264ChunkTickets {
         return built;
     }
 
+    private static final class DimIndex {
+        private static final int MAX_EXPAND_RADIUS = 16;
+        private static final int MAX_EXPAND_CHUNKS = 32_768;
+
+        final int minX;
+        final int maxX;
+        final int minZ;
+        final int maxZ;
+        final long[] table;
+        final int mask;
+        final boolean hasZero;
+        final int[] rects;
+
+        private DimIndex(
+            int minX, int maxX, int minZ, int maxZ,
+            long[] table, boolean hasZero, int[] rects
+        ) {
+            this.minX = minX;
+            this.maxX = maxX;
+            this.minZ = minZ;
+            this.maxZ = maxZ;
+            this.table = table;
+            this.mask = table != null ? table.length - 1 : 0;
+            this.hasZero = hasZero;
+            this.rects = rects;
+        }
+
+        private static long pack(int cx, int cz) {
+            return (cx & 0xFFFF_FFFFL) | (((long) cz) << 32);
+        }
+
+        private static int mix(long k) {
+            k ^= k >>> 30;
+            k *= 0xbf58476d1ce4e5b9L;
+            k ^= k >>> 27;
+            k *= 0x94d049bb133111ebL;
+            return (int) (k ^ (k >>> 31));
+        }
+
+        private static boolean insert(long[] table, int mask, long k) {
+            if (k == 0L) {
+                return true;
+            }
+            int slot = mix(k) & mask;
+            while (true) {
+                long cur = table[slot];
+                if (cur == 0L) {
+                    table[slot] = k;
+                    return false;
+                }
+                if (cur == k) {
+                    return false;
+                }
+                slot = (slot + 1) & mask;
+            }
+        }
+
+        static DimIndex build(int dim, int[] loadSnap, int[] tickSnap) {
+            int minX = Integer.MAX_VALUE;
+            int maxX = Integer.MIN_VALUE;
+            int minZ = Integer.MAX_VALUE;
+            int maxZ = Integer.MIN_VALUE;
+            int pointCount = 0;
+            int rectCount = 0;
+            long expandedChunks = 0L;
+            for (int pass = 0; pass < 2; pass++) {
+                int[] snap = pass == 0 ? loadSnap : tickSnap;
+                if (snap == null) {
+                    continue;
+                }
+                for (int i = 0; i < snap.length; i += 4) {
+                    if (snap[i] != dim) {
+                        continue;
+                    }
+                    int tcx = snap[i + 1];
+                    int tcz = snap[i + 2];
+                    int r = snap[i + 3];
+                    int x0 = tcx - r;
+                    int x1 = tcx + r;
+                    int z0 = tcz - r;
+                    int z1 = tcz + r;
+                    if (x0 < minX) minX = x0;
+                    if (x1 > maxX) maxX = x1;
+                    if (z0 < minZ) minZ = z0;
+                    if (z1 > maxZ) maxZ = z1;
+                    if (r == 0) {
+                        pointCount++;
+                    } else {
+                        rectCount++;
+                        if (r <= MAX_EXPAND_RADIUS) {
+                            long side = 2L * r + 1L;
+                            expandedChunks += side * side;
+                        }
+                    }
+                }
+            }
+            boolean expandRects = rectCount > 8 && expandedChunks <= MAX_EXPAND_CHUNKS;
+            int setEntries = pointCount + (expandRects ? (int) expandedChunks : 0);
+            long[] table = null;
+            int mask = 0;
+            if (setEntries > 0) {
+                int cap = 16;
+                int need = setEntries * 2;
+                while (cap < need) {
+                    cap <<= 1;
+                }
+                table = new long[cap];
+                mask = cap - 1;
+            }
+            int[] rects = (!expandRects && rectCount > 0) ? new int[rectCount * 4] : null;
+            int rp = 0;
+            boolean hasZero = false;
+            for (int pass = 0; pass < 2; pass++) {
+                int[] snap = pass == 0 ? loadSnap : tickSnap;
+                if (snap == null) {
+                    continue;
+                }
+                for (int i = 0; i < snap.length; i += 4) {
+                    if (snap[i] != dim) {
+                        continue;
+                    }
+                    int tcx = snap[i + 1];
+                    int tcz = snap[i + 2];
+                    int r = snap[i + 3];
+                    if (r == 0) {
+                        if (insert(table, mask, pack(tcx, tcz))) {
+                            hasZero = true;
+                        }
+                    } else if (expandRects && r <= MAX_EXPAND_RADIUS) {
+                        for (int z = tcz - r; z <= tcz + r; z++) {
+                            for (int x = tcx - r; x <= tcx + r; x++) {
+                                if (insert(table, mask, pack(x, z))) {
+                                    hasZero = true;
+                                }
+                            }
+                        }
+                    } else {
+                        if (rects == null) {
+                            rects = new int[4];
+                        } else if (rp == rects.length) {
+                            rects = java.util.Arrays.copyOf(rects, rects.length * 2);
+                        }
+                        rects[rp++] = tcx - r;
+                        rects[rp++] = tcx + r;
+                        rects[rp++] = tcz - r;
+                        rects[rp++] = tcz + r;
+                    }
+                }
+            }
+            if (rects != null && rp != rects.length) {
+                rects = java.util.Arrays.copyOf(rects, rp);
+            }
+            return new DimIndex(minX, maxX, minZ, maxZ, table, hasZero, rects);
+        }
+
+        boolean contains(int cx, int cz) {
+            if (cx < minX || cx > maxX || cz < minZ || cz > maxZ) {
+                return false;
+            }
+            if (table != null) {
+                long k = pack(cx, cz);
+                if (k == 0L) {
+                    if (hasZero) {
+                        return true;
+                    }
+                } else {
+                    int slot = mix(k) & mask;
+                    while (true) {
+                        long cur = table[slot];
+                        if (cur == 0L) {
+                            break;
+                        }
+                        if (cur == k) {
+                            return true;
+                        }
+                        slot = (slot + 1) & mask;
+                    }
+                }
+            }
+            if (rects != null) {
+                for (int i = 0; i < rects.length; i += 4) {
+                    if (cx >= rects[i] && cx <= rects[i + 1] && cz >= rects[i + 2] && cz <= rects[i + 3]) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+    }
     private static final class TicketCoveragePredicate implements ChunkIngestQueue.ForcedColumnPredicate {
+        private static final int INDEX_THRESHOLD = 8;
+
         final long loadGen;
         final long tickGen;
         final int[] loadSnap;
         final int[] tickSnap;
+        private final int[] dims;
+        private final DimIndex[] byDim;
 
         TicketCoveragePredicate(long loadGen, long tickGen, int[] loadSnap, int[] tickSnap) {
             this.loadGen = loadGen;
             this.tickGen = tickGen;
             this.loadSnap = loadSnap;
             this.tickSnap = tickSnap;
+            int total = ((loadSnap != null ? loadSnap.length : 0) + (tickSnap != null ? tickSnap.length : 0)) >>> 2;
+            if (total <= INDEX_THRESHOLD) {
+                this.dims = null;
+                this.byDim = null;
+            } else {
+                int[] found = new int[4];
+                int dc = 0;
+                for (int pass = 0; pass < 2; pass++) {
+                    int[] snap = pass == 0 ? loadSnap : tickSnap;
+                    if (snap == null) {
+                        continue;
+                    }
+                    for (int i = 0; i < snap.length; i += 4) {
+                        int d = snap[i];
+                        boolean seen = false;
+                        for (int j = 0; j < dc; j++) {
+                            if (found[j] == d) {
+                                seen = true;
+                                break;
+                            }
+                        }
+                        if (!seen) {
+                            if (dc == found.length) {
+                                found = java.util.Arrays.copyOf(found, found.length * 2);
+                            }
+                            found[dc++] = d;
+                        }
+                    }
+                }
+                int[] sorted = dc == found.length ? found : java.util.Arrays.copyOf(found, dc);
+                if (dc > 1) {
+                    java.util.Arrays.sort(sorted);
+                }
+                DimIndex[] idx = new DimIndex[dc];
+                for (int i = 0; i < dc; i++) {
+                    idx[i] = DimIndex.build(sorted[i], loadSnap, tickSnap);
+                }
+                this.dims = sorted;
+                this.byDim = idx;
+            }
         }
 
         @Override
         public boolean isForced(int dim, int cx, int cz) {
-            return covers(loadSnap, dim, cx, cz) || covers(tickSnap, dim, cx, cz);
+            int[] ds = this.dims;
+            if (ds == null) {
+                return covers(loadSnap, dim, cx, cz) || covers(tickSnap, dim, cx, cz);
+            }
+            int n = ds.length;
+            if (n == 1) {
+                return ds[0] == dim && byDim[0].contains(cx, cz);
+            }
+            if (n <= 8) {
+                for (int i = 0; i < n; i++) {
+                    if (ds[i] == dim) {
+                        return byDim[i].contains(cx, cz);
+                    }
+                }
+                return false;
+            }
+            int pos = java.util.Arrays.binarySearch(ds, dim);
+            return pos >= 0 && byDim[pos].contains(cx, cz);
         }
 
         @Override

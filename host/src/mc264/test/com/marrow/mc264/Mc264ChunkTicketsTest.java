@@ -243,12 +243,88 @@ public final class Mc264ChunkTicketsTest {
             Mc264ChunkTickets.reset();
         }
     }
+    private static void testIndexedCoverageParityAndEdges() {
+        try {
+            Mc264ChunkTickets.reset();
+            Mc264ChunkTickets.TicketSink sink = new Mc264ChunkTickets.TicketSink() {
+                @Override public boolean add(int d, int x, int z, int r) { return true; }
+                @Override public boolean remove(int d, int x, int z, int r) { return true; }
+            };
+            // Record brute-force reference quads across >8 dims, (0,0) sentinel, negative/boundary coords,
+            // both pools, and >8 r>0 overlapping squares (exercising both rect expansion and packed points).
+            ArrayList<int[]> ref = new ArrayList<>();
+            int[] dims = { -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 42 };
+            for (int i = 0; i < dims.length; i++) {
+                check(Mc264ChunkTickets.applyTicking(0, dims[i], 0, 0, 0, 100, sink), "3084: zero " + i);
+                ref.add(new int[] { dims[i], 0, 0, 0 });
+            }
+            // Boundary coords
+            check(Mc264ChunkTickets.apply(0, -1, -1_875_000, 1_875_000, 4, 100, sink), "3084: boundary");
+            ref.add(new int[] { -1, -1_875_000, 1_875_000, 4 });
+            // 12 overlapping r>0 squares in dim 0 (forces expansion) + 20 r=0 points
+            java.util.Random rng = new java.util.Random(3084L);
+            for (int i = 0; i < 12; i++) {
+                int cx = rng.nextInt(41) - 20;
+                int cz = rng.nextInt(41) - 20;
+                int r = 1 + rng.nextInt(4);
+                check(Mc264ChunkTickets.applyTicking(1, 0, cx, cz, r, 100, sink), "3084: sq " + i);
+                ref.add(new int[] { 0, cx, cz, r });
+            }
+            for (int i = 0; i < 20; i++) {
+                int cx = rng.nextInt(101) - 50;
+                int cz = rng.nextInt(101) - 50;
+                check(Mc264ChunkTickets.applyTicking(2, 0, cx, cz, 0, 100, sink), "3084: pt " + i);
+                ref.add(new int[] { 0, cx, cz, 0 });
+            }
+            // 1 large r=16 square in dim 1 (stays in rects since rectCount <= 8)
+            check(Mc264ChunkTickets.applyTicking(3, 1, 100, -100, 16, 2, sink), "3084: r16");
+            ref.add(new int[] { 1, 100, -100, 16 });
+
+            var pred = Mc264ChunkTickets.snapshotCoveredPredicate();
+            check(pred != null, "3084: pred non-null");
+
+            // Exact edge inclusivity on r=16 and boundary r=4
+            check(pred.isForced(1, 84, -116) && pred.isForced(1, 116, -84), "3084: r16 corners in");
+            check(!pred.isForced(1, 83, -100) && !pred.isForced(1, 117, -100)
+                && !pred.isForced(1, 100, -117) && !pred.isForced(1, 100, -83), "3084: r16 outside");
+            check(pred.isForced(-1, -1_875_004, 1_875_004) && !pred.isForced(-1, -1_875_005, 1_875_000),
+                "3084: boundary edge");
+            check(!pred.isForced(999, 0, 0), "3084: absent dim");
+
+            // Exhaustive randomized parity against brute-force reference
+            for (int q = 0; q < 5000; q++) {
+                int d = q % 5 == 0 ? dims[rng.nextInt(dims.length)] : 0;
+                int cx = rng.nextInt(121) - 60;
+                int cz = rng.nextInt(121) - 60;
+                boolean expected = false;
+                for (int[] t : ref) {
+                    if (t[0] == d && cx >= t[1] - t[3] && cx <= t[1] + t[3]
+                        && cz >= t[2] - t[3] && cz <= t[2] + t[3]) {
+                        expected = true;
+                        break;
+                    }
+                }
+                check(pred.isForced(d, cx, cz) == expected,
+                    "3084: mismatch at (" + d + "," + cx + "," + cz + ")");
+            }
+
+            // Expire the r=16 ticket in dim 1 and verify updated snapshot drops it while keeping (0,0).
+            check(Mc264ChunkTickets.tickTicking(sink) == 0, "3084: t1");
+            check(Mc264ChunkTickets.tickTicking(sink) == 1, "3084: t2 expire r16");
+            var pred2 = Mc264ChunkTickets.snapshotCoveredPredicate();
+            check(pred2 != null && !pred2.isForced(1, 100, -100) && pred2.isForced(1, 0, 0),
+                "3084: r16 gone, (0,0) kept");
+        } finally {
+            Mc264ChunkTickets.reset();
+        }
+    }
     public static void main(String[] args) {
         testDeferredDirtyFlushExactOnceAndReentry();
         testRenewalSkipsUnchangedGeometryAndFlushesDirty();
         testNextExpiryEarlyExitAndBoundaries();
         testPerSlotOwnershipIndex();
         testSnapshotReuseAndInvalidation();
+        testIndexedCoverageParityAndEdges();
         System.out.println("Mc264ChunkTicketsTest: OK");
     }
 }
