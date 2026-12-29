@@ -14386,13 +14386,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         if action >= ACTION_COUNT {
             return
         }
-        let bit: u32 = 1u32 << action
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
-            if held {
-                st.mod_held_actions = (st.mod_held_actions | bit) & ACTION_VALID_MASK
-            } else {
-                st.mod_held_actions = st.mod_held_actions & (~bit) & ACTION_VALID_MASK
-            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_mod_held_action_locked(mut st, slot, action, held)
         })
     }
     fn action_click(action: u32) {
@@ -18534,6 +18530,53 @@ pub fn sim_set_view_angles(s: std.sync.Shared<std.sync.Mutex<SimState>>, yaw: f3
         st.yaw = yaw
         st.pitch = cp
     })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_recompute_mod_held_actions_locked(mut st: SimState) {
+    let acc: u32 = 0u32
+    let i: u64 = 0u64
+    let n: u64 = st.mod_held_actions_slots.len()
+    while i < n {
+        let (_sl, m) = st.mod_held_actions_slots[i]
+        acc = acc | m
+        i += 1u64
+    }
+    st.mod_held_actions = acc & ACTION_VALID_MASK
+}
+
+priv fn sim_set_mod_held_action_locked(mut st: SimState, slot: u32, action: u32, held: bool) {
+    if action >= ACTION_COUNT {
+        return
+    }
+    let bit: u32 = 1u32 << action
+    let i: u64 = 0u64
+    let n: u64 = st.mod_held_actions_slots.len()
+    while i < n {
+        let (sl, prev) = st.mod_held_actions_slots[i]
+        if sl == slot {
+            let next: u32 = (if held { prev | bit } else { prev & (~bit) }) & ACTION_VALID_MASK
+            if next == prev {
+                return
+            }
+            if next == 0u32 {
+                try { let _ = st.mod_held_actions_slots.remove(i)? } catch { std.NotFound { .. } => () }
+            } else {
+                st.mod_held_actions_slots[i] = (slot, next)
+            }
+            if held {
+                st.mod_held_actions = (st.mod_held_actions | bit) & ACTION_VALID_MASK
+            } else {
+                sim_recompute_mod_held_actions_locked(mut st)
+            }
+            return
+        }
+        i += 1u64
+    }
+    if held {
+        st.mod_held_actions_slots.push((slot, bit & ACTION_VALID_MASK))
+        st.mod_held_actions = (st.mod_held_actions | bit) & ACTION_VALID_MASK
+    }
 }
 
 /// Returns the bitmask of logical actions currently held by `InputWrite.action_set_held` on `SimHost`.

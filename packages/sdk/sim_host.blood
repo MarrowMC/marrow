@@ -1782,8 +1782,10 @@ pub struct SimState {
     pub prev_keys_down: [u64; 8]
     /// Bitmask of physical player logical actions held down (`ACTION_*`).
     pub raw_actions: u32
-    /// Bitmask of logical actions held down via `InputWrite.action_set_held`.
+    /// OR-composed bitmask of logical actions held down via `InputWrite.action_set_held`.
     pub mod_held_actions: u32
+    /// Sparse per-mod-slot `(slot, mask)` entries backing `mod_held_actions` in `SimHost`.
+    pub mod_held_actions_slots: Vec<(u32, u32)>
     /// OR-composed `MOVE_HELD_*` bitmask held via `InputWrite.movement_set_held`.
     pub mod_held_movement: u32
     /// Sparse per-mod-slot `(slot, mask)` entries backing `mod_held_movement` in `SimHost`.
@@ -2959,6 +2961,7 @@ pub fn SimState.new() -> SimState {
         prev_keys_down: [0u64; 8]
         raw_actions: 0u32
         mod_held_actions: 0u32
+        mod_held_actions_slots: Vec.new<(u32, u32)>()
         mod_held_movement: 0u32
         mod_held_movement_slots: Vec.new<(u32, u32)>()
         prev_actions_down: 0u32

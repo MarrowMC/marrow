@@ -954,3 +954,67 @@ test "issue_2567_sim_fail_save_reads_transient_and_retry" {
         assert Save.load_blob(17u64, mut out2) == 4i64
     }
 }
+
+test "issue_2812_sim_host_action_set_held_per_mod_slot" {
+    let s = sim_new()
+    defer sim_close(move s)
+
+    provide { SimHost(s) } {
+        // Every holdable action (forward through use)
+        // stays held until every slot holding it releases.
+        let act: u32 = 0u32
+        while act < 9u32 {
+            let bit: u32 = 1u32 << act
+            sim_set_active_mod_slot(s, 1u16)
+            InputWrite.action_set_held(act, true)
+            sim_set_active_mod_slot(s, 2u16)
+            InputWrite.action_set_held(act, true)
+            sim_advance_frame(s)
+
+            // An unrelated slot that never held the action cannot clear it.
+            sim_set_active_mod_slot(s, 3u16)
+            InputWrite.action_set_held(act, false)
+            assert Input.action_down(act) && !Input.action_raw_down(act)
+            assert sim_mod_held_actions(s) == bit
+
+            // Releasing slot 2 keeps slot 1's hold active.
+            sim_set_active_mod_slot(s, 2u16)
+            InputWrite.action_set_held(act, false)
+            assert Input.action_down(act) && !Input.action_raw_down(act)
+            assert sim_mod_held_actions(s) == bit
+
+            // A physical hold survives releasing the final mod slot.
+            sim_set_raw_action(s, act, true)
+            sim_set_active_mod_slot(s, 1u16)
+            InputWrite.action_set_held(act, false)
+            assert sim_mod_held_actions(s) == 0u32
+            assert Input.action_down(act) && Input.action_raw_down(act)
+
+            sim_set_raw_action(s, act, false)
+            assert !Input.action_down(act) && !Input.action_raw_down(act)
+            sim_advance_frame(s)
+            act += 1u32
+        }
+
+        // Overlapping multi-action holds on distinct slots release independently.
+        sim_set_active_mod_slot(s, 0u16)
+        InputWrite.action_set_held(ACTION_FORWARD, true)
+        InputWrite.action_set_held(ACTION_JUMP, true)
+        sim_set_active_mod_slot(s, 5u16)
+        InputWrite.action_set_held(ACTION_JUMP, true)
+        InputWrite.action_set_held(ACTION_SPRINT, true)
+        InputWrite.action_set_held(ACTION_COUNT, true)
+        assert sim_mod_held_actions(s) == ((1u32 << ACTION_FORWARD) | (1u32 << ACTION_JUMP) | (1u32 << ACTION_SPRINT))
+        assert sim_mod_held_movement(s) == 0u32
+
+        InputWrite.action_set_held(ACTION_JUMP, false)
+        InputWrite.action_set_held(ACTION_SPRINT, false)
+        assert sim_mod_held_actions(s) == ((1u32 << ACTION_FORWARD) | (1u32 << ACTION_JUMP))
+
+        sim_set_active_mod_slot(s, 0u16)
+        InputWrite.action_set_held(ACTION_JUMP, false)
+        assert sim_mod_held_actions(s) == (1u32 << ACTION_FORWARD)
+        InputWrite.action_set_held(ACTION_FORWARD, false)
+        assert sim_mod_held_actions(s) == 0u32
+    }
+}
