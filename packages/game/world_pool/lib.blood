@@ -755,6 +755,61 @@ pub fn WorldPool.mark_dirty(mut pool: WorldPool, handle: WorldHandle) -> bool {
     true
 }
 
+/// Discards all queued dirty chunks belonging to `dim` without affecting other dimensions,
+/// live entries, or handle generations, and returns the number of chunks discarded.
+///
+/// Surviving dirty chunks stay in their original enqueue order and the deduplication table is
+/// rebuilt in place in `O(k)` over the queued chunks with zero heap allocations. Call this after
+/// a dimension's final save or retirement and before reusing its `dim` ID. Returns `0` when `dim`
+/// has no pending dirty chunks.
+@budget(max_heap_allocs: 0)
+pub fn WorldPool.discard_dirty_dimension(mut pool: WorldPool, dim: i32) -> u32 {
+    let n: u64 = pool.dirty_list.len()
+    if n == 0u64 {
+        return 0u32
+    }
+    let has_match: bool = false
+    let i: u64 = 0u64
+    while i < n {
+        if pool.dirty_list[i].dim == dim {
+            has_match = true
+            break
+        }
+        i += 1u64
+    }
+    if !has_match {
+        return 0u32
+    }
+    i = 0u64
+    while i < n {
+        pool.dirty_occ[pool.dirty_slots[i]] = 0u8
+        i += 1u64
+    }
+    let mask: u64 = pool.dirty_occ.len() - 1u64
+    let kept: u64 = 0u64
+    i = 0u64
+    while i < n {
+        let ck: DimChunk = pool.dirty_list[i]
+        if ck.dim != dim {
+            let slot: u64 = chunk_hash(ck) & mask
+            while pool.dirty_occ[slot] != 0u8 {
+                slot = (slot + 1u64) & mask
+            }
+            pool.dirty_occ[slot] = 1u8
+            pool.dirty_keys[slot] = ck
+            pool.dirty_list[kept] = ck
+            pool.dirty_slots[kept] = slot
+            kept += 1u64
+        }
+        i += 1u64
+    }
+    while pool.dirty_list.len() > kept {
+        let _: DimChunk = pop_copy<DimChunk>(mut pool.dirty_list, zero_chunk())
+        let _: u64 = pop_copy<u64>(mut pool.dirty_slots, 0u64)
+    }
+    (n - kept).to_u32()
+}
+
 /// Appends all queued unique dirty chunks into `out`, clears the dirty queue while preserving
 /// buffer capacity, and returns the number of chunks appended.
 pub fn WorldPool.drain_dirty(mut pool: WorldPool, mut out: Vec<DimChunk>) -> u32 {

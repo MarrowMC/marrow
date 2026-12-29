@@ -1116,3 +1116,75 @@ test "issue_2899_clear_sparse_retained_capacity_and_collisions" {
         assert WorldPool.get_at(p, head_keys[i]) == .Some(h)
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn wp2905_discard_zero_alloc(mut p: WorldPool, dim: i32) -> u32 {
+    WorldPool.discard_dirty_dimension(mut p, dim)
+}
+
+test "issue_2905_discard_dirty_dimension_order_dedup_and_zero_alloc" {
+    let p: WorldPool = WorldPool.new()
+    // Empty pool returns 0 with zero allocations.
+    assert wp2905_discard_zero_alloc(mut p, 42i32) == 0u32
+
+    // Live entries in dims 42 and 43 (including negative block coords).
+    let .Some((a, _)) = WorldPool.insert(mut p, DimPos.new(42i32, -17i32, 64i32, 0i32), 1u16, 0u16) else { assert false; return }
+    let .Some((b, _)) = WorldPool.insert(mut p, DimPos.new(43i32, -17i32, 64i32, 0i32), 1u16, 0u16) else { assert false; return }
+    let .Some((c, _)) = WorldPool.insert(mut p, DimPos.new(42i32, 100i32, 64i32, 0i32), 2u16, 0u16) else { assert false; return }
+    assert WorldPool.mark_dirty(mut p, a)
+    assert WorldPool.mark_dirty(mut p, b)
+    assert WorldPool.remove(mut p, a).is_some()
+
+    // Interleave enough chunks across 42, 43, and -1 to force dirty_rehash and probe collisions.
+    for i in 0i32..24i32 {
+        WorldPool.mark_dirty_chunk(mut p, DimChunk.new(42i32, i, -i))
+        WorldPool.mark_dirty_chunk(mut p, DimChunk.new(-1i32, i, i))
+        WorldPool.mark_dirty_chunk(mut p, DimChunk.new(43i32, i, 5i32))
+    }
+
+    // Unknown dimension returns 0 without altering queue length.
+    let before_len: u64 = p.dirty_list.len()
+    assert before_len == 74u64
+    assert wp2905_discard_zero_alloc(mut p, 999i32) == 0u32
+    assert p.dirty_list.len() == before_len
+
+    // Discard dim 42 (1 from `a` at (-2, 0) + 24 from loop = 25).
+    assert wp2905_discard_zero_alloc(mut p, 42i32) == 25u32
+    assert p.dirty_list.len() == 49u64 && p.dirty_slots.len() == 49u64
+    // Repeating discard is a zero-alloc no-op.
+    assert wp2905_discard_zero_alloc(mut p, 42i32) == 0u32
+
+    // Live entries and handle generations are untouched.
+    assert !WorldPool.is_alive(p, a)
+    assert WorldPool.is_alive(p, b) && WorldPool.is_alive(p, c)
+    assert WorldPool.kind_of(p, c) == .Some(2u16)
+
+    // Surviving chunks remain deduplicated; discarded dim-42 chunks can be re-queued after reuse.
+    WorldPool.mark_dirty_chunk(mut p, DimChunk.new(43i32, -2i32, 0i32))
+    WorldPool.mark_dirty_chunk(mut p, DimChunk.new(-1i32, 10i32, 10i32))
+    assert p.dirty_list.len() == 49u64
+    WorldPool.mark_dirty_chunk(mut p, DimChunk.new(42i32, -2i32, 0i32))
+    WorldPool.mark_dirty_chunk(mut p, DimChunk.new(42i32, 2i32, 0i32))
+    assert p.dirty_list.len() == 51u64
+
+    // Drain preserves exact enqueue order of surviving dims followed by newly queued dim-42 chunks.
+    let out: Vec<DimChunk> = Vec.new<DimChunk>()
+    assert WorldPool.drain_dirty(mut p, mut out) == 51u32
+    assert out[0u64] == DimChunk.new(43i32, -2i32, 0i32)
+    for i in 0i32..24i32 {
+        let base: u64 = 1u64 + i.to_u64() * 2u64
+        assert out[base] == DimChunk.new(-1i32, i, i)
+        assert out[base + 1u64] == DimChunk.new(43i32, i, 5i32)
+    }
+    assert out[49u64] == DimChunk.new(42i32, -2i32, 0i32)
+    assert out[50u64] == DimChunk.new(42i32, 2i32, 0i32)
+
+    // Discarding the only queued dimension leaves every dirty_occ slot zeroed.
+    WorldPool.mark_dirty_chunk(mut p, DimChunk.new(7i32, 1i32, 2i32))
+    WorldPool.mark_dirty_chunk(mut p, DimChunk.new(7i32, 3i32, 4i32))
+    assert wp2905_discard_zero_alloc(mut p, 7i32) == 2u32
+    assert p.dirty_list.len() == 0u64 && p.dirty_slots.len() == 0u64
+    for m in 0u64..p.dirty_occ.len() {
+        assert p.dirty_occ[m] == 0u8
+    }
+}
