@@ -784,6 +784,8 @@ pub struct SimWorldQueryState {
     pub done: Vec<SimDoneWorldQuery>
     /// Polled `WQ_STATUS_OK` queries with non-empty payloads waiting for `world_query_take`.
     pub unclaimed: Vec<SimDoneWorldQuery>
+    // Query ID -> owning simulated mod slot (absent entries default to slot 0).
+    priv owners: Map<u64, u32>
 }
 
 /// Creates an empty `SimWorldQueryState` with production per-mod caps (`256` queued, `64 MiB`).
@@ -798,6 +800,17 @@ pub fn sim_world_query_state_new() -> SimWorldQueryState {
         queued: []
         done: []
         unclaimed: []
+        owners: Map.new<u64, u32>()
+    }
+}
+
+priv fn sim_wq_owner_of(ws: SimWorldQueryState, id: u64) -> u32 {
+    ws.owners.lookup(id) ?? 0u32
+}
+
+priv fn sim_wq_record_owner(mut ws: SimWorldQueryState, id: u64, slot: u32) {
+    if id != 0u64 {
+        ws.owners.insert(id, slot)
     }
 }
 
@@ -989,6 +1002,7 @@ pub fn sim_wq_cancel_in(mut ws: SimWorldQueryState, id: u64) -> bool {
         ws.queued.clear()
         ws.done.clear()
         ws.unclaimed.clear()
+        ws.owners.clear()
         ws.bytes = 0u64
         return any
     }
@@ -1018,6 +1032,7 @@ pub fn sim_wq_cancel_in(mut ws: SimWorldQueryState, id: u64) -> bool {
     while di < ws.done.len() {
         if ws.done[di].meta.id == id {
             if sim_wq_remove_done_ordered(mut ws.done, di) is .Some(d) {
+                let _ = ws.owners.remove(id)
                 sim_wq_sub_bytes(mut ws, d.payload.len())
                 return true
             }
@@ -1029,6 +1044,7 @@ pub fn sim_wq_cancel_in(mut ws: SimWorldQueryState, id: u64) -> bool {
         if ws.unclaimed[ui].meta.id == id {
             let rem: Option<SimDoneWorldQuery> = try { .Some(ws.unclaimed.swap_remove(ui)?) } catch { std.NotFound { .. } => .None }
             if rem is .Some(d) {
+                let _ = ws.owners.remove(id)
                 sim_wq_sub_bytes(mut ws, d.payload.len())
                 return true
             }
@@ -1038,6 +1054,55 @@ pub fn sim_wq_cancel_in(mut ws: SimWorldQueryState, id: u64) -> bool {
     false
 }
 
+priv fn sim_wq_cancel_slot_in(mut ws: SimWorldQueryState, slot: u32, id: u64) -> bool {
+    if id != 0u64 {
+        if sim_wq_owner_of(ws, id) != slot {
+            return false
+        }
+        return sim_wq_cancel_in(mut ws, id)
+    }
+    let any: bool = false
+    let qi: u64 = 0u64
+    while qi < ws.queued.len() {
+        let qid: u64 = ws.queued[qi].id
+        if sim_wq_owner_of(ws, qid) == slot {
+            let _ = sim_wq_remove_queued_ordered(mut ws.queued, qi)
+            let _ = ws.owners.remove(qid)
+            any = true
+        } else {
+            qi += 1u64
+        }
+    }
+    let di: u64 = 0u64
+    while di < ws.done.len() {
+        let did: u64 = ws.done[di].meta.id
+        if sim_wq_owner_of(ws, did) == slot {
+            if sim_wq_remove_done_ordered(mut ws.done, di) is .Some(d) {
+                sim_wq_sub_bytes(mut ws, d.payload.len())
+            }
+            let _ = ws.owners.remove(did)
+            any = true
+        } else {
+            di += 1u64
+        }
+    }
+    let ui: u64 = 0u64
+    while ui < ws.unclaimed.len() {
+        let uid: u64 = ws.unclaimed[ui].meta.id
+        if sim_wq_owner_of(ws, uid) == slot {
+            let rem: Option<SimDoneWorldQuery> = try { .Some(ws.unclaimed.swap_remove(ui)?) } catch { std.NotFound { .. } => .None }
+            if rem is .Some(d) {
+                sim_wq_sub_bytes(mut ws, d.payload.len())
+            }
+            let _ = ws.owners.remove(uid)
+            any = true
+        } else {
+            ui += 1u64
+        }
+    }
+    any
+}
+
 /// Pops up to `cap` completed `WorldQueryDone` records from `ws`, moving non-empty `Ok` payloads to `unclaimed`.
 pub fn sim_wq_poll_vec(mut ws: SimWorldQueryState, cap: u64) -> Vec<WorldQueryDone> {
     let popped: Vec<WorldQueryDone> = []
@@ -1045,11 +1110,36 @@ pub fn sim_wq_poll_vec(mut ws: SimWorldQueryState, cap: u64) -> Vec<WorldQueryDo
         let .Some(d) = sim_wq_remove_done_ordered(mut ws.done, 0u64) else {
             break
         }
+        let did: u64 = d.meta.id
         popped.push(d.meta)
         if d.meta.status == WQ_STATUS_OK && d.payload.len() > 0u64 {
             ws.unclaimed.push(move d)
         } else {
+            let _ = ws.owners.remove(did)
             sim_wq_sub_bytes(mut ws, d.payload.len())
+        }
+    }
+    popped
+}
+
+priv fn sim_wq_poll_slot_vec(mut ws: SimWorldQueryState, slot: u32, cap: u64) -> Vec<WorldQueryDone> {
+    let popped: Vec<WorldQueryDone> = []
+    let i: u64 = 0u64
+    while popped.len() < cap && i < ws.done.len() {
+        let did: u64 = ws.done[i].meta.id
+        if sim_wq_owner_of(ws, did) == slot {
+            let .Some(d) = sim_wq_remove_done_ordered(mut ws.done, i) else {
+                break
+            }
+            popped.push(d.meta)
+            if d.meta.status == WQ_STATUS_OK && d.payload.len() > 0u64 {
+                ws.unclaimed.push(move d)
+            } else {
+                let _ = ws.owners.remove(did)
+                sim_wq_sub_bytes(mut ws, d.payload.len())
+            }
+        } else {
+            i += 1u64
         }
     }
     popped
@@ -1070,6 +1160,7 @@ pub fn sim_wq_take_vec(mut ws: SimWorldQueryState, id: u64, out_cap: u64) -> (i6
             }
             let rem: Option<SimDoneWorldQuery> = try { .Some(ws.unclaimed.swap_remove(ui)?) } catch { std.NotFound { .. } => .None }
             if rem is .Some(d) {
+                let _ = ws.owners.remove(id)
                 sim_wq_sub_bytes(mut ws, plen)
                 return (plen.to_i64(), move d.payload)
             }
@@ -1077,6 +1168,13 @@ pub fn sim_wq_take_vec(mut ws: SimWorldQueryState, id: u64, out_cap: u64) -> (i6
         ui += 1u64
     }
     (WQ_TAKE_ERR_MISSING, [])
+}
+
+priv fn sim_wq_take_slot_vec(mut ws: SimWorldQueryState, slot: u32, id: u64, out_cap: u64) -> (i64, Vec<u8>) {
+    if id == 0u64 || sim_wq_owner_of(ws, id) != slot {
+        return (WQ_TAKE_ERR_MISSING, [])
+    }
+    sim_wq_take_vec(mut ws, id, out_cap)
 }
 
 /// Returns the number of queued (incomplete) simulated world queries on `SimHost`.

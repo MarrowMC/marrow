@@ -8291,7 +8291,10 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
                 return 0u64
             }
-            sim_wq_saved_regions_in(mut st.world_queries, dim)
+            let slot: u32 = st.active_mod_slot.to_u32()
+            let id: u64 = sim_wq_saved_regions_in(mut st.world_queries, dim)
+            sim_wq_record_owner(mut st.world_queries, id, slot)
+            id
         })
     }
     fn saved_region_mask_req(dim: i32, rx: i32, rz: i32) -> u64 {
@@ -8299,7 +8302,10 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
                 return 0u64
             }
-            sim_wq_saved_region_mask_in(mut st.world_queries, dim, rx, rz)
+            let slot: u32 = st.active_mod_slot.to_u32()
+            let id: u64 = sim_wq_saved_region_mask_in(mut st.world_queries, dim, rx, rz)
+            sim_wq_record_owner(mut st.world_queries, id, slot)
+            id
         })
     }
     fn saved_chunk_req(dim: i32, cx: i32, cz: i32, min_status: u8, flags: u32, priority: u32) -> u64 {
@@ -8307,7 +8313,10 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
                 return 0u64
             }
-            sim_wq_saved_chunk_in(mut st.world_queries, dim, cx, cz, min_status, flags, priority)
+            let slot: u32 = st.active_mod_slot.to_u32()
+            let id: u64 = sim_wq_saved_chunk_in(mut st.world_queries, dim, cx, cz, min_status, flags, priority)
+            sim_wq_record_owner(mut st.world_queries, id, slot)
+            id
         })
     }
     fn world_query_cancel(id: u64) -> bool {
@@ -8315,7 +8324,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
                 return false
             }
-            sim_wq_cancel_in(mut st.world_queries, id)
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_wq_cancel_slot_in(mut st.world_queries, slot, id)
         })
     }
     fn world_query_poll(mut out: [WorldQueryDone]) -> u32 {
@@ -8327,7 +8337,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
                 return []
             }
-            sim_wq_poll_vec(mut st.world_queries, cap)
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_wq_poll_slot_vec(mut st.world_queries, slot, cap)
         })
         let i: u64 = 0u64
         while i < popped.len() && i < cap {
@@ -8342,7 +8353,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
                 return (WQ_TAKE_ERR_MISSING, [])
             }
-            sim_wq_take_vec(mut st.world_queries, id, cap)
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_wq_take_slot_vec(mut st.world_queries, slot, id, cap)
         })
         if rc > 0i64 {
             let _w: u64 = copy_bytes_into(data.view_of(), mut out)
@@ -8354,7 +8366,10 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
                 return 0u64
             }
-            sim_wq_terrain_sample_in(mut st.world_queries, req)
+            let slot: u32 = st.active_mod_slot.to_u32()
+            let id: u64 = sim_wq_terrain_sample_in(mut st.world_queries, req)
+            sim_wq_record_owner(mut st.world_queries, id, slot)
+            id
         })
     }
     fn terrain_preview_info(dim: i32) -> TerrainPreviewInfo {

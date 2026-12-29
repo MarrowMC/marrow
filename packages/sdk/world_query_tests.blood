@@ -394,3 +394,71 @@ test "sim_host_world_query_queue_priority_cancel_poll_take_and_limits" {
         assert fr.header.accuracy == MCS1_ACCURACY_FEATURES && fr.header.flags == MCS1_FLAG_PREVIEW_ONLY
     }
 }
+
+test "issue_2725_sim_host_world_query_isolates_mod_slots" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    let mts: [u8; 48] = [0u8; 48]
+    assert wire.mts1_write_header(mut mts, MTS1_FLAG_PREVIEW_ONLY, 0i32, 0i32, 0i32, 1u16, 1u16, 1u16, MTS1_ACCURACY_BASE_NOISE, 63i16, -64i16)
+    assert wire.mts1_write_record(mut mts, 32u64, 95i16, 95i16, 7u32, 0u32, 1u32)
+    let reg_bytes: [u8; 8] = [1u8, 0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 0u8]
+
+    provide { SimHost(s) } {
+        sim_set_active_mod_slot(s, 1u16)
+        let req: TerrainSampleReq = terrain_sample_req_empty()
+        let a: u64 = WorldRead.terrain_sample_req(req)
+        let b: u64 = WorldRead.terrain_sample_req(req)
+        let c: u64 = WorldRead.saved_regions_req(0i32)
+        let d: u64 = WorldRead.saved_chunk_req(0i32, 1i32, 2i32, 0u8, 0u32, 0u32)
+        assert a > 0u64 && b > a && c > b && d > c
+
+        // Complete `d` and poll it on slot 1 so it sits in `unclaimed`; complete `a` into `done`.
+        assert sim_world_query_complete(s, d, WQ_STATUS_OK, 10u8, MCS1_ACCURACY_SAVED_DISK, 0u32, 0u32, reg_bytes)
+        let d_poll: [WorldQueryDone; 2] = [world_query_done_empty(); 2]
+        assert WorldRead.world_query_poll(mut d_poll) == 1u32 && d_poll[0u64].id == d
+        assert sim_world_query_complete(s, a, WQ_STATUS_OK, 0u8, MTS1_ACCURACY_BASE_NOISE, 0u32, MTS1_FLAG_PREVIEW_ONLY.to_u32(), mts)
+
+        // Slot 2 cannot poll, take, or cancel (by ID or 0) any of slot 1's queries.
+        sim_set_active_mod_slot(s, 2u16)
+        let done2: [WorldQueryDone; 4] = [world_query_done_empty(); 4]
+        let out48: [u8; 48] = [0u8; 48]
+        assert WorldRead.world_query_poll(mut done2) == 0u32
+        assert WorldRead.world_query_take(a, mut out48) == WQ_TAKE_ERR_MISSING
+        assert WorldRead.world_query_take(d, mut out48) == WQ_TAKE_ERR_MISSING
+        assert !WorldRead.world_query_cancel(a)
+        assert !WorldRead.world_query_cancel(b)
+        assert !WorldRead.world_query_cancel(d)
+        assert !WorldRead.world_query_cancel(0u64)
+
+        // Slot 2's own queries work independently, and its cancel(0) only removes slot 2's entries.
+        let e: u64 = WorldRead.saved_region_mask_req(0i32, 0i32, 0i32)
+        let f: u64 = WorldRead.terrain_sample_req(req)
+        assert sim_world_query_complete(s, e, WQ_STATUS_OK, 0u8, 0u8, 1u32, 0u32, reg_bytes)
+        assert WorldRead.world_query_poll(mut done2) == 1u32 && done2[0u64].id == e
+        assert WorldRead.world_query_cancel(0u64)
+        assert !WorldRead.world_query_cancel(f)
+        assert WorldRead.world_query_take(e, mut out48) == WQ_TAKE_ERR_MISSING
+
+        // Slot 1 still owns `a` (done), `d` (unclaimed), and `b`/`c` (queued).
+        sim_set_active_mod_slot(s, 1u16)
+        let done1: [WorldQueryDone; 4] = [world_query_done_empty(); 4]
+        assert WorldRead.world_query_poll(mut done1) == 1u32 && done1[0u64].id == a
+        assert WorldRead.world_query_take(a, mut out48) == 48i64 && out48 == mts
+        let out8: [u8; 8] = [0u8; 8]
+        assert WorldRead.world_query_take(d, mut out8) == 8i64 && out8 == reg_bytes
+        assert WorldRead.world_query_cancel(b)
+        // Cancellation record for `b` is only visible to slot 1.
+        sim_set_active_mod_slot(s, 2u16)
+        assert WorldRead.world_query_poll(mut done2) == 0u32
+        sim_set_active_mod_slot(s, 1u16)
+        assert WorldRead.world_query_poll(mut done1) == 1u32 && done1[0u64].id == b && done1[0u64].status == WQ_STATUS_CANCELLED
+        assert WorldRead.world_query_cancel(0u64)
+        assert !WorldRead.world_query_cancel(c)
+    }
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.world_queries.bytes == 0u64
+        assert st.world_queries.owners.len() == 0u64
+    })
+}
