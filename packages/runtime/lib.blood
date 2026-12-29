@@ -12095,6 +12095,7 @@ priv fn rt_init_with_loader_dyn(frame_addr: u64, gl_loader: u64) -> i32 needs {
         let _loaded_cfg: u32 = rt_load_all_mod_configs(core_sl56[0u64].game_dir)
         let cache_dir: str = path_join(core_sl56[0u64].game_dir, BMOD_CACHE_LEAF)
         let ems: u32 = 0u32
+        let prev_init_batch: bool = loader_begin_install_batch(mut core_sl56[0u64].loader)
         let first_free_hint: u32 = BUILTIN_MOD_COUNT
         let embedded_ran: bool = false
         while ems < MAX_MMAP_SLOTS {
@@ -12120,6 +12121,7 @@ priv fn rt_init_with_loader_dyn(frame_addr: u64, gl_loader: u64) -> i32 needs {
             scan_mc,
             !embedded_ran,
         )
+        loader_end_install_batch(mut core_sl56[0u64].loader, prev_init_batch)
         set_active_mod_id("runtime")
     }
 

@@ -203,6 +203,10 @@ pub struct BmodLoader {
     pub topo_order_gen: u64
     /// Inline 1,024-bit occupancy mask of backing `msys_dyn_*` slots currently held by `slots[*].dyn_slot`.
     pub dyn_slots_used: [u64; 16]
+    /// `true` inside `loader_begin_install_batch`..`loader_end_install_batch` to coalesce cold-install refreshes.
+    pub defer_hook_refresh: bool
+    /// `true` when one or more batched cold installs deferred `quarantined_count` recount and `loader_refresh_hooks`.
+    pub hook_refresh_pending: bool
 }
 
 /// Returns a zero-initialized, inactive `BmodSlot`.
@@ -286,6 +290,8 @@ pub fn BmodLoader.new() -> BmodLoader {
         hook_subs_gen: 0u64,
         topo_order_gen: 0u64,
         dyn_slots_used: [0u64; 16],
+        defer_hook_refresh: false,
+        hook_refresh_pending: false,
     }
 }
 
@@ -506,12 +512,40 @@ pub fn loader_refresh_hooks(mut ldr: BmodLoader) {
     ldr.active_hooks_mask = hooks_mask
     ldr.active_ext_hooks_mask = ext_mask
     ldr.active_audio_tick_count = audio_count
+    ldr.hook_refresh_pending = false
     loader_rebuild_hook_subscribers(mut ldr)
+}
+
+/// Begins a nestable batch of cold `.bmod` installs, deferring full `quarantined_count` recounts
+/// and CSR subscriber rebuilds until the matching `loader_end_install_batch` (or the first
+/// `loader_ensure_hook_subscribers` reader). Returns the previous deferral state.
+@budget(max_heap_allocs: 0)
+pub fn loader_begin_install_batch(mut ldr: BmodLoader) -> bool {
+    let prev: bool = ldr.defer_hook_refresh
+    ldr.defer_hook_refresh = true
+    prev
+}
+
+/// Ends an install batch started by `loader_begin_install_batch`, restoring `prev_defer` and
+/// flushing one combined quarantine recount and `loader_refresh_hooks` when leaving the outermost batch.
+pub fn loader_end_install_batch(mut ldr: BmodLoader, prev_defer: bool) {
+    ldr.defer_hook_refresh = prev_defer
+    if !prev_defer && ldr.hook_refresh_pending {
+        ldr.hook_refresh_pending = false
+        ldr.quarantined_count = loader_recompute_quarantined_count(ldr)
+        loader_refresh_hooks(mut ldr)
+    }
 }
 
 /// Rebuilds `ldr`'s per-hook CSR subscriber table when marked dirty or when `active_hooks_mask`
 /// or `quarantined_count` changed since the last rebuild.
 pub fn loader_ensure_hook_subscribers(mut ldr: BmodLoader) {
+    if ldr.hook_refresh_pending {
+        ldr.hook_refresh_pending = false
+        ldr.quarantined_count = loader_recompute_quarantined_count(ldr)
+        loader_refresh_hooks(mut ldr)
+        return
+    }
     if !ldr.hook_subs_valid
         || ldr.hook_subs_mask != ldr.active_hooks_mask
         || ldr.hook_subs_quarantined != ldr.quarantined_count
@@ -3013,8 +3047,29 @@ priv fn install_module_ex(
     }
     let state_bytes: u64 = state.len()
     ldr.slots[idx].saved_state = move state
-    ldr.quarantined_count = loader_recompute_quarantined_count(ldr)
-    loader_refresh_hooks(mut ldr)
+    if ldr.defer_hook_refresh && !running && !pack_any_q {
+        let rk: u32 = 0u32
+        while rk < run_len {
+            let rsu: u64 = (slot + rk).to_u64()
+            if rsu < ldr.slots.len()
+                && ldr.slots[rsu].active
+                && ldr.slots[rsu].enabled
+                && !ldr.slots[rsu].quarantined
+            {
+                ldr.active_hooks_mask = ldr.active_hooks_mask | ldr.slots[rsu].hooks_mask
+                ldr.active_ext_hooks_mask = ldr.active_ext_hooks_mask | ldr.slots[rsu].ext_hooks_mask
+                if ldr.slots[rsu].audio_tick {
+                    ldr.active_audio_tick_count += 1u32
+                }
+            }
+            rk += 1u32
+        }
+        ldr.hook_subs_valid = false
+        ldr.hook_refresh_pending = true
+    } else {
+        ldr.quarantined_count = loader_recompute_quarantined_count(ldr)
+        loader_refresh_hooks(mut ldr)
+    }
     .Ok(BmodInstallOutcome {
         installed: BmodInstalled { state_bytes: state_bytes, state_error: move state_error },
         pre_upgrade_state: move pre_upgrade_state,
@@ -3330,6 +3385,8 @@ pub fn loader_shutdown_all(mut ldr: BmodLoader) needs { sys.SysC, RtC } {
     }
     rt_leave_shutdown_hook_id(bh_sd, set_shut_hook)
     ldr.dyn_slots_used = [0u64; 16]
+    ldr.defer_hook_refresh = false
+    ldr.hook_refresh_pending = false
     ldr.active_hooks_mask = 0u64
     ldr.active_ext_hooks_mask = 0u64
     ldr.active_audio_tick_count = 0u32
@@ -3375,6 +3432,8 @@ priv fn loader_shutdown_all_with_dyn(mut ldr: BmodLoader) needs { sys.SysC, RtC,
     }
     rt_leave_shutdown_hook_id(bh_sd, set_shut_hook)
     ldr.dyn_slots_used = [0u64; 16]
+    ldr.defer_hook_refresh = false
+    ldr.hook_refresh_pending = false
     ldr.active_hooks_mask = 0u64
     ldr.active_ext_hooks_mask = 0u64
     ldr.active_audio_tick_count = 0u32
@@ -3629,6 +3688,7 @@ priv fn scan_and_load_mods_dir_inner(
     let host_ext: str = loader_host_bmod_ext()
     let host_ext_b: [u8] = host_ext
     let cfg_loaded: bool = configs_already_loaded
+    let prev_batch: bool = loader_begin_install_batch(mut ldr)
     let loaded: u32 = 0u32
     let i: u64 = 0u64
     while i < names.len() {
@@ -3649,6 +3709,7 @@ priv fn scan_and_load_mods_dir_inner(
         }
         i += 1u64
     }
+    loader_end_install_batch(mut ldr, prev_batch)
     loaded
 }
 

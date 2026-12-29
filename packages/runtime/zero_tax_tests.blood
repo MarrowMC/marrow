@@ -1516,3 +1516,57 @@ test "sync_mod_tables_preserves_unchanged_ids_and_caches" {
     assert core.agent.mod_ids.len() == 6u64
     assert core.agent.mod_ids[5u64] == "mod_5"
 }
+
+test "loader_install_batch_coalesces_refresh_and_flushes_on_reader" {
+    let ldr: BmodLoader = BmodLoader.new()
+    loader_ensure_slot_len(mut ldr, 32u64)
+    let g0: u64 = ldr.hook_subs_gen
+
+    // Nested batch: inner end does not flush; outer end performs a single refresh.
+    let outer: bool = loader_begin_install_batch(mut ldr)
+    assert !outer && ldr.defer_hook_refresh
+    let inner: bool = loader_begin_install_batch(mut ldr)
+    assert inner
+    let i: u64 = 0u64
+    while i < 32u64 {
+        ldr.slots[i].active = true
+        ldr.slots[i].enabled = true
+        ldr.slots[i].hooks_mask = wire.HOOK_SERVER_TICK | wire.HOOK_CLIENT_TICK
+        if (i % 2u64) == 0u64 {
+            ldr.slots[i].ext_hooks_mask = wire.EXT_HOOK_CRAFT_EVAL
+        }
+        if (i % 8u64) == 0u64 {
+            ldr.slots[i].audio_tick = true
+        }
+        ldr.hook_subs_valid = false
+        ldr.hook_refresh_pending = true
+        i += 1u64
+    }
+    loader_end_install_batch(mut ldr, inner)
+    assert ldr.defer_hook_refresh && ldr.hook_refresh_pending && ldr.hook_subs_gen == g0
+
+    loader_end_install_batch(mut ldr, outer)
+    assert !ldr.defer_hook_refresh && !ldr.hook_refresh_pending
+    assert ldr.hook_subs_gen == g0 + 1u64
+    assert ldr.active_hooks_mask == (wire.HOOK_SERVER_TICK | wire.HOOK_CLIENT_TICK)
+    assert ldr.active_ext_hooks_mask == wire.EXT_HOOK_CRAFT_EVAL
+    assert ldr.active_audio_tick_count == 4u32
+    assert ldr.audio_tick_slots.len() == 4u64
+    assert ldr.audio_tick_slots[0u64] == 0u16 && ldr.audio_tick_slots[3u64] == 24u16
+    let (s, e): (u64, u64) = loader_hook_subscribers_range(ldr, std.u64.trailing_zeros(wire.HOOK_SERVER_TICK))
+    assert e - s == 32u64 && ldr.hook_sub_slots[s] == 0u16 && ldr.hook_sub_slots[e - 1u64] == 31u16
+
+    // Reentrant reader (loader_ensure_hook_subscribers) flushes pending refresh immediately mid-batch,
+    // and the subsequent loader_end_install_batch does not rebuild a second time.
+    let b2: bool = loader_begin_install_batch(mut ldr)
+    ldr.slots[5u64].quarantined = true
+    ldr.hook_subs_valid = false
+    ldr.hook_refresh_pending = true
+    loader_ensure_hook_subscribers(mut ldr)
+    assert !ldr.hook_refresh_pending && ldr.hook_subs_valid
+    assert ldr.quarantined_count == 1u32
+    let g_mid: u64 = ldr.hook_subs_gen
+    assert g_mid == g0 + 2u64
+    loader_end_install_batch(mut ldr, b2)
+    assert ldr.hook_subs_gen == g_mid
+}
