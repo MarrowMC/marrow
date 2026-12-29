@@ -4176,8 +4176,244 @@ pub fn skill_markdown() -> str {
     bytes_to_str_lossy(b)
 }
 
-priv fn cmd_skill() -> u8 needs { std.sys.Stdio } {
-    out_str(skill_markdown())
+priv const SKILL_USAGE: str = "usage: marrow skill [--list | --topic <id>...] [--json]"
+
+priv struct SkillSection {
+    priv id: str
+    priv title: str
+    priv summary: str
+    priv body: str
+}
+
+priv fn skill_topic_meta(idx: u64, title: str) -> (str, str) {
+    if idx == 0u64 { ("sdk", "Capability-split SDK v3 (17 side-scoped services) and SimHost.") }
+    else if idx == 1u64 { ("minimal-mod", "Minimal lib.blood and marrow.blood starter example.") }
+    else if idx == 2u64 { ("blood", "Blood language idioms and portability rules.") }
+    else if idx == 3u64 { ("hooks", "Key hooks, movement, live reload, and sandbox rules.") }
+    else if idx == 4u64 { ("workflow", "Fast dev, check, test, fuse, and verification CLI loop.") }
+    else if idx == 5u64 { ("mcp", "Zero-focus-stealing marrow drive and MCP server usage.") }
+    else { ("section-${idx + 1u64}", title.clone()) }
+}
+
+/// Splits `skill_markdown()` into `(intro, sections)` at top-level `## ` headings
+/// outside triple-backtick fenced code blocks, preserving exact UTF-8 bytes.
+priv fn skill_split_sections(md: str) -> (str, Vec<SkillSection>) {
+    let n: u64 = md.len()
+    let in_fence: bool = false
+    let starts: Vec<u64> = Vec.new<u64>()
+    let titles: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < n {
+        let ls: u64 = i
+        let le: u64 = ls
+        while le < n && md.byte(le) != '\n' {
+            le += 1u64
+        }
+        let line: str = md[ls..le]
+        if line.starts_with("```") {
+            in_fence = !in_fence
+        } else if !in_fence && line.starts_with("## ") {
+            starts.push(ls)
+            titles.push(line[3u64..line.len()].trim().clone())
+        }
+        i = le + 1u64
+    }
+    if starts.len() == 0u64 {
+        return (md.clone(), Vec.new<SkillSection>())
+    }
+    let intro: str = md[0u64..starts[0u64]].clone()
+    let secs: Vec<SkillSection> = Vec.with_capacity<SkillSection>(starts.len())
+    let si: u64 = 0u64
+    while si < starts.len() {
+        let s0: u64 = starts[si]
+        let s1: u64 = if si + 1u64 < starts.len() { starts[si + 1u64] } else { n }
+        let title: str = titles[si].clone()
+        let (id, summary) = skill_topic_meta(si, title)
+        secs.push(SkillSection {
+            id: move id
+            title: move title
+            summary: move summary
+            body: md[s0..s1].clone()
+        })
+        si += 1u64
+    }
+    (move intro, move secs)
+}
+
+priv fn skill_available_ids(secs: Vec<SkillSection>) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < secs.len() {
+        if i > 0u64 { b.push_str(", ") }
+        b.push_str(secs[i].id)
+        i += 1u64
+    }
+    bytes_to_str_lossy(b)
+}
+
+priv fn cmd_skill(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    if args.len() <= 1u64 {
+        out_str(skill_markdown())
+        return 0u8
+    }
+    let want_json: bool = has_flag(args, "--json")
+    let list_mode: bool = false
+    let req_topics: Vec<str> = Vec.new<str>()
+    let i: u64 = 1u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "-h" || a == "--help" {
+            out_line(SKILL_USAGE)
+            return 0u8
+        } else if a == "--json" {
+            ()
+        } else if a == "--list" {
+            list_mode = true
+        } else if a == "--topic" {
+            if i + 1u64 >= args.len() {
+                cli_err_out(want_json, "--topic requires a topic id (${SKILL_USAGE})")
+                return 2u8
+            }
+            i += 1u64
+            let tv: str = args[i].trim().clone()
+            if tv.len() == 0u64 {
+                cli_err_out(want_json, "--topic requires a non-empty topic id")
+                return 2u8
+            }
+            req_topics.push(move tv)
+        } else if a.starts_with("--topic=") {
+            let tv: str = a[8u64..a.len()].trim().clone()
+            if tv.len() == 0u64 {
+                cli_err_out(want_json, "--topic requires a non-empty topic id")
+                return 2u8
+            }
+            req_topics.push(move tv)
+        } else {
+            cli_err_out(want_json, "unknown argument '${a}' (${SKILL_USAGE})")
+            return 2u8
+        }
+        i += 1u64
+    }
+    if list_mode && req_topics.len() > 0u64 {
+        cli_err_out(want_json, "--list cannot be combined with --topic")
+        return 2u8
+    }
+    let full: str = skill_markdown()
+    let (intro, secs) = skill_split_sections(full)
+    if list_mode {
+        if want_json {
+            let jb: std.bytes.Bytes = std.bytes.Bytes.new()
+            jb.push_str("{\"ok\":true,\"version\":")
+            json_push_str(mut jb, wire.MARROW_VERSION)
+            jb.push_str(",\"intro_bytes\":")
+            jb.push_u64(intro.len())
+            jb.push_str(",\"total_bytes\":")
+            jb.push_u64(full.len())
+            jb.push_str(",\"topics\":[")
+            let si: u64 = 0u64
+            while si < secs.len() {
+                if si > 0u64 { jb.push_byte(',') }
+                jb.push_str("{\"id\":")
+                json_push_str(mut jb, secs[si].id)
+                jb.push_str(",\"title\":")
+                json_push_str(mut jb, secs[si].title)
+                jb.push_str(",\"summary\":")
+                json_push_str(mut jb, secs[si].summary)
+                jb.push_str(",\"bytes\":")
+                jb.push_u64(secs[si].body.len())
+                jb.push_str(",\"with_intro_bytes\":")
+                jb.push_u64(intro.len() + secs[si].body.len())
+                jb.push_byte('}')
+                si += 1u64
+            }
+            jb.push_str("]}")
+            out_line(bytes_to_str_lossy(jb))
+        } else {
+            out_line("marrow skill v${wire.MARROW_VERSION} (${full.len()} B total, intro ${intro.len()} B):")
+            let si: u64 = 0u64
+            while si < secs.len() {
+                out_line("  ${secs[si].id} (${secs[si].body.len()} B): ${secs[si].summary}")
+                si += 1u64
+            }
+        }
+        return 0u8
+    }
+    if req_topics.len() == 0u64 {
+        // `marrow skill --json` returns the full guide wrapped in JSON.
+        let jb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(full.len() + 128u64)
+        jb.push_str("{\"ok\":true,\"version\":")
+        json_push_str(mut jb, wire.MARROW_VERSION)
+        jb.push_str(",\"topics\":[")
+        let si: u64 = 0u64
+        while si < secs.len() {
+            if si > 0u64 { jb.push_byte(',') }
+            json_push_str(mut jb, secs[si].id)
+            si += 1u64
+        }
+        jb.push_str("],\"bytes\":")
+        jb.push_u64(full.len())
+        jb.push_str(",\"markdown\":")
+        json_push_str(mut jb, full)
+        jb.push_byte('}')
+        out_line(bytes_to_str_lossy(jb))
+        return 0u8
+    }
+    let picked: Vec<u64> = Vec.new<u64>()
+    let ri: u64 = 0u64
+    while ri < req_topics.len() {
+        let want: str = prim.ascii_to_lower(req_topics[ri])
+        let found: Option<u64> = .None
+        let si: u64 = 0u64
+        while si < secs.len() {
+            if secs[si].id == want {
+                found = .Some(si)
+                break
+            }
+            si += 1u64
+        }
+        let .Some(idx) = found else {
+            cli_err_out(want_json, "unknown skill topic '${req_topics[ri]}' (available: ${skill_available_ids(secs)})")
+            return 2u8
+        }
+        let dup: bool = false
+        let pi: u64 = 0u64
+        while pi < picked.len() {
+            if picked[pi] == idx { dup = true; break }
+            pi += 1u64
+        }
+        if !dup {
+            picked.push(idx)
+        }
+        ri += 1u64
+    }
+    let out_b: std.bytes.Bytes = std.bytes.Bytes.new()
+    out_b.push_str(intro)
+    let pi: u64 = 0u64
+    while pi < picked.len() {
+        out_b.push_str(secs[picked[pi]].body)
+        pi += 1u64
+    }
+    let rendered: str = bytes_to_str_lossy(out_b)
+    if want_json {
+        let jb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(rendered.len() + 128u64)
+        jb.push_str("{\"ok\":true,\"version\":")
+        json_push_str(mut jb, wire.MARROW_VERSION)
+        jb.push_str(",\"topics\":[")
+        let k: u64 = 0u64
+        while k < picked.len() {
+            if k > 0u64 { jb.push_byte(',') }
+            json_push_str(mut jb, secs[picked[k]].id)
+            k += 1u64
+        }
+        jb.push_str("],\"bytes\":")
+        jb.push_u64(rendered.len())
+        jb.push_str(",\"markdown\":")
+        json_push_str(mut jb, rendered)
+        jb.push_byte('}')
+        out_line(bytes_to_str_lossy(jb))
+    } else {
+        out_str(rendered)
+    }
     0u8
 }
 
@@ -4938,6 +5174,60 @@ test "check_workspace_custom_member_dir_uses_manifest_tier" {
         assert cmd_check(["check", base.clone(), "--strict-wiring", "--json"]) == 1u8
         let j_bad: str = install_capture_take(out_cap)
         assert is_valid_json_text(j_bad.trim()) && j_bad.contains("unknown Marrow package tier for 'plain_lib'")
+        assert install_capture_take(err_cap).len() == 0u64
+    }
+}
+
+test "cli_skill_list_and_topic_selection" {
+    let full: str = skill_markdown()
+    let (intro, secs) = skill_split_sections(full)
+    assert secs.len() == 6u64
+    assert secs[0u64].id == "sdk"
+    assert secs[5u64].id == "mcp"
+    let sum_b: u64 = intro.len()
+    let si: u64 = 0u64
+    while si < secs.len() {
+        sum_b += secs[si].body.len()
+        si += 1u64
+    }
+    assert sum_b == full.len()
+
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide { InstallCaptureStdio(out_cap, err_cap) } {
+        // Default no-arg output is byte-identical to skill_markdown().
+        assert cmd_skill(["skill"]) == 0u8
+        assert install_capture_take(out_cap) == full
+
+        // --list --json includes version, byte counts, and all 6 stable topic IDs.
+        assert cmd_skill(["skill", "--list", "--json"]) == 0u8
+        let lj: str = install_capture_take(out_cap)
+        assert is_valid_json_text(lj.trim())
+        assert lj.contains("\"ok\":true") && lj.contains("\"id\":\"mcp\"") && lj.contains("\"total_bytes\":${full.len()}")
+
+        // --topic mcp emits intro + MCP section only (much smaller than full guide).
+        assert cmd_skill(["skill", "--topic", "mcp"]) == 0u8
+        let mp: str = install_capture_take(out_cap)
+        assert mp.starts_with(intro) && mp.contains("## 6.") && !mp.contains("## 1.")
+        assert mp.len() == intro.len() + secs[5u64].body.len()
+
+        // Repeatable --topic deduplicates and preserves order; --json wraps cleanly.
+        assert cmd_skill(["skill", "--topic", "mcp", "--topic", "blood", "--topic", "mcp", "--json"]) == 0u8
+        let mj: str = install_capture_take(out_cap)
+        assert is_valid_json_text(mj.trim()) && mj.contains("\"topics\":[\"mcp\",\"blood\"]")
+
+        // Unknown topic and conflicting/unknown flags exit 2 with JSON error listing available IDs.
+        assert cmd_skill(["skill", "--topic", "nope", "--json"]) == 2u8
+        let uj: str = install_capture_take(out_cap)
+        assert is_valid_json_text(uj.trim()) && uj.contains("unknown skill topic 'nope'") && uj.contains("mcp")
+        assert cmd_skill(["skill", "--list", "--topic", "mcp", "--json"]) == 2u8
+        assert is_valid_json_text(install_capture_take(out_cap).trim())
+        assert cmd_skill(["skill", "--help"]) == 0u8
+        assert install_capture_take(out_cap).contains("usage: marrow skill")
         assert install_capture_take(err_cap).len() == 0u64
     }
 }

@@ -200,7 +200,7 @@ priv fn run_cli() -> u8 needs {
     } else if cmd == "mcp" {
         return cmd_mcp(args)
     } else if cmd == "skill" {
-        return cmd_skill()
+        return cmd_skill(args)
     } else if cmd == "bench" {
         return cmd_bench(args)
     } else if cmd == "bench-ab" {

@@ -276,11 +276,11 @@ priv fn cli_build_command_catalog() -> Vec<CatCmd> {
     })
     out.push(CatCmd {
         name: "skill", summary: "Print the self-contained SKILL.md guide for agents.",
-        supports_json: false, supports_dry_run: false, requires_live_game: false, writes_files: false,
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: false,
         forwards_args: "",
         positionals: [],
         subcommands: [],
-        flags: [],
+        flags: [cfx("--list", "", [], false, "bool", [], false, [], ["--topic"]), cfx("--topic", "", [], true, "string", [], true, [], ["--list"]), cf_json(), cf_help()],
         source_files: ["cli/cmd_new_check.blood"],
     })
     out.push(CatCmd {
