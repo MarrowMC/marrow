@@ -268,6 +268,59 @@ public final class GuiRenderStateSpatialAccelTest {
             }
             GuiRenderStateSpatialAccel.reloadFlags();
         }
+
+        // #3927: HudCacheBridge.isThirdTextureUsable accepts only the exact live UiLightmap view
+        // (open view, closed 1x1 parent, distinct from levelLightmap) with the open matching
+        // linear clamp-to-edge sampler, while rejecting closed views, arbitrary closed-parent
+        // textures, levelLightmap, and closed/mismatched/null samplers.
+        {
+            ClassLoader cl = GuiRenderStateSpatialAccelTest.class.getClassLoader();
+            var openTex = (com.mojang.renderpearl.api.textures.GpuTexture) java.lang.reflect.Proxy.newProxyInstance(
+                cl, new Class<?>[] { com.mojang.renderpearl.api.textures.GpuTexture.class },
+                (p, m, a) -> "isClosed".equals(m.getName()) ? Boolean.FALSE : null);
+            var closedTex = (com.mojang.renderpearl.api.textures.GpuTexture) java.lang.reflect.Proxy.newProxyInstance(
+                cl, new Class<?>[] { com.mojang.renderpearl.api.textures.GpuTexture.class },
+                (p, m, a) -> "isClosed".equals(m.getName()) ? Boolean.TRUE : null);
+            java.util.function.BiFunction<Boolean, com.mojang.renderpearl.api.textures.GpuTexture,
+                com.mojang.renderpearl.api.textures.GpuTextureView> mkView = (vc, parent) ->
+                (com.mojang.renderpearl.api.textures.GpuTextureView) java.lang.reflect.Proxy.newProxyInstance(
+                    cl, new Class<?>[] { com.mojang.renderpearl.api.textures.GpuTextureView.class },
+                    (p, m, a) -> "isClosed".equals(m.getName()) ? vc : ("texture".equals(m.getName()) ? parent : null));
+            java.util.function.Function<Boolean, com.mojang.renderpearl.api.textures.GpuSampler> mkSmp = sc ->
+                (com.mojang.renderpearl.api.textures.GpuSampler) java.lang.reflect.Proxy.newProxyInstance(
+                    cl, new Class<?>[] { com.mojang.renderpearl.api.textures.GpuSampler.class },
+                    (p, m, a) -> "isClosed".equals(m.getName()) ? sc : null);
+
+            var uiLm = mkView.apply(false, closedTex);
+            var otherClosedParent = mkView.apply(false, closedTex);
+            var closedUiLm = mkView.apply(true, closedTex);
+            var normalOpen = mkView.apply(false, openTex);
+            var levelLm = mkView.apply(false, closedTex);
+            var liveSmp = mkSmp.apply(false);
+            var otherSmp = mkSmp.apply(false);
+            var closedSmp = mkSmp.apply(true);
+
+            check(HudCacheBridge.isThirdTextureUsable(null, null, uiLm, levelLm, liveSmp),
+                "i3927: null tex2 is usable");
+            check(HudCacheBridge.isThirdTextureUsable(normalOpen, otherSmp, uiLm, levelLm, liveSmp),
+                "i3927: normal open view with open parent is usable");
+            check(HudCacheBridge.isThirdTextureUsable(uiLm, liveSmp, uiLm, levelLm, liveSmp),
+                "i3927: live UiLightmap with closed parent and matching open sampler is usable");
+            check(!HudCacheBridge.isThirdTextureUsable(closedUiLm, liveSmp, closedUiLm, levelLm, liveSmp),
+                "i3927: closed UiLightmap view is rejected");
+            check(!HudCacheBridge.isThirdTextureUsable(otherClosedParent, liveSmp, uiLm, levelLm, liveSmp),
+                "i3927: arbitrary closed-parent view is rejected");
+            check(!HudCacheBridge.isThirdTextureUsable(levelLm, liveSmp, levelLm, levelLm, liveSmp),
+                "i3927: levelLightmap with closed parent is rejected even when active");
+            check(!HudCacheBridge.isThirdTextureUsable(uiLm, otherSmp, uiLm, levelLm, liveSmp),
+                "i3927: mismatched sampler is rejected");
+            check(!HudCacheBridge.isThirdTextureUsable(uiLm, closedSmp, uiLm, levelLm, closedSmp),
+                "i3927: closed sampler is rejected");
+            check(!HudCacheBridge.isThirdTextureUsable(uiLm, null, uiLm, levelLm, liveSmp),
+                "i3927: null sampler is rejected");
+            check(!HudCacheBridge.isThirdTextureUsable(uiLm, liveSmp, null, null, null),
+                "i3927: null live UiLightmap (no GameRenderer) is rejected");
+        }
     }
 
     private static void testNodeLayerChunkAndBucketModes() {

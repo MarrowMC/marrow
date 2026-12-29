@@ -10,6 +10,7 @@ import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
+import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import java.lang.invoke.MethodHandles;
@@ -419,7 +420,7 @@ public final class HudCacheBridge {
             return false;
         }
 
-        if (canReplay(renderer, itemAtlas, rendererCachedGuiScale, width, height, scale)) {
+        if (canReplay(mc, renderer, itemAtlas, rendererCachedGuiScale, width, height, scale)) {
             try {
                 replay(mc, guiProjection, guiProjectionMatrixBuffer, width, height, scale);
                 vertexBuffer.endFrame();
@@ -674,6 +675,7 @@ public final class HudCacheBridge {
     }
 
     private static boolean canReplay(
+        Minecraft mc,
         GuiRenderer renderer,
         GuiItemAtlas itemAtlas,
         int rendererCachedGuiScale,
@@ -708,14 +710,71 @@ public final class HudCacheBridge {
             if (cachedVb == null || cachedVb.isClosed() || cachedVbSlice == null) {
                 return false;
             }
+            boolean resolvedUiLm = false;
+            GpuTextureView liveUiLm = null;
+            GpuTextureView levelLm = null;
+            GpuSampler liveUiSmp = null;
             for (int i = 0; i < cachedDrawCount; i++) {
                 CachedDraw d = cachedDraws[i];
-                if (isViewClosed(d.tex0) || isViewClosed(d.tex1) || isViewClosed(d.tex2)) {
+                if (isViewClosed(d.tex0) || isViewClosed(d.tex1)) {
                     return false;
+                }
+                GpuTextureView t2 = d.tex2;
+                if (t2 != null) {
+                    if (t2.isClosed()) {
+                        return false;
+                    }
+                    if (t2.texture().isClosed()) {
+                        if (!resolvedUiLm) {
+                            resolvedUiLm = true;
+                            if (mc != null && mc.gameRenderer != null) {
+                                liveUiLm = mc.gameRenderer.lightmap();
+                                levelLm = mc.gameRenderer.levelLightmap();
+                                liveUiSmp = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
+                            }
+                        }
+                        if (!isThirdTextureUsable(t2, d.smp2, liveUiLm, levelLm, liveUiSmp)) {
+                            return false;
+                        }
+                    }
                 }
             }
         }
         return true;
+    }
+
+    /**
+     * Returns {@code true} when a cached draw's third texture slot ({@code tex2}/{@code smp2}) is
+     * safe to replay. In Minecraft {@code 26.4.1}, {@code UiLightmap} creates a 1x1
+     * {@code RGBA8_UNORM} texture, retains its {@link GpuTextureView}, uploads the white pixel, and
+     * immediately closes the parent {@code GpuTexture} during construction;
+     * {@code TextureSetup.singleTextureWithLightmap} binds that view as {@code texure2} with the
+     * {@link FilterMode#LINEAR} clamp-to-edge sampler. When a view is open and only its parent
+     * texture is closed, accept it strictly if it is the exact active UI lightmap view (distinct
+     * from {@code levelLightmap}) paired with the open, matching live sampler.
+     */
+    static boolean isThirdTextureUsable(
+        GpuTextureView view,
+        GpuSampler sampler,
+        GpuTextureView liveUiLightmap,
+        GpuTextureView levelLightmap,
+        GpuSampler liveUiSampler
+    ) {
+        if (view == null) {
+            return true;
+        }
+        if (view.isClosed()) {
+            return false;
+        }
+        if (!view.texture().isClosed()) {
+            return true;
+        }
+        return liveUiLightmap != null
+            && view == liveUiLightmap
+            && view != levelLightmap
+            && sampler != null
+            && !sampler.isClosed()
+            && sampler == liveUiSampler;
     }
 
     private static boolean isViewClosed(GpuTextureView view) {
