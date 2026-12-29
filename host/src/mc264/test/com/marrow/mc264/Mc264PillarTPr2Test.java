@@ -4584,6 +4584,31 @@ public final class Mc264PillarTPr2Test {
                 && Mc264GenCellReservations.trackedSectionCount() == 0
                 && !Mc264GenCellReservations.hasAny(), "i2159: releaseChunk cleared counters");
 
+            // #3094: single-owner mask isolation, stay-single on merge/rejected overlap, promote on 2nd owner, sole clear.
+            long[] iso = new long[64];
+            iso[0] = 0b0001L;
+            check(Mc264GenCellReservations.reserveUnchecked(3, 0, 7, 8, 1, iso), "i3094: sole claim");
+            iso[0] = 0xFFFFL; // mutate caller array after claim
+            Mc264GenCellReservations.readUnchecked(0, 7, 8, 1, got);
+            check(got[0] == 0b0001L, "i3094: caller input isolated");
+            check(Mc264GenCellReservations.isSingleOwner(0, 7, 8, 1), "i3094: stays single-owner");
+            long[] isoMerge = new long[64];
+            isoMerge[0] = 0b0010L;
+            check(Mc264GenCellReservations.reserveUnchecked(3, 0, 7, 8, 1, isoMerge), "i3094: sole merge");
+            check(!Mc264GenCellReservations.reserveUnchecked(4, 0, 7, 8, 1, isoMerge), "i3094: overlap rejected");
+            check(Mc264GenCellReservations.isSingleOwner(0, 7, 8, 1), "i3094: still single-owner after merge/reject");
+            Mc264GenCellReservations.clearSlot(4); // unrelated slot leaves sole owner intact
+            check(Mc264GenCellReservations.trackedSectionCount() == 1, "i3094: unrelated clearSlot keeps section");
+            Mc264GenCellReservations.clearSlot(3);
+            check(Mc264GenCellReservations.trackedSectionCount() == 0
+                && Mc264GenCellReservations.trackedChunkCount() == 0, "i3094: sole clearSlot drops section+chunk");
+            check(Mc264GenCellReservations.reserveUnchecked(3, 0, 7, 8, 1, isoMerge), "i3094: reclaim");
+            long[] iso2 = new long[64];
+            iso2[0] = 0b0100L;
+            check(Mc264GenCellReservations.reserveUnchecked(4, 0, 7, 8, 1, iso2), "i3094: promote 2nd owner");
+            check(!Mc264GenCellReservations.isSingleOwner(0, 7, 8, 1), "i3094: promoted to multi-owner");
+            Mc264GenCellReservations.releaseChunk(0, 7, 8);
+
             // Multi-threaded determinism across forward & reversed chunk orders and worker counts 1, 2, 4, 8.
             int numChunks = 64;
             for (int workers : new int[] { 1, 2, 4, 8 }) {

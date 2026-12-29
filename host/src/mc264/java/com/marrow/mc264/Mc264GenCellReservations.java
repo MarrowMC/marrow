@@ -43,8 +43,17 @@ public final class Mc264GenCellReservations {
     private static final int WORDS = WorldGenCodec.GEN_CELL_MASK_WORDS;
 
     private static final class SectionEntry {
-        final long[] union = new long[WORDS];
-        final HashMap<Integer, long[]> bySlot = new HashMap<>(2);
+        /** Union mask across all owners; in single-owner mode ({@code bySlot == null}), also the sole owner's mask. */
+        long[] union;
+        /** Sole owning slot while {@code bySlot == null}; {@code -1} once promoted to multi-owner. */
+        int soleSlot;
+        /** Lazily allocated on the second distinct disjoint owner ({@code null} in single-owner mode). */
+        HashMap<Integer, long[]> bySlot;
+
+        SectionEntry(int soleSlot, long[] ownedMask) {
+            this.soleSlot = soleSlot;
+            this.union = ownedMask;
+        }
 
         void recomputeUnion() {
             Arrays.fill(union, 0L);
@@ -82,6 +91,17 @@ public final class Mc264GenCellReservations {
     /** Returns the number of currently tracked sections across all chunks. */
     static int trackedSectionCount() {
         return TOTAL_SECTIONS.get();
+    }
+
+    /** Returns {@code true} when {@code (dim, cx, cz, secY)} is currently stored in single-owner mode. */
+    static boolean isSingleOwner(int dim, int cx, int cz, int secY) {
+        ChunkEntry ce = CHUNKS.get(new ChunkIngestQueue.ColumnKey(dim, cx, cz));
+        if (ce == null) return false;
+        synchronized (ce) {
+            if (ce.released) return false;
+            SectionEntry se = ce.sections.get(secY);
+            return se != null && se.bySlot == null;
+        }
     }
 
     private static boolean tryAcquire(AtomicInteger counter, int limit) {
@@ -147,11 +167,36 @@ public final class Mc264GenCellReservations {
                         }
                         return false;
                     }
-                    se = new SectionEntry();
-                    long[] own = mask.clone();
-                    se.bySlot.put(slot, own);
-                    System.arraycopy(own, 0, se.union, 0, WORDS);
+                    se = new SectionEntry(slot, mask.clone());
                     ce.sections.put(secY, se);
+                    hasAny = true;
+                    return true;
+                }
+                if (se.bySlot == null) {
+                    if (se.soleSlot == slot) {
+                        for (int w = 0; w < WORDS; w++) {
+                            se.union[w] |= mask[w];
+                        }
+                        hasAny = true;
+                        return true;
+                    }
+                    for (int w = 0; w < WORDS; w++) {
+                        if ((mask[w] & se.union[w]) != 0L) {
+                            return false;
+                        }
+                    }
+                    long[] firstMask = se.union;
+                    long[] secondMask = mask.clone();
+                    long[] merged = firstMask.clone();
+                    for (int w = 0; w < WORDS; w++) {
+                        merged[w] |= secondMask[w];
+                    }
+                    HashMap<Integer, long[]> map = new HashMap<>(4);
+                    map.put(se.soleSlot, firstMask);
+                    map.put(slot, secondMask);
+                    se.bySlot = map;
+                    se.union = merged;
+                    se.soleSlot = -1;
                     hasAny = true;
                     return true;
                 }
@@ -252,7 +297,12 @@ public final class Mc264GenCellReservations {
                 Iterator<SectionEntry> it = ce.sections.values().iterator();
                 while (it.hasNext()) {
                     SectionEntry se = it.next();
-                    if (se.bySlot.remove(slot) != null) {
+                    if (se.bySlot == null) {
+                        if (se.soleSlot == slot) {
+                            it.remove();
+                            droppedSecs++;
+                        }
+                    } else if (se.bySlot.remove(slot) != null) {
                         if (se.bySlot.isEmpty()) {
                             it.remove();
                             droppedSecs++;
