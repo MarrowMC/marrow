@@ -9,7 +9,7 @@
 //   also converts sRGB -> linear when uFrame.miscParams.z > 0.5 (Bloodstream v2 HDR forward pass).
 layout(location = 0) in vec4 vColor;
 layout(location = 1) in vec2 vLightUv;
-layout(location = 2) in vec2 vFogDist; // (spherical, cylindrical)
+layout(location = 2) in vec3 vWorldRel; // camera-relative pos for per-fragment fog
 layout(location = 3) in float vEmissive;
 layout(location = 4) flat in float vFade;
 #ifdef LOD_SEAM
@@ -110,8 +110,8 @@ void main() {
     vec3 light = mix(lm, vec3(1.0), clamp(vEmissive, 0.0, 1.0));
     vec3 lit = vColor.rgb * light;
 
-    float envFog = linearFogValue(vFogDist.x, uFrame.fogParams.x, uFrame.fogParams.y);
-    float rdFog = linearFogValue(vFogDist.y, uFrame.fogParams.z, uFrame.fogParams.w);
+    float envFog = linearFogValue(length(vWorldRel), uFrame.fogParams.x, uFrame.fogParams.y);
+    float rdFog = linearFogValue(max(length(vWorldRel.xz), abs(vWorldRel.y)), uFrame.fogParams.z, uFrame.fogParams.w);
     float fogVal = max(envFog, rdFog);
     vec3 finalRgb = mix(lit, uFrame.fogColor.rgb, fogVal * uFrame.fogColor.a);
     if (uFrame.miscParams.z > 0.5) {

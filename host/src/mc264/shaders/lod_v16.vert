@@ -28,7 +28,7 @@ layout(set = 0, binding = 0, std140) uniform MarrowLodFrame {
 
 layout(location = 0) out vec4 vColor;
 layout(location = 1) out vec2 vLightUv;
-layout(location = 2) out vec2 vFogDist; // (spherical, cylindrical)
+layout(location = 2) out vec3 vWorldRel; // camera-relative pos for per-fragment fog
 layout(location = 3) out float vEmissive;
 layout(location = 4) flat out float vFade;
 layout(location = 5) out vec3 vSeamRel; // camera-relative pos nudged inward along normal for exact seam lookup
@@ -90,7 +90,7 @@ void main() {
 
     vColor = vec4(rgba.rgb * (shade * ao), rgba.a);
     vLightUv = (vec2(float(bl), float(sl)) + vec2(0.5)) * (1.0 / 16.0);
-    vFogDist = vec2(length(worldRel), max(length(worldRel.xz), abs(worldRel.y)));
+    vWorldRel = worldRel;
     vEmissive = emissive;
     vFade = fade;
     // Nudge 5 mm inward along the face normal so boundary faces at x=16/y=64 test their owning section.
