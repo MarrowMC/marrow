@@ -12174,6 +12174,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn chunk_force(dim: i32, cx: i32, cz: i32, force: bool) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
             let key: u64 = pack_chunk_pos(cx, cz)
             if force {
                 if find_dim_idx(st, dim) is .Some(idx) {
@@ -12280,6 +12281,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return false
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
             sim_player_teleport_locked(mut st, player_id, dim, pos, yaw, pitch)
         })
     }
@@ -12294,6 +12296,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         vz: f32,
     ) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
             sim_player_set_move_locked(mut st, player_id, flags, fly_speed, walk_mult, step_h, vx, vy, vz)
         })
     }
