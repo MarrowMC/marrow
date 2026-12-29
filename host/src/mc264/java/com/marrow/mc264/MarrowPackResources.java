@@ -213,6 +213,10 @@ public final class MarrowPackResources extends AbstractPackMetadataResources imp
     private final VirtualPackV2 vpack;
     private final int dataLayer;
 
+    long assetRevision() {
+        return vpack.assetRevision();
+    }
+
     public MarrowPackResources(PackLocationInfo location, VirtualPackV2 vpack) {
         this(location, vpack, 0);
     }
@@ -672,6 +676,14 @@ public final class MarrowPackResources extends AbstractPackMetadataResources imp
         private final VirtualPackV2 vpack;
         private final String builtinPackId;
         private volatile Set<String> cachedItemNamespaces;
+
+        long assetRevision() {
+            return vpack.assetRevision();
+        }
+
+        String builtinPackId() {
+            return builtinPackId;
+        }
 
         BuiltinPackResources(PackLocationInfo location, VirtualPackV2 vpack, String builtinPackId) {
             super(Objects.requireNonNull(location, "location"));

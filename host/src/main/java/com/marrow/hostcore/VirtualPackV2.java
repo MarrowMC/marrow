@@ -1014,7 +1014,17 @@ public final class VirtualPackV2 {
     private volatile IndexSnapshot indexSnapshot;
     private final ThreadLocal<MountBatch> activeBatch = new ThreadLocal<MountBatch>();
     private final AtomicInteger activeBatchCount = new AtomicInteger();
+    private static final AtomicLong NEXT_ASSET_REVISION = new AtomicLong(1L);
+    private volatile long assetRevision = NEXT_ASSET_REVISION.getAndIncrement();
     private volatile int slotPublicationCount;
+
+    /**
+     * Returns a process-unique revision token that changes whenever mounted slots, client dev-asset
+     * overrides, extra namespaces, or the resource index are modified or invalidated.
+     */
+    public long assetRevision() {
+        return assetRevision;
+    }
 
     /** Creates an empty pack targeting Minecraft 1.21.1 with default description {@code "Marrow"}. */
     public VirtualPackV2() {
@@ -1807,6 +1817,7 @@ public final class VirtualPackV2 {
             publishedSlots = new PublishedSlots(empty, EMPTY_INTS, devOverrides, devDataOverrides);
             requiredPackHash = 0L;
             indexSnapshot = null;
+            assetRevision = NEXT_ASSET_REVISION.getAndIncrement();
             lastLoggedDeferredTotal = 0;
             lastLoggedDeferredRegistry = 0;
             lastLoggedDeferredCodec = 0;
@@ -1852,6 +1863,7 @@ public final class VirtualPackV2 {
                 }
             }
             indexSnapshot = null;
+            assetRevision = NEXT_ASSET_REVISION.getAndIncrement();
         }
     }
 
@@ -2503,6 +2515,7 @@ public final class VirtualPackV2 {
             this.devOverrideBytes = nextBytes;
             this.publishedSlots = new PublishedSlots(this.slotsSnapshot, this.mountedSlots, frozen, this.devDataOverrides);
             this.indexSnapshot = null;
+            this.assetRevision = NEXT_ASSET_REVISION.getAndIncrement();
         }
     }
 
@@ -2542,6 +2555,7 @@ public final class VirtualPackV2 {
                 this.slotsSnapshot, this.mountedSlots, this.devOverrides, this.devDataOverrides
             );
             this.indexSnapshot = null;
+            this.assetRevision = NEXT_ASSET_REVISION.getAndIncrement();
         }
     }
 
@@ -2741,6 +2755,7 @@ public final class VirtualPackV2 {
         synchronized (lock) {
             publishedSlots = new PublishedSlots(slotsSnapshot, mountedSlots, devOverrides, devDataOverrides);
             indexSnapshot = null;
+            assetRevision = NEXT_ASSET_REVISION.getAndIncrement();
         }
     }
 
@@ -4876,6 +4891,7 @@ public final class VirtualPackV2 {
         mountedSlots = nextMounted;
         publishedSlots = new PublishedSlots(next, nextMounted, devOverrides, devDataOverrides);
         indexSnapshot = null;
+        assetRevision = NEXT_ASSET_REVISION.getAndIncrement();
         slotPublicationCount++;
     }
 

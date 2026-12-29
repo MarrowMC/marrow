@@ -81,6 +81,7 @@ final class Mc264HostAssets {
             spritesPublished = false;
             REQUIRED_SPRITES.clear();
             PUBLISHED_REQUIRED.clear();
+            cachedSpriteBundle = null;
             requiredGen++;
         }
         Mc264HudPhases.markSpriteIndexDirty();
@@ -599,9 +600,222 @@ final class Mc264HostAssets {
         if (rm == null) {
             return false;
         }
-        byte[] mspr = buildClientSpritesBundle(rt, rm, rt.fluidDefs(), epoch, publishedReqOut);
+        byte[] mspr = buildOrReuseClientSpritesBundle(rt, rm, rt.fluidDefs(), epoch, publishedReqOut);
         Mc264HudPhases.markSpriteIndexDirty();
         return rt.publishHostSpritesRegion(mspr);
+    }
+
+    /** Hard upper bound on the soft-referenced cached {@code MSPR} bundle ({@code 4 MiB}). */
+    static final int SPRITE_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+    private static final int MSPR_EPOCH_OFFSET = 20;
+    private static java.lang.ref.SoftReference<CachedSpriteBundle> cachedSpriteBundle;
+
+    /** Identity/revision stamp for one immutable or revision-tracked {@link PackResources}. */
+    static final class PackStamp {
+        final String kind;
+        final String packId;
+        final long revision;
+        final java.lang.ref.WeakReference<net.minecraft.server.packs.PackResources> instance;
+
+        PackStamp(
+            String kind,
+            String packId,
+            long revision,
+            net.minecraft.server.packs.PackResources instance
+        ) {
+            this.kind = kind;
+            this.packId = packId;
+            this.revision = revision;
+            this.instance = instance != null ? new java.lang.ref.WeakReference<>(instance) : null;
+        }
+
+        boolean matches(PackStamp other) {
+            if (other == null || revision != other.revision
+                || !kind.equals(other.kind) || !java.util.Objects.equals(packId, other.packId)) {
+                return false;
+            }
+            if (instance == null) {
+                return other.instance == null;
+            }
+            if (other.instance == null) {
+                return false;
+            }
+            net.minecraft.server.packs.PackResources a = instance.get();
+            return a != null && a == other.instance.get();
+        }
+    }
+
+    /** Cache key capturing ordered pack stamps, required sprite IDs, and MFLX fluid texture IDs. */
+    static final class SpriteCacheKey {
+        final List<PackStamp> packs;
+        final List<String> requiredIds;
+        final List<String> fluidTexIds;
+
+        SpriteCacheKey(List<PackStamp> packs, List<String> requiredIds, List<String> fluidTexIds) {
+            this.packs = packs;
+            this.requiredIds = requiredIds;
+            this.fluidTexIds = fluidTexIds;
+        }
+
+        boolean matches(SpriteCacheKey other) {
+            if (other == null || packs.size() != other.packs.size()
+                || !requiredIds.equals(other.requiredIds)
+                || !fluidTexIds.equals(other.fluidTexIds)) {
+                return false;
+            }
+            for (int i = 0, n = packs.size(); i < n; i++) {
+                if (!packs.get(i).matches(other.packs.get(i))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    private record CachedSpriteBundle(SpriteCacheKey key, byte[] mspr, List<String> publishedRequired) {}
+
+    /** Computes the maximum cached {@code MSPR} byte size for a given JVM max heap. */
+    static int spriteCacheBudgetBytes(long maxHeapBytes) {
+        if (maxHeapBytes <= 0L) {
+            return 0;
+        }
+        return (int) Math.min(SPRITE_CACHE_MAX_BYTES, maxHeapBytes / 32L);
+    }
+
+    /** Returns the currently retained cached {@code MSPR} byte count ({@code 0} when empty). */
+    static int cachedSpriteBundleBytes() {
+        synchronized (LOCK) {
+            CachedSpriteBundle c = cachedSpriteBundle != null ? cachedSpriteBundle.get() : null;
+            return c != null ? c.mspr.length : 0;
+        }
+    }
+
+    /**
+     * Returns a {@link PackStamp} when {@code pack} is known to be immutable or revision-tracked,
+     * or {@code null} for mutable/unknown packs (such as folder, zip, server, or overlay packs)
+     * that must be rebuilt on every reload.
+     */
+    static PackStamp stampPackIfCacheable(net.minecraft.server.packs.PackResources pack) {
+        if (pack == null) {
+            return null;
+        }
+        if (pack instanceof MarrowPackResources mpr) {
+            return new PackStamp("marrow", mpr.packId(), mpr.assetRevision(), null);
+        }
+        if (pack instanceof MarrowPackResources.BuiltinPackResources bpr) {
+            return new PackStamp("marrow-builtin:" + bpr.builtinPackId(), bpr.packId(), bpr.assetRevision(), null);
+        }
+        if (pack instanceof net.minecraft.server.packs.FixedPathPackResources) {
+            net.minecraft.server.packs.PackLocationInfo loc = pack.location();
+            if (loc != null && loc.source() == net.minecraft.server.packs.repository.PackSource.BUILT_IN) {
+                Optional<net.minecraft.server.packs.repository.KnownPack> kpOpt = pack.knownPackInfo();
+                if (kpOpt.isPresent() && kpOpt.get().isVanilla()) {
+                    net.minecraft.server.packs.repository.KnownPack kp = kpOpt.get();
+                    String kind = "vanilla:" + kp.namespace() + ":" + kp.id() + ":" + kp.version();
+                    return new PackStamp(kind, pack.packId(), 0L, pack);
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Builds a {@link SpriteCacheKey} if every active pack in {@code rm} is cacheable, else {@code null}. */
+    static SpriteCacheKey buildSpriteCacheKey(
+        ResourceManager rm,
+        List<String> requiredIds,
+        List<String> fluidTexIds
+    ) {
+        if (rm == null) {
+            return null;
+        }
+        List<net.minecraft.server.packs.PackResources> packs;
+        try (java.util.stream.Stream<net.minecraft.server.packs.PackResources> s = rm.listPacks()) {
+            packs = s.toList();
+        }
+        if (packs.isEmpty()) {
+            return null;
+        }
+        ArrayList<PackStamp> stamps = new ArrayList<>(packs.size());
+        for (int i = 0, n = packs.size(); i < n; i++) {
+            PackStamp st = stampPackIfCacheable(packs.get(i));
+            if (st == null) {
+                return null;
+            }
+            stamps.add(st);
+        }
+        return new SpriteCacheKey(stamps, requiredIds, fluidTexIds);
+    }
+
+    /** Patches the little-endian {@code u32} epoch field at offset 20 of an {@code MSPR} v1 header. */
+    static void writeMsprEpoch(byte[] mspr, int epoch) {
+        mspr[MSPR_EPOCH_OFFSET] = (byte) epoch;
+        mspr[MSPR_EPOCH_OFFSET + 1] = (byte) (epoch >>> 8);
+        mspr[MSPR_EPOCH_OFFSET + 2] = (byte) (epoch >>> 16);
+        mspr[MSPR_EPOCH_OFFSET + 3] = (byte) (epoch >>> 24);
+    }
+
+    /**
+     * Reuses the cached {@code MSPR} v1 bundle (patching only the 4-byte {@code epoch} header field)
+     * when every active pack is immutable or revision-unchanged and required/fluid IDs match;
+     * otherwise rebuilds via {@link #buildClientSpritesBundle}.
+     *
+     * <p>The returned array is owned by the cache on cacheable hits/stores and is intended for
+     * immediate synchronous copy (such as {@link HostCoreRuntime#publishHostSpritesRegion}) on the
+     * client thread; callers must not mutate it or retain it across subsequent calls.
+     */
+    static byte[] buildOrReuseClientSpritesBundle(
+        HostCoreRuntime rt,
+        ResourceManager rm,
+        McntDefs.FluidDef[] fluidDefs,
+        int epoch,
+        java.util.Set<String> publishedReqOut
+    ) {
+        return buildOrReuseClientSpritesBundle(
+            rt, rm, fluidDefs, epoch, publishedReqOut,
+            spriteCacheBudgetBytes(Runtime.getRuntime().maxMemory())
+        );
+    }
+
+    static byte[] buildOrReuseClientSpritesBundle(
+        HostCoreRuntime rt,
+        ResourceManager rm,
+        McntDefs.FluidDef[] fluidDefs,
+        int epoch,
+        java.util.Set<String> publishedReqOut,
+        int cacheBudgetBytes
+    ) {
+        List<String> reqIds = requiredSpriteIds();
+        List<String> fluidIds = mflxFluidTextureIds(fluidDefs);
+        SpriteCacheKey key = cacheBudgetBytes > 0 ? buildSpriteCacheKey(rm, reqIds, fluidIds) : null;
+        if (key != null) {
+            synchronized (LOCK) {
+                CachedSpriteBundle cached = cachedSpriteBundle != null ? cachedSpriteBundle.get() : null;
+                if (cached != null && cached.mspr.length <= cacheBudgetBytes && cached.key.matches(key)) {
+                    writeMsprEpoch(cached.mspr, epoch);
+                    if (publishedReqOut != null) {
+                        publishedReqOut.addAll(cached.publishedRequired);
+                    }
+                    return cached.mspr;
+                }
+            }
+        }
+        java.util.HashSet<String> builtReq = new java.util.HashSet<>();
+        int[] skippedOut = new int[1];
+        byte[] mspr = buildClientSpritesBundle(rt, rm, fluidDefs, epoch, builtReq, skippedOut);
+        if (publishedReqOut != null) {
+            publishedReqOut.addAll(builtReq);
+        }
+        boolean canStore = key != null && skippedOut[0] == 0 && mspr.length <= cacheBudgetBytes;
+        if (canStore) {
+            SpriteCacheKey afterKey = buildSpriteCacheKey(rm, requiredSpriteIds(), mflxFluidTextureIds(fluidDefs));
+            canStore = afterKey != null && afterKey.matches(key);
+        }
+        synchronized (LOCK) {
+            cachedSpriteBundle = canStore
+                ? new java.lang.ref.SoftReference<>(new CachedSpriteBundle(key, mspr, List.copyOf(builtReq)))
+                : null;
+        }
+        return mspr;
     }
 
     /** Builds an {@code MSPR} v1 bundle from {@code rm}, including all active {@code Ui.sprite_require} entries. */
@@ -611,6 +825,17 @@ final class Mc264HostAssets {
         McntDefs.FluidDef[] fluidDefs,
         int epoch,
         java.util.Set<String> publishedReqOut
+    ) {
+        return buildClientSpritesBundle(rt, rm, fluidDefs, epoch, publishedReqOut, null);
+    }
+
+    private static byte[] buildClientSpritesBundle(
+        HostCoreRuntime rt,
+        ResourceManager rm,
+        McntDefs.FluidDef[] fluidDefs,
+        int epoch,
+        java.util.Set<String> publishedReqOut,
+        int[] totalSkippedOut
     ) {
         HostAssetsCodec.SpriteBundleBuilder builder =
             new HostAssetsCodec.SpriteBundleBuilder(epoch, HostAssetsCodec.MSPR_MAX_BYTES);
@@ -667,6 +892,9 @@ final class Mc264HostAssets {
                     && !id.getPath().startsWith("textures/gui/title/background/")));
 
         int totalSkipped = builder.skippedOverBudget() + skippedOversize[0];
+        if (totalSkippedOut != null) {
+            totalSkippedOut[0] = totalSkipped;
+        }
         if (totalSkipped > 0 && rt != null) {
             rt.diagnostics().warn(
                 "HOST_SPRITES_BUDGET",
