@@ -702,3 +702,25 @@ test "issue_2644_sim_advance_frame_resets_block_scene_frame_draws" {
         assert Gpu.block_scene_draw_posed([p]) == 1u32
     }
 }
+
+test "issue_2683_sim_block_collider_clear_all_clears_scene_bes" {
+    let st: SimBlockColliderState = sim_block_collider_state_new()
+    let cube: SceneBlock = SceneBlock { x: 0i16, y: 0i16, z: 0i16, pad: 0u16, state_id: 1u32, tint_rgba: 0xFFFF_FFFFu32 }
+    let round: u64 = 0u64
+    while round < 16u64 {
+        let id: u32 = 1u32
+        while id <= 32u32 {
+            assert sim_block_collider_upsert_locked(mut st, 1u32, id, [cube], 0u32)
+            id += 1u32
+        }
+        assert st.store.scenes.len() == 32u64
+        assert st.store.scene_blocks.len() == 32u64
+        assert st.store.scene_bes.len() == 32u64
+        sim_block_collider_clear_all_locked(mut st)
+        assert st.store.scenes.is_empty()
+        assert st.store.scene_blocks.is_empty()
+        assert st.store.scene_bes.is_empty()
+        assert st.store.total_blocks == 0u64
+        round += 1u64
+    }
+}

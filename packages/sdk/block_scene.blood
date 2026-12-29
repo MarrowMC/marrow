@@ -1448,6 +1448,7 @@ pub fn sim_block_collider_clear_all_locked(mut st: SimBlockColliderState) {
     st.compression_seq = 0u64
     st.store.scenes.clear()
     st.store.scene_blocks.clear()
+    st.store.scene_bes.clear()
     st.store.total_blocks = 0u64
     st.store.colliders.clear()
     st.poses.clear()
