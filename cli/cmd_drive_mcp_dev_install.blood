@@ -653,6 +653,9 @@ priv const DEV_EVENTS_DEFAULT_LIMIT: u64 = 64u64
 priv const DEV_EVENTS_MAX_COUNT: u64 = 1024u64
 priv const DEV_EVENTS_DEFAULT_MAX_BYTES: u64 = 65_536u64
 priv const DEV_EVENTS_MAX_BYTES_CAP: u64 = 1_048_576u64
+// Worst-case valid GET /logs body: 512 entries * (3 * 1024-byte strings * 6-byte \u00xx escape
+// + ~96 bytes framing) = ~9.49 MB, plus HTTP headers. 10 MiB holds every valid 512-entry ring.
+priv const LOGS_HTTP_MAX_RESP: u64 = 10_485_760u64
 priv const DEV_EVENTS_HTTP_MAX_RESP: u64 = 2_097_152u64
 
 priv fn dev_events_decode_name(d: DevEventsDecode) -> str {
@@ -1520,6 +1523,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
             .Ok { value } => move value,
             .Err { error } => return .Err(move error),
         }
+        max_resp = LOGS_HTTP_MAX_RESP
     } else if sub == "act" {
         method = "POST"
         path = "/act"
@@ -6790,6 +6794,7 @@ priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, 
             .Ok { value } => move value,
             .Err { error } => return .Err(move error),
         }
+        max_resp = LOGS_HTTP_MAX_RESP
     } else if tname == "mc_events" {
         match mcp_build_events_request(args_raw) {
             .Ok { value: (ep, eo) } => {
@@ -10951,4 +10956,13 @@ test "cli_issue_2715_drive_bindings_and_mcp_mc_bindings" {
         ) else { assert false; return }
         assert bad.contains("-32602")
     }
+}
+
+test "cli_issue_3374_logs_max_resp_covers_worst_case_ring" {
+    let worst_case: u64 = 512u64 * (3u64 * 1024u64 * 6u64 + 128u64) + 4096u64
+    assert LOGS_HTTP_MAX_RESP > worst_case
+    let .Ok { value: dp } = parse_drive_args(["drive", "logs"], ".") else { assert false; return }
+    assert dp.max_resp == LOGS_HTTP_MAX_RESP
+    let .Ok { value: mp } = mcp_build_tool_request("mc_logs", "{}") else { assert false; return }
+    assert mp.max_resp == LOGS_HTTP_MAX_RESP
 }

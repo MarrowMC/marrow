@@ -4957,3 +4957,25 @@ test "issue_3134_bench_detail_keyed_raw_intervals_and_retention" {
     assert full.contains("\"page_truncated\":true") && full.contains("\"max_page\":1024")
     assert full.contains("\"frame\":3076") && !full.contains("\"frame\":3075") && full.contains("\"frame\":4099")
 }
+
+test "issue_3374_full_escaped_log_ring_fits_10_mib" {
+    let cap: u64 = 10_485_760u64
+    let srv_q: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 42110u32)
+    let qb: Vec<u8> = Vec.filled<u8>(MAX_LOG_STR_BYTES, '"' )
+    let qmsg: str = std.text.from_utf8_lossy(qb.view_of())
+    for _i in 0u64..MAX_LOGS {
+        record_log(mut srv_q, 1u8, "terrain", qmsg, "")
+    }
+    let qjson: str = encode_logs_json(srv_q, 1u64, "terrain", true)
+    assert qjson.len() > 1_048_576u64 && qjson.len() < cap
+
+    let srv_c: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 42111u32)
+    let cb: Vec<u8> = Vec.filled<u8>(MAX_LOG_STR_BYTES, 1u8)
+    let cmsg: str = std.text.from_utf8_lossy(cb.view_of())
+    for _i in 0u64..MAX_LOGS {
+        record_log(mut srv_c, 2u8, cmsg, cmsg, cmsg)
+    }
+    let cjson: str = encode_logs_json(srv_c, 0u64, "", false)
+    let resp: std.bytes.Bytes = build_json_response(200u16, cjson)
+    assert resp.len() < cap
+}
