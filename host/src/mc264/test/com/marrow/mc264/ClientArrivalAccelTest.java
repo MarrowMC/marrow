@@ -502,6 +502,52 @@ public final class ClientArrivalAccelTest {
             }
         }
 
+        // #3857: packOpaqueBits5 matches per-lane unpacking across palette sizes 17..32 (both
+        // transparent and solid palette 0, all-zero words, and ignored padding/trailing lanes in
+        // word 341) and returns -1 for any out-of-range active lane.
+        {
+            java.util.Random p5Rng = new java.util.Random(3857L);
+            long[] raw5 = new long[342];
+            long[] got5 = new long[64];
+            long[] exp5 = new long[64];
+            boolean[] solid5 = new boolean[32];
+            for (int palSize = 17; palSize <= 32; palSize++) {
+                for (int trial = 0; trial < 4; trial++) {
+                    for (int p = 0; p < palSize; p++) {
+                        solid5[p] = p == 0 ? (trial == 0) : p5Rng.nextBoolean();
+                    }
+                    Arrays.fill(raw5, 0L);
+                    Arrays.fill(exp5, 0L);
+                    int expCount = 0;
+                    for (int i = 0; i < 4096; i++) {
+                        int wi = i / 12, lane = i % 12;
+                        int id = (wi & 3) == 0 ? 0 : p5Rng.nextInt(palSize);
+                        raw5[wi] |= ((long) id) << (lane * 5);
+                        if (solid5[id]) {
+                            exp5[i >>> 6] |= 1L << i;
+                            expCount++;
+                        }
+                    }
+                    // Set unused high padding bits and unused trailing lanes in word 341 to ensure they are ignored.
+                    raw5[0] |= 0xF000_0000_0000_0000L;
+                    raw5[341] |= ~0xFFFFFL;
+                    int gotCount = ClientArrivalAccel.packOpaqueBits5(raw5, solid5, palSize, got5);
+                    check(gotCount == expCount && Arrays.equals(got5, exp5),
+                        "packOpaqueBits5 parity pal=" + palSize + " trial=" + trial);
+                }
+                if (palSize < 32) {
+                    Arrays.fill(raw5, 0L);
+                    for (int pos : new int[] { 0, 11, 12, 63, 64, 4091, 4092, 4095 }) {
+                        int wi = pos / 12, sh = (pos % 12) * 5;
+                        raw5[wi] = ((long) palSize) << sh;
+                        check(ClientArrivalAccel.packOpaqueBits5(raw5, solid5, palSize, got5) == -1,
+                            "packOpaqueBits5 rejects invalid id pal=" + palSize + " pos=" + pos);
+                        raw5[wi] = 0L;
+                    }
+                }
+            }
+        }
+
         // 4. Single horizontal solid slab at y=8 (separates UP from DOWN, all sides still connected via air)
         boolean[] slabY = new boolean[4096];
         for (int z = 0; z < 16; z++) {

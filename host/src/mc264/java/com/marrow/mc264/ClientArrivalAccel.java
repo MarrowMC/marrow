@@ -490,15 +490,27 @@ public final class ClientArrivalAccel {
                         if (allSolid) {
                             return 0L;
                         }
-                        if (paletteSize <= 16 && storage.getClass() == SimpleBitStorage.class
-                            && storage.getBits() == 4 && storage.getSize() == 4096) {
-                            long[] raw = ((SimpleBitStorage) storage).getRaw();
-                            if (raw.length == 256) {
-                                int packedCount = packOpaqueBits4(
-                                    raw, scratch.solidByPalette, paletteSize, scratch.unpackedIds, scratch.opaqueBits);
-                                if (packedCount >= 0) {
-                                    return computeVisibilityBitsFromOpaque(
-                                        scratch.opaqueBits, packedCount, scratch.queue);
+                        if (storage.getClass() == SimpleBitStorage.class && storage.getSize() == 4096) {
+                            int bits = storage.getBits();
+                            if (bits == 4 && paletteSize <= 16) {
+                                long[] raw = ((SimpleBitStorage) storage).getRaw();
+                                if (raw.length == 256) {
+                                    int packedCount = packOpaqueBits4(
+                                        raw, scratch.solidByPalette, paletteSize, scratch.unpackedIds, scratch.opaqueBits);
+                                    if (packedCount >= 0) {
+                                        return computeVisibilityBitsFromOpaque(
+                                            scratch.opaqueBits, packedCount, scratch.queue);
+                                    }
+                                }
+                            } else if (bits == 5 && paletteSize <= 32) {
+                                long[] raw = ((SimpleBitStorage) storage).getRaw();
+                                if (raw.length == 342) {
+                                    int packedCount = packOpaqueBits5(
+                                        raw, scratch.solidByPalette, paletteSize, scratch.opaqueBits);
+                                    if (packedCount >= 0) {
+                                        return computeVisibilityBitsFromOpaque(
+                                            scratch.opaqueBits, packedCount, scratch.queue);
+                                    }
                                 }
                             }
                         }
@@ -609,6 +621,52 @@ public final class ClientArrivalAccel {
             solidCount += Long.bitCount(bits);
         }
         return invalid < 0 ? -1 : solidCount;
+    }
+
+    /**
+     * Builds the 64-word {@code opaqueOut} bitset directly from a 5-bit, 4,096-entry
+     * {@link SimpleBitStorage} backing array (342 {@code long}s: 12 lanes per word, 4 lanes in
+     * word 341, 4 unused high padding bits per word). Skips all-zero words and trailing zero
+     * lanes for both transparent and solid palette entry {@code 0}, using a 32-bit
+     * {@code solidMask} with zero extra storage. Returns the opaque cell count, or {@code -1} if
+     * any active lane is {@code >= paletteSize} so the caller falls through to the checked path.
+     */
+    static int packOpaqueBits5(long[] raw, boolean[] solidByPalette, int paletteSize, long[] opaqueOut) {
+        int solidMask = 0;
+        for (int p = 0; p < paletteSize; p++) {
+            if (solidByPalette[p]) {
+                solidMask |= 1 << p;
+            }
+        }
+        boolean zeroSolid = (solidMask & 1) != 0;
+        Arrays.fill(opaqueOut, zeroSolid ? -1L : 0L);
+        int solidCount = zeroSolid ? 4096 : 0;
+        for (int w = 0; w < 342; w++) {
+            long word = raw[w] & (w == 341 ? 0xFFFFFL : 0x0FFF_FFFF_FFFF_FFFFL);
+            if (word == 0L) {
+                continue;
+            }
+            int base = w * 12;
+            int end = w == 341 ? 4 : 12;
+            for (int j = 0; j < end && word != 0L; j++, word >>>= 5) {
+                int id = (int) word & 31;
+                if (id >= paletteSize) {
+                    return -1;
+                }
+                boolean isSolid = ((solidMask >>> id) & 1) != 0;
+                if (isSolid != zeroSolid) {
+                    int pos = base + j;
+                    if (isSolid) {
+                        opaqueOut[pos >>> 6] |= 1L << pos;
+                        solidCount++;
+                    } else {
+                        opaqueOut[pos >>> 6] &= ~(1L << pos);
+                        solidCount--;
+                    }
+                }
+            }
+        }
+        return solidCount;
     }
 
     private static boolean isSolidFallback(Palette<BlockState> palette, int pid) {
