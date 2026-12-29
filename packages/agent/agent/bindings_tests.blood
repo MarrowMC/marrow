@@ -192,3 +192,93 @@ test "issue_2715_get_bindings_auth_unavailable_filters_conflicts_and_bounds" {
     clear_bindings_catalog(mut srv)
     assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings", 21u64, "").0 == 409u16
 }
+
+priv fn bt_make_filler(id: str, is_j: bool) -> AgentBinding {
+    AgentBinding {
+        id: id.clone()
+        category: "key.category.demo.flight"
+        key_name: if is_j { "key.keyboard.j" } else { "key.keyboard.u" }
+        key_label: if is_j { "J" } else { "U" }
+        key_type: marrow.KEY_TYPE_KEYBOARD
+        key_code: if is_j { 13i32 } else { 24i32 }
+        mod_mask: 0u16
+        context: marrow.KEYBIND_CTX_INGAME
+        flags: marrow.KEYBIND_FLAG_MOD
+    }
+}
+
+test "issue_3802_get_bindings_searches_full_5120_catalog_before_limit" {
+    assert MAX_AGENT_BINDINGS == 5120u64
+    assert DEFAULT_BINDINGS_LIMIT == 256u64 && MAX_BINDINGS_LIMIT == 1024u64 && MAX_BINDINGS_QUERY_KEYS == 32u64
+
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 41260u32)
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // Single J binding at positions 1, 1024, 1025, 4096, and 5120 of a full 5,120-row catalog.
+    let rev: u64 = 1u64
+    for pos in [1u64, 1024u64, 1025u64, 4096u64, 5120u64] {
+        let entries: Vec<AgentBinding> = Vec.with_capacity<AgentBinding>(MAX_AGENT_BINDINGS)
+        for i in 1u64..(MAX_AGENT_BINDINGS + 1u64) {
+            if i == pos {
+                entries.push(bt_make_filler("key.demo.orbit", true))
+            } else {
+                entries.push(bt_make_filler("key.demo.u", false))
+            }
+        }
+        set_bindings_catalog(mut srv, rev, MAX_AGENT_BINDINGS.to_u32(), move entries)
+        rev += 1u64
+        let (st, body) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?key=j&limit=1", 0u64, "")
+        assert st == 200u16
+        assert body.contains("\"total\":5120,\"matched\":1,\"truncated\":false,\"catalog_truncated\":false")
+        assert body.contains("\"match_count\":1")
+        assert body.contains("\"key.demo.orbit\"")
+    }
+
+    // Canonical name lookup and definitive zero-match lookup on the 5,120-row catalog.
+    let (sc, bc) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?key=key.keyboard.j&limit=1", 0u64, "")
+    assert sc == 200u16 && bc.contains("\"matched\":1,\"truncated\":false,\"catalog_truncated\":false") && bc.contains("\"key.demo.orbit\"")
+    let (sz, bz) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?key=z&limit=1", 0u64, "")
+    assert sz == 200u16 && bz.contains("\"matched\":0,\"truncated\":false,\"catalog_truncated\":false") && bz.contains("\"match_count\":0")
+
+    // Cross-boundary conflict between row 0 and row 5119 is preserved in conflicts_with.
+    let c_entries: Vec<AgentBinding> = Vec.with_capacity<AgentBinding>(MAX_AGENT_BINDINGS)
+    for i in 0u64..MAX_AGENT_BINDINGS {
+        if i == 0u64 {
+            c_entries.push(bt_make_filler("key.demo.first", true))
+        } else if i == MAX_AGENT_BINDINGS - 1u64 {
+            c_entries.push(bt_make_filler("key.demo.last", true))
+        } else {
+            c_entries.push(bt_make_filler("key.demo.u", false))
+        }
+    }
+    set_bindings_catalog(mut srv, rev, MAX_AGENT_BINDINGS.to_u32(), move c_entries)
+    rev += 1u64
+    let (sk, bk) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?key=j&limit=1", 0u64, "")
+    assert sk == 200u16
+    assert bk.contains("\"matched\":2,\"truncated\":true,\"catalog_truncated\":false")
+    assert bk.contains("\"conflicts_with\":[\"key.demo.last\"]")
+
+    // Unfiltered response limit remains clamped to MAX_BINDINGS_LIMIT (1024).
+    let (su, bu) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?limit=99999", 0u64, "")
+    assert su == 200u16 && bu.contains("\"total\":5120,\"matched\":5120,\"truncated\":true,\"catalog_truncated\":false")
+    let ret_cnt: u64 = try {
+        let it: std.json.Cursor = std.json.Cursor.new(bu).field("entries")?
+        let c: u64 = 0u64
+        while it.next_elem()? is .Some(_) { c += 1u64 }
+        c
+    } catch {
+        std.json.Bad { .. } => 0u64,
+    }
+    assert ret_cnt == MAX_BINDINGS_LIMIT
+
+    // Incomplete / over-cap source snapshot sets both truncated and catalog_truncated.
+    let over: Vec<AgentBinding> = Vec.with_capacity<AgentBinding>(MAX_AGENT_BINDINGS + 1u64)
+    for _i in 0u64..(MAX_AGENT_BINDINGS + 1u64) {
+        over.push(bt_make_filler("key.demo.u", false))
+    }
+    set_bindings_catalog(mut srv, rev, (MAX_AGENT_BINDINGS + 1u64).to_u32(), move over)
+    let (so, bo) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?key=j&limit=1", 0u64, "")
+    assert so == 200u16 && bo.contains("\"total\":5121,\"matched\":0,\"truncated\":true,\"catalog_truncated\":true")
+}

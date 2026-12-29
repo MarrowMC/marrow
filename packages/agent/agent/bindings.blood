@@ -3,8 +3,9 @@ namespace agent
 // Bounded, read-only projection of the active client keybind catalog (`MKB1` / `Input.keybinds`)
 // served at `GET /bindings`. Matches are potential co-activations; mappings are never mutated.
 
-/// Maximum keybind entries retained in `AgentServer` from one `MKB1` catalog snapshot.
-pub const MAX_AGENT_BINDINGS: u64 = 1024u64
+/// Maximum keybind entries retained in `AgentServer` from one `MKB1` catalog snapshot
+/// (matches `runtime.MKB1_MAX_KEYBINDS`: 4,096 mod + 1,024 vanilla).
+pub const MAX_AGENT_BINDINGS: u64 = 5120u64
 /// Default maximum entries returned by `GET /bindings` when `limit` is omitted.
 pub const DEFAULT_BINDINGS_LIMIT: u64 = 256u64
 /// Hard upper bound on `GET /bindings` `limit`.
@@ -388,7 +389,22 @@ priv fn push_binding_modifiers(mut out: std.bytes.Bytes, mask: u16) {
     out.push_byte(']')
 }
 
-priv fn push_binding_entry_json(mut out: std.bytes.Bytes, all: [AgentBinding], idx: u64) {
+priv const BINDING_BUCKET_COUNT: u64 = 512u64
+priv const BINDING_IDX_NONE: u32 = 0xFFFF_FFFFu32
+
+@budget(max_heap_allocs: 0)
+priv fn binding_conflict_bucket(key_type: u8, key_code: i32, mod_mask: u16) -> u64 {
+    let kc: u32 = if key_code < 0i32 { 0u32 } else { key_code.to_u32() }
+    ((kc & 0x1FFu32) ^ ((key_type.to_u32() & 1u32) << 8u32) ^ ((mod_mask.to_u32() & 0xFu32) << 4u32)).to_u64()
+}
+
+priv fn push_binding_entry_json(
+    mut out: std.bytes.Bytes,
+    all: [AgentBinding],
+    idx: u64,
+    bucket_head: [u32],
+    bucket_next: [u32],
+) {
     let e: AgentBinding = all[idx]
     let unbound: bool = binding_is_unbound(e)
     let sdk_key: i32 = binding_sdk_key(e)
@@ -434,12 +450,13 @@ priv fn push_binding_entry_json(mut out: std.bytes.Bytes, all: [AgentBinding], i
     out.push_str(",\"conflicts_with\":[")
     if !unbound {
         let emitted: u64 = 0u64
-        let j: u64 = 0u64
-        while j < all.len() && emitted < MAX_BINDING_CONFLICTS_PER_ENTRY {
+        let b: u64 = binding_conflict_bucket(e.key_type, e.key_code, e.mod_mask)
+        let cur: u32 = bucket_head[b]
+        while cur != BINDING_IDX_NONE && emitted < MAX_BINDING_CONFLICTS_PER_ENTRY {
+            let j: u64 = cur.to_u64()
             if j != idx {
                 let o: AgentBinding = all[j]
-                if !binding_is_unbound(o)
-                    && o.key_type == e.key_type
+                if o.key_type == e.key_type
                     && o.key_code == e.key_code
                     && o.mod_mask == e.mod_mask
                     && binding_contexts_overlap(e.context, o.context)
@@ -449,7 +466,7 @@ priv fn push_binding_entry_json(mut out: std.bytes.Bytes, all: [AgentBinding], i
                     emitted += 1u64
                 }
             }
-            j += 1u64
+            cur = bucket_next[j]
         }
     }
     out.push_str("]}")
@@ -521,6 +538,8 @@ priv fn handle_bindings_request(srv: AgentServer, frame: wire.HostFrame, query: 
     push_dec_u64(mut out, matched_total)
     out.push_str(",\"truncated\":")
     out.push_str(if truncated { "true" } else { "false" })
+    out.push_str(",\"catalog_truncated\":")
+    out.push_str(if catalog_capped { "true" } else { "false" })
     out.push_str(",\"queries\":[")
     let qi: u64 = 0u64
     while qi < filters.len() {
@@ -547,11 +566,27 @@ priv fn handle_bindings_request(srv: AgentServer, frame: wire.HostFrame, query: 
         qi += 1u64
     }
     out.push_str("],\"entries\":[")
-    let mi: u64 = 0u64
-    while mi < matched_idx.len() {
-        if mi > 0u64 { out.push_byte(',') }
-        push_binding_entry_json(mut out, all, matched_idx[mi])
-        mi += 1u64
+    if !matched_idx.is_empty() {
+        // Reverse-insert so each bucket iterates in strictly ascending row order.
+        let bucket_head: Vec<u32> = Vec.filled<u32>(BINDING_BUCKET_COUNT, BINDING_IDX_NONE)
+        let bucket_next: Vec<u32> = Vec.filled<u32>(all.len(), BINDING_IDX_NONE)
+        let k: u64 = all.len()
+        while k > 0u64 {
+            k -= 1u64
+            if !binding_is_unbound(all[k]) {
+                let b: u64 = binding_conflict_bucket(all[k].key_type, all[k].key_code, all[k].mod_mask)
+                bucket_next[k] = bucket_head[b]
+                bucket_head[b] = k.to_u32()
+            }
+        }
+        let bh: [u32] = bucket_head.view_of()
+        let bn: [u32] = bucket_next.view_of()
+        let mi: u64 = 0u64
+        while mi < matched_idx.len() {
+            if mi > 0u64 { out.push_byte(',') }
+            push_binding_entry_json(mut out, all, matched_idx[mi], bh, bn)
+            mi += 1u64
+        }
     }
     out.push_str("]}")
     build_json_response(200u16, finish_utf8(out))

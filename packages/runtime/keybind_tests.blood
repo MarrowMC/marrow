@@ -808,3 +808,42 @@ test "keybind_mkb1_mks1_capacity_mod_4096_plus_vanilla" {
         assert !rt_keybinds_apply_mks1(mut b.keybinds, over)
     }
 }
+
+test "issue_3802_rt_sync_agent_keybinds_retains_full_mkb1_5120" {
+    assert agent.MAX_AGENT_BINDINGS == MKB1_MAX_KEYBINDS
+    let raw: Vec<u8> = kbt_build_empty_rows_mkb1(9u64, MKB1_MAX_KEYBINDS)
+    // Put a single J binding (SDL3 scancode 13 -> GLFW 74) at the very last row (index 5119).
+    let last_info: marrow.KeybindInfo = marrow.keybind_info_empty()
+    last_info.id_hash = 5120u64
+    last_info.key_type = marrow.KEY_TYPE_KEYBOARD
+    last_info.key_code = 13i32
+    last_info.context = marrow.KEYBIND_CTX_INGAME
+    last_info.flags = marrow.KEYBIND_FLAG_MOD
+    let rec: [u8; 48] = [0u8; 48]
+    let _ = marrow.encode_keybind_info(last_info, mut rec)
+    let off: u64 = MKB1_HEADER_BYTES + (MKB1_MAX_KEYBINDS - 1u64) * marrow.KEYBIND_INFO_WIRE_BYTES
+    for bi in 0u64..48u64 {
+        raw[off + bi] = rec[bi]
+    }
+
+    let b: HostBridge = HostBridge.new()
+    assert rt_keybinds_apply_mkb1(mut b.keybinds, move raw)
+    let tok: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let srv: agent.AgentServer = agent.new_offline("", "26.4.1", tok, 41261u32)
+    rt_sync_agent_keybinds(mut srv, b.keybinds)
+    assert srv.bindings_revision == 9u64 && srv.bindings_total == 5120u32
+
+    let frame: wire.HostFrame = wire.HostFrame { bytes: [0u8; 4096] }
+    wire.host_frame_init(mut frame.bytes, wire.MC_26_4_1, wire.HOST_FLAG_AGENT)
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+    let req: str = "GET /bindings?key=j&limit=1 HTTP/1.1\r\nHost: 127.0.0.1:41261\r\nAuthorization: Bearer ${tok}\r\n\r\n"
+    let .Some(resp_bytes) = agent.dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 0u64, req) else {
+        assert false
+        return
+    }
+    let resp: str = std.text.from_utf8_lossy(resp_bytes.view_of())
+    assert resp.starts_with("HTTP/1.1 200")
+    assert resp.contains("\"total\":5120,\"matched\":1,\"truncated\":false,\"catalog_truncated\":false")
+    assert resp.contains("\"sdk_key\":74")
+}
