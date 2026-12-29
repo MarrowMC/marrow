@@ -285,3 +285,57 @@ test "issue_369_runtime_bulk_net_side_gating_isolation_and_rings" {
         assert lt_raw_mrt_call(abi_vtable.SVC_NET, slot_a, marrow.OP_NET_BULK_SEND_SERVER, ss_req.view_of(), mut u8out) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+test "issue_3074_bulk_net_event_ring_eviction_fifo_and_cleanup" {
+    let ss: BulkNetSideState = bn_side_new()
+    let total: u64 = BULK_NET_MAX_EVENTS_PER_SIDE + 300u64
+    let i: u64 = 1u64
+    while i <= total {
+        let ev: marrow.BulkEvent = marrow.bulk_event_empty()
+        ev.id = i
+        ev.kind = marrow.BULK_EVENT_TX_DONE
+        let owner: u64 = if (i & 1u64) == 0u64 { 20u64 } else { 10u64 }
+        bn_side_push_event(mut ss, owner, ev)
+        i += 1u64
+    }
+    assert ss.events.len() == BULK_NET_MAX_EVENTS_PER_SIDE
+    assert ss.events_head == 300u64
+
+    // Polling mod 10 returns oldest surviving odd IDs (301, 303, 305) in exact FIFO order.
+    provide { sys.SysC, RtC } {
+        let cap: u64 = 4u64 + 3u64 * marrow.BULK_EVENT_WIRE_BYTES
+        let ptr: u64 = RtC.mrt_alloc_zero(cap)
+        defer RtC.mrt_free(ptr)
+        let rc: i32 = bn_side_poll_into(mut ss, 10u64, 3u64, ptr, cap.to_u32())
+        assert rc == cap.to_i32()
+        let raw: [u8; 76] = [0u8; 76]
+        sys.SysC.msys_mem_copy(ptr, mut raw)
+        assert wire.get_u32_le(raw, 0u64) == 3u32
+        assert (marrow.decode_bulk_event(raw[4u64..28u64]) ?? marrow.bulk_event_empty()).id == 301u64
+        assert (marrow.decode_bulk_event(raw[28u64..52u64]) ?? marrow.bulk_event_empty()).id == 303u64
+        assert (marrow.decode_bulk_event(raw[52u64..76u64]) ?? marrow.bulk_event_empty()).id == 305u64
+    }
+    assert ss.events_head == 0u64
+    assert ss.events.len() == BULK_NET_MAX_EVENTS_PER_SIDE - 3u64
+    assert ss.events[0u64].ev.id == 302u64
+    assert ss.events[ss.events.len() - 1u64].ev.id == total
+
+    // Refill past cap to wrap again, then clear mod 20 and confirm remaining mod 10 order.
+    let k: u64 = 1u64
+    while k <= 5u64 {
+        let ev: marrow.BulkEvent = marrow.bulk_event_empty()
+        ev.id = total + k
+        bn_side_push_event(mut ss, 10u64, ev)
+        k += 1u64
+    }
+    assert ss.events.len() == BULK_NET_MAX_EVENTS_PER_SIDE
+    assert ss.events_head == 2u64
+    bn_side_clear_mod(mut ss, 20u64)
+    assert ss.events_head == 0u64
+    assert ss.events[0u64].ev.id == 307u64
+    assert ss.events[ss.events.len() - 1u64].ev.id == total + 5u64
+
+    // World reset clears both buffer and head cursor.
+    bn_side_reset_world(mut ss)
+    assert ss.events.is_empty() && ss.events_head == 0u64
+}
