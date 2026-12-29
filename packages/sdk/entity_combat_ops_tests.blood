@@ -1842,3 +1842,40 @@ test "issue_2552_sim_apply_effect_preserves_registered_category" {
         assert entity_effect_category_from_flags(base_out[2u64].flags) == .Some(EFFECT_CAT_NEUTRAL)
     }
 }
+
+test "issue_2555_sim_combat_damage_extra_does_not_leak_across_hooks" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let arrow: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 2u64 }
+    let extra: CombatDamageExtra = CombatDamageExtra {
+        direct_entity: arrow,
+        damage_type_hash: std.hash.xxh64("minecraft:arrow", 0u64),
+    }
+    sim_set_event_context(s, EventContext { hook_id: 34u16, ..event_context_empty() })
+    sim_set_combat_damage_extra(s, .Some(extra))
+    provide { SimHost(s) } {
+        assert WorldRead.combat_damage_extra() == .Some(extra)
+        let victim: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 7u64 }
+        let hurt: EventContext = entity_event_context(ENTITY_EVENT_HURT, victim, 2u32, 0i32, 0i32, 64i32, 0i32, 0u32)
+        let fire: u64 = std.hash.xxh64("minecraft:in_fire", 0u64)
+        sim_raise_entity_event(s, hurt, CombatEventInfo {
+            weapon_hash: fire, damage_in: 2.0f32, ..combat_event_info_empty()
+        })
+        assert Core.event_context().hook_id == HOOK_ID_ENTITY_EVENT
+        assert Core.combat_info().weapon_hash == fire
+        assert Core.combat_info().attacker_id == 0u64
+        assert WorldRead.combat_damage_extra() is .None
+
+        // Even if seeded while another hook is active, combat_damage_extra stays .None outside HOOK_COMBAT_DAMAGE.
+        sim_set_combat_damage_extra(s, .Some(extra))
+        assert WorldRead.combat_damage_extra() is .None
+
+        // Switching to a fresh HOOK_COMBAT_DAMAGE or empty context clears prior extra.
+        sim_set_event_context(s, EventContext { hook_id: 34u16, ..event_context_empty() })
+        assert WorldRead.combat_damage_extra() is .None
+        sim_set_combat_damage_extra(s, .Some(extra))
+        assert WorldRead.combat_damage_extra() == .Some(extra)
+        sim_set_event_context(s, event_context_empty())
+        assert WorldRead.combat_damage_extra() is .None
+    }
+}

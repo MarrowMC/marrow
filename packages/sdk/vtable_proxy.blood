@@ -8950,6 +8950,10 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn combat_damage_extra() -> Option<CombatDamageExtra> {
         std.sync.Shared.with_mutex<SimState, Option<CombatDamageExtra>>(s, |mut st: SimState| -> Option<CombatDamageExtra> {
+            // 34 is wire.HOOK_COMBAT_DAMAGE (1 << 34); allow hook_id == 0 for standalone fixture tests.
+            if st.current_event.hook_id != 0u16 && st.current_event.hook_id != 34u16 {
+                return .None
+            }
             st.entity_combat.combat_extra
         })
     }
@@ -17679,6 +17683,7 @@ pub fn sim_set_event_context(s: std.sync.Shared<std.sync.Mutex<SimState>>, ev: E
         sim_on_event_context_change_world_spawn_locked(mut st, ev)
         st.current_event = ev
         st.block_ops.event_hit = .None
+        st.entity_combat.combat_extra = .None
         st.current_command_text = ""
     })
 }
@@ -17860,6 +17865,7 @@ pub fn sim_raise_entity_event(
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.current_event = next_ev
         st.current_combat_info = next_combat
+        st.entity_combat.combat_extra = .None
         st.damage_out = safe_dmg
         st.event_cancelled = false
     })
