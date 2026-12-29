@@ -293,6 +293,8 @@ test "issue_2457_sim_player_add_xp_ex_preserves_dying_player_score" {
         assert WorldRead.player_score(7u32) == 21i32
         assert WorldWrite.player_add_xp_ex(7u32, 4i32, XP_KEEP_SCORE) == 9i32
         assert WorldRead.player_score(7u32) == 21i32
+    }
+}
 
 test "issue_2413_simhost_entity_data_rejects_and_purges_despawned_entity" {
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
