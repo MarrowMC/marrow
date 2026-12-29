@@ -74,6 +74,16 @@ public final class Mc264BlockCollider {
     static final double STAND_PROBE_UP = 0.02;
     /** Minimum world {@code +Y} dot product ({@code cos 45 deg}) for non-sliding walkable tilted floors. */
     static final double WALKABLE_SLOPE_MIN_UP_DOT = 0.7071067811865476;
+    /** World-space horizontal margin (blocks) around a volume's solid blocks for client airborne carry. */
+    static final double AIR_CARRY_HORIZ_MARGIN = 1.5;
+    /** Maximum height (blocks) of the local player's feet above a volume's solid block for airborne carry. */
+    static final double AIR_CARRY_ABOVE_MAX = 4.0;
+    /** Maximum depth (blocks) of the local player's feet below a volume's solid block for airborne carry. */
+    static final double AIR_CARRY_BELOW_MAX = 1.0;
+    /** Maximum distance (blocks) outside a volume's solid bounds to still impart release velocity (avoids /tp fling). */
+    static final double AIR_CARRY_RELEASE_MAX_DIST = 16.0;
+    /** Maximum linear speed (blocks/tick) imparted once when leaving airborne-carry proximity. */
+    static final double MAX_AIR_CARRY_RELEASE_SPEED = 4.0;
     /** Broadphase XZ column shift ({@code 1 << 5 == 32} blocks per column). */
     static final int COLUMN_SHIFT = 5;
     /** Maximum {@code 32x32} XZ column cells a single volume may occupy before going in {@code oversized}. */
@@ -110,6 +120,7 @@ public final class Mc264BlockCollider {
         Entity entity;
         boolean wallBlocked;
         boolean supportedByFloor;
+        long supportVolumeKey;
         double projVx;
         double projVz;
         final double[] stepCandidates = new double[MAX_STEP_CANDIDATES];
@@ -126,6 +137,7 @@ public final class Mc264BlockCollider {
             entity = null;
             wallBlocked = false;
             supportedByFloor = false;
+            supportVolumeKey = 0L;
             projVx = 0.0;
             projVz = 0.0;
         }
@@ -149,6 +161,11 @@ public final class Mc264BlockCollider {
     }
 
     static void setClientTarget(Entity localPlayer) {
+        WeakReference<Entity> prev = clientTargetRef;
+        Entity prevEntity = prev != null ? prev.get() : null;
+        if (localPlayer == null || prevEntity != localPlayer) {
+            CLIENT.clearAirCarry();
+        }
         clientTargetRef = localPlayer != null ? new WeakReference<>(localPlayer) : null;
     }
 
@@ -311,13 +328,18 @@ public final class Mc264BlockCollider {
         }
         MoveScratch s = MOVE_SCRATCH.get();
         boolean floor = false;
+        long supportKey = 0L;
         if (s.entity == entity) {
             boolean wall = s.wallBlocked;
             floor = s.supportedByFloor;
+            supportKey = s.supportVolumeKey;
             double pvx = s.projVx;
             double pvz = s.projVz;
             s.clearResult();
             if (entity.noPhysics || entity.isSpectator() || entity.isRemoved()) {
+                if (hasClientVolumes && isClientTarget(entity)) {
+                    CLIENT.clearAirCarry();
+                }
                 return;
             }
             Vec3 cur = entity.getDeltaMovement();
@@ -335,6 +357,9 @@ public final class Mc264BlockCollider {
                 entity.setOnGround(true);
                 entity.resetFallDistance();
             }
+        }
+        if (hasClientVolumes && isClientTarget(entity)) {
+            updateClientAirCarryAfterMove(entity, floor, supportKey);
         }
         maybePlayVolumeStepSound(entity, moverType, floor);
     }
@@ -661,7 +686,11 @@ public final class Mc264BlockCollider {
     }
 
     /** Result of {@link #computeCarryAndPush} for one entity and one {@link PoseTransition}. */
-    record CarryStep(double x, double y, double z, float dYaw, boolean moved, boolean carried, boolean ground) {}
+    record CarryStep(
+        double x, double y, double z, float dYaw,
+        boolean moved, boolean carried, boolean ground,
+        boolean airborne, double releaseVx, double releaseVy, double releaseVz
+    ) {}
 
     private static void carryAndPushServer(ServerLevel level, PoseTransition tr) {
         AABB swept = tr.sweptWorldBox();
@@ -693,10 +722,18 @@ public final class Mc264BlockCollider {
 
     static void carryAndPushEntity(ColliderWorld world, Entity entity, PoseTransition tr) {
         if (entity == null || entity.isRemoved() || entity.noPhysics || entity.isSpectator() || entity.isPassenger()) {
+            if (world != null && world.clientSide && (entity == null || isClientTarget(entity))) {
+                world.clearAirCarry();
+            }
             return;
         }
         if (tr == null || !tr.shouldCarry() || tr.newPose.isIgnoredEntity(entity)) {
             return;
+        }
+        boolean trackAir = world != null && world.clientSide && isClientTarget(entity);
+        boolean airEligible = trackAir && isAirCarryEligible(entity);
+        if (trackAir && !airEligible) {
+            world.clearAirCarry();
         }
         AABB bb = entity.getBoundingBox();
         Level level = entity.level();
@@ -714,7 +751,7 @@ public final class Mc264BlockCollider {
             world, entity, level, entity.getId(), tr,
             entity.getX(), entity.getY(), entity.getZ(),
             bb.minX, bb.minY, bb.minZ, bb.maxX, bb.maxY, bb.maxZ,
-            entity.getYRot(), climbPred);
+            entity.getYRot(), climbPred, trackAir, airEligible, entity.onGround());
         if (step == null) {
             return;
         }
@@ -728,8 +765,11 @@ public final class Mc264BlockCollider {
         if (step.ground) {
             entity.setOnGround(true);
             entity.resetFallDistance();
-        } else if (step.carried) {
+        } else if (step.carried && !step.airborne) {
             entity.resetFallDistance();
+        }
+        if (step.releaseVx != 0.0 || step.releaseVy != 0.0 || step.releaseVz != 0.0) {
+            applyReleaseVelocity(entity, step.releaseVx, step.releaseVy, step.releaseVz);
         }
     }
 
@@ -765,6 +805,27 @@ public final class Mc264BlockCollider {
         float yawDeg,
         ClimbablePredicate climbPred
     ) {
+        return computeCarryAndPush(
+            world, entity, level, entityId, tr, ex, ey, ez,
+            minX, minY, minZ, maxX, maxY, maxZ, yawDeg, climbPred,
+            false, false, false);
+    }
+
+    static CarryStep computeCarryAndPush(
+        ColliderWorld world,
+        Entity entity,
+        Level level,
+        int entityId,
+        PoseTransition tr,
+        double ex, double ey, double ez,
+        double minX, double minY, double minZ,
+        double maxX, double maxY, double maxZ,
+        float yawDeg,
+        ClimbablePredicate climbPred,
+        boolean trackAirCarry,
+        boolean airCarryEligible,
+        boolean entityOnGround
+    ) {
         if (tr == null || !tr.shouldCarry()) {
             return null;
         }
@@ -774,23 +835,52 @@ public final class Mc264BlockCollider {
         boolean moved = false;
         boolean carried = false;
         boolean ground = false;
+        boolean airborne = false;
         float dYaw = 0.0f;
+        double releaseVx = 0.0;
+        double releaseVy = 0.0;
+        double releaseVz = 0.0;
         double[] applied = new double[3];
+        boolean useAirCarry = trackAirCarry && world != null && world.clientSide;
 
-        // 1. Carry if standing on or climbing the volume at oldPose (once per entity per tick across distinct volumes).
+        // 1. Carry if standing on, climbing, or (client local player) airborne near the last-supported
+        //    volume at oldPose (once per entity per tick across distinct volumes).
         double[] tmp = new double[3];
         boolean stood = isStandingOn(geom, oldPose, minX, minY, minZ, maxX, maxY, maxZ);
         boolean climbed = !stood && climbPred != null && isClimbingOn(geom, oldPose, ex, ey, ez, climbPred, tmp);
-        if (stood || climbed) {
+        boolean airCarried = false;
+        if (useAirCarry) {
+            if (!airCarryEligible) {
+                world.clearAirCarry();
+            } else if (!stood && !climbed && world.isAirCarrier(entityId, tr.volumeKey, newPose.dim)) {
+                if (entityOnGround) {
+                    world.clearAirCarry();
+                } else if (isWithinAirCarryProximity(geom, oldPose, minX, minY, minZ, maxX, maxY, maxZ)) {
+                    airCarried = true;
+                } else {
+                    boolean inRange = isWithinAirCarryReleaseRange(geom, oldPose, minX, minY, minZ, maxX, maxY, maxZ);
+                    double[] rel = world.releaseAirCarry(entityId, tr.volumeKey, inRange);
+                    if (rel != null) {
+                        releaseVx = rel[0];
+                        releaseVy = rel[1];
+                        releaseVz = rel[2];
+                    }
+                }
+            }
+        }
+        if (stood || climbed || airCarried) {
             oldPose.worldToLocal(ex, ey, ez, tmp);
             newPose.localToWorld(tmp[0], tmp[1], tmp[2], tmp);
             double dx = tmp[0] - ex;
             double dy = tmp[1] - ey;
             double dz = tmp[2] - ez;
-            if (Double.isFinite(dx) && Double.isFinite(dy) && Double.isFinite(dz)
-                && dx * dx + dy * dy + dz * dz <= MAX_CARRY_JUMP * MAX_CARRY_JUMP
-                && (world == null || world.tryClaimCarry(entityId, tr.volumeKey))) {
+            boolean validJump = Double.isFinite(dx) && Double.isFinite(dy) && Double.isFinite(dz)
+                && dx * dx + dy * dy + dz * dz <= MAX_CARRY_JUMP * MAX_CARRY_JUMP;
+            if (validJump && (world == null || world.tryClaimCarry(entityId, tr.volumeKey))) {
                 carried = true;
+                if (airCarried) {
+                    airborne = true;
+                }
                 if (dx != 0.0 || dy != 0.0 || dz != 0.0) {
                     clipCarryOrPush(world, entity, level, newPose.dim, tr.volumeKey,
                         minX, minY, minZ, maxX, maxY, maxZ, dx, dy, dz, applied);
@@ -814,6 +904,15 @@ public final class Mc264BlockCollider {
                 if (stood) {
                     ground = true;
                 }
+                if (useAirCarry && airCarryEligible) {
+                    if (stood || airCarried) {
+                        world.recordAirCarryStep(entityId, tr.volumeKey, newPose.dim, dx, dy, dz);
+                    } else if (climbed) {
+                        world.clearAirCarryIfOther(tr.volumeKey);
+                    }
+                }
+            } else if (!validJump && airCarried && useAirCarry) {
+                world.clearAirCarry();
             }
         }
 
@@ -835,6 +934,7 @@ public final class Mc264BlockCollider {
                 moved = true;
                 if (pushWorld[3] > 0.0 && applied[1] >= 0.0) {
                     ground = true;
+                    airborne = false;
                 }
             }
             if (newPose.reportCompression && world != null && !world.clientSide && entityId != 0) {
@@ -855,10 +955,11 @@ public final class Mc264BlockCollider {
                 }
             }
         }
-        if (!moved && !carried && !ground && dYaw == 0.0f) {
+        if (!moved && !carried && !ground && dYaw == 0.0f
+            && releaseVx == 0.0 && releaseVy == 0.0 && releaseVz == 0.0) {
             return null;
         }
-        return new CarryStep(ex, ey, ez, dYaw, moved, carried, ground);
+        return new CarryStep(ex, ey, ez, dYaw, moved, carried, ground, airborne, releaseVx, releaseVy, releaseVz);
     }
 
     private static void clipCarryOrPush(
@@ -1125,6 +1226,130 @@ public final class Mc264BlockCollider {
             return false;
         }
         return geom.intersectsLocalBox(lb);
+    }
+
+    static boolean isAirCarryStateEligible(
+        boolean removed,
+        boolean noPhysics,
+        boolean spectator,
+        boolean passenger,
+        boolean swimming,
+        boolean inLiquid,
+        boolean fallFlying,
+        boolean creativeFlying
+    ) {
+        return !removed && !noPhysics && !spectator && !passenger
+            && !swimming && !inLiquid && !fallFlying && !creativeFlying;
+    }
+
+    static boolean isAirCarryEligible(Entity entity) {
+        if (entity == null) return false;
+        boolean fallFlying = entity instanceof LivingEntity le && le.isFallFlying();
+        boolean creativeFlying = entity instanceof Player p && p.getAbilities().flying;
+        return isAirCarryStateEligible(
+            entity.isRemoved(), entity.noPhysics, entity.isSpectator(), entity.isPassenger(),
+            entity.isSwimming(), entity.isInLiquid(), fallFlying, creativeFlying);
+    }
+
+    static boolean isWithinAirCarryProximity(
+        VolumeGeometry geom,
+        Pose pose,
+        double minX, double minY, double minZ,
+        double maxX, double maxY, double maxZ
+    ) {
+        if (geom == null || !geom.hasSolid || pose == null || pose.intangible) return false;
+        if (!Double.isFinite(minX) || !Double.isFinite(minY) || !Double.isFinite(minZ)
+            || !Double.isFinite(maxX) || !Double.isFinite(maxY) || !Double.isFinite(maxZ)) {
+            return false;
+        }
+        double[] lb = new double[6];
+        if (!pose.toLocalBox(
+            minX - AIR_CARRY_HORIZ_MARGIN, minY - AIR_CARRY_ABOVE_MAX, minZ - AIR_CARRY_HORIZ_MARGIN,
+            maxX + AIR_CARRY_HORIZ_MARGIN, minY + AIR_CARRY_BELOW_MAX, maxZ + AIR_CARRY_HORIZ_MARGIN,
+            lb)) {
+            return false;
+        }
+        return geom.intersectsLocalBox(lb);
+    }
+
+    static boolean isWithinAirCarryReleaseRange(
+        VolumeGeometry geom,
+        Pose pose,
+        double minX, double minY, double minZ,
+        double maxX, double maxY, double maxZ
+    ) {
+        if (geom == null || !geom.hasSolid || pose == null || pose.intangible) return false;
+        double[] lp = new double[3];
+        pose.worldToLocal(0.5 * (minX + maxX), minY, 0.5 * (minZ + maxZ), lp);
+        if (!Double.isFinite(lp[0]) || !Double.isFinite(lp[1]) || !Double.isFinite(lp[2])) return false;
+        double dx = lp[0] < geom.minX ? geom.minX - lp[0] : (lp[0] > geom.maxX ? lp[0] - geom.maxX : 0.0);
+        double dy = lp[1] < geom.minY ? geom.minY - lp[1] : (lp[1] > geom.maxY ? lp[1] - geom.maxY : 0.0);
+        double dz = lp[2] < geom.minZ ? geom.minZ - lp[2] : (lp[2] > geom.maxZ ? lp[2] - geom.maxZ : 0.0);
+        double dist = Math.sqrt(dx * dx + dy * dy + dz * dz) * pose.scale;
+        return Double.isFinite(dist) && dist <= AIR_CARRY_RELEASE_MAX_DIST;
+    }
+
+    /** Returns a finite velocity vector clamped to {@link #MAX_AIR_CARRY_RELEASE_SPEED}, or {@code null} if zero/non-finite. */
+    static double[] clampReleaseVelocity(double vx, double vy, double vz) {
+        if (!Double.isFinite(vx) || !Double.isFinite(vy) || !Double.isFinite(vz)) return null;
+        double maxAbs = Math.max(Math.abs(vx), Math.max(Math.abs(vy), Math.abs(vz)));
+        if (maxAbs <= 0.0) return null;
+        // Normalize by maxAbs before squaring so extreme finite values cannot overflow to Infinity.
+        double sx = vx / maxAbs;
+        double sy = vy / maxAbs;
+        double sz = vz / maxAbs;
+        double norm = Math.sqrt(sx * sx + sy * sy + sz * sz);
+        double speed = maxAbs * norm;
+        if (!Double.isFinite(speed) || speed > MAX_AIR_CARRY_RELEASE_SPEED) {
+            double k = MAX_AIR_CARRY_RELEASE_SPEED / norm;
+            vx = sx * k;
+            vy = sy * k;
+            vz = sz * k;
+        }
+        if (!Double.isFinite(vx) || !Double.isFinite(vy) || !Double.isFinite(vz)) return null;
+        return new double[] { vx, vy, vz };
+    }
+
+    private static void applyReleaseVelocity(Entity entity, double rvx, double rvy, double rvz) {
+        if (entity == null || (rvx == 0.0 && rvy == 0.0 && rvz == 0.0)) return;
+        Vec3 cur = entity.getDeltaMovement();
+        double nx = cur.x + rvx;
+        double ny = cur.y + rvy;
+        double nz = cur.z + rvz;
+        if (Double.isFinite(nx) && Double.isFinite(ny) && Double.isFinite(nz)) {
+            entity.setDeltaMovement(nx, ny, nz);
+        }
+    }
+
+    private static void updateClientAirCarryAfterMove(Entity entity, boolean supportedByMove, long supportKey) {
+        if (!isAirCarryEligible(entity)) {
+            CLIENT.clearAirCarry();
+            return;
+        }
+        Level level = entity.level();
+        if (level == null || !level.isClientSide()) {
+            CLIENT.clearAirCarry();
+            return;
+        }
+        int dim = fastDimId(level);
+        if (supportedByMove && supportKey != 0L) {
+            CLIENT.noteAirCarrySupport(entity.getId(), supportKey, dim);
+            return;
+        }
+        if (!CLIENT.hasAirCarry) {
+            return;
+        }
+        AABB bb = entity.getBoundingBox();
+        if (entity.onGround()) {
+            CLIENT.clearAirCarryIfNotStanding(
+                entity, entity.getId(), dim, bb.minX, bb.minY, bb.minZ, bb.maxX, bb.maxY, bb.maxZ);
+        } else {
+            double[] rel = CLIENT.checkAirCarryProximityOrRelease(
+                entity, entity.getId(), dim, bb.minX, bb.minY, bb.minZ, bb.maxX, bb.maxY, bb.maxZ);
+            if (rel != null) {
+                applyReleaseVelocity(entity, rel[0], rel[1], rel[2]);
+            }
+        }
     }
 
     /** Computes the wrapped Minecraft yaw delta (degrees) induced by moving from {@code oldPose} to {@code newPose}. */
@@ -2274,21 +2499,215 @@ public final class Mc264BlockCollider {
         private volatile boolean hasCarriedThisTick;
         private final Int2ObjectOpenHashMap<StepTracker> stepTrackers = new Int2ObjectOpenHashMap<>();
         private volatile boolean hasStepTrackers;
+        // Client-only primitive state for carrying the local player while airborne near their last-supported volume (#2276).
+        private volatile boolean hasAirCarry;
+        private long airCarryVolumeKey;
+        private int airCarryEntityId;
+        private int airCarryDim;
+        private double airCarryVx, airCarryVy, airCarryVz;
+        private double airCarryTickDx, airCarryTickDy, airCarryTickDz;
+        private boolean airCarryMovedThisTick;
+        private boolean airCarryMovedPrevTick;
 
         ColliderWorld(boolean clientSide) {
             this.clientSide = clientSide;
             this.carriedByVolumeThisTick.defaultReturnValue(0L);
         }
 
-        /** Clears per-tick carry claims (single volatile read when idle). */
+        /** Clears per-tick carry claims and ages airborne-carry velocity (volatile reads only when idle). */
         void beginTick() {
-            if (!hasCarriedThisTick && compThisTick == 0) return;
+            if (!hasCarriedThisTick && compThisTick == 0 && !hasAirCarry) return;
             synchronized (lock) {
                 carriedByVolumeThisTick.clear();
                 hasCarriedThisTick = false;
                 compThisTick = 0;
+                if (hasAirCarry) {
+                    if (airCarryMovedThisTick) {
+                        airCarryMovedPrevTick = true;
+                        airCarryMovedThisTick = false;
+                        airCarryTickDx = 0.0;
+                        airCarryTickDy = 0.0;
+                        airCarryTickDz = 0.0;
+                    } else if (airCarryMovedPrevTick) {
+                        zeroAirCarryVelocityLocked();
+                    }
+                }
             }
         }
+
+        boolean hasAirCarry() {
+            return hasAirCarry;
+        }
+
+        long airCarryVolumeKey() {
+            synchronized (lock) {
+                return hasAirCarry ? airCarryVolumeKey : 0L;
+            }
+        }
+
+        void clearAirCarry() {
+            if (!hasAirCarry) return;
+            synchronized (lock) {
+                clearAirCarryLocked();
+            }
+        }
+
+        private void clearAirCarryLocked() {
+            hasAirCarry = false;
+            airCarryVolumeKey = 0L;
+            airCarryEntityId = 0;
+            airCarryDim = 0;
+            airCarryVx = 0.0;
+            airCarryVy = 0.0;
+            airCarryVz = 0.0;
+            airCarryTickDx = 0.0;
+            airCarryTickDy = 0.0;
+            airCarryTickDz = 0.0;
+            airCarryMovedThisTick = false;
+            airCarryMovedPrevTick = false;
+        }
+
+        private void zeroAirCarryVelocityLocked() {
+            airCarryVx = 0.0;
+            airCarryVy = 0.0;
+            airCarryVz = 0.0;
+            airCarryTickDx = 0.0;
+            airCarryTickDy = 0.0;
+            airCarryTickDz = 0.0;
+            airCarryMovedThisTick = false;
+            airCarryMovedPrevTick = false;
+        }
+
+        boolean isAirCarrier(int entityId, long volumeKey, int dim) {
+            if (!clientSide || !hasAirCarry || volumeKey == 0L) return false;
+            synchronized (lock) {
+                return hasAirCarry && airCarryEntityId == entityId
+                    && airCarryVolumeKey == volumeKey && airCarryDim == dim;
+            }
+        }
+
+        void clearAirCarryIfOther(long volumeKey) {
+            if (!clientSide || !hasAirCarry) return;
+            synchronized (lock) {
+                if (hasAirCarry && airCarryVolumeKey != volumeKey) {
+                    clearAirCarryLocked();
+                }
+            }
+        }
+
+        void noteAirCarrySupport(int entityId, long volumeKey, int dim) {
+            if (!clientSide || volumeKey == 0L) return;
+            synchronized (lock) {
+                Volume v = volumes.get(volumeKey);
+                if (v == null || v.pose == null || v.pose.intangible || !v.geom.hasSolid || v.pose.dim != dim) {
+                    clearAirCarryLocked();
+                    return;
+                }
+                if (!hasAirCarry || airCarryEntityId != entityId || airCarryVolumeKey != volumeKey || airCarryDim != dim) {
+                    clearAirCarryLocked();
+                    airCarryEntityId = entityId;
+                    airCarryVolumeKey = volumeKey;
+                    airCarryDim = dim;
+                    hasAirCarry = true;
+                }
+            }
+        }
+
+        void recordAirCarryStep(int entityId, long volumeKey, int dim, double dx, double dy, double dz) {
+            if (!clientSide || volumeKey == 0L) return;
+            synchronized (lock) {
+                if (!hasAirCarry || airCarryEntityId != entityId || airCarryVolumeKey != volumeKey || airCarryDim != dim) {
+                    clearAirCarryLocked();
+                    airCarryEntityId = entityId;
+                    airCarryVolumeKey = volumeKey;
+                    airCarryDim = dim;
+                    hasAirCarry = true;
+                }
+                if (Double.isFinite(dx) && Double.isFinite(dy) && Double.isFinite(dz)) {
+                    double tx = airCarryTickDx + dx;
+                    double ty = airCarryTickDy + dy;
+                    double tz = airCarryTickDz + dz;
+                    if (Double.isFinite(tx) && Double.isFinite(ty) && Double.isFinite(tz)) {
+                        airCarryTickDx = tx;
+                        airCarryTickDy = ty;
+                        airCarryTickDz = tz;
+                        double[] clamped = clampReleaseVelocity(tx, ty, tz);
+                        if (clamped != null) {
+                            airCarryVx = clamped[0];
+                            airCarryVy = clamped[1];
+                            airCarryVz = clamped[2];
+                        } else {
+                            airCarryVx = 0.0;
+                            airCarryVy = 0.0;
+                            airCarryVz = 0.0;
+                        }
+                        airCarryMovedThisTick = true;
+                    }
+                }
+            }
+        }
+
+        double[] releaseAirCarry(int entityId, long volumeKey, boolean impartVelocity) {
+            if (!clientSide || !hasAirCarry) return null;
+            synchronized (lock) {
+                if (!hasAirCarry || airCarryEntityId != entityId || airCarryVolumeKey != volumeKey) {
+                    return null;
+                }
+                double[] rel = impartVelocity ? clampReleaseVelocity(airCarryVx, airCarryVy, airCarryVz) : null;
+                clearAirCarryLocked();
+                return rel;
+            }
+        }
+
+        void clearAirCarryIfNotStanding(
+            Entity entity, int entityId, int dim,
+            double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ
+        ) {
+            if (!clientSide || !hasAirCarry) return;
+            synchronized (lock) {
+                if (!hasAirCarry) return;
+                if (airCarryEntityId != entityId || airCarryDim != dim) {
+                    clearAirCarryLocked();
+                    return;
+                }
+                Volume v = volumes.get(airCarryVolumeKey);
+                if (v == null || v.pose == null || v.pose.intangible || !v.geom.hasSolid
+                    || v.pose.dim != dim || v.pose.isIgnoredEntity(entity)
+                    || !isStandingOn(v.geom, v.pose, minX, minY, minZ, maxX, maxY, maxZ)) {
+                    clearAirCarryLocked();
+                }
+            }
+        }
+
+        double[] checkAirCarryProximityOrRelease(
+            Entity entity, int entityId, int dim,
+            double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ
+        ) {
+            if (!clientSide || !hasAirCarry) return null;
+            synchronized (lock) {
+                if (!hasAirCarry) return null;
+                if (airCarryEntityId != entityId || airCarryDim != dim) {
+                    clearAirCarryLocked();
+                    return null;
+                }
+                Volume v = volumes.get(airCarryVolumeKey);
+                if (v == null || v.pose == null || v.pose.intangible || !v.geom.hasSolid
+                    || v.pose.dim != dim || v.pose.isIgnoredEntity(entity)) {
+                    clearAirCarryLocked();
+                    return null;
+                }
+                if (isWithinAirCarryProximity(v.geom, v.pose, minX, minY, minZ, maxX, maxY, maxZ)) {
+                    return null;
+                }
+                boolean inRange = isWithinAirCarryReleaseRange(v.geom, v.pose, minX, minY, minZ, maxX, maxY, maxZ);
+                double[] rel = inRange ? clampReleaseVelocity(airCarryVx, airCarryVy, airCarryVz) : null;
+                clearAirCarryLocked();
+                return rel;
+            }
+        }
+
 
         void recordCompression(int entityId, int ownerSlot, int volumeId, int dim, float depth, float px, float py, float pz) {
             synchronized (lock) {
@@ -2401,6 +2820,9 @@ public final class Mc264BlockCollider {
                 v.blockCount = blockCount;
                 v.sourceRevision = revision;
                 v.geom = geom != null ? geom : VolumeGeometry.EMPTY;
+                if (!v.geom.hasSolid && hasAirCarry && airCarryVolumeKey == key) {
+                    clearAirCarryLocked();
+                }
                 reindexLocked(v);
                 return true;
             }
@@ -2583,6 +3005,22 @@ public final class Mc264BlockCollider {
                 Pose oldPose = v.pose;
                 double[] oldBounds = v.indexed ? Arrays.copyOf(v.worldBounds, 6) : null;
                 v.pose = newPose;
+                if (hasAirCarry && airCarryVolumeKey == key) {
+                    if (newPose.intangible || newPose.teleport || !v.geom.hasSolid
+                        || (oldPose != null && oldPose.dim != newPose.dim)) {
+                        clearAirCarryLocked();
+                    } else if (oldPose != null) {
+                        double pdx = newPose.posX - oldPose.posX;
+                        double pdy = newPose.posY - oldPose.posY;
+                        double pdz = newPose.posZ - oldPose.posZ;
+                        if (!Double.isFinite(pdx) || !Double.isFinite(pdy) || !Double.isFinite(pdz)
+                            || pdx * pdx + pdy * pdy + pdz * pdz > MAX_CARRY_JUMP * MAX_CARRY_JUMP) {
+                            clearAirCarryLocked();
+                        } else if (oldPose.sameTransform(newPose)) {
+                            zeroAirCarryVelocityLocked();
+                        }
+                    }
+                }
                 reindexLocked(v);
                 double[] newBounds = v.indexed ? Arrays.copyOf(v.worldBounds, 6) : null;
                 return new PoseTransition(v.key, v.geom, oldPose, newPose, oldBounds, newBounds);
@@ -2591,6 +3029,9 @@ public final class Mc264BlockCollider {
 
         boolean freeVolume(long key) {
             synchronized (lock) {
+                if (hasAirCarry && airCarryVolumeKey == key) {
+                    clearAirCarryLocked();
+                }
                 staging.remove(key);
                 Volume v = volumes.remove(key);
                 if (v == null) return false;
@@ -2606,6 +3047,9 @@ public final class Mc264BlockCollider {
         int clearSlot(int slot) {
             if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS) return 0;
             synchronized (lock) {
+                if (hasAirCarry && (int) (airCarryVolumeKey >>> 32) == slot) {
+                    clearAirCarryLocked();
+                }
                 LongIterator sit = staging.keySet().iterator();
                 while (sit.hasNext()) {
                     if ((int) (sit.nextLong() >>> 32) == slot) {
@@ -2638,6 +3082,7 @@ public final class Mc264BlockCollider {
                 hasCarriedThisTick = false;
                 stepTrackers.clear();
                 hasStepTrackers = false;
+                clearAirCarryLocked();
                 Arrays.fill(slotCounts, 0);
                 totalBlocks = 0;
                 projectileVolumeCount = 0;
@@ -3121,6 +3566,7 @@ public final class Mc264BlockCollider {
             boolean changed = false;
             boolean wallBlocked = false;
             boolean supported = false;
+            long supportKey = 0L;
             boolean preClippedDown = false;
             double pvx = preVx;
             double pvy = preVy;
@@ -3166,6 +3612,7 @@ public final class Mc264BlockCollider {
                                 if (Double.isFinite(newY)) {
                                     if (curY < 0.0) {
                                         supported = true;
+                                        supportKey = v.key;
                                         preClippedDown = true;
                                     }
                                     curY = newY;
@@ -3317,6 +3764,7 @@ public final class Mc264BlockCollider {
                         }
                         if (hitFloor || stepped) {
                             supported = true;
+                            supportKey = v.key;
                         }
                         if (blockedA || blockedB) {
                             wallBlocked = true;
@@ -3368,6 +3816,7 @@ public final class Mc264BlockCollider {
                 s.entity = entity;
                 s.wallBlocked = wallBlocked;
                 s.supportedByFloor = supported;
+                s.supportVolumeKey = supportKey;
                 s.projVx = pvx;
                 s.projVz = pvz;
             }

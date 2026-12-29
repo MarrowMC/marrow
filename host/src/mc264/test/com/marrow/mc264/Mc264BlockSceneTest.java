@@ -39,6 +39,7 @@ public final class Mc264BlockSceneTest {
             testBlockColliderProjectiles2196();
             testBlockColliderCompressions2199();
             testBlockColliderTiltedSlopes2275();
+            testBlockColliderAirborneCarry2276();
         } finally {
             Mc264BlockScene.reset();
         }
@@ -2031,4 +2032,235 @@ public final class Mc264BlockSceneTest {
         } finally {
             w.reset();
         }
-    }}
+    }
+
+    private static void testBlockColliderAirborneCarry2276() {
+        Mc264BlockCollider.ShapeResolver full = sid -> sid == 1
+            ? Mc264BlockCollider.FULL_BLOCK_BOXES : Mc264BlockCollider.EMPTY_BOXES;
+        // 9x1x9 ship deck: blocks at y = -1, x/z in [-4, 4] (solid x/z in [-4, 5], y in [-1, 0]).
+        int n = 81;
+        short[] xs = new short[n], ys = new short[n], zs = new short[n];
+        int[] sids = new int[n];
+        int k = 0;
+        for (int x = -4; x <= 4; x++) {
+            for (int z = -4; z <= 4; z++) {
+                xs[k] = (short) x; ys[k] = -1; zs[k] = (short) z; sids[k] = 1; k++;
+            }
+        }
+        Mc264BlockCollider.VolumeGeometry deck = Mc264BlockCollider.VolumeGeometry.buildFromArrays(
+            n, xs, ys, zs, sids, full);
+
+        // 1. Eligibility predicate rejects every disqualifying state.
+        check(Mc264BlockCollider.isAirCarryStateEligible(false, false, false, false, false, false, false, false),
+            "i2276: normal airborne eligible");
+        check(!Mc264BlockCollider.isAirCarryStateEligible(true, false, false, false, false, false, false, false), "i2276: removed");
+        check(!Mc264BlockCollider.isAirCarryStateEligible(false, true, false, false, false, false, false, false), "i2276: noPhysics");
+        check(!Mc264BlockCollider.isAirCarryStateEligible(false, false, true, false, false, false, false, false), "i2276: spectator");
+        check(!Mc264BlockCollider.isAirCarryStateEligible(false, false, false, true, false, false, false, false), "i2276: riding");
+        check(!Mc264BlockCollider.isAirCarryStateEligible(false, false, false, false, true, false, false, false), "i2276: swimming");
+        check(!Mc264BlockCollider.isAirCarryStateEligible(false, false, false, false, false, true, false, false), "i2276: inLiquid");
+        check(!Mc264BlockCollider.isAirCarryStateEligible(false, false, false, false, false, false, true, false), "i2276: fallFlying");
+        check(!Mc264BlockCollider.isAirCarryStateEligible(false, false, false, false, false, false, false, true), "i2276: creativeFlying");
+
+        // 2. clampReleaseVelocity handles zero, NaN, Infinity, extreme finite values, and clamping.
+        check(Mc264BlockCollider.clampReleaseVelocity(0.0, 0.0, 0.0) == null, "i2276: clamp zero");
+        check(Mc264BlockCollider.clampReleaseVelocity(Double.NaN, 0.0, 0.0) == null, "i2276: clamp NaN");
+        check(Mc264BlockCollider.clampReleaseVelocity(0.0, Double.POSITIVE_INFINITY, 0.0) == null, "i2276: clamp Inf");
+        double[] cBig = Mc264BlockCollider.clampReleaseVelocity(3.0e200, 0.0, 4.0e200);
+        check(cBig != null && Double.isFinite(cBig[0]) && Double.isFinite(cBig[2]), "i2276: clamp overflow-safe");
+        checkNear(2.4f, (float) cBig[0], 1.0e-5f, "i2276: clamp dir X");
+        checkNear(3.2f, (float) cBig[2], 1.0e-5f, "i2276: clamp dir Z");
+
+        // 3. Jump on a moving AND turning ship: lands at the exact same local (x, z) without setting ground.
+        Mc264BlockCollider.ColliderWorld w = new Mc264BlockCollider.ColliderWorld(true);
+        try {
+            int pid = 99;
+            long key1 = Mc264BlockCollider.volumeKey(0, 1);
+            check(w.syncFromScene(0, 1, 1, deck, n), "i2276: sync deck");
+            double sx = 0.0, sy = 64.0, sz = 0.0, shipYawRad = 0.0;
+            Mc264BlockCollider.Pose p = Mc264BlockCollider.Pose.create(0, 0, sx, sy, sz, 0, 0, 0, 0, 0, 0, 1, 1.0, null);
+            w.applyPose(0, 1, p);
+            double px = 2.0, py = 64.0, pz = 0.0;
+            float pyaw = 0.0f;
+
+            // Tick 0: standing carry records carrier.
+            w.beginTick();
+            sx += 0.6; sy += 0.05; sz -= 0.2; shipYawRad -= Math.toRadians(5.0);
+            Mc264BlockCollider.Pose pNext = Mc264BlockCollider.Pose.create(
+                0, 0, sx, sy, sz, 0, 0, 0, 0, Math.sin(shipYawRad * 0.5), 0, Math.cos(shipYawRad * 0.5), 1.0, null);
+            Mc264BlockCollider.PoseTransition tr = w.applyPose(0, 1, pNext);
+            Mc264BlockCollider.CarryStep cs = Mc264BlockCollider.computeCarryAndPush(
+                w, null, null, pid, tr, px, py, pz, px - 0.3, py, pz - 0.3, px + 0.3, py + 1.8, pz + 0.3,
+                pyaw, null, true, true, true);
+            check(cs != null && cs.carried() && cs.ground() && !cs.airborne(), "i2276: standing carry");
+            check(w.airCarryVolumeKey() == key1, "i2276: carrier recorded");
+            px = cs.x(); py = cs.y(); pz = cs.z(); pyaw += cs.dYaw();
+
+            // Ticks 1..6: jump arc (relative height above deck: 0.42, 0.76, 1.02, 1.20, 0.80, 0.30).
+            double[] relHeights = new double[] { 0.42, 0.76, 1.02, 1.20, 0.80, 0.30 };
+            for (int t = 0; t < relHeights.length; t++) {
+                w.beginTick();
+                py = sy + relHeights[t];
+                sx += 0.6; sy += 0.05; sz -= 0.2; shipYawRad -= Math.toRadians(5.0);
+                pNext = Mc264BlockCollider.Pose.create(
+                    0, 0, sx, sy, sz, 0, 0, 0, 0, Math.sin(shipYawRad * 0.5), 0, Math.cos(shipYawRad * 0.5), 1.0, null);
+                tr = w.applyPose(0, 1, pNext);
+                cs = Mc264BlockCollider.computeCarryAndPush(
+                    w, null, null, pid, tr, px, py, pz, px - 0.3, py, pz - 0.3, px + 0.3, py + 1.8, pz + 0.3,
+                    pyaw, null, true, true, false);
+                check(cs != null && cs.carried() && cs.airborne() && !cs.ground(), "i2276: airborne carry t=" + t);
+                checkNear(5.0f, cs.dYaw(), 1.0e-3f, "i2276: airborne yaw turn t=" + t);
+                check(cs.releaseVx() == 0.0 && cs.releaseVy() == 0.0 && cs.releaseVz() == 0.0, "i2276: no premature release");
+                px = cs.x(); py = cs.y(); pz = cs.z(); pyaw += cs.dYaw();
+                double[] lp = new double[3];
+                pNext.worldToLocal(px, py, pz, lp);
+                checkNear(2.0f, (float) lp[0], 1.0e-4f, "i2276: local X preserved t=" + t);
+                checkNear((float) relHeights[t], (float) lp[1], 1.0e-4f, "i2276: local Y preserved t=" + t);
+                checkNear(0.0f, (float) lp[2], 1.0e-4f, "i2276: local Z preserved t=" + t);
+            }
+
+            // 4. Leaving proximity (horizontal, above, below) imparts linear velocity ONCE and clears.
+            double[][] exits = new double[][] {
+                { 7.5, 65.0, 0.0 },  // > 1.5 blocks past x = 5.0 (7.5 - 0.3 - 1.5 = 5.7 > 5.0)
+                { 0.0, 68.5, 0.0 },  // > 4.0 blocks above y = 64.0
+                { 0.0, 61.0, 0.0 },  // > 1.0 block below y = 63.0 (head at 62.8, clear of deck underside)
+            };
+            for (int ei = 0; ei < exits.length; ei++) {
+                w.clearAirCarry();
+                w.applyPose(0, 1, Mc264BlockCollider.Pose.create(0, 0, 0.0, 64.0, 0.0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+                w.beginTick();
+                tr = w.applyPose(0, 1, Mc264BlockCollider.Pose.create(0, 0, 0.8, 64.0, -0.3, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+                Mc264BlockCollider.computeCarryAndPush(
+                    w, null, null, pid, tr, 0.0, 64.0, 0.0, -0.3, 64.0, -0.3, 0.3, 65.8, 0.3,
+                    0.0f, null, true, true, true);
+                w.beginTick();
+                double ex = 0.8 + exits[ei][0], ey = exits[ei][1], ez = -0.3 + exits[ei][2];
+                tr = w.applyPose(0, 1, Mc264BlockCollider.Pose.create(0, 0, 1.6, 64.0, -0.6, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+                Mc264BlockCollider.CarryStep rel = Mc264BlockCollider.computeCarryAndPush(
+                    w, null, null, pid, tr, ex, ey, ez, ex - 0.3, ey, ez - 0.3, ex + 0.3, ey + 1.8, ez + 0.3,
+                    0.0f, null, true, true, false);
+                check(rel != null && !rel.carried() && !rel.moved(), "i2276: exit not carried ei=" + ei);
+                checkNear(0.8f, (float) rel.releaseVx(), 1.0e-5f, "i2276: exit releaseVx ei=" + ei);
+                checkNear(0.0f, (float) rel.releaseVy(), 1.0e-5f, "i2276: exit releaseVy ei=" + ei);
+                checkNear(-0.3f, (float) rel.releaseVz(), 1.0e-5f, "i2276: exit releaseVz ei=" + ei);
+                check(!w.hasAirCarry(), "i2276: cleared after release ei=" + ei);
+                // Second tick must NOT impart again.
+                w.beginTick();
+                tr = w.applyPose(0, 1, Mc264BlockCollider.Pose.create(0, 0, 2.4, 64.0, -0.9, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+                check(Mc264BlockCollider.computeCarryAndPush(
+                    w, null, null, pid, tr, ex, ey, ez, ex - 0.3, ey, ez - 0.3, ex + 0.3, ey + 1.8, ez + 0.3,
+                    0.0f, null, true, true, false) == null, "i2276: release imparted only once ei=" + ei);
+            }
+
+            // 5. Fast ship (10 blocks/tick) clamps release speed to MAX_AIR_CARRY_RELEASE_SPEED via onAfterMove helper.
+            w.applyPose(0, 1, Mc264BlockCollider.Pose.create(0, 0, 0.0, 64.0, 0.0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            w.beginTick();
+            tr = w.applyPose(0, 1, Mc264BlockCollider.Pose.create(0, 0, 10.0, 64.0, 0.0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            Mc264BlockCollider.computeCarryAndPush(
+                w, null, null, pid, tr, 0.0, 64.0, 0.0, -0.3, 64.0, -0.3, 0.3, 65.8, 0.3,
+                0.0f, null, true, true, true);
+            // Still inside proximity -> null and stays tracked.
+            check(w.checkAirCarryProximityOrRelease(null, pid, 0, 9.7, 65.0, -0.3, 10.3, 66.8, 0.3) == null
+                && w.hasAirCarry(), "i2276: in-proximity stays tracked");
+            // Step outside proximity -> clamped to 4.0 once.
+            double[] rv = w.checkAirCarryProximityOrRelease(null, pid, 0, 17.2, 65.0, -0.3, 17.8, 66.8, 0.3);
+            check(rv != null && !w.hasAirCarry(), "i2276: onAfterMove release clears");
+            checkNear((float) Mc264BlockCollider.MAX_AIR_CARRY_RELEASE_SPEED, (float) rv[0], 1.0e-5f, "i2276: release clamped");
+
+            // 6. Far player teleport (> 16 blocks) clears without imparting velocity.
+            w.recordAirCarryStep(pid, key1, 0, 1.0, 0.0, 0.0);
+            check(w.checkAirCarryProximityOrRelease(null, pid, 0, 200.0, 64.0, 0.0, 200.6, 65.8, 0.6) == null
+                && !w.hasAirCarry(), "i2276: far /tp clears without fling");
+
+            // 7. Stationary ship (sameTransform, and 2 idle ticks) zeros stored velocity.
+            w.recordAirCarryStep(pid, key1, 0, 1.0, 0.0, 0.0);
+            w.applyPose(0, 1, Mc264BlockCollider.Pose.create(0, 0, 10.0, 64.0, 0.0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            check(w.checkAirCarryProximityOrRelease(null, pid, 0, 17.2, 65.0, -0.3, 17.8, 66.8, 0.3) == null
+                && !w.hasAirCarry(), "i2276: sameTransform zeros release velocity");
+            w.recordAirCarryStep(pid, key1, 0, 1.0, 0.0, 0.0);
+            w.beginTick(); // tick after move: still retains 1.0
+            w.beginTick(); // full idle tick elapsed: zeros velocity
+            check(w.checkAirCarryProximityOrRelease(null, pid, 0, 17.2, 65.0, -0.3, 17.8, 66.8, 0.3) == null
+                && !w.hasAirCarry(), "i2276: idle tick zeros stale release velocity");
+
+            // 8. Ineligible state (flying/swimming/etc.) and landing on something else clear with zero release.
+            w.recordAirCarryStep(pid, key1, 0, 1.0, 0.0, 0.0);
+            w.beginTick();
+            tr = w.applyPose(0, 1, Mc264BlockCollider.Pose.create(0, 0, 10.5, 64.0, 0.0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            check(Mc264BlockCollider.computeCarryAndPush(
+                w, null, null, pid, tr, 10.0, 65.0, 0.0, 9.7, 65.0, -0.3, 10.3, 66.8, 0.3,
+                0.0f, null, true, false, false) == null && !w.hasAirCarry(), "i2276: ineligible clears");
+
+            w.recordAirCarryStep(pid, key1, 0, 1.0, 0.0, 0.0);
+            w.beginTick();
+            tr = w.applyPose(0, 1, Mc264BlockCollider.Pose.create(0, 0, 11.0, 64.0, 0.0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            check(Mc264BlockCollider.computeCarryAndPush(
+                w, null, null, pid, tr, 10.5, 65.0, 0.0, 10.2, 65.0, -0.3, 10.8, 66.8, 0.3,
+                0.0f, null, true, true, true) == null && !w.hasAirCarry(), "i2276: landed elsewhere clears");
+
+            // Switching support to volume 2 resets volume 1's velocity.
+            check(w.syncFromScene(0, 2, 1, deck, n), "i2276: sync deck 2");
+            w.applyPose(0, 2, Mc264BlockCollider.Pose.create(0, 0, 30.0, 64.0, 0.0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            long key2 = Mc264BlockCollider.volumeKey(0, 2);
+            w.recordAirCarryStep(pid, key1, 0, 1.5, 0.0, 0.0);
+            w.noteAirCarrySupport(pid, key2, 0);
+            check(w.airCarryVolumeKey() == key2, "i2276: switched to volume 2");
+            check(w.releaseAirCarry(pid, key2, true) == null, "i2276: switch cleared old velocity");
+
+            // 9. Volume teleport, intangible, dim change, >64-block jump, empty geom, freeVolume, clearSlot, reset.
+            w.recordAirCarryStep(pid, key1, 0, 1.0, 0.0, 0.0);
+            w.applyPose(0, 1, Mc264BlockCollider.Pose.create(
+                0, com.marrow.hostcore.ServerPolicyCodec.COLLIDER_POSE_TELEPORT, 12.0, 64.0, 0.0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            check(!w.hasAirCarry(), "i2276: TELEPORT clears");
+
+            w.recordAirCarryStep(pid, key1, 0, 1.0, 0.0, 0.0);
+            w.applyPose(0, 1, Mc264BlockCollider.Pose.create(
+                0, com.marrow.hostcore.ServerPolicyCodec.COLLIDER_POSE_INTANGIBLE, 12.0, 64.0, 0.0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            check(!w.hasAirCarry(), "i2276: INTANGIBLE clears");
+
+            w.applyPose(0, 1, Mc264BlockCollider.Pose.create(0, 0, 12.0, 64.0, 0.0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            w.recordAirCarryStep(pid, key1, 0, 1.0, 0.0, 0.0);
+            w.applyPose(0, 1, Mc264BlockCollider.Pose.create(-1, 0, 12.0, 64.0, 0.0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            check(!w.hasAirCarry(), "i2276: dim change clears");
+
+            w.applyPose(0, 1, Mc264BlockCollider.Pose.create(0, 0, 12.0, 64.0, 0.0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            w.recordAirCarryStep(pid, key1, 0, 1.0, 0.0, 0.0);
+            w.applyPose(0, 1, Mc264BlockCollider.Pose.create(0, 0, 100.0, 64.0, 0.0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            check(!w.hasAirCarry(), "i2276: >64-block jump clears");
+
+            w.recordAirCarryStep(pid, key1, 0, 1.0, 0.0, 0.0);
+            w.syncFromScene(0, 1, 2, Mc264BlockCollider.VolumeGeometry.EMPTY, 0);
+            check(!w.hasAirCarry(), "i2276: empty geometry clears");
+
+            w.syncFromScene(0, 1, 3, deck, n);
+            w.recordAirCarryStep(pid, key1, 0, 1.0, 0.0, 0.0);
+            w.freeVolume(key1);
+            check(!w.hasAirCarry(), "i2276: freeVolume clears");
+
+            w.recordAirCarryStep(pid, key2, 0, 1.0, 0.0, 0.0);
+            w.clearSlot(0);
+            check(!w.hasAirCarry(), "i2276: clearSlot clears");
+
+            // resetClient / setClientTarget(null) clear global CLIENT state.
+            Mc264BlockCollider.CLIENT.recordAirCarryStep(pid, key1, 0, 0.5, 0.0, 0.0);
+            check(Mc264BlockCollider.CLIENT.hasAirCarry(), "i2276: CLIENT tracks");
+            Mc264BlockCollider.setClientTarget(null);
+            check(!Mc264BlockCollider.CLIENT.hasAirCarry(), "i2276: setClientTarget(null) clears");
+            Mc264BlockCollider.CLIENT.recordAirCarryStep(pid, key1, 0, 0.5, 0.0, 0.0);
+            Mc264ClientBlockCollider.reset();
+            check(!Mc264BlockCollider.CLIENT.hasAirCarry(), "i2276: resetClient clears");
+        } finally {
+            w.reset();
+            Mc264ClientBlockCollider.reset();
+        }
+
+        // 10. Server ColliderWorld never tracks airborne carry.
+        Mc264BlockCollider.ColliderWorld srv = new Mc264BlockCollider.ColliderWorld(false);
+        try {
+            srv.recordAirCarryStep(1, Mc264BlockCollider.volumeKey(0, 1), 0, 1.0, 0.0, 0.0);
+            check(!srv.hasAirCarry(), "i2276: server never tracks airborne carry");
+        } finally {
+            srv.reset();
+        }
+    }
+}

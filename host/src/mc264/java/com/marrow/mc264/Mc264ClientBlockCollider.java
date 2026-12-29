@@ -49,6 +49,7 @@ public final class Mc264ClientBlockCollider {
         ClientLevel level = mc.level;
         LocalPlayer player = mc.player;
         if (level == null || player == null) {
+            Mc264BlockCollider.CLIENT.clearAirCarry();
             return ClientMediaCodec.BLOCK_SCENE_COLLIDE_RESP_BYTES;
         }
         WeakReference<ClientLevel> prevRef = lastLevelRef;
