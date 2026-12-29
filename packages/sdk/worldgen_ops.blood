@@ -1297,6 +1297,7 @@ pub struct SimWorldGenState {
     /// Count of distinct `(dim, cx, cz)` chunks currently represented in `gen_cell_sections`.
     pub gen_cell_chunk_count: u64
     priv gen_cell_sec_idx: Map<SimGenCellSecKey, u64>
+    priv gen_cell_chunk_counts: Map<SimGenCellChunkKey, u64>
     /// Staged quart biomes during `CHUNK_STAGE_NOISE_BIOMES` (`0` = unwritten, `raw_id + 1` = written).
     priv noise_biomes_quarts: Vec<u64>
 }
@@ -1330,6 +1331,7 @@ pub fn sim_worldgen_state_new() -> SimWorldGenState {
         gen_cell_sections: Vec.new<SimGenCellSection>(),
         gen_cell_chunk_count: 0u64,
         gen_cell_sec_idx: Map.new<SimGenCellSecKey, u64>(),
+        gen_cell_chunk_counts: Map.new<SimGenCellChunkKey, u64>(),
         noise_biomes_quarts: Vec.new<u64>(),
     }
 }
@@ -3146,14 +3148,32 @@ priv struct SimGenCellSecKey {
     priv sec_y: i32
 }
 
+@derive(Copy, Eq, Hash)
+priv struct SimGenCellChunkKey {
+    priv dim: i32
+    priv cx: i32
+    priv cz: i32
+}
+
 priv fn sim_gen_cells_swap_remove_section(mut wg: SimWorldGenState, i: u64) {
+    let rem_dim: i32 = wg.gen_cell_sections[i].dim
+    let rem_cx: i32 = wg.gen_cell_sections[i].cx
+    let rem_cz: i32 = wg.gen_cell_sections[i].cz
     let rem_key: SimGenCellSecKey = SimGenCellSecKey {
-        dim: wg.gen_cell_sections[i].dim,
-        cx: wg.gen_cell_sections[i].cx,
-        cz: wg.gen_cell_sections[i].cz,
+        dim: rem_dim,
+        cx: rem_cx,
+        cz: rem_cz,
         sec_y: wg.gen_cell_sections[i].sec_y,
     }
     let _ = wg.gen_cell_sec_idx.remove(rem_key)
+    let ckey: SimGenCellChunkKey = SimGenCellChunkKey { dim: rem_dim, cx: rem_cx, cz: rem_cz }
+    let cc: u64 = wg.gen_cell_chunk_counts.lookup(ckey) ?? 0u64
+    if cc <= 1u64 {
+        let _ = wg.gen_cell_chunk_counts.remove(ckey)
+    } else {
+        wg.gen_cell_chunk_counts.insert(ckey, cc - 1u64)
+    }
+    wg.gen_cell_chunk_count = wg.gen_cell_chunk_counts.len()
     let last: u64 = wg.gen_cell_sections.len() - 1u64
     try { let _ = wg.gen_cell_sections.swap_remove(i)? } catch { _ => () }
     if i < last && i < wg.gen_cell_sections.len() {
@@ -3197,18 +3217,10 @@ pub fn sim_reserve_generation_cells_locked(
         return true
     }
     let skey: SimGenCellSecKey = SimGenCellSecKey { dim, cx, cz, sec_y }
+    let ckey: SimGenCellChunkKey = SimGenCellChunkKey { dim, cx, cz }
     let found_idx: Option<u64> = wg.gen_cell_sec_idx.lookup(skey)
-    let chunk_exists: bool = found_idx is .Some(_)
-    if !chunk_exists {
-        let si: u64 = 0u64
-        while si < wg.gen_cell_sections.len() {
-            if wg.gen_cell_sections[si].dim == dim && wg.gen_cell_sections[si].cx == cx && wg.gen_cell_sections[si].cz == cz {
-                chunk_exists = true
-                break
-            }
-            si += 1u64
-        }
-    }
+    let prev_chunk_secs: u64 = wg.gen_cell_chunk_counts.lookup(ckey) ?? 0u64
+    let chunk_exists: bool = prev_chunk_secs > 0u64
     if found_idx is .Some(idx) {
         let own_idx: Option<u64> = .None
         let oi: u64 = 0u64
@@ -3266,9 +3278,8 @@ pub fn sim_reserve_generation_cells_locked(
         dim: dim, cx: cx, cz: cz, sec_y: sec_y, union_mask: arr, owners: move owners,
     })
     wg.gen_cell_sec_idx.insert(skey, new_idx)
-    if !chunk_exists {
-        wg.gen_cell_chunk_count += 1u64
-    }
+    wg.gen_cell_chunk_counts.insert(ckey, prev_chunk_secs + 1u64)
+    wg.gen_cell_chunk_count = wg.gen_cell_chunk_counts.len()
     true
 }
 
@@ -3321,28 +3332,28 @@ pub fn sim_reserved_generation_cells_locked(
 
 /// Releases all simulated generation-cell reservations for `(dim, cx, cz)`.
 pub fn sim_release_generation_cells_locked(mut wg: SimWorldGenState, dim: i32, cx: i32, cz: i32) {
-    let removed_any: bool = false
+    let expected: u64 = wg.gen_cell_chunk_counts.lookup(SimGenCellChunkKey { dim, cx, cz }) ?? 0u64
+    if expected == 0u64 {
+        return
+    }
+    let removed: u64 = 0u64
     let i: u64 = 0u64
-    while i < wg.gen_cell_sections.len() {
+    while i < wg.gen_cell_sections.len() && removed < expected {
         if wg.gen_cell_sections[i].dim == dim
             && wg.gen_cell_sections[i].cx == cx
             && wg.gen_cell_sections[i].cz == cz
         {
             sim_gen_cells_swap_remove_section(mut wg, i)
-            removed_any = true
+            removed += 1u64
         } else {
             i += 1u64
         }
-    }
-    if removed_any && wg.gen_cell_chunk_count > 0u64 {
-        wg.gen_cell_chunk_count -= 1u64
     }
 }
 
 /// Removes all simulated generation-cell reservations owned by `slot`.
 pub fn sim_gen_cells_clear_slot_locked(mut wg: SimWorldGenState, slot: u32) {
     let i: u64 = 0u64
-    let dropped_sec: bool = false
     while i < wg.gen_cell_sections.len() {
         let changed: bool = false
         let oi: u64 = 0u64
@@ -3356,7 +3367,6 @@ pub fn sim_gen_cells_clear_slot_locked(mut wg: SimWorldGenState, slot: u32) {
         }
         if changed && wg.gen_cell_sections[i].owners.len() == 0u64 {
             sim_gen_cells_swap_remove_section(mut wg, i)
-            dropped_sec = true
         } else {
             if changed {
                 let u: [u64; 64] = [0u64; 64]
@@ -3373,27 +3383,6 @@ pub fn sim_gen_cells_clear_slot_locked(mut wg: SimWorldGenState, slot: u32) {
             }
             i += 1u64
         }
-    }
-    if dropped_sec {
-        let chunks: u64 = 0u64
-        let a: u64 = 0u64
-        while a < wg.gen_cell_sections.len() {
-            let seen: bool = false
-            let b: u64 = 0u64
-            while b < a {
-                if wg.gen_cell_sections[b].dim == wg.gen_cell_sections[a].dim
-                    && wg.gen_cell_sections[b].cx == wg.gen_cell_sections[a].cx
-                    && wg.gen_cell_sections[b].cz == wg.gen_cell_sections[a].cz
-                {
-                    seen = true
-                    break
-                }
-                b += 1u64
-            }
-            if !seen { chunks += 1u64 }
-            a += 1u64
-        }
-        wg.gen_cell_chunk_count = chunks
     }
 }
 
@@ -3508,6 +3497,7 @@ pub fn sim_reset_generation_cells(s: std.sync.Shared<std.sync.Mutex<SimState>>) 
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.worldgen.gen_cell_sections.clear()
         st.worldgen.gen_cell_sec_idx.clear()
+        st.worldgen.gen_cell_chunk_counts.clear()
         st.worldgen.gen_cell_chunk_count = 0u64
         st.worldgen.noise_biomes_quarts = Vec.new<u64>()
         st.worldgen.gen_stage = sim_gen_stage_ctx_none()

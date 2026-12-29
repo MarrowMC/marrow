@@ -2182,3 +2182,50 @@ test "issue_3414_sim_gen_cells_section_index_lookup_and_swap_remove" {
         st.worldgen.gen_cell_sections.is_empty() && st.worldgen.gen_cell_sec_idx.is_empty()
     })
 }
+
+test "issue_3416_sim_gen_cells_chunk_counts_incremental_on_clear_and_release" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let m1: [u64; 64] = [0u64; 64]
+        let m2: [u64; 64] = [0u64; 64]
+        m1[0u64] = 1u64
+        m2[0u64] = 2u64
+        st.worldgen.gen_stage = SimGenStageCtx {
+            active: true, stage: CHUNK_STAGE_NOISE, dim: 0i32, cx: 0i32, cz: 0i32,
+            min_sec_y: -4i32, max_sec_y: 19i32, decorate_radius: 0i32,
+        }
+        // Chunk (0, 0): 2 sections (slot 1 and slot 2). Chunk (1, 0): 1 section (slot 2 only).
+        // Chunk (0, 0) in dim -1: 1 section (slot 1 and slot 2 sharing).
+        assert sim_reserve_generation_cells_locked(mut st.worldgen, 1u32, 0i32, 0i32, 0i32, 0i32, m1)
+        assert sim_reserve_generation_cells_locked(mut st.worldgen, 2u32, 0i32, 0i32, 0i32, 1i32, m2)
+        st.worldgen.gen_stage.cx = 1i32
+        assert sim_reserve_generation_cells_locked(mut st.worldgen, 2u32, 0i32, 1i32, 0i32, 0i32, m2)
+        st.worldgen.gen_stage.dim = -1i32
+        st.worldgen.gen_stage.cx = 0i32
+        assert sim_reserve_generation_cells_locked(mut st.worldgen, 1u32, -1i32, 0i32, 0i32, 0i32, m1)
+        assert sim_reserve_generation_cells_locked(mut st.worldgen, 2u32, -1i32, 0i32, 0i32, 0i32, m2)
+        assert st.worldgen.gen_cell_chunk_count == 3u64
+        assert st.worldgen.gen_cell_sections.len() == 4u64
+
+        // Clearing absent slot 9 is a no-op.
+        sim_gen_cells_clear_slot_locked(mut st.worldgen, 9u32)
+        assert st.worldgen.gen_cell_chunk_count == 3u64
+
+        // Clearing slot 2 removes chunk (1, 0) completely, keeps (0, 0) in dim 0 and dim -1.
+        sim_gen_cells_clear_slot_locked(mut st.worldgen, 2u32)
+        assert st.worldgen.gen_cell_sections.len() == 2u64
+        assert st.worldgen.gen_cell_chunk_count == 2u64
+        assert st.worldgen.gen_cell_chunk_counts.len() == 2u64
+
+        // Releasing absent chunk is a no-op; releasing dim 0 (0, 0) drops count to 1.
+        sim_release_generation_cells_locked(mut st.worldgen, 0i32, 99i32, 0i32)
+        assert st.worldgen.gen_cell_chunk_count == 2u64
+        sim_release_generation_cells_locked(mut st.worldgen, 0i32, 0i32, 0i32)
+        assert st.worldgen.gen_cell_chunk_count == 1u64
+    })
+    sim_reset_generation_cells(s)
+    assert std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        st.worldgen.gen_cell_chunk_count == 0u64 && st.worldgen.gen_cell_chunk_counts.is_empty()
+    })
+}
