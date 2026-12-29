@@ -1555,7 +1555,8 @@ pub shareable service Ui {
     fn tokens() -> theme.ThemeTokens
     /// Measures the logical pixel advance width of `content` on `font_page` with `scale` and `GLYPH_FLAG_*`.
     fn measure_text(content: str, font_page: u8, scale: f32, flags: u8) -> f32
-    /// Returns the logical pixel line height for `font_page` at `scale`.
+    /// Returns the logical pixel line height for `font_page` at `scale` (`8.0 * scale`, matching
+    /// `glyph_run` embedded-newline row spacing).
     fn line_height(font_page: u8, scale: f32) -> f32
     /// Emits a sharp quad, crisp border, 9-slice bevel, tiled fill, or drop shadow.
     fn surface(r: Rect, style: SurfaceStyle)

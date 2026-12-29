@@ -1758,7 +1758,7 @@ test "vtable_dispatch_roundtrip_via_all_11_bmod_layers" {
                 assert vw == 640.0f32 && vh == 360.0f32
                 let _tok = marrow.Ui.tokens()
                 assert marrow.Ui.measure_text("hi", 0u8, 1.0f32, 0u8) > 0.0f32
-                assert marrow.Ui.line_height(0u8, 2.0f32) == 18.0f32
+                assert marrow.Ui.line_height(0u8, 2.0f32) == 16.0f32
                 let box_r: marrow.Rect = marrow.Rect { x: 0.0f32, y: 0.0f32, w: 40.0f32, h: 40.0f32 }
                 marrow.Ui.surface(box_r, marrow.SurfaceStyle {
                     mode: marrow.SURF_SOLID_RECT,

@@ -2404,3 +2404,33 @@ test "issue_2987_draw_rich_text_alternating_and_crossing_spans" {
     assert wire.get_f32_le(raw, 2u64 * UI_INSTANCE_BYTES + 4u64) == FONT_LINE_H * 2.0f32
     assert wire.get_f32_le(raw, 3u64 * UI_INSTANCE_BYTES + 4u64) == FONT_LINE_H * 3.0f32
 }
+
+test "issue_3024_ui_line_height_matches_glyph_run_newline_pitch" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let ctx: UiContext = UiContext.new()
+    provide { marrow.SimHost(s) } {
+        let scales: [f32; 2] = [1.0f32, 2.0f32]
+        let flags_list: [u8; 2] = [0u8, marrow.GLYPH_FLAG_RICH]
+        let si: u64 = 0u64
+        while si < 2u64 {
+            let sc: f32 = scales[si]
+            let pitch: f32 = marrow.Ui.line_height(0u8, sc)
+            assert pitch == FONT_LINE_H * sc
+            let fi: u64 = 0u64
+            while fi < 2u64 {
+                begin_frame(mut ctx, 320i32, 200i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+                glyph_run(mut ctx, "rows", "1\n2\n3\n4\n5", 0.0f32, 0.0f32, 0u8, sc, 0xFFFF_FFFFu32, flags_list[fi])
+                glyph_run(mut ctx, "mark", ">", 20.0f32, 4.0f32 * pitch, 0u8, sc, 0xFFFF_FFFFu32, 0u8)
+                assemble_layers_48(mut ctx)
+                assert ctx.inst_count_48 == 6u32
+                let raw: [u8] = ctx.inst_bytes_48.view_of()
+                let row5_y: f32 = wire.get_f32_le(raw, 4u64 * UI_INSTANCE_48_BYTES + 4u64)
+                let mark_y: f32 = wire.get_f32_le(raw, 5u64 * UI_INSTANCE_48_BYTES + 4u64)
+                assert row5_y == mark_y && row5_y == 4.0f32 * FONT_LINE_H * sc
+                fi += 1u64
+            }
+            si += 1u64
+        }
+    }
+}

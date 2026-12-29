@@ -346,7 +346,7 @@ test "sdk_v2_ui_kit_primitives_and_gpu_world" {
         assert Ui.tokens() == dark
         assert Ui.measure_text("AB", 0u8, 2.0f32, GLYPH_FLAG_BOLD) == 28.0f32
         assert Ui.measure_text("\u{00A7}aHi", 0u8, 1.0f32, GLYPH_FLAG_RICH) == 12.0f32
-        assert Ui.line_height(0u8, 2.0f32) == 18.0f32
+        assert Ui.line_height(0u8, 2.0f32) == 16.0f32
 
         let sr: Rect = rect(0.0f32, 0.0f32, 16.0f32, 16.0f32)
         let dr: Rect = rect(10.0f32, 10.0f32, 32.0f32, 32.0f32)

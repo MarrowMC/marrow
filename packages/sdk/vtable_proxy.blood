@@ -4209,7 +4209,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         sim_measure_line_px(raw, 0u64, raw.len(), scale, flags)
     }
     fn line_height(_font_page: u8, scale: f32) -> f32 {
-        9.0f32 * safe_ui_scale(scale)
+        8.0f32 * safe_ui_scale(scale)
     }
     fn surface(r: Rect, style: SurfaceStyle) {
         if !rect_is_finite(r) {

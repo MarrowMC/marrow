@@ -6404,7 +6404,7 @@ priv fn svc_dispatch_ui_bytes_aux(
     } else if op == marrow.OP_UI_LINE_HEIGHT {
         if in_bytes.len() != 8u64 { return abi_vtable.SVC_ERR_BAD_ARG }
         let scale: f32 = wire.get_f32_le(in_bytes, 4u64)
-        svc_reply_f32(out_ptr, out_cap, 9.0f32 * svc_safe_ui_scale(scale))
+        svc_reply_f32(out_ptr, out_cap, ui.FONT_LINE_H * svc_safe_ui_scale(scale))
     } else if op == marrow.OP_UI_SURFACE {
         let need: u64 = marrow.RECT_WIRE_BYTES + marrow.SURFACE_STYLE_WIRE_BYTES
         if in_bytes.len() != need { return abi_vtable.SVC_ERR_BAD_ARG }
