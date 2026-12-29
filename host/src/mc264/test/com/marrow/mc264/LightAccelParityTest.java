@@ -391,6 +391,35 @@ public final class LightAccelParityTest {
         burstSc.clearCaches();
         check(burstSc.incQ.length == 0, "ring above MAX_WARM_QUEUE_CAP evicted immediately");
 
+        // #2942: secSlot stays conflict-free across an entire 256-section vertical column,
+        // any unaligned 8x8x8 cube, and a 4x32x4 tall neighborhood.
+        boolean[] seen = new boolean[LightAccelRuntime.EngineScratch.SEC_CACHE_SIZE];
+        for (int sy = -128; sy < 128; sy++) {
+            int slot = LightAccelRuntime.EngineScratch.secSlot(0, sy, 0);
+            check(!seen[slot], "secSlot vertical column unique sy=" + sy);
+            seen[slot] = true;
+        }
+        java.util.Arrays.fill(seen, false);
+        for (int sx = -3; sx < 5; sx++) {
+            for (int sy = 5; sy < 13; sy++) {
+                for (int sz = 2; sz < 10; sz++) {
+                    int slot = LightAccelRuntime.EngineScratch.secSlot(sx, sy, sz);
+                    check(!seen[slot], "secSlot 8x8x8 cube unique");
+                    seen[slot] = true;
+                }
+            }
+        }
+        java.util.Arrays.fill(seen, false);
+        for (int sx = 0; sx < 4; sx++) {
+            for (int sy = -4; sy < 28; sy++) {
+                for (int sz = 0; sz < 4; sz++) {
+                    int slot = LightAccelRuntime.EngineScratch.secSlot(sx, sy, sz);
+                    check(!seen[slot], "secSlot 4x32x4 box unique");
+                    seen[slot] = true;
+                }
+            }
+        }
+
         // Regression: after clearing a non-null byChunk map, A -> B -> A must reuse A's bucket (no duplicate).
         LightAccelRuntime.ChunkBucket a1 = st.getOrCreateBucket(1, 2, 101L);
         LightAccelRuntime.ChunkBucket b1 = st.getOrCreateBucket(3, 4, 202L);

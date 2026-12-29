@@ -1420,7 +1420,12 @@ public final class LightAccelRuntime {
         }
 
         static int secSlot(int sx, int sy, int sz) {
-            return ((sx & 7) << 6) | ((sz & 7) << 3) | (sy & 7);
+            // Fold upper sy bits into the high bits of the 3-bit sx/sz fields so any 8x8x8 cube,
+            // any 4x32x4 tall neighborhood, and any 256-section vertical column stay conflict-free.
+            int yh = sy >> 3;
+            int xm = (sx ^ ((yh & 1) << 2) ^ ((yh & 4) >>> 1) ^ ((yh & 16) >>> 4)) & 7;
+            int zm = (sz ^ ((yh & 2) << 1) ^ ((yh & 8) >>> 2) ^ ((yh & 32) >>> 5)) & 7;
+            return (xm << 6) | (zm << 3) | (sy & 7);
         }
 
         void pushDec(long pos, long entry) {
