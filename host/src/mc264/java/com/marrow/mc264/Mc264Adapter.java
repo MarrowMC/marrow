@@ -14850,42 +14850,50 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     }
 
     public static void onClientChunkUnloaded(ClientLevel level, LevelChunk chunk) {
-        ColdChunkStore.onUnload(chunk);
-        Mc264Adapter ad = active;
-        if (ad == null || level == null || chunk == null || chunk.isEmpty()) {
-            return;
+        try {
+            Mc264Adapter ad = active;
+            if (ad == null || level == null || chunk == null || chunk.isEmpty()) {
+                return;
+            }
+            com.marrow.mc264.bloodstream.BloodstreamEngine bs = ad.bloodstream;
+            if (bs != null) {
+                ChunkPos cp = chunk.getPos();
+                bs.onChunkDirty(cp.x(), cp.z());
+            }
+            if (!ad.isClientChunkOwner()) {
+                return;
+            }
+            ChunkPos pos = chunk.getPos();
+            int dim = dimensionId(asLevel(level));
+            if (!ad.runtime.isShutdown() && ad.runtime.backend().isBound()) {
+                ad.clientSignSync.onChunkUnloaded(dim, pos.x(), pos.z());
+            }
+            if (!ad.chunkIngestTouched && !ad.runtime.isTerrainIngestActive()) {
+                return;
+            }
+            boolean canFlush = ad.lastClientLevel == level
+                && ad.runtime.isWorldReadActive()
+                && ad.chunkIngestQueue.hasPendingColumnSections(dim, pos.x(), pos.z());
+            OffHeapRegion ring = canFlush ? ad.chunkIngestRingForDrain(true) : null;
+            if (ring != null) {
+                Level commonLevel = asLevel(level);
+                ad.chunkIngestQueue.flushAndUnloadColumn(
+                    ring, dim, pos.x(), pos.z(), chunk.getMinSectionY(), chunk.getMaxSectionY(),
+                    (r, d, sx, sy, sz, gen, pe, extra) ->
+                        ad.writeChunkSection(r, commonLevel, chunk, d, sx, sy, sz, gen, pe, extra)
+                );
+            } else {
+                ad.chunkIngestQueue.enqueueColumnUnload(dim, pos.x(), pos.z());
+            }
+            ad.warnIfChunkQueueOverflowed();
+        } finally {
+            // Release after flushAndUnloadColumn reads pending sections, and on every early return.
+            // Gate on the boot-time flag so runtime parity/off toggles still release spilled chunks
+            // without loading ColdChunkStore when cold_spill was never enabled.
+            if (WorldgenAccelState.FORCE_COLD_SPILL) {
+                ColdChunkStore.onUnload(chunk);
+            }
         }
-        com.marrow.mc264.bloodstream.BloodstreamEngine bs = ad.bloodstream;
-        if (bs != null) {
-            ChunkPos cp = chunk.getPos();
-            bs.onChunkDirty(cp.x(), cp.z());
-        }
-        if (!ad.isClientChunkOwner()) {
-            return;
-        }
-        ChunkPos pos = chunk.getPos();
-        int dim = dimensionId(asLevel(level));
-        if (!ad.runtime.isShutdown() && ad.runtime.backend().isBound()) {
-            ad.clientSignSync.onChunkUnloaded(dim, pos.x(), pos.z());
-        }
-        if (!ad.chunkIngestTouched && !ad.runtime.isTerrainIngestActive()) {
-            return;
-        }
-        boolean canFlush = ad.lastClientLevel == level
-            && ad.runtime.isWorldReadActive()
-            && ad.chunkIngestQueue.hasPendingColumnSections(dim, pos.x(), pos.z());
-        OffHeapRegion ring = canFlush ? ad.chunkIngestRingForDrain(true) : null;
-        if (ring != null) {
-            Level commonLevel = asLevel(level);
-            ad.chunkIngestQueue.flushAndUnloadColumn(
-                ring, dim, pos.x(), pos.z(), chunk.getMinSectionY(), chunk.getMaxSectionY(),
-                (r, d, sx, sy, sz, gen, pe, extra) ->
-                    ad.writeChunkSection(r, commonLevel, chunk, d, sx, sy, sz, gen, pe, extra)
-            );
-        } else {
-            ad.chunkIngestQueue.enqueueColumnUnload(dim, pos.x(), pos.z());
-        }
-        ad.warnIfChunkQueueOverflowed();
     }
 
     public static void onClientLightUpdate(ClientChunkCache cache, SectionPos pos) {

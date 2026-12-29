@@ -329,6 +329,54 @@ public final class Mc264StorageAccelHooksTest {
         String ws = (String) was.getMethod("statsSummary").invoke(null);
         check(ws != null && ws.contains("worldgenAccel=") && ws.contains("biome(")
             && ws.contains("pack(") && ws.contains("climate("), "worldgen statsSummary formats state");
+
+        // #4019 follow-up: Mc264Adapter.onClientChunkUnloaded must release ColdChunkStore only in a
+        // FORCE_COLD_SPILL-gated finally block, never before flushAndUnloadColumn on the flush path.
+        Path adCls = base.resolve("com/marrow/mc264/Mc264Adapter.class");
+        if (Files.isRegularFile(adCls)) {
+            ClassModel adModel = ClassFile.of().parse(adCls);
+            var unloadCode = adModel.methods().stream()
+                .filter(mm -> mm.methodName().equalsString("onClientChunkUnloaded"))
+                .findFirst().orElseThrow().code().orElseThrow();
+            List<java.lang.classfile.Instruction> insns = unloadCode.elementStream()
+                .filter(java.lang.classfile.Instruction.class::isInstance)
+                .map(java.lang.classfile.Instruction.class::cast).toList();
+            int flushIdx = -1;
+            int forceReads = 0;
+            List<Integer> releaseIdxs = new ArrayList<>();
+            for (int i = 0; i < insns.size(); i++) {
+                var insn = insns.get(i);
+                if (insn instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                    if (inv.name().equalsString("flushAndUnloadColumn")) flushIdx = i;
+                    if (inv.owner().asInternalName().equals(Mc264WorldgenAccelHooks.COLD_STORE)
+                            && inv.name().equalsString("onUnload")) {
+                        releaseIdxs.add(i);
+                    }
+                } else if (insn instanceof java.lang.classfile.instruction.FieldInstruction fi
+                        && fi.opcode() == java.lang.classfile.Opcode.GETSTATIC
+                        && fi.owner().asInternalName().equals(Mc264WorldgenAccelHooks.STATE)
+                        && fi.name().equalsString("FORCE_COLD_SPILL")) {
+                    forceReads++;
+                }
+            }
+            check(flushIdx > 0, "onClientChunkUnloaded calls flushAndUnloadColumn");
+            check(forceReads >= 2 && forceReads == releaseIdxs.size(),
+                "every ColdChunkStore.onUnload in onClientChunkUnloaded is gated on FORCE_COLD_SPILL");
+            boolean hasAfterFlush = false;
+            boolean earlyOnlyReturns = true;
+            for (int idx : releaseIdxs) {
+                if (idx > flushIdx) {
+                    hasAfterFlush = true;
+                } else if (idx + 1 >= insns.size()
+                        || insns.get(idx + 1).opcode() != java.lang.classfile.Opcode.RETURN) {
+                    earlyOnlyReturns = false;
+                }
+            }
+            check(hasAfterFlush && earlyOnlyReturns,
+                "ColdChunkStore.onUnload runs after flushAndUnloadColumn (or directly before early return)");
+            check(unloadCode.exceptionHandlers().stream().anyMatch(eh -> eh.catchType().isEmpty()),
+                "onClientChunkUnloaded has finally catch-all handler");
+        }
     }
 
     private static int testRealMc264Jar(boolean cold) throws Exception {

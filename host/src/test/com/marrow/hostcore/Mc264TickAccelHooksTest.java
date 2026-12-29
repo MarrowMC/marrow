@@ -60,7 +60,8 @@ public final class Mc264TickAccelHooksTest {
                 && !Mc264SceneHooks.isTargetClass(name, server)
                 && !Mc264LightAccelHooks.isTargetClass(name, server)
                 && !Mc264StorageAccelHooks.isTargetClass(name, server)
-                && !Mc264WorldgenAccelHooks.isTargetClass(name, server)
+                && ((SERVER.equals(name) && Boolean.getBoolean("marrow.accel.worldgen.cold_spill"))
+                    || !Mc264WorldgenAccelHooks.isTargetClass(name, server))
                 && !Mc264FeatureAccelHooks.targetClasses(server).contains(name)
                 && !Mc264NetSyncAccelHooks.isTargetClass(name, server)
                 && !Mc264SimBlockAccelHooks.isTargetClass(name, server), "unexpected overlap " + name);
