@@ -1287,3 +1287,31 @@ test "portal_find_closest_finite_tie_rounding_and_zero_scale" {
     )
     assert ok_sub
 }
+
+test "portal_find_closest_reflected_anchors_exact_tie_and_ulp_step" {
+    let a: PortalRecord = mk_rec(1u32, 7u16, -1i32, .X, 4i32, 65i32, 9i32)
+    let b: PortalRecord = mk_rec(2u32, 7u16, -1i32, .X, 9i32, 65i32, 4i32)
+    let z_step: f64 = std.f64.from_bits(std.f64.to_bits(0.1f64) + 1u64)
+    let x_step: f64 = z_step
+
+    for rev in [false, true] {
+        let c: PortalCache = PortalCache.new()
+        assert c.insert(if rev { b } else { a })
+        assert c.insert(if rev { a } else { b })
+
+        // Linear path: exact tie picks lower X (a); 1-ULP nudge selects the strictly closer exit.
+        assert c.find_closest(7u16, -1i32, 0.1f64, 64.0f64, 0.1f64, 128i32) == .Some(a)
+        assert c.find_closest(7u16, -1i32, 0.1f64, 64.0f64, z_step, 128i32) == .Some(a)
+        assert c.find_closest(7u16, -1i32, x_step, 64.0f64, 0.1f64, 128i32) == .Some(b)
+
+        // Grid path: populate enough unrelated records for a 128-block (5x5 cell) query to use the grid.
+        let k: u32 = 3u32
+        while k < 600u32 {
+            assert c.insert(mk_rec(k, 7u16, k.to_i32(), .X, 0i32, 64i32, 0i32))
+            k += 1u32
+        }
+        assert c.find_closest(7u16, -1i32, 0.1f64, 64.0f64, 0.1f64, 128i32) == .Some(a)
+        assert c.find_closest(7u16, -1i32, 0.1f64, 64.0f64, z_step, 128i32) == .Some(a)
+        assert c.find_closest(7u16, -1i32, x_step, 64.0f64, 0.1f64, 128i32) == .Some(b)
+    }
+}

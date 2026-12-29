@@ -669,15 +669,30 @@ priv fn is_better_candidate(
     if !has_best {
         return (true, d2)
     }
+    // Each squared-distance sum accumulates at most 5 roundings per non-negative term
+    // (|d2 - d2_exact| <= 6u * d2), so two rounded sums within 1e-14 * max(d2, best_d2)
+    // (or non-finite / near-underflow) may have overlapping error intervals and must
+    // be resolved by the exact Shewchuk expansion.
+    let hi: f64 = if d2 > best_d2 { d2 } else { best_d2 }
+    if !std.f64.is_finite(d2)
+        || !std.f64.is_finite(best_d2)
+        || hi < 1.0e-250f64
+        || std.f64.abs(d2 - best_d2) <= hi * 1.0e-14f64
+    {
+        let cmp: i32 = exact_dist_diff_sign(cand, best, tx, ty, tz)
+        if cmp < 0i32 {
+            return (true, d2)
+        }
+        if cmp > 0i32 {
+            return (false, best_d2)
+        }
+        if is_tie_better(cand, best) {
+            return (true, d2)
+        }
+        return (false, best_d2)
+    }
     if d2 < best_d2 {
         return (true, d2)
-    }
-    if d2 == best_d2 {
-        let cmp: i32 = exact_dist_diff_sign(cand, best, tx, ty, tz)
-        if cmp != 0i32 {
-            return (cmp < 0i32, best_d2)
-        }
-        return (is_tie_better(cand, best), d2)
     }
     (false, best_d2)
 }
