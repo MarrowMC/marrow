@@ -1011,3 +1011,49 @@ test "terrain_preview_issue_3039_incremental_prefix_hash_matches_full" {
     tp_register_provider_in(mut tp, 6u32, "p_6", "1.0", 0u32, true)
     assert tp.config_hash == rttp_full_hash_ref(tp)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn rttp_info_zero_alloc(tp: TerrainPreviewState, dim: i32) -> marrow.TerrainPreviewInfo {
+    tp_info_for_dim(tp, dim)
+}
+
+test "terrain_preview_issue_3042_cached_active_count_and_replaced_dims" {
+    let tp: TerrainPreviewState = rt_terrain_preview_state_new()
+    tp_register_provider_in(mut tp, 1u32, "a", "1", 0u32, true)
+    tp_register_provider_in(mut tp, 2u32, "b", "1", 1u32, true)
+    tp_register_provider_in(mut tp, 3u32, "c", "1", 2u32, false)
+
+    // Overlapping dims (including negative -1) and a disabled provider's dim (99).
+    tp.providers[0u64].flags = marrow.PREVIEW_CFG_FLAG_REPLACE_DIM
+    tp.providers[0u64].replace_dims = [-1i32, 0i32, 5i32]
+    tp.providers[1u64].flags = marrow.PREVIEW_CFG_FLAG_REPLACE_DIM
+    tp.providers[1u64].replace_dims = [0i32, 10i32]
+    tp.providers[2u64].flags = marrow.PREVIEW_CFG_FLAG_REPLACE_DIM
+    tp.providers[2u64].replace_dims = [99i32]
+    tp_recompute_hash(mut tp)
+
+    assert tp.replaced_dims.len() == 4u64
+    assert rttp_info_zero_alloc(tp, -1i32).flags == marrow.PREVIEW_INFO_FLAG_REPLACES_DIM
+    assert rttp_info_zero_alloc(tp, 0i32).flags == marrow.PREVIEW_INFO_FLAG_REPLACES_DIM
+    assert rttp_info_zero_alloc(tp, 5i32).flags == marrow.PREVIEW_INFO_FLAG_REPLACES_DIM
+    assert rttp_info_zero_alloc(tp, 10i32).flags == marrow.PREVIEW_INFO_FLAG_REPLACES_DIM
+    assert rttp_info_zero_alloc(tp, 99i32).flags == 0u32
+    assert rttp_info_zero_alloc(tp, 85i32).flags == 0u32
+    assert rttp_info_zero_alloc(tp, 85i32).provider_count == 2u32
+
+    // Disabling provider 1 drops -1 and 5, keeps overlapping 0 (still owned by provider 2) and 10.
+    tp_on_provider_closed(mut tp, 1u32, false)
+    assert rttp_info_zero_alloc(tp, -1i32).flags == 0u32
+    assert rttp_info_zero_alloc(tp, 5i32).flags == 0u32
+    assert rttp_info_zero_alloc(tp, 0i32).flags == marrow.PREVIEW_INFO_FLAG_REPLACES_DIM
+    assert rttp_info_zero_alloc(tp, 10i32).flags == marrow.PREVIEW_INFO_FLAG_REPLACES_DIM
+    assert rttp_info_zero_alloc(tp, 0i32).provider_count == 1u32
+
+    // Removing provider 2 clears 0 and 10; enabling provider 3 activates 99.
+    tp_on_provider_closed(mut tp, 2u32, true)
+    assert rttp_info_zero_alloc(tp, 0i32).flags == 0u32
+    assert rttp_info_zero_alloc(tp, 0i32).provider_count == 0u32
+    tp_register_provider_in(mut tp, 3u32, "c", "1", 2u32, true)
+    assert rttp_info_zero_alloc(tp, 99i32).flags == marrow.PREVIEW_INFO_FLAG_REPLACES_DIM
+    assert rttp_info_zero_alloc(tp, 99i32).provider_count == 1u32
+}

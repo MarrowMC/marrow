@@ -93,6 +93,10 @@ pub struct TerrainPreviewState {
     pub config_hash: u64
     /// Number of leading entries in `providers` whose `(prefix_hash, prefix_count)` are valid.
     pub hash_valid_prefix: u64 = 0u64
+    /// Cached count of active providers in `providers`.
+    pub active_count: u32 = 0u32
+    /// Sorted, deduplicated union of `replace_dims` across active `PREVIEW_CFG_FLAG_REPLACE_DIM` providers.
+    pub replaced_dims: Vec<i32>
     /// Monotonic local epoch bumped on world reset, `RESP_RESET`, or `world_epoch` change.
     pub reset_epoch: u64
     /// Last observed `WorldIdentity.world_epoch`.
@@ -115,6 +119,7 @@ pub fn rt_terrain_preview_state_new() -> TerrainPreviewState {
         providers: Vec.new<TpProvider>()
         unpreviewed_gen_count: 0u32
         config_hash: 0u64
+        replaced_dims: Vec.new<i32>()
         reset_epoch: 1u64
         last_world_epoch: 0u64
         next_gen: 1u64
@@ -246,17 +251,18 @@ priv fn tp_recompute_hash_from(mut tp: TerrainPreviewState, start_idx: u64) {
         i += 1u64
     }
     tp.hash_valid_prefix = n
+    tp.active_count = count
     tp.config_hash = marrow.terrain_preview_hash_finish(h, count)
 }
 
-/// Recomputes `tp.config_hash` deterministically from all active providers in `SECT_TOPO_ORDER`.
-@budget(max_heap_allocs: 0)
+/// Recomputes `tp.config_hash`, `active_count`, and the cached `replaced_dims` union from all providers.
 priv fn tp_recompute_hash(mut tp: TerrainPreviewState) {
     tp_recompute_hash_from(mut tp, 0u64)
+    tp_rebuild_replaced_dims(mut tp)
 }
 
-@budget(max_heap_allocs: 0)
-priv fn tp_replaces_dim(tp: TerrainPreviewState, dim: i32) -> bool {
+priv fn tp_rebuild_replaced_dims(mut tp: TerrainPreviewState) {
+    tp.replaced_dims.clear()
     let i: u64 = 0u64
     while i < tp.providers.len() {
         if tp.providers[i].active
@@ -264,28 +270,91 @@ priv fn tp_replaces_dim(tp: TerrainPreviewState, dim: i32) -> bool {
         {
             let k: u64 = 0u64
             while k < tp.providers[i].replace_dims.len() {
-                if tp.providers[i].replace_dims[k] == dim {
-                    return true
-                }
+                tp.replaced_dims.push(tp.providers[i].replace_dims[k])
                 k += 1u64
             }
         }
         i += 1u64
+    }
+    if tp.replaced_dims.len() > 1u64 {
+        tp.replaced_dims.sort()
+        let w: u64 = 1u64
+        let r: u64 = 1u64
+        let n: u64 = tp.replaced_dims.len()
+        while r < n {
+            if tp.replaced_dims[r] != tp.replaced_dims[w - 1u64] {
+                if w != r {
+                    tp.replaced_dims[w] = tp.replaced_dims[r]
+                }
+                w += 1u64
+            }
+            r += 1u64
+        }
+        if w < n {
+            tp.replaced_dims.truncate(w)
+        }
+    }
+}
+
+priv fn tp_dims_eq(a: [i32], b: [i32]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn tp_set_provider_cfg_in(
+    mut tp: TerrainPreviewState,
+    idx: u64,
+    flags: u32,
+    move canon_dims: Vec<i32>,
+    move cfg_vec: Vec<u8>,
+) {
+    let dims_changed: bool = tp.providers[idx].flags != flags
+        || !tp_dims_eq(tp.providers[idx].replace_dims.view_of(), canon_dims.view_of())
+    tp.providers[idx].flags = flags
+    tp.providers[idx].replace_dims = move canon_dims
+    tp.providers[idx].cfg = move cfg_vec
+    tp_recompute_hash_from(mut tp, idx)
+    if dims_changed {
+        tp_rebuild_replaced_dims(mut tp)
+    }
+}
+
+priv fn tp_refresh_from(mut tp: TerrainPreviewState, start_idx: u64) {
+    tp_recompute_hash_from(mut tp, start_idx)
+    tp_rebuild_replaced_dims(mut tp)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn tp_replaces_dim(tp: TerrainPreviewState, dim: i32) -> bool {
+    let lo: u64 = 0u64
+    let hi: u64 = tp.replaced_dims.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let v: i32 = tp.replaced_dims[mid]
+        if v == dim {
+            return true
+        }
+        if v < dim {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
     }
     false
 }
 
 @budget(max_heap_allocs: 0)
 priv fn tp_active_provider_count(tp: TerrainPreviewState) -> u32 {
-    let c: u32 = 0u32
-    let i: u64 = 0u64
-    while i < tp.providers.len() {
-        if tp.providers[i].active {
-            c += 1u32
-        }
-        i += 1u64
-    }
-    c
+    tp.active_count
 }
 
 /// Computes `marrow.TerrainPreviewInfo` for `dim` without allocating.
@@ -429,7 +498,7 @@ priv fn tp_on_provider_closed(mut tp: TerrainPreviewState, provider_slot: u32, c
             tp.providers[idx].generation = tp_alloc_gen(mut tp)
         }
         if changed {
-            tp_recompute_hash_from(mut tp, idx)
+            tp_refresh_from(mut tp, idx)
         }
     }
     let i: u64 = 0u64
@@ -472,7 +541,7 @@ priv fn tp_register_provider_in(
         if need_sort {
             tp_sort_providers(mut tp)
         }
-        tp_recompute_hash_from(mut tp, idx)
+        tp_refresh_from(mut tp, idx)
         return
     }
     let g: u64 = tp_alloc_gen(mut tp)
@@ -490,7 +559,7 @@ priv fn tp_register_provider_in(
     })
     let pushed_idx: u64 = tp.providers.len() - 1u64
     tp_sort_providers(mut tp)
-    tp_recompute_hash_from(mut tp, pushed_idx)
+    tp_refresh_from(mut tp, pushed_idx)
 }
 
 /// Removes a provider slot's stored configuration and entry on reload, unload, or quarantine.
@@ -512,6 +581,8 @@ pub fn rt_tp_clear_all_providers(mut b: HostBridge) {
     tp_drop_all_pending(mut sl[0u64].preview)
     sl[0u64].preview.providers.clear()
     sl[0u64].preview.hash_valid_prefix = 0u64
+    sl[0u64].preview.active_count = 0u32
+    sl[0u64].preview.replaced_dims.clear()
     sl[0u64].preview.unpreviewed_gen_count = 0u32
     sl[0u64].preview.config_hash = 0u64
     b.world_query = .Some(move bx)
@@ -1297,10 +1368,7 @@ priv fn rt_tp_dispatch_core_cfg(
         tp_register_provider_in(mut sl[0u64].preview, mod_slot, mid, "", TP_TOPO_RANK_DEFAULT, true)
     }
     if tp_find_provider(sl[0u64].preview, mod_slot) is .Some(idx) {
-        sl[0u64].preview.providers[idx].flags = flags
-        sl[0u64].preview.providers[idx].replace_dims = move canon_dims
-        sl[0u64].preview.providers[idx].cfg = move cfg_vec
-        tp_recompute_hash_from(mut sl[0u64].preview, idx)
+        tp_set_provider_cfg_in(mut sl[0u64].preview, idx, flags, move canon_dims, move cfg_vec)
     }
     b_sl[0u64].world_query = .Some(move bx)
     svc_reply_bool(out_ptr, out_cap, true)
