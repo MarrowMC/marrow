@@ -4129,9 +4129,14 @@ pub shareable service Gpu {
     /// slots leaves no room for `line_draw`/`beam_draw` calls in the same frame.
     fn vfx_draw(_material_id: u32, _tex_id: u32, _verts_24b: [u8], _indices: [u32]) -> bool
     /// Queues packed 64-byte `std140` camera-relative `DecalDesc` records.
+    /// `particle.DecalDesc.pack_std140` writes `center` verbatim and the runtime does not subtract
+    /// the camera, so subtract `Gpu.camera_pose()` in `f64` before converting to `f32`.
     fn decal_draw(_material_id: u32, _decals_64b: [u8]) -> bool
     /// Queues packed 32-byte `std140` camera-relative `DynamicLight` records (up to 16 per frame).
     /// They light only the meshes of `mesh_draw_instanced`; `light_draw` lights the vanilla world.
+    /// `particle.DynamicLight.pack_std140` writes `pos` verbatim and the runtime copies the bytes
+    /// straight into the lights UBO, so subtract `Gpu.camera_pose()` in `f64` before converting to
+    /// `f32` (unlike `light_draw`, which takes world-space `f64` positions).
     fn light_emit(_lights_32b: [u8]) -> bool
     /// Validates and queues a fullscreen SPIR-V post-processing pass (returns handle `>= 16`, or `0`).
     /// Passes run in ascending `priority` order; equal-priority passes preserve submission order
@@ -4139,7 +4144,8 @@ pub shareable service Gpu {
     fn post_pass(_priority: i32, _blend: u8, _reads_depth: bool, _frag_spv: [u8], _push_bytes: [u8]) -> u32
     /// Draws `lights` for this frame (up to `LIGHTS_MAX`): the glowing shapes, the light they throw
     /// on surfaces and air, and their shadows from blocks and from what is on the screen. Call it
-    /// every frame from `on_world_render_instanced`.
+    /// every frame from `on_world_render_instanced`. Takes world-space `f64` positions; the runtime
+    /// subtracts the camera before narrowing to `f32` (unlike `light_emit`).
     fn light_draw(_lights: [Light])
     /// Inserts or replaces a persistent distant-terrain LOD region owned by the calling mod.
     ///

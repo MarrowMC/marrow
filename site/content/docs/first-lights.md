@@ -107,4 +107,4 @@ test "the lamp draws one orb" {
 - Blocks further than about 32 blocks from the camera cast no shadow, and a changed block shows in the shadows within 16 frames.
 
 > [!NOTE] Which call for what
-> `Gpu.light_draw` lights the vanilla world. `Gpu.light_emit` is smaller: up to 16 point lights that light only the meshes mods draw with `Gpu.mesh_draw_instanced`.
+> `Gpu.light_draw` lights the vanilla world and takes world-space `f64` positions (the runtime subtracts the camera). `Gpu.light_emit` is smaller: up to 16 point lights that light only the meshes mods draw with `Gpu.mesh_draw_instanced`, and expects camera-relative `f32` positions (subtract `Gpu.camera_pose()` in `f64` before calling `particle.DynamicLight.pack_std140`).

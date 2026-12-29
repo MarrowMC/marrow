@@ -318,7 +318,9 @@ pub fn RibbonTrail.build_mesh(
 /// Dynamic point light (no chunk-lightmap rebuilds; packed as 32-byte `std140`).
 @derive(Copy, Eq)
 pub struct DynamicLight {
-    /// World-space position.
+    /// Light position in blocks, serialized verbatim by `DynamicLight.pack_std140`.
+    /// Pass camera-relative coordinates (subtract `marrow.Gpu.camera_pose()` in `f64` before
+    /// converting to `f32`) when submitting to `marrow.Gpu.light_emit`.
     pub pos: math.V3,
     /// Attenuation radius in blocks.
     pub radius: f32,
@@ -329,6 +331,13 @@ pub struct DynamicLight {
 }
 
 /// Packs `l` as 32-byte `std140` (`vec4(pos, radius), vec4(color, intensity)`).
+///
+/// Serializes `l.pos` XYZ verbatim (replacing non-finite floats with `0.0`) without taking or
+/// subtracting a camera position. Unlike `marrow.Gpu.light_draw` (which accepts world-space `f64`
+/// positions and subtracts the camera in the runtime), `marrow.Gpu.light_emit` uploads these bytes
+/// straight to the camera-relative lights UBO, so subtract `let cam = marrow.Gpu.camera_pose()` in
+/// `f64` before narrowing to `f32`:
+/// `math.v3((wx - cam.x).to_f32(), (wy - cam.y).to_f32(), (wz - cam.z).to_f32())`.
 @budget(max_heap_allocs: 0)
 pub fn DynamicLight.pack_std140(l: DynamicLight, mut out: [u8], off: u64) -> bool {
     if off > out.len() || out.len() - off < DYNAMIC_LIGHT_STD140_BYTES { return false }
@@ -346,7 +355,9 @@ pub fn DynamicLight.pack_std140(l: DynamicLight, mut out: [u8], off: u64) -> boo
 /// Depth-projected world decal descriptor (scorch marks, magic circles, AoE telegraphs; 64-byte `std140`).
 @derive(Copy, Eq)
 pub struct DecalDesc {
-    /// World-space box center.
+    /// Box center in blocks, serialized verbatim by `DecalDesc.pack_std140`.
+    /// Pass camera-relative coordinates (subtract `marrow.Gpu.camera_pose()` in `f64` before
+    /// converting to `f32`) when submitting to `marrow.Gpu.decal_draw`.
     pub center: math.V3,
     /// Yaw rotation around `+Y` in radians.
     pub yaw_rad: f32,
@@ -361,6 +372,12 @@ pub struct DecalDesc {
 }
 
 /// Packs `d` as 64-byte `std140` (`4 x vec4`).
+///
+/// Serializes `d.center` XYZ verbatim (replacing non-finite floats with `0.0`) without taking or
+/// subtracting a camera position. `marrow.Gpu.decal_draw` builds camera-relative quad vertices
+/// directly from those bytes, so subtract `let cam = marrow.Gpu.camera_pose()` in `f64` before
+/// narrowing to `f32`:
+/// `math.v3((wx - cam.x).to_f32(), (wy - cam.y).to_f32(), (wz - cam.z).to_f32())`.
 @budget(max_heap_allocs: 0)
 pub fn DecalDesc.pack_std140(d: DecalDesc, mut out: [u8], off: u64) -> bool {
     if off > out.len() || out.len() - off < DECAL_STD140_BYTES { return false }
