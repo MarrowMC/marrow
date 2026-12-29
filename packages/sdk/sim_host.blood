@@ -7767,9 +7767,55 @@ pub fn sim_set_entity_item(
     })
 }
 
+// Maps a `LivingEntity` equipment selector (`0..=5`) onto the canonical `SimPlayer.inv` index
+// (`selected_slot` for main hand, `40` for offhand, `36..=39` for feet/legs/chest/head), matching
+// `Mc264Attributes.slotForCode` and vanilla `Player.getItemBySlot` / `setItemSlot`.
+@budget(max_heap_allocs: 0)
+priv fn sim_player_equip_inv_slot(st: SimState, pi: u64, hand: u8) -> Option<u64> {
+    let si: u64 = if hand == ENTITY_HAND_MAIN {
+        let sel: u64 = st.players[pi].selected_slot.to_u64()
+        if sel >= 9u64 {
+            return .None
+        }
+        sel
+    } else if hand == ENTITY_HAND_OFF {
+        PLAYER_INV_SLOT_OFFHAND.to_u64()
+    } else if hand == ENTITY_ARMOR_FEET {
+        36u64
+    } else if hand == ENTITY_ARMOR_LEGS {
+        37u64
+    } else if hand == ENTITY_ARMOR_CHEST {
+        38u64
+    } else if hand == ENTITY_ARMOR_HEAD {
+        39u64
+    } else {
+        return .None
+    }
+    if si < st.players[pi].inv.len() { .Some(si) } else { .None }
+}
+
 priv fn sim_set_entity_item_locked(mut st: SimState, bits: u64, hand: u8, clean: StackHandle, clear_details: bool) {
     if bits == 0u64 || hand >= ENTITY_ITEM_SLOT_COUNT {
         return
+    }
+    if find_player_idx_by_entity(st, bits) is .Some(pi) {
+        if sim_player_equip_inv_slot(st, pi, hand) is .Some(si) {
+            let pid: u32 = st.players[pi].id
+            let prev: StackHandle = st.players[pi].inv[si]
+            sim_drop_stale_item_details_locked(mut st, pid, si.to_u16(), prev, clean)
+            st.players[pi].inv[si] = clean
+            if st.entity_extras.contains(bits) {
+                let ex: SimEntityExtras = sim_take_or_empty_entity_extras(mut st, bits)
+                ex.items[hand.to_u64()] = stack_handle_empty()
+                if clear_details {
+                    ex.details[hand.to_u64()] = .None
+                }
+                if !sim_entity_extras_is_empty(ex) {
+                    st.entity_extras.insert(bits, move ex)
+                }
+            }
+            return
+        }
     }
     let ex: SimEntityExtras = sim_take_or_empty_entity_extras(mut st, bits)
     ex.items[hand.to_u64()] = clean
@@ -7911,6 +7957,11 @@ pub fn sim_entity_item_locked(st: SimState, entity: ai.EntityId, hand: u8) -> St
     let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
     if resolved.bits == 0u64 || hand >= ENTITY_ITEM_SLOT_COUNT || ai.EntityWorld.index_of(st.entities, resolved) is .None {
         return stack_handle_empty()
+    }
+    if find_player_idx_by_entity(st, resolved.bits) is .Some(pi) {
+        if sim_player_equip_inv_slot(st, pi, hand) is .Some(si) {
+            return st.players[pi].inv[si]
+        }
     }
     let .Some(ex) = st.entity_extras.get_view(resolved.bits) else {
         return stack_handle_empty()

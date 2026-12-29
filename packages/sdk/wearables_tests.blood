@@ -659,3 +659,49 @@ test "issue_2175_entity_attachments_update_transforms_codec_and_simhost" {
         assert sim_entity_attachments_for_slot(s, 2u32, eid).len() == 1u64
     }
 }
+
+test "issue_2444_sim_player_offhand_and_equip_share_inventory_slot" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let p: ai.EntityId = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let emerald_h: u64 = std.hash.xxh64("minecraft:emerald", 0u64)
+    let gold_h: u64 = std.hash.xxh64("minecraft:gold_ingot", 0u64)
+    let helm_h: u64 = std.hash.xxh64("minecraft:iron_helmet", 0u64)
+
+    provide { SimHost(s) } {
+        // Equipping offhand via entity_equip_set occupies player inventory slot 40 immediately.
+        assert WorldWrite.entity_equip_set(p, ENTITY_HAND_OFF, emerald_h, 5u32, 2u32)
+        let off_e: StackHandle = WorldRead.entity_item(p, ENTITY_HAND_OFF)
+        let off_i: StackHandle = WorldRead.player_slot_get(7u32, PLAYER_INV_SLOT_OFFHAND)
+        assert off_e.key.bits == emerald_h && off_e.amount == 2i64 && off_e.aux_val == 5u64
+        assert off_i == off_e
+
+        // Inserting a different item into slot 40 moves 0; both views keep the emerald.
+        assert WorldWrite.player_inventory_transfer(7u32, PLAYER_INV_SLOT_OFFHAND, gold_h, 0u32, 1i64, 0u16, false).moved == 0i64
+        sim_advance_tick(s)
+        assert WorldRead.player_slot_get(7u32, PLAYER_INV_SLOT_OFFHAND) == off_e
+        assert WorldRead.entity_item(p, ENTITY_HAND_OFF) == off_e
+        assert WorldRead.entity_item(player_entity(7u32), ENTITY_HAND_OFF) == off_e
+
+        // Merging and extracting via player_inventory_transfer are visible through entity_item.
+        assert WorldWrite.player_inventory_transfer(7u32, PLAYER_INV_SLOT_OFFHAND, emerald_h, 5u32, 3i64, 0u16, false).moved == 3i64
+        assert WorldRead.entity_item(p, ENTITY_HAND_OFF).amount == 5i64
+        assert WorldWrite.player_inventory_transfer(7u32, PLAYER_INV_SLOT_OFFHAND, emerald_h, 5u32, -5i64, 0u16, false).moved == -5i64
+        assert stack_handle_is_empty(WorldRead.entity_item(p, ENTITY_HAND_OFF))
+        assert stack_handle_is_empty(WorldRead.player_slot_get(7u32, PLAYER_INV_SLOT_OFFHAND))
+
+        // Writing slot 40 via set_player_slot is visible through entity_item and cleared by entity_equip_set.
+        let gold: StackHandle = StackHandle { key: resource.key_from_bits(gold_h), amount: 4i64, aux_val: 0u64 }
+        assert WorldWrite.set_player_slot(7u32, PLAYER_INV_SLOT_OFFHAND, gold)
+        assert WorldRead.entity_item(p, ENTITY_HAND_OFF) == gold
+        assert WorldWrite.entity_equip_set(player_entity(7u32), ENTITY_HAND_OFF, 0u64, 0u32, 0u32)
+        assert stack_handle_is_empty(WorldRead.player_slot_get(7u32, PLAYER_INV_SLOT_OFFHAND))
+        assert stack_handle_is_empty(WorldRead.entity_item(p, ENTITY_HAND_OFF))
+
+        // Main hand (selected slot) and armor slots (36..=39) also share SimPlayer.inv.
+        assert WorldWrite.entity_equip_set(p, ENTITY_ARMOR_HEAD, helm_h, 0u32, 1u32)
+        assert WorldRead.player_slot_get(7u32, 39u16).key.bits == helm_h
+        assert WorldWrite.entity_equip_set(p, ENTITY_HAND_MAIN, gold_h, 0u32, 1u32)
+        assert WorldRead.player_slot_get(7u32, 0u16).key.bits == gold_h
+    }
+}

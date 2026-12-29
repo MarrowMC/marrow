@@ -112,11 +112,11 @@ test "issue_451_sim_host_resolves_player_entity_without_slot_collision" {
     sim_set_entity_flags(s, p1_back, ENTITY_FLAG_SNEAKING)
     sim_set_entity_uuid(s, player_entity(1u32), .Some((0xAAu64, 0xBBu64)))
     sim_set_entity_custom_name(s, p1_back, .Some("Alex"))
+    sim_set_player_selected_slot(s, player_entity(1u32).bits, 3u32)
     sim_set_entity_item(s, player_entity(1u32), ENTITY_HAND_MAIN, horn)
     sim_set_entity_item_details(s, p1_back, ENTITY_HAND_MAIN, .Some(det))
     sim_set_entity_item(s, player_entity(1u32), ENTITY_ARMOR_HEAD, horn)
     sim_set_entity_item_details(s, p1_back, ENTITY_ARMOR_HEAD, .Some(det))
-    sim_set_player_selected_slot(s, player_entity(1u32).bits, 3u32)
 
     let name_buf: [u8; 16] = [0u8; 16]
     assert pe451_sim_lookup_zero_alloc(s, 1u32, mut name_buf)
