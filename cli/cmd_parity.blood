@@ -102,19 +102,23 @@ priv fn parity_is_valid_mod_name(name: str) -> bool {
     true
 }
 
+priv fn parity_decode_png_bytes(path: str, raw: [u8]) -> Result<image.RgbaImage, str> {
+    try {
+        .Ok(image.decode_png_rgba8(raw)?)
+    } catch {
+        std.Malformed { .. } => {
+            let reason: str = image.decode_png_reason(raw)
+            .Err("invalid PNG ${path}: ${reason}")
+        },
+    }
+}
+
 priv fn parity_decode_png_file(path: str) -> Result<image.RgbaImage, str> needs { std.sys.Fs } {
     let raw: Vec<u8> = match fs_read_bytes(path) {
         .Some(v) => move v,
         .None => return .Err("cannot read ${path}"),
     }
-    try {
-        .Ok(image.decode_png_rgba8(raw.view_of())?)
-    } catch {
-        std.Malformed { .. } => {
-            let reason: str = image.decode_png_reason(raw.view_of())
-            .Err("invalid PNG ${path}: ${reason}")
-        },
-    }
+    parity_decode_png_bytes(path, raw.view_of())
 }
 
 priv fn parity_write_diff_png(path: str, width: u32, height: u32, diff_px: [u8]) -> Result<(), str> needs { std.sys.Fs } {
@@ -1881,12 +1885,20 @@ pub fn run_snapshot(
             let dst: str = pjoin(golden_dir, rel)
             match fs_read_bytes(src) {
                 .Some(data) => {
-                    if fs_write_bytes(dst, data.view_of()) {
-                        updated += 1u64
-                        files.push(snapshot_simple_outcome(rel, "updated", ""))
-                    } else {
-                        failed += 1u64
-                        files.push(snapshot_simple_outcome(rel, "failed", "failed to write ${dst}"))
+                    match parity_decode_png_bytes(src, data.view_of()) {
+                        .Err(msg) => {
+                            failed += 1u64
+                            files.push(snapshot_simple_outcome(rel, "failed", msg))
+                        },
+                        .Ok(_) => {
+                            if fs_write_bytes(dst, data.view_of()) {
+                                updated += 1u64
+                                files.push(snapshot_simple_outcome(rel, "updated", ""))
+                            } else {
+                                failed += 1u64
+                                files.push(snapshot_simple_outcome(rel, "failed", "failed to write ${dst}"))
+                            }
+                        },
                     }
                 },
                 .None => {
@@ -3520,5 +3532,75 @@ test "cli_snapshot_rejects_linked_nested_diff_components" {
             .Some(cur) => assert std.bytes.eq(cur.view_of(), orig_sentinel.view_of()),
             .None => assert false,
         }
+    }
+}
+
+test "issue_2608_snapshot_update_rejects_invalid_png_and_preserves_golden" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide { std.sys.MemFs, InstallCaptureStdio(out_cap, err_cap) } {
+        let act_dir: str = "snap2608/actual"
+        let gold_dir: str = "snap2608/golden"
+        let px_a: [u8; 16] = [
+            255u8, 0u8, 0u8, 255u8,   0u8, 255u8, 0u8, 255u8,
+            0u8, 0u8, 255u8, 255u8,   255u8, 255u8, 0u8, 255u8,
+        ]
+        let px_b: [u8; 16] = [
+            10u8, 20u8, 30u8, 255u8,  40u8, 50u8, 60u8, 255u8,
+            70u8, 80u8, 90u8, 255u8,  100u8, 110u8, 120u8, 255u8,
+        ]
+        let valid_a: Vec<u8> = image.encode_png_rgba8(2u32, 2u32, px_a, false)
+        let valid_b: Vec<u8> = image.encode_png_rgba8(2u32, 2u32, px_b, false)
+        assert valid_a.len() > 8u64
+
+        // Seed initial valid goldens via --update.
+        assert fs_write_bytes("${act_dir}/keep.png", valid_a.view_of())
+        assert fs_write_bytes("${act_dir}/good.png", valid_a.view_of())
+        assert cmd_snapshot(["snapshot", "--actual", act_dir.clone(), "--golden", gold_dir.clone(), "--update", "--json"]) == 0u8
+        let j_init: str = install_capture_take(out_cap)
+        assert_valid_json_str(j_init.trim())
+        assert j_init.contains("\"ok\":true") && j_init.contains("\"updated\":2")
+
+        // Replace `keep.png` with an 8-byte truncated PNG signature, add a non-PNG `bad.png`
+        // (with no prior golden), and update `good.png` to a new valid PNG.
+        assert fs_write_bytes("${act_dir}/keep.png", valid_a.view_of()[0u64..8u64])
+        let junk: [u8] = "notapng!"
+        assert fs_write_bytes("${act_dir}/bad.png", junk)
+        assert fs_write_bytes("${act_dir}/good.png", valid_b.view_of())
+
+        let rc_upd: u8 = cmd_snapshot(["snapshot", "--actual", act_dir.clone(), "--golden", gold_dir.clone(), "--update", "--json"])
+        assert rc_upd == 1u8
+        let j_upd: str = install_capture_take(out_cap)
+        assert_valid_json_str(j_upd.trim())
+        assert j_upd.contains("\"ok\":false")
+        assert j_upd.contains("\"updated\":1")
+        assert j_upd.contains("\"failed\":2")
+        assert j_upd.contains("invalid PNG")
+        assert j_upd.contains("keep.png")
+        assert j_upd.contains("bad.png")
+
+        // `keep.png` golden is byte-identical to the prior valid image; `bad.png` was never created;
+        // `good.png` was updated to `valid_b`.
+        match fs_read_bytes("${gold_dir}/keep.png") {
+            .Some(cur) => assert std.bytes.eq(cur.view_of(), valid_a.view_of()),
+            .None => assert false,
+        }
+        assert !fs_exists("${gold_dir}/bad.png")
+        match fs_read_bytes("${gold_dir}/good.png") {
+            .Some(cur) => assert std.bytes.eq(cur.view_of(), valid_b.view_of()),
+            .None => assert false,
+        }
+
+        // Restoring the valid `keep.png` capture passes a normal comparison with exit 0.
+        assert fs_write_bytes("${act_dir}/keep.png", valid_a.view_of())
+        assert cmd_snapshot(["snapshot", "--actual", act_dir.clone(), "--golden", gold_dir.clone(), "--json"]) == 0u8
+        let j_cmp: str = install_capture_take(out_cap)
+        assert_valid_json_str(j_cmp.trim())
+        assert j_cmp.contains("\"ok\":true") && j_cmp.contains("\"passed\":2") && j_cmp.contains("\"failed\":0")
     }
 }
