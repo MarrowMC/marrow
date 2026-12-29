@@ -7,6 +7,9 @@ namespace particle
 /// Maximum control stops in a `FloatCurve` or `ColorGradient`.
 pub const MAX_CURVE_STOPS: u64 = 8u64
 
+/// Serialized byte size of one packed `RibbonVertex` (`pos: f32x3, uv: f32x2, color: rgba8`).
+pub const RIBBON_VERTEX_BYTES: u64 = 24u64
+
 /// Serialized `std140` byte size of a `DynamicLight` (`2 x vec4`).
 pub const DYNAMIC_LIGHT_STD140_BYTES: u64 = 32u64
 
@@ -158,6 +161,33 @@ pub struct RibbonVertex {
     pub uv: [f32; 2],
     /// Packed `0xAABBGGRR` vertex color.
     pub color_rgba8: u32,
+}
+
+/// Packs `v` as a 24-byte little-endian VFX vertex (`pos: f32x3 @ 0`, `uv: f32x2 @ 12`,
+/// `color_rgba8: u32 @ 20` as `0xAABBGGRR`, bytes `[r, g, b, a]`) into `out[off..off + 24]`.
+///
+/// Overwrites all 24 bytes so dirty scratch buffers can be reused. Returns `false` without
+/// mutating `out` if any position or UV component is non-finite or `off` is out of bounds.
+/// `RibbonTrail.build_mesh` emits world-space positions; subtract the camera position before
+/// submitting packed vertices to `marrow.Gpu.vfx_draw`.
+@budget(max_heap_allocs: 0)
+pub fn RibbonVertex.pack(v: RibbonVertex, mut out: [u8], off: u64) -> bool {
+    if !std.f32.is_finite(v.pos[0u64])
+        || !std.f32.is_finite(v.pos[1u64])
+        || !std.f32.is_finite(v.pos[2u64])
+        || !std.f32.is_finite(v.uv[0u64])
+        || !std.f32.is_finite(v.uv[1u64])
+    {
+        return false
+    }
+    if off > out.len() || out.len() - off < RIBBON_VERTEX_BYTES { return false }
+    vfx_put_u32(mut out, off, v.pos[0u64].to_bits())
+    vfx_put_u32(mut out, off + 4u64, v.pos[1u64].to_bits())
+    vfx_put_u32(mut out, off + 8u64, v.pos[2u64].to_bits())
+    vfx_put_u32(mut out, off + 12u64, v.uv[0u64].to_bits())
+    vfx_put_u32(mut out, off + 16u64, v.uv[1u64].to_bits())
+    vfx_put_u32(mut out, off + 20u64, v.color_rgba8)
+    true
 }
 
 /// Fixed-capacity ring buffer for sword slashes, projectile trails, and lightning ribbons.

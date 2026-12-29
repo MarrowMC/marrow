@@ -4116,6 +4116,7 @@ pub shareable service Gpu {
     /// Validates and registers a custom SPIR-V 24-byte VFX material (returns handle `>= 16`, or `0`).
     fn material_create(_desc_16b: [u8], _vert_spv: [u8], _frag_spv: [u8]) -> u32
     /// Queues a camera-relative 24-byte `RibbonVertex` indexed draw (ribbons, trails, slashes, shockwaves, custom VFX).
+    /// Pack caller-owned buffers without allocating using `VfxVertex` and `VfxWriter` (or `particle.RibbonVertex.pack`).
     /// Shares the frame's `GPU_MAX_VFX_DRAWS` (256) VFX draw queue with `line_draw`, `beam_draw`,
     /// and `particles_draw` (returning `false` once full). Because `vfx_draw` claims slots
     /// immediately during the hook while beams and particles fold at frame flush, filling all 256

@@ -62,3 +62,47 @@ test "vfx std140 packers and retained motion eval" {
     assert vfx_approx(s.uv_offset[0u64], 0.125f32, 1.0e-4f32)
     assert vfx_approx(s.pulse, 1.25f32, 1.0e-4f32)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn vfx_check_ribbon_vertex_pack() {
+    // Matches the 24-byte golden vector in packages/sdk/gpu_vfx_tests.blood (marrow.VfxVertex).
+    let expected: [u8; 24] = [
+        0x00u8, 0x00u8, 0xC0u8, 0x3Fu8, // x = 1.5f32
+        0x00u8, 0x00u8, 0x10u8, 0xC0u8, // y = -2.25f32
+        0x00u8, 0x00u8, 0x00u8, 0x00u8, // z = 0.0f32
+        0x00u8, 0x00u8, 0x80u8, 0x3Eu8, // u = 0.25f32
+        0x00u8, 0x00u8, 0x40u8, 0x3Fu8, // v = 0.75f32
+        0x12u8, 0x34u8, 0x56u8, 0x78u8, // color_rgba8 = 0x78563412 (0xAABBGGRR)
+    ]
+    let rv: RibbonVertex = RibbonVertex {
+        pos: [1.5f32, -2.25f32, 0.0f32],
+        uv: [0.25f32, 0.75f32],
+        color_rgba8: 0x7856_3412u32,
+    }
+    let buf: [u8; 28] = [0xA5u8; 28]
+    assert RIBBON_VERTEX_BYTES == 24u64
+    assert rv.pack(mut buf, 2u64)
+    assert buf[0u64] == 0xA5u8 && buf[1u64] == 0xA5u8
+    assert buf[26u64] == 0xA5u8 && buf[27u64] == 0xA5u8
+    for i in 0u64..24u64 { assert buf[2u64 + i] == expected[i] }
+
+    // Dirty buffer overwrite with zeroed UVs and position.
+    let zv: RibbonVertex = RibbonVertex { pos: [0.0f32, 0.0f32, 0.0f32], uv: [0.0f32, 0.0f32], color_rgba8: 0u32 }
+    assert zv.pack(mut buf, 2u64)
+    for i in 0u64..24u64 { assert buf[2u64 + i] == 0u8 }
+
+    // Reject OOB, u64 overflow, and non-finite floats without mutating the buffer.
+    let guard: [u8; 24] = [0x5Au8; 24]
+    assert !rv.pack(mut guard, 1u64)
+    assert !rv.pack(mut guard, 24u64)
+    assert !rv.pack(mut guard, std.u64.MAX)
+    let nan: f32 = std.f32.from_bits(0x7FC0_0000u32)
+    let inf: f32 = std.f32.from_bits(0x7F80_0000u32)
+    assert !RibbonVertex.pack(RibbonVertex { pos: [nan, 0.0f32, 0.0f32], uv: [0.0f32, 0.0f32], color_rgba8: 0u32 }, mut guard, 0u64)
+    assert !RibbonVertex.pack(RibbonVertex { pos: [0.0f32, 0.0f32, 0.0f32], uv: [0.0f32, inf], color_rgba8: 0u32 }, mut guard, 0u64)
+    for i in 0u64..24u64 { assert guard[i] == 0x5Au8 }
+}
+
+test "ribbon vertex pack matches 24-byte layout and rejects invalid input" {
+    vfx_check_ribbon_vertex_pack()
+}

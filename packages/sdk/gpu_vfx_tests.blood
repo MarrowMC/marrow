@@ -639,3 +639,183 @@ test "issue_2112_post_pass_lru_eviction_shared_owner_and_queued_protection" {
     let (wwrap, _) = SimGpuVfxState.push_post_pass_ex_cached(mut wr, 1u32, 0i32, 0u8, false, spv.view_of(), [], 0u8, gpu_bindings_empty())
     assert wmax == 0x0FFF_FFFFu32 && wwrap == 18u32
 }
+
+@budget(max_heap_allocs: 0)
+priv fn gv_2344_write_two_quads_zero_alloc(mut verts: [u8], mut idxs: [u32]) -> VfxWriter {
+    let w: VfxWriter = VfxWriter.new()
+    assert VfxWriter.is_empty(w)
+    let ok0: bool = VfxWriter.push_quad(
+        mut w, mut verts, mut idxs,
+        VfxVertex.rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0x1122_3344u32),
+        VfxVertex.rgba(1.0f32, 0.0f32, 0.0f32, 0.5f32, 0.0f32, 0x2233_4455u32),
+        VfxVertex.rgba(1.0f32, 1.0f32, 0.0f32, 0.5f32, 1.0f32, 0x3344_5566u32),
+        VfxVertex.rgba(0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 0x4455_6677u32),
+    )
+    assert ok0
+    let ok1: bool = VfxWriter.push_quad(
+        mut w, mut verts, mut idxs,
+        VfxVertex.rgba(1.0f32, 0.0f32, -0.5f32, 0.25f32, 0.125f32, 0xAA11_22FFu32),
+        VfxVertex.rgba(2.0f32, 0.0f32, -0.5f32, 0.75f32, 0.125f32, 0xBB22_33EEu32),
+        VfxVertex.rgba(2.0f32, 1.5f32, -0.5f32, 0.75f32, 0.875f32, 0xCC33_44DDu32),
+        VfxVertex.new(1.0f32, 1.5f32, -0.5f32, 0.25f32, 0.875f32, 0xCC55_44DDu32),
+    )
+    assert ok1
+    w
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gv_2344_exercise_zero_alloc() {
+    // 1. Exact 24-byte layout parity with particle.RibbonVertex (RGBA8_UNORM = [r, g, b, a]).
+    //    Matches the golden vector in packages/engine/particle/vfx_tests.blood.
+    let expected: [u8; 24] = [
+        0x00u8, 0x00u8, 0xC0u8, 0x3Fu8, // x = 1.5f32
+        0x00u8, 0x00u8, 0x10u8, 0xC0u8, // y = -2.25f32
+        0x00u8, 0x00u8, 0x00u8, 0x00u8, // z = 0.0f32
+        0x00u8, 0x00u8, 0x80u8, 0x3Eu8, // u = 0.25f32
+        0x00u8, 0x00u8, 0x40u8, 0x3Fu8, // v = 0.75f32
+        0x12u8, 0x34u8, 0x56u8, 0x78u8, // rgba = 0x12345678 -> rgba_le = 0x78563412
+    ]
+    let one: [u8; 28] = [0xA5u8; 28]
+    let gv: VfxVertex = VfxVertex.rgba(1.5f32, -2.25f32, 0.0f32, 0.25f32, 0.75f32, 0x1234_5678u32)
+    assert gv == VfxVertex.new(1.5f32, -2.25f32, 0.0f32, 0.25f32, 0.75f32, 0x7856_3412u32)
+    assert VfxVertex.pack_into(gv, mut one, 2u64)
+    assert one[0u64] == 0xA5u8 && one[1u64] == 0xA5u8
+    assert one[26u64] == 0xA5u8 && one[27u64] == 0xA5u8
+    for i in 0u64..24u64 { assert one[2u64 + i] == expected[i] }
+
+    // 2. Dirty non-zero scratch buffer reuse: zeroed vertex overwrites all 24 B including UVs (12..20).
+    let dirty_v: [u8; 192] = [0xDEu8; 192]
+    let dirty_i: [u32; 12] = [0xDEAD_BEEFu32; 12]
+    let w: VfxWriter = gv_2344_write_two_quads_zero_alloc(mut dirty_v, mut dirty_i)
+    assert !VfxWriter.is_empty(w)
+    assert VfxWriter.vertex_count(w) == 8u64
+    assert VfxWriter.vertex_byte_len(w) == 192u64
+    assert VfxWriter.vertex_byte_len(w) == 2u64 * GPU_VFX_QUAD_BYTES
+    assert VfxWriter.index_count(w) == 12u64
+
+    // First vertex has (0,0,0) and UV (0,0): every byte 0..20 must be 0x00, not 0xDE.
+    for i in 0u64..20u64 { assert dirty_v[i] == 0x00u8 }
+    assert dirty_v[20u64] == 0x11u8 && dirty_v[21u64] == 0x22u8
+    assert dirty_v[22u64] == 0x33u8 && dirty_v[23u64] == 0x44u8
+    // Last vertex (index 7, offset 168) used VfxVertex.new with 0xCC5544DD -> [DD, 44, 55, CC].
+    assert wire.get_f32_le(dirty_v, 168u64 + 12u64) == 0.25f32
+    assert wire.get_f32_le(dirty_v, 168u64 + 16u64) == 0.875f32
+    assert dirty_v[168u64 + 20u64] == 0xDDu8 && dirty_v[168u64 + 21u64] == 0x44u8
+    assert dirty_v[168u64 + 22u64] == 0x55u8 && dirty_v[168u64 + 23u64] == 0xCCu8
+    // Quad 0 references 0..3; quad 1 references 4..7.
+    let want_i: [u32; 12] = [0u32, 1u32, 2u32, 0u32, 2u32, 3u32, 4u32, 5u32, 6u32, 4u32, 6u32, 7u32]
+    for i in 0u64..12u64 { assert dirty_i[i] == want_i[i] }
+
+    // Clear and reuse the textured scratch buffer with a zero-UV triangle: all 72 bytes overwritten.
+    VfxWriter.clear(mut w)
+    assert VfxWriter.is_empty(w)
+    assert VfxWriter.vertex_count(w) == 0u64 && VfxWriter.vertex_byte_len(w) == 0u64 && VfxWriter.index_count(w) == 0u64
+    let zv: VfxVertex = VfxVertex.new(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0u32)
+    assert VfxWriter.push_tri(mut w, mut dirty_v, mut dirty_i, zv, zv, zv)
+    assert VfxWriter.vertex_byte_len(w) == GPU_VFX_TRI_BYTES && VfxWriter.index_count(w) == 3u64
+    for i in 0u64..GPU_VFX_TRI_BYTES { assert dirty_v[i] == 0u8 }
+    assert dirty_i[0u64] == 0u32 && dirty_i[1u64] == 1u32 && dirty_i[2u64] == 2u32
+
+    // Shared-vertex push_vertex + push_tri_indices.
+    assert VfxWriter.push_vertex(mut w, mut dirty_v, gv)
+    assert VfxWriter.vertex_count(w) == 4u64
+    assert VfxWriter.push_tri_indices(mut w, mut dirty_i, 0u32, 2u32, 3u32)
+    assert VfxWriter.index_count(w) == 6u64
+    assert dirty_i[3u64] == 0u32 && dirty_i[4u64] == 2u32 && dirty_i[5u64] == 3u32
+
+    // 3. Rejection with zero partial mutation: NaN, +Inf, -Inf, OOB indices, short buffers, overflow.
+    let nan: f32 = std.f32.from_bits(0x7FC0_0000u32)
+    let pinf: f32 = std.f32.from_bits(0x7F80_0000u32)
+    let ninf: f32 = std.f32.from_bits(0xFF80_0000u32)
+    let bad_verts: [VfxVertex; 5] = [
+        VfxVertex.new(nan, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0u32),
+        VfxVertex.new(0.0f32, pinf, 0.0f32, 0.0f32, 0.0f32, 0u32),
+        VfxVertex.new(0.0f32, 0.0f32, ninf, 0.0f32, 0.0f32, 0u32),
+        VfxVertex.new(0.0f32, 0.0f32, 0.0f32, nan, 0.0f32, 0u32),
+        VfxVertex.new(0.0f32, 0.0f32, 0.0f32, 0.0f32, pinf, 0u32),
+    ]
+    let guard_v: [u8; 100] = [0x5Au8; 100]
+    let guard_i: [u32; 8] = [0xCAFE_BABEu32; 8]
+    let gw: VfxWriter = VfxWriter.new()
+    for bi in 0u64..5u64 {
+        let bv: VfxVertex = bad_verts[bi]
+        assert !VfxVertex.is_finite(bv)
+        assert !VfxVertex.pack_into(bv, mut guard_v, 0u64)
+        assert !VfxWriter.push_vertex(mut gw, mut guard_v, bv)
+        // Put the bad vertex last so any eager write of earlier corners would corrupt guard_v.
+        assert !VfxWriter.push_tri(mut gw, mut guard_v, mut guard_i, gv, gv, bv)
+        assert !VfxWriter.push_quad(mut gw, mut guard_v, mut guard_i, gv, gv, gv, bv)
+    }
+    // Offset bounds and u64 overflow on pack_into.
+    assert !VfxVertex.pack_into(gv, mut guard_v, 77u64)
+    assert !VfxVertex.pack_into(gv, mut guard_v, 100u64)
+    assert !VfxVertex.pack_into(gv, mut guard_v, std.u64.MAX)
+    assert !VfxVertex.pack_into(gv, mut guard_v, std.u64.MAX - 20u64)
+
+    // Capacity one byte / one index short for vertex, tri, and quad.
+    assert !VfxWriter.push_vertex(mut gw, mut guard_v[0u64..23u64], gv)
+    assert !VfxWriter.push_tri(mut gw, mut guard_v[0u64..71u64], mut guard_i, gv, gv, gv)
+    assert !VfxWriter.push_tri(mut gw, mut guard_v, mut guard_i[0u64..2u64], gv, gv, gv)
+    assert !VfxWriter.push_quad(mut gw, mut guard_v[0u64..95u64], mut guard_i, gv, gv, gv, gv)
+    assert !VfxWriter.push_quad(mut gw, mut guard_v, mut guard_i[0u64..5u64], gv, gv, gv, gv)
+    assert !VfxWriter.push_tri_indices(mut gw, mut guard_i, 0u32, 0u32, 0u32)
+    assert VfxWriter.is_empty(gw)
+    for i in 0u64..100u64 { assert guard_v[i] == 0x5Au8 }
+    for i in 0u64..8u64 { assert guard_i[i] == 0xCAFE_BABEu32 }
+
+    // Out-of-range index and short index slice after writing 3 vertices.
+    assert VfxWriter.push_tri(mut gw, mut guard_v, mut guard_i, gv, gv, gv)
+    assert !VfxWriter.push_tri_indices(mut gw, mut guard_i, 0u32, 1u32, 3u32)
+    assert !VfxWriter.push_tri_indices(mut gw, mut guard_i[0u64..5u64], 0u32, 1u32, 2u32)
+    assert VfxWriter.vertex_count(gw) == 3u64 && VfxWriter.index_count(gw) == 3u64
+    for i in 3u64..8u64 { assert guard_i[i] == 0xCAFE_BABEu32 }
+
+    // Cursor u32 / wire-limit overflow guards (even with synthetic near-MAX cursors).
+    let ov_v: VfxWriter = VfxWriter { vert_count: std.u32.MAX - 1u32, index_count: 0u32 }
+    assert !VfxWriter.push_vertex(mut ov_v, mut guard_v, gv)
+    assert !VfxWriter.push_tri(mut ov_v, mut guard_v, mut guard_i, gv, gv, gv)
+    assert !VfxWriter.push_quad(mut ov_v, mut guard_v, mut guard_i, gv, gv, gv, gv)
+    assert ov_v.vert_count == std.u32.MAX - 1u32 && ov_v.index_count == 0u32
+
+    let ov_wire: VfxWriter = VfxWriter { vert_count: GPU_VFX_MAX_WIRE_VERTS - 2u32, index_count: 0u32 }
+    assert !VfxWriter.push_tri(mut ov_wire, mut guard_v, mut guard_i, gv, gv, gv)
+    assert !VfxWriter.push_quad(mut ov_wire, mut guard_v, mut guard_i, gv, gv, gv, gv)
+    assert ov_wire.vert_count == GPU_VFX_MAX_WIRE_VERTS - 2u32
+
+    let ov_i: VfxWriter = VfxWriter { vert_count: 3u32, index_count: std.u32.MAX - 2u32 }
+    assert !VfxWriter.push_tri_indices(mut ov_i, mut guard_i, 0u32, 1u32, 2u32)
+    assert !VfxWriter.push_tri(mut ov_i, mut guard_v, mut guard_i, gv, gv, gv)
+    assert !VfxWriter.push_quad(mut ov_i, mut guard_v, mut guard_i, gv, gv, gv, gv)
+    assert ov_i.vert_count == 3u32 && ov_i.index_count == std.u32.MAX - 2u32
+}
+
+test "issue_2344_vfx_vertex_writer_zero_alloc_and_simhost_roundtrip" {
+    gv_2344_exercise_zero_alloc()
+
+    // Oversized dirty scratch buffers, explicit slice submission through SimHost Gpu.vfx_draw.
+    let verts: [u8; 256] = [0xCCu8; 256]
+    let idxs: [u32; 16] = [0xFFFF_FFFFu32; 16]
+    let w: VfxWriter = gv_2344_write_two_quads_zero_alloc(mut verts, mut idxs)
+    let vb: [u8] = verts[0u64..VfxWriter.vertex_byte_len(w)]
+    let ib: [u32] = idxs[0u64..VfxWriter.index_count(w)]
+    assert vb.len() == 192u64 && ib.len() == 12u64
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        assert Gpu.vfx_draw(GPU_MAT_VFX_ALPHA, 0u32, vb, ib)
+    }
+    let ok: bool = std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        if st.vfx.vfx_draws.len() != 1u64 { return false }
+        let d_mat: u32 = st.vfx.vfx_draws[0u64].material_id
+        let d_tex: u32 = st.vfx.vfx_draws[0u64].tex_id
+        if d_mat != GPU_MAT_VFX_ALPHA || d_tex != 0u32 { return false }
+        if !std.bytes.eq(st.vfx.vfx_draws[0u64].verts_24b.view_of(), vb) { return false }
+        if st.vfx.vfx_draws[0u64].indices.len() != ib.len() { return false }
+        for i in 0u64..ib.len() {
+            if st.vfx.vfx_draws[0u64].indices[i] != ib[i] { return false }
+        }
+        true
+    })
+    assert ok
+}

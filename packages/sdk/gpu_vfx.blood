@@ -18,6 +18,10 @@ pub const GPU_MAT_FIRST_USER: u32 = 16u32
 
 /// Byte stride of one camera-relative `RibbonVertex` (`pos:f32x3, uv:f32x2, color:rgba8`).
 pub const GPU_VFX_VERTEX_BYTES: u64 = 24u64
+/// Byte stride of one 3-vertex `Gpu.vfx_draw` triangle (`3 * GPU_VFX_VERTEX_BYTES`).
+pub const GPU_VFX_TRI_BYTES: u64 = 72u64
+/// Byte stride of one 4-vertex `Gpu.vfx_draw` quad (`4 * GPU_VFX_VERTEX_BYTES`).
+pub const GPU_VFX_QUAD_BYTES: u64 = 96u64
 /// Byte stride of one `std140` `DecalDesc`.
 pub const GPU_DECAL_BYTES: u64 = 64u64
 /// Byte stride of one `std140` `DynamicLight`.
@@ -128,6 +132,265 @@ pub fn encode_material_desc(
     out[4u64] = tex_count
     wire.put_u32_le(mut out, 8u64, push_bytes)
     out
+}
+
+// Maximum vertex count whose packed byte length (`vert_count * 24`) fits in the `u32`
+// length field encoded by `OP_GPU_VFX_DRAW` (`0xFFFF_FFFF / 24`).
+priv const GPU_VFX_MAX_WIRE_VERTS: u32 = 178_956_970u32
+
+/// One camera-relative 24-byte vertex for `Gpu.vfx_draw`, matching `particle.RibbonVertex` and the
+/// host VFX pipeline layout (`pos: f32x3 @ 0`, `uv: f32x2 @ 12`, `rgba_le: u32 @ 20`).
+///
+/// Subtract the camera position in `f64` before narrowing to `pos` (`f32`) to avoid jitter far
+/// from the origin. `rgba_le` is already packed little-endian `0xAABBGGRR` so bytes `20..24` hold
+/// `[r, g, b, a]` for `RGBA8_UNORM`. Use `VfxVertex.rgba` (or `pack_rgba_le`) for canonical
+/// `0xRRGGBBAA` colors, and `VfxVertex.new` for already-packed `0xAABBGGRR` values such as
+/// `particle.pack_rgba8`.
+@derive(Copy, Eq)
+pub struct VfxVertex {
+    /// Camera-relative position `[x, y, z]` in blocks (`RGB32_FLOAT`, byte offsets `0, 4, 8`).
+    pub pos: [f32; 3],
+    /// Texture coordinates `[u, v]` (`RG32_FLOAT`, byte offsets `12, 16`).
+    pub uv: [f32; 2],
+    /// Packed little-endian `0xAABBGGRR` color (`RGBA8_UNORM`, byte offset `20`, bytes `[r, g, b, a]`).
+    pub rgba_le: u32,
+}
+
+/// Constructs a `VfxVertex` from camera-relative coordinates, UVs, and a packed little-endian
+/// `0xAABBGGRR` color (bytes `[r, g, b, a]`, matching `particle.RibbonVertex.color_rgba8`).
+@budget(max_heap_allocs: 0)
+pub fn VfxVertex.new(x: f32, y: f32, z: f32, u: f32, v: f32, rgba_le: u32) -> VfxVertex {
+    VfxVertex { pos: [x, y, z], uv: [u, v], rgba_le: rgba_le }
+}
+
+/// Constructs a `VfxVertex` from camera-relative coordinates, UVs, and a canonical `0xRRGGBBAA`
+/// color (converted via `pack_rgba_le` so serialized bytes `20..24` hold `[r, g, b, a]`).
+@budget(max_heap_allocs: 0)
+pub fn VfxVertex.rgba(x: f32, y: f32, z: f32, u: f32, v: f32, rgba: u32) -> VfxVertex {
+    VfxVertex { pos: [x, y, z], uv: [u, v], rgba_le: pack_rgba_le(rgba) }
+}
+
+/// Returns `true` when all three position components and both UV components of `v` are finite.
+@budget(max_heap_allocs: 0)
+pub fn VfxVertex.is_finite(v: VfxVertex) -> bool {
+    std.f32.is_finite(v.pos[0u64])
+        && std.f32.is_finite(v.pos[1u64])
+        && std.f32.is_finite(v.pos[2u64])
+        && std.f32.is_finite(v.uv[0u64])
+        && std.f32.is_finite(v.uv[1u64])
+}
+
+@budget(max_heap_allocs: 0)
+priv fn vfx_put_vertex_unchecked(mut out: [u8], off: u64, v: VfxVertex) {
+    wire.put_f32_le(mut out, off, v.pos[0u64])
+    wire.put_f32_le(mut out, off + 4u64, v.pos[1u64])
+    wire.put_f32_le(mut out, off + 8u64, v.pos[2u64])
+    wire.put_f32_le(mut out, off + 12u64, v.uv[0u64])
+    wire.put_f32_le(mut out, off + 16u64, v.uv[1u64])
+    wire.put_u32_le(mut out, off + 20u64, v.rgba_le)
+}
+
+/// Writes one 24-byte little-endian `VfxVertex` into `out[off..off + 24]`, overwriting all 24
+/// bytes (including `u` and `v` at offsets `12` and `16`).
+///
+/// Returns `false` without mutating `out` if any float in `v` is non-finite or `off` cannot fit
+/// `GPU_VFX_VERTEX_BYTES` bytes inside `out`.
+@budget(max_heap_allocs: 0)
+pub fn VfxVertex.pack_into(v: VfxVertex, mut out: [u8], off: u64) -> bool {
+    if !VfxVertex.is_finite(v) { return false }
+    if off > out.len() || out.len() - off < GPU_VFX_VERTEX_BYTES { return false }
+    vfx_put_vertex_unchecked(mut out, off, v)
+    true
+}
+
+/// Checked, zero-allocation cursor for packing 24-byte `VfxVertex` records and `u32` triangle
+/// indices into caller-owned scratch slices for `Gpu.vfx_draw`.
+///
+/// Every `push_*` method validates finite floats, `u32` overflow limits, and remaining capacity
+/// before writing. On failure it returns `false` without mutating either slice or advancing the
+/// cursor. Every written vertex overwrites all 24 bytes (including `u` and `v` at offsets `12`
+/// and `16`), so dirty scratch buffers are safe to reuse after `VfxWriter.clear`.
+///
+/// Draw submission stays explicit: pass `verts[0..w.vertex_byte_len()]` and
+/// `indices[0..w.index_count()]` to `Gpu.vfx_draw`. The live host shares a `1 MiB` per-frame
+/// dynamic vertex buffer (`43,690` vertices) and `1 MiB` dynamic index buffer (`262,144` indices)
+/// across all VFX draws in a frame.
+@derive(Copy, Eq)
+pub struct VfxWriter {
+    priv vert_count: u32,
+    priv index_count: u32,
+}
+
+@budget(max_heap_allocs: 0)
+priv fn vfx_writer_can_add_verts(w: VfxWriter, buf_bytes: u64, add: u32) -> bool {
+    if add > GPU_VFX_MAX_WIRE_VERTS || w.vert_count > GPU_VFX_MAX_WIRE_VERTS - add {
+        return false
+    }
+    let cap_verts: u64 = buf_bytes / GPU_VFX_VERTEX_BYTES
+    let cur: u64 = w.vert_count.to_u64()
+    cur <= cap_verts && add.to_u64() <= cap_verts - cur
+}
+
+@budget(max_heap_allocs: 0)
+priv fn vfx_writer_can_add_indices(w: VfxWriter, buf_len: u64, add: u32) -> bool {
+    if w.index_count > std.u32.MAX - add {
+        return false
+    }
+    let cur: u64 = w.index_count.to_u64()
+    cur <= buf_len && add.to_u64() <= buf_len - cur
+}
+
+/// Creates an empty `VfxWriter` positioned at vertex `0` and index `0`.
+@budget(max_heap_allocs: 0)
+pub fn VfxWriter.new() -> VfxWriter {
+    VfxWriter { vert_count: 0u32, index_count: 0u32 }
+}
+
+/// Resets the writer cursor to vertex `0` and index `0` without clearing caller buffers.
+@budget(max_heap_allocs: 0)
+pub fn VfxWriter.clear(mut w: VfxWriter) {
+    w.vert_count = 0u32
+    w.index_count = 0u32
+}
+
+/// Returns `true` when no vertices or indices have been written since creation or `clear`.
+@budget(max_heap_allocs: 0)
+pub fn VfxWriter.is_empty(w: VfxWriter) -> bool {
+    w.vert_count == 0u32 && w.index_count == 0u32
+}
+
+/// Returns the number of 24-byte vertices written so far.
+@budget(max_heap_allocs: 0)
+pub fn VfxWriter.vertex_count(w: VfxWriter) -> u64 {
+    w.vert_count.to_u64()
+}
+
+/// Returns the number of vertex bytes written so far (`vertex_count * GPU_VFX_VERTEX_BYTES`).
+@budget(max_heap_allocs: 0)
+pub fn VfxWriter.vertex_byte_len(w: VfxWriter) -> u64 {
+    w.vert_count.to_u64() * GPU_VFX_VERTEX_BYTES
+}
+
+/// Returns the number of `u32` indices written so far.
+@budget(max_heap_allocs: 0)
+pub fn VfxWriter.index_count(w: VfxWriter) -> u64 {
+    w.index_count.to_u64()
+}
+
+/// Appends one 24-byte `VfxVertex` into `out_verts` at the current vertex cursor.
+/// Returns `false` without mutating `out_verts` or `w` on non-finite floats, overflow, or
+/// insufficient capacity.
+@budget(max_heap_allocs: 0)
+pub fn VfxWriter.push_vertex(mut w: VfxWriter, mut out_verts: [u8], v: VfxVertex) -> bool {
+    if !VfxVertex.is_finite(v) || !vfx_writer_can_add_verts(w, out_verts.len(), 1u32) {
+        return false
+    }
+    let off: u64 = w.vert_count.to_u64() * GPU_VFX_VERTEX_BYTES
+    vfx_put_vertex_unchecked(mut out_verts, off, v)
+    w.vert_count += 1u32
+    true
+}
+
+/// Appends three triangle indices `(i0, i1, i2)` referencing already-written vertices
+/// (`< w.vertex_count()`). Returns `false` without mutating `out_indices` or `w` if any index is
+/// out of range, on overflow, or on insufficient capacity.
+@budget(max_heap_allocs: 0)
+pub fn VfxWriter.push_tri_indices(
+    mut w: VfxWriter,
+    mut out_indices: [u32],
+    i0: u32,
+    i1: u32,
+    i2: u32,
+) -> bool {
+    if i0 >= w.vert_count || i1 >= w.vert_count || i2 >= w.vert_count {
+        return false
+    }
+    if !vfx_writer_can_add_indices(w, out_indices.len(), 3u32) {
+        return false
+    }
+    let io: u64 = w.index_count.to_u64()
+    out_indices[io] = i0
+    out_indices[io + 1u64] = i1
+    out_indices[io + 2u64] = i2
+    w.index_count += 3u32
+    true
+}
+
+/// Appends one indexed triangle (3 vertices = `72` bytes, 3 indices `[b, b + 1, b + 2]`).
+/// Preflights all three vertices and both slice capacities; returns `false` without partial
+/// mutation on failure.
+@budget(max_heap_allocs: 0)
+pub fn VfxWriter.push_tri(
+    mut w: VfxWriter,
+    mut out_verts: [u8],
+    mut out_indices: [u32],
+    v0: VfxVertex,
+    v1: VfxVertex,
+    v2: VfxVertex,
+) -> bool {
+    if !VfxVertex.is_finite(v0) || !VfxVertex.is_finite(v1) || !VfxVertex.is_finite(v2) {
+        return false
+    }
+    if !vfx_writer_can_add_verts(w, out_verts.len(), 3u32)
+        || !vfx_writer_can_add_indices(w, out_indices.len(), 3u32)
+    {
+        return false
+    }
+    let base: u32 = w.vert_count
+    let vo: u64 = base.to_u64() * GPU_VFX_VERTEX_BYTES
+    let io: u64 = w.index_count.to_u64()
+    vfx_put_vertex_unchecked(mut out_verts, vo, v0)
+    vfx_put_vertex_unchecked(mut out_verts, vo + 24u64, v1)
+    vfx_put_vertex_unchecked(mut out_verts, vo + 48u64, v2)
+    out_indices[io] = base
+    out_indices[io + 1u64] = base + 1u32
+    out_indices[io + 2u64] = base + 2u32
+    w.vert_count = base + 3u32
+    w.index_count += 3u32
+    true
+}
+
+/// Appends one indexed quad from four perimeter-ordered corners (4 vertices = `96` bytes,
+/// 6 indices `[b, b + 1, b + 2, b, b + 2, b + 3]`). Preflights all four vertices and both slice
+/// capacities; returns `false` without partial mutation on failure.
+@budget(max_heap_allocs: 0)
+pub fn VfxWriter.push_quad(
+    mut w: VfxWriter,
+    mut out_verts: [u8],
+    mut out_indices: [u32],
+    v0: VfxVertex,
+    v1: VfxVertex,
+    v2: VfxVertex,
+    v3: VfxVertex,
+) -> bool {
+    if !VfxVertex.is_finite(v0)
+        || !VfxVertex.is_finite(v1)
+        || !VfxVertex.is_finite(v2)
+        || !VfxVertex.is_finite(v3)
+    {
+        return false
+    }
+    if !vfx_writer_can_add_verts(w, out_verts.len(), 4u32)
+        || !vfx_writer_can_add_indices(w, out_indices.len(), 6u32)
+    {
+        return false
+    }
+    let base: u32 = w.vert_count
+    let vo: u64 = base.to_u64() * GPU_VFX_VERTEX_BYTES
+    let io: u64 = w.index_count.to_u64()
+    vfx_put_vertex_unchecked(mut out_verts, vo, v0)
+    vfx_put_vertex_unchecked(mut out_verts, vo + 24u64, v1)
+    vfx_put_vertex_unchecked(mut out_verts, vo + 48u64, v2)
+    vfx_put_vertex_unchecked(mut out_verts, vo + 72u64, v3)
+    out_indices[io] = base
+    out_indices[io + 1u64] = base + 1u32
+    out_indices[io + 2u64] = base + 2u32
+    out_indices[io + 3u64] = base
+    out_indices[io + 4u64] = base + 2u32
+    out_indices[io + 5u64] = base + 3u32
+    w.vert_count = base + 4u32
+    w.index_count += 6u32
+    true
 }
 
 /// One live, mod-owned bone-palette allocation inside `1..=255`.
