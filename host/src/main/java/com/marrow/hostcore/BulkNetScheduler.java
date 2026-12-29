@@ -972,7 +972,8 @@ public final class BulkNetScheduler {
             this.modIdHash = modIdHash;
             this.channel = channel;
             this.totalLen = totalLen;
-            this.buf = new byte[totalLen];
+            // Reserve the 32-byte MBN1_RX_DATA header so completion avoids a second full-payload copy.
+            this.buf = new byte[MBN1_RX_DATA_HDR_BYTES + totalLen];
             this.lastNanos = nowNanos;
         }
     }
@@ -1825,7 +1826,7 @@ public final class BulkNetScheduler {
                 return reject(InboundResult.REJECTED_LIMIT);
             }
             RxStream created = new RxStream(modHash, channel, totalLen, nowNanos);
-            System.arraycopy(frame, MBL1_DATA_HDR_BYTES, created.buf, 0, fragLen);
+            System.arraycopy(frame, MBL1_DATA_HDR_BYTES, created.buf, MBN1_RX_DATA_HDR_BYTES, fragLen);
             created.received = fragLen;
             p.rxStreams.put(sidKey, created);
             p.rxReassemblyBytes += totalLen;
@@ -1843,15 +1844,15 @@ public final class BulkNetScheduler {
             abortRx(p, streamId, true);
             return reject(InboundResult.REJECTED_SEQUENCE);
         }
-        System.arraycopy(frame, MBL1_DATA_HDR_BYTES, rx.buf, offset, fragLen);
+        System.arraycopy(frame, MBL1_DATA_HDR_BYTES, rx.buf, MBN1_RX_DATA_HDR_BYTES + offset, fragLen);
         rx.received += fragLen;
         rx.lastNanos = nowNanos;
         if (rx.received == rx.totalLen) {
             p.rxStreams.remove(sidKey);
             p.rxReassemblyBytes -= rx.totalLen;
             p.markRecentlyFinished(streamId);
-            byte[] rec = encodeMbn1RxData(sideTag, modHash, nextRxId++, p.peerId, channel, rx.buf, 0, rx.totalLen);
-            if (!enqueueRxData(rec)) {
+            writeMbn1RxDataHeader(rx.buf, sideTag, modHash, nextRxId++, p.peerId, channel);
+            if (!enqueueRxData(rx.buf)) {
                 return reject(InboundResult.REJECTED_LIMIT);
             }
         }
@@ -2615,18 +2616,26 @@ public final class BulkNetScheduler {
         return out;
     }
 
-    /** Encodes an {@code MBN1_RX_DATA} record ({@code 32 + len} bytes). */
-    public static byte[] encodeMbn1RxData(
-        int side, long modIdHash, long rxId, int peerId, int channel, byte[] src, int srcOff, int len
+    private static final int MBN1_RX_DATA_HDR_BYTES = 32;
+
+    private static void writeMbn1RxDataHeader(
+        byte[] out, int side, long modIdHash, long rxId, int peerId, int channel
     ) {
-        byte[] out = new byte[32 + len];
         putMbn1Hdr(out, MBN1_RX_DATA, side);
         putLe64(out, 8, modIdHash);
         putLe64(out, 16, rxId);
         putLe32(out, 24, peerId);
         putLe32(out, 28, channel);
+    }
+
+    /** Encodes an {@code MBN1_RX_DATA} record ({@code 32 + len} bytes). */
+    public static byte[] encodeMbn1RxData(
+        int side, long modIdHash, long rxId, int peerId, int channel, byte[] src, int srcOff, int len
+    ) {
+        byte[] out = new byte[MBN1_RX_DATA_HDR_BYTES + len];
+        writeMbn1RxDataHeader(out, side, modIdHash, rxId, peerId, channel);
         if (len > 0) {
-            System.arraycopy(src, srcOff, out, 32, len);
+            System.arraycopy(src, srcOff, out, MBN1_RX_DATA_HDR_BYTES, len);
         }
         return out;
     }

@@ -13079,6 +13079,44 @@ public final class HostCoreRuntimeTest {
         check(fs.onInboundFrame(6, BulkNetScheduler.encodeHello(0, List.of(new BulkNetScheduler.SubKey(9999L, 0)), 0, 1), ft, false)
             == BulkNetScheduler.InboundResult.REJECTED_LIMIT, "i369: HELLO >4096/peer rejected");
 
+        // #2960: Multi-fragment reassembly writes directly into a 32-byte-prefixed MBN1_RX_DATA buffer
+        // (1-byte-over-fragment boundary and 3-fragment nonuniform payload, plus replay rejection).
+        {
+            BulkNetScheduler c2960 = new BulkNetScheduler(false, BulkNetScheduler.Policy.defaults());
+            c2960.onMarrowPeerReady(0, true);
+            check(c2960.subscribe(modA, 7, true), "i2960: sub");
+            int[] sizes = { BulkNetScheduler.S2C_FRAG_BYTES + 1, BulkNetScheduler.S2C_FRAG_BYTES * 2 + 137 };
+            long sid = 500L;
+            for (int sz : sizes) {
+                byte[] src = new byte[sz];
+                for (int i = 0; i < sz; i++) src[i] = (byte) ((i * 31 + (i >>> 8) + 7) & 0xFF);
+                int off = 0;
+                while (off < sz) {
+                    int fl = Math.min(BulkNetScheduler.S2C_FRAG_BYTES, sz - off);
+                    byte[] f = BulkNetScheduler.encodeData(sid, modA, 7, sz, off, src, off, fl);
+                    check(c2960.onInboundFrame(0, f, 100_000_000_000L, true) == BulkNetScheduler.InboundResult.ACCEPTED, "i2960: frag");
+                    off += fl;
+                }
+                // Replay of first fragment is still rejected.
+                byte[] dup = BulkNetScheduler.encodeData(sid, modA, 7, sz, 0, src, 0, BulkNetScheduler.S2C_FRAG_BYTES);
+                check(c2960.onInboundFrame(0, dup, 100_000_000_000L, true) == BulkNetScheduler.InboundResult.REJECTED_DUPLICATE, "i2960: replay");
+                List<byte[]> got = new ArrayList<>();
+                c2960.flushRx(new BulkNetScheduler.RxSink() {
+                    @Override public boolean pushControl(byte[] rec) { return true; }
+                    @Override public boolean pushData(byte[] rec) { got.add(rec); return true; }
+                });
+                checkEq(1, got.size(), "i2960: one rx record");
+                byte[] rec = got.get(0);
+                checkEq(32 + sz, rec.length, "i2960: rec len");
+                checkEq(BulkNetScheduler.MBN1_RX_DATA, rec[5] & 0xFF, "i2960: op");
+                checkEq(modA, BulkNetScheduler.le64(rec, 8), "i2960: modHash");
+                checkEq(0, BulkNetScheduler.le32(rec, 24), "i2960: peer");
+                checkEq(7, BulkNetScheduler.le32(rec, 28), "i2960: channel");
+                check(Arrays.equals(src, 0, sz, rec, 32, 32 + sz), "i2960: payload exact for sz=" + sz);
+                sid++;
+            }
+        }
+
         // #2924: drainTick builds the eligible peer list once per tick, skips idle peers on data rounds,
         // preserves round-robin order across ticks, and retries blocked peers on the next tick.
         {
