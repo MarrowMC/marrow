@@ -7393,6 +7393,7 @@ pub fn sim_advance_tick(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         if now > 0i64 {
             let _moved: u32 = sim_step_carriers_locked(mut st, now.to_u64())
         }
+        st.client_vfx.spawned_this_tick = 0u32
         sim_prune_player_inv_sessions_locked(mut st)
     })
     sim_advance_frame(s)

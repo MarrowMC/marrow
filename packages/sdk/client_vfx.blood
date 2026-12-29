@@ -948,6 +948,7 @@ pub struct SimParticleFilter {
 pub struct SimClientVfxState {
     /// Recorded `Gpu.spawn_client_particle` calls.
     pub spawned: Vec<SimClientParticle>
+    priv spawned_this_tick: u32
     /// Active per-mod-slot particle filters.
     pub filters: Map<u32, SimParticleFilter>
     /// Simulated heightmap Y values keyed by mixed `(dim, kind, x, z)`.
@@ -1052,6 +1053,7 @@ pub struct SimClientVfxState {
 pub fn sim_client_vfx_state_new() -> SimClientVfxState {
     SimClientVfxState {
         spawned: Vec.new<SimClientParticle>(),
+        spawned_this_tick: 0u32,
         filters: Map.new<u32, SimParticleFilter>(),
         heightmaps: Map.new<u64, i32>(),
         climates: Map.new<u64, BiomeClimate>(),
@@ -1361,9 +1363,11 @@ pub fn sim_spawn_client_particle_locked(
         || !std.f64.is_finite(pos.x) || !std.f64.is_finite(pos.y) || !std.f64.is_finite(pos.z)
         || !std.f64.is_finite(vel.x) || !std.f64.is_finite(vel.y) || !std.f64.is_finite(vel.z)
         || (particle_hash == 0u64 && (flags & (PARTICLE_FLAG_ITEM | PARTICLE_FLAG_BLOCK)) == 0u32)
+        || st.client_vfx.spawned_this_tick >= CLIENT_PARTICLE_MAX_PER_TICK
     {
         return false
     }
+    st.client_vfx.spawned_this_tick += 1u32
     st.draw_count += 1u64
     if st.record_draws {
         st.client_vfx.spawned.push(SimClientParticle { particle_hash, pos, vel, extra, flags })

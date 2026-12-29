@@ -770,3 +770,80 @@ test "issue_2438_sim_push_intercepted_particle_requires_intercept_mode" {
         assert Gpu.poll_intercepted_particles(mut out) == 0u32
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn cv_2431_fill_tick_zero_alloc(s: std.sync.Shared<std.sync.Mutex<SimState>>, smoke: u64) {
+    let pos: Vec3d = Vec3d { x: 1.0f64, y: 64.0f64, z: -2.0f64 }
+    let vel: Vec3d = Vec3d { x: 0.0f64, y: 0.1f64, z: 0.0f64 }
+    let nan: f64 = std.f64.from_bits(0x7FF8_0000_0000_0000u64)
+    provide { SimHost(s) } {
+        // Invalid calls must not consume the per-tick budget.
+        assert !Gpu.spawn_client_particle(0u64, pos, vel, 0u64, 0u32)
+        assert !Gpu.spawn_client_particle(smoke, pos, vel, 0u64, PARTICLE_FLAG_ITEM | PARTICLE_FLAG_TINT)
+        assert !Gpu.spawn_client_particle(smoke, Vec3d { x: nan, y: 0.0f64, z: 0.0f64 }, vel, 0u64, 0u32)
+        let i: u32 = 0u32
+        while i < CLIENT_PARTICLE_MAX_PER_TICK {
+            assert Gpu.spawn_client_particle(smoke, pos, vel, 0u64, 0u32)
+            i += 1u32
+        }
+        assert !Gpu.spawn_client_particle(smoke, pos, vel, 0u64, 0u32)
+    }
+}
+
+test "issue_2431_simhost_spawn_client_particle_caps_per_tick" {
+    let smoke: u64 = std.hash.xxh64("minecraft:smoke", 0u64)
+    let pos: Vec3d = Vec3d { x: 1.0f64, y: 64.0f64, z: -2.0f64 }
+    let vel: Vec3d = Vec3d { x: 0.0f64, y: 0.1f64, z: 0.0f64 }
+    let cap: u64 = CLIENT_PARTICLE_MAX_PER_TICK.to_u64()
+    assert cap == 1024u64
+
+    for mode in 0u64..2u64 {
+        let rec: bool = mode == 1u64
+        let s = sim_new()
+        defer sim_close(move s)
+        sim_record_draws(s, rec)
+        if !rec {
+            cv_2431_fill_tick_zero_alloc(s, smoke)
+        } else {
+            provide { SimHost(s) } {
+                assert !Gpu.spawn_client_particle(0u64, pos, vel, 0u64, 0u32)
+                let i: u32 = 0u32
+                while i < CLIENT_PARTICLE_MAX_PER_TICK {
+                    assert Gpu.spawn_client_particle(smoke, pos, vel, 0u64, 0u32)
+                    i += 1u32
+                }
+                assert !Gpu.spawn_client_particle(smoke, pos, vel, 0u64, 0u32)
+            }
+        }
+        assert sim_draw_count(s) == cap
+        assert sim_spawned_client_particles(s).len() == (if rec { cap } else { 0u64 })
+
+        // Advancing only a render frame keeps the per-tick cap active.
+        sim_advance_frame(s)
+        provide { SimHost(s) } {
+            assert !Gpu.spawn_client_particle(smoke, pos, vel, 0u64, 0u32)
+        }
+
+        // Advancing a tick resets the budget (matching Mc264ClientParticles.onClientTick).
+        sim_advance_tick(s)
+        provide { SimHost(s) } {
+            assert Gpu.spawn_client_particle(smoke, pos, vel, 0u64, 0u32)
+        }
+    }
+
+    // Shared across mod slots and preserved across mid-tick sim_record_draws toggles.
+    let s2 = sim_new()
+    defer sim_close(move s2)
+    sim_set_active_mod_slot(s2, 1u16)
+    sim_record_draws(s2, false)
+    provide { SimHost(s2) } {
+        for _i in 0u32..600u32 { assert Gpu.spawn_client_particle(smoke, pos, vel, 0u64, 0u32) }
+    }
+    sim_set_active_mod_slot(s2, 2u16)
+    sim_record_draws(s2, true)
+    provide { SimHost(s2) } {
+        for _i in 0u32..424u32 { assert Gpu.spawn_client_particle(smoke, pos, vel, 0u64, 0u32) }
+        assert !Gpu.spawn_client_particle(smoke, pos, vel, 0u64, 0u32)
+    }
+    assert sim_spawned_client_particles(s2).len() == 424u64
+}
