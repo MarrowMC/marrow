@@ -209,6 +209,78 @@ test "issue_3667_sim_cache_poll_clamps_to_max_batch" {
     }
 }
 
+test "issue_3669_sim_cache_poll_empty_other_slot_zero_alloc_and_fifo" {
+    for size in [0u64, 64u64, 512u64, 4096u64] {
+        let s = sim_new()
+        defer sim_close(move s)
+        let w: WorldIdentity = world_identity_empty()
+        w.source = WORLD_SOURCE_LOCAL
+        w.world_id[0u64] = 1u8
+        w.world_epoch = 1u64
+        sim_set_world_identity(s, w)
+        let out: [CacheDone; 1] = [cache_done_empty(); 1]
+        provide { SimHost(s) } {
+            sim_set_active_mod_slot(s, 1u16)
+            for i in 0u64..size {
+                assert Cache.get(1u64, i) != 0u64
+            }
+            sim_set_active_mod_slot(s, 2u16)
+            assert Cache.poll(mut out) == 0u32
+            let a0: u64 = std.perf.heap_allocs()
+            let b0: u64 = std.perf.heap_bytes()
+            for _i in 0u64..256u64 {
+                assert Cache.poll(mut out) == 0u32
+            }
+            let calls: u64 = std.perf.heap_allocs() - a0
+            let bytes: u64 = std.perf.heap_bytes() - b0
+            assert calls == 0u64 && bytes == 0u64
+
+            // Slot 1 still drains every completion in exact FIFO order.
+            sim_set_active_mod_slot(s, 1u16)
+            let d: [CacheDone; 512] = [cache_done_empty(); 512]
+            let k: u64 = 0u64
+            while k < size {
+                let n: u64 = Cache.poll(mut d).to_u64()
+                assert n > 0u64
+                for j in 0u64..n {
+                    assert d[j].id == k + j + 1u64 && d[j].status == CACHE_STATUS_NOT_FOUND
+                }
+                k += n
+            }
+            assert k == size && Cache.poll(mut d) == 0u32
+        }
+    }
+
+    // Interleaved completions across two slots preserve FIFO order under partial drains.
+    let si = sim_new()
+    defer sim_close(move si)
+    let wi: WorldIdentity = world_identity_empty()
+    wi.source = WORLD_SOURCE_LOCAL
+    wi.world_id[0u64] = 2u8
+    wi.world_epoch = 1u64
+    sim_set_world_identity(si, wi)
+    provide { SimHost(si) } {
+        sim_set_active_mod_slot(si, 1u16)
+        let a1: u64 = Cache.get(1u64, 1u64)
+        sim_set_active_mod_slot(si, 2u16)
+        let b1: u64 = Cache.get(1u64, 2u64)
+        sim_set_active_mod_slot(si, 1u16)
+        let a2: u64 = Cache.get(1u64, 3u64)
+        sim_set_active_mod_slot(si, 2u16)
+        let b2: u64 = Cache.get(1u64, 4u64)
+
+        let one: [CacheDone; 1] = [cache_done_empty(); 1]
+        sim_set_active_mod_slot(si, 1u16)
+        assert Cache.poll(mut one) == 1u32 && one[0u64].id == a1
+        sim_set_active_mod_slot(si, 2u16)
+        let two: [CacheDone; 2] = [cache_done_empty(); 2]
+        assert Cache.poll(mut two) == 2u32 && two[0u64].id == b1 && two[1u64].id == b2
+        sim_set_active_mod_slot(si, 1u16)
+        assert Cache.poll(mut one) == 1u32 && one[0u64].id == a2
+        assert Cache.poll(mut one) == 0u32
+    }
+}
+
 test "cache_issue_2751_discard_frees_unclaimed_budget_without_copy" {
     let s = sim_new()
     defer sim_close(move s)

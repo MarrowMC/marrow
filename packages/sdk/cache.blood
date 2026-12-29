@@ -763,21 +763,27 @@ priv fn sim_cache_delete_locked(mut cs: SimCacheState, owner: u32, wid: WorldIde
 
 priv fn sim_cache_poll_locked(mut cs: SimCacheState, owner: u32, max_items: u64) -> Vec<CacheDone> {
     let out: Vec<CacheDone> = Vec.new<CacheDone>()
-    if max_items == 0u64 || cs.done.len() == 0u64 {
+    let n: u64 = cs.done.len()
+    if max_items == 0u64 || n == 0u64 {
         return out
     }
-    let keep: Vec<SimCacheDone> = Vec.new<SimCacheDone>()
+    let write: u64 = 0u64
     let i: u64 = 0u64
-    while i < cs.done.len() {
+    while i < n {
         let d: SimCacheDone = cs.done[i]
         if d.owner_slot == owner && out.len() < max_items {
             out.push(d.item)
         } else {
-            keep.push(d)
+            if write != i {
+                cs.done[write] = d
+            }
+            write += 1u64
         }
         i += 1u64
     }
-    cs.done = move keep
+    if write < n {
+        cs.done.truncate(write)
+    }
     out
 }
 
