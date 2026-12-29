@@ -17,6 +17,9 @@ priv const CAR_MAX_PNG_PIXELS: u64 = 16_777_216u64
 priv const CAR_MAX_PNG_TOTAL_PIXELS: u64 = 134_217_728u64
 priv const CAR_MAX_PNG_TOTAL_FILE_BYTES: u64 = 268_435_456u64
 priv const CAR_MAX_PNG_COUNT: u64 = 16_384u64
+priv const CAR_MAX_MCMETA_BYTES: u64 = 1_048_576u64
+priv const CAR_MAX_ANIM_FRAMES: u64 = 65_536u64
+priv const CAR_I32_MAX_I64: i64 = 2_147_483_647i64
 
 /// Single diagnostic produced when `marrow check` follows a mod's asset and data references.
 pub struct AssetRefItem {
@@ -1243,7 +1246,7 @@ priv fn car_ingest_clot_file(
                 }
                 if ctx.check_textures
                     && p_str.starts_with("assets/")
-                    && p_str.ends_with(".png")
+                    && (p_str.ends_with(".png") || p_str.ends_with(".png.mcmeta"))
                     && !ctx.disk_files.contains(p_str)
                     && !ctx.clot_png_files.contains(p_str)
                 {
@@ -2477,11 +2480,11 @@ priv fn car_is_unsupported_png_reason(reason: str) -> bool {
     reason.starts_with("unsupported ") || reason == "unknown critical chunk"
 }
 
-// Returns `(status, reason)`: 0 = ok, 1 = invalid_texture (error),
+// Returns `(status, reason, width, height)`: 0 = ok, 1 = invalid_texture (error),
 // 2 = unsupported_texture (warning), 3 = budget exceeded (error, stop loop).
-priv fn car_validate_png_bytes(raw: [u8], mut total_pixels: u64) -> (u8, str) {
+priv fn car_validate_png_bytes(raw: [u8], mut total_pixels: u64) -> (u8, str, u32, u32) {
     if raw.len() > CAR_MAX_PNG_FILE_BYTES {
-        return (1u8, "PNG exceeds ${CAR_MAX_PNG_FILE_BYTES} byte limit (${raw.len()} bytes)")
+        return (1u8, "PNG exceeds ${CAR_MAX_PNG_FILE_BYTES} byte limit (${raw.len()} bytes)", 0u32, 0u32)
     }
     if raw.len() >= 33u64
         && has_png_signature(raw)
@@ -2494,40 +2497,363 @@ priv fn car_validate_png_bytes(raw: [u8], mut total_pixels: u64) -> (u8, str) {
         let expected_crc: u32 = std.bytes.load_u32_be(raw, 29u64)
         let actual_crc: u32 = std.hash.crc32(raw[12u64..29u64])
         if actual_crc != expected_crc {
-            return (1u8, "bad crc")
+            return (1u8, "bad crc", 0u32, 0u32)
         }
         let w: u32 = std.bytes.load_u32_be(raw, 16u64)
         let h: u32 = std.bytes.load_u32_be(raw, 20u64)
         if w == 0u32 || h == 0u32 {
-            return (1u8, "zero PNG dimensions (${w}x${h})")
+            return (1u8, "zero PNG dimensions (${w}x${h})", 0u32, 0u32)
         }
         if w > CAR_MAX_PNG_DIM || h > CAR_MAX_PNG_DIM {
-            return (1u8, "PNG dimensions ${w}x${h} exceed ${CAR_MAX_PNG_DIM}px limit")
+            return (1u8, "PNG dimensions ${w}x${h} exceed ${CAR_MAX_PNG_DIM}px limit", 0u32, 0u32)
         }
         let px: u64 = w.to_u64() * h.to_u64()
         if px > CAR_MAX_PNG_PIXELS {
-            return (1u8, "PNG pixel count ${px} (${w}x${h}) exceeds ${CAR_MAX_PNG_PIXELS} limit")
+            return (1u8, "PNG pixel count ${px} (${w}x${h}) exceeds ${CAR_MAX_PNG_PIXELS} limit", 0u32, 0u32)
         }
         if total_pixels > CAR_MAX_PNG_TOTAL_PIXELS || px > CAR_MAX_PNG_TOTAL_PIXELS - total_pixels {
-            return (3u8, "cumulative decoded PNG pixel limit (${CAR_MAX_PNG_TOTAL_PIXELS}) exceeded")
+            return (3u8, "cumulative decoded PNG pixel limit (${CAR_MAX_PNG_TOTAL_PIXELS}) exceeded", 0u32, 0u32)
         }
         total_pixels += px
     }
     match inspect_png_info(raw) {
-        .Err(reason) => (1u8, move reason),
+        .Err(reason) => (1u8, move reason, 0u32, 0u32),
         .Ok(info) => {
             if info.status == "ok" {
-                (0u8, "")
+                (0u8, "", info.width, info.height)
             } else if car_is_unsupported_png_reason(info.status) {
-                (2u8, info.status)
+                (2u8, info.status, 0u32, 0u32)
             } else {
-                (1u8, info.status)
+                (1u8, info.status, 0u32, 0u32)
             }
         },
     }
 }
 
-priv fn car_validate_referenced_pngs(ctx: CarCtx, mut report: AssetRefReport) needs { std.sys.Fs } {
+priv fn car_json_strict_i64(node: std.json.DocNode) -> Option<i64> {
+    if !node.is_number() {
+        return .None
+    }
+    let rb: [u8] = node.raw_bytes()
+    let i: u64 = 0u64
+    while i < rb.len() {
+        let c: u8 = rb[i]
+        if c == '.' || c == 'e' || c == 'E' {
+            return .None
+        }
+        i += 1u64
+    }
+    node.as_i64()
+}
+
+priv fn car_read_mcmeta_bytes(
+    ctx: CarCtx,
+    meta_path: str,
+    mut cached_clot_path: str,
+    mut cached_clot_bytes: Vec<u8>,
+) -> Result<Vec<u8>, str> needs { std.sys.Fs } {
+    if ctx.disk_files.get_cloned(meta_path) is .Some(disk_path) {
+        match parity_lstat_res(disk_path) {
+            .Err(_) => return .Err("could not stat metadata file"),
+            .Ok(st) => {
+                if st.kind == std.sys.FileKind.Symlink {
+                    return .Err("refusing symlink metadata file")
+                }
+                if st.kind != std.sys.FileKind.File {
+                    return .Err("metadata path is not a regular file")
+                }
+                if st.len > CAR_MAX_MCMETA_BYTES {
+                    return .Err("metadata exceeds ${CAR_MAX_MCMETA_BYTES} byte limit (${st.len} bytes)")
+                }
+                match fs_read_bytes(disk_path) {
+                    .Some(v) => return .Ok(move v),
+                    .None => return .Err("could not read metadata file"),
+                }
+            },
+        }
+    }
+    if ctx.clot_png_files.get_cloned(meta_path) is .Some(clot_path) {
+        if clot_path != cached_clot_path {
+            match fs_read_bytes(clot_path) {
+                .Some(cb) => {
+                    cached_clot_bytes = move cb
+                    cached_clot_path = clot_path
+                },
+                .None => {
+                    cached_clot_bytes = Vec.new<u8>()
+                    cached_clot_path = ""
+                },
+            }
+        }
+        if cached_clot_path.len() == 0u64 {
+            return .Err("could not read backing .clot archive")
+        }
+        match pack.lookup_asset(cached_clot_bytes.view_of(), meta_path) {
+            .None => return .Err("metadata missing from backing .clot archive"),
+            .Some(d_bytes) => {
+                if d_bytes.len() > CAR_MAX_MCMETA_BYTES {
+                    return .Err("metadata exceeds ${CAR_MAX_MCMETA_BYTES} byte limit (${d_bytes.len()} bytes)")
+                }
+                return .Ok(fuse_clone_slice(d_bytes))
+            },
+        }
+    }
+    .Err("metadata source not found")
+}
+
+priv fn car_validate_texture_mcmeta(
+    ctx: CarCtx,
+    mut report: AssetRefReport,
+    vfs_path: str,
+    meta_path: str,
+    img_w: u32,
+    img_h: u32,
+    mut cached_clot_path: str,
+    mut cached_clot_bytes: Vec<u8>,
+) needs { std.sys.Fs } {
+    let prefix: str = ctx.path_prefix.clone()
+    let raw: Vec<u8> = match car_read_mcmeta_bytes(ctx, meta_path, mut cached_clot_path, mut cached_clot_bytes) {
+        .Ok { value } => move value,
+        .Err { error } => {
+            car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                "invalid texture metadata for '${vfs_path}': ${error}")
+            return
+        },
+    }
+    let doc: std.json.Doc = match car_parse_json_doc(raw.view_of()) {
+        .Ok { value } => move value,
+        .Err { error } => {
+            car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                "invalid texture metadata JSON for '${vfs_path}': ${error}")
+            return
+        },
+    }
+    let root: std.json.DocNode = doc.root()
+    if !root.is_object() {
+        car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+            "invalid texture metadata for '${vfs_path}': expected a JSON object")
+        return
+    }
+    let .Some(anim) = root.get("animation") else {
+        return
+    }
+    if !anim.is_object() {
+        car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+            "animation: expected a JSON object for '${vfs_path}'")
+        return
+    }
+    if anim.get("interpolate") is .Some(interp_n) {
+        if !interp_n.is_bool() {
+            car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                "animation.interpolate: expected boolean for '${vfs_path}'")
+        }
+    }
+    if anim.get("frametime") is .Some(ft_n) {
+        match car_json_strict_i64(ft_n) {
+            .Some(ft) if ft >= 1i64 && ft <= CAR_I32_MAX_I64 => (),
+            .Some(ft) => {
+                car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                    "animation.frametime: got ${ft}, expected integer in 1..=${CAR_I32_MAX_I64} for '${vfs_path}' (${img_w}x${img_h})")
+            },
+            .None => {
+                car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                    "animation.frametime: expected integer in 1..=${CAR_I32_MAX_I64} for '${vfs_path}' (${img_w}x${img_h})")
+            },
+        }
+    }
+
+    let has_w: bool = false
+    let has_h: bool = false
+    let dims_ok: bool = true
+    let opt_w: u32 = 0u32
+    let opt_h: u32 = 0u32
+    if anim.get("width") is .Some(wn) {
+        has_w = true
+        match car_json_strict_i64(wn) {
+            .Some(wv) if wv >= 1i64 && wv <= CAR_I32_MAX_I64 => { opt_w = wv.to_u32() },
+            .Some(wv) => {
+                dims_ok = false
+                car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                    "animation.width: got ${wv}, expected integer in 1..=${img_w} for '${vfs_path}' (${img_w}x${img_h})")
+            },
+            .None => {
+                dims_ok = false
+                car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                    "animation.width: expected integer in 1..=${img_w} for '${vfs_path}' (${img_w}x${img_h})")
+            },
+        }
+    }
+    if anim.get("height") is .Some(hn) {
+        has_h = true
+        match car_json_strict_i64(hn) {
+            .Some(hv) if hv >= 1i64 && hv <= CAR_I32_MAX_I64 => { opt_h = hv.to_u32() },
+            .Some(hv) => {
+                dims_ok = false
+                car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                    "animation.height: got ${hv}, expected integer in 1..=${img_h} for '${vfs_path}' (${img_w}x${img_h})")
+            },
+            .None => {
+                dims_ok = false
+                car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                    "animation.height: expected integer in 1..=${img_h} for '${vfs_path}' (${img_w}x${img_h})")
+            },
+        }
+    }
+
+    let grid_ok: bool = false
+    let fw: u32 = 0u32
+    let fh: u32 = 0u32
+    let frame_count: u64 = 0u64
+    if dims_ok {
+        // Matches Minecraft AnimationMetadataSection.calculateFrameSize(img_w, img_h).
+        if has_w && has_h {
+            fw = opt_w
+            fh = opt_h
+        } else if has_w {
+            fw = opt_w
+            fh = img_h
+        } else if has_h {
+            fw = img_w
+            fh = opt_h
+        } else {
+            let side: u32 = if img_w < img_h { img_w } else { img_h }
+            fw = side
+            fh = side
+        }
+        if img_w % fw != 0u32 || img_h % fh != 0u32 {
+            let key: str = if has_w && img_w % fw != 0u32 {
+                "animation.width"
+            } else if has_h && img_h % fh != 0u32 {
+                "animation.height"
+            } else {
+                "animation"
+            }
+            car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                "${key}: texture '${vfs_path}' (${img_w}x${img_h}) is not an exact multiple of frame size ${fw}x${fh}")
+        } else {
+            grid_ok = true
+            frame_count = (img_w / fw).to_u64() * (img_h / fh).to_u64()
+        }
+    }
+
+    if anim.get("frames") is .Some(frames_n) {
+        if !frames_n.is_array() {
+            car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                "animation.frames: expected a JSON array for '${vfs_path}'")
+            return
+        }
+        let flen: u64 = frames_n.len()
+        if flen == 0u64 {
+            // Preserve PR #236 compatibility: VirtualPackV2 drops empty frames: [] on 26.4+.
+            let detail: str = if grid_ok { "all ${frame_count} frames" } else { "all frames" }
+            car_push_item(mut report, prefix, false, "empty_animation_frames", meta_path, vfs_path,
+                "animation.frames: empty list is stripped by the 26.4.1 host so ${detail} of '${vfs_path}' play; omit 'frames' for strict vanilla 26.4.1 compatibility")
+            return
+        }
+        if flen > CAR_MAX_ANIM_FRAMES {
+            car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                "animation.frames: length ${flen} exceeds ${CAR_MAX_ANIM_FRAMES} limit for '${vfs_path}'")
+            return
+        }
+        let max_idx: u64 = if grid_ok && frame_count > 0u64 { frame_count - 1u64 } else { 0u64 }
+        let fi: u64 = 0u64
+        while fi < flen {
+            let .Some(el) = frames_n.at(fi) else {
+                fi += 1u64
+                continue
+            }
+            if el.is_object() {
+                match el.get("index") {
+                    .None => {
+                        car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                            "animation.frames[${fi}].index: missing required integer frame index for '${vfs_path}'")
+                    },
+                    .Some(in_n) => {
+                        match car_json_strict_i64(in_n) {
+                            .Some(iv) => {
+                                if iv < 0i64 || (grid_ok && iv.to_u64() >= frame_count) {
+                                    let exp: str = if grid_ok { "0..=${max_idx}" } else { ">= 0" }
+                                    car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                                        "animation.frames[${fi}].index: got ${iv}, expected ${exp} for '${vfs_path}' (${img_w}x${img_h}, ${fw}x${fh} frames)")
+                                }
+                            },
+                            .None => {
+                                let exp: str = if grid_ok { "0..=${max_idx}" } else { ">= 0" }
+                                car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                                    "animation.frames[${fi}].index: expected integer in ${exp} for '${vfs_path}'")
+                            },
+                        }
+                    },
+                }
+                if el.get("time") is .Some(tn) {
+                    match car_json_strict_i64(tn) {
+                        .Some(tv) if tv >= 1i64 && tv <= CAR_I32_MAX_I64 => (),
+                        .Some(tv) => {
+                            car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                                "animation.frames[${fi}].time: got ${tv}, expected integer in 1..=${CAR_I32_MAX_I64} for '${vfs_path}'")
+                        },
+                        .None => {
+                            car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                                "animation.frames[${fi}].time: expected integer in 1..=${CAR_I32_MAX_I64} for '${vfs_path}'")
+                        },
+                    }
+                }
+            } else {
+                match car_json_strict_i64(el) {
+                    .Some(iv) => {
+                        if iv < 0i64 || (grid_ok && iv.to_u64() >= frame_count) {
+                            let exp: str = if grid_ok { "0..=${max_idx}" } else { ">= 0" }
+                            car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                                "animation.frames[${fi}]: got ${iv}, expected ${exp} for '${vfs_path}' (${img_w}x${img_h}, ${fw}x${fh} frames)")
+                        }
+                    },
+                    .None => {
+                        car_push_item(mut report, prefix, true, "invalid_texture_meta", meta_path, vfs_path,
+                            "animation.frames[${fi}]: expected integer frame index or {index, time} object for '${vfs_path}'")
+                    },
+                }
+            }
+            fi += 1u64
+        }
+    }
+}
+
+priv fn car_check_orphan_texture_mcmeta(mut ctx: CarCtx, mut report: AssetRefReport) needs { std.sys.Fs } {
+    let i: u64 = 0u64
+    while i < ctx.source_files.len() {
+        let pp: str = ctx.source_files[i].clone()
+        i += 1u64
+        if !pp.ends_with(".png.mcmeta") || pp.len() <= 11u64 {
+            continue
+        }
+        let .Some((ns, rest)) = car_split_pack_ns(pp, "assets/") else {
+            continue
+        }
+        if !rest.starts_with("textures/") {
+            continue
+        }
+        // Non-own namespaces (such as `minecraft`) may intentionally overlay metadata
+        // for a texture supplied by vanilla or another pack.
+        if ns == "minecraft" || !ctx.own_ns.contains(ns) {
+            continue
+        }
+        let partner: str = pp[0u64..(pp.len() - 7u64)].clone()
+        if !ctx.vfs_files.contains(partner) {
+            car_report_missing_file(
+                mut ctx,
+                mut report,
+                "missing_texture_partner",
+                pp,
+                partner,
+                partner,
+                "texture metadata has no matching partner PNG '${partner}'",
+            )
+        }
+    }
+}
+
+priv fn car_validate_referenced_pngs(mut ctx: CarCtx, mut report: AssetRefReport) needs { std.sys.Fs } {
+    car_check_orphan_texture_mcmeta(mut ctx, mut report)
     if ctx.tex_ref_source.len() == 0u64 {
         return
     }
@@ -2566,6 +2892,8 @@ priv fn car_validate_referenced_pngs(ctx: CarCtx, mut report: AssetRefReport) ne
 
         let status: u8 = 0u8
         let reason: str = ""
+        let img_w: u32 = 0u32
+        let img_h: u32 = 0u32
         if ctx.disk_files.get_cloned(vfs_path) is .Some(disk_path) {
             match parity_lstat_res(disk_path) {
                 .Err(_) => {
@@ -2595,9 +2923,11 @@ priv fn car_validate_referenced_pngs(ctx: CarCtx, mut report: AssetRefReport) ne
                                 reason = "could not read texture file"
                             },
                             .Some(raw_vec) => {
-                                let res: (u8, str) = car_validate_png_bytes(raw_vec.view_of(), mut total_pixels)
+                                let res: (u8, str, u32, u32) = car_validate_png_bytes(raw_vec.view_of(), mut total_pixels)
                                 status = res.0
                                 reason = move res.1
+                                img_w = res.2
+                                img_h = res.3
                             },
                         }
                     }
@@ -2636,9 +2966,11 @@ priv fn car_validate_referenced_pngs(ctx: CarCtx, mut report: AssetRefReport) ne
                             reason = "cumulative PNG byte limit (${CAR_MAX_PNG_TOTAL_FILE_BYTES}) exceeded"
                         } else {
                             total_file_bytes += d_bytes.len()
-                            let res: (u8, str) = car_validate_png_bytes(d_bytes, mut total_pixels)
+                            let res: (u8, str, u32, u32) = car_validate_png_bytes(d_bytes, mut total_pixels)
                             status = res.0
                             reason = move res.1
+                            img_w = res.2
+                            img_h = res.3
                         }
                     },
                 }
@@ -2668,6 +3000,20 @@ priv fn car_validate_referenced_pngs(ctx: CarCtx, mut report: AssetRefReport) ne
                 vfs_path,
                 "unsupported PNG texture '${vfs_path}': ${reason}",
             )
+        } else if img_w > 0u32 && img_h > 0u32 {
+            let meta_path: str = "${vfs_path}.mcmeta"
+            if ctx.vfs_files.contains(meta_path) {
+                car_validate_texture_mcmeta(
+                    ctx,
+                    mut report,
+                    vfs_path,
+                    meta_path,
+                    img_w,
+                    img_h,
+                    mut cached_clot_path,
+                    mut cached_clot_bytes,
+                )
+            }
         }
     }
 }
@@ -5406,7 +5752,7 @@ pub fn check_mod_dir_asset_refs_opts(
 
     // 6b. Optional bounded PNG decode pass over unique resolved referenced textures (#2403).
     if ctx.check_textures {
-        car_validate_referenced_pngs(ctx, mut report)
+        car_validate_referenced_pngs(mut ctx, mut report)
     }
 
     // 7. Unreferenced own-namespace models, block/item textures, and `.ogg` sounds.

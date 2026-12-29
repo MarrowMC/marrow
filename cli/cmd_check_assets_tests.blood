@@ -2130,3 +2130,115 @@ test "issue_2403_check_textures_decodes_referenced_pngs" {
         assert car_test_has_item(r_ov4, true, "invalid_texture", tex_rel)
     }
 }
+
+test "issue_2500_check_textures_validates_animation_mcmeta" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let root: str = pjoin(std.sys.temp_dir(), "marrow-car-2500-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(root)
+        defer { fs_remove_tree_quiet(root) }
+        assert fs_mkdir_all(root)
+
+        let strip_16x128: Vec<u8> = image.encode_png_rgba8(16u32, 128u32, Vec.filled<u8>(16u64 * 128u64 * 4u64, 0xFFu8).view_of(), false)
+        let sheet_32x24: Vec<u8> = image.encode_png_rgba8(32u32, 24u32, Vec.filled<u8>(32u64 * 24u64 * 4u64, 0xFFu8).view_of(), false)
+        let strip_16x32: Vec<u8> = image.encode_png_rgba8(16u32, 32u32, Vec.filled<u8>(16u64 * 32u64 * 4u64, 0xFFu8).view_of(), false)
+
+        // 1. Valid 16x128 (8 frames: 0..=7), repeated frames, per-frame time override, and non-square 32x24 (16x8 => 6 frames).
+        let d_ok: str = pjoin(root, "ok")
+        car_test_write_mod_shell(d_ok, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(d_ok, "assets/demo/models/item/iris.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/iris\"}}")
+        assert fs_write_text(pjoin(d_ok, "assets/demo/models/item/rect.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/rect\"}}")
+        assert fs_write_text(pjoin(d_ok, "assets/demo/lang/en_us.json"), "{\"item.demo.iris\":\"Iris\",\"item.demo.rect\":\"Rect\"}")
+        assert fs_write_bytes(pjoin(d_ok, "assets/demo/textures/item/iris.png"), strip_16x128.view_of())
+        assert fs_write_text(pjoin(d_ok, "assets/demo/textures/item/iris.png.mcmeta"),
+            "{\"animation\":{\"interpolate\":true,\"frametime\":2,\"frames\":[0,1,2,3,4,5,6,{\"index\":7,\"time\":4},0]}}")
+        assert fs_write_bytes(pjoin(d_ok, "assets/demo/textures/item/rect.png"), sheet_32x24.view_of())
+        assert fs_write_text(pjoin(d_ok, "assets/demo/textures/item/rect.png.mcmeta"),
+            "{\"animation\":{\"width\":16,\"height\":8,\"frames\":[0,5]}}")
+        // Intentional vanilla overlay .mcmeta without local PNG must not be flagged as orphan.
+        assert fs_write_text(pjoin(d_ok, "assets/minecraft/textures/block/water_still.png.mcmeta"),
+            "{\"animation\":{\"frametime\":2}}")
+        let r_ok: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs_opts(d_ok, "demo", "", Vec.new<str>(), true, mut r_ok)
+        assert r_ok.error_count == 0u64 && r_ok.warning_count == 0u64
+
+        // 2. One-past frame index (8 on 16x128), zero frametime, bad per-frame time, non-divisible grid,
+        //    empty frames: [] compatibility warning, and orphan own-namespace .png.mcmeta.
+        let d_bad: str = pjoin(root, "bad")
+        car_test_write_mod_shell(d_bad, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(d_bad, "assets/demo/models/item/oob.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/oob\"}}")
+        assert fs_write_text(pjoin(d_bad, "assets/demo/models/item/ft0.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/ft0\"}}")
+        assert fs_write_text(pjoin(d_bad, "assets/demo/models/item/div.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/div\"}}")
+        assert fs_write_text(pjoin(d_bad, "assets/demo/models/item/emp.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/emp\"}}")
+        assert fs_write_text(pjoin(d_bad, "assets/demo/lang/en_us.json"), "{\"item.demo.oob\":\"1\",\"item.demo.ft0\":\"2\",\"item.demo.div\":\"3\",\"item.demo.emp\":\"4\"}")
+        assert fs_write_bytes(pjoin(d_bad, "assets/demo/textures/item/oob.png"), strip_16x128.view_of())
+        assert fs_write_text(pjoin(d_bad, "assets/demo/textures/item/oob.png.mcmeta"),
+            "{\"animation\":{\"frametime\":2,\"frames\":[0,1,2,3,4,5,6,8,{\"index\":-1,\"time\":0}]}}")
+        assert fs_write_bytes(pjoin(d_bad, "assets/demo/textures/item/ft0.png"), strip_16x128.view_of())
+        assert fs_write_text(pjoin(d_bad, "assets/demo/textures/item/ft0.png.mcmeta"),
+            "{\"animation\":{\"frametime\":0,\"frames\":[0,7]}}")
+        assert fs_write_bytes(pjoin(d_bad, "assets/demo/textures/item/div.png"), sheet_32x24.view_of())
+        assert fs_write_text(pjoin(d_bad, "assets/demo/textures/item/div.png.mcmeta"),
+            "{\"animation\":{\"width\":16,\"height\":10}}")
+        assert fs_write_bytes(pjoin(d_bad, "assets/demo/textures/item/emp.png"), strip_16x32.view_of())
+        assert fs_write_text(pjoin(d_bad, "assets/demo/textures/item/emp.png.mcmeta"),
+            "{\"animation\":{\"frames\":[]}}")
+        assert fs_write_text(pjoin(d_bad, "assets/demo/textures/item/stale.png.mcmeta"),
+            "{\"animation\":{\"frametime\":2}}")
+
+        // Default check (without --check-textures) stays lightweight and unchanged.
+        assert cmd_check(["check", d_bad.clone(), "--json"]) == 0u8
+        assert install_capture_take(out_cap).contains("\"ok\":true")
+
+        assert cmd_check(["check", d_bad.clone(), "--check-textures", "--json"]) == 1u8
+        let bj: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert is_valid_json_text(bj.trim())
+        assert bj.contains("\"rule\":\"invalid_texture_meta\"")
+        assert bj.contains("animation.frames[7]: got 8, expected 0..=7")
+        assert bj.contains("animation.frames[8].index: got -1, expected 0..=7")
+        assert bj.contains("animation.frames[8].time: got 0, expected integer in 1..=")
+        assert bj.contains("animation.frametime: got 0, expected integer in 1..=")
+        assert bj.contains("animation.height: texture 'assets/demo/textures/item/div.png' (32x24) is not an exact multiple of frame size 16x10")
+        assert bj.contains("\"rule\":\"empty_animation_frames\"")
+        assert bj.contains("\"rule\":\"missing_texture_partner\"")
+        assert bj.contains("assets/demo/textures/item/stale.png.mcmeta")
+
+        // 3. Split/merged overlay: .mcmeta in mod_dir paired with effective PNG in --assets-dir
+        //    (and earlier 16x32 sheet fails frame 7, while earlier 16x128 .clot sheet passes).
+        let d_ov: str = pjoin(root, "ov_mod")
+        car_test_write_mod_shell(d_ov, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(d_ov, "assets/demo/models/item/iris.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/iris\"}}")
+        assert fs_write_text(pjoin(d_ov, "assets/demo/lang/en_us.json"), "{\"item.demo.iris\":\"Iris\"}")
+        assert fs_write_text(pjoin(d_ov, "assets/demo/textures/item/iris.png.mcmeta"), "{\"animation\":{\"frames\":[0,7]}}")
+
+        let ov_short: str = pjoin(root, "ov_short")
+        assert fs_write_bytes(pjoin(ov_short, "assets/demo/textures/item/iris.png"), strip_16x32.view_of())
+        let r_short: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs_opts(d_ov, "demo", "", [ov_short.clone()], true, mut r_short)
+        assert r_short.error_count == 1u64
+        assert car_test_has_item(r_short, true, "invalid_texture_meta", "assets/demo/textures/item/iris.png")
+
+        let ov_tall: str = pjoin(root, "ov_tall")
+        assert fs_mkdir_all(ov_tall)
+        let cb: pack.ClotBuilder = pack.ClotBuilder.new()
+        cb.add_asset("assets/demo/textures/item/iris.png", strip_16x128.view_of())
+        assert fs_write_bytes(pjoin(ov_tall, "tall.clot"), pack.ClotBuilder.finish(move cb).view_of())
+        let r_tall: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs_opts(d_ov, "demo", "", [ov_tall, ov_short], true, mut r_tall)
+        assert r_tall.error_count == 0u64 && r_tall.warning_count == 0u64
+    }
+}
