@@ -138,6 +138,28 @@ priv struct SeqLookInfo {
     pub terminal_reason: str
 }
 
+priv struct QueuedSeq {
+    pub seq_id: u64
+    pub duration_ticks: u32
+    pub steps: Vec<SeqStep>
+    pub planned: Vec<u32>
+    pub observed: Vec<Option<u32>>
+    pub require_world_ready: bool
+    pub expected_bindings_revision: u64
+    pub strict_look: bool
+    pub finish_policy: SeqFinishPolicy
+}
+
+priv struct SeqSummary {
+    pub seq_id: u64
+    pub status: InputSeqStatus
+    pub elapsed_ticks: u32
+    pub duration_ticks: u32
+    pub cancel_reason: str
+    pub late_count: u32
+    pub cancelled_count: u32
+}
+
 /// Lazily allocated (0 or 1 item on `AgentServer`) state for the active or most recent input sequence.
 priv struct InputSeqExt {
     priv next_id: u64
@@ -160,6 +182,9 @@ priv struct InputSeqExt {
     priv strict_look: bool
     priv finish_policy: SeqFinishPolicy
     priv scoped_retained: bool
+    priv pending_next: Vec<QueuedSeq>
+    priv prev_summary: Vec<SeqSummary>
+    priv discarded_next_id: u64
     priv saw_focused: bool
     priv saw_player: bool
     priv require_world_ready: bool
@@ -188,6 +213,9 @@ priv fn input_seq_ext_new() -> InputSeqExt {
         strict_look: false,
         finish_policy: .Legacy,
         scoped_retained: false,
+        pending_next: Vec.new<QueuedSeq>(),
+        prev_summary: Vec.new<SeqSummary>(),
+        discarded_next_id: 0u64,
         saw_focused: false,
         saw_player: false,
         require_world_ready: false,
@@ -530,6 +558,75 @@ priv fn dispatch_sequence_act(
         }
     }
 
+    let after_seq_id: Option<u64> = try {
+        match c.opt_field("after_seq_id")? {
+            .None => .None,
+            .Some(ac) => {
+                let av: u64 = ac.as_u64()?
+                if av == 0u64 {
+                    return seq_bad_action("sequence 'after_seq_id' must be >= 1")
+                }
+                .Some(av)
+            },
+        }
+    } catch {
+        std.json.Bad { .. } => return seq_bad_action("sequence 'after_seq_id' must be an integer >= 1"),
+    }
+
+    if after_seq_id is .Some(want_prev) {
+        let cur_id: u64 = if srv.seq_active && !srv.seq_ext.is_empty() { srv.seq_ext[0u64].seq_id } else { 0u64 }
+        if cur_id == 0u64 || cur_id != want_prev {
+            let eb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(160u64)
+            eb.push_str("{\"error\":\"predecessor_not_active\",\"after_seq_id\":")
+            push_dec_u64(mut eb, want_prev)
+            eb.push_str(",\"active_seq_id\":")
+            push_dec_u64(mut eb, cur_id)
+            eb.push_str(",\"message\":\"after_seq_id must match the currently active input sequence\"}")
+            return build_json_response(409u16, finish_utf8(eb))
+        }
+        if !srv.seq_ext[0u64].pending_next.is_empty() {
+            let pid: u64 = srv.seq_ext[0u64].pending_next[0u64].seq_id
+            let eb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(144u64)
+            eb.push_str("{\"error\":\"successor_queued\",\"seq_id\":")
+            push_dec_u64(mut eb, pid)
+            eb.push_str(",\"message\":\"a successor input sequence is already queued (max depth 1)\"}")
+            return build_json_response(409u16, finish_utf8(eb))
+        }
+        let sid: u64 = srv.seq_ext[0u64].next_id
+        let count: u64 = steps.len()
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64 + count * 4u64)
+        out.push_str("{\"ok\":true,\"seq_id\":")
+        push_dec_u64(mut out, sid)
+        out.push_str(",\"after_seq_id\":")
+        push_dec_u64(mut out, want_prev)
+        out.push_str(",\"status\":\"queued\",\"count\":")
+        push_dec_u64(mut out, count)
+        out.push_str(",\"duration_ticks\":")
+        push_dec_u64(mut out, duration_ticks.to_u64())
+        out.push_str(",\"planned\":[")
+        let pi: u64 = 0u64
+        while pi < planned.len() {
+            if pi > 0u64 { out.push_byte(',') }
+            push_dec_u64(mut out, planned[pi].to_u64())
+            pi += 1u64
+        }
+        out.push_str("]}")
+        srv.seq_ext[0u64].next_id = std.u64.saturating_add(sid, 1u64)
+        srv.seq_ext[0u64].discarded_next_id = 0u64
+        srv.seq_ext[0u64].pending_next.push(QueuedSeq {
+            seq_id: sid,
+            duration_ticks: duration_ticks,
+            steps: move steps,
+            planned: move planned,
+            observed: move observed,
+            require_world_ready: require_world_ready,
+            expected_bindings_revision: expected_bindings_revision,
+            strict_look: strict_look,
+            finish_policy: finish_policy,
+        })
+        return build_json_response(200u16, finish_utf8(out))
+    }
+
     if srv.seq_active && !srv.seq_ext.is_empty() {
         let active_id: u64 = srv.seq_ext[0u64].seq_id
         let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
@@ -599,6 +696,8 @@ priv fn dispatch_sequence_act(
     srv.seq_ext[0u64].strict_look = strict_look
     srv.seq_ext[0u64].finish_policy = finish_policy
     srv.seq_ext[0u64].scoped_retained = false
+    srv.seq_ext[0u64].pending_next.clear()
+    srv.seq_ext[0u64].discarded_next_id = 0u64
     srv.seq_ext[0u64].saw_focused = saw_focused
     srv.seq_ext[0u64].saw_player = saw_player
     srv.seq_ext[0u64].require_world_ready = require_world_ready
@@ -888,18 +987,80 @@ pub fn step_input_sequence(mut srv: AgentServer, frame: wire.HostFrame) {
 
     st.elapsed_ticks = std.u32.saturating_add(t, 1u32)
     if st.next_step >= st.steps.len() && st.auto_releases.is_empty() {
-        st.status = .Done
-        st.steps.clear()
-        if st.finish_policy == .Legacy {
-            st.held_keys.clear()
-            st.held_buttons.clear()
-            st.look_job_ids.clear()
-            st.scoped_retained = false
+        let nxt_opt: Option<QueuedSeq> = try { .Some(st.pending_next.pop()?) } catch { std.NotFound { .. } => .None }
+        if nxt_opt is .Some(nxt) {
+            st.prev_summary.clear()
+            st.prev_summary.push(SeqSummary {
+                seq_id: st.seq_id,
+                status: .Done,
+                elapsed_ticks: st.elapsed_ticks,
+                duration_ticks: st.duration_ticks,
+                cancel_reason: "",
+                late_count: st.late_count,
+                cancelled_count: st.cancelled_count,
+            })
+            let neutral: bool = st.held_keys.is_empty() && st.held_buttons.is_empty()
+            if neutral {
+                st.seq_id = nxt.seq_id
+                st.status = .Queued
+                st.elapsed_ticks = 0u32
+                st.duration_ticks = nxt.duration_ticks
+                st.cancel_reason = ""
+                st.steps = move nxt.steps
+                st.next_step = 0u64
+                st.planned = move nxt.planned
+                st.observed = move nxt.observed
+                st.late_count = 0u32
+                st.cancelled_count = 0u32
+                st.look_job_ids.clear()
+                st.look_jobs.clear()
+                st.require_world_ready = nxt.require_world_ready
+                st.expected_bindings_revision = nxt.expected_bindings_revision
+                st.strict_look = nxt.strict_look
+                st.finish_policy = nxt.finish_policy
+                st.scoped_retained = false
+                st.discarded_next_id = 0u64
+                srv.seq_active = true
+            } else {
+                let prev_scoped: bool = st.finish_policy != .Legacy
+                st.seq_id = nxt.seq_id
+                st.status = .Cancelled
+                st.elapsed_ticks = 0u32
+                st.duration_ticks = nxt.duration_ticks
+                st.cancel_reason = "non_neutral_handoff"
+                st.cancelled_count = nxt.steps.len().to_u32()
+                st.steps.clear()
+                st.next_step = 0u64
+                st.planned = move nxt.planned
+                st.observed = move nxt.observed
+                st.late_count = 0u32
+                st.look_jobs.clear()
+                st.discarded_next_id = 0u64
+                if !prev_scoped {
+                    st.held_keys.clear()
+                    st.held_buttons.clear()
+                    st.look_job_ids.clear()
+                    st.scoped_retained = false
+                } else {
+                    seq_prune_dead_look_jobs(srv.bot_ctrl, mut st.look_job_ids)
+                    st.scoped_retained = !st.held_keys.is_empty() || !st.held_buttons.is_empty() || !st.look_job_ids.is_empty()
+                }
+                srv.seq_active = false
+            }
         } else {
-            seq_prune_dead_look_jobs(srv.bot_ctrl, mut st.look_job_ids)
-            st.scoped_retained = !st.held_keys.is_empty() || !st.held_buttons.is_empty() || !st.look_job_ids.is_empty()
+            st.status = .Done
+            st.steps.clear()
+            if st.finish_policy == .Legacy {
+                st.held_keys.clear()
+                st.held_buttons.clear()
+                st.look_job_ids.clear()
+                st.scoped_retained = false
+            } else {
+                seq_prune_dead_look_jobs(srv.bot_ctrl, mut st.look_job_ids)
+                st.scoped_retained = !st.held_keys.is_empty() || !st.held_buttons.is_empty() || !st.look_job_ids.is_empty()
+            }
+            srv.seq_active = false
         }
-        srv.seq_active = false
     }
     srv.seq_ext[0u64] = move st
 }
@@ -930,6 +1091,10 @@ pub fn cancel_input_sequence(mut srv: AgentServer, reason: str, emit_releases: b
         let rem: u64 = if st.steps.len() > st.next_step { st.steps.len() - st.next_step } else { 0u64 }
         st.cancelled_count = rem.to_u32()
         st.status = .Cancelled
+        if !st.pending_next.is_empty() {
+            st.discarded_next_id = st.pending_next[0u64].seq_id
+            st.pending_next.clear()
+        }
     }
     st.cancel_reason = reason.clone()
     if emit_releases {
@@ -960,7 +1125,15 @@ pub fn cancel_input_sequence(mut srv: AgentServer, reason: str, emit_releases: b
 }
 
 priv fn cancel_input_sequence_by_id(mut srv: AgentServer, seq_id: u64) -> bool {
-    if srv.seq_ext.is_empty() || (!srv.seq_active && !srv.seq_ext[0u64].scoped_retained) {
+    if srv.seq_ext.is_empty() {
+        return false
+    }
+    if !srv.seq_ext[0u64].pending_next.is_empty() && srv.seq_ext[0u64].pending_next[0u64].seq_id == seq_id {
+        srv.seq_ext[0u64].discarded_next_id = seq_id
+        srv.seq_ext[0u64].pending_next.clear()
+        return true
+    }
+    if !srv.seq_active && !srv.seq_ext[0u64].scoped_retained {
         return false
     }
     if srv.seq_ext[0u64].seq_id != seq_id {
@@ -1080,6 +1253,36 @@ priv fn handle_input_sequence_status(srv: AgentServer) -> std.bytes.Bytes {
     push_dec_u64(mut out, st.late_count.to_u64())
     out.push_str(",\"cancelled\":")
     push_dec_u64(mut out, st.cancelled_count.to_u64())
+    if !st.pending_next.is_empty() {
+        out.push_str(",\"next_seq_id\":")
+        push_dec_u64(mut out, st.pending_next[0u64].seq_id)
+    }
+    if st.discarded_next_id != 0u64 {
+        out.push_str(",\"discarded_successor_seq_id\":")
+        push_dec_u64(mut out, st.discarded_next_id)
+    }
+    if !st.prev_summary.is_empty() {
+        let ps: SeqSummary = st.prev_summary[0u64]
+        out.push_str(",\"previous\":{\"seq_id\":")
+        push_dec_u64(mut out, ps.seq_id)
+        out.push_str(",\"status\":\"")
+        out.push_str(input_seq_status_name(ps.status))
+        out.push_str("\",\"elapsed_ticks\":")
+        push_dec_u64(mut out, ps.elapsed_ticks.to_u64())
+        out.push_str(",\"duration_ticks\":")
+        push_dec_u64(mut out, ps.duration_ticks.to_u64())
+        out.push_str(",\"cancel_reason\":")
+        if ps.cancel_reason.len() == 0u64 {
+            out.push_str("null")
+        } else {
+            push_json_str(mut out, ps.cancel_reason, 64u64)
+        }
+        out.push_str(",\"late\":")
+        push_dec_u64(mut out, ps.late_count.to_u64())
+        out.push_str(",\"cancelled\":")
+        push_dec_u64(mut out, ps.cancelled_count.to_u64())
+        out.push_byte('}')
+    }
     if st.expected_bindings_revision != 0u64 {
         out.push_str(",\"expected_bindings_revision\":")
         push_dec_u64(mut out, st.expected_bindings_revision)

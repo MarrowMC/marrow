@@ -2786,6 +2786,10 @@ priv fn e2e_act_validate_sequence(c: std.json.Cursor, bctx: str) -> Result<(), s
         let fs: str = try { fc.as_str()? } catch { std.json.Bad { .. } => return .Err("${bctx}.finish_policy: expected legacy, scoped, or balanced") }
         if fs != "legacy" && fs != "scoped" && fs != "balanced" { return .Err("${bctx}.finish_policy: expected legacy, scoped, or balanced") }
     }
+    if e2e_act_opt_cur(c, "after_seq_id", bctx)? is .Some(ac) {
+        let av: u64 = try { ac.as_u64()? } catch { std.json.Bad { .. } => return .Err("${bctx}.after_seq_id: expected integer >= 1") }
+        if av == 0u64 { return .Err("${bctx}.after_seq_id: must be >= 1") }
+    }
     let arr: std.json.Cursor = try {
         c.field("actions")?
     } catch {

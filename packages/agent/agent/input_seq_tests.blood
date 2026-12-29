@@ -702,3 +702,53 @@ test "issue_3870_input_sequence_scoped_and_balanced_finish_policy" {
     assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"stop\",\"seq_id\":3}").1.contains("\"cancelled\":false")
     assert take_pending_input(mut srv).is_empty()
 }
+
+test "issue_3868_input_sequence_single_bounded_successor_handoff" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 41284u32)
+    srv.ready = true
+    srv.host_synth_input = true
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"sequence\",\"after_seq_id\":0,\"actions\":[{\"tick\":0,\"type\":\"key\",\"code\":73}]}").0 == 400u16
+    let (cp, bp) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"sequence\",\"after_seq_id\":1,\"actions\":[{\"tick\":0,\"type\":\"key\",\"code\":73}]}")
+    assert cp == 409u16 && bp.contains("\"predecessor_not_active\"")
+
+    let a: str = "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"code\":87,\"action\":\"down\"},{\"tick\":1,\"type\":\"key\",\"code\":87,\"action\":\"up\"}]}"
+    let b: str = "{\"type\":\"sequence\",\"after_seq_id\":1,\"actions\":[{\"tick\":0,\"type\":\"key\",\"code\":73,\"action\":\"down\"},{\"tick\":1,\"type\":\"key\",\"code\":73,\"action\":\"up\"}]}"
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, a).0 == 200u16
+    let (cb, bb) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, b)
+    assert cb == 200u16 && bb.contains("\"seq_id\":2") && bb.contains("\"after_seq_id\":1")
+    let (cc, bc) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, b)
+    assert cc == 409u16 && bc.contains("\"successor_queued\"")
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"sequence\",\"after_seq_id\":2,\"actions\":[{\"tick\":0,\"type\":\"key\",\"code\":73}]}").0 == 409u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/act/sequence", 0u64, "").1.contains("\"next_seq_id\":2")
+
+    step_input_sequence(mut srv, frame)
+    assert take_pending_input(mut srv)[0u64] == .Key { code: 87u32, action: KEY_ACTION_DOWN, mods: 0u8, hold_ticks: 0u32 }
+    step_input_sequence(mut srv, frame)
+    assert take_pending_input(mut srv)[0u64] == .Key { code: 87u32, action: KEY_ACTION_UP, mods: 0u8, hold_ticks: 0u32 }
+    assert has_active_input_sequence(srv)
+    step_input_sequence(mut srv, frame)
+    assert take_pending_input(mut srv)[0u64] == .Key { code: 73u32, action: KEY_ACTION_DOWN, mods: 0u8, hold_ticks: 0u32 }
+    let (_, bh) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/act/sequence", 0u64, "")
+    assert bh.contains("\"seq_id\":2") && bh.contains("\"previous\":{\"seq_id\":1,\"status\":\"done\"")
+    step_input_sequence(mut srv, frame)
+    let _ = take_pending_input(mut srv)
+    assert !has_active_input_sequence(srv)
+
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, a).0 == 200u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"sequence\",\"after_seq_id\":3,\"actions\":[{\"tick\":0,\"type\":\"key\",\"code\":73}]}").0 == 200u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"stop\",\"seq_id\":3}").1.contains("\"cancelled\":true")
+    let (_, bd) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/act/sequence", 0u64, "")
+    assert bd.contains("\"discarded_successor_seq_id\":4") && !bd.contains("\"next_seq_id\"")
+
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"code\":87,\"action\":\"down\"}]}").0 == 200u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"sequence\",\"after_seq_id\":5,\"actions\":[{\"tick\":0,\"type\":\"key\",\"code\":73}]}").0 == 200u16
+    step_input_sequence(mut srv, frame)
+    let _ = take_pending_input(mut srv)
+    assert !has_active_input_sequence(srv)
+    let (_, bn) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/act/sequence", 0u64, "")
+    assert bn.contains("\"seq_id\":6") && bn.contains("\"cancel_reason\":\"non_neutral_handoff\"") && bn.contains("\"previous\":{\"seq_id\":5,\"status\":\"done\"")
+}
