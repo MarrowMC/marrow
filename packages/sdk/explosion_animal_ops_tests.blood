@@ -1242,3 +1242,40 @@ test "issue_2484_entity_despawn_retires_animal_breeding_record" {
         assert st.expl_animal.animals[0u64].entity_bits == keeper.bits
     })
 }
+
+test "issue_2657_sim_name_tags_cleared_on_despawn_and_reject_stale" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let pos: Vec3d = Vec3d { x: 0.0f64, y: 65.0f64, z: 0.0f64 }
+    provide { SimHost(s) } {
+        // 260 sequential spawn -> tag (across slots 0 and 2 on first) -> despawn cycles never exhaust 256 cap.
+        let i: u64 = 0u64
+        while i < 260u64 {
+            let id: ai.EntityId = sim_add_entity(s, "minecraft:armor_stand", 0i32, pos, 0.25f32, 1.9f32, 20.0f32)
+            sim_set_active_mod_slot(s, 0u16)
+            assert Gpu.entity_name_tag_set_suffix(id, " +1", 0u32)
+            assert Gpu.entity_name_tag_set_hidden(id, true)
+            if i == 0u64 {
+                sim_set_active_mod_slot(s, 2u16)
+                assert Gpu.entity_name_tag_set_suffix(id, " [2]", 0u32)
+                assert Gpu.entity_name_tag_set_hidden(id, true)
+                sim_set_active_mod_slot(s, 0u16)
+            }
+            assert WorldWrite.entity_despawn(id)
+            assert !sim_entity_name_tag_is_hidden(s, id)
+            assert sim_entity_name_tag_suffixes(s, id).is_empty()
+            // Removed handle is rejected for new overrides.
+            assert !Gpu.entity_name_tag_set_suffix(id, " +2", 0u32)
+            assert !Gpu.entity_name_tag_set_hidden(id, true)
+            i += 1u64
+        }
+        let live: ai.EntityId = sim_add_entity(s, "minecraft:armor_stand", 0i32, pos, 0.25f32, 1.9f32, 20.0f32)
+        assert Gpu.entity_name_tag_set_suffix(live, " ok", 0u32)
+        assert Gpu.entity_name_tag_set_hidden(live, true)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.expl_animal.name_tag_suffixes.len() == 1u64
+        assert st.expl_animal.name_tag_hidden_slots.len() == 1u64
+        assert st.expl_animal.name_tag_hidden_slots[0u64].entities.len() == 1u64
+    })
+}

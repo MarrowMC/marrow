@@ -5547,6 +5547,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+            if sim_entity_is_stale_locked(st, resolved) { return false }
             sim_set_entity_name_tag_hidden_locked(mut st.expl_animal, slot, resolved, hidden)
         })
     }
@@ -5558,6 +5559,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+            if sim_entity_is_stale_locked(st, resolved) { return false }
             sim_set_entity_name_tag_suffix_bytes_locked(mut st.expl_animal, slot, resolved, tb, rgba)
         })
     }

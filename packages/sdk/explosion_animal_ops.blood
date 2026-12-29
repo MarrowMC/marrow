@@ -1337,6 +1337,36 @@ pub fn sim_slot_has_entity_name_tag_hidden_locked(ea: SimExplosionAnimalState, s
     false
 }
 
+/// Removes all `entity_name_tag_set_hidden` and `entity_name_tag_set_suffix` overrides targeting
+/// `entity_bits` across every mod slot (called on entity despawn in `SimHost`).
+pub fn sim_remove_entity_name_tags_locked(mut ea: SimExplosionAnimalState, entity_bits: u64) {
+    if entity_bits == 0u64 { return }
+    let si: u64 = 0u64
+    while si < ea.name_tag_hidden_slots.len() {
+        let ei: u64 = 0u64
+        while ei < ea.name_tag_hidden_slots[si].entities.len() {
+            if ea.name_tag_hidden_slots[si].entities[ei].bits == entity_bits {
+                try { let _rm = ea.name_tag_hidden_slots[si].entities.swap_remove(ei)?; () } catch { std.NotFound { .. } => () }
+            } else {
+                ei += 1u64
+            }
+        }
+        if ea.name_tag_hidden_slots[si].entities.is_empty() {
+            try { let _rs = ea.name_tag_hidden_slots.swap_remove(si)?; () } catch { std.NotFound { .. } => () }
+        } else {
+            si += 1u64
+        }
+    }
+    let i: u64 = 0u64
+    while i < ea.name_tag_suffixes.len() {
+        if ea.name_tag_suffixes[i].entity_bits == entity_bits {
+            try { let _rm = ea.name_tag_suffixes.swap_remove(i)?; () } catch { std.NotFound { .. } => () }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
 /// Returns `true` when any mod slot currently hides `entity`'s name tag in `ea`.
 @budget(max_heap_allocs: 0)
 pub fn sim_entity_name_tag_is_hidden_locked(ea: SimExplosionAnimalState, entity: ai.EntityId) -> bool {

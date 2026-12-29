@@ -5455,6 +5455,7 @@ priv fn sim_despawn_entity_locked(mut st: SimState, id: ai.EntityId) -> bool {
         let _ = st.ei.effects_ex.remove(resolved.bits)
         let _ = st.ei.drop_timers.remove(resolved.bits)
         let _ht: u32 = sim_held_item_tint_remove_entity_locked(mut st.wearables, resolved.bits)
+        sim_remove_entity_name_tags_locked(mut st.expl_animal, resolved.bits)
         let _ = st.client_vfx.entity_ages.remove(resolved.bits)
         let _ = st.client_vfx.entity_meta.remove(resolved.bits)
         let _ = st.world_ops.entity_ctrl.entity_nbt.remove(resolved.bits)
