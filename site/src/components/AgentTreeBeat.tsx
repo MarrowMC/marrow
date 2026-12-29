@@ -123,7 +123,7 @@ export function AgentTreeBeat() {
 
         <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           {isTree ? (
-            <span className="stage-meta-quiet">7 MCP tools · {AGENT_UI_TREE_NODES.length} nodes</span>
+            <span className="stage-meta-quiet">8 MCP tools · {AGENT_UI_TREE_NODES.length} nodes</span>
           ) : (
             <span className="stage-meta-quiet">MAE {SHOWCASE_DIFF_RECEIPT.maePct.toFixed(5)}%</span>
           )}
