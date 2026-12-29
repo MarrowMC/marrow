@@ -2785,8 +2785,44 @@ public final class LightAccelRuntime {
         }
     }
 
-    private static void scanBlockEmitBits(SimpleBitStorage bits, long[] entries, int size,
-                                          LongArrayFIFOQueue queue, int x, int y, int z) {
+    static void scanBlockEmitBits(SimpleBitStorage bits, long[] entries, int size,
+                                  LongArrayFIFOQueue queue, int x, int y, int z) {
+        int b = bits.getBits();
+        long[] raw = bits.getRaw();
+        if (b >= 1 && b <= 31 && raw != null && bits.getSize() == 4096) {
+            int vpl = 64 / b;
+            int words = (4096 + vpl - 1) / vpl;
+            if (raw.length >= words) {
+                long mask = (1L << b) - 1L;
+                boolean skipZero = entries[0] == 0L;
+                int idx = 0;
+                for (int w = 0; w < words; w++) {
+                    long word = raw[w];
+                    int rem = 4096 - idx;
+                    int lanes = rem < vpl ? rem : vpl;
+                    if (word == 0L && skipZero) {
+                        idx += lanes;
+                        continue;
+                    }
+                    for (int lane = 0; lane < lanes; lane++) {
+                        int id = (int) (word & mask);
+                        if (id < size) {
+                            long e = entries[id];
+                            if (e != 0L) {
+                                int p = idx + lane;
+                                enqueueSource(queue, x | (p & 15), y | (p >>> 8), z | ((p >>> 4) & 15), e);
+                            }
+                        }
+                        word >>>= b;
+                        if (word == 0L && skipZero) {
+                            break;
+                        }
+                    }
+                    idx += lanes;
+                }
+                return;
+            }
+        }
         for (int ly = 0; ly < 16; ly++) {
             int wy = y | ly;
             int yBase = ly << 8;

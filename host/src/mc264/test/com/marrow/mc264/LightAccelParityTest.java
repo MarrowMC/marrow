@@ -1709,6 +1709,58 @@ public final class LightAccelParityTest {
             sc.markAffectedStrip(stripActual, SectionPos.asLong(0, 1, 0), 15, 0, 16, 31, true);
             check(stripActual.equals(stripExpected), "markAffectedStrip edge column matches SectionPos");
 
+            // #3097: scanBlockEmitBits packed-word scan matches voxel-by-voxel order for 5..8 bits,
+            // skips unused trailing lanes in the final word, and handles emissive palette entry 0.
+            for (int width : new int[] { 5, 6, 7, 8 }) {
+                SimpleBitStorage sbs = new SimpleBitStorage(width, 4096);
+                long[] entries = new long[256];
+                int palSize = Math.min(256, 1 << width);
+                entries[1] = 11L;
+                entries[palSize - 1] = 15L;
+                int[] hot = { 0, 1, 11, 12, 13, 255, 256, 2047, 4091, 4092, 4095 };
+                for (int hi = 0; hi < hot.length; hi++) {
+                    sbs.set(hot[hi], (hi & 1) == 0 ? 1 : (palSize - 1));
+                }
+                // Dirty unused padding bits in the final word (must never be emitted).
+                int vpl = 64 / width;
+                int tailLanes = 4096 % vpl;
+                if (tailLanes != 0) {
+                    long[] raw = sbs.getRaw();
+                    raw[raw.length - 1] |= (-1L) << (tailLanes * width);
+                }
+                LongArrayFIFOQueue got = new LongArrayFIFOQueue();
+                LightAccelRuntime.scanBlockEmitBits(sbs, entries, palSize, got, -32, 64, 16);
+                check(got.size() == hot.length * 2, "scanBlockEmitBits count width=" + width);
+                for (int hi = 0; hi < hot.length; hi++) {
+                    int p = hot[hi];
+                    long wantPos = BlockPos.asLong(-32 | (p & 15), 64 | (p >>> 8), 16 | ((p >>> 4) & 15));
+                    long wantE = (hi & 1) == 0 ? 11L : 15L;
+                    check(got.dequeueLong() == wantPos && got.dequeueLong() == wantE,
+                        "scanBlockEmitBits order width=" + width + " idx=" + p);
+                }
+                // Palette entry 0 emissive: every zero cell (and no padding lane) must be emitted.
+                SimpleBitStorage sbsZero = new SimpleBitStorage(width, 4096);
+                sbsZero.fill(2);
+                sbsZero.set(0, 0);
+                sbsZero.set(123, 0);
+                sbsZero.set(4095, 0);
+                long[] zEntries = new long[256];
+                zEntries[0] = 9L;
+                got.clear();
+                LightAccelRuntime.scanBlockEmitBits(sbsZero, zEntries, palSize, got, 0, 0, 0);
+                check(got.size() == 6, "scanBlockEmitBits emissive palette 0 count width=" + width);
+                for (int p : new int[] { 0, 123, 4095 }) {
+                    long wantPos = BlockPos.asLong(p & 15, p >>> 8, (p >>> 4) & 15);
+                    check(got.dequeueLong() == wantPos && got.dequeueLong() == 9L,
+                        "scanBlockEmitBits emissive palette 0 pos=" + p);
+                }
+                // All-zero section with emissive palette 0 emits exactly 4096 entries (no padding).
+                SimpleBitStorage allZero = new SimpleBitStorage(width, 4096);
+                got.clear();
+                LightAccelRuntime.scanBlockEmitBits(allZero, zEntries, palSize, got, 0, 0, 0);
+                check(got.size() == 4096 * 2, "scanBlockEmitBits all-zero emissive palette 0 width=" + width);
+            }
+
             boolean threaded = BootstrapRunner.run();
             System.out.println("[LightAccelParityTest] PASS (" + checks
                 + " checks, bootstrap=true, agentThreaded=" + threaded + ")");
