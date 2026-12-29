@@ -37,6 +37,10 @@ pub struct TpProvider {
     pub replace_dims: Vec<i32>
     /// Registered opaque configuration bytes (`<= 16 KiB`).
     pub cfg: Vec<u8>
+    /// Cached FNV-1a accumulator after folding `providers[0..=i]` (valid when `i < hash_valid_prefix`).
+    pub prefix_hash: u64 = 0u64
+    /// Cached active provider count in `providers[0..=i]` (valid when `i < hash_valid_prefix`).
+    pub prefix_count: u32 = 0u32
 }
 
 /// One staged asynchronous `WQ_KIND_TERRAIN_SAMPLE` preview composition pipeline.
@@ -87,6 +91,8 @@ pub struct TerrainPreviewState {
     pub unpreviewed_gen_count: u32
     /// Cached deterministic 64-bit `config_hash` over active providers in `SECT_TOPO_ORDER`.
     pub config_hash: u64
+    /// Number of leading entries in `providers` whose `(prefix_hash, prefix_count)` are valid.
+    pub hash_valid_prefix: u64 = 0u64
     /// Monotonic local epoch bumped on world reset, `RESP_RESET`, or `world_epoch` change.
     pub reset_epoch: u64
     /// Last observed `WorldIdentity.world_epoch`.
@@ -196,19 +202,34 @@ priv fn tp_sort_providers(mut tp: TerrainPreviewState) {
             let tmp_a: TpProvider = std.mem.replace<TpProvider>(mut tp.providers[j], tp_provider_empty())
             let tmp_b: TpProvider = std.mem.replace<TpProvider>(mut tp.providers[j - 1u64], move tmp_a)
             tp.providers[j] = move tmp_b
+            if j - 1u64 < tp.hash_valid_prefix {
+                tp.hash_valid_prefix = j - 1u64
+            }
             j -= 1u64
         }
         i += 1u64
     }
 }
 
-/// Recomputes `tp.config_hash` deterministically from all active providers in `SECT_TOPO_ORDER`.
+/// Recomputes `tp.config_hash` starting from `start_idx` using cached per-provider FNV-1a prefix
+/// accumulators for `0..min(start_idx, tp.hash_valid_prefix)` without allocating.
 @budget(max_heap_allocs: 0)
-priv fn tp_recompute_hash(mut tp: TerrainPreviewState) {
-    let h: u64 = marrow.terrain_preview_hash_init()
-    let count: u32 = 0u32
-    let i: u64 = 0u64
-    while i < tp.providers.len() {
+priv fn tp_recompute_hash_from(mut tp: TerrainPreviewState, start_idx: u64) {
+    let n: u64 = tp.providers.len()
+    let s0: u64 = if start_idx < tp.hash_valid_prefix { start_idx } else { tp.hash_valid_prefix }
+    let start: u64 = if s0 > n { n } else { s0 }
+    let h: u64 = if start == 0u64 {
+        marrow.terrain_preview_hash_init()
+    } else {
+        tp.providers[start - 1u64].prefix_hash
+    }
+    let count: u32 = if start == 0u64 {
+        0u32
+    } else {
+        tp.providers[start - 1u64].prefix_count
+    }
+    let i: u64 = start
+    while i < n {
         if tp.providers[i].active {
             h = marrow.terrain_preview_hash_provider(
                 h,
@@ -220,9 +241,18 @@ priv fn tp_recompute_hash(mut tp: TerrainPreviewState) {
             )
             count += 1u32
         }
+        tp.providers[i].prefix_hash = h
+        tp.providers[i].prefix_count = count
         i += 1u64
     }
+    tp.hash_valid_prefix = n
     tp.config_hash = marrow.terrain_preview_hash_finish(h, count)
+}
+
+/// Recomputes `tp.config_hash` deterministically from all active providers in `SECT_TOPO_ORDER`.
+@budget(max_heap_allocs: 0)
+priv fn tp_recompute_hash(mut tp: TerrainPreviewState) {
+    tp_recompute_hash_from(mut tp, 0u64)
 }
 
 @budget(max_heap_allocs: 0)
@@ -399,7 +429,7 @@ priv fn tp_on_provider_closed(mut tp: TerrainPreviewState, provider_slot: u32, c
             tp.providers[idx].generation = tp_alloc_gen(mut tp)
         }
         if changed {
-            tp_recompute_hash(mut tp)
+            tp_recompute_hash_from(mut tp, idx)
         }
     }
     let i: u64 = 0u64
@@ -442,7 +472,7 @@ priv fn tp_register_provider_in(
         if need_sort {
             tp_sort_providers(mut tp)
         }
-        tp_recompute_hash(mut tp)
+        tp_recompute_hash_from(mut tp, idx)
         return
     }
     let g: u64 = tp_alloc_gen(mut tp)
@@ -458,8 +488,9 @@ priv fn tp_register_provider_in(
         replace_dims: Vec.new<i32>()
         cfg: Vec.new<u8>()
     })
+    let pushed_idx: u64 = tp.providers.len() - 1u64
     tp_sort_providers(mut tp)
-    tp_recompute_hash(mut tp)
+    tp_recompute_hash_from(mut tp, pushed_idx)
 }
 
 /// Removes a provider slot's stored configuration and entry on reload, unload, or quarantine.
@@ -480,6 +511,7 @@ pub fn rt_tp_clear_all_providers(mut b: HostBridge) {
     let sl: [WorldQueryState] = std.Box.view_of_mut<WorldQueryState>(mut bx)
     tp_drop_all_pending(mut sl[0u64].preview)
     sl[0u64].preview.providers.clear()
+    sl[0u64].preview.hash_valid_prefix = 0u64
     sl[0u64].preview.unpreviewed_gen_count = 0u32
     sl[0u64].preview.config_hash = 0u64
     b.world_query = .Some(move bx)
@@ -1268,7 +1300,7 @@ priv fn rt_tp_dispatch_core_cfg(
         sl[0u64].preview.providers[idx].flags = flags
         sl[0u64].preview.providers[idx].replace_dims = move canon_dims
         sl[0u64].preview.providers[idx].cfg = move cfg_vec
-        tp_recompute_hash(mut sl[0u64].preview)
+        tp_recompute_hash_from(mut sl[0u64].preview, idx)
     }
     b_sl[0u64].world_query = .Some(move bx)
     svc_reply_bool(out_ptr, out_cap, true)
