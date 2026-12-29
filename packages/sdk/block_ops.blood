@@ -2251,9 +2251,19 @@ pub fn sim_begin_loot_modify(s: std.sync.Shared<std.sync.Mutex<SimState>>, info:
     let ci: LootContextInfo = info
     ci.stack_count = lim.to_u16()
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if st.block_ops.loot_ctx is .Some(_) {
+            st.entity_combat.loot_actors = .None
+            st.entity_combat.loot_entities = .None
+        }
         st.block_ops.loot_ctx = .Some(ci)
         st.block_ops.loot_stacks = move owned
         st.block_ops.loot_edits.clear()
+        if st.entity_combat.loot_actors is .None {
+            st.entity_combat.loot_actors = .Some(LootActors {
+                this_entity: ai.ENTITY_NULL
+                attacker_entity: ai.ENTITY_NULL
+            })
+        }
         if st.entity_combat.loot_entities is .None {
             st.entity_combat.loot_entities = .Some(LootEntities {
                 this_entity: ai.ENTITY_NULL
@@ -2294,6 +2304,7 @@ pub fn sim_finish_loot_modify(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> V
         let cur: Vec<LootStack> = std.mem.replace<Vec<LootStack>>(mut st.block_ops.loot_stacks, Vec.new<LootStack>())
         let edits: Vec<LootEdit> = std.mem.replace<Vec<LootEdit>>(mut st.block_ops.loot_edits, Vec.new<LootEdit>())
         st.block_ops.loot_ctx = .None
+        st.entity_combat.loot_actors = .None
         st.entity_combat.loot_entities = .None
         let ei: u64 = 0u64
         while ei < edits.len() {

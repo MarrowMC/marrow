@@ -1554,3 +1554,57 @@ test "issue_1932_sim_host_lazy_block_states_from_content_pack" {
         assert WorldRead.block_state_id("demo:slab[type=top,waterlogged=false]") == .Some(77u32)
     }
 }
+
+test "issue_2494_sim_loot_actors_cleared_on_finish_and_next_roll" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let victim: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 3u64 }
+    let killer: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 7u64 }
+    let ents: LootEntities = LootEntities {
+        this_entity: victim
+        attacker: killer
+        last_damage_player: ai.ENTITY_NULL
+    }
+    let empty: [LootStack; 0] = []
+    let info: LootContextInfo = loot_context_info_empty()
+
+    provide { SimHost(s) } {
+        assert WorldWrite.loot_actors() is .None
+        assert WorldWrite.loot_entities() is .None
+
+        sim_begin_loot_modify_with_entities(s, info, empty, ents)
+        assert WorldWrite.loot_entities() == .Some(ents)
+        assert WorldWrite.loot_actors() == .Some(LootActors {
+            this_entity: victim
+            attacker_entity: killer
+        })
+
+        let _first: Vec<LootStack> = sim_finish_loot_modify(s)
+        assert WorldWrite.loot_entities() is .None
+        assert WorldWrite.loot_actors() is .None
+
+        // Next actorless roll exposes all-null IDs, matching live MLM1 reads.
+        sim_begin_loot_modify(s, info, empty)
+        assert WorldWrite.loot_entities() == .Some(LootEntities {
+            this_entity: ai.ENTITY_NULL
+            attacker: ai.ENTITY_NULL
+            last_damage_player: ai.ENTITY_NULL
+        })
+        assert WorldWrite.loot_actors() == .Some(LootActors {
+            this_entity: ai.ENTITY_NULL
+            attacker_entity: ai.ENTITY_NULL
+        })
+        let _second: Vec<LootStack> = sim_finish_loot_modify(s)
+        assert WorldWrite.loot_actors() is .None
+
+        // Starting a new roll without calling finish also drops prior actors.
+        sim_begin_loot_modify_with_entities(s, info, empty, ents)
+        sim_begin_loot_modify(s, info, empty)
+        assert WorldWrite.loot_actors() == .Some(LootActors {
+            this_entity: ai.ENTITY_NULL
+            attacker_entity: ai.ENTITY_NULL
+        })
+        let _third: Vec<LootStack> = sim_finish_loot_modify(s)
+        assert WorldWrite.loot_actors() is .None
+    }
+}
