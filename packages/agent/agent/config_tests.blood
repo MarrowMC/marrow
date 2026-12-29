@@ -451,7 +451,7 @@ test "POST /probe validates coords, deduplicates, enforces auth/cap, and exports
         "{\"blocks\":[[0,-60,3],{\"dim\":-1,\"pos\":[30000000,-2048,-30000000]},{\"pos\":[0,-60,3]},{\"dim\":1,\"pos\":[-30000000,2047,30000000]}]}",
     )
     assert s1 == 200u16
-    assert b1 == "{\"ok\":true,\"count\":3,\"added\":3}"
+    assert b1 == "{\"ok\":true,\"count\":3,\"added\":3,\"gen\":1,\"pending\":true}"
     assert probe_blocks_len(srv) == 3u64
     assert probe_blocks_byte_len(srv) == 48u64
 
@@ -494,7 +494,7 @@ test "POST /probe validates coords, deduplicates, enforces auth/cap, and exports
 
     // 4. Replace clears, then 256 cap is enforced strictly.
     let (sr, br) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/probe", 0u64, "{\"blocks\":[],\"replace\":true}")
-    assert sr == 200u16 && br == "{\"ok\":true,\"count\":0,\"added\":0}"
+    assert sr == 200u16 && br == "{\"ok\":true,\"count\":0,\"added\":0,\"gen\":2,\"pending\":false}"
     let fill: std.bytes.Bytes = std.bytes.Bytes.new()
     fill.push_str("{\"blocks\":[")
     let i: u64 = 0u64
@@ -507,16 +507,89 @@ test "POST /probe validates coords, deduplicates, enforces auth/cap, and exports
     }
     fill.push_str("]}")
     let (sf, bf) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/probe", 0u64, finish_utf8(fill))
-    assert sf == 200u16 && bf == "{\"ok\":true,\"count\":256,\"added\":256}"
+    assert sf == 200u16 && bf == "{\"ok\":true,\"count\":256,\"added\":256,\"gen\":3,\"pending\":true}"
     // Duplicate at cap succeeds with added=0; new entry fails with 400 too_many_probes.
     let (sd, bd) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/probe", 0u64, "{\"blocks\":[[0,64,0]]}")
-    assert sd == 200u16 && bd == "{\"ok\":true,\"count\":256,\"added\":0}"
+    assert sd == 200u16 && bd == "{\"ok\":true,\"count\":256,\"added\":0,\"gen\":3,\"pending\":true}"
     let (so, bo) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/probe", 0u64, "{\"blocks\":[[256,64,0]]}")
     assert so == 400u16 && bo == "{\"error\":\"too_many_probes\",\"max\":256}"
     assert probe_blocks_len(srv) == 256u64
 
     clear_probe_blocks(mut srv)
     assert probe_blocks_len(srv) == 0u64
+    assert probe_blocks_gen(srv) == 4u64
+}
+
+test "issue_3128_probe_generation_readiness_and_stale_suppression" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40276u32)
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // 0. Before any POST /probe, v2 export is 0 bytes and /state omits "probe".
+    assert probe_blocks_gen(srv) == 0u64
+    assert probe_blocks_v2_byte_len(srv) == 0u64
+    let (_, s0) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 1u64, "")
+    assert !s0.contains("\"probe\":")
+
+    // 1. Register A -> gen=1, pending=true. Unchanged request keeps gen=1.
+    let (ca, ba) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/probe", 2u64, "{\"replace\":true,\"blocks\":[[0,64,-20]]}")
+    assert ca == 200u16 && ba == "{\"ok\":true,\"count\":1,\"added\":1,\"gen\":1,\"pending\":true}"
+    let (ca2, ba2) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/probe", 3u64, "{\"replace\":true,\"blocks\":[[0,64,-20]]}")
+    assert ca2 == 200u16 && ba2 == "{\"ok\":true,\"count\":1,\"added\":1,\"gen\":1,\"pending\":true}"
+    assert probe_blocks_v2_byte_len(srv) == 24u64
+    let v2: Vec<u8> = Vec.filled<u8>(24u64, 0u8)
+    assert export_probe_blocks_v2_bytes(srv, mut v2.view_of_mut()) == 24u64
+    assert wire.get_u64_le(v2.view_of(), 0u64) == 1u64
+    assert wire.get_i32_le(v2.view_of(), 12u64) == 0i32
+    assert wire.get_i32_le(v2.view_of(), 16u64) == 64i32
+    assert wire.get_i32_le(v2.view_of(), 20u64) == -20i32
+
+    // 2. Host publishes gen=1 with tick=10 -> ready, sampled_tick=10, no leaked probe_gen key.
+    assert set_world_probe_json(mut srv, "{\"probe_gen\":1,\"probe_tick\":10,\"blocks\":[{\"dim\":0,\"pos\":[0,64,-20],\"block\":\"minecraft:stone\"}]}")
+    let (_, s1) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 4u64, "")
+    assert s1.contains("\"probe\":{\"gen\":1,\"sampled_gen\":1,\"pending\":false,\"count\":1,\"sampled_tick\":10}")
+    assert s1.contains("minecraft:stone")
+    assert !s1.contains("\"probe_gen\":") && !s1.contains("\"probe_tick\":")
+
+    // 3. Replace A -> B -> gen=2, pending=true, stale stone immediately suppressed.
+    let (cb, bb) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/probe", 5u64, "{\"replace\":true,\"blocks\":[[8000,64,-20]]}")
+    assert cb == 200u16 && bb == "{\"ok\":true,\"count\":1,\"added\":1,\"gen\":2,\"pending\":true}"
+    let (_, s2) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 6u64, "")
+    assert s2.contains("\"probe\":{\"gen\":2,\"sampled_gen\":1,\"pending\":true,\"count\":1,\"sampled_tick\":null}")
+    assert !s2.contains("minecraft:stone") && !s2.contains("\"blocks\":")
+
+    // 4. Late reply for gen=1 is accepted as a no-op and stays pending.
+    assert set_world_probe_json(mut srv, "{\"probe_gen\":1,\"probe_tick\":11,\"blocks\":[{\"dim\":0,\"pos\":[0,64,-20],\"block\":\"minecraft:dirt\"}]}")
+    let (_, s2_late) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 7u64, "")
+    assert s2_late == s2
+
+    // 5. Unloaded target reply for gen=2 (empty blocks[]) is distinguishable from pending.
+    assert set_world_probe_json(mut srv, "{\"probe_gen\":2,\"probe_tick\":12,\"blocks\":[]}")
+    let (_, s2_unloaded) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 8u64, "")
+    assert s2_unloaded.contains("\"probe\":{\"gen\":2,\"sampled_gen\":2,\"pending\":false,\"count\":1,\"sampled_tick\":12}")
+    assert s2_unloaded.contains("\"blocks\":[]")
+
+    // 6. Return visit B -> A bumps gen=3 and requires a fresh gen=3 sample.
+    let (ca3, ba3) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/probe", 9u64, "{\"replace\":true,\"blocks\":[[0,64,-20]]}")
+    assert ca3 == 200u16 && ba3 == "{\"ok\":true,\"count\":1,\"added\":1,\"gen\":3,\"pending\":true}"
+    assert set_world_probe_json(mut srv, "{\"probe_gen\":3,\"probe_tick\":20,\"blocks\":[{\"dim\":0,\"pos\":[0,64,-20],\"block\":\"minecraft:granite\"}]}")
+    let (_, s3) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 10u64, "")
+    assert s3.contains("minecraft:granite") && s3.contains("\"sampled_gen\":3,\"pending\":false")
+
+    // 7. Clear -> gen=4, pending=false, blocks immediately removed, v2 export emits 8-byte header.
+    let (cc, bc) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/probe", 11u64, "{\"replace\":true,\"blocks\":[]}")
+    assert cc == 200u16 && bc == "{\"ok\":true,\"count\":0,\"added\":0,\"gen\":4,\"pending\":false}"
+    let (_, s4) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 12u64, "")
+    assert s4.contains("\"probe\":{\"gen\":4,\"sampled_gen\":4,\"pending\":false,\"count\":0,\"sampled_tick\":null}")
+    assert !s4.contains("minecraft:granite")
+    assert probe_blocks_v2_byte_len(srv) == 8u64
+
+    // 8. Malformed or duplicate probe_gen / probe_tick rejected.
+    assert !set_world_probe_json(mut srv, "{\"probe_gen\":-1,\"blocks\":[]}")
+    assert !set_world_probe_json(mut srv, "{\"probe_gen\":4,\"probe_gen\":4,\"blocks\":[]}")
+    assert !set_world_probe_json(mut srv, "{\"probe_tick\":\"bad\",\"blocks\":[]}")
+    assert !set_extra_state_json(mut srv, "{\"probe\":{}}")
 }
 
 test "player trace routes enforce auth, cursor, truncation, consume, and keep /state unchanged (pure)" {

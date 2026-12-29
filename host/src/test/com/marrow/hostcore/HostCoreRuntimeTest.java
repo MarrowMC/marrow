@@ -601,6 +601,7 @@ public final class HostCoreRuntimeTest {
         volatile byte[] shaderPackMetaResponse;
         final AtomicInteger shaderPackMetaQueries = new AtomicInteger();
         volatile byte[] agentProbeBlocksResponse;
+        volatile byte[] agentProbeBlocksV2Response;
         volatile long agentProbeBlocksOverrideStatus = Long.MIN_VALUE;
         final AtomicInteger agentProbeBlocksQueries = new AtomicInteger();
         volatile byte[] agentDigTargetResponse;
@@ -813,6 +814,17 @@ public final class HostCoreRuntimeTest {
                     return ov;
                 }
                 byte[] resp = agentProbeBlocksResponse;
+                if (resp == null) {
+                    return 0L;
+                }
+                HeapRegion dst = regions.get(Long.valueOf(outAddr));
+                if (dst != null && outCap >= resp.length) {
+                    dst.putBytes(0L, resp, 0, resp.length);
+                }
+                return resp.length;
+            }
+            if (kind == HostCoreRuntime.QUERY_AGENT_PROBE_BLOCKS_V2) {
+                byte[] resp = agentProbeBlocksV2Response;
                 if (resp == null) {
                     return 0L;
                 }
@@ -7069,6 +7081,27 @@ public final class HostCoreRuntimeTest {
             check(p2 != null && p2.size() == 2, "two probe positions decoded");
             check(new HostCoreRuntime.ProbeBlockPos(0, 0, -60, 3).equals(p2.get(0)), "probe[0]");
             check(new HostCoreRuntime.ProbeBlockPos(-1, -128, 70, 256).equals(p2.get(1)), "probe[1]");
+
+            // 3b. QUERY_AGENT_PROBE_BLOCKS_V2 (37) decodes generation header and blocks (#3128).
+            checkEq(37L, HostCoreRuntime.QUERY_AGENT_PROBE_BLOCKS_V2, "QUERY_AGENT_PROBE_BLOCKS_V2 opcode");
+            HostCoreRuntime.ProbeBlockBatch b0 = onRt.pollAgentProbeBlocksV2();
+            check(b0 != null && b0.gen() == 0L && b0.blocks().isEmpty(), "v2 0-byte returns gen=0 empty");
+            check(HostCoreRuntime.decodeAgentProbeBlocksV2(null) == null, "v2 null rejected");
+            check(HostCoreRuntime.decodeAgentProbeBlocksV2(new byte[7]) == null, "v2 short header rejected");
+            check(HostCoreRuntime.decodeAgentProbeBlocksV2(new byte[9]) == null, "v2 misaligned rejected");
+            byte[] v2Empty = new byte[8];
+            v2Empty[0] = 4;
+            onBackend.agentProbeBlocksV2Response = v2Empty;
+            HostCoreRuntime.ProbeBlockBatch bEmpty = onRt.pollAgentProbeBlocksV2();
+            check(bEmpty != null && bEmpty.gen() == 4L && bEmpty.blocks().isEmpty(), "v2 header-only gen=4");
+            byte[] v2Two = new byte[8 + two.length];
+            v2Two[0] = 9;
+            System.arraycopy(two, 0, v2Two, 8, two.length);
+            onBackend.agentProbeBlocksV2Response = v2Two;
+            HostCoreRuntime.ProbeBlockBatch b2 = onRt.pollAgentProbeBlocksV2();
+            check(b2 != null && b2.gen() == 9L && b2.blocks().size() == 2, "v2 gen=9 two blocks");
+            check(new HostCoreRuntime.ProbeBlockPos(-1, -128, 70, 256).equals(b2.blocks().get(1)), "v2 probe[1]");
+            onBackend.agentProbeBlocksV2Response = null;
 
             // 4. publishWorldProbeJson deduplicates, handles rejection, and resets on stop/disconnect.
             String snap = "{\"blocks\":[{\"dim\":0,\"pos\":[0,-60,3],\"block\":\"minecraft:stone\"}]}";

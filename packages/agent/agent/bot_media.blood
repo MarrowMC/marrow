@@ -1653,12 +1653,44 @@ priv fn handle_probe_post(mut srv: AgentServer, body: [u8]) -> std.bytes.Bytes {
         }
     }
     let total: u64 = staged.len()
+    let changed: bool = !probe_sets_equal(srv.probe_blocks.view_of(), staged.view_of())
     srv.probe_blocks = move staged
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(48u64)
+    if changed {
+        srv.probe_gen += 1u64
+        srv.world_probe_body = ""
+        srv.probe_has_sampled_tick = false
+        srv.probe_sampled_tick = 0i64
+        if total == 0u64 {
+            srv.probe_sampled_gen = srv.probe_gen
+            srv.probe_pending = false
+        } else {
+            srv.probe_pending = true
+        }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64)
     out.push_str("{\"ok\":true,\"count\":")
     push_dec_u64(mut out, total)
     out.push_str(",\"added\":")
     push_dec_u64(mut out, added)
+    out.push_str(",\"gen\":")
+    push_dec_u64(mut out, srv.probe_gen)
+    out.push_str(",\"pending\":")
+    out.push_str(if srv.probe_pending { "true" } else { "false" })
     out.push_byte('}')
     build_json_response(200u16, finish_utf8(out))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn probe_sets_equal(a: [ProbeBlockPos], b: [ProbeBlockPos]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if !probe_list_contains(b, a[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
 }

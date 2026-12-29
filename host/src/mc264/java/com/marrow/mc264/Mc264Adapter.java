@@ -12816,6 +12816,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     }
 
     private boolean hadPublishedWorldProbe;
+    private long lastWorldProbeGen = -1L;
+    private String lastWorldProbeBlocksJson;
 
     private static <T extends Comparable<T>> void appendBlockProperty(StringBuilder sb, BlockState st, Property<T> prop) {
         T val = st.getValue(prop);
@@ -15009,19 +15011,38 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return ok;
     }
 
-    private void syncServerWorldProbes() {
-        List<HostCoreRuntime.ProbeBlockPos> probes = runtime.pollAgentProbeBlocks();
-        if (probes == null) {
+    private void publishVersionedWorldProbe(long gen, long tick, String blocksArrayJson) {
+        if (hadPublishedWorldProbe && gen == lastWorldProbeGen && blocksArrayJson.equals(lastWorldProbeBlocksJson)) {
             return;
         }
+        StringBuilder payload = new StringBuilder(64 + blocksArrayJson.length());
+        payload.append("{\"probe_gen\":").append(Long.toUnsignedString(gen))
+            .append(",\"probe_tick\":").append(tick)
+            .append(",\"blocks\":").append(blocksArrayJson)
+            .append('}');
+        if (runtime.publishWorldProbeJson(payload.toString())) {
+            hadPublishedWorldProbe = true;
+            lastWorldProbeGen = gen;
+            lastWorldProbeBlocksJson = blocksArrayJson;
+        }
+    }
+
+    private void syncServerWorldProbes(long tick) {
+        HostCoreRuntime.ProbeBlockBatch batch = runtime.pollAgentProbeBlocksV2();
+        if (batch == null) {
+            return;
+        }
+        List<HostCoreRuntime.ProbeBlockPos> probes = batch.blocks();
         if (probes.isEmpty()) {
             if (hadPublishedWorldProbe && runtime.publishWorldProbeJson("")) {
                 hadPublishedWorldProbe = false;
+                lastWorldProbeGen = batch.gen();
+                lastWorldProbeBlocksJson = null;
             }
             return;
         }
-        StringBuilder sb = new StringBuilder(64 + probes.size() * 80);
-        sb.append("{\"blocks\":[");
+        StringBuilder sb = new StringBuilder(16 + probes.size() * 80);
+        sb.append('[');
         boolean first = true;
         for (int i = 0; i < probes.size(); i++) {
             HostCoreRuntime.ProbeBlockPos p = probes.get(i);
@@ -15036,26 +15057,27 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             BlockPos bp = new BlockPos(p.x(), p.y(), p.z());
             appendBlockProbeEntry(sb, p.dim(), bp, lvl.getBlockState(bp));
         }
-        sb.append("]}");
-        if (runtime.publishWorldProbeJson(sb.toString())) {
-            hadPublishedWorldProbe = true;
-        }
+        sb.append(']');
+        publishVersionedWorldProbe(batch.gen(), tick, sb.toString());
     }
 
     private void syncClientWorldProbes(Level clientLevel) {
-        List<HostCoreRuntime.ProbeBlockPos> probes = runtime.pollAgentProbeBlocks();
-        if (probes == null) {
+        HostCoreRuntime.ProbeBlockBatch batch = runtime.pollAgentProbeBlocksV2();
+        if (batch == null) {
             return;
         }
+        List<HostCoreRuntime.ProbeBlockPos> probes = batch.blocks();
         if (probes.isEmpty()) {
             if (hadPublishedWorldProbe && runtime.publishWorldProbeJson("")) {
                 hadPublishedWorldProbe = false;
+                lastWorldProbeGen = batch.gen();
+                lastWorldProbeBlocksJson = null;
             }
             return;
         }
         int curDim = dimensionId(clientLevel);
-        StringBuilder sb = new StringBuilder(64 + probes.size() * 80);
-        sb.append("{\"blocks\":[");
+        StringBuilder sb = new StringBuilder(16 + probes.size() * 80);
+        sb.append('[');
         boolean first = true;
         for (int i = 0; i < probes.size(); i++) {
             HostCoreRuntime.ProbeBlockPos p = probes.get(i);
@@ -15069,10 +15091,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             BlockPos bp = new BlockPos(p.x(), p.y(), p.z());
             appendBlockProbeEntry(sb, curDim, bp, clientLevel.getBlockState(bp));
         }
-        sb.append("]}");
-        if (runtime.publishWorldProbeJson(sb.toString())) {
-            hadPublishedWorldProbe = true;
-        }
+        sb.append(']');
+        publishVersionedWorldProbe(batch.gen(), clientLevel.getGameTime(), sb.toString());
     }
 
     private void syncAgentDigTarget(Level clientLevel) {
@@ -15952,7 +15972,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if (!ad.timelineSidecar.isJobActive() && !ad.timelineSidecar.isFlushPending()) {
                 ad.playerOps.flushPendingPlayerSaves(srv, ad);
             }
-            ad.syncServerWorldProbes();
+            ad.syncServerWorldProbes(srv.getTickCount());
             if (ad.runtime.isAgentEnabled()) {
                 Mc264DriverPlayers.onServerTick(srv, ad.runtime);
                 ad.runtime.flushPendingAgentCmdResults();
@@ -16148,6 +16168,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.warnedNonMarrowRedstoneSet = false;
             ad.warnedNonMarrowComparatorSet = false;
             ad.hadPublishedWorldProbe = false;
+            ad.lastWorldProbeGen = -1L;
+            ad.lastWorldProbeBlocksJson = null;
             ad.lastTagsServer = null;
             ad.lastToolsServer = null;
             ad.resetRecipesPublishState();

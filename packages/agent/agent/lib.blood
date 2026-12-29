@@ -701,6 +701,16 @@ pub struct AgentServer {
     priv world_probe_body: str
     /// Deduplicated `(dim, x, y, z)` block positions requested via `POST /probe` (capped at `MAX_PROBE_BLOCKS`).
     priv probe_blocks: Vec<ProbeBlockPos>
+    /// Monotonic generation incremented whenever the registered `POST /probe` position set changes.
+    priv probe_gen: u64
+    /// Most recent `probe_gen` whose snapshot was accepted (or equal to `probe_gen` after a clear).
+    priv probe_sampled_gen: u64
+    /// `true` while waiting for the first host snapshot matching `probe_gen`.
+    priv probe_pending: bool
+    /// `true` when the active probe snapshot carried an explicit `probe_tick`.
+    priv probe_has_sampled_tick: bool
+    /// Host tick associated with the active probe snapshot when `probe_has_sampled_tick` is `true`.
+    priv probe_sampled_tick: i64
     /// Bitmask of well-known optional keys currently owned by `extra_state_body`.
     priv extra_state_mask: u16
     /// Circular ring buffer of recorded `HF_DT_SEC` frame deltas in nanoseconds.
@@ -1768,6 +1778,11 @@ pub fn new_offline(game_dir: str, mc_ver: str, token: str, port: u32) -> AgentSe
         seq_active: false,
         world_probe_body: "",
         probe_blocks: Vec.new<ProbeBlockPos>(),
+        probe_gen: 0u64,
+        probe_sampled_gen: 0u64,
+        probe_pending: false,
+        probe_has_sampled_tick: false,
+        probe_sampled_tick: 0i64,
         extra_state_mask: 0u16,
         bench_frame_ns: Vec.with_capacity<u64>(MAX_BENCH_FRAMES),
         bench_frame_ids: Vec.with_capacity<u64>(MAX_BENCH_FRAMES),
@@ -2175,6 +2190,7 @@ priv fn is_reserved_state_key(key: str) -> bool {
         || key == "host_diag"
         || key == "client"
         || key == "server"
+        || key == "probe"
 }
 
 priv fn optional_state_key_bit(key: str) -> u16 {
@@ -3405,6 +3421,14 @@ pub fn set_world_probe_json(mut srv: AgentServer, json_obj: str) -> bool {
     let trimmed: [u8] = trim_json_ws_slice(raw)
     if trimmed.len() == 0u64 {
         srv.world_probe_body = ""
+        srv.probe_has_sampled_tick = false
+        srv.probe_sampled_tick = 0i64
+        if srv.probe_blocks.is_empty() {
+            srv.probe_sampled_gen = srv.probe_gen
+            srv.probe_pending = false
+        } else {
+            srv.probe_pending = true
+        }
         return true
     }
     let .Some(inner) = extract_json_object_inner(trimmed) else {
@@ -3412,20 +3436,106 @@ pub fn set_world_probe_json(mut srv: AgentServer, json_obj: str) -> bool {
     }
     if inner.len() == 0u64 {
         srv.world_probe_body = ""
+        srv.probe_has_sampled_tick = false
+        srv.probe_sampled_tick = 0i64
+        if srv.probe_blocks.is_empty() {
+            srv.probe_sampled_gen = srv.probe_gen
+            srv.probe_pending = false
+        } else {
+            srv.probe_pending = true
+        }
         return true
     }
     let other: u64 = srv.extra_state_body.len() + srv.persistence_json.len()
     if inner.len() > MAX_EXTRA_STATE_BYTES || other > MAX_EXTRA_STATE_BYTES - inner.len() {
         return false
     }
-    let .Some(mask) = scan_state_obj_mask(trimmed, true) else {
-        return false
+    let it: std.json.Cursor = std.json.Cursor.new(trimmed)
+    let mask: u16 = 0u16
+    let gen_opt: Option<u64> = .None
+    let tick_opt: Option<i64> = .None
+    let has_meta: bool = false
+    while true {
+        let fo: Option<std.json.Field> = try { it.next_field()? } catch { std.json.Bad { .. } => return false }
+        let .Some(f) = fo else { break }
+        let k: str = try { f.key_str()? } catch { std.json.Bad { .. } => return false }
+        if k == "probe_gen" {
+            if gen_opt is .Some(_) { return false }
+            let gv: u64 = try { f.value.as_u64()? } catch { std.json.Bad { .. } => return false }
+            gen_opt = .Some(gv)
+            has_meta = true
+            continue
+        }
+        if k == "probe_tick" {
+            if tick_opt is .Some(_) { return false }
+            let tv: i64 = try { f.value.as_i64()? } catch { std.json.Bad { .. } => return false }
+            tick_opt = .Some(tv)
+            has_meta = true
+            continue
+        }
+        if is_reserved_state_key(k) {
+            return false
+        }
+        let bit: u16 = optional_state_key_bit(k)
+        if (bit & STATE_BITS_WORLD) == 0u16 || (mask & bit) != 0u16 {
+            return false
+        }
+        mask = mask | bit
     }
     if (srv.extra_state_mask & mask) != 0u16 {
         return false
     }
-    srv.world_probe_body = copy_slice_to_str(inner)
+    if gen_opt is .Some(g) {
+        if g != srv.probe_gen {
+            return true
+        }
+    }
+    if !has_meta {
+        srv.world_probe_body = copy_slice_to_str(inner)
+    } else {
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(inner.len())
+        let it2: std.json.Cursor = std.json.Cursor.new(trimmed)
+        let first: bool = true
+        while true {
+            let fo2: Option<std.json.Field> = try { it2.next_field()? } catch { std.json.Bad { .. } => return false }
+            let .Some(f2) = fo2 else { break }
+            let k2: str = try { f2.key_str()? } catch { std.json.Bad { .. } => return false }
+            if k2 == "probe_gen" || k2 == "probe_tick" {
+                continue
+            }
+            let vr: [u8] = try { f2.value.raw()? } catch { std.json.Bad { .. } => return false }
+            if !first {
+                out.push_byte(',')
+            }
+            first = false
+            push_json_str(mut out, k2, 64u64)
+            out.push_byte(':')
+            out.push_bytes(vr)
+        }
+        srv.world_probe_body = finish_utf8(out)
+    }
+    srv.probe_sampled_gen = srv.probe_gen
+    srv.probe_pending = false
+    match tick_opt {
+        .Some(t) => {
+            srv.probe_has_sampled_tick = true
+            srv.probe_sampled_tick = t
+        },
+        .None => {
+            srv.probe_has_sampled_tick = false
+            srv.probe_sampled_tick = 0i64
+        },
+    }
     true
+}
+
+/// Fixed little-endian header byte length (`gen: u64`) for `export_probe_blocks_v2_bytes`.
+pub const PROBE_BLOCKS_V2_HDR_BYTES: u64 = 8u64
+
+/// Returns the active monotonic registration generation for `POST /probe`.
+@budget(max_heap_allocs: 0)
+pub fn probe_blocks_gen(srv: AgentServer) -> u64 {
+    srv.probe_gen
 }
 
 /// Returns the number of unique block positions currently registered via `POST /probe`.
@@ -3436,6 +3546,16 @@ pub fn probe_blocks_len(srv: AgentServer) -> u64 {
 /// Returns the packed wire byte length (`len * PROBE_BLOCK_WIRE_BYTES`) of registered probe positions.
 pub fn probe_blocks_byte_len(srv: AgentServer) -> u64 {
     srv.probe_blocks.len() * PROBE_BLOCK_WIRE_BYTES
+}
+
+/// Returns the packed v2 wire byte length (`8 + len * PROBE_BLOCK_WIRE_BYTES`), or `0` before any
+/// `POST /probe` registration has changed `probe_gen`.
+@budget(max_heap_allocs: 0)
+pub fn probe_blocks_v2_byte_len(srv: AgentServer) -> u64 {
+    if srv.probe_gen == 0u64 && srv.probe_blocks.is_empty() {
+        return 0u64
+    }
+    PROBE_BLOCKS_V2_HDR_BYTES + srv.probe_blocks.len() * PROBE_BLOCK_WIRE_BYTES
 }
 
 /// Encodes all registered `POST /probe` positions into `dst` as packed little-endian `i32`
@@ -3460,9 +3580,41 @@ pub fn export_probe_blocks_bytes(srv: AgentServer, mut dst: [u8]) -> u64 {
     need
 }
 
-/// Clears all registered `POST /probe` block positions without reallocating.
+/// Encodes the active `probe_gen` (`u64` LE) followed by all registered `POST /probe` positions
+/// (`16` bytes each) into `dst`. Returns bytes written, or `0` when unused or `dst` is too small.
+@budget(max_heap_allocs: 0)
+pub fn export_probe_blocks_v2_bytes(srv: AgentServer, mut dst: [u8]) -> u64 {
+    let need: u64 = probe_blocks_v2_byte_len(srv)
+    if need == 0u64 || dst.len() < need {
+        return 0u64
+    }
+    wire.put_u64_le(mut dst, 0u64, srv.probe_gen)
+    let n: u64 = srv.probe_blocks.len()
+    let i: u64 = 0u64
+    while i < n {
+        let p: ProbeBlockPos = srv.probe_blocks[i]
+        let off: u64 = PROBE_BLOCKS_V2_HDR_BYTES + i * PROBE_BLOCK_WIRE_BYTES
+        wire.put_i32_le(mut dst, off, p.dim)
+        wire.put_i32_le(mut dst, off + 4u64, p.x)
+        wire.put_i32_le(mut dst, off + 8u64, p.y)
+        wire.put_i32_le(mut dst, off + 12u64, p.z)
+        i += 1u64
+    }
+    need
+}
+
+/// Clears all registered `POST /probe` block positions without reallocating, advancing `probe_gen`
+/// and clearing any cached probe snapshot when at least one position was registered.
 pub fn clear_probe_blocks(mut srv: AgentServer) {
-    srv.probe_blocks.clear()
+    if !srv.probe_blocks.is_empty() {
+        srv.probe_blocks.clear()
+        srv.probe_gen += 1u64
+        srv.probe_sampled_gen = srv.probe_gen
+        srv.probe_pending = false
+        srv.probe_has_sampled_tick = false
+        srv.probe_sampled_tick = 0i64
+        srv.world_probe_body = ""
+    }
 }
 
 /// Sets an optional JSON object whose top-level fields are merged into `GET /state`.
@@ -3522,6 +3674,9 @@ pub fn clear_extra_state(mut srv: AgentServer) {
     clear_server_readiness(mut srv)
     clear_player_trace(mut srv)
     srv.world_probe_body = ""
+    srv.probe_has_sampled_tick = false
+    srv.probe_sampled_tick = 0i64
+    srv.probe_pending = !srv.probe_blocks.is_empty()
     srv.extra_state_mask = 0u16
 }
 
@@ -5191,6 +5346,23 @@ priv fn encode_state_json_with_server(
     if server_json.len() > 0u64 {
         out.push_str(",\"server\":")
         out.push_str(server_json)
+    }
+    if srv.probe_gen > 0u64 {
+        out.push_str(",\"probe\":{\"gen\":")
+        push_dec_u64(mut out, srv.probe_gen)
+        out.push_str(",\"sampled_gen\":")
+        push_dec_u64(mut out, srv.probe_sampled_gen)
+        out.push_str(",\"pending\":")
+        out.push_str(if srv.probe_pending { "true" } else { "false" })
+        out.push_str(",\"count\":")
+        push_dec_u64(mut out, srv.probe_blocks.len())
+        out.push_str(",\"sampled_tick\":")
+        if srv.probe_has_sampled_tick {
+            push_dec_i64(mut out, srv.probe_sampled_tick)
+        } else {
+            out.push_str("null")
+        }
+        out.push_byte('}')
     }
     if srv.world_probe_body.len() > 0u64 {
         out.push_byte(',')

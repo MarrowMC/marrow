@@ -1994,6 +1994,13 @@ public final class HostCoreRuntime {
     /** Decoded {@code /trace/player/*} control command claimed from {@link #QUERY_AGENT_PLAYER_TRACE}. */
     public record PlayerTraceControl(long gen, int op, String playerName) {}
 
+    /** Additive {@code marrow_query} opcode returning {@code gen: u64} LE plus requested agent block-probe positions ({@code runtime.QUERY_AGENT_PROBE_BLOCKS_V2}). */
+    public static final long QUERY_AGENT_PROBE_BLOCKS_V2 = 37L;
+    /** Fixed little-endian header byte length ({@code gen: u64}) of {@link #QUERY_AGENT_PROBE_BLOCKS_V2}. */
+    public static final int AGENT_PROBE_BLOCKS_V2_HDR_BYTES = 8;
+    /** Active {@code POST /probe} generation and validated block positions decoded from {@link #QUERY_AGENT_PROBE_BLOCKS_V2}. */
+    public record ProbeBlockBatch(long gen, java.util.List<ProbeBlockPos> blocks) {}
+
     /** Host-only control-key prefix dispatched via {@code marrow_set_config}. */
     public static final String CTL_PREFIX = "marrow.ctl.";
     /** Immutable startup dev-mode control key ({@code "dev=0|1;auto_confirm=0|1"}). */
@@ -15643,6 +15650,95 @@ public final class HostCoreRuntime {
             queryBuf.getBytes(0L, raw, 0, raw.length);
         }
         return decodeAgentProbeBlocks(raw);
+    }
+
+    /**
+     * Decodes a packed little-endian {@link #QUERY_AGENT_PROBE_BLOCKS_V2} buffer ({@code gen: u64}
+     * followed by {@code 16}-byte {@code (dim, x, y, z)} records). Returns {@code null} when
+     * {@code raw} is {@code null}, shorter than 8 bytes (except empty 0-byte unused), misaligned,
+     * exceeds {@link #MAX_AGENT_PROBE_BLOCKS}, or contains an out-of-range coordinate.
+     */
+    public static ProbeBlockBatch decodeAgentProbeBlocksV2(byte[] raw) {
+        if (raw == null) {
+            return null;
+        }
+        if (raw.length == 0) {
+            return new ProbeBlockBatch(0L, java.util.List.of());
+        }
+        if (raw.length < AGENT_PROBE_BLOCKS_V2_HDR_BYTES) {
+            return null;
+        }
+        int bodyLen = raw.length - AGENT_PROBE_BLOCKS_V2_HDR_BYTES;
+        if ((bodyLen % AGENT_PROBE_BLOCK_BYTES) != 0) {
+            return null;
+        }
+        int count = bodyLen / AGENT_PROBE_BLOCK_BYTES;
+        if (count > MAX_AGENT_PROBE_BLOCKS) {
+            return null;
+        }
+        long gen = (readLe32(raw, 0) & 0xFFFF_FFFFL) | ((readLe32(raw, 4) & 0xFFFF_FFFFL) << 32);
+        if (count == 0) {
+            return new ProbeBlockBatch(gen, java.util.List.of());
+        }
+        java.util.ArrayList<ProbeBlockPos> out = new java.util.ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            int off = AGENT_PROBE_BLOCKS_V2_HDR_BYTES + i * AGENT_PROBE_BLOCK_BYTES;
+            int dim = readLe32(raw, off);
+            int x = readLe32(raw, off + 4);
+            int y = readLe32(raw, off + 8);
+            int z = readLe32(raw, off + 12);
+            if (!isValidProbeCoord(x, y, z)) {
+                return null;
+            }
+            out.add(new ProbeBlockPos(dim, x, y, z));
+        }
+        return new ProbeBlockBatch(gen, out);
+    }
+
+    /**
+     * Polls the native agent's active {@code POST /probe} registration generation and block
+     * positions atomically via {@link #QUERY_AGENT_PROBE_BLOCKS_V2}. Returns {@code null} when the
+     * agent is disabled, unbound, transiently busy, or returns an invalid payload.
+     */
+    public ProbeBlockBatch pollAgentProbeBlocksV2() {
+        if (!agentEnabled || !initialized || !backend.isBound()) {
+            return null;
+        }
+        if (!offHeapAddressesReady && !offHeapRebindFailed) {
+            ensureOffHeapAddressesBound();
+        }
+        final long maxBytes = AGENT_PROBE_BLOCKS_V2_HDR_BYTES + (long) MAX_AGENT_PROBE_BLOCKS * AGENT_PROBE_BLOCK_BYTES;
+        byte[] raw;
+        synchronized (queryLock) {
+            long need = backend.query(QUERY_AGENT_PROBE_BLOCKS_V2, 0L, 0L, 0L);
+            if (need == 0L) {
+                return new ProbeBlockBatch(0L, java.util.List.of());
+            }
+            if (need < AGENT_PROBE_BLOCKS_V2_HDR_BYTES || need > maxBytes
+                || ((need - AGENT_PROBE_BLOCKS_V2_HDR_BYTES) % AGENT_PROBE_BLOCK_BYTES) != 0L) {
+                return null;
+            }
+            if (queryBuf.byteSize() < need) {
+                long cap = queryBuf.byteSize();
+                while (cap < need && cap < MAX_QUERY_BYTES) {
+                    cap = Math.min(MAX_QUERY_BYTES, cap * 2L);
+                }
+                if (cap < need) {
+                    cap = need;
+                }
+                queryBuf = backend.allocAligned(cap, HostAbi.ALIGNMENT);
+            }
+            if (queryBuf.address() == 0L) {
+                return null;
+            }
+            long got = backend.query(QUERY_AGENT_PROBE_BLOCKS_V2, 0L, queryBuf.address(), need);
+            if (got != need) {
+                return null;
+            }
+            raw = new byte[(int) need];
+            queryBuf.getBytes(0L, raw, 0, raw.length);
+        }
+        return decodeAgentProbeBlocksV2(raw);
     }
 
     /**
