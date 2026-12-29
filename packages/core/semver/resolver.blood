@@ -579,7 +579,20 @@ priv fn push_available_versions(mut b: std.bytes.Bytes, st: SolverState, pkg: u6
 }
 
 priv fn record_conflict(mut st: SolverState, pri: u8, depth: u32, err: SemverError, msg: str) {
-    if pri > st.best_pri || (pri == st.best_pri && depth > st.best_depth) {
+    let replace: bool = if st.best_pri == PRI_NONE {
+        true
+    } else if (pri == PRI_CYCLE) != (st.best_pri == PRI_CYCLE) {
+        // Do not let a cycle in an abandoned or excluded candidate mask an equal-or-deeper
+        // missing package or version conflict on an acyclic branch.
+        if pri == PRI_CYCLE {
+            depth > st.best_depth
+        } else {
+            depth >= st.best_depth
+        }
+    } else {
+        pri > st.best_pri || (pri == st.best_pri && depth > st.best_depth)
+    }
+    if replace {
         st.best_pri = pri
         st.best_depth = depth
         st.best_err = err
