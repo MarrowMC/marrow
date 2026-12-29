@@ -2676,6 +2676,107 @@ test "registry_add_resolver_order_independent_and_backtracking_2357" {
     }
 }
 
+test "registry_add_plan_json_reports_resolved_mods_and_reasons_2358" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer std.sync.Shared.release_mutex(move out_cap)
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer std.sync.Shared.release_mutex(move err_cap)
+
+    provide {
+        InstallCaptureStdio(out_cap, err_cap),
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+    } {
+        let root: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-reg-2358") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert root.len() > 0u64
+        defer fs_remove_tree_quiet(root)
+
+        let src_dir: str = pjoin_os(root, "src")
+        let reg: str = pjoin_os(root, "reg")
+        let mods_dir: str = pjoin_os(reg, "mods")
+        let files_dir: str = pjoin_os(reg, "files")
+        let home: str = pjoin_os(root, "home")
+        let inst: str = pjoin_os(root, "instance")
+        assert fs_mkdir_all(src_dir)
+        assert fs_mkdir_all(mods_dir)
+        assert fs_mkdir_all(files_dir)
+        assert fs_mkdir_all(home)
+        assert fs_mkdir_all(inst)
+
+        // Pack one real layer so we can also test reused + already-locked entries and shared-layer ambiguity.
+        assert fs_write_text(pjoin_os(src_dir, "marrow.blood"), "Mod {\n    id: \"sample\"\n    name: \"Sample\"\n    version: \"0.0.1\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n}\n")
+        let .Ok(packed) = pack_mod_layers(src_dir, files_dir) else { assert false; return }
+        let shared_b3: str = packed[0u64].blake3.clone()
+        let shared_layer: str = "{\"kind\":\"code\",\"blake3\":\"${shared_b3}\",\"size\":${packed[0u64].size},\"urls\":[\"files/${packed[0u64].file}\"]}"
+
+        // Both coral-lib 1.0.0 and 1.2.0 intentionally share the same layer digest.
+        assert fs_write_text(
+            pjoin_os(mods_dir, "coral-lib.json"),
+            "{\"schema\":1,\"id\":\"coral-lib\",\"name\":\"coral-lib\",\"versions\":[{\"version\":\"1.0.0\",\"mc\":\"26.4.1\",\"layers\":[${shared_layer}],\"deps\":[]},{\"version\":\"1.2.0\",\"mc\":\"26.4.1\",\"layers\":[${shared_layer}],\"deps\":[]}]}",
+        )
+        assert fs_write_text(
+            pjoin_os(mods_dir, "wide.json"),
+            "{\"schema\":1,\"id\":\"wide\",\"name\":\"wide\",\"versions\":[{\"version\":\"0.1.0\",\"mc\":\"26.4.1\",\"layers\":[${shared_layer}],\"deps\":[{\"id\":\"coral-lib\",\"req\":\"^1.0.0\"}]}]}",
+        )
+        assert fs_write_text(
+            pjoin_os(mods_dir, "oldest.json"),
+            "{\"schema\":1,\"id\":\"oldest\",\"name\":\"oldest\",\"versions\":[{\"version\":\"0.1.0\",\"mc\":\"26.4.1\",\"layers\":[${shared_layer}],\"deps\":[{\"id\":\"coral-lib\",\"req\":\"=1.0.0\"}]}]}",
+        )
+
+        // 1. Unpinned `marrow add wide --plan --json` -> coral-lib@1.2.0 (transitive, resolved), then wide@0.1.0 (direct, resolved).
+        assert cmd_add(["add", "wide", "--plan", "--offline", "--registry", reg.clone(), "--instance", inst.clone(), "--home", home.clone(), "--json"]) == 0u8
+        let j_wide: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert_valid_json_str(j_wide)
+        assert j_wide.contains("\"mods_total\":2") && j_wide.contains("\"download_layers\":1")
+        let want_wide_rm: str = "\"resolved_mods\":[{\"id\":\"coral-lib\",\"version\":\"1.2.0\",\"direct\":false,\"requested\":null,\"decision\":\"resolved\",\"pinned\":false,\"locked\":false,\"reused\":false,\"required_by\":[{\"id\":\"wide\",\"version\":\"0.1.0\",\"req\":\"^1.0.0\"}],\"layers\":[\"${shared_b3}\"]},{\"id\":\"wide\",\"version\":\"0.1.0\",\"direct\":true,\"requested\":null,\"decision\":\"resolved\",\"pinned\":false,\"locked\":false,\"reused\":false,\"required_by\":[],\"layers\":[\"${shared_b3}\"]}]"
+        assert j_wide.contains(want_wide_rm)
+
+        // 2. Explicitly pinned `marrow add wide coral-lib@1.0.0 --plan --json` -> coral-lib@1.0.0 (direct, pinned, still lists wide in required_by).
+        assert cmd_add(["add", "wide", "coral-lib@1.0.0", "--plan", "--offline", "--registry", reg.clone(), "--instance", inst.clone(), "--home", home.clone(), "--json"]) == 0u8
+        let j_pin1: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert_valid_json_str(j_pin1)
+        let want_pin_coral: str = "{\"id\":\"coral-lib\",\"version\":\"1.0.0\",\"direct\":true,\"requested\":\"1.0.0\",\"decision\":\"pinned\",\"pinned\":true,\"locked\":false,\"reused\":false,\"required_by\":[{\"id\":\"wide\",\"version\":\"0.1.0\",\"req\":\"^1.0.0\"}],\"layers\":[\"${shared_b3}\"]}"
+        assert j_pin1.contains(want_pin_coral)
+
+        // Order-independence of pinned call.
+        assert cmd_add(["add", "coral-lib@1.0.0", "wide", "--plan", "--offline", "--registry", reg.clone(), "--instance", inst.clone(), "--home", home.clone(), "--json"]) == 0u8
+        let j_pin2: str = install_capture_take(out_cap)
+        assert j_pin2 == j_pin1
+
+        // 3. Diamond (`wide` + `oldest`) has sorted multiple required_by reasons and is byte-identical across orderings.
+        assert cmd_add(["add", "wide", "oldest", "--plan", "--offline", "--registry", reg.clone(), "--instance", inst.clone(), "--home", home.clone(), "--json"]) == 0u8
+        let j_d1: str = install_capture_take(out_cap)
+        assert_valid_json_str(j_d1)
+        assert cmd_add(["add", "oldest", "wide", "--plan", "--offline", "--registry", reg.clone(), "--instance", inst.clone(), "--home", home.clone(), "--json"]) == 0u8
+        let j_d2: str = install_capture_take(out_cap)
+        assert j_d1 == j_d2
+        assert j_d1.contains("\"required_by\":[{\"id\":\"oldest\",\"version\":\"0.1.0\",\"req\":\"=1.0.0\"},{\"id\":\"wide\",\"version\":\"0.1.0\",\"req\":\"^1.0.0\"}]")
+        assert !fs_exists(pjoin_os(inst, STORE_LOCK_FILENAME))
+
+        // 4. Install coral-lib@1.0.0, then plan `wide`: coral-lib@1.0.0 is reported as locked + reused while mods_total stays 1.
+        assert cmd_add(["add", "coral-lib@1.0.0", "--registry", reg.clone(), "--instance", inst.clone(), "--home", home.clone(), "--json"]) == 0u8
+        let _inst_out: str = install_capture_take(out_cap)
+        assert cmd_add(["add", "wide", "--plan", "--offline", "--registry", reg.clone(), "--instance", inst.clone(), "--home", home.clone(), "--json"]) == 0u8
+        let j_locked: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert_valid_json_str(j_locked)
+        assert j_locked.contains("\"mods_total\":1") && j_locked.contains("\"mods_reused\":1")
+        let want_locked_coral: str = "{\"id\":\"coral-lib\",\"version\":\"1.0.0\",\"direct\":false,\"requested\":null,\"decision\":\"locked\",\"pinned\":false,\"locked\":true,\"reused\":true,\"required_by\":[{\"id\":\"wide\",\"version\":\"0.1.0\",\"req\":\"^1.0.0\"}],\"layers\":[\"${shared_b3}\"]}"
+        assert j_locked.contains(want_locked_coral)
+        assert j_locked.contains("{\"id\":\"wide\",\"version\":\"0.1.0\",\"direct\":true,\"requested\":null,\"decision\":\"resolved\",\"pinned\":false,\"locked\":false,\"reused\":true,\"required_by\":[],\"layers\":[\"${shared_b3}\"]}")
+    }
+}
+
 test "update_apply_stages_clots_on_standalone_server_issue_969" {
     let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
         std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())

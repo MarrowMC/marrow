@@ -1895,6 +1895,250 @@ priv fn print_plan_result(as_json: bool, action: str, instance_dir: str, plan_on
     print_plan_result_with_warnings(as_json, action, instance_dir, plan_only, plan, empty.view_of())
 }
 
+priv struct PlanModReason {
+    priv id: str
+    priv version: str
+    priv req: str
+}
+
+priv struct PlanResolvedMod {
+    priv id: str
+    priv version: str
+    priv direct: bool
+    priv requested: str
+    priv decision: str
+    priv pinned: bool
+    priv locked: bool
+    priv reused: bool
+    priv required_by: Vec<PlanModReason>
+    priv layers: Vec<str>
+}
+
+priv fn reg_mod_all_layers_present(home: str, layers: [RegLayer]) -> bool needs { std.sys.Fs } {
+    if layers.is_empty() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < layers.len() {
+        if !reg_layer_present(home, layers[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn reg_mod_layer_digests(layers: [RegLayer]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(layers.len())
+    let i: u64 = 0u64
+    while i < layers.len() {
+        out.push(layers[i].blake3.clone())
+        i += 1u64
+    }
+    out
+}
+
+priv fn reg_collect_required_by(resolved_specs: [ResolvedModSpec], target_id: str) -> Vec<PlanModReason> {
+    let out: Vec<PlanModReason> = Vec.new<PlanModReason>()
+    let i: u64 = 0u64
+    while i < resolved_specs.len() {
+        let pid: str = resolved_specs[i].locked.id.clone()
+        let pver: str = resolved_specs[i].locked.version.clone()
+        let di: u64 = 0u64
+        while di < resolved_specs[i].deps.len() {
+            if resolved_specs[i].deps[di].id == target_id {
+                let preq: str = resolved_specs[i].deps[di].req.clone()
+                let dup: bool = false
+                let k: u64 = 0u64
+                while k < out.len() {
+                    if out[k].id == pid && out[k].version == pver && out[k].req == preq {
+                        dup = true
+                        break
+                    }
+                    k += 1u64
+                }
+                if !dup {
+                    out.push(PlanModReason {
+                        id: pid.clone()
+                        version: pver.clone()
+                        req: move preq
+                    })
+                    let j: u64 = out.len() - 1u64
+                    while j > 0u64 {
+                        let a_id: str = out[j - 1u64].id.clone()
+                        let a_ver: str = out[j - 1u64].version.clone()
+                        let a_req: str = out[j - 1u64].req.clone()
+                        let b_id: str = out[j].id.clone()
+                        let b_ver: str = out[j].version.clone()
+                        let b_req: str = out[j].req.clone()
+                        let less: bool = b_id < a_id
+                            || (b_id == a_id && (b_ver < a_ver || (b_ver == a_ver && b_req < a_req)))
+                        if !less {
+                            break
+                        }
+                        out[j - 1u64] = PlanModReason { id: move b_id, version: move b_ver, req: move b_req }
+                        out[j] = PlanModReason { id: move a_id, version: move a_ver, req: move a_req }
+                        j -= 1u64
+                    }
+                }
+            }
+            di += 1u64
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn build_plan_resolved_mods(
+    home: str,
+    roots: [(str, str)],
+    resolved_specs: [ResolvedModSpec],
+    existing_lock: [LockedStoreMod],
+) -> Vec<PlanResolvedMod> needs { std.sys.Fs } {
+    let out: Vec<PlanResolvedMod> = Vec.new<PlanResolvedMod>()
+    // 1. Include already-locked transitive dependencies kept from marrow.lock.json (sorted by id,
+    //    placed before resolved_specs to stay dependency-first without altering mods_total/layers).
+    let locked_ids: Vec<str> = Vec.new<str>()
+    let si: u64 = 0u64
+    while si < resolved_specs.len() {
+        let di: u64 = 0u64
+        while di < resolved_specs[si].deps.len() {
+            let dep_id: str = resolved_specs[si].deps[di].id.clone()
+            di += 1u64
+            if reg_is_sdk_dep_id(dep_id) {
+                continue
+            }
+            let in_resolved: bool = false
+            let ri: u64 = 0u64
+            while ri < resolved_specs.len() {
+                if resolved_specs[ri].locked.id == dep_id {
+                    in_resolved = true
+                    break
+                }
+                ri += 1u64
+            }
+            if !in_resolved
+                && reg_find_locked_idx(existing_lock, dep_id) is .Some(_)
+                && reg_find_id_idx(locked_ids.view_of(), dep_id) is .None
+            {
+                locked_ids.push(move dep_id)
+                let j: u64 = locked_ids.len() - 1u64
+                while j > 0u64 && locked_ids[j] < locked_ids[j - 1u64] {
+                    let prev: str = locked_ids[j - 1u64].clone()
+                    let cur: str = locked_ids[j].clone()
+                    locked_ids[j - 1u64] = move cur
+                    locked_ids[j] = move prev
+                    j -= 1u64
+                }
+            }
+        }
+        si += 1u64
+    }
+    let li_i: u64 = 0u64
+    while li_i < locked_ids.len() {
+        let lid: str = locked_ids[li_i].clone()
+        if reg_find_locked_idx(existing_lock, lid) is .Some(li) {
+            out.push(PlanResolvedMod {
+                id: lid.clone()
+                version: existing_lock[li].version.clone()
+                direct: false
+                requested: ""
+                decision: "locked"
+                pinned: false
+                locked: true
+                reused: reg_mod_all_layers_present(home, existing_lock[li].layers.view_of())
+                required_by: reg_collect_required_by(resolved_specs, lid)
+                layers: reg_mod_layer_digests(existing_lock[li].layers.view_of())
+            })
+        }
+        li_i += 1u64
+    }
+    // 2. Append resolved_specs in their dependency-first topological order.
+    let i: u64 = 0u64
+    while i < resolved_specs.len() {
+        let mid: str = resolved_specs[i].locked.id.clone()
+        let direct: bool = false
+        let requested: str = ""
+        let ri: u64 = 0u64
+        while ri < roots.len() {
+            if roots[ri].0 == mid {
+                direct = true
+                if roots[ri].1.len() > 0u64 {
+                    requested = roots[ri].1.clone()
+                }
+            }
+            ri += 1u64
+        }
+        let pinned: bool = requested.len() > 0u64
+        let decision: str = if pinned { "pinned" } else { "resolved" }
+        out.push(PlanResolvedMod {
+            id: mid.clone()
+            version: resolved_specs[i].locked.version.clone()
+            direct
+            requested: move requested
+            decision: move decision
+            pinned
+            locked: false
+            reused: reg_mod_all_layers_present(home, resolved_specs[i].locked.layers.view_of())
+            required_by: reg_collect_required_by(resolved_specs, mid)
+            layers: reg_mod_layer_digests(resolved_specs[i].locked.layers.view_of())
+        })
+        i += 1u64
+    }
+    out
+}
+
+priv fn reg_json_push_resolved_mods(mut b: std.bytes.Bytes, mods: [PlanResolvedMod]) {
+    b.push_str(",\"resolved_mods\":[")
+    let i: u64 = 0u64
+    while i < mods.len() {
+        if i > 0u64 { b.push_byte(',') }
+        b.push_str("{\"id\":")
+        json_push_str(mut b, mods[i].id)
+        b.push_str(",\"version\":")
+        json_push_str(mut b, mods[i].version)
+        b.push_str(",\"direct\":")
+        b.push_str(if mods[i].direct { "true" } else { "false" })
+        b.push_str(",\"requested\":")
+        if mods[i].requested.len() > 0u64 {
+            json_push_str(mut b, mods[i].requested)
+        } else {
+            b.push_str("null")
+        }
+        b.push_str(",\"decision\":")
+        json_push_str(mut b, mods[i].decision)
+        b.push_str(",\"pinned\":")
+        b.push_str(if mods[i].pinned { "true" } else { "false" })
+        b.push_str(",\"locked\":")
+        b.push_str(if mods[i].locked { "true" } else { "false" })
+        b.push_str(",\"reused\":")
+        b.push_str(if mods[i].reused { "true" } else { "false" })
+        b.push_str(",\"required_by\":[")
+        let ri: u64 = 0u64
+        while ri < mods[i].required_by.len() {
+            if ri > 0u64 { b.push_byte(',') }
+            b.push_str("{\"id\":")
+            json_push_str(mut b, mods[i].required_by[ri].id)
+            b.push_str(",\"version\":")
+            json_push_str(mut b, mods[i].required_by[ri].version)
+            b.push_str(",\"req\":")
+            json_push_str(mut b, mods[i].required_by[ri].req)
+            b.push_byte('}')
+            ri += 1u64
+        }
+        b.push_str("],\"layers\":[")
+        let li: u64 = 0u64
+        while li < mods[i].layers.len() {
+            if li > 0u64 { b.push_byte(',') }
+            json_push_str(mut b, mods[i].layers[li])
+            li += 1u64
+        }
+        b.push_str("]}")
+        i += 1u64
+    }
+    b.push_byte(']')
+}
+
 priv fn print_plan_result_with_warnings(
     as_json: bool,
     action: str,
@@ -1902,6 +2146,20 @@ priv fn print_plan_result_with_warnings(
     plan_only: bool,
     plan: InstallPlan,
     warnings: [str],
+) needs { std.sys.Stdio } {
+    let empty_mods: Vec<PlanResolvedMod> = Vec.new<PlanResolvedMod>()
+    print_plan_result_with_resolved(as_json, action, instance_dir, plan_only, plan, warnings, empty_mods.view_of(), false)
+}
+
+priv fn print_plan_result_with_resolved(
+    as_json: bool,
+    action: str,
+    instance_dir: str,
+    plan_only: bool,
+    plan: InstallPlan,
+    warnings: [str],
+    resolved_mods: [PlanResolvedMod],
+    include_resolved: bool,
 ) needs { std.sys.Stdio } {
     if as_json {
         let b: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -1941,6 +2199,9 @@ priv fn print_plan_result_with_warnings(
             i += 1u64
         }
         b.push_byte(']')
+        if include_resolved {
+            reg_json_push_resolved_mods(mut b, resolved_mods)
+        }
         reg_json_push_warnings(mut b, warnings)
         b.push_byte('}')
         out_line(bytes_to_str_lossy(b))
@@ -4780,8 +5041,13 @@ priv fn cmd_add(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         si += 1u64
     }
     let plan: InstallPlan = build_install_plan(home, resolved.view_of())
+    let plan_resolved: Vec<PlanResolvedMod> = if opts.as_json {
+        build_plan_resolved_mods(home, root_specs.view_of(), resolved_specs.view_of(), lock.mods.view_of())
+    } else {
+        Vec.new<PlanResolvedMod>()
+    }
     if opts.plan_only {
-        print_plan_result_with_warnings(opts.as_json, "add", inst, true, plan, warnings.view_of())
+        print_plan_result_with_resolved(opts.as_json, "add", inst, true, plan, warnings.view_of(), plan_resolved.view_of(), true)
         if !opts.as_json {
             let ni: u64 = 0u64
             while ni < source_notes.len() {
@@ -4816,7 +5082,7 @@ priv fn cmd_add(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         cli_err_out(opts.as_json, error)
         return 1u8
     }
-    print_plan_result_with_warnings(opts.as_json, "add", inst, false, plan, warnings.view_of())
+    print_plan_result_with_resolved(opts.as_json, "add", inst, false, plan, warnings.view_of(), plan_resolved.view_of(), true)
     if !opts.as_json {
         let ni: u64 = 0u64
         while ni < source_notes.len() {
