@@ -1057,6 +1057,7 @@ test "issue_1305_furnace_award_experience_dispatch_and_gates" {
 
         let b0: HostBridge = HostBridge.new()
         b0.sim.players.push(marrow.SimPlayer.new(7u32, 0i32, marrow.Vec3d { x: 1.0f64, y: 64.0f64, z: 2.0f64 }, ai.ENTITY_NULL))
+        marrow.sim_set_chunk_loaded_locked(mut b0.sim, 0i32, 0i32, 0i32, true)
         b0.sim.automation.furnace_xp.push(marrow.SimFurnaceXp { dim: 0i32, x: 1i32, y: 64i32, z: 2i32, xp: 15u32 })
         let bh: u64 = rt_slot_new<HostBridge>(move b0)
         defer { let _ = rt_slot_try_drop<HostBridge>(bh) }

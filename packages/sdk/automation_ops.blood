@@ -1469,6 +1469,9 @@ pub fn sim_furnace_award_experience_locked(
     if !sim_player_inv_eligible_locked(st, idx) || st.players[idx].dim != dim {
         return false
     }
+    if !sim_is_chunk_loaded_locked(st, dim, x >> 4i32, z >> 4i32) {
+        return false
+    }
     let i: u64 = 0u64
     while i < st.automation.furnace_xp.len() {
         let cur: SimFurnaceXp = st.automation.furnace_xp[i]

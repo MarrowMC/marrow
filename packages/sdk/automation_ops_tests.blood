@@ -465,6 +465,7 @@ test "issue_1305_furnace_award_experience_codec_and_simhost" {
     let pos: Vec3d = Vec3d { x: 10.5f64, y: 64.0f64, z: -4.5f64 }
     let _p1: ai.EntityId = sim_add_player(s, 7u32, -1i32, pos)
     let _p2: ai.EntityId = sim_add_player(s, 8u32, 0i32, pos)
+    sim_set_chunk_loaded(s, -1i32, 0i32, -1i32, true)
     sim_set_furnace_xp(s, -1i32, 10i32, 64i32, -5i32, 25u32)
 
     provide { SimHost(s) } {
@@ -752,6 +753,40 @@ test "issue_2420_item_set_default_components_max_stack_honored" {
         assert WorldWrite.item_set_default_components(pearl_h, 0u8, 0u8, 0i32, 0.0f32, false)
         assert WorldWrite.player_inventory_transfer(7u32, 2u16, pearl_h, 0u32, 40i64, 0u16, true).moved == 16i64
     }
+}
+
+test "issue_2547_simhost_furnace_award_experience_requires_loaded_chunk" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunks_loaded(s, 0i32, -1i32, 0i32, 1i32, 0i32, true)
+    let _p: ai.EntityId = sim_add_player(s, 7u32, 0i32, Vec3d { x: 14.5f64, y: 64.0f64, z: 1.5f64 })
+    sim_set_furnace_xp(s, 0i32, 16i32, 64i32, 1i32, 25u32)
+    sim_set_furnace_xp(s, 0i32, -1i32, 64i32, 1i32, 12u32)
+
+    sim_set_chunk_loaded(s, 0i32, 1i32, 0i32, false)
+    sim_set_chunk_loaded(s, 0i32, -1i32, 0i32, false)
+    provide { SimHost(s) } {
+        assert WorldRead.is_loaded(0i32, 0i32, 0i32)
+        assert !WorldRead.is_loaded(0i32, 1i32, 0i32)
+        assert !WorldRead.is_loaded(0i32, -1i32, 0i32)
+        assert !WorldWrite.furnace_award_experience(0i32, 16i32, 64i32, 1i32, 7u32)
+        assert !WorldWrite.furnace_award_experience(0i32, -1i32, 64i32, 1i32, 7u32)
+    }
+    assert sim_furnace_xp_awards(s).len() == 0u64
+
+    // Reloading pays the preserved XP once and clears it for subsequent calls.
+    sim_set_chunk_loaded(s, 0i32, 1i32, 0i32, true)
+    sim_set_chunk_loaded(s, 0i32, -1i32, 0i32, true)
+    provide { SimHost(s) } {
+        assert WorldWrite.furnace_award_experience(0i32, 16i32, 64i32, 1i32, 7u32)
+        assert WorldWrite.furnace_award_experience(0i32, 16i32, 64i32, 1i32, 7u32)
+        assert WorldWrite.furnace_award_experience(0i32, -1i32, 64i32, 1i32, 7u32)
+    }
+    let awards: Vec<SimFurnaceXpAward> = sim_furnace_xp_awards(s)
+    assert awards.len() == 3u64
+    assert awards[0u64].xp == 25u32
+    assert awards[1u64].xp == 0u32
+    assert awards[2u64].xp == 12u32
 }
 
 test "issue_2507_sim_fluid_pickup_uses_updated_bucket_mapping" {
