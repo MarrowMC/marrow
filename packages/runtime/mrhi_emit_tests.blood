@@ -6146,3 +6146,100 @@ test "issue_3624_mrhi_inline_drain_bulk_copy_buf_subrect_and_tex" {
         while c6 < 4096u64 { assert out[16u64 + c6] == (((16384u64 + c6) * 17u64 + 11u64) & 0xFFu64).to_u8(); c6 += 1u64 }
     }
 }
+
+test "issue_3636_mrhi_drain_head_cursor_compaction_and_retired_exclusion" {
+    provide { sys.SysC, RtC } {
+        // 8 KiB ring; MRHI_UPLOAD_RESERVE_BYTES is 4096, so usable upload space is 4096 B.
+        // Each 64-byte UBO write is 16 B hdr + 64 B data = 80 B payload (+ 8 B ring hdr = 88 B).
+        // Each 1200-byte UBO write is 16 + 1200 = 1216 B payload (+ 8 B = 1224 B): 3 fit in 4096 B,
+        // or with a 2500-byte filler only 1 fits (4096 - 2508 = 1588 B).
+        let cc: u64 = lt_alloc_ring(8192u64)
+        defer RtC.mrt_free(cc)
+        let b: HostBridge = HostBridge.new()
+        b.ring_routes.is_dual = true
+        b.ring_routes.client_cmd = cc
+
+        // Queue 8 distinct 1,200-byte kind=5 writes (created=true so each is a single 1,216 B record).
+        let i: u32 = 0u32
+        while i < 8u32 {
+            let d: Vec<u8> = Vec.filled<u8>(1200u64, (0x10u32 + i).to_u8())
+            wire.put_u32_le(mut d, 0u64, i)
+            b.mrhi_uploads.push(MrhiPendingUpload {
+                kind: 5u8, handle: rhi.MRHI_NS_UBO | (100u32 + i), aux0: 0u32, aux1: 0u32,
+                created: true, replaces_live: true, cursor: 0u64,
+                mesh_id: 0u32, mesh_ic: 0u32, data: move d,
+            })
+            i += 1u32
+        }
+
+        // Leave room for exactly 1 write (2,500 B filler + 8 B hdr = 2,508 B; 4,096 - 2,508 = 1,588 B).
+        let filler: Vec<u8> = Vec.filled<u8>(2500u64, 0xEEu8)
+        assert dual_ring_cmd_push(cc, wire.CMD_CHAT, 0u16, filler.view_of())
+
+        // 1. Drain 1 of 8 -> head advances to 1 without rebuilding, retired payload freed immediately.
+        mrhi_drain_uploads(mut b)
+        assert b.mrhi_uploads_head == 1u64
+        assert b.mrhi_uploads.len() == 8u64
+        assert b.mrhi_uploads[0u64].data.is_empty()
+        assert b.mrhi_uploads[1u64].data.len() == 1200u64
+
+        // Retired handle 100 is excluded from pending-handle lookup and cancellation (even though replaces_live=true).
+        let h0: u32 = rhi.MRHI_NS_UBO | 100u32
+        assert !mrhi_has_pending_upload(b, h0)
+        assert mrhi_cancel_uploads(mut b, h0) == (false, false)
+        assert b.mrhi_uploads_head == 1u64 && b.mrhi_uploads.len() == 8u64
+        assert mrhi_has_pending_upload(b, rhi.MRHI_NS_UBO | 101u32)
+
+        // 2. Zero-progress retry while ring is still full leaves head and len untouched.
+        mrhi_drain_uploads(mut b)
+        assert b.mrhi_uploads_head == 1u64 && b.mrhi_uploads.len() == 8u64
+
+        // 3. Pop filler + record 0 (verify ordinal 0), drain 3 more (total done = 4 of 8 -> 4 >= 8 - 4 -> compacts!).
+        let out: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
+        assert dual_ring_cmd_pop(cc, mut out.view_of_mut()) is .Some(_) // filler
+        let .Some((_, _, l0)) = dual_ring_cmd_pop(cc, mut out.view_of_mut()) else { assert false; return }
+        assert l0 == 1216u32 && wire.get_u32_le(out.view_of(), 16u64) == 0u32
+
+        mrhi_drain_uploads(mut b)
+        assert b.mrhi_uploads_head == 0u64
+        assert b.mrhi_uploads.len() == 4u64
+        assert b.mrhi_uploads[0u64].handle == (rhi.MRHI_NS_UBO | 104u32)
+
+        // Pop the 3 drained records (ordinals 1, 2, 3).
+        let p: u32 = 1u32
+        while p <= 3u32 {
+            let .Some((_, _, lp)) = dual_ring_cmd_pop(cc, mut out.view_of_mut()) else { assert false; return }
+            assert lp == 1216u32 && wire.get_u32_le(out.view_of(), 16u64) == p
+            p += 1u32
+        }
+
+        // 4. Advance head to 1 of 4, append a new arrival (108), then cancel live handle 106 -> drops retired prefix.
+        assert dual_ring_cmd_push(cc, wire.CMD_CHAT, 0u16, filler.view_of())
+        mrhi_drain_uploads(mut b)
+        assert b.mrhi_uploads_head == 1u64 && b.mrhi_uploads.len() == 4u64
+        let d8: Vec<u8> = Vec.filled<u8>(1200u64, 0x18u8)
+        wire.put_u32_le(mut d8, 0u64, 8u32)
+        mrhi_queue_buf_write(mut b, rhi.MRHI_NS_UBO | 108u32, 0u32, move d8)
+        assert b.mrhi_uploads.len() == 5u64
+        assert mrhi_cancel_uploads(mut b, rhi.MRHI_NS_UBO | 106u32) == (true, true)
+        assert b.mrhi_uploads_head == 0u64 && b.mrhi_uploads.len() == 3u64
+        assert b.mrhi_uploads[0u64].handle == (rhi.MRHI_NS_UBO | 105u32)
+        assert b.mrhi_uploads[1u64].handle == (rhi.MRHI_NS_UBO | 107u32)
+        assert b.mrhi_uploads[2u64].handle == (rhi.MRHI_NS_UBO | 108u32)
+
+        // 5. Full drain empties queue and resets head to 0.
+        while dual_ring_cmd_pop(cc, mut out.view_of_mut()) is .Some(_) {}
+        mrhi_drain_uploads(mut b)
+        assert b.mrhi_uploads.is_empty() && b.mrhi_uploads_head == 0u64
+
+        // 6. rt_clear_bridge_gpu_v2_queues resets mrhi_uploads_head.
+        b.mrhi_uploads.push(MrhiPendingUpload {
+            kind: 5u8, handle: h0, aux0: 0u32, aux1: 0u32,
+            created: true, replaces_live: false, cursor: 0u64,
+            mesh_id: 0u32, mesh_ic: 0u32, data: Vec.new<u8>(),
+        })
+        b.mrhi_uploads_head = 1u64
+        rt_clear_bridge_gpu_v2_queues(mut b)
+        assert b.mrhi_uploads.is_empty() && b.mrhi_uploads_head == 0u64
+    }
+}

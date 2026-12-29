@@ -1216,6 +1216,8 @@ pub struct HostBridge {
     pub cam_rig_was_active: bool
     /// FIFO queue of resumable chunked `CMD_MRHI_RESOURCE` uploads (drained across frames on ring backpressure).
     pub mrhi_uploads: Vec<MrhiPendingUpload>
+    /// Logical FIFO head index of the first unretired entry in `mrhi_uploads`.
+    priv mrhi_uploads_head: u64
     /// `true` once the UI 9-slice kit atlas has been queued for `MRHI` upload.
     pub mrhi_ui_kit_sent: bool
     /// `true` once an initial UI bitmap font atlas has been queued for `MRHI` upload.
@@ -2433,6 +2435,7 @@ pub fn HostBridge.new() -> HostBridge {
         cam_rig: anim.CameraRig.new(),
         cam_rig_was_active: false,
         mrhi_uploads: Vec.new<MrhiPendingUpload>(),
+        mrhi_uploads_head: 0u64,
         mrhi_ui_kit_sent: false,
         mrhi_ui_font_sent: false,
         mrhi_ui_font_is_unicode: false,

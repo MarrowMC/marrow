@@ -524,8 +524,9 @@ priv fn mrhi_emit_tex_chunked(b: HostBridge, up: marrow.TexUploadRgba8) -> bool 
 // already emitted `RES_CREATE_*` (excluding `kind == 2` subrects) or replaced a live host resource.
 priv fn mrhi_cancel_uploads(mut b: HostBridge, handle: u32) -> (bool, bool) {
     let n: u64 = b.mrhi_uploads.len()
+    let head: u64 = if b.mrhi_uploads_head <= n { b.mrhi_uploads_head } else { n }
     let found: bool = false
-    let si: u64 = 0u64
+    let si: u64 = head
     while si < n {
         if b.mrhi_uploads[si].handle == handle {
             found = true
@@ -535,9 +536,9 @@ priv fn mrhi_cancel_uploads(mut b: HostBridge, handle: u32) -> (bool, bool) {
     }
     if !found { return (false, false) }
     let old: Vec<MrhiPendingUpload> = std.mem.replace<Vec<MrhiPendingUpload>>(mut b.mrhi_uploads, Vec.new<MrhiPendingUpload>())
-    let kept: Vec<MrhiPendingUpload> = Vec.with_capacity<MrhiPendingUpload>(n - 1u64)
+    let kept: Vec<MrhiPendingUpload> = Vec.with_capacity<MrhiPendingUpload>((n - head) - 1u64)
     let had_live: bool = false
-    let i: u64 = 0u64
+    let i: u64 = head
     while i < old.len() {
         if old[i].handle == handle {
             if (old[i].kind != 2u8 && old[i].kind != 5u8 && old[i].created) || old[i].replaces_live {
@@ -554,6 +555,7 @@ priv fn mrhi_cancel_uploads(mut b: HostBridge, handle: u32) -> (bool, bool) {
         i += 1u64
     }
     b.mrhi_uploads = move kept
+    b.mrhi_uploads_head = 0u64
     (true, had_live)
 }
 
@@ -637,7 +639,7 @@ priv fn mrhi_queue_tex_subrect_r8(mut b: HostBridge, handle: u32, dst_x: u32, ds
 
 @budget(max_heap_allocs: 0)
 priv fn mrhi_has_pending_upload(b: HostBridge, handle: u32) -> bool {
-    let i: u64 = 0u64
+    let i: u64 = b.mrhi_uploads_head
     while i < b.mrhi_uploads.len() {
         if b.mrhi_uploads[i].handle == handle {
             return true
@@ -775,8 +777,16 @@ pub fn rt_mrhi_reset_for_pack_swap(mut b: HostBridge, mut ctx: ui.UiContext) {
 /// Publishes `mesh_id -> mesh_ic` and `mrhi_ready_textures` only after the final chunk succeeds
 /// so partial meshes and unwritten textures never draw.
 pub fn mrhi_drain_uploads(mut b: HostBridge) needs { sys.SysC } {
-    if b.mrhi_uploads.len() == 0u64 { return }
-    let done: u64 = 0u64
+    let total_q: u64 = b.mrhi_uploads.len()
+    let head: u64 = if b.mrhi_uploads_head <= total_q { b.mrhi_uploads_head } else { total_q }
+    if head >= total_q {
+        if total_q > 0u64 || b.mrhi_uploads_head > 0u64 {
+            b.mrhi_uploads = Vec.new<MrhiPendingUpload>()
+            b.mrhi_uploads_head = 0u64
+        }
+        return
+    }
+    let done: u64 = head
     let full: bool = false
     while done < b.mrhi_uploads.len() && !full {
         let kind: u8 = b.mrhi_uploads[done].kind
@@ -982,12 +992,16 @@ pub fn mrhi_drain_uploads(mut b: HostBridge) needs { sys.SysC } {
             }
         }
     }
-    if done > 0u64 {
-        let old: Vec<MrhiPendingUpload> = std.mem.replace<Vec<MrhiPendingUpload>>(mut b.mrhi_uploads, Vec.new<MrhiPendingUpload>())
-        if done < old.len() {
-            let rem_v: Vec<MrhiPendingUpload> = Vec.with_capacity<MrhiPendingUpload>(old.len() - done)
+    if done > head {
+        let qlen: u64 = b.mrhi_uploads.len()
+        if done >= qlen {
+            b.mrhi_uploads = Vec.new<MrhiPendingUpload>()
+            b.mrhi_uploads_head = 0u64
+        } else if done >= qlen - done {
+            let old: Vec<MrhiPendingUpload> = std.mem.replace<Vec<MrhiPendingUpload>>(mut b.mrhi_uploads, Vec.new<MrhiPendingUpload>())
+            let rem_v: Vec<MrhiPendingUpload> = Vec.with_capacity<MrhiPendingUpload>(qlen - done)
             let ri: u64 = done
-            while ri < old.len() {
+            while ri < qlen {
                 let d: Vec<u8> = std.mem.replace<Vec<u8>>(mut old[ri].data, Vec.new<u8>())
                 rem_v.push(MrhiPendingUpload {
                     kind: old[ri].kind, handle: old[ri].handle, aux0: old[ri].aux0, aux1: old[ri].aux1,
@@ -997,6 +1011,15 @@ pub fn mrhi_drain_uploads(mut b: HostBridge) needs { sys.SysC } {
                 ri += 1u64
             }
             b.mrhi_uploads = move rem_v
+            b.mrhi_uploads_head = 0u64
+        } else {
+            // Drop consumed payload buffers immediately; defer descriptor compaction until half-retired.
+            let di: u64 = head
+            while di < done {
+                let _ = std.mem.replace<Vec<u8>>(mut b.mrhi_uploads[di].data, Vec.new<u8>())
+                di += 1u64
+            }
+            b.mrhi_uploads_head = done
         }
     }
 }
@@ -3836,11 +3859,12 @@ priv fn mrhi_stage_and_drain_resources(mut b: HostBridge) needs { sys.SysC } {
 
     if b.pending_mesh_uploads.len() > 0u64 {
         let mesh_ups: Vec<marrow.MeshUploadV32> = std.mem.replace<Vec<marrow.MeshUploadV32>>(mut b.pending_mesh_uploads, Vec.new<marrow.MeshUploadV32>())
+        let live_q: u64 = std.u64.saturating_sub(b.mrhi_uploads.len(), b.mrhi_uploads_head)
         let use_set: bool = mesh_ups.len() >= MRHI_MESH_STAGE_SET_THRESHOLD
-            || (mesh_ups.len() > 1u64 && b.mrhi_uploads.len() >= MRHI_MESH_STAGE_SET_THRESHOLD * 2u64)
+            || (mesh_ups.len() > 1u64 && live_q >= MRHI_MESH_STAGE_SET_THRESHOLD * 2u64)
         let queued_handles: Set<u32> = Set.new<u32>()
         if use_set {
-            let qi: u64 = 0u64
+            let qi: u64 = b.mrhi_uploads_head
             while qi < b.mrhi_uploads.len() {
                 let _ = queued_handles.insert(b.mrhi_uploads[qi].handle)
                 qi += 1u64
@@ -3911,7 +3935,7 @@ pub fn rt_flush_mrhi_resources(bh: u64) needs { sys.SysC } {
         || rt_gpu_stream_has_pending(b_sl[0u64].gpu_stream)
         || b_sl[0u64].pending_mesh_unregisters.len() > 0u64
         || b_sl[0u64].pending_mesh_uploads.len() > 0u64
-        || b_sl[0u64].mrhi_uploads.len() > 0u64
+        || b_sl[0u64].mrhi_uploads.len() > b_sl[0u64].mrhi_uploads_head
     if has_any {
         mrhi_stage_and_drain_resources(mut b_sl[0u64])
     }

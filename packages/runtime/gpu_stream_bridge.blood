@@ -104,7 +104,7 @@ pub fn rt_gpu_stream_tex_info(b: HostBridge, mod_slot: u32, tex_id: u32) -> Opti
         }
         wi += 1u64
     }
-    let mi: u64 = 0u64
+    let mi: u64 = b.mrhi_uploads_head
     while mi < b.mrhi_uploads.len() {
         if b.mrhi_uploads[mi].handle == th {
             let k: u8 = b.mrhi_uploads[mi].kind
