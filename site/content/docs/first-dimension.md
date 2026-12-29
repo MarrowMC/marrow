@@ -219,18 +219,16 @@ marrow inspect pack.clot --json
 
 ## 4. Ignite and step through headlessly {#capture}
 
-Start standalone vanilla Minecraft `26.4.1` with `--seed 0x6D6172726F77 --agent --headless`. Build a 4x5 blackstone frame, ignite it, start a `fixed_step` clip via `POST /record/start`, and walk inside.
+Start standalone vanilla Minecraft `26.4.1` with `--seed 0x6D6172726F77 --agent --headless` and `pack.clot` loaded (so `ember:cinder_wastes` is registered). Build a 4x5 blackstone frame and clear its 2x3 interior with a second `/fill` (vanilla `hollow` keeps every outer face, so a 1-block-thick box at `z = 4` stays a solid 20-block wall). Because live `.PortalIgnite` is `SimHost`-only on `26.4.1`, keep ignition and charging in `cinder_wastes_tests.blood` and teleport directly into `ember:cinder_wastes` in both capture tabs for the live fog shot.
 
 :::tabs
 ```sh label="marrow drive"
 # POSIX shell; read port and token from <gameDir>/.marrow/control.json (Windows PowerShell: use curl.exe or Invoke-RestMethod, or run marrow record --scenario <script.json> --out <video.webm>)
-marrow drive act '{"type":"cmd","text":"/fill -1 64 4 2 68 4 minecraft:polished_blackstone hollow"}'
-marrow drive goto 0 64 1
-marrow drive look 0 -7
-marrow drive interact 0 65 4
+marrow drive act '{"type":"cmd","text":"/fill -1 64 4 2 68 4 minecraft:polished_blackstone"}'
+marrow drive act '{"type":"cmd","text":"/fill 0 65 4 1 67 4 minecraft:air"}'
 curl -sf -X POST "http://127.0.0.1:$PORT/record/start" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"path":"portal-rust.mp4","pace":"fixed_step","fps":60,"codec":"mp4"}'
-marrow drive goto 0 64 4
-marrow drive wait --frames 180
+marrow drive act '{"type":"cmd","text":"/execute in ember:cinder_wastes run tp @p 0 72 0"}'
+marrow drive wait --frames 30
 marrow drive shot --stage final -o portal-rust.png
 curl -sf -X POST "http://127.0.0.1:$PORT/record/stop" -H "Authorization: Bearer $TOKEN"
 ```
