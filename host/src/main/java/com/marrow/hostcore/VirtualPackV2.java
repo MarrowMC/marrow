@@ -7630,6 +7630,7 @@ public final class VirtualPackV2 {
     private static final long MAX_MERGED_LANG_TOTAL_BYTES = 32L * 1024L * 1024L;
     private static final int MAX_MERGED_LANG_CACHE_ENTRIES = 256;
     private static final long MAX_MERGED_LANG_CACHE_BYTES = 32L * 1024L * 1024L;
+    private static final int MAX_SINGLE_CLIENT_JSON_SLOT_CACHE_ENTRIES = 4096;
 
     /**
      * Returns {@code true} strictly for {@code lang/<locale>.json} relative to {@code assets/<ns>/},
@@ -7724,8 +7725,25 @@ public final class VirtualPackV2 {
             }
         }
         Slot[] snap = pub.slots;
-        int[] mounted = pub.mountedSlots;
+        int[] mounted = clientSlotsForNamespace(pub, namespace);
+        if (mounted.length == 0) {
+            return null;
+        }
+        int cachedOnlySlot = -1;
+        if (mounted.length >= 2) {
+            ConcurrentHashMap<String, Integer> singleSlots = pub.singleClientJsonSlots;
+            if (singleSlots != null && !singleSlots.isEmpty()) {
+                if (primaryKey == null) {
+                    primaryKey = PFX_ASSETS + namespace + "/" + path;
+                }
+                Integer hitSlot = singleSlots.get(primaryKey);
+                if (hitSlot != null) {
+                    cachedOnlySlot = hitSlot.intValue();
+                }
+            }
+        }
         byte[] firstHit = null;
+        int firstSlot = -1;
         List<byte[]> hits = null;
         boolean sawMultiple = false;
         long collectedBytes = 0L;
@@ -7749,12 +7767,29 @@ public final class VirtualPackV2 {
                 primaryLen = primaryBuf.length;
             }
             long primaryHash = Xxh64.hash(primaryBuf, 0, primaryLen, 0L);
+            if (cachedOnlySlot >= 0) {
+                Slot only = snap[cachedOnlySlot];
+                if (only == null || only.count == 0) {
+                    return null;
+                }
+                byte[] slotHit = only.lookup(primaryBuf, primaryLen, primaryHash);
+                if (slotHit == null && only.mayHaveLegacyColonKeys()) {
+                    int cLen = ownsScratch
+                        ? tryEncodeAsciiKey(scratch.colon, "", namespace, ':', path)
+                        : -1;
+                    byte[] cBuf = cLen >= 0 ? scratch.colon : utf8(namespace + ":" + path);
+                    int useLen = cLen >= 0 ? cLen : cBuf.length;
+                    slotHit = only.lookup(cBuf, useLen, Xxh64.hash(cBuf, 0, useLen, 0L));
+                }
+                return slotHit;
+            }
             byte[] colonBuf = null;
             int colonLen = 0;
             long colonHash = 0L;
 
             for (int mi = 0; mi < mounted.length; mi++) {
-                Slot s = snap[mounted[mi]];
+                int si = mounted[mi];
+                Slot s = snap[si];
                 if (s == null || s.count == 0) {
                     continue;
                 }
@@ -7778,6 +7813,7 @@ public final class VirtualPackV2 {
                 if (slotHit != null) {
                     if (firstHit == null) {
                         firstHit = slotHit;
+                        firstSlot = si;
                     } else {
                         if (!sawMultiple) {
                             sawMultiple = true;
@@ -7818,6 +7854,24 @@ public final class VirtualPackV2 {
             return null;
         }
         if (!sawMultiple) {
+            if (mounted.length >= 2 && firstSlot >= 0) {
+                ConcurrentHashMap<String, Integer> singleSlots = pub.singleClientJsonSlots;
+                if (singleSlots == null) {
+                    synchronized (pub) {
+                        singleSlots = pub.singleClientJsonSlots;
+                        if (singleSlots == null) {
+                            singleSlots = new ConcurrentHashMap<String, Integer>();
+                            pub.singleClientJsonSlots = singleSlots;
+                        }
+                    }
+                }
+                if (singleSlots.size() < MAX_SINGLE_CLIENT_JSON_SLOT_CACHE_ENTRIES) {
+                    if (primaryKey == null) {
+                        primaryKey = PFX_ASSETS + namespace + "/" + path;
+                    }
+                    singleSlots.putIfAbsent(primaryKey, Integer.valueOf(firstSlot));
+                }
+            }
             return firstHit;
         }
         if (primaryKey == null) {
@@ -14261,6 +14315,13 @@ public final class VirtualPackV2 {
         final AtomicLong mergedLangCacheBytes = new AtomicLong();
         final ConcurrentHashMap<String, byte[]> mergedAtlasCache = new ConcurrentHashMap<String, byte[]>();
         final AtomicLong mergedAtlasCacheBytes = new AtomicLong();
+        /**
+         * Lazily allocated bounded map from {@code assets/<ns>/(lang|atlases)/...} key to the sole
+         * contributing slot index when multiple candidate slots exist in this snapshot. Keeps
+         * {@link #mergedLangCache} and {@link #mergedAtlasCache} strictly for 2+ slot merges and
+         * avoids duplicating single-source payloads on the heap.
+         */
+        volatile ConcurrentHashMap<String, Integer> singleClientJsonSlots;
         final Object legacySoundsLock = new Object();
         volatile boolean legacySoundsReady;
         volatile boolean legacySoundsTruncated;

@@ -108,6 +108,7 @@ public final class VirtualPackV2Test {
             testIssue1921SeedSaltConfigKeyFilter();
             testIssue984McrtTriggerValidationAndAdvancementDiagnostics();
             testIssue3143ClientNamespaceSlotFiltering(backend);
+            testIssue3144SingleSourceLangAvoidsFullScan(backend);
 
             testChunkIngestHeaderAndLayout(backend);
             testChunkIngestRoundTripAllModes(backend);
@@ -13228,6 +13229,83 @@ public final class VirtualPackV2Test {
         vp.putDevAssetOverride("assets/alpha/textures/item/sword.png", "DEV".getBytes(StandardCharsets.UTF_8));
         checkStr("DEV", vp.getResource(false, "alpha", "textures/item/sword.png"), "dev override wins");
         vp.close();
+    }
+
+    private static void testIssue3144SingleSourceLangAvoidsFullScan(NativeBackend backend) {
+        // 1. Unique namespaces (indexed): reading alpha's lang probes only alpha's slot.
+        VirtualPackV2 vp = new VirtualPackV2(HostAbi.MC_26_4_1);
+        int[] readsAlpha = new int[1];
+        int[] readsOther = new int[1];
+        VfsSection sa = buildVfs(entry("assets/alpha/lang/en_us.json", "{\"a\":\"1\"}"));
+        OffHeapRegion aa = backend.allocAligned(sa.arena.length, 64);
+        aa.putBytes(0L, sa.arena, 0, sa.arena.length);
+        vp.mountSlot(0, countingVfsRegion(backend, sa.vfs, 8, readsAlpha), aa);
+        for (int i = 1; i <= 16; i++) {
+            String ns = "mod" + i;
+            VfsSection si = buildVfs(entry("assets/" + ns + "/lang/en_us.json", "{\"m\":\"" + i + "\"}"));
+            OffHeapRegion ai = backend.allocAligned(si.arena.length, 64);
+            ai.putBytes(0L, si.arena, 0, si.arena.length);
+            vp.mountSlot(i, countingVfsRegion(backend, si.vfs, 8, readsOther), ai);
+        }
+        check(vp.getNamespaces(false).contains("alpha"), "alpha indexed for lang");
+        readsAlpha[0] = 0;
+        readsOther[0] = 0;
+        checkStr("{\"a\":\"1\"}", vp.getResource(false, "alpha", "lang/en_us.json"), "alpha lang hit");
+        check(readsAlpha[0] > 0, "alpha slot probed for lang");
+        checkEq(0, readsOther[0], "unrelated slots skipped for single-source lang");
+        checkEq(0, vp.mergedLangCacheSize(), "single-source lang does not populate mergedLangCache");
+        vp.close();
+
+        // 2. Shared namespace (and unindexed): second read jumps straight to the sole contributing slot.
+        VirtualPackV2 shared = new VirtualPackV2(HostAbi.MC_26_4_1);
+        int[] readsOwner = new int[1];
+        int[] readsPeers = new int[1];
+        for (int i = 0; i < 16; i++) {
+            if (i == 12) {
+                VfsSection so = buildVfs(
+                    entry("assets/shared/lang/fr_fr.json", "{\"k\":\"bonjour\"}"),
+                    entry("assets/shared/lang/bad_xx.json", "{not-json"),
+                    entry("shared:lang/es_es.json", "{\"k\":\"hola\"}")
+                );
+                OffHeapRegion ao = backend.allocAligned(so.arena.length, 64);
+                ao.putBytes(0L, so.arena, 0, so.arena.length);
+                shared.mountSlot(i, countingVfsRegion(backend, so.vfs, 24, readsOwner), ao);
+            } else {
+                VfsSection sp = buildVfs(entry("assets/shared/textures/item/i" + i + ".png", "P" + i));
+                OffHeapRegion ap = backend.allocAligned(sp.arena.length, 64);
+                ap.putBytes(0L, sp.arena, 0, sp.arena.length);
+                shared.mountSlot(i, countingVfsRegion(backend, sp.vfs, 8, readsPeers), ap);
+            }
+        }
+        // Prime single-source resolutions (including malformed and legacy colon).
+        byte[] fr1 = shared.getResource(false, "shared", "lang/fr_fr.json");
+        checkStr("{\"k\":\"bonjour\"}", fr1, "shared fr_fr first read");
+        fr1[0] = 'X'; // verify payload isolation
+        checkStr("{not-json", shared.getResource(false, "shared", "lang/bad_xx.json"), "malformed single-source verbatim");
+        checkStr("{\"k\":\"hola\"}", shared.getResource(false, "shared", "lang/es_es.json"), "legacy colon single-source");
+        checkEq(0, shared.mergedLangCacheSize(), "shared single-source keeps mergedLangCache empty");
+
+        readsOwner[0] = 0;
+        readsPeers[0] = 0;
+        checkStr("{\"k\":\"bonjour\"}", shared.getResource(false, "shared", "lang/fr_fr.json"), "shared fr_fr isolated second read");
+        checkStr("{not-json", shared.getResource(false, "shared", "lang/bad_xx.json"), "malformed single-source cached slot");
+        checkStr("{\"k\":\"hola\"}", shared.getResource(false, "shared", "lang/es_es.json"), "legacy colon cached slot");
+        check(readsOwner[0] > 0, "sole owner slot probed");
+        checkEq(0, readsPeers[0], "peer slots skipped on repeated single-source lang read");
+
+        // Mounting a higher-precedence contributor invalidates and merges (slot 2 > slot 12).
+        VfsSection s2 = buildVfs(entry("assets/shared/lang/fr_fr.json", "{\"k\":\"salut\",\"z\":\"2\"}"));
+        shared.mountSlot(2, s2.vfs, s2.arena);
+        checkStr("{\"k\":\"salut\",\"z\":\"2\"}", shared.getResource(false, "shared", "lang/fr_fr.json"), "merged after adding contributor");
+        checkEq(1, shared.mergedLangCacheSize(), "2-slot merge cached");
+
+        // Dev override wins and unmounting restores slot 12.
+        shared.putDevAssetOverride("assets/shared/lang/fr_fr.json", "{\"k\":\"dev\"}".getBytes(StandardCharsets.UTF_8));
+        checkStr("{\"k\":\"dev\"}", shared.getResource(false, "shared", "lang/fr_fr.json"), "dev override wins on lang");
+        shared.clearDevAssetOverrides();
+        shared.unmountSlot(2);
+        checkStr("{\"k\":\"bonjour\"}", shared.getResource(false, "shared", "lang/fr_fr.json"), "unmount restores sole contributor");
+        shared.close();
     }
 
     private static void expectIae(Runnable r, String msg) {
