@@ -1384,3 +1384,66 @@ test "mod_cfg_issue_3727_bucket_index_order_cap_and_swap_remove" {
     assert b.mod_cfg.bucket_index.len() == 0u64
     assert probe_issue_3727_find_bucket_zero_alloc(b.mod_cfg, "fresh_mod") is .None
 }
+test "mod_cfg_issue_3728_loose_bmod_scan_skips_redundant_cfg_discovery" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Random.Live } {
+        rt_shutdown()
+        defer {
+            let _c: i32 = test_set_cfg(0u64, "game_dir", "")
+            rt_shutdown()
+        }
+
+        let dir: str = test_temp_subdir("rt-cfg-3728")
+        lt_rm_tree_quiet(dir)
+        defer lt_rm_tree_quiet(dir)
+        let cfg_dir: str = path_join(dir, "config")
+        let mods_dir: str = path_join(dir, "mods")
+        std.sys.Fs.make_dir_all(cfg_dir)?
+        std.sys.Fs.make_dir_all(mods_dir)?
+
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(f_addr)
+        let sflags: u32 = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, sflags)
+        assert test_set_cfg(sflags.to_u64(), "game_dir", dir) == 0i32
+        assert rt_init(f_addr, 0u64) == 0i32
+
+        // Create a config file AFTER initial rt_init discovery.
+        std.sys.Fs.write_atomic(path_join(cfg_dir, "latemod.bcfg"), "k = ready\n")?
+        let host_ext: str = loader_host_bmod_ext()
+        let foreign_name: str = if host_ext == ".bmod.dll" { "foreign.bmod.so" } else { "foreign.bmod.dll" }
+        std.sys.Fs.write_atomic(path_join(mods_dir, foreign_name), "not-a-lib")?
+
+        let ldr: BmodLoader = BmodLoader.with_shadow_dir(path_join(dir, "shadow"))
+        let bh: u64 = bridge_handle()
+        assert bh != 0u64
+
+        // 1. Foreign-OS .bmod marker never triggers config discovery even in standalone scan.
+        assert scan_and_load_mods_dir(mut ldr, dir, 0u64, abi_vtable.SVC_ALL_MASK, abi_vtable.SVC_ALL_MASK, wire.MC_26_4_1) == 0u32
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert mod_cfg_find_bucket(sl[0u64].mod_cfg, "latemod") is .None
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+
+        // 2. Host-matching .bmod marker skips redundant discovery when configs_already_loaded = true.
+        std.sys.Fs.write_atomic(path_join(mods_dir, "dummy${host_ext}"), "not-a-lib")?
+        assert scan_and_load_mods_dir_inner(mut ldr, dir, 0u64, abi_vtable.SVC_ALL_MASK, abi_vtable.SVC_ALL_MASK, wire.MC_26_4_1, true) == 0u32
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert mod_cfg_find_bucket(sl[0u64].mod_cfg, "latemod") is .None
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+
+        // 3. Standalone scan_and_load_mods_dir with a host-matching marker still loads newly created configs.
+        assert scan_and_load_mods_dir(mut ldr, dir, 0u64, abi_vtable.SVC_ALL_MASK, abi_vtable.SVC_ALL_MASK, wire.MC_26_4_1) == 0u32
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert mod_cfg_find_bucket(sl[0u64].mod_cfg, "latemod") is .Some(_)
+            assert sl[0u64].config.lookup("latemod.k") == .Some("ready")
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+    }
+}

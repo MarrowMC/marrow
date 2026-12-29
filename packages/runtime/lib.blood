@@ -12029,9 +12029,13 @@ priv fn rt_init_with_loader_dyn(frame_addr: u64, gl_loader: u64) -> i32 needs {
         let cache_dir: str = path_join(core_sl56[0u64].game_dir, BMOD_CACHE_LEAF)
         let ems: u32 = 0u32
         let first_free_hint: u32 = BUILTIN_MOD_COUNT
+        let embedded_ran: bool = false
         while ems < MAX_MMAP_SLOTS {
             if core_sl56[0u64].clot_addrs[ems.to_u64()] != 0u64 {
-                let (_ex, nh): (i32, u32) = rt_load_clot_bmod_slot_with_dyn_hint(mut core_sl56[0u64], ems, cache_dir, frame_addr, abi_vtable.SVC_ALL_MASK, first_free_hint)
+                let (ex, nh): (i32, u32) = rt_load_clot_bmod_slot_with_dyn_hint(mut core_sl56[0u64], ems, cache_dir, frame_addr, abi_vtable.SVC_ALL_MASK, first_free_hint)
+                if ex != LOADER_ERR_NOT_FOUND {
+                    embedded_ran = true
+                }
                 first_free_hint = nh
             }
             ems += 1u32
@@ -12040,13 +12044,14 @@ priv fn rt_init_with_loader_dyn(frame_addr: u64, gl_loader: u64) -> i32 needs {
         let scan_hf: u64 = core_sl56[0u64].host_svc_caps_mask
         let scan_dir: str = core_sl56[0u64].game_dir.clone()
         let scan_mc: u32 = core_sl56[0u64].mc_version
-        let _scanned: u32 = scan_and_load_mods_dir(
+        let _scanned: u32 = scan_and_load_mods_dir_inner(
             mut core_sl56[0u64].loader,
             scan_dir,
             frame_addr,
             abi_vtable.SVC_ALL_MASK,
             scan_hf,
             scan_mc,
+            !embedded_ran,
         )
         set_active_mod_id("runtime")
     }
