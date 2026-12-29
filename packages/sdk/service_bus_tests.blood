@@ -128,3 +128,56 @@ test "service_bus codecs, MET1 entity track, ITEM_FLAG bits, and SimHost round-t
     }
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "service_bus_issue_2737_topic_limit_is_per_slot_and_total" {
+    let s = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        sim_set_active_mod_slot(s, 3u16)
+        let i: u32 = 0u32
+        while i < SERVICE_MAX_TOPICS_PER_SLOT {
+            assert Core.service_subscribe(service_hash("demo.bone.${i}"), true)
+            i += 1u32
+        }
+        // Re-subscribing an existing topic on the full slot stays idempotent; a 129th fails.
+        assert Core.service_subscribe(service_hash("demo.bone.0"), true)
+        let extra: u64 = service_hash("demo.beat")
+        assert !Core.service_subscribe(extra, true)
+
+        // Slot 5 has its own 128-topic budget and can also subscribe to a shared topic.
+        sim_set_active_mod_slot(s, 5u16)
+        assert Core.service_subscribe(extra, true)
+        assert Core.service_subscribe(service_hash("demo.bone.0"), true)
+
+        // Slot 3 unsubscribing from the shared topic frees slot 3's budget without dropping slot 5.
+        sim_set_active_mod_slot(s, 3u16)
+        assert Core.service_subscribe(service_hash("demo.bone.0"), false)
+        assert Core.service_subscribe(extra, true)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.service_bus.subscribed_topics.contains(service_hash("demo.bone.0"))
+            assert st.service_bus.topic_subs.len() == 130u64
+        })
+    }
+
+    // Global SERVICE_MAX_TOPICS_TOTAL (4096 = 32 * 128) cap is enforced across slots.
+    let s2 = sim_new()
+    defer sim_close(move s2)
+    provide { SimHost(s2) } {
+        let sl: u16 = 0u16
+        while sl < 32u16 {
+            sim_set_active_mod_slot(s2, sl)
+            let t: u32 = 0u32
+            while t < SERVICE_MAX_TOPICS_PER_SLOT {
+                assert Core.service_subscribe((t + 1u32).to_u64(), true)
+                t += 1u32
+            }
+            sl += 1u16
+        }
+        sim_set_active_mod_slot(s2, 32u16)
+        assert !Core.service_subscribe(9999u64, true)
+        sim_set_active_mod_slot(s2, 0u16)
+        assert Core.service_subscribe(1u64, false)
+        sim_set_active_mod_slot(s2, 32u16)
+        assert Core.service_subscribe(9999u64, true)
+    }
+}

@@ -532,6 +532,15 @@ pub struct SimServiceCallRecord {
     pub req: Vec<u8>
 }
 
+/// One active per-slot `Core.service_subscribe` topic registration in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimTopicSub {
+    /// Subscribed `topic_hash`.
+    pub topic_hash: u64
+    /// Owning simulated mod slot ID.
+    pub mod_slot: u32
+}
+
 /// One canned subscriber reply returned by `Core.service_emit` in `SimHost`.
 pub struct SimTopicReply {
     /// Target `topic_hash`.
@@ -562,8 +571,10 @@ pub struct SimServiceBusState {
     pub services: Vec<u64>
     /// Canned `Core.service_call` replies.
     pub replies: Vec<SimServiceReply>
-    /// Topics subscribed by the mod under test via `Core.service_subscribe`.
+    /// Distinct topics with at least one active subscriber via `Core.service_subscribe`.
     pub subscribed_topics: Vec<u64>
+    /// Active per-slot topic subscriptions (capped by `SERVICE_MAX_TOPICS_PER_SLOT` and `SERVICE_MAX_TOPICS_TOTAL`).
+    pub topic_subs: Vec<SimTopicSub>
     /// Canned `Core.service_emit` subscriber replies in deterministic emission order.
     pub topic_replies: Vec<SimTopicReply>
     /// Recorded `Core.service_call` and `Core.service_emit` calls in order.
@@ -580,6 +591,7 @@ pub fn sim_service_bus_state_new() -> SimServiceBusState {
         services: Vec.new<u64>()
         replies: Vec.new<SimServiceReply>()
         subscribed_topics: Vec.new<u64>()
+        topic_subs: Vec.new<SimTopicSub>()
         topic_replies: Vec.new<SimTopicReply>()
         calls: Vec.new<SimServiceCallRecord>()
         data_revision: 0u64
@@ -775,27 +787,58 @@ pub fn sim_service_subscribe_locked(mut st: SimState, topic_hash: u64, enable: b
     if topic_hash == 0u64 {
         return false
     }
+    let mod_slot: u32 = st.active_mod_slot.to_u32()
+    let slot_cnt: u32 = 0u32
     let i: u64 = 0u64
-    while i < st.service_bus.subscribed_topics.len() {
-        if st.service_bus.subscribed_topics[i] == topic_hash {
-            if !enable {
-                let last: u64 = st.service_bus.subscribed_topics.len() - 1u64
-                let popped: Option<u64> = try { .Some(st.service_bus.subscribed_topics.pop()?) } catch { std.NotFound { .. } => .None }
-                if popped is .Some(tail) && i < last {
-                    st.service_bus.subscribed_topics[i] = tail
+    while i < st.service_bus.topic_subs.len() {
+        if st.service_bus.topic_subs[i].mod_slot == mod_slot {
+            if st.service_bus.topic_subs[i].topic_hash == topic_hash {
+                if !enable {
+                    let last: u64 = st.service_bus.topic_subs.len() - 1u64
+                    let popped: Option<SimTopicSub> = try { .Some(st.service_bus.topic_subs.pop()?) } catch { std.NotFound { .. } => .None }
+                    if popped is .Some(tail) && i < last {
+                        st.service_bus.topic_subs[i] = tail
+                    }
+                    let still_sub: bool = false
+                    let j: u64 = 0u64
+                    while j < st.service_bus.topic_subs.len() {
+                        if st.service_bus.topic_subs[j].topic_hash == topic_hash {
+                            still_sub = true
+                            break
+                        }
+                        j += 1u64
+                    }
+                    if !still_sub {
+                        let k: u64 = 0u64
+                        while k < st.service_bus.subscribed_topics.len() {
+                            if st.service_bus.subscribed_topics[k] == topic_hash {
+                                let tlast: u64 = st.service_bus.subscribed_topics.len() - 1u64
+                                let tp: Option<u64> = try { .Some(st.service_bus.subscribed_topics.pop()?) } catch { std.NotFound { .. } => .None }
+                                if tp is .Some(tt) && k < tlast {
+                                    st.service_bus.subscribed_topics[k] = tt
+                                }
+                                break
+                            }
+                            k += 1u64
+                        }
+                    }
                 }
+                return true
             }
-            return true
+            slot_cnt += 1u32
         }
         i += 1u64
     }
     if !enable {
         return true
     }
-    if st.service_bus.subscribed_topics.len() >= SERVICE_MAX_TOPICS_PER_SLOT.to_u64() {
+    if slot_cnt >= SERVICE_MAX_TOPICS_PER_SLOT || st.service_bus.topic_subs.len() >= SERVICE_MAX_TOPICS_TOTAL.to_u64() {
         return false
     }
-    st.service_bus.subscribed_topics.push(topic_hash)
+    st.service_bus.topic_subs.push(SimTopicSub { topic_hash: topic_hash, mod_slot: mod_slot })
+    if !st.service_bus.subscribed_topics.contains(topic_hash) {
+        st.service_bus.subscribed_topics.push(topic_hash)
+    }
     true
 }
 
