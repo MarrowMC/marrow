@@ -2031,6 +2031,10 @@ pub struct SimState {
     pub block_facts: Map<u32, BlockFacts>
     /// Simulated flat collision-box pool (`6` floats per box).
     pub block_boxes: Vec<f32>
+    /// Conservative per-cell minimum extent across `[0, 1]^3` and all registered `block_boxes`.
+    priv block_box_min: [f64; 3]
+    /// Conservative per-cell maximum extent across `[0, 1]^3` and all registered `block_boxes`.
+    priv block_box_max: [f64; 3]
     /// Simulated per-state outline-box `(first_box, box_count)` spans into `block_outline_boxes`.
     pub block_outline_spans: Map<u32, (u32, u32)>
     /// Simulated flat outline-box pool (`6` floats per box).
@@ -3080,6 +3084,8 @@ pub fn SimState.new() -> SimState {
         dims: move dims
         block_facts: Map.new<u32, BlockFacts>()
         block_boxes: Vec.new<f32>()
+        block_box_min: [0.0f64, 0.0f64, 0.0f64]
+        block_box_max: [1.0f64, 1.0f64, 1.0f64]
         block_outline_spans: Map.new<u32, (u32, u32)>()
         block_outline_boxes: Vec.new<f32>()
         block_state_names: Map.new<u32, str>()
@@ -6070,6 +6076,30 @@ priv fn sim_pow_03_f32(exp: u64) -> f32 {
     acc.to_f32()
 }
 
+@budget(max_heap_allocs: 0)
+priv fn sim_expand_block_box_envelope(mut st: SimState, boxes: [f32]) {
+    let n: u64 = (boxes.len() / BLOCK_BOX_FLOATS) * BLOCK_BOX_FLOATS
+    let i: u64 = 0u64
+    while i < n {
+        let a: u64 = 0u64
+        while a < 3u64 {
+            let lo: f64 = boxes[i + a].to_f64()
+            let hi: f64 = boxes[i + 3u64 + a].to_f64()
+            if !std.f64.is_finite(lo) || !std.f64.is_finite(hi) {
+                st.block_box_min[a] = std.f64.NEG_INFINITY
+                st.block_box_max[a] = std.f64.INFINITY
+            } else {
+                let mn: f64 = if lo < hi { lo } else { hi }
+                let mx: f64 = if lo > hi { lo } else { hi }
+                if mn < st.block_box_min[a] { st.block_box_min[a] = mn }
+                if mx > st.block_box_max[a] { st.block_box_max[a] = mx }
+            }
+            a += 1u64
+        }
+        i += BLOCK_BOX_FLOATS
+    }
+}
+
 /// Registers a simulated block state for `WorldRead.block_facts`, `block_boxes`,
 /// `block_state_name`, and `block_state_id` on `SimHost`.
 ///
@@ -6107,6 +6137,7 @@ pub fn sim_register_block_state(
                 st.block_boxes.push(box_copy[i])
                 i += 1u64
             }
+            sim_expand_block_box_envelope(mut st, box_copy.view_of())
         }
         let safe_hard: f32 = if std.f32.is_finite(hardness) { hardness } else { -1.0f32 }
         st.block_facts.insert(state, BlockFacts {
@@ -6232,6 +6263,8 @@ pub fn sim_clear_block_registry(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.block_facts = Map.new<u32, BlockFacts>()
         st.block_boxes.clear()
+        st.block_box_min = [0.0f64, 0.0f64, 0.0f64]
+        st.block_box_max = [1.0f64, 1.0f64, 1.0f64]
         st.block_outline_spans = Map.new<u32, (u32, u32)>()
         st.block_outline_boxes.clear()
         st.block_state_names = Map.new<u32, str>()
@@ -7381,6 +7414,7 @@ pub fn sim_block_state_id_or_gen_locked(mut st: SimState, name: str) -> Option<u
         st.block_boxes.push(boxes[fi])
         fi += 1u64
     }
+    sim_expand_block_box_envelope(mut st, boxes)
     let safe_hard: f32 = if std.f32.is_finite(bd.hardness) { bd.hardness } else { -1.0f32 }
     st.block_facts.insert(sid, BlockFacts {
         flags

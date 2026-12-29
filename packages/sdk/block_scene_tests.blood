@@ -754,3 +754,76 @@ test "issue_2669_parallel_boundary_ray_not_marked_inside" {
         assert interior.dist == 0.0f64 && interior.flags == BLOCK_COLLIDER_HIT_INSIDE
     }
 }
+
+test "issue_2670_sim_raycast_block_colliders_cached_bounds_and_oversized_boxes" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let tall_box: [f32; 6] = [-1.5f32, 0.0f32, 0.0f32, 1.0f32, 2.5f32, 1.0f32]
+    sim_register_block_state(s, 77u32, "demo:tall_post", true, 0u32, 1.0f32, tall_box)
+    let cube: SceneBlock = SceneBlock { x: 0i16, y: 0i16, z: 0i16, pad: 0u16, state_id: 1u32, tint_rgba: 0xFFFF_FFFFu32 }
+    let far_cell: SceneBlock = SceneBlock { x: 20i16, y: 0i16, z: 0i16, pad: 0u16, state_id: 1u32, tint_rgba: 0xFFFF_FFFFu32 }
+    let neg_cell: SceneBlock = SceneBlock { x: -10i16, y: 0i16, z: 0i16, pad: 0u16, state_id: 1u32, tint_rgba: 0xFFFF_FFFFu32 }
+    let air_far: SceneBlock = SceneBlock { x: 20i16, y: 0i16, z: 0i16, pad: 0u16, state_id: 0u32, tint_rgba: 0xFFFF_FFFFu32 }
+    let air_neg: SceneBlock = SceneBlock { x: -10i16, y: 0i16, z: 0i16, pad: 0u16, state_id: 0u32, tint_rgba: 0xFFFF_FFFFu32 }
+    let air_zero: SceneBlock = SceneBlock { x: 0i16, y: 0i16, z: 0i16, pad: 0u16, state_id: 0u32, tint_rgba: 0xFFFF_FFFFu32 }
+    let tall_cell: SceneBlock = SceneBlock { x: 0i16, y: 0i16, z: 0i16, pad: 0u16, state_id: 77u32, tint_rgba: 0xFFFF_FFFFu32 }
+    let down: Vec3d = Vec3d { x: 0.0f64, y: -1.0f64, z: 0.0f64 }
+    let along_x: Vec3d = Vec3d { x: 1.0f64, y: 0.0f64, z: 0.0f64 }
+
+    provide { SimHost(s) } {
+        // Initial upsert at (0,0,0), posed at (0, 64, 0).
+        assert WorldWrite.block_collider_upsert(1u32, [cube], 0u32)
+        let p: BlockColliderPose = block_collider_pose(1u32, 0i32, [0.0f64, 64.0f64, 0.0f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32])
+        assert WorldWrite.block_collider_pose([p]) == 1u32
+        assert WorldRead.raycast_block_colliders(0i32, Vec3d { x: 20.5f64, y: 68.0f64, z: 0.5f64 }, down, 8.0f64, 0u32) is .None
+
+        // SCENE_APPEND expands cached bounds to include (20, 0, 0).
+        assert WorldWrite.block_collider_upsert(1u32, [far_cell], SCENE_APPEND)
+        let .Some(ha) = WorldRead.raycast_block_colliders(0i32, Vec3d { x: 20.5f64, y: 68.0f64, z: 0.5f64 }, down, 8.0f64, 0u32) else { assert false; return }
+        assert ha.local_x == 20i32 && std.f64.abs(ha.dist - 3.0f64) < 0.000001f64
+
+        // SCENE_PATCH expands negatively to (-10, 0, 0), then shrinks when removed.
+        assert WorldWrite.block_collider_upsert(1u32, [neg_cell], SCENE_PATCH)
+        let .Some(hn) = WorldRead.raycast_block_colliders(0i32, Vec3d { x: -9.5f64, y: 68.0f64, z: 0.5f64 }, down, 8.0f64, 0u32) else { assert false; return }
+        assert hn.local_x == -10i32
+        assert WorldWrite.block_collider_upsert(1u32, [air_far, air_neg], SCENE_PATCH)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            let b = st.block_collider.store.scene_bounds[0u64]
+            assert b.has_any && b.min_x == 0i16 && b.max_x == 0i16
+        })
+        assert WorldWrite.block_collider_upsert(1u32, [air_zero], SCENE_PATCH)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert !st.block_collider.store.scene_bounds[0u64].has_any
+        })
+        assert WorldRead.raycast_block_colliders(0i32, Vec3d { x: 0.5f64, y: 68.0f64, z: 0.5f64 }, down, 8.0f64, 0u32) is .None
+
+        // Oversized registered collision box extending past [0, 1] (x in [-1.5, 1], y in [0, 2.5]) is not culled.
+        assert WorldWrite.block_collider_upsert(1u32, [tall_cell], 0u32)
+        let .Some(ht) = WorldRead.raycast_block_colliders(0i32, Vec3d { x: -3.0f64, y: 66.0f64, z: 0.5f64 }, along_x, 8.0f64, 0u32) else { assert false; return }
+        assert ht.volume_id == 1u32 && std.f64.abs(ht.dist - 1.5f64) < 0.000001f64
+
+        // Scaled and rotated volume still hits at its transformed bounds and misses when distant.
+        assert WorldWrite.block_collider_upsert(1u32, [cube], 0u32)
+        let ps: BlockColliderPose = block_collider_pose(1u32, 0i32, [100.0f64, 64.0f64, 0.0f64], [0.0f32, 0.70710678f32, 0.0f32, 0.70710678f32])
+        ps.scale = 2.0f32
+        assert WorldWrite.block_collider_pose([ps]) == 1u32
+        assert WorldRead.raycast_block_colliders(0i32, Vec3d { x: 0.5f64, y: 72.0f64, z: 0.5f64 }, down, 8.0f64, 0u32) is .None
+        let .Some(hs) = WorldRead.raycast_block_colliders(0i32, Vec3d { x: 101.0f64, y: 70.0f64, z: -1.0f64 }, down, 8.0f64, 0u32) else { assert false; return }
+        assert hs.volume_id == 1u32 && std.f64.abs(hs.dist - 4.0f64) < 0.000001f64
+
+        // Free and clear_all keep scene_bounds aligned 1:1 with scenes.
+        assert WorldWrite.block_collider_upsert(2u32, [far_cell], 0u32)
+        assert WorldWrite.block_collider_free(1u32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.block_collider.store.scenes.len() == 1u64
+            assert st.block_collider.store.scene_bounds.len() == 1u64
+            assert st.block_collider.store.scene_bounds[0u64].min_x == 20i16
+            sim_block_collider_clear_all_locked(mut st.block_collider)
+            assert st.block_collider.store.scene_bounds.is_empty()
+        })
+    }
+    sim_clear_block_registry(s)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.block_box_min[0u64] == 0.0f64 && st.block_box_max[1u64] == 1.0f64
+    })
+}

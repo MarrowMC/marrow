@@ -890,6 +890,55 @@ pub struct SimUiBlockSceneDraw {
     pub flags: u32
 }
 
+@derive(Copy, Eq)
+priv struct SimSceneBounds {
+    priv has_any: bool
+    priv min_x: i16
+    priv min_y: i16
+    priv min_z: i16
+    priv max_x: i16
+    priv max_y: i16
+    priv max_z: i16
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_scene_bounds_empty() -> SimSceneBounds {
+    SimSceneBounds {
+        has_any: false,
+        min_x: 0i16, min_y: 0i16, min_z: 0i16,
+        max_x: 0i16, max_y: 0i16, max_z: 0i16,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_scene_bounds_include(mut b: SimSceneBounds, sb: SceneBlock) {
+    if sb.state_id == 0u32 { return }
+    if !b.has_any {
+        b.has_any = true
+        b.min_x = sb.x; b.max_x = sb.x
+        b.min_y = sb.y; b.max_y = sb.y
+        b.min_z = sb.z; b.max_z = sb.z
+        return
+    }
+    if sb.x < b.min_x { b.min_x = sb.x }
+    if sb.y < b.min_y { b.min_y = sb.y }
+    if sb.z < b.min_z { b.min_z = sb.z }
+    if sb.x > b.max_x { b.max_x = sb.x }
+    if sb.y > b.max_y { b.max_y = sb.y }
+    if sb.z > b.max_z { b.max_z = sb.z }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_scene_bounds_of(blocks: [SceneBlock]) -> SimSceneBounds {
+    let b: SimSceneBounds = sim_scene_bounds_empty()
+    let i: u64 = 0u64
+    while i < blocks.len() {
+        sim_scene_bounds_include(mut b, blocks[i])
+        i += 1u64
+    }
+    b
+}
+
 /// Deterministic in-memory `SimHost` state for `world_block_draw`, `block_scene_*`, and `Ui.block_scene`.
 pub struct SimBlockSceneState {
     /// Retained scene metadata keyed by `(mod_slot, scene_id)`.
@@ -898,6 +947,8 @@ pub struct SimBlockSceneState {
     pub scene_blocks: Vec<Vec<SceneBlock>>
     /// Stored `Gpu.block_scene_block_entity` NBT entries aligned 1:1 with `scenes`.
     pub scene_bes: Vec<Vec<SimSceneBlockEntity>>
+    /// Cached local integer cell bounds of non-air blocks aligned 1:1 with `scenes`.
+    priv scene_bounds: Vec<SimSceneBounds>
     /// Optional `state_id -> be_type` table used by `SimHost` to validate `block_scene_block_entity`.
     pub be_state_ids: Map<u32, u32>
     /// Total blocks across `scenes`.
@@ -922,6 +973,7 @@ pub fn sim_block_scene_state_new() -> SimBlockSceneState {
         scenes: Vec.new<SimBlockSceneEntry>(),
         scene_blocks: Vec.new<Vec<SceneBlock>>(),
         scene_bes: Vec.new<Vec<SimSceneBlockEntity>>(),
+        scene_bounds: Vec.new<SimSceneBounds>(),
         be_state_ids: Map.new<u32, u32>(),
         total_blocks: 0u64,
         world_blocks: Vec.new<WorldBlockInstance>(),
@@ -1001,6 +1053,7 @@ pub fn sim_block_scene_upsert_count_locked(
         if !append && !patch {
             st.scene_blocks[idx].clear()
             st.scene_bes[idx].clear()
+            st.scene_bounds[idx] = sim_scene_bounds_empty()
             st.scenes[idx].has_home = false
             st.scenes[idx].home = [0i32, 0i32, 0i32]
         }
@@ -1029,6 +1082,7 @@ pub fn sim_block_scene_upsert_count_locked(
     })
     st.scene_blocks.push(Vec.new<SceneBlock>())
     st.scene_bes.push(Vec.new<SimSceneBlockEntity>())
+    st.scene_bounds.push(sim_scene_bounds_empty())
     st.total_blocks += count
     true
 }
@@ -1134,6 +1188,7 @@ pub fn sim_block_scene_upsert_locked(
             }
             ai += 1u64
         }
+        st.scene_bounds[idx] = sim_scene_bounds_of(next.view_of())
         st.scene_blocks[idx] = move next
         st.scenes[idx].block_count = new_c.to_u32()
         st.total_blocks = base_total + new_c
@@ -1149,11 +1204,15 @@ pub fn sim_block_scene_upsert_locked(
         return false
     }
     if sim_bs_find(st, slot, scene_id) is .Some(idx) {
+        let bnd: SimSceneBounds = st.scene_bounds[idx]
         let bi: u64 = 0u64
         while bi < count {
-            st.scene_blocks[idx].push(blocks[bi])
+            let sb: SceneBlock = blocks[bi]
+            st.scene_blocks[idx].push(sb)
+            sim_scene_bounds_include(mut bnd, sb)
             bi += 1u64
         }
+        st.scene_bounds[idx] = bnd
     }
     true
 }
@@ -1255,6 +1314,7 @@ pub fn sim_block_scene_free_locked(mut st: SimBlockSceneState, slot: u32, scene_
     let removed: SimBlockSceneEntry = st.scenes.swap_remove(idx) ?? SimBlockSceneEntry { mod_slot: 0u32, scene_id: 0u32, block_count: 0u32, flags: 0u32, has_home: false, home: [0i32, 0i32, 0i32] }
     let _ = st.scene_blocks.swap_remove(idx) ?? Vec.new<SceneBlock>()
     let _ = st.scene_bes.swap_remove(idx) ?? Vec.new<SimSceneBlockEntity>()
+    let _ = st.scene_bounds.swap_remove(idx) ?? sim_scene_bounds_empty()
     let rc: u64 = removed.block_count.to_u64()
     st.total_blocks = if st.total_blocks >= rc { st.total_blocks - rc } else { 0u64 }
     let ci: u64 = 0u64
@@ -1291,6 +1351,7 @@ pub fn sim_block_scene_clear_slot_locked(mut st: SimBlockSceneState, slot: u32) 
             let removed: SimBlockSceneEntry = st.scenes.swap_remove(i) ?? SimBlockSceneEntry { mod_slot: 0u32, scene_id: 0u32, block_count: 0u32, flags: 0u32, has_home: false, home: [0i32, 0i32, 0i32] }
             let _ = st.scene_blocks.swap_remove(i) ?? Vec.new<SceneBlock>()
             let _ = st.scene_bes.swap_remove(i) ?? Vec.new<SimSceneBlockEntity>()
+            let _ = st.scene_bounds.swap_remove(i) ?? sim_scene_bounds_empty()
             let rc: u64 = removed.block_count.to_u64()
             st.total_blocks = if st.total_blocks >= rc { st.total_blocks - rc } else { 0u64 }
             removed_n += 1u32
@@ -1449,6 +1510,7 @@ pub fn sim_block_collider_clear_all_locked(mut st: SimBlockColliderState) {
     st.store.scenes.clear()
     st.store.scene_blocks.clear()
     st.store.scene_bes.clear()
+    st.store.scene_bounds.clear()
     st.store.total_blocks = 0u64
     st.store.colliders.clear()
     st.poses.clear()
@@ -1902,9 +1964,62 @@ priv fn bcr_face_normal_world(face: u8, r: [f64; 9]) -> (f64, f64, f64) {
 }
 
 @budget(max_heap_allocs: 0)
+priv fn bcr_slab_overlaps(
+    lox: f64, loy: f64, loz: f64,
+    ldx: f64, ldy: f64, ldz: f64,
+    x0: f64, y0: f64, z0: f64,
+    x1: f64, y1: f64, z1: f64,
+    max_t: f64,
+) -> bool {
+    if !std.f64.is_finite(x0) || !std.f64.is_finite(y0) || !std.f64.is_finite(z0)
+        || !std.f64.is_finite(x1) || !std.f64.is_finite(y1) || !std.f64.is_finite(z1)
+    {
+        return true
+    }
+    let tie_eps: f64 = 0.000000000001f64
+    let t_near: f64 = 0.0f64
+    let t_far: f64 = max_t + tie_eps
+    if ldx == 0.0f64 {
+        if lox < x0 || lox > x1 { return false }
+    } else {
+        let inv: f64 = 1.0f64 / ldx
+        let t1: f64 = (x0 - lox) * inv
+        let t2: f64 = (x1 - lox) * inv
+        if t1 > t2 { let tmp: f64 = t1; t1 = t2; t2 = tmp }
+        if t1 > t_near { t_near = t1 }
+        if t2 < t_far { t_far = t2 }
+        if t_near > t_far { return false }
+    }
+    if ldy == 0.0f64 {
+        if loy < y0 || loy > y1 { return false }
+    } else {
+        let inv: f64 = 1.0f64 / ldy
+        let t1: f64 = (y0 - loy) * inv
+        let t2: f64 = (y1 - loy) * inv
+        if t1 > t2 { let tmp: f64 = t1; t1 = t2; t2 = tmp }
+        if t1 > t_near { t_near = t1 }
+        if t2 < t_far { t_far = t2 }
+        if t_near > t_far { return false }
+    }
+    if ldz == 0.0f64 {
+        if loz < z0 || loz > z1 { return false }
+    } else {
+        let inv: f64 = 1.0f64 / ldz
+        let t1: f64 = (z0 - loz) * inv
+        let t2: f64 = (z1 - loz) * inv
+        if t1 > t2 { let tmp: f64 = t1; t1 = t2; t2 = tmp }
+        if t1 > t_near { t_near = t1 }
+        if t2 < t_far { t_far = t2 }
+        if t_near > t_far { return false }
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
 priv fn bcr_test_volume(
     st: SimState,
     blocks: [SceneBlock],
+    bounds: SimSceneBounds,
     slot: u32,
     vid: u32,
     pos: [f64; 3],
@@ -1917,7 +2032,7 @@ priv fn bcr_test_volume(
     mut best: Option<BlockColliderHit>,
 ) {
     let scale: f64 = scale_f.to_f64()
-    if scale <= 0.0f64 || !std.f64.is_finite(scale) || blocks.is_empty() { return }
+    if scale <= 0.0f64 || !std.f64.is_finite(scale) || blocks.is_empty() || !bounds.has_any { return }
     let inv_s: f64 = 1.0f64 / scale
     let qx: f64 = rot[0u64].to_f64()
     let qy: f64 = rot[1u64].to_f64()
@@ -1940,6 +2055,20 @@ priv fn bcr_test_volume(
     let ldx: f64 = (r[0u64] * ndx + r[3u64] * ndy + r[6u64] * ndz) * inv_s
     let ldy: f64 = (r[1u64] * ndx + r[4u64] * ndy + r[7u64] * ndz) * inv_s
     let ldz: f64 = (r[2u64] * ndx + r[5u64] * ndy + r[8u64] * ndz) * inv_s
+
+    let vol_max: f64 = match best { .Some(b) => b.dist, .None => max_dist }
+    if !bcr_slab_overlaps(
+        lox, loy, loz, ldx, ldy, ldz,
+        bounds.min_x.to_f64() + st.block_box_min[0u64],
+        bounds.min_y.to_f64() + st.block_box_min[1u64],
+        bounds.min_z.to_f64() + st.block_box_min[2u64],
+        bounds.max_x.to_f64() + st.block_box_max[0u64],
+        bounds.max_y.to_f64() + st.block_box_max[1u64],
+        bounds.max_z.to_f64() + st.block_box_max[2u64],
+        vol_max,
+    ) {
+        return
+    }
 
     let total_boxes: u64 = st.block_boxes.len() / BLOCK_BOX_FLOATS
     let i: u64 = 0u64
@@ -2099,6 +2228,7 @@ pub fn sim_raycast_block_colliders_locked(
                 if sim_bs_find(st.block_collider.store, pe.mod_slot, pe.pose.id) is .Some(si) {
                     bcr_test_volume(
                         st, st.block_collider.store.scene_blocks[si].view_of(),
+                        st.block_collider.store.scene_bounds[si],
                         pe.mod_slot, pe.pose.id, wpos, pe.pose.pivot, wrot, pe.pose.scale,
                         origin.x, origin.y, origin.z, ndx, ndy, ndz, max_dist, mut best,
                     )
@@ -2118,6 +2248,7 @@ pub fn sim_raycast_block_colliders_locked(
                     if sim_bs_find(st.block_scene, ce.mod_slot, ce.pose.scene_id) is .Some(si) {
                         bcr_test_volume(
                             st, st.block_scene.scene_blocks[si].view_of(),
+                            st.block_scene.scene_bounds[si],
                             ce.mod_slot, ce.pose.scene_id, wpos, ce.pose.pivot, wrot, ce.pose.scale,
                             origin.x, origin.y, origin.z, ndx, ndy, ndz, max_dist, mut best,
                         )
