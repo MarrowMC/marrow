@@ -5536,6 +5536,83 @@ priv fn encode_wait_job_done_json(b: bot.BotController, jid: u32, frame_idx: u64
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn is_supported_wait_state_eq_field(field: str) -> bool {
+    field == "protocol"
+        || field == "mc_version"
+        || field == "mc_code"
+        || field == "frame"
+        || field == "dt"
+        || field == "fps"
+        || field == "boot_us"
+        || field == "clot_mmap_us"
+        || field == "mod_count"
+        || field == "active_mods"
+        || field == "failed_mods"
+        || field == "trap_count"
+        || field == "quarantined_count"
+        || field == "clock_mode"
+        || field == "viewport.0"
+        || field == "viewport.1"
+        || field == "pos.0"
+        || field == "pos.1"
+        || field == "pos.2"
+        || field == "angles.0"
+        || field == "angles.1"
+        || field == "angles.2"
+        || field == "dim"
+        || field == "world_time"
+        || field == "active_pack"
+        || field == "shader_profile"
+        || field == "shader_pack_id"
+        || field == "shader_look"
+        || field == "shader_split"
+        || field == "shader_peek"
+        || field == "shader_gpu_stats"
+        || field == "shader_zip_status"
+        || field == "shader_zip_error"
+        || field == "quit_requested"
+        || field == "splash_done"
+        || field == "active_job_id"
+        || field == "recording"
+        || field == "tracing"
+        || field == "in_world"
+        || field == "teleport_pending"
+        || field == "client_loaded"
+        || field == "abi_schema_hash"
+        || field == "dropped_commands"
+        || field == "client.ready"
+        || field == "client.client_loaded"
+        || field == "client.camera_override_active"
+        || field == "client.marrow_screen_open"
+        || field == "client.screen_class"
+        || field == "client.overlay_class"
+}
+
+priv fn fixed_num_equals(rendered: str, expected: str) -> bool {
+    if rendered == expected {
+        return true
+    }
+    let a: Option<f64> = try { .Some(std.num.parse_f64(rendered)?) } catch { std.Malformed { .. } => .None }
+    let b: Option<f64> = try { .Some(std.num.parse_f64(expected)?) } catch { std.Malformed { .. } => .None }
+    match (a, b) {
+        (.Some(av), .Some(bv)) => std.f64.is_finite(av) && std.f64.is_finite(bv) && av == bv,
+        _ => false,
+    }
+}
+
+priv fn client_json_scalar_equals(json_obj: str, key: str, expected: str) -> bool {
+    if json_obj.len() == 0u64 {
+        return false
+    }
+    let raw: [u8] = json_obj
+    let c: std.json.Cursor = std.json.Cursor.new(raw)
+    let fo: Option<std.json.Cursor> = try { .Some(c.field(key)?) } catch { std.json.Bad { .. } => .None }
+    let .Some(vc) = fo else { return false }
+    let .Some(cur) = parse_state_eq_scalar(vc) else { return false }
+    cur == expected
+}
+
 priv fn state_field_equals(srv: AgentServer, frame: wire.HostFrame, field: str, expected: str) -> bool {
     if field == "clock_mode" {
         return clock_mode_name(srv.clock_mode) == expected
@@ -5589,17 +5666,77 @@ priv fn state_field_equals(srv: AgentServer, frame: wire.HostFrame, field: str, 
     if field == "shader_peek" {
         return (if srv.shader_peek { "true" } else { "false" }) == expected
     }
+    if field == "shader_gpu_stats" {
+        return srv.shader_gpu_stats == expected
+    }
     if field == "shader_zip_status" {
         return srv.shader_zip_status == expected
     }
     if field == "shader_zip_error" {
         return srv.shader_zip_error == expected
     }
-    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64)
-    if field == "active_pack" {
+    if field == "client.ready" {
+        return client_json_scalar_equals(srv.client_state_json, "ready", expected)
+    }
+    if field == "client.client_loaded" {
+        return client_json_scalar_equals(srv.client_state_json, "client_loaded", expected)
+    }
+    if field == "client.camera_override_active" {
+        return client_json_scalar_equals(srv.client_state_json, "camera_override_active", expected)
+    }
+    if field == "client.marrow_screen_open" {
+        return client_json_scalar_equals(srv.client_state_json, "marrow_screen_open", expected)
+    }
+    if field == "client.screen_class" {
+        return client_json_scalar_equals(srv.client_state_json, "screen_class", expected)
+    }
+    if field == "client.overlay_class" {
+        return client_json_scalar_equals(srv.client_state_json, "overlay_class", expected)
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32u64)
+    let is_float: bool = false
+    if field == "protocol" {
+        push_dec_u64(mut buf, PROTOCOL_VERSION.to_u64())
+    } else if field == "mc_code" {
+        push_dec_u64(mut buf, wire.get_u32_le(frame.bytes, wire.HF_MC_VERSION_ID).to_u64())
+    } else if field == "dt" {
+        push_fixed_f32(mut buf, wire.get_f32_le(frame.bytes, wire.HF_DT_SEC))
+        is_float = true
+    } else if field == "fps" {
+        push_fixed_f32(mut buf, effective_fps(srv, frame))
+        is_float = true
+    } else if field == "boot_us" {
+        push_dec_u64(mut buf, srv.boot_us)
+    } else if field == "clot_mmap_us" {
+        push_dec_u64(mut buf, srv.clot_mmap_us)
+    } else if field == "viewport.0" {
+        push_dec_i64(mut buf, wire.get_i32_le(frame.bytes, wire.HF_FB_WIDTH).to_i64())
+    } else if field == "viewport.1" {
+        push_dec_i64(mut buf, wire.get_i32_le(frame.bytes, wire.HF_FB_HEIGHT).to_i64())
+    } else if field == "pos.0" {
+        push_fixed_f64(mut buf, wire.get_f64_le(frame.bytes, wire.HF_CAM_POS))
+        is_float = true
+    } else if field == "pos.1" {
+        push_fixed_f64(mut buf, wire.get_f64_le(frame.bytes, wire.HF_CAM_POS + 8u64))
+        is_float = true
+    } else if field == "pos.2" {
+        push_fixed_f64(mut buf, wire.get_f64_le(frame.bytes, wire.HF_CAM_POS + 16u64))
+        is_float = true
+    } else if field == "angles.0" {
+        push_fixed_f32(mut buf, wire.get_f32_le(frame.bytes, wire.HF_CAM_YAW))
+        is_float = true
+    } else if field == "angles.1" {
+        push_fixed_f32(mut buf, wire.get_f32_le(frame.bytes, wire.HF_CAM_PITCH))
+        is_float = true
+    } else if field == "angles.2" {
+        push_fixed_f32(mut buf, wire.get_f32_le(frame.bytes, wire.HF_CAM_ROLL))
+        is_float = true
+    } else if field == "active_pack" {
         push_dec_u64(mut buf, effective_active_pack(srv, frame).to_u64())
     } else if field == "dim" {
         push_dec_i64(mut buf, wire.get_i32_le(frame.bytes, wire.HF_DIMENSION_ID).to_i64())
+    } else if field == "world_time" {
+        push_dec_i64(mut buf, wire.get_i64_le(frame.bytes, wire.HF_WORLD_TIME_TICKS))
     } else if field == "mod_count" {
         push_dec_u64(mut buf, srv.mod_count.to_u64())
     } else if field == "active_mods" {
@@ -5619,7 +5756,12 @@ priv fn state_field_equals(srv: AgentServer, frame: wire.HostFrame, field: str, 
     } else {
         return false
     }
-    finish_utf8(buf) == expected
+    let rendered: str = finish_utf8(buf)
+    if is_float {
+        fixed_num_equals(rendered, expected)
+    } else {
+        rendered == expected
+    }
 }
 
 priv fn is_server_idle(srv: AgentServer, ui_ctx: ui.UiContext) -> bool {
@@ -6063,6 +6205,13 @@ priv fn handle_wait_request(
         .Some(sc) => {
             let .Some((fname, fval)) = parse_state_eq_pair(sc) else {
                 return .Some(build_json_response(400u16, "{\"error\":\"bad_wait\"}"))
+            }
+            if !is_supported_wait_state_eq_field(fname) {
+                let eb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64 + fname.len())
+                eb.push_str("{\"error\":\"unsupported_state_eq_field\",\"field\":")
+                push_json_str(mut eb, fname, MAX_ACT_ID_BYTES)
+                eb.push_byte('}')
+                return .Some(build_json_response(400u16, finish_utf8(eb)))
             }
             if state_field_equals(srv, frame, fname, fval) {
                 return .Some(build_json_response(200u16, encode_wait_ok_json(cur_frame)))

@@ -3388,6 +3388,61 @@ priv fn e2e_wait_check_state_eq_scalar(vc: std.json.Cursor, label: str) -> Resul
     .Ok(())
 }
 
+// Exact `POST /wait` `state_eq` field allowlist, mirroring `agent.is_supported_wait_state_eq_field`.
+priv const E2E_WAIT_STATE_EQ_FIELDS_CSV: str = "protocol, mc_version, mc_code, frame, dt, fps, boot_us, clot_mmap_us, mod_count, active_mods, failed_mods, trap_count, quarantined_count, clock_mode, viewport.0, viewport.1, pos.0, pos.1, pos.2, angles.0, angles.1, angles.2, dim, world_time, active_pack, shader_profile, shader_pack_id, shader_look, shader_split, shader_peek, shader_gpu_stats, shader_zip_status, shader_zip_error, quit_requested, splash_done, active_job_id, recording, tracing, in_world, teleport_pending, client_loaded, abi_schema_hash, dropped_commands, client.ready, client.client_loaded, client.camera_override_active, client.marrow_screen_open, client.screen_class, client.overlay_class"
+
+priv fn e2e_is_supported_wait_state_eq_field(field: str) -> bool {
+    field == "protocol"
+        || field == "mc_version"
+        || field == "mc_code"
+        || field == "frame"
+        || field == "dt"
+        || field == "fps"
+        || field == "boot_us"
+        || field == "clot_mmap_us"
+        || field == "mod_count"
+        || field == "active_mods"
+        || field == "failed_mods"
+        || field == "trap_count"
+        || field == "quarantined_count"
+        || field == "clock_mode"
+        || field == "viewport.0"
+        || field == "viewport.1"
+        || field == "pos.0"
+        || field == "pos.1"
+        || field == "pos.2"
+        || field == "angles.0"
+        || field == "angles.1"
+        || field == "angles.2"
+        || field == "dim"
+        || field == "world_time"
+        || field == "active_pack"
+        || field == "shader_profile"
+        || field == "shader_pack_id"
+        || field == "shader_look"
+        || field == "shader_split"
+        || field == "shader_peek"
+        || field == "shader_gpu_stats"
+        || field == "shader_zip_status"
+        || field == "shader_zip_error"
+        || field == "quit_requested"
+        || field == "splash_done"
+        || field == "active_job_id"
+        || field == "recording"
+        || field == "tracing"
+        || field == "in_world"
+        || field == "teleport_pending"
+        || field == "client_loaded"
+        || field == "abi_schema_hash"
+        || field == "dropped_commands"
+        || field == "client.ready"
+        || field == "client.client_loaded"
+        || field == "client.camera_override_active"
+        || field == "client.marrow_screen_open"
+        || field == "client.screen_class"
+        || field == "client.overlay_class"
+}
+
 priv fn e2e_wait_check_state_eq(sc: std.json.Cursor, label: str) -> Result<(), str> {
     let sk: std.json.Kind = try {
         sc.kind()?
@@ -3408,6 +3463,9 @@ priv fn e2e_wait_check_state_eq(sc: std.json.Cursor, label: str) -> Result<(), s
             if fname.len() == 0u64 || fname.len() > E2E_ACT_MAX_ID_BYTES {
                 return .Err("${label}.field: must be 1..=${E2E_ACT_MAX_ID_BYTES} bytes")
             }
+            if !e2e_is_supported_wait_state_eq_field(fname) {
+                return .Err("${label}.field: unsupported /wait state_eq field '${fname}' (use wait_state for arbitrary /state paths)")
+            }
             return e2e_wait_check_state_eq_scalar(vc, "${label}.value")
         },
         .None => {
@@ -3418,6 +3476,7 @@ priv fn e2e_wait_check_state_eq(sc: std.json.Cursor, label: str) -> Result<(), s
     }
     let it: std.json.Cursor = sc
     let seen: u64 = 0u64
+    let first_key: str = ""
     while true {
         let f_opt: Option<std.json.Field> = try {
             it.next_field()?
@@ -3446,10 +3505,14 @@ priv fn e2e_wait_check_state_eq(sc: std.json.Cursor, label: str) -> Result<(), s
             std.Malformed { .. } => return .Err("${label}: key must be valid UTF-8"),
         }
         e2e_wait_check_state_eq_scalar(f.value, "${label}.${kname}")?
+        first_key = move kname
         seen = 1u64
     }
     if seen != 1u64 {
         return .Err("${label}: state_eq must not be empty")
+    }
+    if !e2e_is_supported_wait_state_eq_field(first_key) {
+        return .Err("${label}.${first_key}: unsupported /wait state_eq field '${first_key}' (use wait_state for arbitrary /state paths)")
     }
     .Ok(())
 }
@@ -15263,7 +15326,7 @@ test "cli_e2e_rejects_unknown_step_and_assertion_keys" {
         ("cmd", "\"type\":\"cmd\",\"text\":\"/say hi\",\"command\":\"/say hi\",\"timeout_ms\":1000"),
         ("config", "\"type\":\"config\",\"key\":\"k\",\"value\":\"v\",\"timeout_ms\":1000"),
         ("config", "\"type\":\"config\",\"body\":{\"key\":\"k\",\"value\":\"v\"},\"timeout_ms\":1000"),
-        ("wait", "\"type\":\"wait\",\"frames\":1,\"ticks\":1,\"tree_has\":\"a\",\"state_eq\":{\"k\":1},\"idle\":true,\"splash_done\":true,\"job_done\":1,\"timeout_ms\":1000"),
+        ("wait", "\"type\":\"wait\",\"frames\":1,\"ticks\":1,\"tree_has\":\"a\",\"state_eq\":{\"frame\":1},\"idle\":true,\"splash_done\":true,\"job_done\":1,\"timeout_ms\":1000"),
         ("wait", "\"type\":\"wait\",\"body\":{\"frames\":1},\"timeout_ms\":1000"),
         ("click_node", "\"type\":\"click_node\",\"id\":\"mod:a/b\",\"id_prefix\":\"mod:a/\",\"id_suffix\":\"/b\",\"button\":\"left\",\"action\":\"tap\",\"mods\":[\"shift\"],\"hold_ticks\":2,\"timeout_ms\":1000"),
         ("hover_node", "\"type\":\"hover_node\",\"id\":\"mod:a/b\",\"id_prefix\":\"mod:a/\",\"id_suffix\":\"/b\",\"timeout_ms\":1000"),
@@ -17039,4 +17102,31 @@ test "cli_issue_3124_e2e_block_state_probe_budget" {
     // 5. Same layout with reload_steps reusing an earlier position stays within 256.
     let ok_shared: str = slice_to_str_lossy(b.view_of()).replace("[256,64,0]", "[199,64,0]")
     assert parse_e2e_scenario_json(ok_shared) is .Ok
+}
+
+test "cli_issue_3125_wait_state_eq_allowlist_and_mcp_schema" {
+    // Every field advertised in E2E_WAIT_STATE_EQ_FIELDS_CSV is accepted by the validator.
+    let parts: Vec<str> = E2E_WAIT_STATE_EQ_FIELDS_CSV.split(", ")
+    assert parts.len() == 49u64
+    for p in parts {
+        assert e2e_is_supported_wait_state_eq_field(p)
+        let doc: str = "{\"id\":\"w\",\"mc_versions\":[\"26.4.1\"],\"steps\":[{\"method\":\"POST\",\"path\":\"/wait\",\"body\":{\"state_eq\":{\"${p}\":1}}}],\"assertions\":[]}"
+        assert parse_e2e_scenario_json(doc) is .Ok
+    }
+    // Unsupported fields are rejected in both shorthand and canonical POST /wait and flat wait steps.
+    for bad in ["typo", "gpu_ms", "pos.3", "client.player.pos.0", "server.tick"] {
+        let d1: str = "{\"id\":\"w\",\"mc_versions\":[\"26.4.1\"],\"steps\":[{\"method\":\"POST\",\"path\":\"/wait\",\"body\":{\"state_eq\":{\"${bad}\":1}}}],\"assertions\":[]}"
+        let .Err(e1) = parse_e2e_scenario_json(d1) else { assert false; return }
+        assert e1.contains("unsupported /wait state_eq field") && e1.contains(bad)
+
+        let d2: str = "{\"id\":\"w\",\"mc_versions\":[\"26.4.1\"],\"steps\":[{\"type\":\"wait\",\"state_eq\":{\"field\":\"${bad}\",\"value\":1}}],\"assertions\":[]}"
+        let .Err(e2) = parse_e2e_scenario_json(d2) else { assert false; return }
+        assert e2.contains("unsupported /wait state_eq field") && e2.contains(bad)
+    }
+    // mc_wait schema advertises the exact supported list.
+    let sb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2048u64)
+    mcp_push_wait_tool_json(mut sb, false)
+    let schema_s: str = slice_to_str_lossy(sb.view_of())
+    assert schema_s.contains("world_time") && schema_s.contains("client.camera_override_active")
+    assert schema_s.contains("unsupported_state_eq_field")
 }
