@@ -18299,6 +18299,8 @@ pub fn sim_set_debug_key_event(s: std.sync.Shared<std.sync.Mutex<SimState>>, ev:
 }
 
 /// Sets or clears the simulated `DebugOverlayState` returned by `Ui.debug_overlay_state()`.
+/// Updates that snapshot only; it does not rescale `SimState.viewport_w`, `SimState.viewport_h`,
+/// or `SimState.current_clip`.
 pub fn sim_set_debug_overlay_state(s: std.sync.Shared<std.sync.Mutex<SimState>>, state: Option<DebugOverlayState>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.debug_overlay_state = state })
 }

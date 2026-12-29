@@ -1913,9 +1913,18 @@ pub struct SimState {
     pub tree: Vec<UiNode>
 
     // --- Gpu ---
-    /// Simulated framebuffer width in pixels (defaults to `1920`).
+    /// Simulated logical GUI viewport width in pixels returned directly by `Ui.viewport()` and used
+    /// for clipping and tooltip clamping (defaults to `1920`, matching `gui_scale = 1`). For scaled
+    /// HUD tests, store physical framebuffer dimensions in `DebugOverlayState.window_w` / `window_h`
+    /// and set `viewport_w = (fb_w + scale - 1) / scale` (ceil division, matching Minecraft
+    /// `Window.setGuiScale`, e.g. `1920` at scale `3` -> `640`), set `pointer_x` / `pointer_y` in
+    /// logical GUI pixels, and call `sim_advance_frame` to reset `current_clip`.
     pub viewport_w: i32
-    /// Simulated framebuffer height in pixels (defaults to `1080`).
+    /// Simulated logical GUI viewport height in pixels returned directly by `Ui.viewport()` and used
+    /// for clipping and tooltip clamping (defaults to `1080`, matching `gui_scale = 1`). For scaled
+    /// HUD tests, set `viewport_h = (fb_h + scale - 1) / scale` (e.g. `1080` at scale `3` -> `360`)
+    /// and call `sim_advance_frame` to reset `current_clip`; see `DebugOverlayState.window_h` for
+    /// physical framebuffer height.
     pub viewport_h: i32
     /// Composed FOV scale set via `Gpu.set_fov` (defaults to `1.0`).
     pub fov_scale: f32
