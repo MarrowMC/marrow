@@ -1138,6 +1138,52 @@ test "issue_2409_simhost_entity_target_rejects_despawned_target" {
     }
 }
 
+test "issue_2545_simhost_tick_block_entity_enforces_global_tick_budget" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunks_loaded(s, 0i32, 0i32, 0i32, 2i32, 0i32, true)
+    let be: BlockEntityInfo = block_entity_info_empty()
+    be.kind = BE_KIND_FURNACE
+    be.flags = BE_FLAG_HAS_TICKER
+    let x: i32 = 0i32
+    while x < 33i32 {
+        sim_set_block_entity_info(s, 0i32, x, 64i32, 0i32, be, "minecraft:furnace")
+        x += 1i32
+    }
+
+    sim_advance_tick(s)
+    provide { SimHost(s) } {
+        // Missing block entity does not consume budget.
+        assert WorldWrite.tick_block_entity(0i32, 99i32, 64i32, 0i32, 256u16) == 0u16
+
+        let total: u32 = 0u32
+        let i: i32 = 0i32
+        while i < 32i32 {
+            total += WorldWrite.tick_block_entity(0i32, i, 64i32, 0i32, 512u16).to_u32()
+            i += 1i32
+        }
+        assert total == TICK_BE_MAX_PER_SERVER_TICK
+        assert WorldWrite.tick_block_entity(0i32, 32i32, 64i32, 0i32, 256u16) == 0u16
+    }
+    let rec_count: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.world_ops.entity_ctrl.be_extra_ticks.len()
+    })
+    assert rec_count == 32u64
+
+    // Next server tick resets the budget; also verify partial-budget clamping.
+    sim_advance_tick(s)
+    provide { SimHost(s) } {
+        let i: i32 = 0i32
+        while i < 31i32 {
+            assert WorldWrite.tick_block_entity(0i32, i, 64i32, 0i32, 256u16) == 256u16
+            i += 1i32
+        }
+        assert WorldWrite.tick_block_entity(0i32, 31i32, 64i32, 0i32, 100u16) == 100u16
+        assert WorldWrite.tick_block_entity(0i32, 32i32, 64i32, 0i32, 256u16) == 156u16
+        assert WorldWrite.tick_block_entity(0i32, 32i32, 64i32, 0i32, 1u16) == 0u16
+    }
+}
+
 test "issue_2433_simhost_clear_slot_preserves_and_restores_no_ai_baseline" {
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
     defer sim_close(move s)

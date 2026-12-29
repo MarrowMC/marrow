@@ -534,6 +534,8 @@ pub struct SimEntityControlState {
     pub entity_nbt: Map<u64, str>
     /// Recorded `tick_block_entity` executions.
     pub be_extra_ticks: Vec<SimBeExtraTick>
+    priv be_extra_tick_budget_frame: u64
+    priv be_extra_tick_budget_used: u32
     /// Active per-slot `ENT_CTRL_*` contributions.
     pub flags: Vec<SimEntityCtrlFlags>
     /// Entity IDs whose `ENTITY_FLAG_INVISIBLE` was already set when `ENT_CTRL_INVISIBLE` was first claimed.
@@ -566,6 +568,8 @@ pub fn SimEntityControlState.new() -> SimEntityControlState {
     SimEntityControlState {
         entity_nbt: Map.new<u64, str>(),
         be_extra_ticks: Vec.new<SimBeExtraTick>(),
+        be_extra_tick_budget_frame: 0u64,
+        be_extra_tick_budget_used: 0u32,
         flags: Vec.new<SimEntityCtrlFlags>(),
         invisible_baseline: Set.new<u64>(),
         no_ai_baseline: Set.new<u64>(),
@@ -1051,6 +1055,12 @@ pub fn sim_entity_merge_nbt_locked(mut st: SimState, entity: ai.EntityId, snbt: 
 /// Locked `SimHost` implementation of `WorldWrite.tick_block_entity`.
 pub fn sim_tick_block_entity_locked(mut st: SimState, dim: i32, x: i32, y: i32, z: i32, extra_ticks: u16) -> u16 {
     if extra_ticks == 0u16 { return 0u16 }
+    if st.world_ops.entity_ctrl.be_extra_tick_budget_frame != st.frame {
+        st.world_ops.entity_ctrl.be_extra_tick_budget_frame = st.frame
+        st.world_ops.entity_ctrl.be_extra_tick_budget_used = 0u32
+    }
+    let used: u32 = st.world_ops.entity_ctrl.be_extra_tick_budget_used
+    if used >= TICK_BE_MAX_PER_SERVER_TICK { return 0u16 }
     let found: bool = false
     let i: u64 = 0u64
     while i < st.port_be.block_entities.len() {
@@ -1062,7 +1072,10 @@ pub fn sim_tick_block_entity_locked(mut st: SimState, dim: i32, x: i32, y: i32, 
         i += 1u64
     }
     if !found { return 0u16 }
-    let n: u16 = if extra_ticks > TICK_BE_MAX_PER_CALL { TICK_BE_MAX_PER_CALL } else { extra_ticks }
+    let rem: u32 = TICK_BE_MAX_PER_SERVER_TICK - used
+    let req: u32 = if extra_ticks > TICK_BE_MAX_PER_CALL { TICK_BE_MAX_PER_CALL.to_u32() } else { extra_ticks.to_u32() }
+    let n: u16 = (if req > rem { rem } else { req }).to_u16()
+    st.world_ops.entity_ctrl.be_extra_tick_budget_used = used + n.to_u32()
     st.world_ops.entity_ctrl.be_extra_ticks.push(SimBeExtraTick { dim, x, y, z, extra_ticks: n })
     n
 }
