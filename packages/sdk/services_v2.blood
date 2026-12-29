@@ -4373,6 +4373,15 @@ pub shareable service Gpu {
     /// invalid arguments), then submits through the existing
     /// `OP_GPU_TEX_WRITE_RGBA8` opcode with zero heap allocations.
     fn texture_write_rgba8_buf(tex_id: u32, x: u32, y: u32, width: u32, height: u32, mut buf: [u8]) -> bool
+    /// Non-blocking query returning initial upload readiness, remaining CPU-side pending pixel bytes
+    /// (counted once across pending and partially staged `MRHI` jobs), and the last submitted
+    /// per-handle write sequence for a live custom texture owned by the calling mod.
+    ///
+    /// Submission means emission to the host command ring or shared `MRHI` arena, not GPU fence
+    /// completion. Returns `.None` on `0`, dead, or foreign (including shared read-only) handles,
+    /// or on server-domain / missing `.Render` denial. `SimHost` reports immediate readiness and
+    /// `0` pending bytes unless overridden with `sim_gpu_set_tex_stream_override`.
+    fn texture_stream_info(tex_id: u32) -> Option<TextureStreamInfo>
     /// Creates a zero-initialized, 3-frame host-ringed uniform buffer owned by the calling mod
     /// (`1..=GPU_UBO_MAX_BYTES`, `64 KiB` max; up to `GPU_UBO_MAX_PER_MOD` per mod and
     /// `GPU_UBO_MAX_LIVE` globally) and returns its 1-based handle (`0` on error or denial).

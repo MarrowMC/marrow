@@ -4747,6 +4747,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                     st.custom_tex_bytes = std.u64.saturating_sub(st.custom_tex_bytes, rem_bytes)
                 }
                 let _own: Option<u32> = st.gpu_stream.tex_owners.remove(tex_id)
+                let _ov: Option<TextureStreamInfo> = st.gpu_stream.tex_stream_overrides.remove(tex_id)
                 let _us: u32 = SimGpuStreamState.unshare_handle(mut st.gpu_stream, GPU_BIND_TEXTURE, tex_id)
                 SimGpuVfxState.drop_post_passes_for_resource(mut st.vfx, GPU_BIND_TEXTURE, tex_id)
                 let tb_sink: [(u32, u64); 0] = []
@@ -6055,6 +6056,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
             let owner: u32 = st.active_mod_slot.to_u32()
             sim_gpu_write_tex_pixels(mut st, owner, tex_id, x, y, width, height, rgba)
+        })
+    }
+    fn texture_stream_info(tex_id: u32) -> Option<TextureStreamInfo> {
+        if tex_id == 0u32 { return .None }
+        std.sync.Shared.with_mutex<SimState, Option<TextureStreamInfo>>(s, |mut st: SimState| -> Option<TextureStreamInfo> {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return .None }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return .None }
+            let owner: u32 = st.active_mod_slot.to_u32()
+            sim_gpu_tex_stream_info(st, owner, tex_id)
         })
     }
     fn ubo_create(size_bytes: u32) -> u32 {

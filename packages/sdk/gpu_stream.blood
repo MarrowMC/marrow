@@ -253,6 +253,66 @@ pub fn gpu_post_binding_layout_uses_opaque_depth(layout: u8) -> bool {
     false
 }
 
+/// Exact wire byte length of a `Gpu.texture_stream_info` response (`present: u8`, `ready: u8`,
+/// 6 reserved zero bytes, `pending_bytes: u64`, `last_submitted_write_seq: u64`).
+pub const TEX_STREAM_INFO_WIRE_BYTES: u64 = 24u64
+
+/// Non-blocking upload readiness and CPU-side staging snapshot for a live mod-owned custom texture.
+///
+/// Submission means emission to the host command ring or shared `MRHI` arena, not GPU fence completion.
+@derive(Copy, Eq)
+pub struct TextureStreamInfo {
+    /// `true` once the texture's initial upload has been fully emitted to the host.
+    pub ready: bool
+    /// Remaining unsubmitted CPU-side pixel bytes across pending and partially staged jobs (counted once).
+    pub pending_bytes: u64
+    /// Monotonic 1-based per-handle sequence of the last accepted write whose final row was emitted to the host (`0` before any write completes).
+    pub last_submitted_write_seq: u64
+}
+
+/// Encodes an optional `TextureStreamInfo` into `out[0..TEX_STREAM_INFO_WIRE_BYTES]`.
+@budget(max_heap_allocs: 0)
+pub fn encode_tex_stream_info_resp(mut out: [u8], info: Option<TextureStreamInfo>) -> bool {
+    if out.len() < TEX_STREAM_INFO_WIRE_BYTES {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < TEX_STREAM_INFO_WIRE_BYTES {
+        out[i] = 0u8
+        i += 1u64
+    }
+    if info is .Some(v) {
+        out[0u64] = 1u8
+        out[1u64] = if v.ready { 1u8 } else { 0u8 }
+        wire.put_u64_le(mut out, 8u64, v.pending_bytes)
+        wire.put_u64_le(mut out, 16u64, v.last_submitted_write_seq)
+    }
+    true
+}
+
+/// Decodes a 24-byte `Gpu.texture_stream_info` response, returning `.None` when absent or malformed.
+@budget(max_heap_allocs: 0)
+pub fn decode_tex_stream_info_resp(src: [u8]) -> Option<TextureStreamInfo> {
+    if src.len() != TEX_STREAM_INFO_WIRE_BYTES {
+        return .None
+    }
+    if src[0u64] != 1u8 || src[1u64] > 1u8 {
+        return .None
+    }
+    let r: u64 = 2u64
+    while r < 8u64 {
+        if src[r] != 0u8 {
+            return .None
+        }
+        r += 1u64
+    }
+    .Some(TextureStreamInfo {
+        ready: src[1u64] == 1u8,
+        pending_bytes: wire.get_u64_le(src, 8u64),
+        last_submitted_write_seq: wire.get_u64_le(src, 16u64),
+    })
+}
+
 /// Encodes the 24-byte `Gpu.texture_write_rgba8` request header into `out[0..24]`.
 @budget(max_heap_allocs: 0)
 pub fn encode_tex_write_rgba8_hdr(mut out: [u8], tex_id: u32, x: u32, y: u32, width: u32, height: u32, byte_len: u32) -> bool {
@@ -735,6 +795,8 @@ pub struct SimGpuStreamState {
     pub terrain_bindings: Vec<SimTerrainBindingSet>
     /// Total accepted `Gpu.texture_write_rgba8` calls (for deterministic `SimHost` inspection).
     pub tex_write_count: u64
+    /// Optional per-texture `Gpu.texture_stream_info` overrides for `SimHost` delayed-drain tests.
+    pub tex_stream_overrides: Map<u32, TextureStreamInfo>
 }
 
 /// Creates an empty `SimGpuStreamState`.
@@ -746,6 +808,7 @@ pub fn SimGpuStreamState.new() -> SimGpuStreamState {
         shared: Vec.new<SimGpuSharedResource>(),
         terrain_bindings: Vec.new<SimTerrainBindingSet>(),
         tex_write_count: 0u64,
+        tex_stream_overrides: Map.new<u32, TextureStreamInfo>(),
     }
 }
 
@@ -757,6 +820,7 @@ pub fn SimGpuStreamState.clear(mut s: SimGpuStreamState) {
     s.shared.clear()
     s.terrain_bindings.clear()
     s.tex_write_count = 0u64
+    s.tex_stream_overrides.clear()
 }
 
 /// Returns the index of `ubo_id` in `s.ubos`, or `.None` if absent.
@@ -1573,6 +1637,7 @@ pub fn sim_gpu_clear_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, owner_sl
                     st.custom_tex_bytes = std.u64.saturating_sub(st.custom_tex_bytes, rem_bytes)
                 }
                 let _own: Option<u32> = st.gpu_stream.tex_owners.remove(tid)
+                let _ov: Option<TextureStreamInfo> = st.gpu_stream.tex_stream_overrides.remove(tid)
                 let _us: u32 = SimGpuStreamState.unshare_handle(mut st.gpu_stream, GPU_BIND_TEXTURE, tid)
                 SimGpuVfxState.drop_post_passes_for_resource(mut st.vfx, GPU_BIND_TEXTURE, tid)
                 let _dt: u32 = SimGpuStreamState.drop_terrain_bindings_for_resource(mut st.gpu_stream, GPU_BIND_TEXTURE, tid, mut sink)
@@ -1586,5 +1651,52 @@ pub fn sim_gpu_clear_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, owner_sl
         SimGpuVfxState.drop_post_passes_for_owner(mut st.vfx, owner_slot)
         let _dl: u32 = drop_lights_for_owner(mut st.light_draws, mut st.light_draw_owners, owner_slot)
         freed.len().to_u32()
+    })
+}
+
+/// Returns `SimHost`'s `TextureStreamInfo` for a live custom texture owned by `caller_slot`
+/// (returning any override installed via `sim_gpu_set_tex_stream_override`, or immediate readiness
+/// with `0` pending bytes and `uploads - 1` submitted writes by default). Returns `.None` for
+/// unknown, dead, or foreign (including shared read-only) handles.
+@budget(max_heap_allocs: 0)
+pub fn sim_gpu_tex_stream_info(sim: SimState, caller_slot: u32, tex_id: u32) -> Option<TextureStreamInfo> {
+    if tex_id == 0u32 || !sim.custom_tex_ids.contains(tex_id) || !sim.gpu_stream.owns_tex(caller_slot, tex_id) {
+        return .None
+    }
+    let .Some(idx) = find_tex_idx(sim, tex_id) else {
+        return .None
+    }
+    if sim.gpu_stream.tex_stream_overrides.lookup(tex_id) is .Some(ov) {
+        return .Some(ov)
+    }
+    .Some(TextureStreamInfo {
+        ready: true,
+        pending_bytes: 0u64,
+        last_submitted_write_seq: std.u32.saturating_sub(sim.textures[idx].uploads, 1u32).to_u64(),
+    })
+}
+
+/// Installs or clears a `SimHost` `Gpu.texture_stream_info` override for `tex_id` to simulate
+/// delayed or partial host upload drains in offline pacing tests. Returns `false` when setting
+/// `.Some` on an unknown or destroyed custom texture handle.
+pub fn sim_gpu_set_tex_stream_override(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    tex_id: u32,
+    info: Option<TextureStreamInfo>,
+) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        match info {
+            .None => {
+                let _ = st.gpu_stream.tex_stream_overrides.remove(tex_id)
+                true
+            },
+            .Some(v) => {
+                if tex_id == 0u32 || !st.custom_tex_ids.contains(tex_id) {
+                    return false
+                }
+                let _ = st.gpu_stream.tex_stream_overrides.insert(tex_id, v)
+                true
+            },
+        }
     })
 }

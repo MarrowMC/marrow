@@ -841,3 +841,115 @@ test "issue_2112_post_pass_retire_and_lru_emit_res_destroy_pipeline" {
         assert dual_ring_cmd_pop(cc, mut pkt).is_none()
     }
 }
+
+priv fn gsb_call_stream_info(bh: u64, slot: u32, tex_id: u32, p_in: u64, p_out: u64) -> (i32, Option<marrow.TextureStreamInfo>) needs { sys.SysC } {
+    let req: [u8; 4] = [0u8; 4]
+    wire.put_u32_le(mut req, 0u64, tex_id)
+    sys.SysC.msys_mem_write(p_in, req)
+    let rc: i32 = svc_dispatch_with_handles(
+        abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE,
+        0u64, slot, marrow.OP_GPU_TEX_STREAM_INFO, p_in, 4u32, p_out, 24u32, 0u64, bh,
+    )
+    if rc != 24i32 {
+        return (rc, .None)
+    }
+    let out: [u8; 24] = [0u8; 24]
+    sys.SysC.msys_mem_copy(p_out, mut out)
+    (rc, marrow.decode_tex_stream_info_resp(out))
+}
+
+test "issue_2934_gpu_tex_stream_info_tracks_handoff_partial_cursor_and_denial" {
+    provide { sys.SysC, RtC } {
+        let cc_cap: u64 = 65536u64
+        let cc: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(cc_cap))
+        let p_in: u64 = RtC.mrt_alloc_zero(1024u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(64u64)
+        assert cc != 0u64 && p_in != 0u64 && p_out != 0u64
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        assert dual_ring_init(cc, cc_cap)
+
+        // Start with client_cmd = 0 so staging moves jobs into mrhi_uploads without draining them.
+        let b0: HostBridge = HostBridge.new()
+        b0.ring_routes.is_dual = true
+        b0.ring_routes.client_cmd = 0u64
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _drop: HostBridge = rt_slot_take<HostBridge>(bh) }
+
+        let op: u32 = marrow.OP_GPU_TEX_STREAM_INFO
+        assert rt_is_gpu_stream_op(op)
+        assert !rt_audio_tick_svc_op_allowed(abi_vtable.SVC_GPU, op)
+        assert !rt_job_worker_svc_op_allowed(abi_vtable.SVC_GPU, op)
+
+        // Framing & capability errors.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, op, p_in, 3u32, p_out, 24u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, op, p_in, 4u32, p_out, 23u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, op, p_in, 4u32, p_out, 24u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        // Upload 4x4 (64 B) + two 4x2 writes (32 B each) -> 128 B pending, not ready, seq 0.
+        let up: Vec<u8> = marrow.encode_tex_upload_rgba8_req(4u32, 4u32, [0x11u8; 64], 0u32)
+        let (rc_u, tid): (i32, u32) = gsb_call_u32(bh, 1u32, marrow.OP_GPU_TEX_UPLOAD_RGBA8, up.view_of(), p_in, p_out)
+        assert rc_u == 4i32 && tid == 1u32
+        let w1: Vec<u8> = marrow.encode_tex_write_rgba8_req(tid, 0u32, 0u32, 4u32, 2u32, [0x22u8; 32])
+        let w2: Vec<u8> = marrow.encode_tex_write_rgba8_req(tid, 0u32, 2u32, 4u32, 2u32, [0x33u8; 32])
+        assert gsb_call_bool(bh, 1u32, marrow.OP_GPU_TEX_WRITE_RGBA8, w1.view_of(), p_in, p_out) == (1i32, true)
+        assert gsb_call_bool(bh, 1u32, marrow.OP_GPU_TEX_WRITE_RGBA8, w2.view_of(), p_in, p_out) == (1i32, true)
+
+        assert gsb_call_stream_info(bh, 1u32, tid, p_in, p_out) == (24i32, .Some(marrow.TextureStreamInfo {
+            ready: false, pending_bytes: 128u64, last_submitted_write_seq: 0u64,
+        }))
+        // Foreign and dead handles return .None (24-byte absent packet).
+        assert gsb_call_stream_info(bh, 2u32, tid, p_in, p_out) == (24i32, .None)
+        assert gsb_call_stream_info(bh, 1u32, 999u32, p_in, p_out) == (24i32, .None)
+
+        // Handoff into mrhi_uploads with ring unavailable: still 128 B (no double counting).
+        {
+            let b1: HostBridge = rt_slot_take<HostBridge>(bh)
+            mrhi_stage_and_drain_resources(mut b1)
+            assert b1.pending_tex_uploads.len() == 0u64
+            assert b1.gpu_stream.pending_tex_writes.len() == 0u64
+            assert b1.mrhi_uploads.len() == 3u64
+            rt_slot_put<HostBridge>(bh, move b1)
+        }
+        assert gsb_call_stream_info(bh, 1u32, tid, p_in, p_out) == (24i32, .Some(marrow.TextureStreamInfo {
+            ready: false, pending_bytes: 128u64, last_submitted_write_seq: 0u64,
+        }))
+
+        // Simulate partial row cursor: 2 of 4 initial rows emitted (32 B left) + 2 writes (64 B) = 96 B.
+        {
+            let b2: HostBridge = rt_slot_take<HostBridge>(bh)
+            b2.mrhi_uploads[0u64].cursor = 2u64
+            rt_slot_put<HostBridge>(bh, move b2)
+        }
+        assert gsb_call_stream_info(bh, 1u32, tid, p_in, p_out) == (24i32, .Some(marrow.TextureStreamInfo {
+            ready: false, pending_bytes: 96u64, last_submitted_write_seq: 0u64,
+        }))
+
+        // Attach ring and drain completely: ready=true, pending_bytes=0, seq=2.
+        {
+            let b3: HostBridge = rt_slot_take<HostBridge>(bh)
+            b3.ring_routes.client_cmd = cc
+            mrhi_drain_uploads(mut b3)
+            rt_slot_put<HostBridge>(bh, move b3)
+        }
+        assert gsb_call_stream_info(bh, 1u32, tid, p_in, p_out) == (24i32, .Some(marrow.TextureStreamInfo {
+            ready: true, pending_bytes: 0u64, last_submitted_write_seq: 2u64,
+        }))
+
+        // Server hook and HOST_FLAG_SERVER are denied.
+        {
+            let bs: HostBridge = rt_slot_take<HostBridge>(bh)
+            bs.is_server_hook = true
+            rt_slot_put<HostBridge>(bh, move bs)
+        }
+        assert gsb_call_stream_info(bh, 1u32, tid, p_in, p_out) == (abi_vtable.SVC_ERR_DENIED, .None)
+        {
+            let bs2: HostBridge = rt_slot_take<HostBridge>(bh)
+            bs2.is_server_hook = false
+            bs2.host_flags = wire.HOST_FLAG_SERVER
+            rt_slot_put<HostBridge>(bh, move bs2)
+        }
+        assert gsb_call_stream_info(bh, 1u32, tid, p_in, p_out) == (abi_vtable.SVC_ERR_DENIED, .None)
+    }
+}

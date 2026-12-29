@@ -59,12 +59,67 @@ pub fn rt_gpu_stream_state_new() -> GpuStreamBridgeState {
     }
 }
 
-/// Returns `true` when `op` is one of the 8 streaming GPU / `post_pass_ex` / sharing / terrain-binding opcodes.
+/// Returns `true` when `op` is one of the streaming GPU / `post_pass_ex` / sharing / terrain-binding opcodes.
 @budget(max_heap_allocs: 0)
 pub fn rt_is_gpu_stream_op(op: u32) -> bool {
     (op >= marrow.OP_GPU_TEX_WRITE_RGBA8 && op <= marrow.OP_GPU_RESOURCE_LOOKUP)
         || op == marrow.OP_GPU_TERRAIN_SET_BINDINGS
         || op == marrow.OP_GPU_POST_PASS_FINAL
+        || op == marrow.OP_GPU_TEX_STREAM_INFO
+}
+
+/// Computes `Gpu.texture_stream_info` for `tex_id` owned by `mod_slot` without allocating.
+/// Counts unsubmitted rows exactly once across `pending_tex_uploads`, `pending_tex_writes`, and
+/// `mrhi_uploads` (including partially drained row cursors).
+@budget(max_heap_allocs: 0)
+pub fn rt_gpu_stream_tex_info(b: HostBridge, mod_slot: u32, tex_id: u32) -> Option<marrow.TextureStreamInfo> {
+    if tex_id == 0u32 || !b.sim.custom_tex_ids.contains(tex_id) || !b.sim.gpu_stream.owns_tex(mod_slot, tex_id) {
+        return .None
+    }
+    let .Some(idx) = rt_find_tex_idx(b.sim, tex_id) else {
+        return .None
+    }
+    let accepted_writes: u64 = std.u32.saturating_sub(b.sim.textures[idx].uploads, 1u32).to_u64()
+    let th: u32 = rhi.MRHI_NS_TEXTURE | (tex_id & marrow.GPU_STREAM_MAX_HANDLE)
+    let ready: bool = b.mrhi_ready_textures.contains(th)
+    let pending_bytes: u64 = 0u64
+    let pending_writes: u64 = 0u64
+    let ui: u64 = 0u64
+    while ui < b.pending_tex_uploads.len() {
+        if b.pending_tex_uploads[ui].tex_id == tex_id {
+            pending_bytes = std.u64.saturating_add(pending_bytes, b.pending_tex_uploads[ui].rgba.len())
+        }
+        ui += 1u64
+    }
+    let wi: u64 = 0u64
+    while wi < b.gpu_stream.pending_tex_writes.len() {
+        if b.gpu_stream.pending_tex_writes[wi].tex_id == tex_id {
+            pending_bytes = std.u64.saturating_add(pending_bytes, b.gpu_stream.pending_tex_writes[wi].rgba.len())
+            pending_writes = std.u64.saturating_add(pending_writes, 1u64)
+        }
+        wi += 1u64
+    }
+    let mi: u64 = 0u64
+    while mi < b.mrhi_uploads.len() {
+        if b.mrhi_uploads[mi].handle == th {
+            let k: u8 = b.mrhi_uploads[mi].kind
+            if k == 1u8 || k == 2u8 {
+                let h: u64 = b.mrhi_uploads[mi].aux1.to_u64()
+                let rem_rows: u64 = std.u64.saturating_sub(h, b.mrhi_uploads[mi].cursor)
+                let rb: u64 = b.mrhi_uploads[mi].aux0.to_u64() * 4u64
+                pending_bytes = std.u64.saturating_add(pending_bytes, rem_rows * rb)
+                if k == 2u8 {
+                    pending_writes = std.u64.saturating_add(pending_writes, 1u64)
+                }
+            }
+        }
+        mi += 1u64
+    }
+    .Some(marrow.TextureStreamInfo {
+        ready,
+        pending_bytes,
+        last_submitted_write_seq: std.u64.saturating_sub(accepted_writes, pending_writes),
+    })
 }
 
 @budget(max_heap_allocs: 0)
@@ -220,6 +275,7 @@ priv fn rt_gpu_stream_drop_ubo_pending(mut st: GpuStreamBridgeState, ubo_id: u32
 /// Cleans up ownership, shares, pending sub-rectangle writes, terrain bindings, and queued post passes when `tex_id` is destroyed.
 pub fn rt_gpu_stream_on_tex_destroyed(mut b: HostBridge, tex_id: u32) {
     let _own: Option<u32> = b.sim.gpu_stream.tex_owners.remove(tex_id)
+    let _ov: Option<marrow.TextureStreamInfo> = b.sim.gpu_stream.tex_stream_overrides.remove(tex_id)
     let _us: u32 = marrow.SimGpuStreamState.unshare_handle(mut b.sim.gpu_stream, marrow.GPU_BIND_TEXTURE, tex_id)
     rt_gpu_stream_drop_tex_writes(mut b.gpu_stream, tex_id)
     marrow.SimGpuVfxState.drop_post_passes_for_resource(mut b.sim.vfx, marrow.GPU_BIND_TEXTURE, tex_id)
@@ -715,6 +771,14 @@ pub fn rt_svc_dispatch_gpu_stream(
             }
         }
         svc_reply_bool(out_ptr, out_cap, ok)
+    } else if op == marrow.OP_GPU_TEX_STREAM_INFO {
+        if in_bytes.len() != 4u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < marrow.TEX_STREAM_INFO_WIRE_BYTES.to_u32() { return abi_vtable.SVC_ERR_TOO_SMALL }
+        let tex_id: u32 = wire.get_u32_le(in_bytes, 0u64)
+        let info: Option<marrow.TextureStreamInfo> = rt_gpu_stream_tex_info(b_sl[0u64], mod_slot, tex_id)
+        let resp: [u8; 24] = [0u8; 24]
+        let _ok: bool = marrow.encode_tex_stream_info_resp(mut resp, info)
+        svc_reply_bytes(out_ptr, out_cap, resp)
     } else {
         abi_vtable.SVC_ERR_UNKNOWN_OP
     }
