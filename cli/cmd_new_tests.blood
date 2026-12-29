@@ -896,3 +896,153 @@ test "cli_mod_id_validation_check_test_build_fuse_and_new" {
         assert packed is .Ok { .. }
     }
 }
+
+test "cli_new_rejects_reserved_packages_and_blood_keywords" {
+    assert is_blood_reserved_keyword("_")
+    assert is_blood_reserved_keyword("Self")
+    assert is_blood_reserved_keyword("String")
+    assert is_blood_reserved_keyword("Substring")
+    assert !is_blood_reserved_keyword("reef_test")
+    assert !is_blood_reserved_keyword("my_mod")
+    assert !is_blood_reserved_keyword("fishermens_trap")
+
+    // Long 63-byte ID suggestion stays within the 63-byte limit and remains valid.
+    let long_b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let li: u64 = 0u64
+    while li < 58u64 {
+        long_b.push_byte('a')
+        li += 1u64
+    }
+    long_b.push_str("-bcde")
+    let long_id: str = bytes_to_str_lossy(long_b)
+    assert long_id.len() == 63u64
+    let long_sug: str = suggest_new_mod_id(long_id)
+    assert long_sug.len() <= 63u64 && !long_sug.contains("--") && validate_new_mod_id(long_sug) is .None
+
+    let rejected: [str; 44] = [
+        // Issue #2308 repros and reserved roots/namespaces.
+        "gpu", "for", "std", "marrow", "blood", "fn", "while", "minecraft",
+        // Blood 0.0.26 hard, ownership, type-head, expr-head, and contextual keywords.
+        "let", "mut", "move", "pub", "priv", "match", "if", "else", "return",
+        "struct", "enum", "namespace", "region", "recur", "test", "requires",
+        "ensures", "view", "dyn", "service", "layer", "provide", "quote",
+        // Blood 0.0.26 package.blood DOS device names beyond COM1..9/LPT1..9.
+        "com0", "lpt0",
+        // Other Marrow SDK/workspace packages (tiers 0..5, 7).
+        "ui", "wire", "prim", "runtime", "cli", "agent", "worldgen", "launcher",
+        // Hyphenated IDs normalizing to reserved packages or Blood keywords.
+        "world-mirror", "abi-vtable", "race-ok",
+    ]
+    let more_hyphen: [str; 7] = [
+        "world-pool", "gl-api", "kit-vanilla", "kit-studio",
+        "fused-pack", "marrow-content-exporter", "with-timeout",
+    ]
+    let mi: u64 = 0u64
+    while mi < more_hyphen.len() {
+        let hid: str = more_hyphen[mi]
+        assert validate_new_mod_id(hid) is .Some { .. }
+        let hsug: str = suggest_new_mod_id(hid)
+        assert hsug == "${hid}-mod" && validate_new_mod_id(hsug) is .None
+        mi += 1u64
+    }
+
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let scratch: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-new-2308") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert scratch.len() > 0u64
+        defer { fs_remove_tree_quiet(scratch) }
+
+        let ri: u64 = 0u64
+        while ri < rejected.len() {
+            let id: str = rejected[ri]
+            let target: str = pjoin(scratch, id)
+            let want_sug: str = "${id}-mod"
+            assert validate_new_mod_id(want_sug) is .None
+            let rc: u8 = if id == "gpu" {
+                cmd_new(["new", id.clone(), "--gpu", "--dir", target.clone(), "--json"])
+            } else {
+                cmd_new(["new", id.clone(), "--dir", target.clone(), "--json"])
+            }
+            assert rc == 2u8
+            assert !fs_exists(target)
+            let jo: str = install_capture_take(out_cap)
+            assert install_capture_take(err_cap) == ""
+            assert is_valid_json_text(jo.trim())
+            assert jo.contains("\"ok\":false")
+            assert jo.contains("invalid mod id '${id}'")
+            assert jo.contains("\"suggestion\":\"${want_sug}\"")
+            assert jo.contains("try '${want_sug}'")
+            ri += 1u64
+        }
+
+        // Human-readable stderr output also refuses cleanly without creating files.
+        let human_cases: [str; 4] = ["gpu", "for", "std", "world-mirror"]
+        let hi: u64 = 0u64
+        while hi < human_cases.len() {
+            let id: str = human_cases[hi]
+            let target: str = pjoin(scratch, "h-${id}")
+            assert cmd_new(["new", id.clone(), "--dir", target.clone()]) == 2u8
+            assert !fs_exists(target)
+            assert install_capture_take(out_cap) == ""
+            let he: str = install_capture_take(err_cap)
+            assert he.contains("error: invalid mod id '${id}'")
+            assert he.contains("try '${id}-mod'")
+            hi += 1u64
+        }
+
+        // Every non-example workspace.blood package must be rejected when passed as a mod ID.
+        if fs_read_text("workspace.blood") is .Some(ws_raw) {
+            let members: Vec<str> = doc_parse_workspace_members(strip_utf8_bom(ws_raw))
+            let wi: u64 = 0u64
+            let checked_ws: u64 = 0u64
+            while wi < members.len() {
+                let mrel: str = doc_normalize_path(members[wi])
+                if !mrel.starts_with("examples/") && !mrel.starts_with("mods/") {
+                    if fs_read_text(pjoin(mrel, "package.blood")) is .Some(psrc) {
+                        let pp: ParsedPkg = parse_package_blood(psrc)
+                        if pp.name.len() > 0u64 {
+                            let as_id: str = pp.name.replace("_", "-")
+                            assert validate_new_mod_id(as_id) is .Some { .. }
+                            checked_ws += 1u64
+                        }
+                    }
+                }
+                wi += 1u64
+            }
+            assert checked_ws >= 50u64
+        }
+
+        // Valid control `reef-test` and suggested `gpu-mod` succeed and pass `marrow check --strict-wiring`.
+        let d_reef: str = pjoin(scratch, "reef-test")
+        assert cmd_new(["new", "reef-test", "--dir", d_reef.clone(), "--json"]) == 0u8
+        let rj: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert is_valid_json_text(rj.trim()) && rj.contains("\"ok\":true") && rj.contains("\"namespace\":\"reef_test\"")
+        assert cmd_check(["check", d_reef, "--strict-wiring", "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+
+        let d_gpu_mod: str = pjoin(scratch, "gpu-mod")
+        assert cmd_new(["new", "gpu-mod", "--gpu", "--dir", d_gpu_mod.clone(), "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert cmd_check(["check", d_gpu_mod, "--strict-wiring", "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+    }
+}

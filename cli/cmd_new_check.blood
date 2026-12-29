@@ -293,6 +293,145 @@ pub fn is_valid_mod_id(id: str) -> bool {
     is_safe_registry_id(id)
 }
 
+/// Returns `true` when `ident` is a Blood 0.0.26 reserved or contextual keyword
+/// (`Keyword`, `ExprHead`, `TypeHead`, or `ContextWord`), matching the rule
+/// enforced by `blood new` so generated `namespace` identifiers stay unambiguous.
+pub fn is_blood_reserved_keyword(ident: str) -> bool {
+    // Hard keywords (`Keyword`, including contextual `view` and uppercase `Self`).
+    ident == "_"
+        || ident == "namespace"
+        || ident == "priv"
+        || ident == "fn"
+        || ident == "struct"
+        || ident == "enum"
+        || ident == "const"
+        || ident == "test"
+        || ident == "requires"
+        || ident == "ensures"
+        || ident == "view"
+        || ident == "mut"
+        || ident == "move"
+        || ident == "let"
+        || ident == "if"
+        || ident == "else"
+        || ident == "match"
+        || ident == "loop"
+        || ident == "for"
+        || ident == "recur"
+        || ident == "continue"
+        || ident == "while"
+        || ident == "return"
+        || ident == "break"
+        || ident == "region"
+        || ident == "self"
+        || ident == "Self"
+        || ident == "true"
+        || ident == "false"
+        // Expression heads (`ExprHead`).
+        || ident == "assert"
+        || ident == "fail"
+        || ident == "try"
+        || ident == "provide"
+        || ident == "scope"
+        || ident == "fork"
+        || ident == "all"
+        || ident == "race"
+        || ident == "quote"
+        || ident == "race_ok"
+        || ident == "with_timeout"
+        // Type heads (`TypeHead`).
+        || ident == "dyn"
+        || ident == "buf"
+        || ident == "simd"
+        || ident == "String"
+        || ident == "Substring"
+        // Contextual keywords (`ContextWord`).
+        || ident == "is"
+        || ident == "as"
+        || ident == "in"
+        || ident == "where"
+        || ident == "from"
+        || ident == "needs"
+        || ident == "fails"
+        || ident == "catch"
+        || ident == "extern"
+        || ident == "service"
+        || ident == "layer"
+        || ident == "bundle"
+        || ident == "default"
+        || ident == "trait"
+        || ident == "impl"
+        || ident == "type"
+        || ident == "linear"
+        || ident == "defer"
+        || ident == "copy"
+        || ident == "errdefer"
+        || ident == "shareable"
+        || ident == "pub"
+        || ident == "prop"
+}
+
+/// Validates `id` for `marrow new`, returning `.Some(reason)` when `id` or its
+/// normalized Blood package/namespace name (`-` to `_`) would be rejected by
+/// `marrow check --blood`, staging, content namespaces, or Blood 0.0.26.
+pub fn validate_new_mod_id(id: str) -> Option<str> {
+    if !is_valid_mod_id(id) {
+        return .Some(format_invalid_mod_id_reason(id))
+    }
+    let id_raw: [u8] = id
+    if wb_is_dos_reserved_seg(id_raw) {
+        return .Some("cannot be a Windows reserved device name (rejected by Blood package.blood)")
+    }
+    let mod_ns: str = sanitize_ident(id)
+    if !is_valid_sandbox_pkg_name(mod_ns) {
+        return .Some("generated package name '${mod_ns}' is not a valid lowercase Blood identifier")
+    }
+    if is_reserved_stage_pkg_name(mod_ns) {
+        return .Some("generated package name '${mod_ns}' collides with a reserved Marrow or Blood package")
+    }
+    if is_sdk_or_internal_pkg_name(mod_ns) {
+        return .Some("generated package name '${mod_ns}' collides with a Marrow SDK package")
+    }
+    let ns_raw: [u8] = mod_ns
+    if content.is_reserved_content_namespace(ns_raw) || content.is_reserved_content_namespace(id_raw) {
+        return .Some("generated namespace '${mod_ns}' is a reserved namespace")
+    }
+    if is_blood_reserved_keyword(mod_ns) {
+        return .Some("generated namespace '${mod_ns}' is a reserved Blood keyword")
+    }
+    .None
+}
+
+priv fn trim_new_mod_id_base(id: str, max_len: u64) -> str {
+    let end: u64 = if id.len() > max_len { max_len } else { id.len() }
+    while end > 1u64 && id.byte(end - 1u64) == '-' {
+        end -= 1u64
+    }
+    id[0u64..end].clone()
+}
+
+/// Suggests a valid alternative `marrow new` mod ID (such as `<id>-mod`) that
+/// passes `validate_new_mod_id`.
+pub fn suggest_new_mod_id(id: str) -> str {
+    if is_valid_mod_id(id) {
+        let base: str = trim_new_mod_id_base(id, 59u64)
+        let cand: str = "${base}-mod"
+        if validate_new_mod_id(cand) is .None {
+            return cand
+        }
+        let short_base: str = trim_new_mod_id_base(id, 57u64)
+        let n: u32 = 2u32
+        while n <= 9u32 {
+            let numbered: str = "${short_base}-mod-${n}"
+            if validate_new_mod_id(numbered) is .None {
+                return numbered
+            }
+            n += 1u32
+        }
+    }
+    "my-mod"
+}
+
 priv fn cmd_new(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     if args.len() < 2u64 {
         err_line(NEW_USAGE)
@@ -343,6 +482,22 @@ priv fn cmd_new(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     }
     if !is_valid_mod_id(mod_id) {
         cli_err_out(as_json, "invalid mod id '${mod_id}': ${format_invalid_mod_id_reason(mod_id)}")
+        return 2u8
+    }
+    if validate_new_mod_id(mod_id) is .Some(reason) {
+        let suggestion: str = suggest_new_mod_id(mod_id)
+        let msg: str = "invalid mod id '${mod_id}': ${reason} (try '${suggestion}')"
+        if as_json {
+            let jb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(msg.len() + suggestion.len() + 48u64)
+            jb.push_str("{\"ok\":false,\"error\":")
+            json_push_str(mut jb, msg)
+            jb.push_str(",\"suggestion\":")
+            json_push_str(mut jb, suggestion)
+            jb.push_byte('}')
+            out_line(bytes_to_str_lossy(jb))
+        } else {
+            err_line("error: ${msg}")
+        }
         return 2u8
     }
     let mod_ns: str = sanitize_ident(mod_id)
