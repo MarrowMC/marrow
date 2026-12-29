@@ -595,6 +595,36 @@ priv fn empty_port_index_slot() -> PortIndexSlot {
     }
 }
 
+/// Largest power-of-two slot capacity whose sum of up to `MAX_SLOTS_PER_PORT` (1,024)
+/// ratios fits exactly in an IEEE-754 `f64` significand (`1024 * 2^40 = 2^50 < 2^53`).
+priv const PORT_EXACT_DYADIC_MAX_CAP: i64 = 1099511627776i64
+/// Refresh threshold bounding accumulated rounding drift for non-dyadic slot capacities.
+priv const PORT_SUMMARY_MAX_DRIFT_OPS: u32 = 1000000u32
+
+@derive(Copy)
+priv struct PortSummaryCache {
+    priv item_count: u16
+    priv fluid_count: u16
+    priv energy_count: u16
+    priv non_empty: u16
+    priv exact_sum: bool
+    priv drift_ops: u32
+    priv sum_ratio: f64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn empty_port_summary() -> PortSummaryCache {
+    PortSummaryCache {
+        item_count: 0u16,
+        fluid_count: 0u16,
+        energy_count: 0u16,
+        non_empty: 0u16,
+        exact_sum: true,
+        drift_ops: 0u32,
+        sum_ratio: 0.0f64,
+    }
+}
+
 /// Number of power-of-two free-span size classes covering `1..=MAX_SLOTS_PER_PORT` (`1..=1024`).
 priv const PORT_FREE_CLASSES: u64 = 11u64
 
@@ -632,6 +662,8 @@ pub struct PortMirrorArena {
     priv ports: Vec<PortDesc>
     /// Reserved span length in `slots` parallel to `ports[0..count]` (`>= slot_count`).
     priv span_caps: Vec<u16>
+    /// Incremental kind counts and fullness aggregate parallel to `ports[0..count]`.
+    priv summaries: Vec<PortSummaryCache>
     /// Number of active ports.
     priv count: u64
     /// Contiguous flat pool of `PortSlotDesc` records (`0..slots_used` allocated).
@@ -672,6 +704,7 @@ pub fn PortMirrorArena.with_capacity(port_cap: u64, slot_cap: u64) -> PortMirror
     PortMirrorArena {
         ports: Vec.filled<PortDesc>(pc, empty_port_desc()),
         span_caps: Vec.filled<u16>(pc, 0u16),
+        summaries: Vec.filled<PortSummaryCache>(pc, empty_port_summary()),
         count: 0u64,
         slots: Vec.filled<PortSlotDesc>(sc, port_slot_empty()),
         slots_used: 0u64,
@@ -786,6 +819,7 @@ pub fn clone_ports(arena: PortMirrorArena) -> PortMirrorArena {
     let ic: u64 = wm_next_pow2(pc * 2u64, 8u64, MAX_PORTS * 2u64)
     let ports: Vec<PortDesc> = Vec.filled<PortDesc>(pc, empty_port_desc())
     let span_caps: Vec<u16> = Vec.filled<u16>(pc, 0u16)
+    let summaries: Vec<PortSummaryCache> = Vec.filled<PortSummaryCache>(pc, empty_port_summary())
     let index: Vec<PortIndexSlot> = Vec.filled<PortIndexSlot>(ic, empty_port_index_slot())
     let mask: u64 = ic - 1u64
     let i: u64 = 0u64
@@ -793,6 +827,7 @@ pub fn clone_ports(arena: PortMirrorArena) -> PortMirrorArena {
         let d: PortDesc = arena.ports[i]
         ports[i] = d
         span_caps[i] = arena.span_caps[i]
+        summaries[i] = arena.summaries[i]
         let idx: u64 = wm_hash5(d.dim, d.x, d.y, d.z, d.side) & mask
         while index[idx].occupied != 0u8 {
             idx = (idx + 1u64) & mask
@@ -817,6 +852,7 @@ pub fn clone_ports(arena: PortMirrorArena) -> PortMirrorArena {
     let out: PortMirrorArena = PortMirrorArena {
         ports: move ports,
         span_caps: move span_caps,
+        summaries: move summaries,
         count: arena.count,
         slots: move slots,
         slots_used: arena.slots_used,
@@ -1072,40 +1108,124 @@ priv fn port_alloc_span(mut arena: PortMirrorArena, need: u16) -> Option<(u32, u
     .Some((off, need))
 }
 
+@budget(max_heap_allocs: 0)
+priv fn port_slot_ratio(s: PortSlotDesc) -> (bool, f64, bool) {
+    if s.resource_hash != 0u64 && s.amount > 0i64 && s.capacity > 0i64 {
+        if s.amount >= s.capacity {
+            return (true, 1.0f64, true)
+        }
+        let exact: bool = s.capacity <= PORT_EXACT_DYADIC_MAX_CAP && (s.capacity & (s.capacity - 1i64)) == 0i64
+        return (true, s.amount.to_f64() / s.capacity.to_f64(), exact)
+    }
+    (false, 0.0f64, true)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn port_summary_kind_mask(sc: PortSummaryCache) -> u8 {
+    let m: u8 = 0u8
+    if sc.item_count > 0u16 { m = m | PORT_MASK_ITEM }
+    if sc.fluid_count > 0u16 { m = m | PORT_MASK_FLUID }
+    if sc.energy_count > 0u16 { m = m | PORT_MASK_ENERGY }
+    m
+}
+
+@budget(max_heap_allocs: 0)
 priv fn port_recompute_summary(mut arena: PortMirrorArena, du: u64) {
     let d: PortDesc = arena.ports[du]
     let n: u64 = d.slot_count.to_u64()
     if n == 0u64 {
+        arena.summaries[du] = empty_port_summary()
         arena.ports[du].kind_mask = 0u8
         arena.ports[du].comparator_level = 0u8
         return
     }
-    let kmask: u8 = 0u8
-    let non_empty: u32 = 0u32
-    let sum_ratio: f64 = 0.0f64
+    let sc: PortSummaryCache = empty_port_summary()
     let base: u64 = d.slot_offset.to_u64()
     let i: u64 = 0u64
     while i < n {
         let s: PortSlotDesc = arena.slots[base + i]
         if s.kind == PORT_KIND_ITEM {
-            kmask = kmask | PORT_MASK_ITEM
+            sc.item_count += 1u16
         } else if s.kind == PORT_KIND_FLUID {
-            kmask = kmask | PORT_MASK_FLUID
+            sc.fluid_count += 1u16
         } else if s.kind == PORT_KIND_ENERGY {
-            kmask = kmask | PORT_MASK_ENERGY
+            sc.energy_count += 1u16
         }
-        if s.resource_hash != 0u64 && s.amount > 0i64 && s.capacity > 0i64 {
-            let ratio: f64 = if s.amount >= s.capacity { 1.0f64 } else { s.amount.to_f64() / s.capacity.to_f64() }
-            sum_ratio += ratio
-            non_empty += 1u32
+        let (ne, ratio, exact): (bool, f64, bool) = port_slot_ratio(s)
+        if ne {
+            sc.sum_ratio += ratio
+            sc.non_empty += 1u16
+            if !exact {
+                sc.exact_sum = false
+            }
         }
         i += 1u64
     }
-    let avg: f64 = sum_ratio / n.to_f64()
+    arena.summaries[du] = sc
+    let avg: f64 = sc.sum_ratio / n.to_f64()
     let scaled: u32 = std.f64.floor(avg * 14.0f64).to_u32()
-    let bonus: u32 = if non_empty > 0u32 { 1u32 } else { 0u32 }
+    let bonus: u32 = if sc.non_empty > 0u16 { 1u32 } else { 0u32 }
     let lvl: u32 = scaled + bonus
-    arena.ports[du].kind_mask = kmask
+    arena.ports[du].kind_mask = port_summary_kind_mask(sc)
+    arena.ports[du].comparator_level = if lvl > REDSTONE_MAX.to_u32() { REDSTONE_MAX } else { lvl.to_u8() }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn port_update_summary_slot(mut arena: PortMirrorArena, du: u64, old_s: PortSlotDesc, new_s: PortSlotDesc) {
+    let sc: PortSummaryCache = arena.summaries[du]
+    if old_s.kind != new_s.kind {
+        if old_s.kind == PORT_KIND_ITEM { sc.item_count -= 1u16 }
+        else if old_s.kind == PORT_KIND_FLUID { sc.fluid_count -= 1u16 }
+        else if old_s.kind == PORT_KIND_ENERGY { sc.energy_count -= 1u16 }
+        if new_s.kind == PORT_KIND_ITEM { sc.item_count += 1u16 }
+        else if new_s.kind == PORT_KIND_FLUID { sc.fluid_count += 1u16 }
+        else if new_s.kind == PORT_KIND_ENERGY { sc.energy_count += 1u16 }
+        arena.ports[du].kind_mask = port_summary_kind_mask(sc)
+    }
+    let (old_ne, old_r, _old_exact): (bool, f64, bool) = port_slot_ratio(old_s)
+    let (new_ne, new_r, new_exact): (bool, f64, bool) = port_slot_ratio(new_s)
+    if old_ne && !new_ne {
+        sc.non_empty -= 1u16
+    } else if !old_ne && new_ne {
+        sc.non_empty += 1u16
+    }
+    if sc.non_empty == 0u16 {
+        sc.sum_ratio = 0.0f64
+        sc.exact_sum = true
+        sc.drift_ops = 0u32
+        arena.summaries[du] = sc
+        arena.ports[du].comparator_level = 0u8
+        return
+    }
+    if old_ne == new_ne && old_r == new_r {
+        arena.summaries[du] = sc
+        return
+    }
+    let next_sum: f64 = sc.sum_ratio - old_r + new_r
+    let nf: f64 = arena.ports[du].slot_count.to_u64().to_f64()
+    if sc.exact_sum && new_exact {
+        sc.sum_ratio = if next_sum < 0.0f64 { 0.0f64 } else { next_sum }
+        arena.summaries[du] = sc
+        let lvl: u32 = std.f64.floor((sc.sum_ratio / nf) * 14.0f64).to_u32() + 1u32
+        arena.ports[du].comparator_level = if lvl > REDSTONE_MAX.to_u32() { REDSTONE_MAX } else { lvl.to_u8() }
+        return
+    }
+    sc.exact_sum = false
+    sc.drift_ops += 1u32
+    if sc.drift_ops >= PORT_SUMMARY_MAX_DRIFT_OPS || next_sum < 0.0f64 {
+        port_recompute_summary(mut arena, du)
+        return
+    }
+    let scaled_f: f64 = (next_sum / nf) * 14.0f64
+    let err: f64 = (nf + sc.drift_ops.to_f64() * 2.0f64 + 4.0f64) * 1.0e-14f64
+    let lo_f: f64 = if scaled_f > err { scaled_f - err } else { 0.0f64 }
+    if std.f64.floor(lo_f) != std.f64.floor(scaled_f + err) {
+        port_recompute_summary(mut arena, du)
+        return
+    }
+    sc.sum_ratio = next_sum
+    arena.summaries[du] = sc
+    let lvl: u32 = std.f64.floor(scaled_f).to_u32() + 1u32
     arena.ports[du].comparator_level = if lvl > REDSTONE_MAX.to_u32() { REDSTONE_MAX } else { lvl.to_u8() }
 }
 
@@ -1118,11 +1238,13 @@ priv fn port_ensure_port_cap(mut arena: PortMirrorArena) {
     let add: u64 = new_cap - arena.ports.len()
     arena.ports.reserve(add)
     arena.span_caps.reserve(add)
+    arena.summaries.reserve(add)
     arena.free_spans.reserve(add)
     let k: u64 = 0u64
     while k < add {
         arena.ports.push(empty_port_desc())
         arena.span_caps.push(0u16)
+        arena.summaries.push(empty_port_summary())
         arena.free_spans.push(empty_free_span())
         k += 1u64
     }
@@ -1261,12 +1383,14 @@ priv fn port_remove_dense(mut arena: PortMirrorArena, du: u64) {
         let moved: PortDesc = arena.ports[last_u]
         arena.ports[du] = moved
         arena.span_caps[du] = arena.span_caps[last_u]
+        arena.summaries[du] = arena.summaries[last_u]
         if port_find_index(arena, moved.dim, moved.x, moved.y, moved.z, moved.side) is .Some(mii) {
             arena.index[mii].dense_idx = du.to_u32()
         }
     }
     arena.ports[last_u] = empty_port_desc()
     arena.span_caps[last_u] = 0u16
+    arena.summaries[last_u] = empty_port_summary()
 }
 
 /// Removes the port at `(dim, x, y, z, side)`. Returns `true` if a port existed.
@@ -1402,10 +1526,11 @@ pub fn set_port_slot(
     clean.capacity = if clean.capacity < 0i64 { 0i64 } else { clean.capacity }
     clean.generation = gen
     let off: u64 = arena.ports[du].slot_offset.to_u64() + local_idx.to_u64()
+    let prev_slot: PortSlotDesc = arena.slots[off]
     arena.slots[off] = clean
     arena.ports[du].generation = gen
     arena.ports[du].flags = arena.ports[du].flags | PORT_FLAG_DIRTY
-    port_recompute_summary(mut arena, du)
+    port_update_summary_slot(mut arena, du, prev_slot, clean)
     true
 }
 
@@ -1615,4 +1740,65 @@ test "issue_2964_port_segregated_free_spans_reuse_split_and_compact" {
     // 160 dead out of 310 used -> inserting a 2-slot port compacts down to 150 + 2 = 152.
     assert set_port(mut b, 0i32, 0i32, 2i32, 0i32, 0u8, 1u32, [port_test_mk_item(0u16, 11i64), port_test_mk_item(1u16, 12i64)])
     assert b.dead_slots == 0u64 && b.slots_used == 152u64 && port_check_invariants(b)
+}
+
+test "issue_2965_port_slot_incremental_summary_exact_thresholds" {
+    let a: PortMirrorArena = PortMirrorArena.with_capacity(8u64, 1024u64)
+    let slots: Vec<PortSlotDesc> = Vec.with_capacity<PortSlotDesc>(14u64)
+    for i in 0u64..14u64 {
+        slots.push(port_slot_item(i.to_u16(), 3u8, 0u64, 0i64, 64i64, 0u32))
+    }
+    assert set_port(mut a, 0i32, 0i32, 0i32, 0i32, 0u8, 1u32, slots.view_of())
+    assert port_comparator_level(a, 0i32, 0i32, 0i32, 0i32, 0u8) == 0u8
+    // Filling one of 14 slots at a time hits every exact integer boundary 2..=15.
+    for i in 0u64..14u64 {
+        assert set_port_slot(mut a, 0i32, 0i32, 0i32, 0i32, 0u8, i.to_u16(), port_slot_item(i.to_u16(), 3u8, 1u64, 64i64, 64i64, 0u32))
+        let want: u8 = if i + 2u64 > 15u64 { 15u8 } else { (i + 2u64).to_u8() }
+        assert port_comparator_level(a, 0i32, 0i32, 0i32, 0i32, 0u8) == want
+    }
+    for i in 0u64..14u64 {
+        assert set_port_slot(mut a, 0i32, 0i32, 0i32, 0i32, 0u8, i.to_u16(), port_slot_item(i.to_u16(), 3u8, 0u64, 0i64, 64i64, 0u32))
+    }
+    assert port_comparator_level(a, 0i32, 0i32, 0i32, 0i32, 0u8) == 0u8
+    assert set_port_slot(mut a, 0i32, 0i32, 0i32, 0i32, 0u8, 0u16, port_slot_item(0u16, 3u8, 1u64, 1i64, 64i64, 0u32))
+    assert port_comparator_level(a, 0i32, 0i32, 0i32, 0i32, 0u8) == 1u8
+
+    // Non-power-of-two capacities match fresh set_port recomputation on every edit.
+    let caps: [i64; 4] = [3i64, 7i64, 1000i64, 99i64]
+    let cur: Vec<PortSlotDesc> = Vec.with_capacity<PortSlotDesc>(27u64)
+    for i in 0u64..27u64 {
+        let cap: i64 = caps[i % 4u64]
+        cur.push(port_slot_item(i.to_u16(), 3u8, 1u64, cap / 2i64, cap, 0u32))
+    }
+    let inc: PortMirrorArena = PortMirrorArena.with_capacity(8u64, 128u64)
+    let ref_a: PortMirrorArena = PortMirrorArena.with_capacity(8u64, 128u64)
+    assert set_port(mut inc, 0i32, 9i32, 0i32, 0i32, 0u8, 1u32, [port_slot_item(0u16, 3u8, 1u64, 1i64, 64i64, 0u32)])
+    assert set_port(mut inc, 0i32, 1i32, 0i32, 0i32, 0u8, 1u32, cur.view_of())
+    assert remove_port(mut inc, 0i32, 9i32, 0i32, 0i32, 0u8)
+
+    let state: u64 = 0x1234_5678_9ABC_DEF0u64
+    for step in 0u64..200u64 {
+        state = std.rand.splitmix_mix(state ^ step)
+        let si: u64 = state % 27u64
+        let cap: i64 = caps[(state >> 8u64) % 4u64]
+        let amt: i64 = ((state >> 16u64) % (cap.to_u64() + 2u64)).to_i64()
+        let rh: u64 = if amt == 0i64 { 0u64 } else { 42u64 }
+        let k: u8 = ((state >> 24u64) % 3u64).to_u8()
+        let d: PortSlotDesc = port_slot_item(si.to_u16(), 3u8, rh, amt, cap, 0u32)
+        d.kind = k
+        cur[si] = d
+        assert set_port_slot(mut inc, 0i32, 1i32, 0i32, 0i32, 0u8, si.to_u16(), d)
+        assert set_port(mut ref_a, 0i32, 1i32, 0i32, 0i32, 0u8, 1u32, cur.view_of())
+        let .Some(di) = get_port(inc, 0i32, 1i32, 0i32, 0i32, 0u8) else { assert false; return }
+        let .Some(dr) = get_port(ref_a, 0i32, 1i32, 0i32, 0i32, 0u8) else { assert false; return }
+        assert di.kind_mask == dr.kind_mask
+        assert di.comparator_level == dr.comparator_level
+        assert (di.flags & PORT_FLAG_DIRTY) != 0u8
+    }
+    let cloned: PortMirrorArena = clone_ports(inc)
+    let d0: PortSlotDesc = port_slot_item(0u16, 3u8, 0u64, 0i64, 64i64, 0u32)
+    cur[0u64] = d0
+    assert set_port_slot(mut cloned, 0i32, 1i32, 0i32, 0i32, 0u8, 0u16, d0)
+    assert set_port(mut ref_a, 0i32, 1i32, 0i32, 0i32, 0u8, 1u32, cur.view_of())
+    assert port_comparator_level(cloned, 0i32, 1i32, 0i32, 0i32, 0u8) == port_comparator_level(ref_a, 0i32, 1i32, 0i32, 0i32, 0u8)
 }
