@@ -891,6 +891,7 @@ public final class Mc264EntityControl {
             if (ev != null && !ev.isVisible()) bits |= CombatEntityCodec.ENT_CTRL_HIDE_BOSS_BAR;
         }
         if (e.isInvisible()) bits |= CombatEntityCodec.ENT_CTRL_INVISIBLE;
+        if (e instanceof Mob mob && mob.isAggressive()) bits |= CombatEntityCodec.ENT_CTRL_AGGRESSIVE;
         return bits;
     }
 
@@ -912,6 +913,9 @@ public final class Mc264EntityControl {
         }
         if ((mask & CombatEntityCodec.ENT_CTRL_INVISIBLE) != 0) {
             e.setInvisible((values & CombatEntityCodec.ENT_CTRL_INVISIBLE) != 0);
+        }
+        if ((mask & CombatEntityCodec.ENT_CTRL_AGGRESSIVE) != 0 && e instanceof Mob mob) {
+            mob.setAggressive((values & CombatEntityCodec.ENT_CTRL_AGGRESSIVE) != 0);
         }
     }
 

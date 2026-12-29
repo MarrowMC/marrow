@@ -10,8 +10,11 @@ priv fn ec_zero_alloc_probe() -> bool {
     if !entity_set_flags_args_ok(eid, 0u32, ENT_CTRL_INVISIBLE) { return false }
     if entity_set_flags_args_ok(eid, ENT_CTRL_NO_AI, ENT_CTRL_NO_AI) { return false }
     if entity_set_flags_args_ok(eid, ENT_CTRL_INVISIBLE, ENT_CTRL_INVISIBLE) { return false }
-    if entity_set_flags_args_ok(eid, 1u32 << 5u32, 0u32) { return false }
-    if entity_set_flags_args_ok(eid, 0u32, 1u32 << 5u32) { return false }
+    if !entity_set_flags_args_ok(eid, ENT_CTRL_AGGRESSIVE, 0u32) { return false }
+    if !entity_set_flags_args_ok(eid, 0u32, ENT_CTRL_AGGRESSIVE) { return false }
+    if entity_set_flags_args_ok(eid, ENT_CTRL_AGGRESSIVE, ENT_CTRL_AGGRESSIVE) { return false }
+    if entity_set_flags_args_ok(eid, 1u32 << 6u32, 0u32) { return false }
+    if entity_set_flags_args_ok(eid, 0u32, 1u32 << 6u32) { return false }
     if !break_speed_mult_args_ok(eid, 0.0f32) || !break_speed_mult_args_ok(eid, 10000.0f32) { return false }
     if break_speed_mult_args_ok(eid, -1.0f32) || break_speed_mult_args_ok(ai.ENTITY_NULL, 1.0f32) { return false }
     if trait_stat_default(TRAIT_STAT_MOB_DETECT_RANGE_MULT) != 1.0f32 { return false }
@@ -30,7 +33,8 @@ test "pillar_p_pr3_constants_and_zero_alloc" {
     assert ED_FLAG_NO_GRAVITY == (1u32 << 21u32)
     assert ED_FLAG_SILENT == (1u32 << 22u32)
     assert ENT_CTRL_INVISIBLE == (1u32 << 4u32)
-    assert ENT_CTRL_FLAGS_MASK == ((1u32 << 5u32) - 1u32)
+    assert ENT_CTRL_AGGRESSIVE == (1u32 << 5u32)
+    assert ENT_CTRL_FLAGS_MASK == ((1u32 << 6u32) - 1u32)
     assert (ENT_CTRL_INVISIBLE & (ENT_CTRL_NO_AI | ENT_CTRL_NO_GRAVITY | ENT_CTRL_SILENT | ENT_CTRL_HIDE_BOSS_BAR)) == 0u32
     assert TRAIT_PHASE_WALLS == (1u32 << 19u32)
     assert TRAIT_NO_AIR_MINE_PENALTY == (1u32 << 20u32)
@@ -263,8 +267,10 @@ test "issue_1096_simhost_ent_ctrl_invisible_parity" {
     // 1. Set/clear on an item frame updates ENTITY_FLAG_INVISIBLE and keeps unrelated bits.
     provide { SimHost(s) } {
         assert !WorldWrite.entity_set_flags(ai.ENTITY_NULL, ENT_CTRL_INVISIBLE, 0u32)
-        assert !WorldWrite.entity_set_flags(frame, 1u32 << 5u32, 0u32)
-        assert !WorldWrite.entity_set_flags(frame, 0u32, 1u32 << 5u32)
+        assert !WorldWrite.entity_set_flags(frame, 1u32 << 6u32, 0u32)
+        assert !WorldWrite.entity_set_flags(frame, 0u32, 1u32 << 6u32)
+        assert WorldWrite.entity_set_flags(frame, ENT_CTRL_AGGRESSIVE, 0u32)
+        assert WorldWrite.entity_set_flags(frame, 0u32, ENT_CTRL_AGGRESSIVE)
         assert !WorldWrite.entity_set_flags(frame, ENT_CTRL_INVISIBLE, ENT_CTRL_INVISIBLE)
 
         assert WorldWrite.entity_set_flags(frame, ENT_CTRL_INVISIBLE, 0u32)

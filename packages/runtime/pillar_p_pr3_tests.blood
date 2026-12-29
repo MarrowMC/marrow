@@ -72,7 +72,9 @@ test "pillar_p_pr3_entity_control_dispatch_denial_and_slot_clear" {
         assert rt_dispatch_ww_entity_combat(bh, 3u32, marrow.OP_WW_ENTITY_SET_FLAGS, r_fl, out_addr, 16u32) == abi_vtable.SVC_ERR_BAD_ARG
         let r_bad: [u8; 16] = [0u8; 16]
         wire.put_u64_le(mut r_bad, 0u64, frame.bits)
-        wire.put_u32_le(mut r_bad, 8u64, 1u32 << 5u32)
+        wire.put_u32_le(mut r_bad, 8u64, marrow.ENT_CTRL_AGGRESSIVE)
+        assert rt_dispatch_ww_entity_combat(bh, 3u32, marrow.OP_WW_ENTITY_SET_FLAGS, r_bad, out_addr, 16u32) == 1i32
+        wire.put_u32_le(mut r_bad, 8u64, 1u32 << 6u32)
         assert rt_dispatch_ww_entity_combat(bh, 3u32, marrow.OP_WW_ENTITY_SET_FLAGS, r_bad, out_addr, 16u32) == abi_vtable.SVC_ERR_BAD_ARG
         wire.put_u32_le(mut r_bad, 8u64, marrow.ENT_CTRL_INVISIBLE)
         wire.put_u32_le(mut r_bad, 12u64, marrow.ENT_CTRL_INVISIBLE)

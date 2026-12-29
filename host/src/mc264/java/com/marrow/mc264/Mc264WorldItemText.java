@@ -308,6 +308,17 @@ public final class Mc264WorldItemText implements AutoCloseable {
         return 4;
     }
 
+    /** Synthetic preview-only SNBT boolean tag controlling {@code Mob.setAggressive(true)} (#2281). */
+    static final String PREVIEW_TAG_AGGRESSIVE = "marrow:aggressive";
+
+    /** Reads and removes {@link #PREVIEW_TAG_AGGRESSIVE} from {@code tag} so it never enters vanilla NBT. */
+    static boolean consumePreviewAggressive(net.minecraft.nbt.CompoundTag tag) {
+        if (tag == null) return false;
+        boolean aggressive = tag.getBooleanOr(PREVIEW_TAG_AGGRESSIVE, false);
+        tag.remove(PREVIEW_TAG_AGGRESSIVE);
+        return aggressive;
+    }
+
     /** Strips non-visual, identity, transform, AI, inventory, and command tags from a preview SNBT compound. */
     static void stripPreviewEntityTag(net.minecraft.nbt.CompoundTag tag) {
         if (tag == null) return;
@@ -350,11 +361,15 @@ public final class Mc264WorldItemText implements AutoCloseable {
             Entity created = createPreviewEntity(level, type);
             if (created == null) return null;
             created.setId(-1);
+            boolean aggressive = consumePreviewAggressive(tag);
             if (tag != null && !tag.isEmpty()) {
                 net.minecraft.world.level.storage.ValueInput vi =
                     net.minecraft.world.level.storage.TagValueInput.create(
                         net.minecraft.util.ProblemReporter.DISCARDING, level.registryAccess(), tag);
                 created.load(vi);
+            }
+            if (aggressive && created instanceof net.minecraft.world.entity.Mob mob) {
+                mob.setAggressive(true);
             }
             created.setId(-1);
             created.setPos(0.0d, 0.0d, 0.0d);

@@ -121,7 +121,8 @@ public final class Mc264PillarPPr3Test {
         checkEq(65_536, CombatEntityCodec.ENTITY_SAVE_SNBT_MAX_BYTES, "ENTITY_SAVE_SNBT_MAX_BYTES");
         checkEq(256, CombatEntityCodec.TICK_BE_MAX_PER_CALL, "TICK_BE_MAX_PER_CALL");
         checkEq(1 << 4, CombatEntityCodec.ENT_CTRL_INVISIBLE, "ENT_CTRL_INVISIBLE");
-        checkEq(0x1F, CombatEntityCodec.ENT_CTRL_FLAGS_MASK, "ENT_CTRL_FLAGS_MASK");
+        checkEq(1 << 5, CombatEntityCodec.ENT_CTRL_AGGRESSIVE, "ENT_CTRL_AGGRESSIVE");
+        checkEq(0x3F, CombatEntityCodec.ENT_CTRL_FLAGS_MASK, "ENT_CTRL_FLAGS_MASK");
         checkEq(3, HostCallCodec.CRAFT_KIND_SMITHING, "CRAFT_KIND_SMITHING");
         checkEq(4, HostCallCodec.CRAFT_KIND_FUEL_CONSUME, "CRAFT_KIND_FUEL_CONSUME");
         checkEq(1 << 2, HostCallCodec.BE_FLAG_HAS_TICKER, "BE_FLAG_HAS_TICKER");
@@ -187,8 +188,11 @@ public final class Mc264PillarPPr3Test {
             checkEq(-1, Mc264EntityControl.setFlagsForTest(1, 7,
                 CombatEntityCodec.ENT_CTRL_INVISIBLE, CombatEntityCodec.ENT_CTRL_INVISIBLE, 0),
                 "reject overlapping INVISIBLE");
-            checkEq(-1, Mc264EntityControl.setFlagsForTest(1, 7, 1 << 5, 0, 0), "reject unknown set flag bit");
-            checkEq(-1, Mc264EntityControl.setFlagsForTest(1, 7, 0, 1 << 5, 0), "reject unknown clear flag bit");
+            checkEq(-1, Mc264EntityControl.setFlagsForTest(1, 7,
+                CombatEntityCodec.ENT_CTRL_AGGRESSIVE, CombatEntityCodec.ENT_CTRL_AGGRESSIVE, 0),
+                "reject overlapping AGGRESSIVE");
+            checkEq(-1, Mc264EntityControl.setFlagsForTest(1, 7, 1 << 6, 0, 0), "reject unknown set flag bit");
+            checkEq(-1, Mc264EntityControl.setFlagsForTest(1, 7, 0, 1 << 6, 0), "reject unknown clear flag bit");
             checkEq(1, Mc264EntityControl.setFlagsForTest(1, 7, CombatEntityCodec.ENT_CTRL_NO_AI, 0, 0), "slot 1 NO_AI");
             checkEq(3, Mc264EntityControl.setFlagsForTest(2, 7,
                 CombatEntityCodec.ENT_CTRL_NO_AI | CombatEntityCodec.ENT_CTRL_NO_GRAVITY, 0, 0), "slot 2 NO_AI+NO_GRAV");
@@ -468,10 +472,10 @@ public final class Mc264PillarPPr3Test {
         checkEq(0, out[0], "set_flags false");
         byte[] badFlags = new byte[20];
         ByteBuffer.wrap(badFlags).order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(0, 1).putLong(4, (1L << 32) | 7L).putInt(12, 1 << 5).putInt(16, 0);
+            .putInt(0, 1).putLong(4, (1L << 32) | 7L).putInt(12, 1 << 6).putInt(16, 0);
         out[0] = 1;
-        checkEq(1, Mc264EntityControl.syncEntitySetFlags(null, null, badFlags, 20, out, 16), "set_flags bit 5 -> false");
-        checkEq(0, out[0], "set_flags bit 5 false");
+        checkEq(1, Mc264EntityControl.syncEntitySetFlags(null, null, badFlags, 20, out, 16), "set_flags bit 6 -> false");
+        checkEq(0, out[0], "set_flags bit 6 false");
         checkEq(1, Mc264EntityControl.syncEntitySetTarget(null, null, new byte[32], 32, out, 16), "set_target null -> false");
         checkEq(0, out[0], "set_target false");
         checkEq(1, Mc264EntityControl.syncEntitySetAirSupply(null, null, new byte[12], 12, out, 16), "set_air null -> false");
@@ -842,7 +846,13 @@ public final class Mc264PillarPPr3Test {
                 check(Mc264EntityControl.applyEntityFlags(1, frame, inv, 0), "ItemFrame set INVISIBLE");
                 check(frame.isInvisible(), "ItemFrame isInvisible after set");
                 check((Mc264EntityControl.readFlagBits(frame) & inv) != 0, "ItemFrame readFlagBits INVISIBLE");
-                check(!Mc264EntityControl.applyEntityFlags(1, frame, 1 << 5, 0), "ItemFrame rejects bit 5");
+                check(!Mc264EntityControl.applyEntityFlags(1, frame, 1 << 6, 0), "ItemFrame rejects bit 6");
+                // #2281: ENT_CTRL_AGGRESSIVE safely ignored on non-Mob, applied/cleared on Mob.
+                int agg = CombatEntityCodec.ENT_CTRL_AGGRESSIVE;
+                check(Mc264EntityControl.applyEntityFlags(1, frame, agg, 0), "i2281: ItemFrame ignores AGGRESSIVE");
+                check((Mc264EntityControl.readFlagBits(frame) & agg) == 0, "i2281: ItemFrame readFlagBits not AGGRESSIVE");
+                check(Mc264EntityControl.applyEntityFlags(1, frame, 0, agg), "i2281: ItemFrame clears AGGRESSIVE");
+
                 check(!Mc264EntityControl.applyEntityFlags(1, frame, inv, inv), "ItemFrame rejects overlap");
 
                 CompoundTag frameTag = saveAdditional(frame, ItemFrame.class, lookup);
@@ -907,6 +917,15 @@ public final class Mc264PillarPPr3Test {
                 setField(mobLvl, Level.class, "isClientSide", false);
                 setField(mobLvl, Level.class, "random", RandomSource.create(2L));
                 setField(mobLvl, Level.class, "dimension", Level.OVERWORLD);
+                Zombie aggZombie = new Zombie(EntityTypes.ZOMBIE, mobLvl);
+                aggZombie.setId(590);
+                check(!aggZombie.isAggressive(), "i2281: Zombie starts non-aggressive");
+                check(Mc264EntityControl.applyEntityFlags(1, aggZombie, agg, 0), "i2281: Zombie set AGGRESSIVE");
+                check(aggZombie.isAggressive() && (Mc264EntityControl.readFlagBits(aggZombie) & agg) != 0,
+                    "i2281: Zombie isAggressive after set");
+                check(Mc264EntityControl.applyEntityFlags(1, aggZombie, 0, agg), "i2281: Zombie clear AGGRESSIVE");
+                check(!aggZombie.isAggressive() && (Mc264EntityControl.readFlagBits(aggZombie) & agg) == 0,
+                    "i2281: Zombie non-aggressive after clear");
                 Zombie zombie = new Zombie(EntityTypes.ZOMBIE, mobLvl);
                 // #1870: entity_set_target returns false when Mob.setTarget/asValidTarget refuses the target.
                 var golem = new net.minecraft.world.entity.animal.golem.IronGolem(EntityTypes.IRON_GOLEM, mobLvl);

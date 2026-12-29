@@ -328,6 +328,15 @@ public final class Mc264PillarOPr3Test {
         Mc264WorldItemText.stripPreviewEntityTag(tag);
         for (String k : stripped) check(!tag.contains(k), "i1878: stripped " + k);
         for (String k : kept) check(tag.contains(k), "i1878: kept " + k);
+        // #2281: marrow:aggressive is read and stripped before loading vanilla NBT.
+        check(!Mc264WorldItemText.consumePreviewAggressive(null), "i2281: null tag -> false");
+        check(!Mc264WorldItemText.consumePreviewAggressive(tag), "i2281: absent -> false");
+        tag.putBoolean(Mc264WorldItemText.PREVIEW_TAG_AGGRESSIVE, true);
+        check(Mc264WorldItemText.consumePreviewAggressive(tag), "i2281: 1b -> true");
+        check(!tag.contains(Mc264WorldItemText.PREVIEW_TAG_AGGRESSIVE), "i2281: stripped after 1b");
+        tag.putBoolean(Mc264WorldItemText.PREVIEW_TAG_AGGRESSIVE, false);
+        check(!Mc264WorldItemText.consumePreviewAggressive(tag), "i2281: 0b -> false");
+        check(!tag.contains(Mc264WorldItemText.PREVIEW_TAG_AGGRESSIVE), "i2281: stripped after 0b");
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
         Mc264WorldItemText.clearEntityPreviews();

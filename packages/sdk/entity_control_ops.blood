@@ -43,8 +43,12 @@ pub const ENT_CTRL_HIDE_BOSS_BAR: u32 = 1u32 << 3u32
 /// invisibility from `minecraft:invisibility` in `updateInvisibilityStatus` on their first tick
 /// and whenever potion effects change.
 pub const ENT_CTRL_INVISIBLE: u32 = 1u32 << 4u32
+/// `WorldWrite.entity_set_flags` bit 5: `Mob.setAggressive` (raises arms, bows, or axes on `Mob`
+/// entities; safely ignored on non-`Mob` entities). Vanilla does not save this state in NBT; for
+/// `Gpu.entity_preview_intern`, pass `"marrow:aggressive":1b` in the preview SNBT.
+pub const ENT_CTRL_AGGRESSIVE: u32 = 1u32 << 5u32
 /// Bitmask of all valid `ENT_CTRL_*` flags.
-pub const ENT_CTRL_FLAGS_MASK: u32 = (1u32 << 5u32) - 1u32
+pub const ENT_CTRL_FLAGS_MASK: u32 = (1u32 << 6u32) - 1u32
 
 /// Maximum `ignore_ticks` retained by `WorldWrite.entity_set_target` (`72000`, 1 hour; larger values clamp).
 pub const ENTITY_TARGET_IGNORE_MAX_TICKS: u32 = 72_000u32

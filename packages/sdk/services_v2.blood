@@ -4837,7 +4837,8 @@ pub shareable service Gpu {
     /// return the same handle. Non-visual tags (`id`, `UUID`, `Pos`, `Motion`, `Rotation`,
     /// `Passengers`, `PortalCooldown`, `fall_distance`, `Brain`, `ActiveEffects`,
     /// `active_effects`, `Offers`, `Inventory`, `Items`, `Command`, `command_storage`) are
-    /// stripped before loading and position is reset to `(0, 0, 0)`. Cleared on level change,
+    /// stripped before loading and position is reset to `(0, 0, 0)`. Optional `"marrow:aggressive":1b`
+    /// is stripped before loading and calls `Mob.setAggressive(true)` on `Mob` previews. Cleared on level change,
     /// disconnect, slot clear/disable/unload, pack swap, client close, and uninstall. Client-only.
     fn entity_preview_intern(type_hash: u64, snbt: str) -> u32
     /// Queues up to `WORLD_ENTITY_MAX_PER_FRAME` (`256`) in-world 3D miniature entity renders for the
@@ -9973,7 +9974,7 @@ pub shareable service WorldWrite {
     /// replaced, or before a furnace would consume a `MITX_FLAG_DYNAMIC_FUEL` stack. Returns executed ticks. Server-only.
     fn tick_block_entity(dim: i32, x: i32, y: i32, z: i32, extra_ticks: u16) -> u16
     /// Sets or clears per-mod-slot `ENT_CTRL_*` flags (`NO_AI`, `NO_GRAVITY`, `SILENT`, `HIDE_BOSS_BAR`,
-    /// `INVISIBLE`) on a live non-player entity (including non-living entities such as item frames).
+    /// `INVISIBLE`, `AGGRESSIVE`) on a live non-player entity (including non-living entities such as item frames).
     /// Rejects overlapping `set_mask` and `clear_mask`. Merged across mods and restored to baseline on
     /// loaded entities on disable, quarantine, trap, and unload; server shutdown clears tracking after
     /// saving so flags vanilla persists in NBT (such as `Invisible` on item frames and armor stands)
