@@ -345,6 +345,8 @@ pub struct RedstoneNet {
     pub comp_out: Vec<u8>
     /// Per-component 16-bit mask where bit `c` is set iff channel `c` strength is non-zero.
     pub comp_mask: Vec<u16>
+    /// Component count populated by the previous `evaluate` call (bounds clearing of retired slots).
+    priv prev_comp_count: u32 = 0u32
 }
 
 /// Allocates a `RedstoneNet` pre-sized for `node_count` nodes and `comp_count` components.
@@ -357,6 +359,7 @@ pub fn RedstoneNet.new(node_count: u32, comp_count: u32) -> RedstoneNet {
         inputs: Vec.filled<u8>(nc * 16u64, 0u8)
         comp_out: Vec.filled<u8>(cc * 16u64, 0u8)
         comp_mask: Vec.filled<u16>(cc, 0u16)
+        prev_comp_count: 0u32
     }
 }
 
@@ -419,8 +422,12 @@ pub fn RedstoneNet.evaluate(mut rn: RedstoneNet, g: CsrGraph) {
     let cap_a: u64 = rn.comp_cap.to_u64()
     let cap_b: u64 = if out_comps < mask_comps { out_comps } else { mask_comps }
     let cap_u64: u64 = if cap_a < cap_b { cap_a } else { cap_b }
+    let cc_u64: u64 = cc.to_u64()
+    let prev_u64: u64 = rn.prev_comp_count.to_u64()
+    let want_clear: u64 = if prev_u64 > cc_u64 { prev_u64 } else { cc_u64 }
+    let clear_u64: u64 = if want_clear < cap_u64 { want_clear } else { cap_u64 }
     let ci: u64 = 0u64
-    while ci < cap_u64 {
+    while ci < clear_u64 {
         rn.comp_mask[ci] = 0u16
         let base: u64 = ci * 16u64
         let ch: u64 = 0u64
@@ -430,6 +437,7 @@ pub fn RedstoneNet.evaluate(mut rn: RedstoneNet, g: CsrGraph) {
         }
         ci += 1u64
     }
+    rn.prev_comp_count = if cc_u64 < cap_u64 { cc } else { cap_u64.to_u32() }
 
     let g_nodes: u64 = g.comp_id.len()
     let in_nodes: u64 = rn.inputs.len() / 16u64

@@ -2229,3 +2229,38 @@ test "issue_2867_channel_router_preserves_fallback_fairness_across_varying_budge
     }
     assert fc[0u64] == 10u32 && fc[1u64] == 10u32 && fc[2u64] == 10u32
 }
+
+@budget(max_heap_allocs: 0)
+priv fn g2955_eval_no_alloc(mut rn: RedstoneNet, g: CsrGraph) {
+    RedstoneNet.evaluate(mut rn, g)
+}
+
+test "issue_2955_redstone_net_clears_retired_components_once_and_tracks_active_count" {
+    let empty: [CsrEdge; 0] = []
+    let big: CsrGraph = CsrGraph.from_edges(64u32, empty)
+    CsrGraph.compute_components(mut big)
+    let small: CsrGraph = CsrGraph.from_edges(1u32, empty)
+    CsrGraph.compute_components(mut small)
+
+    let rn: RedstoneNet = RedstoneNet.new(64u32, 64u32)
+    RedstoneNet.set_input(mut rn, 63u32, 7u8, 12u8)
+    RedstoneNet.set_input(mut rn, 0u32, 3u8, 9u8)
+    g2955_eval_no_alloc(mut rn, big)
+    assert RedstoneNet.read_component(rn, 63u32, 7u8) == 12u8
+    assert RedstoneNet.component_mask(rn, 63u32) == (1u16 << 7u16)
+    assert rn.prev_comp_count == 64u32
+
+    // First shrink clears retired components 1..64 once and drops prev_comp_count to 1.
+    g2955_eval_no_alloc(mut rn, small)
+    assert RedstoneNet.read_component(rn, 0u32, 3u8) == 9u8
+    assert RedstoneNet.read_component(rn, 63u32, 7u8) == 0u8
+    assert RedstoneNet.component_mask(rn, 63u32) == 0u16
+    assert rn.prev_comp_count == 1u32
+
+    // Subsequent small evaluations only touch the active component.
+    RedstoneNet.set_input(mut rn, 0u32, 3u8, 4u8)
+    g2955_eval_no_alloc(mut rn, small)
+    assert RedstoneNet.read_component(rn, 0u32, 3u8) == 4u8
+    assert RedstoneNet.read_component(rn, 63u32, 7u8) == 0u8
+    assert rn.prev_comp_count == 1u32
+}
