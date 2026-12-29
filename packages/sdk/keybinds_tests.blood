@@ -853,3 +853,68 @@ test "issue_2831_sim_host_keybind_conflict_flags_parity_and_4096" {
         assert (row[0u64].flags & KEYBIND_FLAG_DEFAULT) != 0u32
     }
 }
+
+test "issue_3383_sim_action_just_pressed_client_tick_edges" {
+    let s = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        // 1. Held action pressed before multiple render frames is still visible on the first ClientTick,
+        //    while the render-frame view already cleared after sim_advance_frame.
+        sim_set_raw_action(s, ACTION_JUMP, true)
+        assert Input.action_just_pressed(ACTION_JUMP)
+        sim_advance_frame(s)
+        sim_advance_frame(s)
+        assert Input.action_down(ACTION_JUMP)
+        assert !Input.action_just_pressed(ACTION_JUMP)
+
+        sim_begin_client_tick(s)
+        assert Input.action_just_pressed(ACTION_JUMP)
+        // Repeated reads inside the same ClientTick agree.
+        assert Input.action_just_pressed(ACTION_JUMP)
+        sim_end_client_tick(s)
+
+        // Subsequent ClientTick while still held does not repeat the edge.
+        sim_begin_client_tick(s)
+        assert Input.action_down(ACTION_JUMP)
+        assert !Input.action_just_pressed(ACTION_JUMP)
+        sim_end_client_tick(s)
+
+        // 2. Multiple ClientTicks within a single render frame see the rising edge once,
+        //    without clearing the render-frame edge on that same frame.
+        sim_set_raw_action(s, ACTION_FORWARD, true)
+        for t in 0u32..4u32 {
+            sim_begin_client_tick(s)
+            assert Input.action_just_pressed(ACTION_FORWARD) == (t == 0u32)
+            sim_end_client_tick(s)
+        }
+        assert Input.action_just_pressed(ACTION_FORWARD)
+        sim_advance_frame(s)
+        assert !Input.action_just_pressed(ACTION_FORWARD)
+
+        // 3. Releasing across a tick and pressing again produces a fresh tick edge.
+        sim_set_raw_action(s, ACTION_JUMP, false)
+        sim_begin_client_tick(s)
+        assert !Input.action_just_pressed(ACTION_JUMP)
+        sim_end_client_tick(s)
+
+        // Stray sim_end_client_tick outside an active tick does not consume a pending press.
+        sim_set_raw_action(s, ACTION_JUMP, true)
+        sim_end_client_tick(s)
+        sim_begin_client_tick(s)
+        assert Input.action_just_pressed(ACTION_JUMP)
+        // Back-to-back sim_begin_client_tick advances the previous-tick action snapshot.
+        sim_begin_client_tick(s)
+        assert !Input.action_just_pressed(ACTION_JUMP)
+        sim_end_client_tick(s)
+
+        // 4. Mod-held actions via InputWrite.action_set_held also follow effective-action tick edges.
+        InputWrite.action_set_held(ACTION_SNEAK, true)
+        sim_advance_frame(s)
+        sim_begin_client_tick(s)
+        assert Input.action_just_pressed(ACTION_SNEAK)
+        sim_end_client_tick(s)
+        sim_begin_client_tick(s)
+        assert !Input.action_just_pressed(ACTION_SNEAK)
+        sim_end_client_tick(s)
+    }
+}

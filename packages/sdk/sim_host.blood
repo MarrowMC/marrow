@@ -1820,6 +1820,7 @@ pub struct SimState {
     pub mod_held_movement_slots: Vec<(u32, u32)>
     /// Bitmask of effective logical actions held during the previous frame (updated by `sim_advance_frame`).
     pub prev_actions_down: u32
+    priv ct_prev_actions_down: u32
     /// Bitmask of one-shot logical action clicks queued on the current frame (cleared by `sim_advance_frame`).
     pub action_clicks: u32
     /// Accumulated `InputWrite.turn_view` yaw delta in degrees on the current frame (cleared by `sim_advance_frame`).
@@ -3010,6 +3011,7 @@ pub fn SimState.new() -> SimState {
         mod_held_movement: 0u32
         mod_held_movement_slots: Vec.new<(u32, u32)>()
         prev_actions_down: 0u32
+        ct_prev_actions_down: 0u32
         action_clicks: 0u32
         pending_turn_yaw: 0.0f32
         pending_turn_pitch: 0.0f32
@@ -5198,13 +5200,17 @@ pub fn sim_tap_key(s: std.sync.Shared<std.sync.Mutex<SimState>>, code: u32) {
 
 /// Latches all key and keybind press/release edges accumulated since the previous simulated
 /// `.ClientTick` (across any number of `sim_advance_frame` calls) and switches `SimHost`'s
-/// `Input.key_just_pressed`, `Input.key_just_released`, and `Input.keybind_just_pressed` to read
-/// that snapshot until `sim_end_client_tick` (or the next `sim_begin_client_tick`).
+/// `Input.key_just_pressed`, `Input.key_just_released`, `Input.keybind_just_pressed`, and
+/// `Input.action_just_pressed` to read tick-scoped edge history until `sim_end_client_tick`
+/// (or the next `sim_begin_client_tick`).
 ///
 /// Repeated reads within the same tick agree. Does not alter render-frame edge state, so existing
 /// frame-only callers are unaffected.
 pub fn sim_begin_client_tick(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if st.ct_input_active {
+            st.ct_prev_actions_down = sim_effective_actions(st)
+        }
         st.ct_latched_pressed = st.ct_pending_pressed
         st.ct_latched_released = st.ct_pending_released
         st.ct_pending_pressed = [0u64; 8]
@@ -5221,6 +5227,9 @@ pub fn sim_begin_client_tick(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
 /// clearing the latched tick edges and restoring render-frame edge reads.
 pub fn sim_end_client_tick(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if st.ct_input_active {
+            st.ct_prev_actions_down = sim_effective_actions(st)
+        }
         st.ct_latched_pressed = [0u64; 8]
         st.ct_latched_released = [0u64; 8]
         st.keybinds.ct_latched_just_pressed = Set.new<u64>()
