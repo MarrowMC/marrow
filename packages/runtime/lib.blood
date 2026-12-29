@@ -12259,6 +12259,7 @@ priv fn rt_init_with_loader_dyn(frame_addr: u64, gl_loader: u64) -> i32 needs {
         b_init_sl[0u64].sim.chunk_gens.clear()
         b_init_sl[0u64].sim.chunk_next_gen = 0u32
         b_init_sl[0u64].sim.evicting_chunks.clear()
+        b_init_sl[0u64].clot_mount_rev = 0u64
         b_init_sl[0u64].mod_cfg.mcfg_synced_rev = 0u64
         rt_box_put<HostBridge>(init_bh, move b_init_bx)
     }
