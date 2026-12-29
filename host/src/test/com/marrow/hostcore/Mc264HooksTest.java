@@ -10979,13 +10979,13 @@ public final class Mc264HooksTest {
 
     private static void verifyHookRegistryAndSynthetic(Set<String> serverTargets, Set<String> clientTargets) throws Exception {
         checkServerTargetDeclarations(serverTargets);
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 339,
-            "expected 339 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 340,
+            "expected 340 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 340,
-            "expected 340 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 341,
+            "expected 341 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 341, "expected 341 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 342, "expected 342 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, false, false, false), "base client targets SoundManager");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, true), "dedicated server skips SoundManager");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, false, false, false), "base client targets DeathScreen");
@@ -12234,10 +12234,35 @@ public final class Mc264HooksTest {
             check(cullInv.contains(Mc264Hooks.ADAPTER + ".onCameraCullFov")
                 && !cullInv.contains("java/lang/Math.max"),
                 "patched 26.4.1 Camera.createCullFrustum redirects Math.max -> onCameraCullFov: " + cullInv);
+            check(cullInv.contains(Mc264Hooks.DETACHED_CAM + ".onCullFrustumProjection")
+                && !cullInv.contains("org/joml/Matrix4f.perspective"),
+                "i2277: Camera.createCullFrustum redirects Matrix4f.perspective -> onCullFrustumProjection: " + cullInv);
+            Set<String> extCamInv = methodInvokes(patched, "extractRenderState",
+                "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/DeltaTracker;)V");
+            check(extCamInv.contains(Mc264Hooks.DETACHED_CAM + ".onCameraProjectionMatrix")
+                && !extCamInv.contains("net/minecraft/client/renderer/Projection.getMatrix"),
+                "i2277: Camera.extractRenderState redirects Projection.getMatrix -> onCameraProjectionMatrix: " + extCamInv);
+            Set<String> vrpInv = methodInvokes(patched, "getViewRotationProjectionMatrix",
+                "(Lorg/joml/Matrix4f;)Lorg/joml/Matrix4f;");
+            check(vrpInv.contains(Mc264Hooks.DETACHED_CAM + ".overrideViewRotationProjectionMatrix"),
+                "i2277: Camera.getViewRotationProjectionMatrix calls overrideViewRotationProjectionMatrix: " + vrpInv);
+            boolean hasProjField = ClassFile.of().parse(patched).fields().stream().anyMatch(fm ->
+                "projection".equals(fm.fieldName().stringValue())
+                    && "Lnet/minecraft/client/renderer/Projection;".equals(fm.fieldType().stringValue())
+                    && (fm.flags().flagsMask() & ClassFile.ACC_STATIC) == 0);
+            check(hasProjField, "i2277: 26.4.1 Camera has non-static field projection:Projection");
             Set<String> probeInv = methodInvokes(patched, "attributeProbe",
                 "()Lnet/minecraft/world/attribute/EnvironmentAttributeProbe;");
             check(probeInv.contains(Mc264Hooks.WEATHER_CTRL + ".onCameraAttributeProbe"),
                 "patched 26.4.1 Camera.attributeProbe filters via onCameraAttributeProbe: " + probeInv);
+        }
+        if (Mc264Hooks.CLS_FRUSTUM.equals(internal)) {
+            Set<String> frInv = methodInvokes(patched, "offsetToFullyIncludeCameraCube",
+                "(I)Lnet/minecraft/client/renderer/culling/Frustum;");
+            check(frInv.contains(Mc264Hooks.DETACHED_CAM + ".overrideOffsetToFullyIncludeCameraCube"),
+                "i2277: Frustum.offsetToFullyIncludeCameraCube calls overrideOffsetToFullyIncludeCameraCube: " + frInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "i2277: dedicated server skips patching 26.4.1 Frustum");
         }
         if (Mc264Hooks.CLS_SKY_RENDERER.equals(internal)) {
             Set<String> minYInv = methodInvokes(patched, "isBelowMinY",

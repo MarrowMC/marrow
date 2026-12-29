@@ -199,6 +199,7 @@ public final class Mc264Hooks {
     public static final String CLS_INPUT_CONSTANTS = "com/mojang/blaze3d/platform/InputConstants";
     public static final String CLS_TEXT_INPUT_MANAGER = "com/mojang/blaze3d/platform/TextInputManager";
     public static final String CLS_CAMERA = "net/minecraft/client/Camera";
+    public static final String CLS_FRUSTUM = "net/minecraft/client/renderer/culling/Frustum";
     public static final String CLS_FOG_RENDERER = "net/minecraft/client/renderer/fog/FogRenderer";
     public static final String CLS_GAME_RENDERER = "net/minecraft/client/renderer/GameRenderer";
     public static final String CLS_SHADER_MANAGER = "net/minecraft/client/renderer/ShaderManager";
@@ -4775,6 +4776,28 @@ public final class Mc264Hooks {
                 "createCullFrustum", "()Lnet/minecraft/client/renderer/culling/Frustum;",
                 InvokeMatch.first("java/lang/Math", "max", "(FF)F"),
                 ADAPTER, "onCameraCullFov", "(FF)F"),
+            // #2277: parallel (orthographic) projection for detached camera (same [-1024, 1024] volume
+            // for render projection, getViewRotationProjectionMatrix, and cull frustum).
+            Hook.redirectInvoke(
+                "createCullFrustum", "()Lnet/minecraft/client/renderer/culling/Frustum;",
+                InvokeMatch.first("org/joml/Matrix4f", "perspective", "(FFFFZ)Lorg/joml/Matrix4f;"),
+                DETACHED_CAM, "onCullFrustumProjection",
+                "(Lorg/joml/Matrix4f;FFFFZ)Lorg/joml/Matrix4f;"),
+            Hook.redirectInvoke(
+                "extractRenderState",
+                "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/DeltaTracker;)V",
+                InvokeMatch.first("net/minecraft/client/renderer/Projection", "getMatrix",
+                    "(Lorg/joml/Matrix4f;)Lorg/joml/Matrix4f;"),
+                DETACHED_CAM, "onCameraProjectionMatrix",
+                "(Lnet/minecraft/client/renderer/Projection;Lorg/joml/Matrix4f;)Lorg/joml/Matrix4f;"),
+            Hook.headOverrideRef(
+                "getViewRotationProjectionMatrix",
+                "(Lorg/joml/Matrix4f;)Lorg/joml/Matrix4f;",
+                DETACHED_CAM, "overrideViewRotationProjectionMatrix",
+                "(Lnet/minecraft/client/Camera;Lnet/minecraft/client/renderer/Projection;Lorg/joml/Matrix4f;)Lorg/joml/Matrix4f;",
+                Arg.THIS,
+                Arg.field(CLS_CAMERA, "projection", "Lnet/minecraft/client/renderer/Projection;"),
+                Arg.aload(1)),
             Hook.tail(
                 "extractRenderState",
                 "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/DeltaTracker;)V",
@@ -4787,6 +4810,15 @@ public final class Mc264Hooks {
                 "()Lnet/minecraft/world/attribute/EnvironmentAttributeProbe;",
                 WEATHER_CTRL, "onCameraAttributeProbe",
                 "(Lnet/minecraft/world/attribute/EnvironmentAttributeProbe;Lnet/minecraft/client/Camera;)Lnet/minecraft/world/attribute/EnvironmentAttributeProbe;",
+                Arg.THIS)
+        )),
+        Map.entry(CLS_FRUSTUM, List.of(
+            // #2277: skip camera-cube step-back loop while parallel projection is active (never terminates).
+            Hook.headOverrideRef(
+                "offsetToFullyIncludeCameraCube",
+                "(I)Lnet/minecraft/client/renderer/culling/Frustum;",
+                DETACHED_CAM, "overrideOffsetToFullyIncludeCameraCube",
+                "(Lnet/minecraft/client/renderer/culling/Frustum;)Lnet/minecraft/client/renderer/culling/Frustum;",
                 Arg.THIS)
         )),
         Map.entry(CLS_FOG_RENDERER, List.of(

@@ -1412,13 +1412,26 @@ public final class Mc264CameraOpsTest {
             // Active detached camera override leaves distance unscaled.
             byte[] dbuf = new byte[LodBridgeCodec.MRHI_RES_DETACHED_CAMERA_BYTES];
             check(LodBridgeCodec.encodeDetachedCamera(dbuf, 0, LodBridgeCodec.CAM_DETACH_ACTIVE,
-                0, 0, 0, 0, 0, 0, 0f, 0f, 0f, 0f, 0f, 0f) == 84, "tp encode detached");
+                0, 0, 0, 0, 0, 0, 0f, 0f, 0f, 0f, 0f, 0f) == 88, "tp encode detached");
             check(ops.applyResourcePacket(java.nio.ByteBuffer.wrap(dbuf), null, null), "tp apply detached");
             check(Mc264DetachedCamera.isActive(), "tp detached active");
             checkNear(Mc264DetachedCamera.filterThirdPersonDistance(4.0f, 6.5f), 6.5f, 0.0f, "tp bypassed while detached");
 
             // Deactivate detached camera -> 2.0 applies again; bounds 0.5 and 3.0 accepted.
-            check(LodBridgeCodec.encodeDetachedCamera(dbuf, 0, 0, 0, 0, 0, 0, 0, 0, 0f, 0f, 0f, 0f, 0f, 0f) == 84, "tp clear detached");
+            // #2277: Gpu.set_fov projection scale is ignored while parallel_height > 0.
+            check(LodBridgeCodec.encodeDetachedCamera(dbuf, 0, LodBridgeCodec.CAM_DETACH_ACTIVE,
+                0, 0, 0, 0, 0, 0, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 24.0f) == 88, "parallel encode detached");
+            check(ops.applyResourcePacket(java.nio.ByteBuffer.wrap(dbuf), null, null), "parallel apply detached");
+            RenderFrameSync rfsPar = new RenderFrameSync();
+            rfsPar.setFovDeg(70.0f);
+            check(rfsPar.applyFovScale(0.5f), "parallel applyFovScale");
+            Matrix4f parProj = Mc264DetachedCamera.writeParallelProjection(new Matrix4f(), 24.0f, 16.0f / 9.0f, true, true);
+            Matrix4f parCopy = new Matrix4f(parProj);
+            checkNear(ops.applyProjectionScale(rfsPar, parProj), 1.0f, 0.0f, "parallel ignores Gpu.set_fov scale");
+            check(parProj.equals(parCopy), "parallel projection matrix unchanged by applyProjectionScale");
+            check(ops.applyResourcePacket(java.nio.ByteBuffer.wrap(dbuf, 0, 84), null, null), "legacy 84 B v2 packet accepted");
+            check(!Mc264DetachedCamera.isParallelProjection(), "legacy 84 B v2 packet resets parallel_height to 0");
+            check(LodBridgeCodec.encodeDetachedCamera(dbuf, 0, 0, 0, 0, 0, 0, 0, 0, 0f, 0f, 0f, 0f, 0f, 0f) == 88, "tp clear detached");
             check(ops.applyResourcePacket(java.nio.ByteBuffer.wrap(dbuf), null, null), "tp apply clear detached");
             checkNear(Mc264DetachedCamera.filterThirdPersonDistance(4.0f, 0.0f), 8.0f, 0.0f, "tp active after detach clear");
             check(LodBridgeCodec.encodeCameraExt(ebuf, 0, 0, -1.0f, 0.5f) == 16, "tp encode 0.5");

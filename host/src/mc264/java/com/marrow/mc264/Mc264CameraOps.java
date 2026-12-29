@@ -144,7 +144,7 @@ public final class Mc264CameraOps {
      * {@code proj.scaleLocal(s, s, 1)} equals {@code (P * S) * B} after {@code bobHurt}/{@code bobView}.
      */
     public float applyProjectionScale(RenderFrameSync rfs, Matrix4f proj) {
-        if (rfs == null || proj == null) {
+        if (rfs == null || proj == null || Mc264DetachedCamera.isParallelProjection()) {
             this.lastProjScale = 1.0f;
             return 1.0f;
         }
@@ -198,7 +198,8 @@ public final class Mc264CameraOps {
         int len = dup.remaining();
         int sub = dup.getInt(dup.position());
         if (sub == LodBridgeCodec.MRHI_RES_DETACHED_CAMERA) {
-            if (len != LodBridgeCodec.MRHI_RES_DETACHED_CAMERA_BYTES) {
+            if (len != LodBridgeCodec.MRHI_RES_DETACHED_CAMERA_BYTES
+                && len != LodBridgeCodec.MRHI_RES_DETACHED_CAMERA_V2_BYTES) {
                 return false;
             }
             dup.get(pktScratch, 0, len);
@@ -329,9 +330,11 @@ public final class Mc264CameraOps {
         RenderFrameSync rfs = runtime.renderFrameSync();
         Camera cam = mc.gameRenderer != null ? mc.gameRenderer.mainCamera() : null;
         float baseFov = (cam != null && cam.isInitialized()) ? cam.getFov() : rfs.getFovDeg();
-        float fovPs = computeProjScale(baseFov, rfs.getFovScale());
-        if (Float.floatToIntBits(fovPs) != Float.floatToIntBits(1.0f)) {
-            projScratch.scaleLocal(fovPs, fovPs, 1.0f);
+        if (!Mc264DetachedCamera.isParallelProjection()) {
+            float fovPs = computeProjScale(baseFov, rfs.getFovScale());
+            if (Float.floatToIntBits(fovPs) != Float.floatToIntBits(1.0f)) {
+                projScratch.scaleLocal(fovPs, fovPs, 1.0f);
+            }
         }
         viewScratch.get(view16);
         projScratch.get(proj16);

@@ -31,11 +31,15 @@ pub const CAM_DETACH_FLAG_MASK: u32 = (1u32 << 11u32) - 1u32
 
 /// Largest absolute camera coordinate in blocks (`30,000,000`, the world border).
 pub const CAMERA_COORD_MAX: f64 = 30_000_000.0f64
+/// Maximum accepted `DetachedCameraSpec.parallel_height` in blocks (`4096.0`; `0.0` selects perspective).
+pub const CAMERA_PARALLEL_HEIGHT_MAX: f32 = 4096.0f32
 
 /// Prior ABI v4 little-endian wire byte size of `DetachedCameraSpec` without trailing `roll` (`76` bytes).
 pub const DETACHED_CAMERA_SPEC_V1_WIRE_BYTES: u64 = 76u64
-/// Exact little-endian wire byte size of `DetachedCameraSpec` including trailing `roll` (`80` bytes).
-pub const DETACHED_CAMERA_SPEC_WIRE_BYTES: u64 = 80u64
+/// Prior ABI v4 little-endian wire byte size of `DetachedCameraSpec` with `roll` and without `parallel_height` (`80` bytes).
+pub const DETACHED_CAMERA_SPEC_V2_WIRE_BYTES: u64 = 80u64
+/// Exact little-endian wire byte size of `DetachedCameraSpec` including trailing `roll` and `parallel_height` (`84` bytes).
+pub const DETACHED_CAMERA_SPEC_WIRE_BYTES: u64 = 84u64
 
 /// Sentinel `Gpu.set_lightmap_brightness` value meaning inherit/clear override (`-1.0`).
 pub const LIGHTMAP_BRIGHTNESS_INHERIT: f32 = -1.0f32
@@ -99,6 +103,9 @@ pub struct DetachedCameraSpec {
     pub y_bob: f32 = 0.0f32
     /// Camera roll in degrees, positive to the right (clockwise looking forward; horizon tilts counter-clockwise).
     pub roll: f32 = 0.0f32
+    /// Visible vertical height in blocks for parallel (orthographic) projection (`0.0` = perspective, valid `0.0..=4096.0`).
+    /// When `> 0.0`, rendering and the cull frustum share a centered orthographic volume with depth `[-1024, 1024]` and `Gpu.set_fov` is ignored.
+    pub parallel_height: f32 = 0.0f32
 }
 
 /// Returns an inactive, zeroed `DetachedCameraSpec`.
@@ -111,6 +118,7 @@ pub fn detached_camera_spec_empty() -> DetachedCameraSpec {
         yaw: 0.0f32, pitch: 0.0f32,
         x_bob_o: 0.0f32, y_bob_o: 0.0f32, x_bob: 0.0f32, y_bob: 0.0f32,
         roll: 0.0f32,
+        parallel_height: 0.0f32,
     }
 }
 
@@ -160,6 +168,9 @@ pub fn detached_camera_spec_valid(spec: DetachedCameraSpec) -> bool {
         && std.f32.is_finite(spec.x_bob_o) && std.f32.is_finite(spec.y_bob_o)
         && std.f32.is_finite(spec.x_bob) && std.f32.is_finite(spec.y_bob)
         && std.f32.is_finite(spec.roll)
+        && std.f32.is_finite(spec.parallel_height)
+        && spec.parallel_height >= 0.0f32
+        && spec.parallel_height <= CAMERA_PARALLEL_HEIGHT_MAX
 }
 
 /// Returns `true` when `brightness` is finite and either `< 0.0` (clear/inherit) or in `0.0..=16.0`.
@@ -168,7 +179,7 @@ pub fn lightmap_brightness_valid(brightness: f32) -> bool {
     std.f32.is_finite(brightness) && brightness <= LIGHTMAP_BRIGHTNESS_MAX
 }
 
-/// Encodes an 80-byte little-endian `DetachedCameraSpec` into `out[0..80]`.
+/// Encodes an 84-byte little-endian `DetachedCameraSpec` into `out[0..84]`.
 @budget(max_heap_allocs: 0)
 pub fn encode_detached_camera_spec(mut out: [u8], spec: DetachedCameraSpec) -> bool {
     if out.len() < DETACHED_CAMERA_SPEC_WIRE_BYTES || !detached_camera_spec_valid(spec) {
@@ -179,6 +190,9 @@ pub fn encode_detached_camera_spec(mut out: [u8], spec: DetachedCameraSpec) -> b
     } else {
         let c: DetachedCameraSpec = spec
         c.pitch = clamp_camera_pitch(c.pitch)
+        if c.parallel_height == 0.0f32 {
+            c.parallel_height = 0.0f32
+        }
         c
     }
     wire.put_u32_le(mut out, 0u64, s.flags)
@@ -195,18 +209,28 @@ pub fn encode_detached_camera_spec(mut out: [u8], spec: DetachedCameraSpec) -> b
     wire.put_u32_le(mut out, 68u64, s.x_bob.to_bits())
     wire.put_u32_le(mut out, 72u64, s.y_bob.to_bits())
     wire.put_u32_le(mut out, 76u64, s.roll.to_bits())
+    wire.put_u32_le(mut out, 80u64, s.parallel_height.to_bits())
     true
 }
 
-/// Decodes an 80-byte little-endian `DetachedCameraSpec` from `src`. Also accepts the prior
-/// 76-byte ABI v4 payload (`DETACHED_CAMERA_SPEC_V1_WIRE_BYTES`) with `roll = 0.0`.
+/// Decodes an 84-byte little-endian `DetachedCameraSpec` from `src`. Also accepts the prior
+/// 76-byte (`DETACHED_CAMERA_SPEC_V1_WIRE_BYTES`, `roll = 0.0`, `parallel_height = 0.0`) and
+/// 80-byte (`DETACHED_CAMERA_SPEC_V2_WIRE_BYTES`, `parallel_height = 0.0`) ABI v4 payloads.
 @budget(max_heap_allocs: 0)
 pub fn decode_detached_camera_spec(src: [u8]) -> Option<DetachedCameraSpec> {
-    if src.len() != DETACHED_CAMERA_SPEC_WIRE_BYTES && src.len() != DETACHED_CAMERA_SPEC_V1_WIRE_BYTES {
+    if src.len() != DETACHED_CAMERA_SPEC_WIRE_BYTES
+        && src.len() != DETACHED_CAMERA_SPEC_V2_WIRE_BYTES
+        && src.len() != DETACHED_CAMERA_SPEC_V1_WIRE_BYTES
+    {
         return .None
     }
-    let roll: f32 = if src.len() == DETACHED_CAMERA_SPEC_WIRE_BYTES {
+    let roll: f32 = if src.len() >= DETACHED_CAMERA_SPEC_V2_WIRE_BYTES {
         std.f32.from_bits(wire.get_u32_le(src, 76u64))
+    } else {
+        0.0f32
+    }
+    let parallel_height: f32 = if src.len() == DETACHED_CAMERA_SPEC_WIRE_BYTES {
+        std.f32.from_bits(wire.get_u32_le(src, 80u64))
     } else {
         0.0f32
     }
@@ -225,6 +249,7 @@ pub fn decode_detached_camera_spec(src: [u8]) -> Option<DetachedCameraSpec> {
         x_bob: std.f32.from_bits(wire.get_u32_le(src, 68u64)),
         y_bob: std.f32.from_bits(wire.get_u32_le(src, 72u64)),
         roll,
+        parallel_height,
     }
     if !detached_camera_spec_valid(s) {
         return .None
@@ -233,6 +258,9 @@ pub fn decode_detached_camera_spec(src: [u8]) -> Option<DetachedCameraSpec> {
         return .Some(detached_camera_spec_empty())
     }
     s.pitch = clamp_camera_pitch(s.pitch)
+    if s.parallel_height == 0.0f32 {
+        s.parallel_height = 0.0f32
+    }
     .Some(s)
 }
 

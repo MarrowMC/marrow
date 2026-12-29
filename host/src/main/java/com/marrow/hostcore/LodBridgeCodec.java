@@ -97,10 +97,12 @@ public final class LodBridgeCodec {
     public static final int MRHI_RES_TERRAIN_SUBDIV = 33;
     /** Exact byte size of {@link #MRHI_RES_TERRAIN_SUBDIV}. */
     public static final int MRHI_RES_TERRAIN_SUBDIV_BYTES = 16;
-    /** {@code CMD_MRHI_RESOURCE} sub-op: latched composed detached camera override ({@code 84} bytes). */
+    /** {@code CMD_MRHI_RESOURCE} sub-op: latched composed detached camera override ({@code 88} bytes). */
     public static final int MRHI_RES_DETACHED_CAMERA = 34;
-    /** Exact byte size of {@link #MRHI_RES_DETACHED_CAMERA} ({@code 4 + 80}). */
-    public static final int MRHI_RES_DETACHED_CAMERA_BYTES = 84;
+    /** Prior byte size of {@link #MRHI_RES_DETACHED_CAMERA} without {@code parallelHeight} ({@code 4 + 80}). */
+    public static final int MRHI_RES_DETACHED_CAMERA_V2_BYTES = 84;
+    /** Exact byte size of {@link #MRHI_RES_DETACHED_CAMERA} ({@code 4 + 84}). */
+    public static final int MRHI_RES_DETACHED_CAMERA_BYTES = 88;
     /** {@code CMD_MRHI_RESOURCE} sub-op: composed {@code INPUT_CAP_*} mask and lightmap brightness ({@code 16} bytes). */
     public static final int MRHI_RES_CAMERA_EXT = 35;
     /** Exact byte size of {@link #MRHI_RES_CAMERA_EXT}. */
@@ -173,6 +175,8 @@ public final class LodBridgeCodec {
     public static final int CAM_DETACH_FLAG_MASK = (1 << 11) - 1;
     /** Largest absolute detached camera coordinate in blocks (mirrors {@code marrow.CAMERA_COORD_MAX}). */
     public static final double CAMERA_COORD_MAX = 30_000_000.0;
+    /** Maximum accepted {@code DetachedCameraSpec.parallelHeight} in blocks (mirrors {@code marrow.CAMERA_PARALLEL_HEIGHT_MAX}). */
+    public static final float CAMERA_PARALLEL_HEIGHT_MAX = 4096.0f;
 
     public static final int INPUT_CAP_MOVEMENT = 1;
     public static final int INPUT_CAP_KEEP_SNEAK = 1 << 1;
@@ -1030,15 +1034,38 @@ public final class LodBridgeCodec {
         return new CameraMatricesSnapshot(cx, cy, cz, view, proj, pt, flags);
     }
 
-    /** Decoded {@link #MRHI_RES_DETACHED_CAMERA} payload ({@code roll} in degrees, positive to the right). */
+    /**
+     * Decoded {@link #MRHI_RES_DETACHED_CAMERA} payload ({@code roll} in degrees, positive to the right;
+     * {@code parallelHeight} visible height in blocks for orthographic projection, {@code 0.0f} for perspective).
+     */
     public record DetachedCameraSpec(
         int flags,
         double prevX, double prevY, double prevZ,
         double x, double y, double z,
         float yaw, float pitch,
         float xBobO, float yBobO, float xBob, float yBob,
-        float roll
-    ) {}
+        float roll,
+        float parallelHeight
+    ) {
+        /** Convenience constructor defaulting {@code parallelHeight} to {@code 0.0f} (perspective). */
+        public DetachedCameraSpec(
+            int flags,
+            double prevX, double prevY, double prevZ,
+            double x, double y, double z,
+            float yaw, float pitch,
+            float xBobO, float yBobO, float xBob, float yBob,
+            float roll
+        ) {
+            this(flags, prevX, prevY, prevZ, x, y, z, yaw, pitch, xBobO, yBobO, xBob, yBob, roll, 0.0f);
+        }
+    }
+
+    /** Returns {@code true} when {@code parallelHeight} is finite and in {@code [0.0, 4096.0]}. */
+    public static boolean isValidParallelHeight(float parallelHeight) {
+        return Float.isFinite(parallelHeight)
+            && parallelHeight >= 0.0f
+            && parallelHeight <= CAMERA_PARALLEL_HEIGHT_MAX;
+    }
 
     /** Minimum accepted {@code Gpu.set_third_person_distance_scale} value. */
     public static final float THIRD_PERSON_DIST_SCALE_MIN = 0.5f;
@@ -1061,7 +1088,7 @@ public final class LodBridgeCodec {
         return Double.isFinite(v) && Math.abs(v) <= CAMERA_COORD_MAX;
     }
 
-    /** Encodes an 84-byte {@link #MRHI_RES_DETACHED_CAMERA} packet with {@code roll = 0.0f}, returning {@code 84} or {@code -1}. */
+    /** Encodes an 88-byte {@link #MRHI_RES_DETACHED_CAMERA} packet with {@code roll = 0.0f} and {@code parallelHeight = 0.0f}, returning {@code 88} or {@code -1}. */
     public static int encodeDetachedCamera(
         byte[] dst, int off, int flags,
         double prevX, double prevY, double prevZ,
@@ -1069,10 +1096,10 @@ public final class LodBridgeCodec {
         float yaw, float pitch,
         float xBobO, float yBobO, float xBob, float yBob
     ) {
-        return encodeDetachedCamera(dst, off, flags, prevX, prevY, prevZ, x, y, z, yaw, pitch, xBobO, yBobO, xBob, yBob, 0.0f);
+        return encodeDetachedCamera(dst, off, flags, prevX, prevY, prevZ, x, y, z, yaw, pitch, xBobO, yBobO, xBob, yBob, 0.0f, 0.0f);
     }
 
-    /** Encodes an 84-byte {@link #MRHI_RES_DETACHED_CAMERA} packet with {@code roll} (degrees, positive to the right), returning {@code 84} or {@code -1}. */
+    /** Encodes an 88-byte {@link #MRHI_RES_DETACHED_CAMERA} packet with {@code roll} and {@code parallelHeight = 0.0f}, returning {@code 88} or {@code -1}. */
     public static int encodeDetachedCamera(
         byte[] dst, int off, int flags,
         double prevX, double prevY, double prevZ,
@@ -1080,6 +1107,19 @@ public final class LodBridgeCodec {
         float yaw, float pitch,
         float xBobO, float yBobO, float xBob, float yBob,
         float roll
+    ) {
+        return encodeDetachedCamera(dst, off, flags, prevX, prevY, prevZ, x, y, z, yaw, pitch, xBobO, yBobO, xBob, yBob, roll, 0.0f);
+    }
+
+    /** Encodes an 88-byte {@link #MRHI_RES_DETACHED_CAMERA} packet with {@code roll} and {@code parallelHeight}, returning {@code 88} or {@code -1}. */
+    public static int encodeDetachedCamera(
+        byte[] dst, int off, int flags,
+        double prevX, double prevY, double prevZ,
+        double x, double y, double z,
+        float yaw, float pitch,
+        float xBobO, float yBobO, float xBob, float yBob,
+        float roll,
+        float parallelHeight
     ) {
         if (dst == null || off < 0 || off > dst.length - MRHI_RES_DETACHED_CAMERA_BYTES
             || (flags & ~CAM_DETACH_FLAG_MASK) != 0) {
@@ -1099,10 +1139,12 @@ public final class LodBridgeCodec {
             || !Float.isFinite(yaw) || !Float.isFinite(pitch)
             || !Float.isFinite(xBobO) || !Float.isFinite(yBobO)
             || !Float.isFinite(xBob) || !Float.isFinite(yBob)
-            || !Float.isFinite(roll)) {
+            || !Float.isFinite(roll)
+            || !isValidParallelHeight(parallelHeight)) {
             return -1;
         }
         float cp = Math.max(-90.0f, Math.min(90.0f, pitch));
+        float ph = parallelHeight == 0.0f ? 0.0f : parallelHeight;
         putIntLE(dst, off, MRHI_RES_DETACHED_CAMERA);
         putIntLE(dst, off + 4, flags);
         putLongLE(dst, off + 8, Double.doubleToRawLongBits(prevX));
@@ -1118,12 +1160,19 @@ public final class LodBridgeCodec {
         putIntLE(dst, off + 72, Float.floatToRawIntBits(xBob));
         putIntLE(dst, off + 76, Float.floatToRawIntBits(yBob));
         putIntLE(dst, off + 80, Float.floatToRawIntBits(roll));
+        putIntLE(dst, off + 84, Float.floatToRawIntBits(ph));
         return MRHI_RES_DETACHED_CAMERA_BYTES;
     }
 
-    /** Decodes an 84-byte {@link #MRHI_RES_DETACHED_CAMERA} packet, or {@code null} if invalid. */
+    /**
+     * Decodes an 88-byte {@link #MRHI_RES_DETACHED_CAMERA} packet (or a prior 84-byte
+     * {@link #MRHI_RES_DETACHED_CAMERA_V2_BYTES} packet with {@code parallelHeight = 0.0f}),
+     * or {@code null} if invalid.
+     */
     public static DetachedCameraSpec decodeDetachedCamera(byte[] src, int off, int len) {
-        if (src == null || off < 0 || len != MRHI_RES_DETACHED_CAMERA_BYTES || off > src.length - len
+        if (src == null || off < 0
+            || (len != MRHI_RES_DETACHED_CAMERA_BYTES && len != MRHI_RES_DETACHED_CAMERA_V2_BYTES)
+            || off > src.length - len
             || getIntLE(src, off) != MRHI_RES_DETACHED_CAMERA) {
             return null;
         }
@@ -1132,7 +1181,7 @@ public final class LodBridgeCodec {
             return null;
         }
         if ((flags & CAM_DETACH_ACTIVE) == 0) {
-            return flags == 0 ? new DetachedCameraSpec(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) : null;
+            return flags == 0 ? new DetachedCameraSpec(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) : null;
         }
         double px = Double.longBitsToDouble(getLongLE(src, off + 8));
         double py = Double.longBitsToDouble(getLongLE(src, off + 16));
@@ -1147,15 +1196,20 @@ public final class LodBridgeCodec {
         float xb = Float.intBitsToFloat(getIntLE(src, off + 72));
         float yb = Float.intBitsToFloat(getIntLE(src, off + 76));
         float roll = Float.intBitsToFloat(getIntLE(src, off + 80));
+        float parallelHeight = len == MRHI_RES_DETACHED_CAMERA_BYTES
+            ? Float.intBitsToFloat(getIntLE(src, off + 84))
+            : 0.0f;
         if (!isValidCameraCoord(px) || !isValidCameraCoord(py) || !isValidCameraCoord(pz)
             || !isValidCameraCoord(x) || !isValidCameraCoord(y) || !isValidCameraCoord(z)
             || !Float.isFinite(yaw) || !Float.isFinite(pitch)
             || !Float.isFinite(xbo) || !Float.isFinite(ybo)
             || !Float.isFinite(xb) || !Float.isFinite(yb)
-            || !Float.isFinite(roll)) {
+            || !Float.isFinite(roll)
+            || !isValidParallelHeight(parallelHeight)) {
             return null;
         }
-        return new DetachedCameraSpec(flags, px, py, pz, x, y, z, yaw, Math.max(-90.0f, Math.min(90.0f, pitch)), xbo, ybo, xb, yb, roll);
+        float ph = parallelHeight == 0.0f ? 0.0f : parallelHeight;
+        return new DetachedCameraSpec(flags, px, py, pz, x, y, z, yaw, Math.max(-90.0f, Math.min(90.0f, pitch)), xbo, ybo, xb, yb, roll, ph);
     }
 
     /** Encodes a 16-byte {@link #MRHI_RES_CAMERA_EXT} packet with default {@code 1.0f} third-person distance scale. */

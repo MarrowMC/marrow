@@ -4484,7 +4484,8 @@ pub shareable service Gpu {
     /// hand follow (including roll), submersion-fog and in-block-overlay hiding,
     /// and crosshair pick-source override. Tracked per mod slot (last writer wins) and auto-reset
     /// on disable, reload, unload, quarantine, disconnect, level change, and shutdown. Rejects
-    /// unknown flag bits, non-zero flags without `CAM_DETACH_ACTIVE`, or non-finite floats.
+    /// unknown flag bits, non-zero flags without `CAM_DETACH_ACTIVE`, non-finite floats, or
+    /// `parallel_height` outside `0.0..=4096.0` (`0.0` = perspective; `> 0.0` = orthographic, ignoring `Gpu.set_fov`).
     fn set_detached_camera(spec: DetachedCameraSpec) -> bool
     /// Sets the calling mod's client lightmap brightness override (`0.0..=16.0`, where `16.0` is
     /// fullbright), or clears/inherits when `brightness < 0.0` (`LIGHTMAP_BRIGHTNESS_INHERIT`).

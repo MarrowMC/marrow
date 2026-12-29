@@ -16,6 +16,10 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.LevelLoadingScreen;
 import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.player.LocalPlayer;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.device.GpuDevice;
+import net.minecraft.client.renderer.Projection;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.state.LightmapRenderState;
@@ -44,6 +48,7 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
@@ -118,6 +123,8 @@ public final class Mc264DetachedCamera {
     private static double prevX, prevY, prevZ;
     private static double curX, curY, curZ;
     private static float liveYaw, livePitch, liveRoll;
+    private static volatile float liveParallelHeight;
+    private static final Matrix4f VIEW_ROT_SCRATCH = new Matrix4f();
     private static float xBobO, yBobO, xBob, yBob;
     private static double lastInterpX, lastInterpY, lastInterpZ;
     private static boolean snapEyeHeightPending;
@@ -166,6 +173,90 @@ public final class Mc264DetachedCamera {
         int fl = detachFlags;
         return (fl & LodBridgeCodec.CAM_DETACH_ACTIVE) != 0
             && (fl & LodBridgeCodec.CAM_DETACH_SHOW_FAR_ENTITIES) != 0;
+    }
+
+    /** Half-depth (in blocks) of the centered parallel projection volume ({@code [-1024, 1024]}). */
+    public static final float PARALLEL_DEPTH_HALF = 1024.0f;
+
+    /** Returns {@code true} while an active detached camera requests parallel (orthographic) projection. */
+    public static boolean isParallelProjection() {
+        return (detachFlags & LodBridgeCodec.CAM_DETACH_ACTIVE) != 0 && liveParallelHeight > 0.0f;
+    }
+
+    /** Returns the active detached camera's {@code parallel_height} in blocks ({@code 0.0f} when perspective or inactive). */
+    public static float activeParallelHeight() {
+        return isParallelProjection() ? liveParallelHeight : 0.0f;
+    }
+
+    /**
+     * Writes a centered orthographic projection matrix for {@code parallelHeight} blocks tall,
+     * {@code aspect = width / height}, and depth {@code [-1024, 1024]}. When {@code reversedZ} is
+     * {@code true}, matches {@code Projection.getMatrix}'s reversed-Z convention (passing
+     * {@code zNear = +1024, zFar = -1024}); when {@code false}, matches {@code Camera.createCullFrustum}
+     * and JOML {@code FrustumIntersection} ({@code zNear = -1024, zFar = +1024}).
+     */
+    public static Matrix4f writeParallelProjection(
+        Matrix4f dest, float parallelHeight, float aspect, boolean reversedZ, boolean zZeroToOne
+    ) {
+        float safeAspect = (Float.isFinite(aspect) && aspect > 0.0f) ? aspect : 1.0f;
+        float halfH = parallelHeight * 0.5f;
+        float halfW = halfH * safeAspect;
+        float zNear = reversedZ ? PARALLEL_DEPTH_HALF : -PARALLEL_DEPTH_HALF;
+        float zFar = reversedZ ? -PARALLEL_DEPTH_HALF : PARALLEL_DEPTH_HALF;
+        return dest.setOrtho(-halfW, halfW, -halfH, halfH, zNear, zFar, zZeroToOne);
+    }
+
+    private static boolean deviceIsZZeroToOne() {
+        GpuDevice dev = RenderSystem.tryGetDevice();
+        return dev != null && dev.getDeviceInfo() != null && dev.getDeviceInfo().isZZeroToOne();
+    }
+
+    /** Redirects {@code Projection.getMatrix(Matrix4f)} inside {@code Camera.extractRenderState}. */
+    public static Matrix4f onCameraProjectionMatrix(Projection projection, Matrix4f dest) {
+        float ph = activeParallelHeight();
+        if (ph <= 0.0f || projection == null || dest == null) {
+            return projection != null ? projection.getMatrix(dest) : dest;
+        }
+        float w = projection.width();
+        float h = projection.height();
+        float aspect = (w > 0.0f && h > 0.0f) ? (w / h) : 1.0f;
+        return writeParallelProjection(dest, ph, aspect, true, deviceIsZZeroToOne());
+    }
+
+    /**
+     * Head-override on {@code Camera.getViewRotationProjectionMatrix(Matrix4f)} so callers
+     * (such as {@code RenderpearlWorldBridge.syncCamera}) never observe a stale cached
+     * perspective matrix when {@code parallel_height} changes without changing window size or FOV.
+     */
+    public static Matrix4f overrideViewRotationProjectionMatrix(Camera cam, Projection projection, Matrix4f dest) {
+        float ph = activeParallelHeight();
+        if (ph <= 0.0f || cam == null || projection == null || dest == null) {
+            return null;
+        }
+        float w = projection.width();
+        float h = projection.height();
+        float aspect = (w > 0.0f && h > 0.0f) ? (w / h) : 1.0f;
+        writeParallelProjection(dest, ph, aspect, true, deviceIsZZeroToOne());
+        return dest.mul(cam.getViewRotationMatrix(VIEW_ROT_SCRATCH));
+    }
+
+    /** Redirects {@code Matrix4f.perspective(FFFFZ)} inside {@code Camera.createCullFrustum}. */
+    public static Matrix4f onCullFrustumProjection(
+        Matrix4f dest, float fovyRad, float aspect, float zNear, float zFar, boolean zZeroToOne
+    ) {
+        float ph = activeParallelHeight();
+        if (ph <= 0.0f || dest == null) {
+            return dest != null ? dest.perspective(fovyRad, aspect, zNear, zFar, zZeroToOne) : null;
+        }
+        return writeParallelProjection(dest, ph, aspect, false, zZeroToOne);
+    }
+
+    /**
+     * Head-override on {@code Frustum.offsetToFullyIncludeCameraCube(int)}. Stepping backward
+     * along {@code viewVector} never widens an orthographic frustum and can loop forever.
+     */
+    public static Frustum overrideOffsetToFullyIncludeCameraCube(Frustum frustum) {
+        return isParallelProjection() ? frustum : null;
     }
 
     /** Returns the active {@code CAM_DETACH_*} bitmask. */
@@ -237,6 +328,7 @@ public final class Mc264DetachedCamera {
         if (!nowActive) {
             detachFlags = 0;
             liveRoll = 0.0f;
+            liveParallelHeight = 0.0f;
             if (wasActive) {
                 snapEyeHeightPending = true;
                 restoreCameraType(mc);
@@ -247,7 +339,7 @@ public final class Mc264DetachedCamera {
             }
             return;
         }
-        if (!Float.isFinite(spec.roll())) {
+        if (!Float.isFinite(spec.roll()) || !LodBridgeCodec.isValidParallelHeight(spec.parallelHeight())) {
             return;
         }
         boolean snap = !wasActive || (flags & LodBridgeCodec.CAM_DETACH_SNAP_ROTATION) != 0;
@@ -270,6 +362,7 @@ public final class Mc264DetachedCamera {
             livePitch = Math.clamp(spec.pitch() + pendingLookPitch, -90.0f, 90.0f);
         }
         liveRoll = spec.roll();
+        liveParallelHeight = spec.parallelHeight() == 0.0f ? 0.0f : spec.parallelHeight();
         xBobO = spec.xBobO();
         yBobO = spec.yBobO();
         xBob = spec.xBob();
@@ -307,6 +400,7 @@ public final class Mc264DetachedCamera {
         boolean wasActive = isActive();
         detachFlags = 0;
         liveRoll = 0.0f;
+        liveParallelHeight = 0.0f;
         inputCapFlags = 0;
         lightmapBrightness = LodBridgeCodec.LIGHTMAP_BRIGHTNESS_INHERIT;
         thirdPersonDistScale = LodBridgeCodec.THIRD_PERSON_DIST_SCALE_DEFAULT;

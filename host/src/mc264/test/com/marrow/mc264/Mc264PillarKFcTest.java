@@ -54,33 +54,104 @@ public final class Mc264PillarKFcTest {
         int fl = LodBridgeCodec.CAM_DETACH_FLAG_MASK;
         int n = LodBridgeCodec.encodeDetachedCamera(
             dbuf, 0, fl, 1.0, 64.0, -2.0, 2.0, 65.0, -1.0, 180.0f, 120.0f, 0.1f, 0.2f, 0.3f, 0.4f);
-        check(n == 84, "encodeDetachedCamera 84 B");
-        DetachedCameraSpec dec = LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 84);
-        check(dec != null && dec.flags() == fl && dec.pitch() == 90.0f && dec.x() == 2.0 && dec.roll() == 0.0f,
-            "decodeDetachedCamera clamps pitch and defaults roll to 0");
+        check(n == 88, "encodeDetachedCamera 88 B");
+        DetachedCameraSpec dec = LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 88);
+        check(dec != null && dec.flags() == fl && dec.pitch() == 90.0f && dec.x() == 2.0
+                && dec.roll() == 0.0f && dec.parallelHeight() == 0.0f,
+            "decodeDetachedCamera clamps pitch and defaults roll/parallelHeight to 0");
         check(LodBridgeCodec.encodeDetachedCamera(
-            dbuf, 0, fl, 1.0, 64.0, -2.0, 2.0, 65.0, -1.0, 180.0f, 10.0f, 0.1f, 0.2f, 0.3f, 0.4f, -35.5f) == 84,
-            "encodeDetachedCamera with roll 84 B");
-        DetachedCameraSpec decRoll = LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 84);
-        check(decRoll != null && decRoll.roll() == -35.5f, "decodeDetachedCamera preserves roll");
+            dbuf, 0, fl, 1.0, 64.0, -2.0, 2.0, 65.0, -1.0, 180.0f, 10.0f, 0.1f, 0.2f, 0.3f, 0.4f, -35.5f, 32.0f) == 88,
+            "encodeDetachedCamera with roll + parallelHeight 88 B");
+        DetachedCameraSpec decRoll = LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 88);
+        check(decRoll != null && decRoll.roll() == -35.5f && decRoll.parallelHeight() == 32.0f,
+            "decodeDetachedCamera preserves roll and parallelHeight");
+        DetachedCameraSpec decV2 = LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 84);
+        check(decV2 != null && decV2.roll() == -35.5f && decV2.parallelHeight() == 0.0f,
+            "decodeDetachedCamera accepts legacy 84 B v2 packet with parallelHeight=0");
         check(LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 80) == null, "decode rejects 80 B MRHI packet");
         check(LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 83) == null, "decode rejects 83 B MRHI packet");
-        byte[] over = new byte[85];
-        System.arraycopy(dbuf, 0, over, 0, 84);
-        check(LodBridgeCodec.decodeDetachedCamera(over, 0, 85) == null, "decode rejects 85 B MRHI packet");
+        check(LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 85) == null, "decode rejects 85 B MRHI packet");
+        check(LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 87) == null, "decode rejects 87 B MRHI packet");
+        byte[] over = new byte[89];
+        System.arraycopy(dbuf, 0, over, 0, 88);
+        check(LodBridgeCodec.decodeDetachedCamera(over, 0, 89) == null, "decode rejects 89 B MRHI packet");
         for (float badRoll : new float[] { Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY }) {
             check(LodBridgeCodec.encodeDetachedCamera(
                 dbuf, 0, LodBridgeCodec.CAM_DETACH_ACTIVE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, badRoll) == -1,
                 "encode rejects non-finite roll " + badRoll);
             ByteBuffer.wrap(dbuf).order(ByteOrder.LITTLE_ENDIAN).putFloat(80, badRoll);
-            check(LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 84) == null,
+            check(LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 88) == null,
                 "decode rejects non-finite roll " + badRoll);
         }
+        ByteBuffer.wrap(dbuf).order(ByteOrder.LITTLE_ENDIAN).putFloat(80, 0.0f);
+        for (float badPh : new float[] { -0.001f, -1.0f, 4096.5f, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY }) {
+            check(LodBridgeCodec.encodeDetachedCamera(
+                dbuf, 0, LodBridgeCodec.CAM_DETACH_ACTIVE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0f, badPh) == -1,
+                "encode rejects invalid parallelHeight " + badPh);
+            ByteBuffer.wrap(dbuf).order(ByteOrder.LITTLE_ENDIAN).putFloat(84, badPh);
+            check(LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 88) == null,
+                "decode rejects invalid parallelHeight " + badPh);
+        }
         check(LodBridgeCodec.encodeDetachedCamera(
-            dbuf, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, Float.NaN) == 84,
-            "inactive encode ignores stale non-finite roll");
-        DetachedCameraSpec decOff = LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 84);
-        check(decOff != null && decOff.flags() == 0 && decOff.roll() == 0.0f, "inactive decode zeroes roll");
+            dbuf, 0, LodBridgeCodec.CAM_DETACH_ACTIVE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0f, -0.0f) == 88,
+            "encode accepts -0.0f parallelHeight");
+        DetachedCameraSpec decNegZero = LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 88);
+        check(decNegZero != null && Float.floatToRawIntBits(decNegZero.parallelHeight()) == 0,
+            "parallelHeight -0.0f normalized to +0.0f");
+        check(LodBridgeCodec.encodeDetachedCamera(
+            dbuf, 0, LodBridgeCodec.CAM_DETACH_ACTIVE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0f, 4096.0f) == 88,
+            "encode accepts max 4096.0f parallelHeight");
+        check(LodBridgeCodec.encodeDetachedCamera(
+            dbuf, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, Float.NaN, -5.0f) == 88,
+            "inactive encode ignores stale non-finite roll and invalid parallelHeight");
+        DetachedCameraSpec decOff = LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 88);
+        check(decOff != null && decOff.flags() == 0 && decOff.roll() == 0.0f && decOff.parallelHeight() == 0.0f,
+            "inactive decode zeroes roll and parallelHeight");
+
+        // #2277: parallel projection matrix (reversed-Z [0,1] and [-1,1]), cull frustum, and Frustum skip.
+        Matrix4f orthoRz01 = Mc264DetachedCamera.writeParallelProjection(new Matrix4f(), 20.0f, 2.0f, true, true);
+        org.joml.Vector4f pNear = orthoRz01.transform(new org.joml.Vector4f(20.0f, 10.0f, 1024.0f, 1.0f));
+        org.joml.Vector4f pMid = orthoRz01.transform(new org.joml.Vector4f(0.0f, 0.0f, 0.0f, 1.0f));
+        org.joml.Vector4f pFar = orthoRz01.transform(new org.joml.Vector4f(-20.0f, -10.0f, -1024.0f, 1.0f));
+        check(Math.abs(pNear.x - 1.0f) < 1e-6f && Math.abs(pNear.y - 1.0f) < 1e-6f && Math.abs(pNear.z - 1.0f) < 1e-6f,
+            "ortho reversed-Z [0,1] near (+1024) maps to (1,1,1): " + pNear);
+        check(Math.abs(pMid.z - 0.5f) < 1e-6f, "ortho reversed-Z [0,1] mid (0) maps to z=0.5: " + pMid);
+        check(Math.abs(pFar.x + 1.0f) < 1e-6f && Math.abs(pFar.y + 1.0f) < 1e-6f && Math.abs(pFar.z) < 1e-6f,
+            "ortho reversed-Z [0,1] far (-1024) maps to (-1,-1,0): " + pFar);
+        Mc264DetachedCamera.reset(null);
+        check(!Mc264DetachedCamera.isParallelProjection(), "parallel false when inactive");
+        Matrix4f cullPersp = Mc264DetachedCamera.onCullFrustumProjection(new Matrix4f(), 1.0f, 2.0f, 0.05f, 256.0f, false);
+        check(cullPersp.m23() == -1.0f, "cull frustum stays perspective when inactive");
+        net.minecraft.client.renderer.culling.Frustum dummyFr =
+            new net.minecraft.client.renderer.culling.Frustum(new Matrix4f(), new Matrix4f(cullPersp));
+        check(Mc264DetachedCamera.overrideOffsetToFullyIncludeCameraCube(dummyFr) == null,
+            "offsetToFullyIncludeCameraCube runs vanilla when perspective");
+        Mc264DetachedCamera.applyDetachedSpec(
+            new DetachedCameraSpec(LodBridgeCodec.CAM_DETACH_ACTIVE, 0, 64, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0f, 20.0f), null);
+        check(Mc264DetachedCamera.isParallelProjection() && Mc264DetachedCamera.activeParallelHeight() == 20.0f,
+            "parallel active at 20.0f");
+        Matrix4f cullOrtho = Mc264DetachedCamera.onCullFrustumProjection(new Matrix4f(), 1.0f, 2.0f, 0.05f, 256.0f, false);
+        check(cullOrtho.m23() == 0.0f && cullOrtho.m33() == 1.0f
+                && Math.abs(cullOrtho.m00() - orthoRz01.m00()) < 1e-6f
+                && Math.abs(cullOrtho.m11() - orthoRz01.m11()) < 1e-6f,
+            "cull frustum shares exact ortho XY scale with render matrix");
+        net.minecraft.client.renderer.culling.Frustum orthoFr =
+            new net.minecraft.client.renderer.culling.Frustum(new Matrix4f(), cullOrtho);
+        orthoFr.prepare(0.0, 0.0, 0.0);
+        check(orthoFr.pointInFrustum(19.0, 9.0, 1000.0) && orthoFr.pointInFrustum(-19.0, -9.0, -1000.0),
+            "ortho frustum includes points at z=+/-1000 inside [-20,20]x[-10,10]");
+        check(!orthoFr.pointInFrustum(21.0, 0.0, 0.0) && !orthoFr.pointInFrustum(0.0, 0.0, -1030.0)
+                && !orthoFr.pointInFrustum(0.0, 0.0, 1030.0),
+            "ortho frustum excludes points outside [-20,20] and [-1024,1024]");
+        check(Mc264DetachedCamera.overrideOffsetToFullyIncludeCameraCube(orthoFr) == orthoFr,
+            "offsetToFullyIncludeCameraCube returns frustum directly while parallel");
+        float[] planes = new float[16];
+        ClientArrivalAccel.extractSideFrustumPlanes(orthoRz01, planes);
+        check(Math.abs(planes[3] - 20.0f) < 1e-4f && Math.abs(planes[11] - 10.0f) < 1e-4f,
+            "ClientArrivalAccel side planes match ortho halfW=20, halfH=10");
+        Mc264DetachedCamera.reset(null);
+        check(!Mc264DetachedCamera.isParallelProjection() && Mc264DetachedCamera.activeParallelHeight() == 0.0f,
+            "parallel cleared on reset");
         check(LodBridgeCodec.CAM_DETACH_SHOW_FAR_ENTITIES == (1 << 10), "CAM_DETACH_SHOW_FAR_ENTITIES is bit 10");
         check(LodBridgeCodec.encodeDetachedCamera(dbuf, 0, LodBridgeCodec.CAM_DETACH_ACTIVE | (1 << 11), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == -1, "bit 11 rejected");
         check(LodBridgeCodec.encodeDetachedCamera(dbuf, 0, LodBridgeCodec.CAM_DETACH_SHOW_FAR_ENTITIES, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == -1, "SHOW_FAR_ENTITIES without ACTIVE rejected");
@@ -104,12 +175,12 @@ public final class Mc264PillarKFcTest {
         check(LodBridgeCodec.encodeDetachedCamera(dbuf, 0, LodBridgeCodec.CAM_DETACH_ACTIVE,
             LodBridgeCodec.CAMERA_COORD_MAX, -LodBridgeCodec.CAMERA_COORD_MAX, 0,
             -LodBridgeCodec.CAMERA_COORD_MAX, LodBridgeCodec.CAMERA_COORD_MAX, 0,
-            0, 0, 0, 0, 0, 0) == 84, "exact +/-CAMERA_COORD_MAX accepted");
-        check(LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 84) != null, "decode exact +/-CAMERA_COORD_MAX");
+            0, 0, 0, 0, 0, 0) == 88, "exact +/-CAMERA_COORD_MAX accepted");
+        check(LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 88) != null, "decode exact +/-CAMERA_COORD_MAX");
         ByteBuffer.wrap(dbuf).order(ByteOrder.LITTLE_ENDIAN).putDouble(32, 1.0e20);
-        check(LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 84) == null, "decode rejects x > CAMERA_COORD_MAX");
+        check(LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 88) == null, "decode rejects x > CAMERA_COORD_MAX");
         ByteBuffer.wrap(dbuf).order(ByteOrder.LITTLE_ENDIAN).putDouble(32, 0.0).putDouble(24, -(LodBridgeCodec.CAMERA_COORD_MAX + 1.0));
-        check(LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 84) == null, "decode rejects prevZ < -CAMERA_COORD_MAX");
+        check(LodBridgeCodec.decodeDetachedCamera(dbuf, 0, 88) == null, "decode rejects prevZ < -CAMERA_COORD_MAX");
 
         byte[] ebuf = new byte[LodBridgeCodec.MRHI_RES_CAMERA_EXT_BYTES];
         check(LodBridgeCodec.encodeCameraExt(ebuf, 0, LodBridgeCodec.INPUT_CAP_FLAG_MASK, 16.0f) == 16, "encodeCameraExt 16 B");

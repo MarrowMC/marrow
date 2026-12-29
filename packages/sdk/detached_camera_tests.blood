@@ -13,20 +13,26 @@ priv fn fc_t_zero_alloc_codecs() -> bool {
         yaw: 180.0f32, pitch: 120.0f32,
         x_bob_o: 0.1f32, y_bob_o: 0.2f32, x_bob: 0.3f32, y_bob: 0.4f32,
     }
-    // Default-omitted roll compiles unchanged and defaults to 0.0.
-    if spec.roll != 0.0f32 { return false }
-    let short_buf: [u8; 76] = [0u8; 76]
+    // Default-omitted roll and parallel_height compile unchanged and default to 0.0.
+    if spec.roll != 0.0f32 || spec.parallel_height != 0.0f32 { return false }
+    let short_buf: [u8; 80] = [0u8; 80]
     if encode_detached_camera_spec(mut short_buf, spec) { return false }
-    let buf: [u8; 80] = [0u8; 80]
+    let buf: [u8; 84] = [0u8; 84]
     spec.roll = 20.0f32
+    spec.parallel_height = 48.0f32
     if !encode_detached_camera_spec(mut buf, spec) { return false }
     let .Some(dec) = decode_detached_camera_spec(buf) else { return false }
-    if dec.pitch != 90.0f32 || dec.x != 1.5f64 || dec.flags != CAM_DETACH_FLAG_MASK || dec.roll != 20.0f32 {
+    if dec.pitch != 90.0f32 || dec.x != 1.5f64 || dec.flags != CAM_DETACH_FLAG_MASK || dec.roll != 20.0f32 || dec.parallel_height != 48.0f32 {
         return false
     }
-    // Prior 76-byte ABI v4 payload decodes with roll = 0.0.
+    // Prior 80-byte ABI v4 payload decodes with roll preserved and parallel_height = 0.0.
+    let .Some(dec_v2) = decode_detached_camera_spec(buf[0u64..80u64]) else { return false }
+    if dec_v2.pitch != 90.0f32 || dec_v2.x != 1.5f64 || dec_v2.flags != CAM_DETACH_FLAG_MASK || dec_v2.roll != 20.0f32 || dec_v2.parallel_height != 0.0f32 {
+        return false
+    }
+    // Prior 76-byte ABI v4 payload decodes with roll = 0.0 and parallel_height = 0.0.
     let .Some(dec_v1) = decode_detached_camera_spec(buf[0u64..76u64]) else { return false }
-    if dec_v1.pitch != 90.0f32 || dec_v1.x != 1.5f64 || dec_v1.flags != CAM_DETACH_FLAG_MASK || dec_v1.roll != 0.0f32 {
+    if dec_v1.pitch != 90.0f32 || dec_v1.x != 1.5f64 || dec_v1.flags != CAM_DETACH_FLAG_MASK || dec_v1.roll != 0.0f32 || dec_v1.parallel_height != 0.0f32 {
         return false
     }
 
@@ -88,48 +94,77 @@ test "pillar_k_fc_codecs_and_validation" {
         && (far.flags & CAM_DETACH_HIDE_IN_BLOCK_OVERLAY) != 0u32
     // Roll validation, round-trip (including negative and > 360), and length checks.
     assert DETACHED_CAMERA_SPEC_V1_WIRE_BYTES == 76u64
-    assert DETACHED_CAMERA_SPEC_WIRE_BYTES == 80u64
+    assert DETACHED_CAMERA_SPEC_V2_WIRE_BYTES == 80u64
+    assert DETACHED_CAMERA_SPEC_WIRE_BYTES == 84u64
     let rspec: DetachedCameraSpec = detached_camera_spec_from_pose(true, 1.0f64, 64.0f64, 2.0f64, 90.0f32, 0.0f32)
-    assert rspec.roll == 0.0f32
-    let rbuf: [u8; 84] = [0u8; 84]
+    assert rspec.roll == 0.0f32 && rspec.parallel_height == 0.0f32
+    let rbuf: [u8; 88] = [0u8; 88]
     for rv in [-35.5f32, -0.0f32, 0.0f32, 20.0f32, 90.0f32, 180.0f32, 380.25f32] {
         rspec.roll = rv
         assert detached_camera_spec_valid(rspec)
-        assert encode_detached_camera_spec(mut rbuf[0u64..80u64], rspec)
-        let .Some(rd) = decode_detached_camera_spec(rbuf[0u64..80u64]) else {
+        assert encode_detached_camera_spec(mut rbuf[0u64..84u64], rspec)
+        let .Some(rd) = decode_detached_camera_spec(rbuf[0u64..84u64]) else {
             assert false
             return
         }
-        assert rd.roll == rv
+        assert rd.roll == rv && rd.parallel_height == 0.0f32
     }
     for bad_r in [nanf, pinf, ninf] {
         rspec.roll = bad_r
         assert !detached_camera_spec_valid(rspec)
-        assert !encode_detached_camera_spec(mut rbuf[0u64..80u64], rspec)
+        assert !encode_detached_camera_spec(mut rbuf[0u64..84u64], rspec)
         wire.put_u32_le(mut rbuf, 76u64, bad_r.to_bits())
-        assert decode_detached_camera_spec(rbuf[0u64..80u64]) is .None
+        assert decode_detached_camera_spec(rbuf[0u64..84u64]) is .None
     }
-    // Only 76-byte (v1) and 80-byte (current) slices are accepted.
+    // parallel_height validation and round-trip (0.0..=4096.0, -0.0 normalized to +0.0).
     rspec.roll = 15.0f32
-    assert encode_detached_camera_spec(mut rbuf[0u64..80u64], rspec)
-    for bad_len in [0u64, 75u64, 77u64, 79u64, 81u64, 84u64] {
+    for ph in [-0.0f32, 0.0f32, 0.25f32, 32.0f32, CAMERA_PARALLEL_HEIGHT_MAX] {
+        rspec.parallel_height = ph
+        assert detached_camera_spec_valid(rspec)
+        assert encode_detached_camera_spec(mut rbuf[0u64..84u64], rspec)
+        let .Some(pd) = decode_detached_camera_spec(rbuf[0u64..84u64]) else {
+            assert false
+            return
+        }
+        assert pd.parallel_height == ph
+        if ph == 0.0f32 {
+            assert pd.parallel_height.to_bits() == 0u32
+        }
+    }
+    for bad_ph in [-0.001f32, -10.0f32, 4096.5f32, nanf, pinf, ninf] {
+        rspec.parallel_height = bad_ph
+        assert !detached_camera_spec_valid(rspec)
+        assert !encode_detached_camera_spec(mut rbuf[0u64..84u64], rspec)
+        wire.put_u32_le(mut rbuf, 80u64, bad_ph.to_bits())
+        assert decode_detached_camera_spec(rbuf[0u64..84u64]) is .None
+    }
+    // Only 76-byte (v1), 80-byte (v2), and 84-byte (current) slices are accepted.
+    rspec.parallel_height = 24.0f32
+    assert encode_detached_camera_spec(mut rbuf[0u64..84u64], rspec)
+    for bad_len in [0u64, 75u64, 77u64, 79u64, 81u64, 83u64, 85u64, 88u64] {
         assert decode_detached_camera_spec(rbuf[0u64..bad_len]) is .None
     }
-    // Inactive spec with stale non-finite roll is valid and normalizes roll to 0.0.
+    // Inactive spec with stale non-finite roll / parallel_height is valid and normalizes both to 0.0.
     let off_spec: DetachedCameraSpec = detached_camera_spec_empty()
     off_spec.roll = nanf
+    off_spec.parallel_height = -5.0f32
     assert detached_camera_spec_valid(off_spec)
-    assert encode_detached_camera_spec(mut rbuf[0u64..80u64], off_spec)
-    let .Some(off_dec) = decode_detached_camera_spec(rbuf[0u64..80u64]) else {
+    assert encode_detached_camera_spec(mut rbuf[0u64..84u64], off_spec)
+    let .Some(off_dec) = decode_detached_camera_spec(rbuf[0u64..84u64]) else {
         assert false
         return
     }
-    assert off_dec.flags == 0u32 && off_dec.roll == 0.0f32
+    assert off_dec.flags == 0u32 && off_dec.roll == 0.0f32 && off_dec.parallel_height == 0.0f32
+    let .Some(off_v2) = decode_detached_camera_spec(rbuf[0u64..80u64]) else {
+        assert false
+        return
+    }
+    assert off_v2.flags == 0u32 && off_v2.roll == 0.0f32 && off_v2.parallel_height == 0.0f32
     let .Some(off_v1) = decode_detached_camera_spec(rbuf[0u64..76u64]) else {
         assert false
         return
     }
-    assert off_v1.flags == 0u32 && off_v1.roll == 0.0f32
+    assert off_v1.flags == 0u32 && off_v1.roll == 0.0f32 && off_v1.parallel_height == 0.0f32
     // Inactive zero spec valid.
     assert detached_camera_spec_valid(detached_camera_spec_empty())
 
