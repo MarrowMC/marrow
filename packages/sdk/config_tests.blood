@@ -265,6 +265,95 @@ test "issue_2429_named_mod_slots_isolate_save_blobs_and_config" {
 }
 
 
+test "issue_3543_sim_swap_world_save_isolates_campaigns_and_keeps_config" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_mod_slot_id(s, 1u16, "flight")
+    sim_set_mod_slot_id(s, 2u16, "nav")
+
+    let id: WorldIdentity = world_identity_empty()
+    id.source = WORLD_SOURCE_LOCAL
+    id.confidence = WORLD_CONFIDENCE_AUTHORITATIVE
+    id.world_id[0u64] = 1u8
+    id.world_id[6u64] = 64u8
+    id.world_id[8u64] = 128u8
+    id.world_epoch = 1u64
+    id.dim_epoch = 1u64
+    id.dim_key_hash = std.hash.xxh64("minecraft:overworld", 0u64)
+    sim_transition_world(s, id)
+
+    let out: [u8; 4] = [0u8; 4]
+    provide { SimHost(s) } {
+        // Seed process-level config (unnamed + named) and World A save blobs/dirty flags.
+        sim_set_active_mod_slot(s, 0u16)
+        Save.cfg_set("global_units", "metric")
+        assert Save.save_blob(9u64, [10u8, 11u8])
+
+        sim_set_active_mod_slot(s, 1u16)
+        Save.cfg_set("hud_scale", "2")
+        assert Save.save_blob(17u64, [1u8])
+
+        sim_set_active_mod_slot(s, 2u16)
+        Save.mark_dirty()
+
+        // Move World A out into a caller-owned snapshot with zero heap allocations.
+        let a0: u64 = std.perf.heap_allocs()
+        let save_a: SimWorldSave = sim_take_world_save(s)
+        assert std.perf.heap_allocs() == a0
+        assert !SimWorldSave.is_empty(save_a) && SimWorldSave.is_dirty(save_a)
+
+        // Transition to World B: saves and dirty flags are clean; process config stays intact.
+        id.world_id[0u64] = 2u8
+        id.world_epoch = 2u64
+        sim_transition_world(s, id)
+        assert !std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool { st.save_dirty })
+        assert !sim_mod_save_dirty(s, "flight")
+        assert !sim_mod_save_dirty(s, "nav")
+
+        sim_set_active_mod_slot(s, 0u16)
+        assert Save.load_blob(9u64, mut out) == -1i64
+        assert Save.cfg_get("global_units", "missing") == "metric"
+
+        sim_set_active_mod_slot(s, 1u16)
+        assert Save.load_blob(17u64, mut out) == -1i64
+        assert Save.cfg_get("hud_scale", "missing") == "2"
+        // Update process config and write World B's own blob under the same key 17.
+        Save.cfg_set("hud_scale", "3")
+        assert Save.save_blob(17u64, [2u8, 22u8])
+
+        // Same-world dimension transition leaves World B's active save bucket untouched.
+        sim_transition_dimension(s, -1i32, std.hash.xxh64("minecraft:the_nether", 0u64), 0u64)
+        assert Save.load_blob(17u64, mut out) == 2i64 && out[0u64] == 2u8 && out[1u64] == 22u8
+
+        // Restore World A on a new world epoch with zero heap allocations.
+        id.world_id[0u64] = 1u8
+        id.world_epoch = 3u64
+        sim_transition_world(s, id)
+        let a1: u64 = std.perf.heap_allocs()
+        let save_b: SimWorldSave = sim_swap_world_save(s, move save_a)
+        assert std.perf.heap_allocs() == a1
+        assert Save.load_blob(17u64, mut out) == 1i64 && out[0u64] == 1u8
+        assert Save.cfg_get("hud_scale", "missing") == "3"
+        assert sim_mod_save_dirty(s, "flight")
+        assert sim_mod_save_dirty(s, "nav")
+        assert std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool { st.save_dirty && st.config_dirty })
+
+        sim_set_active_mod_slot(s, 0u16)
+        assert Save.load_blob(9u64, mut out) == 2i64 && out[0u64] == 10u8 && out[1u64] == 11u8
+
+        // Swap back to World B: only World B's progress and dirty state return.
+        let _save_a2: SimWorldSave = sim_swap_world_save(s, move save_b)
+        assert Save.load_blob(9u64, mut out) == -1i64
+        assert !sim_mod_save_dirty(s, "nav")
+        sim_set_active_mod_slot(s, 1u16)
+        assert Save.load_blob(17u64, mut out) == 2i64 && out[0u64] == 2u8 && out[1u64] == 22u8
+
+        // Empty snapshot reports is_empty() && !is_dirty().
+        let empty: SimWorldSave = SimWorldSave.new()
+        assert SimWorldSave.is_empty(empty) && !SimWorldSave.is_dirty(empty)
+    }
+}
+
 test "issue_2716_sdk_cfg_load_preserves_rare_float_default_and_clamp" {
     let sc: content.CfgSchema = content.CfgSchema.for_mod("refit")
     sc.add(content.CfgField.float("chance", 0.0000001f64, 1.0f64, 0.0000001f64))

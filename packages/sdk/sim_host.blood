@@ -1714,6 +1714,86 @@ pub struct SimModSaveBucket {
     pub dirty: bool
 }
 
+/// Caller-owned snapshot of a `SimHost` world's `Save` blob buckets (both unnamed and named
+/// per-mod-slot buckets) and dirty tracking, independent of process-level config and mod state.
+pub struct SimWorldSave {
+    priv save_blobs: Map<u64, Vec<u8>>
+    priv mod_save_buckets: Vec<SimModSaveBucket>
+    priv save_dirty: bool
+}
+
+/// Creates an empty, clean `SimWorldSave` snapshot with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn SimWorldSave.new() -> SimWorldSave {
+    SimWorldSave {
+        save_blobs: Map.new<u64, Vec<u8>>(),
+        mod_save_buckets: Vec.new<SimModSaveBucket>(),
+        save_dirty: false,
+    }
+}
+
+/// Returns `true` when `save` holds no unnamed blobs and no named mod-slot bucket contains blobs.
+@budget(max_heap_allocs: 0)
+pub fn SimWorldSave.is_empty(save: SimWorldSave) -> bool {
+    if save.save_blobs.len() != 0u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < save.mod_save_buckets.len() {
+        if save.mod_save_buckets[i].blobs.len() != 0u64 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns `true` when `save` is marked dirty (via `Save.save_blob` or `Save.mark_dirty`).
+@budget(max_heap_allocs: 0)
+pub fn SimWorldSave.is_dirty(save: SimWorldSave) -> bool {
+    save.save_dirty
+}
+
+/// Exchanges the active world-save blob buckets (unnamed and named) and dirty tracking on a locked
+/// `SimState` with `next`, returning the previously active `SimWorldSave` by move without cloning.
+/// Process-level config, `mod_ids`, state handles, and world-transition state remain untouched.
+@budget(max_heap_allocs: 0)
+pub fn sim_swap_world_save_locked(mut st: SimState, move next: SimWorldSave) -> SimWorldSave {
+    let prev_blobs: Map<u64, Vec<u8>> = std.mem.replace<Map<u64, Vec<u8>>>(
+        mut st.save_blobs,
+        move next.save_blobs,
+    )
+    let prev_buckets: Vec<SimModSaveBucket> = std.mem.replace<Vec<SimModSaveBucket>>(
+        mut st.mod_save_buckets,
+        move next.mod_save_buckets,
+    )
+    let prev_dirty: bool = st.save_dirty
+    st.save_dirty = next.save_dirty
+    SimWorldSave {
+        save_blobs: move prev_blobs,
+        mod_save_buckets: move prev_buckets,
+        save_dirty: prev_dirty,
+    }
+}
+
+/// Exchanges `s`'s active world-save blob buckets (unnamed and named) and dirty tracking with
+/// `next`, returning the previously active `SimWorldSave` by move without cloning.
+/// Process-level config, `mod_ids`, state handles, and world-transition state remain untouched.
+pub fn sim_swap_world_save(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    move next: SimWorldSave,
+) -> SimWorldSave {
+    std.sync.Shared.with_mutex<SimState, SimWorldSave>(s, |mut st: SimState| -> SimWorldSave {
+        sim_swap_world_save_locked(mut st, move next)
+    })
+}
+
+/// Moves out `s`'s active world-save blob buckets and dirty tracking, replacing them with an empty,
+/// clean `SimWorldSave` while leaving process-level config and mod state untouched.
+pub fn sim_take_world_save(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> SimWorldSave {
+    sim_swap_world_save(s, SimWorldSave.new())
+}
+
 /// Complete mutable state backing a deterministic in-memory `SimHost` session across all 5 services.
 pub struct SimState {
     // --- Host ---
