@@ -75,6 +75,7 @@ public final class ContainerTransferTest {
 
         testApplyDelta();
         testPublishedSlotTableValidationAndCodec();
+        testPublishedSlotSparseIsEmptyTracking();
         testPublishedSlotRandomizedConservation();
 
         System.out.println("[ContainerTransferTest] PASS (" + checks + " checks)");
@@ -170,6 +171,64 @@ public final class ContainerTransferTest {
         long out2 = ContainerTransfer.applyDelta(ext, all, -99L, false);
         check(out2 == -10L && ext.counts[3] == 0 && ext.totalOfTemplate() == 16 && ext.changedCalls == 4, "partial extract");
     }
+    private static void testPublishedSlotSparseIsEmptyTracking() {
+        PublishedSlotTable t = new PublishedSlotTable();
+        long owner = 0x77L;
+        // Publish a single empty slot at index 127.
+        PublishedSlotTable.PublishResult r = t.publishSlot(
+            owner, 0, 10, 64, 20, 1,
+            new PublishedSlotTable.SlotSpec(127, 0x3F, 0x3F, 0, 0, 64, 0L, 0, 0L, 0, 0L));
+        check(r.ok(), "publish sparse slot 127");
+        check(t.containerSize(0, 10, 64, 20) == 128, "containerSize stays 128");
+        check(t.isEmpty(0, 10, 64, 20), "sparse empty slot 127 is empty");
+
+        // CAS update 0 -> 5 -> 3 -> 0.
+        r = t.publishSlot(owner, 0, 10, 64, 20, 1,
+            new PublishedSlotTable.SlotSpec(127, 0x3F, 0x3F, 0, 5, 64, 0xAAAL, 0, 0L, 0, r.seq()));
+        check(r.ok() && !t.isEmpty(0, 10, 64, 20), "CAS 0->5 makes non-empty");
+        r = t.publishSlot(owner, 0, 10, 64, 20, 1,
+            new PublishedSlotTable.SlotSpec(127, 0x3F, 0x3F, 0, 3, 64, 0xAAAL, 0, 0L, 0, r.seq()));
+        check(r.ok() && !t.isEmpty(0, 10, 64, 20), "CAS 5->3 stays non-empty");
+        r = t.publishSlot(owner, 0, 10, 64, 20, 1,
+            new PublishedSlotTable.SlotSpec(127, 0x3F, 0x3F, 0, 0, 64, 0L, 0, 0L, 0, r.seq()));
+        check(r.ok() && t.isEmpty(0, 10, 64, 20), "CAS 3->0 makes empty");
+
+        // Insert, partial extract, final extract.
+        check(t.applyHostInsert(0, 10, 64, 20, 127, 0, 0xAAAL, 0, 4, 64) == 4, "insert 4");
+        check(!t.isEmpty(0, 10, 64, 20), "non-empty after insert");
+        check(t.applyHostExtract(0, 10, 64, 20, 127, 0, 3).count() == 3, "partial extract 3");
+        check(!t.isEmpty(0, 10, 64, 20), "still non-empty after partial extract");
+        check(t.applyHostExtract(0, 10, 64, 20, 127, 0, 1).count() == 1, "final extract 1");
+        check(t.isEmpty(0, 10, 64, 20), "empty after final extract");
+
+        // Reconcile 0 -> 2 -> 5 -> swap -> 0.
+        long epoch = r.epoch();
+        check(t.reconcileHostSlot(0, 10, 64, 20, 127, epoch, 0xAAAL, 0, 2) != null, "reconcile 0->2");
+        check(!t.isEmpty(0, 10, 64, 20), "non-empty after reconcile 0->2");
+        check(t.reconcileHostSlot(0, 10, 64, 20, 127, epoch, 0xAAAL, 0, 5) != null, "reconcile 2->5");
+        check(!t.isEmpty(0, 10, 64, 20), "non-empty after reconcile 2->5");
+        check(t.reconcileHostSlot(0, 10, 64, 20, 127, epoch, 0xBBBL, 0, 1) != null, "reconcile swap");
+        check(!t.isEmpty(0, 10, 64, 20), "non-empty after reconcile swap");
+        check(t.reconcileHostSlot(0, 10, 64, 20, 127, epoch, 0L, 0, 0) != null, "reconcile ->0");
+        check(t.isEmpty(0, 10, 64, 20), "empty after reconcile ->0");
+
+        // Two slots: unpublish the occupied one while an empty one remains.
+        PublishedSlotTable.PublishResult r0 = t.publishSlot(
+            owner, 0, 10, 64, 20, 1,
+            new PublishedSlotTable.SlotSpec(3, 0x3F, 0x3F, 0, 2, 64, 0xCCCL, 0, 0L, 0, 0L));
+        check(r0.ok() && !t.isEmpty(0, 10, 64, 20), "occupied slot 3 makes non-empty");
+        check(t.unpublish(owner, 0, 10, 64, 20, 3), "unpublish occupied slot 3");
+        check(t.isEmpty(0, 10, 64, 20), "empty once occupied slot 3 unpublished");
+        check(t.containerSize(0, 10, 64, 20) == 128, "containerSize still 128 with empty slot 127");
+
+        // Owner teardown and clearAll.
+        check(t.applyHostInsert(0, 10, 64, 20, 127, 0, 0xAAAL, 0, 1, 64) == 1, "insert before unload");
+        check(!t.isEmpty(0, 10, 64, 20), "non-empty before unload");
+        check(t.unloadOwner(owner) == 1 && t.isEmpty(0, 10, 64, 20), "empty after unloadOwner");
+        t.clearAll();
+        check(t.isEmpty(0, 10, 64, 20), "empty after clearAll");
+    }
+
     private static void testPublishedSlotTableValidationAndCodec() {
         // 0. SYNC_OP_* disjointness against PlayerOpsCodec (1..49) and HostCallCodec (100..199).
         check(PublishedSlotTable.SYNC_OP_PUBLISH_SLOT > PlayerOpsCodec.PLAYER_SYNC_OP_END, "SYNC_OP disjoint from PlayerOpsCodec");

@@ -238,6 +238,7 @@ public final class PublishedSlotTable {
         final int blockDefId;
         SlotEntry[] slots;
         int activeCount;
+        int occupiedCount;
         int containerSize;
         final int[][] faceSlots = new int[FACE_COUNT][];
 
@@ -455,6 +456,9 @@ public final class PublishedSlotTable {
                 );
             }
             boolean masksChanged = cur.insertMask != spec.insertMask || cur.extractMask != spec.extractMask;
+            if ((cur.count > 0) != (spec.count > 0)) {
+                entry.occupiedCount += spec.count > 0 ? 1 : -1;
+            }
             cur.seq = ++nextSeq;
             cur.itemHash = spec.itemHash;
             cur.metaId = spec.metaId;
@@ -500,6 +504,9 @@ public final class PublishedSlotTable {
         created.filterMetaId = spec.filterMetaId;
         entry.slots[spec.slot] = created;
         entry.activeCount++;
+        if (created.count > 0) {
+            entry.occupiedCount++;
+        }
         totalSlots++;
         entry.rebuildLayout();
         return new PublishResult(
@@ -530,6 +537,9 @@ public final class PublishedSlotTable {
         }
         entry.slots[slot] = null;
         entry.activeCount--;
+        if (cur.count > 0) {
+            entry.occupiedCount--;
+        }
         totalSlots--;
         if (entry.activeCount <= 0) {
             removePosLocked(pk, entry);
@@ -657,16 +667,7 @@ public final class PublishedSlotTable {
     /** Returns {@code true} when every active slot at {@code (dim, x, y, z)} has {@code count == 0}. */
     public synchronized boolean isEmpty(int dim, int x, int y, int z) {
         PosEntry e = positions.get(new PosKey(dim, x, y, z));
-        if (e == null) {
-            return true;
-        }
-        for (int i = 0; i < e.containerSize; i++) {
-            SlotEntry s = e.slots[i];
-            if (s != null && s.count > 0) {
-                return false;
-            }
-        }
-        return true;
+        return e == null || e.occupiedCount == 0;
     }
 
     /** Returns a defensive copy of active slot indices accessible from {@code face} ({@code 0..5}). */
@@ -805,6 +806,9 @@ public final class PublishedSlotTable {
             return 0;
         }
         int move = Math.min(amount, room);
+        if (s.count == 0) {
+            e.occupiedCount++;
+        }
         s.itemHash = itemHash;
         s.metaId = metaId;
         s.count += move;
@@ -841,6 +845,7 @@ public final class PublishedSlotTable {
         if (s.count == 0) {
             s.itemHash = 0L;
             s.metaId = META_ID_EMPTY;
+            e.occupiedCount--;
         }
         s.seq = ++nextSeq;
         enqueueDeltaLocked(e.ownerKey, dim, x, y, z, s.slot, s.seq, s.epoch, itemHash, metaId, -take, s.count, DELTA_EXTRACT);
@@ -880,6 +885,7 @@ public final class PublishedSlotTable {
             s.itemHash = normItem;
             s.metaId = normMeta;
             s.count = normCount;
+            e.occupiedCount++;
             s.seq = ++nextSeq;
             enqueueDeltaLocked(
                 e.ownerKey, dim, x, y, z, s.slot, s.seq, s.epoch,
@@ -892,6 +898,7 @@ public final class PublishedSlotTable {
             s.itemHash = 0L;
             s.metaId = META_ID_EMPTY;
             s.count = 0;
+            e.occupiedCount--;
             s.seq = ++nextSeq;
             enqueueDeltaLocked(
                 e.ownerKey, dim, x, y, z, s.slot, s.seq, s.epoch,
