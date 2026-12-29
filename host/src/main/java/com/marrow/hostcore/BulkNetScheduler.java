@@ -997,6 +997,7 @@ public final class BulkNetScheduler {
         final HashMap<Long, Integer> remoteSubCountByMod = new HashMap<>();
 
         final LinkedHashMap<Long, ModTxQueue> modQueues = new LinkedHashMap<>();
+        final HashSet<Long> activeTxIds = new HashSet<>();
         final ArrayList<Long> modOrder = new ArrayList<>();
         final HashMap<Long, TokenBucket> modBuckets = new HashMap<>();
         int modRrCursor;
@@ -1419,7 +1420,8 @@ public final class BulkNetScheduler {
             emitTxDone(modIdHash, id, peerId, channel, STATUS_OVER_LIMIT, data.length);
             return STATUS_OVER_LIMIT;
         }
-        if (hasActiveTxId(p, id)) {
+        Long idKey = Long.valueOf(id);
+        if (p.activeTxIds.contains(idKey)) {
             emitTxDone(modIdHash, id, peerId, channel, STATUS_OVER_LIMIT, data.length);
             return STATUS_OVER_LIMIT;
         }
@@ -1431,6 +1433,7 @@ public final class BulkNetScheduler {
             p.modOrder.add(modKey);
         }
         q.addUnstarted(new TxStream(id, modIdHash, peerId, channel, priority, flags, nextEnqueueSeq++, data));
+        p.activeTxIds.add(idKey);
         p.queuedBytes += data.length;
         p.activeStreams++;
         return STATUS_OK;
@@ -2269,6 +2272,7 @@ public final class BulkNetScheduler {
             p.queuedBytes = Math.max(0L, p.queuedBytes - fragLen);
             if (s.sentBytes >= s.data.length) {
                 q.removeHead(s, wasStarted);
+                p.activeTxIds.remove(Long.valueOf(s.id));
                 p.startedStreams = Math.max(0, p.startedStreams - 1);
                 p.activeStreams = Math.max(0, p.activeStreams - 1);
                 if (q.isEmpty()) {
@@ -2301,16 +2305,8 @@ public final class BulkNetScheduler {
         return p;
     }
 
-    private static boolean hasActiveTxId(PeerState p, long id) {
-        for (ModTxQueue q : p.modQueues.values()) {
-            if (q.containsId(id)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private static void onTxRemoved(PeerState p, Long modKey, ModTxQueue q, TxStream s) {
+        p.activeTxIds.remove(Long.valueOf(s.id));
         p.queuedBytes = Math.max(0L, p.queuedBytes - s.remaining());
         p.activeStreams = Math.max(0, p.activeStreams - 1);
         if (s.started) {
@@ -2340,6 +2336,7 @@ public final class BulkNetScheduler {
         int n = drained.size();
         for (int i = 0; i < n; i++) {
             TxStream s = drained.get(i);
+            p.activeTxIds.remove(Long.valueOf(s.id));
             p.queuedBytes = Math.max(0L, p.queuedBytes - s.remaining());
             p.activeStreams = Math.max(0, p.activeStreams - 1);
             if (s.started) {

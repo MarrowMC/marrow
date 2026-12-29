@@ -13079,6 +13079,33 @@ public final class HostCoreRuntimeTest {
         check(fs.onInboundFrame(6, BulkNetScheduler.encodeHello(0, List.of(new BulkNetScheduler.SubKey(9999L, 0)), 0, 1), ft, false)
             == BulkNetScheduler.InboundResult.REJECTED_LIMIT, "i369: HELLO >4096/peer rejected");
 
+        // #2923: O(1) per-peer activeTxIds rejects duplicates across mods and allows reuse after
+        // completion, cancel, mod reset, and disconnect.
+        {
+            BulkNetScheduler s2923 = new BulkNetScheduler(true, BulkNetScheduler.Policy.defaults());
+            s2923.onMarrowPeerReady(1, true);
+            byte[] h = BulkNetScheduler.encodeHello(BulkNetScheduler.HELLO_FLAG_RESET,
+                List.of(new BulkNetScheduler.SubKey(modA, 1), new BulkNetScheduler.SubKey(modB, 1)), 0, 2);
+            check(s2923.onInboundFrame(1, h, 80_000_000_000L, true) == BulkNetScheduler.InboundResult.ACCEPTED, "i2923: hello");
+            BulkNetScheduler.LinkState mem = new BulkNetScheduler.LinkState(true, true, BulkNetScheduler.MEMORY_LOCAL_TICK_BYTES, true);
+            checkEq(BulkNetScheduler.STATUS_OK, s2923.enqueueTx(42L, modA, 1, 1, 0, 0, new byte[1]), "i2923: enq A");
+            checkEq(BulkNetScheduler.STATUS_OVER_LIMIT, s2923.enqueueTx(42L, modB, 1, 1, 0, 0, new byte[1]), "i2923: dup across mods rejected");
+            // Reuse after completion.
+            s2923.drainTick(80_000_000_000L, 10.0, pid -> mem, (pid, f) -> true);
+            checkEq(BulkNetScheduler.STATUS_OK, s2923.enqueueTx(42L, modB, 1, 1, 0, 0, new byte[1]), "i2923: reuse after complete");
+            // Reuse after single cancel.
+            check(s2923.cancel(modB, 42L), "i2923: cancel");
+            checkEq(BulkNetScheduler.STATUS_OK, s2923.enqueueTx(42L, modA, 1, 1, 0, 0, new byte[1]), "i2923: reuse after cancel");
+            // Reuse after mod reset.
+            s2923.onModReset(modA);
+            checkEq(BulkNetScheduler.STATUS_OK, s2923.enqueueTx(42L, modA, 1, 1, 0, 0, new byte[1]), "i2923: reuse after mod reset");
+            // Reuse after disconnect + reconnect.
+            s2923.onPeerDisconnect(1);
+            s2923.onMarrowPeerReady(1, true);
+            check(s2923.onInboundFrame(1, h, 80_050_000_000L, true) == BulkNetScheduler.InboundResult.ACCEPTED, "i2923: re-hello");
+            checkEq(BulkNetScheduler.STATUS_OK, s2923.enqueueTx(42L, modA, 1, 1, 0, 0, new byte[1]), "i2923: reuse after disconnect");
+        }
+
         // #2910: 4,096 equal-priority 1-byte transfers drain in FIFO order, and urgent traffic
         // preempts a partially sent lower-priority stream (plus blocked-link retry).
         {
