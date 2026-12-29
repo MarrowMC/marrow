@@ -1785,3 +1785,34 @@ test "issue_2521_sim_entity_effect_ex_syncs_combat_resistance" {
         assert WorldWrite.apply_damage(a, 0u64, 10.0f32, ai.ENTITY_NULL).final_damage == 8.0f32
     }
 }
+
+test "issue_2522_sim_player_effect_syncs_entity_effects_ex" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let p: ai.EntityId = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let poison: u64 = std.hash.xxh64("minecraft:poison", 0u64)
+    let speed: u64 = std.hash.xxh64("minecraft:speed", 0u64)
+    let ex_out: [EntityEffectEx; 2] = [entity_effect_ex_empty(); 2]
+    let base_out: [EntityEffect; 2] = [entity_effect_empty(); 2]
+    let active: [ActiveEffect; 2] = [active_effect_empty(); 2]
+    provide { SimHost(s) } {
+        // Applied via entity_effect_ex, cured via player_effect: both readers clear.
+        assert WorldWrite.entity_effect_ex(p.bits, poison, 100i32, 0u8, 0u8)
+        assert WorldRead.player_effects(7u32, mut active) == 1u32
+        assert WorldRead.entity_effects_ex(p, mut ex_out) == 1u32
+        assert WorldRead.entity_effects(p, mut base_out) == 1u32
+        assert WorldWrite.player_effect(p.bits, poison, 0i32, 0u8, false, false)
+        assert WorldRead.player_effects(7u32, mut active) == 0u32
+        assert WorldRead.entity_effects_ex(p, mut ex_out) == 0u32
+        assert WorldRead.entity_effects(p, mut base_out) == 0u32
+
+        // Applied via player_effect is also visible in entity_effects_ex with matching visibility flags.
+        assert WorldWrite.player_effect(player_entity(7u32).bits, speed, 80i32, 1u8, true, true)
+        assert WorldRead.entity_effects_ex(p, mut ex_out) == 1u32
+        assert ex_out[0u64].effect_hash == speed && ex_out[0u64].duration_ticks == 80i32 && ex_out[0u64].amplifier == 1i32
+        assert (ex_out[0u64].flags & (ENTITY_EFFECT_FLAG_AMBIENT | ENTITY_EFFECT_FLAG_VISIBLE | ENTITY_EFFECT_FLAG_SHOW_ICON))
+            == (ENTITY_EFFECT_FLAG_AMBIENT | ENTITY_EFFECT_FLAG_VISIBLE | ENTITY_EFFECT_FLAG_SHOW_ICON)
+        assert WorldWrite.player_effect(7u64, speed, -1i32, 0u8, false, false)
+        assert WorldRead.entity_effects_ex(p, mut ex_out) == 0u32
+    }
+}

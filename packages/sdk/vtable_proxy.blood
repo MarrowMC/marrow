@@ -9635,6 +9635,31 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             let active_changed: bool = sim_apply_player_active_effect_locked(
                 mut st, idx, effect_hash, duration_ticks, amplifier, false,
             )
+            // Mirror into entity_effects_ex / entity_effects (without EXPLICIT_ICON, showIcon follows showParticles).
+            let vis_flags: u8 = (if ambient { EFFECT_APPLY_AMBIENT } else { 0u8 })
+                | (if show_particles { EFFECT_APPLY_SHOW_PARTICLES | EFFECT_APPLY_SHOW_ICON } else { 0u8 })
+            let ei_changed: bool = if backing_id != 0u64 {
+                sim_apply_ei_effect_locked(mut st, backing_id, effect_hash, duration_ticks, amplifier, vis_flags, false)
+            } else {
+                false
+            }
+            let ex_rec_removed: bool = false
+            if duration_ticks <= 0i32 && backing_id != 0u64 {
+                let xi: u64 = 0u64
+                while xi < st.entity_combat.entity_effects_ex.len() {
+                    let cur_ex: SimEntityEffectEx = st.entity_combat.entity_effects_ex[xi]
+                    if cur_ex.entity_id == backing_id && cur_ex.effect_hash == effect_hash {
+                        let last_ex: u64 = st.entity_combat.entity_effects_ex.len() - 1u64
+                        if xi != last_ex {
+                            st.entity_combat.entity_effects_ex[xi] = st.entity_combat.entity_effects_ex[last_ex]
+                        }
+                        let _: Option<SimEntityEffectEx> = try { .Some(st.entity_combat.entity_effects_ex.pop()?) } catch { std.NotFound { .. } => .None }
+                        ex_rec_removed = true
+                        break
+                    }
+                    xi += 1u64
+                }
+            }
             let ei: u64 = 0u64
             while ei < st.player_effects.len() {
                 let cur: SimPlayerEffect = st.player_effects[ei]
@@ -9661,7 +9686,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 ei += 1u64
             }
             if duration_ticks <= 0i32 {
-                return combat_changed || active_changed
+                return combat_changed || active_changed || ei_changed || ex_rec_removed
             }
             st.player_effects.push(SimPlayerEffect {
                 player_entity_id: backing_id
