@@ -1350,6 +1350,11 @@ public final class LightAccelRuntime {
         static final int NODE_SET_MAX_WARM = 16_384;
         /** Consecutive sparse passes ({@code <= 512} keys) before trimming {@code blockNodesToCheck}. */
         static final int NODE_SET_GRACE_PASSES = 4;
+        static final int SKY_COL_BASE_TRIM = 256;
+        /** Upper bound (expected columns) kept warm in {@link #updatedSkyCols} across dense passes. */
+        static final int SKY_COL_MAX_WARM = 4_096;
+        /** Consecutive sparse passes ({@code <= 256} columns) before trimming {@link #updatedSkyCols}. */
+        static final int SKY_COL_GRACE_PASSES = 4;
         private static final long[] EMPTY_Q = new long[0];
 
         static final byte BLK_LOADED = 1;
@@ -1392,6 +1397,7 @@ public final class LightAccelRuntime {
         private boolean incOversizeUsed;
         private int incOversizeGrace;
         private int nodesTrimGrace;
+        private int skyColsTrimGrace;
         long lastAffectedSec = Long.MIN_VALUE;
         int lastBx0 = Integer.MIN_VALUE;
         int lastBx1;
@@ -1603,6 +1609,22 @@ public final class LightAccelRuntime {
             } else {
                 nodes.trim(NODE_SET_BASE_TRIM);
                 nodesTrimGrace = 0;
+            }
+        }
+
+        void clearAndTrimSkyCols(LongOpenHashSet cols) {
+            int n = cols.size();
+            cols.clear();
+            if (n > SKY_COL_MAX_WARM) {
+                cols.trim(SKY_COL_BASE_TRIM);
+                skyColsTrimGrace = 0;
+            } else if (n > SKY_COL_BASE_TRIM) {
+                skyColsTrimGrace = SKY_COL_GRACE_PASSES;
+            } else if (skyColsTrimGrace > 1) {
+                skyColsTrimGrace--;
+            } else {
+                cols.trim(SKY_COL_BASE_TRIM);
+                skyColsTrimGrace = 0;
             }
         }
 
@@ -3252,8 +3274,7 @@ public final class LightAccelRuntime {
             }
         }
         sc.clearAndTrimNodes(nodes);
-        updatedCols.clear();
-        updatedCols.trim(256);
+        sc.clearAndTrimSkyCols(updatedCols);
     }
 
     private static void updateSkyColumnFast(

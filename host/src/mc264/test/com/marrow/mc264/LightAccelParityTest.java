@@ -517,6 +517,38 @@ public final class LightAccelParityTest {
         check(nodeSet.tableSize() == trimmedLen,
             "node set above NODE_SET_MAX_WARM trims immediately");
 
+        // #3355: clearAndTrimSkyCols keeps 257..4,096-column dedup capacity warm across
+        // SKY_COL_GRACE_PASSES sparse passes (0 repeat rehashes), trims back to 256 once cold,
+        // and trims spikes above SKY_COL_MAX_WARM immediately.
+        final class ProbedColSet extends LongOpenHashSet {
+            private static final long serialVersionUID = 1L;
+            int rehashes;
+            ProbedColSet() { super(64, 0.5f); }
+            @Override protected void rehash(int newN) { rehashes++; super.rehash(newN); }
+            int tableSize() { return this.n; }
+        }
+        ProbedColSet colSet = new ProbedColSet();
+        for (int i = 0; i < 257; i++) colSet.add(i + 1L);
+        int warmColLen = colSet.tableSize();
+        colSet.rehashes = 0;
+        nodeSc.clearAndTrimSkyCols(colSet);
+        for (int i = 0; i < 257; i++) colSet.add(i + 1L);
+        nodeSc.clearAndTrimSkyCols(colSet);
+        check(colSet.isEmpty() && colSet.rehashes == 0 && colSet.tableSize() == warmColLen,
+            "257-column sky dedup set retains capacity with 0 repeat rehashes");
+        for (int cold = 1; cold < LightAccelRuntime.EngineScratch.SKY_COL_GRACE_PASSES; cold++) {
+            colSet.add(cold);
+            nodeSc.clearAndTrimSkyCols(colSet);
+            check(colSet.tableSize() == warmColLen, "sky col set stays warm on grace pass " + cold);
+        }
+        colSet.add(77L);
+        nodeSc.clearAndTrimSkyCols(colSet);
+        int trimmedColLen = colSet.tableSize();
+        check(trimmedColLen == 512, "sky col set trims back to 512 slots (256 @ 0.5f) once cold, got " + trimmedColLen);
+        for (int i = 0; i < LightAccelRuntime.EngineScratch.SKY_COL_MAX_WARM + 1; i++) colSet.add(i + 1L);
+        nodeSc.clearAndTrimSkyCols(colSet);
+        check(colSet.tableSize() == 512, "sky col set above SKY_COL_MAX_WARM trims immediately");
+
         // #2942: secSlot stays conflict-free across an entire 256-section vertical column,
         // any unaligned 8x8x8 cube, and a 4x32x4 tall neighborhood.
         boolean[] seen = new boolean[LightAccelRuntime.EngineScratch.SEC_CACHE_SIZE];
