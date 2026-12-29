@@ -565,6 +565,60 @@ priv fn mrhi_cancel_uploads(mut b: HostBridge, handle: u32) -> (bool, bool) {
 }
 
 priv const MRHI_MESH_STAGE_SET_THRESHOLD: u64 = 16u64
+priv const MRHI_MESH_UNREG_BATCH_MIN_IDS: u64 = 8u64
+priv const MRHI_MESH_UNREG_BATCH_MIN_QUEUE: u64 = 16u64
+
+// Cancels all live VBO/IBO uploads in `b.mrhi_uploads` for `unregs` in a single compaction pass.
+// Returns a map of each retired handle to bitmask `1 = had_pending`, `2 = had_live`.
+priv fn mrhi_cancel_mesh_unregisters_batch(mut b: HostBridge, unregs: [u32]) -> Map<u32, u8> {
+    let targets: Map<u32, u8> = Map.new<u32, u8>()
+    let ui: u64 = 0u64
+    while ui < unregs.len() {
+        let mid: u32 = unregs[ui] & 0x0FFF_FFFFu32
+        let _ = targets.insert(rhi.MRHI_NS_MESH_VBO | mid, 0u8)
+        let _ = targets.insert(rhi.MRHI_NS_MESH_IBO | mid, 0u8)
+        ui += 1u64
+    }
+    let n: u64 = b.mrhi_uploads.len()
+    let head: u64 = if b.mrhi_uploads_head <= n { b.mrhi_uploads_head } else { n }
+    let first_hit: u64 = n
+    let si: u64 = head
+    while si < n {
+        if targets.lookup(b.mrhi_uploads[si].handle).is_some() {
+            first_hit = si
+            break
+        }
+        si += 1u64
+    }
+    if first_hit >= n {
+        return targets
+    }
+    let old: Vec<MrhiPendingUpload> = std.mem.replace<Vec<MrhiPendingUpload>>(mut b.mrhi_uploads, Vec.new<MrhiPendingUpload>())
+    let kept: Vec<MrhiPendingUpload> = Vec.with_capacity<MrhiPendingUpload>((n - head) - 1u64)
+    let i: u64 = head
+    while i < n {
+        let h: u32 = old[i].handle
+        if i >= first_hit && targets.lookup(h) is .Some(bits) {
+            let live_bit: u8 = if (old[i].kind != 2u8 && old[i].kind != 5u8 && old[i].created) || old[i].replaces_live {
+                2u8
+            } else {
+                0u8
+            }
+            let _ = targets.insert(h, bits | 1u8 | live_bit)
+        } else {
+            let d: Vec<u8> = std.mem.replace<Vec<u8>>(mut old[i].data, Vec.new<u8>())
+            kept.push(MrhiPendingUpload {
+                kind: old[i].kind, handle: h, aux0: old[i].aux0, aux1: old[i].aux1,
+                created: old[i].created, replaces_live: old[i].replaces_live, cursor: old[i].cursor,
+                mesh_id: old[i].mesh_id, mesh_ic: old[i].mesh_ic, data: move d,
+            })
+        }
+        i += 1u64
+    }
+    b.mrhi_uploads = move kept
+    b.mrhi_uploads_head = 0u64
+    targets
+}
 
 priv fn mrhi_append_buf_unchecked(mut b: HostBridge, handle: u32, usage: u32, move data: Vec<u8>, mesh_id: u32, mesh_ic: u32, replaces_live: bool) {
     b.mrhi_uploads.push(MrhiPendingUpload {
@@ -3975,24 +4029,49 @@ priv fn mrhi_stage_and_drain_resources(mut b: HostBridge) needs { sys.SysC } {
         b.gpu_stream.pending_ubo_local_counts.clear()
     }
 
-    let mu_d: u64 = 0u64
-    while mu_d < b.pending_mesh_unregisters.len() {
-        let mid: u32 = b.pending_mesh_unregisters[mu_d]
-        let was_mesh_ready: bool = b.mrhi_mesh_indices.remove(mid).is_some()
-        let _ = b.mrhi_mesh_flags.remove(mid)
-        let vh: u32 = rhi.MRHI_NS_MESH_VBO | (mid & 0x0FFF_FFFFu32)
-        let ih: u32 = rhi.MRHI_NS_MESH_IBO | (mid & 0x0FFF_FFFFu32)
-        let (v_pend, v_live): (bool, bool) = mrhi_cancel_uploads(mut b, vh)
-        if was_mesh_ready || v_live || !v_pend {
-            mrhi_emit_destroy(b, MRHI_RES_DESTROY_BUFFER, vh)
+    if b.pending_mesh_unregisters.len() > 0u64 {
+        let unreg_live_q: u64 = std.u64.saturating_sub(b.mrhi_uploads.len(), b.mrhi_uploads_head)
+        let use_batch_cancel: bool = b.pending_mesh_unregisters.len() >= MRHI_MESH_UNREG_BATCH_MIN_IDS
+            && unreg_live_q >= MRHI_MESH_UNREG_BATCH_MIN_QUEUE
+        let batch_flags: Map<u32, u8> = if use_batch_cancel {
+            let unregs_tmp: Vec<u32> = std.mem.replace<Vec<u32>>(mut b.pending_mesh_unregisters, Vec.new<u32>())
+            let res: Map<u32, u8> = mrhi_cancel_mesh_unregisters_batch(mut b, unregs_tmp.view_of())
+            b.pending_mesh_unregisters = move unregs_tmp
+            res
+        } else {
+            Map.new<u32, u8>()
         }
-        let (i_pend, i_live): (bool, bool) = mrhi_cancel_uploads(mut b, ih)
-        if was_mesh_ready || i_live || !i_pend {
-            mrhi_emit_destroy(b, MRHI_RES_DESTROY_BUFFER, ih)
+        let mu_d: u64 = 0u64
+        while mu_d < b.pending_mesh_unregisters.len() {
+            let mid: u32 = b.pending_mesh_unregisters[mu_d]
+            let was_mesh_ready: bool = b.mrhi_mesh_indices.remove(mid).is_some()
+            let _ = b.mrhi_mesh_flags.remove(mid)
+            let vh: u32 = rhi.MRHI_NS_MESH_VBO | (mid & 0x0FFF_FFFFu32)
+            let ih: u32 = rhi.MRHI_NS_MESH_IBO | (mid & 0x0FFF_FFFFu32)
+            let (v_pend, v_live): (bool, bool) = if use_batch_cancel {
+                let vb: u8 = batch_flags.lookup(vh) ?? 0u8
+                if vb != 0u8 { let _ = batch_flags.insert(vh, 0u8) }
+                ((vb & 1u8) != 0u8, (vb & 2u8) != 0u8)
+            } else {
+                mrhi_cancel_uploads(mut b, vh)
+            }
+            if was_mesh_ready || v_live || !v_pend {
+                mrhi_emit_destroy(b, MRHI_RES_DESTROY_BUFFER, vh)
+            }
+            let (i_pend, i_live): (bool, bool) = if use_batch_cancel {
+                let ib: u8 = batch_flags.lookup(ih) ?? 0u8
+                if ib != 0u8 { let _ = batch_flags.insert(ih, 0u8) }
+                ((ib & 1u8) != 0u8, (ib & 2u8) != 0u8)
+            } else {
+                mrhi_cancel_uploads(mut b, ih)
+            }
+            if was_mesh_ready || i_live || !i_pend {
+                mrhi_emit_destroy(b, MRHI_RES_DESTROY_BUFFER, ih)
+            }
+            mu_d += 1u64
         }
-        mu_d += 1u64
+        b.pending_mesh_unregisters.clear()
     }
-    b.pending_mesh_unregisters.clear()
 
     if b.pending_mesh_uploads.len() > 0u64 {
         let mesh_ups: Vec<marrow.MeshUploadV32> = std.mem.replace<Vec<marrow.MeshUploadV32>>(mut b.pending_mesh_uploads, Vec.new<marrow.MeshUploadV32>())

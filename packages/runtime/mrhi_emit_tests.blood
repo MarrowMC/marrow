@@ -6591,3 +6591,102 @@ test "issue_3843_manifest_gui_sprites_use_aligned_rect_and_preserve_precedence" 
         assert entries[order[3u64]].width == 8u32 && entries[order[3u64]].height == 8u32
     }
 }
+test "issue_3862_mrhi_batch_cancel_retired_mesh_buffers" {
+    provide { sys.SysC, RtC } {
+        let cc: u64 = lt_alloc_ring(131_072u64)
+        defer RtC.mrt_free(cc)
+        let b: HostBridge = HostBridge.new()
+        b.ring_routes.is_dual = true
+        b.ring_routes.client_cmd = cc
+
+        // Consumed prefix slot (head = 1) for mesh 1 VBO (must be ignored by batch cancel).
+        b.mrhi_uploads.push(MrhiPendingUpload {
+            kind: 0u8, handle: rhi.MRHI_NS_MESH_VBO | 1u32, aux0: rhi.BUF_USAGE_VERTEX, aux1: 0u32,
+            created: true, replaces_live: true, cursor: 96u64,
+            mesh_id: 0u32, mesh_ic: 0u32, data: Vec.new<u8>(),
+        })
+        b.mrhi_uploads_head = 1u64
+
+        // Interleaved non-mesh texture upload (must survive in FIFO order).
+        let tex_h: u32 = rhi.MRHI_NS_TEXTURE | 77u32
+        b.mrhi_uploads.push(MrhiPendingUpload {
+            kind: 1u8, handle: tex_h, aux0: 1u32, aux1: 1u32,
+            created: false, replaces_live: false, cursor: 0u64,
+            mesh_id: 0u32, mesh_ic: 0u32, data: Vec.filled<u8>(4u64, 0x99u8),
+        })
+
+        // Queue 16 mesh pairs (IDs 1..=16):
+        // - mesh 1: VBO created=false, IBO created=false (neither needs destroy)
+        // - mesh 2: VBO created=true, IBO created=false (only VBO needs destroy)
+        // - mesh 3: VBO replaces_live=true, IBO replaces_live=true (both need destroy)
+        // - mesh 4: only IBO queued (VBO already finished -> VBO needs destroy, IBO does not)
+        // - meshes 5..=16: normal uncreated pairs (9..=16 survive!)
+        let m: u32 = 1u32
+        while m <= 16u32 {
+            if m != 4u32 {
+                b.mrhi_uploads.push(MrhiPendingUpload {
+                    kind: 0u8, handle: rhi.MRHI_NS_MESH_VBO | m, aux0: rhi.BUF_USAGE_VERTEX, aux1: 0u32,
+                    created: m == 2u32, replaces_live: m == 3u32, cursor: 0u64,
+                    mesh_id: 0u32, mesh_ic: 0u32, data: Vec.filled<u8>(96u64, m.to_u8()),
+                })
+            }
+            b.mrhi_uploads.push(MrhiPendingUpload {
+                kind: 0u8, handle: rhi.MRHI_NS_MESH_IBO | m, aux0: rhi.BUF_USAGE_INDEX, aux1: 0u32,
+                created: false, replaces_live: m == 3u32, cursor: 0u64,
+                mesh_id: m, mesh_ic: 3u32, data: Vec.filled<u8>(12u64, (0x80u32 + m).to_u8()),
+            })
+            m += 1u32
+        }
+
+        // 1. No-match batch (IDs 100..=107, len=8 >= threshold): does not rebuild or alter head.
+        let nomatch: [u32; 8] = [100u32, 101u32, 102u32, 103u32, 104u32, 105u32, 106u32, 107u32]
+        let len_before: u64 = b.mrhi_uploads.len()
+        let nm_res: Map<u32, u8> = mrhi_cancel_mesh_unregisters_batch(mut b, nomatch)
+        assert b.mrhi_uploads.len() == len_before && b.mrhi_uploads_head == 1u64
+        assert (nm_res.lookup(rhi.MRHI_NS_MESH_VBO | 100u32) ?? 0u8) == 0u8
+
+        // 2. Retire 1..=8 (plus a duplicate of 1 at the end to verify duplicate semantics).
+        let unregs: [u32; 9] = [1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 1u32]
+        let res: Map<u32, u8> = mrhi_cancel_mesh_unregisters_batch(mut b, unregs)
+        // Surviving: 1 texture + 8 pairs (9..=16) = 17 entries, head reset to 0.
+        assert b.mrhi_uploads_head == 0u64 && b.mrhi_uploads.len() == 17u64
+        assert b.mrhi_uploads[0u64].handle == tex_h && b.mrhi_uploads[0u64].data[0u64] == 0x99u8
+        let s: u32 = 9u32
+        while s <= 16u32 {
+            let base: u64 = 1u64 + (s - 9u32).to_u64() * 2u64
+            assert b.mrhi_uploads[base].handle == (rhi.MRHI_NS_MESH_VBO | s)
+            assert b.mrhi_uploads[base].data[0u64] == s.to_u8()
+            assert b.mrhi_uploads[base + 1u64].handle == (rhi.MRHI_NS_MESH_IBO | s)
+            s += 1u32
+        }
+        // Check (pending=1, live=2) bitmasks: mesh 1 ignores the retired prefix slot (only bit 0 set).
+        assert (res.lookup(rhi.MRHI_NS_MESH_VBO | 1u32) ?? 0u8) == 1u8
+        assert (res.lookup(rhi.MRHI_NS_MESH_IBO | 1u32) ?? 0u8) == 1u8
+        assert (res.lookup(rhi.MRHI_NS_MESH_VBO | 2u32) ?? 0u8) == 3u8
+        assert (res.lookup(rhi.MRHI_NS_MESH_IBO | 2u32) ?? 0u8) == 1u8
+        assert (res.lookup(rhi.MRHI_NS_MESH_VBO | 3u32) ?? 0u8) == 3u8
+        assert (res.lookup(rhi.MRHI_NS_MESH_IBO | 3u32) ?? 0u8) == 3u8
+        assert (res.lookup(rhi.MRHI_NS_MESH_VBO | 4u32) ?? 0u8) == 0u8
+        assert (res.lookup(rhi.MRHI_NS_MESH_IBO | 4u32) ?? 0u8) == 1u8
+
+        // 3. End-to-end via mrhi_stage_and_drain_resources on remaining 9..=16 (with 9 marked ready, 10 uncreated).
+        let _ = b.mrhi_mesh_indices.insert(9u32, 3u32)
+        let u: u32 = 9u32
+        while u <= 16u32 {
+            b.pending_mesh_unregisters.push(u)
+            u += 1u32
+        }
+        mrhi_stage_and_drain_resources(mut b)
+        assert b.pending_mesh_unregisters.is_empty()
+        assert b.mrhi_mesh_indices.lookup(9u32) is .None
+        // First two commands are DESTROY_BUFFER for mesh 9 VBO and IBO (10..=16 were uncreated, not ready -> no destroy).
+        let out: [u8; 64] = [0u8; 64]
+        let .Some((_, _, l0)) = dual_ring_cmd_pop(cc, mut out) else { assert false; return }
+        assert l0 == 16u32 && wire.get_u32_le(out, 0u64) == MRHI_RES_DESTROY_BUFFER && wire.get_u32_le(out, 4u64) == (rhi.MRHI_NS_MESH_VBO | 9u32)
+        let .Some((_, _, l1)) = dual_ring_cmd_pop(cc, mut out) else { assert false; return }
+        assert l1 == 16u32 && wire.get_u32_le(out, 0u64) == MRHI_RES_DESTROY_BUFFER && wire.get_u32_le(out, 4u64) == (rhi.MRHI_NS_MESH_IBO | 9u32)
+        // Next command is CREATE_TEXTURE_RGBA8 for the surviving interleaved texture.
+        let .Some((_, _, l2)) = dual_ring_cmd_pop(cc, mut out) else { assert false; return }
+        assert l2 == 16u32 && wire.get_u32_le(out, 0u64) == MRHI_RES_CREATE_TEXTURE_RGBA8 && wire.get_u32_le(out, 4u64) == tex_h
+    }
+}
