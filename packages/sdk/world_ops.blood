@@ -785,6 +785,27 @@ pub fn sim_player_set_item_cooldown_locked(mut st: SimState, player_id: u32, ite
     true
 }
 
+// Decrements all active simulated player item cooldowns by one server tick, removing expired entries.
+priv fn sim_tick_item_cooldowns_locked(mut st: SimState) {
+    let keys: Vec<u64> = Vec.new<u64>()
+    for k in st.world_ops.cooldowns.keys_view() {
+        keys.push(k)
+    }
+    let i: u64 = 0u64
+    while i < keys.len() {
+        let k: u64 = keys[i]
+        if st.world_ops.cooldowns.lookup(k) is .Some((rem, tot)) {
+            if rem <= 1i32 || tot <= 0i32 {
+                let _r: Option<(i32, i32)> = st.world_ops.cooldowns.remove(k)
+                let _o: Option<u32> = st.world_ops.cooldown_owners.remove(k)
+            } else {
+                st.world_ops.cooldowns.insert(k, (rem - 1i32, tot))
+            }
+        }
+        i += 1u64
+    }
+}
+
 /// Locked `SimState` implementation of `WorldWrite.spawn_entity_nbt` and `spawn_entity_nbt_now`.
 pub fn sim_spawn_entity_nbt_locked(mut st: SimState, dim: i32, pos: Vec3d, type_hash: u64, snbt: str) -> ai.EntityId {
     if type_hash == 0u64 || is_forbidden_spawn_entity_hash(type_hash)

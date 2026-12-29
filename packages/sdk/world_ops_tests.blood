@@ -1522,3 +1522,35 @@ test "issue_2442_sim_open_player_inventory_closes_on_dim_change" {
         assert WorldRead.player_open_menu(7u32) is .None
     }
 }
+
+test "issue_2525_sim_advance_tick_decrements_item_cooldowns" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let _p: ai.EntityId = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let pearl: u64 = std.hash.xxh64("minecraft:ender_pearl", 0u64)
+    let shield: u64 = std.hash.xxh64("minecraft:shield", 0u64)
+    sim_set_world_info(s, 0i32, WorldInfo { game_time: 100i64, ..world_info_empty() })
+    provide { SimHost(s) } {
+        assert WorldWrite.player_set_item_cooldown(7u32, pearl, 2i32)
+        assert WorldWrite.player_set_item_cooldown(7u32, shield, 4i32)
+        assert WorldRead.player_item_cooldown(7u32, pearl) == 1.0f32
+        assert WorldRead.player_item_cooldown(7u32, shield) == 1.0f32
+        sim_advance_tick(s)
+        assert WorldRead.player_item_cooldown(7u32, pearl) == 0.5f32
+        assert WorldRead.player_item_cooldown(7u32, shield) == 0.75f32
+        sim_advance_tick(s)
+        let .Some(w) = WorldRead.world_info(0i32) else { assert false; return }
+        assert w.game_time == 102i64
+        assert WorldRead.player_item_cooldown(7u32, pearl) == 0.0f32
+        assert WorldRead.player_item_cooldown(7u32, shield) == 0.5f32
+        // Further ticks keep expired cooldown at 0.0.
+        sim_advance_tick(s)
+        assert WorldRead.player_item_cooldown(7u32, pearl) == 0.0f32
+        assert WorldRead.player_item_cooldown(7u32, shield) == 0.25f32
+    }
+    // Expired pearl entry is also pruned from cooldown_owners.
+    let pearl_owner_gone: bool = std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        st.world_ops.cooldown_owners.lookup(wo_cooldown_key(7u32, pearl)) is .None
+    })
+    assert pearl_owner_gone
+}
