@@ -199,6 +199,8 @@ pub struct BmodLoader {
     pub hook_subs_valid: bool
     /// Monotonic counter incremented whenever `hook_sub_slots` is rebuilt or cleared, used to resync active dispatch loops.
     pub hook_subs_gen: u64
+    /// Monotonic counter incremented whenever `rt_tp_apply_loader_topo_order` updates slot `topo_rank` values.
+    pub topo_order_gen: u64
 }
 
 /// Returns a zero-initialized, inactive `BmodSlot`.
@@ -263,6 +265,7 @@ pub fn BmodLoader.new() -> BmodLoader {
         hook_subs_quarantined: 0u32,
         hook_subs_valid: true,
         hook_subs_gen: 0u64,
+        topo_order_gen: 0u64,
     }
 }
 

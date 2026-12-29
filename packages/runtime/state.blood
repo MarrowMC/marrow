@@ -2082,6 +2082,10 @@ pub struct RuntimeCore {
     pub active_dyn_slots_quarantined: u32
     /// Snapshot of `loader.hook_subs_gen` when `active_dyn_slots` was last rebuilt.
     pub active_dyn_slots_subs_gen: u64
+    /// Indices into `active_dyn_slots` for active slots with `ext_hooks_mask != 0`, sorted by `(sb_norm_rank, slot)`.
+    pub active_ext_topo_order: Vec<u16>
+    /// Snapshot of `loader.topo_order_gen` when `active_ext_topo_order` was last rebuilt.
+    pub active_dyn_slots_topo_gen: u64
     /// `true` when `active_dyn_slots` matches the current `loader.slots` table.
     pub active_dyn_slots_valid: bool
     /// 1024-bit mask of dynamic mod slots that emitted visible `UiLayer.Popover` nodes or rects on the last `HOOK_HUD_2D` pass.
@@ -3831,6 +3835,8 @@ pub fn RuntimeCore.new() -> RuntimeCore {
         active_dyn_slots_ext_mask: 0u64,
         active_dyn_slots_quarantined: 0u32,
         active_dyn_slots_subs_gen: 0u64,
+        active_ext_topo_order: Vec.new<u16>(),
+        active_dyn_slots_topo_gen: 0u64,
         active_dyn_slots_valid: false,
         hud_popover_slots: [0u64; 16],
         hud_focus_slot: NO_ACTIVE_MOD_SLOT,
@@ -11874,6 +11880,49 @@ pub fn compute_active_caps(
     caps
 }
 
+/// Rebuilds `core.active_ext_topo_order` as indices into `core.active_dyn_slots` for slots with
+/// `ext_hooks_mask != 0`, sorted deterministically by `(sb_norm_rank(slot, topo_rank), slot)`.
+pub fn rt_rebuild_active_ext_topo_order(mut core: RuntimeCore) {
+    core.active_ext_topo_order.clear()
+    let an: u64 = core.active_dyn_slots.len()
+    let sn: u64 = core.loader.slots.len()
+    let sorted: bool = true
+    let prev_rank: u32 = 0u32
+    let ci: u64 = 0u64
+    while ci < an {
+        let cs: u32 = core.active_dyn_slots[ci]
+        let cl: u64 = cs.to_u64()
+        if cl < sn && core.loader.slots[cl].ext_hooks_mask != 0u64 {
+            let rk: u32 = sb_norm_rank(cs, core.loader.slots[cl].topo_rank)
+            if core.active_ext_topo_order.len() > 0u64 && rk < prev_rank {
+                sorted = false
+            }
+            prev_rank = rk
+            core.active_ext_topo_order.push(ci.to_u16())
+        }
+        ci += 1u64
+    }
+    if !sorted {
+        let en: u64 = core.active_ext_topo_order.len()
+        let keys: Vec<u64> = Vec.with_capacity<u64>(en)
+        let k: u64 = 0u64
+        while k < en {
+            let pos: u64 = core.active_ext_topo_order[k].to_u64()
+            let cs: u32 = core.active_dyn_slots[pos]
+            let rk: u32 = sb_norm_rank(cs, core.loader.slots[cs.to_u64()].topo_rank)
+            keys.push((rk.to_u64() << 32u64) | pos)
+            k += 1u64
+        }
+        keys.sort()
+        let w: u64 = 0u64
+        while w < en {
+            core.active_ext_topo_order[w] = (keys[w] & 0xFFFFu64).to_u16()
+            w += 1u64
+        }
+    }
+    core.active_dyn_slots_topo_gen = core.loader.topo_order_gen
+}
+
 /// Rebuilds `core.active_dyn_slots` in ascending slot order, refreshes the per-hook CSR subscriber
 /// table and `active_dyn_slot_pos` reverse map, and clears cached dispatch labels.
 pub fn rt_rebuild_active_dyn_slots(mut core: RuntimeCore) {
@@ -11910,6 +11959,7 @@ pub fn rt_rebuild_active_dyn_slots(mut core: RuntimeCore) {
     core.active_dyn_slots_ext_mask = core.loader.active_ext_hooks_mask
     core.active_dyn_slots_quarantined = core.loader.quarantined_count
     core.active_dyn_slots_subs_gen = core.loader.hook_subs_gen
+    rt_rebuild_active_ext_topo_order(mut core)
     core.active_dyn_labels_gen = std.u64.saturating_add(core.active_dyn_labels_gen, 1u64)
     core.active_dyn_slots_valid = true
 }

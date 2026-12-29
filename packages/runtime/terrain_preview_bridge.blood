@@ -796,6 +796,7 @@ pub fn rt_tp_apply_loader_topo_order(mut ldr: BmodLoader, base_slot: u32, run_le
         }
         k += 1u32
     }
+    ldr.topo_order_gen = std.u64.saturating_add(ldr.topo_order_gen, 1u64)
 }
 
 /// Observes `WorldIdentity.world_epoch` and drops staged preview pipelines when it changes.

@@ -759,3 +759,51 @@ test "loader_audio_tick_slots_tracks_active_subscribers" {
     assert ldr.active_audio_tick_count == 0u32
     assert ldr.audio_tick_slots.len() == 0u64
 }
+
+test "rt_active_ext_topo_order_sorts_once_and_tracks_topo_gen" {
+    let core: RuntimeCore = RuntimeCore.new()
+    // 128 extended-hook slots with strictly descending topo_rank, plus one non-ext slot.
+    let i: u64 = 0u64
+    while i < 128u64 {
+        core.loader.slots[i].active = true
+        core.loader.slots[i].enabled = true
+        core.loader.slots[i].ext_hooks_mask = wire.EXT_HOOK_CRAFT_EVAL
+        core.loader.slots[i].topo_rank = (1000u64 - i).to_u32()
+        i += 1u64
+    }
+    core.loader.slots[200u64].active = true
+    core.loader.slots[200u64].enabled = true
+    core.loader.slots[200u64].hooks_mask = wire.HOOK_SERVER_TICK
+
+    loader_refresh_hooks(mut core.loader)
+    rt_ensure_active_dyn_slots(mut core)
+    assert core.active_dyn_slots.len() == 129u64
+    assert core.active_ext_topo_order.len() == 128u64
+    let k: u64 = 0u64
+    while k < 128u64 {
+        let ai: u64 = core.active_ext_topo_order[k].to_u64()
+        assert core.active_dyn_slots[ai] == (127u64 - k).to_u32()
+        k += 1u64
+    }
+
+    // Equal topo_rank ties break by ascending slot index.
+    core.loader.slots[10u64].topo_rank = 5u32
+    core.loader.slots[20u64].topo_rank = 5u32
+    core.loader.slots[30u64].topo_rank = 5u32
+    loader_refresh_hooks(mut core.loader)
+    rt_ensure_active_dyn_slots(mut core)
+    assert core.active_dyn_slots[core.active_ext_topo_order[0u64].to_u64()] == 10u32
+    assert core.active_dyn_slots[core.active_ext_topo_order[1u64].to_u64()] == 20u32
+    assert core.active_dyn_slots[core.active_ext_topo_order[2u64].to_u64()] == 30u32
+
+    // rt_tp_apply_loader_topo_order bumps topo_order_gen and re-sorts without rebuilding hook_sub_slots.
+    let g_subs: u64 = core.loader.hook_subs_gen
+    let g_topo: u64 = core.loader.topo_order_gen
+    rt_tp_apply_loader_topo_order(mut core.loader, 0u32, 2u32, [1u16, 0u16])
+    assert core.loader.topo_order_gen == g_topo + 1u64
+    rt_ensure_active_dyn_slots(mut core)
+    assert core.loader.hook_subs_gen == g_subs
+    assert core.active_dyn_slots_topo_gen == core.loader.topo_order_gen
+    assert core.active_dyn_slots[core.active_ext_topo_order[0u64].to_u64()] == 1u32
+    assert core.active_dyn_slots[core.active_ext_topo_order[1u64].to_u64()] == 0u32
+}
