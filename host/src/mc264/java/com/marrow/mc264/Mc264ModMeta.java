@@ -1,5 +1,6 @@
 package com.marrow.mc264;
 
+import com.google.common.collect.ImmutableList;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.ScreenMetaCodec;
 import com.marrow.hostcore.VersionPolicy;
@@ -10,9 +11,11 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.List;
+import java.util.RandomAccess;
 import net.minecraft.SharedConstants;
 import net.minecraft.WorldVersion;
 import net.minecraft.client.Minecraft;
+import net.minecraft.server.packs.repository.Pack;
 import net.minecraft.server.packs.repository.PackRepository;
 
 /**
@@ -24,8 +27,14 @@ import net.minecraft.server.packs.repository.PackRepository;
  * <p>Never opens network sockets or exposes raw filesystem paths to mods.
  */
 final class Mc264ModMeta {
+    static final int OVERLAY_HIGH_CONTRAST = 1;
+    static final int OVERLAY_PROGRAMMER_ART = 2;
+    private static final int OVERLAY_ALL = OVERLAY_HIGH_CONTRAST | OVERLAY_PROGRAMMER_ART;
+
     private static int lastHighContrast = -1;
     private static int lastProgrammerArt = -1;
+    private static Collection<Pack> lastSelectedPacks;
+    private static int lastSelectedBits;
     private static boolean hostInfoPublished;
     private static long lastUpdateCacheMtime = Long.MIN_VALUE;
 
@@ -34,6 +43,8 @@ final class Mc264ModMeta {
     static void reset() {
         lastHighContrast = -1;
         lastProgrammerArt = -1;
+        lastSelectedPacks = null;
+        lastSelectedBits = 0;
         hostInfoPublished = false;
         lastUpdateCacheMtime = Long.MIN_VALUE;
     }
@@ -71,19 +82,85 @@ final class Mc264ModMeta {
         }
         PackRepository repo = mc.getResourcePackRepository();
         if (repo == null) {
+            lastSelectedPacks = null;
+            lastSelectedBits = 0;
             return;
         }
-        Collection<String> selected = repo.getSelectedIds();
-        boolean hc = selected.contains("high_contrast");
-        boolean pa = selected.contains("programmer_art");
-        int hcBit = hc ? 1 : 0;
-        int paBit = pa ? 1 : 0;
-        if (hcBit != lastHighContrast && runtime.setConfig("ui.high_contrast", hc ? "1" : "0") == 0) {
+        int bits = readPackOverlayBits(repo);
+        int hcBit = (bits & OVERLAY_HIGH_CONTRAST) != 0 ? 1 : 0;
+        int paBit = (bits & OVERLAY_PROGRAMMER_ART) != 0 ? 1 : 0;
+        if (hcBit != lastHighContrast && runtime.setConfig("ui.high_contrast", hcBit != 0 ? "1" : "0") == 0) {
             lastHighContrast = hcBit;
         }
-        if (paBit != lastProgrammerArt && runtime.setConfig("ui.programmer_art", pa ? "1" : "0") == 0) {
+        if (paBit != lastProgrammerArt && runtime.setConfig("ui.programmer_art", paBit != 0 ? "1" : "0") == 0) {
             lastProgrammerArt = paBit;
         }
+    }
+
+    /**
+     * Reads {@link #OVERLAY_HIGH_CONTRAST} and {@link #OVERLAY_PROGRAMMER_ART} directly from
+     * {@link PackRepository#getSelectedPacks()} without building a fresh ID set via
+     * {@link PackRepository#getSelectedIds()}. Reuses the last computed bitmask when the
+     * repository returns the exact same {@link ImmutableList} instance.
+     */
+    static int readPackOverlayBits(PackRepository repo) {
+        if (repo == null) {
+            return 0;
+        }
+        Collection<Pack> selected = repo.getSelectedPacks();
+        if (selected == null || selected.isEmpty()) {
+            return 0;
+        }
+        if (selected == lastSelectedPacks && selected instanceof ImmutableList<?>) {
+            return lastSelectedBits;
+        }
+        int bits = scanPackOverlayBits(selected);
+        if (selected instanceof ImmutableList<?>) {
+            lastSelectedPacks = selected;
+            lastSelectedBits = bits;
+        } else {
+            lastSelectedPacks = null;
+            lastSelectedBits = 0;
+        }
+        return bits;
+    }
+
+    /** Scans {@code selected} without allocating an iterator for {@link RandomAccess} lists, stopping once both flags match. */
+    static int scanPackOverlayBits(Collection<Pack> selected) {
+        if (selected == null || selected.isEmpty()) {
+            return 0;
+        }
+        int bits = 0;
+        if (selected instanceof List<Pack> list && selected instanceof RandomAccess) {
+            for (int i = 0, n = list.size(); i < n; i++) {
+                bits |= overlayBitFor(list.get(i));
+                if (bits == OVERLAY_ALL) {
+                    return bits;
+                }
+            }
+            return bits;
+        }
+        for (Pack pack : selected) {
+            bits |= overlayBitFor(pack);
+            if (bits == OVERLAY_ALL) {
+                return bits;
+            }
+        }
+        return bits;
+    }
+
+    private static int overlayBitFor(Pack pack) {
+        if (pack == null) {
+            return 0;
+        }
+        String id = pack.getId();
+        if ("high_contrast".equals(id)) {
+            return OVERLAY_HIGH_CONTRAST;
+        }
+        if ("programmer_art".equals(id)) {
+            return OVERLAY_PROGRAMMER_ART;
+        }
+        return 0;
     }
 
     /**

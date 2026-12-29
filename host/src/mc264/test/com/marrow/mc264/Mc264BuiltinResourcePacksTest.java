@@ -86,6 +86,7 @@ public final class Mc264BuiltinResourcePacksTest {
             Bootstrap.bootStrap();
             testPackRepositoryOrderingAndResourceManager();
             testOptionalDataPacksServerRepository();
+            testPackOverlayFlagsDirectRead();
             System.out.println("[Mc264BuiltinResourcePacksTest] PASS (" + checks + " checks, including bootstrap)");
         } else {
             System.out.println("[Mc264BuiltinResourcePacksTest] PASS (" + checks + " pure checks; bootstrap skipped on compile-only CP)");
@@ -512,6 +513,73 @@ public final class Mc264BuiltinResourcePacksTest {
             vfs.putInt(28 * n + i * 4, 0);
         }
         vp.mountSlot(slot, vfs.array(), arena.toByteArray());
+    }
+
+    private static Pack dummyPack(String id) {
+        PackLocationInfo loc = new PackLocationInfo(id, Component.literal(id), PackSource.DEFAULT, Optional.empty());
+        return new Pack(loc, null, null, new PackSelectionConfig(false, Pack.Position.TOP, false));
+    }
+
+    private static void testPackOverlayFlagsDirectRead() throws Exception {
+        // #3670: Mc264ModMeta.syncPackOverlays must not call PackRepository.getSelectedIds().
+        try (InputStream in = Mc264BuiltinResourcePacksTest.class.getClassLoader()
+                .getResourceAsStream("com/marrow/mc264/Mc264ModMeta.class")) {
+            check(in != null, "i3670: Mc264ModMeta.class readable");
+            String raw = new String(in.readAllBytes(), StandardCharsets.ISO_8859_1);
+            check(!raw.contains("getSelectedIds"), "i3670: Mc264ModMeta does not reference getSelectedIds");
+            check(raw.contains("getSelectedPacks"), "i3670: Mc264ModMeta uses getSelectedPacks");
+        }
+
+        Mc264ModMeta.reset();
+        List<Pack> allA = List.of(
+            dummyPack("vanilla"),
+            dummyPack("extra_0"),
+            dummyPack("high_contrast"),
+            dummyPack("programmer_art")
+        );
+        PackRepository repoA = new PackRepository(sink -> allA.forEach(sink));
+        repoA.reload();
+
+        repoA.setSelected(List.of("vanilla", "extra_0"));
+        check(Mc264ModMeta.readPackOverlayBits(repoA) == 0, "i3670: neither overlay");
+        // Repeated read hits cached ImmutableList identity.
+        check(Mc264ModMeta.readPackOverlayBits(repoA) == 0, "i3670: repeated neither overlay");
+
+        repoA.setSelected(List.of("vanilla", "high_contrast"));
+        check(Mc264ModMeta.readPackOverlayBits(repoA) == Mc264ModMeta.OVERLAY_HIGH_CONTRAST,
+            "i3670: high_contrast only");
+
+        repoA.setSelected(List.of("vanilla", "programmer_art"));
+        check(Mc264ModMeta.readPackOverlayBits(repoA) == Mc264ModMeta.OVERLAY_PROGRAMMER_ART,
+            "i3670: programmer_art only");
+
+        repoA.setSelected(List.of("high_contrast", "programmer_art", "vanilla", "extra_0"));
+        check(Mc264ModMeta.readPackOverlayBits(repoA)
+                == (Mc264ModMeta.OVERLAY_HIGH_CONTRAST | Mc264ModMeta.OVERLAY_PROGRAMMER_ART),
+            "i3670: both overlays");
+
+        // Switching to a second repository with the exact same selection size (2) must not return stale bits.
+        repoA.setSelected(List.of("vanilla", "high_contrast"));
+        check(Mc264ModMeta.readPackOverlayBits(repoA) == Mc264ModMeta.OVERLAY_HIGH_CONTRAST,
+            "i3670: repoA high_contrast");
+        List<Pack> allB = List.of(dummyPack("vanilla"), dummyPack("programmer_art"));
+        PackRepository repoB = new PackRepository(sink -> allB.forEach(sink));
+        repoB.reload();
+        repoB.setSelected(List.of("vanilla", "programmer_art"));
+        check(Mc264ModMeta.readPackOverlayBits(repoB) == Mc264ModMeta.OVERLAY_PROGRAMMER_ART,
+            "i3670: repoB same-size switch returns programmer_art");
+
+        // Returning to neither and empty/null/non-RandomAccess collections.
+        repoA.setSelected(List.of());
+        check(Mc264ModMeta.readPackOverlayBits(repoA) == 0, "i3670: empty selection");
+        check(Mc264ModMeta.readPackOverlayBits(null) == 0, "i3670: null repo");
+        java.util.LinkedHashSet<Pack> set = new java.util.LinkedHashSet<>();
+        set.add(dummyPack("high_contrast"));
+        set.add(dummyPack("programmer_art"));
+        check(Mc264ModMeta.scanPackOverlayBits(set)
+                == (Mc264ModMeta.OVERLAY_HIGH_CONTRAST | Mc264ModMeta.OVERLAY_PROGRAMMER_ART),
+            "i3670: non-RandomAccess collection");
+        Mc264ModMeta.reset();
     }
 
     private static void deleteTree(Path root) throws Exception {
