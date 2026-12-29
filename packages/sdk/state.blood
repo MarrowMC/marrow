@@ -802,6 +802,46 @@ test "state_init_domain_rejects_busy_and_replaces_idle_cleanly" {
     }
 }
 
+test "job_state_release_while_disabled_clears_lease_and_handle" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    provide { SimHost(sim) } {
+        // Freshly initialized lease released while jobs are disabled does not wedge the slot.
+        let .Some(a) = job_state_init<u64>(41u64) else { assert false; return }
+        let a_h: u64 = a.handle
+        sim_set_jobs_enabled(sim, false)
+        job_state_release<u64>(move a)
+        assert std.hot.try_box_claim<u64>(a_h) is .Invalid
+        sim_set_jobs_enabled(sim, true)
+        assert job_state_try_claim<u64>() is .Missing
+        assert job_state_drop<u64>()
+
+        // Previously committed handle re-leased and released while disabled is also cleared (no dangling handle).
+        let .Some(b) = job_state_init<u64>(52u64) else { assert false; return }
+        let b_h: u64 = b.handle
+        job_state_release<u64>(move b)
+        let .Some(b2) = job_state_claim<u64>(|| 0u64) else { assert false; return }
+        assert b2.handle == b_h && b2.value == 52u64
+        sim_set_jobs_enabled(sim, false)
+        job_state_release<u64>(move b2)
+        assert std.hot.try_box_claim<u64>(b_h) is .Invalid
+        sim_set_jobs_enabled(sim, true)
+        assert Core.job_state_take() == .Some(0u64)
+        assert Core.job_state_put(0u64)
+
+        // Unheld put while disabled returns false without clearing an idle parked handle.
+        let .Some(c) = job_state_init<u64>(63u64) else { assert false; return }
+        job_state_release<u64>(move c)
+        sim_set_jobs_enabled(sim, false)
+        assert !Core.job_state_put(0u64)
+        sim_set_jobs_enabled(sim, true)
+        let .Some(c2) = job_state_claim<u64>(|| 0u64) else { assert false; return }
+        assert c2.value == 63u64
+        job_state_release<u64>(move c2)
+        assert job_state_drop<u64>()
+    }
+}
+
 /// Typed block-interaction, placement, break, or neighbor-change event snapshot.
 @derive(Copy, Eq)
 pub struct BlockEvent {

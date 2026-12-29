@@ -3477,14 +3477,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn job_state_put(handle: u64) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            if !st.jobs.enabled {
-                return false
-            }
             let slot_key: u64 = st.active_mod_slot.to_u64()
             if !(st.job_state_held.lookup(slot_key) ?? false) {
                 return false
             }
             let _: Option<bool> = st.job_state_held.remove(slot_key)
+            if !st.jobs.enabled {
+                // Rejecting the commit causes `job_state_release` to drop the leased box,
+                // so clear both the active lease and any parked handle for this slot.
+                let _: Option<u64> = st.job_state_handles.remove(slot_key)
+                return false
+            }
             if handle == 0u64 {
                 let _: Option<u64> = st.job_state_handles.remove(slot_key)
             } else {
