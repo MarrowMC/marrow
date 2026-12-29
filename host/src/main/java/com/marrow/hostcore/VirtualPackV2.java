@@ -2880,6 +2880,9 @@ public final class VirtualPackV2 {
                 LegacyTextureHit target = resolveLegacyTextureTarget(pub, namespace, basePngPath);
                 return readLegacyTextureHitBytes(target, true);
             }
+            if (mounted.length > 0) {
+                mounted = clientSlotsForNamespace(pub, namespace);
+            }
         }
         if (mounted.length > 0) {
             byte[] hit = null;
@@ -3102,6 +3105,9 @@ public final class VirtualPackV2 {
                 String basePngPath = path.substring(0, path.length() - SFX_MCMETA.length());
                 LegacyTextureHit target = resolveLegacyTextureTarget(pub, namespace, basePngPath);
                 return legacyTextureHitExists(target, true);
+            }
+            if (mounted.length > 0) {
+                mounted = clientSlotsForNamespace(pub, namespace);
             }
         }
         if (mounted.length > 0) {
@@ -3362,7 +3368,7 @@ public final class VirtualPackV2 {
                 LegacyTextureHit target = resolveLegacyTextureTarget(pub, namespace, rel);
                 data = readLegacyTextureHitBytes(target, false);
             } else {
-                data = lookupCanonicalAcrossSlots(snap, mounted, dirPrefix, colonPrefix, rel);
+                data = lookupCanonicalAcrossSlots(snap, clientSlotsForNamespace(pub, namespace), dirPrefix, colonPrefix, rel);
                 if (data != null) {
                     data = maybeTransformClientAsset(pub, mcVersion, namespace, rel, data);
                 } else {
@@ -4458,6 +4464,54 @@ public final class VirtualPackV2 {
         return hex;
     }
 
+    private static final class SlotIdList {
+        private int[] ids = new int[2];
+        private int size;
+
+        void addAscending(int slot) {
+            if (size > 0 && ids[size - 1] == slot) {
+                return;
+            }
+            if (size == ids.length) {
+                ids = Arrays.copyOf(ids, size << 1);
+            }
+            ids[size++] = slot;
+        }
+
+        int[] toArray() {
+            return size == ids.length ? ids : Arrays.copyOf(ids, size);
+        }
+    }
+
+    private static void recordNamespaceSlot(Map<String, SlotIdList> map, String ns, int slot) {
+        SlotIdList list = map.get(ns);
+        if (list == null) {
+            list = new SlotIdList();
+            map.put(ns, list);
+        }
+        list.addAscending(slot);
+    }
+
+    private static Map<String, int[]> freezeNamespaceSlots(Map<String, SlotIdList> builders) {
+        if (builders.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, int[]> frozen = new HashMap<String, int[]>(Math.max(16, builders.size() * 2));
+        for (Map.Entry<String, SlotIdList> e : builders.entrySet()) {
+            frozen.put(e.getKey(), e.getValue().toArray());
+        }
+        return Collections.unmodifiableMap(frozen);
+    }
+
+    private static int[] clientSlotsForNamespace(PublishedSlots pub, String namespace) {
+        Map<String, int[]> byNs = pub.clientSlotsByNs;
+        if (byNs == null) {
+            return pub.mountedSlots;
+        }
+        int[] nsSlots = byNs.get(namespace);
+        return nsSlots != null ? nsSlots : EMPTY_INTS;
+    }
+
     private static int[] buildMountedSlots(Slot[] snap) {
         int n = 0;
         for (int i = 0; i < MAX_SLOTS; i++) {
@@ -4598,6 +4652,8 @@ public final class VirtualPackV2 {
             }
             Map<String, Integer> tagFirstSlot = null;
             Map<String, List<Integer>> tagMultiSlots = null;
+            Map<String, SlotIdList> clientNsSlotBuilders = new HashMap<String, SlotIdList>();
+            boolean clientNsSlotsComplete = true;
             boolean hasModelFallbacks = false;
 
             for (int mi = 0; mi < mounted.length; mi++) {
@@ -4608,6 +4664,7 @@ public final class VirtualPackV2 {
                 }
                 boolean slotHasColon = false;
                 boolean slotColonUnknown = false;
+                String lastClientNs = null;
                 try {
                 long arenaLen = s.arenaLength();
                 for (int i = 0; i < s.count; i++) {
@@ -4644,6 +4701,10 @@ public final class VirtualPackV2 {
                         }
                         clientNs.add(ns);
                         addPath(clientMap, ns, rel);
+                        if (!ns.equals(lastClientNs)) {
+                            recordNamespaceSlot(clientNsSlotBuilders, ns, si);
+                            lastClientNs = ns;
+                        }
                         if (!hasModelFallbacks && rel.startsWith(PFX_MODELS_FALLBACK)) {
                             hasModelFallbacks = true;
                         }
@@ -4882,6 +4943,10 @@ public final class VirtualPackV2 {
                             }
                             clientNs.add(ns);
                             addPath(clientMap, ns, rel);
+                            if (!ns.equals(lastClientNs)) {
+                                recordNamespaceSlot(clientNsSlotBuilders, ns, si);
+                                lastClientNs = ns;
+                            }
                             if (!hasModelFallbacks && rel.startsWith(PFX_MODELS_FALLBACK)) {
                                 hasModelFallbacks = true;
                             }
@@ -4890,14 +4955,22 @@ public final class VirtualPackV2 {
                 }
                 if (!slotColonUnknown) {
                     s.hasLegacyColonKeys = slotHasColon ? 1 : -1;
-                } else if (slotHasColon) {
-                    s.hasLegacyColonKeys = 1;
+                } else {
+                    // A path exceeding MAX_PATH_BYTES was skipped during indexing; keep full-slot
+                    // probing for this snapshot so direct lookups never suffer false negatives.
+                    clientNsSlotsComplete = false;
+                    if (slotHasColon) {
+                        s.hasLegacyColonKeys = 1;
+                    }
                 }
                 } catch (IllegalStateException ex) {
                     if (!s.isClosed()) {
                         throw ex;
                     }
                 }
+            }
+            if (clientNsSlotsComplete) {
+                pub.clientSlotsByNs = freezeNamespaceSlots(clientNsSlotBuilders);
             }
             pub.hasModelFallbacks = hasModelFallbacks ? 1 : -1;
 
@@ -14193,6 +14266,13 @@ public final class VirtualPackV2 {
         volatile boolean legacySoundsTruncated;
         /** 0 = unknown (index not built yet), 1 = has models/marrow_fallback/, -1 = none. */
         volatile int hasModelFallbacks;
+        /**
+         * Immutable map from client namespace to ascending mounted slot indices holding at least
+         * one direct {@code assets/<ns>/...} or legacy {@code <ns>:...} entry. {@code null} until
+         * {@link #ensureIndex()} finishes scanning this snapshot (or when a path exceeded
+         * {@link #MAX_PATH_BYTES}).
+         */
+        volatile Map<String, int[]> clientSlotsByNs;
         final Object modelEdgeLock = new Object();
         final Map<String, String> committedModelEdges = new HashMap<String, String>();
         final ConcurrentHashMap<LegacyCacheKey, LegacyTextureHit> legacyTextureCache =

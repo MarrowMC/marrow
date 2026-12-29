@@ -107,6 +107,7 @@ public final class VirtualPackV2Test {
             testIssue1734ModLoadedAndRegistryConditions();
             testIssue1921SeedSaltConfigKeyFilter();
             testIssue984McrtTriggerValidationAndAdvancementDiagnostics();
+            testIssue3143ClientNamespaceSlotFiltering(backend);
 
             testChunkIngestHeaderAndLayout(backend);
             testChunkIngestRoundTripAllModes(backend);
@@ -13156,6 +13157,77 @@ public final class VirtualPackV2Test {
         h.update(img, HostCoreRuntime.CLOT_HEADER_BYTES, img.length - HostCoreRuntime.CLOT_HEADER_BYTES);
         System.arraycopy(h.digest(), 0, img, 32, 32);
         return img;
+    }
+
+    private static OffHeapRegion countingVfsRegion(NativeBackend backend, byte[] vfs, int hashColBytes, int[] reads) {
+        OffHeapRegion raw = backend.allocAligned(vfs.length, 64);
+        raw.putBytes(0L, vfs, 0, vfs.length);
+        return (OffHeapRegion) java.lang.reflect.Proxy.newProxyInstance(
+            VirtualPackV2Test.class.getClassLoader(),
+            new Class<?>[]{OffHeapRegion.class},
+            (proxy, method, args) -> {
+                if ("getLong".equals(method.getName()) && ((Long) args[0]).longValue() < hashColBytes) {
+                    reads[0]++;
+                }
+                return method.invoke(raw, args);
+            }
+        );
+    }
+
+    private static void testIssue3143ClientNamespaceSlotFiltering(NativeBackend backend) {
+        VirtualPackV2 vp = new VirtualPackV2(HostAbi.MC_26_4_1);
+        int[] reads0 = new int[1];
+        int[] readsOther = new int[1];
+        VfsSection s0 = buildVfs(
+            entry("assets/alpha/textures/item/sword.png", "SWORD0"),
+            entry("alpha:textures/item/legacy.png", "LEG0")
+        );
+        OffHeapRegion a0 = backend.allocAligned(s0.arena.length, 64);
+        a0.putBytes(0L, s0.arena, 0, s0.arena.length);
+        vp.mountSlot(0, countingVfsRegion(backend, s0.vfs, 16, reads0), a0);
+
+        for (int i = 1; i <= 16; i++) {
+            String ns = "other" + i;
+            VfsSection si = buildVfs(entry("assets/" + ns + "/textures/item/gem.png", "GEM" + i));
+            OffHeapRegion ai = backend.allocAligned(si.arena.length, 64);
+            ai.putBytes(0L, si.arena, 0, si.arena.length);
+            vp.mountSlot(i, countingVfsRegion(backend, si.vfs, 8, readsOther), ai);
+        }
+
+        // Build namespace index, then verify missing lookups in alpha never probe unrelated slots.
+        check(vp.getNamespaces(false).contains("alpha"), "alpha indexed");
+        reads0[0] = 0;
+        readsOther[0] = 0;
+        check(vp.getResource(false, "alpha", "textures/item/missing.png") == null, "missing alpha is null");
+        check(!vp.resourceExists(false, "alpha", "textures/item/missing.png"), "missing alpha does not exist");
+        check(reads0[0] > 0, "alpha slot probed");
+        checkEq(0, readsOther[0], "unrelated slots not probed on indexed namespace miss");
+
+        // Unknown namespace probes zero slots, while synthesized minecraft assets still resolve.
+        reads0[0] = 0;
+        check(vp.getResource(false, "absent_ns", "textures/item/x.png") == null, "absent_ns is null");
+        checkEq(0, reads0[0], "absent_ns probes zero slots");
+        checkEq(0, readsOther[0], "absent_ns probes zero other slots");
+        check(vp.getResource(false, "minecraft", "models/block/chain.json") != null, "synthesized chain model still served");
+
+        // Direct and legacy colon hits still resolve, and a second alpha slot preserves slot-0 precedence.
+        checkStr("SWORD0", vp.getResource(false, "alpha", "textures/item/sword.png"), "alpha direct hit");
+        checkStr("LEG0", vp.getResource(false, "alpha", "textures/item/legacy.png"), "alpha legacy colon hit");
+        VfsSection s20 = buildVfs(
+            entry("assets/alpha/textures/item/sword.png", "SWORD20"),
+            entry("assets/alpha/textures/item/shield.png", "SHIELD20")
+        );
+        vp.mountSlot(20, s20.vfs, s20.arena);
+        // Before re-indexing, new slot is visible immediately (snapshot invalidated).
+        checkStr("SHIELD20", vp.getResource(false, "alpha", "textures/item/shield.png"), "new slot visible before reindex");
+        check(vp.getNamespaces(false).contains("alpha"), "alpha reindexed");
+        checkStr("SWORD0", vp.getResource(false, "alpha", "textures/item/sword.png"), "slot 0 precedence preserved");
+        checkStr("SHIELD20", vp.getResource(false, "alpha", "textures/item/shield.png"), "slot 20 fallback hit");
+
+        // Dev override still wins over indexed slots.
+        vp.putDevAssetOverride("assets/alpha/textures/item/sword.png", "DEV".getBytes(StandardCharsets.UTF_8));
+        checkStr("DEV", vp.getResource(false, "alpha", "textures/item/sword.png"), "dev override wins");
+        vp.close();
     }
 
     private static void expectIae(Runnable r, String msg) {
