@@ -2100,7 +2100,8 @@ pub fn format_frame_filename(index_1based: u64) -> str {
 
 /// Builds the `ffmpeg` argument array (excluding the binary name) to encode
 /// `frame_%06d.png` in `frames_dir` into a VP9 WebM file at `out_path`.
-/// When `audio_path` is non-empty, muxes Opus (`-c:a libopus -b:a 96k -shortest`);
+/// When `audio_path` is non-empty, pads shorter audio with silence and trims longer audio to the
+/// video length via Opus (`-af apad -c:a libopus -b:a 96k -shortest`);
 /// otherwise disables audio with `-an`. Omits `-movflags +faststart` for WebM.
 pub fn build_ffmpeg_args(
     frames_dir: str,
@@ -2186,6 +2187,8 @@ pub fn build_ffmpeg_args_with_options(
     args.push("-cpu-used")
     args.push(RECORD_VP9_CPU_USED.clone())
     if has_audio {
+        args.push("-af")
+        args.push("apad")
         args.push("-c:a")
         args.push("libopus")
         args.push("-b:a")
@@ -3588,6 +3591,7 @@ test "cli_record_ffmpeg_and_contact_sheet_args" {
             assert !rec_test_vec_has(av, "-movflags")
             assert !rec_test_vec_has(av, "+faststart")
             assert !rec_test_vec_has(av, "libopus")
+            assert !rec_test_vec_has(av, "-af")
             assert !rec_test_vec_has(av, "-shortest")
             assert av[av.len() - 1u64] == "out/clip.webm"
         },
@@ -3600,6 +3604,7 @@ test "cli_record_ffmpeg_and_contact_sheet_args" {
             assert rec_test_vec_has_pair(av, "-framerate", "60")
             assert rec_test_vec_has_pair(av, "-crf", "22")
             assert rec_test_vec_has_pair(av, "-i", "tmp/audio.wav")
+            assert rec_test_vec_has_pair(av, "-af", "apad")
             assert rec_test_vec_has_pair(av, "-c:a", "libopus")
             assert rec_test_vec_has_pair(av, "-b:a", "96k")
             assert rec_test_vec_has(av, "-shortest")
@@ -4325,4 +4330,45 @@ test "issue_3677_record_rejects_first_keyframe_timing" {
         .Ok(_) => assert false,
         .Err(msg) => assert msg.contains("keyframes[1]"),
     }
+}
+
+test "issue_3697_record_ffmpeg_pads_short_audio" {
+    // Both standard and crop/bitrate-retry audio encodes emit `-af apad` before `-shortest`
+    // so a short WAV is padded with silence to the video length while a long WAV is still trimmed.
+    let .Ok(av) = build_ffmpeg_args("tmp/frames", 24u32, 28u32, "tmp/short.wav", "out/short.webm") else {
+        assert false
+        return
+    }
+    assert rec_test_vec_has_pair(av, "-af", "apad")
+    assert rec_test_vec_has_pair(av, "-c:a", "libopus")
+    assert rec_test_vec_has(av, "-shortest")
+    let af_idx: u64 = av.len()
+    let sh_idx: u64 = av.len()
+    let i: u64 = 0u64
+    while i < av.len() {
+        if av[i] == "-af" { af_idx = i }
+        if av[i] == "-shortest" { sh_idx = i }
+        i += 1u64
+    }
+    assert af_idx + 1u64 < sh_idx
+    assert av[av.len() - 1u64] == "out/short.webm"
+
+    let crop: video.CropRect = video.CropRect { x: 0u32, y: 0u32, width: 64u32, height: 48u32 }
+    let .Ok(av_opt) = build_ffmpeg_args_with_options("tmp/frames", 24u32, 32u32, "tmp/short.wav", "out/retry.webm", .Some(crop), 800u32) else {
+        assert false
+        return
+    }
+    assert rec_test_vec_has_pair(av_opt, "-af", "apad")
+    assert rec_test_vec_has(av_opt, "-shortest")
+    assert rec_test_vec_has_pair(av_opt, "-b:v", "800k")
+
+    // Without audio, neither `-af` nor `apad` nor `-shortest` is emitted.
+    let .Ok(av_none) = build_ffmpeg_args("tmp/frames", 24u32, 28u32, "", "out/none.webm") else {
+        assert false
+        return
+    }
+    assert !rec_test_vec_has(av_none, "-af")
+    assert !rec_test_vec_has(av_none, "apad")
+    assert !rec_test_vec_has(av_none, "-shortest")
+    assert rec_test_vec_has(av_none, "-an")
 }
