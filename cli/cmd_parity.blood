@@ -1197,6 +1197,35 @@ priv fn format_parity_text(rep: ParityReport, strict: bool) -> str {
     bytes_to_str_lossy(b)
 }
 
+priv fn parity_validate_mod_filter(cases: [ParityCase], mod_filter: str) -> Result<(), str> {
+    if mod_filter.len() == 0u64 {
+        return .Ok(())
+    }
+    let known_mods: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < cases.len() {
+        if !str_vec_contains(known_mods, cases[i].mod_name) {
+            known_mods.push(cases[i].mod_name.clone())
+        }
+        i += 1u64
+    }
+    if str_vec_contains(known_mods, mod_filter) {
+        return .Ok(())
+    }
+    if known_mods.len() == 0u64 {
+        return .Err("Unknown --mod '${mod_filter}'. Valid mods: (none)")
+    }
+    known_mods.sort()
+    let joined: std.bytes.Bytes = std.bytes.Bytes.new()
+    let k: u64 = 0u64
+    while k < known_mods.len() {
+        if k > 0u64 { joined.push_str(", ") }
+        joined.push_str(known_mods[k])
+        k += 1u64
+    }
+    .Err("Unknown --mod '${mod_filter}'. Valid mods: ${bytes_to_str_lossy(joined)}")
+}
+
 /// Runs `marrow parity` to validate `parity_cases.json` and optionally diff reference vs actual PNGs.
 pub fn cmd_parity(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let opts: ParityOptions = match parse_parity_args(args) {
@@ -1223,6 +1252,17 @@ pub fn cmd_parity(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
             parity_emit_err(opts.as_json, msg)
             return 2u8
         },
+    }
+    match parity_validate_mod_filter(cases.view_of(), opts.mod_filter) {
+        .Ok(()) => (),
+        .Err(msg) => {
+            parity_emit_err(opts.as_json, msg)
+            return 2u8
+        },
+    }
+    if opts.strict && cases.len() == 0u64 {
+        parity_emit_err(opts.as_json, "no parity cases to run (strict mode requires at least one case)")
+        return 1u8
     }
     let rep: ParityReport = run_parity_cases(
         cases,
@@ -3765,5 +3805,54 @@ test "cli_issue_2623_parity_max_changed_pixel_pct" {
         assert cmd_parity(["parity", "--cases", cnone.clone(), "--ref-dir", ref_dir.clone(), "--actual-dir", act_dir.clone(), "--strict", "--json"]) == 0u8
         let jnone: str = install_capture_take(out_cap)
         assert jnone.contains("\"max_changed_pixel_pct\":null")
+    }
+}
+
+test "cli_issue_2627_parity_unknown_mod_and_empty_strict" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, InstallCaptureStdio(out_cap, err_cap) } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-2627-${std.sys.Clock.now()}")
+        let cleanup: str = base.clone()
+        defer { fs_remove_tree_quiet(cleanup) }
+        let ref_dir: str = pjoin(base, "refs")
+        let act_dir: str = pjoin(base, "actual")
+        assert fs_mkdir_all(ref_dir)
+        assert fs_mkdir_all(act_dir)
+
+        let cases_p: str = pjoin(base, "cases.json")
+        assert fs_write_text(cases_p, "{\"version\":1,\"cases\":[{\"id\":\"iris\",\"mod\":\"iris\",\"crop\":[0,0,16,16]},{\"id\":\"a\",\"mod\":\"alpha\",\"crop\":[0,0,8,8]}]}")
+
+        // Matching --mod with missing ref -> exit 1.
+        assert cmd_parity(["parity", "--cases", cases_p.clone(), "--ref-dir", ref_dir.clone(), "--actual-dir", act_dir.clone(), "--mod", "iris", "--strict", "--json"]) == 1u8
+        let ok_m: str = install_capture_take(out_cap)
+        assert ok_m.contains("\"status\":\"missing_ref\"")
+
+        // Misspelled --mod -> exit 2, names unmatched filter and sorted valid mods.
+        assert cmd_parity(["parity", "--cases", cases_p.clone(), "--ref-dir", ref_dir.clone(), "--actual-dir", act_dir.clone(), "--mod", "irsi", "--strict", "--json"]) == 2u8
+        let bad_m: str = install_capture_take(out_cap)
+        assert is_valid_json_text(bad_m.trim())
+        assert bad_m.contains("Unknown --mod 'irsi'. Valid mods: alpha, iris")
+        let _ = install_capture_take(err_cap)
+
+        // Empty cases: [] -> exit 1 under --strict, exit 0 non-strict, exit 2 with --mod.
+        let empty_p: str = pjoin(base, "empty.json")
+        assert fs_write_text(empty_p, "{\"version\":1,\"cases\":[]}")
+        assert cmd_parity(["parity", "--cases", empty_p.clone(), "--strict", "--json"]) == 1u8
+        let es: str = install_capture_take(out_cap)
+        assert is_valid_json_text(es.trim()) && es.contains("no parity cases to run")
+
+        assert cmd_parity(["parity", "--cases", empty_p.clone(), "--json"]) == 0u8
+        let en: str = install_capture_take(out_cap)
+        assert en.contains("\"total\":0")
+
+        assert cmd_parity(["parity", "--cases", empty_p.clone(), "--mod", "iris", "--json"]) == 2u8
+        let em: str = install_capture_take(out_cap)
+        assert em.contains("Unknown --mod 'iris'. Valid mods: (none)")
     }
 }
