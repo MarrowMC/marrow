@@ -107,3 +107,44 @@ test "issue_3420_input_record_auth_guards_capture_and_replay_roundtrip" {
     }
     assert !has_active_input_recording(srv) && srv.rec_input_ext.is_empty()
 }
+
+test "issue_3833_input_record_prefers_player_pose_over_detached_camera" {
+    for move_camera in [true, false] {
+        let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 41272u32)
+        srv.ready = true
+        srv.host_synth_input = true
+        let frame: wire.HostFrame = make_frame()
+        let ui_ctx: ui.UiContext = ui.UiContext.new()
+        let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+        wire.put_f32_le(mut frame.bytes, wire.HF_CAM_YAW, 0.0f32)
+        wire.put_f32_le(mut frame.bytes, wire.HF_CAM_PITCH, 0.0f32)
+        assert set_client_state_json(mut srv, "{\"player\":{\"pos\":[2000000,64,0],\"eye_height\":1.62,\"yaw\":0,\"pitch\":0}}")
+        assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/start", 0u64, "").0 == 200u16
+        if move_camera {
+            wire.put_f32_le(mut frame.bytes, wire.HF_CAM_YAW, 90.0f32)
+        } else {
+            assert set_client_state_json(mut srv, "{\"player\":{\"pos\":[2000000,64,0],\"eye_height\":1.62,\"yaw\":90,\"pitch\":0}}")
+        }
+        step_input_recording(mut srv, frame)
+        let (_, b) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/stop", 0u64, "")
+        if move_camera {
+            assert b.contains("\"actions\":[]")
+        } else {
+            assert b.contains("\"type\":\"look\",\"yaw\":90")
+        }
+    }
+
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 41273u32)
+    srv.ready = true
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+    wire.put_f32_le(mut frame.bytes, wire.HF_CAM_YAW, 120.0f32)
+    wire.put_f32_le(mut frame.bytes, wire.HF_CAM_PITCH, 0.0f32)
+    assert set_client_state_json(mut srv, "{\"player\":{\"pos\":[0,64,0],\"eye_height\":1.62,\"yaw\":0,\"pitch\":0}}")
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/start", 0u64, "").0 == 200u16
+    clear_client_player_pose(mut srv)
+    step_input_recording(mut srv, frame)
+    let (_, bs) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/stop", 0u64, "")
+    assert bs.contains("\"actions\":[]")
+}

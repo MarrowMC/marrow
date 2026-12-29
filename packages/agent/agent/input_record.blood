@@ -23,6 +23,28 @@ priv enum InputRecStatus {
     Stopped,
 }
 
+@derive(Copy, Eq)
+priv enum RecLookSource {
+    None,
+    Player,
+    Camera,
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rec_sample_look(srv: AgentServer, frame: wire.HostFrame) -> (RecLookSource, f32, f32) {
+    if client_player_pose(srv) is .Some(p) {
+        if std.f32.is_finite(p.yaw) && std.f32.is_finite(p.pitch) {
+            return (.Player, p.yaw, p.pitch)
+        }
+    }
+    let yaw: f32 = wire.get_f32_le(frame.bytes, wire.HF_CAM_YAW)
+    let pitch: f32 = wire.get_f32_le(frame.bytes, wire.HF_CAM_PITCH)
+    if std.f32.is_finite(yaw) && std.f32.is_finite(pitch) {
+        return (.Camera, yaw, pitch)
+    }
+    (.None, 0.0f32, 0.0f32)
+}
+
 @derive(Copy)
 priv enum RecActionKind {
     Key(u32, bool),
@@ -51,7 +73,7 @@ priv struct InputRecExt {
     priv needs_seed: bool
     priv saw_focused: bool
     priv saw_player: bool
-    priv has_prev_look: bool
+    priv prev_look_src: RecLookSource
     priv prev_yaw: f32
     priv prev_pitch: f32
     priv start_held_keys: Vec<u32>
@@ -74,7 +96,7 @@ priv fn input_rec_ext_new() -> InputRecExt {
         needs_seed: false,
         saw_focused: false,
         saw_player: false,
-        has_prev_look: false,
+        prev_look_src: .None,
         prev_yaw: 0.0f32,
         prev_pitch: 0.0f32,
         start_held_keys: Vec.new<u32>(),
@@ -335,7 +357,11 @@ pub fn record_gameplay_mouse_delta(mut srv: AgentServer, dx: f32, dy: f32) {
 }
 
 /// Advances the active gameplay input recording by one client tick, emitting a `look` step when
-/// the camera yaw or pitch changed and stopping with `truncated = true` past `INPUT_SEQ_MAX_TICK`.
+/// the actor yaw or pitch changed and stopping with `truncated = true` past `INPUT_SEQ_MAX_TICK`.
+///
+/// Prefers `client_player_pose` (matching sequence playback) so detached camera animation is not
+/// recorded as player input; falls back to `HF_CAM_YAW`/`HF_CAM_PITCH` only when no valid player
+/// pose is present, and resets the baseline without emitting a turn whenever the source switches.
 pub fn step_input_recording(mut srv: AgentServer, frame: wire.HostFrame) {
     if !srv.rec_input_active || srv.rec_input_ext.is_empty() {
         return
@@ -350,27 +376,26 @@ pub fn step_input_recording(mut srv: AgentServer, frame: wire.HostFrame) {
     }
     let st: InputRecExt = std.mem.replace<InputRecExt>(mut srv.rec_input_ext[0u64], input_rec_ext_new())
     st.needs_seed = false
-    let yaw: f32 = wire.get_f32_le(frame.bytes, wire.HF_CAM_YAW)
-    let pitch: f32 = wire.get_f32_le(frame.bytes, wire.HF_CAM_PITCH)
+    let (src, yaw, pitch): (RecLookSource, f32, f32) = rec_sample_look(srv, frame)
     let keep_active: bool = true
-    if std.f32.is_finite(yaw) && std.f32.is_finite(pitch) {
-        if st.has_prev_look {
-            let dyaw_r: f32 = yaw - st.prev_yaw
-            let dpitch_r: f32 = pitch - st.prev_pitch
-            let dyaw: f32 = if dyaw_r < 0.0f32 { 0.0f32 - dyaw_r } else { dyaw_r }
-            let dpitch: f32 = if dpitch_r < 0.0f32 { 0.0f32 - dpitch_r } else { dpitch_r }
-            if dyaw > INPUT_REC_LOOK_EPS_DEG || dpitch > INPUT_REC_LOOK_EPS_DEG {
-                if rec_push_action(mut st, .Look(yaw, pitch)) {
-                    st.prev_yaw = yaw
-                    st.prev_pitch = pitch
-                } else {
-                    keep_active = false
-                }
+    if src == .None {
+        st.prev_look_src = .None
+    } else if st.prev_look_src != src {
+        st.prev_look_src = src
+        st.prev_yaw = yaw
+        st.prev_pitch = pitch
+    } else {
+        let dyaw_r: f32 = yaw - st.prev_yaw
+        let dpitch_r: f32 = pitch - st.prev_pitch
+        let dyaw: f32 = if dyaw_r < 0.0f32 { 0.0f32 - dyaw_r } else { dyaw_r }
+        let dpitch: f32 = if dpitch_r < 0.0f32 { 0.0f32 - dpitch_r } else { dpitch_r }
+        if dyaw > INPUT_REC_LOOK_EPS_DEG || dpitch > INPUT_REC_LOOK_EPS_DEG {
+            if rec_push_action(mut st, .Look(yaw, pitch)) {
+                st.prev_yaw = yaw
+                st.prev_pitch = pitch
+            } else {
+                keep_active = false
             }
-        } else {
-            st.has_prev_look = true
-            st.prev_yaw = yaw
-            st.prev_pitch = pitch
         }
     }
     if keep_active {
@@ -440,9 +465,7 @@ priv fn handle_input_record_start(mut srv: AgentServer, frame: wire.HostFrame) -
         srv.rec_input_ext.push(input_rec_ext_new())
     }
     let rid: u64 = srv.rec_input_ext[0u64].next_id
-    let yaw: f32 = wire.get_f32_le(frame.bytes, wire.HF_CAM_YAW)
-    let pitch: f32 = wire.get_f32_le(frame.bytes, wire.HF_CAM_PITCH)
-    let has_look: bool = std.f32.is_finite(yaw) && std.f32.is_finite(pitch)
+    let (look_src, yaw, pitch): (RecLookSource, f32, f32) = rec_sample_look(srv, frame)
     let btns: u32 = wire.get_u32_le(frame.bytes, wire.HF_MOUSE_BUTTONS)
     let saw_focused: bool = seq_client_window_focused(srv.client_state_json) == .Some(true)
     let saw_player: bool = srv.client_has_player
@@ -459,9 +482,9 @@ priv fn handle_input_record_start(mut srv: AgentServer, frame: wire.HostFrame) -
     srv.rec_input_ext[0u64].needs_seed = true
     srv.rec_input_ext[0u64].saw_focused = saw_focused
     srv.rec_input_ext[0u64].saw_player = saw_player
-    srv.rec_input_ext[0u64].has_prev_look = has_look
-    srv.rec_input_ext[0u64].prev_yaw = if has_look { yaw } else { 0.0f32 }
-    srv.rec_input_ext[0u64].prev_pitch = if has_look { pitch } else { 0.0f32 }
+    srv.rec_input_ext[0u64].prev_look_src = look_src
+    srv.rec_input_ext[0u64].prev_yaw = yaw
+    srv.rec_input_ext[0u64].prev_pitch = pitch
     srv.rec_input_ext[0u64].start_held_keys.clear()
     srv.rec_input_ext[0u64].cur_held_keys.clear()
     srv.rec_input_ext[0u64].start_held_buttons = btns
