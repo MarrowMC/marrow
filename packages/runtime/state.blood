@@ -12162,8 +12162,9 @@ pub fn compute_active_caps(
     mods_meta: Vec<ModMeta>,
 ) -> u64 {
     let caps: u64 = 0u64
+    let limit: u32 = rt_active_mask_scan_limit(core.loader.slots.len(), mods_meta.len())
     let i: u32 = 0u32
-    while i < MAX_MOD_SLOTS {
+    while i < limit {
         let idx: u64 = i.to_u64()
         if idx < core.loader.slots.len() && loader_slot_active_or_quarantined(core.loader, i) {
             if core.loader.slots[idx].active
@@ -12214,10 +12215,10 @@ pub fn compute_active_caps(
                     caps = caps | wire.ABI_CAP_MACHINE
                 }
             }
-        } else if loader_slot_parent(core.loader, i).is_none()
+        } else if idx < mods_meta.len()
+            && loader_slot_parent(core.loader, i).is_none()
             && core.agent.mod_enabled[idx]
             && !agent.is_mod_quarantined(core.agent, i)
-            && idx < mods_meta.len()
         {
             let mc: u64 = mods_meta[idx].caps_mask
             if (mc & manifest.CAP_RENDER) != 0u64 {
@@ -12403,8 +12404,14 @@ pub fn compute_active_hooks(
     compute_active_hooks_with_caps(core, mods_meta, compute_active_caps(core, mods_meta))
 }
 
+@budget(max_heap_allocs: 0)
+priv fn rt_active_mask_scan_limit(slots_len: u64, meta_len: u64) -> u32 {
+    let span: u64 = if slots_len > meta_len { slots_len } else { meta_len }
+    std.num.min<u64>(span, MAX_MOD_SLOTS.to_u64()).to_u32()
+}
+
 /// Computes the union of enabled, non-quarantined hook bits across built-in and dynamic mods,
-/// reusing a precomputed `live_caps` from `compute_active_caps` to avoid a second 1,024-slot walk.
+/// reusing a precomputed `live_caps` from `compute_active_caps` to avoid a second slot walk.
 pub fn compute_active_hooks_with_caps(
     core: RuntimeCore,
     mods_meta: Vec<ModMeta>,
@@ -12413,8 +12420,9 @@ pub fn compute_active_hooks_with_caps(
     let mod_hooks: u64 = core.loader.active_hooks_mask
     let has_input_cap: bool = false
     let has_input_write_cap: bool = false
+    let limit: u32 = rt_active_mask_scan_limit(core.loader.slots.len(), mods_meta.len())
     let i: u32 = 0u32
-    while i < MAX_MOD_SLOTS {
+    while i < limit {
         let idx: u64 = i.to_u64()
         if idx < core.loader.slots.len() && loader_slot_active_or_quarantined(core.loader, i) {
             if core.loader.slots[idx].active
@@ -12429,10 +12437,10 @@ pub fn compute_active_hooks_with_caps(
                     has_input_write_cap = true
                 }
             }
-        } else {
+        } else if idx < mods_meta.len() {
             let enabled: bool = core.agent.mod_enabled[idx]
             let quarantined: bool = agent.is_mod_quarantined(core.agent, i)
-            if enabled && !quarantined && idx < mods_meta.len() {
+            if enabled && !quarantined {
                 mod_hooks = mod_hooks | mods_meta[idx].hooks_mask
                 if loader_slot_parent(core.loader, i).is_none() {
                     let mc: u64 = mods_meta[idx].caps_mask

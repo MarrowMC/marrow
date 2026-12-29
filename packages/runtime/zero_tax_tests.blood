@@ -1010,3 +1010,112 @@ test "issue_3516_compute_active_caps_forwards_assets_gen_and_machine" {
     core.agent.mod_enabled[1u64] = false
     assert compute_active_caps(core, metas) == 0u64
 }
+
+test "compute_active_masks_bound_scan_to_materialized_slots_and_meta" {
+    assert rt_active_mask_scan_limit(0u64, 0u64) == 0u32
+    assert rt_active_mask_scan_limit(3u64, 0u64) == 3u32
+    assert rt_active_mask_scan_limit(0u64, 5u64) == 5u32
+    assert rt_active_mask_scan_limit(2u64, 7u64) == 7u32
+    assert rt_active_mask_scan_limit(1024u64, 1024u64) == MAX_MOD_SLOTS
+    assert rt_active_mask_scan_limit(0u64, 2000u64) == MAX_MOD_SLOTS
+
+    // 1. Both empty: zero caps, base lifecycle hooks and non-mod contributors preserved.
+    let core: RuntimeCore = RuntimeCore.new()
+    let empty: Vec<ModMeta> = Vec.new<ModMeta>()
+    assert core.loader.slots.len() == 0u64
+    let base_hooks: u64 = wire.HOOK_INIT | wire.HOOK_SHUTDOWN | wire.HOOK_RESIZE | wire.HOOK_WORLD_LOAD | wire.HOOK_WORLD_SAVE
+    assert compute_active_caps(core, empty) == 0u64
+    assert compute_active_hooks(core, empty) == base_hooks
+    core.agent.quit_requested = true
+    assert (compute_active_hooks(core, empty) & wire.HOOK_FRAME_END) != 0u64
+    core.agent.quit_requested = false
+    core.agent.ready = true
+    assert (compute_active_hooks(core, empty) & (wire.HOOK_FRAME_BEGIN | wire.HOOK_HUD_2D | wire.HOOK_INPUT))
+        == (wire.HOOK_FRAME_BEGIN | wire.HOOK_HUD_2D | wire.HOOK_INPUT)
+    core.agent.ready = false
+
+    // 2. mods_meta longer than loader.slots (metadata-only static mods while loader is empty).
+    let metas: Vec<ModMeta> = Vec.new<ModMeta>()
+    let mi: u32 = 0u32
+    while mi < 5u32 {
+        metas.push(ModMeta {
+            slot: mi,
+            id: "meta_${mi}",
+            caps_mask: 0u64,
+            hooks_mask: 0u64,
+            traps: 0u32,
+            enabled: true,
+            quarantined: false,
+            last_us: 0u32,
+        })
+        core.agent.mod_enabled[mi.to_u64()] = true
+        mi += 1u32
+    }
+    metas[4u64].caps_mask = manifest.CAP_WORLD_READ | manifest.CAP_INPUT_WRITE
+    metas[4u64].hooks_mask = wire.HOOK_COMMAND_EXEC
+    let c_meta: u64 = compute_active_caps(core, metas)
+    assert c_meta == (wire.ABI_CAP_WORLD_READ | wire.ABI_CAP_INPUT_WRITE)
+    let h_meta: u64 = compute_active_hooks_with_caps(core, metas, c_meta)
+    assert (h_meta & (wire.HOOK_COMMAND_EXEC | wire.HOOK_SERVER_TICK | wire.HOOK_CLIENT_TICK | wire.HOOK_INPUT | wire.HOOK_FRAME_END))
+        == (wire.HOOK_COMMAND_EXEC | wire.HOOK_SERVER_TICK | wire.HOOK_CLIENT_TICK | wire.HOOK_INPUT | wire.HOOK_FRAME_END)
+
+    // Disabled and quarantined metadata-only entries are excluded.
+    core.agent.mod_enabled[4u64] = false
+    assert compute_active_caps(core, metas) == 0u64
+    assert (compute_active_hooks(core, metas) & wire.HOOK_COMMAND_EXEC) == 0u64
+    core.agent.mod_enabled[4u64] = true
+    core.agent.traps.quarantined[4u64] = true
+    assert compute_active_caps(core, metas) == 0u64
+    assert (compute_active_hooks(core, metas) & wire.HOOK_COMMAND_EXEC) == 0u64
+    core.agent.traps.quarantined[4u64] = false
+
+    // 3. Sparse fused sibling parent skips metadata caps_mask while keeping loader.slots > mods_meta.
+    loader_ensure_slot_len(mut core.loader, 8u64)
+    core.loader.parent_slot[4u64] = 1u16
+    assert compute_active_caps(core, metas) == 0u64
+    let h_sib: u64 = compute_active_hooks(core, metas)
+    assert (h_sib & wire.HOOK_COMMAND_EXEC) != 0u64
+    assert (h_sib & wire.HOOK_FRAME_END) == 0u64
+
+    // Active dynamic slot past mods_meta.len() (slot 7), plus disabled/quarantined dynamic slots.
+    core.loader.slots[7u64].active = true
+    core.loader.slots[7u64].enabled = true
+    core.loader.slots[7u64].granted_caps = abi_vtable.SVC_BIT_UI | abi_vtable.SVC_BIT_INPUT_WRITE
+    core.loader.slots[6u64].active = true
+    core.loader.slots[6u64].enabled = false
+    core.loader.slots[6u64].granted_caps = abi_vtable.SVC_BIT_NET
+    core.loader.slots[5u64].active = true
+    core.loader.slots[5u64].enabled = true
+    core.loader.slots[5u64].quarantined = true
+    core.loader.slots[5u64].granted_caps = abi_vtable.SVC_BIT_AUDIO
+    let c_dyn: u64 = compute_active_caps(core, metas)
+    assert c_dyn == (wire.ABI_CAP_HUD | wire.ABI_CAP_INPUT_WRITE)
+    let h_dyn: u64 = compute_active_hooks_with_caps(core, metas, c_dyn)
+    assert (h_dyn & (wire.HOOK_INPUT | wire.HOOK_FRAME_END)) == (wire.HOOK_INPUT | wire.HOOK_FRAME_END)
+
+    // 4. Occupancy at slot 1023 (MAX_MOD_SLOTS - 1) and clamping beyond MAX_MOD_SLOTS.
+    loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
+    core.loader.slots[1023u64].active = true
+    core.loader.slots[1023u64].enabled = true
+    core.loader.slots[1023u64].granted_caps = abi_vtable.SVC_BIT_GPU
+    assert (compute_active_caps(core, empty) & wire.ABI_CAP_RENDER) != 0u64
+
+    let over: Vec<ModMeta> = Vec.with_capacity<ModMeta>(1025u64)
+    let oi: u32 = 0u32
+    while oi < 1025u32 {
+        over.push(ModMeta {
+            slot: oi,
+            id: "o_${oi}",
+            caps_mask: if oi == 1024u32 { manifest.CAP_MIC } else { 0u64 },
+            hooks_mask: if oi == 1024u32 { wire.HOOK_XP_ORB } else { 0u64 },
+            traps: 0u32,
+            enabled: true,
+            quarantined: false,
+            last_us: 0u32,
+        })
+        oi += 1u32
+    }
+    let c_over: u64 = compute_active_caps(core, over)
+    assert (c_over & wire.ABI_CAP_MIC) == 0u64
+    assert (compute_active_hooks_with_caps(core, over, c_over) & wire.HOOK_XP_ORB) == 0u64
+}
