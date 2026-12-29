@@ -965,3 +965,42 @@ test "mwgn_zero_alloc_budget_verify_and_reads" {
     )
     assert score > 60u64
 }
+
+test "issue_3063_mwgn_canonical_biome_index_matches_exported_ties" {
+    let span: noise.ClimateSpan = noise.ClimateSpan.new(-10000i32, 10000i32)
+    let cold: noise.ClimateRange = noise.ClimateRange {
+        temp: noise.ClimateSpan.new(-10000i32, 0i32),
+        humid: span, cont: span, erosion: span, depth: span, weird: span, offset: 0i32,
+    }
+    let warm: noise.ClimateRange = noise.ClimateRange {
+        temp: noise.ClimateSpan.new(0i32, 10000i32),
+        humid: span, cont: span, erosion: span, depth: span, weird: span, offset: 0i32,
+    }
+    let src: noise.BiomeIndex = noise.BiomeIndex.new(0u16)
+    src.add(cold, 9u16)
+    src.add(warm, 2u16)
+
+    let b: MwgnBuilder = MwgnBuilder.new()
+    b.add_biome(src.targets[0u64])
+    b.add_biome(src.targets[1u64])
+    let preview_from_builder: noise.BiomeIndex = b.preview_biome_index(0u16)
+    let preview_from_slice: noise.BiomeIndex = mwgn_canonical_biome_index(src.targets.view_of(), 0u16)
+    let raw: Vec<u8> = b.finish()
+    assert mwgn_verify(raw.view_of()).is_ok()
+
+    let dst: noise.BiomeIndex = noise.BiomeIndex.new(0u16)
+    for i in 0u32..2u32 {
+        let .Some(t) = mwgn_read_biome(raw.view_of(), i) else { assert false; return }
+        dst.add(t.range, t.biome_id)
+    }
+
+    let p: noise.ClimatePoint = noise.ClimatePoint.from_f64(0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    assert src.find(p) == 9u16
+    assert dst.find(p) == 2u16
+    assert preview_from_builder.find(p) == 2u16
+    assert preview_from_slice.find(p) == 2u16
+    p.temp = -1i32
+    assert preview_from_builder.find(p) == 9u16 && dst.find(p) == 9u16
+    p.temp = 1i32
+    assert preview_from_builder.find(p) == 2u16 && dst.find(p) == 2u16
+}

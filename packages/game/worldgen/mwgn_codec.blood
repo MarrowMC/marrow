@@ -232,6 +232,36 @@ pub fn MwgnBuilder.add_structure(mut b: MwgnBuilder, entry: MwgnStructure) {
     }
 }
 
+/// Builds a `noise.BiomeIndex` containing `targets` sorted in the exact canonical total order
+/// emitted by `MwgnBuilder.finish` (ascending `biome_id`, then `temp`, `humid`, `cont`, `erosion`,
+/// `depth`, `weird`, and `offset`).
+///
+/// Use this for interactive previews so first-match ties (such as two inclusive ranges sharing an
+/// endpoint, e.g. `[-10000, 0]` for biome `9` and `[0, 10000]` for biome `2` resolving to `2` at
+/// `0`) match a `BiomeIndex` rebuilt from exported `MWGN` bytes without serializing the pack.
+pub fn mwgn_canonical_biome_index(targets: [noise.BiomeTarget], default_biome: u16) -> noise.BiomeIndex {
+    let idx: noise.BiomeIndex = noise.BiomeIndex.new(default_biome)
+    let n: u64 = targets.len()
+    let i: u64 = 0u64
+    while i < n {
+        idx.targets.push(targets[i])
+        i += 1u64
+    }
+    if n > 1u64 {
+        let sl = idx.targets.items.slice_mut(0u64, n)
+        std.slice.sort_by(mut sl, |a: noise.BiomeTarget, c: noise.BiomeTarget| -> Ordering {
+            mwgn_cmp_biome(a, c)
+        })
+    }
+    idx
+}
+
+/// Builds a preview `noise.BiomeIndex` from the biomes currently queued in `b` (without consuming
+/// `b`), sorted in the exact canonical total order emitted by `MwgnBuilder.finish`.
+pub fn MwgnBuilder.preview_biome_index(b: MwgnBuilder, default_biome: u16) -> noise.BiomeIndex {
+    mwgn_canonical_biome_index(b.biomes.view_of(), default_biome)
+}
+
 /// Returns the current queued per-table counts in `b`.
 pub fn MwgnBuilder.counts(b: MwgnBuilder) -> MwgnCounts {
     MwgnCounts {

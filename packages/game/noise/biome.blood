@@ -166,7 +166,9 @@ pub struct BiomeTarget {
 }
 
 /// Nearest-neighbor lookup index over `N` 6D multi-noise biome targets.
-/// Evaluated via a cache-local zero-allocation flat scan with deterministic first-match tie-breaking.
+/// Evaluated via a cache-local zero-allocation flat scan with deterministic first-match tie-breaking
+/// (ties depend on insertion order in `targets`; use `worldgen.mwgn_canonical_biome_index` or
+/// `worldgen.MwgnBuilder.preview_biome_index` when previewing post-export `MWGN` tie resolution).
 pub struct BiomeIndex {
     /// Registered biome targets.
     pub targets: Vec<BiomeTarget>
