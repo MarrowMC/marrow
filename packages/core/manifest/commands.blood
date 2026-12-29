@@ -788,3 +788,49 @@ test "manifest commands reject suggestions over MCMD_MAX_STR_BYTES (#2486)" {
     let .Ok(clamped_dec) = decode_mcmd_v1(clamped_raw.view_of()) else { assert false; return }
     assert clamped_dec.commands[0u64].nodes[1u64].suggestions[0u64].len() == 127u64
 }
+
+test "manifest commands reject fractional bounds on Int and Long args (#2487)" {
+    let bad_min: [str; 4] = [
+        "Mod { id: \"arena\", version: \"1.0.0\", commands: [Command { name: \"round\", children: [Arg { name: \"count\", kind: .Int, min: 1.9, max: 1.1, executable: true }] }] }",
+        "Mod { id: \"arena\", version: \"1.0.0\", commands: [Command { name: \"round\", children: [Arg { min: 1.9, max: 1.1, name: \"count\", kind: .Int, executable: true }] }] }",
+        "Mod { id: \"arena\", version: \"1.0.0\", commands: [Command { name: \"round\", children: [Arg { name: \"count\", kind: .Int, min: 1.0 }] }] }",
+        "Mod { id: \"arena\", version: \"1.0.0\", commands: [Command { name: \"round\", children: [Arg { name: \"count\", kind: .Long, min: -1.5, max: 10 }] }] }",
+    ]
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let msg: str = try {
+            let _ = parse_manifest(bad_min[i])?
+            ""
+        } catch {
+            e => explain_manifest_error(bad_min[i], e),
+        }
+        assert msg.contains("count") && msg.contains("'min'")
+        i += 1u64
+    }
+
+    let bad_max: [str; 2] = [
+        "Mod { id: \"arena\", version: \"1.0.0\", commands: [Command { name: \"round\", children: [Arg { name: \"count\", kind: .Int, min: 1, max: 2.5 }] }] }",
+        "Mod { id: \"arena\", version: \"1.0.0\", commands: [Command { name: \"round\", children: [Arg { max: 10.0, name: \"count\", kind: .Long }] }] }",
+    ]
+    let j: u64 = 0u64
+    while j < 2u64 {
+        let msg: str = try {
+            let _ = parse_manifest(bad_max[j])?
+            ""
+        } catch {
+            e => explain_manifest_error(bad_max[j], e),
+        }
+        assert msg.contains("count") && msg.contains("'max'")
+        j += 1u64
+    }
+
+    // Integer bounds on Int/Long and mixed integer/fractional bounds on Float/Double remain valid.
+    let ok_src: str = "Mod { id: \"arena\", version: \"1.0.0\", commands: [Command { name: \"cfg\", children: [Arg { name: \"i\", kind: .Int, min: -5, max: 10 }, Arg { min: -100, max: 100, name: \"l\", kind: .Long }, Arg { name: \"f\", kind: .Float, min: 0, max: 1.5 }, Arg { min: 1.1, max: 1.9, name: \"d\", kind: .Double }] }] }"
+    let m: ModManifest = parse_manifest(ok_src)?
+    let raw: Vec<u8> = encode_mcmd_v1(m.commands.view_of())
+    let .Ok(dec) = decode_mcmd_v1(raw.view_of()) else { assert false; return }
+    assert dec.commands[0u64].nodes[1u64].min_i64 == -5i64 && dec.commands[0u64].nodes[1u64].max_i64 == 10i64
+    assert dec.commands[0u64].nodes[2u64].min_i64 == -100i64 && dec.commands[0u64].nodes[2u64].max_i64 == 100i64
+    assert dec.commands[0u64].nodes[3u64].min_f64 == 0.0f64 && dec.commands[0u64].nodes[3u64].max_f64 == 1.5f64
+    assert dec.commands[0u64].nodes[4u64].min_f64 == 1.1f64 && dec.commands[0u64].nodes[4u64].max_f64 == 1.9f64
+}

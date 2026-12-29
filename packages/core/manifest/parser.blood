@@ -718,7 +718,11 @@ priv fn parse_cmd_children(
             let has_perm: bool = false
             let has_exec: bool = false
             let has_min: bool = false
+            let min_is_float: bool = false
+            let min_line: u32 = il
             let has_max: bool = false
+            let max_is_float: bool = false
+            let max_line: u32 = il
             let has_sugs: bool = false
             let sugs_line: u32 = il
             let has_suggest: bool = false
@@ -767,17 +771,21 @@ priv fn parse_cmd_children(
                     has_exec = true
                 } else if k == "min" && is_arg {
                     if has_min { fail_dup_field(collect, mut detail, head, "min", kl)? }
-                    let (_isf, iv, fv): (bool, i64, f64) = parse_cmd_number(src, mut pos, kl)?
+                    let (isf, iv, fv): (bool, i64, f64) = parse_cmd_number(src, mut pos, kl)?
                     nodes[my_idx.to_u64()].has_min = true
                     nodes[my_idx.to_u64()].min_i64 = iv
                     nodes[my_idx.to_u64()].min_f64 = fv
+                    min_is_float = isf
+                    min_line = kl
                     has_min = true
                 } else if k == "max" && is_arg {
                     if has_max { fail_dup_field(collect, mut detail, head, "max", kl)? }
-                    let (_isf, iv, fv): (bool, i64, f64) = parse_cmd_number(src, mut pos, kl)?
+                    let (isf, iv, fv): (bool, i64, f64) = parse_cmd_number(src, mut pos, kl)?
                     nodes[my_idx.to_u64()].has_max = true
                     nodes[my_idx.to_u64()].max_i64 = iv
                     nodes[my_idx.to_u64()].max_f64 = fv
+                    max_is_float = isf
+                    max_line = kl
                     has_max = true
                 } else if k == "suggestions" && is_arg {
                     if has_sugs { fail_dup_field(collect, mut detail, head, "suggestions", kl)? }
@@ -807,6 +815,20 @@ priv fn parse_cmd_children(
             if !has_nm || !is_valid_command_token(nodes[my_idx.to_u64()].name) {
                 if collect { detail = "missing or invalid ${head} 'name' at line ${il}" }
                 fail ManifestError.Syntax { line: il }
+            }
+            if is_arg {
+                let ak: CommandArgKind = nodes[my_idx.to_u64()].kind
+                if ak is CommandArgKind.Int || ak is CommandArgKind.Long {
+                    let anm: str = nodes[my_idx.to_u64()].name
+                    if has_min && min_is_float {
+                        if collect { detail = "Arg '${anm}' 'min' must be an integer literal for .Int/.Long at line ${min_line}" }
+                        fail ManifestError.Syntax { line: min_line }
+                    }
+                    if has_max && max_is_float {
+                        if collect { detail = "Arg '${anm}' 'max' must be an integer literal for .Int/.Long at line ${max_line}" }
+                        fail ManifestError.Syntax { line: max_line }
+                    }
+                }
             }
             if is_arg && has_sugs {
                 let nd: view CommandNodeSpec = nodes[my_idx.to_u64()]
