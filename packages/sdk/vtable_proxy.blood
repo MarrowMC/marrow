@@ -13888,9 +13888,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn load_blob(key: u64, mut out: [u8]) -> i64 {
         let cap: u64 = out.len()
-        let staged: SimBytesBuf = std.sync.Shared.with_mutex<SimState, SimBytesBuf>(s, |mut st: SimState| -> SimBytesBuf {
-            sim_load_blob_locked(st, key, cap)
+        let staged_opt: Option<SimBytesBuf> = std.sync.Shared.with_mutex<SimState, Option<SimBytesBuf>>(s, |mut st: SimState| -> Option<SimBytesBuf> {
+            if sim_consume_save_read_fault_locked(mut st) {
+                return .None
+            }
+            .Some(sim_load_blob_locked(st, key, cap))
         })
+        let .Some(staged) = staged_opt else { return -2i64 }
         sim_finish_bytes_i64(move staged, mut out)
     }
     fn mark_dirty() {

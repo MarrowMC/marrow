@@ -2405,6 +2405,10 @@ pub struct SimState {
     pub craft_block: SimCraftBlockState
     /// Active deterministic fault-injection schedule for `SimHost` write operations.
     pub faults: SimFaultConfig
+    /// Remaining `Save.load_blob` calls to let succeed before injecting `-2`.
+    priv save_read_fail_skip: u16
+    /// Remaining `Save.load_blob` calls to fail with `-2` (`SIM_FAULT_COUNT_ALL` = always).
+    priv save_read_fail_count: u16
     /// Simulated player vitals extensions, game rules, protected boxes, Ender Chests, and write logs.
     pub player_ops: SimPlayerOpsState
     /// Simulated XP orb events, orb fields, pickup/spawn logs, and mod-scoped entity data.
@@ -3229,6 +3233,8 @@ pub fn SimState.new() -> SimState {
         port_be: SimPortBeState.new()
         craft_block: SimCraftBlockState.new()
         faults: SimFaultConfig.none()
+        save_read_fail_skip: 0u16
+        save_read_fail_count: 0u16
         player_ops: SimPlayerOpsState.new()
         xp: SimXpState.new()
         containers: SimPublishedContainers.new()
@@ -3430,6 +3436,57 @@ pub fn sim_set_faults_locked(mut st: SimState, cfg: SimFaultConfig) {
 @budget(max_heap_allocs: 0)
 pub fn sim_clear_faults_locked(mut st: SimState) {
     st.faults = SimFaultConfig.none()
+    st.save_read_fail_skip = 0u16
+    st.save_read_fail_count = 0u16
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_consume_save_read_fault_locked(mut st: SimState) -> bool {
+    if st.save_read_fail_count == 0u16 {
+        return false
+    }
+    if st.save_read_fail_skip > 0u16 {
+        st.save_read_fail_skip -= 1u16
+        return false
+    }
+    if st.save_read_fail_count != SIM_FAULT_COUNT_ALL {
+        st.save_read_fail_count -= 1u16
+    }
+    true
+}
+
+/// Configures a deterministic opt-in `Save.load_blob` transient-failure schedule on a locked `SimState`.
+///
+/// Lets `skip` calls proceed normally, then returns `-2` for the next `count` calls (pass
+/// `SIM_FAULT_COUNT_ALL` to fail until cleared, or `0` to disable) before consulting the key or
+/// touching `out`. Kept separate from `SimFaultConfig` / `SIM_FAULT_ALL` so write-fault semantics
+/// and the live fuzz control mask stay unchanged.
+@budget(max_heap_allocs: 0)
+pub fn sim_fail_save_reads_locked(mut st: SimState, skip: u16, count: u16) {
+    if count == 0u16 {
+        st.save_read_fail_skip = 0u16
+        st.save_read_fail_count = 0u16
+    } else {
+        st.save_read_fail_skip = skip
+        st.save_read_fail_count = count
+    }
+}
+
+/// Configures a deterministic opt-in `Save.load_blob` transient-failure schedule on `s`.
+///
+/// Lets `skip` calls proceed normally, then returns `-2` for the next `count` calls (pass
+/// `SIM_FAULT_COUNT_ALL` to fail until cleared, or `0` to disable) without touching `out` or stored bytes.
+pub fn sim_fail_save_reads(s: std.sync.Shared<std.sync.Mutex<SimState>>, skip: u16, count: u16) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_fail_save_reads_locked(mut st, skip, count)
+    })
+}
+
+/// Clears any active `Save.load_blob` transient-failure schedule on `s`.
+pub fn sim_clear_save_read_faults(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_fail_save_reads_locked(mut st, 0u16, 0u16)
+    })
 }
 
 /// Replaces the active `SimFaultConfig` on `s` (masking unknown bits).

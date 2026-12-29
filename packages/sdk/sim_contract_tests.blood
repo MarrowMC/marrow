@@ -917,3 +917,40 @@ test "issue_1684_sim_fault_component_container" {
         assert WorldWrite.component_set_container(mid, empty_slots) == META_ID_EMPTY
     }
 }
+
+test "issue_2567_sim_fail_save_reads_transient_and_retry" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        // 1. Unavailable first read (-2) followed by genuinely absent key (-1); out untouched.
+        let out: [u8; 4] = [99u8; 4]
+        sim_fail_save_reads(s, 0u16, 1u16)
+        assert Save.load_blob(18u64, mut out) == -2i64
+        assert out == [99u8; 4]
+        assert Save.load_blob(18u64, mut out) == -1i64
+        assert out == [99u8; 4]
+
+        // 2. Successful length probe (skip=1), failed full read (-2, out & stored intact), then successful retry.
+        assert Save.save_blob(17u64, [4u8, 5u8, 6u8, 7u8])
+        sim_fail_save_reads(s, 1u16, 1u16)
+        let probe: [u8; 0] = []
+        assert Save.load_blob(17u64, mut probe) == 4i64
+        assert Save.load_blob(17u64, mut out) == -2i64
+        assert out == [99u8; 4]
+        assert Save.load_blob(17u64, mut out) == 4i64
+        assert out == [4u8, 5u8, 6u8, 7u8]
+
+        // 3. SIM_FAULT_COUNT_ALL keeps failing until cleared; SIM_FAULT_ALL write mask stays independent.
+        sim_fail_save_reads(s, 0u16, SIM_FAULT_COUNT_ALL)
+        assert Save.load_blob(17u64, mut out) == -2i64
+        assert Save.load_blob(17u64, mut out) == -2i64
+        sim_clear_save_read_faults(s)
+        sim_set_faults(s, SimFaultConfig.fail_always(SIM_FAULT_ALL))
+        let out2: [u8; 4] = [0u8; 4]
+        assert Save.load_blob(17u64, mut out2) == 4i64 && out2 == [4u8, 5u8, 6u8, 7u8]
+        assert !Save.save_blob(17u64, [1u8])
+        sim_fail_save_reads(s, 0u16, 1u16)
+        sim_clear_faults(s)
+        assert Save.load_blob(17u64, mut out2) == 4i64
+    }
+}
