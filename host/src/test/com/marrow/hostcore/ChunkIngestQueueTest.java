@@ -500,6 +500,29 @@ public final class ChunkIngestQueueTest {
         check(q.drainFlagged(ring, 16, 16, List.of(a0, a200), null, uniformWriter()) == 0, "3894: settle [a0,a200]");
         int wm = q.drainFlagged(ring, 16, 16, List.of(a0, a100), null, uniformWriter());
         check(wm == 3 && q.evictedColumns() == 3, "3894: mismatch invalidates wm=" + wm);
+
+        // #3925: >64 distinct anchors (past ANCHOR_DEDUP_WINDOW) with a >64-apart repeat, interleaved
+        // duplicates, and a late mismatch past index 64.
+        var many = new java.util.ArrayList<ChunkIngestQueue.Anchor>(82);
+        many.add(a0);
+        for (int i = 1; i < 70; i++) {
+            many.add(new ChunkIngestQueue.Anchor(0, -1000 - i, 0));
+        }
+        many.add(a100);
+        many.add(new ChunkIngestQueue.Anchor(0, 0, 0)); // repeat >64 entries after index 0
+        check(q.drainFlagged(ring, 16, 16, many, null, uniformWriter()) == 0, "3925: seed >64");
+        var manyDup = new java.util.ArrayList<ChunkIngestQueue.Anchor>(many.size() + 2);
+        for (int i = 0; i < many.size(); i++) {
+            var an = many.get(i);
+            manyDup.add(new ChunkIngestQueue.Anchor(an.dim(), an.cx(), an.cz()));
+            if (i == 5 || i == 70) {
+                manyDup.add(new ChunkIngestQueue.Anchor(an.dim(), an.cx(), an.cz()));
+            }
+        }
+        check(q.drainFlagged(ring, 16, 16, manyDup, null, uniformWriter()) == 0, "3925: repeat >64 with dups");
+        many.set(70, a200);
+        int wl = q.drainFlagged(ring, 16, 16, many, null, uniformWriter());
+        check(wl == 3 && q.evictedColumns() == 4, "3925: mismatch past 64 invalidates wl=" + wl);
     }
 
     public static void main(String[] args) {

@@ -2147,17 +2147,19 @@ public final class ChunkIngestQueue {
                     int d = a.dim();
                     int x = a.cx();
                     int z = a.cz();
+                    // prev[0..prevLen) was already compacted with ANCHOR_DEDUP_WINDOW, so matching
+                    // the next cached slot guarantees (d, x, z) is absent from the recent window.
+                    if (reuse && anchorLen < prevLen
+                        && anchorDim[anchorLen] == d
+                        && anchorX[anchorLen] == x
+                        && anchorZ[anchorLen] == z) {
+                        anchorLen++;
+                        continue;
+                    }
                     if (anchorLen > 0 && containsRecentAnchor(anchorDim, anchorX, anchorZ, anchorLen, d, x, z)) {
                         continue;
                     }
                     if (reuse) {
-                        if (anchorLen < prevLen
-                            && anchorDim[anchorLen] == d
-                            && anchorX[anchorLen] == x
-                            && anchorZ[anchorLen] == z) {
-                            anchorLen++;
-                            continue;
-                        }
                         int cap = anchorLen + (anchorCount - i);
                         anchorDim = Arrays.copyOf(prevDim, cap);
                         anchorX = Arrays.copyOf(prevX, cap);
