@@ -1288,6 +1288,7 @@ pub struct SimEntityInspectState {
     pub fuses: Map<u64, i32>
     /// Simulated local player entity handle (`WorldRead.local_player_entity`).
     pub local_player_entity: ai.EntityId
+    priv local_player_entity_set: bool
     /// Simulated current-tick `EntityPlacement` overrides (`WorldRead.entity_placement`) keyed by `EntityId.bits`.
     pub placements: Map<u64, EntityPlacement>
     /// Simulated previous-tick `EntityPlacement` overrides used to interpolate `WorldRead.entity_placement`.
@@ -1373,6 +1374,7 @@ pub fn SimEntityInspectState.new() -> SimEntityInspectState {
         leash_holders: Map.new<u64, ai.EntityId>(),
         fuses: Map.new<u64, i32>(),
         local_player_entity: ai.ENTITY_NULL,
+        local_player_entity_set: false,
         placements: Map.new<u64, EntityPlacement>(),
         prev_placements: Map.new<u64, EntityPlacement>(),
         block_states: Map.new<u64, u32>(),
@@ -4901,7 +4903,13 @@ pub fn sim_set_local_player_entity(
     let clean: ai.EntityId = if ai.EntityId.is_null(entity) { ai.ENTITY_NULL } else { entity }
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.ei.local_player_entity = clean
+        st.ei.local_player_entity_set = true
     })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_local_player_explicitly_absent(st: SimState) -> bool {
+    st.ei.local_player_entity_set && ai.EntityId.is_null(st.ei.local_player_entity)
 }
 
 /// Wire byte length of an `OP_WR_ENTITY_FUSE` request (`entity: u64` LE).

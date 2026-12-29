@@ -1640,3 +1640,50 @@ test "issue_2449_sim_set_paused_stops_looping_and_spatial_voices" {
         assert Ui.client_voice_state(8u64) == VOICE_PLAYING
     }
 }
+
+test "issue_2822_sim_host_rejects_local_velocity_and_movement_after_world_exit" {
+    let s = sim_new()
+    defer sim_close(move s)
+
+    provide { SimHost(s) } {
+        sim_set_local_player_entity(s, player_entity(7u32))
+        assert InputWrite.local_player_set_velocity(0.0f32, 1.0f32, 0.0f32, LOCAL_VEL_SET)
+        assert InputWrite.movement_set_held(MOVE_HELD_FORWARD)
+        assert sim_mod_held_movement(s) == MOVE_HELD_FORWARD
+
+        // Explicit world exit rejects velocity writes and non-zero movement holds,
+        // while still allowing mask 0 to release an existing hold.
+        sim_set_local_player_entity(s, ai.ENTITY_NULL)
+        assert WorldRead.local_player_entity() == ai.ENTITY_NULL
+        assert !InputWrite.local_player_set_velocity(0.0f32, 2.0f32, 0.0f32, LOCAL_VEL_ADD)
+        assert !InputWrite.movement_set_held(MOVE_HELD_JUMP)
+        assert sim_mod_held_movement(s) == MOVE_HELD_FORWARD
+        assert InputWrite.movement_set_held(0u32)
+        assert sim_mod_held_movement(s) == 0u32
+        assert !InputWrite.movement_set_held(MOVE_HELD_FORWARD)
+        assert sim_mod_held_movement(s) == 0u32
+
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.client_media.local_vel == (0.0f32, 1.0f32, 0.0f32)
+        })
+
+        // Re-entering a world with a valid local player restores both writes.
+        sim_set_local_player_entity(s, player_entity(9u32))
+        assert InputWrite.movement_set_held(MOVE_HELD_JUMP)
+        assert sim_mod_held_movement(s) == MOVE_HELD_JUMP
+        assert InputWrite.local_player_set_velocity(0.0f32, 2.0f32, 0.0f32, LOCAL_VEL_ADD)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.client_media.local_vel == (0.0f32, 3.0f32, 0.0f32)
+        })
+    }
+
+    // Explicitly clearing on a fresh SimHost also rejects writes.
+    let s2 = sim_new()
+    defer sim_close(move s2)
+    sim_set_local_player_entity(s2, ai.ENTITY_NULL)
+    provide { SimHost(s2) } {
+        assert !InputWrite.local_player_set_velocity(1.0f32, 0.0f32, 0.0f32, LOCAL_VEL_SET)
+        assert !InputWrite.movement_set_held(MOVE_HELD_FORWARD)
+        assert InputWrite.movement_set_held(0u32)
+    }
+}

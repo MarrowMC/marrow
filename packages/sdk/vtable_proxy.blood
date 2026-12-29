@@ -14654,7 +14654,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn local_player_set_velocity(vx: f32, vy: f32, vz: f32, flags: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT_WRITE) == 0u64 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT_WRITE) == 0u64
+                || sim_local_player_explicitly_absent(st)
+            {
                 return false
             }
             sim_local_player_set_velocity_locked(mut st.client_media, vx, vy, vz, flags)
@@ -14693,6 +14695,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT_WRITE) == 0u64 {
+                return false
+            }
+            if mask != 0u32 && sim_local_player_explicitly_absent(st) {
                 return false
             }
             let slot: u32 = st.active_mod_slot.to_u32()
