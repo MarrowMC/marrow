@@ -175,8 +175,11 @@ pub fn aabb_from_mesh_vertices(verts: [u8]) -> Option<Aabb3> {
 /// using `inst`'s non-uniform scale, quaternion rotation, and camera-relative
 /// translation (Arvo's method). Billboard instances (`MESH_FLAG_BILLBOARD` or
 /// `MESH_FLAG_BILLBOARD_Y`) and skinned instances (`MESH_FLAG_SKINNED`) receive
-/// conservative enclosing bounding cubes so arbitrary camera orientations or bone
-/// rotations never falsely cull visible geometry. Performs zero heap allocations.
+/// conservative enclosing bounding cubes so arbitrary camera orientations or
+/// origin-centered bone rotations (applied before non-uniform instance scale)
+/// never falsely cull visible geometry; bones that translate or scale beyond `1`
+/// require authored `local` bounds covering those poses. Performs zero heap allocations.
+@budget(max_heap_allocs: 0)
 pub fn aabb_transform_instance(local: Aabb3, inst: MeshInstance) -> Aabb3 {
     let cx: f32 = (local.min_x + local.max_x) * 0.5f32
     let cy: f32 = (local.min_y + local.max_y) * 0.5f32
@@ -200,17 +203,28 @@ pub fn aabb_transform_instance(local: Aabb3, inst: MeshInstance) -> Aabb3 {
     let sez: f32 = ez * std.f32.abs(sz)
 
     let flags: u16 = inst.meta[2]
+    if (flags & MESH_FLAG_SKINNED) != 0u16 {
+        // Skinning runs in unscaled model space before instance scale and rotation
+        // (including billboard orientation), so any local axis can rotate onto the
+        // largest-magnitude instance scale axis.
+        if !std.f32.is_finite(sx) || !std.f32.is_finite(sy) || !std.f32.is_finite(sz) {
+            return Aabb3.from_sphere(px, py, pz, std.f32.NAN)
+        }
+        let lx: f64 = std.f32.max(std.f32.abs(local.min_x), std.f32.abs(local.max_x)).to_f64()
+        let ly: f64 = std.f32.max(std.f32.abs(local.min_y), std.f32.abs(local.max_y)).to_f64()
+        let lz: f64 = std.f32.max(std.f32.abs(local.min_z), std.f32.abs(local.max_z)).to_f64()
+        let r_local: f64 = std.f64.sqrt(lx * lx + ly * ly + lz * lz)
+        let asx: f64 = std.f32.abs(sx).to_f64()
+        let asy: f64 = std.f32.abs(sy).to_f64()
+        let asz: f64 = std.f32.abs(sz).to_f64()
+        let max_s: f64 = std.f64.max(asx, std.f64.max(asy, asz))
+        let r: f32 = (r_local * max_s).to_f32()
+        return Aabb3.from_sphere(px, py, pz, r)
+    }
     if (flags & (MESH_FLAG_BILLBOARD | MESH_FLAG_BILLBOARD_Y)) != 0u16 {
         let rx: f32 = std.f32.abs(scx) + sex
         let ry: f32 = std.f32.abs(scy) + sey
         let r: f32 = std.f32.sqrt(rx * rx + ry * ry)
-        return Aabb3.from_sphere(px, py, pz, r)
-    }
-    if (flags & MESH_FLAG_SKINNED) != 0u16 {
-        let rx: f32 = std.f32.abs(scx) + sex
-        let ry: f32 = std.f32.abs(scy) + sey
-        let rz: f32 = std.f32.abs(scz) + sez
-        let r: f32 = std.f32.sqrt(rx * rx + ry * ry + rz * rz)
         return Aabb3.from_sphere(px, py, pz, r)
     }
 

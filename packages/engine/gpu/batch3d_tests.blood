@@ -1190,3 +1190,57 @@ test "Batch3D texture upload and update keep the old texture when GL reports an 
     assert gl_api.mock_gl_is_clean(s)
     gl_api.mock_gl_close(move s)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn b3t_2736_check_skinned_nonuniform_no_alloc() {
+    let fr: math.Frustum = math.frustum_from_vp(math.m4_ortho(-1.0f32, 1.0f32, -1.0f32, 1.0f32, 0.1f32, 16.0f32))
+    let local: Aabb3 = Aabb3.new(-0.1f32, 0.95f32, -0.1f32, 0.1f32, 1.05f32, 0.1f32)
+
+    // 90-degree rotation around +Z maps (x, y, z) -> (-y, x, z), then non-uniform X scale 3 and +3 X offset.
+    for sx in [3.0f32, -3.0f32] {
+        let inst: MeshInstance = MeshInstance.identity()
+        inst.meta[2u64] = MESH_FLAG_SKINNED
+        inst.rel_pos_sx = [3.0f32, 0.0f32, -4.0f32, sx]
+        let wb: Aabb3 = aabb_transform_instance(local, inst)
+        for x in [-0.1f32, 0.1f32] {
+            for y in [0.95f32, 1.05f32] {
+                for z in [-0.1f32, 0.1f32] {
+                    // For sx = -3, rotate -90 deg around +Z so (y, -x, z) lands near X = 0 as well.
+                    let rx: f32 = if sx > 0.0f32 { -y } else { y }
+                    let ry: f32 = if sx > 0.0f32 { x } else { -x }
+                    let px: f32 = 3.0f32 + sx * rx
+                    let py: f32 = ry
+                    let pz: f32 = z - 4.0f32
+                    let pt: math.V3 = math.v3(px, py, pz)
+                    assert math.frustum_test_aabb(fr, pt, pt)
+                    assert px >= wb.min_x && px <= wb.max_x
+                    assert py >= wb.min_y && py <= wb.max_y
+                    assert pz >= wb.min_z && pz <= wb.max_z
+                }
+            }
+        }
+        assert mesh_instance_visible(fr, local, inst)
+    }
+
+    // Skinned + billboard also accounts for a Z-axis bind extent rotated into X/Y before scaling.
+    let z_rod: Aabb3 = Aabb3.new(0.0f32, 0.0f32, 0.9f32, 0.0f32, 0.0f32, 1.0f32)
+    let sb: MeshInstance = MeshInstance.identity()
+    sb.meta[2u64] = MESH_FLAG_SKINNED | MESH_FLAG_BILLBOARD
+    sb.rel_pos_sx = [3.0f32, 0.0f32, -4.0f32, 3.0f32]
+    assert mesh_instance_visible(fr, z_rod, sb)
+
+    // Still culls when clearly outside the conservative sphere, and rejects NaN scale.
+    let far: MeshInstance = MeshInstance.identity()
+    far.meta[2u64] = MESH_FLAG_SKINNED
+    far.rel_pos_sx = [10.0f32, 0.0f32, -4.0f32, 3.0f32]
+    assert !mesh_instance_visible(fr, local, far)
+
+    let bad: MeshInstance = MeshInstance.identity()
+    bad.meta[2u64] = MESH_FLAG_SKINNED
+    bad.rel_pos_sx = [0.0f32, 0.0f32, -4.0f32, std.f32.NAN]
+    assert !mesh_instance_visible(fr, local, bad)
+}
+
+test "issue_2736_skinned_cull_handles_rotated_bone_with_nonuniform_scale" {
+    b3t_2736_check_skinned_nonuniform_no_alloc()
+}
