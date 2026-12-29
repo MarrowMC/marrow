@@ -547,8 +547,16 @@ public final class LightAccelRuntime {
     // =========================================================================
 
     private static final int LINEAR_DEDUP_LIMIT = 16;
-    private static final int MAX_POOLED_BITSETS = 32;
-    private static final int MAX_POOLED_BUCKETS = 32;
+    static final int MAX_POOLED_BITSETS = 32;
+    /** Warm-tier upper bound on pooled 64-long section bitsets (128 KiB payload). */
+    static final int MAX_WARM_POOLED_BITSETS = 256;
+    static final int MAX_POOLED_BUCKETS = 32;
+    /** Warm-tier upper bound on pooled {@link ChunkBucket} instances across wide flushes. */
+    static final int MAX_WARM_POOLED_BUCKETS = 128;
+    /** Maximum scratch {@code keys} length kept on a warm-tier pooled {@link ChunkBucket} (256 B). */
+    static final int MAX_WARM_BUCKET_KEYS = 64;
+    /** Consecutive sparse flushes before cooling warm-tier bitset/bucket pools back to base size. */
+    static final int POOL_GRACE_FLUSHES = 4;
     /** Maximum reusable scratch {@code keys} length kept on a pooled {@link ChunkBucket} (16 KiB). */
     static final int MAX_RETAINED_BUCKET_KEYS = 4096;
     /** Maximum {@code extraSecBits} entry count retained (cleared) on a pooled {@link ChunkBucket}. */
@@ -766,15 +774,19 @@ public final class LightAccelRuntime {
         long lastChunkKey = Long.MIN_VALUE;
         ChunkBucket lastBucket;
         int totalPending;
-        final long[][] bitsetPool = new long[MAX_POOLED_BITSETS][];
+        long[][] bitsetPool = new long[MAX_POOLED_BITSETS][];
         int bitsetPoolSize;
-        final ChunkBucket[] bucketPool = new ChunkBucket[MAX_POOLED_BUCKETS];
+        int bitsetsBorrowed;
+        int bitsetPoolGrace;
+        ChunkBucket[] bucketPool = new ChunkBucket[MAX_POOLED_BUCKETS];
         int bucketPoolSize;
+        int bucketPoolGrace;
         /** Lazily allocated and reused strictly on the engine's single-threaded {@code ConsecutiveExecutor}. */
         BlockPos.MutableBlockPos drainPos;
         volatile boolean hasPending;
 
         long[] borrowBitset() {
+            bitsetsBorrowed++;
             if (bitsetPoolSize > 0) {
                 long[] b = bitsetPool[--bitsetPoolSize];
                 bitsetPool[bitsetPoolSize] = null;
@@ -784,10 +796,28 @@ public final class LightAccelRuntime {
         }
 
         void returnBitset(long[] b) {
-            if (bitsetPoolSize < MAX_POOLED_BITSETS) {
-                Arrays.fill(b, 0L);
-                bitsetPool[bitsetPoolSize++] = b;
+            int sz = bitsetPoolSize;
+            if (sz >= MAX_WARM_POOLED_BITSETS) {
+                return;
             }
+            if (sz == bitsetPool.length) {
+                bitsetPool = Arrays.copyOf(bitsetPool, Math.min(MAX_WARM_POOLED_BITSETS, sz << 1));
+            }
+            Arrays.fill(b, 0L);
+            bitsetPool[sz] = b;
+            bitsetPoolSize = sz + 1;
+        }
+
+        void trimBitsetPoolToBase() {
+            int keep = Math.min(bitsetPoolSize, MAX_POOLED_BITSETS);
+            if (bitsetPool.length > MAX_POOLED_BITSETS) {
+                long[][] base = new long[MAX_POOLED_BITSETS][];
+                System.arraycopy(bitsetPool, 0, base, 0, keep);
+                bitsetPool = base;
+            } else if (bitsetPoolSize > keep) {
+                Arrays.fill(bitsetPool, keep, bitsetPoolSize, null);
+            }
+            bitsetPoolSize = keep;
         }
 
         ChunkBucket borrowBucket(int cx, int cz, long ck) {
@@ -803,9 +833,34 @@ public final class LightAccelRuntime {
         }
 
         void returnBucket(ChunkBucket b) {
-            if (bucketPoolSize < MAX_POOLED_BUCKETS) {
-                bucketPool[bucketPoolSize++] = b;
+            int sz = bucketPoolSize;
+            if (sz >= MAX_WARM_POOLED_BUCKETS) {
+                return;
             }
+            if (sz >= MAX_POOLED_BUCKETS) {
+                // Keep warm-tier overflow buckets compact so idle bursts cannot pin large arrays.
+                if (b.keys != null && b.keys.length > MAX_WARM_BUCKET_KEYS) {
+                    b.keys = null;
+                }
+                b.extraSecBits = null;
+            }
+            if (sz == bucketPool.length) {
+                bucketPool = Arrays.copyOf(bucketPool, Math.min(MAX_WARM_POOLED_BUCKETS, sz << 1));
+            }
+            bucketPool[sz] = b;
+            bucketPoolSize = sz + 1;
+        }
+
+        void trimBucketPoolToBase() {
+            int keep = Math.min(bucketPoolSize, MAX_POOLED_BUCKETS);
+            if (bucketPool.length > MAX_POOLED_BUCKETS) {
+                ChunkBucket[] base = new ChunkBucket[MAX_POOLED_BUCKETS];
+                System.arraycopy(bucketPool, 0, base, 0, keep);
+                bucketPool = base;
+            } else if (bucketPoolSize > keep) {
+                Arrays.fill(bucketPool, keep, bucketPoolSize, null);
+            }
+            bucketPoolSize = keep;
         }
 
         ChunkBucket getOrCreateBucket(int cx, int cz, long ck) {
@@ -954,6 +1009,24 @@ public final class LightAccelRuntime {
                     st.returnBucket(b);
                 }
             }
+            int usedBitsets = st.bitsetsBorrowed;
+            st.bitsetsBorrowed = 0;
+            if (usedBitsets > MAX_POOLED_BITSETS) {
+                st.bitsetPoolGrace = POOL_GRACE_FLUSHES;
+            } else if (st.bitsetPoolGrace > 1) {
+                st.bitsetPoolGrace--;
+            } else if (st.bitsetPoolSize > MAX_POOLED_BITSETS || st.bitsetPool.length > MAX_POOLED_BITSETS) {
+                st.trimBitsetPoolToBase();
+                st.bitsetPoolGrace = 0;
+            }
+            if (count > MAX_POOLED_BUCKETS) {
+                st.bucketPoolGrace = POOL_GRACE_FLUSHES;
+            } else if (st.bucketPoolGrace > 1) {
+                st.bucketPoolGrace--;
+            } else if (st.bucketPoolSize > MAX_POOLED_BUCKETS || st.bucketPool.length > MAX_POOLED_BUCKETS) {
+                st.trimBucketPoolToBase();
+                st.bucketPoolGrace = 0;
+            }
             boolean shrinkWide = false;
             if (count > ACTIVE_MAX_WARM_CAP || st.active.length > ACTIVE_MAX_WARM_CAP) {
                 shrinkWide = true;
@@ -1017,9 +1090,18 @@ public final class LightAccelRuntime {
                 st.byChunk = null;
             }
             Arrays.fill(st.bitsetPool, 0, st.bitsetPoolSize, null);
+            if (st.bitsetPool.length > MAX_POOLED_BITSETS) {
+                st.bitsetPool = new long[MAX_POOLED_BITSETS][];
+            }
             st.bitsetPoolSize = 0;
+            st.bitsetsBorrowed = 0;
+            st.bitsetPoolGrace = 0;
             Arrays.fill(st.bucketPool, 0, st.bucketPoolSize, null);
+            if (st.bucketPool.length > MAX_POOLED_BUCKETS) {
+                st.bucketPool = new ChunkBucket[MAX_POOLED_BUCKETS];
+            }
             st.bucketPoolSize = 0;
+            st.bucketPoolGrace = 0;
             st.hasPending = false;
         }
     }

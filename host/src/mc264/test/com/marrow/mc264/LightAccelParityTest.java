@@ -1969,6 +1969,104 @@ public final class LightAccelParityTest {
                     LightAccelRuntime.onThreadedFlush(eng);
                     check(ts.active.length == 16, "active array shrinks immediately above ACTIVE_MAX_WARM_CAP");
                     LightAccelRuntime.onThreadedClose(eng);
+
+                    // #3520: Adaptive warm-tier bitset pool (32..256) and bucket pool (32..128)
+                    // retain recurring multi-section/multi-chunk working sets, suppress duplicates,
+                    // cap warm-tier bucket key arrays, cool back to 32 after POOL_GRACE_FLUSHES
+                    // sparse flushes, cap spikes at MAX_WARM_POOLED_*, and release on close.
+                    final java.util.List<Long> seen = new java.util.ArrayList<>();
+                    final class RecordingTlle extends net.minecraft.server.level.ThreadedLevelLightEngine implements LightStateHolder {
+                        Object s;
+                        int tasks;
+                        RecordingTlle() {
+                            super(new net.minecraft.world.level.chunk.LightChunkGetter() {
+                                @Override public net.minecraft.world.level.chunk.LightChunk getChunkForLighting(int x, int z) { return null; }
+                                @Override public net.minecraft.world.level.BlockGetter getLevel() { return net.minecraft.world.level.EmptyBlockGetter.INSTANCE; }
+                            }, null, false, null, null);
+                        }
+                        @Override public Object marrow$getLightState() { return s; }
+                        @Override public void marrow$setLightState(Object v) { s = v; }
+                        @Override public Object marrow$lightTasks() { throw new AssertionError(); }
+                        @Override public void marrow$addPreUpdateTask(int x, int z, Runnable r) { tasks++; r.run(); }
+                        @Override public int marrow$superRunLightUpdates() { throw new AssertionError(); }
+                        @Override public void marrow$superCheckBlock(Object p) { seen.add(((BlockPos) p).asLong()); }
+                    }
+                    RecordingTlle peng = new RecordingTlle();
+                    // 8 chunks x 16 sections x 4 distinct positions (512 total) + duplicates.
+                    for (int pass = 0; pass < 2; pass++) {
+                        seen.clear();
+                        peng.tasks = 0;
+                        for (int c = 0; c < 8; c++) {
+                            for (int i = 0; i < 64; i++) {
+                                BlockPos p = new BlockPos((c & 3) * 16 + (i & 15), (i & 15) * 16, (c >>> 2) * 16 + (i >>> 4));
+                                LightAccelRuntime.onThreadedCheckBlock(peng, p);
+                                if ((i & 3) == 0) {
+                                    LightAccelRuntime.onThreadedCheckBlock(peng, p);
+                                }
+                            }
+                        }
+                        LightAccelRuntime.onThreadedFlush(peng);
+                        check(peng.tasks == 8 && seen.size() == 512, "8x16 flush dedups cleanly pass=" + pass);
+                        check(seen.get(0) == new BlockPos(0, 0, 0).asLong()
+                            && seen.get(511) == new BlockPos(3 * 16 + 15, 15 * 16, 16 + 3).asLong(),
+                            "8x16 flush preserves exact position and callback order pass=" + pass);
+                    }
+                    LightAccelRuntime.ThreadedState pts = (LightAccelRuntime.ThreadedState) peng.s;
+                    check(pts.bitsetPoolSize == 128, "8x16 retains 128 pooled bitsets, got " + pts.bitsetPoolSize);
+                    // Cool back to 32 after POOL_GRACE_FLUSHES sparse flushes.
+                    for (int q = 1; q < LightAccelRuntime.POOL_GRACE_FLUSHES; q++) {
+                        LightAccelRuntime.onThreadedCheckBlock(peng, new BlockPos(0, 64, 0));
+                        LightAccelRuntime.onThreadedFlush(peng);
+                        check(pts.bitsetPoolSize == 128, "bitset pool stays warm on sparse flush " + q);
+                    }
+                    LightAccelRuntime.onThreadedCheckBlock(peng, new BlockPos(0, 64, 0));
+                    LightAccelRuntime.onThreadedFlush(peng);
+                    check(pts.bitsetPoolSize == LightAccelRuntime.MAX_POOLED_BITSETS
+                        && pts.bitsetPool.length == LightAccelRuntime.MAX_POOLED_BITSETS,
+                        "bitset pool cools back to base 32 after grace window");
+                    // Spike above MAX_WARM_POOLED_BITSETS (20 chunks x 16 sections = 320) stays capped at 256.
+                    for (int c = 0; c < 20; c++) {
+                        for (int i = 0; i < 32; i++) {
+                            LightAccelRuntime.onThreadedCheckBlock(peng, new BlockPos(c * 16 + (i & 15), (i & 15) * 16, i >>> 4));
+                        }
+                    }
+                    LightAccelRuntime.onThreadedFlush(peng);
+                    check(pts.bitsetPoolSize == LightAccelRuntime.MAX_WARM_POOLED_BITSETS,
+                        "bitset pool caps spike at MAX_WARM_POOLED_BITSETS, got " + pts.bitsetPoolSize);
+                    // Warm-tier bucket pool: 64 chunks with 128 checks each (> MAX_WARM_BUCKET_KEYS)
+                    // retains 64 buckets, drops oversized keys/extraSecBits on slots >= 32, cools, and clears on close.
+                    for (int c = 0; c < 64; c++) {
+                        for (int i = 0; i < 128; i++) {
+                            LightAccelRuntime.onThreadedCheckBlock(peng, new BlockPos(c * 16 + (i & 15), 64, i >>> 4));
+                        }
+                    }
+                    LightAccelRuntime.onThreadedFlush(peng);
+                    check(pts.bucketPoolSize == 64, "bucket pool retains 64 buckets, got " + pts.bucketPoolSize);
+                    boolean warmCompact = true;
+                    for (int i = LightAccelRuntime.MAX_POOLED_BUCKETS; i < pts.bucketPoolSize; i++) {
+                        LightAccelRuntime.ChunkBucket wb = pts.bucketPool[i];
+                        if ((wb.keys != null && wb.keys.length > LightAccelRuntime.MAX_WARM_BUCKET_KEYS)
+                            || wb.extraSecBits != null) {
+                            warmCompact = false;
+                        }
+                    }
+                    check(warmCompact, "warm-tier pooled buckets drop oversized keys and extraSecBits");
+                    for (int q = 0; q < LightAccelRuntime.POOL_GRACE_FLUSHES; q++) {
+                        LightAccelRuntime.onThreadedCheckBlock(peng, new BlockPos(0, 64, 0));
+                        LightAccelRuntime.onThreadedFlush(peng);
+                    }
+                    check(pts.bucketPoolSize == LightAccelRuntime.MAX_POOLED_BUCKETS
+                        && pts.bucketPool.length == LightAccelRuntime.MAX_POOLED_BUCKETS,
+                        "bucket pool cools back to base 32 after grace window");
+                    // Re-warm and confirm onThreadedClose releases everything and resets backing arrays.
+                    for (int c = 0; c < 48; c++) {
+                        LightAccelRuntime.onThreadedCheckBlock(peng, new BlockPos(c * 16, 64, 0));
+                    }
+                    LightAccelRuntime.onThreadedFlush(peng);
+                    LightAccelRuntime.onThreadedClose(peng);
+                    check(pts.bitsetPoolSize == 0 && pts.bitsetPool.length == LightAccelRuntime.MAX_POOLED_BITSETS
+                        && pts.bucketPoolSize == 0 && pts.bucketPool.length == LightAccelRuntime.MAX_POOLED_BUCKETS,
+                        "onThreadedClose releases warm-tier pools and resets backing lengths");
                 } finally {
                     LightAccelState.lightAccel = prevLa;
                 }
