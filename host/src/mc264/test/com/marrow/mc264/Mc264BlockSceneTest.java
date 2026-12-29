@@ -38,6 +38,7 @@ public final class Mc264BlockSceneTest {
             testBlockColliderFootsteps2198();
             testBlockColliderProjectiles2196();
             testBlockColliderCompressions2199();
+            testBlockColliderTiltedSlopes2275();
         } finally {
             Mc264BlockScene.reset();
         }
@@ -1803,4 +1804,231 @@ public final class Mc264BlockSceneTest {
             Mc264ClientBlockCollider.reset();
         }
     }
-}
+
+    private static void testBlockColliderTiltedSlopes2275() {
+        Mc264BlockCollider.ShapeResolver full = sid -> sid == 1
+            ? Mc264BlockCollider.FULL_BLOCK_BOXES : Mc264BlockCollider.EMPTY_BOXES;
+        // 9x1x9 flat deck with top surface at local y = 0 (blocks at y = -1, x/z in [-4, 4]).
+        int n = 81;
+        short[] xs = new short[n], ys = new short[n], zs = new short[n];
+        int[] sids = new int[n];
+        int k = 0;
+        for (int x = -4; x <= 4; x++) {
+            for (int z = -4; z <= 4; z++) {
+                xs[k] = (short) x;
+                ys[k] = -1;
+                zs[k] = (short) z;
+                sids[k] = 1;
+                k++;
+            }
+        }
+        Mc264BlockCollider.VolumeGeometry deck = Mc264BlockCollider.VolumeGeometry.buildFromArrays(
+            n, xs, ys, zs, sids, full);
+
+        Mc264BlockCollider.ColliderWorld w = new Mc264BlockCollider.ColliderWorld(true);
+        try {
+            check(w.syncFromScene(0, 1, 1, deck, n), "i2275: sync deck");
+            double grav = -0.0784;
+            double walk = 0.216;
+
+            // 1. Standing still (20 ticks) on 3, 15, 30, 44, and 44.9 deg tilts around Z and X: zero slide.
+            for (double deg : new double[] { 3.0, 15.0, 30.0, 44.0, 44.9 }) {
+                double half = Math.toRadians(deg) * 0.5;
+                for (int axis = 0; axis < 2; axis++) {
+                    double qx = axis == 1 ? Math.sin(half) : 0.0;
+                    double qz = axis == 0 ? Math.sin(half) : 0.0;
+                    Mc264BlockCollider.Pose p = Mc264BlockCollider.Pose.create(
+                        0, 0, 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, qx, 0.0, qz, Math.cos(half), 1.0, null);
+                    w.applyPose(0, 1, p);
+                    double x = 0.0, y = 64.0, z = 0.0;
+                    for (int t = 0; t < 20; t++) {
+                        double[] out = w.collideBox(null, 0, x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3,
+                            0.0, grav, 0.0, 0.0, grav, 0.0, true, 0.6f, 0.0, grav, 0.0);
+                        check(out != null, "i2275: stand hit deg=" + deg + " axis=" + axis);
+                        check(out[0] == 0.0 && out[2] == 0.0, "i2275: zero XZ slide deg=" + deg + " axis=" + axis);
+                        check(Math.abs(out[1]) < 1.0e-9, "i2275: zero Y drift deg=" + deg + " got=" + out[1]);
+                        check(out[3] == 0.0 && out[4] == 1.0, "i2275: supported without wallBlocked deg=" + deg);
+                        x += out[0]; y += out[1]; z += out[2];
+                    }
+                    check(!w.intersectsAny(null, 0, x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3),
+                        "i2275: no overlap standing deg=" + deg);
+                }
+            }
+
+            // 2. Falling straight down from 0.2 above a 15 deg deck lands vertically with zero sideways drift.
+            {
+                double half = Math.toRadians(15.0) * 0.5;
+                w.applyPose(0, 1, Mc264BlockCollider.Pose.create(
+                    0, 0, 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, Math.sin(half), Math.cos(half), 1.0, null));
+                double[] out = w.collideBox(null, 0, -0.3, 64.2, -0.3, 0.3, 66.0, 0.3,
+                    0.0, -0.5, 0.0, 0.0, -0.5, 0.0, false, 0.6f, 0.0, -0.5, 0.0);
+                check(out != null && out[0] == 0.0 && out[2] == 0.0, "i2275: vertical drop keeps XZ");
+                checkNear(-0.2f, (float) out[1], 1.0e-5f, "i2275: vertical drop stops at deck");
+                check(out[4] == 1.0 && out[3] == 0.0, "i2275: vertical drop grounded");
+                check(!w.intersectsAny(null, 0, -0.3, 64.2 + out[1], -0.3, 0.3, 66.0 + out[1], 0.3),
+                    "i2275: vertical drop no overlap");
+            }
+
+            // 3. Walking uphill, downhill, and diagonally on 3, 15, 30 deg preserves exact XZ speed.
+            for (double deg : new double[] { 3.0, 15.0, 30.0 }) {
+                double rad = Math.toRadians(deg);
+                double half = rad * 0.5;
+                w.applyPose(0, 1, Mc264BlockCollider.Pose.create(
+                    0, 0, 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, Math.sin(half), Math.cos(half), 1.0, null));
+                // Uphill (+X) for 5 ticks.
+                double x = 0.0, y = 64.0, z = 0.0;
+                for (int t = 0; t < 5; t++) {
+                    double[] up = w.collideBox(null, 0, x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3,
+                        walk, grav, 0.0, walk, grav, 0.0, true, 0.6f, walk, grav, 0.0);
+                    check(up != null, "i2275: uphill hit deg=" + deg);
+                    check(up[0] == walk && up[2] == 0.0, "i2275: uphill exact XZ deg=" + deg + " got=" + up[0]);
+                    checkNear((float) (walk * Math.tan(rad)), (float) up[1], 1.0e-5f, "i2275: uphill Y deg=" + deg);
+                    check(up[3] == 0.0 && up[4] == 1.0, "i2275: uphill no wallBlocked deg=" + deg);
+                    x += up[0]; y += up[1]; z += up[2];
+                    check(!w.intersectsAny(null, 0, x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3),
+                        "i2275: uphill no overlap deg=" + deg + " t=" + t);
+                }
+                // Downhill (-X) from origin.
+                double[] dn = w.collideBox(null, 0, -0.3, 64.0, -0.3, 0.3, 65.8, 0.3,
+                    -walk, grav, 0.0, -walk, grav, 0.0, true, 0.6f, -walk, grav, 0.0);
+                if (walk * Math.sin(rad) < -grav * Math.cos(rad)) {
+                    check(dn != null && dn[0] == -walk && dn[2] == 0.0, "i2275: downhill exact XZ deg=" + deg);
+                    checkNear((float) (-walk * Math.tan(rad)), (float) dn[1], 1.0e-5f, "i2275: downhill Y deg=" + deg);
+                    check(dn[3] == 0.0 && dn[4] == 1.0, "i2275: downhill grounded deg=" + deg);
+                } else {
+                    // 30 deg: one tick of gravity stays above the dropping slope, so full XZ is unobstructed.
+                    check(dn == null, "i2275: 30 deg downhill step-off unobstructed");
+                }
+                // Diagonal (+0.15, grav, +0.15).
+                double[] dg = w.collideBox(null, 0, -0.3, 64.0, -0.3, 0.3, 65.8, 0.3,
+                    0.15, grav, 0.15, 0.15, grav, 0.15, true, 0.6f, 0.15, grav, 0.15);
+                check(dg != null && dg[0] == 0.15 && dg[2] == 0.15 && dg[3] == 0.0 && dg[4] == 1.0,
+                    "i2275: diagonal exact XZ deg=" + deg);
+                checkNear((float) (0.15 * Math.tan(rad)), (float) dg[1], 1.0e-5f, "i2275: diagonal Y deg=" + deg);
+            }
+
+            // 4. Jumping uphill on 15 deg is not clamped down to the slope.
+            {
+                double half = Math.toRadians(15.0) * 0.5;
+                w.applyPose(0, 1, Mc264BlockCollider.Pose.create(
+                    0, 0, 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, Math.sin(half), Math.cos(half), 1.0, null));
+                double[] jmp = w.collideBox(null, 0, -0.3, 64.0, -0.3, 0.3, 65.8, 0.3,
+                    walk, 0.42, 0.0, walk, 0.42, 0.0, true, 0.6f, walk, 0.42, 0.0);
+                check(jmp == null, "i2275: jump uphill unobstructed");
+                // Vanilla-blocked upward Y (reqY=0.2, vanY=0.0) clamps uphill climb without penetrating the slope.
+                double[] ceil = w.collideBox(null, 0, -0.3, 64.0, -0.3, 0.3, 65.8, 0.3,
+                    walk, 0.2, 0.0, walk, 0.0, 0.0, true, 0.6f, walk, 0.2, 0.0);
+                check(ceil != null && ceil[1] <= 1.0e-9, "i2275: blockPosY respected on uphill slope");
+                check(!w.intersectsAny(null, 0, -0.3 + ceil[0], 64.0 + ceil[1], -0.3 + ceil[2],
+                    0.3 + ceil[0], 65.8 + ceil[1], 0.3 + ceil[2]), "i2275: blockPosY no slope overlap");
+                // NaN input produces no NaN output.
+                check(w.collideBox(null, 0, -0.3, 64.0, -0.3, 0.3, 65.8, 0.3,
+                    Double.NaN, grav, 0.0, Double.NaN, grav, 0.0, true, 0.6f, 0.0, grav, 0.0) == null,
+                    "i2275: NaN delta ignored");
+            }
+
+            // 5. Scaled (0.5, 2.0) and inverted (180 + 15 deg, upSign == -1) tilted decks.
+            for (double scale : new double[] { 0.5, 2.0 }) {
+                double rad = Math.toRadians(15.0);
+                double half = rad * 0.5;
+                w.applyPose(0, 1, Mc264BlockCollider.Pose.create(
+                    0, 0, 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, Math.sin(half), Math.cos(half), scale, null));
+                double[] st = w.collideBox(null, 0, -0.3, 64.0, -0.3, 0.3, 65.8, 0.3,
+                    0.0, grav, 0.0, 0.0, grav, 0.0, true, 0.6f, 0.0, grav, 0.0);
+                check(st != null && st[0] == 0.0 && st[2] == 0.0 && Math.abs(st[1]) < 1.0e-9,
+                    "i2275: scaled stand scale=" + scale);
+                double[] up = w.collideBox(null, 0, -0.3, 64.0, -0.3, 0.3, 65.8, 0.3,
+                    walk, grav, 0.0, walk, grav, 0.0, true, 0.6f, walk, grav, 0.0);
+                check(up != null && up[0] == walk, "i2275: scaled uphill XZ scale=" + scale);
+                checkNear((float) (walk * Math.tan(rad)), (float) up[1], 1.0e-5f, "i2275: scaled uphill Y scale=" + scale);
+            }
+            {
+                // Inverted deck: local y = -1 becomes the top face when rotated 195 deg around Z (pivot at y = -1).
+                double half = Math.toRadians(195.0) * 0.5;
+                Mc264BlockCollider.Pose inv = Mc264BlockCollider.Pose.create(
+                    0, 0, 0.0, 64.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, Math.sin(half), Math.cos(half), 1.0, null);
+                check(inv != null && inv.upAxis == 1 && inv.upSign == -1, "i2275: inverted upSign=-1");
+                w.applyPose(0, 1, inv);
+                double[] st = w.collideBox(null, 0, -0.3, 64.0, -0.3, 0.3, 65.8, 0.3,
+                    0.0, grav, 0.0, 0.0, grav, 0.0, true, 0.6f, 0.0, grav, 0.0);
+                check(st != null && st[0] == 0.0 && st[2] == 0.0 && Math.abs(st[1]) < 1.0e-9 && st[4] == 1.0,
+                    "i2275: inverted tilted stand zero slide");
+            }
+
+            // 6. Wall on a 15 deg tilted deck blocks uphill walking with zero tunneling.
+            {
+                short[] wxs = new short[n + 6], wys = new short[n + 6], wzs = new short[n + 6];
+                int[] wsids = new int[n + 6];
+                System.arraycopy(xs, 0, wxs, 0, n);
+                System.arraycopy(ys, 0, wys, 0, n);
+                System.arraycopy(zs, 0, wzs, 0, n);
+                System.arraycopy(sids, 0, wsids, 0, n);
+                int wi = n;
+                for (int wy = 0; wy < 2; wy++) {
+                    for (int wz = -1; wz <= 1; wz++) {
+                        wxs[wi] = 1; wys[wi] = (short) wy; wzs[wi] = (short) wz; wsids[wi] = 1; wi++;
+                    }
+                }
+                Mc264BlockCollider.VolumeGeometry walled = Mc264BlockCollider.VolumeGeometry.buildFromArrays(
+                    wi, wxs, wys, wzs, wsids, full);
+                w.syncFromScene(0, 2, 1, walled, wi);
+                double half = Math.toRadians(15.0) * 0.5;
+                Mc264BlockCollider.Pose wp = Mc264BlockCollider.Pose.create(
+                    0, 0, 100.0, 64.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, Math.sin(half), Math.cos(half), 1.0, null);
+                w.applyPose(0, 2, wp);
+                // Place foot at local (0.6, 0, 0.5), 0.1 blocks before wall at local x = 1.0 (half-width 0.3).
+                double[] pt = new double[3];
+                wp.localToWorld(0.6, 0.0, 0.5, pt);
+                double[] hit = w.collideBox(null, 0, pt[0] - 0.3, pt[1], pt[2] - 0.3, pt[0] + 0.3, pt[1] + 1.8, pt[2] + 0.3,
+                    0.5, grav, 0.0, 0.5, grav, 0.0, true, 0.6f, 0.5, grav, 0.0);
+                check(hit != null && hit[3] == 1.0 && hit[0] < 0.2, "i2275: tilted wall blocks uphill");
+                check(!w.intersectsAny(null, 0, pt[0] - 0.3 + hit[0], pt[1] + hit[1], pt[2] - 0.3 + hit[2],
+                    pt[0] + 0.3 + hit[0], pt[1] + 1.8 + hit[1], pt[2] + 0.3 + hit[2]),
+                    "i2275: no tunneling through wall on tilted deck");
+            }
+
+            // 7. Exact 45 deg (walkable) vs 50 deg (steep, slides) around diagonal horizontal axis (1, 0, 1)/sqrt(2),
+            //    where upAxis stays 1 (|r11| = cos(theta) > sin(theta)/sqrt(2) = |r10| = |r12|).
+            {
+                double invSqrt2 = Math.sqrt(0.5);
+                double h45 = Math.toRadians(45.0) * 0.5;
+                double s45 = Math.sin(h45) * invSqrt2;
+                Mc264BlockCollider.Pose p45 = Mc264BlockCollider.Pose.create(
+                    0, 0, 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, s45, 0.0, s45, Math.cos(h45), 1.0, null);
+                check(p45 != null && p45.upAxis == 1, "i2275: 45 deg diagonal keeps upAxis=1");
+                w.applyPose(0, 1, p45);
+                double[] st45 = w.collideBox(null, 0, -0.3, 64.0, -0.3, 0.3, 65.8, 0.3,
+                    0.0, grav, 0.0, 0.0, grav, 0.0, true, 0.6f, 0.0, grav, 0.0);
+                check(st45 != null && st45[0] == 0.0 && st45[2] == 0.0 && Math.abs(st45[1]) < 1.0e-9,
+                    "i2275: exact 45 deg diagonal does not slide");
+
+                double h50 = Math.toRadians(50.0) * 0.5;
+                double s50 = Math.sin(h50) * invSqrt2;
+                Mc264BlockCollider.Pose steep = Mc264BlockCollider.Pose.create(
+                    0, 0, 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, s50, 0.0, s50, Math.cos(h50), 1.0, null);
+                check(steep != null && steep.upAxis == 1
+                    && steep.upWorldY() < Mc264BlockCollider.WALKABLE_SLOPE_MIN_UP_DOT,
+                    "i2275: 50 deg diagonal keeps upAxis=1 and is steeper than 45 deg");
+                w.applyPose(0, 1, steep);
+                double[] sl = w.collideBox(null, 0, -0.3, 64.0, -0.3, 0.3, 65.8, 0.3,
+                    0.0, grav, 0.0, 0.0, grav, 0.0, true, 0.6f, 0.0, grav, 0.0);
+                check(sl != null && Math.hypot(sl[0], sl[2]) > 0.01, "i2275: steep 50 deg slope still slides");
+            }
+
+            // 8. 60 deg single-axis tilt around Z flips upAxis to X and blocks horizontal travel as a wall.
+            {
+                double half = Math.toRadians(60.0) * 0.5;
+                Mc264BlockCollider.Pose p60 = Mc264BlockCollider.Pose.create(
+                    0, 0, 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, Math.sin(half), Math.cos(half), 1.0, null);
+                check(p60 != null && p60.upAxis == 0, "i2275: 60 deg flips upAxis to X");
+                w.applyPose(0, 1, p60);
+                double[] pt = new double[3];
+                p60.localToWorld(0.0, 0.35, 0.0, pt);
+                double[] blk = w.collideBox(null, 0, pt[0] - 0.3, pt[1], pt[2] - 0.3, pt[0] + 0.3, pt[1] + 1.8, pt[2] + 0.3,
+                    0.5, 0.0, 0.0, 0.5, 0.0, 0.0, true, 0.6f, 0.5, 0.0, 0.0);
+                check(blk != null && blk[3] == 1.0 && blk[0] < 0.25, "i2275: 60 deg tilted deck blocks as wall");
+            }
+        } finally {
+            w.reset();
+        }
+    }}

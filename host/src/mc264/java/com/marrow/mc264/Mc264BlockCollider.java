@@ -72,6 +72,8 @@ public final class Mc264BlockCollider {
     static final double STAND_PROBE_DOWN = 0.08;
     /** Upward probe overlap in blocks for detecting entities standing on a volume before it moves. */
     static final double STAND_PROBE_UP = 0.02;
+    /** Minimum world {@code +Y} dot product ({@code cos 45 deg}) for non-sliding walkable tilted floors. */
+    static final double WALKABLE_SLOPE_MIN_UP_DOT = 0.7071067811865476;
     /** Broadphase XZ column shift ({@code 1 << 5 == 32} blocks per column). */
     static final int COLUMN_SHIFT = 5;
     /** Maximum {@code 32x32} XZ column cells a single volume may occupy before going in {@code oversized}. */
@@ -1342,10 +1344,15 @@ public final class Mc264BlockCollider {
                 scale, invScale, anchor);
         }
 
+        /** Returns the world {@code +Y} component of this pose's upward normal ({@code >= 0}). */
+        double upWorldY() {
+            double uy = upAxis == 1 ? r11 : (upAxis == 0 ? r10 : r12);
+            return uy * upSign;
+        }
+
         /** Returns {@code true} when {@link #upAxis} aligns with world {@code +-Y} (upright, yaw-only, or 90-deg roll/pitch). */
         boolean isVerticalUp() {
-            double uy = upAxis == 1 ? r11 : (upAxis == 0 ? r10 : r12);
-            return Math.abs(uy) >= 1.0 - 1.0e-9;
+            return upWorldY() >= 1.0 - 1.0e-9;
         }
 
         boolean sameTransform(Pose o) {
@@ -2997,6 +3004,7 @@ public final class Mc264BlockCollider {
             Level level = entity.level();
             if (level != null
                 && (rx < Math.min(0.0, vanillaResult.x) - EPS || rx > Math.max(0.0, vanillaResult.x) + EPS
+                    || ry > Math.max(0.0, vanillaResult.y) + EPS
                     || rz < Math.min(0.0, vanillaResult.z) - EPS || rz > Math.max(0.0, vanillaResult.z) + EPS)) {
                 Vec3 tc = Entity.collideBoundingBox(entity, new Vec3(rx, ry, rz), bb, level, List.of());
                 if (Math.abs(tc.x - rx) > EPS || Math.abs(tc.y - ry) > EPS || Math.abs(tc.z - rz) > EPS) {
@@ -3199,24 +3207,51 @@ public final class Mc264BlockCollider {
                     s.tryBox[up] += rUp;
                     s.tryBox[3 + up] += rUp;
 
-                    double rA;
-                    double rB;
-                    if (Math.abs(s.orig[hA]) < Math.abs(s.orig[hB])) {
-                        rB = geom.collideAxis(hB, s.tryBox, s.orig[hB]);
-                        s.tryBox[hB] += rB;
-                        s.tryBox[3 + hB] += rB;
-                        rA = geom.collideAxis(hA, s.tryBox, s.orig[hA]);
-                    } else {
-                        rA = geom.collideAxis(hA, s.tryBox, s.orig[hA]);
-                        s.tryBox[hA] += rA;
-                        s.tryBox[3 + hA] += rA;
-                        rB = geom.collideAxis(hB, s.tryBox, s.orig[hB]);
-                    }
-
                     boolean blockedUp = Math.abs(rUp - s.orig[up]) > EPS;
                     boolean hitFloor = blockedUp && (s.orig[up] * upSign < 0.0);
-                    boolean blockedA = Math.abs(rA - s.orig[hA]) > EPS;
-                    boolean blockedB = Math.abs(rB - s.orig[hB]) > EPS;
+                    double wantA = s.orig[hA];
+                    double wantB = s.orig[hB];
+                    boolean slopeAdjusted = false;
+                    double slopeY = curY;
+                    // #2275: on walkable tilted floors (up to 45 deg), resolve the blocked floor
+                    // penetration vertically along world +Y instead of along the tilted normal so
+                    // gravity does not slide a standing entity downhill and walking keeps world XZ
+                    // unchanged (preventing vanilla Entity.move from zeroing XZ velocity as a wall).
+                    // Recompute local tangent travel and sweep it through collideAxis below so walls
+                    // and low ceilings on the tilted volume cannot be tunneled.
+                    if (hitFloor && !p.isVerticalUp()) {
+                        double ny = p.upWorldY();
+                        if (ny >= WALKABLE_SLOPE_MIN_UP_DOT - 1.0e-9) {
+                            double dUpWorld = (rUp - s.orig[up]) * upSign * p.scale;
+                            double candY = curY + dUpWorld / ny;
+                            if (dUpWorld > 0.0 && Double.isFinite(candY)) {
+                                p.worldVecToLocal(curX, candY, curZ, s.tmp);
+                                if (Double.isFinite(s.tmp[hA]) && Double.isFinite(s.tmp[hB])) {
+                                    wantA = s.tmp[hA];
+                                    wantB = s.tmp[hB];
+                                    slopeY = candY;
+                                    slopeAdjusted = true;
+                                }
+                            }
+                        }
+                    }
+
+                    double rA;
+                    double rB;
+                    if (Math.abs(wantA) < Math.abs(wantB)) {
+                        rB = geom.collideAxis(hB, s.tryBox, wantB);
+                        s.tryBox[hB] += rB;
+                        s.tryBox[3 + hB] += rB;
+                        rA = geom.collideAxis(hA, s.tryBox, wantA);
+                    } else {
+                        rA = geom.collideAxis(hA, s.tryBox, wantA);
+                        s.tryBox[hA] += rA;
+                        s.tryBox[3 + hA] += rA;
+                        rB = geom.collideAxis(hB, s.tryBox, wantB);
+                    }
+
+                    boolean blockedA = Math.abs(rA - wantA) > EPS;
+                    boolean blockedB = Math.abs(rB - wantB) > EPS;
                     boolean stepped = false;
 
                     double localMaxStep = stepPad * p.invScale;
@@ -3227,7 +3262,7 @@ public final class Mc264BlockCollider {
                             s.baseBox[3 + up] += rUp;
                         }
                         int cn = geom.collectStepHeights(
-                            s.baseBox, up, upSign, hA, hB, s.orig[hA], s.orig[hB], localMaxStep, s.stepCandidates);
+                            s.baseBox, up, upSign, hA, hB, wantA, wantB, localMaxStep, s.stepCandidates);
                         double bestHorizSq = rA * rA + rB * rB;
                         for (int ci = 0; ci < cn; ci++) {
                             double sh = s.stepCandidates[ci];
@@ -3240,23 +3275,23 @@ public final class Mc264BlockCollider {
                             s.tryBox[3 + up] += actualUp;
                             double sA;
                             double sB;
-                            if (Math.abs(s.orig[hA]) < Math.abs(s.orig[hB])) {
-                                sB = geom.collideAxis(hB, s.tryBox, s.orig[hB]);
+                            if (Math.abs(wantA) < Math.abs(wantB)) {
+                                sB = geom.collideAxis(hB, s.tryBox, wantB);
                                 s.tryBox[hB] += sB;
                                 s.tryBox[3 + hB] += sB;
-                                sA = geom.collideAxis(hA, s.tryBox, s.orig[hA]);
+                                sA = geom.collideAxis(hA, s.tryBox, wantA);
                             } else {
-                                sA = geom.collideAxis(hA, s.tryBox, s.orig[hA]);
+                                sA = geom.collideAxis(hA, s.tryBox, wantA);
                                 s.tryBox[hA] += sA;
                                 s.tryBox[3 + hA] += sA;
-                                sB = geom.collideAxis(hB, s.tryBox, s.orig[hB]);
+                                sB = geom.collideAxis(hB, s.tryBox, wantB);
                             }
                             if (sA * sA + sB * sB > bestHorizSq + 1.0e-12) {
                                 rUp = (hitFloor ? rUp : 0.0) + actualUp;
                                 rA = sA;
                                 rB = sB;
-                                blockedA = Math.abs(rA - s.orig[hA]) > EPS;
-                                blockedB = Math.abs(rB - s.orig[hB]) > EPS;
+                                blockedA = Math.abs(rA - wantA) > EPS;
+                                blockedB = Math.abs(rB - wantB) > EPS;
                                 blockedUp = true;
                                 stepped = true;
                                 break;
@@ -3265,15 +3300,20 @@ public final class Mc264BlockCollider {
                     }
 
                     if (blockedUp || blockedA || blockedB || stepped) {
-                        s.delta[up] = rUp;
-                        s.delta[hA] = rA;
-                        s.delta[hB] = rB;
-                        p.localVecToWorld(s.delta[0], s.delta[1], s.delta[2], s.tmp);
-                        if (Double.isFinite(s.tmp[0]) && Double.isFinite(s.tmp[1]) && Double.isFinite(s.tmp[2])) {
-                            curX = s.tmp[0];
-                            curY = s.tmp[1];
-                            curZ = s.tmp[2];
+                        if (slopeAdjusted && !blockedA && !blockedB && !stepped) {
+                            curY = slopeY;
                             changed = true;
+                        } else {
+                            s.delta[up] = rUp;
+                            s.delta[hA] = rA;
+                            s.delta[hB] = rB;
+                            p.localVecToWorld(s.delta[0], s.delta[1], s.delta[2], s.tmp);
+                            if (Double.isFinite(s.tmp[0]) && Double.isFinite(s.tmp[1]) && Double.isFinite(s.tmp[2])) {
+                                curX = s.tmp[0];
+                                curY = s.tmp[1];
+                                curZ = s.tmp[2];
+                                changed = true;
+                            }
                         }
                         if (hitFloor || stepped) {
                             supported = true;
