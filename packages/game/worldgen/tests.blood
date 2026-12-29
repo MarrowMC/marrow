@@ -2083,3 +2083,52 @@ test "issue_3061_stage_surface_depth_below_above_offset_511" {
         }
     }
 }
+
+test "issue_3423_empty_surface_and_carve_keep_dirty_voxels_clear" {
+    let cfg: GenConfig = preset_overworld_demo(1234u64)
+    let w: ChunkWork = ChunkWork.new(-64i16, 384u16)
+
+    // All-air carve writes nothing and leaves CHUNK_FLAG_DIRTY_VOXELS clear.
+    w.reset(0i32, 0i32, 1234u64)
+    assert (w.flags & CHUNK_FLAG_DIRTY_VOXELS) == 0u32
+    stage_carve(mut w, cfg)
+    assert (w.flags & CHUNK_FLAG_DIRTY_VOXELS) == 0u32
+
+    // All-air surface with bedrock disabled (both with active rules and with empty rules) stays clean.
+    cfg.bedrock_state = cfg.air_state
+    w.reset(0i32, 0i32, 1234u64)
+    stage_surface(mut w, cfg)
+    assert (w.flags & CHUNK_FLAG_DIRTY_VOXELS) == 0u32
+
+    cfg.surface = noise.SurfaceRuleSet.new()
+    w.reset(0i32, 0i32, 1234u64)
+    stage_surface(mut w, cfg)
+    assert (w.flags & CHUNK_FLAG_DIRTY_VOXELS) == 0u32
+
+    // Pre-existing dirty flag is preserved when neither stage writes.
+    w.flags = w.flags | CHUNK_FLAG_DIRTY_VOXELS
+    stage_surface(mut w, cfg)
+    stage_carve(mut w, cfg)
+    assert (w.flags & CHUNK_FLAG_DIRTY_VOXELS) != 0u32
+
+    // Positive controls: bedrock write and carving solid stone set the dirty flag.
+    w.reset(0i32, 0i32, 1234u64)
+    cfg.bedrock_state = STATE_BEDROCK
+    stage_surface(mut w, cfg)
+    assert w.voxels[0u64] == STATE_BEDROCK && (w.flags & CHUNK_FLAG_DIRTY_VOXELS) != 0u32
+
+    w.reset(0i32, 0i32, 1234u64)
+    let i: u64 = 0u64
+    while i < w.voxels.len() {
+        w.voxels[i] = cfg.stone_state
+        i += 1u64
+    }
+    stage_carve(mut w, cfg)
+    let carved: u64 = 0u64
+    i = 0u64
+    while i < w.voxels.len() {
+        if w.voxels[i] == cfg.air_state { carved += 1u64 }
+        i += 1u64
+    }
+    assert carved > 0u64 && (w.flags & CHUNK_FLAG_DIRTY_VOXELS) != 0u32
+}

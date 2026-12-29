@@ -753,6 +753,10 @@ pub fn stage_surface(mut work: ChunkWork, cfg: GenConfig) {
     let sea_y: i32 = cfg.sea_level.to_i32()
     let has_bedrock: bool = cfg.bedrock_state != cfg.air_state
     let has_rules: bool = cfg.surface.roots.len() > 0u64
+    if !has_bedrock && !has_rules {
+        return
+    }
+    let wrote: bool = false
     let vlen: u64 = work.voxels.len()
     let depth_below_buf: [i16; 512] = [0i16; 512]
     let below_cap: u64 = if h < MAX_INLINE_SURFACE_HEIGHT { h } else { MAX_INLINE_SURFACE_HEIGHT }
@@ -805,11 +809,13 @@ pub fn stage_surface(mut work: ChunkWork, cfg: GenConfig) {
                 let wy: i32 = min_y + y_off.to_i32()
                 if has_bedrock && y_off == 0u64 {
                     work.voxels[idx] = cfg.bedrock_state
+                    wrote = true
                     d_down += 1i32
                     continue
                 }
                 if has_bedrock && y_off < 4u64 && bedrock_rolls(work.seed, wx, wy, wz, y_off + 1u64) {
                     work.voxels[idx] = cfg.bedrock_state
+                    wrote = true
                     d_down += 1i32
                     continue
                 }
@@ -861,6 +867,7 @@ pub fn stage_surface(mut work: ChunkWork, cfg: GenConfig) {
                     }
                     if cfg.surface.eval(scol) is .Some(repl) {
                         work.voxels[idx] = repl
+                        wrote = true
                     }
                 }
                 d_down += 1i32
@@ -869,7 +876,9 @@ pub fn stage_surface(mut work: ChunkWork, cfg: GenConfig) {
         }
         lz += 1i32
     }
-    work.flags = work.flags | CHUNK_FLAG_DIRTY_VOXELS
+    if wrote {
+        work.flags = work.flags | CHUNK_FLAG_DIRTY_VOXELS
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1036,6 +1045,7 @@ pub fn stage_carve_with_neighbors(
     let has_water: bool = cfg.water_state != cfg.air_state
     let has_deepslate: bool = cfg.deepslate_state != cfg.air_state
     let has_bedrock: bool = cfg.bedrock_state != cfg.air_state
+    let wrote: bool = false
     let vlen: u64 = work.voxels.len()
 
     let bot: [f64; 25] = [0.0f64; 25]
@@ -1082,6 +1092,7 @@ pub fn stage_carve_with_neighbors(
                                         if carvable && cur != cfg.bedrock_state {
                                             if !has_water || !touches_fluid_with_neighbors(work, lx, ry, h, lz, cfg.water_state, west, east, north, south, missing) {
                                                 work.voxels[idx] = cfg.air_state
+                                                wrote = true
                                             }
                                         }
                                     }
@@ -1104,7 +1115,9 @@ pub fn stage_carve_with_neighbors(
         }
         y0 += 4i32
     }
-    work.flags = work.flags | CHUNK_FLAG_DIRTY_VOXELS
+    if wrote {
+        work.flags = work.flags | CHUNK_FLAG_DIRTY_VOXELS
+    }
 }
 
 // ---------------------------------------------------------------------------
