@@ -2434,3 +2434,43 @@ test "issue_3024_ui_line_height_matches_glyph_run_newline_pitch" {
         }
     }
 }
+
+test "issue_2991_fit_text_graphemes_ctx_keeps_clusters_intact" {
+    let ctx: UiContext = UiContext.new()
+    begin_frame(mut ctx, 320i32, 200i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+    ctx.use_unicode_atlas = true
+    let _ = ensure_tofu_fallback(mut ctx.font_bridge)?
+    // Every scalar advances 6 px via tofu fallback; "..." is 18 px.
+
+    // 1. Decomposed combining mark: "e\u{0301}" is 2 scalars (12 px, 3 bytes).
+    let comb: str = "e\u{0301}12345"
+    let c_no: FittedText = fit_text_graphemes_ctx(ctx, comb, 24.0f32, 1.0f32, "...")
+    assert c_no.text == "..." && c_no.source_end == 0u64 && c_no.truncated
+    let c_yes: FittedText = fit_text_graphemes_ctx(ctx, comb, 30.0f32, 1.0f32, "...")
+    assert c_yes.text == "e\u{0301}..." && c_yes.source_end == 3u64 && c_yes.truncated
+
+    // 2. ZWJ sequence: woman + ZWJ + rocket is 3 scalars (18 px, 11 bytes).
+    let zwj: str = "\u{1F469}\u{200D}\u{1F680}12345"
+    let z_no: FittedText = fit_text_graphemes_ctx(ctx, zwj, 30.0f32, 1.0f32, "...")
+    assert z_no.text == "..." && z_no.source_end == 0u64 && z_no.truncated
+    let z_yes: FittedText = fit_text_graphemes_ctx(ctx, zwj, 36.0f32, 1.0f32, "...")
+    assert z_yes.text == "\u{1F469}\u{200D}\u{1F680}..." && z_yes.source_end == 11u64 && z_yes.truncated
+
+    // 3. Emoji skin-tone modifier: wave + medium-light is 2 scalars (12 px, 8 bytes).
+    let mod_s: str = "A\u{1F44B}\u{1F3FC}ZZZZ"
+    let m_fit: FittedText = fit_text_graphemes_ctx(ctx, mod_s, 30.0f32, 1.0f32, "...")
+    assert m_fit.text == "A..." && m_fit.source_end == 1u64 && m_fit.truncated
+
+    // 4. Regional-indicator flag pair: 2 scalars (12 px, 8 bytes).
+    let flag: str = "\u{1F1FA}\u{1F1F8}1234"
+    let f_no: FittedText = fit_text_graphemes_ctx(ctx, flag, 24.0f32, 1.0f32, "...")
+    assert f_no.text == "..." && f_no.source_end == 0u64 && f_no.truncated
+    let f_yes: FittedText = fit_text_graphemes_ctx(ctx, flag, 30.0f32, 1.0f32, "...")
+    assert f_yes.text == "\u{1F1FA}\u{1F1F8}..." && f_yes.source_end == 8u64 && f_yes.truncated
+
+    // 5. Suffix itself does not fit -> empty; full string fits -> untruncated.
+    let tiny: FittedText = fit_text_graphemes_ctx(ctx, "abcdef", 12.0f32, 1.0f32, "...")
+    assert tiny.text == "" && tiny.source_end == 0u64 && tiny.truncated
+    let full: FittedText = fit_text_graphemes_ctx(ctx, "ab", 12.0f32, 1.0f32, "...")
+    assert full.text == "ab" && full.source_end == 2u64 && !full.truncated
+}

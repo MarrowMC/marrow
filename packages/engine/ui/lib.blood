@@ -5199,6 +5199,87 @@ pub fn truncate_text_ctx(ctx: UiContext, s: str, max_w: f32, scale: f32) -> str 
     finish_utf8(out)
 }
 
+/// Result of fitting a UTF-8 label to a pixel width on extended grapheme-cluster boundaries.
+pub struct FittedText {
+    /// Fitted display string (the original text when it fits, or the retained prefix plus `suffix`).
+    pub text: str
+    /// Byte offset in the input string immediately after the last retained grapheme cluster
+    /// (`s.len()` when untruncated, `0` when no cluster fit).
+    pub source_end: u64
+    /// `true` when the input was truncated to fit `max_w`.
+    pub truncated: bool
+}
+
+/// Fits `s` within `max_w` logical pixels at `scale` using `ctx`'s active glyph advances,
+/// breaking only on complete extended grapheme-cluster boundaries (`std.text.next_grapheme_bytes`)
+/// so combining marks, emoji modifiers, regional-indicator flags, and ZWJ sequences stay intact.
+///
+/// When truncated, appends `suffix` (for example `"..."`) after the last complete cluster that
+/// fits before `suffix`. If no cluster fits, returns `suffix` when it fits within `max_w`, or
+/// `""` otherwise. Stops at `\n` or `\r`. Preserves `truncate_text_ctx` for scalar-level callers.
+pub fn fit_text_graphemes_ctx(
+    ctx: UiContext,
+    s: str,
+    max_w: f32,
+    scale: f32,
+    suffix: str,
+) -> FittedText {
+    if !(scale > 0.0f32) || !std.f32.is_finite(scale) || !(max_w > 0.0f32) || !std.f32.is_finite(max_w) {
+        return FittedText { text: "", source_end: 0u64, truncated: s.len() > 0u64 }
+    }
+    if measure_text_ctx(ctx, s, scale) <= max_w {
+        return FittedText { text: s.clone(), source_end: s.len(), truncated: false }
+    }
+    let suf_w: f32 = measure_text_ctx(ctx, suffix, scale)
+    if max_w < suf_w {
+        return FittedText { text: "", source_end: 0u64, truncated: true }
+    }
+    if max_w == suf_w {
+        return FittedText { text: suffix.clone(), source_end: 0u64, truncated: true }
+    }
+    let raw: [u8] = s
+    let n: u64 = raw.len()
+    let acc: f32 = 0.0f32
+    let cut: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = raw[i]
+        if b == 10u8 || b == 13u8 {
+            break
+        }
+        let next_i: u64 = std.text.next_grapheme_bytes(raw, i)
+        if next_i <= i || next_i > n {
+            break
+        }
+        let cluster_adv: f32 = 0.0f32
+        let p: u64 = i
+        while p < next_i {
+            let (adv, step): (f32, u64) = ctx_glyph_advance_at(ctx, raw[0u64..next_i], p)
+            cluster_adv += adv
+            let st: u64 = if step > 0u64 { step } else { 1u64 }
+            p += st
+        }
+        let next_acc: f32 = acc + cluster_adv
+        if next_acc * scale + suf_w > max_w {
+            break
+        }
+        acc = next_acc
+        cut = next_i
+        i = next_i
+    }
+    if cut == 0u64 {
+        return FittedText { text: suffix.clone(), source_end: 0u64, truncated: true }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cut + suffix.len())
+    let j: u64 = 0u64
+    while j < cut {
+        out.push_byte(raw[j])
+        j += 1u64
+    }
+    out.push_str(suffix)
+    FittedText { text: finish_utf8(out), source_end: cut, truncated: true }
+}
+
 /// Draws a sharp-cornered Jade/F3-style translucent HUD plate snapped to the
 /// active pixel-art scale using `ctx.active_tokens` (`surface_1`, `border_outer`,
 /// and `border_inner`).
