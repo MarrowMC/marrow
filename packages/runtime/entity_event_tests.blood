@@ -2396,6 +2396,47 @@ test "rt_client_sound_watch_dispatch_filter_cancel_and_gates" {
     }
 }
 
+test "rt_sound_watch_dedup_sorted_orders_and_dedups" {
+    let empty: [u8; 0] = []
+    assert rt_sound_watch_dedup_sorted(empty, 0u64).len() == 0u64
+
+    // 256 descending distinct hashes (per-slot cap).
+    let desc: Vec<u8> = Vec.filled<u8>(256u64 * 8u64, 0u8)
+    let i: u64 = 0u64
+    while i < 256u64 {
+        let v: u64 = 256u64 - i
+        wire.put_u64_le(mut desc.view_of_mut(), i * 8u64, v)
+        i += 1u64
+    }
+    let d_out: Vec<u64> = rt_sound_watch_dedup_sorted(desc.view_of(), 256u64)
+    assert d_out.len() == 256u64
+    let k: u64 = 0u64
+    while k < 256u64 {
+        assert d_out[k] == k + 1u64
+        k += 1u64
+    }
+
+    // Already-ascending with duplicates, and unsorted with duplicates.
+    let mixed: [u8; 48] = [0u8; 48]
+    wire.put_u64_le(mut mixed, 0u64, 9u64)
+    wire.put_u64_le(mut mixed, 8u64, 3u64)
+    wire.put_u64_le(mut mixed, 16u64, 9u64)
+    wire.put_u64_le(mut mixed, 24u64, 1u64)
+    wire.put_u64_le(mut mixed, 32u64, 3u64)
+    wire.put_u64_le(mut mixed, 40u64, 0xFFFF_FFFF_FFFF_FFFFu64)
+    let m_out: Vec<u64> = rt_sound_watch_dedup_sorted(mixed, 6u64)
+    assert m_out.len() == 4u64
+    assert m_out[0u64] == 1u64 && m_out[1u64] == 3u64 && m_out[2u64] == 9u64 && m_out[3u64] == 0xFFFF_FFFF_FFFF_FFFFu64
+
+    let asc: [u8; 32] = [0u8; 32]
+    wire.put_u64_le(mut asc, 0u64, 5u64)
+    wire.put_u64_le(mut asc, 8u64, 5u64)
+    wire.put_u64_le(mut asc, 16u64, 7u64)
+    wire.put_u64_le(mut asc, 24u64, 7u64)
+    let a_out: Vec<u64> = rt_sound_watch_dedup_sorted(asc, 4u64)
+    assert a_out.len() == 2u64 && a_out[0u64] == 5u64 && a_out[1u64] == 7u64
+}
+
 priv struct BbcSeen {
     pub slot: u32
     pub ext_id: u64

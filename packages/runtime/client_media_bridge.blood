@@ -1336,35 +1336,40 @@ pub fn rt_sound_watch_clear_remote(mut entries: Vec<RtSoundWatchEntry>) {
 }
 
 priv fn rt_sound_watch_dedup_sorted(raw_le: [u8], count: u64) -> Vec<u64> {
+    if count == 0u64 {
+        return Vec.new<u64>()
+    }
     let out: Vec<u64> = Vec.with_capacity<u64>(count)
+    let sorted: bool = true
+    let prev: u64 = 0u64
     let i: u64 = 0u64
     while i < count {
         let val: u64 = wire.get_u64_le(raw_le, i * 8u64)
-        let lo: u64 = 0u64
-        let hi: u64 = out.len()
-        let dup: bool = false
-        while lo < hi {
-            let mid: u64 = lo + (hi - lo) / 2u64
-            let v: u64 = out[mid]
-            if v == val {
-                dup = true
-                lo = hi
-            } else if v < val {
-                lo = mid + 1u64
-            } else {
-                hi = mid
-            }
+        if i > 0u64 && val < prev {
+            sorted = false
         }
-        if !dup {
-            out.push(val)
-            let j: u64 = out.len() - 1u64
-            while j > lo {
-                out[j] = out[j - 1u64]
-                j -= 1u64
-            }
-            out[lo] = val
-        }
+        prev = val
+        out.push(val)
         i += 1u64
+    }
+    if !sorted {
+        out.sort()
+    }
+    let n: u64 = out.len()
+    let w: u64 = 1u64
+    let r: u64 = 1u64
+    while r < n {
+        let v: u64 = out[r]
+        if v != out[w - 1u64] {
+            if w != r {
+                out[w] = v
+            }
+            w += 1u64
+        }
+        r += 1u64
+    }
+    if w < n {
+        out.truncate(w)
     }
     out
 }
