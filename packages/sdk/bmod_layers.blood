@@ -2646,26 +2646,85 @@ pub layer BmodAssetsLayer(ctx: VtableCallCtx): Assets needs { VtableInvoker } {
             return -1i64
         }
         let max_bytes: u64 = bmod_clamp_items(out.len(), 12u64, 1u64)
-        let req: [u8; 20] = [0u8; 20]
-        wire.put_u64_le(mut req, 0u64, path_hash)
-        wire.put_u64_le(mut req, 8u64, offset)
-        wire.put_u32_le(mut req, 16u64, max_bytes.to_u32())
-        let need: u64 = 12u64 + max_bytes
         if max_bytes <= 256u64 {
             let resp: [u8; 268] = [0u8; 268]
-            bmod_poison_read_i64_hdr(mut resp[0u64..12u64])
-            let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_ASSETS, OP_ASSETS_READ_ASSET_RANGE, req, mut resp[0u64..need]) else {
-                return -1i64
-            }
-            return bmod_decode_read_range_slice(resp[0u64..n], mut out, max_bytes)
+            return bmod_read_asset_range_once(ctx, path_hash, offset, max_bytes, mut resp, mut out)
         }
-        let resp: Vec<u8> = Vec.filled<u8>(need, 0u8)
-        bmod_poison_read_i64_hdr(mut resp.view_of_mut())
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_ASSETS, OP_ASSETS_READ_ASSET_RANGE, req, mut resp.view_of_mut()) else {
+        bmod_call_read_asset_range_large(ctx, path_hash, offset, max_bytes, mut out)
+    }
+}
+
+priv fn bmod_read_asset_range_once(
+    ctx: VtableCallCtx,
+    path_hash: u64,
+    offset: u64,
+    req_max: u64,
+    mut resp: [u8],
+    mut out: [u8],
+) -> i64 needs { VtableInvoker } {
+    let req: [u8; 20] = [0u8; 20]
+    wire.put_u64_le(mut req, 0u64, path_hash)
+    wire.put_u64_le(mut req, 8u64, offset)
+    wire.put_u32_le(mut req, 16u64, req_max.to_u32())
+    let need: u64 = 12u64 + req_max
+    bmod_poison_read_i64_hdr(mut resp[0u64..12u64])
+    let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_ASSETS, OP_ASSETS_READ_ASSET_RANGE, req, mut resp[0u64..need]) else {
+        return -1i64
+    }
+    bmod_decode_read_range_slice(resp[0u64..n], mut out, req_max)
+}
+
+priv fn bmod_call_read_asset_range_stream_16k(
+    ctx: VtableCallCtx,
+    path_hash: u64,
+    offset: u64,
+    start_done: u64,
+    max_bytes: u64,
+    mut out: [u8],
+) -> i64 needs { VtableInvoker } {
+    let chunk_cap: u64 = 16384u64
+    let resp: [u8; 16396] = [0u8; 16396]
+    let done: u64 = start_done
+    while done < max_bytes {
+        if done > std.u64.MAX - offset {
+            break
+        }
+        let rem: u64 = max_bytes - done
+        let take: u64 = if rem < chunk_cap { rem } else { chunk_cap }
+        let got: i64 = bmod_read_asset_range_once(
+            ctx, path_hash, offset + done, take, mut resp, mut out[done..(done + take)],
+        )
+        if got < 0i64 {
             return -1i64
         }
-        bmod_decode_read_range_slice(resp.view_of()[0u64..n], mut out, max_bytes)
+        let g: u64 = got.to_u64()
+        done += g
+        if g < take {
+            break
+        }
     }
+    done.to_i64()
+}
+
+priv fn bmod_call_read_asset_range_large(
+    ctx: VtableCallCtx,
+    path_hash: u64,
+    offset: u64,
+    max_bytes: u64,
+    mut out: [u8],
+) -> i64 needs { VtableInvoker } {
+    // Read the first <= 4 KiB on a small stack buffer so EOF, missing, malformed,
+    // and small tail reads finish in one call without allocating for `out.len()`.
+    let first_cap: u64 = 4096u64
+    let first_max: u64 = if max_bytes < first_cap { max_bytes } else { first_cap }
+    let resp: [u8; 4108] = [0u8; 4108]
+    let got: i64 = bmod_read_asset_range_once(
+        ctx, path_hash, offset, first_max, mut resp, mut out[0u64..first_max],
+    )
+    if got < 0i64 || got.to_u64() < first_max || max_bytes <= first_max {
+        return got
+    }
+    bmod_call_read_asset_range_stream_16k(ctx, path_hash, offset, first_max, max_bytes, mut out)
 }
 
 priv fn bmod_decode_read_range_slice(src: [u8], mut out: [u8], max_bytes: u64) -> i64 {

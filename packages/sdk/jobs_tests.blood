@@ -780,3 +780,121 @@ test "issue_3529_simhost_read_asset_enforces_bmod_payload_cap" {
         assert Assets.read_asset_range(k_big, BMOD_MAX_RESP_BYTES, mut rbuf.view_of_mut()) == 0i64
     }
 }
+
+priv fn rar3652_byte(pos: u64) -> u8 {
+    (((pos ^ (pos >> 8u64) ^ (pos >> 16u64)) * 31u64 + 7u64) & 0xFFu64).to_u8()
+}
+
+priv layer Rar3652MockInvoker(total_len: u64, fail_at_off: u64, fail_mode: u32): VtableInvoker {
+    fn on_error(ctx: VtableCallCtx, _svc: u32, _op: u32, _code: i32) {
+        assert (ctx.granted_caps & abi_vtable.SVC_BIT_ASSETS) == 0u64
+    }
+    fn call(_ctx: VtableCallCtx, svc: u32, op: u32, req: [u8], mut dst: [u8]) -> i32 {
+        assert svc == abi_vtable.SVC_ASSETS && op == OP_ASSETS_READ_ASSET_RANGE
+        assert req.len() == ASSET_RANGE_REQ_WIRE_BYTES
+        let key: u64 = wire.get_u64_le(req, 0u64)
+        let off: u64 = wire.get_u64_le(req, 8u64)
+        let req_max: u64 = wire.get_u32_le(req, 16u64).to_u64()
+        assert dst.len() == 12u64 + req_max
+        if key != 42u64 {
+            wire.put_i64_le(mut dst, 0u64, -1i64)
+            wire.put_u32_le(mut dst, 8u64, 0u32)
+            return 12i32
+        }
+        if fail_mode != 0u32 && off >= fail_at_off {
+            if fail_mode == 1u32 {
+                // Truncated header.
+                return 8i32
+            }
+            if fail_mode == 2u32 {
+                // Malformed: rc != copied.
+                wire.put_i64_le(mut dst, 0u64, 5i64)
+                wire.put_u32_le(mut dst, 8u64, 4u32)
+                return 16i32
+            }
+            // Stale/missing.
+            wire.put_i64_le(mut dst, 0u64, -1i64)
+            wire.put_u32_le(mut dst, 8u64, 0u32)
+            return 12i32
+        }
+        let rem: u64 = if off >= total_len { 0u64 } else { total_len - off }
+        let n: u64 = if rem < req_max { rem } else { req_max }
+        wire.put_i64_le(mut dst, 0u64, n.to_i64())
+        wire.put_u32_le(mut dst, 8u64, n.to_u32())
+        for i in 0u64..n {
+            dst[12u64 + i] = rar3652_byte(off + i)
+        }
+        (12u64 + n).to_i32()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rar3652_call(
+    ctx: VtableCallCtx,
+    total_len: u64,
+    key: u64,
+    off: u64,
+    mut out: [u8],
+    fail_at_off: u64,
+    fail_mode: u32,
+) -> i64 {
+    provide { VtableInvoker = Rar3652MockInvoker(total_len, fail_at_off, fail_mode) } {
+        provide { Assets = BmodAssetsLayer(ctx) } {
+            Assets.read_asset_range(key, off, mut out)
+        }
+    }
+}
+
+test "issue_3652_bmod_read_asset_range_zero_alloc_hits_and_eof" {
+    let total: u64 = 8_388_608u64
+    let dst: Vec<u8> = Vec.filled<u8>(total, 0xEEu8)
+    let dv: [u8] = dst.view_of_mut()
+    let ctx: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0x1000u64, host_ctx: 0u64, mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_BIT_ASSETS,
+    }
+
+    let a0: u64 = std.perf.heap_allocs()
+    let b0: u64 = std.perf.heap_bytes()
+
+    // Empty probe (hit & miss) and u64.MAX EOF.
+    let empty: [u8; 0] = []
+    assert rar3652_call(ctx, total, 42u64, 0u64, mut empty, 0u64, 0u32) == 0i64
+    assert rar3652_call(ctx, total, 7u64, 0u64, mut empty, 0u64, 0u32) == -1i64
+    assert rar3652_call(ctx, total, 42u64, std.u64.MAX, mut dv, 0u64, 0u32) == 0i64
+
+    // Hits and EOF across 256 B .. 8 MiB allocate 0 bytes.
+    let sizes: [u64; 7] = [256u64, 257u64, 4096u64, 4097u64, 25_000u64, 524_288u64, total]
+    for sz in sizes {
+        assert rar3652_call(ctx, total, 42u64, total, mut dv[0u64..sz], 0u64, 0u32) == 0i64
+        assert rar3652_call(ctx, total, 42u64, 0u64, mut dv[0u64..sz], 0u64, 0u32) == sz.to_i64()
+        assert dv[0u64] == rar3652_byte(0u64) && dv[sz - 1u64] == rar3652_byte(sz - 1u64)
+    }
+    assert dv[4095u64] == rar3652_byte(4095u64) && dv[4096u64] == rar3652_byte(4096u64)
+    assert dv[20_479u64] == rar3652_byte(20_479u64) && dv[20_480u64] == rar3652_byte(20_480u64)
+    assert dv[524_287u64] == rar3652_byte(524_287u64) && dv[total - 1u64] == rar3652_byte(total - 1u64)
+
+    // Tail read crossing the 4 KiB and 16 KiB boundaries stops cleanly without touching past EOF.
+    dv[25_000u64] = 0xAAu8
+    assert rar3652_call(ctx, 25_000u64, 42u64, 0u64, mut dv[0u64..65_536u64], 0u64, 0u32) == 25_000i64
+    assert dv[24_999u64] == rar3652_byte(24_999u64) && dv[25_000u64] == 0xAAu8
+
+    // First-chunk failures (missing, truncated, malformed, denied) leave out untouched.
+    dv[0u64] = 0xCCu8
+    dv[4095u64] = 0xDDu8
+    assert rar3652_call(ctx, total, 7u64, 0u64, mut dv[0u64..65_536u64], 0u64, 0u32) == -1i64
+    assert rar3652_call(ctx, total, 42u64, 0u64, mut dv[0u64..65_536u64], 0u64, 1u32) == -1i64
+    assert rar3652_call(ctx, total, 42u64, 0u64, mut dv[0u64..65_536u64], 0u64, 2u32) == -1i64
+    let denied: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0x1000u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: 0u64,
+    }
+    assert rar3652_call(denied, total, 42u64, 0u64, mut dv[0u64..65_536u64], 0u64, 0u32) == -1i64
+    assert dv[0u64] == 0xCCu8 && dv[4095u64] == 0xDDu8
+
+    // Mid-stream failure after the first 4 KiB fails closed with -1 and leaves out[4096..] untouched.
+    dv[4096u64] = 0xBBu8
+    assert rar3652_call(ctx, total, 42u64, 0u64, mut dv[0u64..65_536u64], 4096u64, 3u32) == -1i64
+    assert dv[4096u64] == 0xBBu8
+
+    assert std.perf.heap_allocs() == a0 && std.perf.heap_bytes() == b0
+}
