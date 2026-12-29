@@ -141,8 +141,12 @@ priv enum RtShotRead {
 }
 
 priv fn rt_read_screenshot_file(path: str) -> RtShotRead needs { std.sys.Fs } {
+    rt_read_screenshot_file_bounded(path, RT_MAX_SCREENSHOT_PNG_BYTES)
+}
+
+priv fn rt_read_screenshot_file_bounded(path: str, max_bytes: u64) -> RtShotRead needs { std.sys.Fs } {
     try {
-        let b: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(path, RT_MAX_SCREENSHOT_PNG_BYTES)?
+        let b: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(path, max_bytes)?
         .Data(move b)
     } catch {
         std.sys.IoError { kind, .. } => {
@@ -151,7 +155,7 @@ priv fn rt_read_screenshot_file(path: str) -> RtShotRead needs { std.sys.Fs } {
             } else {
                 let over: Option<u64> = try {
                     let st: std.sys.Stat = std.sys.Fs.stat(path)?
-                    if st.kind == std.sys.FileKind.File && st.len > RT_MAX_SCREENSHOT_PNG_BYTES {
+                    if st.kind == std.sys.FileKind.File && st.len > max_bytes {
                         .Some(st.len)
                     } else {
                         .None
@@ -11621,16 +11625,21 @@ priv fn poll_control_inner(
                 let rw: i32 = core.agent.pending_shots[si].rw
                 let rh: i32 = core.agent.pending_shots[si].rh
                 let st: u8 = core.agent.pending_shots[si].stage
-                let fl: u32 = if core.agent.pending_shots[si].explicit_region { MRHI_SHOT_FLAG_EXPLICIT_REGION } else { 0u32 }
+                let fl: u32 = (if core.agent.pending_shots[si].explicit_region { MRHI_SHOT_FLAG_EXPLICIT_REGION } else { 0u32 })
+                    | (if core.agent.pending_shots[si].raw_rgba8 { MRHI_SHOT_FLAG_RAW_RGBA8 } else { 0u32 })
                 if rt_emit_mrhi_screenshot_flags(s_bh, ps_seq, rx, ry, rw, rh, st, fl) {
                     core.agent.pending_shots[si].dispatched = true
                 }
             }
-            let shot_path: str = path_join(core.game_dir, ".marrow/shot_${ps_seq}.png")
+            let ps_raw: bool = core.agent.pending_shots[si].raw_rgba8
+            let ps_gen: u64 = core.agent.pending_shots[si].raw_session_gen
+            let shot_ext: str = if ps_raw { "raw" } else { "png" }
+            let shot_cap: u64 = if ps_raw { agent.MAX_RAW_FRAME_BYTES } else { RT_MAX_SCREENSHOT_PNG_BYTES }
+            let shot_path: str = path_join(core.game_dir, ".marrow/shot_${ps_seq}.${shot_ext}")
             let err_path: str = path_join(core.game_dir, ".marrow/shot_${ps_seq}.err")
             let meta_path: str = path_join(core.game_dir, ".marrow/shot_${ps_seq}.meta")
             let shot_read: RtShotRead = if core.agent.pending_shots[si].dispatched && core.game_dir.len() > 0u64 {
-                rt_read_screenshot_file(shot_path)
+                rt_read_screenshot_file_bounded(shot_path, shot_cap)
             } else {
                 .Missing
             }
@@ -11642,7 +11651,7 @@ priv fn poll_control_inner(
                         std.text.from_utf8_lossy(eb_f.view_of()).trim()
                     } catch { _ => "" }
                     try { std.sys.Fs.remove(err_path)? } catch { _ => () }
-                    let meta_opt: Option<agent.ScreenshotMeta> = if png.len() > 0u64 {
+                    let meta_opt: Option<agent.ScreenshotMeta> = if !ps_raw && png.len() > 0u64 {
                         try {
                             let mb_f: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(meta_path, 256u64)?
                             agent.parse_screenshot_meta_json(mb_f.view_of(), ps_seq)
@@ -11652,8 +11661,21 @@ priv fn poll_control_inner(
                     }
                     try { std.sys.Fs.remove(meta_path)? } catch { _ => () }
                     if png.len() > 0u64 {
-                        agent.reply_screenshot_png_with_meta(ps_cid, png.view_of(), meta_opt)
+                        if ps_raw {
+                            let dropped: u64 = agent.complete_raw_capture_frame(mut core.agent, ps_gen)
+                            agent.reply_raw_frame_mrf1(ps_cid, png.view_of(), dropped)
+                        } else {
+                            agent.reply_screenshot_png_with_meta(ps_cid, png.view_of(), meta_opt)
+                        }
+                    } else if err_tag == "raw_capture_dropped" {
+                        let dropped: u64 = agent.note_raw_capture_drop(mut core.agent, ps_gen)
+                        let dj: str = "{\"error\":\"raw_capture_backpressure\",\"dropped_frames\":${dropped}}"
+                        let db_s: [u8] = dj
+                        agent.reply_json_bytes(ps_cid, 503u16, db_s)
                     } else if err_tag == "screenshot_resized" {
+                        if ps_raw && ps_gen != 0u64 {
+                            agent.close_raw_capture(mut core.agent, "resized")
+                        }
                         let rj: [u8] = "{\"error\":\"screenshot_resized\",\"message\":\"framebuffer resized; requested region no longer fits, retry\"}"
                         agent.reply_json_bytes(ps_cid, 409u16, rj)
                     } else {
@@ -16364,6 +16386,7 @@ priv fn apply_config_inner(
             let _jw: u32 = job_pool_on_world_change()
             RtC.mrt_tw_drain_and_bump_world()
             let _snaps_wd: u32 = rt_tw_release_snap_buffers()
+            agent.close_raw_capture(mut core.agent, "world_changed")
             if val.len() > 0u64 {
                 agent.reset_bench_frames(mut core.agent)
             }

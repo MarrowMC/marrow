@@ -723,6 +723,96 @@ test "issue_3283_screenshot_source_frame_meta_and_headers" {
     assert hdr.contains("X-Marrow-Stage: world")
 }
 
+test "issue_3210_raw_capture_session_bounds_rate_resize_and_mrf1" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40290u32)
+    srv.host_screenshot_enabled = true
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+    wire.put_i32_le(mut frame.bytes, wire.HF_FB_WIDTH, 960i32)
+    wire.put_i32_le(mut frame.bytes, wire.HF_FB_HEIGHT, 600i32)
+    wire.put_u64_le(mut frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY, 1u64)
+
+    // 1. Auth/origin firewall and closed-before-start.
+    let no_auth: Vec<u8> = make_req_custom_auth("POST", "/capture/raw/start", "127.0.0.1:40290", false, "", "", "{}")
+    let .Some(rna) = dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 0u64, no_auth.view_of()) else { assert false; return }
+    assert split_resp(rna.view_of()).0 == 401u16
+    let bad_orig: Vec<u8> = make_req_custom_auth("GET", "/capture/raw/frame", "127.0.0.1:40290", true, TEST_TOKEN, "Origin: https://evil.test\r\n", "")
+    let .Some(rbo) = dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 2i32, 0u64, bad_orig.view_of()) else { assert false; return }
+    assert split_resp(rbo.view_of()).0 == 403u16
+    let (c_ns, b_ns) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/capture/raw/frame", 1u64, "")
+    assert c_ns == 409u16 && b_ns.contains("\"not_started\"")
+
+    // 2. Start with max_fps=24, max_bytes enough for 1 frame (960*600*4+64 = 2304064), max_frames=2, max_duration_ms=12000.
+    let cfg: str = "{\"stage\":\"final\",\"max_fps\":24,\"max_frames\":2,\"max_duration_ms\":12000,\"max_bytes\":3000000}"
+    let (cs, bs) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/capture/raw/start", 1_000_000_000u64, cfg)
+    assert cs == 200u16 && bs.contains("\"active\":true") && bs.contains("\"width\":960") && bs.contains("\"height\":600")
+
+    // First frame parks.
+    let r1: Vec<u8> = make_req("GET", "/capture/raw/frame", 40290u32, TEST_TOKEN, "", "")
+    assert dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 10i32, 1_000_000_000u64, r1.view_of()) is .None
+    assert outstanding_raw_frame_bytes(srv) == 2_304_064u64
+
+    // Too soon -> 429 rate_limited.
+    let (crl, brl) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/capture/raw/frame", 1_010_000_000u64, "")
+    assert crl == 429u16 && brl.contains("\"rate_limited\"")
+
+    // After interval while stalled reader still holds frame 1 -> 503 backpressure, bounded memory, dropped=1.
+    let (cbp, bbp) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/capture/raw/frame", 1_100_000_000u64, "")
+    assert cbp == 503u16 && bbp.contains("\"raw_capture_backpressure\"") && bbp.contains("\"dropped_frames\":1")
+    assert srv.pending_shots.len() == 1u64 && outstanding_raw_frame_bytes(srv) == 2_304_064u64
+
+    // Complete 2 frames -> frame_limit closes cleanly.
+    srv.pending_shots.clear()
+    assert complete_raw_capture_frame(mut srv, 1u64) == 1u64
+    assert complete_raw_capture_frame(mut srv, 1u64) == 1u64
+    let (cfl, bfl) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/capture/raw/frame", 1_200_000_000u64, "")
+    assert cfl == 409u16 && bfl.contains("\"frame_limit\"")
+
+    // 3. Resize, world change, and disconnect each close cleanly.
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/capture/raw/start", 2_000_000_000u64, "{}").0 == 200u16
+    wire.put_i32_le(mut frame.bytes, wire.HF_FB_WIDTH, 800i32)
+    let (crz, brz) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/capture/raw/frame", 2_100_000_000u64, "")
+    assert crz == 409u16 && brz.contains("\"resized\"")
+
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/capture/raw/start", 3_000_000_000u64, "{}").0 == 200u16
+    wire.put_i32_le(mut frame.bytes, wire.HF_DIMENSION_ID, -1i32)
+    let (cwc, bwc) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/capture/raw/frame", 3_100_000_000u64, "")
+    assert cwc == 409u16 && bwc.contains("\"world_changed\"")
+
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/capture/raw/start", 4_000_000_000u64, "{}").0 == 200u16
+    assert set_client_state_json(mut srv, "")
+    let (cdc, bdc) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/capture/raw/frame", 4_100_000_000u64, "")
+    assert cdc == 409u16 && bdc.contains("\"disconnected\"")
+
+    // 4. MRF1 response builder patches dropped_frames and emits headers.
+    let mrf: [u8; 68] = [0u8; 68]
+    wire.put_u32_le(mut mrf, 0u64, MRF1_MAGIC)
+    wire.put_u16_le(mut mrf, 4u64, MRF1_VERSION)
+    wire.put_u16_le(mut mrf, 6u64, 64u16)
+    mrf[8u64] = MRF1_FMT_RGBA8
+    mrf[9u64] = MRF1_ORIGIN_TOP_LEFT
+    mrf[10u64] = SHOT_STAGE_FINAL
+    wire.put_u32_le(mut mrf, 12u64, 1u32)
+    wire.put_u32_le(mut mrf, 16u64, 1u32)
+    wire.put_u32_le(mut mrf, 20u64, 4u32)
+    wire.put_u64_le(mut mrf, 32u64, 77u64)
+    wire.put_i64_le(mut mrf, 40u64, 555_000i64)
+    wire.put_u64_le(mut mrf, 48u64, 2u64)
+    wire.put_u64_le(mut mrf, 56u64, 4u64)
+    let resp: std.bytes.Bytes = build_raw_frame_response(mrf, 3u64)
+    let (rc, rh, _rb) = split_resp(resp.view_of())
+    assert rc == 200u16 && rh.contains("application/x-marrow-raw-frame") && rh.contains("X-Marrow-Dropped: 5") && rh.contains("X-Marrow-Frame: 77")
+    let .Some((_he, bs_off)) = find_header_end(resp.view_of()) else { assert false; return }
+    assert wire.get_u64_le(resp.view_of(), bs_off + 48u64) == 5u64
+
+    // 5. GET /screenshot?format=bad rejected with 400; format=rgba8 parks with raw_rgba8=true.
+    let .Some(bf) = try_park_host_screenshot(mut srv, frame, 20i32, 5u64, "format=jpeg") else { assert false; return }
+    assert split_resp(bf.view_of()).0 == 400u16
+    assert try_park_host_screenshot(mut srv, frame, 21i32, 5u64, "format=rgba8&stage=world") is .None
+    assert srv.pending_shots[0u64].raw_rgba8 && srv.pending_shots[0u64].stage == SHOT_STAGE_WORLD
+}
+
 test "player trace routes enforce auth, cursor, truncation, consume, and keep /state unchanged (pure)" {
     let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40106u32)
     let frame: wire.HostFrame = make_frame()

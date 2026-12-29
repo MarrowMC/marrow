@@ -66,6 +66,8 @@ test "issue_3276_screenshot_oversized_boundary_and_immediate_reject" {
             rh: 2880i32,
             stage: agent.SHOT_STAGE_FINAL,
             explicit_region: false,
+            raw_rgba8: false,
+            raw_session_gen: 0u64,
             dispatched: true,
             deadline_ns: std.sys.Clock.now() + 60_000_000_000u64,
         })

@@ -340,6 +340,10 @@ pub struct PendingScreenshot {
     pub stage: u8,
     /// `true` when the caller supplied an explicit `region=` crop (must not be silently clamped on resize).
     pub explicit_region: bool,
+    /// `true` when the caller requested an uncompressed `MRF1` top-down RGBA8 frame instead of PNG.
+    pub raw_rgba8: bool,
+    /// Active `/capture/raw/*` session generation (`0` for standalone `GET /screenshot?format=rgba8`).
+    pub raw_session_gen: u64,
     /// `true` once `RES_CAPTURE_SCREENSHOT` has been pushed onto `clientCmd`.
     pub dispatched: bool,
     /// Monotonic timeout deadline in nanoseconds (`std.sys.Clock.now()`).
@@ -667,6 +671,8 @@ pub struct AgentServer {
     priv player_trace: PlayerTraceState
     /// Opt-in bounded frame-indexed client loading and camera transition trace state (`/trace/client*`).
     priv client_trace: ClientTraceState
+    /// Opt-in bounded continuous raw RGBA8 capture session state (`/capture/raw/*`).
+    priv raw_cap: RawCaptureState
     /// `true` when `client_state_json` reports a non-null `player` object.
     priv client_has_player: bool
     /// `true` when `client_state_json` explicitly includes boolean `client_loaded`.
@@ -1781,6 +1787,7 @@ pub fn new_offline(game_dir: str, mc_ver: str, token: str, port: u32) -> AgentSe
         server_state_json: "",
         player_trace: player_trace_new(),
         client_trace: client_trace_new(),
+        raw_cap: raw_capture_new(),
         client_has_player: false,
         has_client_loaded: false,
         client_loaded: false,
@@ -1923,6 +1930,7 @@ priv fn reset_server_stopped(mut srv: AgentServer) needs { std.sys.Fs } {
     srv.pending_driver_players.clear()
     srv.pending_local_msgs.clear()
     srv.pending_section_reads.clear()
+    close_raw_capture(mut srv, "stopped")
     reset_mod_ext_on_stop(mut srv)
     reset_dev_ext_on_stop(mut srv)
     reset_input_sequence(mut srv)
@@ -2390,6 +2398,7 @@ pub fn set_client_state_json(mut srv: AgentServer, json_obj: str) -> bool {
         srv.client_player_pose = .None
         clear_client_readiness(mut srv)
         let _ = cancel_input_sequence(mut srv, "disconnected", false)
+        close_raw_capture(mut srv, "disconnected")
         return true
     }
     if raw.len() > MAX_EXTRA_STATE_BYTES || !json_object_is_complete(raw) {
@@ -4274,6 +4283,7 @@ pub fn validate_request_headers(raw_headers: str, expected_token: str, port: u32
 
 priv fn status_reason(code: u16) -> str {
     if code == 413u16 { return "Payload Too Large" }
+    if code == 429u16 { return "Too Many Requests" }
     if code == 504u16 { return "Gateway Timeout" }
     http.status_reason(code)
 }
@@ -6773,6 +6783,28 @@ priv fn try_park_host_screenshot(
     if rx < 0i32 || ry < 0i32 || rw <= 0i32 || rh <= 0i32 || rx > fb_w - rw || ry > fb_h - rh {
         return .Some(build_json_response(400u16, "{\"error\":\"bad_region\"}"))
     }
+    let fmt_key: [u8] = "format"
+    let raw_rgba8: bool = match find_query_param_bytes(query, fmt_key) {
+        .None => false,
+        .Some(fv) => {
+            if fv.len() == 0u64 || eq_str_bytes("png", fv) {
+                false
+            } else if eq_str_bytes("rgba8", fv) {
+                true
+            } else {
+                return .Some(build_json_response(400u16, "{\"error\":\"bad_format\"}"))
+            }
+        },
+    }
+    if raw_rgba8 {
+        let .Some(need_b) = raw_frame_total_bytes(rw, rh) else {
+            return .Some(build_json_response(413u16, "{\"error\":\"screenshot_too_large\",\"max_bytes\":${MAX_RAW_FRAME_BYTES}}"))
+        }
+        let out_b: u64 = outstanding_raw_frame_bytes(srv)
+        if out_b > MAX_RAW_OUTSTANDING_BYTES || need_b > MAX_RAW_OUTSTANDING_BYTES - out_b {
+            return .Some(build_json_response(503u16, "{\"error\":\"raw_capture_backpressure\"}"))
+        }
+    }
     if !srv.host_screenshot_enabled {
         return .Some(build_json_response(503u16, "{\"error\":\"gpu_unavailable\"}"))
     }
@@ -6784,7 +6816,8 @@ priv fn try_park_host_screenshot(
     let deadline: u64 = std.u64.saturating_add(now_ns, 5_000_000_000u64)
     srv.pending_shots.push(PendingScreenshot {
         client_id: client_id, seq: seq, rx: rx, ry: ry, rw: rw, rh: rh, stage: stage_id,
-        explicit_region: has_reg, dispatched: false, deadline_ns: deadline,
+        explicit_region: has_reg, raw_rgba8: raw_rgba8, raw_session_gen: 0u64,
+        dispatched: false, deadline_ns: deadline,
     })
     .None
 }
@@ -7292,6 +7325,22 @@ priv fn dispatch_http_core(
     if eq_str_bytes("/trace/client/stop", path) {
         if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
         return .Reply(handle_client_trace_stop(mut srv, body))
+    }
+    if eq_str_bytes("/capture/raw/start", path) {
+        if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
+        return .Reply(handle_raw_capture_start(mut srv, frame, body, now_ns))
+    }
+    if eq_str_bytes("/capture/raw/stop", path) {
+        if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
+        return .Reply(handle_raw_capture_stop(mut srv, body))
+    }
+    if eq_str_bytes("/capture/raw/status", path) {
+        if !is_get { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
+        return .Reply(build_json_response(200u16, encode_raw_capture_status_json(srv, false)))
+    }
+    if eq_str_bytes("/capture/raw/frame", path) {
+        if !is_get { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
+        return handle_raw_capture_frame(mut srv, frame, client_id, now_ns)
     }
     if eq_str_bytes("/rendered-sections", path) {
         if !is_get { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }

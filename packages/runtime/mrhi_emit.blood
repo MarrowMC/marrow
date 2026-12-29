@@ -315,6 +315,8 @@ pub fn encode_mrhi_screenshot_rec(mut rec: [u8], seq: u32, rx: i32, ry: i32, rw:
 
 /// Flag bit in the `RES_CAPTURE_SCREENSHOT` stage word marking an explicit caller `region=` crop.
 pub const MRHI_SHOT_FLAG_EXPLICIT_REGION: u32 = 0x100u32
+/// Flag bit in the `RES_CAPTURE_SCREENSHOT` stage word requesting an uncompressed `MRF1` RGBA8 frame.
+pub const MRHI_SHOT_FLAG_RAW_RGBA8: u32 = 0x200u32
 
 /// Pushes a `RES_CAPTURE_SCREENSHOT` request (`28 B`) onto `clientCmd` for host-side `Renderpearl` readback.
 pub fn rt_emit_mrhi_screenshot(bh: u64, seq: u32, rx: i32, ry: i32, rw: i32, rh: i32, stage: u8) -> bool needs { sys.SysC } {

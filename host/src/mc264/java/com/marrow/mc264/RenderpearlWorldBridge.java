@@ -288,6 +288,12 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     public static final int RES_CAPTURE_SCREENSHOT_BYTES = 28;
     /** Flag bit in the {@link #RES_CAPTURE_SCREENSHOT} stage word marking an explicit caller {@code region=} crop. */
     public static final int SHOT_FLAG_EXPLICIT_REGION = 1 << 8;
+    /** Flag bit in the {@link #RES_CAPTURE_SCREENSHOT} stage word requesting an uncompressed {@code MRF1} RGBA8 frame. */
+    public static final int SHOT_FLAG_RAW_RGBA8 = 1 << 9;
+    /** Four-byte little-endian magic {@code "MRF1"} ({@code 0x3146524D}) for raw RGBA8 frame readback. */
+    public static final int MRF1_MAGIC = 0x3146_524D;
+    /** Fixed byte length of the {@code MRF1} binary header. */
+    public static final int MRF1_HEADER_BYTES = 64;
     /** Screenshot stage: final framebuffer after GUI and {@code Gpu.post_pass_final} (matches {@code agent.SHOT_STAGE_FINAL}). */
     public static final int SHOT_STAGE_FINAL = 0;
     /** Screenshot stage: world framebuffer after mod 3D and {@code Gpu.post_pass}, before hand/GUI/{@code Gpu.post_pass_final}. */
@@ -386,9 +392,12 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     private static final ValueLayout.OfLong I64_LE = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
     private static final ValueLayout.OfFloat F32_LE = ValueLayout.JAVA_FLOAT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
 
-    record ScreenshotReq(long seq, int rx, int ry, int rw, int rh, boolean explicitRegion) {
+    record ScreenshotReq(long seq, int rx, int ry, int rw, int rh, boolean explicitRegion, boolean rawRgba8) {
         ScreenshotReq(long seq, int rx, int ry, int rw, int rh) {
-            this(seq, rx, ry, rw, rh, false);
+            this(seq, rx, ry, rw, rh, false, false);
+        }
+        ScreenshotReq(long seq, int rx, int ry, int rw, int rh, boolean explicitRegion) {
+            this(seq, rx, ry, rw, rh, explicitRegion, false);
         }
     }
 
@@ -1568,7 +1577,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             try {
                 java.nio.file.Files.createDirectories(dir);
                 java.nio.file.Files.deleteIfExists(dir.resolve("shot_" + req.seq() + ".meta"));
-                writeShotAtomic(dir, req.seq(), new byte[0]);
+                if (req.rawRgba8()) { writeRawShotAtomic(dir, req.seq(), new byte[0]); } else { writeShotAtomic(dir, req.seq(), new byte[0]); }
             } catch (Throwable ignored) {
                 // Runtime deadline will return screenshot_timeout if the sentinel cannot be written.
             }
@@ -1651,22 +1660,76 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
 
     record ScreenshotEncodeJob(
         long seq, int rw, int rh, byte[] rawScanlines, java.nio.file.Path dir, HostCoreRuntime runtime,
-        boolean hasStamp, long frameIdx, long captureNs, String stageName
+        boolean hasStamp, long frameIdx, long captureNs, String stageName, boolean rawRgba8
     ) {
         ScreenshotEncodeJob(long seq, int rw, int rh, byte[] rawScanlines, java.nio.file.Path dir, HostCoreRuntime runtime) {
-            this(seq, rw, rh, rawScanlines, dir, runtime, false, 0L, 0L, null);
+            this(seq, rw, rh, rawScanlines, dir, runtime, false, 0L, 0L, null, false);
+        }
+        ScreenshotEncodeJob(
+            long seq, int rw, int rh, byte[] rawScanlines, java.nio.file.Path dir, HostCoreRuntime runtime,
+            boolean hasStamp, long frameIdx, long captureNs, String stageName
+        ) {
+            this(seq, rw, rh, rawScanlines, dir, runtime, hasStamp, frameIdx, captureNs, stageName, false);
         }
     }
 
-    private static void writeShotFailSentinel(java.nio.file.Path dir, long seq) {
+    private static void writeRawShotAtomic(java.nio.file.Path dir, long seq, byte[] bytes) throws java.io.IOException {
+        writeFileAtomic(dir.resolve("shot_" + seq + ".raw.tmp"), dir.resolve("shot_" + seq + ".raw"), bytes);
+    }
+
+    private static void writeShotFailSentinel(java.nio.file.Path dir, long seq, boolean rawRgba8, String errTag) {
         if (dir == null) return;
         try {
             java.nio.file.Files.createDirectories(dir);
             java.nio.file.Files.deleteIfExists(dir.resolve("shot_" + seq + ".meta"));
-            writeShotAtomic(dir, seq, new byte[0]);
+            if (errTag != null) {
+                java.nio.file.Files.writeString(
+                    dir.resolve("shot_" + seq + ".err"), errTag, java.nio.charset.StandardCharsets.UTF_8);
+            }
+            if (rawRgba8) {
+                writeRawShotAtomic(dir, seq, new byte[0]);
+            } else {
+                writeShotAtomic(dir, seq, new byte[0]);
+            }
         } catch (Throwable ignored) {
             // Runtime deadline will return screenshot_timeout if the sentinel cannot be written.
         }
+    }
+
+    /** Encodes a 64-byte {@code MRF1} header plus top-down opaque RGBA8 pixels (zero compression). */
+    static byte[] encodeMrf1Rgba8BottomUp(
+        ByteBuffer src, int srcW, int srcH, int rx, int ry, int rw, int rh,
+        int stage, long frameIdx, long captureNs, long droppedFrames
+    ) {
+        int rowStride = rw * 4;
+        int payloadBytes = rowStride * rh;
+        byte[] out = new byte[MRF1_HEADER_BYTES + payloadBytes];
+        ByteBuffer hdr = ByteBuffer.wrap(out, 0, MRF1_HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN);
+        hdr.putInt(0, MRF1_MAGIC);
+        hdr.putShort(4, (short) 1);
+        hdr.putShort(6, (short) MRF1_HEADER_BYTES);
+        hdr.put(8, (byte) 1); // RGBA8_UNORM
+        hdr.put(9, (byte) 0); // top-left origin
+        hdr.put(10, (byte) (stage & 0xFF));
+        hdr.put(11, (byte) 0);
+        hdr.putInt(12, rw);
+        hdr.putInt(16, rh);
+        hdr.putInt(20, rowStride);
+        hdr.putLong(32, frameIdx);
+        hdr.putLong(40, captureNs);
+        hdr.putLong(48, droppedFrames);
+        hdr.putLong(56, payloadBytes);
+        int srcStride = srcW * 4;
+        for (int y = 0; y < rh; y++) {
+            int srcY = srcH - 1 - (ry + y);
+            int dstOff = MRF1_HEADER_BYTES + y * rowStride;
+            int srcOff = srcY * srcStride + rx * 4;
+            src.get(srcOff, out, dstOff, rowStride);
+            for (int x = 3; x < rowStride; x += 4) {
+                out[dstOff + x] = (byte) 0xFF;
+            }
+        }
+        return out;
     }
 
     /**
@@ -1711,7 +1774,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                             dir.resolve("shot_" + req.seq() + ".err"),
                             "screenshot_resized",
                             java.nio.charset.StandardCharsets.UTF_8);
-                        writeShotAtomic(dir, req.seq(), new byte[0]);
+                        if (req.rawRgba8()) { writeRawShotAtomic(dir, req.seq(), new byte[0]); } else { writeShotAtomic(dir, req.seq(), new byte[0]); }
                     } catch (Throwable ignored) {
                         // Runtime deadline will return screenshot_timeout if the sentinel cannot be written.
                     }
@@ -1722,8 +1785,14 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             int ry = Math.max(0, Math.min(h - 1, req.ry()));
             int rw = Math.max(1, Math.min(w - rx, req.rw()));
             int rh = Math.max(1, Math.min(h - ry, req.rh()));
-            byte[] raw = copyPngScanlinesBottomUp(src, w, h, rx, ry, rw, rh);
-            jobs.add(new ScreenshotEncodeJob(req.seq(), rw, rh, raw, dir, runtime, hasStamp, frameIdx, captureNs, stageName));
+            if (req.rawRgba8()) {
+                int stCode = "world".equals(stageName) ? SHOT_STAGE_WORLD : ("ui".equals(stageName) ? SHOT_STAGE_UI : SHOT_STAGE_FINAL);
+                byte[] mrf1 = encodeMrf1Rgba8BottomUp(src, w, h, rx, ry, rw, rh, stCode, frameIdx, captureNs, 0L);
+                jobs.add(new ScreenshotEncodeJob(req.seq(), rw, rh, mrf1, dir, runtime, hasStamp, frameIdx, captureNs, stageName, true));
+            } else {
+                byte[] raw = copyPngScanlinesBottomUp(src, w, h, rx, ry, rw, rh);
+                jobs.add(new ScreenshotEncodeJob(req.seq(), rw, rh, raw, dir, runtime, hasStamp, frameIdx, captureNs, stageName, false));
+            }
         }
         return jobs;
     }
@@ -1735,7 +1804,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         boolean accepted = false;
         boolean closed;
         synchronized (shotEncodeLock) {
-            while (!shotEncoderClosed
+            while (!job.rawRgba8() && !shotEncoderClosed
                 && (shotEncodeQueue.size() >= MAX_PENDING_SHOT_ENCODES
                     || (!shotEncodeQueue.isEmpty()
                         && shotEncodeQueuedBytes + job.rawScanlines().length > MAX_PENDING_SHOT_BYTES))) {
@@ -1776,7 +1845,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                 job.runtime().diagnostics().warn(
                     "MRHI_SHOT_FAIL", "Renderpearl screenshot encode queue full for seq=" + job.seq());
             }
-            writeShotFailSentinel(job.dir(), job.seq());
+            writeShotFailSentinel(job.dir(), job.seq(), job.rawRgba8(), job.rawRgba8() ? "raw_capture_dropped" : null);
         }
         return accepted;
     }
@@ -1803,20 +1872,24 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                 shotEncodeLock.notifyAll();
             }
             try {
-                byte[] png = encodePngRgba8FromScanlines(job.rawScanlines(), job.rw(), job.rh());
                 java.nio.file.Files.createDirectories(job.dir());
-                if (job.hasStamp() && job.stageName() != null) {
-                    writeShotMetaAtomic(job.dir(), job.seq(), job.frameIdx(), job.captureNs(), job.stageName());
+                if (job.rawRgba8()) {
+                    writeRawShotAtomic(job.dir(), job.seq(), job.rawScanlines());
                 } else {
-                    java.nio.file.Files.deleteIfExists(job.dir().resolve("shot_" + job.seq() + ".meta"));
+                    byte[] png = encodePngRgba8FromScanlines(job.rawScanlines(), job.rw(), job.rh());
+                    if (job.hasStamp() && job.stageName() != null) {
+                        writeShotMetaAtomic(job.dir(), job.seq(), job.frameIdx(), job.captureNs(), job.stageName());
+                    } else {
+                        java.nio.file.Files.deleteIfExists(job.dir().resolve("shot_" + job.seq() + ".meta"));
+                    }
+                    writeShotAtomic(job.dir(), job.seq(), png);
                 }
-                writeShotAtomic(job.dir(), job.seq(), png);
             } catch (Throwable t) {
                 if (job.runtime() != null) {
                     job.runtime().diagnostics().warn(
                         "MRHI_SHOT_FAIL", "Renderpearl screenshot encode failed: " + t.getMessage());
                 }
-                writeShotFailSentinel(job.dir(), job.seq());
+                writeShotFailSentinel(job.dir(), job.seq(), job.rawRgba8(), null);
             } finally {
                 synchronized (shotEncodeLock) {
                     shotEncodeActive = false;
@@ -2177,10 +2250,11 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                 long seq = Integer.toUnsignedLong(bb0.getInt(4));
                 int stageWord = rlen >= RES_CAPTURE_SCREENSHOT_BYTES ? bb0.getInt(24) : SHOT_STAGE_FINAL;
                 boolean explicitRegion = (stageWord & SHOT_FLAG_EXPLICIT_REGION) != 0;
-                int stage = (stageWord & ~(0xFF | SHOT_FLAG_EXPLICIT_REGION)) != 0 ? -1 : (stageWord & 0xFF);
+                boolean rawRgba8 = (stageWord & SHOT_FLAG_RAW_RGBA8) != 0;
+                int stage = (stageWord & ~(0xFF | SHOT_FLAG_EXPLICIT_REGION | SHOT_FLAG_RAW_RGBA8)) != 0 ? -1 : (stageWord & 0xFF);
                 ConcurrentLinkedQueue<ScreenshotReq> q = screenshotQueue(stage);
                 if (q != null) {
-                    q.add(new ScreenshotReq(seq, bb0.getInt(8), bb0.getInt(12), bb0.getInt(16), bb0.getInt(20), explicitRegion));
+                    q.add(new ScreenshotReq(seq, bb0.getInt(8), bb0.getInt(12), bb0.getInt(16), bb0.getInt(20), explicitRegion, rawRgba8));
                 }
                 markArenaConsumed(record);
                 return;

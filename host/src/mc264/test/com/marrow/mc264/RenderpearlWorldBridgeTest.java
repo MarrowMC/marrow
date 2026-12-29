@@ -5930,6 +5930,26 @@ public final class RenderpearlWorldBridgeTest {
                 true, 501L, 140000000L, "final") == 1, "i3283: wrote next frame shot");
             String m11 = java.nio.file.Files.readString(dir.resolve("shot_11.meta"));
             check(m11.contains("\"frame\":501") && !m11.contains("\"frame\":500"), "i3283: distinct frame id");
+            // Issue #3210: MRF1 raw RGBA8 header and top-down pixel orientation match PNG scanlines.
+            ByteBuffer src2x2 = ByteBuffer.wrap(new byte[] {
+                1, 2, 3, 10,   4, 5, 6, 20,   // bottom row (srcY=0)
+                7, 8, 9, 30,   11, 12, 13, 40 // top row (srcY=1)
+            });
+            byte[] mrf = RenderpearlWorldBridge.encodeMrf1Rgba8BottomUp(
+                src2x2, 2, 2, 0, 0, 2, 2, RenderpearlWorldBridge.SHOT_STAGE_WORLD, 777L, 888999L, 3L);
+            byte[] pngScan = RenderpearlWorldBridge.copyPngScanlinesBottomUp(src2x2, 2, 2, 0, 0, 2, 2);
+            RenderpearlWorldBridge.encodePngRgba8FromScanlines(pngScan, 2, 2);
+            ByteBuffer mh = ByteBuffer.wrap(mrf).order(ByteOrder.LITTLE_ENDIAN);
+            check(mrf.length == 64 + 16 && mh.getInt(0) == RenderpearlWorldBridge.MRF1_MAGIC
+                && mh.getShort(4) == 1 && mh.getShort(6) == 64
+                && mh.get(8) == 1 && mh.get(9) == 0 && mh.get(10) == RenderpearlWorldBridge.SHOT_STAGE_WORLD
+                && mh.getInt(12) == 2 && mh.getInt(16) == 2 && mh.getInt(20) == 8
+                && mh.getLong(32) == 777L && mh.getLong(40) == 888999L && mh.getLong(48) == 3L && mh.getLong(56) == 16L,
+                "i3210: MRF1 header fields");
+            // Compare row 0 and row 1 against PNG scanlines (skipping PNG's 1-byte filter prefix per row).
+            check(java.util.Arrays.equals(mrf, 64, 72, pngScan, 1, 9)
+                && java.util.Arrays.equals(mrf, 72, 80, pngScan, 10, 18),
+                "i3210: MRF1 top-down RGBA8 matches PNG scanline orientation and opaque alpha");
             check(java.nio.file.Files.exists(dir.resolve("shot_7.png"))
                 && java.nio.file.Files.size(dir.resolve("shot_7.png")) == 0L,
                 "i2056: fail writes 0-byte sentinel");

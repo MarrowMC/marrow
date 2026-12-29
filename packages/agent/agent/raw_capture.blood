@@ -1,0 +1,424 @@
+namespace agent
+
+/// Four-byte little-endian magic `"MRF1"` (`0x3146524D`) for raw RGBA8 frame responses.
+pub const MRF1_MAGIC: u32 = 0x3146_524Du32
+/// `MRF1` binary header version.
+pub const MRF1_VERSION: u16 = 1u16
+/// Fixed `MRF1` binary header size in bytes.
+pub const MRF1_HEADER_BYTES: u64 = 64u64
+/// `MRF1` pixel format code for opaque `RGBA8_UNORM` (4 bytes/pixel, alpha forced to `0xFF`).
+pub const MRF1_FMT_RGBA8: u8 = 1u8
+/// `MRF1` pixel origin code for top-left (row 0 is the top of the frame, matching PNG).
+pub const MRF1_ORIGIN_TOP_LEFT: u8 = 0u8
+/// Maximum pixel payload bytes for a single raw `MRF1` frame (32 MiB; covers up to 3840x2160 RGBA8).
+pub const MAX_RAW_FRAME_PIXEL_BYTES: u64 = 33_554_432u64
+/// Maximum total bytes (`MRF1` header + pixels) for a single raw frame.
+pub const MAX_RAW_FRAME_BYTES: u64 = MRF1_HEADER_BYTES + MAX_RAW_FRAME_PIXEL_BYTES
+/// Hard upper bound on total outstanding queued raw-frame bytes across parked requests (64 MiB).
+pub const MAX_RAW_OUTSTANDING_BYTES: u64 = 67_108_864u64
+/// Default `max_bytes` for `POST /capture/raw/start` (32 MiB).
+pub const DEFAULT_RAW_OUTSTANDING_BYTES: u64 = 33_554_432u64
+/// Maximum `max_fps` accepted by `POST /capture/raw/start`.
+pub const MAX_RAW_CAPTURE_FPS: u32 = 120u32
+/// Maximum `max_frames` accepted by `POST /capture/raw/start` (`0` = unlimited).
+pub const MAX_RAW_CAPTURE_FRAMES: u64 = 100_000u64
+/// Maximum `max_duration_ms` accepted by `POST /capture/raw/start` (`0` = unlimited).
+pub const MAX_RAW_CAPTURE_DURATION_MS: u64 = 600_000u64
+
+/// Opt-in bounded continuous raw RGBA8 capture session state (`/capture/raw/*`).
+pub struct RawCaptureState {
+    priv active: bool
+    priv gen: u64
+    priv stage: u8
+    priv width: i32
+    priv height: i32
+    priv dim: i32
+    priv started_in_world: bool
+    priv started_ns: u64
+    priv has_last_req: bool
+    priv last_req_ns: u64
+    priv max_fps: u32
+    priv max_frames: u64
+    priv max_duration_ms: u64
+    priv max_bytes: u64
+    priv delivered_frames: u64
+    priv dropped_frames: u64
+    priv close_reason: str
+}
+
+/// Returns an inactive `RawCaptureState`.
+pub fn raw_capture_new() -> RawCaptureState {
+    RawCaptureState {
+        active: false,
+        gen: 0u64,
+        stage: SHOT_STAGE_FINAL,
+        width: 0i32,
+        height: 0i32,
+        dim: 0i32,
+        started_in_world: false,
+        started_ns: 0u64,
+        has_last_req: false,
+        last_req_ns: 0u64,
+        max_fps: 30u32,
+        max_frames: 0u64,
+        max_duration_ms: 0u64,
+        max_bytes: DEFAULT_RAW_OUTSTANDING_BYTES,
+        delivered_frames: 0u64,
+        dropped_frames: 0u64,
+        close_reason: "not_started",
+    }
+}
+
+/// Closes an active raw capture session cleanly with `reason` (no-op when already inactive).
+pub fn close_raw_capture(mut srv: AgentServer, reason: str) {
+    if srv.raw_cap.active {
+        srv.raw_cap.active = false
+        srv.raw_cap.close_reason = reason.clone()
+    }
+}
+
+/// Returns the total bounded `MRF1` bytes currently reserved by parked raw-frame requests.
+@budget(max_heap_allocs: 0)
+pub fn outstanding_raw_frame_bytes(srv: AgentServer) -> u64 {
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < srv.pending_shots.len() {
+        if srv.pending_shots[i].raw_rgba8 {
+            let w: u64 = if srv.pending_shots[i].rw > 0i32 { srv.pending_shots[i].rw.to_u64() } else { 0u64 }
+            let h: u64 = if srv.pending_shots[i].rh > 0i32 { srv.pending_shots[i].rh.to_u64() } else { 0u64 }
+            let px: u64 = std.u64.saturating_mul(std.u64.saturating_mul(w, h), 4u64)
+            total = std.u64.saturating_add(total, std.u64.saturating_add(MRF1_HEADER_BYTES, px))
+        }
+        i += 1u64
+    }
+    total
+}
+
+/// Records a completed raw frame for `session_gen` (if matching) and returns cumulative `dropped_frames`.
+@budget(max_heap_allocs: 0)
+pub fn complete_raw_capture_frame(mut srv: AgentServer, session_gen: u64) -> u64 {
+    if session_gen != 0u64 && session_gen == srv.raw_cap.gen {
+        srv.raw_cap.delivered_frames += 1u64
+        if srv.raw_cap.active && srv.raw_cap.max_frames > 0u64 && srv.raw_cap.delivered_frames >= srv.raw_cap.max_frames {
+            srv.raw_cap.active = false
+            srv.raw_cap.close_reason = "frame_limit"
+        }
+        return srv.raw_cap.dropped_frames
+    }
+    0u64
+}
+
+/// Increments and returns `dropped_frames` when a raw frame is shed for `session_gen`.
+@budget(max_heap_allocs: 0)
+pub fn note_raw_capture_drop(mut srv: AgentServer, session_gen: u64) -> u64 {
+    if session_gen != 0u64 && session_gen == srv.raw_cap.gen {
+        srv.raw_cap.dropped_frames += 1u64
+        return srv.raw_cap.dropped_frames
+    }
+    1u64
+}
+
+/// Computes `MRF1_HEADER_BYTES + w * h * 4`, returning `.None` if it exceeds `MAX_RAW_FRAME_BYTES`.
+@budget(max_heap_allocs: 0)
+priv fn raw_frame_total_bytes(w: i32, h: i32) -> Option<u64> {
+    if w <= 0i32 || h <= 0i32 {
+        return .None
+    }
+    let wu: u64 = w.to_u64()
+    let hu: u64 = h.to_u64()
+    if wu > MAX_RAW_FRAME_PIXEL_BYTES / 4u64 {
+        return .None
+    }
+    let row: u64 = wu * 4u64
+    if hu > MAX_RAW_FRAME_PIXEL_BYTES / row {
+        return .None
+    }
+    .Some(MRF1_HEADER_BYTES + row * hu)
+}
+
+/// Builds a `200 OK application/x-marrow-raw-frame` HTTP/1.1 response for a valid `MRF1` buffer,
+/// adding `extra_dropped` into the header's `dropped_frames` field (offset 48) and mirroring
+/// metadata in `X-Marrow-*` headers. Returns `503` JSON if `mrf1` is malformed.
+pub fn build_raw_frame_response(mrf1: [u8], extra_dropped: u64) -> std.bytes.Bytes {
+    if mrf1.len() < MRF1_HEADER_BYTES
+        || wire.get_u32_le(mrf1, 0u64) != MRF1_MAGIC
+        || wire.get_u16_le(mrf1, 4u64) != MRF1_VERSION
+        || wire.get_u16_le(mrf1, 6u64).to_u64() != MRF1_HEADER_BYTES
+    {
+        return build_json_response(503u16, "{\"error\":\"bad_raw_frame\"}")
+    }
+    let stage: u8 = mrf1[10u64]
+    let w: u32 = wire.get_u32_le(mrf1, 12u64)
+    let h: u32 = wire.get_u32_le(mrf1, 16u64)
+    let stride: u32 = wire.get_u32_le(mrf1, 20u64)
+    let frame_id: u64 = wire.get_u64_le(mrf1, 32u64)
+    let capture_ns: i64 = wire.get_i64_le(mrf1, 40u64)
+    let host_dropped: u64 = wire.get_u64_le(mrf1, 48u64)
+    let payload_bytes: u64 = wire.get_u64_le(mrf1, 56u64)
+    if mrf1.len() - MRF1_HEADER_BYTES != payload_bytes {
+        return build_json_response(503u16, "{\"error\":\"bad_raw_frame\"}")
+    }
+    let dropped: u64 = std.u64.saturating_add(host_dropped, extra_dropped)
+    let hdr_copy: [u8; 64] = [0u8; 64]
+    let hi: u64 = 0u64
+    while hi < 64u64 {
+        hdr_copy[hi] = mrf1[hi]
+        hi += 1u64
+    }
+    wire.put_u64_le(mut hdr_copy, 48u64, dropped)
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(448u64 + mrf1.len())
+    out.push_str("HTTP/1.1 200 OK\r\nContent-Type: application/x-marrow-raw-frame\r\nContent-Length: ")
+    push_dec_u64(mut out, mrf1.len())
+    out.push_str("\r\nX-Marrow-Format: mrf1-rgba8\r\nX-Marrow-Origin: top-left\r\nX-Marrow-Width: ")
+    push_dec_u64(mut out, w.to_u64())
+    out.push_str("\r\nX-Marrow-Height: ")
+    push_dec_u64(mut out, h.to_u64())
+    out.push_str("\r\nX-Marrow-Stride: ")
+    push_dec_u64(mut out, stride.to_u64())
+    out.push_str("\r\nX-Marrow-Frame: ")
+    push_dec_u64(mut out, frame_id)
+    out.push_str("\r\nX-Marrow-Capture-Ns: ")
+    push_dec_i64(mut out, capture_ns)
+    out.push_str("\r\nX-Marrow-Clock: ")
+    out.push_str(SHOT_CLOCK_JVM_NANO_TIME)
+    out.push_str("\r\nX-Marrow-Stage: ")
+    out.push_str(shot_stage_name(stage))
+    out.push_str("\r\nX-Marrow-Dropped: ")
+    push_dec_u64(mut out, dropped)
+    out.push_str("\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+    out.push_bytes(hdr_copy)
+    if payload_bytes > 0u64 {
+        out.push_bytes(mrf1[MRF1_HEADER_BYTES..mrf1.len()])
+    }
+    out
+}
+
+/// Sends a `200 OK application/x-marrow-raw-frame` response to a parked IPC client.
+pub fn reply_raw_frame_mrf1(client_id: i32, mrf1: [u8], extra_dropped: u64) needs { sys.SysC } {
+    let resp: std.bytes.Bytes = build_raw_frame_response(mrf1, extra_dropped)
+    let _sent: i32 = sys.SysC.msys_ipc_send_resp(client_id, resp.view_of())
+}
+
+priv fn encode_raw_capture_status_json(srv: AgentServer, include_ok: bool) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(288u64)
+    out.push_byte('{')
+    if include_ok {
+        out.push_str("\"ok\":true,")
+    }
+    out.push_str("\"active\":")
+    out.push_str(if srv.raw_cap.active { "true" } else { "false" })
+    out.push_str(",\"gen\":")
+    push_dec_u64(mut out, srv.raw_cap.gen)
+    out.push_str(",\"format\":\"mrf1-rgba8\",\"origin\":\"top-left\",\"stage\":\"")
+    out.push_str(shot_stage_name(srv.raw_cap.stage))
+    out.push_str("\",\"width\":")
+    push_dec_i64(mut out, srv.raw_cap.width.to_i64())
+    out.push_str(",\"height\":")
+    push_dec_i64(mut out, srv.raw_cap.height.to_i64())
+    out.push_str(",\"max_fps\":")
+    push_dec_u64(mut out, srv.raw_cap.max_fps.to_u64())
+    out.push_str(",\"max_frames\":")
+    push_dec_u64(mut out, srv.raw_cap.max_frames)
+    out.push_str(",\"max_duration_ms\":")
+    push_dec_u64(mut out, srv.raw_cap.max_duration_ms)
+    out.push_str(",\"max_bytes\":")
+    push_dec_u64(mut out, srv.raw_cap.max_bytes)
+    out.push_str(",\"outstanding_bytes\":")
+    push_dec_u64(mut out, outstanding_raw_frame_bytes(srv))
+    out.push_str(",\"delivered_frames\":")
+    push_dec_u64(mut out, srv.raw_cap.delivered_frames)
+    out.push_str(",\"dropped_frames\":")
+    push_dec_u64(mut out, srv.raw_cap.dropped_frames)
+    out.push_str(",\"close_reason\":")
+    if srv.raw_cap.active {
+        out.push_str("null")
+    } else {
+        push_json_str(mut out, srv.raw_cap.close_reason, 64u64)
+    }
+    out.push_byte('}')
+    finish_utf8(out)
+}
+
+priv fn raw_capture_closed_resp(srv: AgentServer) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(160u64)
+    out.push_str("{\"error\":\"capture_closed\",\"reason\":")
+    push_json_str(mut out, srv.raw_cap.close_reason, 64u64)
+    out.push_str(",\"gen\":")
+    push_dec_u64(mut out, srv.raw_cap.gen)
+    out.push_str(",\"delivered_frames\":")
+    push_dec_u64(mut out, srv.raw_cap.delivered_frames)
+    out.push_str(",\"dropped_frames\":")
+    push_dec_u64(mut out, srv.raw_cap.dropped_frames)
+    out.push_byte('}')
+    build_json_response(409u16, finish_utf8(out))
+}
+
+priv fn handle_raw_capture_start(mut srv: AgentServer, frame: wire.HostFrame, body: [u8], now_ns: u64) -> std.bytes.Bytes {
+    let stage: u8 = SHOT_STAGE_FINAL
+    let max_fps: u32 = 30u32
+    let max_frames: u64 = 0u64
+    let max_duration_ms: u64 = 0u64
+    let max_bytes: u64 = DEFAULT_RAW_OUTSTANDING_BYTES
+    if !body_is_blank(body) {
+        if !json_object_is_complete(body) {
+            return build_json_response(400u16, "{\"error\":\"bad_capture\"}")
+        }
+        let c: std.json.Cursor = std.json.Cursor.new(body)
+        let ok: bool = try {
+            if c.opt_field("stage")? is .Some(sc) {
+                let ss: str = sc.as_str()?
+                if ss == "final" { stage = SHOT_STAGE_FINAL }
+                else if ss == "world" { stage = SHOT_STAGE_WORLD }
+                else if ss == "ui" { stage = SHOT_STAGE_UI }
+                else { return build_json_response(400u16, "{\"error\":\"bad_stage\"}") }
+            }
+            if c.opt_field("max_fps")? is .Some(fc) {
+                let fv: u64 = fc.as_u64()?
+                if fv == 0u64 || fv > MAX_RAW_CAPTURE_FPS.to_u64() {
+                    return build_json_response(400u16, "{\"error\":\"bad_capture\",\"field\":\"max_fps\"}")
+                }
+                max_fps = fv.to_u32()
+            }
+            if c.opt_field("max_frames")? is .Some(mc) {
+                let mv: u64 = mc.as_u64()?
+                if mv > MAX_RAW_CAPTURE_FRAMES {
+                    return build_json_response(400u16, "{\"error\":\"bad_capture\",\"field\":\"max_frames\"}")
+                }
+                max_frames = mv
+            }
+            if c.opt_field("max_duration_ms")? is .Some(dc) {
+                let dv: u64 = dc.as_u64()?
+                if dv > MAX_RAW_CAPTURE_DURATION_MS {
+                    return build_json_response(400u16, "{\"error\":\"bad_capture\",\"field\":\"max_duration_ms\"}")
+                }
+                max_duration_ms = dv
+            }
+            if c.opt_field("max_bytes")? is .Some(bc) {
+                let bv: u64 = bc.as_u64()?
+                if bv < 4096u64 || bv > MAX_RAW_OUTSTANDING_BYTES {
+                    return build_json_response(400u16, "{\"error\":\"bad_capture\",\"field\":\"max_bytes\"}")
+                }
+                max_bytes = bv
+            }
+            true
+        } catch {
+            std.json.Bad { .. } => false,
+        }
+        if !ok {
+            return build_json_response(400u16, "{\"error\":\"bad_capture\"}")
+        }
+    }
+    let fb_w: i32 = wire.get_i32_le(frame.bytes, wire.HF_FB_WIDTH)
+    let fb_h: i32 = wire.get_i32_le(frame.bytes, wire.HF_FB_HEIGHT)
+    if fb_w <= 0i32 || fb_h <= 0i32 || !srv.host_screenshot_enabled {
+        return build_json_response(503u16, "{\"error\":\"gpu_unavailable\"}")
+    }
+    let .Some(need_b) = raw_frame_total_bytes(fb_w, fb_h) else {
+        return build_json_response(413u16, "{\"error\":\"screenshot_too_large\",\"max_bytes\":${MAX_RAW_FRAME_BYTES}}")
+    }
+    if need_b > max_bytes {
+        return build_json_response(413u16, "{\"error\":\"screenshot_too_large\",\"bytes\":${need_b},\"max_bytes\":${max_bytes}}")
+    }
+    srv.raw_cap.gen += 1u64
+    srv.raw_cap.active = true
+    srv.raw_cap.stage = stage
+    srv.raw_cap.width = fb_w
+    srv.raw_cap.height = fb_h
+    srv.raw_cap.dim = wire.get_i32_le(frame.bytes, wire.HF_DIMENSION_ID)
+    srv.raw_cap.started_in_world = effective_in_world(srv, frame)
+    srv.raw_cap.started_ns = now_ns
+    srv.raw_cap.has_last_req = false
+    srv.raw_cap.last_req_ns = 0u64
+    srv.raw_cap.max_fps = max_fps
+    srv.raw_cap.max_frames = max_frames
+    srv.raw_cap.max_duration_ms = max_duration_ms
+    srv.raw_cap.max_bytes = max_bytes
+    srv.raw_cap.delivered_frames = 0u64
+    srv.raw_cap.dropped_frames = 0u64
+    srv.raw_cap.close_reason = ""
+    build_json_response(200u16, encode_raw_capture_status_json(srv, true))
+}
+
+priv fn handle_raw_capture_stop(mut srv: AgentServer, body: [u8]) -> std.bytes.Bytes {
+    if !body_is_blank(body) && !json_object_is_complete(body) {
+        return build_json_response(400u16, "{\"error\":\"bad_capture\"}")
+    }
+    close_raw_capture(mut srv, "stopped")
+    build_json_response(200u16, encode_raw_capture_status_json(srv, true))
+}
+
+priv fn handle_raw_capture_frame(
+    mut srv: AgentServer,
+    frame: wire.HostFrame,
+    client_id: i32,
+    now_ns: u64,
+) -> DispatchOutcome {
+    if !srv.raw_cap.active {
+        return .Reply(raw_capture_closed_resp(srv))
+    }
+    if srv.raw_cap.started_in_world && !effective_in_world(srv, frame) {
+        close_raw_capture(mut srv, "disconnected")
+        return .Reply(raw_capture_closed_resp(srv))
+    }
+    let cur_dim: i32 = wire.get_i32_le(frame.bytes, wire.HF_DIMENSION_ID)
+    if srv.raw_cap.started_in_world && cur_dim != srv.raw_cap.dim {
+        close_raw_capture(mut srv, "world_changed")
+        return .Reply(raw_capture_closed_resp(srv))
+    }
+    let fb_w: i32 = wire.get_i32_le(frame.bytes, wire.HF_FB_WIDTH)
+    let fb_h: i32 = wire.get_i32_le(frame.bytes, wire.HF_FB_HEIGHT)
+    if fb_w != srv.raw_cap.width || fb_h != srv.raw_cap.height {
+        close_raw_capture(mut srv, "resized")
+        return .Reply(raw_capture_closed_resp(srv))
+    }
+    if srv.raw_cap.max_duration_ms > 0u64 && now_ns >= srv.raw_cap.started_ns {
+        let dur_ns: u64 = std.u64.saturating_mul(srv.raw_cap.max_duration_ms, 1_000_000u64)
+        if now_ns - srv.raw_cap.started_ns >= dur_ns {
+            close_raw_capture(mut srv, "duration_limit")
+            return .Reply(raw_capture_closed_resp(srv))
+        }
+    }
+    if srv.raw_cap.max_frames > 0u64 && srv.raw_cap.delivered_frames >= srv.raw_cap.max_frames {
+        close_raw_capture(mut srv, "frame_limit")
+        return .Reply(raw_capture_closed_resp(srv))
+    }
+    let min_interval_ns: u64 = 1_000_000_000u64 / srv.raw_cap.max_fps.to_u64()
+    if srv.raw_cap.has_last_req && now_ns >= srv.raw_cap.last_req_ns && now_ns - srv.raw_cap.last_req_ns < min_interval_ns {
+        let rem_ns: u64 = min_interval_ns - (now_ns - srv.raw_cap.last_req_ns)
+        let rem_ms: u64 = (rem_ns + 999_999u64) / 1_000_000u64
+        return .Reply(build_json_response(429u16, "{\"error\":\"rate_limited\",\"retry_after_ms\":${rem_ms},\"dropped_frames\":${srv.raw_cap.dropped_frames}}"))
+    }
+    let .Some(need_b) = raw_frame_total_bytes(fb_w, fb_h) else {
+        close_raw_capture(mut srv, "resized")
+        return .Reply(raw_capture_closed_resp(srv))
+    }
+    let out_b: u64 = outstanding_raw_frame_bytes(srv)
+    if srv.pending_shots.len() >= 4u64 || out_b > srv.raw_cap.max_bytes || need_b > srv.raw_cap.max_bytes - out_b {
+        srv.raw_cap.dropped_frames += 1u64
+        return .Reply(build_json_response(503u16, "{\"error\":\"raw_capture_backpressure\",\"dropped_frames\":${srv.raw_cap.dropped_frames}}"))
+    }
+    if !srv.host_screenshot_enabled {
+        return .Reply(build_json_response(503u16, "{\"error\":\"gpu_unavailable\"}"))
+    }
+    srv.raw_cap.has_last_req = true
+    srv.raw_cap.last_req_ns = now_ns
+    let seq: u32 = if srv.next_shot_seq == 0u32 { 1u32 } else { srv.next_shot_seq }
+    srv.next_shot_seq = if seq == 0xFFFF_FFFFu32 { 1u32 } else { seq + 1u32 }
+    let deadline: u64 = std.u64.saturating_add(now_ns, 5_000_000_000u64)
+    srv.pending_shots.push(PendingScreenshot {
+        client_id: client_id,
+        seq: seq,
+        rx: 0i32,
+        ry: 0i32,
+        rw: fb_w,
+        rh: fb_h,
+        stage: srv.raw_cap.stage,
+        explicit_region: true,
+        raw_rgba8: true,
+        raw_session_gen: srv.raw_cap.gen,
+        dispatched: false,
+        deadline_ns: deadline,
+    })
+    .Parked
+}
