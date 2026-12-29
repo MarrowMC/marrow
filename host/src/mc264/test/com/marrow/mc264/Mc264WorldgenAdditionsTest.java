@@ -2290,6 +2290,37 @@ public final class Mc264WorldgenAdditionsTest {
                         (net.minecraft.world.level.chunk.Palette<String>) d0[0],
                         (net.minecraft.util.BitStorage) d0[1], 4096, blockBits),
                     "pack 0-bit");
+                // #3795: zero-bit inline single-entry list supports full mutable List contract and unpack.
+                {
+                    var pA = WorldgenAccelRuntime.tryPackSnapshot(
+                        (net.minecraft.world.level.chunk.Palette<String>) d0[0],
+                        (net.minecraft.util.BitStorage) d0[1], 4096, blockBits);
+                    var pB = WorldgenAccelRuntime.tryPackSnapshot(
+                        (net.minecraft.world.level.chunk.Palette<String>) d0[0],
+                        (net.minecraft.util.BitStorage) d0[1], 4096, blockBits);
+                    check(pA != null && pB != null, "i3795: packed non-null");
+                    var unpacked = net.minecraft.world.level.chunk.PalettedContainer.unpack(blockStrat, pA).getOrThrow();
+                    check(unpacked.get(0, 0, 0) == vals.get(0) && unpacked.get(15, 15, 15) == vals.get(0),
+                        "i3795: unpack round-trip");
+                    List<String> la = pA.paletteEntries();
+                    List<String> lb = pB.paletteEntries();
+                    check(la != lb && la instanceof java.util.RandomAccess, "i3795: distinct RandomAccess");
+                    check(la.equals(List.of(vals.get(0))) && la.hashCode() == List.of(vals.get(0)).hashCode(),
+                        "i3795: equals/hashCode");
+                    boolean oob = false;
+                    try { la.add(2, vals.get(1)); } catch (IndexOutOfBoundsException expected) { oob = true; }
+                    check(oob && la.size() == 1, "i3795: add OOB throws without corrupting size");
+                    check(la.set(0, null) == vals.get(0) && la.set(0, vals.get(1)) == null, "i3795: set incl null");
+                    la.add(0, vals.get(0));
+                    la.add(vals.get(2));
+                    check(la.remove(1) == vals.get(1) && la.equals(List.of(vals.get(0), vals.get(2))),
+                        "i3795: add/remove expand");
+                    la.clear();
+                    check(la.isEmpty() && lb.size() == 1 && lb.get(0) == vals.get(0),
+                        "i3795: clear isolated from sibling pack");
+                    lb.clear();
+                    check(lb.isEmpty(), "i3795: direct clear on unexpanded list");
+                }
 
                 // 2. 4-bit identity (including all 16 entries for early-exit).
                 var pcId = new net.minecraft.world.level.chunk.PalettedContainer<>(vals.get(0), blockStrat);

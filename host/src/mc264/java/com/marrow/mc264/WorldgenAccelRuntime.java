@@ -7,10 +7,13 @@ import com.marrow.hostcore.Mc264WorldgenAccelHooks.RTreeLeafBridge;
 import com.marrow.hostcore.Mc264WorldgenAccelHooks.RTreeNodeBridge;
 import com.marrow.hostcore.Mc264WorldgenAccelHooks.RTreeSubTreeBridge;
 import it.unimi.dsi.fastutil.objects.ObjectArraySet;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.IdentityHashMap;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.RandomAccess;
 import java.util.Set;
 import java.util.function.IntUnaryOperator;
 import java.util.function.Predicate;
@@ -61,6 +64,85 @@ public final class WorldgenAccelRuntime {
     private static final int LINEAR_PALETTE_LIMIT = 16;
     private static final int SLICE_SIZE = 6;
     private static final int SLICE_CELLS = SLICE_SIZE * SLICE_SIZE;
+    /**
+     * Mutable single-element {@link java.util.List} storing its initial entry inline to avoid a
+     * separate 1-element {@code Object[]} on zero-bit palette packs; expands on structural edits.
+     */
+    private static final class SingleEntryList<T> extends AbstractList<T> implements RandomAccess {
+        private T single;
+        private ArrayList<T> overflow;
+
+        SingleEntryList(T value) {
+            this.single = value;
+        }
+
+        private ArrayList<T> expand() {
+            ArrayList<T> list = this.overflow;
+            if (list == null) {
+                list = new ArrayList<>(2);
+                list.add(this.single);
+                this.single = null;
+                this.overflow = list;
+            }
+            return list;
+        }
+
+        @Override
+        public int size() {
+            return overflow != null ? overflow.size() : 1;
+        }
+
+        @Override
+        public T get(int index) {
+            if (overflow != null) {
+                return overflow.get(index);
+            }
+            Objects.checkIndex(index, 1);
+            return single;
+        }
+
+        @Override
+        public T set(int index, T element) {
+            if (overflow != null) {
+                return overflow.set(index, element);
+            }
+            Objects.checkIndex(index, 1);
+            T prev = single;
+            single = element;
+            return prev;
+        }
+
+        @Override
+        public void add(int index, T element) {
+            if (overflow == null) {
+                Objects.checkIndex(index, 2);
+            }
+            expand().add(index, element);
+            modCount++;
+        }
+
+        @Override
+        public T remove(int index) {
+            if (overflow == null) {
+                Objects.checkIndex(index, 1);
+            }
+            T removed = expand().remove(index);
+            modCount++;
+            return removed;
+        }
+
+        @Override
+        public void clear() {
+            if (overflow == null) {
+                single = null;
+                overflow = new ArrayList<>(0);
+            } else {
+                overflow.clear();
+            }
+            modCount++;
+        }
+    }
+
     /** Primitive-only scratch buffer for {@link #tryPack}; retains zero object references. */
     private static final ThreadLocal<int[]> PACK_REMAP_SCRATCH =
         ThreadLocal.withInitial(() -> new int[MAX_COMPACT_PALETTE]);
@@ -860,12 +942,10 @@ public final class WorldgenAccelRuntime {
             if (v0 == null || bitsInStorageFn.applyAsInt(1) != 0) {
                 return recordPackFallback();
             }
-            ArrayList<T> entries = new ArrayList<>(1);
-            entries.add(v0);
             if (WorldgenAccelState.STATS) {
                 WorldgenAccelState.packZeroBitHits.increment();
             }
-            return new PalettedContainerRO.PackedData<>(entries, Optional.empty(), 0);
+            return new PalettedContainerRO.PackedData<>(new SingleEntryList<>(v0), Optional.empty(), 0);
         }
 
         if (storage.getClass() != SimpleBitStorage.class) {
