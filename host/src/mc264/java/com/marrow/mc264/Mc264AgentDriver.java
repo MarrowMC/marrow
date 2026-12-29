@@ -9,6 +9,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.Window;
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.ToLongFunction;
 import net.minecraft.client.KeyboardHandler;
@@ -24,6 +25,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonInfo;
+import net.minecraft.client.multiplayer.ClientChunkCache;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
@@ -32,7 +34,10 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -878,6 +883,49 @@ final class Mc264AgentDriver {
         }
         sb.append('}');
         runtime.publishClientStateJson(sb.toString());
+        if (!hasSp && mc.level != null && mc.player != null) {
+            runtime.publishJavaBlockEntities(
+                HostCoreRuntime.JAVA_BE_SCOPE_CLIENT_LOADED,
+                countClientLoadedBlockEntities(mc)
+            );
+        }
+    }
+
+    private static final int MAX_CLIENT_BE_SCAN_RADIUS = 32;
+
+    /**
+     * Counts live Java {@code BlockEntity} instances across loaded {@link ChunkStatus#FULL} client
+     * chunks within the effective render distance (clamped to {@code 2..32}) around the local player.
+     * Used only on remote multiplayer clients when no integrated server is present.
+     */
+    private static long countClientLoadedBlockEntities(Minecraft mc) {
+        if (mc == null || mc.level == null || mc.player == null) {
+            return 0L;
+        }
+        ClientChunkCache cache = mc.level.getChunkSource();
+        if (cache == null) {
+            return 0L;
+        }
+        int rawRd = mc.options != null ? mc.options.getEffectiveRenderDistance() : 12;
+        int rd = Math.min(Math.max(rawRd, 2), MAX_CLIENT_BE_SCAN_RADIUS);
+        ChunkPos center = mc.player.chunkPosition();
+        int cx0 = center.x();
+        int cz0 = center.z();
+        long total = 0L;
+        for (int dz = -rd; dz <= rd; dz++) {
+            for (int dx = -rd; dx <= rd; dx++) {
+                LevelChunk chunk = cache.getChunk(cx0 + dx, cz0 + dz, ChunkStatus.FULL, false);
+                if (chunk == null || chunk.isEmpty()) {
+                    continue;
+                }
+                Map<?, ?> bes = chunk.getBlockEntities();
+                int n = bes != null ? bes.size() : 0;
+                if (n > 0) {
+                    total = total > Long.MAX_VALUE - n ? Long.MAX_VALUE : total + n;
+                }
+            }
+        }
+        return total;
     }
 
     private static final int MAX_SCREEN_WIDGETS = 64;

@@ -2339,6 +2339,12 @@ public final class HostCoreRuntime {
     public static final String CFG_AGENT_DRIVER_PLAYER_RESULT = "agent.driver_player_result";
     /** Config key publishing the bounded opt-in player trace snapshot JSON for {@code GET /trace/player}. */
     public static final String CFG_AGENT_PLAYER_TRACE_JSON = "agent.player_trace_json";
+    /** Config key publishing the live Java {@code BlockEntity} count and scope for {@code GET /bench}. */
+    public static final String CFG_AGENT_JAVA_BLOCK_ENTITIES = "agent.java_block_entities";
+    /** Scope tag for {@link #publishJavaBlockEntities}: server ticking chunks across all loaded dimensions. */
+    public static final String JAVA_BE_SCOPE_SERVER_TICKING = "server_ticking_chunks";
+    /** Scope tag for {@link #publishJavaBlockEntities}: loaded client chunks within effective render distance. */
+    public static final String JAVA_BE_SCOPE_CLIENT_LOADED = "client_loaded_chunks";
     private static final class QueuedAgentCmdResult {
         final String json;
         int attempts;
@@ -2354,6 +2360,7 @@ public final class HostCoreRuntime {
     private volatile String lastPublishedWorldProbeJson;
     private volatile String lastPublishedClientStateJson;
     private volatile String lastPublishedServerStateJson;
+    private volatile String lastPublishedJavaBlockEntities;
     private volatile String lastPublishedPlayerTraceJson;
     private volatile DigStateSample lastPublishedDigState;
     private final byte[] digTargetScratch = new byte[AGENT_DIG_TARGET_BYTES];
@@ -8054,6 +8061,7 @@ public final class HostCoreRuntime {
                 lastPublishedClientStateJson = null;
             }
         }
+        lastPublishedJavaBlockEntities = null;
         worldEventGate.reset();
         lastBlockBreakSuppressVanillaDrops.set(false);
         resetPlayerDestroyScopesOnTick();
@@ -8203,6 +8211,7 @@ public final class HostCoreRuntime {
                     sendConfig(0L, "world_dir", dir.toString());
                 }
                 lastPublishedClientStateJson = null;
+                lastPublishedJavaBlockEntities = null;
             }
         }
         int out = 0;
@@ -8372,6 +8381,7 @@ public final class HostCoreRuntime {
         lastPublishedWorldProbeJson = null;
         lastPublishedClientStateJson = null;
         lastPublishedServerStateJson = null;
+        lastPublishedJavaBlockEntities = null;
         lastPublishedPlayerTraceJson = null;
         lastPublishedDigState = null;
         lastBlockBreakSuppressVanillaDrops.set(false);
@@ -8500,6 +8510,7 @@ public final class HostCoreRuntime {
         this.lastPublishedWorldProbeJson = null;
         this.lastPublishedClientStateJson = null;
         this.lastPublishedServerStateJson = null;
+        this.lastPublishedJavaBlockEntities = null;
         this.lastPublishedPlayerTraceJson = null;
         this.lastPublishedDigState = null;
         this.blockEntityLutListener = null;
@@ -15669,6 +15680,33 @@ public final class HostCoreRuntime {
         }
         if (setConfig(CFG_AGENT_SERVER_STATE_JSON, safe) == 0) {
             lastPublishedServerStateJson = safe;
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Publishes the live Java {@code BlockEntity} count and scope for {@code GET /bench} via
+     * {@value #CFG_AGENT_JAVA_BLOCK_ENTITIES}, gated on {@link #isAgentEnabled()} and deduplicated.
+     * Pass an empty/null {@code scope} or a negative {@code count} to clear back to unavailable.
+     */
+    public boolean publishJavaBlockEntities(String scope, long count) {
+        if (!agentEnabled || !backend.isBound()) {
+            return false;
+        }
+        final String val;
+        if (scope == null || scope.isEmpty() || count < 0L) {
+            val = "";
+        } else if (JAVA_BE_SCOPE_SERVER_TICKING.equals(scope) || JAVA_BE_SCOPE_CLIENT_LOADED.equals(scope)) {
+            val = scope + ":" + count;
+        } else {
+            return false;
+        }
+        if (val.equals(lastPublishedJavaBlockEntities)) {
+            return true;
+        }
+        if (setConfig(CFG_AGENT_JAVA_BLOCK_ENTITIES, val) == 0) {
+            lastPublishedJavaBlockEntities = val;
             return true;
         }
         return false;

@@ -590,3 +590,45 @@ test "issue_2348_bench_draw_calls_counts_world_batches_and_latches_on_frame_end"
         rt_shutdown()
     }
 }
+
+test "issue_2350_agent_java_block_entities_cfg_is_host_only_and_resets_on_world_load" {
+    provide {
+        sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv,
+    } {
+        let dir: str = test_temp_subdir("agent_poll_jbe_2350")
+        assert try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+        let fa: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(fa)
+        let flags: u32 = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_AGENT | wire.HOST_FLAG_SPLASH_DONE
+        test_init_offheap_frame(fa, 0u64, 0u64, 0u64, wire.MC_26_4_1, flags)
+        rt_shutdown()
+        assert test_set_cfg(flags.to_u64(), "game_dir", dir) == 0i32
+        assert rt_init(fa, 0u64) == 0i32
+
+        assert rt_is_host_only_cfg_key(CFG_AGENT_JAVA_BLOCK_ENTITIES)
+        assert !rt_cfg_would_change(CFG_AGENT_JAVA_BLOCK_ENTITIES, "server_ticking_chunks:3")
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        let port: u32 = c0.agent.port
+        let tok: str = c0.agent.token.clone()
+        rt_slot_put<RuntimeCore>(ch, move c0)
+
+        let b0: str = ap_get_bench_body("/bench", tok, port)
+        assert b0.contains("\"java_block_entities\":0,\"java_block_entities_scope\":\"unavailable\"")
+
+        assert test_set_cfg(0u64, CFG_AGENT_JAVA_BLOCK_ENTITIES, "server_ticking_chunks:1") == 0i32
+        let b1: str = ap_get_bench_body("/bench", tok, port)
+        assert b1.contains("\"java_block_entities\":1,\"java_block_entities_scope\":\"server_ticking_chunks\"")
+
+        assert test_set_cfg(0u64, CFG_AGENT_JAVA_BLOCK_ENTITIES, "bad") == -2i32
+        assert ap_read_bench_u64(ap_get_bench_body("/bench", tok, port), "java_block_entities") == 1u64
+
+        // HOOK_WORLD_LOAD clears stale counts back to unavailable.
+        let _ = rt_dispatch(fa, wire.HOOK_WORLD_LOAD)
+        let b2: str = ap_get_bench_body("/bench", tok, port)
+        assert b2.contains("\"java_block_entities\":0,\"java_block_entities_scope\":\"unavailable\"")
+
+        rt_shutdown()
+    }
+}

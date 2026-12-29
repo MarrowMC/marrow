@@ -32,6 +32,13 @@ pub const MAX_POLLS_PER_FRAME: u32 = 16u32
 /// Maximum number of consecutive frame-delta samples retained for `GET /bench` (`frame_ns`).
 pub const MAX_BENCH_FRAMES: u64 = 4096u64
 
+/// `GET /bench` `java_block_entities_scope`: no live host measurement has been published yet.
+pub const JAVA_BE_SCOPE_UNAVAILABLE: u8 = 0u8
+/// `GET /bench` `java_block_entities_scope`: live `BlockEntity` instances in server ticking chunks across all loaded dimensions.
+pub const JAVA_BE_SCOPE_SERVER_TICKING: u8 = 1u8
+/// `GET /bench` `java_block_entities_scope`: live `BlockEntity` instances in loaded client chunks within effective render distance.
+pub const JAVA_BE_SCOPE_CLIENT_LOADED: u8 = 2u8
+
 /// Upper bound on a single recorded `HF_DT_SEC` sample in nanoseconds (60 seconds).
 priv const MAX_BENCH_FRAME_NS: f64 = 60_000_000_000.0f64
 
@@ -618,6 +625,10 @@ pub struct AgentServer {
     pub splash_done: bool
     /// Most recent completed frame's submitted `MRHI` draw-call count reported on `GET /bench` (`0` when unset).
     pub draw_calls: u32
+    /// Most recent host-measured live Java `BlockEntity` count reported on `GET /bench` (`0` when unavailable).
+    pub java_block_entities: u64
+    /// Scope tag (`JAVA_BE_SCOPE_*`) identifying how `java_block_entities` was measured.
+    pub java_block_entities_scope: u8
     /// Count of dropped command-ring entries reported by `dispatch_http_pure` and `POST /wait`.
     pub dropped_commands: u64
     /// Bounded circular ring buffer of custom structured events pushed via `push_event`.
@@ -1694,6 +1705,8 @@ pub fn new_offline(game_dir: str, mc_ver: str, token: str, port: u32) -> AgentSe
         pending_configs: Vec.new<ConfigUpdate>(),
         splash_done: false,
         draw_calls: 0u32,
+        java_block_entities: 0u64,
+        java_block_entities_scope: JAVA_BE_SCOPE_UNAVAILABLE,
         dropped_commands: 0u64,
         custom_events: Vec.new<AgentEvent>(),
         has_ring_counters: false,
@@ -1840,6 +1853,8 @@ priv fn reset_server_stopped(mut srv: AgentServer) needs { std.sys.Fs } {
     srv.bench_frame_head = 0u64
     srv.bench_last_frame_idx = 0u64
     srv.bench_has_last_frame = false
+    srv.java_block_entities = 0u64
+    srv.java_block_entities_scope = JAVA_BE_SCOPE_UNAVAILABLE
     reset_frame_spikes(mut srv)
     bot.cancel_all(mut srv.bot_ctrl)
     video.RecordSession.request_stop(mut srv.rec)
@@ -1934,6 +1949,45 @@ pub fn record_raw_frame_spike_ns(mut srv: AgentServer, dt_ns: u64) {
     if dt_us > srv.spike_max_frame_us {
         srv.spike_max_frame_us = dt_us
     }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn java_be_scope_name(scope: u8) -> str {
+    if scope == JAVA_BE_SCOPE_SERVER_TICKING {
+        "server_ticking_chunks"
+    } else if scope == JAVA_BE_SCOPE_CLIENT_LOADED {
+        "client_loaded_chunks"
+    } else {
+        "unavailable"
+    }
+}
+
+/// Parses and stores a host-published `agent.java_block_entities` value (`""` to clear,
+/// `"server_ticking_chunks:<u64>"`, or `"client_loaded_chunks:<u64>"`). Returns `false`
+/// without mutating `srv` on malformed input or `u64` overflow.
+@budget(max_heap_allocs: 0)
+pub fn set_java_block_entities(mut srv: AgentServer, raw: str) -> bool {
+    let b: [u8] = raw
+    if b.len() == 0u64 {
+        srv.java_block_entities = 0u64
+        srv.java_block_entities_scope = JAVA_BE_SCOPE_UNAVAILABLE
+        return true
+    }
+    let srv_pfx: str = "server_ticking_chunks:"
+    let cli_pfx: str = "client_loaded_chunks:"
+    let (scope, off): (u8, u64) = if raw.starts_with(srv_pfx) {
+        (JAVA_BE_SCOPE_SERVER_TICKING, srv_pfx.len())
+    } else if raw.starts_with(cli_pfx) {
+        (JAVA_BE_SCOPE_CLIENT_LOADED, cli_pfx.len())
+    } else {
+        return false
+    }
+    let .Some(count) = parse_u64_ascii(b[off..b.len()]) else {
+        return false
+    }
+    srv.java_block_entities = count
+    srv.java_block_entities_scope = scope
+    true
 }
 
 /// Increments the draw-call counter reported on `GET /bench` by `n`, saturating at `u32.MAX`.
@@ -5257,7 +5311,7 @@ priv fn encode_bench_json(
     }
     let emit_start: u64 = hi - emit_count
 
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(480u64 + capped_base * 80u64 + emit_count * 12u64)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(544u64 + capped_base * 80u64 + emit_count * 12u64)
     out.push_str("{\"boot_us\":")
     push_dec_u64(mut out, srv.boot_us)
     out.push_str(",\"clot_mmap_us\":")
@@ -5300,7 +5354,11 @@ priv fn encode_bench_json(
     push_dec_u64(mut out, server_stats.p50_us.to_u64())
     out.push_str(",\"server_p95_us\":")
     push_dec_u64(mut out, server_stats.p95_us.to_u64())
-    out.push_str(",\"java_block_entities\":0,\"draw_calls\":")
+    out.push_str(",\"java_block_entities\":")
+    push_dec_u64(mut out, srv.java_block_entities)
+    out.push_str(",\"java_block_entities_scope\":\"")
+    out.push_str(java_be_scope_name(srv.java_block_entities_scope))
+    out.push_str("\",\"draw_calls\":")
     push_dec_u64(mut out, srv.draw_calls.to_u64())
     out.push_str(",\"mods\":[")
     let emitted: u64 = 0u64

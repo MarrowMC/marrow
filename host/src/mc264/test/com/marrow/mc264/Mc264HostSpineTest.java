@@ -324,6 +324,18 @@ public final class Mc264HostSpineTest {
 
                 // Player readiness JSON helper.
                 sb.setLength(0);
+                // #2350: unique-chunk BlockEntity accumulation deduplicates overlapping chunk iterators and saturates.
+                it.unimi.dsi.fastutil.longs.LongOpenHashSet seenBe = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+                long beTotal = 0L;
+                beTotal = Mc264ServerState.accumulateChunkBlockEntities(beTotal, seenBe, 10L, 1);
+                beTotal = Mc264ServerState.accumulateChunkBlockEntities(beTotal, seenBe, 10L, 1);
+                beTotal = Mc264ServerState.accumulateChunkBlockEntities(beTotal, seenBe, 20L, 3);
+                beTotal = Mc264ServerState.accumulateChunkBlockEntities(beTotal, seenBe, 30L, 0);
+                beTotal = Mc264ServerState.accumulateChunkBlockEntities(beTotal, seenBe, 40L, -2);
+                check(beTotal == 4L, "i2350: deduped chunk BE total == 4, got " + beTotal);
+                long beSat = Mc264ServerState.accumulateChunkBlockEntities(Long.MAX_VALUE - 1L, seenBe, 50L, 5);
+                check(beSat == Long.MAX_VALUE, "i2350: saturates at Long.MAX_VALUE");
+                check(Mc264ServerState.countLoadedBlockEntities(null) == 0L, "i2350: null server returns 0");
                 Mc264ServerState.appendPlayerReadinessFields(sb, true, false);
                 check(",\"client_loaded\":true,\"teleport_pending\":false".equals(sb.toString()),
                     "i843: player readiness json");

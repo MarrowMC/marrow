@@ -28,6 +28,7 @@ priv const CFG_AGENT_CMD_RESULT: str = "agent.cmd_result"
 priv const CFG_AGENT_DRIVER_PLAYER_RESULT: str = "agent.driver_player_result"
 priv const CFG_AGENT_PLAYER_TRACE_JSON: str = "agent.player_trace_json"
 priv const CFG_AGENT_DIG_STATE: str = "agent.dig_state"
+priv const CFG_AGENT_JAVA_BLOCK_ENTITIES: str = "agent.java_block_entities"
 priv const CFG_GL_HOST_SHADOW_ADDR: str = "gl.host_shadow_addr"
 priv const CFG_MRHI_ARENA_REGION: str = "mrhi.arena_region"
 priv const CFG_UI_CLIPBOARD: str = "ui.clipboard"
@@ -7357,6 +7358,7 @@ priv fn rt_cfg_would_change(key: str, val: str) -> bool needs { RtC } {
         || key == CFG_AGENT_HOST_SYNTH_INPUT
         || key == CFG_AGENT_WORLD_PROBE_JSON
         || key == CFG_AGENT_DIG_STATE
+        || key == CFG_AGENT_JAVA_BLOCK_ENTITIES
         || key == CFG_LOG_LEVEL
         || key == CFG_CHUNK_MIRROR_MAX_SECTIONS
         || key == CFG_BLOODSTREAM_GPU_STATS
@@ -13763,6 +13765,8 @@ priv fn rt_dispatch_world_load_core(
     agent.reset_frame_spikes(mut core.agent)
     core.frame_draw_calls = 0u32
     core.agent.draw_calls = 0u32
+    core.agent.java_block_entities = 0u64
+    core.agent.java_block_entities_scope = agent.JAVA_BE_SCOPE_UNAVAILABLE
     if bh != 0u64 {
         let b_wl_dc_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_wl_dc_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_wl_dc_bx)
@@ -16458,6 +16462,8 @@ priv fn apply_config_inner(
         return if agent.complete_driver_player_result(mut core.agent, val) { 0i32 } else { -2i32 }
     } else if key == CFG_AGENT_PLAYER_TRACE_JSON {
         return if agent.set_player_trace_json(mut core.agent, val) { 0i32 } else { -2i32 }
+    } else if key == CFG_AGENT_JAVA_BLOCK_ENTITIES {
+        return if agent.set_java_block_entities(mut core.agent, val) { 0i32 } else { -2i32 }
     } else if key == "fog.rgba" {
         let .Some(rgba) = parse_hex_rgba(val) else {
             return -2i32

@@ -11227,6 +11227,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.runtime.inputNormalizer().setKeyModsMask(0);
             if (ad.runtime.isInitialized() && !ad.runtime.isShutdown()) {
                 ad.runtime.publishClientStateJson("");
+                if (ad.server == null || ad.serverStopped) {
+                    ad.runtime.publishJavaBlockEntities("", -1L);
+                }
             }
         }
         ad.clearOwnControlledVehicle(true);
@@ -13943,6 +13946,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.hasSentActionState = false;
             if (ad.runtime.isAgentEnabled() && ad.runtime.isInitialized() && !ad.runtime.isShutdown()) {
                 ad.runtime.publishClientStateJson("");
+                if (newLevel == null && (ad.server == null || ad.serverStopped)) {
+                    ad.runtime.publishJavaBlockEntities("", -1L);
+                }
             }
             ad.syncClientSessionState(mc, newLevel != null);
             if (newLevel == null) {
@@ -16004,6 +16010,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264PlayerTrace.reset();
             if (ad.runtime.isAgentEnabled() && ad.runtime.isInitialized()) {
                 ad.runtime.publishServerStateJson("");
+                ad.runtime.publishJavaBlockEntities("", -1L);
                 ad.runtime.publishPlayerTraceJson("");
             }
             ad.publishedContainers.flushAll();

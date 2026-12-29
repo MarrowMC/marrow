@@ -7023,6 +7023,8 @@ public final class HostCoreRuntimeTest {
             int offCfg = offBackend.setConfigCalls.get();
             check(!offRt.publishClientStateJson("{\"ready\":true}"), "agent-off skips client state publish");
             check(!offRt.publishServerStateJson("{\"tick\":1}"), "agent-off skips server state publish");
+            check(!offRt.publishJavaBlockEntities(HostCoreRuntime.JAVA_BE_SCOPE_SERVER_TICKING, 3L),
+                "agent-off skips java_block_entities publish");
             check(offRt.pollAgentDigTarget() == null, "agent-off dig target poll returns null");
             checkEq(0, offBackend.agentDigTargetQueries.get(), "agent-off issues zero dig target queries");
             check(!offRt.publishAgentDigState(1L, 0, 0, 64, 2, 10), "agent-off skips dig state publish");
@@ -7097,6 +7099,30 @@ public final class HostCoreRuntimeTest {
             int afterSrvStopClient = onBackend.setConfigCalls.get();
             check(onRt.publishClientStateJson(cSnap), "client state republishes after onServerStop");
             checkEq(afterSrvStopClient + 1, onBackend.setConfigCalls.get(), "onServerStop clears client state dedup cache");
+
+            // 4b2. publishJavaBlockEntities validates scope, deduplicates, clears, and resets on stop (#2350).
+            check(!onRt.publishJavaBlockEntities("bogus", 1L), "i2350: unknown scope rejected");
+            check(onRt.publishJavaBlockEntities(HostCoreRuntime.JAVA_BE_SCOPE_SERVER_TICKING, 4L),
+                "i2350: server scope publish succeeds");
+            checkEq("server_ticking_chunks:4",
+                onBackend.configs.get(HostCoreRuntime.CFG_AGENT_JAVA_BLOCK_ENTITIES), "i2350: server value stored");
+            int beCalls = onBackend.setConfigCalls.get();
+            check(onRt.publishJavaBlockEntities(HostCoreRuntime.JAVA_BE_SCOPE_SERVER_TICKING, 4L),
+                "i2350: duplicate publish returns true");
+            checkEq(beCalls, onBackend.setConfigCalls.get(), "i2350: duplicate skips setConfig");
+            check(onRt.publishJavaBlockEntities(HostCoreRuntime.JAVA_BE_SCOPE_CLIENT_LOADED, 0L),
+                "i2350: client scope zero publish succeeds");
+            checkEq("client_loaded_chunks:0",
+                onBackend.configs.get(HostCoreRuntime.CFG_AGENT_JAVA_BLOCK_ENTITIES), "i2350: client value stored");
+            check(onRt.publishJavaBlockEntities("", -1L), "i2350: clear publish succeeds");
+            checkEq("", onBackend.configs.get(HostCoreRuntime.CFG_AGENT_JAVA_BLOCK_ENTITIES), "i2350: cleared");
+            check(onRt.publishJavaBlockEntities(HostCoreRuntime.JAVA_BE_SCOPE_SERVER_TICKING, 9L),
+                "i2350: republish 9 succeeds");
+            onRt.onServerStop();
+            int beAfterStop = onBackend.setConfigCalls.get();
+            check(onRt.publishJavaBlockEntities(HostCoreRuntime.JAVA_BE_SCOPE_SERVER_TICKING, 9L),
+                "i2350: republishes after onServerStop");
+            checkEq(beAfterStop + 1, onBackend.setConfigCalls.get(), "i2350: onServerStop clears dedup cache");
 
             // 4c. QUERY_AGENT_DIG_TARGET (34) and CFG_AGENT_DIG_STATE ("agent.dig_state") (#632).
             checkEq(34L, HostCoreRuntime.QUERY_AGENT_DIG_TARGET, "QUERY_AGENT_DIG_TARGET opcode");

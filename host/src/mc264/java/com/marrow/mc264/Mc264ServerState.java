@@ -8,6 +8,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import java.util.function.Consumer;
 import java.util.function.ToLongFunction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
@@ -16,6 +18,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
@@ -30,6 +33,7 @@ import net.minecraft.world.item.component.BundleContents;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.ItemEnchantments;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.AABB;
 
@@ -75,6 +79,8 @@ final class Mc264ServerState {
      * {@link ServerGamePacketListenerImpl} fields across threads.
      */
     private static volatile int primaryReadiness;
+    private static final Object BE_COUNT_LOCK = new Object();
+    private static final LongOpenHashSet SEEN_BE_CHUNKS = new LongOpenHashSet();
 
     private Mc264ServerState() {}
 
@@ -87,6 +93,10 @@ final class Mc264ServerState {
             for (int i = 0; i < MAX_FAILED_TELEPORT_TAGS; i++) {
                 FAILED_TELEPORT_TAGS[i] = 0;
             }
+        }
+        synchronized (BE_COUNT_LOCK) {
+            SEEN_BE_CHUNKS.clear();
+            SEEN_BE_CHUNKS.trim();
         }
     }
 
@@ -236,6 +246,63 @@ final class Mc264ServerState {
             return;
         }
         runtime.publishServerStateJson(encode(srv, metaLookup));
+        runtime.publishJavaBlockEntities(
+            HostCoreRuntime.JAVA_BE_SCOPE_SERVER_TICKING,
+            countLoadedBlockEntities(srv)
+        );
+    }
+
+    /**
+     * Adds {@code beCount} to {@code total} if {@code packedChunkPos} has not yet been seen,
+     * saturating at {@link Long#MAX_VALUE}.
+     */
+    static long accumulateChunkBlockEntities(long total, LongOpenHashSet seen, long packedChunkPos, int beCount) {
+        if (seen == null || !seen.add(packedChunkPos) || beCount <= 0) {
+            return total;
+        }
+        return total > Long.MAX_VALUE - beCount ? Long.MAX_VALUE : total + beCount;
+    }
+
+    /**
+     * Counts live Java {@code BlockEntity} instances across all unique ready-to-send and
+     * block-ticking {@link LevelChunk}s in every loaded {@link ServerLevel}.
+     */
+    static long countLoadedBlockEntities(MinecraftServer srv) {
+        if (srv == null) {
+            return 0L;
+        }
+        Iterable<ServerLevel> levels = srv.getAllLevels();
+        if (levels == null) {
+            return 0L;
+        }
+        final long[] total = {0L};
+        synchronized (BE_COUNT_LOCK) {
+            Consumer<LevelChunk> visit = chunk -> {
+                if (chunk == null || chunk.isEmpty()) {
+                    return;
+                }
+                Map<?, ?> bes = chunk.getBlockEntities();
+                int n = bes != null ? bes.size() : 0;
+                total[0] = accumulateChunkBlockEntities(total[0], SEEN_BE_CHUNKS, chunk.getPos().pack(), n);
+            };
+            try {
+                for (ServerLevel level : levels) {
+                    if (level == null) {
+                        continue;
+                    }
+                    ServerChunkCache source = level.getChunkSource();
+                    if (source == null || source.chunkMap == null) {
+                        continue;
+                    }
+                    SEEN_BE_CHUNKS.clear();
+                    source.chunkMap.forEachReadyToSendChunk(visit);
+                    source.chunkMap.forEachBlockTickingChunk(visit);
+                }
+            } finally {
+                SEEN_BE_CHUNKS.clear();
+            }
+        }
+        return total[0];
     }
 
     static String encode(MinecraftServer srv, ToLongFunction<ItemStack> metaLookup) {

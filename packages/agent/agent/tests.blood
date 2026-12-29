@@ -1816,6 +1816,7 @@ test "wave6 GET /events, /record, /trace, /bench, and auth firewall (pure)" {
             && cb.field("server_p50_us")?.as_u64()? == 600u64
             && cb.field("server_p95_us")?.as_u64()? == 2000u64
             && cb.field("java_block_entities")?.as_u64()? == 0u64
+            && cb.field("java_block_entities_scope")?.as_str()? == "unavailable"
             && cb.field("draw_calls")?.as_u64()? == 42u64
     } catch {
         std.json.Bad { .. } => false,
@@ -3374,6 +3375,43 @@ test "issue_2345_record_bench_frame_sample_matches_continuous_poll_and_wraps_zer
             assert remove_tree_ok(dir_cont)
         }
     }
+}
+
+test "issue_2350_set_java_block_entities_validates_encodes_and_clears" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40198u32)
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    assert set_java_block_entities(mut srv, "server_ticking_chunks:17")
+    let (s1, b1) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bench", 1u64, "")
+    assert s1 == 200u16
+    assert b1.contains("\"java_block_entities\":17,\"java_block_entities_scope\":\"server_ticking_chunks\"")
+
+    // Malformed values are rejected without mutating the stored gauge.
+    let bad: [str; 7] = [
+        "17",
+        "unknown:5",
+        "server_ticking_chunks:",
+        "server_ticking_chunks:-1",
+        "server_ticking_chunks:12x",
+        "server_ticking_chunks:18446744073709551616",
+        "client_loaded_chunks: 3",
+    ]
+    for bv in bad {
+        assert !set_java_block_entities(mut srv, bv)
+    }
+    assert srv.java_block_entities == 17u64 && srv.java_block_entities_scope == JAVA_BE_SCOPE_SERVER_TICKING
+
+    assert set_java_block_entities(mut srv, "client_loaded_chunks:0")
+    let (s2, b2) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bench", 2u64, "")
+    assert s2 == 200u16
+    assert b2.contains("\"java_block_entities\":0,\"java_block_entities_scope\":\"client_loaded_chunks\"")
+
+    assert set_java_block_entities(mut srv, "")
+    let (s3, b3) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bench", 3u64, "")
+    assert s3 == 200u16
+    assert b3.contains("\"java_block_entities\":0,\"java_block_entities_scope\":\"unavailable\"")
 }
 
 test "issue_65_job_done_outcome_last_job_keys_and_log_filters" {
