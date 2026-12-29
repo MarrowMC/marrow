@@ -2138,6 +2138,20 @@ pub fn pack_tofu_fallback(mut atlas: FontAtlasPages) -> GlyphEntry fails { McFon
     )?
 }
 
+priv fn is_six_hex_digits(raw: [u8], at: u64) -> bool {
+    if raw.len() < 6u64 || at > raw.len() - 6u64 {
+        return false
+    }
+    let d: u64 = 0u64
+    while d < 6u64 {
+        if prim.hex_nibble(raw[at + d]).is_none() {
+            return false
+        }
+        d += 1u64
+    }
+    true
+}
+
 priv fn is_legacy_reset_or_color(cp: u32) -> bool {
     (cp >= 0x30u32 && cp <= 0x39u32)
         || (cp >= 0x61u32 && cp <= 0x66u32)
@@ -2150,7 +2164,8 @@ priv fn is_legacy_reset_or_color(cp: u32) -> bool {
 /// with zero heap allocations.
 ///
 /// Decodes full multi-byte UTF-8, splits lines on `\n` (ignoring `\r`), skips legacy `§` formatting
-/// codes (toggling bold on `§l`/`§L` and clearing bold on `§0..§f` and `§r`/`§R`), adds `+1px` per
+/// codes including `§#RRGGBB` hex colors (toggling bold on `§l`/`§L` and clearing bold on `§0..§f`,
+/// `§#RRGGBB`, and `§r`/`§R`), adds `+1px` per
 /// positive-advance glyph while bold is active, and falls back to `U+FFFD` (or
 /// `TOFU_FALLBACK_ADVANCE` when `U+FFFD` is not packed) for missing glyphs and invalid UTF-8 bytes.
 pub fn measure_text_px(atlas: FontAtlasPages, text: str, bold: bool) -> i32 {
@@ -2196,7 +2211,10 @@ pub fn measure_text_px(atlas: FontAtlasPages, text: str, bold: bool) -> i32 {
                 }
                 let code: u32 = next_res.0
                 i += next_res.1
-                if code == 0x6Cu32 || code == 0x4Cu32 {
+                if code == 0x23u32 && is_six_hex_digits(raw, i) {
+                    i += 6u64
+                    is_bold = false
+                } else if code == 0x6Cu32 || code == 0x4Cu32 {
                     is_bold = true
                 } else if is_legacy_reset_or_color(code) {
                     is_bold = false

@@ -1150,3 +1150,22 @@ test "earlier bitmap provider overrides later staged space provider" {
         assert false
     }
 }
+
+test "issue_2959_measure_text_px_skips_hash_hex_color_and_clears_bold" {
+    let fs: FontSystem = new_font_system()
+    let atlas: FontAtlasPages = fs.atlas
+    let unit: i32 = measure_text_px(atlas, "7", false)
+    assert unit == TOFU_FALLBACK_ADVANCE
+    assert measure_text_px(atlas, "\u{00A7}67", false) == unit
+    assert measure_text_px(atlas, "\u{00A7}#FF88007", false) == unit
+    assert measure_text_px(atlas, "\u{00A7}#0a1b2c7", false) == unit
+    // Hash hex color clears inline bold (matching text.parse_legacy and compose.blood).
+    assert measure_text_px(atlas, "\u{00A7}l7", false) == unit + 1i32
+    assert measure_text_px(atlas, "\u{00A7}l\u{00A7}#FF88007", false) == unit
+    // Legacy §x§R§R§G§G§B§B also skips cleanly and clears bold.
+    assert measure_text_px(atlas, "\u{00A7}l\u{00A7}x\u{00A7}F\u{00A7}F\u{00A7}8\u{00A7}8\u{00A7}0\u{00A7}07", false) == unit
+    // Incomplete or non-hex §# only skips §# and leaves following characters measured.
+    assert measure_text_px(atlas, "\u{00A7}#12345", false) == 5i32 * unit
+    assert measure_text_px(atlas, "\u{00A7}#GGGGGG", false) == 6i32 * unit
+    assert measure_text_px(atlas, "\u{00A7}l\u{00A7}#12345", false) == 5i32 * (unit + 1i32)
+}
