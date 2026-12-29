@@ -1047,5 +1047,38 @@ public final class ClientArrivalAccelTest {
                 && bd2.slabStarts[(RenderpearlTerrainAccel.BUCKET_POS_Y << 4) | 12] == 128,
                 "two-height POS_Y retains exact 96-entry slabStarts");
         }
+
+        // #3761: Contiguous translucent GroupBuilders start at CONTIGUOUS_INIT_CMDS (4), opaque
+        // builders keep DEFAULT_INIT_CMDS (256), and resetGroups shrinks excess pooled builders
+        // back to GROUP_BASE_CAP (4) after GROUP_SHRINK_GRACE quiet resets.
+        var ds = new RenderpearlTerrainAccel.DrawState();
+        var va = (com.mojang.renderpearl.api.buffers.GpuBuffer) java.lang.reflect.Proxy.newProxyInstance(
+            ClientArrivalAccelTest.class.getClassLoader(),
+            new Class<?>[] { com.mojang.renderpearl.api.buffers.GpuBuffer.class },
+            (p, m, a) -> { throw new AssertionError(); });
+        var vb = (com.mojang.renderpearl.api.buffers.GpuBuffer) java.lang.reflect.Proxy.newProxyInstance(
+            ClientArrivalAccelTest.class.getClassLoader(),
+            new Class<?>[] { com.mojang.renderpearl.api.buffers.GpuBuffer.class },
+            (p, m, a) -> { throw new AssertionError(); });
+        var og = ds.findOrAddOpaqueGroup(0, va);
+        check(og.cmds.length == RenderpearlTerrainAccel.GroupBuilder.DEFAULT_INIT_CMDS * 5,
+            "opaque GroupBuilder keeps 256-command initial capacity");
+        for (int i = 0; i < 64; i++) {
+            var tg = ds.findOrAddGroup(2, (i & 1) == 0 ? va : vb, null, null, true);
+            tg.addCmd(6, 1, 0, 0, i);
+        }
+        check(ds.groupCounts[2] == 64 && ds.groups[2][0].cmds.length == RenderpearlTerrainAccel.GroupBuilder.CONTIGUOUS_INIT_CMDS * 5,
+            "contiguous translucent GroupBuilder starts at 4 commands");
+        // First reset records gc=64 (not quiet); next GROUP_SHRINK_GRACE resets with gc=1 shrink to 4.
+        ds.resetGroups();
+        for (int r = 1; r < RenderpearlTerrainAccel.DrawState.GROUP_SHRINK_GRACE; r++) {
+            ds.findOrAddGroup(2, va, null, null, true).addCmd(6, 1, 0, 0, 0);
+            ds.resetGroups();
+            check(ds.groups[2].length == 64, "translucent group pool stays warm during grace " + r);
+        }
+        ds.findOrAddGroup(2, va, null, null, true).addCmd(6, 1, 0, 0, 0);
+        ds.resetGroups();
+        check(ds.groups[2].length == RenderpearlTerrainAccel.DrawState.GROUP_BASE_CAP,
+            "translucent group pool shrinks back to 4 after grace window, got " + ds.groups[2].length);
     }
 }

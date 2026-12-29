@@ -7949,12 +7949,21 @@ public final class RenderpearlTerrainAccel {
         }
     }
 
-    private static final class GroupBuilder {
+    static final class GroupBuilder {
+        static final int DEFAULT_INIT_CMDS = 256;
+        /** Small initial command capacity for sorted contiguous translucent runs (grows 2x). */
+        static final int CONTIGUOUS_INIT_CMDS = 4;
+
         GpuBuffer vb;
         GpuBuffer ib;
         IndexType it;
-        int[] cmds = new int[256 * INDIRECT_CMD_INTS];
+        int[] cmds;
         int cmdCount;
+        int smallStreak;
+
+        GroupBuilder(int initCmds) {
+            this.cmds = new int[initCmds * INDIRECT_CMD_INTS];
+        }
 
         void reset(GpuBuffer vb, GpuBuffer ib, IndexType it) {
             this.vb = vb;
@@ -8042,7 +8051,7 @@ public final class RenderpearlTerrainAccel {
         }
     }
 
-    private static final class DrawState {
+    static final class DrawState {
         final FencedRing drawDataRing = new FencedRing(
             "Marrow Terrain DrawData",
             GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_INDIRECT_PARAMETERS | GpuBuffer.USAGE_MAP_WRITE,
@@ -8117,7 +8126,10 @@ public final class RenderpearlTerrainAccel {
         final GroupBuilder[][] groups = {
             new GroupBuilder[4], new GroupBuilder[4], new GroupBuilder[4]
         };
+        static final int GROUP_BASE_CAP = 4;
+        static final int GROUP_SHRINK_GRACE = 8;
         final int[] groupCounts = new int[LAYER_COUNT];
+        final int[] groupShrinkGrace = new int[LAYER_COUNT];
         GroupBuilder lastSolidGroup;
         GroupBuilder lastCutoutGroup;
         GroupBuilder lastTransGroup;
@@ -8404,11 +8416,46 @@ public final class RenderpearlTerrainAccel {
             lastSolidGroup = null;
             lastCutoutGroup = null;
             lastTransGroup = null;
+            int defaultInts = GroupBuilder.DEFAULT_INIT_CMDS * INDIRECT_CMD_INTS;
             for (int ord = 0; ord < LAYER_COUNT; ord++) {
                 int gc = groupCounts[ord];
                 GroupBuilder[] gs = groups[ord];
                 for (int i = 0; i < gc; i++) {
-                    gs[i].clearRefs();
+                    GroupBuilder g = gs[i];
+                    int capInts = g.cmds.length;
+                    if (capInts > defaultInts) {
+                        if (g.cmdCount * INDIRECT_CMD_INTS <= (capInts >>> 2)) {
+                            if (++g.smallStreak >= GROUP_SHRINK_GRACE) {
+                                int keepInts = defaultInts;
+                                int needInts = g.cmdCount * INDIRECT_CMD_INTS * 2;
+                                while (keepInts < needInts) {
+                                    keepInts <<= 1;
+                                }
+                                g.cmds = new int[keepInts];
+                                g.smallStreak = 0;
+                            }
+                        } else {
+                            g.smallStreak = 0;
+                        }
+                    }
+                    g.clearRefs();
+                }
+                if (gs.length > GROUP_BASE_CAP) {
+                    if (gc <= (gs.length >>> 2)) {
+                        if (++groupShrinkGrace[ord] >= GROUP_SHRINK_GRACE) {
+                            int keep = GROUP_BASE_CAP;
+                            int need = gc << 1;
+                            while (keep < need) {
+                                keep <<= 1;
+                            }
+                            groups[ord] = Arrays.copyOf(gs, keep);
+                            groupShrinkGrace[ord] = 0;
+                        }
+                    } else {
+                        groupShrinkGrace[ord] = 0;
+                    }
+                } else {
+                    groupShrinkGrace[ord] = 0;
                 }
                 groupCounts[ord] = 0;
             }
@@ -8448,7 +8495,9 @@ public final class RenderpearlTerrainAccel {
             }
             GroupBuilder g = gs[gc];
             if (g == null) {
-                g = new GroupBuilder();
+                g = new GroupBuilder(contiguousOnly
+                    ? GroupBuilder.CONTIGUOUS_INIT_CMDS
+                    : GroupBuilder.DEFAULT_INIT_CMDS);
                 gs[gc] = g;
             }
             g.reset(vb, ib, it);
