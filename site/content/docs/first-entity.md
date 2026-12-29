@@ -13,7 +13,7 @@ description: Build the Cinder Wisp, a floating companion using EntityDef, Entity
 :::files
 - `ember/`
   - `marrow.blood` Mod manifest (`caps: [.Assets, .WorldRead]`)
-  - `package.blood` Depends on `marrow`, `content`, `ai`, `anim`
+  - `package.blood` Depends on `marrow`, `content`, `ai`, `anim`, and `prim` (for `prim.id_hash_full` in `entity_tests.blood`)
   - `wisp.blood` `EntityDef`, `GoalRunner`, `AStar3D`, and bobbing rig
   - `assets/ember/`
     - `textures/entity/cinder_wisp.png` 32×32 wisp sprite sheet
@@ -125,7 +125,7 @@ curl -sf -X POST "http://127.0.0.1:$PORT/record/stop" -H "Authorization: Bearer 
 
 ## 4. Test entities in SimHost {#simhost}
 
-Use `marrow.sim_add_entity` to spawn a creature by its canonical name (without calling `sim_register_def` or editing `canonical_hashes`), and `marrow.sim_set_entity_flags` to set `ENTITY_FLAG_*` bits returned by `WorldRead.entity_get` (such as `ENTITY_FLAG_HOSTILE`, `ENTITY_FLAG_TAMED`, `ENTITY_FLAG_SNEAKING`, `ENTITY_FLAG_JUMPING`, `ENTITY_FLAG_HURT`, or `ENTITY_FLAG_DEAD`).
+Use `marrow.sim_add_entity` to spawn a creature by its canonical name (without calling `sim_register_def` or editing `canonical_hashes`), and `marrow.sim_set_entity_flags` to set `ENTITY_FLAG_*` bits returned by `WorldRead.entity_get` (such as `ENTITY_FLAG_HOSTILE`, `ENTITY_FLAG_TAMED`, `ENTITY_FLAG_SNEAKING`, `ENTITY_FLAG_JUMPING`, `ENTITY_FLAG_HURT`, or `ENTITY_FLAG_DEAD`). Include `Dep { name: "prim", caps: [] }` in `package.blood` for `prim.id_hash_full`.
 
 ```blood title=entity_tests.blood
 test "finds hostile zombie in SimHost" {

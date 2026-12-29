@@ -13,14 +13,14 @@ description: Unlock First Spark when a player crafts an Ember Blade using marrow
 :::files
 - `ember/`
   - `marrow.blood` Include `.Hud` in `caps`; hooks `.Init`, `.ClientTick`, `.Hud2d`
-  - `package.blood` Add `progress`, `content`, and `marrow` deps (`caps: []`)
+  - `package.blood` Add `progress`, `content`, `marrow`, and `kit_vanilla` deps (`caps: []`)
   - `quests.blood` `AdvTree` DAG, `TriggerRule`, toast queue, and idempotent reward claim
   - `quests_tests.blood` Checks DAG validity, craft trigger, toast FIFO, and single claim
 :::
 
 ## 2. Build the DAG and craft trigger {#code}
 
-`progress.AdvTree` stores every advancement as a flat struct with up to 4 parent indices. Call `validate_acyclic` once on startup so a bad parent link can never form a cycle. `PlayerProgress.claim_reward` flips the claim bit strictly once, even if an admin revokes and re-grants the criterion later.
+`progress.AdvTree` stores every advancement as a flat struct with up to 4 parent indices. Call `validate_acyclic` once on startup so a bad parent link can never form a cycle. `PlayerProgress.claim_reward` flips the claim bit strictly once, even if an admin revokes and re-grants the criterion later. `draw_toast` uses `kit_vanilla.VanillaTheme` and `kit_vanilla.container_panel_sdk`, so include `Dep { name: "kit_vanilla", caps: [] }` in `package.blood`.
 
 ```blood title=ember/quests.blood
 namespace ember
