@@ -7996,6 +7996,23 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_map_info_locked(st, map_id)
         })
     }
+    fn poi_find(dim: i32, x: i32, y: i32, z: i32, radius: u32, target_hash: u64, mut out: [PoiInfo]) -> u32 {
+        if out.len() == 0u64 || radius > POI_FIND_MAX_RADIUS || target_hash == 0u64 { return 0u32 }
+        let want: u64 = if out.len() < POI_FIND_MAX_RESULTS { out.len() } else { POI_FIND_MAX_RESULTS }
+        let (tmp, n): ([PoiInfo; 256], u32) = std.sync.Shared.with_mutex<SimState, ([PoiInfo; 256], u32)>(s, |mut st: SimState| -> ([PoiInfo; 256], u32) {
+            let buf: [PoiInfo; 256] = [poi_info_empty(); 256]
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
+                return (buf, 0u32)
+            }
+            let c: u32 = sim_poi_find_locked(st, dim, x, y, z, radius, target_hash, mut buf[0u64..want])
+            (buf, c)
+        })
+        let i: u64 = 0u64
+        while i < n.to_u64() && i < out.len() { out[i] = tmp[i]; i += 1u64 }
+        n
+    }
     fn breaking_overlays(mut out: [BreakOverlay]) -> Option<BreakOverlayCount> {
         let snap: Option<(u32, Vec<BreakOverlay>)> = std.sync.Shared.with_mutex<SimState, Option<(u32, Vec<BreakOverlay>)>>(
             s,

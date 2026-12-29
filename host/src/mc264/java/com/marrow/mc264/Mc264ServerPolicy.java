@@ -397,6 +397,156 @@ public final class Mc264ServerPolicy {
         return encodeMapInfo(out, data.centerX, data.centerZ, Mc264Adapter.dimensionId(mapLvl), data.scale, data.locked);
     }
 
+    record PoiHit(long distSq, int x, int y, int z, int freeTickets, long typeHash) {}
+
+    @SuppressWarnings("deprecation") // Mojang marks PoiRecord.getFreeTickets() @Deprecated/@VisibleForDebug; avoids allocating PoiRecord.Packed.
+    private static int poiFreeTickets(net.minecraft.world.entity.ai.village.poi.PoiRecord rec) {
+        return rec.getFreeTickets();
+    }
+
+    /** Pure sorter/encoder for {@link ServerPolicyCodec#SYNC_OP_POI_FIND} (zero MC {@code <clinit>}). */
+    static int encodePoiHits(java.util.List<PoiHit> hits, int maxOut, byte[] out, int outCap) {
+        if (out == null || outCap < ServerPolicyCodec.POI_FIND_RESP_HDR_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int fit = (outCap - ServerPolicyCodec.POI_FIND_RESP_HDR_BYTES) / ServerPolicyCodec.POI_INFO_BYTES;
+        int cap = Math.min(Math.min(Math.max(0, maxOut), ServerPolicyCodec.POI_FIND_MAX_RESULTS), fit);
+        if (hits == null || hits.isEmpty() || cap == 0) {
+            HostCallCodec.putLe32(out, 0, 0);
+            return ServerPolicyCodec.POI_FIND_RESP_HDR_BYTES;
+        }
+        hits.sort((a, b) -> {
+            int c = Long.compare(a.distSq, b.distSq);
+            if (c != 0) return c;
+            c = Integer.compare(a.x, b.x);
+            if (c != 0) return c;
+            c = Integer.compare(a.y, b.y);
+            if (c != 0) return c;
+            c = Integer.compare(a.z, b.z);
+            if (c != 0) return c;
+            return Long.compareUnsigned(a.typeHash, b.typeHash);
+        });
+        int n = Math.min(hits.size(), cap);
+        HostCallCodec.putLe32(out, 0, n);
+        for (int i = 0; i < n; i++) {
+            PoiHit h = hits.get(i);
+            int at = ServerPolicyCodec.POI_FIND_RESP_HDR_BYTES + i * ServerPolicyCodec.POI_INFO_BYTES;
+            HostCallCodec.putLe32(out, at, h.x);
+            HostCallCodec.putLe32(out, at + 4, h.y);
+            HostCallCodec.putLe32(out, at + 8, h.z);
+            HostCallCodec.putLe32(out, at + 12, Math.max(0, h.freeTickets));
+            HostCallCodec.putLe64(out, at + 16, h.typeHash);
+        }
+        return ServerPolicyCodec.POI_FIND_RESP_HDR_BYTES + n * ServerPolicyCodec.POI_INFO_BYTES;
+    }
+
+    private static java.util.function.Predicate<net.minecraft.core.Holder<net.minecraft.world.entity.ai.village.poi.PoiType>>
+        resolvePoiTarget(long targetHash) {
+        if (targetHash == 0L) return null;
+        var reg = net.minecraft.core.registries.BuiltInRegistries.POINT_OF_INTEREST_TYPE;
+        for (net.minecraft.resources.Identifier id : reg.keySet()) {
+            if (com.marrow.hostcore.Xxh64.hash(id.toString()) == targetHash) {
+                var opt = reg.get(id);
+                if (opt.isPresent()) {
+                    var target = opt.get();
+                    return h -> h != null && h.equals(target);
+                }
+                return null;
+            }
+        }
+        try (var stream = reg.getTags()) {
+            var it = stream.iterator();
+            while (it.hasNext()) {
+                var named = it.next();
+                if (named == null || !named.isBound()) continue;
+                String loc = named.key().location().toString();
+                if (com.marrow.hostcore.Xxh64.hash("#" + loc) == targetHash
+                    || com.marrow.hostcore.Xxh64.hash(loc) == targetHash) {
+                    return named::contains;
+                }
+            }
+        } catch (IllegalStateException unbound) {
+            return null;
+        }
+        return null;
+    }
+
+    /** Server-only, read-only, loaded-chunks-only handler for {@link ServerPolicyCodec#SYNC_OP_POI_FIND}. */
+    static int hcPoiFind(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.POI_FIND_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.POI_FIND_RESP_HDR_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        HostCallCodec.putLe32(out, 0, 0);
+        int dim = HostCallCodec.getLe32(in, 0);
+        int x = HostCallCodec.getLe32(in, 4);
+        int y = HostCallCodec.getLe32(in, 8);
+        int z = HostCallCodec.getLe32(in, 12);
+        int radius = HostCallCodec.getLe32(in, 16);
+        int maxOut = HostCallCodec.getLe32(in, 20);
+        long targetHash = HostCallCodec.getLe64(in, 24);
+        if (radius < 0 || radius > ServerPolicyCodec.POI_FIND_MAX_RADIUS || maxOut <= 0 || targetHash == 0L
+            || ad == null || ad.isServerStoppingOrStopped()) {
+            return ServerPolicyCodec.POI_FIND_RESP_HDR_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return ServerPolicyCodec.POI_FIND_RESP_HDR_BYTES;
+        }
+        ServerLevel lvl = ad.levelForDim(dim);
+        if (lvl == null) {
+            return ServerPolicyCodec.POI_FIND_RESP_HDR_BYTES;
+        }
+        var pred = resolvePoiTarget(targetHash);
+        if (pred == null) {
+            return ServerPolicyCodec.POI_FIND_RESP_HDR_BYTES;
+        }
+        long r = radius;
+        long r2 = r * r;
+        int minCx = (int) Math.floorDiv((long) x - r, 16L);
+        int maxCx = (int) Math.floorDiv((long) x + r, 16L);
+        int minCz = (int) Math.floorDiv((long) z - r, 16L);
+        int maxCz = (int) Math.floorDiv((long) z + r, 16L);
+        var cs = lvl.getChunkSource();
+        var poiMgr = lvl.getPoiManager();
+        var reg = net.minecraft.core.registries.BuiltInRegistries.POINT_OF_INTEREST_TYPE;
+        java.util.ArrayList<PoiHit> hits = new java.util.ArrayList<>();
+        for (int cz = minCz; cz <= maxCz; cz++) {
+            for (int cx = minCx; cx <= maxCx; cx++) {
+                // Strictly loaded chunks only: never trigger SectionStorage disk reads on unloaded chunks.
+                if (cs.getChunkNow(cx, cz) == null) {
+                    continue;
+                }
+                var cp = new net.minecraft.world.level.ChunkPos(cx, cz);
+                try (var stream = poiMgr.getInChunk(
+                    pred, cp, net.minecraft.world.entity.ai.village.poi.PoiManager.Occupancy.ANY)) {
+                    var it = stream.iterator();
+                    while (it.hasNext()) {
+                        var rec = it.next();
+                        var p = rec.getPos();
+                        long dx = (long) p.getX() - x;
+                        long dy = (long) p.getY() - y;
+                        long dz = (long) p.getZ() - z;
+                        if (dx < -r || dx > r || dy < -r || dy > r || dz < -r || dz > r) continue;
+                        long d2 = dx * dx + dy * dy + dz * dz;
+                        if (d2 > r2) continue;
+                        var holder = rec.getPoiType();
+                        var rk = holder.unwrapKey();
+                        net.minecraft.resources.Identifier tid = rk.isPresent()
+                            ? rk.get().identifier()
+                            : (holder.isBound() ? reg.getKey(holder.value()) : null);
+                        if (tid == null) continue;
+                        long th = com.marrow.hostcore.Xxh64.hash(tid.toString());
+                        hits.add(new PoiHit(d2, p.getX(), p.getY(), p.getZ(), poiFreeTickets(rec), th));
+                    }
+                }
+            }
+        }
+        return encodePoiHits(hits, maxOut, out, outCap);
+    }
+
     private static int writeDropContainerResp(byte[] out, int status, long accepted) {
         HostCallCodec.putLe32(out, 0, status);
         HostCallCodec.putLe64(out, 4, accepted);
@@ -970,6 +1120,8 @@ public final class Mc264ServerPolicy {
                 hcDimensionIsDay(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_MAP_INFO ->
                 hcMapInfo(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_POI_FIND ->
+                hcPoiFind(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE ->
                 hcMapCreateImage(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_MAP_OFF_MAP_MARKER ->

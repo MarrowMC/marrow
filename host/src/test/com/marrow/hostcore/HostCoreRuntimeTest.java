@@ -23507,6 +23507,10 @@ public final class HostCoreRuntimeTest {
         checkEq(967, ServerPolicyCodec.SYNC_OP_SCHEDULE_BLOCK_TICK, "i4022: SYNC_OP_SCHEDULE_BLOCK_TICK == 967");
         checkEq(968, ServerPolicyCodec.SYNC_OP_MAP_INFO, "i4023: SYNC_OP_MAP_INFO == 968");
         checkEq(969, ServerPolicyCodec.SYNC_OP_PLAYER_RECIPE_CRAFTED, "i4028: SYNC_OP_PLAYER_RECIPE_CRAFTED == 969");
+        checkEq(970, ServerPolicyCodec.SYNC_OP_POI_FIND, "i4030: SYNC_OP_POI_FIND == 970");
+        check(VersionPolicy.checkClotCompat("prev-1037.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x1C219E32CB9908E0L, 0L, 5141, "0.3.25"),
+            HostAbi.MC_26_4_1, true).ok(), "i4030: prior 1037-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.checkClotCompat("prev-1036.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x383B7A29DD9E44ACL, 0L, 5141, "0.3.25"),
             HostAbi.MC_26_4_1, true).ok(), "i4028: prior 1036-op SDK_SCHEMA_HASH stays compatible");

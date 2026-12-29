@@ -4029,7 +4029,6 @@ test "issue_4023_world_read_map_info_and_extended_opcode" {
     assert op_service_id(OP_WR_MAP_INFO) == abi_vtable.SVC_WORLD_READ
     assert op_local_index(OP_WR_MAP_INFO) == 256u32
     assert op_is_valid(abi_vtable.SVC_WORLD_READ, OP_WR_MAP_INFO)
-    assert !op_is_valid(abi_vtable.SVC_WORLD_READ, 0x010701u32)
     assert !op_is_valid(abi_vtable.SVC_WORLD_WRITE, OP_WR_MAP_INFO)
     assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
 
@@ -4095,5 +4094,56 @@ test "issue_4028_player_recipe_crafted_codec_and_sim" {
     assert calls.len() == 1u64 && calls[0u64].player_id == 7u32 && calls[0u64].recipe == rec_h && calls[0u64].ingredients.len() == 2u64
     sim_clear_recipe_crafted_calls(s)
     assert sim_recipe_crafted_calls(s).len() == 0u64
+    std.sync.Shared.release_mutex<SimState>(move s)
+}
+
+test "issue_4030_world_read_poi_find_codec_and_sim" {
+    assert OP_WR_POI_FIND == 0x010701u32
+    assert op_service_id(OP_WR_POI_FIND) == abi_vtable.SVC_WORLD_READ
+    assert op_local_index(OP_WR_POI_FIND) == 257u32
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+
+    let home_h: u64 = std.hash.xxh64("minecraft:home", 0u64)
+    let bell_h: u64 = std.hash.xxh64("minecraft:meeting", 0u64)
+    let tag_h: u64 = std.hash.xxh64("#minecraft:village", 0u64)
+    let req: [u8; 32] = [0u8; 32]
+    assert !encode_poi_find_req(mut req, 0i32, 0i32, 64i32, 0i32, POI_FIND_MAX_RADIUS + 1u32, 8u32, home_h)
+    assert !encode_poi_find_req(mut req, 0i32, 0i32, 64i32, 0i32, 16u32, 0u32, home_h)
+    assert !encode_poi_find_req(mut req, 0i32, 0i32, 64i32, 0i32, 16u32, 8u32, 0u64)
+    assert encode_poi_find_req(mut req, 0i32, 0i32, 64i32, 0i32, 32u32, 8u32, home_h)
+
+    let p_far: PoiInfo = PoiInfo { x: 10i32, y: 64i32, z: 0i32, free_tickets: 0u32, type_hash: home_h }
+    let p_near: PoiInfo = PoiInfo { x: 3i32, y: 64i32, z: 4i32, free_tickets: 1u32, type_hash: home_h }
+    let p_bell: PoiInfo = PoiInfo { x: 1i32, y: 64i32, z: 0i32, free_tickets: 32u32, type_hash: bell_h }
+    let p_out: PoiInfo = PoiInfo { x: 50i32, y: 64i32, z: 0i32, free_tickets: 1u32, type_hash: home_h }
+
+    let rbuf: [u8; 64] = [0u8; 64]
+    let wn: u64 = encode_poi_find_resp(mut rbuf, [p_near, p_far])
+    assert wn == 52u64
+    let dec: [PoiInfo; 4] = [poi_info_empty(); 4]
+    assert decode_poi_find_resp(rbuf[0u64..wn], mut dec) == 2u32
+    assert dec[0u64] == p_near && dec[1u64] == p_far
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    sim_add_poi_tagged(s, 0i32, p_far, tag_h)
+    sim_add_poi_tagged(s, 0i32, p_near, tag_h)
+    sim_add_poi_tagged(s, 0i32, p_bell, tag_h)
+    sim_add_poi_tagged(s, 0i32, p_out, tag_h)
+    provide { SimHost(s) } {
+        let out: [PoiInfo; 4] = [poi_info_empty(); 4]
+        assert WorldRead.poi_find(0i32, 0i32, 64i32, 0i32, 16u32, home_h, mut out) == 2u32
+        assert out[0u64] == p_near && out[1u64] == p_far
+        assert WorldRead.poi_find(0i32, 0i32, 64i32, 0i32, 16u32, tag_h, mut out) == 3u32
+        assert out[0u64] == p_bell && out[1u64] == p_near && out[2u64] == p_far
+        let one: [PoiInfo; 1] = [poi_info_empty(); 1]
+        assert WorldRead.poi_find(0i32, 0i32, 64i32, 0i32, 16u32, tag_h, mut one) == 1u32
+        assert one[0u64] == p_bell
+        assert WorldRead.poi_find(0i32, 0i32, 64i32, 0i32, POI_FIND_MAX_RADIUS + 1u32, tag_h, mut out) == 0u32
+        assert WorldRead.poi_find(99i32, 0i32, 64i32, 0i32, 16u32, tag_h, mut out) == 0u32
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldRead.poi_find(0i32, 0i32, 64i32, 0i32, 16u32, tag_h, mut out) == 0u32
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+    }
+    sim_clear_pois(s)
     std.sync.Shared.release_mutex<SimState>(move s)
 }

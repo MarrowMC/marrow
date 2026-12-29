@@ -13400,6 +13400,9 @@ priv fn svc_dispatch_with_handles_aux_raw(
     if svc_id == abi_vtable.SVC_WORLD_READ && op == marrow.OP_WR_MAP_INFO {
         return rt_dispatch_wr_map_info_raw(bh, in_ptr, in_len, out_ptr, out_cap)
     }
+    if svc_id == abi_vtable.SVC_WORLD_READ && op == marrow.OP_WR_POI_FIND {
+        return rt_dispatch_wr_poi_find_raw(bh, in_ptr, in_len, out_ptr, out_cap)
+    }
     if svc_id == abi_vtable.SVC_WORLD_READ && op == marrow.OP_WR_BREAKING_OVERLAYS {
         return rt_dispatch_wr_breaking_overlays(bh, in_ptr, in_len, out_ptr, out_cap)
     }

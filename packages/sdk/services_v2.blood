@@ -6119,6 +6119,19 @@ pub shareable service WorldRead {
     /// (`SVC_ERR_DENIED` over the `.bmod` vtable). Test offline with `sim_set_map_info` and
     /// `sim_clear_map_infos`. Server-only.
     fn map_info(map_id: i32) -> Option<MapInfo>
+    /// Finds points of interest (beds, bells, job sites, and custom `PoiType`s) within Euclidean
+    /// `radius` (`0..=POI_FIND_MAX_RADIUS`, `128` blocks) of `(x, y, z)` in `dim`, searching
+    /// **loaded chunks only** (unloaded chunks are skipped without loading or reading POI files
+    /// from disk).
+    ///
+    /// `target_hash` matches either a `PoiType` ID (`xxh64("minecraft:home", 0)`) or a `PoiType`
+    /// tag (`xxh64("#minecraft:village", 0)` or `xxh64("minecraft:village", 0)`). Writes up to
+    /// `min(out.len(), POI_FIND_MAX_RESULTS)` (`256`) results sorted nearest first (tie-broken by
+    /// `x`, `y`, `z`, `type_hash`) and returns the number written (`0` on invalid args, unknown
+    /// target, unloaded dimension, or client hook / `remote_session`, which returns
+    /// `SVC_ERR_DENIED` over the `.bmod` vtable). Test offline with `sim_add_poi`,
+    /// `sim_add_poi_tagged`, and `sim_clear_pois`. Server-only.
+    fn poi_find(dim: i32, x: i32, y: i32, z: i32, radius: u32, target_hash: u64, mut out: [PoiInfo]) -> u32
     /// Client-only: reads active block-breaking crack overlays (`breaker_id`, `x`, `y`, `z`,
     /// `stage` in `0..=9`) from the active `ClientLevel.destructionProgress()` map, sorted
     /// deterministically by `(breaker_id, pos)`. Copies up to `min(out.len(), BREAKING_OVERLAYS_MAX)`

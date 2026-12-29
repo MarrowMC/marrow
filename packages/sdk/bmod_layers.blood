@@ -10153,6 +10153,16 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_MAP_INFO, req, mut resp) else { return .None }
         decode_map_info_resp(resp[0u64..n])
     }
+    fn poi_find(dim: i32, x: i32, y: i32, z: i32, radius: u32, target_hash: u64, mut out: [PoiInfo]) -> u32 {
+        if out.len() == 0u64 || !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return 0u32 }
+        let want: u64 = if out.len() < POI_FIND_MAX_RESULTS { out.len() } else { POI_FIND_MAX_RESULTS }
+        let req: [u8; 32] = [0u8; 32]
+        if !encode_poi_find_req(mut req, dim, x, y, z, radius, want.to_u32(), target_hash) { return 0u32 }
+        let resp: [u8; 6148] = [0u8; 6148]
+        let rcap: u64 = POI_FIND_RESP_HDR_BYTES + want * POI_INFO_WIRE_BYTES
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_POI_FIND, req, mut resp[0u64..rcap]) else { return 0u32 }
+        decode_poi_find_resp(resp[0u64..n], mut out[0u64..want])
+    }
     fn breaking_overlays(mut out: [BreakOverlay]) -> Option<BreakOverlayCount> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let want: u64 = if out.len() < BREAKING_OVERLAYS_MAX { out.len() } else { BREAKING_OVERLAYS_MAX }

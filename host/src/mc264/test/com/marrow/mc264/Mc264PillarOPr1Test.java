@@ -821,6 +821,29 @@ public final class Mc264PillarOPr1Test {
             checkEq(1, Mc264ServerPolicy.handleSyncCall(null, opRc, rcOk, 24, out1, 1), "i4028: null ad rc=1");
             checkEq(0, out1[0], "i4028: null ad -> false");
 
+            // #4030: SYNC_OP_POI_FIND framing, null adapter, and pure nearest-first encoder.
+            int opPoi = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_POI_FIND;
+            byte[] poiOut = new byte[64];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opPoi, new byte[31], 31, poiOut, 64), "i4030: short req");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, opPoi, new byte[32], 32, poiOut, 3), "i4030: small out");
+            byte[] poiReq = new byte[32];
+            HostCallCodec.putLe32(poiReq, 16, 32);
+            HostCallCodec.putLe32(poiReq, 20, 8);
+            HostCallCodec.putLe64(poiReq, 24, 0x1111L);
+            checkEq(4, Mc264ServerPolicy.handleSyncCall(null, opPoi, poiReq, 32, poiOut, 64), "i4030: null ad rc=4");
+            checkEq(0, HostCallCodec.getLe32(poiOut, 0), "i4030: null ad count=0");
+            var poiHits = new java.util.ArrayList<Mc264ServerPolicy.PoiHit>();
+            poiHits.add(new Mc264ServerPolicy.PoiHit(100L, 10, 64, 0, 0, 0xAAAL));
+            poiHits.add(new Mc264ServerPolicy.PoiHit(25L, 3, 64, 4, 1, 0xBBBL));
+            poiHits.add(new Mc264ServerPolicy.PoiHit(25L, 2, 64, 4, 2, 0xCCCL));
+            checkEq(52, Mc264ServerPolicy.encodePoiHits(poiHits, 2, poiOut, 64), "i4030: encode 2 hits");
+            checkEq(2, HostCallCodec.getLe32(poiOut, 0), "i4030: count=2");
+            checkEq(2, HostCallCodec.getLe32(poiOut, 4), "i4030: tie-break x=2 first");
+            checkEq(2, HostCallCodec.getLe32(poiOut, 16), "i4030: freeTickets=2");
+            checkEq(3, HostCallCodec.getLe32(poiOut, 28), "i4030: x=3 second");
+
             // #4000: Mc264ClientText.encodeBreakingOverlays sorting, stage filter, truncation, and probe.
             {
                 var map = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.SortedSet<net.minecraft.server.level.BlockDestructionProgress>>();

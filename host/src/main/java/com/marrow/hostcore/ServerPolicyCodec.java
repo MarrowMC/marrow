@@ -919,6 +919,18 @@ public final class ServerPolicyCodec {
     public static final int RECIPE_CRAFTED_MAX_INGREDIENTS = 64;
     /** Maximum request byte size for {@link #SYNC_OP_PLAYER_RECIPE_CRAFTED}. */
     public static final int RECIPE_CRAFTED_REQ_MAX_BYTES = RECIPE_CRAFTED_REQ_HDR_BYTES + RECIPE_CRAFTED_MAX_INGREDIENTS * 8;
+    /** {@code WorldRead.poi_find} (server-only, read-only, loaded chunks only; {@code 32 B} -> {@code 4 + n*24 B}). */
+    public static final int SYNC_OP_POI_FIND = 970;
+    /** Request byte size for {@link #SYNC_OP_POI_FIND}. */
+    public static final int POI_FIND_REQ_BYTES = 32;
+    /** Response header byte size for {@link #SYNC_OP_POI_FIND}. */
+    public static final int POI_FIND_RESP_HDR_BYTES = 4;
+    /** Wire byte size of one {@code PoiInfo} entry. */
+    public static final int POI_INFO_BYTES = 24;
+    /** Maximum search radius in blocks for {@link #SYNC_OP_POI_FIND}. */
+    public static final int POI_FIND_MAX_RADIUS = 128;
+    /** Maximum returned entries for {@link #SYNC_OP_POI_FIND}. */
+    public static final int POI_FIND_MAX_RESULTS = 256;
 
     /**
      * Returns the worst-case number of {@code ItemEntity} spawns produced by vanilla

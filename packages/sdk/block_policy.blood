@@ -380,6 +380,8 @@ pub struct SimBlockPolicyState {
     pub map_infos: Vec<(i32, MapInfo)>
     /// Recorded `WorldWrite.player_recipe_crafted` calls in `SimHost`.
     pub recipe_crafted_calls: Vec<SimRecipeCraftedCall>
+    /// Simulated POI entries for `WorldRead.poi_find`.
+    pub pois: Vec<SimPoiEntry>
     /// Locked map images created via `WorldWrite.map_create_image`.
     pub map_images: Vec<SimMapImage>
     /// Next simulated `MapId` allocated by `WorldWrite.map_create_image`.
@@ -825,6 +827,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         scheduled_block_ticks: Vec.new<SimScheduledBlockTick>(),
         map_infos: Vec.new<(i32, MapInfo)>(),
         recipe_crafted_calls: Vec.new<SimRecipeCraftedCall>(),
+        pois: Vec.new<SimPoiEntry>(),
         map_images: Vec.new<SimMapImage>(),
         next_map_id: 0i32,
         map_create_frame: 0u64,
@@ -10357,4 +10360,210 @@ pub fn sim_clear_recipe_crafted_calls(s: std.sync.Shared<std.sync.Mutex<SimState
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.block_policy.recipe_crafted_calls.clear()
     })
+}
+
+// ---------------------------------------------------------------------------
+// WorldRead.poi_find (#4030)
+// ---------------------------------------------------------------------------
+
+/// Fixed little-endian request size of `OP_WR_POI_FIND` (`32` bytes).
+pub const POI_FIND_REQ_WIRE_BYTES: u64 = 32u64
+/// Fixed little-endian response header size of `OP_WR_POI_FIND` (`4` bytes: `count: u32`).
+pub const POI_FIND_RESP_HDR_BYTES: u64 = 4u64
+/// Fixed little-endian wire size of one `PoiInfo` entry (`24` bytes: `x, y, z: i32, free_tickets: u32, type_hash: u64`).
+pub const POI_INFO_WIRE_BYTES: u64 = 24u64
+/// Maximum search radius in blocks accepted by `WorldRead.poi_find` (`128`).
+pub const POI_FIND_MAX_RADIUS: u32 = 128u32
+/// Maximum `PoiInfo` entries returned by one `WorldRead.poi_find` call (`256`).
+pub const POI_FIND_MAX_RESULTS: u64 = 256u64
+/// Maximum response byte size of `OP_WR_POI_FIND` (`6148` bytes).
+pub const POI_FIND_RESP_MAX_BYTES: u64 = 6148u64
+
+/// Point-of-interest record returned by `WorldRead.poi_find`.
+@derive(Copy, Eq)
+pub struct PoiInfo {
+    /// Block X coordinate.
+    pub x: i32
+    /// Block Y coordinate.
+    pub y: i32
+    /// Block Z coordinate.
+    pub z: i32
+    /// Remaining free tickets (`0` means fully occupied / taken).
+    pub free_tickets: u32
+    /// `PoiType` registry ID hash (`xxh64("ns:path", 0)`).
+    pub type_hash: u64
+}
+
+/// Returns a zeroed `PoiInfo` suitable for initializing caller output arrays.
+@budget(max_heap_allocs: 0)
+pub fn poi_info_empty() -> PoiInfo {
+    PoiInfo { x: 0i32, y: 0i32, z: 0i32, free_tickets: 0u32, type_hash: 0u64 }
+}
+
+/// Simulated point-of-interest entry stored in `SimBlockPolicyState`.
+@derive(Copy, Eq)
+pub struct SimPoiEntry {
+    /// Dimension ID.
+    pub dim: i32
+    /// POI record.
+    pub info: PoiInfo
+    /// Optional matching tag hash (`0` when untagged).
+    pub tag_hash: u64
+}
+
+/// Encodes an `OP_WR_POI_FIND` request (`32` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_poi_find_req(
+    mut dst: [u8],
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    radius: u32,
+    max_out: u32,
+    target_hash: u64,
+) -> bool {
+    if dst.len() < POI_FIND_REQ_WIRE_BYTES { return false }
+    if radius > POI_FIND_MAX_RADIUS || target_hash == 0u64 || max_out == 0u32 { return false }
+    let mo: u32 = if max_out.to_u64() > POI_FIND_MAX_RESULTS { POI_FIND_MAX_RESULTS.to_u32() } else { max_out }
+    wire.put_i32_le(mut dst, 0u64, dim)
+    wire.put_i32_le(mut dst, 4u64, x)
+    wire.put_i32_le(mut dst, 8u64, y)
+    wire.put_i32_le(mut dst, 12u64, z)
+    wire.put_u32_le(mut dst, 16u64, radius)
+    wire.put_u32_le(mut dst, 20u64, mo)
+    wire.put_u64_le(mut dst, 24u64, target_hash)
+    true
+}
+
+/// Encodes a `PoiInfo` slice response into `dst`, returning bytes written (`0` if too small).
+@budget(max_heap_allocs: 0)
+pub fn encode_poi_find_resp(mut dst: [u8], items: [PoiInfo]) -> u64 {
+    let n: u64 = if items.len() > POI_FIND_MAX_RESULTS { POI_FIND_MAX_RESULTS } else { items.len() }
+    let total: u64 = POI_FIND_RESP_HDR_BYTES + n * POI_INFO_WIRE_BYTES
+    if dst.len() < total { return 0u64 }
+    wire.put_u32_le(mut dst, 0u64, n.to_u32())
+    let i: u64 = 0u64
+    while i < n {
+        let at: u64 = POI_FIND_RESP_HDR_BYTES + i * POI_INFO_WIRE_BYTES
+        let p: PoiInfo = items[i]
+        wire.put_i32_le(mut dst, at, p.x)
+        wire.put_i32_le(mut dst, at + 4u64, p.y)
+        wire.put_i32_le(mut dst, at + 8u64, p.z)
+        wire.put_u32_le(mut dst, at + 12u64, p.free_tickets)
+        wire.put_u64_le(mut dst, at + 16u64, p.type_hash)
+        i += 1u64
+    }
+    total
+}
+
+/// Decodes an `OP_WR_POI_FIND` response into `out`, returning the number of entries written.
+@budget(max_heap_allocs: 0)
+pub fn decode_poi_find_resp(src: [u8], mut out: [PoiInfo]) -> u32 {
+    if src.len() < POI_FIND_RESP_HDR_BYTES { return 0u32 }
+    let cnt: u64 = wire.get_u32_le(src, 0u64).to_u64()
+    if cnt > POI_FIND_MAX_RESULTS || src.len() < POI_FIND_RESP_HDR_BYTES + cnt * POI_INFO_WIRE_BYTES {
+        return 0u32
+    }
+    let n: u64 = if cnt < out.len() { cnt } else { out.len() }
+    let i: u64 = 0u64
+    while i < n {
+        let at: u64 = POI_FIND_RESP_HDR_BYTES + i * POI_INFO_WIRE_BYTES
+        out[i] = PoiInfo {
+            x: wire.get_i32_le(src, at),
+            y: wire.get_i32_le(src, at + 4u64),
+            z: wire.get_i32_le(src, at + 8u64),
+            free_tickets: wire.get_u32_le(src, at + 12u64),
+            type_hash: wire.get_u64_le(src, at + 16u64),
+        }
+        i += 1u64
+    }
+    n.to_u32()
+}
+
+/// Adds a simulated POI entry for `WorldRead.poi_find` in `SimHost`.
+pub fn sim_add_poi(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, info: PoiInfo) {
+    sim_add_poi_tagged(s, dim, info, 0u64)
+}
+
+/// Adds a simulated POI entry with an optional matching `tag_hash` (for example `xxh64("#minecraft:village", 0)`) in `SimHost`.
+pub fn sim_add_poi_tagged(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, info: PoiInfo, tag_hash: u64) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.pois.push(SimPoiEntry { dim, info, tag_hash })
+    })
+}
+
+/// Clears all simulated POI entries in `SimHost`.
+pub fn sim_clear_pois(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.pois.clear()
+    })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn poi_before(da: i64, a: PoiInfo, db: i64, b: PoiInfo) -> bool {
+    if da != db { return da < db }
+    if a.x != b.x { return a.x < b.x }
+    if a.y != b.y { return a.y < b.y }
+    if a.z != b.z { return a.z < b.z }
+    a.type_hash < b.type_hash
+}
+
+/// Evaluates `WorldRead.poi_find` against an already-locked `SimState`.
+pub fn sim_poi_find_locked(
+    st: SimState,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    radius: u32,
+    target_hash: u64,
+    mut out: [PoiInfo],
+) -> u32 {
+    if radius > POI_FIND_MAX_RADIUS || target_hash == 0u64 || out.len() == 0u64 { return 0u32 }
+    if (sim_dimension_flags_locked(st, dim) & DIM_FLAG_LOADED) == 0u32 { return 0u32 }
+    let r: i64 = radius.to_i64()
+    let r2: i64 = r * r
+    let hits: Vec<(i64, PoiInfo)> = Vec.new<(i64, PoiInfo)>()
+    let i: u64 = 0u64
+    while i < st.block_policy.pois.len() {
+        let e: SimPoiEntry = st.block_policy.pois[i]
+        if e.dim == dim && (e.info.type_hash == target_hash || (e.tag_hash != 0u64 && e.tag_hash == target_hash)) {
+            let dx: i64 = e.info.x.to_i64() - x.to_i64()
+            let dy: i64 = e.info.y.to_i64() - y.to_i64()
+            let dz: i64 = e.info.z.to_i64() - z.to_i64()
+            if dx >= -r && dx <= r && dy >= -r && dy <= r && dz >= -r && dz <= r {
+                let d2: i64 = dx * dx + dy * dy + dz * dz
+                if d2 <= r2 {
+                    hits.push((d2, e.info))
+                }
+            }
+        }
+        i += 1u64
+    }
+    let a: u64 = 1u64
+    while a < hits.len() {
+        let (kd, kp): (i64, PoiInfo) = hits[a]
+        let b: u64 = a
+        while b > 0u64 {
+            let (pd, pp): (i64, PoiInfo) = hits[b - 1u64]
+            if poi_before(kd, kp, pd, pp) {
+                hits[b] = (pd, pp)
+                b -= 1u64
+            } else {
+                break
+            }
+        }
+        hits[b] = (kd, kp)
+        a += 1u64
+    }
+    let cap0: u64 = if out.len() < POI_FIND_MAX_RESULTS { out.len() } else { POI_FIND_MAX_RESULTS }
+    let n: u64 = if hits.len() < cap0 { hits.len() } else { cap0 }
+    let k: u64 = 0u64
+    while k < n {
+        let (_d, p): (i64, PoiInfo) = hits[k]
+        out[k] = p
+        k += 1u64
+    }
+    n.to_u32()
 }
