@@ -731,6 +731,84 @@ test "issue_2386_sim_set_block_flags_loaded_and_no_y_alias" {
     }
 }
 
+test "issue_2389_sim_chunk_events_follow_effective_loadedness" {
+    // 1. Ticket-held column suppresses UNLOAD on explicit unload until the ticket expires.
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, -3i32, 7i32, true)
+    provide { SimHost(s) } {
+        let ev: [ChunkEvent; 8] = [chunk_event_empty(); 8]
+        assert WorldRead.chunk_events(0u64, mut ev) == 1u32
+        assert ev[0u64].kind_mask == CHUNK_EVENT_LOAD
+        let seq: u64 = ev[0u64].seq
+
+        assert WorldWrite.chunk_ticket(0i32, -3i32, 7i32, 0u8, 2u32)
+        // Already loaded -> no duplicate LOAD.
+        assert WorldRead.chunk_events(seq, mut ev) == 0u32
+
+        sim_set_chunk_loaded(s, 0i32, -3i32, 7i32, false)
+        assert WorldRead.is_loaded(0i32, -3i32, 7i32)
+        // Still held by ticket -> no premature UNLOAD.
+        assert WorldRead.chunk_events(seq, mut ev) == 0u32
+
+        sim_advance_tick(s)
+        assert WorldRead.is_loaded(0i32, -3i32, 7i32)
+        assert WorldRead.chunk_events(seq, mut ev) == 0u32
+
+        sim_advance_tick(s)
+        assert !WorldRead.is_loaded(0i32, -3i32, 7i32)
+        assert WorldRead.chunk_events(seq, mut ev) == 1u32
+        assert ev[0u64].kind_mask == CHUNK_EVENT_UNLOAD
+        assert ev[0u64].cx == -3i32 && ev[0u64].cz == 7i32
+        let qs: [u8; 0] = []
+        assert WorldRead.chunk_snapshot(0i32, -3i32, 7i32, CHUNK_SNAPSHOT_ALLOW_UNLOADING, mut qs) > 0i64
+    }
+
+    // 2. Standalone chunk_ticket, chunk_ticket_ticking, and chunk_force each emit LOAD, UNLOAD, and grace snapshot.
+    for mode in 0i32..3i32 {
+        let s2 = sim_new()
+        defer sim_close(move s2)
+        provide { SimHost(s2) } {
+            let ev: [ChunkEvent; 8] = [chunk_event_empty(); 8]
+            let qs: [u8; 0] = []
+            assert WorldRead.chunk_events(0u64, mut ev) == 0u32
+            if mode == 0i32 { assert WorldWrite.chunk_ticket(0i32, -3i32, 7i32, 0u8, 2u32) }
+            if mode == 1i32 { assert WorldWrite.chunk_ticket_ticking(0i32, -3i32, 7i32, 0u8, 2u32) }
+            if mode == 2i32 { assert WorldWrite.chunk_force(0i32, -3i32, 7i32, true) }
+            assert WorldRead.is_loaded(0i32, -3i32, 7i32)
+            assert WorldRead.chunk_events(0u64, mut ev) == 1u32
+            assert ev[0u64].kind_mask == CHUNK_EVENT_LOAD
+            let c1: u64 = ev[0u64].seq
+
+            if mode == 2i32 {
+                assert WorldWrite.chunk_force(0i32, -3i32, 7i32, false)
+            } else {
+                sim_advance_tick(s2)
+                sim_advance_tick(s2)
+            }
+            assert !WorldRead.is_loaded(0i32, -3i32, 7i32)
+            assert WorldRead.chunk_events(c1, mut ev) == 1u32
+            assert ev[0u64].kind_mask == CHUNK_EVENT_UNLOAD
+            assert WorldRead.chunk_snapshot(0i32, -3i32, 7i32, CHUNK_SNAPSHOT_ALLOW_UNLOADING, mut qs) > 0i64
+        }
+    }
+
+    // 3. Overlapping plain + ticking tickets expiring on the same tick emit exactly one UNLOAD.
+    let s3 = sim_new()
+    defer sim_close(move s3)
+    provide { SimHost(s3) } {
+        let ev: [ChunkEvent; 8] = [chunk_event_empty(); 8]
+        assert WorldWrite.chunk_ticket(0i32, 4i32, 5i32, 0u8, 1u32)
+        assert WorldWrite.chunk_ticket_ticking(0i32, 4i32, 5i32, 0u8, 1u32)
+        assert WorldRead.chunk_events(0u64, mut ev) == 1u32
+        let c: u64 = ev[0u64].seq
+        sim_advance_tick(s3)
+        assert !WorldRead.is_loaded(0i32, 4i32, 5i32)
+        assert WorldRead.chunk_events(c, mut ev) == 1u32
+        assert ev[0u64].kind_mask == CHUNK_EVENT_UNLOAD
+    }
+}
+
 test "issue_2099_sim_reserve_event_journals_zero_alloc_block_writes" {
     let s = sim_new()
 

@@ -11985,12 +11985,22 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 if sim_forced_chunk_count_locked(st) >= WORLD_MAX_FORCED_CHUNKS {
                     return false
                 }
+                let was_loaded: bool = sim_is_chunk_loaded_locked(st, dim, cx, cz)
                 let idx: u64 = ensure_dim_idx(mut st, dim)
                 let _: bool = st.dims[idx].forced_chunks.insert(key)
+                sim_remove_evicting_chunk(mut st, dim, cx, cz)
+                if !was_loaded {
+                    sim_emit_chunk_load_locked(mut st, dim, cx, cz)
+                }
                 true
             } else {
-                if find_dim_idx(st, dim) is .Some(idx) {
-                    let _: bool = st.dims[idx].forced_chunks.remove(key)
+                let removed: bool = if find_dim_idx(st, dim) is .Some(idx) {
+                    st.dims[idx].forced_chunks.remove(key)
+                } else {
+                    false
+                }
+                if removed && !sim_is_chunk_loaded_locked(st, dim, cx, cz) {
+                    sim_emit_chunk_unload_locked(mut st, dim, cx, cz)
                 }
                 true
             }
@@ -12004,9 +12014,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
                 return false
             }
-            let now: u64 = st.frame
-            let slot: u32 = st.active_mod_slot.to_u32()
-            sim_chunk_ticket_locked(mut st.block_policy, now, slot, dim, cx, cz, radius, ticks)
+            sim_apply_chunk_ticket_with_events_locked(mut st, dim, cx, cz, radius, ticks, false)
         })
     }
     fn chunk_ticket_ticking(dim: i32, cx: i32, cz: i32, radius: u8, ticks: u32) -> bool {
@@ -12017,9 +12025,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
                 return false
             }
-            let now: u64 = st.frame
-            let slot: u32 = st.active_mod_slot.to_u32()
-            sim_chunk_ticket_ticking_locked(mut st.block_policy, now, slot, dim, cx, cz, radius, ticks)
+            sim_apply_chunk_ticket_with_events_locked(mut st, dim, cx, cz, radius, ticks, true)
         })
     }
     fn component_intern(meta_id: u32, payload: [u8]) -> bool {

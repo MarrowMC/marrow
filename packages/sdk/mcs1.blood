@@ -1739,21 +1739,233 @@ pub fn sim_chunk_snapshot_locked(st: SimState, dim: i32, cx: i32, cz: i32, flags
     -1i64
 }
 
+priv fn sim_chunk_section_mask(st: SimState, dim: i32) -> (i16, u64) {
+    let (min_sy, max_sy): (i32, i32) = sim_dim_section_range(st, dim)
+    let cnt: u64 = (max_sy - min_sy + 1i32).to_u64()
+    let mask: u64 = if cnt >= 64u64 { std.u64.MAX } else { (1u64 << cnt) - 1u64 }
+    (min_sy.to_i16(), mask)
+}
+
+priv fn sim_emit_chunk_load_locked(mut st: SimState, dim: i32, cx: i32, cz: i32) {
+    let key: u64 = pack_chunk_pos(cx, cz)
+    let (min_sy, mask): (i16, u64) = sim_chunk_section_mask(st, dim)
+    sim_remove_evicting_chunk(mut st, dim, cx, cz)
+    let g: u32 = sim_chunk_gen_bump(mut st, dim, key)
+    let _seq: u64 = sim_push_chunk_event_locked(mut st, dim, cx, cz, CHUNK_EVENT_LOAD, min_sy, mask, g)
+}
+
+priv fn sim_emit_chunk_unload_locked(mut st: SimState, dim: i32, cx: i32, cz: i32) {
+    let key: u64 = pack_chunk_pos(cx, cz)
+    let (min_sy, mask): (i16, u64) = sim_chunk_section_mask(st, dim)
+    let g: u32 = sim_chunk_gen_get(st, dim, key)
+    if st.chunk_events.polled {
+        let dim_idx: Option<u64> = find_dim_idx(st, dim)
+        let empty: [u8; 0] = []
+        let need: i64 = sim_encode_loaded_chunk_mcs1(st, dim_idx, dim, cx, cz, MCS1_FLAG_UNLOADING, false, false, mut empty)
+        if need > 0i64 && need.to_u64() <= CHUNK_EVICT_GRACE_MAX_BYTES {
+            let snap: Vec<u8> = Vec.filled<u8>(need.to_u64(), 0u8)
+            let _w: i64 = sim_encode_loaded_chunk_mcs1(st, dim_idx, dim, cx, cz, MCS1_FLAG_UNLOADING, false, false, mut snap.view_of_mut())
+            sim_store_evicting_chunk(mut st, dim, cx, cz, move snap)
+        }
+    }
+    let _ev: u32 = sim_container_evict_chunk_locked(mut st, dim, cx, cz)
+    let _seq: u64 = sim_push_chunk_event_locked(mut st, dim, cx, cz, CHUNK_EVENT_UNLOAD, min_sy, mask, g)
+}
+
+priv fn sim_purge_expired_chunk_tickets_locked(mut st: SimState, now: u64) {
+    let any_exp: bool = false
+    let i: u64 = 0u64
+    while i < st.block_policy.chunk_tickets.len() {
+        if st.block_policy.chunk_tickets[i].expires_at <= now {
+            any_exp = true
+            break
+        }
+        i += 1u64
+    }
+    if !any_exp {
+        let j: u64 = 0u64
+        while j < st.block_policy.ticking_chunk_tickets.len() {
+            if st.block_policy.ticking_chunk_tickets[j].expires_at <= now {
+                any_exp = true
+                break
+            }
+            j += 1u64
+        }
+    }
+    if !any_exp {
+        return
+    }
+    let expired: Vec<SimChunkTicket> = Vec.new<SimChunkTicket>()
+    let pi: u64 = 0u64
+    while pi < st.block_policy.chunk_tickets.len() {
+        let e: SimChunkTicket = st.block_policy.chunk_tickets[pi]
+        if e.expires_at <= now {
+            let _rm = st.block_policy.chunk_tickets.swap_remove(pi) ?? e
+            expired.push(e)
+        } else {
+            pi += 1u64
+        }
+    }
+    let ti: u64 = 0u64
+    while ti < st.block_policy.ticking_chunk_tickets.len() {
+        let e: SimChunkTicket = st.block_policy.ticking_chunk_tickets[ti]
+        if e.expires_at <= now {
+            let _rm = st.block_policy.ticking_chunk_tickets.swap_remove(ti) ?? e
+            expired.push(e)
+        } else {
+            ti += 1u64
+        }
+    }
+    let emitted: Vec<(i32, i32, i32)> = Vec.new<(i32, i32, i32)>()
+    let ei: u64 = 0u64
+    while ei < expired.len() {
+        let e: SimChunkTicket = expired[ei]
+        ei += 1u64
+        let r: i32 = e.radius.to_i32()
+        let dx: i32 = -r
+        while dx <= r {
+            let dz: i32 = -r
+            while dz <= r {
+                let tx: i32 = e.cx + dx
+                let tz: i32 = e.cz + dz
+                if !sim_is_chunk_loaded_locked(st, e.dim, tx, tz) {
+                    let dup: bool = false
+                    let k: u64 = 0u64
+                    while k < emitted.len() {
+                        if emitted[k].0 == e.dim && emitted[k].1 == tx && emitted[k].2 == tz {
+                            dup = true
+                            break
+                        }
+                        k += 1u64
+                    }
+                    if !dup {
+                        emitted.push((e.dim, tx, tz))
+                        sim_emit_chunk_unload_locked(mut st, e.dim, tx, tz)
+                    }
+                }
+                dz += 1i32
+            }
+            dx += 1i32
+        }
+    }
+}
+
+priv fn sim_apply_chunk_ticket_with_events_locked(
+    mut st: SimState,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    radius: u8,
+    ticks: u32,
+    ticking: bool,
+) -> bool {
+    let now: u64 = st.frame
+    let slot: u32 = st.active_mod_slot.to_u32()
+    sim_purge_expired_chunk_tickets_locked(mut st, now)
+    if ticks == 0u32 {
+        let old_r: Option<u8> = .None
+        if ticking {
+            let i: u64 = 0u64
+            while i < st.block_policy.ticking_chunk_tickets.len() {
+                let e: SimChunkTicket = st.block_policy.ticking_chunk_tickets[i]
+                if e.owner_slot == slot && e.dim == dim && e.cx == cx && e.cz == cz {
+                    old_r = .Some(e.radius)
+                    break
+                }
+                i += 1u64
+            }
+        } else {
+            let i: u64 = 0u64
+            while i < st.block_policy.chunk_tickets.len() {
+                let e: SimChunkTicket = st.block_policy.chunk_tickets[i]
+                if e.owner_slot == slot && e.dim == dim && e.cx == cx && e.cz == cz {
+                    old_r = .Some(e.radius)
+                    break
+                }
+                i += 1u64
+            }
+        }
+        let ok: bool = if ticking {
+            sim_chunk_ticket_ticking_locked(mut st.block_policy, now, slot, dim, cx, cz, radius, 0u32)
+        } else {
+            sim_chunk_ticket_locked(mut st.block_policy, now, slot, dim, cx, cz, radius, 0u32)
+        }
+        if ok {
+            if old_r is .Some(r_u8) {
+                let r: i32 = r_u8.to_i32()
+                let dx: i32 = -r
+                while dx <= r {
+                    let dz: i32 = -r
+                    while dz <= r {
+                        let tx: i32 = cx + dx
+                        let tz: i32 = cz + dz
+                        if !sim_is_chunk_loaded_locked(st, dim, tx, tz) {
+                            sim_emit_chunk_unload_locked(mut st, dim, tx, tz)
+                        }
+                        dz += 1i32
+                    }
+                    dx += 1i32
+                }
+            }
+        }
+        return ok
+    }
+    // Stack bitset covers up to radius 16 ((2*16+1)^2 = 1089 <= 1152 bits) with zero heap allocs
+    // so renewals and capacity rejections stay strictly @budget(max_heap_allocs: 0).
+    let was_unloaded: [u64; 18] = [0u64; 18]
+    let r: i32 = radius.to_i32()
+    let bi: u64 = 0u64
+    let dx: i32 = -r
+    while dx <= r {
+        let dz: i32 = -r
+        while dz <= r {
+            if !sim_is_chunk_loaded_locked(st, dim, cx + dx, cz + dz) {
+                let w: u64 = bi >> 6u64
+                let b: u64 = bi & 63u64
+                was_unloaded[w] = was_unloaded[w] | (1u64 << b)
+            }
+            bi += 1u64
+            dz += 1i32
+        }
+        dx += 1i32
+    }
+    let ok: bool = if ticking {
+        sim_chunk_ticket_ticking_locked(mut st.block_policy, now, slot, dim, cx, cz, radius, ticks)
+    } else {
+        sim_chunk_ticket_locked(mut st.block_policy, now, slot, dim, cx, cz, radius, ticks)
+    }
+    if !ok {
+        return false
+    }
+    let bi2: u64 = 0u64
+    let dx2: i32 = -r
+    while dx2 <= r {
+        let dz2: i32 = -r
+        while dz2 <= r {
+            let w: u64 = bi2 >> 6u64
+            let b: u64 = bi2 & 63u64
+            if (was_unloaded[w] & (1u64 << b)) != 0u64 {
+                sim_emit_chunk_load_locked(mut st, dim, cx + dx2, cz + dz2)
+            }
+            bi2 += 1u64
+            dz2 += 1i32
+        }
+        dx2 += 1i32
+    }
+    true
+}
+
 /// Updates simulated loaded state for `(dim, cx, cz)`, emitting `CHUNK_EVENT_LOAD` or
 /// `CHUNK_EVENT_UNLOAD` and populating `st.evicting_chunks` when `st.chunk_events.polled` is set.
 pub fn sim_set_chunk_loaded_locked(mut st: SimState, dim: i32, cx: i32, cz: i32, loaded: bool) {
     let key: u64 = pack_chunk_pos(cx, cz)
-    let (min_sy, max_sy): (i32, i32) = sim_dim_section_range(st, dim)
-    let cnt: u64 = (max_sy - min_sy + 1i32).to_u64()
-    let mask: u64 = if cnt >= 64u64 { std.u64.MAX } else { (1u64 << cnt) - 1u64 }
     if loaded {
+        let was_loaded: bool = sim_is_chunk_loaded_locked(st, dim, cx, cz)
         let idx: u64 = ensure_dim_idx(mut st, dim)
-        let was_loaded: bool = st.dims[idx].loaded_chunks.contains(key) || st.dims[idx].forced_chunks.contains(key)
         let _: bool = st.dims[idx].loaded_chunks.insert(key)
         sim_remove_evicting_chunk(mut st, dim, cx, cz)
         if !was_loaded {
-            let g: u32 = sim_chunk_gen_bump(mut st, dim, key)
-            let _seq: u64 = sim_push_chunk_event_locked(mut st, dim, cx, cz, CHUNK_EVENT_LOAD, min_sy.to_i16(), mask, g)
+            sim_emit_chunk_load_locked(mut st, dim, cx, cz)
         }
         return
     }
@@ -1763,22 +1975,8 @@ pub fn sim_set_chunk_loaded_locked(mut st: SimState, dim: i32, cx: i32, cz: i32,
     if !st.dims[idx].loaded_chunks.contains(key) {
         return
     }
-    let still_forced: bool = st.dims[idx].forced_chunks.contains(key)
-    let g: u32 = sim_chunk_gen_get(st, dim, key)
-    if !still_forced && st.chunk_events.polled {
-        let empty: [u8; 0] = []
-        let need: i64 = sim_encode_loaded_chunk_mcs1(st, .Some(idx), dim, cx, cz, MCS1_FLAG_UNLOADING, false, false, mut empty)
-        if need > 0i64 && need.to_u64() <= CHUNK_EVICT_GRACE_MAX_BYTES {
-            let snap: Vec<u8> = Vec.filled<u8>(need.to_u64(), 0u8)
-            let _w: i64 = sim_encode_loaded_chunk_mcs1(st, .Some(idx), dim, cx, cz, MCS1_FLAG_UNLOADING, false, false, mut snap.view_of_mut())
-            sim_store_evicting_chunk(mut st, dim, cx, cz, move snap)
-        }
-    }
     let _: bool = st.dims[idx].loaded_chunks.remove(key)
-    if !still_forced {
-        if !sim_is_chunk_loaded_locked(st, dim, cx, cz) {
-            let _ev: u32 = sim_container_evict_chunk_locked(mut st, dim, cx, cz)
-        }
-        let _seq: u64 = sim_push_chunk_event_locked(mut st, dim, cx, cz, CHUNK_EVENT_UNLOAD, min_sy.to_i16(), mask, g)
+    if !sim_is_chunk_loaded_locked(st, dim, cx, cz) {
+        sim_emit_chunk_unload_locked(mut st, dim, cx, cz)
     }
 }
