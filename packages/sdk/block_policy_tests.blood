@@ -2549,6 +2549,36 @@ test "issue_2946_sim_structure_find_held_enforces_completed_cap" {
     }
 }
 
+test "issue_2947_sim_rejects_client_domain_feature_place_and_structure_find" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let feature: u64 = std.hash.xxh64("minecraft:oak", 0u64)
+    let hash: u64 = std.hash.xxh64("minecraft:desert_pyramid", 0u64)
+    sim_register_feature(s, feature, true)
+    sim_add_structure_find_target(s, 0i32, 8i32, 72i32, -4i32, hash, 0u64, false)
+
+    provide { SimHost(s) } {
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        let srv_req: u32 = WorldRead.structure_find(0i32, 0i32, 0i32, hash, 8u32, false)
+        assert srv_req != 0u32
+
+        // Client domain cannot poll/consume server results, start searches, or place features.
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldRead.structure_find_poll(srv_req).status == STRUCTURE_FIND_NONE
+        assert WorldRead.structure_find(0i32, 0i32, 0i32, hash, 8u32, false) == 0u32
+        assert !WorldWrite.place_feature(0i32, 0i32, 65i32, 0i32, feature)
+
+        // Server domain still sees the unconsumed result and zero placed features from the client.
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert sim_take_placed_features(s).is_empty()
+        let got: StructureFindResult = WorldRead.structure_find_poll(srv_req)
+        assert got.status == STRUCTURE_FIND_FOUND && got.x == 8i32 && got.z == -4i32
+        assert WorldWrite.place_feature(0i32, 0i32, 65i32, 0i32, feature)
+        let placed = sim_take_placed_features(s)
+        assert placed.len() == 1u64 && placed[0u64].feature_hash == feature
+    }
+}
+
 test "issue_1968_sim_host_structure_find_and_poll" {
     assert OP_WR_STRUCTURE_FIND == 0x07F0u32
     assert OP_WR_STRUCTURE_FIND_POLL == 0x07F1u32
