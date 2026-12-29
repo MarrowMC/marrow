@@ -905,6 +905,59 @@ pub fn DecorateReport.is_complete(r: DecorateReport) -> bool {
     r.structures_skipped_overflow == 0u64
 }
 
+/// Recorded outcome of one accepted `StructurePlacement` during `stage_decorate_with_placements`.
+///
+/// Convert chunk-local `origin_lx` and `origin_lz` to world block coordinates with
+/// `work.cx.to_i64() * 16 + origin_lx` and `work.cz.to_i64() * 16 + origin_lz` before adding
+/// saved schematic block-entity or entity offsets.
+@derive(Copy, Eq)
+pub struct PlacedStructure {
+    /// Index of the matching rule in `GenConfig.structures`.
+    pub rule_index: u64
+    /// Chosen chunk-local anchor X in `0..16` before applying `schem.offset_x`.
+    pub anchor_lx: i32
+    /// Chosen world-space anchor Y (including surface height + 1 and `y_offset` when `anchor_surface` is `true`) before applying `schem.offset_y`.
+    pub anchor_y: i32
+    /// Chosen chunk-local anchor Z in `0..16` before applying `schem.offset_z`.
+    pub anchor_lz: i32
+    /// Adjusted chunk-local origin X (`anchor_lx + schem.offset_x`, widened to `i64` to avoid overflow).
+    pub origin_lx: i64
+    /// Adjusted world-space origin Y (`anchor_y + schem.offset_y`, widened to `i64` to avoid overflow).
+    pub origin_y: i64
+    /// Adjusted chunk-local origin Z (`anchor_lz + schem.offset_z`, widened to `i64` to avoid overflow).
+    pub origin_lz: i64
+    /// Number of voxels recorded into `work.voxels` and `work.overflow` for this placement.
+    pub placed_voxels: u64
+}
+
+/// Returns a zeroed `PlacedStructure` for initializing fixed-size output buffers.
+@budget(max_heap_allocs: 0)
+pub fn placed_structure_empty() -> PlacedStructure {
+    PlacedStructure {
+        rule_index: 0u64,
+        anchor_lx: 0i32,
+        anchor_y: 0i32,
+        anchor_lz: 0i32,
+        origin_lx: 0i64,
+        origin_y: 0i64,
+        origin_lz: 0i64,
+        placed_voxels: 0u64,
+    }
+}
+
+/// Result of `stage_decorate_with_placements`, combining `DecorateReport` with output-slice accounting.
+@derive(Copy, Eq)
+pub struct DecoratePlacementsReport {
+    /// Overall structure placement and overflow-skip summary.
+    pub report: DecorateReport
+    /// Number of `PlacedStructure` records written into `out`.
+    pub written: u64
+    /// Total number of accepted structure placements (equals `report.structures_placed`).
+    pub total: u64
+    /// `true` when `out.len()` was smaller than `total` and trailing records could not be stored.
+    pub truncated: bool
+}
+
 @budget(max_heap_allocs: 0)
 priv fn decorate_report_empty() -> DecorateReport {
     DecorateReport {
@@ -1279,8 +1332,13 @@ priv fn decorate_trees(mut work: ChunkWork, cfg: GenConfig) {
     }
 }
 
-priv fn decorate_structures_checked(mut work: ChunkWork, cfg: GenConfig) -> DecorateReport {
+priv fn decorate_structures_into(
+    mut work: ChunkWork,
+    cfg: GenConfig,
+    mut out: [PlacedStructure],
+) -> DecoratePlacementsReport {
     let report: DecorateReport = decorate_report_empty()
+    let written: u64 = 0u64
     let si: u64 = 0u64
     while si < cfg.structures.len() {
         let spacing: i32 = cfg.structures[si].spacing_chunks
@@ -1327,8 +1385,21 @@ priv fn decorate_structures_checked(mut work: ChunkWork, cfg: GenConfig) -> Deco
                             cfg.structures[si].skip_air,
                             cfg.air_state,
                         ) {
-                            .Ok(_) => {
+                            .Ok(placed) => {
                                 report.structures_placed += 1u64
+                                if written < out.len() {
+                                    out[written] = PlacedStructure {
+                                        rule_index: si,
+                                        anchor_lx: ox,
+                                        anchor_y: oy,
+                                        anchor_lz: oz,
+                                        origin_lx: ox.to_i64() + cfg.structures[si].schem.offset_x.to_i64(),
+                                        origin_y: oy.to_i64() + cfg.structures[si].schem.offset_y.to_i64(),
+                                        origin_lz: oz.to_i64() + cfg.structures[si].schem.offset_z.to_i64(),
+                                        placed_voxels: placed,
+                                    }
+                                    written += 1u64
+                                }
                             },
                             .Err(ov) => {
                                 report.structures_skipped_overflow += 1u64
@@ -1344,11 +1415,44 @@ priv fn decorate_structures_checked(mut work: ChunkWork, cfg: GenConfig) -> Deco
         }
         si += 1u64
     }
-    report
+    let total: u64 = report.structures_placed
+    DecoratePlacementsReport {
+        report,
+        written,
+        total,
+        truncated: written < total,
+    }
 }
 
 priv fn decorate_structures(mut work: ChunkWork, cfg: GenConfig) {
-    let _ = decorate_structures_checked(mut work, cfg)
+    let empty: [PlacedStructure; 0] = []
+    let _ = decorate_structures_into(mut work, cfg, mut empty)
+}
+
+/// Stage 4 (`DECORATE`) that also records the chosen anchor, offset-adjusted origin, rule index,
+/// and placed voxel count for each accepted `StructurePlacement` into `out` (zero heap allocations).
+///
+/// At most one placement is accepted per rule in `cfg.structures`, so sizing `out` to at least
+/// `cfg.structures.len()` prevents truncation. When `out` is smaller than the number of accepted
+/// placements, the first `out.len()` entries are written and the returned report sets
+/// `truncated = true` with `written < total`. Structures skipped due to `MAX_OVERFLOW_VOXELS` are
+/// not recorded in `out` and are reported in `report.structures_skipped_overflow`.
+pub fn stage_decorate_with_placements(
+    mut work: ChunkWork,
+    cfg: GenConfig,
+    mut out: [PlacedStructure],
+) -> DecoratePlacementsReport {
+    if work.height == 0u16 || work.voxels.len() == 0u64 {
+        return DecoratePlacementsReport {
+            report: decorate_report_empty(),
+            written: 0u64,
+            total: 0u64,
+            truncated: false,
+        }
+    }
+    decorate_ores(mut work, cfg)
+    decorate_trees(mut work, cfg)
+    decorate_structures_into(mut work, cfg, mut out)
 }
 
 /// Stage 4 (`DECORATE`) with explicit overflow reporting: scatters ores, trees, and grid-jittered
@@ -1358,12 +1462,8 @@ priv fn decorate_structures(mut work: ChunkWork, cfg: GenConfig) {
 /// `stamp_schematic_checked`. A structure whose in-halo voxels do not fit is skipped without writing
 /// partial local or overflow voxels and recorded in the returned `DecorateReport`.
 pub fn stage_decorate_checked(mut work: ChunkWork, cfg: GenConfig) -> DecorateReport {
-    if work.height == 0u16 || work.voxels.len() == 0u64 {
-        return decorate_report_empty()
-    }
-    decorate_ores(mut work, cfg)
-    decorate_trees(mut work, cfg)
-    decorate_structures_checked(mut work, cfg)
+    let empty: [PlacedStructure; 0] = []
+    stage_decorate_with_placements(mut work, cfg, mut empty).report
 }
 
 /// Stage 4 (`DECORATE`): scatters ores, trees, and grid-jittered schematic structures

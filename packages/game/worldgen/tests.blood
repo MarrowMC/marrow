@@ -1746,3 +1746,109 @@ test "issue_2895_stage_decorate_prevents_and_reports_partial_halo_overflow" {
     assert fit_rep.first_overflow_rule is .None
     assert count_state(w, 73u32) == 512u64 && w.overflow.len() == 1536u64
 }
+
+test "issue_2916_stage_decorate_with_placements_exposes_anchor_origin_and_truncation" {
+    let cfg: GenConfig = preset_overworld_demo(17u64)
+    cfg.ores.clear()
+    cfg.trees.clear()
+    cfg.structures.clear()
+
+    // Rule 0: fixed-Y 1x4x1 storehouse with non-zero schematic offset.
+    let s0: schematic.Schematic = schematic.Schematic.new(1u16, 4u16, 1u16)?
+    s0.offset_x = -2i32
+    s0.offset_y = 1i32
+    s0.offset_z = 3i32
+    let chest_pal: u16 = s0.intern_state("minecraft:chest")?
+    s0.set(0u16, 0u16, 0u16, chest_pal)
+    let ids0: Vec<u32> = Vec.new<u32>()
+    ids0.push(cfg.air_state)
+    ids0.push(73u32)
+    cfg.structures.push(StructurePlacement {
+        schem: move s0,
+        palette_map: move ids0,
+        spacing_chunks: 1i32,
+        separation_chunks: 0i32,
+        biome_filter: -1i32,
+        y_offset: 64i16,
+        anchor_surface: false,
+        skip_air: true,
+        salt: 17u64,
+    })
+
+    // Rule 1: surface-anchored 1x1x1 marker with y_offset = 2.
+    let s1: schematic.Schematic = schematic.Schematic.new(1u16, 1u16, 1u16)?
+    let mark_pal: u16 = s1.intern_state("minecraft:barrel")?
+    s1.set(0u16, 0u16, 0u16, mark_pal)
+    let ids1: Vec<u32> = Vec.new<u32>()
+    ids1.push(cfg.air_state)
+    ids1.push(74u32)
+    cfg.structures.push(StructurePlacement {
+        schem: move s1,
+        palette_map: move ids1,
+        spacing_chunks: 1i32,
+        separation_chunks: 0i32,
+        biome_filter: -1i32,
+        y_offset: 2i16,
+        anchor_surface: true,
+        skip_air: true,
+        salt: 99u64,
+    })
+
+    let w: ChunkWork = ChunkWork.new(-64i16, 384u16)
+    w.reset(-1i32, 2i32, 17u64)
+    // Flat solid floor at Y = 20 so surface anchor lands at 20 + 1 + 2 = 23 (unless directly under rule 0's chest).
+    for lz in 0i32..16i32 {
+        for lx in 0i32..16i32 {
+            w.set(lx, 20i32, lz, STATE_STONE)
+        }
+    }
+    let out: [PlacedStructure; 4] = [placed_structure_empty(); 4]
+    let res: DecoratePlacementsReport = stage_decorate_with_placements(mut w, cfg, mut out)
+    assert res.report.is_complete()
+    assert res.written == 2u64 && res.total == 2u64 && !res.truncated
+
+    let p0: PlacedStructure = out[0u64]
+    assert p0.rule_index == 0u64
+    assert p0.anchor_lx >= 0i32 && p0.anchor_lx < 16i32
+    assert p0.anchor_lz >= 0i32 && p0.anchor_lz < 16i32
+    assert p0.anchor_y == 64i32
+    assert p0.origin_lx == p0.anchor_lx.to_i64() - 2i64
+    assert p0.origin_y == 65i64
+    assert p0.origin_lz == p0.anchor_lz.to_i64() + 3i64
+    assert p0.placed_voxels == 1u64
+    if p0.origin_lx >= 0i64 && p0.origin_lx < 16i64 && p0.origin_lz >= 0i64 && p0.origin_lz < 16i64 {
+        assert w.get(p0.origin_lx.to_i32(), p0.origin_y.to_i32(), p0.origin_lz.to_i32()) == 73u32
+    } else {
+        assert w.overflow.len() == 1u64
+        assert w.overflow[0u64].dx.to_i64() == p0.origin_lx
+        assert w.overflow[0u64].y.to_i64() == p0.origin_y
+        assert w.overflow[0u64].dz.to_i64() == p0.origin_lz
+        assert w.overflow[0u64].state_id == 73u32
+    }
+
+    let p1: PlacedStructure = out[1u64]
+    assert p1.rule_index == 1u64
+    let expected_floor: i32 = if p1.anchor_lx.to_i64() == p0.origin_lx && p1.anchor_lz.to_i64() == p0.origin_lz { 65i32 } else { 20i32 }
+    assert p1.anchor_y == expected_floor + 1i32 + 2i32
+    assert p1.origin_lx == p1.anchor_lx.to_i64() && p1.origin_y == p1.anchor_y.to_i64() && p1.origin_lz == p1.anchor_lz.to_i64()
+    assert p1.placed_voxels == 1u64
+    assert w.get(p1.anchor_lx, p1.anchor_y, p1.anchor_lz) == 74u32
+
+    // Caller can emit BlockEntityStamp / SpawnStamp directly from the reported origin.
+    let wx: i32 = (w.cx.to_i64() * 16i64 + p1.origin_lx).to_i32()
+    let wz: i32 = (w.cz.to_i64() * 16i64 + p1.origin_lz).to_i32()
+    assert w.push_spawn(SpawnStamp { entity_key_id: 1u32, x: wx.to_f32() + 0.5f32, y: (p1.origin_y + 1i64).to_f32(), z: wz.to_f32() + 0.5f32 })
+    assert w.spawn_stamps.len() == 1u64
+
+    // Insufficient output capacity is reported explicitly without dropping the first record.
+    w.reset(-1i32, 2i32, 17u64)
+    for lz in 0i32..16i32 {
+        for lx in 0i32..16i32 {
+            w.set(lx, 20i32, lz, STATE_STONE)
+        }
+    }
+    let small: [PlacedStructure; 1] = [placed_structure_empty(); 1]
+    let trunc: DecoratePlacementsReport = stage_decorate_with_placements(mut w, cfg, mut small)
+    assert trunc.written == 1u64 && trunc.total == 2u64 && trunc.truncated
+    assert small[0u64] == p0
+}
