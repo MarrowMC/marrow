@@ -1761,6 +1761,52 @@ public final class Mc264PackSyncTest {
         check(classMethodInvokes("com/marrow/mc264/Mc264Adapter.class",
             "syncRemoteServerWorldDir", "resolveCurrentServerAddress"),
             "Mc264Adapter.syncRemoteServerWorldDir uses resolveCurrentServerAddress");
+        // #3656: RemoteServerKeyCache skips remoteServerDirKey formatting on unchanged inputs
+        // while invalidating on connection, address, port, name, LAN/realm, or leave changes.
+        {
+            Mc264Adapter.RemoteServerKeyCache rcache = new Mc264Adapter.RemoteServerKeyCache();
+            Object conn1 = new Object();
+            Object conn2 = new Object();
+            check(!rcache.matches(conn1, "example.org", "A", false, false), "i3656: empty cache misses");
+            String k1 = HostCoreRuntime.remoteServerDirKey("example.org", "A", false, false);
+            rcache.record(conn1, "example.org", "A", false, false, k1);
+            // Equal strings with distinct identities hit.
+            check(rcache.matches(conn1, new String("example.org"), new String("A"), false, false),
+                "i3656: distinct equal strings hit");
+            check(k1.equals(rcache.key()), "i3656: cached key preserved");
+            // Equivalent address form misses raw-input guard, yet canonical key still matches.
+            check(!rcache.matches(conn1, "EXAMPLE.org.:25565", "A", false, false),
+                "i3656: equivalent raw address misses fast path");
+            String k1Eq = HostCoreRuntime.remoteServerDirKey("EXAMPLE.org.:25565", "A", false, false);
+            check(k1.equals(k1Eq), "i3656: equivalent address shares canonical key");
+            // Port, rename, LAN, realm, null-address fallback, and new connection all miss.
+            check(!rcache.matches(conn1, "example.org:25566", "A", false, false), "i3656: port change misses");
+            check(!rcache.matches(conn1, "example.org", "Renamed", false, false), "i3656: rename misses");
+            check(!rcache.matches(conn1, "example.org", "A", true, false), "i3656: LAN change misses");
+            check(!rcache.matches(conn1, "example.org", "A", false, true), "i3656: realm change misses");
+            check(!rcache.matches(conn1, null, "A", false, false), "i3656: null address misses");
+            check(!rcache.matches(conn2, "example.org", "A", false, false), "i3656: new connection misses");
+            // Null-address fallback name with realm flag hits on equal content and misses on rename.
+            String kRealm = HostCoreRuntime.remoteServerDirKey(null, "My Realm", false, true);
+            rcache.record(conn2, null, "My Realm", false, true, kRealm);
+            check(rcache.matches(conn2, null, new String("My Realm"), false, true),
+                "i3656: null-address realm fallback hits");
+            check(!rcache.matches(conn2, null, "Other Realm", false, true),
+                "i3656: null-address realm rename misses");
+            // Clear invalidates (leave/disconnect).
+            rcache.clear();
+            check(!rcache.matches(conn2, null, "My Realm", false, true) && rcache.key() == null,
+                "i3656: clear invalidates cache");
+            check(classMethodInvokes("com/marrow/mc264/Mc264Adapter.class",
+                "syncRemoteServerWorldDir", "matches"),
+                "i3656: syncRemoteServerWorldDir checks RemoteServerKeyCache.matches");
+            check(classMethodInvokes("com/marrow/mc264/Mc264Adapter.class",
+                "syncRemoteServerWorldDir", "record"),
+                "i3656: syncRemoteServerWorldDir updates RemoteServerKeyCache.record");
+            check(classMethodInvokes("com/marrow/mc264/Mc264Adapter.class",
+                "leaveRemoteServer", "clear"),
+                "i3656: leaveRemoteServer clears RemoteServerKeyCache");
+        }
         check(classMethodInvokes("com/marrow/mc264/Mc264Adapter.class",
             "syncServerAddressMirror", "resolveCurrentServerAddress"),
             "Mc264Adapter.syncServerAddressMirror uses resolveCurrentServerAddress");

@@ -598,6 +598,55 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private AbstractContainerMenu clientMenuMetaOwner;
     private OwnedMetaSlots clientMenuSlotMeta;
     private int clientMirrorTick;
+    /**
+     * Single-entry cache of the last effective {@link HostCoreRuntime#remoteServerDirKey} inputs
+     * on the client thread so unchanged multiplayer ticks skip address normalization, hashing,
+     * and suffix formatting.
+     */
+    static final class RemoteServerKeyCache {
+        private boolean valid;
+        private Object conn;
+        private String rawAddr;
+        private String fallbackName;
+        private boolean isLan;
+        private boolean isRealm;
+        private String key;
+
+        boolean matches(Object conn, String rawAddr, String fallbackName, boolean isLan, boolean isRealm) {
+            return this.valid
+                && this.conn == conn
+                && this.isLan == isLan
+                && this.isRealm == isRealm
+                && Objects.equals(this.rawAddr, rawAddr)
+                && Objects.equals(this.fallbackName, fallbackName);
+        }
+
+        void record(Object conn, String rawAddr, String fallbackName, boolean isLan, boolean isRealm, String key) {
+            this.valid = true;
+            this.conn = conn;
+            this.rawAddr = rawAddr;
+            this.fallbackName = fallbackName;
+            this.isLan = isLan;
+            this.isRealm = isRealm;
+            this.key = key;
+        }
+
+        String key() {
+            return this.key;
+        }
+
+        void clear() {
+            this.valid = false;
+            this.conn = null;
+            this.rawAddr = null;
+            this.fallbackName = null;
+            this.isLan = false;
+            this.isRealm = false;
+            this.key = null;
+        }
+    }
+
+    private final RemoteServerKeyCache remoteServerKeyCache = new RemoteServerKeyCache();
     private String activeRemoteServerKey;
     private volatile Path activeRemoteServerDir;
 
@@ -3980,8 +4029,14 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         String fallbackName = sd != null ? sd.name : null;
         boolean isLan = sd != null && sd.isLan();
         boolean isRealm = sd != null && sd.isRealm();
+        if (this.activeRemoteServerDir != null
+            && this.activeRemoteServerKey != null
+            && this.remoteServerKeyCache.matches(conn, rawAddr, fallbackName, isLan, isRealm)) {
+            return;
+        }
         String key = HostCoreRuntime.remoteServerDirKey(rawAddr, fallbackName, isLan, isRealm);
         if (key.equals(this.activeRemoteServerKey) && this.activeRemoteServerDir != null) {
+            this.remoteServerKeyCache.record(conn, rawAddr, fallbackName, isLan, isRealm, key);
             return;
         }
         if (this.activeRemoteServerDir != null) {
@@ -3996,6 +4051,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         this.activeRemoteServerKey = key;
         this.activeRemoteServerDir = dir;
+        if (dir != null) {
+            this.remoteServerKeyCache.record(conn, rawAddr, fallbackName, isLan, isRealm, key);
+        } else {
+            this.remoteServerKeyCache.clear();
+        }
         this.remoteSaveTickCounter = 0;
         runtime.publishSessionState(false, true);
         worldIdentity.republish(runtime);
@@ -4017,6 +4077,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     private void leaveRemoteServer() {
         boolean hadRemote = this.activeRemoteServerDir != null;
+        this.remoteServerKeyCache.clear();
         this.activeRemoteServerKey = null;
         this.activeRemoteServerDir = null;
         this.remoteSaveTickCounter = 0;
