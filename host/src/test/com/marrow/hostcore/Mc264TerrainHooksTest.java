@@ -81,6 +81,27 @@ public final class Mc264TerrainHooksTest {
             check(!src.contains("org.lwjgl.vulkan"), p.getFileName() + " must not import org.lwjgl.vulkan");
             check(!src.contains("\u2014"), p.getFileName() + " must not contain em dash");
         }
+        // #3045: transformShaderSource must test shader location before calling shouldTransformShaders().
+        Path tsaClass = Path.of("host", "build", "core-classes-agent", "com", "marrow", "mc264", "TerrainShaderAccel.class");
+        if (Files.isRegularFile(tsaClass)) {
+            ClassModel cm = ClassFile.of().parse(tsaClass);
+            for (MethodModel mm : cm.methods()) {
+                if (!mm.methodName().equalsString("transformShaderSource") || mm.code().isEmpty()) continue;
+                int firstEquals = -1;
+                int firstGate = -1;
+                int idx = 0;
+                for (var el : mm.code().orElseThrow()) {
+                    if (el instanceof InvokeInstruction inv) {
+                        String mn = inv.name().stringValue();
+                        if (firstEquals < 0 && "equals".equals(mn)) firstEquals = idx;
+                        if (firstGate < 0 && "shouldTransformShaders".equals(mn)) firstGate = idx;
+                    }
+                    idx++;
+                }
+                check(firstEquals >= 0 && firstGate > firstEquals,
+                    "#3045: transformShaderSource must check Identifier.equals before shouldTransformShaders");
+            }
+        }
     }
 
     private static Path findMc264Jar() {

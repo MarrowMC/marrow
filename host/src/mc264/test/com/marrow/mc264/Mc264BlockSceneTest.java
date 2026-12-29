@@ -624,8 +624,61 @@ public final class Mc264BlockSceneTest {
             } catch (java.io.IOException ex) {
                 throw new AssertionError("FAIL reading core/terrain.vsh", ex);
             }
+            ClassLoader cl = Mc264BlockSceneTest.class.getClassLoader();
+            if (cl.getResource("io/netty/handler/codec/DecoderException.class") != null
+                    && cl.getResource("com/mojang/util/UndashedUuid.class") != null) {
+                testTransformShaderSourceIdentityGate();
+            }
         } finally {
             Mc264PosedBlockScene.setTerrainVshOverriddenForTest(false);
+        }
+    }
+
+    private static void testTransformShaderSourceIdentityGate() {
+        long prevMask = com.marrow.bridge.MarrowBridge.activeHooksMask;
+        boolean prevDraw = RenderpearlTerrainAccel.terrainDrawEnabled;
+        boolean prevSp = TerrainShaderAccel.shaderpackActive;
+        String prevClot = System.getProperty("marrow.clot");
+        try {
+            var other = net.minecraft.resources.Identifier.withDefaultNamespace("shaders/core/blit_screen.vsh");
+            var vshId = net.minecraft.resources.Identifier.withDefaultNamespace("shaders/core/terrain.vsh");
+            var fshId = net.minecraft.resources.Identifier.withDefaultNamespace("shaders/core/terrain.fsh");
+            var vType = com.mojang.renderpearl.api.pipeline.ShaderType.VERTEX;
+            var fType = com.mojang.renderpearl.api.pipeline.ShaderType.FRAGMENT;
+            String sample = "void main() {}\n";
+            // An invalid path in marrow.clot would throw InvalidPathException if shouldTransformShaders() ran.
+            System.setProperty("marrow.clot", "bad\0path.clot");
+            RenderpearlTerrainAccel.terrainDrawEnabled = true;
+            TerrainShaderAccel.shaderpackActive = false;
+            com.marrow.bridge.MarrowBridge.activeHooksMask = com.marrow.hostcore.HostAbi.HOOK_TERRAIN_DRAW;
+            check(TerrainShaderAccel.transformShaderSource(sample, other, vType) == sample, "#3045: unrelated vsh identity");
+            check(TerrainShaderAccel.transformShaderSource(sample, vshId, fType) == sample, "#3045: mismatched vsh type");
+            check(TerrainShaderAccel.transformShaderSource(sample, fshId, vType) == sample, "#3045: mismatched fsh type");
+            System.clearProperty("marrow.clot");
+            try (var vin = Mc264BlockSceneTest.class.getClassLoader().getResourceAsStream("assets/minecraft/shaders/core/terrain.vsh");
+                 var fin = Mc264BlockSceneTest.class.getClassLoader().getResourceAsStream("assets/minecraft/shaders/core/terrain.fsh")) {
+                if (vin != null && fin != null) {
+                    String rawV = new String(vin.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                    String rawF = new String(fin.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                    String rwV = TerrainShaderAccel.transformShaderSource(rawV, vshId, vType);
+                    String rwF = TerrainShaderAccel.transformShaderSource(rawF, fshId, fType);
+                    check(rwV.contains(TerrainShaderAccel.COMPACT_QUAD_MARKER), "#3045: terrain.vsh rewritten");
+                    check(rwF.contains(TerrainShaderAccel.TERRAIN_FSH_MARKER), "#3045: terrain.fsh rewritten");
+                    com.marrow.bridge.MarrowBridge.activeHooksMask = com.marrow.hostcore.HostAbi.HOOK_TERRAIN_DRAW
+                        | com.marrow.hostcore.HostAbi.HOOK_WORLD_GBUFFER;
+                    check(TerrainShaderAccel.transformShaderSource(rawV, vshId, vType) == rawV, "#3045: gbuffer skips vsh");
+                    check(TerrainShaderAccel.transformShaderSource(rawF, fshId, fType) == rawF, "#3045: gbuffer skips fsh");
+                    check(TerrainShaderAccel.transformShaderSource(sample, other, vType) == sample, "#3045: gbuffer unrelated");
+                }
+            } catch (java.io.IOException ex) {
+                throw new AssertionError(ex);
+            }
+        } finally {
+            com.marrow.bridge.MarrowBridge.activeHooksMask = prevMask;
+            RenderpearlTerrainAccel.terrainDrawEnabled = prevDraw;
+            TerrainShaderAccel.shaderpackActive = prevSp;
+            if (prevClot != null) System.setProperty("marrow.clot", prevClot);
+            else System.clearProperty("marrow.clot");
         }
     }
 

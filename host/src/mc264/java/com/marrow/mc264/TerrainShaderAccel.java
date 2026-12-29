@@ -334,13 +334,15 @@ public final class TerrainShaderAccel {
             return source;
         }
         String out = source;
-        if (shouldTransformShaders()) {
-            if (type == ShaderType.VERTEX && Ids.TERRAIN_VSH_LOC.equals(location)) {
+        if (type == ShaderType.VERTEX && Ids.TERRAIN_VSH_LOC.equals(location)) {
+            if (shouldTransformShaders()) {
                 boolean wantCompact = !RenderpearlTerrainAccel.DISABLE_COMPACT_QUAD;
                 boolean wantMvp = !RenderpearlTerrainAccel.DISABLE_TERRAIN_MVP;
                 out = rewriteTerrainVertex(source, wantCompact, wantMvp);
                 vshPatched = !out.equals(source);
-            } else if (type == ShaderType.FRAGMENT && Ids.TERRAIN_FSH_LOC.equals(location)) {
+            }
+        } else if (type == ShaderType.FRAGMENT && Ids.TERRAIN_FSH_LOC.equals(location)) {
+            if (shouldTransformShaders()) {
                 out = rewriteTerrainFragment(source);
                 fshPatched = !out.equals(source);
             }
