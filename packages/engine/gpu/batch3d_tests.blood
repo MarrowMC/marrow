@@ -180,13 +180,16 @@ test "instance bounds follow scale, rotation, and translation of an off-centre m
 }
 
 test "billboard and skinned instances get bounds that hold for any facing or pose" {
-    // The farthest corner from the pivot is (2, 1, 4): sqrt(5) away in the billboard plane and
-    // sqrt(21) away for a rig that can bend anywhere.
+    // Flat z=0 quad farthest corner is (2, 1, 0): sqrt(5). Volumetric (2, 1, 4) is sqrt(21)
+    // for both billboard (MRHI retains local Z) and skinned instances.
+    let flat: Aabb3 = Aabb3.new(1.0f32, 0.0f32, 0.0f32, 2.0f32, 1.0f32, 0.0f32)
+    let bf: Aabb3 = aabb_transform_instance(flat, b3t_inst_at(0.0f32, 0.0f32, -5.0f32, MESH_FLAG_BILLBOARD))
+    assert b3t_approx(bf.max_x, 2.236068f32, 0.001f32) && b3t_approx(bf.min_z, -7.236068f32, 0.001f32)
     let local: Aabb3 = Aabb3.new(1.0f32, 0.0f32, 0.0f32, 2.0f32, 1.0f32, 4.0f32)
     let bb: Aabb3 = aabb_transform_instance(local, b3t_inst_at(0.0f32, 0.0f32, -5.0f32, MESH_FLAG_BILLBOARD))
-    assert b3t_approx(bb.max_x, 2.236068f32, 0.001f32) && b3t_approx(bb.min_z, -7.236068f32, 0.001f32)
+    assert b3t_approx(bb.max_x, 4.582576f32, 0.001f32) && b3t_approx(bb.min_z, -9.582576f32, 0.001f32)
     let by: Aabb3 = aabb_transform_instance(local, b3t_inst_at(0.0f32, 0.0f32, -5.0f32, MESH_FLAG_BILLBOARD_Y))
-    assert b3t_approx(by.max_x, 2.236068f32, 0.001f32)
+    assert b3t_approx(by.max_x, 4.582576f32, 0.001f32)
     let sk: Aabb3 = aabb_transform_instance(local, b3t_inst_at(0.0f32, 0.0f32, -5.0f32, MESH_FLAG_SKINNED))
     assert b3t_approx(sk.max_x, 4.582576f32, 0.001f32) && b3t_approx(sk.min_y, -4.582576f32, 0.001f32)
 }
@@ -1302,4 +1305,51 @@ test "issue_2741_instance_batch_sorted_fastpath_and_disorder_transition" {
     let batch: InstanceBatch = InstanceBatch.with_capacity(8u64)
     let ref_bytes: [u8; 512] = [0u8; 512]
     b3t_2741_exercise_no_alloc(mut batch, mut ref_bytes)
+}
+
+
+@budget(max_heap_allocs: 0)
+priv fn b3t_3660_check_billboard_z_no_alloc() {
+    let fr: math.Frustum = math.frustum_from_vp(math.m4_perspective(math.HALF_PI, 1.0f32, 0.1f32, 100.0f32))
+    let offset_neg: Aabb3 = Aabb3.new(-0.25f32, -0.25f32, -4.0f32, 0.25f32, 0.25f32, -4.0f32)
+    let offset_pos: Aabb3 = Aabb3.new(-0.25f32, -0.25f32, 4.0f32, 0.25f32, 0.25f32, 4.0f32)
+    let flat: Aabb3 = Aabb3.new(-0.25f32, -0.25f32, 0.0f32, 0.25f32, 0.25f32, 0.0f32)
+
+    let inst: MeshInstance = MeshInstance.identity()
+    inst.rel_pos_sx = [6.0f32, 0.0f32, -4.0f32, 1.0f32]
+    assert mesh_instance_visible(fr, offset_neg, inst)
+
+    let flags: [u16; 3] = [MESH_FLAG_BILLBOARD, MESH_FLAG_BILLBOARD_Y, MESH_FLAG_BILLBOARD | MESH_FLAG_BILLBOARD_Y]
+    for fl in flags {
+        inst.meta[2u64] = fl
+        assert mesh_instance_visible(fr, offset_neg, inst)
+        assert mesh_instance_visible(fr, offset_pos, inst)
+        assert !mesh_instance_visible(fr, flat, inst)
+    }
+
+    // Non-uniform negative Z scale expands the billboard radius to include |z * sz|.
+    let z_only: Aabb3 = Aabb3.new(0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 2.0f32)
+    let scaled: MeshInstance = MeshInstance.identity()
+    scaled.meta[2u64] = MESH_FLAG_BILLBOARD
+    scaled.rel_pos_sx = [1.0f32, 2.0f32, -10.0f32, 1.0f32]
+    scaled.scale_yz = [1.0f32, -3.0f32]
+    let sb: Aabb3 = aabb_transform_instance(z_only, scaled)
+    assert b3t_approx(sb.min_x, -5.0f32, 0.0001f32) && b3t_approx(sb.max_x, 7.0f32, 0.0001f32)
+    assert b3t_approx(sb.min_z, -16.0f32, 0.0001f32) && b3t_approx(sb.max_z, -4.0f32, 0.0001f32)
+
+    // Clearly outside is still culled, and non-finite Z scale is rejected.
+    let far: MeshInstance = MeshInstance.identity()
+    far.meta[2u64] = MESH_FLAG_BILLBOARD_Y
+    far.rel_pos_sx = [20.0f32, 0.0f32, -4.0f32, 1.0f32]
+    assert !mesh_instance_visible(fr, offset_neg, far)
+
+    let bad: MeshInstance = MeshInstance.identity()
+    bad.meta[2u64] = MESH_FLAG_BILLBOARD
+    bad.rel_pos_sx = [0.0f32, 0.0f32, -4.0f32, 1.0f32]
+    bad.scale_yz = [1.0f32, std.f32.NAN]
+    assert !mesh_instance_visible(fr, offset_neg, bad)
+}
+
+test "issue_3660_billboard_cull_includes_local_z_offset" {
+    b3t_3660_check_billboard_z_no_alloc()
 }

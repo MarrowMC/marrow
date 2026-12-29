@@ -222,9 +222,15 @@ pub fn aabb_transform_instance(local: Aabb3, inst: MeshInstance) -> Aabb3 {
         return Aabb3.from_sphere(px, py, pz, r)
     }
     if (flags & (MESH_FLAG_BILLBOARD | MESH_FLAG_BILLBOARD_Y)) != 0u16 {
-        let rx: f32 = std.f32.abs(scx) + sex
-        let ry: f32 = std.f32.abs(scy) + sey
-        let r: f32 = std.f32.sqrt(rx * rx + ry * ry)
+        // MRHI applies B * R * S (scale first, then orthonormal local and billboard rotations),
+        // preserving all three scaled axes including local Z offsets and volumetric meshes.
+        if !std.f32.is_finite(sx) || !std.f32.is_finite(sy) || !std.f32.is_finite(sz) {
+            return Aabb3.from_sphere(px, py, pz, std.f32.NAN)
+        }
+        let rx: f64 = std.f32.max(std.f32.abs(local.min_x), std.f32.abs(local.max_x)).to_f64() * std.f32.abs(sx).to_f64()
+        let ry: f64 = std.f32.max(std.f32.abs(local.min_y), std.f32.abs(local.max_y)).to_f64() * std.f32.abs(sy).to_f64()
+        let rz: f64 = std.f32.max(std.f32.abs(local.min_z), std.f32.abs(local.max_z)).to_f64() * std.f32.abs(sz).to_f64()
+        let r: f32 = std.f64.sqrt(rx * rx + ry * ry + rz * rz).to_f32()
         return Aabb3.from_sphere(px, py, pz, r)
     }
 
