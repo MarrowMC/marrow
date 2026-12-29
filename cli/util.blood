@@ -2460,6 +2460,20 @@ priv fn json_push_f64(mut b: std.bytes.Bytes, x: f64, decimals: u8) {
     b.push_str(s)
 }
 
+/// Appends a finite `f64` as a shortest round-trippable RFC 8259 JSON number
+/// (normalizing `-0.0` to `0.0`, and emitting `null` for NaN/infinity).
+priv fn json_push_f64_exact(mut b: std.bytes.Bytes, x: f64) {
+    if !std.f64.is_finite(x) {
+        b.push_str("null")
+        return
+    }
+    if x == 0.0f64 {
+        b.push_str("0.0")
+        return
+    }
+    b.push_str("${x}")
+}
+
 priv fn json_quote(s: str) -> str {
     let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 2u64)
     json_push_str(mut b, s)

@@ -819,13 +819,13 @@ priv fn format_diff_png_json(
     jb.push_str(",\"max_channel_diff\":")
     jb.push_u64(diff.max_channel_delta.to_u64())
     jb.push_str(",\"mae\":")
-    json_push_f64(mut jb, mae, 6u8)
+    json_push_f64_exact(mut jb, mae)
     jb.push_str(",\"mae_pct\":")
-    json_push_f64(mut jb, diff.mae_pct, 6u8)
+    json_push_f64_exact(mut jb, diff.mae_pct)
     jb.push_str(",\"rmse\":")
-    json_push_f64(mut jb, diff.rmse, 6u8)
+    json_push_f64_exact(mut jb, diff.rmse)
     jb.push_str(",\"rmse_norm\":")
-    json_push_f64(mut jb, diff.rmse_norm, 6u8)
+    json_push_f64_exact(mut jb, diff.rmse_norm)
     jb.push_str(",\"max_channel_delta\":")
     jb.push_u64(diff.max_channel_delta.to_u64())
     jb.push_str(",\"changed_pixels\":")
@@ -833,13 +833,13 @@ priv fn format_diff_png_json(
     jb.push_str(",\"total_pixels\":")
     jb.push_u64(diff.total_pixels)
     jb.push_str(",\"changed_pixel_pct\":")
-    json_push_f64(mut jb, changed_pixel_pct, 6u8)
+    json_push_f64_exact(mut jb, changed_pixel_pct)
     jb.push_str(",\"max_mae\":")
-    json_push_f64(mut jb, threshold, 6u8)
+    json_push_f64_exact(mut jb, threshold)
     jb.push_str(",\"threshold\":")
-    json_push_f64(mut jb, threshold, 6u8)
+    json_push_f64_exact(mut jb, threshold)
     jb.push_str(",\"threshold_pct\":")
-    json_push_f64(mut jb, threshold_pct, 6u8)
+    json_push_f64_exact(mut jb, threshold_pct)
     jb.push_str(",\"crop\":")
     match crop {
         .Some(r) => {
@@ -4554,6 +4554,90 @@ test "docs_out_json_reports_ok_false_on_symbol_miss" {
         assert is_valid_json_text(mix_out.trim())
         assert mix_out.starts_with("{\"ok\":false,\"out\":")
         assert mix_out.contains("\"count\":1,\"package_count\":1,\"error\":\"symbol 'demo.Nope' not found under ")
+        assert install_capture_take(err_cap).len() == 0u64
+    }
+}
+
+test "diff_png_json_preserves_round_trip_precision_for_tiny_mae" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i2461-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        assert fs_mkdir_all(base)
+
+        let rgba_a: Vec<u8> = Vec.filled<u8>(8192u64, 0u8)
+        let png_a: Vec<u8> = image.encode_png_rgba8(16u32, 128u32, rgba_a.view_of(), false)
+        let pa: str = pjoin(base, "a.png")
+        assert fs_write_bytes(pa, png_a.view_of())
+
+        // Unmodified control passes at --max-mae 0 with mae == 0.0.
+        assert cmd_diff_png(["diff-png", pa.clone(), pa.clone(), "--max-mae", "0", "--json"]) == 0u8
+        let j_eq: str = install_capture_take(out_cap)
+        let ok_eq: bool = try {
+            let c: std.json.Cursor = std.json.Cursor.new(j_eq.trim())
+            c.field("passed")?.as_bool()? && c.field("mae")?.as_f64()? == 0.0f64 && c.field("max_mae")?.as_f64()? == 0.0f64
+        } catch { std.json.Bad { .. } => false }
+        assert ok_eq
+
+        // 1-LSB delta in each of R, G, B, A on a 16x128 RGBA image (mae ~= 4.787071078431372e-7).
+        let ch: u64 = 0u64
+        while ch < 4u64 {
+            let rgba_b: Vec<u8> = Vec.filled<u8>(8192u64, 0u8)
+            rgba_b[ch] = 1u8
+            let png_b: Vec<u8> = image.encode_png_rgba8(16u32, 128u32, rgba_b.view_of(), false)
+            let pb: str = pjoin(base, "b${ch}.png")
+            assert fs_write_bytes(pb, png_b.view_of())
+
+            let ths: [str; 3] = ["0", "0.0000004", "0.00000049"]
+            let want_pass: [bool; 3] = [false, false, true]
+            let ti: u64 = 0u64
+            while ti < 3u64 {
+                let rc: u8 = cmd_diff_png(["diff-png", pa.clone(), pb.clone(), "--max-mae", ths[ti].clone(), "--json"])
+                assert rc == (if want_pass[ti] { 0u8 } else { 1u8 })
+                let js: str = install_capture_take(out_cap)
+                let ok_c: bool = try {
+                    let c: std.json.Cursor = std.json.Cursor.new(js.trim())
+                    let passed: bool = c.field("passed")?.as_bool()?
+                    let mae: f64 = c.field("mae")?.as_f64()?
+                    let max_mae: f64 = c.field("max_mae")?.as_f64()?
+                    let thr: f64 = c.field("threshold")?.as_f64()?
+                    passed == want_pass[ti] && mae > 4.0e-7f64 && mae < 4.9e-7f64 && max_mae == thr && (mae <= max_mae) == passed
+                } catch { std.json.Bad { .. } => false }
+                assert ok_c
+                ti += 1u64
+            }
+
+            // Percent mode preserves `mae_pct <= threshold_pct == passed` too.
+            let pths: [str; 2] = ["0.00004", "0.000049"]
+            let pwant: [bool; 2] = [false, true]
+            let pi: u64 = 0u64
+            while pi < 2u64 {
+                let rc: u8 = cmd_diff_png(["diff-png", pa.clone(), pb.clone(), "--threshold-pct", pths[pi].clone(), "--json"])
+                assert rc == (if pwant[pi] { 0u8 } else { 1u8 })
+                let js: str = install_capture_take(out_cap)
+                let ok_p: bool = try {
+                    let c: std.json.Cursor = std.json.Cursor.new(js.trim())
+                    let passed: bool = c.field("passed")?.as_bool()?
+                    let mp: f64 = c.field("mae_pct")?.as_f64()?
+                    let tp: f64 = c.field("threshold_pct")?.as_f64()?
+                    passed == pwant[pi] && (mp <= tp) == passed
+                } catch { std.json.Bad { .. } => false }
+                assert ok_p
+                pi += 1u64
+            }
+            ch += 1u64
+        }
         assert install_capture_take(err_cap).len() == 0u64
     }
 }
