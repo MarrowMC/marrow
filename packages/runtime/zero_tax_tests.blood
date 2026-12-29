@@ -1119,3 +1119,64 @@ test "compute_active_masks_bound_scan_to_materialized_slots_and_meta" {
     assert (c_over & wire.ABI_CAP_MIC) == 0u64
     assert (compute_active_hooks_with_caps(core, over, c_over) & wire.HOOK_XP_ORB) == 0u64
 }
+
+test "sync_loader_mods_into_tables_bounded_empty_sparse_and_full" {
+    // 1. Empty loader and bridge.
+    let core: RuntimeCore = RuntimeCore.new()
+    let b: HostBridge = HostBridge.new()
+    assert core.loader.slots.len() == 0u64
+    sync_loader_mods_into_tables(mut core, mut b)
+    assert core.mod_count == 0u32
+    assert b.mods.len() == 0u64
+
+    // 2. Sparse materialized slots (len 6): slot 2 inactive with stale agent quarantine,
+    //    slot 5 active with retained manifest caps.
+    loader_ensure_slot_len(mut core.loader, 6u64)
+    core.agent.traps.quarantined[2u64] = true
+    core.loader.slots[5u64].active = true
+    core.loader.slots[5u64].enabled = true
+    core.loader.slots[5u64].hooks_mask = wire.HOOK_HUD_2D
+    core.loader.slots[5u64].granted_caps = abi_vtable.SVC_BIT_UI
+    core.loader.slots[5u64].last_us = 37u32
+    core.loader.slots[5u64].trap_count = 2u32
+    core.loader.slots[5u64].has_config_schema = true
+    core.loader.slots[5u64].last_trap_reason = "boom"
+    sync_loader_mods_into_tables(mut core, mut b)
+    assert core.mod_count == 6u32
+    assert b.mods.len() == 6u64
+    assert !core.agent.traps.quarantined[2u64]
+    assert core.agent.mod_enabled[5u64]
+    assert core.agent.mod_last_us[5u64] == 37u32
+    assert core.agent.traps.counts[5u64] == 2u32
+    assert b.mods[5u64].granted_svc_mask == abi_vtable.SVC_BIT_UI
+    assert b.mods[5u64].caps_mask == abi_vtable.SVC_BIT_UI
+    assert b.mods[5u64].hooks_mask == wire.HOOK_HUD_2D
+    assert b.mods[5u64].has_config_schema
+    assert b.mods[5u64].trap_reason == "boom"
+
+    // Retained manifest caps are not overwritten when has_manifest_caps is true;
+    // mod_count remains a high-water mark when slot 5 deactivates.
+    b.mods[5u64].has_manifest_caps = true
+    b.mods[5u64].caps_mask = manifest.CAP_HUD
+    core.loader.slots[5u64].granted_caps = abi_vtable.SVC_BIT_UI | abi_vtable.SVC_BIT_NET
+    sync_loader_mods_into_tables(mut core, mut b)
+    assert b.mods[5u64].granted_svc_mask == (abi_vtable.SVC_BIT_UI | abi_vtable.SVC_BIT_NET)
+    assert b.mods[5u64].caps_mask == manifest.CAP_HUD
+
+    core.loader.slots[5u64].active = false
+    sync_loader_mods_into_tables(mut core, mut b)
+    assert core.mod_count == 6u32
+
+    // 3. Full 1024-slot cap (slot 1023 active).
+    loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
+    core.loader.slots[1023u64].active = true
+    core.loader.slots[1023u64].enabled = false
+    core.loader.slots[1023u64].hooks_mask = wire.HOOK_SERVER_TICK
+    core.loader.slots[1023u64].granted_caps = abi_vtable.SVC_BIT_WORLD_READ
+    sync_loader_mods_into_tables(mut core, mut b)
+    assert core.mod_count == MAX_MOD_SLOTS
+    assert b.mods.len() == MAX_MOD_SLOTS.to_u64()
+    assert !core.agent.mod_enabled[1023u64]
+    assert b.mods[1023u64].hooks_mask == wire.HOOK_SERVER_TICK
+    assert b.mods[1023u64].granted_svc_mask == abi_vtable.SVC_BIT_WORLD_READ
+}

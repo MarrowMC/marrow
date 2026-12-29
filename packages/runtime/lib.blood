@@ -1138,8 +1138,9 @@ pub fn drain_chunk_ingest_ring(
 /// `core.agent`, and `b.mods` (with `is_builtin = false` for slots
 /// `>= BUILTIN_MOD_COUNT`).
 pub fn sync_loader_mods_into_tables(mut core: RuntimeCore, mut b: HostBridge) {
+    let slot_limit: u32 = std.num.min<u64>(core.loader.slots.len(), MAX_MOD_SLOTS.to_u64()).to_u32()
     let s: u32 = 0u32
-    while s < MAX_MOD_SLOTS {
+    while s < slot_limit {
         let idx: u64 = s.to_u64()
         if idx < core.loader.slots.len()
             && (core.loader.slots[idx].active || core.loader.slots[idx].quarantined)
@@ -1168,8 +1169,10 @@ pub fn sync_loader_mods_into_tables(mut core: RuntimeCore, mut b: HostBridge) {
     }
     agent.recompute_quarantined_count(mut core.agent.traps)
     sync_mod_tables(mut core, mut b)
+    let meta_span: u64 = std.num.min<u64>(core.loader.slots.len(), b.mods.len())
+    let meta_limit: u32 = std.num.min<u64>(meta_span, MAX_MOD_SLOTS.to_u64()).to_u32()
     let j: u32 = 0u32
-    while j < MAX_MOD_SLOTS {
+    while j < meta_limit {
         let idx: u64 = j.to_u64()
         if idx < core.loader.slots.len()
             && idx < b.mods.len()
