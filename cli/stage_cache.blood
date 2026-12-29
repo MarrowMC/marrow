@@ -115,6 +115,7 @@ priv struct StageSyncCtx {
     priv dirty: bool
     priv stamp_invalidated: bool
     priv had_valid_stamp: bool
+    priv mods_pruned: bool
 }
 
 priv fn stage_sync_disabled() -> StageSyncCtx {
@@ -134,6 +135,7 @@ priv fn stage_sync_disabled() -> StageSyncCtx {
         dirty: false
         stamp_invalidated: false
         had_valid_stamp: false
+        mods_pruned: false
     }
 }
 
@@ -548,17 +550,21 @@ priv fn stage_sync_bytes(
     .Ok(())
 }
 
-priv fn stage_sync_write_workspace_blood(mut ctx: StageSyncCtx, members: Vec<str>) -> Result<(), str> needs { std.sys.Fs } {
-    let text: str = format_workspace_blood(members)
-    let dst: str = pjoin(ctx.stage_dir, "workspace.blood")
+/// Ensures a caller-generated text file at `stage_rel` inside `ctx.stage_dir` is a regular
+/// non-symlink file with exact byte content `text`, rewriting atomically only when missing
+/// or changed, and marks `stage_rel` in `ctx.kept` so `stage_sync_finish` retains it.
+/// Returns `true` when the file was written, or `false` when the existing file matched.
+priv fn stage_sync_write_generated_text(mut ctx: StageSyncCtx, stage_rel: str, text: str) -> Result<bool, str> needs { std.sys.Fs } {
+    stage_sync_ensure_real_parent(mut ctx, stage_rel)?
+    let dst: str = pjoin(ctx.stage_dir, stage_rel)
     let dst_opt: Option<std.sys.Stat> = stage_sync_prepare_dst(mut ctx, dst)?
     let need_write: bool = match dst_opt {
         .Some(ds) => {
-            if ds.len != text.len() {
+            if ds.kind != std.sys.FileKind.File || ds.len != text.len() {
                 true
             } else {
-                match fs_read_text(dst) {
-                    .Some(cur) => cur != text,
+                match fs_read_bytes(dst) {
+                    .Some(cur) => !std.bytes.eq(cur.view_of(), text),
                     .None => true,
                 }
             }
@@ -567,10 +573,39 @@ priv fn stage_sync_write_workspace_blood(mut ctx: StageSyncCtx, members: Vec<str
     }
     if need_write {
         if !fs_write_text(dst, text) {
-            return .Err("failed to write staged workspace.blood in '${ctx.stage_dir}'")
+            return .Err("failed to write staged ${stage_rel} in '${ctx.stage_dir}'")
         }
     }
-    let _ = ctx.kept.insert("workspace.blood", true)
+    let _ = ctx.kept.insert(stage_rel.clone(), true)
+    .Ok(need_write)
+}
+
+priv fn stage_sync_write_workspace_blood(mut ctx: StageSyncCtx, members: Vec<str>) -> Result<(), str> needs { std.sys.Fs } {
+    let text: str = format_workspace_blood(members)
+    let _ = stage_sync_write_generated_text(mut ctx, "workspace.blood", text)?
+    .Ok(())
+}
+
+/// Prunes stale entries under `stage_dir/mods` early (before scanning staged mod sources for
+/// content/config-schema exporters) while leaving `workspace.blood` and `fused_pack/*` intact
+/// until the caller registers the final generated files and calls `stage_sync_finish`.
+priv fn stage_sync_prune_staged_mods(mut ctx: StageSyncCtx) -> Result<(), str> needs { std.sys.Fs } {
+    if !ctx.enabled || ctx.mods_pruned {
+        return .Ok(())
+    }
+    let mods_full: str = pjoin(ctx.stage_dir, "mods")
+    if fuse_cache_lstat(mods_full) is .Some(st) {
+        if st.kind == std.sys.FileKind.Dir {
+            let child_kept: bool = stage_sync_prune_rec(mut ctx, "mods")?
+            if !child_kept {
+                fs_remove_tree_quiet(mods_full)
+                if fuse_cache_lstat(mods_full).is_some() {
+                    return .Err("failed to prune stale staging directory '${mods_full}'")
+                }
+            }
+        }
+    }
+    ctx.mods_pruned = true
     .Ok(())
 }
 
@@ -608,6 +643,11 @@ priv fn stage_sync_prune_rec(mut ctx: StageSyncCtx, rel_prefix: str) -> Result<b
                 continue
             }
             if st.kind == std.sys.FileKind.Dir {
+                if rel_prefix.len() == 0u64 && rel == "mods" && ctx.mods_pruned {
+                    any_kept = true
+                    i += 1u64
+                    continue
+                }
                 let child_kept: bool = stage_sync_prune_rec(mut ctx, rel)?
                 if child_kept {
                     any_kept = true
@@ -1187,5 +1227,123 @@ test "issue_3824_stage_prune_skips_redundant_lstat_for_kept_files" {
             s.stats.lookup(mod_lib_k) ?? 0u64
         })
         assert c_ml_sym == 2u64
+    }
+}
+
+test "issue_3822_warm_fuse_stage_retains_unchanged_generated_sources" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3822-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let sdk: str = pjoin(base, "sdk")
+        let rels: Vec<str> = sdk_stage_rel_dirs()
+        let ri: u64 = 0u64
+        while ri < rels.len() {
+            assert fs_write_text(pjoin(pjoin(sdk, rels[ri]), "package.blood"), "Package { name: \"corepkg_${ri}\" caps: [] }\n")
+            ri += 1u64
+        }
+        let mod_dir: str = pjoin(base, "demo")
+        assert fs_write_text(pjoin(mod_dir, "package.blood"), "Package { name: \"demo\" caps: [] }\n")
+        assert fs_write_text(pjoin(mod_dir, "lib.blood"), "namespace demo\n")
+        assert fs_write_text(pjoin(mod_dir, "extra.blood"), "namespace demo\n")
+
+        let stage_dir: str = pjoin(base, "stage")
+        let stamp: str = pjoin(base, "stage.stamp")
+
+        let disp1: str = "// dispatch v1\n"
+        let disp2: str = "// dispatch v2\n"
+        let pkg_s: str = "Package { name: \"fused_pack\" caps: [] }\n"
+        let lib_s: str = "namespace fused_pack\n"
+        let tramp_s: str = "int bmod_tramp(void) { return 0; }\n"
+        let exp_s: str = "namespace fused_pack\n// export\n"
+
+        // 1. Cold pass writes workspace.blood (once, with fused_pack) + 4 core generated files + content_export.blood.
+        let .Ok((sw1, ctx1)) = stage_sdk_and_mods_workspace_for_fuse_open(stage_dir, sdk, [mod_dir.clone()], stamp) else {
+            assert false
+            return
+        }
+        let mem1: Vec<str> = sw1.members.clone()
+        mem1.push("fused_pack")
+        let ws_s: str = format_workspace_blood(mem1)
+        let .Ok(gw1) = fuse_stage_sync_generated_files(mut ctx1, ws_s, disp1, pkg_s, lib_s, tramp_s, .Some(exp_s.clone()), .None) else {
+            assert false
+            return
+        }
+        assert gw1 == 6u64
+        let .Ok(r1) = stage_sync_finish(mut ctx1) else { assert false; return }
+        assert r1.complete
+
+        let .Some(ws_st1) = fuse_cache_lstat(pjoin(stage_dir, "workspace.blood")) else { assert false; return }
+        let .Some(lib_st1) = fuse_cache_lstat(pjoin(stage_dir, "fused_pack/lib.blood")) else { assert false; return }
+        let .Some(tr_st1) = fuse_cache_lstat(pjoin(stage_dir, "fused_pack/c/bmod_tramp.c")) else { assert false; return }
+
+        // 2. Unchanged warm pass performs zero writes, zero unlinks, and zero directory removals.
+        let cnt = std.sync.Shared.new_mutex<StageCountState>(stage_count_state_new())
+        defer { std.sync.Shared.release_mutex(move cnt) }
+        provide { StageCountFs(cnt) } {
+            let .Ok((sw2, ctx2)) = stage_sdk_and_mods_workspace_for_fuse_open(stage_dir, sdk, [mod_dir.clone()], stamp) else {
+                assert false
+                return
+            }
+            let mem2: Vec<str> = sw2.members.clone()
+            mem2.push("fused_pack")
+            let ws_s2: str = format_workspace_blood(mem2)
+            let .Ok(gw2) = fuse_stage_sync_generated_files(mut ctx2, ws_s2, disp1, pkg_s, lib_s, tramp_s, .Some(exp_s.clone()), .None) else {
+                assert false
+                return
+            }
+            assert gw2 == 0u64
+            let .Ok(r2) = stage_sync_finish(mut ctx2) else { assert false; return }
+            assert r2.complete && r2.stats.written == 0u64 && r2.stats.pruned == 0u64
+        }
+        let (w_cnt, rm_cnt, rt_cnt): (u64, u64, u64) = std.sync.Shared.with_mutex<StageCountState, (u64, u64, u64)>(cnt, |mut s: StageCountState| {
+            (s.writes, s.removes, s.remove_trees)
+        })
+        assert w_cnt == 0u64 && rm_cnt == 0u64 && rt_cnt == 0u64
+        assert fuse_cache_lstat(pjoin(stage_dir, "workspace.blood")) is .Some(ws_st2) && ws_st2.inode == ws_st1.inode
+        assert fuse_cache_lstat(pjoin(stage_dir, "fused_pack/lib.blood")) is .Some(lib_st2) && lib_st2.inode == lib_st1.inode
+        assert fuse_cache_lstat(pjoin(stage_dir, "fused_pack/c/bmod_tramp.c")) is .Some(tr_st2) && tr_st2.inode == tr_st1.inode
+
+        // 3. Same-length edit to generated_dispatch.blood rewrites only that file; dropping content_export.blood prunes it.
+        //    Deleting mod's extra.blood is already pruned before returning from `_open`.
+        fs_remove_quiet(pjoin(mod_dir, "extra.blood"))
+        let .Ok((_sw3, ctx3)) = stage_sdk_and_mods_workspace_for_fuse_open(stage_dir, sdk, [mod_dir.clone()], stamp) else {
+            assert false
+            return
+        }
+        assert !fs_exists(pjoin(stage_dir, "mods/demo/extra.blood"))
+        let .Ok(gw3) = fuse_stage_sync_generated_files(mut ctx3, ws_s, disp2, pkg_s, lib_s, tramp_s, .None, .None) else {
+            assert false
+            return
+        }
+        assert gw3 == 1u64
+        let .Ok(r3) = stage_sync_finish(mut ctx3) else { assert false; return }
+        assert r3.complete && r3.stats.pruned == 2u64
+        assert fs_read_text(pjoin(stage_dir, "generated_dispatch.blood")) is .Some(dt) && dt == disp2
+        assert !fs_exists(pjoin(stage_dir, "fused_pack/content_export.blood"))
+        assert fuse_cache_lstat(pjoin(stage_dir, "workspace.blood")) is .Some(ws_st3) && ws_st3.inode == ws_st1.inode
+
+        // 4. Symlinked generated file is refused.
+        let ci: bool = is_win()
+        let sym_st = std.sync.Shared.new_mutex<ParityLinkState>(ParityLinkState {
+            case_insensitive: ci,
+            symlink_keys: [parity_link_key(pjoin(stage_dir, "fused_pack/lib.blood"), ci)],
+            resolve_from_keys: Vec.new<str>(),
+            resolve_to_paths: Vec.new<str>(),
+            blocked_prefix_key: "",
+            blocked_mutations: 0u64,
+        })
+        defer { std.sync.Shared.release_mutex(move sym_st) }
+        provide { ParityLinkFs(sym_st) } {
+            let .Ok((_sw4, ctx4)) = stage_sdk_and_mods_workspace_for_fuse_open(stage_dir, sdk, [mod_dir], stamp) else {
+                assert false
+                return
+            }
+            match fuse_stage_sync_generated_files(mut ctx4, ws_s, disp2, pkg_s, lib_s, tramp_s, .None, .None) {
+                .Ok { .. } => assert false,
+                .Err { error } => assert error.contains("symlink"),
+            }
+        }
     }
 }

@@ -8018,6 +8018,35 @@ priv fn fuse_workspace_dir(lockfile_text: str, mc_ver: str, salt: u64) -> str ne
     temp_stage_dir("fuse", h)
 }
 
+/// Writes the final `workspace.blood` and generated `fused_pack` sources into an open reusable
+/// staging workspace only when missing or byte-different, marking each in `ctx.kept` so the
+/// subsequent `stage_sync_finish` retains them and prunes any removed optional export files.
+/// Returns the number of generated files actually written.
+priv fn fuse_stage_sync_generated_files(
+    mut ctx: StageSyncCtx,
+    ws_blood_src: str,
+    dispatch_v2: str,
+    pkg_src: str,
+    shim_src: str,
+    tramp_c: str,
+    exp_src_opt: Option<str>,
+    cs_src_opt: Option<str>,
+) -> Result<u64, str> needs { std.sys.Fs } {
+    let written: u64 = 0u64
+    if stage_sync_write_generated_text(mut ctx, "workspace.blood", ws_blood_src)? { written += 1u64 }
+    if stage_sync_write_generated_text(mut ctx, "generated_dispatch.blood", dispatch_v2)? { written += 1u64 }
+    if stage_sync_write_generated_text(mut ctx, "fused_pack/package.blood", pkg_src)? { written += 1u64 }
+    if stage_sync_write_generated_text(mut ctx, "fused_pack/lib.blood", shim_src)? { written += 1u64 }
+    if stage_sync_write_generated_text(mut ctx, "fused_pack/c/bmod_tramp.c", tramp_c)? { written += 1u64 }
+    if exp_src_opt is .Some(es) {
+        if stage_sync_write_generated_text(mut ctx, "fused_pack/content_export.blood", es)? { written += 1u64 }
+    }
+    if cs_src_opt is .Some(cs) {
+        if stage_sync_write_generated_text(mut ctx, "fused_pack/config_schema_export.blood", cs)? { written += 1u64 }
+    }
+    .Ok(written)
+}
+
 priv fn gen_fused_pack_package(mod_pkg_names: Vec<str>, has_registrar: bool) -> str {
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
     b.push_str("Package {\n")
@@ -10557,7 +10586,7 @@ priv fn emit_and_build_fused_bmod(
         }
     }
     let stage_stamp: str = if reuse_stage { blood_store_stage_stamp_for_dir(ws_dir) } else { "" }
-    let (staged, stage_sync): (StagedWorkspace, StageSyncResult) = match stage_sdk_and_mods_workspace_for_fuse_cached(ws_dir, sdk_root, stage_mod_dirs, stage_stamp) {
+    let (staged, sync_ctx): (StagedWorkspace, StageSyncCtx) = match stage_sdk_and_mods_workspace_for_fuse_open(ws_dir, sdk_root, stage_mod_dirs, stage_stamp) {
         .Ok { value } => move value,
         .Err { error } => return .Err(move error),
     }
@@ -10639,7 +10668,7 @@ priv fn emit_and_build_fused_bmod(
 
     let pkg_dir: str = pjoin_os(ws_dir, "fused_pack")
     let c_dir: str = pjoin_os(pkg_dir, "c")
-    if !fs_mkdir_all(c_dir) {
+    if !sync_ctx.enabled && !fs_mkdir_all(c_dir) {
         return .Err("failed to create fused build workspace '${pkg_dir}'")
     }
 
@@ -10715,39 +10744,48 @@ priv fn emit_and_build_fused_bmod(
     let tramp_c: str = manifest.emit_bmod_tramp_c()
 
     let ws_blood_src: str = format_workspace_blood(all_members)
+    let exp_src_opt: Option<str> = if want_export { .Some(gen_fused_content_export_source(builders)) } else { .None }
+    let cs_src_opt: Option<str> = if want_cfg_schema { .Some(gen_fused_config_schema_export_source(cfg_schema_specs)) } else { .None }
     let gen_digests: Vec<StageFileDigest> = Vec.with_capacity<StageFileDigest>(7u64)
-    if stage_sync.complete {
+    if sync_ctx.enabled {
         gen_digests.push(stage_digest_of_text("workspace.blood", ws_blood_src))
         gen_digests.push(stage_digest_of_text("generated_dispatch.blood", dispatch_v2))
         gen_digests.push(stage_digest_of_text("fused_pack/package.blood", pkg_src))
         gen_digests.push(stage_digest_of_text("fused_pack/lib.blood", shim_src))
         gen_digests.push(stage_digest_of_text("fused_pack/c/bmod_tramp.c", tramp_c))
+        if exp_src_opt is .Some(es) {
+            gen_digests.push(stage_digest_of_text("fused_pack/content_export.blood", es))
+        }
+        if cs_src_opt is .Some(cs) {
+            gen_digests.push(stage_digest_of_text("fused_pack/config_schema_export.blood", cs))
+        }
+        match fuse_stage_sync_generated_files(mut sync_ctx, ws_blood_src, dispatch_v2, pkg_src, shim_src, tramp_c, exp_src_opt, cs_src_opt) {
+            .Ok { .. } => (),
+            .Err { error } => return .Err(move error),
+        }
+    } else {
+        if !fs_write_text(pjoin(ws_dir, "workspace.blood"), ws_blood_src)
+            || !fs_write_text(pjoin_os(ws_dir, "generated_dispatch.blood"), dispatch_v2)
+            || !fs_write_text(pjoin_os(pkg_dir, "package.blood"), pkg_src)
+            || !fs_write_text(pjoin_os(pkg_dir, "lib.blood"), shim_src)
+            || !fs_write_text(pjoin_os(c_dir, "bmod_tramp.c"), tramp_c)
+        {
+            return .Err("failed to emit fused build workspace files under '${ws_dir}'")
+        }
+        if exp_src_opt is .Some(es) {
+            if !fs_write_text(pjoin_os(pkg_dir, "content_export.blood"), es) {
+                return .Err("failed to emit fused content export source under '${pkg_dir}'")
+            }
+        }
+        if cs_src_opt is .Some(cs) {
+            if !fs_write_text(pjoin_os(pkg_dir, "config_schema_export.blood"), cs) {
+                return .Err("failed to emit fused config schema export source under '${pkg_dir}'")
+            }
+        }
     }
-    if !fs_write_text(pjoin(ws_dir, "workspace.blood"), ws_blood_src)
-        || !fs_write_text(pjoin_os(ws_dir, "generated_dispatch.blood"), dispatch_v2)
-        || !fs_write_text(pjoin_os(pkg_dir, "package.blood"), pkg_src)
-        || !fs_write_text(pjoin_os(pkg_dir, "lib.blood"), shim_src)
-        || !fs_write_text(pjoin_os(c_dir, "bmod_tramp.c"), tramp_c)
-    {
-        return .Err("failed to emit fused build workspace files under '${ws_dir}'")
-    }
-    if want_export {
-        let exp_src: str = gen_fused_content_export_source(builders)
-        if stage_sync.complete {
-            gen_digests.push(stage_digest_of_text("fused_pack/content_export.blood", exp_src))
-        }
-        if !fs_write_text(pjoin_os(pkg_dir, "content_export.blood"), exp_src) {
-            return .Err("failed to emit fused content export source under '${pkg_dir}'")
-        }
-    }
-    if want_cfg_schema {
-        let cs_src: str = gen_fused_config_schema_export_source(cfg_schema_specs)
-        if stage_sync.complete {
-            gen_digests.push(stage_digest_of_text("fused_pack/config_schema_export.blood", cs_src))
-        }
-        if !fs_write_text(pjoin_os(pkg_dir, "config_schema_export.blood"), cs_src) {
-            return .Err("failed to emit fused config schema export source under '${pkg_dir}'")
-        }
+    let stage_sync: StageSyncResult = match stage_sync_finish(mut sync_ctx) {
+        .Ok { value } => move value,
+        .Err { error } => return .Err(move error),
     }
 
     let abs_ws: str = resolve_abs_path(ws_dir)

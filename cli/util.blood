@@ -1707,14 +1707,14 @@ priv fn stage_sdk_and_mods_workspace_impl(
     .Ok(move sw)
 }
 
-priv fn stage_sdk_and_mods_workspace_sync(
+priv fn stage_sdk_and_mods_workspace_sync_open(
     stage_dir: str,
     sdk_root: str,
     mod_dirs: Vec<str>,
     skip_mod_tests: bool,
     skip_mod_assets: bool,
     stamp_path: str,
-) -> Result<(StagedWorkspace, StageSyncResult), str> needs { std.sys.Fs } {
+) -> Result<(StagedWorkspace, StageSyncCtx), str> needs { std.sys.Fs } {
     if !is_sdk_root(sdk_root) {
         return .Err("invalid SDK root '${sdk_root}': expected packages/sdk/package.blood")
     }
@@ -2063,17 +2063,31 @@ priv fn stage_sdk_and_mods_workspace_sync(
         mi += 1u64
     }
 
-    if sync.enabled {
-        stage_sync_write_workspace_blood(mut sync, members)?
-    } else if !write_workspace_blood(stage_dir, members) {
-        return .Err("failed to write staged workspace.blood in '${stage_dir}'")
-    }
-    let sync_res: StageSyncResult = stage_sync_finish(mut sync)?
     .Ok((StagedWorkspace {
         stage_dir: stage_dir.clone()
         members: move members
         mods: move staged_mods
-    }, move sync_res))
+    }, move sync))
+}
+
+priv fn stage_sdk_and_mods_workspace_sync(
+    stage_dir: str,
+    sdk_root: str,
+    mod_dirs: Vec<str>,
+    skip_mod_tests: bool,
+    skip_mod_assets: bool,
+    stamp_path: str,
+) -> Result<(StagedWorkspace, StageSyncResult), str> needs { std.sys.Fs } {
+    let (sw, sync): (StagedWorkspace, StageSyncCtx) = stage_sdk_and_mods_workspace_sync_open(
+        stage_dir, sdk_root, mod_dirs, skip_mod_tests, skip_mod_assets, stamp_path,
+    )?
+    if sync.enabled {
+        stage_sync_write_workspace_blood(mut sync, sw.members)?
+    } else if !write_workspace_blood(stage_dir, sw.members) {
+        return .Err("failed to write staged workspace.blood in '${stage_dir}'")
+    }
+    let sync_res: StageSyncResult = stage_sync_finish(mut sync)?
+    .Ok((move sw, move sync_res))
 }
 
 priv fn stage_sdk_and_mods_workspace_cached(
@@ -2092,6 +2106,22 @@ priv fn stage_sdk_and_mods_workspace_for_fuse_cached(
     stamp_path: str,
 ) -> Result<(StagedWorkspace, StageSyncResult), str> needs { std.sys.Fs } {
     stage_sdk_and_mods_workspace_sync(stage_dir, sdk_root, mod_dirs, true, true, stamp_path)
+}
+
+/// Opens an incremental fuse staging pass: syncs `sdk/` and `mods/` and prunes stale files
+/// under `mods/`, deferring `workspace.blood` and final pruning until the caller writes the
+/// final member list (including `fused_pack`) and generated sources via `stage_sync_write_generated_text`.
+priv fn stage_sdk_and_mods_workspace_for_fuse_open(
+    stage_dir: str,
+    sdk_root: str,
+    mod_dirs: Vec<str>,
+    stamp_path: str,
+) -> Result<(StagedWorkspace, StageSyncCtx), str> needs { std.sys.Fs } {
+    let (sw, sync): (StagedWorkspace, StageSyncCtx) = stage_sdk_and_mods_workspace_sync_open(
+        stage_dir, sdk_root, mod_dirs, true, true, stamp_path,
+    )?
+    stage_sync_prune_staged_mods(mut sync)?
+    .Ok((move sw, move sync))
 }
 
 /// Copies the minimal transitive Marrow SDK packages (omitting SDK test files),
