@@ -3,11 +3,15 @@ package com.marrow.hostcore;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -585,15 +589,19 @@ public final class VersionPolicy {
         return Verdict.OK;
     }
 
-    /** Atomically writes {@code <worldDir>/.marrow/pack.lock.json}. */
+    private static final int MAX_WORLD_LOCK_COMPARE_BYTES = 1024 * 1024;
+    private static final int WORLD_LOCK_COMPARE_BUF_BYTES = 4096;
+
+    /**
+     * Atomically writes {@code <worldDir>/.marrow/pack.lock.json}, skipping the temp-file write
+     * and replacement when an existing non-symlink regular file is already byte-identical.
+     */
     public static void writeWorldLock(Path worldDir, int mcCode, long requiredPackHash, List<Path> clots) throws IOException {
         if (worldDir == null) {
             return;
         }
         Path metaDir = worldDir.resolve(".marrow");
-        Files.createDirectories(metaDir);
         Path target = metaDir.resolve("pack.lock.json");
-        Path tmp = metaDir.resolve("pack.lock.json.tmp");
         StringBuilder sb = new StringBuilder(256);
         sb.append("{\n");
         sb.append("  \"schema\": 1,\n");
@@ -615,11 +623,59 @@ public final class VersionPolicy {
             }
         }
         sb.append("]\n}\n");
-        Files.writeString(tmp, sb.toString(), StandardCharsets.UTF_8);
+        byte[] expected = sb.toString().getBytes(StandardCharsets.UTF_8);
+        if (matchesExistingRegularFile(target, expected)) {
+            return;
+        }
+        Files.createDirectories(metaDir);
+        Path tmp = metaDir.resolve("pack.lock.json.tmp");
+        Files.write(tmp, expected);
         try {
             Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException e) {
             Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    /**
+     * Returns {@code true} only when {@code target} is an existing non-symlink regular file whose
+     * exact bytes equal {@code expected}, reading at most {@code expected.length + 1} bytes through
+     * a single channel handle. Any error, mismatch, or concurrent growth returns {@code false}.
+     */
+    static boolean matchesExistingRegularFile(Path target, byte[] expected) {
+        if (target == null || expected == null || expected.length > MAX_WORLD_LOCK_COMPARE_BYTES) {
+            return false;
+        }
+        try {
+            if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+                return false;
+            }
+            try (SeekableByteChannel ch = Files.newByteChannel(
+                    target, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+                if (ch.size() != expected.length) {
+                    return false;
+                }
+                int bufCap = Math.min(expected.length + 1, WORLD_LOCK_COMPARE_BUF_BYTES);
+                byte[] chunk = new byte[bufCap];
+                ByteBuffer buf = ByteBuffer.wrap(chunk);
+                int pos = 0;
+                for (;;) {
+                    buf.clear();
+                    int n = ch.read(buf);
+                    if (n < 0) {
+                        return pos == expected.length;
+                    }
+                    if (n == 0 || pos + n > expected.length) {
+                        return false;
+                    }
+                    if (!Arrays.equals(chunk, 0, n, expected, pos, pos + n)) {
+                        return false;
+                    }
+                    pos += n;
+                }
+            }
+        } catch (IOException | UnsupportedOperationException e) {
+            return false;
         }
     }
 

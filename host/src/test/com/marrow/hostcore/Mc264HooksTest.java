@@ -81,7 +81,84 @@ public final class Mc264HooksTest {
             check("WORLD_DOWNGRADE_REFUSED".equals(down.code()) && down.message().contains("5141"), "WORLD_DOWNGRADE_REFUSED");
             check(VersionPolicy.checkWorldLock(wd, HostAbi.MC_26_4_1, 0x2222L, diag).ok(), "pack change warns only");
             check(diag.snapshot().stream().anyMatch(e -> "WORLD_PACK_CHANGED".equals(e.code())), "WORLD_PACK_CHANGED logged");
+
+            // #3944: unchanged pack.lock.json skips replacement; any edit/change/missing file rewrites.
+            Path lockFile = wd.resolve(".marrow").resolve("pack.lock.json");
+            Path lockTmp = wd.resolve(".marrow").resolve("pack.lock.json.tmp");
+            byte[] origBytes = java.nio.file.Files.readAllBytes(lockFile);
+            java.nio.file.attribute.FileTime sentinel = java.nio.file.attribute.FileTime.fromMillis(1_700_000_000_000L);
+            java.nio.file.Files.setLastModifiedTime(lockFile, sentinel);
+            VersionPolicy.writeWorldLock(wd, HostAbi.MC_26_4_1, 0x1111L, java.util.List.of(Path.of("pack.clot")));
+            check(java.nio.file.Files.getLastModifiedTime(lockFile).equals(sentinel),
+                "i3944: unchanged pack.lock.json is not replaced");
+            check(!java.nio.file.Files.exists(lockTmp), "i3944: no leftover tmp on skip");
+            check(java.util.Arrays.equals(origBytes, java.nio.file.Files.readAllBytes(lockFile)),
+                "i3944: unchanged bytes preserved");
+
+            // Same-length external edit is repaired.
+            byte[] edited = origBytes.clone();
+            edited[edited.length - 4] = (byte) (edited[edited.length - 4] == 'X' ? 'Y' : 'X');
+            java.nio.file.Files.write(lockFile, edited);
+            java.nio.file.Files.setLastModifiedTime(lockFile, sentinel);
+            VersionPolicy.writeWorldLock(wd, HostAbi.MC_26_4_1, 0x1111L, java.util.List.of(Path.of("pack.clot")));
+            check(java.util.Arrays.equals(origBytes, java.nio.file.Files.readAllBytes(lockFile)),
+                "i3944: same-length edit repaired");
+            check(!java.nio.file.Files.getLastModifiedTime(lockFile).equals(sentinel),
+                "i3944: same-length edit replaced file");
+
+            // Truncated, extended, and invalid files are repaired.
+            java.nio.file.Files.write(lockFile, java.util.Arrays.copyOf(origBytes, origBytes.length - 1));
+            VersionPolicy.writeWorldLock(wd, HostAbi.MC_26_4_1, 0x1111L, java.util.List.of(Path.of("pack.clot")));
+            check(java.util.Arrays.equals(origBytes, java.nio.file.Files.readAllBytes(lockFile)),
+                "i3944: truncated lock repaired");
+            byte[] extended = java.util.Arrays.copyOf(origBytes, origBytes.length + 1);
+            extended[origBytes.length] = '\n';
+            java.nio.file.Files.write(lockFile, extended);
+            VersionPolicy.writeWorldLock(wd, HostAbi.MC_26_4_1, 0x1111L, java.util.List.of(Path.of("pack.clot")));
+            check(java.util.Arrays.equals(origBytes, java.nio.file.Files.readAllBytes(lockFile)),
+                "i3944: extended lock repaired");
+            java.nio.file.Files.writeString(lockFile, "not-json");
+            VersionPolicy.writeWorldLock(wd, HostAbi.MC_26_4_1, 0x1111L, java.util.List.of(Path.of("pack.clot")));
+            check(java.util.Arrays.equals(origBytes, java.nio.file.Files.readAllBytes(lockFile)),
+                "i3944: invalid lock repaired");
+
+            // Changed pack hash, renamed clot, reordered clots, and mcCode each rewrite.
+            VersionPolicy.writeWorldLock(wd, HostAbi.MC_26_4_1, 0x2222L, java.util.List.of(Path.of("pack.clot")));
+            byte[] hashChanged = java.nio.file.Files.readAllBytes(lockFile);
+            check(!java.util.Arrays.equals(origBytes, hashChanged), "i3944: changed pack hash rewrites");
+            VersionPolicy.writeWorldLock(wd, HostAbi.MC_26_4_1, 0x2222L, java.util.List.of(Path.of("other.clot")));
+            byte[] renamed = java.nio.file.Files.readAllBytes(lockFile);
+            check(!java.util.Arrays.equals(hashChanged, renamed), "i3944: renamed clot rewrites");
+            VersionPolicy.writeWorldLock(wd, HostAbi.MC_26_4_1, 0x2222L,
+                java.util.List.of(Path.of("a.clot"), Path.of("b.clot")));
+            byte[] ab = java.nio.file.Files.readAllBytes(lockFile);
+            VersionPolicy.writeWorldLock(wd, HostAbi.MC_26_4_1, 0x2222L,
+                java.util.List.of(Path.of("b.clot"), Path.of("a.clot")));
+            byte[] ba = java.nio.file.Files.readAllBytes(lockFile);
+            check(!java.util.Arrays.equals(ab, ba), "i3944: reordered clots rewrite");
+            VersionPolicy.writeWorldLock(wd, HostAbi.MC_26_1_2, 0x2222L,
+                java.util.List.of(Path.of("b.clot"), Path.of("a.clot")));
+            check(!java.util.Arrays.equals(ba, java.nio.file.Files.readAllBytes(lockFile)),
+                "i3944: changed mcCode rewrites");
+
+            // Missing file is recreated; multi-chunk (>4 KiB) exact match works; >1 MiB returns false.
+            java.nio.file.Files.delete(lockFile);
+            VersionPolicy.writeWorldLock(wd, HostAbi.MC_26_4_1, 0x1111L, java.util.List.of(Path.of("pack.clot")));
+            check(java.util.Arrays.equals(origBytes, java.nio.file.Files.readAllBytes(lockFile)),
+                "i3944: missing lock recreated");
+            byte[] big = new byte[9000];
+            java.util.Arrays.fill(big, (byte) 'a');
+            big[8999] = 'z';
+            java.nio.file.Files.write(lockFile, big);
+            check(VersionPolicy.matchesExistingRegularFile(lockFile, big), "i3944: multi-chunk match");
+            big[8999] = 'q';
+            check(!VersionPolicy.matchesExistingRegularFile(lockFile, big), "i3944: multi-chunk tail mismatch");
+            check(!VersionPolicy.matchesExistingRegularFile(lockFile, new byte[1024 * 1024 + 1]),
+                "i3944: over-limit expected skips compare");
+            check(!VersionPolicy.matchesExistingRegularFile(wd.resolve(".marrow"), new byte[0]),
+                "i3944: directory is not a regular file");
         } finally {
+            java.nio.file.Files.deleteIfExists(wd.resolve(".marrow").resolve("pack.lock.json.tmp"));
             java.nio.file.Files.deleteIfExists(wd.resolve(".marrow").resolve("pack.lock.json"));
             java.nio.file.Files.deleteIfExists(wd.resolve(".marrow"));
             java.nio.file.Files.deleteIfExists(wd);
