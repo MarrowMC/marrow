@@ -226,6 +226,8 @@ pub struct RecordSweep {
 pub struct RecordStep {
     /// Discriminant selecting the step behavior.
     pub kind: RecordStepKind
+    /// Zero-based index of the originating object in the input `scenario.steps` JSON array.
+    pub source_index: u64
     /// Short human-readable label for logs and error context.
     pub label: str
     /// Raw JSON body for `Act`, `Config`, and `Cmd` steps.
@@ -412,6 +414,7 @@ priv fn rec_empty_endpoint() -> RecordSweepEndpoint {
 priv fn rec_make_step(kind: RecordStepKind, label: str) -> RecordStep {
     RecordStep {
         kind: kind,
+        source_index: 0u64,
         label: label.clone(),
         body_json: "",
         shot_path: "/screenshot",
@@ -1795,6 +1798,7 @@ pub fn parse_record_scenario_json(src: str) -> Result<RecordScenario, str> {
         return .Err("scenario.steps: must be an array")
     }
     let steps: Vec<RecordStep> = Vec.new<RecordStep>()
+    let src_idx: u64 = 0u64
     let it: std.json.Cursor = steps_cur
     while true {
         let eo: Option<std.json.Cursor> = try {
@@ -1808,10 +1812,17 @@ pub fn parse_record_scenario_json(src: str) -> Result<RecordScenario, str> {
         if steps.len() >= RECORD_MAX_STEPS {
             return .Err("scenario.steps: exceeds limit of ${RECORD_MAX_STEPS} steps")
         }
-        match rec_parse_step_into(el, "scenario.steps[${steps.len()}]", mut steps) {
+        let prev_len: u64 = steps.len()
+        match rec_parse_step_into(el, "scenario.steps[${src_idx}]", mut steps) {
             .Ok(_) => (),
             .Err(msg) => return .Err(msg.clone()),
         }
+        let k: u64 = prev_len
+        while k < steps.len() {
+            steps[k].source_index = src_idx
+            k += 1u64
+        }
+        src_idx += 1u64
     }
     if steps.len() == 0u64 {
         return .Err("scenario.steps: must contain at least one step")
@@ -2724,7 +2735,7 @@ priv fn rec_count_planned_frames(sc: RecordScenario, fps: u32) -> Result<u64, st
         {
             let n: u64 = match resolve_step_frame_count(sc.steps[i], fps) {
                 .Ok(v) => v,
-                .Err(msg) => return .Err("scenario.steps[${i}]: ${msg}"),
+                .Err(msg) => return .Err("scenario.steps[${sc.steps[i].source_index}]: ${msg}"),
             }
             if total + n > RECORD_MAX_FRAMES {
                 return .Err("scenario total planned frames exceed limit of ${RECORD_MAX_FRAMES}")
@@ -2733,7 +2744,7 @@ priv fn rec_count_planned_frames(sc: RecordScenario, fps: u32) -> Result<u64, st
         } else if k == .CameraSweep || k == .Orbit {
             let _ = match resolve_step_frame_count(sc.steps[i], fps) {
                 .Ok(v) => v,
-                .Err(msg) => return .Err("scenario.steps[${i}]: ${msg}"),
+                .Err(msg) => return .Err("scenario.steps[${sc.steps[i].source_index}]: ${msg}"),
             }
         }
         i += 1u64
@@ -3014,7 +3025,7 @@ pub fn cmd_record(args: [str]) -> i32 needs {
         match rec_exec_step(ctrl, sc.steps[si], eff_fps, frames_dir, mut st) {
             .Ok(_) => (),
             .Err(msg) => {
-                rec_emit_error(opts.as_json, "step ${si} (${sc.steps[si].label}): ${msg}")
+                rec_emit_error(opts.as_json, "step ${sc.steps[si].source_index} (${sc.steps[si].label}): ${msg}")
                 return 1i32
             },
         }
@@ -4003,5 +4014,33 @@ test "issue_2542_record_rejects_zero_frame_plans" {
             let o4: str = e2e_test_take(cap)
             assert o4.contains("\"ok\":true") && o4.contains("\"frames\":1")
         }
+    }
+}
+
+test "issue_2543_record_preserves_source_step_index_after_keyframes" {
+    let bad_parse: str = "{\"steps\":[{\"type\":\"look\",\"keyframes\":[{\"yaw\":0},{\"yaw\":2},{\"yaw\":4},{\"yaw\":6},{\"yaw\":8},{\"yaw\":10},{\"yaw\":12},{\"yaw\":14}],\"frames\":30},{\"type\":\"capture\",\"frames\":0}]}"
+    match parse_record_scenario_json(bad_parse) {
+        .Err(msg) => {
+            assert msg.contains("scenario.steps[1].frames")
+            assert !msg.contains("scenario.steps[7]")
+        },
+        .Ok(_) => assert false,
+    }
+
+    let bad_plan: str = "{\"steps\":[{\"type\":\"look\",\"keyframes\":[{\"yaw\":0},{\"yaw\":2},{\"yaw\":4},{\"yaw\":6},{\"yaw\":8},{\"yaw\":10},{\"yaw\":12},{\"yaw\":14}],\"frames\":30},{\"type\":\"capture\",\"duration_ms\":600000}]}"
+    let .Ok(sc) = parse_record_scenario_json(bad_plan) else { assert false; return }
+    assert sc.steps.len() == 8u64
+    let i: u64 = 0u64
+    while i < 7u64 {
+        assert sc.steps[i].source_index == 0u64
+        i += 1u64
+    }
+    assert sc.steps[7u64].source_index == 1u64
+    match rec_count_planned_frames(sc, 60u32) {
+        .Err(msg) => {
+            assert msg.contains("scenario.steps[1]:")
+            assert !msg.contains("scenario.steps[7]:")
+        },
+        .Ok(_) => assert false,
     }
 }
