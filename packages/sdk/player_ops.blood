@@ -2173,6 +2173,18 @@ pub fn sim_player_has_advancement_locked(st: SimState, player_id: u32, adv_id: s
         }
         i += 1u64
     }
+    let registered: bool = false
+    let k: u64 = 0u64
+    while k < st.player_ops.registered_advancements.len() {
+        if st.player_ops.registered_advancements[k] == adv_id {
+            registered = true
+            break
+        }
+        k += 1u64
+    }
+    if !registered {
+        return .None
+    }
     let j: u64 = 0u64
     while j < st.player_ops.advancements.len() {
         if st.player_ops.advancements[j].player_id == player_id
@@ -2183,14 +2195,7 @@ pub fn sim_player_has_advancement_locked(st: SimState, player_id: u32, adv_id: s
         }
         j += 1u64
     }
-    let k: u64 = 0u64
-    while k < st.player_ops.registered_advancements.len() {
-        if st.player_ops.registered_advancements[k] == adv_id {
-            return .Some(false)
-        }
-        k += 1u64
-    }
-    .None
+    .Some(false)
 }
 
 /// Applies simulated `WorldWrite.grant_advancement` on a locked `SimState`.
