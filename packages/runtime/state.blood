@@ -2964,12 +2964,8 @@ pub fn rt_stage_pending_component_intern(mut b: HostBridge, meta_id: u32, payloa
     {
         return false
     }
-    let copy: Vec<u8> = Vec.with_capacity<u8>(n)
-    let i: u64 = 0u64
-    while i < n {
-        copy.push(payload[i])
-        i += 1u64
-    }
+    let copy: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    let _: u64 = std.slice.copy_bytes(mut copy.view_of_mut(), payload)
     b.pending_component_interns.push(PendingComponentIntern { meta_id, payload: move copy })
     b.pending_component_intern_bytes += n
     true

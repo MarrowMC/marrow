@@ -678,3 +678,52 @@ test "issue_3501_pending_chunk_forces_indexed_coalesce_and_drain" {
         assert b.pending_chunk_force_index_len == 0u64
     }
 }
+
+test "issue_3502_stage_pending_component_intern_bulk_copy_and_quotas" {
+    provide { sys.SysC, RtC } {
+        let b: HostBridge = HostBridge.new()
+
+        // Empty and over-limit payloads are rejected without modifying queue or quota.
+        let empty: [u8; 0] = []
+        assert !rt_stage_pending_component_intern(mut b, 0x8000_4001u32, empty)
+        let over: Vec<u8> = Vec.filled<u8>(marrow.COMPONENT_INTERN_MAX_BYTES + 1u64, 0x77u8)
+        assert !rt_stage_pending_component_intern(mut b, 0x8000_4001u32, over.view_of())
+        assert b.pending_component_interns.is_empty() && b.pending_component_intern_bytes == 0u64
+
+        // 4 KiB payload is copied byte-for-byte and owned independently of later source mutations.
+        let src: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
+        let i: u64 = 0u64
+        while i < 4096u64 {
+            src[i] = ((i * 37u64 + 13u64) & 0xFFu64).to_u8()
+            i += 1u64
+        }
+        assert rt_stage_pending_component_intern(mut b, 0x8000_4002u32, src.view_of())
+        src[0u64] = 0xFFu8
+        src[4095u64] = 0x00u8
+        assert b.pending_component_interns.len() == 1u64
+        assert b.pending_component_intern_bytes == 4096u64
+        let k: u64 = 0u64
+        while k < 4096u64 {
+            assert b.pending_component_interns[0u64].payload[k] == ((k * 37u64 + 13u64) & 0xFFu64).to_u8()
+            k += 1u64
+        }
+
+        // Exact pending byte quota: allow exact fit, reject 1 byte over, then succeed after drain.
+        b.pending_component_intern_bytes = marrow.COMPONENT_INTERN_MAX_PENDING_BYTES - 12u64
+        let p13: [u8; 13] = [0xAAu8; 13]
+        let p12: [u8; 12] = [0xBBu8; 12]
+        assert !rt_stage_pending_component_intern(mut b, 0x8000_4003u32, p13)
+        assert rt_stage_pending_component_intern(mut b, 0x8000_4004u32, p12)
+        assert b.pending_component_intern_bytes == marrow.COMPONENT_INTERN_MAX_PENDING_BYTES
+        assert !rt_stage_pending_component_intern(mut b, 0x8000_4005u32, p12)
+
+        let sc: u64 = lt_alloc_ring(65_536u64)
+        defer RtC.mrt_free(sc)
+        b.ring_routes.is_dual = true
+        b.ring_routes.server_cmd = sc
+        assert rt_flush_pending_component_interns(mut b) == 2u64
+        assert b.pending_component_interns.is_empty() && b.pending_component_intern_bytes == 0u64
+        assert rt_stage_pending_component_intern(mut b, 0x8000_4005u32, p12)
+        assert b.pending_component_interns.len() == 1u64 && b.pending_component_intern_bytes == 12u64
+    }
+}
