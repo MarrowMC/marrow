@@ -12760,8 +12760,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn redstone_wire_set_handler(flags: u32) -> bool {
         if !rwe_mode_flags_valid(flags) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            st.redstone_wire.mode_flags = flags
-            true
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_rwe_set_handler_locked(mut st.redstone_wire, slot, flags)
         })
     }
     fn redstone_wire_submit_ops(ops: [u8], flags: u32) -> bool {

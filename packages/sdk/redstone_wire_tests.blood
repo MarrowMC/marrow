@@ -180,3 +180,47 @@ test "rwe1 SimHost event, prefetch, probe_box, probe_batch, set_handler, and sub
         assert WorldWrite.redstone_wire_submit_ops("", RWE_SUBMIT_HANDLED)
     }
 }
+
+test "issue_2528_simhost_redstone_wire_handler_exclusive_owner" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_mod_slot_id(s, 1u16, "wire-a")
+    sim_set_mod_slot_id(s, 2u16, "wire-b")
+
+    // Releasing when unowned succeeds and leaves flags cleared.
+    sim_set_active_mod_slot(s, 2u16)
+    provide { SimHost(s) } {
+        assert WorldWrite.redstone_wire_set_handler(0u32)
+    }
+    assert sim_rwe_mode_flags(s) == 0u32
+
+    // Slot 1 claims; slot 2 cannot overwrite or release it.
+    sim_set_active_mod_slot(s, 1u16)
+    provide { SimHost(s) } {
+        assert WorldWrite.redstone_wire_set_handler(RWE_MODE_ENABLED)
+    }
+    sim_set_active_mod_slot(s, 2u16)
+    provide { SimHost(s) } {
+        assert !WorldWrite.redstone_wire_set_handler(RWE_MODE_MASK)
+        assert !WorldWrite.redstone_wire_set_handler(0u32)
+    }
+    assert sim_rwe_mode_flags(s) == RWE_MODE_ENABLED
+
+    // Owner can update flags (invalid flags fail closed) and release; then slot 2 may claim.
+    sim_set_active_mod_slot(s, 1u16)
+    provide { SimHost(s) } {
+        assert WorldWrite.redstone_wire_set_handler(RWE_MODE_MASK)
+        assert !WorldWrite.redstone_wire_set_handler(0x10u32)
+    }
+    assert sim_rwe_mode_flags(s) == RWE_MODE_MASK
+    provide { SimHost(s) } {
+        assert WorldWrite.redstone_wire_set_handler(0u32)
+    }
+    assert sim_rwe_mode_flags(s) == 0u32
+
+    sim_set_active_mod_slot(s, 2u16)
+    provide { SimHost(s) } {
+        assert WorldWrite.redstone_wire_set_handler(RWE_MODE_ENABLED)
+    }
+    assert sim_rwe_mode_flags(s) == RWE_MODE_ENABLED
+}

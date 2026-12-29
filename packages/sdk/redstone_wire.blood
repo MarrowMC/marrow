@@ -451,6 +451,7 @@ pub struct SimRedstoneCellEntry {
 pub struct SimRedstoneWireState {
     /// Active `RWE_MODE_*` flags set via `WorldWrite.redstone_wire_set_handler`.
     pub mode_flags: u32
+    priv owner_slot: Option<u32>
     /// Inclusive minimum build Y used by simulated probes.
     pub min_y: i32
     /// Inclusive maximum build Y used by simulated probes.
@@ -473,6 +474,7 @@ pub struct SimRedstoneWireState {
 pub fn sim_redstone_wire_state_new() -> SimRedstoneWireState {
     SimRedstoneWireState {
         mode_flags: 0u32,
+        owner_slot: .None,
         min_y: -64i32,
         max_y: 319i32,
         active_event: .None,
@@ -616,6 +618,30 @@ pub fn sim_rwe_probe_batch_locked(st: SimRedstoneWireState, dim: i32, packed_pos
         i += 1u64
     }
     count.to_i64()
+}
+
+priv fn sim_rwe_set_handler_locked(mut st: SimRedstoneWireState, mod_slot: u32, flags: u32) -> bool {
+    if !rwe_mode_flags_valid(flags) {
+        return false
+    }
+    if flags == 0u32 {
+        if st.owner_slot is .Some(cur) {
+            if cur != mod_slot {
+                return false
+            }
+            st.owner_slot = .None
+        }
+        st.mode_flags = 0u32
+        return true
+    }
+    if st.owner_slot is .Some(cur) {
+        if cur != mod_slot {
+            return false
+        }
+    }
+    st.owner_slot = .Some(mod_slot)
+    st.mode_flags = flags
+    true
 }
 
 /// Locked `SimHost` implementation of `WorldWrite.redstone_wire_submit_ops`.
