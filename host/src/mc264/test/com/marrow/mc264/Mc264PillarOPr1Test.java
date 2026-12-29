@@ -1622,6 +1622,50 @@ public final class Mc264PillarOPr1Test {
         } catch (java.io.IOException ioe) {
             throw new AssertionError(ioe);
         }
+        // #2376: SYNC_OP_PLAYER_MOVEMENT_SAMPLE (961, server-only, read-only): 4 B -> 1 B (0) or 48 B.
+        byte[] msIn = new byte[4];
+        byte[] msOut = new byte[48];
+        checkEq(961, ServerPolicyCodec.SYNC_OP_PLAYER_MOVEMENT_SAMPLE, "i2376: sync op");
+        checkEq(4, ServerPolicyCodec.PLAYER_MOVEMENT_SAMPLE_REQ_BYTES, "i2376: req bytes");
+        checkEq(48, ServerPolicyCodec.PLAYER_MOVEMENT_SAMPLE_RESP_BYTES, "i2376: resp bytes");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_MOVEMENT_SAMPLE, msIn, 3, msOut, 48),
+            "i2376: short in");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_MOVEMENT_SAMPLE, msIn, 4, msOut, 47),
+            "i2376: small outCap");
+        HostCallCodec.putLe32(msIn, 0, 7);
+        msOut[0] = 9;
+        checkEq(1,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_MOVEMENT_SAMPLE, msIn, 4, msOut, 48),
+            "i2376: null adapter 1B");
+        checkEq(0, msOut[0], "i2376: null adapter -> None");
+        checkEq(1, Mc264ServerPolicy.encodePlayerMovementSample(0, Double.NaN, 0.0, 0.0, 0.0f, 0.0f, 1L, msOut),
+            "i2376: NaN x -> None");
+        checkEq(1, Mc264ServerPolicy.encodePlayerMovementSample(0, 0.0, 0.0, 0.0, Float.POSITIVE_INFINITY, 0.0f, 1L, msOut),
+            "i2376: +Inf yaw -> None");
+        java.util.Arrays.fill(msOut, (byte) 0x7F);
+        checkEq(48, Mc264ServerPolicy.encodePlayerMovementSample(-1, 12.5, 80.25, -34.75, 90.0f, -15.5f, -1L, msOut),
+            "i2376: encode 48B");
+        checkEq(1, msOut[0], "i2376: present=1");
+        checkEq(0, msOut[1] | msOut[2] | msOut[3], "i2376: pad zero");
+        checkEq(-1, HostCallCodec.getLe32(msOut, 4), "i2376: dim");
+        checkEq(Double.doubleToRawLongBits(12.5), HostCallCodec.getLe64(msOut, 8), "i2376: x");
+        checkEq(Double.doubleToRawLongBits(80.25), HostCallCodec.getLe64(msOut, 16), "i2376: y");
+        checkEq(Double.doubleToRawLongBits(-34.75), HostCallCodec.getLe64(msOut, 24), "i2376: z");
+        checkEq(Float.floatToRawIntBits(90.0f), HostCallCodec.getLe32(msOut, 32), "i2376: yaw");
+        checkEq(Float.floatToRawIntBits(-15.5f), HostCallCodec.getLe32(msOut, 36), "i2376: pitch");
+        checkEq(-1L, HostCallCodec.getLe64(msOut, 40), "i2376: discontinuities u64 max");
+        java.util.UUID u2376 = new java.util.UUID(0x2376L, 1L);
+        checkEq(0L, Mc264ServerPolicy.playerMoveDiscontinuities(u2376), "i2376: starts 0");
+        checkEq(1L, Mc264ServerPolicy.recordPlayerMoveDiscontinuity(u2376), "i2376: bump 1");
+        checkEq(2L, Mc264ServerPolicy.recordPlayerMoveDiscontinuity(u2376), "i2376: bump 2");
+        Mc264ServerPolicy.onPlayerTeleport(null);
+        Mc264ServerPolicy.onPlayerLeave(u2376);
+        checkEq(0L, Mc264ServerPolicy.playerMoveDiscontinuities(u2376), "i2376: cleared on leave");
+        checkEq(1L, Mc264ServerPolicy.recordPlayerMoveDiscontinuity(u2376), "i2376: bump after rejoin");
+        Mc264ServerPolicy.reset();
+        checkEq(0L, Mc264ServerPolicy.playerMoveDiscontinuities(u2376), "i2376: cleared on reset");
         // #2153: SYNC_OP_SWEEP_PLAYER (956, common, read-only): 32 B -> 1 B (0) or 32 B.
         byte[] swIn = new byte[32];
         byte[] swOut = new byte[32];

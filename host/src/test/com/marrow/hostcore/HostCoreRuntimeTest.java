@@ -19540,6 +19540,10 @@ public final class HostCoreRuntimeTest {
         checkEq(88, ServerPolicyCodec.BLOCK_COLLIDER_RAY_RESP_BYTES, "i2195: resp bytes");
         checkEq(960, ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS, "i2199: sync op");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS), "i2199: 960 in range");
+        checkEq(961, ServerPolicyCodec.SYNC_OP_PLAYER_MOVEMENT_SAMPLE, "i2376: sync op");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_MOVEMENT_SAMPLE), "i2376: 961 in range");
+        checkEq(4, ServerPolicyCodec.PLAYER_MOVEMENT_SAMPLE_REQ_BYTES, "i2376: req bytes");
+        checkEq(48, ServerPolicyCodec.PLAYER_MOVEMENT_SAMPLE_RESP_BYTES, "i2376: resp bytes");
         checkEq(1 << 8, ServerPolicyCodec.COLLIDER_POSE_REPORT_COMPRESSION, "i2199: REPORT_COMPRESSION bit 8");
         check(ServerPolicyCodec.isValidColliderPoseFlags(ServerPolicyCodec.COLLIDER_POSE_REPORT_COMPRESSION, 0L), "i2199: valid pose flag");
         check(VersionPolicy.checkClotCompat("prev-1011.clot",

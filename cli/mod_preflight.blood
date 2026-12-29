@@ -838,6 +838,7 @@ priv fn mpf_is_server_only_op(svc: str, op: str) -> bool {
             || op == "block_collider_compressions"
             || op == "player_tracks_chunk"
             || op == "player_known_movement"
+            || op == "player_movement_sample"
     }
     if svc == "Data" {
         return op == "dimension_worldgen_info"

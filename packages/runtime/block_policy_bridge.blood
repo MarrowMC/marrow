@@ -132,6 +132,8 @@ pub const SYNC_OP_PLAYER_TRACKS_CHUNK: u32 = 958u32
 pub const SYNC_OP_RAYCAST_BLOCK_COLLIDERS: u32 = 959u32
 /// Host sync opcode: server-only, read-only `WorldRead.block_collider_compressions`.
 pub const SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS: u32 = 960u32
+/// Host sync opcode: server-only, read-only `WorldRead.player_movement_sample`.
+pub const SYNC_OP_PLAYER_MOVEMENT_SAMPLE: u32 = 961u32
 /// Host sync opcode: server-only, read-only `WorldRead.command_arg_entities`.
 pub const SYNC_OP_COMMAND_ARG_ENTITIES: u32 = 944u32
 /// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).
@@ -1198,6 +1200,60 @@ pub fn rt_dispatch_wr_player_known_movement_raw(
         .Some(mv) => {
             let buf: [u8; 32] = [0u8; 32]
             if !marrow.encode_player_known_movement_resp(mut buf, mv) {
+                return svc_reply_u8(out_ptr, out_cap, 0u8)
+            }
+            svc_reply_bytes(out_ptr, out_cap, buf)
+        },
+    }
+}
+/// Runtime implementation of server-only, read-only `WorldRead.player_movement_sample`.
+@budget(max_heap_allocs: 0)
+pub fn rtw_player_movement_sample(b: HostBridge, player_id: u32) -> Option<marrow.PlayerMovementSample> needs { sys.SysC } {
+    if b.mod_cfg.remote_session || player_id == 0u32 { return .None }
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if !b.is_server_hook || b.host_sync_call_fn == 0u64 { return .None }
+        let req: [u8; 4] = [0u8; 4]
+        if !marrow.encode_player_movement_sample_req(mut req, player_id) { return .None }
+        let out: [u8; 48] = [0u8; 48]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_PLAYER_MOVEMENT_SAMPLE, req, mut out)
+        if rc != 48i32 { return .None }
+        return marrow.decode_player_movement_sample_resp(out)
+    }
+    marrow.sim_player_movement_sample_locked(b.sim, player_id)
+}
+
+/// Raw-pointer dispatcher for `OP_WR_PLAYER_MOVEMENT_SAMPLE` (server-only, read-only `WorldRead`).
+pub fn rt_dispatch_wr_player_movement_sample_raw(
+    bh: u64,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    if in_len != 4u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap < 48u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let req: [u8; 4] = [0u8; 4]
+    sys.SysC.msys_mem_copy(in_ptr, mut req)
+    let .Some(player_id) = marrow.decode_player_movement_sample_req(req) else {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].mod_cfg.remote_session
+        || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+    {
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let res: Option<marrow.PlayerMovementSample> = rtw_player_movement_sample(b_sl[0u64], player_id)
+    rt_box_put<HostBridge>(bh, move b_bx)
+    match res {
+        .None => svc_reply_u8(out_ptr, out_cap, 0u8),
+        .Some(sample) => {
+            let buf: [u8; 48] = [0u8; 48]
+            if !marrow.encode_player_movement_sample_resp(mut buf, sample) {
                 return svc_reply_u8(out_ptr, out_cap, 0u8)
             }
             svc_reply_bytes(out_ptr, out_cap, buf)

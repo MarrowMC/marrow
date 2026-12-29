@@ -2929,3 +2929,83 @@ test "issue_2181_player_tracks_chunk_codec_and_simhost" {
         assert !WorldRead.player_tracks_chunk(1u32, 0i32, 2i32, -1i32)
     }
 }
+test "issue_2376_player_movement_sample_codec_and_sim_host" {
+    assert OP_WR_PLAYER_MOVEMENT_SAMPLE == 0x07FBu32
+    let req: [u8; 4] = [0u8; 4]
+    let short_req: [u8; 3] = [0u8; 3]
+    assert !encode_player_movement_sample_req(mut short_req, 7u32)
+    assert !encode_player_movement_sample_req(mut req, 0u32)
+    assert decode_player_movement_sample_req(req) is .None
+    assert encode_player_movement_sample_req(mut req, 7u32)
+    assert decode_player_movement_sample_req(req) == .Some(7u32)
+    assert decode_player_movement_sample_req(short_req) is .None
+
+    let sample: PlayerMovementSample = PlayerMovementSample {
+        dim: -1i32,
+        pos: Vec3d { x: 12.5f64, y: 80.25f64, z: -34.75f64 },
+        yaw: 90.0f32,
+        pitch: -15.5f32,
+        discontinuities: 0xFFFF_FFFF_FFFF_FFFFu64,
+    }
+    let resp: [u8; 48] = [0x7Fu8; 48]
+    let short_resp: [u8; 47] = [0u8; 47]
+    assert !encode_player_movement_sample_resp(mut short_resp, sample)
+    assert encode_player_movement_sample_resp(mut resp, sample)
+    assert resp[0u64] == 1u8 && resp[1u64] == 0u8 && resp[2u64] == 0u8 && resp[3u64] == 0u8
+    let .Some(dec) = decode_player_movement_sample_resp(resp) else { assert false; return }
+    assert dec.dim == sample.dim && dec.pos.x == sample.pos.x && dec.pos.y == sample.pos.y && dec.pos.z == sample.pos.z
+    assert dec.yaw == sample.yaw && dec.pitch == sample.pitch && dec.discontinuities == sample.discontinuities
+    // Non-zero padding and absent 1-byte reply decode to .None.
+    resp[2u64] = 1u8
+    assert decode_player_movement_sample_resp(resp) is .None
+    let absent: [u8; 1] = [0u8]
+    assert decode_player_movement_sample_resp(absent) is .None
+    // Non-finite pose components are rejected on encode and decode.
+    let bad: PlayerMovementSample = PlayerMovementSample {
+        dim: 0i32, pos: Vec3d { x: std.f64.NAN, y: 0.0f64, z: 0.0f64 }, yaw: 0.0f32, pitch: 0.0f32, discontinuities: 1u64,
+    }
+    assert !encode_player_movement_sample_resp(mut resp, bad)
+    let bad_yaw: PlayerMovementSample = PlayerMovementSample {
+        dim: 0i32, pos: Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, yaw: std.f32.INFINITY, pitch: 0.0f32, discontinuities: 1u64,
+    }
+    assert !encode_player_movement_sample_resp(mut resp, bad_yaw)
+
+    // SimHost: same endpoint can be exercised as continuous (same counter) or discontinuous (bumped, wraps mod 2^64).
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.players.push(SimPlayer.new(7u32, 0i32, Vec3d { x: 0.0f64, y: 100.0f64, z: 0.0f64 }, ai.ENTITY_NULL))
+    })
+    provide { SimHost(s) } {
+        assert WorldRead.player_movement_sample(0u32) is .None
+        assert WorldRead.player_movement_sample(99u32) is .None
+        let .Some(s0) = WorldRead.player_movement_sample(7u32) else { assert false; return }
+        assert s0.dim == 0i32 && s0.pos.x == 0.0f64 && s0.discontinuities == 0u64
+
+        // Continuous glide across 15.28 blocks: counter stays 0.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.players[0u64].pos = Vec3d { x: 15.28f64, y: 100.0f64, z: 0.0f64 }
+            st.players[0u64].yaw = -90.0f32
+            st.players[0u64].pitch = 2.5f32
+        })
+        let .Some(s1) = WorldRead.player_movement_sample(7u32) else { assert false; return }
+        assert s1.pos.x == 15.28f64 && s1.yaw == -90.0f32 && s1.pitch == 2.5f32 && s1.discontinuities == 0u64
+
+        // Same-level teleport to the exact same endpoint: counter advances.
+        assert sim_bump_player_move_discontinuities(s, 7u32) == 1u64
+        let .Some(s2) = WorldRead.player_movement_sample(7u32) else { assert false; return }
+        assert s2.pos.x == 15.28f64 && s2.discontinuities == 1u64
+
+        // Wraparound modulo 2^64.
+        sim_set_player_move_discontinuities(s, 7u32, std.u64.MAX)
+        assert sim_bump_player_move_discontinuities(s, 7u32) == 0u64
+        let .Some(s3) = WorldRead.player_movement_sample(7u32) else { assert false; return }
+        assert s3.discontinuities == 0u64
+
+        // Denied .WorldRead returns .None.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_READ)
+        })
+        assert WorldRead.player_movement_sample(7u32) is .None
+    }
+}

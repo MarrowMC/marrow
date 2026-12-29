@@ -12971,6 +12971,14 @@ public final class Mc264HooksTest {
             check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
                     .anyMatch(ie -> Mc264Hooks.SERVER_GAME_NET_ACCESS.equals(ie.asInternalName())),
                 "dedicated-server 26.4.1 ServerGamePacketListenerImpl implements ServerGameNetAccess");
+            check(methodInvokes(patched, "teleport",
+                    "(Lnet/minecraft/world/entity/PositionMoveRotation;Ljava/util/Set;)V")
+                    .contains(Mc264Hooks.SERVER_POLICY + ".onPlayerTeleport"),
+                "patched 26.4.1 ServerGamePacketListenerImpl.teleport calls Mc264ServerPolicy.onPlayerTeleport");
+            check(srvPatched != null && methodInvokes(srvPatched, "teleport",
+                    "(Lnet/minecraft/world/entity/PositionMoveRotation;Ljava/util/Set;)V")
+                    .contains(Mc264Hooks.SERVER_POLICY + ".onPlayerTeleport"),
+                "dedicated-server 26.4.1 ServerGamePacketListenerImpl.teleport calls Mc264ServerPolicy.onPlayerTeleport");
         } else if (Mc264Hooks.CLS_LECTERN_BLOCK_ENTITY.equals(internal)) {
             check(methodInvokes(patched, "hasBook", "()Z")
                     .contains(Mc264Hooks.LECTERN + ".filterHasBook"),

@@ -7717,6 +7717,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_player_known_movement_locked(st, player_id)
         })
     }
+    fn player_movement_sample(player_id: u32) -> Option<PlayerMovementSample> {
+        if player_id == 0u32 { return .None }
+        std.sync.Shared.with_mutex<SimState, Option<PlayerMovementSample>>(s, |mut st: SimState| -> Option<PlayerMovementSample> {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return .None }
+            sim_player_movement_sample_locked(st, player_id)
+        })
+    }
     fn server_tick_state() -> Option<ServerTickState> {
         std.sync.Shared.with_mutex<SimState, Option<ServerTickState>>(s, |mut st: SimState| -> Option<ServerTickState> {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return .None }

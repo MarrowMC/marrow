@@ -2630,6 +2630,15 @@ priv fn mock_dispatch(
             out[0u64] = 1u8
             mock_finish(lm, 1u64)
         },
+        0x07FBu32 => {
+            if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
+            let .Some(_pid) = decode_player_movement_sample_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            if ctx.mod_slot == 221u32 { out[0u64] = 0u8; return mock_finish(lm, 1u64) }
+            let _ = encode_player_movement_sample_resp(mut out, PlayerMovementSample {
+                dim: 0i32, pos: Vec3d { x: 10.5f64, y: 64.0f64, z: -2.25f64 }, yaw: 45.0f32, pitch: -5.0f32, discontinuities: 3u64,
+            })
+            mock_finish(lm, 48u64)
+        },
         0x07FAu32 => {
             let .Some((after_seq, _)) = decode_block_collider_compressions_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
             wire.put_u32_le(mut out, 0u64, 1u32)
@@ -15793,6 +15802,33 @@ test "issue_2280_bmod_entity_animate_wire_and_gates" {
         }
         provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
             assert !WorldWrite.entity_animate(eid, ENTITY_ANIM_ATTACK)
+        }
+    }
+}
+
+test "issue_2376_bmod_player_movement_sample_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx) } {
+            assert WorldRead.player_movement_sample(0u32) is .None
+            let .Some(ms) = WorldRead.player_movement_sample(7u32) else { assert false; return }
+            assert ms.dim == 0i32 && ms.pos.x == 10.5f64 && ms.pos.y == 64.0f64 && ms.pos.z == -2.25f64
+            assert ms.yaw == 45.0f32 && ms.pitch == -5.0f32 && ms.discontinuities == 3u64
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_MOVEMENT_SAMPLE)
+        }
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
+            assert WorldRead.player_movement_sample(7u32) is .None
+        }
+        let ctx_denied: VtableCallCtx = VtableCallCtx { mod_slot: 220u32, ..ctx }
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_denied) } {
+            assert WorldRead.player_movement_sample(7u32) is .None
+        }
+        let ctx_absent: VtableCallCtx = VtableCallCtx { mod_slot: 221u32, ..ctx }
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_absent) } {
+            assert WorldRead.player_movement_sample(7u32) is .None
         }
     }
 }

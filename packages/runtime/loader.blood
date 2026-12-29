@@ -12812,6 +12812,9 @@ priv fn svc_dispatch_with_handles_aux_raw(
     if svc_id == abi_vtable.SVC_WORLD_READ && op == marrow.OP_WR_PLAYER_KNOWN_MOVEMENT {
         return rt_dispatch_wr_player_known_movement_raw(bh, in_ptr, in_len, out_ptr, out_cap)
     }
+    if svc_id == abi_vtable.SVC_WORLD_READ && op == marrow.OP_WR_PLAYER_MOVEMENT_SAMPLE {
+        return rt_dispatch_wr_player_movement_sample_raw(bh, in_ptr, in_len, out_ptr, out_cap)
+    }
     if svc_id == abi_vtable.SVC_WORLD_READ && op == marrow.OP_WR_PLAYER_TRACKS_CHUNK {
         return rt_dispatch_wr_player_tracks_chunk_raw(bh, in_ptr, in_len, out_ptr, out_cap)
     }

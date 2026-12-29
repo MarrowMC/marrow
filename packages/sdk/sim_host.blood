@@ -1547,6 +1547,8 @@ pub struct SimPlayer {
     pub vitals: Option<PlayerVitals>
     /// Simulated server-side `ServerPlayer.getKnownMovement()` sample (blocks/tick), independent of `vitals`.
     pub known_movement: Option<Vec3d>
+    /// Simulated monotonic movement discontinuity counter returned by `WorldRead.player_movement_sample`.
+    pub move_discontinuities: u64
     /// Simulated server-side tracked chunks `(dim, cx, cz)` returned by `WorldRead.player_tracks_chunk`.
     pub tracked_chunks: Vec<(i32, i32, i32)>
     /// Simulated active status effects returned by `WorldRead.player_effects` (capped at `PLAYER_MAX_EFFECTS`).
@@ -1597,6 +1599,7 @@ pub fn SimPlayer.new(id: u32, dim: i32, pos: Vec3d, entity_id: ai.EntityId) -> S
         effects: combat.EffectMap.new()
         vitals: .None
         known_movement: .None
+        move_discontinuities: 0u64
         tracked_chunks: Vec.new<(i32, i32, i32)>()
         active_effects: []
         open_screen: .None

@@ -3370,6 +3370,14 @@ public final class Mc264Hooks {
                 BLOCK_COLLIDER, "filterNoBlocksAround",
                 "(ZLnet/minecraft/world/entity/Entity;)Z",
                 Arg.aload(1)),
+            // #2376: advance per-player monotonic movement discontinuity counter on every server
+            // teleport, respawn, dimension change, rubber-band correction, bed wake-up, or dismount.
+            Hook.head(
+                "teleport",
+                "(Lnet/minecraft/world/entity/PositionMoveRotation;Ljava/util/Set;)V",
+                SERVER_POLICY, "onPlayerTeleport",
+                "(Lnet/minecraft/server/network/ServerGamePacketListenerImpl;)V",
+                Arg.THIS),
             // Skip player "moved too quickly" when a mod disables movement checks for this player.
             Hook.headVeto(
                 "shouldCheckPlayerMovement",

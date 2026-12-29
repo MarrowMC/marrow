@@ -6162,6 +6162,160 @@ pub fn sim_player_known_movement_locked(st: SimState, player_id: u32) -> Option<
     }
     .Some(mv)
 }
+/// Fixed little-endian request size for `WorldRead.player_movement_sample` (`4` bytes: `player_id:u32@0`).
+pub const PLAYER_MOVEMENT_SAMPLE_REQ_BYTES: u64 = 4u64
+/// Fixed little-endian present response size for `WorldRead.player_movement_sample` (`48` bytes: `present:u8@0, pad:u8[3]=0@1, dim:i32@4, x:f64@8, y:f64@16, z:f64@24, yaw:f32@32, pitch:f32@36, discontinuities:u64@40`).
+pub const PLAYER_MOVEMENT_SAMPLE_RESP_BYTES: u64 = 48u64
+
+/// Server-authoritative player pose and monotonic movement discontinuity counter read in one snapshot.
+@derive(Copy)
+pub struct PlayerMovementSample {
+    /// Current server dimension ID of the player.
+    pub dim: i32
+    /// Current server-authoritative world position in blocks.
+    pub pos: Vec3d
+    /// Current server-authoritative yaw angle in degrees.
+    pub yaw: f32
+    /// Current server-authoritative pitch angle in degrees.
+    pub pitch: f32
+    /// Monotonic per-connection movement discontinuity counter (wraps modulo `2^64`; resets to `0` on disconnect or server stop).
+    pub discontinuities: u64
+}
+
+/// Encodes a `WorldRead.player_movement_sample` request into `out` (`4` bytes LE).
+@budget(max_heap_allocs: 0)
+pub fn encode_player_movement_sample_req(mut out: [u8], player_id: u32) -> bool {
+    if out.len() < PLAYER_MOVEMENT_SAMPLE_REQ_BYTES || player_id == 0u32 {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, player_id)
+    true
+}
+
+/// Decodes a `WorldRead.player_movement_sample` request (`4` bytes LE).
+@budget(max_heap_allocs: 0)
+pub fn decode_player_movement_sample_req(raw: [u8]) -> Option<u32> {
+    if raw.len() != PLAYER_MOVEMENT_SAMPLE_REQ_BYTES {
+        return .None
+    }
+    let pid: u32 = wire.get_u32_le(raw, 0u64)
+    if pid == 0u32 { .None } else { .Some(pid) }
+}
+
+/// Encodes a present `WorldRead.player_movement_sample` response into `out` (`48` bytes LE).
+@budget(max_heap_allocs: 0)
+pub fn encode_player_movement_sample_resp(mut out: [u8], s: PlayerMovementSample) -> bool {
+    if out.len() < PLAYER_MOVEMENT_SAMPLE_RESP_BYTES
+        || !std.f64.is_finite(s.pos.x)
+        || !std.f64.is_finite(s.pos.y)
+        || !std.f64.is_finite(s.pos.z)
+        || !std.f32.is_finite(s.yaw)
+        || !std.f32.is_finite(s.pitch)
+    {
+        return false
+    }
+    out[0u64] = 1u8
+    out[1u64] = 0u8
+    out[2u64] = 0u8
+    out[3u64] = 0u8
+    wire.put_i32_le(mut out, 4u64, s.dim)
+    wire.put_u64_le(mut out, 8u64, s.pos.x.to_bits())
+    wire.put_u64_le(mut out, 16u64, s.pos.y.to_bits())
+    wire.put_u64_le(mut out, 24u64, s.pos.z.to_bits())
+    wire.put_u32_le(mut out, 32u64, s.yaw.to_bits())
+    wire.put_u32_le(mut out, 36u64, s.pitch.to_bits())
+    wire.put_u64_le(mut out, 40u64, s.discontinuities)
+    true
+}
+
+/// Decodes a `WorldRead.player_movement_sample` response (`48` bytes LE when present; returns `.None` for absent `1`-byte `0` or malformed/non-finite bytes).
+@budget(max_heap_allocs: 0)
+pub fn decode_player_movement_sample_resp(raw: [u8]) -> Option<PlayerMovementSample> {
+    if raw.len() != PLAYER_MOVEMENT_SAMPLE_RESP_BYTES
+        || raw[0u64] != 1u8
+        || raw[1u64] != 0u8
+        || raw[2u64] != 0u8
+        || raw[3u64] != 0u8
+    {
+        return .None
+    }
+    let dim: i32 = wire.get_i32_le(raw, 4u64)
+    let x: f64 = std.f64.from_bits(wire.get_u64_le(raw, 8u64))
+    let y: f64 = std.f64.from_bits(wire.get_u64_le(raw, 16u64))
+    let z: f64 = std.f64.from_bits(wire.get_u64_le(raw, 24u64))
+    let yaw: f32 = std.f32.from_bits(wire.get_u32_le(raw, 32u64))
+    let pitch: f32 = std.f32.from_bits(wire.get_u32_le(raw, 36u64))
+    if !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(z)
+        || !std.f32.is_finite(yaw) || !std.f32.is_finite(pitch)
+    {
+        return .None
+    }
+    let discontinuities: u64 = wire.get_u64_le(raw, 40u64)
+    .Some(PlayerMovementSample {
+        dim,
+        pos: Vec3d { x, y, z },
+        yaw,
+        pitch,
+        discontinuities,
+    })
+}
+
+/// Sets the simulated `WorldRead.player_movement_sample` discontinuity counter on an already-locked `SimState`.
+/// Independent of `SimPlayer.pos` so tests can exercise the same endpoints as continuous or discontinuous.
+@budget(max_heap_allocs: 0)
+pub fn sim_set_player_move_discontinuities_locked(mut st: SimState, player_id: u32, count: u64) {
+    if player_id == 0u32 { return }
+    let .Some(i) = find_player_idx(st, player_id) else { return }
+    st.players[i].move_discontinuities = count
+}
+
+/// Sets the simulated `WorldRead.player_movement_sample` discontinuity counter on `SimHost`.
+pub fn sim_set_player_move_discontinuities(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    player_id: u32,
+    count: u64,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_player_move_discontinuities_locked(mut st, player_id, count)
+    })
+}
+
+/// Advances the simulated `WorldRead.player_movement_sample` discontinuity counter by `1` (wrapping modulo `2^64`)
+/// on `SimHost` and returns the new value (`0` when `player_id` is `0` or absent).
+@overflow(wrap)
+pub fn sim_bump_player_move_discontinuities(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    player_id: u32,
+) -> u64 {
+    if player_id == 0u32 { return 0u64 }
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        let .Some(i) = find_player_idx(st, player_id) else { return 0u64 }
+        let next: u64 = st.players[i].move_discontinuities + 1u64
+        st.players[i].move_discontinuities = next
+        next
+    })
+}
+
+/// Reads the simulated `WorldRead.player_movement_sample` snapshot from an already-locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_player_movement_sample_locked(st: SimState, player_id: u32) -> Option<PlayerMovementSample> {
+    if player_id == 0u32 { return .None }
+    let .Some(i) = find_player_idx(st, player_id) else { return .None }
+    let p: SimPlayer = st.players[i]
+    if !std.f64.is_finite(p.pos.x) || !std.f64.is_finite(p.pos.y) || !std.f64.is_finite(p.pos.z)
+        || !std.f32.is_finite(p.yaw) || !std.f32.is_finite(p.pitch)
+    {
+        return .None
+    }
+    .Some(PlayerMovementSample {
+        dim: p.dim,
+        pos: p.pos,
+        yaw: p.yaw,
+        pitch: p.pitch,
+        discontinuities: p.move_discontinuities,
+    })
+}
+
 /// Maximum allowed per-axis displacement magnitude (in blocks) for `WorldRead.sweep_player`.
 pub const PLAYER_SWEEP_MAX_DIST: f64 = 8.0f64
 /// Fixed little-endian request size for `WorldRead.sweep_player` (`32` bytes: `player_id:u32@0, pad:u32=0@4, dx:f64@8, dy:f64@16, dz:f64@24`).

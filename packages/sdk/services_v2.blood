@@ -5399,6 +5399,18 @@ pub shareable service WorldRead {
     /// `SimHost`, configure independently of `sim_set_player_vitals` via
     /// `sim_set_player_known_movement`.
     fn player_known_movement(player_id: u32) -> Option<Vec3d>
+    /// Server-only, read-only: returns `player_id`'s live server-authoritative `(dim, pos, yaw, pitch)`
+    /// together with a monotonic per-connection movement discontinuity counter read in the same
+    /// server-thread snapshot (avoiding skew against the tick-mirrored `player_pose`). The counter
+    /// advances on every `ServerGamePacketListenerImpl.teleport(PositionMoveRotation, Set)` call
+    /// (same- and cross-dimension teleports, `PlayerList.respawn`, server rubber-band corrections,
+    /// bed wake-up, and vehicle dismounts), stays unchanged across ordinary movement, wraps modulo
+    /// `2^64`, and resets to `0` on disconnect or server stop. Returns `.None` on client hooks and
+    /// `remote_session` (`SVC_ERR_DENIED` on the raw vtable), for `player_id == 0`, absent/removed/
+    /// synthetic players, non-finite pose values, or denied `.WorldRead`. In `SimHost`, control the
+    /// counter independently of `SimPlayer.pos` via `sim_set_player_move_discontinuities` and
+    /// `sim_bump_player_move_discontinuities`.
+    fn player_movement_sample(player_id: u32) -> Option<PlayerMovementSample>
     /// Server-only, read-only: returns `true` when `player_id` currently tracks chunk `(cx, cz)` in
     /// `dim` on the server, matching `Net.send_tracking`'s exact membership (including the
     /// integrated-server owner, via `ChunkMap.isChunkTracked`). Runs strictly on the server thread

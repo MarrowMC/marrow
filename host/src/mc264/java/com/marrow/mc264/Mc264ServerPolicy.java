@@ -779,6 +779,8 @@ public final class Mc264ServerPolicy {
                 hcSweepPlayer(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_KNOWN_MOVEMENT ->
                 hcPlayerKnownMovement(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_PLAYER_MOVEMENT_SAMPLE ->
+                hcPlayerMovementSample(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_TRACKS_CHUNK ->
                 hcPlayerTracksChunk(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_RAYCAST_BLOCK_COLLIDERS ->
@@ -1229,6 +1231,112 @@ public final class Mc264ServerPolicy {
             return 1;
         }
         return encodePlayerKnownMovement(sp.getKnownMovement(), out);
+    }
+
+    /**
+     * Per-player monotonic movement discontinuity counter keyed by player {@link UUID} (never
+     * retains {@link ServerPlayer} references). Incremented by {@link #onPlayerTeleport} on every
+     * {@code ServerGamePacketListenerImpl.teleport(PositionMoveRotation, Set)} call, which covers
+     * same- and cross-dimension teleports, {@code PlayerList.respawn}, server movement corrections
+     * (rubber-bands), bed wake-up, and vehicle dismounts. Wraps modulo {@code 2^64}; cleared on
+     * {@link #onPlayerLeave(UUID)} and {@link #reset()}.
+     */
+    private static final ConcurrentHashMap<UUID, java.util.concurrent.atomic.AtomicLong> MOVE_DISCONTINUITIES =
+        new ConcurrentHashMap<>();
+
+    /** Increments and returns the unsigned-wrapping discontinuity counter for {@code uuid}. */
+    static long recordPlayerMoveDiscontinuity(UUID uuid) {
+        if (uuid == null) {
+            return 0L;
+        }
+        java.util.concurrent.atomic.AtomicLong counter = MOVE_DISCONTINUITIES.get(uuid);
+        if (counter == null) {
+            java.util.concurrent.atomic.AtomicLong created = new java.util.concurrent.atomic.AtomicLong(1L);
+            java.util.concurrent.atomic.AtomicLong prev = MOVE_DISCONTINUITIES.putIfAbsent(uuid, created);
+            return prev == null ? 1L : prev.incrementAndGet();
+        }
+        return counter.incrementAndGet();
+    }
+
+    /** Returns the current movement discontinuity counter for {@code uuid}, or {@code 0} when unseen. */
+    static long playerMoveDiscontinuities(UUID uuid) {
+        if (uuid == null) {
+            return 0L;
+        }
+        java.util.concurrent.atomic.AtomicLong counter = MOVE_DISCONTINUITIES.get(uuid);
+        return counter == null ? 0L : counter.get();
+    }
+
+    /**
+     * {@code HEAD} hook on {@code ServerGamePacketListenerImpl.teleport(PositionMoveRotation, Set)}.
+     * Zero-allocation after a player's first teleport in a session; ignores synthetic/fake players.
+     */
+    public static void onPlayerTeleport(ServerGamePacketListenerImpl listener) {
+        if (listener == null) {
+            return;
+        }
+        ServerPlayer sp = listener.player;
+        if (sp == null || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return;
+        }
+        recordPlayerMoveDiscontinuity(sp.getUUID());
+    }
+
+    /**
+     * Encodes a {@code PlayerMovementSample} into {@code out[0..48)}, or {@code 1 B (0)} when any
+     * pose component is non-finite.
+     */
+    static int encodePlayerMovementSample(
+        int dim, double x, double y, double z, float yaw, float pitch, long discontinuities, byte[] out
+    ) {
+        if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
+            || !Float.isFinite(yaw) || !Float.isFinite(pitch)) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = 1;
+        out[1] = 0;
+        out[2] = 0;
+        out[3] = 0;
+        HostCallCodec.putLe32(out, 4, dim);
+        HostCallCodec.putLe64(out, 8, Double.doubleToRawLongBits(x));
+        HostCallCodec.putLe64(out, 16, Double.doubleToRawLongBits(y));
+        HostCallCodec.putLe64(out, 24, Double.doubleToRawLongBits(z));
+        HostCallCodec.putLe32(out, 32, Float.floatToRawIntBits(yaw));
+        HostCallCodec.putLe32(out, 36, Float.floatToRawIntBits(pitch));
+        HostCallCodec.putLe64(out, 40, discontinuities);
+        return ServerPolicyCodec.PLAYER_MOVEMENT_SAMPLE_RESP_BYTES;
+    }
+
+    /**
+     * Server-only, read-only handler for {@link ServerPolicyCodec#SYNC_OP_PLAYER_MOVEMENT_SAMPLE}
+     * ({@code 4 B -> 1 B absent (0) or 48 B present}). Reads {@code dim}, live {@link ServerPlayer}
+     * pose, and the player's monotonic discontinuity counter in one server-thread snapshot.
+     */
+    static int hcPlayerMovementSample(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.PLAYER_MOVEMENT_SAMPLE_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.PLAYER_MOVEMENT_SAMPLE_RESP_BYTES
+            || out.length < ServerPolicyCodec.PLAYER_MOVEMENT_SAMPLE_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        out[0] = 0;
+        int playerId = HostCallCodec.getLe32(in, 0);
+        if (ad == null || ad.isServerStoppingOrStopped() || playerId == 0) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped() || srv.getPlayerList() == null) {
+            return 1;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (sp == null || sp.isRemoved() || sp.level() == null || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return 1;
+        }
+        int dim = Mc264Adapter.dimensionId(sp.level());
+        long disc = playerMoveDiscontinuities(sp.getUUID());
+        return encodePlayerMovementSample(dim, sp.getX(), sp.getY(), sp.getZ(), sp.getYRot(), sp.getXRot(), disc, out);
     }
 
     /**
@@ -5707,6 +5815,7 @@ public final class Mc264ServerPolicy {
         if (uuid == null) {
             return;
         }
+        MOVE_DISCONTINUITIES.remove(uuid);
         clearWaypointsForPlayer(uuid);
         if (hasAnyPlayerDisplayName) {
             synchronized (DISPLAY_NAME_LOCK) {
@@ -5745,6 +5854,7 @@ public final class Mc264ServerPolicy {
 
     /** Clears all server runtime policies (world load, server stop, uninstall). */
     public static void reset() {
+        MOVE_DISCONTINUITIES.clear();
         Mc264Brigadier.clearActiveServerContexts();
         Mc264BlockCollider.resetServer();
         Mc264EntityBases.clearAllRaidWaves();
