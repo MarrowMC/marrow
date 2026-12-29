@@ -12800,10 +12800,22 @@ pub fn ensure_agent_mod_health(mut core: RuntimeCore) {
     core.agent.failed_mods = core.loader.failed_mod_ids.len().to_u32()
 }
 
-/// Ensures `bridge.mods` contains an entry for every slot up to `count` and syncs `agent.mod_ids`.
+/// Ensures `bridge.mods` contains an entry for every slot up to `count` and syncs `agent.mod_ids`,
+/// preserving unchanged ID strings and dependent lookup caches in place.
 pub fn sync_mod_tables(mut core: RuntimeCore, mut bridge: HostBridge) {
+    sync_mod_tables_inner(mut core, mut bridge, true)
+}
+
+/// Refreshes `bridge.mods` enablement, quarantine, trap, and timing fields without comparing or
+/// cloning `agent.mod_ids` when the caller did not alter mod IDs and the table length is unchanged.
+pub fn sync_mod_tables_state(mut core: RuntimeCore, mut bridge: HostBridge) {
+    sync_mod_tables_inner(mut core, mut bridge, false)
+}
+
+priv fn sync_mod_tables_inner(mut core: RuntimeCore, mut bridge: HostBridge, ids_may_change: bool) {
     let b_need: u64 = if core.loader.slots.len() > core.mod_count.to_u64() { core.loader.slots.len() } else { core.mod_count.to_u64() }
     rt_bridge_ensure_slot_len(mut bridge, b_need)
+    let grew: bool = false
     while bridge.mods.len() < core.mod_count.to_u64() {
         let s: u32 = bridge.mods.len().to_u32()
         bridge.mods.push(ModMeta {
@@ -12816,32 +12828,64 @@ pub fn sync_mod_tables(mut core: RuntimeCore, mut bridge: HostBridge) {
             quarantined: core.agent.traps.quarantined[s.to_u64()],
             last_us: core.agent.mod_last_us[s.to_u64()],
         })
+        grew = true
     }
     core.agent.mod_count = core.mod_count
     sync_agent_mod_health(mut core)
-    core.agent.mod_ids.clear()
-    core.bloodstream_slots.clear()
+    let mlen: u64 = bridge.mods.len()
+    let prev_len: u64 = core.agent.mod_ids.len()
+    let check_ids: bool = ids_may_change
+        || grew
+        || prev_len != mlen
+        || !core.bloodstream_slots_valid
+        || core.bloodstream_slots_mod_ids_len != mlen
+    let ids_changed: bool = prev_len != mlen
+    if check_ids && mlen > prev_len {
+        core.agent.mod_ids.reserve(mlen - prev_len)
+    }
     let i: u64 = 0u64
-    while i < bridge.mods.len() {
+    while i < mlen {
         let s: u32 = bridge.mods[i].slot
         bridge.mods[i].enabled = core.agent.mod_enabled[s.to_u64()]
         bridge.mods[i].quarantined = core.agent.traps.quarantined[s.to_u64()]
         bridge.mods[i].traps = core.agent.traps.counts[s.to_u64()]
         bridge.mods[i].last_us = core.agent.mod_last_us[s.to_u64()]
-        if i < MAX_MOD_SLOTS.to_u64() && bridge.mods[i].id == "bloodstream" {
-            core.bloodstream_slots.push(i.to_u16())
+        if check_ids {
+            if i < prev_len {
+                if core.agent.mod_ids[i] != bridge.mods[i].id {
+                    core.agent.mod_ids[i] = bridge.mods[i].id.clone()
+                    ids_changed = true
+                }
+            } else {
+                core.agent.mod_ids.push(bridge.mods[i].id.clone())
+                ids_changed = true
+            }
         }
-        core.agent.mod_ids.push(bridge.mods[i].id.clone())
         i += 1u64
     }
-    core.bloodstream_slots_mod_ids_len = core.agent.mod_ids.len()
-    core.bloodstream_slots_valid = true
-    if core.log_prefix_mod_id_set_valid || !core.log_prefix_mod_id_set.is_empty() {
-        core.log_prefix_mod_id_set.clear()
+    if check_ids && prev_len > mlen {
+        core.agent.mod_ids.truncate(mlen)
+        ids_changed = true
     }
-    core.log_prefix_mod_id_set_valid = false
-    core.log_prefix_mod_id_set_len = 0u64
-    core.log_prefix_linear_probes = 0u32
+    if ids_changed || !core.bloodstream_slots_valid || core.bloodstream_slots_mod_ids_len != mlen {
+        core.bloodstream_slots.clear()
+        let blim: u64 = std.num.min<u64>(mlen, MAX_MOD_SLOTS.to_u64())
+        let bi: u64 = 0u64
+        while bi < blim {
+            if core.agent.mod_ids[bi] == "bloodstream" {
+                core.bloodstream_slots.push(bi.to_u16())
+            }
+            bi += 1u64
+        }
+        core.bloodstream_slots_mod_ids_len = mlen
+        core.bloodstream_slots_valid = true
+        if core.log_prefix_mod_id_set_valid || !core.log_prefix_mod_id_set.is_empty() {
+            core.log_prefix_mod_id_set.clear()
+        }
+        core.log_prefix_mod_id_set_valid = false
+        core.log_prefix_mod_id_set_len = 0u64
+        core.log_prefix_linear_probes = 0u32
+    }
     core.mod_timings_dirty = [0u64; 16]
     core.mod_timings_dirty_all = false
     core.mod_timings_total_traps = core.agent.traps.total_traps

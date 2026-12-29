@@ -1463,3 +1463,56 @@ test "match_log_prefix_mod_id_lazy_index_and_invalidation" {
         assert match_log_prefix_mod_id(mut core, "renamed_mod: ok") == "renamed_mod"
     }
 }
+
+test "sync_mod_tables_preserves_unchanged_ids_and_caches" {
+    let core: RuntimeCore = RuntimeCore.new()
+    let b: HostBridge = HostBridge.new()
+    let i: u32 = 0u32
+    while i < 32u32 {
+        b.mods.push(ModMeta {
+            slot: i, id: "example_terrain_layers_${i}", caps_mask: 0u64, hooks_mask: 0u64,
+            traps: 0u32, enabled: true, quarantined: false, last_us: 0u32,
+        })
+        core.agent.mod_enabled[i.to_u64()] = true
+        i += 1u32
+    }
+    core.mod_count = 32u32
+    sync_mod_tables(mut core, mut b)
+    // Warm the lazy log-prefix index so we can observe whether unchanged refreshes preserve it.
+    let p: u32 = 0u32
+    while p < LOG_PREFIX_INDEX_MIN_PROBES {
+        assert match_log_prefix_mod_id(mut core, "example_terrain_layers_31: ok") == "example_terrain_layers_31"
+        p += 1u32
+    }
+    assert core.log_prefix_mod_id_set_valid
+
+    // State-only refresh updates enabled/traps/last_us without invalidating ID caches.
+    core.agent.mod_enabled[3u64] = false
+    core.agent.traps.counts[3u64] = 4u32
+    core.agent.mod_last_us[3u64] = 99u32
+    sync_mod_tables_state(mut core, mut b)
+    assert !b.mods[3u64].enabled && b.mods[3u64].traps == 4u32 && b.mods[3u64].last_us == 99u32
+    assert core.log_prefix_mod_id_set_valid
+
+    // Full sync_mod_tables with identical IDs also preserves the cache.
+    sync_mod_tables(mut core, mut b)
+    assert core.log_prefix_mod_id_set_valid
+
+    // Same-length rename updates the entry, refreshes bloodstream_slots, and invalidates log-prefix cache.
+    b.mods[5u64].id = "bloodstream"
+    sync_mod_tables(mut core, mut b)
+    assert core.agent.mod_ids[5u64] == "bloodstream"
+    assert core.bloodstream_slots.len() == 1u64 && core.bloodstream_slots[0u64] == 5u16
+    assert !core.log_prefix_mod_id_set_valid
+
+    // Truncation and regrowth stay coherent.
+    b.mods.truncate(4u64)
+    core.mod_count = 4u32
+    sync_mod_tables(mut core, mut b)
+    assert core.agent.mod_ids.len() == 4u64
+    assert core.bloodstream_slots.len() == 0u64
+    core.mod_count = 6u32
+    sync_mod_tables_state(mut core, mut b)
+    assert core.agent.mod_ids.len() == 6u64
+    assert core.agent.mod_ids[5u64] == "mod_5"
+}

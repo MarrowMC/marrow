@@ -1175,7 +1175,7 @@ pub fn sync_loader_mods_into_tables(mut core: RuntimeCore, mut b: HostBridge) {
         core.agent.traps.total_traps = ldr_traps
     }
     agent.recompute_quarantined_count(mut core.agent.traps)
-    sync_mod_tables(mut core, mut b)
+    sync_mod_tables_state(mut core, mut b)
     let meta_span: u64 = std.num.min<u64>(core.loader.slots.len(), b.mods.len())
     let meta_limit: u32 = std.num.min<u64>(meta_span, MAX_MOD_SLOTS.to_u64()).to_u32()
     let j: u32 = 0u32
@@ -6499,7 +6499,7 @@ priv fn drain_agent_actions(
         let b_bx36: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         defer rt_box_put<HostBridge>(bh, move b_bx36)
         let b_sl36: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx36)
-        sync_mod_tables(mut core, mut b_sl36[0u64])
+        sync_mod_tables_state(mut core, mut b_sl36[0u64])
         let (next_hooks, next_caps): (u64, u64) = rt_compute_active_masks_for_bridge(core, b_sl36[0u64])
         core.active_hooks_mask = next_hooks
         core.active_caps_mask = next_caps
@@ -16707,7 +16707,7 @@ priv fn apply_config_inner(
             let bh_bs: u64 = bridge_handle()
             let b_bs_bx81: std.Box<HostBridge> = rt_box_take<HostBridge>(bh_bs)
             let b_bs_sl81: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bs_bx81)
-            sync_mod_tables(mut core, mut b_bs_sl81[0u64])
+            sync_mod_tables_state(mut core, mut b_bs_sl81[0u64])
             if !on {
                 let _was_open: bool = rt_clear_bs_transient_ui(mut core, mut b_bs_sl81[0u64])
                 if core.frame_addr != 0u64 {
