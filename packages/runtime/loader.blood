@@ -201,6 +201,8 @@ pub struct BmodLoader {
     pub hook_subs_gen: u64
     /// Monotonic counter incremented whenever `rt_tp_apply_loader_topo_order` updates slot `topo_rank` values.
     pub topo_order_gen: u64
+    /// Inline 1,024-bit occupancy mask of backing `msys_dyn_*` slots currently held by `slots[*].dyn_slot`.
+    pub dyn_slots_used: [u64; 16]
 }
 
 /// Returns a zero-initialized, inactive `BmodSlot`.
@@ -283,6 +285,7 @@ pub fn BmodLoader.new() -> BmodLoader {
         hook_subs_valid: true,
         hook_subs_gen: 0u64,
         topo_order_gen: 0u64,
+        dyn_slots_used: [0u64; 16],
     }
 }
 
@@ -1322,6 +1325,7 @@ priv fn deactivate_fused_siblings_c_and_loader(mut ldr: BmodLoader, base_slot: u
         RtC.mrt_job_purge_slot(s)
         if i > 0u32 {
             if su < ldr.slots.len() {
+                loader_set_slot_dyn(mut ldr, su, NO_DYN_SLOT)
                 ldr.slots[su] = bmod_slot_empty()
             }
             ldr.parent_slot[su] = 0u16
@@ -1617,6 +1621,7 @@ pub fn unload_bmod_slot(mut ldr: BmodLoader, slot: u32) -> bool needs { sys.SysC
     }
     sys.SysC.msys_dyn_retire_slot(ldr.slots[idx].dyn_slot)
     let (_droot, cnt): (u32, u32) = deactivate_fused_siblings_c_and_loader(mut ldr, root)
+    loader_set_slot_dyn(mut ldr, idx, NO_DYN_SLOT)
     ldr.slots[idx] = bmod_slot_empty()
     ldr.per_slot_dispatch[idx] = false
     if cnt == 0u32 {
@@ -1657,6 +1662,7 @@ priv fn unload_bmod_slot_with_dyn(mut ldr: BmodLoader, slot: u32) -> bool needs 
         end_port_handover(root, purge_n)
     }
     let (_droot, cnt): (u32, u32) = deactivate_fused_siblings_c_and_loader(mut ldr, root)
+    loader_set_slot_dyn(mut ldr, idx, NO_DYN_SLOT)
     ldr.slots[idx] = bmod_slot_empty()
     ldr.per_slot_dispatch[idx] = false
     if cnt == 0u32 {
@@ -1894,24 +1900,39 @@ priv fn fused_entries_svc_mask(mods: [FusedSiblingEntry]) -> u64 {
 }
 
 // The slot's own index when it is free, so a mod alternates between two libraries across reloads.
-priv fn loader_spare_dyn_slot(ldr: BmodLoader, slot: u32) -> Option<u32> {
-    let used: [u64; 16] = [0u64; 16]
-    let i: u64 = 0u64
-    while i < ldr.slots.len() {
-        let ds: u32 = ldr.slots[i].dyn_slot
-        if ds < MAX_MOD_SLOTS {
-            used = rt_slot_bit_set(used, ds)
-        }
-        i += 1u64
+@budget(max_heap_allocs: 0)
+priv fn loader_set_slot_dyn(mut ldr: BmodLoader, idx: u64, next_ds: u32) {
+    let prev_ds: u32 = ldr.slots[idx].dyn_slot
+    if prev_ds < MAX_MOD_SLOTS {
+        let pw: u64 = (prev_ds >> 6u32).to_u64()
+        let pb: u64 = 1u64 << (prev_ds & 63u32).to_u64()
+        ldr.dyn_slots_used[pw] = ldr.dyn_slots_used[pw] & (~pb)
     }
-    if slot < MAX_MOD_SLOTS && !rt_slot_bit_get(used, slot) {
+    ldr.slots[idx].dyn_slot = next_ds
+    if next_ds < MAX_MOD_SLOTS {
+        let nw: u64 = (next_ds >> 6u32).to_u64()
+        let nb: u64 = 1u64 << (next_ds & 63u32).to_u64()
+        ldr.dyn_slots_used[nw] = ldr.dyn_slots_used[nw] | nb
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn loader_spare_dyn_slot(ldr: BmodLoader, slot: u32) -> Option<u32> {
+    if slot < MAX_MOD_SLOTS && !rt_slot_bit_get(ldr.dyn_slots_used, slot) {
         return .Some(slot)
     }
-    let s: u32 = MAX_MOD_SLOTS
-    while s > 0u32 {
-        s -= 1u32
-        if !rt_slot_bit_get(used, s) {
-            return .Some(s)
+    let w: u64 = 16u64
+    while w > 0u64 {
+        w -= 1u64
+        let free: u64 = ~ldr.dyn_slots_used[w]
+        if free != 0u64 {
+            let b: u64 = 64u64
+            while b > 0u64 {
+                b -= 1u64
+                if (free & (1u64 << b)) != 0u64 {
+                    return .Some(((w << 6u64) | b).to_u32())
+                }
+            }
         }
     }
     .None
@@ -2814,6 +2835,7 @@ priv fn install_module_ex(
     if !running && !pack_any_q {
         let (_root, prev_cnt): (u32, u32) = deactivate_fused_siblings_c_and_loader(mut ldr, slot)
         reset_bridge_slot_range(slot, if prev_cnt > run_len { prev_cnt } else { run_len })
+        loader_set_slot_dyn(mut ldr, idx, NO_DYN_SLOT)
         ldr.slots[idx] = bmod_slot_empty()
         ldr.per_slot_dispatch[idx] = false
         ldr.slots[idx].path = path.clone()
@@ -2908,7 +2930,7 @@ priv fn install_module_ex(
 
     if ldr.slots[idx].dyn_slot != NO_DYN_SLOT {
         stop_module(slot, run_len, ldr.slots[idx].dyn_slot)
-        ldr.slots[idx].dyn_slot = NO_DYN_SLOT
+        loader_set_slot_dyn(mut ldr, idx, NO_DYN_SLOT)
     }
     clear_bridge_input_write_range(slot, run_len)
     let started: Result<(), BmodLoadError> = match bind_module(mut ldr, slot, mods, next.granted, next.vtable) {
@@ -2943,7 +2965,7 @@ priv fn install_module_ex(
 
     if next.per_slot_dispatch && mods.len() > 0u64 {
         ldr.per_slot_dispatch[idx] = true
-        ldr.slots[idx].dyn_slot = next.dyn_slot
+        loader_set_slot_dyn(mut ldr, idx, next.dyn_slot)
         ldr.slots[idx].path = path.clone()
         ldr.slots[idx].vtable_bytes = next.vtable
         ldr.slots[idx].mod_id_hash = next.mod_id_hash
@@ -2964,7 +2986,7 @@ priv fn install_module_ex(
             ldr.slots[su].trap_window_ns = [0u64; 3]
             ldr.slots[su].trap_window_len = 0u32
             if k > 0u64 {
-                ldr.slots[su].dyn_slot = NO_DYN_SLOT
+                loader_set_slot_dyn(mut ldr, su, NO_DYN_SLOT)
                 ldr.slots[su].path = ""
                 ldr.slots[su].vtable_bytes = [0u8; 200]
             }
@@ -2981,7 +3003,7 @@ priv fn install_module_ex(
         ldr.slots[idx].trap_count = 0u32
         ldr.slots[idx].hooks_mask = next.hooks_mask
         ldr.slots[idx].granted_caps = next.granted
-        ldr.slots[idx].dyn_slot = next.dyn_slot
+        loader_set_slot_dyn(mut ldr, idx, next.dyn_slot)
         ldr.slots[idx].path = path.clone()
         ldr.slots[idx].vtable_bytes = next.vtable
         ldr.slots[idx].mod_id_hash = next.mod_id_hash
@@ -3307,6 +3329,7 @@ pub fn loader_shutdown_all(mut ldr: BmodLoader) needs { sys.SysC, RtC } {
         i += 1u64
     }
     rt_leave_shutdown_hook_id(bh_sd, set_shut_hook)
+    ldr.dyn_slots_used = [0u64; 16]
     ldr.active_hooks_mask = 0u64
     ldr.active_ext_hooks_mask = 0u64
     ldr.active_audio_tick_count = 0u32
@@ -3351,6 +3374,7 @@ priv fn loader_shutdown_all_with_dyn(mut ldr: BmodLoader) needs { sys.SysC, RtC,
         i += 1u64
     }
     rt_leave_shutdown_hook_id(bh_sd, set_shut_hook)
+    ldr.dyn_slots_used = [0u64; 16]
     ldr.active_hooks_mask = 0u64
     ldr.active_ext_hooks_mask = 0u64
     ldr.active_audio_tick_count = 0u32

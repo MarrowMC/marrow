@@ -1290,3 +1290,50 @@ test "host_bridge_new_starts_empty_and_grows_lazily" {
     assert b.container_slot_owners.len() == MAX_MOD_SLOTS.to_u64()
     assert b.mrhi_dropped_beam_calls.len() == MAX_MOD_SLOTS.to_u64()
 }
+
+test "loader_spare_dyn_slot_tracks_occupancy_and_exhaustion" {
+    let ldr: BmodLoader = BmodLoader.new()
+    loader_ensure_slot_len(mut ldr, MAX_MOD_SLOTS.to_u64())
+
+    // Cold sequential placement picks 0..1023, then reports None on exhaustion.
+    let i: u32 = 0u32
+    while i < MAX_MOD_SLOTS {
+        let .Some(ds) = loader_spare_dyn_slot(ldr, i) else {
+            assert false
+            return
+        }
+        assert ds == i
+        loader_set_slot_dyn(mut ldr, i.to_u64(), ds)
+        i += 1u32
+    }
+    assert loader_spare_dyn_slot(ldr, 0u32).is_none()
+    assert loader_spare_dyn_slot(ldr, 1023u32).is_none()
+
+    // Clearing a slot frees its dyn_slot immediately; clearing a sibling with NO_DYN_SLOT is a no-op.
+    loader_set_slot_dyn(mut ldr, 500u64, NO_DYN_SLOT)
+    assert loader_spare_dyn_slot(ldr, 0u32) == .Some(500u32)
+    assert loader_spare_dyn_slot(ldr, 500u32) == .Some(500u32)
+
+    // Reload of 64 occupied primaries keeps the old slot occupied until retired and picks 1023..960.
+    let rldr: BmodLoader = BmodLoader.new()
+    loader_ensure_slot_len(mut rldr, 64u64)
+    let p: u32 = 0u32
+    while p < 64u32 {
+        loader_set_slot_dyn(mut rldr, p.to_u64(), p)
+        p += 1u32
+    }
+    let r: u32 = 0u32
+    while r < 64u32 {
+        let .Some(spare) = loader_spare_dyn_slot(rldr, r) else {
+            assert false
+            return
+        }
+        assert spare == (MAX_MOD_SLOTS - 1u32 - r)
+        // Retire old and assign new.
+        loader_set_slot_dyn(mut rldr, r.to_u64(), NO_DYN_SLOT)
+        loader_set_slot_dyn(mut rldr, r.to_u64(), spare)
+        r += 1u32
+    }
+    // Primary 0 is now free again after retirement.
+    assert loader_spare_dyn_slot(rldr, 0u32) == .Some(0u32)
+}
