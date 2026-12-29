@@ -3009,3 +3009,23 @@ test "issue_2376_player_movement_sample_codec_and_sim_host" {
         assert WorldRead.player_movement_sample(7u32) is .None
     }
 }
+
+test "issue_2553_sim_entity_can_take_effect_rejects_non_living_type" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let pos: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let cart: ai.EntityId = sim_add_entity(s, "minecraft:minecart", 0i32, pos, 0.49f32, 0.7f32, 1.0f32)
+    let zombie: ai.EntityId = sim_add_entity(s, "minecraft:zombie", 0i32, pos, 0.3f32, 1.95f32, 20.0f32)
+    let cart_h: u64 = std.hash.xxh64("minecraft:minecart", 0u64)
+    let poison: u64 = std.hash.xxh64("minecraft:poison", 0u64)
+    sim_set_entity_type_living(s, cart_h, false)
+    provide { SimHost(s) } {
+        assert !Data.entity_type_is_living(cart_h)
+        assert !WorldRead.entity_can_take_effect(cart, poison, 0u8)
+        // Alive entities without an explicit non-living override keep the default true.
+        assert WorldRead.entity_can_take_effect(zombie, poison, 0u8)
+        // Flipping the override to true restores eligibility.
+        sim_set_entity_type_living(s, cart_h, true)
+        assert WorldRead.entity_can_take_effect(cart, poison, 0u8)
+    }
+}

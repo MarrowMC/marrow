@@ -7380,6 +7380,11 @@ pub fn sim_entity_can_take_effect_locked(
     if resolved.bits == 0u64 || !ai.EntityWorld.is_alive(st.entities, resolved) {
         return false
     }
+    if sim_entity_get_locked(st, resolved) is .Some(info) {
+        if info.type_hash != 0u64 && st.spawn.entity_type_living.lookup(info.type_hash) is .Some(false) {
+            return false
+        }
+    }
     !sim_entity_is_effect_immune_locked(st, resolved.bits, effect_hash)
 }
 
