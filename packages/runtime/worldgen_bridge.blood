@@ -109,6 +109,18 @@ priv fn rt_is_staged_chunk_hook_id(hid: u16) -> bool {
         || hid == RT_HOOK_ID_CHUNK_DECORATE
 }
 
+/// Returns `true` when `bh` is currently executing `HOOK_CHUNK_DECORATE` at `CHUNK_STAGE_RAW_GEN`.
+priv fn rt_bridge_in_chunk_decorate_raw(bh: u64) -> bool {
+    if bh == 0u64 { return false }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let ev: marrow.EventContext = b_sl[0u64].current_event
+    let active: bool = ev.hook_id == RT_HOOK_ID_CHUNK_DECORATE
+        && (ev.flags & marrow.CHUNK_STAGE_MASK) == marrow.CHUNK_STAGE_RAW_GEN.to_u32()
+    rt_box_put<HostBridge>(bh, move b_bx)
+    active
+}
+
 @budget(max_heap_allocs: 0)
 priv fn rt_in_chunk_decorate_live(b: HostBridge) -> bool {
     b.is_server_hook

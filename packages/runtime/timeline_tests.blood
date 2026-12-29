@@ -5697,3 +5697,47 @@ test "feature_place_get_blocks_reads_host_without_mirror" {
         assert tlt_spy_read(spy).0 == 2u64
     }
 }
+
+test "issue_3497_chunk_decorate_cancel_event_stage_and_world_write_gate" {
+    provide { sys.SysC, RtC } {
+        let b0: HostBridge = HostBridge.new()
+        b0.is_server_hook = true
+        b0.current_event.hook_id = RT_HOOK_ID_CHUNK_DECORATE
+        b0.current_event.flags = marrow.CHUNK_STAGE_RAW_GEN.to_u32()
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b0))
+        defer {
+            let _drop: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh)
+        }
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+
+        // 1. CHUNK_STAGE_RAW_GEN without WorldWrite is denied and does not set OUT_CANCEL_EVENT.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_CORE, abi_vtable.SVC_BIT_CORE, fl, 0u64, 1u32, marrow.OP_CORE_CANCEL_EVENT, 0u64, 0u32, 0u64, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert (sl[0u64].out_flags & wire.OUT_CANCEL_EVENT) == 0u32
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+
+        // 2. CHUNK_STAGE_RAW_GEN with WorldWrite succeeds and sets OUT_CANCEL_EVENT.
+        let ww_caps: u64 = abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_WORLD_WRITE
+        assert svc_dispatch_with_handles(abi_vtable.SVC_CORE, ww_caps, fl, 0u64, 1u32, marrow.OP_CORE_CANCEL_EVENT, 0u64, 0u32, 0u64, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_OK
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert (sl[0u64].out_flags & wire.OUT_CANCEL_EVENT) != 0u32
+            sl[0u64].out_flags = 0u32
+            sl[0u64].current_event.flags = marrow.CHUNK_STAGE_TOP_LAYER.to_u32()
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+
+        // 3. CHUNK_STAGE_TOP_LAYER is a no-op (even with WorldWrite).
+        assert svc_dispatch_with_handles(abi_vtable.SVC_CORE, ww_caps, fl, 0u64, 1u32, marrow.OP_CORE_CANCEL_EVENT, 0u64, 0u32, 0u64, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_OK
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert (sl[0u64].out_flags & wire.OUT_CANCEL_EVENT) == 0u32
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+    }
+}

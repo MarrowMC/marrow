@@ -3038,6 +3038,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 && hid != HOOK_ID_BLOCK_BREAK_COMMITTED
                 && hid != HOOK_ID_ITEM_LOST
                 && (hid != HOOK_ID_CHAT_MESSAGE || (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) != 0u64)
+                && (hid != 31u16 || ((st.current_event.flags & CHUNK_STAGE_MASK) == CHUNK_STAGE_RAW_GEN.to_u32() && (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) != 0u64))
                 && hid != HOOK_ID_SCREENSHOT_SAVED
                 && hid != HOOK_ID_CHAT_LINE_ADDED
                 && hid != HOOK_ID_ADVANCEMENT

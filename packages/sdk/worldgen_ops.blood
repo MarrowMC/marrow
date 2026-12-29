@@ -13,8 +13,17 @@ namespace marrow
 /// Chunk-generation stage for `HOOK_CHUNK_GEN` (`ChunkStatusTasks.full`, post-decoration).
 pub const CHUNK_STAGE_FULL: u8 = 0u8
 /// Chunk-generation stage for `HOOK_CHUNK_DECORATE` at the head of `ChunkGenerator.applyBiomeDecoration` (`RAW_GENERATION`).
+///
+/// Calling `Core.cancel_event()` during this stage (requires `.Gen` and `.WorldWrite`) skips the
+/// center chunk's `ChunkGenerator.applyBiomeDecoration` call while keeping stock biomes,
+/// `CHUNK_STAGE_TOP_LAYER`, deferred heightmap priming, `Blender.generateBorderTicks`, lighting,
+/// and later stages (including mob spawning). Errors, negative return codes, exceptions, and mod
+/// traps leave vanilla decoration enabled. Skipping `applyBiomeDecoration` also skips vanilla
+/// structure piece placement for that chunk origin and does not block features rooted in
+/// neighboring chunks from writing across the border.
 pub const CHUNK_STAGE_RAW_GEN: u8 = 1u8
 /// Chunk-generation stage for `HOOK_CHUNK_DECORATE` at the tail of `ChunkGenerator.applyBiomeDecoration` (`TOP_LAYER_MODIFICATION`).
+/// `Core.cancel_event()` is a no-op during this stage.
 pub const CHUNK_STAGE_TOP_LAYER: u8 = 2u8
 /// Chunk-generation stage for `HOOK_CHUNK_NOISE` (before `ChunkGenerator.buildTerrain`; `Core.cancel_event()` skips vanilla's fused `26.4.1` `buildTerrain` pass).
 pub const CHUNK_STAGE_NOISE: u8 = 3u8

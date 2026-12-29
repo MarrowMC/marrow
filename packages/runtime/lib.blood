@@ -7847,7 +7847,12 @@ priv fn dispatch_dynamic_mods_mode(
                 has_t_prev = false
             } else {
                 let rc_flags: u32 = if rc > 0i64 {
-                    (rc.to_u64() & 0xFFFF_FFFFu64).to_u32()
+                    let raw_f: u32 = (rc.to_u64() & 0xFFFF_FFFFu64).to_u32()
+                    if hook_bit == wire.HOOK_CHUNK_DECORATE && (core.loader.slots[li].granted_caps & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                        raw_f & (~wire.OUT_CANCEL_EVENT)
+                    } else {
+                        raw_f
+                    }
                 } else {
                     0u32
                 }
@@ -8399,7 +8404,12 @@ priv fn rt_dyn_finish_slot_boxed(
         }
     } else {
         let rc_flags: u32 = if rc > 0i64 {
-            (rc.to_u64() & 0xFFFF_FFFFu64).to_u32()
+            let raw_f: u32 = (rc.to_u64() & 0xFFFF_FFFFu64).to_u32()
+            if hook_bit == wire.HOOK_CHUNK_DECORATE && (core_sl[0u64].loader.slots[slot_u.to_u64()].granted_caps & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                raw_f & (~wire.OUT_CANCEL_EVENT)
+            } else {
+                raw_f
+            }
         } else {
             0u32
         }
@@ -14458,6 +14468,7 @@ priv fn rt_dispatch_boxed(
         dyn_dispatched = true
     } else if hook_bit == wire.HOOK_CHUNK_GEN || hook_bit == wire.HOOK_CHUNK_NOISE_BIOMES || hook_bit == wire.HOOK_CHUNK_NOISE || hook_bit == wire.HOOK_CHUNK_SURFACE || hook_bit == wire.HOOK_CHUNK_CARVE || hook_bit == wire.HOOK_CHUNK_DECORATE {
         let traps_before: u32 = 0u32
+        let chunk_stage: u32 = 0u32
         let want_dyn: bool = {
             let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             defer rt_box_put<RuntimeCore>(ch, move core_bx)
@@ -14465,6 +14476,7 @@ priv fn rt_dispatch_boxed(
             traps_before = core_sl[0u64].agent.traps.total_traps
             let frame_player: u64 = wire.get_u64_le(core_sl[0u64].frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY)
             let ev_ctx: marrow.EventContext = rt_event_from_frame(core_sl[0u64].frame.bytes, hook_bit, frame_player)
+            chunk_stage = ev_ctx.flags & marrow.CHUNK_STAGE_MASK
             if has_subscribed_dyn_mods_with(core_sl[0u64], hook_bit) {
                 sync_bridge_from_core(mut core_sl[0u64], true, false, frame_addr)
                 rt_set_bridge_current_event(ev_ctx)
@@ -14481,7 +14493,12 @@ priv fn rt_dispatch_boxed(
             let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
             out_flags = out_flags | flush_bridge_outputs(mut core_sl[0u64], frame_addr)
-            if hook_bit == wire.HOOK_CHUNK_NOISE_BIOMES && core_sl[0u64].agent.traps.total_traps != traps_before {
+            if (hook_bit == wire.HOOK_CHUNK_NOISE_BIOMES || hook_bit == wire.HOOK_CHUNK_DECORATE)
+                && core_sl[0u64].agent.traps.total_traps != traps_before
+            {
+                out_flags = out_flags & (~wire.OUT_CANCEL_EVENT)
+            }
+            if hook_bit == wire.HOOK_CHUNK_DECORATE && chunk_stage != marrow.CHUNK_STAGE_RAW_GEN.to_u32() {
                 out_flags = out_flags & (~wire.OUT_CANCEL_EVENT)
             }
             rt_box_put<RuntimeCore>(ch, move core_bx)

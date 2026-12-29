@@ -5060,6 +5060,90 @@ public final class Mc264PillarTPr2Test {
         }
     }
 
+    private static void testIssue3497SkipVanillaBiomeDecoration() throws Exception {
+        // 1. Flag predicate: only positive masks carrying OUT_CANCEL_EVENT skip vanilla decoration.
+        check(!Mc264StagedChunkGen.shouldSkipBiomeDecoration(0), "i3497: 0 keeps vanilla");
+        check(!Mc264StagedChunkGen.shouldSkipBiomeDecoration(-1), "i3497: -1 error keeps vanilla");
+        check(!Mc264StagedChunkGen.shouldSkipBiomeDecoration(Integer.MIN_VALUE | HostAbi.OUT_CANCEL_EVENT),
+            "i3497: negative with low bit keeps vanilla");
+        check(!Mc264StagedChunkGen.shouldSkipBiomeDecoration(2), "i3497: unrelated flag keeps vanilla");
+        check(Mc264StagedChunkGen.shouldSkipBiomeDecoration(HostAbi.OUT_CANCEL_EVENT),
+            "i3497: OUT_CANCEL_EVENT skips vanilla");
+        check(Mc264StagedChunkGen.shouldSkipBiomeDecoration(HostAbi.OUT_CANCEL_EVENT | 8),
+            "i3497: OUT_CANCEL_EVENT with other positive bits skips vanilla");
+
+        // 2. Adjacent chunk origins: skip first, retain second, keep vanilla on error, ignore TOP_LAYER cancel.
+        java.util.List<String> log = new java.util.ArrayList<>();
+        int[] vanillaCalls = new int[1];
+        // Origin A: RAW_GEN cancels -> skip applyBiomeDecoration, still run TOP_LAYER.
+        Mc264StagedChunkGen.runGenerateFeaturesStages(stage -> {
+            log.add("A:" + stage);
+            return stage == WorldGenCodec.CHUNK_STAGE_RAW_GEN ? HostAbi.OUT_CANCEL_EVENT : 0;
+        }, () -> {
+            vanillaCalls[0]++;
+            log.add("A:vanilla");
+        });
+        // Origin B: RAW_GEN does not cancel -> run applyBiomeDecoration, then TOP_LAYER.
+        Mc264StagedChunkGen.runGenerateFeaturesStages(stage -> {
+            log.add("B:" + stage);
+            return 0;
+        }, () -> {
+            vanillaCalls[0]++;
+            log.add("B:vanilla");
+        });
+        // Origin C: RAW_GEN returns error (-1) -> fail open to vanilla, then TOP_LAYER.
+        Mc264StagedChunkGen.runGenerateFeaturesStages(stage -> {
+            log.add("C:" + stage);
+            return stage == WorldGenCodec.CHUNK_STAGE_RAW_GEN ? -1 : HostAbi.OUT_CANCEL_EVENT;
+        }, () -> {
+            vanillaCalls[0]++;
+            log.add("C:vanilla");
+        });
+        check(vanillaCalls[0] == 2, "i3497: vanilla called for B and C only (got " + vanillaCalls[0] + ")");
+        check(log.equals(java.util.List.of(
+            "A:1", "A:2",
+            "B:1", "B:vanilla", "B:2",
+            "C:1", "C:vanilla", "C:2"
+        )), "i3497: exact stage order with TOP_LAYER always dispatched: " + log);
+
+        // 3. Bytecode invariant on onGenerateFeaturesApplyBiomeDecoration: returns int from dispatchStage,
+        //    checks shouldSkipBiomeDecoration, branches around applyBiomeDecoration, and dispatches TOP_LAYER.
+        byte[] clsBytes;
+        try (var in = Mc264StagedChunkGen.class.getResourceAsStream("Mc264StagedChunkGen.class")) {
+            check(in != null, "i3497: Mc264StagedChunkGen.class readable");
+            clsBytes = in.readAllBytes();
+        }
+        var cm = java.lang.classfile.ClassFile.of().parse(clsBytes);
+        boolean foundHook = false;
+        boolean foundDispatchInt = false;
+        for (var mm : cm.methods()) {
+            String mn = mm.methodName().stringValue();
+            if ("dispatchStage".equals(mn)) {
+                foundDispatchInt = mm.methodType().stringValue().endsWith(")I");
+            } else if ("onGenerateFeaturesApplyBiomeDecoration".equals(mn)) {
+                foundHook = true;
+                int dispatchCalls = 0;
+                boolean sawSkipCheck = false;
+                boolean sawBranch = false;
+                boolean sawApply = false;
+                for (var el : mm.code().orElseThrow()) {
+                    if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String iname = inv.name().stringValue();
+                        if ("dispatchStage".equals(iname)) dispatchCalls++;
+                        if ("shouldSkipBiomeDecoration".equals(iname)) sawSkipCheck = true;
+                        if ("applyBiomeDecoration".equals(iname)) sawApply = true;
+                    } else if (el instanceof java.lang.classfile.instruction.BranchInstruction) {
+                        sawBranch = true;
+                    }
+                }
+                check(dispatchCalls == 2, "i3497: hook calls dispatchStage twice (got " + dispatchCalls + ")");
+                check(sawSkipCheck && sawBranch && sawApply,
+                    "i3497: hook guards applyBiomeDecoration with shouldSkipBiomeDecoration branch");
+            }
+        }
+        check(foundHook && foundDispatchInt, "i3497: hook and int-returning dispatchStage present");
+    }
+
     public static void main(String[] args) throws Exception {
         testConstantsAndHooks();
         testSetBiomeBytecodeInvariants();
@@ -5075,6 +5159,7 @@ public final class Mc264PillarTPr2Test {
         testIssue2231UniformAndBatchChunkSections();
         testIssue2243NoiseBiomesAndBiomeBatch();
         testIssue2313DataRevisionBeforeWorldSpawnAndLoad();
+        testIssue3497SkipVanillaBiomeDecoration();
         boolean rt = hasRuntimeCp();
         if (rt) {
             testRuntimeBehavior();

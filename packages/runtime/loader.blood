@@ -5060,6 +5060,8 @@ priv fn svc_dispatch_core(
             || cur_hid == marrow.HOOK_ID_CONTAINER_OPEN
             || cur_hid == RT_HOOK_ID_CHUNK_SURFACE
             || cur_hid == RT_HOOK_ID_CHUNK_CARVE
+            || (cur_hid == RT_HOOK_ID_CHUNK_DECORATE
+                && (b_sl26[0u64].current_event.flags & marrow.CHUNK_STAGE_MASK) != marrow.CHUNK_STAGE_RAW_GEN.to_u32())
         {
             rt_box_put<HostBridge>(bh, move b_bx26)
             return abi_vtable.SVC_ERR_OK
@@ -12705,7 +12707,7 @@ priv fn svc_dispatch_with_handles_aux_raw(
         }
         return vrc
     }
-    if svc_id == abi_vtable.SVC_CORE && op == marrow.OP_CORE_CANCEL_EVENT && (granted_caps & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 && (rt_bridge_in_entity_spawn(bh) || rt_bridge_in_chat_message(bh)) {
+    if svc_id == abi_vtable.SVC_CORE && op == marrow.OP_CORE_CANCEL_EVENT && (granted_caps & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 && (rt_bridge_in_entity_spawn(bh) || rt_bridge_in_chat_message(bh) || rt_bridge_in_chunk_decorate_raw(bh)) {
         note_denied_service(bh, mod_slot, abi_vtable.SVC_WORLD_WRITE)
         return abi_vtable.SVC_ERR_DENIED
     }

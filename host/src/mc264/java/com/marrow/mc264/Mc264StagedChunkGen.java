@@ -266,11 +266,48 @@ public final class Mc264StagedChunkGen {
         ad.ensureWorldGenMetaPublished(srv, srv.overworld());
     }
 
+    @FunctionalInterface
+    interface DecorateStageDispatcher {
+        int dispatch(int stage);
+    }
+
+    /**
+     * Returns {@code true} when a {@code CHUNK_STAGE_RAW_GEN} dispatch returned a positive flag
+     * mask containing {@link HostAbi#OUT_CANCEL_EVENT}. Zero and negative (error) return codes
+     * keep vanilla decoration enabled.
+     */
+    static boolean shouldSkipBiomeDecoration(int rawGenOutFlags) {
+        return rawGenOutFlags > 0 && (rawGenOutFlags & HostAbi.OUT_CANCEL_EVENT) != 0;
+    }
+
+    /**
+     * Executes the {@code RAW_GEN -> (optional vanilla decoration) -> TOP_LAYER} sequence used by
+     * {@link #onGenerateFeaturesApplyBiomeDecoration}.
+     */
+    static void runGenerateFeaturesStages(DecorateStageDispatcher dispatcher, Runnable vanillaDecorate) {
+        int rawOut = dispatcher.dispatch(WorldGenCodec.CHUNK_STAGE_RAW_GEN);
+        if (!shouldSkipBiomeDecoration(rawOut)) {
+            vanillaDecorate.run();
+        }
+        dispatcher.dispatch(WorldGenCodec.CHUNK_STAGE_TOP_LAYER);
+    }
+
     /**
      * Redirect hook on {@code ChunkGenerator.applyBiomeDecoration} inside
      * {@code ChunkStatusTasks.generateFeatures}: dispatches {@code CHUNK_STAGE_RAW_GEN} before
      * vanilla decoration and {@code CHUNK_STAGE_TOP_LAYER} immediately after (before
      * {@code Blender.generateBorderTicks}, lighting, and initial mob spawns).
+     *
+     * <p>When a server-side mod holding {@code .Gen} and {@code .WorldWrite} calls
+     * {@code Core.cancel_event()} during {@code CHUNK_STAGE_RAW_GEN} (setting
+     * {@link HostAbi#OUT_CANCEL_EVENT}), the center chunk's {@code applyBiomeDecoration} call is
+     * skipped while keeping stock biomes, {@code CHUNK_STAGE_TOP_LAYER}, deferred heightmap
+     * priming, border ticks, lighting, and later stages (including mob spawning). Errors, negative
+     * return codes, exceptions, and mod traps leave vanilla decoration enabled.
+     *
+     * <p>Skipping {@code applyBiomeDecoration} also skips vanilla structure piece placement for
+     * that chunk origin and does not block features rooted in neighboring chunks from writing into
+     * it.
      */
     public static void onGenerateFeaturesApplyBiomeDecoration(
         ChunkGenerator generator,
@@ -278,23 +315,25 @@ public final class Mc264StagedChunkGen {
         ChunkAccess chunk,
         StructureManager structureManager
     ) {
-        dispatchStage(worldGenLevel, chunk, WorldGenCodec.CHUNK_STAGE_RAW_GEN);
-        generator.applyBiomeDecoration(worldGenLevel, chunk, structureManager);
+        int rawOut = dispatchStage(worldGenLevel, chunk, WorldGenCodec.CHUNK_STAGE_RAW_GEN);
+        if (!shouldSkipBiomeDecoration(rawOut)) {
+            generator.applyBiomeDecoration(worldGenLevel, chunk, structureManager);
+        }
         dispatchStage(worldGenLevel, chunk, WorldGenCodec.CHUNK_STAGE_TOP_LAYER);
     }
 
-    private static void dispatchStage(WorldGenLevel worldGenLevel, ChunkAccess chunk, int stage) {
+    private static int dispatchStage(WorldGenLevel worldGenLevel, ChunkAccess chunk, int stage) {
         Mc264Adapter ad = Mc264Adapter.active();
-        if (ad == null || worldGenLevel == null || chunk == null) return;
+        if (ad == null || worldGenLevel == null || chunk == null) return 0;
         HostCoreRuntime rt = ad.runtime();
-        if (rt == null || rt.isShutdown() || !rt.isInitialized()) return;
-        if ((rt.activeHooksMask() & HostAbi.HOOK_CHUNK_DECORATE) == 0L) return;
+        if (rt == null || rt.isShutdown() || !rt.isInitialized()) return 0;
+        if ((rt.activeHooksMask() & HostAbi.HOOK_CHUNK_DECORATE) == 0L) return 0;
         ChunkPos pos = chunk.getPos();
-        if (SharedConstants.debugVoidTerrain(pos)) return;
-        if (ACTIVE_STAGE.get() != null) return;
+        if (SharedConstants.debugVoidTerrain(pos)) return 0;
+        if (ACTIVE_STAGE.get() != null) return 0;
 
         ServerLevel sl = worldGenLevel.getLevel();
-        if (sl == null) return;
+        if (sl == null) return 0;
         WorldGenRegion region = worldGenLevel instanceof WorldGenRegion wgr ? wgr : null;
         int dim = Mc264Adapter.dimensionId(sl);
         MinecraftServer srv = sl.getServer();
@@ -306,7 +345,11 @@ public final class Mc264StagedChunkGen {
         ActiveStage ctx = new ActiveStage(sl, dim, region, chunk, stage);
         ACTIVE_STAGE.set(ctx);
         try {
-            rt.dispatchChunkDecorate(dim, pos.x(), pos.z(), stage, onServerThread);
+            return rt.dispatchChunkDecorate(dim, pos.x(), pos.z(), stage, onServerThread);
+        } catch (RuntimeException failure) {
+            rt.diagnostics().warn("HOOK_CHUNK_DECORATE",
+                "Falling back to vanilla decoration after stage " + stage + " failure: " + failure);
+            return 0;
         } finally {
             ACTIVE_STAGE.remove();
             for (ChunkAccess mod : ctx.modified) {

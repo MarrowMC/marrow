@@ -2560,3 +2560,40 @@ test "issue_3409_sim_paletted_air_stays_sparse_and_clears_existing" {
         assert len3 == 6u64
     }
 }
+
+test "issue_3497_simhost_chunk_decorate_cancel_event_parity" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    // RAW_GEN with WorldWrite sets event_cancelled.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event.hook_id = 31u16
+        st.current_event.flags = CHUNK_STAGE_RAW_GEN.to_u32()
+        st.event_cancelled = false
+    })
+    provide { SimHost(s) } {
+        Core.cancel_event()
+    }
+    assert std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool { st.event_cancelled })
+
+    // RAW_GEN without WorldWrite does not set event_cancelled.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = abi_vtable.SVC_ALL_MASK & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+        st.event_cancelled = false
+    })
+    provide { SimHost(s) } {
+        Core.cancel_event()
+    }
+    assert !std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool { st.event_cancelled })
+
+    // TOP_LAYER is a no-op even with WorldWrite.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = abi_vtable.SVC_ALL_MASK
+        st.current_event.flags = CHUNK_STAGE_TOP_LAYER.to_u32()
+        st.event_cancelled = false
+    })
+    provide { SimHost(s) } {
+        Core.cancel_event()
+    }
+    assert !std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool { st.event_cancelled })
+}
