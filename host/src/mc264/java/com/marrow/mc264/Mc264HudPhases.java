@@ -3508,19 +3508,23 @@ public final class Mc264HudPhases {
     /** Builds the {@code xxh64 -> SpriteRef} index for {@code HOOK_HUD_PHASE}, including {@code Ui.sprite_require}. */
     static Map<Long, SpriteRef> buildSpriteIndex(ResourceManager rm, VirtualPackV2 vpack) {
         HashMap<Long, SpriteRef> map = new HashMap<>(1024);
+        // Track exact resource IDs successfully indexed in this rebuild so overlapping
+        // passes (such as the non-minecraft textures/ catch-all and VirtualPackV2 scan)
+        // never reopen a resource whose PNG header was already read.
+        java.util.HashSet<Identifier> indexedIds = new java.util.HashSet<>(512);
         // Match Mc264HostAssets priority order (GUI sprites first, fluids, effects, required, GUI sheets).
-        indexResourceMap(map, rm.listResources("textures/gui/sprites", id -> id.getPath().endsWith(".png")));
-        indexResourceMap(map, rm.listResources("textures/block", id -> HostAssetsCodec.isAnimatedFluidPath(id.getPath())));
-        indexResourceMap(map, rm.listResources("textures/fluid", id -> id.getPath().endsWith(".png")));
-        indexResourceMap(map, rm.listResources("textures/mob_effect", id -> id.getPath().endsWith(".png")));
-        indexRequiredSprites(map, rm, Mc264HostAssets.requiredSpriteIds());
-        indexResourceMap(map, rm.listResources("textures/gui", id ->
+        indexResourceMap(map, indexedIds, rm.listResources("textures/gui/sprites", id -> id.getPath().endsWith(".png")));
+        indexResourceMap(map, indexedIds, rm.listResources("textures/block", id -> HostAssetsCodec.isAnimatedFluidPath(id.getPath())));
+        indexResourceMap(map, indexedIds, rm.listResources("textures/fluid", id -> id.getPath().endsWith(".png")));
+        indexResourceMap(map, indexedIds, rm.listResources("textures/mob_effect", id -> id.getPath().endsWith(".png")));
+        indexRequiredSprites(map, indexedIds, rm, Mc264HostAssets.requiredSpriteIds());
+        indexResourceMap(map, indexedIds, rm.listResources("textures/gui", id ->
             id.getPath().endsWith(".png")
                 && !id.getPath().startsWith("textures/gui/sprites/")
                 && !id.getPath().startsWith("textures/gui/title/background/")));
         // Also index all non-minecraft PNGs under textures/ (e.g. appleskin:textures/icons.png)
         // and any root-level mod PNGs in VirtualPackV2 (e.g. ukus-armor-hud:warn.png).
-        indexResourceMap(map, rm.listResources("textures", id ->
+        indexResourceMap(map, indexedIds, rm.listResources("textures", id ->
             !"minecraft".equals(id.getNamespace()) && id.getPath().endsWith(".png")));
         if (vpack != null) {
             for (String ns : vpack.getNamespaces(false)) {
@@ -3529,7 +3533,7 @@ public final class Mc264HudPhases {
                         continue;
                     }
                     Identifier id = Identifier.tryBuild(ns, path);
-                    if (id == null) {
+                    if (id == null || indexedIds.contains(id)) {
                         continue;
                     }
                     byte[] raw = vpack.getResource(false, ns, path);
@@ -3537,6 +3541,7 @@ public final class Mc264HudPhases {
                     if (dims == 0L) {
                         continue;
                     }
+                    indexedIds.add(id);
                     putSpriteAliases(map, id, (int) (dims >>> 32), (int) dims);
                 }
             }
@@ -3544,7 +3549,12 @@ public final class Mc264HudPhases {
         return map;
     }
 
-    private static void indexRequiredSprites(HashMap<Long, SpriteRef> map, ResourceManager rm, List<String> required) {
+    private static void indexRequiredSprites(
+        HashMap<Long, SpriteRef> map,
+        java.util.HashSet<Identifier> indexedIds,
+        ResourceManager rm,
+        List<String> required
+    ) {
         if (required == null || required.isEmpty()) {
             return;
         }
@@ -3553,7 +3563,7 @@ public final class Mc264HudPhases {
                 continue;
             }
             Identifier id = Identifier.tryParse(raw);
-            if (id == null) {
+            if (id == null || indexedIds.contains(id)) {
                 continue;
             }
             java.util.Optional<Resource> opt;
@@ -3569,6 +3579,7 @@ public final class Mc264HudPhases {
             if (dims == 0L) {
                 continue;
             }
+            indexedIds.add(id);
             putSpriteAliases(map, id, (int) (dims >>> 32), (int) dims);
         }
     }
@@ -3600,20 +3611,25 @@ public final class Mc264HudPhases {
         }
     }
 
-    private static void indexResourceMap(HashMap<Long, SpriteRef> map, Map<Identifier, Resource> found) {
+    private static void indexResourceMap(
+        HashMap<Long, SpriteRef> map,
+        java.util.HashSet<Identifier> indexedIds,
+        Map<Identifier, Resource> found
+    ) {
         if (found == null || found.isEmpty()) {
             return;
         }
         for (Map.Entry<Identifier, Resource> e : found.entrySet()) {
             Identifier id = e.getKey();
             Resource res = e.getValue();
-            if (id == null || res == null) {
+            if (id == null || res == null || indexedIds.contains(id)) {
                 continue;
             }
             long dims = readResourcePngDims(res);
             if (dims == 0L) {
                 continue;
             }
+            indexedIds.add(id);
             putSpriteAliases(map, id, (int) (dims >>> 32), (int) dims);
         }
     }

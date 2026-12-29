@@ -1500,6 +1500,56 @@ public final class Mc264PillarHPr3Test {
                 clrReq, 4, clrOut, 1) == 1 && clrOut[0] == 1, "clear slot 1 ok");
             check(Mc264HostAssets.requiredSpriteIds().isEmpty(), "slot 1 entries cleared");
 
+            // Issue #3417: overlapping catch-all textures/ pass must not reopen already-indexed mod GUI sprites,
+            // while still indexing non-standard mod textures and retrying unreadable candidates on later passes.
+            {
+                byte[] p16 = fakePngHeader(16, 16);
+                byte[] p32 = fakePngHeader(32, 32);
+                for (String ns : List.of("minecraft", "demo")) {
+                    for (int n : new int[] { 1, 16, 128, 512 }) {
+                        int[] opens = new int[1];
+                        HashMap<Identifier, net.minecraft.server.packs.resources.Resource> sf = new HashMap<>();
+                        for (int i = 0; i < n; i++) {
+                            Identifier sid = Identifier.tryBuild(ns, "textures/gui/sprites/i" + i + ".png");
+                            sf.put(sid, new net.minecraft.server.packs.resources.Resource(
+                                customPack, () -> { opens[0]++; return new java.io.ByteArrayInputStream(p16); }));
+                        }
+                        var sidx = Mc264HudPhases.buildSpriteIndex(mapResourceManager(sf), null);
+                        check(opens[0] == n, "i3417: " + ns + " n=" + n + " opens=" + opens[0] + " (expected " + n + ")");
+                        for (int i = 0; i < n; i++) {
+                            var sr = sidx.get(Xxh64.hash(ns + ":textures/gui/sprites/i" + i + ".png"));
+                            check(sr != null && sr.width() == 16 && sr.height() == 16, "i3417: indexed " + ns + " " + i);
+                        }
+                    }
+                }
+                // Non-standard mod texture + flaky (first open unreadable, second open valid) fallback + alias precedence.
+                int[] flakyOpens = new int[1];
+                int[] miscOpens = new int[1];
+                HashMap<Identifier, net.minecraft.server.packs.resources.Resource> mf = new HashMap<>();
+                Identifier miscId = Identifier.parse("demo:textures/icons.png");
+                Identifier flakyId = Identifier.parse("demo:textures/gui/sprites/flaky.png");
+                Identifier guiSprite = Identifier.parse("demo:textures/gui/sprites/dup.png");
+                Identifier guiSheet = Identifier.parse("demo:textures/gui/dup.png");
+                mf.put(miscId, new net.minecraft.server.packs.resources.Resource(
+                    customPack, () -> { miscOpens[0]++; return new java.io.ByteArrayInputStream(p32); }));
+                mf.put(flakyId, new net.minecraft.server.packs.resources.Resource(
+                    customPack, () -> {
+                        flakyOpens[0]++;
+                        return new java.io.ByteArrayInputStream(flakyOpens[0] == 1 ? new byte[4] : p16);
+                    }));
+                mf.put(guiSprite, new net.minecraft.server.packs.resources.Resource(
+                    customPack, () -> new java.io.ByteArrayInputStream(p16)));
+                mf.put(guiSheet, new net.minecraft.server.packs.resources.Resource(
+                    customPack, () -> new java.io.ByteArrayInputStream(p32)));
+                var midx = Mc264HudPhases.buildSpriteIndex(mapResourceManager(mf), null);
+                check(miscOpens[0] == 1 && midx.get(Xxh64.hash("demo:textures/icons.png")).width() == 32,
+                    "i3417: catch-all mod texture indexed once");
+                check(flakyOpens[0] == 2 && midx.get(Xxh64.hash("demo:textures/gui/sprites/flaky.png")).width() == 16,
+                    "i3417: unreadable first pass retried in catch-all");
+                check(midx.get(Xxh64.hash("demo:dup")).width() == 16,
+                    "i3417: gui/sprites keeps first-winner precedence");
+            }
+
             // Cap at SPRITE_REQUIRE_MAX (512), deduplicated existing entry still succeeds.
             byte[] tiny = fakePngHeader(4, 4);
             for (int i = 0; i <= com.marrow.hostcore.HostAssetsCodec.SPRITE_REQUIRE_MAX; i++) {
