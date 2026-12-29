@@ -736,3 +736,47 @@ test "sdk_jobs_simhost_poll_matches_max_batch_limit" {
         assert Core.job_stats().mod_done == 0u32
     }
 }
+
+test "issue_3529_simhost_read_asset_enforces_bmod_payload_cap" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let cap: u64 = BMOD_MAX_RESP_BYTES - 12u64
+    let k_big: u64 = std.hash.xxh64("assets/glide/data/atlas.bin", 0u64)
+    let k_exact: u64 = std.hash.xxh64("assets/glide/data/exact.bin", 0u64)
+    let k_over1: u64 = std.hash.xxh64("assets/glide/data/over1.bin", 0u64)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.assets.insert(k_big, Vec.filled<u8>(BMOD_MAX_RESP_BYTES, 91u8))
+        st.assets.insert(k_exact, Vec.filled<u8>(cap, 42u8))
+        st.assets.insert(k_over1, Vec.filled<u8>(cap + 1u64, 77u8))
+    })
+
+    provide { SimHost(s) } {
+        // Empty probe still reports full byte length above the single-reply cap.
+        let empty: [u8; 0] = []
+        assert Assets.read_asset(k_big, mut empty) == BMOD_MAX_RESP_BYTES.to_i64()
+
+        // Prefix read (total > out.len()) returns total and stops copying at `cap`.
+        let pre: Vec<u8> = Vec.filled<u8>(cap + 1u64, 0u8)
+        assert Assets.read_asset(k_big, mut pre.view_of_mut()) == BMOD_MAX_RESP_BYTES.to_i64()
+        assert pre[0u64] == 91u8 && pre[cap - 1u64] == 91u8 && pre[cap] == 0u8
+
+        // Full read (total <= out.len()) exceeding `cap` returns -1 without writing `out`.
+        let full: Vec<u8> = Vec.filled<u8>(BMOD_MAX_RESP_BYTES, 0xEEu8)
+        assert Assets.read_asset(k_big, mut full.view_of_mut()) == -1i64
+        assert full[0u64] == 0xEEu8 && full[cap - 1u64] == 0xEEu8 && full[BMOD_MAX_RESP_BYTES - 1u64] == 0xEEu8
+
+        // Boundary: cap + 1 full read fails closed; exact cap full read succeeds.
+        let over_buf: Vec<u8> = Vec.filled<u8>(cap + 1u64, 0xEEu8)
+        assert Assets.read_asset(k_over1, mut over_buf.view_of_mut()) == -1i64
+        assert over_buf[0u64] == 0xEEu8 && over_buf[cap] == 0xEEu8
+        assert Assets.read_asset(k_exact, mut full.view_of_mut()) == cap.to_i64()
+        assert full[0u64] == 42u8 && full[cap - 1u64] == 42u8 && full[cap] == 0xEEu8
+
+        // Range reads still retrieve the entire 16 MiB asset in two calls.
+        let rbuf: Vec<u8> = Vec.filled<u8>(BMOD_MAX_RESP_BYTES, 0u8)
+        assert Assets.read_asset_range(k_big, 0u64, mut rbuf.view_of_mut()) == cap.to_i64()
+        assert rbuf[cap - 1u64] == 91u8 && rbuf[cap] == 0u8
+        assert Assets.read_asset_range(k_big, cap, mut rbuf.view_of_mut()) == 12i64
+        assert Assets.read_asset_range(k_big, BMOD_MAX_RESP_BYTES, mut rbuf.view_of_mut()) == 0i64
+    }
+}

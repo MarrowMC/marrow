@@ -3947,10 +3947,16 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
 
     // --- 2: Assets ---
     fn read_asset(path_hash: u64, mut out: [u8]) -> i64 {
-        let cap: u64 = out.len()
+        let out_len: u64 = out.len()
+        let cap: u64 = bmod_clamp_items(out_len, 12u64, 1u64)
         let staged: SimBytesBuf = std.sync.Shared.with_mutex<SimState, SimBytesBuf>(s, |mut st: SimState| -> SimBytesBuf {
             if st.assets.get_view(path_hash) is .Some(data) {
-                sim_stage_bytes(data.view_of(), cap)
+                let total: u64 = data.len()
+                if total <= out_len && total > cap {
+                    SimBytesBuf.Missing
+                } else {
+                    sim_stage_bytes(data.view_of(), cap)
+                }
             } else {
                 SimBytesBuf.Missing
             }
