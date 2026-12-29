@@ -5662,6 +5662,7 @@ public final class HostCoreRuntime {
         int reqHashCount = 0;
         boolean nativeVerifiesDigest = backend.isBound() && backend.verifiesClotDigest();
         Set<Path> noMcnt = null;
+        try (VirtualPackV2.MountBatch _ = virtualPack.beginMountBatch()) {
         for (int i = 0; i < existing.size(); i++) {
             Path abs = existing.get(i);
             long clotReqHash;
@@ -5744,6 +5745,7 @@ public final class HostCoreRuntime {
                 mountVirtualPackSlot(discSlot, abs);
             }
         }
+        }
         nativeClotsWithoutMcnt = noMcnt == null ? Collections.emptySet() : Collections.unmodifiableSet(noMcnt);
         requiredPackHash = combineRequiredPackHashes(reqHashes, reqHashCount);
         virtualPack.setRequiredPackHash(requiredPackHash);
@@ -5814,6 +5816,7 @@ public final class HostCoreRuntime {
         Set<Path> noMcnt = null;
         boolean anyHasMcnt = false;
         try {
+            try (VirtualPackV2.MountBatch _ = virtualPack.beginMountBatch()) {
             for (int slot = 0; slot < paths.size(); slot++) {
                 Path p = paths.get(slot);
                 if (p == null) {
@@ -5871,6 +5874,7 @@ public final class HostCoreRuntime {
                 if (meta.requiredPackHash() != 0L) {
                     reqHashes[reqHashCount++] = meta.requiredPackHash();
                 }
+            }
             }
             nativeClotsWithoutMcnt = noMcnt == null ? Collections.emptySet() : Collections.unmodifiableSet(noMcnt);
             requiredPackHash = combineRequiredPackHashes(reqHashes, reqHashCount);
@@ -5957,6 +5961,7 @@ public final class HostCoreRuntime {
         boolean bound = backend.isBound();
         int count = bound ? mountedClotCount : discoveredClotCount;
         Path[] src = bound ? mountedClots : discoveredClots;
+        try (VirtualPackV2.MountBatch _ = virtualPack.beginMountBatch()) {
         for (int slot = 0; slot < count; slot++) {
             Path abs = src[slot];
             if (abs == null) {
@@ -5980,6 +5985,7 @@ public final class HostCoreRuntime {
             } else {
                 mountVirtualPackSlot(slot, abs);
             }
+        }
         }
         virtualPack.setRequiredPackHash(requiredPackHash);
     }

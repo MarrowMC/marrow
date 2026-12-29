@@ -1012,6 +1012,9 @@ public final class VirtualPackV2 {
     private volatile PublishedSlots publishedSlots =
         new PublishedSlots(slotsSnapshot, EMPTY_INTS, devOverrides, devDataOverrides);
     private volatile IndexSnapshot indexSnapshot;
+    private final ThreadLocal<MountBatch> activeBatch = new ThreadLocal<MountBatch>();
+    private final AtomicInteger activeBatchCount = new AtomicInteger();
+    private volatile int slotPublicationCount;
 
     /** Creates an empty pack targeting Minecraft 1.21.1 with default description {@code "Marrow"}. */
     public VirtualPackV2() {
@@ -1781,6 +1784,12 @@ public final class VirtualPackV2 {
     /** Unmounts all slots, closes any scoped off-heap views, and invalidates the cached index. */
     public void clear() {
         RuntimeException firstErr = null;
+        if (activeBatchCount.get() > 0) {
+            MountBatch batch = activeBatch.get();
+            if (batch != null) {
+                firstErr = batch.discardStaged();
+            }
+        }
         synchronized (lock) {
             Slot[] prev = slotsSnapshot;
             int[] prevMounted = mountedSlots;
@@ -4532,16 +4541,162 @@ public final class VirtualPackV2 {
         return out;
     }
 
+    /**
+     * Thread-scoped slot-publication batch returned by {@link #beginMountBatch()}.
+     *
+     * <p>Mounts and unmounts executed on the owning thread while the batch is open are staged
+     * locally without holding {@code VirtualPackV2}'s lock, and published atomically as a single
+     * immutable snapshot when the outermost {@link #close()} runs. Concurrent readers and other
+     * threads only observe complete snapshots, and displaced slots are closed after publication.
+     */
+    public final class MountBatch implements AutoCloseable {
+        private int depth = 1;
+        private int[] slotIds;
+        private Slot[] values;
+        private int count;
+
+        private MountBatch() {}
+
+        void stage(int slot, Slot mounted) {
+            if (slotIds == null) {
+                slotIds = new int[8];
+                values = new Slot[8];
+            } else if (count == slotIds.length) {
+                int nextCap = count << 1;
+                slotIds = Arrays.copyOf(slotIds, nextCap);
+                values = Arrays.copyOf(values, nextCap);
+            }
+            slotIds[count] = slot;
+            values[count] = mounted;
+            count++;
+        }
+
+        RuntimeException discardStaged() {
+            RuntimeException firstErr = null;
+            int n = count;
+            count = 0;
+            for (int i = 0; i < n; i++) {
+                Slot s = values[i];
+                values[i] = null;
+                if (s != null) {
+                    try {
+                        s.close();
+                    } catch (RuntimeException ex) {
+                        if (firstErr == null) {
+                            firstErr = ex;
+                        }
+                    }
+                }
+            }
+            return firstErr;
+        }
+
+        /** Publishes all staged slot updates in a single snapshot when the outermost batch ends. */
+        @Override
+        public void close() {
+            if (depth <= 0) {
+                return;
+            }
+            depth--;
+            if (depth > 0) {
+                return;
+            }
+            activeBatch.remove();
+            activeBatchCount.decrementAndGet();
+            int n = count;
+            int[] ids = slotIds;
+            Slot[] vals = values;
+            count = 0;
+            slotIds = null;
+            values = null;
+            if (n > 0) {
+                commitBatch(ids, vals, n);
+            }
+        }
+    }
+
+    /**
+     * Begins a thread-scoped batch that coalesces subsequent {@code mountSlot},
+     * {@code mountClotImage}, {@code mountClotFile}, and {@code unmountSlot} calls on the current
+     * thread into a single immutable snapshot publication on {@link MountBatch#close()}.
+     *
+     * <p>Reentrant on the same thread; nested calls coalesce into the outermost batch. If no slot
+     * update succeeds before {@code close()}, no snapshot is rebuilt and the cached index stays
+     * intact. Live single-slot calls outside a batch continue to publish immediately.
+     */
+    public MountBatch beginMountBatch() {
+        MountBatch existing = activeBatchCount.get() > 0 ? activeBatch.get() : null;
+        if (existing != null) {
+            existing.depth++;
+            return existing;
+        }
+        MountBatch created = new MountBatch();
+        activeBatch.set(created);
+        activeBatchCount.incrementAndGet();
+        return created;
+    }
+
+    int slotPublicationCount() {
+        return slotPublicationCount;
+    }
+
+    private void publishSlotsLocked() {
+        Slot[] next = slots.clone();
+        int[] nextMounted = buildMountedSlots(next);
+        slotsSnapshot = next;
+        mountedSlots = nextMounted;
+        publishedSlots = new PublishedSlots(next, nextMounted, devOverrides, devDataOverrides);
+        indexSnapshot = null;
+        slotPublicationCount++;
+    }
+
+    private void commitBatch(int[] slotIds, Slot[] values, int count) {
+        RuntimeException firstErr = null;
+        synchronized (lock) {
+            List<Slot> toClose = null;
+            for (int i = 0; i < count; i++) {
+                int slot = slotIds[i];
+                Slot mounted = values[i];
+                values[i] = null;
+                Slot prev = slots[slot];
+                slots[slot] = mounted;
+                if (prev != null && prev != mounted) {
+                    if (toClose == null) {
+                        toClose = new ArrayList<Slot>(4);
+                    }
+                    toClose.add(prev);
+                }
+            }
+            publishSlotsLocked();
+            if (toClose != null) {
+                for (int i = 0; i < toClose.size(); i++) {
+                    try {
+                        toClose.get(i).close();
+                    } catch (RuntimeException ex) {
+                        if (firstErr == null) {
+                            firstErr = ex;
+                        }
+                    }
+                }
+            }
+        }
+        if (firstErr != null) {
+            throw firstErr;
+        }
+    }
+
     private void installSlot(int slot, Slot mounted) {
+        if (activeBatchCount.get() > 0) {
+            MountBatch batch = activeBatch.get();
+            if (batch != null) {
+                batch.stage(slot, mounted);
+                return;
+            }
+        }
         synchronized (lock) {
             Slot prev = slots[slot];
             slots[slot] = mounted;
-            Slot[] next = slots.clone();
-            int[] nextMounted = buildMountedSlots(next);
-            slotsSnapshot = next;
-            mountedSlots = nextMounted;
-            publishedSlots = new PublishedSlots(next, nextMounted, devOverrides, devDataOverrides);
-            indexSnapshot = null;
+            publishSlotsLocked();
             if (prev != null && prev != mounted) {
                 prev.close();
             }

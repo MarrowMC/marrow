@@ -109,6 +109,7 @@ public final class VirtualPackV2Test {
             testIssue984McrtTriggerValidationAndAdvancementDiagnostics();
             testIssue3143ClientNamespaceSlotFiltering(backend);
             testIssue3144SingleSourceLangAvoidsFullScan(backend);
+            testIssue3146BatchedSlotPublication(backend);
 
             testChunkIngestHeaderAndLayout(backend);
             testChunkIngestRoundTripAllModes(backend);
@@ -13306,6 +13307,100 @@ public final class VirtualPackV2Test {
         shared.unmountSlot(2);
         checkStr("{\"k\":\"bonjour\"}", shared.getResource(false, "shared", "lang/fr_fr.json"), "unmount restores sole contributor");
         shared.close();
+    }
+
+    private static void testIssue3146BatchedSlotPublication(NativeBackend backend) throws Exception {
+        VirtualPackV2 vp = new VirtualPackV2(HostAbi.MC_26_4_1);
+        checkEq(0, vp.slotPublicationCount(), "fresh pack has 0 slot publications");
+
+        // Empty and all-rejected batches publish 0 snapshots.
+        try (VirtualPackV2.MountBatch _ = vp.beginMountBatch()) {
+            OffHeapRegion badVfs = backend.allocAligned(7, 64);
+            expectIae(() -> vp.mountSlot(0, badVfs, null, null, null), "bad VFS stride in batch");
+        }
+        checkEq(0, vp.slotPublicationCount(), "empty/rejected batch does not publish");
+        checkEq(0, vp.mountedSlotCount(), "no slots mounted after rejected batch");
+
+        // Batch of 64 slots (with a nested batch and a rejected slot) publishes exactly once,
+        // and a concurrent reader sees only 0 or 64, never an intermediate count.
+        java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicBoolean sawPartial = new java.util.concurrent.atomic.AtomicBoolean(false);
+        Thread reader = new Thread(() -> {
+            while (!stop.get()) {
+                int c = vp.mountedSlotCount();
+                if (c != 0 && c != 64) {
+                    sawPartial.set(true);
+                }
+            }
+        });
+        reader.start();
+        try (VirtualPackV2.MountBatch _ = vp.beginMountBatch()) {
+            for (int i = 0; i < 32; i++) {
+                vp.mountSlot(i, (OffHeapRegion) null, null, null, null);
+            }
+            checkEq(0, vp.mountedSlotCount(), "staged slots hidden before outer close");
+            try (VirtualPackV2.MountBatch _ = vp.beginMountBatch()) {
+                for (int i = 32; i < 64; i++) {
+                    vp.mountSlot(i, (OffHeapRegion) null, null, null, null);
+                }
+                OffHeapRegion bad = backend.allocAligned(5, 64);
+                expectIae(() -> vp.mountSlot(99, bad, null, null, null), "rejected slot mid-batch");
+            }
+            checkEq(0, vp.slotPublicationCount(), "inner close does not publish early");
+            checkEq(0, vp.mountedSlotCount(), "still hidden after inner close");
+        } finally {
+            stop.set(true);
+            reader.join();
+        }
+        check(!sawPartial.get(), "concurrent reader never saw partial snapshot");
+        checkEq(1, vp.slotPublicationCount(), "64-slot nested batch published once");
+        checkEq(64, vp.mountedSlotCount(), "all 64 slots mounted");
+        check(vp.isSlotMounted(63) && !vp.isSlotMounted(99), "slot 63 mounted, rejected 99 absent");
+
+        // Replacing and overwriting off-heap slots inside a batch closes displaced slots only after publish.
+        VfsSection v1 = buildVfs(entry("assets/bns/textures/item/a.png", "V1"));
+        VfsSection v2 = buildVfs(entry("assets/bns/textures/item/a.png", "V2"));
+        VfsSection v3 = buildVfs(entry("assets/bns/textures/item/a.png", "V3"));
+        java.util.concurrent.atomic.AtomicInteger c1 = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger c2 = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger c3 = new java.util.concurrent.atomic.AtomicInteger();
+        OffHeapRegion r1v = backend.allocAligned(v1.vfs.length, 64); r1v.putBytes(0L, v1.vfs, 0, v1.vfs.length);
+        OffHeapRegion r1a = backend.allocAligned(v1.arena.length, 64); r1a.putBytes(0L, v1.arena, 0, v1.arena.length);
+        OffHeapRegion r2v = backend.allocAligned(v2.vfs.length, 64); r2v.putBytes(0L, v2.vfs, 0, v2.vfs.length);
+        OffHeapRegion r2a = backend.allocAligned(v2.arena.length, 64); r2a.putBytes(0L, v2.arena, 0, v2.arena.length);
+        OffHeapRegion r3v = backend.allocAligned(v3.vfs.length, 64); r3v.putBytes(0L, v3.vfs, 0, v3.vfs.length);
+        OffHeapRegion r3a = backend.allocAligned(v3.arena.length, 64); r3a.putBytes(0L, v3.arena, 0, v3.arena.length);
+        vp.mountSlot(0, r1v, r1a, null, c1::incrementAndGet);
+        check(vp.getNamespaces(false).contains("bns"), "bns indexed before replace");
+        int pubsBefore = vp.slotPublicationCount();
+        try (VirtualPackV2.MountBatch _ = vp.beginMountBatch()) {
+            vp.mountSlot(0, r2v, r2a, null, c2::incrementAndGet);
+            vp.mountSlot(0, r3v, r3a, null, c3::incrementAndGet);
+            vp.unmountSlot(63);
+            checkEq(0, c1.get(), "previous published slot stays open until batch commits");
+            checkStr("V1", vp.getResource(false, "bns", "textures/item/a.png"), "old snapshot still readable mid-batch");
+        }
+        checkEq(pubsBefore + 1, vp.slotPublicationCount(), "replace + unmount batch published once");
+        checkEq(1, c1.get(), "old slot closed once after commit");
+        checkEq(1, c2.get(), "superseded staged slot closed once after commit");
+        checkEq(0, c3.get(), "winning slot remains open");
+        checkStr("V3", vp.getResource(false, "bns", "textures/item/a.png"), "winning slot visible after commit");
+        check(!vp.isSlotMounted(63), "unmounted slot 63 removed");
+
+        // clear() inside a batch closes uncommitted staged slots as well as published slots.
+        VfsSection v4 = buildVfs(entry("assets/bns/textures/item/b.png", "V4"));
+        java.util.concurrent.atomic.AtomicInteger c4 = new java.util.concurrent.atomic.AtomicInteger();
+        OffHeapRegion r4v = backend.allocAligned(v4.vfs.length, 64); r4v.putBytes(0L, v4.vfs, 0, v4.vfs.length);
+        OffHeapRegion r4a = backend.allocAligned(v4.arena.length, 64); r4a.putBytes(0L, v4.arena, 0, v4.arena.length);
+        try (VirtualPackV2.MountBatch _ = vp.beginMountBatch()) {
+            vp.mountSlot(5, r4v, r4a, null, c4::incrementAndGet);
+            vp.clear();
+        }
+        checkEq(1, c3.get(), "published slot closed by clear()");
+        checkEq(1, c4.get(), "staged slot closed by clear()");
+        checkEq(0, vp.mountedSlotCount(), "pack empty after clear() in batch");
+        check(!vp.getNamespaces(false).contains("bns"), "index invalidated after clear()");
+        vp.close();
     }
 
     private static void expectIae(Runnable r, String msg) {
