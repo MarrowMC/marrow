@@ -420,9 +420,54 @@ public final class ClientVfxCodec {
     public static final int WORLD_ENTITY_FLAG_SPAWNER_FIT = 1 << 0;
     /** {@code WorldEntityInstance.flags} bit 1: render with full-bright packed light instead of world light. */
     public static final int WORLD_ENTITY_FLAG_FULLBRIGHT = 1 << 1;
-    /** Bitmask of all valid {@code WorldEntityInstance.flags} bits. */
+    /** {@code WorldEntityInstance.flags} bit 2: multiply the rendered entity by the 6-bit-per-channel RGBA tint in bits 8..31. */
+    public static final int WORLD_ENTITY_FLAG_TINT = 1 << 2;
+    /** Lowest bit of the packed 6-bit-per-channel RGBA tint in {@code WorldEntityInstance.flags} (R 8..13, G 14..19, B 20..25, A 26..31). */
+    public static final int WORLD_ENTITY_TINT_SHIFT = 8;
+    /** Bitmask of the packed 6-bit-per-channel RGBA tint in {@code WorldEntityInstance.flags} (must be 0 unless {@link #WORLD_ENTITY_FLAG_TINT} is set). */
+    public static final int WORLD_ENTITY_TINT_MASK = 0xFFFF_FF00;
+    /** Bitmask of all defined {@code WorldEntityInstance.flags} bits; validate with {@link #isValidWorldEntityFlags(int)}. */
     public static final int WORLD_ENTITY_FLAGS_MASK =
-        WORLD_ENTITY_FLAG_SPAWNER_FIT | WORLD_ENTITY_FLAG_FULLBRIGHT;
+        WORLD_ENTITY_FLAG_SPAWNER_FIT | WORLD_ENTITY_FLAG_FULLBRIGHT
+            | WORLD_ENTITY_FLAG_TINT | WORLD_ENTITY_TINT_MASK;
+
+    /**
+     * Returns {@code true} when {@code flags} sets only defined {@code WorldEntityInstance.flags}
+     * bits and sets no {@link #WORLD_ENTITY_TINT_MASK} bits without {@link #WORLD_ENTITY_FLAG_TINT}.
+     */
+    public static boolean isValidWorldEntityFlags(int flags) {
+        return (flags & ~WORLD_ENTITY_FLAGS_MASK) == 0
+            && ((flags & WORLD_ENTITY_FLAG_TINT) != 0 || (flags & WORLD_ENTITY_TINT_MASK) == 0);
+    }
+
+    /** Packs a canonical {@code 0xRRGGBBAA} color into {@code WorldEntityInstance.flags} tint bits (mirrors Blood {@code world_entity_tint}). */
+    public static int packWorldEntityTint(int rgba) {
+        int r = (rgba >>> 26) & 0x3F;
+        int g = (rgba >>> 18) & 0x3F;
+        int b = (rgba >>> 10) & 0x3F;
+        int a = (rgba >>> 2) & 0x3F;
+        return WORLD_ENTITY_FLAG_TINT | (r << WORLD_ENTITY_TINT_SHIFT) | (g << 14) | (b << 20) | (a << 26);
+    }
+
+    /**
+     * Unpacks the 6-bit-per-channel RGBA tint from {@code WorldEntityInstance.flags} into
+     * {@code 0xAARRGGBB} via bit replication ({@code 0 -> 0}, {@code 63 -> 255}), or returns
+     * {@code 0xFFFFFFFF} when {@link #WORLD_ENTITY_FLAG_TINT} is unset.
+     */
+    public static int unpackWorldEntityTintArgb(int flags) {
+        if ((flags & WORLD_ENTITY_FLAG_TINT) == 0) {
+            return 0xFFFF_FFFF;
+        }
+        int r6 = (flags >>> WORLD_ENTITY_TINT_SHIFT) & 0x3F;
+        int g6 = (flags >>> 14) & 0x3F;
+        int b6 = (flags >>> 20) & 0x3F;
+        int a6 = (flags >>> 26) & 0x3F;
+        int r = (r6 << 2) | (r6 >>> 4);
+        int g = (g6 << 2) | (g6 >>> 4);
+        int b = (b6 << 2) | (b6 >>> 4);
+        int a = (a6 << 2) | (a6 >>> 4);
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
     /** Maximum finite {@code WorldEntityInstance.scale}. */
     public static final float WORLD_ENTITY_MAX_SCALE = 64.0f;
     /** Fixed wire byte size of one {@code Gpu.world_entity_draw_ex} record ({@code 48} B instance + {@code 4} B preview handle). */

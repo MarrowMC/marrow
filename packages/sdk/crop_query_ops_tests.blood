@@ -16,6 +16,28 @@ priv fn cq_codecs_zero_alloc() -> bool {
     let bad: WorldEntityInstance = inst
     bad.flags = 1u32 << 5u32
     if world_entity_instance_valid(bad) { return false }
+    // #2279: world_entity_tint packs 0xRRGGBBAA into 6-bit R/G/B/A (bits 8..=31) + bit 2.
+    let red_half: u32 = world_entity_tint(0xFF00_0080u32)
+    let want_red_half: u32 = WORLD_ENTITY_FLAG_TINT | (63u32 << 8u32) | (32u32 << 26u32)
+    if red_half != want_red_half { return false }
+    if world_entity_tint(0x00FF_40FFu32) != (WORLD_ENTITY_FLAG_TINT | (63u32 << 14u32) | (16u32 << 20u32) | (63u32 << 26u32)) { return false }
+    if world_entity_tint(0x0000_0000u32) != WORLD_ENTITY_FLAG_TINT { return false }
+    let tinted: WorldEntityInstance = inst
+    tinted.flags = WORLD_ENTITY_FLAG_FULLBRIGHT | red_half
+    if !encode_world_entity_instance(mut wb, 0u64, tinted) { return false }
+    if decode_world_entity_instance(wb, 0u64) != .Some(tinted) { return false }
+    // Tint bits without WORLD_ENTITY_FLAG_TINT and reserved bits 3..=7 are rejected.
+    let no_flag: WorldEntityInstance = inst
+    no_flag.flags = red_half & (~WORLD_ENTITY_FLAG_TINT)
+    if world_entity_instance_valid(no_flag) { return false }
+    if world_entity_flags_valid(1u32 << 8u32) { return false }
+    if world_entity_flags_valid(1u32 << 31u32) { return false }
+    if world_entity_flags_valid(1u32 << 3u32) { return false }
+    if world_entity_flags_valid(1u32 << 7u32) { return false }
+    if world_entity_flags_valid(WORLD_ENTITY_FLAG_TINT | (1u32 << 3u32)) { return false }
+    if !world_entity_flags_valid(WORLD_ENTITY_FLAG_TINT) { return false }
+    wire.put_u32_le(mut wb, 44u64, 1u32 << 8u32)
+    if decode_world_entity_instance(wb, 0u64) != .None { return false }
 
     let fi: FuelInfo = FuelInfo {
         burn_ticks: 20000i32,

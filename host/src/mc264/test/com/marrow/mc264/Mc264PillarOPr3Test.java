@@ -198,7 +198,121 @@ public final class Mc264PillarOPr3Test {
         // 7. Issue #1878: SYNC_OP_ENTITY_PREVIEW_INTERN (458) & SYNC_OP_WORLD_ENTITY_DRAW_EX (459).
         boolean rt = testIssue1878EntityPreviewAndDrawEx();
 
+        // 8. Issue #2279: WORLD_ENTITY_FLAG_TINT (6-bit RGBA in bits 8..31) & translucent RenderType upgrade.
+        testIssue2279WorldEntityTint(rt);
+
         System.out.println("[Mc264PillarOPr3Test] PASS (" + checks + " checks, runtimeCp=" + rt + ")");
+    }
+
+    private static void testIssue2279WorldEntityTint(boolean runtimeCp) {
+        checkEq(1 << 2, ClientVfxCodec.WORLD_ENTITY_FLAG_TINT, "i2279: flag bit 2");
+        checkEq(8, ClientVfxCodec.WORLD_ENTITY_TINT_SHIFT, "i2279: tint shift 8");
+        checkEq(0xFFFF_FF00, ClientVfxCodec.WORLD_ENTITY_TINT_MASK, "i2279: tint mask");
+        checkEq(0xFFFF_FF07, ClientVfxCodec.WORLD_ENTITY_FLAGS_MASK, "i2279: flags mask");
+
+        // Validation: tint bits without WORLD_ENTITY_FLAG_TINT and reserved bits 3..7 rejected.
+        check(ClientVfxCodec.isValidWorldEntityFlags(0), "i2279: 0 valid");
+        check(ClientVfxCodec.isValidWorldEntityFlags(ClientVfxCodec.WORLD_ENTITY_FLAG_TINT), "i2279: alpha=0 tint valid");
+        check(!ClientVfxCodec.isValidWorldEntityFlags(1 << 8), "i2279: bit 8 without flag rejected");
+        check(!ClientVfxCodec.isValidWorldEntityFlags(1 << 31), "i2279: bit 31 without flag rejected");
+        check(!ClientVfxCodec.isValidWorldEntityFlags(0xFFFF_FF00), "i2279: all tint bits without flag rejected");
+        for (int b = 3; b <= 7; b++) {
+            check(!ClientVfxCodec.isValidWorldEntityFlags(1 << b), "i2279: reserved bit " + b + " rejected");
+            check(!ClientVfxCodec.isValidWorldEntityFlags(ClientVfxCodec.WORLD_ENTITY_FLAG_TINT | (1 << b)),
+                "i2279: tint + reserved bit " + b + " rejected");
+        }
+
+        // Pack/unpack 0xRRGGBBAA -> 6-bit R/G/B/A -> 0xAARRGGBB.
+        checkEq(0xFFFF_FFFF, ClientVfxCodec.unpackWorldEntityTintArgb(0), "i2279: unset -> opaque white");
+        checkEq(0xFFFF_FFFF, ClientVfxCodec.unpackWorldEntityTintArgb(ClientVfxCodec.packWorldEntityTint(0xFFFF_FFFF)),
+            "i2279: white -> 0xFFFFFFFF");
+        checkEq(0x0000_0000, ClientVfxCodec.unpackWorldEntityTintArgb(ClientVfxCodec.packWorldEntityTint(0x0000_0000)),
+            "i2279: zero -> 0x00000000");
+        int redHalf = ClientVfxCodec.packWorldEntityTint(0xFF00_0080);
+        checkEq(ClientVfxCodec.WORLD_ENTITY_FLAG_TINT | (63 << 8) | (32 << 26), redHalf, "i2279: redHalf packed");
+        checkEq(0x82FF_0000, ClientVfxCodec.unpackWorldEntityTintArgb(redHalf), "i2279: redHalf unpacked ARGB");
+        int gba = ClientVfxCodec.packWorldEntityTint(0x00FF_40FF);
+        checkEq(0xFF00_FF41, ClientVfxCodec.unpackWorldEntityTintArgb(gba), "i2279: green/blue/opaque unpacked ARGB");
+        // Every 6-bit alpha < 63 unpacks strictly below 255, and 1..62 strictly above 0.
+        for (int a6 = 0; a6 < 64; a6++) {
+            int a8 = ClientVfxCodec.unpackWorldEntityTintArgb(ClientVfxCodec.WORLD_ENTITY_FLAG_TINT | (a6 << 26)) >>> 24;
+            if (a6 == 0) checkEq(0, a8, "i2279: a6=0 -> 0");
+            else if (a6 == 63) checkEq(255, a8, "i2279: a6=63 -> 255");
+            else check(a8 > 0 && a8 < 255, "i2279: a6=" + a6 + " -> " + a8);
+        }
+
+        // Enqueue validation for both world_entity_draw (48 B) and world_entity_draw_ex (52 B).
+        Mc264WorldItemText.clearPendingWorldEntities();
+        try {
+            byte[] out = new byte[4];
+            ByteBuffer bb = ByteBuffer.allocate(8 + 3 * 48).order(ByteOrder.LITTLE_ENDIAN);
+            bb.putInt(5).putInt(3);
+            bb.putLong(0x1111L).putDouble(0).putDouble(64).putDouble(0).putFloat(0).putFloat(0).putFloat(1)
+                .putInt(ClientVfxCodec.WORLD_ENTITY_FLAG_FULLBRIGHT | redHalf);
+            bb.putLong(0x2222L).putDouble(0).putDouble(64).putDouble(0).putFloat(0).putFloat(0).putFloat(1)
+                .putInt(redHalf & ~ClientVfxCodec.WORLD_ENTITY_FLAG_TINT);
+            bb.putLong(0x3333L).putDouble(0).putDouble(64).putDouble(0).putFloat(0).putFloat(0).putFloat(1)
+                .putInt(ClientVfxCodec.WORLD_ENTITY_FLAG_TINT);
+            checkEq(4, Mc264WorldItemText.syncWorldEntityDrawUncheckedThread(bb.array(), bb.capacity(), out, 4), "i2279: wed rc");
+            checkEq(2, HostCallCodec.getLe32(out, 0), "i2279: wed accepted 2/3 (rejected tint without flag)");
+
+            ByteBuffer bbx = ByteBuffer.allocate(8 + 2 * 52).order(ByteOrder.LITTLE_ENDIAN);
+            bbx.putInt(5).putInt(2);
+            bbx.putLong(0x4444L).putDouble(0).putDouble(64).putDouble(0).putFloat(0).putFloat(0).putFloat(1)
+                .putInt(redHalf).putInt(12);
+            bbx.putLong(0x5555L).putDouble(0).putDouble(64).putDouble(0).putFloat(0).putFloat(0).putFloat(1)
+                .putInt(1 << 20).putInt(13);
+            checkEq(4, Mc264WorldItemText.syncWorldEntityDrawExUncheckedThread(bbx.array(), bbx.capacity(), out, 4), "i2279: wedx rc");
+            checkEq(1, HostCallCodec.getLe32(out, 0), "i2279: wedx accepted 1/2");
+        } finally {
+            Mc264WorldItemText.clearPendingWorldEntities();
+        }
+
+        if (!runtimeCp) return;
+        // Real 26.4.1 RenderTypes: opaque/cutout entity & armor render types upgrade to translucent with same texture.
+        var tex = net.minecraft.resources.Identifier.withDefaultNamespace("textures/entity/zombie/zombie.png");
+        var transCull = net.minecraft.client.renderer.rendertype.RenderTypes.entityTranslucentCull(tex);
+        var trans = net.minecraft.client.renderer.rendertype.RenderTypes.entityTranslucent(tex, true);
+        var transNoOut = net.minecraft.client.renderer.rendertype.RenderTypes.entityTranslucent(tex, false);
+        check(Mc264HeldItemTint.toTranslucentModelRenderType(
+            net.minecraft.client.renderer.rendertype.RenderTypes.entitySolid(tex)) == transCull,
+            "i2279: entitySolid -> entityTranslucentCull");
+        check(Mc264HeldItemTint.toTranslucentModelRenderType(
+            net.minecraft.client.renderer.rendertype.RenderTypes.entitySolidGlint(tex)) == transCull,
+            "i2279: entitySolidGlint -> entityTranslucentCull");
+        check(Mc264HeldItemTint.toTranslucentModelRenderType(
+            net.minecraft.client.renderer.rendertype.RenderTypes.entityCutoutCull(tex)) == transCull,
+            "i2279: entityCutoutCull -> entityTranslucentCull");
+        check(Mc264HeldItemTint.toTranslucentModelRenderType(
+            net.minecraft.client.renderer.rendertype.RenderTypes.entityCutout(tex, true)) == trans,
+            "i2279: entityCutout(true) -> entityTranslucent(true)");
+        check(Mc264HeldItemTint.toTranslucentModelRenderType(
+            net.minecraft.client.renderer.rendertype.RenderTypes.entityCutout(tex, false)) == transNoOut,
+            "i2279: entityCutout(false) -> entityTranslucent(false)");
+        check(Mc264HeldItemTint.toTranslucentModelRenderType(
+            net.minecraft.client.renderer.rendertype.RenderTypes.entityCutoutZOffset(tex, true)) == trans,
+            "i2279: entityCutoutZOffset -> entityTranslucent");
+        check(Mc264HeldItemTint.toTranslucentModelRenderType(
+            net.minecraft.client.renderer.rendertype.RenderTypes.armorCutoutNoCull(tex)) == trans,
+            "i2279: armorCutoutNoCull -> entityTranslucent");
+        check(Mc264HeldItemTint.toTranslucentModelRenderType(
+            net.minecraft.client.renderer.rendertype.RenderTypes.armorCutoutNoCullGlint(tex)) == trans,
+            "i2279: armorCutoutNoCullGlint -> entityTranslucent");
+        check(Mc264HeldItemTint.toTranslucentModelRenderType(
+            net.minecraft.client.renderer.rendertype.RenderTypes.itemCutout(tex))
+            == net.minecraft.client.renderer.rendertype.RenderTypes.itemTranslucent(tex),
+            "i2279: itemCutout -> itemTranslucent");
+        // Already translucent, outline, and eyes stay unchanged.
+        check(Mc264HeldItemTint.toTranslucentModelRenderType(trans) == trans, "i2279: translucent unchanged");
+        var outline = net.minecraft.client.renderer.rendertype.RenderTypes.outline(tex);
+        check(Mc264HeldItemTint.toTranslucentModelRenderType(outline) == outline, "i2279: outline unchanged");
+        var eyes = net.minecraft.client.renderer.rendertype.RenderTypes.eyes(tex);
+        check(Mc264HeldItemTint.toTranslucentModelRenderType(eyes) == eyes, "i2279: eyes unchanged");
+        // wrapCollector leaves 0xFFFFFFFF unwrapped.
+        var storage = new net.minecraft.client.renderer.SubmitNodeStorage();
+        check(Mc264HeldItemTint.wrapCollector(storage, 0xFFFF_FFFF) == storage, "i2279: opaque white unwrapped");
+        check(Mc264HeldItemTint.wrapCollector(storage, 0xFFFF_0000) != storage, "i2279: opaque red wrapped");
+        check(Mc264HeldItemTint.wrapCollector(storage, 0x82FF_0000) != storage, "i2279: translucent red wrapped");
     }
 
     private static boolean hasRuntimeCp() {

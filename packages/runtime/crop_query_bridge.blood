@@ -327,6 +327,29 @@ pub fn rt_dispatch_ww_crop_query_raw(
     svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
 }
 
+/// Compacts valid `WorldEntityInstance` records in-place after the 8-byte `(slot, count)` header.
+priv fn cq_compact_valid_world_entities(mut bm: [u8], count: u64, stride: u64) -> u64 {
+    let kept: u64 = 0u64
+    let i: u64 = 0u64
+    while i < count {
+        let src_off: u64 = 8u64 + i * stride
+        if marrow.decode_world_entity_instance(bm, src_off) is .Some(_) {
+            if kept != i {
+                let dst_off: u64 = 8u64 + kept * stride
+                let k: u64 = 0u64
+                while k < stride {
+                    bm[dst_off + k] = bm[src_off + k]
+                    k += 1u64
+                }
+            }
+            kept += 1u64
+        }
+        i += 1u64
+    }
+    wire.put_u32_le(mut bm, 4u64, kept.to_u32())
+    kept
+}
+
 /// Raw-pointer dispatcher for `OP_GPU_WORLD_ENTITY_DRAW` (`SYNC_OP_WORLD_ENTITY_DRAW = 422`).
 pub fn rt_dispatch_gpu_world_entity_draw_raw(
     bh: u64,
@@ -369,8 +392,11 @@ pub fn rt_dispatch_gpu_world_entity_draw_raw(
         return bp_reply_u32(out_ptr, out_cap, acc)
     }
     if !rt_host_sync_mut_allowed(b_sl[0u64]) { return bp_reply_u32(out_ptr, out_cap, 0u32) }
+    let kept: u64 = cq_compact_valid_world_entities(mut bm, count, stride)
+    if kept == 0u64 { return bp_reply_u32(out_ptr, out_cap, 0u32) }
     let out: [u8; 4] = [0u8; 4]
-    let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_WORLD_ENTITY_DRAW, buf.view_of(), mut out)
+    let bv: [u8] = buf.view_of()
+    let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_WORLD_ENTITY_DRAW, bv[0u64..(8u64 + kept * stride)], mut out)
     let n: u32 = if rc == 4i32 { wire.get_u32_le(out, 0u64) } else { 0u32 }
     bp_reply_u32(out_ptr, out_cap, n)
 }
@@ -470,8 +496,11 @@ pub fn rt_dispatch_gpu_world_entity_draw_ex_raw(
         return bp_reply_u32(out_ptr, out_cap, acc)
     }
     if !rt_host_sync_mut_allowed(b_sl[0u64]) { return bp_reply_u32(out_ptr, out_cap, 0u32) }
+    let kept: u64 = cq_compact_valid_world_entities(mut bm, count, stride)
+    if kept == 0u64 { return bp_reply_u32(out_ptr, out_cap, 0u32) }
     let out: [u8; 4] = [0u8; 4]
-    let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_WORLD_ENTITY_DRAW_EX, buf.view_of(), mut out)
+    let bv: [u8] = buf.view_of()
+    let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_WORLD_ENTITY_DRAW_EX, bv[0u64..(8u64 + kept * stride)], mut out)
     let n: u32 = if rc == 4i32 { wire.get_u32_le(out, 0u64) } else { 0u32 }
     bp_reply_u32(out_ptr, out_cap, n)
 }

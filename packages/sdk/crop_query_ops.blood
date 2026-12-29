@@ -33,8 +33,17 @@ pub const WORLD_ENTITY_MAX_PER_FRAME: u64 = 256u64
 pub const WORLD_ENTITY_FLAG_SPAWNER_FIT: u32 = 1u32 << 0u32
 /// `WorldEntityInstance.flags` bit 1: render with full-bright light instead of sampled world light.
 pub const WORLD_ENTITY_FLAG_FULLBRIGHT: u32 = 1u32 << 1u32
-/// Bitmask of all valid `WorldEntityInstance.flags` bits.
-pub const WORLD_ENTITY_FLAGS_MASK: u32 = WORLD_ENTITY_FLAG_SPAWNER_FIT | WORLD_ENTITY_FLAG_FULLBRIGHT
+/// `WorldEntityInstance.flags` bit 2: multiply the rendered entity by the 6-bit-per-channel RGBA tint in bits `8..=31` (see `world_entity_tint`).
+pub const WORLD_ENTITY_FLAG_TINT: u32 = 1u32 << 2u32
+/// Lowest bit of the packed 6-bit-per-channel RGBA tint in `WorldEntityInstance.flags` (`R` `8..=13`, `G` `14..=19`, `B` `20..=25`, `A` `26..=31`).
+pub const WORLD_ENTITY_TINT_SHIFT: u32 = 8u32
+/// Bitmask of the packed 6-bit-per-channel RGBA tint in `WorldEntityInstance.flags` (must be `0` unless `WORLD_ENTITY_FLAG_TINT` is set).
+pub const WORLD_ENTITY_TINT_MASK: u32 = 0xFFFF_FF00u32
+/// Bitmask of all defined `WorldEntityInstance.flags` bits (use `world_entity_flags_valid` to also reject tint bits without `WORLD_ENTITY_FLAG_TINT`).
+pub const WORLD_ENTITY_FLAGS_MASK: u32 = WORLD_ENTITY_FLAG_SPAWNER_FIT
+    | WORLD_ENTITY_FLAG_FULLBRIGHT
+    | WORLD_ENTITY_FLAG_TINT
+    | WORLD_ENTITY_TINT_MASK
 /// Maximum finite `WorldEntityInstance.scale`.
 pub const WORLD_ENTITY_MAX_SCALE: f32 = 64.0f32
 /// Fixed wire byte size of one `Gpu.world_entity_draw_ex` record (`48` B instance + `4` B preview handle).
@@ -174,6 +183,28 @@ pub fn item_compost_chance_bps(item_hash: u64, meta_id: u32) -> u16 needs { Worl
     }
 }
 
+/// Packs a canonical `0xRRGGBBAA` multiplicative tint into `WorldEntityInstance.flags` bits (`WORLD_ENTITY_FLAG_TINT` plus 6 bits each for R, G, B, and A in bits `8..=31`).
+/// When the packed alpha is below `63` (expanded alpha below `255`), opaque and cutout entity and item render types switch to translucent equivalents with the same texture; alpha `0` skips drawing.
+@budget(max_heap_allocs: 0)
+pub fn world_entity_tint(rgba: u32) -> u32 {
+    let r: u32 = (rgba >> 26u32) & 0x3Fu32
+    let g: u32 = (rgba >> 18u32) & 0x3Fu32
+    let b: u32 = (rgba >> 10u32) & 0x3Fu32
+    let a: u32 = (rgba >> 2u32) & 0x3Fu32
+    WORLD_ENTITY_FLAG_TINT
+        | (r << WORLD_ENTITY_TINT_SHIFT)
+        | (g << 14u32)
+        | (b << 20u32)
+        | (a << 26u32)
+}
+
+/// Returns `true` when `flags` uses only defined `WorldEntityInstance.flags` bits and sets no `WORLD_ENTITY_TINT_MASK` bits without `WORLD_ENTITY_FLAG_TINT`.
+@budget(max_heap_allocs: 0)
+pub fn world_entity_flags_valid(flags: u32) -> bool {
+    (flags & (~WORLD_ENTITY_FLAGS_MASK)) == 0u32
+        && ((flags & WORLD_ENTITY_FLAG_TINT) != 0u32 || (flags & WORLD_ENTITY_TINT_MASK) == 0u32)
+}
+
 /// Returns `true` when `inst` has valid finite coordinates, rotation, scale, and flags.
 @budget(max_heap_allocs: 0)
 pub fn world_entity_instance_valid(inst: WorldEntityInstance) -> bool {
@@ -186,7 +217,7 @@ pub fn world_entity_instance_valid(inst: WorldEntityInstance) -> bool {
         && std.f32.is_finite(inst.scale)
         && inst.scale > 0.0f32
         && inst.scale <= WORLD_ENTITY_MAX_SCALE
-        && (inst.flags & (~WORLD_ENTITY_FLAGS_MASK)) == 0u32
+        && world_entity_flags_valid(inst.flags)
 }
 
 /// Encodes one `WorldEntityInstance` (`48` bytes) into `dst` at `off`.

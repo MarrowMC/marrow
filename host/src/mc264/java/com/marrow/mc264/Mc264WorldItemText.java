@@ -194,7 +194,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
                     || !Float.isFinite(yaw) || !Float.isFinite(pitch)
                     || !Float.isFinite(scale) || scale <= 0.0f
                     || scale > com.marrow.hostcore.ClientVfxCodec.WORLD_ENTITY_MAX_SCALE
-                    || (flags & ~com.marrow.hostcore.ClientVfxCodec.WORLD_ENTITY_FLAGS_MASK) != 0) {
+                    || !com.marrow.hostcore.ClientVfxCodec.isValidWorldEntityFlags(flags)) {
                     continue;
                 }
                 PENDING_WORLD_ENTITIES.add(new WorldEntityCmd(
@@ -1078,6 +1078,8 @@ public final class Mc264WorldItemText implements AutoCloseable {
                 if (erd != null) {
                     for (WorldEntityCmd cmd : batch) {
                         try {
+                            int tintArgb = com.marrow.hostcore.ClientVfxCodec.unpackWorldEntityTintArgb(cmd.flags());
+                            if ((tintArgb >>> 24) == 0) continue;
                             Entity ent = cmd.previewHandle() != 0
                                 ? resolveInternedPreview(level, cmd.slot(), cmd.typeHash(), cmd.previewHandle())
                                 : null;
@@ -1106,11 +1108,12 @@ public final class Mc264WorldItemText implements AutoCloseable {
                             poseStack.pushPose();
                             try {
                                 poseStack.translate(cmd.x() - camPos.x, cmd.y() - camPos.y, cmd.z() - camPos.z);
+                                SubmitNodeCollector entityTarget = Mc264HeldItemTint.wrapCollector(levelNodes, tintArgb);
                                 if (spawnerFit) {
                                     float maxDim = Math.max(ent.getBbWidth(), ent.getBbHeight());
                                     float fit = (maxDim > 1.0f ? SPAWNER_BASE_SCALE / maxDim : SPAWNER_BASE_SCALE) * cmd.scale();
                                     net.minecraft.client.renderer.blockentity.SpawnerRenderer.submitEntityInSpawner(
-                                        poseStack, levelNodes, rs, erd, cmd.yawDeg(), fit, camera);
+                                        poseStack, entityTarget, rs, erd, cmd.yawDeg(), fit, camera);
                                 } else {
                                     if (cmd.yawDeg() != 0.0f) {
                                         poseStack.rotateDegrees(com.mojang.math.Axis.YP, cmd.yawDeg());
@@ -1119,7 +1122,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
                                         poseStack.rotateDegrees(com.mojang.math.Axis.XP, cmd.pitchDeg());
                                     }
                                     poseStack.scale(cmd.scale(), cmd.scale(), cmd.scale());
-                                    erd.submit(rs, camera, 0.0d, 0.0d, 0.0d, poseStack, levelNodes);
+                                    erd.submit(rs, camera, 0.0d, 0.0d, 0.0d, poseStack, entityTarget);
                                 }
                                 levelCount++;
                             } finally {

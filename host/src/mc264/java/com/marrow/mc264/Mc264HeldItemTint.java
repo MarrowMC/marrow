@@ -1399,6 +1399,133 @@ public final class Mc264HeldItemTint {
         );
     }
 
+    private static final int MAX_TRANSLUCENT_RT_CACHE = 512;
+    private static final Object TRANSLUCENT_RT_LOCK = new Object();
+    private static final WeakHashMap<RenderType, RenderType> TRANSLUCENT_RT_CACHE = new WeakHashMap<>();
+
+    /** Lazy {@link java.lang.invoke.VarHandle} access to {@code RenderType}'s name and {@code Sampler0} texture. */
+    private static final class RenderTypeAccess {
+        static final java.lang.invoke.VarHandle RT_NAME;
+        static final java.lang.invoke.VarHandle RT_STATE;
+        static final java.lang.invoke.VarHandle RS_TEXTURES;
+        static final java.lang.invoke.VarHandle TB_LOCATION;
+
+        static {
+            java.lang.invoke.VarHandle name = null;
+            java.lang.invoke.VarHandle state = null;
+            java.lang.invoke.VarHandle textures = null;
+            java.lang.invoke.VarHandle location = null;
+            try {
+                java.lang.invoke.MethodHandles.Lookup self = java.lang.invoke.MethodHandles.lookup();
+                java.lang.invoke.MethodHandles.Lookup rtl =
+                    java.lang.invoke.MethodHandles.privateLookupIn(RenderType.class, self);
+                Class<?> rsCls = net.minecraft.client.renderer.rendertype.RenderSetup.class;
+                java.lang.invoke.MethodHandles.Lookup rsl =
+                    java.lang.invoke.MethodHandles.privateLookupIn(rsCls, self);
+                Class<?> tbCls = Class.forName(
+                    "net.minecraft.client.renderer.rendertype.RenderSetup$TextureBinding",
+                    false, rsCls.getClassLoader());
+                java.lang.invoke.MethodHandles.Lookup tbl =
+                    java.lang.invoke.MethodHandles.privateLookupIn(tbCls, self);
+                name = rtl.findVarHandle(RenderType.class, "name", String.class);
+                state = rtl.findVarHandle(RenderType.class, "state", rsCls);
+                textures = rsl.findVarHandle(rsCls, "textures", Map.class);
+                location = tbl.findVarHandle(tbCls, "location", Identifier.class);
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+                name = null;
+                state = null;
+                textures = null;
+                location = null;
+            }
+            RT_NAME = name;
+            RT_STATE = state;
+            RS_TEXTURES = textures;
+            TB_LOCATION = location;
+        }
+    }
+
+    /**
+     * Upgrades an opaque or cutout entity, armor, banner, or item {@link RenderType} to its
+     * translucent equivalent sharing the same {@code Sampler0} texture. Already-blended, outline,
+     * and unrecognized render types are returned unchanged.
+     */
+    static RenderType toTranslucentModelRenderType(RenderType rt) {
+        if (rt == null || rt.isOutline()) {
+            return rt;
+        }
+        if (rt == RenderTypes.bannerPattern(Sheets.SHIELD_SHEET)) {
+            return RenderTypes.entityTranslucent(Sheets.SHIELD_SHEET);
+        }
+        if (rt == RenderTypes.bannerPattern(Sheets.BANNER_SHEET)) {
+            return RenderTypes.entityTranslucent(Sheets.BANNER_SHEET);
+        }
+        if (rt.hasBlending()) {
+            return rt;
+        }
+        RenderType itemMapped = toTranslucentItemRenderType(rt);
+        if (itemMapped != rt) {
+            return itemMapped;
+        }
+        synchronized (TRANSLUCENT_RT_LOCK) {
+            RenderType cached = TRANSLUCENT_RT_CACHE.get(rt);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        RenderType mapped = computeTranslucentModelRenderType(rt);
+        synchronized (TRANSLUCENT_RT_LOCK) {
+            if (TRANSLUCENT_RT_CACHE.size() >= MAX_TRANSLUCENT_RT_CACHE) {
+                TRANSLUCENT_RT_CACHE.clear();
+            }
+            TRANSLUCENT_RT_CACHE.put(rt, mapped);
+        }
+        return mapped;
+    }
+
+    private static RenderType computeTranslucentModelRenderType(RenderType rt) {
+        if (RenderTypeAccess.RT_NAME == null) {
+            return rt;
+        }
+        String name = (String) RenderTypeAccess.RT_NAME.get(rt);
+        if (name == null) {
+            return rt;
+        }
+        Object state = RenderTypeAccess.RT_STATE.get(rt);
+        if (state == null) {
+            return rt;
+        }
+        Map<?, ?> textures = (Map<?, ?>) RenderTypeAccess.RS_TEXTURES.get(state);
+        if (textures == null) {
+            return rt;
+        }
+        Object binding = textures.get("Sampler0");
+        if (binding == null) {
+            return rt;
+        }
+        Identifier tex = (Identifier) RenderTypeAccess.TB_LOCATION.get(binding);
+        if (tex == null) {
+            return rt;
+        }
+        RenderType candidate = switch (name) {
+            case "entity_solid", "entity_solid_glint", "entity_solid_z_offset_forward", "entity_cutout_cull" ->
+                RenderTypes.entityTranslucentCull(tex);
+            case "entity_cutout", "entity_cutout_z_offset", "entity_cutout_dissolve",
+                 "armor_cutout_no_cull", "armor_cutout_no_cull_glint",
+                 "armor_trim", "armor_trim_decal", "wolf_armor_cracks" ->
+                RenderTypes.entityTranslucent(tex, rt.outline().isPresent());
+            case "banner_pattern" -> RenderTypes.entityTranslucent(tex);
+            case "item_cutout" -> RenderTypes.itemTranslucent(tex);
+            case "item_cutout_glint" -> RenderTypes.itemTranslucentGlint(tex);
+            case "item_cutout_glint_special" -> RenderTypes.itemTranslucentGlintSpecial(tex);
+            default -> rt;
+        };
+        if (candidate != rt
+            && (candidate.format() != rt.format() || candidate.primitiveTopology() != rt.primitiveTopology())) {
+            return rt;
+        }
+        return candidate;
+    }
+
     static RenderType toTranslucentItemRenderType(RenderType rt) {
         if (rt == null || rt.hasBlending()) {
             return rt;
@@ -1513,14 +1640,9 @@ public final class Mc264HeldItemTint {
                     tintedColor, uvMapping, outlineColor);
                 return;
             }
-            RenderType effectiveRt = renderType;
-            if (translucent && effectiveRt != null) {
-                if (effectiveRt == RenderTypes.bannerPattern(Sheets.SHIELD_SHEET)) {
-                    effectiveRt = RenderTypes.entityTranslucent(Sheets.SHIELD_SHEET);
-                } else if (effectiveRt == RenderTypes.bannerPattern(Sheets.BANNER_SHEET)) {
-                    effectiveRt = RenderTypes.entityTranslucent(Sheets.BANNER_SHEET);
-                }
-            }
+            RenderType effectiveRt = (translucent && renderType != null)
+                ? toTranslucentModelRenderType(renderType)
+                : renderType;
             int color = LayeredModelCodec.multiplyArgb(tintedColor, tintArgb);
             delegate.submitModel(model, state, poseStack, effectiveRt, lightCoords, overlayCoords,
                 color, uvMapping, outlineColor);
@@ -1637,7 +1759,10 @@ public final class Mc264HeldItemTint {
                 return;
             }
             final int argb = this.tintArgb;
-            delegate.submitCustomGeometry(poseStack, renderType,
+            RenderType effectiveRt = (translucent && renderType != null)
+                ? toTranslucentModelRenderType(renderType)
+                : renderType;
+            delegate.submitCustomGeometry(poseStack, effectiveRt,
                 (pose, vc) -> renderer.render(pose, new TintedVertexConsumer(vc, argb)));
         }
 
