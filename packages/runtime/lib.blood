@@ -1673,6 +1673,21 @@ priv fn sync_clot_mod_tables_locked(mut core: RuntimeCore) needs { sys.SysC, RtC
     rt_tw_sync_table(core)
 }
 
+// Copies `core.clot_{addrs,lens,gens}` (3 x 1,024 u64 = 24 KiB) into `b` only when `core` has no
+// published revision (`0`) or `b.clot_mount_rev` differs from `core.clot_mount_rev`. Returns `true`
+// when the tables were copied and `false` when skipped.
+@budget(max_heap_allocs: 0)
+priv fn rt_sync_bridge_clot_mounts(mut b: HostBridge, core: RuntimeCore) -> bool {
+    if core.clot_mount_rev != 0u64 && b.clot_mount_rev == core.clot_mount_rev {
+        return false
+    }
+    rt_copy_u64_vec(mut b.clot_addrs, core.clot_addrs)
+    rt_copy_u64_vec(mut b.clot_lens, core.clot_lens)
+    rt_copy_u64_vec(mut b.clot_gens, core.clot_gens)
+    b.clot_mount_rev = core.clot_mount_rev
+    true
+}
+
 priv fn sync_bridge_for_bmod_init(core: RuntimeCore) needs { sys.SysC, RtC } {
     let bh: u64 = bridge_handle()
     if bh == 0u64 {
@@ -1691,10 +1706,7 @@ priv fn sync_bridge_for_bmod_init(core: RuntimeCore) needs { sys.SysC, RtC } {
     }
     b_sl6[0u64].clot_addr = core.clot_addr
     b_sl6[0u64].clot_len = core.clot_len
-    rt_copy_u64_vec(mut b_sl6[0u64].clot_addrs, core.clot_addrs)
-    rt_copy_u64_vec(mut b_sl6[0u64].clot_lens, core.clot_lens)
-    rt_copy_u64_vec(mut b_sl6[0u64].clot_gens, core.clot_gens)
-    b_sl6[0u64].clot_mount_rev = core.clot_mount_rev
+    let _copied_mounts: bool = rt_sync_bridge_clot_mounts(mut b_sl6[0u64], core)
     let diag_addr: u64 = if core.diag_ring_addr != 0u64 {
         core.diag_ring_addr
     } else {
@@ -4771,10 +4783,7 @@ priv fn sync_bridge_from_core(
     let _unread: u32 = rt_net_drop_unread(mut b_sl21[0u64])
     b_sl21[0u64].clot_addr = core.clot_addr
     b_sl21[0u64].clot_len = core.clot_len
-    rt_copy_u64_vec(mut b_sl21[0u64].clot_addrs, core.clot_addrs)
-    rt_copy_u64_vec(mut b_sl21[0u64].clot_lens, core.clot_lens)
-    rt_copy_u64_vec(mut b_sl21[0u64].clot_gens, core.clot_gens)
-    b_sl21[0u64].clot_mount_rev = core.clot_mount_rev
+    let _copied_mounts: bool = rt_sync_bridge_clot_mounts(mut b_sl21[0u64], core)
     let keep_primary_fa: u64 = if is_server && (core.host_flags & wire.HOST_FLAG_SERVER) == 0u32 {
         core.frame_addr
     } else {
@@ -9346,10 +9355,11 @@ priv fn set_clot_slot_with_gen(
         return
     }
     let idx: u64 = slot.to_u64()
+    let prev_rev: u64 = core.clot_mount_rev
     core.clot_addrs[idx] = addr
     core.clot_lens[idx] = len
     core.clot_gens[idx] = gen
-    core.clot_mount_rev = if core.clot_mount_rev == std.u64.MAX { 1u64 } else { core.clot_mount_rev + 1u64 }
+    core.clot_mount_rev = if prev_rev == std.u64.MAX { 1u64 } else { prev_rev + 1u64 }
     if slot == 0u32 {
         core.clot_slot = 0u32
         core.clot_addr = addr
@@ -9363,7 +9373,12 @@ priv fn set_clot_slot_with_gen(
         b_sl50[0u64].clot_addrs[idx] = addr
         b_sl50[0u64].clot_lens[idx] = len
         b_sl50[0u64].clot_gens[idx] = gen
-        b_sl50[0u64].clot_mount_rev = core.clot_mount_rev
+        // Only certify the whole bridge table when it was already synced to `prev_rev`.
+        b_sl50[0u64].clot_mount_rev = if prev_rev != 0u64 && b_sl50[0u64].clot_mount_rev == prev_rev {
+            core.clot_mount_rev
+        } else {
+            0u64
+        }
         b_sl50[0u64].mod_cfg.mcfg_synced_rev = 0u64
         if slot == 0u32 {
             b_sl50[0u64].clot_addr = addr

@@ -1570,3 +1570,121 @@ test "loader_install_batch_coalesces_refresh_and_flushes_on_reader" {
     loader_end_install_batch(mut ldr, b2)
     assert ldr.hook_subs_gen == g_mid
 }
+test "issue_3939_bridge_clot_mount_sync_skips_unchanged_and_preserves_invariants" {
+    provide { sys.SysC, RtC } {
+        let core: RuntimeCore = RuntimeCore.new()
+        assert core.clot_mount_rev == 1u64
+        core.clot_addrs[5u64] = 0x1000u64
+        core.clot_lens[5u64] = 128u64
+        core.clot_gens[5u64] = 7u64
+
+        // 1. Fresh bridge (rev 0) copies all slots and adopts core.clot_mount_rev.
+        let b: HostBridge = HostBridge.new()
+        assert b.clot_mount_rev == 0u64
+        assert rt_sync_bridge_clot_mounts(mut b, core)
+        assert b.clot_mount_rev == 1u64
+        assert b.clot_addrs[5u64] == 0x1000u64 && b.clot_lens[5u64] == 128u64 && b.clot_gens[5u64] == 7u64
+
+        // 2. Same non-zero revision skips the 24 KiB copy (sentinel in slot 99 stays untouched).
+        b.clot_addrs[99u64] = 0xDEADu64
+        assert !rt_sync_bridge_clot_mounts(mut b, core)
+        assert b.clot_addrs[99u64] == 0xDEADu64
+
+        // 3. Invalidated bridge (rev 0, e.g. after rt_resolve_block_hash) forces a full copy.
+        b.clot_mount_rev = 0u64
+        assert rt_sync_bridge_clot_mounts(mut b, core)
+        assert b.clot_addrs[99u64] == 0u64 && b.clot_mount_rev == 1u64
+
+        // 4. core.clot_mount_rev == 0 always copies (never skips).
+        core.clot_mount_rev = 0u64
+        b.clot_mount_rev = 0u64
+        b.clot_addrs[99u64] = 0xBEEFu64
+        assert rt_sync_bridge_clot_mounts(mut b, core)
+        assert b.clot_addrs[99u64] == 0u64
+
+        // 5. Missed revision (b = 1, core = 3) copies all slots.
+        core.clot_mount_rev = 3u64
+        core.clot_addrs[1023u64] = 0x2000u64
+        core.clot_lens[1023u64] = 256u64
+        core.clot_gens[1023u64] = 9u64
+        b.clot_mount_rev = 1u64
+        assert rt_sync_bridge_clot_mounts(mut b, core)
+        assert b.clot_mount_rev == 3u64 && b.clot_addrs[1023u64] == 0x2000u64
+
+        // 6. One-slot updates (set_clot_slot_with_gen and ps_set_clot_slot_raw) must NOT certify a
+        //    stale/invalidated bridge table, and DO advance an already-synced bridge table.
+        let cb: pack.ClotBuilder = pack.ClotBuilder.new()
+        let raw: Vec<u8> = cb.finish()
+        let ca: u64 = test_alloc_copy(raw.view_of())
+        defer RtC.mrt_free(ca)
+        // Reset synthetic non-pointer slots before calling set_clot_slot_with_gen (which syncs content pack).
+        rt_fill_u64_vec(mut core.clot_addrs, 0u64)
+        rt_fill_u64_vec(mut core.clot_lens, 0u64)
+        rt_fill_u64_vec(mut core.clot_gens, 0u64)
+        core.clot_mount_rev = 10u64
+        assert rt_sync_bridge_clot_mounts(mut b, core)
+
+        let prev_bh: u64 = RtC.mrt_slot_get(SLOT_BRIDGE)
+        let bh: u64 = rt_slot_new<HostBridge>(move b)
+        RtC.mrt_slot_set(SLOT_BRIDGE, bh)
+        defer {
+            RtC.mrt_slot_set(SLOT_BRIDGE, prev_bh)
+            let _drop: HostBridge = rt_slot_take<HostBridge>(bh)
+        }
+
+        // 6a. Synced bridge + set_clot_slot_with_gen -> advances rev to 11, next sync skips.
+        set_clot_slot_with_gen(mut core, 2u32, ca, raw.len(), 0u64)
+        assert core.clot_mount_rev == 11u64
+        {
+            let b1: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert b1.clot_mount_rev == 11u64 && b1.clot_addrs[2u64] == ca
+            assert !rt_sync_bridge_clot_mounts(mut b1, core)
+            // Invalidate bridge and make slot 2 stale (0).
+            b1.clot_addrs[2u64] = 0u64
+            b1.clot_lens[2u64] = 0u64
+            b1.clot_mount_rev = 0u64
+            rt_slot_put<HostBridge>(bh, move b1)
+        }
+
+        // 6b. Stale bridge + set_clot_slot_with_gen on slot 4 -> stays rev 0, next sync repairs slot 2.
+        set_clot_slot_with_gen(mut core, 4u32, ca, raw.len(), 0u64)
+        assert core.clot_mount_rev == 12u64
+        {
+            let b2: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert b2.clot_mount_rev == 0u64
+            assert rt_sync_bridge_clot_mounts(mut b2, core)
+            assert b2.clot_mount_rev == 12u64 && b2.clot_addrs[2u64] == ca && b2.clot_addrs[4u64] == ca
+            rt_slot_put<HostBridge>(bh, move b2)
+        }
+
+        // 6c. Synced bridge + ps_set_clot_slot_raw (including u64::MAX -> 1 wrap) -> advances rev to 1.
+        core.clot_mount_rev = std.u64.MAX
+        {
+            let bw: HostBridge = rt_slot_take<HostBridge>(bh)
+            bw.clot_mount_rev = std.u64.MAX
+            rt_slot_put<HostBridge>(bh, move bw)
+        }
+        ps_set_clot_slot_raw(mut core, 6u32, ca, raw.len(), 0u64, "slot6.clot")
+        assert core.clot_mount_rev == 1u64
+        {
+            let b3: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert b3.clot_mount_rev == 1u64 && b3.clot_addrs[6u64] == ca
+            assert !rt_sync_bridge_clot_mounts(mut b3, core)
+            // Simulate missed revision (rev 99 != prev_rev 1) with stale slot 6.
+            b3.clot_addrs[6u64] = 0u64
+            b3.clot_mount_rev = 99u64
+            rt_slot_put<HostBridge>(bh, move b3)
+        }
+
+        // 6d. Missed-revision bridge + ps_set_clot_slot_raw on slot 7 -> resets rev to 0, next sync repairs slot 6.
+        ps_set_clot_slot_raw(mut core, 7u32, ca, raw.len(), 0u64, "slot7.clot")
+        assert core.clot_mount_rev == 2u64
+        {
+            let b4: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert b4.clot_mount_rev == 0u64
+            assert rt_sync_bridge_clot_mounts(mut b4, core)
+            assert b4.clot_mount_rev == 2u64 && b4.clot_addrs[6u64] == ca && b4.clot_addrs[7u64] == ca
+            rt_slot_put<HostBridge>(bh, move b4)
+        }
+    }
+}

@@ -3340,10 +3340,11 @@ priv fn ps_set_clot_slot_raw(mut core: RuntimeCore, slot: u32, addr: u64, len: u
         return
     }
     let idx: u64 = slot.to_u64()
+    let prev_rev: u64 = core.clot_mount_rev
     core.clot_addrs[idx] = addr
     core.clot_lens[idx] = len
     core.clot_gens[idx] = gen
-    core.clot_mount_rev = if core.clot_mount_rev == std.u64.MAX { 1u64 } else { core.clot_mount_rev + 1u64 }
+    core.clot_mount_rev = if prev_rev == std.u64.MAX { 1u64 } else { prev_rev + 1u64 }
     if idx < core.clot_paths.len() {
         core.clot_paths[idx] = path.clone()
     }
@@ -3360,7 +3361,12 @@ priv fn ps_set_clot_slot_raw(mut core: RuntimeCore, slot: u32, addr: u64, len: u
         b_sl[0u64].clot_addrs[idx] = addr
         b_sl[0u64].clot_lens[idx] = len
         b_sl[0u64].clot_gens[idx] = gen
-        b_sl[0u64].clot_mount_rev = core.clot_mount_rev
+        // Only certify the whole bridge table when it was already synced to `prev_rev`.
+        b_sl[0u64].clot_mount_rev = if prev_rev != 0u64 && b_sl[0u64].clot_mount_rev == prev_rev {
+            core.clot_mount_rev
+        } else {
+            0u64
+        }
         b_sl[0u64].mod_cfg.mcfg_synced_rev = 0u64
         if slot == 0u32 {
             b_sl[0u64].clot_addr = addr
