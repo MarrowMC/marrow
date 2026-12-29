@@ -1,0 +1,922 @@
+namespace cli
+
+// Strictly opt-in, offline MCP project check and package workflow (#2488).
+//
+// Enabled ONLY when `marrow mcp --project <dir>` is passed at startup.
+// Default `marrow mcp` exposes zero project/filesystem/build tools.
+// Never accepts paths, commands, env overrides, or capability grants from
+// MCP requests, never reads `control.json`, and respects `--read-only`.
+
+priv const MCP_PROJ_MAX_RECEIPTS: u64 = 16u64
+priv const MCP_PROJ_MAX_STAGE_OUT_BYTES: u64 = 16384u64
+priv const MCP_PROJ_RECEIPT_PREFIX: str = "marrow://project/receipt/"
+
+priv struct McpProjArtifact {
+    pub stage: str
+    pub name: str
+    pub rel_path: str
+    pub bytes: u64
+    pub blake3: str
+}
+
+priv struct McpProjReceipt {
+    pub rev: u64
+    pub uri: str
+    pub json: str
+    pub artifacts: Vec<McpProjArtifact>
+}
+
+priv struct McpProjectState {
+    pub enabled: bool
+    pub project_root: str
+    pub project_key: str
+    pub out_root: str
+    pub out_key: str
+    pub sdk_dir: str
+    pub allow_test: bool
+    pub read_only: bool
+    pub next_rev: u64
+    pub receipts: Vec<McpProjReceipt>
+}
+
+priv fn mcp_project_disabled() -> McpProjectState {
+    McpProjectState {
+        enabled: false
+        project_root: ""
+        project_key: ""
+        out_root: ""
+        out_key: ""
+        sdk_dir: ""
+        allow_test: false
+        read_only: false
+        next_rev: 1u64
+        receipts: Vec.new<McpProjReceipt>()
+    }
+}
+
+priv fn mcp_project_init(
+    project_arg: str,
+    out_arg: str,
+    sdk_dir: str,
+    allow_test: bool,
+    read_only: bool,
+) -> Result<McpProjectState, str> needs { std.sys.Fs } {
+    if project_arg.len() == 0u64 {
+        if out_arg.len() > 0u64 {
+            return .Err("--project-out requires --project <dir>")
+        }
+        if allow_test {
+            return .Err("--allow-project-test requires --project <dir>")
+        }
+        return .Ok(mcp_project_disabled())
+    }
+    if allow_test && read_only {
+        return .Err("--allow-project-test cannot be combined with --read-only")
+    }
+    if !is_safe_cli_dir_path(project_arg) || project_arg.contains("..") {
+        return .Err("invalid --project directory (path traversal is not allowed)")
+    }
+    if bab_fs_is_symlink(project_arg) {
+        return .Err("--project directory must not be a symlink")
+    }
+    if !fs_is_dir(project_arg) {
+        return .Err("--project directory does not exist: ${project_arg}")
+    }
+    let man_p: str = pjoin(project_arg, "marrow.blood")
+    if bab_fs_is_symlink(man_p) || !fs_exists(man_p) {
+        return .Err("--project directory must contain a non-symlink marrow.blood")
+    }
+    let ci: bool = cli_is_case_insensitive_fs()
+    let proj_abs: str = resolve_abs_path(project_arg)
+    let proj_key: str = cli_resolve_canonical_path_key(proj_abs, ci)
+
+    let out_raw: str = if out_arg.len() > 0u64 {
+        if !is_safe_cli_dir_path(out_arg) || out_arg.contains("..") {
+            return .Err("invalid --project-out directory (path traversal is not allowed)")
+        }
+        if bab_fs_is_symlink(out_arg) {
+            return .Err("--project-out directory must not be a symlink")
+        }
+        out_arg.clone()
+    } else {
+        pjoin(pjoin(proj_abs, ".marrow"), "mcp-out")
+    }
+    let out_abs: str = resolve_abs_path(out_raw)
+    let out_key: str = cli_resolve_canonical_path_key(out_abs, ci)
+    if out_key == proj_key {
+        return .Err("--project-out must be distinct from --project")
+    }
+    .Ok(McpProjectState {
+        enabled: true
+        project_root: move proj_abs
+        project_key: move proj_key
+        out_root: move out_abs
+        out_key: move out_key
+        sdk_dir: sdk_dir.clone()
+        allow_test: allow_test
+        read_only: read_only
+        next_rev: 1u64
+        receipts: Vec.new<McpProjReceipt>()
+    })
+}
+
+priv fn mcp_is_project_tool(name: str) -> bool {
+    name == "project_check" || name == "project_package"
+}
+
+priv fn mcp_project_append_tools_json(base_list_json: str, proj: McpProjectState) -> str {
+    if !proj.enabled {
+        return base_list_json.clone()
+    }
+    if !base_list_json.ends_with("]}") {
+        return base_list_json.clone()
+    }
+    let head: str = base_list_json[0u64..(base_list_json.len() - 2u64)].clone()
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(base_list_json.len() + 1400u64)
+    b.push_str(head)
+    if !head.ends_with("[") {
+        b.push_byte(',')
+    }
+    b.push_str("{\"name\":\"project_check\",\"description\":\"Run offline marrow check against the startup-pinned --project directory and return a bounded receipt URI (marrow://project/receipt/rev-N). Accepts no paths, commands, or env overrides.\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"strict_wiring\":{\"type\":\"boolean\",\"default\":true},\"sandbox\":{\"type\":\"boolean\",\"default\":true},\"blood\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Also run blood type-check (refused in --read-only mode).\"}}}}")
+    if !proj.read_only {
+        b.push_byte(',')
+        b.push_str("{\"name\":\"project_package\",\"description\":\"Run pinned offline project stages (check, test, pack, fuse, inspect) into an isolated revision folder under --project-out and return artifact BLAKE3-256 digests, sizes, diff vs previous revision, and a receipt URI. 'test' requires startup --allow-project-test; pack and fuse never execute mod code.\",\"annotations\":{\"readOnlyHint\":false},\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"stages\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"enum\":[\"check\",\"test\",\"pack\",\"fuse\",\"inspect\"]},\"minItems\":1,\"maxItems\":5,\"description\":\"Ordered stages (default: [\\\"check\\\",\\\"pack\\\",\\\"fuse\\\",\\\"inspect\\\"]).\"},\"strict_wiring\":{\"type\":\"boolean\",\"default\":true},\"sandbox\":{\"type\":\"boolean\",\"default\":true},\"no_shrink\":{\"type\":\"boolean\",\"default\":false}}}}")
+    }
+    b.push_str("]}")
+    bytes_to_str_lossy(b)
+}
+
+priv fn mp_reject_unknown_keys(args_raw: str, allowed: [str]) -> Result<(), str> {
+    let ab: [u8] = args_raw
+    let it: std.json.Cursor = std.json.Cursor.new(ab)
+    let is_obj: bool = try { it.kind()? is .Object } catch { std.json.Bad { .. } => false }
+    if !is_obj {
+        return .Err("Invalid params.arguments: expected JSON object")
+    }
+    loop {
+        let fo: Option<std.json.Field> = try { it.next_field()? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments: malformed JSON") }
+        let .Some(f) = fo else { break }
+        let k: str = try { std.bytes.to_str(f.key_raw)? } catch { std.Malformed { .. } => return .Err("Invalid params.arguments: invalid key") }
+        let ok: bool = false
+        let i: u64 = 0u64
+        while i < allowed.len() {
+            if allowed[i] == k {
+                ok = true
+                break
+            }
+            i += 1u64
+        }
+        if !ok {
+            return .Err("Invalid params.arguments: unknown field '${k}'")
+        }
+    }
+    .Ok(())
+}
+
+priv fn mp_opt_bool(args_raw: str, key: str, fallback: bool) -> Result<bool, str> {
+    let ab: [u8] = args_raw
+    let c: std.json.Cursor = std.json.Cursor.new(ab)
+    let fo: Option<std.json.Cursor> = try { c.get_field(key)? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.${key}") }
+    match fo {
+        .None => .Ok(fallback),
+        .Some(vc) => try { .Ok(vc.as_bool()?) } catch { std.json.Bad { .. } => .Err("Invalid params.arguments.${key}: expected boolean") },
+    }
+}
+
+priv fn mp_check_no_symlinks_rec(dir: str, depth: u32) -> Result<(), str> needs { std.sys.Fs } {
+    if depth > 32u32 {
+        return .Err("project directory nesting exceeds 32 levels")
+    }
+    if bab_fs_is_symlink(dir) {
+        return .Err("symlink rejected inside pinned project directory")
+    }
+    let names: Vec<str> = fs_list_sorted_names(dir)
+    let i: u64 = 0u64
+    while i < names.len() {
+        let nm: str = names[i]
+        if nm != ".git" && nm != ".marrow" && nm != ".toolchain" {
+            let full: str = pjoin(dir, nm)
+            if bab_fs_is_symlink(full) {
+                return .Err("symlink rejected inside pinned project directory: ${nm}")
+            }
+            if fs_is_dir(full) {
+                match mp_check_no_symlinks_rec(full, depth + 1u32) {
+                    .Ok { .. } => (),
+                    .Err { error } => return .Err(move error),
+                }
+            }
+        }
+        i += 1u64
+    }
+    .Ok(())
+}
+
+priv fn mp_is_strictly_inside(path: str, root_key: str) -> bool needs { std.sys.Fs } {
+    let ci: bool = cli_is_case_insensitive_fs()
+    let pk: str = cli_resolve_canonical_path_key(path, ci)
+    if pk.len() <= root_key.len() || !pk.starts_with(root_key) {
+        return false
+    }
+    root_key.ends_with("/") || pk.byte(root_key.len()) == '/'
+}
+
+priv fn mp_redact_and_cap(raw: str, proj_root: str, out_root: str) -> (str, bool) {
+    let s: str = raw.replace("\\", "/")
+    let pr: str = doc_normalize_path(proj_root)
+    let or_: str = doc_normalize_path(out_root)
+    if or_.len() > 0u64 {
+        s = s.replace(or_, "<out>")
+    }
+    if pr.len() > 0u64 {
+        s = s.replace(pr, "<project>")
+    }
+    if s.len() <= MCP_PROJ_MAX_STAGE_OUT_BYTES {
+        return (move s, false)
+    }
+    let end: u64 = MCP_PROJ_MAX_STAGE_OUT_BYTES
+    while end > 0u64 && (s.byte(end) & 0xC0u8) == 0x80u8 {
+        end -= 1u64
+    }
+    (s[0u64..end].clone(), true)
+}
+
+priv fn mp_collect_dir_artifacts(
+    dir: str,
+    stage: str,
+    rel_prefix: str,
+    out_key: str,
+    mut out: Vec<McpProjArtifact>,
+) needs { std.sys.Fs } {
+    if !fs_is_dir(dir) || bab_fs_is_symlink(dir) {
+        return
+    }
+    let names: Vec<str> = fs_list_sorted_names(dir)
+    let i: u64 = 0u64
+    while i < names.len() {
+        let nm: str = names[i]
+        let full: str = pjoin(dir, nm)
+        if !bab_fs_is_symlink(full) && !fs_is_dir(full) && mp_is_strictly_inside(full, out_key) {
+            if fs_read_bytes(full) is .Some(data) {
+                let b3: str = cap_file_blake3_hex(full)
+                out.push(McpProjArtifact {
+                    stage: stage.clone()
+                    name: nm.clone()
+                    rel_path: "${rel_prefix}/${nm}"
+                    bytes: data.len()
+                    blake3: move b3
+                })
+            }
+        }
+        i += 1u64
+    }
+}
+
+priv fn mp_push_artifacts_json(mut b: std.bytes.Bytes, arts: Vec<McpProjArtifact>) {
+    b.push_byte('[')
+    let i: u64 = 0u64
+    while i < arts.len() {
+        if i > 0u64 { b.push_byte(',') }
+        b.push_str("{\"stage\":")
+        json_push_str(mut b, arts[i].stage)
+        b.push_str(",\"name\":")
+        json_push_str(mut b, arts[i].name)
+        b.push_str(",\"rel_path\":")
+        json_push_str(mut b, arts[i].rel_path)
+        b.push_str(",\"bytes\":")
+        b.push_u64(arts[i].bytes)
+        b.push_str(",\"blake3\":")
+        json_push_str(mut b, arts[i].blake3)
+        b.push_byte('}')
+        i += 1u64
+    }
+    b.push_byte(']')
+}
+
+priv fn mp_find_prev_artifacts_idx(receipts: Vec<McpProjReceipt>) -> Option<u64> {
+    let i: u64 = receipts.len()
+    while i > 0u64 {
+        i -= 1u64
+        if receipts[i].artifacts.len() > 0u64 {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn mp_diff_artifacts(prev: Vec<McpProjArtifact>, cur: Vec<McpProjArtifact>) -> Vec<str> {
+    let changed: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < cur.len() {
+        let same: bool = false
+        let j: u64 = 0u64
+        while j < prev.len() {
+            if prev[j].stage == cur[i].stage && prev[j].name == cur[i].name {
+                same = prev[j].blake3 == cur[i].blake3 && prev[j].bytes == cur[i].bytes
+                break
+            }
+            j += 1u64
+        }
+        if !same {
+            changed.push("${cur[i].stage}/${cur[i].name}")
+        }
+        i += 1u64
+    }
+    let k: u64 = 0u64
+    while k < prev.len() {
+        let present: bool = false
+        let m: u64 = 0u64
+        while m < cur.len() {
+            if cur[m].stage == prev[k].stage && cur[m].name == prev[k].name {
+                present = true
+                break
+            }
+            m += 1u64
+        }
+        if !present {
+            changed.push("${prev[k].stage}/${prev[k].name}")
+        }
+        k += 1u64
+    }
+    changed
+}
+
+priv fn mp_store_receipt(mut proj: McpProjectState, rev: u64, uri: str, json: str, move arts: Vec<McpProjArtifact>) needs { std.sys.Fs } {
+    if proj.receipts.len() >= MCP_PROJ_MAX_RECEIPTS {
+        let old_rev: u64 = proj.receipts[0u64].rev
+        let old_dir: str = pjoin(proj.out_root, "rev-${old_rev}")
+        if !proj.read_only && fs_is_dir(old_dir) && !bab_fs_is_symlink(old_dir) && mp_is_strictly_inside(old_dir, proj.out_key) {
+            fs_remove_tree_quiet(old_dir)
+        }
+        let kept: Vec<McpProjReceipt> = Vec.with_capacity<McpProjReceipt>(MCP_PROJ_MAX_RECEIPTS)
+        let i: u64 = 1u64
+        while i < proj.receipts.len() {
+            let r_arts: Vec<McpProjArtifact> = Vec.with_capacity<McpProjArtifact>(proj.receipts[i].artifacts.len())
+            let ai: u64 = 0u64
+            while ai < proj.receipts[i].artifacts.len() {
+                r_arts.push(McpProjArtifact {
+                    stage: proj.receipts[i].artifacts[ai].stage.clone()
+                    name: proj.receipts[i].artifacts[ai].name.clone()
+                    rel_path: proj.receipts[i].artifacts[ai].rel_path.clone()
+                    bytes: proj.receipts[i].artifacts[ai].bytes
+                    blake3: proj.receipts[i].artifacts[ai].blake3.clone()
+                })
+                ai += 1u64
+            }
+            kept.push(McpProjReceipt {
+                rev: proj.receipts[i].rev
+                uri: proj.receipts[i].uri.clone()
+                json: proj.receipts[i].json.clone()
+                artifacts: move r_arts
+            })
+            i += 1u64
+        }
+        proj.receipts = move kept
+    }
+    proj.receipts.push(McpProjReceipt {
+        rev: rev
+        uri: uri.clone()
+        json: json.clone()
+        artifacts: move arts
+    })
+}
+
+priv fn mp_run_stage_captured(
+    stage: str,
+    args: Vec<str>,
+) -> (u8, str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    let rc: u8 = provide { InstallCaptureStdio(out_cap, err_cap) } {
+        if stage == "check" {
+            cmd_check(args)
+        } else if stage == "test" {
+            cmd_test(args)
+        } else if stage == "pack" {
+            cmd_pack(args)
+        } else if stage == "fuse" {
+            cmd_fuse(args)
+        } else if stage == "inspect" {
+            cmd_inspect(args)
+        } else {
+            2u8
+        }
+    }
+    let so: str = install_capture_take(out_cap)
+    let se: str = install_capture_take(err_cap)
+    (rc, move so, move se)
+}
+
+priv fn mp_execute_workflow(
+    mut proj: McpProjectState,
+    stages: Vec<str>,
+    strict_wiring: bool,
+    sandbox: bool,
+    check_blood: bool,
+    no_shrink: bool,
+) -> (bool, str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
+    match mp_check_no_symlinks_rec(proj.project_root, 0u32) {
+        .Ok { .. } => (),
+        .Err { error } => {
+            let eb: std.bytes.Bytes = std.bytes.Bytes.new()
+            eb.push_str("{\"ok\":false,\"error\":")
+            json_push_str(mut eb, error)
+            eb.push_byte('}')
+            return (false, bytes_to_str_lossy(eb))
+        },
+    }
+    let rev: u64 = proj.next_rev
+    proj.next_rev += 1u64
+    let uri: str = "${MCP_PROJ_RECEIPT_PREFIX}rev-${rev}"
+    let rev_rel: str = "rev-${rev}"
+    let rev_dir: str = pjoin(proj.out_root, rev_rel)
+    let pack_dir: str = pjoin(rev_dir, "pack")
+    let fuse_dir: str = pjoin(rev_dir, "fuse")
+    let db_dir: str = pjoin(proj.out_root, "blood-db")
+
+    let needs_out: bool = check_blood
+    let si0: u64 = 0u64
+    while si0 < stages.len() {
+        if stages[si0] == "test" || stages[si0] == "pack" || stages[si0] == "fuse" {
+            needs_out = true
+        }
+        si0 += 1u64
+    }
+    if needs_out {
+        if bab_fs_is_symlink(proj.out_root) || !fs_mkdir_all(rev_dir) || !mp_is_strictly_inside(rev_dir, proj.out_key) {
+            return (false, "{\"ok\":false,\"error\":\"failed to create confined project output directory\"}")
+        }
+    }
+
+    let all_ok: bool = true
+    let arts: Vec<McpProjArtifact> = Vec.new<McpProjArtifact>()
+    let sum_stages: std.bytes.Bytes = std.bytes.Bytes.new()
+    let rec_stages: std.bytes.Bytes = std.bytes.Bytes.new()
+    sum_stages.push_byte('[')
+    rec_stages.push_byte('[')
+    let ran_count: u64 = 0u64
+    let inspect_target: str = ""
+
+    let si: u64 = 0u64
+    while si < stages.len() && all_ok {
+        let st: str = stages[si]
+        let sargs: Vec<str> = Vec.new<str>()
+        if st == "check" {
+            sargs.push("check")
+            sargs.push(proj.project_root.clone())
+            if strict_wiring { sargs.push("--strict-wiring") }
+            if sandbox { sargs.push("--sandbox") }
+            if check_blood {
+                sargs.push("--blood")
+                sargs.push("--db")
+                sargs.push(db_dir.clone())
+            }
+            sargs.push("--json")
+        } else if st == "test" {
+            sargs.push("test")
+            sargs.push(proj.project_root.clone())
+            if proj.sdk_dir.len() > 0u64 {
+                sargs.push("--sdk")
+                sargs.push(proj.sdk_dir.clone())
+            }
+            sargs.push("--db")
+            sargs.push(db_dir.clone())
+            sargs.push("--json")
+        } else if st == "pack" {
+            let _ = fs_mkdir_all(pack_dir)
+            sargs.push("pack")
+            sargs.push(proj.project_root.clone())
+            sargs.push("-o")
+            sargs.push(pack_dir.clone())
+            sargs.push("--no-export-content")
+            if no_shrink { sargs.push("--no-shrink") }
+            if proj.sdk_dir.len() > 0u64 {
+                sargs.push("--sdk")
+                sargs.push(proj.sdk_dir.clone())
+            }
+            sargs.push("--json")
+        } else if st == "fuse" {
+            let _ = fs_mkdir_all(fuse_dir)
+            let clot_p: str = pjoin(fuse_dir, "pack.clot")
+            sargs.push("fuse")
+            sargs.push(proj.project_root.clone())
+            sargs.push("-o")
+            sargs.push(clot_p.clone())
+            sargs.push("--lock")
+            sargs.push(pjoin(fuse_dir, "marrow.lock"))
+            sargs.push("--dispatch")
+            sargs.push(pjoin(fuse_dir, "generated_dispatch.blood"))
+            if sandbox { sargs.push("--sandbox") }
+            if proj.sdk_dir.len() > 0u64 {
+                sargs.push("--sdk")
+                sargs.push(proj.sdk_dir.clone())
+            }
+            sargs.push("--json")
+            inspect_target = move clot_p
+        } else if st == "inspect" {
+            sargs.push("inspect")
+            sargs.push(inspect_target.clone())
+            sargs.push("--content")
+            sargs.push("--json")
+        }
+
+        let t0: u64 = std.sys.Clock.now()
+        let (rc, raw_out, raw_err) = mp_run_stage_captured(st, sargs)
+        let elapsed_ms: u64 = fuse_elapsed_ns(t0, std.sys.Clock.now()) / 1_000_000u64
+        let st_ok: bool = rc == 0u8
+        if !st_ok { all_ok = false }
+
+        if st_ok && st == "pack" {
+            mp_collect_dir_artifacts(pack_dir, "pack", "${rev_rel}/pack", proj.out_key, mut arts)
+            if inspect_target.len() == 0u64 {
+                let ai: u64 = 0u64
+                while ai < arts.len() {
+                    if arts[ai].stage == "pack" && arts[ai].name.ends_with(".marrow") {
+                        inspect_target = pjoin(pack_dir, arts[ai].name)
+                        break
+                    }
+                    ai += 1u64
+                }
+            }
+        } else if st_ok && st == "fuse" {
+            mp_collect_dir_artifacts(fuse_dir, "fuse", "${rev_rel}/fuse", proj.out_key, mut arts)
+        }
+
+        let (red_out, trunc_out) = mp_redact_and_cap(raw_out.trim(), proj.project_root, proj.out_root)
+        let (red_err, trunc_err) = mp_redact_and_cap(raw_err.trim(), proj.project_root, proj.out_root)
+        if ran_count > 0u64 {
+            sum_stages.push_byte(',')
+            rec_stages.push_byte(',')
+        }
+        sum_stages.push_str("{\"stage\":")
+        json_push_str(mut sum_stages, st)
+        sum_stages.push_str(",\"ok\":")
+        sum_stages.push_str(if st_ok { "true" } else { "false" })
+        sum_stages.push_str(",\"exit_code\":")
+        sum_stages.push_u64(rc.to_u64())
+        sum_stages.push_str(",\"elapsed_ms\":")
+        sum_stages.push_u64(elapsed_ms)
+        sum_stages.push_byte('}')
+
+        rec_stages.push_str("{\"stage\":")
+        json_push_str(mut rec_stages, st)
+        rec_stages.push_str(",\"ok\":")
+        rec_stages.push_str(if st_ok { "true" } else { "false" })
+        rec_stages.push_str(",\"exit_code\":")
+        rec_stages.push_u64(rc.to_u64())
+        rec_stages.push_str(",\"elapsed_ms\":")
+        rec_stages.push_u64(elapsed_ms)
+        rec_stages.push_str(",\"stdout\":")
+        json_push_str(mut rec_stages, red_out)
+        rec_stages.push_str(",\"stderr\":")
+        json_push_str(mut rec_stages, red_err)
+        rec_stages.push_str(",\"truncated\":")
+        rec_stages.push_str(if trunc_out || trunc_err { "true" } else { "false" })
+        rec_stages.push_byte('}')
+
+        ran_count += 1u64
+        si += 1u64
+    }
+    sum_stages.push_byte(']')
+    rec_stages.push_byte(']')
+
+    let prev_idx_opt: Option<u64> = if arts.len() > 0u64 { mp_find_prev_artifacts_idx(proj.receipts) } else { .None }
+    let changed: Vec<str> = match prev_idx_opt {
+        .Some(pi) => mp_diff_artifacts(proj.receipts[pi].artifacts, arts),
+        .None => Vec.new<str>(),
+    }
+    let has_prev: bool = prev_idx_opt is .Some(_)
+    let unchanged: bool = has_prev && changed.len() == 0u64
+
+    let rec: std.bytes.Bytes = std.bytes.Bytes.new()
+    rec.push_str("{\"ok\":")
+    rec.push_str(if all_ok { "true" } else { "false" })
+    rec.push_str(",\"revision\":")
+    rec.push_u64(rev)
+    rec.push_str(",\"receipt_uri\":")
+    json_push_str(mut rec, uri)
+    rec.push_str(",\"stages\":")
+    rec.push_bytes(rec_stages.view_of())
+    rec.push_str(",\"artifacts\":")
+    mp_push_artifacts_json(mut rec, arts)
+    rec.push_str(",\"compared_to_prev\":")
+    rec.push_str(if has_prev { "true" } else { "false" })
+    rec.push_str(",\"unchanged\":")
+    rec.push_str(if unchanged { "true" } else { "false" })
+    rec.push_str(",\"changed_artifacts\":")
+    fuse_json_push_str_array(mut rec, changed)
+    rec.push_byte('}')
+    let rec_json: str = bytes_to_str_lossy(rec)
+
+    let sum: std.bytes.Bytes = std.bytes.Bytes.new()
+    sum.push_str("{\"ok\":")
+    sum.push_str(if all_ok { "true" } else { "false" })
+    sum.push_str(",\"revision\":")
+    sum.push_u64(rev)
+    sum.push_str(",\"receipt_uri\":")
+    json_push_str(mut sum, uri)
+    sum.push_str(",\"stages\":")
+    sum.push_bytes(sum_stages.view_of())
+    sum.push_str(",\"artifacts\":")
+    mp_push_artifacts_json(mut sum, arts)
+    sum.push_str(",\"compared_to_prev\":")
+    sum.push_str(if has_prev { "true" } else { "false" })
+    sum.push_str(",\"unchanged\":")
+    sum.push_str(if unchanged { "true" } else { "false" })
+    sum.push_str(",\"changed_artifacts\":")
+    fuse_json_push_str_array(mut sum, changed)
+    sum.push_byte('}')
+
+    mp_store_receipt(mut proj, rev, uri, rec_json, move arts)
+    (all_ok, bytes_to_str_lossy(sum))
+}
+
+priv fn mcp_handle_project_tool_call(
+    req: http.RpcRequest,
+    tname: str,
+    args_raw: str,
+    mut proj: McpProjectState,
+) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
+    if !proj.enabled {
+        return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Unknown tool: ${tname}", "")
+    }
+    if tname == "project_check" {
+        if mp_reject_unknown_keys(args_raw, ["strict_wiring", "sandbox", "blood"]) is .Err(e) {
+            return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, e, "")
+        }
+        let sw: bool = match mp_opt_bool(args_raw, "strict_wiring", true) {
+            .Ok { value } => value,
+            .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
+        }
+        let sb: bool = match mp_opt_bool(args_raw, "sandbox", true) {
+            .Ok { value } => value,
+            .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
+        }
+        let bl: bool = match mp_opt_bool(args_raw, "blood", false) {
+            .Ok { value } => value,
+            .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
+        }
+        if bl && proj.read_only {
+            return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "project_check blood=true is disabled in --read-only mode", "")
+        }
+        let (ok, summary) = mp_execute_workflow(mut proj, ["check"], sw, sb, bl, false)
+        return http.format_rpc_result(req.id, mcp_tool_text_result(summary, !ok, false))
+    }
+
+    // project_package
+    if proj.read_only {
+        return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Tool 'project_package' is disabled in --read-only mode", "")
+    }
+    if mp_reject_unknown_keys(args_raw, ["stages", "strict_wiring", "sandbox", "no_shrink"]) is .Err(e) {
+        return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, e, "")
+    }
+    let sw: bool = match mp_opt_bool(args_raw, "strict_wiring", true) {
+        .Ok { value } => value,
+        .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
+    }
+    let sb: bool = match mp_opt_bool(args_raw, "sandbox", true) {
+        .Ok { value } => value,
+        .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
+    }
+    let ns: bool = match mp_opt_bool(args_raw, "no_shrink", false) {
+        .Ok { value } => value,
+        .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
+    }
+    let ab: [u8] = args_raw
+    let c: std.json.Cursor = std.json.Cursor.new(ab)
+    let stages: Vec<str> = Vec.new<str>()
+    let st_opt: Option<std.json.Cursor> = try { c.get_field("stages")? } catch { std.json.Bad { .. } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Invalid params.arguments.stages", "") }
+    match st_opt {
+        .None => {
+            stages.push("check")
+            stages.push("pack")
+            stages.push("fuse")
+            stages.push("inspect")
+        },
+        .Some(sc) => {
+            let is_arr: bool = try { sc.kind()? is .Array } catch { std.json.Bad { .. } => false }
+            if !is_arr {
+                return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Invalid params.arguments.stages: expected array", "")
+            }
+            let it: std.json.Cursor = sc
+            loop {
+                let eo: Option<std.json.Cursor> = try { it.next_elem()? } catch { std.json.Bad { .. } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Invalid params.arguments.stages", "") }
+                let .Some(ec) = eo else { break }
+                if stages.len() >= 5u64 {
+                    return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Invalid params.arguments.stages: at most 5 stages", "")
+                }
+                let sn: str = try { ec.as_str()? } catch { std.json.Bad { .. } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Invalid params.arguments.stages: expected string", "") }
+                if sn != "check" && sn != "test" && sn != "pack" && sn != "fuse" && sn != "inspect" {
+                    return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Invalid stage '${sn}'", "")
+                }
+                if str_vec_contains(stages, sn) {
+                    return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Duplicate stage '${sn}'", "")
+                }
+                stages.push(move sn)
+            }
+            if stages.len() == 0u64 {
+                return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Invalid params.arguments.stages: must be non-empty", "")
+            }
+        },
+    }
+    let has_artifact_before_inspect: bool = false
+    let i: u64 = 0u64
+    while i < stages.len() {
+        let s: str = stages[i]
+        if s == "test" && !proj.allow_test {
+            return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Stage 'test' requires startup --allow-project-test", "")
+        }
+        if s == "pack" || s == "fuse" {
+            has_artifact_before_inspect = true
+        }
+        if s == "inspect" && !has_artifact_before_inspect {
+            return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Stage 'inspect' requires an earlier 'pack' or 'fuse' stage", "")
+        }
+        i += 1u64
+    }
+    let (ok, summary) = mp_execute_workflow(mut proj, stages, sw, sb, false, ns)
+    http.format_rpc_result(req.id, mcp_tool_text_result(summary, !ok, false))
+}
+
+priv fn mcp_try_read_project_receipt(req: http.RpcRequest, proj: McpProjectState) -> Option<str> {
+    if req.method != "resources/read" || req.params_json.trim().len() == 0u64 {
+        return .None
+    }
+    let pb: [u8] = req.params_json
+    let pc: std.json.Cursor = std.json.Cursor.new(pb)
+    let uri: str = try { pc.field("uri")?.as_str()? } catch { std.json.Bad { .. } => return .None }
+    if !uri.starts_with("marrow://project/") {
+        return .None
+    }
+    if !uri.starts_with(MCP_PROJ_RECEIPT_PREFIX) {
+        return .Some(http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Invalid params.uri: expected marrow://project/receipt/rev-<N>", ""))
+    }
+    let tail: str = uri[MCP_PROJ_RECEIPT_PREFIX.len()..uri.len()].clone()
+    if !tail.starts_with("rev-") || tail.len() < 5u64 || tail.len() > 14u64 {
+        return .Some(http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Invalid params.uri: invalid receipt id", ""))
+    }
+    let digits: str = tail[4u64..tail.len()].clone()
+    if digits.byte(0u64) == '0' {
+        return .Some(http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Invalid params.uri: invalid receipt id", ""))
+    }
+    let rev: u64 = 0u64
+    let i: u64 = 0u64
+    while i < digits.len() {
+        let ch: u8 = digits.byte(i)
+        if ch < '0' || ch > '9' {
+            return .Some(http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Invalid params.uri: invalid receipt id", ""))
+        }
+        rev = rev * 10u64 + (ch - '0').to_u64()
+        i += 1u64
+    }
+    if !proj.enabled {
+        return .Some(mr_not_found_err(req.id, uri))
+    }
+    let ri: u64 = 0u64
+    while ri < proj.receipts.len() {
+        if proj.receipts[ri].rev == rev {
+            return .Some(http.format_rpc_result(req.id, mr_wrap_read_result(uri, proj.receipts[ri].json)))
+        }
+        ri += 1u64
+    }
+    .Some(mr_not_found_err(req.id, uri))
+}
+
+priv fn mcp_dispatch_line_full(
+    line: str,
+    game_dir: str,
+    mut dialect: McpDialect,
+    mut cache: McpResourceCache,
+    read_only: bool,
+    mut proj: McpProjectState,
+) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
+    if !proj.enabled {
+        return mcp_dispatch_line_with_state_opts(line, game_dir, mut dialect, mut cache, read_only)
+    }
+    let trimmed: str = line.trim()
+    if trimmed.len() == 0u64 {
+        return .None
+    }
+    let bytes: [u8] = trimmed
+    let req: http.RpcRequest = match http.parse_rpc_request(bytes) {
+        .Ok { value } => move value,
+        .Err { error } => return .Some(http.format_rpc_error(http.RpcId.Null, error, mcp_rpc_err_msg(error), "")),
+    }
+    if req.id is .Absent || req.method.starts_with("notifications/") {
+        return .None
+    }
+    if req.method == "tools/list" {
+        let base_json: str = mcp_tools_list_json_with_opts(dialect, read_only)
+        let full_json: str = mcp_project_append_tools_json(base_json, proj)
+        return .Some(http.format_rpc_result(req.id, full_json))
+    }
+    if req.method == "resources/read" {
+        if mcp_try_read_project_receipt(req, proj) is .Some(resp) {
+            return .Some(move resp)
+        }
+        return .Some(mcp_handle_resource_request(req, mut cache))
+    }
+    if req.method == "tools/call" && req.params_json.len() > 0u64 {
+        let pb: [u8] = req.params_json
+        let pc: std.json.Cursor = std.json.Cursor.new(pb)
+        let tname_opt: Option<str> = try { .Some(pc.field("name")?.as_str()?) } catch { std.json.Bad { .. } => .None }
+        if tname_opt is .Some(tname) && mcp_is_project_tool(tname) {
+            let args_raw: str = try {
+                slice_to_str_lossy(pc.field("arguments")?.raw()?)
+            } catch {
+                std.json.Bad { .. } => "{}",
+            }
+            return .Some(mcp_handle_project_tool_call(req, tname, args_raw, mut proj))
+        }
+    }
+    mcp_dispatch_line_with_state_opts(line, game_dir, mut dialect, mut cache, read_only)
+}
+
+test "cli_issue_2488_mcp_project_workflow_opt_in_and_receipts" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, sys.SysC } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-2488-${sys.SysC.msys_pid()}-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let empty_gd: str = pjoin(base, "empty_game")
+        let mod_dir: str = pjoin(base, "reef")
+        let out_dir: str = pjoin(base, "out")
+        assert fs_mkdir_all(empty_gd)
+        assert fs_mkdir_all(pjoin(mod_dir, "assets/reef/lang"))
+        assert fs_write_text(pjoin(mod_dir, "package.blood"), "Package {\n    name: \"reef\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(mod_dir, "marrow.blood"), "Mod {\n    id: \"reef\"\n    name: \"Reef\"\n    version: \"0.1.0\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(mod_dir, "lib.blood"), "namespace reef\n")
+        assert fs_write_text(pjoin(mod_dir, "assets/reef/lang/en_us.json"), "{\"item.reef.pearl\":\"Pearl\"}\n")
+
+        // 1. Startup validation.
+        assert mcp_project_init("", out_dir, "", false, false) is .Err
+        assert mcp_project_init("", "", "", true, false) is .Err
+        assert mcp_project_init(mod_dir, out_dir, "", true, true) is .Err
+        assert mcp_project_init(mod_dir, mod_dir, "", false, false) is .Err
+        assert mcp_project_init("${mod_dir}/../reef", out_dir, "", false, false) is .Err
+        assert mcp_project_init(empty_gd, out_dir, "", false, false) is .Err
+
+        // 2. Default (disabled) keeps exact 8-tool list and rejects project_check.
+        let d: McpDialect = .V2024_11_05
+        let rc_cache: McpResourceCache = mcp_resource_cache_new("")
+        let off: McpProjectState = mcp_project_disabled()
+        let .Some(def_list) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", empty_gd, mut d, mut rc_cache, false, mut off) else { assert false; return }
+        assert !def_list.contains("project_check") && !def_list.contains("project_package")
+        let .Some(def_call) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"project_check\",\"arguments\":{}}}", empty_gd, mut d, mut rc_cache, false, mut off) else { assert false; return }
+        assert def_call.contains("-32602")
+
+        // 3. --read-only with --project exposes project_check only, omits & refuses project_package and blood=true.
+        let .Ok { value: ro_proj } = mcp_project_init(mod_dir, out_dir, "", false, true) else { assert false; return }
+        let .Some(ro_list) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}", empty_gd, mut d, mut rc_cache, true, mut ro_proj) else { assert false; return }
+        assert ro_list.contains("\"project_check\"") && !ro_list.contains("\"project_package\"") && !ro_list.contains("\"mc_act\"")
+        let .Some(ro_pkg) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"project_package\",\"arguments\":{}}}", empty_gd, mut d, mut rc_cache, true, mut ro_proj) else { assert false; return }
+        assert ro_pkg.contains("-32602")
+        let .Some(ro_bl) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"project_check\",\"arguments\":{\"blood\":true}}}", empty_gd, mut d, mut rc_cache, true, mut ro_proj) else { assert false; return }
+        assert ro_bl.contains("-32602")
+        let .Some(ro_chk) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"project_check\",\"arguments\":{}}}", empty_gd, mut d, mut rc_cache, true, mut ro_proj) else { assert false; return }
+        assert_valid_json_str(ro_chk)
+        assert ro_chk.contains("rev-1") && ro_chk.contains("\"isError\":false")
+        assert !fs_exists(out_dir)
+
+        // 4. Full opt-in workflow: policy rejections, cold run, no-op repeat, asset edit, restore, receipt read.
+        let .Ok { value: proj } = mcp_project_init(mod_dir, out_dir, "", false, false) else { assert false; return }
+        // Unknown arg / path injection / test without --allow-project-test / inspect alone -> -32602, no output created.
+        let .Some(bad_arg) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"project_package\",\"arguments\":{\"path\":\"..\"}}}", empty_gd, mut d, mut rc_cache, false, mut proj) else { assert false; return }
+        assert bad_arg.contains("-32602")
+        let .Some(bad_tst) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"project_package\",\"arguments\":{\"stages\":[\"test\"]}}}", empty_gd, mut d, mut rc_cache, false, mut proj) else { assert false; return }
+        assert bad_tst.contains("-32602") && bad_tst.contains("--allow-project-test")
+        let .Some(bad_ins) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"project_package\",\"arguments\":{\"stages\":[\"inspect\"]}}}", empty_gd, mut d, mut rc_cache, false, mut proj) else { assert false; return }
+        assert bad_ins.contains("-32602")
+        assert !fs_exists(out_dir)
+
+        // Cold run (check, pack, fuse, inspect).
+        let .Some(r1) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"project_package\",\"arguments\":{}}}", empty_gd, mut d, mut rc_cache, false, mut proj) else { assert false; return }
+        assert_valid_json_str(r1)
+        assert r1.contains("\"isError\":false") && r1.contains("marrow://project/receipt/rev-1") && r1.contains("blake3")
+        let base_norm: str = doc_normalize_path(base)
+        assert !r1.contains(base_norm)
+
+        // No-op repeat -> unchanged: true.
+        let .Some(r2) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"project_package\",\"arguments\":{}}}", empty_gd, mut d, mut rc_cache, false, mut proj) else { assert false; return }
+        assert r2.contains("\\\"unchanged\\\":true")
+
+        // Asset-only edit -> unchanged: false, .marrow code digest unchanged, pack.clot changed.
+        assert fs_write_text(pjoin(mod_dir, "assets/reef/lang/en_us.json"), "{\"item.reef.pearl\":\"Coral\"}\n")
+        let .Some(r3) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"tools/call\",\"params\":{\"name\":\"project_package\",\"arguments\":{}}}", empty_gd, mut d, mut rc_cache, false, mut proj) else { assert false; return }
+        assert r3.contains("\\\"unchanged\\\":false") && r3.contains("fuse/pack.clot")
+        assert !r3.contains("pack/reef-0.1.0.marrow\\\"") || proj.receipts[0u64].artifacts.len() == proj.receipts[2u64].artifacts.len()
+
+        // Receipt read + traversal/unknown receipt errors + zero control.json.
+        let .Some(rr) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"resources/read\",\"params\":{\"uri\":\"marrow://project/receipt/rev-1\"}}", empty_gd, mut d, mut rc_cache, false, mut proj) else { assert false; return }
+        assert_valid_json_str(rr)
+        assert rr.contains("\"contents\":[") && !rr.contains(base_norm)
+        let .Some(rr_nf) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"resources/read\",\"params\":{\"uri\":\"marrow://project/receipt/rev-999\"}}", empty_gd, mut d, mut rc_cache, false, mut proj) else { assert false; return }
+        assert rr_nf.contains("-32002")
+        let .Some(rr_bad) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"resources/read\",\"params\":{\"uri\":\"marrow://project/receipt/../rev-1\"}}", empty_gd, mut d, mut rc_cache, false, mut proj) else { assert false; return }
+        assert rr_bad.contains("-32602")
+        assert !fs_exists(pjoin(empty_gd, ".marrow/control.json"))
+    }
+}

@@ -271,7 +271,7 @@ priv fn cli_build_command_catalog() -> Vec<CatCmd> {
         forwards_args: "",
         positionals: [],
         subcommands: [],
-        flags: [cfv("--game-dir", "path"), cfv("--sdk", "path"), cfb("--read-only"), cf_help()],
+        flags: [cfv("--game-dir", "path"), cfv("--sdk", "path"), cfb("--read-only"), cfv("--project", "path"), cfx("--project-out", "", [], true, "path", [], false, ["--project"], []), cfx("--allow-project-test", "", [], false, "bool", [], false, ["--project"], ["--read-only"]), cf_help()],
         source_files: ["cli/cmd_drive_mcp_dev_install.blood"],
     })
     out.push(CatCmd {

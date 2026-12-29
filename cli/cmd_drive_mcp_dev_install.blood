@@ -6536,12 +6536,15 @@ priv fn mcp_dispatch_line_with_opts(line: str, game_dir: str, mut dialect: McpDi
     }
 }
 
-priv const MCP_USAGE: str = "usage: marrow mcp [--game-dir <dir>] [--sdk <dir>] [--read-only]"
+priv const MCP_USAGE: str = "usage: marrow mcp [--game-dir <dir>] [--sdk <dir>] [--read-only] [--project <dir>] [--project-out <dir>] [--allow-project-test]"
 
-priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.SysC } {
+priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
     let game_dir: str = default_game_dir()
     let sdk_dir: str = ""
     let read_only: bool = false
+    let project_dir: str = ""
+    let project_out: str = ""
+    let allow_project_test: bool = false
     let i: u64 = 1u64
     while i < args.len() {
         let a: str = args[i].clone()
@@ -6566,6 +6569,22 @@ priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
             sdk_dir = a[6u64..a.len()].clone()
         } else if a == "--read-only" {
             read_only = true
+        } else if a == "--project" {
+            if i + 1u64 >= args.len() {
+                err_line("error: missing value for --project")
+                return 2u8
+            }
+            i += 1u64
+            project_dir = args[i].clone()
+        } else if a == "--project-out" {
+            if i + 1u64 >= args.len() {
+                err_line("error: missing value for --project-out")
+                return 2u8
+            }
+            i += 1u64
+            project_out = args[i].clone()
+        } else if a == "--allow-project-test" {
+            allow_project_test = true
         } else {
             err_line("error: unknown argument: ${a}")
             return 2u8
@@ -6573,6 +6592,13 @@ priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         i += 1u64
     }
 
+    let proj_state: McpProjectState = match mcp_project_init(project_dir, project_out, sdk_dir, allow_project_test, read_only) {
+        .Ok { value } => move value,
+        .Err { error } => {
+            err_line("error: ${error}")
+            return 2u8
+        },
+    }
     let dialect: McpDialect = .V2024_11_05
     let res_cache: McpResourceCache = mcp_resource_cache_new(sdk_dir)
     let pending: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -6585,7 +6611,7 @@ priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
                 .Some(pos) => {
                     let line: str = std.text.from_utf8_lossy(pending.view_of()[0u64..pos])
                     pending.consume(pos + 1u64)
-                    match mcp_dispatch_line_with_state_opts(line, game_dir, mut dialect, mut res_cache, read_only) {
+                    match mcp_dispatch_line_full(line, game_dir, mut dialect, mut res_cache, read_only, mut proj_state) {
                         .Some(resp) => out_line(resp),
                         .None => (),
                     }
@@ -6602,7 +6628,7 @@ priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         if got == 0u64 {
             if pending.len() > 0u64 {
                 let tail: str = bytes_to_str_lossy(pending)
-                match mcp_dispatch_line_with_state_opts(tail, game_dir, mut dialect, mut res_cache, read_only) {
+                match mcp_dispatch_line_full(tail, game_dir, mut dialect, mut res_cache, read_only, mut proj_state) {
                     .Some(resp) => out_line(resp),
                     .None => (),
                 }
@@ -10207,6 +10233,8 @@ test "cli_issue_2375_mcp_read_only_observer_mode" {
     provide {
         std.sys.MemFs,
         std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
         sys.SysC,
         InstallCaptureStdio(out_cap, err_cap),
     } {
