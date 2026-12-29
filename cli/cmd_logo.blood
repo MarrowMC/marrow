@@ -232,7 +232,7 @@ priv fn logo_quote(s: str) -> str {
     for i in 0..s.len() {
         let c: u8 = s.byte(i)
         let ok: bool = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-            || c == '-' || c == '_' || c == '.' || c == '/' || c == '#' || c == ':'
+            || c == '-' || c == '_' || c == '.' || c == '/' || c == ':'
         if !ok { safe = false }
     }
     if safe { return s.clone() }
@@ -246,33 +246,47 @@ priv fn logo_quote(s: str) -> str {
     bytes_to_str_lossy(b)
 }
 
-priv fn logo_rerun_cmd(spec: image.LogoSpec, size: u32, format: str, out_path: str) -> str {
-    let b: std.bytes.Bytes = std.bytes.Bytes.new()
-    b.push_str("marrow logo --name ")
-    b.push_str(logo_quote(spec.name))
+priv fn logo_rerun_argv(spec: image.LogoSpec, size: u32, format: str, out_path: str) -> Vec<str> {
+    let argv: Vec<str> = Vec.with_capacity<str>(18u64)
+    argv.push("marrow")
+    argv.push("logo")
+    argv.push("--name")
+    argv.push(spec.name.clone())
     if spec.seed != spec.name {
-        b.push_str(" --seed ")
-        b.push_str(logo_quote(spec.seed))
+        argv.push("--seed")
+        argv.push(spec.seed.clone())
     }
-    b.push_str(" --symbol ")
-    b.push_str(spec.symbol)
-    b.push_str(" --palette ")
-    b.push_str(spec.palette)
+    argv.push("--symbol")
+    argv.push(spec.symbol.clone())
+    argv.push("--palette")
+    argv.push(spec.palette.clone())
     if spec.shape != "hex" {
-        b.push_str(" --shape ")
-        b.push_str(spec.shape)
+        argv.push("--shape")
+        argv.push(spec.shape.clone())
     }
     if spec.bg != 0u32 {
-        b.push_str(" --bg ")
-        b.push_str(image.logo_format_bg(spec.bg))
+        argv.push("--bg")
+        argv.push(image.logo_format_bg(spec.bg))
     }
-    b.push_str(" --size ")
-    b.push_u64(size.to_u64())
-    b.push_str(" --format ")
-    b.push_str(format)
+    argv.push("--size")
+    argv.push("${size}")
+    argv.push("--format")
+    argv.push(format.clone())
     if !out_path.is_empty() {
-        b.push_str(" -o ")
-        b.push_str(logo_quote(out_path))
+        argv.push("-o")
+        argv.push(out_path.clone())
+    }
+    argv
+}
+
+priv fn logo_rerun_cmd(spec: image.LogoSpec, size: u32, format: str, out_path: str) -> str {
+    let argv: Vec<str> = logo_rerun_argv(spec, size, format, out_path)
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < argv.len() {
+        if i > 0u64 { b.push_byte(' ') }
+        b.push_str(logo_quote(argv[i]))
+        i += 1u64
     }
     bytes_to_str_lossy(b)
 }
@@ -309,6 +323,8 @@ priv fn logo_format_spec_json(spec: image.LogoSpec, size: u32, format: str, out_
     json_push_str(mut b, out_path)
     b.push_str(",\"rerun_cmd\":")
     json_push_str(mut b, logo_rerun_cmd(spec, size, format, out_path))
+    b.push_str(",\"rerun_argv\":")
+    fuse_json_push_str_array(mut b, logo_rerun_argv(spec, size, format, out_path))
     b.push_byte('}')
     bytes_to_str_lossy(b)
 }
@@ -501,6 +517,49 @@ test "cli_logo_list_traits_json_and_errors" {
         assert cmd_logo(["logo", "--name", "echo", "--size", "32", "-o", out_png.clone()]) == 0u8
         let _ok: str = e2e_test_take(cap)
         assert fs_exists(out_png)
+
+        // #2704: 6-digit and 8-digit hex backgrounds (and '#' in other args) are single-quoted
+        // in rerun_cmd so POSIX sh and PowerShell do not treat '#' as a comment, and rerun_argv
+        // exposes the exact unquoted argument vector.
+        assert logo_quote("#ff0000") == "'#ff0000'"
+        assert logo_quote("#ff000080") == "'#ff000080'"
+        assert logo_quote("iris") == "iris"
+
+        let out_bg6: str = pjoin(td, "bg6.png")
+        assert cmd_logo(["logo", "--name", "iris", "--seed", "shade", "--size", "64", "--bg", "#ff0000", "--shape", "tile", "--format", "png", "-o", out_bg6.clone(), "--json"]) == 0u8
+        let j6: str = e2e_test_take(cap)
+        assert_valid_json_str(j6)
+        assert j6.contains("--bg '#ff0000'")
+        assert !j6.contains("--bg #ff0000")
+        assert j6.contains("\"rerun_argv\":[\"marrow\",\"logo\",\"--name\",\"iris\"")
+        assert j6.contains("\"--bg\",\"#ff0000\"")
+
+        let out_bg8: str = pjoin(td, "bg8.png")
+        assert cmd_logo(["logo", "--name", "iris", "--seed", "#tag", "--size", "64", "--bg", "#ff000080", "--shape", "tile", "--format", "png", "-o", out_bg8.clone(), "--json"]) == 0u8
+        let j8: str = e2e_test_take(cap)
+        assert_valid_json_str(j8)
+        assert j8.contains("--seed '#tag'")
+        assert j8.contains("--bg '#ff000080'")
+        assert !j8.contains("--bg #ff000080")
+        assert j8.contains("\"--bg\",\"#ff000080\"")
+
+        // Round-trip rerun_argv for both 6-digit and 8-digit backgrounds -> byte-identical PNGs.
+        let orig6: Vec<u8> = fs_read_bytes(out_bg6) ?? Vec.new<u8>()
+        let .Ok(doc6) = car_parse_json_doc(j6) else { assert false; return }
+        let .Some(av6_n) = doc6.root().get("rerun_argv") else { assert false; return }
+        let av6: Vec<str> = Vec.new<str>()
+        let ai: u64 = 1u64
+        while ai < av6_n.len() {
+            if av6_n.at(ai) is .Some(el) {
+                if el.as_str() is .Some(s) { av6.push(move s) }
+            }
+            ai += 1u64
+        }
+        assert cmd_logo(av6) == 0u8
+        let _ = e2e_test_take(cap)
+        let rerun6: Vec<u8> = fs_read_bytes(out_bg6) ?? Vec.new<u8>()
+        assert orig6.len() > 0u64 && std.bytes.eq(orig6.view_of(), rerun6.view_of())
+
         fs_remove_tree_quiet(td)
     }
 }
