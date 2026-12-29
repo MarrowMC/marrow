@@ -4102,7 +4102,25 @@ priv fn sim_remove_sign_locked(mut st: SimState, dim: i32, x: i32, y: i32, z: i3
     false
 }
 
-priv fn set_block_locked(mut st: SimState, dim: i32, x: i32, y: i32, z: i32, state_id: u32) {
+priv fn sim_notify_section_blocks_changed_locked(mut st: SimState, dim: i32, cx: i32, cz: i32, sec_y: i32) {
+    if sim_is_chunk_loaded_locked(st, dim, cx, cz) {
+        let ck: u64 = pack_chunk_pos(cx, cz)
+        let g: u32 = sim_chunk_gen_bump(mut st, dim, ck)
+        let sy: i16 = if sec_y < -32768i32 { -32768i16 } else if sec_y > 32767i32 { 32767i16 } else { sec_y.to_i16() }
+        let _cseq: u64 = sim_push_chunk_event_locked(mut st, dim, cx, cz, CHUNK_EVENT_BLOCKS, sy, 1u64, g)
+    }
+}
+
+priv fn set_block_locked_ex(
+    mut st: SimState,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    state_id: u32,
+    record_change: bool,
+    emit_chunk_event: bool,
+) -> bool {
     let idx: u64 = ensure_dim_idx(mut st, dim)
     let key: u64 = pack_block_pos(x, y, z)
     let prev: u32 = st.dims[idx].blocks.lookup(key) ?? 0u32
@@ -4121,17 +4139,19 @@ priv fn set_block_locked(mut st: SimState, dim: i32, x: i32, y: i32, z: i32, sta
             let _ = sim_block_lid_set_locked(mut st, dim, x, y, z, false)
             sim_block_pick_item_clear_pos_locked(mut st.block_policy, dim, x, y, z)
         }
-        let _seq: u64 = sim_push_block_change_locked(mut st, dim, x, y, z, state_id)
-        let cx: i32 = x >> 4i32
-        let cz: i32 = z >> 4i32
-        let ck: u64 = pack_chunk_pos(cx, cz)
-        if sim_is_chunk_loaded_locked(st, dim, cx, cz) {
-            let g: u32 = sim_chunk_gen_bump(mut st, dim, ck)
-            let sy_i32: i32 = y >> 4i32
-            let sy: i16 = if sy_i32 < -32768i32 { -32768i16 } else if sy_i32 > 32767i32 { 32767i16 } else { sy_i32.to_i16() }
-            let _cseq: u64 = sim_push_chunk_event_locked(mut st, dim, cx, cz, CHUNK_EVENT_BLOCKS, sy, 1u64, g)
+        if record_change {
+            let _seq: u64 = sim_push_block_change_locked(mut st, dim, x, y, z, state_id)
         }
+        if emit_chunk_event {
+            sim_notify_section_blocks_changed_locked(mut st, dim, x >> 4i32, z >> 4i32, y >> 4i32)
+        }
+        return true
     }
+    false
+}
+
+priv fn set_block_locked(mut st: SimState, dim: i32, x: i32, y: i32, z: i32, state_id: u32) {
+    let _changed: bool = set_block_locked_ex(mut st, dim, x, y, z, state_id, true, true)
 }
 
 /// Returns the inclusive `(min_y, max_y)` Y bounds configured for `dim` via `sim_set_world_info`

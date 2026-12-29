@@ -1587,6 +1587,76 @@ test "issue_2337_sim_noise_biomes_staging_commit_and_discard" {
         }
     }
 }
+test "issue_2384_sim_section_writes_do_not_emit_block_changes" {
+    for mode in 0u32..3u32 {
+        let s = sim_new()
+        defer sim_close(move s)
+        sim_set_chunk_loaded(s, 0i32, -1i32, 0i32, true)
+        sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+        let item_h: u64 = std.hash.xxh64("minecraft:stone", 0u64)
+        provide { SimHost(s) } {
+            WorldWrite.set_block(0i32, -1i32, 96i32, 0i32, 3u32)
+            WorldWrite.set_block(0i32, 0i32, 64i32, 0i32, mod_block_state(0u32))
+            assert WorldWrite.block_set_pick_item(0i32, 0i32, 64i32, 0i32, item_h, 0u32)
+            assert WorldWrite.block_lid_set(0i32, 0i32, 64i32, 0i32, true)
+            let prev: BlockChangeStatus = WorldRead.block_change_status()
+            assert prev.latest_seq == 2u64
+            let evs: [ChunkEvent; 16] = [chunk_event_empty(); 16]
+            let ev_n: u32 = WorldRead.chunk_events(0u64, mut evs)
+            let ev_cursor: u64 = if ev_n > 0u32 { evs[(ev_n - 1u32).to_u64()].seq } else { 0u64 }
+
+            sim_set_gen_stage(s, 0i32, 0i32, 0i32, CHUNK_STAGE_NOISE, -4i32, 19i32, 0i32)
+            if mode == 0u32 {
+                // Compact uniform write.
+                let empty: [u16; 0] = []
+                assert WorldWrite.write_chunk_sections(0i32, 0i32, 0i32, 4i32, 0u32, [7u32], empty)
+                assert WorldRead.get_block(0i32, 0i32, 64i32, 0i32) == 7u32
+                assert WorldRead.get_block(0i32, 15i32, 79i32, 15i32) == 7u32
+            } else if mode == 1u32 {
+                // SimTerrainWorker uniform batch write, then clear to air (clears overrides).
+                let batch: ChunkSectionBatch = ChunkSectionBatch.new()
+                assert ChunkSectionBatch.push_uniform(mut batch, 4i32, 7u32, 0u32)
+                provide { SimTerrainWorker } {
+                    assert TerrainWorker.submit_chunk_section_batch(0i32, 0i32, 0i32, 0u32, mut batch)
+                }
+                assert WorldRead.get_block(0i32, 15i32, 79i32, 15i32) == 7u32
+                let clr: ChunkSectionBatch = ChunkSectionBatch.new()
+                assert ChunkSectionBatch.push_uniform(mut clr, 4i32, 0u32, 0u32)
+                provide { SimTerrainWorker } {
+                    assert TerrainWorker.submit_chunk_section_batch(0i32, 0i32, 0i32, 0u32, mut clr)
+                }
+                assert WorldRead.get_block(0i32, 0i32, 64i32, 0i32) == 0u32
+                assert sim_block_pick_item(s, 0i32, 0i32, 64i32, 0i32) is .None
+                assert !sim_block_lid_is_open(s, 0i32, 0i32, 64i32, 0i32)
+            } else {
+                // Paletted write with CHUNK_SECTION_UNCHANGED and air clear at (0, 64, 0).
+                let idxs: [u16; 4096] = [CHUNK_SECTION_UNCHANGED; 4096]
+                idxs[0u64] = 0u16
+                idxs[4095u64] = 1u16
+                assert WorldWrite.write_chunk_sections(0i32, 0i32, 0i32, 4i32, 0u32, [0u32, 9u32], idxs)
+                assert WorldRead.get_block(0i32, 0i32, 64i32, 0i32) == 0u32
+                assert WorldRead.get_block(0i32, 1i32, 64i32, 0i32) == 0u32
+                assert WorldRead.get_block(0i32, 15i32, 79i32, 15i32) == 9u32
+                assert sim_block_pick_item(s, 0i32, 0i32, 64i32, 0i32) is .None
+                assert !sim_block_lid_is_open(s, 0i32, 0i32, 64i32, 0i32)
+            }
+            sim_clear_gen_stage(s)
+
+            // Prior gameplay block-change records remain intact with zero new records.
+            let now: BlockChangeStatus = WorldRead.block_change_status()
+            assert now.latest_seq == prev.latest_seq
+            let changes: [BlockChange; 4] = [block_change_empty(); 4]
+            assert WorldRead.block_changes(0u64, mut changes) == 2u32
+            assert changes[0u64].seq == 1u64 && changes[0u64].x == -1i32 && changes[0u64].y == 96i32 && changes[0u64].z == 0i32
+
+            // Loaded chunk still receives coalesced CHUNK_EVENT_BLOCKS (not 4,096 events).
+            let after_n: u32 = WorldRead.chunk_events(ev_cursor, mut evs)
+            assert after_n >= 1u32 && after_n <= 2u32
+            assert (evs[0u64].kind_mask & CHUNK_EVENT_BLOCKS) != 0u16
+        }
+    }
+}
+
 test "issue_2338_sim_set_world_spawn_bounds_and_unmapped_dim" {
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
     defer sim_close(move s)

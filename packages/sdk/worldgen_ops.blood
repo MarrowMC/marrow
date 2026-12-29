@@ -1540,6 +1540,7 @@ priv fn sim_fill_uniform_section_locked(mut st: SimState, dim: i32, cx: i32, sec
     if state_id == 0u32 && st.dims[didx].blocks.len() == 0u64 {
         return
     }
+    let any_changed: bool = false
     let i: u64 = 0u64
     while i < CHUNK_SECTION_VOL {
         let lx: i32 = (i & 15u64).to_i32()
@@ -1551,12 +1552,17 @@ priv fn sim_fill_uniform_section_locked(mut st: SimState, dim: i32, cx: i32, sec
         if state_id == 0u32 {
             let key: u64 = pack_block_pos(wx, wy, wz)
             if (st.dims[didx].blocks.lookup(key) ?? 0u32) != 0u32 {
-                set_block_locked(mut st, dim, wx, wy, wz, 0u32)
+                if set_block_locked_ex(mut st, dim, wx, wy, wz, 0u32, false, false) {
+                    any_changed = true
+                }
             }
-        } else {
-            set_block_locked(mut st, dim, wx, wy, wz, state_id)
+        } else if set_block_locked_ex(mut st, dim, wx, wy, wz, state_id, false, false) {
+            any_changed = true
         }
         i += 1u64
+    }
+    if any_changed {
+        sim_notify_section_blocks_changed_locked(mut st, dim, cx, cz, sec_y)
     }
 }
 
@@ -1612,6 +1618,7 @@ pub fn sim_write_chunk_sections_locked(
         let bx: i32 = cx * 16i32
         let by: i32 = sec_y * 16i32
         let bz: i32 = cz * 16i32
+        let any_changed: bool = false
         let i: u64 = 0u64
         while i < CHUNK_SECTION_VOL {
             let idx: u16 = indices[i]
@@ -1619,9 +1626,14 @@ pub fn sim_write_chunk_sections_locked(
                 let lx: i32 = (i & 15u64).to_i32()
                 let lz: i32 = ((i >> 4u64) & 15u64).to_i32()
                 let ly: i32 = (i >> 8u64).to_i32()
-                set_block_locked(mut st, dim, bx + lx, by + ly, bz + lz, palette[idx.to_u64()])
+                if set_block_locked_ex(mut st, dim, bx + lx, by + ly, bz + lz, palette[idx.to_u64()], false, false) {
+                    any_changed = true
+                }
             }
             i += 1u64
+        }
+        if any_changed {
+            sim_notify_section_blocks_changed_locked(mut st, dim, cx, cz, sec_y)
         }
     }
     st.worldgen.sections_written += 1u64
@@ -1675,6 +1687,7 @@ pub fn sim_write_chunk_sections_batch_locked(
             sim_fill_uniform_section_locked(mut st, dim, cx, rec.sec_y, cz, sid)
         } else {
             let by: i32 = rec.sec_y * 16i32
+            let any_changed: bool = false
             let i: u64 = 0u64
             while i < CHUNK_SECTION_VOL {
                 let idx: u16 = wire.get_u16_le(payload, rec.indices_off + i * 2u64)
@@ -1683,9 +1696,14 @@ pub fn sim_write_chunk_sections_batch_locked(
                     let lx: i32 = (i & 15u64).to_i32()
                     let lz: i32 = ((i >> 4u64) & 15u64).to_i32()
                     let ly: i32 = (i >> 8u64).to_i32()
-                    set_block_locked(mut st, dim, bx + lx, by + ly, bz + lz, sid)
+                    if set_block_locked_ex(mut st, dim, bx + lx, by + ly, bz + lz, sid, false, false) {
+                        any_changed = true
+                    }
                 }
                 i += 1u64
+            }
+            if any_changed {
+                sim_notify_section_blocks_changed_locked(mut st, dim, cx, cz, rec.sec_y)
             }
         }
         st.worldgen.sections_written += 1u64
