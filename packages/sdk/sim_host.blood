@@ -2419,6 +2419,7 @@ pub struct SimState {
     priv loaded_chunks_cache_ticket_len: u64
     priv loaded_chunks_cache_now: u64
     priv loaded_chunks_cache_keys: Vec<u64>
+    priv set_blocks_remaining: Option<u32>
     /// Simulated bounded unloading chunk-column grace list for `CHUNK_SNAPSHOT_ALLOW_UNLOADING`.
     pub evicting_chunks: Vec<SimEvictingChunk>
     /// Simulated standing, wall, and hanging signs read by `WorldRead.sign_text`.
@@ -3272,6 +3273,7 @@ pub fn SimState.new() -> SimState {
         loaded_chunks_cache_ticket_len: 0u64
         loaded_chunks_cache_now: 0u64
         loaded_chunks_cache_keys: Vec.new<u64>()
+        set_blocks_remaining: .None
         evicting_chunks: Vec.new<SimEvictingChunk>()
         signs: Vec.new<SimSignEntry>()
         entity_extras: Map.new<u64, SimEntityExtras>()

@@ -937,6 +937,68 @@ test "issue_2415_sim_loaded_chunks_cached_pages_zero_alloc_and_invalidation" {
     }
 }
 
+test "issue_2428_sim_set_blocks_remaining_prefix_and_retry" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    assert sim_blocks_remaining(s) is .None
+
+    let coords: [i32; 15] = [
+        0i32, 64i32, 0i32,
+        1i32, 64i32, 0i32,
+        0i32, 64i32, 0i32, // duplicate coordinate (same state 10 -> still consumes budget)
+        2i32, 64i32, 0i32,
+        0i32, 64i32, 0i32, // duplicate coordinate overwriting to 30
+    ]
+    let states: [u32; 5] = [10u32, 20u32, 10u32, 25u32, 30u32]
+
+    sim_set_blocks_remaining(s, .Some(3u32))
+    assert sim_blocks_remaining(s) == .Some(3u32)
+
+    provide { SimHost(s) } {
+        // Malformed, empty, and capability-denied calls do not consume budget.
+        assert WorldWrite.set_blocks(0i32, [0i32, 64i32], [1u32]) == 0u32
+        let ec: [i32; 0] = []
+        let es: [u32; 0] = []
+        assert WorldWrite.set_blocks(0i32, ec, es) == 0u32
+        assert sim_blocks_remaining(s) == .Some(3u32)
+
+        let saved_caps: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+            let old: u64 = st.host_caps_mask
+            st.host_caps_mask = old & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+            old
+        })
+        assert WorldWrite.set_blocks(0i32, coords, states) == 0u32
+        assert sim_blocks_remaining(s) == .Some(3u32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.host_caps_mask = saved_caps })
+
+        // First call accepts prefix of 3 (including the no-op duplicate at index 2).
+        assert WorldWrite.set_blocks(0i32, coords, states) == 3u32
+        assert sim_blocks_remaining(s) == .Some(0u32)
+        assert WorldRead.get_block(0i32, 0i32, 64i32, 0i32) == 10u32
+        assert WorldRead.get_block(0i32, 1i32, 64i32, 0i32) == 20u32
+        assert WorldRead.get_block(0i32, 2i32, 64i32, 0i32) == 0u32
+        assert WorldRead.block_change_status().latest_seq == 2u64
+
+        // Exhausted budget returns 0 and leaves world unchanged.
+        assert WorldWrite.set_blocks(0i32, coords[9u64..15u64], states[3u64..5u64]) == 0u32
+        assert WorldRead.get_block(0i32, 2i32, 64i32, 0i32) == 0u32
+
+        // Replenish with 1, then clear to .None (unlimited) to finish the tail.
+        sim_set_blocks_remaining(s, .Some(1u32))
+        assert WorldWrite.set_blocks(0i32, coords[9u64..15u64], states[3u64..5u64]) == 1u32
+        assert sim_blocks_remaining(s) == .Some(0u32)
+        assert WorldRead.get_block(0i32, 2i32, 64i32, 0i32) == 25u32
+        assert WorldRead.get_block(0i32, 0i32, 64i32, 0i32) == 10u32
+
+        sim_set_blocks_remaining(s, .None)
+        assert sim_blocks_remaining(s) is .None
+        assert WorldWrite.set_blocks(0i32, coords[12u64..15u64], states[4u64..5u64]) == 1u32
+        assert WorldRead.get_block(0i32, 0i32, 64i32, 0i32) == 30u32
+        assert WorldRead.block_change_status().latest_seq == 4u64
+    }
+}
+
 test "issue_2099_sim_reserve_event_journals_zero_alloc_block_writes" {
     let s = sim_new()
 

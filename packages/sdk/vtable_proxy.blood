@@ -9255,13 +9255,21 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
                 return 0u32
             }
+            let take: u64 = match st.set_blocks_remaining {
+                .None => limit,
+                .Some(rem) => {
+                    let n: u64 = std.num.min<u64>(limit, rem.to_u64())
+                    st.set_blocks_remaining = .Some(rem - n.to_u32())
+                    n
+                },
+            }
             let i: u64 = 0u64
-            while i < limit {
+            while i < take {
                 let base: u64 = i * 3u64
                 set_block_locked(mut st, dim, coords[base], coords[base + 1u64], coords[base + 2u64], states[i])
                 i += 1u64
             }
-            limit.to_u32()
+            take.to_u32()
         })
     }
     fn fill_box(dim: i32, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, state_id: u32) {
@@ -17238,6 +17246,27 @@ pub fn sim_reserve_event_journals(
         if bc_want > st.block_changes.entries.cap() {
             st.block_changes.entries.reserve(bc_want - bc_len)
         }
+    })
+}
+
+/// Sets or clears the remaining `WorldWrite.set_blocks` entry budget on `SimHost`.
+///
+/// Pass `.None` for unlimited acceptance (the default). Pass `.Some(n)` so valid `set_blocks`
+/// calls consume from `n` across calls (including accepted duplicate entries that do not change
+/// the stored state), apply only the accepted prefix, and return `0` once exhausted. Malformed,
+/// empty, and capability-denied calls do not consume the budget.
+@budget(max_heap_allocs: 0)
+pub fn sim_set_blocks_remaining(s: std.sync.Shared<std.sync.Mutex<SimState>>, budget: Option<u32>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.set_blocks_remaining = budget
+    })
+}
+
+/// Returns the current remaining `WorldWrite.set_blocks` entry budget on `SimHost`, or `.None` when unlimited.
+@budget(max_heap_allocs: 0)
+pub fn sim_blocks_remaining(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Option<u32> {
+    std.sync.Shared.with_mutex<SimState, Option<u32>>(s, |mut st: SimState| -> Option<u32> {
+        st.set_blocks_remaining
     })
 }
 
