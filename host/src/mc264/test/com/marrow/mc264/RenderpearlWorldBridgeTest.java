@@ -239,6 +239,13 @@ public final class RenderpearlWorldBridgeTest {
             bridge.setCameraOffset(new RenderpearlWorldBridge.CameraOffset(
                 true, false, 5f, -2f, 1f, 1.1f, 0.2f, 0f, 0f));
 
+            check(!bridge.isSharedArenaAllocated(), "i3517: shared arena lazy before first use");
+            long[] reg1 = bridge.ensureSharedArenaRegion();
+            check(bridge.isSharedArenaAllocated() && reg1[0] != 0L
+                && reg1[1] == 64L + 3L * RenderpearlWorldBridge.ARENA_SLAB_BYTES,
+                "i3517: ensureSharedArenaRegion allocates 12 MiB + 64 B");
+            long[] reg2 = bridge.ensureSharedArenaRegion();
+            check(reg1[0] == reg2[0] && reg1[1] == reg2[1], "i3517: ensureSharedArenaRegion idempotent");
             String cfg = bridge.ensureSharedArenaConfig();
             int colon = cfg.indexOf(':');
             long addr = Long.parseUnsignedLong(cfg.substring(0, colon));

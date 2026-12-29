@@ -593,7 +593,7 @@ pub fn rt_svc_dispatch_gpu_stream(
         let th: u32 = rhi.MRHI_NS_TEXTURE | (tex_id & marrow.GPU_STREAM_MAX_HANDLE)
         // Zero-alloc fast path: push directly to the shared MRHI arena when the texture is already
         // ready on the host and has no earlier queued upload/write (preserving strict FIFO order).
-        let direct_ok: bool = if b_sl[0u64].mrhi_arena_addr != 0u64
+        let direct_ok: bool = if rt_ensure_mrhi_arena_locked(mut b_sl[0u64])
             && b_sl[0u64].mrhi_ready_textures.contains(th)
             && !rt_gpu_stream_has_pending_tex_upload(b_sl[0u64], tex_id)
             && !rt_gpu_stream_has_pending_tex_write(b_sl[0u64].gpu_stream, tex_id)
@@ -643,7 +643,7 @@ pub fn rt_svc_dispatch_gpu_stream(
             return svc_reply_bool(out_ptr, out_cap, false)
         }
         let uh: u32 = rt_mrhi_ubo_handle(ubo_id)
-        let direct_ok: bool = if b_sl[0u64].mrhi_arena_addr != 0u64
+        let direct_ok: bool = if rt_ensure_mrhi_arena_locked(mut b_sl[0u64])
             && b_sl[0u64].gpu_stream.ready_ubos.contains(uh)
             && !rt_gpu_stream_has_pending_ubo_op(b_sl[0u64].gpu_stream, ubo_id)
             && !mrhi_has_pending_upload(b_sl[0u64], uh)
@@ -803,7 +803,7 @@ pub fn rt_svc_dispatch_gpu_stream(
             return svc_reply_bool(out_ptr, out_cap, false)
         }
         let th: u32 = rhi.MRHI_NS_TEXTURE | (tex_id & marrow.GPU_STREAM_MAX_HANDLE)
-        let direct_ok: bool = if b_sl[0u64].mrhi_arena_addr != 0u64
+        let direct_ok: bool = if rt_ensure_mrhi_arena_locked(mut b_sl[0u64])
             && b_sl[0u64].mrhi_ready_textures.contains(th)
             && !rt_gpu_stream_has_pending_tex_upload(b_sl[0u64], tex_id)
             && !rt_gpu_stream_has_pending_tex_write(b_sl[0u64].gpu_stream, tex_id)

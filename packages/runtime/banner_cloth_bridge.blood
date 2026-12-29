@@ -192,7 +192,7 @@ pub fn rt_banner_cloth_set_one(mut b: HostBridge, mod_slot: u32, cloth: marrow.B
 }
 
 priv fn bc_push_packet(mut b: HostBridge, pkt: [u8]) -> bool needs { sys.SysC } {
-    if b.mrhi_arena_addr != 0u64 && pkt.len() > MRHI_RES_BANNER_CLOTH_HDR_BYTES {
+    if pkt.len() > MRHI_RES_BANNER_CLOTH_HDR_BYTES && rt_ensure_mrhi_arena_locked(mut b) {
         let empty: [u8; 0] = []
         if mrhi_try_push_arena_parts(mut b, wire.CMD_MRHI_RESOURCE, 0u16, empty, pkt, 0u64, 0u64) {
             return true

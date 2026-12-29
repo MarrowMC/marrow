@@ -1891,6 +1891,29 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         out.writeBytes(crcB);
     }
 
+    /** Returns {@code true} once the 3-frame shared {@code MRHI} staging arena has been allocated. */
+    public boolean isSharedArenaAllocated() {
+        return this.sharedArena != null;
+    }
+
+    /**
+     * Allocates (once) and returns {@code [address, byteSize]} for the 3-frame shared {@code MRHI}
+     * arena, initializing the three drain counters to {@code 0} only on initial allocation so
+     * repeated calls never clobber in-flight drain watermarks.
+     */
+    public synchronized long[] ensureSharedArenaRegion() {
+        MemorySegment seg = this.sharedArena;
+        if (seg == null) {
+            seg = Arena.global().allocate((long) ARENA_HEADER_BYTES + (long) RING_FRAMES * (long) ARENA_SLAB_BYTES, 64L);
+            for (int i = 0; i < RING_FRAMES; i++) {
+                arenaDrained.set(i, 0L);
+                ARENA_LONG_VH.setRelease(seg, (long) i * 8L, 0L);
+            }
+            this.sharedArena = seg;
+        }
+        return new long[] { seg.address(), seg.byteSize() };
+    }
+
     /** Allocates (once) and returns the {@code "addr:len"} config string for the 3-frame shared {@code MRHI} arena. */
     public synchronized String ensureSharedArenaConfig() {
         MemorySegment seg = this.sharedArena;

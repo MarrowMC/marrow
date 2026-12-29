@@ -3381,6 +3381,36 @@ public final class HostCoreRuntimeTest {
             check(rt.init(0L), "i476: dedicated init");
             check(!rt.hasActiveExtHooks(), "i476: no ext hooks initially");
             check(!rt.beginEntityEventHit(), "i476: beginEntityEventHit false when unsubscribed");
+            // #3517: SIDEBAND_KIND_MRHI_ARENA invokes provider lazily on client and rejects on dedicated server.
+            {
+                HostCoreRuntime mcli = new HostCoreRuntime(
+                    new FfmNativeBackend(), tmp.resolve("i3517-cli"), HostAbi.MC_26_4_1, true, false, false);
+                HostCoreRuntime msrv = new HostCoreRuntime(
+                    new FfmNativeBackend(), tmp.resolve("i3517-srv"), HostAbi.MC_26_4_1, true, false, true);
+                try {
+                    byte[] req = new byte[4];
+                    byte[] out = new byte[32];
+                    PlayerOpsCodec.putLe32(req, 0, HostQueryCodec.SIDEBAND_KIND_MRHI_ARENA);
+                    checkEq(HostQueryCodec.ERR_NOT_FOUND, mcli.handleEnsureSidebandRingQuery(req, out), "i3517: no provider");
+                    int[] calls = new int[1];
+                    long wantLen = 64L + 3L * 4L * 1024L * 1024L;
+                    mcli.setMrhiArenaProvider(() -> { calls[0]++; return new long[] { 0x1000_0000L, wantLen }; });
+                    msrv.setMrhiArenaProvider(() -> { calls[0]++; return new long[] { 0x1000_0000L, wantLen }; });
+                    checkEq(0, calls[0], "i3517: not called on registration");
+                    checkEq(HostQueryCodec.ERR_NOT_FOUND, msrv.handleEnsureSidebandRingQuery(req, out), "i3517: dedi rejected");
+                    checkEq(0, calls[0], "i3517: dedi did not invoke provider");
+                    checkEq(32L, mcli.handleEnsureSidebandRingQuery(req, out), "i3517: client ensure ok");
+                    checkEq(1, calls[0], "i3517: provider invoked once");
+                    var bb = java.nio.ByteBuffer.wrap(out).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                    checkEq(0x1000_0000L, bb.getLong(0), "i3517: addr");
+                    checkEq(wantLen, bb.getLong(8), "i3517: len 12,582,976");
+                    checkEq(0L, bb.getLong(16), "i3517: addr1 0");
+                    checkEq(0L, bb.getLong(24), "i3517: len1 0");
+                } finally {
+                    mcli.shutdown();
+                    msrv.shutdown();
+                }
+            }
             // #3328: lodCmd ring stays unallocated when only gpuMetaRing is used, allocates on demand on
             // client, and is rejected on dedicated server.
             {

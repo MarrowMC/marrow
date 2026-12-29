@@ -59,7 +59,7 @@ priv fn wr_sync_frame(mut b: HostBridge) {
 
 priv fn wr_push_resource_parts(mut b: HostBridge, hdr: [u8], body: [u8], label: str) -> bool needs { sys.SysC } {
     let total: u64 = hdr.len() + body.len()
-    if b.mrhi_arena_addr != 0u64 {
+    if rt_ensure_mrhi_arena_locked(mut b) {
         if mrhi_try_push_arena_parts(mut b, wire.CMD_MRHI_RESOURCE, 0u16, hdr, body, 0u64, 0u64) {
             return true
         }
@@ -104,7 +104,7 @@ pub fn rt_emit_world_items(mut b: HostBridge, raw: [u8], count: u64) -> u32 need
         return 0u32
     }
     let cap_n: u64 = if max_in < rem_total.to_u64() { max_in } else { rem_total.to_u64() }
-    let use_arena: bool = b.mrhi_arena_addr != 0u64
+    let use_arena: bool = rt_ensure_mrhi_arena_locked(mut b)
     let chunk_max: u64 = if use_arena || cap_n < WR_INLINE_MAX_ITEMS { cap_n } else { WR_INLINE_MAX_ITEMS }
     let accepted_total: u32 = 0u32
     let hand_used: u32 = b.lod.wr_budget.hand_items

@@ -989,6 +989,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         this.chunkIngestQueue = ChunkIngestQueue.forMirrorBudget(this.runtime.chunkMirrorMaxSections());
         this.audio = new MarrowOpenAlAudio(this.runtime);
         this.worldBridge = this.runtime.isDedicatedServer() ? null : new RenderpearlWorldBridge();
+        if (this.worldBridge != null) {
+            this.runtime.setMrhiArenaProvider(this.worldBridge::ensureSharedArenaRegion);
+        }
         this.clientRecipes = this.runtime.isDedicatedServer() ? null : new Mc264ClientRecipes();
         this.playerTab = this.runtime.isDedicatedServer() ? null : new Mc264PlayerTab();
         this.styledText = this.runtime.isDedicatedServer() ? null : new Mc264ClientText(this, playerTab);
@@ -9425,7 +9428,6 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.runtime.init(0L);
             if (ad.runtime.isInitialized()) {
                 ad.worldBridge.setItemIconResolver(ad::resolveItemStackForUiIcon);
-                ad.runtime.setConfig(RenderpearlWorldBridge.CFG_MRHI_ARENA_REGION, ad.worldBridge.ensureSharedArenaConfig());
                 ad.runtime.setConfig("render.accel.host", "1");
                 ad.syncPerfAccelHooks();
             }

@@ -2699,6 +2699,12 @@ public final class HostCoreRuntime {
     private volatile HostQueryCodec.Handler hostQueryHandler;
     private volatile Runnable bulkNetActivatedHook;
     private volatile Runnable lossyNetActivatedHook;
+    private volatile java.util.function.Supplier<long[]> mrhiArenaProvider;
+
+    /** Registers the client-only lazy allocator for the 3-frame shared {@code MRHI} staging arena ({@code [addr, len]}). */
+    public void setMrhiArenaProvider(java.util.function.Supplier<long[]> provider) {
+        this.mrhiArenaProvider = provider;
+    }
 
     /** Registers a callback invoked right after {@code MBN1} rings are allocated on demand to flush queued RX state. */
     public void setBulkNetActivatedHook(Runnable hook) {
@@ -14424,6 +14430,21 @@ public final class HostCoreRuntime {
                 if (r0 == null) {
                     return HostQueryCodec.ERR_NOT_FOUND;
                 }
+            }
+            case HostQueryCodec.SIDEBAND_KIND_MRHI_ARENA -> {
+                if (dedicatedServer) {
+                    return HostQueryCodec.ERR_NOT_FOUND;
+                }
+                java.util.function.Supplier<long[]> prov = this.mrhiArenaProvider;
+                long[] pair = prov != null ? prov.get() : null;
+                if (pair == null || pair.length < 2 || pair[0] == 0L || pair[1] <= 0L) {
+                    return HostQueryCodec.ERR_NOT_FOUND;
+                }
+                ComponentInternBridge.putI64Le(out, 0, pair[0]);
+                ComponentInternBridge.putI64Le(out, 8, pair[1]);
+                ComponentInternBridge.putI64Le(out, 16, 0L);
+                ComponentInternBridge.putI64Le(out, 24, 0L);
+                return HostQueryCodec.ENSURE_SIDEBAND_REPLY_BYTES;
             }
             default -> {
                 return HostQueryCodec.ERR_NOT_FOUND;

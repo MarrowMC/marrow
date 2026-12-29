@@ -423,6 +423,8 @@ pub const SIDEBAND_KIND_BULK_NET: u32 = 2u32
 pub const SIDEBAND_KIND_LOSSY_NET: u32 = 3u32
 /// `HostQueryCodec.SIDEBAND_KIND_LOD_CMD = 4`.
 pub const SIDEBAND_KIND_LOD_CMD: u32 = 4u32
+/// `HostQueryCodec.SIDEBAND_KIND_MRHI_ARENA = 5`.
+pub const SIDEBAND_KIND_MRHI_ARENA: u32 = 5u32
 
 /// Synchronously asks the host to lazily allocate a sideband ring (or pair) on first use,
 /// returning `(addr0, len0, addr1, len1)` or all zeros when no host query handler is bound.
