@@ -127,7 +127,7 @@ Everything ships in one native binary. Pass `-h` or `--help` to view flags, `mar
 | marrow docs | Extracts `///` API docs (`--root`, repeatable `--symbol`, `--symbols-from`, `--pkg`, `--out`, `--json`, `--site-schema`), inspects hook contracts (`--hook <name>`, `--list-hooks`), or verifies snippets with `--verify`. |
 | marrow arena-init | Creates a deterministic arena world for `26.4.1` (`--preset superflat\|default\|deep_flat`, `--structures`, `--no-structures`, `--seed`, `--name`, `--day-time`, `--write-options`, `--overwrite`, `--json`; defaults to `superflat` and seed `0x6D6172726F77`). |
 | marrow launch-plan | Resolves the PrismLauncher or Marrow Launcher (`--prism-root` or `--marrow-games`, mutually exclusive), LWJGL, `options.txt`, and silent audio launch plan for a version. |
-| marrow capture-docs | Captures docs demo frames and clips and encodes them for the web (`--slug`, `--out`, `--list`). |
+| marrow capture-docs | Captures docs demo frames and clips and encodes them for the web (`--slug`, `--out`, `--list`, `--video-backend mvid\|screenshots`). |
 | marrow capture-site | Captures and encodes site media plan assets (`--all`, `--only`, `--list`, `--verify-plan`, `--dry-run`, `--agent-core`, `--record-audio`, `--out-dir`, `--plan`, `--self-test`, `--json`). |
 | marrow encode-web \<in> -o \<out> | Encodes PNG, MP4, or `.mvid` captures into WebP or VP9 WebM (`--audio`, `--frame`, `--json`). |
 | marrow gen-pack | Generates a deterministic 4-layer acyclic test pack (`--count`, `-o`, `--seed`, `--json`). |

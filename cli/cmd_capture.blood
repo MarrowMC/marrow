@@ -2031,6 +2031,356 @@ priv fn cap_poster_path(entry: CaptureEntry, out_dir: str, staged: bool) -> str 
     pjoin(dir, name)
 }
 
+/// Video capture backend used by `marrow capture-docs` for `CaptureKind.Video` entries.
+@derive(Copy, Eq)
+pub enum CaptureVideoBackend {
+    /// Native fixed-step `POST /record/start` and `POST /record/stop` (`.mvid` readback).
+    Mvid,
+    /// Opt-in sampled `POST /wait {"frames":1}` + `GET /screenshot` PNG sequence (not fixed-step).
+    Screenshots,
+}
+
+/// Returns the canonical CLI/JSON name for a `CaptureVideoBackend`.
+pub fn capture_video_backend_name(b: CaptureVideoBackend) -> str {
+    match b {
+        .Mvid => "mvid",
+        .Screenshots => "screenshots",
+    }
+}
+
+/// Parses a `CaptureVideoBackend` name (`"mvid"` or `"screenshots"`).
+pub fn parse_capture_video_backend(raw: str) -> Option<CaptureVideoBackend> {
+    if raw == "mvid" {
+        .Some(.Mvid)
+    } else if raw == "screenshots" {
+        .Some(.Screenshots)
+    } else {
+        .None
+    }
+}
+
+priv struct CapSampledVideoPlan {
+    priv fps: u32
+    priv crf: u32
+    priv shot_path: str
+    priv total_frames: u64
+    priv wait_frames: Vec<u64>
+}
+
+priv fn cap_parse_wait_frames(body_json: str, step_num: u64) -> Result<u64, str> {
+    let cur: std.json.Cursor = std.json.Cursor.new(body_json)
+    let fo: Option<u64> = match e2e_opt_u64_field(cur, "frames", "step ${step_num}") {
+        .Ok(v) => v,
+        .Err(msg) => return .Err(msg.clone()),
+    }
+    let .Some(n) = fo else {
+        return .Err("step ${step_num} (POST /wait): sampled screenshot backend requires 'frames' in body")
+    }
+    if n == 0u64 || n > RECORD_MAX_FRAMES {
+        return .Err("step ${step_num} (POST /wait): 'frames' must be in 1..=${RECORD_MAX_FRAMES}")
+    }
+    .Ok(n)
+}
+
+priv fn cap_plan_sampled_video(entry: CaptureEntry) -> Result<CapSampledVideoPlan, str> {
+    let fps: u32 = RECORD_DEFAULT_FPS
+    let crf: u32 = RECORD_DEFAULT_CRF
+    let stage: str = "final"
+    let saw_start: bool = false
+    let sampling: bool = false
+    let total_frames: u64 = 0u64
+    let wait_frames: Vec<u64> = Vec.with_capacity<u64>(entry.steps.len())
+
+    let si: u64 = 0u64
+    while si < entry.steps.len() {
+        let method: str = entry.steps[si].method
+        let path: str = entry.steps[si].path
+        let is_rec_start: bool = method == "POST" && cap_path_is_route(path, "/record/start")
+        let is_rec_stop: bool = method == "POST" && cap_path_is_route(path, "/record/stop")
+        let is_wait: bool = method == "POST" && path == "/wait"
+        if is_rec_start {
+            if sampling {
+                return .Err("step ${si + 1u64}: nested POST /record/start is not supported by screenshots backend")
+            }
+            let body: str = entry.steps[si].body_json
+            if body.len() > 0u64 {
+                let cur: std.json.Cursor = std.json.Cursor.new(body)
+                let ctx: str = "step ${si + 1u64}"
+                match rec_opt_u32_range(cur, "fps", RECORD_MIN_FPS, RECORD_MAX_FPS, ctx) {
+                    .Ok(.Some(v)) => { fps = v },
+                    .Ok(.None) => (),
+                    .Err(msg) => return .Err(msg.clone()),
+                }
+                match rec_opt_u32_range(cur, "crf", RECORD_MIN_CRF, RECORD_MAX_CRF, ctx) {
+                    .Ok(.Some(v)) => { crf = v },
+                    .Ok(.None) => (),
+                    .Err(msg) => return .Err(msg.clone()),
+                }
+                match e2e_opt_str_field(cur, "stage", ctx) {
+                    .Ok(.Some(st)) => {
+                        if st != "final" && st != "world" && st != "ui" {
+                            return .Err("${ctx}.stage: must be final, world, or ui")
+                        }
+                        stage = st.clone()
+                    },
+                    .Ok(.None) => (),
+                    .Err(msg) => return .Err(msg.clone()),
+                }
+            }
+            saw_start = true
+            sampling = true
+            wait_frames.push(0u64)
+        } else if is_rec_stop {
+            sampling = false
+            wait_frames.push(0u64)
+        } else if sampling && is_wait {
+            let n: u64 = match cap_parse_wait_frames(entry.steps[si].body_json, si + 1u64) {
+                .Ok(v) => v,
+                .Err(msg) => return .Err(msg.clone()),
+            }
+            if total_frames + n > RECORD_MAX_FRAMES {
+                return .Err("entry '${entry.slug}/${entry.id}': sampled frames exceed limit of ${RECORD_MAX_FRAMES}")
+            }
+            total_frames += n
+            wait_frames.push(n)
+        } else {
+            wait_frames.push(0u64)
+        }
+        si += 1u64
+    }
+    if !saw_start {
+        return .Err("entry '${entry.slug}/${entry.id}': missing POST /record/start step")
+    }
+    if total_frames == 0u64 {
+        return .Err("entry '${entry.slug}/${entry.id}': screenshot-sequence plan captures 0 frames")
+    }
+    .Ok(CapSampledVideoPlan {
+        fps: fps,
+        crf: crf,
+        shot_path: "/screenshot?stage=${stage}",
+        total_frames: total_frames,
+        wait_frames: move wait_frames,
+    })
+}
+
+priv fn cap_preflight_mvid_support_with() -> Result<(), str> needs { CapControlHttp } {
+    let resp: HttpResp = match CapControlHttp.send("GET", "/state", "", CAPTURE_TEXT_MAX_RESP, CAPTURE_DEFAULT_TIMEOUT_MS) {
+        .Ok { value } => move value,
+        .Err { .. } => return .Ok(()),
+    }
+    if resp.status < 200u32 || resp.status >= 300u32 {
+        return .Ok(())
+    }
+    let body: str = slice_to_str_lossy(resp.body.view_of())
+    let cur: std.json.Cursor = std.json.Cursor.new(body)
+    let mc_ver: str = try { cur.str_or("mc_version", "")? } catch { std.json.Bad { .. } => "" }
+    if mc_ver == "26.4.1" {
+        return .Err("native fixed-step /record/start (mvid) is unavailable on Minecraft 26.4.1; pass --video-backend screenshots to opt into sampled screenshot-sequence capture")
+    }
+    .Ok(())
+}
+
+priv fn cap_execute_video_screenshots_with(
+    entry: CaptureEntry,
+    out_dir: str,
+    encode_web: bool,
+    keep_raw: bool,
+    ffmpeg_bin: str,
+    audio_path: str,
+) -> Result<CaptureManifestItem, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, CapControlHttp } {
+    // Validate the sampled schedule before running any setup actions.
+    let splan: CapSampledVideoPlan = match cap_plan_sampled_video(entry) {
+        .Ok(p) => move p,
+        .Err(msg) => return .Err(move msg),
+    }
+    if encode_web && audio_path.len() > 0u64 && !fs_exists(audio_path) {
+        return .Err("audio file not found: ${audio_path}")
+    }
+    let base_dir: str = if out_dir.len() == 0u64 { DEFAULT_CAPTURE_OUT_DIR } else { out_dir }
+    let web_out: str = capture_target_path(entry, out_dir)
+    let frames_parent: str = if encode_web { pjoin(base_dir, ".raw") } else { base_dir.clone() }
+    let frames_dir: str = pjoin(frames_parent, "${entry.slug}-${entry.id}-frames")
+    fs_remove_tree_quiet(frames_dir)
+    if !fs_mkdir_all(frames_dir) {
+        return .Err("failed to create screenshot frames directory '${frames_dir}'")
+    }
+    let retain_frames: bool = !encode_web || keep_raw
+    let cleanup_dir: str = frames_dir.clone()
+    let cleanup_raw_parent: str = if encode_web { frames_parent.clone() } else { "" }
+    defer {
+        if !retain_frames {
+            fs_remove_tree_quiet(cleanup_dir)
+            if cleanup_raw_parent.len() > 0u64 {
+                cap_remove_empty_dir_quiet(cleanup_raw_parent)
+            }
+        }
+    }
+
+    let rec_st: RecordRunState = rec_new_run_state(entry.seed)
+    let total_png_bytes: u64 = 0u64
+    let poster_raw: str = ""
+    let sampling: bool = false
+
+    let si: u64 = 0u64
+    while si < entry.steps.len() {
+        let method: str = entry.steps[si].method.clone()
+        let path: str = entry.steps[si].path.clone()
+        let save_role: str = entry.steps[si].save.clone()
+        let is_shot: bool = method == "GET" && path.starts_with("/screenshot")
+        let is_wait: bool = method == "POST" && path == "/wait"
+        let is_rec_start: bool = method == "POST" && cap_path_is_route(path, "/record/start")
+        let is_rec_stop: bool = method == "POST" && cap_path_is_route(path, "/record/stop")
+        let timeout_ms: u32 = if entry.steps[si].timeout_ms > 0u32 {
+            entry.steps[si].timeout_ms
+        } else if is_wait {
+            CAPTURE_WAIT_TIMEOUT_MS
+        } else {
+            CAPTURE_DEFAULT_TIMEOUT_MS
+        }
+
+        if is_rec_start {
+            sampling = true
+            si += 1u64
+            continue
+        }
+        if is_rec_stop {
+            sampling = false
+            si += 1u64
+            continue
+        }
+        if sampling && is_wait {
+            let count: u64 = splan.wait_frames[si]
+            let f: u64 = 0u64
+            while f < count {
+                let wresp: HttpResp = match CapControlHttp.send("POST", "/wait", "{\"frames\":1}", CAPTURE_TEXT_MAX_RESP, timeout_ms) {
+                    .Ok { value } => move value,
+                    .Err { error } => return .Err("step ${si + 1u64} (POST /wait frame ${f + 1u64}/${count}) failed: ${error}"),
+                }
+                if wresp.status < 200u32 || wresp.status >= 300u32 {
+                    let msg: str = slice_to_str_lossy(wresp.body.view_of())
+                    return .Err("step ${si + 1u64} (POST /wait frame ${f + 1u64}/${count}) HTTP ${wresp.status}: ${msg}")
+                }
+                let sresp: HttpResp = match CapControlHttp.send("GET", splan.shot_path, "", CAPTURE_SHOT_MAX_RESP, timeout_ms) {
+                    .Ok { value } => move value,
+                    .Err { error } => return .Err("step ${si + 1u64} (GET ${splan.shot_path} frame ${f + 1u64}/${count}) failed: ${error}"),
+                }
+                if sresp.status < 200u32 || sresp.status >= 300u32 {
+                    let msg: str = slice_to_str_lossy(sresp.body.view_of())
+                    return .Err("step ${si + 1u64} (GET ${splan.shot_path} frame ${f + 1u64}/${count}) HTTP ${sresp.status}: ${msg}")
+                }
+                match rec_store_validated_frame(frames_dir, sresp.body.view_of(), 0u64, mut rec_st) {
+                    .Ok(_) => { total_png_bytes += sresp.body.len() },
+                    .Err(msg) => return .Err("step ${si + 1u64} (frame ${f + 1u64}/${count}): ${msg}"),
+                }
+                f += 1u64
+            }
+            si += 1u64
+            continue
+        }
+
+        let max_resp: u64 = if is_shot { CAPTURE_SHOT_MAX_RESP } else { CAPTURE_TEXT_MAX_RESP }
+        let resp: HttpResp = match CapControlHttp.send(method, path, entry.steps[si].body_json, max_resp, timeout_ms) {
+            .Ok { value } => move value,
+            .Err { error } => return .Err("step ${si + 1u64} (${method} ${path}) failed: ${error}"),
+        }
+        if resp.status < 200u32 || resp.status >= 300u32 {
+            let msg: str = slice_to_str_lossy(resp.body.view_of())
+            return .Err("step ${si + 1u64} (${method} ${path}) HTTP ${resp.status}: ${msg}")
+        }
+        if is_shot && save_role == "poster" {
+            let pp: str = cap_poster_path(entry, out_dir, encode_web)
+            let ppar: str = pparent(pp)
+            if ppar.len() > 0u64 { let _ = fs_mkdir_all(ppar) }
+            if !fs_write_bytes(pp, resp.body.view_of()) {
+                return .Err("failed to write poster PNG '${pp}'")
+            }
+            poster_raw = move pp
+        }
+        si += 1u64
+    }
+
+    if rec_st.frames == 0u64 {
+        return .Err("screenshot-sequence capture produced 0 frames for '${entry.slug}/${entry.id}'")
+    }
+
+    if encode_web {
+        let pweb: str = pjoin(base_dir, "${entry.slug}-${entry.id}-poster.webp")
+        let psrc: str = if poster_raw.len() > 0u64 { poster_raw.clone() } else { pjoin(frames_dir, "frame_000001.png") }
+        match cap_run_ffmpeg_encode(ffmpeg_bin, psrc, pweb) {
+            .Ok { .. } => {
+                if poster_raw.len() > 0u64 && !keep_raw {
+                    fs_remove_quiet(poster_raw)
+                }
+            },
+            .Err { .. } => (),
+        }
+        let argv: Vec<str> = match build_ffmpeg_args(frames_dir, splan.fps, splan.crf, audio_path, web_out) {
+            .Ok(a) => move a,
+            .Err(msg) => return .Err(move msg),
+        }
+        match cap_exec_ffmpeg_argv(ffmpeg_bin, argv, web_out) {
+            .Ok { .. } => (),
+            .Err { error } => return .Err(move error),
+        }
+        let sz: u64 = fs_file_size(web_out)
+        let b3: str = cap_file_blake3_hex(web_out)
+        let kept_raw: str = if keep_raw { frames_dir.clone() } else { "" }
+        let now_rfc: str = std.time.format_rfc3339(std.sys.Clock.wall())
+        return .Ok(CaptureManifestItem {
+            slug: entry.slug.clone(),
+            id: entry.id.clone(),
+            kind: entry.kind,
+            seed: entry.seed,
+            requires_tier: entry.requires_tier,
+            out_rel: entry.out_rel.clone(),
+            file: move web_out,
+            raw_file: move kept_raw,
+            status: "captured",
+            encoded: true,
+            bytes: sz,
+            blake3: move b3,
+            captured_at: move now_rfc,
+        })
+    }
+
+    let now_rfc: str = std.time.format_rfc3339(std.sys.Clock.wall())
+    .Ok(CaptureManifestItem {
+        slug: entry.slug.clone(),
+        id: entry.id.clone(),
+        kind: entry.kind,
+        seed: entry.seed,
+        requires_tier: entry.requires_tier,
+        out_rel: entry.out_rel.clone(),
+        file: frames_dir.clone(),
+        raw_file: move frames_dir,
+        status: "raw_only",
+        encoded: false,
+        bytes: total_png_bytes,
+        blake3: "",
+        captured_at: move now_rfc,
+    })
+}
+
+priv fn cap_execute_entry_backend(
+    ci: ControlInfo,
+    game_dir: str,
+    entry: CaptureEntry,
+    out_dir: str,
+    encode_web: bool,
+    keep_raw: bool,
+    ffmpeg_bin: str,
+    audio_path: str,
+    video_backend: CaptureVideoBackend,
+) -> Result<CaptureManifestItem, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, sys.SysC } {
+    provide { CapSysControlHttp(ci.port, ci.token.clone()) } {
+        if entry.kind == CaptureKind.Video && video_backend == CaptureVideoBackend.Screenshots {
+            cap_execute_video_screenshots_with(entry, out_dir, encode_web, keep_raw, ffmpeg_bin, audio_path)
+        } else {
+            cap_execute_entry_with(game_dir, entry, out_dir, encode_web, keep_raw, ffmpeg_bin, audio_path)
+        }
+    }
+}
+
 priv fn cap_execute_entry(
     ci: ControlInfo,
     game_dir: str,
@@ -2292,6 +2642,7 @@ priv fn cap_print_capture_usage() needs { std.sys.Stdio } {
     out_line("  --slug <name>                filter to one docs guide slug")
     out_line("  --id <name>                  filter to one capture id")
     out_line("  --requires <tier>            filter by core_hud, content_bridge, or video_record")
+    out_line("  --video-backend <mode>       video backend: mvid (default, fixed-step) or screenshots (sampled)")
     out_line("  --plan <path>                capture plan JSON (default: tests/e2e/capture_plan.json)")
     out_line("  --out <dir>                  output directory (default: site/public/media/docs)")
     out_line("  --game-dir <dir>             game directory holding .marrow/control.json")
@@ -2332,6 +2683,8 @@ pub struct CaptureDocsOptions {
     pub id_filter: str
     /// Optional capability tier filter (`core_hud`, `content_bridge`, or `video_record`).
     pub req_filter: str
+    /// Video capture backend (`mvid` default, or opt-in sampled `screenshots`).
+    pub video_backend: CaptureVideoBackend
     /// List planned captures without connecting to a running agent.
     pub do_list: bool
     /// Encode captured outputs to WebP/VP9 WebM with `ffmpeg`.
@@ -2358,6 +2711,7 @@ pub fn parse_capture_docs_args(args: Vec<str>, default_gd: str) -> Result<Captur
     let has_id: bool = false
     let req_filter: str = ""
     let has_req: bool = false
+    let video_backend: CaptureVideoBackend = CaptureVideoBackend.Mvid
     let do_list: bool = false
     let encode_web: bool = false
     let keep_raw: bool = false
@@ -2375,6 +2729,7 @@ pub fn parse_capture_docs_args(args: Vec<str>, default_gd: str) -> Result<Captur
                 slug_filter: "",
                 id_filter: "",
                 req_filter: "",
+                video_backend: CaptureVideoBackend.Mvid,
                 do_list: false,
                 encode_web: false,
                 keep_raw: false,
@@ -2404,6 +2759,14 @@ pub fn parse_capture_docs_args(args: Vec<str>, default_gd: str) -> Result<Captur
             i += 1u64
             req_filter = args[i].clone()
             has_req = true
+        } else if a == "--video-backend" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --video-backend") }
+            i += 1u64
+            let vb_raw: str = args[i].clone()
+            match parse_capture_video_backend(vb_raw) {
+                .Some(vb) => { video_backend = vb },
+                .None => return .Err("invalid --video-backend '${vb_raw}' (expected mvid or screenshots)"),
+            }
         } else if a == "--plan" {
             if i + 1u64 >= args.len() { return .Err("missing value for --plan") }
             i += 1u64
@@ -2458,6 +2821,7 @@ pub fn parse_capture_docs_args(args: Vec<str>, default_gd: str) -> Result<Captur
         slug_filter: move slug_filter,
         id_filter: move id_filter,
         req_filter: move req_filter,
+        video_backend: video_backend,
         do_list: do_list,
         encode_web: encode_web,
         keep_raw: keep_raw,
@@ -2492,6 +2856,7 @@ priv fn cmd_capture_docs(args: Vec<str>) -> u8 needs {
     let slug_filter: str = move opts.slug_filter
     let id_filter: str = move opts.id_filter
     let req_filter: str = move opts.req_filter
+    let video_backend: CaptureVideoBackend = opts.video_backend
     let do_list: bool = opts.do_list
     let encode_web: bool = opts.encode_web
     let keep_raw: bool = opts.keep_raw
@@ -2557,6 +2922,8 @@ priv fn cmd_capture_docs(args: Vec<str>) -> u8 needs {
             jb.push_u64(captured)
             jb.push_str(",\"pending\":")
             jb.push_u64(pending)
+            jb.push_str(",\"video_backend\":")
+            json_push_str(mut jb, capture_video_backend_name(video_backend))
             jb.push_str(",\"captures\":[")
             let j: u64 = 0u64
             while j < matched_idx.len() {
@@ -2580,6 +2947,9 @@ priv fn cmd_capture_docs(args: Vec<str>) -> u8 needs {
                 jb.push_u64(plan.captures[idx].seed)
                 jb.push_str(",\"requires\":")
                 json_push_str(mut jb, capture_requires_name(plan.captures[idx].requires_tier))
+                jb.push_str(",\"backend\":")
+                let bname: str = if plan.captures[idx].kind == CaptureKind.Video { capture_video_backend_name(video_backend) } else { "screenshot" }
+                json_push_str(mut jb, bname)
                 jb.push_str(",\"steps\":")
                 jb.push_u64(plan.captures[idx].steps.len())
                 jb.push_str(",\"out_rel\":")
@@ -2649,6 +3019,24 @@ priv fn cmd_capture_docs(args: Vec<str>) -> u8 needs {
         return 1u8
     }
 
+    if video_backend == CaptureVideoBackend.Mvid {
+        let has_video: bool = false
+        let vk: u64 = 0u64
+        while vk < matched_idx.len() {
+            if plan.captures[matched_idx[vk]].kind == CaptureKind.Video { has_video = true; break }
+            vk += 1u64
+        }
+        if has_video {
+            let pf: Result<(), str> = provide { CapSysControlHttp(ci.port, ci.token.clone()) } {
+                cap_preflight_mvid_support_with()
+            }
+            if pf is .Err(msg) {
+                err_line("error: ${msg}")
+                return 1u8
+            }
+        }
+    }
+
     let ffmpeg_bin: str = if encode_web { cap_find_ffmpeg() } else { "" }
     let manifest_path: str = pjoin(out_dir, "manifest.json")
     let manifest_items: Vec<CaptureManifestItem> = match fs_read_text(manifest_path) {
@@ -2670,7 +3058,7 @@ priv fn cmd_capture_docs(args: Vec<str>) -> u8 needs {
         if r > 0u64 {
             res_json.push_byte(',')
         }
-        match cap_execute_entry(ci, game_dir, plan.captures[idx], out_dir, encode_web, keep_raw, ffmpeg_bin, audio_path) {
+        match cap_execute_entry_backend(ci, game_dir, plan.captures[idx], out_dir, encode_web, keep_raw, ffmpeg_bin, audio_path, video_backend) {
             .Ok { value } => {
                 ok_count += 1u64
                 res_json.push_str("{\"slug\":")
@@ -3628,5 +4016,167 @@ test "cmd_capture_record_start_clears_prior_stop_for_cleanup" {
         assert stops4[0u64] == "/record/stop?reset=1"
         assert stops4[1u64] == "/record/stop"
         assert fs_read_text(existing) == .Some("new-staged-bytes")
+    }
+}
+
+priv struct CapSampleMockState {
+    priv events: Vec<str>
+    priv png: Vec<u8>
+    priv bad_png_at: u64
+    priv shot_count: u64
+    priv record_calls: u64
+    priv mc_version: str
+}
+
+priv layer CapSampleMockHttp(st: std.sync.Shared<std.sync.Mutex<CapSampleMockState>>): CapControlHttp {
+    fn send(method: str, path: str, body: str, _max_resp: u64, _timeout_ms: u32) -> Result<HttpResp, str> {
+        if method == "GET" && path == "/state" {
+            let mv: str = std.sync.Shared.with_mutex(st) { mut s => s.mc_version.clone() }
+            if mv.len() > 0u64 {
+                return cap_mock_json_resp(200u32, "{\"mc_version\":\"${mv}\"}")
+            }
+            return cap_mock_json_resp(200u32, "{}")
+        }
+        if cap_path_is_route(path, "/record/start") || cap_path_is_route(path, "/record/stop") {
+            std.sync.Shared.with_mutex(st) { mut s =>
+                s.record_calls += 1u64
+                s.events.push("${method} ${path}")
+            }
+            return cap_mock_json_resp(501u32, "{\"error\":\"unsupported\"}")
+        }
+        if method == "GET" && path.starts_with("/screenshot") {
+            let (use_bad, bytes): (bool, Vec<u8>) = std.sync.Shared.with_mutex(st) { mut s =>
+                s.shot_count += 1u64
+                s.events.push("SHOT")
+                let bad: bool = s.bad_png_at > 0u64 && s.shot_count == s.bad_png_at
+                let cp: Vec<u8> = Vec.with_capacity<u8>(s.png.len())
+                let i: u64 = 0u64
+                while i < s.png.len() { cp.push(s.png[i]); i += 1u64 }
+                (bad, move cp)
+            }
+            if use_bad {
+                return cap_mock_json_resp(200u32, "not-a-png")
+            }
+            return .Ok(HttpResp { status: 200u32, body: move bytes })
+        }
+        if method == "POST" && path == "/act" && body.contains("\"attack\"") {
+            std.sync.Shared.with_mutex(st) { mut s => s.events.push("ATTACK") }
+            return cap_mock_json_resp(200u32, "{\"ok\":true}")
+        }
+        std.sync.Shared.with_mutex(st) { mut s => s.events.push("${method} ${path}") }
+        cap_mock_json_resp(200u32, "{\"ok\":true}")
+    }
+}
+
+test "issue_2565_capture_docs_screenshot_sequence_backend" {
+    // 1. CLI option parsing: default is mvid (explicit opt-in required for screenshots).
+    let .Ok(d_opts) = parse_capture_docs_args(["capture-docs", "--list"], ".") else { assert false; return }
+    assert d_opts.video_backend == CaptureVideoBackend.Mvid
+    let .Ok(s_opts) = parse_capture_docs_args(["capture-docs", "--list", "--video-backend", "screenshots"], ".") else { assert false; return }
+    assert s_opts.video_backend == CaptureVideoBackend.Screenshots
+    assert parse_capture_docs_args(["capture-docs", "--list", "--video-backend", "mvid"], ".") is .Ok
+    assert parse_capture_docs_args(["capture-docs", "--list", "--video-backend", "mp4"], ".") is .Err
+    assert parse_capture_docs_args(["capture-docs", "--list", "--video-backend"], ".") is .Err
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, sys.SysC } {
+        // 2. All 15 video_record entries in tests/e2e/capture_plan.json plan cleanly for screenshots.
+        let raw_opt: Option<str> = match fs_read_text("tests/e2e/capture_plan.json") {
+            .Some(s) => .Some(move s),
+            .None => fs_read_text("../tests/e2e/capture_plan.json"),
+        }
+        let .Some(raw_plan) = raw_opt else { assert false; return }
+        let .Ok(plan) = parse_capture_plan(raw_plan) else { assert false; return }
+        let vid_count: u64 = 0u64
+        let crimson_idx: Option<u64> = .None
+        let i: u64 = 0u64
+        while i < plan.captures.len() {
+            if plan.captures[i].requires_tier == CaptureRequires.VideoRecord {
+                vid_count += 1u64
+                let .Ok(sp) = cap_plan_sampled_video(plan.captures[i]) else { assert false; return }
+                assert sp.total_frames > 0u64 && sp.fps == 60u32 && sp.crf == 18u32
+                if plan.captures[i].slug == "first-weapon" && plan.captures[i].id == "crimson" {
+                    assert sp.total_frames == 48u64
+                    crimson_idx = .Some(i)
+                }
+            }
+            i += 1u64
+        }
+        assert vid_count == 15u64
+        let .Some(ci) = crimson_idx else { assert false; return }
+
+        // 3. --list --json exposes the selected video_backend.
+        let cap_out: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> = std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+        defer { std.sync.Shared.release_mutex(move cap_out) }
+        provide { E2eCaptureStdio(cap_out) } {
+            assert cmd_capture_docs(["capture-docs", "--plan", "tests/e2e/capture_plan.json", "--slug", "first-weapon", "--id", "crimson", "--list", "--video-backend", "screenshots", "--json"]) == 0u8
+            let js: str = e2e_test_take(cap_out)
+            assert js.contains("\"video_backend\":\"screenshots\"")
+            assert js.contains("\"backend\":\"screenshots\"")
+        }
+
+        // 4. Execute first-weapon/crimson offline with mock HTTP: 8 frames, 1 attack, 40 frames, 1 poster, 0 /record/* calls.
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-cap-2565-unit-tmp")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        assert fs_mkdir_all(base)
+
+        let px: Vec<u8> = e2e_test_solid_rgba(4u32, 4u32, 220u8, 31u8, 58u8, 255u8)
+        let png: Vec<u8> = image.encode_png_rgba8(4u32, 4u32, px.view_of(), false)
+        let mst: std.sync.Shared<std.sync.Mutex<CapSampleMockState>> = std.sync.Shared.new_mutex(CapSampleMockState {
+            events: Vec.new<str>(),
+            png: move png,
+            bad_png_at: 0u64,
+            shot_count: 0u64,
+            record_calls: 0u64,
+            mc_version: "26.4.1",
+        })
+        defer { std.sync.Shared.release_mutex(move mst) }
+
+        provide { CapSampleMockHttp(mst) } {
+            // 4a. mvid preflight fails before setup actions on 26.4.1.
+            match cap_preflight_mvid_support_with() {
+                .Err(msg) => assert msg.contains("26.4.1") && msg.contains("--video-backend screenshots"),
+                .Ok(_) => assert false,
+            }
+            // 4b. screenshots backend runs exact 8 + attack + 40 + poster order with zero /record/* calls.
+            let .Ok(item) = cap_execute_video_screenshots_with(plan.captures[ci], base, false, true, "", "") else {
+                assert false; return
+            }
+            assert item.status == "raw_only" && !item.encoded && item.bytes > 0u64
+            assert item.out_rel == "site/public/media/docs/first-weapon-crimson.webm"
+            assert fs_exists(pjoin(item.file, "frame_000001.png"))
+            assert fs_exists(pjoin(item.file, "frame_000048.png"))
+            assert !fs_exists(pjoin(item.file, "frame_000049.png"))
+            assert fs_exists(cap_poster_path(plan.captures[ci], base, false))
+        }
+
+        let (rec_calls, shots_before, attacks, shots_after): (u64, u64, u64, u64) = std.sync.Shared.with_mutex(mst) { mut s =>
+            let sb: u64 = 0u64
+            let atk: u64 = 0u64
+            let sa: u64 = 0u64
+            let k: u64 = 0u64
+            while k < s.events.len() {
+                if s.events[k] == "ATTACK" {
+                    atk += 1u64
+                } else if s.events[k] == "SHOT" {
+                    if atk == 0u64 { sb += 1u64 } else { sa += 1u64 }
+                }
+                k += 1u64
+            }
+            (s.record_calls, sb, atk, sa)
+        }
+        assert rec_calls == 0u64
+        assert shots_before == 8u64
+        assert attacks == 1u64
+        assert shots_after == 41u64 // 40 sampled frames + 1 poster GET /screenshot
+
+        // 5. Invalid PNG frame is rejected by reused rec_store_validated_frame.
+        std.sync.Shared.with_mutex(mst) { mut s =>
+            s.shot_count = 0u64
+            s.bad_png_at = 3u64
+        }
+        provide { CapSampleMockHttp(mst) } {
+            assert cap_execute_video_screenshots_with(plan.captures[ci], base, false, false, "", "") is .Err
+        }
     }
 }

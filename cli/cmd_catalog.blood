@@ -406,7 +406,7 @@ priv fn cli_build_command_catalog() -> Vec<CatCmd> {
         forwards_args: "",
         positionals: [],
         subcommands: [],
-        flags: [cfv("--slug", "string"), cfv("--id", "string"), cfvs("--out", "-o", "path"), cfb("--list"), cfv("--plan", "path"), cfv("--game-dir", "path"), cfv("--requires", "string"), cfb("--encode"), cfb("--encode-webp"), cfb("--encode-webm"), cfb("--keep-raw"), cfx("--audio", "", ["--audio-wav"], true, "path", [], false, [], []), cf_json(), cf_help()],
+        flags: [cfv("--slug", "string"), cfv("--id", "string"), cfvs("--out", "-o", "path"), cfb("--list"), cfv("--plan", "path"), cfv("--game-dir", "path"), cfv("--requires", "string"), cfv("--video-backend", "string"), cfb("--encode"), cfb("--encode-webp"), cfb("--encode-webm"), cfb("--keep-raw"), cfx("--audio", "", ["--audio-wav"], true, "path", [], false, [], []), cf_json(), cf_help()],
         source_files: ["cli/cmd_capture.blood"],
     })
     out.push(CatCmd {
