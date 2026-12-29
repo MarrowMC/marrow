@@ -1616,7 +1616,7 @@ priv fn tree_render_node(
         } else {
             "${prefix}|   "
         }
-        match find_name_idx(names, mods[idx].deps[di].id) {
+        match tree_find_dep_idx(mods, names, mods[idx].deps[di].id) {
             .Some(didx) => {
                 tree_render_node(
                     mods,
@@ -1632,6 +1632,26 @@ priv fn tree_render_node(
         }
         di += 1u64
     }
+}
+
+// Resolves a dependency ID to its index in `mods`, matching an exact mod ID first and then a
+// declared `provides` virtual alias.
+priv fn tree_find_dep_idx(mods: Vec<manifest.ModManifest>, names: Vec<str>, dep_id: str) -> Option<u32> {
+    if find_name_idx(names, dep_id) is .Some(idx) {
+        return .Some(idx)
+    }
+    let i: u64 = 0u64
+    while i < mods.len() {
+        let pi: u64 = 0u64
+        while pi < mods[i].provides.len() {
+            if mods[i].provides[pi] == dep_id {
+                return .Some(i.to_u32())
+            }
+            pi += 1u64
+        }
+        i += 1u64
+    }
+    .None
 }
 
 priv fn tree_parse_manifest_opt(src: str) -> Option<manifest.ModManifest> {
@@ -1699,7 +1719,7 @@ priv fn tree_resolve_sibling_deps(
             let di: u64 = 0u64
             while di < mods[mi].deps.len() {
                 let dep_id: str = mods[mi].deps[di].id.clone()
-                if find_name_idx(names, dep_id) is .None {
+                if tree_find_dep_idx(mods, names, dep_id) is .None {
                     let si: u64 = 0u64
                     while si < sib_dirs.len() {
                         match tree_try_load_dep_from_dir(sib_dirs[si], dep_id) {
@@ -1903,11 +1923,26 @@ priv fn cmd_tree(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
 
     tree_resolve_sibling_deps(mods_dir, mut mods, mut names)
 
-    let order: Vec<u32> = try {
-        manifest.solve_topo(mods, true)?
-    } catch {
-        e => {
-            let msg: str = "dependency solve failed: ${format_manifest_err(e)}"
+    let mc_ver: str = match require_common_mc_versions(mods) {
+        .Ok { value } => value[0u64].clone(),
+        .Err { error } => {
+            let msg: str = "dependency solve failed: ${error}"
+            if as_json {
+                let jb: std.bytes.Bytes = std.bytes.Bytes.new()
+                jb.push_str("{\"ok\":false,\"error\":")
+                json_push_str(mut jb, msg)
+                jb.push_byte('}')
+                out_line(bytes_to_str_lossy(jb))
+            } else {
+                err_line("error: ${msg}")
+            }
+            return 1u8
+        },
+    }
+    let solved: manifest.ResolvedPackV2 = match manifest.solve_pack_v2(mods, mc_ver, manifest.CAP_HOST_MASK) {
+        .Ok { value } => move value,
+        .Err { error } => {
+            let msg: str = "dependency solve failed: ${manifest.format_solve_error(error)}"
             if as_json {
                 let jb: std.bytes.Bytes = std.bytes.Bytes.new()
                 jb.push_str("{\"ok\":false,\"error\":")
@@ -1921,6 +1956,36 @@ priv fn cmd_tree(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
         },
     }
 
+    // Keep only the selected releases (in original discovery order) when multiple versions exist.
+    let order: Vec<u32> = move solved.order
+    if order.len() < mods.len() {
+        let is_sel: Vec<bool> = Vec.filled<bool>(mods.len(), false)
+        let si2: u64 = 0u64
+        while si2 < order.len() {
+            is_sel[order[si2].to_u64()] = true
+            si2 += 1u64
+        }
+        let remap: Vec<u32> = Vec.filled<u32>(mods.len(), 0u32)
+        let sel_mods: Vec<manifest.ModManifest> = Vec.with_capacity<manifest.ModManifest>(order.len())
+        let sel_names: Vec<str> = Vec.with_capacity<str>(order.len())
+        let oi2: u64 = 0u64
+        while oi2 < mods.len() {
+            if is_sel[oi2] {
+                remap[oi2] = sel_mods.len().to_u32()
+                sel_names.push(mods[oi2].id.clone())
+                sel_mods.push(manifest.clone_manifest(mods[oi2]))
+            }
+            oi2 += 1u64
+        }
+        let ri2: u64 = 0u64
+        while ri2 < order.len() {
+            order[ri2] = remap[order[ri2].to_u64()]
+            ri2 += 1u64
+        }
+        mods = move sel_mods
+        names = move sel_names
+    }
+
     let has_parent: Vec<bool> = Vec.filled<bool>(mods.len(), false)
     let total_edges: u64 = 0u64
     let mi: u64 = 0u64
@@ -1928,7 +1993,7 @@ priv fn cmd_tree(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
         let di: u64 = 0u64
         while di < mods[mi].deps.len() {
             total_edges += 1u64
-            match find_name_idx(names, mods[mi].deps[di].id) {
+            match tree_find_dep_idx(mods, names, mods[mi].deps[di].id) {
                 .Some(didx) => { has_parent[didx.to_u64()] = true },
                 .None => (),
             }
@@ -2505,6 +2570,61 @@ test "tree_and_fuse_report_slot_budget_at_boundary" {
         let tj: str = install_capture_take(out_cap)
         assert is_valid_json_text(tj.trim())
         assert tj.contains("\"slot_budget\":{\"scope\":\"single_image\",\"resolved\":3,\"max\":1024,\"remaining\":1021,\"fits\":true}")
+        assert install_capture_take(err_cap).len() == 0u64
+    }
+}
+
+test "issue_3003_cmd_tree_enforces_semver_and_resolves_provides" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3003-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        // 1. Unsatisfied SemVer requirement is rejected (matching fuse).
+        let bad_dir: str = pjoin(base, "bad")
+        assert fs_mkdir_all(pjoin(bad_dir, "app")) && fs_mkdir_all(pjoin(bad_dir, "lib"))
+        assert fs_write_text(pjoin(bad_dir, "app/marrow.blood"), "Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] deps: [Dep { id: \"lib\" req: \"^2\" }] }\n")
+        assert fs_write_text(pjoin(bad_dir, "lib/marrow.blood"), "Mod { id: \"lib\" version: \"1.0.0\" mc: [\"26.4.1\"] }\n")
+        assert cmd_tree(["tree", bad_dir.clone(), "--json"]) == 1u8
+        let j_bad: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j_bad.trim())
+        assert j_bad.contains("\"ok\":false") && j_bad.contains("version conflict")
+
+        // 2. Valid provides alias resolves lib before app in both JSON and text output.
+        let alias_dir: str = pjoin(base, "alias")
+        assert fs_mkdir_all(pjoin(alias_dir, "app")) && fs_mkdir_all(pjoin(alias_dir, "lib"))
+        assert fs_write_text(pjoin(alias_dir, "app/marrow.blood"), "Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] deps: [\"ui_api\"] }\n")
+        assert fs_write_text(pjoin(alias_dir, "lib/marrow.blood"), "Mod { id: \"lib\" version: \"1.0.0\" mc: [\"26.4.1\"] provides: [\"ui_api\"] }\n")
+        assert cmd_tree(["tree", alias_dir.clone(), "--json"]) == 0u8
+        let j_ok: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j_ok.trim())
+        assert j_ok.contains("\"ok\":true") && j_ok.contains("\"count\":2") && j_ok.contains("\"edges\":1")
+        assert j_ok.contains("\"topo_order\":[\"lib\",\"app\"]")
+
+        assert cmd_tree(["tree", alias_dir.clone()]) == 0u8
+        let txt_ok: str = install_capture_take(out_cap)
+        assert txt_ok.contains("`-- lib 1.0.0") && txt_ok.contains("topo order: lib -> app")
+
+        // 3. Multi-version catalog reports only the selected release.
+        let mv_dir: str = pjoin(base, "mv")
+        assert fs_mkdir_all(pjoin(mv_dir, "app")) && fs_mkdir_all(pjoin(mv_dir, "lib1")) && fs_mkdir_all(pjoin(mv_dir, "lib2"))
+        assert fs_write_text(pjoin(mv_dir, "app/marrow.blood"), "Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] deps: [Dep { id: \"lib\" req: \"^1\" }] }\n")
+        assert fs_write_text(pjoin(mv_dir, "lib1/marrow.blood"), "Mod { id: \"lib\" version: \"1.0.0\" mc: [\"26.4.1\"] }\n")
+        assert fs_write_text(pjoin(mv_dir, "lib2/marrow.blood"), "Mod { id: \"lib\" version: \"2.0.0\" mc: [\"26.4.1\"] }\n")
+        assert cmd_tree(["tree", mv_dir.clone(), "--json"]) == 0u8
+        let j_mv: str = install_capture_take(out_cap)
+        assert j_mv.contains("\"count\":2") && j_mv.contains("\"topo_order\":[\"lib\",\"app\"]") && !j_mv.contains("\"2.0.0\"")
         assert install_capture_take(err_cap).len() == 0u64
     }
 }
