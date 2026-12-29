@@ -199,15 +199,129 @@ pub const CLIENT_SESSION_CONNECT: u8 = 0u8
 pub const CLIENT_SESSION_DISCONNECT: u8 = 1u8
 /// `Ui.client_session`: quit the client cleanly through vanilla's stop path.
 pub const CLIENT_SESSION_QUIT: u8 = 2u8
+/// `Ui.client_session`: open (or create on first use) the calling mod's own superflat singleplayer world (seed `0`, no structures).
+pub const CLIENT_SESSION_OPEN_OWN_WORLD: u8 = 3u8
+/// `Ui.client_session`: open (or create on first use) the calling mod's own normal-terrain singleplayer world with structures (`name` or `name@seed`).
+pub const CLIENT_SESSION_OPEN_OWN_TERRAIN: u8 = 4u8
+/// `Ui.client_session`: open (or create on first use) the calling mod's own normal-terrain singleplayer world without structures (`name` or `name@seed`).
+pub const CLIENT_SESSION_OPEN_OWN_LAND: u8 = 5u8
 /// Maximum byte length of a `Ui.client_session` server address.
 pub const CLIENT_SESSION_MAX_ADDRESS_BYTES: u64 = 255u64
+/// Maximum byte length of a `CLIENT_SESSION_OPEN_OWN_*` world name.
+pub const CLIENT_SESSION_MAX_WORLD_NAME_BYTES: u64 = 64u64
+
+@budget(max_heap_allocs: 0)
+priv fn ascii_upper_u8(c: u8) -> u8 {
+    if c >= 0x61u8 && c <= 0x7Au8 { c - 0x20u8 } else { c }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_windows_reserved_device_name(b: [u8]) -> bool {
+    let n: u64 = b.len()
+    if n == 3u64 {
+        let c0: u8 = ascii_upper_u8(b[0u64])
+        let c1: u8 = ascii_upper_u8(b[1u64])
+        let c2: u8 = ascii_upper_u8(b[2u64])
+        return (c0 == 'C' && c1 == 'O' && c2 == 'N')
+            || (c0 == 'P' && c1 == 'R' && c2 == 'N')
+            || (c0 == 'A' && c1 == 'U' && c2 == 'X')
+            || (c0 == 'N' && c1 == 'U' && c2 == 'L')
+    }
+    if n == 4u64 {
+        let c0: u8 = ascii_upper_u8(b[0u64])
+        let c1: u8 = ascii_upper_u8(b[1u64])
+        let c2: u8 = ascii_upper_u8(b[2u64])
+        let c3: u8 = b[3u64]
+        if c3 < '1' || c3 > '9' { return false }
+        return (c0 == 'C' && c1 == 'O' && c2 == 'M')
+            || (c0 == 'L' && c1 == 'P' && c2 == 'T')
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_valid_own_world_name_bytes(b: [u8]) -> bool {
+    let n: u64 = b.len()
+    if n == 0u64 || n > CLIENT_SESSION_MAX_WORLD_NAME_BYTES {
+        return false
+    }
+    if b[0u64] == 0x20u8 || b[n - 1u64] == 0x20u8 {
+        return false
+    }
+    for i in 0u64..n {
+        let c: u8 = b[i]
+        let ok: bool = (c >= 0x30u8 && c <= 0x39u8)
+            || (c >= 0x41u8 && c <= 0x5Au8)
+            || (c >= 0x61u8 && c <= 0x7Au8)
+            || c == 0x20u8 || c == 0x5Fu8 || c == 0x2Du8
+        if !ok {
+            return false
+        }
+    }
+    !is_windows_reserved_device_name(b)
+}
+
+/// Validates a `CLIENT_SESSION_OPEN_OWN_*` world name: 1..=64 ASCII bytes in `[A-Za-z0-9 _-]`,
+/// no leading or trailing space, and not a Windows reserved device name (`CON`, `PRN`, `AUX`,
+/// `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`, case-insensitive).
+@budget(max_heap_allocs: 0)
+pub fn is_valid_own_world_name(name: str) -> bool {
+    let b: [u8] = name
+    is_valid_own_world_name_bytes(b)
+}
+
+/// Validates a `CLIENT_SESSION_OPEN_OWN_TERRAIN` or `CLIENT_SESSION_OPEN_OWN_LAND` argument: a
+/// world name (`is_valid_own_world_name`), optionally followed by `@` and a signed decimal `i64`
+/// seed (optional leading `-`, no `+`, 1..=19 ASCII digits).
+@budget(max_heap_allocs: 0)
+pub fn is_valid_own_terrain(text: str) -> bool {
+    let b: [u8] = text
+    let n: u64 = b.len()
+    let at: u64 = 0u64
+    while at < n && b[at] != 0x40u8 {
+        at += 1u64
+    }
+    if !is_valid_own_world_name_bytes(b[0u64..at]) {
+        return false
+    }
+    if at == n {
+        return true
+    }
+    let i: u64 = at + 1u64
+    let neg: bool = i < n && b[i] == 0x2Du8
+    if neg {
+        i += 1u64
+    }
+    if i == n || n - i > 19u64 {
+        return false
+    }
+    let v: u64 = 0u64
+    while i < n {
+        let c: u8 = b[i]
+        if c < 0x30u8 || c > 0x39u8 {
+            return false
+        }
+        v = v * 10u64 + (c - 0x30u8).to_u64()
+        i += 1u64
+    }
+    v <= 0x7FFF_FFFF_FFFF_FFFFu64 || (neg && v == 0x8000_0000_0000_0000u64)
+}
 
 /// Validates `Ui.client_session` arguments: a known `CLIENT_SESSION_*` action, an empty address for
-/// disconnect and quit, and a strict printable ASCII `host` or `host:port` (1..=255 bytes, with no
-/// NUL, control, whitespace, userinfo `@`, scheme/path `/` or `\`, query `?`, or fragment `#`) for
-/// `CLIENT_SESSION_CONNECT`. The host also validates with vanilla's `ServerAddress`.
+/// disconnect and quit, a world name (`is_valid_own_world_name`) for `CLIENT_SESSION_OPEN_OWN_WORLD`,
+/// a world name with an optional `@seed` (`is_valid_own_terrain`) for
+/// `CLIENT_SESSION_OPEN_OWN_TERRAIN` and `CLIENT_SESSION_OPEN_OWN_LAND`, and a strict printable
+/// ASCII `host` or `host:port` (1..=255 bytes, with no NUL, control, whitespace, userinfo `@`,
+/// scheme/path `/` or `\`, query `?`, or fragment `#`) for `CLIENT_SESSION_CONNECT`. The host also
+/// validates with vanilla's `ServerAddress`.
 @budget(max_heap_allocs: 0)
 pub fn is_valid_client_session(action: u8, address: str) -> bool {
+    if action == CLIENT_SESSION_OPEN_OWN_WORLD {
+        return is_valid_own_world_name(address)
+    }
+    if action == CLIENT_SESSION_OPEN_OWN_TERRAIN || action == CLIENT_SESSION_OPEN_OWN_LAND {
+        return is_valid_own_terrain(address)
+    }
     let b: [u8] = address
     if action != CLIENT_SESSION_CONNECT {
         return action <= CLIENT_SESSION_QUIT && b.len() == 0u64

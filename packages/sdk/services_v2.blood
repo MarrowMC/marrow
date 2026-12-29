@@ -2841,10 +2841,13 @@ pub shareable service Ui {
     /// when denied, unbound, off the client thread, or suppressed outside live command mode).
     /// Client-only (`.Hud`); denied on `.Server` hooks, dedicated servers, and server-pushed mods.
     fn set_create_world_seed(seed: i64) -> u32
-    /// Joins a server, leaves the current world, or quits the game (`CLIENT_SESSION_*`) through
-    /// vanilla's own client paths. `address` must be empty except for `CLIENT_SESSION_CONNECT`
-    /// (strict printable ASCII `host` or `host:port`, 1..=255 bytes, no scheme, `@`, `/`, `\`, `?`,
-    /// or `#`). Returns `true` when queued; at most one request is queued at a time, and it runs
+    /// Joins a server, leaves the current world, quits the game, or opens the calling mod's own
+    /// singleplayer world (`CLIENT_SESSION_*`) through vanilla's own client paths. `address` must
+    /// be empty for disconnect/quit, a strict printable ASCII `host` or `host:port` (1..=255
+    /// bytes, no scheme, `@`, `/`, `\`, `?`, or `#`) for `CLIENT_SESSION_CONNECT`, a world name
+    /// (`is_valid_own_world_name`) for `CLIENT_SESSION_OPEN_OWN_WORLD`, or `name` / `name@seed`
+    /// (`is_valid_own_terrain`) for `CLIENT_SESSION_OPEN_OWN_TERRAIN` and
+    /// `CLIENT_SESSION_OPEN_OWN_LAND`. Returns `true` when queued; at most one request is queued at a time, and it runs
     /// deferred on the client thread after the active dispatch returns.
     ///
     /// Connecting requires no active world, connection, or connecting screen (disconnect first),
@@ -2854,6 +2857,16 @@ pub shareable service Ui {
     /// reads or writes `servers.dat`. All actions are refused while a protected consent, warning,
     /// confirmation, error, reporting, Realms, or built-in Marrow screen is open (mod-owned
     /// `MarrowScreen`s are allowed). Connect and quit are suppressed and logged under headless mode.
+    ///
+    /// `CLIENT_SESSION_OPEN_OWN_WORLD` (superflat, seed `0`, no structures),
+    /// `CLIENT_SESSION_OPEN_OWN_TERRAIN` (normal terrain with structures), and
+    /// `CLIENT_SESSION_OPEN_OWN_LAND` (normal terrain without structures) require no active world,
+    /// connection, connecting screen, overlay, or remote pack, and are rate-limited by a 2 s host
+    /// cooldown. New worlds are created in Creative mode, Normal difficulty, with commands allowed,
+    /// and marked with `.marrow-owner` containing the calling mod's trusted ID. Existing folders
+    /// without a matching regular non-symlink marker (including player worlds, other mods' worlds,
+    /// symlinks, and junctions) are skipped in favor of `name 2`..`name 99` (failing closed if all
+    /// 99 are taken).
     /// Returns `false` without acting when simulation is not live.
     ///
     /// Requires `.Hud` and `.InputWrite`. Denied with `SVC_ERR_DENIED` on `.Server` hooks, dedicated

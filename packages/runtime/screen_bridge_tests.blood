@@ -1198,12 +1198,18 @@ test "screen_bridge client session enforces caps, slot state, remote-mod denial,
             rt_slot_put<HostBridge>(bh, move b)
         }
         assert sbt_client_session(bh, pushed, in_addr, out_addr, marrow.CLIENT_SESSION_QUIT, "") == (abi_vtable.SVC_ERR_DENIED, 0u8)
+        assert sbt_client_session(bh, pushed, in_addr, out_addr, marrow.CLIENT_SESSION_OPEN_OWN_WORLD, "Arena") == (abi_vtable.SVC_ERR_DENIED, 0u8)
+        assert sbt_client_session(bh, pushed, in_addr, out_addr, marrow.CLIENT_SESSION_OPEN_OWN_TERRAIN, "Arena@1") == (abi_vtable.SVC_ERR_DENIED, 0u8)
+        assert sbt_client_session(bh, pushed, in_addr, out_addr, marrow.CLIENT_SESSION_OPEN_OWN_LAND, "Arena@1") == (abi_vtable.SVC_ERR_DENIED, 0u8)
         if true {
             let b: HostBridge = rt_slot_take<HostBridge>(bh)
             b.mod_cfg.remote_session = true
             rt_slot_put<HostBridge>(bh, move b)
         }
         assert sbt_client_session(bh, pushed, in_addr, out_addr, marrow.CLIENT_SESSION_QUIT, "") == (abi_vtable.SVC_ERR_DENIED, 0u8)
+        assert sbt_client_session(bh, pushed, in_addr, out_addr, marrow.CLIENT_SESSION_OPEN_OWN_WORLD, "Arena") == (abi_vtable.SVC_ERR_DENIED, 0u8)
+        assert sbt_client_session(bh, pushed, in_addr, out_addr, marrow.CLIENT_SESSION_OPEN_OWN_TERRAIN, "Arena@1") == (abi_vtable.SVC_ERR_DENIED, 0u8)
+        assert sbt_client_session(bh, pushed, in_addr, out_addr, marrow.CLIENT_SESSION_OPEN_OWN_LAND, "Arena@1") == (abi_vtable.SVC_ERR_DENIED, 0u8)
 
         // Missing `.InputWrite` -> SVC_ERR_DENIED; missing reply buffer -> TOO_SMALL / BAD_ARG.
         assert sbt_client_session_as(bh, own, abi_vtable.SVC_BIT_UI, in_addr, out_addr, 4u32, marrow.CLIENT_SESSION_QUIT, "") == (abi_vtable.SVC_ERR_DENIED, 0u8)
@@ -1215,6 +1221,10 @@ test "screen_bridge client session enforces caps, slot state, remote-mod denial,
         assert sbt_client_session(bh, own, in_addr, out_addr, marrow.CLIENT_SESSION_DISCONNECT, "localhost") == (abi_vtable.SVC_ERR_BAD_ARG, 0u8)
         assert sbt_client_session(bh, own, in_addr, out_addr, marrow.CLIENT_SESSION_QUIT, "localhost") == (abi_vtable.SVC_ERR_BAD_ARG, 0u8)
         assert sbt_client_session(bh, own, in_addr, out_addr, 3u8, "") == (abi_vtable.SVC_ERR_BAD_ARG, 0u8)
+        assert sbt_client_session(bh, own, in_addr, out_addr, 6u8, "Arena") == (abi_vtable.SVC_ERR_BAD_ARG, 0u8)
+        assert sbt_client_session(bh, own, in_addr, out_addr, marrow.CLIENT_SESSION_OPEN_OWN_WORLD, "CON") == (abi_vtable.SVC_ERR_BAD_ARG, 0u8)
+        assert sbt_client_session(bh, own, in_addr, out_addr, marrow.CLIENT_SESSION_OPEN_OWN_WORLD, "../x") == (abi_vtable.SVC_ERR_BAD_ARG, 0u8)
+        assert sbt_client_session(bh, own, in_addr, out_addr, marrow.CLIENT_SESSION_OPEN_OWN_TERRAIN, "Arena@+1") == (abi_vtable.SVC_ERR_BAD_ARG, 0u8)
         assert sbt_client_session(bh, own, in_addr, out_addr, marrow.CLIENT_SESSION_CONNECT, "user@example.com") == (abi_vtable.SVC_ERR_BAD_ARG, 0u8)
         assert sbt_client_session(bh, own, in_addr, out_addr, marrow.CLIENT_SESSION_CONNECT, "http://example.com") == (abi_vtable.SVC_ERR_BAD_ARG, 0u8)
         assert sbt_client_session(bh, own, in_addr, out_addr, marrow.CLIENT_SESSION_CONNECT, "example.com?k=v") == (abi_vtable.SVC_ERR_BAD_ARG, 0u8)

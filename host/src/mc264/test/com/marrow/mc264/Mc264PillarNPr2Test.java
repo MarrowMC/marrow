@@ -662,6 +662,168 @@ public final class Mc264PillarNPr2Test {
             check(sd.getResourcePackStatus() == net.minecraft.client.multiplayer.ServerData.ServerPackStatus.PROMPT,
                 "fresh ServerData uses PROMPT");
         }
+        // #2283: own-world validation, ownership, symlink/junction, cooldown, and state-gate tests.
+        try { testOwnWorldSecurity(); } catch (Exception ex) { throw new AssertionError(ex); }
+    }
+
+    private static void testOwnWorldSecurity() throws Exception {
+        // 1. Name and seed validation.
+        for (String ok : List.of("My World", "a", "arena_01-test", "COM0", "LPT0", "CONSOLE", "a".repeat(64))) {
+            check(com.marrow.hostcore.ScreenMetaCodec.isValidOwnWorldName(ok), "valid own world name: " + ok);
+            check(com.marrow.hostcore.ScreenMetaCodec.isValidClientSession(
+                com.marrow.hostcore.ScreenMetaCodec.SESSION_OPEN_OWN_WORLD, ok), "session flat ok: " + ok);
+        }
+        for (String bad : List.of(
+            "", " ", " lead", "trail ", "a".repeat(65), ".", "..", "../escape", "a/b", "a\\b",
+            "a:b", "a.b", "a@1", "a\0b", "a\nb", "caf\u00E9",
+            "CON", "con", "PrN", "AUX", "nul",
+            "COM1", "com2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "lpt2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+        )) {
+            check(!com.marrow.hostcore.ScreenMetaCodec.isValidOwnWorldName(bad), "reject own world name: " + bad);
+        }
+        for (String ok : List.of(
+            "Land", "Land@0", "Land@42", "Land@-1",
+            "Land@9223372036854775807", "Land@-9223372036854775808",
+            "My World@12345"
+        )) {
+            check(com.marrow.hostcore.ScreenMetaCodec.isValidClientSession(
+                com.marrow.hostcore.ScreenMetaCodec.SESSION_OPEN_OWN_TERRAIN, ok), "terrain ok: " + ok);
+            check(com.marrow.hostcore.ScreenMetaCodec.isValidClientSession(
+                com.marrow.hostcore.ScreenMetaCodec.SESSION_OPEN_OWN_LAND, ok), "land ok: " + ok);
+        }
+        for (String bad : List.of(
+            "Land@", "Land@-", "Land@+1", "Land@abc", "Land@1@2", "Land@ 1",
+            "Land@9223372036854775808", "Land@-9223372036854775809",
+            "Land@00000000000000000001", "CON@1", " Land@1", "../x@1"
+        )) {
+            check(!com.marrow.hostcore.ScreenMetaCodec.isValidOwnTerrain(bad), "reject terrain: " + bad);
+        }
+        check(!com.marrow.hostcore.ScreenMetaCodec.isValidClientSession(6, "Land"), "reject unknown action 6");
+        check(!com.marrow.hostcore.ScreenMetaCodec.isValidClientSession(
+            com.marrow.hostcore.ScreenMetaCodec.SESSION_CONNECT, "bad host"), "connect still rejects spaces");
+
+        // 2. Trusted mod_id extraction fails closed on conflicting duplicate slot entries.
+        byte[] dupConflict = ("[{\"slot\":1,\"id\":\"alpha\",\"enabled\":true,\"quarantined\":false},"
+            + "{\"slot\":1,\"id\":\"beta\",\"enabled\":true,\"quarantined\":false}]")
+            .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        check(Mc264ClientSession.activeModIdInModListJson(dupConflict, 1) == null, "conflicting dup slot refused");
+        byte[] goodMod = "[{\"slot\":1,\"id\":\"my_mod\",\"enabled\":true,\"quarantined\":false}]"
+            .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        check("my_mod".equals(Mc264ClientSession.activeModIdInModListJson(goodMod, 1)), "active mod id extracted");
+        check(!Mc264ClientSession.isValidCanonicalModId("bad/id"), "reject slash in mod id");
+        check(!Mc264ClientSession.isValidCanonicalModId("bad\nid"), "reject newline in mod id");
+        check(!Mc264ClientSession.isValidCanonicalModId("bad id"), "reject space in mod id");
+
+        // 3. State gate rejects active sessions, overlays, demo, onboarding, connecting, and remote packs.
+        check(Mc264ClientSession.canOpenOwnWorldState(
+            false, true, false, false, false, false, false, false, false, false, false), "clean title state allowed");
+        check(!Mc264ClientSession.canOpenOwnWorldState(
+            false, true, false, false, false, false, false, false, false, false, true), "remote pack refused");
+        check(!Mc264ClientSession.canOpenOwnWorldState(
+            true, true, false, false, false, false, false, false, false, false, false), "demo refused");
+        check(!Mc264ClientSession.canOpenOwnWorldState(
+            false, true, true, false, false, false, false, false, false, false, false), "onboarding refused");
+        check(!Mc264ClientSession.canOpenOwnWorldState(
+            false, true, false, true, false, false, false, false, false, false, false), "active level refused");
+        check(!Mc264ClientSession.canOpenOwnWorldState(
+            false, true, false, false, true, false, false, false, false, false, false), "active connection refused");
+        check(!Mc264ClientSession.canOpenOwnWorldState(
+            false, true, false, false, false, false, false, false, false, true, false), "connecting screen refused");
+
+        // 4. Cooldown throttles rapid reopen and survives reset().
+        Mc264ClientSession.resetCooldownForTest();
+        check(Mc264ClientSession.tryAcquireOwnWorldCooldown(1_000_000_000L), "first open allowed");
+        check(!Mc264ClientSession.tryAcquireOwnWorldCooldown(1_500_000_000L), "second open within cooldown refused");
+        Mc264ClientSession.reset();
+        check(!Mc264ClientSession.tryAcquireOwnWorldCooldown(2_000_000_000L), "cooldown survives reset()");
+        check(Mc264ClientSession.tryAcquireOwnWorldCooldown(3_000_000_000L), "open after cooldown allowed");
+        Mc264ClientSession.resetCooldownForTest();
+
+        // 5. Ownership, collision skipping, 99-slot exhaustion, atomic claim, and symlink/junction rejection.
+        java.nio.file.Path root = java.nio.file.Files.createTempDirectory("marrow-own-world-test-");
+        java.nio.file.Path saves = root.resolve("saves");
+        java.nio.file.Path outside = root.resolve("outside");
+        java.nio.file.Files.createDirectories(saves);
+        java.nio.file.Files.createDirectories(outside);
+        java.nio.file.Files.writeString(outside.resolve(Mc264ClientSession.OWNER_FILE), "my_mod\n",
+            java.nio.charset.StandardCharsets.UTF_8);
+        try {
+            // Player world (no marker) and other mod's world are skipped; never modified.
+            java.nio.file.Path playerWorld = java.nio.file.Files.createDirectory(saves.resolve("Arena"));
+            java.nio.file.Files.writeString(playerWorld.resolve("keep.txt"), "player");
+            java.nio.file.Path otherWorld = Mc264ClientSession.claimNewOwnWorldFolder(saves, "Arena 2", "other_mod");
+            check(otherWorld != null, "claim other_mod folder");
+            check(Mc264ClientSession.claimNewOwnWorldFolder(saves, "Arena", "my_mod") == null, "never clobber existing folder");
+            check(!Mc264ClientSession.isOwnedBy(saves, playerWorld, "my_mod"), "player world not owned");
+            check(!Mc264ClientSession.isOwnedBy(saves, otherWorld, "my_mod"), "other mod world not owned");
+
+            // Whitespace-padded and oversized markers are rejected.
+            java.nio.file.Path padded = java.nio.file.Files.createDirectory(saves.resolve("Arena 3"));
+            java.nio.file.Files.writeString(padded.resolve(Mc264ClientSession.OWNER_FILE), " my_mod \n");
+            check(!Mc264ClientSession.isOwnedBy(saves, padded, "my_mod"), "padded marker rejected");
+            java.nio.file.Path huge = java.nio.file.Files.createDirectory(saves.resolve("Arena 4"));
+            java.nio.file.Files.writeString(huge.resolve(Mc264ClientSession.OWNER_FILE), "a".repeat(300));
+            check(!Mc264ClientSession.isOwnedBy(saves, huge, "my_mod"), "oversized marker rejected");
+
+            // Next free slot is Arena 5; claiming it allows reuse.
+            var w1 = Mc264ClientSession.findOwnWorld(saves, "my_mod", "Arena");
+            check(w1 != null && "Arena 5".equals(w1.levelId()) && !w1.exists(), "skips to Arena 5");
+            java.nio.file.Path mine = Mc264ClientSession.claimNewOwnWorldFolder(saves, w1.levelId(), "my_mod");
+            check(mine != null && Mc264ClientSession.isOwnedBy(saves, mine, "my_mod"), "claimed Arena 5 owned");
+            var w2 = Mc264ClientSession.findOwnWorld(saves, "my_mod", "Arena");
+            check(w2 != null && "Arena 5".equals(w2.levelId()) && w2.exists(), "reopens owned Arena 5");
+            check("player".equals(java.nio.file.Files.readString(playerWorld.resolve("keep.txt"))), "player world untouched");
+
+            // Path traversal rejected by claimNewOwnWorldFolder and findOwnWorld.
+            check(Mc264ClientSession.findOwnWorld(saves, "my_mod", "../outside") == null, "find rejects traversal");
+            check(Mc264ClientSession.claimNewOwnWorldFolder(saves, "../outside2", "my_mod") == null, "claim rejects traversal");
+            check(Mc264ClientSession.findOwnWorld(saves, "my_mod", "CON") == null, "find rejects CON");
+
+            // Symlink or Windows junction pointing at an owned directory outside saves must be rejected.
+            java.nio.file.Path linkDir = saves.resolve("Linked");
+            boolean linkCreated = false;
+            try {
+                java.nio.file.Files.createSymbolicLink(linkDir, outside);
+                linkCreated = true;
+            } catch (java.io.IOException | UnsupportedOperationException | SecurityException ignored) {
+                if (System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win")) {
+                    int rc = new ProcessBuilder("cmd.exe", "/c", "mklink", "/J", linkDir.toString(), outside.toString())
+                        .redirectErrorStream(true).start().waitFor();
+                    linkCreated = rc == 0;
+                }
+            }
+            if (linkCreated) {
+                check(!Mc264ClientSession.isSafeRealDirectory(saves, linkDir), "symlink/junction dir rejected");
+                check(!Mc264ClientSession.isOwnedBy(saves, linkDir, "my_mod"), "symlink/junction not owned");
+                var wl = Mc264ClientSession.findOwnWorld(saves, "my_mod", "Linked");
+                check(wl != null && "Linked 2".equals(wl.levelId()) && !wl.exists(), "symlink/junction skipped");
+                java.nio.file.Files.deleteIfExists(linkDir);
+            }
+
+            // Symlink marker file inside a real directory must be rejected when symlink creation is allowed.
+            java.nio.file.Path symMarkerDir = java.nio.file.Files.createDirectory(saves.resolve("SymMarker"));
+            java.nio.file.Path symMarker = symMarkerDir.resolve(Mc264ClientSession.OWNER_FILE);
+            try {
+                java.nio.file.Files.createSymbolicLink(symMarker, outside.resolve(Mc264ClientSession.OWNER_FILE));
+                check(!Mc264ClientSession.isOwnedBy(saves, symMarkerDir, "my_mod"), "symlink marker rejected");
+            } catch (java.io.IOException | UnsupportedOperationException | SecurityException ignored) {
+                // Symlink privilege unavailable on this Windows host.
+            }
+
+            // All 99 candidates occupied by unowned directories -> fail closed (null).
+            java.nio.file.Path fullSaves = java.nio.file.Files.createDirectory(root.resolve("full"));
+            for (int i = 1; i <= 99; i++) {
+                java.nio.file.Files.createDirectory(fullSaves.resolve(i == 1 ? "Busy" : "Busy " + i));
+            }
+            check(Mc264ClientSession.findOwnWorld(fullSaves, "my_mod", "Busy") == null, "99 taken fails closed");
+        } finally {
+            try (var walk = java.nio.file.Files.walk(root)) {
+                for (java.nio.file.Path p : walk.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                    java.nio.file.Files.deleteIfExists(p);
+                }
+            }
+        }
     }
 
     private static byte[] encodeMhpFill(float x, float y, float w, float h, int rgba0, int rgba1, int flags) {

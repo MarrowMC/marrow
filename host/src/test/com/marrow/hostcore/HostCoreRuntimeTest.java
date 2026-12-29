@@ -4083,7 +4083,12 @@ public final class HostCoreRuntimeTest {
                 "msa1: disconnect rejects address");
             check(decSess.apply(ScreenMetaCodec.SESSION_QUIT, "localhost".getBytes(StandardCharsets.US_ASCII)) == null,
                 "msa1: quit rejects address");
-            check(decSess.apply(3, new byte[0]) == null, "msa1: unknown session action");
+            check(decSess.apply(ScreenMetaCodec.SESSION_OPEN_OWN_WORLD, new byte[0]) == null, "msa1: own world needs name");
+            check(decSess.apply(ScreenMetaCodec.SESSION_OPEN_OWN_WORLD, "My World".getBytes(StandardCharsets.US_ASCII)) != null, "msa1: own world with space ok");
+            check(decSess.apply(ScreenMetaCodec.SESSION_OPEN_OWN_WORLD, "CON".getBytes(StandardCharsets.US_ASCII)) == null, "msa1: own world rejects CON");
+            check(decSess.apply(ScreenMetaCodec.SESSION_OPEN_OWN_TERRAIN, "My World@-42".getBytes(StandardCharsets.US_ASCII)) != null, "msa1: own terrain ok");
+            check(decSess.apply(ScreenMetaCodec.SESSION_OPEN_OWN_LAND, "My World@42".getBytes(StandardCharsets.US_ASCII)) != null, "msa1: own land ok");
+            check(decSess.apply(6, new byte[0]) == null, "msa1: unknown session action");
             check(decSess.apply(0x0100, "localhost".getBytes(StandardCharsets.US_ASCII)) == null, "msa1: reserved byte 1");
             check(decSess.apply(0x0100_0000, "localhost".getBytes(StandardCharsets.US_ASCII)) == null, "msa1: reserved byte 3");
             for (String bad : new String[] {

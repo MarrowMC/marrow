@@ -89,7 +89,11 @@ public final class ScreenMetaCodec {
     public static final int SESSION_CONNECT = 0;
     public static final int SESSION_DISCONNECT = 1;
     public static final int SESSION_QUIT = 2;
+    public static final int SESSION_OPEN_OWN_WORLD = 3;
+    public static final int SESSION_OPEN_OWN_TERRAIN = 4;
+    public static final int SESSION_OPEN_OWN_LAND = 5;
     public static final int SESSION_MAX_ADDRESS_BYTES = 255;
+    public static final int SESSION_MAX_WORLD_NAME_BYTES = 64;
 
     public static final int TARGET_TITLE = 0;
     public static final int TARGET_PAUSE = 1;
@@ -423,7 +427,7 @@ public final class ScreenMetaCodec {
                 bb.get(raw);
                 for (byte b : raw) {
                     int c = b & 0xFF;
-                    if (c <= 0x20 || c >= 0x7F) yield null;
+                    if (c < 0x20 || c >= 0x7F) yield null;
                 }
                 String address = new String(raw, StandardCharsets.US_ASCII);
                 if (!isValidClientSession(action, address)) {
@@ -442,13 +446,104 @@ public final class ScreenMetaCodec {
 
     /**
      * Validates a {@code Ui.client_session} {@code (action, address)} pair: known action,
-     * empty address for {@link #SESSION_DISCONNECT} and {@link #SESSION_QUIT}, and a strict
-     * printable ASCII address for {@link #SESSION_CONNECT}.
+     * empty address for {@link #SESSION_DISCONNECT} and {@link #SESSION_QUIT}, a strict world name
+     * for {@link #SESSION_OPEN_OWN_WORLD}, a world name with an optional {@code @seed} for
+     * {@link #SESSION_OPEN_OWN_TERRAIN} and {@link #SESSION_OPEN_OWN_LAND}, and a strict printable
+     * ASCII address for {@link #SESSION_CONNECT}.
      */
     public static boolean isValidClientSession(int action, String address) {
         if (address == null) return false;
-        if (action == SESSION_CONNECT) return isValidSessionAddress(address);
-        return (action == SESSION_DISCONNECT || action == SESSION_QUIT) && address.isEmpty();
+        return switch (action) {
+            case SESSION_CONNECT -> isValidSessionAddress(address);
+            case SESSION_DISCONNECT, SESSION_QUIT -> address.isEmpty();
+            case SESSION_OPEN_OWN_WORLD -> isValidOwnWorldName(address);
+            case SESSION_OPEN_OWN_TERRAIN, SESSION_OPEN_OWN_LAND -> isValidOwnTerrain(address);
+            default -> false;
+        };
+    }
+
+    /**
+     * Validates a mod-owned singleplayer world name: 1..64 ASCII characters in
+     * {@code [A-Za-z0-9 _-]}, no leading or trailing space, and not a Windows reserved device name
+     * ({@code CON}, {@code PRN}, {@code AUX}, {@code NUL}, {@code COM1}..{@code COM9},
+     * {@code LPT1}..{@code LPT9}, case-insensitive).
+     */
+    public static boolean isValidOwnWorldName(String name) {
+        if (name == null) return false;
+        int n = name.length();
+        if (n < 1 || n > SESSION_MAX_WORLD_NAME_BYTES) return false;
+        if (name.charAt(0) == ' ' || name.charAt(n - 1) == ' ') return false;
+        for (int i = 0; i < n; i++) {
+            char c = name.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z')
+                || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9')
+                || c == ' ' || c == '_' || c == '-';
+            if (!ok) return false;
+        }
+        return !isWindowsReservedDeviceName(name);
+    }
+
+    private static boolean isWindowsReservedDeviceName(String name) {
+        int n = name.length();
+        if (n == 3) {
+            char c0 = asciiUpper(name.charAt(0));
+            char c1 = asciiUpper(name.charAt(1));
+            char c2 = asciiUpper(name.charAt(2));
+            return (c0 == 'C' && c1 == 'O' && c2 == 'N')
+                || (c0 == 'P' && c1 == 'R' && c2 == 'N')
+                || (c0 == 'A' && c1 == 'U' && c2 == 'X')
+                || (c0 == 'N' && c1 == 'U' && c2 == 'L');
+        }
+        if (n == 4) {
+            char c0 = asciiUpper(name.charAt(0));
+            char c1 = asciiUpper(name.charAt(1));
+            char c2 = asciiUpper(name.charAt(2));
+            char c3 = name.charAt(3);
+            if (c3 < '1' || c3 > '9') return false;
+            return (c0 == 'C' && c1 == 'O' && c2 == 'M')
+                || (c0 == 'L' && c1 == 'P' && c2 == 'T');
+        }
+        return false;
+    }
+
+    private static char asciiUpper(char c) {
+        return (c >= 'a' && c <= 'z') ? (char) (c - 32) : c;
+    }
+
+    /**
+     * Validates a {@link #SESSION_OPEN_OWN_TERRAIN} or {@link #SESSION_OPEN_OWN_LAND} argument:
+     * a valid world name ({@link #isValidOwnWorldName}), optionally followed by {@code @} and a
+     * signed decimal 64-bit integer seed (optional leading {@code -}, no {@code +}, 1..19 ASCII
+     * digits, within {@link Long#MIN_VALUE}..{@link Long#MAX_VALUE}).
+     */
+    public static boolean isValidOwnTerrain(String text) {
+        if (text == null) return false;
+        int at = text.indexOf('@');
+        if (at < 0) {
+            return isValidOwnWorldName(text);
+        }
+        if (!isValidOwnWorldName(text.substring(0, at))) {
+            return false;
+        }
+        int start = at + 1;
+        int n = text.length();
+        if (start >= n) return false;
+        if (text.charAt(start) == '-') {
+            start++;
+        }
+        int digits = n - start;
+        if (digits < 1 || digits > 19) return false;
+        for (int i = start; i < n; i++) {
+            char c = text.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        try {
+            Long.parseLong(text, at + 1, n, 10);
+            return true;
+        } catch (NumberFormatException ex) {
+            return false;
+        }
     }
 
     /**
