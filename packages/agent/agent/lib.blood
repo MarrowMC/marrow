@@ -723,6 +723,12 @@ pub struct AgentServer {
     priv spike_frames_gt_100ms: u64
     /// Maximum recorded frame delta in microseconds since the last world load.
     priv spike_max_frame_us: u64
+    /// Monotonic revision of the cached read-only client keybind catalog (`0` when unavailable).
+    pub bindings_revision: u64
+    /// Total keybind entries in the host's `MKB1` snapshot (before `MAX_AGENT_BINDINGS` capping).
+    pub bindings_total: u32
+    /// Bounded read-only projection of the active client keybind catalog for `GET /bindings`.
+    priv bindings: Vec<AgentBinding>
 }
 
 // ---------------------------------------------------------------------------
@@ -1773,6 +1779,9 @@ pub fn new_offline(game_dir: str, mc_ver: str, token: str, port: u32) -> AgentSe
         spike_frames_gt_33ms: 0u64,
         spike_frames_gt_100ms: 0u64,
         spike_max_frame_us: 0u64,
+        bindings_revision: 0u64,
+        bindings_total: 0u32,
+        bindings: Vec.new<AgentBinding>(),
     }
 }
 
@@ -1855,6 +1864,7 @@ priv fn reset_server_stopped(mut srv: AgentServer) needs { std.sys.Fs } {
     srv.bench_has_last_frame = false
     srv.java_block_entities = 0u64
     srv.java_block_entities_scope = JAVA_BE_SCOPE_UNAVAILABLE
+    clear_bindings_catalog(mut srv)
     reset_frame_spikes(mut srv)
     bot.cancel_all(mut srv.bot_ctrl)
     video.RecordSession.request_stop(mut srv.rec)
@@ -6538,6 +6548,10 @@ priv fn dispatch_http_core(
     if eq_str_bytes("/bench", path) {
         if !is_get { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
         return .Reply(handle_bench_request(srv, frame, gpu_ctx, query))
+    }
+    if eq_str_bytes("/bindings", path) {
+        if !is_get { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
+        return .Reply(handle_bindings_request(srv, frame, query))
     }
     if eq_str_bytes("/logs", path) {
         if !is_get { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }

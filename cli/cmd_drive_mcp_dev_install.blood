@@ -135,7 +135,7 @@ priv fn is_valid_json_number(s: str) -> bool {
     i == n
 }
 
-priv const DRIVE_USAGE: str = "usage: marrow drive <state|tree|act|wait|shot|bench|logs|events|cmd|chat|local-msg|look|goto|place|interact> [args...] [--game-dir <dir>] [--json]"
+priv const DRIVE_USAGE: str = "usage: marrow drive <state|tree|act|wait|shot|bench|logs|events|bindings|cmd|chat|local-msg|look|goto|place|interact> [args...] [--game-dir <dir>] [--json]"
 
 priv fn drive_verb_usage(verb: str) -> Option<str> {
     if verb == "state" {
@@ -154,6 +154,8 @@ priv fn drive_verb_usage(verb: str) -> Option<str> {
         .Some("usage: marrow drive logs [<since> | --since <seq>] [--mod <id>] [--all] [--game-dir <dir>] [--json]")
     } else if verb == "events" {
         .Some("usage: marrow drive events [--mod <id>] [--tag <u32>] [--since <seq>] [--limit <n> | --tail <n>] [--decode <base64|utf8|json>] [--max-bytes <n>] [--game-dir <dir>] [--json]")
+    } else if verb == "bindings" {
+        .Some("usage: marrow drive bindings [--key <key>]... [--limit <n>] [--game-dir <dir>] [--json]")
     } else if verb == "cmd" {
         .Some("usage: marrow drive cmd <slash-cmd> [--no-wait] [--timeout-ms <ms>] [--game-dir <dir>] [--json]")
     } else if verb == "chat" {
@@ -197,6 +199,8 @@ pub struct DrivePlan {
     pub timeout_ms: u32
     /// Bounded decode and byte-cap options when the verb is `events` (`GET /dev-events`).
     pub events_opts: Option<DevEventsOpts>
+    /// True when the verb reads `control.json` via `load_control_redacted` and redacts tokens in errors.
+    pub redacted_get: bool = false
 }
 
 priv fn is_complete_json_object(s: str) -> bool {
@@ -552,6 +556,7 @@ pub fn is_valid_drive_verb(verb: str) -> bool {
         || verb == "bench"
         || verb == "logs"
         || verb == "events"
+        || verb == "bindings"
         || verb == "cmd"
         || verb == "chat"
         || verb == "local-msg"
@@ -1018,6 +1023,83 @@ priv fn fetch_dev_events(
     }
 }
 
+priv const BINDINGS_MAX_KEYS: u64 = 32u64
+priv const BINDINGS_MAX_KEY_BYTES: u64 = 64u64
+priv const BINDINGS_MAX_LIMIT: u64 = 1024u64
+priv const BINDINGS_HTTP_MAX_RESP: u64 = 2097152u64
+
+priv fn validate_binding_key_token(tok: str) -> Result<(), str> {
+    let raw: [u8] = tok
+    if raw.len() == 0u64 || raw.len() > BINDINGS_MAX_KEY_BYTES {
+        return .Err("key filter must be 1..=64 ASCII bytes")
+    }
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let c: u8 = raw[i]
+        let ok: bool = (c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9')
+            || c == '.' || c == '_' || c == '-' || c == ':'
+        if !ok {
+            return .Err("invalid character in key filter '${tok}' (allowed: A-Z, a-z, 0-9, ., _, -, :)")
+        }
+        i += 1u64
+    }
+    .Ok(())
+}
+
+priv fn build_bindings_query_path(keys: [str], limit: Option<u64>) -> Result<str, str> {
+    if keys.len() > BINDINGS_MAX_KEYS {
+        return .Err("too many key filters (max 32)")
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str("/bindings")
+    let has_q: bool = false
+    let i: u64 = 0u64
+    while i < keys.len() {
+        match validate_binding_key_token(keys[i]) {
+            .Ok { .. } => (),
+            .Err { error } => return .Err(move error),
+        }
+        b.push_byte(if has_q { '&' } else { '?' })
+        has_q = true
+        b.push_str("key=")
+        b.push_str(keys[i])
+        i += 1u64
+    }
+    if limit is .Some(lv) {
+        if lv == 0u64 {
+            return .Err("limit must be at least 1")
+        }
+        let clamped: u64 = if lv > BINDINGS_MAX_LIMIT { BINDINGS_MAX_LIMIT } else { lv }
+        b.push_byte(if has_q { '&' } else { '?' })
+        b.push_str("limit=")
+        b.push_u64(clamped)
+    }
+    .Ok(bytes_to_str_lossy(b))
+}
+
+priv fn fetch_redacted_get(
+    game_dir: str,
+    path: str,
+    max_resp: u64,
+    timeout_ms: u32,
+) -> Result<Vec<u8>, (str, bool)> needs { std.sys.Fs, sys.SysC } {
+    let ci: ControlInfo = match load_control_redacted(game_dir) {
+        .Ok { value } => move value,
+        .Err { error } => return .Err((move error, false)),
+    }
+    let resp: HttpResp = match http_local_request(ci.port, ci.token, "GET", path, "", max_resp, timeout_ms) {
+        .Ok { value } => move value,
+        .Err { error } => return .Err((redact_secret_text(error, ci.token), false)),
+    }
+    if resp.status < 200u32 || resp.status >= 300u32 {
+        let msg: str = redact_secret_text(slice_to_str_lossy(resp.body.view_of()), ci.token)
+        return .Err(("HTTP ${resp.status}: ${msg}", true))
+    }
+    .Ok(move resp.body)
+}
+
 /// Parses `marrow drive <verb> ...` arguments into a validated `DrivePlan`.
 pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, str> {
     if args.len() < 2u64 {
@@ -1045,6 +1127,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
     let tail_opt: Option<str> = .None
     let decode_opt: Option<str> = .None
     let max_bytes_opt: Option<str> = .None
+    let key_filters: Vec<str> = Vec.new<str>()
     let timeout_ms: u32 = 5000u32
     let timeout_set: bool = false
     let pos: Vec<str> = Vec.new<str>()
@@ -1070,6 +1153,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
             || a == "--tail"
             || a == "--decode"
             || a == "--max-bytes"
+            || a == "--key"
         {
             if i + 1u64 >= args.len() {
                 return .Err("missing value for ${a}")
@@ -1143,6 +1227,8 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
                     return .Err("duplicate --max-bytes flag")
                 }
                 max_bytes_opt = .Some(move v)
+            } else if a == "--key" {
+                key_filters.push(move v)
             } else {
                 match parse_u32_dec_opt(v) {
                     .Some(tv) => {
@@ -1195,8 +1281,11 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
     if tag_opt is .Some && sub != "events" {
         return .Err("--tag is only valid with 'marrow drive events'")
     }
-    if limit_opt is .Some && sub != "events" {
-        return .Err("--limit is only valid with 'marrow drive events'")
+    if limit_opt is .Some && sub != "events" && sub != "bindings" {
+        return .Err("--limit is only valid with 'marrow drive events' or 'marrow drive bindings'")
+    }
+    if key_filters.len() > 0u64 && sub != "bindings" {
+        return .Err("--key is only valid with 'marrow drive bindings'")
     }
     if tail_opt is .Some && sub != "events" {
         return .Err("--tail is only valid with 'marrow drive events'")
@@ -1216,6 +1305,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
     let out_path: str = ""
     let max_resp: u64 = 1048576u64
     let events_opts: Option<DevEventsOpts> = .None
+    let redacted_get: bool = false
 
     if sub == "state" {
         if pos.len() > 0u64 {
@@ -1263,6 +1353,23 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
             .Ok { value } => move value,
             .Err { error } => return .Err(move error),
         }
+    } else if sub == "bindings" {
+        if pos.len() > 0u64 {
+            return .Err("unexpected argument '${pos[0u64]}' for 'marrow drive bindings'")
+        }
+        let limit_u: Option<u64> = match limit_opt {
+            .None => .None,
+            .Some(ls) => match parse_strict_u64_dec(ls) {
+                .Some(lv) => .Some(lv),
+                .None => return .Err("invalid --limit value '${ls}' (expected positive integer)"),
+            },
+        }
+        path = match build_bindings_query_path(key_filters.view_of(), limit_u) {
+            .Ok { value } => move value,
+            .Err { error } => return .Err(move error),
+        }
+        max_resp = BINDINGS_HTTP_MAX_RESP
+        redacted_get = true
     } else if sub == "events" {
         if pos.len() > 0u64 {
             return .Err("unexpected argument '${pos[0u64]}' for 'marrow drive events'")
@@ -1539,6 +1646,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
         max_resp: max_resp
         timeout_ms: timeout_ms
         events_opts: events_opts
+        redacted_get: redacted_get
     })
 }
 
@@ -1567,6 +1675,18 @@ priv fn cmd_drive(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
         match fetch_dev_events(plan.game_dir, plan.path, eo, plan.timeout_ms) {
             .Ok { value } => {
                 out_line(value)
+                return 0u8
+            },
+            .Err { error: (msg, _untrusted) } => {
+                cli_err_out(want_json, msg)
+                return 1u8
+            },
+        }
+    }
+    if plan.redacted_get {
+        match fetch_redacted_get(plan.game_dir, plan.path, plan.max_resp, plan.timeout_ms) {
+            .Ok { value } => {
+                out_line(slice_to_str_lossy(value.view_of()))
                 return 0u8
             },
             .Err { error: (msg, _untrusted) } => {
@@ -5730,6 +5850,19 @@ priv fn mcp_push_events_output_schema(mut b: std.bytes.Bytes) {
     b.push_str("\"entries\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"seq\":{\"type\":\"integer\",\"minimum\":0},\"mod_id\":{\"type\":\"string\"},\"tag\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":4294967295},\"ts_ns\":{\"type\":\"integer\",\"minimum\":0},\"len\":{\"type\":\"integer\",\"minimum\":0},\"data_b64\":{\"type\":\"string\"},\"data_utf8\":{\"type\":\"string\"},\"data_json\":{},\"decode_error\":{\"type\":\"string\",\"enum\":[\"invalid_base64\",\"invalid_utf8\",\"invalid_json\"]}},\"required\":[\"seq\",\"mod_id\",\"tag\",\"ts_ns\",\"len\",\"data_b64\"],\"additionalProperties\":true}}")
     b.push_str("},\"required\":[\"next_seq\",\"dropped\",\"truncated\",\"decode\",\"entries\"],\"additionalProperties\":true}")
 }
+
+priv fn mcp_push_bindings_output_schema(mut b: std.bytes.Bytes) {
+    b.push_str(",\"outputSchema\":{\"type\":\"object\",\"description\":\"${MCP_UNTRUSTED_SCHEMA_DESC} Matches indicate potential co-activation only; mappings are never modified.\",\"properties\":{")
+    b.push_str("\"available\":{\"type\":\"boolean\"},")
+    b.push_str("\"revision\":{\"type\":\"integer\",\"minimum\":1},")
+    b.push_str("\"match_semantics\":{\"type\":\"string\",\"enum\":[\"potential_co_activation\"]},")
+    b.push_str("\"total\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"matched\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"truncated\":{\"type\":\"boolean\"},")
+    b.push_str("\"queries\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"input\":{\"type\":\"string\"},\"key_type\":{\"type\":\"string\",\"enum\":[\"keyboard\",\"mouse\"]},\"sdk_key\":{\"type\":[\"integer\",\"null\"]},\"key_name\":{\"type\":[\"string\",\"null\"]},\"match_count\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"input\",\"key_type\",\"sdk_key\",\"key_name\",\"match_count\"],\"additionalProperties\":true}},")
+    b.push_str("\"entries\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"category\":{\"type\":\"string\"},\"key_type\":{\"type\":\"string\",\"enum\":[\"keyboard\",\"mouse\"]},\"key_type_id\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1},\"key_code\":{\"type\":\"integer\"},\"sdk_key\":{\"type\":[\"integer\",\"null\"]},\"key_name\":{\"type\":\"string\"},\"key_label\":{\"type\":\"string\"},\"mod_mask\":{\"type\":\"integer\",\"minimum\":0},\"modifiers\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"enum\":[\"shift\",\"ctrl\",\"alt\",\"super\"]}},\"context\":{\"type\":\"string\",\"enum\":[\"ingame\",\"gui\",\"universal\",\"any\"]},\"unbound\":{\"type\":\"boolean\"},\"is_default\":{\"type\":\"boolean\"},\"is_mod\":{\"type\":\"boolean\"},\"is_toggle\":{\"type\":\"boolean\"},\"supports_mods\":{\"type\":\"boolean\"},\"conflict\":{\"type\":\"boolean\"},\"conflicts_with\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"id\",\"category\",\"key_type\",\"key_type_id\",\"key_code\",\"sdk_key\",\"key_name\",\"key_label\",\"mod_mask\",\"modifiers\",\"context\",\"unbound\",\"is_default\",\"is_mod\",\"is_toggle\",\"supports_mods\",\"conflict\",\"conflicts_with\"],\"additionalProperties\":true}}")
+    b.push_str("},\"required\":[\"available\",\"revision\",\"match_semantics\",\"total\",\"matched\",\"truncated\",\"queries\",\"entries\"],\"additionalProperties\":true}")
+}
 priv fn mcp_push_act_tool_json(mut b: std.bytes.Bytes, with_out: bool) {
     b.push_str("{\"name\":\"mc_act\",\"description\":\"Send a virtual input, UI, clock/frame-step, command, local_msg, bot, world, or mod_reload action without stealing focus (POST /act). Required fields by type: key (key|code), click (id, or x+y), mouse_move (x+y, or dx/dy), drag (points), scroll (dy), slider (id+value:number), text (id + value:string|text), toggle (id), pack/set_pack (index), knob/set_knob (name+value:number), cmd (text|cmd), local_msg (text), clock (mode and/or steps; e.g. {\\\"type\\\":\\\"clock\\\",\\\"mode\\\":\\\"step\\\",\\\"steps\\\":1}), mod_reload (slot), mod_toggle (slot+enabled), quit (none), teleport (pos|x+y+z), player_join/player_leave (name), move (optional), look (at|x+y+z|yaw|pitch), goto (waypoints|to|x+y+z), sequence (actions), stop (optional job_id|seq_id), dig/place/interact (pos|x+y+z), use_item (optional), attack (target|pos|x+y+z|entity_id), give (id|item), spawn_entity (id|entity + pos|x+y+z), fill_blocks (min|from + max|to + id|block), load_schematic (path + pos|x+y+z), load_chunk/unload_chunk (cx|x + cz|z), save_world/reload_world (none), set_time (ticks|time), set_weather (kind|weather), chat (text|message), click_slot (index|slot), select_hotbar (slot), type_text/type (text|value:string).\",\"annotations\":{\"readOnlyHint\":false},\"inputSchema\":{\"type\":\"object\",\"properties\":{")
     b.push_str("\"type\":{\"type\":\"string\",\"enum\":[\"key\",\"click\",\"mouse_move\",\"drag\",\"scroll\",\"slider\",\"text\",\"toggle\",\"pack\",\"knob\",\"cmd\",\"local_msg\",\"clock\",\"mod_reload\",\"mod_toggle\",\"quit\",\"teleport\",\"player_join\",\"player_leave\",\"move\",\"look\",\"goto\",\"sequence\",\"stop\",\"dig\",\"place\",\"interact\",\"use_item\",\"attack\",\"give\",\"spawn_entity\",\"fill_blocks\",\"load_schematic\",\"load_chunk\",\"unload_chunk\",\"save_world\",\"reload_world\",\"set_time\",\"set_weather\",\"chat\",\"click_slot\",\"select_hotbar\",\"type_text\",\"type\",\"set_pack\",\"set_knob\"],\"description\":\"Action verb.\"},")
@@ -5847,6 +5980,7 @@ priv fn mcp_tool_is_read_only(name: str) -> bool {
         || name == "mc_bench"
         || name == "mc_logs"
         || name == "mc_events"
+        || name == "mc_bindings"
         || name == "mc_screenshot"
 }
 
@@ -5898,6 +6032,12 @@ priv fn mcp_tools_list_json_with_opts(dialect: McpDialect, read_only: bool) -> s
         mcp_push_tool_sep(mut b, mut first)
         b.push_str("{\"name\":\"mc_events\",\"description\":\"Read bounded, non-streaming Core.dev_emit developer events (GET /dev-events) without exposing control credentials. Returns next_seq, dropped, truncated, decode, and entries (always preserving data_b64).\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"since\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Inclusive starting sequence number.\"},\"mod\":{\"type\":\"string\",\"maxLength\":128,\"description\":\"Optional emitting mod id filter.\"},\"tag\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":4294967295,\"description\":\"Optional u32 event tag filter.\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1024,\"description\":\"Max matching events from oldest (default 64, clamped to 1024). Cannot be combined with tail.\"},\"tail\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1024,\"description\":\"Newest N matching events in ascending seq order (clamped to 1024). Cannot be combined with limit.\"},\"decode\":{\"type\":\"string\",\"enum\":[\"base64\",\"utf8\",\"json\"],\"default\":\"base64\",\"description\":\"Payload decoding mode. base64 keeps data_b64 only; utf8/json also adds data_utf8/data_json or decode_error while keeping data_b64.\"},\"max_bytes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1048576,\"default\":65536,\"description\":\"Max formatted entry bytes returned (default 65536, clamped to 1048576). Sets truncated=true when hit.\"}}}")
         if with_out { mcp_push_events_output_schema(mut b) }
+        b.push_byte('}')
+    }
+    if !read_only || mcp_tool_is_read_only("mc_bindings") {
+        mcp_push_tool_sep(mut b, mut first)
+        b.push_str("{\"name\":\"mc_bindings\",\"description\":\"Read a bounded, read-only projection of active client key mappings (GET /bindings) before injecting input, without exposing control credentials. Matches represent potential co-activation only and leave mappings untouched. Returns HTTP 409 on dedicated servers or before the client catalog is published.\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"keys\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64},\"description\":\"Optional list of candidate keys (for example 'o', 't', 'escape', 'left_shift', '79', 'key.keyboard.o', 'mouse.right', or 'mouse1') checked in one read.\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1024,\"default\":256,\"description\":\"Maximum matching entries returned (default 256, clamped to 1024).\"}}}")
+        if with_out { mcp_push_bindings_output_schema(mut b) }
         b.push_byte('}')
     }
     if !read_only || mcp_tool_is_read_only("mc_screenshot") {
@@ -6324,6 +6464,7 @@ priv struct McpHttpReq {
     pub timeout_ms: u32
     pub is_img: bool
     pub events_opts: Option<DevEventsOpts>
+    pub redacted_get: bool
 }
 
 priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, str> {
@@ -6334,6 +6475,7 @@ priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, 
     let timeout_ms: u32 = 5000u32
     let is_img: bool = false
     let events_opts: Option<DevEventsOpts> = .None
+    let redacted_get: bool = false
 
     if tname == "mc_state" {
         path = match mcp_build_state_path(args_raw) {
@@ -6373,6 +6515,13 @@ priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, 
             },
             .Err { error } => return .Err(move error),
         }
+    } else if tname == "mc_bindings" {
+        path = match mcp_build_bindings_path(args_raw) {
+            .Ok { value } => move value,
+            .Err { error } => return .Err(move error),
+        }
+        max_resp = BINDINGS_HTTP_MAX_RESP
+        redacted_get = true
     } else if tname == "mc_screenshot" {
         is_img = true
         max_resp = 16777216u64
@@ -6392,7 +6541,49 @@ priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, 
         timeout_ms: timeout_ms
         is_img: is_img
         events_opts: events_opts
+        redacted_get: redacted_get
     })
+}
+
+priv fn mcp_build_bindings_path(args_raw: str) -> Result<str, str> {
+    let args_bytes: [u8] = args_raw
+    let ac: std.json.Cursor = std.json.Cursor.new(args_bytes)
+    let keys: Vec<str> = Vec.new<str>()
+    match (try { ac.get_field("keys")? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.keys: malformed JSON") }) {
+        .None => (),
+        .Some(kc) => {
+            let is_arr: bool = try { kc.kind()? is .Array } catch { std.json.Bad { .. } => false }
+            if !is_arr {
+                return .Err("Invalid params.arguments.keys: expected array of strings")
+            }
+            let it: std.json.Cursor = kc
+            while true {
+                let elem_opt: Option<std.json.Cursor> = try { it.next_elem()? } catch {
+                    std.json.Bad { .. } => return .Err("Invalid params.arguments.keys: malformed array"),
+                }
+                match elem_opt {
+                    .None => break,
+                    .Some(ec) => {
+                        let ks: str = try { ec.as_str()? } catch {
+                            std.json.Bad { .. } => return .Err("Invalid params.arguments.keys: expected array of strings"),
+                        }
+                        if keys.len() >= BINDINGS_MAX_KEYS {
+                            return .Err("Invalid params.arguments.keys: too many key filters (max 32)")
+                        }
+                        keys.push(move ks)
+                    },
+                }
+            }
+        },
+    }
+    let limit: Option<u64> = match (try { ac.get_field("limit")? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.limit: malformed JSON") }) {
+        .None => .None,
+        .Some(lc) => try { .Some(lc.as_u64()?) } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.limit: expected positive integer") },
+    }
+    match build_bindings_query_path(keys.view_of(), limit) {
+        .Ok { value } => .Ok(move value),
+        .Err { error } => .Err("Invalid params.arguments: ${error}"),
+    }
 }
 
 priv fn mcp_build_events_request(args_raw: str) -> Result<(str, DevEventsOpts), str> {
@@ -6505,6 +6696,12 @@ priv fn mcp_handle_tool_call_with_opts(line: str, game_dir: str, dialect: McpDia
                 let vb: [u8] = value
                 http.format_rpc_result(req.id, mcp_tool_json_result(vb, structured))
             },
+            .Err { error: (msg, untrusted) } => http.format_rpc_result(req.id, mcp_tool_text_result(msg, true, untrusted)),
+        }
+    }
+    if hreq.redacted_get {
+        return match fetch_redacted_get(game_dir, path, max_resp, timeout_ms) {
+            .Ok { value } => http.format_rpc_result(req.id, mcp_tool_json_result(value.view_of(), structured)),
             .Err { error: (msg, untrusted) } => http.format_rpc_result(req.id, mcp_tool_text_result(msg, true, untrusted)),
         }
     }
@@ -8806,7 +9003,7 @@ test "cli_issue_2311_mcp_act_and_wait_schemas_and_forwarding" {
     let raw_b: [u8] = raw
     let .Ok { value: doc } = car_parse_json_doc(raw_b) else { assert false; return }
     let .Some(tools_arr) = doc.root().get("tools") else { assert false; return }
-    assert tools_arr.is_array() && tools_arr.len() == 8u64
+    assert tools_arr.is_array() && tools_arr.len() == 9u64
 
     // 1. mc_act advertises every core (16) and bot/world/driver (30) action type in type.enum.
     let .Some(act_tool) = mcp_test_find_tool(tools_arr, "mc_act") else { assert false; return }
@@ -9651,7 +9848,7 @@ test "drive_events_and_mcp_mc_events_args_schema_and_offline" {
     assert parse_drive_args(["drive", "state", "--decode", "utf8"], ".") is .Err
     assert parse_drive_args(["drive", "state", "--max-bytes", "64"], ".") is .Err
 
-    // MCP mc_events schema in tools/list (valid JSON, 8 tools, readOnlyHint).
+    // MCP mc_events schema in tools/list (valid JSON, 9 tools, readOnlyHint).
     let tools_json: str = mcp_tools_list_json()
     assert_valid_json_str(tools_json)
     assert tools_json.contains("\"name\":\"mc_events\"")
@@ -9667,7 +9864,7 @@ test "drive_events_and_mcp_mc_events_args_schema_and_offline" {
     } catch {
         std.json.Bad { .. } => 0u64,
     }
-    assert tool_count == 8u64
+    assert tool_count == 9u64
 
     // MCP argument parsing.
     match mcp_build_events_request("{}") {
@@ -10067,7 +10264,7 @@ test "cli_issue_2349_mcp_protocol_negotiation_and_structured_content" {
         }
     }
 
-    // 3. 2025-06-18 and 2025-11-25 advertise valid object outputSchema on all 7 JSON tools, never mc_screenshot.
+    // 3. 2025-06-18 and 2025-11-25 advertise valid object outputSchema on all 8 JSON tools, never mc_screenshot.
     for new_ver in ["2025-06-18", "2025-11-25"] {
         let d: McpDialect = .V2024_11_05
         let init_line: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"${new_ver}\"}}"
@@ -10084,8 +10281,8 @@ test "cli_issue_2349_mcp_protocol_negotiation_and_structured_content" {
         let list_b: [u8] = list_raw
         let .Ok { value: doc } = car_parse_json_doc(list_b) else { assert false; return }
         let .Some(tools_arr) = doc.root().get("tools") else { assert false; return }
-        assert tools_arr.len() == 8u64
-        for tn in ["mc_state", "mc_tree", "mc_act", "mc_wait", "mc_bench", "mc_logs", "mc_events"] {
+        assert tools_arr.len() == 9u64
+        for tn in ["mc_state", "mc_tree", "mc_act", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_bindings"] {
             let .Some(t) = mcp_test_find_tool(tools_arr, tn) else { assert false; return }
             let .Some(os) = t.get("outputSchema") else { assert false; return }
             assert os.is_object()
@@ -10176,8 +10373,8 @@ test "cli_issue_2349_mcp_protocol_negotiation_and_structured_content" {
 }
 
 test "cli_issue_2375_mcp_read_only_observer_mode" {
-    // 1. Single explicit opt-in policy: 7 observation tools allowed, mc_act and unknown/future tools refused.
-    let ro_names: [str; 7] = ["mc_state", "mc_tree", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_screenshot"]
+    // 1. Single explicit opt-in policy: 8 observation tools allowed, mc_act and unknown/future tools refused.
+    let ro_names: [str; 8] = ["mc_state", "mc_tree", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_bindings", "mc_screenshot"]
     for tn in ro_names {
         assert mcp_tool_is_read_only(tn)
     }
@@ -10185,15 +10382,15 @@ test "cli_issue_2375_mcp_read_only_observer_mode" {
     assert !mcp_tool_is_read_only("mc_future_mutator")
     assert !mcp_tool_is_read_only("")
 
-    // 2. Default tools/list keeps all 8 tools with accurate readOnlyHint annotations;
-    //    --read-only omits mc_act (7 tools) across both legacy and structured dialects.
+    // 2. Default tools/list keeps all 9 tools with accurate readOnlyHint annotations;
+    //    --read-only omits mc_act (8 tools) across both legacy and structured dialects.
     for d in [McpDialect.V2024_11_05, McpDialect.V2025_06_18, McpDialect.V2025_11_25] {
         let def_raw: str = mcp_tools_list_json_with_opts(d, false)
         assert_valid_json_str(def_raw)
         let def_b: [u8] = def_raw
         let .Ok { value: def_doc } = car_parse_json_doc(def_b) else { assert false; return }
         let .Some(def_arr) = def_doc.root().get("tools") else { assert false; return }
-        assert def_arr.len() == 8u64
+        assert def_arr.len() == 9u64
         for tn in ro_names {
             let .Some(t) = mcp_test_find_tool(def_arr, tn) else { assert false; return }
             let .Some(ann) = t.get("annotations") else { assert false; return }
@@ -10210,7 +10407,7 @@ test "cli_issue_2375_mcp_read_only_observer_mode" {
         let ro_b: [u8] = ro_raw
         let .Ok { value: ro_doc } = car_parse_json_doc(ro_b) else { assert false; return }
         let .Some(ro_arr) = ro_doc.root().get("tools") else { assert false; return }
-        assert ro_arr.len() == 7u64
+        assert ro_arr.len() == 8u64
         assert mcp_test_find_tool(ro_arr, "mc_act").is_none()
         for tn in ro_names {
             let .Some(t) = mcp_test_find_tool(ro_arr, tn) else { assert false; return }
@@ -10296,5 +10493,68 @@ test "cli_issue_2375_mcp_read_only_observer_mode" {
         ) else { assert false; return }
         assert_valid_json_str(r_ctrl)
         assert !r_ctrl.contains("-32602") && r_ctrl.contains("control.json")
+    }
+}
+
+test "cli_issue_2715_drive_bindings_and_mcp_mc_bindings" {
+    assert is_valid_drive_verb("bindings")
+    assert mcp_tool_is_read_only("mc_bindings")
+    assert (drive_verb_usage("bindings") ?? "").contains("marrow drive bindings")
+
+    // CLI argument parsing.
+    match parse_drive_args(["drive", "bindings"], ".") {
+        .Ok { value: p } => assert p.method == "GET" && p.path == "/bindings" && p.redacted_get,
+        .Err { .. } => assert false,
+    }
+    match parse_drive_args(["drive", "bindings", "--key", "o", "--key", "key.keyboard.t", "--limit", "50", "--json"], ".") {
+        .Ok { value: p } => assert p.path == "/bindings?key=o&key=key.keyboard.t&limit=50" && p.as_json && p.redacted_get,
+        .Err { .. } => assert false,
+    }
+    match parse_drive_args(["drive", "bindings", "--limit", "5000"], ".") {
+        .Ok { value: p } => assert p.path == "/bindings?limit=1024",
+        .Err { .. } => assert false,
+    }
+    assert parse_drive_args(["drive", "bindings", "--limit", "0"], ".") is .Err
+    assert parse_drive_args(["drive", "bindings", "--limit", "abc"], ".") is .Err
+    assert parse_drive_args(["drive", "bindings", "--key", ""], ".") is .Err
+    assert parse_drive_args(["drive", "bindings", "--key", "o&bogus=1"], ".") is .Err
+    assert parse_drive_args(["drive", "bindings", "extra"], ".") is .Err
+    assert parse_drive_args(["drive", "state", "--key", "o"], ".") is .Err
+
+    // MCP request builder parity and validation.
+    match mcp_build_tool_request("mc_bindings", "{}") {
+        .Ok { value: r } => assert r.method == "GET" && r.path == "/bindings" && r.redacted_get,
+        .Err { .. } => assert false,
+    }
+    match mcp_build_tool_request("mc_bindings", "{\"keys\":[\"o\",\"t\",\"79\",\"mouse.right\"],\"limit\":10}") {
+        .Ok { value: r } => assert r.path == "/bindings?key=o&key=t&key=79&key=mouse.right&limit=10" && r.redacted_get,
+        .Err { .. } => assert false,
+    }
+    assert mcp_build_tool_request("mc_bindings", "{\"keys\":\"o\"}") is .Err
+    assert mcp_build_tool_request("mc_bindings", "{\"keys\":[79]}") is .Err
+    assert mcp_build_tool_request("mc_bindings", "{\"keys\":[\"a b\"]}") is .Err
+    assert mcp_build_tool_request("mc_bindings", "{\"limit\":0}") is .Err
+
+    // Offline read-only MCP call uses load_control_redacted (never leaks control.json path) and emits no structuredContent on error.
+    provide { std.sys.SystemFs, sys.SysC } {
+        let missing: str = "nonexistent-marrow-2715-dir"
+        let d: McpDialect = .V2025_11_25
+        let .Some(resp) = mcp_dispatch_line_with_opts(
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"mc_bindings\",\"arguments\":{\"keys\":[\"o\"]}}}",
+            missing,
+            mut d,
+            true,
+        ) else { assert false; return }
+        assert_valid_json_str(resp)
+        assert !resp.contains("-32602") && resp.contains("offline") && !resp.contains("control.json") && !resp.contains("structuredContent")
+
+        // Invalid args rejected with -32602 before reading control.json.
+        let .Some(bad) = mcp_dispatch_line_with_opts(
+            "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"mc_bindings\",\"arguments\":{\"keys\":\"o\"}}}",
+            missing,
+            mut d,
+            true,
+        ) else { assert false; return }
+        assert bad.contains("-32602")
     }
 }

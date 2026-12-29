@@ -318,6 +318,23 @@ public final class HostCoreRuntimeTest {
         } finally {
             srv.shutdown();
         }
+        // #2715: agent-enabled client publishes MKB1 catalog without CAP_INPUT (no MKS1/MKA1); dedicated server stays off.
+        HostCoreRuntime agCli = new HostCoreRuntime(new MockBackend(), gd, HostAbi.MC_26_4_1, true, true, false);
+        try {
+            check(agCli.isKeybindCatalogActive(), "i2715: agent client enables MKB1 catalog without CAP_INPUT");
+            check(!agCli.isKeybindMirrorActive() && !agCli.isKeybindWriteActive(), "i2715: agent alone does not enable MKS1/MKA1");
+            check(agCli.publishKeybindsRegion(mkb1) && agCli.hasKeybindsRegion(), "i2715: agent client publishes MKB1");
+            check(!agCli.publishKeybindState(mks, 0, mksLen), "i2715: agent alone cannot push MKS1 state");
+        } finally {
+            agCli.shutdown();
+        }
+        HostCoreRuntime agSrv = new HostCoreRuntime(new MockBackend(), gd, HostAbi.MC_26_4_1, true, true, true);
+        try {
+            check(!agSrv.isKeybindCatalogActive(), "i2715: agent dedicated server disables MKB1 catalog");
+            check(!agSrv.publishKeybindsRegion(mkb1), "i2715: agent dedicated server rejects MKB1");
+        } finally {
+            agSrv.shutdown();
+        }
     }
 
     public static final class FakeFontId {

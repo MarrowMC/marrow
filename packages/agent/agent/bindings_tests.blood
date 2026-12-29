@@ -1,0 +1,194 @@
+namespace agent
+
+priv fn bt_sample_entries() -> Vec<AgentBinding> {
+    [
+        AgentBinding {
+            id: "key.friends"
+            category: "key.category.minecraft.multiplayer"
+            key_name: "key.keyboard.o"
+            key_label: "O"
+            key_type: marrow.KEY_TYPE_KEYBOARD
+            key_code: 18i32 // SDL3 'O' -> GLFW 79
+            mod_mask: 0u16
+            context: marrow.KEYBIND_CTX_UNIVERSAL
+            flags: marrow.KEYBIND_FLAG_DEFAULT | marrow.KEYBIND_FLAG_CONFLICT
+        },
+        AgentBinding {
+            id: "key.demo.globe"
+            category: "key.category.demo.main"
+            key_name: "key.keyboard.o"
+            key_label: "O"
+            key_type: marrow.KEY_TYPE_KEYBOARD
+            key_code: 18i32
+            mod_mask: 0u16
+            context: marrow.KEYBIND_CTX_INGAME
+            flags: marrow.KEYBIND_FLAG_MOD | marrow.KEYBIND_FLAG_SUPPORTS_MODS | marrow.KEYBIND_FLAG_CONFLICT
+        },
+        AgentBinding {
+            id: "key.demo.globe_gui"
+            category: "key.category.demo.main"
+            key_name: "key.keyboard.o"
+            key_label: "O"
+            key_type: marrow.KEY_TYPE_KEYBOARD
+            key_code: 18i32
+            mod_mask: marrow.KEYBIND_MOD_SHIFT | marrow.KEYBIND_MOD_CTRL
+            context: marrow.KEYBIND_CTX_GUI
+            flags: marrow.KEYBIND_FLAG_MOD | marrow.KEYBIND_FLAG_SUPPORTS_MODS
+        },
+        AgentBinding {
+            id: "key.chat"
+            category: "key.category.minecraft.multiplayer"
+            key_name: "key.keyboard.t"
+            key_label: "T"
+            key_type: marrow.KEY_TYPE_KEYBOARD
+            key_code: 23i32 // SDL3 'T' -> GLFW 84
+            mod_mask: 0u16
+            context: marrow.KEYBIND_CTX_UNIVERSAL
+            flags: marrow.KEYBIND_FLAG_DEFAULT
+        },
+        AgentBinding {
+            id: "key.use"
+            category: "key.category.minecraft.gameplay"
+            key_name: "key.mouse.right"
+            key_label: "Right Button"
+            key_type: marrow.KEY_TYPE_MOUSE
+            key_code: 3i32 // SDL3 right button -> GLFW 1
+            mod_mask: 0u16
+            context: marrow.KEYBIND_CTX_UNIVERSAL
+            flags: marrow.KEYBIND_FLAG_DEFAULT
+        },
+        AgentBinding {
+            id: "key.hotbar.1"
+            category: "key.category.minecraft.inventory"
+            key_name: "key.keyboard.1"
+            key_label: "1"
+            key_type: marrow.KEY_TYPE_KEYBOARD
+            key_code: 30i32 // SDL3 '1' -> GLFW 49
+            mod_mask: 0u16
+            context: marrow.KEYBIND_CTX_UNIVERSAL
+            flags: marrow.KEYBIND_FLAG_DEFAULT
+        },
+        AgentBinding {
+            id: "key.demo.unbound"
+            category: "key.category.demo.main"
+            key_name: "key.keyboard.unknown"
+            key_label: "Not Bound"
+            key_type: marrow.KEY_TYPE_KEYBOARD
+            key_code: 0i32
+            mod_mask: 0u16
+            context: marrow.KEYBIND_CTX_INGAME
+            flags: marrow.KEYBIND_FLAG_UNBOUND | marrow.KEYBIND_FLAG_MOD
+        },
+    ]
+}
+
+test "issue_2715_get_bindings_auth_unavailable_filters_conflicts_and_bounds" {
+    // 1. SDL3 -> SDK/GLFW key and mouse button parity.
+    assert sdl_scancode_to_sdk_key(0i32) == -1i32
+    assert sdl_scancode_to_sdk_key(4i32) == 65i32   // A
+    assert sdl_scancode_to_sdk_key(18i32) == 79i32  // O
+    assert sdl_scancode_to_sdk_key(23i32) == 84i32  // T
+    assert sdl_scancode_to_sdk_key(29i32) == 90i32  // Z
+    assert sdl_scancode_to_sdk_key(30i32) == 49i32  // 1
+    assert sdl_scancode_to_sdk_key(39i32) == 48i32  // 0
+    assert sdl_scancode_to_sdk_key(41i32) == 256i32 // Escape
+    assert sdl_scancode_to_sdk_key(44i32) == 32i32  // Space
+    assert sdl_scancode_to_sdk_key(58i32) == 290i32 // F1
+    assert sdl_scancode_to_sdk_key(225i32) == 340i32 // Left Shift
+    assert sdl_button_to_sdk_button(0i32) == -1i32
+    assert sdl_button_to_sdk_button(1i32) == 0i32
+    assert sdl_button_to_sdk_button(2i32) == 2i32
+    assert sdl_button_to_sdk_button(3i32) == 1i32
+    assert sdl_button_to_sdk_button(4i32) == 3i32
+    assert sdl_button_to_sdk_button(33i32) == -1i32
+
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40215u32)
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // 2. Auth firewall (401/403) and method check (405).
+    provide { std.sys.Clock.Live, std.sys.SystemFs } {
+        let r_noauth: Vec<u8> = make_req("GET", "/bindings", srv.port, "wrong", "", "")
+        let st_401: u16 = split_resp(dispatch_http_local(mut srv, mut frame, mut ui_ctx, mut gpu_ctx, 1i32, r_noauth.view_of()).unwrap_or(Vec.new<u8>()).view_of()).0
+        assert st_401 == 401u16
+        let r_orig: Vec<u8> = make_req("GET", "/bindings", srv.port, TEST_TOKEN, "Origin: https://evil.example\r\n", "")
+        let st_403: u16 = split_resp(dispatch_http_local(mut srv, mut frame, mut ui_ctx, mut gpu_ctx, 2i32, r_orig.view_of()).unwrap_or(Vec.new<u8>()).view_of()).0
+        assert st_403 == 403u16
+    }
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/bindings", 1u64, "{}").0 == 405u16
+
+    // 3. Before catalog exists -> 409 catalog_unavailable.
+    let (st_un, b_un) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings", 2u64, "")
+    assert st_un == 409u16 && b_un.contains("\"catalog_unavailable\"") && b_un.contains("\"available\":false")
+
+    // 4. Dedicated server (via host_asset_reload_mode or HF_HOST_FLAGS) -> 409 dedicated_server.
+    srv.host_asset_reload_mode = ASSET_RELOAD_MODE_SERVER
+    let (st_ds1, b_ds1) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings", 3u64, "")
+    assert st_ds1 == 409u16 && b_ds1.contains("\"dedicated_server\"")
+    srv.host_asset_reload_mode = ASSET_RELOAD_MODE_CLIENT
+    let prev_fl: u32 = wire.get_u32_le(frame.bytes, wire.HF_HOST_FLAGS)
+    wire.put_u32_le(mut frame.bytes, wire.HF_HOST_FLAGS, prev_fl | wire.HOST_FLAG_SERVER)
+    let (st_ds2, b_ds2) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings", 4u64, "")
+    assert st_ds2 == 409u16 && b_ds2.contains("\"dedicated_server\"")
+    wire.put_u32_le(mut frame.bytes, wire.HF_HOST_FLAGS, prev_fl)
+
+    // 5. Populate catalog (rev 7) and query unfiltered + candidate keys.
+    set_bindings_catalog(mut srv, 7u64, 7u32, bt_sample_entries())
+    let (st_all, b_all) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings", 5u64, "")
+    assert st_all == 200u16
+    assert b_all.contains("\"available\":true,\"revision\":7,\"match_semantics\":\"potential_co_activation\",\"total\":7,\"matched\":7,\"truncated\":false")
+    assert b_all.contains("\"queries\":[]")
+
+    // Multi-key candidate query: o (3 matches incl. Shift+Ctrl chord), t (1), z (0).
+    let (st_q, b_q) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?key=o&key=t&key=z", 6u64, "")
+    assert st_q == 200u16
+    assert b_q.contains("\"matched\":4")
+    assert b_q.contains("{\"input\":\"o\",\"key_type\":\"keyboard\",\"sdk_key\":79,\"key_name\":null,\"match_count\":3}")
+    assert b_q.contains("{\"input\":\"t\",\"key_type\":\"keyboard\",\"sdk_key\":84,\"key_name\":null,\"match_count\":1}")
+    assert b_q.contains("{\"input\":\"z\",\"key_type\":\"keyboard\",\"sdk_key\":90,\"key_name\":null,\"match_count\":0}")
+    assert b_q.contains("\"conflicts_with\":[\"key.demo.globe\"]")
+    assert b_q.contains("\"conflicts_with\":[\"key.friends\"]")
+    assert b_q.contains("\"modifiers\":[\"shift\",\"ctrl\"]")
+    assert !b_q.contains("key.demo.unbound")
+
+    // Numeric SDK key (79), canonical key name (key.keyboard.t), single digit ("1" -> 49), and mouse right.
+    let (st_n, b_n) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?key=79", 7u64, "")
+    assert st_n == 200u16 && b_n.contains("\"matched\":3")
+    let (st_c, b_c) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?key=key.keyboard.t", 8u64, "")
+    assert st_c == 200u16 && b_c.contains("\"matched\":1") && b_c.contains("\"key.chat\"")
+    let (st_d, b_d) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?key=1", 9u64, "")
+    assert st_d == 200u16 && b_d.contains("\"matched\":1") && b_d.contains("\"key.hotbar.1\"")
+    let (st_m, b_m) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?key=mouse.right", 10u64, "")
+    assert st_m == 200u16 && b_m.contains("\"matched\":1") && b_m.contains("\"key.use\"") && b_m.contains("\"sdk_key\":1") && b_m.contains("\"key_code\":3")
+
+    // Limit & truncation.
+    let (st_lim, b_lim) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?limit=2", 11u64, "")
+    assert st_lim == 200u16 && b_lim.contains("\"matched\":7,\"truncated\":true")
+    let (st_big, b_big) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?limit=99999", 12u64, "")
+    assert st_big == 200u16 && b_big.contains("\"truncated\":false")
+
+    // 6. Malformed queries -> 400.
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?key=not_a_real_key", 13u64, "").0 == 400u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?key=", 14u64, "").0 == 400u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?limit=0", 15u64, "").0 == 400u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?limit=abc", 16u64, "").0 == 400u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?limit=1&limit=2", 17u64, "").0 == 400u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?bogus=1", 18u64, "").0 == 400u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings?key=o&bare", 19u64, "").0 == 400u16
+
+    // > 32 key filters -> 400.
+    let qb: std.bytes.Bytes = std.bytes.Bytes.new()
+    qb.push_str("/bindings?")
+    let ki: u64 = 0u64
+    while ki < 33u64 {
+        if ki > 0u64 { qb.push_byte('&') }
+        qb.push_str("key=a")
+        ki += 1u64
+    }
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", finish_utf8(qb), 20u64, "").0 == 400u16
+
+    // 7. Clear catalog returns to 409 catalog_unavailable.
+    clear_bindings_catalog(mut srv)
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bindings", 21u64, "").0 == 409u16
+}

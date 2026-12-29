@@ -495,6 +495,54 @@ pub fn rt_known_key_text_span(st: KeybindsState, index: u32, kind: u8) -> (u64, 
     (st.pool_off + so, sn)
 }
 
+priv fn rt_keybind_text_str(st: KeybindsState, index: u32, kind: u8) -> str {
+    let (off, len): (u64, u64) = rt_keybind_text_span(st, index, kind)
+    let sl: [u8] = st.raw.view_of()
+    if len == 0u64 || off >= sl.len() || len > sl.len() - off {
+        return ""
+    }
+    let take: u64 = if len > 256u64 { 256u64 } else { len }
+    std.text.from_utf8_lossy(sl[off..(off + take)])
+}
+
+/// Syncs a bounded read-only projection of the mirrored `MKB1` keybind catalog into `srv`
+/// whenever `st.revision` changes. Zero-cost `u64` check when unchanged.
+pub fn rt_sync_agent_keybinds(mut srv: agent.AgentServer, st: KeybindsState) {
+    if srv.bindings_revision == st.revision {
+        return
+    }
+    if st.revision == 0u64 {
+        agent.clear_bindings_catalog(mut srv)
+        return
+    }
+    let total: u64 = st.keybind_count.to_u64()
+    let cap: u64 = if total > agent.MAX_AGENT_BINDINGS { agent.MAX_AGENT_BINDINGS } else { total }
+    let sl: [u8] = st.raw.view_of()
+    let out: Vec<agent.AgentBinding> = Vec.with_capacity<agent.AgentBinding>(cap)
+    let i: u64 = 0u64
+    while i < cap {
+        let rec_off: u64 = MKB1_HEADER_BYTES + i * marrow.KEYBIND_INFO_WIRE_BYTES
+        if rec_off + marrow.KEYBIND_INFO_WIRE_BYTES <= sl.len() {
+            if marrow.decode_keybind_info(sl[rec_off..(rec_off + marrow.KEYBIND_INFO_WIRE_BYTES)]) is .Some(info) {
+                let iu: u32 = i.to_u32()
+                out.push(agent.AgentBinding {
+                    id: rt_keybind_text_str(st, iu, marrow.KEYBIND_TEXT_NAME_KEY)
+                    category: rt_keybind_text_str(st, iu, marrow.KEYBIND_TEXT_CATEGORY_KEY)
+                    key_name: rt_keybind_text_str(st, iu, marrow.KEYBIND_TEXT_KEY_NAME)
+                    key_label: rt_keybind_text_str(st, iu, marrow.KEYBIND_TEXT_KEY_LABEL)
+                    key_type: info.key_type
+                    key_code: info.key_code
+                    mod_mask: info.mod_mask
+                    context: info.context
+                    flags: info.flags
+                })
+            }
+        }
+        i += 1u64
+    }
+    agent.set_bindings_catalog(mut srv, st.revision, st.keybind_count, move out)
+}
+
 /// Validates and enqueues a `keybind_set` mutation against the mirrored `MKB1` snapshot.
 pub fn rt_keybind_enqueue_set(
     mut st: KeybindsState,

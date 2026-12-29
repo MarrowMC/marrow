@@ -243,7 +243,8 @@ public final class Mc264Keybinds {
             return;
         }
         ensureRegistered(mc, rt);
-        if (!rt.isKeybindMirrorActive()) {
+        boolean mirrorActive = rt.isKeybindMirrorActive();
+        if (!rt.isKeybindCatalogActive()) {
             synchronized (LOCK) {
                 if (lastPublished || rt.hasKeybindsRegion()) {
                     rt.clearKeybindsRegion();
@@ -262,7 +263,7 @@ public final class Mc264Keybinds {
             if (catalogDirty || regionLost || lang != lastLanguage || mc.options.keyMappings != lastOptionsArray) {
                 publishCatalogLocked(mc.options, rt, lang);
             }
-            if (lastPublished && revision != 0L) {
+            if (mirrorActive && lastPublished && revision != 0L) {
                 syncLiveStateLocked(mc, rt, marrowScreenOpen, heldGlfwMouseButtons);
             }
         }
@@ -371,7 +372,7 @@ public final class Mc264Keybinds {
                     saveModMasksLocked(optFile, rt);
                 }
             }
-            if (mutated && rt.isKeybindMirrorActive()) {
+            if (mutated && rt.isKeybindCatalogActive()) {
                 publishCatalogLocked(mc.options, rt, Language.getInstance());
                 if (lastPublished && revision != 0L) {
                     syncLiveStateLocked(mc, rt, marrowScreenOpen, heldGlfwMouseButtons);

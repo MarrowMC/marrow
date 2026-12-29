@@ -11367,6 +11367,9 @@ priv fn poll_control_inner(
         let db_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut db_bx)
         db_sl[0u64].agent_ready = true
         rt_flush_pending_dev_events_from_bridge(mut core, mut db_sl[0u64])
+        if (core.host_flags & wire.HOST_FLAG_SERVER) == 0u32 {
+            rt_sync_agent_keybinds(mut core.agent, db_sl[0u64].keybinds)
+        }
         rt_box_put<HostBridge>(dev_bh, move db_bx)
     }
     let frame_idx: u64 = if frame_addr != 0u64 {

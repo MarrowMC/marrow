@@ -18542,6 +18542,16 @@ public final class HostCoreRuntime {
     }
 
     /**
+     * Returns {@code true} on a client when the {@code MKB1} keybind catalog snapshot should be
+     * published: either a mod holds {@link HostAbi#CAP_INPUT}/{@link HostAbi#CAP_INPUT_WRITE} or
+     * the loopback agent is enabled (for read-only {@code GET /bindings}). Does not enable
+     * {@code MKS1} live-state streaming or {@code MKA1} writes.
+     */
+    public boolean isKeybindCatalogActive() {
+        return !isDedicatedServer() && (isKeybindMirrorActive() || agentEnabled);
+    }
+
+    /**
      * Returns {@code true} on a client when any enabled, non-quarantined mod holds
      * {@link HostAbi#CAP_INPUT_WRITE}, gating {@code MKA1} keybind mutation draining.
      */
@@ -24094,10 +24104,10 @@ public final class HostCoreRuntime {
      * Copies a validated {@code MKB1} v1 client keybind and known-key catalog snapshot into a
      * retained off-heap region and publishes {@code "<addr>:<len>"} under
      * {@value #CFG_KEYBINDS_REGION}. Returns {@code false} on a dedicated server, after shutdown,
-     * when {@link #isKeybindMirrorActive()} is {@code false}, or when the header is invalid.
+     * when {@link #isKeybindCatalogActive()} is {@code false}, or when the header is invalid.
      */
     public boolean publishKeybindsRegion(byte[] mkb1Bytes) {
-        if (shutdownDone || !isKeybindMirrorActive() || !KeybindCodec.hasValidMkb1Header(mkb1Bytes)) {
+        if (shutdownDone || !isKeybindCatalogActive() || !KeybindCodec.hasValidMkb1Header(mkb1Bytes)) {
             return false;
         }
         return keybindsRegion.publish(mkb1Bytes, KeybindCodec.MKB1_HEADER_BYTES, KeybindCodec.MKB1_MAX_BYTES);

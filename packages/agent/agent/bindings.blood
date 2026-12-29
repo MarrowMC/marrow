@@ -1,0 +1,558 @@
+namespace agent
+
+// Bounded, read-only projection of the active client keybind catalog (`MKB1` / `Input.keybinds`)
+// served at `GET /bindings`. Matches are potential co-activations; mappings are never mutated.
+
+/// Maximum keybind entries retained in `AgentServer` from one `MKB1` catalog snapshot.
+pub const MAX_AGENT_BINDINGS: u64 = 1024u64
+/// Default maximum entries returned by `GET /bindings` when `limit` is omitted.
+pub const DEFAULT_BINDINGS_LIMIT: u64 = 256u64
+/// Hard upper bound on `GET /bindings` `limit`.
+pub const MAX_BINDINGS_LIMIT: u64 = 1024u64
+/// Maximum repeated `key=` filter parameters accepted on one `GET /bindings` request.
+pub const MAX_BINDINGS_QUERY_KEYS: u64 = 32u64
+/// Maximum byte length of one `key=` query token.
+pub const MAX_BINDING_KEY_TOKEN_BYTES: u64 = 64u64
+/// Maximum conflicting mapping IDs emitted per entry in `conflicts_with`.
+priv const MAX_BINDING_CONFLICTS_PER_ENTRY: u64 = 16u64
+/// Maximum UTF-8 bytes emitted per binding string field.
+priv const MAX_BINDING_TEXT_BYTES: u64 = 256u64
+
+/// One read-only snapshot entry projected from the client's `MKB1` keybind catalog.
+pub struct AgentBinding {
+    /// Canonical `KeyMapping.getName()` ID (for example `"key.jump"` or `"key.friends"`).
+    pub id: str
+    /// Category translation key (for example `"key.category.minecraft.movement"`).
+    pub category: str
+    /// Canonical `KeyMapping.saveString()` key name (for example `"key.keyboard.o"`).
+    pub key_name: str
+    /// Localized, layout-aware display label for the bound key (for example `"O"`).
+    pub key_label: str
+    /// `marrow.KEY_TYPE_KEYBOARD` (`0`) or `marrow.KEY_TYPE_MOUSE` (`1`).
+    pub key_type: u8
+    /// `KeybindInfo.key_code` (SDL3 USB scancode for keyboard, `0` = unbound; SDL3 button `1..=32` for mouse).
+    pub key_code: i32
+    /// Active modifier chord bitmask (`marrow.KEYBIND_MOD_*`; `0` for vanilla mappings).
+    pub mod_mask: u16
+    /// Activation context (`marrow.KEYBIND_CTX_*`).
+    pub context: u8
+    /// `marrow.KEYBIND_FLAG_*` bitmask.
+    pub flags: u32
+}
+
+/// Replaces the cached read-only client keybind catalog snapshot on `srv`, capped at `MAX_AGENT_BINDINGS`.
+pub fn set_bindings_catalog(mut srv: AgentServer, revision: u64, total: u32, move entries: Vec<AgentBinding>) {
+    if revision == 0u64 {
+        clear_bindings_catalog(mut srv)
+        return
+    }
+    let kept: Vec<AgentBinding> = if entries.len() <= MAX_AGENT_BINDINGS {
+        move entries
+    } else {
+        let out: Vec<AgentBinding> = Vec.with_capacity<AgentBinding>(MAX_AGENT_BINDINGS)
+        let i: u64 = 0u64
+        while i < MAX_AGENT_BINDINGS {
+            let e: AgentBinding = AgentBinding {
+                id: entries[i].id.clone()
+                category: entries[i].category.clone()
+                key_name: entries[i].key_name.clone()
+                key_label: entries[i].key_label.clone()
+                key_type: entries[i].key_type
+                key_code: entries[i].key_code
+                mod_mask: entries[i].mod_mask
+                context: entries[i].context
+                flags: entries[i].flags
+            }
+            out.push(move e)
+            i += 1u64
+        }
+        move out
+    }
+    srv.bindings_revision = revision
+    srv.bindings_total = total
+    srv.bindings = move kept
+}
+
+/// Clears the cached read-only client keybind catalog snapshot on `srv`.
+pub fn clear_bindings_catalog(mut srv: AgentServer) {
+    srv.bindings_revision = 0u64
+    srv.bindings_total = 0u32
+    srv.bindings.clear()
+}
+
+/// Maps an SDL3 USB keyboard scancode (`KeybindInfo.key_code`) to the SDK/GLFW numeric key ID,
+/// or `-1` when unbound or unmapped. Matches `InputDpiNormalizer.sdlKey`.
+@budget(max_heap_allocs: 0)
+pub fn sdl_scancode_to_sdk_key(scan: i32) -> i32 {
+    if scan >= 4i32 && scan <= 29i32 { return 65i32 + scan - 4i32 }
+    if scan >= 30i32 && scan <= 38i32 { return 49i32 + scan - 30i32 }
+    if scan >= 58i32 && scan <= 69i32 { return 290i32 + scan - 58i32 }
+    if scan >= 89i32 && scan <= 97i32 { return 321i32 + scan - 89i32 }
+    if scan >= 104i32 && scan <= 115i32 { return 302i32 + scan - 104i32 }
+    if scan >= 79i32 && scan <= 82i32 { return 262i32 + scan - 79i32 }
+    if scan >= 84i32 && scan <= 88i32 { return 331i32 + scan - 84i32 }
+    if scan == 39i32 { return 48i32 }
+    if scan == 40i32 { return 257i32 }
+    if scan == 41i32 { return 256i32 }
+    if scan == 42i32 { return 259i32 }
+    if scan == 43i32 { return 258i32 }
+    if scan == 44i32 { return 32i32 }
+    if scan == 45i32 { return 45i32 }
+    if scan == 46i32 { return 61i32 }
+    if scan == 47i32 { return 91i32 }
+    if scan == 48i32 { return 93i32 }
+    if scan == 49i32 { return 92i32 }
+    if scan == 51i32 { return 59i32 }
+    if scan == 52i32 { return 39i32 }
+    if scan == 53i32 { return 96i32 }
+    if scan == 54i32 { return 44i32 }
+    if scan == 55i32 { return 46i32 }
+    if scan == 56i32 { return 47i32 }
+    if scan == 57i32 { return 280i32 }
+    if scan == 70i32 { return 283i32 }
+    if scan == 71i32 { return 281i32 }
+    if scan == 72i32 { return 284i32 }
+    if scan == 73i32 { return 260i32 }
+    if scan == 74i32 { return 268i32 }
+    if scan == 75i32 { return 266i32 }
+    if scan == 76i32 { return 261i32 }
+    if scan == 77i32 { return 269i32 }
+    if scan == 78i32 { return 267i32 }
+    if scan == 83i32 { return 282i32 }
+    if scan == 98i32 { return 320i32 }
+    if scan == 99i32 { return 330i32 }
+    if scan == 101i32 { return 348i32 }
+    if scan == 103i32 { return 336i32 }
+    if scan == 224i32 || scan == 228i32 { return 341i32 + scan - 224i32 }
+    if scan == 225i32 || scan == 229i32 { return 340i32 + scan - 225i32 }
+    if scan == 226i32 || scan == 227i32 || scan == 230i32 || scan == 231i32 { return 342i32 + scan - 226i32 }
+    -1i32
+}
+
+/// Maps an SDL3 mouse button (`1..=32`) to the SDK/GLFW button index (`0..=31`), or `-1` when invalid.
+/// Matches `InputDpiNormalizer.sdlButton`.
+@budget(max_heap_allocs: 0)
+pub fn sdl_button_to_sdk_button(button: i32) -> i32 {
+    if button == 2i32 { return 2i32 }
+    if button == 3i32 { return 1i32 }
+    if button >= 1i32 && button <= 32i32 { return button - 1i32 }
+    -1i32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn binding_is_unbound(e: AgentBinding) -> bool {
+    (e.flags & marrow.KEYBIND_FLAG_UNBOUND) != 0u32
+        || (e.key_type == marrow.KEY_TYPE_KEYBOARD && e.key_code <= 0i32)
+        || (e.key_type == marrow.KEY_TYPE_MOUSE && e.key_code < marrow.KEYBIND_MIN_MOUSE_CODE)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn binding_sdk_key(e: AgentBinding) -> i32 {
+    if binding_is_unbound(e) {
+        return -1i32
+    }
+    if e.key_type == marrow.KEY_TYPE_MOUSE {
+        sdl_button_to_sdk_button(e.key_code)
+    } else {
+        sdl_scancode_to_sdk_key(e.key_code)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn binding_contexts_overlap(a: u8, b: u8) -> bool {
+    if a == b { return true }
+    if (a == marrow.KEYBIND_CTX_INGAME && b == marrow.KEYBIND_CTX_GUI)
+        || (a == marrow.KEYBIND_CTX_GUI && b == marrow.KEYBIND_CTX_INGAME)
+    {
+        return false
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn binding_context_name(ctx: u8) -> str {
+    if ctx == marrow.KEYBIND_CTX_INGAME { "ingame" }
+    else if ctx == marrow.KEYBIND_CTX_GUI { "gui" }
+    else if ctx == marrow.KEYBIND_CTX_ANY { "any" }
+    else { "universal" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn binding_key_type_name(kt: u8) -> str {
+    if kt == marrow.KEY_TYPE_MOUSE { "mouse" } else { "keyboard" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ascii_eq_icase(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if prim.ascii_lower_byte(a[i]) != prim.ascii_lower_byte(b[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ascii_starts_with_icase(a: [u8], pfx: str) -> bool {
+    let pb: [u8] = pfx
+    if a.len() < pb.len() { return false }
+    ascii_eq_icase(a[0u64..pb.len()], pb)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_safe_binding_token(tok: [u8]) -> bool {
+    if tok.len() == 0u64 || tok.len() > MAX_BINDING_KEY_TOKEN_BYTES {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < tok.len() {
+        let c: u8 = tok[i]
+        let ok: bool = (c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9')
+            || c == '.' || c == '_' || c == '-' || c == ':'
+        if !ok { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv struct BindingKeyFilter {
+    pub input: str
+    pub key_type: u8
+    pub sdk_key: i32
+    pub canonical_name: str
+}
+
+priv fn parse_binding_key_filter(raw: [u8]) -> Option<BindingKeyFilter> {
+    if !is_safe_binding_token(raw) {
+        return .None
+    }
+    let input: str = std.text.from_utf8_lossy(raw)
+    // 1. Canonical Minecraft InputConstants key name (key.keyboard.* / key.mouse.*).
+    if ascii_starts_with_icase(raw, "key.keyboard.") {
+        if raw.len() <= 13u64 { return .None }
+        let suffix: str = std.text.from_utf8_lossy(raw[13u64..raw.len()])
+        let sk: i32 = match parse_key_name(suffix) {
+            .Some(k) => k.to_i32(),
+            .None => -1i32,
+        }
+        return .Some(BindingKeyFilter {
+            input: input.clone()
+            key_type: marrow.KEY_TYPE_KEYBOARD
+            sdk_key: sk
+            canonical_name: move input
+        })
+    }
+    if ascii_starts_with_icase(raw, "key.mouse.") {
+        if raw.len() <= 10u64 { return .None }
+        let suf: [u8] = raw[10u64..raw.len()]
+        let sb: i32 = if ascii_eq_icase(suf, "left") { 0i32 }
+            else if ascii_eq_icase(suf, "right") { 1i32 }
+            else if ascii_eq_icase(suf, "middle") { 2i32 }
+            else { -1i32 }
+        return .Some(BindingKeyFilter {
+            input: input.clone()
+            key_type: marrow.KEY_TYPE_MOUSE
+            sdk_key: sb
+            canonical_name: move input
+        })
+    }
+    // 2. Mouse shorthand (mouse.left/right/middle, mouse0..mouse31).
+    if ascii_eq_icase(raw, "mouse.left") || ascii_eq_icase(raw, "mouse_left") || ascii_eq_icase(raw, "mouse0") {
+        return .Some(BindingKeyFilter { input: move input, key_type: marrow.KEY_TYPE_MOUSE, sdk_key: 0i32, canonical_name: "" })
+    }
+    if ascii_eq_icase(raw, "mouse.right") || ascii_eq_icase(raw, "mouse_right") || ascii_eq_icase(raw, "mouse1") {
+        return .Some(BindingKeyFilter { input: move input, key_type: marrow.KEY_TYPE_MOUSE, sdk_key: 1i32, canonical_name: "" })
+    }
+    if ascii_eq_icase(raw, "mouse.middle") || ascii_eq_icase(raw, "mouse_middle") || ascii_eq_icase(raw, "mouse2") {
+        return .Some(BindingKeyFilter { input: move input, key_type: marrow.KEY_TYPE_MOUSE, sdk_key: 2i32, canonical_name: "" })
+    }
+    if ascii_starts_with_icase(raw, "mouse") && raw.len() > 5u64 {
+        if parse_u64_ascii(raw[5u64..raw.len()]) is .Some(mb) && mb <= 31u64 {
+            return .Some(BindingKeyFilter { input: move input, key_type: marrow.KEY_TYPE_MOUSE, sdk_key: mb.to_i32(), canonical_name: "" })
+        }
+    }
+    // 3. Agent key name (same parser as POST /act key; handles "o", "0".."9", "escape", "left_shift", "f6", etc.).
+    if parse_key_name(input) is .Some(code) {
+        return .Some(BindingKeyFilter {
+            input: move input
+            key_type: marrow.KEY_TYPE_KEYBOARD
+            sdk_key: code.to_i32()
+            canonical_name: ""
+        })
+    }
+    // 4. Multi-digit numeric SDK/GLFW keyboard key ID (10..=512, e.g. "79" for O, "256" for Escape).
+    if raw.len() >= 2u64 {
+        if parse_u64_ascii(raw) is .Some(num) && num >= 1u64 && num <= 512u64 {
+            return .Some(BindingKeyFilter {
+                input: move input
+                key_type: marrow.KEY_TYPE_KEYBOARD
+                sdk_key: num.to_i32()
+                canonical_name: ""
+            })
+        }
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn binding_matches_filter(e: AgentBinding, f: BindingKeyFilter) -> bool {
+    if binding_is_unbound(e) || e.key_type != f.key_type {
+        return false
+    }
+    if f.canonical_name.len() > 0u64 {
+        let eb: [u8] = e.key_name
+        let fb: [u8] = f.canonical_name
+        if ascii_eq_icase(eb, fb) {
+            return true
+        }
+    }
+    f.sdk_key >= 0i32 && binding_sdk_key(e) == f.sdk_key
+}
+
+priv fn parse_bindings_query(query: [u8], mut filters: Vec<BindingKeyFilter>, mut limit: u64) -> Option<str> {
+    let n: u64 = query.len()
+    let i: u64 = 0u64
+    let seen_limit: bool = false
+    while i < n {
+        let start: u64 = i
+        while i < n && query[i] != '&' {
+            i += 1u64
+        }
+        let seg: [u8] = query[start..i]
+        i += 1u64
+        if seg.len() == 0u64 {
+            continue
+        }
+        let eq: u64 = 0u64
+        while eq < seg.len() && seg[eq] != '=' {
+            eq += 1u64
+        }
+        if eq >= seg.len() {
+            return .Some("malformed query parameter")
+        }
+        let k: [u8] = seg[0u64..eq]
+        let v: [u8] = seg[(eq + 1u64)..seg.len()]
+        if eq_str_bytes("key", k) {
+            if filters.len() >= MAX_BINDINGS_QUERY_KEYS {
+                return .Some("too many key filters (max 32)")
+            }
+            let .Some(flt) = parse_binding_key_filter(v) else {
+                return .Some("unknown or invalid key filter")
+            }
+            filters.push(move flt)
+        } else if eq_str_bytes("limit", k) {
+            if seen_limit {
+                return .Some("duplicate limit parameter")
+            }
+            seen_limit = true
+            let .Some(lv) = parse_u64_ascii(v) else {
+                return .Some("invalid limit parameter")
+            }
+            if lv == 0u64 {
+                return .Some("limit must be at least 1")
+            }
+            limit = if lv > MAX_BINDINGS_LIMIT { MAX_BINDINGS_LIMIT } else { lv }
+        } else {
+            return .Some("unknown query parameter")
+        }
+    }
+    .None
+}
+
+priv fn push_binding_modifiers(mut out: std.bytes.Bytes, mask: u16) {
+    out.push_byte('[')
+    let first: bool = true
+    if (mask & marrow.KEYBIND_MOD_SHIFT) != 0u16 {
+        out.push_str("\"shift\"")
+        first = false
+    }
+    if (mask & marrow.KEYBIND_MOD_CTRL) != 0u16 {
+        if !first { out.push_byte(',') }
+        out.push_str("\"ctrl\"")
+        first = false
+    }
+    if (mask & marrow.KEYBIND_MOD_ALT) != 0u16 {
+        if !first { out.push_byte(',') }
+        out.push_str("\"alt\"")
+        first = false
+    }
+    if (mask & marrow.KEYBIND_MOD_SUPER) != 0u16 {
+        if !first { out.push_byte(',') }
+        out.push_str("\"super\"")
+    }
+    out.push_byte(']')
+}
+
+priv fn push_binding_entry_json(mut out: std.bytes.Bytes, all: [AgentBinding], idx: u64) {
+    let e: AgentBinding = all[idx]
+    let unbound: bool = binding_is_unbound(e)
+    let sdk_key: i32 = binding_sdk_key(e)
+    out.push_str("{\"id\":")
+    push_json_str(mut out, e.id, MAX_BINDING_TEXT_BYTES)
+    out.push_str(",\"category\":")
+    push_json_str(mut out, e.category, MAX_BINDING_TEXT_BYTES)
+    out.push_str(",\"key_type\":\"")
+    out.push_str(binding_key_type_name(e.key_type))
+    out.push_str("\",\"key_type_id\":")
+    push_dec_u64(mut out, e.key_type.to_u64())
+    out.push_str(",\"key_code\":")
+    push_dec_i64(mut out, e.key_code.to_i64())
+    out.push_str(",\"sdk_key\":")
+    if sdk_key >= 0i32 {
+        push_dec_u64(mut out, sdk_key.to_u64())
+    } else {
+        out.push_str("null")
+    }
+    out.push_str(",\"key_name\":")
+    push_json_str(mut out, e.key_name, MAX_BINDING_TEXT_BYTES)
+    out.push_str(",\"key_label\":")
+    push_json_str(mut out, e.key_label, MAX_BINDING_TEXT_BYTES)
+    out.push_str(",\"mod_mask\":")
+    push_dec_u64(mut out, e.mod_mask.to_u64())
+    out.push_str(",\"modifiers\":")
+    push_binding_modifiers(mut out, e.mod_mask)
+    out.push_str(",\"context\":\"")
+    out.push_str(binding_context_name(e.context))
+    out.push_str("\",\"unbound\":")
+    out.push_str(if unbound { "true" } else { "false" })
+    out.push_str(",\"is_default\":")
+    out.push_str(if (e.flags & marrow.KEYBIND_FLAG_DEFAULT) != 0u32 { "true" } else { "false" })
+    out.push_str(",\"is_mod\":")
+    out.push_str(if (e.flags & marrow.KEYBIND_FLAG_MOD) != 0u32 { "true" } else { "false" })
+    out.push_str(",\"is_toggle\":")
+    out.push_str(if (e.flags & marrow.KEYBIND_FLAG_TOGGLE) != 0u32 { "true" } else { "false" })
+    out.push_str(",\"supports_mods\":")
+    out.push_str(if (e.flags & marrow.KEYBIND_FLAG_SUPPORTS_MODS) != 0u32 { "true" } else { "false" })
+    let has_conflict: bool = !unbound && (e.flags & marrow.KEYBIND_FLAG_CONFLICT) != 0u32
+    out.push_str(",\"conflict\":")
+    out.push_str(if has_conflict { "true" } else { "false" })
+    out.push_str(",\"conflicts_with\":[")
+    if !unbound {
+        let emitted: u64 = 0u64
+        let j: u64 = 0u64
+        while j < all.len() && emitted < MAX_BINDING_CONFLICTS_PER_ENTRY {
+            if j != idx {
+                let o: AgentBinding = all[j]
+                if !binding_is_unbound(o)
+                    && o.key_type == e.key_type
+                    && o.key_code == e.key_code
+                    && o.mod_mask == e.mod_mask
+                    && binding_contexts_overlap(e.context, o.context)
+                {
+                    if emitted > 0u64 { out.push_byte(',') }
+                    push_json_str(mut out, o.id, MAX_BINDING_TEXT_BYTES)
+                    emitted += 1u64
+                }
+            }
+            j += 1u64
+        }
+    }
+    out.push_str("]}")
+}
+
+priv fn handle_bindings_request(srv: AgentServer, frame: wire.HostFrame, query: [u8]) -> std.bytes.Bytes {
+    let is_server: bool = srv.host_asset_reload_mode == ASSET_RELOAD_MODE_SERVER
+        || (wire.get_u32_le(frame.bytes, wire.HF_HOST_FLAGS) & wire.HOST_FLAG_SERVER) != 0u32
+    if is_server {
+        return build_json_response(
+            409u16,
+            "{\"error\":\"dedicated_server\",\"available\":false,\"reason\":\"key mappings are client-only\"}",
+        )
+    }
+    let filters: Vec<BindingKeyFilter> = Vec.new<BindingKeyFilter>()
+    let limit: u64 = DEFAULT_BINDINGS_LIMIT
+    if parse_bindings_query(query, mut filters, mut limit) is .Some(reason) {
+        let eb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64)
+        eb.push_str("{\"error\":\"bad_query\",\"reason\":")
+        push_json_str(mut eb, reason, 128u64)
+        eb.push_byte('}')
+        return build_json_response(400u16, finish_utf8(eb))
+    }
+    if srv.bindings_revision == 0u64 {
+        return build_json_response(
+            409u16,
+            "{\"error\":\"catalog_unavailable\",\"available\":false,\"reason\":\"client keybind catalog has not been published yet\"}",
+        )
+    }
+
+    let all: [AgentBinding] = srv.bindings.view_of()
+    let has_filters: bool = filters.len() > 0u64
+    let q_counts: Vec<u64> = Vec.filled<u64>(filters.len(), 0u64)
+    let matched_idx: Vec<u64> = Vec.new<u64>()
+    let matched_total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < all.len() {
+        let hit: bool = if !has_filters {
+            true
+        } else {
+            let any: bool = false
+            let fi: u64 = 0u64
+            while fi < filters.len() {
+                if binding_matches_filter(all[i], filters[fi]) {
+                    q_counts[fi] += 1u64
+                    any = true
+                }
+                fi += 1u64
+            }
+            any
+        }
+        if hit {
+            matched_total += 1u64
+            if matched_idx.len() < limit {
+                matched_idx.push(i)
+            }
+        }
+        i += 1u64
+    }
+    let catalog_capped: bool = srv.bindings_total.to_u64() > all.len()
+    let truncated: bool = matched_total > matched_idx.len() || catalog_capped
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64 + matched_idx.len() * 256u64)
+    out.push_str("{\"available\":true,\"revision\":")
+    push_dec_u64(mut out, srv.bindings_revision)
+    out.push_str(",\"match_semantics\":\"potential_co_activation\",\"total\":")
+    push_dec_u64(mut out, srv.bindings_total.to_u64())
+    out.push_str(",\"matched\":")
+    push_dec_u64(mut out, matched_total)
+    out.push_str(",\"truncated\":")
+    out.push_str(if truncated { "true" } else { "false" })
+    out.push_str(",\"queries\":[")
+    let qi: u64 = 0u64
+    while qi < filters.len() {
+        if qi > 0u64 { out.push_byte(',') }
+        out.push_str("{\"input\":")
+        push_json_str(mut out, filters[qi].input, MAX_BINDING_KEY_TOKEN_BYTES)
+        out.push_str(",\"key_type\":\"")
+        out.push_str(binding_key_type_name(filters[qi].key_type))
+        out.push_str("\",\"sdk_key\":")
+        if filters[qi].sdk_key >= 0i32 {
+            push_dec_u64(mut out, filters[qi].sdk_key.to_u64())
+        } else {
+            out.push_str("null")
+        }
+        out.push_str(",\"key_name\":")
+        if filters[qi].canonical_name.len() > 0u64 {
+            push_json_str(mut out, filters[qi].canonical_name, MAX_BINDING_KEY_TOKEN_BYTES)
+        } else {
+            out.push_str("null")
+        }
+        out.push_str(",\"match_count\":")
+        push_dec_u64(mut out, q_counts[qi])
+        out.push_byte('}')
+        qi += 1u64
+    }
+    out.push_str("],\"entries\":[")
+    let mi: u64 = 0u64
+    while mi < matched_idx.len() {
+        if mi > 0u64 { out.push_byte(',') }
+        push_binding_entry_json(mut out, all, matched_idx[mi])
+        mi += 1u64
+    }
+    out.push_str("]}")
+    build_json_response(200u16, finish_utf8(out))
+}

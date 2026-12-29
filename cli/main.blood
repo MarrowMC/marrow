@@ -42,7 +42,7 @@ priv fn print_usage() needs { std.sys.Stdio } {
     b.push_str("  dev <mod-dir> [--game-dir <d>] [--poll]       watch and hot-reload code and assets\n")
     b.push_str("  install --prism <dir|ver> [--mc <ver>] [--build-pack <mods_dir>]  write PrismLauncher patch (optional fuse)\n")
     b.push_str("  drive <verb> [args...]                        control a running --agent instance\n")
-    b.push_str("  mcp [--game-dir <dir>] [--sdk <dir>] [--read-only]  JSON-RPC 2.0 stdio MCP server (8 tools)\n")
+    b.push_str("  mcp [--game-dir <dir>] [--sdk <dir>] [--read-only]  JSON-RPC 2.0 stdio MCP server (9 tools)\n")
     b.push_str("  skill                                         print self-contained SKILL.md for agents\n")
     b.push_str("  bench [--mods 200] [--watch] [--json]         run native fuse/mmap/SoA/trigram/watch bench\n")
     b.push_str("  bench-ab [--run|--dry-run|--list-arms] [--clot-arm-b <p>] [--hide-hud] [--hide-hand] [--ignore-zero-cpu-daemons] [--ignore-idle-process <name>] [opts]  run 3-machine A/B performance parity suite\n")
@@ -383,7 +383,7 @@ test "cli_mcp_protocol_framing" {
         _ => assert false,
     }
 
-    // tools/list returns all 8 tools with string ID echoed verbatim.
+    // tools/list returns all 9 tools with string ID echoed verbatim.
     let list_req: str = "{\"jsonrpc\":\"2.0\",\"id\":\"req-2\",\"method\":\"tools/list\"}"
     match mcp_handle_protocol(list_req) {
         .Some(.Some(resp)) => {
@@ -395,6 +395,7 @@ test "cli_mcp_protocol_framing" {
             assert resp.contains("\"mc_bench\"")
             assert resp.contains("\"mc_logs\"")
             assert resp.contains("\"mc_events\"")
+            assert resp.contains("\"mc_bindings\"")
             assert resp.contains("\"mc_screenshot\"")
         },
         _ => assert false,

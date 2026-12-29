@@ -666,3 +666,65 @@ test "issue_1098_chat_input_vtable_and_sync_gating" {
         assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_CHAT_INPUT_GET)
     }
 }
+
+test "issue_2715_rt_sync_agent_keybinds_and_get_bindings" {
+    provide {
+        sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv,
+    } {
+        let dir: str = test_temp_subdir("agent_bindings_2715")
+        assert try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+        let fa: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(fa)
+        let flags: u32 = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_AGENT | wire.HOST_FLAG_SPLASH_DONE
+        test_init_offheap_frame(fa, 0u64, 0u64, 0u64, wire.MC_26_4_1, flags)
+        rt_shutdown()
+        assert test_set_cfg(flags.to_u64(), "game_dir", dir) == 0i32
+        assert rt_init(fa, 0u64) == 0i32
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        let port: u32 = c0.agent.port
+        let tok: str = c0.agent.token.clone()
+        rt_slot_put<RuntimeCore>(ch, move c0)
+
+        // Before MKB1 is published -> 409 catalog_unavailable.
+        let b0: str = ap_get_bench_body("/bindings", tok, port)
+        assert b0.contains("\"catalog_unavailable\"")
+
+        // Apply MKB1 rev 11 and run rt_poll_control -> synced into AgentServer.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            assert rt_keybinds_apply_mkb1(mut b_sl[0u64].keybinds, kbt_build_sample_mkb1(11u64))
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        let _ = rt_poll_control(fa)
+        let b1: str = ap_get_bench_body("/bindings?key=space&key=c", tok, port)
+        assert b1.contains("\"revision\":11") && b1.contains("\"matched\":2")
+        assert b1.contains("\"key.jump\"") && b1.contains("\"sdk_key\":32")
+        assert b1.contains("\"key.demo.zoom\"") && b1.contains("\"sdk_key\":67")
+
+        // Clearing MKB1 returns GET /bindings to catalog_unavailable.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            rt_keybinds_clear_catalog(mut b_sl[0u64].keybinds)
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        let _ = rt_poll_control(fa)
+        let b2: str = ap_get_bench_body("/bindings", tok, port)
+        assert b2.contains("\"catalog_unavailable\"")
+
+        // Dedicated server flag returns dedicated_server (409).
+        {
+            let c_srv: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            c_srv.agent.host_asset_reload_mode = agent.ASSET_RELOAD_MODE_SERVER
+            rt_slot_put<RuntimeCore>(ch, move c_srv)
+        }
+        let b3: str = ap_get_bench_body("/bindings", tok, port)
+        assert b3.contains("\"dedicated_server\"")
+
+        rt_shutdown()
+    }
+}
