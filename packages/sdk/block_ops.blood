@@ -2297,6 +2297,68 @@ pub fn sim_begin_loot_modify_with_entities(
     })
 }
 
+@budget(max_heap_allocs: 0)
+priv fn sim_loot_item_max_stack_locked(st: SimState, item_hash: u64, meta_id: u32) -> u32 {
+    let i: u64 = 0u64
+    while i < st.automation.item_max_stacks.len() {
+        let (ih, mid, ms): (u64, u32, u32) = st.automation.item_max_stacks[i]
+        if ih == item_hash && mid == meta_id && ms > 0u32 {
+            return sim_player_inv_clamp_max_stack(ms)
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < st.item_comp.details_for.len() {
+        if st.item_comp.details_for[j].item_hash == item_hash
+            && st.item_comp.details_for[j].meta_id == meta_id
+            && st.item_comp.details_for[j].details.details.max_stack > 0u32
+        {
+            return sim_player_inv_clamp_max_stack(st.item_comp.details_for[j].details.details.max_stack)
+        }
+        j += 1u64
+    }
+    if meta_id != 0u32 {
+        let k: u64 = 0u64
+        while k < st.automation.item_max_stacks.len() {
+            let (ih, mid, ms): (u64, u32, u32) = st.automation.item_max_stacks[k]
+            if ih == item_hash && mid == 0u32 && ms > 0u32 {
+                return sim_player_inv_clamp_max_stack(ms)
+            }
+            k += 1u64
+        }
+        let m: u64 = 0u64
+        while m < st.item_comp.details_for.len() {
+            if st.item_comp.details_for[m].item_hash == item_hash
+                && st.item_comp.details_for[m].meta_id == 0u32
+                && st.item_comp.details_for[m].details.details.max_stack > 0u32
+            {
+                return sim_player_inv_clamp_max_stack(st.item_comp.details_for[m].details.details.max_stack)
+            }
+            m += 1u64
+        }
+    }
+    64u32
+}
+
+priv fn sim_append_loot_stacks(
+    mut dst: Vec<LootStack>,
+    item_hash: u64,
+    total_count: u32,
+    meta_id: u32,
+    max_stack: u32,
+) {
+    if item_hash == 0u64 || total_count == 0u32 {
+        return
+    }
+    let cap: u32 = if max_stack == 0u32 { 1u32 } else { max_stack }
+    let rem: u32 = total_count
+    while rem > 0u32 {
+        let take: u32 = if rem < cap { rem } else { cap }
+        dst.push(LootStack { item_hash, count: take, meta_id })
+        rem -= take
+    }
+}
+
 /// Applies all queued `LootEdit`s, clears the active simulated `HOOK_LOOT_MODIFY` context,
 /// and returns the resulting non-empty `LootStack` list.
 pub fn sim_finish_loot_modify(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<LootStack> {
@@ -2310,7 +2372,10 @@ pub fn sim_finish_loot_modify(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> V
         while ei < edits.len() {
             let e: LootEdit = edits[ei]
             if e.op == LOOT_EDIT_ADD {
-                cur.push(LootStack { item_hash: e.a_hash, count: e.count, meta_id: e.meta_id })
+                if e.a_hash != 0u64 && e.count > 0u32 && e.count <= 4096u32 {
+                    let ms: u32 = sim_loot_item_max_stack_locked(st, e.a_hash, e.meta_id)
+                    sim_append_loot_stacks(mut cur, e.a_hash, e.count, e.meta_id, ms)
+                }
             } else if e.op == LOOT_EDIT_ADD_TABLE {
                 if st.block_ops.named_loot_tables.get_view(e.a_hash) is .Some(sub) {
                     let si: u64 = 0u64
@@ -2328,9 +2393,16 @@ pub fn sim_finish_loot_modify(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> V
                     let it: LootStack = cur[si]
                     if it.item_hash == e.a_hash {
                         if e.b_hash != 0u64 {
-                            let nc: u32 = if e.count == 0u32 { it.count } else { e.count }
+                            let nc: u32 = if e.count == 0u32 {
+                                it.count
+                            } else if e.count > 4096u32 {
+                                4096u32
+                            } else {
+                                e.count
+                            }
                             if nc > 0u32 {
-                                next.push(LootStack { item_hash: e.b_hash, count: nc, meta_id: e.meta_id })
+                                let ms: u32 = sim_loot_item_max_stack_locked(st, e.b_hash, e.meta_id)
+                                sim_append_loot_stacks(mut next, e.b_hash, nc, e.meta_id, ms)
                             }
                         }
                     } else {

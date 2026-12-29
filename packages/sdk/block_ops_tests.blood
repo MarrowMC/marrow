@@ -1608,3 +1608,44 @@ test "issue_2494_sim_loot_actors_cleared_on_finish_and_next_roll" {
         assert WorldWrite.loot_actors() is .None
     }
 }
+
+test "issue_2510_sim_loot_add_and_replace_split_at_max_stack" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let empty: [LootStack; 0] = []
+    let coal: u64 = std.hash.xxh64("minecraft:coal", 0u64)
+    let gold: u64 = std.hash.xxh64("minecraft:gold_ingot", 0u64)
+    let diamond: u64 = std.hash.xxh64("minecraft:diamond", 0u64)
+    let pearl: u64 = std.hash.xxh64("minecraft:ender_pearl", 0u64)
+    sim_set_item_max_stack(s, pearl, 0u32, 16u32)
+
+    provide { SimHost(s) } {
+        // Default max stack 64: adding 65 splits into [64, 1] before replace runs.
+        sim_begin_loot_modify(s, loot_context_info_empty(), empty)
+        assert loot_add(coal, 65u32, 0u32)
+        assert loot_replace(coal, gold, 1u32)
+        let a: Vec<LootStack> = sim_finish_loot_modify(s)
+        assert a.len() == 2u64
+        assert a[0u64] == LootStack { item_hash: gold, count: 1u32, meta_id: 0u32 }
+        assert a[1u64] == LootStack { item_hash: gold, count: 1u32, meta_id: 0u32 }
+
+        // Custom max stack 16 (and meta_id fallback to meta 0) splits and keeps meta_id.
+        sim_begin_loot_modify(s, loot_context_info_empty(), empty)
+        assert loot_add(pearl, 33u32, 5u32)
+        let b: Vec<LootStack> = sim_finish_loot_modify(s)
+        assert b.len() == 3u64
+        assert b[0u64] == LootStack { item_hash: pearl, count: 16u32, meta_id: 5u32 }
+        assert b[1u64] == LootStack { item_hash: pearl, count: 16u32, meta_id: 5u32 }
+        assert b[2u64] == LootStack { item_hash: pearl, count: 1u32, meta_id: 5u32 }
+
+        // REPLACE also splits oversized output before a chained REPLACE.
+        sim_begin_loot_modify(s, loot_context_info_empty(), [LootStack { item_hash: coal, count: 1u32, meta_id: 0u32 }])
+        assert loot_replace(coal, gold, 130u32)
+        assert loot_replace(gold, diamond, 1u32)
+        let c: Vec<LootStack> = sim_finish_loot_modify(s)
+        assert c.len() == 3u64
+        assert c[0u64].item_hash == diamond && c[0u64].count == 1u32
+        assert c[1u64].item_hash == diamond && c[1u64].count == 1u32
+        assert c[2u64].item_hash == diamond && c[2u64].count == 1u32
+    }
+}
