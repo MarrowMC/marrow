@@ -2673,3 +2673,33 @@ test "issue_2422_mtag_preserves_nested_function_tag_paths" {
     assert tag_has(mtag.view_of(), fn_reg, id_hash("demo:start"), id_hash("demo:ring"))
     assert !tag_has(mtag.view_of(), custom_tag_registry_kind("function:round"), id_hash("demo:start"), id_hash("demo:ring"))
 }
+
+test "issue_2425_tag_compiler_rejects_non_boolean_replace" {
+    let warns: Vec<str> = Vec.new<str>()
+    let tc: TagCompiler = TagCompiler.new()
+    assert tc.add_json(.Item, "demo:pass", "{\"values\":[\"minecraft:paper\"]}", mut warns)
+    assert warns.len() == 0u64
+    let vals_before: u64 = tc.vals.len()
+
+    // Non-boolean `replace` values are rejected with a warning and roll back staged values,
+    // both before and after `values`.
+    for bad in ["\"true\"", "\"false\"", "1", "0", "null", "[]", "{}"] {
+        let w0: u64 = warns.len()
+        assert !tc.add_json(.Item, "demo:pass", "{\"replace\":${bad},\"values\":[\"minecraft:diamond\"]}", mut warns)
+        assert tc.vals.len() == vals_before
+        assert warns.len() == w0 + 1u64
+        assert t_bytes_contains(warns[w0], "tag replace must be a boolean")
+
+        let w1: u64 = warns.len()
+        assert !tc.add_json(.Item, "demo:pass", "{\"values\":[\"minecraft:diamond\",\"minecraft:emerald\"],\"replace\":${bad}}", mut warns)
+        assert tc.vals.len() == vals_before
+        assert warns.len() == w1 + 1u64
+        assert t_bytes_contains(warns[w1], "tag replace must be a boolean")
+    }
+
+    let mtag: Vec<u8> = tc.finish(mut warns)
+    assert verify_mtag(mtag.view_of())
+    assert tag_member_count(mtag.view_of(), .Item, id_hash("demo:pass")) == 1u32
+    assert tag_has(mtag.view_of(), .Item, id_hash("demo:pass"), id_hash("minecraft:paper"))
+    assert !tag_has(mtag.view_of(), .Item, id_hash("demo:pass"), id_hash("minecraft:diamond"))
+}

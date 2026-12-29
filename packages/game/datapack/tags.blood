@@ -842,12 +842,23 @@ priv fn tg_add_json_inner(
                             return false
                         },
                     }
-                    if vk is .Bool {
-                        is_replace = try {
-                            f.value.as_bool()?
-                        } catch {
-                            std.json.Bad { .. } => false,
+                    if !(vk is .Bool) {
+                        tg_truncate_vals(mut c.vals, vals_start)
+                        if !is_builtin {
+                            warnings.push(dp_concat("tag replace must be a boolean: ", tag_id))
                         }
+                        return false
+                    }
+                    is_replace = try {
+                        f.value.as_bool()?
+                    } catch {
+                        std.json.Bad { .. } => {
+                            tg_truncate_vals(mut c.vals, vals_start)
+                            if !is_builtin {
+                                warnings.push(dp_concat("tag replace must be a boolean: ", tag_id))
+                            }
+                            return false
+                        },
                     }
                 } else if f.key_eq("values") {
                     let vk: std.json.Kind = try {
