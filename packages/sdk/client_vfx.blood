@@ -953,6 +953,8 @@ pub struct SimClientVfxState {
     pub filters: Map<u32, SimParticleFilter>
     /// Simulated heightmap Y values keyed by mixed `(dim, kind, x, z)`.
     pub heightmaps: Map<u64, i32>
+    priv client_heightmaps: Map<u64, Option<i32>>
+    priv server_heightmaps: Map<u64, Option<i32>>
     /// Simulated `BiomeClimate` values keyed by mixed `(dim, x, y, z)`.
     pub climates: Map<u64, BiomeClimate>
     /// Simulated `block_tint_at` values keyed by mixed `(dim, state_id, x, y, z, tint_index)`.
@@ -1056,6 +1058,8 @@ pub fn sim_client_vfx_state_new() -> SimClientVfxState {
         spawned_this_tick: 0u32,
         filters: Map.new<u32, SimParticleFilter>(),
         heightmaps: Map.new<u64, i32>(),
+        client_heightmaps: Map.new<u64, Option<i32>>(),
+        server_heightmaps: Map.new<u64, Option<i32>>(),
         climates: Map.new<u64, BiomeClimate>(),
         block_tints: Map.new<u64, u32>(),
         entity_meta: Map.new<u64, EntityVisualMeta>(),
@@ -1180,6 +1184,74 @@ pub fn sim_push_intercepted_particle(s: std.sync.Shared<std.sync.Mutex<SimState>
 pub fn sim_set_heightmap_y(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, kind: u8, x: i32, z: i32, y: i32) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.client_vfx.heightmaps.insert(cv_hm_key(dim, kind, x, z), y)
+    })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_clear_heightmaps_locked(mut cv: SimClientVfxState) {
+    cv.heightmaps.clear()
+    cv.client_heightmaps.clear()
+    cv.server_heightmaps.clear()
+}
+
+/// Sets a per-domain `WorldRead.heightmap_y` override on `SimHost` for `domain`
+/// (`STATE_DOMAIN_CLIENT`, `STATE_DOMAIN_SERVER`, or `STATE_DOMAIN_SHARED`).
+///
+/// For `STATE_DOMAIN_CLIENT` and `STATE_DOMAIN_SERVER`, passing `.None` records an explicit
+/// absent column that shadows the shared `sim_set_heightmap_y` fallback until cleared with
+/// `sim_clear_heightmap_y_in_domain` or `sim_clear_heightmaps`. For `STATE_DOMAIN_SHARED`,
+/// `.Some(y)` updates and `.None` removes the shared fallback entry. Unknown domains are ignored.
+pub fn sim_set_heightmap_y_in_domain(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    kind: u8,
+    x: i32,
+    z: i32,
+    domain: u32,
+    value: Option<i32>,
+) {
+    let key: u64 = cv_hm_key(dim, kind, x, z)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if domain == STATE_DOMAIN_CLIENT {
+            st.client_vfx.client_heightmaps.insert(key, value)
+        } else if domain == STATE_DOMAIN_SERVER {
+            st.client_vfx.server_heightmaps.insert(key, value)
+        } else if domain == STATE_DOMAIN_SHARED {
+            match value {
+                .Some(y) => { st.client_vfx.heightmaps.insert(key, y) },
+                .None => { let _ = st.client_vfx.heightmaps.remove(key) },
+            }
+        }
+    })
+}
+
+/// Removes a per-domain `WorldRead.heightmap_y` override (or the shared entry when `domain` is
+/// `STATE_DOMAIN_SHARED`) on `SimHost`, restoring fallback to `sim_set_heightmap_y`.
+/// Unknown domains are ignored.
+pub fn sim_clear_heightmap_y_in_domain(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    kind: u8,
+    x: i32,
+    z: i32,
+    domain: u32,
+) {
+    let key: u64 = cv_hm_key(dim, kind, x, z)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if domain == STATE_DOMAIN_CLIENT {
+            let _ = st.client_vfx.client_heightmaps.remove(key)
+        } else if domain == STATE_DOMAIN_SERVER {
+            let _ = st.client_vfx.server_heightmaps.remove(key)
+        } else if domain == STATE_DOMAIN_SHARED {
+            let _ = st.client_vfx.heightmaps.remove(key)
+        }
+    })
+}
+
+/// Clears all shared and per-domain simulated `WorldRead.heightmap_y` fixtures on `SimHost`.
+pub fn sim_clear_heightmaps(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_clear_heightmaps_locked(mut st.client_vfx)
     })
 }
 
@@ -1441,7 +1513,17 @@ pub fn sim_heightmap_y_locked(st: SimState, dim: i32, kind: u8, x: i32, z: i32) 
     if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 || kind > HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES {
         return .None
     }
-    st.client_vfx.heightmaps.lookup(cv_hm_key(dim, kind, x, z))
+    let key: u64 = cv_hm_key(dim, kind, x, z)
+    if st.active_state_domain == STATE_DOMAIN_CLIENT {
+        if st.client_vfx.client_heightmaps.lookup(key) is .Some(ov) {
+            return ov
+        }
+    } else if st.active_state_domain == STATE_DOMAIN_SERVER {
+        if st.client_vfx.server_heightmaps.lookup(key) is .Some(ov) {
+            return ov
+        }
+    }
+    st.client_vfx.heightmaps.lookup(key)
 }
 
 /// Locked `SimState` implementation of `WorldRead.biome_climate_at`.

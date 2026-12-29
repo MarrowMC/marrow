@@ -362,6 +362,52 @@ priv fn cv_read_entity_age_zero_alloc(eid: ai.EntityId) -> Option<i32> needs { W
     WorldRead.entity_age_ticks(eid)
 }
 
+test "issue_3132_sim_heightmap_y_per_domain_overrides" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let kind: u8 = HEIGHTMAP_WORLD_SURFACE
+
+    provide { SimHost(s) } {
+        // Shared fallback is visible to all domains.
+        sim_set_heightmap_y(s, 0i32, kind, 1024i32, 0i32, 96i32)
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert WorldRead.heightmap_y(0i32, kind, 1024i32, 0i32) == .Some(96i32)
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldRead.heightmap_y(0i32, kind, 1024i32, 0i32) == .Some(96i32)
+
+        // Explicit absent client override shadows the shared fallback without affecting server.
+        sim_set_heightmap_y_in_domain(s, 0i32, kind, 1024i32, 0i32, STATE_DOMAIN_CLIENT, .None)
+        assert WorldRead.heightmap_y(0i32, kind, 1024i32, 0i32) is .None
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert WorldRead.heightmap_y(0i32, kind, 1024i32, 0i32) == .Some(96i32)
+        sim_set_active_state_domain(s, STATE_DOMAIN_SHARED)
+        assert WorldRead.heightmap_y(0i32, kind, 1024i32, 0i32) == .Some(96i32)
+
+        // Client can lag at a stale height while server advances independently.
+        sim_set_heightmap_y_in_domain(s, 0i32, kind, 1024i32, 0i32, STATE_DOMAIN_CLIENT, .Some(84i32))
+        sim_set_heightmap_y_in_domain(s, 0i32, kind, 1024i32, 0i32, STATE_DOMAIN_SERVER, .Some(110i32))
+        // Unknown domain is ignored.
+        sim_set_heightmap_y_in_domain(s, 0i32, kind, 1024i32, 0i32, 99u32, .Some(1i32))
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldRead.heightmap_y(0i32, kind, 1024i32, 0i32) == .Some(84i32)
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert WorldRead.heightmap_y(0i32, kind, 1024i32, 0i32) == .Some(110i32)
+
+        // Clearing client override restores the shared fallback; server override stays intact.
+        sim_clear_heightmap_y_in_domain(s, 0i32, kind, 1024i32, 0i32, STATE_DOMAIN_CLIENT)
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldRead.heightmap_y(0i32, kind, 1024i32, 0i32) == .Some(96i32)
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert WorldRead.heightmap_y(0i32, kind, 1024i32, 0i32) == .Some(110i32)
+
+        // sim_clear_heightmaps clears both shared and per-domain entries.
+        sim_clear_heightmaps(s)
+        assert WorldRead.heightmap_y(0i32, kind, 1024i32, 0i32) is .None
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldRead.heightmap_y(0i32, kind, 1024i32, 0i32) is .None
+    }
+}
+
 test "issue_1070_entity_age_ticks_and_lifetime_constants_sim_host" {
     assert ITEM_ENTITY_LIFETIME_TICKS == 6000i32
     assert ITEM_ENTITY_INFINITE_LIFETIME == -32768i32
