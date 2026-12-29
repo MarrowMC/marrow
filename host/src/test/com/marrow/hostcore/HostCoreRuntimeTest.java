@@ -20633,6 +20633,71 @@ public final class HostCoreRuntimeTest {
                 check(r.isClosed(), "i3627: all closed after clear");
             }
         }
+
+        // #3631: RecipeBookCodec.encode reuses normalized spans for shared tag arrays while keeping
+        // exact wire parity with distinct cloned arrays, zeros, duplicates, dup IDs, and overflow.
+        {
+            long[] tagA = new long[40]; // > 32 threshold, with zeros and duplicates
+            tagA[0] = 0L;
+            for (int i = 1; i < 38; i++) tagA[i] = Xxh64.hash("marrow:tagA_" + (i % 34));
+            tagA[38] = 0L;
+            tagA[39] = tagA[1];
+            long[] tagB = new long[] { 0L, 0L, 0L }; // all-zero -> empty span
+            long[] tagC = new long[] { 77L, 88L, 77L, 99L };
+
+            List<RecipeBookCodec.RecipeEntry> shared = List.of(
+                new RecipeBookCodec.RecipeEntry(2, RecipeBookCodec.KIND_SHAPELESS, 0, 0, 500L, 1, 0L,
+                    new long[][] { tagA, tagB, tagA, tagC, tagA }),
+                new RecipeBookCodec.RecipeEntry(1, RecipeBookCodec.KIND_SHAPED, 2, 2, 501L, 4, 0L,
+                    new long[][] { tagA, tagC, tagB, tagA }),
+                new RecipeBookCodec.RecipeEntry(1, RecipeBookCodec.KIND_SHAPELESS, 0, 0, 999L, 1, 0L,
+                    new long[][] { tagC }) // duplicate ID skipped
+            );
+            List<RecipeBookCodec.RecipeEntry> cloned = List.of(
+                new RecipeBookCodec.RecipeEntry(2, RecipeBookCodec.KIND_SHAPELESS, 0, 0, 500L, 1, 0L,
+                    new long[][] { tagA.clone(), tagB.clone(), tagA.clone(), tagC.clone(), tagA.clone() }),
+                new RecipeBookCodec.RecipeEntry(1, RecipeBookCodec.KIND_SHAPED, 2, 2, 501L, 4, 0L,
+                    new long[][] { tagA.clone(), tagC.clone(), tagB.clone(), tagA.clone() }),
+                new RecipeBookCodec.RecipeEntry(1, RecipeBookCodec.KIND_SHAPELESS, 0, 0, 999L, 1, 0L,
+                    new long[][] { tagC.clone() })
+            );
+            byte[] bShared = RecipeBookCodec.encode(shared);
+            byte[] bCloned = RecipeBookCodec.encode(cloned);
+            check(RecipeBookCodec.hasValidHeader(bShared), "i3631: valid MRB1 header");
+            check(Arrays.equals(bShared, bCloned), "i3631: shared arrays match cloned arrays byte-for-byte");
+            checkEq(2, HostCallCodec.getLe32(bShared, 8), "i3631: 2 unique recipes");
+            checkEq(9, HostCallCodec.getLe32(bShared, 12), "i3631: 9 ingredient slots");
+            checkEq(34 + 3, HostCallCodec.getLe32(bShared, 16), "i3631: 37 pooled unique hashes");
+
+            // Mutating caller array between separate encode() calls is visible (no cross-call retention).
+            long[] mutable = new long[] { 1L, 2L };
+            byte[] m1 = RecipeBookCodec.encode(List.of(
+                new RecipeBookCodec.RecipeEntry(1, RecipeBookCodec.KIND_SHAPELESS, 0, 0, 10L, 1, 0L,
+                    new long[][] { mutable, mutable })));
+            mutable[0] = 3L;
+            byte[] m2 = RecipeBookCodec.encode(List.of(
+                new RecipeBookCodec.RecipeEntry(1, RecipeBookCodec.KIND_SHAPELESS, 0, 0, 10L, 1, 0L,
+                    new long[][] { mutable, mutable })));
+            check(!Arrays.equals(m1, m2), "i3631: no cross-encode cache retention");
+
+            // Overflow rollback keeps prior recipes intact and drops the overflowing recipe cleanly.
+            ArrayList<RecipeBookCodec.RecipeEntry> over = new ArrayList<>();
+            int blocks = RecipeBookCodec.MAX_TOTAL_ITEMS / RecipeBookCodec.MAX_ITEMS_PER_INGREDIENT; // 64
+            for (int b = 0; b < blocks; b++) {
+                long[] chunk = new long[RecipeBookCodec.MAX_ITEMS_PER_INGREDIENT];
+                long base = ((long) (b + 1)) << 32;
+                for (int i = 0; i < chunk.length; i++) chunk[i] = base | (i + 1);
+                over.add(new RecipeBookCodec.RecipeEntry(b + 1, RecipeBookCodec.KIND_SHAPELESS, 0, 0,
+                    base, 1, 0L, new long[][] { chunk, chunk }));
+            }
+            long[] extra = new long[] { 0xDEAD_BEEFL };
+            over.add(new RecipeBookCodec.RecipeEntry(blocks + 1, RecipeBookCodec.KIND_SHAPELESS, 0, 0,
+                1L, 1, 0L, new long[][] { extra, extra }));
+            byte[] bOver = RecipeBookCodec.encode(over);
+            check(RecipeBookCodec.hasValidHeader(bOver), "i3631: overflow MRB1 valid");
+            checkEq(blocks, HostCallCodec.getLe32(bOver, 8), "i3631: overflow stops before partial recipe");
+            checkEq(RecipeBookCodec.MAX_TOTAL_ITEMS, HostCallCodec.getLe32(bOver, 16), "i3631: exact pool cap");
+        }
         check(VersionPolicy.checkClotCompat("prev-840.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x5341F88D34A36249L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1417: prior 840-op SDK_SCHEMA_HASH stays compatible");

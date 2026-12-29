@@ -3,6 +3,7 @@ package com.marrow.hostcore;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 
 /**
@@ -219,10 +220,17 @@ public final class RecipeBookCodec {
         long[] itemPool = new long[Math.max(64, Math.min(MAX_TOTAL_ITEMS, estRecipes * 4))];
         int itemCount = 0;
         HashMap<LongSliceKey, Integer> intern = new HashMap<>();
+        // Per-encode identity cache mapping already-normalized input long[] arrays to packed
+        // ((long) itemStart << 32) | itemLen so shared tag arrays skip repeated dedupHashes calls.
+        IdentityHashMap<long[], Long> byArray = new IdentityHashMap<>();
+        long[] lastRaw = null;
+        int lastStart = 0;
+        int lastLen = 0;
 
         boolean hasPrev = false;
         int prevId = 0;
         ArrayList<LongSliceKey> newlyInterned = new ArrayList<>(16);
+        ArrayList<long[]> newlyCachedArrays = new ArrayList<>(16);
 
         for (RecipeEntry e : sorted) {
             if (hasPrev && e.id == prevId) {
@@ -251,6 +259,7 @@ public final class RecipeBookCodec {
             int savedIngCount = ingCount;
             int savedItemCount = itemCount;
             newlyInterned.clear();
+            newlyCachedArrays.clear();
             boolean overflow = false;
 
             if (ingCount + slotCount > ingStarts.length) {
@@ -260,8 +269,39 @@ public final class RecipeBookCodec {
             }
 
             for (int s = 0; s < slotCount; s++) {
-                long[] dedup = dedupHashes(rawIngs[s]);
+                long[] raw = rawIngs[s];
+                if (raw == null || raw.length == 0) {
+                    ingStarts[ingCount] = 0;
+                    ingLens[ingCount] = 0;
+                    ingCount++;
+                    continue;
+                }
+                if (raw == lastRaw) {
+                    ingStarts[ingCount] = lastStart;
+                    ingLens[ingCount] = lastLen;
+                    ingCount++;
+                    continue;
+                }
+                Long cachedSpan = byArray.get(raw);
+                if (cachedSpan != null) {
+                    long packed = cachedSpan.longValue();
+                    int st = (int) (packed >>> 32);
+                    int ln = (int) packed;
+                    lastRaw = raw;
+                    lastStart = st;
+                    lastLen = ln;
+                    ingStarts[ingCount] = st;
+                    ingLens[ingCount] = ln;
+                    ingCount++;
+                    continue;
+                }
+                long[] dedup = dedupHashes(raw);
                 if (dedup.length == 0) {
+                    byArray.put(raw, Long.valueOf(0L));
+                    newlyCachedArrays.add(raw);
+                    lastRaw = raw;
+                    lastStart = 0;
+                    lastLen = 0;
                     ingStarts[ingCount] = 0;
                     ingLens[ingCount] = 0;
                     ingCount++;
@@ -270,7 +310,13 @@ public final class RecipeBookCodec {
                 LongSliceKey key = new LongSliceKey(dedup);
                 Integer existing = intern.get(key);
                 if (existing != null) {
-                    ingStarts[ingCount] = existing.intValue();
+                    int st = existing.intValue();
+                    byArray.put(raw, Long.valueOf(((long) st << 32) | (dedup.length & 0xFFFF_FFFFL)));
+                    newlyCachedArrays.add(raw);
+                    lastRaw = raw;
+                    lastStart = st;
+                    lastLen = dedup.length;
+                    ingStarts[ingCount] = st;
                     ingLens[ingCount] = dedup.length;
                     ingCount++;
                     continue;
@@ -288,6 +334,11 @@ public final class RecipeBookCodec {
                 itemCount += dedup.length;
                 intern.put(key, Integer.valueOf(start));
                 newlyInterned.add(key);
+                byArray.put(raw, Long.valueOf(((long) start << 32) | (dedup.length & 0xFFFF_FFFFL)));
+                newlyCachedArrays.add(raw);
+                lastRaw = raw;
+                lastStart = start;
+                lastLen = dedup.length;
                 ingStarts[ingCount] = start;
                 ingLens[ingCount] = dedup.length;
                 ingCount++;
@@ -303,6 +354,10 @@ public final class RecipeBookCodec {
                 for (LongSliceKey k : newlyInterned) {
                     intern.remove(k);
                 }
+                for (long[] arr : newlyCachedArrays) {
+                    byArray.remove(arr);
+                }
+                lastRaw = null;
                 break;
             }
 
