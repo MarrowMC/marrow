@@ -6532,3 +6532,62 @@ test "issue_3840_atlas_cache_ensure_aliases_filters_non_png_zero_alloc_and_prese
         assert std.perf.heap_allocs() == w0
     }
 }
+priv fn t3843_push_ent(mut sl: SlotAtlas, path: str, w: u32, h: u32) {
+    let ridx: u64 = sl.sprite_rects.len()
+    sl.sprite_index.insert(path.clone(), ridx)
+    sl.sprite_paths.push(path.clone())
+    sl.sprite_rects.push(AtlasSpriteRect { page: 0u32, x: 0u32, y: 0u32, w, h })
+}
+
+test "issue_3843_manifest_gui_sprites_use_aligned_rect_and_preserve_precedence" {
+    provide { sys.SysC, RtC } {
+        // Populate two sparse slots (3 and 1023) with pre-loaded manifests and empty VFS slices;
+        // slot 3 has a shared sprite (16x32), a zero-sized rect (0x0) that must fall back to slot 1023 (24x48),
+        // a standalone-shadowed sprite, and a non-GUI sprite.
+        let cb: pack.ClotBuilder = pack.ClotBuilder.new()
+        let bytes: Vec<u8> = cb.finish()
+        let addr: u64 = test_alloc_copy(bytes.view_of())
+        defer RtC.mrt_free(addr)
+        let addrs: Vec<u64> = Vec.filled<u64>(MAX_MMAP_SLOTS.to_u64(), 0u64)
+        let lens: Vec<u64> = Vec.filled<u64>(MAX_MMAP_SLOTS.to_u64(), 0u64)
+        addrs[3u64] = addr; lens[3u64] = bytes.len()
+        addrs[1023u64] = addr; lens[1023u64] = bytes.len()
+
+        let cache: SlotAtlasCache = slot_atlas_cache_new()
+        let c3: u64 = atlas_cache_slot_idx(mut cache, 3u64)
+        cache.slots[c3].manifest_loaded = true
+        t3843_push_ent(mut cache.slots[c3], "assets/m/textures/gui/standalone.png", 99u32, 99u32)
+        t3843_push_ent(mut cache.slots[c3], "assets/m/textures/gui/shared.png", 16u32, 32u32)
+        t3843_push_ent(mut cache.slots[c3], "assets/m/textures/gui/zero_first.png", 0u32, 0u32)
+        t3843_push_ent(mut cache.slots[c3], "assets/m/textures/item/skip.png", 16u32, 16u32)
+
+        let c1023: u64 = atlas_cache_slot_idx(mut cache, 1023u64)
+        cache.slots[c1023].manifest_loaded = true
+        t3843_push_ent(mut cache.slots[c1023], "assets/m/textures/gui/shared.png", 64u32, 64u32)
+        t3843_push_ent(mut cache.slots[c1023], "assets/m/textures/gui/zero_first.png", 24u32, 48u32)
+        t3843_push_ent(mut cache.slots[c1023], "assets/m/textures/gui/only_high.png", 16u32, 32u32)
+
+        let seen: Map<str, bool> = Map.new<str, bool>()
+        let entries: Vec<GuiSpritePreloadEntry> = Vec.new<GuiSpritePreloadEntry>()
+        // Simulate standalone VFS pass already claiming standalone.png at 8x8.
+        seen.insert("assets/m/textures/gui/standalone.png", true)
+        entries.push(GuiSpritePreloadEntry { path: "assets/m/textures/gui/standalone.png", width: 8u32, height: 8u32 })
+
+        collect_manifest_slot_gui_sprites(addrs.view_of(), lens.view_of(), mut cache, c3, mut seen, mut entries)
+        // Pass empty addrs/lens for c1023 to prove only_high.png takes its aligned rect directly without scanning VFS/slots.
+        let no_a: [u64; 0] = []
+        collect_manifest_slot_gui_sprites(no_a, no_a, mut cache, c1023, mut seen, mut entries)
+
+        assert entries.len() == 4u64
+        let order: Vec<u64> = sort_gui_sprite_preload_order(entries.view_of())
+        // Height desc, width desc, path asc: zero_first (24x48), only_high (16x32), shared (16x32), standalone (8x8).
+        assert entries[order[0u64]].path == "assets/m/textures/gui/zero_first.png"
+        assert entries[order[0u64]].width == 24u32 && entries[order[0u64]].height == 48u32
+        assert entries[order[1u64]].path == "assets/m/textures/gui/only_high.png"
+        assert entries[order[1u64]].width == 16u32 && entries[order[1u64]].height == 32u32
+        assert entries[order[2u64]].path == "assets/m/textures/gui/shared.png"
+        assert entries[order[2u64]].width == 16u32 && entries[order[2u64]].height == 32u32
+        assert entries[order[3u64]].path == "assets/m/textures/gui/standalone.png"
+        assert entries[order[3u64]].width == 8u32 && entries[order[3u64]].height == 8u32
+    }
+}

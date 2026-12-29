@@ -11089,6 +11089,44 @@ priv fn collect_clot_slot_gui_sprites(
     }
 }
 
+// Collects unseen GUI sprite entries from an already-loaded slot manifest `cache.slots[ci]`.
+// Because `preload_clot_gui_sprites` scans all standalone VFS GUI sprites first and then visits
+// manifests in ascending slot order, the first unseen entry with a valid positive aligned
+// `AtlasSpriteRect` already has its exact winning dimensions without re-scanning slots `0..=ci`.
+// Unresolved/zero-sized or oversized-path entries fall back to `collect_clot_gui_sprite`.
+priv fn collect_manifest_slot_gui_sprites(
+    addrs: [u64],
+    lens: [u64],
+    mut cache: SlotAtlasCache,
+    ci: u64,
+    mut seen_paths: Map<str, bool>,
+    mut entries: Vec<GuiSpritePreloadEntry>,
+) needs { sys.SysC } {
+    let pn: u64 = cache.slots[ci].sprite_paths.len()
+    let rn: u64 = cache.slots[ci].sprite_rects.len()
+    let pi: u64 = 0u64
+    while pi < pn {
+        if is_extra_gui_sprite_path(cache.slots[ci].sprite_paths[pi])
+            && !seen_paths.contains_str(cache.slots[ci].sprite_paths[pi])
+        {
+            let p: str = cache.slots[ci].sprite_paths[pi].clone()
+            let rect_opt: Option<AtlasSpriteRect> = if pi < rn && p.len() <= MAX_ABI_STR_BYTES {
+                let r: AtlasSpriteRect = cache.slots[ci].sprite_rects[pi]
+                if r.w > 0u32 && r.h > 0u32 { .Some(r) } else { .None }
+            } else {
+                .None
+            }
+            if rect_opt is .Some(rect) {
+                seen_paths.insert(p.clone(), true)
+                entries.push(GuiSpritePreloadEntry { path: move p, width: rect.w, height: rect.h })
+            } else {
+                collect_clot_gui_sprite(addrs, lens, mut cache, move p, mut seen_paths, mut entries)
+            }
+        }
+        pi += 1u64
+    }
+}
+
 priv fn sort_gui_sprite_preload_order(entries: [GuiSpritePreloadEntry]) -> Vec<u64> {
     let n: u64 = entries.len()
     let order: Vec<u64> = Vec.with_capacity<u64>(n)
@@ -11138,17 +11176,7 @@ priv fn preload_clot_gui_sprites(
         if addr != 0u64 && len != 0u64 {
             let ci: u64 = atlas_cache_slot_idx(mut cache, slot_i)
             atlas_load_manifest(mut cache.slots[ci], addr, len)
-            let pn: u64 = cache.slots[ci].sprite_paths.len()
-            let pi: u64 = 0u64
-            while pi < pn {
-                if is_extra_gui_sprite_path(cache.slots[ci].sprite_paths[pi])
-                    && !seen_paths.contains_str(cache.slots[ci].sprite_paths[pi])
-                {
-                    let p: str = cache.slots[ci].sprite_paths[pi].clone()
-                    collect_clot_gui_sprite(addrs, lens, mut cache, move p, mut seen_paths, mut entries)
-                }
-                pi += 1u64
-            }
+            collect_manifest_slot_gui_sprites(addrs, lens, mut cache, ci, mut seen_paths, mut entries)
         }
         slot_i += 1u64
     }
