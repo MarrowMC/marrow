@@ -626,3 +626,41 @@ test "wsave_issue_3177_restore_snapshot_moved_removed_dup_and_forecast" {
     assert rt_save_find_slot(blobs, "alpha") == .Some(0u32)
     assert rt_save_find_slot(blobs, "beta") == .Some(2u32)
 }
+test "wsave_issue_3174_single_pass_dirty_eligibility" {
+    let blobs: WorldSaveBlobs = WorldSaveBlobs.new()
+    let dirty: save.DirtySaveTracker = save.DirtySaveTracker.new()
+
+    // Empty and single-owner fast path.
+    let .Some(e0) = wsave_collect_eligible_dirty_slots(blobs, mut dirty, "world") else { assert false; return }
+    assert e0.len() == 0u64
+    assert rt_save_mark_dirty_store(mut blobs, mut dirty, 3u32, "solo")
+    let .Some(e1) = wsave_collect_eligible_dirty_slots(blobs, mut dirty, "world") else { assert false; return }
+    assert e1.len() == 1u64 && e1[0u64].slot == 3u64 && e1[0u64].mod_id == "solo"
+
+    // 64 distinct valid dirty owners plus one invalid dirty slot (cleared in place).
+    let i: u32 = 10u32
+    while i < 74u32 {
+        assert rt_save_mark_dirty_store(mut blobs, mut dirty, i, "mod_$i")
+        i += 1u32
+    }
+    assert wsave_ensure_slot(mut blobs, 80u64)
+    blobs.mod_ids[80u64] = ""
+    let _mk_bad: bool = save.DirtySaveTracker.mark_dirty(mut dirty, 80u64)
+    let .Some(e65) = wsave_collect_eligible_dirty_slots(blobs, mut dirty, "world") else { assert false; return }
+    assert e65.len() == 65u64
+    assert !save.DirtySaveTracker.is_dirty(dirty, 80u64)
+    assert save.DirtySaveTracker.is_dirty(dirty, 3u64)
+
+    // Duplicate valid dirty owner triggers sync fallback (.None) and keeps valid dirty bits intact.
+    blobs.mod_ids[80u64] = "solo"
+    wsave_record_slot_seq(mut blobs, 80u64, 5u64)
+    let _mk_dup: bool = save.DirtySaveTracker.mark_dirty(mut dirty, 80u64)
+    assert wsave_collect_eligible_dirty_slots(blobs, mut dirty, "world") is .None
+    assert save.DirtySaveTracker.is_dirty(dirty, 3u64) && save.DirtySaveTracker.is_dirty(dirty, 80u64)
+
+    // Sequence exhaustion triggers sync fallback (.None).
+    wsave_reset_slot(mut blobs, 80u64)
+    let _clr_dup: bool = save.DirtySaveTracker.clear_dirty(mut dirty, 80u64)
+    wsave_record_slot_seq(mut blobs, 3u64, WSAVE_SEQ_MAX)
+    assert wsave_collect_eligible_dirty_slots(blobs, mut dirty, "world") is .None
+}

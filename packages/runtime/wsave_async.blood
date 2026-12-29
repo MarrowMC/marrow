@@ -446,6 +446,62 @@ priv fn wsave_snapshot_bucket_flat(
     .Some((move entries, std.bytes.Bytes.into_vec(move arena)))
 }
 
+priv struct WsaveEligibleSlot {
+    pub slot: u64,
+    pub mod_id: str,
+    pub cap_seq: u64,
+    pub paths: save.WorldSaveJournalPaths,
+}
+
+/// Collects valid, unique dirty slots in a single pass before any bucket is snapshotted.
+/// Returns `.None` when the caller must fall back to synchronous `rt_save_world_blobs`
+/// (duplicate valid dirty `mod_id` or saturated write sequence).
+priv fn wsave_collect_eligible_dirty_slots(
+    blobs: WorldSaveBlobs,
+    mut dirty: save.DirtySaveTracker,
+    norm_target: str,
+) -> Option<Vec<WsaveEligibleSlot>> {
+    let dirty_total: u64 = save.DirtySaveTracker.dirty_count(dirty)
+    if dirty_total == 0u64 {
+        return .Some(Vec.new<WsaveEligibleSlot>())
+    }
+    let limit_raw: u64 = wsave_slot_limit(blobs)
+    let limit: u64 = if limit_raw < save.WORLD_SAVE_MAX_SLOTS { limit_raw } else { save.WORLD_SAVE_MAX_SLOTS }
+    let eligible: Vec<WsaveEligibleSlot> = Vec.with_capacity<WsaveEligibleSlot>(dirty_total)
+    let seen_ids: Map<str, bool> = Map.new<str, bool>()
+    let seen_dirty: u64 = 0u64
+    let s: u64 = 0u64
+    while s < limit && seen_dirty < dirty_total {
+        if save.DirtySaveTracker.is_dirty(dirty, s) {
+            seen_dirty += 1u64
+            let mod_id: str = blobs.mod_ids[s].clone()
+            let .Some(paths) = save.build_world_save_journal_paths(norm_target, mod_id) else {
+                let _clr: bool = save.DirtySaveTracker.clear_dirty(mut dirty, s)
+                s += 1u64
+                continue
+            }
+            if dirty_total > 1u64 {
+                if seen_ids.contains_str(mod_id) {
+                    return .None
+                }
+                seen_ids.insert_str_view(mod_id, true)
+            }
+            let cap_seq: u64 = wsave_get_slot_seq(blobs, s)
+            if cap_seq >= WSAVE_SEQ_MAX {
+                return .None
+            }
+            eligible.push(WsaveEligibleSlot {
+                slot: s,
+                mod_id: move mod_id,
+                cap_seq: cap_seq,
+                paths: move paths,
+            })
+        }
+        s += 1u64
+    }
+    .Some(move eligible)
+}
+
 priv fn wsave_async_try_submit(
     mut core: RuntimeCore,
     norm_target: str,
@@ -475,50 +531,32 @@ priv fn wsave_async_try_submit(
         core.save_blobs.bound_from_core_cfg = true
     }
 
-    let limit_raw: u64 = wsave_slot_limit(core.save_blobs)
-    let limit: u64 = if limit_raw < save.WORLD_SAVE_MAX_SLOTS { limit_raw } else { save.WORLD_SAVE_MAX_SLOTS }
+    let .Some(eligible) = wsave_collect_eligible_dirty_slots(
+        core.save_blobs,
+        mut core.dirty_saves,
+        norm_target,
+    ) else {
+        return WSAVE_SUBMIT_FALLBACK_SYNC
+    }
+    if eligible.len() == 0u64 {
+        return 0i32
+    }
     let max_raw_env: u64 = wsave_raw_envelope_limit()
-    let items: Vec<WsaveAsyncItem> = Vec.new<WsaveAsyncItem>()
-    let handled_ids: Vec<str> = Vec.new<str>()
-    let dirty_total: u64 = save.DirtySaveTracker.dirty_count(core.dirty_saves)
-
-    let s: u64 = 0u64
-    while s < limit {
-        if save.DirtySaveTracker.is_dirty(core.dirty_saves, s) {
-            let mod_id: str = core.save_blobs.mod_ids[s].clone()
-            let .Some(paths) = save.build_world_save_journal_paths(norm_target, mod_id) else {
-                let _clr: bool = save.DirtySaveTracker.clear_dirty(mut core.dirty_saves, s)
-                s += 1u64
-                continue
-            }
-            if wsave_has_str(handled_ids.view_of(), mod_id) {
-                return WSAVE_SUBMIT_FALLBACK_SYNC
-            }
-            if dirty_total > 1u64 {
-                let j: u64 = s + 1u64
-                while j < limit {
-                    if save.DirtySaveTracker.is_dirty(core.dirty_saves, j)
-                        && core.save_blobs.mod_ids[j] == mod_id
-                    {
-                        return WSAVE_SUBMIT_FALLBACK_SYNC
-                    }
-                    j += 1u64
-                }
-            }
-            let cap_seq: u64 = wsave_get_slot_seq(core.save_blobs, s)
-            if cap_seq >= WSAVE_SEQ_MAX {
-                return WSAVE_SUBMIT_FALLBACK_SYNC
-            }
-            handled_ids.push(mod_id.clone())
-
-            let id_bytes: [u8] = mod_id
-            let mod_id_len: u64 = id_bytes.len()
-            if !wsave_raw_envelope_fits(0u64, mod_id_len, max_raw_env) {
-                s += 1u64
-                continue
-            }
+    let items: Vec<WsaveAsyncItem> = Vec.with_capacity<WsaveAsyncItem>(eligible.len())
+    let ei: u64 = 0u64
+    while ei < eligible.len() {
+        let s: u64 = eligible[ei].slot
+        let cap_seq: u64 = eligible[ei].cap_seq
+        let id_bytes: [u8] = eligible[ei].mod_id
+        let mod_id_len: u64 = id_bytes.len()
+        if wsave_raw_envelope_fits(0u64, mod_id_len, max_raw_env) {
             let max_region: u64 = max_raw_env - (save.WORLD_SAVE_HEADER_BYTES + mod_id_len)
             if wsave_snapshot_bucket_flat(core.save_blobs.buckets[s], max_region) is .Some((entries, arena)) {
+                let mod_id: str = std.mem.replace<str>(mut eligible[ei].mod_id, "")
+                let paths: save.WorldSaveJournalPaths = std.mem.replace<save.WorldSaveJournalPaths>(
+                    mut eligible[ei].paths,
+                    save.WorldSaveJournalPaths { primary: "", backup: "", temp: "" },
+                )
                 items.push(WsaveAsyncItem {
                     slot: s,
                     mod_id: move mod_id,
@@ -531,7 +569,7 @@ priv fn wsave_async_try_submit(
                 })
             }
         }
-        s += 1u64
+        ei += 1u64
     }
 
     if items.len() == 0u64 {
