@@ -1292,6 +1292,11 @@ public final class LightAccelRuntime {
         static final int OVERSIZE_GRACE_PASSES = 4;
         /** Upper bound (longs, 512 KiB) retained on a drained vanilla {@link LongArrayFIFOQueue}. */
         static final int MAX_RETAINED_FIFO_CAP = 65_536;
+        static final int NODE_SET_BASE_TRIM = 512;
+        /** Upper bound (expected keys) kept warm in {@code blockNodesToCheck} across dense passes. */
+        static final int NODE_SET_MAX_WARM = 16_384;
+        /** Consecutive sparse passes ({@code <= 512} keys) before trimming {@code blockNodesToCheck}. */
+        static final int NODE_SET_GRACE_PASSES = 4;
         private static final long[] EMPTY_Q = new long[0];
 
         static final byte BLK_LOADED = 1;
@@ -1333,6 +1338,7 @@ public final class LightAccelRuntime {
         int incMask;
         private boolean incOversizeUsed;
         private int incOversizeGrace;
+        private int nodesTrimGrace;
         long lastAffectedSec = Long.MIN_VALUE;
         int lastBx0 = Integer.MIN_VALUE;
         int lastBx1;
@@ -1529,6 +1535,22 @@ public final class LightAccelRuntime {
                 incOversizeUsed = true;
             }
             return nq;
+        }
+
+        void clearAndTrimNodes(LongOpenHashSet nodes) {
+            int n = nodes.size();
+            nodes.clear();
+            if (n > NODE_SET_MAX_WARM) {
+                nodes.trim(NODE_SET_BASE_TRIM);
+                nodesTrimGrace = 0;
+            } else if (n > NODE_SET_BASE_TRIM) {
+                nodesTrimGrace = NODE_SET_GRACE_PASSES;
+            } else if (nodesTrimGrace > 1) {
+                nodesTrimGrace--;
+            } else {
+                nodes.trim(NODE_SET_BASE_TRIM);
+                nodesTrimGrace = 0;
+            }
         }
 
         void ensureEmptyIncCap(int vsz) {
@@ -2094,8 +2116,7 @@ public final class LightAccelRuntime {
                 sc.pushInc(pos, LightEngine.QueueEntry.increaseLightFromEmission(em, isEmptyShape(st)));
             }
         }
-        nodes.clear();
-        nodes.trim(512);
+        sc.clearAndTrimNodes(nodes);
     }
 
     private static int blockPropagateDecrease(
@@ -3150,8 +3171,7 @@ public final class LightAccelRuntime {
                 }
             }
         }
-        nodes.clear();
-        nodes.trim(512);
+        sc.clearAndTrimNodes(nodes);
         updatedCols.clear();
         updatedCols.trim(256);
     }

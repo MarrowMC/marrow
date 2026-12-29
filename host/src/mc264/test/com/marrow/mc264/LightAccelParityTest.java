@@ -444,6 +444,38 @@ public final class LightAccelParityTest {
         drainSc.drainIntoInc(hugeFifo);
         check(hugeFifo.isEmpty() && hugeFifo.capacity() <= 4, "oversized vanilla FIFO trimmed after drain");
 
+        // #3099: clearAndTrimNodes keeps dense (<= 16,384) node-set capacity warm across
+        // NODE_SET_GRACE_PASSES sparse passes, trims back to 512 once cold, and trims spikes
+        // above NODE_SET_MAX_WARM immediately.
+        LightAccelRuntime.EngineScratch nodeSc = new LightAccelRuntime.EngineScratch();
+        final class ProbedNodeSet extends LongOpenHashSet {
+            private static final long serialVersionUID = 1L;
+            int tableSize() { return this.n; }
+        }
+        ProbedNodeSet nodeSet = new ProbedNodeSet();
+        for (int i = 0; i < 4096; i++) nodeSet.add(i + 1L);
+        int warmLen = nodeSet.tableSize();
+        nodeSc.clearAndTrimNodes(nodeSet);
+        check(nodeSet.isEmpty() && nodeSet.tableSize() == warmLen,
+            "dense 4096 node set retains capacity after pass");
+        for (int cold = 1; cold < LightAccelRuntime.EngineScratch.NODE_SET_GRACE_PASSES; cold++) {
+            nodeSet.add(cold);
+            nodeSc.clearAndTrimNodes(nodeSet);
+            check(nodeSet.tableSize() == warmLen,
+                "node set stays warm during grace pass " + cold);
+        }
+        nodeSet.add(99L);
+        nodeSc.clearAndTrimNodes(nodeSet);
+        int trimmedLen = nodeSet.tableSize();
+        check(trimmedLen < warmLen && trimmedLen <= 1024,
+            "node set trims back to 512 expected keys after cold grace window");
+        for (int i = 0; i < LightAccelRuntime.EngineScratch.NODE_SET_MAX_WARM + 1; i++) {
+            nodeSet.add(i + 1L);
+        }
+        nodeSc.clearAndTrimNodes(nodeSet);
+        check(nodeSet.tableSize() == trimmedLen,
+            "node set above NODE_SET_MAX_WARM trims immediately");
+
         // #2942: secSlot stays conflict-free across an entire 256-section vertical column,
         // any unaligned 8x8x8 cube, and a 4x32x4 tall neighborhood.
         boolean[] seen = new boolean[LightAccelRuntime.EngineScratch.SEC_CACHE_SIZE];
