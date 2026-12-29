@@ -495,6 +495,10 @@ pub struct AgentServer {
     pub host_synth_input: bool
     /// Parked `GET /screenshot` requests awaiting host-side `Renderpearl` PNG readback (max 4).
     pub pending_shots: Vec<PendingScreenshot>
+    /// `true` when the runtime can service `GET /rendered-sections` from the client `MRS2` region.
+    pub rendered_sections_enabled: bool
+    /// Parked `GET /rendered-sections` requests drained in the same `poll_control_inner` call.
+    pub pending_section_reads: Vec<RenderedSectionsQuery>
     /// Next monotonic sequence number for `PendingScreenshot`.
     pub next_shot_seq: u32
     /// Host support mode for `POST /assets/reload` (`ASSET_RELOAD_MODE_*`).
@@ -1780,6 +1784,8 @@ pub fn new_offline(game_dir: str, mc_ver: str, token: str, port: u32) -> AgentSe
         host_record_mode: RECORD_MODE_UNSUPPORTED,
         host_synth_input: false,
         pending_shots: Vec.new<PendingScreenshot>(),
+        rendered_sections_enabled: false,
+        pending_section_reads: Vec.new<RenderedSectionsQuery>(),
         next_shot_seq: 1u32,
         host_asset_reload_mode: ASSET_RELOAD_MODE_CLIENT,
         pending_asset_reloads: Vec.new<PendingAssetReload>(),
@@ -1896,6 +1902,7 @@ priv fn reset_server_stopped(mut srv: AgentServer) needs { std.sys.Fs } {
     srv.pending_asset_reloads.clear()
     srv.pending_driver_players.clear()
     srv.pending_local_msgs.clear()
+    srv.pending_section_reads.clear()
     reset_mod_ext_on_stop(mut srv)
     reset_dev_ext_on_stop(mut srv)
     reset_input_sequence(mut srv)
@@ -6104,6 +6111,7 @@ priv fn is_server_idle(srv: AgentServer, ui_ctx: ui.UiContext) -> bool {
         && srv.pending_driver_players.is_empty()
         && !has_pending_pack_loads(srv)
         && !has_pending_ext_reads(srv)
+        && srv.pending_section_reads.is_empty()
         && srv.pending_toggles.is_empty()
         && srv.pending_keys.is_empty()
         && srv.pending_mouse.is_empty()
@@ -7136,6 +7144,10 @@ priv fn dispatch_http_core(
     if eq_str_bytes("/trace/client/stop", path) {
         if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
         return .Reply(handle_client_trace_stop(mut srv, body))
+    }
+    if eq_str_bytes("/rendered-sections", path) {
+        if !is_get { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
+        return handle_rendered_sections_get(mut srv, frame, client_id, query)
     }
     if eq_str_bytes("/trace/client/clear", path) {
         if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }

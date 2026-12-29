@@ -11433,6 +11433,7 @@ priv fn poll_control_inner(
         || wire.get_u32_le(core.frame.bytes, wire.HF_MC_VERSION_ID) == wire.MC_26_4_1
     let is_server_host: bool = (core.host_flags & wire.HOST_FLAG_SERVER) != 0u32
     core.agent.host_screenshot_enabled = !core.gl_ready && !is_server_host && is_mc_264
+    core.agent.rendered_sections_enabled = !is_server_host && is_mc_264
     core.agent.host_record_mode = rt_host_record_mode(is_server_host)
     core.agent.host_asset_reload_mode = if is_server_host {
         agent.ASSET_RELOAD_MODE_SERVER
@@ -11453,6 +11454,30 @@ priv fn poll_control_inner(
         core.control_active_until_ns = now_ns + RT_POLL_CONTROL_ACTIVE_NS
     }
     rt_box_put<ui.UiContext>(uh, move ctx_bx55)
+    if core.agent.pending_section_reads.len() > 0u64 {
+        let rs_reqs: Vec<agent.RenderedSectionsQuery> = move core.agent.pending_section_reads
+        core.agent.pending_section_reads = Vec.new<agent.RenderedSectionsQuery>()
+        let rs_frame: u64 = wire.get_u64_le(core.frame.bytes, wire.HF_FRAME_INDEX)
+        let rs_bh: u64 = bridge_handle()
+        let ri: u64 = 0u64
+        while ri < rs_reqs.len() {
+            let rq: agent.RenderedSectionsQuery = rs_reqs[ri]
+            let body_json: str = if rs_bh != 0u64 {
+                let b_bx_rs: std.Box<HostBridge> = rt_box_take<HostBridge>(rs_bh)
+                let b_sl_rs: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx_rs)
+                let out_s: str = rt_lod_read_rendered_sections_for_agent(mut b_sl_rs[0u64], rq, rs_frame)
+                rt_box_put<HostBridge>(rs_bh, move b_bx_rs)
+                out_s
+            } else {
+                let ec: [bool; 0] = []
+                let em: [u64; 0] = []
+                agent.encode_rendered_sections_json(rq, agent.rendered_sections_snap_unavailable(rs_frame), ec, em)
+            }
+            let bb: [u8] = body_json
+            agent.reply_json_bytes(rq.client_id, 200u16, bb)
+            ri += 1u64
+        }
+    }
     if core.agent.pending_asset_reloads.len() > 0u64 {
         agent.expire_asset_reloads(mut core.agent, std.sys.Clock.now())
     }

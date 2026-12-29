@@ -1,0 +1,366 @@
+namespace agent
+
+/// Maximum chunk-column width or depth accepted by `GET /rendered-sections` (`16 x 16 = 256` columns).
+pub const MAX_RENDERED_SECTIONS_SIDE: u32 = 16u32
+/// Maximum number of parked `GET /rendered-sections` requests awaiting the same-poll `MRS2` read.
+pub const MAX_PENDING_SECTION_READS: u64 = 8u64
+
+/// Parsed, validated `GET /rendered-sections` request.
+@derive(Copy)
+pub struct RenderedSectionsQuery {
+    /// Native IPC client slot ID awaiting a response (`-1` in pure offline tests).
+    pub client_id: i32
+    /// Minimum (origin) chunk X coordinate.
+    pub cx: i32
+    /// Minimum (origin) chunk Z coordinate.
+    pub cz: i32
+    /// Rectangle width in chunk columns (`1..=16`).
+    pub sx: u32
+    /// Rectangle depth in chunk columns (`1..=16`).
+    pub sz: u32
+    /// `true` when the caller requested an explicit dimension filter.
+    pub has_dim: bool
+    /// Requested dimension ID when `has_dim` is `true`.
+    pub dim: i32
+    /// `true` when the caller requested a specific target section Y bit check.
+    pub has_section_y: bool
+    /// Target section Y coordinate when `has_section_y` is `true`.
+    pub section_y: i32
+}
+
+/// Snapshot header metadata copied from a consistent `MRS2` compiled-section read.
+@derive(Copy)
+pub struct RenderedSectionsSnap {
+    /// `true` when a valid, consistent `MRS2` snapshot was read.
+    pub available: bool
+    /// Frame index at which the snapshot epoch was observed (`0` when unavailable).
+    pub frame: u64
+    /// Monotonic `MRS2` snapshot epoch (`0` when empty/cleared).
+    pub epoch: u64
+    /// Dimension ID of the `MRS2` snapshot.
+    pub dim: i32
+    /// Center chunk X of the `MRS2` grid.
+    pub center_cx: i32
+    /// Center chunk Z of the `MRS2` grid.
+    pub center_cz: i32
+    /// Valid chunk radius around `(center_cx, center_cz)` (`0..=63`).
+    pub radius: u16
+    /// Lowest section Y represented by bit `0` of each `u64` column mask.
+    pub min_section_y: i16
+    /// Number of valid vertical section bits (`0..=64`).
+    pub section_count: u16
+}
+
+/// Returns an unavailable `RenderedSectionsSnap`.
+@budget(max_heap_allocs: 0)
+pub fn rendered_sections_snap_unavailable(frame: u64) -> RenderedSectionsSnap {
+    RenderedSectionsSnap {
+        available: false,
+        frame: frame,
+        epoch: 0u64,
+        dim: 0i32,
+        center_cx: 0i32,
+        center_cz: 0i32,
+        radius: 0u16,
+        min_section_y: 0i16,
+        section_count: 0u16,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn parse_i32_signed_ascii(s: [u8]) -> Option<i32> {
+    if s.len() == 0u64 {
+        return .None
+    }
+    let neg: bool = s[0u64] == '-'
+    let start: u64 = if neg { 1u64 } else { 0u64 }
+    if start >= s.len() {
+        return .None
+    }
+    let .Some(mag) = parse_u64_ascii(s[start..s.len()]) else {
+        return .None
+    }
+    if neg {
+        if mag > 2_147_483_648u64 {
+            return .None
+        }
+        if mag == 2_147_483_648u64 {
+            return .Some(-2_147_483_648i32)
+        }
+        .Some(0i32 - mag.to_i32())
+    } else {
+        if mag > 2_147_483_647u64 {
+            return .None
+        }
+        .Some(mag.to_i32())
+    }
+}
+
+priv fn rs_req_i32(query: [u8], key: str) -> Result<i32, str> {
+    let kb: [u8] = key
+    let cnt: u64 = count_query_param_bytes(query, kb)
+    if cnt == 0u64 {
+        return .Err("missing required integer parameter '${key}'")
+    }
+    if cnt > 1u64 {
+        return .Err("duplicate parameter '${key}'")
+    }
+    let .Some(raw) = find_query_param_bytes(query, kb) else {
+        return .Err("missing required integer parameter '${key}'")
+    }
+    let .Some(v) = parse_i32_signed_ascii(raw) else {
+        return .Err("invalid i32 parameter '${key}'")
+    }
+    .Ok(v)
+}
+
+priv fn rs_opt_i32(query: [u8], key: str) -> Result<Option<i32>, str> {
+    let kb: [u8] = key
+    let cnt: u64 = count_query_param_bytes(query, kb)
+    if cnt == 0u64 {
+        return .Ok(.None)
+    }
+    if cnt > 1u64 {
+        return .Err("duplicate parameter '${key}'")
+    }
+    let .Some(raw) = find_query_param_bytes(query, kb) else {
+        return .Ok(.None)
+    }
+    let .Some(v) = parse_i32_signed_ascii(raw) else {
+        return .Err("invalid i32 parameter '${key}'")
+    }
+    .Ok(.Some(v))
+}
+
+priv fn rs_opt_side(query: [u8], key: str) -> Result<u32, str> {
+    let kb: [u8] = key
+    let cnt: u64 = count_query_param_bytes(query, kb)
+    if cnt == 0u64 {
+        return .Ok(1u32)
+    }
+    if cnt > 1u64 {
+        return .Err("duplicate parameter '${key}'")
+    }
+    let .Some(raw) = find_query_param_bytes(query, kb) else {
+        return .Ok(1u32)
+    }
+    let .Some(v) = parse_u64_ascii(raw) else {
+        return .Err("invalid parameter '${key}' (expected 1..=${MAX_RENDERED_SECTIONS_SIDE})")
+    }
+    if v == 0u64 || v > MAX_RENDERED_SECTIONS_SIDE.to_u64() {
+        return .Err("parameter '${key}' must be in 1..=${MAX_RENDERED_SECTIONS_SIDE}")
+    }
+    .Ok(v.to_u32())
+}
+
+/// Parses and validates a `GET /rendered-sections` query string.
+pub fn parse_rendered_sections_query(client_id: i32, query: [u8]) -> Result<RenderedSectionsQuery, str> {
+    let cx: i32 = rs_req_i32(query, "cx")?
+    let cz: i32 = rs_req_i32(query, "cz")?
+    let sx: u32 = rs_opt_side(query, "sx")?
+    let sz: u32 = rs_opt_side(query, "sz")?
+    let dim_opt: Option<i32> = rs_opt_i32(query, "dim")?
+    let sy_opt: Option<i32> = rs_opt_i32(query, "section_y")?
+    let (has_dim, dim): (bool, i32) = match dim_opt {
+        .Some(d) => (true, d),
+        .None => (false, 0i32),
+    }
+    let (has_sy, sy): (bool, i32) = match sy_opt {
+        .Some(y) => (true, y),
+        .None => (false, 0i32),
+    }
+    .Ok(RenderedSectionsQuery {
+        client_id: client_id,
+        cx: cx,
+        cz: cz,
+        sx: sx,
+        sz: sz,
+        has_dim: has_dim,
+        dim: dim,
+        has_section_y: has_sy,
+        section_y: sy,
+    })
+}
+
+priv fn push_hex_u64_fixed(mut out: std.bytes.Bytes, v: u64) {
+    let digits: [u8] = "0123456789abcdef"
+    out.push_str("\"0x")
+    let i: u64 = 0u64
+    while i < 16u64 {
+        let shift: u64 = (15u64 - i) * 4u64
+        let nib: u64 = (v >> shift) & 15u64
+        out.push_byte(digits[nib])
+        i += 1u64
+    }
+    out.push_byte('"')
+}
+
+/// Encodes a bounded `GET /rendered-sections` JSON response from a parsed query and `MRS2` snapshot.
+/// Full `u64` column masks are emitted losslessly as 16-digit lowercase `0x`-prefixed hex strings.
+pub fn encode_rendered_sections_json(
+    q: RenderedSectionsQuery,
+    snap: RenderedSectionsSnap,
+    covered: [bool],
+    masks: [u64],
+) -> str {
+    let total: u64 = q.sx.to_u64() * q.sz.to_u64()
+    let live: bool = snap.available && snap.epoch > 0u64 && snap.section_count > 0u16
+    let dim_match: bool = live && (!q.has_dim || q.dim == snap.dim)
+    let status: str = if !live {
+        "unavailable"
+    } else if !dim_match {
+        "dim_mismatch"
+    } else {
+        "ok"
+    }
+    let min_y: i64 = snap.min_section_y.to_i64()
+    let sec_cnt: i64 = snap.section_count.to_i64()
+    let sy_in_range: bool = live && q.has_section_y && q.section_y.to_i64() >= min_y && q.section_y.to_i64() < min_y + sec_cnt
+    let sy_bit: u64 = if sy_in_range { (q.section_y.to_i64() - min_y).to_u64() } else { 0u64 }
+
+    let covered_count: u64 = 0u64
+    let ready_count: u64 = 0u64
+    let cols: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64 + total * 96u64)
+    cols.push_byte('[')
+    let sx64: u64 = q.sx.to_u64()
+    let i: u64 = 0u64
+    while i < total {
+        if i > 0u64 {
+            cols.push_byte(',')
+        }
+        let dx: u64 = i % sx64
+        let dz: u64 = i / sx64
+        let ccx: i64 = q.cx.to_i64() + dx.to_i64()
+        let ccz: i64 = q.cz.to_i64() + dz.to_i64()
+        cols.push_str("{\"cx\":")
+        push_dec_i64(mut cols, ccx)
+        cols.push_str(",\"cz\":")
+        push_dec_i64(mut cols, ccz)
+        let is_cov: bool = dim_match && i < covered.len() && i < masks.len() && covered[i]
+        if !dim_match {
+            cols.push_str(",\"state\":\"unavailable\",\"mask_hex\":null")
+            if q.has_section_y {
+                cols.push_str(",\"section_ready\":null")
+            }
+        } else if !is_cov {
+            cols.push_str(",\"state\":\"outside\",\"mask_hex\":null")
+            if q.has_section_y {
+                cols.push_str(",\"section_ready\":null")
+            }
+        } else {
+            covered_count += 1u64
+            let m: u64 = masks[i]
+            if q.has_section_y {
+                if !sy_in_range {
+                    cols.push_str(",\"state\":\"outside_y\",\"mask_hex\":")
+                    push_hex_u64_fixed(mut cols, m)
+                    cols.push_str(",\"section_ready\":null")
+                } else {
+                    let rdy: bool = ((m >> sy_bit) & 1u64) != 0u64
+                    if rdy { ready_count += 1u64 }
+                    cols.push_str(if rdy { ",\"state\":\"compiled\",\"mask_hex\":" } else { ",\"state\":\"pending\",\"mask_hex\":" })
+                    push_hex_u64_fixed(mut cols, m)
+                    cols.push_str(if rdy { ",\"section_ready\":true" } else { ",\"section_ready\":false" })
+                }
+            } else {
+                let rdy: bool = m != 0u64
+                if rdy { ready_count += 1u64 }
+                cols.push_str(if rdy { ",\"state\":\"compiled\",\"mask_hex\":" } else { ",\"state\":\"pending\",\"mask_hex\":" })
+                push_hex_u64_fixed(mut cols, m)
+            }
+        }
+        cols.push_byte('}')
+        i += 1u64
+    }
+    cols.push_byte(']')
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(384u64 + cols.len())
+    out.push_str("{\"available\":")
+    out.push_str(if live { "true" } else { "false" })
+    out.push_str(",\"status\":\"")
+    out.push_str(status)
+    out.push_str("\",\"frame\":")
+    push_dec_u64(mut out, snap.frame)
+    out.push_str(",\"epoch\":")
+    push_dec_u64(mut out, if live { snap.epoch } else { 0u64 })
+    out.push_str(",\"dim\":")
+    if live { push_dec_i64(mut out, snap.dim.to_i64()) } else { out.push_str("null") }
+    out.push_str(",\"requested_dim\":")
+    if q.has_dim { push_dec_i64(mut out, q.dim.to_i64()) } else { out.push_str("null") }
+    out.push_str(",\"dim_match\":")
+    out.push_str(if dim_match { "true" } else { "false" })
+    out.push_str(",\"center\":")
+    if live {
+        out.push_byte('[')
+        push_dec_i64(mut out, snap.center_cx.to_i64())
+        out.push_byte(',')
+        push_dec_i64(mut out, snap.center_cz.to_i64())
+        out.push_byte(']')
+    } else {
+        out.push_str("null")
+    }
+    out.push_str(",\"radius\":")
+    if live { push_dec_u64(mut out, snap.radius.to_u64()) } else { out.push_str("null") }
+    out.push_str(",\"min_section_y\":")
+    if live { push_dec_i64(mut out, min_y) } else { out.push_str("null") }
+    out.push_str(",\"max_section_y\":")
+    if live { push_dec_i64(mut out, min_y + sec_cnt - 1i64) } else { out.push_str("null") }
+    out.push_str(",\"section_count\":")
+    push_dec_u64(mut out, if live { snap.section_count.to_u64() } else { 0u64 })
+    out.push_str(",\"origin\":[")
+    push_dec_i64(mut out, q.cx.to_i64())
+    out.push_byte(',')
+    push_dec_i64(mut out, q.cz.to_i64())
+    out.push_str("],\"size\":[")
+    push_dec_u64(mut out, q.sx.to_u64())
+    out.push_byte(',')
+    push_dec_u64(mut out, q.sz.to_u64())
+    out.push_str("],\"section_y\":")
+    if q.has_section_y { push_dec_i64(mut out, q.section_y.to_i64()) } else { out.push_str("null") }
+    out.push_str(",\"section_y_in_range\":")
+    if q.has_section_y && live {
+        out.push_str(if sy_in_range { "true" } else { "false" })
+    } else {
+        out.push_str("null")
+    }
+    out.push_str(",\"ready_count\":")
+    push_dec_u64(mut out, ready_count)
+    out.push_str(",\"covered_count\":")
+    push_dec_u64(mut out, covered_count)
+    out.push_str(",\"total_count\":")
+    push_dec_u64(mut out, total)
+    out.push_str(",\"columns\":")
+    out.push_bytes(cols.view_of())
+    out.push_byte('}')
+    finish_utf8(out)
+}
+
+priv fn handle_rendered_sections_get(
+    mut srv: AgentServer,
+    frame: wire.HostFrame,
+    client_id: i32,
+    query: [u8],
+) -> DispatchOutcome {
+    let q: RenderedSectionsQuery = match parse_rendered_sections_query(client_id, query) {
+        .Ok(v) => v,
+        .Err(msg) => {
+            let eb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64 + msg.len())
+            eb.push_str("{\"error\":\"bad_query\",\"message\":")
+            push_json_str(mut eb, msg, 256u64)
+            eb.push_byte('}')
+            return .Reply(build_json_response(400u16, finish_utf8(eb)))
+        },
+    }
+    if !srv.rendered_sections_enabled {
+        let fidx: u64 = wire.get_u64_le(frame.bytes, wire.HF_FRAME_INDEX)
+        let empty_cov: [bool; 0] = []
+        let empty_m: [u64; 0] = []
+        let body: str = encode_rendered_sections_json(q, rendered_sections_snap_unavailable(fidx), empty_cov, empty_m)
+        return .Reply(build_json_response(200u16, body))
+    }
+    if srv.pending_section_reads.len() >= MAX_PENDING_SECTION_READS {
+        return .Reply(build_json_response(503u16, "{\"error\":\"rendered_sections_busy\"}"))
+    }
+    srv.pending_section_reads.push(q)
+    .Parked
+}

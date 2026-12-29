@@ -646,6 +646,59 @@ test "issue_3137_client_trace_routes_auth_cursor_and_stale_gen" {
     assert g_empty.contains("\"transitions\":[]") && g_empty.contains("\"gen\":3")
 }
 
+test "issue_3181_rendered_sections_query_auth_and_encoding" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40281u32)
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+    wire.put_u64_le(mut frame.bytes, wire.HF_FRAME_INDEX, 183u64)
+
+    // 1. Auth/origin firewall and method/query validation.
+    let no_auth: Vec<u8> = make_req_custom_auth("GET", "/rendered-sections?cx=0&cz=0", "127.0.0.1:40281", false, "", "", "")
+    let .Some(rna) = dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 0u64, no_auth.view_of()) else { assert false; return }
+    assert split_resp(rna.view_of()).0 == 401u16
+    let bad_orig: Vec<u8> = make_req_custom_auth("GET", "/rendered-sections?cx=0&cz=0", "127.0.0.1:40281", true, TEST_TOKEN, "Origin: https://evil.test\r\n", "")
+    let .Some(rbo) = dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 2i32, 0u64, bad_orig.view_of()) else { assert false; return }
+    assert split_resp(rbo.view_of()).0 == 403u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/rendered-sections?cx=0&cz=0", 0u64, "{}").0 == 405u16
+    for bad_q in ["", "cx=0", "cx=0&cz=0&sx=0", "cx=0&cz=0&sx=17", "cx=0&cz=0&sz=17", "cx=0&cx=1&cz=0", "cx=abc&cz=0", "cx=0&cz=0&dim=2147483648"] {
+        assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/rendered-sections?${bad_q}", 0u64, "").0 == 400u16
+    }
+
+    // 2. Unavailable snapshot when disabled/empty.
+    let (cu, bu) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/rendered-sections?cx=31&cz=-2&sx=2&sz=2&dim=0&section_y=12", 1u64, "")
+    assert cu == 200u16 && bu.contains("\"available\":false") && bu.contains("\"status\":\"unavailable\"") && bu.contains("\"total_count\":4")
+
+    // 3. Four-column 2x2 landing deck case (mask 16777184 = 0x0000000000ffffe0, min_section_y=-4, section_y=12 -> bit 16 set).
+    let .Ok(q) = parse_rendered_sections_query(7i32, "cx=31&cz=-2&sx=2&sz=2&dim=0&section_y=12") else { assert false; return }
+    let snap: RenderedSectionsSnap = RenderedSectionsSnap {
+        available: true, frame: 183u64, epoch: 15u64, dim: 0i32,
+        center_cx: 31i32, center_cz: -2i32, radius: 1u16, min_section_y: -4i16, section_count: 24u16,
+    }
+    let cov4: [bool; 4] = [true, true, true, true]
+    let m4: [u64; 4] = [16777184u64, 16777184u64, 16777184u64, 16777184u64]
+    let j_ok: str = encode_rendered_sections_json(q, snap, cov4, m4)
+    assert j_ok.contains("\"status\":\"ok\"") && j_ok.contains("\"epoch\":15") && j_ok.contains("\"ready_count\":4")
+    assert j_ok.contains("\"max_section_y\":19") && j_ok.contains("\"mask_hex\":\"0x0000000000ffffe0\"") && j_ok.contains("\"section_ready\":true")
+
+    // 4. Crossing grid edge + lossless high-bit u64 mask (> 2^53).
+    let cov_edge: [bool; 4] = [true, false, true, false]
+    let m_edge: [u64; 4] = [0x8000_0000_0000_0001u64, 0u64, 0u64, 0u64]
+    let j_edge: str = encode_rendered_sections_json(q, snap, cov_edge, m_edge)
+    assert j_edge.contains("\"covered_count\":2") && j_edge.contains("\"ready_count\":0")
+    assert j_edge.contains("\"mask_hex\":\"0x8000000000000001\"") && j_edge.contains("\"state\":\"outside\"") && j_edge.contains("\"state\":\"pending\"")
+
+    // 5. Dimension switch (stale snapshot from dim 0 while requesting dim -1).
+    let .Ok(q_dim) = parse_rendered_sections_query(7i32, "cx=31&cz=-2&sx=2&sz=2&dim=-1&section_y=12") else { assert false; return }
+    let j_dim: str = encode_rendered_sections_json(q_dim, snap, cov4, m4)
+    assert j_dim.contains("\"status\":\"dim_mismatch\"") && j_dim.contains("\"dim_match\":false") && j_dim.contains("\"state\":\"unavailable\"")
+
+    // 6. Vertical range change (section_y=25 outside -4..=19).
+    let .Ok(q_y) = parse_rendered_sections_query(7i32, "cx=31&cz=-2&sx=1&sz=1&section_y=25") else { assert false; return }
+    let j_y: str = encode_rendered_sections_json(q_y, snap, [true], [16777184u64])
+    assert j_y.contains("\"section_y_in_range\":false") && j_y.contains("\"state\":\"outside_y\"") && j_y.contains("\"section_ready\":null")
+}
+
 test "player trace routes enforce auth, cursor, truncation, consume, and keep /state unchanged (pure)" {
     let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40106u32)
     let frame: wire.HostFrame = make_frame()

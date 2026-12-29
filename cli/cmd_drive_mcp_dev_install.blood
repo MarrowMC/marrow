@@ -135,7 +135,7 @@ priv fn is_valid_json_number(s: str) -> bool {
     i == n
 }
 
-priv const DRIVE_USAGE: str = "usage: marrow drive <state|tree|act|wait|shot|bench|logs|events|bindings|client-trace|cmd|chat|local-msg|look|goto|place|interact> [args...] [--game-dir <dir>] [--json]"
+priv const DRIVE_USAGE: str = "usage: marrow drive <state|tree|act|wait|shot|bench|logs|events|bindings|client-trace|sections|cmd|chat|local-msg|look|goto|place|interact> [args...] [--game-dir <dir>] [--json]"
 
 priv fn drive_verb_usage(verb: str) -> Option<str> {
     if verb == "state" {
@@ -158,6 +158,8 @@ priv fn drive_verb_usage(verb: str) -> Option<str> {
         .Some("usage: marrow drive bindings [--key <key>]... [--limit <n>] [--game-dir <dir>] [--json]")
     } else if verb == "client-trace" {
         .Some("usage: marrow drive client-trace [read|arm|stop|clear] [--since <seq>] [--game-dir <dir>] [--json]")
+    } else if verb == "sections" {
+        .Some("usage: marrow drive sections <cx> <cz> [<sx> <sz>] [--dim <id>] [--section-y <y>] [--game-dir <dir>] [--json]")
     } else if verb == "cmd" {
         .Some("usage: marrow drive cmd <slash-cmd> [--no-wait] [--timeout-ms <ms>] [--game-dir <dir>] [--json]")
     } else if verb == "chat" {
@@ -558,7 +560,7 @@ pub fn is_valid_drive_verb(verb: str) -> bool {
         || verb == "bench"
         || verb == "logs"
         || verb == "events"
-        || verb == "bindings" || verb == "client-trace"
+        || verb == "bindings" || verb == "client-trace" || verb == "sections"
         || verb == "cmd"
         || verb == "chat"
         || verb == "local-msg"
@@ -1130,6 +1132,8 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
     let tail_opt: Option<str> = .None
     let decode_opt: Option<str> = .None
     let max_bytes_opt: Option<str> = .None
+    let dim_opt: Option<str> = .None
+    let section_y_opt: Option<str> = .None
     let key_filters: Vec<str> = Vec.new<str>()
     let timeout_ms: u32 = 5000u32
     let timeout_set: bool = false
@@ -1156,6 +1160,8 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
             || a == "--tail"
             || a == "--decode"
             || a == "--max-bytes"
+            || a == "--dim"
+            || a == "--section-y"
             || a == "--key"
         {
             if i + 1u64 >= args.len() {
@@ -1230,6 +1236,12 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
                     return .Err("duplicate --max-bytes flag")
                 }
                 max_bytes_opt = .Some(move v)
+            } else if a == "--dim" {
+                if dim_opt is .Some { return .Err("duplicate --dim flag") }
+                dim_opt = .Some(move v)
+            } else if a == "--section-y" {
+                if section_y_opt is .Some { return .Err("duplicate --section-y flag") }
+                section_y_opt = .Some(move v)
             } else if a == "--key" {
                 key_filters.push(move v)
             } else {
@@ -1304,6 +1316,12 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
     if max_bytes_opt is .Some && sub != "events" {
         return .Err("--max-bytes is only valid with 'marrow drive events'")
     }
+    if dim_opt is .Some && sub != "sections" {
+        return .Err("--dim is only valid with 'marrow drive sections'")
+    }
+    if section_y_opt is .Some && sub != "sections" {
+        return .Err("--section-y is only valid with 'marrow drive sections'")
+    }
 
     let method: str = "GET"
     let path: str = "/state"
@@ -1358,6 +1376,42 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
             },
         }
         path = match build_bench_query_path(frames_u, since_u, until_u, bench_detail) {
+            .Ok { value } => move value,
+            .Err { error } => return .Err(move error),
+        }
+    } else if sub == "sections" {
+        if pos.len() != 2u64 && pos.len() != 4u64 {
+            return .Err("usage: marrow drive sections <cx> <cz> [<sx> <sz>] [--dim <id>] [--section-y <y>] [--game-dir <dir>] [--json]")
+        }
+        let .Some(cx_v) = parse_strict_i32_dec(pos[0u64]) else {
+            return .Err("invalid cx '${pos[0u64]}' (expected i32 integer)")
+        }
+        let .Some(cz_v) = parse_strict_i32_dec(pos[1u64]) else {
+            return .Err("invalid cz '${pos[1u64]}' (expected i32 integer)")
+        }
+        let sx_v: u64 = if pos.len() == 4u64 {
+            let .Some(v) = parse_strict_u64_dec(pos[2u64]) else { return .Err("invalid sx '${pos[2u64]}' (expected 1..=16)") }
+            v
+        } else { 1u64 }
+        let sz_v: u64 = if pos.len() == 4u64 {
+            let .Some(v) = parse_strict_u64_dec(pos[3u64]) else { return .Err("invalid sz '${pos[3u64]}' (expected 1..=16)") }
+            v
+        } else { 1u64 }
+        let dim_v: Option<i32> = match dim_opt {
+            .None => .None,
+            .Some(ds) => match parse_strict_i32_dec(ds) {
+                .Some(d) => .Some(d),
+                .None => return .Err("invalid --dim value '${ds}' (expected i32 integer)"),
+            },
+        }
+        let sy_v: Option<i32> = match section_y_opt {
+            .None => .None,
+            .Some(ys) => match parse_strict_i32_dec(ys) {
+                .Some(y) => .Some(y),
+                .None => return .Err("invalid --section-y value '${ys}' (expected i32 integer)"),
+            },
+        }
+        path = match build_rendered_sections_path(cx_v, cz_v, sx_v, sz_v, dim_v, sy_v) {
             .Ok { value } => move value,
             .Err { error } => return .Err(move error),
         }
@@ -5885,6 +5939,121 @@ priv fn mcp_push_events_output_schema(mut b: std.bytes.Bytes) {
     b.push_str("},\"required\":[\"next_seq\",\"dropped\",\"truncated\",\"decode\",\"entries\"],\"additionalProperties\":true}")
 }
 
+priv fn parse_strict_i32_dec(s: str) -> Option<i32> {
+    if s.len() == 0u64 {
+        return .None
+    }
+    let neg: bool = s.byte(0u64) == '-'
+    let digits: str = if neg { s[1u64..s.len()].clone() } else { s.clone() }
+    let .Some(mag) = parse_strict_u64_dec(digits) else {
+        return .None
+    }
+    if neg {
+        if mag > 2_147_483_648u64 { return .None }
+        if mag == 2_147_483_648u64 { return .Some(-2_147_483_648i32) }
+        .Some(0i32 - mag.to_i32())
+    } else {
+        if mag > 2_147_483_647u64 { return .None }
+        .Some(mag.to_i32())
+    }
+}
+
+priv fn build_rendered_sections_path(
+    cx: i32,
+    cz: i32,
+    sx: u64,
+    sz: u64,
+    dim: Option<i32>,
+    section_y: Option<i32>,
+) -> Result<str, str> {
+    if sx == 0u64 || sx > 16u64 {
+        return .Err("sx must be in 1..=16")
+    }
+    if sz == 0u64 || sz > 16u64 {
+        return .Err("sz must be in 1..=16")
+    }
+    let pb: std.bytes.Bytes = std.bytes.Bytes.new()
+    pb.push_str("/rendered-sections?cx=")
+    pb.push_i64(cx.to_i64())
+    pb.push_str("&cz=")
+    pb.push_i64(cz.to_i64())
+    pb.push_str("&sx=")
+    pb.push_u64(sx)
+    pb.push_str("&sz=")
+    pb.push_u64(sz)
+    if dim is .Some(d) {
+        pb.push_str("&dim=")
+        pb.push_i64(d.to_i64())
+    }
+    if section_y is .Some(y) {
+        pb.push_str("&section_y=")
+        pb.push_i64(y.to_i64())
+    }
+    let out: str = bytes_to_str_lossy(pb)
+    if !is_valid_http_target(out) {
+        return .Err("rendered-sections query target is invalid")
+    }
+    .Ok(move out)
+}
+
+priv fn mcp_get_opt_i32_arg(ac: std.json.Cursor, name: str) -> Result<Option<i32>, str> {
+    match (try { ac.get_field(name)? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.${name}: malformed JSON") }) {
+        .None => .Ok(.None),
+        .Some(fc) => {
+            let raw: [u8] = try { fc.raw()? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.${name}: expected i32 integer") }
+            let rs: str = slice_to_str_lossy(trim_ascii_json_ws(raw))
+            let .Some(v) = parse_strict_i32_dec(rs) else {
+                return .Err("Invalid params.arguments.${name}: expected i32 integer")
+            }
+            .Ok(.Some(v))
+        },
+    }
+}
+
+priv fn mcp_build_rendered_sections_path(args_raw: str) -> Result<str, str> {
+    let args_bytes: [u8] = args_raw
+    let ac: std.json.Cursor = std.json.Cursor.new(args_bytes)
+    let .Some(cx) = mcp_get_opt_i32_arg(ac, "cx")? else {
+        return .Err("Invalid params.arguments.cx: required i32 integer")
+    }
+    let .Some(cz) = mcp_get_opt_i32_arg(ac, "cz")? else {
+        return .Err("Invalid params.arguments.cz: required i32 integer")
+    }
+    let sx: u64 = mcp_get_opt_u64_arg(ac, "sx")? ?? 1u64
+    let sz: u64 = mcp_get_opt_u64_arg(ac, "sz")? ?? 1u64
+    let dim: Option<i32> = mcp_get_opt_i32_arg(ac, "dim")?
+    let sy: Option<i32> = mcp_get_opt_i32_arg(ac, "section_y")?
+    match build_rendered_sections_path(cx, cz, sx, sz, dim, sy) {
+        .Ok { value } => .Ok(move value),
+        .Err { error } => .Err("Invalid params.arguments: ${error}"),
+    }
+}
+
+priv fn mcp_push_rendered_sections_output_schema(mut b: std.bytes.Bytes) {
+    b.push_str(",\"outputSchema\":{\"type\":\"object\",\"description\":\"${MCP_UNTRUSTED_SCHEMA_DESC}\",\"properties\":{")
+    b.push_str("\"available\":{\"type\":\"boolean\"},")
+    b.push_str("\"status\":{\"type\":\"string\"},")
+    b.push_str("\"frame\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"epoch\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"dim\":{\"type\":[\"integer\",\"null\"]},")
+    b.push_str("\"requested_dim\":{\"type\":[\"integer\",\"null\"]},")
+    b.push_str("\"dim_match\":{\"type\":\"boolean\"},")
+    b.push_str("\"center\":{\"type\":[\"array\",\"null\"]},")
+    b.push_str("\"radius\":{\"type\":[\"integer\",\"null\"]},")
+    b.push_str("\"min_section_y\":{\"type\":[\"integer\",\"null\"]},")
+    b.push_str("\"max_section_y\":{\"type\":[\"integer\",\"null\"]},")
+    b.push_str("\"section_count\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"origin\":{\"type\":\"array\"},")
+    b.push_str("\"size\":{\"type\":\"array\"},")
+    b.push_str("\"section_y\":{\"type\":[\"integer\",\"null\"]},")
+    b.push_str("\"section_y_in_range\":{\"type\":[\"boolean\",\"null\"]},")
+    b.push_str("\"ready_count\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"covered_count\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"total_count\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"columns\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":true}}")
+    b.push_str("},\"required\":[\"available\",\"status\",\"frame\",\"epoch\",\"dim_match\",\"ready_count\",\"covered_count\",\"total_count\",\"columns\"],\"additionalProperties\":true}")
+}
+
 priv fn mcp_push_client_trace_output_schema(mut b: std.bytes.Bytes) {
     b.push_str(",\"outputSchema\":{\"type\":\"object\",\"description\":\"${MCP_UNTRUSTED_SCHEMA_DESC}\",\"properties\":{")
     b.push_str("\"ok\":{\"type\":\"boolean\"},")
@@ -6069,6 +6238,7 @@ priv fn mcp_tool_is_read_only(name: str) -> bool {
         || name == "mc_logs"
         || name == "mc_events"
         || name == "mc_bindings"
+        || name == "mc_rendered_sections"
         || name == "mc_screenshot"
 }
 
@@ -6126,6 +6296,12 @@ priv fn mcp_tools_list_json_with_opts(dialect: McpDialect, read_only: bool) -> s
         mcp_push_tool_sep(mut b, mut first)
         b.push_str("{\"name\":\"mc_bindings\",\"description\":\"Read a bounded, read-only projection of active client key mappings (GET /bindings) before injecting input, without exposing control credentials. Matches represent potential co-activation only and leave mappings untouched. Returns HTTP 409 on dedicated servers or before the client catalog is published.\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"keys\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64},\"description\":\"Optional list of candidate keys (for example 'o', 't', 'escape', 'left_shift', '79', 'key.keyboard.o', 'mouse.right', or 'mouse1') checked in one read.\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1024,\"default\":256,\"description\":\"Maximum matching entries returned (default 256, clamped to 1024).\"}}}")
         if with_out { mcp_push_bindings_output_schema(mut b) }
+        b.push_byte('}')
+    }
+    if !read_only || mcp_tool_is_read_only("mc_rendered_sections") {
+        mcp_push_tool_sep(mut b, mut first)
+        b.push_str("{\"name\":\"mc_rendered_sections\",\"description\":\"Read a bounded (up to 16x16) compiled and faded-in client chunk-section mask rectangle from the latest MRS2 snapshot (GET /rendered-sections). Never loads chunks or blocks the render thread. Encodes full u64 column masks losslessly as 0x-prefixed 16-digit hex strings in mask_hex and distinguishes compiled, pending, outside, outside_y, and unavailable (including dim_mismatch).\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"required\":[\"cx\",\"cz\"],\"properties\":{\"cx\":{\"type\":\"integer\",\"description\":\"Origin chunk X coordinate.\"},\"cz\":{\"type\":\"integer\",\"description\":\"Origin chunk Z coordinate.\"},\"sx\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16,\"default\":1,\"description\":\"Width in chunk columns (1..16).\"},\"sz\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16,\"default\":1,\"description\":\"Depth in chunk columns (1..16).\"},\"dim\":{\"type\":\"integer\",\"description\":\"Optional expected dimension ID (returns status=dim_mismatch when the snapshot is from another dimension).\"},\"section_y\":{\"type\":\"integer\",\"description\":\"Optional target section Y coordinate to evaluate section_ready.\"}}}")
+        if with_out { mcp_push_rendered_sections_output_schema(mut b) }
         b.push_byte('}')
     }
     if !read_only || mcp_tool_is_read_only("mc_client_trace") {
@@ -6630,6 +6806,11 @@ priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, 
         }
         max_resp = BINDINGS_HTTP_MAX_RESP
         redacted_get = true
+    } else if tname == "mc_rendered_sections" {
+        path = match mcp_build_rendered_sections_path(args_raw) {
+            .Ok { value } => move value,
+            .Err { error } => return .Err(move error),
+        }
     } else if tname == "mc_client_trace" {
         match mcp_build_client_trace_request(args_raw) {
             .Ok { value: (cm, cp, cb) } => {
@@ -9144,7 +9325,7 @@ test "cli_issue_2311_mcp_act_and_wait_schemas_and_forwarding" {
     let raw_b: [u8] = raw
     let .Ok { value: doc } = car_parse_json_doc(raw_b) else { assert false; return }
     let .Some(tools_arr) = doc.root().get("tools") else { assert false; return }
-    assert tools_arr.is_array() && tools_arr.len() == 10u64
+    assert tools_arr.is_array() && tools_arr.len() == 11u64
 
     // 1. mc_act advertises every core (16) and bot/world/driver (30) action type in type.enum.
     let .Some(act_tool) = mcp_test_find_tool(tools_arr, "mc_act") else { assert false; return }
@@ -10422,6 +10603,27 @@ test "cli_issue_3137_drive_and_mcp_client_trace" {
     assert mcp_build_tool_request("mc_client_trace", "{\"action\":\"nope\"}") is .Err
 }
 
+test "cli_issue_3181_drive_sections_and_mc_rendered_sections" {
+    match parse_drive_args(["drive", "sections", "31", "-2", "2", "2", "--dim", "0", "--section-y", "12"], ".") {
+        .Ok { value } => assert value.method == "GET" && value.path == "/rendered-sections?cx=31&cz=-2&sx=2&sz=2&dim=0&section_y=12",
+        .Err { .. } => assert false,
+    }
+    match parse_drive_args(["drive", "sections", "-5", "10"], ".") {
+        .Ok { value } => assert value.path == "/rendered-sections?cx=-5&cz=10&sx=1&sz=1",
+        .Err { .. } => assert false,
+    }
+    assert parse_drive_args(["drive", "sections", "0", "0", "17", "1"], ".") is .Err
+    assert parse_drive_args(["drive", "state", "--dim", "0"], ".") is .Err
+    assert parse_drive_args(["drive", "state", "--section-y", "4"], ".") is .Err
+    assert mcp_tool_is_read_only("mc_rendered_sections")
+    match mcp_build_tool_request("mc_rendered_sections", "{\"cx\":31,\"cz\":-2,\"sx\":2,\"sz\":2,\"dim\":-1,\"section_y\":12}") {
+        .Ok { value } => assert value.method == "GET" && value.path == "/rendered-sections?cx=31&cz=-2&sx=2&sz=2&dim=-1&section_y=12",
+        .Err { .. } => assert false,
+    }
+    assert mcp_build_tool_request("mc_rendered_sections", "{\"cx\":0}") is .Err
+    assert mcp_build_tool_request("mc_rendered_sections", "{\"cx\":0,\"cz\":0,\"sx\":17}") is .Err
+}
+
 test "cli_issue_2349_mcp_protocol_negotiation_and_structured_content" {
     // 1. Version negotiation across 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25, future, and missing/invalid.
     assert mcp_negotiate_dialect("") == .V2024_11_05
@@ -10473,8 +10675,8 @@ test "cli_issue_2349_mcp_protocol_negotiation_and_structured_content" {
         let list_b: [u8] = list_raw
         let .Ok { value: doc } = car_parse_json_doc(list_b) else { assert false; return }
         let .Some(tools_arr) = doc.root().get("tools") else { assert false; return }
-        assert tools_arr.len() == 10u64
-        for tn in ["mc_state", "mc_tree", "mc_act", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_bindings", "mc_client_trace"] {
+        assert tools_arr.len() == 11u64
+        for tn in ["mc_state", "mc_tree", "mc_act", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_bindings", "mc_rendered_sections", "mc_client_trace"] {
             let .Some(t) = mcp_test_find_tool(tools_arr, tn) else { assert false; return }
             let .Some(os) = t.get("outputSchema") else { assert false; return }
             assert os.is_object()
@@ -10566,7 +10768,7 @@ test "cli_issue_2349_mcp_protocol_negotiation_and_structured_content" {
 
 test "cli_issue_2375_mcp_read_only_observer_mode" {
     // 1. Single explicit opt-in policy: 8 observation tools allowed, mc_act and unknown/future tools refused.
-    let ro_names: [str; 8] = ["mc_state", "mc_tree", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_bindings", "mc_screenshot"]
+    let ro_names: [str; 9] = ["mc_state", "mc_tree", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_bindings", "mc_rendered_sections", "mc_screenshot"]
     for tn in ro_names {
         assert mcp_tool_is_read_only(tn)
     }
@@ -10582,7 +10784,7 @@ test "cli_issue_2375_mcp_read_only_observer_mode" {
         let def_b: [u8] = def_raw
         let .Ok { value: def_doc } = car_parse_json_doc(def_b) else { assert false; return }
         let .Some(def_arr) = def_doc.root().get("tools") else { assert false; return }
-        assert def_arr.len() == 10u64
+        assert def_arr.len() == 11u64
         for tn in ro_names {
             let .Some(t) = mcp_test_find_tool(def_arr, tn) else { assert false; return }
             let .Some(ann) = t.get("annotations") else { assert false; return }
@@ -10599,7 +10801,7 @@ test "cli_issue_2375_mcp_read_only_observer_mode" {
         let ro_b: [u8] = ro_raw
         let .Ok { value: ro_doc } = car_parse_json_doc(ro_b) else { assert false; return }
         let .Some(ro_arr) = ro_doc.root().get("tools") else { assert false; return }
-        assert ro_arr.len() == 8u64
+        assert ro_arr.len() == 9u64
         assert mcp_test_find_tool(ro_arr, "mc_act").is_none()
         for tn in ro_names {
             let .Some(t) = mcp_test_find_tool(ro_arr, tn) else { assert false; return }

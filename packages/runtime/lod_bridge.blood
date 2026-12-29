@@ -159,6 +159,10 @@ pub struct LodBridgeState {
     pub sections_region_cfg: str
     /// 1024-bit mask of mod slots that have queried `Gpu.rendered_sections` in the current world.
     pub seam_query_slots: [u64; 16]
+    /// `true` when the local agent has queried `GET /rendered-sections` in the current world.
+    pub agent_seam_query: bool
+    /// `HF_FRAME_INDEX` observed when the current `sections_meta.epoch` was first read.
+    pub sections_epoch_frame: u64
     /// Last `MLD1_OP_SEAM_SUBSCRIBE` active state acknowledged onto `marrow.lod_cmd_ring`.
     pub seam_sent_active: bool
     /// `true` when `MLD1_OP_SEAM_SUBSCRIBE` must be flushed onto `marrow.lod_cmd_ring`.
@@ -212,6 +216,8 @@ pub fn rt_lod_state_new() -> LodBridgeState {
         sections_region_len: 0u64,
         sections_region_cfg: "",
         seam_query_slots: [0u64; 16],
+        agent_seam_query: false,
+        sections_epoch_frame: 0u64,
         seam_sent_active: false,
         pending_seam_sync: false,
         cam: rt_cam_state_new(),
@@ -1318,7 +1324,7 @@ pub fn rt_mrs2_column_offset(meta: marrow.RenderedSectionsMeta, cx: i64, cz: i64
 
 @budget(max_heap_allocs: 0)
 priv fn lod_any_seam_query(st: LodBridgeState) -> bool {
-    rt_slot_mask_any(st.seam_query_slots)
+    st.agent_seam_query || rt_slot_mask_any(st.seam_query_slots)
 }
 
 @budget(max_heap_allocs: 0)
@@ -1440,6 +1446,8 @@ priv fn atmo_drop_all_local(mut st: LodBridgeState, emit_host_clear: bool) {
     st.sections_meta = marrow.rendered_sections_meta_empty()
     st.has_sections_meta = false
     st.seam_query_slots = [0u64; 16]
+    st.agent_seam_query = false
+    st.sections_epoch_frame = 0u64
     if emit_host_clear {
         let m: u8 = 0u8
         if had_far { m = m | ATMO_DIRTY_FAR }
@@ -1665,6 +1673,92 @@ pub fn rt_lod_rendered_sections(
     let fb: marrow.RenderedSectionsMeta = b.lod.sections_meta
     fb.written = 0u16
     fb
+}
+
+/// Reads a consistent `MRS2` compiled-section sub-rectangle for an authenticated agent
+/// `GET /rendered-sections` request without loading chunks or blocking the render thread.
+/// Subscribes the agent to `MLD1_OP_SEAM_SUBSCRIBE` for the current world so the host
+/// publishes `MRS2` even when no mod has called `Gpu.rendered_sections`.
+pub fn rt_lod_read_rendered_sections_for_agent(
+    mut b: HostBridge,
+    q: agent.RenderedSectionsQuery,
+    cur_frame: u64,
+) -> str needs { sys.SysC } {
+    let _dm: u32 = rt_sync_gpu_meta_from_bridge(mut b)
+    if !b.lod.agent_seam_query {
+        let had: bool = lod_any_seam_query(b.lod)
+        b.lod.agent_seam_query = true
+        if !had || !b.lod.seam_sent_active {
+            b.lod.pending_seam_sync = true
+            let _fl: u64 = rt_flush_pending_lod(mut b)
+        }
+    }
+    if b.lod.sections_region_addr == 0u64 {
+        lod_refresh_sections_region_from_cfg(mut b)
+    }
+    let count: u64 = q.sx.to_u64() * q.sz.to_u64()
+    let empty_cov: [bool; 0] = []
+    let empty_m: [u64; 0] = []
+    let addr: u64 = b.lod.sections_region_addr
+    let len: u64 = b.lod.sections_region_len
+    if count > 256u64 || !mrs2_region_bounds_ok(addr, len) {
+        return agent.encode_rendered_sections_json(q, agent.rendered_sections_snap_unavailable(cur_frame), empty_cov, empty_m)
+    }
+    let covered: [bool; 256] = [false; 256]
+    let masks: [u64; 256] = [0u64; 256]
+    let hdr: [u8; 64] = [0u8; 64]
+    let wbuf: [u8; 8] = [0u8; 8]
+    let attempt: u32 = 0u32
+    while attempt < MRS2_SEQLOCK_RETRIES {
+        attempt += 1u32
+        let s0: u64 = sys.SysC.msys_atomic_load_u64_acq(addr + MRS2_OFF_SEQ)
+        if s0 == 0u64 || (s0 & 1u64) != 0u64 {
+            continue
+        }
+        sys.SysC.msys_mem_copy(addr, mut hdr)
+        let .Some(meta) = rt_mrs2_decode_header(hdr) else {
+            break
+        }
+        let sx64: u64 = q.sx.to_u64()
+        let i: u64 = 0u64
+        while i < count {
+            let dx: u64 = i % sx64
+            let dz: u64 = i / sx64
+            let cx: i64 = q.cx.to_i64() + dx.to_i64()
+            let cz: i64 = q.cz.to_i64() + dz.to_i64()
+            let off: u64 = rt_mrs2_column_offset(meta, cx, cz)
+            if off != 0u64 {
+                sys.SysC.msys_mem_copy(addr + off, mut wbuf)
+                covered[i] = true
+                masks[i] = wire.get_u64_le(wbuf, 0u64)
+            } else {
+                covered[i] = false
+                masks[i] = 0u64
+            }
+            i += 1u64
+        }
+        let s1: u64 = sys.SysC.msys_atomic_load_u64_acq(addr + MRS2_OFF_SEQ)
+        if s1 == s0 {
+            if !b.lod.has_sections_meta || meta.epoch != b.lod.sections_meta.epoch || b.lod.sections_epoch_frame == 0u64 {
+                b.lod.sections_epoch_frame = cur_frame
+            }
+            b.lod.sections_meta = meta
+            b.lod.has_sections_meta = true
+            let snap: agent.RenderedSectionsSnap = agent.RenderedSectionsSnap {
+                available: true,
+                frame: b.lod.sections_epoch_frame,
+                epoch: meta.epoch,
+                dim: meta.dim,
+                center_cx: meta.center_cx,
+                center_cz: meta.center_cz,
+                radius: meta.radius,
+                min_section_y: meta.min_section_y,
+                section_count: meta.section_count,
+            }
+            return agent.encode_rendered_sections_json(q, snap, covered[0u64..count], masks[0u64..count])
+        }
+    }
+    agent.encode_rendered_sections_json(q, agent.rendered_sections_snap_unavailable(cur_frame), empty_cov, empty_m)
 }
 
 // Streams an `MRS2` sub-rectangle reply (`28 B` meta + `written * 8 B`) straight into `out_ptr`
