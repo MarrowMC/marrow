@@ -2180,17 +2180,6 @@ pub fn rt_save_blobs_clone_snapshot(blobs: WorldSaveBlobs) -> WorldSaveBlobsSnap
     }
 }
 
-priv fn wsave_snap_has_mod_id(snap: WorldSaveBlobsSnap, mod_id: str) -> bool {
-    let i: u64 = 0u64
-    while i < snap.slots.len() {
-        if snap.slots[i].mod_id == mod_id {
-            return true
-        }
-        i += 1u64
-    }
-    false
-}
-
 /// Replaces `blobs`'s in-memory buckets with a deep copy of `snap`, preserving
 /// `bound_world_dir`, `bound_from_core_cfg`, and `failed_load_dirs`, and keeping
 /// `loaded = true` (so `Save.load_blob` never returns `-2` during `HOOK_WORLD_LOAD`).
@@ -2206,18 +2195,42 @@ pub fn rt_save_blobs_restore_snapshot(
 ) {
     let limit: u64 = wsave_slot_limit(blobs)
     blobs.owner_index.clear()
+    let snap_owners: Map<str, bool> = Map.new<str, bool>()
+    let snap_owners_built: bool = false
+    let snap_cursor: u64 = 0u64
+    let snap_len: u64 = snap.slots.len()
     let s: u64 = 0u64
     while s < limit {
         let had_data: bool = blobs.buckets[s].len() > 0u64
-        let prev_mid: str = if mark_dirty && had_data && blobs.mod_ids[s].len() > 0u64 {
-            blobs.mod_ids[s].clone()
-        } else {
-            ""
+        let keep_tombstone: bool = false
+        if mark_dirty && had_data && blobs.mod_ids[s].len() > 0u64 {
+            while snap_cursor < snap_len && snap.slots[snap_cursor].slot.to_u64() < s {
+                snap_cursor += 1u64
+            }
+            let same_slot_match: bool = snap_cursor < snap_len
+                && snap.slots[snap_cursor].slot.to_u64() == s
+                && snap.slots[snap_cursor].mod_id == blobs.mod_ids[s]
+            if !same_slot_match {
+                if !snap_owners_built {
+                    let si: u64 = 0u64
+                    while si < snap_len {
+                        if snap.slots[si].mod_id.len() > 0u64 {
+                            snap_owners.insert_str_view(snap.slots[si].mod_id, true)
+                        }
+                        si += 1u64
+                    }
+                    snap_owners_built = true
+                }
+                keep_tombstone = !snap_owners.contains_str(blobs.mod_ids[s])
+            }
         }
-        wsave_reset_slot(mut blobs, s)
-        if mark_dirty && prev_mid.len() > 0u64 && !wsave_snap_has_mod_id(snap, prev_mid) {
+        if keep_tombstone {
+            let prev_mid: str = std.mem.replace<str>(mut blobs.mod_ids[s], "")
+            wsave_reset_slot(mut blobs, s)
             blobs.mod_ids[s] = move prev_mid
             let _md: bool = save.DirtySaveTracker.mark_dirty(mut dirty, s)
+        } else {
+            wsave_reset_slot(mut blobs, s)
         }
         s += 1u64
     }

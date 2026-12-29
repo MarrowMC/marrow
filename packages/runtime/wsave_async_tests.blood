@@ -568,3 +568,61 @@ test "wsave_issue_3165_owner_index_lookup_ties_and_invalidation" {
     assert probe_issue_3165_find_zero_alloc(blobs, "mod_0") is .None
     assert probe_issue_3165_find_zero_alloc(blobs, "mod_high") is .None
 }
+test "wsave_issue_3177_restore_snapshot_moved_removed_dup_and_forecast" {
+    let blobs: WorldSaveBlobs = WorldSaveBlobs.new()
+    let dirty: save.DirtySaveTracker = save.DirtySaveTracker.new()
+
+    // Base snapshot: slot 0 = "alpha", slot 2 = "beta" (will move), slot 5 = "gamma".
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "alpha", 1u64, b"a1")
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 2u32, "beta", 1u64, b"b1")
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 5u32, "gamma", 1u64, b"g1")
+    let snap: WorldSaveBlobsSnap = rt_save_blobs_clone_snapshot(blobs)
+    let alpha_seq: u64 = wsave_get_slot_seq(blobs, 0u64)
+
+    // Mutate live store: move "beta" to slot 4, add "removed" at slot 3, edit "alpha".
+    wsave_reset_slot(mut blobs, 2u64)
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 4u32, "beta", 1u64, b"b2")
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 3u32, "removed", 1u64, b"r1")
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "alpha", 1u64, b"a2")
+    save.DirtySaveTracker.clear_all(mut dirty)
+
+    // Rewind (mark_dirty = true): "removed" keeps an empty dirty tombstone at slot 3;
+    // "beta" was moved (still in snap at slot 2), so slot 4 must NOT get a tombstone.
+    rt_save_blobs_restore_snapshot(mut blobs, snap, mut dirty, true)
+    assert rt_save_find_slot(blobs, "alpha") == .Some(0u32)
+    assert rt_save_find_slot(blobs, "beta") == .Some(2u32)
+    assert rt_save_find_slot(blobs, "gamma") == .Some(5u32)
+    assert rt_save_find_slot(blobs, "removed") == .Some(3u32)
+    assert blobs.buckets[3u64].len() == 0u64
+    assert wsave_slot_mod_id_is_empty(blobs, 4u64)
+    assert save.DirtySaveTracker.is_dirty(dirty, 0u64)
+    assert save.DirtySaveTracker.is_dirty(dirty, 2u64)
+    assert save.DirtySaveTracker.is_dirty(dirty, 3u64)
+    assert !save.DirtySaveTracker.is_dirty(dirty, 4u64)
+    assert save.DirtySaveTracker.is_dirty(dirty, 5u64)
+    assert wsave_get_slot_seq(blobs, 0u64) == alpha_seq
+
+    // Unsorted snapshot with duplicate owner entries still matches via lazy owner set.
+    let uns: WorldSaveBlobsSnap = WorldSaveBlobsSnap {
+        slots: Vec.new<SavedBlobSlot>(),
+        next_write_seq: 10u64,
+        total_bytes: 0u64,
+    }
+    uns.slots.push(SavedBlobSlot { slot: 5u32, mod_id: "gamma", slot_seq: 3u64, entries: Vec.new<SavedBlobEntry>() })
+    uns.slots.push(SavedBlobSlot { slot: 1u32, mod_id: "alpha", slot_seq: 4u64, entries: Vec.new<SavedBlobEntry>() })
+    uns.slots.push(SavedBlobSlot { slot: 6u32, mod_id: "alpha", slot_seq: 9u64, entries: Vec.new<SavedBlobEntry>() })
+    save.DirtySaveTracker.clear_all(mut dirty)
+    rt_save_blobs_restore_snapshot(mut blobs, uns, mut dirty, true)
+    assert wsave_slot_mod_id_is_empty(blobs, 0u64)
+    assert rt_save_find_slot(blobs, "alpha") == .Some(6u32)
+    assert blobs.mod_ids[2u64] == "beta" && save.DirtySaveTracker.is_dirty(dirty, 2u64)
+
+    // Forecast rollback (mark_dirty = false) leaves dirty tracker completely untouched.
+    save.DirtySaveTracker.clear_all(mut dirty)
+    let _mk: bool = save.DirtySaveTracker.mark_dirty(mut dirty, 7u64)
+    rt_save_blobs_restore_snapshot(mut blobs, snap, mut dirty, false)
+    assert save.DirtySaveTracker.dirty_count(dirty) == 1u64
+    assert save.DirtySaveTracker.is_dirty(dirty, 7u64)
+    assert rt_save_find_slot(blobs, "alpha") == .Some(0u32)
+    assert rt_save_find_slot(blobs, "beta") == .Some(2u32)
+}
