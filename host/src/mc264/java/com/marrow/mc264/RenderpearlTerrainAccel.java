@@ -8025,6 +8025,8 @@ public final class RenderpearlTerrainAccel {
         int[] cmds;
         int cmdCount;
         int smallStreak;
+        int shrinkGrace = DrawState.GROUP_SHRINK_GRACE;
+        boolean shrunkRecently;
 
         GroupBuilder(int initCmds) {
             this.cmds = new int[initCmds * INDIRECT_CMD_INTS];
@@ -8054,6 +8056,10 @@ public final class RenderpearlTerrainAccel {
             int p = cmdCount * INDIRECT_CMD_INTS;
             if (p + INDIRECT_CMD_INTS > cmds.length) {
                 cmds = Arrays.copyOf(cmds, cmds.length << 1);
+                if (shrunkRecently) {
+                    shrinkGrace = Math.min(DrawState.GROUP_MAX_SHRINK_GRACE, shrinkGrace << 1);
+                    shrunkRecently = false;
+                }
             }
             cmds[p] = indexCount;
             cmds[p + 1] = instanceCount;
@@ -8193,8 +8199,12 @@ public final class RenderpearlTerrainAccel {
         };
         static final int GROUP_BASE_CAP = 4;
         static final int GROUP_SHRINK_GRACE = 8;
+        /** Upper bound on exponential shrink-grace backoff after repeated shrink-then-regrow cycles. */
+        static final int GROUP_MAX_SHRINK_GRACE = 64;
         final int[] groupCounts = new int[LAYER_COUNT];
         final int[] groupShrinkGrace = new int[LAYER_COUNT];
+        final int[] groupShrinkLimit = { GROUP_SHRINK_GRACE, GROUP_SHRINK_GRACE, GROUP_SHRINK_GRACE };
+        final boolean[] groupShrunkRecently = new boolean[LAYER_COUNT];
         GroupBuilder lastSolidGroup;
         GroupBuilder lastCutoutGroup;
         GroupBuilder lastTransGroup;
@@ -8490,7 +8500,7 @@ public final class RenderpearlTerrainAccel {
                     int capInts = g.cmds.length;
                     if (capInts > defaultInts) {
                         if (g.cmdCount * INDIRECT_CMD_INTS <= (capInts >>> 2)) {
-                            if (++g.smallStreak >= GROUP_SHRINK_GRACE) {
+                            if (++g.smallStreak >= g.shrinkGrace) {
                                 int keepInts = defaultInts;
                                 int needInts = g.cmdCount * INDIRECT_CMD_INTS * 2;
                                 while (keepInts < needInts) {
@@ -8498,16 +8508,21 @@ public final class RenderpearlTerrainAccel {
                                 }
                                 g.cmds = new int[keepInts];
                                 g.smallStreak = 0;
+                                g.shrunkRecently = true;
                             }
                         } else {
                             g.smallStreak = 0;
                         }
+                    } else if (g.shrunkRecently && ++g.smallStreak >= GROUP_MAX_SHRINK_GRACE) {
+                        g.shrinkGrace = GROUP_SHRINK_GRACE;
+                        g.shrunkRecently = false;
+                        g.smallStreak = 0;
                     }
                     g.clearRefs();
                 }
                 if (gs.length > GROUP_BASE_CAP) {
                     if (gc <= (gs.length >>> 2)) {
-                        if (++groupShrinkGrace[ord] >= GROUP_SHRINK_GRACE) {
+                        if (++groupShrinkGrace[ord] >= groupShrinkLimit[ord]) {
                             int keep = GROUP_BASE_CAP;
                             int need = gc << 1;
                             while (keep < need) {
@@ -8515,8 +8530,15 @@ public final class RenderpearlTerrainAccel {
                             }
                             groups[ord] = Arrays.copyOf(gs, keep);
                             groupShrinkGrace[ord] = 0;
+                            groupShrunkRecently[ord] = true;
                         }
                     } else {
+                        groupShrinkGrace[ord] = 0;
+                    }
+                } else if (groupShrunkRecently[ord]) {
+                    if (++groupShrinkGrace[ord] >= GROUP_MAX_SHRINK_GRACE) {
+                        groupShrinkLimit[ord] = GROUP_SHRINK_GRACE;
+                        groupShrunkRecently[ord] = false;
                         groupShrinkGrace[ord] = 0;
                     }
                 } else {
@@ -8557,6 +8579,10 @@ public final class RenderpearlTerrainAccel {
             if (gc == gs.length) {
                 gs = Arrays.copyOf(gs, gc << 1);
                 groups[ord] = gs;
+                if (groupShrunkRecently[ord]) {
+                    groupShrinkLimit[ord] = Math.min(GROUP_MAX_SHRINK_GRACE, groupShrinkLimit[ord] << 1);
+                    groupShrunkRecently[ord] = false;
+                }
             }
             GroupBuilder g = gs[gc];
             if (g == null) {

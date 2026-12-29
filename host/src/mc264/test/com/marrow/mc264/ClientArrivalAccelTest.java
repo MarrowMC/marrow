@@ -1081,5 +1081,49 @@ public final class ClientArrivalAccelTest {
         ds.resetGroups();
         check(ds.groups[2].length == RenderpearlTerrainAccel.DrawState.GROUP_BASE_CAP,
             "translucent group pool shrinks back to 4 after grace window, got " + ds.groups[2].length);
+
+        // #3812: Regrowing right after a shrink doubles the shrink grace (once per cycle, capped at
+        // GROUP_MAX_SHRINK_GRACE) so oscillating scenes stop thrashing while permanently small
+        // scenes still reclaim memory.
+        for (int i = 0; i < 64; i++) {
+            ds.findOrAddGroup(2, (i & 1) == 0 ? va : vb, null, null, true).addCmd(6, 1, 0, 0, i);
+        }
+        check(ds.groupShrinkLimit[2] == RenderpearlTerrainAccel.DrawState.GROUP_SHRINK_GRACE * 2,
+            "group pool doubles shrink grace once on regrow, got " + ds.groupShrinkLimit[2]);
+        ds.resetGroups();
+        for (int r = 0; r < RenderpearlTerrainAccel.DrawState.GROUP_SHRINK_GRACE; r++) {
+            ds.findOrAddGroup(2, va, null, null, true).addCmd(6, 1, 0, 0, 0);
+            ds.resetGroups();
+        }
+        check(ds.groups[2].length == 64, "8 small resets no longer shrink after backoff");
+        for (int r = 0; r < RenderpearlTerrainAccel.DrawState.GROUP_SHRINK_GRACE; r++) {
+            ds.findOrAddGroup(2, va, null, null, true).addCmd(6, 1, 0, 0, 0);
+            ds.resetGroups();
+        }
+        check(ds.groups[2].length == RenderpearlTerrainAccel.DrawState.GROUP_BASE_CAP,
+            "16 small resets still shrink after 1x backoff");
+
+        // Same backoff on a single GroupBuilder's cmds array (1,024 -> 128 -> 1,024).
+        var dsCmd = new RenderpearlTerrainAccel.DrawState();
+        var cg = dsCmd.findOrAddGroup(2, va, null, null, true);
+        for (int i = 0; i < 1024; i++) cg.addCmd(6, 1, 0, 0, i);
+        dsCmd.resetGroups();
+        for (int r = 0; r < RenderpearlTerrainAccel.DrawState.GROUP_SHRINK_GRACE; r++) {
+            var g = dsCmd.findOrAddGroup(2, va, null, null, true);
+            for (int i = 0; i < 128; i++) g.addCmd(6, 1, 0, 0, i);
+            dsCmd.resetGroups();
+        }
+        check(dsCmd.groups[2][0].cmds.length == 256 * 5, "isolated 1024-cmd peak shrinks to 256");
+        var cg2 = dsCmd.findOrAddGroup(2, va, null, null, true);
+        for (int i = 0; i < 1024; i++) cg2.addCmd(6, 1, 0, 0, i);
+        check(cg2.shrinkGrace == RenderpearlTerrainAccel.DrawState.GROUP_SHRINK_GRACE * 2,
+            "GroupBuilder doubles shrinkGrace once on regrow, got " + cg2.shrinkGrace);
+        dsCmd.resetGroups();
+        for (int r = 0; r < RenderpearlTerrainAccel.DrawState.GROUP_SHRINK_GRACE; r++) {
+            var g = dsCmd.findOrAddGroup(2, va, null, null, true);
+            for (int i = 0; i < 128; i++) g.addCmd(6, 1, 0, 0, i);
+            dsCmd.resetGroups();
+        }
+        check(dsCmd.groups[2][0].cmds.length == 1024 * 5, "8 small resets keep 1024-cmd buffer after backoff");
     }
 }
