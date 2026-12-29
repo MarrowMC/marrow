@@ -966,13 +966,9 @@ priv fn alloc_sprite_rect(mut ctx: UiContext, w: u16, h: u16) -> Option<(u8, u16
 
 priv fn copy_rgba8_exact(rgba: [u8], w: u32, h: u32) -> Vec<u8> {
     let total: u64 = w.to_u64() * h.to_u64() * 4u64
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
-    let i: u64 = 0u64
-    while i < total {
-        out.push_byte(rgba[i])
-        i += 1u64
-    }
-    out.into_vec()
+    let out: Vec<u8> = Vec.with_capacity<u8>(total)
+    out.push_bytes(rgba[0u64..total])
+    out
 }
 
 /// Shelf-packs an RGBA8 sprite sheet (`w x h`, up to `2048x2048`) into the dedicated

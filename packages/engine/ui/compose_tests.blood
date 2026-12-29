@@ -1433,3 +1433,36 @@ test "measure_rich_text_ctx skips compact §#RRGGBB hex and resets bold" {
     assert h_w == plain_w
     assert h_w == x_w
 }
+
+test "issue_3263_queue_sprite_rgba8_bulk_copy_prefix_odd_alpha_and_dedup" {
+    let ctx: UiContext = UiContext.new()
+    // Odd 3x5 sprite (60 bytes) with transparent/opaque alpha and 17 trailing sentinel bytes.
+    let raw: Vec<u8> = Vec.filled<u8>(77u64, 0xEEu8)
+    for i in 0u64..60u64 {
+        raw[i] = if (i % 4u64) == 3u64 && (i / 4u64) % 2u64 == 0u64 {
+            0u8
+        } else {
+            ((i * 19u64 + 7u64) & 0xFFu64).to_u8()
+        }
+    }
+    // Invalid dimensions / key / short buffer rejected.
+    assert !queue_sprite_rgba8(mut ctx, 0u64, raw.view_of(), 3u32, 5u32)
+    assert !queue_sprite_rgba8(mut ctx, 10u64, raw.view_of(), 0u32, 5u32)
+    assert !queue_sprite_rgba8(mut ctx, 10u64, raw.view_of(), 3u32, 0u32)
+    assert !queue_sprite_rgba8(mut ctx, 10u64, raw.view_of()[0u64..59u64], 3u32, 5u32)
+    assert ctx.sprite_pending_uploads.is_empty()
+
+    // New key copies exact 60-byte prefix (ignoring trailing 0xEE bytes).
+    assert queue_sprite_rgba8(mut ctx, 10u64, raw.view_of(), 3u32, 5u32)
+    assert ctx.sprite_pending_uploads.len() == 1u64
+    assert std.bytes.eq(ctx.sprite_pending_uploads[0u64].pixels.view_of(), raw.view_of()[0u64..60u64])
+
+    // Duplicate key with identical dimensions skips re-staging.
+    assert queue_sprite_rgba8(mut ctx, 10u64, raw.view_of(), 3u32, 5u32)
+    assert ctx.sprite_pending_uploads.len() == 1u64
+
+    // Resize path copies the new exact prefix (5x3 = 60 bytes, or 3x3 = 36 bytes).
+    assert queue_sprite_rgba8(mut ctx, 10u64, raw.view_of(), 3u32, 3u32)
+    assert ctx.sprite_pending_uploads.len() == 2u64
+    assert std.bytes.eq(ctx.sprite_pending_uploads[1u64].pixels.view_of(), raw.view_of()[0u64..36u64])
+}
