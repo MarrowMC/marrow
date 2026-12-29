@@ -185,6 +185,25 @@ priv fn mg_ends_with_ascii_ci(hay: [u8], suffix: [u8]) -> bool {
     prim.ascii_eq_ignore_case(hay[hn - sn..hn], suffix)
 }
 
+/// Returns `true` when a Maven classifier carries an OS or CPU architecture tag,
+/// so cross-platform classifiers (such as `api` or `shaded`) are never dropped.
+priv fn mg_classifier_is_platform_tagged(classifier: str) -> bool {
+    let raw: [u8] = classifier
+    mg_contains_ascii_ci(raw, "natives-")
+        || mg_contains_ascii_ci(raw, "arm64")
+        || mg_contains_ascii_ci(raw, "aarch")
+        || mg_contains_ascii_ci(raw, "x86_64")
+        || mg_contains_ascii_ci(raw, "x86-64")
+        || mg_contains_ascii_ci(raw, "amd64")
+        || mg_contains_ascii_ci(raw, "x64")
+        || mg_ends_with_ascii_ci(raw, "-x86")
+        || mg_ends_with_ascii_ci(raw, "_x86")
+        || mg_contains_ascii_ci(raw, "windows")
+        || mg_contains_ascii_ci(raw, "macos")
+        || mg_contains_ascii_ci(raw, "osx")
+        || mg_contains_ascii_ci(raw, "linux")
+}
+
 /// Returns `true` when a Maven classifier targets `arch` (including non-`natives-`
 /// classifiers such as `linux-aarch_64` and `osx-x86_64`).
 priv fn mg_classifier_matches_arch(classifier: str, arch: ArchKind) -> bool {
@@ -454,13 +473,30 @@ priv fn mg_parse_libraries(
         }
     }
 
-    // Track `group:artifact:version` coordinates that provide a classifier for `arch`
-    // so incompatible sibling classifiers (such as `linux-x86_64` vs `linux-aarch_64`) are dropped.
+    mg_select_allowed_libraries(allowed_libs.view_of(), os, arch, mut classpath_rel, mut native_jars_rel)
+}
+
+/// Shared selector used by both `parse_libraries_with_context` and `mg_parse_libraries`.
+///
+/// Drops incompatible `natives-*` artifacts and any platform-tagged sibling classifier
+/// targeting another CPU architecture when the same `group:artifact:version` also provides
+/// a rule-allowed classifier matching `arch` (for example Netty `osx-x86_64` vs `osx-aarch_64`).
+priv fn mg_select_allowed_libraries(
+    allowed_libs: [MgAllowedLib],
+    os: OsKind,
+    arch: ArchKind,
+    mut classpath_rel: Vec<str>,
+    mut native_jars_rel: Vec<str>,
+) {
     let ours: Vec<str> = Vec.new<str>()
     let i: u64 = 0u64
     while i < allowed_libs.len() {
         let lib: MgAllowedLib = allowed_libs[i]
-        if lib.classifier.len() > 0u64 && mg_classifier_matches_arch(lib.classifier, arch) {
+        if lib.artifact_path.len() > 0u64
+            && lib.classifier.len() > 0u64
+            && mg_classifier_is_platform_tagged(lib.classifier)
+            && mg_classifier_matches_arch(lib.classifier, arch)
+        {
             push_unique_str(mut ours, lib.plain_name)
         }
         i += 1u64
@@ -471,11 +507,16 @@ priv fn mg_parse_libraries(
         let lib: MgAllowedLib = allowed_libs[i]
         if lib.artifact_path.len() > 0u64 {
             let skip_sibling: bool = lib.classifier.len() > 0u64
+                && mg_classifier_is_platform_tagged(lib.classifier)
                 && !mg_classifier_matches_arch(lib.classifier, arch)
                 && vec_contains_str(ours.view_of(), lib.plain_name)
             if !skip_sibling {
                 let cm_rel: NativeMatch = classify_native_bytes(lib.artifact_path, os, arch)
-                let cm_name: NativeMatch = classify_native_bytes(lib.name, os, arch)
+                let cm_name: NativeMatch = if lib.name.len() > 0u64 {
+                    classify_native_bytes(lib.name, os, arch)
+                } else {
+                    .None
+                }
                 let is_wrong: bool = (cm_rel is .WrongTarget) || (cm_name is .WrongTarget)
                 let is_match: bool = !is_wrong && ((cm_rel is .MatchTarget) || (cm_name is .MatchTarget))
                 if !is_wrong {

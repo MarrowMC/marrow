@@ -167,3 +167,92 @@ test "marrow_games_java_candidates_ordering_and_safety" {
     assert win[1u64] == "C:\\games\\java\\java-runtime-epsilon-25.0.1\\bin\\java.exe"
     assert win[2u64] == "C:\\games\\java\\java-runtime-epsilon-25.0.1\\bin\\javaw.exe"
 }
+
+test "mojang_meta_and_marrow_games_sibling_classifier_parity" {
+    let js: str = std.text.join([
+        "{",
+        "\"id\":\"26.4.1\",",
+        "\"type\":\"release\",",
+        "\"mainClass\":\"net.minecraft.client.main.Main\",",
+        "\"assetIndex\":{\"id\":\"36\"},",
+        "\"downloads\":{\"client\":{}},",
+        "\"libraries\":[",
+        "{\"name\":\"io.netty:netty-transport-classes-kqueue:4.2.7.Final\",\"downloads\":{\"artifact\":{\"path\":\"io/netty/netty-transport-classes-kqueue/4.2.7.Final/netty-transport-classes-kqueue-4.2.7.Final.jar\"}}},",
+        "{\"name\":\"io.netty:netty-transport-native-kqueue:4.2.7.Final:osx-aarch_64\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"osx\"}}],\"downloads\":{\"artifact\":{\"path\":\"io/netty/netty-transport-native-kqueue/4.2.7.Final/netty-transport-native-kqueue-4.2.7.Final-osx-aarch_64.jar\"}}},",
+        "{\"name\":\"io.netty:netty-transport-native-kqueue:4.2.7.Final:osx-x86_64\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"osx\"}}],\"downloads\":{\"artifact\":{\"path\":\"io/netty/netty-transport-native-kqueue/4.2.7.Final/netty-transport-native-kqueue-4.2.7.Final-osx-x86_64.jar\"}}},",
+        "{\"name\":\"io.netty:netty-transport-classes-epoll:4.2.7.Final\",\"downloads\":{\"artifact\":{\"path\":\"io/netty/netty-transport-classes-epoll/4.2.7.Final/netty-transport-classes-epoll-4.2.7.Final.jar\"}}},",
+        "{\"name\":\"io.netty:netty-transport-native-epoll:4.2.7.Final:linux-x86_64\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"linux\"}}],\"downloads\":{\"artifact\":{\"path\":\"io/netty/netty-transport-native-epoll/4.2.7.Final/netty-transport-native-epoll-4.2.7.Final-linux-x86_64.jar\"}}},",
+        "{\"name\":\"io.netty:netty-transport-native-epoll:4.2.7.Final:linux-aarch_64\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"linux\"}}],\"downloads\":{\"artifact\":{\"path\":\"io/netty/netty-transport-native-epoll/4.2.7.Final/netty-transport-native-epoll-4.2.7.Final-linux-aarch_64.jar\"}}},",
+        "{\"name\":\"com.example:win-io:1.0:windows-x86_64\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"windows\"}}],\"downloads\":{\"artifact\":{\"path\":\"com/example/win-io/1.0/win-io-1.0-windows-x86_64.jar\"}}},",
+        "{\"name\":\"com.example:win-io:1.0:windows-aarch_64\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"windows\"}}],\"downloads\":{\"artifact\":{\"path\":\"com/example/win-io/1.0/win-io-1.0-windows-aarch_64.jar\"}}},",
+        "{\"name\":\"com.example:win-io:1.0:windows-x86\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"windows\"}}],\"downloads\":{\"artifact\":{\"path\":\"com/example/win-io/1.0/win-io-1.0-windows-x86.jar\"}}},",
+        "{\"name\":\"com.example:multi:2.0\",\"downloads\":{\"artifact\":{\"path\":\"com/example/multi/2.0/multi-2.0.jar\"}}},",
+        "{\"name\":\"com.example:multi:2.0:api\",\"downloads\":{\"artifact\":{\"path\":\"com/example/multi/2.0/multi-2.0-api.jar\"}}},",
+        "{\"name\":\"com.example:multi:2.0:osx-aarch_64\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"osx\"}}],\"downloads\":{\"artifact\":{\"path\":\"com/example/multi/2.0/multi-2.0-osx-aarch_64.jar\"}}},",
+        "{\"name\":\"com.example:multi:2.0:osx-x86_64\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"osx\"}}],\"downloads\":{\"artifact\":{\"path\":\"com/example/multi/2.0/multi-2.0-osx-x86_64.jar\"}}},",
+        "{\"name\":\"com.example:solo:1.0:osx-x86_64\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"osx\"}}],\"downloads\":{\"artifact\":{\"path\":\"com/example/solo/1.0/solo-1.0-osx-x86_64.jar\"}}}",
+        "]}",
+    ], "")
+
+    let kq_arm: str = "io/netty/netty-transport-native-kqueue/4.2.7.Final/netty-transport-native-kqueue-4.2.7.Final-osx-aarch_64.jar"
+    let kq_x64: str = "io/netty/netty-transport-native-kqueue/4.2.7.Final/netty-transport-native-kqueue-4.2.7.Final-osx-x86_64.jar"
+    let ep_arm: str = "io/netty/netty-transport-native-epoll/4.2.7.Final/netty-transport-native-epoll-4.2.7.Final-linux-aarch_64.jar"
+    let ep_x64: str = "io/netty/netty-transport-native-epoll/4.2.7.Final/netty-transport-native-epoll-4.2.7.Final-linux-x86_64.jar"
+    let win_x64: str = "com/example/win-io/1.0/win-io-1.0-windows-x86_64.jar"
+    let win_arm: str = "com/example/win-io/1.0/win-io-1.0-windows-aarch_64.jar"
+    let win_x86: str = "com/example/win-io/1.0/win-io-1.0-windows-x86.jar"
+    let sample: str = mg_sample_26_4_1_json()
+
+    let targets: [(OsKind, ArchKind); 5] = [
+        (.Macos, .Arm64),
+        (.Macos, .X64),
+        (.Linux, .X64),
+        (.Linux, .Arm64),
+        (.Windows, .X64),
+    ]
+    for (os, arch) in targets {
+        let ctx: RuleContext = marrow_games_rule_context(os, arch)
+        let meta: LaunchPlan = parse_minecraft_meta_with_context(js, ctx)?
+        let cache: MarrowGamesPlan = parse_marrow_games_version_with_context(js, "26.4.1", ctx)?
+        assert meta.classpath_rel == cache.classpath_rel
+        assert meta.native_jars_rel == cache.native_jars_rel
+        // Cross-platform JARs and neutral `:api` classifier are always preserved.
+        assert vec_contains_str(meta.classpath_rel.view_of(), "io/netty/netty-transport-classes-kqueue/4.2.7.Final/netty-transport-classes-kqueue-4.2.7.Final.jar")
+        assert vec_contains_str(meta.classpath_rel.view_of(), "io/netty/netty-transport-classes-epoll/4.2.7.Final/netty-transport-classes-epoll-4.2.7.Final.jar")
+        assert vec_contains_str(meta.classpath_rel.view_of(), "com/example/multi/2.0/multi-2.0.jar")
+        assert vec_contains_str(meta.classpath_rel.view_of(), "com/example/multi/2.0/multi-2.0-api.jar")
+
+        // Full parity on the 26.4.1 LWJGL + Netty + rules fixture as well.
+        let s_meta: LaunchPlan = parse_minecraft_meta_with_context(sample, ctx)?
+        let s_cache: MarrowGamesPlan = parse_marrow_games_version_with_context(sample, "26.4.1", ctx)?
+        assert s_meta.classpath_rel == s_cache.classpath_rel
+        assert s_meta.native_jars_rel == s_cache.native_jars_rel
+    }
+
+    // macOS arm64: keeps osx-aarch_64, drops osx-x86_64 sibling, retains solo without arm64 sibling.
+    let ma: LaunchPlan = parse_minecraft_meta_with_context(js, RuleContext.new(.Macos, .Arm64, ""))?
+    assert vec_contains_str(ma.classpath_rel.view_of(), kq_arm)
+    assert !vec_contains_str(ma.classpath_rel.view_of(), kq_x64)
+    assert vec_contains_str(ma.classpath_rel.view_of(), "com/example/multi/2.0/multi-2.0-osx-aarch_64.jar")
+    assert !vec_contains_str(ma.classpath_rel.view_of(), "com/example/multi/2.0/multi-2.0-osx-x86_64.jar")
+    assert vec_contains_str(ma.classpath_rel.view_of(), "com/example/solo/1.0/solo-1.0-osx-x86_64.jar")
+
+    // macOS x86_64: keeps osx-x86_64, drops osx-aarch_64 sibling.
+    let mx: LaunchPlan = parse_minecraft_meta_with_context(js, RuleContext.new(.Macos, .X64, ""))?
+    assert vec_contains_str(mx.classpath_rel.view_of(), kq_x64)
+    assert !vec_contains_str(mx.classpath_rel.view_of(), kq_arm)
+
+    // Linux x86_64 vs arm64: keeps only matching epoll sibling.
+    let lx: LaunchPlan = parse_minecraft_meta_with_context(js, RuleContext.new(.Linux, .X64, ""))?
+    assert vec_contains_str(lx.classpath_rel.view_of(), ep_x64)
+    assert !vec_contains_str(lx.classpath_rel.view_of(), ep_arm)
+    let la: LaunchPlan = parse_minecraft_meta_with_context(js, RuleContext.new(.Linux, .Arm64, ""))?
+    assert vec_contains_str(la.classpath_rel.view_of(), ep_arm)
+    assert !vec_contains_str(la.classpath_rel.view_of(), ep_x64)
+
+    // Windows x86_64: keeps windows-x86_64, drops windows-aarch_64 and windows-x86.
+    let wx: LaunchPlan = parse_minecraft_meta_with_context(js, RuleContext.new(.Windows, .X64, "10.0.19045"))?
+    assert vec_contains_str(wx.classpath_rel.view_of(), win_x64)
+    assert !vec_contains_str(wx.classpath_rel.view_of(), win_arm)
+    assert !vec_contains_str(wx.classpath_rel.view_of(), win_x86)
+}

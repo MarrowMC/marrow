@@ -443,6 +443,7 @@ priv fn parse_libraries_with_context(
     if !(k is .Array) {
         fail .InvalidType
     }
+    let allowed_libs: Vec<MgAllowedLib> = Vec.new<MgAllowedLib>()
     let it: std.json.Cursor = c
     let count: u64 = 0u64
     loop {
@@ -534,25 +535,8 @@ priv fn parse_libraries_with_context(
                     ""
                 }
 
-                if rel.len() > 0u64 {
-                    let cm_rel: NativeMatch = classify_native_bytes(rel, os, arch)
-                    let cm_name: NativeMatch = if name.len() > 0u64 {
-                        classify_native_bytes(name, os, arch)
-                    } else {
-                        .None
-                    }
-                    let is_wrong: bool = (cm_rel is .WrongTarget) || (cm_name is .WrongTarget)
-                    let is_match: bool = !is_wrong && ((cm_rel is .MatchTarget) || (cm_name is .MatchTarget))
-                    if !is_wrong {
-                        push_unique_str(mut plan.classpath_rel, rel)
-                        if is_match {
-                            push_unique_str(mut plan.native_jars_rel, rel)
-                        }
-                    }
-                }
-
-                if nat_cls.len() > 0u64 {
-                    let cls_rel: str = if dl.classifier_path.len() > 0u64 {
+                let cls_rel: str = if nat_cls.len() > 0u64 {
+                    if dl.classifier_path.len() > 0u64 {
                         validate_rel_artifact_path(dl.classifier_path)?
                         dl.classifier_path.clone()
                     } else if name.len() > 0u64 && (dl.has_classifier_entry || !has_downloads) {
@@ -566,17 +550,26 @@ priv fn parse_libraries_with_context(
                     } else {
                         ""
                     }
-                    if cls_rel.len() > 0u64 {
-                        let cm_cls: NativeMatch = classify_native_bytes(cls_rel, os, arch)
-                        if !(cm_cls is .WrongTarget) {
-                            push_unique_str(mut plan.classpath_rel, cls_rel)
-                            push_unique_str(mut plan.native_jars_rel, cls_rel)
-                        }
-                    }
+                } else {
+                    ""
                 }
+
+                let (plain, cls) = if name.len() > 0u64 {
+                    mg_split_coord(name)
+                } else {
+                    ("", "")
+                }
+                allowed_libs.push(MgAllowedLib {
+                    name: move name,
+                    plain_name: move plain,
+                    classifier: move cls,
+                    artifact_path: move rel,
+                    native_classifier_path: move cls_rel,
+                })
             },
         }
     }
+    mg_select_allowed_libraries(allowed_libs.view_of(), os, arch, mut plan.classpath_rel, mut plan.native_jars_rel)
 }
 
 priv fn extract_version_after_prefix(raw: [u8], prefix: [u8]) -> Option<str> {
