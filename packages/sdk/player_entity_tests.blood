@@ -470,6 +470,69 @@ priv fn pe865_box_around(p: Vec3d, r: f64) -> (Vec3d, Vec3d) {
     )
 }
 
+@budget(max_heap_allocs: 0)
+priv fn pe3724_read_pos_dim_zero_alloc(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    player_id: u32,
+) -> (Vec3d, i32) {
+    provide { SimHost(s) } {
+        (WorldRead.player_pos(player_id), WorldRead.player_dim(player_id))
+    }
+}
+
+test "issue_3724_sim_local_player_pos_and_dim_prefer_player_record" {
+    let s = sim_new()
+    defer sim_close(move s)
+
+    // Without a LOCAL_PLAYER_ID entry, player_pos/player_dim fall back to the camera pose.
+    let cam: CameraPose = CameraPose {
+        x: -12.5f64
+        y: 72.25f64
+        z: 33.75f64
+        yaw: 45.0f32
+        pitch: -10.0f32
+        partial_tick: 0.5f32
+        dim: -1i32
+        pad: 0u64
+    }
+    sim_set_camera_pose(s, cam)
+    let (fb_pos, fb_dim): (Vec3d, i32) = pe3724_read_pos_dim_zero_alloc(s, LOCAL_PLAYER_ID)
+    assert pe865_vec_eq(fb_pos, Vec3d { x: cam.x, y: cam.y, z: cam.z }) && fb_dim == -1i32
+
+    // Absent non-local player still returns origin and dimension 0.
+    let (miss_pos, miss_dim): (Vec3d, i32) = pe3724_read_pos_dim_zero_alloc(s, 99u32)
+    assert pe865_vec_eq(miss_pos, Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }) && miss_dim == 0i32
+
+    // Once LOCAL_PLAYER_ID is registered, its player record takes precedence over the camera,
+    // including after a cross-dimension teleport, while the camera stays detached.
+    let start: Vec3d = Vec3d { x: 1.0f64, y: 64.0f64, z: 1.0f64 }
+    let dst: Vec3d = Vec3d { x: 25_000_000.125f64, y: 81.5f64, z: -128.25f64 }
+    let local_eid: ai.EntityId = sim_add_player(s, LOCAL_PLAYER_ID, 0i32, start)
+    let other_eid: ai.EntityId = sim_add_player(s, 7u32, 0i32, start)
+
+    let (init_pos, init_dim): (Vec3d, i32) = pe3724_read_pos_dim_zero_alloc(s, LOCAL_PLAYER_ID)
+    assert pe865_vec_eq(init_pos, start) && init_dim == 0i32
+
+    provide { SimHost(s) } {
+        assert WorldWrite.player_teleport(LOCAL_PLAYER_ID, 1i32, dst, 15.0f32, 5.0f32)
+        assert WorldWrite.player_teleport(7u32, 1i32, dst, 15.0f32, 5.0f32)
+
+        let .Some((lp, ly, lpi)) = WorldRead.player_pose(LOCAL_PLAYER_ID) else { assert false; return }
+        assert pe865_vec_eq(lp, dst) && ly == 15.0f32 && lpi == 5.0f32
+        let .Some(le) = WorldRead.entity_get(local_eid) else { assert false; return }
+        assert le.dim == 1i32 && pe865_vec_eq(le.pos, dst)
+        let .Some(oe) = WorldRead.entity_get(other_eid) else { assert false; return }
+        assert oe.dim == 1i32 && pe865_vec_eq(oe.pos, dst)
+
+        assert Gpu.camera_pose() == cam
+    }
+
+    let (tp_pos, tp_dim): (Vec3d, i32) = pe3724_read_pos_dim_zero_alloc(s, LOCAL_PLAYER_ID)
+    assert pe865_vec_eq(tp_pos, dst) && tp_dim == 1i32
+    let (o_pos, o_dim): (Vec3d, i32) = pe3724_read_pos_dim_zero_alloc(s, 7u32)
+    assert pe865_vec_eq(o_pos, dst) && o_dim == 1i32
+}
+
 test "issue_865_sim_host_player_teleport_moves_backing_entity" {
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
     defer sim_close(move s)
