@@ -220,6 +220,13 @@ final class Mc264BlockScene {
         int maxX;
         int maxY;
         int maxZ;
+        int minXCount;
+        int minYCount;
+        int minZCount;
+        int maxXCount;
+        int maxYCount;
+        int maxZCount;
+        int boundsRecomputeCount;
         boolean hasBounds;
 
         boolean dirty = true;
@@ -319,10 +326,20 @@ final class Mc264BlockScene {
             tints = Arrays.copyOf(tints, cap);
         }
 
-        boolean isOnBounds(int x, int y, int z) {
-            return hasBounds && (x == minX || x + 1 == maxX || y == minY || y + 1 == maxY || z == minZ || z + 1 == maxZ);
+        /** Decrements extreme-plane occupancy counts for a removed/hidden visible block; returns true if any face emptied. */
+        boolean shrinkBoundsOnRemove(int x, int y, int z) {
+            if (!hasBounds) return false;
+            boolean exhausted = false;
+            if (x == minX && --minXCount <= 0) exhausted = true;
+            if (x + 1 == maxX && --maxXCount <= 0) exhausted = true;
+            if (y == minY && --minYCount <= 0) exhausted = true;
+            if (y + 1 == maxY && --maxYCount <= 0) exhausted = true;
+            if (z == minZ && --minZCount <= 0) exhausted = true;
+            if (z + 1 == maxZ && --maxZCount <= 0) exhausted = true;
+            return exhausted;
         }
 
+        /** Records a newly visible block in the bounds and extreme-plane occupancy counts. */
         void expandBounds(int x, int y, int z) {
             if (!hasBounds) {
                 minX = x;
@@ -331,15 +348,16 @@ final class Mc264BlockScene {
                 maxX = x + 1;
                 maxY = y + 1;
                 maxZ = z + 1;
+                minXCount = minYCount = minZCount = maxXCount = maxYCount = maxZCount = 1;
                 hasBounds = true;
                 return;
             }
-            if (x < minX) minX = x;
-            if (y < minY) minY = y;
-            if (z < minZ) minZ = z;
-            if (x + 1 > maxX) maxX = x + 1;
-            if (y + 1 > maxY) maxY = y + 1;
-            if (z + 1 > maxZ) maxZ = z + 1;
+            if (x < minX) { minX = x; minXCount = 1; } else if (x == minX) { minXCount++; }
+            if (x + 1 > maxX) { maxX = x + 1; maxXCount = 1; } else if (x + 1 == maxX) { maxXCount++; }
+            if (y < minY) { minY = y; minYCount = 1; } else if (y == minY) { minYCount++; }
+            if (y + 1 > maxY) { maxY = y + 1; maxYCount = 1; } else if (y + 1 == maxY) { maxYCount++; }
+            if (z < minZ) { minZ = z; minZCount = 1; } else if (z == minZ) { minZCount++; }
+            if (z + 1 > maxZ) { maxZ = z + 1; maxZCount = 1; } else if (z + 1 == maxZ) { maxZCount++; }
         }
 
         /** Marks the containing 16x16x16 section and any 6-neighbor section when on a 0/15 boundary. */
@@ -361,8 +379,10 @@ final class Mc264BlockScene {
         }
 
         void recomputeBounds() {
+            this.boundsRecomputeCount++;
             boolean any = false;
             int x0 = 0, y0 = 0, z0 = 0, x1 = 0, y1 = 0, z1 = 0;
+            int cx0 = 0, cy0 = 0, cz0 = 0, cx1 = 0, cy1 = 0, cz1 = 0;
             for (int i = 0; i < count; i++) {
                 if (stateIds[i] == 0 || (tints[i] & 0xFF) == 0) continue;
                 int x = xs[i];
@@ -372,14 +392,15 @@ final class Mc264BlockScene {
                     x0 = x1 = x;
                     y0 = y1 = y;
                     z0 = z1 = z;
+                    cx0 = cx1 = cy0 = cy1 = cz0 = cz1 = 1;
                     any = true;
                 } else {
-                    if (x < x0) x0 = x;
-                    if (y < y0) y0 = y;
-                    if (z < z0) z0 = z;
-                    if (x > x1) x1 = x;
-                    if (y > y1) y1 = y;
-                    if (z > z1) z1 = z;
+                    if (x < x0) { x0 = x; cx0 = 1; } else if (x == x0) { cx0++; }
+                    if (x > x1) { x1 = x; cx1 = 1; } else if (x == x1) { cx1++; }
+                    if (y < y0) { y0 = y; cy0 = 1; } else if (y == y0) { cy0++; }
+                    if (y > y1) { y1 = y; cy1 = 1; } else if (y == y1) { cy1++; }
+                    if (z < z0) { z0 = z; cz0 = 1; } else if (z == z0) { cz0++; }
+                    if (z > z1) { z1 = z; cz1 = 1; } else if (z == z1) { cz1++; }
                 }
             }
             this.hasBounds = any;
@@ -389,6 +410,12 @@ final class Mc264BlockScene {
             this.maxX = x1 + 1;
             this.maxY = y1 + 1;
             this.maxZ = z1 + 1;
+            this.minXCount = cx0;
+            this.minYCount = cy0;
+            this.minZCount = cz0;
+            this.maxXCount = cx1;
+            this.maxYCount = cy1;
+            this.maxZCount = cz1;
         }
 
         float centerX() { return hasBounds ? (minX + maxX) * 0.5f : 0.0f; }
@@ -1058,7 +1085,7 @@ final class Mc264BlockScene {
             if (newState == 0) {
                 if (idx < 0) continue;
                 boolean wasVis = sc.stateIds[idx] != 0 && (sc.tints[idx] & 0xFF) != 0;
-                if (wasVis && sc.isOnBounds(x, y, z)) needRecomputeBounds = true;
+                if (wasVis && !needRecomputeBounds && sc.shrinkBoundsOnRemove(x, y, z)) needRecomputeBounds = true;
                 int last = sc.count - 1;
                 if (idx != last) {
                     sc.xs[idx] = sc.xs[last];
@@ -1077,9 +1104,11 @@ final class Mc264BlockScene {
                 if (sc.stateIds[idx] == newState && sc.tints[idx] == newTint) continue;
                 boolean wasVis = sc.stateIds[idx] != 0 && (sc.tints[idx] & 0xFF) != 0;
                 boolean nowVis = (newTint & 0xFF) != 0;
-                if (wasVis && !nowVis && sc.isOnBounds(x, y, z)) {
-                    needRecomputeBounds = true;
-                } else if (nowVis && !needRecomputeBounds) {
+                if (wasVis && !nowVis) {
+                    if (!needRecomputeBounds && sc.shrinkBoundsOnRemove(x, y, z)) {
+                        needRecomputeBounds = true;
+                    }
+                } else if (!wasVis && nowVis && !needRecomputeBounds) {
                     sc.expandBounds(x, y, z);
                 }
                 sc.stateIds[idx] = newState;
@@ -1356,6 +1385,13 @@ final class Mc264BlockScene {
         synchronized (LOCK) {
             RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
             return sc != null ? sc.revision : -1L;
+        }
+    }
+
+    static int sceneBoundsRecomputeCount(int slot, int sceneId) {
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            return sc != null ? sc.boundsRecomputeCount : -1;
         }
     }
 

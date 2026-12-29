@@ -42,6 +42,7 @@ public final class Mc264BlockSceneTest {
             testBlockColliderAirborneCarry2276();
             testSceneAppendGrowth3147();
             testSortQuadsBackToFront3148();
+            testBoundsFaceCounts3151();
         } finally {
             Mc264BlockScene.reset();
         }
@@ -2327,6 +2328,94 @@ public final class Mc264BlockSceneTest {
             check(!srv.hasAirCarry(), "i2276: server never tracks airborne carry");
         } finally {
             srv.reset();
+        }
+    }
+
+    private static void testBoundsFaceCounts3151() {
+        Mc264BlockScene.reset();
+        try {
+            int slot = 3, sid = 3151;
+            // 2x2x2 cube at [0..2)^3 plus an invisible block on x=0.
+            check(upsertBlocks(slot, sid, 0, new int[][] {
+                { 0, 0, 0, 1, 0xFFFFFFFF },
+                { 0, 1, 0, 1, 0xFFFFFFFF },
+                { 0, 0, 1, 1, 0xFFFFFFFF },
+                { 0, 1, 1, 1, 0xFFFFFFFF },
+                { 1, 0, 0, 1, 0xFFFFFFFF },
+                { 1, 1, 0, 1, 0xFFFFFFFF },
+                { 1, 0, 1, 1, 0xFFFFFFFF },
+                { 1, 1, 1, 1, 0xFFFFFFFF },
+                { 0, 5, 0, 1, 0xFFFFFF00 },
+            }), "i3151: init");
+            int rc0 = Mc264BlockScene.sceneBoundsRecomputeCount(slot, sid);
+
+            // Tint-only edit on a visible corner must not double-count or rescan.
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 0, 0, 0, 1, 0xFF0000FF },
+            }), "i3151: rgb edit");
+            // Hide and restore 1 of 4 blocks on x=0 (corner touches minX, minY, minZ, each with 4 blocks).
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 0, 0, 0, 1, 0xFF000000 },
+            }), "i3151: hide corner");
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 0, 0, 0, 1, 0xFFFFFFFF },
+            }), "i3151: restore corner");
+            // Remove invisible block: no rescan.
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 0, 5, 0, 0, 0 },
+            }), "i3151: remove invisible");
+            // Remove 3 of 4 blocks on x=0: still 1 left at (0,1,1), so no rescan.
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 0, 0, 0, 0, 0 },
+                { 0, 1, 0, 0, 0 },
+                { 0, 0, 1, 1, 0x00000000 },
+            }), "i3151: remove 3 of 4 on x=0");
+            check(Mc264BlockScene.sceneBoundsRecomputeCount(slot, sid) == rc0, "i3151: zero rescans while face populated");
+            Mc264BlockScene.PosedSyncDelta d1 = Mc264BlockScene.pollPosedDelta(slot, sid, -1L, true);
+            check(d1.hasBounds() && d1.minX() == 0 && d1.maxX() == 2 && d1.minY() == 0 && d1.maxY() == 2
+                && d1.minZ() == 0 && d1.maxZ() == 2, "i3151: bounds still [0..2)^3");
+
+            // Hide the last block on x=0 -> must rescan and shrink minX to 1.
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 0, 1, 1, 1, 0x00000000 },
+            }), "i3151: hide last on x=0");
+            check(Mc264BlockScene.sceneBoundsRecomputeCount(slot, sid) == rc0 + 1, "i3151: rescan on exhausted face");
+            Mc264BlockScene.PosedSyncDelta d2 = Mc264BlockScene.pollPosedDelta(slot, sid, -1L, true);
+            check(d2.hasBounds() && d2.minX() == 1 && d2.maxX() == 2, "i3151: minX shrunk to 1");
+
+            // Thin plane x=1 (minX == 1, maxX == 2): removing 1 of 4 keeps bounds without rescan.
+            int rc1 = Mc264BlockScene.sceneBoundsRecomputeCount(slot, sid);
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 1, 0, 0, 0, 0 },
+            }), "i3151: remove 1 on thin plane");
+            check(Mc264BlockScene.sceneBoundsRecomputeCount(slot, sid) == rc1, "i3151: thin plane no rescan");
+
+            // Remove remaining 3 visible blocks -> hasBounds becomes false.
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 1, 1, 0, 0, 0 },
+                { 1, 0, 1, 0, 0 },
+                { 1, 1, 1, 0, 0 },
+            }), "i3151: remove final visible");
+            Mc264BlockScene.PosedSyncDelta d3 = Mc264BlockScene.pollPosedDelta(slot, sid, -1L, true);
+            check(!d3.hasBounds(), "i3151: empty visible bounds");
+
+            // Re-insert via patch and append on same plane, then remove one.
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 4, 4, 4, 2, 0xFFFFFFFF },
+            }), "i3151: re-insert");
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_APPEND, new int[][] {
+                { 4, 4, 5, 2, 0xFFFFFFFF },
+            }), "i3151: append on same x/y");
+            int rc2 = Mc264BlockScene.sceneBoundsRecomputeCount(slot, sid);
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 4, 4, 5, 0, 0 },
+            }), "i3151: remove appended maxZ");
+            check(Mc264BlockScene.sceneBoundsRecomputeCount(slot, sid) == rc2 + 1, "i3151: maxZ exhausted rescans");
+            Mc264BlockScene.PosedSyncDelta d4 = Mc264BlockScene.pollPosedDelta(slot, sid, -1L, true);
+            check(d4.hasBounds() && d4.minX() == 4 && d4.maxX() == 5 && d4.minZ() == 4 && d4.maxZ() == 5,
+                "i3151: bounds back to single block");
+        } finally {
+            Mc264BlockScene.reset();
         }
     }
 
