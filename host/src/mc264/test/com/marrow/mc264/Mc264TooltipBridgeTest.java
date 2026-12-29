@@ -681,6 +681,7 @@ public final class Mc264TooltipBridgeTest {
             runHideSidebarCharsChecks();
             runTabPingTextChecks();
             runScoreboardChecks(ct);
+            runIssue3737SidebarMirrorChecks();
             runClientOptionChecks(ct);
             runPlayerSkinChecks(ct);
             runTooltipHideComponentPureChecks();
@@ -1456,6 +1457,138 @@ public final class Mc264TooltipBridgeTest {
                 keys.add(m.group(1));
             }
             return keys;
+        }
+
+        private static void runIssue3737SidebarMirrorChecks() {
+            int keep = com.marrow.hostcore.HudBridgeCodec.SIDEBAR_MAX_LINES - 1;
+            net.minecraft.world.scores.PlayerScoreEntry[] scratch =
+                new net.minecraft.world.scores.PlayerScoreEntry[keep];
+
+            // 1. Bounded top-15 selection matches full ArrayList.sort (including hidden rows and ties).
+            for (int n : new int[] { 0, 1, 15, 16, 64, 256, 1024, 4096 }) {
+                Scoreboard sb = new Scoreboard();
+                var obj = sb.addObjective("ranks",
+                    net.minecraft.world.scores.criteria.ObjectiveCriteria.DUMMY,
+                    Component.literal("Ranks"),
+                    net.minecraft.world.scores.criteria.ObjectiveCriteria.RenderType.INTEGER,
+                    false, null);
+                java.util.Random rng = new java.util.Random(3737L + n);
+                for (int i = 0; i < n; i++) {
+                    String name = (i % 17 == 16 ? "#hid" : "p") + i;
+                    sb.getOrCreatePlayerScore(net.minecraft.world.scores.ScoreHolder.forNameOnly(name), obj)
+                        .set(rng.nextInt(50));
+                }
+                var raw = sb.listPlayerScores(obj);
+                java.util.ArrayList<net.minecraft.world.scores.PlayerScoreEntry> ref = new java.util.ArrayList<>(raw.size());
+                for (var e : raw) {
+                    if (e != null && !e.isHidden()) ref.add(e);
+                }
+                ref.sort(Mc264Adapter.SIDEBAR_SCORE_ORDER);
+                int expectCount = Math.min(ref.size(), keep);
+
+                long[] cmps = new long[1];
+                java.util.Comparator<net.minecraft.world.scores.PlayerScoreEntry> counting = (a, b) -> {
+                    cmps[0]++;
+                    return Mc264Adapter.SIDEBAR_SCORE_ORDER.compare(a, b);
+                };
+                int gotCount = Mc264Adapter.selectTopSidebarScores(raw, scratch, keep, counting);
+                checkEq(expectCount, gotCount, "i3737: count n=" + n);
+                for (int i = 0; i < gotCount; i++) {
+                    check(scratch[i].equals(ref.get(i)), "i3737: entry parity n=" + n + " i=" + i);
+                    scratch[i] = null;
+                }
+                if (n == 4096) {
+                    check(cmps[0] < 8192L, "i3737: bounded comparisons at 4096, got " + cmps[0]);
+                }
+            }
+
+            // Case-insensitive owner tie stability matches List.sort.
+            var tieList = java.util.Arrays.asList(
+                new net.minecraft.world.scores.PlayerScoreEntry("Alpha", 10, null, null),
+                null,
+                new net.minecraft.world.scores.PlayerScoreEntry("alpha", 10, null, null),
+                new net.minecraft.world.scores.PlayerScoreEntry("#secret", 999, null, null),
+                new net.minecraft.world.scores.PlayerScoreEntry("ALPHA", 10, null, null)
+            );
+            int tc = Mc264Adapter.selectTopSidebarScores(tieList, scratch, 2, Mc264Adapter.SIDEBAR_SCORE_ORDER);
+            checkEq(2, tc, "i3737: tie limit 2");
+            checkEq("Alpha", scratch[0].owner(), "i3737: tie first preserved");
+            checkEq("alpha", scratch[1].owner(), "i3737: tie second preserved");
+            checkEq(0, Mc264Adapter.selectTopSidebarScores(tieList, scratch, 0, Mc264Adapter.SIDEBAR_SCORE_ORDER),
+                "i3737: limit 0 returns 0");
+
+            // 2. SidebarMirrorState dirty-tracking, invalidation, and retry-on-failure.
+            Scoreboard sb = new Scoreboard();
+            var obj = sb.addObjective("live",
+                net.minecraft.world.scores.criteria.ObjectiveCriteria.DUMMY,
+                Component.literal("Title1"),
+                net.minecraft.world.scores.criteria.ObjectiveCriteria.RenderType.INTEGER,
+                false, null);
+            sb.getOrCreatePlayerScore(net.minecraft.world.scores.ScoreHolder.forNameOnly("alice"), obj).set(10);
+            var team = sb.addPlayerTeam("red");
+            team.setPlayerPrefix(Component.literal("[R] "));
+            sb.addPlayerToTeam("alice", team);
+
+            Mc264Adapter.SidebarMirrorState state = new Mc264Adapter.SidebarMirrorState();
+            byte[] buf = new byte[com.marrow.hostcore.HudBridgeCodec.MHD1_MAX_RECORD_BYTES];
+            Object lang1 = new Object();
+            Object lang2 = new Object();
+            int[] publishes = new int[1];
+            boolean[] allowPublish = new boolean[] { false };
+            java.util.List<List<Component>> retained = new java.util.ArrayList<>();
+            java.util.function.IntPredicate pub = len -> {
+                if (!allowPublish[0]) return false;
+                publishes[0]++;
+                return true;
+            };
+
+            // Failed publish stays dirty and retries next tick.
+            check(state.sync(sb, obj, lang1, buf, pub, retained::add), "i3737: first attempt ran");
+            checkEq(0, publishes[0], "i3737: failed publish not counted");
+            check(state.needsSync(sb, obj, lang1), "i3737: stays dirty after failed publish");
+
+            allowPublish[0] = true;
+            check(state.sync(sb, obj, lang1, buf, pub, retained::add), "i3737: retry ran");
+            checkEq(1, publishes[0], "i3737: retry published");
+            checkEq("[R] alice", retained.get(retained.size() - 1).get(1).getString(), "i3737: team prefix formatted");
+
+            // Unchanged ticks skip completely.
+            check(!state.needsSync(sb, obj, lang1), "i3737: clean after publish");
+            check(!state.sync(sb, obj, lang1, buf, pub, retained::add), "i3737: unchanged tick skipped");
+            checkEq(1, publishes[0], "i3737: no duplicate publish");
+
+            // Score change + markDirty() rebuilds and publishes.
+            sb.getOrCreatePlayerScore(net.minecraft.world.scores.ScoreHolder.forNameOnly("bob"), obj).set(50);
+            state.markDirty();
+            check(state.sync(sb, obj, lang1, buf, pub, retained::add), "i3737: dirty rebuild ran");
+            checkEq(2, publishes[0], "i3737: new leader published");
+            checkEq("bob", retained.get(retained.size() - 1).get(1).getString(), "i3737: bob is first");
+
+            // Team formatting change + markDirty() rebuilds and publishes.
+            team.setPlayerPrefix(Component.literal("[RED] "));
+            state.markDirty();
+            check(state.sync(sb, obj, lang1, buf, pub, retained::add), "i3737: team change rebuild ran");
+            checkEq(3, publishes[0], "i3737: team change published");
+
+            // Title change and Language instance change invalidate without explicit markDirty().
+            obj.setDisplayName(Component.literal("Title2"));
+            check(state.needsSync(sb, obj, lang1), "i3737: title change invalidates");
+            check(state.sync(sb, obj, lang1, buf, pub, retained::add), "i3737: title rebuild ran");
+            checkEq(4, publishes[0], "i3737: title change published");
+
+            check(state.needsSync(sb, obj, lang2), "i3737: language change invalidates");
+            check(state.sync(sb, obj, lang2, buf, pub, retained::add), "i3737: language rebuild ran");
+            checkEq(4, publishes[0], "i3737: identical bytes not republished on lang change");
+            check(!state.needsSync(sb, obj, lang2), "i3737: clean after lang rebuild");
+
+            // Clearing objective retries on failed publish, then clears cleanly.
+            allowPublish[0] = false;
+            check(state.sync(null, null, null, buf, pub, retained::add), "i3737: clear attempted");
+            check(state.isNonEmpty() && state.needsSync(null, null, null), "i3737: failed clear retries");
+            allowPublish[0] = true;
+            check(state.sync(null, null, null, buf, pub, retained::add), "i3737: clear retry ran");
+            check(!state.isNonEmpty() && !state.needsSync(null, null, null), "i3737: cleared and clean");
+            check(retained.get(retained.size() - 1).isEmpty(), "i3737: retained sidebar cleared");
         }
 
         private static void runScoreboardChecks(Mc264ClientText ct) {

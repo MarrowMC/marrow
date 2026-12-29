@@ -921,9 +921,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private boolean lastBossBarsNonEmpty;
     private int lastBossSnapLen;
     private long lastBossSnapHash;
-    private boolean lastSidebarNonEmpty;
-    private int lastSidebarSnapLen;
-    private long lastSidebarSnapHash;
+    private final SidebarMirrorState sidebarMirror = new SidebarMirrorState();
     private boolean lastServerAddrNonEmpty;
     private int lastServerAddrSnapLen;
     private long lastServerAddrSnapHash;
@@ -10839,8 +10837,19 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     /** Tail hook on {@code ClientPacketListener} handlers that change the player list or a team. */
     public static void onPlayerTabChanged() {
         Mc264Adapter ad = active;
-        if (ad != null && ad.playerTab != null) {
-            ad.playerTab.markListDirty();
+        if (ad != null) {
+            if (ad.playerTab != null) {
+                ad.playerTab.markListDirty();
+            }
+            ad.sidebarMirror.markDirty();
+        }
+    }
+
+    /** Tail hook on {@code ClientPacketListener} handlers that mutate client scoreboard objectives, scores, or display slots. */
+    public static void onClientScoreboardChanged() {
+        Mc264Adapter ad = active;
+        if (ad != null) {
+            ad.sidebarMirror.markDirty();
         }
     }
 
@@ -10851,9 +10860,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         lastBossBarsNonEmpty = false;
         lastBossSnapLen = 0;
         lastBossSnapHash = 0L;
-        lastSidebarNonEmpty = false;
-        lastSidebarSnapLen = 0;
-        lastSidebarSnapHash = 0L;
+        sidebarMirror.reset();
         lastServerAddrNonEmpty = false;
         lastServerAddrSnapLen = 0;
         lastServerAddrSnapHash = 0L;
@@ -10937,57 +10944,203 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 }
             }
         }
-        if (obj == null || sb == null) {
-            if (lastSidebarNonEmpty) {
-                byte[] buf = ensureHudSnapBuf();
-                int len = com.marrow.hostcore.HudBridgeCodec.encodeSidebar(buf, 0, List.of());
-                if (len > 0 && runtime.publishHudMirrorRecord(buf, 0, len)) {
-                    lastSidebarNonEmpty = false;
-                    if (styledText != null) {
-                        styledText.retainSidebar(List.of());
-                    }
-                    lastSidebarSnapLen = 0;
-                    lastSidebarSnapHash = 0L;
-                }
-            }
+        net.minecraft.locale.Language lang = (obj != null && sb != null)
+            ? net.minecraft.locale.Language.getInstance()
+            : null;
+        if (!sidebarMirror.needsSync(sb, obj, lang)) {
             return;
-        }
-        java.util.Collection<net.minecraft.world.scores.PlayerScoreEntry> raw = sb.listPlayerScores(obj);
-        ArrayList<net.minecraft.world.scores.PlayerScoreEntry> visible = new ArrayList<>(raw.size());
-        for (net.minecraft.world.scores.PlayerScoreEntry entry : raw) {
-            if (entry != null && !entry.isHidden()) {
-                visible.add(entry);
-            }
-        }
-        visible.sort(SIDEBAR_SCORE_ORDER);
-        int entryCount = Math.min(visible.size(), com.marrow.hostcore.HudBridgeCodec.SIDEBAR_MAX_LINES - 1);
-        ArrayList<Component> styled = new ArrayList<>(1 + entryCount);
-        styled.add(obj.getDisplayName());
-        ArrayList<com.marrow.hostcore.HudBridgeCodec.SidebarEntry> lines = new ArrayList<>(1 + entryCount);
-        lines.add(new com.marrow.hostcore.HudBridgeCodec.SidebarEntry(plainHudText(obj.getDisplayName()), 0));
-        for (int i = 0; i < entryCount; i++) {
-            net.minecraft.world.scores.PlayerScoreEntry entry = visible.get(i);
-            net.minecraft.world.scores.PlayerTeam team = sb.getPlayersTeam(entry.owner());
-            Component formatted = net.minecraft.world.scores.PlayerTeam.formatNameForTeam(team, entry.ownerName());
-            styled.add(formatted);
-            lines.add(new com.marrow.hostcore.HudBridgeCodec.SidebarEntry(plainHudText(formatted), entry.value()));
         }
         byte[] buf = ensureHudSnapBuf();
-        int len = com.marrow.hostcore.HudBridgeCodec.encodeSidebar(buf, 0, lines);
-        if (len <= 0) {
-            return;
+        sidebarMirror.sync(
+            sb,
+            obj,
+            lang,
+            buf,
+            len -> runtime.publishHudMirrorRecord(buf, 0, len),
+            styledText != null ? styledText::retainSidebar : null
+        );
+    }
+
+    /**
+     * Selects up to {@code limit} (capped by {@code scratch.length}) visible (non-null,
+     * non-hidden) scoreboard entries ordered by {@code order} into {@code scratch[0..count)} and
+     * returns {@code count}. Preserves first-seen tie stability matching {@link List#sort} without
+     * allocating or sorting entries outside the top {@code limit}.
+     */
+    static int selectTopSidebarScores(
+        java.util.Collection<net.minecraft.world.scores.PlayerScoreEntry> raw,
+        net.minecraft.world.scores.PlayerScoreEntry[] scratch,
+        int limit,
+        java.util.Comparator<net.minecraft.world.scores.PlayerScoreEntry> order
+    ) {
+        if (raw == null || raw.isEmpty() || limit <= 0) {
+            return 0;
         }
-        long hash = Xxh64.hash(buf, 0, len, 0L);
-        if (!lastSidebarNonEmpty || len != lastSidebarSnapLen || hash != lastSidebarSnapHash) {
-            if (!runtime.publishHudMirrorRecord(buf, 0, len)) {
-                return;
+        int cap = Math.min(limit, scratch.length);
+        int count = 0;
+        for (net.minecraft.world.scores.PlayerScoreEntry entry : raw) {
+            if (entry == null || entry.isHidden()) {
+                continue;
             }
-            lastSidebarNonEmpty = true;
-            lastSidebarSnapLen = len;
-            lastSidebarSnapHash = hash;
+            int pos;
+            if (count == cap) {
+                if (order.compare(entry, scratch[cap - 1]) >= 0) {
+                    continue;
+                }
+                pos = cap - 1;
+            } else {
+                pos = count++;
+            }
+            while (pos > 0 && order.compare(entry, scratch[pos - 1]) < 0) {
+                scratch[pos] = scratch[pos - 1];
+                pos--;
+            }
+            scratch[pos] = entry;
         }
-        if (styledText != null) {
-            styledText.retainSidebar(styled);
+        return count;
+    }
+
+    /**
+     * Dirty-tracked sidebar HUD mirror state with reusable top-15 selection and line scratch.
+     * Caches a snapshot only after publication succeeds so failed writes retry on the next tick.
+     */
+    static final class SidebarMirrorState {
+        private static final int MAX_SCORE_LINES = com.marrow.hostcore.HudBridgeCodec.SIDEBAR_MAX_LINES - 1;
+        private final net.minecraft.world.scores.PlayerScoreEntry[] topScratch =
+            new net.minecraft.world.scores.PlayerScoreEntry[MAX_SCORE_LINES];
+        private final ArrayList<com.marrow.hostcore.HudBridgeCodec.SidebarEntry> linesScratch =
+            new ArrayList<>(com.marrow.hostcore.HudBridgeCodec.SIDEBAR_MAX_LINES);
+        private volatile boolean dirty = true;
+        private boolean nonEmpty;
+        private int lastSnapLen;
+        private long lastSnapHash;
+        private net.minecraft.world.scores.Scoreboard lastScoreboard;
+        private net.minecraft.world.scores.Objective lastObjective;
+        private Component lastTitle;
+        private Object lastLanguage;
+
+        void markDirty() {
+            dirty = true;
+        }
+
+        boolean isNonEmpty() {
+            return nonEmpty;
+        }
+
+        void reset() {
+            dirty = true;
+            nonEmpty = false;
+            lastSnapLen = 0;
+            lastSnapHash = 0L;
+            lastScoreboard = null;
+            lastObjective = null;
+            lastTitle = null;
+            lastLanguage = null;
+        }
+
+        boolean needsSync(
+            net.minecraft.world.scores.Scoreboard sb,
+            net.minecraft.world.scores.Objective obj,
+            Object lang
+        ) {
+            if (obj == null || sb == null) {
+                return nonEmpty || lastScoreboard != null || lastObjective != null;
+            }
+            return dirty
+                || !nonEmpty
+                || sb != lastScoreboard
+                || obj != lastObjective
+                || obj.getDisplayName() != lastTitle
+                || lang != lastLanguage;
+        }
+
+        /**
+         * Rebuilds and publishes the sidebar mirror when {@link #needsSync} is true. Returns
+         * {@code true} if a rebuild or clear was attempted, or {@code false} when skipped.
+         */
+        boolean sync(
+            net.minecraft.world.scores.Scoreboard sb,
+            net.minecraft.world.scores.Objective obj,
+            Object lang,
+            byte[] buf,
+            java.util.function.IntPredicate publish,
+            java.util.function.Consumer<List<Component>> retainStyled
+        ) {
+            if (obj == null || sb == null) {
+                lastScoreboard = null;
+                lastObjective = null;
+                lastTitle = null;
+                lastLanguage = null;
+                if (!nonEmpty) {
+                    dirty = false;
+                    return false;
+                }
+                int len = com.marrow.hostcore.HudBridgeCodec.encodeSidebar(buf, 0, List.of());
+                if (len > 0 && publish.test(len)) {
+                    nonEmpty = false;
+                    lastSnapLen = 0;
+                    lastSnapHash = 0L;
+                    dirty = false;
+                    if (retainStyled != null) {
+                        retainStyled.accept(List.of());
+                    }
+                }
+                return true;
+            }
+            Component title = obj.getDisplayName();
+            if (!dirty
+                && nonEmpty
+                && sb == lastScoreboard
+                && obj == lastObjective
+                && title == lastTitle
+                && lang == lastLanguage) {
+                return false;
+            }
+            // Clear dirty before reading so a concurrent markDirty() during rebuild is not lost;
+            // restore dirty = true if encoding or publication fails.
+            dirty = false;
+            java.util.Collection<net.minecraft.world.scores.PlayerScoreEntry> raw = sb.listPlayerScores(obj);
+            int entryCount = selectTopSidebarScores(raw, topScratch, MAX_SCORE_LINES, SIDEBAR_SCORE_ORDER);
+            ArrayList<Component> styled = retainStyled != null ? new ArrayList<>(1 + entryCount) : null;
+            if (styled != null) {
+                styled.add(title);
+            }
+            linesScratch.clear();
+            linesScratch.add(new com.marrow.hostcore.HudBridgeCodec.SidebarEntry(plainHudText(title), 0));
+            for (int i = 0; i < entryCount; i++) {
+                net.minecraft.world.scores.PlayerScoreEntry entry = topScratch[i];
+                topScratch[i] = null;
+                net.minecraft.world.scores.PlayerTeam team = sb.getPlayersTeam(entry.owner());
+                Component formatted = net.minecraft.world.scores.PlayerTeam.formatNameForTeam(team, entry.ownerName());
+                if (styled != null) {
+                    styled.add(formatted);
+                }
+                linesScratch.add(new com.marrow.hostcore.HudBridgeCodec.SidebarEntry(plainHudText(formatted), entry.value()));
+            }
+            int len = com.marrow.hostcore.HudBridgeCodec.encodeSidebar(buf, 0, linesScratch);
+            linesScratch.clear();
+            if (len <= 0) {
+                dirty = true;
+                return true;
+            }
+            long hash = Xxh64.hash(buf, 0, len, 0L);
+            if (!nonEmpty || len != lastSnapLen || hash != lastSnapHash) {
+                if (!publish.test(len)) {
+                    dirty = true;
+                    return true;
+                }
+                nonEmpty = true;
+                lastSnapLen = len;
+                lastSnapHash = hash;
+            }
+            lastScoreboard = sb;
+            lastObjective = obj;
+            lastTitle = title;
+            lastLanguage = lang;
+            if (retainStyled != null) {
+                retainStyled.accept(styled);
+            }
+            return true;
         }
     }
 
@@ -11030,7 +11183,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private void syncHudMirror(Minecraft mc) {
         pendingChatSender = null;
         if (!runtime.isHudMirrorActive()) {
-            if (lastBossBarsNonEmpty || lastSidebarNonEmpty || lastServerAddrNonEmpty || !trackedBossBars.isEmpty()
+            if (lastBossBarsNonEmpty || sidebarMirror.isNonEmpty() || lastServerAddrNonEmpty || !trackedBossBars.isEmpty()
                 || (playerTab != null && playerTab.hasSent())) {
                 resetHudMirrorLocal();
                 runtime.clearHudMirror();
@@ -14375,6 +14528,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if (ad.playerTab != null) {
                 ad.playerTab.markListDirty();
             }
+            ad.sidebarMirror.markDirty();
             if (!mc.isLocalServer() && !mc.hasSingleplayerServer() && ad.server == null
                 && (ad.packSyncClient == null || !ad.packSyncClient.isRemotePackActive())) {
                 if (Mc264VanillaBlockLight.suppressForRemoteVanilla()) {

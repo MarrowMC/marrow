@@ -11608,6 +11608,13 @@ public final class Mc264HooksTest {
                     && hook.targetName().startsWith("onPlayerTab")),
                 "client hooks ClientPacketListener." + handler + " tail");
         }
+        for (String handler : List.of("handleAddObjective", "handleSetScore", "handleResetScore", "handleSetDisplayObjective")) {
+            check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_CLIENT_PACKET_LISTENER, false).stream().anyMatch(hook ->
+                hook.methodName().equals(handler)
+                    && hook.point() == ClassFileHooker.Point.TAIL
+                    && hook.targetName().equals("onClientScoreboardChanged")),
+                "client hooks ClientPacketListener." + handler + " tail");
+        }
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_CLIENT_PACKET_LISTENER, false).stream().anyMatch(hook ->
             hook.methodName().equals("handleLogin")
                 && hook.methodDesc().equals("(Lnet/minecraft/network/protocol/game/ClientboundLoginPacket;)V")

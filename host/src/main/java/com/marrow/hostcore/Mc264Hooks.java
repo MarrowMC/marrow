@@ -6111,6 +6111,22 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/network/protocol/game/ClientboundSetPlayerTeamPacket;)V",
                 ADAPTER, "onPlayerTabChanged", "()V"),
             Hook.tail(
+                "handleAddObjective",
+                "(Lnet/minecraft/network/protocol/game/ClientboundSetObjectivePacket;)V",
+                ADAPTER, "onClientScoreboardChanged", "()V"),
+            Hook.tail(
+                "handleSetScore",
+                "(Lnet/minecraft/network/protocol/game/ClientboundSetScorePacket;)V",
+                ADAPTER, "onClientScoreboardChanged", "()V"),
+            Hook.tail(
+                "handleResetScore",
+                "(Lnet/minecraft/network/protocol/game/ClientboundResetScorePacket;)V",
+                ADAPTER, "onClientScoreboardChanged", "()V"),
+            Hook.tail(
+                "handleSetDisplayObjective",
+                "(Lnet/minecraft/network/protocol/game/ClientboundSetDisplayObjectivePacket;)V",
+                ADAPTER, "onClientScoreboardChanged", "()V"),
+            Hook.tail(
                 "handleTabListCustomisation",
                 "(Lnet/minecraft/network/protocol/game/ClientboundTabListPacket;)V",
                 ADAPTER, "onPlayerTabText",
