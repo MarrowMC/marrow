@@ -19,8 +19,8 @@ final class SenseFeed {
     private static final int RECORD = 64;
     private static final int MOST_RECORDS = 1000;
 
-    private final byte[] bytes = new byte[HEADER + MOST_RECORDS * RECORD];
-    private final ByteBuffer out = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+    private byte[] bytes;
+    private ByteBuffer out;
     private int records;
     private int kept;
 
@@ -54,6 +54,10 @@ final class SenseFeed {
     private void add(long entity, int number, int id, int kind, int refusal, int hits, int kills, float amount, double x, double y, double z, float guard) {
         if (records >= MOST_RECORDS) {
             return;
+        }
+        if (bytes == null) {
+            bytes = new byte[HEADER + MOST_RECORDS * RECORD];
+            out = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
         }
         out.position(HEADER + records++ * RECORD);
         out.putLong(entity).putInt(number).putInt(id).put((byte) kind).put((byte) refusal).putShort((short) 0);

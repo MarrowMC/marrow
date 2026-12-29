@@ -161,7 +161,16 @@ public final class Mc264WorldQuery {
     private final AtomicLong epoch = new AtomicLong(1L);
     private final Object workerLock = new Object();
     private final List<Thread> workers = new ArrayList<>();
-    private final ChunkSnapshotCodec.Encoder serverEncoder = new ChunkSnapshotCodec.Encoder();
+    private ChunkSnapshotCodec.Encoder serverEncoder;
+
+    private ChunkSnapshotCodec.Encoder serverEncoder() {
+        ChunkSnapshotCodec.Encoder e = this.serverEncoder;
+        if (e == null) {
+            e = new ChunkSnapshotCodec.Encoder();
+            this.serverEncoder = e;
+        }
+        return e;
+    }
 
     private volatile boolean workersStopped;
     private volatile double currentMspt;
@@ -1077,7 +1086,7 @@ public final class Mc264WorldQuery {
                     ? null
                     : level.registryAccess().lookup(Registries.BIOME).orElse(null);
                 byte[] mcs1 = encodeLoadedChunk(
-                    serverEncoder, level, loaded, req.dim(), req.x(), req.z(),
+                    serverEncoder(), level, loaded, req.dim(), req.x(), req.z(),
                     mcsFlags, statusIdx, ChunkSnapshotCodec.ACCURACY_EXACT_LOADED,
                     noLight, noBiomes, biomeReg
                 );

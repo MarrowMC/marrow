@@ -88,9 +88,36 @@ final class MarrowOpenAlAudio {
     private final Object audioLock = new Object();
     private final HashMap<Integer, StreamState> streams = new HashMap<>();
     private final float[] cachedCategoryVols = new float[AudioBridgeCodec.AUDIO_CAT_COUNT];
-    private final byte[] cmdBuf = new byte[AudioBridgeCodec.MAU1_MAX_RECORD_BYTES];
-    private final byte[] mirrorBuf = new byte[AudioBridgeCodec.MAM1_MAX_RECORD_BYTES];
-    private final short[] captureScratch = new short[CAPTURE_CHUNK_SAMPLES];
+    private byte[] cmdBuf;
+    private byte[] mirrorBuf;
+    private short[] captureScratch;
+
+    private byte[] cmdBuf() {
+        byte[] b = this.cmdBuf;
+        if (b == null) {
+            b = new byte[AudioBridgeCodec.MAU1_MAX_RECORD_BYTES];
+            this.cmdBuf = b;
+        }
+        return b;
+    }
+
+    private byte[] mirrorBuf() {
+        byte[] b = this.mirrorBuf;
+        if (b == null) {
+            b = new byte[AudioBridgeCodec.MAM1_MAX_RECORD_BYTES];
+            this.mirrorBuf = b;
+        }
+        return b;
+    }
+
+    private short[] captureScratch() {
+        short[] s = this.captureScratch;
+        if (s == null) {
+            s = new short[CAPTURE_CHUNK_SAMPLES];
+            this.captureScratch = s;
+        }
+        return s;
+    }
     private final float[] listener = new float[3];
 
     private Object boundAlContext;
@@ -320,11 +347,11 @@ final class MarrowOpenAlAudio {
         boolean listenerLoaded = false;
 
         for (int i = 0; i < MAX_CMDS_PER_DRAIN; i++) {
-            int n = runtime.pollAudioCommand(cmdBuf);
+            int n = runtime.pollAudioCommand(cmdBuf());
             if (n < 0) {
                 break;
             }
-            AudioBridgeCodec.Command cmd = AudioBridgeCodec.decodeCommand(cmdBuf, n);
+            AudioBridgeCodec.Command cmd = AudioBridgeCodec.decodeCommand(cmdBuf(), n);
             if (cmd == null) {
                 runtime.diagnostics().warn("AUDIO_CMD_BAD", "Dropped malformed MAU1 record len=" + n);
                 continue;
@@ -757,8 +784,8 @@ final class MarrowOpenAlAudio {
         if (played <= st.lastReportedPlayed) {
             return;
         }
-        int len = AudioBridgeCodec.encodeStreamProgress(mirrorBuf, st.id, played);
-        if (len > 0 && runtime.publishAudioMirrorRecord(mirrorBuf, 0, len)) {
+        int len = AudioBridgeCodec.encodeStreamProgress(mirrorBuf(), st.id, played);
+        if (len > 0 && runtime.publishAudioMirrorRecord(mirrorBuf(), 0, len)) {
             st.lastReportedPlayed = played;
         }
     }
@@ -788,8 +815,8 @@ final class MarrowOpenAlAudio {
     }
 
     private boolean publishDevices(List<String> devices) {
-        int len = AudioBridgeCodec.encodeMicDevices(mirrorBuf, devices);
-        return len > 0 && runtime.publishAudioMirrorRecord(mirrorBuf, 0, len);
+        int len = AudioBridgeCodec.encodeMicDevices(mirrorBuf(), devices);
+        return len > 0 && runtime.publishAudioMirrorRecord(mirrorBuf(), 0, len);
     }
 
     private void handleMicOpen(String device, boolean real) {
@@ -849,11 +876,11 @@ final class MarrowOpenAlAudio {
         int avail = ALC10.alcGetInteger(captureDevice, ALC11.ALC_CAPTURE_SAMPLES);
         int loops = 0;
         while (avail > 0 && loops < 16) {
-            int take = Math.min(avail, captureScratch.length);
-            ALC11.alcCaptureSamples(captureDevice, captureScratch, take);
-            int len = AudioBridgeCodec.encodeMicPcm(mirrorBuf, captureScratch, 0, take);
+            int take = Math.min(avail, captureScratch().length);
+            ALC11.alcCaptureSamples(captureDevice, captureScratch(), take);
+            int len = AudioBridgeCodec.encodeMicPcm(mirrorBuf(), captureScratch(), 0, take);
             if (len > 0) {
-                runtime.publishAudioMirrorRecord(mirrorBuf, 0, len);
+                runtime.publishAudioMirrorRecord(mirrorBuf(), 0, len);
             }
             avail -= take;
             loops++;
@@ -881,13 +908,13 @@ final class MarrowOpenAlAudio {
         wavCarryNanos = dt - (totalSamples * NANOS_PER_SECOND) / AudioBridgeCodec.SAMPLE_RATE;
         int want = (int) Math.min(totalSamples, CAPTURE_CHUNK_SAMPLES * 8L);
         while (want > 0) {
-            int take = Math.min(want, captureScratch.length);
+            int take = Math.min(want, captureScratch().length);
             for (int i = 0; i < take; i++) {
-                captureScratch[i] = wavFixture[wavCursor];
+                captureScratch()[i] = wavFixture[wavCursor];
                 wavCursor = (wavCursor + 1) % wavFixture.length;
             }
-            int len = AudioBridgeCodec.encodeMicPcm(mirrorBuf, captureScratch, 0, take);
-            if (len > 0 && !runtime.publishAudioMirrorRecord(mirrorBuf, 0, len)) {
+            int len = AudioBridgeCodec.encodeMicPcm(mirrorBuf(), captureScratch(), 0, take);
+            if (len > 0 && !runtime.publishAudioMirrorRecord(mirrorBuf(), 0, len)) {
                 break;
             }
             want -= take;
@@ -921,9 +948,9 @@ final class MarrowOpenAlAudio {
 
     private void setMicState(int state) {
         micState = state;
-        int len = AudioBridgeCodec.encodeMicState(mirrorBuf, state);
+        int len = AudioBridgeCodec.encodeMicState(mirrorBuf(), state);
         if (len > 0) {
-            runtime.publishAudioMirrorRecord(mirrorBuf, 0, len);
+            runtime.publishAudioMirrorRecord(mirrorBuf(), 0, len);
         }
     }
 

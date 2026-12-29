@@ -527,7 +527,15 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     }
     private final ArrayList<Entity> mirrorEntities = new ArrayList<>(256);
     private long[] mirrorPassengerLinks = new long[PASSENGER_LINKS_INITIAL_LONGS];
-    private final byte[] mirrorBatchBuf = new byte[64 * 1024];
+    private byte[] mirrorBatchBuf;
+    private byte[] mirrorBatchBuf() {
+        byte[] b = this.mirrorBatchBuf;
+        if (b == null) {
+            b = new byte[64 * 1024];
+            this.mirrorBatchBuf = b;
+        }
+        return b;
+    }
     private final byte[] singleEntityMirrorBuf = new byte[MEM1_HEADER_BYTES + MEM1_ENTITY_BYTES];
     /** Does {@code WorldWrite.act}; server thread only. */
     private final WorldActs acts;
@@ -552,8 +560,16 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     /** What is around the local player on another's server; client thread only. */
     private final SenseFeed clientSenses = new SenseFeed();
     private final byte[] serverInvBuf = new byte[PlayerInvSync.PLAYER_INV_SNAPSHOT_BYTES];
-    private final byte[] serverInvBatchBuf = new byte[
-        MEM1_HEADER_BYTES + MEM1_PLAYER_INV_HEADER_BYTES + MEM1_MAX_PLAYER_INV_PER_BATCH * MEM1_PLAYER_INV_BYTES];
+    private byte[] serverInvBatchBuf;
+    private byte[] serverInvBatchBuf() {
+        byte[] b = this.serverInvBatchBuf;
+        if (b == null) {
+            b = new byte[MEM1_HEADER_BYTES + MEM1_PLAYER_INV_HEADER_BYTES
+                + MEM1_MAX_PLAYER_INV_PER_BATCH * MEM1_PLAYER_INV_BYTES];
+            this.serverInvBatchBuf = b;
+        }
+        return b;
+    }
     private final HashMap<Long, Long> serverPlayerInvHashes = new HashMap<>();
     private final HashMap<Long, Integer> serverPlayerInvGens = new HashMap<>();
     private final PlayerInvSync.OverflowTracker serverPlayerOverflow =
@@ -568,7 +584,15 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private long[] clientMirrorPassengerLinks = new long[PASSENGER_LINKS_INITIAL_LONGS];
     private boolean clientPassengerLinksPublished;
     private boolean ownControlledVehiclePublished;
-    private final byte[] clientMirrorBatchBuf = new byte[64 * 1024];
+    private byte[] clientMirrorBatchBuf;
+    private byte[] clientMirrorBatchBuf() {
+        byte[] b = this.clientMirrorBatchBuf;
+        if (b == null) {
+            b = new byte[64 * 1024];
+            this.clientMirrorBatchBuf = b;
+        }
+        return b;
+    }
     private final byte[] clientInvBuf = new byte[PlayerInvSync.PLAYER_INV_SNAPSHOT_BYTES];
     private final OwnedMetaSlots clientPlayerInvMeta = new OwnedMetaSlots(PlayerInvSync.PLAYER_TOTAL_SLOTS);
     private AbstractContainerMenu clientMenuMetaOwner;
@@ -721,7 +745,15 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private final WeakHashMap<AbstractContainerMenu, ArrayList<DataSlot>> menuDataSlots = new WeakHashMap<>();
     /** Server-thread-only {@link DataSlot} table keyed by server {@link AbstractContainerMenu}. */
     private final WeakHashMap<AbstractContainerMenu, ArrayList<DataSlot>> serverMenuDataSlots = new WeakHashMap<>();
-    private final byte[] menuSnapBuf = new byte[MMN1_MAX_RECORD_BYTES];
+    private byte[] menuSnapBuf;
+    private byte[] menuSnapBuf() {
+        byte[] b = this.menuSnapBuf;
+        if (b == null) {
+            b = new byte[MMN1_MAX_RECORD_BYTES];
+            this.menuSnapBuf = b;
+        }
+        return b;
+    }
     private final byte[] menuActionBuf = new byte[MMA1_MAX_RECORD_BYTES];
     private AbstractContainerMenu lastMenuInstance;
     private boolean lastMenuOpen;
@@ -3022,16 +3054,16 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         try {
             // Publish transient-to-live alias deltas before the entity snapshot so readers see
             // both the alias and the entity's first mirrored frame together.
-            syncTransientAliases(srv, mirrorBatchBuf, tick);
+            syncTransientAliases(srv, mirrorBatchBuf(), tick);
             Mc264EntityInspect.LocalViewSnapshot view = runtime.isDedicatedServer()
                 ? Mc264EntityInspect.LocalViewSnapshot.NONE
                 : this.localView;
             Player viewPlayer = resolveServerViewPlayer(allPlayers, view);
             boolean snapshotCommitted = publishEntityMirror(
-                players, mirrorEntities, mirrorBatchBuf, tick, null, null, 0, viewPlayer, view);
+                players, mirrorEntities, mirrorBatchBuf(), tick, null, null, 0, viewPlayer, view);
             publishServerPlayerDetails(players, tick);
             if (snapshotCommitted) {
-                publishPassengerLinks(mirrorEntities, false, mirrorBatchBuf, tick);
+                publishPassengerLinks(mirrorEntities, false, mirrorBatchBuf(), tick);
             }
             if (runtime.isWorldReadActive()) {
                 serverEntityExtras.sync(mirrorEntities, this, runtime, tick);
@@ -3145,7 +3177,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         List<ServerPlayer> joined = List.of(player);
         int tick = ++mirrorTick;
-        publishEntityMirror(joined, new ArrayList<>(), mirrorBatchBuf, tick, null, null,
+        publishEntityMirror(joined, new ArrayList<>(), mirrorBatchBuf(), tick, null, null,
             MEM1_FLAG_HAS_PLAYER_XP | MEM1_FLAG_HAS_PLAYER_NAMES, null, Mc264EntityInspect.LocalViewSnapshot.NONE);
         publishServerPlayerDetails(joined, tick);
         forceRepublishServerPlayerInventory(player, liveEntityId(player.getId()));
@@ -3156,18 +3188,18 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             return;
         }
         CrosshairSnapshot crosshair = runtime.isDedicatedServer() ? CrosshairSnapshot.NONE : this.localCrosshair;
-        publishPlayerVitals(List.of(sp), mirrorBatchBuf, mirrorTick, null, null, false, crosshair, 0);
+        publishPlayerVitals(List.of(sp), mirrorBatchBuf(), mirrorTick, null, null, false, crosshair, 0);
     }
 
     private void publishServerPlayerDetails(List<ServerPlayer> players, int tick) {
         CrosshairSnapshot crosshair = runtime.isDedicatedServer() ? CrosshairSnapshot.NONE : this.localCrosshair;
-        publishPlayerVitals(players, mirrorBatchBuf, tick, null, null, false, crosshair, 0);
-        publishPlayerEffects(players, mirrorBatchBuf, tick);
+        publishPlayerVitals(players, mirrorBatchBuf(), tick, null, null, false, crosshair, 0);
+        publishPlayerEffects(players, mirrorBatchBuf(), tick);
         if (serverMiningScratch == null) {
             serverMiningScratch = new Mc264BlockFacts.MiningScratch();
         }
-        publishPlayerMining(players, mirrorBatchBuf, serverMiningScratch, tick);
-        playerOps.publishPlayerExt(players, mirrorBatchBuf, tick, 0, this.server);
+        publishPlayerMining(players, mirrorBatchBuf(), serverMiningScratch, tick);
+        playerOps.publishPlayerExt(players, mirrorBatchBuf(), tick, 0, this.server);
     }
 
     void streamClientEntityMirror(Minecraft mc) {
@@ -3201,15 +3233,15 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         int tick = ++clientMirrorTick;
         try {
             boolean snapshotCleared = publishEntityMirror(clientMirrorPlayers, clientMirrorEntities,
-                clientMirrorBatchBuf, tick, local, fallbackMode, 0, local, this.localView);
-            publishPlayerVitals(clientMirrorPlayers, clientMirrorBatchBuf, tick, local, fallbackMode, localJump, crosshair, 0);
-            publishPlayerEffects(clientMirrorPlayers, clientMirrorBatchBuf, tick);
+                clientMirrorBatchBuf(), tick, local, fallbackMode, 0, local, this.localView);
+            publishPlayerVitals(clientMirrorPlayers, clientMirrorBatchBuf(), tick, local, fallbackMode, localJump, crosshair, 0);
+            publishPlayerEffects(clientMirrorPlayers, clientMirrorBatchBuf(), tick);
             if (clientMiningScratch == null) {
                 clientMiningScratch = new Mc264BlockFacts.MiningScratch();
             }
-            publishPlayerMining(clientMirrorPlayers, clientMirrorBatchBuf, clientMiningScratch, tick);
-            playerOps.publishPlayerExt(clientMirrorPlayers, clientMirrorBatchBuf, tick, 0, null);
-            if (publishPassengerLinks(clientMirrorEntities, true, clientMirrorBatchBuf, tick)) {
+            publishPlayerMining(clientMirrorPlayers, clientMirrorBatchBuf(), clientMiningScratch, tick);
+            playerOps.publishPlayerExt(clientMirrorPlayers, clientMirrorBatchBuf(), tick, 0, null);
+            if (publishPassengerLinks(clientMirrorEntities, true, clientMirrorBatchBuf(), tick)) {
                 clientPassengerLinksPublished = true;
             } else if (snapshotCleared) {
                 clientPassengerLinksPublished = false;
@@ -3291,14 +3323,14 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         GameType fallbackMode = mc.gameMode != null ? mc.gameMode.getPlayerMode() : null;
         int tick = ++clientMirrorTick;
         try {
-            boolean pushed = publishEntityMirror(clientMirrorPlayers, clientMirrorEntities, clientMirrorBatchBuf,
+            boolean pushed = publishEntityMirror(clientMirrorPlayers, clientMirrorEntities, clientMirrorBatchBuf(),
                 tick, local, fallbackMode, MEM1_FLAG_OWN_PLAYER, local, this.localView);
             if (pushed) {
                 ownControlledVehiclePublished = (vehicle != null);
             }
-            publishPlayerVitals(clientMirrorPlayers, clientMirrorBatchBuf, tick, local, fallbackMode,
+            publishPlayerVitals(clientMirrorPlayers, clientMirrorBatchBuf(), tick, local, fallbackMode,
                 jumpHeld(mc), this.localCrosshair, MEM1_FLAG_OWN_PLAYER);
-            playerOps.publishPlayerExt(clientMirrorPlayers, clientMirrorBatchBuf, tick, MEM1_FLAG_OWN_PLAYER, null);
+            playerOps.publishPlayerExt(clientMirrorPlayers, clientMirrorBatchBuf(), tick, MEM1_FLAG_OWN_PLAYER, null);
         } finally {
             clientMirrorPlayers.clear();
             clientMirrorEntities.clear();
@@ -3856,7 +3888,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         int seen = 0;
         int queued = 0;
         int pos = MEM1_HEADER_BYTES + MEM1_PLAYER_INV_HEADER_BYTES;
-        byte[] batch = serverInvBatchBuf;
+        byte[] batch = serverInvBatchBuf();
         for (int i = 0; i < pCount; i++) {
             ServerPlayer sp = players.get(i);
             long eid = liveEntityId(sp.getId());
@@ -4864,7 +4896,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             long snapHash = Xxh64.hash(serverInvBuf, 0, PlayerInvSync.PLAYER_INV_SNAPSHOT_BYTES, 0L);
             Integer prevGen = serverPlayerInvGens.get(key);
             int nextGen = PlayerInvSync.nextInvGen(prevGen != null ? prevGen.intValue() : 0);
-            byte[] batch = serverInvBatchBuf;
+            byte[] batch = serverInvBatchBuf();
             int pos = MEM1_HEADER_BYTES + MEM1_PLAYER_INV_HEADER_BYTES;
             putLe64(batch, pos, eid);
             putLe32(batch, pos + 8, nextGen);
@@ -10845,9 +10877,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             cachedMenuTypeHash = 0L;
             releaseClientMenuSlotMeta();
             if (lastMenuOpen) {
-                java.util.Arrays.fill(menuSnapBuf, 0, MMN1_HEADER_BYTES, (byte) 0);
-                putLe32(menuSnapBuf, 0, MMN1_MAGIC);
-                if (runtime.publishMenuMirrorSnapshot(menuSnapBuf, 0, MMN1_HEADER_BYTES)) {
+                java.util.Arrays.fill(menuSnapBuf(), 0, MMN1_HEADER_BYTES, (byte) 0);
+                putLe32(menuSnapBuf(), 0, MMN1_MAGIC);
+                if (runtime.publishMenuMirrorSnapshot(menuSnapBuf(), 0, MMN1_HEADER_BYTES)) {
                     lastMenuOpen = false;
                     lastMenuSnapLen = 0;
                     lastMenuSnapHash = 0L;
@@ -10892,7 +10924,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         int dataBase = MMN1_OPEN_PREFIX_BYTES + slotCount * 24;
         int offerBase = dataBase + dataCount * 4;
         int total = offerBase + offerCount * MENU_OFFER_BYTES;
-        byte[] buf = menuSnapBuf;
+        byte[] buf = menuSnapBuf();
         putLe32(buf, 0, MMN1_MAGIC);
         putLe32(buf, 4, MMN1_FLAG_OPEN);
         putLe64(buf, 8, menuTypeHash(menu));
@@ -15983,7 +16015,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 }
                 ad.transientAliases.onInactive(
                     ad.runtime.entityMirrorRingAddress() != 0L ? ad.runtime::publishEntityMirrorBatch : null,
-                    ad.mirrorBatchBuf,
+                    ad.mirrorBatchBuf(),
                     ad.mirrorTick
                 );
                 ad.serverItemDetails.onInactive(ad.runtime);
