@@ -1807,19 +1807,48 @@ public final class LightAccelRuntime {
         }
 
         private int fetchSecMiss(DataLayerStorageMap<?> updMap, CowBuckets cow, int s, long k) {
-            if (secKey[s] == Long.MIN_VALUE) {
-                secUsed[secUsedCount++] = (short) s;
+            // Keep the primary slot's secBytes/secAffMask intact on 8-chunk X/Z collisions by
+            // probing a closed 4-slot XOR subgroup (flipping bits 1..2 of xm and zm, leaving
+            // xm&1, zm&1, and sy&7 unchanged so all 26 immediate neighbors stay in disjoint sets)
+            // inside the existing 512-slot table with zero extra memory.
+            int dst = s;
+            if (secKey[s] != Long.MIN_VALUE) {
+                int s2 = s ^ 0x120;
+                long k2 = secKey[s2];
+                if (k2 == k) {
+                    return s2;
+                }
+                int s3 = s ^ 0x090;
+                long k3 = secKey[s3];
+                if (k3 == k) {
+                    return s3;
+                }
+                int s4 = s ^ 0x1B0;
+                long k4 = secKey[s4];
+                if (k4 == k) {
+                    return s4;
+                }
+                if (k2 == Long.MIN_VALUE) {
+                    dst = s2;
+                } else if (k3 == Long.MIN_VALUE) {
+                    dst = s3;
+                } else if (k4 == Long.MIN_VALUE) {
+                    dst = s4;
+                }
+            }
+            if (secKey[dst] == Long.MIN_VALUE) {
+                secUsed[secUsedCount++] = (short) dst;
             }
             DataLayer dl = (cow != null) ? cow.get(k) : updMap.getLayer(k);
-            secKey[s] = k;
-            secDl[s] = dl;
-            secBytes[s] = null;
-            secEmpty[s] = (dl == null || dl.isEmpty());
-            secBlk[s] = null;
-            secFlags[s] = 0;
-            secRaw4[s] = null;
-            secAffMask[s] = 0;
-            return s;
+            secKey[dst] = k;
+            secDl[dst] = dl;
+            secBytes[dst] = null;
+            secEmpty[dst] = (dl == null || dl.isEmpty());
+            secBlk[dst] = null;
+            secFlags[dst] = 0;
+            secRaw4[dst] = null;
+            secAffMask[dst] = 0;
+            return dst;
         }
 
         byte[] ensureWritable(DataLayerStorageMap<?> updMap, CowBuckets cow, LongSet changed, int s, long k) {
@@ -1834,7 +1863,11 @@ public final class LightAccelRuntime {
 
         private byte[] ensureWritableMiss(DataLayerStorageMap<?> updMap, CowBuckets cow, LongSet changed, int s, long k) {
             if (secKey[s] != k) {
-                fetchSecMiss(updMap, cow, s, k);
+                s = fetchSecMiss(updMap, cow, s, k);
+                byte[] existing = secBytes[s];
+                if (existing != null) {
+                    return existing;
+                }
             }
             DataLayer dl = secDl[s];
             if (changed.add(k)) {

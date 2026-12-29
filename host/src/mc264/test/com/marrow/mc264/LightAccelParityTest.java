@@ -2030,6 +2030,49 @@ public final class LightAccelParityTest {
                 check(cnt[0] == 3 && cnt[1] == 0 && hsc.incT == 4,
                     "dark corner with missing adjacent chunks falls back cleanly, got incT=" + hsc.incT);
                 hsc.incH = hsc.incT; hsc.decH = hsc.decT; hsc.clearCaches();
+
+                // #3729: Simultaneous 16x16 skylight openings 8/16 chunks apart on X or Z (including
+                // negative coordinates) keep secBytes and secAffMask resident via XOR buddies,
+                // avoiding redundant changed/affected set insertions.
+                final class GapFlat implements net.minecraft.world.level.chunk.LightChunkGetter,
+                    net.minecraft.world.level.chunk.LightChunk {
+                    final net.minecraft.world.level.lighting.ChunkSkyLightSources sky =
+                        new net.minecraft.world.level.lighting.ChunkSkyLightSources(this) {
+                            @Override public int getLowestSourceY(int x, int z) { return 0; }
+                        };
+                    @Override public net.minecraft.world.level.chunk.LightChunk getChunkForLighting(int x, int z) { return this; }
+                    @Override public net.minecraft.world.level.BlockGetter getLevel() { return this; }
+                    @Override public int getHeight() { return 16; }
+                    @Override public int getMinY() { return 0; }
+                    @Override public net.minecraft.world.level.lighting.ChunkSkyLightSources getSkyLightSources() { return sky; }
+                    @Override public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(BlockPos p) { throw new AssertionError(); }
+                    @Override public net.minecraft.world.level.block.state.BlockState getBlockState(BlockPos p) { throw new AssertionError(); }
+                    @Override public net.minecraft.world.level.material.FluidState getFluidState(BlockPos p) { throw new AssertionError(); }
+                    @Override public void findBlockLightSources(java.util.function.BiConsumer<BlockPos, net.minecraft.world.level.block.state.BlockState> f) {}
+                }
+                GapFlat gf = new GapFlat();
+                DataLayer gDark = new DataLayer();
+                for (int[] gap : new int[][] { { 8, 0 }, { -8, 0 }, { 16, 0 }, { 0, 8 }, { 0, -8 } }) {
+                    var gCow = new LightAccelRuntime.CowBuckets();
+                    var gChg = new CountingAffSet();
+                    var gAff = new CountingAffSet();
+                    var gCols = new LongOpenHashSet();
+                    var gTop = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+                    var gNodes = new LongOpenHashSet(512);
+                    long[] gKeys = { SectionPos.asLong(0, 0, 0), SectionPos.asLong(gap[0], 0, gap[1]) };
+                    for (int a = 0; a < 2; a++) {
+                        gCols.add(gKeys[a]);
+                        gTop.put(gKeys[a], 1);
+                        gCow.put(gKeys[a], gDark);
+                        for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+                            gNodes.add(BlockPos.asLong(a * gap[0] * 16 + x, 1, a * gap[1] * 16 + z));
+                        }
+                    }
+                    LightAccelRuntime.skyCheckNodes(hsc, gf, sMap, gCow, gChg, gAff, gCols, gTop, 0, gNodes);
+                    check(gChg.size() == 2 && gChg.adds == 2 && gAff.size() == 54 && gAff.adds == 54,
+                        "8-chunk gap (" + gap[0] + "," + gap[1] + ") avoids eviction: chg=" + gChg.adds + " aff=" + gAff.adds);
+                    hsc.incH = hsc.incT; hsc.decH = hsc.decT; hsc.clearCaches();
+                }
             }
 
             // #3097: scanBlockEmitBits packed-word scan matches voxel-by-voxel order for 5..8 bits,
