@@ -10830,6 +10830,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         sim_client_text_host_read(s, SIM_TEXT_SCOREBOARD + display_slot, 0u64, mut out)
     }
+    fn scoreboard_page(display_slot: u8, first_entry: u32, mut out: [u8]) -> Option<(u32, u32)> {
+        sim_scoreboard_page_host_read(s, display_slot, first_entry, mut out)
+    }
     fn client_text(source: u8, index: u64, mut out: [u8]) -> u32 {
         if source >= CLIENT_TEXT_SOURCE_COUNT {
             return 0u32

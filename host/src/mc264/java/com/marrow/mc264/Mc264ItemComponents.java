@@ -296,6 +296,7 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
             case HostQueryCodec.OP_CLIENT_TEXT,
                  HostQueryCodec.OP_HIDE_CLIENT_MESSAGE,
                  HostQueryCodec.OP_SCOREBOARD,
+                 HostQueryCodec.OP_SCOREBOARD_PAGE,
                  HostQueryCodec.OP_CLIENT_OPTION,
                  HostQueryCodec.OP_PLAYER_SKIN,
                  HostQueryCodec.OP_HIDE_SIDEBAR_CHARS,

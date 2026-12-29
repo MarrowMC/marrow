@@ -54,3 +54,182 @@ pub fn sim_set_scoreboard(s: std.sync.Shared<std.sync.Mutex<SimState>>, display_
     if display_slot >= SCOREBOARD_SLOT_COUNT { return }
     sim_set_client_text(s, SIM_TEXT_SCOREBOARD + display_slot, 0u64, records)
 }
+
+/// `Ui.scoreboard_page` request byte size: `display_slot: u8, zero: [u8; 3], want: u32, first_entry: u32, zero2: u32`.
+pub const SCOREBOARD_PAGE_REQ_BYTES: u64 = 16u64
+/// `Ui.scoreboard_page` reply header byte size: `status: u32, written: u32, next_entry: u32`.
+pub const SCOREBOARD_PAGE_REPLY_HDR_BYTES: u64 = 12u64
+/// Largest `out` payload that one `Ui.scoreboard_page` call copies (`64 KiB - 12`).
+pub const SCOREBOARD_PAGE_MAX_BYTES: u64 = 65524u64
+/// `Ui.scoreboard_page` reply status: no objective is displayed in the slot.
+pub const SCOREBOARD_PAGE_STATUS_ABSENT: u32 = 0u32
+/// `Ui.scoreboard_page` reply status: page copied into the reply payload.
+pub const SCOREBOARD_PAGE_STATUS_OK: u32 = 1u32
+/// `Ui.scoreboard_page` reply status: `out` cannot hold the header (plus one remaining entry).
+pub const SCOREBOARD_PAGE_STATUS_TOO_SMALL: u32 = 2u32
+/// `Ui.scoreboard_page` reply status: `first_entry` exceeds the objective's total entry count.
+pub const SCOREBOARD_PAGE_STATUS_OUT_OF_RANGE: u32 = 3u32
+
+/// Slices one page of full `decode_score_at` records from a complete encoded scoreboard buffer
+/// (objective header with total entry count followed by `total` sorted rows) into `out`, capped at
+/// `SCOREBOARD_PAGE_MAX_BYTES`.
+///
+/// Returns `(status, written, next_entry)` using `SCOREBOARD_PAGE_STATUS_*`. When `status` is
+/// `SCOREBOARD_PAGE_STATUS_OK`, `out[0..written]` starts with the objective header (preserving
+/// the total entry count) followed by complete rows starting at `first_entry`, and `next_entry`
+/// equals `total` on the final page. Leaves `out` untouched on any non-OK status.
+@budget(max_heap_allocs: 0)
+pub fn slice_scoreboard_page(records: [u8], first_entry: u32, mut out: [u8]) -> (u32, u32, u32) {
+    if records.len() == 0u64 {
+        return (SCOREBOARD_PAGE_STATUS_ABSENT, 0u32, 0u32)
+    }
+    let .Some((head, hdr_end)) = decode_score_at(records, 0u64) else {
+        return (SCOREBOARD_PAGE_STATUS_ABSENT, 0u32, 0u32)
+    }
+    if head.score < 0i32 {
+        return (SCOREBOARD_PAGE_STATUS_ABSENT, 0u32, 0u32)
+    }
+    let total: u32 = head.score.to_u32()
+    if first_entry > total {
+        return (SCOREBOARD_PAGE_STATUS_OUT_OF_RANGE, 0u32, 0u32)
+    }
+    let cap: u64 = if out.len() < SCOREBOARD_PAGE_MAX_BYTES { out.len() } else { SCOREBOARD_PAGE_MAX_BYTES }
+    if hdr_end > cap {
+        return (SCOREBOARD_PAGE_STATUS_TOO_SMALL, 0u32, 0u32)
+    }
+    if first_entry == total {
+        let _h: u64 = copy_bytes_into(records[0u64..hdr_end], mut out)
+        return (SCOREBOARD_PAGE_STATUS_OK, hdr_end.to_u32(), total)
+    }
+    let off: u64 = hdr_end
+    let skipped: u32 = 0u32
+    while skipped < first_entry {
+        let .Some((_, next_off)) = decode_score_at(records, off) else {
+            return (SCOREBOARD_PAGE_STATUS_OUT_OF_RANGE, 0u32, 0u32)
+        }
+        off = next_off
+        skipped += 1u32
+    }
+    let .Some((_, first_end)) = decode_score_at(records, off) else {
+        return (SCOREBOARD_PAGE_STATUS_OUT_OF_RANGE, 0u32, 0u32)
+    }
+    if hdr_end + (first_end - off) > cap {
+        return (SCOREBOARD_PAGE_STATUS_TOO_SMALL, 0u32, 0u32)
+    }
+    let _hc: u64 = copy_bytes_into(records[0u64..hdr_end], mut out)
+    let written: u64 = hdr_end
+    let idx: u32 = first_entry
+    while idx < total {
+        let .Some((_, r_end)) = decode_score_at(records, off) else {
+            break
+        }
+        let r_len: u64 = r_end - off
+        if written + r_len > cap {
+            break
+        }
+        let _rc: u64 = copy_bytes_into(records[off..r_end], mut out[written..(written + r_len)])
+        written += r_len
+        off = r_end
+        idx += 1u32
+    }
+    (SCOREBOARD_PAGE_STATUS_OK, written.to_u32(), idx)
+}
+
+/// Reads one scoreboard page from `st` for `display_slot` starting at `first_entry`.
+@budget(max_heap_allocs: 0)
+pub fn sim_scoreboard_page_read(st: SimState, display_slot: u8, first_entry: u32, mut out: [u8]) -> (u32, u32, u32) {
+    if display_slot >= SCOREBOARD_SLOT_COUNT {
+        return (SCOREBOARD_PAGE_STATUS_ABSENT, 0u32, 0u32)
+    }
+    let src_id: u8 = SIM_TEXT_SCOREBOARD + display_slot
+    let i: u64 = 0u64
+    while i < st.client_texts.len() {
+        if st.client_texts[i].source == src_id && st.client_texts[i].index == 0u64 {
+            return slice_scoreboard_page(st.client_texts[i].runs.view_of(), first_entry, mut out)
+        }
+        i += 1u64
+    }
+    (SCOREBOARD_PAGE_STATUS_ABSENT, 0u32, 0u32)
+}
+
+priv fn sim_scoreboard_page_host_read(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    display_slot: u8,
+    first_entry: u32,
+    mut out: [u8],
+) -> Option<(u32, u32)> {
+    if display_slot >= SCOREBOARD_SLOT_COUNT {
+        return .None
+    }
+    let cap: u64 = if out.len() < SCOREBOARD_PAGE_MAX_BYTES { out.len() } else { SCOREBOARD_PAGE_MAX_BYTES }
+    let (status, written, next_entry, data): (u32, u32, u32, Vec<u8>) =
+        std.sync.Shared.with_mutex<SimState, (u32, u32, u32, Vec<u8>)>(s, |mut st: SimState| -> (u32, u32, u32, Vec<u8>) {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+                return (SCOREBOARD_PAGE_STATUS_ABSENT, 0u32, 0u32, Vec.new<u8>())
+            }
+            let tmp: Vec<u8> = Vec.filled<u8>(cap, 0u8)
+            let (code, w, nxt) = sim_scoreboard_page_read(st, display_slot, first_entry, mut tmp.view_of_mut())
+            if code != SCOREBOARD_PAGE_STATUS_OK {
+                return (code, 0u32, 0u32, Vec.new<u8>())
+            }
+            tmp.truncate(w.to_u64())
+            (code, w, nxt, move tmp)
+        })
+    if status != SCOREBOARD_PAGE_STATUS_OK {
+        return .None
+    }
+    let _c: u64 = copy_bytes_into(data.view_of(), mut out)
+    .Some((written, next_entry))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bmod_decode_scoreboard_page(resp: [u8], mut out: [u8]) -> Option<(u32, u32)> {
+    if resp.len() < SCOREBOARD_PAGE_REPLY_HDR_BYTES {
+        return .None
+    }
+    let status: u32 = wire.get_u32_le(resp, 0u64)
+    if status != SCOREBOARD_PAGE_STATUS_OK {
+        return .None
+    }
+    let written: u32 = wire.get_u32_le(resp, 4u64)
+    let next_entry: u32 = wire.get_u32_le(resp, 8u64)
+    let w: u64 = written.to_u64()
+    if w > resp.len() - SCOREBOARD_PAGE_REPLY_HDR_BYTES || w > out.len() || w > SCOREBOARD_PAGE_MAX_BYTES {
+        return .None
+    }
+    let _c: u64 = copy_bytes_into(resp[SCOREBOARD_PAGE_REPLY_HDR_BYTES..(SCOREBOARD_PAGE_REPLY_HDR_BYTES + w)], mut out)
+    .Some((written, next_entry))
+}
+
+priv fn bmod_call_scoreboard_page(
+    ctx: VtableCallCtx,
+    display_slot: u8,
+    first_entry: u32,
+    mut out: [u8],
+) -> Option<(u32, u32)> needs { VtableInvoker } {
+    if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
+        return .None
+    }
+    if display_slot >= SCOREBOARD_SLOT_COUNT {
+        VtableInvoker.on_error(ctx, abi_vtable.SVC_UI, OP_UI_SCOREBOARD_PAGE, abi_vtable.SVC_ERR_BAD_ARG)
+        return .None
+    }
+    let want: u64 = if out.len() < SCOREBOARD_PAGE_MAX_BYTES { out.len() } else { SCOREBOARD_PAGE_MAX_BYTES }
+    let req: [u8; 16] = [0u8; 16]
+    req[0u64] = display_slot
+    wire.put_u32_le(mut req, 4u64, want.to_u32())
+    wire.put_u32_le(mut req, 8u64, first_entry)
+    let rcap: u64 = SCOREBOARD_PAGE_REPLY_HDR_BYTES + want
+    if want <= 1012u64 {
+        let resp: [u8; 1024] = [0u8; 1024]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_UI, OP_UI_SCOREBOARD_PAGE, req, mut resp[0u64..rcap]) else {
+            return .None
+        }
+        return bmod_decode_scoreboard_page(resp[0u64..n], mut out)
+    }
+    let resp: Vec<u8> = Vec.filled<u8>(rcap, 0u8)
+    let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_UI, OP_UI_SCOREBOARD_PAGE, req, mut resp.view_of_mut()) else {
+        return .None
+    }
+    bmod_decode_scoreboard_page(resp.view_of()[0u64..n], mut out)
+}

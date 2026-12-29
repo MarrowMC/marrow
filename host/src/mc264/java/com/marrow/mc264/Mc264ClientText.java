@@ -66,6 +66,8 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
     static final int SOURCE_COUNT = 9;
     /** Vanilla display slots; a constant so request checks do not initialize {@code DisplaySlot}. */
     static final int SCOREBOARD_SLOT_COUNT = 19;
+    private final byte[][] frameScoreCache = new byte[SCOREBOARD_SLOT_COUNT][];
+    private boolean hasFrameScoreCache;
 
     static final int REQ_BYTES = HostQueryCodec.CLIENT_TEXT_REQ_BYTES;
     static final int MAX_BYTES = HostQueryCodec.CLIENT_TEXT_MAX_BYTES;
@@ -275,6 +277,7 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
         messages.clear();
         sidebar = List.of();
         skins.clear();
+        clearScoreCache();
     }
 
     /** Drops cached skin pixels after a resource reload because texture contents may have changed. */
@@ -537,6 +540,7 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
 
     /** Promotes sidebar character ranges queued during the previous frame to active for the frame starting now. */
     synchronized void beginFrame() {
+        clearScoreCache();
         if (sidebarHiddenCount == 0 && sidebarHiddenNextCount == 0) {
             return;
         }
@@ -827,6 +831,9 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
         if (op == HostQueryCodec.OP_SCOREBOARD) {
             return readScores(in, out);
         }
+        if (op == HostQueryCodec.OP_SCOREBOARD_PAGE) {
+            return readScoresPage(in, out);
+        }
         if (op == HostQueryCodec.OP_CLIENT_OPTION) {
             if (!Mc264ClientOptions.isRequest(in) || out == null || out.length < Mc264ClientOptions.HDR_BYTES) {
                 return HostQueryCodec.ERR_NOT_FOUND;
@@ -1000,6 +1007,128 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
         PlayerOpsCodec.putLe32(out, 0, records.length);
         System.arraycopy(records, 0, out, 4, n);
         return 4L + n;
+    }
+
+    private long readScoresPage(byte[] in, byte[] out) {
+        if (in == null || out == null || in.length != HostQueryCodec.SCOREBOARD_PAGE_REQ_BYTES
+            || out.length < HostQueryCodec.SCOREBOARD_PAGE_REPLY_HDR_BYTES
+            || (in[0] & 0xFF) >= SCOREBOARD_SLOT_COUNT
+            || in[1] != 0 || in[2] != 0 || in[3] != 0
+            || Mc264ServerMenu.le32(in, 12) != 0) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || !mc.isSameThread()) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        int slot = in[0] & 0xFF;
+        byte[] records;
+        if (mc.level != null && mc.player != null) {
+            records = cachedScoresForFrame(mc.level.getScoreboard(), slot);
+        } else {
+            clearScoreCache();
+            records = EMPTY_BYTES;
+        }
+        long wantRaw = Integer.toUnsignedLong(Mc264ServerMenu.le32(in, 4));
+        long firstEntry = Integer.toUnsignedLong(Mc264ServerMenu.le32(in, 8));
+        int maxCopy = (int) Math.min(
+            Math.min(wantRaw, (long) (out.length - HostQueryCodec.SCOREBOARD_PAGE_REPLY_HDR_BYTES)),
+            (long) HostQueryCodec.SCOREBOARD_PAGE_MAX_BYTES);
+        return writeScorePageReply(records, firstEntry, out, maxCopy);
+    }
+
+    synchronized byte[] cachedScoresForFrame(Scoreboard scoreboard, int slot) {
+        byte[] cached = frameScoreCache[slot];
+        if (cached != null) {
+            return cached;
+        }
+        byte[] encoded = encodeScores(scoreboard, DisplaySlot.BY_ID.apply(slot));
+        frameScoreCache[slot] = encoded;
+        hasFrameScoreCache = true;
+        return encoded;
+    }
+
+    private synchronized void clearScoreCache() {
+        if (hasFrameScoreCache) {
+            java.util.Arrays.fill(frameScoreCache, null);
+            hasFrameScoreCache = false;
+        }
+    }
+
+    /**
+     * Writes a 12-byte {@link HostQueryCodec#OP_SCOREBOARD_PAGE} header
+     * ({@code status, written, next_entry}) plus up to {@code maxBytes} of complete score records
+     * starting with the objective header and entry {@code firstEntry}.
+     */
+    static long writeScorePageReply(byte[] records, long firstEntry, byte[] out, int maxBytes) {
+        int hdr = HostQueryCodec.SCOREBOARD_PAGE_REPLY_HDR_BYTES;
+        int cap = Math.max(0, Math.min(maxBytes, Math.min(out.length - hdr, HostQueryCodec.SCOREBOARD_PAGE_MAX_BYTES)));
+        if (records == null || records.length < 8) {
+            return putScorePageHeader(out, HostQueryCodec.SCOREBOARD_PAGE_STATUS_ABSENT, 0, 0);
+        }
+        int total = Mc264ServerMenu.le32(records, 0);
+        int hdrNameLen = Mc264ServerMenu.le32(records, 4);
+        if (total < 0 || hdrNameLen < 0 || hdrNameLen > records.length - 8) {
+            return putScorePageHeader(out, HostQueryCodec.SCOREBOARD_PAGE_STATUS_ABSENT, 0, 0);
+        }
+        int hdrEnd = 8 + hdrNameLen;
+        if (firstEntry < 0L || firstEntry > total) {
+            return putScorePageHeader(out, HostQueryCodec.SCOREBOARD_PAGE_STATUS_OUT_OF_RANGE, 0, 0);
+        }
+        if (hdrEnd > cap) {
+            return putScorePageHeader(out, HostQueryCodec.SCOREBOARD_PAGE_STATUS_TOO_SMALL, 0, 0);
+        }
+        if (firstEntry == total) {
+            System.arraycopy(records, 0, out, hdr, hdrEnd);
+            return putScorePageHeader(out, HostQueryCodec.SCOREBOARD_PAGE_STATUS_OK, hdrEnd, total);
+        }
+        int off = hdrEnd;
+        int startIdx = (int) firstEntry;
+        for (int i = 0; i < startIdx; i++) {
+            if (records.length - off < 8) {
+                return putScorePageHeader(out, HostQueryCodec.SCOREBOARD_PAGE_STATUS_OUT_OF_RANGE, 0, 0);
+            }
+            int nl = Mc264ServerMenu.le32(records, off + 4);
+            if (nl < 0 || nl > records.length - off - 8) {
+                return putScorePageHeader(out, HostQueryCodec.SCOREBOARD_PAGE_STATUS_OUT_OF_RANGE, 0, 0);
+            }
+            off += 8 + nl;
+        }
+        if (records.length - off < 8) {
+            return putScorePageHeader(out, HostQueryCodec.SCOREBOARD_PAGE_STATUS_OUT_OF_RANGE, 0, 0);
+        }
+        int firstNl = Mc264ServerMenu.le32(records, off + 4);
+        if (firstNl < 0 || firstNl > records.length - off - 8) {
+            return putScorePageHeader(out, HostQueryCodec.SCOREBOARD_PAGE_STATUS_OUT_OF_RANGE, 0, 0);
+        }
+        if (cap - hdrEnd < 8 || firstNl > cap - hdrEnd - 8) {
+            return putScorePageHeader(out, HostQueryCodec.SCOREBOARD_PAGE_STATUS_TOO_SMALL, 0, 0);
+        }
+        System.arraycopy(records, 0, out, hdr, hdrEnd);
+        int written = hdrEnd;
+        int idx = startIdx;
+        while (idx < total && records.length - off >= 8) {
+            int nl = Mc264ServerMenu.le32(records, off + 4);
+            if (nl < 0 || nl > records.length - off - 8) {
+                break;
+            }
+            int rowLen = 8 + nl;
+            if (rowLen > cap - written) {
+                break;
+            }
+            System.arraycopy(records, off, out, hdr + written, rowLen);
+            written += rowLen;
+            off += rowLen;
+            idx++;
+        }
+        return putScorePageHeader(out, HostQueryCodec.SCOREBOARD_PAGE_STATUS_OK, written, idx);
+    }
+
+    private static long putScorePageHeader(byte[] out, int status, int written, int nextEntry) {
+        PlayerOpsCodec.putLe32(out, 0, status);
+        PlayerOpsCodec.putLe32(out, 4, written);
+        PlayerOpsCodec.putLe32(out, 8, nextEntry);
+        return (long) HostQueryCodec.SCOREBOARD_PAGE_REPLY_HDR_BYTES + written;
     }
 
     /** Encodes the objective name with its entry count, then every owner with its score. */

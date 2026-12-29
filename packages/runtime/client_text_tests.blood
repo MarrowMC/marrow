@@ -77,6 +77,12 @@ test "client_text_dispatch_validates_caps_and_side_gates" {
         assert ct_t_scores(bh, in_addr, out_addr, marrow.SCOREBOARD_SLOT_COUNT, 0u64, ui_bit) == abi_vtable.SVC_ERR_BAD_ARG
         assert ct_t_scores(bh, in_addr, out_addr, marrow.SCOREBOARD_LIST, 1u64, ui_bit) == abi_vtable.SVC_ERR_BAD_ARG
         assert ct_t_scores(bh, in_addr, out_addr, marrow.SCOREBOARD_LIST, 0u64, 0u64) == abi_vtable.SVC_ERR_DENIED
+        // #2663: OP_UI_SCOREBOARD_PAGE validation and cap/side checks.
+        assert ct_t_score_page(bh, in_addr, out_addr, marrow.SCOREBOARD_LIST, 0u32, 0u32, 52u32, 64u32, ui_bit) >= 12i32
+        assert ct_t_score_page(bh, in_addr, out_addr, marrow.SCOREBOARD_SLOT_COUNT, 0u32, 0u32, 52u32, 64u32, ui_bit) == abi_vtable.SVC_ERR_BAD_ARG
+        assert ct_t_score_page(bh, in_addr, out_addr, marrow.SCOREBOARD_LIST, 0u32, 1u32, 52u32, 64u32, ui_bit) == abi_vtable.SVC_ERR_BAD_ARG
+        assert ct_t_score_page(bh, in_addr, out_addr, marrow.SCOREBOARD_LIST, 0u32, 0u32, 52u32, 11u32, ui_bit) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert ct_t_score_page(bh, in_addr, out_addr, marrow.SCOREBOARD_LIST, 0u32, 0u32, 52u32, 64u32, 0u64) == abi_vtable.SVC_ERR_DENIED
         let bx0: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let sl0: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx0)
         rt_hud_clear_local(mut sl0[0u64])
@@ -91,6 +97,7 @@ test "client_text_dispatch_validates_caps_and_side_gates" {
         assert ct_t_call(bh, in_addr, out_addr, marrow.CLIENT_TEXT_MESSAGE, 3u64, 60u32, both, 16u32, 64u32) == abi_vtable.SVC_ERR_DENIED
         assert ct_t_call(bh, in_addr, out_addr, marrow.CLIENT_TEXT_ACCOUNT, 0u64, 60u32, both, 16u32, 64u32) == abi_vtable.SVC_ERR_DENIED
         assert ct_t_scores(bh, in_addr, out_addr, marrow.SCOREBOARD_LIST, 0u64, both) == abi_vtable.SVC_ERR_DENIED
+        assert ct_t_score_page(bh, in_addr, out_addr, marrow.SCOREBOARD_LIST, 0u32, 0u32, 52u32, 64u32, both) == abi_vtable.SVC_ERR_DENIED
 
         // Denied on dedicated servers even when is_server_hook is false.
         let bx2: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
@@ -101,6 +108,16 @@ test "client_text_dispatch_validates_caps_and_side_gates" {
         assert ct_t_call(bh, in_addr, out_addr, marrow.CLIENT_TEXT_MESSAGE, 3u64, 60u32, both, 16u32, 64u32) == abi_vtable.SVC_ERR_DENIED
         assert ct_t_call(bh, in_addr, out_addr, marrow.CLIENT_TEXT_ACCOUNT, 0u64, 60u32, both, 16u32, 64u32) == abi_vtable.SVC_ERR_DENIED
     }
+}
+
+priv fn ct_t_score_page(bh: u64, in_addr: u64, out_addr: u64, slot: u8, first: u32, rsv: u32, want: u32, out_cap: u32, caps: u64) -> i32 needs { sys.SysC } {
+    let req: [u8; 16] = [0u8; 16]
+    req[0u64] = slot
+    wire.put_u32_le(mut req, 4u64, want)
+    wire.put_u32_le(mut req, 8u64, first)
+    wire.put_u32_le(mut req, 12u64, rsv)
+    sys.SysC.msys_mem_write(in_addr, req)
+    svc_dispatch_with_handles(abi_vtable.SVC_UI, caps, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_SCOREBOARD_PAGE, in_addr, 16u32, out_addr, out_cap, 0u64, bh)
 }
 
 priv fn ct_t_scores(bh: u64, in_addr: u64, out_addr: u64, slot: u8, index: u64, caps: u64) -> i32 needs { sys.SysC } {

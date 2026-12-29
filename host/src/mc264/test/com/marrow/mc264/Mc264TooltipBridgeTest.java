@@ -1473,6 +1473,61 @@ public final class Mc264TooltipBridgeTest {
             }
             req[0] = (byte) Mc264ClientText.SCOREBOARD_SLOT_COUNT;
             checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, req, out), "scores reject slot 19");
+
+            // #2663: OP_SCOREBOARD_PAGE request validation, slicing, and same-frame cache.
+            int pop = HostQueryCodec.OP_SCOREBOARD_PAGE;
+            byte[] preq = new byte[HostQueryCodec.SCOREBOARD_PAGE_REQ_BYTES];
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(pop, null, out), "score_page reject null in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(pop, preq, null), "score_page reject null out");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(pop, new byte[15], out), "score_page reject short in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(pop, preq, new byte[11]), "score_page reject short out");
+            for (int r : new int[] { 1, 2, 3, 12, 15 }) {
+                byte[] bad = new byte[HostQueryCodec.SCOREBOARD_PAGE_REQ_BYTES];
+                bad[r] = 1;
+                checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(pop, bad, out), "score_page reject nonzero byte " + r);
+            }
+            preq[0] = (byte) Mc264ClientText.SCOREBOARD_SLOT_COUNT;
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(pop, preq, out), "score_page reject slot 19");
+
+
+            // Slice 4,096 synthetic 16-byte owners (98,316 B) across 2 full-row pages.
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream(98316);
+            byte[] h8 = new byte[8];
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(h8, 0, 4096);
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(h8, 4, 4);
+            baos.writeBytes(h8);
+            baos.writeBytes("wins".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            for (int i = 100000; i < 104096; i++) {
+                byte[] nm = ("Racer00000" + i).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                com.marrow.hostcore.PlayerOpsCodec.putLe32(h8, 0, 104096 - i);
+                com.marrow.hostcore.PlayerOpsCodec.putLe32(h8, 4, nm.length);
+                baos.writeBytes(h8);
+                baos.writeBytes(nm);
+            }
+            byte[] big = baos.toByteArray();
+            byte[] pbuf = new byte[65536];
+            long r1 = Mc264ClientText.writeScorePageReply(big, 0L, pbuf, HostQueryCodec.SCOREBOARD_PAGE_MAX_BYTES);
+            checkEq(HostQueryCodec.SCOREBOARD_PAGE_STATUS_OK, Mc264ServerMenu.le32(pbuf, 0), "score_page p1 ok");
+            int next1 = Mc264ServerMenu.le32(pbuf, 8);
+            checkEq(2729, next1, "score_page p1 next=2729");
+            checkEq(12L + 12 + 2729 * 24, r1, "score_page p1 bytes");
+            long r2 = Mc264ClientText.writeScorePageReply(big, next1, pbuf, HostQueryCodec.SCOREBOARD_PAGE_MAX_BYTES);
+            checkEq(HostQueryCodec.SCOREBOARD_PAGE_STATUS_OK, Mc264ServerMenu.le32(pbuf, 0), "score_page p2 ok");
+            checkEq(4096, Mc264ServerMenu.le32(pbuf, 8), "score_page p2 next=4096");
+            checkEq(12L + 12 + 1367 * 24, r2, "score_page p2 bytes");
+            // Exact boundary, split row, too small, end, out-of-range, absent.
+            Mc264ClientText.writeScorePageReply(big, 0L, pbuf, 60);
+            checkEq(2, Mc264ServerMenu.le32(pbuf, 8), "score_page exact 2 rows");
+            Mc264ClientText.writeScorePageReply(big, 0L, pbuf, 59);
+            checkEq(1, Mc264ServerMenu.le32(pbuf, 8), "score_page split -> 1 row");
+            checkEq(12L, Mc264ClientText.writeScorePageReply(big, 0L, pbuf, 35), "score_page too small len");
+            checkEq(HostQueryCodec.SCOREBOARD_PAGE_STATUS_TOO_SMALL, Mc264ServerMenu.le32(pbuf, 0), "score_page too small");
+            checkEq(24L, Mc264ClientText.writeScorePageReply(big, 4096L, pbuf, 64), "score_page at end");
+            checkEq(HostQueryCodec.SCOREBOARD_PAGE_STATUS_OUT_OF_RANGE,
+                Mc264ClientText.writeScorePageReply(big, 4097L, pbuf, 64) == 12L ? Mc264ServerMenu.le32(pbuf, 0) : -1,
+                "score_page out of range");
+            Mc264ClientText.writeScorePageReply(new byte[0], 0L, pbuf, 64);
+            checkEq(HostQueryCodec.SCOREBOARD_PAGE_STATUS_ABSENT, Mc264ServerMenu.le32(pbuf, 0), "score_page absent");
         }
 
         private static void runHiddenMessageChecks() {
@@ -1581,6 +1636,21 @@ public final class Mc264TooltipBridgeTest {
             checkEq(List.of("kills=2", "#hidden=9", "Alex=3"), List.of(score(b), score(b), score(b)),
                 "objective name with entry count, then all owners by score");
             checkEq(0, b.remaining(), "no trailing score bytes");
+
+            // #2663: same-frame per-slot cached sorted snapshot (refreshed on beginFrame / clearMessages).
+            Mc264ClientText cacheCt = new Mc264ClientText(null, null);
+            board.getOrCreatePlayerScore(ScoreHolder.forNameOnly("Zoe"), kills).set(3);
+            byte[] snap1 = cacheCt.cachedScoresForFrame(board, DisplaySlot.BELOW_NAME.id());
+            board.getOrCreatePlayerScore(ScoreHolder.forNameOnly("New"), kills).set(99);
+            check(cacheCt.cachedScoresForFrame(board, DisplaySlot.BELOW_NAME.id()) == snap1,
+                "score_page: same-frame snapshot reused");
+            cacheCt.beginFrame();
+            byte[] snap2 = cacheCt.cachedScoresForFrame(board, DisplaySlot.BELOW_NAME.id());
+            check(snap2.length > snap1.length, "score_page: beginFrame refreshes snapshot");
+            cacheCt.clearMessages();
+            board.getOrCreatePlayerScore(ScoreHolder.forNameOnly("New2"), kills).set(100);
+            byte[] snap3 = cacheCt.cachedScoresForFrame(board, DisplaySlot.BELOW_NAME.id());
+            check(snap3.length > snap2.length, "score_page: clearMessages refreshes snapshot");
         }
 
         private static String score(ByteBuffer b) {

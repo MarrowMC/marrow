@@ -4481,6 +4481,9 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
     fn scoreboard(display_slot: u8, mut out: [u8]) -> u32 {
         bmod_call_client_text(ctx, OP_UI_SCOREBOARD, display_slot, 0u64, mut out)
     }
+    fn scoreboard_page(display_slot: u8, first_entry: u32, mut out: [u8]) -> Option<(u32, u32)> {
+        bmod_call_scoreboard_page(ctx, display_slot, first_entry, mut out)
+    }
     fn set_hud_inset(target: u8, offset_px: i32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
             return false

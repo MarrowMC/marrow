@@ -581,6 +581,8 @@ pub const OP_UI_ENTITY_EX: u32 = 0x05B2u32
 pub const OP_UI_DRAW_MESH: u32 = 0x05B3u32
 /// Generated SDK vtable opcode for `OP_UI_SET_CREATE_WORLD_SEED`.
 pub const OP_UI_SET_CREATE_WORLD_SEED: u32 = 0x05B4u32
+/// Generated SDK vtable opcode for `OP_UI_SCOREBOARD_PAGE`.
+pub const OP_UI_SCOREBOARD_PAGE: u32 = 0x05B5u32
 /// Generated SDK vtable opcode for `OP_GPU_MESH_REGISTER`.
 pub const OP_GPU_MESH_REGISTER: u32 = 0x0601u32
 /// Generated SDK vtable opcode for `OP_GPU_MESH_DRAW_INSTANCED`.
@@ -2047,17 +2049,18 @@ pub const SDK_SERVICE_COUNT: u32 = 17u32
 pub const SDK_SCHEMA_PREFIX_TAG: u64 = 0x5344_4B31_0000_0000u64
 
 /// Total number of canonical SDK v3 opcodes across all services.
-pub const SDK_OP_COUNT: u32 = 1018u32
+pub const SDK_OP_COUNT: u32 = 1019u32
 
 /// Deterministic 64-bit FNV-1a fingerprint of the canonical SDK v3 service and opcode schema.
-pub const SDK_SCHEMA_HASH: u64 = 0xDC5AE3885492529Cu64
+pub const SDK_SCHEMA_HASH: u64 = 0xD1A3F096F716B70Eu64
 
 /// Per-service opcode counts formatted as a compact JSON array for `release.json` and registry `SDK1` matching.
-pub const SDK_OP_COUNTS_JSON: str = "[49,28,4,22,6,180,125,251,263,6,23,22,9,11,5,6,8]"
+pub const SDK_OP_COUNTS_JSON: str = "[49,28,4,22,6,181,125,251,263,6,23,22,9,11,5,6,8]"
 
 /// Returns `true` when `hash` equals `SDK_SCHEMA_HASH` or a verified additive ABI v4 prefix snapshot.
 pub fn is_compatible_sdk_schema_hash(hash: u64) -> bool {
     match hash {
+        0xD1A3F096F716B70Eu64 => true,
         0xDC5AE3885492529Cu64 => true,
         0x25F0FB7D1F65539Eu64 => true,
         0x3521C6CE09A65929u64 => true,
@@ -2446,7 +2449,7 @@ pub fn op_count_for_service(svc_id: u32) -> u32 {
         2u32 => 4u32,
         3u32 => 22u32,
         4u32 => 6u32,
-        5u32 => 180u32,
+        5u32 => 181u32,
         6u32 => 125u32,
         7u32 => 251u32,
         8u32 => 263u32,

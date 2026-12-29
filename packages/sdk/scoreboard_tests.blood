@@ -39,3 +39,94 @@ test "scoreboard_codec_and_sim_host" {
     }
     std.sync.Shared.release_mutex(move s)
 }
+
+test "issue_2663_scoreboard_page_sim_host_and_boundaries" {
+    let s = sim_new()
+    defer sim_close(move s)
+
+    // 1. 4,096 distinct 16-byte owners (98,316 B total, matching #2663 repro).
+    let rows: Vec<u8> = Vec.new<u8>()
+    encode_score(mut rows, "wins", 4096i32)
+    let i: u64 = 100000u64
+    while i < 104096u64 {
+        encode_score(mut rows, "Racer00000${i}", 104096i32 - i.to_i32())
+        i += 1u64
+    }
+    assert rows.len() == 98316u64
+    sim_set_scoreboard(s, SCOREBOARD_LIST, rows.view_of())
+
+    // 2. Small slot with tied scores and a hidden (#-prefixed) owner.
+    let small: Vec<u8> = Vec.new<u8>()
+    encode_score(mut small, "pts", 3i32)
+    encode_score(mut small, "Zoe", 10i32)
+    encode_score(mut small, "Ada", 10i32)
+    encode_score(mut small, "#hidden", 5i32)
+    sim_set_scoreboard(s, SCOREBOARD_SIDEBAR, small.view_of())
+
+    // 3. Empty objective (0 entries).
+    let empty_obj: Vec<u8> = Vec.new<u8>()
+    encode_score(mut empty_obj, "empty", 0i32)
+    sim_set_scoreboard(s, SCOREBOARD_BELOW_NAME, empty_obj.view_of())
+
+    provide { SimHost(s) } {
+        // Legacy Ui.scoreboard remains unchanged (reports 98,316, copies 65,532).
+        let legacy: Vec<u8> = Vec.filled<u8>(rows.len(), 0xFFu8)
+        assert Ui.scoreboard(SCOREBOARD_LIST, mut legacy.view_of_mut()) == 98316u32
+        assert legacy.view_of()[CLIENT_TEXT_MAX_BYTES] == 0xFFu8
+
+        // Page through all 4,096 entries with zero skips, duplicates, or split rows.
+        let page: Vec<u8> = Vec.filled<u8>(65536u64, 0xAAu8)
+        let cursor: u32 = 0u32
+        let seen: u32 = 0u32
+        let pages: u32 = 0u32
+        while cursor < 4096u32 {
+            let .Some((written, next_idx)) = Ui.scoreboard_page(SCOREBOARD_LIST, cursor, mut page.view_of_mut()) else {
+                assert false; return
+            }
+            assert written.to_u64() <= SCOREBOARD_PAGE_MAX_BYTES
+            assert next_idx > cursor && next_idx <= 4096u32
+            let pv: [u8] = page.view_of()[0u64..written.to_u64()]
+            let .Some((head, off0)) = decode_score_at(pv, 0u64) else { assert false; return }
+            assert head.score == 4096i32
+            let off: u64 = off0
+            while off < pv.len() {
+                let .Some((row, nxt)) = decode_score_at(pv, off) else { assert false; return }
+                assert row.score == 4096i32 - seen.to_i32()
+                seen += 1u32
+                off = nxt
+            }
+            assert off == pv.len() && seen == next_idx
+            cursor = next_idx
+            pages += 1u32
+        }
+        assert seen == 4096u32 && pages == 2u32
+
+        // first_entry == total returns header only; first_entry > total returns .None.
+        let hdr_buf: [u8; 32] = [0u8; 32]
+        assert Ui.scoreboard_page(SCOREBOARD_LIST, 4096u32, mut hdr_buf) == .Some((12u32, 4096u32))
+        assert Ui.scoreboard_page(SCOREBOARD_LIST, 4097u32, mut hdr_buf) is .None
+
+        // Exact boundary (12 + 2*24 = 60), split row (59 -> 1 row = 36), and too small (35 -> .None, untouched).
+        let exact: [u8; 60] = [0u8; 60]
+        assert Ui.scoreboard_page(SCOREBOARD_LIST, 0u32, mut exact) == .Some((60u32, 2u32))
+        let split: [u8; 59] = [0xEEu8; 59]
+        assert Ui.scoreboard_page(SCOREBOARD_LIST, 0u32, mut split) == .Some((36u32, 1u32))
+        assert split[36u64] == 0xEEu8
+        let tiny: [u8; 35] = [0xCCu8; 35]
+        assert Ui.scoreboard_page(SCOREBOARD_LIST, 0u32, mut tiny) is .None
+        assert tiny[0u64] == 0xCCu8
+
+        // Tied scores + hidden owner (final short page).
+        let sb_buf: [u8; 64] = [0u8; 64]
+        let .Some((sw, sn)) = Ui.scoreboard_page(SCOREBOARD_SIDEBAR, 2u32, mut sb_buf) else { assert false; return }
+        assert sn == 3u32
+        let .Some((_, s_off)) = decode_score_at(sb_buf[0u64..sw.to_u64()], 0u64) else { assert false; return }
+        let .Some((hrow, _)) = decode_score_at(sb_buf[0u64..sw.to_u64()], s_off) else { assert false; return }
+        assert hrow.score == 5i32 && std.bytes.eq(sb_buf[hrow.name_off..(hrow.name_off + hrow.name_len)], "#hidden")
+
+        // Empty objective, absent slot, and invalid slot.
+        assert Ui.scoreboard_page(SCOREBOARD_BELOW_NAME, 0u32, mut hdr_buf) == .Some((13u32, 0u32))
+        assert Ui.scoreboard_page(3u8, 0u32, mut hdr_buf) is .None
+        assert Ui.scoreboard_page(SCOREBOARD_SLOT_COUNT, 0u32, mut hdr_buf) is .None
+    }
+}

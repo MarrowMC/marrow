@@ -176,6 +176,22 @@ public final class HostQueryCodec {
     public static final int EFFECT_INFO_REQ_BYTES = 8;
     /** Reply byte size for {@link #OP_EFFECT_INFO}: {@code present: u8, category: u8, instant: u8, reserved: u8, color_rgba: u32 LE}. */
     public static final int EFFECT_INFO_REPLY_BYTES = 8;
+    /** Client: read one full-row page of a display slot's sorted scoreboard ({@code Ui.scoreboard_page}). */
+    public static final int OP_SCOREBOARD_PAGE = 59;
+    /** Request byte size for {@link #OP_SCOREBOARD_PAGE}: {@code slot: u8, zero: [u8; 3], want: u32, first_entry: u32, zero2: u32}. */
+    public static final int SCOREBOARD_PAGE_REQ_BYTES = 16;
+    /** Reply header byte size for {@link #OP_SCOREBOARD_PAGE}: {@code status: u32, written: u32, next_entry: u32}. */
+    public static final int SCOREBOARD_PAGE_REPLY_HDR_BYTES = 12;
+    /** Maximum payload bytes returned by one {@link #OP_SCOREBOARD_PAGE} call ({@code 64 KiB - 12}). */
+    public static final int SCOREBOARD_PAGE_MAX_BYTES = 65524;
+    /** {@link #OP_SCOREBOARD_PAGE} status: no objective displayed in the slot. */
+    public static final int SCOREBOARD_PAGE_STATUS_ABSENT = 0;
+    /** {@link #OP_SCOREBOARD_PAGE} status: page copied. */
+    public static final int SCOREBOARD_PAGE_STATUS_OK = 1;
+    /** {@link #OP_SCOREBOARD_PAGE} status: buffer cannot hold header (plus one remaining entry). */
+    public static final int SCOREBOARD_PAGE_STATUS_TOO_SMALL = 2;
+    /** {@link #OP_SCOREBOARD_PAGE} status: {@code first_entry} exceeds total entry count. */
+    public static final int SCOREBOARD_PAGE_STATUS_OUT_OF_RANGE = 3;
 
     /** Fixed request header byte size for {@link #OP_SET_TAB_PING_TEXT}: {@code owner_slot: u32, uuid_hi: u64, uuid_lo: u64, rgba: u32, flags: u32}. */
     public static final int SET_TAB_PING_TEXT_REQ_HDR_BYTES = 28;
