@@ -2164,7 +2164,7 @@ pub struct SimState {
     pub mouse_captured: bool
     /// Retained raw `Vertex32` mesh uploads emitted via `Gpu.mesh_upload_v32` (persists across frame advance).
     pub mesh_uploads: Vec<MeshUploadV32>
-    /// Recorded skeletal bone palette uploads emitted via `Gpu.bones_upload` (cleared on frame advance).
+    /// Recorded skeletal bone palette uploads emitted via `Gpu.bones_upload` when `record_draws` is `true` (cleared on frame advance).
     pub bone_uploads: Vec<BoneUpload>
     /// Recorded particle batches emitted via `Gpu.particles_draw` (cleared on frame advance).
     pub particle_draws: Vec<ParticleDrawBatch>

@@ -1219,3 +1219,75 @@ test "issue_3431_bmod_bones_upload_zero_alloc_and_byte_identical" {
     }
     gv_3431_reject_zero_alloc(mv)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn gv_3437_bones_upload_zero_alloc(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    mut mats: [f32; 3060],
+) {
+    provide { SimHost(s) } {
+        for i in 0u64..512u64 {
+            mats[3u64] = i.to_f32()
+            assert Gpu.bones_upload(1u16, mats)
+            assert !Gpu.bones_upload(2u16, mats)
+        }
+        assert !Gpu.bones_upload(0u16, mats[0u64..0u64])
+        assert !Gpu.bones_upload(0u16, mats[0u64..11u64])
+    }
+}
+
+test "issue_3437_simhost_bones_upload_respects_record_draws" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let mats: [f32; 3060] = [0.0f32; 3060]
+
+    // 1. Default (record_draws == true): records distinct snapshots, rejects OOB, leaves draw_count at 0.
+    provide { SimHost(s) } {
+        for i in 0u64..16u64 {
+            mats[3u64] = i.to_f32()
+            assert Gpu.bones_upload(1u16, mats)
+            assert !Gpu.bones_upload(2u16, mats)
+        }
+    }
+    assert sim_draw_count(s) == 0u64
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.bone_uploads.len() == 16u64
+        for i in 0u64..16u64 {
+            assert st.bone_uploads[i].first_bone == 1u16
+            assert st.bone_uploads[i].mats_3x4.len() == 3060u64
+            assert st.bone_uploads[i].mats_3x4[3u64] == i.to_f32()
+        }
+    })
+    sim_advance_frame(s)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.bone_uploads.len() == 0u64
+    })
+
+    // 2. record_draws == false: 512 full-palette (255-joint) uploads make 0 heap allocations,
+    //    keep range validation, do not append to bone_uploads, and do not increment draw_count.
+    sim_record_draws(s, false)
+    let before_allocs: u64 = std.perf.heap_allocs()
+    gv_3437_bones_upload_zero_alloc(s, mut mats)
+    assert std.perf.heap_allocs() == before_allocs
+    assert sim_draw_count(s) == 0u64
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.bone_uploads.len() == 0u64
+    })
+    provide { SimHost(s) } {
+        assert Gpu.particles_draw(1u8, [0u8; 32])
+    }
+    assert sim_draw_count(s) == 1u64
+
+    // 3. Re-enabling record_draws resumes recording.
+    sim_record_draws(s, true)
+    mats[3u64] = 42.0f32
+    provide { SimHost(s) } {
+        assert Gpu.bones_upload(0u16, mats[0u64..12u64])
+    }
+    assert sim_draw_count(s) == 0u64
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.bone_uploads.len() == 1u64
+        assert st.bone_uploads[0u64].first_bone == 0u16
+        assert st.bone_uploads[0u64].mats_3x4[3u64] == 42.0f32
+    })
+}
