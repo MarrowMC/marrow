@@ -384,3 +384,209 @@ test "issue_2345_idle_control_poll_keeps_all_bench_frames_and_spikes" {
         RtC.mrt_free(fa)
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn ap_hot_count_draws(payload: [u8]) -> u32 {
+    mrhi_count_stream_draws(payload)
+}
+
+priv fn ap_drain_dual_ring(cc: u64, mut scratch: Vec<u8>) needs { sys.SysC } {
+    while dual_ring_cmd_pop(cc, mut scratch.view_of_mut()) is .Some(_) {}
+}
+
+test "issue_2348_mrhi_count_stream_draws_counts_all_draw_ops_and_rejects_malformed" {
+    let empty: [u8; 0] = []
+    assert ap_hot_count_draws(empty) == 0u32
+    let short_buf: [u8; 8] = [0u8; 8]
+    assert ap_hot_count_draws(short_buf) == 0u32
+
+    let buf: [u8; 512] = [0u8; 512]
+    let .Some(w) = rhi.CmdWriter.begin(mut buf) else { assert false; return }
+    assert rhi.CmdWriter.set_viewport(mut w, mut buf, 0i32, 0i32, 640u32, 480u32)
+    let pc: [u8; 12] = [1u8; 12]
+    assert rhi.CmdWriter.push_constants(mut w, mut buf, pc)
+    assert rhi.CmdWriter.draw(mut w, mut buf, 3u32, 1u32, 0u32, 0u32)
+    assert rhi.CmdWriter.draw_indexed(mut w, mut buf, 6u32, 8u32, 0u32, 0i32, 0u32)
+    let sl: rhi.BufferSlice = rhi.BufferSlice { buffer: rhi.MRHI_HANDLE_DYN_VBO, offset: 0u64, length: 64u64 }
+    assert rhi.CmdWriter.draw_indirect(mut w, mut buf, sl, 2u32)
+    assert rhi.CmdWriter.draw_indexed_indirect(mut w, mut buf, sl, 3u32)
+    assert rhi.CmdWriter.end_render_pass(mut w, mut buf)
+    assert rhi.CmdWriter.submit(mut w, mut buf)
+    let n: u64 = w.byte_len()
+    assert ap_hot_count_draws(buf[0u64..n]) == 4u32
+
+    // Truncated slice (byte_len > payload.len()) returns 0.
+    assert ap_hot_count_draws(buf[0u64..(n - 8u64)]) == 0u32
+    // Bad magic returns 0.
+    let bad_magic: [u8; 512] = buf
+    bad_magic[0u64] = 0u8
+    assert ap_hot_count_draws(bad_magic[0u64..n]) == 0u32
+    // Bad version returns 0.
+    let bad_ver: [u8; 512] = buf
+    bad_ver[4u64] = 99u8
+    assert ap_hot_count_draws(bad_ver[0u64..n]) == 0u32
+    // Truncated record payload stops cleanly without going out of bounds.
+    let bad_rec: [u8; 512] = buf
+    wire.put_u32_le(mut bad_rec, rhi.MRHI_HEADER_BYTES + 4u64, 0xFFFF_FFF0u32)
+    assert ap_hot_count_draws(bad_rec[0u64..n]) == 0u32
+}
+
+test "issue_2348_bench_draw_calls_counts_world_batches_and_latches_on_frame_end" {
+    provide {
+        sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv,
+    } {
+        let dir: str = test_temp_subdir("agent_poll_dc_2348")
+        assert try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+        let cc_cap: u64 = 131072u64
+        let cc: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(cc_cap))
+        assert cc != 0u64
+        defer RtC.mrt_free(cc)
+        assert dual_ring_init(cc, cc_cap)
+        let drain_buf: Vec<u8> = Vec.filled<u8>(65536u64, 0u8)
+
+        let fa: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(fa)
+        let flags: u32 = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_AGENT | wire.HOST_FLAG_SPLASH_DONE
+        test_init_offheap_frame(fa, 0u64, 0u64, 0u64, wire.MC_26_4_1, flags)
+        raw_write_u64(fa + wire.HF_CLIENT_CMD_RING_ADDR, cc)
+        raw_write_u32(fa + wire.HF_FB_WIDTH, 640u32)
+        raw_write_u32(fa + wire.HF_FB_HEIGHT, 480u32)
+        rt_shutdown()
+        assert test_set_cfg(flags.to_u64(), "game_dir", dir) == 0i32
+        assert rt_init(fa, 0u64) == 0i32
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        assert c0.agent.ready
+        let port: u32 = c0.agent.port
+        let tok: str = c0.agent.token.clone()
+        rt_slot_put<RuntimeCore>(ch, move c0)
+        ap_drain_dual_ring(cc, mut drain_buf)
+
+        let bh: u64 = bridge_handle()
+        assert bh != 0u64
+        let full_uv: [u16; 4] = [0u16, 0u16, 65535u16, 65535u16]
+
+        // Frame 1: 2 distinct V32 meshes (mesh 1: 3 opaque instances -> 1 draw + 1 translucent -> 1 draw;
+        // mesh 2: 1 opaque shadow-casting instance -> 1 color draw + 1 shadow draw discarded on vanilla)
+        // plus 1 HUD UI draw = 4 completed draws.
+        raw_write_u64(fa + wire.HF_FRAME_INDEX, 1u64)
+        raw_write_f32(fa + wire.HF_DT_SEC, 0.016f32)
+        let _ = rt_dispatch(fa, wire.HOOK_FRAME_BEGIN)
+        assert ap_read_bench_u64(ap_get_bench_body("/bench", tok, port), "draw_calls") == 0u64
+
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].mrhi_ui_kit_sent = true
+            b_sl[0u64].mrhi_ui_font_sent = true
+            let _ = b_sl[0u64].mrhi_mesh_indices.insert(1u32, 6u32)
+            let _ = b_sl[0u64].mrhi_mesh_indices.insert(2u32, 6u32)
+            b_sl[0u64].sim.mesh_draws.push(marrow.MeshDrawCall {
+                mesh_id: 1u32,
+                instances: [
+                    mrhi_t_make_inst(1.0f32, full_uv, 0xFFFF_FFFFu32, 0u16),
+                    mrhi_t_make_inst(2.0f32, full_uv, 0xFFFF_FFFFu32, 0u16),
+                    mrhi_t_make_inst(3.0f32, full_uv, 0xFFFF_FFFFu32, 0u16),
+                    mrhi_t_make_inst(4.0f32, full_uv, 0x80FF_FFFFu32, marrow.MESH_FLAG_TRANSLUCENT),
+                ],
+            })
+            b_sl[0u64].mesh_draw_owners.push(1u32)
+            b_sl[0u64].sim.mesh_draws.push(marrow.MeshDrawCall {
+                mesh_id: 2u32,
+                instances: [mrhi_t_make_inst(5.0f32, full_uv, 0xFFFF_FFFFu32, marrow.MESH_FLAG_CAST_SHADOW)],
+            })
+            b_sl[0u64].mesh_draw_owners.push(1u32)
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        let _ = rt_dispatch(fa, wire.HOOK_WORLD_RENDER_INSTANCED)
+        // Mid-frame after world pass: still latched to prior completed frame (0).
+        assert ap_read_bench_u64(ap_get_bench_body("/bench", tok, port), "draw_calls") == 0u64
+
+        let uh: u64 = ui_handle()
+        assert uh != 0u64
+        {
+            let u_bx: std.Box<ui.UiContext> = rt_box_take<ui.UiContext>(uh)
+            let u_sl: [ui.UiContext] = std.Box.view_of_mut<ui.UiContext>(mut u_bx)
+            mrhi_t_populate_all_ui_layers(mut u_sl[0u64])
+            rt_box_put<ui.UiContext>(uh, move u_bx)
+        }
+        assert rt_flush_mrhi_ui(bh, uh, 640i32, 480i32)
+        // Mid-frame after UI flush: still latched to 0 until HOOK_FRAME_END.
+        assert ap_read_bench_u64(ap_get_bench_body("/bench", tok, port), "draw_calls") == 0u64
+
+        let _ = rt_dispatch(fa, wire.HOOK_FRAME_END)
+        assert ap_read_bench_u64(ap_get_bench_body("/bench", tok, port), "draw_calls") == 4u64
+        ap_drain_dual_ring(cc, mut drain_buf)
+
+        // Frame 2: HOOK_FRAME_BEGIN must NOT wipe the latched 4; mid-frame stays 4; HOOK_FRAME_END latches 1.
+        raw_write_u64(fa + wire.HF_FRAME_INDEX, 2u64)
+        let _ = rt_dispatch(fa, wire.HOOK_FRAME_BEGIN)
+        assert ap_read_bench_u64(ap_get_bench_body("/bench", tok, port), "draw_calls") == 4u64
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].sim.mesh_draws.push(marrow.MeshDrawCall {
+                mesh_id: 1u32,
+                instances: [mrhi_t_make_inst(1.0f32, full_uv, 0xFFFF_FFFFu32, 0u16)],
+            })
+            b_sl[0u64].mesh_draw_owners.push(1u32)
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        let _ = rt_dispatch(fa, wire.HOOK_WORLD_RENDER_INSTANCED)
+        assert ap_read_bench_u64(ap_get_bench_body("/bench", tok, port), "draw_calls") == 4u64
+        let _ = rt_dispatch(fa, wire.HOOK_FRAME_END)
+        assert ap_read_bench_u64(ap_get_bench_body("/bench", tok, port), "draw_calls") == 1u64
+        ap_drain_dual_ring(cc, mut drain_buf)
+
+        // Frame 3: when native Bloodstream v2 is active, MESH_FLAG_CAST_SHADOW stream draws are included (1 + 1 = 2).
+        raw_write_u64(fa + wire.HF_FRAME_INDEX, 3u64)
+        let _ = rt_dispatch(fa, wire.HOOK_FRAME_BEGIN)
+        {
+            let c_bs: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            c_bs.shader_host.v2_host_ready = true
+            c_bs.bsv2_was_active = true
+            rt_slot_put<RuntimeCore>(ch, move c_bs)
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].sim.mesh_draws.push(marrow.MeshDrawCall {
+                mesh_id: 2u32,
+                instances: [mrhi_t_make_inst(6.0f32, full_uv, 0xFFFF_FFFFu32, marrow.MESH_FLAG_CAST_SHADOW)],
+            })
+            b_sl[0u64].mesh_draw_owners.push(1u32)
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        let _ = rt_dispatch(fa, wire.HOOK_WORLD_RENDER_INSTANCED)
+        let _ = rt_dispatch(fa, wire.HOOK_FRAME_END)
+        assert ap_read_bench_u64(ap_get_bench_body("/bench", tok, port), "draw_calls") == 2u64
+        ap_drain_dual_ring(cc, mut drain_buf)
+
+        // Frame 4: HOOK_WORLD_LOAD resets the latched count to 0.
+        let _ = rt_dispatch(fa, wire.HOOK_WORLD_LOAD)
+        assert ap_read_bench_u64(ap_get_bench_body("/bench", tok, port), "draw_calls") == 0u64
+
+        // Dropped submit (tiny full ring) and non-agent bridge (agent_ready == false) never increment counts.
+        let sbuf: [u8; 128] = [0u8; 128]
+        let .Some(sw) = rhi.CmdWriter.begin(mut sbuf) else { assert false; return }
+        assert rhi.CmdWriter.draw(mut sw, mut sbuf, 3u32, 1u32, 0u32, 0u32)
+        let sn: u64 = sw.byte_len()
+        let tiny_cc: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(16u64))
+        defer RtC.mrt_free(tiny_cc)
+        assert dual_ring_init(tiny_cc, 16u64)
+        let b_drop: HostBridge = HostBridge.new()
+        b_drop.agent_ready = true
+        b_drop.ring_routes.is_dual = true
+        b_drop.ring_routes.client_cmd = tiny_cc
+        assert !mrhi_push_submit(mut b_drop, 0u16, sbuf[0u64..sn])
+        assert b_drop.mrhi_frame_draw_calls == 0u32
+
+        let b_off: HostBridge = HostBridge.new()
+        b_off.agent_ready = false
+        b_off.ring_routes.is_dual = true
+        b_off.ring_routes.client_cmd = cc
+        assert mrhi_push_submit(mut b_off, 0u16, sbuf[0u64..sn])
+        assert b_off.mrhi_frame_draw_calls == 0u32
+
+        rt_shutdown()
+    }
+}

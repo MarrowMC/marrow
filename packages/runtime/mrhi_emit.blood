@@ -195,6 +195,39 @@ priv fn mrhi_record_drop(mut b: HostBridge, what: str, bytes: u64) {
     }
 }
 
+/// Counts `MRHI` v1 draw commands (`CMD_DRAW`, `CMD_DRAW_INDEXED`, `CMD_DRAW_INDIRECT`,
+/// `CMD_DRAW_INDEXED_INDIRECT`) in `payload` without allocating, saturating at `u32.MAX`.
+@budget(max_heap_allocs: 0)
+pub fn mrhi_count_stream_draws(payload: [u8]) -> u32 {
+    if payload.len() < rhi.MRHI_HEADER_BYTES { return 0u32 }
+    if wire.get_u32_le(payload, 0u64) != rhi.MRHI_MAGIC { return 0u32 }
+    if wire.get_u16_le(payload, 4u64) != rhi.MRHI_VERSION { return 0u32 }
+    let cmd_count: u32 = wire.get_u32_le(payload, 8u64)
+    let byte_len: u64 = wire.get_u32_le(payload, 12u64).to_u64()
+    if byte_len < rhi.MRHI_HEADER_BYTES || byte_len > payload.len() { return 0u32 }
+    let off: u64 = rhi.MRHI_HEADER_BYTES
+    let seen: u32 = 0u32
+    let draws: u32 = 0u32
+    while seen < cmd_count && off + rhi.MRHI_RECORD_HEADER_BYTES <= byte_len {
+        let op: u16 = wire.get_u16_le(payload, off)
+        let plen: u64 = wire.get_u32_le(payload, off + 4u64).to_u64()
+        let padded: u64 = (plen + 7u64) & (~7u64)
+        if padded > byte_len - (off + rhi.MRHI_RECORD_HEADER_BYTES) {
+            break
+        }
+        if op == rhi.CMD_DRAW
+            || op == rhi.CMD_DRAW_INDEXED
+            || op == rhi.CMD_DRAW_INDIRECT
+            || op == rhi.CMD_DRAW_INDEXED_INDIRECT
+        {
+            draws = std.u32.saturating_add(draws, 1u32)
+        }
+        off = off + rhi.MRHI_RECORD_HEADER_BYTES + padded
+        seen += 1u32
+    }
+    draws
+}
+
 priv fn mrhi_push_submit(mut b: HostBridge, flags: u16, payload: [u8]) -> bool needs { sys.SysC } {
     let ok: bool = if b.mrhi_arena_addr != 0u64 {
         let empty: [u8; 0] = []
@@ -202,7 +235,18 @@ priv fn mrhi_push_submit(mut b: HostBridge, flags: u16, payload: [u8]) -> bool n
     } else {
         mrhi_push_client_cmd_fl(b, wire.CMD_MRHI_SUBMIT, flags, payload)
     }
-    if !ok && mrhi_has_client_ring(b) {
+    if ok {
+        if b.agent_ready {
+            let dc: u32 = mrhi_count_stream_draws(payload)
+            if dc > 0u32 {
+                if (flags & rhi.MRHI_SUBMIT_FLAG_SHADOW) != 0u16 {
+                    b.mrhi_frame_shadow_draw_calls = std.u32.saturating_add(b.mrhi_frame_shadow_draw_calls, dc)
+                } else {
+                    b.mrhi_frame_draw_calls = std.u32.saturating_add(b.mrhi_frame_draw_calls, dc)
+                }
+            }
+        }
+    } else if mrhi_has_client_ring(b) {
         mrhi_record_drop(mut b, "CMD_MRHI_SUBMIT", payload.len())
     }
     ok

@@ -12904,7 +12904,16 @@ priv fn rt_dispatch_frame_begin_core(
     write_terrain_draw_pass_mask(mut core, frame_addr, 0u32)
     rt_gl_aux_reset_terrain_frame()
     core.frame_begin_ns = t_start
-    core.agent.draw_calls = 0u32
+    // Keep core.agent.draw_calls latched to the last completed frame until HOOK_FRAME_END (#2348).
+    core.frame_draw_calls = 0u32
+    if bh != 0u64 {
+        let b_dc_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_dc_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_dc_bx)
+        b_dc_sl[0u64].agent_ready = core.agent.ready
+        b_dc_sl[0u64].mrhi_frame_draw_calls = 0u32
+        b_dc_sl[0u64].mrhi_frame_shadow_draw_calls = 0u32
+        rt_box_put<HostBridge>(bh, move b_dc_bx)
+    }
     maybe_init_gl(mut core, false)
     rt_set_bridge_terrain_host_pass_active(bh, false)
     let dt_frame: f32 = wire.get_f32_le(core.frame.bytes, wire.HF_DT_SEC)
@@ -13712,9 +13721,7 @@ priv fn rt_dispatch_hud_post(
         } else {
             false
         }
-        if rt_flush_mrhi_ui(bh, uh, ph.fbw, ph.fbh) {
-            agent.record_draw_calls(mut core.agent, 1u32)
-        }
+        let _ui_drew: bool = rt_flush_mrhi_ui(bh, uh, ph.fbw, ph.fbh)
         if need_font_warn && rt_gl_aux_take_mc_font_warn() {
             agent.record_log(
                 mut core.agent,
@@ -13747,6 +13754,15 @@ priv fn rt_dispatch_world_load_core(
     let dyn_dispatched: bool = false
     let _jw: u32 = job_pool_on_world_change()
     agent.reset_frame_spikes(mut core.agent)
+    core.frame_draw_calls = 0u32
+    core.agent.draw_calls = 0u32
+    if bh != 0u64 {
+        let b_wl_dc_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_wl_dc_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_wl_dc_bx)
+        b_wl_dc_sl[0u64].mrhi_frame_draw_calls = 0u32
+        b_wl_dc_sl[0u64].mrhi_frame_shadow_draw_calls = 0u32
+        rt_box_put<HostBridge>(bh, move b_wl_dc_bx)
+    }
     let aux_h: u64 = RtC.mrt_slot_get(SLOT_RUNTIME_FLAGS)
     if aux_h != 0u64 {
         let aux_st: RtRuntimeAuxState = std.hot.box_take<RtRuntimeAuxState>(aux_h)
@@ -14220,7 +14236,7 @@ priv fn rt_dispatch_boxed(
                 let l_fbw: i32 = wire.get_i32_le(core_sl[0u64].frame.bytes, wire.HF_FB_WIDTH)
                 let l_fbh: i32 = wire.get_i32_le(core_sl[0u64].frame.bytes, wire.HF_FB_HEIGHT)
                 if rt_flush_mrhi_look(l_routes, core_sl[0u64].shader_host, l_fbw, l_fbh) {
-                    agent.record_draw_calls(mut core_sl[0u64].agent, 1u32)
+                    core_sl[0u64].frame_draw_calls = std.u32.saturating_add(core_sl[0u64].frame_draw_calls, 1u32)
                 }
             }
         }
@@ -14757,6 +14773,23 @@ priv fn rt_dispatch_boxed(
             let fe_idx: u64 = wire.get_u64_le(core_sl[0u64].frame.bytes, wire.HF_FRAME_INDEX)
             let fe_dt: f32 = wire.get_f32_le(core_sl[0u64].frame.bytes, wire.HF_DT_SEC)
             agent.record_bench_frame_sample(mut core_sl[0u64].agent, fe_idx, fe_dt)
+            let total_dc: u32 = core_sl[0u64].frame_draw_calls
+            if bh != 0u64 {
+                let b_fe_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let b_fe_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_fe_bx)
+                total_dc = std.u32.saturating_add(total_dc, b_fe_sl[0u64].mrhi_frame_draw_calls)
+                let shadow_active: bool = core_sl[0u64].shader_host.v2_host_ready
+                    && core_sl[0u64].bsv2_was_active
+                    && core_sl[0u64].shader_host.active_zip_pack.is_none()
+                if shadow_active {
+                    total_dc = std.u32.saturating_add(total_dc, b_fe_sl[0u64].mrhi_frame_shadow_draw_calls)
+                }
+                b_fe_sl[0u64].mrhi_frame_draw_calls = 0u32
+                b_fe_sl[0u64].mrhi_frame_shadow_draw_calls = 0u32
+                rt_box_put<HostBridge>(bh, move b_fe_bx)
+            }
+            core_sl[0u64].frame_draw_calls = 0u32
+            core_sl[0u64].agent.draw_calls = total_dc
         }
         record_frame_end_timing(mut core_sl[0u64], t_start, std.sys.Clock.now())
         rt_box_put<RuntimeCore>(ch, move core_bx)

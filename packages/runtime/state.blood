@@ -1229,6 +1229,10 @@ pub struct HostBridge {
     pub mrhi_arena_slab_submits: [u64; 3]
     /// Count of `MRHI` submits dropped because the arena slab was full or the host fell 3 frames behind.
     pub mrhi_dropped_submits: u64
+    /// In-progress frame's accepted non-shadow `MRHI` draw-command count (latched into `AgentServer.draw_calls` at `HOOK_FRAME_END`).
+    pub mrhi_frame_draw_calls: u32
+    /// In-progress frame's accepted `MRHI_SUBMIT_FLAG_SHADOW` draw-command count (included only when native Bloodstream v2 is active).
+    pub mrhi_frame_shadow_draw_calls: u32
     /// Reusable scratch vectors for instanced `Vertex32` batching and world-stream encoding (zero alloc on warm frames).
     pub mrhi_world_scratch: MrhiWorldScratch
     /// `true` while consecutive `MRHI` world-stream frames are dropping tail items on overflow.
@@ -2132,6 +2136,8 @@ pub struct RuntimeCore {
     pub control_active_until_ns: u64
     /// `true` once `poll_control_inner` has executed at least one poll since `rt_init`.
     pub has_polled_control: bool
+    /// In-progress frame's draw-call count emitted outside `HostBridge` (for example `rt_flush_mrhi_look`), latched at `HOOK_FRAME_END`.
+    pub frame_draw_calls: u32
     /// Tier-3 shader-host state driving GL passes, `shaderpacks/` discovery, `marrow.bcfg`, and `QUERY_SHADER_STATE`.
     pub shader_host: gpu.ShaderHostState
     /// `true` when the Tier-3 shader host is enabled (`bloodstream.enabled`, default `true`).
@@ -2394,6 +2400,8 @@ pub fn HostBridge.new() -> HostBridge {
         mrhi_arena_frame: 0u64,
         mrhi_arena_slab_submits: [0u64; 3],
         mrhi_dropped_submits: 0u64,
+        mrhi_frame_draw_calls: 0u32,
+        mrhi_frame_shadow_draw_calls: 0u32,
         mrhi_world_scratch: MrhiWorldScratch.new(),
         mrhi_overflow_active: false,
         mrhi_overflow_frames: 0u64,
@@ -3847,6 +3855,7 @@ pub fn RuntimeCore.new() -> RuntimeCore {
         last_control_poll_ns: 0u64,
         control_active_until_ns: 0u64,
         has_polled_control: false,
+        frame_draw_calls: 0u32,
         shader_host: gpu.ShaderHostState.new(),
         shader_host_enabled: true,
         shader_host_explicit_on: false,

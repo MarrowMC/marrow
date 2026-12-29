@@ -612,7 +612,7 @@ pub struct AgentServer {
     pub pending_configs: Vec<ConfigUpdate>
     /// `true` once `wire.HOST_FLAG_SPLASH_DONE` is set in `HostFrame.host_flags`.
     pub splash_done: bool
-    /// Most recent frame draw-call count reported on `GET /bench` (`0` when unset).
+    /// Most recent completed frame's submitted `MRHI` draw-call count reported on `GET /bench` (`0` when unset).
     pub draw_calls: u32
     /// Count of dropped command-ring entries reported by `dispatch_http_pure` and `POST /wait`.
     pub dropped_commands: u64
