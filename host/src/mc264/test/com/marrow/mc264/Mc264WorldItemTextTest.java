@@ -159,6 +159,81 @@ public final class Mc264WorldItemTextTest {
         ib.putInt(4, 4);
         check(WorldRenderCodec.decodeWorldItems(ib, w, mh, oh, cam) == -1, "reject bad item count framing");
 
+        // #3022: WorldItemBuffer overload matches List<WorldItem> field-for-field, supports
+        // non-zero position, big-endian views, hand caps, in-place compaction, and reuse.
+        {
+            WorldRenderCodec.WorldItemBuffer wb = new WorldRenderCodec.WorldItemBuffer(WorldRenderCodec.MAX_WORLD_ITEMS_PER_FRAME);
+            WorldRenderCodec.WorldItemBuffer mhb = new WorldRenderCodec.WorldItemBuffer(WorldRenderCodec.MAX_HAND_ITEMS_PER_FRAME);
+            WorldRenderCodec.WorldItemBuffer ohb = new WorldRenderCodec.WorldItemBuffer(WorldRenderCodec.MAX_HAND_ITEMS_PER_FRAME);
+            WorldRenderCodec.WorldItemBuffer camb = new WorldRenderCodec.WorldItemBuffer(WorldRenderCodec.MAX_HAND_ITEMS_PER_FRAME);
+            check(WorldRenderCodec.decodeWorldItems(ib, wb, mhb, ohb, camb) == -1, "buf rejects bad framing");
+
+            // Parity on capBuf (shared 64-item hand cap + world item).
+            check(WorldRenderCodec.decodeWorldItems(capBuf, wb, mhb, ohb, camb) == WorldRenderCodec.MAX_HAND_ITEMS_PER_FRAME + 1,
+                "buf capBuf count matches list");
+            check(wb.size() == w.size() && mhb.size() == mh.size() && ohb.size() == oh.size() && camb.size() == cam.size(),
+                "buf capBuf partition sizes match list");
+            for (int i = 0; i < w.size(); i++) check(wb.toRecord(i).equals(w.get(i)), "buf world parity " + i);
+            for (int i = 0; i < mh.size(); i++) check(mhb.toRecord(i).equals(mh.get(i)), "buf mainHand parity " + i);
+            for (int i = 0; i < oh.size(); i++) check(ohb.toRecord(i).equals(oh.get(i)), "buf offHand parity " + i);
+            for (int i = 0; i < cam.size(); i++) check(camb.toRecord(i).equals(cam.get(i)), "buf camera parity " + i);
+
+            // Clear & reuse with a richer direct packet at non-zero position and big-endian wrapper.
+            int pLead = 3;
+            int nRec = 20; // crosses initial capacity 16
+            ByteBuffer mb = ByteBuffer.allocateDirect(pLead + 16 + nRec * 72).order(ByteOrder.LITTLE_ENDIAN);
+            mb.putInt(pLead, WorldRenderCodec.MRHI_RES_WORLD_ITEMS);
+            mb.putInt(pLead + 4, nRec);
+            for (int i = 0; i < nRec; i++) {
+                int o = pLead + 16 + i * 72;
+                mb.putLong(o, 0x1000L + i);
+                mb.putInt(o + 8, i * 3);
+                mb.put(o + 12, (byte) (i % (WorldRenderCodec.ITEM_DISPLAY_MAX + 1)));
+                mb.put(o + 13, (byte) WorldRenderCodec.SPACE_WORLD);
+                mb.put(o + 14, (byte) (i == 0 ? 99 : (i & 15))); // clamped to 15
+                mb.put(o + 15, (byte) (15 - (i & 15)));
+                mb.putDouble(o + 16, i + 0.25);
+                mb.putDouble(o + 24, 64.5 - i);
+                mb.putDouble(o + 32, -i * 1.5);
+                mb.putFloat(o + 40, 0.1f * i);
+                mb.putFloat(o + 44, -0.2f);
+                mb.putFloat(o + 48, 0.3f);
+                mb.putFloat(o + 52, 1.0f);
+                mb.putFloat(o + 56, 0.5f + i * 0.1f);
+                mb.putFloat(o + 60, -1.25f);
+                mb.putFloat(o + 64, 2.0f);
+                int fl = (i % 2 == 0) ? WorldRenderCodec.ITEM_FLAG_ENTITY_PHASE : WorldRenderCodec.ITEM_FLAG_OVERLAY_HURT;
+                mb.putShort(o + 68, (short) fl);
+            }
+            mb.position(pLead);
+            ByteBuffer mbBe = mb.duplicate().order(ByteOrder.BIG_ENDIAN);
+            w.clear(); mh.clear(); oh.clear(); cam.clear();
+            wb.clear(); mhb.clear(); ohb.clear(); camb.clear();
+            check(WorldRenderCodec.decodeWorldItems(mb, w, mh, oh, cam) == nRec, "list 20");
+            check(WorldRenderCodec.decodeWorldItems(mbBe, wb, mhb, ohb, camb) == nRec, "buf BE 20");
+            check(mb.position() == pLead && mbBe.position() == pLead, "positions preserved");
+            for (int i = 0; i < nRec; i++) {
+                check(wb.toRecord(i).equals(w.get(i)), "buf rich parity " + i);
+            }
+            check(wb.blockLight(0) == 15, "buf clamps blockLight to 15");
+
+            // In-place compaction matching submitEntityPhaseItems (keep odd indices).
+            int kept = 0;
+            for (int i = 0; i < wb.size(); i++) {
+                if ((wb.flags(i) & WorldRenderCodec.ITEM_FLAG_ENTITY_PHASE) == 0) {
+                    wb.copySlot(i, kept++);
+                }
+            }
+            wb.truncate(kept);
+            check(wb.size() == 10, "compacted size 10");
+            for (int i = 0; i < 10; i++) {
+                check(wb.toRecord(i).equals(w.get(i * 2 + 1)), "compacted slot " + i);
+            }
+            boolean threw = false;
+            try { wb.itemHash(10); } catch (IndexOutOfBoundsException expected) { threw = true; }
+            check(threw, "truncated slot rejects out-of-bounds read");
+        }
+
         // World text decode + UTF-8 + transparent skip.
         byte[] pool = "12.5K".getBytes(StandardCharsets.UTF_8);
         ByteBuffer tb = ByteBuffer.allocate(16 + 2 * 64 + pool.length).order(ByteOrder.LITTLE_ENDIAN);

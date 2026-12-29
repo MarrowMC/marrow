@@ -4,7 +4,7 @@ import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.WorldRenderCodec;
 import com.marrow.hostcore.WorldRenderCodec.PlayerArm;
 import com.marrow.hostcore.WorldRenderCodec.UiEntity;
-import com.marrow.hostcore.WorldRenderCodec.WorldItem;
+import com.marrow.hostcore.WorldRenderCodec.WorldItemBuffer;
 import com.marrow.hostcore.WorldRenderCodec.WorldText;
 import com.marrow.hostcore.Xxh64;
 import com.mojang.blaze3d.ProjectionType;
@@ -106,10 +106,10 @@ public final class Mc264WorldItemText implements AutoCloseable {
     private final StackResolver stackResolver;
     private final LongFunction<Entity> liveEntityResolver;
 
-    private final ArrayList<WorldItem> worldItems = new ArrayList<>();
-    private final ArrayList<WorldItem> mainHandItems = new ArrayList<>();
-    private final ArrayList<WorldItem> offHandItems = new ArrayList<>();
-    private final ArrayList<WorldItem> cameraItems = new ArrayList<>();
+    private final WorldItemBuffer worldItems = new WorldItemBuffer(WorldRenderCodec.MAX_WORLD_ITEMS_PER_FRAME);
+    private final WorldItemBuffer mainHandItems = new WorldItemBuffer(WorldRenderCodec.MAX_HAND_ITEMS_PER_FRAME);
+    private final WorldItemBuffer offHandItems = new WorldItemBuffer(WorldRenderCodec.MAX_HAND_ITEMS_PER_FRAME);
+    private final WorldItemBuffer cameraItems = new WorldItemBuffer(WorldRenderCodec.MAX_HAND_ITEMS_PER_FRAME);
     private final ArrayList<PlayerArm> playerArms = new ArrayList<>();
     private final ArrayList<WorldText> worldTexts = new ArrayList<>();
     private final ArrayList<UiEntity> uiEntities = new ArrayList<>();
@@ -582,7 +582,8 @@ public final class Mc264WorldItemText implements AutoCloseable {
         if (bb == null || bb.remaining() < WorldRenderCodec.HEADER_BYTES) {
             return false;
         }
-        int sub = bb.duplicate().order(ByteOrder.LITTLE_ENDIAN).getInt(bb.position());
+        int rawSub = bb.getInt(bb.position());
+        int sub = bb.order() == ByteOrder.LITTLE_ENDIAN ? rawSub : Integer.reverseBytes(rawSub);
         if (sub == WorldRenderCodec.MRHI_RES_WORLD_ITEMS) {
             return WorldRenderCodec.decodeWorldItems(bb, worldItems, mainHandItems, offHandItems, cameraItems) >= 0;
         }
@@ -836,17 +837,16 @@ public final class Mc264WorldItemText implements AutoCloseable {
         int kept = 0;
         try {
             for (int i = 0, n = worldItems.size(); i < n; i++) {
-                WorldItem wi = worldItems.get(i);
-                if ((wi.flags() & WorldRenderCodec.ITEM_FLAG_ENTITY_PHASE) == 0) {
-                    worldItems.set(kept++, wi);
+                if ((worldItems.flags(i) & WorldRenderCodec.ITEM_FLAG_ENTITY_PHASE) == 0) {
+                    worldItems.copySlot(i, kept++);
                 } else {
-                    submitWorldItem(wi, mc, imr, mc.level, camera, collector);
+                    submitWorldItem(worldItems, i, mc, imr, mc.level, camera, collector);
                 }
             }
         } catch (RuntimeException ex) {
             warnWorldFail(runtime, ex);
         }
-        worldItems.subList(kept, worldItems.size()).clear();
+        worldItems.truncate(kept);
     }
 
     /** Which lighting an item was submitted for, or {@code NONE} when it has nothing to draw. */
@@ -854,44 +854,50 @@ public final class Mc264WorldItemText implements AutoCloseable {
 
     /** Submits one world-space item to {@code levelTarget}, or to {@link #flatNodes} / {@link #gui3dNodes} when flat lit. */
     private Lit submitWorldItem(
-        WorldItem wi, Minecraft mc, ItemModelResolver imr, ClientLevel level,
+        WorldItemBuffer items, int idx, Minecraft mc, ItemModelResolver imr, ClientLevel level,
         CameraRenderState camera, SubmitNodeCollector levelTarget
     ) {
-        return submitItem(wi, mc, imr, level, camera, levelTarget, false, null);
+        return submitItem(items, idx, mc, imr, level, camera, levelTarget, false, null);
     }
 
     /** Submits one world-space or camera-space item to {@code levelTarget}, or to flat-lit node storages. */
     private Lit submitItem(
-        WorldItem wi, Minecraft mc, ItemModelResolver imr, ClientLevel level,
+        WorldItemBuffer items, int idx, Minecraft mc, ItemModelResolver imr, ClientLevel level,
         CameraRenderState camera, SubmitNodeCollector levelTarget,
         boolean cameraSpace, Matrix4f invViewRot
     ) {
         Vec3 camPos = camera.pos;
-        boolean isBlock = (wi.flags() & WorldRenderCodec.ITEM_FLAG_BLOCK_STATE) != 0;
+        int flags = items.flags(idx);
+        long itemHash = items.itemHash(idx);
+        int metaId = items.metaId(idx);
+        boolean isBlock = (flags & WorldRenderCodec.ITEM_FLAG_BLOCK_STATE) != 0;
         ItemStackRenderState state = null;
         BlockModelRenderState blockState = null;
         if (isBlock) {
             BlockModelResolver bmr = resolveBlockModelResolver(mc);
-            BlockState bs = bmr != null ? resolveBlockState(wi.itemHash(), wi.metaId()) : null;
+            BlockState bs = bmr != null ? resolveBlockState(itemHash, metaId) : null;
             if (bs == null) return Lit.NONE;
             blockState = nextBlockState();
             bmr.update(blockState, bs, DisplayRenderer.BLOCK_DISPLAY_CONTEXT);
             if (blockState.isEmpty()) return Lit.NONE;
         } else {
-            ItemStack stack = lookupStack(wi.itemHash(), wi.metaId());
+            ItemStack stack = lookupStack(itemHash, metaId);
             if (stack.isEmpty()) return Lit.NONE;
             state = nextItemState();
-            int seed = (int) (wi.itemHash() ^ (wi.itemHash() >>> 32)) ^ wi.metaId();
+            int seed = (int) (itemHash ^ (itemHash >>> 32)) ^ metaId;
             imr.updateForTopItem(
-                state, stack, mapDisplayContext(wi.displayCtx()), level,
+                state, stack, mapDisplayContext(items.displayCtx(idx)), level,
                 cameraSpace ? mc.player : null, seed);
             if (state.isEmpty()) return Lit.NONE;
         }
 
-        double dx = cameraSpace ? wi.x() : wi.x() - camPos.x;
-        double dy = cameraSpace ? wi.y() : wi.y() - camPos.y;
-        double dz = cameraSpace ? wi.z() : wi.z() - camPos.z;
-        if ((wi.flags() & WorldRenderCodec.ITEM_FLAG_DEPTH_BIAS) != 0) {
+        double wx = items.x(idx);
+        double wy = items.y(idx);
+        double wz = items.z(idx);
+        double dx = cameraSpace ? wx : wx - camPos.x;
+        double dy = cameraSpace ? wy : wy - camPos.y;
+        double dz = cameraSpace ? wz : wz - camPos.z;
+        if ((flags & WorldRenderCodec.ITEM_FLAG_DEPTH_BIAS) != 0) {
             double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
             if (dist > 0.05) {
                 double pull = 1.0 - Math.min(0.05, DEPTH_BIAS_BLOCKS / dist);
@@ -900,18 +906,18 @@ public final class Mc264WorldItemText implements AutoCloseable {
                 dz *= pull;
             }
         }
-        double lx = cameraSpace ? camPos.x : wi.x();
-        double ly = cameraSpace ? camPos.y : wi.y();
-        double lz = cameraSpace ? camPos.z : wi.z();
+        double lx = cameraSpace ? camPos.x : wx;
+        double ly = cameraSpace ? camPos.y : wy;
+        double lz = cameraSpace ? camPos.z : wz;
         int light = resolvePackedLight(
             level, posScratch, lx, ly, lz,
-            wi.blockLight(), wi.skyLight(),
-            (wi.flags() & WorldRenderCodec.ITEM_FLAG_FULLBRIGHT) != 0,
-            (wi.flags() & WorldRenderCodec.ITEM_FLAG_AUTO_LIGHT) != 0,
-            (wi.flags() & WorldRenderCodec.ITEM_FLAG_MIN_LIGHT) != 0);
+            items.blockLight(idx), items.skyLight(idx),
+            (flags & WorldRenderCodec.ITEM_FLAG_FULLBRIGHT) != 0,
+            (flags & WorldRenderCodec.ITEM_FLAG_AUTO_LIGHT) != 0,
+            (flags & WorldRenderCodec.ITEM_FLAG_MIN_LIGHT) != 0);
 
         Lit lit = Lit.LEVEL;
-        if ((wi.flags() & WorldRenderCodec.ITEM_FLAG_FLAT_LIGHT) != 0) {
+        if ((flags & WorldRenderCodec.ITEM_FLAG_FLAT_LIGHT) != 0) {
             lit = isBlock || state.usesBlockLight() ? Lit.GUI_3D : Lit.FLAT;
         }
         SubmitNodeCollector target = switch (lit) {
@@ -920,7 +926,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
             default -> levelTarget;
         };
 
-        quatScratch.set(wi.qx(), wi.qy(), wi.qz(), wi.qw()).normalize();
+        quatScratch.set(items.qx(idx), items.qy(idx), items.qz(idx), items.qw(idx)).normalize();
         boolean viewSpaceLight = lit != Lit.LEVEL;
         poseStack.pushPose();
         try {
@@ -938,14 +944,14 @@ public final class Mc264WorldItemText implements AutoCloseable {
             }
             poseStack.translate(dx, dy, dz);
             poseStack.rotate(quatScratch);
-            poseStack.scale(wi.sx(), wi.sy(), wi.sz());
+            poseStack.scale(items.sx(idx), items.sy(idx), items.sz(idx));
             if (isBlock) {
-                if ((wi.flags() & WorldRenderCodec.ITEM_FLAG_BLOCK_CORNER_ORIGIN) == 0) {
+                if ((flags & WorldRenderCodec.ITEM_FLAG_BLOCK_CORNER_ORIGIN) == 0) {
                     poseStack.translate(-0.5f, -0.5f, -0.5f);
                 }
-                blockState.submit(poseStack, target, light, resolveOverlayCoords(wi.flags()), 0);
+                blockState.submit(poseStack, target, light, resolveOverlayCoords(flags), 0);
             } else {
-                state.submit(poseStack, target, light, resolveOverlayCoords(wi.flags()), 0);
+                state.submit(poseStack, target, light, resolveOverlayCoords(flags), 0);
             }
         } finally {
             poseStack.popPose();
@@ -1007,15 +1013,14 @@ public final class Mc264WorldItemText implements AutoCloseable {
             int gui3dCount = 0;
 
             for (int i = 0, n = worldItems.size(); i < n; i++) {
-                WorldItem wi = worldItems.get(i);
-                if ((wi.flags() & WorldRenderCodec.ITEM_FLAG_ENTITY_PHASE) != 0 && !warnedEntityPhaseLate && runtime != null) {
+                if ((worldItems.flags(i) & WorldRenderCodec.ITEM_FLAG_ENTITY_PHASE) != 0 && !warnedEntityPhaseLate && runtime != null) {
                     warnedEntityPhaseLate = true;
                     runtime.diagnostics().warn(
                         "WORLD_ITEM_ENTITY_PHASE_LATE",
                         "WORLD_ITEM_FLAG_ENTITY_PHASE items came after the world was drawn, so water and stained glass hide them: "
                             + "queue them from on_frame_begin");
                 }
-                switch (submitWorldItem(wi, mc, imr, level, camera, levelNodes)) {
+                switch (submitWorldItem(worldItems, i, mc, imr, level, camera, levelNodes)) {
                     case LEVEL -> levelCount++;
                     case FLAT -> flatCount++;
                     case GUI_3D -> gui3dCount++;
@@ -1394,7 +1399,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
             int gui3dCount = 0;
             if (imr != null) {
                 for (int i = 0, n = cameraItems.size(); i < n; i++) {
-                    switch (submitItem(cameraItems.get(i), mc, imr, level, camera, levelNodes, true, invViewRot)) {
+                    switch (submitItem(cameraItems, i, mc, imr, level, camera, levelNodes, true, invViewRot)) {
                         case LEVEL -> levelCount++;
                         case FLAT -> flatCount++;
                         case GUI_3D -> gui3dCount++;
@@ -1464,7 +1469,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
         Minecraft mc, HostCoreRuntime runtime,
         InteractionHand hand, PoseStack handPose, SubmitNodeCollector collector, int handLight
     ) {
-        ArrayList<WorldItem> list = hand == InteractionHand.OFF_HAND ? offHandItems : mainHandItems;
+        WorldItemBuffer list = hand == InteractionHand.OFF_HAND ? offHandItems : mainHandItems;
         if (list.isEmpty() || mc == null || mc.level == null || handPose == null || collector == null) {
             return;
         }
@@ -1475,54 +1480,56 @@ public final class Mc264WorldItemText implements AutoCloseable {
         }
         try {
             for (int i = 0, n = list.size(); i < n; i++) {
-                WorldItem wi = list.get(i);
-                boolean isBlock = (wi.flags() & WorldRenderCodec.ITEM_FLAG_BLOCK_STATE) != 0;
+                int flags = list.flags(i);
+                long itemHash = list.itemHash(i);
+                int metaId = list.metaId(i);
+                boolean isBlock = (flags & WorldRenderCodec.ITEM_FLAG_BLOCK_STATE) != 0;
                 ItemStackRenderState state = null;
                 BlockModelRenderState blockState = null;
                 if (isBlock) {
                     BlockModelResolver bmr = resolveBlockModelResolver(mc);
-                    BlockState bs = bmr != null ? resolveBlockState(wi.itemHash(), wi.metaId()) : null;
+                    BlockState bs = bmr != null ? resolveBlockState(itemHash, metaId) : null;
                     if (bs == null) continue;
                     blockState = new BlockModelRenderState();
                     bmr.update(blockState, bs, DisplayRenderer.BLOCK_DISPLAY_CONTEXT);
                     if (blockState.isEmpty()) continue;
                 } else {
-                    ItemStack stack = lookupStack(wi.itemHash(), wi.metaId());
+                    ItemStack stack = lookupStack(itemHash, metaId);
                     if (stack.isEmpty()) continue;
                     state = new ItemStackRenderState();
-                    int seed = (int) (wi.itemHash() ^ (wi.itemHash() >>> 32)) ^ wi.metaId();
-                    imr.updateForTopItem(state, stack, mapDisplayContext(wi.displayCtx()), mc.level, mc.player, seed);
+                    int seed = (int) (itemHash ^ (itemHash >>> 32)) ^ metaId;
+                    imr.updateForTopItem(state, stack, mapDisplayContext(list.displayCtx(i)), mc.level, mc.player, seed);
                     if (state.isEmpty()) continue;
                 }
 
                 int light;
-                if ((wi.flags() & WorldRenderCodec.ITEM_FLAG_FULLBRIGHT) != 0) {
+                if ((flags & WorldRenderCodec.ITEM_FLAG_FULLBRIGHT) != 0) {
                     light = LightCoordsUtil.FULL_BRIGHT;
-                } else if ((wi.flags() & WorldRenderCodec.ITEM_FLAG_AUTO_LIGHT) != 0) {
-                    if ((wi.flags() & WorldRenderCodec.ITEM_FLAG_MIN_LIGHT) != 0) {
+                } else if ((flags & WorldRenderCodec.ITEM_FLAG_AUTO_LIGHT) != 0) {
+                    if ((flags & WorldRenderCodec.ITEM_FLAG_MIN_LIGHT) != 0) {
                         light = LightCoordsUtil.pack(
-                            Math.max(LightCoordsUtil.block(handLight), wi.blockLight()),
-                            Math.max(LightCoordsUtil.sky(handLight), wi.skyLight()));
+                            Math.max(LightCoordsUtil.block(handLight), list.blockLight(i)),
+                            Math.max(LightCoordsUtil.sky(handLight), list.skyLight(i)));
                     } else {
                         light = handLight;
                     }
                 } else {
-                    light = LightCoordsUtil.pack(wi.blockLight(), wi.skyLight());
+                    light = LightCoordsUtil.pack(list.blockLight(i), list.skyLight(i));
                 }
 
-                quatScratch.set(wi.qx(), wi.qy(), wi.qz(), wi.qw()).normalize();
+                quatScratch.set(list.qx(i), list.qy(i), list.qz(i), list.qw(i)).normalize();
                 handPose.pushPose();
                 try {
-                    handPose.translate(wi.x(), wi.y(), wi.z());
+                    handPose.translate(list.x(i), list.y(i), list.z(i));
                     handPose.rotate(quatScratch);
-                    handPose.scale(wi.sx(), wi.sy(), wi.sz());
+                    handPose.scale(list.sx(i), list.sy(i), list.sz(i));
                     if (isBlock) {
-                        if ((wi.flags() & WorldRenderCodec.ITEM_FLAG_BLOCK_CORNER_ORIGIN) == 0) {
+                        if ((flags & WorldRenderCodec.ITEM_FLAG_BLOCK_CORNER_ORIGIN) == 0) {
                             handPose.translate(-0.5f, -0.5f, -0.5f);
                         }
-                        blockState.submit(handPose, collector, light, resolveOverlayCoords(wi.flags()), 0);
+                        blockState.submit(handPose, collector, light, resolveOverlayCoords(flags), 0);
                     } else {
-                        state.submit(handPose, collector, light, resolveOverlayCoords(wi.flags()), 0);
+                        state.submit(handPose, collector, light, resolveOverlayCoords(flags), 0);
                     }
                 } finally {
                     handPose.popPose();

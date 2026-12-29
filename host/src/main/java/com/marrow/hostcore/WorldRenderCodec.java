@@ -5,6 +5,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Pure-{@code java.base} little-endian codec for {@code CMD_MRHI_RESOURCE} sub-ops {@code 26..28}
@@ -256,6 +257,155 @@ public final class WorldRenderCodec {
         int flags
     ) {}
 
+    /**
+     * Reusable, bounded, single-thread (render-thread-owned) structure-of-arrays buffer for decoded
+     * {@code WorldItemInstance} records. Avoids allocating one {@link WorldItem} record per drawn
+     * item each frame; call {@link #toRecord(int)} when an immutable value must escape.
+     */
+    public static final class WorldItemBuffer {
+        private static final long[] EMPTY_LONGS = new long[0];
+        private static final int[] EMPTY_INTS = new int[0];
+        private static final double[] EMPTY_DOUBLES = new double[0];
+        private static final float[] EMPTY_FLOATS = new float[0];
+
+        private final int maxCapacity;
+        private int size;
+        private long[] itemHash = EMPTY_LONGS;
+        private int[] metaId = EMPTY_INTS;
+        private int[] packed = EMPTY_INTS;
+        private int[] flags = EMPTY_INTS;
+        private double[] x = EMPTY_DOUBLES;
+        private double[] y = EMPTY_DOUBLES;
+        private double[] z = EMPTY_DOUBLES;
+        private float[] qx = EMPTY_FLOATS;
+        private float[] qy = EMPTY_FLOATS;
+        private float[] qz = EMPTY_FLOATS;
+        private float[] qw = EMPTY_FLOATS;
+        private float[] sx = EMPTY_FLOATS;
+        private float[] sy = EMPTY_FLOATS;
+        private float[] sz = EMPTY_FLOATS;
+
+        /** Creates an empty buffer that grows lazily up to {@code maxCapacity} items. */
+        public WorldItemBuffer(int maxCapacity) {
+            if (maxCapacity < 0) {
+                throw new IllegalArgumentException("maxCapacity < 0: " + maxCapacity);
+            }
+            this.maxCapacity = maxCapacity;
+        }
+
+        /** Returns the number of stored items. */
+        public int size() { return size; }
+
+        /** Returns {@code true} when no items are stored. */
+        public boolean isEmpty() { return size == 0; }
+
+        /** Resets the logical size to zero while keeping backing arrays for reuse. */
+        public void clear() { size = 0; }
+
+        /** Shrinks the logical size to {@code newSize} ({@code 0 <= newSize <= size()}). */
+        public void truncate(int newSize) {
+            if (newSize < 0 || newSize > size) {
+                throw new IndexOutOfBoundsException("newSize=" + newSize + " size=" + size);
+            }
+            size = newSize;
+        }
+
+        /** Copies all fields of slot {@code src} into slot {@code dst} for in-place compaction. */
+        public void copySlot(int src, int dst) {
+            Objects.checkIndex(src, size);
+            Objects.checkIndex(dst, size);
+            if (src == dst) return;
+            itemHash[dst] = itemHash[src];
+            metaId[dst] = metaId[src];
+            packed[dst] = packed[src];
+            flags[dst] = flags[src];
+            x[dst] = x[src];
+            y[dst] = y[src];
+            z[dst] = z[src];
+            qx[dst] = qx[src];
+            qy[dst] = qy[src];
+            qz[dst] = qz[src];
+            qw[dst] = qw[src];
+            sx[dst] = sx[src];
+            sy[dst] = sy[src];
+            sz[dst] = sz[src];
+        }
+
+        boolean add(
+            long itemHash, int metaId, int displayCtx, int space, int blockLight, int skyLight,
+            double x, double y, double z,
+            float qx, float qy, float qz, float qw,
+            float sx, float sy, float sz,
+            int flags
+        ) {
+            int i = size;
+            if (i >= maxCapacity) return false;
+            if (i == this.itemHash.length) {
+                int next = Math.min(maxCapacity, i == 0 ? 16 : i << 1);
+                this.itemHash = Arrays.copyOf(this.itemHash, next);
+                this.metaId = Arrays.copyOf(this.metaId, next);
+                this.packed = Arrays.copyOf(this.packed, next);
+                this.flags = Arrays.copyOf(this.flags, next);
+                this.x = Arrays.copyOf(this.x, next);
+                this.y = Arrays.copyOf(this.y, next);
+                this.z = Arrays.copyOf(this.z, next);
+                this.qx = Arrays.copyOf(this.qx, next);
+                this.qy = Arrays.copyOf(this.qy, next);
+                this.qz = Arrays.copyOf(this.qz, next);
+                this.qw = Arrays.copyOf(this.qw, next);
+                this.sx = Arrays.copyOf(this.sx, next);
+                this.sy = Arrays.copyOf(this.sy, next);
+                this.sz = Arrays.copyOf(this.sz, next);
+            }
+            this.itemHash[i] = itemHash;
+            this.metaId[i] = metaId;
+            this.packed[i] = (displayCtx & 0xFF)
+                | ((space & 0xFF) << 8)
+                | ((blockLight & 0xF) << 16)
+                | ((skyLight & 0xF) << 20);
+            this.flags[i] = flags;
+            this.x[i] = x;
+            this.y[i] = y;
+            this.z[i] = z;
+            this.qx[i] = qx;
+            this.qy[i] = qy;
+            this.qz[i] = qz;
+            this.qw[i] = qw;
+            this.sx[i] = sx;
+            this.sy[i] = sy;
+            this.sz[i] = sz;
+            size = i + 1;
+            return true;
+        }
+
+        public long itemHash(int i) { return itemHash[Objects.checkIndex(i, size)]; }
+        public int metaId(int i) { return metaId[Objects.checkIndex(i, size)]; }
+        public int displayCtx(int i) { return packed[Objects.checkIndex(i, size)] & 0xFF; }
+        public int space(int i) { return (packed[Objects.checkIndex(i, size)] >>> 8) & 0xFF; }
+        public int blockLight(int i) { return (packed[Objects.checkIndex(i, size)] >>> 16) & 0xF; }
+        public int skyLight(int i) { return (packed[Objects.checkIndex(i, size)] >>> 20) & 0xF; }
+        public double x(int i) { return x[Objects.checkIndex(i, size)]; }
+        public double y(int i) { return y[Objects.checkIndex(i, size)]; }
+        public double z(int i) { return z[Objects.checkIndex(i, size)]; }
+        public float qx(int i) { return qx[Objects.checkIndex(i, size)]; }
+        public float qy(int i) { return qy[Objects.checkIndex(i, size)]; }
+        public float qz(int i) { return qz[Objects.checkIndex(i, size)]; }
+        public float qw(int i) { return qw[Objects.checkIndex(i, size)]; }
+        public float sx(int i) { return sx[Objects.checkIndex(i, size)]; }
+        public float sy(int i) { return sy[Objects.checkIndex(i, size)]; }
+        public float sz(int i) { return sz[Objects.checkIndex(i, size)]; }
+        public int flags(int i) { return flags[Objects.checkIndex(i, size)]; }
+
+        /** Materializes an immutable {@link WorldItem} copy of slot {@code i}. */
+        public WorldItem toRecord(int i) {
+            Objects.checkIndex(i, size);
+            int p = packed[i];
+            return new WorldItem(
+                itemHash[i], metaId[i], p & 0xFF, (p >>> 8) & 0xFF, (p >>> 16) & 0xF, (p >>> 20) & 0xF,
+                x[i], y[i], z[i], qx[i], qy[i], qz[i], qw[i], sx[i], sy[i], sz[i], flags[i]);
+        }
+    }
+
     /** Decoded {@code WorldTextCmd} with materialized UTF-8 string and optional 8-way outline ARGB ({@code 0} = none). */
     public record WorldText(
         double x, double y, double z,
@@ -332,24 +482,23 @@ public final class WorldRenderCodec {
         List<WorldItem> cameraOut
     ) {
         if (src == null) return -1;
-        ByteBuffer bb = src.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer bb = src.order() == ByteOrder.LITTLE_ENDIAN
+            ? src
+            : src.duplicate().order(ByteOrder.LITTLE_ENDIAN);
         int base = bb.position();
-        int rem = bb.remaining();
-        if (rem < HEADER_BYTES || bb.getInt(base) != MRHI_RES_WORLD_ITEMS) return -1;
-        int count = bb.getInt(base + 4);
-        if (count < 0 || count > MAX_WORLD_ITEMS_PER_FRAME) return -1;
-        if (rem != HEADER_BYTES + count * WORLD_ITEM_BYTES) return -1;
+        int count = validateWorldItemsHeader(bb, base, bb.remaining());
+        if (count < 0) return -1;
 
         int added = 0;
         for (int i = 0; i < count; i++) {
             int handNow = mainHandOut.size() + offHandOut.size() + cameraOut.size();
-            int totalNow = worldOut.size() + handNow;
-            if (totalNow >= MAX_WORLD_ITEMS_PER_FRAME) break;
+            if (worldOut.size() + handNow >= MAX_WORLD_ITEMS_PER_FRAME) break;
             int o = base + HEADER_BYTES + i * WORLD_ITEM_BYTES;
+            int space = bb.get(o + 13) & 0xFF;
+            if (space != SPACE_WORLD && handNow >= MAX_HAND_ITEMS_PER_FRAME) continue;
             long itemHash = bb.getLong(o);
             int metaId = bb.getInt(o + 8);
             int dctx = bb.get(o + 12) & 0xFF;
-            int space = bb.get(o + 13) & 0xFF;
             int bl = Math.min(15, bb.get(o + 14) & 0xFF);
             int sl = Math.min(15, bb.get(o + 15) & 0xFF);
             double x = bb.getDouble(o + 16);
@@ -363,34 +512,114 @@ public final class WorldRenderCodec {
             float sy = bb.getFloat(o + 60);
             float sz = bb.getFloat(o + 64);
             int flags = bb.getShort(o + 68) & 0xFFFF;
-            boolean isBlockById = (flags & ITEM_FLAG_BLOCK_STATE) != 0 && metaId != 0;
-            if ((itemHash == 0L && !isBlockById) || metaId == -1 || dctx > ITEM_DISPLAY_MAX
-                || space > SPACE_CAMERA
-                || (flags & ~ITEM_FLAG_VALID_MASK) != 0
-                || (flags & ITEM_FLAGS_EXCLUSIVE) == ITEM_FLAGS_EXCLUSIVE
-                || (space == SPACE_CAMERA && (flags & ITEM_FLAG_ENTITY_PHASE) != 0)
-                || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
-                || !quatValid(qx, qy, qz, qw)
-                || !scaleValid(sx) || !scaleValid(sy) || !scaleValid(sz)) {
+            if (!worldItemValid(itemHash, metaId, dctx, space, x, y, z, qx, qy, qz, qw, sx, sy, sz, flags)) {
                 continue;
             }
             WorldItem item = new WorldItem(
                 itemHash, metaId, dctx, space, bl, sl, x, y, z, qx, qy, qz, qw, sx, sy, sz, flags);
             if (space == SPACE_WORLD) {
                 worldOut.add(item);
-                added++;
-            } else if (handNow < MAX_HAND_ITEMS_PER_FRAME) {
-                if (space == SPACE_FIRST_PERSON_MAIN_HAND) {
-                    mainHandOut.add(item);
-                } else if (space == SPACE_FIRST_PERSON_OFF_HAND) {
-                    offHandOut.add(item);
-                } else {
-                    cameraOut.add(item);
-                }
+            } else if (space == SPACE_FIRST_PERSON_MAIN_HAND) {
+                mainHandOut.add(item);
+            } else if (space == SPACE_FIRST_PERSON_OFF_HAND) {
+                offHandOut.add(item);
+            } else {
+                cameraOut.add(item);
+            }
+            added++;
+        }
+        return added;
+    }
+
+    /**
+     * Zero-allocation overload of {@link #decodeWorldItems(ByteBuffer, List, List, List, List)}
+     * (once the destination {@link WorldItemBuffer}s have grown to their steady-state size).
+     * Returns the number of appended items, or {@code -1} on malformed framing.
+     */
+    public static int decodeWorldItems(
+        ByteBuffer src,
+        WorldItemBuffer worldOut,
+        WorldItemBuffer mainHandOut,
+        WorldItemBuffer offHandOut,
+        WorldItemBuffer cameraOut
+    ) {
+        if (src == null) return -1;
+        ByteBuffer bb = src.order() == ByteOrder.LITTLE_ENDIAN
+            ? src
+            : src.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        int base = bb.position();
+        int count = validateWorldItemsHeader(bb, base, bb.remaining());
+        if (count < 0) return -1;
+
+        int added = 0;
+        for (int i = 0; i < count; i++) {
+            int handNow = mainHandOut.size() + offHandOut.size() + cameraOut.size();
+            if (worldOut.size() + handNow >= MAX_WORLD_ITEMS_PER_FRAME) break;
+            int o = base + HEADER_BYTES + i * WORLD_ITEM_BYTES;
+            int space = bb.get(o + 13) & 0xFF;
+            if (space != SPACE_WORLD && handNow >= MAX_HAND_ITEMS_PER_FRAME) continue;
+            long itemHash = bb.getLong(o);
+            int metaId = bb.getInt(o + 8);
+            int dctx = bb.get(o + 12) & 0xFF;
+            int bl = Math.min(15, bb.get(o + 14) & 0xFF);
+            int sl = Math.min(15, bb.get(o + 15) & 0xFF);
+            double x = bb.getDouble(o + 16);
+            double y = bb.getDouble(o + 24);
+            double z = bb.getDouble(o + 32);
+            float qx = bb.getFloat(o + 40);
+            float qy = bb.getFloat(o + 44);
+            float qz = bb.getFloat(o + 48);
+            float qw = bb.getFloat(o + 52);
+            float sx = bb.getFloat(o + 56);
+            float sy = bb.getFloat(o + 60);
+            float sz = bb.getFloat(o + 64);
+            int flags = bb.getShort(o + 68) & 0xFFFF;
+            if (!worldItemValid(itemHash, metaId, dctx, space, x, y, z, qx, qy, qz, qw, sx, sy, sz, flags)) {
+                continue;
+            }
+            WorldItemBuffer dst;
+            if (space == SPACE_WORLD) {
+                dst = worldOut;
+            } else if (space == SPACE_FIRST_PERSON_MAIN_HAND) {
+                dst = mainHandOut;
+            } else if (space == SPACE_FIRST_PERSON_OFF_HAND) {
+                dst = offHandOut;
+            } else {
+                dst = cameraOut;
+            }
+            if (dst.add(itemHash, metaId, dctx, space, bl, sl, x, y, z, qx, qy, qz, qw, sx, sy, sz, flags)) {
                 added++;
             }
         }
         return added;
+    }
+
+    private static int validateWorldItemsHeader(ByteBuffer bb, int base, int rem) {
+        if (rem < HEADER_BYTES || bb.getInt(base) != MRHI_RES_WORLD_ITEMS) return -1;
+        int count = bb.getInt(base + 4);
+        if (count < 0 || count > MAX_WORLD_ITEMS_PER_FRAME) return -1;
+        if (rem != HEADER_BYTES + count * WORLD_ITEM_BYTES) return -1;
+        return count;
+    }
+
+    private static boolean worldItemValid(
+        long itemHash, int metaId, int dctx, int space,
+        double x, double y, double z,
+        float qx, float qy, float qz, float qw,
+        float sx, float sy, float sz,
+        int flags
+    ) {
+        boolean isBlockById = (flags & ITEM_FLAG_BLOCK_STATE) != 0 && metaId != 0;
+        return (itemHash != 0L || isBlockById)
+            && metaId != -1
+            && dctx <= ITEM_DISPLAY_MAX
+            && space <= SPACE_CAMERA
+            && (flags & ~ITEM_FLAG_VALID_MASK) == 0
+            && (flags & ITEM_FLAGS_EXCLUSIVE) != ITEM_FLAGS_EXCLUSIVE
+            && !(space == SPACE_CAMERA && (flags & ITEM_FLAG_ENTITY_PHASE) != 0)
+            && Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z)
+            && quatValid(qx, qy, qz, qw)
+            && scaleValid(sx) && scaleValid(sy) && scaleValid(sz);
     }
 
     /**
