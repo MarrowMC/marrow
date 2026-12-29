@@ -3491,6 +3491,124 @@ public final class HostCoreRuntimeTest {
             check(rt.init(0L), "i476: dedicated init");
             check(!rt.hasActiveExtHooks(), "i476: no ext hooks initially");
             check(!rt.beginEntityEventHit(), "i476: beginEntityEventHit false when unsubscribed");
+            // #3945: MCD1 component delta ring (262,336 B) stays unallocated across onWorldLoad until
+            // the first component delta or explicit componentDeltaRing() request.
+            checkEq(262_336L, DualSpscRing.totalBytesForCapacity(HostCoreRuntime.COMPONENT_DELTA_RING_CAPACITY),
+                "i3945: MCD1 total bytes 262336");
+            for (boolean dedi : new boolean[] { false, true }) {
+                Path w1 = Files.createDirectories(tmp.resolve("i3945-w1-" + dedi));
+                Path w2 = Files.createDirectories(tmp.resolve("i3945-w2-" + dedi));
+
+                // (a) No-delta lifecycle: init -> onWorldLoad(w1) -> onWorldLoad(w2) -> shutdown.
+                MockBackend idleBe = new MockBackend();
+                HostCoreRuntime idleRt = new HostCoreRuntime(
+                    idleBe, tmp.resolve("i3945-idle-" + dedi), HostAbi.MC_26_4_1, true, false, dedi);
+                try {
+                    check(idleRt.init(0L), "i3945: idle init");
+                    idleRt.onWorldLoad(w1);
+                    check(idleRt.componentDeltaRingIfAllocated() == null, "i3945: null after onWorldLoad(w1)");
+                    checkEq(0L, idleRt.componentDeltaRingAddress(), "i3945: addr 0 after onWorldLoad(w1)");
+                    check(!idleBe.configs.containsKey(HostCoreRuntime.CFG_COMPONENT_DELTA_RING),
+                        "i3945: no CFG_COMPONENT_DELTA_RING publish on idle world load");
+                    idleRt.onWorldLoad(w2);
+                    check(idleRt.componentDeltaRingIfAllocated() == null, "i3945: still null after onWorldLoad(w2)");
+                } finally {
+                    idleRt.shutdown();
+                }
+                check(!idleBe.configs.containsKey(HostCoreRuntime.CFG_COMPONENT_DELTA_RING),
+                    "i3945: idle shutdown does not emit clear setConfig");
+                check(idleRt.componentDeltaRing() == null, "i3945: componentDeltaRing null after shutdown");
+
+                // (b) First delta allocates 262,336 B, queues frame, and publishes before next hook dispatch.
+                MockBackend deltaBe = new MockBackend();
+                deltaBe.hooksMask = HostAbi.HOOK_SERVER_TICK;
+                HostCoreRuntime deltaRt = new HostCoreRuntime(
+                    deltaBe, tmp.resolve("i3945-delta-" + dedi), HostAbi.MC_26_4_1, true, false, dedi);
+                try {
+                    check(deltaRt.init(0L), "i3945: delta init");
+                    deltaRt.onWorldLoad(w1);
+                    check(deltaRt.componentDeltaRingIfAllocated() == null, "i3945: unallocated before first delta");
+                    byte[] patch = makeI489Patch("minecraft:custom_data", new byte[] { 1, 2, 3, 4 });
+                    int mid = deltaRt.componentBridge().internCanonical(patch);
+                    check(ComponentInternBridge.isJvmMetaId(mid), "i3945: first delta interned");
+                    OffHeapRegion reg = deltaRt.componentDeltaRingIfAllocated();
+                    check(reg != null && reg.byteSize() == 262_336L, "i3945: first delta allocates 262336 B");
+                    long addr = deltaRt.componentDeltaRingAddress();
+                    check(addr != 0L, "i3945: ring address non-zero");
+                    check(deltaRt.componentDeltaSpscRing().peekLength() > 0, "i3945: frame queued in ring");
+
+                    // Same-world onWorldLoad preserves ring and queued frame, and publishes pending descriptor.
+                    deltaRt.onWorldLoad(w1);
+                    check(deltaRt.componentDeltaRingIfAllocated() == reg, "i3945: same-world load keeps ring");
+                    check(deltaRt.componentDeltaSpscRing().peekLength() > 0, "i3945: same-world load keeps frame");
+                    String wantDesc = Long.toUnsignedString(addr) + ":262336";
+                    checkEq(wantDesc, deltaBe.configs.get(HostCoreRuntime.CFG_COMPONENT_DELTA_RING),
+                        "i3945: descriptor published");
+                    long pubCount = deltaBe.configOrder.stream()
+                        .filter(HostCoreRuntime.CFG_COMPONENT_DELTA_RING::equals).count();
+                    checkEq(1L, pubCount, "i3945: published once");
+
+                    // Drain and verify exact frame parity.
+                    ComponentInternBridge peer = new ComponentInternBridge();
+                    checkEq(1, drainMcd1IntoPeer(deltaRt, peer, new byte[1024]), "i3945: drained 1 frame");
+                    check(Arrays.equals(patch, peer.lookupBytes(mid)), "i3945: drained payload matches");
+
+                    // World switch keeps ring allocated, clears stale queued data, and bumps epoch.
+                    byte[] patch2 = makeI489Patch("minecraft:custom_data", new byte[] { 9, 8 });
+                    check(ComponentInternBridge.isJvmMetaId(deltaRt.componentBridge().internCanonical(patch2)),
+                        "i3945: second delta interned");
+                    long epBefore = deltaRt.componentBridgeEpoch();
+                    deltaRt.onWorldLoad(w2);
+                    check(deltaRt.componentDeltaRingIfAllocated() == reg, "i3945: world switch keeps ring");
+                    check(deltaRt.componentDeltaSpscRing().peekLength() < 0, "i3945: world switch clears ring");
+                    check(deltaRt.componentBridgeEpoch() > epBefore, "i3945: world switch bumps epoch");
+                    long pubCountAfter = deltaBe.configOrder.stream()
+                        .filter(HostCoreRuntime.CFG_COMPONENT_DELTA_RING::equals).count();
+                    checkEq(1L, pubCountAfter, "i3945: no redundant republish on world switch");
+                } finally {
+                    deltaRt.shutdown();
+                }
+                checkEq("", deltaBe.configs.get(HostCoreRuntime.CFG_COMPONENT_DELTA_RING),
+                    "i3945: shutdown clears published descriptor");
+                check(deltaRt.componentDeltaRingIfAllocated() == null, "i3945: shutdown clears ring");
+
+                // (c) Pending publish fires on next hook dispatch (onServerTick) without onWorldLoad.
+                MockBackend tickBe = new MockBackend();
+                tickBe.hooksMask = HostAbi.HOOK_SERVER_TICK;
+                HostCoreRuntime tickRt = new HostCoreRuntime(
+                    tickBe, tmp.resolve("i3945-tick-" + dedi), HostAbi.MC_26_4_1, true, false, dedi);
+                try {
+                    check(tickRt.init(0L), "i3945: tick init");
+                    tickRt.onWorldLoad(w1);
+                    byte[] patch = makeI489Patch("minecraft:damage", new byte[] { 8 });
+                    check(ComponentInternBridge.isJvmMetaId(tickRt.componentBridge().internCanonical(patch)),
+                        "i3945: tick delta interned");
+                    tickRt.onServerTick();
+                    String wantDesc = Long.toUnsignedString(tickRt.componentDeltaRingAddress()) + ":262336";
+                    checkEq(wantDesc, tickBe.configs.get(HostCoreRuntime.CFG_COMPONENT_DELTA_RING),
+                        "i3945: onServerTick publishes pending descriptor");
+                } finally {
+                    tickRt.shutdown();
+                }
+
+                // (d) Explicit componentDeltaRing() allocates and publishes immediately and is idempotent.
+                MockBackend expBe = new MockBackend();
+                HostCoreRuntime expRt = new HostCoreRuntime(
+                    expBe, tmp.resolve("i3945-exp-" + dedi), HostAbi.MC_26_4_1, true, false, dedi);
+                try {
+                    check(expRt.init(0L), "i3945: explicit init");
+                    expRt.onWorldLoad(w1);
+                    check(expRt.componentDeltaRingIfAllocated() == null, "i3945: null before explicit request");
+                    OffHeapRegion r1 = expRt.componentDeltaRing();
+                    OffHeapRegion r2 = expRt.componentDeltaRing();
+                    check(r1 != null && r1 == r2 && r1.byteSize() == 262_336L, "i3945: explicit idempotent 262336 B");
+                    checkEq(Long.toUnsignedString(expRt.componentDeltaRingAddress()) + ":262336",
+                        expBe.configs.get(HostCoreRuntime.CFG_COMPONENT_DELTA_RING),
+                        "i3945: explicit publishes immediately");
+                } finally {
+                    expRt.shutdown();
+                }
+            }
             // #3721: redstone mirror and action rings stay unallocated until first signal/watch/action.
             for (boolean dedi : new boolean[] { false, true }) {
                 HostCoreRuntime rrt = new HostCoreRuntime(

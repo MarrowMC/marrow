@@ -8376,8 +8376,9 @@ public final class HostCoreRuntime {
         resetPlayerDestroyScopesOnTick();
         clearAllHandledItemUseOn();
         if (initialized && backend.isBound() && !shutdownDone) {
-            ensureComponentDeltaRing();
-            publishComponentDeltaRingIfNeeded();
+            if (this.componentDeltaRing != null) {
+                publishComponentDeltaRingIfNeeded();
+            }
             if (this.portMirrorRing != null) {
                 publishPortMirrorRingIfNeeded();
             }
@@ -21291,6 +21292,11 @@ public final class HostCoreRuntime {
     /** Publishes {@value #CFG_COMPONENT_DELTA_RING} once per non-zero {@code (addr, len)} binding. */
     private void publishComponentDeltaRingIfNeeded() {
         if (shutdownDone || !initialized || !backend.isBound()) {
+            return;
+        }
+        if (isInHostCall() || isInNativeDispatch()) {
+            this.componentDeltaPublishPending = true;
+            deferPostDispatch(this::publishComponentDeltaRingIfNeeded);
             return;
         }
         synchronized (componentDeltaPublishLock) {
