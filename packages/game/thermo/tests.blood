@@ -1427,3 +1427,42 @@ test "issue_2866_heat_grid_zero_conductance_branch_does_not_freeze_active_link" 
     assert HeatGrid.total_energy_j(gv) == 910i64
     assert gv.temp_mk[0u64] >= 300_000i64 && gv.temp_mk[2u64] > 300_000i64
 }
+
+@budget(max_heap_allocs: 0)
+priv fn t2868_expose_tracked_no_alloc(mut f: RadiationField, eid: u64, count: u32) {
+    let i: u32 = 0u32
+    while i < count {
+        let _: i64 = RadiationField.expose_entity(mut f, eid, 0i32, -1i32, 0i32, 1u32)
+        i += 1u32
+    }
+}
+
+test "issue_2868_radiation_field_retains_sub_nsv_remainder_across_ticks" {
+    let f: RadiationField = RadiationField.new()
+    RadiationField.emit(mut f, 0i32, -1i32, 0i32, 36i64) // 0.5 nSv/tick
+    RadiationField.emit(mut f, 0i32, 0i32, 0i32, 1i64)   // 1/72 nSv/tick
+
+    // First tick registers entity 1 (0 whole nSv, 36/72 remainder); remaining 71,999 ticks allocate 0 times.
+    assert RadiationField.expose_entity(mut f, 1u64, 0i32, -1i32, 0i32, 1u32) == 0i64
+    t2868_expose_tracked_no_alloc(mut f, 1u64, 71_999u32)
+    assert RadiationField.entity_dose(f, 1u64) == 36_000i64
+    assert RadiationField.expose_entity(mut f, 2u64, 0i32, -1i32, 0i32, 72_000u32) == 36_000i64
+
+    // Remainder accumulates across distinct chunks: 36/72 + 36 * (1/72) == 1 nSv.
+    assert RadiationField.expose_entity(mut f, 3u64, 0i32, -1i32, 0i32, 1u32) == 0i64
+    assert RadiationField.expose_entity(mut f, 3u64, 0i32, 0i32, 0i32, 35u32) == 0i64
+    assert RadiationField.expose_entity(mut f, 3u64, 0i32, 0i32, 0i32, 1u32) == 1i64
+
+    // Zero-rate / zero-tick exposure does not track a new entity.
+    let before_len: u64 = f.entity_id.len()
+    assert RadiationField.expose_entity(mut f, 99u64, 0i32, 9i32, 9i32, 100u32) == 0i64
+    assert RadiationField.expose_entity(mut f, 99u64, 0i32, -1i32, 0i32, 0u32) == 0i64
+    assert f.entity_id.len() == before_len
+
+    // Sub-nSv-only entity decays and is pruned cleanly; swap-remove keeps remainders aligned.
+    let fd: RadiationField = RadiationField.new()
+    RadiationField.emit(mut fd, 0i32, 0i32, 0i32, 36i64)
+    assert RadiationField.expose_entity(mut fd, 10u64, 0i32, 0i32, 0i32, 1u32) == 0i64
+    RadiationField.decay_entities(mut fd, 0i64, 1u32)
+    assert fd.entity_id.is_empty() && fd.entity_dose_nsv.is_empty()
+}

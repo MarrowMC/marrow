@@ -464,6 +464,9 @@ priv fn decay_value(val: i64, keep_ppm: i64, ticks: u32) -> i64 {
     cur.to_i64()
 }
 
+// Exact reduced denominator of `1_000 nSv / 72_000 ticks = 1 / 72 nSv per (uSv/hr * tick)`.
+priv const RAD_DOSE_DENOM: u64 = 72u64
+
 /// Sparse per-chunk radiation field and entity dose accumulator.
 pub struct RadiationField {
     /// Dimension ID per active irradiated chunk.
@@ -474,10 +477,12 @@ pub struct RadiationField {
     pub cz: Vec<i32>
     /// Radiation level in micro-Sieverts per hour per active chunk.
     pub micro_sv_per_hr: Vec<i64>
-    /// Tracked entity IDs with non-zero accumulated dose.
+    /// Tracked entity IDs with non-zero accumulated (whole or sub-nSv) dose.
     pub entity_id: Vec<u64>
     /// Accumulated entity dose in nano-Sieverts (`1_000 nSv = 1 uSv`).
     pub entity_dose_nsv: Vec<i64>
+    /// Sub-nSv remainder per tracked entity in `0..72` (units of `1/72 nSv`).
+    priv entity_dose_rem: Vec<i64>
 }
 
 /// Creates an empty `RadiationField`.
@@ -489,6 +494,7 @@ pub fn RadiationField.new() -> RadiationField {
         micro_sv_per_hr: Vec.new<i64>()
         entity_id: Vec.new<u64>()
         entity_dose_nsv: Vec.new<i64>()
+        entity_dose_rem: Vec.new<i64>()
     }
 }
 
@@ -559,6 +565,9 @@ pub fn RadiationField.step_decay(mut f: RadiationField, keep_ppm: i64, ticks: u3
 }
 
 /// Accumulates radiation dose (in nano-Sieverts) for `eid` standing in `(dim, cx, cz)` for `ticks`.
+///
+/// Retains an exact per-entity sub-nSv remainder (`1/72 nSv` units) so per-tick sampling
+/// matches batched exposure across arbitrary tick partitions and chunk transitions.
 pub fn RadiationField.expose_entity(
     mut f: RadiationField,
     eid: u64,
@@ -568,19 +577,37 @@ pub fn RadiationField.expose_entity(
     ticks: u32,
 ) -> i64 {
     let rate: i64 = max_i64(0i64, RadiationField.get_chunk(f, dim, cx, cz))
-    let add_nsv: i64 = mul_div_i64(rate, sat_mul_i64(ticks.to_i64(), 1_000i64), TICKS_PER_HOUR)
+    if rate <= 0i64 || ticks == 0u32 {
+        return RadiationField.entity_dose(f, eid)
+    }
+    let prod: prim.U128 = mul_u64_wide(rate.to_u64(), ticks.to_u64())
     let i: u64 = 0u64
-    let n: u64 = f.entity_id.len()
+    let n: u64 = min_u64(f.entity_id.len(), f.entity_dose_nsv.len())
     while i < n {
         if f.entity_id[i] == eid {
-            f.entity_dose_nsv[i] = sat_add_i64(f.entity_dose_nsv[i], add_nsv)
-            return f.entity_dose_nsv[i]
+            let prev_rem: u64 = if i < f.entity_dose_rem.len() {
+                min_u64(max_i64(0i64, f.entity_dose_rem[i]).to_u64(), RAD_DOSE_DENOM - 1u64)
+            } else {
+                0u64
+            }
+            let dm: DivModU64 = div_mod_u128_u64(add_u128_u64(prod, prev_rem), RAD_DOSE_DENOM)
+            let add_nsv: i64 = if dm.q >= I64_MAX_U64 { I64_MAX } else { dm.q.to_i64() }
+            let next_dose: i64 = sat_add_i64(f.entity_dose_nsv[i], add_nsv)
+            f.entity_dose_nsv[i] = next_dose
+            if i < f.entity_dose_rem.len() {
+                f.entity_dose_rem[i] = if next_dose == I64_MAX { 0i64 } else { dm.r.to_i64() }
+            }
+            return next_dose
         }
         i += 1u64
     }
-    if add_nsv > 0i64 {
+    let dm: DivModU64 = div_mod_u128_u64(prod, RAD_DOSE_DENOM)
+    let add_nsv: i64 = if dm.q >= I64_MAX_U64 { I64_MAX } else { dm.q.to_i64() }
+    let rem_i: i64 = if add_nsv == I64_MAX { 0i64 } else { dm.r.to_i64() }
+    if add_nsv > 0i64 || rem_i > 0i64 {
         f.entity_id.push(eid)
         f.entity_dose_nsv.push(add_nsv)
+        f.entity_dose_rem.push(rem_i)
     }
     add_nsv
 }
@@ -607,16 +634,27 @@ pub fn RadiationField.decay_entities(mut f: RadiationField, keep_ppm: i64, ticks
     let i: u64 = 0u64
     while i < f.entity_dose_nsv.len() {
         let next: i64 = decay_value(f.entity_dose_nsv[i], kp, ticks)
-        if next <= 0i64 {
+        let has_rem: bool = i < f.entity_dose_rem.len()
+        let next_rem: i64 = if has_rem { decay_value(f.entity_dose_rem[i], kp, ticks) } else { 0i64 }
+        if next <= 0i64 && next_rem <= 0i64 {
             let last: u64 = f.entity_dose_nsv.len() - 1u64
             if i != last {
                 f.entity_id[i] = f.entity_id[last]
                 f.entity_dose_nsv[i] = f.entity_dose_nsv[last]
+                if last < f.entity_dose_rem.len() {
+                    f.entity_dose_rem[i] = f.entity_dose_rem[last]
+                }
             }
             pop_u64(mut f.entity_id)
             pop_i64(mut f.entity_dose_nsv)
+            if f.entity_dose_rem.len() > f.entity_dose_nsv.len() {
+                pop_i64(mut f.entity_dose_rem)
+            }
         } else {
             f.entity_dose_nsv[i] = next
+            if has_rem {
+                f.entity_dose_rem[i] = next_rem
+            }
             i += 1u64
         }
     }
