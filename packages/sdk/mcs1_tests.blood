@@ -622,6 +622,66 @@ priv fn mcs1_test_other_block_writes_zero_alloc(s: std.sync.Shared<std.sync.Mute
     WorldWrite.fill_box(0i32, 1i32, 65i32, 1i32, 1i32, 65i32, 1i32, 5u32)
 }
 
+test "issue_2385_sim_fill_box_bumps_generation_and_clears_overrides" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    sim_set_chunk_loaded(s, 0i32, 1i32, 0i32, true)
+    sim_set_chunk_loaded(s, 0i32, 2i32, 0i32, true)
+    let item_h: u64 = std.hash.xxh64("minecraft:stone", 0u64)
+    provide { SimHost(s) } {
+        let evs: [ChunkEvent; 16] = [chunk_event_empty(); 16]
+        let n0: u32 = WorldRead.chunk_events(0u64, mut evs)
+        assert n0 == 3u32
+        let cursor: u64 = evs[2u64].seq
+
+        let coords: [ChunkCoord; 4] = [chunk_coord_empty(); 4]
+        assert WorldRead.loaded_chunks(0i32, 0u32, mut coords) == 3u32
+        let g0_before: u32 = coords[0u64].generation
+        let g1_before: u32 = coords[1u64].generation
+        let g2_before: u32 = coords[2u64].generation
+
+        // Fill across the boundary between chunk (0, 0) and (1, 0); leave (2, 0) untouched.
+        WorldWrite.fill_box(0i32, 15i32, 64i32, 1i32, 16i32, 64i32, 1i32, 7u32)
+        assert WorldRead.get_block(0i32, 15i32, 64i32, 1i32) == 7u32
+        assert WorldRead.get_block(0i32, 16i32, 64i32, 1i32) == 7u32
+
+        assert WorldRead.loaded_chunks(0i32, 0u32, mut coords) == 3u32
+        assert coords[0u64].generation > g0_before
+        assert coords[1u64].generation > g1_before
+        assert coords[2u64].generation == g2_before
+
+        // MCS1 snapshot header generation matches the bumped generation.
+        let q: [u8; 0] = []
+        let sf: u32 = CHUNK_SNAPSHOT_NO_BIOMES | CHUNK_SNAPSHOT_NO_LIGHT
+        let need: i64 = WorldRead.chunk_snapshot(0i32, 0i32, 0i32, sf, mut q)
+        assert need >= 32i64
+        let raw: Vec<u8> = Vec.filled<u8>(need.to_u64(), 0u8)
+        assert WorldRead.chunk_snapshot(0i32, 0i32, 0i32, sf, mut raw.view_of_mut()) == need
+        let .Ok(rdr) = Mcs1Reader.open(raw.view_of()) else { assert false; return }
+        assert rdr.header.generation == coords[0u64].generation
+
+        let n1: u32 = WorldRead.chunk_events(cursor, mut evs)
+        assert n1 == 2u32
+        assert (evs[0u64].kind_mask & CHUNK_EVENT_BLOCKS) != 0u16
+        assert (evs[1u64].kind_mask & CHUNK_EVENT_BLOCKS) != 0u16
+        let cursor2: u64 = evs[1u64].seq
+
+        // No-op fill emits no new chunk events or generation bumps.
+        WorldWrite.fill_box(0i32, 15i32, 64i32, 1i32, 16i32, 64i32, 1i32, 7u32)
+        assert WorldRead.chunk_events(cursor2, mut evs) == 0u32
+
+        // Filling to air clears pick-item override and open-lid state, matching set_block.
+        WorldWrite.set_block(0i32, 1i32, 64i32, 0i32, mod_block_state(0u32))
+        assert WorldWrite.block_set_pick_item(0i32, 1i32, 64i32, 0i32, item_h, 0u32)
+        assert WorldWrite.block_lid_set(0i32, 1i32, 64i32, 0i32, true)
+        WorldWrite.fill_box(0i32, 1i32, 64i32, 0i32, 1i32, 64i32, 0i32, 0u32)
+        assert WorldRead.get_block(0i32, 1i32, 64i32, 0i32) == 0u32
+        assert sim_block_pick_item(s, 0i32, 1i32, 64i32, 0i32) is .None
+        assert !sim_block_lid_is_open(s, 0i32, 1i32, 64i32, 0i32)
+    }
+}
+
 test "issue_2099_sim_reserve_event_journals_zero_alloc_block_writes" {
     let s = sim_new()
 

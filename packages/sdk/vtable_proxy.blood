@@ -9156,7 +9156,6 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             let hy: i64 = if y0 <= y1 { y1.to_i64() } else { y0.to_i64() }
             let lz: i64 = if z0 <= z1 { z0.to_i64() } else { z1.to_i64() }
             let hz: i64 = if z0 <= z1 { z1.to_i64() } else { z0.to_i64() }
-            let idx: u64 = ensure_dim_idx(mut st, dim)
             let written: i64 = 0i64
             let yy: i64 = ly
             while yy <= hy {
@@ -9167,15 +9166,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                         if written >= SIM_MAX_FILL_BLOCKS {
                             return
                         }
-                        let bx: i32 = xx.to_i32()
-                        let by: i32 = yy.to_i32()
-                        let bz: i32 = zz.to_i32()
-                        let bkey: u64 = pack_block_pos(bx, by, bz)
-                        let prev_st: u32 = st.dims[idx].blocks.lookup(bkey) ?? 0u32
-                        st.dims[idx].blocks.insert(bkey, state_id)
-                        if prev_st != state_id {
-                            let _seq: u64 = sim_push_block_change_locked(mut st, dim, bx, by, bz, state_id)
-                        }
+                        set_block_locked(mut st, dim, xx.to_i32(), yy.to_i32(), zz.to_i32(), state_id)
                         written += 1i64
                         xx += 1i64
                     }
