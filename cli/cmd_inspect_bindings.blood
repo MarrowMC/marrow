@@ -1,0 +1,1631 @@
+namespace cli
+
+// Offline, opt-in, advisory keybind and raw-key collision inspection for `marrow inspect --bindings` (#3779).
+// Reads `marrow.blood` manifests, standalone `.mcnt` blobs, and BLAKE3-verified `.clot` images without
+// launching Minecraft, reading a live control file, or mutating any user configuration.
+
+priv const INSPECT_BINDINGS_MAX_RECORDS: u64 = 1024u64
+priv const INSPECT_BINDINGS_MAX_CONFLICTS: u64 = 512u64
+priv const INSPECT_BINDINGS_MAX_KEYS: u64 = 32u64
+priv const INSPECT_BINDINGS_MAX_AGAINST: u64 = 16u64
+priv const INSPECT_BINDINGS_MAX_KEY_TOKEN_BYTES: u64 = 64u64
+priv const INSPECT_BINDINGS_FILE_MAX_BYTES: u64 = 262_144u64
+priv const INSPECT_BINDINGS_FILE_MAX_ENTRIES: u64 = 1024u64
+priv const INSPECT_BINDINGS_MANIFEST_MAX_BYTES: u64 = 1_048_576u64
+
+priv struct InspectBindingSource {
+    pub path: str
+    pub source_id: str
+    pub kind: str
+    pub digest_ok: Option<bool>
+    pub binding_count: u64
+}
+
+priv struct InspectBindingEntry {
+    pub source_id: str
+    pub id: str
+    pub mapping_name: str
+    pub category: str
+    pub key_type: u8
+    pub sdk_key: i32
+    pub native_key_code: i32
+    pub native_key: str
+    pub mod_mask: u16
+    pub context: u8
+    pub unbound: bool
+    pub is_default: bool
+    pub origin: str
+    pub activation: str
+    pub note: str
+}
+
+priv struct InspectKeySpec {
+    pub input: str
+    pub key_type: u8
+    pub sdk_key: i32
+    pub native_key_code: i32
+    pub native_key: str
+    pub mod_mask: u16
+    pub unbound: bool
+}
+
+priv struct InspectBindingConflict {
+    pub kind: str
+    pub active_collision: bool
+    pub source_id: str
+    pub id: str
+    pub mapping_name: str
+    pub other_source_id: str
+    pub other_id: str
+    pub other_mapping_name: str
+    pub other_is_default: bool
+    pub other_origin: str
+    pub key_type: u8
+    pub sdk_key: i32
+    pub native_key: str
+    pub mod_mask: u16
+    pub context: u8
+    pub other_context: u8
+    pub requires_key: str
+    pub note: str
+}
+
+priv struct InspectKeyMatch {
+    pub kind: str
+    pub active_collision: bool
+    pub source_id: str
+    pub id: str
+    pub mapping_name: str
+    pub context: u8
+    pub mod_mask: u16
+    pub is_default: bool
+    pub origin: str
+    pub requires_key: str
+    pub note: str
+}
+
+priv struct InspectKeyCheck {
+    pub spec: InspectKeySpec
+    pub matches: Vec<InspectKeyMatch>
+}
+
+priv struct InspectBindingsReport {
+    pub baseline: str
+    pub debug_modifier: str
+    pub sources: Vec<InspectBindingSource>
+    pub bindings: Vec<InspectBindingEntry>
+    pub unknown_bindings: Vec<InspectBindingEntry>
+    pub conflicts: Vec<InspectBindingConflict>
+    pub key_checks: Vec<InspectKeyCheck>
+    pub truncated: bool
+}
+
+// ---------------------------------------------------------------------------
+// GLFW/SDK <-> SDL3 scancode / button <-> Minecraft 26.4.1 InputConstants name
+// Mirrors InputDpiNormalizer.glfwToSdlScancode and agent/bindings.blood.
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn ib_glfw_to_sdl_scancode(key: i32) -> i32 {
+    if key >= 65i32 && key <= 90i32 { return 4i32 + key - 65i32 }
+    if key >= 49i32 && key <= 57i32 { return 30i32 + key - 49i32 }
+    if key >= 290i32 && key <= 301i32 { return 58i32 + key - 290i32 }
+    if key >= 302i32 && key <= 313i32 { return 104i32 + key - 302i32 }
+    if key >= 321i32 && key <= 329i32 { return 89i32 + key - 321i32 }
+    if key >= 262i32 && key <= 265i32 { return 79i32 + key - 262i32 }
+    if key >= 331i32 && key <= 335i32 { return 84i32 + key - 331i32 }
+    if key == 48i32 { return 39i32 }
+    if key == 257i32 { return 40i32 }
+    if key == 256i32 { return 41i32 }
+    if key == 259i32 { return 42i32 }
+    if key == 258i32 { return 43i32 }
+    if key == 32i32 { return 44i32 }
+    if key == 45i32 { return 45i32 }
+    if key == 61i32 { return 46i32 }
+    if key == 91i32 { return 47i32 }
+    if key == 93i32 { return 48i32 }
+    if key == 92i32 { return 49i32 }
+    if key == 59i32 { return 51i32 }
+    if key == 39i32 { return 52i32 }
+    if key == 96i32 { return 53i32 }
+    if key == 44i32 { return 54i32 }
+    if key == 46i32 { return 55i32 }
+    if key == 47i32 { return 56i32 }
+    if key == 280i32 { return 57i32 }
+    if key == 283i32 { return 70i32 }
+    if key == 281i32 { return 71i32 }
+    if key == 284i32 { return 72i32 }
+    if key == 260i32 { return 73i32 }
+    if key == 268i32 { return 74i32 }
+    if key == 266i32 { return 75i32 }
+    if key == 261i32 { return 76i32 }
+    if key == 269i32 { return 77i32 }
+    if key == 267i32 { return 78i32 }
+    if key == 282i32 { return 83i32 }
+    if key == 320i32 { return 98i32 }
+    if key == 330i32 { return 99i32 }
+    if key == 348i32 { return 101i32 }
+    if key == 336i32 { return 103i32 }
+    if key == 341i32 || key == 345i32 { return 224i32 + key - 341i32 }
+    if key == 340i32 || key == 344i32 { return 225i32 + key - 340i32 }
+    if key == 342i32 || key == 343i32 || key == 346i32 || key == 347i32 { return 226i32 + key - 342i32 }
+    -1i32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ib_sdl_scancode_to_glfw(scan: i32) -> i32 {
+    if scan >= 4i32 && scan <= 29i32 { return 65i32 + scan - 4i32 }
+    if scan >= 30i32 && scan <= 38i32 { return 49i32 + scan - 30i32 }
+    if scan >= 58i32 && scan <= 69i32 { return 290i32 + scan - 58i32 }
+    if scan >= 89i32 && scan <= 97i32 { return 321i32 + scan - 89i32 }
+    if scan >= 104i32 && scan <= 115i32 { return 302i32 + scan - 104i32 }
+    if scan >= 79i32 && scan <= 82i32 { return 262i32 + scan - 79i32 }
+    if scan >= 84i32 && scan <= 88i32 { return 331i32 + scan - 84i32 }
+    if scan == 39i32 { return 48i32 }
+    if scan == 40i32 { return 257i32 }
+    if scan == 41i32 { return 256i32 }
+    if scan == 42i32 { return 259i32 }
+    if scan == 43i32 { return 258i32 }
+    if scan == 44i32 { return 32i32 }
+    if scan == 45i32 { return 45i32 }
+    if scan == 46i32 { return 61i32 }
+    if scan == 47i32 { return 91i32 }
+    if scan == 48i32 { return 93i32 }
+    if scan == 49i32 { return 92i32 }
+    if scan == 51i32 { return 59i32 }
+    if scan == 52i32 { return 39i32 }
+    if scan == 53i32 { return 96i32 }
+    if scan == 54i32 { return 44i32 }
+    if scan == 55i32 { return 46i32 }
+    if scan == 56i32 { return 47i32 }
+    if scan == 57i32 { return 280i32 }
+    if scan == 70i32 { return 283i32 }
+    if scan == 71i32 { return 281i32 }
+    if scan == 72i32 { return 284i32 }
+    if scan == 73i32 { return 260i32 }
+    if scan == 74i32 { return 268i32 }
+    if scan == 75i32 { return 266i32 }
+    if scan == 76i32 { return 261i32 }
+    if scan == 77i32 { return 269i32 }
+    if scan == 78i32 { return 267i32 }
+    if scan == 83i32 { return 282i32 }
+    if scan == 98i32 { return 320i32 }
+    if scan == 99i32 { return 330i32 }
+    if scan == 101i32 { return 348i32 }
+    if scan == 103i32 { return 336i32 }
+    if scan == 224i32 || scan == 228i32 { return 341i32 + scan - 224i32 }
+    if scan == 225i32 || scan == 229i32 { return 340i32 + scan - 225i32 }
+    if scan == 226i32 || scan == 227i32 || scan == 230i32 || scan == 231i32 { return 342i32 + scan - 226i32 }
+    -1i32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ib_sdl_button_to_sdk(btn: i32) -> i32 {
+    if btn == 2i32 { return 2i32 }
+    if btn == 3i32 { return 1i32 }
+    if btn >= 1i32 && btn <= 32i32 { return btn - 1i32 }
+    -1i32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ib_sdk_button_to_sdl(btn: i32) -> i32 {
+    if btn == 0i32 { return 1i32 }
+    if btn == 1i32 { return 3i32 }
+    if btn == 2i32 { return 2i32 }
+    if btn >= 3i32 && btn <= 31i32 { return btn + 1i32 }
+    -1i32
+}
+
+priv fn ib_sdl_mouse_name(btn: i32) -> str {
+    if btn == 1i32 { "key.mouse.left" }
+    else if btn == 2i32 { "key.mouse.middle" }
+    else if btn == 3i32 { "key.mouse.right" }
+    else if btn >= 4i32 && btn <= 32i32 { "key.mouse.${btn}" }
+    else { "key.keyboard.unknown" }
+}
+
+priv fn ib_sdl_scancode_name(scan: i32) -> str {
+    if scan <= 0i32 { return "key.keyboard.unknown" }
+    if scan >= 4i32 && scan <= 29i32 {
+        let b: [u8; 1] = [(97i32 + scan - 4i32).to_u8()]
+        return "key.keyboard.${std.text.from_utf8_lossy(b)}"
+    }
+    if scan >= 30i32 && scan <= 38i32 { return "key.keyboard.${scan - 29i32}" }
+    if scan == 39i32 { return "key.keyboard.0" }
+    if scan >= 58i32 && scan <= 69i32 { return "key.keyboard.f${scan - 57i32}" }
+    if scan >= 104i32 && scan <= 115i32 { return "key.keyboard.f${scan - 91i32}" }
+    if scan >= 89i32 && scan <= 97i32 { return "key.keyboard.keypad.${scan - 88i32}" }
+    if scan == 98i32 { return "key.keyboard.keypad.0" }
+    if scan == 40i32 { return "key.keyboard.enter" }
+    if scan == 41i32 { return "key.keyboard.escape" }
+    if scan == 42i32 { return "key.keyboard.backspace" }
+    if scan == 43i32 { return "key.keyboard.tab" }
+    if scan == 44i32 { return "key.keyboard.space" }
+    if scan == 45i32 { return "key.keyboard.minus" }
+    if scan == 46i32 { return "key.keyboard.equal" }
+    if scan == 47i32 { return "key.keyboard.left.bracket" }
+    if scan == 48i32 { return "key.keyboard.right.bracket" }
+    if scan == 49i32 { return "key.keyboard.backslash" }
+    if scan == 51i32 { return "key.keyboard.semicolon" }
+    if scan == 52i32 { return "key.keyboard.apostrophe" }
+    if scan == 53i32 { return "key.keyboard.grave.accent" }
+    if scan == 54i32 { return "key.keyboard.comma" }
+    if scan == 55i32 { return "key.keyboard.period" }
+    if scan == 56i32 { return "key.keyboard.slash" }
+    if scan == 57i32 { return "key.keyboard.caps.lock" }
+    if scan == 70i32 { return "key.keyboard.print.screen" }
+    if scan == 71i32 { return "key.keyboard.scroll.lock" }
+    if scan == 72i32 { return "key.keyboard.pause" }
+    if scan == 73i32 { return "key.keyboard.insert" }
+    if scan == 74i32 { return "key.keyboard.home" }
+    if scan == 75i32 { return "key.keyboard.page.up" }
+    if scan == 76i32 { return "key.keyboard.delete" }
+    if scan == 77i32 { return "key.keyboard.end" }
+    if scan == 78i32 { return "key.keyboard.page.down" }
+    if scan == 79i32 { return "key.keyboard.right" }
+    if scan == 80i32 { return "key.keyboard.left" }
+    if scan == 81i32 { return "key.keyboard.down" }
+    if scan == 82i32 { return "key.keyboard.up" }
+    if scan == 83i32 { return "key.keyboard.num.lock" }
+    if scan == 84i32 { return "key.keyboard.keypad.divide" }
+    if scan == 85i32 { return "key.keyboard.keypad.multiply" }
+    if scan == 86i32 { return "key.keyboard.keypad.subtract" }
+    if scan == 87i32 { return "key.keyboard.keypad.add" }
+    if scan == 88i32 { return "key.keyboard.keypad.enter" }
+    if scan == 99i32 { return "key.keyboard.keypad.period" }
+    if scan == 101i32 { return "key.keyboard.application" }
+    if scan == 103i32 { return "key.keyboard.keypad.equal" }
+    if scan == 224i32 { return "key.keyboard.left.control" }
+    if scan == 225i32 { return "key.keyboard.left.shift" }
+    if scan == 226i32 { return "key.keyboard.left.alt" }
+    if scan == 227i32 { return "key.keyboard.left.win" }
+    if scan == 228i32 { return "key.keyboard.right.control" }
+    if scan == 229i32 { return "key.keyboard.right.shift" }
+    if scan == 230i32 { return "key.keyboard.right.alt" }
+    if scan == 231i32 { return "key.keyboard.right.win" }
+    "key.keyboard.unknown"
+}
+
+priv fn ib_ascii_lower_norm(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < s.len() {
+        let c: u8 = prim.ascii_lower_byte(s.byte(i))
+        if c == '_' { out.push_byte('.') } else { out.push_byte(c) }
+        i += 1u64
+    }
+    bytes_to_str_lossy(out)
+}
+
+priv fn ib_parse_keyboard_suffix_to_glfw(suf_raw: str) -> i32 {
+    let s: str = ib_ascii_lower_norm(suf_raw)
+    if s.len() == 1u64 {
+        let c: u8 = s.byte(0u64)
+        if c >= 'a' && c <= 'z' { return (c - 'a').to_i32() + 65i32 }
+        if c >= '0' && c <= '9' { return c.to_i32() }
+    }
+    if s.len() >= 2u64 && s.len() <= 3u64 && s.byte(0u64) == 'f' {
+        if parse_u64_dec_opt(s[1u64..s.len()]) is .Some(fn_n) && fn_n >= 1u64 && fn_n <= 24u64 {
+            return 289i32 + fn_n.to_i32()
+        }
+    }
+    if s.starts_with("keypad.") && s.len() == 8u64 {
+        let c: u8 = s.byte(7u64)
+        if c >= '0' && c <= '9' { return 320i32 + (c - '0').to_i32() }
+    }
+    if s == "enter" || s == "return" { return 257i32 }
+    if s == "escape" || s == "esc" { return 256i32 }
+    if s == "backspace" { return 259i32 }
+    if s == "tab" { return 258i32 }
+    if s == "space" { return 32i32 }
+    if s == "minus" { return 45i32 }
+    if s == "equal" || s == "equals" { return 61i32 }
+    if s == "left.bracket" { return 91i32 }
+    if s == "right.bracket" { return 93i32 }
+    if s == "backslash" { return 92i32 }
+    if s == "semicolon" { return 59i32 }
+    if s == "apostrophe" { return 39i32 }
+    if s == "grave.accent" || s == "grave" { return 96i32 }
+    if s == "comma" { return 44i32 }
+    if s == "period" { return 46i32 }
+    if s == "slash" { return 47i32 }
+    if s == "caps.lock" { return 280i32 }
+    if s == "print.screen" { return 283i32 }
+    if s == "scroll.lock" { return 281i32 }
+    if s == "pause" { return 284i32 }
+    if s == "insert" { return 260i32 }
+    if s == "home" { return 268i32 }
+    if s == "page.up" { return 266i32 }
+    if s == "delete" || s == "del" { return 261i32 }
+    if s == "end" { return 269i32 }
+    if s == "page.down" { return 267i32 }
+    if s == "right" { return 262i32 }
+    if s == "left" { return 263i32 }
+    if s == "down" { return 264i32 }
+    if s == "up" { return 265i32 }
+    if s == "num.lock" { return 282i32 }
+    if s == "keypad.divide" { return 331i32 }
+    if s == "keypad.multiply" { return 332i32 }
+    if s == "keypad.subtract" { return 333i32 }
+    if s == "keypad.add" { return 334i32 }
+    if s == "keypad.enter" { return 335i32 }
+    if s == "keypad.period" || s == "keypad.decimal" { return 330i32 }
+    if s == "keypad.equal" { return 336i32 }
+    if s == "application" || s == "menu" { return 348i32 }
+    if s == "left.shift" || s == "lshift" { return 340i32 }
+    if s == "left.control" || s == "left.ctrl" || s == "lctrl" { return 341i32 }
+    if s == "left.alt" || s == "lalt" { return 342i32 }
+    if s == "left.win" || s == "left.super" || s == "lsuper" { return 343i32 }
+    if s == "right.shift" || s == "rshift" { return 344i32 }
+    if s == "right.control" || s == "right.ctrl" || s == "rctrl" { return 345i32 }
+    if s == "right.alt" || s == "ralt" { return 346i32 }
+    if s == "right.win" || s == "right.super" || s == "rsuper" { return 347i32 }
+    -1i32
+}
+
+priv fn ib_is_safe_token(tok: str, allow_plus: bool) -> bool {
+    if tok.len() == 0u64 || tok.len() > INSPECT_BINDINGS_MAX_KEY_TOKEN_BYTES {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < tok.len() {
+        let c: u8 = tok.byte(i)
+        let ok: bool = (c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9')
+            || c == '.' || c == '_' || c == '-'
+            || (allow_plus && c == '+')
+        if !ok { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn ib_parse_key_spec(raw: str, allow_unbound: bool) -> Result<InspectKeySpec, str> {
+    if !ib_is_safe_token(raw, true) {
+        return .Err("invalid key '${raw}' (expected key name, key.keyboard.*, key.mouse.*, mouse0..mouse31, or GLFW code 10..=512)")
+    }
+    let mod_mask: u16 = 0u16
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw.byte(i) == '+' {
+            let part: str = ib_ascii_lower_norm(raw[start..i])
+            if part == "shift" { mod_mask = mod_mask | content.KEYMOD_SHIFT }
+            else if part == "ctrl" || part == "control" { mod_mask = mod_mask | content.KEYMOD_CTRL }
+            else if part == "alt" { mod_mask = mod_mask | content.KEYMOD_ALT }
+            else if part == "super" || part == "win" || part == "cmd" { mod_mask = mod_mask | content.KEYMOD_SUPER }
+            else { return .Err("invalid modifier '${part}' in key '${raw}'") }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if start >= raw.len() {
+        return .Err("missing key after '+' in '${raw}'")
+    }
+    let body: str = raw[start..raw.len()]
+    let norm: str = ib_ascii_lower_norm(body)
+    if norm == "key.keyboard.unknown" || norm == "unknown" || norm == "unbound" {
+        if !allow_unbound {
+            return .Err("candidate --key '${raw}' cannot be unbound")
+        }
+        if mod_mask != 0u16 {
+            return .Err("unbound key '${raw}' cannot specify modifiers")
+        }
+        return .Ok(InspectKeySpec {
+            input: raw.clone()
+            key_type: content.KEYTYPE_KEYBOARD
+            sdk_key: -1i32
+            native_key_code: 0i32
+            native_key: "key.keyboard.unknown"
+            mod_mask: 0u16
+            unbound: true
+        })
+    }
+    if norm.starts_with("key.mouse.") && norm.len() > 10u64 {
+        let suf: str = norm[10u64..norm.len()]
+        let sdl_btn: i32 = if suf == "left" { 1i32 }
+            else if suf == "middle" { 2i32 }
+            else if suf == "right" { 3i32 }
+            else if parse_u64_dec_opt(suf) is .Some(n) && n >= 1u64 && n <= 32u64 { n.to_i32() }
+            else { -1i32 }
+        if sdl_btn < 1i32 {
+            return .Err("unknown mouse key '${raw}'")
+        }
+        return .Ok(InspectKeySpec {
+            input: raw.clone()
+            key_type: content.KEYTYPE_MOUSE
+            sdk_key: ib_sdl_button_to_sdk(sdl_btn)
+            native_key_code: sdl_btn
+            native_key: ib_sdl_mouse_name(sdl_btn)
+            mod_mask: mod_mask
+            unbound: false
+        })
+    }
+    if norm == "mouse.left" || norm == "mouse0" {
+        return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_MOUSE, sdk_key: 0i32, native_key_code: 1i32, native_key: "key.mouse.left", mod_mask: mod_mask, unbound: false })
+    }
+    if norm == "mouse.right" || norm == "mouse1" {
+        return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_MOUSE, sdk_key: 1i32, native_key_code: 3i32, native_key: "key.mouse.right", mod_mask: mod_mask, unbound: false })
+    }
+    if norm == "mouse.middle" || norm == "mouse2" {
+        return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_MOUSE, sdk_key: 2i32, native_key_code: 2i32, native_key: "key.mouse.middle", mod_mask: mod_mask, unbound: false })
+    }
+    if norm.starts_with("mouse") && norm.len() > 5u64 {
+        if parse_u64_dec_opt(norm[5u64..norm.len()]) is .Some(mb) && mb <= 31u64 {
+            let sdl_btn: i32 = ib_sdk_button_to_sdl(mb.to_i32())
+            return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_MOUSE, sdk_key: mb.to_i32(), native_key_code: sdl_btn, native_key: ib_sdl_mouse_name(sdl_btn), mod_mask: mod_mask, unbound: false })
+        }
+    }
+    if norm.starts_with("key.keyboard.") && norm.len() > 13u64 {
+        let suf: str = norm[13u64..norm.len()]
+        let gk: i32 = ib_parse_keyboard_suffix_to_glfw(suf)
+        if gk > 0i32 {
+            let scan: i32 = ib_glfw_to_sdl_scancode(gk)
+            return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_KEYBOARD, sdk_key: gk, native_key_code: scan, native_key: ib_sdl_scancode_name(scan), mod_mask: mod_mask, unbound: false })
+        }
+        // Preserve valid canonical non-GLFW 26.4.1 key.keyboard.* names (e.g. international/media keys).
+        return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_KEYBOARD, sdk_key: -1i32, native_key_code: -1i32, native_key: move norm, mod_mask: mod_mask, unbound: false })
+    }
+    let gk: i32 = ib_parse_keyboard_suffix_to_glfw(norm)
+    if gk > 0i32 {
+        let scan: i32 = ib_glfw_to_sdl_scancode(gk)
+        return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_KEYBOARD, sdk_key: gk, native_key_code: scan, native_key: ib_sdl_scancode_name(scan), mod_mask: mod_mask, unbound: false })
+    }
+    if body.len() >= 2u64 {
+        if parse_u64_dec_opt(body) is .Some(num) && num >= 1u64 && num <= 512u64 {
+            let scan: i32 = ib_glfw_to_sdl_scancode(num.to_i32())
+            if scan > 0i32 {
+                return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_KEYBOARD, sdk_key: num.to_i32(), native_key_code: scan, native_key: ib_sdl_scancode_name(scan), mod_mask: mod_mask, unbound: false })
+            }
+        }
+    }
+    .Err("unknown key '${raw}'")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ib_context_name(ctx: u8) -> str {
+    if ctx == content.KEYCTX_INGAME { "ingame" }
+    else if ctx == content.KEYCTX_GUI { "gui" }
+    else if ctx == content.KEYCTX_ANY { "any" }
+    else { "universal" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ib_key_type_name(kt: u8) -> str {
+    if kt == content.KEYTYPE_MOUSE { "mouse" } else { "keyboard" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ib_contexts_overlap(a: u8, b: u8) -> bool {
+    if a == b { return true }
+    if (a == content.KEYCTX_INGAME && b == content.KEYCTX_GUI)
+        || (a == content.KEYCTX_GUI && b == content.KEYCTX_INGAME)
+    {
+        return false
+    }
+    true
+}
+
+priv fn ib_same_physical_key(
+    kt_a: u8, scan_a: i32, sdk_a: i32, name_a: str,
+    kt_b: u8, scan_b: i32, sdk_b: i32, name_b: str,
+) -> bool {
+    if kt_a != kt_b { return false }
+    if scan_a > 0i32 && scan_b > 0i32 { return scan_a == scan_b }
+    if sdk_a >= 0i32 && sdk_b >= 0i32 { return sdk_a == sdk_b }
+    name_a.len() > 0u64 && name_a != "key.keyboard.unknown" && name_a == name_b
+}
+
+priv fn ib_make_mod_entry(
+    source_id: str,
+    id: str,
+    category: str,
+    key_type: u8,
+    default_key: u16,
+    mod_mask: u16,
+    context: u8,
+) -> InspectBindingEntry {
+    let mname: str = manifest.keybind_mapping_name(id)
+    if key_type == content.KEYTYPE_MOUSE {
+        let unbound: bool = default_key == 0u16
+        let sdl_btn: i32 = if unbound { 0i32 } else { default_key.to_i32() }
+        let sdk_btn: i32 = if unbound { -1i32 } else { ib_sdl_button_to_sdk(sdl_btn) }
+        let nkey: str = if unbound { "key.keyboard.unknown" } else { ib_sdl_mouse_name(sdl_btn) }
+        return InspectBindingEntry {
+            source_id: source_id.clone()
+            id: id.clone()
+            mapping_name: move mname
+            category: category.clone()
+            key_type: key_type
+            sdk_key: sdk_btn
+            native_key_code: sdl_btn
+            native_key: move nkey
+            mod_mask: mod_mask
+            context: context
+            unbound: unbound
+            is_default: true
+            origin: "default"
+            activation: "direct"
+            note: ""
+        }
+    }
+    let unbound: bool = default_key == 0u16
+    let sdk_k: i32 = if unbound { -1i32 } else { default_key.to_i32() }
+    let scan: i32 = if unbound { 0i32 } else { ib_glfw_to_sdl_scancode(sdk_k) }
+    let nkey: str = if unbound { "key.keyboard.unknown" } else { ib_sdl_scancode_name(scan) }
+    InspectBindingEntry {
+        source_id: source_id.clone()
+        id: id.clone()
+        mapping_name: move mname
+        category: category.clone()
+        key_type: content.KEYTYPE_KEYBOARD
+        sdk_key: sdk_k
+        native_key_code: scan
+        native_key: move nkey
+        mod_mask: mod_mask
+        context: context
+        unbound: unbound
+        is_default: true
+        origin: "default"
+        activation: "direct"
+        note: ""
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Vanilla Minecraft 26.4.1 default KeyMapping baseline (64 mappings from Options)
+// ---------------------------------------------------------------------------
+
+priv fn ib_push_vk(
+    mut out: Vec<InspectBindingEntry>,
+    name: str,
+    cat: str,
+    scan: i32,
+    ctx: u8,
+    activation: str,
+    note: str,
+) {
+    let unbound: bool = scan <= 0i32
+    let sdk_k: i32 = if unbound { -1i32 } else { ib_sdl_scancode_to_glfw(scan) }
+    let nkey: str = if unbound { "key.keyboard.unknown" } else { ib_sdl_scancode_name(scan) }
+    out.push(InspectBindingEntry {
+        source_id: "minecraft:26.4.1"
+        id: name.clone()
+        mapping_name: name.clone()
+        category: cat.clone()
+        key_type: content.KEYTYPE_KEYBOARD
+        sdk_key: sdk_k
+        native_key_code: if unbound { 0i32 } else { scan }
+        native_key: move nkey
+        mod_mask: 0u16
+        context: ctx
+        unbound: unbound
+        is_default: true
+        origin: "default"
+        activation: activation.clone()
+        note: note.clone()
+    })
+}
+
+priv fn ib_push_vm(
+    mut out: Vec<InspectBindingEntry>,
+    name: str,
+    cat: str,
+    sdl_btn: i32,
+    ctx: u8,
+    activation: str,
+    note: str,
+) {
+    out.push(InspectBindingEntry {
+        source_id: "minecraft:26.4.1"
+        id: name.clone()
+        mapping_name: name.clone()
+        category: cat.clone()
+        key_type: content.KEYTYPE_MOUSE
+        sdk_key: ib_sdl_button_to_sdk(sdl_btn)
+        native_key_code: sdl_btn
+        native_key: ib_sdl_mouse_name(sdl_btn)
+        mod_mask: 0u16
+        context: ctx
+        unbound: false
+        is_default: true
+        origin: "default"
+        activation: activation.clone()
+        note: note.clone()
+    })
+}
+
+priv fn ib_vanilla_26_4_1_baseline() -> Vec<InspectBindingEntry> {
+    let out: Vec<InspectBindingEntry> = Vec.with_capacity<InspectBindingEntry>(64u64)
+    let ig: u8 = content.KEYCTX_INGAME
+    let gui: u8 = content.KEYCTX_GUI
+    let uni: u8 = content.KEYCTX_UNIVERSAL
+    // Movement (7)
+    ib_push_vk(mut out, "key.forward", "key.category.minecraft.movement", 26i32, ig, "direct", "")
+    ib_push_vk(mut out, "key.left", "key.category.minecraft.movement", 4i32, ig, "direct", "")
+    ib_push_vk(mut out, "key.back", "key.category.minecraft.movement", 22i32, ig, "direct", "")
+    ib_push_vk(mut out, "key.right", "key.category.minecraft.movement", 7i32, ig, "direct", "")
+    ib_push_vk(mut out, "key.jump", "key.category.minecraft.movement", 44i32, ig, "direct", "")
+    ib_push_vk(mut out, "key.sneak", "key.category.minecraft.movement", 225i32, ig, "direct", "")
+    ib_push_vk(mut out, "key.sprint", "key.category.minecraft.movement", 224i32, ig, "direct", "")
+    // Inventory (4 + 9 hotbar)
+    ib_push_vk(mut out, "key.inventory", "key.category.minecraft.inventory", 8i32, ig, "direct_menu", "opens inventory screen")
+    ib_push_vk(mut out, "key.swapOffhand", "key.category.minecraft.inventory", 9i32, ig, "direct", "")
+    ib_push_vk(mut out, "key.drop", "key.category.minecraft.inventory", 20i32, ig, "direct", "")
+    ib_push_vk(mut out, "key.repeatRecipeOrTrade", "key.category.minecraft.inventory", 21i32, gui, "direct", "active in recipe/trade screens")
+    let hb: i32 = 1i32
+    while hb <= 9i32 {
+        ib_push_vk(mut out, "key.hotbar.${hb}", "key.category.minecraft.inventory", 29i32 + hb, ig, "direct", "")
+        hb += 1i32
+    }
+    // Gameplay (3)
+    ib_push_vm(mut out, "key.use", "key.category.minecraft.gameplay", 3i32, ig, "direct", "")
+    ib_push_vm(mut out, "key.attack", "key.category.minecraft.gameplay", 1i32, ig, "direct", "")
+    ib_push_vm(mut out, "key.pickItem", "key.category.minecraft.gameplay", 2i32, ig, "direct", "")
+    // Multiplayer (5)
+    ib_push_vk(mut out, "key.chat", "key.category.minecraft.multiplayer", 23i32, ig, "direct_menu", "opens chat screen")
+    ib_push_vk(mut out, "key.playerlist", "key.category.minecraft.multiplayer", 43i32, ig, "direct", "")
+    ib_push_vk(mut out, "key.command", "key.category.minecraft.multiplayer", 56i32, ig, "direct_menu", "opens command chat screen")
+    ib_push_vk(mut out, "key.friends", "key.category.minecraft.multiplayer", 18i32, ig, "direct_menu", "opens Friends List screen")
+    ib_push_vk(mut out, "key.otherPlayers", "key.category.minecraft.multiplayer", 19i32, ig, "direct_menu", "opens Other Players screen")
+    // Misc (8)
+    ib_push_vk(mut out, "key.screenshot", "key.category.minecraft.misc", 59i32, uni, "direct", "")
+    ib_push_vk(mut out, "key.togglePerspective", "key.category.minecraft.misc", 62i32, ig, "direct", "")
+    ib_push_vk(mut out, "key.smoothCamera", "key.category.minecraft.misc", 0i32, ig, "direct", "")
+    ib_push_vk(mut out, "key.fullscreen", "key.category.minecraft.misc", 68i32, uni, "direct", "")
+    ib_push_vk(mut out, "key.advancements", "key.category.minecraft.misc", 15i32, ig, "direct_menu", "opens Advancements screen")
+    ib_push_vk(mut out, "key.quickActions", "key.category.minecraft.misc", 10i32, ig, "optional_action", "empty in stock 26.4.1 (#minecraft:quick_actions); active when populated by a server or data pack")
+    ib_push_vk(mut out, "key.toggleGui", "key.category.minecraft.misc", 58i32, ig, "direct", "")
+    ib_push_vk(mut out, "key.toggleSpectatorShaderEffects", "key.category.minecraft.misc", 61i32, ig, "optional_action", "active only when a spectator shader effect is loaded")
+    // Creative (2)
+    ib_push_vk(mut out, "key.saveToolbarActivator", "key.category.minecraft.creative", 6i32, ig, "optional_action", "creative mode toolbar chord")
+    ib_push_vk(mut out, "key.loadToolbarActivator", "key.category.minecraft.creative", 27i32, ig, "optional_action", "creative mode toolbar chord")
+    // Spectator (2)
+    ib_push_vk(mut out, "key.spectatorOutlines", "key.category.minecraft.spectator", 0i32, ig, "optional_action", "spectator mode only")
+    ib_push_vm(mut out, "key.spectatorHotbar", "key.category.minecraft.spectator", 2i32, ig, "optional_action", "spectator mode only")
+    // Debug overlay + modifier (2) and debug chords (22)
+    let dcat: str = "key.category.minecraft.debug"
+    ib_push_vk(mut out, "key.debug.overlay", dcat, 60i32, ig, "direct", "")
+    ib_push_vk(mut out, "key.debug.modifier", dcat, 60i32, ig, "direct", "debug chord modifier key")
+    ib_push_vk(mut out, "key.debug.crash", dcat, 6i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.reloadChunk", dcat, 4i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.showHitboxes", dcat, 5i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.clearChat", dcat, 7i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.showChunkBorders", dcat, 10i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.showAdvancedTooltips", dcat, 11i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.copyRecreateCommand", dcat, 12i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.spectate", dcat, 17i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.switchGameMode", dcat, 61i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.debugOptions", dcat, 63i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.focusPause", dcat, 19i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.dumpDynamicTextures", dcat, 22i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.reloadResourcePacks", dcat, 23i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.profiling", dcat, 15i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.copyLocation", dcat, 6i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.dumpVersion", dcat, 25i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.profilingChart", dcat, 30i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.fpsCharts", dcat, 31i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.networkCharts", dcat, 32i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.lightmapTexture", dcat, 33i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.improvedTransparency", dcat, 27i32, ig, "debug_chord", "")
+    ib_push_vk(mut out, "key.debug.environmentAttributeOptions", dcat, 34i32, ig, "debug_chord", "")
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Artifact readers (marrow.blood, .mcnt, BLAKE3-verified .clot) & bindings file
+// ---------------------------------------------------------------------------
+
+priv fn ib_read_mcnt_keybinds(
+    source_id: str,
+    mcnt: [u8],
+    mut out: Vec<InspectBindingEntry>,
+    mut truncated: bool,
+) -> Result<u64, str> {
+    if mcnt.len() == 0u64 { return .Ok(0u64) }
+    let view: content.ContentPackView = match content.ContentPackView.open(mcnt) {
+        .Ok { value } => value,
+        .Err { .. } => return .Err("invalid MCNT content table in '${source_id}'"),
+    }
+    let cnt: u32 = view.count(content.TBL_KEYBIND)
+    let added: u64 = 0u64
+    let ki: u32 = 0u32
+    while ki < cnt {
+        let .Some(d) = content.keybind_at(mcnt, ki) else {
+            return .Err("unreadable TBL_KEYBIND entry ${ki} in '${source_id}'")
+        }
+        let id_str: str = std.text.from_utf8_slice(view.read_str(mcnt, d.name_off, d.name_len)) ?? ""
+        let cat_str: str = std.text.from_utf8_slice(view.read_str(mcnt, d.category_off, d.category_len)) ?? ""
+        if out.len() < INSPECT_BINDINGS_MAX_RECORDS {
+            out.push(ib_make_mod_entry(source_id, id_str, cat_str, d.key_type, d.default_key, d.mod_mask, d.context))
+        } else {
+            truncated = true
+        }
+        added += 1u64
+        ki += 1u32
+    }
+    .Ok(added)
+}
+
+priv fn ib_load_artifact(
+    path: str,
+    mut sources: Vec<InspectBindingSource>,
+    mut out: Vec<InspectBindingEntry>,
+    mut truncated: bool,
+) -> Result<(), str> needs { std.sys.Fs } {
+    let raw_p: [u8] = path
+    if prim.has_ext_ci(raw_p, ".marrow") {
+        return .Err("--bindings is not supported for .marrow archives (pass a .clot, .mcnt, or marrow.blood file)")
+    }
+    if prim.has_ext_ci(raw_p, ".blood") {
+        let .Some(txt) = fs_read_text(path) else {
+            return .Err("cannot read manifest: ${path}")
+        }
+        if txt.len() > INSPECT_BINDINGS_MANIFEST_MAX_BYTES {
+            return .Err("manifest exceeds 1 MiB limit: ${path}")
+        }
+        let parsed: Result<manifest.ModManifest, manifest.ManifestError> = try {
+            manifest.parse_manifest(txt)?
+        }
+        let m: manifest.ModManifest = match parsed {
+            .Ok { value } => move value,
+            .Err { .. } => return .Err("failed to parse manifest: ${path}"),
+        }
+        let sid: str = m.id.clone()
+        let added: u64 = 0u64
+        let ki: u64 = 0u64
+        while ki < m.keybinds.len() {
+            let kb: view manifest.KeybindSpec = m.keybinds[ki]
+            if !manifest.validate_keybind_spec(kb) {
+                return .Err("mod '${sid}': invalid declarative keybind '${kb.id}'")
+            }
+            if out.len() < INSPECT_BINDINGS_MAX_RECORDS {
+                out.push(ib_make_mod_entry(
+                    sid,
+                    kb.id,
+                    kb.category,
+                    manifest.keybind_key_type_to_u8(kb.key_type),
+                    kb.default_key,
+                    kb.mod_mask,
+                    manifest.keybind_context_to_u8(kb.context),
+                ))
+            } else {
+                truncated = true
+            }
+            added += 1u64
+            ki += 1u64
+        }
+        sources.push(InspectBindingSource {
+            path: path.clone()
+            source_id: move sid
+            kind: "manifest"
+            digest_ok: .None
+            binding_count: added
+        })
+        return .Ok(())
+    }
+    if prim.has_ext_ci(raw_p, ".mcnt") {
+        let .Some(bytes) = fs_read_bytes(path) else {
+            return .Err("cannot read .mcnt file: ${path}")
+        }
+        let sid: str = pbase(path)
+        let added: u64 = match ib_read_mcnt_keybinds(sid, bytes.view_of(), mut out, mut truncated) {
+            .Ok(n) => n,
+            .Err(msg) => return .Err(move msg),
+        }
+        sources.push(InspectBindingSource {
+            path: path.clone()
+            source_id: move sid
+            kind: "mcnt"
+            digest_ok: .None
+            binding_count: added
+        })
+        return .Ok(())
+    }
+    // Default: .clot image (header + BLAKE3-256 digest verified).
+    let .Some(bytes) = fs_read_bytes(path) else {
+        return .Err("cannot read .clot file: ${path}")
+    }
+    let raw: [u8] = bytes.view_of()
+    match pack.verify_header(raw) {
+        .Ok { .. } => (),
+        .Err { error } => return .Err("invalid .clot header in ${path}: ${format_clot_err(error)}"),
+    }
+    match pack.verify_digest(raw) {
+        .Ok { .. } => (),
+        .Err { error } => return .Err("invalid .clot BLAKE3 digest in ${path}: ${format_clot_err(error)}"),
+    }
+    let sid: str = pbase(path)
+    let mcnt_sl: [u8] = inspect_clot_mcnt_slice(raw)
+    let added: u64 = match ib_read_mcnt_keybinds(sid, mcnt_sl, mut out, mut truncated) {
+        .Ok(n) => n,
+        .Err(msg) => return .Err(move msg),
+    }
+    sources.push(InspectBindingSource {
+        path: path.clone()
+        source_id: move sid
+        kind: "clot"
+        digest_ok: .Some(true)
+        binding_count: added
+    })
+    .Ok(())
+}
+
+priv fn ib_trim_ascii(s: str) -> str {
+    let lo: u64 = 0u64
+    let hi: u64 = s.len()
+    while lo < hi && (s.byte(lo) == ' ' || s.byte(lo) == '\t' || s.byte(lo) == '\r') { lo += 1u64 }
+    while hi > lo && (s.byte(hi - 1u64) == ' ' || s.byte(hi - 1u64) == '\t' || s.byte(hi - 1u64) == '\r') { hi -= 1u64 }
+    s[lo..hi].clone()
+}
+
+priv fn ib_apply_override(mut e: InspectBindingEntry, spec: InspectKeySpec) {
+    e.key_type = spec.key_type
+    e.sdk_key = spec.sdk_key
+    e.native_key_code = spec.native_key_code
+    e.native_key = spec.native_key.clone()
+    e.mod_mask = spec.mod_mask
+    e.unbound = spec.unbound
+    e.is_default = false
+    e.origin = "bindings_file"
+}
+
+/// Applies a strict key-only bindings file (`key_<mapping>:<key>` or `key.<mapping>:<key>` per line;
+/// blank lines and `#` comments ignored). Rejects non-key lines so arbitrary options are never read.
+priv fn ib_apply_bindings_file(
+    path: str,
+    mut vanilla: Vec<InspectBindingEntry>,
+    mut mods: Vec<InspectBindingEntry>,
+    mut unknown: Vec<InspectBindingEntry>,
+    mut truncated: bool,
+) -> Result<(), str> needs { std.sys.Fs } {
+    let .Some(txt) = fs_read_text(path) else {
+        return .Err("cannot read --bindings-file: ${path}")
+    }
+    if txt.len() > INSPECT_BINDINGS_FILE_MAX_BYTES {
+        return .Err("--bindings-file exceeds ${INSPECT_BINDINGS_FILE_MAX_BYTES} B limit: ${path}")
+    }
+    let pos: u64 = 0u64
+    let line_no: u64 = 0u64
+    let entries: u64 = 0u64
+    while pos < txt.len() {
+        let end: u64 = pos
+        while end < txt.len() && txt.byte(end) != '\n' { end += 1u64 }
+        line_no += 1u64
+        let line: str = ib_trim_ascii(txt[pos..end])
+        pos = if end < txt.len() { end + 1u64 } else { end }
+        if line.len() == 0u64 || line.byte(0u64) == '#' { continue }
+        let colon: u64 = line.len()
+        let ci: u64 = 0u64
+        while ci < line.len() {
+            if line.byte(ci) == ':' { colon = ci; break }
+            ci += 1u64
+        }
+        if colon == 0u64 || colon + 1u64 >= line.len() {
+            return .Err("${path}:${line_no}: expected 'key_<mapping>:<key>' or 'key.<mapping>:<key>'")
+        }
+        let lhs: str = ib_trim_ascii(line[0u64..colon])
+        let rhs: str = ib_trim_ascii(line[(colon + 1u64)..line.len()])
+        let mname: str = if lhs.starts_with("key_") && lhs.len() > 4u64 {
+            lhs[4u64..lhs.len()].clone()
+        } else if lhs.starts_with("key.") && lhs.len() > 4u64 {
+            lhs.clone()
+        } else {
+            return .Err("${path}:${line_no}: non-key entry '${lhs}' rejected (--bindings-file accepts key entries only)")
+        }
+        if !ib_is_safe_token(mname, false) {
+            return .Err("${path}:${line_no}: invalid mapping name '${mname}'")
+        }
+        entries += 1u64
+        if entries > INSPECT_BINDINGS_FILE_MAX_ENTRIES {
+            return .Err("${path}: exceeds ${INSPECT_BINDINGS_FILE_MAX_ENTRIES} key entries")
+        }
+        let spec: InspectKeySpec = match ib_parse_key_spec(rhs, true) {
+            .Ok(s) => move s,
+            .Err(msg) => return .Err("${path}:${line_no}: ${msg}"),
+        }
+        let matched: bool = false
+        let vi: u64 = 0u64
+        while vi < vanilla.len() {
+            if vanilla[vi].mapping_name == mname {
+                ib_apply_override(mut vanilla[vi], spec)
+                matched = true
+            }
+            vi += 1u64
+        }
+        let mi: u64 = 0u64
+        while mi < mods.len() {
+            if mods[mi].mapping_name == mname {
+                ib_apply_override(mut mods[mi], spec)
+                matched = true
+            }
+            mi += 1u64
+        }
+        if !matched {
+            let updated_u: bool = false
+            let ui: u64 = 0u64
+            while ui < unknown.len() {
+                if unknown[ui].mapping_name == mname {
+                    ib_apply_override(mut unknown[ui], spec)
+                    updated_u = true
+                    break
+                }
+                ui += 1u64
+            }
+            if !updated_u {
+                if unknown.len() < INSPECT_BINDINGS_MAX_RECORDS {
+                    unknown.push(InspectBindingEntry {
+                        source_id: "unknown"
+                        id: mname.clone()
+                        mapping_name: move mname
+                        category: ""
+                        key_type: spec.key_type
+                        sdk_key: spec.sdk_key
+                        native_key_code: spec.native_key_code
+                        native_key: spec.native_key.clone()
+                        mod_mask: spec.mod_mask
+                        context: content.KEYCTX_UNIVERSAL
+                        unbound: spec.unbound
+                        is_default: false
+                        origin: "bindings_file"
+                        activation: "unknown_mod"
+                        note: "unrecognized mapping from --bindings-file (context unknown)"
+                    })
+                } else {
+                    truncated = true
+                }
+            }
+        }
+    }
+    .Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Report builder & formatters
+// ---------------------------------------------------------------------------
+
+priv fn ib_is_active_kind(kind: str) -> bool {
+    kind == "direct" || kind == "direct_menu"
+}
+
+priv fn ib_push_conflict(
+    mut out: Vec<InspectBindingConflict>,
+    mut truncated: bool,
+    a: InspectBindingEntry,
+    b: InspectBindingEntry,
+    kind: str,
+    debug_mod: str,
+) {
+    if out.len() >= INSPECT_BINDINGS_MAX_CONFLICTS {
+        truncated = true
+        return
+    }
+    let req_k: str = if kind == "debug_chord" { debug_mod.clone() } else { "" }
+    out.push(InspectBindingConflict {
+        kind: kind.clone()
+        active_collision: ib_is_active_kind(kind)
+        source_id: a.source_id.clone()
+        id: a.id.clone()
+        mapping_name: a.mapping_name.clone()
+        other_source_id: b.source_id.clone()
+        other_id: b.id.clone()
+        other_mapping_name: b.mapping_name.clone()
+        other_is_default: b.is_default
+        other_origin: b.origin.clone()
+        key_type: a.key_type
+        sdk_key: a.sdk_key
+        native_key: a.native_key.clone()
+        mod_mask: a.mod_mask
+        context: a.context
+        other_context: b.context
+        requires_key: move req_k
+        note: b.note.clone()
+    })
+}
+
+priv fn ib_match_key_against(
+    spec: InspectKeySpec,
+    e: InspectBindingEntry,
+    debug_mod: str,
+    mut out: Vec<InspectKeyMatch>,
+) {
+    if e.unbound { return }
+    if !ib_same_physical_key(
+        spec.key_type, spec.native_key_code, spec.sdk_key, spec.native_key,
+        e.key_type, e.native_key_code, e.sdk_key, e.native_key,
+    ) {
+        return
+    }
+    // Candidate raw gameplay keys are evaluated in the in-game world context.
+    let kind: str = if !ib_contexts_overlap(content.KEYCTX_INGAME, e.context) {
+        "other_context"
+    } else if e.activation == "debug_chord" {
+        "debug_chord"
+    } else if e.mod_mask != spec.mod_mask {
+        "modifier_mismatch"
+    } else {
+        e.activation.clone()
+    }
+    let req_k: str = if kind == "debug_chord" { debug_mod.clone() } else { "" }
+    out.push(InspectKeyMatch {
+        kind: kind.clone()
+        active_collision: ib_is_active_kind(kind)
+        source_id: e.source_id.clone()
+        id: e.id.clone()
+        mapping_name: e.mapping_name.clone()
+        context: e.context
+        mod_mask: e.mod_mask
+        is_default: e.is_default
+        origin: e.origin.clone()
+        requires_key: move req_k
+        note: e.note.clone()
+    })
+}
+
+priv fn ib_build_report(
+    primary_path: str,
+    against_paths: [str],
+    raw_keys: [str],
+    baseline: str,
+    bindings_file: str,
+) -> Result<InspectBindingsReport, str> needs { std.sys.Fs } {
+    if baseline != "26.4.1" && baseline != "none" {
+        return .Err("invalid --baseline '${baseline}' (expected '26.4.1' or 'none')")
+    }
+    if against_paths.len() > INSPECT_BINDINGS_MAX_AGAINST {
+        return .Err("too many --against paths (maximum ${INSPECT_BINDINGS_MAX_AGAINST})")
+    }
+    if raw_keys.len() > INSPECT_BINDINGS_MAX_KEYS {
+        return .Err("too many --key flags (maximum ${INSPECT_BINDINGS_MAX_KEYS})")
+    }
+    let parsed_keys: Vec<InspectKeySpec> = Vec.with_capacity<InspectKeySpec>(raw_keys.len())
+    let ki: u64 = 0u64
+    while ki < raw_keys.len() {
+        match ib_parse_key_spec(raw_keys[ki], false) {
+            .Ok(s) => parsed_keys.push(move s),
+            .Err(msg) => return .Err(move msg),
+        }
+        ki += 1u64
+    }
+
+    let sources: Vec<InspectBindingSource> = Vec.new<InspectBindingSource>()
+    let mods: Vec<InspectBindingEntry> = Vec.new<InspectBindingEntry>()
+    let truncated: bool = false
+    match ib_load_artifact(primary_path, mut sources, mut mods, mut truncated) {
+        .Ok(_) => (),
+        .Err(msg) => return .Err(move msg),
+    }
+    let ai: u64 = 0u64
+    while ai < against_paths.len() {
+        match ib_load_artifact(against_paths[ai], mut sources, mut mods, mut truncated) {
+            .Ok(_) => (),
+            .Err(msg) => return .Err(move msg),
+        }
+        ai += 1u64
+    }
+
+    let vanilla: Vec<InspectBindingEntry> = if baseline == "26.4.1" {
+        ib_vanilla_26_4_1_baseline()
+    } else {
+        Vec.new<InspectBindingEntry>()
+    }
+    let unknown: Vec<InspectBindingEntry> = Vec.new<InspectBindingEntry>()
+    if bindings_file.len() > 0u64 {
+        match ib_apply_bindings_file(bindings_file, mut vanilla, mut mods, mut unknown, mut truncated) {
+            .Ok(_) => (),
+            .Err(msg) => return .Err(move msg),
+        }
+    }
+
+    let debug_mod: str = "key.keyboard.unknown"
+    let vi: u64 = 0u64
+    while vi < vanilla.len() {
+        if vanilla[vi].mapping_name == "key.debug.modifier" {
+            debug_mod = vanilla[vi].native_key.clone()
+            break
+        }
+        vi += 1u64
+    }
+
+    let conflicts: Vec<InspectBindingConflict> = Vec.new<InspectBindingConflict>()
+    let i: u64 = 0u64
+    while i < mods.len() {
+        if !mods[i].unbound {
+            // Mod vs mod (within same artifact or across --against artifacts).
+            let j: u64 = i + 1u64
+            while j < mods.len() {
+                if !mods[j].unbound
+                    && mods[i].mod_mask == mods[j].mod_mask
+                    && ib_contexts_overlap(mods[i].context, mods[j].context)
+                    && ib_same_physical_key(
+                        mods[i].key_type, mods[i].native_key_code, mods[i].sdk_key, mods[i].native_key,
+                        mods[j].key_type, mods[j].native_key_code, mods[j].sdk_key, mods[j].native_key,
+                    )
+                {
+                    ib_push_conflict(mut conflicts, mut truncated, mods[i], mods[j], "direct", debug_mod)
+                }
+                j += 1u64
+            }
+            // Mod vs vanilla baseline.
+            let v: u64 = 0u64
+            while v < vanilla.len() {
+                if !vanilla[v].unbound
+                    && ib_contexts_overlap(mods[i].context, vanilla[v].context)
+                    && ib_same_physical_key(
+                        mods[i].key_type, mods[i].native_key_code, mods[i].sdk_key, mods[i].native_key,
+                        vanilla[v].key_type, vanilla[v].native_key_code, vanilla[v].sdk_key, vanilla[v].native_key,
+                    )
+                {
+                    if vanilla[v].activation == "debug_chord" || mods[i].mod_mask == vanilla[v].mod_mask {
+                        ib_push_conflict(mut conflicts, mut truncated, mods[i], vanilla[v], vanilla[v].activation, debug_mod)
+                    }
+                }
+                v += 1u64
+            }
+            // Mod vs unknown bindings from --bindings-file.
+            let u: u64 = 0u64
+            while u < unknown.len() {
+                if !unknown[u].unbound
+                    && mods[i].mod_mask == unknown[u].mod_mask
+                    && ib_same_physical_key(
+                        mods[i].key_type, mods[i].native_key_code, mods[i].sdk_key, mods[i].native_key,
+                        unknown[u].key_type, unknown[u].native_key_code, unknown[u].sdk_key, unknown[u].native_key,
+                    )
+                {
+                    ib_push_conflict(mut conflicts, mut truncated, mods[i], unknown[u], "unknown_mod", debug_mod)
+                }
+                u += 1u64
+            }
+        }
+        i += 1u64
+    }
+
+    let key_checks: Vec<InspectKeyCheck> = Vec.with_capacity<InspectKeyCheck>(parsed_keys.len())
+    let pi: u64 = 0u64
+    while pi < parsed_keys.len() {
+        let matches: Vec<InspectKeyMatch> = Vec.new<InspectKeyMatch>()
+        let mi: u64 = 0u64
+        while mi < mods.len() {
+            ib_match_key_against(parsed_keys[pi], mods[mi], debug_mod, mut matches)
+            mi += 1u64
+        }
+        let v: u64 = 0u64
+        while v < vanilla.len() {
+            ib_match_key_against(parsed_keys[pi], vanilla[v], debug_mod, mut matches)
+            v += 1u64
+        }
+        let u: u64 = 0u64
+        while u < unknown.len() {
+            ib_match_key_against(parsed_keys[pi], unknown[u], debug_mod, mut matches)
+            u += 1u64
+        }
+        let spec_copy: InspectKeySpec = InspectKeySpec {
+            input: parsed_keys[pi].input.clone()
+            key_type: parsed_keys[pi].key_type
+            sdk_key: parsed_keys[pi].sdk_key
+            native_key_code: parsed_keys[pi].native_key_code
+            native_key: parsed_keys[pi].native_key.clone()
+            mod_mask: parsed_keys[pi].mod_mask
+            unbound: parsed_keys[pi].unbound
+        }
+        key_checks.push(InspectKeyCheck { spec: move spec_copy, matches: move matches })
+        pi += 1u64
+    }
+
+    .Ok(InspectBindingsReport {
+        baseline: baseline.clone()
+        debug_modifier: move debug_mod
+        sources: move sources
+        bindings: move mods
+        unknown_bindings: move unknown
+        conflicts: move conflicts
+        key_checks: move key_checks
+        truncated: truncated
+    })
+}
+
+priv fn ib_push_mods_json(mut w: prim.JsonWriter, mask: u16) {
+    w.begin_arr()
+    if (mask & content.KEYMOD_SHIFT) != 0u16 { w.str_val("shift") }
+    if (mask & content.KEYMOD_CTRL) != 0u16 { w.str_val("ctrl") }
+    if (mask & content.KEYMOD_ALT) != 0u16 { w.str_val("alt") }
+    if (mask & content.KEYMOD_SUPER) != 0u16 { w.str_val("super") }
+    w.end_arr()
+}
+
+priv fn ib_push_entry_json(mut w: prim.JsonWriter, e: InspectBindingEntry) {
+    w.begin_obj()
+    w.key("source_id"); w.str_val(e.source_id)
+    w.key("id"); w.str_val(e.id)
+    w.key("mapping_name"); w.str_val(e.mapping_name)
+    w.key("category"); w.str_val(e.category)
+    w.key("key_type"); w.str_val(ib_key_type_name(e.key_type))
+    w.key("sdk_key")
+    if e.sdk_key >= 0i32 { w.i64_val(e.sdk_key.to_i64()) } else { w.null_val() }
+    w.key("native_key_code")
+    if e.native_key_code > 0i32 { w.i64_val(e.native_key_code.to_i64()) } else { w.null_val() }
+    w.key("native_key"); w.str_val(e.native_key)
+    w.key("mod_mask"); w.u64_val(e.mod_mask.to_u64())
+    w.key("modifiers"); ib_push_mods_json(mut w, e.mod_mask)
+    w.key("context"); w.str_val(ib_context_name(e.context))
+    w.key("unbound"); w.bool_val(e.unbound)
+    w.key("is_default"); w.bool_val(e.is_default)
+    w.key("origin"); w.str_val(e.origin)
+    w.end_obj()
+}
+
+priv fn ib_format_report_json(r: InspectBindingsReport) -> str {
+    let w: prim.JsonWriter = prim.JsonWriter.with_capacity(2048u64)
+    w.begin_obj()
+    w.key("ok"); w.bool_val(true)
+    w.key("advisory"); w.bool_val(true)
+    w.key("baseline"); w.str_val(r.baseline)
+    w.key("debug_modifier"); w.str_val(r.debug_modifier)
+    w.key("truncated"); w.bool_val(r.truncated)
+
+    w.key("sources"); w.begin_arr()
+    let si: u64 = 0u64
+    while si < r.sources.len() {
+        let s: view InspectBindingSource = r.sources[si]
+        w.begin_obj()
+        w.key("path"); w.str_val(s.path)
+        w.key("source_id"); w.str_val(s.source_id)
+        w.key("kind"); w.str_val(s.kind)
+        w.key("digest_ok")
+        match s.digest_ok {
+            .Some(b) => w.bool_val(b),
+            .None => w.null_val(),
+        }
+        w.key("binding_count"); w.u64_val(s.binding_count)
+        w.end_obj()
+        si += 1u64
+    }
+    w.end_arr()
+
+    w.key("bindings"); w.begin_arr()
+    let bi: u64 = 0u64
+    while bi < r.bindings.len() {
+        ib_push_entry_json(mut w, r.bindings[bi])
+        bi += 1u64
+    }
+    w.end_arr()
+
+    w.key("unknown_bindings"); w.begin_arr()
+    let ui: u64 = 0u64
+    while ui < r.unknown_bindings.len() {
+        ib_push_entry_json(mut w, r.unknown_bindings[ui])
+        ui += 1u64
+    }
+    w.end_arr()
+
+    w.key("conflicts"); w.begin_arr()
+    let ci: u64 = 0u64
+    while ci < r.conflicts.len() {
+        let c: view InspectBindingConflict = r.conflicts[ci]
+        w.begin_obj()
+        w.key("kind"); w.str_val(c.kind)
+        w.key("active_collision"); w.bool_val(c.active_collision)
+        w.key("source_id"); w.str_val(c.source_id)
+        w.key("id"); w.str_val(c.id)
+        w.key("mapping_name"); w.str_val(c.mapping_name)
+        w.key("other_source_id"); w.str_val(c.other_source_id)
+        w.key("other_id"); w.str_val(c.other_id)
+        w.key("other_mapping_name"); w.str_val(c.other_mapping_name)
+        w.key("other_is_default"); w.bool_val(c.other_is_default)
+        w.key("other_origin"); w.str_val(c.other_origin)
+        w.key("key_type"); w.str_val(ib_key_type_name(c.key_type))
+        w.key("sdk_key")
+        if c.sdk_key >= 0i32 { w.i64_val(c.sdk_key.to_i64()) } else { w.null_val() }
+        w.key("native_key"); w.str_val(c.native_key)
+        w.key("mod_mask"); w.u64_val(c.mod_mask.to_u64())
+        w.key("modifiers"); ib_push_mods_json(mut w, c.mod_mask)
+        w.key("context"); w.str_val(ib_context_name(c.context))
+        w.key("other_context"); w.str_val(ib_context_name(c.other_context))
+        if c.requires_key.len() > 0u64 {
+            w.key("requires_key"); w.str_val(c.requires_key)
+        }
+        if c.note.len() > 0u64 {
+            w.key("note"); w.str_val(c.note)
+        }
+        w.end_obj()
+        ci += 1u64
+    }
+    w.end_arr()
+
+    w.key("key_checks"); w.begin_arr()
+    let ki: u64 = 0u64
+    while ki < r.key_checks.len() {
+        let kc: view InspectKeyCheck = r.key_checks[ki]
+        let has_active: bool = false
+        let mi: u64 = 0u64
+        while mi < kc.matches.len() {
+            if kc.matches[mi].active_collision { has_active = true; break }
+            mi += 1u64
+        }
+        w.begin_obj()
+        w.key("input"); w.str_val(kc.spec.input)
+        w.key("key_type"); w.str_val(ib_key_type_name(kc.spec.key_type))
+        w.key("sdk_key")
+        if kc.spec.sdk_key >= 0i32 { w.i64_val(kc.spec.sdk_key.to_i64()) } else { w.null_val() }
+        w.key("native_key_code")
+        if kc.spec.native_key_code > 0i32 { w.i64_val(kc.spec.native_key_code.to_i64()) } else { w.null_val() }
+        w.key("native_key"); w.str_val(kc.spec.native_key)
+        w.key("mod_mask"); w.u64_val(kc.spec.mod_mask.to_u64())
+        w.key("modifiers"); ib_push_mods_json(mut w, kc.spec.mod_mask)
+        w.key("context"); w.str_val("ingame")
+        w.key("has_active_collision"); w.bool_val(has_active)
+        w.key("matches"); w.begin_arr()
+        let mj: u64 = 0u64
+        while mj < kc.matches.len() {
+            let m: view InspectKeyMatch = kc.matches[mj]
+            w.begin_obj()
+            w.key("kind"); w.str_val(m.kind)
+            w.key("active_collision"); w.bool_val(m.active_collision)
+            w.key("source_id"); w.str_val(m.source_id)
+            w.key("id"); w.str_val(m.id)
+            w.key("mapping_name"); w.str_val(m.mapping_name)
+            w.key("context"); w.str_val(ib_context_name(m.context))
+            w.key("mod_mask"); w.u64_val(m.mod_mask.to_u64())
+            w.key("modifiers"); ib_push_mods_json(mut w, m.mod_mask)
+            w.key("is_default"); w.bool_val(m.is_default)
+            w.key("origin"); w.str_val(m.origin)
+            if m.requires_key.len() > 0u64 {
+                w.key("requires_key"); w.str_val(m.requires_key)
+            }
+            if m.note.len() > 0u64 {
+                w.key("note"); w.str_val(m.note)
+            }
+            w.end_obj()
+            mj += 1u64
+        }
+        w.end_arr()
+        w.end_obj()
+        ki += 1u64
+    }
+    w.end_arr()
+
+    w.end_obj()
+    w.finish()
+}
+
+priv fn ib_print_report_text(r: InspectBindingsReport) needs { std.sys.Stdio } {
+    out_line("bindings (advisory, baseline=${r.baseline}, debug_modifier=${r.debug_modifier}, count=${r.bindings.len()}, unknown=${r.unknown_bindings.len()}, conflicts=${r.conflicts.len()}):")
+    let bi: u64 = 0u64
+    while bi < r.bindings.len() {
+        let e: view InspectBindingEntry = r.bindings[bi]
+        let tag: str = if e.is_default { "default" } else { e.origin.clone() }
+        out_line("  - ${e.source_id} ${e.id} (${e.mapping_name}) -> ${e.native_key} [${ib_key_type_name(e.key_type)} ctx=${ib_context_name(e.context)} mods=${e.mod_mask} ${tag}]")
+        bi += 1u64
+    }
+    if r.unknown_bindings.len() > 0u64 {
+        out_line("unknown_bindings (${r.unknown_bindings.len()}):")
+        let ui: u64 = 0u64
+        while ui < r.unknown_bindings.len() {
+            let u: view InspectBindingEntry = r.unknown_bindings[ui]
+            out_line("  - ${u.mapping_name} -> ${u.native_key} [bindings_file]")
+            ui += 1u64
+        }
+    }
+    if r.conflicts.len() > 0u64 {
+        out_line("conflicts (${r.conflicts.len()}):")
+        let ci: u64 = 0u64
+        while ci < r.conflicts.len() {
+            let c: view InspectBindingConflict = r.conflicts[ci]
+            let req: str = if c.requires_key.len() > 0u64 { " (requires ${c.requires_key})" } else { "" }
+            out_line("  - [${c.kind}] ${c.source_id}:${c.id} <-> ${c.other_source_id}:${c.other_mapping_name} on ${c.native_key}${req}")
+            ci += 1u64
+        }
+    }
+    if r.key_checks.len() > 0u64 {
+        out_line("key_checks (${r.key_checks.len()}):")
+        let ki: u64 = 0u64
+        while ki < r.key_checks.len() {
+            let kc: view InspectKeyCheck = r.key_checks[ki]
+            out_line("  - ${kc.spec.input} (${kc.spec.native_key}): ${kc.matches.len()} match(es)")
+            let mi: u64 = 0u64
+            while mi < kc.matches.len() {
+                let m: view InspectKeyMatch = kc.matches[mi]
+                out_line("      [${m.kind}] ${m.source_id}:${m.mapping_name} (ctx=${ib_context_name(m.context)}, origin=${m.origin})")
+                mi += 1u64
+            }
+            ki += 1u64
+        }
+    }
+}
+
+priv fn cmd_inspect_bindings(
+    path: str,
+    against_paths: [str],
+    raw_keys: [str],
+    baseline: str,
+    bindings_file: str,
+    as_json: bool,
+) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    match ib_build_report(path, against_paths, raw_keys, baseline, bindings_file) {
+        .Ok(rep) => {
+            if as_json {
+                out_line(ib_format_report_json(rep))
+            } else {
+                ib_print_report_text(rep)
+            }
+            0u8
+        },
+        .Err(msg) => {
+            cli_err_out(as_json, msg)
+            1u8
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests (#3779)
+// ---------------------------------------------------------------------------
+
+test "issue_3779_inspect_bindings_manifest_clot_baseline_and_overrides" {
+    // Baseline matches all 64 Minecraft 26.4.1 Options KeyMappings.
+    let base_v: Vec<InspectBindingEntry> = ib_vanilla_26_4_1_baseline()
+    assert base_v.len() == 64u64
+
+    // Round-trip key spec parsing (letters, GLFW codes, canonical names, mouse, modifiers).
+    let .Ok(kj) = ib_parse_key_spec("j", false) else { assert false; return }
+    assert kj.sdk_key == 74i32 && kj.native_key_code == 13i32 && kj.native_key == "key.keyboard.j" && kj.mod_mask == 0u16
+    let .Ok(k74) = ib_parse_key_spec("74", false) else { assert false; return }
+    assert k74.native_key == "key.keyboard.j"
+    let .Ok(ksj) = ib_parse_key_spec("shift+ctrl+j", false) else { assert false; return }
+    assert ksj.mod_mask == (content.KEYMOD_SHIFT | content.KEYMOD_CTRL)
+    let .Ok(kmr) = ib_parse_key_spec("key.mouse.right", false) else { assert false; return }
+    assert kmr.key_type == content.KEYTYPE_MOUSE && kmr.sdk_key == 1i32 && kmr.native_key_code == 3i32
+    assert ib_parse_key_spec("key.keyboard.unknown", false) is .Err
+    assert ib_parse_key_spec("key.keyboard.unknown", true) is .Ok
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir: str = pjoin(std.sys.temp_dir(), "marrow-i3779-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(dir)
+        defer { fs_remove_tree_quiet(dir) }
+
+        let helm_dir: str = pjoin(dir, "helm")
+        let trim_dir: str = pjoin(dir, "trim")
+        assert fs_mkdir_all(helm_dir) && fs_mkdir_all(trim_dir)
+        let helm_man: str = pjoin(helm_dir, "marrow.blood")
+        let trim_man: str = pjoin(trim_dir, "marrow.blood")
+        let helm_src: str = """
+            Mod {
+                id: "helm"
+                version: "1.0.0"
+                side: .Client
+                mc: ["26.4.1"]
+                caps: [.Input]
+                hooks: []
+                keybinds: [
+                    Keybind { id: "helm:friends", category: "helm:flight", default_key: 79 },
+                    Keybind { id: "helm:open/map", category: "helm:flight", default_key: 74 },
+                    Keybind { id: "helm:scan", category: "helm:flight", default_key: 73 },
+                    Keybind { id: "helm:go", category: "helm:flight", default_key: 71 },
+                    Keybind { id: "helm:editor", category: "helm:flight", default_key: 89, context: .Gui },
+                    Keybind { id: "helm:off", category: "helm:flight" }
+                ]
+            }
+            """
+        let trim_src: str = """
+            Mod {
+                id: "trim"
+                version: "1.0.0"
+                side: .Client
+                mc: ["26.4.1"]
+                caps: [.Input]
+                hooks: []
+                keybinds: [
+                    Keybind { id: "trim:site", category: "trim:nav", default_key: 74 },
+                    Keybind { id: "trim:alt", category: "trim:nav", default_key: 74, mods: [.Alt] },
+                    Keybind { id: "trim:click", category: "trim:nav", key_type: .Mouse, default_key: 4 }
+                ]
+            }
+            """
+        assert fs_write_text(helm_man, helm_src)
+        assert fs_write_text(trim_man, trim_src)
+
+        // Fuse helm into a real .clot image (content-only, no compile).
+        let fr: FuseRunResult = fuse_mods_from_dir_opts(helm_dir, false, false)
+        assert fr.summary.err.len() == 0u64
+        let helm_clot: str = pjoin(dir, "helm.clot")
+        assert fs_write_bytes(helm_clot, fr.summary.image.view_of())
+
+        // 1. Inspect helm.clot against trim/marrow.blood and stock 26.4.1 baseline.
+        let .Ok(rep) = ib_build_report(helm_clot, [trim_man], ["j", "y", "o", "i", "g"], "26.4.1", "") else {
+            assert false
+            return
+        }
+        assert rep.sources.len() == 2u64
+        assert rep.sources[0u64].digest_ok == .Some(true)
+        assert rep.bindings.len() == 9u64
+        assert rep.debug_modifier == "key.keyboard.f3"
+        assert !rep.truncated
+
+        // Verify classification of O (direct_menu), I (debug_chord), G (optional_action), J (mod-vs-mod direct).
+        let saw_o_menu: bool = false
+        let saw_i_dbg: bool = false
+        let saw_g_opt: bool = false
+        let saw_j_mod: bool = false
+        let saw_j_alt: bool = false
+        let ci: u64 = 0u64
+        while ci < rep.conflicts.len() {
+            let c: view InspectBindingConflict = rep.conflicts[ci]
+            if c.id == "helm:friends" && c.other_mapping_name == "key.friends" && c.kind == "direct_menu" && c.active_collision {
+                saw_o_menu = true
+            }
+            if c.id == "helm:scan" && c.other_mapping_name == "key.debug.copyRecreateCommand" && c.kind == "debug_chord" && !c.active_collision && c.requires_key == "key.keyboard.f3" {
+                saw_i_dbg = true
+            }
+            if c.id == "helm:go" && c.other_mapping_name == "key.quickActions" && c.kind == "optional_action" && !c.active_collision {
+                saw_g_opt = true
+            }
+            if c.id == "helm:open/map" && c.other_id == "trim:site" && c.kind == "direct" && c.active_collision {
+                saw_j_mod = true
+            }
+            if c.other_id == "trim:alt" {
+                saw_j_alt = true
+            }
+            ci += 1u64
+        }
+        assert saw_o_menu && saw_i_dbg && saw_g_opt && saw_j_mod && !saw_j_alt
+
+        // Candidate raw key Y hits only helm:editor (GUI) as other_context (not active in-game).
+        let ky: view InspectKeyCheck = rep.key_checks[1u64]
+        assert ky.spec.native_key == "key.keyboard.y"
+        assert ky.matches.len() == 1u64
+        assert ky.matches[0u64].id == "helm:editor" && ky.matches[0u64].kind == "other_context" && !ky.matches[0u64].active_collision
+
+        // JSON is valid and marks defaults & advisory.
+        let js: str = ib_format_report_json(rep)
+        assert is_valid_json_text(js)
+        assert js.contains("\"advisory\":true")
+        assert js.contains("\"is_default\":true")
+        assert js.contains("\"key.mouse.4\"")
+
+        // 2. Explicit key-only --bindings-file moves key.friends O -> J, updates debug modifier, and isolates unknown mod keys.
+        let bf: str = pjoin(dir, "keys.txt")
+        assert fs_write_text(bf, "# key-only fixture\nkey_key.friends:key.keyboard.j\nkey.debug.modifier:key.keyboard.f9\nkey_key.other_mod.ping:key.keyboard.k\n")
+        let .Ok(rep2) = ib_build_report(helm_man, [], ["o", "j", "k"], "26.4.1", bf) else {
+            assert false
+            return
+        }
+        assert rep2.debug_modifier == "key.keyboard.f9"
+        assert rep2.unknown_bindings.len() == 1u64
+        assert rep2.unknown_bindings[0u64].mapping_name == "key.other_mod.ping"
+        assert !rep2.unknown_bindings[0u64].is_default
+        let moved_to_j: bool = false
+        let still_on_o: bool = false
+        let c2: u64 = 0u64
+        while c2 < rep2.conflicts.len() {
+            let c: view InspectBindingConflict = rep2.conflicts[c2]
+            if c.other_mapping_name == "key.friends" && c.id == "helm:open/map" && !c.other_is_default && c.other_origin == "bindings_file" {
+                moved_to_j = true
+            }
+            if c.other_mapping_name == "key.friends" && c.id == "helm:friends" {
+                still_on_o = true
+            }
+            c2 += 1u64
+        }
+        assert moved_to_j && !still_on_o
+        // Raw key K reports unknown_mod separately (not an active known collision).
+        let kk: view InspectKeyCheck = rep2.key_checks[2u64]
+        assert kk.matches.len() == 1u64 && kk.matches[0u64].kind == "unknown_mod" && !kk.matches[0u64].active_collision
+
+        // 3. --baseline none suppresses vanilla collisions.
+        let .Ok(rep_none) = ib_build_report(helm_man, [], [], "none", "") else { assert false; return }
+        assert rep_none.conflicts.len() == 0u64
+
+        // 4. Non-key lines in --bindings-file are rejected; tampered .clot digest is rejected.
+        let bad_bf: str = pjoin(dir, "bad_keys.txt")
+        assert fs_write_text(bad_bf, "gamma:1.0\n")
+        assert ib_build_report(helm_man, [], [], "26.4.1", bad_bf) is .Err
+
+        let bad_clot: str = pjoin(dir, "bad.clot")
+        let tampered: Vec<u8> = fuse_clone_slice(fr.summary.image.view_of())
+        let last_i: u64 = tampered.len() - 1u64
+        tampered[last_i] = tampered[last_i] ^ 0x01u8
+        assert fs_write_bytes(bad_clot, tampered.view_of())
+        assert ib_build_report(bad_clot, [], [], "26.4.1", "") is .Err
+    }
+}

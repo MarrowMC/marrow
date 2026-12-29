@@ -12928,7 +12928,7 @@ priv fn format_inspect_json(
 priv const INSPECT_DEFAULT_ASSETS_LIMIT: u64 = 128u64
 priv const INSPECT_MAX_ASSETS_LIMIT: u64 = 4096u64
 priv const INSPECT_MAX_ASSET_VFS_ENTRIES: u64 = 262_144u64
-priv const INSPECT_USAGE: str = "usage: marrow inspect <file.clot|file.mcnt|file.marrow> [--content] [--members] [--assets [--prefix <p>] [--limit <N>] [--offset <N>]] [--json]"
+priv const INSPECT_USAGE: str = "usage: marrow inspect <file.clot|file.mcnt|file.marrow|marrow.blood> [--content] [--members] [--assets [--prefix <p>] [--limit <N>] [--offset <N>]] [--bindings [--against <path>]... [--key <k>]... [--baseline 26.4.1|none] [--bindings-file <path>]] [--json]"
 
 priv struct InspectAssetRef {
     pub path: str
@@ -13315,6 +13315,12 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
     let asset_prefix: str = ""
     let asset_limit: u64 = INSPECT_DEFAULT_ASSETS_LIMIT
     let asset_offset: u64 = 0u64
+    let show_bindings: bool = false
+    let has_binding_opt: bool = false
+    let bind_keys: Vec<str> = Vec.new<str>()
+    let bind_against: Vec<str> = Vec.new<str>()
+    let bind_baseline: str = "26.4.1"
+    let bind_file: str = ""
     let i: u64 = 1u64
     while i < args.len() {
         let a: str = args[i].clone()
@@ -13326,6 +13332,48 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
             show_members = true
         } else if a == "--assets" {
             show_assets = true
+        } else if a == "--bindings" {
+            show_bindings = true
+        } else if a == "--key" {
+            if i + 1u64 >= args.len() {
+                cli_err_out(want_json, "--key requires a value")
+                return 2u8
+            }
+            i += 1u64
+            bind_keys.push(args[i].clone())
+            has_binding_opt = true
+        } else if a == "--against" {
+            if i + 1u64 >= args.len() {
+                cli_err_out(want_json, "--against requires a value")
+                return 2u8
+            }
+            i += 1u64
+            if args[i].len() == 0u64 || fuse_has_control_chars(args[i]) {
+                cli_err_out(want_json, "invalid --against path")
+                return 2u8
+            }
+            bind_against.push(args[i].clone())
+            has_binding_opt = true
+        } else if a == "--baseline" {
+            if i + 1u64 >= args.len() {
+                cli_err_out(want_json, "--baseline requires a value")
+                return 2u8
+            }
+            i += 1u64
+            bind_baseline = args[i].clone()
+            has_binding_opt = true
+        } else if a == "--bindings-file" {
+            if i + 1u64 >= args.len() {
+                cli_err_out(want_json, "--bindings-file requires a value")
+                return 2u8
+            }
+            i += 1u64
+            if args[i].len() == 0u64 || fuse_has_control_chars(args[i]) {
+                cli_err_out(want_json, "invalid --bindings-file path")
+                return 2u8
+            }
+            bind_file = args[i].clone()
+            has_binding_opt = true
         } else if a == "--prefix" {
             if i + 1u64 >= args.len() {
                 cli_err_out(want_json, "--prefix requires a value")
@@ -13389,9 +13437,20 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
         cli_err_out(want_json, "--prefix, --limit, and --offset require --assets")
         return 2u8
     }
+    if has_binding_opt && !show_bindings {
+        cli_err_out(want_json, "--key, --against, --baseline, and --bindings-file require --bindings")
+        return 2u8
+    }
+    if show_bindings && (show_content || show_members || show_assets) {
+        cli_err_out(want_json, "--bindings cannot be combined with --content, --members, or --assets")
+        return 2u8
+    }
     if path.len() == 0u64 {
         cli_err_out(want_json, "missing <file.clot|file.mcnt|file.marrow>")
         return 2u8
+    }
+    if show_bindings {
+        return cmd_inspect_bindings(path, bind_against.view_of(), bind_keys.view_of(), bind_baseline, bind_file, as_json)
     }
     let path_raw: [u8] = path
     if prim.has_ext_ci(path_raw, ".mcnt") {
