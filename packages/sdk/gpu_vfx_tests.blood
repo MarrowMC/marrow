@@ -1149,3 +1149,73 @@ test "issue_2605_sim_mesh_hash_index_tracks_live_and_rejects_stale" {
         })
     }
 }
+
+priv layer Gv3431BonesInvoker(expect_hash: u64, expect_len: u64): VtableInvoker {
+    fn on_error(ctx: VtableCallCtx, _svc_id: u32, _op: u32, _code: i32) {
+        assert (ctx.granted_caps & abi_vtable.SVC_BIT_GPU) == 0u64
+    }
+    fn call(_ctx: VtableCallCtx, svc_id: u32, op: u32, in_bytes: [u8], mut out: [u8]) -> i32 {
+        assert svc_id == abi_vtable.SVC_GPU && op == OP_GPU_BONES_UPLOAD
+        assert in_bytes.len() == expect_len
+        assert std.hash.xxh64(in_bytes, 0u64) == expect_hash
+        out[0u64] = 1u8
+        1i32
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gv_3431_upload_zero_alloc(first_bone: u16, mats: [f32], expect_hash: u64, expect_len: u64) {
+    let granted: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    let denied: VtableCallCtx = mock_ctx(0u64)
+    provide { marrow.VtableInvoker = Gv3431BonesInvoker(expect_hash, expect_len) } {
+        provide { marrow.Gpu = BmodGpuLayer(granted) } {
+            assert Gpu.bones_upload(first_bone, mats)
+        }
+        provide { marrow.Gpu = BmodGpuLayer(denied) } {
+            assert !Gpu.bones_upload(first_bone, mats)
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gv_3431_reject_zero_alloc(mats_257: [f32]) {
+    let granted: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    provide { marrow.VtableInvoker = Gv3431BonesInvoker(0u64, 0u64) } {
+        provide { marrow.Gpu = BmodGpuLayer(granted) } {
+            assert !Gpu.bones_upload(0u16, mats_257[0u64..0u64])
+            assert !Gpu.bones_upload(1u16, mats_257[0u64..11u64])
+            assert !Gpu.bones_upload(2u16, mats_257[0u64..(255u64 * 12u64)])
+            assert !Gpu.bones_upload(0u16, mats_257)
+        }
+    }
+}
+
+test "issue_3431_bmod_bones_upload_zero_alloc_and_byte_identical" {
+    let mats: Vec<f32> = Vec.with_capacity<f32>(257u64 * 12u64)
+    for i in 0u64..(257u64 * 12u64) {
+        mats.push(i.to_f32() * 0.25f32 - 17.5f32)
+    }
+    let mv: [f32] = mats.view_of()
+    let cases: [(u16, u64); 8] = [
+        (1u16, 1u64),
+        (1u16, 4u64),
+        (1u16, 5u64),
+        (3u16, 32u64),
+        (3u16, 33u64),
+        (10u16, 128u64),
+        (1u16, 255u64),
+        (0u16, 256u64),
+    ]
+    for (fb, bones) in cases {
+        let sub: [f32] = mv[0u64..(bones * 12u64)]
+        let w: prim.ByteWriter = prim.ByteWriter.with_capacity(8u64 + sub.len() * 4u64)
+        w.push_u16_le(fb)
+        w.push_u16_le(0u16)
+        w.push_u32_le(sub.len().to_u32())
+        for i in 0u64..sub.len() { w.push_f32_le(sub[i]) }
+        let want: Vec<u8> = w.into_vec()
+        let h: u64 = std.hash.xxh64(want.view_of(), 0u64)
+        gv_3431_upload_zero_alloc(fb, sub, h, want.len())
+    }
+    gv_3431_reject_zero_alloc(mv)
+}

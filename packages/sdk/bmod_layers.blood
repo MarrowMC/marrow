@@ -5475,6 +5475,38 @@ priv fn bmod_lod_upsert_invoke(ctx: VtableCallCtx, req: [u8]) -> u32 needs { Vta
     decode_u32_resp(out[0u64..n]) ?? LOD_BAD_ARG
 }
 
+@budget(max_heap_allocs: 0)
+priv fn bmod_encode_bones_upload_into(mut dst: [u8], first_bone: u16, mats_3x4: [f32]) -> u64 {
+    let n: u64 = mats_3x4.len()
+    let total: u64 = 8u64 + n * 4u64
+    if dst.len() < total {
+        return 0u64
+    }
+    wire.put_u16_le(mut dst, 0u64, first_bone)
+    wire.put_u16_le(mut dst, 2u64, 0u16)
+    wire.put_u32_le(mut dst, 4u64, n.to_u32())
+    let i: u64 = 0u64
+    while i < n {
+        wire.put_f32_le(mut dst, 8u64 + i * 4u64, mats_3x4[i])
+        i += 1u64
+    }
+    total
+}
+
+priv fn bmod_call_bones_upload_32(ctx: VtableCallCtx, first_bone: u16, mats_3x4: [f32]) -> bool needs { VtableInvoker } {
+    let req: [u8; 1544] = [0u8; 1544]
+    let total: u64 = bmod_encode_bones_upload_into(mut req, first_bone, mats_3x4)
+    if total == 0u64 { return false }
+    bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_BONES_UPLOAD, req[0u64..total])
+}
+
+priv fn bmod_call_bones_upload_256(ctx: VtableCallCtx, first_bone: u16, mats_3x4: [f32]) -> bool needs { VtableInvoker } {
+    let req: [u8; 12296] = [0u8; 12296]
+    let total: u64 = bmod_encode_bones_upload_into(mut req, first_bone, mats_3x4)
+    if total == 0u64 { return false }
+    bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_BONES_UPLOAD, req[0u64..total])
+}
+
 /// Capability-checked vtable proxy layer implementing `Gpu` (`abi_vtable.SVC_GPU`).
 ///
 /// Named `BmodGpuLayer` to match `manifest.emit_bmod_entry_shim` verbatim while
@@ -5520,17 +5552,18 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || !bone_upload_range_valid(first_bone, mats_3x4.len()) {
             return false
         }
-        let w: prim.ByteWriter = prim.ByteWriter.with_capacity(8u64 + mats_3x4.len() * 4u64)
-        w.push_u16_le(first_bone)
-        w.push_u16_le(0u16)
-        w.push_u32_le(mats_3x4.len().to_u32())
-        let i: u64 = 0u64
-        while i < mats_3x4.len() {
-            w.push_f32_le(mats_3x4[i])
-            i += 1u64
+        // Valid uploads are bounded by GPU_BONE_PALETTE_CAP (256 bones = 12,296 B),
+        // so tiered stack buffers keep every valid call allocation-free and reentrant-safe.
+        let total: u64 = 8u64 + mats_3x4.len() * 4u64
+        if total <= 200u64 {
+            let req: [u8; 200] = [0u8; 200]
+            if bmod_encode_bones_upload_into(mut req, first_bone, mats_3x4) != total { return false }
+            return bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_BONES_UPLOAD, req[0u64..total])
         }
-        let req: Vec<u8> = w.into_vec()
-        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_BONES_UPLOAD, req.view_of())
+        if total <= 1544u64 {
+            return bmod_call_bones_upload_32(ctx, first_bone, mats_3x4)
+        }
+        bmod_call_bones_upload_256(ctx, first_bone, mats_3x4)
     }
     fn particles_draw(blend: u8, instances_32b: [u8]) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU)
