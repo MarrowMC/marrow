@@ -1484,3 +1484,74 @@ test "portal_find_closest_in_bounds_filters_interior_and_zero_alloc" {
     }
     assert zero_alloc_bounds_probe(c, bounds) == .Some(safe)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_instance_rider_probe(
+    mut r: PortalInstanceRider,
+    key: PortalInstanceKey,
+) -> bool {
+    step_rider_instance(mut r, true, 7u16, key, 80u16, 10u16, false)
+}
+
+test "step_rider_instance_resets_on_gate_change_and_keeps_cooldown" {
+    let start_rec: PortalRecord = mk_rec(1u32, 7u16, 0i32, .X, 0i32, 64i32, 0i32)
+    let arrival_rec: PortalRecord = mk_rec(2u32, 7u16, 17i32, .X, 4000i32, 90i32, -3000i32)
+    let k_start: PortalInstanceKey = PortalInstanceKey.from_record(start_rec, 1u64)
+    let k_arrival: PortalInstanceKey = PortalInstanceKey.from_record(arrival_rec, 1u64)
+    let k_rebuilt: PortalInstanceKey = PortalInstanceKey.from_record(arrival_rec, 2u64)
+
+    let r: PortalInstanceRider = PortalInstanceRider.new()
+    let i: u32 = 0u32
+    while i < 79u32 {
+        assert !zero_alloc_instance_rider_probe(mut r, k_start)
+        i += 1u32
+    }
+    assert r.rider.charge == 79u16
+
+    // Scripted move to another gate sharing spec_id 7 with no outside tick resets charge to 1.
+    assert !step_rider_instance(mut r, true, 7u16, k_arrival, 80u16, 10u16, false)
+    assert r.rider.charge == 1u16 && r.rider.in_portal && r.has_instance && r.last_instance == k_arrival
+
+    // Rebuilding the same (dim, record_id) with a new instance_epoch also resets charge to 1.
+    assert !step_rider_instance(mut r, true, 7u16, k_arrival, 80u16, 10u16, false)
+    assert r.rider.charge == 2u16
+    assert !step_rider_instance(mut r, true, 7u16, k_rebuilt, 80u16, 10u16, false)
+    assert r.rider.charge == 1u16
+
+    // Changing spec_id on the same instance key also resets charge to 1.
+    assert !step_rider_instance(mut r, true, 8u16, k_rebuilt, 80u16, 10u16, false)
+    assert r.rider.charge == 1u16
+
+    // Remaining 79 consecutive ticks on the same instance trigger on tick 80.
+    let j: u32 = 0u32
+    while j < 78u32 {
+        assert !step_rider_instance(mut r, true, 8u16, k_rebuilt, 80u16, 10u16, false)
+        j += 1u32
+    }
+    assert step_rider_instance(mut r, true, 8u16, k_rebuilt, 80u16, 10u16, false)
+    assert r.rider.charge == 0u16 && r.rider.cooldown == 10u16
+
+    // Holding creative contact for 100 ticks across gates preserves cooldown == 10.
+    let c: u32 = 0u32
+    while c < 100u32 {
+        let key: PortalInstanceKey = if (c % 2u32) == 0u32 { k_start } else { k_arrival }
+        assert !step_rider_instance(mut r, true, 7u16, key, 80u16, 10u16, true)
+        c += 1u32
+    }
+    assert r.rider.cooldown == 10u16 && r.rider.charge == 0u16
+
+    // Ten outside ticks are required to clear cooldown, after which creative triggers immediately.
+    let o: u32 = 0u32
+    while o < 10u32 {
+        assert !step_rider_instance(mut r, false, 7u16, k_start, 80u16, 10u16, false)
+        o += 1u32
+    }
+    assert r.rider.cooldown == 0u16 && !r.rider.in_portal && !r.has_instance
+    assert step_rider_instance(mut r, true, 7u16, k_start, 80u16, 10u16, true)
+    assert r.rider.cooldown == 10u16
+
+    // Switching gates with charge_ticks == 1 triggers on the first tick at the new gate.
+    let r2: PortalInstanceRider = PortalInstanceRider.new()
+    assert !step_rider_instance(mut r2, true, 7u16, k_start, 5u16, 0u16, false)
+    assert step_rider_instance(mut r2, true, 7u16, k_arrival, 1u16, 0u16, false)
+}

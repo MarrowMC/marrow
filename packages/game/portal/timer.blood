@@ -84,3 +84,91 @@ pub fn step_rider(
         false
     }
 }
+
+/// Stable identity for a single active portal instance across consecutive rider ticks.
+@derive(Copy, Eq)
+pub struct PortalInstanceKey {
+    /// Numeric dimension identifier containing the portal instance.
+    pub dim: i32
+    /// Portal record identifier (for example `PortalRecord.id`).
+    pub record_id: u32
+    /// Caller-managed epoch distinguishing a rebuilt portal that reuses `record_id`.
+    pub instance_epoch: u64
+}
+
+/// Constructs a `PortalInstanceKey` from `(dim, record_id, instance_epoch)`.
+@budget(max_heap_allocs: 0)
+pub fn PortalInstanceKey.new(dim: i32, record_id: u32, instance_epoch: u64) -> PortalInstanceKey {
+    PortalInstanceKey {
+        dim: dim
+        record_id: record_id
+        instance_epoch: instance_epoch
+    }
+}
+
+/// Constructs a `PortalInstanceKey` from `rec.dim`, `rec.id`, and a caller-managed `instance_epoch`.
+@budget(max_heap_allocs: 0)
+pub fn PortalInstanceKey.from_record(rec: PortalRecord, instance_epoch: u64) -> PortalInstanceKey {
+    PortalInstanceKey {
+        dim: rec.dim
+        record_id: rec.id
+        instance_epoch: instance_epoch
+    }
+}
+
+/// Per-entity portal rider state that scopes pending charge to a specific `PortalInstanceKey`
+/// while preserving post-teleport cooldown across all portals.
+@derive(Copy, Eq)
+pub struct PortalInstanceRider {
+    /// Underlying rider state (`in_portal`, `charge`, `cooldown`, `last_spec`).
+    pub rider: PortalRider
+    /// `true` when `last_instance` identifies the portal instance currently being charged.
+    pub has_instance: bool
+    /// Most recent portal instance charged while `has_instance` is `true`.
+    pub last_instance: PortalInstanceKey
+}
+
+/// Constructs an idle `PortalInstanceRider` outside any portal with zero charge and zero cooldown.
+@budget(max_heap_allocs: 0)
+pub fn PortalInstanceRider.new() -> PortalInstanceRider {
+    PortalInstanceRider {
+        rider: PortalRider.new()
+        has_instance: false
+        last_instance: PortalInstanceKey.new(0i32, 0u32, 0u64)
+    }
+}
+
+/// Advances `r` by one server tick for a specific portal `instance`, returning `true` on the exact
+/// tick a teleport triggers.
+///
+/// Mirrors `step_rider`, except pending `charge` is also reset to `0` (counting the current tick as
+/// tick `1` at the new gate) whenever `instance` or `spec_id` changes without an intervening
+/// outside tick. Post-teleport `cooldown` stays shared across all portal instances and is held
+/// unchanged while `touching == true` (including when `creative_instant == true` or when switching
+/// instances during cooldown). Use `step_rider` for definition-wide charging.
+@budget(max_heap_allocs: 0)
+pub fn step_rider_instance(
+    mut r: PortalInstanceRider,
+    touching: bool,
+    spec_id: u16,
+    instance: PortalInstanceKey,
+    charge_ticks: u16,
+    cooldown_ticks: u16,
+    creative_instant: bool,
+) -> bool {
+    if !touching {
+        r.has_instance = false
+        return step_rider(mut r.rider, false, spec_id, charge_ticks, cooldown_ticks, creative_instant)
+    }
+    if r.rider.cooldown > 0u16 {
+        r.has_instance = false
+        return step_rider(mut r.rider, true, spec_id, charge_ticks, cooldown_ticks, creative_instant)
+    }
+    if !r.rider.in_portal || !r.has_instance || r.last_instance != instance || r.rider.last_spec != spec_id {
+        r.rider.charge = 0u16
+        r.rider.last_spec = spec_id
+        r.last_instance = instance
+        r.has_instance = true
+    }
+    step_rider(mut r.rider, true, spec_id, charge_ticks, cooldown_ticks, creative_instant)
+}
