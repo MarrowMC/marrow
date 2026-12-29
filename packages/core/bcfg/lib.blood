@@ -114,6 +114,43 @@ priv fn find_key_index(doc: BcfgDoc, key: str) -> Option<u64> {
     .None
 }
 
+/// Entry count above which streaming parsers materialize a transient `key -> index` map.
+priv const PARSE_INDEX_THRESHOLD: u64 = 32u64
+
+/// Inserts or updates `(key, val)` in `doc`, preserving first-seen insertion order and
+/// last-write-wins semantics. Lazily populates `index` once `doc.entries` exceeds
+/// `PARSE_INDEX_THRESHOLD` so small documents avoid map allocation.
+priv fn set_owned_indexed(mut doc: BcfgDoc, mut index: Map<str, u64>, move key: str, move val: str) {
+    if index.len() > 0u64 {
+        if index.lookup_str(key) is .Some(idx) {
+            doc.entries[idx].value = move val
+            return
+        }
+        let idx: u64 = doc.entries.len()
+        index.insert_str_view(key, idx)
+        doc.entries.push(BcfgEntry {
+            key: move key
+            value: move val
+        })
+        return
+    }
+    if find_key_index(doc, key) is .Some(idx) {
+        doc.entries[idx].value = move val
+        return
+    }
+    doc.entries.push(BcfgEntry {
+        key: move key
+        value: move val
+    })
+    if doc.entries.len() > PARSE_INDEX_THRESHOLD {
+        let i: u64 = 0u64
+        while i < doc.entries.len() {
+            index.insert_str_view(doc.entries[i].key, i)
+            i += 1u64
+        }
+    }
+}
+
 /// Inserts or updates `key` with `val`, preserving insertion order when `key` already exists.
 pub fn BcfgDoc.set(mut doc: BcfgDoc, key: str, val: str) {
     if find_key_index(doc, key) is .Some(idx) {
@@ -698,7 +735,7 @@ priv fn parse_quoted_value(raw: [u8], v_from: u64, end: u64, line_no: u64) -> Re
 }
 
 /// Parses a single line slice `raw[line_from..line_to]`, updating `doc` or `section`.
-priv fn parse_line(mut doc: BcfgDoc, mut section: str, raw: [u8], line_from: u64, line_to: u64, line_no: u64) -> Option<BcfgError> {
+priv fn parse_line(mut doc: BcfgDoc, mut index: Map<str, u64>, mut section: str, raw: [u8], line_from: u64, line_to: u64, line_no: u64) -> Option<BcfgError> {
     let start = skip_hws_left(raw, line_from, line_to)
     let end = skip_hws_right(raw, start, line_to)
     if start >= end || starts_comment(raw, start, end) {
@@ -822,7 +859,7 @@ priv fn parse_line(mut doc: BcfgDoc, mut section: str, raw: [u8], line_from: u64
         slice_to_str(raw, v_from, end)
     }
     let full_key = join_section_key(section, raw, start, k_to)
-    doc.set(full_key, val)
+    set_owned_indexed(mut doc, mut index, move full_key, move val)
     .None
 }
 
@@ -834,6 +871,7 @@ priv fn parse_core_bytes(raw: [u8], strict: bool) -> Result<BcfgDoc, BcfgError> 
         pos = 3u64
     }
     let doc = BcfgDoc.new()
+    let index: Map<str, u64> = Map.new<str, u64>()
     let section: str = ""
     let line_no: u64 = 1u64
     while pos < n {
@@ -885,7 +923,7 @@ priv fn parse_core_bytes(raw: [u8], strict: bool) -> Result<BcfgDoc, BcfgError> 
             line_no += 1u64
             continue
         }
-        if parse_line(mut doc, mut section, raw, line_from, line_to, line_no) is .Some(err) {
+        if parse_line(mut doc, mut index, mut section, raw, line_from, line_to, line_no) is .Some(err) {
             if strict {
                 return .Err(err)
             }
@@ -1427,6 +1465,7 @@ priv fn props_unescape(
 /// leading whitespace and line continuations) and inserts the entry into `doc`.
 priv fn parse_properties_line(
     mut doc: BcfgDoc,
+    mut index: Map<str, u64>,
     raw: [u8],
     from: u64,
     end: u64,
@@ -1472,7 +1511,7 @@ priv fn parse_properties_line(
         .Ok(v) => v,
         .Err(err) => return .Some(err),
     }
-    doc.set(key, val)
+    set_owned_indexed(mut doc, mut index, move key, move val)
     .None
 }
 
@@ -1485,6 +1524,7 @@ priv fn parse_properties_core_bytes(raw: [u8], strict: bool) -> Result<BcfgDoc, 
         pos = 3u64
     }
     let doc: BcfgDoc = BcfgDoc.new()
+    let index: Map<str, u64> = Map.new<str, u64>()
     let logical: std.bytes.Bytes = std.bytes.Bytes.new()
     let in_cont: bool = false
     let cont_line_no: u64 = 1u64
@@ -1552,7 +1592,7 @@ priv fn parse_properties_core_bytes(raw: [u8], strict: bool) -> Result<BcfgDoc, 
             }
             let cont: bool = has_odd_trailing_backslashes(raw, start, line_to)
             if !cont {
-                if parse_properties_line(mut doc, raw, start, line_to, line_no) is .Some(err) {
+                if parse_properties_line(mut doc, mut index, raw, start, line_to, line_no) is .Some(err) {
                     if strict {
                         return .Err(err)
                     }
@@ -1595,7 +1635,7 @@ priv fn parse_properties_core_bytes(raw: [u8], strict: bool) -> Result<BcfgDoc, 
                 logical.push_bytes(raw[start..seg_end])
                 if !cont {
                     let view: [u8] = logical.view_of()
-                    if parse_properties_line(mut doc, view, 0u64, view.len(), cont_line_no) is .Some(err) {
+                    if parse_properties_line(mut doc, mut index, view, 0u64, view.len(), cont_line_no) is .Some(err) {
                         if strict {
                             return .Err(err)
                         }

@@ -11758,9 +11758,10 @@ priv fn mod_cfg_encode_map(mod_id: str, entries: Map<str, str>) -> str {
     bcfg.BcfgDoc.set_header(mut doc, "Marrow mod configuration (${mod_id})")
     let keys: [str] = entries.keys_view()
     let vals: [str] = entries.values_view()
+    doc.entries = Vec.with_capacity<bcfg.BcfgEntry>(keys.len())
     let i: u64 = 0u64
     while i < keys.len() {
-        bcfg.BcfgDoc.set(mut doc, keys[i], vals[i])
+        doc.entries.push(bcfg.BcfgEntry { key: keys[i].clone(), value: vals[i].clone() })
         i += 1u64
     }
     bcfg.encode_with(doc, false, bcfg.EncodeOrder.Sorted)

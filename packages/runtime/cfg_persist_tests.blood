@@ -1447,3 +1447,39 @@ test "mod_cfg_issue_3728_loose_bmod_scan_skips_redundant_cfg_discovery" {
         }
     }
 }
+test "mod_cfg_issue_3770_encode_map_matches_bcfg_set_and_roundtrips" {
+    let sizes: [u64; 4] = [0u64, 1u64, 8u64, 256u64]
+    let si: u64 = 0u64
+    while si < sizes.len() {
+        let n: u64 = sizes[si]
+        let m: Map<str, str> = Map.new<str, str>()
+        let i: u64 = 0u64
+        while i < n {
+            let k: u64 = (i * 37u64 + 13u64) % n
+            m.insert("settings.key_${k}", "value_${i}")
+            i += 1u64
+        }
+        let actual: str = mod_cfg_encode_map("example", m)
+
+        let ref_doc: bcfg.BcfgDoc = bcfg.BcfgDoc.new()
+        bcfg.BcfgDoc.set_header(mut ref_doc, "Marrow mod configuration (example)")
+        let keys: [str] = m.keys_view()
+        let vals: [str] = m.values_view()
+        let ri: u64 = 0u64
+        while ri < keys.len() {
+            bcfg.BcfgDoc.set(mut ref_doc, keys[ri], vals[ri])
+            ri += 1u64
+        }
+        let expected: str = bcfg.encode_with(ref_doc, false, bcfg.EncodeOrder.Sorted)
+        assert actual == expected
+
+        let parsed: bcfg.BcfgDoc = bcfg.parse(actual)
+        assert parsed.warnings.is_empty() && parsed.entries.len() == n
+        let pi: u64 = 0u64
+        while pi < n {
+            assert m.lookup_str(parsed.entries[pi].key) == .Some(parsed.entries[pi].value.clone())
+            pi += 1u64
+        }
+        si += 1u64
+    }
+}

@@ -893,3 +893,60 @@ test "properties_leading_feff_key_escapes_at_byte_zero_and_round_trips" {
     assert docs_equal(second_doc, must_parse_properties_strict(second_enc))
     assert docs_equal(second_doc, parse_properties(second_enc))
 }
+
+test "issue_3770_large_parse_and_properties_preserve_order_and_last_write" {
+    let n: u64 = 256u64
+    let src: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < n {
+        let k: u64 = (i * 37u64 + 13u64) % n
+        src.push_str("settings.key_${k} = init_${i}\n")
+        i += 1u64
+    }
+    // Overwrite keys inserted before and after PARSE_INDEX_THRESHOLD (32).
+    let k_first: u64 = (0u64 * 37u64 + 13u64) % n
+    let k_pre: u64 = (31u64 * 37u64 + 13u64) % n
+    let k_at: u64 = (32u64 * 37u64 + 13u64) % n
+    let k_last: u64 = (255u64 * 37u64 + 13u64) % n
+    src.push_str("settings.key_${k_first} = updated_first\n")
+    src.push_str("settings.key_${k_pre} = updated_pre\n")
+    src.push_str("settings.key_${k_at} = updated_at\n")
+    src.push_str("settings.key_${k_last} = updated_last\n")
+    let txt: str = std.text.from_utf8_lossy(src.view_of())
+
+    let d_bcfg: BcfgDoc = must_parse_strict(txt)
+    let d_props: BcfgDoc = must_parse_properties_strict(txt)
+    assert d_bcfg.entries.len() == n && d_bcfg.warnings.is_empty()
+    assert d_props.entries.len() == n && d_props.warnings.is_empty()
+    let j: u64 = 0u64
+    while j < n {
+        let k: u64 = (j * 37u64 + 13u64) % n
+        let exp_k: str = "settings.key_${k}"
+        let exp_v: str = if j == 0u64 {
+            "updated_first"
+        } else if j == 31u64 {
+            "updated_pre"
+        } else if j == 32u64 {
+            "updated_at"
+        } else if j == 255u64 {
+            "updated_last"
+        } else {
+            "init_${j}"
+        }
+        assert d_bcfg.entries[j].key == exp_k && d_bcfg.entries[j].value == exp_v
+        assert d_props.entries[j].key == exp_k && d_props.entries[j].value == exp_v
+        j += 1u64
+    }
+
+    // Section-scoped overwrite after crossing the threshold preserves position 0.
+    let sec_src: str = "${txt}[settings]\nkey_${k_first} = via_section\n"
+    let d_sec: BcfgDoc = must_parse_strict(sec_src)
+    assert d_sec.entries.len() == n
+    assert d_sec.entries[0u64].key == "settings.key_${k_first}"
+    assert d_sec.entries[0u64].value == "via_section"
+
+    // Strict error after crossing the threshold still fails cleanly.
+    let bad_src: str = "${txt}not_a_kv_line\n"
+    let bad_res: Result<BcfgDoc, BcfgError> = try parse_strict(bad_src)
+    assert bad_res is .Err { .. }
+}
