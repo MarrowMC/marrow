@@ -3162,7 +3162,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn terrain_preview_config(flags: u32, replace_dims: [i32], cfg: [u8]) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
                 return false
             }
             sim_terrain_preview_config_in(mut st.terrain_preview, flags, replace_dims, cfg)
@@ -8288,7 +8290,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
 
     fn saved_regions_req(dim: i32) -> u64 {
         std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
-            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
                 return 0u64
             }
             let slot: u32 = st.active_mod_slot.to_u32()
@@ -8299,7 +8303,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn saved_region_mask_req(dim: i32, rx: i32, rz: i32) -> u64 {
         std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
-            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
                 return 0u64
             }
             let slot: u32 = st.active_mod_slot.to_u32()
@@ -8310,7 +8316,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn saved_chunk_req(dim: i32, cx: i32, cz: i32, min_status: u8, flags: u32, priority: u32) -> u64 {
         std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
-            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
                 return 0u64
             }
             let slot: u32 = st.active_mod_slot.to_u32()
@@ -8321,7 +8329,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn world_query_cancel(id: u64) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
                 return false
             }
             let slot: u32 = st.active_mod_slot.to_u32()
@@ -8334,7 +8344,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return 0u32
         }
         let popped: Vec<WorldQueryDone> = std.sync.Shared.with_mutex<SimState, Vec<WorldQueryDone>>(s, |mut st: SimState| -> Vec<WorldQueryDone> {
-            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
                 return []
             }
             let slot: u32 = st.active_mod_slot.to_u32()
@@ -8350,7 +8362,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn world_query_take(id: u64, mut out: [u8]) -> i64 {
         let cap: u64 = out.len()
         let (rc, data): (i64, Vec<u8>) = std.sync.Shared.with_mutex<SimState, (i64, Vec<u8>)>(s, |mut st: SimState| -> (i64, Vec<u8>) {
-            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
                 return (WQ_TAKE_ERR_MISSING, [])
             }
             let slot: u32 = st.active_mod_slot.to_u32()
@@ -8363,7 +8377,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn terrain_sample_req(req: TerrainSampleReq) -> u64 {
         std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
-            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
                 return 0u64
             }
             let slot: u32 = st.active_mod_slot.to_u32()
@@ -8374,7 +8390,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn terrain_preview_info(dim: i32) -> TerrainPreviewInfo {
         std.sync.Shared.with_mutex<SimState, TerrainPreviewInfo>(s, |mut st: SimState| -> TerrainPreviewInfo {
-            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
                 return terrain_preview_info_empty()
             }
             sim_terrain_preview_info_in(st.terrain_preview, dim)

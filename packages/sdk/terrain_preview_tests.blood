@@ -220,3 +220,47 @@ test "issue_365_sim_host_terrain_preview_config_and_info" {
         assert WorldRead.terrain_preview_info(0i32) == terrain_preview_info_empty()
     }
 }
+
+test "issue_2726_sim_host_rejects_preview_and_world_queries_in_client_domain" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let payload: [u8; 4] = [10u8, 20u8, 30u8, 40u8]
+
+    provide { SimHost(s) } {
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert Core.terrain_preview_config(PREVIEW_CFG_FLAG_REPLACE_DIM, [0i32], "base")
+        let base_info: TerrainPreviewInfo = WorldRead.terrain_preview_info(0i32)
+        assert base_info.flags == PREVIEW_INFO_FLAG_REPLACES_DIM && base_info.provider_count == 1u32
+
+        let q_pending: u64 = WorldRead.terrain_sample_req(terrain_sample_req_empty())
+        let q_done: u64 = WorldRead.saved_regions_req(0i32)
+        let q_unclaimed: u64 = WorldRead.saved_regions_req(0i32)
+        assert q_pending > 0u64 && q_done > 0u64 && q_unclaimed > 0u64
+        assert sim_world_query_complete(s, q_unclaimed, WQ_STATUS_OK, 0u8, 0u8, 0u32, 0u32, payload)
+        let polled: [WorldQueryDone; 2] = [world_query_done_empty(); 2]
+        assert WorldRead.world_query_poll(mut polled) == 1u32 && polled[0u64].id == q_unclaimed
+        assert sim_world_query_complete(s, q_done, WQ_STATUS_OK, 0u8, 0u8, 0u32, 0u32, [])
+
+        // Explicit client domain rejects all server-only terrain-preview and world-query calls.
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldRead.terrain_preview_info(0i32) == terrain_preview_info_empty()
+        assert !Core.terrain_preview_config(PREVIEW_CFG_FLAG_REPLACE_DIM, [-1i32], "altered")
+        assert WorldRead.saved_regions_req(0i32) == 0u64
+        assert WorldRead.saved_region_mask_req(0i32, 0i32, 0i32) == 0u64
+        assert WorldRead.saved_chunk_req(0i32, 0i32, 0i32, 0u8, 0u32, 0u32) == 0u64
+        assert WorldRead.terrain_sample_req(terrain_sample_req_empty()) == 0u64
+        assert !WorldRead.world_query_cancel(q_pending)
+        assert !WorldRead.world_query_cancel(0u64)
+        assert WorldRead.world_query_poll(mut polled) == 0u32
+        let buf: [u8; 4] = [0u8; 4]
+        assert WorldRead.world_query_take(q_unclaimed, mut buf) == WQ_TAKE_ERR_MISSING
+
+        // Server state and query queues remain intact after returning to server domain.
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert WorldRead.terrain_preview_info(0i32) == base_info
+        assert sim_world_query_queued_len(s) == 1u64
+        assert WorldRead.world_query_poll(mut polled) == 1u32 && polled[0u64].id == q_done
+        assert WorldRead.world_query_take(q_unclaimed, mut buf) == 4i64 && buf == payload
+        assert WorldRead.world_query_cancel(q_pending)
+    }
+}
