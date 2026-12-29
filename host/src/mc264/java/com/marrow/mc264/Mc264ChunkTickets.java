@@ -5,8 +5,8 @@ import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.ServerPolicyCodec;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.core.Registry;
@@ -550,7 +550,7 @@ public final class Mc264ChunkTickets {
         private final Object lock = new Object();
         private final HashMap<DimChunk, HashMap<Integer, Lease>> leases = new HashMap<>();
         private final HashMap<DimChunk, Integer> installed = new HashMap<>();
-        private final HashSet<DimChunk> dirty = new HashSet<>();
+        private final LinkedHashSet<DimChunk> dirty = new LinkedHashSet<>();
         private final HashMap<Integer, Integer> slotCounts = new HashMap<>();
         private final HashMap<Integer, Integer> slotChunks = new HashMap<>();
         private int totalLeases;
@@ -836,13 +836,11 @@ public final class Mc264ChunkTickets {
                 int oldR;
                 int newR;
                 synchronized (lock) {
-                    Iterator<DimChunk> it = dirty.iterator();
-                    if (!it.hasNext()) {
+                    if (dirty.isEmpty()) {
                         refreshHasAnyLocked();
                         return watchFailed;
                     }
-                    dc = it.next();
-                    it.remove();
+                    dc = dirty.removeFirst();
                     Integer cur = installed.get(dc);
                     oldR = cur != null ? cur.intValue() : -1;
                     newR = desiredRadiusLocked(dc);
