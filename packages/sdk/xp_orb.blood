@@ -463,8 +463,11 @@ pub fn sim_player_absorb_xp_batch_locked(
         while rem_cnt > 0u64 {
             let rem: u64 = val
             let found_any: bool = false
-            let sl: u64 = 0u64
-            while sl <= 40u64 && rem > 0u64 {
+            let sel: u64 = if st.players[pi].selected_slot <= 8u32 { st.players[pi].selected_slot.to_u64() } else { 0u64 }
+            let eq_slots: [u64; 6] = [sel, 36u64, 37u64, 38u64, 39u64, 40u64]
+            let si: u64 = 0u64
+            while si < 6u64 && rem > 0u64 {
+                let sl: u64 = eq_slots[si]
                 let key: u64 = (player_id.to_u64() << 16u64) | sl
                 let dmg_opt: Option<u32> = match st.player_item_details.get_view(key) {
                     .Some(dv) => {
@@ -493,7 +496,7 @@ pub fn sim_player_absorb_xp_batch_locked(
                     }
                     rem = if used >= rem { 0u64 } else { rem - used }
                 }
-                sl += 1u64
+                si += 1u64
             }
             if !found_any {
                 to_give = sxp_sat_add_u64(to_give, sxp_sat_mul_u64(val, rem_cnt))

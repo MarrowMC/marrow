@@ -346,3 +346,43 @@ test "issue_2413_simhost_entity_data_rejects_and_purges_despawned_entity" {
         assert WorldRead.entity_data_get(next, mut buf) == 1i64 && buf[0u64] == 11u8
     }
 }
+
+
+test "issue_2459_sim_mending_only_repairs_equipped_slots" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let _ = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let h: u64 = std.hash.xxh64("minecraft:iron_pickaxe", 0u64)
+    let ench: [ItemEnchantment; 1] = [ItemEnchantment { hash: std.hash.xxh64("minecraft:mending", 0u64), level: 1u32 }]
+    let sh: StackHandle = StackHandle { key: resource.key_from_bits(h), amount: 1i64, aux_val: 1u64 }
+    provide { SimHost(s) } {
+        // Backpack slot 15 and unselected hotbar slot 2 (selected is 0) must NOT be repaired.
+        assert WorldWrite.set_player_slot(7u32, 15u16, sh)
+        sim_set_player_item_details(s, 7u32, 15u16, sim_item_details_new(1, 10, 250, 0, 0, "Pick", "", ench, [], "", "", []))
+        assert WorldWrite.set_player_slot(7u32, 2u16, sh)
+        sim_set_player_item_details(s, 7u32, 2u16, sim_item_details_new(1, 10, 250, 0, 0, "Pick", "", ench, [], "", "", []))
+        assert WorldWrite.player_absorb_xp_batch(7u32, [XpAbsorbBucket { value: 5i32, count: 1u64 }], 0u64)
+        let .Some(d15) = WorldRead.player_item_details(7u32, 15u16) else { assert false; return }
+        let .Some(d2) = WorldRead.player_item_details(7u32, 2u16) else { assert false; return }
+        assert d15.damage == 10u32 && d2.damage == 10u32
+        assert WorldRead.player_xp(7u32).2 == 5i32
+
+        // Selecting hotbar slot 2 makes it eligible; slot 15 stays untouched.
+        sim_set_player_selected_slot(s, 7u64, 2u32)
+        assert WorldWrite.player_absorb_xp_batch(7u32, [XpAbsorbBucket { value: 5i32, count: 1u64 }], 0u64)
+        let .Some(d2_after) = WorldRead.player_item_details(7u32, 2u16) else { assert false; return }
+        let .Some(d15_after) = WorldRead.player_item_details(7u32, 15u16) else { assert false; return }
+        assert d2_after.damage == 0u32 && d15_after.damage == 10u32
+        assert WorldRead.player_xp(7u32).2 == 5i32
+
+        // Armor (slot 38) and offhand (slot 40) are also eligible.
+        assert WorldWrite.set_player_slot(7u32, 38u16, sh)
+        sim_set_player_item_details(s, 7u32, 38u16, sim_item_details_new(1, 10, 250, 0, 0, "Pick", "", ench, [], "", "", []))
+        assert WorldWrite.set_player_slot(7u32, 40u16, sh)
+        sim_set_player_item_details(s, 7u32, 40u16, sim_item_details_new(1, 10, 250, 0, 0, "Pick", "", ench, [], "", "", []))
+        assert WorldWrite.player_absorb_xp_batch(7u32, [XpAbsorbBucket { value: 10i32, count: 1u64 }], 0u64)
+        let .Some(d38) = WorldRead.player_item_details(7u32, 38u16) else { assert false; return }
+        let .Some(d40) = WorldRead.player_item_details(7u32, 40u16) else { assert false; return }
+        assert d38.damage == 0u32 && d40.damage == 0u32
+    }
+}
