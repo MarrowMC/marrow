@@ -1410,27 +1410,24 @@ pub fn trade_prices_event_context(ev: TradePricesEvent) -> EventContext {
     ctx
 }
 
-/// Installs a simulated `.TradePrices` `EventContext` and offer list (up to `TRADE_PRICE_MAX_OFFERS`)
-/// on `SimHost`, clearing `event_cancelled`. While active, `Core.cancel_event()` is a no-op,
-/// `WorldRead.trade_price_offers` reads these offers, and `WorldWrite.trade_set_price_diff` updates them.
+/// Installs a simulated `.TradePrices` `EventContext` and offer list (up to `ev.offer_count`
+/// supplied entries) on `SimHost`, clearing `event_cancelled`. While active, `Core.cancel_event()`
+/// is a no-op, `WorldRead.trade_price_offers` reads up to `TRADE_PRICE_MAX_OFFERS` (`64`)
+/// snapshots, and `WorldWrite.trade_set_price_diff` and `sim_trade_price_offer` address the full
+/// retained list (matching `Mc264VillagerPoi.syncTradeSetPriceDiff`).
 pub fn sim_raise_trade_prices(
     s: std.sync.Shared<std.sync.Mutex<SimState>>,
     ev: TradePricesEvent,
     offers: [TradePriceOffer],
 ) {
-    let max_o: u64 = TRADE_PRICE_MAX_OFFERS.to_u64()
-    let keep: u64 = if offers.len() < max_o { offers.len() } else { max_o }
-    let tmp: [TradePriceOffer; 64] = [trade_price_offer_empty(); 64]
+    let ev_cap: u64 = ev.offer_count.to_u64()
+    let keep: u64 = if offers.len() < ev_cap { offers.len() } else { ev_cap }
+    let copy: Vec<TradePriceOffer> = Vec.with_capacity<TradePriceOffer>(keep)
     let i: u64 = 0u64
-    while i < keep { tmp[i] = offers[i]; i += 1u64 }
+    while i < keep { copy.push(offers[i]); i += 1u64 }
     let next_ev: EventContext = trade_prices_event_context(ev)
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
-        st.entity_combat.trade_price_offers.clear()
-        let j: u64 = 0u64
-        while j < keep {
-            st.entity_combat.trade_price_offers.push(tmp[j])
-            j += 1u64
-        }
+        st.entity_combat.trade_price_offers = move copy
         st.current_event = next_ev
         st.event_cancelled = false
     })
