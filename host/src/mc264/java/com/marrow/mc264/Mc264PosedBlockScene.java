@@ -2200,6 +2200,10 @@ public final class Mc264PosedBlockScene {
         }
         el.lastFrame = frameCounter;
 
+        int minY = level.getMinY();
+        int maxY = level.getMaxY();
+        boolean hasSky = level.dimensionType().hasSkyLight();
+        int defaultSky = hasSky ? 15 : 0;
         for (int c = 0; c < 8; c++) {
             double lx = ox + ((c & 1) == 0 ? sx0 : sx1) - pivX;
             double ly = oy + ((c & 2) == 0 ? sy0 : sy1) - pivY;
@@ -2208,11 +2212,11 @@ public final class Mc264PosedBlockScene {
             int py = Mth.floor(wy0 + (r10 * lx + r11 * ly + r12 * lz) * sc);
             int pz = Mth.floor(wz0 + (r20 * lx + r21 * ly + r22 * lz) * sc);
             int bl = 0;
-            int sl = 15;
+            int sl = defaultSky;
             if (level.hasChunk(px >> 4, pz >> 4)) {
-                samplePos.set(px, py, pz);
-                bl = level.getBrightness(LightLayer.BLOCK, samplePos);
-                sl = level.getBrightness(LightLayer.SKY, samplePos);
+                int packed = sampleWorldLightLevels(level, samplePos, px, py, pz, minY, maxY, hasSky);
+                bl = packed & 0xF;
+                sl = (packed >>> 4) & 0xF;
             }
             el.block[c] = fresh ? bl : easeLight(el.block[c], bl, alpha);
             el.sky[c] = fresh ? sl : easeLight(el.sky[c], sl, alpha);
@@ -2221,6 +2225,49 @@ public final class Mc264PosedBlockScene {
         out4[1] = packLightCorner(el.block[2], el.sky[2]) | (packLightCorner(el.block[3], el.sky[3]) << 16);
         out4[2] = packLightCorner(el.block[4], el.sky[4]) | (packLightCorner(el.block[5], el.sky[5]) << 16);
         out4[3] = packLightCorner(el.block[6], el.sky[6]) | (packLightCorner(el.block[7], el.sky[7]) << 16);
+    }
+
+    /**
+     * Clamps {@code y} into the level's light-section span ({@code [minY - 16, maxY + 16]})
+     * intersected with {@code BlockPos.asLong}'s 12-bit signed Y range ({@code [-2048, 2047]}), so
+     * posed scenes above {@code y = 2047} or below {@code y = -2048} never wrap across the world.
+     */
+    static int clampLightSampleY(int y, int minY, int maxY) {
+        long lo = Math.max(-2048L, (long) minY - 16L);
+        long hi = Math.min(2047L, (long) maxY + 16L);
+        if (lo > hi) {
+            return (int) Math.clamp((long) y, -2048L, 2047L);
+        }
+        return (int) Math.clamp((long) y, lo, hi);
+    }
+
+    /**
+     * Returns {@code (sky << 4) | block} for {@code (px, py, pz)} without 12-bit {@code BlockPos}
+     * Y wrap. Above {@code maxY + 15}, block light is always {@code 0} and sky light is {@code 15}
+     * when {@code hasSky} is {@code true} (else {@code 0}, e.g. Nether/End). Below {@code minY - 15},
+     * block light is {@code 0} and sky light is sampled at {@link #clampLightSampleY}.
+     */
+    static int resolveLightLevels(int py, int minY, int maxY, boolean hasSky, int sampledBlock, int sampledSky) {
+        if ((long) py > (long) maxY + 15L) {
+            return hasSky ? (15 << 4) : 0;
+        }
+        int bl = ((long) py < (long) minY - 15L) ? 0 : Math.clamp(sampledBlock, 0, 15);
+        int sl = hasSky ? Math.clamp(sampledSky, 0, 15) : 0;
+        return (sl << 4) | bl;
+    }
+
+    private static int sampleWorldLightLevels(
+        ClientLevel level, BlockPos.MutableBlockPos samplePos,
+        int px, int py, int pz, int minY, int maxY, boolean hasSky
+    ) {
+        if ((long) py > (long) maxY + 15L) {
+            return hasSky ? (15 << 4) : 0;
+        }
+        int sy = clampLightSampleY(py, minY, maxY);
+        samplePos.set(px, sy, pz);
+        int bl = ((long) py < (long) minY - 15L) ? 0 : level.getBrightness(LightLayer.BLOCK, samplePos);
+        int sl = hasSky ? level.getBrightness(LightLayer.SKY, samplePos) : 0;
+        return resolveLightLevels(py, minY, maxY, hasSky, bl, sl);
     }
 
     private static void evictStaleEasedLight() {
@@ -2639,8 +2686,14 @@ public final class Mc264PosedBlockScene {
                         continue;
                     }
                 }
-                int light = net.minecraft.util.LightCoordsUtil.getLightCoords(
-                    level, mpos.set(Mth.floor(wcx), Mth.floor(wcy), Mth.floor(wcz)));
+                int bePx = Mth.floor(wcx);
+                int bePy = Mth.floor(wcy);
+                int bePz = Mth.floor(wcz);
+                boolean beHasSky = level.dimensionType().hasSkyLight();
+                int beLv = level.hasChunk(bePx >> 4, bePz >> 4)
+                    ? sampleWorldLightLevels(level, mpos, bePx, bePy, bePz, level.getMinY(), level.getMaxY(), beHasSky)
+                    : (beHasSky ? (15 << 4) : 0);
+                int light = net.minecraft.util.LightCoordsUtil.pack(beLv & 0xF, (beLv >>> 4) & 0xF);
                 double wox = pose.worldX() + (r00 * ox + r01 * oy + r02 * oz) * sc;
                 double woy = pose.worldY() + (r10 * ox + r11 * oy + r12 * oz) * sc;
                 double woz = pose.worldZ() + (r20 * ox + r21 * oy + r22 * oz) * sc;

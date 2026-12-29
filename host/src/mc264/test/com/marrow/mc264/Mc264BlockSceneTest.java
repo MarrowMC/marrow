@@ -544,6 +544,37 @@ public final class Mc264BlockSceneTest {
             int lc = Mc264PosedBlockScene.packLightCorner(15.0f, 7.5f);
             check((lc & 0xFF) == 240 && ((lc >>> 8) & 0xFF) == 120, "packLightCorner");
             checkNear(7.5f, Mc264PosedBlockScene.easeLight(0f, 15f, 0.5f), 1e-5f, "easeLight");
+            // Issue #2272: light sampling clamps Y within 12-bit BlockPos range and avoids 2048..4095 wrap.
+            check(Mc264PosedBlockScene.clampLightSampleY(64, -64, 319) == 64, "i2272: in-range Y unchanged");
+            check(Mc264PosedBlockScene.clampLightSampleY(2048, -64, 319) == 335, "i2272: 2048 clamped to maxY+16");
+            check(Mc264PosedBlockScene.clampLightSampleY(2500, -64, 319) == 335, "i2272: 2500 clamped to maxY+16");
+            check(Mc264PosedBlockScene.clampLightSampleY(4095, -64, 319) == 335, "i2272: 4095 clamped to maxY+16");
+            check(Mc264PosedBlockScene.clampLightSampleY(10000, -64, 319) == 335, "i2272: >4095 clamped to maxY+16");
+            check(Mc264PosedBlockScene.clampLightSampleY(Integer.MAX_VALUE, -64, 319) == 335, "i2272: MAX_VALUE clamped");
+            check(Mc264PosedBlockScene.clampLightSampleY(-3000, -64, 319) == -80, "i2272: <-2048 clamped to minY-16");
+            check(Mc264PosedBlockScene.clampLightSampleY(Integer.MIN_VALUE, -64, 319) == -80, "i2272: MIN_VALUE clamped");
+            // Max-height custom dimension (-2032..2031) and extreme bounds stay inside [-2048, 2047].
+            check(Mc264PosedBlockScene.clampLightSampleY(2048, -2032, 2031) == 2047, "i2272: tall dim upper 2047");
+            check(Mc264PosedBlockScene.clampLightSampleY(-2049, -2032, 2031) == -2048, "i2272: tall dim lower -2048");
+            check(Mc264PosedBlockScene.clampLightSampleY(5000, -2048, 2047) == 2047, "i2272: 12-bit cap upper");
+            check(Mc264PosedBlockScene.clampLightSampleY(-5000, -2048, 2047) == -2048, "i2272: 12-bit cap lower");
+            // Above-world returns (sky=15, block=0) with sky light, (0, 0) without (Nether/End); no glowstone bleed.
+            for (int y : new int[] { 335, 2048, 2500, 4095, 5000, Integer.MAX_VALUE }) {
+                check(Mc264PosedBlockScene.resolveLightLevels(y, -64, 319, true, 14, 0) == (15 << 4),
+                    "i2272: above-world overworld y=" + y);
+                check(Mc264PosedBlockScene.resolveLightLevels(y, -64, 319, false, 14, 15) == 0,
+                    "i2272: above-world no-sky y=" + y);
+            }
+            // Within 15 blocks above maxY keeps sampled block light.
+            check(Mc264PosedBlockScene.resolveLightLevels(320, -64, 319, true, 14, 15) == ((15 << 4) | 14),
+                "i2272: maxY+1 keeps block light");
+            // Below minY-15 zeroes block light and preserves sampled sky light (0 under bedrock, 15 in void).
+            check(Mc264PosedBlockScene.resolveLightLevels(-3000, -64, 319, true, 12, 0) == 0,
+                "i2272: below-world under bedrock");
+            check(Mc264PosedBlockScene.resolveLightLevels(-3000, -64, 319, true, 12, 15) == (15 << 4),
+                "i2272: below-world open void");
+            check(Mc264PosedBlockScene.resolveLightLevels(-3000, -64, 319, false, 12, 15) == 0,
+                "i2272: below-world no-sky");
             int[] ord = Mc264PosedBlockScene.sortQuadsBackToFront(
                 new float[] { 0, 0, 1,  0, 0, 10,  0, 0, 5 }, 3, 0, 0, 0);
             check(ord[0] == 1 && ord[1] == 2 && ord[2] == 0, "quads sorted back-to-front");
