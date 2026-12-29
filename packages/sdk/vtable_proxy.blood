@@ -16063,9 +16063,9 @@ pub fn sim_set_menu_offers(
                 offer_count: oc.to_u32()
             })
             st.menu_offers = move o_copy
-            if oc == 0u64 {
-                st.menu_selected_offer = .None
-            } else if st.menu_selected_offer is .Some(sel) {
+            // Retain hasSelectedTrade across refreshes (including empty lists) and reset an
+            // out-of-range index to 0; sim_menu_selected_offer_locked returns .None while empty.
+            if st.menu_selected_offer is .Some(sel) {
                 if sel >= oc.to_u32() {
                     st.menu_selected_offer = .Some(0u32)
                 }

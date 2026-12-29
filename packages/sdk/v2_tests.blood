@@ -2912,13 +2912,14 @@ test "issue_1241_menu_selected_offer_codec_and_sim_host" {
     sim_set_menu_offers(s, [o, o])
     provide { SimHost(s) } { assert Ui.menu_selected_offer() == .Some(0u32) }
 
-    // Emptying offers clears to .None.
+    // Emptying offers reads .None while retaining hasSelectedTrade (index reset to 0) on restore (#2517).
     let no_offers: [MenuOffer; 0] = []
     sim_set_menu_offers(s, no_offers)
     provide { SimHost(s) } { assert Ui.menu_selected_offer() is .None }
 
     // Explicit fixture set, out-of-range -> .None, clear, close_local_screen, sim_close_menu, sim_clear_client_hud.
     sim_set_menu_offers(s, [o, o])
+    provide { SimHost(s) } { assert Ui.menu_selected_offer() == .Some(0u32) }
     sim_set_menu_selected_offer(s, .Some(1u32))
     provide { SimHost(s) } { assert Ui.menu_selected_offer() == .Some(1u32) }
     sim_set_menu_selected_offer(s, .Some(2u32))
@@ -2945,11 +2946,34 @@ test "issue_1241_menu_selected_offer_codec_and_sim_host" {
     sim_clear_client_hud(s)
     provide { SimHost(s) } { assert Ui.menu_selected_offer() is .None }
 
-    // Re-opening via sim_set_menu clears previous selection.
+    // Re-opening via sim_set_menu clears previous selection; emptying an unselected menu stays .None.
     sim_set_menu_selected_offer(s, .Some(1u32))
     sim_set_menu(s, merch_hash, 15i32, 1i32, 0u32, no_slots, stack_handle_empty(), no_data)
     sim_set_menu_offers(s, [o, o])
     provide { SimHost(s) } { assert Ui.menu_selected_offer() is .None }
+    sim_set_menu_offers(s, no_offers)
+    sim_set_menu_offers(s, [o])
+    provide { SimHost(s) } { assert Ui.menu_selected_offer() is .None }
+}
+
+test "issue_2517_menu_selected_offer_survives_empty_refresh" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let no_slots: [StackHandle; 0] = []
+    let no_data: [i32; 0] = []
+    let no_offers: [MenuOffer; 0] = []
+    let merch_hash: u64 = std.hash.xxh64("minecraft:merchant", 0u64)
+    sim_set_menu(s, merch_hash, 12i32, 1i32, 0u32, no_slots, stack_handle_empty(), no_data)
+    let o: MenuOffer = menu_offer_empty()
+    provide { SimHost(s) } {
+        sim_set_menu_offers(s, [o, o])
+        assert MenuWrite.menu_select_trade(12i32, 1u32)
+        assert Ui.menu_selected_offer() == .Some(1u32)
+        sim_set_menu_offers(s, no_offers)
+        assert Ui.menu_selected_offer() is .None
+        sim_set_menu_offers(s, [o])
+        assert Ui.menu_selected_offer() == .Some(0u32)
+    }
 }
 
 test "open_local_screen opens one screen at a time in SimHost" {
