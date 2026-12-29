@@ -757,3 +757,38 @@ test "issue_2554_sim_entity_attr_value_clamps_max_health" {
         assert WorldRead.entity_attr_value(e, hp) == .Some(20.0f64)
     }
 }
+
+test "issue_2596_entity_despawn_clears_held_item_texture_overrides" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let pos: Vec3d = Vec3d { x: 1.0f64, y: 64.0f64, z: 1.0f64 }
+    provide { SimHost(s) } {
+        let t: u32 = Gpu.texture_upload_rgba8(1u32, 1u32, [255u8; 4], 0u32)
+        assert t != 0u32 && HELD_ITEM_TEXTURE_MAX_PER_SLOT == 512u64
+        let keep: ai.EntityId = sim_add_entity(s, "minecraft:drowned", 0i32, pos, 0.3f32, 1.9f32, 20.0f32)
+        assert Gpu.held_item_texture_set(keep, HAND_MAIN, t)
+
+        for _i in 0u64..512u64 {
+            let e: ai.EntityId = sim_add_entity(s, "minecraft:drowned", 0i32, pos, 0.3f32, 1.9f32, 20.0f32)
+            sim_set_held_item_texture_supported(s, e, HAND_MAIN, true)
+            sim_set_held_item_texture_supported(s, e, HAND_OFF, false)
+            assert Gpu.held_item_texture_set(e, HAND_MAIN, t)
+            assert Gpu.held_item_tint_set(e, HAND_MAIN, 0xFF00_80FFu32)
+            assert WorldWrite.entity_despawn(e)
+            assert WorldRead.entity_get(e) is .None
+            assert sim_held_item_tint_get(s, e, HAND_MAIN) is .None
+            assert sim_held_item_texture_get(s, e, HAND_MAIN) is .None
+        }
+        assert sim_held_item_texture_get(s, keep, HAND_MAIN) == .Some(t)
+        let fresh: ai.EntityId = sim_add_entity(s, "minecraft:drowned", 0i32, pos, 0.3f32, 1.9f32, 20.0f32)
+        assert Gpu.held_item_texture_set(fresh, HAND_MAIN, t)
+        assert Gpu.held_item_texture_set(fresh, HAND_OFF, t)
+        assert WorldWrite.entity_despawn(fresh)
+        assert sim_held_item_texture_get(s, fresh, HAND_MAIN) is .None
+        assert sim_held_item_texture_get(s, fresh, HAND_OFF) is .None
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.wearables.held_item_textures.len() == 1u64
+        assert st.wearables.held_item_texture_unsupported.len() == 0u64
+    })
+}

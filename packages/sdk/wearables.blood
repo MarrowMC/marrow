@@ -1718,6 +1718,35 @@ pub fn sim_held_item_texture_on_tex_destroyed_locked(mut ws: SimWearablesState, 
     removed
 }
 
+/// Removes all simulated held-item texture overrides (and unsupported-hand markers) targeting
+/// `entity_bits`, returning the number of texture overrides removed.
+@budget(max_heap_allocs: 0)
+pub fn sim_held_item_texture_remove_entity_locked(mut ws: SimWearablesState, entity_bits: u64) -> u32 {
+    if entity_bits == 0u64 {
+        return 0u32
+    }
+    let removed: u32 = 0u32
+    let i: u64 = 0u64
+    while i < ws.held_item_textures.len() {
+        if ws.held_item_textures[i].entity_bits == entity_bits {
+            let _rm: SimHeldItemTexture = ws.held_item_textures.swap_remove(i)
+                ?? SimHeldItemTexture { owner_slot: 0u32, entity_bits: 0u64, hand: 0u8, texture_id: 0u32, seq: 0u64 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    let u: u64 = 0u64
+    while u < ws.held_item_texture_unsupported.len() {
+        if ws.held_item_texture_unsupported[u].0 == entity_bits {
+            let _rm: (u64, u8) = ws.held_item_texture_unsupported.swap_remove(u) ?? (0u64, 0u8)
+        } else {
+            u += 1u64
+        }
+    }
+    removed
+}
+
 /// Removes all simulated held-item tints targeting `entity_bits` and returns the removed count.
 @budget(max_heap_allocs: 0)
 pub fn sim_held_item_tint_remove_entity_locked(mut ws: SimWearablesState, entity_bits: u64) -> u32 {

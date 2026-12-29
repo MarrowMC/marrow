@@ -5703,6 +5703,8 @@ priv layer RuntimeWorld(h: u64): RtWorld needs { sys.SysC } {
             let _ = b_sl35[0u64].sim.ei.effects.remove(resolved.bits)
             let _ = b_sl35[0u64].sim.ei.effects_ex.remove(resolved.bits)
             let _ = b_sl35[0u64].sim.ei.drop_timers.remove(resolved.bits)
+            let _ht: u32 = marrow.sim_held_item_tint_remove_entity_locked(mut b_sl35[0u64].sim.wearables, resolved.bits)
+            let _htx: u32 = marrow.sim_held_item_texture_remove_entity_locked(mut b_sl35[0u64].sim.wearables, resolved.bits)
         }
         rm
     }
