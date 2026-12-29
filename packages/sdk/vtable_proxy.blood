@@ -10856,14 +10856,23 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn player_skin(uuid_hi: u64, uuid_lo: u64, mut rgba: [u8]) -> u8 {
         if rgba.len() < PLAYER_SKIN_BYTES { return PLAYER_SKIN_NONE }
-        let (model, data): (u8, Vec<u8>) = std.sync.Shared.with_mutex<SimState, (u8, Vec<u8>)>(s, |mut st: SimState| -> (u8, Vec<u8>) {
-            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 || st.active_state_domain == STATE_DOMAIN_SERVER { return (PLAYER_SKIN_NONE, Vec.new<u8>()) }
-            let tmp: Vec<u8> = Vec.filled<u8>(PLAYER_SKIN_BYTES, 0u8)
-            let m: u8 = sim_player_skin_read(st, uuid_hi, uuid_lo, mut tmp.view_of_mut())
-            (m, move tmp)
+        let probe: u8 = std.sync.Shared.with_mutex<SimState, u8>(s, |mut st: SimState| -> u8 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 || st.active_state_domain == STATE_DOMAIN_SERVER {
+                return PLAYER_SKIN_NONE
+            }
+            sim_player_skin_model(st, uuid_hi, uuid_lo)
+        })
+        if probe == PLAYER_SKIN_NONE { return PLAYER_SKIN_NONE }
+        let (model, data): (u8, [u8; 16384]) = std.sync.Shared.with_mutex<SimState, (u8, [u8; 16384])>(s, |mut st: SimState| -> (u8, [u8; 16384]) {
+            let tmp: [u8; 16384] = [0u8; 16384]
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 || st.active_state_domain == STATE_DOMAIN_SERVER {
+                return (PLAYER_SKIN_NONE, tmp)
+            }
+            let m: u8 = sim_player_skin_read(st, uuid_hi, uuid_lo, mut tmp)
+            (m, tmp)
         })
         if model == PLAYER_SKIN_WIDE || model == PLAYER_SKIN_SLIM {
-            let _n: u64 = copy_bytes_into(data.view_of(), mut rgba)
+            let _n: u64 = copy_bytes_into(data, mut rgba)
             return model
         }
         PLAYER_SKIN_NONE

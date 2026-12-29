@@ -33,3 +33,36 @@ test "player_skin_copies_pixels_and_model" {
     }
     std.sync.Shared.release_mutex(move s)
 }
+
+
+test "issue_2796_sim_player_skin_zero_heap_allocs_hits_and_misses" {
+    let s = sim_new()
+    defer sim_close(move s)
+    for i in 0u64..256u64 {
+        sim_add_player_skin(s, 8u64, i, PLAYER_SKIN_SLIM, [i.to_u8(), 13u8, 14u8, 255u8])
+    }
+    provide { SimHost(s) } {
+        let pixels: Vec<u8> = Vec.filled<u8>(PLAYER_SKIN_BYTES + 1u64, 99u8)
+        // Warmup hit and miss.
+        assert Ui.player_skin(8u64, 1u64, mut pixels.view_of_mut()) == PLAYER_SKIN_SLIM
+        assert Ui.player_skin(9u64, 1u64, mut pixels.view_of_mut()) == PLAYER_SKIN_NONE
+
+        let start_hits: u64 = std.perf.heap_allocs()
+        for i in 0u64..4096u64 {
+            let id: u64 = i % 256u64
+            assert Ui.player_skin(8u64, id, mut pixels.view_of_mut()) == PLAYER_SKIN_SLIM
+            assert pixels[0u64] == id.to_u8()
+            assert pixels[PLAYER_SKIN_BYTES] == 99u8
+        }
+        assert std.perf.heap_allocs() - start_hits == 0u64
+
+        let start_misses: u64 = std.perf.heap_allocs()
+        for i in 0u64..4096u64 {
+            let id: u64 = i % 256u64
+            assert Ui.player_skin(9u64, id, mut pixels.view_of_mut()) == PLAYER_SKIN_NONE
+            assert pixels[0u64] == 255u8
+            assert pixels[PLAYER_SKIN_BYTES] == 99u8
+        }
+        assert std.perf.heap_allocs() - start_misses == 0u64
+    }
+}
