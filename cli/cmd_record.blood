@@ -236,6 +236,10 @@ pub struct RecordStep {
     pub frames: u64
     /// Explicit duration in milliseconds for `Capture` or `CameraSweep` (`0` when `frames` is set).
     pub duration_ms: u64
+    /// Segment index within a parent-duration keyframed step (`0` when standalone).
+    pub kf_seg_idx: u64
+    /// Total segment count sharing `duration_ms` in a parent-duration keyframed step (`0` when standalone).
+    pub kf_seg_count: u64
     /// Optional inter-frame delay in milliseconds for `Capture` (`0` when unset).
     pub interval_ms: u64
     /// Wall-clock sleep duration in milliseconds for `Sleep`.
@@ -413,6 +417,8 @@ priv fn rec_make_step(kind: RecordStepKind, label: str) -> RecordStep {
         shot_path: "/screenshot",
         frames: 0u64,
         duration_ms: 0u64,
+        kf_seg_idx: 0u64,
+        kf_seg_count: 0u64,
         interval_ms: 0u64,
         sleep_ms: 0u64,
         timeout_ms: 0u64,
@@ -1484,12 +1490,14 @@ priv fn rec_parse_keyframes_into(
             let rem: u64 = parent_f % segs
             sf = base + (if s < rem { 1u64 } else { 0u64 })
         } else {
-            let base_d: u64 = parent_d / segs
-            let rem_d: u64 = parent_d % segs
-            let part_d: u64 = base_d + (if s < rem_d { 1u64 } else { 0u64 })
-            sd = if part_d == 0u64 { 1u64 } else { part_d }
+            sd = parent_d
         }
-        steps.push(rec_make_kf_step(kind_str, s, shot_path, sf, sd, timeout_ms, easing, a, b, has_dim, dim, capture, wait_frame))
+        let kf_step: RecordStep = rec_make_kf_step(kind_str, s, shot_path, sf, sd, timeout_ms, easing, a, b, has_dim, dim, capture, wait_frame)
+        if !has_per_kf_timing && parent_f == 0u64 {
+            kf_step.kf_seg_idx = s
+            kf_step.kf_seg_count = segs
+        }
+        steps.push(move kf_step)
         s += 1u64
     }
     .Ok(())
@@ -1835,6 +1843,14 @@ pub fn resolve_step_frame_count(step: RecordStep, fps: u32) -> Result<u64, str> 
     let count: u64 = if n == 0u64 { 1u64 } else { n }
     if count > RECORD_MAX_FRAMES {
         return .Err("${step.label}: resolved frame count ${count} exceeds limit of ${RECORD_MAX_FRAMES}")
+    }
+    if step.kf_seg_count > 1u64 {
+        if count < step.kf_seg_count {
+            return .Err("${step.label}: duration_ms ${step.duration_ms} resolves to ${count} frame(s) at ${fps_u64} fps, need at least ${step.kf_seg_count} for ${step.kf_seg_count + 1u64} keyframes")
+        }
+        let base: u64 = count / step.kf_seg_count
+        let rem: u64 = count % step.kf_seg_count
+        return .Ok(base + (if step.kf_seg_idx < rem { 1u64 } else { 0u64 }))
     }
     .Ok(count)
 }
@@ -3872,4 +3888,37 @@ test "cli_record_forbidden_log_patterns_parse_and_eval" {
         let ctrl: ControlInfo = ControlInfo { port: 0u32, token: "tok" }
         assert rec_check_forbidden_logs(ctrl, []) is .Ok
     }
+}
+test "issue_2538_record_keyframe_duration_frame_budget" {
+    let eight_dur: str = "{\"fps\":30,\"steps\":[{\"type\":\"look\",\"keyframes\":[{\"yaw\":0},{\"yaw\":2},{\"yaw\":4},{\"yaw\":6},{\"yaw\":8},{\"yaw\":10},{\"yaw\":12},{\"yaw\":14}],\"duration_ms\":1000}]}"
+    let eight_fix: str = "{\"fps\":30,\"steps\":[{\"type\":\"look\",\"keyframes\":[{\"yaw\":0},{\"yaw\":2},{\"yaw\":4},{\"yaw\":6},{\"yaw\":8},{\"yaw\":10},{\"yaw\":12},{\"yaw\":14}],\"frames\":30}]}"
+    let .Ok(sc_d) = parse_record_scenario_json(eight_dur) else { assert false; return }
+    let .Ok(sc_f) = parse_record_scenario_json(eight_fix) else { assert false; return }
+    assert sc_d.steps.len() == 7u64
+    assert rec_count_planned_frames(sc_d, 30u32) == .Ok(30u64)
+    assert rec_count_planned_frames(sc_f, 30u32) == .Ok(30u64)
+    // Per-segment distribution matches explicit frames: 30 (5,5,4,4,4,4,4).
+    let i: u64 = 0u64
+    while i < 7u64 {
+        assert resolve_step_frame_count(sc_d.steps[i], 30u32) == resolve_step_frame_count(sc_f.steps[i], 30u32)
+        i += 1u64
+    }
+    // Effective --fps override resolves the parent duration once at the new fps.
+    assert rec_count_planned_frames(sc_d, 60u32) == .Ok(60u64)
+
+    // 10-minute boundary (600_000 ms at 30 fps == 18_000 frames) stays within limit.
+    let limit_dur: str = "{\"fps\":30,\"steps\":[{\"type\":\"look\",\"keyframes\":[{\"yaw\":0},{\"yaw\":2},{\"yaw\":4},{\"yaw\":6},{\"yaw\":8},{\"yaw\":10},{\"yaw\":12},{\"yaw\":14}],\"duration_ms\":600000}]}"
+    let .Ok(sc_lim) = parse_record_scenario_json(limit_dur) else { assert false; return }
+    assert rec_count_planned_frames(sc_lim, 30u32) == .Ok(18_000u64)
+    assert rec_count_planned_frames(sc_lim, 60u32) is .Err
+
+    // Duration too short to give every segment at least 1 frame is rejected at the effective fps.
+    let short_dur: str = "{\"fps\":30,\"steps\":[{\"type\":\"look\",\"keyframes\":[{\"yaw\":0},{\"yaw\":2},{\"yaw\":4},{\"yaw\":6},{\"yaw\":8},{\"yaw\":10},{\"yaw\":12},{\"yaw\":14}],\"duration_ms\":100}]}"
+    let .Ok(sc_short) = parse_record_scenario_json(short_dur) else { assert false; return }
+    assert rec_count_planned_frames(sc_short, 30u32) is .Err
+    // 200 ms at 30 fps = 6 frames (< 7, err); at 60 fps = 12 frames (>= 7, ok).
+    let edge_dur: str = "{\"fps\":30,\"steps\":[{\"type\":\"look\",\"keyframes\":[{\"yaw\":0},{\"yaw\":2},{\"yaw\":4},{\"yaw\":6},{\"yaw\":8},{\"yaw\":10},{\"yaw\":12},{\"yaw\":14}],\"duration_ms\":200}]}"
+    let .Ok(sc_edge) = parse_record_scenario_json(edge_dur) else { assert false; return }
+    assert rec_count_planned_frames(sc_edge, 30u32) is .Err
+    assert rec_count_planned_frames(sc_edge, 60u32) == .Ok(12u64)
 }
