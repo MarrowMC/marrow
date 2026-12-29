@@ -519,6 +519,83 @@ public final class Mc264ServerPolicy {
         return 1;
     }
 
+    private static volatile net.minecraft.world.item.crafting.RecipeManager cachedRecipeKeyMgr;
+    private static volatile it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<
+        ResourceKey<net.minecraft.world.item.crafting.Recipe<?>>> cachedRecipeKeys;
+
+    private static ResourceKey<net.minecraft.world.item.crafting.Recipe<?>> resolveRecipeKeyByHash(
+        net.minecraft.world.item.crafting.RecipeManager rm,
+        long recipeHash
+    ) {
+        if (rm == null || recipeHash == 0L) return null;
+        var map = cachedRecipeKeys;
+        if (cachedRecipeKeyMgr != rm || map == null) {
+            var recipes = rm.getRecipes();
+            var built = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<
+                ResourceKey<net.minecraft.world.item.crafting.Recipe<?>>>(Math.max(16, recipes.size()));
+            for (var holder : recipes) {
+                if (holder == null || holder.id() == null) continue;
+                long h = com.marrow.hostcore.Xxh64.hash(holder.id().identifier().toString());
+                if (h != 0L) {
+                    built.putIfAbsent(h, holder.id());
+                }
+            }
+            cachedRecipeKeys = built;
+            cachedRecipeKeyMgr = rm;
+            map = built;
+        }
+        return map.get(recipeHash);
+    }
+
+    /** Server-only, mutating handler for {@link ServerPolicyCodec#SYNC_OP_PLAYER_RECIPE_CRAFTED}. */
+    static int hcPlayerRecipeCrafted(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen < ServerPolicyCodec.RECIPE_CRAFTED_REQ_HDR_BYTES
+            || inLen > ServerPolicyCodec.RECIPE_CRAFTED_REQ_MAX_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int playerId = HostCallCodec.getLe32(in, 0);
+        int count = HostCallCodec.getLe32(in, 4);
+        long recipeHash = HostCallCodec.getLe64(in, 8);
+        if (count < 0 || count > ServerPolicyCodec.RECIPE_CRAFTED_MAX_INGREDIENTS
+            || inLen != ServerPolicyCodec.RECIPE_CRAFTED_REQ_HDR_BYTES + count * 8) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (playerId == 0 || recipeHash == 0L || ad == null || ad.isServerStoppingOrStopped()
+            || Mc264StagedChunkGen.isInChunkGen(ad)) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()
+            || srv.getPlayerList() == null || srv.getRecipeManager() == null) {
+            return 1;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (sp == null || sp.isRemoved() || sp.connection == null || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return 1;
+        }
+        var recipeKey = resolveRecipeKeyByHash(srv.getRecipeManager(), recipeHash);
+        if (recipeKey == null) {
+            return 1;
+        }
+        java.util.ArrayList<ItemStack> stacks = new java.util.ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            long ih = HostCallCodec.getLe64(in, ServerPolicyCodec.RECIPE_CRAFTED_REQ_HDR_BYTES + i * 8);
+            if (ih == 0L) return 1;
+            net.minecraft.world.item.Item item = ad.resolveItemByHash(ih);
+            if (item == null || item == net.minecraft.world.item.Items.AIR) {
+                return 1;
+            }
+            stacks.add(new ItemStack(item, 1));
+        }
+        net.minecraft.advancements.triggers.CriteriaTriggers.RECIPE_CRAFTED.trigger(sp, recipeKey, stacks);
+        out[0] = 1;
+        return 1;
+    }
+
     private static final Object MAP_CREATE_LOCK = new Object();
     private static int mapCreateTick = Integer.MIN_VALUE;
     private static int mapCreateCountInTick;
@@ -958,6 +1035,8 @@ public final class Mc264ServerPolicy {
                 Mc264FakePlayer.hcSyntheticPlayerActTake(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SCHEDULE_BLOCK_TICK ->
                 hcScheduleBlockTick(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_PLAYER_RECIPE_CRAFTED ->
+                hcPlayerRecipeCrafted(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR ->
                 Mc264EnchantRules.hcEnchantmentDenyPair(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY ->
@@ -6066,6 +6145,8 @@ public final class Mc264ServerPolicy {
     /** Clears all server runtime policies (world load, server stop, uninstall). */
     public static void reset() {
         MOVE_DISCONTINUITIES.clear();
+        cachedRecipeKeyMgr = null;
+        cachedRecipeKeys = null;
         Mc264Brigadier.clearActiveServerContexts();
         Mc264BlockCollider.resetServer();
         Mc264EntityBases.clearAllRaidWaves();

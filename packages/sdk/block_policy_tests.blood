@@ -4064,3 +4064,36 @@ test "issue_4023_world_read_map_info_and_extended_opcode" {
     sim_clear_map_infos(s)
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "issue_4028_player_recipe_crafted_codec_and_sim" {
+    assert OP_WW_PLAYER_RECIPE_CRAFTED == 0x01080Du32
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+
+    let rec_h: u64 = std.hash.xxh64("minecraft:stick", 0u64)
+    let plank_h: u64 = std.hash.xxh64("minecraft:oak_planks", 0u64)
+    let buf: [u8; 528] = [0u8; 528]
+    assert encode_recipe_crafted_req(mut buf, 0u32, rec_h, [plank_h]) == 0u64
+    assert encode_recipe_crafted_req(mut buf, 7u32, 0u64, [plank_h]) == 0u64
+    assert encode_recipe_crafted_req(mut buf, 7u32, rec_h, [plank_h, 0u64]) == 0u64
+    let too_many: [u64; 65] = [plank_h; 65]
+    assert encode_recipe_crafted_req(mut buf, 7u32, rec_h, too_many) == 0u64
+    assert encode_recipe_crafted_req(mut buf, 7u32, rec_h, [plank_h, plank_h]) == 32u64
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    let _p: ai.EntityId = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_recipe_crafted(99u32, rec_h, [plank_h])
+        assert !WorldWrite.player_recipe_crafted(7u32, 0u64, [plank_h])
+        assert !WorldWrite.player_recipe_crafted(7u32, rec_h, [0u64])
+        assert !WorldWrite.player_recipe_crafted(7u32, rec_h, too_many)
+        assert WorldWrite.player_recipe_crafted(7u32, rec_h, [plank_h, plank_h])
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert !WorldWrite.player_recipe_crafted(7u32, rec_h, [plank_h])
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+    }
+    let calls: Vec<SimRecipeCraftedCall> = sim_recipe_crafted_calls(s)
+    assert calls.len() == 1u64 && calls[0u64].player_id == 7u32 && calls[0u64].recipe == rec_h && calls[0u64].ingredients.len() == 2u64
+    sim_clear_recipe_crafted_calls(s)
+    assert sim_recipe_crafted_calls(s).len() == 0u64
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

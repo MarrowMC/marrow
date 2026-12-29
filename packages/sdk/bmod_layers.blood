@@ -14906,6 +14906,13 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if !encode_schedule_block_tick_req(mut req, dim, x, y, z, delay_ticks) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SCHEDULE_BLOCK_TICK, req)
     }
+    fn player_recipe_crafted(player_id: u32, recipe: u64, ingredients: [u64]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        let req: [u8; 528] = [0u8; 528]
+        let wn: u64 = encode_recipe_crafted_req(mut req, player_id, recipe, ingredients)
+        if wn == 0u64 { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_RECIPE_CRAFTED, req[0u64..wn])
+    }
     fn command_send_success(component_json: str, broadcast_to_admins: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !command_send_success_json_valid(component_json) {
             return false

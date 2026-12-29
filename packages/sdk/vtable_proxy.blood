@@ -14417,6 +14417,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_schedule_block_tick_locked(mut st, dim, x, y, z, delay_ticks)
         })
     }
+    fn player_recipe_crafted(player_id: u32, recipe: u64, ingredients: [u64]) -> bool {
+        if player_id == 0u32 || recipe == 0u64 || ingredients.len() > RECIPE_CRAFTED_MAX_INGREDIENTS { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
+                return false
+            }
+            sim_player_recipe_crafted_locked(mut st, player_id, recipe, ingredients)
+        })
+    }
     fn command_send_success(component_json: str, broadcast_to_admins: bool) -> bool {
         if !command_send_success_json_valid(component_json) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

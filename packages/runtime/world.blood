@@ -10812,6 +10812,13 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_schedule_block_tick(mut b_sl[0u64], dim, x, y, z, delay_ticks)
     }
+    fn player_recipe_crafted(player_id: u32, recipe: u64, ingredients: [u64]) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_player_recipe_crafted(mut b_sl[0u64], player_id, recipe, ingredients)
+    }
     fn command_send_success(component_json: str, broadcast_to_admins: bool) -> bool {
         if h == 0u64 { return false }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

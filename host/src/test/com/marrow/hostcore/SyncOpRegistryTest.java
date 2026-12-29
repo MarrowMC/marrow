@@ -477,6 +477,7 @@ public final class SyncOpRegistryTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SYNTH_ACT_TAKE), "synth_act_take routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SCHEDULE_BLOCK_TICK), "schedule_block_tick routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_MAP_INFO), "map_info routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_RECIPE_CRAFTED), "player_recipe_crafted routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_HAS_ADVANCEMENT), "player_has_advancement routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE), "dragon_killed_before routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS), "weather_timers routed to serverPolicy");
@@ -762,6 +763,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SYNTH_ACT_LATER"), "synth_act_later must be mutating");
         check(mutatingOps.contains("SYNC_OP_SYNTH_ACT_TAKE"), "synth_act_take must be mutating");
         check(mutatingOps.contains("SYNC_OP_SCHEDULE_BLOCK_TICK"), "schedule_block_tick must be mutating");
+        check(mutatingOps.contains("SYNC_OP_PLAYER_RECIPE_CRAFTED"), "player_recipe_crafted must be mutating");
         check(readOnlyOps.contains("SYNC_OP_DIMENSION_FLAGS"), "dimension_flags must be read-only");
         check(readOnlyOps.contains("SYNC_OP_DIMENSION_IS_DAY"), "dimension_is_day must be read-only");
         check(readOnlyOps.contains("SYNC_OP_MAP_INFO"), "map_info must be read-only");

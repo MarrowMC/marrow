@@ -911,6 +911,14 @@ public final class ServerPolicyCodec {
     public static final int MAP_INFO_RESP_BYTES = 16;
     /** Maximum vanilla filled-map zoom scale ({@code MapItemSavedData.MAX_SCALE}). */
     public static final int MAP_INFO_MAX_SCALE = 4;
+    /** {@code WorldWrite.player_recipe_crafted} (server-only, mutating; {@code 16 + n*8 B} -> {@code 1 B} bool). */
+    public static final int SYNC_OP_PLAYER_RECIPE_CRAFTED = 969;
+    /** Request header byte size for {@link #SYNC_OP_PLAYER_RECIPE_CRAFTED}. */
+    public static final int RECIPE_CRAFTED_REQ_HDR_BYTES = 16;
+    /** Maximum ingredient hashes accepted by {@link #SYNC_OP_PLAYER_RECIPE_CRAFTED}. */
+    public static final int RECIPE_CRAFTED_MAX_INGREDIENTS = 64;
+    /** Maximum request byte size for {@link #SYNC_OP_PLAYER_RECIPE_CRAFTED}. */
+    public static final int RECIPE_CRAFTED_REQ_MAX_BYTES = RECIPE_CRAFTED_REQ_HDR_BYTES + RECIPE_CRAFTED_MAX_INGREDIENTS * 8;
 
     /**
      * Returns the worst-case number of {@code ItemEntity} spawns produced by vanilla

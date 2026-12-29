@@ -378,6 +378,8 @@ pub struct SimBlockPolicyState {
     pub scheduled_block_ticks: Vec<SimScheduledBlockTick>
     /// Simulated filled-map metadata entries for `WorldRead.map_info`.
     pub map_infos: Vec<(i32, MapInfo)>
+    /// Recorded `WorldWrite.player_recipe_crafted` calls in `SimHost`.
+    pub recipe_crafted_calls: Vec<SimRecipeCraftedCall>
     /// Locked map images created via `WorldWrite.map_create_image`.
     pub map_images: Vec<SimMapImage>
     /// Next simulated `MapId` allocated by `WorldWrite.map_create_image`.
@@ -822,6 +824,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         breaking_overlays: Vec.new<BreakOverlay>(),
         scheduled_block_ticks: Vec.new<SimScheduledBlockTick>(),
         map_infos: Vec.new<(i32, MapInfo)>(),
+        recipe_crafted_calls: Vec.new<SimRecipeCraftedCall>(),
         map_images: Vec.new<SimMapImage>(),
         next_map_id: 0i32,
         map_create_frame: 0u64,
@@ -10252,4 +10255,106 @@ pub fn sim_map_info_locked(st: SimState, map_id: i32) -> Option<MapInfo> {
         i += 1u64
     }
     .None
+}
+
+// ---------------------------------------------------------------------------
+// WorldWrite.player_recipe_crafted (#4028)
+// ---------------------------------------------------------------------------
+
+/// Fixed header byte size of `OP_WW_PLAYER_RECIPE_CRAFTED` (`16` bytes: `player_id: u32, count: u32, recipe: u64`).
+pub const RECIPE_CRAFTED_REQ_HDR_BYTES: u64 = 16u64
+/// Maximum ingredient item hashes accepted by `WorldWrite.player_recipe_crafted` (`64`).
+pub const RECIPE_CRAFTED_MAX_INGREDIENTS: u64 = 64u64
+/// Maximum request byte size of `OP_WW_PLAYER_RECIPE_CRAFTED` (`528` bytes).
+pub const RECIPE_CRAFTED_REQ_MAX_BYTES: u64 = 528u64
+
+/// Recorded `WorldWrite.player_recipe_crafted` call in `SimHost`.
+pub struct SimRecipeCraftedCall {
+    /// Target player ID.
+    pub player_id: u32
+    /// Recipe ID hash (`xxh64("ns:path", 0)`).
+    pub recipe: u64
+    /// Used ingredient item ID hashes.
+    pub ingredients: Vec<u64>
+}
+
+/// Encodes an `OP_WW_PLAYER_RECIPE_CRAFTED` request into `dst`, returning bytes written (`0` if invalid).
+@budget(max_heap_allocs: 0)
+pub fn encode_recipe_crafted_req(mut dst: [u8], player_id: u32, recipe: u64, ingredients: [u64]) -> u64 {
+    if player_id == 0u32 || recipe == 0u64 || ingredients.len() > RECIPE_CRAFTED_MAX_INGREDIENTS {
+        return 0u64
+    }
+    let total: u64 = RECIPE_CRAFTED_REQ_HDR_BYTES + ingredients.len() * 8u64
+    if dst.len() < total { return 0u64 }
+    let i: u64 = 0u64
+    while i < ingredients.len() {
+        if ingredients[i] == 0u64 { return 0u64 }
+        wire.put_u64_le(mut dst, RECIPE_CRAFTED_REQ_HDR_BYTES + i * 8u64, ingredients[i])
+        i += 1u64
+    }
+    wire.put_u32_le(mut dst, 0u64, player_id)
+    wire.put_u32_le(mut dst, 4u64, ingredients.len().to_u32())
+    wire.put_u64_le(mut dst, 8u64, recipe)
+    total
+}
+
+/// Applies `WorldWrite.player_recipe_crafted` against an already-locked `SimState`.
+pub fn sim_player_recipe_crafted_locked(
+    mut st: SimState,
+    player_id: u32,
+    recipe: u64,
+    ingredients: [u64],
+) -> bool {
+    if player_id == 0u32 || recipe == 0u64 || ingredients.len() > RECIPE_CRAFTED_MAX_INGREDIENTS {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < ingredients.len() {
+        if ingredients[i] == 0u64 { return false }
+        i += 1u64
+    }
+    let found: bool = false
+    let pi: u64 = 0u64
+    while pi < st.players.len() {
+        if st.players[pi].id == player_id {
+            found = true
+            break
+        }
+        pi += 1u64
+    }
+    if !found { return false }
+    let owned: Vec<u64> = Vec.with_capacity<u64>(ingredients.len())
+    let k: u64 = 0u64
+    while k < ingredients.len() {
+        owned.push(ingredients[k])
+        k += 1u64
+    }
+    st.block_policy.recipe_crafted_calls.push(SimRecipeCraftedCall { player_id, recipe, ingredients: move owned })
+    true
+}
+
+/// Returns the number of recorded `WorldWrite.player_recipe_crafted` calls in `SimHost`, cloning them into a `Vec`.
+pub fn sim_recipe_crafted_calls(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimRecipeCraftedCall> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimRecipeCraftedCall>>(s, |mut st: SimState| -> Vec<SimRecipeCraftedCall> {
+        let out: Vec<SimRecipeCraftedCall> = Vec.with_capacity<SimRecipeCraftedCall>(st.block_policy.recipe_crafted_calls.len())
+        let i: u64 = 0u64
+        while i < st.block_policy.recipe_crafted_calls.len() {
+            let pid: u32 = st.block_policy.recipe_crafted_calls[i].player_id
+            let rec: u64 = st.block_policy.recipe_crafted_calls[i].recipe
+            let src: [u64] = st.block_policy.recipe_crafted_calls[i].ingredients.view_of()
+            let cp: Vec<u64> = Vec.with_capacity<u64>(src.len())
+            let j: u64 = 0u64
+            while j < src.len() { cp.push(src[j]); j += 1u64 }
+            out.push(SimRecipeCraftedCall { player_id: pid, recipe: rec, ingredients: move cp })
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Clears all recorded `WorldWrite.player_recipe_crafted` calls in `SimHost`.
+pub fn sim_clear_recipe_crafted_calls(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.recipe_crafted_calls.clear()
+    })
 }

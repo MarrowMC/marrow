@@ -798,6 +798,29 @@ public final class Mc264PillarOPr1Test {
             checkEq(16, Mc264ServerPolicy.encodeMapInfo(out16, 0, 0, 0, 5, false), "i4023: scale>4 len");
             checkEq(0, out16[0], "i4023: scale>4 -> None");
 
+            // #4028: SYNC_OP_PLAYER_RECIPE_CRAFTED framing, count bounds, and null adapter.
+            int opRc = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_PLAYER_RECIPE_CRAFTED;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opRc, new byte[15], 15, out1, 1), "i4028: short req");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opRc, new byte[529], 529, out1, 1), "i4028: oversize req");
+            byte[] rcBadCnt = new byte[16];
+            HostCallCodec.putLe32(rcBadCnt, 0, 7);
+            HostCallCodec.putLe32(rcBadCnt, 4, 1);
+            HostCallCodec.putLe64(rcBadCnt, 8, 0x1234L);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opRc, rcBadCnt, 16, out1, 1), "i4028: mismatched count");
+            byte[] rcOk = new byte[24];
+            HostCallCodec.putLe32(rcOk, 0, 7);
+            HostCallCodec.putLe32(rcOk, 4, 1);
+            HostCallCodec.putLe64(rcOk, 8, 0x1234L);
+            HostCallCodec.putLe64(rcOk, 16, 0x5678L);
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, opRc, rcOk, 24, out1, 0), "i4028: small out");
+            out1[0] = 9;
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, opRc, rcOk, 24, out1, 1), "i4028: null ad rc=1");
+            checkEq(0, out1[0], "i4028: null ad -> false");
+
             // #4000: Mc264ClientText.encodeBreakingOverlays sorting, stage filter, truncation, and probe.
             {
                 var map = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.SortedSet<net.minecraft.server.level.BlockDestructionProgress>>();

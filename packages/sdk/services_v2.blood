@@ -10240,6 +10240,14 @@ pub shareable service WorldWrite {
     /// generation or outside a live server hook. Test offline with `sim_scheduled_block_ticks`,
     /// `sim_take_due_block_ticks`, and `sim_clear_scheduled_block_ticks`. Server-only.
     fn schedule_block_tick(dim: i32, x: i32, y: i32, z: i32, delay_ticks: u32) -> bool
+    /// Fires vanilla's `minecraft:recipe_crafted` advancement trigger
+    /// (`CriteriaTriggers.RECIPE_CRAFTED.trigger`) for `player_id` with `recipe`
+    /// (`xxh64("ns:path", 0)` of a loaded `RecipeManager` recipe ID) and `ingredients` (up to
+    /// `RECIPE_CRAFTED_MAX_INGREDIENTS` = `64` non-air item ID hashes). Does not unlock the recipe
+    /// or increment any statistic. Returns `false` for an unknown/synthetic player, unknown recipe,
+    /// unknown/air/zero ingredient, or `ingredients.len() > RECIPE_CRAFTED_MAX_INGREDIENTS`.
+    /// Test offline with `sim_recipe_crafted_calls` and `sim_clear_recipe_crafted_calls`. Server-only.
+    fn player_recipe_crafted(player_id: u32, recipe: u64, ingredients: [u64]) -> bool
     /// Server-only (active `CommandExec` callback only): parses `component_json` (`1..=16384` UTF-8
     /// bytes, same strict component rules as `chat_message_set`: allows `text`/`translatable`/`keybind`
     /// and `hover_event`, rejects `click_event`, `nbt`/`selector`/`score`/`object`, and NUL) and
