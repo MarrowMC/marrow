@@ -1848,6 +1848,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
     } else if sub == "wait" {
         method = "POST"
         path = "/wait"
+        let flag_timeout_ms: u32 = timeout_ms
         let timeout_field: str = if timeout_set { ",\"timeout_ms\":${timeout_ms}" } else { "" }
         timeout_ms = wait_socket_ms(timeout_ms.to_u64())
         if frames_opt is .Some && job_opt is .Some {
@@ -1899,7 +1900,11 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
                             if !is_complete_json_object(w0) {
                                 return .Err("invalid JSON wait payload")
                             }
-                            body = move w0
+                            body = if timeout_set {
+                                drive_wait_inject_timeout(w0, flag_timeout_ms)
+                            } else {
+                                move w0
+                            }
                             let body_ms: u32 = wait_socket_ms(eb_json_field_u64(body, "timeout_ms") ?? 0u64)
                             if body_ms > timeout_ms {
                                 timeout_ms = body_ms
@@ -11908,4 +11913,105 @@ test "cli_issue_3852_drive_and_mcp_sequence_status_and_input_record" {
         assert format_agent_http_error(p, 404u32, "{\"error\":\"not_found\"}").contains("unsupported_agent_version")
     }
     assert format_agent_http_error("/state", 404u32, "nope") == "HTTP 404: nope"
+}
+
+/// Injects `"timeout_ms":<flag_ms>` into a validated, trimmed JSON object when
+/// no top-level `timeout_ms` key is already present (preserving explicit values
+/// including `0`, and ignoring nested `timeout_ms` keys).
+priv fn drive_wait_inject_timeout(obj_json: str, flag_ms: u32) -> str {
+    let raw: [u8] = obj_json
+    let c: std.json.Cursor = std.json.Cursor.new(raw)
+    let has_top: bool = try { c.get_field("timeout_ms")? is .Some(_) } catch { std.json.Bad { .. } => true }
+    if has_top {
+        return obj_json.clone()
+    }
+    let it: std.json.Cursor = std.json.Cursor.new(raw)
+    let is_empty: bool = try { it.next_field()? is .None } catch { std.json.Bad { .. } => return obj_json.clone() }
+    if is_empty {
+        return "{\"timeout_ms\":${flag_ms}}"
+    }
+    let close_idx: u64 = obj_json.len()
+    while close_idx > 0u64 && obj_json.byte(close_idx - 1u64) != '}' {
+        close_idx -= 1u64
+    }
+    if close_idx == 0u64 {
+        return obj_json.clone()
+    }
+    let end: u64 = close_idx - 1u64
+    while end > 0u64 {
+        let b: u8 = obj_json.byte(end - 1u64)
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+            end -= 1u64
+        } else {
+            break
+        }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(end + 32u64)
+    out.push_str(obj_json[0u64..end])
+    out.push_str(",\"timeout_ms\":")
+    out.push_u64(flag_ms.to_u64())
+    out.push_byte('}')
+    bytes_to_str_lossy(out)
+}
+
+test "issue_3889_drive_wait_forwards_timeout_ms_into_json_body" {
+    // 1. JSON object omitting timeout_ms gets explicit --timeout-ms injected.
+    let .Ok { value: p1 } = parse_drive_args(["drive", "wait", "--timeout-ms", "22225", "{\"ticks\":265}"], ".") else {
+        assert false; return
+    }
+    assert p1.path == "/wait"
+    assert p1.timeout_ms == 24225u32
+    assert p1.body == "{\"ticks\":265,\"timeout_ms\":22225}"
+    assert is_valid_json_text(p1.body)
+
+    // 2. Explicit body timeout_ms (including 0 and larger values) is preserved with no duplicate key.
+    let .Ok { value: p2 } = parse_drive_args(["drive", "wait", "--timeout-ms", "22225", "{\"ticks\":265,\"timeout_ms\":9000}"], ".") else {
+        assert false; return
+    }
+    assert p2.body == "{\"ticks\":265,\"timeout_ms\":9000}"
+    assert p2.timeout_ms == 24225u32
+
+    let .Ok { value: p0 } = parse_drive_args(["drive", "wait", "--timeout-ms", "22225", "{\"ticks\":265,\"timeout_ms\":0}"], ".") else {
+        assert false; return
+    }
+    assert p0.body == "{\"ticks\":265,\"timeout_ms\":0}"
+    assert p0.timeout_ms == 24225u32
+
+    let .Ok { value: pbig } = parse_drive_args(["drive", "wait", "--timeout-ms", "22225", "{\"ticks\":265,\"timeout_ms\":120000}"], ".") else {
+        assert false; return
+    }
+    assert pbig.body == "{\"ticks\":265,\"timeout_ms\":120000}"
+    assert pbig.timeout_ms == 122000u32
+
+    // 3. No --timeout-ms flag keeps the JSON body untouched (agent default preserved).
+    let .Ok { value: pdef } = parse_drive_args(["drive", "wait", "{\"ticks\":265}"], ".") else {
+        assert false; return
+    }
+    assert pdef.body == "{\"ticks\":265}"
+    assert pdef.timeout_ms == wait_socket_ms(5000u64)
+
+    // 4. Nested timeout_ms does not suppress top-level injection; empty object and whitespace stay valid JSON.
+    let .Ok { value: pnest } = parse_drive_args(["drive", "wait", "--timeout-ms", "15000", "{\"state_eq\":{\"timeout_ms\":1}}"], ".") else {
+        assert false; return
+    }
+    assert pnest.body == "{\"state_eq\":{\"timeout_ms\":1},\"timeout_ms\":15000}"
+    assert is_valid_json_text(pnest.body)
+
+    let .Ok { value: pws } = parse_drive_args(["drive", "wait", "--timeout-ms", "15000", " { \"idle\": true } "], ".") else {
+        assert false; return
+    }
+    assert pws.body == "{ \"idle\": true,\"timeout_ms\":15000}"
+    assert is_valid_json_text(pws.body)
+
+    let .Ok { value: pemp } = parse_drive_args(["drive", "wait", "--timeout-ms", "15000", "{}"], ".") else {
+        assert false; return
+    }
+    assert pemp.body == "{\"timeout_ms\":15000}"
+    assert is_valid_json_text(pemp.body)
+
+    // 5. Explicit --timeout-ms 0 also forwards cleanly.
+    let .Ok { value: pf0 } = parse_drive_args(["drive", "wait", "--timeout-ms", "0", "{\"ticks\":1}"], ".") else {
+        assert false; return
+    }
+    assert pf0.body == "{\"ticks\":1,\"timeout_ms\":0}"
 }
