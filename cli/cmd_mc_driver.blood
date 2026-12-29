@@ -4906,7 +4906,7 @@ priv fn md_load_scenarios(
     while i < paths.len() {
         let path: str = paths[i].clone()
         let raw: str = raws[i].clone()
-        let (scs, _is_batch) = match parse_e2e_scenarios_json(raw) {
+        let (scs, _is_batch) = match parse_e2e_scenarios_json_with_strict(raw, strict_input) {
             .Ok(pair) => move pair,
             .Err(msg) => return .Err("${path}: ${msg}"),
         }
@@ -4925,10 +4925,7 @@ priv fn md_load_scenarios(
             .Ok(ex) => move ex,
             .Err(msg) => return .Err("${path}: ${msg}"),
         }
-        if strict_input || sc0.strict_input {
-            if e2e_validate_strict_input_doc(raw, sc0) is .Err(smsg) {
-                return .Err("${path}: ${smsg}")
-            }
+        if strict_input {
             sc0.strict_input = true
         }
         if strict_logs {

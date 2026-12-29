@@ -5293,8 +5293,20 @@ pub fn e2e_validate_strict_input_doc(raw_json: str, sc: E2eScenario) -> Result<(
     e2e_check_strict_input_steps(sc.steps.view_of(), "${sctx}.steps")?
     if e2e_is_valid_json_object(raw_json) {
         let root: std.json.Cursor = std.json.Cursor.new(raw_json)
-        let is_cases: bool = try { root.opt_field("cases")? is .Some(_) } catch { std.json.Bad { .. } => false }
-        if !is_cases {
+        let cases_opt: Option<std.json.Cursor> = try { root.opt_field("cases")? } catch { std.json.Bad { .. } => .None }
+        if cases_opt is .Some(cc) {
+            let it: std.json.Cursor = cc
+            while true {
+                let eo: Option<std.json.Cursor> = try { it.next_elem()? } catch { std.json.Bad { .. } => .None }
+                let .Some(el) = eo else { break }
+                let eid: str = try { el.str_or("id", "")? } catch { std.json.Bad { .. } => "" }
+                if eid == sc.id {
+                    e2e_validate_opt_step_list(el, "preamble", sc.golden_path, sc.max_mae_full, sc.max_mae_crop, true, sctx)?
+                    e2e_validate_opt_step_list(el, "reload_steps", sc.golden_path, sc.max_mae_full, sc.max_mae_crop, true, sctx)?
+                    break
+                }
+            }
+        } else {
             e2e_validate_opt_step_list(root, "preamble", sc.golden_path, sc.max_mae_full, sc.max_mae_crop, true, sctx)?
             e2e_validate_opt_step_list(root, "reload_steps", sc.golden_path, sc.max_mae_full, sc.max_mae_crop, true, sctx)?
         }
@@ -6455,6 +6467,7 @@ priv fn e2e_parse_scenario_cursor(
     def_full: f64,
     def_crop: f64,
     ctx: str,
+    force_strict_input: bool,
 ) -> Result<E2eScenario, str> {
     let ok: std.json.Kind = try {
         obj.kind()?
@@ -6576,7 +6589,7 @@ priv fn e2e_parse_scenario_cursor(
         .Ok(ps) => move ps,
         .Err(msg) => return .Err(msg.clone()),
     }
-    let strict_input: bool = e2e_opt_bool_field(obj, "strict_input", sctx)? ?? false
+    let strict_input: bool = force_strict_input || (e2e_opt_bool_field(obj, "strict_input", sctx)? ?? false)
     let strict_logs: bool = e2e_opt_bool_field(obj, "strict_logs", sctx)? ?? false
     let allow_log_patterns: Vec<str> = e2e_parse_opt_forbid_patterns(obj, "allow_log_patterns", sctx)?
     let max_unloaded_server_data: Option<u64> = e2e_opt_u64_field(obj, "max_unloaded_server_data", sctx)?
@@ -6706,6 +6719,11 @@ priv fn e2e_parse_scenario_cursor(
 /// Parses either a single scenario object or a `parity_cases.json`-style `{ "cases": [...] }` document.
 /// Returns `(scenarios, is_batch)` where `is_batch` is `true` for a `"cases"` manifest.
 pub fn parse_e2e_scenarios_json(src: str) -> Result<(Vec<E2eScenario>, bool), str> {
+    parse_e2e_scenarios_json_with_strict(src, false)
+}
+
+/// Parses a single scenario or `{ "cases": [...] }` manifest, enforcing `strict_input` in one pass when `force_strict_input` is true.
+pub fn parse_e2e_scenarios_json_with_strict(src: str, force_strict_input: bool) -> Result<(Vec<E2eScenario>, bool), str> {
     if !e2e_is_valid_json_object(src) {
         return .Err("scenario document must be a single valid JSON object with no trailing data")
     }
@@ -6770,7 +6788,7 @@ pub fn parse_e2e_scenarios_json(src: str) -> Result<(Vec<E2eScenario>, bool), st
             if out.len() >= E2E_MAX_SCENARIOS {
                 return .Err("cases array exceeds limit of ${E2E_MAX_SCENARIOS} scenarios")
             }
-            let sc: E2eScenario = match e2e_parse_scenario_cursor(el, def_full, def_crop, "cases[${idx}]") {
+            let sc: E2eScenario = match e2e_parse_scenario_cursor(el, def_full, def_crop, "cases[${idx}]", force_strict_input) {
                 .Ok(v) => move v,
                 .Err(msg) => return .Err(msg.clone()),
             }
@@ -6787,7 +6805,7 @@ pub fn parse_e2e_scenarios_json(src: str) -> Result<(Vec<E2eScenario>, bool), st
         return .Ok((move out, true))
     }
 
-    let single: E2eScenario = match e2e_parse_scenario_cursor(root, def_full, def_crop, "root") {
+    let single: E2eScenario = match e2e_parse_scenario_cursor(root, def_full, def_crop, "root", force_strict_input) {
         .Ok(v) => move v,
         .Err(msg) => return .Err(msg.clone()),
     }
@@ -13060,7 +13078,7 @@ priv fn cmd_e2e_with_http(args: [str]) -> i32 needs {
                 return 2i32
             },
         }
-        let (parsed_list, was_batch) = match parse_e2e_scenarios_json(raw_txt) {
+        let (parsed_list, was_batch) = match parse_e2e_scenarios_json_with_strict(raw_txt, opts.strict_input) {
             .Ok(pair) => move pair,
             .Err(msg) => {
                 e2e_emit_err(opts.as_json, "${fpath}: ${msg}")
@@ -13085,10 +13103,6 @@ priv fn cmd_e2e_with_http(args: [str]) -> i32 needs {
                 return 2i32
             }
             if opts.strict_input {
-                if e2e_validate_strict_input_doc(raw_txt, sc_item) is .Err(smsg) {
-                    e2e_emit_err(opts.as_json, "${fpath}: ${smsg}")
-                    return 2i32
-                }
                 sc_item.strict_input = true
             }
             if opts.strict_logs {
@@ -16458,5 +16472,76 @@ test "cli_issue_2667_e2e_validate_act_and_wait_bodies" {
             assert msg.contains("steps[0]")
             assert msg.contains("frames")
         },
+    }
+}
+
+test "cli_issue_2721_e2e_strict_input_cases_preamble_reload_and_scale" {
+    let cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move cap) }
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, sys.SysC, E2eCaptureStdio(cap) } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-2721-${std.sys.Clock.now()}")
+        let cleanup: str = base.clone()
+        defer { fs_remove_tree_quiet(cleanup) }
+        assert fs_mkdir_all(base)
+
+        let id_click: str = "{\"method\":\"POST\",\"path\":\"/act\",\"body\":{\"type\":\"click\",\"id\":\"iris\"}}"
+        let xy_click: str = "{\"method\":\"POST\",\"path\":\"/act\",\"body\":{\"type\":\"click\",\"x\":2,\"y\":3}}"
+        let wait0: str = "{\"method\":\"POST\",\"path\":\"/wait\",\"body\":{\"ticks\":0}}"
+
+        for list_name in ["preamble", "reload_steps"] {
+            let single_bad: str = "{\"id\":\"iris-0\",\"mc_versions\":[\"26.4.1\"],\"${list_name}\":[${id_click}],\"steps\":[${wait0}],\"assertions\":[]}"
+            let batch_bad: str = "{\"cases\":[${single_bad}]}"
+            let batch_inline: str = "{\"cases\":[{\"id\":\"iris-0\",\"strict_input\":true,\"mc_versions\":[\"26.4.1\"],\"${list_name}\":[${id_click}],\"steps\":[${wait0}],\"assertions\":[]}]}"
+            let batch_ok: str = "{\"cases\":[{\"id\":\"iris-0\",\"mc_versions\":[\"26.4.1\"],\"${list_name}\":[${xy_click}],\"steps\":[${wait0}],\"assertions\":[]}]}"
+
+            let p_sb: str = pjoin(base, "sb_${list_name}.json")
+            let p_bb: str = pjoin(base, "bb_${list_name}.json")
+            let p_bi: str = pjoin(base, "bi_${list_name}.json")
+            let p_bo: str = pjoin(base, "bo_${list_name}.json")
+            assert fs_write_text(p_sb, single_bad)
+            assert fs_write_text(p_bb, batch_bad)
+            assert fs_write_text(p_bi, batch_inline)
+            assert fs_write_text(p_bo, batch_ok)
+
+            assert cmd_e2e(["e2e", "--scenario", p_sb.clone(), "--validate", "--strict-input", "--json"]) == 2i32
+            let o_sb: str = e2e_test_take(cap)
+            assert o_sb.contains("scenario 'iris-0'.${list_name}[0]: strict_input forbids click by 'id'")
+
+            assert cmd_e2e(["e2e", "--scenario", p_bb.clone(), "--validate", "--strict-input", "--json"]) == 2i32
+            let o_bb: str = e2e_test_take(cap)
+            assert o_bb.contains("scenario 'iris-0'.${list_name}[0]: strict_input forbids click by 'id'")
+
+            assert cmd_e2e(["e2e", "--scenario", p_bi.clone(), "--validate", "--json"]) == 2i32
+            let o_bi: str = e2e_test_take(cap)
+            assert o_bi.contains("scenario 'iris-0'.${list_name}[0]: strict_input forbids click by 'id'")
+
+            // Direct helper also catches cases[] preamble/reload_steps.
+            match parse_e2e_scenarios_json(batch_bad) {
+                .Ok((scs, true)) => assert e2e_validate_strict_input_doc(batch_bad, scs[0u64]) is .Err,
+                _ => assert false,
+            }
+
+            // Coordinate click passes with --strict-input.
+            assert cmd_e2e(["e2e", "--scenario", p_bo.clone(), "--validate", "--strict-input", "--json"]) == 0i32
+            let _ = e2e_test_take(cap)
+        }
+
+        // 1,024-case batch validates in a single pass with --strict-input.
+        let big: std.bytes.Bytes = std.bytes.Bytes.with_capacity(131072u64)
+        big.push_str("{\"cases\":[")
+        let i: u64 = 0u64
+        while i < 1024u64 {
+            if i > 0u64 { big.push_byte(',') }
+            big.push_str("{\"id\":\"iris-${i}\",\"mc_versions\":[\"26.4.1\"],\"steps\":[${wait0}],\"assertions\":[]}")
+            i += 1u64
+        }
+        big.push_str("]}")
+        let big_s: str = bytes_to_str_lossy(big)
+        match parse_e2e_scenarios_json_with_strict(big_s, true) {
+            .Ok((scs, true)) => assert scs.len() == 1024u64 && scs[1023u64].strict_input,
+            _ => assert false,
+        }
     }
 }
