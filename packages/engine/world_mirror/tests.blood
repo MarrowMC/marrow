@@ -7250,3 +7250,43 @@ test "issue_2909_entity_grid_threshold_scales_with_live_count_without_256_cliff"
     assert entity_query_box(em, 0i32, 0.0f64, 0.0f64, 0.0f64, 127.0f64, 63.0f64, 127.0f64, mut out) == 1u32 && out[0u64] == 1u64
     assert entity_query_box(em, 0i32, 0.0f64, 0.0f64, 0.0f64, 128.0f64, 63.0f64, 127.0f64, mut out) == 1u32 && out[0u64] == 1u64
 }
+
+
+@budget(max_heap_allocs: 0)
+priv fn wm_2920_clear_empty_zero_alloc(mut em: EntityMirror) {
+    clear_entities_snapshot(mut em)
+}
+
+test "issue_2920_clear_entities_snapshot_empty_fast_path_and_reuse" {
+    let em: EntityMirror = EntityMirror.with_capacity(4096u64)
+    let i: u64 = 0u64
+    while i < 2048u64 {
+        let e: MirroredEntity = mirrored_entity_empty()
+        e.entity_id = i + 1u64
+        e.x = (i % 64u64).to_f64() * 16.0f64
+        e.bb_min_x = e.x; e.bb_max_x = e.x + 1.0f64
+        e.bb_max_y = 1.0f64; e.bb_max_z = 1.0f64
+        assert upsert_entity(mut em, e)
+        i += 1u64
+    }
+    assert set_passenger_link(mut em, 1u64, 2u64)
+    wm_2920_clear_empty_zero_alloc(mut em)
+    assert entity_count(em) == 0u64 && !has_passenger_link(em, 2u64)
+    assert set_passenger_link(mut em, 10u64, 20u64)
+    let r: u64 = 0u64
+    while r < 32u64 {
+        wm_2920_clear_empty_zero_alloc(mut em)
+        r += 1u64
+    }
+    assert entity_count(em) == 0u64 && !has_passenger_link(em, 20u64)
+    let e2: MirroredEntity = mirrored_entity_empty()
+    e2.entity_id = 1u64
+    e2.bb_max_x = 1.0f64; e2.bb_max_y = 1.0f64; e2.bb_max_z = 1.0f64
+    assert upsert_entity(mut em, e2)
+    assert entity_count(em) == 1u64
+    assert get_entity(em, 1u64) is .Some(_)
+    assert get_entity(em, 2u64) is .None
+    assert remove_entity(mut em, 1u64)
+    wm_2920_clear_empty_zero_alloc(mut em)
+    assert entity_count(em) == 0u64
+}

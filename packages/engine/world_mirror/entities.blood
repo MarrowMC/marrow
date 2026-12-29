@@ -882,6 +882,10 @@ priv fn entity_stage_commit(mut em: EntityMirror) {
 
 @budget(max_heap_allocs: 0)
 priv fn clear_entities_snapshot(mut em: EntityMirror) {
+    em.passenger_links.clear()
+    if em.count == 0u64 && em.oversized_len == 0u64 && em.free_node_len == em.nodes.len() {
+        return
+    }
     let i: u64 = 0u64
     while i < em.id_table.len() {
         em.id_table[i] = empty_entity_id_slot()
@@ -906,7 +910,6 @@ priv fn clear_entities_snapshot(mut em: EntityMirror) {
     em.free_node_len = n
     em.oversized_len = 0u64
     em.count = 0u64
-    em.passenger_links.clear()
 }
 
 @budget(max_heap_allocs: 0)
