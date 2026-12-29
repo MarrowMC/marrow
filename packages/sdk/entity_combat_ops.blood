@@ -449,6 +449,11 @@ pub fn sim_entity_effect_ex_locked(
     }
     let eid: u64 = sim_resolve_entity_locked(st, ai.EntityId { bits: entity_id }).bits
     if eid == 0u64 { return false }
+    // Explicit immunity skips adding the effect while still returning true for queueing,
+    // matching LivingEntity.addEffect -> canBeAffected and the entity_effect_ex contract.
+    if duration_ticks > 0i32 && sim_entity_is_effect_immune_locked(st, eid, effect_hash) {
+        return true
+    }
     let replace_shorter: bool = (flags & EFFECT_APPLY_REPLACE_SHORTER) != 0u8
     let active_changed: bool = if find_player_idx_by_entity(st, eid) is .Some(pi) {
         sim_apply_player_active_effect_locked(mut st, pi, effect_hash, duration_ticks, amplifier, replace_shorter)

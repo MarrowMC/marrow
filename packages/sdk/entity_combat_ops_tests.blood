@@ -1718,3 +1718,38 @@ test "issue_2548_simhost_set_container_loot_table_updates_container_state" {
     })
     assert logged == 3u64
 }
+
+test "issue_2520_sim_entity_effect_ex_respects_immunity" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let p: ai.EntityId = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let poison: u64 = std.hash.xxh64("minecraft:poison", 0u64)
+    let speed: u64 = std.hash.xxh64("minecraft:speed", 0u64)
+    let ex_out: [EntityEffectEx; 2] = [entity_effect_ex_empty(); 2]
+    let base_out: [EntityEffect; 2] = [entity_effect_empty(); 2]
+    let p_out: [ActiveEffect; 2] = [active_effect_empty(); 2]
+    provide { SimHost(s) } {
+        assert WorldRead.entity_can_take_effect(p, poison, 0u8)
+        sim_set_entity_can_take_effect(s, p, poison, false)
+        assert !WorldRead.entity_can_take_effect(p, poison, 0u8)
+        // Queueing returns true, but the immune effect is not added to any active list.
+        assert WorldWrite.entity_effect_ex(p.bits, poison, 100i32, 0u8, 0u8)
+        assert WorldWrite.entity_effect_ex(player_entity(7u32).bits, poison, 100i32, 0u8, 0u8)
+        assert WorldRead.entity_effects_ex(p, mut ex_out) == 0u32
+        assert WorldRead.entity_effects(p, mut base_out) == 0u32
+        assert WorldRead.player_effects(7u32, mut p_out) == 0u32
+        assert !WorldRead.entity_can_take_effect(p, poison, 0u8)
+        // Non-immune effects still apply, and clearing immunity allows poison again.
+        assert WorldWrite.entity_effect_ex(p.bits, speed, 80i32, 0u8, 0u8)
+        assert WorldRead.entity_effects_ex(p, mut ex_out) == 1u32
+        assert ex_out[0u64].effect_hash == speed
+        sim_set_entity_can_take_effect(s, p, poison, true)
+        assert WorldWrite.entity_effect_ex(p.bits, poison, 100i32, 0u8, 0u8)
+        assert WorldRead.entity_effects_ex(p, mut ex_out) == 2u32
+        // Removing an already-active effect still works after immunity is enabled.
+        sim_set_entity_can_take_effect(s, p, poison, false)
+        assert WorldWrite.entity_effect_ex(p.bits, poison, 0i32, 0u8, 0u8)
+        assert WorldRead.entity_effects_ex(p, mut ex_out) == 1u32
+        assert ex_out[0u64].effect_hash == speed
+    }
+}

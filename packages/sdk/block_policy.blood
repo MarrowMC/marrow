@@ -7309,6 +7309,19 @@ pub fn sim_set_entity_can_take_effect(
     })
 }
 
+@budget(max_heap_allocs: 0)
+priv fn sim_entity_is_effect_immune_locked(st: SimState, resolved_bits: u64, effect_hash: u64) -> bool {
+    let i: u64 = 0u64
+    while i < st.block_policy.entity_effect_immunities.len() {
+        let cur: SimEntityEffectImmunity = st.block_policy.entity_effect_immunities[i]
+        if cur.entity_bits == resolved_bits && cur.effect_hash == effect_hash {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
 /// Locked `SimState` implementation of `WorldRead.entity_can_take_effect` (`true` by default for alive entities).
 @budget(max_heap_allocs: 0)
 pub fn sim_entity_can_take_effect_locked(
@@ -7322,15 +7335,7 @@ pub fn sim_entity_can_take_effect_locked(
     if resolved.bits == 0u64 || !ai.EntityWorld.is_alive(st.entities, resolved) {
         return false
     }
-    let i: u64 = 0u64
-    while i < st.block_policy.entity_effect_immunities.len() {
-        let cur: SimEntityEffectImmunity = st.block_policy.entity_effect_immunities[i]
-        if cur.entity_bits == resolved.bits && cur.effect_hash == effect_hash {
-            return false
-        }
-        i += 1u64
-    }
-    true
+    !sim_entity_is_effect_immune_locked(st, resolved.bits, effect_hash)
 }
 
 /// Fixed request byte size for `WorldRead.entity_frozen_ticks` (`entity:u64` LE).
