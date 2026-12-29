@@ -434,6 +434,7 @@ pub fn rt_sync_clot_mcfg(core: RuntimeCore, mut b: HostBridge) needs { sys.SysC 
     }
     b.mod_cfg.client_cfg_keys = move next_keys
     b.mod_cfg.client_cfg_mods = move next_mods
+    mod_cfg_bump_client_rev(mut b.mod_cfg)
     b.mod_cfg.mcfg_synced_rev = core.clot_mount_rev
     b.mod_cfg.mcfg_sync_count = std.u64.saturating_add(b.mod_cfg.mcfg_sync_count, 1u64)
     rt_cfg_prune_client_keys_from_overlay(mut b.mod_cfg)
@@ -569,6 +570,7 @@ pub fn rt_mod_cfg_reset_for_pack_swap(mut b: HostBridge) {
     b.mod_cfg.client_cfg_keys.clear()
     b.mod_cfg.client_cfg_mods.clear()
     b.mod_cfg.mcfg_synced_rev = 0u64
+    mod_cfg_bump_client_rev(mut b.mod_cfg)
     b.mod_cfg.remote_session = false
     b.mod_cfg.remote_cfg_dir = ""
     b.mod_cfg.any_dirty = false
@@ -1227,6 +1229,7 @@ priv fn rt_cfg_reload_local_with(
                     }
                     b_sl[0u64].mod_cfg.buckets[bi].client_dirty = false
                     b_sl[0u64].mod_cfg.buckets[bi].dirty_client_keys.clear()
+                    b_sl[0u64].mod_cfg.buckets[bi].cached_client_rev = 0u64
                     b_sl[0u64].mod_cfg.buckets[bi].dirty = b_sl[0u64].mod_cfg.buckets[bi].remote_dirty
                 }
                 bi += 1u64

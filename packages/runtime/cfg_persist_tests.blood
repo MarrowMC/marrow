@@ -1591,3 +1591,79 @@ test "mod_cfg_issue_3807_reuses_mcfg_across_stable_slot_probes" {
         rt_slot_put<RuntimeCore>(ch, move core)
     }
 }
+test "mod_cfg_issue_3808_split_scope_lazy_client_count" {
+    // 1. Remote-first: 1,024 remote keys stay below threshold (no cached scan), then 1,024 client keys.
+    let s: ModCfgStore = ModCfgStore.new()
+    s.remote_session = true
+    let _a: bool = s.server_mod_ids.insert("sample")
+    let _b: bool = s.local_mod_ids.insert("sample")
+    let _c: bool = s.client_cfg_mods.insert("sample")
+    let ci: u64 = 0u64
+    while ci <= MOD_CFG_MAX_ENTRIES_PER_MOD {
+        s.client_cfg_keys.insert("sample.client_${ci}", true)
+        ci += 1u64
+    }
+    let ri: u64 = 0u64
+    while ri < MOD_CFG_MAX_ENTRIES_PER_MOD {
+        assert mod_cfg_record_set(mut s, "sample", "remote_${ri}", "0")
+        ri += 1u64
+    }
+    assert s.buckets[0u64].cached_client_rev == 0u64
+    assert !mod_cfg_record_set(mut s, "sample", "remote_extra", "0")
+    assert s.buckets[0u64].cached_client_rev == s.client_cfg_rev
+    assert s.buckets[0u64].cached_client_count == 0u64
+
+    let i: u64 = 0u64
+    while i < MOD_CFG_MAX_ENTRIES_PER_MOD {
+        assert mod_cfg_record_set(mut s, "sample", "client_${i}", "1")
+        i += 1u64
+    }
+    assert s.buckets[0u64].entries.len() == 2u64 * MOD_CFG_MAX_ENTRIES_PER_MOD
+    assert s.buckets[0u64].cached_client_count == MOD_CFG_MAX_ENTRIES_PER_MOD
+    assert !mod_cfg_record_set(mut s, "sample", "client_1024", "1")
+    assert !mod_cfg_record_set(mut s, "sample", "remote_extra", "1")
+    assert s.buckets[0u64].entries.len() == 2u64 * MOD_CFG_MAX_ENTRIES_PER_MOD
+
+    // Updating existing keys in either scope succeeds without altering counts.
+    assert mod_cfg_record_set(mut s, "sample", "client_0", "2")
+    assert mod_cfg_record_set(mut s, "sample", "remote_0", "2")
+    assert s.buckets[0u64].entries.len() == 2u64 * MOD_CFG_MAX_ENTRIES_PER_MOD
+    assert s.buckets[0u64].cached_client_count == MOD_CFG_MAX_ENTRIES_PER_MOD
+
+    // Reclassification with identical client_cfg_keys.len() (remount bumps client_cfg_rev):
+    // drop client_0 from declared set, add unused client_9999 -> client count becomes 1,023.
+    let _rm: Option<bool> = s.client_cfg_keys.remove("sample.client_0")
+    s.client_cfg_keys.insert("sample.client_9999", true)
+    mod_cfg_bump_client_rev(mut s)
+    assert mod_cfg_record_set(mut s, "sample", "client_1024", "3")
+    assert s.buckets[0u64].cached_client_count == MOD_CFG_MAX_ENTRIES_PER_MOD
+    assert !mod_cfg_record_set(mut s, "sample", "client_9999", "3")
+    assert !mod_cfg_record_set(mut s, "sample", "remote_extra", "3")
+
+    // 2. Client-first: 1,024 client keys, then 1,024 remote keys.
+    let s2: ModCfgStore = ModCfgStore.new()
+    s2.remote_session = true
+    let _a2: bool = s2.server_mod_ids.insert("sample")
+    let _b2: bool = s2.local_mod_ids.insert("sample")
+    let _c2: bool = s2.client_cfg_mods.insert("sample")
+    let k: u64 = 0u64
+    while k <= MOD_CFG_MAX_ENTRIES_PER_MOD {
+        s2.client_cfg_keys.insert("sample.client_${k}", true)
+        k += 1u64
+    }
+    let k2: u64 = 0u64
+    while k2 < MOD_CFG_MAX_ENTRIES_PER_MOD {
+        assert mod_cfg_record_set(mut s2, "sample", "client_${k2}", "1")
+        k2 += 1u64
+    }
+    assert s2.buckets[0u64].cached_client_rev == 0u64
+    assert !mod_cfg_record_set(mut s2, "sample", "client_1024", "1")
+    let r2: u64 = 0u64
+    while r2 < MOD_CFG_MAX_ENTRIES_PER_MOD {
+        assert mod_cfg_record_set(mut s2, "sample", "remote_${r2}", "0")
+        r2 += 1u64
+    }
+    assert s2.buckets[0u64].cached_client_count == MOD_CFG_MAX_ENTRIES_PER_MOD
+    assert !mod_cfg_record_set(mut s2, "sample", "remote_extra", "0")
+    assert s2.buckets[0u64].entries.len() == 2u64 * MOD_CFG_MAX_ENTRIES_PER_MOD
+}

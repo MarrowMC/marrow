@@ -11201,6 +11201,12 @@ pub struct ModCfgBucket {
     priv remote_truncated: bool
     /// Unprefixed declared `client_config` keys modified since the last successful client flush.
     priv dirty_client_keys: Map<str, bool>
+    /// Lazily cached count of declared `client_config` keys currently in `entries`.
+    priv cached_client_count: u64
+    /// `ModCfgStore.client_cfg_rev` when `cached_client_count` was computed (`0` = invalid).
+    priv cached_client_rev: u64
+    /// `ModCfgStore.client_cfg_keys.len()` when `cached_client_count` was computed.
+    priv cached_decl_len: u64
 }
 
 /// Per-mod persistent configuration store backing `Save.cfg_set` and `Save.cfg_get`.
@@ -11242,6 +11248,8 @@ pub struct ModCfgStore {
     priv mcfg_synced_rev: u64
     /// Number of full `rt_sync_clot_mcfg` merges executed on this store.
     priv mcfg_sync_count: u64
+    /// Monotonic revision bumped whenever `client_cfg_keys` / `client_cfg_mods` are replaced or cleared (`>= 1`).
+    priv client_cfg_rev: u64
 }
 
 /// Creates an empty `ModCfgStore`.
@@ -11262,6 +11270,7 @@ pub fn ModCfgStore.new() -> ModCfgStore {
         bucket_index: Map.new<str, u64>(),
         mcfg_synced_rev: 0u64,
         mcfg_sync_count: 0u64,
+        client_cfg_rev: 1u64,
     }
 }
 
@@ -11386,6 +11395,9 @@ priv fn mod_cfg_push_bucket(mut store: ModCfgStore, mod_id: str) -> Option<u64> 
         last_flush_ns: 0u64,
         remote_truncated: false,
         dirty_client_keys: Map.new<str, bool>(),
+        cached_client_count: 0u64,
+        cached_client_rev: 0u64,
+        cached_decl_len: 0u64,
     })
     if store.bucket_index.len() > 0u64 {
         store.bucket_index.insert_str_view(mod_id, idx)
@@ -11483,11 +11495,26 @@ pub fn mod_cfg_record_set(mut store: ModCfgStore, mod_id: str, subkey: str, val:
         if cur == val {
             return true
         }
-    } else if store.buckets[idx].entries.len() >= MOD_CFG_MAX_ENTRIES_PER_MOD {
-        if !rt_cfg_is_split_remote_mod(store, mod_id)
-            || mod_cfg_bucket_scope_count(store, idx, mod_id, is_client) >= MOD_CFG_MAX_ENTRIES_PER_MOD
-        {
-            return false
+    } else {
+        let total: u64 = store.buckets[idx].entries.len()
+        if total >= MOD_CFG_MAX_ENTRIES_PER_MOD {
+            if !rt_cfg_is_split_remote_mod(store, mod_id) {
+                return false
+            }
+            let cli_count: u64 = mod_cfg_bucket_client_count_cached(mut store, idx, mod_id)
+            let used: u64 = if is_client {
+                cli_count
+            } else if total >= cli_count {
+                total - cli_count
+            } else {
+                0u64
+            }
+            if used >= MOD_CFG_MAX_ENTRIES_PER_MOD {
+                return false
+            }
+        }
+        if is_client && store.buckets[idx].cached_client_rev != 0u64 {
+            store.buckets[idx].cached_client_count += 1u64
         }
     }
     store.buckets[idx].entries.insert(subkey.clone(), val.clone())
@@ -11565,6 +11592,26 @@ priv fn mod_cfg_read_doc_for_merge(path: str) -> ModCfgReadStatus needs { std.sy
     .Ok(bcfg.parse(txt))
 }
 
+priv fn mod_cfg_bump_client_rev(mut store: ModCfgStore) {
+    store.client_cfg_rev = if store.client_cfg_rev == std.u64.MAX { 1u64 } else { store.client_cfg_rev + 1u64 }
+}
+
+priv fn mod_cfg_bucket_client_count_cached(mut store: ModCfgStore, idx: u64, mod_id: str) -> u64 {
+    let rev: u64 = store.client_cfg_rev
+    let decl_len: u64 = store.client_cfg_keys.len()
+    if rev != 0u64
+        && store.buckets[idx].cached_client_rev == rev
+        && store.buckets[idx].cached_decl_len == decl_len
+    {
+        return store.buckets[idx].cached_client_count
+    }
+    let count: u64 = mod_cfg_bucket_scope_count(store, idx, mod_id, true)
+    store.buckets[idx].cached_client_count = count
+    store.buckets[idx].cached_client_rev = rev
+    store.buckets[idx].cached_decl_len = decl_len
+    count
+}
+
 priv fn mod_cfg_bucket_scope_count(store: ModCfgStore, idx: u64, mod_id: str, want_client: bool) -> u64 {
     let keys: [str] = store.buckets[idx].entries.keys_view()
     let count: u64 = 0u64
@@ -11588,8 +11635,18 @@ priv fn mod_cfg_apply_doc_entries(
     let applied: u32 = 0u32
     let scope_count: u64 = if filter_mode == MOD_CFG_FILTER_ALL {
         b.mod_cfg.buckets[idx].entries.len()
+    } else if b.mod_cfg.buckets[idx].entries.len() == 0u64 {
+        0u64
     } else {
-        mod_cfg_bucket_scope_count(b.mod_cfg, idx, mod_id, filter_mode == MOD_CFG_FILTER_CLIENT_ONLY)
+        let total_now: u64 = b.mod_cfg.buckets[idx].entries.len()
+        let cli_now: u64 = mod_cfg_bucket_client_count_cached(mut b.mod_cfg, idx, mod_id)
+        if filter_mode == MOD_CFG_FILTER_CLIENT_ONLY {
+            cli_now
+        } else if total_now >= cli_now {
+            total_now - cli_now
+        } else {
+            0u64
+        }
     }
     let i: u64 = 0u64
     while i < doc.entries.len() {
@@ -11621,6 +11678,15 @@ priv fn mod_cfg_apply_doc_entries(
             }
         }
         i += 1u64
+    }
+    if applied > 0u32 {
+        if filter_mode == MOD_CFG_FILTER_CLIENT_ONLY {
+            if b.mod_cfg.buckets[idx].cached_client_rev != 0u64 {
+                b.mod_cfg.buckets[idx].cached_client_count += applied.to_u64()
+            }
+        } else if filter_mode == MOD_CFG_FILTER_ALL {
+            b.mod_cfg.buckets[idx].cached_client_rev = 0u64
+        }
     }
     applied
 }
@@ -12039,6 +12105,7 @@ priv fn mod_cfg_flush_bucket(
                     && store.buckets[idx].entries.len() < MOD_CFG_MAX_ENTRIES_PER_MOD
                 {
                     store.buckets[idx].entries.insert(move pk, move pv)
+                    store.buckets[idx].cached_client_rev = 0u64
                 }
                 pi += 1u64
             }
@@ -12242,6 +12309,7 @@ pub fn mod_cfg_reset_session(mut b: HostBridge) {
     b.mod_cfg.client_cfg_keys.clear()
     b.mod_cfg.client_cfg_mods.clear()
     b.mod_cfg.mcfg_synced_rev = 0u64
+    mod_cfg_bump_client_rev(mut b.mod_cfg)
     b.mod_cfg.remote_session = false
     b.mod_cfg.remote_cfg_dir = ""
     b.mod_cfg.any_dirty = false
