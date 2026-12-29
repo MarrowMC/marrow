@@ -66,6 +66,7 @@ public final class BenchProbeSelfTest {
             testOffscreenSurfaceAgent(jarPath, offscreenJar, tmp);
             testV2Sdl3MetricsFlightAndFormats(tmp);
             testReviewFixesSpectatorGatingAndFlight(tmp);
+            testIssue3967EffectiveOptionsAtSamplingStart(tmp);
             System.out.println("[BenchProbeSelfTest] ALL " + passed + " CHECKS PASSED");
         } finally {
             try (var s = Files.walk(tmp)) {
@@ -4785,6 +4786,92 @@ public final class BenchProbeSelfTest {
         } finally {
             FakeMcAsync.INST = null;
             FakeMcMotion.INST = null;
+            BenchProbeAgent.Hook.setMc(null, null);
+            clearProbeProps();
+        }
+    }
+    public static final class FakeOptInst264<T> {
+        private T val;
+        public FakeOptInst264(T v) { this.val = v; }
+        public T get() { return val; }
+        public void set(T v) { this.val = v; }
+    }
+    public enum FakePreset264 {
+        FANCY("fancy"), CUSTOM("custom");
+        private final String s;
+        FakePreset264(String s) { this.s = s; }
+        public String getSerializedName() { return s; }
+    }
+    public enum FakeClouds264 {
+        OFF("false"), FAST("fast"), FANCY("true");
+        private final String s;
+        FakeClouds264(String s) { this.s = s; }
+        public String getSerializedName() { return s; }
+    }
+    public static final class FakeOptions264 {
+        private final FakeOptInst264<FakePreset264> preset;
+        private final FakeOptInst264<Integer> rd;
+        private final FakeOptInst264<Integer> sd;
+        private final FakeOptInst264<FakeClouds264> clouds;
+        public FakeOptions264(FakePreset264 p, int rd, int sd, FakeClouds264 c) {
+            this.preset = new FakeOptInst264<>(p);
+            this.rd = new FakeOptInst264<>(rd);
+            this.sd = new FakeOptInst264<>(sd);
+            this.clouds = new FakeOptInst264<>(c);
+        }
+        public FakeOptInst264<FakePreset264> graphicsPreset() { return preset; }
+        public FakeOptInst264<Integer> renderDistance() { return rd; }
+        public FakeOptInst264<Integer> simulationDistance() { return sd; }
+        public FakeClouds264 getCloudStatus() { return clouds.get(); }
+    }
+    public static final class FakeMcOpts264 {
+        public static FakeMcOpts264 INST;
+        public Object level = new Object(), screen, overlay;
+        public Object player = new Object();
+        public FakeOptions264 options;
+        public static FakeMcOpts264 getInstance() { return INST; }
+    }
+    private static void testIssue3967EffectiveOptionsAtSamplingStart(Path tmp) throws Exception {
+        clearProbeProps();
+        try {
+            FakeSurface surf = new FakeSurface(640, 360);
+            FakeMcOpts264 mc = new FakeMcOpts264();
+            mc.options = new FakeOptions264(FakePreset264.CUSTOM, 5, 5, FakeClouds264.OFF);
+            FakeMcOpts264.INST = mc;
+            Path out = tmp.resolve("i3967-eff-opts.json");
+            System.setProperty("bench.probe.world", "w");
+            System.setProperty("bench.probe.settle", "1");
+            System.setProperty("bench.probe.settleMs", "0");
+            System.setProperty("bench.probe.warmup", "0");
+            System.setProperty("bench.probe.frames", "1");
+            System.setProperty("bench.probe.out", out.toString());
+            System.setProperty("bench.probe.quit", "false");
+            BenchProbeAgent.Hook.init();
+            BenchProbeAgent.Hook.setMc(FakeMcOpts264.class.getName(), FakeMcOpts264.class.getClassLoader());
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            String js = Files.readString(out);
+            check(js.contains("\"effective_graphics_preset\":\"custom\""), "i3967 preset: " + js);
+            check(js.contains("\"effective_render_distance\":5"), "i3967 rd: " + js);
+            check(js.contains("\"effective_simulation_distance\":5"), "i3967 sd: " + js);
+            check(js.contains("\"effective_cloud_status\":\"false\""), "i3967 clouds: " + js);
+
+            // Reset check: missing options emits nulls instead of stale values from the previous run.
+            mc.options = null;
+            Path outNull = tmp.resolve("i3967-eff-null.json");
+            System.setProperty("bench.probe.out", outNull.toString());
+            BenchProbeAgent.Hook.init();
+            BenchProbeAgent.Hook.setMc(FakeMcOpts264.class.getName(), FakeMcOpts264.class.getClassLoader());
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            String jn = Files.readString(outNull);
+            check(jn.contains("\"effective_graphics_preset\":null")
+                && jn.contains("\"effective_render_distance\":null")
+                && jn.contains("\"effective_simulation_distance\":null")
+                && jn.contains("\"effective_cloud_status\":null"), "i3967 reset nulls: " + jn);
+            System.out.println("[BenchProbeSelfTest] OK issue 3967 effective options at sampling start");
+        } finally {
+            FakeMcOpts264.INST = null;
             BenchProbeAgent.Hook.setMc(null, null);
             clearProbeProps();
         }

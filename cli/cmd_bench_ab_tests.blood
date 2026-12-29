@@ -7073,3 +7073,91 @@ test "issue_3965_bench_ab_native_status_marker_validation" {
     assert !bab_log_reports_native_active(spoof_raw_tag, "", pid)
     assert !bab_log_reports_native_active(spoof_wrap, "", pid)
 }
+
+test "issue_3967_bench_ab_mc264_graphics_preset_and_effective_options" {
+    // 1. 26.4.1 pins graphicsPreset:"custom" (data version 5141) and omits legacy graphicsMode/fboEnable.
+    let o264_off: str = bench_ab_render_options_txt(BenchAbMcVersion.V26_4_1, 640u32, 360u32, false, 5u32, 5u32, BenchAbCloudMode.Off)
+    assert o264_off.contains("version:5141\n")
+    assert o264_off.contains("graphicsPreset:\"custom\"\n")
+    assert o264_off.contains("renderDistance:5\n")
+    assert o264_off.contains("simulationDistance:5\n")
+    assert o264_off.contains("renderClouds:\"false\"\n")
+    assert !o264_off.contains("graphicsMode:")
+    assert !o264_off.contains("fboEnable:")
+    assert !o264_off.contains("\nclouds:")
+
+    let o264_on: str = bench_ab_render_options_txt(BenchAbMcVersion.V26_4_1, 640u32, 360u32, false, 5u32, 5u32, BenchAbCloudMode.On)
+    assert o264_on.contains("graphicsPreset:\"custom\"\n")
+    assert o264_on.contains("renderDistance:5\n")
+    assert o264_on.contains("simulationDistance:5\n")
+    assert o264_on.contains("renderClouds:\"true\"\n")
+    assert !o264_on.contains("graphicsMode:")
+    assert !o264_on.contains("fboEnable:")
+
+    // 2. Older version formats remain separate and unchanged.
+    let o21: str = bench_ab_render_options_txt(BenchAbMcVersion.V1_21_1, 1920u32, 1080u32, false, 5u32, 5u32, BenchAbCloudMode.Off)
+    assert o21.contains("graphicsMode:1\n") && o21.contains("fboEnable:true\n") && !o21.contains("graphicsPreset:")
+    let o261: str = bench_ab_render_options_txt(BenchAbMcVersion.V26_1_2, 1920u32, 1080u32, false, 5u32, 5u32, BenchAbCloudMode.Off)
+    assert o261.contains("graphicsMode:1\n") && o261.contains("fboEnable:true\n") && !o261.contains("graphicsPreset:")
+    let o17: str = bench_ab_render_options_txt(BenchAbMcVersion.V1_7_10, 1280u32, 720u32, false, 5u32, 5u32, BenchAbCloudMode.Off)
+    assert o17.contains("graphicsMode:1\n") && o17.contains("fboEnable:true\n") && !o17.contains("graphicsPreset:")
+
+    // 3. Both Arm L and Arm M launch plans carry the pinned 26.4.1 options for default clouds and --allow-clouds.
+    let cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> = std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer std.sync.Shared.release_mutex(move cap)
+    provide { BabCaptureStdio(cap), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, sys.SysC } {
+        let modes: [bool; 2] = [false, true]
+        let mi: u64 = 0u64
+        while mi < 2u64 {
+            let ac: bool = modes[mi]
+            let ol: BenchAbPlanOptions = bab_test_default_plan_opts(BenchAbMachine.Adais, BenchAbArm.L)
+            ol.render_distance = 5u32
+            ol.simulation_distance = 5u32
+            ol.allow_clouds = ac
+            ol.clot_path = .Some("dist/vessel.clot")
+            let om: BenchAbPlanOptions = bab_test_default_plan_opts(BenchAbMachine.Adais, BenchAbArm.M)
+            om.render_distance = 5u32
+            om.simulation_distance = 5u32
+            om.allow_clouds = ac
+            om.clot_path = .Some("dist/vessel.clot")
+            let .Ok(pl) = bench_ab_build_launch_plan(ol) else { assert false; return }
+            let .Ok(pm) = bench_ab_build_launch_plan(om) else { assert false; return }
+            assert pl.options_txt == pm.options_txt
+            assert pl.options_txt.contains("graphicsPreset:\"custom\"\n")
+            assert pl.options_txt.contains("renderDistance:5\n")
+            assert pl.options_txt.contains("simulationDistance:5\n")
+            if ac {
+                assert pl.options_txt.contains("renderClouds:\"true\"\n")
+            } else {
+                assert pl.options_txt.contains("renderClouds:\"false\"\n")
+            }
+            mi += 1u64
+        }
+    }
+
+    // 4. Effective options verification: live probe fields at sampling start.
+    let ok_off: str = "{\"effective_graphics_preset\":\"custom\",\"effective_render_distance\":5,\"effective_simulation_distance\":5,\"effective_cloud_status\":\"false\"}"
+    let ok_on: str = "{\"effective_graphics_preset\":\"custom\",\"effective_render_distance\":5,\"effective_simulation_distance\":5,\"effective_cloud_status\":\"true\"}"
+    assert bab_verify_effective_options_264(ok_off, .None, 5u32, 5u32, false) is .Ok(())
+    assert bab_verify_effective_options_264(ok_on, .None, 5u32, 5u32, true) is .Ok(())
+    assert bab_verify_effective_options_264(ok_on, .None, 5u32, 5u32, false) is .Err(_)
+    assert bab_verify_effective_options_264(ok_off, .None, 5u32, 5u32, true) is .Err(_)
+
+    // Exact #3967 regression shape: probe restored rd=5 (flipping preset to custom), sd stayed 12, clouds stayed FANCY ("true").
+    let bad_3967: str = "{\"effective_graphics_preset\":\"custom\",\"effective_render_distance\":5,\"effective_simulation_distance\":12,\"effective_cloud_status\":\"true\"}"
+    assert bab_verify_effective_options_264(bad_3967, .Some(o264_off.clone()), 5u32, 5u32, false) is .Err(_)
+    let bad_preset: str = "{\"effective_graphics_preset\":\"fancy\",\"effective_render_distance\":5,\"effective_simulation_distance\":5,\"effective_cloud_status\":\"false\"}"
+    assert bab_verify_effective_options_264(bad_preset, .None, 5u32, 5u32, false) is .Err(_)
+    let bad_rd: str = "{\"effective_graphics_preset\":\"custom\",\"effective_render_distance\":16,\"effective_simulation_distance\":5,\"effective_cloud_status\":\"false\"}"
+    assert bab_verify_effective_options_264(bad_rd, .None, 5u32, 5u32, false) is .Err(_)
+    let bad_partial: str = "{\"effective_render_distance\":5}"
+    assert bab_verify_effective_options_264(bad_partial, .Some(o264_off.clone()), 5u32, 5u32, false) is .Err(_)
+
+    // 5. Fallback to post-run options.txt when an older bench-probe.jar omits effective_* fields.
+    let legacy_probe: str = "{\"render_distance\":5,\"render_distance_applied\":true}"
+    assert bab_verify_effective_options_264(legacy_probe, .Some(o264_off), 5u32, 5u32, false) is .Ok(())
+    assert bab_verify_effective_options_264(legacy_probe, .Some(o264_on), 5u32, 5u32, true) is .Ok(())
+    assert bab_verify_effective_options_264(legacy_probe, .None, 5u32, 5u32, false) is .Err(_)
+    let rewritten_bad: str = "version:5141\r\ngraphicsPreset:\"fancy\"\r\nrenderDistance:16\r\nsimulationDistance:12\r\nrenderClouds:\"true\"\r\n"
+    assert bab_verify_effective_options_264(legacy_probe, .Some(rewritten_bad), 5u32, 5u32, false) is .Err(_)
+}

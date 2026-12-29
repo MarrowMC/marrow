@@ -2994,6 +2994,10 @@ pub fn bench_ab_build_schedule(
 /// Renders the canonical Section 6.2 `options.txt` for an isolated `--gameDir`.
 /// Locks clouds off when `clouds` is `.Off` (`renderClouds:"false"`, or
 /// `clouds:false` on `1.7.10`) to eliminate vanilla vs Sodium cloud diffs.
+/// On Minecraft `26.4.1` (data version `5141`), writes `graphicsPreset:"custom"`
+/// instead of legacy `graphicsMode:1` (and omits removed `fboEnable`) so
+/// `Minecraft.<init>` does not apply the default `FANCY` preset over pinned
+/// render distance, simulation distance, and cloud settings (#3967).
 pub fn bench_ab_render_options_txt(
     mc_version: BenchAbMcVersion,
     width: u32,
@@ -3020,7 +3024,11 @@ pub fn bench_ab_render_options_txt(
     b.push_str("entityDistanceScaling:1.0\n")
     b.push_str("guiScale:2\n")
     b.push_str("fov:0.0\n")
-    b.push_str("graphicsMode:1\n")
+    if mc_version == BenchAbMcVersion.V26_4_1 {
+        b.push_str("graphicsPreset:\"custom\"\n")
+    } else {
+        b.push_str("graphicsMode:1\n")
+    }
     b.push_str("ao:true\n")
     if mc_version == BenchAbMcVersion.V1_7_10 {
         if allow_clouds {
@@ -3038,7 +3046,9 @@ pub fn bench_ab_render_options_txt(
     b.push_str("biomeBlendRadius:2\n")
     b.push_str("entityShadows:true\n")
     b.push_str("pauseOnLostFocus:false\n")
-    b.push_str("fboEnable:true\n")
+    if mc_version != BenchAbMcVersion.V26_4_1 {
+        b.push_str("fboEnable:true\n")
+    }
     b.push_str("soundCategory_master:0.0\n")
     b.push_str("soundCategory_music:0.0\n")
     b.push_str("tutorialStep:none\n")
@@ -9825,6 +9835,93 @@ priv fn bab_log_reports_native_active(stdout_txt: str, stderr_txt: str, expected
     saw_active
 }
 
+priv fn bab_options_txt_get(txt: str, key: str) -> Option<str> {
+    let pos: u64 = 0u64
+    let n: u64 = txt.len()
+    let found: Option<str> = .None
+    while pos < n {
+        let end: u64 = pos
+        while end < n && txt.byte(end) != '\n' { end += 1u64 }
+        let lend: u64 = if end > pos && txt.byte(end - 1u64) == '\r' { end - 1u64 } else { end }
+        let line: str = txt[pos..lend]
+        pos = if end < n { end + 1u64 } else { end }
+        let colon_opt: Option<u64> = try {
+            .Some(line.find(":")?)
+        } catch {
+            std.NotFound { .. } => .None,
+        }
+        match colon_opt {
+            .Some(ci) => {
+                if line[0u64..ci] == key {
+                    found = .Some(line[(ci + 1u64)..line.len()].clone())
+                }
+            },
+            .None => (),
+        }
+    }
+    found
+}
+
+/// Verifies that a completed Minecraft `26.4.1` trial kept the requested
+/// `graphicsPreset` (`"custom"`), `renderDistance`, `simulationDistance`, and
+/// `renderClouds` (`"true"` when `allow_clouds`, else `"false"`). Checks the
+/// live `effective_*` fields captured by `BenchProbeAgent` at sampling start
+/// when present in `probe_txt`, and otherwise falls back to the post-run
+/// `options.txt` for older `bench-probe.jar` builds (#3967).
+priv fn bab_verify_effective_options_264(
+    probe_txt: str,
+    post_options_txt: Option<str>,
+    expected_rd: u32,
+    expected_sd: u32,
+    allow_clouds: bool,
+) -> Result<(), str> {
+    let exp_clouds: str = if allow_clouds { "true" } else { "false" }
+    let raw: [u8] = probe_txt
+    let pc: std.json.Cursor = std.json.Cursor.new(raw)
+    let got_preset: Option<str> = bab_cur_opt_str(pc, "effective_graphics_preset")
+    let got_rd: Option<u64> = bab_cur_opt_u64(pc, "effective_render_distance")
+    let got_sd: Option<u64> = bab_cur_opt_u64(pc, "effective_simulation_distance")
+    let got_clouds: Option<str> = bab_cur_opt_str(pc, "effective_cloud_status")
+    let any_probe: bool = got_preset is .Some(_)
+        || got_rd is .Some(_)
+        || got_sd is .Some(_)
+        || got_clouds is .Some(_)
+    if any_probe {
+        let p_s: str = match got_preset { .Some(s) => s, .None => "<missing>" }
+        let rd_s: str = match got_rd { .Some(v) => "${v}", .None => "<missing>" }
+        let sd_s: str = match got_sd { .Some(v) => "${v}", .None => "<missing>" }
+        let c_s: str = match got_clouds { .Some(s) => s, .None => "<missing>" }
+        if p_s != "custom"
+            || got_rd != .Some(expected_rd.to_u64())
+            || got_sd != .Some(expected_sd.to_u64())
+            || c_s != exp_clouds
+        {
+            return .Err("Effective 26.4.1 options mismatch at sampling start: expected preset=custom rd=${expected_rd} sd=${expected_sd} clouds=${exp_clouds}, got preset=${p_s} rd=${rd_s} sd=${sd_s} clouds=${c_s}")
+        }
+        return .Ok(())
+    }
+    let txt: str = match post_options_txt {
+        .Some(t) => t,
+        .None => return .Err("Failed to read post-run options.txt to verify effective 26.4.1 options"),
+    }
+    let exp_preset_raw: str = "\"custom\""
+    let exp_rd_raw: str = "${expected_rd}"
+    let exp_sd_raw: str = "${expected_sd}"
+    let exp_clouds_raw: str = "\"${exp_clouds}\""
+    let op_preset: str = bab_options_txt_get(txt, "graphicsPreset") ?? "<missing>"
+    let op_rd: str = bab_options_txt_get(txt, "renderDistance") ?? "<missing>"
+    let op_sd: str = bab_options_txt_get(txt, "simulationDistance") ?? "<missing>"
+    let op_clouds: str = bab_options_txt_get(txt, "renderClouds") ?? "<missing>"
+    if op_preset != exp_preset_raw
+        || op_rd != exp_rd_raw
+        || op_sd != exp_sd_raw
+        || op_clouds != exp_clouds_raw
+    {
+        return .Err("Post-run 26.4.1 options.txt mismatch: expected graphicsPreset=${exp_preset_raw} renderDistance=${exp_rd_raw} simulationDistance=${exp_sd_raw} renderClouds=${exp_clouds_raw}, got graphicsPreset=${op_preset} renderDistance=${op_rd} simulationDistance=${op_sd} renderClouds=${op_clouds}")
+    }
+    .Ok(())
+}
+
 priv fn bab_run_probe_session(
     move child: std.sys.PipeChild,
     plan: BenchAbLaunchPlan,
@@ -9875,6 +9972,13 @@ priv fn bab_run_probe_session(
         },
     }
     bab_parse_probe_trial_payload(probe_txt, item.resolution, bab_scale_hint(plan), mut out)
+    if plan.mc_version == BenchAbMcVersion.V26_4_1 && out.err is .None {
+        let post_opts: Option<str> = fs_read_text(pjoin(plan.game_dir, "options.txt"))
+        match bab_verify_effective_options_264(probe_txt, post_opts, plan.render_distance, plan.simulation_distance, plan.allow_clouds) {
+            .Ok(()) => (),
+            .Err(e) => { out.err = .Some(move e) },
+        }
+    }
     if plan.requires_native_active {
         let log_txt: str = match fs_read_text(stdout_log) { .Some(t) => move t, .None => "" }
         let err_txt: str = match fs_read_text(pjoin(plan.game_dir, "stderr.log")) { .Some(t) => move t, .None => "" }
@@ -10375,7 +10479,12 @@ priv fn bab_run_single_trial_pinned(
         }
     }
     if fail_err is .None {
-        let _w1: bool = fs_write_text(pjoin(game_dir, "options.txt"), plan.options_txt)
+        let opts_path: str = pjoin(game_dir, "options.txt")
+        if !fs_write_text(opts_path, plan.options_txt) {
+            fail_err = .Some("Failed to write staged options.txt: ${opts_path}")
+        }
+    }
+    if fail_err is .None {
         let _w2: bool = bab_write_empty_servers_dat(pjoin(game_dir, "servers.dat"))
         if arm.driver == BenchAbDriver.Marrow {
             let _w3: bool = fs_write_text(pjoin(game_dir, "config/marrow.bcfg"), plan.marrow_bcfg)

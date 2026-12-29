@@ -1089,7 +1089,7 @@ public final class BenchProbeAgent {
 
         private static int kind, warmLeft, warmCfg, reqW, reqH, reqRd, glW, glH, startGlW, startGlH, finalEndGlW, finalEndGlH, delay, settleNeed, settleCur, boot, mcState, mcInspectRetries, glInfoState;
         private static long warnMask;
-        private static int minChunks, loadedChunks, renderedSections, lastQuietLoadedChunks;
+        private static int minChunks, loadedChunks, renderedSections, lastQuietLoadedChunks, effRenderDistance, effSimulationDistance;
         private static int t0Kind, serverOverrideAttempts, flightLastCx, flightLastCz, chunksCrossed, irisSwapPhase;
         private static long startNs, splashNs, firstFrameNs, worldJoinNs, sampleStartNs, sampleStartEpochMs, sampleEndEpochMs, lastWin, reqTime;
         private static long rssSteady, rssPeak, privateSteady, footprintPeak, heapUsed, heapTotal, commitVm;
@@ -1104,7 +1104,7 @@ public final class BenchProbeAgent {
         private static final double[] flightPose = new double[5];
         private static double panDegPerSec, baseX, baseY, baseZ, baseYaw, basePitch;
         private static String[] reqCmds;
-        private static String reqWeather, throttleReason, irisSwapPack, irisSwapPackA, irisSwapError;
+        private static String reqWeather, throttleReason, irisSwapPack, irisSwapPackA, irisSwapError, effGraphicsPreset, effCloudStatus;
         private static Boolean surfaceIsDxgi, irisSwapBFallback, irisSwapAFallback;
         private static volatile boolean earlyDisplaySeen, renderpearlSeen, serverOverridesPending, serverOverridesInFlight, serverOverridesTimedOut, serverCmdsRan;
         private static volatile int cmdsExecuted;
@@ -1190,7 +1190,8 @@ public final class BenchProbeAgent {
             splashDone = finished = inFinish = inIrisReload = sampleFinalized = postOverrideStarted = verifyPngWritten = earlyDisplaySeen = renderpearlSeen = hudApplied = hudHidden = handHidden = settlePending = false;
             serverOverridesPending = serverOverridesInFlight = serverOverridesTimedOut = serverCmdsRan = false;
             overridesApplied = cameraApplied = timeApplied = rdApplied = weatherApplied = false;
-            verifyPngSha256 = glVendor = glRenderer = glVersion = throttleReason = irisSwapPackA = irisSwapError = null;
+            effRenderDistance = effSimulationDistance = -1;
+            verifyPngSha256 = glVendor = glRenderer = glVersion = throttleReason = irisSwapPackA = irisSwapError = effGraphicsPreset = effCloudStatus = null;
             surfaceIsDxgi = irisSwapBFallback = irisSwapAFallback = null;
             irisCfgObj = null; irisCls = null;
             renderThread = null;
@@ -1962,6 +1963,45 @@ public final class BenchProbeAgent {
                 return -1;
             }
         }
+        private static Object readOptionValue(Object opts, String methodName) throws Exception {
+            Method m = optMethod(opts.getClass(), methodName);
+            if (m == null || m.getReturnType() == void.class) return null;
+            Object inst = m.invoke(opts);
+            if (inst == null) return null;
+            Method mg = optMethod(inst.getClass(), "get");
+            return (mg != null && mg.getReturnType() != void.class) ? mg.invoke(inst) : null;
+        }
+        private static String readSerializedName(Object v) throws Exception {
+            if (v == null) return null;
+            Method ms = optMethod(v.getClass(), "getSerializedName");
+            if (ms != null && ms.getReturnType() == String.class) {
+                Object s = ms.invoke(v);
+                if (s instanceof String) return (String) s;
+            }
+            return v instanceof Enum<?> ? ((Enum<?>) v).name().toLowerCase(java.util.Locale.ROOT) : null;
+        }
+        /** Captures live unobfuscated 26.4+ options once at sampling start before sampleStartNs (#3967). */
+        private static void captureEffectiveOptions() {
+            String name = mcName;
+            if (mcState != 1 || mInst == null || name == null) return;
+            if ("fgo".equals(name) || "bao".equals(name) || "net.minecraft.class_310".equals(name)) return;
+            try {
+                Object mc = mInst.invoke(null);
+                if (mc == null) return;
+                Object opts = resolveOptions(mc, name);
+                if (opts == null) return;
+                Object rd = readOptionValue(opts, "renderDistance");
+                if (rd instanceof Number) effRenderDistance = ((Number) rd).intValue();
+                Object sd = readOptionValue(opts, "simulationDistance");
+                if (sd instanceof Number) effSimulationDistance = ((Number) sd).intValue();
+                effGraphicsPreset = readSerializedName(readOptionValue(opts, "graphicsPreset"));
+                Method mcs = optMethod(opts.getClass(), "getCloudStatus");
+                Object cs = (mcs != null && mcs.getReturnType() != void.class) ? mcs.invoke(opts) : readOptionValue(opts, "cloudStatus");
+                effCloudStatus = readSerializedName(cs);
+            } catch (Throwable t) {
+                warnOnce(1L << 32, "captureEffectiveOptions failed", t);
+            }
+        }
         private static void beginSampling() {
             if (reqWeather != null && mcState == 1 && mInst != null) {
                 try {
@@ -1975,6 +2015,7 @@ public final class BenchProbeAgent {
             startGlW = glW;
             startGlH = glH;
             querySurfaceAndThrottle();
+            captureEffectiveOptions();
             sampleMem();
             if (reqFlight != null) {
                 motionActive = false;
@@ -4099,6 +4140,10 @@ public final class BenchProbeAgent {
                     .append(",\"camera_applied\":").append(cameraApplied)
                     .append(",\"time_applied\":").append(timeApplied)
                     .append(",\"render_distance_applied\":").append(rdApplied)
+                    .append(",\"effective_graphics_preset\":").append(jsonEscape(effGraphicsPreset))
+                    .append(",\"effective_render_distance\":").append(effRenderDistance >= 0 ? Integer.toString(effRenderDistance) : "null")
+                    .append(",\"effective_simulation_distance\":").append(effSimulationDistance >= 0 ? Integer.toString(effSimulationDistance) : "null")
+                    .append(",\"effective_cloud_status\":").append(jsonEscape(effCloudStatus))
                     .append(",\"weather_applied\":").append(weatherApplied)
                     .append(",\"server_overrides_timed_out\":").append(serverOverridesTimedOut)
                     .append(",\"cmds_executed\":").append(cmdsExecuted)
