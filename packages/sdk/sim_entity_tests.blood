@@ -840,3 +840,55 @@ test "issue_2412_simhost_entity_mount_rejects_despawned_rider_and_vehicle" {
         assert !WorldWrite.entity_mount(second, ghost, 0u32)
     }
 }
+
+test "issue_2439_simhost_despawn_purges_nbt_xp_orb_and_visual_meta" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    let pos: Vec3d = Vec3d { x: 7.0f64, y: 54.0f64, z: -3.0f64 }
+    let cod_h: u64 = std.hash.xxh64("minecraft:cod", 0u64)
+
+    // 1. Serialized entity SNBT is purged on despawn while the historical spawn log stays intact.
+    let fish: ai.EntityId = ai.ENTITY_NULL
+    provide { SimHost(s) } {
+        let buf: [u8; 32] = [0u8; 32]
+        fish = WorldWrite.spawn_entity_nbt_now(0i32, pos, cod_h, "{NoAI:1b}")
+        assert !ai.EntityId.is_null(fish)
+        assert WorldRead.entity_save_nbt(fish, 0u32, mut buf) == 9i64
+        assert WorldWrite.entity_despawn(fish)
+        assert WorldRead.entity_get(fish) is .None
+        assert WorldRead.entity_save_nbt(fish, 0u32, mut buf) == -1i64
+    }
+    assert std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        !st.world_ops.entity_ctrl.entity_nbt.contains(fish.bits)
+            && st.world_ops.spawned_nbt.len() == 1u64
+    })
+
+    // 2. XP orb snapshot is purged on despawn and rejects further updates.
+    let orb: ai.EntityId = sim_add_entity(s, "minecraft:experience_orb", 0i32, pos, 0.25f32, 0.5f32, 5.0f32)
+    sim_set_xp_orb_info(s, orb, .Some(XpOrbInfo { value: 3i32, count: 1i32, age: 10i32, health: 5i32 }))
+    provide { SimHost(s) } {
+        assert WorldRead.xp_orb_get(orb) is .Some(_)
+        assert WorldWrite.entity_despawn(orb)
+        assert WorldRead.entity_get(orb) is .None
+        assert WorldRead.xp_orb_get(orb) is .None
+        assert !WorldWrite.xp_orb_set(orb, 17i32, 1i32, 0i32, XP_ORB_SET_VALUE)
+        assert WorldRead.xp_orb_get(orb) is .None
+    }
+    assert std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        !st.xp.orbs.contains(orb.bits)
+    })
+
+    // 3. Entity visual metadata is purged on despawn.
+    let slime: ai.EntityId = sim_add_entity(s, "minecraft:slime", 0i32, pos, 1.0f32, 2.0f32, 16.0f32)
+    sim_set_entity_visual_meta(s, slime, EntityVisualMeta { variant_hash: 0u64, size: 4i32, flags: 0u32 })
+    provide { SimHost(s) } {
+        assert WorldRead.entity_visual_meta(slime) is .Some(_)
+        assert WorldWrite.entity_despawn(slime)
+        assert WorldRead.entity_get(slime) is .None
+        assert WorldRead.entity_visual_meta(slime) is .None
+    }
+    assert std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        !st.client_vfx.entity_meta.contains(slime.bits)
+    })
+}

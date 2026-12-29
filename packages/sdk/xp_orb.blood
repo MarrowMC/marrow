@@ -304,7 +304,7 @@ priv fn sxp_sat_mul_u64(a: u64, b: u64) -> u64 {
 pub fn sim_xp_orb_get_locked(st: SimState, entity: ai.EntityId) -> Option<XpOrbInfo> {
     if ai.EntityId.is_null(entity) { return .None }
     let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
-    if ai.EntityId.is_null(resolved) { return .None }
+    if sim_entity_is_stale_locked(st, resolved) { return .None }
     st.xp.orbs.lookup(resolved.bits)
 }
 
@@ -314,7 +314,7 @@ pub fn sim_xp_orb_set_locked(mut st: SimState, entity: ai.EntityId, value: i32, 
         return false
     }
     let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
-    if ai.EntityId.is_null(resolved) { return false }
+    if sim_entity_is_stale_locked(st, resolved) { return false }
     let .Some(cur0) = st.xp.orbs.lookup(resolved.bits) else {
         return false
     }

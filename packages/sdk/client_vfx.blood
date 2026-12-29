@@ -1466,7 +1466,7 @@ pub fn sim_entity_visual_meta_locked(st: SimState, entity: ai.EntityId) -> Optio
         return .None
     }
     let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
-    if ai.EntityId.is_null(resolved) { return .None }
+    if sim_entity_is_stale_locked(st, resolved) { return .None }
     st.client_vfx.entity_meta.lookup(resolved.bits)
 }
 

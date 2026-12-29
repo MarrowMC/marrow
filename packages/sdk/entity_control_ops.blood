@@ -718,8 +718,9 @@ pub fn sim_entity_save_nbt_locked(st: SimState, entity: ai.EntityId, flags: u32,
     if !entity_save_nbt_args_ok(entity, flags) {
         return -1i64
     }
-    let bits: u64 = sim_resolve_entity_locked(st, entity).bits
-    if bits == 0u64 { return -1i64 }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if sim_entity_is_stale_locked(st, resolved) { return -1i64 }
+    let bits: u64 = resolved.bits
     let .Some(s) = st.world_ops.entity_ctrl.entity_nbt.lookup(bits) else {
         return -1i64
     }
