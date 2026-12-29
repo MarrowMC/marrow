@@ -3584,6 +3584,9 @@ pub fn sim_item_activations(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec
 }
 
 priv fn sim_ei_is_dead(st: SimState, resolved: ai.EntityId) -> bool {
+    if sim_entity_is_stale_locked(st, resolved) {
+        return true
+    }
     if st.ei.details.lookup(resolved.bits) is .Some(d) {
         if d.max_health > 0.0f32 && d.health <= 0.0f32 {
             return true

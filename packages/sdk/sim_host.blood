@@ -5342,6 +5342,7 @@ priv fn sim_despawn_entity_locked(mut st: SimState, id: ai.EntityId) -> bool {
         let _ = st.ei.copper_golem_state.remove(resolved.bits)
         let _ = st.ei.mannequin_descriptions.remove(resolved.bits)
         let _ = st.ei.arrow_colors.remove(resolved.bits)
+        let _ = st.ei.details.remove(resolved.bits)
         let _ = st.ei.nav_states.remove(resolved.bits)
         let _ = st.ei.nav_targets.remove(resolved.bits)
         let _ = st.port_be.entity_loot_tables.remove(resolved.bits)

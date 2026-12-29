@@ -3371,3 +3371,52 @@ test "issue_2485_navigation_rejects_ed_flag_no_ai" {
         assert WorldWrite.entity_stop_navigation(cow)
     }
 }
+
+test "issue_2435_simhost_removed_mob_with_details_rejects_navigation" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    let pos: Vec3d = Vec3d { x: 7.0f64, y: 54.0f64, z: -3.0f64 }
+    let dest: Vec3d = Vec3d { x: 40.0f64, y: 55.0f64, z: 20.0f64 }
+    let mob: ai.EntityId = sim_add_entity(s, "minecraft:salmon", 0i32, pos, 0.35f32, 0.4f32, 3.0f32)
+    let d: EntityDetails = entity_details_empty()
+    d.flags = ED_FLAG_MOB
+    d.max_health = 3.0f32
+    d.health = 3.0f32
+    sim_set_entity_details(s, mob, .Some(d))
+
+    provide { SimHost(s) } {
+        let nodes: [Vec3i; 0] = []
+        assert WorldWrite.entity_move_to(mob, dest, 1.0f32)
+        assert WorldWrite.entity_despawn(mob)
+        assert WorldRead.entity_get(mob) is .None
+        assert WorldRead.entity_details(mob) is .None
+        assert sim_entity_nav_target(s, mob) is .None
+        assert !WorldWrite.entity_move_to(mob, dest, 1.0f32)
+        assert !WorldWrite.entity_stop_navigation(mob)
+        assert !WorldWrite.entity_look_at(mob, dest)
+        assert WorldRead.entity_navigation(mob, mut nodes) is .None
+    }
+    assert std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        st.ei.details.lookup(mob.bits) is .None
+    })
+
+    // Direct EntityWorld.despawn without entity_despawn cleanup is also rejected as stale.
+    let mob2: ai.EntityId = sim_add_entity(s, "minecraft:cod", 0i32, pos, 0.25f32, 0.3f32, 3.0f32)
+    sim_set_entity_details(s, mob2, .Some(d))
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let _ = ai.EntityWorld.despawn(mut st.entities, mob2)
+    })
+    provide { SimHost(s) } {
+        let nodes: [Vec3i; 0] = []
+        assert !WorldWrite.entity_move_to(mob2, dest, 1.0f32)
+        assert WorldRead.entity_navigation(mob2, mut nodes) is .None
+    }
+
+    // Standalone seeded LIVE_ENTITY_GEN mock remains supported in default mode.
+    let mock: ai.EntityId = ai.EntityId.from_parts(777u32, LIVE_ENTITY_GEN)
+    sim_set_entity_details(s, mock, .Some(d))
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_move_to(mock, dest, 1.0f32)
+    }
+}
