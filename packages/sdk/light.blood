@@ -476,3 +476,46 @@ test "light_flags_disjoint_natural_and_taper_round_trip" {
     assert got[0u64].flags == t_zero
     assert got[1u64].flags == t_half
 }
+
+test "issue_2448_sim_light_draw_rejected_batch_does_not_increment_draw_count" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let ok_light: Light = Light.orb([1.0f64, 64.0f64, 1.0f64], 0.5f32, [1.0f32; 3])
+    let nan_light: Light = Light.orb([1.0f64, 65.0f64, 1.0f64], std.f32.NAN, [1.0f32; 3])
+    let inf_light: Light = Light.orb([1.0f64, 66.0f64, 1.0f64], std.f32.INFINITY, [1.0f32; 3])
+
+    provide { SimHost(s) } {
+        Gpu.light_draw([])
+        Gpu.light_draw([ok_light, nan_light])
+        Gpu.light_draw([inf_light])
+    }
+    assert sim_draw_count(s) == 0u64
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.light_draws.is_empty()
+    })
+
+    // Also rejected without counting when record_draws is disabled.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.record_draws = false
+    })
+    provide { SimHost(s) } {
+        Gpu.light_draw([ok_light, nan_light])
+    }
+    assert sim_draw_count(s) == 0u64
+    provide { SimHost(s) } {
+        Gpu.light_draw([ok_light])
+    }
+    assert sim_draw_count(s) == 1u64
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.record_draws = true
+        st.draw_count = 0u64
+    })
+    provide { SimHost(s) } {
+        Gpu.light_draw([ok_light])
+    }
+    assert sim_draw_count(s) == 1u64
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.light_draws.len() == 1u64
+    })
+}

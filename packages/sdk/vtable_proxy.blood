@@ -4995,7 +4995,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         })
     }
     fn light_draw(lights: [Light]) {
-        if lights.is_empty() { return }
+        if lights.is_empty() || !lights_are_finite(lights) { return }
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
             st.draw_count += 1u64
             if st.record_draws {
