@@ -829,13 +829,85 @@ priv fn us_write_state_field(st: SyncState, id: u16, mut w: BitWriter) {
     }
 }
 
-/// Encodes an S2C delta (or full snapshot when `full_sync == true`) from `st` into `w`.
-///
-/// Wire layout: `(schema_hash: u64, screen_id: u32, screen_rev: u32, full_flag: 1 bit,
-/// changed_count: u16, [id: u16, payload]...)` in ascending field-index order.
-/// Clears `st.dirty_mask` after writing and returns `changed_count`.
-/// Performs zero heap allocations when `w` has sufficient pre-reserved capacity.
-pub fn encode_s2c_delta(mut st: SyncState, full_sync: bool, mut w: BitWriter) -> u32 {
+@budget(max_heap_allocs: 0)
+priv fn us_var_u32_bytes(val: u32) -> u64 {
+    let v: u32 = val
+    let n: u64 = 1u64
+    while v >= 0x80u32 {
+        v = v >> 7u32
+        n += 1u64
+    }
+    n
+}
+
+@budget(max_heap_allocs: 0)
+priv fn us_var_u64_bytes(val: u64) -> u64 {
+    let v: u64 = val
+    let n: u64 = 1u64
+    while v >= 0x80u64 {
+        v = v >> 7u64
+        n += 1u64
+    }
+    n
+}
+
+@budget(max_heap_allocs: 0)
+priv fn us_state_field_bit_len(st: SyncState, id: u16) -> u64 {
+    let idx: u64 = id.to_u64()
+    let kind: u8 = st.kinds[idx]
+    if kind == US_KIND_BOOL {
+        1u64
+    } else if kind == US_KIND_I64 {
+        us_var_u64_bytes(zigzag_encode_i64(st.i64s[idx])) * 8u64
+    } else if kind == US_KIND_F32 {
+        32u64
+    } else if kind == US_KIND_STR {
+        let raw: [u8] = st.get_str_bytes(SyncStr { id: id })
+        (us_var_u32_bytes(raw.len().to_u32()) + raw.len()) * 8u64
+    } else if kind == US_KIND_STACK {
+        (8u64
+            + us_var_u64_bytes(zigzag_encode_i64(st.stack_counts[idx]))
+            + us_var_u64_bytes(st.stack_aux[idx])) * 8u64
+    } else {
+        0u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn us_total_bytes_for_bits(base_bits: u64, add_bits: u64) -> u64 {
+    let whole: u64 = std.u64.saturating_add(base_bits / 8u64, add_bits / 8u64)
+    let rem: u64 = (base_bits & 7u64) + (add_bits & 7u64)
+    let extra: u64 = (rem + 7u64) / 8u64
+    std.u64.saturating_add(whole, extra)
+}
+
+/// Returns the exact number of bits `encode_s2c_delta` writes for `st` (or a full snapshot when
+/// `full_sync == true`), excluding any bits already present in the destination `BitWriter`.
+@budget(max_heap_allocs: 0)
+pub fn s2c_delta_bit_len(st: SyncState, full_sync: bool) -> u64 {
+    let n: u16 = if st.field_count > US_MAX_FIELDS_U16 { US_MAX_FIELDS_U16 } else { st.field_count }
+    // 16 B header + 1-bit full_flag + 2 B changed_count.
+    let bits: u64 = 145u64
+    if full_sync || us_mask_any(st.dirty_mask) {
+        let i: u16 = 0u16
+        while i < n {
+            if full_sync || us_is_dirty_raw(st, i) {
+                bits += 16u64 + us_state_field_bit_len(st, i)
+            }
+            i += 1u16
+        }
+    }
+    bits
+}
+
+/// Returns the exact number of bytes `encode_s2c_delta` requires when writing `st` into an empty
+/// (byte-aligned) `BitWriter`.
+@budget(max_heap_allocs: 0)
+pub fn s2c_delta_byte_len(st: SyncState, full_sync: bool) -> u64 {
+    us_total_bytes_for_bits(0u64, s2c_delta_bit_len(st, full_sync))
+}
+
+priv fn us_encode_s2c_delta_keep_dirty(st: SyncState, full_sync: bool, mut w: BitWriter) -> u32 {
     let n: u16 = if st.field_count > US_MAX_FIELDS_U16 { US_MAX_FIELDS_U16 } else { st.field_count }
     let changed: u16 = if full_sync {
         n
@@ -876,8 +948,48 @@ pub fn encode_s2c_delta(mut st: SyncState, full_sync: bool, mut w: BitWriter) ->
         }
     }
 
-    us_clear_dirty_raw(mut st)
     changed.to_u32()
+}
+
+/// Encodes an S2C delta (or full snapshot when `full_sync == true`) from `st` into `w` only if
+/// the resulting total `w.byte_len()` fits within `max_total_bytes`, without clearing
+/// `st.dirty_mask`.
+///
+/// Accounts for any envelope bits or bytes already written to `w`. When the frame would exceed
+/// `max_total_bytes`, returns `.Err(required_bytes)` and leaves `w` completely unchanged.
+/// On `.Ok(changed_count)`, send the frame synchronously and call `st.clear_dirty()` only after
+/// every intended send succeeds (and before any intervening field mutation) so a rejected send
+/// keeps the exact pending edits available for retry.
+///
+/// For a reliable packet with an `envelope_bytes` prefix already written into `w`, pass
+/// `wire.PACKET_MAX_PAYLOAD_BYTES` as `max_total_bytes`; when encoding into an empty `w` to be
+/// wrapped later, pass `wire.PACKET_MAX_PAYLOAD_BYTES - envelope_bytes`.
+/// Performs zero heap allocations on overflow or when `w` has sufficient pre-reserved capacity.
+pub fn encode_s2c_delta_budgeted(
+    st: SyncState,
+    full_sync: bool,
+    max_total_bytes: u64,
+    mut w: BitWriter,
+) -> Result<u32, u64> {
+    let required: u64 = us_total_bytes_for_bits(w.bit_len(), s2c_delta_bit_len(st, full_sync))
+    if required > max_total_bytes {
+        return .Err(required)
+    }
+    .Ok(us_encode_s2c_delta_keep_dirty(st, full_sync, mut w))
+}
+
+/// Encodes an S2C delta (or full snapshot when `full_sync == true`) from `st` into `w`.
+///
+/// Wire layout: `(schema_hash: u64, screen_id: u32, screen_rev: u32, full_flag: 1 bit,
+/// changed_count: u16, [id: u16, payload]...)` in ascending field-index order.
+/// Clears `st.dirty_mask` after writing and returns `changed_count`.
+/// Use `encode_s2c_delta_budgeted` to enforce a byte budget and keep `st.dirty_mask` intact
+/// until the send succeeds.
+/// Performs zero heap allocations when `w` has sufficient pre-reserved capacity.
+pub fn encode_s2c_delta(mut st: SyncState, full_sync: bool, mut w: BitWriter) -> u32 {
+    let changed: u32 = us_encode_s2c_delta_keep_dirty(st, full_sync, mut w)
+    us_clear_dirty_raw(mut st)
+    changed
 }
 
 priv fn us_net_to_trunc(r: Result<bool, NetError>) -> SyncErr {

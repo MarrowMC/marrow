@@ -1426,3 +1426,189 @@ test "SyncSchema field and field_access fail closed when field_count exceeds cap
     assert SyncSchema.field(s, 299u16).is_none()
     assert SyncSchema.field_access(s, 256u16) == SyncAccess.ServerOnly
 }
+
+@budget(max_heap_allocs: 0)
+priv fn us_budgeted_zero_alloc_probe(st: SyncState, mut w: BitWriter, want_bytes: u64) -> bool {
+    if s2c_delta_byte_len(st, false) != want_bytes {
+        return false
+    }
+    w.clear()
+    let over: Result<u32, u64> = encode_s2c_delta_budgeted(st, false, want_bytes - 1u64, mut w)
+    let over_ok: bool = match over {
+        .Err(req) => req == want_bytes && w.bit_len() == 0u64,
+        .Ok(_) => false,
+    }
+    if !over_ok {
+        return false
+    }
+    let fit: Result<u32, u64> = encode_s2c_delta_budgeted(st, false, want_bytes, mut w)
+    match fit {
+        .Ok(cnt) => cnt > 0u32 && w.byte_len() == want_bytes,
+        .Err(_) => false,
+    }
+}
+
+test "ui_sync encode_s2c_delta_budgeted matches exact bit/byte length and keeps dirty mask" {
+    let schema: SyncSchema = SyncSchema.new()
+    let .Ok(fb) = try { schema.add_bool("b")? } else { assert false; return }
+    let .Ok(fi0) = try { schema.add_i64("i0")? } else { assert false; return }
+    let .Ok(fi_min) = try { schema.add_i64("imin")? } else { assert false; return }
+    let .Ok(fi_max) = try { schema.add_i64("imax")? } else { assert false; return }
+    let .Ok(ff) = try { schema.add_f32("f")? } else { assert false; return }
+    let .Ok(fs0) = try { schema.add_str("s0")? } else { assert false; return }
+    let .Ok(fs127) = try { schema.add_str("s127")? } else { assert false; return }
+    let .Ok(fs128) = try { schema.add_str("s128")? } else { assert false; return }
+    let .Ok(fk) = try { schema.add_stack("stk")? } else { assert false; return }
+
+    let b127: Vec<u8> = Vec.filled<u8>(127u64, 65u8)
+    let b128: Vec<u8> = Vec.filled<u8>(128u64, 66u8)
+    let s127: str = std.text.from_utf8_slice(b127.view_of()) ?? ""
+    let s128: str = std.text.from_utf8_slice(b128.view_of()) ?? ""
+
+    let srv: SyncState = SyncState.new(schema, 7u32, 3u32)
+    assert srv.set_bool(fb, true)
+    assert srv.set_i64(fi0, -1i64)
+    assert srv.set_i64(fi_min, -9223372036854775808i64)
+    assert srv.set_i64(fi_max, 9223372036854775807i64)
+    assert srv.set_f32(ff, 3.25f32)
+    assert !srv.set_str(fs0, "")
+    assert srv.set_str(fs127, s127)
+    assert srv.set_str(fs128, s128)
+    assert srv.set_stack(fk, SyncStackValue { item_key: 0x0102_0304_0506_0708u64, count: -500000i64, aux: 0xFFFF_FFFF_FFFF_FFFFu64 })
+
+    // Verify exact bit/byte length and unaligned prefix preservation across 0..=7 prefix bits.
+    let pbits: u64 = 0u64
+    while pbits < 8u64 {
+        let w: BitWriter = BitWriter.new()
+        let pi: u64 = 0u64
+        while pi < pbits {
+            w.write_bit((pi & 1u64) == 0u64)
+            pi += 1u64
+        }
+        let before_bits: u64 = w.bit_len()
+        let delta_bits: u64 = s2c_delta_bit_len(srv, true)
+        let want_bytes: u64 = (before_bits + delta_bits + 7u64) / 8u64
+        match encode_s2c_delta_budgeted(srv, true, want_bytes - 1u64, mut w) {
+            .Err(req) => assert req == want_bytes,
+            .Ok(_) => assert false,
+        }
+        assert w.bit_len() == before_bits
+        assert srv.dirty_count() == 8u32
+        match encode_s2c_delta_budgeted(srv, true, want_bytes, mut w) {
+            .Ok(cnt) => assert cnt == 9u32,
+            .Err(_) => assert false,
+        }
+        assert w.bit_len() == before_bits + delta_bits
+        assert w.byte_len() == want_bytes
+        assert srv.dirty_count() == 8u32
+        pbits += 1u64
+    }
+
+    // Zero-alloc probe on both overflow and exact-fit incremental encode.
+    let inc_bytes: u64 = s2c_delta_byte_len(srv, false)
+    let zw: BitWriter = BitWriter.with_capacity(inc_bytes + 16u64)
+    assert us_budgeted_zero_alloc_probe(srv, mut zw, inc_bytes)
+    assert srv.dirty_count() == 8u32
+
+    // Simulated rejected send keeps the exact dirty subset for retry; clear_dirty commits it.
+    let w1: BitWriter = BitWriter.new()
+    let .Ok(c1) = encode_s2c_delta_budgeted(srv, false, wire.PACKET_MAX_PAYLOAD_BYTES, mut w1) else {
+        assert false; return
+    }
+    assert c1 == 8u32 && srv.dirty_count() == 8u32
+    let raw1: Vec<u8> = w1.finish()
+
+    let w2: BitWriter = BitWriter.new()
+    let .Ok(c2) = encode_s2c_delta_budgeted(srv, false, wire.PACKET_MAX_PAYLOAD_BYTES, mut w2) else {
+        assert false; return
+    }
+    assert c2 == 8u32
+    let raw2: Vec<u8> = w2.finish()
+    assert raw1.view_of() == raw2.view_of()
+
+    // Matches eager encode_s2c_delta byte-for-byte and clears dirty only when requested.
+    let w_eager: BitWriter = BitWriter.new()
+    let cli: SyncState = SyncState.new(schema, 7u32, 3u32)
+    let r: BitReader = BitReader.new(raw1.view_of())
+    assert decode_s2c_delta(schema, mut cli, mut r) == SyncErr.Ok
+    assert cli.get_i64(fi_min) == -9223372036854775808i64 && cli.get_str(fs128) == s128
+    assert encode_s2c_delta(mut srv, false, mut w_eager) == 8u32
+    assert w_eager.finish().view_of() == raw1.view_of()
+    assert !srv.has_dirty()
+
+    // Empty incremental encode after clear_dirty reports 0 changed fields.
+    assert srv.set_bool(fb, false)
+    let w3: BitWriter = BitWriter.new()
+    let .Ok(c3) = encode_s2c_delta_budgeted(srv, false, wire.PACKET_MAX_PAYLOAD_BYTES, mut w3) else {
+        assert false; return
+    }
+    assert c3 == 1u32 && srv.dirty_count() == 1u32
+    srv.clear_dirty()
+    assert !srv.has_dirty()
+    let w4: BitWriter = BitWriter.new()
+    let .Ok(c4) = encode_s2c_delta_budgeted(srv, false, wire.PACKET_MAX_PAYLOAD_BYTES, mut w4) else {
+        assert false; return
+    }
+    assert c4 == 0u32 && w4.byte_len() == 19u64
+}
+
+test "ui_sync encode_s2c_delta_budgeted enforces PACKET_MAX_PAYLOAD_BYTES and envelope room" {
+    let cases: [(u32, u64, u64, bool); 4] = [
+        (253u32, 512u64, 130567u64, true),
+        (254u32, 512u64, 131083u64, false),
+        (256u32, 506u64, 130579u64, true),
+        (256u32, 507u64, 130835u64, false),
+    ]
+    let ci: u64 = 0u64
+    while ci < cases.len() {
+        let (count, slen, want_bytes, should_fit): (u32, u64, u64, bool) = cases[ci]
+        let schema: SyncSchema = SyncSchema.new()
+        let fields: Vec<SyncStr> = Vec.with_capacity<SyncStr>(count.to_u64())
+        let i: u32 = 0u32
+        while i < count {
+            let .Ok(f) = try { schema.add_str("cue_${i}")? } else { assert false; return }
+            fields.push(f)
+            i += 1u32
+        }
+        let data: Vec<u8> = Vec.filled<u8>(slen, 65u8)
+        let label: str = std.text.from_utf8_slice(data.view_of()) ?? ""
+        let board: SyncState = SyncState.new(schema, 1u32, 1u32)
+        for field in fields {
+            assert board.set_str(field, label)
+        }
+        assert board.dirty_count() == count
+        assert s2c_delta_byte_len(board, true) == want_bytes
+
+        let w: BitWriter = BitWriter.new()
+        let res: Result<u32, u64> = encode_s2c_delta_budgeted(board, true, wire.PACKET_MAX_PAYLOAD_BYTES, mut w)
+        if should_fit {
+            match res {
+                .Ok(n) => assert n == count && w.byte_len() == want_bytes,
+                .Err(_) => assert false,
+            }
+        } else {
+            match res {
+                .Err(req) => assert req == want_bytes && w.bit_len() == 0u64,
+                .Ok(_) => assert false,
+            }
+        }
+        // Dirty mask is preserved on both fit and overflow until clear_dirty() is called.
+        assert board.dirty_count() == count
+
+        // Caller envelope prefix already written into `w` is preserved untouched on overflow.
+        if count == 256u32 && slen == 506u64 {
+            let env: [u8; 20] = [0x5Au8; 20]
+            let we: BitWriter = BitWriter.new()
+            we.write_bytes(env)
+            let tight_budget: u64 = want_bytes + 19u64
+            match encode_s2c_delta_budgeted(board, true, tight_budget, mut we) {
+                .Err(req) => assert req == want_bytes + 20u64,
+                .Ok(_) => assert false,
+            }
+            let kept: Vec<u8> = we.finish()
+            assert kept.len() == 20u64 && kept.view_of() == env
+            assert board.dirty_count() == count
+        }
+        ci += 1u64
+    }
+}
