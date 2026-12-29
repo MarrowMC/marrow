@@ -2401,3 +2401,42 @@ test "issue_2912_structure_variants_roundtrip_materialize_and_reject_bad_slot" {
     let bad = nbt.parse_snbt("{DataVersion:3953,size:[1,1,1],palettes:[[{Name:'minecraft:oak_planks'},{Name:'minecraft:birch_planks'}],[{Name:'minecraft:spruce_planks'}]],blocks:[{pos:[0,0,0],state:1}],entities:[]}")?
     assert (try decode_structure_variants_doc(bad, 1u64)) is .Err(SchemError.BadPalette)
 }
+
+test "issue_2915_sponge_v3_biome_layers_roundtrip_transform_and_errors" {
+    let doc = nbt.parse_snbt("{Schematic:{Version:3,DataVersion:3953,Width:2s,Height:1s,Length:1s,Blocks:{Palette:{'minecraft:oak_planks':0},Data:[B;0b,0b]},Biomes:{Palette:{beach:0,'minecraft:ocean':1},Data:[B;0b,1b]}}}")?
+    let raw = nbt.encode_nbt(doc)
+    let layers = decode_sponge_layers(raw.view_of(), 2u64)?
+    assert layers.biome_at(0u16, 0u16, 0u16) == .Some("minecraft:beach")
+    assert layers.biome_at(1u16, 0u16, 0u16) == .Some("minecraft:ocean")
+
+    // Rotate 90 CW: (0,0,0)->(0,0,0), (1,0,0)->(0,0,1).
+    let rot = layers.rotate_y(1i32)
+    assert rot.schem.width == 1u16 && rot.schem.length == 2u16
+    assert rot.biome_at(0u16, 0u16, 0u16) == .Some("minecraft:beach")
+    assert rot.biome_at(0u16, 0u16, 1u16) == .Some("minecraft:ocean")
+
+    // Mirror X: (0,0,0)<->(1,0,0).
+    let mir = layers.mirror_x()
+    assert mir.biome_at(0u16, 0u16, 0u16) == .Some("minecraft:ocean")
+    assert mir.biome_at(1u16, 0u16, 0u16) == .Some("minecraft:beach")
+
+    // Round-trip preserves Biomes.
+    let saved = encode_sponge_v3_layers(layers)?
+    let back = decode_sponge_layers(saved.view_of(), 2u64)?
+    assert Schematic.diff_count(layers.schem, back.schem) == 0u64
+    assert back.biome_at(0u16, 0u16, 0u16) == .Some("minecraft:beach")
+    assert back.biome_at(1u16, 0u16, 0u16) == .Some("minecraft:ocean")
+
+    // Absent Biomes stays absent on export.
+    let no_b_doc = nbt.parse_snbt("{Schematic:{Version:3,DataVersion:3953,Width:1s,Height:1s,Length:1s,Blocks:{Palette:{'minecraft:stone':0},Data:[B;0b]}}}")?
+    let no_b = decode_sponge_layers_doc(no_b_doc, 1u64)?
+    assert no_b.biomes is .None
+    let no_b_saved = encode_sponge_v3_layers(no_b)?
+    let no_b_out = nbt.decode_nbt(no_b_saved.view_of(), 64u32, 1024u32)?
+    let inner = no_b_out.get_field(no_b_out.root, "Schematic") ?? nbt.NO_NODE
+    assert no_b_out.get_field(inner, "Biomes").is_none()
+
+    // Unmapped biome ID fails with BadPalette.
+    let bad = nbt.parse_snbt("{Schematic:{Version:3,DataVersion:3953,Width:2s,Height:1s,Length:1s,Biomes:{Palette:{'minecraft:beach':0},Data:[B;0b,1b]}}}")?
+    assert (try decode_sponge_layers_doc(bad, 2u64)) is .Err(SchemError.BadPalette)
+}
