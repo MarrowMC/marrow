@@ -265,7 +265,14 @@ final class Mc264ItemDetails {
             return "";
         }
         // Request one extra char so ItemDetailsCodec detects truncation and sets FLAG_HAS_OTHER.
-        String s = comp.getString(maxBytes + 1);
+        int maxChars = maxBytes < Integer.MAX_VALUE ? maxBytes + 1 : Integer.MAX_VALUE;
+        // Fast path for unstyled, sibling-free PlainTextContents (e.g. Component.literal):
+        // avoids allocating a StringBuilder and ContentConsumer lambda when within maxChars.
+        String collapsed = comp.tryCollapseToString();
+        if (collapsed != null && collapsed.length() <= maxChars) {
+            return collapsed;
+        }
+        String s = comp.getString(maxChars);
         return s != null ? s : "";
     }
 

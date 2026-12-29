@@ -7,7 +7,7 @@ import com.marrow.hostcore.ItemDetailsCodec;
 import com.marrow.hostcore.PlayerInvSync;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -163,7 +163,7 @@ final class Mc264EntityExtras {
     /** Single-threaded tracker; keep separate instances for the server and remote-client threads. */
     static final class Tracker {
         private final boolean includeTargets;
-        private final HashMap<Long, Tracked> tracked = new HashMap<>();
+        private final Long2ObjectOpenHashMap<Tracked> tracked = new Long2ObjectOpenHashMap<>();
         private final ArrayList<Tracked> pendingSets = new ArrayList<>();
         private final Mc264ItemDetails.EncodeScratch itemScratch = new Mc264ItemDetails.EncodeScratch();
         private final byte[] clearBuf = new byte[EntityExtrasCodec.HEADER_BYTES];
@@ -287,14 +287,14 @@ final class Mc264EntityExtras {
             }
             for (int i = 0; i < pendingSets.size(); i++) {
                 Tracked t = pendingSets.get(i);
-                Tracked old = tracked.put(Long.valueOf(t.entityId), t);
+                Tracked old = tracked.put(t.entityId, t);
                 if (old != null) {
                     releaseTracked(old);
                 }
             }
             pendingSets.clear();
             for (int i = 0; i < pendingRemoveCount; i++) {
-                Tracked old = tracked.remove(Long.valueOf(pendingRemoves[i]));
+                Tracked old = tracked.remove(pendingRemoves[i]);
                 if (old != null) {
                     releaseTracked(old);
                 }
@@ -446,7 +446,7 @@ final class Mc264EntityExtras {
                     if (eid == 0L) {
                         continue;
                     }
-                    Tracked prev = tracked.get(Long.valueOf(eid));
+                    Tracked prev = tracked.get(eid);
                     if (prev != null) {
                         if (prev.seenStamp == stamp) {
                             continue;
@@ -544,6 +544,9 @@ final class Mc264EntityExtras {
                             staleIds[staleCount++] = t.entityId;
                         }
                     }
+                    if (staleCount > 1) {
+                        Arrays.sort(staleIds, 0, staleCount);
+                    }
                     for (int i = 0; i < staleCount; i++) {
                         if (!ensureRoom(runtime, tick, EntityExtrasCodec.RECORD_HEADER_BYTES)) {
                             aborted = true;
@@ -575,7 +578,7 @@ final class Mc264EntityExtras {
         /** Forces {@code entityId} to be re-sent on the next {@link #sync} call. */
         void invalidate(long entityId) {
             if (entityId != 0L) {
-                releaseTracked(tracked.remove(Long.valueOf(entityId)));
+                releaseTracked(tracked.remove(entityId));
             }
         }
 
