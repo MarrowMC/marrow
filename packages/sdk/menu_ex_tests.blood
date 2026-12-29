@@ -293,3 +293,72 @@ test "issue_1481_player_menu_slot_get_codec_and_sim_host" {
         assert stack_handle_is_empty(WorldRead.player_menu_slot_get(7u32, -1i32, 2u32))
     }
 }
+
+priv fn i2460_mk_slot(cs: u16, ih: u64, eq: u64, cnt: u32, cap: u16) -> ServerMenuSlot {
+    let sl: ServerMenuSlot = server_menu_slot_empty()
+    sl.container_group = 1u16
+    sl.container_slot = cs
+    sl.flags = MENU_SLOT_FLAG_ACTIVE | MENU_SLOT_FLAG_MAY_PICKUP
+    sl.item_hash = ih
+    sl.eq_id = eq
+    sl.count = cnt
+    sl.max_stack = cap
+    sl
+}
+
+test "issue_2460_sim_player_menu_move_and_permute_preserve_slot_stacks" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let paper_h: u64 = std.hash.xxh64("minecraft:paper", 0u64)
+    let stick_h: u64 = std.hash.xxh64("minecraft:stick", 0u64)
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let slots: Vec<ServerMenuSlot> = Vec.new<ServerMenuSlot>()
+        slots.push(i2460_mk_slot(0u16, paper_h, 1u64, 3u32, 64u16))
+        slots.push(i2460_mk_slot(1u16, 0u64, 0u64, 0u32, 64u16))
+        slots.push(i2460_mk_slot(2u16, 0u64, 0u64, 0u32, 2u16))
+        slots.push(i2460_mk_slot(3u16, paper_h, 1u64, 1u32, 64u16))
+        slots.push(i2460_mk_slot(4u16, stick_h, 2u64, 5u32, 64u16))
+        sim_set_server_menu(mut st, SimServerMenu {
+            player_id: 7u32,
+            player_can_mutate: true,
+            info: ServerMenuInfo { container_id: 4i32, state_id: 1i32, slot_count: 5u32, flags: SERVER_MENU_FLAG_STILL_VALID, menu_type_hash: 0u64 },
+            texts: ["ChestMenu", "", ""],
+            slots: move slots,
+            may_place_deny: Vec.new<(u16, u16)>(),
+        })
+        sim_set_server_menu_slot_stack(mut st, 7u32, 4i32, 0u32, StackHandle { key: resource.key_from_bits(paper_h), amount: 3i64, aux_val: 42u64 })
+        sim_set_server_menu_slot_stack(mut st, 7u32, 4i32, 3u32, StackHandle { key: resource.key_from_bits(paper_h), amount: 1i64, aux_val: 42u64 })
+        // Stale empty override on slot 1 must be replaced when items move into slot 1.
+        sim_set_server_menu_slot_stack(mut st, 7u32, 4i32, 1u32, stack_handle_empty())
+    })
+
+    provide { SimHost(s) } {
+        // Full move 0 -> 1 clears source and preserves aux_val 42 at destination.
+        assert WorldWrite.player_menu_move(7u32, 4i32, [0u16], [1u16], MENU_MOVE_ALLOW_EMPTY, 0u32) == 3i32
+        assert stack_handle_is_empty(WorldRead.player_menu_slot_get(7u32, 4i32, 0u32))
+        assert WorldRead.player_menu_slot_get(7u32, 4i32, 1u32)
+            == StackHandle { key: resource.key_from_bits(paper_h), amount: 3i64, aux_val: 42u64 }
+
+        // Split move 1 -> 2 (cap 2) keeps 1 at source and 2 at destination, both with aux_val 42.
+        assert WorldWrite.player_menu_move(7u32, 4i32, [1u16], [2u16], MENU_MOVE_ALLOW_EMPTY, 0u32) == 2i32
+        assert WorldRead.player_menu_slot_get(7u32, 4i32, 1u32)
+            == StackHandle { key: resource.key_from_bits(paper_h), amount: 1i64, aux_val: 42u64 }
+        assert WorldRead.player_menu_slot_get(7u32, 4i32, 2u32)
+            == StackHandle { key: resource.key_from_bits(paper_h), amount: 2i64, aux_val: 42u64 }
+
+        // Merge move 1 -> 3 combines counts and preserves aux_val 42.
+        assert WorldWrite.player_menu_move(7u32, 4i32, [1u16], [3u16], 0u32, 0u32) == 1i32
+        assert stack_handle_is_empty(WorldRead.player_menu_slot_get(7u32, 4i32, 1u32))
+        assert WorldRead.player_menu_slot_get(7u32, 4i32, 3u32)
+            == StackHandle { key: resource.key_from_bits(paper_h), amount: 2i64, aux_val: 42u64 }
+
+        // Permute 3-cycle: 3 (paper, meta 42) -> 0 (empty), 0 -> 4 (stick, meta 0), 4 -> 3.
+        assert WorldWrite.player_menu_permute(7u32, 4i32, [3u16, 0u16, 0u16, 4u16, 4u16, 3u16]) == 3i32
+        assert WorldRead.player_menu_slot_get(7u32, 4i32, 0u32)
+            == StackHandle { key: resource.key_from_bits(paper_h), amount: 2i64, aux_val: 42u64 }
+        assert WorldRead.player_menu_slot_get(7u32, 4i32, 3u32)
+            == StackHandle { key: resource.key_from_bits(stick_h), amount: 5i64, aux_val: 0u64 }
+        assert stack_handle_is_empty(WorldRead.player_menu_slot_get(7u32, 4i32, 4u32))
+    }
+}

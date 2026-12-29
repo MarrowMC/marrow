@@ -943,6 +943,54 @@ priv fn sim_has_player(ex: SimMenuExState, player_id: u32) -> bool {
     false
 }
 
+@budget(max_heap_allocs: 0)
+priv fn sim_menu_slot_stack_find(ex: SimMenuExState, player_id: u32, container_id: i32, slot: u32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < ex.server_menu_slot_stacks.len() {
+        let cur: SimServerMenuSlotStack = ex.server_menu_slot_stacks[i]
+        if cur.player_id == player_id && cur.container_id == container_id && cur.slot == slot {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_menu_slot_stack_get_opt(ex: SimMenuExState, player_id: u32, container_id: i32, slot: u32) -> Option<StackHandle> {
+    match sim_menu_slot_stack_find(ex, player_id, container_id, slot) {
+        .Some(i) => .Some(ex.server_menu_slot_stacks[i].stack),
+        .None => .None,
+    }
+}
+
+priv fn sim_menu_slot_stack_set_or_clear(
+    mut ex: SimMenuExState,
+    player_id: u32,
+    container_id: i32,
+    slot: u32,
+    stack: Option<StackHandle>,
+) {
+    if stack is .Some(sh) {
+        if !stack_handle_is_empty(sh) {
+            let entry: SimServerMenuSlotStack = SimServerMenuSlotStack { player_id, container_id, slot, stack: sh }
+            if sim_menu_slot_stack_find(ex, player_id, container_id, slot) is .Some(i) {
+                ex.server_menu_slot_stacks[i] = entry
+            } else {
+                ex.server_menu_slot_stacks.push(entry)
+            }
+            return
+        }
+    }
+    if sim_menu_slot_stack_find(ex, player_id, container_id, slot) is .Some(i) {
+        let last: u64 = ex.server_menu_slot_stacks.len() - 1u64
+        if i != last {
+            ex.server_menu_slot_stacks[i] = ex.server_menu_slot_stacks[last]
+        }
+        let _: Option<SimServerMenuSlotStack> = try { .Some(ex.server_menu_slot_stacks.pop()?) } catch { std.NotFound { .. } => .None }
+    }
+}
+
 /// Applies `WorldWrite.player_menu_permute` against `SimMenuExState` with the same validation rules as the live host.
 pub fn sim_server_menu_permute(mut ex: SimMenuExState, player_id: u32, container_id: i32, pairs: [u16]) -> i32 {
     if (pairs.len() & 1u64) != 0u64 || (pairs.len() / 2u64) > MENU_MAX_SLOTS.to_u64() {
@@ -990,6 +1038,7 @@ pub fn sim_server_menu_permute(mut ex: SimMenuExState, player_id: u32, container
     }
     let shared: u16 = 0u16
     let snaps: Vec<(u64, u64, u32)> = Vec.with_capacity<(u64, u64, u32)>(pc)
+    let stack_snaps: Vec<Option<StackHandle>> = Vec.with_capacity<Option<StackHandle>>(pc)
     let to_write: i32 = 0i32
     i = 0u64
     while i < pc {
@@ -1018,6 +1067,12 @@ pub fn sim_server_menu_permute(mut ex: SimMenuExState, player_id: u32, container
             to_write += 1i32
         }
         snaps.push((ss.item_hash, ss.eq_id, ss.count))
+        let ov: Option<StackHandle> = if ss.count == 0u32 {
+            .None
+        } else {
+            sim_menu_slot_stack_get_opt(ex, player_id, container_id, s.to_u32())
+        }
+        stack_snaps.push(ov)
         i += 1u64
     }
     if to_write == 0i32 {
@@ -1033,6 +1088,7 @@ pub fn sim_server_menu_permute(mut ex: SimMenuExState, player_id: u32, container
             cur.eq_id = snaps[i].1
             cur.count = snaps[i].2
             ex.server_menus[mi].slots[d.to_u64()] = cur
+            sim_menu_slot_stack_set_or_clear(mut ex, player_id, container_id, d.to_u32(), stack_snaps[i])
         }
         i += 1u64
     }
@@ -1135,6 +1191,20 @@ pub fn sim_server_menu_move(
                                 let space: u32 = cap - ds.count
                                 let delta: u32 = if ss.count < space { ss.count } else { space }
                                 if delta > 0u32 {
+                                    let src_ov: Option<StackHandle> = sim_menu_slot_stack_get_opt(ex, player_id, container_id, s_u16.to_u32())
+                                    let dst_ov: Option<StackHandle> = sim_menu_slot_stack_get_opt(ex, player_id, container_id, d_u16.to_u32())
+                                    let src_aux: u64 = match src_ov {
+                                        .Some(sh) => if stack_handle_is_empty(sh) { 0u64 } else { sh.aux_val },
+                                        .None => 0u64,
+                                    }
+                                    let next_dst_aux: u64 = if pass == 0u32 {
+                                        match dst_ov {
+                                            .Some(sh) => if stack_handle_is_empty(sh) { src_aux } else { sh.aux_val },
+                                            .None => src_aux,
+                                        }
+                                    } else {
+                                        src_aux
+                                    }
                                     ds.item_hash = ss.item_hash
                                     ds.eq_id = ss.eq_id
                                     ds.count += delta
@@ -1145,6 +1215,18 @@ pub fn sim_server_menu_move(
                                     }
                                     ex.server_menus[mi].slots[s] = ss
                                     ex.server_menus[mi].slots[d] = ds
+                                    if src_ov is .Some(_) {
+                                        let next_src: Option<StackHandle> = if ss.count == 0u32 {
+                                            .None
+                                        } else {
+                                            .Some(StackHandle { key: resource.key_from_bits(ss.item_hash), amount: ss.count.to_i64(), aux_val: src_aux })
+                                        }
+                                        sim_menu_slot_stack_set_or_clear(mut ex, player_id, container_id, s_u16.to_u32(), next_src)
+                                    }
+                                    if src_ov is .Some(_) || dst_ov is .Some(_) {
+                                        let next_dst: StackHandle = StackHandle { key: resource.key_from_bits(ds.item_hash), amount: ds.count.to_i64(), aux_val: next_dst_aux }
+                                        sim_menu_slot_stack_set_or_clear(mut ex, player_id, container_id, d_u16.to_u32(), .Some(next_dst))
+                                    }
                                     moved += delta.to_i32()
                                 }
                             }
