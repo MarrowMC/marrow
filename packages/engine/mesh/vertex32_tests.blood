@@ -536,3 +536,174 @@ test "issue_2142_emit_quad_preserves_fine_and_huge_normals" {
         assert v32_norm3(bd[0], bd[1], bd[2]) == (0.0f32, 1.0f32, 0.0f32)
     }
 }
+
+
+priv fn v32t_quad_area_and_check_ccw(b: Vertex32Builder, qi: u64) -> f64 {
+    let off: u64 = qi * 128u64
+    let .Some(v0) = read_vertex32_le(b.verts.view_of(), off) else { assert false; return 0.0f64 }
+    let .Some(v1) = read_vertex32_le(b.verts.view_of(), off + 32u64) else { assert false; return 0.0f64 }
+    let .Some(v2) = read_vertex32_le(b.verts.view_of(), off + 64u64) else { assert false; return 0.0f64 }
+    let e1x: f64 = (v1.pos[0] - v0.pos[0]).to_f64()
+    let e1y: f64 = (v1.pos[1] - v0.pos[1]).to_f64()
+    let e1z: f64 = (v1.pos[2] - v0.pos[2]).to_f64()
+    let e2x: f64 = (v2.pos[0] - v0.pos[0]).to_f64()
+    let e2y: f64 = (v2.pos[1] - v0.pos[1]).to_f64()
+    let e2z: f64 = (v2.pos[2] - v0.pos[2]).to_f64()
+    let cx: f64 = e1y * e2z - e1z * e2y
+    let cy: f64 = e1z * e2x - e1x * e2z
+    let cz: f64 = e1x * e2y - e1y * e2x
+    let n: (f32, f32, f32) = oct_decode_snorm16(v0.oct_norm_tan[0], v0.oct_norm_tan[1])
+    let dot: f64 = cx * n.0.to_f64() + cy * n.1.to_f64() + cz * n.2.to_f64()
+    assert dot > 0.0f64
+    std.f64.sqrt(cx * cx + cy * cy + cz * cz)
+}
+
+test "issue_3746_emit_octants_px_parity_merging_and_validation" {
+    // 1. octant_bit and all 16 2x2 rectangle decompositions are exact, disjoint, and <= 2 rects.
+    assert octant_bit(0u8, 0u8, 0u8) == 1u8
+    assert octant_bit(1u8, 0u8, 0u8) == 2u8
+    assert octant_bit(0u8, 0u8, 1u8) == 4u8
+    assert octant_bit(0u8, 1u8, 0u8) == 16u8
+    assert octant_bit(1u8, 1u8, 1u8) == 128u8
+    assert octant_bit(2u8, 0u8, 0u8) == 0u8
+    let qm: u8 = 0u8
+    while qm < 16u8 {
+        let (cnt, r0, r1): (u8, [u8; 4], [u8; 4]) = v32_quad_mask_rects(qm)
+        assert cnt <= 2u8
+        let covered: u8 = 0u8
+        let ri: u8 = 0u8
+        while ri < cnt {
+            let r: [u8; 4] = if ri == 0u8 { r0 } else { r1 }
+            assert r[0u64] < r[2u64] && r[2u64] <= 2u8 && r[1u64] < r[3u64] && r[3u64] <= 2u8
+            let bb: u8 = r[1u64]
+            while bb < r[3u64] {
+                let aa: u8 = r[0u64]
+                while aa < r[2u64] {
+                    let bit: u8 = 1u8 << (aa + bb * 2u8)
+                    assert (covered & bit) == 0u8
+                    covered = covered | bit
+                    aa += 1u8
+                }
+                bb += 1u8
+            }
+            ri += 1u8
+        }
+        assert covered == qm
+        qm += 1u8
+    }
+
+    // 2. Bit-for-bit parity with emit_box_px_auto_uv for a full cube and a cube-vs-bottom-slab contact
+    // on all 4 horizontal faces (with asymmetric atlas UV rect).
+    let tile: SpriteUv = SpriteUv { u0: 0.125f32, v0: 0.25f32, u1: 0.375f32, v1: 0.75f32 }
+    let uvs: FaceUvs = FaceUvs.uniform(tile)
+    let a: Vertex32Builder = Vertex32Builder.with_capacity(96u64, 144u64)
+    let r: Vertex32Builder = Vertex32Builder.with_capacity(96u64, 144u64)
+    assert a.emit_octants_px([0.0f32, 0.0f32, 0.0f32], [16.0f32, 16.0f32, 16.0f32], OCTANT_MASK_ALL, [0u8; 6], uvs, 3u8, 5u8) == 6u32
+    assert r.emit_box_px_auto_uv(0.0f32, 0.0f32, 0.0f32, 16.0f32, 16.0f32, 16.0f32, uvs, FACE_MASK_ALL, 3u8, 5u8) == 6u32
+    assert std.bytes.eq(a.verts.view_of(), r.verts.view_of())
+
+    let side_faces: [u8; 4] = [FACE_NORTH, FACE_SOUTH, FACE_WEST, FACE_EAST]
+    let side_bits: [u8; 4] = [FACE_MASK_NORTH, FACE_MASK_SOUTH, FACE_MASK_WEST, FACE_MASK_EAST]
+    let si: u64 = 0u64
+    while si < 4u64 {
+        let nb: [u8; 6] = [OCTANT_MASK_ALL; 6]
+        nb[side_faces[si].to_u64()] = OCTANT_MASK_BOTTOM
+        a.clear()
+        r.clear()
+        assert a.emit_octants_px([0.0f32, 0.0f32, 0.0f32], [16.0f32, 16.0f32, 16.0f32], OCTANT_MASK_ALL, nb, uvs, 1u8, 2u8) == 1u32
+        assert r.emit_box_px_auto_uv(0.0f32, 8.0f32, 0.0f32, 16.0f32, 16.0f32, 16.0f32, uvs, side_bits[si], 1u8, 2u8) == 1u32
+        assert std.bytes.eq(a.verts.view_of(), r.verts.view_of())
+        si += 1u64
+    }
+
+    // 3. Non-zero negative origin and non-16 size still map UVs to the exact tile subregion, with 0 allocs.
+    a.clear()
+    let nb_e: [u8; 6] = [OCTANT_MASK_ALL, OCTANT_MASK_ALL, OCTANT_MASK_ALL, OCTANT_MASK_ALL, OCTANT_MASK_ALL, OCTANT_MASK_BOTTOM]
+    let h0: u64 = std.perf.heap_allocs()
+    assert a.emit_octants_px([-32.0f32, 16.0f32, -48.0f32], [32.0f32, 16.0f32, 16.0f32], OCTANT_MASK_ALL, nb_e, FaceUvs.uniform(SpriteUv.full()), 0u8, 0u8) == 1u32
+    let h1: u64 = std.perf.heap_allocs()
+    assert h1 == h0
+    let .Some(ev0) = read_vertex32_le(a.verts.view_of(), 0u64) else { assert false; return }
+    let .Some(ev1) = read_vertex32_le(a.verts.view_of(), 32u64) else { assert false; return }
+    assert ev0.pos[0] == 0.0f32 && ev0.pos[1] == 2.0f32 && ev1.pos[1] == 1.5f32 && ev1.uv[1] == 32768u16
+
+    // 4. Exhaustive check over all 256 solid masks against an independent subcell surface-area oracle.
+    let nb_mix: [u8; 6] = [0xF0u8, 0x05u8, 0xCCu8, 0x33u8, 0xAAu8, 0x0Fu8]
+    let m: u32 = 0u32
+    while m < 256u32 {
+        let solid: u8 = m.to_u8()
+        a.clear()
+        let qn: u32 = a.emit_octants_px([0.0f32, 0.0f32, 0.0f32], [16.0f32, 16.0f32, 16.0f32], solid, nb_mix, uvs, 0u8, 0u8)
+        assert qn <= 24u32 && a.vertex_count() == qn.to_u64() * 4u64 && a.index_count() == qn.to_u64() * 6u64
+        let area: f64 = 0.0f64
+        let qi: u64 = 0u64
+        while qi < qn.to_u64() {
+            area += v32t_quad_area_and_check_ccw(a, qi)
+            qi += 1u64
+        }
+        let want_quarters: u32 = 0u32
+        let iy: u8 = 0u8
+        while iy < 2u8 {
+            let iz: u8 = 0u8
+            while iz < 2u8 {
+                let ix: u8 = 0u8
+                while ix < 2u8 {
+                    if v32_octant_has(solid, ix, iy, iz) {
+                        if !(if iy == 0u8 { v32_octant_has(nb_mix[0u64], ix, 1u8, iz) } else { v32_octant_has(solid, ix, 0u8, iz) }) { want_quarters += 1u32 }
+                        if !(if iy == 1u8 { v32_octant_has(nb_mix[1u64], ix, 0u8, iz) } else { v32_octant_has(solid, ix, 1u8, iz) }) { want_quarters += 1u32 }
+                        if !(if iz == 0u8 { v32_octant_has(nb_mix[2u64], ix, iy, 1u8) } else { v32_octant_has(solid, ix, iy, 0u8) }) { want_quarters += 1u32 }
+                        if !(if iz == 1u8 { v32_octant_has(nb_mix[3u64], ix, iy, 0u8) } else { v32_octant_has(solid, ix, iy, 1u8) }) { want_quarters += 1u32 }
+                        if !(if ix == 0u8 { v32_octant_has(nb_mix[4u64], 1u8, iy, iz) } else { v32_octant_has(solid, 0u8, iy, iz) }) { want_quarters += 1u32 }
+                        if !(if ix == 1u8 { v32_octant_has(nb_mix[5u64], 0u8, iy, iz) } else { v32_octant_has(solid, 1u8, iy, iz) }) { want_quarters += 1u32 }
+                    }
+                    ix += 1u8
+                }
+                iz += 1u8
+            }
+            iy += 1u8
+        }
+        assert std.f64.abs(area - want_quarters.to_f64() * 0.25f64) < 1.0e-5f64
+        m += 1u32
+    }
+
+    // 5. 15 x 6 x 15 full-cube grid emits exactly 2*(15*6 + 15*15 + 6*15) = 810 exterior quads.
+    let grid: Vertex32Builder = Vertex32Builder.with_capacity(810u64 * 4u64, 810u64 * 6u64)
+    let gq: u32 = 0u32
+    let gy: i32 = 0i32
+    while gy < 6i32 {
+        let gz: i32 = 0i32
+        while gz < 15i32 {
+            let gx: i32 = 0i32
+            while gx < 15i32 {
+                let nb: [u8; 6] = [
+                    if gy > 0i32 { OCTANT_MASK_ALL } else { 0u8 },
+                    if gy < 5i32 { OCTANT_MASK_ALL } else { 0u8 },
+                    if gz > 0i32 { OCTANT_MASK_ALL } else { 0u8 },
+                    if gz < 14i32 { OCTANT_MASK_ALL } else { 0u8 },
+                    if gx > 0i32 { OCTANT_MASK_ALL } else { 0u8 },
+                    if gx < 14i32 { OCTANT_MASK_ALL } else { 0u8 },
+                ]
+                gq += grid.emit_octants_px(
+                    [gx.to_f32() * 16.0f32, gy.to_f32() * 16.0f32, gz.to_f32() * 16.0f32],
+                    [16.0f32, 16.0f32, 16.0f32], OCTANT_MASK_ALL, nb, uvs, 0u8, 0u8,
+                )
+                gx += 1i32
+            }
+            gz += 1i32
+        }
+        gy += 1i32
+    }
+    assert gq == 810u32
+
+    // 6. Invalid dimensions and empty mask return 0 without mutating the builder.
+    a.clear()
+    let nan: f32 = 0.0f32 / 0.0f32
+    let inf: f32 = 1.0f32 / 0.0f32
+    assert a.emit_octants_px([0.0f32, 0.0f32, 0.0f32], [0.0f32, 16.0f32, 16.0f32], OCTANT_MASK_ALL, [0u8; 6], uvs, 0u8, 0u8) == 0u32
+    assert a.emit_octants_px([0.0f32, 0.0f32, 0.0f32], [16.0f32, -1.0f32, 16.0f32], OCTANT_MASK_ALL, [0u8; 6], uvs, 0u8, 0u8) == 0u32
+    assert a.emit_octants_px([nan, 0.0f32, 0.0f32], [16.0f32, 16.0f32, 16.0f32], OCTANT_MASK_ALL, [0u8; 6], uvs, 0u8, 0u8) == 0u32
+    assert a.emit_octants_px([0.0f32, 0.0f32, 0.0f32], [16.0f32, 16.0f32, inf], OCTANT_MASK_ALL, [0u8; 6], uvs, 0u8, 0u8) == 0u32
+    assert a.emit_octants_px([3.4e38f32, 0.0f32, 0.0f32], [3.4e38f32, 16.0f32, 16.0f32], OCTANT_MASK_ALL, [0u8; 6], uvs, 0u8, 0u8) == 0u32
+    assert a.emit_octants_px([0.0f32, 0.0f32, 0.0f32], [16.0f32, 16.0f32, 16.0f32], OCTANT_MASK_NONE, [0u8; 6], uvs, 0u8, 0u8) == 0u32
+    assert a.vertex_count() == 0u64 && a.index_count() == 0u64
+}

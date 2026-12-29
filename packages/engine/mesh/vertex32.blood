@@ -843,6 +843,275 @@ pub fn Vertex32Builder.emit_box_px_auto_uv(
     v32_emit_box_px_inner(mut b, x0, y0, z0, x1, y1, z1, face_uvs, face_mask, mat_id, bone_id, true)
 }
 
+/// Empty 2x2x2 octant occupancy mask (`0x00`).
+pub const OCTANT_MASK_NONE: u8 = 0x00u8
+
+/// Bottom-half slab 2x2x2 octant occupancy mask (`y == 0`, bits `0..=3`, `0x0F`).
+pub const OCTANT_MASK_BOTTOM: u8 = 0x0Fu8
+
+/// Top-half slab 2x2x2 octant occupancy mask (`y == 1`, bits `4..=7`, `0xF0`).
+pub const OCTANT_MASK_TOP: u8 = 0xF0u8
+
+/// Full-cube 2x2x2 octant occupancy mask (`0xFF`).
+pub const OCTANT_MASK_ALL: u8 = 0xFFu8
+
+/// Returns the 2x2x2 octant mask bit `1 << (ix + 2*iz + 4*iy)` for `ix, iy, iz` in `0..=1`,
+/// or `0` if any coordinate is out of range.
+@budget(max_heap_allocs: 0)
+pub fn octant_bit(ix: u8, iy: u8, iz: u8) -> u8 {
+    if ix > 1u8 || iy > 1u8 || iz > 1u8 {
+        return 0u8
+    }
+    1u8 << (ix + iz * 2u8 + iy * 4u8)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn v32_octant_has(mask: u8, ix: u8, iy: u8, iz: u8) -> bool {
+    (mask & (1u8 << (ix + iz * 2u8 + iy * 4u8))) != 0u8
+}
+
+/// Computes the 4-bit visible quadrant mask (`bit = a + 2*b`) for one of the 12 planes of a
+/// 2x2x2 cell (`face` in `0..=5`, `inner == false` for the outer boundary against `neighbor`,
+/// `inner == true` for the mid-cell plane against the opposite half of `solid`).
+@budget(max_heap_allocs: 0)
+priv fn v32_octant_plane_mask(solid: u8, neighbor: u8, face: u8, inner: bool) -> u8 {
+    let q: u8 = 0u8
+    let b_idx: u8 = 0u8
+    while b_idx < 2u8 {
+        let a_idx: u8 = 0u8
+        while a_idx < 2u8 {
+            let vis: bool = if face == FACE_DOWN {
+                if inner {
+                    v32_octant_has(solid, a_idx, 1u8, b_idx) && !v32_octant_has(solid, a_idx, 0u8, b_idx)
+                } else {
+                    v32_octant_has(solid, a_idx, 0u8, b_idx) && !v32_octant_has(neighbor, a_idx, 1u8, b_idx)
+                }
+            } else if face == FACE_UP {
+                if inner {
+                    v32_octant_has(solid, a_idx, 0u8, b_idx) && !v32_octant_has(solid, a_idx, 1u8, b_idx)
+                } else {
+                    v32_octant_has(solid, a_idx, 1u8, b_idx) && !v32_octant_has(neighbor, a_idx, 0u8, b_idx)
+                }
+            } else if face == FACE_NORTH {
+                if inner {
+                    v32_octant_has(solid, a_idx, b_idx, 1u8) && !v32_octant_has(solid, a_idx, b_idx, 0u8)
+                } else {
+                    v32_octant_has(solid, a_idx, b_idx, 0u8) && !v32_octant_has(neighbor, a_idx, b_idx, 1u8)
+                }
+            } else if face == FACE_SOUTH {
+                if inner {
+                    v32_octant_has(solid, a_idx, b_idx, 0u8) && !v32_octant_has(solid, a_idx, b_idx, 1u8)
+                } else {
+                    v32_octant_has(solid, a_idx, b_idx, 1u8) && !v32_octant_has(neighbor, a_idx, b_idx, 0u8)
+                }
+            } else if face == FACE_WEST {
+                if inner {
+                    v32_octant_has(solid, 1u8, b_idx, a_idx) && !v32_octant_has(solid, 0u8, b_idx, a_idx)
+                } else {
+                    v32_octant_has(solid, 0u8, b_idx, a_idx) && !v32_octant_has(neighbor, 1u8, b_idx, a_idx)
+                }
+            } else {
+                if inner {
+                    v32_octant_has(solid, 0u8, b_idx, a_idx) && !v32_octant_has(solid, 1u8, b_idx, a_idx)
+                } else {
+                    v32_octant_has(solid, 1u8, b_idx, a_idx) && !v32_octant_has(neighbor, 0u8, b_idx, a_idx)
+                }
+            }
+            if vis {
+                q = q | (1u8 << (a_idx + b_idx * 2u8))
+            }
+            a_idx += 1u8
+        }
+        b_idx += 1u8
+    }
+    q
+}
+
+/// Decomposes a 4-bit 2x2 quadrant mask (`bit = a + 2*b`) into `0..=2` minimal disjoint
+/// rectangles `[a0, b0, a1, b1]` with coordinates in `0..=2`.
+@budget(max_heap_allocs: 0)
+priv fn v32_quad_mask_rects(q: u8) -> (u8, [u8; 4], [u8; 4]) {
+    let z: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    match q & 0x0Fu8 {
+        0u8 => (0u8, z, z),
+        1u8 => (1u8, [0u8, 0u8, 1u8, 1u8], z),
+        2u8 => (1u8, [1u8, 0u8, 2u8, 1u8], z),
+        3u8 => (1u8, [0u8, 0u8, 2u8, 1u8], z),
+        4u8 => (1u8, [0u8, 1u8, 1u8, 2u8], z),
+        5u8 => (1u8, [0u8, 0u8, 1u8, 2u8], z),
+        6u8 => (2u8, [1u8, 0u8, 2u8, 1u8], [0u8, 1u8, 1u8, 2u8]),
+        7u8 => (2u8, [0u8, 0u8, 2u8, 1u8], [0u8, 1u8, 1u8, 2u8]),
+        8u8 => (1u8, [1u8, 1u8, 2u8, 2u8], z),
+        9u8 => (2u8, [0u8, 0u8, 1u8, 1u8], [1u8, 1u8, 2u8, 2u8]),
+        10u8 => (1u8, [1u8, 0u8, 2u8, 2u8], z),
+        11u8 => (2u8, [0u8, 0u8, 2u8, 1u8], [1u8, 1u8, 2u8, 2u8]),
+        12u8 => (1u8, [0u8, 1u8, 2u8, 2u8], z),
+        13u8 => (2u8, [0u8, 1u8, 2u8, 2u8], [0u8, 0u8, 1u8, 1u8]),
+        14u8 => (2u8, [0u8, 1u8, 2u8, 2u8], [1u8, 0u8, 2u8, 1u8]),
+        _ => (1u8, [0u8, 0u8, 2u8, 2u8], z),
+    }
+}
+
+priv fn v32_emit_octant_rect(
+    mut b: Vertex32Builder,
+    face: u8,
+    inner: bool,
+    rect: [u8; 4],
+    xs: [f32; 3],
+    ys: [f32; 3],
+    zs: [f32; 3],
+    base_uv: SpriteUv,
+    mat_id: u8,
+    bone_id: u8,
+) -> u32 {
+    let a0: u64 = rect[0u64].to_u64()
+    let b0: u64 = rect[1u64].to_u64()
+    let a1: u64 = rect[2u64].to_u64()
+    let b1: u64 = rect[3u64].to_u64()
+    let la0: f32 = rect[0u64].to_f32() * 8.0f32
+    let lb0: f32 = rect[1u64].to_f32() * 8.0f32
+    let la1: f32 = rect[2u64].to_f32() * 8.0f32
+    let lb1: f32 = rect[3u64].to_f32() * 8.0f32
+    if face == FACE_DOWN {
+        let y: f32 = if inner { ys[1u64] } else { ys[0u64] }
+        let uv: SpriteUv = v32_auto_face_uv(base_uv, FACE_DOWN, la0, 0.0f32, lb0, la1, 16.0f32, lb1)
+        b.emit_quad(
+            [xs[a0], y, zs[b1]], [xs[a0], y, zs[b0]], [xs[a1], y, zs[b0]], [xs[a1], y, zs[b1]],
+            [0.0f32, -1.0f32, 0.0f32], uv, mat_id, bone_id,
+        )
+    } else if face == FACE_UP {
+        let y: f32 = if inner { ys[1u64] } else { ys[2u64] }
+        let uv: SpriteUv = v32_auto_face_uv(base_uv, FACE_UP, la0, 0.0f32, lb0, la1, 16.0f32, lb1)
+        b.emit_quad(
+            [xs[a0], y, zs[b0]], [xs[a0], y, zs[b1]], [xs[a1], y, zs[b1]], [xs[a1], y, zs[b0]],
+            [0.0f32, 1.0f32, 0.0f32], uv, mat_id, bone_id,
+        )
+    } else if face == FACE_NORTH {
+        let z: f32 = if inner { zs[1u64] } else { zs[0u64] }
+        let uv: SpriteUv = v32_auto_face_uv(base_uv, FACE_NORTH, la0, lb0, 0.0f32, la1, lb1, 16.0f32)
+        b.emit_quad(
+            [xs[a1], ys[b1], z], [xs[a1], ys[b0], z], [xs[a0], ys[b0], z], [xs[a0], ys[b1], z],
+            [0.0f32, 0.0f32, -1.0f32], uv, mat_id, bone_id,
+        )
+    } else if face == FACE_SOUTH {
+        let z: f32 = if inner { zs[1u64] } else { zs[2u64] }
+        let uv: SpriteUv = v32_auto_face_uv(base_uv, FACE_SOUTH, la0, lb0, 0.0f32, la1, lb1, 16.0f32)
+        b.emit_quad(
+            [xs[a0], ys[b1], z], [xs[a0], ys[b0], z], [xs[a1], ys[b0], z], [xs[a1], ys[b1], z],
+            [0.0f32, 0.0f32, 1.0f32], uv, mat_id, bone_id,
+        )
+    } else if face == FACE_WEST {
+        let x: f32 = if inner { xs[1u64] } else { xs[0u64] }
+        let uv: SpriteUv = v32_auto_face_uv(base_uv, FACE_WEST, 0.0f32, lb0, la0, 16.0f32, lb1, la1)
+        b.emit_quad(
+            [x, ys[b1], zs[a0]], [x, ys[b0], zs[a0]], [x, ys[b0], zs[a1]], [x, ys[b1], zs[a1]],
+            [-1.0f32, 0.0f32, 0.0f32], uv, mat_id, bone_id,
+        )
+    } else {
+        let x: f32 = if inner { xs[1u64] } else { xs[2u64] }
+        let uv: SpriteUv = v32_auto_face_uv(base_uv, FACE_EAST, 0.0f32, lb0, la0, 16.0f32, lb1, la1)
+        b.emit_quad(
+            [x, ys[b1], zs[a1]], [x, ys[b0], zs[a1]], [x, ys[b0], zs[a0]], [x, ys[b1], zs[a0]],
+            [1.0f32, 0.0f32, 0.0f32], uv, mat_id, bone_id,
+        )
+    }
+}
+
+/// Emits the exposed outer and inner faces of a 2x2x2 octant-occupied cell spanning
+/// `origin .. origin + size` in Minecraft model pixel units (`16.0` per block).
+///
+/// Each bit of `solid` and of each `neighbors[f]` represents subcell `(ix, iy, iz)` in `0..=1`
+/// at bit `ix + 2*iz + 4*iy` (see `octant_bit` and `OCTANT_MASK_*`). `neighbors` is ordered by
+/// canonical `prim` face index (`[down, up, north, south, west, east]`); only the touching half
+/// of each neighbor is tested against the corresponding outer plane, while inner mid-cell planes
+/// cull against the opposite half of `solid`.
+///
+/// Each plane's visible 2x2 quadrants are merged into at most 2 disjoint rectangles, preserving
+/// `emit_box_px_auto_uv` outward CCW winding, normals, and proportional UV sub-rectangles inside
+/// `face_uvs.faces[f]` (independent of `origin` and `size`). Rejects non-finite, non-positive,
+/// or overflowing dimensions and full builders before appending any vertex. Performs zero heap
+/// allocations when `b` has enough spare capacity. Returns the number of quads emitted (`0..=24`).
+pub fn Vertex32Builder.emit_octants_px(
+    mut b: Vertex32Builder,
+    origin: [f32; 3],
+    size: [f32; 3],
+    solid: u8,
+    neighbors: [u8; 6],
+    face_uvs: FaceUvs,
+    mat_id: u8,
+    bone_id: u8,
+) -> u32 {
+    let ox: f32 = origin[0u64]
+    let oy: f32 = origin[1u64]
+    let oz: f32 = origin[2u64]
+    let sx: f32 = size[0u64]
+    let sy: f32 = size[1u64]
+    let sz: f32 = size[2u64]
+    if !std.f32.is_finite(ox) || !std.f32.is_finite(oy) || !std.f32.is_finite(oz)
+        || !std.f32.is_finite(sx) || !std.f32.is_finite(sy) || !std.f32.is_finite(sz)
+    {
+        return 0u32
+    }
+    if !(sx > 0.0f32 && sy > 0.0f32 && sz > 0.0f32) {
+        return 0u32
+    }
+    let x1: f32 = ox + sx
+    let y1: f32 = oy + sy
+    let z1: f32 = oz + sz
+    if !std.f32.is_finite(x1) || !std.f32.is_finite(y1) || !std.f32.is_finite(z1)
+        || !(x1 > ox && y1 > oy && z1 > oz)
+    {
+        return 0u32
+    }
+    if solid == 0u8 {
+        return 0u32
+    }
+
+    let planes: [u8; 12] = [0u8; 12]
+    let total_quads: u64 = 0u64
+    let f: u8 = 0u8
+    while f < 6u8 {
+        let fu: u64 = f.to_u64()
+        let qo: u8 = v32_octant_plane_mask(solid, neighbors[fu], f, false)
+        let qi: u8 = if solid == OCTANT_MASK_ALL { 0u8 } else { v32_octant_plane_mask(solid, 0u8, f, true) }
+        planes[fu * 2u64] = qo
+        planes[fu * 2u64 + 1u64] = qi
+        total_quads += v32_quad_mask_rects(qo).0.to_u64()
+        total_quads += v32_quad_mask_rects(qi).0.to_u64()
+        f += 1u8
+    }
+    if total_quads == 0u64 || !v32_can_append_verts(b, total_quads * 4u64) {
+        return 0u32
+    }
+
+    let xs: [f32; 3] = [ox * V32_INV16, (ox + sx * 0.5f32) * V32_INV16, x1 * V32_INV16]
+    let ys: [f32; 3] = [oy * V32_INV16, (oy + sy * 0.5f32) * V32_INV16, y1 * V32_INV16]
+    let zs: [f32; 3] = [oz * V32_INV16, (oz + sz * 0.5f32) * V32_INV16, z1 * V32_INV16]
+    let emitted: u32 = 0u32
+    f = 0u8
+    while f < 6u8 {
+        let fu: u64 = f.to_u64()
+        let base_uv: SpriteUv = face_uvs.faces[fu]
+        let li: u64 = 0u64
+        while li < 2u64 {
+            let q: u8 = planes[fu * 2u64 + li]
+            if q != 0u8 {
+                let inner: bool = li == 1u64
+                let (cnt, r0, r1): (u8, [u8; 4], [u8; 4]) = v32_quad_mask_rects(q)
+                if cnt >= 1u8 {
+                    emitted += v32_emit_octant_rect(mut b, f, inner, r0, xs, ys, zs, base_uv, mat_id, bone_id)
+                }
+                if cnt >= 2u8 {
+                    emitted += v32_emit_octant_rect(mut b, f, inner, r1, xs, ys, zs, base_uv, mat_id, bone_id)
+                }
+            }
+            li += 1u64
+        }
+        f += 1u8
+    }
+    emitted
+}
+
 priv fn v32_emit_axis_box_px(
     mut b: Vertex32Builder,
     dir: u8,
