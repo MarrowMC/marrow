@@ -7547,6 +7547,7 @@ pub fn sim_advance_frame(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.light_draw_owners.clear()
         st.volumetric_beams.clear()
         SimGpuVfxState.clear_frame(mut st.vfx)
+        sim_block_scene_clear_frame(mut st.block_scene)
         sim_entity_pose_table_clear(mut st.entity_pose_offsets)
         sim_banner_cloth_table_clear(mut st.banner_cloths)
         sim_block_entity_pose_table_clear(mut st.block_entity_pose_offsets)
