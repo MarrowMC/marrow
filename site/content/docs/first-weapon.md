@@ -127,6 +127,8 @@ Package {
 // { "model": { "type": "minecraft:model", "model": "ember:item/blade" } }
 
 // ember/tests.blood
+namespace ember
+
 test "crit deals 1.5x and burst spawns 36 deterministic sparks" {
     let normal = compute_hit(1.0f32, false, 0u32)
     let crit = compute_hit(1.0f32, true, 0u32)
