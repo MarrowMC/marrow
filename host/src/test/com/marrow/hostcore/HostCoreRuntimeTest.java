@@ -5892,6 +5892,45 @@ public final class HostCoreRuntimeTest {
             Xxh64.le32(sigMbf, BlockFactsCodec.MBF1_HEADER_BYTES + 16), "i1313: stone omits BLOCK_SIGNAL_SOURCE");
         checkEq(0, Xxh64.le32(sigMbf, BlockFactsCodec.MBF1_HEADER_BYTES + 32),
             "i1313: unknown state without BLOCK_KNOWN clears flags");
+
+        // #3518: shared float[] identity fast path and scratch value-key dedup match byte-for-byte.
+        float[] sharedA = new float[] { 0.0f, 0.0f, 0.0f, 1.0f, 0.5f, 1.0f, 0.25f, 0.5f, 0.25f, 0.75f, 1.0f, 0.75f };
+        float[] sharedB = new float[] { 0.0f, 0.0f, 0.0f, 0.5f, 1.0f, 0.5f };
+        float[] sharedNan = new float[] { 0.0f, Float.NaN, 0.0f, 1.0f, 1.0f, 1.0f };
+        float[] sharedInf = new float[] { 0.0f, 0.0f, 0.0f, Float.POSITIVE_INFINITY, 1.0f, 1.0f };
+        float[] negZeroA = sharedA.clone();
+        negZeroA[0] = -0.0f;
+        negZeroA[2] = -0.0f;
+        List<BlockFactsCodec.StateEntry> sharedRows = Arrays.asList(
+            new BlockFactsCodec.StateEntry(BlockFactsCodec.BLOCK_KNOWN, 1.0f, 0, sharedA, sharedB, "test:s[v=0]", true),
+            new BlockFactsCodec.StateEntry(BlockFactsCodec.BLOCK_KNOWN, 1.0f, 0, sharedB, sharedA, "test:s[v=1]", false),
+            new BlockFactsCodec.StateEntry(BlockFactsCodec.BLOCK_KNOWN, 1.0f, 0, sharedA, sharedA, "test:s[v=2]", false),
+            new BlockFactsCodec.StateEntry(BlockFactsCodec.BLOCK_KNOWN, 1.0f, 0, sharedNan, sharedB, "test:s[v=3]", false),
+            new BlockFactsCodec.StateEntry(BlockFactsCodec.BLOCK_KNOWN, 1.0f, 0, sharedNan, sharedInf, "test:s[v=4]", false),
+            new BlockFactsCodec.StateEntry(BlockFactsCodec.BLOCK_KNOWN, 1.0f, 0, sharedB, sharedNan, "test:s[v=5]", false)
+        );
+        List<BlockFactsCodec.StateEntry> distinctRows = Arrays.asList(
+            new BlockFactsCodec.StateEntry(BlockFactsCodec.BLOCK_KNOWN, 1.0f, 0, sharedA.clone(), sharedB.clone(), "test:s[v=0]", true),
+            new BlockFactsCodec.StateEntry(BlockFactsCodec.BLOCK_KNOWN, 1.0f, 0, sharedB.clone(), negZeroA, "test:s[v=1]", false),
+            new BlockFactsCodec.StateEntry(BlockFactsCodec.BLOCK_KNOWN, 1.0f, 0, negZeroA.clone(), sharedA.clone(), "test:s[v=2]", false),
+            new BlockFactsCodec.StateEntry(BlockFactsCodec.BLOCK_KNOWN, 1.0f, 0, sharedNan.clone(), sharedB.clone(), "test:s[v=3]", false),
+            new BlockFactsCodec.StateEntry(BlockFactsCodec.BLOCK_KNOWN, 1.0f, 0, sharedNan.clone(), sharedInf.clone(), "test:s[v=4]", false),
+            new BlockFactsCodec.StateEntry(BlockFactsCodec.BLOCK_KNOWN, 1.0f, 0, sharedB.clone(), sharedNan.clone(), "test:s[v=5]", false)
+        );
+        byte[] mbfShared = BlockFactsCodec.encodeMbf1(1, sharedRows, Map.of());
+        byte[] mbfDistinct = BlockFactsCodec.encodeMbf1(1, distinctRows, Map.of());
+        check(mbfShared != null && Arrays.equals(mbfShared, mbfDistinct),
+            "i3518: shared and distinct-equal (with -0.0f and non-finite) shapes encode identically");
+        checkEq(3, Xxh64.le32(mbfShared, 20), "i3518: box pool contains 2 + 1 = 3 unique boxes");
+        checkEq(BlockFactsCodec.BLOCK_KNOWN | BlockFactsCodec.BLOCK_SHAPE_VARIES,
+            Xxh64.le32(mbfShared, BlockFactsCodec.MBF1_HEADER_BYTES + 4 * 16),
+            "i3518: cached non-finite array still sets BLOCK_SHAPE_VARIES");
+        // Overflow guard: single array larger than MBF1_MAX_BYTES / 24 boxes returns null.
+        int overBoxes = (BlockFactsCodec.MBF1_MAX_BYTES / 24) + 1;
+        float[] huge = new float[overBoxes * 6];
+        check(BlockFactsCodec.encodeMbf1(1, List.of(
+            new BlockFactsCodec.StateEntry(BlockFactsCodec.BLOCK_KNOWN, 1.0f, 0, huge, "test:huge", true)
+        ), Map.of()) == null, "i3518: box pool overflow returns null");
     }
 
     private static void testIssue228BlockFactsAndToolTableRegions(Path tmp) throws Exception {

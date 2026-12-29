@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -203,12 +204,14 @@ public final class BlockFactsCodec {
     ) {}
 
     private static final class BoxSliceKey {
-        final int[] bits;
-        final int hash;
+        int[] bits;
+        int len;
+        int hash;
 
-        BoxSliceKey(int[] bits) {
+        BoxSliceKey(int[] bits, int len, int hash) {
             this.bits = bits;
-            this.hash = Arrays.hashCode(bits);
+            this.len = len;
+            this.hash = hash;
         }
 
         @Override
@@ -218,7 +221,9 @@ public final class BlockFactsCodec {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof BoxSliceKey other && Arrays.equals(this.bits, other.bits);
+            return obj instanceof BoxSliceKey other
+                && this.len == other.len
+                && Arrays.equals(this.bits, 0, this.len, other.bits, 0, other.len);
         }
     }
 
@@ -245,23 +250,60 @@ public final class BlockFactsCodec {
     private static final class BoxPool {
         static final int NON_FINITE = -1;
         static final int OVERFLOW = -2;
+        private static final int MAX_IDENTITY_CACHE = 4096;
+        private static final Integer NON_FINITE_BOXED = Integer.valueOf(NON_FINITE);
 
         private final Map<BoxSliceKey, Integer> dedup = new HashMap<>();
+        private final IdentityHashMap<float[], Integer> byIdentity = new IdentityHashMap<>();
+        private final BoxSliceKey scratchKey = new BoxSliceKey(new int[0], 0, 0);
+        private int[] scratchBits = new int[16 * 6];
+        private float[] lastArray;
+        private int lastResult;
         int[] bits = new int[256 * 6];
         int totalBoxes;
 
+        private void rememberIdentity(float[] bx, int result, Integer boxed) {
+            lastArray = bx;
+            lastResult = result;
+            if (byIdentity.size() < MAX_IDENTITY_CACHE) {
+                byIdentity.put(bx, boxed);
+            }
+        }
+
         int intern(float[] bx, int boxCount) {
-            int[] keyBits = new int[boxCount * 6];
-            for (int k = 0; k < keyBits.length; k++) {
-                if (!Float.isFinite(bx[k])) {
+            if (bx == lastArray) {
+                return lastResult;
+            }
+            Integer cached = byIdentity.get(bx);
+            if (cached != null) {
+                int r = cached.intValue();
+                lastArray = bx;
+                lastResult = r;
+                return r;
+            }
+            int n = boxCount * 6;
+            if (n > scratchBits.length) {
+                scratchBits = new int[Math.max(n, scratchBits.length * 2)];
+            }
+            int hash = 1;
+            for (int k = 0; k < n; k++) {
+                float v = bx[k];
+                if (!Float.isFinite(v)) {
+                    rememberIdentity(bx, NON_FINITE, NON_FINITE_BOXED);
                     return NON_FINITE;
                 }
-                keyBits[k] = canonicalFloatBits(bx[k]);
+                int cb = canonicalFloatBits(v);
+                scratchBits[k] = cb;
+                hash = 31 * hash + cb;
             }
-            BoxSliceKey bk = new BoxSliceKey(keyBits);
-            Integer existing = dedup.get(bk);
+            scratchKey.bits = scratchBits;
+            scratchKey.len = n;
+            scratchKey.hash = hash;
+            Integer existing = dedup.get(scratchKey);
             if (existing != null) {
-                return existing.intValue();
+                int r = existing.intValue();
+                rememberIdentity(bx, r, existing);
+                return r;
             }
             long needInts = ((long) totalBoxes + boxCount) * 6L;
             if (needInts * 4L > MBF1_MAX_BYTES) {
@@ -271,9 +313,12 @@ public final class BlockFactsCodec {
                 int nextCap = Math.max((int) needInts, bits.length * 2);
                 bits = Arrays.copyOf(bits, nextCap);
             }
-            System.arraycopy(keyBits, 0, bits, totalBoxes * 6, keyBits.length);
+            int[] storedBits = Arrays.copyOf(scratchBits, n);
+            System.arraycopy(storedBits, 0, bits, totalBoxes * 6, n);
             int first = totalBoxes;
-            dedup.put(bk, Integer.valueOf(first));
+            Integer boxedFirst = Integer.valueOf(first);
+            dedup.put(new BoxSliceKey(storedBits, n, hash), boxedFirst);
+            rememberIdentity(bx, first, boxedFirst);
             totalBoxes += boxCount;
             return first;
         }
