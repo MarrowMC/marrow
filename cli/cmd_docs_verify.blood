@@ -725,7 +725,7 @@ priv fn format_docs_verify_json(rep: DocsVerifyReport) -> str {
 
 priv fn run_docs_verify(root: str, as_json: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     if !fs_exists(root) {
-        err_line("error: docs root not found: ${root}")
+        cli_err_out(as_json, "docs root not found: ${root}")
         return 1u8
     }
     let rep: DocsVerifyReport = verify_docs_root(root)
@@ -985,5 +985,123 @@ test "cli_docs_verify_rejects_import_and_bad_subcmd_args" {
             i += 1u64
         }
         assert has_imp && has_bab && has_dp && has_lp && has_rec
+    }
+}
+
+test "docs, prop, and test emit single json error on stdout for early failures with --json" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let missing: str = pjoin(std.sys.temp_dir(), "marrow-2314-absent-${std.sys.Clock.now()}")
+
+        // docs & docs --verify
+        assert cmd_docs(["docs", "--verify", "--root", missing.clone(), "--json"]) == 1u8
+        let dv_miss: str = install_capture_take(out_cap)
+        assert_valid_json_str(dv_miss)
+        assert dv_miss.starts_with("{\"ok\":false,\"error\":") && dv_miss.contains("docs root not found")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_docs(["docs", "--json", "--verify", "--pkg", "marrow"]) == 2u8
+        let dv_comb1: str = install_capture_take(out_cap)
+        assert_valid_json_str(dv_comb1)
+        assert dv_comb1.starts_with("{\"ok\":false,\"error\":") && dv_comb1.contains("--verify cannot be combined")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_docs(["docs", "--verify", "--pkg", "marrow", "--json"]) == 2u8
+        let dv_comb2: str = install_capture_take(out_cap)
+        assert_valid_json_str(dv_comb2)
+        assert dv_comb2.contains("--verify cannot be combined")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_docs(["docs", "--bogus", "--json"]) == 2u8
+        let d_unk1: str = install_capture_take(out_cap)
+        assert_valid_json_str(d_unk1)
+        assert d_unk1.starts_with("{\"ok\":false,\"error\":") && d_unk1.contains("--bogus")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_docs(["docs", "--json", "--bogus"]) == 2u8
+        let d_unk2: str = install_capture_take(out_cap)
+        assert_valid_json_str(d_unk2)
+        assert d_unk2.contains("--bogus")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_docs(["docs", "--json", "--root"]) == 2u8
+        let d_val: str = install_capture_take(out_cap)
+        assert_valid_json_str(d_val)
+        assert d_val.contains("--root requires a value")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        // prop (both leading and trailing --json)
+        assert cmd_prop(["prop", "--json", "--cases", "0"]) == 2u8
+        let p_c: str = install_capture_take(out_cap)
+        assert_valid_json_str(p_c)
+        assert p_c.starts_with("{\"ok\":false,\"error\":") && p_c.contains("--cases")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_prop(["prop", "--seed", "nope", "--json"]) == 2u8
+        let p_s: str = install_capture_take(out_cap)
+        assert_valid_json_str(p_s)
+        assert p_s.starts_with("{\"ok\":false,\"error\":") && p_s.contains("--seed")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_prop(["prop", "--bogus", "--json"]) == 2u8
+        let p_u1: str = install_capture_take(out_cap)
+        assert_valid_json_str(p_u1)
+        assert p_u1.contains("--bogus")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_prop(["prop", "--json", "--bogus"]) == 2u8
+        let p_u2: str = install_capture_take(out_cap)
+        assert_valid_json_str(p_u2)
+        assert p_u2.contains("--bogus")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        // Plain mode still writes to stderr only.
+        assert cmd_prop(["prop", "--cases", "0"]) == 2u8
+        assert install_capture_take(out_cap).len() == 0u64
+        assert install_capture_take(err_cap).contains("--cases")
+
+        // test (Marrow-owned early errors, leading and trailing --json, plus --format json)
+        assert cmd_test(["test", "tide-run", "--json", "--db"]) == 2u8
+        let t_db: str = install_capture_take(out_cap)
+        assert_valid_json_str(t_db)
+        assert t_db.starts_with("{\"ok\":false,\"error\":") && t_db.contains("--db requires a directory argument")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_test(["test", "--db=", "--json"]) == 2u8
+        let t_dbe: str = install_capture_take(out_cap)
+        assert_valid_json_str(t_dbe)
+        assert t_dbe.contains("--db received an invalid path")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_test(["test", "--json", "--sdk"]) == 2u8
+        let t_sdk: str = install_capture_take(out_cap)
+        assert_valid_json_str(t_sdk)
+        assert t_sdk.contains("--sdk requires a directory argument")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_test(["test", "--format", "json", "--slot"]) == 2u8
+        let t_slot: str = install_capture_take(out_cap)
+        assert_valid_json_str(t_slot)
+        assert t_slot.contains("--slot requires a name argument")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_test(["test", "--db", missing.clone(), "--clean", "--json"]) == 2u8
+        let t_vf: str = install_capture_take(out_cap)
+        assert_valid_json_str(t_vf)
+        assert t_vf.starts_with("{\"ok\":false,\"error\":")
+        assert install_capture_take(err_cap).len() == 0u64
     }
 }

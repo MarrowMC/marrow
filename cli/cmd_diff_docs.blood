@@ -2905,7 +2905,8 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     let symbol: str = ""
     let pkg_filter: str = ""
     let out_file: str = ""
-    let as_json: bool = false
+    let want_json: bool = has_flag(args, "--json")
+    let as_json: bool = want_json
     let site_schema: bool = false
     let verify_mode: bool = false
 
@@ -2935,8 +2936,11 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         } else if a == "-h" || a == "--help" {
             out_line(DOCS_USAGE)
             return 0u8
+        } else if a == "--root" || a == "--symbol" || a == "--pkg" || a == "--out" {
+            cli_err_out(want_json, "${a} requires a value (${DOCS_USAGE})")
+            return 2u8
         } else {
-            err_line(DOCS_USAGE)
+            cli_err_out(want_json, "unknown argument '${a}' (${DOCS_USAGE})")
             return 2u8
         }
         i += 1u64
@@ -2944,7 +2948,7 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
 
     if verify_mode {
         if symbol.len() > 0u64 || pkg_filter.len() > 0u64 || out_file.len() > 0u64 || site_schema {
-            err_line("error: --verify cannot be combined with --symbol, --pkg, --out, or --site-schema")
+            cli_err_out(want_json, "--verify cannot be combined with --symbol, --pkg, --out, or --site-schema")
             return 2u8
         }
         let vroot: str = if root_set { root } else { "." }
@@ -3102,7 +3106,7 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             format_docs_json_full(ordered, packages, site_schema)
         }
         if !fs_write_text(out_file, payload) {
-            err_line("error: failed to write ${out_file}")
+            cli_err_out(as_json, "failed to write ${out_file}")
             return 1u8
         }
         if as_json {

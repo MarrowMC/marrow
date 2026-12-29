@@ -3376,6 +3376,7 @@ priv fn test_stage_mod_dirs(target_dir: str) -> Vec<str> needs { std.sys.Fs } {
 }
 
 priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
+    let want_json: bool = has_flag(args, "--json") || test_extra_wants_json(args)
     let target: str = ""
     let sdk_arg: str = ""
     let db_arg: str = ""
@@ -3390,7 +3391,7 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             return 0u8
         } else if a == "--sdk" {
             if i + 1u64 >= args.len() {
-                err_line("error: --sdk requires a directory argument")
+                cli_err_out(want_json, "--sdk requires a directory argument")
                 return 2u8
             }
             i += 1u64
@@ -3399,39 +3400,39 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             sdk_arg = a[6u64..a.len()].clone()
         } else if a == "--db" {
             if i + 1u64 >= args.len() {
-                err_line("error: --db requires a directory argument")
+                cli_err_out(want_json, "--db requires a directory argument")
                 return 2u8
             }
             i += 1u64
             let v: str = args[i].clone()
             if v.len() == 0u64 || fuse_has_control_chars(v) {
-                err_line("error: --db received an invalid path")
+                cli_err_out(want_json, "--db received an invalid path")
                 return 2u8
             }
             db_arg = move v
         } else if a.starts_with("--db=") {
             let v: str = a[5u64..a.len()].clone()
             if v.len() == 0u64 || fuse_has_control_chars(v) {
-                err_line("error: --db received an invalid path")
+                cli_err_out(want_json, "--db received an invalid path")
                 return 2u8
             }
             db_arg = move v
         } else if a == "--slot" {
             if i + 1u64 >= args.len() {
-                err_line("error: --slot requires a name argument")
+                cli_err_out(want_json, "--slot requires a name argument")
                 return 2u8
             }
             i += 1u64
             let v: str = args[i].clone()
             if v.len() == 0u64 || fuse_has_control_chars(v) {
-                err_line("error: --slot received an invalid name")
+                cli_err_out(want_json, "--slot received an invalid name")
                 return 2u8
             }
             slot_arg = move v
         } else if a.starts_with("--slot=") {
             let v: str = a[7u64..a.len()].clone()
             if v.len() == 0u64 || fuse_has_control_chars(v) {
-                err_line("error: --slot received an invalid name")
+                cli_err_out(want_json, "--slot received an invalid name")
                 return 2u8
             }
             slot_arg = move v
@@ -3452,7 +3453,7 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     match blood_store_validate_flags(db_arg, has_slot, clean_db) {
         .Ok { .. } => (),
         .Err { error } => {
-            err_line("error: ${error}")
+            cli_err_out(want_json, error)
             return 2u8
         },
     }
@@ -3476,7 +3477,7 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     match check_mod_dir_manifest_hooks(target_dir) {
         .Ok { .. } => (),
         .Err { error } => {
-            err_line("error: ${error}")
+            cli_err_out(want_json, error)
             return 1u8
         },
     }
@@ -3500,7 +3501,7 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         let sdk_root: str = match resolve_sdk_root(sdk_arg, target_dir) {
             .Ok { value } => move value,
             .Err { error } => {
-                err_line("error: ${error}")
+                cli_err_out(want_json, error)
                 return 1u8
             },
         }
@@ -3519,7 +3520,7 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     let lease: BloodStoreLease = match blood_store_acquire(store_req, abs_blood) {
         .Ok { value } => move value,
         .Err { error } => {
-            err_line("error: ${error}")
+            cli_err_out(want_json, error)
             return 1u8
         },
     }
@@ -3541,7 +3542,7 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             match blood_store_prepare_stage_dir(db_path) {
                 .Ok { value } => move value,
                 .Err { error } => {
-                    err_line("error: ${error}")
+                    cli_err_out(want_json, error)
                     return 1u8
                 },
             }
@@ -3554,7 +3555,7 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         let staged: StagedWorkspace = match stage_sdk_and_mods_workspace(stage_dir, sdk_root, test_stage_mod_dirs(target_dir)) {
             .Ok { value } => move value,
             .Err { error } => {
-                err_line("error: ${error}")
+                cli_err_out(want_json, error)
                 return 1u8
             },
         }
@@ -3570,7 +3571,7 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         run_cwd = resolve_abs_path(target)
         if in_sdk_ws && has_pkg {
             let .Some(ptxt) = fs_read_text(pjoin(target, "package.blood")) else {
-                err_line("error: cannot read ${pjoin(target, "package.blood")}")
+                cli_err_out(want_json, "cannot read ${pjoin(target, "package.blood")}")
                 return 1u8
             }
             let parsed: ParsedPkg = parse_package_blood(ptxt)
@@ -3640,11 +3641,11 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         test_emit_captured(res)
         if res.code == 0u8 {
             if blood_store_detect_workspace_mismatch(res.stderr) is .Some(msg) {
-                err_line("error: blood test refused: ${msg}")
+                cli_err_out(wants_json && res.stdout.len() == 0u64, "blood test refused: ${msg}")
                 return 1u8
             }
             if blood_store_detect_workspace_mismatch(res.stdout) is .Some(msg) {
-                err_line("error: blood test refused: ${msg}")
+                cli_err_out(wants_json && res.stdout.len() == 0u64, "blood test refused: ${msg}")
                 return 1u8
             }
         }
@@ -3655,11 +3656,11 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         test_emit_captured(res)
         if res.code == 0u8 {
             if blood_store_detect_workspace_mismatch(res.stderr) is .Some(msg) {
-                err_line("error: blood test refused: ${msg}")
+                cli_err_out(wants_json && res.stdout.len() == 0u64, "blood test refused: ${msg}")
                 return 1u8
             }
             if blood_store_detect_workspace_mismatch(res.stdout) is .Some(msg) {
-                err_line("error: blood test refused: ${msg}")
+                cli_err_out(wants_json && res.stdout.len() == 0u64, "blood test refused: ${msg}")
                 return 1u8
             }
         }

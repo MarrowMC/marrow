@@ -2625,10 +2625,11 @@ priv fn prop_print_usage() needs { std.sys.Stdio } {
 }
 
 priv fn cmd_prop(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Clock } {
+    let want_json: bool = has_flag(args, "--json")
     let opts: PropOptions = match parse_prop_args(args) {
         .Ok { value } => value,
         .Err { error } => {
-            err_line("error: ${error}")
+            cli_err_out(want_json, error)
             return 2u8
         },
     }
