@@ -299,6 +299,62 @@ public final class Mc264WorldItemTextTest {
                 "read-only heap buffer decodes via scratch");
         }
 
+        // #3023: repeated and interleaved UTF-8 labels at distinct offsets share String identity
+        // within a batch, preserve distinct colors/outlines, handle multilingual UTF-8, and do not
+        // leak across batches.
+        {
+            String longA = "AAAA000000X000000000000000000000BBBB000000000000000000000000CCCC";
+            String longB = "AAAA000000Y000000000000000000000BBBB000000000000000000000000CCCC";
+            String[] labels = { "READY", "READY", "caf\u00E9", "\u9244\u9271\u77F3", "READY", "caf\u00E9", "\uD83D\uDD25", longA, longB };
+            byte[][] enc = new byte[labels.length][];
+            int totalPool = 0;
+            for (int i = 0; i < labels.length; i++) {
+                enc[i] = labels[i].getBytes(StandardCharsets.UTF_8);
+                totalPool += enc[i].length;
+            }
+            for (boolean direct : new boolean[] { true, false }) {
+                int pktLen = 16 + labels.length * 64 + totalPool + labels.length * 4;
+                ByteBuffer pb = (direct ? ByteBuffer.allocateDirect(pktLen) : ByteBuffer.allocate(pktLen))
+                    .order(ByteOrder.LITTLE_ENDIAN);
+                pb.putInt(0, WorldRenderCodec.MRHI_RES_WORLD_TEXT);
+                pb.putInt(4, labels.length);
+                pb.putInt(8, totalPool);
+                pb.putInt(12, WorldRenderCodec.TEXT_HDR_FLAG_OUTLINES);
+                int pBase = 16 + labels.length * 64;
+                int oBase = pBase + totalPool;
+                int curOff = 0;
+                for (int i = 0; i < labels.length; i++) {
+                    int o = 16 + i * 64;
+                    pb.putDouble(o, i);
+                    pb.putFloat(o + 36, 1.0f);
+                    pb.putFloat(o + 40, 1.0f);
+                    pb.putInt(o + 44, (0x10 + i) << 24 | 0x00FF); // distinct RGB, alpha 0xFF
+                    pb.putInt(o + 52, curOff);
+                    pb.putShort(o + 56, (short) enc[i].length);
+                    pb.put(pBase + curOff, enc[i]);
+                    pb.putInt(oBase + i * 4, (0x20 + i) << 16 | 0x00FF);
+                    curOff += enc[i].length;
+                }
+                ArrayList<WorldText> rOut = new ArrayList<>();
+                check(WorldRenderCodec.decodeWorldTexts(pb, rOut) == labels.length, "dedup count direct=" + direct);
+                for (int i = 0; i < labels.length; i++) {
+                    check(labels[i].equals(rOut.get(i).text()), "dedup exact text " + i + " direct=" + direct);
+                    check(rOut.get(i).argb() == WorldRenderCodec.rgbaToArgb((0x10 + i) << 24 | 0x00FF),
+                        "dedup keeps distinct color " + i);
+                    check(rOut.get(i).outlineArgb() == WorldRenderCodec.rgbaToArgb((0x20 + i) << 16 | 0x00FF),
+                        "dedup keeps distinct outline " + i);
+                }
+                check(rOut.get(0).text() == rOut.get(1).text(), "consecutive duplicate shares String");
+                check(rOut.get(0).text() == rOut.get(4).text(), "interleaved duplicate shares String");
+                check(rOut.get(2).text() == rOut.get(5).text(), "interleaved UTF-8 duplicate shares String");
+
+                // Next batch does not retain previous batch's String instances.
+                ArrayList<WorldText> rOut2 = new ArrayList<>();
+                check(WorldRenderCodec.decodeWorldTexts(pb, rOut2) == labels.length, "second batch count");
+                check(rOut2.get(0).text() != rOut.get(0).text(), "cache cleared between batches");
+            }
+        }
+
         // UiEntity decode + cap of 16 via Mc264WorldItemText + RenderpearlWorldBridge sink.
         ByteBuffer eb = ByteBuffer.allocate(72).order(ByteOrder.LITTLE_ENDIAN);
         eb.putInt(0, WorldRenderCodec.MRHI_RES_UI_ENTITY);

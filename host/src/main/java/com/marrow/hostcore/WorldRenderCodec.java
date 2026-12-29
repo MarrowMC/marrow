@@ -3,6 +3,7 @@ package com.marrow.hostcore;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -102,9 +103,147 @@ public final class WorldRenderCodec {
             | TEXT_FLAG_SEE_THROUGH | TEXT_FLAG_BILLBOARD | TEXT_FLAG_VCENTER
             | TEXT_FLAG_AUTO_LIGHT | TEXT_FLAG_MIN_LIGHT;
 
-    /** Bounded per-thread scratch slice for decoding UTF-8 labels from non-array-backed buffers. */
-    private static final ThreadLocal<byte[]> TEXT_SCRATCH =
-        ThreadLocal.withInitial(() -> new byte[MAX_WORLD_TEXT_LEN]);
+    /**
+     * Bounded per-thread scratch and per-batch UTF-8 slice cache for {@link #decodeWorldTexts}.
+     * {@link #reset()} clears every {@link String} reference at the end of each batch so no decoded
+     * label or packet data is retained across frames.
+     */
+    private static final class TextDecodeScratch {
+        private static final int CACHE_SIZE = 64;
+        private static final int CACHE_MASK = CACHE_SIZE - 1;
+
+        byte[] cur = new byte[MAX_WORLD_TEXT_LEN];
+        byte[] last = new byte[MAX_WORLD_TEXT_LEN];
+        int lastOff = -1;
+        int lastLen = -1;
+        String lastStr;
+
+        final int[] offs = new int[CACHE_SIZE];
+        final int[] lens = new int[CACHE_SIZE];
+        final int[] hashes = new int[CACHE_SIZE];
+        final String[] strs = new String[CACHE_SIZE];
+        final int[] touched = new int[CACHE_SIZE];
+        int touchedCount;
+
+        String decode(
+            ByteBuffer bb, int poolBase, byte[] heapArr, int heapPoolBase,
+            int textOff, int textLen, boolean dedup
+        ) {
+            if (!dedup) {
+                if (heapArr != null) {
+                    return new String(heapArr, heapPoolBase + textOff, textLen, StandardCharsets.UTF_8);
+                }
+                bb.get(poolBase + textOff, cur, 0, textLen);
+                return new String(cur, 0, textLen, StandardCharsets.UTF_8);
+            }
+            if (lastStr != null && textOff == lastOff && textLen == lastLen) {
+                return lastStr;
+            }
+            byte[] srcBytes;
+            int srcOff;
+            if (heapArr != null) {
+                srcBytes = heapArr;
+                srcOff = heapPoolBase + textOff;
+                if (lastStr != null && textLen == lastLen
+                    && Arrays.equals(
+                        heapArr, srcOff, srcOff + textLen,
+                        heapArr, heapPoolBase + lastOff, heapPoolBase + lastOff + textLen)) {
+                    return lastStr;
+                }
+            } else {
+                bb.get(poolBase + textOff, cur, 0, textLen);
+                srcBytes = cur;
+                srcOff = 0;
+                if (lastStr != null && textLen == lastLen
+                    && Arrays.equals(cur, 0, textLen, last, 0, textLen)) {
+                    return lastStr;
+                }
+            }
+            int h = hashSlice(srcBytes, srcOff, textLen);
+            int slot = h & CACHE_MASK;
+            String cached = strs[slot];
+            if (cached != null && lens[slot] == textLen && hashes[slot] == h
+                && (offs[slot] == textOff
+                    || sliceEquals(bb, poolBase + offs[slot], heapArr, heapPoolBase + offs[slot],
+                        srcBytes, srcOff, textLen))) {
+                rememberLast(cached, textOff, textLen, heapArr == null);
+                return cached;
+            }
+            String s = new String(srcBytes, srcOff, textLen, StandardCharsets.UTF_8);
+            if (cached == null) {
+                touched[touchedCount++] = slot;
+            }
+            offs[slot] = textOff;
+            lens[slot] = textLen;
+            hashes[slot] = h;
+            strs[slot] = s;
+            rememberLast(s, textOff, textLen, heapArr == null);
+            return s;
+        }
+
+        private void rememberLast(String s, int textOff, int textLen, boolean swapScratch) {
+            lastStr = s;
+            lastOff = textOff;
+            lastLen = textLen;
+            if (swapScratch) {
+                byte[] tmp = last;
+                last = cur;
+                cur = tmp;
+            }
+        }
+
+        void reset() {
+            lastStr = null;
+            lastOff = -1;
+            lastLen = -1;
+            for (int i = 0; i < touchedCount; i++) {
+                strs[touched[i]] = null;
+            }
+            touchedCount = 0;
+        }
+
+        private static int hashSlice(byte[] b, int off, int len) {
+            int h = 0x811C9DC5;
+            if (len <= 16) {
+                for (int i = 0; i < len; i++) {
+                    h = (h ^ (b[off + i] & 0xFF)) * 0x01000193;
+                }
+            } else {
+                // O(1) fingerprint for bucket selection; sliceEquals always verifies all bytes.
+                int head = (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8)
+                    | ((b[off + 2] & 0xFF) << 16) | ((b[off + 3] & 0xFF) << 24);
+                int m = off + (len >>> 1) - 2;
+                int mid = (b[m] & 0xFF) | ((b[m + 1] & 0xFF) << 8)
+                    | ((b[m + 2] & 0xFF) << 16) | ((b[m + 3] & 0xFF) << 24);
+                int t = off + len - 4;
+                int tail = (b[t] & 0xFF) | ((b[t + 1] & 0xFF) << 8)
+                    | ((b[t + 2] & 0xFF) << 16) | ((b[t + 3] & 0xFF) << 24);
+                h = (h ^ len) * 0x01000193;
+                h = (h ^ head) * 0x01000193;
+                h = (h ^ mid) * 0x01000193;
+                h = (h ^ tail) * 0x01000193;
+            }
+            return h ^ (h >>> 16);
+        }
+
+        private static boolean sliceEquals(
+            ByteBuffer bb, int bbOff, byte[] heapArr, int heapOff,
+            byte[] srcBytes, int srcOff, int len
+        ) {
+            if (heapArr != null) {
+                return Arrays.equals(heapArr, heapOff, heapOff + len, srcBytes, srcOff, srcOff + len);
+            }
+            for (int i = 0; i < len; i++) {
+                if (bb.get(bbOff + i) != srcBytes[srcOff + i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    private static final ThreadLocal<TextDecodeScratch> TEXT_SCRATCH =
+        ThreadLocal.withInitial(TextDecodeScratch::new);
 
     private WorldRenderCodec() {}
 
@@ -285,52 +424,58 @@ public final class WorldRenderCodec {
         int outlinesBase = poolBase + poolLen;
         byte[] heapArr = bb.hasArray() ? bb.array() : null;
         int heapPoolBase = heapArr != null ? bb.arrayOffset() + poolBase : 0;
-        byte[] scratch = null;
+        boolean dedup = count > 1;
+        TextDecodeScratch scratch = null;
 
         int added = 0;
-        for (int i = 0; i < count && out.size() < MAX_WORLD_TEXTS_PER_FRAME; i++) {
-            int o = base + HEADER_BYTES + i * WORLD_TEXT_BYTES;
-            double x = bb.getDouble(o);
-            double y = bb.getDouble(o + 8);
-            double z = bb.getDouble(o + 16);
-            float qx = bb.getFloat(o + 24);
-            float qy = bb.getFloat(o + 28);
-            float qz = bb.getFloat(o + 32);
-            float qw = bb.getFloat(o + 36);
-            float scale = bb.getFloat(o + 40);
-            int rgba = bb.getInt(o + 44);
-            int bgRgba = bb.getInt(o + 48);
-            int textOff = bb.getInt(o + 52);
-            int textLen = bb.getShort(o + 56) & 0xFFFF;
-            int bl = Math.min(15, bb.get(o + 58) & 0xFF);
-            int sl = Math.min(15, bb.get(o + 59) & 0xFF);
-            int flags = bb.getShort(o + 60) & 0xFFFF;
-            if ((flags & ~TEXT_FLAG_VALID_MASK) != 0 || (flags & TEXT_ALIGN_MASK) > TEXT_ALIGN_RIGHT) continue;
-            if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) continue;
-            if ((flags & TEXT_FLAG_BILLBOARD) == 0 && !quatValid(qx, qy, qz, qw)) continue;
-            if (!Float.isFinite(scale) || scale <= 0.0f || scale > MAX_SCALE) continue;
-            if (textLen <= 0 || textLen > MAX_WORLD_TEXT_LEN || textOff < 0 || textOff > poolLen - textLen) continue;
-            int argb = rgbaToArgb(rgba);
-            if ((argb >>> 24) == 0) continue;
-            int outlineArgb = 0;
-            if (hasOutlines) {
-                int rawOutlineArgb = rgbaToArgb(bb.getInt(outlinesBase + i * WORLD_TEXT_OUTLINE_BYTES));
-                if ((rawOutlineArgb >>> 24) != 0) {
-                    outlineArgb = rawOutlineArgb;
+        try {
+            for (int i = 0; i < count && out.size() < MAX_WORLD_TEXTS_PER_FRAME; i++) {
+                int o = base + HEADER_BYTES + i * WORLD_TEXT_BYTES;
+                double x = bb.getDouble(o);
+                double y = bb.getDouble(o + 8);
+                double z = bb.getDouble(o + 16);
+                float qx = bb.getFloat(o + 24);
+                float qy = bb.getFloat(o + 28);
+                float qz = bb.getFloat(o + 32);
+                float qw = bb.getFloat(o + 36);
+                float scale = bb.getFloat(o + 40);
+                int rgba = bb.getInt(o + 44);
+                int bgRgba = bb.getInt(o + 48);
+                int textOff = bb.getInt(o + 52);
+                int textLen = bb.getShort(o + 56) & 0xFFFF;
+                int bl = Math.min(15, bb.get(o + 58) & 0xFF);
+                int sl = Math.min(15, bb.get(o + 59) & 0xFF);
+                int flags = bb.getShort(o + 60) & 0xFFFF;
+                if ((flags & ~TEXT_FLAG_VALID_MASK) != 0 || (flags & TEXT_ALIGN_MASK) > TEXT_ALIGN_RIGHT) continue;
+                if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) continue;
+                if ((flags & TEXT_FLAG_BILLBOARD) == 0 && !quatValid(qx, qy, qz, qw)) continue;
+                if (!Float.isFinite(scale) || scale <= 0.0f || scale > MAX_SCALE) continue;
+                if (textLen <= 0 || textLen > MAX_WORLD_TEXT_LEN || textOff < 0 || textOff > poolLen - textLen) continue;
+                int argb = rgbaToArgb(rgba);
+                if ((argb >>> 24) == 0) continue;
+                int outlineArgb = 0;
+                if (hasOutlines) {
+                    int rawOutlineArgb = rgbaToArgb(bb.getInt(outlinesBase + i * WORLD_TEXT_OUTLINE_BYTES));
+                    if ((rawOutlineArgb >>> 24) != 0) {
+                        outlineArgb = rawOutlineArgb;
+                    }
                 }
-            }
-            String text;
-            if (heapArr != null) {
-                text = new String(heapArr, heapPoolBase + textOff, textLen, StandardCharsets.UTF_8);
-            } else {
-                if (scratch == null) {
-                    scratch = TEXT_SCRATCH.get();
+                String text;
+                if (!dedup && heapArr != null) {
+                    text = new String(heapArr, heapPoolBase + textOff, textLen, StandardCharsets.UTF_8);
+                } else {
+                    if (scratch == null) {
+                        scratch = TEXT_SCRATCH.get();
+                    }
+                    text = scratch.decode(bb, poolBase, heapArr, heapPoolBase, textOff, textLen, dedup);
                 }
-                bb.get(poolBase + textOff, scratch, 0, textLen);
-                text = new String(scratch, 0, textLen, StandardCharsets.UTF_8);
+                out.add(new WorldText(x, y, z, qx, qy, qz, qw, scale, argb, rgbaToArgb(bgRgba), outlineArgb, bl, sl, flags, text));
+                added++;
             }
-            out.add(new WorldText(x, y, z, qx, qy, qz, qw, scale, argb, rgbaToArgb(bgRgba), outlineArgb, bl, sl, flags, text));
-            added++;
+        } finally {
+            if (scratch != null && dedup) {
+                scratch.reset();
+            }
         }
         return added;
     }
