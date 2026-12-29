@@ -456,3 +456,42 @@ test "set_tab_ping_text_validates_bounds_slots_and_clears" {
         assert !Ui.set_tab_ping_text(1u64, 2u64, "42ms", 0xFFFF_FFFFu32, 0u32)
     }
 }
+
+test "issue_2656_sim_tab_ping_and_sidebar_chars_scoped_per_mod_slot" {
+    let s = sim_new()
+    defer sim_close(move s)
+    assert sim_set_player_tab_entry(s, 0u32, "Scout", 28i32, 1u64, 7u64)
+    provide { SimHost(s) } {
+        // Higher slot 5 wins over lower slot 2; slot 2 clearing does not erase slot 5.
+        sim_set_active_mod_slot(s, 5u16)
+        assert Ui.set_tab_ping_text(1u64, 7u64, "28 ms", 0xFFFF_FFFFu32, 0u32)
+        sim_set_active_mod_slot(s, 2u16)
+        assert Ui.set_tab_ping_text(1u64, 7u64, "Rank", 0xFFA0_00FFu32, TAB_PING_FLAG_KEEP_BARS)
+        let .Some(w1) = sim_tab_ping_text(s, 1u64, 7u64) else { assert false; return }
+        assert w1.owner_slot == 5u32 && w1.text == "28 ms"
+        assert Ui.set_tab_ping_text(1u64, 7u64, "", 0u32, 0u32)
+        let .Some(w2) = sim_tab_ping_text(s, 1u64, 7u64) else { assert false; return }
+        assert w2.owner_slot == 5u32 && w2.text == "28 ms"
+        sim_set_active_mod_slot(s, 5u16)
+        assert Ui.set_tab_ping_text(1u64, 7u64, "", 0u32, 0u32)
+        assert sim_tab_ping_text(s, 1u64, 7u64) is .None
+
+        // Sidebar char ranges deduplicate by (owner_slot, first, last).
+        let i: u32 = 0u32
+        while i < SIDEBAR_HIDDEN_RANGES_MAX.to_u32() {
+            assert Ui.hide_sidebar_chars(0xE000u32 + i, 0xE000u32 + i)
+            i += 1u32
+        }
+        assert Ui.hide_sidebar_chars(0xE000u32, 0xE000u32)
+        assert !Ui.hide_sidebar_chars(0xE040u32, 0xE040u32)
+        sim_set_active_mod_slot(s, 2u16)
+        assert !Ui.hide_sidebar_chars(0xE000u32, 0xE000u32)
+        sim_advance_frame(s)
+        assert Ui.hide_sidebar_chars(0xE000u32, 0xE000u32)
+        sim_set_active_mod_slot(s, 5u16)
+        assert Ui.hide_sidebar_chars(0xE000u32, 0xE000u32)
+    }
+    assert std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.hidden_sidebar_chars.len()
+    }) == 2u64
+}

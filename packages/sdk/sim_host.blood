@@ -2293,6 +2293,8 @@ pub struct SimState {
     pub hidden_messages: Vec<u64>
     /// `Ui.hide_sidebar_chars` ranges queued since the last `sim_advance_frame`, in call order.
     pub hidden_sidebar_chars: Vec<(u32, u32)>
+    /// Owning mod slot aligned with `hidden_sidebar_chars` for per-slot deduplication.
+    priv hidden_sidebar_char_owners: Vec<u32>
     /// Active `Ui.set_tab_ping_text` overrides across mod slots (capped at `TAB_PING_TEXT_MAX_ENTRIES`).
     pub tab_ping_texts: Vec<SimTabPingText>
     /// Simulated `Ui.client_text` and `Ui.scoreboard` entries.
@@ -3191,6 +3193,7 @@ pub fn SimState.new() -> SimState {
         hud_suppress_mask: 0u32
         hidden_messages: Vec.new<u64>()
         hidden_sidebar_chars: Vec.new<(u32, u32)>()
+        hidden_sidebar_char_owners: Vec.new<u32>()
         tab_ping_texts: Vec.new<SimTabPingText>()
         client_texts: Vec.new<SimClientText>()
         client_options: Vec.new<SimClientOption>()
@@ -3980,19 +3983,37 @@ pub fn sim_hide_client_message_locked(mut st: SimState, seq: u64) -> bool {
     true
 }
 
-/// Records one `Ui.hide_sidebar_chars` range on a locked `SimState`, deduplicating exact matches.
-pub fn sim_hide_sidebar_chars_locked(mut st: SimState, first: u32, last: u32) -> bool {
+/// Records one per-slot `Ui.hide_sidebar_chars` range on a locked `SimState`, deduplicating
+/// exact `(owner_slot, first, last)` matches (matching `Mc264ClientText.hideSidebarChars`).
+pub fn sim_hide_sidebar_chars_slot_locked(mut st: SimState, owner_slot: u32, first: u32, last: u32) -> bool {
     if !sidebar_char_range_valid(first, last) {
         return false
     }
-    if st.hidden_sidebar_chars.contains((first, last)) {
-        return true
+    if st.hidden_sidebar_chars.is_empty() && !st.hidden_sidebar_char_owners.is_empty() {
+        st.hidden_sidebar_char_owners.clear()
+    }
+    let i: u64 = 0u64
+    while i < st.hidden_sidebar_chars.len() {
+        let ow: u32 = if i < st.hidden_sidebar_char_owners.len() { st.hidden_sidebar_char_owners[i] } else { 0u32 }
+        if ow == owner_slot && st.hidden_sidebar_chars[i] == (first, last) {
+            return true
+        }
+        i += 1u64
     }
     if st.hidden_sidebar_chars.len() >= SIDEBAR_HIDDEN_RANGES_MAX {
         return false
     }
+    while st.hidden_sidebar_char_owners.len() < st.hidden_sidebar_chars.len() {
+        st.hidden_sidebar_char_owners.push(0u32)
+    }
     st.hidden_sidebar_chars.push((first, last))
+    st.hidden_sidebar_char_owners.push(owner_slot)
     true
+}
+
+/// Records one `Ui.hide_sidebar_chars` range for slot `0` on a locked `SimState`, deduplicating exact matches.
+pub fn sim_hide_sidebar_chars_locked(mut st: SimState, first: u32, last: u32) -> bool {
+    sim_hide_sidebar_chars_slot_locked(mut st, 0u32, first, last)
 }
 
 /// Sets or removes one per-slot `Ui.set_tab_ping_text` override on a locked `SimState`.
@@ -7483,6 +7504,7 @@ pub fn sim_advance_frame(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.double_clicks = Set.new<str>()
         st.hovered_ingredient = .None
         st.hidden_sidebar_chars.clear()
+        st.hidden_sidebar_char_owners.clear()
         st.hud.tooltip_lines.clear()
         st.hud.tooltip_line_bytes = 0u64
         st.current_layer = UiLayer.Base

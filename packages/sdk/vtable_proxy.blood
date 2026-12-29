@@ -10701,7 +10701,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return false
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            (st.host_caps_mask & abi_vtable.SVC_BIT_UI) != 0u64 && sim_hide_sidebar_chars_locked(mut st, first, last)
+            let slot: u32 = st.active_mod_slot.to_u32()
+            (st.host_caps_mask & abi_vtable.SVC_BIT_UI) != 0u64
+                && sim_hide_sidebar_chars_slot_locked(mut st, slot, first, last)
         })
     }
     fn set_tab_ping_text(uuid_hi: u64, uuid_lo: u64, text: str, rgba: u32, flags: u32) -> bool {
@@ -10709,8 +10711,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return false
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            let slot: u32 = st.active_mod_slot.to_u32()
             (st.host_caps_mask & abi_vtable.SVC_BIT_UI) != 0u64
-                && sim_set_tab_ping_text_locked(mut st, uuid_hi, uuid_lo, text, rgba, flags)
+                && sim_set_tab_ping_text_slot_locked(mut st, slot, uuid_hi, uuid_lo, text, rgba, flags)
         })
     }
     fn player_skin(uuid_hi: u64, uuid_lo: u64, mut rgba: [u8]) -> u8 {
@@ -16433,6 +16436,7 @@ pub fn sim_clear_client_hud(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.hud.msg_len = 0u64
         st.hidden_messages.clear()
         st.hidden_sidebar_chars.clear()
+        st.hidden_sidebar_char_owners.clear()
         st.tab_ping_texts.clear()
         st.tab_hearts_ctx = .None
         st.delta_tracker = .None
