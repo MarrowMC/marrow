@@ -69,7 +69,54 @@ public final class BloodstreamMaterialAtlas implements AutoCloseable {
     private static final int MAX_LUT_DIM = 1024;
     private static final int DEFAULT_PACKED = pack(MAT_DEFAULT, 0.82f, 0.0f, 0.0f);
 
-    private record PendingLut(int atlasW, int atlasH, int lutW, int lutH, byte[] rgba, long seq) {}
+    /**
+     * Compact immutable snapshot of block-atlas sprite rectangles and packed RGBA8 material colors
+     * in exact {@code prep.regions()} iteration order. Each {@code packedRects[i]} packs
+     * {@code (x0, y0, x1, y1)} as four unsigned 16-bit ints ({@code 0..MAX_LUT_DIM}). The full
+     * {@code lutW * lutH * 4} RGBA buffer is rasterized lazily inside {@link #ensureUploaded} and
+     * is not retained on the heap after upload.
+     */
+    private record PendingLut(
+        int atlasW, int atlasH, int lutW, int lutH,
+        int spriteCount, long[] packedRects, int[] packedColors, long seq
+    ) {
+        byte[] rasterize() {
+            byte[] rgba = new byte[lutW * lutH * 4];
+            byte defR = (byte) (DEFAULT_PACKED & 0xFF);
+            byte defG = (byte) ((DEFAULT_PACKED >>> 8) & 0xFF);
+            byte defB = (byte) ((DEFAULT_PACKED >>> 16) & 0xFF);
+            byte defA = (byte) ((DEFAULT_PACKED >>> 24) & 0xFF);
+            for (int i = 0; i < rgba.length; i += 4) {
+                rgba[i] = defR;
+                rgba[i + 1] = defG;
+                rgba[i + 2] = defB;
+                rgba[i + 3] = defA;
+            }
+            for (int i = 0; i < spriteCount; i++) {
+                long rect = packedRects[i];
+                int x0 = (int) (rect & 0xFFFFL);
+                int y0 = (int) ((rect >>> 16) & 0xFFFFL);
+                int x1 = (int) ((rect >>> 32) & 0xFFFFL);
+                int y1 = (int) ((rect >>> 48) & 0xFFFFL);
+                int packed = packedColors[i];
+                byte r = (byte) (packed & 0xFF);
+                byte g = (byte) ((packed >>> 8) & 0xFF);
+                byte b = (byte) ((packed >>> 16) & 0xFF);
+                byte a = (byte) ((packed >>> 24) & 0xFF);
+                for (int y = y0; y < y1; y++) {
+                    int row = y * lutW;
+                    for (int x = x0; x < x1; x++) {
+                        int p = (row + x) << 2;
+                        rgba[p] = r;
+                        rgba[p + 1] = g;
+                        rgba[p + 2] = b;
+                        rgba[p + 3] = a;
+                    }
+                }
+            }
+            return rgba;
+        }
+    }
 
     private volatile PendingLut pending;
     private long nextSeq;
@@ -94,21 +141,14 @@ public final class BloodstreamMaterialAtlas implements AutoCloseable {
         int ah = Math.max(1, prep.height());
         int lw = Math.min(MAX_LUT_DIM, Math.max(1, aw / 4));
         int lh = Math.min(MAX_LUT_DIM, Math.max(1, ah / 4));
-        byte[] rgba = new byte[lw * lh * 4];
-
-        byte defR = (byte) (DEFAULT_PACKED & 0xFF);
-        byte defG = (byte) ((DEFAULT_PACKED >>> 8) & 0xFF);
-        byte defB = (byte) ((DEFAULT_PACKED >>> 16) & 0xFF);
-        byte defA = (byte) ((DEFAULT_PACKED >>> 24) & 0xFF);
-        for (int i = 0; i < rgba.length; i += 4) {
-            rgba[i] = defR;
-            rgba[i + 1] = defG;
-            rgba[i + 2] = defB;
-            rgba[i + 3] = defA;
-        }
-
         Map<Identifier, TextureAtlasSprite> regions = prep.regions();
-        if (regions != null) {
+        long[] rects = null;
+        int[] colors = null;
+        int count = 0;
+        if (regions != null && !regions.isEmpty()) {
+            int cap = regions.size();
+            rects = new long[cap];
+            colors = new int[cap];
             for (Map.Entry<Identifier, TextureAtlasSprite> entry : regions.entrySet()) {
                 TextureAtlasSprite sprite = entry.getValue();
                 if (sprite == null) {
@@ -121,31 +161,25 @@ public final class BloodstreamMaterialAtlas implements AutoCloseable {
                 if (id == null) {
                     continue;
                 }
-                int packed = classifySprite(id.getPath());
-                byte r = (byte) (packed & 0xFF);
-                byte g = (byte) ((packed >>> 8) & 0xFF);
-                byte b = (byte) ((packed >>> 16) & 0xFF);
-                byte a = (byte) ((packed >>> 24) & 0xFF);
-
                 int x0 = clamp((int) Math.floor(sprite.getU0() * lw), 0, lw - 1);
                 int y0 = clamp((int) Math.floor(sprite.getV0() * lh), 0, lh - 1);
                 int x1 = clamp((int) Math.ceil(sprite.getU1() * lw), x0 + 1, lw);
                 int y1 = clamp((int) Math.ceil(sprite.getV1() * lh), y0 + 1, lh);
-                for (int y = y0; y < y1; y++) {
-                    int row = y * lw;
-                    for (int x = x0; x < x1; x++) {
-                        int p = (row + x) << 2;
-                        rgba[p] = r;
-                        rgba[p + 1] = g;
-                        rgba[p + 2] = b;
-                        rgba[p + 3] = a;
-                    }
-                }
+                rects[count] = (x0 & 0xFFFFL)
+                    | ((y0 & 0xFFFFL) << 16)
+                    | ((x1 & 0xFFFFL) << 32)
+                    | ((y1 & 0xFFFFL) << 48);
+                colors[count] = classifySprite(id.getPath());
+                count++;
+            }
+            if (count == 0) {
+                rects = null;
+                colors = null;
             }
         }
 
         long seq = ++nextSeq;
-        this.pending = new PendingLut(aw, ah, lw, lh, rgba, seq);
+        this.pending = new PendingLut(aw, ah, lw, lh, count, rects, colors, seq);
     }
 
     /** Ensures {@code matLut} is uploaded to the GPU and returns its {@link GpuTextureView}. */
@@ -162,8 +196,9 @@ public final class BloodstreamMaterialAtlas implements AutoCloseable {
                 gpuLutW = p.lutW;
                 gpuLutH = p.lutH;
             }
-            ByteBuffer direct = ByteBuffer.allocateDirect(p.rgba.length).order(ByteOrder.LITTLE_ENDIAN);
-            direct.put(p.rgba).flip();
+            byte[] rgba = p.rasterize();
+            ByteBuffer direct = ByteBuffer.allocateDirect(rgba.length).order(ByteOrder.LITTLE_ENDIAN);
+            direct.put(rgba).flip();
             encoder.writeToTexture(lutTex, direct, 0, 0, 0, 0, p.lutW, p.lutH);
             this.atlasW = p.atlasW;
             this.atlasH = p.atlasH;
