@@ -1881,7 +1881,7 @@ priv const E2E_ACT_MAX_TEXT_BYTES: u64 = 4096u64
 priv const E2E_ACT_MAX_PATH_BYTES: u64 = 4096u64
 priv const E2E_ACT_MAX_SLOT_STR_BYTES: u64 = 255u64
 priv const E2E_ACT_MAX_MOUSE_COORD: f64 = 16384.0f64
-priv const E2E_ACT_MAX_MOUSE_BUTTON: u64 = 7u64
+priv const E2E_ACT_MAX_MOUSE_BUTTON: u64 = 31u64
 priv const E2E_ACT_MAX_HOLD_TICKS: u64 = 1000000u64
 priv const E2E_ACT_MAX_CLOCK_STEPS: u64 = 1000000u64
 priv const E2E_ACT_MAX_DRAG_STEP_TICKS: u64 = 1000u64
@@ -16580,7 +16580,7 @@ test "cli_issue_2667_e2e_validate_act_and_wait_bodies" {
         ("{\"type\":\"click\",\"x\":16385,\"y\":10}", "x"),
         ("{\"type\":\"click\",\"id\":\"\"}", "id"),
         ("{\"type\":\"click\",\"x\":10,\"y\":10,\"button\":\"side\"}", "button"),
-        ("{\"type\":\"click\",\"x\":10,\"y\":10,\"button\":8}", "button"),
+        ("{\"type\":\"click\",\"x\":10,\"y\":10,\"button\":32}", "button"),
         ("{\"type\":\"click\",\"x\":10,\"y\":10,\"action\":\"press\"}", "action"),
         ("{\"type\":\"click\",\"x\":10,\"y\":10,\"space\":\"screen\"}", "space"),
         ("{\"type\":\"click\",\"x\":10,\"y\":10,\"mods\":[\"meta\"]}", "mods"),

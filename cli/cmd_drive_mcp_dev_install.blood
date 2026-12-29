@@ -6271,7 +6271,7 @@ priv fn mcp_push_act_tool_json(mut b: std.bytes.Bytes, with_out: bool) {
     b.push_str("\"hit_uv\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":2,\"maxItems\":2,\"description\":\"Optional [u,v] face hit coordinates for place and interact.\"},")
     b.push_str("\"u\":{\"type\":\"number\",\"description\":\"Optional face hit U coordinate (place, interact; default 0.5).\"},")
     b.push_str("\"v\":{\"type\":\"number\",\"description\":\"Optional face hit V coordinate (place, interact; default 0.5).\"},")
-    b.push_str("\"button\":{\"type\":[\"integer\",\"string\"],\"description\":\"Mouse button: 0..7 or left|right|middle for click and drag (default 0); 0..255 integer for click_slot.\"},")
+    b.push_str("\"button\":{\"type\":[\"integer\",\"string\"],\"description\":\"Mouse button: 0..31 or left|right|middle for click and drag (default 0); 0..255 integer for click_slot.\"},")
     b.push_str("\"action\":{\"type\":\"string\",\"description\":\"Press or slot action (key: tap|press|down|up|repeat; click: tap|down|up; click_slot: pickup_all, ...)\"},")
     b.push_str("\"target\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":3,\"maxItems\":3,\"description\":\"Target [x,y,z] coordinates\"},")
     b.push_str("\"pos\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":3,\"maxItems\":3,\"description\":\"Position [x,y,z] alternative to x,y,z (teleport, spawn_entity, dig, place, interact, attack, load_schematic).\"},")

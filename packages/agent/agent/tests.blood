@@ -2256,7 +2256,7 @@ test "W7-LIVE-PROOF: POST /act accepts coordinate click and mouse_move and rejec
         "{\"type\":\"click\",\"x\":\"120\",\"y\":80}",
         "{\"type\":\"click\",\"id\":\"\",\"x\":120,\"y\":80}",
         "{\"type\":\"click\",\"id\":123,\"x\":120,\"y\":80}",
-        "{\"type\":\"click\",\"x\":120,\"y\":80,\"button\":8}",
+        "{\"type\":\"click\",\"x\":120,\"y\":80,\"button\":32}",
         "{\"type\":\"click\",\"x\":120,\"y\":80,\"button\":-1}",
         "{\"type\":\"click\",\"x\":120,\"y\":80,\"action\":\"hold\"}",
         "{\"type\":\"mouse_move\",\"x\":10}",
@@ -5050,4 +5050,55 @@ test "issue_3390_reject_unmapped_numeric_glfw_key_codes" {
     let seq_bad: str = "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"code\":512,\"action\":\"down\"}]}"
     assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, seq_bad).0 == 400u16
     assert !has_active_input_sequence(srv)
+}
+
+test "issue_3415_mouse_buttons_8_through_31_click_drag_and_sequence" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 41241u32)
+    srv.ready = true
+    srv.host_synth_input = true
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    for b in [0u8, 7u8, 8u8, 31u8] {
+        let cb: str = "{\"type\":\"click\",\"x\":10,\"y\":20,\"button\":${b},\"action\":\"up\"}"
+        assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, cb).0 == 200u16
+        let ev: Vec<PendingInput> = take_pending_input(mut srv)
+        assert ev.len() == 1u64
+        match ev[0u64] {
+            .Mouse { button, action, .. } => assert button == b && action == MOUSE_ACTION_UP,
+            _ => assert false,
+        }
+
+        let db: str = "{\"type\":\"drag\",\"button\":${b},\"points\":[[10,20],[30,40]]}"
+        assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, db).0 == 200u16
+        let dev: Vec<PendingInput> = take_pending_input(mut srv)
+        assert dev.len() >= 2u64
+        match dev[0u64] {
+            .Mouse { button, action, .. } => assert button == b && action == MOUSE_ACTION_DOWN,
+            _ => assert false,
+        }
+        match dev[dev.len() - 1u64] {
+            .Mouse { button, action, .. } => assert button == b && action == MOUSE_ACTION_UP,
+            _ => assert false,
+        }
+    }
+
+    for alias in ["left", "right", "middle"] {
+        assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"click\",\"x\":1,\"y\":2,\"button\":\"${alias}\",\"action\":\"up\"}").0 == 200u16
+        assert take_pending_input(mut srv).len() == 1u64
+    }
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"click\",\"x\":10,\"y\":20,\"button\":32,\"action\":\"up\"}").0 == 400u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"drag\",\"button\":32,\"points\":[[1,2],[3,4]]}").0 == 400u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"click\",\"x\":1,\"y\":2,\"button\":32,\"action\":\"down\"}]}").0 == 400u16
+    assert take_pending_input(mut srv).is_empty()
+
+    let sb: str = "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"click\",\"x\":5,\"y\":6,\"button\":31,\"action\":\"down\"},{\"tick\":5,\"type\":\"click\",\"x\":5,\"y\":6,\"button\":31,\"action\":\"up\"}]}"
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, sb).0 == 200u16
+    step_input_sequence(mut srv, frame)
+    let sev: Vec<PendingInput> = take_pending_input(mut srv)
+    assert sev.len() == 1u64 && sev[0u64] is .Mouse { button: 31u8, action: MOUSE_ACTION_DOWN, .. }
+    assert cancel_input_sequence(mut srv, "stop", true)
+    let srel: Vec<PendingInput> = take_pending_input(mut srv)
+    assert srel.len() == 1u64 && srel[0u64] is .Mouse { button: 31u8, action: MOUSE_ACTION_UP, .. }
 }
