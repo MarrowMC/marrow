@@ -398,14 +398,13 @@ priv fn tf_entry_push_history(mut entry: TextFieldEntry, value: str) {
         return
     }
     if n >= MAX_TEXT_FIELD_HISTORY {
-        let next: Vec<str> = Vec.with_capacity<str>(MAX_TEXT_FIELD_HISTORY)
         let i: u64 = 1u64
         while i < n {
-            next.push(entry.history[i].clone())
+            let kept: str = std.mem.replace<str>(mut entry.history[i], "")
+            entry.history[i - 1u64] = move kept
             i += 1u64
         }
-        next.push(value.clone())
-        entry.history = move next
+        entry.history[n - 1u64] = value.clone()
     } else {
         entry.history.push(value.clone())
     }

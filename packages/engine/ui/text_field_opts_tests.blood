@@ -1050,3 +1050,30 @@ test "issue_3271_text_field_span_boundary_reuse_matches_per_glyph" {
         bi += 1u64
     }
 }
+
+test "issue_3292_text_field_history_rollover_moves_without_cloning" {
+    let ctx: UiContext = UiContext.new()
+    // Empty values are ignored.
+    text_field_push_history(mut ctx, "cmd", "")
+    assert ctx.text_fields.entries[0u64].history.len() == 0u64
+
+    // Push 96 distinct entries (3x MAX_TEXT_FIELD_HISTORY) and verify oldest-first order.
+    for i in 0u64..96u64 {
+        text_field_push_history(mut ctx, "cmd", "item_${i}")
+    }
+    assert ctx.text_fields.entries[0u64].history.len() == MAX_TEXT_FIELD_HISTORY
+    for i in 0u64..MAX_TEXT_FIELD_HISTORY {
+        assert ctx.text_fields.entries[0u64].history[i] == "item_${i + 64u64}"
+    }
+    // Consecutive duplicate is suppressed; non-consecutive duplicate rolls over and resets cursor/draft.
+    ctx.text_fields.entries[0u64].history_index = 5i64
+    ctx.text_fields.entries[0u64].history_draft = "draft"
+    text_field_push_history(mut ctx, "cmd", "item_95")
+    assert ctx.text_fields.entries[0u64].history[0u64] == "item_64"
+    assert ctx.text_fields.entries[0u64].history_index == 5i64
+    text_field_push_history(mut ctx, "cmd", "item_64")
+    assert ctx.text_fields.entries[0u64].history[0u64] == "item_65"
+    assert ctx.text_fields.entries[0u64].history[MAX_TEXT_FIELD_HISTORY - 1u64] == "item_64"
+    assert ctx.text_fields.entries[0u64].history_index == -1i64
+    assert ctx.text_fields.entries[0u64].history_draft == ""
+}
