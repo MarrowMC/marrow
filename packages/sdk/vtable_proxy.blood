@@ -5894,7 +5894,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return 0u32
         }
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
-            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 || st.active_state_domain == STATE_DOMAIN_SERVER {
                 return 0u32
             }
             let slot: u32 = st.active_mod_slot.to_u32()

@@ -226,3 +226,23 @@ priv fn bc_t_bmod_layer_zero_alloc() -> bool {
 test "BmodGpuLayer.banner_cloth_set chunks valid entries and handles denial with zero allocs" {
     assert bc_t_bmod_layer_zero_alloc()
 }
+
+
+test "issue_2793_sim_banner_cloth_set_rejects_server_domain" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let flags: Vec<BannerCloth> = Vec.with_capacity<BannerCloth>(256u64)
+    for i in 0i32..256i32 {
+        flags.push(banner_cloth_zero(i, 120i32, -2i32))
+    }
+    provide { SimHost(s) } {
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert Gpu.banner_cloth_set(flags.view_of()) == 0u32
+        assert sim_banner_cloth_count(s) == 0u32
+
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        let finish: BannerCloth = banner_cloth_zero(256i32, 120i32, -2i32)
+        assert Gpu.banner_cloth_set([finish]) == 1u32
+        assert sim_banner_cloth_count(s) == 1u32
+    }
+}
