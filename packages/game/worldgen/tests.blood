@@ -1596,3 +1596,57 @@ test "issue_2566_write_mchk_header_rejects_unreadable_heights_without_mutating_o
         }
     }
 }
+test "issue_2573_stage_decorate_only_sets_dirty_voxels_on_write" {
+    let seed: u64 = 7u64
+    let cfg: GenConfig = preset_floating_isles_demo(seed)
+    cfg.ores.clear()
+    cfg.trees.clear()
+    cfg.structures.clear()
+
+    // 1. Empty rules on a clean chunk keep CHUNK_FLAG_DIRTY_VOXELS clear (including in MCHK header).
+    let work: ChunkWork = ChunkWork.new(cfg.min_y, cfg.height)
+    work.reset(0i32, 0i32, seed)
+    assert (work.flags & CHUNK_FLAG_DIRTY_VOXELS) == 0u32
+    stage_decorate(mut work, cfg)
+    assert (work.flags & CHUNK_FLAG_DIRTY_VOXELS) == 0u32
+    assert work.overflow.len() == 0u64
+    let raw: [u8; 256] = [0u8; 256]
+    assert work.write_mchk_header(wire.MC_26_4_1, 0u32, mut raw)
+    let .Some(after) = read_mchk_header(raw) else { assert false; return }
+    assert (after.flags & CHUNK_FLAG_DIRTY_VOXELS) == 0u32
+
+    // 2. An ore rule with no eligible replace_state in the chunk also leaves the bit clear.
+    let cfg_ore: GenConfig = preset_floating_isles_demo(seed)
+    cfg_ore.ores.clear()
+    cfg_ore.trees.clear()
+    cfg_ore.structures.clear()
+    cfg_ore.ores.push(OreRule {
+        block_state: STATE_OSMIUM_ORE,
+        replace_state: STATE_STONE,
+        min_y: .AboveBottom(1u16),
+        max_y: .AboveBottom(64u16),
+        count_per_chunk: 8u8,
+        vein_size: 4u8,
+        triangle_peak: false,
+        biome_filter: -1i32,
+        salt: 0x2573u64,
+    })
+    work.reset(0i32, 0i32, seed)
+    stage_decorate(mut work, cfg_ore)
+    assert (work.flags & CHUNK_FLAG_DIRTY_VOXELS) == 0u32
+
+    // 3. Matching replace_state writes at least one ore voxel and sets the dirty bit.
+    let repl: u32 = cfg_ore.ores[0u64].replace_state
+    let k: u64 = 0u64
+    while k < work.voxels.len() {
+        work.voxels[k] = repl
+        k += 1u64
+    }
+    work.flags = 0u32
+    stage_decorate(mut work, cfg_ore)
+    assert (work.flags & CHUNK_FLAG_DIRTY_VOXELS) != 0u32
+
+    // 4. An already-dirty chunk stays dirty when stage_decorate runs with empty rules.
+    stage_decorate(mut work, cfg)
+    assert (work.flags & CHUNK_FLAG_DIRTY_VOXELS) != 0u32
+}
