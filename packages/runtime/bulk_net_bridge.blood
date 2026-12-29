@@ -221,6 +221,7 @@ pub struct BulkNetState {
     pub denied_rects: Vec<marrow.BulkDeniedRect>
     /// Authoritative server player `(dim, cx, cz)` tuples for `Net.share_allowed`.
     pub player_pos: Vec<marrow.SimBulkPlayerPos>
+    priv player_pos_idx: Map<u32, u64>
     /// Known `(slot, mod_hash)` bindings for cleanup on reload/disable/quarantine.
     pub slot_hashes: Vec<BulkSlotHash>
     /// FIFO small `MBN1` control records waiting to be pushed into `tx_ring`.
@@ -263,6 +264,7 @@ pub fn rt_bulk_net_state_new() -> BulkNetState {
         denied_dims: Vec.new<i32>(),
         denied_rects: Vec.new<marrow.BulkDeniedRect>(),
         player_pos: Vec.new<marrow.SimBulkPlayerPos>(),
+        player_pos_idx: Map.new<u32, u64>(),
         slot_hashes: Vec.new<BulkSlotHash>(),
         pending_ctrl: Vec.new<BulkCtrlCmd>(),
     }
@@ -984,32 +986,29 @@ priv fn bn_apply_player_pos(mut st: BulkNetState, src: [u8]) -> bool {
     if player_id == 0u32 {
         return false
     }
-    let i: u64 = 0u64
-    while i < st.player_pos.len() {
-        if st.player_pos[i].player_id == player_id {
-            st.player_pos[i] = marrow.SimBulkPlayerPos { player_id, dim, cx, cz }
-            return true
-        }
-        i += 1u64
+    if st.player_pos_idx.lookup(player_id) is .Some(i) {
+        st.player_pos[i] = marrow.SimBulkPlayerPos { player_id, dim, cx, cz }
+        return true
     }
+    let slot: u64 = st.player_pos.len()
     st.player_pos.push(marrow.SimBulkPlayerPos { player_id, dim, cx, cz })
+    st.player_pos_idx.insert(player_id, slot)
     true
 }
 
 priv fn bn_remove_player_pos(mut st: BulkNetState, player_id: u32) {
-    let i: u64 = 0u64
-    while i < st.player_pos.len() {
-        if st.player_pos[i].player_id == player_id {
-            let last: u64 = st.player_pos.len() - 1u64
-            if i != last {
-                st.player_pos[i] = st.player_pos[last]
-            }
-            let _d: marrow.SimBulkPlayerPos = st.player_pos.pop()
-                ?? marrow.SimBulkPlayerPos { player_id: 0u32, dim: 0i32, cx: 0i32, cz: 0i32 }
-            return
-        }
-        i += 1u64
+    let .Some(i) = st.player_pos_idx.lookup(player_id) else {
+        return
     }
+    let _ = st.player_pos_idx.remove(player_id)
+    let last: u64 = st.player_pos.len() - 1u64
+    if i != last {
+        let moved: marrow.SimBulkPlayerPos = st.player_pos[last]
+        st.player_pos[i] = moved
+        st.player_pos_idx.insert(moved.player_id, i)
+    }
+    let _d: marrow.SimBulkPlayerPos = st.player_pos.pop()
+        ?? marrow.SimBulkPlayerPos { player_id: 0u32, dim: 0i32, cx: 0i32, cz: 0i32 }
 }
 
 /// Applies one decoded `MBN1` RX record to `st`. Returns `true` when accepted.
@@ -1079,6 +1078,7 @@ pub fn rt_bulk_net_apply_rx_record(mut st: BulkNetState, src: [u8]) -> bool {
         if side == MBN1_SIDE_SERVER || side == MBN1_SIDE_BOTH {
             bn_side_reset_world(mut st.server)
             st.player_pos.clear()
+            st.player_pos_idx.clear()
         }
         return side <= MBN1_SIDE_BOTH
     }
@@ -1283,6 +1283,7 @@ priv fn bn_close_all_in(mut st: BulkNetState, notify_host: bool) {
     st.server.local_subs_idx.clear()
     st.server.local_sub_counts.clear()
     st.player_pos.clear()
+    st.player_pos_idx.clear()
     st.slot_hashes.clear()
     st.pending_ctrl.clear()
     if notify_host {
@@ -1304,6 +1305,7 @@ priv fn bn_reset_world_in(mut st: BulkNetState) {
     bn_side_reset_world(mut st.client)
     bn_side_reset_world(mut st.server)
     st.player_pos.clear()
+    st.player_pos_idx.clear()
     st.pending_ctrl.clear()
     let ci: u64 = 0u64
     while ci < st.client.local_subs.len() {
@@ -1531,25 +1533,21 @@ priv fn bn_share_allowed_in(st: BulkNetState, player_id: u32, dim: i32, cx: i32,
     if player_id == 0u32 {
         return false
     }
-    let i: u64 = 0u64
-    while i < st.player_pos.len() {
-        let p: marrow.SimBulkPlayerPos = st.player_pos[i]
-        if p.player_id == player_id {
-            return marrow.bulk_share_eval(
-                st.server.policy,
-                st.denied_dims.view_of(),
-                st.denied_rects.view_of(),
-                p.dim,
-                p.cx,
-                p.cz,
-                dim,
-                cx,
-                cz,
-            )
-        }
-        i += 1u64
+    let .Some(i) = st.player_pos_idx.lookup(player_id) else {
+        return false
     }
-    false
+    let p: marrow.SimBulkPlayerPos = st.player_pos[i]
+    marrow.bulk_share_eval(
+        st.server.policy,
+        st.denied_dims.view_of(),
+        st.denied_rects.view_of(),
+        p.dim,
+        p.cx,
+        p.cz,
+        dim,
+        cx,
+        cz,
+    )
 }
 
 priv fn bn_dispatch_with_state(

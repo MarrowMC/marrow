@@ -526,3 +526,48 @@ test "issue_3079_bulk_net_local_subs_indexed_caps_and_cleanup" {
     bn_close_all_in(mut st, false)
     assert st.server.local_subs.is_empty() && st.server.local_subs_idx.is_empty() && st.server.local_sub_counts.is_empty()
 }
+
+priv fn bnt_put_pos(mut st: BulkNetState, pid: u32, dim: i32, cx: i32, cz: i32) -> bool {
+    let raw: [u8; 24] = [0u8; 24]
+    bn_put_hdr(mut raw, MBN1_RX_PLAYER_POS, MBN1_SIDE_SERVER)
+    wire.put_u32_le(mut raw, 8u64, pid)
+    wire.put_i32_le(mut raw, 12u64, dim)
+    wire.put_i32_le(mut raw, 16u64, cx)
+    wire.put_i32_le(mut raw, 20u64, cz)
+    rt_bulk_net_apply_rx_record(mut st, raw)
+}
+
+test "issue_3080_bulk_net_player_pos_index_updates_disconnect_and_reset" {
+    let st: BulkNetState = rt_bulk_net_state_new()
+    assert !bnt_put_pos(mut st, 0u32, 0i32, 0i32, 0i32)
+    assert bnt_put_pos(mut st, 100u32, 0i32, 1i32, 2i32)
+    assert bnt_put_pos(mut st, 50_000u32, 0i32, 3i32, 4i32)
+    assert bnt_put_pos(mut st, 999_999u32, -1i32, -5i32, 6i32)
+    assert st.player_pos.len() == 3u64 && st.player_pos_idx.len() == 3u64
+
+    // Update dimension and coords in place without growing.
+    assert bnt_put_pos(mut st, 50_000u32, 1i32, 10i32, 20i32)
+    assert st.player_pos.len() == 3u64
+    let i50: u64 = st.player_pos_idx.lookup(50_000u32) ?? 99u64
+    assert st.player_pos[i50] == marrow.SimBulkPlayerPos { player_id: 50_000u32, dim: 1i32, cx: 10i32, cz: 20i32 }
+
+    // Disconnect via swap-remove keeps moved player 999_999 indexed; reconnect works.
+    bn_remove_player_pos(mut st, 100u32)
+    assert !bn_share_allowed_in(st, 100u32, 0i32, 1i32, 2i32)
+    let i99: u64 = st.player_pos_idx.lookup(999_999u32) ?? 99u64
+    assert st.player_pos[i99].dim == -1i32 && st.player_pos[i99].cx == -5i32
+    assert bnt_put_pos(mut st, 100u32, 0i32, 7i32, 8i32)
+    assert st.player_pos.len() == 3u64 && st.player_pos_idx.len() == 3u64
+
+    // MBN1_RX_RESET (server), bn_reset_world_in, and bn_close_all_in all clear the index.
+    let rst: [u8; 8] = [0u8; 8]
+    bn_put_hdr(mut rst, MBN1_RX_RESET, MBN1_SIDE_SERVER)
+    assert rt_bulk_net_apply_rx_record(mut st, rst)
+    assert st.player_pos.is_empty() && st.player_pos_idx.is_empty()
+    assert bnt_put_pos(mut st, 100u32, 0i32, 0i32, 0i32)
+    bn_reset_world_in(mut st)
+    assert st.player_pos.is_empty() && st.player_pos_idx.is_empty()
+    assert bnt_put_pos(mut st, 100u32, 0i32, 0i32, 0i32)
+    bn_close_all_in(mut st, false)
+    assert st.player_pos.is_empty() && st.player_pos_idx.is_empty()
+}
