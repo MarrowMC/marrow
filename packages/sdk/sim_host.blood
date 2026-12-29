@@ -664,7 +664,7 @@ pub struct ItemDraw {
     pub layer: UiLayer
 }
 
-/// Simulated 2D GPU texture created via `Gpu.tex_create`.
+/// Simulated 2D GPU texture created via `Gpu.texture_upload_rgba8` or `Gpu.texture_from_sprite`.
 pub struct SimTexture {
     /// Non-zero texture handle.
     pub id: u32
@@ -672,13 +672,13 @@ pub struct SimTexture {
     pub width: u32
     /// Texture height in pixels.
     pub height: u32
-    /// Pixel format constant (`TEX_FMT_*`).
+    /// Pixel format constant (`TEX_FMT_*`; always `TEX_FMT_RGBA8` for textures created through `Gpu`).
     pub format: u32
     /// Sampling/wrapping flags (`TEX_FLAG_*`).
     pub flags: u32
     /// Tightly packed raw pixel backing store.
     pub pixels: Vec<u8>
-    /// Number of successful `Gpu.tex_upload` calls targeting this texture.
+    /// Initial upload (`1` on creation) plus each successful `Gpu.texture_write_rgba8` subrectangle write targeting this texture (saturating at `u32` max).
     pub uploads: u32
 }
 
@@ -1994,7 +1994,7 @@ pub struct SimState {
     pub camera_pitch: f32
     /// Last detached camera roll in degrees set via `Gpu.set_detached_camera` (`0.0` for `Gpu.set_camera`).
     pub camera_roll: f32
-    /// Monotonic counter for `Gpu.tex_create` handles (starts at `1`).
+    /// Monotonic counter for `Gpu.texture_upload_rgba8` and `Gpu.texture_from_sprite` handles (starts at `1`; `0` once exhausted).
     pub next_tex_id: u32
     /// Allocated 2D GPU textures.
     pub textures: Vec<SimTexture>

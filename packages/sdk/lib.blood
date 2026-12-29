@@ -44,18 +44,21 @@ pub const SURF_FLAG_ITALIC: u8 = 1u8 << 6u8
 /// `SurfaceStyle.flags` bit tiling the center region of a 9-slice sprite instead of stretching.
 pub const SURF_FLAG_TILE_CENTER: u8 = 1u8 << 7u8
 
-/// `Gpu.tex_create` format identifier for tightly packed 8-bit `RGBA` pixels (4 bytes/pixel).
+/// Pixel format identifier for tightly packed 8-bit `RGBA` pixels (4 bytes/pixel).
+/// This is the only format created by `Gpu.texture_upload_rgba8` and `Gpu.texture_from_sprite`, and the only format accepted by `Gpu.texture_write_rgba8`.
 pub const TEX_FMT_RGBA8: u32 = 0u32
-/// `Gpu.tex_create` format identifier for tightly packed 8-bit single-channel `R` pixels (1 byte/pixel).
+/// Internal pixel format identifier for tightly packed 8-bit single-channel `R` pixels (1 byte/pixel).
+/// Used only for internal runtime and simulator storage; mods cannot request it through `Gpu` (use `Gpu.texture_upload_rgba8` for `TEX_FMT_RGBA8`).
 pub const TEX_FMT_R8: u32 = 1u32
-/// `Gpu.tex_create` format identifier for 16-bit floating-point `RGBA` pixels (8 bytes/pixel).
+/// Internal pixel format identifier for 16-bit floating-point `RGBA` pixels (8 bytes/pixel).
+/// Used only for internal runtime and simulator storage; mods cannot request it through `Gpu` (use `Gpu.texture_upload_rgba8` for `TEX_FMT_RGBA8`).
 pub const TEX_FMT_RGBA16F: u32 = 2u32
 
-/// `Gpu.tex_create` flag bit selecting crisp `GL_NEAREST` pixel sampling (default).
+/// `Gpu.texture_upload_rgba8` and `Gpu.texture_from_sprite` flag value selecting crisp nearest-neighbor pixel sampling (default).
 pub const TEX_FLAG_NEAREST: u32 = 0u32
-/// `Gpu.tex_create` flag bit selecting `GL_LINEAR` filtering.
+/// `Gpu.texture_upload_rgba8` and `Gpu.texture_from_sprite` flag bit selecting bilinear filtering.
 pub const TEX_FLAG_LINEAR: u32 = 1u32 << 0u32
-/// `Gpu.tex_create` flag bit selecting repeating texture wrap on both axes.
+/// `Gpu.texture_upload_rgba8` and `Gpu.texture_from_sprite` flag bit selecting repeating texture wrap on both axes.
 pub const TEX_FLAG_REPEAT: u32 = 1u32 << 1u32
 /// `Gpu.texture_upload_rgba8` and `Gpu.texture_from_sprite` flag bit that allocates, builds, and samples a full mipmap chain.
 pub const TEX_FLAG_MIPMAPS: u32 = 1u32 << 2u32
