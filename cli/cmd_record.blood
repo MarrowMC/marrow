@@ -1422,6 +1422,9 @@ priv fn rec_parse_keyframes_into(
             .Ok(v) => v,
             .Err(msg) => return .Err(msg.clone()),
         }
+        if eps.len() == 0u64 && (kf_f is .Some(_) || kf_d is .Some(_)) {
+            return .Err("${kctx}: first keyframe defines only the initial pose and cannot specify 'frames' or 'duration_ms'")
+        }
         if kf_f is .Some(_) && kf_d is .Some(_) {
             return .Err("${kctx}: specify either 'frames' or 'duration_ms', not both")
         }
@@ -4281,4 +4284,45 @@ test "issue_3676_record_keyframe_no_duplicate_interior_poses" {
     let .Ok(scm) = parse_record_scenario_json(sm) else { assert false; return }
     assert interpolate_camera_sweep(scm.steps[0u64].sweep, 0u64, 1u64).x == 10.0f64
     assert interpolate_camera_sweep(scm.steps[1u64].sweep, 0u64, 1u64).x == 20.0f64
+}
+
+test "issue_3677_record_rejects_first_keyframe_timing" {
+    let bad_fields: [str; 8] = [
+        "\"frames\":0,",
+        "\"frames\":60,",
+        "\"frames\":18001,",
+        "\"duration_ms\":0,",
+        "\"duration_ms\":500,",
+        "\"duration_ms\":600001,",
+        "\"frames\":10,\"duration_ms\":200,",
+        "\"frames\":null,",
+    ]
+    let i: u64 = 0u64
+    while i < bad_fields.len() {
+        let f: str = bad_fields[i]
+        let src: str = "{\"fps\":30,\"steps\":[{\"type\":\"look\",\"keyframes\":[{${f}\"yaw\":0},{\"yaw\":90,\"frames\":3}]}]}"
+        match parse_record_scenario_json(src) {
+            .Ok(_) => assert false,
+            .Err(msg) => assert msg.contains("keyframes[0]"),
+        }
+        i += 1u64
+    }
+
+    // Also rejected on camera_sweep and when paired with top-level frames.
+    let cs_bad: str = "{\"fps\":30,\"steps\":[{\"type\":\"camera_sweep\",\"frames\":6,\"keyframes\":[{\"pos\":[0,64,0],\"frames\":2},{\"pos\":[10,64,0]}]}]}"
+    match parse_record_scenario_json(cs_bad) {
+        .Ok(_) => assert false,
+        .Err(msg) => assert msg.contains("keyframes[0]"),
+    }
+
+    // Omitting timing on keyframes[0] continues to succeed, and keyframes[1] limits still apply.
+    let ok_src: str = "{\"fps\":30,\"steps\":[{\"type\":\"look\",\"keyframes\":[{\"yaw\":0},{\"yaw\":90,\"frames\":3}]}]}"
+    let .Ok(sc) = parse_record_scenario_json(ok_src) else { assert false; return }
+    assert rec_count_planned_frames(sc, 30u32) == .Ok(3u64)
+
+    let bad_dst: str = "{\"fps\":30,\"steps\":[{\"type\":\"look\",\"keyframes\":[{\"yaw\":0},{\"yaw\":90,\"frames\":18001}]}]}"
+    match parse_record_scenario_json(bad_dst) {
+        .Ok(_) => assert false,
+        .Err(msg) => assert msg.contains("keyframes[1]"),
+    }
 }
