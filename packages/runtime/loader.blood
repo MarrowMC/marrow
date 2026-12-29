@@ -189,6 +189,8 @@ pub struct BmodLoader {
     pub hook_sub_offsets: Vec<u32>
     /// Flat CSR slot indices (`0..1023`, strictly ascending per hook bit) for active, enabled, non-quarantined subscribers.
     pub hook_sub_slots: Vec<u16>
+    /// Compact slot indices (`0..1023`, strictly ascending) for active, enabled, non-quarantined `.AudioTick` subscribers.
+    pub audio_tick_slots: Vec<u16>
     /// Snapshot of `active_hooks_mask` when `hook_sub_slots` was last rebuilt.
     pub hook_subs_mask: u64
     /// Snapshot of `quarantined_count` when `hook_sub_slots` was last rebuilt.
@@ -256,6 +258,7 @@ pub fn BmodLoader.new() -> BmodLoader {
         failed_mod_ids: Vec.new<str>(),
         hook_sub_offsets: Vec.new<u32>(),
         hook_sub_slots: Vec.new<u16>(),
+        audio_tick_slots: Vec.new<u16>(),
         hook_subs_mask: 0u64,
         hook_subs_quarantined: 0u32,
         hook_subs_valid: true,
@@ -399,9 +402,13 @@ pub fn loader_rebuild_hook_subscribers(mut ldr: BmodLoader) {
     let counts: [u32; 64] = [0u32; 64]
     let n: u64 = ldr.slots.len()
     let cap_n: u64 = if n < MAX_MOD_SLOTS.to_u64() { n } else { MAX_MOD_SLOTS.to_u64() }
+    ldr.audio_tick_slots.clear()
     let i: u64 = 0u64
     while i < cap_n {
         if ldr.slots[i].active && ldr.slots[i].enabled && !ldr.slots[i].quarantined {
+            if ldr.slots[i].audio_tick {
+                ldr.audio_tick_slots.push(i.to_u16())
+            }
             let m: u64 = ldr.slots[i].hooks_mask & LOADER_HOOK_SLOTS_MASK
             while m != 0u64 {
                 let b: u64 = std.u64.trailing_zeros(m)
@@ -485,6 +492,7 @@ pub fn loader_ensure_hook_subscribers(mut ldr: BmodLoader) {
     if !ldr.hook_subs_valid
         || ldr.hook_subs_mask != ldr.active_hooks_mask
         || ldr.hook_subs_quarantined != ldr.quarantined_count
+        || ldr.audio_tick_slots.len() != ldr.active_audio_tick_count.to_u64()
     {
         loader_rebuild_hook_subscribers(mut ldr)
     }
@@ -3170,6 +3178,7 @@ pub fn loader_shutdown_all(mut ldr: BmodLoader) needs { sys.SysC, RtC } {
     ldr.quarantined_count = 0u32
     ldr.hook_sub_offsets.clear()
     ldr.hook_sub_slots.clear()
+    ldr.audio_tick_slots.clear()
     ldr.hook_subs_mask = 0u64
     ldr.hook_subs_quarantined = 0u32
     ldr.hook_subs_valid = true
@@ -3213,6 +3222,7 @@ priv fn loader_shutdown_all_with_dyn(mut ldr: BmodLoader) needs { sys.SysC, RtC,
     ldr.quarantined_count = 0u32
     ldr.hook_sub_offsets.clear()
     ldr.hook_sub_slots.clear()
+    ldr.audio_tick_slots.clear()
     ldr.hook_subs_mask = 0u64
     ldr.hook_subs_quarantined = 0u32
     ldr.hook_subs_valid = true

@@ -153,17 +153,21 @@ priv fn rt_audio_tick_snapshot_locked(ch: u64, mut slots: [u32; 1024]) -> RtAudi
         rt_audio_tick_sync_desired(core_sl[0u64])
         return RtAudioTickSnap { run: false, count: 0u64, frame_addr: 0u64, q_before: 0u32, agent_ready: false }
     }
+    loader_ensure_hook_subscribers(mut core_sl[0u64].loader)
     let n: u64 = core_sl[0u64].loader.slots.len()
     let cap: u64 = if n < MAX_MOD_SLOTS.to_u64() { n } else { MAX_MOD_SLOTS.to_u64() }
+    let an: u64 = core_sl[0u64].loader.audio_tick_slots.len()
     let count: u64 = 0u64
     let i: u64 = 0u64
-    while i < cap {
-        if core_sl[0u64].loader.slots[i].active
-            && core_sl[0u64].loader.slots[i].enabled
-            && !core_sl[0u64].loader.slots[i].quarantined
-            && core_sl[0u64].loader.slots[i].audio_tick
+    while i < an && count < MAX_MOD_SLOTS.to_u64() {
+        let si: u64 = core_sl[0u64].loader.audio_tick_slots[i].to_u64()
+        if si < cap
+            && core_sl[0u64].loader.slots[si].active
+            && core_sl[0u64].loader.slots[si].enabled
+            && !core_sl[0u64].loader.slots[si].quarantined
+            && core_sl[0u64].loader.slots[si].audio_tick
         {
-            slots[count] = i.to_u32()
+            slots[count] = si.to_u32()
             count += 1u64
         }
         i += 1u64

@@ -710,3 +710,52 @@ test "rt_rebuild_active_dyn_slots_reuses_fresh_loader_subscribers" {
     let (cs, ce): (u64, u64) = loader_hook_subscribers_range(core.loader, cn_idx)
     assert ce - cs == 1u64 && core.loader.hook_sub_slots[cs] == 4u16
 }
+
+test "loader_audio_tick_slots_tracks_active_subscribers" {
+    let ldr: BmodLoader = BmodLoader.new()
+    assert ldr.audio_tick_slots.len() == 0u64
+
+    ldr.slots[0u64].active = true
+    ldr.slots[0u64].enabled = true
+    ldr.slots[0u64].audio_tick = true
+    ldr.slots[12u64].active = true
+    ldr.slots[12u64].enabled = true
+    ldr.slots[12u64].hooks_mask = wire.HOOK_SERVER_TICK
+    ldr.slots[50u64].active = true
+    ldr.slots[50u64].enabled = false
+    ldr.slots[50u64].audio_tick = true
+    ldr.slots[75u64].active = true
+    ldr.slots[75u64].enabled = true
+    ldr.slots[75u64].quarantined = true
+    ldr.slots[75u64].audio_tick = true
+    ldr.slots[900u64].active = true
+    ldr.slots[900u64].enabled = true
+    ldr.slots[900u64].audio_tick = true
+
+    loader_refresh_hooks(mut ldr)
+    assert ldr.active_audio_tick_count == 2u32
+    assert ldr.audio_tick_slots.len() == 2u64
+    assert ldr.audio_tick_slots[0u64] == 0u16 && ldr.audio_tick_slots[1u64] == 900u16
+
+    // Fresh ensure is a no-op.
+    let g1: u64 = ldr.hook_subs_gen
+    loader_ensure_hook_subscribers(mut ldr)
+    assert ldr.hook_subs_gen == g1
+
+    // Direct active_audio_tick_count bump (without loader_refresh_hooks) triggers resync.
+    ldr.slots[50u64].enabled = true
+    ldr.active_audio_tick_count = 3u32
+    loader_ensure_hook_subscribers(mut ldr)
+    assert ldr.audio_tick_slots.len() == 3u64
+    assert ldr.audio_tick_slots[0u64] == 0u16
+    assert ldr.audio_tick_slots[1u64] == 50u16
+    assert ldr.audio_tick_slots[2u64] == 900u16
+
+    // Disabling all audio subscribers clears the candidate list.
+    ldr.slots[0u64].audio_tick = false
+    ldr.slots[50u64].audio_tick = false
+    ldr.slots[900u64].quarantined = true
+    loader_refresh_hooks(mut ldr)
+    assert ldr.active_audio_tick_count == 0u32
+    assert ldr.audio_tick_slots.len() == 0u64
+}
