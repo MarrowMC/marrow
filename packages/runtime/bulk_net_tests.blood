@@ -375,3 +375,63 @@ test "issue_3075_bulk_net_active_tx_index_ownership_and_cleanup" {
     bn_side_reset_world(mut ss)
     assert ss.active_tx.is_empty() && ss.active_tx_idx.is_empty()
 }
+
+priv fn bnt_mk_rx(owner: u64, id: u64, plen: u64) -> Vec<u8> {
+    let raw: Vec<u8> = Vec.filled<u8>(32u64 + plen, 0x5Au8)
+    bn_put_hdr(mut raw.view_of_mut(), MBN1_RX_DATA, MBN1_SIDE_CLIENT)
+    wire.put_u64_le(mut raw.view_of_mut(), 8u64, owner)
+    wire.put_u64_le(mut raw.view_of_mut(), 16u64, id)
+    wire.put_u32_le(mut raw.view_of_mut(), 24u64, 0u32)
+    wire.put_u32_le(mut raw.view_of_mut(), 28u64, 1u32)
+    raw
+}
+
+test "issue_3076_bulk_net_rx_quota_per_mod_running_totals" {
+    let st: BulkNetState = rt_bulk_net_state_new()
+    let _ = bn_side_subscribe(mut st.client, 10u64, 1u32, true)
+    let _ = bn_side_subscribe(mut st.client, 20u64, 1u32, true)
+
+    let r_zero: Vec<u8> = bnt_mk_rx(10u64, 1u64, 0u64)
+    let r_a1: Vec<u8> = bnt_mk_rx(10u64, 2u64, 10u64)
+    let r_b1: Vec<u8> = bnt_mk_rx(20u64, 3u64, 7u64)
+    assert rt_bulk_net_apply_rx_record(mut st, r_zero.view_of())
+    assert rt_bulk_net_apply_rx_record(mut st, r_a1.view_of())
+    assert rt_bulk_net_apply_rx_record(mut st, r_b1.view_of())
+    assert st.client.rx_blob_bytes == 17u64
+    assert st.client.rx_blob_bytes_by_mod.lookup(10u64) == .Some(10u64)
+    assert st.client.rx_blob_bytes_by_mod.lookup(20u64) == .Some(7u64)
+
+    // Failed takes (too small, wrong owner, missing) keep totals unchanged; valid take decrements.
+    provide { sys.SysC, RtC } {
+        let ptr: u64 = RtC.mrt_alloc_zero(64u64)
+        defer RtC.mrt_free(ptr)
+        let _ = bn_side_take_into(mut st.client, 10u64, 2u64, 4u64, ptr, 64u32)
+        let _ = bn_side_take_into(mut st.client, 20u64, 2u64, 64u64, ptr, 64u32)
+        let _ = bn_side_take_into(mut st.client, 10u64, 999u64, 64u64, ptr, 64u32)
+        assert st.client.rx_blob_bytes_by_mod.lookup(10u64) == .Some(10u64)
+        let rc: i32 = bn_side_take_into(mut st.client, 10u64, 2u64, 64u64, ptr, 64u32)
+        assert rc == 22i32
+        assert st.client.rx_blob_bytes == 7u64
+        assert st.client.rx_blob_bytes_by_mod.lookup(10u64) is .None
+        assert st.client.rx_blob_bytes_by_mod.lookup(20u64) == .Some(7u64)
+    }
+
+    // Exact per-mod 8 MiB boundary (2 x 4 MiB accepted, +1 B rejected, other mod still accepted).
+    let four_mib: u64 = 4u64 * 1024u64 * 1024u64
+    let big1: Vec<u8> = bnt_mk_rx(10u64, 10u64, four_mib)
+    let big2: Vec<u8> = bnt_mk_rx(10u64, 11u64, four_mib)
+    let one_a: Vec<u8> = bnt_mk_rx(10u64, 12u64, 1u64)
+    let one_b: Vec<u8> = bnt_mk_rx(20u64, 13u64, 1u64)
+    assert rt_bulk_net_apply_rx_record(mut st, big1.view_of())
+    assert rt_bulk_net_apply_rx_record(mut st, big2.view_of())
+    assert !rt_bulk_net_apply_rx_record(mut st, one_a.view_of())
+    assert rt_bulk_net_apply_rx_record(mut st, one_b.view_of())
+
+    // Mod clear and world reset drop per-mod totals cleanly.
+    bn_side_clear_mod(mut st.client, 10u64)
+    bn_side_clear_mod(mut st.client, 10u64)
+    assert st.client.rx_blob_bytes_by_mod.lookup(10u64) is .None
+    assert st.client.rx_blob_bytes == 8u64
+    bn_side_reset_world(mut st.client)
+    assert st.client.rx_blob_bytes == 0u64 && st.client.rx_blob_bytes_by_mod.is_empty()
+}

@@ -188,6 +188,7 @@ pub struct BulkNetSideState {
     pub rx_blobs: Vec<BulkRxBlob>
     /// Total bytes stored across `rx_blobs`.
     pub rx_blob_bytes: u64
+    priv rx_blob_bytes_by_mod: Map<u64, u64>
 }
 
 /// Heap-boxed runtime state backing `marrow.Net` bulk operations on `HostBridge`.
@@ -235,6 +236,7 @@ priv fn bn_side_new() -> BulkNetSideState {
         events_head: 0u64,
         rx_blobs: Vec.new<BulkRxBlob>(),
         rx_blob_bytes: 0u64,
+        rx_blob_bytes_by_mod: Map.new<u64, u64>(),
     }
 }
 
@@ -657,6 +659,7 @@ priv fn bn_side_clear_mod(mut ss: BulkNetSideState, mod_hash: u64) {
             i += 1u64
         }
     }
+    let _ = ss.rx_blob_bytes_by_mod.remove(mod_hash)
 }
 
 priv fn bn_side_reset_world(mut ss: BulkNetSideState) {
@@ -668,6 +671,7 @@ priv fn bn_side_reset_world(mut ss: BulkNetSideState) {
     ss.events_head = 0u64
     ss.rx_blobs.clear()
     ss.rx_blob_bytes = 0u64
+    ss.rx_blob_bytes_by_mod.clear()
 }
 
 priv fn bn_side_remove_peer(mut ss: BulkNetSideState, peer_id: u32) {
@@ -786,14 +790,7 @@ priv fn bn_side_apply_rx_data(mut ss: BulkNetSideState, src: [u8], max_msg: u64)
     if plen > BULK_NET_MAX_RX_BLOB_BYTES || ss.rx_blob_bytes > BULK_NET_MAX_RX_BLOB_BYTES - plen {
         return false
     }
-    let mod_bytes: u64 = 0u64
-    let i: u64 = 0u64
-    while i < ss.rx_blobs.len() {
-        if ss.rx_blobs[i].mod_hash == mod_hash {
-            mod_bytes += ss.rx_blobs[i].data.len()
-        }
-        i += 1u64
-    }
+    let mod_bytes: u64 = ss.rx_blob_bytes_by_mod.lookup(mod_hash) ?? 0u64
     if plen > BULK_NET_MAX_RX_BLOB_BYTES_PER_MOD || mod_bytes > BULK_NET_MAX_RX_BLOB_BYTES_PER_MOD - plen {
         return false
     }
@@ -808,6 +805,9 @@ priv fn bn_side_apply_rx_data(mut ss: BulkNetSideState, src: [u8], max_msg: u64)
     }
     ss.rx_blobs.push(BulkRxBlob { id: rx_id, mod_hash, data: move buf })
     ss.rx_blob_bytes += plen
+    if plen > 0u64 {
+        ss.rx_blob_bytes_by_mod.insert(mod_hash, mod_bytes + plen)
+    }
     bn_side_push_event(mut ss, mod_hash, marrow.BulkEvent {
         id: rx_id,
         peer_id,
@@ -1478,6 +1478,14 @@ priv fn bn_side_take_into(
                 return rc
             }
             ss.rx_blob_bytes = if need >= ss.rx_blob_bytes { 0u64 } else { ss.rx_blob_bytes - need }
+            if need > 0u64 {
+                let cur_m: u64 = ss.rx_blob_bytes_by_mod.lookup(mod_hash) ?? 0u64
+                if need >= cur_m {
+                    let _ = ss.rx_blob_bytes_by_mod.remove(mod_hash)
+                } else {
+                    ss.rx_blob_bytes_by_mod.insert(mod_hash, cur_m - need)
+                }
+            }
             let last: u64 = ss.rx_blobs.len() - 1u64
             if i != last {
                 let tail: BulkRxBlob = std.mem.replace<BulkRxBlob>(
