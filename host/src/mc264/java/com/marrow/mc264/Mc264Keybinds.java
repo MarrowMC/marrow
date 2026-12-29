@@ -717,22 +717,7 @@ public final class Mc264Keybinds {
             modMasks[i] = mb != null ? (mb.modMask & McntDefs.KEYMOD_MASK) : 0;
             contexts[i] = mb != null ? mb.context : McntDefs.KEYCTX_UNIVERSAL;
         }
-        boolean[] conflict = new boolean[n];
-        for (int i = 0; i < n; i++) {
-            if (unbound[i]) {
-                continue;
-            }
-            for (int j = i + 1; j < n; j++) {
-                if (!unbound[j]
-                    && keyTypes[i] == keyTypes[j]
-                    && keyCodes[i] == keyCodes[j]
-                    && modMasks[i] == modMasks[j]
-                    && KeybindCodec.contextsOverlap(contexts[i], contexts[j])) {
-                    conflict[i] = true;
-                    conflict[j] = true;
-                }
-            }
-        }
+        boolean[] conflict = KeybindCodec.computeConflicts(n, keyTypes, keyCodes, modMasks, contexts, unbound);
 
         List<KeybindCodec.KeybindEntry> entries = new ArrayList<>(n);
         SNAP_BY_HASH.clear();

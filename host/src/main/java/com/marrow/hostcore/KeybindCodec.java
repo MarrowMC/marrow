@@ -119,6 +119,90 @@ public final class KeybindCodec {
         return !(a == McntDefs.KEYCTX_GUI && b == McntDefs.KEYCTX_INGAME);
     }
 
+    private static final int CONFLICT_LINEAR_THRESHOLD = 24;
+    // Per-group 6-bit context state: bits 0..2 = seen once (INGAME, GUI, other),
+    // bits 3..5 = seen 2+ times. Conflict mask indexed by class 0/1/2.
+    private static final int[] CTX_CONFLICT_MASK = {
+        (1 << 3) | (1 << 2),            // INGAME conflicts with 2+ INGAME or any other
+        (1 << 4) | (1 << 2),            // GUI conflicts with 2+ GUI or any other
+        (1 << 5) | (1 << 0) | (1 << 1), // other (UNIVERSAL/ANY/...) conflicts with any other row
+    };
+
+    /**
+     * Computes per-row keybinding conflict flags for {@code n} flattened mappings in {@code O(n)}
+     * expected time (using a zero-scratch pairwise loop when {@code n <= 24}), matching
+     * {@link #contextsOverlap(int, int)} for all {@code int} context values, exact
+     * {@code (keyType, keyCode, modMask)} equality, and unbound exclusions.
+     */
+    public static boolean[] computeConflicts(
+        int n, int[] keyTypes, int[] keyCodes, int[] modMasks, int[] contexts, boolean[] unbound
+    ) {
+        boolean[] conflict = new boolean[n];
+        if (n <= 1) {
+            return conflict;
+        }
+        if (n <= CONFLICT_LINEAR_THRESHOLD || n > (1 << 25)) {
+            for (int i = 0; i < n; i++) {
+                if (unbound[i]) {
+                    continue;
+                }
+                for (int j = i + 1; j < n; j++) {
+                    if (!unbound[j]
+                        && keyTypes[i] == keyTypes[j]
+                        && keyCodes[i] == keyCodes[j]
+                        && modMasks[i] == modMasks[j]
+                        && contextsOverlap(contexts[i], contexts[j])) {
+                        conflict[i] = true;
+                        conflict[j] = true;
+                    }
+                }
+            }
+            return conflict;
+        }
+        int cap = Integer.highestOneBit(n - 1) << 2; // power of two >= 2 * n (load <= 0.5)
+        int mask = cap - 1;
+        // Each non-zero slot packs ((representativeIndex + 1) << 6) | 6-bit context state.
+        int[] table = new int[cap];
+        int[] rowSlot = new int[n];
+        for (int i = 0; i < n; i++) {
+            if (unbound[i]) {
+                continue;
+            }
+            int kt = keyTypes[i];
+            int kc = keyCodes[i];
+            int mm = modMasks[i];
+            int h = ((kc * 31 + kt) * 31 + mm) * 0x9E3779B9;
+            int slot = (h ^ (h >>> 16)) & mask;
+            int entry;
+            while ((entry = table[slot]) != 0) {
+                int rep = (entry >>> 6) - 1;
+                if (keyCodes[rep] == kc && keyTypes[rep] == kt && modMasks[rep] == mm) {
+                    break;
+                }
+                slot = (slot + 1) & mask;
+            }
+            int ctx = contexts[i];
+            int cls = (ctx == McntDefs.KEYCTX_INGAME) ? 0 : (ctx == McntDefs.KEYCTX_GUI ? 1 : 2);
+            int bit = 1 << cls;
+            if (entry == 0) {
+                table[slot] = ((i + 1) << 6) | bit;
+            } else {
+                int st = entry & 0x3F;
+                table[slot] = (entry & ~0x3F) | st | bit | ((st & bit) << 3);
+            }
+            rowSlot[i] = slot;
+        }
+        for (int i = 0; i < n; i++) {
+            if (unbound[i]) {
+                continue;
+            }
+            int ctx = contexts[i];
+            int cls = (ctx == McntDefs.KEYCTX_INGAME) ? 0 : (ctx == McntDefs.KEYCTX_GUI ? 1 : 2);
+            conflict[i] = (table[rowSlot[i]] & CTX_CONFLICT_MASK[cls]) != 0;
+        }
+        return conflict;
+    }
+
     /** Validates the 32-byte header and exact section layout of an {@code MKB1} v1 snapshot. */
     public static boolean hasValidMkb1Header(byte[] raw) {
         if (raw == null || raw.length < MKB1_HEADER_BYTES || raw.length > MKB1_MAX_BYTES) {

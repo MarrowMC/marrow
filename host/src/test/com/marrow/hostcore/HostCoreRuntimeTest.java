@@ -282,6 +282,51 @@ public final class HostCoreRuntimeTest {
         byte[] badMka = KeybindCodec.encodeMka1(KeybindCodec.MKA1_OP_SET, 42L, KeybindCodec.KEY_TYPE_MOUSE, 0, 0);
         check(KeybindCodec.decodeMka1(badMka, badMka.length) == null, "MKA1 rejects mouse button 0");
         check(!KeybindCodec.contextsOverlap(McntDefs.KEYCTX_INGAME, McntDefs.KEYCTX_GUI), "INGAME/GUI disjoint");
+        // #3674: KeybindCodec.computeConflicts matches the exact pairwise contextsOverlap oracle
+        // across the linear/hashed boundary, all-same-key, modifiers, unbound, and arbitrary contexts.
+        {
+            java.util.Random kbRng = new java.util.Random(3674L);
+            for (int n : new int[] { 0, 1, 2, 24, 25, 64, 256, 512 }) {
+                for (int mode = 0; mode < 2; mode++) {
+                    int[] kt = new int[n], kc = new int[n], mm = new int[n], ctx = new int[n];
+                    boolean[] ub = new boolean[n];
+                    for (int i = 0; i < n; i++) {
+                        kt[i] = (mode == 0 && kbRng.nextInt(4) == 0) ? 1 : 0;
+                        kc[i] = mode == 0 ? (65 + kbRng.nextInt(8)) : 65;
+                        mm[i] = mode == 0 ? kbRng.nextInt(4) : 0;
+                        int rawCtx = kbRng.nextInt(5); // 0..3 plus out-of-range 4
+                        ctx[i] = rawCtx == 4 ? 99 : rawCtx;
+                        ub[i] = kbRng.nextInt(6) == 0;
+                    }
+                    boolean[] exp = new boolean[n];
+                    for (int i = 0; i < n; i++) {
+                        if (ub[i]) continue;
+                        for (int j = i + 1; j < n; j++) {
+                            if (!ub[j] && kt[i] == kt[j] && kc[i] == kc[j] && mm[i] == mm[j]
+                                && KeybindCodec.contextsOverlap(ctx[i], ctx[j])) {
+                                exp[i] = true;
+                                exp[j] = true;
+                            }
+                        }
+                    }
+                    boolean[] got = KeybindCodec.computeConflicts(n, kt, kc, mm, ctx, ub);
+                    check(java.util.Arrays.equals(exp, got), "computeConflicts parity n=" + n + " mode=" + mode);
+                }
+            }
+            // Explicit INGAME + INGAME + GUI on the same key (above threshold): only INGAME rows conflict.
+            int n = 32;
+            int[] kt = new int[n], kc = new int[n], mm = new int[n], ctx = new int[n];
+            boolean[] ub = new boolean[n];
+            for (int i = 0; i < n; i++) { kc[i] = 100 + i; ctx[i] = McntDefs.KEYCTX_INGAME; }
+            kc[0] = 65; ctx[0] = McntDefs.KEYCTX_INGAME;
+            kc[1] = 65; ctx[1] = McntDefs.KEYCTX_INGAME;
+            kc[2] = 65; ctx[2] = McntDefs.KEYCTX_GUI;
+            kc[3] = 65; ctx[3] = McntDefs.KEYCTX_GUI; ub[3] = true;
+            kc[4] = 65; ctx[4] = McntDefs.KEYCTX_GUI; mm[4] = McntDefs.KEYMOD_SHIFT;
+            boolean[] got = KeybindCodec.computeConflicts(n, kt, kc, mm, ctx, ub);
+            check(got[0] && got[1] && !got[2] && !got[3] && !got[4],
+                "computeConflicts preserves INGAME/GUI exclusion, unbound, and modifiers");
+        }
 
         // 4. HostCoreRuntime gating (client CAP_INPUT / CAP_INPUT_WRITE vs dedicated server).
         Path gd = Files.createDirectories(tmp.resolve("kb-gating"));
