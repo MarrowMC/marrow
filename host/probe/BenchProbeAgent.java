@@ -1091,7 +1091,7 @@ public final class BenchProbeAgent {
         private static long warnMask;
         private static int minChunks, loadedChunks, renderedSections, lastQuietLoadedChunks, lastQuietRenderedSections, settledLoadedChunks, settledRenderedSections, startLoadedChunks, startRenderedSections, effRenderDistance, effSimulationDistance;
         private static int t0Kind, serverOverrideAttempts, flightLastCx, flightLastCz, chunksCrossed, irisSwapPhase;
-        private static long startNs, splashNs, firstFrameNs, worldJoinNs, sampleStartNs, sampleStartEpochMs, sampleEndEpochMs, lastWin, reqTime;
+        private static long startNs, splashNs, firstFrameNs, worldJoinNs, sampleStartNs, sampleEndNs, sampleStartEpochMs, sampleEndEpochMs, lastWin, reqTime;
         private static long rssSteady, rssPeak, privateSteady, footprintPeak, heapUsed, heapTotal, commitVm;
         private static long settleMsCfg, settleDelayNs, settleDeadlineNs, warmMsCfg, warmDurationNs, warmDeadlineNs;
         private static long durationMsCfg, sampleDurationNs, sampleDeadlineNs, chunkWaitTimeoutNs, chunkWaitElapsedNs, chunkWaitStartNs, chunkWaitDeadlineNs, chunkQuietSinceNs, chunkNextPollNs;
@@ -1108,7 +1108,7 @@ public final class BenchProbeAgent {
         private static Boolean surfaceIsDxgi, irisSwapBFallback, irisSwapAFallback;
         private static volatile boolean earlyDisplaySeen, renderpearlSeen, serverOverridesPending, serverOverridesInFlight, serverOverridesTimedOut, serverCmdsRan;
         private static volatile int cmdsExecuted;
-        private static boolean splashDone, finished, inFinish, inIrisReload, sampleFinalized, postOverrideStarted, quit, waitWorld, strictSize, recordT0, saveWorld, reqSpectator, verifyPngWritten, hideHud, hideHand, hudApplied, hudHidden, handHidden, settlePending;
+        private static boolean splashDone, finished, inFinish, inIrisReload, sampleFinalized, sampleTruncated, postOverrideStarted, quit, waitWorld, strictSize, recordT0, saveWorld, reqSpectator, verifyPngWritten, hideHud, hideHand, hudApplied, hudHidden, handHidden, settlePending;
         private static boolean waitChunks, requireChunksSettled, minChunksAuto, chunkWaitPending, chunkHookProbed, chunksSettled, warmupDone;
         private static boolean chunkSourceProbed, renderedSecProbed, renderedSecOnExtractor, ffmUnavailable;
         private static volatile boolean overridesApplied, cameraApplied, timeApplied, rdApplied, weatherApplied;
@@ -1184,13 +1184,13 @@ public final class BenchProbeAgent {
             state = kind = count = glW = glH = startGlW = startGlH = finalEndGlW = finalEndGlH = settleCur = boot = mcState = mcInspectRetries = glInfoState = 0; warnMask = 0L; warmLeft = warmCfg;
             t0Kind = serverOverrideAttempts = flightLastCx = flightLastCz = chunksCrossed = irisSwapPhase = cmdsExecuted = 0;
             firstPresentNs = preSamplePrevNs = preSampleMaxNs = preSampleFrames = preSampleGt16 = preSampleGt33 = preSampleGt100 = 0L;
-            lastWin = firstFrameNs = worldJoinNs = sampleStartNs = sampleStartEpochMs = sampleEndEpochMs = 0L;
+            lastWin = firstFrameNs = worldJoinNs = sampleStartNs = sampleEndNs = sampleStartEpochMs = sampleEndEpochMs = 0L;
             serverOverrideNextNs = serverOverrideDeadlineNs = flightNextServerSyncNs = irisSwapStartNs = 0L;
             lastSurface = null; lastBlitView = null;
             rssSteady = rssPeak = privateSteady = footprintPeak = commitVm = -1L;
             coldMs = joinMs = 0.0; firstFrameMs = samplingStartMs = -1.0;
             irisSwapABReloadMs = irisSwapABTotalMs = irisSwapBAReloadMs = irisSwapBATotalMs = -1.0;
-            splashDone = finished = inFinish = inIrisReload = sampleFinalized = postOverrideStarted = verifyPngWritten = earlyDisplaySeen = renderpearlSeen = hudApplied = hudHidden = handHidden = settlePending = false;
+            splashDone = finished = inFinish = inIrisReload = sampleFinalized = sampleTruncated = postOverrideStarted = verifyPngWritten = earlyDisplaySeen = renderpearlSeen = hudApplied = hudHidden = handHidden = settlePending = false;
             serverOverridesPending = serverOverridesInFlight = serverOverridesTimedOut = serverCmdsRan = false;
             overridesApplied = cameraApplied = timeApplied = rdApplied = weatherApplied = false;
             effRenderDistance = effSimulationDistance = -1;
@@ -1650,7 +1650,12 @@ public final class BenchProbeAgent {
                 buf[i++] = d > 0L ? d : 1L;
                 count = i;
                 long dl = sampleDeadlineNs;
-                if (i == buf.length || (dl != 0L && now - dl >= 0L && i >= minFrames)) finish();
+                boolean full = i == buf.length;
+                if (full || (dl != 0L && now - dl >= 0L && i >= minFrames)) {
+                    sampleEndNs = now;
+                    if (full && dl != 0L && now - dl < 0L) sampleTruncated = true;
+                    finish();
+                }
                 else if (reqFlight != null) stepFlight(now);
                 else if (motionActive) stepCameraMotion(now);
             }
@@ -4099,6 +4104,7 @@ public final class BenchProbeAgent {
             if (!sampleFinalized) {
                 sampleFinalized = true;
                 motionActive = false;
+                if (sampleEndNs == 0L && sampleStartNs != 0L) sampleEndNs = System.nanoTime();
                 sampleEndEpochMs = System.currentTimeMillis();
                 queryViewport();
                 finalEndGlW = glW;
@@ -4110,7 +4116,7 @@ public final class BenchProbeAgent {
                 boolean sOk = startGlW > 0 && startGlH > 0;
                 boolean eOk = finalEndGlW > 0 && finalEndGlH > 0;
                 boolean szOk = sOk && eOk && startGlW == finalEndGlW && startGlH == finalEndGlH;
-                if (verifyPngPath != null && !verifyPngPath.isEmpty()) {
+                if (verifyPngPath != null && !verifyPngPath.isEmpty() && !sampleTruncated) {
                     if (szOk) captureVerifyPng();
                     else warn("verifyPng skipped: framebuffer size invalid or resized", null);
                 }
@@ -4130,7 +4136,10 @@ public final class BenchProbeAgent {
             boolean hasReqSize = reqW > 0 && reqH > 0;
             boolean sizeMismatch = hasReqSize && (!sizeOk || glW != reqW || glH != reqH);
             boolean strictFail = strictSize && sizeMismatch;
-            boolean trialOk = sizeOk && !strictFail;
+            double actualDurationMs = (sampleStartNs != 0L && sampleEndNs != 0L)
+                ? Math.max(0L, sampleEndNs - sampleStartNs) * 1e-6
+                : -1.0;
+            boolean trialOk = sizeOk && !strictFail && !sampleTruncated;
             state = trialOk ? 5 : -1;
             String rejectReason = null;
             if (resized) {
@@ -4143,6 +4152,10 @@ public final class BenchProbeAgent {
                 rejectReason = "framebuffer size unknown at end of sampling (start " + startGlW + "x" + startGlH + ")";
             } else if (strictFail) {
                 rejectReason = "framebuffer size mismatch (requested " + reqW + "x" + reqH + ", actual " + glW + "x" + glH + ")";
+            } else if (sampleTruncated) {
+                rejectReason = "sample buffer capacity reached before duration_ms (capacity=" + samples.length
+                    + ", actual_duration_ms=" + (actualDurationMs >= 0.0 ? fmt(actualDurationMs, 2) : "unknown")
+                    + ", requested_duration_ms=" + durationMsCfg + ")";
             }
             int ec = trialOk ? 0 : 1;
             if (!trialOk) {
@@ -4198,6 +4211,10 @@ public final class BenchProbeAgent {
                     .append(",\"draw_calls_per_frame\":null,\"rss_mb_steady\":").append(mb(rssSteady)).append(",\"rss_mb_peak\":").append(mb(rssPeak))
                     .append(",\"heap_used_mb\":").append(mb(heapUsed)).append(",\"heap_total_mb\":").append(mb(heapTotal)).append(",\"committed_vm_mb\":").append(mb(commitVm))
                     .append(",\"settle_ms\":").append(settleMsCfg).append(",\"warmup_ms\":").append(warmMsCfg).append(",\"duration_ms\":").append(durationMsCfg)
+                    .append(",\"actual_duration_ms\":").append(actualDurationMs >= 0.0 ? fmt(actualDurationMs, 2) : "null")
+                    .append(",\"sample_capacity\":").append(samples.length)
+                    .append(",\"sample_truncated\":").append(sampleTruncated)
+                    .append(",\"reject_reason\":").append(jsonEscape(rejectReason))
                     .append(",\"chunks_settled\":").append(waitChunks ? Boolean.toString(chunksSettled) : "null")
                     .append(",\"chunk_wait_ms\":").append(waitChunks ? fmt(chunkWaitMs, 2) : "null")
                     .append(",\"warmup_frames\":").append(warmCfg).append(",\"measured_frames\":").append(count)
@@ -4279,7 +4296,8 @@ public final class BenchProbeAgent {
                 moveReplace(tmp, out);
             } catch (Throwable t) { warn("write failed", t); ec = 1; }
             System.out.println("[BenchProbe] done frames=" + count + " res=" + (sizeOk ? (glW + "x" + glH) : (resized ? "resized" : "unknown"))
-                + (sizeMismatch ? " size_mismatch=true" : ""));
+                + (sizeMismatch ? " size_mismatch=true" : "")
+                + (sampleTruncated ? " sample_truncated=true" : ""));
             System.out.flush(); System.err.flush();
             if (quit) exitProcess(ec);
         }

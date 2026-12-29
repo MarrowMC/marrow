@@ -10043,6 +10043,52 @@ priv fn bab_verify_chunk_stability_264(probe_txt: str) -> Result<(), str> {
     .Ok(())
 }
 
+/// Verifies that a timed `bench-probe.jar` trial was not truncated at its
+/// pre-allocated sample buffer capacity before `expected_duration_ms` elapsed
+/// (#3975). Checks `sample_truncated` and `actual_duration_ms` when present,
+/// and falls back to the monotonic sum of `frame_deltas_ns` for older probe
+/// builds that omit those fields. Fixed-count mode (`expected_duration_ms == 0`)
+/// only rejects an explicit `sample_truncated: true`.
+priv fn bab_verify_sample_duration(
+    probe_txt: str,
+    frame_deltas_ns: [f64],
+    expected_duration_ms: u32,
+) -> Result<(), str> {
+    let raw: [u8] = probe_txt
+    let pc: std.json.Cursor = std.json.Cursor.new(raw)
+    if bab_cur_opt_bool(pc, "sample_truncated") == .Some(true) {
+        let reason: str = match bab_cur_opt_str(pc, "reject_reason") {
+            .Some(r) => if r.len() > 0u64 { r } else { "sample buffer capacity reached before duration_ms=${expected_duration_ms}" },
+            .None => "sample buffer capacity reached before duration_ms=${expected_duration_ms}",
+        }
+        return .Err("Incomplete timed sample: ${reason}")
+    }
+    if expected_duration_ms == 0u32 {
+        return .Ok(())
+    }
+    let exp_ms_f: f64 = expected_duration_ms.to_f64()
+    match bab_cur_opt_f64(pc, "actual_duration_ms") {
+        .Some(act_ms) => {
+            if act_ms < exp_ms_f {
+                return .Err("Incomplete timed sample: actual_duration_ms=${fmt_f64_n(act_ms, 2u8)} < requested duration_ms=${expected_duration_ms}")
+            }
+            return .Ok(())
+        },
+        .None => (),
+    }
+    let exp_ns: f64 = exp_ms_f * 1000000.0f64
+    let sum_ns: f64 = 0.0f64
+    let i: u64 = 0u64
+    while i < frame_deltas_ns.len() {
+        let d: f64 = frame_deltas_ns[i]
+        if d > 0.0f64 { sum_ns += d }
+        if sum_ns >= exp_ns { return .Ok(()) }
+        i += 1u64
+    }
+    let got_ms: f64 = sum_ns / 1000000.0f64
+    .Err("Incomplete timed sample: recorded frame_ns span ${fmt_f64_n(got_ms, 2u8)} ms < requested duration_ms=${expected_duration_ms}")
+}
+
 priv fn bab_run_probe_session(
     move child: std.sys.PipeChild,
     plan: BenchAbLaunchPlan,
@@ -10099,6 +10145,12 @@ priv fn bab_run_probe_session(
         },
     }
     bab_parse_probe_trial_payload(probe_txt, item.resolution, bab_scale_hint(plan), mut out)
+    if out.err is .None {
+        match bab_verify_sample_duration(probe_txt, out.frame_deltas_ns.view_of(), plan.duration_ms) {
+            .Ok(()) => (),
+            .Err(e) => { out.err = .Some(move e) },
+        }
+    }
     if plan.mc_version == BenchAbMcVersion.V26_4_1 && out.err is .None {
         let post_opts: Option<str> = fs_read_text(pjoin(plan.game_dir, "options.txt"))
         match bab_verify_effective_options_264(probe_txt, post_opts, plan.render_distance, plan.simulation_distance, plan.allow_clouds) {

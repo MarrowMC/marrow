@@ -69,6 +69,7 @@ public final class BenchProbeSelfTest {
             testIssue3967EffectiveOptionsAtSamplingStart(tmp);
             testIssue3968DurationAndMinFrames(tmp);
             testIssue3973ChunkStabilityAndResettle(tmp);
+            testIssue3975DurationSampleCap(tmp);
             System.out.println("[BenchProbeSelfTest] ALL " + passed + " CHECKS PASSED");
         } finally {
             try (var s = Files.walk(tmp)) {
@@ -5109,6 +5110,110 @@ public final class BenchProbeSelfTest {
             FakeMcChunks.INST = null;
             FakeMcCappedChunks.INST = null;
             BenchProbeAgent.Hook.setMc(null, null);
+            clearProbeProps();
+        }
+    }
+    private static void testIssue3975DurationSampleCap(Path tmp) throws Exception {
+        clearProbeProps();
+        try {
+            FakeSurface surf = new FakeSurface(640, 360);
+            var fDeadline = BenchProbeAgent.Hook.class.getDeclaredField("sampleDeadlineNs");
+            fDeadline.setAccessible(true);
+            var fStart = BenchProbeAgent.Hook.class.getDeclaredField("sampleStartNs");
+            fStart.setAccessible(true);
+
+            // 1. Capacity reached BEFORE deadline (durationMs=600000, frames=300): explicit rejection (state=-1, sample_truncated=true).
+            Path outCap = tmp.resolve("i3975-cap-before-dl.json");
+            System.setProperty("bench.probe.waitWorld", "false");
+            System.setProperty("bench.probe.settle", "1");
+            System.setProperty("bench.probe.settleMs", "0");
+            System.setProperty("bench.probe.warmup", "0");
+            System.setProperty("bench.probe.frames", "300");
+            System.setProperty("bench.probe.durationMs", "600000");
+            System.setProperty("bench.probe.out", outCap.toString());
+            System.setProperty("bench.probe.quit", "false");
+            BenchProbeAgent.Hook.init();
+            BenchProbeAgent.Hook.onRenderpearl(surf); // enters state 6
+            int cap = BenchProbeAgent.Hook.samples.length;
+            check(cap == 200_000, "i3975: default duration cap is 200000, got " + cap);
+            // Drive cap - 1 callbacks through onRenderpearl, then trigger the final callback.
+            for (int i = 0; i < cap - 1; i++) BenchProbeAgent.Hook.onRenderpearl(surf);
+            check(BenchProbeAgent.Hook.state == 6 && BenchProbeAgent.Hook.count == cap - 1,
+                "i3975: still sampling at cap-1");
+            String errCap = captureStderr(() -> BenchProbeAgent.Hook.onRenderpearl(surf));
+            check(BenchProbeAgent.Hook.state == -1, "i3975: cap before deadline sets state=-1, got " + BenchProbeAgent.Hook.state);
+            check(BenchProbeAgent.Hook.count == cap, "i3975: count == cap");
+            check(errCap.contains("trial rejected: sample buffer capacity reached before duration_ms"),
+                "i3975: stderr reports rejection: " + errCap);
+            String jCap = Files.readString(outCap);
+            check(jCap.contains("\"sample_truncated\":true"), "i3975: sample_truncated=true");
+            check(jCap.contains("\"sample_capacity\":200000"), "i3975: sample_capacity=200000");
+            check(jCap.contains("\"measured_frames\":200000"), "i3975: measured_frames=200000");
+            check(jCap.contains("\"duration_ms\":600000"), "i3975: duration_ms=600000");
+            check(Pattern.compile("\"actual_duration_ms\":[0-9]+\\.[0-9]{2}").matcher(jCap).find(), "i3975: actual_duration_ms emitted");
+            check(jCap.contains("\"reject_reason\":\"sample buffer capacity reached before duration_ms"), "i3975: reject_reason emitted");
+
+            // 2. Deadline reached BEFORE capacity (and count >= frames): normal success (state=5, sample_truncated=false).
+            Path outOk = tmp.resolve("i3975-dl-before-cap.json");
+            System.setProperty("bench.probe.frames", "3");
+            System.setProperty("bench.probe.durationMs", "10000");
+            System.setProperty("bench.probe.out", outOk.toString());
+            BenchProbeAgent.Hook.init();
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            long now2 = System.nanoTime();
+            fStart.setLong(null, now2 - 10_050_000_000L);
+            fDeadline.setLong(null, now2 - 50_000_000L);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            check(BenchProbeAgent.Hook.state == 5, "i3975: deadline before cap succeeds (state=5)");
+            String jOk = Files.readString(outOk);
+            check(jOk.contains("\"sample_truncated\":false") && jOk.contains("\"reject_reason\":null"),
+                "i3975: ok json not truncated: " + jOk);
+
+            // 3a. Frame minimum EQUAL to capacity (frames=200000), 200000th frame arrives BEFORE deadline -> rejected.
+            Path outEqEarly = tmp.resolve("i3975-eq-early.json");
+            System.setProperty("bench.probe.frames", "200000");
+            System.setProperty("bench.probe.durationMs", "600000");
+            System.setProperty("bench.probe.out", outEqEarly.toString());
+            BenchProbeAgent.Hook.init();
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            BenchProbeAgent.Hook.count = BenchProbeAgent.Hook.samples.length - 1;
+            captureStderr(() -> BenchProbeAgent.Hook.onRenderpearl(surf));
+            check(BenchProbeAgent.Hook.state == -1, "i3975: frames==cap before deadline rejected");
+            check(Files.readString(outEqEarly).contains("\"sample_truncated\":true"), "i3975: eq-early truncated=true");
+
+            // 3b. Frame minimum EQUAL to capacity (frames=200000), 200000th frame arrives AT/AFTER deadline -> succeeds.
+            Path outEqOk = tmp.resolve("i3975-eq-ok.json");
+            System.setProperty("bench.probe.out", outEqOk.toString());
+            BenchProbeAgent.Hook.init();
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            BenchProbeAgent.Hook.count = BenchProbeAgent.Hook.samples.length - 1;
+            long now3 = System.nanoTime();
+            fStart.setLong(null, now3 - 600_010_000_000L);
+            fDeadline.setLong(null, now3 - 10_000_000L);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            check(BenchProbeAgent.Hook.state == 5, "i3975: frames==cap at/after deadline succeeds");
+            String jEqOk = Files.readString(outEqOk);
+            check(jEqOk.contains("\"sample_truncated\":false") && jEqOk.contains("\"reject_reason\":null"),
+                "i3975: eq-ok not truncated");
+
+            // 4. Fixed-count mode (durationMs=0) is never marked truncated when the buffer fills.
+            Path outFix = tmp.resolve("i3975-fixed.json");
+            System.setProperty("bench.probe.frames", "3");
+            System.setProperty("bench.probe.durationMs", "0");
+            System.setProperty("bench.probe.out", outFix.toString());
+            BenchProbeAgent.Hook.init();
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            BenchProbeAgent.Hook.onRenderpearl(surf);
+            check(BenchProbeAgent.Hook.state == 5, "i3975: fixed-count succeeds");
+            String jFix = Files.readString(outFix);
+            check(jFix.contains("\"sample_truncated\":false") && jFix.contains("\"sample_capacity\":3") && jFix.contains("\"reject_reason\":null"),
+                "i3975: fixed-count json: " + jFix);
+            System.out.println("[BenchProbeSelfTest] OK issue 3975 duration sample cap");
+        } finally {
             clearProbeProps();
         }
     }

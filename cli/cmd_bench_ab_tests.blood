@@ -7290,3 +7290,30 @@ test "issue_3973_bench_ab_mc264_chunk_readiness_and_stability" {
     assert bab_extract_probe_failure_reason("", err_log) == .Some("waitChunks timed out after 45000.0 ms (loaded_chunks=75, rendered_sections=0, min_chunks=109)")
     assert bab_extract_probe_failure_reason("unrelated\n", "") is .None
 }
+
+test "issue_3975_bench_ab_rejects_truncated_timed_sample" {
+    let empty: Vec<f64> = Vec.new<f64>()
+    // 1. Explicit sample_truncated=true is rejected (with reject_reason preserved).
+    let trunc: str = "{\"duration_ms\":600000,\"actual_duration_ms\":25.40,\"sample_capacity\":200000,\"sample_truncated\":true,\"reject_reason\":\"sample buffer capacity reached before duration_ms (capacity=200000, actual_duration_ms=25.40, requested_duration_ms=600000)\"}"
+    match bab_verify_sample_duration(trunc, empty.view_of(), 600000u32) {
+        .Err(e) => assert e.contains("capacity=200000") && e.contains("25.40"),
+        .Ok(()) => assert false,
+    }
+    assert bab_verify_sample_duration("{\"sample_truncated\":true}", empty.view_of(), 0u32) is .Err(_)
+
+    // 2. actual_duration_ms >= expected passes; < expected fails closed.
+    assert bab_verify_sample_duration("{\"sample_truncated\":false,\"actual_duration_ms\":10000.00}", empty.view_of(), 10000u32) is .Ok(())
+    assert bab_verify_sample_duration("{\"sample_truncated\":false,\"actual_duration_ms\":10025.50}", empty.view_of(), 10000u32) is .Ok(())
+    assert bab_verify_sample_duration("{\"sample_truncated\":false,\"actual_duration_ms\":9999.99}", empty.view_of(), 10000u32) is .Err(_)
+
+    // 3. Fixed-count mode (duration_ms=0) accepts short elapsed durations when not truncated.
+    assert bab_verify_sample_duration("{\"sample_truncated\":false,\"actual_duration_ms\":1.25}", empty.view_of(), 0u32) is .Ok(())
+    assert bab_verify_sample_duration("{}", empty.view_of(), 0u32) is .Ok(())
+
+    // 4. Older bench-probe.jar without actual_duration_ms/sample_truncated falls back to monotonic frame_ns sum.
+    let short_ns: Vec<f64> = [5000000000.0f64, 4000000000.0f64]
+    let full_ns: Vec<f64> = [5000000000.0f64, 5000000000.0f64]
+    assert bab_verify_sample_duration("{}", short_ns.view_of(), 10000u32) is .Err(_)
+    assert bab_verify_sample_duration("{}", full_ns.view_of(), 10000u32) is .Ok(())
+}
+
