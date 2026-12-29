@@ -412,6 +412,7 @@ public final class Mc264StagedChunkGen {
             case WorldGenCodec.SYNC_OP_WRITE_CHUNK_SECTION -> syncWriteChunkSection(ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH -> syncWriteChunkSectionsBatch(ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_SAMPLE_GEN_COLUMNS -> syncSampleGenColumns(ad, in, inLen, out, outCap);
+            case WorldGenCodec.SYNC_OP_SAMPLE_GEN_COLUMNS_BUDGETED -> syncSampleGenColumnsBudgeted(ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_CHUNK_STRUCTURE_REFS -> syncChunkStructureRefs(ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_SET_WORLD_SPAWN -> Mc264WorldSpawn.syncSetWorldSpawn(srv, ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_FEATURE_GET_BLOCKS -> Mc264CustomFeatures.hcFeatureGetBlocks(in, inLen, out, outCap);
@@ -1034,35 +1035,120 @@ public final class Mc264StagedChunkGen {
 
         for (int i = 0; i < count; i++) {
             int inAt = WorldGenCodec.GEN_SAMPLE_REQ_HDR_BYTES + i * 8;
-            int x = PlayerOpsCodec.le32(in, inAt);
-            int z = PlayerOpsCodec.le32(in, inAt + 4);
-            int h;
-            if (skipHeight) {
-                h = seaLevel;
-            } else if (occupied) {
-                h = gen.getFirstOccupiedHeight(x, z, hmType, lvl, rs);
-            } else {
-                h = gen.getFirstFreeHeight(x, z, hmType, lvl, rs);
-            }
-            long biomeHash = 0L;
-            if (resolver != null) {
-                Holder<Biome> holder = resolver.getNoiseBiome(x >> 2, h >> 2, z >> 2);
-                if (holder != null) {
-                    Optional<ResourceKey<Biome>> keyOpt = holder.unwrapKey();
-                    if (keyOpt.isPresent()) {
-                        biomeHash = Xxh64.hash(keyOpt.get().identifier().toString());
-                    } else if (biomeReg != null) {
-                        Identifier id = biomeReg.getKey(holder.value());
-                        if (id != null) biomeHash = Xxh64.hash(id.toString());
-                    }
-                }
-            }
-            int outAt = i * WorldGenCodec.GEN_COLUMN_SAMPLE_BYTES;
-            PlayerOpsCodec.putLe32(out, outAt, h);
-            PlayerOpsCodec.putLe32(out, outAt + 4, seaLevel);
-            PlayerOpsCodec.putLe64(out, outAt + 8, biomeHash);
+            sampleOneGenColumn(
+                lvl, gen, rs, hmType, seaLevel, skipHeight, occupied, resolver, biomeReg,
+                PlayerOpsCodec.le32(in, inAt), PlayerOpsCodec.le32(in, inAt + 4),
+                out, i * WorldGenCodec.GEN_COLUMN_SAMPLE_BYTES);
         }
         return needOut;
+    }
+
+    private static void sampleOneGenColumn(
+        ServerLevel lvl,
+        ChunkGenerator gen,
+        RandomState rs,
+        Heightmap.Types hmType,
+        int seaLevel,
+        boolean skipHeight,
+        boolean occupied,
+        NoiseBiomeResolver resolver,
+        Registry<Biome> biomeReg,
+        int x,
+        int z,
+        byte[] out,
+        int outAt
+    ) {
+        int h;
+        if (skipHeight) {
+            h = seaLevel;
+        } else if (occupied) {
+            h = gen.getFirstOccupiedHeight(x, z, hmType, lvl, rs);
+        } else {
+            h = gen.getFirstFreeHeight(x, z, hmType, lvl, rs);
+        }
+        long biomeHash = 0L;
+        if (resolver != null) {
+            Holder<Biome> holder = resolver.getNoiseBiome(x >> 2, h >> 2, z >> 2);
+            if (holder != null) {
+                Optional<ResourceKey<Biome>> keyOpt = holder.unwrapKey();
+                if (keyOpt.isPresent()) {
+                    biomeHash = Xxh64.hash(keyOpt.get().identifier().toString());
+                } else if (biomeReg != null) {
+                    Identifier id = biomeReg.getKey(holder.value());
+                    if (id != null) biomeHash = Xxh64.hash(id.toString());
+                }
+            }
+        }
+        PlayerOpsCodec.putLe32(out, outAt, h);
+        PlayerOpsCodec.putLe32(out, outAt + 4, seaLevel);
+        PlayerOpsCodec.putLe64(out, outAt + 8, biomeHash);
+    }
+
+    private static int syncSampleGenColumnsBudgeted(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen < WorldGenCodec.GEN_SAMPLE_BUDGETED_REQ_HDR_BYTES || in.length < inLen) return -1;
+        int dim = PlayerOpsCodec.le32(in, 0);
+        int kind = in[4] & 0xFF;
+        int flags = in[5] & 0xFF;
+        int count = (in[6] & 0xFF) | ((in[7] & 0xFF) << 8);
+        long maxWorkNs = PlayerOpsCodec.le64(in, 8);
+        Heightmap.Types hmType = heightmapType(kind);
+        if (hmType == null || (flags & ~WorldGenCodec.GEN_SAMPLE_FLAGS_MASK) != 0
+            || count > WorldGenCodec.GEN_SAMPLE_MAX_COLUMNS
+            || WorldGenCodec.GEN_SAMPLE_BUDGETED_REQ_HDR_BYTES + count * 8 != inLen) {
+            return -1;
+        }
+        int needOut = WorldGenCodec.GEN_SAMPLE_BUDGETED_RESP_HDR_BYTES + count * WorldGenCodec.GEN_COLUMN_SAMPLE_BYTES;
+        if (out == null || outCap < needOut || out.length < needOut) return -1;
+        if (ad == null) {
+            WorldGenCodec.writeGenSampleBudgetedHeader(out, 0, WorldGenCodec.GEN_SAMPLE_STATUS_ERROR, 0L);
+            return WorldGenCodec.GEN_SAMPLE_BUDGETED_RESP_HDR_BYTES;
+        }
+        ServerLevel lvl = resolveLevel(ad, dim);
+        if (lvl == null) {
+            WorldGenCodec.writeGenSampleBudgetedHeader(out, 0, WorldGenCodec.GEN_SAMPLE_STATUS_ERROR, 0L);
+            return WorldGenCodec.GEN_SAMPLE_BUDGETED_RESP_HDR_BYTES;
+        }
+        if (count == 0) {
+            WorldGenCodec.writeGenSampleBudgetedHeader(out, 0, WorldGenCodec.GEN_SAMPLE_STATUS_COMPLETE, 0L);
+            return WorldGenCodec.GEN_SAMPLE_BUDGETED_RESP_HDR_BYTES;
+        }
+        if (maxWorkNs == 0L) {
+            WorldGenCodec.writeGenSampleBudgetedHeader(out, 0, WorldGenCodec.GEN_SAMPLE_STATUS_BUDGET_EXHAUSTED, 0L);
+            return WorldGenCodec.GEN_SAMPLE_BUDGETED_RESP_HDR_BYTES;
+        }
+        long startNs = System.nanoTime();
+        ServerChunkCache cs = lvl.getChunkSource();
+        ChunkGenerator gen = cs.getGenerator();
+        RandomState rs = cs.randomState();
+        int seaLevel = gen.getSeaLevel();
+        boolean skipHeight = (flags & WorldGenCodec.GEN_SAMPLE_FLAG_SKIP_HEIGHT) != 0;
+        boolean skipBiome = (flags & WorldGenCodec.GEN_SAMPLE_FLAG_SKIP_BIOME) != 0;
+        boolean occupied = (flags & WorldGenCodec.GEN_SAMPLE_FLAG_OCCUPIED) != 0;
+        NoiseBiomeResolver resolver = skipBiome ? null : gen.getBiomeSource().createCachingResolver(rs);
+        Registry<Biome> biomeReg = skipBiome ? null : lvl.registryAccess().lookup(Registries.BIOME).orElse(null);
+
+        int written = 0;
+        int status = WorldGenCodec.GEN_SAMPLE_STATUS_COMPLETE;
+        long elapsed = 0L;
+        for (int i = 0; i < count; i++) {
+            long nowElapsed = Math.max(0L, System.nanoTime() - startNs);
+            if (Long.compareUnsigned(nowElapsed, maxWorkNs) >= 0) {
+                elapsed = nowElapsed;
+                status = WorldGenCodec.GEN_SAMPLE_STATUS_BUDGET_EXHAUSTED;
+                break;
+            }
+            int inAt = WorldGenCodec.GEN_SAMPLE_BUDGETED_REQ_HDR_BYTES + i * 8;
+            sampleOneGenColumn(
+                lvl, gen, rs, hmType, seaLevel, skipHeight, occupied, resolver, biomeReg,
+                PlayerOpsCodec.le32(in, inAt), PlayerOpsCodec.le32(in, inAt + 4),
+                out, WorldGenCodec.GEN_SAMPLE_BUDGETED_RESP_HDR_BYTES + i * WorldGenCodec.GEN_COLUMN_SAMPLE_BYTES);
+            written++;
+        }
+        if (status == WorldGenCodec.GEN_SAMPLE_STATUS_COMPLETE) {
+            elapsed = Math.max(0L, System.nanoTime() - startNs);
+        }
+        WorldGenCodec.writeGenSampleBudgetedHeader(out, written, status, elapsed);
+        return WorldGenCodec.GEN_SAMPLE_BUDGETED_RESP_HDR_BYTES + written * WorldGenCodec.GEN_COLUMN_SAMPLE_BYTES;
     }
 
     private static int syncChunkStructureRefs(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {

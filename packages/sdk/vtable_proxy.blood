@@ -9452,6 +9452,35 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         while i < cnt && i < sv.len() && i < out.len() { out[i] = sv[i]; i += 1u64 }
         res.0
     }
+    fn sample_gen_columns_budgeted(dim: i32, heightmap_kind: u8, flags: u8, coords_xz: [i32], max_work_ns: u64, mut out: [GenColumnSample]) -> GenSampleProgress {
+        if heightmap_kind > GEN_HEIGHTMAP_MAX || (flags & (~GEN_SAMPLE_FLAGS_MASK)) != 0u8 { return gen_sample_progress_error() }
+        if (coords_xz.len() % 2u64) != 0u64 { return gen_sample_progress_error() }
+        let pairs: u64 = coords_xz.len() / 2u64
+        if pairs > GEN_SAMPLE_MAX_COLUMNS { return gen_sample_progress_error() }
+        let want: u64 = if pairs < out.len() { pairs } else { out.len() }
+        let res: (GenSampleProgress, Vec<GenColumnSample>) = std.sync.Shared.with_mutex<SimState, (GenSampleProgress, Vec<GenColumnSample>)>(
+            s, |mut st: SimState| -> (GenSampleProgress, Vec<GenColumnSample>) {
+                if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64
+                    || st.active_state_domain == STATE_DOMAIN_CLIENT
+                    || sim_dim_explicitly_unloaded_locked(st.block_policy, dim)
+                {
+                    return (gen_sample_progress_error(), Vec.new<GenColumnSample>())
+                }
+                if want == 0u64 {
+                    return (GenSampleProgress { written: 0u32, elapsed_ns: 0u64, status: GEN_SAMPLE_STATUS_COMPLETE }, Vec.new<GenColumnSample>())
+                }
+                let tmp: Vec<GenColumnSample> = Vec.filled<GenColumnSample>(want, gen_column_sample_empty())
+                let tm: [GenColumnSample] = tmp.view_of_mut()
+                let p: GenSampleProgress = sim_sample_gen_columns_budgeted_locked(
+                    st.worldgen, dim, heightmap_kind, flags, coords_xz, max_work_ns, mut tm)
+                (p, move tmp)
+            })
+        let sv: [GenColumnSample] = res.1.view_of()
+        let cnt: u64 = res.0.written.to_u64()
+        let i: u64 = 0u64
+        while i < cnt && i < sv.len() && i < out.len() { out[i] = sv[i]; i += 1u64 }
+        res.0
+    }
     fn reserved_generation_cells(dim: i32, cx: i32, cz: i32, sec_y: i32, mut out: [u64]) -> bool {
         if out.len() != GEN_CELL_MASK_WORDS { return false }
         let (ok, buf): (bool, [u64; 64]) = std.sync.Shared.with_mutex<SimState, (bool, [u64; 64])>(s, |mut st: SimState| -> (bool, [u64; 64]) {

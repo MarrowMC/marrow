@@ -1493,6 +1493,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_LECTERN_GET
         // 700..799: WorldGenCodec (8 read-only)
         || op == SYNC_OP_SAMPLE_GEN_COLUMNS
+        || op == SYNC_OP_SAMPLE_GEN_COLUMNS_BUDGETED
         || op == SYNC_OP_CHUNK_STRUCTURE_REFS
         || op == SYNC_OP_READ_STAGED_BLOCKS
         || op == SYNC_OP_STRUCTURES_AT

@@ -123,6 +123,25 @@ public final class Mc264PillarTPr2Test {
             "write_chunk_section rejects short req");
         check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_SAMPLE_GEN_COLUMNS, new byte[4], 4, out, 16) == -1,
             "sample_gen_columns rejects short req");
+        // #3568: SYNC_OP_SAMPLE_GEN_COLUMNS_BUDGETED wire validation & header framing.
+        check(WorldGenCodec.SYNC_OP_SAMPLE_GEN_COLUMNS_BUDGETED == 727, "i3568: sync op 727");
+        byte[] bOut = new byte[32];
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_SAMPLE_GEN_COLUMNS_BUDGETED, new byte[15], 15, bOut, 32) == -1,
+            "i3568: rejects short req");
+        byte[] bReq = new byte[24];
+        bReq[4] = (byte) WorldGenCodec.HEIGHTMAP_OCEAN_FLOOR_WG;
+        bReq[6] = 1; // count = 1
+        bReq[8] = 100; // max_work_ns = 100
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_SAMPLE_GEN_COLUMNS_BUDGETED, bReq, 24, bOut, 31) == -1,
+            "i3568: rejects too-small outCap");
+        bReq[5] = 0x08; // unknown flag
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_SAMPLE_GEN_COLUMNS_BUDGETED, bReq, 24, bOut, 32) == -1,
+            "i3568: rejects unknown flag");
+        bReq[5] = 0;
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_SAMPLE_GEN_COLUMNS_BUDGETED, bReq, 24, bOut, 32) == 16
+            && bOut[0] == 0 && bOut[4] == WorldGenCodec.GEN_SAMPLE_STATUS_ERROR
+            && bOut[5] == 0 && bOut[6] == 0 && bOut[7] == 0,
+            "i3568: null adapter returns 16 B ERROR header");
         check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_CHUNK_STRUCTURE_REFS, new byte[8], 8, out, 16) == -1,
             "chunk_structure_refs rejects short req");
         check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_SET_WORLD_SPAWN, new byte[12], 12, out, 16) == -1,

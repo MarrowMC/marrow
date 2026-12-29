@@ -9162,6 +9162,27 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if rc <= 0i32 { return 0u32 }
         decode_sample_gen_columns_resp(resp[0u64..rc.to_u64()], mut out)
     }
+    fn sample_gen_columns_budgeted(dim: i32, heightmap_kind: u8, flags: u8, coords_xz: [i32], max_work_ns: u64, mut out: [GenColumnSample]) -> GenSampleProgress {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return gen_sample_progress_error() }
+        if heightmap_kind > GEN_HEIGHTMAP_MAX || (flags & (~GEN_SAMPLE_FLAGS_MASK)) != 0u8 { return gen_sample_progress_error() }
+        if (coords_xz.len() % 2u64) != 0u64 { return gen_sample_progress_error() }
+        let pairs: u64 = coords_xz.len() / 2u64
+        if pairs > GEN_SAMPLE_MAX_COLUMNS { return gen_sample_progress_error() }
+        let n: u64 = if pairs < out.len() { pairs } else { out.len() }
+        if n == 0u64 {
+            return GenSampleProgress { written: 0u32, elapsed_ns: 0u64, status: GEN_SAMPLE_STATUS_COMPLETE }
+        }
+        let req_len: u64 = GEN_SAMPLE_BUDGETED_REQ_HDR_BYTES + n * 8u64
+        let req: [u8; 2064] = [0u8; 2064]
+        if !encode_sample_gen_columns_budgeted_req(mut req[0u64..req_len], dim, heightmap_kind, flags, max_work_ns, coords_xz, n) {
+            return gen_sample_progress_error()
+        }
+        let resp_len: u64 = GEN_SAMPLE_BUDGETED_RESP_HDR_BYTES + n * GEN_COLUMN_SAMPLE_BYTES
+        let resp: [u8; 4112] = [0u8; 4112]
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_SAMPLE_GEN_COLUMNS_BUDGETED, req[0u64..req_len], mut resp[0u64..resp_len])
+        if rc < GEN_SAMPLE_BUDGETED_RESP_HDR_BYTES.to_i32() { return gen_sample_progress_error() }
+        decode_sample_gen_columns_budgeted_resp(resp[0u64..rc.to_u64()], mut out[0u64..n])
+    }
     fn reserved_generation_cells(dim: i32, cx: i32, cz: i32, sec_y: i32, mut out: [u64]) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || out.len() != GEN_CELL_MASK_WORDS { return false }
         let req: [u8; 16] = [0u8; 16]

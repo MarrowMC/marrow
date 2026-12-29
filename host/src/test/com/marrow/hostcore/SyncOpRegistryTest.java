@@ -339,6 +339,7 @@ public final class SyncOpRegistryTest {
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH), "write_chunk_sections_batch routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_WRITE_CHUNK_BIOMES_BATCH), "write_chunk_biomes_batch routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_RESERVED_GENERATION_CELLS), "reserved_generation_cells routed to worldGen");
+        check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_SAMPLE_GEN_COLUMNS_BUDGETED), "sample_gen_columns_budgeted routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_WORLD_SPAWN), "world_spawn routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_SET_STRUCTURE_SPACING), "set_structure_spacing routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_SET_STRUCTURE_ENABLED), "set_structure_enabled routed to worldGen");
@@ -848,6 +849,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_STRUCTURE_FIND"), "structure_find must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_STRUCTURE_FIND_POLL"), "structure_find_poll must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_RESERVED_GENERATION_CELLS"), "reserved_generation_cells must stay read-only");
+        check(readOnlyOps.contains("SYNC_OP_SAMPLE_GEN_COLUMNS_BUDGETED"), "sample_gen_columns_budgeted must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_WORLD_SPAWN"), "world_spawn must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_DIM_WORLDGEN_INFO"), "dim_worldgen_info must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_DIM_WORLDGEN_JSON"), "dim_worldgen_json must stay read-only");

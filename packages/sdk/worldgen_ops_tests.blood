@@ -2597,3 +2597,86 @@ test "issue_3497_simhost_chunk_decorate_cancel_event_parity" {
     }
     assert !std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool { st.event_cancelled })
 }
+
+test "issue_3568_sample_gen_columns_budgeted_codec_and_simhost" {
+    // 1. Wire codec round-trip and strict rejection.
+    let coords: [i32; 10] = [0i32, 0i32, 16i32, 0i32, 32i32, -16i32, 48i32, 16i32, -64i32, 64i32]
+    let req: [u8; 56] = [0u8; 56]
+    assert encode_sample_gen_columns_budgeted_req(mut req, 0i32, HEIGHTMAP_OCEAN_FLOOR_WG, GEN_SAMPLE_FLAG_OCCUPIED, 5_000_000u64, coords, 5u64)
+    assert wire.get_u16_le(req, 6u64) == 5u16
+    assert wire.get_u64_le(req, 8u64) == 5_000_000u64
+    assert !encode_sample_gen_columns_budgeted_req(mut req, 0i32, 9u8, 0u8, 100u64, coords, 1u64)
+    assert !encode_sample_gen_columns_budgeted_req(mut req, 0i32, 0u8, 0x80u8, 100u64, coords, 1u64)
+
+    let s_in: [GenColumnSample; 2] = [
+        GenColumnSample { height: 70i32, sea_level: 63i32, biome_hash: 11u64 },
+        GenColumnSample { height: 82i32, sea_level: 63i32, biome_hash: 22u64 },
+    ]
+    let resp: [u8; 48] = [0u8; 48]
+    let want_p: GenSampleProgress = GenSampleProgress { written: 2u32, elapsed_ns: 200u64, status: GEN_SAMPLE_STATUS_BUDGET_EXHAUSTED }
+    assert encode_sample_gen_columns_budgeted_resp(mut resp, want_p, s_in) == 48u64
+    let sentinel: GenColumnSample = GenColumnSample { height: -999i32, sea_level: -888i32, biome_hash: 0xDEADu64 }
+    let d_out: [GenColumnSample; 3] = [sentinel; 3]
+    assert decode_sample_gen_columns_budgeted_resp(resp, mut d_out) == want_p
+    assert d_out[0u64] == s_in[0u64] && d_out[1u64] == s_in[1u64] && d_out[2u64] == sentinel
+    // Non-zero reserved byte, trailing/short length, and ERROR with written > 0 fail closed.
+    resp[5u64] = 1u8
+    assert decode_sample_gen_columns_budgeted_resp(resp, mut d_out) == gen_sample_progress_error()
+    resp[5u64] = 0u8
+    assert decode_sample_gen_columns_budgeted_resp(resp[0u64..47u64], mut d_out) == gen_sample_progress_error()
+    resp[4u64] = GEN_SAMPLE_STATUS_ERROR
+    assert decode_sample_gen_columns_budgeted_resp(resp, mut d_out) == gen_sample_progress_error()
+
+    // 2. SimHost deterministic zero-progress, partial (with overshoot), and concatenated equality.
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let k: u64 = 0u64
+    while k < 5u64 {
+        sim_set_gen_column(s, 0i32, HEIGHTMAP_OCEAN_FLOOR_WG, coords[k * 2u64], coords[k * 2u64 + 1u64],
+            GenColumnSample { height: 50i32 + k.to_i32() * 7i32, sea_level: 63i32, biome_hash: 100u64 + k })
+        k += 1u64
+    }
+    sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+    provide { SimHost(s) } {
+        let full: [GenColumnSample; 5] = [sentinel; 5]
+        assert WorldRead.sample_gen_columns(0i32, HEIGHTMAP_OCEAN_FLOOR_WG, 0u8, coords, mut full) == 5u32
+
+        // Zero budget yields immediately with 0 written and untouched output.
+        let out: [GenColumnSample; 5] = [sentinel; 5]
+        assert WorldRead.sample_gen_columns_budgeted(0i32, HEIGHTMAP_OCEAN_FLOOR_WG, 0u8, coords, 0u64, mut out)
+            == GenSampleProgress { written: 0u32, elapsed_ns: 0u64, status: GEN_SAMPLE_STATUS_BUDGET_EXHAUSTED }
+        assert out[0u64] == sentinel
+
+        // Setup cost alone exceeding budget also yields zero progress.
+        sim_set_gen_sample_cost_ns(s, 500u64, 100u64)
+        assert WorldRead.sample_gen_columns_budgeted(0i32, HEIGHTMAP_OCEAN_FLOOR_WG, 0u8, coords, 500u64, mut out)
+            == GenSampleProgress { written: 0u32, elapsed_ns: 500u64, status: GEN_SAMPLE_STATUS_BUDGET_EXHAUSTED }
+        assert out[0u64] == sentinel
+
+        // Partial prefix (100 ns/col, 250 ns budget -> 3 written, 300 ns elapsed, tail untouched), then resume.
+        sim_set_gen_sample_cost_ns(s, 0u64, 100u64)
+        let p1: GenSampleProgress = WorldRead.sample_gen_columns_budgeted(0i32, HEIGHTMAP_OCEAN_FLOOR_WG, 0u8, coords, 250u64, mut out)
+        assert p1 == GenSampleProgress { written: 3u32, elapsed_ns: 300u64, status: GEN_SAMPLE_STATUS_BUDGET_EXHAUSTED }
+        assert out[3u64] == sentinel && out[4u64] == sentinel
+        let p2: GenSampleProgress = WorldRead.sample_gen_columns_budgeted(
+            0i32, HEIGHTMAP_OCEAN_FLOOR_WG, 0u8, coords[6u64..10u64], 200u64, mut out[3u64..5u64])
+        assert p2 == GenSampleProgress { written: 2u32, elapsed_ns: 200u64, status: GEN_SAMPLE_STATUS_COMPLETE }
+        assert out == full
+
+        // Empty input returns COMPLETE; invalid args, client domain, unloaded dim, and missing cap return ERROR.
+        let empty_c: [i32; 0] = []
+        assert WorldRead.sample_gen_columns_budgeted(0i32, 0u8, 0u8, empty_c, 0u64, mut out)
+            == GenSampleProgress { written: 0u32, elapsed_ns: 0u64, status: GEN_SAMPLE_STATUS_COMPLETE }
+        assert WorldRead.sample_gen_columns_budgeted(0i32, 0u8, 0u8, [1i32], 1000u64, mut out) == gen_sample_progress_error()
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldRead.sample_gen_columns_budgeted(0i32, 0u8, 0u8, coords, 1000u64, mut out) == gen_sample_progress_error()
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        sim_set_dimension_flags(s, 0i32, 0u32)
+        assert WorldRead.sample_gen_columns_budgeted(0i32, 0u8, 0u8, coords, 1000u64, mut out) == gen_sample_progress_error()
+        sim_set_dimension_flags(s, 0i32, DIM_FLAG_LOADED | DIM_FLAG_HAS_SKY_LIGHT)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_READ)
+        })
+        assert WorldRead.sample_gen_columns_budgeted(0i32, 0u8, 0u8, coords, 1000u64, mut out) == gen_sample_progress_error()
+    }
+}

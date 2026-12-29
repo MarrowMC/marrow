@@ -6935,6 +6935,15 @@ pub shareable service WorldRead {
     /// batch-local `BiomeSource.createCachingResolver`. Writes up to `min(pairs, out.len())` entries and returns
     /// the count written (`0` on odd `coords_xz`, `pairs > 256`, or invalid args). Server-only (safe in `HOOK_CHUNK_DECORATE`).
     fn sample_gen_columns(dim: i32, heightmap_kind: u8, flags: u8, coords_xz: [i32], mut out: [GenColumnSample]) -> u32
+    /// Best-effort time-budgeted variant of `sample_gen_columns` for up to `GEN_SAMPLE_MAX_COLUMNS` (`256`)
+    /// flat `(x, z)` pairs. Reuses one batch-local `BiomeSource.createCachingResolver` for the sampled prefix,
+    /// checks elapsed `System.nanoTime()` between columns against `max_work_ns` (one expensive column or pause
+    /// may overshoot), writes an ordered prefix into `out[0..written]`, and leaves `out[written..]` untouched.
+    /// When `status == GEN_SAMPLE_STATUS_BUDGET_EXHAUSTED`, resubmit `coords_xz[(written * 2)..]` on a later
+    /// tick; `max_work_ns == 0` yields immediately with `written == 0` when `min(pairs, out.len()) > 0`.
+    /// Returns `GEN_SAMPLE_STATUS_ERROR` (`written == 0`) on invalid args, client/remote hooks, missing
+    /// `.WorldRead`, or an unavailable dimension. Server-only (safe in `HOOK_CHUNK_DECORATE`).
+    fn sample_gen_columns_budgeted(dim: i32, heightmap_kind: u8, flags: u8, coords_xz: [i32], max_work_ns: u64, mut out: [GenColumnSample]) -> GenSampleProgress
     /// Writes sorted, deduplicated `Registries.STRUCTURE` ID hashes (`xxh64("ns:path", 0)`) for every non-empty
     /// entry in `ChunkAccess.getAllReferences()` for chunk `(dim, cx, cz)`, up to `min(out_hashes.len(), 256)`.
     /// Reads the active `HOOK_CHUNK_DECORATE` `WorldGenRegion`, active `HOOK_CHUNK_GEN` chunk, or already-loaded

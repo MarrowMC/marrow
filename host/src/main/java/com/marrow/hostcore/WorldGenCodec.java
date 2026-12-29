@@ -87,6 +87,8 @@ public final class WorldGenCodec {
     public static final int SYNC_OP_WRITE_CHUNK_SECTIONS_BATCH = 725;
     /** Atomically write 1..=256 uniform/paletted 4x4x4 quart-biome sections of one chunk (mutating, server-only). */
     public static final int SYNC_OP_WRITE_CHUNK_BIOMES_BATCH = 726;
+    /** Best-effort time-budgeted unloaded-chunk column sampling (read-only, server-only). */
+    public static final int SYNC_OP_SAMPLE_GEN_COLUMNS_BUDGETED = 727;
     /** Number of {@code u64} words per 16x16x16 section reservation mask ({@code 4,096} bits, YZX order). */
     public static final int GEN_CELL_MASK_WORDS = 64;
     /** Byte length of one 64-word reservation mask. */
@@ -435,7 +437,22 @@ public final class WorldGenCodec {
         GEN_SAMPLE_FLAG_SKIP_HEIGHT | GEN_SAMPLE_FLAG_SKIP_BIOME | GEN_SAMPLE_FLAG_OCCUPIED;
     public static final int GEN_SAMPLE_MAX_COLUMNS = 256;
     public static final int GEN_SAMPLE_REQ_HDR_BYTES = 8;
+    public static final int GEN_SAMPLE_BUDGETED_REQ_HDR_BYTES = 16;
+    public static final int GEN_SAMPLE_BUDGETED_RESP_HDR_BYTES = 16;
+    public static final int GEN_SAMPLE_STATUS_COMPLETE = 0;
+    public static final int GEN_SAMPLE_STATUS_BUDGET_EXHAUSTED = 1;
+    public static final int GEN_SAMPLE_STATUS_ERROR = 2;
     public static final int GEN_COLUMN_SAMPLE_BYTES = 16;
+
+    /** Encodes the 16-byte {@link #SYNC_OP_SAMPLE_GEN_COLUMNS_BUDGETED} response header at offset 0. */
+    public static void writeGenSampleBudgetedHeader(byte[] out, int written, int status, long elapsedNs) {
+        PlayerOpsCodec.putLe32(out, 0, written);
+        out[4] = (byte) status;
+        out[5] = 0;
+        out[6] = 0;
+        out[7] = 0;
+        PlayerOpsCodec.putLe64(out, 8, elapsedNs);
+    }
 
     // --- chunk_structure_refs ---
     public static final int CHUNK_STRUCTURE_REFS_MAX = 256;

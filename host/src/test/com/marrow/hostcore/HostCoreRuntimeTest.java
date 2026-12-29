@@ -22492,6 +22492,14 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-1023.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x3B1F7607FA65DEB8L, 0L, 5141, "0.3.23"),
             HostAbi.MC_26_4_1, true).ok(), "i3349: prior 1023-op SDK_SCHEMA_HASH stays compatible");
+        checkEq(727, WorldGenCodec.SYNC_OP_SAMPLE_GEN_COLUMNS_BUDGETED, "i3568: sync op 727");
+        check(WorldGenCodec.isWorldGenSyncOp(727), "i3568: 727 in range");
+        check(VersionPolicy.checkClotCompat("prev-1024.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x04654E99C8738E17L, 0L, 5141, "0.3.23"),
+            HostAbi.MC_26_4_1, true).ok(), "i3568: prior 1024-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-1025.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x53AE391A22ABF62FL, 0L, 5141, "0.3.23"),
+            HostAbi.MC_26_4_1, true).ok(), "i3568: prior 1025-op SDK_SCHEMA_HASH stays compatible");
         check(ClientVfxCodec.isClientSyncOp(457) && !ClientVfxCodec.isCommonSyncOp(457), "i1777: client-only 457");
         checkEq(12, ClientVfxCodec.SET_LIGHTMAP_NIGHT_VISION_SYNC_BYTES, "i1777: sync bytes == 12");
         check(ClientVfxCodec.isValidLightmapNightVision(-5.0f, 0) && ClientVfxCodec.isValidLightmapNightVision(0.0f, 0x00FFFFFF) && ClientVfxCodec.isValidLightmapNightVision(1.0f, 0x009FB5EA), "i1777: valid");

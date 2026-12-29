@@ -108,6 +108,33 @@ pub const GEN_SAMPLE_MAX_COLUMNS: u64 = 256u64
 pub const GEN_SAMPLE_REQ_HDR_BYTES: u64 = 8u64
 /// Byte stride of one encoded `GenColumnSample` (`height:i32, sea_level:i32, biome_hash:u64`).
 pub const GEN_COLUMN_SAMPLE_BYTES: u64 = 16u64
+/// Fixed header byte length of an `OP_WR_SAMPLE_GEN_COLUMNS_BUDGETED` request (`dim:i32, kind:u8, flags:u8, count:u16, max_work_ns:u64`).
+pub const GEN_SAMPLE_BUDGETED_REQ_HDR_BYTES: u64 = 16u64
+/// Fixed header byte length of an `OP_WR_SAMPLE_GEN_COLUMNS_BUDGETED` response (`written:u32, status:u8, reserved:u8[3], elapsed_ns:u64`).
+pub const GEN_SAMPLE_BUDGETED_RESP_HDR_BYTES: u64 = 16u64
+/// `GenSampleProgress.status`: every requested column (`min(pairs, out.len())`) was sampled and written.
+pub const GEN_SAMPLE_STATUS_COMPLETE: u8 = 0u8
+/// `GenSampleProgress.status`: stopped early after reaching `max_work_ns`; `out[0..written]` holds the ordered prefix.
+pub const GEN_SAMPLE_STATUS_BUDGET_EXHAUSTED: u8 = 1u8
+/// `GenSampleProgress.status`: invalid arguments, denied side/capability, or unavailable dimension (`written == 0`).
+pub const GEN_SAMPLE_STATUS_ERROR: u8 = 2u8
+
+/// Progress and outcome returned by `WorldRead.sample_gen_columns_budgeted`.
+@derive(Copy, Eq)
+pub struct GenSampleProgress {
+    /// Number of ordered `GenColumnSample` entries written to `out[0..written]` (`0..=256`).
+    pub written: u32
+    /// Best-effort elapsed sampling work in nanoseconds (`0` on error or empty input).
+    pub elapsed_ns: u64
+    /// Outcome code (`GEN_SAMPLE_STATUS_COMPLETE`, `GEN_SAMPLE_STATUS_BUDGET_EXHAUSTED`, or `GEN_SAMPLE_STATUS_ERROR`).
+    pub status: u8
+}
+
+/// Returns an error `GenSampleProgress` (`written = 0`, `elapsed_ns = 0`, `status = GEN_SAMPLE_STATUS_ERROR`).
+@budget(max_heap_allocs: 0)
+pub fn gen_sample_progress_error() -> GenSampleProgress {
+    GenSampleProgress { written: 0u32, elapsed_ns: 0u64, status: GEN_SAMPLE_STATUS_ERROR }
+}
 
 /// Maximum structure ID hashes returned by one `WorldRead.chunk_structure_refs` call.
 pub const CHUNK_STRUCTURE_REFS_MAX: u64 = 256u64
@@ -388,6 +415,97 @@ pub fn decode_sample_gen_columns_resp(src: [u8], mut out: [GenColumnSample]) -> 
         i += 1u64
     }
     n.to_u32()
+}
+
+/// Encodes an `OP_WR_SAMPLE_GEN_COLUMNS_BUDGETED` request for `count` `(x, z)` pairs and `max_work_ns` into `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_sample_gen_columns_budgeted_req(
+    mut dst: [u8],
+    dim: i32,
+    heightmap_kind: u8,
+    flags: u8,
+    max_work_ns: u64,
+    coords_xz: [i32],
+    count: u64,
+) -> bool {
+    if heightmap_kind > GEN_HEIGHTMAP_MAX || (flags & (~GEN_SAMPLE_FLAGS_MASK)) != 0u8 { return false }
+    if count > GEN_SAMPLE_MAX_COLUMNS || coords_xz.len() < count * 2u64 { return false }
+    let need: u64 = GEN_SAMPLE_BUDGETED_REQ_HDR_BYTES + count * 8u64
+    if dst.len() < need { return false }
+    wire.put_i32_le(mut dst, 0u64, dim)
+    dst[4u64] = heightmap_kind
+    dst[5u64] = flags
+    wire.put_u16_le(mut dst, 6u64, count.to_u16())
+    wire.put_u64_le(mut dst, 8u64, max_work_ns)
+    let i: u64 = 0u64
+    while i < count {
+        let at: u64 = GEN_SAMPLE_BUDGETED_REQ_HDR_BYTES + i * 8u64
+        wire.put_i32_le(mut dst, at, coords_xz[i * 2u64])
+        wire.put_i32_le(mut dst, at + 4u64, coords_xz[i * 2u64 + 1u64])
+        i += 1u64
+    }
+    true
+}
+
+/// Encodes an `OP_WR_SAMPLE_GEN_COLUMNS_BUDGETED` response (`16` B header + `prog.written * 16` B samples) into `dst`.
+///
+/// Returns total bytes written, or `0` when `prog`, `samples`, or `dst` is invalid.
+@budget(max_heap_allocs: 0)
+pub fn encode_sample_gen_columns_budgeted_resp(
+    mut dst: [u8],
+    prog: GenSampleProgress,
+    samples: [GenColumnSample],
+) -> u64 {
+    let n: u64 = prog.written.to_u64()
+    if prog.status > GEN_SAMPLE_STATUS_ERROR || n > GEN_SAMPLE_MAX_COLUMNS || samples.len() < n { return 0u64 }
+    if prog.status == GEN_SAMPLE_STATUS_ERROR && n != 0u64 { return 0u64 }
+    let need: u64 = GEN_SAMPLE_BUDGETED_RESP_HDR_BYTES + n * GEN_COLUMN_SAMPLE_BYTES
+    if dst.len() < need { return 0u64 }
+    wire.put_u32_le(mut dst, 0u64, prog.written)
+    dst[4u64] = prog.status
+    dst[5u64] = 0u8
+    dst[6u64] = 0u8
+    dst[7u64] = 0u8
+    wire.put_u64_le(mut dst, 8u64, prog.elapsed_ns)
+    let i: u64 = 0u64
+    while i < n {
+        let at: u64 = GEN_SAMPLE_BUDGETED_RESP_HDR_BYTES + i * GEN_COLUMN_SAMPLE_BYTES
+        wire.put_i32_le(mut dst, at, samples[i].height)
+        wire.put_i32_le(mut dst, at + 4u64, samples[i].sea_level)
+        wire.put_u64_le(mut dst, at + 8u64, samples[i].biome_hash)
+        i += 1u64
+    }
+    need
+}
+
+/// Strictly decodes an `OP_WR_SAMPLE_GEN_COLUMNS_BUDGETED` response into `out[0..written]`,
+/// leaving `out[written..]` untouched. Returns `gen_sample_progress_error()` on malformed input.
+@budget(max_heap_allocs: 0)
+pub fn decode_sample_gen_columns_budgeted_resp(src: [u8], mut out: [GenColumnSample]) -> GenSampleProgress {
+    if src.len() < GEN_SAMPLE_BUDGETED_RESP_HDR_BYTES { return gen_sample_progress_error() }
+    let written: u32 = wire.get_u32_le(src, 0u64)
+    let status: u8 = src[4u64]
+    if src[5u64] != 0u8 || src[6u64] != 0u8 || src[7u64] != 0u8 { return gen_sample_progress_error() }
+    let n: u64 = written.to_u64()
+    if status > GEN_SAMPLE_STATUS_ERROR || n > GEN_SAMPLE_MAX_COLUMNS || n > out.len() {
+        return gen_sample_progress_error()
+    }
+    if status == GEN_SAMPLE_STATUS_ERROR && n != 0u64 { return gen_sample_progress_error() }
+    if src.len() != GEN_SAMPLE_BUDGETED_RESP_HDR_BYTES + n * GEN_COLUMN_SAMPLE_BYTES {
+        return gen_sample_progress_error()
+    }
+    let elapsed_ns: u64 = wire.get_u64_le(src, 8u64)
+    let i: u64 = 0u64
+    while i < n {
+        let at: u64 = GEN_SAMPLE_BUDGETED_RESP_HDR_BYTES + i * GEN_COLUMN_SAMPLE_BYTES
+        out[i] = GenColumnSample {
+            height: wire.get_i32_le(src, at),
+            sea_level: wire.get_i32_le(src, at + 4u64),
+            biome_hash: wire.get_u64_le(src, at + 8u64),
+        }
+        i += 1u64
+    }
+    GenSampleProgress { written, elapsed_ns, status }
 }
 
 /// Decodes an `OP_WR_CHUNK_STRUCTURE_REFS` response (`count:u32` + `count * 8` B LE hashes) into `out_hashes`.
@@ -1475,6 +1593,10 @@ pub struct SimStructureStart {
 pub struct SimWorldGenState {
     /// Default sample returned by `sample_gen_columns` when no explicit entry matches.
     pub default_sample: GenColumnSample
+    /// Deterministic per-call setup cost in nanoseconds charged by `sample_gen_columns_budgeted` in `SimHost`.
+    pub sample_setup_cost_ns: u64
+    /// Deterministic per-column cost in nanoseconds charged by `sample_gen_columns_budgeted` in `SimHost`.
+    pub sample_col_cost_ns: u64
     /// Explicit per-column sample overrides.
     pub columns: Vec<SimGenColumnEntry>
     /// Open-addressing hash table over `columns` (`0` = empty, `idx + 1` = dense index), keyed by `(dim, kind, x, z)`.
@@ -1531,6 +1653,8 @@ pub struct SimWorldGenState {
 pub fn sim_worldgen_state_new() -> SimWorldGenState {
     SimWorldGenState {
         default_sample: GenColumnSample { height: 64i32, sea_level: 63i32, biome_hash: 0u64 },
+        sample_setup_cost_ns: 0u64,
+        sample_col_cost_ns: 0u64,
         columns: Vec.new<SimGenColumnEntry>(),
         column_slots: Vec.new<u64>(),
         column_indexed_len: 0u64,
@@ -1740,38 +1864,113 @@ pub fn sim_sample_gen_columns_locked(
     let occ: bool = (flags & GEN_SAMPLE_FLAG_OCCUPIED) != 0u8
     let i: u64 = 0u64
     while i < n {
-        let x: i32 = coords_xz[i * 2u64]
-        let z: i32 = coords_xz[i * 2u64 + 1u64]
-        let s: GenColumnSample = wg.default_sample
-        if wg.column_indexed_len == wg.columns.len() && wg.column_slots.len() > 0u64 {
-            if sim_gen_col_find_indexed(wg, dim, heightmap_kind, x, z) is .Some(ei) {
-                s = wg.columns[ei].sample
-            } else if sim_gen_col_find_indexed(wg, dim, 255u8, x, z) is .Some(wi) {
-                s = wg.columns[wi].sample
-            }
-        } else {
-            let found_exact: bool = false
-            let j: u64 = 0u64
-            while j < wg.columns.len() {
-                let e: SimGenColumnEntry = wg.columns[j]
-                if e.dim == dim && e.x == x && e.z == z {
-                    if e.kind == heightmap_kind {
-                        s = e.sample
-                        found_exact = true
-                        break
-                    } else if e.kind == 255u8 && !found_exact {
-                        s = e.sample
-                    }
-                }
-                j += 1u64
-            }
-        }
-        let h: i32 = if skip_h { s.sea_level } else if occ { s.height - 1i32 } else { s.height }
-        let bh: u64 = if skip_b { 0u64 } else { s.biome_hash }
-        out[i] = GenColumnSample { height: h, sea_level: s.sea_level, biome_hash: bh }
+        out[i] = sim_sample_one_gen_column_locked(
+            wg, dim, heightmap_kind, skip_h, skip_b, occ,
+            coords_xz[i * 2u64], coords_xz[i * 2u64 + 1u64],
+        )
         i += 1u64
     }
     n.to_u32()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_sample_one_gen_column_locked(
+    wg: SimWorldGenState,
+    dim: i32,
+    heightmap_kind: u8,
+    skip_h: bool,
+    skip_b: bool,
+    occ: bool,
+    x: i32,
+    z: i32,
+) -> GenColumnSample {
+    let s: GenColumnSample = wg.default_sample
+    if wg.column_indexed_len == wg.columns.len() && wg.column_slots.len() > 0u64 {
+        if sim_gen_col_find_indexed(wg, dim, heightmap_kind, x, z) is .Some(ei) {
+            s = wg.columns[ei].sample
+        } else if sim_gen_col_find_indexed(wg, dim, 255u8, x, z) is .Some(wi) {
+            s = wg.columns[wi].sample
+        }
+    } else {
+        let found_exact: bool = false
+        let j: u64 = 0u64
+        while j < wg.columns.len() {
+            let e: SimGenColumnEntry = wg.columns[j]
+            if e.dim == dim && e.x == x && e.z == z {
+                if e.kind == heightmap_kind {
+                    s = e.sample
+                    found_exact = true
+                    break
+                } else if e.kind == 255u8 && !found_exact {
+                    s = e.sample
+                }
+            }
+            j += 1u64
+        }
+    }
+    let h: i32 = if skip_h { s.sea_level } else if occ { s.height - 1i32 } else { s.height }
+    let bh: u64 = if skip_b { 0u64 } else { s.biome_hash }
+    GenColumnSample { height: h, sea_level: s.sea_level, biome_hash: bh }
+}
+
+/// Configures deterministic simulated setup and per-column costs (in nanoseconds) used by
+/// `WorldRead.sample_gen_columns_budgeted` in `SimHost`.
+pub fn sim_set_gen_sample_cost_ns(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    setup_ns: u64,
+    per_column_ns: u64,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.worldgen.sample_setup_cost_ns = setup_ns
+        st.worldgen.sample_col_cost_ns = per_column_ns
+    })
+}
+
+/// Locked `SimWorldGenState` implementation of `WorldRead.sample_gen_columns_budgeted`.
+///
+/// Charges `wg.sample_setup_cost_ns` before the first column and `wg.sample_col_cost_ns` after
+/// each sampled column, stopping with `GEN_SAMPLE_STATUS_BUDGET_EXHAUSTED` once `elapsed >= max_work_ns`
+/// and leaving `out[written..]` untouched.
+@budget(max_heap_allocs: 0)
+pub fn sim_sample_gen_columns_budgeted_locked(
+    wg: SimWorldGenState,
+    dim: i32,
+    heightmap_kind: u8,
+    flags: u8,
+    coords_xz: [i32],
+    max_work_ns: u64,
+    mut out: [GenColumnSample],
+) -> GenSampleProgress {
+    if heightmap_kind > GEN_HEIGHTMAP_MAX || (flags & (~GEN_SAMPLE_FLAGS_MASK)) != 0u8 {
+        return gen_sample_progress_error()
+    }
+    if (coords_xz.len() % 2u64) != 0u64 { return gen_sample_progress_error() }
+    let pairs: u64 = coords_xz.len() / 2u64
+    if pairs > GEN_SAMPLE_MAX_COLUMNS { return gen_sample_progress_error() }
+    let n: u64 = if pairs < out.len() { pairs } else { out.len() }
+    if n == 0u64 {
+        return GenSampleProgress { written: 0u32, elapsed_ns: 0u64, status: GEN_SAMPLE_STATUS_COMPLETE }
+    }
+    if max_work_ns == 0u64 {
+        return GenSampleProgress { written: 0u32, elapsed_ns: 0u64, status: GEN_SAMPLE_STATUS_BUDGET_EXHAUSTED }
+    }
+    let skip_h: bool = (flags & GEN_SAMPLE_FLAG_SKIP_HEIGHT) != 0u8
+    let skip_b: bool = (flags & GEN_SAMPLE_FLAG_SKIP_BIOME) != 0u8
+    let occ: bool = (flags & GEN_SAMPLE_FLAG_OCCUPIED) != 0u8
+    let elapsed: u64 = wg.sample_setup_cost_ns
+    let i: u64 = 0u64
+    while i < n {
+        if elapsed >= max_work_ns {
+            return GenSampleProgress { written: i.to_u32(), elapsed_ns: elapsed, status: GEN_SAMPLE_STATUS_BUDGET_EXHAUSTED }
+        }
+        out[i] = sim_sample_one_gen_column_locked(
+            wg, dim, heightmap_kind, skip_h, skip_b, occ,
+            coords_xz[i * 2u64], coords_xz[i * 2u64 + 1u64],
+        )
+        elapsed = std.u64.saturating_add(elapsed, wg.sample_col_cost_ns)
+        i += 1u64
+    }
+    GenSampleProgress { written: n.to_u32(), elapsed_ns: elapsed, status: GEN_SAMPLE_STATUS_COMPLETE }
 }
 
 /// Locked `SimWorldGenState` implementation of `WorldRead.chunk_structure_refs`.
