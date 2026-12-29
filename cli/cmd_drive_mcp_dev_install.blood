@@ -947,22 +947,23 @@ priv fn json_array_elem_ranges(arr_raw: [u8]) -> Vec<(u64, u64)> {
 }
 
 priv fn format_dev_events_response(raw_body: [u8], opts: DevEventsOpts) -> Result<str, str> {
-    let hdr: Option<(u64, u64, std.json.Cursor)> = try {
+    let hdr: Option<(u64, Option<str>, u64, std.json.Cursor)> = try {
         let cur: std.json.Cursor = std.json.Cursor.new(raw_body)
         if !(cur.kind()? is .Object) {
             return .Err("malformed /dev-events response: expected JSON object")
         }
         let ns: u64 = cur.field("next_seq")?.as_u64()?
+        let sid: Option<str> = cur.opt_str("session_id")?
         let dr: u64 = cur.field("dropped")?.as_u64()?
         let ents: std.json.Cursor = cur.field("entries")?
         if !(ents.kind()? is .Array) {
             return .Err("malformed /dev-events response: entries must be an array")
         }
-        .Some((ns, dr, ents))
+        .Some((ns, move sid, dr, ents))
     } catch {
         std.json.Bad { .. } => .None,
     }
-    let .Some((srv_next_seq, dropped, ents)) = hdr else {
+    let .Some((srv_next_seq, session_id_opt, dropped, ents)) = hdr else {
         return .Err("malformed /dev-events response")
     }
 
@@ -1053,9 +1054,13 @@ priv fn format_dev_events_response(raw_body: [u8], opts: DevEventsOpts) -> Resul
         }
     }
 
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64 + entries_buf.len())
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(144u64 + entries_buf.len())
     out.push_str("{\"next_seq\":")
     out.push_u64(out_next_seq)
+    if session_id_opt is .Some(sid) && sid.len() > 0u64 {
+        out.push_str(",\"session_id\":")
+        json_push_str(mut out, sid)
+    }
     out.push_str(",\"dropped\":")
     out.push_u64(dropped)
     out.push_str(",\"truncated\":")
@@ -6042,6 +6047,7 @@ priv fn mcp_push_bench_output_schema(mut b: std.bytes.Bytes) {
 priv fn mcp_push_logs_output_schema(mut b: std.bytes.Bytes) {
     b.push_str(",\"outputSchema\":{\"type\":\"object\",\"description\":\"${MCP_UNTRUSTED_SCHEMA_DESC}\",\"properties\":{")
     b.push_str("\"next_seq\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"session_id\":{\"type\":\"string\",\"description\":\"Non-secret opaque agent session ID generated at server start. Compare against a saved cursor and restart from the retained beginning when it changes.\"},")
     b.push_str("\"oldest_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Oldest retained log sequence number before filtering (equals next_seq when the ring is empty).\"},")
     b.push_str("\"since_before_retention\":{\"type\":\"boolean\",\"description\":\"True when the requested since cursor (treating 0 as 1) precedes oldest_seq; earlier records were evicted and may have been lost, without claiming they matched the filter.\"},")
     b.push_str("\"entries\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"seq\":{\"type\":\"integer\",\"minimum\":0},\"level\":{\"type\":\"integer\",\"minimum\":0},\"mod_id\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"},\"trap_msg\":{\"type\":\"string\"},\"quarantined\":{\"type\":\"boolean\"}},\"required\":[\"seq\",\"level\",\"mod_id\",\"msg\",\"trap_msg\",\"quarantined\"],\"additionalProperties\":true}}")
@@ -6051,6 +6057,7 @@ priv fn mcp_push_logs_output_schema(mut b: std.bytes.Bytes) {
 priv fn mcp_push_events_output_schema(mut b: std.bytes.Bytes) {
     b.push_str(",\"outputSchema\":{\"type\":\"object\",\"description\":\"${MCP_UNTRUSTED_SCHEMA_DESC}\",\"properties\":{")
     b.push_str("\"next_seq\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"session_id\":{\"type\":\"string\",\"description\":\"Non-secret opaque agent session ID generated at server start. Compare against a saved cursor and restart from the retained beginning when it changes.\"},")
     b.push_str("\"dropped\":{\"type\":\"integer\",\"minimum\":0},")
     b.push_str("\"truncated\":{\"type\":\"boolean\"},")
     b.push_str("\"decode\":{\"type\":\"string\",\"enum\":[\"base64\",\"utf8\",\"json\"]},")
@@ -11319,4 +11326,13 @@ test "cli_issue_3381_mc_events_tail_formats_only_retained_suffix" {
         std.json.Bad { .. } => false,
     }
     assert ok_order
+}
+
+test "cli_issue_3384_format_dev_events_preserves_session_id" {
+    let opts: DevEventsOpts = DevEventsOpts { decode: .Base64, max_bytes: 65_536u64, is_tail: false, max_count: 64u64 }
+    let raw: [u8] = "{\"next_seq\":17,\"session_id\":\"0123456789abcdef0123456789abcdef\",\"dropped\":0,\"entries\":[]}"
+    let .Ok { value: out } = format_dev_events_response(raw, opts) else { assert false; return }
+    assert out == "{\"next_seq\":17,\"session_id\":\"0123456789abcdef0123456789abcdef\",\"dropped\":0,\"truncated\":false,\"decode\":\"base64\",\"entries\":[]}"
+    let wire_res: str = mcp_tool_json_result(out, true)
+    assert wire_res.contains("\"isError\":false") && wire_res.contains("0123456789abcdef0123456789abcdef")
 }

@@ -5162,3 +5162,43 @@ test "issue_3548_state_pos_round_trips_across_integer_boundaries" {
     let (okc, _okb) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/wait", 4u64, "{\"state_eq\":{\"pos.0\":4000000},\"timeout_ms\":0}")
     assert okc == 200u16
 }
+
+test "issue_3384_session_id_scopes_logs_and_dev_events_cursors" {
+    let s1: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 42113u32)
+    let s2: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 42113u32)
+    s1.ready = true
+    s2.ready = true
+    set_session_id(mut s1, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    set_session_id(mut s2, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+
+    // Empty responses include session_id and never expose the bearer token.
+    let e1_empty: str = encode_dev_events_json(s1, 1u64, "", .None, 64u64)
+    let t1_empty: str = encode_dev_events_tail_json(s1, 1u64, "", .None, 64u64)
+    let l1_empty: str = encode_logs_json(s1, 1u64, "", true)
+    assert e1_empty == "{\"next_seq\":1,\"session_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"dropped\":0,\"entries\":[]}"
+    assert t1_empty == e1_empty
+    assert l1_empty == "{\"next_seq\":1,\"session_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"oldest_seq\":1,\"since_before_retention\":false,\"entries\":[]}"
+    assert !e1_empty.contains(TEST_TOKEN) && !l1_empty.contains(TEST_TOKEN)
+
+    // Identical next_seq across a simulated restart is distinguishable via session_id.
+    for i in 1u64..10u64 {
+        record_log(mut s1, 1u8, "terrain", "ok", "")
+        assert record_dev_event(mut s1, "terrain", 42u32, i, "ok")
+        let mid: str = if i == 3u64 { "landing" } else { "terrain" }
+        record_log(mut s2, 1u8, mid, "ok", "")
+        assert record_dev_event(mut s2, mid, 42u32, i, "ok")
+    }
+    let l1: str = encode_logs_json(s1, 8u64, "landing", true)
+    let l2: str = encode_logs_json(s2, 8u64, "landing", true)
+    let e1: str = encode_dev_events_json(s1, 8u64, "landing", .None, 64u64)
+    let e2: str = encode_dev_events_json(s2, 8u64, "landing", .None, 64u64)
+    assert l1 != l2 && l1.contains("\"session_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"") && l2.contains("\"session_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"")
+    assert e1 != e2 && e1.contains("\"session_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"") && e2.contains("\"session_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"")
+
+    // CSPRNG generator produces a 32-char lowercase hex string.
+    provide { std.sys.Random.Live } {
+        let .Some(g1) = generate_agent_session_id() else { assert false; return }
+        let .Some(g2) = generate_agent_session_id() else { assert false; return }
+        assert g1.len() == 32u64 && g2.len() == 32u64 && g1 != g2
+    }
+}

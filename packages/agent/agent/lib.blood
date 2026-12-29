@@ -489,6 +489,9 @@ pub struct AgentServer {
     pub port: u32
     /// 64-character lowercase hex 256-bit bearer authentication token.
     pub token: str
+    /// Non-secret opaque session ID (32 lowercase hex chars generated at `start_server`, or `""`
+    /// on offline servers until `set_session_id` is called) emitted on `/logs` and `/dev-events`.
+    pub session_id: str
     /// Minecraft game directory containing `.marrow/control.json`.
     pub game_dir: str
     /// Minecraft version string (for example `"1.21.1"`).
@@ -1717,6 +1720,7 @@ pub fn new_offline(game_dir: str, mc_ver: str, token: str, port: u32) -> AgentSe
         ready: false,
         port: port,
         token: token.clone(),
+        session_id: "",
         game_dir: game_dir.clone(),
         mc_ver: mc_ver.clone(),
         pid: 0u32,
@@ -1872,6 +1876,33 @@ priv fn generate_agent_token() -> Option<str> needs { std.sys.Random } {
     .Some(prim.encode_hex_bytes(rand_bytes.view_of()))
 }
 
+/// Generates a non-secret 128-bit (32 lowercase hex char) opaque agent session identifier
+/// independently of the bearer authentication token.
+pub fn generate_agent_session_id() -> Option<str> needs { std.sys.Random } {
+    let rand_bytes: Vec<u8> = try {
+        std.sys.Random.bytes(16u64)?
+    } catch {
+        std.os.Errno { .. } => return .None,
+    }
+    if rand_bytes.len() != 16u64 {
+        return .None
+    }
+    .Some(prim.encode_hex_bytes(rand_bytes.view_of()))
+}
+
+/// Sets the non-secret opaque `session_id` reported alongside `next_seq` on `GET /logs` and
+/// `GET /dev-events` (primarily for offline fixtures and deterministic tests).
+pub fn set_session_id(mut srv: AgentServer, session_id: str) {
+    srv.session_id = session_id.clone()
+}
+
+priv fn push_opt_session_id_json(mut out: std.bytes.Bytes, session_id: str) {
+    if session_id.len() > 0u64 {
+        out.push_str(",\"session_id\":")
+        push_json_str(mut out, session_id, 64u64)
+    }
+}
+
 priv fn encode_control_json(
     pid_u64: u64,
     port: u32,
@@ -1963,6 +1994,9 @@ pub fn start_server(
     let .Some(token) = generate_agent_token() else {
         return new_offline(game_dir, mc_ver, "", 0u32)
     }
+    let .Some(session_id) = generate_agent_session_id() else {
+        return new_offline(game_dir, mc_ver, "", 0u32)
+    }
 
     let bound: i32 = sys.SysC.msys_ipc_listen(port_hint)
     if bound <= 0i32 && port_hint != 0u32 {
@@ -1983,7 +2017,9 @@ pub fn start_server(
         return new_offline(game_dir, mc_ver, "", 0u32)
     }
 
-    finalize_started_server(game_dir, mc_ver, token, port, pid_u64, port_hint)
+    let srv: AgentServer = finalize_started_server(game_dir, mc_ver, token, port, pid_u64, port_hint)
+    srv.session_id = move session_id
+    srv
 }
 
 /// Closes the loopback IPC listener (and all parked clients), removes `control.json`,
@@ -5869,6 +5905,7 @@ priv fn encode_logs_json(srv: AgentServer, since: u64, mod_filter: [u8], hide_sl
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64 + n * 72u64)
     out.push_str("{\"next_seq\":")
     push_dec_u64(mut out, srv.next_log_seq)
+    push_opt_session_id_json(mut out, srv.session_id)
     out.push_str(",\"oldest_seq\":")
     push_dec_u64(mut out, oldest_seq)
     out.push_str(",\"since_before_retention\":")

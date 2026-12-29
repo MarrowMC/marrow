@@ -523,6 +523,17 @@ priv fn push_dev_event_json(mut out: std.bytes.Bytes, entry: DevEvent) {
     out.push_str("\"}")
 }
 
+priv fn encode_empty_dev_events_json(session_id: str) -> str {
+    if session_id.len() == 0u64 {
+        return "{\"next_seq\":1,\"dropped\":0,\"entries\":[]}"
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64)
+    out.push_str("{\"next_seq\":1")
+    push_opt_session_id_json(mut out, session_id)
+    out.push_str(",\"dropped\":0,\"entries\":[]}")
+    finish_utf8(out)
+}
+
 priv fn encode_dev_events_json(
     srv: AgentServer,
     since: u64,
@@ -531,7 +542,7 @@ priv fn encode_dev_events_json(
     limit: u64,
 ) -> str {
     if srv.dev_ext.is_empty() {
-        return "{\"next_seq\":1,\"dropped\":0,\"entries\":[]}"
+        return encode_empty_dev_events_json(srv.session_id)
     }
     let ring: DevEventRing = srv.dev_ext[0u64].ring
     let n: u64 = ring.len
@@ -557,6 +568,7 @@ priv fn encode_dev_events_json(
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(est_bytes)
     out.push_str("{\"next_seq\":")
     push_dec_u64(mut out, resp_next_seq)
+    push_opt_session_id_json(mut out, srv.session_id)
     out.push_str(",\"dropped\":")
     push_dec_u64(mut out, ring.dropped)
     out.push_str(",\"entries\":[")
@@ -585,7 +597,7 @@ priv fn encode_dev_events_tail_json(
     tail: u64,
 ) -> str {
     if srv.dev_ext.is_empty() {
-        return "{\"next_seq\":1,\"dropped\":0,\"entries\":[]}"
+        return encode_empty_dev_events_json(srv.session_id)
     }
     let ring: DevEventRing = srv.dev_ext[0u64].ring
     let n: u64 = ring.len
@@ -612,6 +624,7 @@ priv fn encode_dev_events_tail_json(
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(est_bytes)
     out.push_str("{\"next_seq\":")
     push_dec_u64(mut out, ring.next_seq)
+    push_opt_session_id_json(mut out, srv.session_id)
     out.push_str(",\"dropped\":")
     push_dec_u64(mut out, ring.dropped)
     out.push_str(",\"entries\":[")
