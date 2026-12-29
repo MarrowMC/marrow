@@ -5018,3 +5018,36 @@ test "issue_3360_state_and_wait_expose_step_remaining" {
     assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/wait", 10u64, "{\"state_eq\":{\"step_remaining\":0},\"timeout_ms\":0}").0 == 200u16
     assert is_reserved_state_key("step_remaining")
 }
+
+test "issue_3390_reject_unmapped_numeric_glfw_key_codes" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 41240u32)
+    srv.ready = true
+    srv.host_synth_input = true
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // Exact count of keys mapped by InputDpiNormalizer.glfwToSdlScancode is 117.
+    let count: u32 = 0u32
+    for c in 0u32..512u32 {
+        if is_supported_glfw_key_code(c) { count += 1u32 }
+    }
+    assert count == 117u32
+
+    for ok_code in [32u32, 39u32, 48u32, 65u32, 87u32, 96u32, 256u32, 269u32, 280u32, 290u32, 313u32, 320u32, 336u32, 340u32, 348u32] {
+        let body: str = "{\"type\":\"key\",\"code\":${ok_code},\"action\":\"down\"}"
+        assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, body).0 == 200u16
+        let ev: Vec<PendingInput> = take_pending_input(mut srv)
+        assert ev.len() == 1u64 && ev[0u64] == .Key { code: ok_code, action: KEY_ACTION_DOWN, mods: 0u8, hold_ticks: 0u32 }
+    }
+
+    for bad_code in [0u32, 1u32, 31u32, 33u32, 97u32, 161u32, 255u32, 270u32, 285u32, 314u32, 337u32, 349u32, 512u32, 65535u32] {
+        let body: str = "{\"type\":\"key\",\"code\":${bad_code},\"action\":\"down\"}"
+        assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, body).0 == 400u16
+        assert take_pending_input(mut srv).is_empty()
+    }
+
+    let seq_bad: str = "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"code\":512,\"action\":\"down\"}]}"
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, seq_bad).0 == 400u16
+    assert !has_active_input_sequence(srv)
+}

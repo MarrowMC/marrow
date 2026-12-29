@@ -4508,6 +4508,26 @@ priv fn pack_mouse_mods(mods: u8) -> u32 {
     (mods.to_u32() << wire.SYNTH_MOUSE_MODS_SHIFT) & wire.SYNTH_MOUSE_MODS_MASK
 }
 
+/// Returns `true` when `code` is a GLFW key code mapped by the 26.4.1 host driver
+/// (`InputDpiNormalizer.glfwToSdlScancode`), rejecting out-of-range values and unmapped gaps.
+@budget(max_heap_allocs: 0)
+pub fn is_supported_glfw_key_code(code: u32) -> bool {
+    (code >= 65u32 && code <= 90u32)
+        || (code >= 48u32 && code <= 57u32)
+        || code == 32u32
+        || code == 39u32
+        || (code >= 44u32 && code <= 47u32)
+        || code == 59u32
+        || code == 61u32
+        || (code >= 91u32 && code <= 93u32)
+        || code == 96u32
+        || (code >= 256u32 && code <= 269u32)
+        || (code >= 280u32 && code <= 284u32)
+        || (code >= 290u32 && code <= 313u32)
+        || (code >= 320u32 && code <= 336u32)
+        || (code >= 340u32 && code <= 348u32)
+}
+
 priv fn parse_action_bytes(raw: [u8]) -> ActionParse {
     if !json_object_is_complete(raw) {
         return .NotCore
@@ -4528,7 +4548,7 @@ priv fn parse_action_bytes(raw: [u8]) -> ActionParse {
         let code: u32 = match has_code {
             .Some(cc) => {
                 let cv: u64 = try { cc.as_u64()? } catch { std.json.Bad { .. } => return .NotCore }
-                if cv == 0u64 || cv >= 65536u64 {
+                if cv > 348u64 || !is_supported_glfw_key_code(cv.to_u32()) {
                     return .NotCore
                 }
                 cv.to_u32()

@@ -6236,7 +6236,7 @@ priv fn mcp_push_act_tool_json(mut b: std.bytes.Bytes, with_out: bool) {
     b.push_str("\"type\":{\"type\":\"string\",\"enum\":[\"key\",\"click\",\"mouse_move\",\"drag\",\"scroll\",\"slider\",\"text\",\"toggle\",\"pack\",\"knob\",\"cmd\",\"local_msg\",\"clock\",\"mod_reload\",\"mod_toggle\",\"quit\",\"teleport\",\"player_join\",\"player_leave\",\"move\",\"look\",\"goto\",\"sequence\",\"stop\",\"dig\",\"place\",\"interact\",\"use_item\",\"attack\",\"give\",\"spawn_entity\",\"fill_blocks\",\"load_schematic\",\"load_chunk\",\"unload_chunk\",\"save_world\",\"reload_world\",\"set_time\",\"set_weather\",\"chat\",\"click_slot\",\"select_hotbar\",\"type_text\",\"type\",\"set_pack\",\"set_knob\"],\"description\":\"Action verb.\"},")
     b.push_str("\"id\":{\"type\":\"string\",\"description\":\"UI node id (click, slider, text, toggle, optional type_text/type) or registry id (give, spawn_entity, fill_blocks).\"},")
     b.push_str("\"key\":{\"type\":\"string\",\"description\":\"Key name for key action (alternative to code).\"},")
-    b.push_str("\"code\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":65535,\"description\":\"Numeric key code for key action (alternative to key).\"},")
+    b.push_str("\"code\":{\"type\":\"integer\",\"minimum\":32,\"maximum\":348,\"description\":\"Mapped GLFW numeric key code for key action (unmapped gaps rejected; alternative to key).\"},")
     b.push_str("\"text\":{\"type\":\"string\",\"description\":\"Text payload (text, type_text/type, cmd, local_msg, chat).\"},")
     b.push_str("\"cmd\":{\"type\":\"string\",\"description\":\"Command string alias for text on cmd.\"},")
     b.push_str("\"message\":{\"type\":\"string\",\"description\":\"Message string alias for text on chat (no leading /).\"},")
