@@ -3578,13 +3578,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn key_just_pressed(key: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            key_bit_get(st.keys_tapped, key)
+            key_bit_get(st.keys_pressed, key)
+                || key_bit_get(st.keys_tapped, key)
                 || (key_bit_get(st.keys_down, key) && !key_bit_get(st.prev_keys_down, key))
         })
     }
     fn key_just_released(key: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            !key_bit_get(st.keys_down, key) && (key_bit_get(st.prev_keys_down, key) || key_bit_get(st.keys_tapped, key))
+            key_bit_get(st.keys_released, key)
+                || (!key_bit_get(st.keys_down, key) && (key_bit_get(st.prev_keys_down, key) || key_bit_get(st.keys_tapped, key)))
         })
     }
     fn action_down(action: u32) -> bool {

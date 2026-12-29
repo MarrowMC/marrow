@@ -1018,3 +1018,69 @@ test "issue_2812_sim_host_action_set_held_per_mod_slot" {
         assert sim_mod_held_actions(s) == 0u32
     }
 }
+
+test "issue_2813_sim_host_key_edges_latch_within_frame" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let k: u32 = KEY_SPACE
+
+    provide { SimHost(s) } {
+        // Quick press then release in the same frame latches both edges and ends up.
+        sim_set_key(s, k, true)
+        assert Input.key_down(k) && Input.key_just_pressed(k) && !Input.key_just_released(k)
+        sim_set_key(s, k, false)
+        assert !Input.key_down(k) && Input.key_just_pressed(k) && Input.key_just_released(k)
+        sim_advance_frame(s)
+        assert !Input.key_down(k) && !Input.key_just_pressed(k) && !Input.key_just_released(k)
+
+        // Release then repress in the same frame latches both edges and ends down.
+        sim_set_key(s, k, true)
+        sim_advance_frame(s)
+        assert Input.key_down(k) && !Input.key_just_pressed(k) && !Input.key_just_released(k)
+        // Repeating the current state does not emit a spurious edge.
+        sim_set_key(s, k, true)
+        assert !Input.key_just_pressed(k) && !Input.key_just_released(k)
+        sim_set_key(s, k, false)
+        assert !Input.key_down(k) && !Input.key_just_pressed(k) && Input.key_just_released(k)
+        sim_set_key(s, k, true)
+        assert Input.key_down(k) && Input.key_just_pressed(k) && Input.key_just_released(k)
+        sim_advance_frame(s)
+        assert Input.key_down(k) && !Input.key_just_pressed(k) && !Input.key_just_released(k)
+
+        // Exhaustive check over all 256 8-step boolean sequences from both initial states.
+        let init_i: u32 = 0u32
+        while init_i < 2u32 {
+            let init_down: bool = init_i == 1u32
+            let pat: u32 = 0u32
+            while pat < 256u32 {
+                sim_set_key(s, k, init_down)
+                sim_advance_frame(s)
+                let cur: bool = init_down
+                let saw_press: bool = false
+                let saw_release: bool = false
+                let step: u32 = 0u32
+                while step < 8u32 {
+                    let nxt: bool = (pat & (1u32 << step)) != 0u32
+                    if !cur && nxt { saw_press = true }
+                    if cur && !nxt { saw_release = true }
+                    cur = nxt
+                    sim_set_key(s, k, cur)
+                    step += 1u32
+                }
+                assert Input.key_down(k) == cur
+                assert Input.key_just_pressed(k) == saw_press
+                assert Input.key_just_released(k) == saw_release
+                pat += 1u32
+            }
+            init_i += 1u32
+        }
+
+        // Highest valid key (511) latches both edges; out-of-range (512) stays false.
+        sim_set_key(s, 511u32, true)
+        sim_set_key(s, 511u32, false)
+        assert Input.key_just_pressed(511u32) && Input.key_just_released(511u32)
+        sim_set_key(s, 512u32, true)
+        sim_set_key(s, 512u32, false)
+        assert !Input.key_down(512u32) && !Input.key_just_pressed(512u32) && !Input.key_just_released(512u32)
+    }
+}

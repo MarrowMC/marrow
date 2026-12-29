@@ -1778,6 +1778,10 @@ pub struct SimState {
     pub keys_down: [u64; 8]
     /// 512-bit bitmap of keys tapped on the current frame (cleared by `sim_advance_frame`).
     pub keys_tapped: [u64; 8]
+    /// 512-bit bitmap of keys that transitioned up-to-down via `sim_set_key` on the current frame (cleared by `sim_advance_frame`).
+    pub keys_pressed: [u64; 8]
+    /// 512-bit bitmap of keys that transitioned down-to-up via `sim_set_key` on the current frame (cleared by `sim_advance_frame`).
+    pub keys_released: [u64; 8]
     /// 512-bit bitmap of keys held during the previous frame (updated by `sim_advance_frame`).
     pub prev_keys_down: [u64; 8]
     /// Bitmask of physical player logical actions held down (`ACTION_*`).
@@ -2964,6 +2968,8 @@ pub fn SimState.new() -> SimState {
         local_player_selected_slot: 0u32
         keys_down: [0u64; 8]
         keys_tapped: [0u64; 8]
+        keys_pressed: [0u64; 8]
+        keys_released: [0u64; 8]
         prev_keys_down: [0u64; 8]
         raw_actions: 0u32
         mod_held_actions: 0u32
@@ -5043,7 +5049,16 @@ pub fn sim_close(move s: std.sync.Shared<std.sync.Mutex<SimState>>) {
 
 /// Marks key `code` as held (`true`) or released (`false`).
 pub fn sim_set_key(s: std.sync.Shared<std.sync.Mutex<SimState>>, code: u32, down: bool) {
+    if code >= 512u32 {
+        return
+    }
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let was_down: bool = key_bit_get(st.keys_down, code)
+        if down && !was_down {
+            st.keys_pressed = key_bit_set(mut st.keys_pressed, code, true)
+        } else if !down && was_down {
+            st.keys_released = key_bit_set(mut st.keys_released, code, true)
+        }
         st.keys_down = key_bit_set(mut st.keys_down, code, down)
     })
 }
@@ -7561,6 +7576,8 @@ pub fn sim_advance_frame(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         }
         st.prev_keys_down = st.keys_down
         st.keys_tapped = [0u64; 8]
+        st.keys_pressed = [0u64; 8]
+        st.keys_released = [0u64; 8]
         st.keybinds.just_pressed = Set.new<u64>()
         st.prev_actions_down = sim_effective_actions(st)
         // Drain any queued local-screen close and latch the host frame's HF_MC_SCREEN_OPEN state.
