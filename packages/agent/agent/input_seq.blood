@@ -537,9 +537,11 @@ pub fn step_input_sequence(mut srv: AgentServer, frame: wire.HostFrame) {
 
     // 1. Emit due tap auto-releases first so a same-tick re-press sees the release first.
     if !st.auto_releases.is_empty() {
-        let keep: Vec<SeqAutoRelease> = Vec.new<SeqAutoRelease>()
+        // Compact survivors in place in order so quiet ticks perform zero heap allocations.
+        let n: u64 = st.auto_releases.len()
+        let write: u64 = 0u64
         let ri: u64 = 0u64
-        while ri < st.auto_releases.len() {
+        while ri < n {
             let rel: SeqAutoRelease = st.auto_releases[ri]
             if rel.tick <= t {
                 match rel.kind {
@@ -553,11 +555,16 @@ pub fn step_input_sequence(mut srv: AgentServer, frame: wire.HostFrame) {
                     },
                 }
             } else {
-                keep.push(rel)
+                if write != ri {
+                    st.auto_releases[write] = rel
+                }
+                write += 1u64
             }
             ri += 1u64
         }
-        st.auto_releases = move keep
+        while st.auto_releases.len() > write {
+            try { let _ = st.auto_releases.pop()? } catch { std.NotFound { .. } => break }
+        }
     }
 
     // 2. Emit all due user steps in exact submission order.

@@ -462,3 +462,45 @@ test "issue_3832_angle_look_does_not_drift_during_translation" {
         }
     }
 }
+
+test "issue_3851_input_sequence_quiet_ticks_zero_heap_allocs" {
+    for n in [0u32, 1u32, 4u32, 16u32, 64u32] {
+        let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 41276u32)
+        srv.ready = true
+        srv.host_synth_input = true
+        let frame: wire.HostFrame = make_frame()
+        let ui_ctx: ui.UiContext = ui.UiContext.new()
+        let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        b.push_str("{\"type\":\"sequence\",\"actions\":[")
+        let count: u32 = 0u32
+        for code in 1u32..349u32 {
+            if count == n { break }
+            if !is_supported_glfw_key_code(code) { continue }
+            if count != 0u32 { b.push_byte(',') }
+            b.push_str("{\"tick\":0,\"type\":\"key\",\"code\":${code},\"hold_ticks\":200}")
+            count += 1u32
+        }
+        if n == 0u32 {
+            b.push_str("{\"tick\":200,\"type\":\"key\",\"code\":87,\"action\":\"up\"}")
+        }
+        b.push_str("]}")
+        assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, finish_utf8(b)).0 == 200u16
+        step_input_sequence(mut srv, frame)
+        assert take_pending_input(mut srv).len() == n.to_u64()
+
+        let a0: u64 = std.perf.heap_allocs()
+        let b0: u64 = std.perf.heap_bytes()
+        for _t in 1u32..200u32 {
+            step_input_sequence(mut srv, frame)
+        }
+        assert std.perf.heap_allocs() - a0 == 0u64
+        assert std.perf.heap_bytes() - b0 == 0u64
+        assert take_pending_input(mut srv).is_empty() && has_active_input_sequence(srv)
+
+        step_input_sequence(mut srv, frame)
+        assert !has_active_input_sequence(srv)
+        let up: Vec<PendingInput> = take_pending_input(mut srv)
+        assert up.len() == (if n == 0u32 { 1u64 } else { n.to_u64() })
+    }
+}
