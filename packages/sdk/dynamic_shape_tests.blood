@@ -57,3 +57,44 @@ test "pillar_p_pr2_dynamic_shape_codecs_and_simhost" {
         assert st.block_policy.shapes.len() == 0u64
     })
 }
+
+test "issue_2642_sim_sweep_player_uses_dynamic_collision_shape" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    let _p = sim_add_player(s, 7u32, 0i32, Vec3d { x: 5.5f64, y: 68.0f64, z: 5.5f64 })
+    let closed: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 0.1875f32, 1.0f32, 1.0f32]
+    sim_register_block_state(s, 41u32, "demo:gate", true, 0u32, 1.0f32, closed)
+    sim_set_mod_block_state(s, 3u32, 41u32)
+    let open_leaf: content.QuarterBox = content.QuarterBox {
+        min_x: 0i16, min_y: 0i16, min_z: 0i16,
+        max_x: 64i16, max_y: 64i16, max_z: 12i16,
+    }
+    let walk_x: Vec3d = Vec3d { x: 4.0f64, y: 0.0f64, z: 0.0f64 }
+    let empty: [content.QuarterBox; 0] = []
+    provide { SimHost(s) } {
+        WorldWrite.set_block(0i32, 7i32, 68i32, 5i32, mod_block_state(3u32))
+        let .Some(shut) = WorldRead.sweep_player(7u32, walk_x) else { assert false; return }
+        assert std.f64.abs(shut.dx - 1.2f64) < 0.000001f64
+
+        // Outline-only override does not replace collision.
+        assert WorldWrite.set_block_shape(0i32, 7i32, 68i32, 5i32, BLOCK_SHAPE_CH_OUTLINE, [open_leaf], 0u64)
+        let .Some(still_shut) = WorldRead.sweep_player(7u32, walk_x) else { assert false; return }
+        assert std.f64.abs(still_shut.dx - 1.2f64) < 0.000001f64
+
+        // Collision override to thin leaf (z in 5.0..5.1875) lets player (z in 5.2..5.8) pass.
+        assert WorldWrite.set_block_shape(0i32, 7i32, 68i32, 5i32, BLOCK_SHAPE_CH_COLLISION, [open_leaf], 0u64)
+        let .Some(opened) = WorldRead.sweep_player(7u32, walk_x) else { assert false; return }
+        assert opened.dx == 4.0f64 && opened.flags == 0u32
+
+        // Player aligned with the thin leaf (z = 5.1) still collides with it at x = 7.0.
+        let _p2 = sim_add_player(s, 8u32, 0i32, Vec3d { x: 5.5f64, y: 68.0f64, z: 5.1f64 })
+        let .Some(hit_leaf) = WorldRead.sweep_player(8u32, walk_x) else { assert false; return }
+        assert std.f64.abs(hit_leaf.dx - 1.2f64) < 0.000001f64
+
+        // Clearing the collision channel falls back to the static closed shape (matching Mc264DynamicShapes).
+        assert WorldWrite.set_block_shape(0i32, 7i32, 68i32, 5i32, BLOCK_SHAPE_CH_COLLISION, empty, 0u64)
+        let .Some(restored) = WorldRead.sweep_player(7u32, walk_x) else { assert false; return }
+        assert std.f64.abs(restored.dx - 1.2f64) < 0.000001f64
+    }
+}

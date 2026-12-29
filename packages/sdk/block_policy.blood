@@ -6494,6 +6494,18 @@ priv fn sim_sweep_clip_box_axis(
 }
 
 @budget(max_heap_allocs: 0)
+priv fn sim_find_block_shape_idx(st: SimBlockPolicyState, dim: i32, x: i32, y: i32, z: i32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < st.shapes.len() {
+        if st.shapes[i].dim == dim && st.shapes[i].x == x && st.shapes[i].y == y && st.shapes[i].z == z {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
 priv fn sim_sweep_axis_blocks(
     st: SimState,
     dim: i32,
@@ -6522,7 +6534,27 @@ priv fn sim_sweep_axis_blocks(
                     if blk != 0u32 {
                         let yf: f64 = y.to_f64()
                         let used_facts: bool = false
-                        if sim_resolve_block_state_locked(st, blk) is .Some(sid) {
+                        if !st.block_policy.shapes.is_empty() {
+                            if sim_find_block_shape_idx(st.block_policy, dim, x, y, z) is .Some(si) {
+                                let dc: u64 = st.block_policy.shapes[si].collision.len()
+                                if dc > 0u64 {
+                                    used_facts = true
+                                    let di: u64 = 0u64
+                                    while di < dc {
+                                        let qb: content.QuarterBox = st.block_policy.shapes[si].collision[di]
+                                        let ox0: f64 = xf + qb.min_x.to_f64() / 64.0f64
+                                        let oy0: f64 = yf + qb.min_y.to_f64() / 64.0f64
+                                        let oz0: f64 = zf + qb.min_z.to_f64() / 64.0f64
+                                        let ox1: f64 = xf + qb.max_x.to_f64() / 64.0f64
+                                        let oy1: f64 = yf + qb.max_y.to_f64() / 64.0f64
+                                        let oz1: f64 = zf + qb.max_z.to_f64() / 64.0f64
+                                        d = sim_sweep_clip_box_axis(axis, bx0, by0, bz0, bx1, by1, bz1, ox0, oy0, oz0, ox1, oy1, oz1, d)
+                                        di += 1u64
+                                    }
+                                }
+                            }
+                        }
+                        if !used_facts && sim_resolve_block_state_locked(st, blk) is .Some(sid) {
                             if st.block_facts.lookup(sid) is .Some(facts) {
                                 if (facts.flags & BLOCK_KNOWN) != 0u32 {
                                     used_facts = true
