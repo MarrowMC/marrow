@@ -563,6 +563,108 @@ priv fn encode_dev_events_json(
     finish_utf8(out)
 }
 
+priv fn encode_dev_events_tail_json(
+    srv: AgentServer,
+    since: u64,
+    mod_filter: [u8],
+    tag_filter: Option<u32>,
+    tail: u64,
+) -> str {
+    if srv.dev_ext.is_empty() {
+        return "{\"next_seq\":1,\"dropped\":0,\"entries\":[]}"
+    }
+    let ring: DevEventRing = srv.dev_ext[0u64].ring
+    let n: u64 = ring.len
+    let cap: u64 = ring.slots.len()
+    let tail_cap: u64 = if tail > ring.max_entries { ring.max_entries } else { tail }
+    let est_bytes: u64 = 64u64
+    let matched: u64 = 0u64
+    let start_off: u64 = n
+    let k: u64 = n
+    while k > 0u64 && matched < tail_cap {
+        k -= 1u64
+        let idx: u64 = (ring.head + k) % cap
+        if ring.slots[idx].seq < since {
+            break
+        }
+        if dev_event_matches(ring.slots[idx], mod_filter, tag_filter) {
+            let plen: u64 = ring.slots[idx].payload.len()
+            let b64_len: u64 = ((plen + 2u64) / 3u64) * 4u64
+            est_bytes = std.u64.saturating_add(est_bytes, 128u64 + b64_len)
+            start_off = k
+            matched += 1u64
+        }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(est_bytes)
+    out.push_str("{\"next_seq\":")
+    push_dec_u64(mut out, ring.next_seq)
+    out.push_str(",\"dropped\":")
+    push_dec_u64(mut out, ring.dropped)
+    out.push_str(",\"entries\":[")
+    let emitted: u64 = 0u64
+    let j: u64 = start_off
+    while j < n && emitted < matched {
+        let idx: u64 = (ring.head + j) % cap
+        if ring.slots[idx].seq >= since && dev_event_matches(ring.slots[idx], mod_filter, tag_filter) {
+            if emitted > 0u64 {
+                out.push_byte(',')
+            }
+            push_dev_event_json(mut out, ring.slots[idx])
+            emitted += 1u64
+        }
+        j += 1u64
+    }
+    out.push_str("]}")
+    finish_utf8(out)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn count_query_param_bytes(qb: [u8], kb: [u8]) -> u64 {
+    let n: u64 = qb.len()
+    let pos: u64 = 0u64
+    let count: u64 = 0u64
+    while pos < n {
+        let end: u64 = pos
+        while end < n && qb[end] != '&' {
+            end += 1u64
+        }
+        let seg: [u8] = qb[pos..end]
+        let eq_pos: u64 = 0u64
+        while eq_pos < seg.len() && seg[eq_pos] != '=' {
+            eq_pos += 1u64
+        }
+        if eq_bytes(seg[0u64..eq_pos], kb) {
+            count += 1u64
+        }
+        pos = if end < n { end + 1u64 } else { n }
+    }
+    count
+}
+
+@budget(max_heap_allocs: 0)
+priv fn parse_query_tail(query: [u8], mut out: Option<u64>) -> bool {
+    let key: [u8] = "tail"
+    let count: u64 = count_query_param_bytes(query, key)
+    if count == 0u64 {
+        out = .None
+        return true
+    }
+    if count > 1u64 {
+        return false
+    }
+    let .Some(v) = find_query_param_bytes(query, key) else {
+        return false
+    }
+    let .Some(n) = parse_u64_ascii(v) else {
+        return false
+    }
+    if n == 0u64 {
+        return false
+    }
+    out = .Some(n)
+    true
+}
+
 priv fn parse_query_bool(query: [u8], key: [u8]) -> Option<bool> {
     match find_query_param_bytes(query, key) {
         .None => .Some(false),
@@ -760,9 +862,20 @@ priv fn handle_dev_events_request(
             return .Some(build_json_response(400u16, "{\"error\":\"bad_query\"}"))
         }
     }
+    let tail_raw: Option<u64> = .None
+    if !parse_query_tail(query, mut tail_raw) {
+        return .Some(build_json_response(400u16, "{\"error\":\"bad_query\"}"))
+    }
     let stream_key: [u8] = "stream"
     let .Some(stream) = parse_query_bool(query, stream_key) else {
         return .Some(build_json_response(400u16, "{\"error\":\"bad_query\"}"))
+    }
+    if tail_raw is .Some(_) {
+        if (find_query_param_bytes(query, limit_key) is .Some(_))
+            || (find_query_param_bytes(query, stream_key) is .Some(_))
+        {
+            return .Some(build_json_response(400u16, "{\"error\":\"bad_query\"}"))
+        }
     }
     let .Some(timeout_ms) = parse_stream_timeout_ms(query) else {
         return .Some(build_json_response(400u16, "{\"error\":\"bad_query\"}"))
@@ -780,6 +893,10 @@ priv fn handle_dev_events_request(
             timeout_ms,
             now_ns,
         )
+    }
+    if tail_raw is .Some(tv) {
+        let poll_tail: u64 = if tv > DEV_EVENT_MAX_ENTRIES { DEV_EVENT_MAX_ENTRIES } else { tv }
+        return .Some(build_json_response(200u16, encode_dev_events_tail_json(srv, since, mod_dec.view_of(), tag_filter, poll_tail)))
     }
     let poll_limit: u64 = match limit_raw {
         .None => DEV_EVENT_MAX_ENTRIES,

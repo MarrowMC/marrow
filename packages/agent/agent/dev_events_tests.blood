@@ -614,3 +614,201 @@ test "ndjson_stream_cap_disconnect_partial_write_backpressure_and_shutdown" {
     assert dev_event_count(srv) == 0u64
     assert srv.dev_ext.is_empty()
 }
+
+
+priv fn de_entry_seqs(body: str) -> Vec<u64> {
+    let raw: [u8] = body
+    let seqs: Vec<u64> = Vec.new<u64>()
+    let ok: bool = try {
+        let cur = std.json.Cursor.new(raw)
+        let ents: std.json.Cursor = cur.field("entries")?
+        let i: u64 = 0u64
+        while true {
+            let next_seq: Option<u64> = try {
+                let e: std.json.Cursor = ents.index(i)?
+                .Some(e.field("seq")?.as_u64()?)
+            } catch {
+                std.json.Bad { .. } => .None,
+            }
+            match next_seq {
+                .Some(s) => {
+                    seqs.push(s)
+                    i += 1u64
+                },
+                .None => break,
+            }
+        }
+        true
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    assert ok
+    seqs
+}
+
+test "dev_events_http_tail_filters_cursor_and_validation" {
+    let port: u32 = 42106u32
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, port)
+    srv.ready = true
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // 401 unchanged when unauthenticated.
+    let (c_noauth, _) = de_raw(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 0u64, "GET /dev-events?tail=1 HTTP/1.1\r\nHost: 127.0.0.1:42106\r\n\r\n")
+    assert c_noauth == 401u16
+
+    // Empty ring with tail=1 does not allocate dev_ext.
+    let .Some((ce, _, be)) = de_get(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 0u64, "/dev-events?tail=1") else { assert false; return }
+    assert ce == 200u16 && be == "{\"next_seq\":1,\"dropped\":0,\"entries\":[]}"
+    assert srv.dev_ext.is_empty()
+
+    // Invalid, duplicate, and ambiguous tail queries -> 400.
+    let bad_qs: Vec<str> = [
+        "/dev-events?tail=0",
+        "/dev-events?tail=-1",
+        "/dev-events?tail=+1",
+        "/dev-events?tail=abc",
+        "/dev-events?tail=",
+        "/dev-events?tail",
+        "/dev-events?tail=18446744073709551616",
+        "/dev-events?tail=1&tail=2",
+        "/dev-events?tail=1&tail=",
+        "/dev-events?tail=1&limit=2",
+        "/dev-events?tail=1&limit=",
+        "/dev-events?tail=1&stream=1",
+        "/dev-events?tail=1&stream=true",
+        "/dev-events?tail=1&stream=0",
+        "/dev-events?tail=1&stream=",
+    ]
+    let bi: u64 = 0u64
+    while bi < bad_qs.len() {
+        let .Some((cb, _, bb)) = de_get(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 0u64, bad_qs[bi]) else {
+            assert false
+            return
+        }
+        assert cb == 400u16 && bb == "{\"error\":\"bad_query\"}"
+        bi += 1u64
+    }
+    assert active_stream_count(srv) == 0u32
+
+    // Emit A1, B1, A2, B2, A3 (tag 10 = A, tag 20 = B).
+    assert record_dev_event(mut srv, "demo", 10u32, 100u64, "A1") // seq 1
+    assert record_dev_event(mut srv, "demo", 20u32, 200u64, "B1") // seq 2
+    assert record_dev_event(mut srv, "demo", 10u32, 300u64, "A2") // seq 3
+    assert record_dev_event(mut srv, "demo", 20u32, 400u64, "B2") // seq 4
+    assert record_dev_event(mut srv, "demo", 10u32, 500u64, "A3") // seq 5
+
+    // tag=A&tail=2 -> [A2, A3] in ascending seq order; next_seq stays at snapshot cursor (6).
+    let .Some((c1, _, b1)) = de_get(mut srv, mut frame, mut ui_ctx, gpu_ctx, 2i32, 0u64, "/dev-events?tag=10&tail=2") else { assert false; return }
+    assert c1 == 200u16
+    assert de_json_u64(b1, "next_seq") == 6u64
+    assert de_json_u64(b1, "dropped") == 0u64
+    let s1: Vec<u64> = de_entry_seqs(b1)
+    assert s1.len() == 2u64 && s1[0u64] == 3u64 && s1[1u64] == 5u64
+    assert b1.contains("\"data_b64\":\"QTI=\"") && b1.contains("\"data_b64\":\"QTM=\"")
+
+    // tail=1 -> [A3].
+    let .Some((c2, _, b2)) = de_get(mut srv, mut frame, mut ui_ctx, gpu_ctx, 3i32, 0u64, "/dev-events?tag=10&tail=1") else { assert false; return }
+    assert c2 == 200u16 && de_json_u64(b2, "next_seq") == 6u64
+    let s2: Vec<u64> = de_entry_seqs(b2)
+    assert s2.len() == 1u64 && s2[0u64] == 5u64
+
+    // tail > matches -> all matching entries in ascending order.
+    let .Some((c3, _, b3)) = de_get(mut srv, mut frame, mut ui_ctx, gpu_ctx, 4i32, 0u64, "/dev-events?tag=10&tail=10") else { assert false; return }
+    assert c3 == 200u16 && de_json_u64(b3, "next_seq") == 6u64
+    let s3: Vec<u64> = de_entry_seqs(b3)
+    assert s3.len() == 3u64 && s3[0u64] == 1u64 && s3[1u64] == 3u64 && s3[2u64] == 5u64
+
+    // Empty filter result still returns snapshot next_seq.
+    let .Some((c4, _, b4)) = de_get(mut srv, mut frame, mut ui_ctx, gpu_ctx, 5i32, 0u64, "/dev-events?tag=99&tail=2") else { assert false; return }
+    assert c4 == 200u16 && b4 == "{\"next_seq\":6,\"dropped\":0,\"entries\":[]}"
+
+    // Existing limit-only behavior is unchanged (oldest 2, next_seq = 5).
+    let .Some((cl, _, bl)) = de_get(mut srv, mut frame, mut ui_ctx, gpu_ctx, 6i32, 0u64, "/dev-events?mod=demo&tag=10&limit=2") else { assert false; return }
+    assert cl == 200u16 && de_json_u64(bl, "next_seq") == 5u64
+    let sl: Vec<u64> = de_entry_seqs(bl)
+    assert sl.len() == 2u64 && sl[0u64] == 1u64 && sl[1u64] == 3u64
+
+    // Follow-up events arriving after snapshot are read cleanly with since=next_seq.
+    let snap: u64 = de_json_u64(b1, "next_seq")
+    assert record_dev_event(mut srv, "demo", 10u32, 600u64, "A4")  // seq 6
+    assert record_dev_event(mut srv, "other", 10u32, 700u64, "O1") // seq 7
+    assert record_dev_event(mut srv, "demo", 10u32, 800u64, "A5")  // seq 8
+
+    let .Some((cf, _, bf)) = de_get(mut srv, mut frame, mut ui_ctx, gpu_ctx, 7i32, 0u64, "/dev-events?mod=demo&tag=10&since=${snap}") else { assert false; return }
+    assert cf == 200u16 && de_json_u64(bf, "next_seq") == 9u64
+    let sf: Vec<u64> = de_entry_seqs(bf)
+    assert sf.len() == 2u64 && sf[0u64] == 6u64 && sf[1u64] == 8u64
+
+    // Combined since + mod + tag + tail.
+    let .Some((cc1, _, bc1)) = de_get(mut srv, mut frame, mut ui_ctx, gpu_ctx, 8i32, 0u64, "/dev-events?mod=demo&tag=10&since=6&tail=1") else { assert false; return }
+    assert cc1 == 200u16 && de_json_u64(bc1, "next_seq") == 9u64
+    let sc1: Vec<u64> = de_entry_seqs(bc1)
+    assert sc1.len() == 1u64 && sc1[0u64] == 8u64
+
+    let .Some((cc2, _, bc2)) = de_get(mut srv, mut frame, mut ui_ctx, gpu_ctx, 9i32, 0u64, "/dev-events?mod=demo&tag=10&since=6&tail=5") else { assert false; return }
+    assert cc2 == 200u16 && de_json_u64(bc2, "next_seq") == 9u64
+    let sc2: Vec<u64> = de_entry_seqs(bc2)
+    assert sc2.len() == 2u64 && sc2[0u64] == 6u64 && sc2[1u64] == 8u64
+
+    let .Some((cc3, _, bc3)) = de_get(mut srv, mut frame, mut ui_ctx, gpu_ctx, 10i32, 0u64, "/dev-events?mod=demo&tag=10&since=9&tail=2") else { assert false; return }
+    assert cc3 == 200u16 && bc3 == "{\"next_seq\":9,\"dropped\":0,\"entries\":[]}"
+}
+
+test "dev_events_http_tail_ring_wrap_dropped_and_cap_clamp" {
+    let port: u32 = 42107u32
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, port)
+    srv.ready = true
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // Fill 1022 filler events, then A1, B1, A2, B2, A3 so A1 (seq 1023, slot 1022)
+    // and A2/A3 (seqs 1025/1027, slots 0/2) straddle the circular wrap boundary.
+    let i: u64 = 0u64
+    while i < DEV_EVENT_MAX_ENTRIES - 2u64 {
+        assert record_dev_event(mut srv, "fill", 99u32, i, "x")
+        i += 1u64
+    }
+    assert record_dev_event(mut srv, "demo", 10u32, 1023u64, "A1") // seq 1023 (slot 1022)
+    assert record_dev_event(mut srv, "demo", 20u32, 1024u64, "B1") // seq 1024 (slot 1023)
+    assert record_dev_event(mut srv, "demo", 10u32, 1025u64, "A2") // seq 1025 (slot 0, drop 1)
+    assert record_dev_event(mut srv, "demo", 20u32, 1026u64, "B2") // seq 1026 (slot 1, drop 2)
+    assert record_dev_event(mut srv, "demo", 10u32, 1027u64, "A3") // seq 1027 (slot 2, drop 3)
+    assert srv.dev_ext[0u64].ring.head == 3u64
+    assert dev_event_count(srv) == DEV_EVENT_MAX_ENTRIES
+
+    let .Some((c1, _, b1)) = de_get(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 0u64, "/dev-events?tag=10&tail=2") else { assert false; return }
+    assert c1 == 200u16 && de_json_u64(b1, "next_seq") == 1028u64 && de_json_u64(b1, "dropped") == 3u64
+    let s1: Vec<u64> = de_entry_seqs(b1)
+    assert s1.len() == 2u64 && s1[0u64] == 1025u64 && s1[1u64] == 1027u64
+
+    // Straddling the wrap boundary (slot 1022 -> slot 0 -> slot 2).
+    let .Some((c2, _, b2)) = de_get(mut srv, mut frame, mut ui_ctx, gpu_ctx, 2i32, 0u64, "/dev-events?tag=10&tail=3") else { assert false; return }
+    assert c2 == 200u16 && de_json_u64(b2, "next_seq") == 1028u64 && de_json_u64(b2, "dropped") == 3u64
+    let s2: Vec<u64> = de_entry_seqs(b2)
+    assert s2.len() == 3u64 && s2[0u64] == 1023u64 && s2[1u64] == 1025u64 && s2[2u64] == 1027u64
+
+    // Empty filter after wrap preserves both next_seq and dropped.
+    let .Some((c3, _, b3)) = de_get(mut srv, mut frame, mut ui_ctx, gpu_ctx, 3i32, 0u64, "/dev-events?tag=77&tail=2") else { assert false; return }
+    assert c3 == 200u16 && b3 == "{\"next_seq\":1028,\"dropped\":3,\"entries\":[]}"
+
+    // tail > DEV_EVENT_MAX_ENTRIES (including u64::MAX) clamps to ring capacity (1024).
+    let .Some((c4, _, b4)) = de_get(mut srv, mut frame, mut ui_ctx, gpu_ctx, 4i32, 0u64, "/dev-events?tail=5000") else { assert false; return }
+    assert c4 == 200u16 && de_json_u64(b4, "next_seq") == 1028u64 && de_json_u64(b4, "dropped") == 3u64
+    let s4: Vec<u64> = de_entry_seqs(b4)
+    assert s4.len() == DEV_EVENT_MAX_ENTRIES && s4[0u64] == 4u64 && s4[DEV_EVENT_MAX_ENTRIES - 1u64] == 1027u64
+
+    let .Some((c5, _, b5)) = de_get(mut srv, mut frame, mut ui_ctx, gpu_ctx, 5i32, 0u64, "/dev-events?tail=18446744073709551615") else { assert false; return }
+    assert c5 == 200u16 && de_json_u64(b5, "next_seq") == 1028u64 && de_json_u64(b5, "dropped") == 3u64
+    let s5: Vec<u64> = de_entry_seqs(b5)
+    assert s5.len() == DEV_EVENT_MAX_ENTRIES && s5[0u64] == 4u64 && s5[DEV_EVENT_MAX_ENTRIES - 1u64] == 1027u64
+
+    // Event arriving after wrapped snapshot is returned via since=next_seq.
+    assert record_dev_event(mut srv, "demo", 10u32, 1028u64, "A4") // seq 1028 (drop 4)
+    let .Some((c6, _, b6)) = de_get(mut srv, mut frame, mut ui_ctx, gpu_ctx, 6i32, 0u64, "/dev-events?tag=10&since=1028") else { assert false; return }
+    assert c6 == 200u16 && de_json_u64(b6, "next_seq") == 1029u64 && de_json_u64(b6, "dropped") == 4u64
+    let s6: Vec<u64> = de_entry_seqs(b6)
+    assert s6.len() == 1u64 && s6[0u64] == 1028u64
+}
