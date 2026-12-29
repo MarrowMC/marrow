@@ -720,6 +720,7 @@ priv fn parse_cmd_children(
             let has_min: bool = false
             let has_max: bool = false
             let has_sugs: bool = false
+            let sugs_line: u32 = il
             let has_suggest: bool = false
             let has_ch: bool = false
             loop {
@@ -782,6 +783,7 @@ priv fn parse_cmd_children(
                     if has_sugs { fail_dup_field(collect, mut detail, head, "suggestions", kl)? }
                     let sg: Vec<str> = parse_str_list(src, mut pos, mut line)?
                     nodes[my_idx.to_u64()].suggestions = move sg
+                    sugs_line = kl
                     has_sugs = true
                 } else if k == "suggest" && is_arg {
                     if has_suggest { fail_dup_field(collect, mut detail, head, "suggest", kl)? }
@@ -805,6 +807,19 @@ priv fn parse_cmd_children(
             if !has_nm || !is_valid_command_token(nodes[my_idx.to_u64()].name) {
                 if collect { detail = "missing or invalid ${head} 'name' at line ${il}" }
                 fail ManifestError.Syntax { line: il }
+            }
+            if is_arg && has_sugs {
+                let nd: view CommandNodeSpec = nodes[my_idx.to_u64()]
+                let si: u64 = 0u64
+                while si < nd.suggestions.len() {
+                    if nd.suggestions[si].len() > MCMD_MAX_STR_BYTES {
+                        if collect {
+                            detail = "Arg '${nd.name}' suggestion exceeds max length of ${MCMD_MAX_STR_BYTES} UTF-8 bytes at line ${sugs_line}"
+                        }
+                        fail ManifestError.Syntax { line: sugs_line }
+                    }
+                    si += 1u64
+                }
             }
         }
         consume_opt_comma(src, mut pos, mut line)

@@ -377,6 +377,13 @@ pub fn validate_command_spec(c: CommandSpec) -> bool {
         if n.suggestions.len() > MCMD_MAX_SUGGESTIONS.to_u64() {
             return false
         }
+        let si: u64 = 0u64
+        while si < n.suggestions.len() {
+            if n.suggestions[si].len() > MCMD_MAX_STR_BYTES {
+                return false
+            }
+            si += 1u64
+        }
         if n.kind is .Literal && !(n.suggest is .None) {
             return false
         }
@@ -411,7 +418,15 @@ pub fn validate_command_spec(c: CommandSpec) -> bool {
 
 priv fn mcmd_w_str(mut w: prim.ByteWriter, s: str) {
     let b: [u8] = s
-    let n: u64 = if b.len() > MCMD_MAX_STR_BYTES { MCMD_MAX_STR_BYTES } else { b.len() }
+    let n: u64 = if b.len() > MCMD_MAX_STR_BYTES {
+        let cut: u64 = MCMD_MAX_STR_BYTES
+        while cut > 0u64 && (b[cut] & 0xC0u8) == 0x80u8 {
+            cut -= 1u64
+        }
+        cut
+    } else {
+        b.len()
+    }
     w.push_u16_le(n.to_u16())
     if n > 0u64 {
         w.push_bytes(b[0u64..n])
@@ -721,4 +736,55 @@ test "manifest commands reject reserved roots, side mismatch, greedy children, a
         assert failed
         i += 1u64
     }
+}
+
+test "manifest commands reject suggestions over MCMD_MAX_STR_BYTES (#2486)" {
+    let a126: str = ""
+    let i: u64 = 0u64
+    while i < 126u64 {
+        a126 = "${a126}a"
+        i += 1u64
+    }
+    let ok_ascii: str = "${a126}aa"
+    let ok_utf8: str = "${a126}\u{00E9}"
+    let over_ascii: str = "${a126}aaa"
+    let over_utf8: str = "${a126}a\u{00E9}"
+    assert ok_ascii.len() == 128u64
+    assert ok_utf8.len() == 128u64
+    assert over_ascii.len() == 129u64
+    assert over_utf8.len() == 129u64
+
+    let ok_src: str = "Mod { id: \"arena\", version: \"1.0.0\", commands: [Command { name: \"join\", children: [Arg { name: \"team\", kind: .Word, suggestions: [\"${ok_ascii}\", \"${ok_utf8}\"], executable: true }] }] }"
+    let ok_m: ModManifest = parse_manifest(ok_src)?
+    assert validate_command_spec(ok_m.commands[0u64])
+    let ok_raw: Vec<u8> = encode_mcmd_v1(ok_m.commands.view_of())
+    let .Ok(ok_dec) = decode_mcmd_v1(ok_raw.view_of()) else { assert false; return }
+    assert ok_dec.commands[0u64].nodes[1u64].suggestions[0u64] == ok_ascii
+    assert ok_dec.commands[0u64].nodes[1u64].suggestions[1u64] == ok_utf8
+
+    let bad_srcs: [str; 3] = [
+        "Mod { id: \"arena\", version: \"1.0.0\", commands: [Command { name: \"join\", children: [Arg { name: \"team\", kind: .Word, suggestions: [\"${over_ascii}\"], executable: true }] }] }",
+        "Mod { id: \"arena\", version: \"1.0.0\", commands: [Command { name: \"join\", children: [Arg { name: \"team\", kind: .Word, suggestions: [\"${over_utf8}\"], executable: true }] }] }",
+        "Mod { id: \"arena\", version: \"1.0.0\", commands: [Command { name: \"join\", children: [Arg { suggestions: [\"${over_utf8}\"], kind: .Word, name: \"team\", executable: true }] }] }",
+    ]
+    let bi: u64 = 0u64
+    while bi < 3u64 {
+        let msg: str = try {
+            let _ = parse_manifest(bad_srcs[bi])?
+            ""
+        } catch {
+            e => explain_manifest_error(bad_srcs[bi], e),
+        }
+        assert msg.contains("team") && msg.contains("128")
+        bi += 1u64
+    }
+
+    // Direct validation rejects oversized suggestions, and raw encoding never splits UTF-8.
+    let raw_spec: CommandSpec = clone_command_spec(ok_m.commands[0u64])
+    raw_spec.nodes[1u64].suggestions = [over_utf8.clone()]
+    assert !validate_command_spec(raw_spec)
+    let specs: Vec<CommandSpec> = [move raw_spec]
+    let clamped_raw: Vec<u8> = encode_mcmd_v1(specs.view_of())
+    let .Ok(clamped_dec) = decode_mcmd_v1(clamped_raw.view_of()) else { assert false; return }
+    assert clamped_dec.commands[0u64].nodes[1u64].suggestions[0u64].len() == 127u64
 }
