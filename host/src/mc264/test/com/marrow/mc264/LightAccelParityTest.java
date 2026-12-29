@@ -740,6 +740,64 @@ public final class LightAccelParityTest {
                 check(LightAccelRuntime.findLowestSourceBelow(minYMinus1, chunk, mp, null) == Integer.MIN_VALUE,
                     "null startState falls through");
 
+                // #3957: blockCheckNodes skips PULL_LIGHT_IN_ENTRY only when em == 15 (and em >= old).
+                {
+                    BlockState airSt = Blocks.AIR.defaultBlockState();
+                    BlockState bedSt = Blocks.BEDROCK.defaultBlockState();
+                    BlockState l14 = Blocks.LIGHT.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.LightBlock.LEVEL, 14);
+                    BlockState l15 = Blocks.LIGHT.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.LightBlock.LEVEL, 15);
+                    ProtoChunk pc = new ProtoChunk(new ChunkPos(0, 0), UpgradeData.EMPTY, OVERWORLD_HEIGHT, factory, null);
+                    var bGetter = new net.minecraft.world.level.chunk.LightChunkGetter() {
+                        @Override public net.minecraft.world.level.chunk.LightChunk getChunkForLighting(int cx, int cz) {
+                            return (cx == 0 && cz == 0) ? pc : null;
+                        }
+                        @Override public net.minecraft.world.level.BlockGetter getLevel() { return pc; }
+                    };
+                    var bSc = new LightAccelRuntime.EngineScratch();
+                    var bCow = new LightAccelRuntime.CowBuckets();
+                    var bChg = new LongOpenHashSet();
+                    var bAff = new LongOpenHashSet();
+                    var bCols = new LongOpenHashSet();
+                    var bNodes = new LongOpenHashSet();
+                    long sk0 = SectionPos.asLong(0, 0, 0);
+                    bCols.add(SectionPos.getZeroNode(0, 0));
+                    final class DummyMap extends DataLayerStorageMap<DummyMap> {
+                        DummyMap() { super(new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>()); }
+                        @Override public DummyMap copy() { return this; }
+                    }
+                    var bMap = new DummyMap();
+                    // (a) em=15, old=14 at boundary (0,0,0): no pull, 1 emission inc.
+                    pc.getSection(4).setBlockState(0, 0, 0, l15, false);
+                    bCow.put(sk0, new DataLayer(14));
+                    bNodes.add(BlockPos.asLong(0, 0, 0));
+                    LightAccelRuntime.blockCheckNodes(bSc, bGetter, bMap, bCow, bChg, bAff, bCols, bNodes, airSt, bedSt);
+                    check(bSc.decT == 0 && bSc.incT == 2, "i3957: em=15 old=14 skips pull");
+                    bSc.incH = bSc.incT; bSc.decH = bSc.decT; bSc.clearCaches();
+                    // (b) em=15, old=15 at interior (4,4,4): no pull, 1 emission inc.
+                    pc.getSection(4).setBlockState(4, 4, 4, l15, false);
+                    bCow.put(sk0, new DataLayer(15));
+                    bNodes.add(BlockPos.asLong(4, 4, 4));
+                    LightAccelRuntime.blockCheckNodes(bSc, bGetter, bMap, bCow, bChg, bAff, bCols, bNodes, airSt, bedSt);
+                    check(bSc.decT == 0 && bSc.incT == 2, "i3957: em=15 old=15 skips pull");
+                    bSc.incH = bSc.incT; bSc.decH = bSc.decT; bSc.clearCaches();
+                    // (c) em=14, old=14: pull preserved + 1 emission inc.
+                    pc.getSection(4).setBlockState(4, 4, 4, l14, false);
+                    bCow.put(sk0, new DataLayer(14));
+                    bNodes.add(BlockPos.asLong(4, 4, 4));
+                    LightAccelRuntime.blockCheckNodes(bSc, bGetter, bMap, bCow, bChg, bAff, bCols, bNodes, airSt, bedSt);
+                    check(bSc.decT == 2 && bSc.incT == 2, "i3957: em=14 old=14 keeps pull");
+                    bSc.incH = bSc.incT; bSc.decH = bSc.decT; bSc.clearCaches();
+                    // (d) em=14, old=15: decrease preserved, nibble cleared to 0, 1 emission inc.
+                    bCow.put(sk0, new DataLayer(15));
+                    bNodes.add(BlockPos.asLong(4, 4, 4));
+                    LightAccelRuntime.blockCheckNodes(bSc, bGetter, bMap, bCow, bChg, bAff, bCols, bNodes, airSt, bedSt);
+                    check(bSc.decT == 2 && bSc.incT == 2 && bCow.get(sk0).get(4, 4, 4) == 0,
+                        "i3957: em=14 old=15 keeps decrease");
+                    bSc.incH = bSc.incT; bSc.decH = bSc.decT; bSc.clearCaches();
+                }
+
                 boolean agentAttached = false;
                 if (LightStateHolder.class.isAssignableFrom(ThreadedLevelLightEngine.class)) {
                     agentAttached = true;

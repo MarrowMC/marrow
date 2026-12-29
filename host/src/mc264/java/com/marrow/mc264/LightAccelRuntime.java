@@ -2322,7 +2322,7 @@ public final class LightAccelRuntime {
         return steps;
     }
 
-    private static void blockCheckNodes(
+    static void blockCheckNodes(
         EngineScratch sc, LightChunkGetter chunkSrc, DataLayerStorageMap<?> updMap,
         CowBuckets cow, LongSet changed, LongSet affected, LongSet colsWithSrc,
         LongOpenHashSet nodes, BlockState air, BlockState bedrock
@@ -2352,10 +2352,12 @@ public final class LightAccelRuntime {
                 setNibble(wb, x & 15, y & 15, z & 15, 0);
                 sc.markAffected(affected, s, sk, x, y, z);
                 sc.pushDec(pos, LightEngine.QueueEntry.decreaseAllDirections(old));
-            } else if (!sc.secEmpty[s]
+            } else if (em < 15 && (!sc.secEmpty[s]
                 || (x & 15) == 0 || (x & 15) == 15
                 || (y & 15) == 0 || (y & 15) == 15
-                || (z & 15) == 0 || (z & 15) == 15) {
+                || (z & 15) == 0 || (z & 15) == 15)) {
+                // At em == 15 the emission queued below already saturates pos before any
+                // neighbor's <=14 return from PULL_LIGHT_IN_ENTRY (threshold 0) is popped.
                 sc.pushDec(pos, BfsConstants.PULL_LIGHT_IN_ENTRY);
             }
             if (em > 0) {
