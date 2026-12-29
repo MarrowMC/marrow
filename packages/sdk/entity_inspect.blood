@@ -4070,8 +4070,36 @@ pub fn sim_entity_stop_navigation_locked(mut st: SimState, entity: ai.EntityId) 
     if ai.EntityId.is_null(entity) { return false }
     let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
     if !sim_ei_is_live_mob(st, resolved) { return false }
+    // Match vanilla PathNavigation.stop() and Mc264EntityInspect.encodeMobNavigation: clear the
+    // active path while retaining the last known target position until the next path search.
+    let prev_target: Option<Vec3i> = if st.ei.nav_states.get_view(resolved.bits) is .Some(entry) {
+        if entry.nav.has_target {
+            .Some(Vec3i { x: entry.nav.target_x, y: entry.nav.target_y, z: entry.nav.target_z })
+        } else {
+            .None
+        }
+    } else if st.ei.nav_targets.lookup(resolved.bits) is .Some(nt) {
+        .Some(Vec3i { x: pl_floor_i32(nt.pos.x), y: pl_floor_i32(nt.pos.y), z: pl_floor_i32(nt.pos.z) })
+    } else {
+        .None
+    }
     let _ = st.ei.nav_targets.remove(resolved.bits)
-    let _ = st.ei.nav_states.remove(resolved.bits)
+    if prev_target is .Some(tp) {
+        let stopped: EntityNavigation = EntityNavigation {
+            has_target: true,
+            following: false,
+            reaches_target: false,
+            target_x: tp.x,
+            target_y: tp.y,
+            target_z: tp.z,
+            next_node: 0u32,
+            node_count: 0u32,
+            nodes_written: 0u32,
+        }
+        st.ei.nav_states.insert(resolved.bits, SimEntityNav { nav: stopped, nodes: Vec.new<Vec3i>() })
+    } else {
+        let _ = st.ei.nav_states.remove(resolved.bits)
+    }
     true
 }
 

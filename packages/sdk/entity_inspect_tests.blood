@@ -2557,7 +2557,18 @@ test "issue_1376_entity_navigation_codec_and_sim_host_parity" {
         assert n1[0u64] == Vec3i { x: -3i32, y: 64i32, z: 7i32 }
 
         assert WorldWrite.entity_stop_navigation(zombie)
-        assert WorldRead.entity_navigation(zombie, mut e0) == .Some(entity_navigation_idle())
+        assert sim_entity_nav_target(s, zombie) is .None
+        assert WorldRead.entity_navigation(zombie, mut e0) == .Some(EntityNavigation {
+            has_target: true,
+            following: false,
+            reaches_target: false,
+            target_x: -3i32,
+            target_y: 64i32,
+            target_z: 7i32,
+            next_node: 0u32,
+            node_count: 0u32,
+            nodes_written: 0u32,
+        })
     }
 
     let many: [Vec3i; 140] = [Vec3i { x: 0i32, y: 0i32, z: 0i32 }; 140]
@@ -3418,5 +3429,60 @@ test "issue_2435_simhost_removed_mob_with_details_rejects_navigation" {
     sim_set_entity_details(s, mock, .Some(d))
     provide { SimHost(s) } {
         assert WorldWrite.entity_move_to(mock, dest, 1.0f32)
+    }
+}
+
+test "issue_2440_simhost_stop_navigation_retains_last_target" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    let pos: Vec3d = Vec3d { x: 7.0f64, y: 54.0f64, z: -3.0f64 }
+    let dest1: Vec3d = Vec3d { x: 40.0f64, y: 55.0f64, z: 20.0f64 }
+    let dest2: Vec3d = Vec3d { x: -12.4f64, y: 50.0f64, z: 9.8f64 }
+    let mob: ai.EntityId = sim_add_entity(s, "minecraft:salmon", 0i32, pos, 0.35f32, 0.4f32, 3.0f32)
+    sim_set_entity_flags(s, mob, ENTITY_FLAG_MOB)
+
+    provide { SimHost(s) } {
+        let nodes: [Vec3i; 4] = [Vec3i { x: 0i32, y: 0i32, z: 0i32 }; 4]
+        // Stopping a mob that never had a destination stays idle.
+        assert WorldWrite.entity_stop_navigation(mob)
+        assert WorldRead.entity_navigation(mob, mut nodes) == .Some(entity_navigation_idle())
+
+        // Stopping after move_to clears the active path and retains the last target position.
+        assert WorldWrite.entity_move_to(mob, dest1, 1.0f32)
+        assert WorldWrite.entity_stop_navigation(mob)
+        assert sim_entity_nav_target(s, mob) is .None
+        let .Some(stopped) = WorldRead.entity_navigation(mob, mut nodes) else { assert false; return }
+        assert stopped.has_target && !stopped.following && !stopped.reaches_target
+        assert stopped.target_x == 40i32 && stopped.target_y == 55i32 && stopped.target_z == 20i32
+        assert stopped.node_count == 0u32 && stopped.next_node == 0u32 && stopped.nodes_written == 0u32
+
+        // Next move_to replaces the retained target with a fresh active path.
+        assert WorldWrite.entity_move_to(mob, dest2, 1.0f32)
+        let .Some(next_nav) = WorldRead.entity_navigation(mob, mut nodes) else { assert false; return }
+        assert next_nav.has_target && next_nav.following && next_nav.reaches_target
+        assert next_nav.target_x == -13i32 && next_nav.target_y == 50i32 && next_nav.target_z == 9i32
+        assert next_nav.node_count == 1u32 && next_nav.nodes_written == 1u32
+    }
+
+    // Explicit sim_set_entity_navigation also retains its target on stop, and clear resets to idle.
+    let pts: [Vec3i; 2] = [Vec3i { x: 1i32, y: 60i32, z: 2i32 }, Vec3i { x: 5i32, y: 61i32, z: 6i32 }]
+    sim_set_entity_navigation(s, mob, EntityNavigation {
+        has_target: true, following: true, reaches_target: true,
+        target_x: 5i32, target_y: 61i32, target_z: 6i32,
+        next_node: 1u32, node_count: 2u32, nodes_written: 0u32,
+    }, pts)
+    provide { SimHost(s) } {
+        let nodes: [Vec3i; 4] = [Vec3i { x: 0i32, y: 0i32, z: 0i32 }; 4]
+        assert WorldWrite.entity_stop_navigation(mob)
+        let .Some(st2) = WorldRead.entity_navigation(mob, mut nodes) else { assert false; return }
+        assert st2.has_target && !st2.following && !st2.reaches_target
+        assert st2.target_x == 5i32 && st2.target_y == 61i32 && st2.target_z == 6i32
+        assert st2.node_count == 0u32 && st2.nodes_written == 0u32
+    }
+    sim_clear_entity_navigation(s, mob)
+    provide { SimHost(s) } {
+        let e0: [Vec3i; 0] = []
+        assert WorldRead.entity_navigation(mob, mut e0) == .Some(entity_navigation_idle())
     }
 }
