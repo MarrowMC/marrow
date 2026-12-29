@@ -541,3 +541,68 @@ test "item_components_sim_host_validates_minecraft_payloads" {
         assert WorldWrite.component_merge(snbt_id, tool_named_empty.view_of()) != META_ID_INVALID
     }
 }
+
+test "issue_2472_component_set_container_enforces_max_depth" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let chest_h: u64 = std.hash.xxh64("minecraft:chest", 0u64)
+    let diamond_h: u64 = std.hash.xxh64("minecraft:diamond", 0u64)
+    assert ITEM_MAX_CONTAINER_DEPTH == 8u32
+
+    provide { SimHost(s) } {
+        let a: ContainerSlot = container_slot_empty()
+        a.item_hash = chest_h
+        a.count = 1u32
+        // Layers 1 through 8 succeed.
+        let i: u32 = 0u32
+        while i < ITEM_MAX_CONTAINER_DEPTH {
+            let id: u32 = WorldWrite.component_set_container(0u32, [a])
+            assert id != 0u32 && id != META_ID_INVALID
+            a.meta_id = id
+            i += 1u32
+        }
+        // Layer 9 exceeds ITEM_MAX_CONTAINER_DEPTH and fails closed.
+        assert WorldWrite.component_set_container(0u32, [a]) == META_ID_INVALID
+
+        // All 8 valid layers remain traversable down to the plain child.
+        let check: [ContainerSlot; 1] = [container_slot_empty(); 1]
+        let cur: u32 = a.meta_id
+        let j: u32 = 0u32
+        while j < ITEM_MAX_CONTAINER_DEPTH {
+            assert WorldRead.item_container_slots(cur, 0u32, mut check) == 1u32
+            cur = check[0u64].meta_id
+            j += 1u32
+        }
+        assert cur == 0u32
+
+        // Total nested item budget (ITEM_MAX_CONTAINER_TOTAL_ITEMS = 1024) also fails closed.
+        let leaf_slots: Vec<ContainerSlot> = Vec.with_capacity<ContainerSlot>(256u64)
+        let k: u32 = 0u32
+        while k < 256u32 {
+            let ls: ContainerSlot = container_slot_empty()
+            ls.slot = k.to_u16()
+            ls.item_hash = diamond_h
+            ls.count = 1u32
+            leaf_slots.push(ls)
+            k += 1u32
+        }
+        let full_box: u32 = WorldWrite.component_set_container(0u32, leaf_slots.view_of())
+        assert full_box != 0u32 && full_box != META_ID_INVALID
+        // 4 * (1 + 256) = 1028 > 1024 -> rejected; 3 * (1 + 256) = 771 <= 1024 -> accepted.
+        let outer3: [ContainerSlot; 3] = [container_slot_empty(); 3]
+        let outer4: [ContainerSlot; 4] = [container_slot_empty(); 4]
+        let m: u64 = 0u64
+        while m < 4u64 {
+            let os: ContainerSlot = container_slot_empty()
+            os.slot = m.to_u16()
+            os.item_hash = chest_h
+            os.count = 1u32
+            os.meta_id = full_box
+            outer4[m] = os
+            if m < 3u64 { outer3[m] = os }
+            m += 1u64
+        }
+        assert WorldWrite.component_set_container(0u32, outer3) != META_ID_INVALID
+        assert WorldWrite.component_set_container(0u32, outer4) == META_ID_INVALID
+    }
+}

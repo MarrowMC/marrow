@@ -2634,6 +2634,40 @@ priv fn sim_alloc_world_ops_meta_id(mut st: SimState) -> u32 {
     META_ID_INVALID
 }
 
+@budget(max_heap_allocs: 0)
+priv fn sim_check_container_slots_depth_locked(
+    st: SimState,
+    slots: [ContainerSlot],
+    depth: u32,
+    mut budget: u32,
+) -> bool {
+    if slots.is_empty() {
+        return true
+    }
+    if depth >= ITEM_MAX_CONTAINER_DEPTH {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < slots.len() {
+        if budget == 0u32 {
+            return false
+        }
+        budget -= 1u32
+        let cm: u32 = slots[i].meta_id
+        if cm != META_ID_EMPTY && cm != META_ID_INVALID {
+            if st.item_comp.containers.get_view(cm) is .Some(cv) {
+                if !cv.slots.is_empty() {
+                    if !sim_check_container_slots_depth_locked(st, cv.slots.view_of(), depth + 1u32, mut budget) {
+                        return false
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    true
+}
+
 /// Locked `SimState` implementation of `WorldWrite.component_set_container`.
 /// Preserves sibling `interned_components` / `interned_snbt` entries and updates
 /// `st.item_comp.containers` so `WorldRead.item_container_info` and `item_container_slots`
@@ -2642,6 +2676,10 @@ pub fn sim_component_set_container_locked(mut st: SimState, base_meta_id: u32, s
     if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
         || !component_set_container_args_ok(base_meta_id, slots)
     {
+        return META_ID_INVALID
+    }
+    let item_budget: u32 = ITEM_MAX_CONTAINER_TOTAL_ITEMS
+    if !sim_check_container_slots_depth_locked(st, slots, 0u32, mut item_budget) {
         return META_ID_INVALID
     }
     let base_mcp1: Option<Vec<u8>> = if base_meta_id == META_ID_EMPTY {
