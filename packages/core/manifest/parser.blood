@@ -856,6 +856,10 @@ priv fn parse_commands_list(src: str, mut pos: u64, mut line: u32, collect: bool
         if pos >= src.len() { fail ManifestError.Syntax { line: line } }
         if src.byte(pos) == ']' { pos += 1u64; break }
         let cl: u32 = line
+        if out.len() >= MCMD_MAX_COMMANDS {
+            if collect { detail = "commands exceeds maximum of ${MCMD_MAX_COMMANDS} root commands at line ${cl}" }
+            fail ManifestError.Syntax { line: cl }
+        }
         let head: str = read_ident(src, mut pos)
         if head != "Command" {
             if collect { detail = "unexpected commands entry '${head}' at line ${cl} (expected Command { ... })" }

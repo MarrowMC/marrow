@@ -834,3 +834,30 @@ test "manifest commands reject fractional bounds on Int and Long args (#2487)" {
     assert dec.commands[0u64].nodes[3u64].min_f64 == 0.0f64 && dec.commands[0u64].nodes[3u64].max_f64 == 1.5f64
     assert dec.commands[0u64].nodes[4u64].min_f64 == 1.1f64 && dec.commands[0u64].nodes[4u64].max_f64 == 1.9f64
 }
+
+test "manifest commands reject more than MCMD_MAX_COMMANDS roots (#2498)" {
+    let roots256: str = ""
+    let i: u64 = 0u64
+    while i < MCMD_MAX_COMMANDS {
+        roots256 = "${roots256}Command { name: \"arena${i}\" },"
+        i += 1u64
+    }
+    let ok_src: str = "Mod { id: \"arena\", version: \"1.0.0\", commands: [${roots256}] }"
+    let ok_m: ModManifest = parse_manifest(ok_src)?
+    assert ok_m.commands.len() == MCMD_MAX_COMMANDS
+    let raw: Vec<u8> = encode_mcmd_v1(ok_m.commands.view_of())
+    assert verify_mcmd_v1(raw.view_of())
+    let .Ok(dec) = decode_mcmd_v1(raw.view_of()) else { assert false; return }
+    assert dec.commands.len() == MCMD_MAX_COMMANDS
+    assert dec.commands[0u64].nodes[0u64].name == "arena0"
+    assert dec.commands[255u64].nodes[0u64].name == "arena255"
+
+    let bad_src: str = "Mod { id: \"arena\", version: \"1.0.0\", commands: [${roots256}\nCommand { name: \"arena256\" }] }"
+    let msg: str = try {
+        let _ = parse_manifest(bad_src)?
+        ""
+    } catch {
+        e => explain_manifest_error(bad_src, e),
+    }
+    assert msg.contains("commands") && msg.contains("256") && msg.contains("line 2")
+}
