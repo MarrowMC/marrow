@@ -66,6 +66,7 @@ public final class Mc264Keybinds {
     private static Language lastLanguage;
     private static KeyMapping[] lastOptionsArray;
     private static boolean lastPublished;
+    private static int lastTruncatedTotal;
 
     private static KeyMapping[] snapMappings = new KeyMapping[0];
     private static ModBinding[] snapModBindings = new ModBinding[0];
@@ -206,6 +207,7 @@ public final class Mc264Keybinds {
             lastLanguage = null;
             lastOptionsArray = null;
             lastPublished = false;
+            lastTruncatedTotal = 0;
             hasSentStateForRev = false;
             snapMappings = new KeyMapping[0];
             snapModBindings = new ModBinding[0];
@@ -712,6 +714,18 @@ public final class Mc264Keybinds {
         KeyMapping[] sorted = valid.toArray(new KeyMapping[0]);
         Arrays.sort(sorted);
         int n = Math.min(sorted.length, KeybindCodec.MKB1_MAX_KEYBINDS);
+        if (sorted.length > n) {
+            if (lastTruncatedTotal != sorted.length) {
+                lastTruncatedTotal = sorted.length;
+                rt.diagnostics().warn(
+                    "KEYBIND_MKB1_TRUNCATED",
+                    "Combined keybind catalog has " + sorted.length + " entries, exceeding capacity "
+                        + KeybindCodec.MKB1_MAX_KEYBINDS + " (omitted " + (sorted.length - n) + ")"
+                );
+            }
+        } else {
+            lastTruncatedTotal = 0;
+        }
 
         List<KeyMapping.Category> sortOrder = capturedSortOrder;
         int[] keyTypes = new int[n];

@@ -18,7 +18,12 @@ public final class KeybindCodec {
     public static final int MKB1_VERSION = 1;
     public static final int MKB1_HEADER_BYTES = 32;
     public static final int MKB1_MAX_BYTES = 4 * 1024 * 1024;
-    public static final int MKB1_MAX_KEYBINDS = 4096;
+    /** Maximum mod-declared {@code TBL_KEYBIND} entries per fused pack (matches {@code manifest.KEYBIND_MAX_TOTAL}). */
+    public static final int MKB1_MAX_MOD_KEYBINDS = 4096;
+    /** Reserved headroom for vanilla {@code Options.keyMappings} rows beyond {@link #MKB1_MAX_MOD_KEYBINDS}. */
+    public static final int MKB1_MAX_VANILLA_KEYBINDS = 1024;
+    /** Maximum combined (vanilla + mod) keybind entries in one {@code MKB1} snapshot ({@code 5120}). */
+    public static final int MKB1_MAX_KEYBINDS = MKB1_MAX_MOD_KEYBINDS + MKB1_MAX_VANILLA_KEYBINDS;
     public static final int MKB1_MAX_KNOWN_KEYS = 2048;
 
     public static final int KEYBIND_INFO_BYTES = 48;

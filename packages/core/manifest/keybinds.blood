@@ -7,7 +7,7 @@ namespace manifest
 
 /// Maximum declarative `Keybind` entries allowed in one `marrow.blood` manifest.
 pub const KEYBIND_MAX_PER_MOD: u64 = 256u64
-/// Maximum total `TBL_KEYBIND` entries across a fused pack (matches `MKB1_MAX_KEYBINDS`).
+/// Maximum total `TBL_KEYBIND` entries across a fused pack (matches `MKB1_MAX_MOD_KEYBINDS`; the host `MKB1` catalog reserves separate headroom for vanilla mappings).
 pub const KEYBIND_MAX_TOTAL: u64 = 4096u64
 /// Maximum UTF-8 byte length of a keybind ID namespace (`<ns>` in `<ns>:<path>`).
 pub const KEYBIND_MAX_NS_BYTES: u64 = 64u64

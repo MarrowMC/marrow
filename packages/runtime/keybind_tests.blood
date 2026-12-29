@@ -728,3 +728,83 @@ test "issue_2715_rt_sync_agent_keybinds_and_get_bindings" {
         rt_shutdown()
     }
 }
+
+priv fn kbt_build_empty_rows_mkb1(rev: u64, kb_cnt: u64) -> Vec<u8> {
+    let pool_off: u64 = MKB1_HEADER_BYTES + kb_cnt * (marrow.KEYBIND_INFO_WIRE_BYTES + 8u64 + 64u64)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(pool_off)
+    out.push_u32_le(MKB1_MAGIC)
+    out.push_u16_le(MKB1_VERSION)
+    out.push_u16_le(0u16)
+    out.push_u64_le(rev)
+    out.push_u32_le(kb_cnt.to_u32())
+    out.push_u32_le(0u32)
+    out.push_u32_le(pool_off.to_u32())
+    out.push_u32_le(0u32)
+    let rec: [u8; 48] = [0u8; 48]
+    let i: u64 = 0u64
+    while i < kb_cnt {
+        let info: marrow.KeybindInfo = marrow.keybind_info_empty()
+        info.id_hash = i + 1u64
+        let _ = marrow.encode_keybind_info(info, mut rec)
+        out.push_bytes(rec)
+        i += 1u64
+    }
+    let zeros: u64 = kb_cnt * 9u64
+    let z: u64 = 0u64
+    while z < zeros {
+        out.push_u64_le(0u64)
+        z += 1u64
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "keybind_mkb1_mks1_capacity_mod_4096_plus_vanilla" {
+    assert MKB1_MAX_MOD_KEYBINDS == 4096u64
+    assert MKB1_MAX_VANILLA_KEYBINDS == 1024u64
+    assert MKB1_MAX_KEYBINDS == MKB1_MAX_MOD_KEYBINDS + MKB1_MAX_VANILLA_KEYBINDS
+    assert MKS1_MAX_RECORD_BYTES == MKS1_HEADER_BYTES + 2u64 * ((MKB1_MAX_KEYBINDS + 7u64) / 8u64)
+
+    provide { sys.SysC, RtC } {
+        let b: HostBridge = HostBridge.new()
+        // Full 4,096-binding mod pack plus 63 vanilla 26.4.1 default mappings.
+        assert rt_keybinds_apply_mkb1(mut b.keybinds, kbt_build_empty_rows_mkb1(1u64, 4096u64 + 63u64))
+        assert b.keybinds.keybind_count == 4159u32
+        assert b.keybinds.down_bits.len() == 520u64
+
+        // Exact combined cap (5,120 rows -> 640-byte bitsets, 1,304-byte MKS1 record).
+        assert rt_keybinds_apply_mkb1(mut b.keybinds, kbt_build_empty_rows_mkb1(2u64, MKB1_MAX_KEYBINDS))
+        assert b.keybinds.keybind_count == 5120u32
+        assert b.keybinds.down_bits.len() == 640u64
+
+        // One past the combined cap is rejected without disturbing the active snapshot.
+        assert !rt_keybinds_apply_mkb1(mut b.keybinds, kbt_build_empty_rows_mkb1(3u64, MKB1_MAX_KEYBINDS + 1u64))
+        assert b.keybinds.keybind_count == 5120u32
+        assert b.keybinds.revision == 2u64
+
+        // Drain a full 1,304-byte MKS1 record (last bit index 5119 set) through DualSpscRing.
+        let mks: [u8; 1304] = [0u8; 1304]
+        wire.put_u32_le(mut mks, 0u64, MKS1_MAGIC)
+        wire.put_u16_le(mut mks, 4u64, MKS1_VERSION)
+        wire.put_u16_le(mut mks, 6u64, 0u16)
+        wire.put_u64_le(mut mks, 8u64, 2u64)
+        wire.put_u32_le(mut mks, 16u64, 5120u32)
+        wire.put_u32_le(mut mks, 20u64, 0u32)
+        mks[MKS1_HEADER_BYTES + 639u64] = 0x80u8
+        mks[MKS1_HEADER_BYTES + 640u64 + 639u64] = 0x80u8
+
+        let cap: u64 = 4096u64
+        let total: u64 = dual_ring_total_bytes(cap)
+        let ring_addr: u64 = RtC.mrt_alloc_zero(total)
+        defer RtC.mrt_free(ring_addr)
+        assert dual_ring_init(ring_addr, cap)
+        assert dual_ring_push(ring_addr, mks)
+        b.config.insert(CFG_KEYBIND_STATE_RING.clone(), "${ring_addr}:${total}")
+        assert rt_drain_keybind_state_if_bound(mut b) == 1u32
+        assert b.keybinds.down_bits[639u64] == 0x80u8
+        assert b.keybinds.tapped_tick[639u64] == 0x80u8
+
+        // Oversized MKS1 record is rejected.
+        let over: [u8; 1306] = [0u8; 1306]
+        assert !rt_keybinds_apply_mks1(mut b.keybinds, over)
+    }
+}

@@ -282,6 +282,49 @@ public final class HostCoreRuntimeTest {
         byte[] badMka = KeybindCodec.encodeMka1(KeybindCodec.MKA1_OP_SET, 42L, KeybindCodec.KEY_TYPE_MOUSE, 0, 0);
         check(KeybindCodec.decodeMka1(badMka, badMka.length) == null, "MKA1 rejects mouse button 0");
         check(!KeybindCodec.contextsOverlap(McntDefs.KEYCTX_INGAME, McntDefs.KEYCTX_GUI), "INGAME/GUI disjoint");
+        // #3768: MKB1/MKS1 reserve vanilla headroom beyond the 4,096-row mod pack budget.
+        {
+            checkEq(4096, KeybindCodec.MKB1_MAX_MOD_KEYBINDS, "i3768: mod cap 4096");
+            checkEq(1024, KeybindCodec.MKB1_MAX_VANILLA_KEYBINDS, "i3768: vanilla headroom 1024");
+            checkEq(5120, KeybindCodec.MKB1_MAX_KEYBINDS, "i3768: combined cap 5120");
+            checkEq(1304, KeybindCodec.MKS1_MAX_RECORD_BYTES, "i3768: MKS1 max 1304");
+            for (int cnt : new int[] { 4096 + 63, KeybindCodec.MKB1_MAX_KEYBINDS }) {
+                java.util.ArrayList<KeybindCodec.KeybindEntry> rows = new java.util.ArrayList<>(cnt);
+                for (int i = 0; i < cnt; i++) {
+                    rows.add(new KeybindCodec.KeybindEntry(
+                        i + 1L, 0L, 1L, KeybindCodec.FLAG_UNBOUND,
+                        0, i, 0, 0, 0, 0, KeybindCodec.KEY_TYPE_KEYBOARD, KeybindCodec.KEY_TYPE_KEYBOARD,
+                        McntDefs.KEYCTX_INGAME, "", "", "", "", "", "", "", ""));
+                }
+                byte[] big = KeybindCodec.encodeMkb1(2L, rows, List.of());
+                check(big != null && KeybindCodec.hasValidMkb1Header(big), "i3768: MKB1 valid at " + cnt);
+                int gotCnt = java.nio.ByteBuffer.wrap(big).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(16);
+                checkEq(cnt, gotCnt, "i3768: MKB1 not clipped at " + cnt);
+                int bitBytes = (cnt + 7) / 8;
+                byte[] down = new byte[bitBytes];
+                byte[] pressed = new byte[bitBytes];
+                down[(cnt - 1) >>> 3] |= (byte) (1 << ((cnt - 1) & 7));
+                byte[] dst = new byte[KeybindCodec.MKS1_MAX_RECORD_BYTES];
+                int n = KeybindCodec.encodeMks1(2L, cnt, down, pressed, dst);
+                checkEq(KeybindCodec.MKS1_HEADER_BYTES + 2 * bitBytes, n, "i3768: MKS1 len at " + cnt);
+                check(KeybindCodec.hasValidMks1(dst, 0, n), "i3768: MKS1 valid at " + cnt);
+            }
+            int overCnt = KeybindCodec.MKB1_MAX_KEYBINDS + 1;
+            int overPoolOff = KeybindCodec.MKB1_HEADER_BYTES
+                + overCnt * (KeybindCodec.KEYBIND_INFO_BYTES + 8 + KeybindCodec.KEYBIND_SPANS_BYTES);
+            byte[] overMkb = new byte[overPoolOff];
+            var ob = java.nio.ByteBuffer.wrap(overMkb).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            ob.putInt(0, KeybindCodec.MKB1_MAGIC).putShort(4, (short) KeybindCodec.MKB1_VERSION)
+                .putLong(8, 3L).putInt(16, overCnt).putInt(24, overPoolOff);
+            check(!KeybindCodec.hasValidMkb1Header(overMkb), "i3768: MKB1 rejects 5121");
+            int overBb = (overCnt + 7) / 8;
+            byte[] overMks = new byte[KeybindCodec.MKS1_HEADER_BYTES + 2 * overBb];
+            checkEq(0, KeybindCodec.encodeMks1(3L, overCnt, new byte[overBb], new byte[overBb], overMks), "i3768: encodeMks1 rejects 5121");
+            var om = java.nio.ByteBuffer.wrap(overMks).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            om.putInt(0, KeybindCodec.MKS1_MAGIC).putShort(4, (short) KeybindCodec.MKS1_VERSION)
+                .putLong(8, 3L).putInt(16, overCnt);
+            check(!KeybindCodec.hasValidMks1(overMks, 0, overMks.length), "i3768: hasValidMks1 rejects 5121");
+        }
         // #3674: KeybindCodec.computeConflicts matches the exact pairwise contextsOverlap oracle
         // across the linear/hashed boundary, all-same-key, modifiers, unbound, and arbitrary contexts.
         {

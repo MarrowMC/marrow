@@ -24,8 +24,12 @@ pub const MKB1_VERSION: u16 = 1u16
 pub const MKB1_HEADER_BYTES: u64 = 32u64
 /// Maximum accepted `MKB1` snapshot size in bytes (4 MiB).
 pub const MKB1_MAX_BYTES: u64 = 4u64 * 1024u64 * 1024u64
-/// Maximum accepted keybind entries in one `MKB1` snapshot.
-pub const MKB1_MAX_KEYBINDS: u64 = 4096u64
+/// Maximum mod-declared `TBL_KEYBIND` entries per fused pack (matches `manifest.KEYBIND_MAX_TOTAL`).
+pub const MKB1_MAX_MOD_KEYBINDS: u64 = 4096u64
+/// Reserved headroom for vanilla `Options.keyMappings` rows beyond `MKB1_MAX_MOD_KEYBINDS`.
+pub const MKB1_MAX_VANILLA_KEYBINDS: u64 = 1024u64
+/// Maximum accepted combined (vanilla + mod) keybind entries in one `MKB1` snapshot (`5120`).
+pub const MKB1_MAX_KEYBINDS: u64 = 5120u64
 /// Maximum accepted known-key entries in one `MKB1` snapshot.
 pub const MKB1_MAX_KNOWN_KEYS: u64 = 2048u64
 
@@ -35,8 +39,8 @@ pub const MKS1_MAGIC: u32 = 0x3153_4B4Du32
 pub const MKS1_VERSION: u16 = 1u16
 /// Fixed `MKS1` header size in bytes.
 pub const MKS1_HEADER_BYTES: u64 = 24u64
-/// Maximum accepted `MKS1` record size in bytes (`24 + 2 * 512`).
-pub const MKS1_MAX_RECORD_BYTES: u64 = 1048u64
+/// Maximum accepted `MKS1` record size in bytes (`24 + 2 * 640`).
+pub const MKS1_MAX_RECORD_BYTES: u64 = 1304u64
 
 /// Little-endian `"MKA1"` magic word (`0x31414B4D`).
 pub const MKA1_MAGIC: u32 = 0x3141_4B4Du32
@@ -311,7 +315,7 @@ priv fn rt_apply_keybinds_region(val: str) -> bool needs { sys.SysC, RtC } {
 
 /// Applies one validated `MKS1` v1 live keybind state record matching `st.revision`.
 pub fn rt_keybinds_apply_mks1(mut st: KeybindsState, rec: [u8]) -> bool {
-    if rec.len() < MKS1_HEADER_BYTES || st.revision == 0u64 {
+    if rec.len() < MKS1_HEADER_BYTES || rec.len() > MKS1_MAX_RECORD_BYTES || st.revision == 0u64 {
         return false
     }
     if wire.get_u32_le(rec, 0u64) != MKS1_MAGIC {
@@ -365,7 +369,7 @@ pub fn rt_drain_keybind_state_if_bound(mut b: HostBridge) -> u32 needs { sys.Sys
     if !dual_ring_is_valid_cap(cap) || dual_ring_total_bytes(cap) > ring_len {
         return 0u32
     }
-    let buf: [u8; 1048] = [0u8; 1048]
+    let buf: [u8; 1304] = [0u8; 1304]
     let drained: u32 = 0u32
     while drained < MKS1_DRAIN_LIMIT {
         let got: i64 = dual_ring_pop(ring_addr, mut buf)
