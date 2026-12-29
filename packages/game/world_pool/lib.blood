@@ -717,6 +717,36 @@ pub fn WorldPool.set_multiblock_root(
     true
 }
 
+/// Sets the multiblock root handle for `part` only when `root` is alive in the same dimension
+/// as `part` (pass `WORLD_HANDLE_INVALID` to clear; self-roots where `root == part` are allowed).
+///
+/// Returns `false` without changing `part`'s existing root if `part` is dead, if `root` is not
+/// `WORLD_HANDLE_INVALID` and is invalid or dead, or if `part` and `root` occupy different
+/// dimensions. Use `WorldPool.set_multiblock_root` for intentional cross-dimension links.
+@budget(max_heap_allocs: 0)
+pub fn WorldPool.set_local_multiblock_root(
+    mut pool: WorldPool,
+    part: WorldHandle,
+    root: WorldHandle,
+) -> bool {
+    let .Some(pd) = WorldPool.dense_of(pool, part) else {
+        return false
+    }
+    let pu: u64 = pd.to_u64()
+    if root == WORLD_HANDLE_INVALID {
+        pool.dense_mb_root[pu] = WORLD_HANDLE_INVALID
+        return true
+    }
+    let .Some(rd) = WorldPool.dense_of(pool, root) else {
+        return false
+    }
+    if pool.dense_pos[pu].dim != pool.dense_pos[rd.to_u64()].dim {
+        return false
+    }
+    pool.dense_mb_root[pu] = root
+    true
+}
+
 /// Queues `chunk` for the next `drain_dirty` call if it is not already queued.
 pub fn WorldPool.mark_dirty_chunk(mut pool: WorldPool, chunk: DimChunk) {
     let cur_cap: u64 = pool.dirty_occ.len()

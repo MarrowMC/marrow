@@ -1188,3 +1188,59 @@ test "issue_2905_discard_dirty_dimension_order_dedup_and_zero_alloc" {
         assert p.dirty_occ[m] == 0u8
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn wp2906_set_local_zero_alloc(mut p: WorldPool, part: WorldHandle, root: WorldHandle) -> bool {
+    WorldPool.set_local_multiblock_root(mut p, part, root)
+}
+
+test "issue_2906_set_local_multiblock_root_same_dim_and_zero_alloc" {
+    let p: WorldPool = WorldPool.new()
+    let .Some((part, _)) = WorldPool.insert(mut p, DimPos.new(0i32, 1i32, 64i32, 0i32), 1u16, 0u16) else { assert false; return }
+    let .Some((local, _)) = WorldPool.insert(mut p, DimPos.new(0i32, 0i32, 64i32, 0i32), 2u16, 0u16) else { assert false; return }
+    let .Some((remote, _)) = WorldPool.insert(mut p, DimPos.new(9i32, 0i32, 64i32, 0i32), 2u16, 0u16) else { assert false; return }
+    let .Some((n_part, _)) = WorldPool.insert(mut p, DimPos.new(-1i32, 4i32, 32i32, -4i32), 1u16, 0u16) else { assert false; return }
+    let .Some((n_root, _)) = WorldPool.insert(mut p, DimPos.new(-1i32, 5i32, 32i32, -4i32), 2u16, 0u16) else { assert false; return }
+
+    // Same-dimension assignment succeeds (including negative dimensions).
+    assert wp2906_set_local_zero_alloc(mut p, part, local)
+    assert WorldPool.multiblock_root(p, part) == local
+    assert wp2906_set_local_zero_alloc(mut p, n_part, n_root)
+    assert WorldPool.multiblock_root(p, n_part) == n_root
+
+    // Cross-dimension root at identical (x, y, z) is rejected and preserves the prior root.
+    assert !wp2906_set_local_zero_alloc(mut p, part, remote)
+    assert WorldPool.multiblock_root(p, part) == local
+    assert !wp2906_set_local_zero_alloc(mut p, n_part, local)
+    assert WorldPool.multiblock_root(p, n_part) == n_root
+
+    // Malformed non-sentinel handles are rejected without clearing the prior root.
+    let bad_zero: WorldHandle = WorldHandle { slot: 0u32, gen: 0u32 }
+    let bad_slot: WorldHandle = WorldHandle { slot: std.u32.MAX, gen: 3u32 }
+    assert !wp2906_set_local_zero_alloc(mut p, part, bad_zero)
+    assert !wp2906_set_local_zero_alloc(mut p, part, bad_slot)
+    assert WorldPool.multiblock_root(p, part) == local
+
+    // Self-root and explicit WORLD_HANDLE_INVALID clearing succeed.
+    assert wp2906_set_local_zero_alloc(mut p, part, part)
+    assert WorldPool.multiblock_root(p, part) == part
+    assert wp2906_set_local_zero_alloc(mut p, part, WORLD_HANDLE_INVALID)
+    assert WorldPool.multiblock_root(p, part) == WORLD_HANDLE_INVALID
+
+    // Dead root (including after slot reuse) and dead part are rejected.
+    assert wp2906_set_local_zero_alloc(mut p, part, part)
+    assert WorldPool.remove(mut p, local).is_some()
+    assert !wp2906_set_local_zero_alloc(mut p, part, local)
+    assert WorldPool.multiblock_root(p, part) == part
+    let .Some((reused, _)) = WorldPool.insert(mut p, DimPos.new(0i32, 0i32, 64i32, 0i32), 2u16, 0u16) else { assert false; return }
+    assert reused.slot == local.slot && reused.gen != local.gen
+    assert !wp2906_set_local_zero_alloc(mut p, part, local)
+    assert wp2906_set_local_zero_alloc(mut p, part, reused)
+    assert WorldPool.multiblock_root(p, part) == reused
+    assert !wp2906_set_local_zero_alloc(mut p, local, reused)
+    assert !wp2906_set_local_zero_alloc(mut p, WORLD_HANDLE_INVALID, WORLD_HANDLE_INVALID)
+
+    // Permissive set_multiblock_root still allows intentional cross-dimension links.
+    assert WorldPool.set_multiblock_root(mut p, part, remote)
+    assert WorldPool.multiblock_root(p, part) == remote
+}
