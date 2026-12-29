@@ -55,6 +55,8 @@ pub struct GpuStreamBridgeState {
     priv tex_info_cache_stamp: [u64; 5],
     /// Whether `tex_info_cache` has not been invalidated by a texture-queue mutation.
     priv tex_info_cache_valid: bool,
+    /// Consecutive uncached queries observed at `tex_info_cache_stamp` before building `tex_info_cache`.
+    priv tex_info_cache_probes: u32,
 }
 
 /// Creates an empty `GpuStreamBridgeState`.
@@ -74,6 +76,7 @@ pub fn rt_gpu_stream_state_new() -> GpuStreamBridgeState {
         tex_info_cache: Map.new<u32, (u64, u64)>(),
         tex_info_cache_stamp: [0u64; 5],
         tex_info_cache_valid: false,
+        tex_info_cache_probes: 0u32,
     }
 }
 
@@ -88,7 +91,8 @@ pub fn rt_is_gpu_stream_op(op: u32) -> bool {
         || op == marrow.OP_GPU_TEX_WRITE_R8
 }
 
-priv const TEX_INFO_CACHE_MIN_ENTRIES: u64 = 8u64
+priv const TEX_INFO_CACHE_MIN_ENTRIES: u64 = 16u64
+priv const TEX_INFO_CACHE_MIN_QUERIES: u32 = 4u32
 
 @budget(max_heap_allocs: 0)
 priv fn rt_gpu_stream_tex_info_stamp(b: HostBridge) -> [u64; 5] {
@@ -99,13 +103,14 @@ priv fn rt_gpu_stream_tex_info_stamp(b: HostBridge) -> [u64; 5] {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn rt_gpu_stream_tex_info_cache_fresh(b: HostBridge) -> bool {
-    if !b.gpu_stream.tex_info_cache_valid {
-        return false
-    }
-    let s: [u64; 5] = rt_gpu_stream_tex_info_stamp(b)
-    let c: [u64; 5] = b.gpu_stream.tex_info_cache_stamp
+priv fn rt_gpu_stream_stamp_eq(s: [u64; 5], c: [u64; 5]) -> bool {
     s[0u64] == c[0u64] && s[1u64] == c[1u64] && s[2u64] == c[2u64] && s[3u64] == c[3u64] && s[4u64] == c[4u64]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rt_gpu_stream_tex_info_cache_fresh(b: HostBridge) -> bool {
+    b.gpu_stream.tex_info_cache_valid
+        && rt_gpu_stream_stamp_eq(rt_gpu_stream_tex_info_stamp(b), b.gpu_stream.tex_info_cache_stamp)
 }
 
 priv fn rt_tex_info_cache_add(mut cache: Map<u32, (u64, u64)>, th: u32, add_bytes: u64, add_writes: u64) {
@@ -113,16 +118,31 @@ priv fn rt_tex_info_cache_add(mut cache: Map<u32, (u64, u64)>, th: u32, add_byte
     let _ = cache.insert(th, (std.u64.saturating_add(pb, add_bytes), std.u64.saturating_add(pw, add_writes)))
 }
 
-// Lazily summarizes pending texture bytes and write counts once per queue revision when queues hold >= 8 entries.
+// Lazily summarizes pending texture bytes and write counts once per queue revision after
+// TEX_INFO_CACHE_MIN_QUERIES probes at the same stamp when queues hold >= TEX_INFO_CACHE_MIN_ENTRIES,
+// so single-texture polls after a cursor advance stay on the direct zero-allocation scan.
 priv fn rt_gpu_stream_ensure_tex_info_cache(mut b: HostBridge) {
     let stamp: [u64; 5] = rt_gpu_stream_tex_info_stamp(b)
     let live_m: u64 = std.u64.saturating_sub(stamp[2u64], stamp[3u64])
     let total_q: u64 = std.u64.saturating_add(std.u64.saturating_add(stamp[0u64], stamp[1u64]), live_m)
     if total_q < TEX_INFO_CACHE_MIN_ENTRIES {
         b.gpu_stream.tex_info_cache_valid = false
+        b.gpu_stream.tex_info_cache_probes = 0u32
         return
     }
-    if rt_gpu_stream_tex_info_cache_fresh(b) {
+    let same_stamp: bool = rt_gpu_stream_stamp_eq(stamp, b.gpu_stream.tex_info_cache_stamp)
+    if b.gpu_stream.tex_info_cache_valid && same_stamp {
+        return
+    }
+    if b.gpu_stream.tex_info_cache_valid || !same_stamp {
+        b.gpu_stream.tex_info_cache_valid = false
+        b.gpu_stream.tex_info_cache_stamp = stamp
+        b.gpu_stream.tex_info_cache_probes = 1u32
+        return
+    }
+    let probes: u32 = std.u32.saturating_add(b.gpu_stream.tex_info_cache_probes, 1u32)
+    b.gpu_stream.tex_info_cache_probes = probes
+    if probes < TEX_INFO_CACHE_MIN_QUERIES {
         return
     }
     b.gpu_stream.tex_info_cache.clear()
@@ -154,6 +174,7 @@ priv fn rt_gpu_stream_ensure_tex_info_cache(mut b: HostBridge) {
     }
     b.gpu_stream.tex_info_cache_stamp = stamp
     b.gpu_stream.tex_info_cache_valid = true
+    b.gpu_stream.tex_info_cache_probes = 0u32
 }
 
 /// Computes `Gpu.texture_stream_info` for `tex_id` owned by `mod_slot` without allocating.
@@ -526,6 +547,7 @@ pub fn rt_gpu_stream_clear_all(mut b: HostBridge, emit_host_deletes: bool) {
     b.gpu_stream.pending_tex_writes.clear()
     b.gpu_stream.tex_info_cache.clear()
     b.gpu_stream.tex_info_cache_valid = false
+    b.gpu_stream.tex_info_cache_probes = 0u32
     b.gpu_stream.r8_tex_ids.clear()
     b.gpu_stream.pending_ubo_creates.clear()
     b.gpu_stream.pending_ubo_writes.clear()

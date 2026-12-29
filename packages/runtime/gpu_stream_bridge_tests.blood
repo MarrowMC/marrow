@@ -1248,10 +1248,25 @@ test "issue_3690_tex_stream_info_cache_sparse_partial_and_invalidation" {
         let px_rgba: Vec<u8> = Vec.filled<u8>(64u64, 0x11u8) // 4x4 RGBA8 = 64 B
         let px_r8: Vec<u8> = Vec.filled<u8>(16u64, 0x22u8)   // 4x4 R8 = 16 B
 
-        // Allocate 12 RGBA8 + 4 R8 textures (16 total >= cache threshold 8), with a sparse gap in IDs.
+        // Small queue (8 entries < TEX_INFO_CACHE_MIN_ENTRIES 16) stays on direct scan even after repeated polls.
         let ids: Vec<u32> = Vec.new<u32>()
         let i: u64 = 0u64
-        while i < 12u64 {
+        while i < 8u64 {
+            if i == 6u64 { b.sim.next_tex_id = 5000u32 }
+            let tid: u32 = svc_gpu_alloc_custom_tex_rgba8(mut b, 1u32, 4u32, 4u32, 0u32, px_rgba.view_of())
+            assert tid != 0u32
+            ids.push(tid)
+            i += 1u64
+        }
+        let sp: u32 = 0u32
+        while sp < 8u32 {
+            rt_gpu_stream_ensure_tex_info_cache(mut b)
+            assert !b.gpu_stream.tex_info_cache_valid
+            sp += 1u32
+        }
+
+        // Grow to 16 RGBA8 + 1 R8 textures (17 total >= cache threshold 16), keeping the sparse ID gap at 5000.
+        while i < 16u64 {
             if i == 6u64 { b.sim.next_tex_id = 5000u32 }
             let tid: u32 = svc_gpu_alloc_custom_tex_rgba8(mut b, 1u32, 4u32, 4u32, 0u32, px_rgba.view_of())
             assert tid != 0u32
@@ -1272,10 +1287,19 @@ test "issue_3690_tex_stream_info_cache_sparse_partial_and_invalidation" {
         })
         b.gpu_stream.tex_info_cache_valid = false
 
-        // Build cache once and verify all textures (including sparse ID 5000 and R8).
+        // First (TEX_INFO_CACHE_MIN_QUERIES - 1) queries stay on the direct scan; the 4th builds the cache.
+        let q: u32 = 1u32
+        while q < TEX_INFO_CACHE_MIN_QUERIES {
+            rt_gpu_stream_ensure_tex_info_cache(mut b)
+            assert !b.gpu_stream.tex_info_cache_valid
+            assert rt_gpu_stream_tex_info(b, 1u32, ids[0u64]) == .Some(marrow.TextureStreamInfo {
+                ready: false, pending_bytes: 80u64, last_submitted_write_seq: 0u64,
+            })
+            q += 1u32
+        }
         rt_gpu_stream_ensure_tex_info_cache(mut b)
         assert b.gpu_stream.tex_info_cache_valid
-        assert b.gpu_stream.tex_info_cache.len() == 13u64 // bounded by pending textures, not 5000!
+        assert b.gpu_stream.tex_info_cache.len() == 17u64 // bounded by pending textures, not 5000!
         assert rt_gpu_stream_tex_info(b, 1u32, ids[0u64]) == .Some(marrow.TextureStreamInfo {
             ready: false, pending_bytes: 80u64, last_submitted_write_seq: 0u64,
         })
@@ -1286,17 +1310,39 @@ test "issue_3690_tex_stream_info_cache_sparse_partial_and_invalidation" {
             ready: false, pending_bytes: 16u64, last_submitted_write_seq: 0u64,
         })
 
-        // Simulate partial row cursor on the front job (2 of 4 rows of ids[0] -> 32 B + 16 B write = 48 B).
+        // Single-texture polls across cursor advances (0 -> 1 -> 2) do not rebuild the full summary map.
+        b.mrhi_uploads[0u64].cursor = 1u64
+        rt_gpu_stream_ensure_tex_info_cache(mut b)
+        assert !b.gpu_stream.tex_info_cache_valid
+        assert rt_gpu_stream_tex_info(b, 1u32, ids[0u64]) == .Some(marrow.TextureStreamInfo {
+            ready: false, pending_bytes: 64u64, last_submitted_write_seq: 0u64,
+        })
         b.mrhi_uploads[0u64].cursor = 2u64
         rt_gpu_stream_ensure_tex_info_cache(mut b)
+        assert !b.gpu_stream.tex_info_cache_valid
+        assert rt_gpu_stream_tex_info(b, 1u32, ids[0u64]) == .Some(marrow.TextureStreamInfo {
+            ready: false, pending_bytes: 48u64, last_submitted_write_seq: 0u64,
+        })
+        // Remaining probes at cursor == 2 rebuild the cache in place.
+        let q2: u32 = 1u32
+        while q2 < TEX_INFO_CACHE_MIN_QUERIES {
+            rt_gpu_stream_ensure_tex_info_cache(mut b)
+            q2 += 1u32
+        }
+        assert b.gpu_stream.tex_info_cache_valid
         assert rt_gpu_stream_tex_info(b, 1u32, ids[0u64]) == .Some(marrow.TextureStreamInfo {
             ready: false, pending_bytes: 48u64, last_submitted_write_seq: 0u64,
         })
 
-        // Cancelling ids[6]'s MRHI upload invalidates the cache.
+        // Cancelling ids[6]'s MRHI upload invalidates the cache; first poll scans directly, 4th rebuilds.
         let _ = mrhi_cancel_uploads(mut b, rhi.MRHI_NS_TEXTURE | ids[6u64])
         assert !b.gpu_stream.tex_info_cache_valid
-        rt_gpu_stream_ensure_tex_info_cache(mut b)
+        let q3: u32 = 0u32
+        while q3 < TEX_INFO_CACHE_MIN_QUERIES {
+            rt_gpu_stream_ensure_tex_info_cache(mut b)
+            assert b.gpu_stream.tex_info_cache_valid == (q3 + 1u32 == TEX_INFO_CACHE_MIN_QUERIES)
+            q3 += 1u32
+        }
         assert rt_gpu_stream_tex_info(b, 1u32, ids[6u64]) == .Some(marrow.TextureStreamInfo {
             ready: false, pending_bytes: 0u64, last_submitted_write_seq: 0u64,
         })
