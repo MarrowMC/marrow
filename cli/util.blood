@@ -2384,6 +2384,36 @@ priv fn is_safe_cli_dir_path(path: str) -> bool {
     is_safe_cli_path_inner(path, true)
 }
 
+
+/// Rejects any pair of active (non-empty) `(flag, path)` output targets that resolve
+/// to the same canonical filesystem path before any output file is created or overwritten.
+priv fn cli_check_distinct_output_paths(targets: Vec<(str, str)>) -> Result<(), str> needs { std.sys.Fs } {
+    let ci: bool = cli_is_case_insensitive_fs()
+    let seen_flags: Vec<str> = Vec.with_capacity<str>(targets.len())
+    let seen_paths: Vec<str> = Vec.with_capacity<str>(targets.len())
+    let seen_keys: Vec<str> = Vec.with_capacity<str>(targets.len())
+    let i: u64 = 0u64
+    while i < targets.len() {
+        let flag: str = targets[i].0
+        let path: str = targets[i].1
+        if path.len() > 0u64 {
+            let key: str = cli_resolve_canonical_path_key(path, ci)
+            let j: u64 = 0u64
+            while j < seen_keys.len() {
+                if seen_keys[j] == key {
+                    return .Err("conflicting output paths: ${seen_flags[j]} ('${seen_paths[j]}') and ${flag} ('${path}') resolve to the same file")
+                }
+                j += 1u64
+            }
+            seen_flags.push(flag.clone())
+            seen_paths.push(path.clone())
+            seen_keys.push(move key)
+        }
+        i += 1u64
+    }
+    .Ok(())
+}
+
 priv fn is_safe_cli_file_path(path: str) -> bool {
     is_safe_cli_path_inner(path, false)
 }

@@ -11429,6 +11429,17 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
                 dispatch_path = pjoin_os(out_dir, "generated_dispatch.blood")
             }
         }
+        match cli_check_distinct_output_paths([
+            ("-o", out_clot.clone()),
+            ("--lock", lock_path.clone()),
+            ("--dispatch", dispatch_path.clone()),
+        ]) {
+            .Ok { .. } => (),
+            .Err { error } => {
+                cli_err_out(as_json, error)
+                return 2u8
+            },
+        }
     }
 
     let mc_ver: str = ""

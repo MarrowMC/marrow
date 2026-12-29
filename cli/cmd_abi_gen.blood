@@ -107,7 +107,7 @@ priv fn cmd_abi_gen(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let out_manifest: str = ""
     let out_sdk_opcodes: str = ""
     let check_only: bool = false
-    let as_json: bool = false
+    let as_json: bool = has_flag(args, "--json")
 
     let i: u64 = 1u64
     while i < args.len() {
@@ -132,8 +132,10 @@ priv fn cmd_abi_gen(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
         } else if a == "--json" {
             as_json = true
         } else {
-            err_line("error: unknown argument: ${a}")
-            print_abi_gen_usage()
+            cli_err_out(as_json, "unknown argument: ${a}")
+            if !as_json {
+                print_abi_gen_usage()
+            }
             return 2u8
         }
         i += 1u64
@@ -144,8 +146,20 @@ priv fn cmd_abi_gen(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
         || (out_manifest.len() > 0u64 && !is_safe_cli_file_path(out_manifest))
         || (out_sdk_opcodes.len() > 0u64 && !is_safe_cli_file_path(out_sdk_opcodes))
     {
-        err_line("error: unsafe output path passed to abi-gen")
+        cli_err_out(as_json, "unsafe output path passed to abi-gen")
         return 2u8
+    }
+    match cli_check_distinct_output_paths([
+        ("--out-blood", out_blood.clone()),
+        ("--out-java", out_java.clone()),
+        ("--out-manifest", out_manifest.clone()),
+        ("--out-sdk-opcodes", out_sdk_opcodes.clone()),
+    ]) {
+        .Ok { .. } => (),
+        .Err { error } => {
+            cli_err_out(as_json, error)
+            return 2u8
+        },
     }
 
     let gen: AbiGenOutputs = match generate_abi_outputs() {
@@ -452,4 +466,145 @@ test "cli_build_host_script_selection" {
 
     let missing: HostBuildPlan = select_host_build_scripts(true, false, false, false, false)
     assert missing.scripts.len() == 0u64
+}
+
+test "cli_issue_2340_fuse_and_abi_gen_reject_colliding_outputs" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-2340-${sys.SysC.msys_pid()}-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        assert fs_mkdir_all(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        // 1. Canonical path collision helper: ./, sub/../, duplicate slashes, and case-folding on Win/macOS.
+        let p_plain: str = pjoin(base, "reef.clot")
+        let p_dot: str = "${base}/./reef.clot"
+        let p_dotdot: str = "${base}/sub/../reef.clot"
+        let p_dup: str = "${base}//reef.clot"
+        assert cli_check_distinct_output_paths([("-o", p_plain.clone()), ("--dispatch", p_dot.clone())]) is .Err
+        assert cli_check_distinct_output_paths([("-o", p_plain.clone()), ("--dispatch", p_dotdot.clone())]) is .Err
+        assert cli_check_distinct_output_paths([("-o", p_plain.clone()), ("--lock", p_dup.clone())]) is .Err
+        if cli_is_case_insensitive_fs() {
+            let p_upper: str = pjoin(base, "REEF.CLOT")
+            assert cli_check_distinct_output_paths([("-o", p_plain.clone()), ("--dispatch", p_upper)]) is .Err
+        }
+        assert cli_check_distinct_output_paths([("-o", p_plain.clone()), ("--lock", ""), ("--dispatch", pjoin(base, "ok.blood"))]) is .Ok
+
+        // 2. abi-gen: colliding --out-* rejected with exit 2, JSON error on stdout, zero files written/overwritten.
+        let both: str = pjoin(base, "both.blood")
+        let bystander: str = pjoin(base, "bystander.blood")
+        assert cmd_abi_gen(["abi-gen", "--out-blood", bystander.clone(), "--out-manifest", both.clone(), "--out-sdk-opcodes", both.clone(), "--json"]) == 2u8
+        let aj1: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(aj1)
+        assert aj1.starts_with("{\"ok\":false,\"error\":") && aj1.contains("--out-manifest") && aj1.contains("--out-sdk-opcodes")
+        assert !fs_exists(both) && !fs_exists(bystander)
+
+        // abi-gen --check also rejects colliding outputs with exit 2.
+        assert cmd_abi_gen(["abi-gen", "--out-manifest", both.clone(), "--out-sdk-opcodes", "${base}/./both.blood", "--check", "--json"]) == 2u8
+        let aj2: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(aj2)
+        assert aj2.contains("--out-manifest") && aj2.contains("--out-sdk-opcodes")
+
+        // Pre-existing file is left untouched on collision.
+        assert fs_write_text(both, "keep-me\n")
+        assert cmd_abi_gen(["abi-gen", "--out-java", both.clone(), "--out-blood", both.clone(), "--json"]) == 2u8
+        let _ = install_capture_take(out_cap)
+        assert (fs_read_text(both) ?? "") == "keep-me\n"
+        fs_remove_quiet(both)
+
+        // abi-gen distinct 4-output control succeeds.
+        let ab: str = pjoin(base, "a.blood")
+        let aj: str = pjoin(base, "A.java")
+        let am: str = pjoin(base, "m.blood")
+        let ao: str = pjoin(base, "o.blood")
+        assert cmd_abi_gen(["abi-gen", "--out-blood", ab.clone(), "--out-java", aj.clone(), "--out-manifest", am.clone(), "--out-sdk-opcodes", ao.clone(), "--json"]) == 0u8
+        let aj_ok: str = install_capture_take(out_cap)
+        assert_valid_json_str(aj_ok)
+        assert aj_ok.contains("\"ok\":true")
+        assert cmd_abi_gen(["abi-gen", "--out-blood", ab, "--out-java", aj, "--out-manifest", am, "--out-sdk-opcodes", ao, "--check", "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+
+        // 3. fuse: colliding -o / --lock / --dispatch (including ./, sub/../, and implicit defaults).
+        let mod_dir: str = pjoin(base, "reef")
+        assert fs_mkdir_all(mod_dir)
+        assert fs_write_text(pjoin(mod_dir, "package.blood"), "Package {\n    name: \"reef\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(mod_dir, "marrow.blood"), "Mod {\n    id: \"reef\"\n    name: \"Reef\"\n    version: \"0.1.0\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(mod_dir, "lib.blood"), "namespace reef\n")
+
+        let out_dir: str = pjoin(base, "out")
+        assert fs_mkdir_all(out_dir)
+        let rc_p: str = pjoin(out_dir, "reef.clot")
+        let def_lock: str = pjoin(out_dir, "marrow.lock")
+        let def_disp: str = pjoin(out_dir, "generated_dispatch.blood")
+        let common: str = pjoin(out_dir, "common.blood")
+
+        // -o vs --dispatch (exact, ./, sub/../)
+        for dp in [rc_p.clone(), "${out_dir}/./reef.clot", "${out_dir}/sub/../reef.clot"] {
+            assert cmd_fuse(["fuse", mod_dir.clone(), "-o", rc_p.clone(), "--dispatch", dp.clone(), "--json"]) == 2u8
+            let fj: str = install_capture_take(out_cap)
+            assert install_capture_take(err_cap).len() == 0u64
+            assert_valid_json_str(fj)
+            assert fj.starts_with("{\"ok\":false,\"error\":") && fj.contains("-o") && fj.contains("--dispatch")
+            assert !fs_exists(rc_p) && !fs_exists(def_lock) && !fs_exists(def_disp)
+        }
+
+        // -o vs --lock
+        assert cmd_fuse(["fuse", mod_dir.clone(), "-o", rc_p.clone(), "--lock", rc_p.clone(), "--json"]) == 2u8
+        let fl: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(fl)
+        assert fl.contains("-o") && fl.contains("--lock")
+        assert !fs_exists(rc_p) && !fs_exists(def_disp)
+
+        // --lock vs --dispatch
+        assert cmd_fuse(["fuse", mod_dir.clone(), "-o", rc_p.clone(), "--lock", common.clone(), "--dispatch", common.clone(), "--json"]) == 2u8
+        let fld: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(fld)
+        assert fld.contains("--lock") && fld.contains("--dispatch")
+        assert !fs_exists(rc_p) && !fs_exists(common)
+
+        // Implicit default collision: -o <out_dir>/marrow.lock collides with default --lock.
+        assert cmd_fuse(["fuse", mod_dir.clone(), "-o", def_lock.clone(), "--json"]) == 2u8
+        let fimp: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(fimp)
+        assert fimp.contains("-o") && fimp.contains("--lock")
+        assert !fs_exists(def_lock) && !fs_exists(def_disp)
+
+        // Pre-existing file is not overwritten on fuse collision.
+        assert fs_write_text(rc_p, "sentinel\n")
+        assert cmd_fuse(["fuse", mod_dir.clone(), "-o", rc_p.clone(), "--dispatch", rc_p.clone(), "--json"]) == 2u8
+        let _ = install_capture_take(out_cap)
+        assert (fs_read_text(rc_p) ?? "") == "sentinel\n"
+        fs_remove_quiet(rc_p)
+
+        // Distinct-output control succeeds and produces a valid .clot.
+        let ok_clot: str = pjoin(out_dir, "ok.clot")
+        let ok_lock: str = pjoin(out_dir, "ok.lock")
+        let ok_disp: str = pjoin(out_dir, "ok.blood")
+        assert cmd_fuse(["fuse", mod_dir.clone(), "-o", ok_clot.clone(), "--lock", ok_lock.clone(), "--dispatch", ok_disp.clone(), "--json"]) == 0u8
+        let fok: str = install_capture_take(out_cap)
+        assert_valid_json_str(fok)
+        assert fok.contains("\"ok\":true")
+        assert fs_exists(ok_clot) && fs_exists(ok_lock) && fs_exists(ok_disp)
+        assert cmd_inspect(["inspect", ok_clot, "--json"]) == 0u8
+        let iok: str = install_capture_take(out_cap)
+        assert_valid_json_str(iok)
+        assert iok.contains("\"digest_ok\":true")
+    }
 }
