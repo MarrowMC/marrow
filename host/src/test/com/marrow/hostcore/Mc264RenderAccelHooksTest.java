@@ -376,6 +376,51 @@ public final class Mc264RenderAccelHooksTest {
             PerfAccelConfig.resetFromSystemProperties();
             poll.invoke(null);
             check(sd.getBoolean(null), "v17: pollBridgeMask re-enables stateDedup when cleared");
+
+            // #3046: negative/positive early-hook cache, path deduplication, and reload invalidation.
+            Method earlyReq = ras.getMethod("isEarlyHookRequested", long.class);
+            Method scanCount = ras.getMethod("earlyClotScanCountForTest");
+            Method invalidate = ras.getMethod("invalidateEarlyHookCache");
+            String prevProp = System.getProperty("marrow.clot");
+            String prevMounted = Mc264RenderAccelHooks.clotPaths();
+            try {
+                com.marrow.bridge.MarrowBridge.activeHooksMask = HostAbi.HOOK_TERRAIN_DRAW;
+                String vp = vesselClot.toAbsolutePath().toString();
+                System.setProperty("marrow.clot", vp + java.io.File.pathSeparator + vp);
+                Mc264RenderAccelHooks.setClotPaths(vp);
+                invalidate.invoke(null);
+                long c0 = (long) scanCount.invoke(null);
+                check(!(boolean) earlyReq.invoke(null, HostAbi.HOOK_WORLD_GBUFFER), "#3046: negative miss false");
+                check((long) scanCount.invoke(null) == c0 + 1L, "#3046: duplicate paths scanned once");
+                for (int k = 0; k < 16; k++) {
+                    check(!(boolean) earlyReq.invoke(null, HostAbi.HOOK_WORLD_GBUFFER), "#3046: cached false");
+                }
+                check((long) scanCount.invoke(null) == c0 + 1L, "#3046: repeated negative calls do 0 scans");
+
+                // Overwrite the .clot in place to add HOOK_WORLD_GBUFFER; bumping generation invalidates.
+                writeModTableClot(vesselClot, new String[] { "gbufmod" }, new long[] { HostAbi.HOOK_WORLD_GBUFFER });
+                Mc264RenderAccelHooks.bumpClotPathsGeneration();
+                check((boolean) earlyReq.invoke(null, HostAbi.HOOK_WORLD_GBUFFER), "#3046: reload sees gbuffer on");
+                check((long) scanCount.invoke(null) == c0 + 2L, "#3046: rescanned once after bump");
+                check((boolean) earlyReq.invoke(null, HostAbi.HOOK_WORLD_GBUFFER), "#3046: cached true");
+                check((long) scanCount.invoke(null) == c0 + 2L, "#3046: positive hit does 0 scans");
+
+                // Switch back to no G-buffer and invalidate via setClotPaths.
+                writeModTableClot(vesselClot, new String[] { "perf-terrain" }, new long[] { HostAbi.HOOK_TERRAIN_DRAW });
+                Mc264RenderAccelHooks.setClotPaths(vp);
+                check(!(boolean) earlyReq.invoke(null, HostAbi.HOOK_WORLD_GBUFFER), "#3046: reload sees gbuffer off");
+                check((long) scanCount.invoke(null) == c0 + 3L, "#3046: rescanned once after setClotPaths");
+
+                // Changing marrow.clot property alone also invalidates.
+                System.setProperty("marrow.clot", mixedClot.toAbsolutePath().toString());
+                Mc264RenderAccelHooks.setClotPaths(null);
+                check(!(boolean) earlyReq.invoke(null, HostAbi.HOOK_WORLD_GBUFFER), "#3046: mixed clot false");
+            } finally {
+                if (prevProp != null) System.setProperty("marrow.clot", prevProp);
+                else System.clearProperty("marrow.clot");
+                Mc264RenderAccelHooks.setClotPaths(prevMounted);
+                invalidate.invoke(null);
+            }
         } finally {
             PerfAccelConfig.resetFromSystemProperties();
             com.marrow.bridge.MarrowBridge.activeHooksMask = prevBridge;

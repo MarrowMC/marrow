@@ -5611,6 +5611,7 @@ public final class HostCoreRuntime {
         mountedClotCount = 0;
         discoveredClotCount = 0;
         cachedNonVesselPerfMask = -1L;
+        Mc264RenderAccelHooks.bumpClotPathsGeneration();
         cachedLocalVesselHostAccels = -1;
         requiredPackHash = 0L;
         nativeClotsWithoutMcnt = Collections.emptySet();
@@ -5749,6 +5750,7 @@ public final class HostCoreRuntime {
         discoveredClotCount = disc;
         mountedClotCount = mounted;
         cachedNonVesselPerfMask = -1L;
+        Mc264RenderAccelHooks.bumpClotPathsGeneration();
         cachedLocalVesselHostAccels = -1;
         if (localBaselineClots == null) {
             int baseCount = backend.isBound() ? mounted : disc;
@@ -5799,6 +5801,7 @@ public final class HostCoreRuntime {
         mountedClotCount = 0;
         discoveredClotCount = 0;
         cachedNonVesselPerfMask = -1L;
+        Mc264RenderAccelHooks.bumpClotPathsGeneration();
         cachedLocalVesselHostAccels = -1;
         requiredPackHash = 0L;
         nativeClotsWithoutMcnt = Collections.emptySet();
@@ -5875,6 +5878,7 @@ public final class HostCoreRuntime {
             mountedClotCount = backend.isBound() ? paths.size() : 0;
             discoveredClotCount = paths.size();
             cachedNonVesselPerfMask = -1L;
+        Mc264RenderAccelHooks.bumpClotPathsGeneration();
         cachedLocalVesselHostAccels = -1;
 
             byte[] mergedMcnt;
@@ -5908,6 +5912,7 @@ public final class HostCoreRuntime {
             mountedClotCount = 0;
             discoveredClotCount = 0;
             cachedNonVesselPerfMask = -1L;
+        Mc264RenderAccelHooks.bumpClotPathsGeneration();
         cachedLocalVesselHostAccels = -1;
             requiredPackHash = 0L;
             nativeClotsWithoutMcnt = Collections.emptySet();
@@ -6080,6 +6085,7 @@ public final class HostCoreRuntime {
         }
         mountedClotCount = count;
         cachedNonVesselPerfMask = -1L;
+        Mc264RenderAccelHooks.bumpClotPathsGeneration();
         cachedLocalVesselHostAccels = -1;
     }
 
@@ -8653,6 +8659,7 @@ public final class HostCoreRuntime {
         }
         activeHooksMask = 0L;
         activeCapsMask = 0L;
+        Mc264RenderAccelHooks.bumpClotPathsGeneration();
         warnedUnhandledServerOpcodes = 0L;
         warnedUnhandledClientOpcodes = 0L;
         warnedReentryKinds.clear();
@@ -15447,6 +15454,9 @@ public final class HostCoreRuntime {
             }
         }
         this.activeExtHooksMask = extMask;
+        if (this.activeHooksMask != mask) {
+            Mc264RenderAccelHooks.bumpClotPathsGeneration();
+        }
         this.activeHooksMask = mask;
         this.activeCapsMask = caps;
         if (!isHudMirrorActive()) {

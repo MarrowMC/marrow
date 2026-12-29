@@ -14,8 +14,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Capability-gated activation flags, static ablation kill-switches, and lightweight counters
@@ -144,8 +146,13 @@ public final class RenderAccelState {
     public static long cloudMeshesFast;
 
     private static volatile long lastBridgeMask;
-    private static volatile int earlyClotCheck = -1; // -1 unchecked, 0 false, 1 true
-    private static volatile long earlyClotDisabledMask;
+    private record EarlyHookCache(
+        long gen, String propA, String propB, long disabledMask, long checkedBits, long foundBits
+    ) {}
+    private static volatile EarlyHookCache earlyHookCache;
+    private static final AtomicLong EARLY_CLOT_SCAN_COUNT = new AtomicLong();
+    private static volatile long lastSyncedMask = Long.MIN_VALUE;
+
     private static final AtomicBoolean STATS_PRINTED = new AtomicBoolean(false);
     private static volatile Runnable preStatsShutdownCallback;
 
@@ -220,7 +227,21 @@ public final class RenderAccelState {
 
     /** Updates {@link #stateDedup} from a runtime {@code activeHooksMask}. */
     public static void syncFromHooksMask(long activeHooksMask) {
+        if (activeHooksMask != lastSyncedMask) {
+            lastSyncedMask = activeHooksMask;
+            earlyHookCache = null;
+        }
         stateDedup = FORCE || (activeHooksMask & HOOK_STATE_DEDUP) != 0L;
+    }
+
+    /** Clears cached early {@code .clot} hook-table scan results (both positive and negative). */
+    public static void invalidateEarlyHookCache() {
+        earlyHookCache = null;
+    }
+
+    /** Returns the cumulative number of {@code .clot} header scans performed by {@link #isEarlyHookRequested}. */
+    public static long earlyClotScanCountForTest() {
+        return EARLY_CLOT_SCAN_COUNT.get();
     }
 
     private static long effectiveMask(long rawMask) {
@@ -261,22 +282,15 @@ public final class RenderAccelState {
         if ((effectiveMask(MarrowBridge.activeHooksMask) & HOOK_STATE_DEDUP) != 0L) {
             return true;
         }
-        int cached = earlyClotCheck;
-        if (cached >= 0 && earlyClotDisabledMask == disabled) {
-            return cached == 1;
-        }
-        boolean found = scanClotProp(System.getProperty("marrow.clot"), HOOK_STATE_DEDUP, disabled)
-            || scanClotProp(Mc264RenderAccelHooks.clotPaths(), HOOK_STATE_DEDUP, disabled);
-        earlyClotDisabledMask = disabled;
-        earlyClotCheck = found ? 1 : 0;
-        return found;
+        return isEarlyHookRequested(HOOK_STATE_DEDUP);
     }
 
     /**
      * Returns {@code true} when {@code -Dmarrow.accel.force=true} is set (for perf hook bits
      * {@code 40..44}), the filtered {@link MarrowBridge#activeHooksMask} contains {@code hookBit},
      * or any mounted {@code .clot} mod table effectively declares {@code hookBit} before native
-     * init completes.
+     * init completes. Caches both negative and single-bit positive {@code .clot} scan outcomes per
+     * mount generation, path strings, and disabled-Vessel mask, deduplicating identical paths.
      */
     public static boolean isEarlyHookRequested(long hookBit) {
         if (hookBit == 0L) {
@@ -288,12 +302,41 @@ public final class RenderAccelState {
         if ((effectiveMask(MarrowBridge.activeHooksMask) & hookBit) != 0L) {
             return true;
         }
+        String propA = System.getProperty("marrow.clot");
+        String propB = Mc264RenderAccelHooks.clotPaths();
+        if ((propA == null || propA.isBlank()) && (propB == null || propB.isBlank())) {
+            return false;
+        }
         long disabled = PerfAccelConfig.disabledVesselHooksMask();
-        return scanClotProp(System.getProperty("marrow.clot"), hookBit, disabled)
-            || scanClotProp(Mc264RenderAccelHooks.clotPaths(), hookBit, disabled);
+        long gen = Mc264RenderAccelHooks.clotPathsGeneration();
+        EarlyHookCache c = earlyHookCache;
+        boolean sameKey = c != null && c.gen == gen && c.disabledMask == disabled
+            && Objects.equals(c.propA, propA) && Objects.equals(c.propB, propB);
+        if (sameKey && (c.checkedBits & hookBit) == hookBit) {
+            return (c.foundBits & hookBit) != 0L;
+        }
+        boolean found = scanClotPropsDedup(propA, propB, hookBit, disabled);
+        if (!found || Long.bitCount(hookBit) == 1) {
+            long baseChecked = sameKey ? c.checkedBits : 0L;
+            long baseFound = sameKey ? c.foundBits : 0L;
+            long nextFound = found ? (baseFound | hookBit) : (baseFound & ~hookBit);
+            earlyHookCache = new EarlyHookCache(gen, propA, propB, disabled, baseChecked | hookBit, nextFound);
+        }
+        return found;
     }
 
-    private static boolean scanClotProp(String prop, long hookBit, long disabledVessel) {
+    private static boolean scanClotPropsDedup(String propA, String propB, long hookBit, long disabledVessel) {
+        Set<Path> seen = new HashSet<>();
+        if (scanClotProp(propA, hookBit, disabledVessel, seen)) {
+            return true;
+        }
+        if (Objects.equals(propA, propB)) {
+            return false;
+        }
+        return scanClotProp(propB, hookBit, disabledVessel, seen);
+    }
+
+    private static boolean scanClotProp(String prop, long hookBit, long disabledVessel, Set<Path> seen) {
         if (prop == null || prop.isBlank()) {
             return false;
         }
@@ -305,7 +348,15 @@ public final class RenderAccelState {
                 j = len;
             }
             String seg = prop.substring(i, j).trim();
-            if (!seg.isEmpty() && PerfAccelConfig.clotDeclaresEffectiveHook(Path.of(seg), hookBit, disabledVessel)) {
+            if (seg.isEmpty()) {
+                continue;
+            }
+            Path norm = Path.of(seg).toAbsolutePath().normalize();
+            if (!seen.add(norm)) {
+                continue;
+            }
+            EARLY_CLOT_SCAN_COUNT.incrementAndGet();
+            if (PerfAccelConfig.clotDeclaresEffectiveHook(norm, hookBit, disabledVessel)) {
                 return true;
             }
         }

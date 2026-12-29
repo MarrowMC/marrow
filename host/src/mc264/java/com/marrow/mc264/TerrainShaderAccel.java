@@ -303,8 +303,13 @@ public final class TerrainShaderAccel {
             return true;
         }
         HostCoreRuntime rt = HostCoreAgent.Boot.activeRuntime();
-        if (rt != null && (rt.activeHooksMask() & HostAbi.HOOK_WORLD_GBUFFER) != 0L) {
-            return true;
+        if (rt != null) {
+            if ((rt.activeHooksMask() & HostAbi.HOOK_WORLD_GBUFFER) != 0L) {
+                return true;
+            }
+            if (rt.isInitialized()) {
+                return false;
+            }
         }
         return RenderAccelState.isEarlyHookRequested(HostAbi.HOOK_WORLD_GBUFFER);
     }

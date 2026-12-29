@@ -617,6 +617,8 @@ public final class Mc264RenderAccelHooks {
 
     private static final Set<String> CLIENT_TARGETS;
     private static volatile String mountedClotPaths;
+    private static final java.util.concurrent.atomic.AtomicLong CLOT_PATHS_GEN =
+        new java.util.concurrent.atomic.AtomicLong();
 
     static {
         Set<String> cli = new LinkedHashSet<>(CLIENT_HOOKS.keySet());
@@ -630,6 +632,17 @@ public final class Mc264RenderAccelHooks {
     /** Records the validated {@code .clot} path list from {@link HostCoreAgent} for early capability checks. */
     public static void setClotPaths(String clotPaths) {
         mountedClotPaths = clotPaths;
+        CLOT_PATHS_GEN.incrementAndGet();
+    }
+
+    /** Invalidates cached early {@code .clot} hook-table scans after a pack mount, swap, reload, or shutdown. */
+    public static void bumpClotPathsGeneration() {
+        CLOT_PATHS_GEN.incrementAndGet();
+    }
+
+    /** Returns the monotonic generation bumped whenever mounted {@code .clot} paths change or reload. */
+    public static long clotPathsGeneration() {
+        return CLOT_PATHS_GEN.get();
     }
 
     /** Returns the {@code .clot} path list recorded by {@link HostCoreAgent}, or {@code null}. */
