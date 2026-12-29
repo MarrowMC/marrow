@@ -1902,3 +1902,29 @@ test "issue_3010_exact_prerelease_dep_resolves_alongside_nonmatching_stable" {
         mk_v2("lib", "1.0.0", ["26.4.1"], 0u64, 0u64, []),
     ]) == "lib 1.0.0, app 1.0.0"
 }
+
+test "issue_3052_mc_build_metadata_and_prerelease_x_not_treated_as_wildcard" {
+    let rejected: [str; 5] = [
+        "26.4.0+linux",
+        "26.4.0+mac",
+        "26.4.0",
+        "26.4.0-experimental",
+        "26.4.0-beta",
+    ]
+    for entry in rejected {
+        let mods: Vec<ModManifest> = [mk_v2("app", "1.0.0", [entry.clone()], 0u64, 0u64, [])]
+        assert solve_pack_v2(mods, "26.4.1", 0u64) is .Err(SolveError.McVersionMismatch { .. })
+    }
+
+    let accepted: [str; 5] = [
+        "26.4.1",
+        "26.4.x",
+        "26.4.X",
+        "26.x",
+        "26.4.*",
+    ]
+    for entry in accepted {
+        let mods: Vec<ModManifest> = [mk_v2("app", "1.0.0", [entry.clone()], 0u64, 0u64, [])]
+        assert solve_pack_v2(mods, "26.4.1", 0u64).is_ok()
+    }
+}

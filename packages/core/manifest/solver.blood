@@ -551,12 +551,34 @@ priv fn to_semver_kind(kind: PkgKind) -> semver.PkgKind {
     }
 }
 
+priv fn is_mc_wildcard_boundary(c: u8) -> bool {
+    c == '.' || c == ' ' || c == '\t' || c == ',' || c == '|' || c == '-' || c == '+'
+}
+
 priv fn has_range_operator(s: str) -> bool {
+    let in_suffix: bool = false
     let i: u64 = 0u64
-    while i < s.len() {
+    let n: u64 = s.len()
+    while i < n {
         let c: u8 = s.byte(i)
-        if c == '*' || c == 'x' || c == 'X' || c == '^' || c == '~' || c == '=' || c == '>' || c == '<' || c == ',' || c == '|' {
+        if c == '^' || c == '~' || c == '=' || c == '>' || c == '<' || c == ',' || c == '|' {
             return true
+        }
+        if c == ' ' || c == '\t' {
+            in_suffix = false
+        } else if c == '-' || c == '+' {
+            in_suffix = true
+        } else if !in_suffix {
+            if c == '*' {
+                return true
+            }
+            if c == 'x' || c == 'X' {
+                let left_ok: bool = i == 0u64 || is_mc_wildcard_boundary(s.byte(i - 1u64))
+                let right_ok: bool = i + 1u64 == n || is_mc_wildcard_boundary(s.byte(i + 1u64))
+                if left_ok && right_ok {
+                    return true
+                }
+            }
         }
         i += 1u64
     }
