@@ -284,6 +284,47 @@ pub fn load_unihex_bytes(
     added
 }
 
+/// Parses newline-delimited GNU Unifont `.hex` bytes (`LF` or `CRLF`) and packs every valid glyph
+/// into `bridge` at resolved provider index `provider_index`, using that provider's
+/// `size_overrides` and the same priority rules as `load_bitmap_provider_by_file` (replacing
+/// entries from strictly later providers while keeping earlier, equal-rank, and direct unranked
+/// entries).
+///
+/// Fails with `font.McFontError.InvalidValue` when `provider_index` is out of bounds or does not
+/// refer to a resolved `Unihex` provider. Blank and malformed `.hex` lines are skipped cleanly.
+/// Returns the number of newly packed or replaced glyphs.
+pub fn load_unihex_provider_at(
+    mut bridge: UiFontBridge,
+    provider_index: u64,
+    hex_bytes: [u8],
+) -> u32 fails { font.McFontError } {
+    if provider_index >= bridge.system.providers.len() {
+        fail .InvalidValue
+    }
+    let added: u32 = 0u32
+    match bridge.system.providers[provider_index].kind {
+        .Unihex(up) => {
+            let n: u64 = hex_bytes.len()
+            let start: u64 = 0u64
+            while start < n {
+                let nl: u64 = std.bytes.find_byte(hex_bytes, start, n, 10u8)
+                let line: [u8] = hex_bytes[start..nl]
+                if line.len() > 0u64 {
+                    if font.ingest_unihex_line_at_rank(
+                        mut bridge.system.atlas, line, up.size_overrides.view_of(), provider_index,
+                    )? {
+                        added += 1u32
+                    }
+                }
+                start = if nl < n { nl + 1u64 } else { n }
+            }
+        },
+        _ => fail .InvalidValue,
+    }
+    sync_atlas_dirty_mask(mut bridge)
+    added
+}
+
 /// Ensures the hollow `U+FFFD` tofu fallback glyph is packed into `bridge` and returns
 /// its resolved `GlyphUv`.
 pub fn ensure_tofu_fallback(mut bridge: UiFontBridge) -> GlyphUv fails { font.McFontError } {

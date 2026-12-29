@@ -842,3 +842,50 @@ test "paged unicode atlas matches legacy ascii width, height, baseline, section 
     let want_prefix_w: f32 = measure_text_ctx(ctx_new, "\u{00A7}cA\u{0159}", 1.0f32)
     assert want_prefix_w > measure_text_ctx(ctx_new, "A\u{0159}", 1.0f32)
 }
+
+test "issue_2970_load_unihex_provider_at_priority_and_validation" {
+    let row7: str = "0037:FF010204081020404040404040400000"
+    let empty_ov: [font.UnihexSizeOverride; 0] = []
+
+    // 1. Earlier unihex (rank 0) replaces later staged space (rank 1); same-rank reload returns 0.
+    let b1: UiFontBridge = UiFontBridge.new()
+    let j1: str = r#"{"providers":[{"type":"unihex","hex_file":"demo:a.zip","size_overrides":[]},{"type":"space","advances":{"7":2}}]}"#
+    assert load_default_json(mut b1, j1)? == 2u32
+    assert measure_utf8(b1, "7", false) == 2i32
+    assert load_unihex_provider_at(mut b1, 0u64, row7)? == 1u32
+    assert measure_utf8(b1, "7", false) == 5i32
+    assert font_atlas_page_count(b1.system.atlas) == 1u64
+    assert font_dirty_mask(b1) != 0u32
+    assert load_unihex_provider_at(mut b1, 0u64, row7)? == 0u32
+
+    // Bad index and wrong provider kind both fail with InvalidValue.
+    let bad_kind: Result<u32, font.McFontError> = try { load_unihex_provider_at(mut b1, 1u64, row7)? }
+    assert bad_kind is .Err(.InvalidValue)
+    let bad_idx: Result<u32, font.McFontError> = try { load_unihex_provider_at(mut b1, 2u64, row7)? }
+    assert bad_idx is .Err(.InvalidValue)
+
+    // 2. Earlier space (rank 0) wins over later unihex (rank 1).
+    let b2: UiFontBridge = UiFontBridge.new()
+    let j2: str = r#"{"providers":[{"type":"space","advances":{"7":2}},{"type":"unihex","hex_file":"demo:a.zip","size_overrides":[]}]}"#
+    assert load_default_json(mut b2, j2)? == 2u32
+    assert load_unihex_provider_at(mut b2, 1u64, row7)? == 0u32
+    assert measure_utf8(b2, "7", false) == 2i32
+    assert font_atlas_page_count(b2.system.atlas) == 0u64
+
+    // 3. Two unihex providers loaded out of order; rank 0 applies its size_overrides and replaces rank 1.
+    let b3: UiFontBridge = UiFontBridge.new()
+    let j3: str = r#"{"providers":[{"type":"unihex","hex_file":"demo:hi.zip","size_overrides":[{"from":"7","to":"7","left":0,"right":3}]},{"type":"unihex","hex_file":"demo:lo.zip","size_overrides":[]}]}"#
+    assert load_default_json(mut b3, j3)? == 2u32
+    assert load_unihex_provider_at(mut b3, 1u64, row7)? == 1u32
+    assert measure_utf8(b3, "7", false) == 5i32
+    assert load_unihex_provider_at(mut b3, 0u64, row7)? == 1u32
+    assert measure_utf8(b3, "7", false) == 3i32
+
+    // 4. Direct unranked insert (rank 0) is preserved against ranked loads at 0 or 1.
+    let b4: UiFontBridge = UiFontBridge.new()
+    assert load_default_json(mut b4, j3)? == 2u32
+    assert load_unihex_bytes(mut b4, row7, empty_ov)? == 1u32
+    assert measure_utf8(b4, "7", false) == 5i32
+    assert load_unihex_provider_at(mut b4, 0u64, row7)? == 0u32
+    assert measure_utf8(b4, "7", false) == 5i32
+}

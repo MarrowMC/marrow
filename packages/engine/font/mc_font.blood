@@ -2050,9 +2050,7 @@ pub fn pack_glyph_rgba(
     pack_glyph_rgba_ranked(mut atlas, cp, w, h, logical_h, ascent, advance, rgba, 0u32, false)?
 }
 
-/// Shelf-packs a `w x h` 8-bit alpha mask into `atlas` as white RGB `(255, 255, 255, a)` RGBA8
-/// pixels without allocating an intermediate RGBA8 buffer.
-pub fn pack_glyph_alpha(
+priv fn pack_glyph_alpha_ranked(
     mut atlas: FontAtlasPages,
     cp: u32,
     w: u16,
@@ -2060,15 +2058,19 @@ pub fn pack_glyph_alpha(
     ascent: i16,
     advance: u16,
     alpha: [u8],
+    rank: u32,
+    allow_replace: bool,
 ) -> GlyphEntry fails { McFontError } {
-    if lookup_glyph(atlas, cp) is .Some(existing) {
-        return existing
-    }
-    if atlas.entries.len() >= MAX_ATLAS_GLYPHS {
+    let existing_idx: Option<u64> = atlas_lookup_index(atlas, cp)
+    if existing_idx is .Some(idx) {
+        if !allow_replace || rank >= atlas_entry_rank(atlas, idx) {
+            return atlas.entries[idx]
+        }
+    } else if atlas.entries.len() >= MAX_ATLAS_GLYPHS {
         fail .LimitExceeded
     }
     if w == 0u16 || h == 0u16 {
-        return insert_space_glyph(mut atlas, cp, advance)?
+        return insert_space_glyph_ranked(mut atlas, cp, advance, rank, allow_replace)?
     }
     if w > ATLAS_PAGE_SIZE || h > ATLAS_PAGE_SIZE {
         fail .GlyphTooLarge
@@ -2108,8 +2110,27 @@ pub fn pack_glyph_alpha(
         ascent: ascent,
         advance: advance,
     }
-    atlas_record_entry(mut atlas, entry, 0u32)?
+    if existing_idx is .Some(idx) {
+        atlas.entries[idx] = entry
+        atlas_set_entry_rank(mut atlas, idx, rank)
+    } else {
+        atlas_record_entry(mut atlas, entry, rank)?
+    }
     entry
+}
+
+/// Shelf-packs a `w x h` 8-bit alpha mask into `atlas` as white RGB `(255, 255, 255, a)` RGBA8
+/// pixels without allocating an intermediate RGBA8 buffer.
+pub fn pack_glyph_alpha(
+    mut atlas: FontAtlasPages,
+    cp: u32,
+    w: u16,
+    h: u16,
+    ascent: i16,
+    advance: u16,
+    alpha: [u8],
+) -> GlyphEntry fails { McFontError } {
+    pack_glyph_alpha_ranked(mut atlas, cp, w, h, ascent, advance, alpha, 0u32, false)?
 }
 
 /// Packs a crisp 5x8 hollow tofu box at `U+FFFD` (`advance = 6`, `ascent = 7`) when not already present.
@@ -2508,21 +2529,21 @@ pub fn ingest_bitmap_sheet(
     }
 }
 
-/// Parses one GNU Unifont `.hex` line and packs its trimmed alpha bitmap into `atlas`.
-///
-/// Returns `true` when a new glyph was packed, or `false` when the line was invalid or the
-/// codepoint was already present in `atlas`.
-pub fn ingest_unihex_line(
+priv fn ingest_unihex_line_impl(
     mut atlas: FontAtlasPages,
     line: [u8],
     overrides: [UnihexSizeOverride],
+    rank: u32,
+    allow_replace: bool,
 ) -> bool fails { McFontError } {
     let g: UnihexGlyph = match parse_unihex_line(line) {
         .Some(v) => v,
         .None => return false,
     }
-    if lookup_glyph(atlas, g.codepoint) is .Some(_) {
-        return false
+    if atlas_lookup_index(atlas, g.codepoint) is .Some(idx) {
+        if !allow_replace || rank >= atlas_entry_rank(atlas, idx) {
+            return false
+        }
     }
     let (left, right, adv) = unihex_trimmed_bounds(g, overrides)
     if !g.has_ink {
@@ -2534,7 +2555,7 @@ pub fn ingest_unihex_line(
             }
         }
         if !mut_matched {
-            let _ = insert_space_glyph(mut atlas, g.codepoint, adv)?
+            let _ = insert_space_glyph_ranked(mut atlas, g.codepoint, adv, rank, allow_replace)?
             return true
         }
     }
@@ -2549,6 +2570,35 @@ pub fn ingest_unihex_line(
             tm[dst_row + col] = g.alpha[src_row + col]
         }
     }
-    let _ = pack_glyph_alpha(mut atlas, g.codepoint, trim_w.to_u16(), 16u16, 7i16, adv, trimmed.view_of())?
+    let _ = pack_glyph_alpha_ranked(
+        mut atlas, g.codepoint, trim_w.to_u16(), 16u16, 7i16, adv, trimmed.view_of(), rank, allow_replace,
+    )?
     true
+}
+
+/// Parses one GNU Unifont `.hex` line and packs its trimmed alpha bitmap into `atlas` at resolved
+/// provider index `provider_index`, replacing any entry from a strictly later provider while
+/// keeping entries from earlier or equal providers and direct unranked calls.
+///
+/// Returns `true` when a glyph was newly packed or replaced, or `false` when the line was invalid
+/// or an equal-or-higher-priority entry was already present.
+pub fn ingest_unihex_line_at_rank(
+    mut atlas: FontAtlasPages,
+    line: [u8],
+    overrides: [UnihexSizeOverride],
+    provider_index: u64,
+) -> bool fails { McFontError } {
+    ingest_unihex_line_impl(mut atlas, line, overrides, provider_index_to_rank(provider_index), true)?
+}
+
+/// Parses one GNU Unifont `.hex` line and packs its trimmed alpha bitmap into `atlas`.
+///
+/// Returns `true` when a new glyph was packed, or `false` when the line was invalid or the
+/// codepoint was already present in `atlas`.
+pub fn ingest_unihex_line(
+    mut atlas: FontAtlasPages,
+    line: [u8],
+    overrides: [UnihexSizeOverride],
+) -> bool fails { McFontError } {
+    ingest_unihex_line_impl(mut atlas, line, overrides, 0u32, false)?
 }
