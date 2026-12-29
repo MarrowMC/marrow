@@ -918,3 +918,76 @@ test "issue_3383_sim_action_just_pressed_client_tick_edges" {
         sim_end_client_tick(s)
     }
 }
+
+test "issue_3389_sim_input_reads_gated_by_svc_bit_input" {
+    let s = sim_new()
+    defer sim_close(move s)
+
+    // Populate a release edge on key 65 and a press edge on key 87, plus action, pointer, text, and view fixtures.
+    sim_set_key(s, 65u32, true)
+    sim_advance_frame(s)
+    sim_set_key(s, 65u32, false)
+    sim_set_key(s, 87u32, true)
+    sim_set_raw_action(s, ACTION_FORWARD, true)
+    sim_push_char(s, 0x78u32)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.pointer_x = 123.5f32
+        st.pointer_y = 45.25f32
+        st.mouse_buttons = 5u32
+        st.scroll = -2.5f32
+        st.key_mods = 3u8
+        st.yaw = 90.0f32
+        st.pitch = -15.0f32
+        sim_set_keybind(mut st, 0x3389u64, true)
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_INPUT)
+    })
+
+    provide { SimHost(s) } {
+        assert (Core.host_caps_mask() & abi_vtable.SVC_BIT_INPUT) == 0u64
+        assert !Input.key_down(87u32)
+        assert !Input.key_just_pressed(87u32)
+        assert !Input.key_just_released(65u32)
+        assert !Input.action_down(ACTION_FORWARD)
+        assert !Input.action_raw_down(ACTION_FORWARD)
+        assert !Input.action_just_pressed(ACTION_FORWARD)
+        assert !Input.keybind_down(0x3389u64)
+        assert Input.mouse_pos() == (0.0f32, 0.0f32)
+        assert Input.mouse_buttons() == 0u32
+        assert Input.scroll_delta() == 0.0f32
+        assert Input.mods_mask() == 0u8
+        assert Input.view_angles() == (0.0f32, 0.0f32)
+        let chars: [u32; 4] = [0xAAu32; 4]
+        assert Input.typed_chars(mut chars) == 0u32
+        assert chars[0u64] == 0xAAu32
+
+        // Also gated during an active simulated ClientTick.
+        sim_begin_client_tick(s)
+        assert !Input.key_just_pressed(87u32)
+        assert !Input.key_just_released(65u32)
+        assert !Input.action_just_pressed(ACTION_FORWARD)
+
+        // Restoring SVC_BIT_INPUT exposes the preserved underlying fixture (both in-tick and frame reads).
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.host_caps_mask = st.host_caps_mask | abi_vtable.SVC_BIT_INPUT
+        })
+        assert Input.key_just_pressed(87u32)
+        assert Input.key_just_released(65u32)
+        assert Input.action_just_pressed(ACTION_FORWARD)
+        sim_end_client_tick(s)
+
+        assert Input.key_down(87u32)
+        assert Input.key_just_pressed(87u32)
+        assert Input.key_just_released(65u32)
+        assert Input.action_down(ACTION_FORWARD)
+        assert Input.action_raw_down(ACTION_FORWARD)
+        assert Input.action_just_pressed(ACTION_FORWARD)
+        assert Input.keybind_down(0x3389u64)
+        assert Input.mouse_pos() == (123.5f32, 45.25f32)
+        assert Input.mouse_buttons() == 5u32
+        assert Input.scroll_delta() == -2.5f32
+        assert Input.mods_mask() == 3u8
+        assert Input.view_angles() == (90.0f32, -15.0f32)
+        assert Input.typed_chars(mut chars) == 1u32
+        assert chars[0u64] == 0x78u32
+    }
+}

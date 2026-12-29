@@ -190,7 +190,7 @@ test "sdk_v2_core_input_assets_net_admin_save_data" {
         st.frame = 7u64
         st.time_ns = 999_000u64
         st.mc_version = prim.MC_CODE_26_1_2
-        st.host_caps_mask = abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI
+        st.host_caps_mask = abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_INPUT | abi_vtable.SVC_BIT_UI
         st.rng_seed = 0x1234_5678u64
         st.mods.push(ModInfo { slot: 0u32, caps_mask: 5u64, hooks_mask: 9u64, traps: 1u32, enabled: true, last_us: 33u32 })
         st.pointer_x = 128.5f32
@@ -217,7 +217,7 @@ test "sdk_v2_core_input_assets_net_admin_save_data" {
         assert Core.wall_time_ns() == 999_000u64
         assert Core.monotonic_ns() == 0u64
         assert Core.mc_code() == prim.MC_CODE_26_1_2
-        assert Core.host_caps_mask() == (abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI)
+        assert Core.host_caps_mask() == (abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_INPUT | abi_vtable.SVC_BIT_UI)
         assert Core.rng_seed() == 0x1234_5678u64
         let mm: ModInfo = Core.mod_meta(0u32)
         assert mm.enabled && mm.last_us == 33u32 && mm.traps == 1u32

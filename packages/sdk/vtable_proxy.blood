@@ -3547,19 +3547,25 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     // --- 1: Input ---
     fn key_down(code: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT) == 0u64 { return false }
             key_bit_get(st.keys_down, code)
         })
     }
     fn mouse_pos() -> (f32, f32) {
         std.sync.Shared.with_mutex<SimState, (f32, f32)>(s, |mut st: SimState| -> (f32, f32) {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT) == 0u64 { return (0.0f32, 0.0f32) }
             (st.pointer_x, st.pointer_y)
         })
     }
     fn mouse_buttons() -> u32 {
-        std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 { st.mouse_buttons })
+        std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT) == 0u64 { 0u32 } else { st.mouse_buttons }
+        })
     }
     fn scroll_delta() -> f32 {
-        std.sync.Shared.with_mutex<SimState, f32>(s, |mut st: SimState| -> f32 { st.scroll })
+        std.sync.Shared.with_mutex<SimState, f32>(s, |mut st: SimState| -> f32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT) == 0u64 { 0.0f32 } else { st.scroll }
+        })
     }
     fn typed_chars(mut out: [u32]) -> u32 {
         let cap: u64 = out.len()
@@ -3567,17 +3573,22 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return 0u32
         }
         let staged: SimU32Buf = std.sync.Shared.with_mutex<SimState, SimU32Buf>(s, |mut st: SimState| -> SimU32Buf {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT) == 0u64 {
+                return SimU32Buf.Small { len: 0u64, buf: [0u32; 64] }
+            }
             sim_stage_u32_slice(st.typed_chars.view_of(), cap)
         })
         sim_finish_u32s(move staged, mut out)
     }
     fn mods_mask() -> u8 {
         std.sync.Shared.with_mutex<SimState, u8>(s, |mut st: SimState| -> u8 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT) == 0u64 { return 0u8 }
             effective_key_mods(st)
         })
     }
     fn key_just_pressed(key: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT) == 0u64 { return false }
             if st.ct_input_active {
                 return key_bit_get(st.ct_latched_pressed, key)
             }
@@ -3588,6 +3599,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn key_just_released(key: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT) == 0u64 { return false }
             if st.ct_input_active {
                 return key_bit_get(st.ct_latched_released, key)
             }
@@ -3601,6 +3613,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         let bit: u32 = 1u32 << action
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT) == 0u64 { return false }
             (sim_effective_actions(st) & bit) != 0u32
         })
     }
@@ -3610,6 +3623,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         let bit: u32 = 1u32 << action
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT) == 0u64 { return false }
             !sim_screen_open(st) && (st.raw_actions & bit) != 0u32
         })
     }
@@ -3619,12 +3633,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         let bit: u32 = 1u32 << action
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT) == 0u64 { return false }
             let was_down: u32 = if st.ct_input_active { st.ct_prev_actions_down } else { st.prev_actions_down }
             (sim_effective_actions(st) & bit) != 0u32 && (was_down & bit) == 0u32
         })
     }
     fn view_angles() -> (f32, f32) {
         std.sync.Shared.with_mutex<SimState, (f32, f32)>(s, |mut st: SimState| -> (f32, f32) {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT) == 0u64 { return (0.0f32, 0.0f32) }
             (st.yaw, st.pitch)
         })
     }
