@@ -1759,3 +1759,41 @@ test "issue_2502_sim_port_slot_get_reads_container_fixtures" {
         assert WorldRead.port_slot_get(0i32, 3i32, 64i32, 1i32, prim.FACE_UP, 0u16).amount == 5i64
     }
 }
+
+test "issue_2503_sim_container_unpack_loot_opens_both_double_chest_halves" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    sim_set_chunk_loaded(s, -1i32, 0i32, 0i32, true)
+
+    sim_set_container(s, 0i32, 1i32, 64i32, 1i32, 54u32, CONTAINER_FLAG_CAN_OPEN, "minecraft:chests/simple_dungeon")
+    sim_set_container_canon(s, 0i32, 1i32, 64i32, 1i32, 1i32, 64i32, 1i32)
+    sim_set_container(s, 0i32, 2i32, 64i32, 1i32, 54u32, CONTAINER_FLAG_CAN_OPEN, "minecraft:chests/simple_dungeon")
+    sim_set_container_canon(s, 0i32, 2i32, 64i32, 1i32, 1i32, 64i32, 1i32)
+    // Same canonical coordinates in another dimension must stay unopened.
+    sim_set_container(s, -1i32, 1i32, 64i32, 1i32, 54u32, CONTAINER_FLAG_CAN_OPEN, "minecraft:chests/simple_dungeon")
+    sim_set_container_canon(s, -1i32, 1i32, 64i32, 1i32, 1i32, 64i32, 1i32)
+
+    // Second pair where only the partner half has pending loot.
+    sim_set_container(s, 0i32, 5i32, 64i32, 1i32, 54u32, CONTAINER_FLAG_CAN_OPEN, "")
+    sim_set_container_canon(s, 0i32, 5i32, 64i32, 1i32, 5i32, 64i32, 1i32)
+    sim_set_container(s, 0i32, 6i32, 64i32, 1i32, 54u32, CONTAINER_FLAG_CAN_OPEN, "minecraft:chests/simple_dungeon")
+    sim_set_container_canon(s, 0i32, 6i32, 64i32, 1i32, 5i32, 64i32, 1i32)
+
+    provide { SimHost(s) } {
+        assert WorldWrite.container_unpack_loot(0i32, 2i32, 64i32, 1i32, 0u32)
+    }
+    sim_advance_frame(s)
+    provide { SimHost(s) } {
+        assert !WorldWrite.container_unpack_loot(0i32, 2i32, 64i32, 1i32, 0u32)
+        assert !WorldWrite.container_unpack_loot(0i32, 1i32, 64i32, 1i32, 0u32)
+        assert WorldRead.port_info(0i32, 1i32, 64i32, 1i32, prim.FACE_NONE) is .Some(_)
+        assert WorldRead.port_info(0i32, 2i32, 64i32, 1i32, prim.FACE_NONE) is .Some(_)
+        assert WorldRead.port_info(-1i32, 1i32, 64i32, 1i32, prim.FACE_NONE) is .None
+
+        // Unpacking from the already-open half still opens the paired half.
+        assert WorldWrite.container_unpack_loot(0i32, 5i32, 64i32, 1i32, 0u32)
+        assert WorldRead.port_info(0i32, 6i32, 64i32, 1i32, prim.FACE_NONE) is .Some(_)
+        assert !WorldWrite.container_unpack_loot(0i32, 6i32, 64i32, 1i32, 0u32)
+    }
+}

@@ -2398,11 +2398,39 @@ pub fn sim_container_unpack_loot_locked(mut st: SimState, dim: i32, x: i32, y: i
     }
     let .Some(idx) = spbe_find_container(st.port_be, dim, x, y, z) else { return false }
     let fl: u32 = st.port_be.containers[idx].flags
-    if (fl & CONTAINER_FLAG_HAS_LOOT_TABLE) == 0u32 { return false }
-    st.port_be.containers[idx].flags = fl & (~CONTAINER_FLAG_HAS_LOOT_TABLE)
-    st.port_be.containers[idx].loot_table = ""
-    st.port_be.containers[idx].generation += 1u64
-    true
+    let is_double: bool = (fl & CONTAINER_FLAG_IS_DOUBLE) != 0u32
+    let canon_x: i32 = st.port_be.containers[idx].canon_x
+    let canon_y: i32 = st.port_be.containers[idx].canon_y
+    let canon_z: i32 = st.port_be.containers[idx].canon_z
+    let unpacked: bool = false
+    if (fl & CONTAINER_FLAG_HAS_LOOT_TABLE) != 0u32 {
+        st.port_be.containers[idx].flags = fl & (~CONTAINER_FLAG_HAS_LOOT_TABLE)
+        st.port_be.containers[idx].loot_table = ""
+        st.port_be.containers[idx].generation += 1u64
+        unpacked = true
+    }
+    if is_double {
+        let i: u64 = 0u64
+        while i < st.port_be.containers.len() {
+            if i != idx {
+                let cfl: u32 = st.port_be.containers[i].flags
+                if st.port_be.containers[i].dim == dim
+                    && (cfl & CONTAINER_FLAG_IS_DOUBLE) != 0u32
+                    && (cfl & CONTAINER_FLAG_HAS_LOOT_TABLE) != 0u32
+                    && st.port_be.containers[i].canon_x == canon_x
+                    && st.port_be.containers[i].canon_y == canon_y
+                    && st.port_be.containers[i].canon_z == canon_z
+                {
+                    st.port_be.containers[i].flags = cfl & (~CONTAINER_FLAG_HAS_LOOT_TABLE)
+                    st.port_be.containers[i].loot_table = ""
+                    st.port_be.containers[i].generation += 1u64
+                    unpacked = true
+                }
+            }
+            i += 1u64
+        }
+    }
+    unpacked
 }
 
 /// Locked `SimHost` implementation of `WorldRead.container_slot_get`.
