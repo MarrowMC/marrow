@@ -1848,6 +1848,10 @@ priv fn cmd_drive(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
 
     let as_json: bool = plan.as_json
     if plan.is_shot {
+        if validate_screenshot_png_dims(resp.body.view_of(), extract_screenshot_expected_dims(plan.path)) is .Err(dim_err) {
+            cli_err_out(as_json, dim_err)
+            return 1u8
+        }
         if plan.out_path.len() > 0u64 {
             let out_png: str = plan.out_path
             if !fs_write_bytes(out_png, resp.body.view_of()) {
@@ -6735,6 +6739,83 @@ priv fn mcp_is_valid_screenshot_region(raw: str) -> bool {
     count == 4u64 && pos > n
 }
 
+priv fn parse_screenshot_region_dims(region_raw: str) -> Option<(u32, u32)> {
+    let norm: str = region_raw.replace("%2C", ",").replace("%2c", ",")
+    if !mcp_is_valid_screenshot_region(norm) {
+        return .None
+    }
+    let parts: Vec<str> = norm.split(",")
+    if parts.len() != 4u64 {
+        return .None
+    }
+    let .Some(w) = parse_strict_u64_dec(parts[2u64]) else { return .None }
+    let .Some(h) = parse_strict_u64_dec(parts[3u64]) else { return .None }
+    if w == 0u64 || h == 0u64 || w > 2_147_483_647u64 || h > 2_147_483_647u64 {
+        return .None
+    }
+    .Some((w.to_u32(), h.to_u32()))
+}
+
+priv fn extract_screenshot_expected_dims(path: str) -> Option<(u32, u32)> {
+    let q_opt: Option<u64> = try { .Some(path.find("?")?) } catch { NotFound { .. } => .None }
+    let .Some(qi) = q_opt else { return .None }
+    if qi + 1u64 >= path.len() {
+        return .None
+    }
+    let qs: str = path[(qi + 1u64)..path.len()].clone()
+    let pairs: Vec<str> = qs.split("&")
+    for p in pairs {
+        if p.starts_with("region=") {
+            let val: str = p[7u64..p.len()].clone()
+            return parse_screenshot_region_dims(val)
+        }
+    }
+    .None
+}
+
+priv fn read_be_u32(b: [u8], off: u64) -> u32 {
+    (b[off].to_u32() << 24u32)
+        | (b[off + 1u64].to_u32() << 16u32)
+        | (b[off + 2u64].to_u32() << 8u32)
+        | b[off + 3u64].to_u32()
+}
+
+priv fn parse_png_ihdr_dims(png: [u8]) -> Option<(u32, u32)> {
+    if png.len() < 24u64 {
+        return .None
+    }
+    if png[0u64] != 137u8 || png[1u64] != 80u8 || png[2u64] != 78u8 || png[3u64] != 71u8
+        || png[4u64] != 13u8 || png[5u64] != 10u8 || png[6u64] != 26u8 || png[7u64] != 10u8
+    {
+        return .None
+    }
+    if read_be_u32(png, 8u64) != 13u32 {
+        return .None
+    }
+    if png[12u64] != 73u8 || png[13u64] != 72u8 || png[14u64] != 68u8 || png[15u64] != 82u8 {
+        return .None
+    }
+    let w: u32 = read_be_u32(png, 16u64)
+    let h: u32 = read_be_u32(png, 20u64)
+    if w == 0u32 || h == 0u32 {
+        return .None
+    }
+    .Some((w, h))
+}
+
+priv fn validate_screenshot_png_dims(png: [u8], expected: Option<(u32, u32)>) -> Result<(), str> {
+    let .Some((ew, eh)) = expected else {
+        return .Ok(())
+    }
+    let .Some((aw, ah)) = parse_png_ihdr_dims(png) else {
+        return .Err("screenshot response is not a valid PNG (expected ${ew}x${eh} crop)")
+    }
+    if aw != ew || ah != eh {
+        return .Err("screenshot_resized: expected ${ew}x${eh} PNG for requested region, got ${aw}x${ah} (framebuffer likely resized; retry)")
+    }
+    .Ok(())
+}
+
 priv fn mcp_build_screenshot_path(args_raw: str) -> Result<str, str> {
     let args_bytes: [u8] = args_raw
     let ac: std.json.Cursor = std.json.Cursor.new(args_bytes)
@@ -7058,7 +7139,10 @@ priv fn mcp_handle_tool_call_with_opts(line: str, game_dir: str, dialect: McpDia
                 let err_txt: str = slice_to_str_lossy(resp.body.view_of())
                 http.format_rpc_result(req.id, mcp_tool_text_result("HTTP ${resp.status}: ${err_txt}", true, true))
             } else if is_img {
-                http.format_rpc_result(req.id, mcp_tool_image_result(resp.body.view_of()))
+                match validate_screenshot_png_dims(resp.body.view_of(), extract_screenshot_expected_dims(path)) {
+                    .Ok(()) => http.format_rpc_result(req.id, mcp_tool_image_result(resp.body.view_of())),
+                    .Err(dim_err) => http.format_rpc_result(req.id, mcp_tool_text_result(dim_err, true, false)),
+                }
             } else {
                 http.format_rpc_result(req.id, mcp_tool_json_result(resp.body.view_of(), structured))
             }
@@ -10665,6 +10749,25 @@ test "cli_issue_3181_drive_sections_and_mc_rendered_sections" {
     }
     assert mcp_build_tool_request("mc_rendered_sections", "{\"cx\":0}") is .Err
     assert mcp_build_tool_request("mc_rendered_sections", "{\"cx\":0,\"cz\":0,\"sx\":17}") is .Err
+}
+
+test "cli_issue_3335_screenshot_explicit_crop_dim_validation" {
+    let png_1x1: Vec<u8> = image.encode_png_rgba8(1u32, 1u32, [255u8, 0u8, 0u8, 255u8], false)
+    let px_40x50: Vec<u8> = Vec.filled<u8>(40u64 * 50u64 * 4u64, 255u8)
+    let png_40x50: Vec<u8> = image.encode_png_rgba8(40u32, 50u32, px_40x50.view_of(), false)
+
+    assert extract_screenshot_expected_dims("/screenshot") is .None
+    assert extract_screenshot_expected_dims("/screenshot?stage=final") is .None
+    assert extract_screenshot_expected_dims("/screenshot?region=1400,850,40,50") == .Some((40u32, 50u32))
+    assert extract_screenshot_expected_dims("/screenshot?stage=final&region=1400%2C850%2C40%2C50") == .Some((40u32, 50u32))
+
+    // Full-screen (no explicit region) accepts any dimensions.
+    assert validate_screenshot_png_dims(png_1x1.view_of(), .None) is .Ok
+    // Explicit 40x50 accepts 40x50 and rejects 1x1 and non-PNG bytes.
+    assert validate_screenshot_png_dims(png_40x50.view_of(), .Some((40u32, 50u32))) is .Ok
+    let .Err(em) = validate_screenshot_png_dims(png_1x1.view_of(), .Some((40u32, 50u32))) else { assert false; return }
+    assert em.contains("screenshot_resized") && em.contains("40x50") && em.contains("1x1")
+    assert validate_screenshot_png_dims("not a png", .Some((40u32, 50u32))) is .Err
 }
 
 test "cli_issue_2349_mcp_protocol_negotiation_and_structured_content" {

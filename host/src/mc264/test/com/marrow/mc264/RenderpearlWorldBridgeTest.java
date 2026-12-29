@@ -5896,6 +5896,15 @@ public final class RenderpearlWorldBridgeTest {
             bridge.enqueueResourceCommand(resCaptureShot(7, 0, 0, 1, 1, RenderpearlWorldBridge.SHOT_STAGE_WORLD));
             RenderpearlWorldBridge.failScreenshots(bridge.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_WORLD), tmp);
             check(bridge.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_WORLD).isEmpty(), "i2056: fail drains queue");
+            // Issue #3335: explicit crop outside resized texture emits screenshot_resized + 0-byte sentinel instead of 1x1 clamp.
+            bridge.enqueueResourceCommand(resCaptureShot(8, 1400, 850, 40, 50,
+                RenderpearlWorldBridge.SHOT_STAGE_FINAL | RenderpearlWorldBridge.SHOT_FLAG_EXPLICIT_REGION));
+            check(RenderpearlWorldBridge.writeScreenshotQueue(
+                bridge.screenshotQueue(RenderpearlWorldBridge.SHOT_STAGE_FINAL), finalPx, 1, 1, dir) == 0,
+                "i3335: out-of-bounds explicit crop not encoded");
+            check(java.nio.file.Files.size(dir.resolve("shot_8.png")) == 0L
+                && "screenshot_resized".equals(java.nio.file.Files.readString(dir.resolve("shot_8.err"))),
+                "i3335: screenshot_resized sentinel written");
             check(java.nio.file.Files.exists(dir.resolve("shot_7.png"))
                 && java.nio.file.Files.size(dir.resolve("shot_7.png")) == 0L,
                 "i2056: fail writes 0-byte sentinel");

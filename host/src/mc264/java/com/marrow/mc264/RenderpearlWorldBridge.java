@@ -286,6 +286,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     public static final int RES_CAPTURE_SCREENSHOT = 11;
     /** Exact byte length of a stage-tagged {@link #RES_CAPTURE_SCREENSHOT} record ({@code 24} B legacy defaults to {@link #SHOT_STAGE_FINAL}). */
     public static final int RES_CAPTURE_SCREENSHOT_BYTES = 28;
+    /** Flag bit in the {@link #RES_CAPTURE_SCREENSHOT} stage word marking an explicit caller {@code region=} crop. */
+    public static final int SHOT_FLAG_EXPLICIT_REGION = 1 << 8;
     /** Screenshot stage: final framebuffer after GUI and {@code Gpu.post_pass_final} (matches {@code agent.SHOT_STAGE_FINAL}). */
     public static final int SHOT_STAGE_FINAL = 0;
     /** Screenshot stage: world framebuffer after mod 3D and {@code Gpu.post_pass}, before hand/GUI/{@code Gpu.post_pass_final}. */
@@ -384,7 +386,11 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     private static final ValueLayout.OfLong I64_LE = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
     private static final ValueLayout.OfFloat F32_LE = ValueLayout.JAVA_FLOAT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
 
-    record ScreenshotReq(long seq, int rx, int ry, int rw, int rh) {}
+    record ScreenshotReq(long seq, int rx, int ry, int rw, int rh, boolean explicitRegion) {
+        ScreenshotReq(long seq, int rx, int ry, int rw, int rh) {
+            this(seq, rx, ry, rw, rh, false);
+        }
+    }
 
     /** Additive per-frame camera modifier emitted by {@code anim.CameraRig}. */
     public record CameraOffset(
@@ -1563,6 +1569,16 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         int count = 0;
         ScreenshotReq req;
         while ((req = queue.poll()) != null) {
+            if (req.explicitRegion()
+                && (req.rx() < 0 || req.ry() < 0 || req.rw() <= 0 || req.rh() <= 0
+                    || req.rx() > w - req.rw() || req.ry() > h - req.rh())) {
+                java.nio.file.Files.writeString(
+                    dir.resolve("shot_" + req.seq() + ".err"),
+                    "screenshot_resized",
+                    java.nio.charset.StandardCharsets.UTF_8);
+                writeShotAtomic(dir, req.seq(), new byte[0]);
+                continue;
+            }
             int rx = Math.max(0, Math.min(w - 1, req.rx()));
             int ry = Math.max(0, Math.min(h - 1, req.ry()));
             int rw = Math.max(1, Math.min(w - rx, req.rw()));
@@ -1847,10 +1863,12 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             }
             if (sub == RES_CAPTURE_SCREENSHOT) {
                 long seq = Integer.toUnsignedLong(bb0.getInt(4));
-                int stage = rlen >= RES_CAPTURE_SCREENSHOT_BYTES ? bb0.getInt(24) : SHOT_STAGE_FINAL;
+                int stageWord = rlen >= RES_CAPTURE_SCREENSHOT_BYTES ? bb0.getInt(24) : SHOT_STAGE_FINAL;
+                boolean explicitRegion = (stageWord & SHOT_FLAG_EXPLICIT_REGION) != 0;
+                int stage = (stageWord & ~(0xFF | SHOT_FLAG_EXPLICIT_REGION)) != 0 ? -1 : (stageWord & 0xFF);
                 ConcurrentLinkedQueue<ScreenshotReq> q = screenshotQueue(stage);
                 if (q != null) {
-                    q.add(new ScreenshotReq(seq, bb0.getInt(8), bb0.getInt(12), bb0.getInt(16), bb0.getInt(20)));
+                    q.add(new ScreenshotReq(seq, bb0.getInt(8), bb0.getInt(12), bb0.getInt(16), bb0.getInt(20), explicitRegion));
                 }
                 markArenaConsumed(record);
                 return;

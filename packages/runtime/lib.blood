@@ -11611,11 +11611,13 @@ priv fn poll_control_inner(
                 let rw: i32 = core.agent.pending_shots[si].rw
                 let rh: i32 = core.agent.pending_shots[si].rh
                 let st: u8 = core.agent.pending_shots[si].stage
-                if rt_emit_mrhi_screenshot(s_bh, ps_seq, rx, ry, rw, rh, st) {
+                let fl: u32 = if core.agent.pending_shots[si].explicit_region { MRHI_SHOT_FLAG_EXPLICIT_REGION } else { 0u32 }
+                if rt_emit_mrhi_screenshot_flags(s_bh, ps_seq, rx, ry, rw, rh, st, fl) {
                     core.agent.pending_shots[si].dispatched = true
                 }
             }
             let shot_path: str = path_join(core.game_dir, ".marrow/shot_${ps_seq}.png")
+            let err_path: str = path_join(core.game_dir, ".marrow/shot_${ps_seq}.err")
             let shot_read: RtShotRead = if core.agent.pending_shots[si].dispatched && core.game_dir.len() > 0u64 {
                 rt_read_screenshot_file(shot_path)
             } else {
@@ -11624,8 +11626,16 @@ priv fn poll_control_inner(
             match move shot_read {
                 .Data(png) => {
                     try { std.sys.Fs.remove(shot_path)? } catch { _ => () }
+                    let err_tag: str = try {
+                        let eb_f: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(err_path, 64u64)?
+                        std.text.from_utf8_lossy(eb_f.view_of()).trim()
+                    } catch { _ => "" }
+                    try { std.sys.Fs.remove(err_path)? } catch { _ => () }
                     if png.len() > 0u64 {
                         agent.reply_screenshot_png(ps_cid, png.view_of())
+                    } else if err_tag == "screenshot_resized" {
+                        let rj: [u8] = "{\"error\":\"screenshot_resized\",\"message\":\"framebuffer resized; requested region no longer fits, retry\"}"
+                        agent.reply_json_bytes(ps_cid, 409u16, rj)
                     } else {
                         agent.reply_screenshot_err(ps_cid, "{\"error\":\"gpu_unavailable\"}")
                     }
@@ -11633,6 +11643,7 @@ priv fn poll_control_inner(
                 },
                 .TooLarge(actual_bytes) => {
                     try { std.sys.Fs.remove(shot_path)? } catch { _ => () }
+                    try { std.sys.Fs.remove(err_path)? } catch { _ => () }
                     let err_json: str = "{\"error\":\"screenshot_too_large\",\"bytes\":${actual_bytes},\"max_bytes\":${RT_MAX_SCREENSHOT_PNG_BYTES},\"message\":\"encoded PNG exceeds 32 MiB limit; request a smaller region\"}"
                     let eb: [u8] = err_json
                     agent.reply_json_bytes(ps_cid, 413u16, eb)
@@ -11641,6 +11652,7 @@ priv fn poll_control_inner(
                 .Missing => {
                     if s_now >= ps_dl {
                         try { std.sys.Fs.remove(shot_path)? } catch { _ => () }
+                        try { std.sys.Fs.remove(err_path)? } catch { _ => () }
                         agent.reply_screenshot_err(ps_cid, "{\"error\":\"screenshot_timeout\"}")
                         try { let _ = core.agent.pending_shots.swap_remove(si)? } catch { _ => () }
                     } else {

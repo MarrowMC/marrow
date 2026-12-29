@@ -338,6 +338,8 @@ pub struct PendingScreenshot {
     pub rh: i32,
     /// Requested capture stage (`SHOT_STAGE_FINAL`, `SHOT_STAGE_WORLD`, or `SHOT_STAGE_UI`).
     pub stage: u8,
+    /// `true` when the caller supplied an explicit `region=` crop (must not be silently clamped on resize).
+    pub explicit_region: bool,
     /// `true` once `RES_CAPTURE_SCREENSHOT` has been pushed onto `clientCmd`.
     pub dispatched: bool,
     /// Monotonic timeout deadline in nanoseconds (`std.sys.Clock.now()`).
@@ -6729,7 +6731,7 @@ priv fn try_park_host_screenshot(
     let deadline: u64 = std.u64.saturating_add(now_ns, 5_000_000_000u64)
     srv.pending_shots.push(PendingScreenshot {
         client_id: client_id, seq: seq, rx: rx, ry: ry, rw: rw, rh: rh, stage: stage_id,
-        dispatched: false, deadline_ns: deadline,
+        explicit_region: has_reg, dispatched: false, deadline_ns: deadline,
     })
     .None
 }
