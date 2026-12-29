@@ -1852,3 +1852,38 @@ test "issue_2916_stage_decorate_with_placements_exposes_anchor_origin_and_trunca
     assert trunc.written == 1u64 && trunc.total == 2u64 && trunc.truncated
     assert small[0u64] == p0
 }
+
+test "issue_2998_order_biome_patches_dag_csr_heap_parity_and_edges" {
+    let n: u32 = 256u32
+    let patches: Vec<BiomePatch> = Vec.with_capacity<BiomePatch>(n.to_u64())
+    for j in 0u32..n {
+        let id: u32 = n - j
+        patches.push(BiomePatch {
+            id,
+            priority: (id % 9u32).to_i16(),
+            biome_id: (id % 12u32).to_i32(),
+            add_ores: Vec.new<OreRule>(),
+            add_trees: Vec.new<TreeRule>(),
+        })
+    }
+    let edges: Vec<(u32, u32)> = Vec.new<(u32, u32)>()
+    for i in 1u32..n {
+        edges.push((i, i + 1u32))
+    }
+    // Duplicate edge, self-edge, and unknown endpoints must not disturb the order.
+    edges.push((1u32, 2u32))
+    edges.push((5u32, 5u32))
+    edges.push((9999u32, 1u32))
+    edges.push((1u32, 9999u32))
+    let .Some(ord) = order_biome_patches_dag(patches.view_of(), edges.view_of()) else {
+        assert false
+        return
+    }
+    assert ord.len() == n.to_u64()
+    for i in 0u64..ord.len() {
+        assert patches[ord[i]].id == i.to_u32() + 1u32
+    }
+    // Closing the chain into a cycle returns .None.
+    edges.push((n, 1u32))
+    assert order_biome_patches_dag(patches.view_of(), edges.view_of()) is .None
+}

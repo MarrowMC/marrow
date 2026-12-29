@@ -269,18 +269,6 @@ priv fn bedrock_rolls(seed: u64, wx: i64, wy: i32, wz: i64, denom: u64) -> bool 
     (h % denom) == 0u64
 }
 
-priv fn find_patch_by_id(patches: [BiomePatch], id: u32) -> Option<u64> {
-    let i: u64 = 0u64
-    let n: u64 = patches.len()
-    while i < n {
-        if patches[i].id == id {
-            return .Some(i)
-        }
-        i += 1u64
-    }
-    .None
-}
-
 priv fn patch_precedes(a: BiomePatch, b: BiomePatch) -> bool {
     if a.priority != b.priority {
         return a.priority < b.priority
@@ -315,19 +303,30 @@ pub fn order_biome_patches_dag(
     if n == 0u64 {
         return .Some(Vec.new<u64>())
     }
+    // Map each patch ID to its first input index (matching linear first-match semantics).
+    let id_to_idx: Map<u32, u64> = Map.new<u32, u64>()
+    let pi: u64 = 0u64
+    while pi < n {
+        let pid: u32 = patches[pi].id
+        if id_to_idx.lookup(pid) is .None {
+            id_to_idx.insert(pid, pi)
+        }
+        pi += 1u64
+    }
+
     let indeg: Vec<u64> = Vec.filled<u64>(n, 0u64)
-    let used: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    let out_deg: Vec<u64> = Vec.filled<u64>(n, 0u64)
     let edge_u: Vec<u64> = Vec.with_capacity<u64>(after_edges.len())
     let edge_v: Vec<u64> = Vec.with_capacity<u64>(after_edges.len())
-
     let ei: u64 = 0u64
     while ei < after_edges.len() {
         let pair: (u32, u32) = after_edges[ei]
         if pair.0 != pair.1 {
-            if find_patch_by_id(patches, pair.0) is .Some(ui) {
-                if find_patch_by_id(patches, pair.1) is .Some(vi) {
+            if id_to_idx.lookup(pair.0) is .Some(ui) {
+                if id_to_idx.lookup(pair.1) is .Some(vi) {
                     edge_u.push(ui)
                     edge_v.push(vi)
+                    out_deg[ui] += 1u64
                     indeg[vi] += 1u64
                 }
             }
@@ -335,36 +334,115 @@ pub fn order_biome_patches_dag(
         ei += 1u64
     }
 
+    // Build contiguous CSR adjacency slices for O(1) outgoing-edge lookup.
+    let m: u64 = edge_u.len()
+    let offsets: Vec<u64> = Vec.filled<u64>(n + 1u64, 0u64)
+    let cursor: Vec<u64> = Vec.filled<u64>(n, 0u64)
+    let acc: u64 = 0u64
+    let vi_i: u64 = 0u64
+    while vi_i < n {
+        offsets[vi_i] = acc
+        cursor[vi_i] = acc
+        acc += out_deg[vi_i]
+        vi_i += 1u64
+    }
+    offsets[n] = acc
+    let adj: Vec<u64> = Vec.filled<u64>(m, 0u64)
+    let k: u64 = 0u64
+    while k < m {
+        let u: u64 = edge_u[k]
+        let dst: u64 = cursor[u]
+        adj[dst] = edge_v[k]
+        cursor[u] = dst + 1u64
+        k += 1u64
+    }
+
+    // Binary min-heap of ready indices ordered by patch_precedes (then input index).
+    let ready: Vec<u64> = Vec.with_capacity<u64>(n)
+    let i: u64 = 0u64
+    while i < n {
+        if indeg[i] == 0u64 {
+            patch_heap_push(patches, mut ready, i)
+        }
+        i += 1u64
+    }
+
     let order: Vec<u64> = Vec.with_capacity<u64>(n)
-    let emitted: u64 = 0u64
-    while emitted < n {
-        let found: bool = false
-        let best: u64 = 0u64
-        let i: u64 = 0u64
-        while i < n {
-            if used[i] == 0u8 && indeg[i] == 0u64 {
-                if !found || patch_precedes(patches[i], patches[best]) {
-                    best = i
-                    found = true
-                }
-            }
-            i += 1u64
-        }
-        if !found {
-            return .None
-        }
-        used[best] = 1u8
+    while !ready.is_empty() {
+        let best: u64 = patch_heap_pop(patches, mut ready)
         order.push(best)
-        let k: u64 = 0u64
-        while k < edge_u.len() {
-            if edge_u[k] == best {
-                indeg[edge_v[k]] -= 1u64
+        let e: u64 = offsets[best]
+        let e_end: u64 = offsets[best + 1u64]
+        while e < e_end {
+            let nxt: u64 = adj[e]
+            indeg[nxt] -= 1u64
+            if indeg[nxt] == 0u64 {
+                patch_heap_push(patches, mut ready, nxt)
             }
-            k += 1u64
+            e += 1u64
         }
-        emitted += 1u64
+    }
+    if order.len() != n {
+        return .None
     }
     .Some(move order)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn patch_idx_precedes(patches: [BiomePatch], a: u64, b: u64) -> bool {
+    if patch_precedes(patches[a], patches[b]) {
+        true
+    } else if patch_precedes(patches[b], patches[a]) {
+        false
+    } else {
+        a < b
+    }
+}
+
+priv fn patch_heap_push(patches: [BiomePatch], mut heap: Vec<u64>, idx: u64) {
+    let pos: u64 = heap.len()
+    heap.push(idx)
+    while pos > 0u64 {
+        let parent: u64 = (pos - 1u64) / 2u64
+        if !patch_idx_precedes(patches, heap[pos], heap[parent]) {
+            break
+        }
+        let tmp: u64 = heap[parent]
+        heap[parent] = heap[pos]
+        heap[pos] = tmp
+        pos = parent
+    }
+}
+
+priv fn patch_heap_pop(patches: [BiomePatch], mut heap: Vec<u64>) -> u64 {
+    let top: u64 = heap[0u64]
+    let last: u64 = try { heap.pop()? } catch { std.NotFound { .. } => return top }
+    let len: u64 = heap.len()
+    if len == 0u64 {
+        return top
+    }
+    heap[0u64] = last
+    let pos: u64 = 0u64
+    while true {
+        let left: u64 = pos * 2u64 + 1u64
+        if left >= len {
+            break
+        }
+        let right: u64 = left + 1u64
+        let smallest: u64 = if right < len && patch_idx_precedes(patches, heap[right], heap[left]) {
+            right
+        } else {
+            left
+        }
+        if !patch_idx_precedes(patches, heap[smallest], heap[pos]) {
+            break
+        }
+        let tmp: u64 = heap[pos]
+        heap[pos] = heap[smallest]
+        heap[smallest] = tmp
+        pos = smallest
+    }
+    top
 }
 
 /// Returns indices into `patches` sorted strictly by ascending `(priority, id)`,
