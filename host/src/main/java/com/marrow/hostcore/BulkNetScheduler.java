@@ -1952,8 +1952,10 @@ public final class BulkNetScheduler {
             }
             sweepStaleRx(p, nowNanos);
             p.txBucket.refill(nowNanos);
-            for (TokenBucket mb : p.modBuckets.values()) {
-                mb.refill(nowNanos);
+            if (!p.modBuckets.isEmpty()) {
+                for (TokenBucket mb : p.modBuckets.values()) {
+                    mb.refill(nowNanos);
+                }
             }
             LinkState ls = probe.probe(p.peerId);
             if (ls == null) {
@@ -2086,8 +2088,8 @@ public final class BulkNetScheduler {
             if (ls == null) {
                 ls = LinkState.DISCONNECTED;
             }
-            LinkStats stats = buildLinkStats(p, ls, nowNanos);
-            if (!stats.equals(p.lastPublishedStats)) {
+            LinkStats stats = buildLinkStatsIfChanged(p, ls, nowNanos, p.lastPublishedStats);
+            if (stats != null) {
                 p.lastPublishedStats = stats;
                 enqueueRxControl(encodeMbn1LinkStats(sideTag, p.peerId, stats));
             }
@@ -2101,10 +2103,14 @@ public final class BulkNetScheduler {
         if (p == null) {
             return new LinkStats(0L, 0L, 0L, 0L, 0, 0);
         }
-        return buildLinkStats(p, ls != null ? ls : LinkState.DISCONNECTED, nowNanos);
+        return buildLinkStatsIfChanged(p, ls != null ? ls : LinkState.DISCONNECTED, nowNanos, null);
     }
 
-    private LinkStats buildLinkStats(PeerState p, LinkState ls, long nowNanos) {
+    /**
+     * Builds a {@link LinkStats} snapshot, or returns {@code null} without allocating when
+     * {@code prev} is non-null and every primitive field matches.
+     */
+    private LinkStats buildLinkStatsIfChanged(PeerState p, LinkState ls, long nowNanos, LinkStats prev) {
         int flags = 0;
         if (ls.connected() && (ls.memoryLocal() || ls.writable())) {
             flags |= LINK_FLAG_WRITABLE;
@@ -2115,20 +2121,26 @@ public final class BulkNetScheduler {
         if (p.bulkPeer) {
             flags |= LINK_FLAG_BULK_PEER;
         }
-        long limit = ls.memoryLocal()
-            ? MEMORY_LOCAL_LIMIT_BPS
-            : (serverSide ? policy.playerBps : policy.c2sBps);
+        long limit = Math.clamp(
+            ls.memoryLocal() ? MEMORY_LOCAL_LIMIT_BPS : (serverSide ? policy.playerBps : policy.c2sBps),
+            0L, U32_MAX
+        );
         long bbu = ls.connected()
             ? (ls.memoryLocal() ? MEMORY_LOCAL_TICK_BYTES : Math.max(0L, ls.bytesBeforeUnwritable()))
             : 0L;
-        return new LinkStats(
-            p.queuedBytes,
-            bbu,
-            p.currentRateBps(nowNanos),
-            Math.clamp(limit, 0L, U32_MAX),
-            p.activeStreams,
-            flags
-        );
+        long queued = p.queuedBytes;
+        long rate = p.currentRateBps(nowNanos);
+        int active = p.activeStreams;
+        if (prev != null
+            && prev.queuedBytes() == queued
+            && prev.bytesBeforeUnwritable() == bbu
+            && prev.rateBps() == rate
+            && prev.limitBps() == limit
+            && prev.activeStreams() == active
+            && prev.flags() == flags) {
+            return null;
+        }
+        return new LinkStats(queued, bbu, rate, limit, active, flags);
     }
 
     /** Flushes pending {@code MBN1} RX records into {@code sink}, keeping control records ahead of data. */

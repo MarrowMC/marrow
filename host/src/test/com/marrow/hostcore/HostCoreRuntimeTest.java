@@ -82,6 +82,7 @@ public final class HostCoreRuntimeTest {
             testIssue368WorldIdentityCodecPersistenceAndSpoofBlock(tmp);
             testIssue359LodBridgeCodecRingsAndProps(tmp);
             testIssue369BulkNetSchedulerAndPolicy(tmp);
+            testIssue3337BulkNetIdleLinkStatsDeltaOnly();
             testIssue452LossyNetUdpAndFallback(tmp);
             testIssue362BlockAppearanceCodecAndGating(tmp);
             testIssue361ChunkSnapshotCodecAndIngestFlags();
@@ -12876,6 +12877,58 @@ public final class HostCoreRuntimeTest {
 
         // Zero leaked UDP worker threads after all transports close.
         awaitCondition(() -> countMarrowUdpThreads() == baseThreads, 2000L, "i452: zero leaked UDP threads");
+    }
+
+    private static void testIssue3337BulkNetIdleLinkStatsDeltaOnly() {
+        BulkNetScheduler sched = new BulkNetScheduler(true, null);
+        int peerId = 701;
+        sched.onMarrowPeerReady(peerId, false);
+        sched.updatePlayerPos(peerId, 0, 0, 0);
+        java.util.ArrayList<byte[]> ctrl = new java.util.ArrayList<>();
+        BulkNetScheduler.RxSink sink = new BulkNetScheduler.RxSink() {
+            @Override public boolean pushControl(byte[] rec) { ctrl.add(rec); return true; }
+            @Override public boolean pushData(byte[] rec) { return true; }
+        };
+        long now = 1_000_000_000L;
+        BulkNetScheduler.LinkState ls1 = new BulkNetScheduler.LinkState(true, true, 500_000L, false);
+        sched.drainTick(now += 50_000_000L, 0.0, _ -> ls1, (_, _) -> true);
+        sched.flushRx(sink);
+        check(!ctrl.isEmpty(), "i3337: initial tick emits link stats");
+
+        // Unchanged idle ticks emit zero control records.
+        ctrl.clear();
+        for (int i = 0; i < 5; i++) {
+            sched.drainTick(now += 50_000_000L, 0.0, _ -> ls1, (_, _) -> { throw new AssertionError("unexpected send"); });
+            checkEq(0, sched.flushRx(sink), "i3337: unchanged idle tick emits nothing");
+        }
+
+        // Changing writable headroom emits a delta, then stabilizes.
+        BulkNetScheduler.LinkState ls2 = new BulkNetScheduler.LinkState(true, true, 250_000L, false);
+        sched.drainTick(now += 50_000_000L, 0.0, _ -> ls2, (_, _) -> true);
+        checkEq(1, sched.flushRx(sink), "i3337: headroom change emits delta");
+        checkEq(BulkNetScheduler.MBN1_RX_LINK_STATS, ctrl.get(0)[5] & 0xFF, "i3337: delta is LINK_STATS");
+        ctrl.clear();
+        sched.drainTick(now += 50_000_000L, 0.0, _ -> ls2, (_, _) -> true);
+        checkEq(0, sched.flushRx(sink), "i3337: repeated headroom emits nothing");
+
+        // Changing writable flag emits a delta.
+        BulkNetScheduler.LinkState ls3 = new BulkNetScheduler.LinkState(true, false, 250_000L, false);
+        sched.drainTick(now += 50_000_000L, 0.0, _ -> ls3, (_, _) -> true);
+        checkEq(1, sched.flushRx(sink), "i3337: writable flag change emits delta");
+        ctrl.clear();
+
+        // Changing memoryLocal (and thus limitBps/bbu/flags) emits a delta.
+        BulkNetScheduler.LinkState ls4 = new BulkNetScheduler.LinkState(true, true, 0L, true);
+        sched.drainTick(now += 50_000_000L, 0.0, _ -> ls4, (_, _) -> true);
+        checkEq(1, sched.flushRx(sink), "i3337: memoryLocal change emits delta");
+        ctrl.clear();
+
+        // Disconnecting emits a delta, and linkStats() still returns a non-null snapshot.
+        sched.drainTick(now += 50_000_000L, 0.0, _ -> BulkNetScheduler.LinkState.DISCONNECTED, (_, _) -> true);
+        checkEq(1, sched.flushRx(sink), "i3337: disconnect emits delta");
+        BulkNetScheduler.LinkStats snap = sched.linkStats(peerId, BulkNetScheduler.LinkState.DISCONNECTED, now);
+        check(snap != null && snap.bytesBeforeUnwritable() == 0L && (snap.flags() & BulkNetScheduler.LINK_FLAG_WRITABLE) == 0,
+            "i3337: linkStats returns snapshot even when unchanged");
     }
 
     private static void testIssue369BulkNetSchedulerAndPolicy(Path tmp) throws Exception {
