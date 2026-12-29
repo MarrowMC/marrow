@@ -18306,6 +18306,13 @@ pub fn sim_set_hud_phase_context(
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.hud_phase_ctx = ctx
         st.hud_pose_depth = 0u32
+        let keep_hearts: bool = match ctx {
+            .Some(c) => c.phase == HUD_PHASE_TABLIST_HEARTS,
+            .None => false,
+        }
+        if !keep_hearts {
+            st.tab_hearts_ctx = .None
+        }
     })
 }
 

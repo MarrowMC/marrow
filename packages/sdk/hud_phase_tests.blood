@@ -1483,3 +1483,32 @@ test "issue_1495_sim_record_draws_zero_alloc_and_count" {
         assert st.beam_draws.len() == 1u64
     })
 }
+
+test "issue_2666_sim_tab_hearts_cleared_on_phase_change_and_exit" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let row: TabHeartsContext = TabHeartsContext {
+        uuid_hi: 1u64, uuid_lo: 7u64, x: 20, y: 10, width: 90,
+        score: 12, display_score: 16, flags: 0,
+    }
+    sim_set_hud_phase_context(s, .Some(hud_phase_context_empty(HUD_PHASE_TABLIST_HEARTS)))
+    sim_set_tab_hearts_context(s, .Some(row))
+    provide { SimHost(s) } {
+        assert Ui.tab_hearts_context() == .Some(row)
+        // Re-setting TABLIST_HEARTS keeps the row; switching to POST_HUD clears it.
+        sim_set_hud_phase_context(s, .Some(hud_phase_context_empty(HUD_PHASE_TABLIST_HEARTS)))
+        assert Ui.tab_hearts_context() == .Some(row)
+        let post: HudPhaseContext = hud_phase_context_empty(HUD_PHASE_POST_HUD)
+        sim_set_hud_phase_context(s, .Some(post))
+        assert Ui.hud_phase_context() == .Some(post)
+        assert Ui.tab_hearts_context() is .None
+
+        // Exiting TABLIST_HEARTS directly to .None also clears the row.
+        sim_set_hud_phase_context(s, .Some(hud_phase_context_empty(HUD_PHASE_TABLIST_HEARTS)))
+        sim_set_tab_hearts_context(s, .Some(row))
+        assert Ui.tab_hearts_context() == .Some(row)
+        sim_set_hud_phase_context(s, .None)
+        assert Ui.hud_phase_context() is .None
+        assert Ui.tab_hearts_context() is .None
+    }
+}
