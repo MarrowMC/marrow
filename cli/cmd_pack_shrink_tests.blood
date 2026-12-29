@@ -478,3 +478,92 @@ test "issue_2755_pack_chooses_png_encoding_by_final_zip_entry_cost" {
         assert std.bytes.eq(dec_flat.pixels.view_of(), flat_rgba.view_of())
     }
 }
+
+test "issue_2763_pack_json_surfaces_shrink_and_cache_stats" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let root: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-pack-2763") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert root.len() > 0u64
+        defer { fs_remove_tree_quiet(root) }
+
+        let src: str = pjoin_os(root, "mod")
+        assert fs_write_text(pjoin_os(src, "marrow.blood"), "Mod { id: \"statdemo\", version: \"0.1.0\", mc: [\"26.4.1\"] }\n")
+        assert fs_write_text(pjoin_os(src, "package.blood"), "Package { name: \"statdemo\", caps: [] }\n")
+        assert fs_write_text(pjoin_os(src, "lib.blood"), "namespace statdemo\n")
+        let rgba: Vec<u8> = pst_make_sprite_rgba(16u32, 16u32, 201u8)
+        let png_raw: Vec<u8> = pst_insert_after_ihdr(
+            image.encode_png_rgba8(16u32, 16u32, rgba.view_of(), false).view_of(),
+            b"tEXt",
+            b"Comment\x00extra padding bytes so lossless shrink wins",
+        )
+        assert fs_write_bytes(pjoin_os(src, "assets/statdemo/textures/item/gem.png"), png_raw.view_of())
+
+        let home: str = pjoin_os(root, "home")
+        provide { RegSigTestEnv("", home.clone()) } {
+            // 1. Cold run: 1 miss, 1 write, 0 hits, no cache path leaked.
+            assert cmd_pack(["pack", src.clone(), "-o", pjoin_os(root, "o1"), "--no-export-content", "--json"]) == 0u8
+            let j1: str = install_capture_take(out_cap)
+            assert is_valid_json_text(j1.trim())
+            assert !j1.contains("pack-shrink")
+            let .Ok(d1) = car_parse_json_doc(j1) else { assert false; return }
+            let .Some(s1) = d1.root().get("shrink") else { assert false; return }
+            let .Some(en_n) = s1.get("enabled") else { assert false; return }
+            let .Some(fc_n) = s1.get("files_checked") else { assert false; return }
+            let .Some(fs_n) = s1.get("files_shrunk") else { assert false; return }
+            let .Some(bb_n) = s1.get("bytes_before") else { assert false; return }
+            let .Some(ba_n) = s1.get("bytes_after") else { assert false; return }
+            let .Some(ch_n) = s1.get("cache_hits") else { assert false; return }
+            let .Some(cm_n) = s1.get("cache_misses") else { assert false; return }
+            let .Some(cw_n) = s1.get("cache_writes") else { assert false; return }
+            let .Some(cs_n) = s1.get("cache_skipped") else { assert false; return }
+            assert en_n.as_bool() == .Some(true)
+            assert fc_n.as_u64() == .Some(1u64)
+            assert fs_n.as_u64() == .Some(1u64)
+            let bb: u64 = bb_n.as_u64() ?? 0u64
+            let ba: u64 = ba_n.as_u64() ?? 0u64
+            assert bb == png_raw.len() && ba > 0u64 && ba < bb
+            assert ch_n.as_u64() == .Some(0u64)
+            assert cm_n.as_u64() == .Some(1u64)
+            assert cw_n.as_u64() == .Some(1u64)
+            assert cs_n.as_u64() == .Some(0u64)
+
+            // 2. Warm run with same MARROW_HOME: 1 hit, 0 misses, 0 writes.
+            assert cmd_pack(["pack", src.clone(), "-o", pjoin_os(root, "o2"), "--no-export-content", "--json"]) == 0u8
+            let j2: str = install_capture_take(out_cap)
+            assert is_valid_json_text(j2.trim())
+            assert j2.contains("\"shrink\":{\"enabled\":true,\"files_checked\":1,\"files_shrunk\":1,\"bytes_before\":${bb},\"bytes_after\":${ba},\"cache_hits\":1,\"cache_misses\":0,\"cache_writes\":0,\"cache_skipped\":0}")
+
+            // 3. --no-shrink: enabled:false, all counters 0.
+            assert cmd_pack(["pack", src.clone(), "-o", pjoin_os(root, "o3"), "--no-shrink", "--no-export-content", "--json"]) == 0u8
+            let j3: str = install_capture_take(out_cap)
+            assert is_valid_json_text(j3.trim())
+            assert j3.contains("\"shrink\":{\"enabled\":false,\"files_checked\":0,\"files_shrunk\":0,\"bytes_before\":0,\"bytes_after\":0,\"cache_hits\":0,\"cache_misses\":0,\"cache_writes\":0,\"cache_skipped\":0}")
+
+            // 4. Enabled run with no eligible files: enabled:true, all counters 0 (distinct from --no-shrink).
+            let empty_mod: str = pjoin_os(root, "empty")
+            assert fs_write_text(pjoin_os(empty_mod, "marrow.blood"), "Mod { id: \"emptydemo\", version: \"0.1.0\", mc: [\"26.4.1\"] }\n")
+            assert fs_write_text(pjoin_os(empty_mod, "package.blood"), "Package { name: \"emptydemo\", caps: [] }\n")
+            assert fs_write_text(pjoin_os(empty_mod, "lib.blood"), "namespace emptydemo\n")
+            assert cmd_pack(["pack", empty_mod, "-o", pjoin_os(root, "o4"), "--no-export-content", "--json"]) == 0u8
+            let j4: str = install_capture_take(out_cap)
+            assert is_valid_json_text(j4.trim())
+            assert j4.contains("\"shrink\":{\"enabled\":true,\"files_checked\":0,\"files_shrunk\":0,\"bytes_before\":0,\"bytes_after\":0,\"cache_hits\":0,\"cache_misses\":0,\"cache_writes\":0,\"cache_skipped\":0}")
+        }
+        assert install_capture_take(err_cap).len() == 0u64
+    }
+}
