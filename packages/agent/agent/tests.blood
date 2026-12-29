@@ -4979,3 +4979,42 @@ test "issue_3374_full_escaped_log_ring_fits_10_mib" {
     let resp: std.bytes.Bytes = build_json_response(200u16, cjson)
     assert resp.len() < cap
 }
+
+test "issue_3360_state_and_wait_expose_step_remaining" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40281u32)
+    let frame: wire.HostFrame = make_frame()
+    wire.put_u64_le(mut frame.bytes, wire.HF_FRAME_INDEX, 400u64)
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // Initial wall mode reports step_remaining: 0.
+    let (cw, bw) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 1u64, "")
+    assert cw == 200u16 && bw.contains("\"clock_mode\":\"wall\"") && bw.contains("\"step_remaining\":0")
+
+    // Grants in step mode update GET /state immediately without advancing frame.
+    for n in [0u32, 1u32, 2u32, 60u32] {
+        let act: str = "{\"type\":\"clock\",\"mode\":\"step\",\"steps\":${n}}"
+        assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 2u64, act).0 == 200u16
+        let (cs, bs) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 3u64, "")
+        assert cs == 200u16 && bs.contains("\"clock_mode\":\"step\"") && bs.contains("\"step_remaining\":${n}")
+    }
+
+    // Host decrements are reflected in GET /state and POST /wait state_eq.
+    for n in [17u32, 2u32, 1u32, 0u32] {
+        sync_step_budget_from_host(mut srv, n)
+        let (cs, bs) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 4u64, "")
+        assert cs == 200u16 && bs.contains("\"step_remaining\":${n}")
+        let w0: str = "{\"state_eq\":{\"step_remaining\":0},\"timeout_ms\":0}"
+        let (wc, _) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/wait", 5u64, w0)
+        assert wc == (if n == 0u32 { 200u16 } else { 408u16 })
+    }
+
+    // Canonical {field, value} form matches non-zero budget; returning to wall mode reports 0.
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 6u64, "{\"type\":\"clock\",\"mode\":\"step\",\"steps\":3}").0 == 200u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/wait", 7u64, "{\"state_eq\":{\"field\":\"step_remaining\",\"value\":3},\"timeout_ms\":0}").0 == 200u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 8u64, "{\"type\":\"clock\",\"mode\":\"wall\",\"steps\":5}").0 == 200u16
+    let (_, bw2) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 9u64, "")
+    assert bw2.contains("\"clock_mode\":\"wall\"") && bw2.contains("\"step_remaining\":0")
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/wait", 10u64, "{\"state_eq\":{\"step_remaining\":0},\"timeout_ms\":0}").0 == 200u16
+    assert is_reserved_state_key("step_remaining")
+}

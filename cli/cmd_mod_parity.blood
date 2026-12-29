@@ -666,6 +666,7 @@ priv fn mp_validate_wait_state_eq(sc: std.json.Cursor) -> bool {
 priv fn mp_valid_state_fields() -> Vec<str> {
     let v: Vec<str> = Vec.with_capacity<str>(28u64)
     v.push("clock_mode")
+    v.push("step_remaining")
     v.push("quit_requested")
     v.push("splash_done")
     v.push("recording")

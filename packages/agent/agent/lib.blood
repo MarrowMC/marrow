@@ -2244,6 +2244,7 @@ priv fn is_reserved_state_key(key: str) -> bool {
         || key == "trap_count"
         || key == "quarantined_count"
         || key == "clock_mode"
+        || key == "step_remaining"
         || key == "viewport"
         || key == "pos"
         || key == "angles"
@@ -5341,7 +5342,10 @@ priv fn encode_state_json_with_server(
     push_dec_u64(mut out, srv.traps.quarantined_count.to_u64())
     out.push_str(",\"clock_mode\":\"")
     out.push_str(clock_mode_name(srv.clock_mode))
-    out.push_str("\",\"viewport\":[")
+    out.push_str("\",\"step_remaining\":")
+    let step_rem: u32 = if srv.clock_mode == .Step { srv.step_budget } else { 0u32 }
+    push_dec_u64(mut out, step_rem.to_u64())
+    out.push_str(",\"viewport\":[")
     push_dec_i64(mut out, fb_w.to_i64())
     out.push_byte(',')
     push_dec_i64(mut out, fb_h.to_i64())
@@ -5895,6 +5899,7 @@ priv fn is_supported_wait_state_eq_field(field: str) -> bool {
         || field == "trap_count"
         || field == "quarantined_count"
         || field == "clock_mode"
+        || field == "step_remaining"
         || field == "viewport.0"
         || field == "viewport.1"
         || field == "pos.0"
@@ -6052,6 +6057,9 @@ priv fn state_field_equals(srv: AgentServer, frame: wire.HostFrame, field: str, 
         push_dec_u64(mut buf, srv.boot_us)
     } else if field == "clot_mmap_us" {
         push_dec_u64(mut buf, srv.clot_mmap_us)
+    } else if field == "step_remaining" {
+        let rem: u32 = if srv.clock_mode == .Step { srv.step_budget } else { 0u32 }
+        push_dec_u64(mut buf, rem.to_u64())
     } else if field == "viewport.0" {
         push_dec_i64(mut buf, wire.get_i32_le(frame.bytes, wire.HF_FB_WIDTH).to_i64())
     } else if field == "viewport.1" {

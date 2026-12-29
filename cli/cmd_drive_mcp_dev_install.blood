@@ -5887,6 +5887,7 @@ priv fn mcp_push_state_output_schema(mut b: std.bytes.Bytes) {
     b.push_str("\"active_mods\":{\"type\":\"integer\",\"minimum\":0},")
     b.push_str("\"quarantined_count\":{\"type\":\"integer\",\"minimum\":0},")
     b.push_str("\"clock_mode\":{\"type\":\"string\"},")
+    b.push_str("\"step_remaining\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Remaining client frames permitted to advance in step clock_mode (0 in wall mode). GPU completion is observed separately; check both clock_mode and step_remaining for a stepped hold.\"},")
     b.push_str("\"viewport\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"},\"minItems\":2,\"maxItems\":2},")
     b.push_str("\"pos\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":3,\"maxItems\":3},")
     b.push_str("\"angles\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":3,\"maxItems\":3},")
