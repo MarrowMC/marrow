@@ -215,7 +215,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 426] = [
+    let ops: [u32; 427] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -607,6 +607,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_SET_MAP_SCAN,
         SYNC_OP_SET_MAP_SCAN_FOR,
         SYNC_OP_DIMENSION_FLAGS,
+        SYNC_OP_DIMENSION_IS_DAY,
         SYNC_OP_MAP_CREATE_IMAGE,
         SYNC_OP_SET_MAP_OFF_MAP_MARKER,
         SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT,
@@ -821,6 +822,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_SET_MAP_SCAN == 903u32
     assert SYNC_OP_SET_MAP_SCAN_FOR == 930u32
     assert SYNC_OP_DIMENSION_FLAGS == 931u32
+    assert SYNC_OP_DIMENSION_IS_DAY == 962u32
     assert SYNC_OP_MAP_CREATE_IMAGE == 926u32
     assert SYNC_OP_SET_MAP_OFF_MAP_MARKER == 925u32
     assert SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT == 932u32

@@ -322,6 +322,32 @@ public final class Mc264ServerPolicy {
         return ServerPolicyCodec.DIMENSION_FLAGS_RESP_BYTES;
     }
 
+    /** Server-only, read-only handler for {@link ServerPolicyCodec#SYNC_OP_DIMENSION_IS_DAY}. */
+    static int hcDimensionIsDay(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.DIMENSION_IS_DAY_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.DIMENSION_IS_DAY_RESP_BYTES
+            || out.length < ServerPolicyCodec.DIMENSION_IS_DAY_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int dim = HostCallCodec.getLe32(in, 0);
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return ServerPolicyCodec.DIMENSION_IS_DAY_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return ServerPolicyCodec.DIMENSION_IS_DAY_RESP_BYTES;
+        }
+        ServerLevel lvl = ad.levelForDim(dim);
+        if (lvl == null) {
+            return ServerPolicyCodec.DIMENSION_IS_DAY_RESP_BYTES;
+        }
+        out[0] = (byte) (lvl.isBrightOutside() ? 2 : 1);
+        return ServerPolicyCodec.DIMENSION_IS_DAY_RESP_BYTES;
+    }
+
     private static final Object MAP_CREATE_LOCK = new Object();
     private static int mapCreateTick = Integer.MIN_VALUE;
     private static int mapCreateCountInTick;
@@ -692,6 +718,8 @@ public final class Mc264ServerPolicy {
                 hcSetMapScanFor(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_DIMENSION_FLAGS ->
                 hcDimensionFlags(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_DIMENSION_IS_DAY ->
+                hcDimensionIsDay(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE ->
                 hcMapCreateImage(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_MAP_OFF_MAP_MARKER ->

@@ -23405,6 +23405,10 @@ public final class HostCoreRuntimeTest {
         check(ClientVfxCodec.isClientSyncOp(450) && !ClientVfxCodec.isCommonSyncOp(450), "i1681: client-only");
         checkEq(930, ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN_FOR, "i1654: SYNC_OP_SET_MAP_SCAN_FOR == 930");
         checkEq(931, ServerPolicyCodec.SYNC_OP_DIMENSION_FLAGS, "i1654: SYNC_OP_DIMENSION_FLAGS == 931");
+        checkEq(962, ServerPolicyCodec.SYNC_OP_DIMENSION_IS_DAY, "i4001: SYNC_OP_DIMENSION_IS_DAY == 962");
+        check(VersionPolicy.checkClotCompat("prev-1026.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xE67F81E5CAD711B6L, 0L, 5141, "0.3.25"),
+            HostAbi.MC_26_4_1, true).ok(), "i4001: prior 1026-op SDK_SCHEMA_HASH stays compatible");
         checkEq(-2048, ServerPolicyCodec.MAP_SCAN_FOR_MIN_Y, "i1654: min y");
         checkEq(2031, ServerPolicyCodec.MAP_SCAN_FOR_MAX_Y, "i1654: max y");
         checkEq(1024, ServerPolicyCodec.MAP_SCAN_FOR_MAX_PER_SLOT, "i1654: max/slot");

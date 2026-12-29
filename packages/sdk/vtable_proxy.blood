@@ -7975,6 +7975,16 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_dimension_flags_locked(st, dim)
         })
     }
+    fn dimension_is_day(dim: i32) -> Option<bool> {
+        std.sync.Shared.with_mutex<SimState, Option<bool>>(s, |mut st: SimState| -> Option<bool> {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
+                return .None
+            }
+            sim_dimension_is_day_locked(st, dim)
+        })
+    }
     fn world_spawn() -> Option<WorldSpawn> {
         std.sync.Shared.with_mutex<SimState, Option<WorldSpawn>>(
             s,

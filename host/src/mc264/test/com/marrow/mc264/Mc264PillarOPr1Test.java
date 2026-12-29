@@ -698,6 +698,17 @@ public final class Mc264PillarOPr1Test {
             checkEq(4, Mc264ServerPolicy.handleSyncCall(null, opDim, new byte[4], 4, out4, 4), "i1654: dim null ad rc=4");
             checkEq(0, HostCallCodec.getLe32(out4, 0), "i1654: dim null ad -> 0");
 
+            int opDay = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_DIMENSION_IS_DAY;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opDay, new byte[3], 3, out1, 1), "i4001: short req");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opDay, new byte[5], 5, out1, 1), "i4001: long req");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, opDay, new byte[4], 4, out1, 0), "i4001: small out");
+            out1[0] = 9;
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, opDay, new byte[4], 4, out1, 1), "i4001: null ad rc=1");
+            checkEq(0, out1[0], "i4001: null ad -> None (0)");
+
             // Last-writer-wins and [-2048, 2031] bounds.
             check(!Mc264ServerPolicy.setMapScanFor(0, -1, 40), "i1654: neg mapId");
             check(Mc264ServerPolicy.setMapScanFor(0, 7, -2048), "i1654: min -2048");

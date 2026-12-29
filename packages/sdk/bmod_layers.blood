@@ -10129,6 +10129,14 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         wire.put_i32_le(mut req, 0u64, dim)
         bmod_call_u32(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_DIMENSION_FLAGS, req)
     }
+    fn dimension_is_day(dim: i32) -> Option<bool> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_i32_le(mut req, 0u64, dim)
+        let resp: [u8; 1] = [0u8; 1]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_DIMENSION_IS_DAY, req, mut resp) else { return .None }
+        decode_dimension_is_day_resp(resp[0u64..n])
+    }
     fn world_spawn() -> Option<WorldSpawn> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let resp: [u8; 25] = [0u8; 25]

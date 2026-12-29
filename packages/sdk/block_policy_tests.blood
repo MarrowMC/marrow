@@ -3757,3 +3757,43 @@ test "issue_3356_sim_sweep_player_hard_entity_collision" {
         assert after_tw.dx == 4.0f64 && after_tw.flags == 0u32
     }
 }
+
+
+test "issue_4001_dimension_is_day_simhost_and_codec" {
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+    assert OP_WR_DIMENSION_IS_DAY == 0x07FEu32
+    assert encode_dimension_is_day_resp(.None) == 0u8
+    assert encode_dimension_is_day_resp(.Some(false)) == 1u8
+    assert encode_dimension_is_day_resp(.Some(true)) == 2u8
+    assert decode_dimension_is_day_resp([]) is .None
+    assert decode_dimension_is_day_resp([0u8]) is .None
+    assert decode_dimension_is_day_resp([1u8]) == .Some(false)
+    assert decode_dimension_is_day_resp([2u8]) == .Some(true)
+    assert decode_dimension_is_day_resp([3u8]) is .None
+
+    let s = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert WorldRead.dimension_is_day(0i32) == .Some(true)
+        assert WorldRead.dimension_is_day(-1i32) == .Some(false)
+        assert WorldRead.dimension_is_day(1i32) == .Some(false)
+        assert WorldRead.dimension_is_day(999i32) is .None
+
+        sim_set_dimension_is_day(s, 0i32, .Some(false))
+        sim_set_dimension_is_day(s, 42i32, .Some(true))
+        assert WorldRead.dimension_is_day(0i32) == .Some(false)
+        assert WorldRead.dimension_is_day(42i32) == .Some(true)
+        sim_set_dimension_is_day(s, 42i32, .None)
+        assert WorldRead.dimension_is_day(42i32) is .None
+
+        // Client domain and missing SVC_BIT_WORLD_READ return None.
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldRead.dimension_is_day(0i32) is .None
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+            st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_READ)
+        })
+        assert WorldRead.dimension_is_day(0i32) is .None
+    }
+}

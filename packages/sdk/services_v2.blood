@@ -6085,6 +6085,13 @@ pub shareable service WorldRead {
     /// `DimensionType.hasCeiling()`), and `DIM_FLAG_HAS_SKY_LIGHT` (`1 << 2`,
     /// `DimensionType.hasSkyLight()`). Returns `0` when `dim` is not loaded on the calling side.
     fn dimension_flags(dim: i32) -> u32
+    /// Server-only: returns whether the already-loaded dimension `dim` is currently in daylight
+    /// according to vanilla `Level.isBrightOutside()` (`!dimensionType().hasFixedTime() && skyDarken < 4`,
+    /// reflecting that level's own clock, `EnvironmentAttributes.SKY_LIGHT_LEVEL`, and fixed-time rules).
+    ///
+    /// Returns `.None` for unknown or unloaded dimensions (never loads dimensions or chunks) and
+    /// when called outside a server hook or without `.WorldRead`. Test offline with `sim_set_dimension_is_day`.
+    fn dimension_is_day(dim: i32) -> Option<bool>
     /// Reads canonical `MCP1` bytes for `meta_id` (when `component_hash == 0`) or the raw payload of
     /// a single present component entry matching `component_hash = xxh64("ns:path", 0)`.
     ///

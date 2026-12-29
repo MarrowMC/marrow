@@ -358,6 +358,8 @@ pub struct SimBlockPolicyState {
     pub map_scans_for: Vec<SimMapScanFor>
     /// Explicit `WorldRead.dimension_flags` overrides for `SimHost`.
     pub dim_flags: Vec<SimDimFlags>
+    /// Explicit `WorldRead.dimension_is_day` overrides for `SimHost`.
+    pub dim_is_day: Vec<SimDimDay>
     /// Locked map images created via `WorldWrite.map_create_image`.
     pub map_images: Vec<SimMapImage>
     /// Next simulated `MapId` allocated by `WorldWrite.map_create_image`.
@@ -792,6 +794,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         map_scan_seq: 0u64,
         map_scans_for: Vec.new<SimMapScanFor>(),
         dim_flags: Vec.new<SimDimFlags>(),
+        dim_is_day: Vec.new<SimDimDay>(),
         map_images: Vec.new<SimMapImage>(),
         next_map_id: 0i32,
         map_create_frame: 0u64,
@@ -5495,6 +5498,89 @@ pub fn sim_dimension_flags_locked(st: SimState, dim: i32) -> u32 {
         DIM_FLAG_LOADED
     } else {
         0u32
+    }
+}
+
+/// Fixed little-endian request size for `WorldRead.dimension_is_day` (`4` bytes: `dim: i32`).
+pub const DIMENSION_IS_DAY_REQ_WIRE_BYTES: u64 = 4u64
+
+/// Fixed response size for `WorldRead.dimension_is_day` (`1` byte: `0 = None`, `1 = false`, `2 = true`).
+pub const DIMENSION_IS_DAY_RESP_WIRE_BYTES: u64 = 1u64
+
+/// Explicit simulated `WorldRead.dimension_is_day` override in `SimHost`.
+@derive(Copy)
+pub struct SimDimDay {
+    /// Dimension ID.
+    pub dim: i32
+    /// Simulated daylight state (`.None` for unloaded/unavailable).
+    pub is_day: Option<bool>
+}
+
+/// Encodes `WorldRead.dimension_is_day` result into one wire byte (`0 = None`, `1 = false`, `2 = true`).
+@budget(max_heap_allocs: 0)
+pub fn encode_dimension_is_day_resp(v: Option<bool>) -> u8 {
+    match v {
+        .None => 0u8,
+        .Some(b) => if b { 2u8 } else { 1u8 },
+    }
+}
+
+/// Decodes a 1-byte `WorldRead.dimension_is_day` response (`1 = false`, `2 = true`, else `.None`).
+@budget(max_heap_allocs: 0)
+pub fn decode_dimension_is_day_resp(src: [u8]) -> Option<bool> {
+    if src.len() != DIMENSION_IS_DAY_RESP_WIRE_BYTES {
+        return .None
+    }
+    if src[0u64] == 1u8 {
+        .Some(false)
+    } else if src[0u64] == 2u8 {
+        .Some(true)
+    } else {
+        .None
+    }
+}
+
+/// Sets an explicit `WorldRead.dimension_is_day` override for `dim` on `SimHost` (`.None` simulates unloaded).
+pub fn sim_set_dimension_is_day(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, is_day: Option<bool>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.block_policy.dim_is_day.len() {
+            if st.block_policy.dim_is_day[i].dim == dim {
+                st.block_policy.dim_is_day[i].is_day = is_day
+                return
+            }
+            i += 1u64
+        }
+        st.block_policy.dim_is_day.push(SimDimDay { dim, is_day })
+    })
+}
+
+/// Reads `WorldRead.dimension_is_day` for `dim` from an already-locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_dimension_is_day_locked(st: SimState, dim: i32) -> Option<bool> {
+    let i: u64 = 0u64
+    while i < st.block_policy.dim_is_day.len() {
+        if st.block_policy.dim_is_day[i].dim == dim {
+            return st.block_policy.dim_is_day[i].is_day
+        }
+        i += 1u64
+    }
+    let flags: u32 = sim_dimension_flags_locked(st, dim)
+    if (flags & DIM_FLAG_LOADED) == 0u32 {
+        return .None
+    }
+    if dim == -1i32 || dim == 1i32 {
+        return .Some(false)
+    }
+    if sim_world_info_locked(st, dim) is .Some(wi) {
+        let rem: i64 = wi.day_time % 24000i64
+        let tod: i64 = if rem < 0i64 { rem + 24000i64 } else { rem }
+        return .Some(tod < 12000i64)
+    }
+    if dim == 0i32 {
+        .Some(true)
+    } else {
+        .Some((flags & DIM_FLAG_HAS_SKY_LIGHT) != 0u32)
     }
 }
 
