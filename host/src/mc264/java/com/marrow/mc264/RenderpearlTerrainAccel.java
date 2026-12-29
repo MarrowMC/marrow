@@ -2688,22 +2688,49 @@ public final class RenderpearlTerrainAccel {
 
     /**
      * Sorts front-to-back opaque section keys using the adjacent descent count recorded during
-     * candidate collection. Skips the insertion-sort pass immediately when {@code len > 64} and
-     * more than {@code len / 8} adjacent pairs descend, preserving natural runs for
-     * {@link Arrays#sort} and avoiding wasted shifts under the dispatcher lock.
+     * candidate collection. When {@code len > 64} and more than {@code len / 8} adjacent pairs
+     * descend, probes {@link #hasWideDisorder} before skipping straight to {@link Arrays#sort} so
+     * inputs with many short local swaps stay on the cheap insertion-sort path while genuinely
+     * wide disorder (rings, grids, reversed views) skips wasted shifts and preserves natural runs.
      */
     static void sortOpaqueKeys(long[] arr, int len, int descents) {
         if (len <= 48) {
             insertionSortKeys(arr, len, Integer.MAX_VALUE);
             return;
         }
-        if (len > 64 && descents > (len >>> 3)) {
+        if (len > 64 && descents > (len >>> 3) && hasWideDisorder(arr, len)) {
             Arrays.sort(arr, 0, len);
             return;
         }
         if (!insertionSortKeys(arr, len, len << 2)) {
             Arrays.sort(arr, 0, len);
         }
+    }
+
+    /**
+     * Read-only, constant-time (at most 16 comparisons) probe distinguishing wide disorder from
+     * many short local inversions (displacement {@code <= 2}). Uses a golden-ratio stride so
+     * samples do not alias with power-of-two or square row-major grid widths.
+     */
+    static boolean hasWideDisorder(long[] arr, int len) {
+        int span = len - 4;
+        if (span <= 0) {
+            return false;
+        }
+        int stride = Math.max(1, (int) ((span * 0x9E3779B9L) >>> 32));
+        int pos = stride >>> 1;
+        int hits = 0;
+        for (int s = 0; s < 16; s++) {
+            int i = 4 + pos;
+            if (arr[i] < arr[i - 4] && ++hits >= 3) {
+                return true;
+            }
+            pos += stride;
+            if (pos >= span) {
+                pos -= span;
+            }
+        }
+        return false;
     }
 
     static boolean insertionSortKeys(long[] arr, int len, int maxShifts) {

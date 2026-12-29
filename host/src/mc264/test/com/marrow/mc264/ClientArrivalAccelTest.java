@@ -680,6 +680,41 @@ public final class ClientArrivalAccelTest {
         long t = oneInv[500]; oneInv[500] = oneInv[501]; oneInv[501] = t;
         check(RenderpearlTerrainAccel.insertionSortKeys(oneInv, 1024, 1024 << 2),
             "single-inversion 1024 stays on insertion sort");
+
+        // #3613: Many short local swaps (displacement 1 or 2) do not trigger hasWideDisorder even
+        // when descents > len / 8, while wide disorder (grid, reversed, large rings) does.
+        for (int n : new int[] { 65, 256, 1024 }) {
+            for (int stride : new int[] { 2, 4 }) {
+                long[] sw = new long[n];
+                for (int i = 0; i < n; i++) sw[i] = ((long) (i * 10) << 32) | i;
+                for (int i = 0; i + 1 < n; i += stride) {
+                    long tmp = sw[i]; sw[i] = sw[i + 1]; sw[i + 1] = tmp;
+                }
+                int desc = 0;
+                for (int i = 0; i < n; i++) {
+                    sw[i] = (sw[i] & ~0xFFFFFFFFL) | i;
+                    if (i > 0 && sw[i] < sw[i - 1]) desc++;
+                }
+                check(desc > (n >>> 3) && !RenderpearlTerrainAccel.hasWideDisorder(sw, n),
+                    "local swaps stay off wide-disorder skip n=" + n + " stride=" + stride);
+                long[] ref = sw.clone();
+                Arrays.sort(ref);
+                RenderpearlTerrainAccel.sortOpaqueKeys(sw, n, desc);
+                check(Arrays.equals(sw, ref), "local swaps exact parity n=" + n + " stride=" + stride);
+            }
+            long[] grid = new long[n];
+            int side = (int) Math.ceil(Math.sqrt(n));
+            for (int i = 0; i < n; i++) {
+                float dx = ((i % side) - side / 2) * 16.0f;
+                float dz = -(i / side) * 16.0f;
+                grid[i] = ((long) Float.floatToRawIntBits(dx * dx + dz * dz) << 32) | i;
+            }
+            check(RenderpearlTerrainAccel.hasWideDisorder(grid, n),
+                "row-major grid detected as wide disorder n=" + n);
+        }
+        long[] revWide = new long[256];
+        for (int i = 0; i < 256; i++) revWide[i] = ((long) (256 - i) << 32) | i;
+        check(RenderpearlTerrainAccel.hasWideDisorder(revWide, 256), "reversed 256 detected as wide disorder");
     }
 
     private static void testMovingCameraLazyHeap() {
