@@ -1386,3 +1386,19 @@ test "scale_coords_exact_integral_non_power_of_two_and_extremes" {
     let (sx, _sz): (f64, f64) = scale_coords(1.0e-10f64, 0.0f64, 1.0e-300f64, 1.0e-310f64, 1000.0f64)
     assert approx_f64(sx, 1.0f64, 1.0e-12f64)
 }
+
+test "portal_cache_grid_threshold_weights_probe_and_chain_cost" {
+    // 129x129 = 16,641 cells (radius 4096) stays on the sequential scan at 16,640 and 16,641 records.
+    assert !should_use_spatial_grid(16640u64, 32768u64, 129u64, 129u64)
+    assert !should_use_spatial_grid(16641u64, 32768u64, 129u64, 129u64)
+    // Narrow 5x5 = 25 cells (radius 128) uses the grid once n covers the weighted probe cost.
+    assert should_use_spatial_grid(16641u64, 32768u64, 5u64, 5u64)
+    assert !should_use_spatial_grid(399u64, 512u64, 5u64, 5u64)
+    assert should_use_spatial_grid(400u64, 512u64, 5u64, 5u64)
+    // Higher bucket load factor raises the threshold (avg_chain = 1 -> cost 24, 25 * 24 = 600).
+    assert !should_use_spatial_grid(599u64, 512u64, 5u64, 5u64)
+    assert should_use_spatial_grid(600u64, 512u64, 5u64, 5u64)
+    // Degenerate / overflow-safe inputs.
+    assert !should_use_spatial_grid(1000u64, 0u64, 1u64, 1u64)
+    assert !should_use_spatial_grid(U64_MAX_VAL, 1u64, 1u64, 1u64)
+}

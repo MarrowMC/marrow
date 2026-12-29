@@ -13,6 +13,10 @@ priv const MAX_BUCKETS: u64 = 1u64 << 28u64
 priv const U64_MAX_VAL: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
 priv const I32_MIN_F64: f64 = -2147483648.0f64
 priv const I32_MAX_F64: f64 = 2147483647.0f64
+// Relative cost of probing one spatial-hash cell (hash + random bucket load) and
+// each expected chained slot compared to scanning one packed `PortalRecord` linearly.
+priv const GRID_CELL_BASE_COST: u64 = 16u64
+priv const GRID_CHAIN_STEP_COST: u64 = 8u64
 
 priv fn is_nan_f64(v: f64) -> bool {
     !(v == v)
@@ -500,6 +504,21 @@ pub fn PortalCache.remove_containing(
     removed
 }
 
+priv fn should_use_spatial_grid(n: u64, nb: u64, nx: u64, nz: u64) -> bool {
+    if nb == 0u64 || nx == 0u64 {
+        return false
+    }
+    let avg_chain: u64 = n / nb
+    let chain_cost: u64 = if avg_chain > (U64_MAX_VAL - GRID_CELL_BASE_COST) / GRID_CHAIN_STEP_COST {
+        return false
+    } else {
+        avg_chain * GRID_CHAIN_STEP_COST
+    }
+    let cell_cost: u64 = GRID_CELL_BASE_COST + chain_cost
+    let max_cells: u64 = n / cell_cost
+    max_cells > 0u64 && nx <= max_cells && nz <= max_cells / nx
+}
+
 priv fn is_tie_better(cand: PortalRecord, best: PortalRecord) -> bool {
     if cand.y != best.y {
         return cand.y < best.y
@@ -776,7 +795,8 @@ pub fn PortalCache.find_closest(
     let nx: u64 = (max_cx - min_cx + 1i64).to_u64()
     let nz: u64 = (max_cz - min_cz + 1i64).to_u64()
 
-    let use_grid: bool = cache.spatial_buckets.len() > 0u64 && nx <= n && nz <= n / nx
+    let nb: u64 = cache.spatial_buckets.len()
+    let use_grid: bool = should_use_spatial_grid(n, nb, nx, nz)
     if use_grid {
         let mask: u64 = cache.bucket_mask
         let cx: i64 = min_cx
