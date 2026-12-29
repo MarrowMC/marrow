@@ -8183,7 +8183,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             |mut st: SimState| -> (i64, Vec<u8>) {
                 let tmp: Vec<u8> = Vec.filled<u8>(need, 0u8)
                 let tm: [u8] = tmp.view_of_mut()
-                let r: i64 = sim_rwe_probe_box_locked(st.redstone_wire, dim, min_x, min_y, min_z, sx, sy, sz, mut tm)
+                let r: i64 = sim_rwe_probe_box_state_locked(st, dim, min_x, min_y, min_z, sx, sy, sz, mut tm)
                 (r, move tmp)
             },
         )
@@ -8203,7 +8203,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             |mut st: SimState| -> (i64, Vec<u8>) {
                 let tmp: Vec<u8> = Vec.filled<u8>(need, 0u8)
                 let tm: [u8] = tmp.view_of_mut()
-                let r: i64 = sim_rwe_probe_batch_locked(st.redstone_wire, dim, packed_pos, mut tm)
+                let r: i64 = sim_rwe_probe_batch_state_locked(st, dim, packed_pos, mut tm)
                 (r, move tmp)
             },
         )

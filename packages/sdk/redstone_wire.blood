@@ -503,6 +503,24 @@ pub fn sim_rwe_lookup_cell(st: SimRedstoneWireState, dim: i32, x: i32, y: i32, z
     RedstoneCell { flags: RWE_CELL_AIR | RWE_CELL_IN_BOUNDS, power: 0u8, weak_packed: 0u32, strong_packed: 0u32 }
 }
 
+priv fn sim_rwe_lookup_cell_in_state(st: SimState, dim: i32, x: i32, y: i32, z: i32) -> RedstoneCell {
+    if y < st.redstone_wire.min_y || y > st.redstone_wire.max_y
+        || x < -30_000_000i32 || x >= 30_000_000i32
+        || z < -30_000_000i32 || z >= 30_000_000i32
+    {
+        return RedstoneCell { flags: RWE_CELL_AIR, power: 0u8, weak_packed: 0u32, strong_packed: 0u32 }
+    }
+    if !sim_is_chunk_loaded_locked(st, dim, x >> 4i32, z >> 4i32) {
+        return RedstoneCell {
+            flags: RWE_CELL_AIR | RWE_CELL_IN_BOUNDS | RWE_CELL_UNLOADED,
+            power: 0u8,
+            weak_packed: 0u32,
+            strong_packed: 0u32,
+        }
+    }
+    sim_rwe_lookup_cell(st.redstone_wire, dim, x, y, z)
+}
+
 /// Inserts or replaces a simulated `RedstoneCell` in `SimState`.
 pub fn sim_rwe_set_cell(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, x: i32, y: i32, z: i32, cell: RedstoneCell) {
     let key: u64 = rwe_pack_pos(x, y, z)
@@ -537,8 +555,8 @@ pub fn sim_rwe_set_event(s: std.sync.Shared<std.sync.Mutex<SimState>>, ev: Optio
                     while dz < RWE_PREFETCH_SIDE {
                         let dx: u16 = 0u16
                         while dx < RWE_PREFETCH_SIDE {
-                            let c: RedstoneCell = sim_rwe_lookup_cell(
-                                st.redstone_wire, e.dim,
+                            let c: RedstoneCell = sim_rwe_lookup_cell_in_state(
+                                st, e.dim,
                                 e.x - 2i32 + dx.to_i32(),
                                 e.y - 2i32 + dy.to_i32(),
                                 e.z - 2i32 + dz.to_i32(),
@@ -614,6 +632,47 @@ pub fn sim_rwe_probe_batch_locked(st: SimRedstoneWireState, dim: i32, packed_pos
     while i < count {
         let (x, y, z): (i32, i32, i32) = rwe_unpack_pos(packed_pos[i])
         let c: RedstoneCell = sim_rwe_lookup_cell(st, dim, x, y, z)
+        let _ok: bool = encode_redstone_cell(c, mut out, i * RWE_CELL_BYTES)
+        i += 1u64
+    }
+    count.to_i64()
+}
+
+priv fn sim_rwe_probe_box_state_locked(st: SimState, dim: i32, min_x: i32, min_y: i32, min_z: i32, sx: u16, sy: u16, sz: u16, mut out: [u8]) -> i64 {
+    let count: u64 = sx.to_u64() * sy.to_u64() * sz.to_u64()
+    if count == 0u64 { return 0i64 }
+    if count > RWE_PROBE_BOX_MAX_CELLS || out.len() < count * RWE_CELL_BYTES { return -1i64 }
+    let dy: u16 = 0u16
+    while dy < sy {
+        let dz: u16 = 0u16
+        while dz < sz {
+            let dx: u16 = 0u16
+            while dx < sx {
+                let c: RedstoneCell = sim_rwe_lookup_cell_in_state(
+                    st, dim,
+                    min_x + dx.to_i32(),
+                    min_y + dy.to_i32(),
+                    min_z + dz.to_i32(),
+                )
+                let off: u64 = rwe_box_index(dx, dy, dz, sx, sz) * RWE_CELL_BYTES
+                let _ok: bool = encode_redstone_cell(c, mut out, off)
+                dx += 1u16
+            }
+            dz += 1u16
+        }
+        dy += 1u16
+    }
+    count.to_i64()
+}
+
+priv fn sim_rwe_probe_batch_state_locked(st: SimState, dim: i32, packed_pos: [u64], mut out: [u8]) -> i64 {
+    let count: u64 = packed_pos.len()
+    if count == 0u64 { return 0i64 }
+    if count > RWE_PROBE_BATCH_MAX_CELLS || out.len() < count * RWE_CELL_BYTES { return -1i64 }
+    let i: u64 = 0u64
+    while i < count {
+        let (x, y, z): (i32, i32, i32) = rwe_unpack_pos(packed_pos[i])
+        let c: RedstoneCell = sim_rwe_lookup_cell_in_state(st, dim, x, y, z)
         let _ok: bool = encode_redstone_cell(c, mut out, i * RWE_CELL_BYTES)
         i += 1u64
     }

@@ -120,6 +120,7 @@ test "rwe1 SimHost event, prefetch, probe_box, probe_batch, set_handler, and sub
         weak_packed: 0u32,
         strong_packed: 0u32,
     }
+    sim_set_chunk_loaded(s, 0i32, 0i32, 1i32, true)
     sim_rwe_set_cell(s, 0i32, 10i32, 64i32, 20i32, wire_cell)
     let ev: RedstoneWireEvent = redstone_wire_event_empty()
     ev.kind = RWE_EV_ADDED
@@ -223,4 +224,87 @@ test "issue_2528_simhost_redstone_wire_handler_exclusive_owner" {
         assert WorldWrite.redstone_wire_set_handler(RWE_MODE_ENABLED)
     }
     assert sim_rwe_mode_flags(s) == RWE_MODE_ENABLED
+}
+
+test "issue_2530_simhost_wire_probes_mark_unloaded_chunks" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunks_loaded(s, 0i32, -1i32, 0i32, 1i32, 0i32, true)
+
+    let loaded_wire: RedstoneCell = RedstoneCell {
+        flags: RWE_CELL_IN_BOUNDS | RWE_CELL_WIRE,
+        power: 9u8,
+        weak_packed: 0u32,
+        strong_packed: 0u32,
+    }
+    let east_wire: RedstoneCell = RedstoneCell {
+        flags: RWE_CELL_IN_BOUNDS | RWE_CELL_WIRE,
+        power: 13u8,
+        weak_packed: 0x0000_000Fu32,
+        strong_packed: 0x0000_0005u32,
+    }
+    let west_wire: RedstoneCell = RedstoneCell {
+        flags: RWE_CELL_IN_BOUNDS | RWE_CELL_WIRE,
+        power: 7u8,
+        weak_packed: 0u32,
+        strong_packed: 0u32,
+    }
+    sim_rwe_set_cell(s, 0i32, 15i32, 64i32, 1i32, loaded_wire)
+    sim_rwe_set_cell(s, 0i32, 16i32, 64i32, 1i32, east_wire)
+    sim_rwe_set_cell(s, 0i32, -1i32, 64i32, 1i32, west_wire)
+
+    sim_set_chunk_loaded(s, 0i32, 1i32, 0i32, false)
+    sim_set_chunk_loaded(s, 0i32, -1i32, 0i32, false)
+
+    let expected_unloaded: RedstoneCell = RedstoneCell {
+        flags: RWE_CELL_AIR | RWE_CELL_IN_BOUNDS | RWE_CELL_UNLOADED,
+        power: 0u8,
+        weak_packed: 0u32,
+        strong_packed: 0u32,
+    }
+
+    let ev: RedstoneWireEvent = redstone_wire_event_empty()
+    ev.kind = RWE_EV_UPDATED
+    ev.x = 15i32
+    ev.y = 64i32
+    ev.z = 1i32
+    sim_rwe_set_event(s, .Some(ev), true)
+
+    provide { SimHost(s) } {
+        assert WorldRead.is_loaded(0i32, 0i32, 0i32)
+        assert !WorldRead.is_loaded(0i32, 1i32, 0i32)
+        assert !WorldRead.is_loaded(0i32, -1i32, 0i32)
+
+        let box_out: [u8; 16] = [0u8; 16]
+        assert WorldRead.redstone_wire_probe_box(0i32, 15i32, 64i32, 1i32, 2u16, 1u16, 1u16, mut box_out) == 2i64
+        assert decode_redstone_cell(box_out, 0u64) == .Some(loaded_wire)
+        assert decode_redstone_cell(box_out, 8u64) == .Some(expected_unloaded)
+
+        // Batch probe checks positive unloaded, negative unloaded, and out-of-bounds Y in an unloaded chunk.
+        let keys: [u64; 3] = [
+            rwe_pack_pos(16i32, 64i32, 1i32),
+            rwe_pack_pos(-1i32, 64i32, 1i32),
+            rwe_pack_pos(16i32, -100i32, 1i32),
+        ]
+        let batch_out: [u8; 24] = [0u8; 24]
+        assert WorldRead.redstone_wire_probe_batch(0i32, keys, mut batch_out) == 3i64
+        assert decode_redstone_cell(batch_out, 0u64) == .Some(expected_unloaded)
+        assert decode_redstone_cell(batch_out, 8u64) == .Some(expected_unloaded)
+        let .Some(oob) = decode_redstone_cell(batch_out, 16u64) else { assert false; return }
+        assert oob.flags == RWE_CELL_AIR && oob.power == 0u8
+
+        // Inline 5x5x5 prefetch also marks the unloaded neighbor at x=16 (dx=3).
+        let pf: [u8; 1000] = [0u8; 1000]
+        assert WorldRead.redstone_wire_event(mut pf) is .Some(_)
+        let east_off: u64 = rwe_box_index(3u16, 2u16, 2u16, 5u16, 5u16) * RWE_CELL_BYTES
+        assert decode_redstone_cell(pf, east_off) == .Some(expected_unloaded)
+    }
+
+    // Reloading restores visibility of the stored cell fixture.
+    sim_set_chunk_loaded(s, 0i32, 1i32, 0i32, true)
+    provide { SimHost(s) } {
+        let out: [u8; 8] = [0u8; 8]
+        assert WorldRead.redstone_wire_probe_batch(0i32, [rwe_pack_pos(16i32, 64i32, 1i32)], mut out) == 1i64
+        assert decode_redstone_cell(out, 0u64) == .Some(east_wire)
+    }
 }
