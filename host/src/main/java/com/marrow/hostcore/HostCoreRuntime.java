@@ -2546,6 +2546,7 @@ public final class HostCoreRuntime {
     private volatile long requiredPackHash;
     private volatile McntDefs.BlockDef[] blockDefs = new McntDefs.BlockDef[0];
     private volatile ItemDef88[] itemDefs = new ItemDef88[0];
+    private ItemDefBatch activeItemDefBatch;
     private volatile McntDefs.EntityDef[] entityDefs = new McntDefs.EntityDef[0];
     private volatile McntDefs.EffectDef[] effectDefs = new McntDefs.EffectDef[0];
     private volatile McntDefs.SoundDef[] soundDefs = new McntDefs.SoundDef[0];
@@ -7083,6 +7084,9 @@ public final class HostCoreRuntime {
 
     /** Clears all decoded {@code MCNT} content tables, block shapes, and {@link McntDefs} item definitions. */
     public synchronized void clearContentDefs() {
+        if (this.activeItemDefBatch != null) {
+            this.activeItemDefBatch.reset();
+        }
         this.blockDefs = new McntDefs.BlockDef[0];
         this.itemDefs = new ItemDef88[0];
         this.itemDefsByHash = Collections.emptyMap();
@@ -7161,20 +7165,22 @@ public final class HostCoreRuntime {
         Set<Path> skipNoMcnt = nativeClotsWithoutMcnt;
         int nextBase = 0;
         boolean replace = true;
-        for (int i = 0; i < clots.size(); i++) {
-            Path clot = clots.get(i);
-            if (skipNoMcnt.contains(clot)) {
-                continue;
-            }
-            try {
-                byte[] sec = ClotReader.readSection(clot, SECT_CONTENT_DEFS);
-                if (sec != null && sec.length >= ItemDef88.MCNT_HEADER_BYTES
-                    && Xxh64.le32(sec, 0) == ItemDef88.MCNT_MAGIC) {
-                    nextBase = loadContentDefs(sec, nextBase, replace);
-                    replace = false;
+        try (ItemDefBatch _ = beginItemDefBatch()) {
+            for (int i = 0; i < clots.size(); i++) {
+                Path clot = clots.get(i);
+                if (skipNoMcnt.contains(clot)) {
+                    continue;
                 }
-            } catch (IOException | IllegalArgumentException e) {
-                diagRing.warn("CLOT_MCNT_READ_FAIL", "Failed reading MCNT from " + clot + ": " + e.getMessage());
+                try {
+                    byte[] sec = ClotReader.readSection(clot, SECT_CONTENT_DEFS);
+                    if (sec != null && sec.length >= ItemDef88.MCNT_HEADER_BYTES
+                        && Xxh64.le32(sec, 0) == ItemDef88.MCNT_MAGIC) {
+                        nextBase = loadContentDefs(sec, nextBase, replace);
+                        replace = false;
+                    }
+                } catch (IOException | IllegalArgumentException e) {
+                    diagRing.warn("CLOT_MCNT_READ_FAIL", "Failed reading MCNT from " + clot + ": " + e.getMessage());
+                }
             }
         }
         if (replace) {
@@ -7273,7 +7279,143 @@ public final class HostCoreRuntime {
         this.hasContentDefs = true;
     }
 
+    /**
+     * Accumulates per-section {@link ItemDef88} installs during a multi-file {@code MCNT} load and
+     * freezes {@link #itemDefs}, {@link #itemDefsByHash}, and the {@link McntDefs} global table
+     * once on {@link #close()}, avoiding quadratic array and map recopying.
+     */
+    final class ItemDefBatch implements AutoCloseable {
+        private int depth = 1;
+        private boolean dirty;
+        private boolean cleared;
+        private ItemDef88[] baseSnapshot;
+        private int baseLen;
+        private ArrayList<ItemDef88> list;
+        private HashMap<Long, ItemDef88> map;
+
+        private ItemDefBatch() {}
+
+        void reset() {
+            dirty = false;
+            cleared = false;
+            baseSnapshot = null;
+            baseLen = 0;
+            if (list != null) {
+                list.clear();
+            }
+            if (map != null) {
+                map.clear();
+            }
+        }
+
+        void add(ItemDef88[] defs, boolean clearExisting) {
+            if (clearExisting) {
+                cleared = true;
+                dirty = true;
+                baseSnapshot = null;
+                baseLen = 0;
+                int n = defs != null ? defs.length : 0;
+                if (list == null) {
+                    list = new ArrayList<ItemDef88>(Math.max(16, n));
+                } else {
+                    list.clear();
+                    list.ensureCapacity(n);
+                }
+                if (map == null) {
+                    map = new HashMap<Long, ItemDef88>(Math.max(16, n * 2));
+                } else {
+                    map.clear();
+                }
+                for (int i = 0; i < n; i++) {
+                    ItemDef88 d = defs[i];
+                    list.add(d);
+                    if (d != null) {
+                        map.put(Long.valueOf(d.idHash), d);
+                    }
+                }
+                return;
+            }
+            if (defs == null || defs.length == 0) {
+                return;
+            }
+            if (!dirty) {
+                ItemDef88[] prev = HostCoreRuntime.this.itemDefs;
+                baseSnapshot = prev;
+                baseLen = prev.length;
+                list = new ArrayList<ItemDef88>(Math.max(16, prev.length + defs.length));
+                Collections.addAll(list, prev);
+                map = new HashMap<Long, ItemDef88>(Math.max(16, (prev.length + defs.length) * 2));
+                map.putAll(HostCoreRuntime.this.itemDefsByHash);
+                dirty = true;
+            } else {
+                list.ensureCapacity(list.size() + defs.length);
+            }
+            for (int i = 0; i < defs.length; i++) {
+                ItemDef88 d = defs[i];
+                list.add(d);
+                if (d != null) {
+                    map.putIfAbsent(Long.valueOf(d.idHash), d);
+                }
+            }
+        }
+
+        @Override
+        public void close() {
+            synchronized (HostCoreRuntime.this) {
+                if (depth <= 0) {
+                    return;
+                }
+                depth--;
+                if (depth > 0) {
+                    return;
+                }
+                if (HostCoreRuntime.this.activeItemDefBatch == this) {
+                    HostCoreRuntime.this.activeItemDefBatch = null;
+                }
+                if (!dirty) {
+                    return;
+                }
+                ItemDef88[] frozen = (list == null || list.isEmpty())
+                    ? new ItemDef88[0]
+                    : list.toArray(new ItemDef88[0]);
+                Map<Long, ItemDef88> frozenMap = (map == null || map.isEmpty())
+                    ? Collections.<Long, ItemDef88>emptyMap()
+                    : Collections.unmodifiableMap(map);
+                boolean wasCleared = cleared;
+                ItemDef88[] prev = baseSnapshot;
+                int prevLen = baseLen;
+                dirty = false;
+                cleared = false;
+                baseSnapshot = null;
+                list = null;
+                map = null;
+                HostCoreRuntime.this.itemDefs = frozen;
+                HostCoreRuntime.this.itemDefsByHash = frozenMap;
+                if (wasCleared) {
+                    McntDefs.publishItemDefs(frozen);
+                } else {
+                    ItemDef88[] added = Arrays.copyOfRange(frozen, prevLen, frozen.length);
+                    McntDefs.appendItemDefs(prev, added, frozen);
+                }
+            }
+        }
+    }
+
+    synchronized ItemDefBatch beginItemDefBatch() {
+        if (this.activeItemDefBatch != null) {
+            this.activeItemDefBatch.depth++;
+            return this.activeItemDefBatch;
+        }
+        ItemDefBatch b = new ItemDefBatch();
+        this.activeItemDefBatch = b;
+        return b;
+    }
+
     private synchronized void installItemDefs(ItemDef88[] defs, boolean clearExisting) {
+        if (this.activeItemDefBatch != null) {
+            this.activeItemDefBatch.add(defs, clearExisting);
+            return;
+        }
         if (clearExisting) {
             if (defs == null || defs.length == 0) {
                 ItemDef88[] empty = new ItemDef88[0];
@@ -19443,6 +19585,7 @@ public final class HostCoreRuntime {
     public long requiredPackHash() { return requiredPackHash; }
     public McntDefs.BlockDef[] blockDefs() { return blockDefs.clone(); }
     public ItemDef88[] itemDefs() { return itemDefs.clone(); }
+    ItemDef88 itemDefByHash(long idHash) { return itemDefsByHash.get(Long.valueOf(idHash)); }
     public McntDefs.EntityDef[] entityDefs() { return entityDefs.clone(); }
     public McntDefs.EffectDef[] effectDefs() { return effectDefs.clone(); }
     public McntDefs.SoundDef[] soundDefs() { return soundDefs.clone(); }

@@ -151,6 +151,7 @@ public final class HostCoreRuntimeTest {
             testIssue1482ChatMessageDispatch(tmp);
             testIssue3211PushClientEventReusesScratch(tmp);
             testIssue3212SkipRedundantItemDefSync(tmp);
+            testIssue3214BatchedMcntItemAppend(tmp);
             System.out.println("[HostCoreRuntimeTest] PASS (" + passed + " checks)");
         } finally {
             deleteRecursive(tmp);
@@ -23891,6 +23892,60 @@ public final class HostCoreRuntimeTest {
             rt2.shutdown();
             b1.shutdown();
             b2.shutdown();
+        }
+    }
+
+    private static void testIssue3214BatchedMcntItemAppend(Path tmp) {
+        FfmNativeBackend backend = new FfmNativeBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(backend, tmp, HostAbi.MC_26_4_1, true, false, false);
+        try {
+            int pubsBefore = McntDefs.itemDefsPublishCount();
+            int next = 0;
+            try (HostCoreRuntime.ItemDefBatch _ = rt.beginItemDefBatch()) {
+                for (int p = 0; p < 16; p++) {
+                    byte[] sec = buildMinimalItemMcnt("pack:item_", p * 8, 8);
+                    next = rt.loadContentDefs(sec, next, p == 0);
+                }
+                // Append a duplicate of pack:item_0 to verify first-wins precedence on append.
+                byte[] dup = buildMinimalItemMcnt("pack:item_", 0, 1);
+                next = rt.loadContentDefs(dup, next, false);
+                // Invalid section mid-batch logs a diagnostic without dropping prior staged items.
+                byte[] bad = buildMinimalItemMcnt("bad:item_", 0, 1);
+                HostCallCodec.putLe32(bad, ItemDef88.MCNT_HEADER_BYTES + ItemDef88.TBL_ITEM * ItemDef88.MCNT_DIR_ENTRY_BYTES + 4, 999999);
+                next = rt.loadContentDefs(bad, next, false);
+            }
+            checkEq(129, next, "i3214: rebased nextBase");
+            checkEq(pubsBefore + 1, McntDefs.itemDefsPublishCount(), "i3214: single global publish");
+            ItemDef88[] defs = rt.itemDefs();
+            checkEq(129, defs.length, "i3214: total item count");
+            for (int i = 0; i < 128; i++) {
+                checkEq(Xxh64.hash("pack:item_" + i), McntDefs.getItemDef(i).idHash, "i3214: global hash " + i);
+                checkEq(i, defs[i].defId, "i3214: defId " + i);
+            }
+            checkEq(0, rt.itemDefByHash(Xxh64.hash("pack:item_0")).defId, "i3214: duplicate hash keeps first on append");
+            check(rt.diagnostics().size() > 0, "i3214: invalid section logged diagnostic");
+
+            // Immediate sync after batched load is a no-op.
+            int pubsAfter = McntDefs.itemDefsPublishCount();
+            rt.syncProxyFactories();
+            checkEq(pubsAfter, McntDefs.itemDefsPublishCount(), "i3214: sync after batch is no-op");
+
+            // Live unbatched append remains immediately visible.
+            byte[] live = buildMinimalItemMcnt("live:item_", 0, 2);
+            checkEq(131, rt.loadContentDefs(live, 129, false), "i3214: live append nextBase");
+            checkEq(131, rt.itemDefs().length, "i3214: live append visible immediately");
+            checkEq(Xxh64.hash("live:item_1"), McntDefs.getItemDef(130).idHash, "i3214: live append in McntDefs");
+
+            // clearContentDefs() mid-batch discards staged items.
+            try (HostCoreRuntime.ItemDefBatch _ = rt.beginItemDefBatch()) {
+                rt.loadContentDefs(buildMinimalItemMcnt("tmp:item_", 0, 4), 0, true);
+                rt.clearContentDefs();
+            }
+            checkEq(0, rt.itemDefs().length, "i3214: clear mid-batch discards staged items");
+            check(McntDefs.getItemDef(0) == null, "i3214: global table empty after clear mid-batch");
+        } finally {
+            rt.shutdown();
+            backend.shutdown();
         }
     }
 
