@@ -135,6 +135,50 @@ public final class ClientArrivalAccelTest {
             }
             ClientArrivalAccel.pollLightUpdatesWithBudget(huge, 0L);
             check(hugeCount.get() == 1050 && huge.isEmpty(), "size >= 1000 drains all 1050");
+
+            // 8. #3344: Opt-in smooth burst mode eliminates the 99 -> 1,000 cliff for both the
+            // zero-budget floor (99 -> 100) and the budgeted target (255 -> 256), stays FIFO,
+            // bounds self-requeueing callbacks to the initial snapshot, and drains to completion.
+            int[][] zeroCases = { { 479, 47 }, { 480, 48 }, { 999, 99 }, { 1000, 100 }, { 1001, 100 }, { 4000, 400 } };
+            for (int[] tc : zeroCases) {
+                Deque<Runnable> sq = new ArrayDeque<>(tc[0]);
+                AtomicInteger sc = new AtomicInteger();
+                for (int i = 0; i < tc[0]; i++) sq.add(sc::incrementAndGet);
+                ClientArrivalAccel.pollLightUpdatesWithBudget(sq, 0L, 48, true, 256);
+                check(sc.get() == tc[1], "smooth zero-budget n=" + tc[0] + " want=" + tc[1] + " got=" + sc.get());
+            }
+            int[][] fastCases = { { 479, 48 }, { 480, 48 }, { 999, 255 }, { 1000, 256 }, { 1001, 256 }, { 4000, 400 } };
+            for (int[] tc : fastCases) {
+                Deque<Runnable> sq = new ArrayDeque<>(tc[0]);
+                AtomicInteger sc = new AtomicInteger();
+                for (int i = 0; i < tc[0]; i++) sq.add(sc::incrementAndGet);
+                ClientArrivalAccel.pollLightUpdatesWithBudget(sq, 50_000_000L, 48, true, 256);
+                check(sc.get() == tc[1], "smooth budgeted n=" + tc[0] + " want=" + tc[1] + " got=" + sc.get());
+            }
+            // Eventual FIFO completion of 1,000 items in smooth mode.
+            Deque<Runnable> drainAll = new ArrayDeque<>(1000);
+            AtomicInteger nextId = new AtomicInteger();
+            for (int i = 0; i < 1000; i++) {
+                final int id = i;
+                drainAll.add(() -> check(nextId.getAndIncrement() == id, "smooth FIFO " + id));
+            }
+            int polls = 0;
+            while (!drainAll.isEmpty() && polls < 64) {
+                ClientArrivalAccel.pollLightUpdatesWithBudget(drainAll, 50_000_000L, 48, true, 256);
+                polls++;
+            }
+            check(drainAll.isEmpty() && nextId.get() == 1000 && polls <= 16,
+                "smooth mode drains 1000 items in bounded polls, got " + polls);
+            // Self-requeueing at 1,000 stays bounded to maxBurstItems (256).
+            Deque<Runnable> sr = new ArrayDeque<>(1000);
+            AtomicInteger srCount = new AtomicInteger();
+            for (int i = 0; i < 1000; i++) {
+                sr.add(new Runnable() {
+                    @Override public void run() { srCount.incrementAndGet(); sr.add(this); }
+                });
+            }
+            ClientArrivalAccel.pollLightUpdatesWithBudget(sr, 50_000_000L, 48, true, 256);
+            check(srCount.get() == 256 && sr.size() == 1000, "smooth self-requeue bounded to 256");
         } finally {
             RenderpearlTerrainAccel.terrainRebuildEnabled = prevRebuild;
         }

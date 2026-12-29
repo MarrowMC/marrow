@@ -72,7 +72,15 @@ public final class ClientArrivalAccel {
      * render thread on 6-core and older CPUs.
      */
     static final int MAX_LIGHT_POLL_ITEMS = 48;
+    static final int DEFAULT_LIGHT_POLL_MAX_BURST = 256;
+    private static final int MAX_LIGHT_POLL_BURST_CAP = 4096;
     private static final long LIGHT_POLL_BUDGET_NS = resolveLightPollBudgetNs();
+    /**
+     * Opt-in smooth burst pacing ({@code -Dmarrow.accel.lightPollSmoothBurst=true}). Defaults to
+     * {@code false} to retain vanilla's {@code size >= 1000} full-drain compatibility contract.
+     */
+    static final boolean SMOOTH_LIGHT_POLL_BURST = Boolean.getBoolean("marrow.accel.lightPollSmoothBurst");
+    static final int LIGHT_POLL_MAX_BURST = resolveLightPollMaxBurst();
 
     private static final int MAX_RECOMPILE_QUOTA = 2;
     private static final double NEARBY_RADIUS_SQR = 256.0;
@@ -139,6 +147,19 @@ public final class ClientArrivalAccel {
             return us * 1_000L;
         } catch (NumberFormatException ignored) {
             return DEFAULT_LIGHT_POLL_BUDGET_US * 1_000L;
+        }
+    }
+
+    private static int resolveLightPollMaxBurst() {
+        String raw = System.getProperty("marrow.accel.lightPollMaxBurst");
+        if (raw == null || raw.isBlank()) {
+            return DEFAULT_LIGHT_POLL_MAX_BURST;
+        }
+        try {
+            int v = Integer.parseInt(raw.trim());
+            return Math.max(MAX_LIGHT_POLL_ITEMS, Math.min(MAX_LIGHT_POLL_BURST_CAP, v));
+        } catch (NumberFormatException ignored) {
+            return DEFAULT_LIGHT_POLL_MAX_BURST;
         }
     }
 
@@ -212,30 +233,70 @@ public final class ClientArrivalAccel {
         if (!RenderpearlTerrainAccel.terrainRebuildEnabled || DISABLE_LIGHT_POLL_BUDGET || queue == null) {
             return false;
         }
-        return pollLightUpdatesWithBudget(queue, LIGHT_POLL_BUDGET_NS, MAX_LIGHT_POLL_ITEMS);
+        return pollLightUpdatesWithBudget(
+            queue, LIGHT_POLL_BUDGET_NS, MAX_LIGHT_POLL_ITEMS, SMOOTH_LIGHT_POLL_BURST, LIGHT_POLL_MAX_BURST);
     }
 
     /**
-     * Package-accessible core for unit testing with default per-call item cap.
+     * Package-accessible core for unit testing with default per-call item cap and compatibility
+     * burst behavior.
      */
     static boolean pollLightUpdatesWithBudget(Deque<Runnable> queue, long budgetNs) {
-        return pollLightUpdatesWithBudget(queue, budgetNs, MAX_LIGHT_POLL_ITEMS);
+        return pollLightUpdatesWithBudget(queue, budgetNs, MAX_LIGHT_POLL_ITEMS, false, DEFAULT_LIGHT_POLL_MAX_BURST);
     }
 
     /**
-     * Package-accessible core for unit testing. Always drains at least vanilla's count
-     * ({@code size < 1000 ? max(10, size / 10) : size}) and never exceeds
+     * Package-accessible core for unit testing with compatibility burst behavior. Always drains at
+     * least vanilla's count ({@code size < 1000 ? max(10, size / 10) : size}) and never exceeds
      * {@code min(size, max(vanillaLimit, maxTargetItems))}, draining items past
      * {@code vanillaLimit} while within {@code budgetNs}.
      */
     static boolean pollLightUpdatesWithBudget(Deque<Runnable> queue, long budgetNs, int maxTargetItems) {
+        return pollLightUpdatesWithBudget(queue, budgetNs, maxTargetItems, false, DEFAULT_LIGHT_POLL_MAX_BURST);
+    }
+
+    /**
+     * Computes the time-budgeted drain target in smooth-burst mode, ramping linearly from
+     * {@code maxTargetItems} at {@code 10 * maxTargetItems} (480) to {@code maxBurstItems} (256)
+     * at {@link #VANILLA_LIGHT_POLL_BURST_THRESHOLD} (1000) with no discontinuity at 999 -> 1000.
+     */
+    static int computeSmoothLightPollTarget(int size, int maxTargetItems, int maxBurstItems) {
+        int burstCap = Math.max(maxTargetItems, maxBurstItems);
+        int rampStart = maxTargetItems * 10;
+        if (size <= rampStart || rampStart >= VANILLA_LIGHT_POLL_BURST_THRESHOLD) {
+            return maxTargetItems;
+        }
+        if (size >= VANILLA_LIGHT_POLL_BURST_THRESHOLD) {
+            return burstCap;
+        }
+        long num = (long) (size - rampStart) * (burstCap - maxTargetItems);
+        return maxTargetItems + (int) (num / (VANILLA_LIGHT_POLL_BURST_THRESHOLD - rampStart));
+    }
+
+    /**
+     * Package-accessible core supporting opt-in smooth burst pacing. When {@code smoothBurst} is
+     * {@code true}, the mandatory floor stays continuous ({@code max(10, size / 10)}) across the
+     * 1,000-item threshold (guaranteeing at least 10% progress per poll and eventual completion),
+     * while extra items up to {@link #computeSmoothLightPollTarget} drain only within {@code budgetNs}.
+     */
+    static boolean pollLightUpdatesWithBudget(
+        Deque<Runnable> queue, long budgetNs, int maxTargetItems, boolean smoothBurst, int maxBurstItems
+    ) {
         statLightPollCalls++;
         int size = queue.size();
         if (size == 0) {
             return true;
         }
-        int vanillaLimit = size < VANILLA_LIGHT_POLL_BURST_THRESHOLD ? Math.max(10, size / 10) : size;
-        int maxItems = Math.min(size, Math.max(vanillaLimit, maxTargetItems));
+        int vanillaLimit;
+        int target;
+        if (smoothBurst) {
+            vanillaLimit = Math.max(10, size / 10);
+            target = computeSmoothLightPollTarget(size, maxTargetItems, maxBurstItems);
+        } else {
+            vanillaLimit = size < VANILLA_LIGHT_POLL_BURST_THRESHOLD ? Math.max(10, size / 10) : size;
+            target = maxTargetItems;
+        }
+        int maxItems = Math.min(size, Math.max(vanillaLimit, target));
         if (maxItems <= vanillaLimit) {
             int drained = 0;
             for (int i = 0; i < maxItems; i++) {
