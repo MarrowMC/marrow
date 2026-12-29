@@ -11510,7 +11510,13 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
                 }
             },
             .Err { error } => {
-                cli_err_out_with_diag(as_json, error, "preflight", "preflight", "manifest_preflight")
+                if as_json && cli_parse_slot_overflow_count(error) is .Some(ov_cnt) {
+                    let odiags: Vec<CliDiag> = [cli_diag_make("preflight", "marrow", "error", "mod_slot_limit_exceeded", error, "", 0u64, 0u64)]
+                    let ojs: str = cli_inject_slot_budget_json(fuse_format_error_json(error, .None), ov_cnt)
+                    out_line(cli_diag_inject_json_object(ojs, odiags))
+                } else {
+                    cli_err_out_with_diag(as_json, error, "preflight", "preflight", "manifest_preflight")
+                }
                 return 1u8
             },
         }
@@ -11557,12 +11563,20 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
     if res.err.len() > 0u64 {
         if as_json {
             let fdiags: Vec<CliDiag> = Vec.new<CliDiag>()
+            let ov_opt: Option<u64> = cli_parse_slot_overflow_count(res.err)
             if timeout_diag is .Some(td) {
                 cli_diag_push_dedup(mut fdiags, cli_diag_make(td.stage, "marrow", "error", "timeout", res.err, "", 0u64, 0u64))
+            } else if ov_opt is .Some(_) {
+                cli_diag_push_dedup(mut fdiags, cli_diag_make("fuse", "marrow", "error", "mod_slot_limit_exceeded", res.err, "", 0u64, 0u64))
             } else {
                 cli_diag_parse_text(res.err, "fuse", "marrow", "", 1u8, true, mut fdiags)
             }
-            out_line(cli_diag_inject_json_object(fuse_format_error_json(res.err, timeout_diag), fdiags))
+            let base_js: str = fuse_format_error_json(res.err, timeout_diag)
+            let with_sb: str = match ov_opt {
+                .Some(ov_cnt) => cli_inject_slot_budget_json(base_js, ov_cnt),
+                .None => move base_js,
+            }
+            out_line(cli_diag_inject_json_object(with_sb, fdiags))
         } else {
             err_line("error: ${res.err}")
         }

@@ -1769,6 +1769,49 @@ priv fn tree_print_usage() needs { std.sys.Stdio } {
     out_line("  -h, --help  show this help message")
 }
 
+/// Appends `"slot_budget":{"scope":"single_image","resolved":N,"max":M,"remaining":R,"fits":B}`
+/// (without a leading comma), sourced from `abi_vtable.BMOD_MAX_MOD_SLOTS` (#2559).
+priv fn cli_push_slot_budget_json(mut jb: std.bytes.Bytes, resolved: u64) {
+    let max_slots: u64 = abi_vtable.BMOD_MAX_MOD_SLOTS.to_u64()
+    let fits: bool = resolved <= max_slots
+    let remaining: u64 = if fits { max_slots - resolved } else { 0u64 }
+    jb.push_str("\"slot_budget\":{\"scope\":\"single_image\",\"resolved\":")
+    jb.push_u64(resolved)
+    jb.push_str(",\"max\":")
+    jb.push_u64(max_slots)
+    jb.push_str(",\"remaining\":")
+    jb.push_u64(remaining)
+    jb.push_str(",\"fits\":")
+    jb.push_str(if fits { "true" } else { "false" })
+    jb.push_byte('}')
+}
+
+/// Extracts the resolved mod count from `fuse_check_mod_count`'s overflow message.
+priv fn cli_parse_slot_overflow_count(err: str) -> Option<u64> {
+    let pfx: str = "this pack has "
+    let mid: str = " mods, Marrow can load at most "
+    if !err.starts_with(pfx) {
+        return .None
+    }
+    let rest: str = err[pfx.len()..err.len()]
+    let .Some(mp) = cli_diag_find_sub(rest, mid) else { return .None }
+    cli_diag_parse_u64(rest[0u64..mp])
+}
+
+/// Injects `slot_budget` into a JSON object string right before its closing `}`.
+priv fn cli_inject_slot_budget_json(json_text: str, resolved: u64) -> str {
+    let t: str = json_text.trim().clone()
+    if t.len() < 2u64 || t.byte(0u64) != '{' || t.byte(t.len() - 1u64) != '}' {
+        return json_text.clone()
+    }
+    let jb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(t.len() + 96u64)
+    jb.push_str(t[0u64..(t.len() - 1u64)])
+    jb.push_byte(',')
+    cli_push_slot_budget_json(mut jb, resolved)
+    jb.push_byte('}')
+    bytes_to_str_lossy(jb)
+}
+
 priv fn cmd_tree(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let want_json_err: bool = args.contains("--json")
     let opts: TreeOptions = match parse_tree_args(args) {
@@ -1902,6 +1945,8 @@ priv fn cmd_tree(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
         jb.push_u64(mods.len())
         jb.push_str(",\"edges\":")
         jb.push_u64(total_edges)
+        jb.push_byte(',')
+        cli_push_slot_budget_json(mut jb, mods.len())
         jb.push_str(",\"topo_order\":[")
         let oi: u64 = 0u64
         while oi < order.len() {
@@ -1962,6 +2007,10 @@ priv fn cmd_tree(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let edge_word: str = if total_edges == 1u64 { "edge" } else { "edges" }
     topo_buf.push_str(" (${mods.len()} ${mod_word}, ${total_edges} ${edge_word})")
     out_line(bytes_to_str_lossy(topo_buf))
+    let max_slots: u64 = abi_vtable.BMOD_MAX_MOD_SLOTS.to_u64()
+    if mods.len() > max_slots {
+        err_line("warning: resolved graph uses ${mods.len()} of ${max_slots} single-image mod slots (exceeds limit by ${mods.len() - max_slots})")
+    }
     0u8
 }
 
@@ -2404,6 +2453,58 @@ test "gen-pack and gen-200-mods output passes marrow check and marrow pack" {
         let g2_8_arch: str = pjoin(base, "g2_8_arch")
         assert cmd_pack(["pack", pjoin(g2_8, "mods/synth-content-000"), "--no-export-content", "--no-shrink", "-o", g2_8_arch.clone(), "--json"]) == 0u8
         assert install_capture_take(out_cap).contains("\"ok\":true")
+        assert install_capture_take(err_cap).len() == 0u64
+    }
+}
+
+test "tree_and_fuse_report_slot_budget_at_boundary" {
+    let max_s: u64 = abi_vtable.BMOD_MAX_MOD_SLOTS.to_u64()
+    assert max_s == 1024u64
+
+    // Last fitting (1024) and first oversized (1025) JSON budget payloads.
+    let b_fit: std.bytes.Bytes = std.bytes.Bytes.new()
+    b_fit.push_byte('{')
+    cli_push_slot_budget_json(mut b_fit, max_s)
+    b_fit.push_byte('}')
+    let s_fit: str = bytes_to_str_lossy(b_fit)
+    assert s_fit == "{\"slot_budget\":{\"scope\":\"single_image\",\"resolved\":1024,\"max\":1024,\"remaining\":0,\"fits\":true}}"
+
+    let b_over: std.bytes.Bytes = std.bytes.Bytes.new()
+    b_over.push_byte('{')
+    cli_push_slot_budget_json(mut b_over, max_s + 1u64)
+    b_over.push_byte('}')
+    let s_over: str = bytes_to_str_lossy(b_over)
+    assert s_over == "{\"slot_budget\":{\"scope\":\"single_image\",\"resolved\":1025,\"max\":1024,\"remaining\":0,\"fits\":false}}"
+
+    // Overflow error string from fuse_check_mod_count round-trips into slot_budget.
+    let .Err { error: ov_msg } = fuse_check_mod_count(max_s + 1u64) else { assert false; return }
+    assert cli_parse_slot_overflow_count(ov_msg) == .Some(max_s + 1u64)
+    assert cli_parse_slot_overflow_count("unrelated error") is .None
+    let inj: str = cli_inject_slot_budget_json("{\"ok\":false}", max_s + 1u64)
+    assert is_valid_json_text(inj) && inj.contains("\"resolved\":1025,\"max\":1024,\"remaining\":0,\"fits\":false")
+
+    // cmd_tree --json includes slot_budget on a real resolved pack directory.
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i2559-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        assert cmd_gen_pack(["gen-pack", "--count", "3", "--seed", "0xa11ce", "--out", base.clone(), "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        assert cmd_tree(["tree", pjoin(base, "mods"), "--json"]) == 0u8
+        let tj: str = install_capture_take(out_cap)
+        assert is_valid_json_text(tj.trim())
+        assert tj.contains("\"slot_budget\":{\"scope\":\"single_image\",\"resolved\":3,\"max\":1024,\"remaining\":1021,\"fits\":true}")
         assert install_capture_take(err_cap).len() == 0u64
     }
 }
