@@ -325,6 +325,22 @@ pub enum SolveError {
     }
 }
 
+/// Recorded decision for one declared `optional_deps` entry of a selected mod in `ResolvedPackV2`.
+pub struct ResolvedOptionalDep {
+    /// Selected caller mod ID.
+    pub caller: str
+    /// Requested dependency ID or `provides` alias declared in `marrow.blood`.
+    pub id: str
+    /// Requested SemVer range string declared in `marrow.blood`.
+    pub req: str
+    /// Selected provider mod ID when present, or `""` when absent.
+    pub provider: str
+    /// Selected provider version when present, or `""` when absent.
+    pub provider_version: str
+    /// Outcome label: `"active"`, `"absent"`, `"incompatible"`, or `"cycle"`.
+    pub outcome: str
+}
+
 /// Deterministic resolution output returned by `solve_pack_v2`.
 pub struct ResolvedPackV2 {
     /// Zero-based indices into the input `mods` vector in topological order (dependencies first).
@@ -339,6 +355,8 @@ pub struct ResolvedPackV2 {
     pub union_hooks_mask: u64
     /// Validated Minecraft target version used during resolution.
     pub mc_code: str
+    /// Decisions for every declared `optional_deps` entry on selected mods (in `order`).
+    pub optional_deps: Vec<ResolvedOptionalDep> = []
 }
 
 /// Formats a `SolveError` as a concise single-line diagnostic string.
@@ -1819,6 +1837,97 @@ pub fn solve_pack_v2_with_external_deps(
         .Err { error } => return .Err(error),
     }
 
+    let optional_deps: Vec<ResolvedOptionalDep> = []
+    let os_i: u64 = 0u64
+    while os_i < order.len() {
+        let mi: u64 = order[os_i].to_u64()
+        let m: ModManifest = mods[mi]
+        let oi: u64 = 0u64
+        while oi < m.optional_deps.len() {
+            let raw_id: str = m.optional_deps[oi].id
+            let raw_req: str = m.optional_deps[oi].req
+            let is_present: bool = compat_ids.contains(raw_id)
+            let is_alias: bool = !is_present && alias_to_idx.lookup(raw_id).is_some()
+            if !is_present && !is_alias {
+                optional_deps.push(ResolvedOptionalDep {
+                    caller: m.id.clone()
+                    id: raw_id.clone()
+                    req: raw_req.clone()
+                    provider: ""
+                    provider_version: ""
+                    outcome: "absent"
+                })
+            } else {
+                let target_opt: Result<str, SolveError> = resolve_dep_target(raw_id, compat_ids, alias_to_idx, alias_providers)
+                match target_opt {
+                    .Ok { value: dep_id } => match selected_by_id.lookup(dep_id) {
+                        .None => {
+                            optional_deps.push(ResolvedOptionalDep {
+                                caller: m.id.clone()
+                                id: raw_id.clone()
+                                req: raw_req.clone()
+                                provider: ""
+                                provider_version: ""
+                                outcome: "absent"
+                            })
+                        },
+                        .Some(sel_mi) => {
+                            let prov_id: str = mods[sel_mi].id.clone()
+                            let prov_ver: str = mods[sel_mi].version.clone()
+                            let alias_ok: bool = !is_alias || mod_provides_alias(mods[sel_mi], raw_id)
+                            let req_ok: bool = match parse_req_v2(raw_req, mi.to_u32()) {
+                                .Ok { value: pr } => semver.matches(pr, versions[sel_mi]),
+                                .Err { .. } => false,
+                            }
+                            let outcome: str = if !alias_ok || !req_ok {
+                                "incompatible"
+                            } else {
+                                let found: str = "active"
+                                let di2: u64 = 0u64
+                                while di2 < res.optional_decisions.len() {
+                                    let dec: semver.OptionalDepDecision = res.optional_decisions[di2]
+                                    if dec.caller == m.id && dec.target == dep_id {
+                                        if dec.outcome == semver.OptionalDepOutcome.Cycle {
+                                            found = "cycle"
+                                            break
+                                        } else if dec.outcome == semver.OptionalDepOutcome.Active {
+                                            found = "active"
+                                            break
+                                        } else if dec.outcome == semver.OptionalDepOutcome.Absent {
+                                            found = "absent"
+                                        }
+                                    }
+                                    di2 += 1u64
+                                }
+                                found
+                            }
+                            optional_deps.push(ResolvedOptionalDep {
+                                caller: m.id.clone()
+                                id: raw_id.clone()
+                                req: raw_req.clone()
+                                provider: move prov_id
+                                provider_version: move prov_ver
+                                outcome: move outcome
+                            })
+                        },
+                    },
+                    .Err { .. } => {
+                        optional_deps.push(ResolvedOptionalDep {
+                            caller: m.id.clone()
+                            id: raw_id.clone()
+                            req: raw_req.clone()
+                            provider: ""
+                            provider_version: ""
+                            outcome: "absent"
+                        })
+                    },
+                }
+            }
+            oi += 1u64
+        }
+        os_i += 1u64
+    }
+
     .Ok(ResolvedPackV2 {
         order: move order
         entries: move entries
@@ -1826,5 +1935,6 @@ pub fn solve_pack_v2_with_external_deps(
         union_caps_mask: union_caps
         union_hooks_mask: union_hooks
         mc_code: mc_code.clone()
+        optional_deps: move optional_deps
     })
 }

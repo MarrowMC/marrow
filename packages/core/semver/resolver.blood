@@ -44,6 +44,33 @@ pub struct PkgRelease {
     pub blake3_hex: str
 }
 
+/// Outcome of evaluating one optional dependency edge during `resolve`.
+@derive(Copy, Eq)
+pub enum OptionalDepOutcome {
+    /// Target was selected and satisfied the requirement without introducing a cycle.
+    Active,
+    /// No catalog release exists for the target package.
+    Absent,
+    /// Target could not satisfy the requirement (or its own dependencies/breaks conflicted).
+    Incompatible,
+    /// Activating the edge would introduce a dependency cycle or self-dependency.
+    Cycle,
+}
+
+/// Recorded decision for one optional dependency edge evaluated during `resolve`.
+pub struct OptionalDepDecision {
+    /// Caller package name (`"root"` for root optional edges).
+    pub caller: str
+    /// Target package name in the resolver catalog.
+    pub target: str
+    /// Zero-based index inside the caller's `deps` (or `roots` when `caller == "root"`).
+    pub edge_idx: u32
+    /// Selected target version string when present in the final selection, or `""` otherwise.
+    pub selected_version: str
+    /// Activation outcome for this optional edge.
+    pub outcome: OptionalDepOutcome
+}
+
 /// Outcome returned by `resolve`.
 pub struct ResolveResult {
     /// `true` when a valid, acyclic, conflict-free selection was found.
@@ -52,6 +79,8 @@ pub struct ResolveResult {
     pub selected: Vec<PkgRelease>
     /// Empty on success; human-readable explanation of the conflict or failure otherwise.
     pub explanation: str
+    /// Decisions recorded for optional dependency edges on a successful solve.
+    pub optional_decisions: Vec<OptionalDepDecision> = []
 }
 
 /// Returns the canonical dot-free name of a `PkgKind`.
@@ -386,6 +415,7 @@ priv fn resolve_internal(roots: Vec<DepEdge>, catalog: Vec<PkgRelease>, max_step
     }
     sort_active_edges_slice(mut opt_queue, 0u64, opt_queue.len())
 
+    let opt_decisions: Vec<OptionalDepDecision> = []
     let q: u64 = 0u64
     loop {
         let p: u64 = 0u64
@@ -419,10 +449,28 @@ priv fn resolve_internal(roots: Vec<DepEdge>, catalog: Vec<PkgRelease>, max_step
         let edge: ActiveEdge = opt_queue[q]
         q += 1u64
 
-        try_activate_optional(mut st, roots, catalog, edge)
+        let outcome: OptionalDepOutcome = try_activate_optional(mut st, roots, catalog, edge)
         if st.hit_step_limit {
             return make_fail(SemverError.StepLimit, format_step_limit(max_steps))
         }
+        let caller_name: str = if edge.caller_pkg < 0i32 {
+            "root"
+        } else {
+            st.pkg_names[edge.caller_pkg.to_u64()].clone()
+        }
+        let tu: u64 = edge.target_pkg.to_u64()
+        let sel_ver: str = if st.chosen[tu] >= 0i32 {
+            format_version(catalog[st.chosen[tu].to_u64()].version)
+        } else {
+            ""
+        }
+        opt_decisions.push(OptionalDepDecision {
+            caller: move caller_name
+            target: st.pkg_names[tu].clone()
+            edge_idx: edge.edge_idx
+            selected_version: move sel_ver
+            outcome: outcome
+        })
     }
 
     let selected: Vec<PkgRelease> = build_topo_selection(st, catalog)
@@ -431,6 +479,7 @@ priv fn resolve_internal(roots: Vec<DepEdge>, catalog: Vec<PkgRelease>, max_step
             ok: true
             selected: move selected
             explanation: ""
+            optional_decisions: move opt_decisions
         }
         err: .None
     }
@@ -957,16 +1006,16 @@ priv fn check_outgoing_edges(
     .None
 }
 
-priv fn try_activate_optional(mut st: SolverState, roots: Vec<DepEdge>, catalog: Vec<PkgRelease>, edge: ActiveEdge) {
+priv fn try_activate_optional(mut st: SolverState, roots: Vec<DepEdge>, catalog: Vec<PkgRelease>, edge: ActiveEdge) -> OptionalDepOutcome {
     let target: u32 = edge.target_pkg
     let target_u64: u64 = target.to_u64()
     if st.chosen[target_u64] >= 0i32 {
         let ver: Version = catalog[st.chosen[target_u64].to_u64()].version
         if !edge_matches(edge, roots, catalog, ver) {
-            return
+            return OptionalDepOutcome.Incompatible
         }
         if edge.caller_pkg >= 0i32 && edge.caller_pkg.to_u32() == target {
-            return
+            return OptionalDepOutcome.Cycle
         }
         let saved_reqs: u64 = st.active_reqs.len()
         push_active_req(mut st, edge)
@@ -974,9 +1023,14 @@ priv fn try_activate_optional(mut st: SolverState, roots: Vec<DepEdge>, catalog:
             let cyc: Option<str> = find_cycle_from(st, edge.caller_pkg.to_u32(), catalog)
             if cyc.is_some() {
                 pop_active_reqs_to(mut st, saved_reqs)
+                return OptionalDepOutcome.Cycle
             }
         }
-        return
+        return OptionalDepOutcome.Active
+    }
+
+    if st.candidates[target_u64].len() == 0u64 {
+        return OptionalDepOutcome.Absent
     }
 
     // Snapshot mutable state before attempting to pull in the optional target.
@@ -988,9 +1042,22 @@ priv fn try_activate_optional(mut st: SolverState, roots: Vec<DepEdge>, catalog:
     }
     let saved_reqs: u64 = st.active_reqs.len()
     let saved_breaks: u64 = st.active_breaks.len()
+    let saved_pri: u8 = st.best_pri
+    let saved_depth: u32 = st.best_depth
+    let saved_err: SemverError = st.best_err
+    let saved_msg: str = st.best_msg.clone()
+    st.best_pri = PRI_NONE
+    st.best_depth = 0u32
+    st.best_err = SemverError.NoSolution
+    st.best_msg = ""
 
     push_active_req(mut st, edge)
     let ok: bool = solve_required(mut st, roots, catalog, 0u32)
+    let probe_err: SemverError = st.best_err
+    st.best_pri = saved_pri
+    st.best_depth = saved_depth
+    st.best_err = saved_err
+    st.best_msg = move saved_msg
     if !ok {
         pop_active_reqs_to(mut st, saved_reqs)
         pop_active_breaks_to(mut st, saved_breaks)
@@ -999,7 +1066,13 @@ priv fn try_activate_optional(mut st: SolverState, roots: Vec<DepEdge>, catalog:
             st.chosen[k] = saved_chosen[k]
             k += 1u64
         }
+        return if probe_err == SemverError.Cycle {
+            OptionalDepOutcome.Cycle
+        } else {
+            OptionalDepOutcome.Incompatible
+        }
     }
+    OptionalDepOutcome.Active
 }
 
 priv fn find_cycle_from(st: SolverState, start: u32, catalog: Vec<PkgRelease>) -> Option<str> {

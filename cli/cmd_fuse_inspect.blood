@@ -844,6 +844,8 @@ priv struct FuseRunResult {
     pub largest_inputs: FuseLargestInputs
     /// Structured diagnostic when a sandboxed stage timed out.
     pub timeout: Option<FuseTimeoutDiag> = .None
+    /// Decisions recorded for declared `optional_deps` on selected mods.
+    pub optional_deps: Vec<manifest.ResolvedOptionalDep> = []
 }
 
 priv fn empty_fuse_run_err(msg: str) -> FuseRunResult {
@@ -1195,6 +1197,47 @@ priv fn fuse_inject_skipped_archives_json(json_text: str, archives: [str]) -> st
     jb.push_str(",\"skipped_marrow_archives\":")
     fuse_json_push_str_array(mut jb, sample)
     jb.push_byte('}')
+    bytes_to_str_lossy(jb)
+}
+
+// Appends the additive `"optional_deps":[...]` array to a successful `marrow fuse --json` object.
+priv fn fuse_inject_optional_deps_json(json_text: str, opts: [manifest.ResolvedOptionalDep]) -> str {
+    let n: u64 = json_text.len()
+    if n < 2u64 || json_text.byte(n - 1u64) != '}' {
+        return json_text.clone()
+    }
+    let jb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 32u64 + opts.len() * 128u64)
+    let raw: [u8] = json_text
+    jb.push_bytes(raw[0u64..n - 1u64])
+    jb.push_str(",\"optional_deps\":[")
+    let i: u64 = 0u64
+    while i < opts.len() {
+        if i > 0u64 { jb.push_byte(',') }
+        let od: manifest.ResolvedOptionalDep = opts[i]
+        jb.push_str("{\"caller\":")
+        json_push_str(mut jb, od.caller)
+        jb.push_str(",\"id\":")
+        json_push_str(mut jb, od.id)
+        jb.push_str(",\"req\":")
+        json_push_str(mut jb, od.req)
+        jb.push_str(",\"provider\":")
+        if od.provider.len() > 0u64 {
+            json_push_str(mut jb, od.provider)
+        } else {
+            jb.push_str("null")
+        }
+        jb.push_str(",\"provider_version\":")
+        if od.provider_version.len() > 0u64 {
+            json_push_str(mut jb, od.provider_version)
+        } else {
+            jb.push_str("null")
+        }
+        jb.push_str(",\"outcome\":")
+        json_push_str(mut jb, od.outcome)
+        jb.push_byte('}')
+        i += 1u64
+    }
+    jb.push_str("]}")
     bytes_to_str_lossy(jb)
 }
 
@@ -1841,6 +1884,7 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
         data_mcnt_mods: move data_mcnt.loaded_mods
         warnings: move warnings
         timings: timings
+        optional_deps: move solved.optional_deps
         largest_inputs: FuseLargestInputs {
             blood_files: move top_blood
             asset_data_dirs: move fin.top_asset_data_dirs
@@ -10779,6 +10823,7 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
         data_mcnt_mods: move data_mcnt.loaded_mods
         warnings: move warnings
         timings: timings
+        optional_deps: move solved.optional_deps
         largest_inputs: FuseLargestInputs {
             blood_files: move top_blood
             asset_data_dirs: move fin.top_asset_data_dirs
@@ -11775,6 +11820,7 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
         data_mcnt_mods: move run.data_mcnt_mods
     }
     let timeout_diag: Option<FuseTimeoutDiag> = move run.timeout
+    let opt_deps: Vec<manifest.ResolvedOptionalDep> = move run.optional_deps
     if res.err.len() > 0u64 {
         if as_json {
             let fdiags: Vec<CliDiag> = Vec.new<CliDiag>()
@@ -11842,7 +11888,8 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
         }
         let fjs: str = format_fuse_json_full(out_clot, lock_path, dispatch_path, res, c_tag_count, c_tags_only, total_us, total_ms, upstream_summary, warnings, timings, largest_inputs)
         let fjs_arch: str = fuse_inject_skipped_archives_json(cli_inject_assets_zips_json(fjs, f_az_metas), skipped_archives.view_of())
-        out_line(cli_diag_inject_json_object(fjs_arch, fdiags))
+        let fjs_opt: str = fuse_inject_optional_deps_json(fjs_arch, opt_deps.view_of())
+        out_line(cli_diag_inject_json_object(fjs_opt, fdiags))
     } else {
         let short_b3: str = if res.blake3_hex.len() >= 16u64 { res.blake3_hex[0u64..16u64].clone() } else { res.blake3_hex.clone() }
         let metrics: ClotSectionMetrics = inspect_clot_metrics(res.image.view_of())
@@ -18641,5 +18688,63 @@ test "issue_3009_fuse_ignores_unused_sdk_incompatible_candidate" {
         assert fs_write_text(pjoin(lib2_dir, "marrow.blood"), "Mod { id: \"lib\" version: \"2.0.0\" mc: [\"26.4.1\"] sdk: \"^99.0.0\" }\n")
         let no_compat: FusedPackSummary = fuse_mods_from_dir(mods_dir, false)
         assert no_compat.err.starts_with("MOD_SDK_MISMATCH:")
+    }
+}
+
+test "issue_3073_fuse_json_reports_optional_dep_outcomes" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3073-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let mods_dir: str = pjoin(base, "mods")
+        let app_dir: str = pjoin(mods_dir, "app")
+        let lib_dir: str = pjoin(mods_dir, "lib")
+        let out_clot: str = pjoin(base, "pack.clot")
+        let out_lock: str = pjoin(base, "pack.lock")
+        assert fs_mkdir_all(app_dir) && fs_mkdir_all(lib_dir)
+
+        // 1. Incompatible optional dep + absent optional dep.
+        assert fs_write_text(pjoin(app_dir, "marrow.blood"), "Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] optional_deps: [Dep { id: \"lib\" req: \"^2\" }, Dep { id: \"ghost\" req: \"*\" }] }\n")
+        assert fs_write_text(pjoin(lib_dir, "marrow.blood"), "Mod { id: \"lib\" version: \"1.0.0\" mc: [\"26.4.1\"] }\n")
+        assert cmd_fuse(["fuse", mods_dir.clone(), "-o", out_clot.clone(), "--lock", out_lock.clone(), "--mc", "26.4.1", "--json"]) == 0u8
+        let j1: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j1.trim())
+        assert j1.contains("{\"caller\":\"app\",\"id\":\"lib\",\"req\":\"^2\",\"provider\":\"lib\",\"provider_version\":\"1.0.0\",\"outcome\":\"incompatible\"}")
+        assert j1.contains("{\"caller\":\"app\",\"id\":\"ghost\",\"req\":\"*\",\"provider\":null,\"provider_version\":null,\"outcome\":\"absent\"}")
+
+        // 2. Upgrading lib to 2.0.0 marks the optional dep active.
+        assert fs_write_text(pjoin(lib_dir, "marrow.blood"), "Mod { id: \"lib\" version: \"2.0.0\" mc: [\"26.4.1\"] }\n")
+        assert cmd_fuse(["fuse", mods_dir.clone(), "-o", out_clot.clone(), "--lock", out_lock.clone(), "--mc", "26.4.1", "--json"]) == 0u8
+        let j2: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j2.trim())
+        assert j2.contains("{\"caller\":\"app\",\"id\":\"lib\",\"req\":\"^2\",\"provider\":\"lib\",\"provider_version\":\"2.0.0\",\"outcome\":\"active\"}")
+
+        // 3. Optional dep that would close a cycle with a required edge is reported as "cycle".
+        assert fs_write_text(pjoin(app_dir, "marrow.blood"), "Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] optional_deps: [Dep { id: \"lib\" req: \"*\" }] }\n")
+        assert fs_write_text(pjoin(lib_dir, "marrow.blood"), "Mod { id: \"lib\" version: \"2.0.0\" mc: [\"26.4.1\"] deps: [\"app\"] }\n")
+        assert cmd_fuse(["fuse", mods_dir.clone(), "-o", out_clot.clone(), "--lock", out_lock.clone(), "--mc", "26.4.1", "--json"]) == 0u8
+        let j3: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j3.trim())
+        assert j3.contains("{\"caller\":\"app\",\"id\":\"lib\",\"req\":\"*\",\"provider\":\"lib\",\"provider_version\":\"2.0.0\",\"outcome\":\"cycle\"}")
+
+        // 4. Pack with no optional deps emits an empty array.
+        assert fs_write_text(pjoin(app_dir, "marrow.blood"), "Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] }\n")
+        assert cmd_fuse(["fuse", mods_dir.clone(), "-o", out_clot.clone(), "--lock", out_lock.clone(), "--mc", "26.4.1", "--json"]) == 0u8
+        let j4: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j4.trim())
+        assert j4.contains("\"optional_deps\":[]")
     }
 }
