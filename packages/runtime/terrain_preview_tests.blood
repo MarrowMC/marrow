@@ -568,6 +568,7 @@ test "issue_365_runtime_terrain_preview_pipeline_gating_and_isolation" {
         {
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             c_sl[0u64].loader.slots[slot_unprev.to_u64()].active = true
             c_sl[0u64].loader.slots[slot_unprev.to_u64()].enabled = true
             c_sl[0u64].loader.slots[slot_unprev.to_u64()].has_cap_gen = true
@@ -612,6 +613,7 @@ test "issue_365_runtime_terrain_preview_pipeline_gating_and_isolation" {
         {
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             provide { LoaderDyn = LiveLoaderDyn } {
                 apply_slot_run_job_features(mut c_sl[0u64].loader, slot_a, 2u32, RTTP_DYN_SLOT, ok_sibs)
             }
@@ -898,6 +900,7 @@ test "issue_365_runtime_terrain_preview_pipeline_gating_and_isolation" {
             assert wire.get_u16_le(out48, 32u64) == 15u16
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             let drained: u32 = rt_jobs_drain_traps(mut c_sl[0u64], 1_000_000_000u64 + t_i.to_u64() * 1_000_000u64, f_addr)
             assert drained == 1u32
             let is_q: bool = c_sl[0u64].loader.slots[slot_b.to_u64()].quarantined

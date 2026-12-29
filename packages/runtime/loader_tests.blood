@@ -131,7 +131,11 @@ test "bmod_loader_header_validation_vtable_nulling_and_quarantine" {
         defer RtC.mrt_slot_caps_reset_all()
 
         let ldr: BmodLoader = BmodLoader.new()
-        assert ldr.slots.len() == 1024u64
+        assert ldr.slots.len() == 0u64
+        assert ldr.sibling_count.len() == 0u64
+        assert ldr.parent_slot.len() == 0u64
+        assert ldr.per_slot_dispatch.len() == 0u64
+        loader_ensure_slot_len(mut ldr, MAX_MOD_SLOTS.to_u64())
         assert ldr.active_hooks_mask == 0u64
         assert ldr.quarantined_count == 0u32
 
@@ -2808,6 +2812,7 @@ test "loader_find_free_slot_skips_builtins_and_post_init_mmap_clot" {
         {
             // 1. Dynamic slot allocation starts strictly at BUILTIN_MOD_COUNT (never 0).
             let ldr: BmodLoader = BmodLoader.new()
+            loader_ensure_slot_len(mut ldr, MAX_MOD_SLOTS.to_u64())
             assert loader_find_free_slot(ldr) == .Some(BUILTIN_MOD_COUNT)
             ldr.slots[BUILTIN_MOD_COUNT.to_u64()].active = true
             ldr.slots[(BUILTIN_MOD_COUNT + 1u32).to_u64()].quarantined = true
@@ -2843,6 +2848,7 @@ test "loader_find_free_slot_skips_builtins_and_post_init_mmap_clot" {
             // Stage an active dynamic slot and verify registration + mask update.
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c0.loader, MAX_MOD_SLOTS.to_u64())
             let dslot: u64 = BUILTIN_MOD_COUNT.to_u64()
             c0.loader.slots[dslot].active = true
             c0.loader.slots[dslot].enabled = true
@@ -2860,6 +2866,7 @@ test "loader_find_free_slot_skips_builtins_and_post_init_mmap_clot" {
             assert cache_entries.len() >= 1u64
 
             let c1: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c1.loader, MAX_MOD_SLOTS.to_u64())
             assert c1.loader.slots[dslot].active
             assert !c1.loader.slots[dslot + 1u64].active && !c1.loader.slots[dslot + 1u64].quarantined
             assert c1.mod_count == BUILTIN_MOD_COUNT + 1u32
@@ -4298,6 +4305,7 @@ test "fused_sibling_slots_caps_narrowing_overflow_and_init_ordering" {
         assert read_fused_siblings_from_clot_bytes(clot_raw.view_of()[0u64..128u64]).len() == 0u64
 
         let ldr: BmodLoader = BmodLoader.new()
+        loader_ensure_slot_len(mut ldr, MAX_MOD_SLOTS.to_u64())
         let parent_no_save: u64 = abi_vtable.SVC_ALL_MASK & (~abi_vtable.SVC_BIT_SAVE)
         let b0: HostBridge = rt_slot_take<HostBridge>(bh)
         let act_n: u32 = activate_fused_sibling_slots(mut ldr, mut b0, 10u32, parsed.view_of(), parent_no_save)
@@ -4674,6 +4682,7 @@ test "reload_swaps_module_with_its_services_or_leaves_the_running_one_alone" {
             events: Vec.new<str>(),
         })
         let core: RuntimeCore = RuntimeCore.new()
+        loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
         let slot: u32 = 8u32
         let idx: u64 = slot.to_u64()
         let all: u64 = abi_vtable.SVC_ALL_MASK
@@ -5098,6 +5107,7 @@ test "loader_find_free_slot_run_teardown_quarantine_and_simhost_port_unregister"
         }
 
         let ldr: BmodLoader = BmodLoader.new()
+        loader_ensure_slot_len(mut ldr, MAX_MOD_SLOTS.to_u64())
         let pre_i: u64 = 0u64
         while pre_i < 8u64 {
             ldr.slots[pre_i].active = true
@@ -7530,6 +7540,7 @@ test "dispatch_hook_nested_combat_replaces_outer_hit_and_restores" {
         defer RtC.mrt_slot_caps_set(slot, 0u64, 0u32)
 
         let ldr: BmodLoader = BmodLoader.new()
+        loader_ensure_slot_len(mut ldr, MAX_MOD_SLOTS.to_u64())
         let su: u64 = slot.to_u64()
         ldr.slots[su].active = true
         ldr.slots[su].enabled = true
@@ -11017,6 +11028,7 @@ test "issue_266_vanilla_chest_diamond_transfer_and_port_sync" {
         let b_done: HostBridge = rt_slot_take<HostBridge>(bh)
         b_done.world_borrowed = false
         let core: RuntimeCore = RuntimeCore.new()
+        loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
         let k: u32 = 0u32
         while k < 300u32 {
             let pk: u64 = marrow.pack_block_pos(100i32 + k.to_i32(), 64i32, 0i32)
@@ -11888,6 +11900,7 @@ test "per_slot_fused_pack_isolates_trapping_child_and_reports_quarantine" {
         }
 
         let core: RuntimeCore = RuntimeCore.new()
+        loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
         core.initialized = true
         core.frame_addr = f_addr
         core.diag_ring_addr = dg
@@ -12069,6 +12082,7 @@ test "per_slot_fused_pack_root_quarantine_keeps_siblings_and_dyn_slot" {
         }
 
         let core: RuntimeCore = RuntimeCore.new()
+        loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
         core.initialized = true
         let base: u32 = 12u32
         let pack: [FusedSiblingEntry; 2] = [
@@ -12247,6 +12261,7 @@ test "saved_state_survives_trap_quarantine_and_updates_on_clean_reload" {
         }
 
         let core: RuntimeCore = RuntimeCore.new()
+        loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
         core.initialized = true
         let slot: u32 = 8u32
         let idx: u64 = slot.to_u64()
@@ -12476,6 +12491,7 @@ test "per_slot_fused_pack_merges_fresh_sibling_state_with_quarantined_saved_stat
         }
 
         let core: RuntimeCore = RuntimeCore.new()
+        loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
         core.initialized = true
         let base: u32 = 8u32
         let pack: [FusedSiblingEntry; 3] = [
@@ -13191,6 +13207,7 @@ test "input_actions_and_input_write_isolation_flush_denial_and_cleanup" {
 
         // 7. Quarantine clears stuck holds, queued clicks, and queued turns for slot_b only.
         let ldr: BmodLoader = BmodLoader.new()
+        loader_ensure_slot_len(mut ldr, MAX_MOD_SLOTS.to_u64())
         ldr.slots[slot_a.to_u64()].active = true
         ldr.slots[slot_a.to_u64()].enabled = true
         ldr.slots[slot_b.to_u64()].active = true
@@ -13462,6 +13479,7 @@ test "issue_123_menu_mirror_and_menu_write_vtable" {
 
         // 6. Queue drops per-mod on quarantine and unload while preserving other mods.
         let ldr: BmodLoader = BmodLoader.new()
+        loader_ensure_slot_len(mut ldr, MAX_MOD_SLOTS.to_u64())
         ldr.slots[slot_a.to_u64()].active = true
         ldr.slots[slot_a.to_u64()].enabled = true
         ldr.slots[slot_b.to_u64()].active = true
@@ -13725,6 +13743,7 @@ test "issue_123_merchant_offers_and_select_trade_vtable" {
         assert dual_ring_push(mm_addr, big_buf.view_of()[0u64..bn])
 
         let ldr: BmodLoader = BmodLoader.new()
+        loader_ensure_slot_len(mut ldr, MAX_MOD_SLOTS.to_u64())
         ldr.slots[slot_a.to_u64()].active = true
         ldr.slots[slot_a.to_u64()].enabled = true
         ldr.slots[slot_b.to_u64()].active = true
@@ -18855,6 +18874,7 @@ test "issue_478_max_mod_slots_1024_load_dispatch_csr_and_errors" {
     // 3. hook_sub_offsets (Vec<u32>) does not overflow u16 when all 1024 slots subscribe to all 64 indexed hooks (65536).
     {
         let csr_ldr: BmodLoader = BmodLoader.new()
+        loader_ensure_slot_len(mut csr_ldr, MAX_MOD_SLOTS.to_u64())
         let si: u64 = 0u64
         while si < MAX_MOD_SLOTS.to_u64() {
             csr_ldr.slots[si].active = true
@@ -18929,6 +18949,7 @@ test "issue_478_max_mod_slots_1024_load_dispatch_csr_and_errors" {
         defer sys.SysC.msys_mmap_close(300u32)
 
         let ldr: BmodLoader = BmodLoader.new()
+        loader_ensure_slot_len(mut ldr, MAX_MOD_SLOTS.to_u64())
         let base300: i32 = provide { I478MockDyn(st_h) } {
             extract_and_load_clot_bmod_with_dyn(
                 mut ldr, 300u32, cache_dir, 0u64, abi_vtable.SVC_ALL_MASK, abi_vtable.SVC_ALL_MASK, wire.MC_26_4_1,

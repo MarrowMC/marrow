@@ -1368,7 +1368,7 @@ priv fn ensure_mod_meta_len(mut core: RuntimeCore, mut b: HostBridge, target_len
             slot: s,
             id: "mod_${s}",
             caps_mask: 0u64,
-            hooks_mask: core.loader.slots[s.to_u64()].hooks_mask,
+            hooks_mask: if s.to_u64() < core.loader.slots.len() { core.loader.slots[s.to_u64()].hooks_mask } else { 0u64 },
             traps: core.agent.traps.counts[s.to_u64()],
             enabled: core.agent.mod_enabled[s.to_u64()],
             quarantined: core.agent.traps.quarantined[s.to_u64()],
@@ -1389,7 +1389,7 @@ priv fn find_free_clot_meta_slot(
         let idx: u64 = s.to_u64()
         let loader_busy: bool = idx < core.loader.slots.len()
             && (core.loader.slots[idx].active || core.loader.slots[idx].quarantined)
-        let sib_busy: bool = core.loader.parent_slot[idx] != 0u16 || core.loader.sibling_count[idx] != 0u16
+        let sib_busy: bool = idx < core.loader.slots.len() && (core.loader.parent_slot[idx] != 0u16 || core.loader.sibling_count[idx] != 0u16)
         let id_busy: bool = idx < mod_ids.len() && mod_ids[idx].len() > 0u64
         if !loader_busy && !sib_busy && !id_busy && owners[idx] == RT_CLOT_META_NONE && !rt_slot_bit_get(reserved, s) {
             return .Some(s)
@@ -1421,7 +1421,7 @@ priv fn sync_clot_mod_tables(mut core: RuntimeCore, mut b: HostBridge) needs { s
             aux_sl4[0u64].clot_meta_owner[idx] = RT_CLOT_META_NONE
             let loader_busy: bool = idx < core.loader.slots.len()
                 && (core.loader.slots[idx].active || core.loader.slots[idx].quarantined)
-            let sib_busy: bool = core.loader.parent_slot[idx] != 0u16 || core.loader.sibling_count[idx] != 0u16
+            let sib_busy: bool = idx < core.loader.slots.len() && (core.loader.parent_slot[idx] != 0u16 || core.loader.sibling_count[idx] != 0u16)
             if !loader_busy && !sib_busy {
                 core.agent.mod_enabled[idx] = false
                 core.agent.mod_last_us[idx] = 0u32
@@ -1447,7 +1447,7 @@ priv fn sync_clot_mod_tables(mut core: RuntimeCore, mut b: HostBridge) needs { s
         let idx: u64 = s_chk.to_u64()
         let loader_busy: bool = idx < core.loader.slots.len()
             && (core.loader.slots[idx].active || core.loader.slots[idx].quarantined)
-        let sib_busy: bool = core.loader.parent_slot[idx] != 0u16 || core.loader.sibling_count[idx] != 0u16
+        let sib_busy: bool = idx < core.loader.slots.len() && (core.loader.parent_slot[idx] != 0u16 || core.loader.sibling_count[idx] != 0u16)
         let id_busy: bool = idx < b.mod_ids.len() && b.mod_ids[idx].len() > 0u64
         if loader_busy || sib_busy {
             if sib_busy {
@@ -5444,7 +5444,7 @@ priv fn reload_slot_with_dyn(
     path: str,
 ) -> Result<str, BmodLoadError> needs { sys.SysC, RtC, LoaderDyn } {
     let root: u32 = loader_resolve_root_slot(core.loader, slot)
-    let prev_sib: u32 = if root < MAX_MOD_SLOTS { core.loader.sibling_count[root.to_u64()].to_u32() } else { 0u32 }
+    let prev_sib: u32 = if root < MAX_MOD_SLOTS && root.to_u64() < core.loader.slots.len() { core.loader.sibling_count[root.to_u64()].to_u32() } else { 0u32 }
     let was_active: bool = loader_pack_has_active_slot(core.loader, root)
     let was_quarantined: bool = loader_pack_has_quarantined_slot(core.loader, root)
     sync_bridge_for_bmod_init(core)
@@ -5460,7 +5460,7 @@ priv fn reload_slot_with_dyn(
     clear_dynamic_mod_context_with_scope(wire.HOOK_INIT, clip_scope)
     let reload_drop_len: u32 = 0u32
     if res is .Ok {
-        let cur_sib: u32 = if root < MAX_MOD_SLOTS { core.loader.sibling_count[root.to_u64()].to_u32() } else { 0u32 }
+        let cur_sib: u32 = if root < MAX_MOD_SLOTS && root.to_u64() < core.loader.slots.len() { core.loader.sibling_count[root.to_u64()].to_u32() } else { 0u32 }
         let span: u32 = if cur_sib > prev_sib { cur_sib } else { prev_sib }
         let run_len: u32 = if span > 0u32 { span } else { 1u32 }
         reload_drop_len = run_len
@@ -7005,9 +7005,9 @@ priv fn rt_shader_host_active(core: RuntimeCore) -> bool needs { RtC } {
             saw_mounted_bs = true
             let slot_u: u32 = s.to_u32()
             if rt_slot_is_enabled_and_unquarantined(core, slot_u) {
-                let ok_owner: bool = if core.loader.parent_slot[s] != 0u16 {
+                let ok_owner: bool = if s < core.loader.slots.len() && core.loader.parent_slot[s] != 0u16 {
                     let parent: u32 = (core.loader.parent_slot[s] - 1u16).to_u32()
-                    if core.loader.per_slot_dispatch[parent.to_u64()] {
+                    if parent.to_u64() < core.loader.slots.len() && core.loader.per_slot_dispatch[parent.to_u64()] {
                         true
                     } else {
                         rt_slot_is_enabled_and_unquarantined(core, parent)
@@ -7022,7 +7022,7 @@ priv fn rt_shader_host_active(core: RuntimeCore) -> bool needs { RtC } {
                         MAX_MOD_SLOTS
                     }
                     rt_box_put<RtGlAux>(h_aux, move aux_bx40)
-                    if owner_bmod < MAX_MOD_SLOTS && !core.loader.per_slot_dispatch[owner_bmod.to_u64()] {
+                    if owner_bmod < MAX_MOD_SLOTS && (owner_bmod.to_u64() >= core.loader.slots.len() || !core.loader.per_slot_dispatch[owner_bmod.to_u64()]) {
                         rt_slot_is_enabled_and_unquarantined(core, owner_bmod)
                     } else {
                         true

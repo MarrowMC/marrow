@@ -63,6 +63,7 @@ priv fn zero_tax_warm_dispatch(
 
 test "zero_tax_compute_active_hooks_and_caps_gating" {
     let core: RuntimeCore = RuntimeCore.new()
+    loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
     let empty: Vec<ModMeta> = Vec.new<ModMeta>()
 
     // Bare 0-mod client and server omit per-frame, input, and tick hooks.
@@ -332,6 +333,7 @@ priv fn zero_tax_warm_loader_dispatch(
 test "loader_csr_subscribers_order_clock_and_mid_dispatch_quarantine" {
     provide { sys.SysC, RtC } {
         let ldr: BmodLoader = BmodLoader.new()
+        loader_ensure_slot_len(mut ldr, MAX_MOD_SLOTS.to_u64())
         let slots: [u32; 4] = [255u32, 7u32, 128u32, 0u32]
         let si: u64 = 0u64
         while si < 4u64 {
@@ -531,6 +533,7 @@ test "rt_copy_host_frame_for_hook_copies_only_needed_slices" {
 
 test "the render, net, audio, mic and menu write bits are set only while an enabled mod may use them" {
     let core: RuntimeCore = RuntimeCore.new()
+    loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
     let none: Vec<ModMeta> = Vec.new<ModMeta>()
     let granted: [u64; 5] = [abi_vtable.SVC_BIT_GPU, abi_vtable.SVC_BIT_NET, abi_vtable.SVC_BIT_AUDIO, abi_vtable.SVC_BIT_MIC, abi_vtable.SVC_BIT_MENU_WRITE]
     let declared: [u64; 5] = [manifest.CAP_RENDER, manifest.CAP_NET, manifest.CAP_AUDIO, manifest.CAP_MIC, manifest.CAP_MENU_WRITE]
@@ -571,6 +574,7 @@ test "loader_csr_indexes_hook_xp_orb_and_high_hook_bits" {
         assert (abi_vtable.VALID_HOOKS_MASK & wire.EXT_HOOK_ACTIVE_BIT) == 0u64
 
         let ldr: BmodLoader = BmodLoader.new()
+        loader_ensure_slot_len(mut ldr, MAX_MOD_SLOTS.to_u64())
         ldr.slots[3u64].active = true
         ldr.slots[3u64].enabled = true
         ldr.slots[3u64].dyn_slot = 3u32
@@ -628,6 +632,7 @@ test "loader_csr_indexes_hook_xp_orb_and_high_hook_bits" {
 
 test "loader_refresh_hooks_single_pass_matches_summaries" {
     let ldr: BmodLoader = BmodLoader.new()
+    loader_ensure_slot_len(mut ldr, MAX_MOD_SLOTS.to_u64())
     // Active + enabled + healthy slots.
     ldr.slots[1u64].active = true
     ldr.slots[1u64].enabled = true
@@ -675,6 +680,7 @@ test "loader_refresh_hooks_single_pass_matches_summaries" {
 
 test "rt_rebuild_active_dyn_slots_reuses_fresh_loader_subscribers" {
     let core: RuntimeCore = RuntimeCore.new()
+    loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
     core.loader.slots[2u64].active = true
     core.loader.slots[2u64].enabled = true
     core.loader.slots[2u64].hooks_mask = wire.HOOK_SERVER_TICK
@@ -713,6 +719,7 @@ test "rt_rebuild_active_dyn_slots_reuses_fresh_loader_subscribers" {
 
 test "loader_audio_tick_slots_tracks_active_subscribers" {
     let ldr: BmodLoader = BmodLoader.new()
+    loader_ensure_slot_len(mut ldr, MAX_MOD_SLOTS.to_u64())
     assert ldr.audio_tick_slots.len() == 0u64
 
     ldr.slots[0u64].active = true
@@ -762,6 +769,7 @@ test "loader_audio_tick_slots_tracks_active_subscribers" {
 
 test "rt_active_ext_topo_order_sorts_once_and_tracks_topo_gen" {
     let core: RuntimeCore = RuntimeCore.new()
+    loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
     // 128 extended-hook slots with strictly descending topo_rank, plus one non-ext slot.
     let i: u64 = 0u64
     while i < 128u64 {
@@ -810,6 +818,7 @@ test "rt_active_ext_topo_order_sorts_once_and_tracks_topo_gen" {
 
 test "compute_active_hooks_with_caps_matches_paired" {
     let core: RuntimeCore = RuntimeCore.new()
+    loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
     let empty: Vec<ModMeta> = Vec.new<ModMeta>()
     core.loader.slots[0u64].active = true
     core.loader.slots[0u64].enabled = true
@@ -838,6 +847,7 @@ test "compute_active_hooks_with_caps_matches_paired" {
 
 test "ensure_agent_mod_health_caches_until_health_change" {
     let core: RuntimeCore = RuntimeCore.new()
+    loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
     assert !core.mod_health_valid
     core.loader.slots[0u64].active = true
     core.loader.slots[0u64].enabled = true
@@ -916,4 +926,43 @@ test "sync_bridge_mod_timings_dirty_updates_only_changed_slots" {
     assert bridge.mods[0u64].last_us == 42u32
     assert bridge.mods[5u64].last_us == 15u32
     assert bridge.mods[5u64].traps == 3u32
+}
+
+test "bmod_loader_new_starts_empty_and_grows_lazily" {
+    let ldr: BmodLoader = BmodLoader.new()
+    assert ldr.slots.len() == 0u64
+    assert ldr.sibling_count.len() == 0u64
+    assert ldr.parent_slot.len() == 0u64
+    assert ldr.per_slot_dispatch.len() == 0u64
+
+    // Free-slot discovery and usage stats still cover the full 1024-slot range while empty.
+    let owners: Vec<u16> = Vec.filled<u16>(MAX_MOD_SLOTS.to_u64(), RT_CLOT_META_NONE)
+    let empty_ids: [str; 0] = []
+    let .Some(first) = loader_find_free_slot_run_inner(ldr, owners.view_of(), empty_ids, 4u32) else {
+        assert false
+        return
+    }
+    assert first == BUILTIN_MOD_COUNT
+    let (used, free, best): (u64, u64, u64) = loader_slot_usage_stats(ldr, owners.view_of(), empty_ids)
+    assert used == 0u64
+    assert free == (MAX_MOD_SLOTS - BUILTIN_MOD_COUNT).to_u64()
+    assert best == free
+    assert ldr.slots.len() == 0u64
+
+    // Growing is exact, lockstep, idempotent, and clamped to MAX_MOD_SLOTS.
+    loader_ensure_slot_len(mut ldr, 8u64)
+    assert ldr.slots.len() == 8u64
+    assert ldr.sibling_count.len() == 8u64
+    assert ldr.parent_slot.len() == 8u64
+    assert ldr.per_slot_dispatch.len() == 8u64
+    assert !ldr.slots[7u64].active && !ldr.slots[7u64].quarantined
+
+    loader_ensure_slot_len(mut ldr, 4u64)
+    assert ldr.slots.len() == 8u64
+
+    loader_ensure_slot_len(mut ldr, 9999u64)
+    assert ldr.slots.len() == MAX_MOD_SLOTS.to_u64()
+    assert ldr.sibling_count.len() == MAX_MOD_SLOTS.to_u64()
+    assert ldr.parent_slot.len() == MAX_MOD_SLOTS.to_u64()
+    assert ldr.per_slot_dispatch.len() == MAX_MOD_SLOTS.to_u64()
 }

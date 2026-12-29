@@ -167,6 +167,7 @@ test "issue_598_dev_emit_agent_off_zero_alloc_and_isolation" {
         {
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             assert agent.dev_event_count(c_sl[0u64].agent) == 0u64
             c_sl[0u64].agent.ready = true
             c_sl[0u64].agent.token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -190,6 +191,7 @@ test "issue_598_dev_emit_agent_off_zero_alloc_and_isolation" {
         {
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
             rt_flush_pending_dev_events_from_bridge(mut c_sl[0u64], mut b_sl[0u64])
@@ -222,6 +224,7 @@ test "issue_598_dev_emit_agent_off_zero_alloc_and_isolation" {
         {
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             c_sl[0u64].loader.slots[slot.to_u64()].active = true
             c_sl[0u64].loader.slots[slot.to_u64()].enabled = true
             c_sl[0u64].loader.slots[slot.to_u64()].quarantined = false
@@ -240,6 +243,7 @@ test "issue_598_dev_emit_agent_off_zero_alloc_and_isolation" {
         {
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             assert agent.dev_event_count(c_sl[0u64].agent) == 51u64
             assert c_sl[0u64].agent.logs.is_empty()
             // Avoid calling msys_ipc_close on a synthetic ready=true flag (no real listener bound).

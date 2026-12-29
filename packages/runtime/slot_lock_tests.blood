@@ -146,6 +146,7 @@ priv fn sl_open(mods: [SlMod]) -> (u64, u64) needs {
     let bh: u64 = bridge_handle()
     let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
     let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+    loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
     let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
     let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
     let i: u64 = 0u64
@@ -295,6 +296,7 @@ test "slot lock: port and crafting targets of a server mod with .AudioTick or se
         let kind: u32 = 0u32
         while kind < 3u32 {
             let core: RuntimeCore = RuntimeCore.new()
+            loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
             let b: HostBridge = HostBridge.new()
             let i: u64 = SL_MOD.to_u64()
             core.loader.slots[i].ext_hooks_mask = wire.EXT_HOOK_PORT_IO | wire.EXT_HOOK_CRAFT_EVAL
@@ -667,6 +669,7 @@ test "slot lock: quarantine while waiting skips config screen, .PortIo, and .Cra
                             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
                             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
                             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
                             quarantine_slot(mut c_sl[0u64].loader, SL_MOD, "quarantined while waiting")
                             assert !c_sl[0u64].loader.slots[SL_MOD.to_u64()].has_services
                             rt_box_put<RuntimeCore>(ch, move c_bx)

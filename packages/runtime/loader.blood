@@ -158,7 +158,7 @@ pub struct FusedSiblingEntry {
 
 /// 1024-slot generic dynamic `.bmod` loader state.
 pub struct BmodLoader {
-    /// Fixed-length 1024-slot descriptor table indexed by slot (`0..1023`).
+    /// Lazily grown slot descriptor table indexed by slot (`0..1023`, length `0..=MAX_MOD_SLOTS`).
     pub slots: Vec<BmodSlot>
     /// Directory used by `msys_dyn_load_slot` for shadow-copied dynamic libraries.
     pub shadow_dir: str
@@ -235,17 +235,34 @@ pub fn bmod_slot_empty() -> BmodSlot {
     }
 }
 
-/// Constructs a `BmodLoader` pre-sized with `1024` (`MAX_MOD_SLOTS`) empty slots.
-pub fn BmodLoader.new() -> BmodLoader {
-    let cap: u64 = MAX_MOD_SLOTS.to_u64()
-    let slots: Vec<BmodSlot> = Vec.with_capacity<BmodSlot>(cap)
-    let i: u64 = 0u64
-    while i < cap {
-        slots.push(bmod_slot_empty())
+/// Grows `ldr.slots`, `ldr.sibling_count`, `ldr.parent_slot`, and `ldr.per_slot_dispatch` in
+/// lockstep to at least `min(min_len, MAX_MOD_SLOTS)` empty, inactive entries.
+pub fn loader_ensure_slot_len(mut ldr: BmodLoader, min_len: u64) {
+    let target: u64 = std.num.min<u64>(min_len, MAX_MOD_SLOTS.to_u64())
+    let cur: u64 = ldr.slots.len()
+    if target <= cur {
+        return
+    }
+    let add: u64 = target - cur
+    ldr.slots.reserve(add)
+    ldr.sibling_count.reserve(add)
+    ldr.parent_slot.reserve(add)
+    ldr.per_slot_dispatch.reserve(add)
+    let i: u64 = cur
+    while i < target {
+        ldr.slots.push(bmod_slot_empty())
+        ldr.sibling_count.push(0u16)
+        ldr.parent_slot.push(0u16)
+        ldr.per_slot_dispatch.push(false)
         i += 1u64
     }
+}
+
+/// Constructs an empty `BmodLoader` whose slot and companion tables grow lazily on demand up to
+/// `MAX_MOD_SLOTS` (`1024`) via `loader_ensure_slot_len`.
+pub fn BmodLoader.new() -> BmodLoader {
     BmodLoader {
-        slots: move slots,
+        slots: Vec.new<BmodSlot>(),
         shadow_dir: DEFAULT_SHADOW_LEAF.clone(),
         host_ctx: 0u64,
         active_hooks_mask: 0u64,
@@ -254,9 +271,9 @@ pub fn BmodLoader.new() -> BmodLoader {
         quarantined_count: 0u32,
         total_traps: 0u64,
         last_error: "",
-        sibling_count: Vec.filled<u16>(cap, 0u16),
-        parent_slot: Vec.filled<u16>(cap, 0u16),
-        per_slot_dispatch: Vec.filled<bool>(cap, false),
+        sibling_count: Vec.new<u16>(),
+        parent_slot: Vec.new<u16>(),
+        per_slot_dispatch: Vec.new<bool>(),
         failed_mod_ids: Vec.new<str>(),
         hook_sub_offsets: Vec.new<u32>(),
         hook_sub_slots: Vec.new<u16>(),
@@ -269,7 +286,7 @@ pub fn BmodLoader.new() -> BmodLoader {
     }
 }
 
-/// Constructs a `BmodLoader` with `1024` empty slots and an explicit shadow-copy directory.
+/// Constructs an empty, lazily grown `BmodLoader` with an explicit shadow-copy directory.
 pub fn BmodLoader.with_shadow_dir(shadow_dir: str) -> BmodLoader {
     let ldr: BmodLoader = BmodLoader.new()
     if shadow_dir.len() > 0u64 {
@@ -705,8 +722,11 @@ priv fn clear_clot_meta_owner_range(base_slot: u32, start_off: u32, count: u32) 
 }
 
 priv fn loader_slot_is_occupied(ldr: BmodLoader, owners: [u16], slot_idx: u64) -> bool {
-    if slot_idx >= ldr.slots.len() || slot_idx >= MAX_MOD_SLOTS.to_u64() {
+    if slot_idx >= MAX_MOD_SLOTS.to_u64() {
         return true
+    }
+    if slot_idx >= ldr.slots.len() {
+        return owners[slot_idx] != RT_CLOT_META_NONE
     }
     ldr.slots[slot_idx].active
         || ldr.slots[slot_idx].quarantined
@@ -734,7 +754,7 @@ priv fn loader_sibling_tail_available(
     base_slot: u32,
     count: u64,
 ) -> bool {
-    if base_slot >= MAX_MOD_SLOTS || base_slot.to_u64() >= ldr.slots.len() {
+    if base_slot >= MAX_MOD_SLOTS {
         return false
     }
     let avail: u64 = (MAX_MOD_SLOTS - base_slot).to_u64()
@@ -746,15 +766,18 @@ priv fn loader_sibling_tail_available(
     while i < count {
         let su: u64 = base_slot.to_u64() + i
         if su >= ldr.slots.len() {
-            return false
-        }
-        let owned_by_base: bool = ldr.parent_slot[su] == base_tag
-        if ((ldr.slots[su].active || ldr.slots[su].quarantined) && !owned_by_base)
-            || ldr.sibling_count[su] != 0u16
-            || (ldr.parent_slot[su] != 0u16 && !owned_by_base)
-            || (owners[su] != RT_CLOT_META_NONE && !owned_by_base)
-        {
-            return false
+            if owners[su] != RT_CLOT_META_NONE {
+                return false
+            }
+        } else {
+            let owned_by_base: bool = ldr.parent_slot[su] == base_tag
+            if ((ldr.slots[su].active || ldr.slots[su].quarantined) && !owned_by_base)
+                || ldr.sibling_count[su] != 0u16
+                || (ldr.parent_slot[su] != 0u16 && !owned_by_base)
+                || (owners[su] != RT_CLOT_META_NONE && !owned_by_base)
+            {
+                return false
+            }
         }
         i += 1u64
     }
@@ -771,7 +794,7 @@ priv fn loader_find_free_slot_run_inner(
         return .None
     }
     let want: u64 = count.to_u64()
-    let n: u64 = std.num.min<u64>(ldr.slots.len(), MAX_MOD_SLOTS.to_u64())
+    let n: u64 = MAX_MOD_SLOTS.to_u64()
     if want > n {
         return .None
     }
@@ -797,7 +820,7 @@ priv fn loader_find_free_slot_run_inner(
 }
 
 priv fn loader_slot_usage_stats(ldr: BmodLoader, owners: [u16], mod_ids: [str]) -> (u64, u64, u64) {
-    let n: u64 = std.num.min<u64>(ldr.slots.len(), MAX_MOD_SLOTS.to_u64())
+    let n: u64 = MAX_MOD_SLOTS.to_u64()
     let used: u64 = 0u64
     let free: u64 = 0u64
     let cur_run: u64 = 0u64
@@ -1274,11 +1297,11 @@ priv fn activate_fused_siblings_c_and_loader(
     siblings: [FusedSiblingEntry],
     parent_granted_svc_mask: u64,
 ) -> (u32, u32) needs { RtC } {
-    if base_slot >= MAX_MOD_SLOTS || base_slot.to_u64() >= ldr.slots.len() {
+    if base_slot >= MAX_MOD_SLOTS {
         return (0u32, 0u32)
     }
     let bidx: u64 = base_slot.to_u64()
-    if ldr.parent_slot[bidx] != 0u16 {
+    if bidx < ldr.slots.len() && ldr.parent_slot[bidx] != 0u16 {
         return (0u32, 0u32)
     }
     let n: u64 = siblings.len()
@@ -1290,6 +1313,7 @@ priv fn activate_fused_siblings_c_and_loader(
     if !loader_sibling_tail_available(ldr, owners, base_slot, n) {
         return (0u32, 0u32)
     }
+    loader_ensure_slot_len(mut ldr, bidx + n)
     let old_cnt: u32 = if ldr.sibling_count[bidx].to_u64() == n {
         0u32
     } else {
@@ -2342,7 +2366,7 @@ priv fn rehearse_module(
     }
     rt_box_put<ui.UiContext>(uh, move screen_copy_bx)
 
-    let was_per_slot: bool = slot < MAX_MOD_SLOTS && ldr.per_slot_dispatch[slot.to_u64()]
+    let was_per_slot: bool = slot < MAX_MOD_SLOTS && slot.to_u64() < ldr.slots.len() && ldr.per_slot_dispatch[slot.to_u64()]
     let snap_active: Vec<bool> = Vec.with_capacity<bool>(if was_per_slot { run_len.to_u64() } else { 0u64 })
     let snap_quarantined: Vec<bool> = Vec.with_capacity<bool>(if was_per_slot { run_len.to_u64() } else { 0u64 })
     let snap_enabled: Vec<bool> = Vec.with_capacity<bool>(if was_per_slot { run_len.to_u64() } else { 0u64 })
@@ -2625,11 +2649,11 @@ priv fn install_module_ex(
     state_mode: u8,
     override_state: [u8],
 ) -> Result<BmodInstallOutcome, BmodLoadError> needs { sys.SysC, RtC, LoaderDyn } {
-    if slot >= MAX_MOD_SLOTS || slot.to_u64() >= ldr.slots.len() || !loader_path_ok(path) {
+    if slot >= MAX_MOD_SLOTS || !loader_path_ok(path) {
         return .Err(BmodLoadError { code: LOADER_ERR_INVALID, msg: "load_bmod_file: invalid slot or path" })
     }
     let idx: u64 = slot.to_u64()
-    if ldr.parent_slot[idx] != 0u16 {
+    if idx < ldr.slots.len() && ldr.parent_slot[idx] != 0u16 {
         return .Err(BmodLoadError {
             code: LOADER_ERR_INVALID,
             msg: "load_bmod_file: target slot is reserved as a fused sibling",
@@ -2644,9 +2668,10 @@ priv fn install_module_ex(
             })
         }
     }
+    let run_len: u32 = if mods.len() > 0u64 { mods.len().to_u32() } else { 1u32 }
+    loader_ensure_slot_len(mut ldr, idx + run_len.to_u64())
     let running: bool = loader_pack_has_active_slot(ldr, slot)
     let pack_any_q: bool = loader_pack_has_quarantined_slot(ldr, slot)
-    let run_len: u32 = if mods.len() > 0u64 { mods.len().to_u32() } else { 1u32 }
     let prev_active: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())
     let prev_enabled: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())
     let prev_quarantined: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())

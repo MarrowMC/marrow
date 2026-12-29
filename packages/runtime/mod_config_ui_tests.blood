@@ -317,6 +317,7 @@ test "mod_config_ui_open_draw_save_reload_escape_trap_and_custom_screen" {
         provide { McutDyn(sh) } {
             {
                 let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                loader_ensure_slot_len(mut c0.loader, MAX_MOD_SLOTS.to_u64())
                 let b0: HostBridge = rt_slot_take<HostBridge>(bh)
                 uit_mount_named_mod(mut c0, mut b0, menu_slot, "modmenu", wire.HOOK_HUD_2D | wire.HOOK_CLIENT_TICK)
                 uit_mount_named_mod(mut c0, mut b0, cfg_slot, "fast_trading", wire.HOOK_CONFIG_RELOAD)
@@ -497,6 +498,7 @@ test "mod_config_ui_open_draw_save_reload_escape_trap_and_custom_screen" {
                 assert st.schema_calls == 2u32
                 rt_slot_put<McutState>(sh, move st)
                 let c4: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                loader_ensure_slot_len(mut c4.loader, MAX_MOD_SLOTS.to_u64())
                 assert c4.builtin_screen == SCREEN_MOD_CONFIG
                 c4.loader.slots[cfg_slot.to_u64()].enabled = false
                 rt_builtin_ui_sync_from_bridge(mut c4, f_addr)
@@ -523,6 +525,7 @@ test "mod_config_ui_open_draw_save_reload_escape_trap_and_custom_screen" {
                 let _ = rt_dispatch_inner(f_addr, wire.HOOK_CLIENT_TICK)
                 {
                     let c5: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                    loader_ensure_slot_len(mut c5.loader, MAX_MOD_SLOTS.to_u64())
                     let b5: HostBridge = rt_slot_take<HostBridge>(bh)
                     assert c5.builtin_screen == 0u16 && c5.mod_cfg_ui is .None
                     assert b5.active_screen_id == 100u32
@@ -545,6 +548,7 @@ test "mod_config_ui_open_draw_save_reload_escape_trap_and_custom_screen" {
             let _ = rt_dispatch_inner(f_addr, wire.HOOK_CLIENT_TICK)
             {
                 let c6: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                loader_ensure_slot_len(mut c6.loader, MAX_MOD_SLOTS.to_u64())
                 let b6: HostBridge = rt_slot_take<HostBridge>(bh)
                 assert c6.builtin_screen == 0u16
                 assert b6.active_screen_id == 200u32

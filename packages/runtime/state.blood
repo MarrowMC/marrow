@@ -12484,7 +12484,7 @@ pub fn sync_mod_tables(mut core: RuntimeCore, mut bridge: HostBridge) {
             slot: s,
             id: "mod_${s}",
             caps_mask: 0u64,
-            hooks_mask: core.loader.slots[s.to_u64()].hooks_mask,
+            hooks_mask: if s.to_u64() < core.loader.slots.len() { core.loader.slots[s.to_u64()].hooks_mask } else { 0u64 },
             traps: core.agent.traps.counts[s.to_u64()],
             enabled: core.agent.mod_enabled[s.to_u64()],
             quarantined: core.agent.traps.quarantined[s.to_u64()],

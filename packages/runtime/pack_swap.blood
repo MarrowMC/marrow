@@ -2953,7 +2953,7 @@ priv fn ps_find_live_mod_owner(core: RuntimeCore, mod_id: str) -> LiveModOwner n
                 if entries[ei].id == mod_id {
                     let bslot: u32 = ps_get_clot_bmod_slot(cs)
                     let is_multi: bool = entries.len() > 1u64
-                        || (bslot < MAX_MOD_SLOTS && core.loader.sibling_count[bslot.to_u64()] > 1u16)
+                        || (bslot < MAX_MOD_SLOTS && bslot.to_u64() < core.loader.slots.len() && core.loader.sibling_count[bslot.to_u64()] > 1u16)
                     let mslot: u32 = if bslot < MAX_MOD_SLOTS && bslot.to_u64() < core.loader.slots.len()
                         && loader_pack_has_active_or_quarantined_slot(core.loader, bslot)
                     {
@@ -3019,7 +3019,7 @@ priv fn ps_find_live_mod_owner(core: RuntimeCore, mod_id: str) -> LiveModOwner n
             let root: u32 = loader_resolve_root_slot(core.loader, found_slot)
             return LiveModOwner {
                 found: true,
-                fused_multi: core.loader.sibling_count[root.to_u64()] > 1u16,
+                fused_multi: root.to_u64() < core.loader.slots.len() && core.loader.sibling_count[root.to_u64()] > 1u16,
                 mod_slot: root,
                 clot_slot: ps_find_clot_slot_for_mod_slot(root),
             }
@@ -3646,7 +3646,7 @@ priv fn ps_commit_staged_with(
                 let is_deser: bool = loader_is_deserialize_err(error)
                 let msg: str = error.msg.clone()
                 ps_set_clot_slot_raw(mut core, spare, 0u64, 0u64, 0u64, "")
-                if !replacing_bmod && core.loader.slots[target_slot.to_u64()].quarantined {
+                if !replacing_bmod && target_slot.to_u64() < core.loader.slots.len() && core.loader.slots[target_slot.to_u64()].quarantined {
                     let _u: bool = unload_bmod_slot_with_dyn(mut core.loader, target_slot)
                     ps_reset_mod_meta_slot(mut core, target_slot)
                 }
@@ -4134,11 +4134,14 @@ priv fn rt_mod_set_enabled_with_dyn(
     slot: u32,
     on: bool,
 ) -> i32 needs { sys.SysC, RtC, LoaderDyn } {
-    if slot >= MAX_MOD_SLOTS || slot.to_u64() >= core.loader.slots.len() {
+    if slot >= MAX_MOD_SLOTS {
         return PACK_SWAP_ERR_NOT_FOUND
     }
     let idx: u64 = slot.to_u64()
     if on {
+        if idx >= core.loader.slots.len() {
+            return PACK_SWAP_ERR_NOT_FOUND
+        }
         if core.loader.slots[idx].quarantined {
             return rt_mod_enable_quarantined_with_dyn(mut core, slot)
         }
@@ -4153,7 +4156,7 @@ priv fn rt_mod_set_enabled_with_dyn(
         return CTL_OK
     }
     core.agent.mod_enabled[idx] = false
-    if core.loader.slots[idx].active {
+    if idx < core.loader.slots.len() && core.loader.slots[idx].active {
         core.loader.slots[idx].enabled = false
         loader_refresh_hooks(mut core.loader)
         rt_rebuild_active_dyn_slots(mut core)

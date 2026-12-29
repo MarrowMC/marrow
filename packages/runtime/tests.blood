@@ -4237,6 +4237,7 @@ test "mvid_one_frame_cold_pbo_drains_without_dropping_and_preserves_frame_idx" {
 }
 
 priv fn test_mount_module(mut core: RuntimeCore, slot: u32, hooks_mask: u64) {
+    loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
     let idx: u64 = slot.to_u64()
     core.loader.slots[idx].active = true
     core.loader.slots[idx].enabled = true
@@ -5743,6 +5744,7 @@ test "world_read_mod_without_terrain_draw_publishes_caps_and_drains_ingest" {
 
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c0.loader, MAX_MOD_SLOTS.to_u64())
             assert compute_active_caps(c0, empty_metas) == 0u64
 
             // Bit-space guard: SVC_BIT_INPUT (1 << 1) on an active .bmod must NOT set ABI_CAP_WORLD_READ (1 << 1).
@@ -6780,6 +6782,7 @@ test "w6_rt_b3d_multimod_clot_mod_count_and_names" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let bh: u64 = bridge_handle()
             let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c0.loader, MAX_MOD_SLOTS.to_u64())
             c0.clot_addr = clot_addr
             c0.clot_len = clot_img.len()
             c0.clot_path = "mods/all5.clot"
@@ -7078,6 +7081,7 @@ test "w7_rt_save_dispatches_dynamic_mod_before_flush" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let bh: u64 = bridge_handle()
             let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c0.loader, MAX_MOD_SLOTS.to_u64())
             let b0: HostBridge = rt_slot_take<HostBridge>(bh)
             ensure_mod_meta_len(mut c0, mut b0, (leg_slot + 1u32).to_u64())
             c0.mod_count = leg_slot + 1u32
@@ -7191,6 +7195,7 @@ test "w7_rt_builtin_shadowed_mask_disables_and_restores" {
 
             // Single-mod data-only clot populates slot 0 cleanly with BUILTIN_MOD_COUNT == 0.
             let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c0.loader, MAX_MOD_SLOTS.to_u64())
             c0.clot_addrs[0u64] = addr_single
             c0.clot_lens[0u64] = img_single.len()
             c0.clot_gens[0u64] = 0u64
@@ -7219,6 +7224,7 @@ test "w7_rt_builtin_shadowed_mask_disables_and_restores" {
 
             // Unmounting clears clot meta slots cleanly.
             let c1: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c1.loader, MAX_MOD_SLOTS.to_u64())
             c1.clot_addrs[0u64] = 0u64
             c1.clot_lens[0u64] = 0u64
             c1.loader.slots[dslot].active = false
@@ -7452,6 +7458,7 @@ test "w8_rt_server_events_populate_current_event_and_clear" {
                 | wire.HOOK_ITEM_ACTION
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c0.loader, MAX_MOD_SLOTS.to_u64())
             let b0: HostBridge = rt_slot_take<HostBridge>(bh)
             ensure_mod_meta_len(mut c0, mut b0, (slot + 1u32).to_u64())
             c0.mod_count = slot + 1u32
@@ -8503,6 +8510,7 @@ test "w9_int1_fused_sibling_slots_rt_init_and_post_init" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let bh: u64 = bridge_handle()
             let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c0.loader, MAX_MOD_SLOTS.to_u64())
             let b0: HostBridge = rt_slot_take<HostBridge>(bh)
             assert c0.loader.sibling_count[base1.to_u64()] == 3u16
             assert loader_slot_parent(c0.loader, base1 + 1u32) == .Some(base1)
@@ -9155,6 +9163,7 @@ test "v15_rt_world_load_clears_port_bus_before_dispatch" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let bh: u64 = bridge_handle()
             let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c0.loader, MAX_MOD_SLOTS.to_u64())
             let b0: HostBridge = rt_slot_take<HostBridge>(bh)
             ensure_mod_meta_len(mut c0, mut b0, (slot + 1u32).to_u64())
             c0.mod_count = slot + 1u32
@@ -9224,6 +9233,7 @@ test "v15_rt_world_load_clears_port_bus_before_dispatch" {
 
             // Switching worlds with an empty world_dir also clears port_bus; fresh registrations work after.
             let c1: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c1.loader, MAX_MOD_SLOTS.to_u64())
             c1.world_dir = ""
             c1.loader.slots[slot.to_u64()].hooks_mask = 0u64
             c1.loader.active_hooks_mask = 0u64
@@ -9308,6 +9318,7 @@ test "v17_rt_server_event_resolves_block_hash" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let bh: u64 = bridge_handle()
             let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c0.loader, MAX_MOD_SLOTS.to_u64())
             let b0: HostBridge = rt_slot_take<HostBridge>(bh)
             c0.clot_addr = a0
             c0.clot_len = clot0.len()
@@ -10788,6 +10799,7 @@ test "i336_rt_client_command_dispatch_isolation_and_cancel" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let bh: u64 = bridge_handle()
             let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c0.loader, MAX_MOD_SLOTS.to_u64())
             let b0: HostBridge = rt_slot_take<HostBridge>(bh)
             assert b0.config.lookup(CFG_CLIENT_COMMAND_REGION) is .None
             assert b0.client_command_mailbox_addr == mb_addr
@@ -10947,6 +10959,7 @@ test "v52_rt_zip_pack_rejects_control_and_whitespace_only" {
             let bh: u64 = bridge_handle()
             let dslot: u64 = BUILTIN_MOD_COUNT.to_u64()
             let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c0.loader, MAX_MOD_SLOTS.to_u64())
             c0.clot_addrs[0u64] = img_addr
             c0.clot_lens[0u64] = img.len()
             c0.loader.slots[dslot].active = true
@@ -11463,6 +11476,7 @@ test "v78_rt_block_break_creative_flag_and_chunk_overflow_skip" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let bh: u64 = bridge_handle()
             let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c0.loader, MAX_MOD_SLOTS.to_u64())
             let b0: HostBridge = rt_slot_take<HostBridge>(bh)
             ensure_mod_meta_len(mut c0, mut b0, (slot + 1u32).to_u64())
             c0.mod_count = slot + 1u32
@@ -11755,6 +11769,7 @@ test "v85_rt_block_break_committed_flag_and_no_place_leak" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let bh: u64 = bridge_handle()
             let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c0.loader, MAX_MOD_SLOTS.to_u64())
             let b0: HostBridge = rt_slot_take<HostBridge>(bh)
             ensure_mod_meta_len(mut c0, mut b0, (slot + 1u32).to_u64())
             c0.mod_count = slot + 1u32
@@ -12461,6 +12476,7 @@ test "v123_rt_flush_interns_chunk_forces_frame_end_edges_and_blocked_world_load"
             }
             let slot: u32 = BUILTIN_MOD_COUNT
             let c1: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c1.loader, MAX_MOD_SLOTS.to_u64())
             let b1: HostBridge = rt_slot_take<HostBridge>(bh)
             ensure_mod_meta_len(mut c1, mut b1, (slot + 1u32).to_u64())
             c1.mod_count = slot + 1u32
@@ -12588,6 +12604,7 @@ priv fn key_edge_run(hook: u64, ticks_per_4_frames: u32) -> (u32, u32) needs { s
     let mask: u64 = wire.HOOK_CLIENT_TICK | wire.HOOK_INPUT | wire.HOOK_FRAME_BEGIN | wire.HOOK_WORLD_RENDER_INSTANCED
         | wire.HOOK_WORLD_POST | wire.HOOK_HUD_2D | wire.HOOK_FRAME_END
     let c: RuntimeCore = rt_slot_take<RuntimeCore>(RtC.mrt_slot_get(SLOT_CORE))
+    loader_ensure_slot_len(mut c.loader, MAX_MOD_SLOTS.to_u64())
     let b: HostBridge = rt_slot_take<HostBridge>(bridge_handle())
     ensure_mod_meta_len(mut c, mut b, (slot + 1u32).to_u64())
     c.mod_count = slot + 1u32
@@ -15275,6 +15292,7 @@ test "issue_948_block_hooks_drain_ingest_before_mod_reads_get_block" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let bh: u64 = bridge_handle()
             let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c0.loader, MAX_MOD_SLOTS.to_u64())
             let b0: HostBridge = rt_slot_take<HostBridge>(bh)
             ensure_mod_meta_len(mut c0, mut b0, (slot + 1u32).to_u64())
             c0.mod_count = slot + 1u32

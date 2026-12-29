@@ -303,6 +303,7 @@ test "rt_entity_event_ext_hook_dispatch_validation_and_quarantine" {
             let _t2: u32 = rt_dispatch_inner(f_addr, dispatch_word)
         }
         let c_q: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        loader_ensure_slot_len(mut c_q.loader, MAX_MOD_SLOTS.to_u64())
         assert c_q.loader.slots[slot.to_u64()].quarantined
         assert c_q.loader.active_ext_hooks_mask == 0u64
         assert (c_q.active_hooks_mask & wire.EXT_HOOK_ACTIVE_BIT) == 0u64
@@ -646,6 +647,7 @@ test "rt_block_interact_committed_dispatch_hit_ingest_cancel_noop_and_quarantine
             let _t2: u32 = rt_dispatch_inner(f_addr, dispatch_word)
         }
         let cq1: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        loader_ensure_slot_len(mut cq1.loader, MAX_MOD_SLOTS.to_u64())
         assert cq1.loader.slots[bic_a.to_u64()].quarantined
         assert !cq1.loader.slots[bic_b.to_u64()].quarantined
         assert (cq1.active_hooks_mask & wire.EXT_HOOK_ACTIVE_BIT) != 0u64
@@ -660,6 +662,7 @@ test "rt_block_interact_committed_dispatch_hit_ingest_cancel_noop_and_quarantine
             let _t5: u32 = rt_dispatch_inner(f_addr, dispatch_word)
         }
         let cq2: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        loader_ensure_slot_len(mut cq2.loader, MAX_MOD_SLOTS.to_u64())
         assert cq2.loader.slots[bic_b.to_u64()].quarantined
         assert cq2.loader.active_ext_hooks_mask == 0u64
         assert (cq2.active_hooks_mask & wire.EXT_HOOK_ACTIVE_BIT) == 0u64
@@ -1295,6 +1298,7 @@ test "rt_client_entity_interact_dispatch_cancel_and_gates" {
             let _t2: u32 = rt_dispatch_inner(f_addr, cli_word)
         }
         let cq: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        loader_ensure_slot_len(mut cq.loader, MAX_MOD_SLOTS.to_u64())
         assert cq.loader.slots[both_s.to_u64()].quarantined
         assert !cq.loader.slots[srv_s.to_u64()].quarantined
         assert cq.loader.active_ext_hooks_mask == 0u64
@@ -2389,6 +2393,7 @@ test "rt_client_sound_watch_dispatch_filter_cancel_and_gates" {
             let _t2: u32 = rt_dispatch_inner(f_addr, cli_word)
         }
         let cq: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        loader_ensure_slot_len(mut cq.loader, MAX_MOD_SLOTS.to_u64())
         assert cq.loader.slots[sa.to_u64()].quarantined
         assert !cq.loader.slots[sb.to_u64()].quarantined
         rt_slot_put<RuntimeCore>(ch, move cq)
@@ -3545,6 +3550,7 @@ test "issue_1488_rt_screenshot_saved_local_only_and_non_cancellable" {
 
         // When only the remote server-pushed mod remains enabled, EXT_HOOK_SCREENSHOT_SAVED is masked off so host retains 0 RAM.
         let c1: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        loader_ensure_slot_len(mut c1.loader, MAX_MOD_SLOTS.to_u64())
         let b1: HostBridge = rt_slot_take<HostBridge>(bh)
         c1.agent.mod_enabled[s_local.to_u64()] = false
         c1.loader.slots[s_local.to_u64()].enabled = false
@@ -3558,6 +3564,7 @@ test "issue_1488_rt_screenshot_saved_local_only_and_non_cancellable" {
 
         // Dedicated server also masks off EXT_HOOK_SCREENSHOT_SAVED and skips dispatch.
         let c2: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        loader_ensure_slot_len(mut c2.loader, MAX_MOD_SLOTS.to_u64())
         let b2: HostBridge = rt_slot_take<HostBridge>(bh)
         c2.agent.mod_enabled[s_local.to_u64()] = true
         c2.loader.slots[s_local.to_u64()].enabled = true

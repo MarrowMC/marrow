@@ -490,6 +490,7 @@ test "domain_lock_concurrent_dispatch_isolation_and_lifecycle" {
             let bh: u64 = bridge_handle()
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             let srv_caps: u64 = abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_WORLD_READ | abi_vtable.SVC_BIT_WORLD_WRITE | abi_vtable.SVC_BIT_UI
             let cli_caps: u64 = abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI | abi_vtable.SVC_BIT_WORLD_READ
             test_mount_module(mut c_sl[0u64], 0u32, wire.HOOK_SERVER_TICK | wire.HOOK_CHUNK_GEN)

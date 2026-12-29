@@ -196,6 +196,7 @@ priv fn wbt_seed_mods() needs { RtC } {
         let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
         let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
         let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+        loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
         c_sl[0u64].agent.mod_enabled[0u64] = true
         c_sl[0u64].agent.mod_last_us[0u64] = 42u32
         c_sl[0u64].loader.slots[0u64].version = "0.2.0"
@@ -1098,6 +1099,7 @@ test "workbench_ui_escape_blur_then_close_and_input_privacy" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             c_sl[0u64].loader.slots[0u64].active = true
             c_sl[0u64].loader.slots[0u64].enabled = true
             c_sl[0u64].loader.slots[0u64].hooks_mask = wire.HOOK_INPUT | wire.HOOK_HUD_2D | wire.HOOK_CLIENT_TICK
@@ -1388,6 +1390,7 @@ test "workbench_ui_caps_badge_distinguishes_svc_bits_and_manifest_caps" {
             if ch_d != 0u64 {
                 let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch_d)
                 let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
                 let si: u64 = 0u64
                 while si < 6u64 {
                     c_sl[0u64].loader.slots[si].active = false
@@ -1422,6 +1425,7 @@ test "workbench_ui_caps_badge_distinguishes_svc_bits_and_manifest_caps" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             let si: u64 = 0u64
             while si < 6u64 {
                 c_sl[0u64].agent.mod_enabled[si] = true
@@ -1480,6 +1484,7 @@ test "workbench_ui_data_only_remote_pack_badge_and_version" {
             if ch_d != 0u64 {
                 let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch_d)
                 let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
                 let si: u64 = 0u64
                 while si < 4u64 {
                     c_sl[0u64].loader.slots[si].active = false
@@ -1517,6 +1522,7 @@ test "workbench_ui_data_only_remote_pack_badge_and_version" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             let si: u64 = 0u64
             while si < 4u64 {
                 c_sl[0u64].agent.mod_enabled[si] = true
@@ -1872,6 +1878,7 @@ test "workbench_ui_badge_uses_per_revision_traps_after_rollback" {
             if ch_d != 0u64 {
                 let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch_d)
                 let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
                 c_sl[0u64].loader.slots[0u64].active = false
                 c_sl[0u64].loader.slots[0u64].quarantined = false
                 c_sl[0u64].loader.slots[0u64].trap_count = 0u32
@@ -1897,6 +1904,7 @@ test "workbench_ui_badge_uses_per_revision_traps_after_rollback" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             c_sl[0u64].agent.mod_enabled[0u64] = true
             c_sl[0u64].agent.mod_last_us[0u64] = 18u32
             c_sl[0u64].agent.traps.counts[0u64] = 2u32
@@ -1941,6 +1949,7 @@ test "workbench_ui_badge_uses_per_revision_traps_after_rollback" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             c_sl[0u64].loader.slots[0u64].trap_count = 0u32
             agent.clear_mod_quarantine(mut c_sl[0u64].agent, 0u32)
             assert c_sl[0u64].agent.traps.counts[0u64] == 2u32
@@ -1964,6 +1973,7 @@ test "workbench_ui_badge_uses_per_revision_traps_after_rollback" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             c_sl[0u64].loader.slots[0u64].trap_count = 1u32
             c_sl[0u64].agent.traps.counts[0u64] = 3u32
             rt_box_put<RuntimeCore>(ch, move c_bx)
@@ -1979,6 +1989,7 @@ test "workbench_ui_badge_uses_per_revision_traps_after_rollback" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             c_sl[0u64].loader.slots[0u64].trap_count = 0u32
             c_sl[0u64].loader.slots[0u64].quarantined = true
             c_sl[0u64].agent.traps.quarantined[0u64] = true
@@ -1996,6 +2007,7 @@ test "workbench_ui_badge_uses_per_revision_traps_after_rollback" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             c_sl[0u64].loader.slots[0u64].active = false
             c_sl[0u64].loader.slots[0u64].quarantined = false
             c_sl[0u64].loader.slots[0u64].trap_count = 0u32

@@ -322,6 +322,7 @@ test "issue_765_trap_quarantine_and_no_stale_leak_across_calls" {
         }
 
         let core: RuntimeCore = RuntimeCore.new()
+        loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
         core.diag_ring_addr = dg_addr
         let idx: u64 = slot.to_u64()
         core.loader.slots[idx].active = true
@@ -414,6 +415,7 @@ test "issue_765_trap_quarantine_and_no_stale_leak_across_calls" {
 
             // 4. Standalone dispatch_hook_with_dyn also clears stale errors and attaches fresh ones.
             let ldr: BmodLoader = BmodLoader.new()
+            loader_ensure_slot_len(mut ldr, MAX_MOD_SLOTS.to_u64())
             let s_ldr: u32 = 15u32
             ldr.slots[s_ldr.to_u64()].active = true
             ldr.slots[s_ldr.to_u64()].enabled = true

@@ -180,6 +180,7 @@ test "issue_1996_rt_tw_allowlist_plan_scratch_and_eligibility" {
         let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
         defer RtC.mrt_free(f_addr)
         let core: RuntimeCore = RuntimeCore.new()
+        loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
         core.initialized = true
         core.loader.slots[4u64].active = true
         core.loader.slots[4u64].enabled = true
@@ -691,6 +692,7 @@ test "issue_2343_rt_tw_scratch_drain_lifecycle_and_isolation" {
         assert RtC.mrt_tw_scratch_put(slot_a, 3u32, 6u32, 0x505u64) == 1i32
         RtC.mrt_tw_quiesce_all()
         let ldr: BmodLoader = BmodLoader.new()
+        loader_ensure_slot_len(mut ldr, MAX_MOD_SLOTS.to_u64())
         ldr.slots[slot_a.to_u64()].active = true
         ldr.slots[slot_a.to_u64()].dyn_slot = 0u32
         provide { LoaderDyn = TwtRetireDrainDyn(cap_h) } {

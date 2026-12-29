@@ -817,6 +817,7 @@ test "spine_builtin_ui_deferred_open_escape_and_input_isolation" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             c_sl[0u64].loader.slots[0u64].active = true
             c_sl[0u64].loader.slots[0u64].enabled = true
             c_sl[0u64].loader.slots[0u64].hooks_mask = wire.HOOK_INPUT | wire.HOOK_HUD_2D
@@ -1078,6 +1079,7 @@ test "spine_op_core_tick_and_server_tick_us_profiler" {
                 let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
                 let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
                 let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
                 c_sl[0u64].agent.profiler = diag.FrameProfiler.new()
                 c_sl[0u64].loader.slots[0u64].active = true
                 c_sl[0u64].loader.slots[0u64].enabled = true
@@ -1102,6 +1104,7 @@ test "spine_op_core_tick_and_server_tick_us_profiler" {
                     let ch_s: u64 = RtC.mrt_slot_get(SLOT_CORE)
                     let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch_s)
                     let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                    loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
                     rt_dispatch_config_reload_with(mut c_sl[0u64])
                     rt_box_put<RuntimeCore>(ch_s, move c_bx)
                     let st_cr: SpineDynState = std.hot.box_take<SpineDynState>(sh)
@@ -1146,6 +1149,7 @@ test "spine_op_core_tick_and_server_tick_us_profiler" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             let sum: diag.StatSummary = diag.RingStats.summary(c_sl[0u64].agent.profiler.server_tick_us)
             assert sum.count == 1u32 && sum.max_us == 2500u32
             assert c_sl[0u64].agent.profiler.slot_last_us[0u64] == 2500u32
@@ -1208,6 +1212,7 @@ test "spine_pack_swap_staging_and_allowed_svc_mask" {
                 let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
                 let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
                 let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
                 c_sl[0u64].pack_swap_staging = true
                 c_sl[0u64].loader.failed_mod_ids.clear()
                 rt_box_put<RuntimeCore>(ch, move c_bx)
@@ -1229,6 +1234,7 @@ test "spine_pack_swap_staging_and_allowed_svc_mask" {
                 let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
                 let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
                 let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
                 assert c_sl[0u64].loader.failed_mod_ids.len() == 0u64
                 assert !c_sl[0u64].loader.slots[0u64].active
                 // try_load_clot_bmod_post_init_with_dyn also skips while staging.
@@ -1263,6 +1269,7 @@ test "spine_pack_swap_staging_and_allowed_svc_mask" {
                 let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
                 let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
                 let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
                 c_sl[0u64].host_svc_caps_mask = RT_SVC_CLIENT_REMOTE_MASK
                 let rc_bad: i32 = provide { MockFusedDyn(mst_bad) } {
                     rt_load_clot_bmod_slot_with_dyn(mut c_sl[0u64], 0u32, cache_dir, f_addr, RT_SVC_REMOTE_BASE_MASK)
@@ -1291,6 +1298,7 @@ test "spine_pack_swap_staging_and_allowed_svc_mask" {
                 let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
                 let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
                 let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
                 let rc_ok: i32 = provide { MockFusedDyn(mst_ok) } {
                     rt_load_clot_bmod_slot_with_dyn(mut c_sl[0u64], 0u32, cache_dir, f_addr, RT_SVC_REMOTE_BASE_MASK)
                 }

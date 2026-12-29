@@ -411,6 +411,7 @@ test "rt_jobs_vtable_guard_traps_quarantine_and_lifecycle" {
         let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
         let c_cfg: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
         let c_cfg_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_cfg)
+        loader_ensure_slot_len(mut c_cfg_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
         assert apply_config_inner(mut c_cfg_sl[0u64], 0u64, "marrow.jobs.threads", "3") == 0i32
         assert apply_config_inner(mut c_cfg_sl[0u64], 0u64, "jobs.threads", "nope") == -2i32
         assert apply_config_inner(mut c_cfg_sl[0u64], 0u64, "marrow.jobs.mod.lod.max_threads", "2") == 0i32
@@ -544,6 +545,7 @@ test "rt_jobs_vtable_guard_traps_quarantine_and_lifecycle" {
         let _ = rt_dispatch(f_addr, wire.HOOK_CLIENT_TICK)
         let c_chk: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
         let c_chk_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_chk)
+        loader_ensure_slot_len(mut c_chk_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
         assert c_chk_sl[0u64].loader.slots[10u64].trap_count == 3u32
         assert c_chk_sl[0u64].loader.slots[10u64].quarantined
         rt_box_put<RuntimeCore>(ch, move c_chk)
@@ -627,6 +629,7 @@ test "rt_jobs_stateful_worker_reads_17mib_clot_and_clears_on_lifecycle" {
         let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
         let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
         let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+        loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
         assert apply_config_inner(mut c_sl[0u64], 0u64, "marrow.jobs.threads", "4") == 0i32
         assert apply_config_inner(mut c_sl[0u64], 0u64, "world_dir", "${tmp.path()}/w1") == 0i32
         assert sys.SysC.msys_dyn_load_slot(dyn_slot, lib_path, "${tmp.path()}/shadow") == 0i32

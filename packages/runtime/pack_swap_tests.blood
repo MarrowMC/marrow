@@ -556,6 +556,7 @@ test "pack_swap_full_baseline_a_b_baseline_and_preservation" {
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
             c_sl[0u64].diag_ring_addr = diag_addr
             c_sl[0u64].dev_mode = true
             c_sl[0u64].dev_flags_locked = true
@@ -587,6 +588,7 @@ test "pack_swap_full_baseline_a_b_baseline_and_preservation" {
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             defer rt_box_put<RuntimeCore>(ch, move c_bx)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
 
             // 1. Load baseline.
             assert rt_pack_swap_begin_with(mut c_sl[0u64], j_base, pst_ample_budget()) == 0i32
@@ -821,6 +823,7 @@ test "pack_swap_bld001_budget_fail_closed_before_teardown_and_warn" {
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             defer rt_box_put<RuntimeCore>(ch, move c_bx)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
 
             // Warn threshold triggers notice while succeeding.
             let warn_b: CdylibBudget = CdylibBudget { total_loaded: 7u32, warn_at: 8u32, hard_cap: 10u32, os_limit: 512u32 }
@@ -992,6 +995,7 @@ test "pack_swap_single_lifecycle_r1_r2_rollback_ring_and_unload" {
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             defer rt_box_put<RuntimeCore>(ch, move c_bx)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
 
             // Mount fused 2-mod boot pack at slot 0.
             let j_boot: str = "{\"mode\":\"baseline\",\"slots\":[{\"slot\":0,\"path\":${pst_json_escape(p_fused)},\"data_only\":true}]}"
@@ -1362,6 +1366,7 @@ test "pack_swap_quarantine_enable_restart_and_disable_cleanup" {
             let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
             defer rt_box_put<RuntimeCore>(ch, move c_bx)
             let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
 
             let cs: i32 = rt_pack_stage_single_with(mut c_sl[0u64], "{\"path\":${pst_json_escape(p_a)},\"policy\":\"local\",\"rev\":1}", pst_ample_budget())
             assert cs >= 0i32

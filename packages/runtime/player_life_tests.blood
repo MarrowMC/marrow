@@ -196,6 +196,7 @@ priv fn rtpl_run_case(host_flags: u32) needs {
         let full_svc1: u64 = abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_WORLD_READ | abi_vtable.SVC_BIT_WORLD_WRITE
         {
             let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut c0.loader, MAX_MOD_SLOTS.to_u64())
             let b0: HostBridge = rt_slot_take<HostBridge>(bh)
             ensure_mod_meta_len(mut c0, mut b0, (base + 3u32).to_u64())
             c0.mod_count = base + 3u32
@@ -309,6 +310,7 @@ priv fn rtpl_run_case(host_flags: u32) needs {
         let _t3: u32 = rt_dispatch_inner(f_addr, wire.EXT_HOOK_DISPATCH_TAG | 1u64)
         {
             let cq: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            loader_ensure_slot_len(mut cq.loader, MAX_MOD_SLOTS.to_u64())
             assert cq.loader.slots[base.to_u64()].quarantined
             assert !cq.loader.slots[(base + 1u32).to_u64()].quarantined
             assert cq.loader.active_ext_hooks_mask == wire.EXT_HOOK_PLAYER_RESPAWN
