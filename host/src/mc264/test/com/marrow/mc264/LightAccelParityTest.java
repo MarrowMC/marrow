@@ -1936,6 +1936,102 @@ public final class LightAccelParityTest {
                 check(afterEvict.size() == 3 && afterEvict.adds == 3, "evicted slot re-adds all 3 neighbors");
             }
 
+            // #3632: updateSkyColumnFast delays the 4 neighbor source-height reads until a column
+            // actually writes a new 15 at ay != lowestY (0 neighbor reads and 0 adjacent-chunk
+            // lookups on already-lit columns or 1-block openings at lowestY).
+            {
+                final int[] cnt = new int[3]; // [reads, adjReads, chunkLookups]
+                final class SkyGridChunk implements net.minecraft.world.level.chunk.LightChunkGetter,
+                    net.minecraft.world.level.chunk.LightChunk {
+                    final SkyGridChunk[] grid;
+                    final net.minecraft.world.level.lighting.ChunkSkyLightSources sky;
+                    SkyGridChunk(SkyGridChunk[] grid, int cx, int cz, int y) {
+                        this.grid = grid;
+                        grid[(cz + 1) * 3 + (cx + 1)] = this;
+                        this.sky = new net.minecraft.world.level.lighting.ChunkSkyLightSources(this) {
+                            @Override public int getLowestSourceY(int x, int z) {
+                                cnt[0]++;
+                                if (cx != 0 || cz != 0) cnt[1]++;
+                                return y;
+                            }
+                        };
+                    }
+                    @Override public net.minecraft.world.level.chunk.LightChunk getChunkForLighting(int x, int z) {
+                        cnt[2]++;
+                        return grid[(z + 1) * 3 + (x + 1)];
+                    }
+                    @Override public net.minecraft.world.level.BlockGetter getLevel() { return this; }
+                    @Override public int getHeight() { return 16; }
+                    @Override public int getMinY() { return 0; }
+                    @Override public net.minecraft.world.level.lighting.ChunkSkyLightSources getSkyLightSources() { return sky; }
+                    @Override public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(BlockPos p) { throw new AssertionError(); }
+                    @Override public net.minecraft.world.level.block.state.BlockState getBlockState(BlockPos p) { throw new AssertionError(); }
+                    @Override public net.minecraft.world.level.material.FluidState getFluidState(BlockPos p) { throw new AssertionError(); }
+                    @Override public void findBlockLightSources(java.util.function.BiConsumer<BlockPos, net.minecraft.world.level.block.state.BlockState> f) {}
+                }
+                final class SkyStorageView extends net.minecraft.world.level.lighting.SkyLightSectionStorage {
+                    SkyStorageView() { super(null); }
+                    net.minecraft.world.level.lighting.DataLayerStorageMap<?> map() { return updatingSectionData; }
+                }
+                var sMap = new SkyStorageView().map();
+                var hsc = new LightAccelRuntime.EngineScratch();
+                var hcow = new LightAccelRuntime.CowBuckets();
+                var hChanged = new LongOpenHashSet();
+                var hAff = new LongOpenHashSet();
+                var hCols = new LongOpenHashSet();
+                var hTop = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+                var hNodes = new LongOpenHashSet();
+                long hsk = SectionPos.asLong(0, 0, 0);
+                hCols.add(hsk);
+                hTop.put(hsk, 1);
+
+                SkyGridChunk[] g12 = new SkyGridChunk[9];
+                for (int cz = -1; cz <= 1; cz++) for (int cx = -1; cx <= 1; cx++) {
+                    new SkyGridChunk(g12, cx, cz, (cx == 0 && cz == 0) ? 0 : 12);
+                }
+                // Lit 16x16: 256 central reads, 0 adjacent reads, 1 chunk lookup, layer untouched.
+                DataLayer litLayer = new DataLayer(15);
+                hcow.put(hsk, litLayer);
+                for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) hNodes.add(BlockPos.asLong(x, 1, z));
+                java.util.Arrays.fill(cnt, 0);
+                LightAccelRuntime.skyCheckNodes(hsc, g12[4], sMap, hcow, hChanged, hAff, hCols, hTop, 0, hNodes);
+                check(cnt[0] == 256 && cnt[1] == 0 && cnt[2] == 1 && hcow.get(hsk) == litLayer
+                    && hChanged.isEmpty() && hAff.isEmpty() && hsc.incT == 512 && hsc.decT == 512,
+                    "lit 16x16 skips all neighbor height reads (reads=" + cnt[0] + " adj=" + cnt[1] + " chunks=" + cnt[2] + ")");
+                hsc.incH = hsc.incT; hsc.decH = hsc.decT; hsc.clearCaches();
+
+                // 1-block-tall dark opening strictly at ay == lowestY (0) on a corner: still 0 neighbor reads.
+                DataLayer oneDark = new DataLayer(15);
+                oneDark.set(0, 0, 0, 0);
+                hcow.put(hsk, oneDark);
+                hNodes.add(BlockPos.asLong(0, 1, 0));
+                java.util.Arrays.fill(cnt, 0);
+                LightAccelRuntime.skyCheckNodes(hsc, g12[4], sMap, hcow, hChanged, hAff, hCols, hTop, 0, hNodes);
+                check(cnt[0] == 1 && cnt[1] == 0 && cnt[2] == 1 && hsc.incT == 4 && hcow.get(hsk).get(0, 0, 0) == 15,
+                    "1-block dark corner at lowestY skips neighbor reads and queues source");
+                hChanged.clear(); hAff.clear(); hsc.incH = hsc.incT; hsc.decH = hsc.decT; hsc.clearCaches();
+
+                // Dark corner with edgeY=12: reads neighbors once and queues 13 increases (1 node + 12 strip).
+                hcow.put(hsk, new DataLayer());
+                hNodes.add(BlockPos.asLong(0, 1, 0));
+                java.util.Arrays.fill(cnt, 0);
+                LightAccelRuntime.skyCheckNodes(hsc, g12[4], sMap, hcow, hChanged, hAff, hCols, hTop, 0, hNodes);
+                check(cnt[0] == 5 && cnt[1] == 2 && cnt[2] == 3 && hsc.incT == 26,
+                    "dark corner edgeY=12 reads 4 neighbors once and queues 13 increases, got incT=" + hsc.incT);
+                hChanged.clear(); hAff.clear(); hsc.incH = hsc.incT; hsc.decH = hsc.decT; hsc.clearCaches();
+
+                // Dark corner with missing (null) adjacent chunks: falls back to MIN_VALUE and queues 2 increases.
+                SkyGridChunk[] gMissing = new SkyGridChunk[9];
+                new SkyGridChunk(gMissing, 0, 0, 0);
+                hcow.put(hsk, new DataLayer());
+                hNodes.add(BlockPos.asLong(0, 1, 0));
+                java.util.Arrays.fill(cnt, 0);
+                LightAccelRuntime.skyCheckNodes(hsc, gMissing[4], sMap, hcow, hChanged, hAff, hCols, hTop, 0, hNodes);
+                check(cnt[0] == 3 && cnt[1] == 0 && hsc.incT == 4,
+                    "dark corner with missing adjacent chunks falls back cleanly, got incT=" + hsc.incT);
+                hsc.incH = hsc.incT; hsc.decH = hsc.decT; hsc.clearCaches();
+            }
+
             // #3097: scanBlockEmitBits packed-word scan matches voxel-by-voxel order for 5..8 bits,
             // skips unused trailing lanes in the final word, and handles emissive palette entry 0.
             for (int width : new int[] { 5, 6, 7, 8 }) {

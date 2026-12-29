@@ -3328,7 +3328,7 @@ public final class LightAccelRuntime {
         return steps;
     }
 
-    private static void skyCheckNodes(
+    static void skyCheckNodes(
         EngineScratch sc, LightChunkGetter chunkSrc, DataLayerStorageMap<?> updMap, CowBuckets cow,
         LongSet changed, LongSet affected, LongSet colsWithSrc, Long2IntOpenHashMap topSecs,
         int curLowestSecY, LongOpenHashSet nodes
@@ -3426,28 +3426,12 @@ public final class LightAccelRuntime {
                 rsy--;
             }
         }
-        int maxNbr;
-        if (!onEdgeXZ) {
-            LightChunk c = sc.getChunk(chunkSrc, sx, sz);
-            ChunkSkyLightSources cs = (c != null) ? c.getSkyLightSources() : null;
-            if (cs != null) {
-                int n1 = Math.max(cs.getLowestSourceY(lx - 1, lz), cs.getLowestSourceY(lx + 1, lz));
-                int n2 = Math.max(cs.getLowestSourceY(lx, lz - 1), cs.getLowestSourceY(lx, lz + 1));
-                maxNbr = Math.max(n1, n2);
-            } else {
-                maxNbr = Integer.MIN_VALUE;
-            }
-        } else {
-            maxNbr = Math.max(
-                Math.max(getLowestSkyY(sc, chunkSrc, x - 1, z, Integer.MIN_VALUE),
-                    getLowestSkyY(sc, chunkSrc, x + 1, z, Integer.MIN_VALUE)),
-                Math.max(getLowestSkyY(sc, chunkSrc, x, z - 1, Integer.MIN_VALUE),
-                    getLowestSkyY(sc, chunkSrc, x, z + 1, Integer.MIN_VALUE)));
-        }
         int startY = Math.max(lowestY, botBlock);
         int asy = startY >> 4;
         int topSy = topSecs.get(colKey);
         if (topSy != curLowestSecY) {
+            boolean haveMaxNbr = false;
+            int maxNbr = Integer.MIN_VALUE;
             addLoop:
             while (asy < topSy) {
                 int as = sc.fetchSec(updMap, cow, sx, asy, sz);
@@ -3470,8 +3454,16 @@ public final class LightAccelRuntime {
                         if (wb == null) wb = sc.ensureWritable(updMap, cow, changed, as, ask);
                         setNibble(wb, lx, ay & 15, lz, 15);
                         touched = true;
-                        if (ay < maxNbr || ay == lowestY) {
+                        if (ay == lowestY) {
                             sc.pushInc(BlockPos.asLong(x, ay, z), BfsConstants.ADD_SKY_SOURCE_ENTRY);
+                        } else {
+                            if (!haveMaxNbr) {
+                                maxNbr = maxNeighborSkyY(sc, chunkSrc, x, z, sx, sz, lx, lz, onEdgeXZ);
+                                haveMaxNbr = true;
+                            }
+                            if (ay < maxNbr) {
+                                sc.pushInc(BlockPos.asLong(x, ay, z), BfsConstants.ADD_SKY_SOURCE_ENTRY);
+                            }
                         }
                     }
                     if (touched) sc.markAffectedStrip(affected, as, ask, x, z, yStart, secTop, onEdgeXZ);
@@ -3479,6 +3471,27 @@ public final class LightAccelRuntime {
                 asy++;
             }
         }
+    }
+
+    private static int maxNeighborSkyY(
+        EngineScratch sc, LightChunkGetter chunkSrc,
+        int x, int z, int sx, int sz, int lx, int lz, boolean onEdgeXZ
+    ) {
+        if (!onEdgeXZ) {
+            LightChunk c = sc.getChunk(chunkSrc, sx, sz);
+            ChunkSkyLightSources cs = (c != null) ? c.getSkyLightSources() : null;
+            if (cs == null) {
+                return Integer.MIN_VALUE;
+            }
+            int n1 = Math.max(cs.getLowestSourceY(lx - 1, lz), cs.getLowestSourceY(lx + 1, lz));
+            int n2 = Math.max(cs.getLowestSourceY(lx, lz - 1), cs.getLowestSourceY(lx, lz + 1));
+            return Math.max(n1, n2);
+        }
+        return Math.max(
+            Math.max(getLowestSkyY(sc, chunkSrc, x - 1, z, Integer.MIN_VALUE),
+                getLowestSkyY(sc, chunkSrc, x + 1, z, Integer.MIN_VALUE)),
+            Math.max(getLowestSkyY(sc, chunkSrc, x, z - 1, Integer.MIN_VALUE),
+                getLowestSkyY(sc, chunkSrc, x, z + 1, Integer.MIN_VALUE)));
     }
 
     private static int skyPropagateDecrease(
