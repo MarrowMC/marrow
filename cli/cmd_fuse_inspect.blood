@@ -1059,6 +1059,103 @@ priv fn fuse_detect_unwired_hook_warnings(
     out
 }
 
+/// Maximum parallel subscribers per terrain stage, matching `runtime.RT_TW_MAX_SUBS` (`MRT_TW_MAX_SUBS`).
+priv const FUSE_TERRAIN_WORKER_MAX_SUBS: u64 = 64u64
+/// Union of the four terrain-worker hook bits evaluated by `runtime.rt_tw_sync_table`.
+priv const FUSE_TERRAIN_HOOKS_MASK: u64 = wire.HOOK_CHUNK_NOISE | wire.HOOK_CHUNK_SURFACE | wire.HOOK_CHUNK_CARVE | wire.HOOK_CHUNK_NOISE_BIOMES
+priv const FUSE_TERRAIN_WARN_PREFIX: str = "terrain stage "
+priv const FUSE_TERRAIN_WARN_CODE: str = "terrain_stage_serial_fallback"
+
+priv fn fuse_record_merged_terrain_mod(mut list: Vec<(str, u64)>, mod_id: str, terrain_mask: u64) {
+    if terrain_mask == 0u64 || mod_id.len() == 0u64 {
+        return
+    }
+    let i: u64 = 0u64
+    while i < list.len() {
+        if list[i].0 == mod_id {
+            list[i] = (list[i].0.clone(), list[i].1 | terrain_mask)
+            return
+        }
+        i += 1u64
+    }
+    list.push((mod_id.clone(), terrain_mask))
+}
+
+/// Evaluates the four parallel terrain stages independently on the solved manifest set (matching
+/// `runtime.rt_tw_sync_one_stage`) and emits a non-fatal build-time prediction warning whenever
+/// an opted-in `parallel_terrain: true` subscriber will fall back to serial dispatch (due to a
+/// serial subscriber or exceeding 64 subscribers) or faces an unknown merged `.clot` subscriber.
+priv fn fuse_detect_terrain_worker_warnings(
+    mods: Vec<manifest.ModManifest>,
+    order: [u32],
+    merged_terrain_mods: [(str, u64)],
+) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let solved_ids: Set<str> = Set.new<str>()
+    let si0: u64 = 0u64
+    while si0 < order.len() {
+        let idx: u64 = order[si0].to_u64()
+        if idx < mods.len() {
+            let _ins: bool = solved_ids.insert(mods[idx].id.clone())
+        }
+        si0 += 1u64
+    }
+    let stages: [(str, u64); 4] = [
+        ("ChunkNoise", wire.HOOK_CHUNK_NOISE),
+        ("ChunkSurface", wire.HOOK_CHUNK_SURFACE),
+        ("ChunkCarve", wire.HOOK_CHUNK_CARVE),
+        ("ChunkNoiseBiomes", wire.HOOK_CHUNK_NOISE_BIOMES),
+    ]
+    let st_i: u64 = 0u64
+    while st_i < 4u64 {
+        let (stage_name, hook_bit): (str, u64) = stages[st_i]
+        let workers: Vec<str> = Vec.new<str>()
+        let serials: Vec<str> = Vec.new<str>()
+        let oi: u64 = 0u64
+        while oi < order.len() {
+            let idx: u64 = order[oi].to_u64()
+            if idx < mods.len() && (mods[idx].hooks_mask & hook_bit) != 0u64 {
+                if mods[idx].parallel_terrain {
+                    workers.push(mods[idx].id.clone())
+                } else {
+                    serials.push(mods[idx].id.clone())
+                }
+            }
+            oi += 1u64
+        }
+        if workers.len() > 0u64 {
+            let unknowns: Vec<str> = Vec.new<str>()
+            let mi: u64 = 0u64
+            while mi < merged_terrain_mods.len() {
+                if (merged_terrain_mods[mi].1 & hook_bit) != 0u64 && !solved_ids.contains(merged_terrain_mods[mi].0) {
+                    unknowns.push(merged_terrain_mods[mi].0.clone())
+                }
+                mi += 1u64
+            }
+            let total_known: u64 = workers.len() + serials.len()
+            let has_serial: bool = serials.len() > 0u64
+            let over_cap: bool = total_known > FUSE_TERRAIN_WORKER_MAX_SUBS
+            let has_unknown: bool = unknowns.len() > 0u64
+            let unk_suffix: str = if has_unknown {
+                "; merged .clot subscriber(s) [${fuse_join_csv(unknowns)}] have unknown parallel_terrain status"
+            } else {
+                ""
+            }
+            if has_serial && over_cap {
+                out.push("${FUSE_TERRAIN_WARN_PREFIX}${stage_name}: build-time prediction: parallel_terrain mod(s) [${fuse_join_csv(workers)}] will fall back to serial dispatch because serial subscriber(s) [${fuse_join_csv(serials)}] do not set parallel_terrain: true and ${total_known} subscribers exceed the ${FUSE_TERRAIN_WORKER_MAX_SUBS}-subscriber limit${unk_suffix} (active mods may change at runtime)")
+            } else if has_serial {
+                out.push("${FUSE_TERRAIN_WARN_PREFIX}${stage_name}: build-time prediction: parallel_terrain mod(s) [${fuse_join_csv(workers)}] will fall back to serial dispatch because serial subscriber(s) [${fuse_join_csv(serials)}] do not set parallel_terrain: true${unk_suffix} (active mods may change at runtime)")
+            } else if over_cap {
+                out.push("${FUSE_TERRAIN_WARN_PREFIX}${stage_name}: build-time prediction: parallel_terrain mod(s) [${fuse_join_csv(workers)}] will fall back to serial dispatch because ${total_known} subscribers exceed the ${FUSE_TERRAIN_WORKER_MAX_SUBS}-subscriber limit${unk_suffix} (active mods may change at runtime)")
+            } else if has_unknown {
+                out.push("${FUSE_TERRAIN_WARN_PREFIX}${stage_name}: build-time prediction: parallel dispatch eligibility for [${fuse_join_csv(workers)}] is unknown because merged .clot subscriber(s) [${fuse_join_csv(unknowns)}] do not carry parallel_terrain metadata (active mods may change at runtime)")
+            }
+        }
+        st_i += 1u64
+    }
+    out
+}
+
 priv fn fuse_detect_unpackable_asset_warnings(
     mods: Vec<manifest.ModManifest>,
     mod_dirs: Vec<str>,
@@ -1963,6 +2060,7 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
     fuse_append_warnings(mut warnings, fuse_detect_missing_mcnt_warnings(mods, mod_dirs, solved.order.view_of(), mcnt_count, false, data_mcnt.warned_missing_mods))
     fuse_append_warnings(mut warnings, fuse_detect_unpackable_mod_id_warnings(mods, mod_dirs, solved.order.view_of()))
     fuse_append_warnings(mut warnings, fuse_detect_unwired_hook_warnings(mods, solved.order.view_of(), mc_code))
+    fuse_append_warnings(mut warnings, fuse_detect_terrain_worker_warnings(mods, solved.order.view_of(), fin.merged_terrain_mods.view_of()))
     fuse_append_warnings(mut warnings, ingested.pack_warnings)
     fuse_append_warnings(mut warnings, fin.item_warnings)
     let top_blood: Vec<FuseInputSize> = fuse_collect_top_blood_files(mods, mod_dirs, solved.order.view_of(), excluded_keys, FUSE_TOP_INPUTS_LIMIT)
@@ -3402,6 +3500,8 @@ priv struct FuseAssetStage {
     pub fuzz_sinks: Vec<str>
     /// Extra loaded mod ID hashes unlocked by imported companion addon JARs.
     pub extra_loaded_mods: Vec<u64>
+    /// Mod IDs and terrain hook bitmasks observed in merged `.clot` mod tables (whose `parallel_terrain` flag is not stored in `.clot`).
+    pub merged_terrain_mods: Vec<(str, u64)> = []
     /// Count of external `.clot` images ingested.
     pub merged_clot_count: u64
     /// Summary labels for upstream archives imported via `import.bcfg`.
@@ -3460,6 +3560,8 @@ priv struct FuseStageFinal {
     pub asset_count: u64
     /// Final accepted `xxh64(path, 0)` hashes.
     pub asset_hashes: Vec<u64>
+    /// Mod IDs and terrain hook bitmasks observed in merged `.clot` mod tables.
+    pub merged_terrain_mods: Vec<(str, u64)> = []
     /// Count of external `.clot` images ingested.
     pub merged_clot_count: u64
     /// Summary labels for imported upstream archives.
@@ -5509,6 +5611,10 @@ priv fn fuse_stage_ingest_clot_bytes_inner(
         if fuse_try_utf8_str(pack.mod_id_slice(raw, mi_mod)) is .Some(mid) {
             if mid.len() > 0u64 && mid != C_TAGS_MOD_ID {
                 st.extra_loaded_mods.push(datapack.id_hash(prim.ascii_to_lower(mid)))
+                let tmask: u64 = pack.mod_entry(raw, mi_mod).hooks_mask & FUSE_TERRAIN_HOOKS_MASK
+                if tmask != 0u64 {
+                    fuse_record_merged_terrain_mod(mut st.merged_terrain_mods, mid, tmask)
+                }
             }
         }
         mi_mod += 1u32
@@ -7217,6 +7323,7 @@ priv fn fuse_stage_finalize_sections(
     .Ok(FuseStageFinal {
         asset_count: st.asset_count
         asset_hashes: move st.asset_hashes
+        merged_terrain_mods: move st.merged_terrain_mods
         merged_clot_count: st.merged_clot_count
         upstream_imported: move st.upstream_imported
         upstream_skipped: move st.upstream_skipped
@@ -11185,6 +11292,7 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
     fuse_append_warnings(mut warnings, fuse_detect_fuzz_sink_warnings(mods, solved.order.view_of(), image.view_of()))
     fuse_append_warnings(mut warnings, fuse_detect_unpackable_mod_id_warnings(mods, mod_dirs, solved.order.view_of()))
     fuse_append_warnings(mut warnings, fuse_detect_unwired_hook_warnings(mods, solved.order.view_of(), mc_code))
+    fuse_append_warnings(mut warnings, fuse_detect_terrain_worker_warnings(mods, solved.order.view_of(), fin.merged_terrain_mods.view_of()))
     fuse_append_warnings(mut warnings, ingested.pack_warnings)
     fuse_append_warnings(mut warnings, fin.item_warnings)
     let top_blood: Vec<FuseInputSize> = fuse_collect_top_blood_files(mods, mod_dirs, solved.order.view_of(), excluded_keys, FUSE_TOP_INPUTS_LIMIT)
@@ -12303,6 +12411,8 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
         while fwi < warnings.len() {
             let wcode: str = if warnings[fwi].starts_with(FUSE_SKIPPED_ARCHIVE_PREFIX) && warnings[fwi].contains("top-level .marrow archive(s)") {
                 FUSE_SKIPPED_ARCHIVE_CODE
+            } else if warnings[fwi].starts_with(FUSE_TERRAIN_WARN_PREFIX) && warnings[fwi].contains("build-time prediction:") {
+                FUSE_TERRAIN_WARN_CODE
             } else {
                 ""
             }
@@ -19549,5 +19659,126 @@ test "cli_fuse_merges_colliding_sounds_json_3350" {
         let r2: FuseRunResult = fuse_mods_from_dir_opts(fleet, false, false)
         assert r2.summary.err.len() == 0u64
         assert std.bytes.eq(raw1, r2.summary.image.view_of())
+    }
+}
+
+test "issue_3608_fuse_warns_on_mixed_or_over_cap_terrain_stages" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3608-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let mods_dir: str = pjoin(base, "mods")
+        let ridge: str = pjoin(mods_dir, "ridge")
+        let coast: str = pjoin(mods_dir, "coast")
+        assert fs_write_text(
+            pjoin(ridge, "marrow.blood"),
+            "Mod { id: \"ridge\", version: \"1.0.0\", side: .Server, mc: [\"26.4.1\"], caps: [.Gen, .WorldWrite], hooks: [.ChunkNoise, .ChunkNoiseBiomes], parallel_terrain: true }\n",
+        )
+        assert fs_write_text(
+            pjoin(coast, "marrow.blood"),
+            "Mod { id: \"coast\", version: \"1.0.0\", side: .Server, mc: [\"26.4.1\"], caps: [.Gen, .WorldWrite], hooks: [.ChunkNoise], parallel_terrain: false }\n",
+        )
+
+        // 1. Mixed ChunkNoise emits exactly one warning naming ChunkNoise, ridge, and coast; ChunkNoiseBiomes stays quiet.
+        let mixed: FuseRunResult = fuse_mods_from_dir_with_opts(mods_dir, "", "26.4.1", false, false, fuse_extra_opts_empty())
+        assert mixed.summary.err.len() == 0u64
+        assert mixed.warnings.len() == 1u64
+        assert mixed.warnings[0u64].contains("ChunkNoise")
+        assert !mixed.warnings[0u64].contains("ChunkNoiseBiomes")
+        assert mixed.warnings[0u64].contains("ridge") && mixed.warnings[0u64].contains("coast")
+        assert mixed.warnings[0u64].contains("build-time prediction")
+
+        // Compiled-clot assembly path and `marrow fuse --json` diagnostic code also report it without failing.
+        let fake_bmod: [u8; 4] = [0x42u8, 0x4Du8, 0x4Fu8, 0x44u8]
+        match assemble_compiled_clot_with_sdk(mods_dir, "26.4.1", "", false, false, fake_bmod) {
+            .Ok { value } => {
+                assert value.warnings.len() == 1u64
+                assert value.warnings[0u64].contains("ChunkNoise") && value.warnings[0u64].contains("ridge") && value.warnings[0u64].contains("coast")
+            },
+            .Err { .. } => assert false,
+        }
+        let out_clot: str = pjoin(base, "mixed.clot")
+        let out_lock: str = pjoin(base, "marrow.lock")
+        let out_disp: str = pjoin(base, "generated_dispatch.blood")
+        assert cmd_fuse(["fuse", mods_dir.clone(), "-o", out_clot, "--lock", out_lock, "--dispatch", out_disp, "--mc", "26.4.1", "--json"]) == 0u8
+        let j: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j.trim()) && j.contains("\"terrain_stage_serial_fallback\"")
+        let _ = install_capture_take(err_cap)
+
+        // 2. All-worker control emits no warnings.
+        assert fs_write_text(
+            pjoin(coast, "marrow.blood"),
+            "Mod { id: \"coast\", version: \"1.0.0\", side: .Server, mc: [\"26.4.1\"], caps: [.Gen, .WorldWrite], hooks: [.ChunkNoise], parallel_terrain: true }\n",
+        )
+        let all_w: FuseRunResult = fuse_mods_from_dir_with_opts(mods_dir, "", "26.4.1", false, false, fuse_extra_opts_empty())
+        assert all_w.summary.err.len() == 0u64 && all_w.warnings.len() == 0u64
+
+        // 3. All-serial control emits no warnings.
+        assert fs_write_text(
+            pjoin(ridge, "marrow.blood"),
+            "Mod { id: \"ridge\", version: \"1.0.0\", side: .Server, mc: [\"26.4.1\"], caps: [.Gen, .WorldWrite], hooks: [.ChunkNoise, .ChunkNoiseBiomes], parallel_terrain: false }\n",
+        )
+        assert fs_write_text(
+            pjoin(coast, "marrow.blood"),
+            "Mod { id: \"coast\", version: \"1.0.0\", side: .Server, mc: [\"26.4.1\"], caps: [.Gen, .WorldWrite], hooks: [.ChunkNoise], parallel_terrain: false }\n",
+        )
+        let all_s: FuseRunResult = fuse_mods_from_dir_with_opts(mods_dir, "", "26.4.1", false, false, fuse_extra_opts_empty())
+        assert all_s.summary.err.len() == 0u64 && all_s.warnings.len() == 0u64
+
+        // 4. Merged .clot carrying a terrain-hook subscriber is flagged as unknown; asset-only merged .clot is quiet.
+        assert fs_write_text(
+            pjoin(ridge, "marrow.blood"),
+            "Mod { id: \"ridge\", version: \"1.0.0\", side: .Server, mc: [\"26.4.1\"], caps: [.Gen, .WorldWrite], hooks: [.ChunkCarve], parallel_terrain: true }\n",
+        )
+        let cb_asset: pack.ClotBuilder = pack.ClotBuilder.new()
+        let _ = cb_asset.add_mod("art_only", "0.1.0", 2u8, 0u64, 0u64)
+        let p_asset: str = pjoin(base, "asset.clot")
+        assert fs_write_bytes(p_asset, pack.ClotBuilder.finish(move cb_asset).view_of())
+        let ex_asset: FuseExtraOptions = fuse_extra_opts_empty()
+        ex_asset.merge_clots.push(p_asset)
+        let r_asset: FuseRunResult = fuse_mods_from_dir_with_opts(mods_dir, "", "26.4.1", false, false, ex_asset)
+        assert r_asset.summary.err.len() == 0u64 && r_asset.warnings.len() == 0u64
+
+        let cb_unk: pack.ClotBuilder = pack.ClotBuilder.new()
+        let _ = cb_unk.add_mod("ext_carver", "0.1.0", 1u8, 0u64, wire.HOOK_CHUNK_CARVE)
+        let p_unk: str = pjoin(base, "unk.clot")
+        assert fs_write_bytes(p_unk, pack.ClotBuilder.finish(move cb_unk).view_of())
+        let ex_unk: FuseExtraOptions = fuse_extra_opts_empty()
+        ex_unk.merge_clots.push(p_unk)
+        let r_unk: FuseRunResult = fuse_mods_from_dir_with_opts(mods_dir, "", "26.4.1", false, false, ex_unk)
+        assert r_unk.summary.err.len() == 0u64 && r_unk.warnings.len() == 1u64
+        assert r_unk.warnings[0u64].contains("ChunkCarve") && r_unk.warnings[0u64].contains("unknown") && r_unk.warnings[0u64].contains("ext_carver")
+
+        // 5. 64-subscriber limit: 64 worker mods on ChunkSurface is quiet; 65 warns with count and limit.
+        let many: Vec<manifest.ModManifest> = Vec.with_capacity<manifest.ModManifest>(65u64)
+        let ord64: Vec<u32> = Vec.with_capacity<u32>(64u64)
+        let ord65: Vec<u32> = Vec.with_capacity<u32>(65u64)
+        let k: u64 = 0u64
+        while k < 65u64 {
+            let src: str = "Mod { id: \"w${k}\", version: \"1.0.0\", side: .Server, mc: [\"26.4.1\"], caps: [.Gen], hooks: [.ChunkSurface], parallel_terrain: true }\n"
+            let .Some(pm) = tree_parse_manifest_opt(src) else { assert false; return }
+            many.push(move pm)
+            if k < 64u64 { ord64.push(k.to_u32()) }
+            ord65.push(k.to_u32())
+            k += 1u64
+        }
+        let no_merged: [(str, u64); 0] = []
+        assert fuse_detect_terrain_worker_warnings(many, ord64.view_of(), no_merged).len() == 0u64
+        let w65: Vec<str> = fuse_detect_terrain_worker_warnings(many, ord65.view_of(), no_merged)
+        assert w65.len() == 1u64
+        assert w65[0u64].contains("ChunkSurface") && w65[0u64].contains("65") && w65[0u64].contains("64-subscriber limit")
     }
 }
