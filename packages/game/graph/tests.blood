@@ -2264,3 +2264,44 @@ test "issue_2955_redstone_net_clears_retired_components_once_and_tracks_active_c
     assert RedstoneNet.read_component(rn, 63u32, 7u8) == 0u8
     assert rn.prev_comp_count == 1u32
 }
+
+@budget(max_heap_allocs: 0)
+priv fn g2873_plan_no_alloc(mut r: ChannelRouter, ext: u32, mut out: [u32]) -> u32 {
+    ChannelRouter.plan_routes(mut r, ext, mut out)
+}
+
+test "issue_2873_channel_router_fast_path_matches_exact_with_self_feed_and_set_endpoint" {
+    let r: ChannelRouter = ChannelRouter.new()
+    // Extractor 0: no self-insert (fast path). Extractor 1: MODE_BOTH with self_feed=false (exact path).
+    // Extractor 2: shares (node, face) with insert 1, self_feed=true (fast path).
+    let e_fast: u32 = ChannelRouter.add_endpoint(mut r, make_ep(0u32, DIR_DOWN, 0u8, MODE_OUT, 0i16, true, false, true))
+    let e_both: u32 = ChannelRouter.add_endpoint(mut r, make_ep(1u32, DIR_DOWN, 0u8, MODE_BOTH, 0i16, true, false, true))
+    let e_sf: u32 = ChannelRouter.add_endpoint(mut r, make_ep(1u32, DIR_DOWN, 0u8, MODE_OUT, 0i16, true, true, true))
+    let t2: u32 = ChannelRouter.add_endpoint(mut r, make_ep(2u32, DIR_DOWN, 0u8, MODE_IN, 0i16, false, false, true))
+    let t3: u32 = ChannelRouter.add_endpoint(mut r, make_ep(3u32, DIR_DOWN, 0u8, MODE_IN, 0i16, false, false, true))
+    ChannelRouter.rebuild(mut r)
+    assert r.clean
+    assert r.ext_has_self_insert[e_fast.to_u64()] == 0u8
+    assert r.ext_has_self_insert[e_both.to_u64()] == 1u8
+
+    let one: [u32; 1] = [0u32; 1]
+    // e_fast cycles through [e_both, t2, t3].
+    let want3: [u32; 3] = [e_both, t2, t3]
+    for i in 0u64..6u64 {
+        assert g2873_plan_no_alloc(mut r, e_fast, mut one) == 1u32
+        assert one[0u64] == want3[i % 3u64]
+        assert g2873_plan_no_alloc(mut r, e_sf, mut one) == 1u32
+        assert one[0u64] == want3[i % 3u64]
+    }
+    // e_both skips itself and cycles through [t2, t3].
+    for i in 0u64..4u64 {
+        assert g2873_plan_no_alloc(mut r, e_both, mut one) == 1u32
+        assert one[0u64] == (if i % 2u64 == 0u64 { t2 } else { t3 })
+    }
+    // Unrebuilt set_endpoint invalidates fast path and immediately excludes disabled t2.
+    assert ChannelRouter.set_endpoint(mut r, t2, make_ep(2u32, DIR_DOWN, 0u8, MODE_IN, 0i16, false, false, false))
+    assert !r.clean
+    let all: [u32; 4] = [0u32; 4]
+    assert g2873_plan_no_alloc(mut r, e_fast, mut all) == 2u32
+    assert all[0u64] != t2 && all[1u64] != t2
+}
