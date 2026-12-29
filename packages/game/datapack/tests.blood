@@ -2748,3 +2748,43 @@ test "issue_2427_recipe_compiler_rejects_partial_custom_crafting_display" {
     assert mrcp2_recipes_for_output_count(mv, id_hash("minecraft:gold_ingot")) == 1u32
     assert mrcp2_recipes_for_input_count(mv, id_hash("minecraft:iron_ingot")) == 1u32
 }
+
+test "issue_2436_recipe_compiler_rejects_unused_shaped_key" {
+    let warns: Vec<str> = Vec.new<str>()
+    let empty_tags: [u8] = ""
+    let mods: [u64; 1] = [id_hash("demo")]
+    let rc: RecipeCompiler = RecipeCompiler.new(wire.MC_26_4_1)
+
+    // Unused key `B` in vanilla crafting_shaped is rejected with a warning and rolled back.
+    let bad_shaped: str = "{\"type\":\"minecraft:crafting_shaped\",\"pattern\":[\"AA\",\"A \"],\"key\":{\"A\":\"minecraft:stone\",\"B\":\"minecraft:diamond\"},\"result\":{\"id\":\"minecraft:emerald\"}}"
+    assert !rc.add_json("demo:unused_key", bad_shaped, mods[0u64..1u64], empty_tags, mut warns)
+    assert warns.len() == 1u64
+    assert t_bytes_contains(warns[0u64], "unused key symbol")
+    assert rc.slots.len() == 0u64 && rc.atoms.len() == 0u64 && rc.shaped.len() == 0u64
+
+    // Unused key with an empty ingredient object is also rejected.
+    let bad_empty: str = "{\"type\":\"minecraft:crafting_shaped\",\"pattern\":[\"A\"],\"key\":{\"A\":\"minecraft:stone\",\"B\":{}},\"result\":{\"id\":\"minecraft:emerald\"}}"
+    assert !rc.add_json("demo:unused_empty", bad_empty, mods[0u64..1u64], empty_tags, mut warns)
+    assert warns.len() == 2u64
+    assert t_bytes_contains(warns[1u64], "unused key symbol")
+    assert rc.slots.len() == 0u64 && rc.atoms.len() == 0u64
+
+    // Unused key in `marrow:custom_crafting` shaped display is also rejected.
+    let bad_custom: str = "{\"type\":\"marrow:custom_crafting\",\"id\":\"demo:unused_custom\",\"pattern\":[\"A\"],\"key\":{\"A\":\"minecraft:stone\",\"B\":\"minecraft:diamond\"},\"result\":{\"id\":\"minecraft:emerald\"}}"
+    assert !rc.add_json("demo:unused_custom", bad_custom, mods[0u64..1u64], empty_tags, mut warns)
+    assert warns.len() == 3u64
+    assert t_bytes_contains(warns[2u64], "unused key symbol")
+
+    // Valid shaped recipe (including all keys referenced) compiles cleanly with no phantom diamond.
+    let ok_shaped: str = "{\"type\":\"minecraft:crafting_shaped\",\"pattern\":[\"AA\",\"A \"],\"key\":{\"A\":\"minecraft:stone\"},\"result\":{\"id\":\"minecraft:cobblestone\"}}"
+    assert rc.add_json("demo:ok", ok_shaped, mods[0u64..1u64], empty_tags, mut warns)
+    assert warns.len() == 3u64
+
+    let buf: Vec<u8> = rc.finish_with_tags(empty_tags)
+    let mv: [u8] = buf.view_of()
+    assert verify_mrcp2(mv)
+    assert mrcp2_recipe_count(mv) == 1u32
+    assert mrcp2_recipes_for_input_count(mv, id_hash("minecraft:stone")) == 1u32
+    assert mrcp2_recipes_for_input_count(mv, id_hash("minecraft:diamond")) == 0u32
+    assert mrcp2_recipes_for_output_count(mv, id_hash("minecraft:emerald")) == 0u32
+}

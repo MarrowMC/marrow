@@ -2213,6 +2213,8 @@ priv fn rc_compile_shaped_grid(
     // Parse `key` map once (1-byte symbol -> recipe-local slot index).
     let key_chars: Vec<u8> = Vec.new<u8>()
     let key_slots: Vec<u32> = Vec.new<u32>()
+    let key_used: Vec<bool> = Vec.new<bool>()
+    let has_unused_empty_key: bool = false
     let next_local: u8 = 0u8
     let kit: std.json.Cursor = key_cur
     loop {
@@ -2265,7 +2267,16 @@ priv fn rc_compile_shaped_grid(
                                 if res.0 {
                                     key_chars.push(sym)
                                     key_slots.push(next_local.to_u32())
+                                    key_used.push(false)
                                     next_local += 1u8
+                                } else {
+                                    let in_grid: bool = false
+                                    let gi: u64 = 0u64
+                                    while gi < raw_rows * 3u64 {
+                                        if grid[gi] == sym { in_grid = true; break }
+                                        gi += 1u64
+                                    }
+                                    if !in_grid { has_unused_empty_key = true }
                                 }
                             }
                         },
@@ -2291,6 +2302,7 @@ priv fn rc_compile_shaped_grid(
                 while ki < key_chars.len() {
                     if key_chars[ki] == ch {
                         found_slot = key_slots[ki]
+                        key_used[ki] = true
                     }
                     ki += 1u64
                 }
@@ -2303,6 +2315,18 @@ priv fn rc_compile_shaped_grid(
             col += 1u64
         }
         r += 1u64
+    }
+    if has_unused_empty_key {
+        warnings.push(dp_concat("shaped recipe unused key symbol in ", recipe_id))
+        return .None
+    }
+    let ui: u64 = 0u64
+    while ui < key_used.len() {
+        if !key_used[ui] {
+            warnings.push(dp_concat("shaped recipe unused key symbol in ", recipe_id))
+            return .None
+        }
+        ui += 1u64
     }
     let idx: u32 = shaped.len().to_u32()
     shaped.push(ShapedPattern {
