@@ -2111,26 +2111,64 @@ public final class ChunkIngestQueue {
         Objects.requireNonNull(anchors, "anchors");
         Objects.requireNonNull(writer, "writer");
         int anchorCount = anchors.size();
-        int[] anchorDim = anchorCount == 0 ? EMPTY_INTS : new int[anchorCount];
-        int[] anchorX = anchorCount == 0 ? EMPTY_INTS : new int[anchorCount];
-        int[] anchorZ = anchorCount == 0 ? EMPTY_INTS : new int[anchorCount];
-        int anchorLen = 0;
-        for (int i = 0; i < anchorCount; i++) {
-            Anchor a = anchors.get(i);
-            int d = a.dim();
-            int x = a.cx();
-            int z = a.cz();
-            if (anchorLen > 0 && containsRecentAnchor(anchorDim, anchorX, anchorZ, anchorLen, d, x, z)) {
-                continue;
-            }
-            anchorDim[anchorLen] = d;
-            anchorX[anchorLen] = x;
-            anchorZ[anchorLen] = z;
-            anchorLen++;
-        }
         synchronized (drainLock) {
+            int[] prevDim;
+            int[] prevX;
+            int[] prevZ;
+            int prevLen;
             synchronized (this) {
                 transientFlushedThisCycle = 0;
+                prevDim = noProgressAnchorDim;
+                prevX = noProgressAnchorX;
+                prevZ = noProgressAnchorZ;
+                prevLen = noProgressAnchorLen;
+            }
+            int[] anchorDim;
+            int[] anchorX;
+            int[] anchorZ;
+            int anchorLen = 0;
+            if (anchorCount == 0) {
+                anchorDim = EMPTY_INTS;
+                anchorX = EMPTY_INTS;
+                anchorZ = EMPTY_INTS;
+            } else {
+                boolean reuse = prevLen > 0;
+                if (reuse) {
+                    anchorDim = prevDim;
+                    anchorX = prevX;
+                    anchorZ = prevZ;
+                } else {
+                    anchorDim = new int[anchorCount];
+                    anchorX = new int[anchorCount];
+                    anchorZ = new int[anchorCount];
+                }
+                for (int i = 0; i < anchorCount; i++) {
+                    Anchor a = anchors.get(i);
+                    int d = a.dim();
+                    int x = a.cx();
+                    int z = a.cz();
+                    if (anchorLen > 0 && containsRecentAnchor(anchorDim, anchorX, anchorZ, anchorLen, d, x, z)) {
+                        continue;
+                    }
+                    if (reuse) {
+                        if (anchorLen < prevLen
+                            && anchorDim[anchorLen] == d
+                            && anchorX[anchorLen] == x
+                            && anchorZ[anchorLen] == z) {
+                            anchorLen++;
+                            continue;
+                        }
+                        int cap = anchorLen + (anchorCount - i);
+                        anchorDim = Arrays.copyOf(prevDim, cap);
+                        anchorX = Arrays.copyOf(prevX, cap);
+                        anchorZ = Arrays.copyOf(prevZ, cap);
+                        reuse = false;
+                    }
+                    anchorDim[anchorLen] = d;
+                    anchorX[anchorLen] = x;
+                    anchorZ[anchorLen] = z;
+                    anchorLen++;
+                }
             }
             VictimCache victimCache = null;
             if (maxSections > 0) {

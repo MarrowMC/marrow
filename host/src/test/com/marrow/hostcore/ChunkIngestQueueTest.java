@@ -473,6 +473,35 @@ public final class ChunkIngestQueueTest {
         check(w == 3 && q.evictedColumns() == 1, "3893: cross-dim anchor preserved w=" + w);
     }
 
+    private static void testNoProgressAnchorReuseAndInvalidation(OffHeapRegion ring) {
+        ChunkIngestBridge.resetRing(ring);
+        ChunkIngestQueue q = new ChunkIngestQueue(64, 16, 4);
+        // Resident: (0,0) and (100,0). Deferred: (2,0) and (200,0).
+        check(q.enqueueColumnLoad(0, 0, 0, 0, 1), "3894: load (0,0)");
+        check(q.enqueueColumnLoad(0, 100, 0, 0, 1), "3894: load (100,0)");
+        check(q.drainFlagged(ring, 16, 16, List.of(), null, uniformWriter()) == 4, "3894: fill");
+        check(q.enqueueColumnLoad(0, 2, 0, 0, 1), "3894: load (2,0)");
+        check(q.enqueueColumnLoad(0, 200, 0, 0, 1), "3894: load (200,0)");
+        var a0 = new ChunkIngestQueue.Anchor(0, 0, 0);
+        var a100 = new ChunkIngestQueue.Anchor(0, 100, 0);
+        // Both resident columns are at dist 0; (2,0) is dist 4, (200,0) is dist 10000 -> no progress.
+        check(q.drainFlagged(ring, 16, 16, List.of(a0, a100), null, uniformWriter()) == 0, "3894: seed cache");
+        // Distinct list with identical (and duplicated) anchors hits cache cleanly.
+        check(q.drainFlagged(ring, 16, 16, List.of(a0, a0, a100, a0), null, uniformWriter()) == 0, "3894: repeat hit");
+        // Prefix shrink: a100 leaves -> (100,0) is now dist 10000, (2,0) is dist 4 -> must evict (100,0) and admit (2,0).
+        int ws = q.drainFlagged(ring, 16, 16, List.of(a0), null, uniformWriter());
+        check(ws == 3 && q.evictedColumns() == 1, "3894: prefix shrink invalidates ws=" + ws);
+        // Settle with [a0], then grow to [a0, a200] -> (200,0) dist 0 evicts (2,0) dist 4.
+        check(q.drainFlagged(ring, 16, 16, List.of(a0), null, uniformWriter()) == 0, "3894: settle [a0]");
+        var a200 = new ChunkIngestQueue.Anchor(0, 200, 0);
+        int wg = q.drainFlagged(ring, 16, 16, List.of(a0, a200), null, uniformWriter());
+        check(wg == 3 && q.evictedColumns() == 2, "3894: growth invalidates wg=" + wg);
+        // Settle with [a0, a200], then mid-list mismatch [a0, a100] -> (100,0) dist 0 evicts (200,0) dist 10000.
+        check(q.drainFlagged(ring, 16, 16, List.of(a0, a200), null, uniformWriter()) == 0, "3894: settle [a0,a200]");
+        int wm = q.drainFlagged(ring, 16, 16, List.of(a0, a100), null, uniformWriter());
+        check(wm == 3 && q.evictedColumns() == 3, "3894: mismatch invalidates wm=" + wm);
+    }
+
     public static void main(String[] args) {
         HostSuite.expectHostErrors();
         OffHeapRegion ring = ChunkIngestBridge.allocateRing(new FfmNativeBackend());
@@ -484,6 +513,7 @@ public final class ChunkIngestQueueTest {
         testIdleFullMirrorNoProgressCache(ring);
         testBatchedPendingCountOnPartialOverflow(ring);
         testDuplicateAndCrossDimAnchors(ring);
+        testNoProgressAnchorReuseAndInvalidation(ring);
         System.out.println("ChunkIngestQueueTest: OK");
     }
 }
