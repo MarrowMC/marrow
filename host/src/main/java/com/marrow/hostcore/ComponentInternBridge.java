@@ -227,24 +227,24 @@ public final class ComponentInternBridge {
         private final boolean removed;
         private final byte[] payload;
 
-        private ComponentEntry(String keyId, boolean removed, byte[] payload) {
+        private ComponentEntry(String keyId, boolean removed, byte[] payload, boolean copyPayload) {
             this.keyId = Objects.requireNonNull(keyId, "keyId");
             this.removed = removed;
             if (removed || payload == null || payload.length == 0) {
                 this.payload = EMPTY_BYTES;
             } else {
-                this.payload = Arrays.copyOf(payload, payload.length);
+                this.payload = copyPayload ? Arrays.copyOf(payload, payload.length) : payload;
             }
         }
 
         /** Creates a present ({@code removed == false}) component entry. */
         public static ComponentEntry present(String keyId, byte[] payload) {
-            return new ComponentEntry(keyId, false, payload);
+            return new ComponentEntry(keyId, false, payload, true);
         }
 
         /** Creates a removal tombstone ({@code removed == true}, empty payload). */
         public static ComponentEntry removed(String keyId) {
-            return new ComponentEntry(keyId, true, EMPTY_BYTES);
+            return new ComponentEntry(keyId, true, EMPTY_BYTES, false);
         }
 
         /** Returns the namespaced component key string. */
@@ -1853,7 +1853,7 @@ public final class ComponentInternBridge {
                 entries.add(ComponentEntry.removed(key));
             } else {
                 byte[] pl = plen == 0 ? EMPTY_BYTES : Arrays.copyOfRange(raw, pos, pos + plen);
-                entries.add(new ComponentEntry(key, false, pl));
+                entries.add(new ComponentEntry(key, false, pl, false));
                 pos += plen;
             }
         }

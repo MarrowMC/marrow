@@ -79,6 +79,7 @@ public final class EventAndComponentTest {
         testWorldEventGateServerEventParityAndMasking();
         testInternBridgeLookupZeroMutationAndEdgeBounds();
         testInternBridgeGraceWindowEvictDeltaAndNoAlias();
+        testDecodePatchSingleCopyIsolation();
 
         testPlayerInvSyncConstantsAndCapacity();
         testPlayerInvSyncSnapshotByteParityAndRoundTrip();
@@ -4213,6 +4214,47 @@ public final class EventAndComponentTest {
             dos.flush();
             return out.toByteArray();
         }
+    }
+
+    private static void testDecodePatchSingleCopyIsolation() {
+        byte[] srcPayload = new byte[4096];
+        srcPayload[0] = 0x11;
+        srcPayload[4095] = 0x22;
+        ComponentEntry built = ComponentEntry.present("marrow:blob", srcPayload);
+        srcPayload[0] = 0x7F;
+        eq(built.payload()[0] & 0xFF, 0x11, "present() defensively copies caller payload");
+
+        byte[] wire = ComponentInternBridge.encodePatchChecked(Arrays.asList(
+                built,
+                ComponentEntry.present("marrow:empty", new byte[0]),
+                ComponentEntry.removed("marrow:gone")));
+        check(wire != null, "encodePatchChecked succeeds");
+
+        List<ComponentEntry> decoded = ComponentInternBridge.decodePatch(wire, 0, wire.length);
+        check(decoded != null && decoded.size() == 3, "decodePatch returns 3 entries");
+
+        // Mutate the entire source buffer after decoding; decoded payloads must stay isolated.
+        Arrays.fill(wire, (byte) 0x5A);
+
+        ComponentEntry blob = null;
+        ComponentEntry empty = null;
+        ComponentEntry gone = null;
+        for (ComponentEntry e : decoded) {
+            if ("marrow:blob".equals(e.keyId())) blob = e;
+            else if ("marrow:empty".equals(e.keyId())) empty = e;
+            else if ("marrow:gone".equals(e.keyId())) gone = e;
+        }
+        check(blob != null && !blob.isRemoved(), "decoded blob present");
+        byte[] firstRead = blob.payload();
+        eq(firstRead.length, 4096, "decoded blob length");
+        eq(firstRead[0] & 0xFF, 0x11, "decoded blob first byte unaffected by source mutation");
+        eq(firstRead[4095] & 0xFF, 0x22, "decoded blob last byte unaffected by source mutation");
+        firstRead[0] = 0x33;
+        eq(blob.payload()[0] & 0xFF, 0x11, "payload() returns a defensive copy");
+
+        check(empty != null && !empty.isRemoved() && empty.payload().length == 0, "decoded empty payload");
+        check(gone != null && gone.isRemoved() && gone.payload().length == 0, "decoded removed tombstone");
+        check(ComponentInternBridge.decodePatch(wire, 0, wire.length) == null, "mutated malformed wire rejected");
     }
 
     // -----------------------------------------------------------------------
