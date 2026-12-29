@@ -733,6 +733,40 @@ public final class Mc264PillarOPr1Test {
             checkEq(0, out1[0], "i4004: null ad -> false");
             check(!Mc264Brigadier.pushExecSource(null) && Mc264Brigadier.currentExecSource() == null, "i4004: null source ignored");
 
+            // #4000: Mc264ClientText.encodeBreakingOverlays sorting, stage filter, truncation, and probe.
+            {
+                var map = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.SortedSet<net.minecraft.server.level.BlockDestructionProgress>>();
+                byte[] bo = new byte[64];
+                checkEq(com.marrow.hostcore.HostQueryCodec.ERR_NOT_FOUND,
+                    Mc264ClientText.encodeBreakingOverlays(map, 4, new byte[7]), "i4000: short out");
+                checkEq(8L, Mc264ClientText.encodeBreakingOverlays(map, 4, bo), "i4000: empty");
+                checkEq(0, HostCallCodec.getLe32(bo, 0), "i4000: empty total");
+                var p1 = new net.minecraft.server.level.BlockDestructionProgress(19, new net.minecraft.core.BlockPos(11, 64, -5));
+                p1.setProgress(7);
+                var p2 = new net.minecraft.server.level.BlockDestructionProgress(7, new net.minecraft.core.BlockPos(10, 64, -5));
+                p2.setProgress(2);
+                var pBad = new net.minecraft.server.level.BlockDestructionProgress(99, new net.minecraft.core.BlockPos(10, 64, -5));
+                pBad.setProgress(10);
+                var s1 = new java.util.TreeSet<net.minecraft.server.level.BlockDestructionProgress>();
+                s1.add(p1);
+                var s2 = new java.util.TreeSet<net.minecraft.server.level.BlockDestructionProgress>();
+                s2.add(p2);
+                s2.add(pBad);
+                map.put(p1.getPos().asLong(), s1);
+                map.put(p2.getPos().asLong(), s2);
+                checkEq(8L, Mc264ClientText.encodeBreakingOverlays(map, 0, bo), "i4000: probe len");
+                checkEq(2, HostCallCodec.getLe32(bo, 0), "i4000: probe total=2");
+                checkEq(0, HostCallCodec.getLe32(bo, 4), "i4000: probe written=0");
+                checkEq(28L, Mc264ClientText.encodeBreakingOverlays(map, 1, bo), "i4000: trunc len");
+                checkEq(2, HostCallCodec.getLe32(bo, 0), "i4000: trunc total=2");
+                checkEq(1, HostCallCodec.getLe32(bo, 4), "i4000: trunc written=1");
+                checkEq(7, HostCallCodec.getLe32(bo, 8), "i4000: sorted first breaker=7");
+                checkEq(2, bo[24] & 0xFF, "i4000: stage=2");
+                checkEq(48L, Mc264ClientText.encodeBreakingOverlays(map, 8, bo), "i4000: full len");
+                checkEq(19, HostCallCodec.getLe32(bo, 28), "i4000: sorted second breaker=19");
+                checkEq(7, bo[44] & 0xFF, "i4000: stage=7");
+            }
+
             // Last-writer-wins and [-2048, 2031] bounds.
             check(!Mc264ServerPolicy.setMapScanFor(0, -1, 40), "i1654: neg mapId");
             check(Mc264ServerPolicy.setMapScanFor(0, 7, -2048), "i1654: min -2048");

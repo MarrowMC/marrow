@@ -305,7 +305,8 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
                  HostQueryCodec.OP_CLIENT_MESSAGE_KEY,
                  HostQueryCodec.OP_SET_TAB_PING_TEXT,
                  HostQueryCodec.OP_UNIHEX_GLYPH,
-                 HostQueryCodec.OP_NUMBER_FORMAT_SYMBOLS -> {
+                 HostQueryCodec.OP_NUMBER_FORMAT_SYMBOLS,
+                 HostQueryCodec.OP_BREAKING_OVERLAYS -> {
                 HostQueryCodec.Handler h = this.clientTextHandler;
                 yield h != null ? h.handle(op, in, out) : HostQueryCodec.ERR_NOT_FOUND;
             }

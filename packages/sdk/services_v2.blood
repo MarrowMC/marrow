@@ -6099,6 +6099,17 @@ pub shareable service WorldRead {
     /// Returns `.None` for unknown or unloaded dimensions (never loads dimensions or chunks) and
     /// when called outside a server hook or without `.WorldRead`. Test offline with `sim_set_dimension_is_day`.
     fn dimension_is_day(dim: i32) -> Option<bool>
+    /// Client-only: reads active block-breaking crack overlays (`breaker_id`, `x`, `y`, `z`,
+    /// `stage` in `0..=9`) from the active `ClientLevel.destructionProgress()` map, sorted
+    /// deterministically by `(breaker_id, pos)`. Copies up to `min(out.len(), BREAKING_OVERLAYS_MAX)`
+    /// (`256`) entries and reports `written`, `total`, and `truncated` (pass an empty `out` as a
+    /// count probe).
+    ///
+    /// Entries are cleared by vanilla when a breaker cancels/finishes (`stage < 0 || stage >= 10`),
+    /// after vanilla's 400-tick inactivity expiry, and automatically on world or dimension change.
+    /// Returns `.None` on the server side, when no client level is active, or without `.WorldRead`.
+    /// Test offline with `sim_set_breaking_overlay` and `sim_clear_breaking_overlays`.
+    fn breaking_overlays(mut out: [BreakOverlay]) -> Option<BreakOverlayCount>
     /// Reads canonical `MCP1` bytes for `meta_id` (when `component_hash == 0`) or the raw payload of
     /// a single present component entry matching `component_hash = xxh64("ns:path", 0)`.
     ///

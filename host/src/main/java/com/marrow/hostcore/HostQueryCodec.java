@@ -226,6 +226,16 @@ public final class HostQueryCodec {
     public static final int OP_NUMBER_FORMAT_SYMBOLS = 62;
     /** Reply byte size for {@link #OP_NUMBER_FORMAT_SYMBOLS}: {@code decimal, grouping, minus, zero_digit} ({@code 4 x u32} LE). */
     public static final int NUMBER_FORMAT_SYMBOLS_REPLY_BYTES = 16;
+    /** Client: read active block-breaking overlays from {@code ClientLevel.destructionProgress()}. */
+    public static final int OP_BREAKING_OVERLAYS = 63;
+    /** Request byte size for {@link #OP_BREAKING_OVERLAYS}: {@code max_entries: u32} LE. */
+    public static final int BREAKING_OVERLAYS_REQ_BYTES = 4;
+    /** Reply header byte size for {@link #OP_BREAKING_OVERLAYS}: {@code total: u32, written: u32} LE. */
+    public static final int BREAKING_OVERLAYS_RESP_HDR_BYTES = 8;
+    /** Entry byte size for {@link #OP_BREAKING_OVERLAYS}: {@code breaker_id:i32, x:i32, y:i32, z:i32, stage:u8, pad:[u8;3]}. */
+    public static final int BREAKING_OVERLAY_ENTRY_BYTES = 20;
+    /** Maximum entries returned per {@link #OP_BREAKING_OVERLAYS} call. */
+    public static final int BREAKING_OVERLAYS_MAX = 256;
 
     /**
      * Encodes {@code DecimalFormatSymbols.getInstance(locale)} (decimal, grouping, minus, zero digit)

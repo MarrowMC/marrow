@@ -3923,3 +3923,54 @@ test "issue_4004_command_send_success_simhost_and_guards" {
         sim_set_command_exec_active(s, false, 0u8)
     }
 }
+
+
+test "issue_4000_breaking_overlays_simhost_and_codec" {
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+    assert OP_WR_BREAKING_OVERLAYS == 0x07FFu32
+    let entries: [BreakOverlay; 2] = [
+        BreakOverlay { breaker_id: 7i32, x: 10i32, y: 64i32, z: -5i32, stage: 3u8 },
+        BreakOverlay { breaker_id: 19i32, x: 11i32, y: 64i32, z: -5i32, stage: 9u8 },
+    ]
+    let wire_buf: [u8; 48] = [0u8; 48]
+    assert encode_breaking_overlays_resp(mut wire_buf, 5u32, entries) == 48u64
+    let out2: [BreakOverlay; 2] = [break_overlay_empty(); 2]
+    assert decode_breaking_overlays_resp(wire_buf, mut out2) == .Some(BreakOverlayCount { written: 2u32, total: 5u32, truncated: true })
+    assert out2[0u64] == entries[0u64] && out2[1u64] == entries[1u64]
+    // Invalid stage (> 9) or non-zero padding or short payload fails closed.
+    let bad_buf: [u8; 48] = wire_buf
+    bad_buf[8u64 + 16u64] = 10u8
+    assert decode_breaking_overlays_resp(bad_buf, mut out2) is .None
+    let bad_pad: [u8; 48] = wire_buf
+    bad_pad[8u64 + 17u64] = 1u8
+    assert decode_breaking_overlays_resp(bad_pad, mut out2) is .None
+    assert decode_breaking_overlays_resp(wire_buf[0u64..47u64], mut out2) is .None
+
+    let s = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        let out1: [BreakOverlay; 1] = [break_overlay_empty(); 1]
+        let out4: [BreakOverlay; 4] = [break_overlay_empty(); 4]
+        assert WorldRead.breaking_overlays(mut out4) == .Some(BreakOverlayCount { written: 0u32, total: 0u32, truncated: false })
+
+        sim_set_breaking_overlay(s, 19i32, 11i32, 64i32, -5i32, 4i32)
+        sim_set_breaking_overlay(s, 7i32, 10i32, 64i32, -5i32, 2i32)
+        // Truncation reported when out is smaller than total.
+        assert WorldRead.breaking_overlays(mut out1) == .Some(BreakOverlayCount { written: 1u32, total: 2u32, truncated: true })
+        assert WorldRead.breaking_overlays(mut out4) == .Some(BreakOverlayCount { written: 2u32, total: 2u32, truncated: false })
+        // Cancel breaker 7 with stage -1 (matches vanilla destroyBlockProgress).
+        sim_set_breaking_overlay(s, 7i32, 10i32, 64i32, -5i32, -1i32)
+        assert WorldRead.breaking_overlays(mut out4) == .Some(BreakOverlayCount { written: 1u32, total: 1u32, truncated: false })
+        assert out4[0u64].breaker_id == 19i32 && out4[0u64].stage == 4u8
+
+        // Server domain returns None.
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert WorldRead.breaking_overlays(mut out4) is .None
+
+        // Clear simulates world/dimension change.
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        sim_clear_breaking_overlays(s)
+        assert WorldRead.breaking_overlays(mut out4) == .Some(BreakOverlayCount { written: 0u32, total: 0u32, truncated: false })
+    }
+}

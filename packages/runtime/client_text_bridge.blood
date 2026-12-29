@@ -29,6 +29,8 @@ pub const HQ_SCOREBOARD_PAGE: u32 = 59u32
 pub const HQ_UNIHEX_GLYPH: u32 = 61u32
 /// `HostQueryCodec.OP_NUMBER_FORMAT_SYMBOLS` (client-only, read-only `Ui.number_format_symbols`).
 pub const HQ_NUMBER_FORMAT_SYMBOLS: u32 = 62u32
+/// `HostQueryCodec.OP_BREAKING_OVERLAYS` (client-only, read-only `WorldRead.breaking_overlays`).
+pub const HQ_BREAKING_OVERLAYS: u32 = 63u32
 
 /// Dispatches `OP_UI_CLIENT_TEXT` and `OP_UI_SCOREBOARD` directly from `svc_dispatch_with_handles_aux_raw`.
 priv fn rt_dispatch_ui_client_text(
@@ -780,4 +782,76 @@ priv fn rt_dispatch_ui_number_format_symbols(
     let .Some(sym) = opt else { return 0i32 }
     if !marrow.encode_number_symbols(mut resp, sym) { return 0i32 }
     svc_reply_bytes(out_ptr, out_cap, resp)
+}
+
+/// Runtime implementation of client-only, read-only `WorldRead.breaking_overlays`.
+pub fn rtw_breaking_overlays(b: HostBridge, mut out: [marrow.BreakOverlay]) -> Option<marrow.BreakOverlayCount> needs { sys.SysC } {
+    if b.is_server_hook || (b.host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+        return .None
+    }
+    if rt_bridge_uses_live_world(b) {
+        let want: u64 = if out.len() < marrow.BREAKING_OVERLAYS_MAX { out.len() } else { marrow.BREAKING_OVERLAYS_MAX }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, want.to_u32())
+        let need: u64 = marrow.BREAKING_OVERLAYS_RESP_HDR_BYTES + want * marrow.BREAKING_OVERLAY_ENTRY_BYTES
+        if want <= 16u64 {
+            let sresp: [u8; 328] = [0u8; 328]
+            let rc: i64 = sys.SysC.msys_host_query_call(HQ_BREAKING_OVERLAYS, req, mut sresp[0u64..need])
+            if rc < marrow.BREAKING_OVERLAYS_RESP_HDR_BYTES.to_i64() || rc > need.to_i64() { return .None }
+            return marrow.decode_breaking_overlays_resp(sresp[0u64..rc.to_u64()], mut out)
+        }
+        let hresp: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        let rc: i64 = sys.SysC.msys_host_query_call(HQ_BREAKING_OVERLAYS, req, mut hresp.view_of_mut())
+        if rc < marrow.BREAKING_OVERLAYS_RESP_HDR_BYTES.to_i64() || rc > need.to_i64() { return .None }
+        return marrow.decode_breaking_overlays_resp(hresp.view_of()[0u64..rc.to_u64()], mut out)
+    }
+    .Some(marrow.sim_breaking_overlays_locked(b.sim, mut out))
+}
+
+/// Dispatches `OP_WR_BREAKING_OVERLAYS` (`HostQueryCodec.OP_BREAKING_OVERLAYS = 63`).
+priv fn rt_dispatch_wr_breaking_overlays(
+    bh: u64,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let (denied, live): (bool, bool) = rt_mex_client_state(bh)
+    if denied { return abi_vtable.SVC_ERR_DENIED }
+    if in_len.to_u64() != marrow.BREAKING_OVERLAYS_REQ_BYTES || in_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let hdr_sz: u64 = marrow.BREAKING_OVERLAYS_RESP_HDR_BYTES
+    if out_cap.to_u64() < hdr_sz { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let req: [u8; 4] = [0u8; 4]
+    sys.SysC.msys_mem_copy(in_ptr, mut req)
+    let want_raw: u64 = wire.get_u32_le(req, 0u64).to_u64()
+    let fit: u64 = (out_cap.to_u64() - hdr_sz) / marrow.BREAKING_OVERLAY_ENTRY_BYTES
+    let want0: u64 = if want_raw < fit { want_raw } else { fit }
+    let want: u64 = if want0 < marrow.BREAKING_OVERLAYS_MAX { want0 } else { marrow.BREAKING_OVERLAYS_MAX }
+    wire.put_u32_le(mut req, 0u64, want.to_u32())
+    let rcap: u64 = hdr_sz + want * marrow.BREAKING_OVERLAY_ENTRY_BYTES
+    if live {
+        let rc: i64 = sys.SysC.msys_host_query_call_raw(HQ_BREAKING_OVERLAYS, req, out_ptr, rcap.to_u32())
+        if rc < hdr_sz.to_i64() || rc > rcap.to_i64() {
+            return 0i32
+        }
+        return rc.to_i32()
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let total_u: u64 = b_sl[0u64].sim.block_policy.breaking_overlays.len()
+    let n: u64 = if total_u < want { total_u } else { want }
+    let total: u32 = if total_u > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu32 } else { total_u.to_u32() }
+    let buf: Vec<u8> = Vec.filled<u8>(hdr_sz + n * marrow.BREAKING_OVERLAY_ENTRY_BYTES, 0u8)
+    let written_b: u64 = marrow.encode_breaking_overlays_resp(
+        mut buf.view_of_mut(),
+        total,
+        b_sl[0u64].sim.block_policy.breaking_overlays.view_of()[0u64..n],
+    )
+    rt_box_put<HostBridge>(bh, move b_bx)
+    if written_b == 0u64 { return 0i32 }
+    svc_reply_bytes(out_ptr, out_cap, buf.view_of()[0u64..written_b])
 }

@@ -372,6 +372,8 @@ pub struct SimBlockPolicyState {
     pub command_exec_perm_level: u8
     /// Recorded `WorldWrite.command_send_success` calls in `SimHost`.
     pub command_success_log: Vec<SimCommandSuccess>
+    /// Active simulated client block-breaking overlays for `WorldRead.breaking_overlays`.
+    pub breaking_overlays: Vec<BreakOverlay>
     /// Locked map images created via `WorldWrite.map_create_image`.
     pub map_images: Vec<SimMapImage>
     /// Next simulated `MapId` allocated by `WorldWrite.map_create_image`.
@@ -813,6 +815,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         command_exec_active: false,
         command_exec_perm_level: 4u8,
         command_success_log: Vec.new<SimCommandSuccess>(),
+        breaking_overlays: Vec.new<BreakOverlay>(),
         map_images: Vec.new<SimMapImage>(),
         next_map_id: 0i32,
         map_create_frame: 0u64,
@@ -9833,4 +9836,177 @@ pub fn sim_command_send_success_locked(
         broadcast_to_admins,
     })
     true
+}
+
+/// Maximum entries returned by a single `WorldRead.breaking_overlays` call (`256`).
+pub const BREAKING_OVERLAYS_MAX: u64 = 256u64
+
+/// Fixed little-endian request size for `WorldRead.breaking_overlays` (`4` bytes: `max_entries: u32`).
+pub const BREAKING_OVERLAYS_REQ_BYTES: u64 = 4u64
+
+/// Fixed little-endian reply header size for `WorldRead.breaking_overlays` (`8` bytes: `total: u32, written: u32`).
+pub const BREAKING_OVERLAYS_RESP_HDR_BYTES: u64 = 8u64
+
+/// Fixed little-endian byte size of one `BreakOverlay` wire entry (`20` bytes).
+pub const BREAKING_OVERLAY_ENTRY_BYTES: u64 = 20u64
+
+/// One active client-side block-breaking crack overlay from `ClientLevel.destructionProgress()`.
+@derive(Copy, Eq)
+pub struct BreakOverlay {
+    /// Vanilla breaker ID (`BlockDestructionProgress.getId()`, typically the mining entity ID).
+    pub breaker_id: i32
+    /// Block X coordinate.
+    pub x: i32
+    /// Block Y coordinate.
+    pub y: i32
+    /// Block Z coordinate.
+    pub z: i32
+    /// Crack stage (`0..=9`).
+    pub stage: u8
+}
+
+/// Returns a zeroed `BreakOverlay` for initializing output slices.
+@budget(max_heap_allocs: 0)
+pub fn break_overlay_empty() -> BreakOverlay {
+    BreakOverlay { breaker_id: 0i32, x: 0i32, y: 0i32, z: 0i32, stage: 0u8 }
+}
+
+/// Summary returned by `WorldRead.breaking_overlays`.
+@derive(Copy, Eq)
+pub struct BreakOverlayCount {
+    /// Number of entries written into `out[0..written]`.
+    pub written: u32
+    /// Total active entries in the client level before clamping to `out.len()` and `BREAKING_OVERLAYS_MAX`.
+    pub total: u32
+    /// `true` when `written < total`.
+    pub truncated: bool
+}
+
+/// Encodes a `WorldRead.breaking_overlays` reply (`total` + `entries`) into `dst`, returning bytes written or `0`.
+@budget(max_heap_allocs: 0)
+pub fn encode_breaking_overlays_resp(mut dst: [u8], total: u32, entries: [BreakOverlay]) -> u64 {
+    let n: u64 = entries.len()
+    if n > BREAKING_OVERLAYS_MAX || total.to_u64() < n {
+        return 0u64
+    }
+    let need: u64 = BREAKING_OVERLAYS_RESP_HDR_BYTES + n * BREAKING_OVERLAY_ENTRY_BYTES
+    if dst.len() < need {
+        return 0u64
+    }
+    wire.put_u32_le(mut dst, 0u64, total)
+    wire.put_u32_le(mut dst, 4u64, n.to_u32())
+    let i: u64 = 0u64
+    while i < n {
+        let e: BreakOverlay = entries[i]
+        if e.stage > 9u8 { return 0u64 }
+        let o: u64 = BREAKING_OVERLAYS_RESP_HDR_BYTES + i * BREAKING_OVERLAY_ENTRY_BYTES
+        wire.put_i32_le(mut dst, o, e.breaker_id)
+        wire.put_i32_le(mut dst, o + 4u64, e.x)
+        wire.put_i32_le(mut dst, o + 8u64, e.y)
+        wire.put_i32_le(mut dst, o + 12u64, e.z)
+        dst[o + 16u64] = e.stage
+        dst[o + 17u64] = 0u8
+        dst[o + 18u64] = 0u8
+        dst[o + 19u64] = 0u8
+        i += 1u64
+    }
+    need
+}
+
+/// Decodes a `WorldRead.breaking_overlays` reply into `out`, returning `.None` if malformed.
+@budget(max_heap_allocs: 0)
+pub fn decode_breaking_overlays_resp(src: [u8], mut out: [BreakOverlay]) -> Option<BreakOverlayCount> {
+    if src.len() < BREAKING_OVERLAYS_RESP_HDR_BYTES {
+        return .None
+    }
+    let total: u32 = wire.get_u32_le(src, 0u64)
+    let written: u32 = wire.get_u32_le(src, 4u64)
+    let wu: u64 = written.to_u64()
+    if wu > BREAKING_OVERLAYS_MAX || written > total {
+        return .None
+    }
+    if src.len() != BREAKING_OVERLAYS_RESP_HDR_BYTES + wu * BREAKING_OVERLAY_ENTRY_BYTES {
+        return .None
+    }
+    let copy_n: u64 = if wu < out.len() { wu } else { out.len() }
+    let i: u64 = 0u64
+    while i < wu {
+        let o: u64 = BREAKING_OVERLAYS_RESP_HDR_BYTES + i * BREAKING_OVERLAY_ENTRY_BYTES
+        let stage: u8 = src[o + 16u64]
+        if stage > 9u8 || src[o + 17u64] != 0u8 || src[o + 18u64] != 0u8 || src[o + 19u64] != 0u8 {
+            return .None
+        }
+        if i < copy_n {
+            out[i] = BreakOverlay {
+                breaker_id: wire.get_i32_le(src, o),
+                x: wire.get_i32_le(src, o + 4u64),
+                y: wire.get_i32_le(src, o + 8u64),
+                z: wire.get_i32_le(src, o + 12u64),
+                stage,
+            }
+        }
+        i += 1u64
+    }
+    let cw: u32 = copy_n.to_u32()
+    .Some(BreakOverlayCount { written: cw, total, truncated: cw < total })
+}
+
+/// Inserts, updates, or removes (`stage < 0 || stage > 9`) a simulated client block-breaking overlay on `SimHost`.
+pub fn sim_set_breaking_overlay(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    breaker_id: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    stage: i32,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let remove: bool = stage < 0i32 || stage > 9i32
+        let i: u64 = 0u64
+        while i < st.block_policy.breaking_overlays.len() {
+            if st.block_policy.breaking_overlays[i].breaker_id == breaker_id {
+                if remove {
+                    let _: Option<BreakOverlay> = try {
+                        .Some(st.block_policy.breaking_overlays.swap_remove(i)?)
+                    } catch {
+                        std.NotFound { .. } => .None,
+                    }
+                } else {
+                    st.block_policy.breaking_overlays[i] = BreakOverlay {
+                        breaker_id, x, y, z, stage: stage.to_u8(),
+                    }
+                }
+                return
+            }
+            i += 1u64
+        }
+        if !remove {
+            st.block_policy.breaking_overlays.push(BreakOverlay {
+                breaker_id, x, y, z, stage: stage.to_u8(),
+            })
+        }
+    })
+}
+
+/// Clears all simulated client block-breaking overlays on `SimHost` (simulates world or dimension change).
+pub fn sim_clear_breaking_overlays(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.breaking_overlays.clear()
+    })
+}
+
+/// Copies up to `min(out.len(), BREAKING_OVERLAYS_MAX)` simulated overlays from an already-locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_breaking_overlays_locked(st: SimState, mut out: [BreakOverlay]) -> BreakOverlayCount {
+    let total_u: u64 = st.block_policy.breaking_overlays.len()
+    let cap0: u64 = if out.len() < BREAKING_OVERLAYS_MAX { out.len() } else { BREAKING_OVERLAYS_MAX }
+    let n: u64 = if total_u < cap0 { total_u } else { cap0 }
+    let i: u64 = 0u64
+    while i < n {
+        out[i] = st.block_policy.breaking_overlays[i]
+        i += 1u64
+    }
+    let total: u32 = if total_u > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu32 } else { total_u.to_u32() }
+    let written: u32 = n.to_u32()
+    BreakOverlayCount { written, total, truncated: written < total }
 }

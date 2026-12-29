@@ -20696,6 +20696,10 @@ public final class HostCoreRuntimeTest {
         checkEq(56, HostQueryCodec.OP_SET_TAB_PING_TEXT, "i1361: OP_SET_TAB_PING_TEXT == 56");
         {
             checkEq(62, HostQueryCodec.OP_NUMBER_FORMAT_SYMBOLS, "i4005: OP_NUMBER_FORMAT_SYMBOLS == 62");
+            checkEq(63, HostQueryCodec.OP_BREAKING_OVERLAYS, "i4000: OP_BREAKING_OVERLAYS == 63");
+            check(VersionPolicy.checkClotCompat("prev-1030.clot",
+                new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x0A87EC3A6173F692L, 0L, 5141, "0.3.25"),
+                HostAbi.MC_26_4_1, true).ok(), "i4000: prior 1030-op SDK_SCHEMA_HASH stays compatible");
             byte[] ns = new byte[HostQueryCodec.NUMBER_FORMAT_SYMBOLS_REPLY_BYTES];
             checkEq(HostQueryCodec.ERR_NOT_FOUND, HostQueryCodec.encodeNumberFormatSymbols(java.util.Locale.US, new byte[15]), "i4005: short out");
             checkEq(HostQueryCodec.ERR_NOT_FOUND, HostQueryCodec.encodeNumberFormatSymbols(null, ns), "i4005: null locale");

@@ -10145,6 +10145,25 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_DIMENSION_IS_DAY, req, mut resp) else { return .None }
         decode_dimension_is_day_resp(resp[0u64..n])
     }
+    fn breaking_overlays(mut out: [BreakOverlay]) -> Option<BreakOverlayCount> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
+        let want: u64 = if out.len() < BREAKING_OVERLAYS_MAX { out.len() } else { BREAKING_OVERLAYS_MAX }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, want.to_u32())
+        let need: u64 = BREAKING_OVERLAYS_RESP_HDR_BYTES + want * BREAKING_OVERLAY_ENTRY_BYTES
+        if want <= 16u64 {
+            let sresp: [u8; 328] = [0u8; 328]
+            let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BREAKING_OVERLAYS, req, mut sresp[0u64..need]) else {
+                return .None
+            }
+            return decode_breaking_overlays_resp(sresp[0u64..n], mut out)
+        }
+        let hresp: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BREAKING_OVERLAYS, req, mut hresp.view_of_mut()) else {
+            return .None
+        }
+        decode_breaking_overlays_resp(hresp.view_of()[0u64..n], mut out)
+    }
     fn world_spawn() -> Option<WorldSpawn> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let resp: [u8; 25] = [0u8; 25]

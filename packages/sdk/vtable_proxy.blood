@@ -7985,6 +7985,37 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_dimension_is_day_locked(st, dim)
         })
     }
+    fn breaking_overlays(mut out: [BreakOverlay]) -> Option<BreakOverlayCount> {
+        let snap: Option<(u32, Vec<BreakOverlay>)> = std.sync.Shared.with_mutex<SimState, Option<(u32, Vec<BreakOverlay>)>>(
+            s,
+            |mut st: SimState| -> Option<(u32, Vec<BreakOverlay>)> {
+                if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64
+                    || st.active_state_domain == STATE_DOMAIN_SERVER
+                {
+                    return .None
+                }
+                let total_u: u64 = st.block_policy.breaking_overlays.len()
+                let cap0: u64 = if out.len() < BREAKING_OVERLAYS_MAX { out.len() } else { BREAKING_OVERLAYS_MAX }
+                let n: u64 = if total_u < cap0 { total_u } else { cap0 }
+                let v: Vec<BreakOverlay> = Vec.with_capacity<BreakOverlay>(n)
+                let i: u64 = 0u64
+                while i < n {
+                    v.push(st.block_policy.breaking_overlays[i])
+                    i += 1u64
+                }
+                let total: u32 = if total_u > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu32 } else { total_u.to_u32() }
+                .Some((total, move v))
+            },
+        )
+        let .Some((total, v)) = snap else { return .None }
+        let i: u64 = 0u64
+        while i < v.len() {
+            out[i] = v[i]
+            i += 1u64
+        }
+        let written: u32 = v.len().to_u32()
+        .Some(BreakOverlayCount { written, total, truncated: written < total })
+    }
     fn world_spawn() -> Option<WorldSpawn> {
         std.sync.Shared.with_mutex<SimState, Option<WorldSpawn>>(
             s,

@@ -905,6 +905,20 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
             return HostQueryCodec.encodeNumberFormatSymbols(
                 java.util.Locale.getDefault(java.util.Locale.Category.FORMAT), out);
         }
+        if (op == HostQueryCodec.OP_BREAKING_OVERLAYS) {
+            if (in == null || out == null
+                || in.length != HostQueryCodec.BREAKING_OVERLAYS_REQ_BYTES
+                || out.length < HostQueryCodec.BREAKING_OVERLAYS_RESP_HDR_BYTES
+                || (adapter != null && adapter.hostRuntime().isDedicatedServer())) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || !mc.isSameThread() || mc.level == null) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            int maxEntries = Mc264ServerMenu.le32(in, 0);
+            return encodeBreakingOverlays(mc.level.destructionProgress(), maxEntries, out);
+        }
         if (op == HostQueryCodec.OP_DELTA_TRACKER) {
             if (in == null || out == null
                 || in.length != HostQueryCodec.DELTA_TRACKER_REQ_BYTES
@@ -1085,6 +1099,66 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
             java.util.Arrays.fill(frameScoreCache, null);
             hasFrameScoreCache = false;
         }
+    }
+
+    /**
+     * Encodes active {@link net.minecraft.server.level.BlockDestructionProgress} entries ({@code stage}
+     * in {@code 0..=9}) sorted deterministically by {@code (breakerId, pos)} into {@code out}.
+     */
+    static long encodeBreakingOverlays(
+        it.unimi.dsi.fastutil.longs.Long2ObjectMap<java.util.SortedSet<net.minecraft.server.level.BlockDestructionProgress>> map,
+        int maxEntries,
+        byte[] out
+    ) {
+        if (out == null || out.length < HostQueryCodec.BREAKING_OVERLAYS_RESP_HDR_BYTES) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        if (map == null || map.isEmpty()) {
+            com.marrow.hostcore.HostCallCodec.putLe32(out, 0, 0);
+            com.marrow.hostcore.HostCallCodec.putLe32(out, 4, 0);
+            return HostQueryCodec.BREAKING_OVERLAYS_RESP_HDR_BYTES;
+        }
+        java.util.ArrayList<net.minecraft.server.level.BlockDestructionProgress> list = new java.util.ArrayList<>();
+        for (java.util.SortedSet<net.minecraft.server.level.BlockDestructionProgress> set : map.values()) {
+            if (set == null || set.isEmpty()) continue;
+            for (net.minecraft.server.level.BlockDestructionProgress p : set) {
+                if (p == null || p.getPos() == null) continue;
+                int st = p.getProgress();
+                if (st >= 0 && st <= 9) {
+                    list.add(p);
+                }
+            }
+        }
+        if (list.size() > 1) {
+            list.sort((a, b) -> {
+                int c = Integer.compare(a.getId(), b.getId());
+                return c != 0 ? c : Long.compare(a.getPos().asLong(), b.getPos().asLong());
+            });
+        }
+        int total = list.size();
+        int reqCap = maxEntries < 0
+            ? HostQueryCodec.BREAKING_OVERLAYS_MAX
+            : Math.min(maxEntries, HostQueryCodec.BREAKING_OVERLAYS_MAX);
+        int bufCap = (out.length - HostQueryCodec.BREAKING_OVERLAYS_RESP_HDR_BYTES)
+            / HostQueryCodec.BREAKING_OVERLAY_ENTRY_BYTES;
+        int written = Math.min(total, Math.min(reqCap, bufCap));
+        com.marrow.hostcore.HostCallCodec.putLe32(out, 0, total);
+        com.marrow.hostcore.HostCallCodec.putLe32(out, 4, written);
+        for (int i = 0; i < written; i++) {
+            net.minecraft.server.level.BlockDestructionProgress p = list.get(i);
+            net.minecraft.core.BlockPos pos = p.getPos();
+            int o = HostQueryCodec.BREAKING_OVERLAYS_RESP_HDR_BYTES + i * HostQueryCodec.BREAKING_OVERLAY_ENTRY_BYTES;
+            com.marrow.hostcore.HostCallCodec.putLe32(out, o, p.getId());
+            com.marrow.hostcore.HostCallCodec.putLe32(out, o + 4, pos.getX());
+            com.marrow.hostcore.HostCallCodec.putLe32(out, o + 8, pos.getY());
+            com.marrow.hostcore.HostCallCodec.putLe32(out, o + 12, pos.getZ());
+            out[o + 16] = (byte) p.getProgress();
+            out[o + 17] = 0;
+            out[o + 18] = 0;
+            out[o + 19] = 0;
+        }
+        return HostQueryCodec.BREAKING_OVERLAYS_RESP_HDR_BYTES
+            + (long) written * HostQueryCodec.BREAKING_OVERLAY_ENTRY_BYTES;
     }
 
     /**
