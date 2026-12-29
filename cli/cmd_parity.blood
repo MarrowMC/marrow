@@ -57,6 +57,14 @@ priv fn parity_lstat_kind(path: str) -> Option<std.sys.FileKind> needs { std.sys
     }
 }
 
+priv fn parity_symlink_targets_dir(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind == std.sys.FileKind.Dir
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
 priv fn parity_is_ident_token_byte(c: u8) -> bool {
     (c >= 'a' && c <= 'z')
         || (c >= 'A' && c <= 'Z')
@@ -324,7 +332,7 @@ priv fn parity_collect_pngs_rec_bounded(
                                 return .Err("snapshot walk truncated: exceeds limit of ${max_files} symlink PNG entries in ${base_dir} (at '${rel}')")
                             }
                             symlinks.push(move rel)
-                        } else if fs_is_dir(full) {
+                        } else if parity_symlink_targets_dir(full) {
                             return .Err("refusing symlinked subdirectory '${rel}' in ${base_dir}")
                         }
                     }
@@ -4035,6 +4043,35 @@ test "issue_2771_snapshot_fails_closed_on_depth_and_file_count_limits" {
             let sy: Vec<str> = Vec.new<str>()
             match parity_collect_pngs_rec(gdir, "", 0u32, mut o, mut sy) {
                 .Err(msg) => assert msg.contains("refusing symlinked subdirectory") && msg.contains("loop"),
+                .Ok(_) => assert false,
+            }
+        }
+        // Cross-platform POSIX-semantics check: lstat/stat report FileKind.Symlink while stat_follow_os
+        // resolves the target directory (so symlinked subdirectories are refused even when OS symlinks
+        // are unavailable, and non-PNG symlinked regular files are ignored).
+        let gm: str = pjoin(base, "gm")
+        let gm_sub: str = pjoin(gm, "mock_loop")
+        let gm_note: str = pjoin(gm, "note.txt")
+        assert fs_mkdir_all(gm_sub)
+        assert fs_write_bytes(pjoin(gm, "a.png"), png.view_of())
+        assert fs_write_text(gm_note, "ignore")
+        let msyms: Vec<str> = Vec.new<str>()
+        msyms.push(parity_link_key(gm_sub, false))
+        msyms.push(parity_link_key(gm_note, false))
+        let mst = std.sync.Shared.new_mutex<ParityLinkState>(ParityLinkState {
+            case_insensitive: false,
+            symlink_keys: move msyms,
+            resolve_from_keys: Vec.new<str>(),
+            resolve_to_paths: Vec.new<str>(),
+            blocked_prefix_key: "",
+            blocked_mutations: 0u64,
+        })
+        defer { std.sync.Shared.release_mutex(move mst) }
+        provide { ParityLinkFs(mst) } {
+            let om: Vec<str> = Vec.new<str>()
+            let sym: Vec<str> = Vec.new<str>()
+            match parity_collect_pngs_rec(gm, "", 0u32, mut om, mut sym) {
+                .Err(msg) => assert msg.contains("refusing symlinked subdirectory") && msg.contains("mock_loop"),
                 .Ok(_) => assert false,
             }
         }

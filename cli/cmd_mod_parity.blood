@@ -664,7 +664,7 @@ priv fn mp_validate_wait_state_eq(sc: std.json.Cursor) -> bool {
 }
 
 priv fn mp_valid_state_fields() -> Vec<str> {
-    let v: Vec<str> = Vec.with_capacity<str>(28u64)
+    let v: Vec<str> = Vec.with_capacity<str>(36u64)
     v.push("clock_mode")
     v.push("step_remaining")
     v.push("quit_requested")
@@ -681,10 +681,18 @@ priv fn mp_valid_state_fields() -> Vec<str> {
     v.push("shader_look")
     v.push("shader_split")
     v.push("shader_peek")
+    v.push("shader_gpu_stats")
     v.push("shader_zip_status")
     v.push("shader_zip_error")
+    v.push("protocol")
+    v.push("mc_code")
+    v.push("dt")
+    v.push("fps")
+    v.push("boot_us")
+    v.push("clot_mmap_us")
     v.push("active_pack")
     v.push("dim")
+    v.push("world_time")
     v.push("mod_count")
     v.push("active_mods")
     v.push("failed_mods")

@@ -564,16 +564,13 @@ priv fn sim_apply_ei_effect_locked(
     let reg_cat_flag_raw: u32 = entity_effect_category_flag(reg_cat)
     let reg_cat_flag: u32 = if reg_cat_flag_raw != 0u32 { reg_cat_flag_raw } else { ENTITY_EFFECT_FLAG_NEUTRAL }
 
-    // 1. Update st.ei.effects_ex (seeding from st.ei.effects only when no explicit effects_ex entry exists).
+    // 1. Update st.ei.effects_ex in place (reusing the existing Vec for zero-alloc steady-state overwrites;
+    //    seeding from st.ei.effects only when no explicit effects_ex entry exists).
     let ex_list: Vec<EntityEffectEx> = Vec.new<EntityEffectEx>()
     let had_ex: bool = false
-    if st.ei.effects_ex.get_view(eid) is .Some(cur_ex) {
+    if st.ei.effects_ex.remove(eid) is .Some(cur_ex) {
         had_ex = true
-        let ci: u64 = 0u64
-        while ci < cur_ex.len() {
-            ex_list.push(cur_ex[ci])
-            ci += 1u64
-        }
+        ex_list = move cur_ex
     } else if st.ei.effects.get_view(eid) is .Some(cur_base) {
         let ci: u64 = 0u64
         while ci < cur_base.len() {
@@ -623,18 +620,16 @@ priv fn sim_apply_ei_effect_locked(
         ex_list.push(entity_effect_ex_new(effect_hash, amp, duration_ticks, reg_cat, vis, 0u64, 0u64))
         ex_changed = true
     }
-    if ex_changed || (had_ex && ex_found && duration_ticks <= 0i32) {
+    if had_ex || ex_changed {
         st.ei.effects_ex.insert(eid, move ex_list)
     }
 
-    // 2. Keep st.ei.effects (WorldRead.entity_effects) consistent.
+    // 2. Keep st.ei.effects (WorldRead.entity_effects) consistent, reusing the existing Vec in place.
     let base_list: Vec<EntityEffect> = Vec.new<EntityEffect>()
-    if st.ei.effects.get_view(eid) is .Some(cur_b) {
-        let ci: u64 = 0u64
-        while ci < cur_b.len() {
-            base_list.push(cur_b[ci])
-            ci += 1u64
-        }
+    let had_base: bool = false
+    if st.ei.effects.remove(eid) is .Some(cur_b) {
+        had_base = true
+        base_list = move cur_b
     }
     let base_changed: bool = false
     let base_found: bool = false
@@ -672,7 +667,7 @@ priv fn sim_apply_ei_effect_locked(
         base_list.push(EntityEffect { effect_hash, amplifier: amp, duration_ticks, flags: vis | reg_cat_flag })
         base_changed = true
     }
-    if base_changed {
+    if had_base || base_changed {
         st.ei.effects.insert(eid, move base_list)
     }
     ex_changed || base_changed
