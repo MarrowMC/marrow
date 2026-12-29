@@ -2199,7 +2199,7 @@ test "W6-AGENT-FIX: GET /state pure emits in_world, abi_schema_hash, dropped_com
     }
     assert logs_ok
     let (ls3, lb3) = send_pure(mut srv_log, mut frame, mut ui_ctx, gpu_ctx, "GET", "/logs?since=6", 0u64, "")
-    assert ls3 == 200u16 && lb3 == "{\"next_seq\":6,\"entries\":[]}"
+    assert ls3 == 200u16 && lb3 == "{\"next_seq\":6,\"oldest_seq\":1,\"since_before_retention\":false,\"entries\":[]}"
 }
 
 test "W7-LIVE-PROOF: POST /act accepts coordinate click and mouse_move and rejects invalid inputs" {
@@ -5101,4 +5101,23 @@ test "issue_3415_mouse_buttons_8_through_31_click_drag_and_sequence" {
     assert cancel_input_sequence(mut srv, "stop", true)
     let srel: Vec<PendingInput> = take_pending_input(mut srv)
     assert srel.len() == 1u64 && srel[0u64] is .Mouse { button: 31u8, action: MOUSE_ACTION_UP, .. }
+}
+
+test "issue_3385_logs_report_oldest_seq_and_since_before_retention" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 42112u32)
+    assert encode_logs_json(srv, 0u64, "landing", true)
+        == "{\"next_seq\":1,\"oldest_seq\":1,\"since_before_retention\":false,\"entries\":[]}"
+
+    for i in 1u64..(MAX_LOGS + 11u64) {
+        let mid: str = if i == 5u64 { "landing" } else { "terrain" }
+        record_log(mut srv, 1u8, mid, "ok", "")
+    }
+    assert encode_logs_json(srv, 0u64, "landing", true)
+        == "{\"next_seq\":523,\"oldest_seq\":11,\"since_before_retention\":true,\"entries\":[]}"
+    assert encode_logs_json(srv, 10u64, "landing", true)
+        == "{\"next_seq\":523,\"oldest_seq\":11,\"since_before_retention\":true,\"entries\":[]}"
+    assert encode_logs_json(srv, 11u64, "landing", true)
+        == "{\"next_seq\":523,\"oldest_seq\":11,\"since_before_retention\":false,\"entries\":[]}"
+    assert encode_logs_json(srv, 523u64, "landing", true)
+        == "{\"next_seq\":523,\"oldest_seq\":11,\"since_before_retention\":false,\"entries\":[]}"
 }

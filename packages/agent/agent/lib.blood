@@ -5834,11 +5834,18 @@ priv fn push_log_entry_json(mut out: std.bytes.Bytes, entry: LogEntry) {
 
 priv fn encode_logs_json(srv: AgentServer, since: u64, mod_filter: [u8], hide_slow_frame: bool) -> str {
     let n: u64 = srv.logs.len()
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64 + n * 72u64)
+    let start: u64 = if n < MAX_LOGS { 0u64 } else { srv.log_head }
+    let oldest_seq: u64 = if n == 0u64 { srv.next_log_seq } else { srv.logs[start].seq }
+    let eff_since: u64 = if since == 0u64 { 1u64 } else { since }
+    let since_before_retention: bool = eff_since < oldest_seq
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64 + n * 72u64)
     out.push_str("{\"next_seq\":")
     push_dec_u64(mut out, srv.next_log_seq)
+    out.push_str(",\"oldest_seq\":")
+    push_dec_u64(mut out, oldest_seq)
+    out.push_str(",\"since_before_retention\":")
+    out.push_str(if since_before_retention { "true" } else { "false" })
     out.push_str(",\"entries\":[")
-    let start: u64 = if n < MAX_LOGS { 0u64 } else { srv.log_head }
     let emitted: u64 = 0u64
     let i: u64 = 0u64
     while i < n {

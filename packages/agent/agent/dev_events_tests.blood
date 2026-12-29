@@ -432,7 +432,7 @@ test "dev_events_http_auth_firewall_filters_pagination_and_binary_b64" {
 
     // GET /logs stays completely empty.
     let .Some((cl, _, bl)) = de_get(mut srv, mut frame, mut ui_ctx, gpu_ctx, 7i32, 0u64, "/logs?since=0") else { assert false; return }
-    assert cl == 200u16 && bl == "{\"next_seq\":1,\"entries\":[]}"
+    assert cl == 200u16 && bl == "{\"next_seq\":1,\"oldest_seq\":1,\"since_before_retention\":false,\"entries\":[]}"
 }
 
 test "ndjson_stream_logs_and_dev_events_incremental_filters_and_limit" {

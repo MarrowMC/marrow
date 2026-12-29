@@ -6038,6 +6038,8 @@ priv fn mcp_push_bench_output_schema(mut b: std.bytes.Bytes) {
 priv fn mcp_push_logs_output_schema(mut b: std.bytes.Bytes) {
     b.push_str(",\"outputSchema\":{\"type\":\"object\",\"description\":\"${MCP_UNTRUSTED_SCHEMA_DESC}\",\"properties\":{")
     b.push_str("\"next_seq\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"oldest_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Oldest retained log sequence number before filtering (equals next_seq when the ring is empty).\"},")
+    b.push_str("\"since_before_retention\":{\"type\":\"boolean\",\"description\":\"True when the requested since cursor (treating 0 as 1) precedes oldest_seq; earlier records were evicted and may have been lost, without claiming they matched the filter.\"},")
     b.push_str("\"entries\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"seq\":{\"type\":\"integer\",\"minimum\":0},\"level\":{\"type\":\"integer\",\"minimum\":0},\"mod_id\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"},\"trap_msg\":{\"type\":\"string\"},\"quarantined\":{\"type\":\"boolean\"}},\"required\":[\"seq\",\"level\",\"mod_id\",\"msg\",\"trap_msg\",\"quarantined\"],\"additionalProperties\":true}}")
     b.push_str("},\"required\":[\"next_seq\",\"entries\"],\"additionalProperties\":true}")
 }
