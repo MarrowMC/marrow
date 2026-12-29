@@ -152,6 +152,10 @@ pub enum BenchAbArm {
     J,
     /// 1.7.10 GTNH Angelica minimal perf subset.
     K,
+    /// 26.4.1 standalone Marrow bare loader (ZGC, no .clot pack unless --clot-arm-b is set).
+    L,
+    /// 26.4.1 standalone Marrow + Vessel / performance mods in --clot (ZGC).
+    M,
 }
 
 /// Supported Minecraft target version.
@@ -161,6 +165,8 @@ pub enum BenchAbMcVersion {
     V1_21_1,
     /// Minecraft 26.1.2.
     V26_1_2,
+    /// Minecraft 26.4.1.
+    V26_4_1,
     /// Minecraft 1.7.10.
     V1_7_10,
 }
@@ -909,6 +915,10 @@ pub struct BenchAbArmEntry {
     pub mods_sha256: Vec<BenchAbEnvEntry>
     /// Optional expected mod labels (used in initial pending receipt).
     pub expected_mods: Vec<str>
+    /// Sorted mod IDs loaded from the staged `.clot` pack (required on 26.4.1 arms `L` and `M`).
+    pub loaded_mod_ids: Vec<str> = []
+    /// Active accelerator flag settings recorded for the arm (required on 26.4.1 arms `L` and `M`).
+    pub active_accel_flags: Vec<str> = []
     /// Aggregated median metrics across valid trials.
     pub median: BenchAbMedianMetrics
     /// Individual trial records.
@@ -1860,12 +1870,93 @@ pub fn bench_ab_all_machines() -> Vec<BenchAbMachine> {
     [BenchAbMachine.Adais, BenchAbMachine.Blade, BenchAbMachine.Air]
 }
 
-/// Returns all eleven benchmark arms (`A`..`K`) in canonical order.
+priv const BENCH_AB_CLOT_MODS_KEY: str = "marrow.clot.mods"
+
+priv fn bab_is_bare_marrow_arm(a: BenchAbArm) -> bool {
+    a == BenchAbArm.B || a == BenchAbArm.L
+}
+
+priv fn bab_is_mc264_arm(a: BenchAbArm) -> bool {
+    a == BenchAbArm.L || a == BenchAbArm.M
+}
+
+/// Returns the deterministic active accelerator flag list recorded on 26.4.1 receipts.
+priv fn bab_arm_accel_flags(spec: BenchAbArmSpec) -> Vec<str> {
+    let pf: str = if spec.marrow_perf_enabled { "true" } else { "false" }
+    let bs: str = if spec.marrow_bloodstream { "true" } else { "false" }
+    [
+        "marrow.perf.enabled=${pf}",
+        "marrow.perf.idle=false",
+        "marrow.bloodstream.enabled=${bs}",
+    ]
+}
+
+/// Reads and verifies the sorted list of mod IDs packed in a `.clot` image.
+priv fn bab_read_clot_mod_ids(clot_path: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
+    let .Some(raw_vec) = fs_read_bytes(clot_path) else {
+        return .Err("Could not read staged .clot pack: ${clot_path}")
+    }
+    let raw: [u8] = raw_vec.view_of()
+    if pack.verify_header(raw) is .Err { error } {
+        return .Err("Invalid .clot header in ${clot_path}: ${format_clot_err(error)}")
+    }
+    let n: u32 = pack.mod_count(raw)
+    let ids: Vec<str> = Vec.with_capacity<str>(n.to_u64())
+    let i: u32 = 0u32
+    while i < n {
+        let sl: [u8] = pack.mod_id_slice(raw, i)
+        let .Ok { value: id } = (try std.text.from_utf8_slice(sl)) else {
+            return .Err("Non-UTF-8 mod ID at index ${i} in ${clot_path}")
+        }
+        if id.len() > 0u64 {
+            ids.push(move id)
+        }
+        i += 1u32
+    }
+    ids.sort()
+    .Ok(move ids)
+}
+
+priv fn bab_join_csv_compact(xs: Vec<str>) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if i > 0u64 { b.push_byte(',') }
+        b.push_str(xs[i])
+        i += 1u64
+    }
+    bytes_to_str_lossy(b)
+}
+
+priv fn bab_parse_json_str_array(cur: std.json.Cursor) -> Option<Vec<str>> {
+    try {
+        if cur.kind()? != std.json.Kind.Array {
+            return .None
+        }
+        let out: Vec<str> = Vec.new<str>()
+        let i: u64 = 0u64
+        while i < 4096u64 {
+            let el_opt: Option<std.json.Cursor> = try { .Some(cur.index(i)?) } catch { std.json.Bad { .. } => .None }
+            let .Some(el) = el_opt else { break }
+            if el.kind()? != std.json.Kind.Str {
+                return .None
+            }
+            out.push(el.as_str()?)
+            i += 1u64
+        }
+        .Some(move out)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+/// Returns all thirteen benchmark arms (`A`..`M`) in canonical order.
 pub fn bench_ab_all_arms() -> Vec<BenchAbArm> {
     [
         BenchAbArm.A, BenchAbArm.B, BenchAbArm.C, BenchAbArm.D,
         BenchAbArm.E, BenchAbArm.F, BenchAbArm.G, BenchAbArm.H,
-        BenchAbArm.I, BenchAbArm.J, BenchAbArm.K,
+        BenchAbArm.I, BenchAbArm.J, BenchAbArm.K, BenchAbArm.L,
+        BenchAbArm.M,
     ]
 }
 
@@ -1892,6 +1983,8 @@ pub fn bench_ab_arm_name(a: BenchAbArm) -> str {
         .I => "I",
         .J => "J",
         .K => "K",
+        .L => "L",
+        .M => "M",
     }
 }
 
@@ -1900,6 +1993,7 @@ pub fn bench_ab_mc_version_name(v: BenchAbMcVersion) -> str {
     match v {
         .V1_21_1 => "1.21.1",
         .V26_1_2 => "26.1.2",
+        .V26_4_1 => "26.4.1",
         .V1_7_10 => "1.7.10",
     }
 }
@@ -1958,7 +2052,9 @@ pub fn bench_ab_parse_arm(raw: str) -> Result<BenchAbArm, str> {
     else if up == "I" { .Ok(BenchAbArm.I) }
     else if up == "J" { .Ok(BenchAbArm.J) }
     else if up == "K" { .Ok(BenchAbArm.K) }
-    else { .Err("Unknown arm \"${raw}\" (expected one of: A, B, C, D, E, F, G, H, I, J, K)") }
+    else if up == "L" { .Ok(BenchAbArm.L) }
+    else if up == "M" { .Ok(BenchAbArm.M) }
+    else { .Err("Unknown arm \"${raw}\" (expected one of: A, B, C, D, E, F, G, H, I, J, K, L, M)") }
 }
 
 /// Parses a `WxH` resolution string within `320..=15360` by `240..=8640`.
@@ -2016,6 +2112,7 @@ pub fn bench_ab_data_version(v: BenchAbMcVersion) -> Option<u32> {
     match v {
         .V1_21_1 => .Some(3955u32),
         .V26_1_2 => .Some(4790u32),
+        .V26_4_1 => .Some(5141u32),
         .V1_7_10 => .None,
     }
 }
@@ -2025,6 +2122,7 @@ pub fn bench_ab_asset_index(v: BenchAbMcVersion) -> str {
     match v {
         .V1_21_1 => "17",
         .V26_1_2 => "30",
+        .V26_4_1 => "36",
         .V1_7_10 => "1.7.10",
     }
 }
@@ -2484,6 +2582,50 @@ pub fn bench_ab_arm_spec(arm: BenchAbArm) -> BenchAbArmSpec {
             forbidden_mod_patterns: Vec.new<BenchAbJarPattern>()
             blocker: .None
             purpose: "Competitor 1.7.10 GTNH Angelica 2.2.36 minimal perf subset (hudCachingActive=false)."
+        },
+        .L => BenchAbArmSpec {
+            id: BenchAbArm.L
+            mc_version: BenchAbMcVersion.V26_4_1
+            label: "Marrow (bare)"
+            short_label: "Marrow (bare)"
+            loader: "marrow-standalone"
+            gc: BenchAbGcMode.Zgc
+            world: "blood_bench_26_4_1"
+            driver: BenchAbDriver.Marrow
+            requires_native_active: true
+            marrow_perf_enabled: false
+            marrow_bloodstream: false
+            lwjgl_version: "3.4.3-mojang"
+            java_slot: BenchAbJavaSlot.Java25
+            shader_packs: Vec.new<str>()
+            mod_source_subdir: .None
+            required_mods: Vec.new<str>()
+            required_mod_patterns: Vec.new<BenchAbJarPattern>()
+            forbidden_mod_patterns: [bab_pat_prefix("fabric", "fabric"), bab_pat_prefix("sodium", "sodium"), bab_pat_prefix("neoforge", "neoforge")]
+            blocker: .None
+            purpose: "Standalone Marrow 26.4.1 bare loader baseline (ZGC, no .clot pack unless --clot-arm-b is set)."
+        },
+        .M => BenchAbArmSpec {
+            id: BenchAbArm.M
+            mc_version: BenchAbMcVersion.V26_4_1
+            label: "Marrow + Vessel"
+            short_label: "Marrow + Vessel"
+            loader: "marrow-standalone"
+            gc: BenchAbGcMode.Zgc
+            world: "blood_bench_26_4_1"
+            driver: BenchAbDriver.Marrow
+            requires_native_active: true
+            marrow_perf_enabled: true
+            marrow_bloodstream: false
+            lwjgl_version: "3.4.3-mojang"
+            java_slot: BenchAbJavaSlot.Java25
+            shader_packs: Vec.new<str>()
+            mod_source_subdir: .None
+            required_mods: Vec.new<str>()
+            required_mod_patterns: Vec.new<BenchAbJarPattern>()
+            forbidden_mod_patterns: [bab_pat_prefix("fabric", "fabric"), bab_pat_prefix("sodium", "sodium"), bab_pat_prefix("neoforge", "neoforge")]
+            blocker: .None
+            purpose: "Standalone Marrow 26.4.1 + Vessel / perf mods in --clot (ZGC)."
         },
     }
 }
@@ -4683,13 +4825,16 @@ pub fn bench_ab_build_launch_plan(opts: BenchAbPlanOptions) -> Result<BenchAbLau
     let dll_base: str = if is_same_machine && fs_exists(pjoin(local_repo, dll_rel)) { local_repo.clone() } else { repo_root.clone() }
     let marrow_dll: str = match opts.marrow_dll { .Some(p) => p.clone(), .None => bab_pjoin_plat(plat, dll_base, dll_rel) }
     let clot_base: str = if is_same_machine && fs_exists(pjoin(local_repo, "dist/pack.clot")) { local_repo.clone() } else { repo_root.clone() }
-    let use_arm_b_clot: bool = arm.id == BenchAbArm.B && opts.clot_arm_b is .Some(_)
+    let use_arm_b_clot: bool = bab_is_bare_marrow_arm(arm.id) && opts.clot_arm_b is .Some(_)
     let clot_raw: str = if use_arm_b_clot {
-        match opts.clot_arm_b { .Some(p) => p.clone(), .None => bab_pjoin_plat(plat, clot_base, "dist/pack.clot") }
+        match opts.clot_arm_b { .Some(p) => p.clone(), .None => "" }
+    } else if arm.id == BenchAbArm.L {
+        // Arm L is bare 26.4.1 Marrow: never silently inherit --clot meant for Arm M.
+        ""
     } else {
         match opts.clot_path { .Some(p) => p.clone(), .None => bab_pjoin_plat(plat, clot_base, "dist/pack.clot") }
     }
-    let clot_path: str = bab_resolve_clot_abs(clot_raw, is_local_os)
+    let clot_path: str = if clot_raw.len() > 0u64 { bab_resolve_clot_abs(clot_raw, is_local_os) } else { "" }
 
     let warnings: Vec<str> = Vec.new<str>()
     if is_local_os {
@@ -4846,7 +4991,9 @@ pub fn bench_ab_build_launch_plan(opts: BenchAbPlanOptions) -> Result<BenchAbLau
         jvm_args.push("-Dmarrow.bloodstream.enabled=${bs_s}")
         jvm_args.push("-Dmarrow.bloodstream.pack=${pk_s}")
         jvm_args.push("-Dmarrow.dll=${marrow_dll}")
-        jvm_args.push("-Dmarrow.clot=${clot_path}")
+        if clot_path.len() > 0u64 {
+            jvm_args.push("-Dmarrow.clot=${clot_path}")
+        }
         warnings.push("-Dmarrow.perf.enabled, -Dmarrow.bloodstream.enabled, and -Dmarrow.bloodstream.pack are not yet forwarded via marrow_set_config; staging <gameDir>/config/marrow.bcfg instead.")
     } else {
         jvm_args.push("-Dmarrow.perf.idle=false")
@@ -6799,7 +6946,7 @@ priv fn bab_check_all_null_median(med: std.json.Cursor, prefix: str, arm_status:
 }
 
 priv fn bab_is_valid_mc_version(s: str) -> bool {
-    s == "1.21.1" || s == "26.1.2" || s == "1.7.10"
+    s == "1.21.1" || s == "26.1.2" || s == "26.4.1" || s == "1.7.10"
 }
 
 priv fn bab_required_median_keys() -> Vec<str> {
@@ -7142,7 +7289,7 @@ pub fn validate_bench_receipt(raw_json: str) -> Vec<str> {
             .Err(_) => .None,
         }
         if parsed_arm is .None {
-            errors.push("${prefix}.arm must be A..K, got \"${arm_str}\".")
+            errors.push("${prefix}.arm must be A..M, got \"${arm_str}\".")
         }
         let mach_ok: bool = try {
             match a.get_field("machine")? {
@@ -7166,8 +7313,8 @@ pub fn validate_bench_receipt(raw_json: str) -> Vec<str> {
             errors.push("${prefix}.machine must be adais|blade|air when present.")
         }
         match bab_cur_opt_str(a, "mc_version") {
-            .Some(mv) => if !bab_is_valid_mc_version(mv) { errors.push("${prefix}.mc_version must be 1.21.1, 26.1.2, or 1.7.10.") },
-            .None => errors.push("${prefix}.mc_version must be 1.21.1, 26.1.2, or 1.7.10."),
+            .Some(mv) => if !bab_is_valid_mc_version(mv) { errors.push("${prefix}.mc_version must be 1.21.1, 26.1.2, 26.4.1, or 1.7.10.") },
+            .None => errors.push("${prefix}.mc_version must be 1.21.1, 26.1.2, 26.4.1, or 1.7.10."),
         }
         match bab_cur_opt_str(a, "loader") {
             .Some(ld) => if ld.len() == 0u64 { errors.push("${prefix}.loader must be a non-empty string.") },
@@ -7241,6 +7388,36 @@ pub fn validate_bench_receipt(raw_json: str) -> Vec<str> {
             }
         } catch {
             std.json.Bad { .. } => false,
+        }
+        if parsed_arm is .Some(pa) && bab_is_mc264_arm(pa) && (bab_cur_opt_str(a, "status") ?? "") == "complete" {
+            let lm_opt: Option<Vec<str>> = try {
+                match a.get_field("loaded_mod_ids")? {
+                    .Some(lc) => bab_parse_json_str_array(lc),
+                    .None => .None,
+                }
+            } catch { std.json.Bad { .. } => .None }
+            match lm_opt {
+                .None => errors.push("${prefix}.loaded_mod_ids must be an array of strings for complete 26.4.1 arms."),
+                .Some(lms) => {
+                    if pa == BenchAbArm.M && lms.len() == 0u64 {
+                        errors.push("${prefix}.loaded_mod_ids must be non-empty for complete Arm M (Vessel).")
+                    }
+                },
+            }
+            let af_opt: Option<Vec<str>> = try {
+                match a.get_field("active_accel_flags")? {
+                    .Some(fc) => bab_parse_json_str_array(fc),
+                    .None => .None,
+                }
+            } catch { std.json.Bad { .. } => .None }
+            match af_opt {
+                .None => errors.push("${prefix}.active_accel_flags must be an array of strings for complete 26.4.1 arms."),
+                .Some(afs) => {
+                    if pa == BenchAbArm.M && !afs.contains("marrow.perf.enabled=true") {
+                        errors.push("${prefix}.active_accel_flags must include \"marrow.perf.enabled=true\" for complete Arm M (Vessel).")
+                    }
+                },
+            }
         }
         if !mods_ok {
             errors.push("${prefix}.mods_sha256 must be an object.")
@@ -7847,6 +8024,12 @@ priv fn bab_format_receipt_json_with_worlds(
             if e.expected_mods.len() > 0u64 {
                 b.push_str(",\n      \"expected_mods\": ")
                 bab_json_push_str_array(mut b, e.expected_mods, "        ", "      ")
+            }
+            if bab_is_mc264_arm(e.arm) || e.loaded_mod_ids.len() > 0u64 || e.active_accel_flags.len() > 0u64 {
+                b.push_str(",\n      \"loaded_mod_ids\": ")
+                bab_json_push_str_array(mut b, e.loaded_mod_ids, "        ", "      ")
+                b.push_str(",\n      \"active_accel_flags\": ")
+                bab_json_push_str_array(mut b, e.active_accel_flags, "        ", "      ")
             }
             b.push_str(",\n      \"median\": ")
             bab_json_push_median(mut b, e.median)
@@ -9914,7 +10097,7 @@ priv fn bab_run_single_trial_pinned(
             let agent_arg: str = bab_find_jvm_arg_val_nth(plan.jvm_args, "-javaagent:", 1u64)
             let dll_arg: str = bab_find_jvm_arg_val(plan.jvm_args, "-Dmarrow.dll=")
             let clot_arg: str = bab_find_jvm_arg_val(plan.jvm_args, "-Dmarrow.clot=")
-            let use_arm_b_clot: bool = arm.id == BenchAbArm.B && opts.clot_arm_b is .Some(_)
+            let use_arm_b_clot: bool = bab_is_bare_marrow_arm(arm.id) && opts.clot_arm_b is .Some(_)
             if !fs_exists(probe_arg) {
                 fail_err = .Some("bench-probe.jar missing: ${probe_arg}")
             } else if !fs_exists(agent_arg) {
@@ -9922,12 +10105,32 @@ priv fn bab_run_single_trial_pinned(
             } else if !fs_exists(dll_arg) {
                 fail_err = .Some("${profile.native_lib_name} missing: ${dll_arg}")
             } else {
-                let req_clot: bool = use_arm_b_clot || opts.clot_path is .Some(_)
-                let miss_lbl: str = if use_arm_b_clot { "Arm B .clot" } else { "pack.clot" }
+                let req_clot: bool = if arm.id == BenchAbArm.L {
+                    use_arm_b_clot
+                } else if arm.id == BenchAbArm.M {
+                    true
+                } else {
+                    use_arm_b_clot || opts.clot_path is .Some(_)
+                }
+                let miss_lbl: str = if use_arm_b_clot { "Arm ${bench_ab_arm_name(arm.id)} .clot" } else { "pack.clot" }
                 match bab_stage_trial_clot(arm.id, clot_arg, req_clot, miss_lbl, game_dir, bab_clone_opt_str(pinned_clot)) {
                     .Ok(staged) => {
-                        effective_clot_arg = .Some(move staged.effective_clot_arg)
-                        mods_sha256.push(BenchAbEnvEntry { key: BENCH_AB_CLOT_DIGEST_KEY, value: move staged.digest_entry_value })
+                        let eff_p: str = staged.effective_clot_arg.clone()
+                        let dig_v: str = staged.digest_entry_value.clone()
+                        if bab_is_mc264_arm(arm.id) && dig_v != BENCH_AB_CLOT_NONE {
+                            match bab_read_clot_mod_ids(eff_p) {
+                                .Ok(mids) => {
+                                    if arm.id == BenchAbArm.M && mids.len() == 0u64 {
+                                        fail_err = .Some("Arm M requires a .clot pack with at least one mod (got 0 mods in ${clot_arg}).")
+                                    } else {
+                                        mods_sha256.push(BenchAbEnvEntry { key: BENCH_AB_CLOT_MODS_KEY, value: bab_join_csv_compact(mids) })
+                                    }
+                                },
+                                .Err(e) => { fail_err = .Some(move e) },
+                            }
+                        }
+                        effective_clot_arg = .Some(move eff_p)
+                        mods_sha256.push(BenchAbEnvEntry { key: BENCH_AB_CLOT_DIGEST_KEY, value: move dig_v })
                     },
                     .Err(e) => { fail_err = .Some(move e) },
                 }
@@ -10473,18 +10676,21 @@ priv fn bab_resolve_expected_marrow_clot_states(
     opts: BenchAbOptions,
 ) -> Result<(Option<str>, Option<str>), str> needs { std.sys.Fs, std.sys.Env } {
     let has_arm_b: bool = false
+    let has_arm_l: bool = false
     let has_other_marrow: bool = false
     let ai: u64 = 0u64
     while ai < arms.len() {
         let a: BenchAbArm = arms[ai]
         if a == BenchAbArm.B {
             has_arm_b = true
+        } else if a == BenchAbArm.L {
+            has_arm_l = true
         } else if bench_ab_arm_spec(a).driver == BenchAbDriver.Marrow {
             has_other_marrow = true
         }
         ai += 1u64
     }
-    if !has_arm_b && !has_other_marrow {
+    if !has_arm_b && !has_arm_l && !has_other_marrow {
         return .Ok((.None, .None))
     }
     let default_clot: str = bab_resolve_default_clot_path()
@@ -10499,6 +10705,14 @@ priv fn bab_resolve_expected_marrow_clot_states(
         match bab_resolve_single_clot_pin(raw_b, exp_lbl, "Arm B .clot") {
             .Ok(s) => .Some(move s),
             .Err(e) => return .Err(move e),
+        }
+    } else if has_arm_l {
+        match opts.clot_arm_b {
+            .Some(p) => match bab_resolve_single_clot_pin(p.clone(), .Some("Arm L .clot"), "Arm L .clot") {
+                .Ok(s) => .Some(move s),
+                .Err(e) => return .Err(move e),
+            },
+            .None => .Some(BENCH_AB_CLOT_NONE),
         }
     } else {
         .None
@@ -10624,7 +10838,7 @@ priv fn bab_pinned_clot_for_arm(
     pinned_arm_b: Option<str>,
     pinned_other_marrow: Option<str>,
 ) -> Option<str> {
-    if arm == BenchAbArm.B {
+    if bab_is_bare_marrow_arm(arm) {
         bab_clone_opt_str(pinned_arm_b)
     } else if bench_ab_arm_spec(arm).driver == BenchAbDriver.Marrow {
         bab_clone_opt_str(pinned_other_marrow)
@@ -10772,7 +10986,7 @@ priv fn bab_collect_discarded_marrow_resume_warnings(
     let ci: u64 = 0u64
     while ci < rec.arms.len() {
         let a: BenchAbArm = rec.arms[ci].arm
-        let should_check: bool = if a == BenchAbArm.B {
+        let should_check: bool = if bab_is_bare_marrow_arm(a) {
             check_arm_b
         } else {
             check_other_marrow && bench_ab_arm_spec(a).driver == BenchAbDriver.Marrow
@@ -10849,7 +11063,7 @@ priv fn bab_load_resume_checkpoint_with_clot(
     let ci: u64 = 0u64
     while ci < rec.arms.len() {
         let a: BenchAbArm = rec.arms[ci].arm
-        if a != BenchAbArm.B && bench_ab_arm_spec(a).driver == BenchAbDriver.Marrow {
+        if !bab_is_bare_marrow_arm(a) && bench_ab_arm_spec(a).driver == BenchAbDriver.Marrow {
             if bab_cell_any_ok_trial(rec.arms[ci].trials) {
                 let got_state: BabClotState = bab_classify_clot_value(bab_env_get(rec.arms[ci].mods_sha256, BENCH_AB_CLOT_DIGEST_KEY))
                 let _keep: bool = bab_check_marrow_resume_clot_state(a, got_state, bab_clone_opt_str(default_clot_sha256))?
@@ -11233,7 +11447,7 @@ pub fn bench_ab_load_resume_checkpoint(
         let cell_status: str = entry.status
         if spec.driver == BenchAbDriver.Marrow && ok_trials.len() > 0u64 {
             let got_state: BabClotState = bab_classify_clot_value(bab_env_get(cell_mods, BENCH_AB_CLOT_DIGEST_KEY))
-            let keep: bool = if entry.arm == BenchAbArm.B {
+            let keep: bool = if bab_is_bare_marrow_arm(entry.arm) {
                 bab_check_marrow_resume_clot_state(entry.arm, got_state, bab_clone_opt_str(expect.arm_b_clot_sha256))?
             } else {
                 !(got_state is .Unknown)
@@ -11440,14 +11654,23 @@ priv fn bab_build_arm_entries(
             "pending"
         }
         let mods_copy: Vec<BenchAbEnvEntry> = Vec.with_capacity<BenchAbEnvEntry>(cell.mods_sha256.len())
+        let loaded_ids: Vec<str> = Vec.new<str>()
         let mi: u64 = 0u64
         while mi < cell.mods_sha256.len() {
-            mods_copy.push(BenchAbEnvEntry {
-                key: cell.mods_sha256[mi].key.clone()
-                value: cell.mods_sha256[mi].value.clone()
-            })
+            if cell.mods_sha256[mi].key == BENCH_AB_CLOT_MODS_KEY {
+                let csv: str = cell.mods_sha256[mi].value.clone()
+                if csv.len() > 0u64 {
+                    loaded_ids = bab_split_byte(csv, ',')
+                }
+            } else {
+                mods_copy.push(BenchAbEnvEntry {
+                    key: cell.mods_sha256[mi].key.clone()
+                    value: cell.mods_sha256[mi].value.clone()
+                })
+            }
             mi += 1u64
         }
+        let accel_flags: Vec<str> = if bab_is_mc264_arm(spec.id) { bab_arm_accel_flags(spec) } else { Vec.new<str>() }
         arm_entries.push(BenchAbArmEntry {
             arm: spec.id
             machine: machine
@@ -11465,6 +11688,8 @@ priv fn bab_build_arm_entries(
             blocker: spec.blocker
             mods_sha256: move mods_copy
             expected_mods: Vec.new<str>()
+            loaded_mod_ids: move loaded_ids
+            active_accel_flags: move accel_flags
             median: med
             trials: move trials_copy
         })
@@ -12508,7 +12733,7 @@ pub fn parse_bench_ab_args(args: [str]) -> Result<BenchAbOptions, str> {
         return .Err("Missing mode flag (use --list-arms, --dry-run, --check-idle, --summarize, or --run)")
     }
     if opts.mode == BenchAbMode.DryRun && opts.arm_raw is .None && opts.arms_raw is .None {
-        return .Err("--dry-run requires --arm <A..K>")
+        return .Err("--dry-run requires --arm <A..M>")
     }
     if opts.mode == BenchAbMode.Run {
         if opts.arms_raw is .None && opts.arm_raw is .None {
@@ -12535,14 +12760,14 @@ pub fn parse_bench_ab_args(args: [str]) -> Result<BenchAbOptions, str> {
 priv fn bab_print_usage() needs { std.sys.Stdio } {
     out_line("Usage:")
     out_line("  marrow bench-ab --list-arms [--json]")
-    out_line("  marrow bench-ab --dry-run --arm <A..K>|--arms <A,B,...> [--machine <adais|blade|air>] [options]")
+    out_line("  marrow bench-ab --dry-run --arm <A..M>|--arms <A,B,...> [--machine <adais|blade|air>] [options]")
     out_line("  marrow bench-ab --check-idle [options]")
     out_line("  marrow bench-ab --summarize <receipt.json> [--all]")
     out_line("  marrow bench-ab --init-receipt [--out <receipt.json>] [--force]")
     out_line("  marrow bench-ab --run --arms <A,B,...> --out <receipt.json> [options]")
     out_line("")
     out_line("Modes:")
-    out_line("  --list-arms                   print all benchmark arms (A..K) and machine profiles")
+    out_line("  --list-arms                   print all benchmark arms (A..M) and machine profiles")
     out_line("  --dry-run                     print resolved launch plan(s) without spawning Minecraft")
     out_line("  --check-idle                  sample host CPU, RAM, GPU, thermal pressure, and processes")
     out_line("  --init-receipt                emit a pending receipt JSON template (stdout or --out)")
@@ -12550,7 +12775,7 @@ priv fn bab_print_usage() needs { std.sys.Stdio } {
     out_line("  --run                         run interleaved benchmark trials and write a receipt JSON")
     out_line("")
     out_line("Selection and display:")
-    out_line("  --arm <A..K>                  select a single benchmark arm")
+    out_line("  --arm <A..M>                  select a single benchmark arm")
     out_line("  --arms <A,B,...>              select comma-separated benchmark arms")
     out_line("  --machine <adais|blade|air>   target machine profile (default: detect from hostname)")
     out_line("  --width <px>                  physical width in 320..=15360 (default: 1920)")
@@ -12586,7 +12811,7 @@ priv fn bab_print_usage() needs { std.sys.Stdio } {
     out_line("  --dll <path>                  override native Marrow library (marrow.dll/libmarrow.dylib)")
     out_line("  --clot <path>                 .clot pack for Marrow arms (default: dist/pack.clot);")
     out_line("                                `marrow fuse` packs any mods folder into one")
-    out_line("  --clot-arm-b <path>           override bare .clot pack path for Arm B only")
+    out_line("  --clot-arm-b <path>           override bare .clot pack path for bare Arms B/L only")
     out_line("  --agent-jar <path>            override marrow-agent-core.jar path")
     out_line("  --bridge-jar <path>           override marrow-bridge-core.jar path")
     out_line("  --probe-jar <path>            override bench-probe.jar path")

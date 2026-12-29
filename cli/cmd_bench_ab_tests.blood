@@ -6647,3 +6647,63 @@ test "bench_ab_resume_records_and_checks_bridge_digest" {
         assert bab_check_resume_marrow_bridge([cell_ok], .None) is .Err(_)
     }
 }
+
+test "bench_ab_mc264_arms_l_and_m_dry_run_and_receipt_validation" {
+    assert bench_ab_parse_arm("L") == .Ok(BenchAbArm.L)
+    assert bench_ab_parse_arm("m") == .Ok(BenchAbArm.M)
+    assert bench_ab_arm_name(BenchAbArm.L) == "L"
+    assert bench_ab_arm_name(BenchAbArm.M) == "M"
+    assert bench_ab_mc_version_name(BenchAbMcVersion.V26_4_1) == "26.4.1"
+    assert bench_ab_data_version(BenchAbMcVersion.V26_4_1) == .Some(5141u32)
+    assert bench_ab_asset_index(BenchAbMcVersion.V26_4_1) == "36"
+
+    let sl: BenchAbArmSpec = bench_ab_arm_spec(BenchAbArm.L)
+    let sm: BenchAbArmSpec = bench_ab_arm_spec(BenchAbArm.M)
+    assert sl.mc_version == BenchAbMcVersion.V26_4_1 && sm.mc_version == BenchAbMcVersion.V26_4_1
+    assert sl.lwjgl_version == "3.4.3-mojang" && sm.lwjgl_version == "3.4.3-mojang"
+    assert sl.gc == BenchAbGcMode.Zgc && sm.gc == BenchAbGcMode.Zgc
+    assert sl.world == sm.world && sl.java_slot == sm.java_slot
+    assert !sl.marrow_perf_enabled && sm.marrow_perf_enabled
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, sys.SysC } {
+        // Dry-run L and M with the same --clot: L stays bare (no -Dmarrow.clot), M carries the pack.
+        let ol: BenchAbPlanOptions = bab_test_default_plan_opts(BenchAbMachine.Adais, BenchAbArm.L)
+        ol.clot_path = .Some("dist/vessel.clot")
+        let om: BenchAbPlanOptions = bab_test_default_plan_opts(BenchAbMachine.Adais, BenchAbArm.M)
+        om.clot_path = .Some("dist/vessel.clot")
+        let .Ok(pl) = bench_ab_build_launch_plan(ol) else { assert false; return }
+        let .Ok(pm) = bench_ab_build_launch_plan(om) else { assert false; return }
+        assert bab_find_jvm_arg_val(pl.jvm_args, "-Dmarrow.mc=") == "26.4.1"
+        assert bab_find_jvm_arg_val(pm.jvm_args, "-Dmarrow.mc=") == "26.4.1"
+        assert bab_find_jvm_arg_val(pl.jvm_args, "-Dmarrow.clot=") == ""
+        assert bab_find_jvm_arg_val(pm.jvm_args, "-Dmarrow.clot=").ends_with("vessel.clot")
+        assert bab_find_jvm_arg_val(pl.jvm_args, "-Dmarrow.perf.enabled=") == "false"
+        assert bab_find_jvm_arg_val(pm.jvm_args, "-Dmarrow.perf.enabled=") == "true"
+        assert bab_test_arg_after(pl.game_args, "--version") == .Some("26.4.1")
+        assert bab_test_arg_after(pm.game_args, "--version") == .Some("26.4.1")
+        assert bab_test_arg_after(pl.game_args, "--assetIndex") == .Some("36")
+        assert bab_test_arg_after(pm.game_args, "--assetIndex") == .Some("36")
+        assert pl.main_class == pm.main_class && pl.options_txt == pm.options_txt
+
+        // Receipt validation: complete Arm M requires non-empty loaded_mod_ids and perf.enabled=true.
+        let em_bad: BenchAbArmEntry = bab_test_make_arm_entry(BenchAbArm.M, BenchAbMachine.Adais, "complete", "25.0.1", "3.4.3-mojang")
+        em_bad.loaded_mod_ids = Vec.new<str>()
+        em_bad.active_accel_flags = ["marrow.perf.enabled=false"]
+        let rec_bad: BenchAbReceipt = bench_ab_build_initial_receipt("abc1234", "2026-12-29T00:00:00Z")
+        rec_bad.arms = [em_bad]
+        let errs_bad: Vec<str> = validate_bench_receipt(bench_ab_format_receipt_json(rec_bad))
+        let saw_mods_err: bool = false
+        let saw_flag_err: bool = false
+        let ei: u64 = 0u64
+        while ei < errs_bad.len() {
+            if errs_bad[ei].contains("loaded_mod_ids") { saw_mods_err = true }
+            if errs_bad[ei].contains("active_accel_flags") { saw_flag_err = true }
+            ei += 1u64
+        }
+        assert saw_mods_err && saw_flag_err
+
+        // Historical Arm A..K receipt entries remain valid without loaded_mod_ids/active_accel_flags.
+        let init_r: BenchAbReceipt = bench_ab_build_initial_receipt("abc1234", "2026-12-29T00:00:00Z")
+        assert validate_bench_receipt(bench_ab_format_receipt_json(init_r)).len() == 0u64
+    }
+}
