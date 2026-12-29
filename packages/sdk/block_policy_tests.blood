@@ -3423,3 +3423,72 @@ test "issue_2816_sim_share_server_weather_across_loaded_dims" {
         assert t4.thundering && t4.thunder_ticks == 40u32
     }
 }
+
+test "issue_2823_sim_sees_sky_column_index_tracks_edits_fills_bounds_and_direct_writes" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_world_info(s, 0i32, WorldInfo { min_y: -2048i32, height: 4096i32, ..world_info_empty() })
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    sim_set_chunk_loaded(s, 0i32, 1i32, 0i32, true)
+    sim_set_chunk_loaded(s, 0i32, -1i32, -1i32, true)
+
+    provide { SimHost(s) } {
+        // Block in adjacent chunk occludes only its own column; empty columns stay unindexed.
+        WorldWrite.set_block(0i32, 16i32, -2047i32, 0i32, 1u32)
+        assert !WorldRead.sees_sky(0i32, 16i32, -2048i32, 0i32)
+        assert WorldRead.sees_sky(0i32, 0i32, -2048i32, 0i32)
+        assert WorldRead.light_at(0i32, 0i32, -2048i32, 0i32) == (0u8, 15u8)
+
+        // Multiple blocks and non-air replacement in a negative-coord column.
+        WorldWrite.set_block(0i32, -3i32, 10i32, -7i32, 1u32)
+        WorldWrite.set_block(0i32, -3i32, 10i32, -7i32, 2u32)
+        WorldWrite.set_block(0i32, -3i32, 200i32, -7i32, 3u32)
+        assert !WorldRead.sees_sky(0i32, -3i32, 0i32, -7i32)
+        assert !WorldRead.sees_sky(0i32, -3i32, 100i32, -7i32)
+        assert WorldRead.sees_sky(0i32, -3i32, 200i32, -7i32)
+
+        // Shrinking and restoring WorldInfo height bounds is preserved.
+        sim_set_world_info(s, 0i32, WorldInfo { min_y: -64i32, height: 100i32, ..world_info_empty() })
+        assert WorldRead.sees_sky(0i32, -3i32, 100i32, -7i32)
+        assert !WorldRead.sees_sky(0i32, -3i32, 0i32, -7i32)
+        sim_set_world_info(s, 0i32, WorldInfo { min_y: -2048i32, height: 4096i32, ..world_info_empty() })
+        assert !WorldRead.sees_sky(0i32, -3i32, 100i32, -7i32)
+
+        // Removing one keeps the column occupied; removing the second clears it from the index.
+        WorldWrite.set_block(0i32, -3i32, 200i32, -7i32, 0u32)
+        assert !WorldRead.sees_sky(0i32, -3i32, 0i32, -7i32)
+        WorldWrite.set_block(0i32, -3i32, 10i32, -7i32, 0u32)
+        assert WorldRead.sees_sky(0i32, -3i32, 0i32, -7i32)
+
+        // fill_box updates and clears the column index.
+        WorldWrite.fill_box(0i32, 2i32, 50i32, 2i32, 3i32, 51i32, 2i32, 5u32)
+        assert !WorldRead.sees_sky(0i32, 2i32, 40i32, 2i32)
+        assert !WorldRead.sees_sky(0i32, 3i32, 40i32, 2i32)
+        WorldWrite.fill_box(0i32, 2i32, 50i32, 2i32, 3i32, 51i32, 2i32, 0u32)
+        assert WorldRead.sees_sky(0i32, 2i32, 40i32, 2i32)
+        assert WorldRead.sees_sky(0i32, 3i32, 40i32, 2i32)
+    }
+
+    assert std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let .Some(di) = find_dim_idx(st, 0i32) else { return false }
+        let neg_col: u64 = pack_block_pos(-3i32, 0i32, -7i32) >> 12u64
+        let fill_col: u64 = pack_block_pos(2i32, 0i32, 2i32) >> 12u64
+        let adj_col: u64 = pack_block_pos(16i32, 0i32, 0i32) >> 12u64
+        st.dims[di].col_index_valid
+            && st.dims[di].col_non_air.lookup(neg_col) is .None
+            && st.dims[di].col_non_air.lookup(fill_col) is .None
+            && st.dims[di].col_non_air.lookup(adj_col) == .Some(1u32)
+    })
+
+    // Direct insert into pub DimWorld.blocks falls back safely to the exact Y scan.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let di: u64 = ensure_dim_idx(mut st, 0i32)
+        st.dims[di].blocks.insert(pack_block_pos(9i32, 100i32, 9i32), 7u32)
+    })
+    provide { SimHost(s) } {
+        assert !WorldRead.sees_sky(0i32, 9i32, 0i32, 9i32)
+        // Subsequent set_block keeps the fallback active rather than trusting a stale index.
+        WorldWrite.set_block(0i32, 10i32, 10i32, 10i32, 1u32)
+        assert !WorldRead.sees_sky(0i32, 9i32, 0i32, 9i32)
+    }
+}

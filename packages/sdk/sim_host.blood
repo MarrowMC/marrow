@@ -856,6 +856,9 @@ pub struct DimWorld {
     pub time_ticks: i64
     priv pending_admin_weather: Option<(f32, f32)>
     priv pending_admin_time: Option<i64>
+    priv col_non_air: Map<u64, u32>
+    priv col_index_blocks_len: u64
+    priv col_index_valid: bool
 }
 
 /// Creates a fresh empty `DimWorld` for dimension `dim`.
@@ -876,6 +879,9 @@ pub fn DimWorld.new(dim: i32) -> DimWorld {
         time_ticks: 0i64
         pending_admin_weather: .None
         pending_admin_time: .None
+        col_non_air: Map.new<u64, u32>()
+        col_index_blocks_len: 0u64
+        col_index_valid: true
     }
 }
 
@@ -4319,8 +4325,26 @@ priv fn set_block_locked_ex(
     }
     let idx: u64 = ensure_dim_idx(mut st, dim)
     let key: u64 = pack_block_pos(x, y, z)
+    if st.dims[idx].col_index_blocks_len != st.dims[idx].blocks.len() {
+        st.dims[idx].col_index_valid = false
+    }
     let prev: u32 = st.dims[idx].blocks.lookup(key) ?? 0u32
     st.dims[idx].blocks.insert(key, state_id)
+    if st.dims[idx].col_index_valid {
+        let col_key: u64 = key >> 12u64
+        if prev == 0u32 && state_id != 0u32 {
+            let cur: u32 = st.dims[idx].col_non_air.lookup(col_key) ?? 0u32
+            st.dims[idx].col_non_air.insert(col_key, cur + 1u32)
+        } else if prev != 0u32 && state_id == 0u32 {
+            let cur: u32 = st.dims[idx].col_non_air.lookup(col_key) ?? 0u32
+            if cur <= 1u32 {
+                let _ = st.dims[idx].col_non_air.remove(col_key)
+            } else {
+                st.dims[idx].col_non_air.insert(col_key, cur - 1u32)
+            }
+        }
+        st.dims[idx].col_index_blocks_len = st.dims[idx].blocks.len()
+    }
     if state_id == 0u32 {
         let _ = sim_remove_sign_locked(mut st, dim, x, y, z)
     } else if prev != state_id {
@@ -4389,6 +4413,12 @@ pub fn sim_sees_sky_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32) -> bo
     }
     if st.dims[idx].blocks.is_empty() {
         return true
+    }
+    if st.dims[idx].col_index_valid && st.dims[idx].col_index_blocks_len == st.dims[idx].blocks.len() {
+        let col_key: u64 = pack_block_pos(x, 0i32, z) >> 12u64
+        if (st.dims[idx].col_non_air.lookup(col_key) ?? 0u32) == 0u32 {
+            return true
+        }
     }
     let (b_min, b_max) = sim_dim_y_bounds_or_locked(st, dim, SIM_WORLD_MIN_Y, SIM_WORLD_MAX_Y)
     let min_y: i64 = if b_min.to_i64() < -2048i64 { -2048i64 } else { b_min.to_i64() }
