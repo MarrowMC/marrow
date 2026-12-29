@@ -1,7 +1,44 @@
 namespace manifest
 
+// Maps a declared dependency ID to the canonical selected slot ID when it refers to a unique
+// `provides` alias among `valid_slots` (matching `solve_pack_v2` lockfile v2 entries). Exact
+// selected IDs and unresolved external IDs are returned unchanged.
+priv fn resolve_lock_dep_id(mods: Vec<ModManifest>, valid_slots: [u32], raw_dep: str) -> str {
+    let i: u64 = 0u64
+    while i < valid_slots.len() {
+        if mods[valid_slots[i].to_u64()].id == raw_dep {
+            return raw_dep.clone()
+        }
+        i += 1u64
+    }
+    let provider: Option<u64> = .None
+    i = 0u64
+    while i < valid_slots.len() {
+        let mi: u64 = valid_slots[i].to_u64()
+        let pi: u64 = 0u64
+        while pi < mods[mi].provides.len() {
+            if mods[mi].provides[pi] == raw_dep {
+                if provider is .Some(prev) && prev != mi {
+                    return raw_dep.clone()
+                }
+                provider = .Some(mi)
+                break
+            }
+            pi += 1u64
+        }
+        i += 1u64
+    }
+    match provider {
+        .Some(mi) => mods[mi].id.clone(),
+        .None => raw_dep.clone(),
+    }
+}
+
 /// Encodes a deterministic `marrow.lock` data literal for `mods` in topological `order`,
 /// including `mod_count`, `union_hooks_mask`, and `union_caps_mask`.
+///
+/// Dependencies targeting a unique `provides` alias among the selected slots are rewritten to
+/// that provider's canonical mod ID (deduplicated) so every internal edge matches a locked slot.
 pub fn encode_lockfile(mods: Vec<ModManifest>, order: [u32]) -> str {
     let n_mods: u64 = mods.len()
     let seen: Vec<bool> = Vec.filled<bool>(n_mods, false)
@@ -50,12 +87,19 @@ pub fn encode_lockfile(mods: Vec<ModManifest>, order: [u32]) -> str {
             b.push_str("u64\n            hooks_mask: ")
             push_hex_u64(mut b, mods[idx].hooks_mask & HOOK_VALID_MASK)
             b.push_str("u64\n            deps: [")
+            let seen_deps: Set<str> = Set.new<str>()
+            let wrote_dep: u64 = 0u64
             let d: u64 = 0u64
             while d < mods[idx].deps.len() {
-                if d > 0u64 {
-                    b.push_str(", ")
+                let dep_id: str = resolve_lock_dep_id(mods, valid_slots.view_of(), mods[idx].deps[d].id)
+                if !seen_deps.contains(dep_id) {
+                    let _ins: bool = seen_deps.insert(dep_id.clone())
+                    if wrote_dep > 0u64 {
+                        b.push_str(", ")
+                    }
+                    push_quoted_str(mut b, dep_id)
+                    wrote_dep += 1u64
                 }
-                push_quoted_str(mut b, mods[idx].deps[d].id)
                 d += 1u64
             }
             b.push_str("]\n        },\n")

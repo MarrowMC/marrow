@@ -1978,3 +1978,32 @@ test "issue_3053_dropped_alias_reports_original_alias_and_req" {
     assert value.entries.len() == 2u64
     assert value.entries[0u64].id == "lib" && value.entries[0u64].version == "2.0.0"
 }
+
+test "issue_3064_encode_lockfile_resolves_provides_alias_to_provider_id" {
+    let mods: Vec<ModManifest> = [
+        mk_v2("app", "1.0.0", ["26.4.1"], 0u64, 0u64, [dep("ui_api", "*")]),
+        mk_v2_ext("lib", "1.0.0", PkgKind.Mod, ["26.4.1"], 0u64, 0u64, [], ["ui_api"], [], []),
+    ]
+    let .Ok { value: solved } = solve_pack_v2(mods, "26.4.1", 0u64) else { assert false; return }
+    let lock_v1: str = encode_lockfile(mods, solved.order.view_of())
+    assert lock_v1.contains("deps: [\"lib\"]")
+    assert !lock_v1.contains("ui_api")
+
+    // Depending on both the alias and the provider directly deduplicates to a single "lib" entry.
+    let both: Vec<ModManifest> = [
+        mk_v2("app", "1.0.0", ["26.4.1"], 0u64, 0u64, [dep("ui_api", "*"), dep("lib", "*")]),
+        mk_v2_ext("lib", "1.0.0", PkgKind.Mod, ["26.4.1"], 0u64, 0u64, [], ["ui_api"], [], []),
+    ]
+    let .Ok { value: solved_b } = solve_pack_v2(both, "26.4.1", 0u64) else { assert false; return }
+    let lock_b: str = encode_lockfile(both, solved_b.order.view_of())
+    assert lock_b.contains("deps: [\"lib\"]")
+    assert !lock_b.contains("ui_api")
+
+    // Unresolved external dependency (with allow_external_deps) stays intact.
+    let ext: Vec<ModManifest> = [
+        mk_v2("app", "1.0.0", ["26.4.1"], 0u64, 0u64, [dep("ext_api", "^1.0.0")]),
+    ]
+    let .Ok { value: solved_e } = solve_pack_v2_with_external_deps(ext, "26.4.1", 0u64, true) else { assert false; return }
+    let lock_e: str = encode_lockfile(ext, solved_e.order.view_of())
+    assert lock_e.contains("deps: [\"ext_api\"]")
+}
