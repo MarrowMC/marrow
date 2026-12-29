@@ -517,3 +517,46 @@ test "issue_2773_lod_upsert_caller_owned_buffer_zero_alloc_and_parity" {
     }
     assert decode_lod_upsert_hdr(sbuf) is .Some((_, 64u64))
 }
+
+
+test "issue_3380_simhost_lod_denies_server_domain_and_missing_gpu_cap" {
+    let mode: u32 = 0u32
+    while mode < 3u32 {
+        let s = sim_new()
+        defer std.sync.Shared.release_mutex<SimState>(move s)
+        let q64: [u8; 64] = [0u8; 64]
+        let q128: [u8; 128] = [0u8; 128]
+        let buf: [u8; 148] = [0u8; 148]
+        provide { SimHost(s) } {
+            sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+            assert Gpu.lod_upsert(lod_test_desc(0u64, LOD_FMT_QUAD_V16), q64) == LOD_OK
+            assert Gpu.lod_upsert(lod_test_desc(1u64, LOD_FMT_QUAD_V16), q64) == LOD_OK
+            if mode == 1u32 {
+                sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+            } else if mode == 2u32 {
+                std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+                    st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_GPU)
+                })
+            }
+            if mode == 0u32 {
+                assert Gpu.lod_set_visible(0u64, false, 0.5f32)
+                assert Gpu.lod_remove(0u64)
+                assert Gpu.lod_upsert(lod_test_desc(1u64, LOD_FMT_QUAD_V16), q128) == LOD_OK
+                assert Gpu.lod_upsert_buf(lod_test_desc(2u64, LOD_FMT_QUAD_V16), mut buf) == LOD_OK
+                assert Gpu.memory_info().mod_used_bytes == 192u64
+                assert Gpu.lod_clear()
+                assert sim_lod_region_count(s) == 0u64
+            } else {
+                assert !Gpu.lod_set_visible(0u64, false, 0.5f32)
+                assert !Gpu.lod_remove(0u64)
+                assert Gpu.lod_upsert(lod_test_desc(1u64, LOD_FMT_QUAD_V16), q128) == LOD_DENIED
+                assert Gpu.lod_upsert_buf(lod_test_desc(2u64, LOD_FMT_QUAD_V16), mut buf) == LOD_DENIED
+                let mi: GpuMemoryInfo = Gpu.memory_info()
+                assert mi.mod_used_bytes == 0u64 && mi.lod_used_bytes == 0u64 && mi.lod_regions_live == 0u32 && mi.lod_budget_bytes == 0u64
+                assert !Gpu.lod_clear()
+                assert sim_lod_region_count(s) == 2u64
+            }
+        }
+        mode += 1u32
+    }
+}
