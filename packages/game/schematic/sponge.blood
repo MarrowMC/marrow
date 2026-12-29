@@ -282,6 +282,19 @@ priv fn write_sponge_entities(mut doc: nbt.NbtDoc, parent: u32, items: Vec<Saved
     let _: bool = doc.put_child(parent, "Entities", list)
 }
 
+priv fn build_sponge_palette_compound(mut doc: nbt.NbtDoc, palette: [str]) -> u32 {
+    let pal: u32 = doc.new_compound()
+    let plen: u64 = palette.len()
+    let vals: Vec<i32> = Vec.with_capacity<i32>(plen)
+    let p: u64 = 0u64
+    while p < plen {
+        vals.push(p.to_i32())
+        p += 1u64
+    }
+    let _: bool = doc.put_int_batch(pal, palette, vals.view_of())
+    pal
+}
+
 priv fn encode_sponge_varint_blocks(s: Schematic) -> std.bytes.Bytes {
     let total: u64 = s.width.to_u64() * s.height.to_u64() * s.length.to_u64()
     let bbuf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
@@ -549,13 +562,8 @@ pub fn encode_sponge_v2(s: Schematic) -> Vec<u8> {
     let off_arr: [i32; 3] = [s.offset_x, s.offset_y, s.offset_z]
     let _: u32 = doc.put_int_array(r, "Offset", off_arr)
 
-    let pal: u32 = doc.new_compound()
     let plen: u64 = s.palette.len()
-    let p: u64 = 0u64
-    while p < plen {
-        let _: u32 = doc.put_int(pal, s.palette[p], p.to_i32())
-        p += 1u64
-    }
+    let pal: u32 = build_sponge_palette_compound(mut doc, s.palette.view_of())
     let _: u32 = doc.put_int(r, "PaletteMax", plen.to_i32())
     let _: bool = doc.put_child(r, "Palette", pal)
 
@@ -582,13 +590,7 @@ pub fn encode_sponge_v3(s: Schematic) -> Vec<u8> {
 
     if s.has_blocks {
         let blocks_comp: u32 = doc.new_compound()
-        let pal: u32 = doc.new_compound()
-        let plen: u64 = s.palette.len()
-        let p: u64 = 0u64
-        while p < plen {
-            let _: u32 = doc.put_int(pal, s.palette[p], p.to_i32())
-            p += 1u64
-        }
+        let pal: u32 = build_sponge_palette_compound(mut doc, s.palette.view_of())
         let _: bool = doc.put_child(blocks_comp, "Palette", pal)
         let bbuf: std.bytes.Bytes = encode_sponge_varint_blocks(s)
         let _: u32 = doc.put_byte_array(blocks_comp, "Data", bbuf.view_of())

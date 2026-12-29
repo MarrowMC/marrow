@@ -370,6 +370,79 @@ pub fn NbtDoc.put_int(mut doc: NbtDoc, compound: u32, name: str, val: i32) -> u3
     if NbtDoc.put_child(mut doc, compound, name, id) { id } else { NO_NODE }
 }
 
+/// Inserts a batch of `TAG_INT` entries `(keys[i], vals[i])` into `compound` in `O(N)`
+/// amortized time while preserving `put_child`'s last-wins duplicate-key replacement semantics.
+///
+/// Returns `false` if `compound` is invalid or not a `TAG_COMPOUND`, `keys.len() != vals.len()`,
+/// or any key exceeds the Modified UTF-8 length limit (all keys are validated before insertion).
+pub fn NbtDoc.put_int_batch(mut doc: NbtDoc, compound: u32, keys: [str], vals: [i32]) -> bool {
+    let pi: u64 = compound.to_u64()
+    if pi >= doc.nodes.len() || doc.nodes[pi].tag != TAG_COMPOUND || keys.len() != vals.len() {
+        return false
+    }
+    let n: u64 = keys.len()
+    if n == 0u64 {
+        return true
+    }
+    let vi: u64 = 0u64
+    while vi < n {
+        let kr: [u8] = keys[vi]
+        if !mutf8_fits_exactly(kr) {
+            return false
+        }
+        vi += 1u64
+    }
+    let existing_count: u64 = doc.nodes[pi].count.to_u64()
+    if n <= 8u64 && existing_count <= 8u64 {
+        let i: u64 = 0u64
+        while i < n {
+            if NbtDoc.put_int(mut doc, compound, keys[i], vals[i]) == NO_NODE {
+                return false
+            }
+            i += 1u64
+        }
+        return true
+    }
+    let seen: Map<str, u32> = Map.with_capacity<str, u32>(existing_count + n)
+    if existing_count > 0u64 {
+        let cur: u32 = doc.nodes[pi].first_child
+        let max_steps: u64 = doc.children.len()
+        let steps: u64 = 0u64
+        let pool: [u8] = doc.strings.view_of()
+        while cur != NO_NODE && steps < max_steps {
+            let ci: u64 = cur.to_u64()
+            if ci >= max_steps {
+                break
+            }
+            let off: u64 = doc.children[ci].name_off
+            let len: u64 = doc.children[ci].name_len.to_u64()
+            if off <= pool.len() && len <= pool.len() - off {
+                if (try std.text.from_utf8_slice(pool[off..off + len])) is .Ok { value: ek } {
+                    seen.insert(move ek, cur)
+                }
+            }
+            cur = doc.children[ci].next
+            steps += 1u64
+        }
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let k: str = keys[i]
+        let id: u32 = NbtDoc.new_int(mut doc, vals[i])
+        if seen.lookup_str(k) is .Some(link_idx) {
+            doc.children[link_idx.to_u64()].node = id
+        } else {
+            let kr: [u8] = k
+            let span: (u64, u32) = intern_string_bytes(mut doc, kr)
+            let link_id: u32 = doc.children.len().to_u32()
+            link_child_unchecked(mut doc, compound, span.0, span.1, id)
+            seen.insert(k.clone(), link_id)
+        }
+        i += 1u64
+    }
+    true
+}
+
 /// Inserts a `TAG_LONG` entry into `compound` and returns its node handle, or `NO_NODE` on failure.
 pub fn NbtDoc.put_long(mut doc: NbtDoc, compound: u32, name: str, val: i64) -> u32 {
     let id: u32 = NbtDoc.new_long(mut doc, val)

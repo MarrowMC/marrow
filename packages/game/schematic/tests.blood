@@ -2330,3 +2330,38 @@ test "issue_2888_sponge_unqualified_air_defaults_to_minecraft_namespace" {
     assert s2.state_at(3u16, 0u16, 0u16) == "yard:crate[tag=a:b]"
     assert s2.non_air_count() == 2u64
 }
+
+test "issue_2890_sponge_large_palette_and_put_int_batch_dedup" {
+    let doc = nbt.NbtDoc.new()
+    let c = doc.new_compound()
+    let _: u32 = doc.put_int(c, "k0", 99i32)
+    let keys: Vec<str> = Vec.new<str>()
+    let vals: Vec<i32> = Vec.new<i32>()
+    let i: u64 = 0u64
+    while i < 20u64 {
+        keys.push("k${i}")
+        vals.push(i.to_i32())
+        i += 1u64
+    }
+    // Duplicate key inside batch follows last-wins semantics.
+    keys.push("k5")
+    vals.push(500i32)
+    assert doc.put_int_batch(c, keys.view_of(), vals.view_of())
+    assert doc.nodes[c.to_u64()].count == 20u32
+    assert doc.as_i64(doc.get_field(c, "k0") ?? nbt.NO_NODE) == .Some(0i64)
+    assert doc.as_i64(doc.get_field(c, "k5") ?? nbt.NO_NODE) == .Some(500i64)
+    assert doc.as_i64(doc.get_field(c, "k19") ?? nbt.NO_NODE) == .Some(19i64)
+
+    // 1,024-state Sponge v2 and v3 round-trip with zero differences.
+    let s = Schematic.new(32u16, 1u16, 32u16)?
+    i = 1u64
+    while i < 1024u64 {
+        let slot = s.intern_state("yard:tile_${i}")?
+        s.blocks[i] = slot
+        i += 1u64
+    }
+    let v2 = encode_sponge_v2(s)
+    let v3 = encode_sponge_v3(s)
+    assert Schematic.diff_count(s, decode_sponge(v2.view_of(), 1024u64)?) == 0u64
+    assert Schematic.diff_count(s, decode_sponge(v3.view_of(), 1024u64)?) == 0u64
+}
