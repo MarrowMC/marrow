@@ -1287,6 +1287,7 @@ public final class HostCoreAgent {
         private final List<PatchSet> patchSets;
         private final Set<String> allTargets;
         private final Set<String> requiredTargets;
+        private final Map<String, String> requiredTargetsByBinaryName;
         private final int totalTargetEntries;
         private final int maxEchoedFailures;
 
@@ -1362,6 +1363,11 @@ public final class HostCoreAgent {
             }
             this.allTargets = Set.copyOf(all);
             this.requiredTargets = Set.copyOf(req);
+            Map<String, String> reqByBinary = HashMap.newHashMap(req.size());
+            for (String internal : req) {
+                reqByBinary.put(internal.replace('/', '.'), internal);
+            }
+            this.requiredTargetsByBinaryName = Map.copyOf(reqByBinary);
             this.totalTargetEntries = total;
         }
 
@@ -1675,8 +1681,8 @@ public final class HostCoreAgent {
                 if (loader != null && cls.getClassLoader() != loader) {
                     continue;
                 }
-                String internal = cls.getName().replace('.', '/');
-                if (!requiredTargets.contains(internal)) {
+                String internal = requiredTargetsByBinaryName.get(cls.getName());
+                if (internal == null) {
                     continue;
                 }
                 if (patchedRequiredClasses.contains(internal) || failedRequiredClasses.contains(internal)) {

@@ -1333,6 +1333,30 @@ public final class Mc264HooksTest {
                 && !unpErrText.contains("loaded without being patched: " + loadedFailed),
                 "MC264_UNPATCHED_TARGET does not double-report failed class: " + unpErrText);
 
+            // Issue #3791: binary-name lookup preserves null/array/primitive/non-target/optional
+            // exclusions, null-loader scanning, and sorted internal-name output.
+            HostCoreAgent.Mc264ClassTransformer txBin = new HostCoreAgent.Mc264ClassTransformer(
+                false, false, new HostDiagRing(16, 0L),
+                List.of(
+                    new HostCoreAgent.Mc264ClassTransformer.PatchSet(
+                        "Core", true, Set.of(loadedUnpatched, loadedPatched), (n, b, r) -> b),
+                    new HostCoreAgent.Mc264ClassTransformer.PatchSet(
+                        "Opt", false, Set.of(loadedFailed), (n, b, r) -> b)),
+                4
+            );
+            List<String> expectedSorted = new ArrayList<>(List.of(loadedUnpatched, loadedPatched));
+            java.util.Collections.sort(expectedSorted);
+            List<String> binGot = txBin.findUnpatchedLoadedRequiredTargets(
+                gameLoader,
+                fakeLoadedClassesInstrumentation(
+                    null, int.class, Object[].class, String.class, cFailed, cPatched, cEarly, cOther));
+            check(binGot.equals(expectedSorted),
+                "i3791: sorted required internal names only, got " + binGot);
+            check(txBin.findUnpatchedLoadedRequiredTargets(
+                    null, fakeLoadedClassesInstrumentation(cOther, String.class, int.class))
+                    .equals(List.of(loadedUnpatched)),
+                "i3791: null loader matches required target from any loader");
+
             // 5d. strict=false still logs each problem once across repeated checkpoints without throwing.
             HostDiagRing diagLoose = new HostDiagRing(64, 0L);
             HostCoreAgent.Mc264ClassTransformer txLoose = new HostCoreAgent.Mc264ClassTransformer(
